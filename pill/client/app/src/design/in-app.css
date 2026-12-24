@@ -1,0 +1,1704 @@
+/* The In-app chat (`chat/InAppChat.tsx`, `#/in-app`): the member texting their assistant inside Pill. The member's
+   bubbles and the send button are the accessible iMessage blue (white words at 4.8:1 or more: #006ee6 on Ink,
+   #0068db on Paper); the assistant's are the quiet panel tone. One reading column of 700px, centred. Every rule is
+   the screen's own (`.iac`), so nothing of it reaches another screen. */
+
+html {
+  --iac-blue: #006ee6;
+  --iac-on-blue: #ffffff;
+  --iac-in: #232421;
+  --iac-on-in: var(--u-text);
+  --iac-tap: #2c2d29;
+  --iac-heart: #ff4558;
+  --iac-quote: rgba(244, 244, 241, 0.06);
+  --iac-col: 700px;
+}
+html[data-mode="paper"] {
+  --iac-blue: #0068db;
+  --iac-in: #e5e5e0;
+  --iac-tap: #dcdcd6;
+  --iac-heart: #e53249;
+  --iac-quote: rgba(18, 19, 17, 0.05);
+}
+
+/* ---- the pane: the bar, the transcript, the foot ---- */
+.bd .app.r27 > .main.iac,
+.bd .app.r27.phn > .main.iac {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  background: var(--u-ground);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  --iac-edge: max(var(--u-gutter), calc((100% - var(--iac-col)) / 2));
+}
+.iac.drop {
+  box-shadow: inset 0 0 0 2px var(--iac-blue);
+}
+.iac ::selection {
+  background: color-mix(in srgb, var(--iac-blue) 34%, transparent);
+}
+
+.iac-h {
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: calc(var(--u-bar) + 1px);
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--u-rule);
+}
+.iac-who {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.iac-who h1 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--u-t-title);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.iac-sub {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.iac-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+.iac-av {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--u-panel);
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+}
+.iac-av img {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.iac-av.big {
+  width: 56px;
+  height: 56px;
+}
+.iac-av.big img {
+  width: 34px;
+  height: 34px;
+}
+
+/* The phone's bar: Back, the assistant centred, the full thread at the end. The phone's frame owns the notch's room
+   (sidebar-ux.css): inside it --u-safe-t is 0 on this bar, so it keeps no second share; drawn outside the frame it
+   still clears the status bar itself. */
+.phn .iac-h {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 0;
+  padding: calc(4px + var(--u-safe-t, 0px)) 4px 4px;
+  min-height: calc(var(--u-bar) + var(--u-safe-t, 0px));
+}
+.phn .iac-h > .u-ib {
+  width: 44px;
+  height: 44px;
+}
+.iac-who.mid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.iac-who.mid h1 {
+  font: 600 15px/20px var(--u-sans);
+}
+.iac-pad {
+  width: 44px;
+}
+
+/* ---- search ---- */
+.iac-find {
+  grid-row: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--iac-edge);
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+}
+.iac-find input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 4px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  caret-color: var(--iac-blue);
+}
+.iac-find input::placeholder {
+  color: var(--u-text-2);
+}
+.iac-find-n {
+  font: var(--u-t-small);
+}
+
+/* ---- the transcript ---- */
+.iac-log {
+  grid-row: 4;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px var(--iac-edge) 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--u-line) transparent;
+  outline: 0;
+}
+.iac-none {
+  grid-row: 4;
+  display: grid;
+  place-content: center;
+  padding: 24px;
+}
+.iac-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-height: 100%;
+  justify-content: flex-end;
+}
+.iac-hello {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin: auto 0 24px;
+}
+.iac-hello-n {
+  margin: 0;
+  font: var(--u-t-name);
+}
+.iac-stamp {
+  margin: 6px 0 0;
+  text-align: center;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+.iac-run {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.iac-run.out {
+  align-items: flex-end;
+}
+.iac-run.in {
+  align-items: flex-start;
+}
+
+/* One message: its quote, then its bubble (with its tapback and, on hover, its actions beside it). */
+.iac-b {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: min(72%, 520px);
+  border-radius: 20px;
+  transition: background-color 0.5s var(--u-ease-out, ease-out);
+}
+.iac-run.out .iac-b {
+  align-items: flex-end;
+}
+.iac-run.in .iac-b {
+  align-items: flex-start;
+}
+.iac-b.tap {
+  margin-top: 12px;
+}
+.iac-b.lit .iac-bub,
+.iac-b.lit .iac-photo {
+  animation: iac-lit 1.4s var(--u-ease-out, ease-out);
+}
+@keyframes iac-lit {
+  0%,
+  30% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--iac-blue) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+.iac-b.hit .iac-bub {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--u-text) 22%, transparent);
+}
+.iac-b.hit.now .iac-bub {
+  box-shadow: 0 0 0 2px var(--u-text);
+}
+.iac-bw {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 100%;
+}
+.iac-run.out .iac-bw {
+  align-items: flex-end;
+}
+.iac-run.in .iac-bw {
+  align-items: flex-start;
+}
+
+.iac-bub {
+  position: relative;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: 18px;
+  font: var(--u-t-read);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.iac-run.out .iac-bub {
+  background: var(--iac-blue);
+  color: var(--iac-on-blue);
+}
+.iac-run.in .iac-bub {
+  background: var(--iac-in);
+  color: var(--iac-on-in);
+}
+.iac-run.out .iac-bub ::selection {
+  background: rgba(255, 255, 255, 0.34);
+}
+/* A run's corners: tight on the side it stands on, between its bubbles; the last carries the tail. */
+.iac-run.out .iac-b.first .iac-bub {
+  border-bottom-right-radius: 6px;
+}
+.iac-run.out .iac-b.mid .iac-bub {
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+.iac-run.out .iac-b.last .iac-bub {
+  border-top-right-radius: 6px;
+}
+.iac-run.in .iac-b.first .iac-bub {
+  border-bottom-left-radius: 6px;
+}
+.iac-run.in .iac-b.mid .iac-bub {
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+.iac-run.in .iac-b.last .iac-bub {
+  border-top-left-radius: 6px;
+}
+.iac-tail {
+  position: absolute;
+  bottom: 0;
+  width: 11px;
+  height: 16px;
+  pointer-events: none;
+}
+.iac-run.out .iac-tail {
+  right: -5px;
+  color: var(--iac-blue);
+}
+.iac-run.in .iac-tail {
+  left: -5px;
+  color: var(--iac-in);
+  transform: scaleX(-1);
+}
+.iac-w.iac-un {
+  font-style: italic;
+  opacity: 0.8;
+}
+.iac-ed {
+  display: block;
+  margin-top: 2px;
+  font: var(--u-t-small);
+  opacity: 0.72;
+}
+.iac-b.pend .iac-bub,
+.iac-b.pend .iac-photo {
+  opacity: 0.72;
+}
+/* One whose spoken words are still being written down says so in itself, and a failed one in the line under it: never
+   dimmed too, their words at full contrast. */
+.iac-b.pend:is(.bad, :has(.iac-tx)) :is(.iac-bub, .iac-photo) {
+  opacity: 1;
+}
+
+/* A file that is no picture, and a picture not read: a chip inside the bubble. */
+.iac-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.iac-file:hover:not(:disabled) .iac-file-n {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.iac-file:disabled {
+  cursor: default;
+}
+.iac-file-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--u-t-name);
+}
+
+/* A photo: edge to edge, rounded as a bubble. */
+.iac-photo {
+  display: block;
+  width: 268px;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 18px;
+  background: var(--u-panel);
+  cursor: zoom-in;
+}
+.iac-photo img {
+  display: block;
+  width: 100%;
+  height: 196px;
+  object-fit: cover;
+}
+.iac-photo-wait {
+  display: grid;
+  place-items: center;
+  height: 196px;
+  color: var(--u-text-2);
+}
+
+/* A reply's quote, over its bubble; pressed, it brings the message it answers into view. */
+.iac-q {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  margin: 0 0 3px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--iac-quote);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-align: start;
+  cursor: pointer;
+}
+.iac-q span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iac-q:hover {
+  color: var(--u-text);
+}
+
+/* A tapback: at the bubble's outer top corner, ringed in the ground so it never touches what is above. */
+.iac-tap {
+  position: absolute;
+  top: -14px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border: 2px solid var(--u-ground);
+  border-radius: 999px;
+  background: var(--iac-tap);
+  color: var(--u-text);
+}
+.iac-run.in .iac-tap {
+  right: -12px;
+}
+.iac-run.out .iac-tap {
+  left: -12px;
+}
+.iac-tap.mine {
+  background: var(--iac-blue);
+  color: var(--iac-on-blue);
+}
+.iac-tap.love:not(.mine) {
+  color: var(--iac-heart);
+}
+.iac-tap-n {
+  font: 600 10px/1 var(--u-sans);
+}
+.iac-tm {
+  display: block;
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+.iac-tm-ha text {
+  font: 800 6.6px/1 var(--u-sans);
+  letter-spacing: -0.02em;
+}
+
+/* React and Reply, beside a bubble on hover (a mouse only). */
+/* Hidden by visibility, never removed: what the keyboard reaches once the message holds the focus (P2-3). Shown on
+   hover, and for the keyboard's focus alone (`:focus-visible`): Tab onto the message or its React and Reply, and the
+   focus the app hands back from the bar after a key (Escape, a tapback picked by Enter or Space, `focusVisible`). A
+   mouse's click, or a tapback picked with the mouse, never pins them open (m-1, m-b, P2-A). */
+.iac-acts {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  gap: 2px;
+  transform: translateY(-50%);
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.12s var(--u-ease-out, ease-out), visibility 0s linear 0.12s;
+}
+.iac-run.out .iac-acts {
+  right: calc(100% + 6px);
+}
+.iac-run.in .iac-acts {
+  left: calc(100% + 6px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .iac-bw:hover > .iac-acts,
+  .iac-bw:focus-visible > .iac-acts,
+  .iac-bw:has(:focus-visible) > .iac-acts,
+  .iac-b:has(.iac-bar) .iac-acts {
+    visibility: visible;
+    opacity: 1;
+    transition-delay: 0s;
+  }
+}
+/* A message the keyboard is on: no ring (the app draws none); its React and Reply show beside it instead. */
+.iac-bw {
+  border-radius: 18px;
+}
+/* Where React and Reply never show (a finger, or a keyboard on a tablet), the message the keyboard is on is tinted
+   instead, as a list tints the item the keyboard is on (m3): its bubble and tail take the accessible blue (the
+   assistant's) or a deeper one (the member's), its photos dim; a fill, never a ring (no-focus-outline.css). */
+@media (hover: none), (pointer: coarse) {
+  .iac-run.in .iac-bw:focus-visible .iac-bub {
+    background: color-mix(in srgb, var(--iac-blue) 34%, var(--iac-in));
+  }
+  .iac-run.in .iac-bw:focus-visible .iac-tail {
+    color: color-mix(in srgb, var(--iac-blue) 34%, var(--iac-in));
+  }
+  .iac-run.out .iac-bw:focus-visible .iac-bub {
+    background: color-mix(in srgb, var(--iac-blue) 72%, #000);
+  }
+  .iac-run.out .iac-bw:focus-visible .iac-tail {
+    color: color-mix(in srgb, var(--iac-blue) 72%, #000);
+  }
+  .iac-bw:focus-visible .iac-photo {
+    filter: brightness(0.78);
+  }
+}
+.iac-act {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+/* The keyboard on React or Reply: the hover's tint, never a ring (no-focus-outline.css), P2-B. */
+.iac-act:hover,
+.iac-act:focus-visible,
+.iac-act[aria-expanded="true"] {
+  background: var(--u-hover);
+  color: var(--u-text);
+}
+
+/* The tapback bar over a bubble, and the same row in the touch sheet. After the message in the keyboard's order,
+   drawn over it (and over what it quotes): m3. */
+.iac-b > .iac-q {
+  order: -2;
+}
+.iac-b > .iac-bar {
+  order: -1;
+}
+.iac-bar {
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 6px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: var(--u-control);
+  box-shadow: 0 2px 6px var(--u-shade), 0 12px 28px -8px var(--u-shade);
+  animation: iac-pop 0.18s var(--u-ease-out, ease-out);
+}
+@keyframes iac-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+.iac-opt {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.iac-opt .iac-tm {
+  width: 15px;
+  height: 15px;
+}
+/* The keyboard on a tapback (the bar's and the sheet's): a text-mixed tint that reads on the bar's and the sheet's own
+   ground (--u-hover all but vanishes on --u-control), a deeper blue on the one in force; a fill, never a ring
+   (no-focus-outline.css), P2-B. */
+.iac-opt:hover,
+.iac-opt:focus-visible {
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+  color: var(--u-text);
+}
+.iac-opt.picked {
+  background: var(--iac-blue);
+  color: var(--iac-on-blue);
+}
+.iac-opt.picked:focus-visible {
+  background: color-mix(in srgb, var(--iac-blue) 72%, #000);
+  color: var(--iac-on-blue);
+}
+
+/* Delivered, Read, and a send that did not go. */
+.iac-cue {
+  margin-top: 3px;
+  padding-inline-end: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.iac-fail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 6px;
+  margin-top: 6px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* Why, after its mark (the one thing in the fault's colour); a long one takes the line over the pills. */
+.iac-fail-w {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-block: 4px;
+  margin-inline-end: 4px;
+}
+.iac-fail-w > .ic {
+  flex: none;
+  color: var(--u-fault);
+}
+/* What can be done about it (Cancel, Try again, Delete): quiet pills under the bubble, the last one's end on its edge.
+   The pill is drawn inside the button, which is only the hit area (a finger's 44 where one is needed). */
+/* Twice the class: over the app root's `.scr button`, which takes a button's ink and type from its row. */
+.iac-lk.iac-lk {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.iac-lk::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  transition: background-color var(--u-fast) ease-out;
+}
+@media (hover: hover) {
+  .iac-lk:hover::before {
+    background: color-mix(in srgb, var(--u-text) 8%, var(--u-step));
+  }
+}
+.iac-lk:active::before {
+  background: color-mix(in srgb, var(--u-text) 14%, var(--u-step));
+}
+@media (pointer: coarse) {
+  .iac-fail {
+    margin-top: 0;
+  }
+  .iac-lk.iac-lk {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 14px;
+  }
+  .iac-lk::before {
+    inset-block: 6px;
+  }
+}
+
+/* The assistant writing back: three dots on its side. */
+.iac-typing {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 12px 15px;
+  border-radius: 18px;
+  background: var(--iac-in);
+}
+.iac-typing i {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--u-text-2);
+  animation: iac-dot 1.2s ease-in-out infinite;
+}
+.iac-typing i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.iac-typing i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes iac-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iac-typing i {
+    animation: none;
+  }
+  .iac-typing i:nth-child(1) {
+    opacity: 0.45;
+  }
+  .iac-typing i:nth-child(2) {
+    opacity: 0.72;
+  }
+  .iac-bar,
+  .iac-b.lit .iac-bub,
+  .iac-b.lit .iac-photo {
+    animation: none;
+  }
+}
+
+/* ---- the foot: paused, the reply being written, the files, the composer ---- */
+.iac-foot {
+  grid-row: 5;
+  display: grid;
+  gap: 8px;
+  padding: 8px var(--iac-edge) calc(18px + var(--u-safe-b, 0px));
+  background: var(--u-ground);
+}
+/* An iPad's keys or its Shortcuts Bar (data-u-kb-bar) cover the home indicator: the composer stands on them with its
+   own 18px, not 20px of safe area stacked over the bar (as a thread's composer, sidebar-ux.css). */
+html:is([data-u-kb], [data-u-kb-bar]) .app.r27:not(.phn) .iac-foot {
+  padding-bottom: 18px;
+}
+.phn .iac-foot {
+  padding: 8px 12px calc(10px + var(--u-safe-b, 0px));
+}
+/* A phone on its side: its thin home indicator (21px) already clears the composer; the two stacked are room the
+   conversation needs on a 390px-tall screen. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .phn .iac-foot {
+    padding-bottom: 10px;
+  }
+}
+html[data-u-kb] .phn .iac-foot {
+  padding-bottom: 8px;
+}
+.iac-paused {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 6px 6px 14px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  font: var(--u-t-name);
+}
+.iac-replying {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  color: var(--u-text-2);
+}
+.iac-replying-w {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.iac-replying-k {
+  font: var(--u-t-small);
+}
+.iac-replying-q {
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iac-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.iac-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  height: 40px;
+  padding: 0 2px 0 4px;
+  border-radius: 12px;
+  background: var(--u-panel);
+}
+.iac-chip img {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.iac-chip > .ic {
+  margin-inline-start: 6px;
+  color: var(--u-text-2);
+}
+.iac-chip-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iac-chip-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.iac-chip.up img {
+  opacity: 0.6;
+}
+
+.iac-comp {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 0;
+}
+.iac-plus {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  /* Its middle on the middle of the field's one line (44). */
+  margin: 0 0 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--u-panel);
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.iac-plus:hover:not(:disabled) {
+  color: var(--u-text);
+}
+/* A flat well a tone off the ground, no line round it (as the thread's composer): a capsule at one line, 44 tall, and
+   the same corners as it grows. The caret says where the words go. */
+.iac-field {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px;
+  padding-inline-start: 17px;
+  border-radius: 22px;
+  background: var(--u-panel);
+}
+.iac-field textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  max-height: 160px;
+  margin: 0;
+  padding: 5px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  caret-color: var(--iac-blue);
+}
+.iac-field textarea::placeholder {
+  color: var(--u-text-2);
+}
+.iac-field .vb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--u-text-2);
+}
+.iac-mic {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.iac-mic:hover {
+  color: var(--u-text);
+}
+.iac-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--iac-blue);
+  color: var(--iac-on-blue);
+  cursor: pointer;
+  transition: opacity 0.15s var(--u-ease-out, ease-out);
+}
+.iac-send:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.iac-send .ic {
+  stroke-width: 2.2;
+}
+
+/* A finger: 44px targets, and the bubbles a little wider of the column. */
+@media (pointer: coarse) {
+  .iac-plus {
+    width: 44px;
+    height: 44px;
+    margin-bottom: 0;
+  }
+}
+.phn .iac-log {
+  padding: 12px 14px 10px;
+}
+.phn .iac-col {
+  gap: 9px;
+}
+.phn .iac-b {
+  max-width: 82%;
+}
+.phn .iac-bub {
+  padding: 8px 13px;
+}
+.phn .iac-photo {
+  width: 214px;
+}
+.phn .iac-photo img,
+.phn .iac-photo-wait {
+  height: 150px;
+}
+
+/* The touch sheet: the message quoted, the tapbacks, Reply and Copy. */
+.iac-sh {
+  display: grid;
+  gap: 14px;
+}
+.iac-sh-q {
+  margin: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  color: var(--u-text-2);
+  font: var(--u-t-read);
+}
+.iac-sh-taps {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 999px;
+  background: var(--u-panel);
+}
+.iac-sh-taps .iac-opt {
+  width: 44px;
+  height: 44px;
+}
+.iac-sh-taps .iac-opt .iac-tm {
+  width: 18px;
+  height: 18px;
+}
+.iac-sh-acts {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- Home's entry for the chat (`InAppEntry`, Sidebar.tsx): one quiet card under Home's title, on every frame ----
+   The assistant's picture, or the bubble in a round monochrome well while none is set, the assistant's name, a count
+   only when unread, a chevron. Tokens alone, Ink and Paper: flat tone steps, the panel on the ground at rest, the text's
+   own colour mixed into the panel for hover, press and the open chat (never `--u-control`, which is the ground in Paper).
+   No hairline, no shadow, no glow, no dot, no caption. Its size and its place in the column (the frames' measures, the
+   gaps above and below) are the frame's: sidebar-ux.css. */
+.ia-wrap {
+  display: block;
+  min-width: 0;
+}
+.ia-card {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 10px 6px 8px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--u-fast) var(--u-ease-out);
+}
+@media (hover: hover) {
+  .ia-card:hover {
+    background: color-mix(in srgb, var(--u-text) 5%, var(--u-panel));
+  }
+}
+.ia-card:active {
+  background: color-mix(in srgb, var(--u-text) 8%, var(--u-panel));
+}
+.ia-card[aria-current="true"] {
+  background: color-mix(in srgb, var(--u-text) 9%, var(--u-panel));
+}
+.ia-card > .ia-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--u-text) 8%, transparent);
+  color: var(--u-text);
+}
+.ia-card[aria-current="true"] > .ia-mark {
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
+}
+.ia-card > .ia-mark > .ic {
+  width: 14px;
+  height: 14px;
+}
+/* The card is a way in, not a picture to keep: a right-click or a long press on it is the card's, never "Save image". */
+.ia-card > .aav.ia-aav > img {
+  pointer-events: none;
+}
+.ia-card > .ia-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--u-t-name);
+  text-align: start;
+}
+.ia-card > .np {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 20px;
+  margin: 0;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--yours);
+  color: var(--on-yours);
+  font: var(--t-name);
+}
+.ia-card > .ia-chev {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--u-text-2);
+  transition: color var(--u-fast) var(--u-ease-out);
+}
+.ia-card[aria-current="true"] > .ia-chev {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .ia-card:hover > .ia-chev {
+    color: var(--u-text);
+  }
+}
+/* Right to left the card mirrors on its own (a flex row): the chevron points the way it leads (as thread-unified.css). */
+.ia-card > .ia-chev:is([dir="rtl"], [dir="rtl"] *) {
+  transform: scaleX(-1);
+}
+/* Under a finger (a phone, an iPad): the well and its bubble a step larger, and the picture in the well's place. */
+@media (pointer: coarse) {
+  .ia-card > .ia-mark,
+  .ia-card > .aav.ia-aav {
+    width: 28px;
+    height: 28px;
+  }
+  .ia-card > .ia-mark > .ic {
+    width: 15px;
+    height: 15px;
+  }
+}
+.phn .ia-card > .ia-mark,
+.phn .ia-card > .aav.ia-aav {
+  width: 28px;
+  height: 28px;
+}
+.phn .ia-card > .ia-mark > .ic {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---- the In-app channel's page: its state word beside its switch ---- */
+.lnv-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ---- Open on (Settings, General, This device): a pill naming where this device opens ---- */
+.oo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  max-width: 220px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.oo-pill:hover,
+.oo-pill.open {
+  background: var(--u-control);
+}
+.oo-pn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oo-chev {
+  flex: none;
+  color: var(--u-text-2);
+}
+.oo-lead {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--u-text-2);
+}
+.oo-lead .pic,
+.oo-lead img.pic {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font: 600 10.5px/18px var(--u-sans);
+  text-align: center;
+}
+/* A letter and a capsule too: the frame's own 20px (`.pd .pic`, later and as strong) ran them past the column, lower than
+   the pictures beside them. */
+.oo-lead .pic.ltr,
+.oo-lead .pic.cap {
+  width: 18px;
+  height: 18px;
+}
+.oo-menu {
+  min-width: 248px;
+}
+.u-menu .oo-lbl,
+.u-menu .oo-title {
+  margin: 0;
+  padding: 8px 10px 4px; /* on its rows' 10 (unified.css) */
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.u-menu .oo-title {
+  padding: 8px 10px 10px;
+  color: var(--u-text);
+  font: var(--u-t-title);
+}
+/* The phone's sheet: its words start where its rows' do. */
+.u-menu.u-menu-sheet .oo-lbl,
+.u-menu.u-menu-sheet .oo-title {
+  padding-inline: 16px;
+}
+/* A project known by its letter: on a tile, as the rail draws it. */
+.oo-lead .pic.ltr {
+  background: var(--u-control);
+  color: var(--u-text);
+}
+/* Open on's menu floats on --u-float: a tile of --u-control was the menu's own tone in Dark (1:1). Its tiles take the
+   cursor's step (the panel in Dark, the paper in Light), and on the cursor row the menu's own tone: a step either way. */
+.u-menu.oo-menu:not(.u-menu-sheet) .oo-lead .pic.ltr {
+  background: var(--u-float-step);
+}
+.u-menu.oo-menu:not(.u-menu-sheet) .u-menu-i[data-highlighted] .oo-lead .pic.ltr {
+  background: var(--u-float);
+}
+/* Its phone sheet stands on the panel: the tiles on the ground. */
+.u-menu.oo-menu.u-menu-sheet .oo-lead .pic.ltr {
+  background: var(--u-ground);
+}
+/* On the cursor row the sheet's own tone: in Light that row is the ground's paper, and a tile on the ground was gone. */
+.u-menu.oo-menu.u-menu-sheet .u-menu-i[data-highlighted] .oo-lead .pic.ltr {
+  background: var(--u-panel);
+}
+/* ---- the new thread's place, switched beside its title; the Inbox's scope is drawn as it is ----
+   One pill and one list for both (`shell/NewTargetPicker.tsx`, `asks/InboxScopePicker.tsx`; what the Inbox adds, its
+   counts and its head, is asks/inbox-scope.css's). No outline, no divider and no shadow at rest: a surface, a mark and
+   the highlighted row are each a tone of the text over whatever they stand on, so they read on the popover, on the sheet
+   and on each other, in Ink and in Paper. */
+.nt-who {
+  display: flex !important;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nt-who h1 {
+  flex: none;
+}
+.ntp,
+.ntp-pill {
+  --ntp-tile: color-mix(in srgb, var(--u-text) 12%, transparent);
+  --ntp-on: color-mix(in srgb, var(--u-text) 8%, transparent);
+}
+
+/* A place's mark. One tile for all of them: Home's or All's glyph, a project's letter, its glyph or its picture, so the
+   names keep one edge. `.ntp-lead` twice: the boards paint a letter from a scope (`.pd .pic.ltr` in `@scope (.bd)`,
+   0,3,0 on a page of theirs, which wins a tie by its nearness) in the panel's tone, the phone's sheet's own, where its
+   tile was not to be seen. */
+.ntp-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--ntp-tile);
+  color: var(--u-text);
+}
+.ntp-lead > .ic.ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.8;
+}
+.ntp-lead.ntp-lead > .ntp-pic.ltr {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: 600 11px/1 var(--u-sans);
+  text-align: center;
+}
+.ntp-lead.ntp-lead > img.ntp-pic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+/* A project's capsule is a shape of its own: it stands bare in the mark's place, as a picture does, and fills it. On the
+   tile it was a second shape in the first, and kept the frame's 20px in a mark of 18 to 28. */
+.ntp-lead.ntp-lead > .pic.cap {
+  width: 100%;
+  height: 100%;
+}
+.ntp-lead:has(> :is(img, .pic.cap)) {
+  background: none;
+}
+
+/* The pill. Pressed over or open it goes one tone further from the ground (Paper's control tone is its ground: the pill
+   would vanish). Hover is a mouse's alone: a finger's tap leaves no tone behind. */
+.ntp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 320px;
+  height: 28px;
+  padding: 0;
+  padding-inline: 5px 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-control-g);
+  color: var(--u-text);
+  font: var(--u-t-name);
+  cursor: pointer;
+}
+.ntp-pill.open {
+  background: color-mix(in srgb, var(--u-text) 9%, var(--u-control-g));
+}
+@media (hover: hover) {
+  .ntp-pill:hover {
+    background: color-mix(in srgb, var(--u-text) 9%, var(--u-control-g));
+  }
+}
+.ntp-pill > .ntp-lead {
+  width: 18px;
+  height: 18px;
+}
+.ntp-pill > .ntp-lead > .ic.ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+.ntp-pn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ntp-chev {
+  flex: none;
+  color: var(--u-text-2);
+}
+.ntp-pill.open > .ntp-chev {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ntp-pill {
+    transition: background-color var(--u-fast) linear;
+  }
+  .ntp-pill > .ntp-chev {
+    transition: transform var(--u-fast) var(--u-ease-out);
+  }
+}
+
+/* The list. What its rows hold keeps one inset at each end: the marks and the groups' names at the start, the ticks (and
+   the Inbox's counts) at the end. */
+.ntp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.ntp.ntp-pop {
+  --ntp-w: min(320px, calc(100vw - 16px));
+  width: var(--ntp-w);
+  /* Held to the room its placement leaves (app.css `--u-pop-room`); its list scrolls inside it. */
+  max-height: min(472px, var(--u-pop-room, calc(var(--app-h, 100dvh) - 16px)));
+  padding: 8px;
+  overflow: hidden;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 0;
+  border-radius: var(--u-r-window);
+  /* The menus' float tone in both modes (in Light the frame's --control, #DEDED9, a step off the paper): its search on
+     the ground (Opus 5.6 polish, waves/active #51473). */
+  --u-surf: var(--control);
+  --u-step: var(--panel);
+  background: var(--control);
+  /* An even shade all round holds its edge, the float's lies under it. */
+  box-shadow: 0 0 3px var(--u-shade), 0 4px 24px var(--u-shade), var(--u-shadow-float); /* taste-skill-ignore: it floats over the page */
+}
+.ntp.ntp-pop .ntp-s {
+  background: var(--ground);
+}
+/* The search: a pill, its key caps a tone over it (the shared step is the field's own tone in Ink). */
+.ntp-s {
+  --u-step: var(--ntp-on);
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0;
+  padding-inline: 12px 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-panel);
+  color: var(--u-text-2);
+}
+.ntp-s input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.ntp-s input::placeholder {
+  color: var(--u-text-2);
+}
+/* The rows pass under the popover's own foot as they scroll, never cut 8px short of it; at the top they slip away under
+   the search in the 8px between them. At rest those are the list's own padding, so nothing dims (as the Notes list,
+   deliverables/notes/notes-rail.css). */
+.ntp-l {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 2px;
+  min-height: 0;
+  margin: -8px;
+  padding: 8px;
+  scroll-padding-block: 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+}
+/* A mouse's scroll bar takes its room from the list's own 8px at the end, never from the rows: they are as wide as the
+   search, so a highlighted one stands under it at both ends, short of it only by what the bar needs past those 8px. */
+.ntp-pop .ntp-l {
+  padding-inline-end: 0;
+}
+.ntp-pop .ntp-l > * {
+  max-width: calc(var(--ntp-w) - 16px);
+}
+/* A long name is cut in its row (`.ntp-n`), never widens every row past the list's edge and hides what ends it (an
+   implicit grid track takes the widest row's max-content). */
+.ntp-g {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+}
+.ntp .ntp-lbl {
+  display: block;
+  margin: 0;
+  padding: 14px 8px 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  /* Over its rows' marks in either direction, whatever side the page holds its text to. */
+  text-align: start;
+}
+/* A search that leaves Home (or All) out: the first group's name stands right under the field. */
+.ntp .ntp-l > .ntp-g:first-child > .ntp-lbl {
+  padding-top: 4px;
+}
+.ntp-o {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.ntp-o.on {
+  background: var(--ntp-on);
+}
+.ntp .ntp-o.cur {
+  font-weight: 600;
+}
+/* A name's figures are one width in both pickers, as the Inbox's page draws them (`.scr.pd *`, board9c.css, which leaves a
+   thread's page out). It is written its own way (`dir="auto"`), so a long one is cut at its own end in a right-to-left
+   app too, still beside its mark. */
+:is(.ntp-pn, .ntp-n) {
+  font-variant-numeric: tabular-nums;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+.ntp-n {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ntp-m {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.ntp .ntp-l .ntp-c {
+  width: 16px;
+  height: 16px;
+  margin-inline-end: -2px;
+  color: var(--u-text);
+}
+/* A search with no answer: its words stand where the marks stood, at each size (`.ntp` over it: a sheet clears every
+   paragraph's padding, unified.css). */
+.ntp .ntp-none {
+  margin: 0;
+  padding: 8px;
+  color: var(--u-text-2);
+  text-align: start;
+}
+
+/* A finger's (a tablet's popover, the phone's sheet): the pill a whole touch target, as every control the finger
+   presses is; the row 44px or more, its mark and its insets with it; no keyboard shortcut said (H-1). */
+@media (pointer: coarse) {
+  .ntp-pill {
+    height: 44px;
+    min-width: 44px;
+    padding-inline: 11px 14px;
+  }
+  .ntp-pill > .ntp-lead {
+    width: 22px;
+    height: 22px;
+  }
+  .ntp-pill > .ntp-lead > .ic.ic {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.8;
+  }
+  .ntp-s {
+    height: 44px;
+    padding-inline: 16px;
+  }
+  .ntp-s .u-kbd {
+    display: none;
+  }
+  .ntp .ntp-o {
+    height: 44px;
+    padding-inline: 10px;
+  }
+  .ntp :is(.ntp-lbl, .ntp-none) {
+    padding-inline: 10px;
+  }
+  .ntp .ntp-lead {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+  }
+  .ntp .ntp-lead.ntp-lead > .ntp-pic.ltr {
+    font-size: 12px;
+  }
+}
+
+/* The phone's head ends its own 6px from the edge: a long name's pill stops at the page's 16px gutter, as the sync's
+   words do when they stand after it (shell/sync.css). */
+html[data-u-at="phone"] .nt-who:not(:has(~ .sy-st:not([hidden]))) {
+  margin-inline-end: 10px;
+}
+/* The phone's pill: a finger's whole 44px, painted 36 inside it, its corners round for the painted part. */
+html[data-u-at="phone"] .ntp-pill {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 44px;
+  padding-inline: 8px 11px;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+  /* A page's bar gives its buttons its own face (unified.css), so the Inbox's name is the interface's weight: said for both. */
+  font: var(--u-t-ui);
+}
+html[data-u-at="phone"] .ntp-pill > .ntp-lead {
+  width: 20px;
+  height: 20px;
+}
+/* The phone's sheet: the marks on the sheet's own 16px edge, under its title and the field's start; the row in force
+   reaches 10px past them. The field stays put and the list alone scrolls, in whatever the keys leave, to the sheet's
+   foot: its last row clears the home indicator, the others pass under it. */
+html[data-u-at="phone"] .u-sheet.u-sheet-in.ntp-sheet {
+  padding-bottom: 0;
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.ntp-sheet > .u-sheet-b {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  padding-bottom: 0;
+  overflow: hidden;
+}
+/* Its title over the field's start in either direction (the kit's head says its insets by side, and the page its text). */
+html[data-u-at="phone"] .ntp-sheet > .u-sheet-h {
+  padding-inline: 16px 4px;
+}
+.ntp-sheet > .u-sheet-h > h2 {
+  text-align: start;
+}
+.ntp-sheet .ntp {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+.ntp-sheet .ntp-s {
+  height: 44px;
+  background: var(--u-ground);
+}
+.ntp-sheet .ntp-l {
+  --ntp-foot: max(12px, var(--u-safe-b));
+  max-height: calc(60vh + 8px);
+  margin: -8px -10px 0;
+  padding: 8px 0 var(--ntp-foot);
+  /* A row brought in sight stops short of the home indicator too. */
+  scroll-padding-block: 8px var(--ntp-foot);
+}
+.ntp-sheet .ntp .ntp-o {
+  height: 48px;
+  gap: 12px;
+  padding: 0 10px;
+  border-radius: var(--u-r-window);
+  font: 500 15px/20px var(--u-sans);
+}
+.ntp-sheet .ntp .ntp-o.cur {
+  font-weight: 600;
+}
+.ntp-sheet .ntp .ntp-lbl {
+  padding: 16px 10px 4px;
+}
+.ntp-sheet .ntp .ntp-none {
+  padding-inline: 10px;
+}
+.ntp-sheet .ntp .ntp-lead {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.ntp-sheet .ntp .ntp-lead > .ic.ic {
+  width: 16px;
+  height: 16px;
+}
+.ntp-sheet .ntp .ntp-lead.ntp-lead > .ntp-pic.ltr {
+  font-size: 13px;
+}
+.ntp-sheet .ntp .ntp-l .ntp-c {
+  width: 18px;
+  height: 18px;
+}
+
+/* Settings' rows reset their buttons: the pill keeps its ground there. */
+.us-row .us-row-e .oo-pill {
+  background: var(--u-panel);
+  color: var(--u-text);
+}
+.us-row .us-row-e .oo-pill:hover,
+.us-row .us-row-e .oo-pill.open {
+  background: var(--u-control);
+}
+
+/* A finger's: the pill is a whole touch target, as every control the finger presses is. */
+@media (pointer: coarse) {
+  .oo-pill {
+    height: 44px;
+    min-width: 44px;
+    padding: 0 14px 0 12px;
+  }
+}
+
+/* ---------- the chat's own recording (InAppChat.tsx, VoiceComposerBar): the bar takes the field's row, the words kept,
+   hidden; the field's well stays as it is, 44 tall, so nothing moves as a recording starts or ends */
+.iac-field.vcb-rec {
+  align-items: center;
+  padding: 0 6px;
+}
+.iac-field.vcb-rec.vcb-rec > :not(.vcb) {
+  display: none;
+}
+.iac-field.vcb-rec > .vcb > .ib:is(.vcb-cancel, .vcb-done) {
+  border-radius: var(--u-r-pill, 999px);
+}
+/* A finger: the bar's buttons are the well's whole height (44 each way); the tick is drawn inside its own as the chat's
+   Send is, 34 and 5px in from the well's end, so it stands where Send stood. */
+@media (pointer: coarse) {
+  .iac-field.vcb-rec {
+    padding: 0;
+  }
+  .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done.vcb-done {
+    padding: 5px;
+    background-clip: content-box;
+  }
+}
+/* A message sent while its spoken words are written down: the spoken mark and the word, in the bubble's own ink. All
+   spoken, it stands for the words to come: their size and their line, so the bubble keeps its height as they land.
+   Under typed words, a size down. */
+.iac-tx {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--u-t-read);
+  white-space: nowrap;
+}
+.iac-tx > .wvm {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.iac-tx:not(:first-child) {
+  margin-top: 2px;
+  font: var(--u-t-ui);
+}
+.iac-tx:not(:first-child) > .wvm {
+  width: 14px;
+  height: 14px;
+}

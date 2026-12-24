@@ -1,0 +1,72 @@
+#!/bin/sh
+# PID 1 of a node's Isolated VM (pill/docs/microvm.md). The root filesystem
+# (vda) is read only and shared by every VM; the VM's own overlay (vdb) takes
+# every write. The machine's folders come in over virtio-fs as
+# pill.shares=<tag>:<path in hex>,... and are mounted at the same paths.
+# With pill.net=1 the VM has a network device (eth0), configured by DHCP
+# from the machine's network process; without it, loopback only.
+# Last, the overlay becomes the root itself (pivot_root, not a chroot), and the
+# image's own root and the overlay's disk are no longer mounted anywhere.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+ip link set lo up
+
+# The overlay: blank on the first boot, made then.
+if ! blkid /dev/vdb >/dev/null 2>&1; then
+    mkfs.ext4 -q -F -L pill-overlay /dev/vdb
+fi
+mount -t ext4 /dev/vdb /mnt/overlay
+mkdir -p /mnt/overlay/upper /mnt/overlay/work
+mount -t overlay overlay -o lowerdir=/,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /mnt/root
+for d in proc sys dev; do mkdir -p /mnt/root/$d && mount --move /$d /mnt/root/$d; done
+mkdir -p /mnt/root/tmp && mount -t tmpfs tmpfs /mnt/root/tmp
+
+unhex() { printf '%s' "$1" | sed 's/../\\x&/g' | xargs -0 printf '%b'; }
+for arg in $(cat /mnt/root/proc/cmdline); do
+    case "$arg" in
+        pill.shares=*)
+            IFS=','
+            for share in ${arg#pill.shares=}; do
+                tag=${share%%:*}
+                path=$(unhex "${share#*:}")
+                mkdir -p "/mnt/root$path"
+                mount -t virtiofs "$tag" "/mnt/root$path" || echo "pill: share $tag did not mount" >&2
+            done
+            unset IFS
+            ;;
+    esac
+done
+
+# The network, in the root the VM writes to: udhcpc's script writes
+# resolv.conf there. One lease; the address stays as long as the VM runs.
+case " $(cat /mnt/root/proc/cmdline) " in
+    *" pill.net=1 "*)
+        if [ -e /sys/class/net/eth0 ] || [ -e /mnt/root/sys/class/net/eth0 ]; then
+            # udhcpc neither brings the link up nor gives up while it is
+            # down, and the guest agent starts only after it: up first, and
+            # never more than 15 seconds whatever happens.
+            chroot /mnt/root /sbin/ip link set eth0 up
+            chroot /mnt/root /usr/bin/timeout 15 /sbin/udhcpc -i eth0 -q -n -t 10 -T 1 -x hostname:pill >/dev/null 2>&1 \
+                || echo "pill: eth0 got no address" >&2
+        else
+            echo "pill: pill.net=1 but no eth0" >&2
+        fi
+        ;;
+esac
+
+# The overlay becomes `/`. Not by a chroot: Linux makes no user namespace for a
+# process in one, and an agent's own sandbox (bwrap) needs one. Nor by
+# switch_root, which only leaves an initramfs: the root here is a disk (vda).
+# `pivot_root . .` puts the old root on top of the new one, with no folder
+# needed for it, and `umount -l .` takes it away with all still mounted in it;
+# the overlay holds on to both its disks by itself. Where this fails the VM
+# does not run (PID 1 ends, and the kernel with it), rather than in a chroot.
+if ! { cd /mnt/root && pivot_root . . && umount -l . && cd /; }; then
+    echo "pill: the VM's own root could not be put in place" >&2
+    exit 1
+fi
+exec /usr/local/bin/pill-vm-guest --vsock 7421

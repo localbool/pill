@@ -1,0 +1,27 @@
+/target
+**/*.rs.bk
+# Local-only scratch space — holds signing/notary credentials, never commit.
+/ignore/
+*.pdb
+.DS_Store
+.env
+.env.local
+node_modules
+build/
+.agents
+.claude
+CLAUDE.md
+
+# local notes and scratch files
+/tmp/
+
+# What pill-release sign writes beside a changelog it signs in place
+pill/changelog/*.sig
+
+# The WebKit QA matrix's bundle (pill/client/app/test/webkit-qa/boat.sh), pulled back by its job
+/.webkit-qa-out/
+# pill-redpill-release's job_start fallback: its build script and output in the job's work folder
+/.pill-redpill-out/
+/.pill-redpill-job.sh
+# anomalyco/tear's local failure database (property-test counterexamples, replayed on the next run): never commit
+.tear-failures/

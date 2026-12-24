@@ -1,0 +1,24 @@
+# pill-krunfw: Pill's own guest kernel behind libkrunfw's ABI 6, for libkrun
+# v2.0.0 on Windows, which boots no external kernel file and loads
+# `libkrunfw.dll` instead (`../build-windows.sh` builds it as
+# pill_krunfw.dll and installs it under that name). std only.
+#
+# A workspace of its own, like pill-vm-krun beside it.
+
+[workspace]
+
+[package]
+name = "pill-krunfw"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pill_krunfw"
+crate-type = ["cdylib", "lib"]
+
+[profile.release]
+lto = "thin"
+panic = "abort"
+strip = "symbols"

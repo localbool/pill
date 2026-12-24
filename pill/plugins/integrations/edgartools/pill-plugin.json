@@ -1,0 +1,135 @@
+{
+  "spec": 1,
+  "id": "dev.pill.edgartools",
+  "name": "EdgarTools",
+  "display_name": "SEC Filings",
+  "aliases": [
+    "EDGAR",
+    "10-K",
+    "10-Q",
+    "8-K",
+    "13F",
+    "Form 4",
+    "XBRL"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Public company filings, financials and insider trades",
+  "about": "Pulls 10-K and 10-Q sections, financial statements, insider trades and 13F holdings straight from the SEC.",
+  "tags": [
+    "sec",
+    "edgar",
+    "filings",
+    "financials",
+    "investing",
+    "xbrl",
+    "earnings",
+    "annual-reports",
+    "companies",
+    "insider-trading"
+  ],
+  "setup_url": "https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data",
+  "setup_note": "No account needed. The SEC asks every client to say who it is: enter your name and email.",
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/dgunning/edgartools",
+  "binary_name": "edgartools",
+  "install": {
+    "strategy": "uv",
+    "version": "6.6.0",
+    "package_spec": "edgartools[ai]",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "edgartools",
+    "args": [
+      "mcp",
+      "--transport",
+      "stdio"
+    ],
+    "blocked_flags": [
+      { "flag": "--transport" },
+      { "flag": "--transpor" },
+      { "flag": "--transpo" },
+      { "flag": "--transp" },
+      { "flag": "--trans" },
+      { "flag": "--tran" },
+      { "flag": "--tra" },
+      { "flag": "--tr" },
+      { "flag": "--host" },
+      { "flag": "--hos" },
+      { "flag": "--ho" },
+      { "flag": "--port" },
+      { "flag": "--por" },
+      { "flag": "--po" },
+      { "flag": "--p" }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "config_dir_env": "EDGAR_LOCAL_DATA_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "fields": [
+      {
+        "name": "identity",
+        "label": "Your name and email",
+        "env": "EDGAR_IDENTITY",
+        "placeholder": "Jane Doe jane@example.com",
+        "hint": "Sent with every request, as the SEC's fair access rules ask. Not a sign-in.",
+        "pattern": "\\S.* \\S+@\\S+\\.\\S+",
+        "create_url": "https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data",
+        "create_label": "Read the SEC's fair access rules"
+      }
+    ],
+    "test_args": [
+      "--test"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "SEC EDGAR (read-only MCP): company profiles, 10-K/10-Q sections, XBRL financials, insider trades, fund holdings.",
+    "recommend_when": "Use for US public-company research: pull 10-K, 10-Q and 8-K sections, XBRL financial statements, insider trades (Form 4), 13F fund holdings and company facts straight from SEC EDGAR; read-only. Not for stock quotes or market prices.",
+    "capability_tags": [
+      "sec",
+      "filings",
+      "financials",
+      "insider-trading",
+      "funds",
+      "annual-reports",
+      "xbrl"
+    ],
+    "quick_examples": [
+      "edgar_company: profile and latest financials for AAPL",
+      "edgar_read: the risk factors section of MSFT's latest 10-K",
+      "edgar_ownership: recent insider transactions at NVDA"
+    ],
+    "safety_notes": [
+      "Public data, read-only. The SEC allows about 10 requests a second: batch lookups rather than looping over many companies at once."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "www.sec.gov",
+      "data.sec.gov",
+      "efts.sec.gov"
+    ]
+  }
+}

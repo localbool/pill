@@ -1,0 +1,88 @@
+# OpenBao: audit
+
+| | |
+|---|---|
+| Upstream | https://github.com/openbao/openbao (`bao`, Go; Linux Foundation fork of HashiCorp Vault) |
+| License | `MPL-2.0` |
+| Install | `github_release` v2.7.3 (latest at audit, 2026-11-19; commit `0439ef5812538733afb277b4445a54706edc1db7`) |
+| Sign-in | `session_vault`: the member's token, checked with `bao token lookup`, kept as `BAO_TOKEN` for 3600 s |
+| Audited | 2026-12-13, linux_amd64 build run in a sandbox (`--help`, `version`, `login`, `read`, `token lookup`; its `BAO_*`/`VAULT_*` variables read from the binary) |
+
+## Pinned artifacts
+
+Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's asset `digest` and OpenBao's own `checksums.txt` for v2.7.3 (signed: `checksums.txt.gpgsig`).
+
+| Platform | File | SHA-256 | Program |
+|---|---|---|---|
+| darwin_arm64 | `openbao_2.7.3_darwin_arm64.tar.gz` | `1189f85499b36c0134e8e6bf0bffe71dfe1b085ab5d223324a5bccc2a59d62f7` | `bao` (archive root) |
+| darwin_x86_64 | `openbao_2.7.3_darwin_amd64.tar.gz` | `fff61d45dd5ca7bbae8668fc07e9d6c7a6662e94e5cdf729b798a8cfcb3a8196` | `bao` (archive root) |
+| linux_x86_64 | `openbao_2.7.3_linux_amd64.tar.gz` | `131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd` | `bao` (archive root) |
+| linux_arm64 | `openbao_2.7.3_linux_arm64.tar.gz` | `b505b07af4206fdf0e81b747fcb7e9e63f2c2b05e26ead973cce62d0ed07d0e0` | `bao` (archive root) |
+
+## Checks
+
+- **TLS stays verified.** No `BAO_SKIP_VERIFY` / `VAULT_SKIP_VERIFY` (or
+  any other TLS-weakening variable) in `env_overrides`; the audit script
+  and Pill's manifest validator both refuse them. A private CA is the member's
+  `BAO_CACERT`, not something the manifest sets.
+- **Blocked:** `server`, `agent`, `proxy` (long-running listeners) and
+  `login` (plain `bao login` writes the token to the shared
+  `~/.vault-token` helper file, outside the profile).
+- **Token handling (host note for `unlock_args`).** Unlocking is
+  non-interactive: setup asks the member for a token (pill's native secret
+  prompt), the host passes it as `BAO_TOKEN` to
+  `bao token lookup -format=json` for that one call, and if the lookup
+  succeeds keeps the same token as the session's `BAO_TOKEN` for
+  `unlock_ttl_secs`. Nothing prompts and nothing is written to
+  `~/.vault-token`.
+- **Server address.** `BAO_ADDR` (and optional `BAO_NAMESPACE`) are
+  per-profile setup input in `secrets`. `permissions.network` is left
+  empty: the host is the member's own server, known only at setup.
+- **Telemetry and updates.** The CLI has neither.
+
+## Deviations and notes
+
+- Only token auth for now. Other methods (`userpass`, `oidc`, `ldap`) go
+  through `bao login -method=...`, which is blocked here because it writes
+  `~/.vault-token`; they need per-profile unlock arguments with
+  `-token-only -no-store`, which the contract cannot express yet.
+- `bao ssh` starts the local `ssh` program; left available, named here.
+
+## Sign-in sheet (2026-12-14)
+
+`address` (a `url` field) and `namespace` (optional) moved to `auth.fields` with the same variables (`BAO_ADDR`, `BAO_NAMESPACE`) over `session_vault`. The token stays the vault's (`BAO_TOKEN`).
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
+
+- `-address` (global)
+- `--address` (global)
+- `-agent-address` (global)
+- `--agent-address` (global)
+- `-tls-skip-verify` (global)
+- `--tls-skip-verify` (global)
+- `-autocomplete-install`, `--autocomplete-install`, `-autocomplete-uninstall`, `--autocomplete-uninstall` (global)
+- `-wrap-ttl`, `--wrap-ttl` (Read-only alone; see Read-only)
+- `-header`, `--header` (Read-only alone; see Read-only)
+
+Verified against the pinned OpenBao 2.7.3 binary: `-address` and `-tls-skip-verify` are global flags, and Go's flag package takes them with one dash or two, so both spellings are blocked. `-agent-address` is added with them: it, too, sends the token to another address. The autocomplete flags work after any command: `bao version -autocomplete-install` added a line to the real `~/.bashrc`, with `HOME` set elsewhere. The address comes from the profile's `BAO_ADDR`; TLS stays verified.
+
+## Read-only (2026-12-24)
+
+Before this, a profile kept at Read-only ran anything not blocked: with no `runtime.tier_subcommands.read_only`, Pill relied on the token itself being read-only, and nothing checks that it is. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+20 commands: `status`, `version`, `version-history`, `list`, `scan`, `secrets list`, `auth list`, `policy list`, `plugin list`, `plugin reload-status`, `namespace list`, `namespace scan`, `token capabilities`, `lease lookup`, `operator members`, `operator key-status`, `operator raft list-peers`, `operator raft autopilot state`, `operator raft autopilot get-config`, `path-help`.
+
+Read from the source at tag `v2.7.3` (`internal/command`) and run against a throwaway `bao server -dev` with the pinned linux_amd64 binary. `list` and `scan` take any path, and always send `list=true` or `scan=true`: a path with `../` or `?list=false` in it was still a list. The server's own lists that say more than names (OIDC clients, MFA methods, ACME keys) leave the secret out. A third-party plugin's list is that plugin's to keep clean.
+
+Left out:
+
+- **What prints a secret or a token.** `read`, `kv get` and `unwrap`. `token lookup` and `print token` print the token in use (`id`).
+- **`kv metadata get`.** Its path is joined, not checked: `kv metadata get -mount=secret -format=json ../../data/app` printed the secret itself.
+- **`kv list` and `kv scan`.** Before the list, each reads `sys/internal/ui/mounts/<path>` with the typed path or `-mount` in it, and `../` takes that read anywhere: `kv list -mount=../../../../kv1/app` printed the `path` field of a KV v1 secret. `list` and `scan` make no such read.
+- **`policy read`, `plugin info`, `namespace lookup`, `namespace seal-status` and the `pki` checks.** Each puts a typed name or mount into the address of a read, and a read can make something: `database/creds/<role>` creates a login.
+- **What writes.** `write`, `patch`, `delete`, the other `kv`, `token`, `lease`, `secrets`, `auth`, `policy`, `plugin`, `namespace`, `pki` and `transit` commands, and the other `operator` commands (`diagnose` and `validate-config` read the server's own machine, not the server).
+- `audit list` (`-detailed` prints each device's options), `debug` and `monitor` (server logs and captures, `debug` to a file), `policy fmt` (rewrites a file) and `ssh`.
+
+**`-wrap-ttl` and `-header` are blocked at Read-only.** `list -wrap-ttl=5m` makes the server mint a new token to hold the answer. `-header=x-vault-wrap-ttl=5m` did the same: the CLI refuses only headers spelled `X-Vault-`, in that case.

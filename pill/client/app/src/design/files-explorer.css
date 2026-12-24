@@ -1,0 +1,1374 @@
+/* Files (`files/Files.tsx`, `FilesRoot.tsx`, `Locations.tsx`, `Trouble.tsx`, `MidPath.tsx`, `GoTo.tsx`; the reader's pane is the
+   Deliverable Surface; spec 7.6). On the kit's tokens (`design/unified.css`). Every layout change inside the desktop frame
+   is decided by the pane, through the size container on the screen's root (`.fx`, spec 3.2; ruling 4), never by a
+   window query; the phone's values hang on the frame the shell decides (`html[data-u-at="phone"]`, spec 3.1). Also the
+   node a thread's file was read on, under its name in the file sheet (`.fsh-t`). */
+
+.fx {
+  container: fx / inline-size;
+  min-width: 0;
+  min-height: 0;
+}
+/* The pane, as Usage's (`usage2.css`, `.main.uu-host`): the kit's page fills it and its body scrolls, not the pane. Left
+   to the shell's `.main` (a grid whose rows start at the top and grow with what they hold, scrolling as a whole), the
+   page is only as tall as the folder's rows, and the reader beside them, whose body takes what is left, is drawn a few
+   pixels tall. The shell also names the pane's container for the screens it holds (`sidebar-ux.css`: `pane mn main`),
+   more specifically than `.fx` does: Files keeps its own name beside theirs, or every `@container fx` rule falls silent
+   and the reader drops under the list (test/files-reader-layout.test.mjs). */
+.bd .app.r27 > .main.fx {
+  container-name: pane mn main fx;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+/* The phone's frame is a flex box, not the desktop's grid: the pane grows to fill it, or it is as tall as its bar and
+   the file under the bar is drawn 0px tall. */
+.bd .app.r27.phn > .main.fx {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-height: 0;
+  padding: 0;
+}
+.fx-page {
+  height: 100%;
+}
+/* A file Expanded from Files: the pane is the file, one row that fills it (never a page's bar row, which drew the
+   file's canvas 0px tall). */
+.u-page.fx-page.dlv-page,
+.fx-page.dlv-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.fx .u-bar-tools .u-kbd,
+.fx-goto-b .u-kbd {
+  margin-inline-start: 4px;
+}
+/* No keyboard shortcut to show where nothing hovers (a tablet or a phone held by a finger): the keycaps of Go to file
+   and its key list go; a tablet with a trackpad and keys keeps them. */
+@media (any-hover: none) {
+  .fx .u-bar-tools .u-kbd,
+  .fx-goto-b .u-kbd,
+  .fx-g-keys {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------- a path cut in the middle (MidPath) */
+.u-mid {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.u-mid-h {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-mid-t {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fx-mono {
+  font: var(--u-t-code);
+  color: var(--u-text-2);
+}
+
+/* ---------------------------------------------------------------- the root */
+.fx-root {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.fx-machine {
+  justify-self: start;
+}
+/* The machine picker: the tap measure, 44px under a finger (3.4). */
+.fx-machine select {
+  min-height: var(--u-tap, 32px);
+}
+.fx-find-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.fx-find-pill:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+/* A row's mark starts under its section's name: the row's own 12px (its hover shape) hangs outside the words. */
+html[data-u-at="desk"] .fx-sec .u-list {
+  margin-inline: -12px;
+}
+.fx-sec {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.fx-locs {
+  display: grid;
+  gap: 2px;
+}
+.fx-loc {
+  min-width: 0;
+}
+/* A drive that just connected: its row arrives over 280ms (ruling 42). */
+.fx-loc[data-fresh="true"] {
+  animation: fx-in 280ms var(--u-ease-out, ease-out) both;
+}
+@keyframes fx-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.fx-perm,
+.fx-perm-in {
+  min-width: 0;
+}
+.fx-perm-in {
+  margin-inline-start: 32px;
+}
+.fx-when,
+.fx-g-e {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+/* A file somewhere else: where it is from, cut at 60% of the line while a path sits beside it, then the path. */
+.fx-far-s {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.fx-where-n {
+  flex: 0 1 auto;
+  max-width: 60%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-where-n[data-alone="true"] {
+  max-width: 100%;
+}
+.fx-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fx-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text);
+  text-align: start;
+  cursor: pointer;
+}
+.fx-card > .u-ic {
+  grid-row: span 2;
+  color: var(--u-text-2);
+}
+.fx-card:hover {
+  background: var(--u-hover);
+}
+.fx-card:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.fx-card-n {
+  overflow: hidden;
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-card-s {
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ---------------------------------------------------------------- the trouble block */
+.fx-block {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  max-width: var(--u-read);
+  padding: 24px 0;
+}
+.fx-block-i {
+  color: var(--u-text-2);
+}
+.fx-block-t {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  min-width: 0;
+}
+.fx-block h2 {
+  margin: 0;
+  font: var(--u-t-title);
+  color: var(--u-text);
+}
+.fx-block p {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.fx-word {
+  display: block;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* "Can't be read": the one place Files uses the fault colour, on its word alone. */
+.fx-word[data-fault="true"] {
+  color: var(--u-fault);
+}
+.fx-block-p {
+  max-width: 100%;
+}
+.fx-steps {
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.fx-steps li + li {
+  margin-top: 4px;
+}
+.fx-block-a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---------------------------------------------------------------- the folder */
+.fx-body {
+  min-height: 0;
+}
+.fx-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.fx-list {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--u-gutter) 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The list's own width, for its columns (below): beside the reader it is 300px and up, whatever the pane. */
+  container: fx-list / inline-size;
+}
+/* A narrow list (beside the reader in a 1024px window, an iPad in landscape): Name and a row's own actions take the
+   whole row; Size and Modified are the reader's to say (Review 1 P2-2). */
+@container fx-list (max-width: 460px) {
+  .fx-t .fx-sz,
+  .fx-t .fx-md {
+    display: none;
+  }
+}
+.fx-read {
+  display: grid;
+  /* The surface fills the reader: one row that stretches, never an auto row that leaves it its bar's height. */
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--u-rule);
+}
+/* The split opens at 680px of the pane (ruling 4; Hive, Step 3 of #10380): a 1024px window (699px of pane with the
+   sidebar open) splits, a 900px one (575px) does not: the reader beside the list. Under it, the reader takes the list's
+   place, and closing it gives the list back. */
+@container fx (min-width: 680px) {
+  .fx-split.on {
+    grid-template-columns: minmax(300px, 1fr) minmax(0, min(55.556%, calc(var(--u-read) + var(--u-gutter) * 2 + 1px)));
+  }
+}
+@container fx (max-width: 679.98px) {
+  .fx-split.on > .fx-list {
+    display: none;
+  }
+  .fx-split.on > .fx-read {
+    border-inline-start: 0;
+  }
+}
+
+/* the path bar: stuck at the top, the location button then the crumbs under its mount */
+.fx-path {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0 calc(var(--u-gutter) * -1);
+  padding: 8px var(--u-gutter);
+  background: var(--u-ground);
+}
+.fx-loc-b {
+  flex: none;
+  max-width: 240px;
+}
+.fx-loc-b > .one {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-crumbs {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  white-space: nowrap;
+}
+.fx-crumbs li {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+}
+.fx-crumbs li:last-child {
+  flex: 0 1 auto;
+}
+.fx-crumbs li > .u-ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.fx-crumb {
+  display: inline-block;
+  max-width: 220px;
+  height: var(--u-row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  line-height: var(--u-row);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button.fx-crumb:hover {
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.fx-crumb:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.fx-crumb[aria-current] {
+  max-width: 100%;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  line-height: var(--u-row);
+  cursor: default;
+}
+
+.fx-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+}
+.fx-find {
+  flex: 1 1 220px;
+}
+.fx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--u-row);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fx-pill:hover {
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.fx-pill[aria-pressed="true"] {
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.fx-pill:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.fx-quiet {
+  margin: 8px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+
+/* the desktop's rows: column heads, one-line rows (`--u-row`: 32px, 44px under a coarse pointer or on the phone) */
+.fx-t {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.fx-t thead th {
+  height: var(--u-row);
+  padding: 0;
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+.fx-t thead button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--u-row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.fx-t thead button:hover {
+  color: var(--u-text);
+}
+.fx-t thead button:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.fx-t thead th[aria-sort="ascending"],
+.fx-t thead th[aria-sort="descending"] {
+  color: var(--u-text);
+}
+.fx-dir {
+  transition: transform 0.12s ease;
+}
+.fx-dir.up {
+  transform: rotate(180deg);
+}
+.fx-t .fx-sz {
+  width: 88px;
+  text-align: end;
+}
+.fx-t .fx-md {
+  width: 128px;
+  text-align: end;
+}
+.fx-t thead :is(.fx-sz, .fx-md) button {
+  flex-direction: row-reverse;
+}
+.fx-t tbody th,
+.fx-t tbody td {
+  height: var(--u-row);
+  padding: 0;
+  font-weight: inherit;
+  text-align: start;
+}
+.fx-t tbody td {
+  padding: 0 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fx-t tbody td.fx-sz,
+.fx-t tbody td.fx-md {
+  text-align: end;
+}
+.fx-t .fx-n {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: var(--u-row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.fx-n > .ic,
+.fx-n > .u-ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.fx-n .one {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-t .fx-n:hover {
+  background: var(--u-step);
+}
+.fx-t .fx-n:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.fx-t tr[data-selected] .fx-n {
+  background: var(--u-step);
+  font: var(--u-t-name);
+}
+:is(.fx-t tr, .fx-rows li).dim .fx-n .one {
+  color: var(--u-text-2);
+}
+.fx-rows {
+  margin: 0;
+  padding: 0;
+}
+/* A row's own actions (Files Wave 3b): a file's Download and Show in Finder / Explorer / Files, a folder's Show in…, at
+   the end of the row's name cell, so they take none of the name's width until wanted (the list beside the reader is
+   300px). On the desktop they open on hover and on focus within the row (always reachable by Tab: a button with no
+   width still takes the focus, and the row then opens), and stay open on the row shown in the reader; under a finger
+   they are always open, 44px targets. */
+.fx-nc {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.fx-t .fx-nc > .fx-n {
+  flex: 1;
+  width: auto;
+}
+.fx-ras {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.fx-t .fx-ras {
+  max-width: 0;
+  overflow: hidden;
+}
+.fx-t tr:is(:hover, :focus-within, [data-selected]) .fx-ras,
+.fx-t .fx-ras:has([aria-busy="true"]) {
+  max-width: none;
+  padding-inline-start: 4px;
+}
+/* Beside the reader, with a mouse, the row shown there opens only on hover or focus like any other: the reader's More,
+   right beside it, holds Download and Show in… already, and the name keeps the room. */
+@media (any-hover: hover) and (pointer: fine) {
+  .fx-split.on .fx-t tr[data-selected]:not(:hover, :focus-within) .fx-ras:not(:has([aria-busy="true"])) {
+    max-width: 0;
+    padding-inline-start: 0;
+  }
+}
+.fx-ra {
+  width: var(--u-row);
+  height: var(--u-row);
+  border-radius: 8px;
+}
+.fx-ra:hover {
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.fx-ra:focus-visible,
+.fx-rm:focus-visible,
+.fx-reveal-b:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+/* Being shown or saved: the icon breathes until it answers. */
+:is(.fx-ra, .fx-reveal-b)[aria-busy="true"] > .u-ic {
+  animation: fx-busy 0.9s ease-in-out infinite alternate;
+}
+@keyframes fx-busy {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.fx-ra, .fx-reveal-b)[aria-busy="true"] > .u-ic {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+/* The phone's row: the row itself, then its one "More" button, outside it (never a button in a button). */
+.fx-rows .fx-li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.fx-rows .fx-li > .fx-n {
+  flex: 1;
+  min-width: 0;
+}
+.fx-rm {
+  flex: none;
+}
+/* The folder on screen, Show in…: at the path bar's end; its icon alone in a narrow pane. */
+.fx-reveal-b {
+  flex: none;
+  gap: 6px;
+}
+@container fx (max-width: 679.98px) {
+  .fx-reveal-w {
+    display: none;
+  }
+}
+/* Beside the reader the list is 300px and up: the icon alone, so the folder's own crumb keeps its name. */
+.fx-split.on .fx-reveal-w {
+  display: none;
+}
+.fx-morew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.fx-more {
+  justify-self: start;
+}
+.fx-moree {
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+
+/* ---------------------------------------------------------------- the reader: the unified reading column */
+/* A column: whatever is drawn above the file (the head, the switch, the notice) keeps its height, the file takes
+   the rest and scrolls inside it, and the phone's foot ends the column at the bottom of the screen, however long or
+   short the file is. */
+.fx-r {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.fx-r > * {
+  flex: none;
+}
+.fx-r-head {
+  display: grid;
+  gap: 4px;
+  padding: 12px var(--u-gutter) 12px;
+  border-bottom: 1px solid var(--u-rule);
+}
+.fx-r-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fx-r-name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-title);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  outline: 0;
+}
+.fx-r-facts {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.fx-node {
+  flex: none;
+  color: var(--u-text);
+  font-weight: 600;
+}
+.fx-r-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+.fx-r-modes {
+  padding: 8px var(--u-gutter) 0;
+}
+.fx-r-notice {
+  padding: 8px var(--u-gutter) 0;
+}
+.fx-r > .fx-r-body {
+  flex: 1 1 0;
+}
+.fx-r-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: 0;
+}
+.fx-r-body:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+/* One column of 760px (`--u-read`), centred in what the reader has. */
+.fx-col {
+  width: 100%;
+  max-width: calc(var(--u-read) + var(--u-gutter) * 2);
+  margin-inline: auto;
+  padding: 16px var(--u-gutter) 32px;
+}
+.fx-r-limit {
+  margin: 0 0 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.fx-r-all {
+  margin-top: 12px;
+}
+.fx-r-quiet {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 48px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: center;
+}
+.fx-r-quiet p {
+  margin: 0;
+}
+.fx-r .fvp {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  border-radius: 8px;
+}
+.fx-r .fvpdf {
+  width: 100%;
+  height: min(70vh, 900px);
+  border: 0;
+}
+.fvpdf {
+  width: 100%;
+  border: 0;
+}
+.fva {
+  display: block;
+  width: 100%;
+  margin-block: 16px;
+}
+/* The phone's file page: the body does not scroll itself; the reader's own body does. */
+.fx-r-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fx-r-page > .fx-r {
+  flex: 1 1 0;
+}
+/* The foot is the column's last part, never stuck over a track: no negative margins (the column has no padding to
+   undo) and no sticky. */
+html[data-u-at="phone"] .fx-r.phone > .u-phone-foot {
+  position: static;
+  margin-inline: 0;
+}
+
+/* the reader's switch, "Preview" and "Source" */
+.fx-seg,
+[data-slot="segmented-control"].fx-seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.fx-seg > :is(button, [data-slot="segmented-control-item"]) {
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--u-tap) - 4px);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fx-seg > :is(button, [data-slot="segmented-control-item"]):is([aria-pressed="true"], [aria-checked="true"]) {
+  background: var(--u-surf);
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.fx-seg > :is(button, [data-slot="segmented-control-item"]):focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- the phone */
+html[data-u-at="phone"] .fx-list {
+  padding: 0 0 24px;
+}
+/* A row's "More" (44px) keeps 8px from the screen's edge, as a row's own end does elsewhere on the phone (#36979 1c). */
+html[data-u-at="phone"] .fx-rows .fx-li {
+  padding-inline-end: 8px;
+}
+html[data-u-at="phone"] .fx-tools {
+  padding: 8px var(--u-gutter) 0;
+}
+html[data-u-at="phone"] .fx-quiet,
+html[data-u-at="phone"] .fx-morew,
+html[data-u-at="phone"] .fx-list > .fx-block,
+html[data-u-at="phone"] .fx-list > .u-fail,
+html[data-u-at="phone"] .fx-list > .u-sk {
+  margin-inline: var(--u-gutter);
+}
+html[data-u-at="phone"] .fx-who {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+}
+html[data-u-at="phone"] .fx-where-b {
+  display: inline-flex;
+  align-items: start;
+  justify-content: center;
+  max-width: 100%;
+  min-width: var(--u-tap);
+  /* 44 tall from the bar's top, over the folder's line under it, though it takes the name's one line: its words stay
+     where the name is, and a press anywhere on the name or its line opens where the folder is. */
+  min-height: var(--u-tap);
+  margin-bottom: calc(1lh - var(--u-tap));
+  /* Over the folder's line, which comes later and would otherwise take the press. */
+  position: relative;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+/* Its title clips nothing of it: the name ellipsizes in its own line (`.one`). */
+html[data-u-at="phone"] .fx-who > .u-bar-t {
+  overflow: visible;
+}
+html[data-u-at="phone"] .fx-where-b > .one {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-u-at="phone"] .fx-cards {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-u-at="phone"] .fx-perm-in {
+  margin-inline-start: 0;
+}
+html[data-u-at="phone"] .fx-r-head {
+  display: none;
+}
+html[data-u-at="phone"] .fx-col {
+  padding-bottom: calc(24px + var(--u-safe-b, env(safe-area-inset-bottom)));
+}
+html[data-u-at="phone"] .fx-where-sheet .fx-full {
+  display: flex;
+  margin-bottom: 12px;
+}
+/* a phone: Files is a row of Home's column in the drawer, not a stop on the rail that runs sideways along its top */
+.app.phn .rail .fxr {
+  display: none;
+}
+
+/* a finger, or a screen with nothing that hovers: nothing is hover-only (3.4). "Show in folder" stays in view, a 44px
+   target under a finger. The rows and controls above take their height from the kit's `--u-row` and `--u-tap`, which
+   grow under a coarse pointer. */
+@media (any-hover: none), (pointer: coarse) {
+  .fx-g-show {
+    opacity: 1;
+    width: var(--u-tap);
+    height: var(--u-tap);
+  }
+  .fx-ra {
+    width: var(--u-tap);
+    height: var(--u-tap);
+  }
+  .fx-t .fx-ras {
+    max-width: none;
+    padding-inline-start: 4px;
+  }
+  /* A crumb ("/", the folders in between, a short name) and a column's sort: 44 wide at least, its words centred, so
+     the chevron between crumbs and the next column never take its tap. */
+  .fx-crumb,
+  .fx-t thead button {
+    min-width: var(--u-tap);
+  }
+  .fx-crumb {
+    text-align: center;
+  }
+  .fx-t thead button {
+    justify-content: center;
+  }
+}
+
+/* ---------------------------------------------------------------- Go to file */
+/* Desktop: a palette 640px wide, 96px from the top, the one floating surface with a shadow. */
+.fx-goto {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  min-width: 0;
+  color: var(--u-text);
+}
+/* An iPad's keys up: where the visual viewport starts once panned (fixed to the window, not carried by `body`), and
+   no taller than what the keys leave (`--vv-top`, `--app-h`: shell/viewport.ts). */
+.fx-goto[data-at="desk"] {
+  top: calc(var(--vv-top, 0px) + 96px);
+  left: 50%;
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(var(--app-h, 100dvh) - 128px);
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--u-text) 12%, transparent); /* taste-skill-ignore: the palette's edge on the veil, as the search palette's (.pal) */
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+  box-shadow: var(--u-shadow-float);
+  overflow: hidden;
+  /* A panel's controls (the kit's `.u-on-panel`): on the ground's step the field, Search in, the chosen row and the
+     keycaps were the panel's own colour, and did not show. The phone's sheet is the ground and keeps the ground's. */
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --step: var(--u-control);
+}
+/* Phone: full screen with the keyboard up; the panel ends where the keyboard starts (set from the visual viewport). */
+.fx-goto[data-at="phone"] {
+  inset: 0;
+  background: var(--u-ground);
+}
+.fx-g {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  min-height: 0;
+  max-height: inherit;
+}
+/* The shell's visual-viewport height (`--app-h`, shell/viewport.ts): the sheet ends where the keyboard starts, and
+   starts where the visual viewport does once iOS has panned it (`--vv-top`: fixed to the window, it is not carried by
+   `body`). */
+.fx-goto[data-at="phone"] {
+  height: var(--app-h, min(100%, 100dvh));
+  top: var(--vv-top, 0px);
+  bottom: auto;
+}
+.fx-goto[data-at="phone"] .fx-g {
+  height: var(--app-h, min(100%, 100dvh));
+  padding-top: var(--u-safe-t, env(safe-area-inset-top));
+}
+.fx-g-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--u-rule);
+}
+.fx-goto[data-at="phone"] .fx-g-top {
+  padding: 8px var(--u-gutter);
+  border-bottom: 0;
+}
+.fx-g-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  height: 40px;
+  padding-block: 0;
+  padding-inline: 12px 6px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+}
+.fx-goto[data-at="phone"] .fx-g-field {
+  height: 44px;
+  padding-inline-end: 4px;
+}
+.fx-g-field:has(.fx-g-in:focus-visible) {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.fx-g-field > .u-ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.fx-g-in {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* Clear: 28px under a mouse, as the search palette's; on the phone drawn at 36px inside the 44px field, taking a press
+   over its whole height. */
+.fx-g-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+  transition: background-color var(--u-fast) linear, color var(--u-fast) linear;
+}
+@media (any-hover: hover) {
+  .fx-g-clear:hover {
+    background: color-mix(in srgb, var(--u-text) 8%, transparent);
+    color: var(--u-text);
+  }
+}
+.fx-goto[data-at="phone"] .fx-g-clear {
+  position: relative;
+  width: 36px;
+  height: 36px;
+}
+.fx-goto[data-at="phone"] .fx-g-clear::after {
+  content: "";
+  position: absolute;
+  inset: -4px -4px;
+}
+.fx-g-clear:focus-visible {
+  outline: 2px solid var(--u-text);
+}
+.fx-g-scope {
+  flex: none;
+  max-width: 180px;
+}
+.fx-goto[data-at="phone"] .fx-g-scope {
+  max-width: none;
+  padding: 0 var(--u-gutter) 8px;
+}
+/* The palette is drawn inside the old screens' scope (`.s10h`, GoTo.tsx), whose own `.sel` paints a pill of its own
+   (screens.css: a background, padding and a 24px height): under the shared Select's it showed as a rim round the pill
+   on the phone. Its wrapper is a box here, nothing painted; the select inside is the pill. */
+.fx-goto .fx-g-scope .sel.pd-sel.pd-sel {
+  height: auto;
+  padding: 0;
+  background: none;
+}
+/* That scope also lays a tap-height box over its `.sel` (screens.css), which took the press before the select under it,
+   and dims it on hover: neither here, so a press anywhere on the pill reaches the select. */
+.fx-goto .fx-g-scope .sel.pd-sel.pd-sel::after {
+  content: none;
+}
+.fx-goto .fx-g-scope .sel.pd-sel.pd-sel:hover {
+  opacity: 1;
+}
+/* Search in: the field's height and its step and hairline, a pill beside it on one line. Its colour alone: under a
+   finger the kit's pill clips its paint to inside a clear 4px edge (r5c-polish.css), which a `background` would undo. */
+.fx-goto .fx-g-scope .sel.pd-sel.pd-sel > select {
+  height: 40px;
+  background-color: var(--u-step);
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+}
+.fx-goto[data-at="phone"] .fx-g-scope .sel.pd-sel.pd-sel > select {
+  height: 44px;
+}
+/* A finger on the desktop frame (a tablet): the field and Search in grow to the tap height together, Search in painted
+   to its whole 44px beside the field rather than the kit's 36px pill inside it. */
+@media (pointer: coarse) {
+  .fx-goto[data-at="desk"] .fx-g-field,
+  .fx-goto[data-at="desk"] .fx-g-scope .sel.pd-sel.pd-sel > select {
+    height: 44px;
+  }
+  .fx-goto[data-at="desk"] .fx-g-field {
+    padding-inline-end: 4px;
+  }
+  /* Clear as on the phone: 36px drawn, a 44px press. */
+  .fx-goto[data-at="desk"] .fx-g-clear {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+  .fx-goto[data-at="desk"] .fx-g-clear::after {
+    content: "";
+    position: absolute;
+    inset: -4px -4px;
+  }
+  .fx-goto[data-at="desk"] .fx-g-scope .sel.pd-sel.pd-sel.pd-sel > select {
+    border-block-width: 0;
+    border-radius: var(--u-r-pill);
+  }
+}
+.fx-g-notes {
+  display: grid;
+  gap: 4px;
+  padding: 8px 16px 0;
+}
+.fx-g-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+}
+/* Nothing to list: one centred block in the palette (its icon in a small medallion, a title at the palette's measure,
+   what to do next under it), never a page's empty state against the body's start. */
+.fx-g-body > .u-empty {
+  justify-items: center;
+  gap: 6px;
+  max-width: 360px;
+  margin-inline: auto;
+  padding: 40px 24px;
+  text-align: center;
+}
+.fx-g-body > .u-empty > .u-ic {
+  box-sizing: content-box;
+  width: 18px;
+  height: 18px;
+  margin-bottom: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--u-step);
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+  color: var(--u-text-2);
+}
+.fx-g-body > .u-empty > h2 {
+  margin: 0;
+  font: 600 15px/22px var(--u-sans);
+  overflow-wrap: anywhere;
+}
+.fx-g-body > .u-empty > p {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.fx-g-body > .u-empty > .u-empty-a {
+  justify-content: center;
+  margin-top: 10px;
+}
+.fx-goto[data-at="phone"] .fx-g-body > .u-empty {
+  padding: 28px 20px;
+}
+.fx-g-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fx-g-h {
+  padding-block: 8px 4px;
+  padding-inline: 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.fx-g-hit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  padding-block: 0;
+  padding-inline: 0 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color var(--u-fast) linear;
+}
+.fx-g-hit[aria-selected="true"] {
+  background: var(--u-step);
+}
+.fx-g-open {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.fx-goto[data-at="phone"] .fx-g-open {
+  min-height: 56px;
+}
+.fx-g-open > .u-ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.fx-g-t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.fx-g-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-g-n b {
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.fx-g-s {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.fx-g-show {
+  flex: none;
+  opacity: 0;
+}
+.fx-g-hit:is(:hover, [aria-selected="true"]) .fx-g-show {
+  opacity: 1;
+}
+.fx-g-cut {
+  padding: 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.fx-g-trouble {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px 4px;
+}
+.fx-g-trouble > .u-ic {
+  color: var(--u-text-2);
+}
+.fx-g-trouble-t {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+.fx-g-trouble-t p {
+  margin: 0;
+  font: var(--u-t-ui);
+}
+.fx-g-trouble-n {
+  font: var(--u-t-name) !important;
+}
+.fx-g-trouble[data-fault="true"] .fx-g-trouble-n {
+  color: var(--u-fault);
+}
+.fx-g-trouble-a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.fx-g-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--u-rule);
+  background: color-mix(in srgb, var(--u-ink) 28%, transparent);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* The key list sits a step below the panel in both themes: in Paper a faint shade of ink, never the keycaps' step. */
+html[data-mode="paper"] .fx-g-keys,
+.pd[data-mode="paper"] .fx-g-keys {
+  background: color-mix(in srgb, var(--u-ink) 4%, transparent);
+}
+html[data-mode="paper"] .pd[data-mode="ink"] .fx-g-keys {
+  background: color-mix(in srgb, var(--u-ink) 28%, transparent);
+}
+.fx-g-keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* The keycaps on the panel's step, each with its hairline: a key, not a word. */
+.fx-g-keys .u-kbd > span {
+  background: var(--u-step);
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+}
+.fx-g-esc {
+  margin-inline-start: auto;
+}
+/* No key list where nothing hovers (a tablet under a finger), said again after the list's own `display` above: the
+   rule at the top of this sheet comes before it, and lost to it. */
+@media (any-hover: none) {
+  .fx-g-keys {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-dir {
+    transition: none;
+  }
+  .fx-loc[data-fresh="true"] {
+    animation: none;
+  }
+}

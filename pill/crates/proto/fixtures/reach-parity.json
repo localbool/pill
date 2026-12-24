@@ -1,0 +1,47 @@
+{
+  "about": "One reach rule, read by the record (pill-proto rows.rs) and by the device (client/sync reach.ts). Every case is checked by both sides.",
+  "compartments": [
+    { "id": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01", "name": "Sealed", "sealed": true },
+    { "id": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F02", "name": "Open", "sealed": false }
+  ],
+  "projects": [
+    { "id": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "name": "A" },
+    { "id": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "name": "B", "compartment": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "id": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "name": "D", "compartment": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F02" }
+  ],
+  "threads": [
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F02", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F03", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F02", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F04", "project": null, "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "as": "handoff" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F05", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F04", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F07", "project": null, "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F02", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F08", "project": null, "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F99", "as": "helper" }, "reply_on": { "channel": "iMessage", "to": { "kind": "phone", "address": "+10000000000" } } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F09", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F98", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0A", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F97", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0B", "project": null, "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0A", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0C", "project": null, "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0D", "as": "helper" } },
+    { "id": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0D", "project": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "parent": { "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F96", "as": "handoff" } }
+  ],
+  "cases": [
+    { "why": "a root in an open project: everywhere reaches it", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "reach": {}, "covers": true, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": null },
+    { "why": "A -> B (sealed) -> A: the sealed middle is never skipped", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F03", "reach": {}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "why": "A -> B (sealed) -> A: naming the sealed compartment alone leaves A out", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F03", "reach": { "projects": { "kind": "compartments", "compartments": ["cmp_01ARZ3NDEKTSV4RRFFQ69G5F01"] }, "threads": { "kind": "none" } }, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "why": "A -> B (sealed) -> A: naming both projects covers every side", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F03", "reach": { "projects": { "kind": "only", "projects": ["prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "prj_01ARZ3NDEKTSV4RRFFQ69G5F02"] }, "threads": { "kind": "none" } }, "covers": true, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "why": "A -> B (sealed) -> none: a helper outside projects is its nearest parent's work", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F07", "reach": {}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "why": "A -> B (sealed) -> none: covered when B and A are both named", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F07", "reach": { "projects": { "kind": "only", "projects": ["prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "prj_01ARZ3NDEKTSV4RRFFQ69G5F02"] }, "threads": { "kind": "none" } }, "covers": true, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    { "why": "A -> none -> D (open): everywhere reaches it", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F05", "reach": {}, "covers": true, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "blocker": null },
+    { "why": "A -> none -> D (open): naming only D's compartment leaves the root out", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F05", "reach": { "projects": { "kind": "compartments", "compartments": ["cmp_01ARZ3NDEKTSV4RRFFQ69G5F02"] }, "threads": { "kind": "none" } }, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "blocker": null },
+    { "why": "A -> none -> D (open): a thread reach naming the root reaches the open chain", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F05", "reach": { "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": ["thr_01ARZ3NDEKTSV4RRFFQ69G5F01"] } }, "covers": true, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "blocker": null },
+    { "why": "A -> B (sealed): a thread reach naming the root never reaches into a sealed side", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F03", "reach": { "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": ["thr_01ARZ3NDEKTSV4RRFFQ69G5F01"] } }, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01" },
+    {"why": "none -> missing: a parent that cannot be found is a sealed root nothing reaches", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F08", "reach": {}, "covers": false, "own": null, "blocker": null},
+    {"why": "none -> missing: a thread reach naming the missing root never reaches it", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F08", "reach": {"projects": {"kind": "none"}, "threads": {"kind": "only", "threads": ["thr_01ARZ3NDEKTSV4RRFFQ69G5F99"]}}, "covers": false, "own": null, "blocker": null},
+    {"why": "none -> missing: a thread reach naming the thread itself never reaches it", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F08", "reach": {"projects": {"kind": "all"}, "threads": {"kind": "only", "threads": ["thr_01ARZ3NDEKTSV4RRFFQ69G5F08"]}}, "covers": false, "own": null, "blocker": null},
+    {"why": "none -> missing: a line the thread replies on never reaches it", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F08", "reach": {"projects": {"kind": "none"}, "threads": {"kind": "all_outside"}, "lines": ["iMessage"]}, "covers": false, "own": null, "blocker": null},
+    {"why": "D (open) -> missing: an open project's thread under a missing parent is not reached", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F09", "reach": {}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "blocker": null},
+    {"why": "D (open) -> missing: naming D alone leaves the missing root out", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F09", "reach": {"projects": {"kind": "only", "projects": ["prj_01ARZ3NDEKTSV4RRFFQ69G5F03"]}, "threads": {"kind": "all_outside"}}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F03", "blocker": null},
+    {"why": "B (sealed) -> missing: naming B's compartment leaves the missing root out", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0A", "reach": {"projects": {"kind": "compartments", "compartments": ["cmp_01ARZ3NDEKTSV4RRFFQ69G5F01"]}, "threads": {"kind": "all_outside"}}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01"},
+    {"why": "none -> B (sealed) -> missing: a helper of a thread whose parent is missing is not reached", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0B", "reach": {"projects": {"kind": "compartments", "compartments": ["cmp_01ARZ3NDEKTSV4RRFFQ69G5F01"]}, "threads": {"kind": "all_outside"}}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F02", "blocker": "cmp_01ARZ3NDEKTSV4RRFFQ69G5F01"},
+    {"why": "none -> A (open) -> missing: everywhere never reaches past a missing parent", "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F0C", "reach": {}, "covers": false, "own": "prj_01ARZ3NDEKTSV4RRFFQ69G5F01", "blocker": null}
+  ]
+}

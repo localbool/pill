@@ -1,0 +1,30 @@
+[package]
+name = "pill-shim"
+description = "A tiny supervisor that owns one long-lived process, keeps its last output in a bounded ring, and lets a node re-attach to it over a Unix socket (a named pipe on Windows) after the node restarts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-shim"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+# The Windows shim's named pipes, pseudo-console, Job and private files; lean
+# (no tokio): the shim never runs async code.
+pill-platform = { path = "../platform", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The Windows tests' process checks (`OpenProcess`, a ToolHelp snapshot of
+# children): no `tasklist` or WMI, which a network logon may not reach.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }

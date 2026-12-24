@@ -1,0 +1,122 @@
+{
+  "spec": 1,
+  "id": "dev.pill.ramp",
+  "name": "Ramp",
+  "aliases": [
+    "corporate cards",
+    "expense management",
+    "spend management"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Company cards, spend, bills and approvals",
+  "about": "Reviews card spend, bills, vendors and reimbursements, and handles approvals, receipts and memos.",
+  "tags": [
+    "ramp",
+    "cards",
+    "spend",
+    "expenses",
+    "reimbursements",
+    "vendors",
+    "approvals",
+    "receipts",
+    "memos",
+    "procurement",
+    "travel"
+  ],
+  "setup_url": "https://docs.ramp.com/developer-api/v1/guides/ramp-mcp-remote",
+  "setup_note": "Sign in to Ramp, choose Read-only or Full access on Ramp's screen to match this profile's level, then paste the address the browser lands on.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Ramp in the browser."
+    },
+    {
+      "text": "On Ramp's screen, choose Read-only for a Read-only profile, or Full access for a Standard one, and approve."
+    },
+    {
+      "text": "The browser then lands on a local address that does not load. Copy that whole address from the address bar and paste it back into Pill."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Ramp runs this server itself. What an agent reads or changes through it is sent to Ramp, as it would be from Ramp's own apps."
+    },
+    {
+      "title": "Reconnect every 30 days",
+      "text": "Ramp ends each connection 30 days after sign-in. Sign in again from this profile to renew it."
+    },
+    {
+      "title": "Approvals can pay bills",
+      "text": "An approver's connection can approve or reject transactions, reimbursements, bills and requests, and approving a bill can send it to payment. Choose Read-only on Ramp's screen where that isn't wanted."
+    },
+    {
+      "title": "Sign-in stays on this computer",
+      "text": "Ramp lets only addresses it has approved receive a sign-in, so Pill uses a local one and asks you to paste it back. Using a different address takes a request to Ramp to add it to its list."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.ramp.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "redirect_uri": "http://127.0.0.1:51131/",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Ramp (hosted): review card spend, bills, vendors and reimbursements; handle approvals, receipts and memos.",
+    "recommend_when": "Use when the member's company runs spend on Ramp: card transactions, bills, vendors, reimbursements, budgets, travel and approvals waiting on them, plus receipts and memos. Not for bank balances (Mercury) or the general ledger (Xero, QuickBooks).",
+    "capability_tags": [
+      "spend",
+      "cards",
+      "bills",
+      "reimbursements",
+      "approvals"
+    ],
+    "quick_examples": [
+      "top software vendors by card spend this quarter",
+      "open bills from a vendor and their due dates",
+      "transactions from the last 14 days missing a receipt or memo"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Ramp.",
+      "Approving a bill can send it to payment, and approvals, rejections and card locks act as the signed-in person: show what will change and confirm first.",
+      "Ramp ends the connection 30 days after sign-in: when tools start failing to authenticate, ask the member to sign in again rather than retrying."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.ramp.com",
+      "api.ramp.com"
+    ]
+  }
+}

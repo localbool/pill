@@ -1,0 +1,261 @@
+// Integrations Wave B, Surface D (INTEGRATIONS_UNIFIED_SPEC 8): the setup card an agent's suggestion becomes in its
+// thread, and the access request in its thread and in Inbox. No page: the thread's reading of a call is read from
+// `thread/blocks`, the cards' pure parts from their sources (a `.tsx` module compiled with its JSX and its imports
+// stood in for), and what the cards say and send from the source text.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+import { SYNC_FRAMES, load } from "./ts.mjs";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+/** Code alone: no comment says what the screen says. */
+const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+
+/** Anything: callable, any property, iterable. */
+const stub = new Proxy(function () {}, {
+  get: (_, k) => (k === Symbol.iterator ? function* () { yield stub; yield stub; } : k === Symbol.toPrimitive ? () => "" : stub),
+  apply: () => stub,
+  construct: () => stub,
+});
+
+/** Imports `src/<rel>.tsx` with no page: its JSX draws nothing and every import is stood in for but those in `real`. */
+async function loadTsx(rel, real = {}) {
+  const js = ts.transpileModule(source(`${rel}.tsx`), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
+  }).outputText;
+  const deps = `__intd_${Math.random().toString(36).slice(2)}`;
+  globalThis[deps] = { real, stub };
+  const body = js
+    .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
+      const list = names.split(",").map((n) => n.trim()).filter(Boolean).map((n) => n.replace(/\s+as\s+/, ": "));
+      return `const { ${list.join(", ")} } = new Proxy(globalThis.${deps}.real[${JSON.stringify(spec)}] ?? {}, { get: (t, k) => (k in t ? t[k] : globalThis.${deps}.stub) });`;
+    });
+  assert.doesNotMatch(body, /^import\s/m, `an import of ${rel} was not stood in for`);
+  const out = join(mkdtempSync(join(tmpdir(), "pill-intd-")), `${rel.replaceAll("/", "__")}.mjs`);
+  writeFileSync(out, `const __h = () => null; const __F = () => null;\n${body}`);
+  return import(pathToFileURL(out).href);
+}
+
+const B = await load("thread/blocks", SYNC_FRAMES);
+const S = await loadTsx("settings/integrations/ThreadSuggestCard");
+const R = await loadTsx("settings/integrations/AccessRequestCard");
+
+const start = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "started", harness: "claude-code", model: "opus" } });
+const end = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "ended", outcome: "completed" } });
+const act = (seq, label, state = "done", block = seq) => ({ seq, at: seq, block, entry: { kind: "action", label, state } });
+const words = (seq, text) => ({ seq, at: seq, block: seq, entry: { kind: "text", text } });
+
+test("blocks: a suggestion's call stays in its run and its card stands after it, where the agent asked", () => {
+  const turns = B.read([start(1), act(2, "Read the deploy log"), act(3, "Suggested integrations"), act(4, "Ran the tests"), words(5, "Done."), end(6)]);
+  const ag = turns.find((t) => t.kind === "ag");
+  assert.deepEqual(ag.blocks.map((b) => b.kind), ["work", "integration_suggest", "work", "text"]);
+  const card = ag.blocks[1];
+  assert.equal(card.seq, 3);
+  assert.equal(card.key, "i3");
+  assert.equal(card.entry, null);
+  // The call is still a line of the run before it: "Ran 2 actions".
+  assert.equal(ag.blocks[0].items.length, 2);
+});
+
+test("blocks: a call said again (it returned) changes its card in place, never draws a second", () => {
+  const turns = B.read([start(1), act(2, "Suggested integrations", "running", 2), act(3, "Suggested integrations", "done", 2), end(4)]);
+  const cards = turns.find((t) => t.kind === "ag").blocks.filter((b) => b.kind === "integration_suggest");
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].state, "done");
+  assert.equal(cards[0].seq, 3);
+});
+
+test("blocks: a request for access is its own block; the tool's raw name is read where no label came", () => {
+  const turns = B.read([start(1), act(2, "Asked for an integration"), act(3, "pill: integration_suggest"), end(4)]);
+  const kinds = turns.find((t) => t.kind === "ag").blocks.map((b) => b.kind);
+  assert.deepEqual(kinds, ["work", "integration_request", "work", "integration_suggest"]);
+  assert.equal(B.integrationCardOf("Suggested integrations"), "integration_suggest");
+  assert.equal(B.integrationCardOf("pill: integration_request_access"), "integration_request");
+  assert.equal(B.integrationCardOf("Ran an integration"), null);
+  assert.equal(B.integrationCardOf("my_integration_suggestions"), null);
+});
+
+test("blocks: an entry the hub writes (`integration_suggest`) is a card with what it says", () => {
+  const e = { kind: "integration_suggest", key: "k1", integrations: ["sentry", "betterstack"], reason: "To read the errors", state: "open", connected: [] };
+  const turns = B.read([start(1), { seq: 2, at: 2, block: 2, entry: e }, end(3)]);
+  const card = turns.find((t) => t.kind === "ag").blocks[0];
+  assert.equal(card.kind, "integration_suggest");
+  assert.equal(card.entry, e);
+});
+
+test("blocks: a card is never what the turn is doing now (the live end reads the run of work)", () => {
+  assert.equal(B.isFlowLine({ kind: "integration_suggest" }), true);
+  assert.equal(B.isFlowLine({ kind: "integration_request" }), true);
+  const turns = B.read([start(1), act(2, "Read a file", "running"), act(3, "Suggested integrations", "running")]);
+  const ag = turns.find((t) => t.kind === "ag");
+  assert.equal(B.lastActive(ag).kind, "work");
+});
+
+test("the suggestion: read from the entry, or from the call's task and what it returned", () => {
+  assert.deepEqual(S.readSuggestion({ integrations: ["sentry", { id: "betterstack" }], reason: "Why", state: "dismissed", connected: ["sentry", "other"] }, null), {
+    integrations: ["sentry", "betterstack"],
+    connected: ["sentry"],
+    reason: "Why",
+    state: "dismissed",
+  });
+  const detail = {
+    input: { task: "read the checkout errors" },
+    output: JSON.stringify({ suggestions: [{ id: "sentry", connected: false }, { id: "github", connected: true }, { id: "betterstack", connected: false }] }),
+  };
+  // The hub's ranked list: the best one not connected alone; the agent's own named ones are all offered (above).
+  assert.deepEqual(S.readSuggestion(null, detail), { integrations: ["sentry"], connected: [], reason: "read the checkout errors", state: "open" });
+  // Every one connected already: the card says so.
+  const all = { input: { task: "x" }, output: { suggestions: [{ id: "github", connected: true }] } };
+  assert.deepEqual(S.readSuggestion(null, all), { integrations: ["github"], connected: ["github"], reason: "x", state: "open" });
+  // Nothing returned, nothing drawn.
+  assert.equal(S.readSuggestion(null, { input: { task: "x" }, output: "" }), null);
+  assert.equal(S.readSuggestion(null, null), null);
+  assert.equal(S.readSuggestion({ integrations: [] }, null), null);
+  // Words with JSON in them.
+  assert.deepEqual(S.answerOf('result: {"suggestions":[]}'), { suggestions: [] });
+});
+
+test("the setup card's words: its question, its buttons, its first line", () => {
+  assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }]), "Connect Sentry?");
+  assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }, { name: "Better Stack", auth: "api_key_guided" }]), "Connect Sentry or Better Stack?");
+  assert.equal(S.askOf([{ name: "jq", auth: "none" }]), "Set up jq?");
+  assert.equal(S.either(["A", "B", "C"]), "A, B or C");
+  assert.equal(S.verb({ auth: "none" }), "Set up");
+  assert.equal(S.verb({ auth: "device_code" }), "Connect");
+  assert.equal(S.metaOf("Atlas", false), "Suggested integration, for Atlas");
+  assert.equal(S.metaOf("Atlas", true), "For Atlas");
+  assert.equal(S.metaOf("", false), "Suggested integration");
+  assert.equal(S.metaOf("", true), "");
+  assert.equal(S.keptKey("thr_1", "i3"), "pill.int-suggest.thr_1.i3");
+});
+
+test("where a thread runs: its machine, or a sandbox", () => {
+  assert.deepEqual(S.runsWhere({ node: "n1" }, { id: "n1" }), { node: "n1", sandbox: false });
+  assert.deepEqual(S.runsWhere({ node: "n2" }, { id: "n2", sandbox: "e2b" }), { node: "", sandbox: true });
+  assert.deepEqual(S.runsWhere({ target: "vm:n1" }, null), { node: "", sandbox: true });
+  assert.deepEqual(S.runsWhere({ target: "node:n3" }, null), { node: "n3", sandbox: false });
+  assert.deepEqual(S.runsWhere(null, null), { node: "", sandbox: false });
+});
+
+test("the setup card: Connect opens the sheet in place, for the thread's project; Not now folds it", () => {
+  const src = code("settings/integrations/ThreadSuggestCard.tsx");
+  assert.match(src, /openSetup\(\{\s*integration: x\.id,\s*project: projectId\(\) \|\| undefined,\s*thread: props\.thread,\s*remote: w\.remote,/);
+  assert.ok(src.includes('class="ue-card u-on-panel um-int-card"') && src.includes('data-kind="integration_suggest"'));
+  assert.ok(src.includes('class="ue-kids um-int-made"') && src.includes('class="ue-kid"'));
+  assert.ok(src.includes("Not now") && src.includes('"Connected"') && src.includes('"Suggested integration"'));
+  assert.ok(src.includes('state: "dismissed", open: false'), "Not now folds the card and keeps it folded");
+  // Not now tells the agent no, as a message of the member's in the thread (8.1), through api.ts.
+  assert.match(src, /declineSuggestion\(props\.thread, either\(off\(\)\.map\(\(x\) => x\.name\)\)\)/);
+  const api = code("settings/integrations/api.ts");
+  assert.ok(api.includes('call("thread.send", { thread, text: notNowSays(names) })'));
+  assert.ok(api.includes("Not now. Carry on without ${names}, and don't suggest it again."));
+  // A record (ruling 13), with one exception (Wave 2C, itm_01MACQPEW11Z32P18T5JZ460FE): a connection is said Connected
+  // only once it is ready (Settings' own `readyHealth`); one made from this card stays the record's word.
+  assert.match(src, /splitCard\(all\(\), connected\(\), new Set\(\(kept\(\)\.made \?\? \[\]\)\.map\(\(x\) => x\.id\)\)/);
+  assert.equal((src.match(/health\(/g) ?? []).length, 1, "health is read once, for whether it is ready");
+  assert.ok(!/localStorage[\s\S]{0,200}(secret|token|account)/i.test(src), "nothing secret is kept");
+});
+
+test("the access request's words, from the record", () => {
+  const projects = [{ id: "prj_a", name: "Atlas" }];
+  assert.equal(R.placeWord({ kind: "project", project: "prj_a" }, projects), "Atlas");
+  assert.equal(R.placeWord({ kind: "home" }, projects), "Personal & Home");
+  assert.equal(R.requestTitle("Atlas", "GitHub", "Personal"), "Let Atlas use GitHub's Personal profile");
+  assert.equal(R.requestTitle("Atlas", "GitLab", null), "Let Atlas use GitLab");
+  assert.equal(R.answerWord("grant_to_project", "Atlas"), "Grant to Atlas");
+  assert.equal(R.answerWord("grant_to_project", "Personal & Home"), "Grant to Personal & Home");
+  assert.equal(R.answerWord("allow_once", "Atlas"), "Allow once");
+  assert.equal(R.answerWord("deny", "Atlas"), "Deny");
+  assert.deepEqual([...R.DECISIONS], ["grant_to_project", "allow_once", "deny"]);
+  assert.equal(R.answerSays("grant_to_project", "Atlas", "read_only", "Workhorse"), "Every thread in Atlas can read with it from now on.");
+  assert.equal(R.answerSays("allow_once", "Atlas", "read_only", "Workhorse"), "This thread only.");
+  assert.equal(R.answerSays("deny", "Atlas", "read_only", "Workhorse"), "Workhorse carries on without it.");
+  assert.equal(R.profileSays({ name: "Personal", account_label: "okafor-at-home" }), "Personal, okafor-at-home");
+  assert.equal(R.profileSays(null), "Every profile");
+  assert.equal(R.onlyOnSays("Studio"), "Off, Studio only");
+  assert.equal(R.onlyOnSays(""), "Off", "its machine not listed: never named");
+  assert.equal(R.isAccessRequestId("irq_01ABC"), true);
+  assert.equal(R.isAccessRequestId("ask_01ABC"), false);
+});
+
+test("each request stands at the call that made it; one with no call is loose", () => {
+  const calls = [{ key: "i2", at: 2000 }, { key: "i9", at: 9000 }];
+  const rows = [{ id: "irq_b", created_at: 9100 }, { id: "irq_a", created_at: 2100 }, { id: "irq_c", created_at: 9200 }];
+  const placed = R.placeRequests(calls, rows);
+  assert.equal(placed.at.get("i2"), "irq_a");
+  assert.equal(placed.at.get("i9"), "irq_b");
+  assert.deepEqual(placed.loose, ["irq_c"]);
+  assert.deepEqual(R.placeRequests([], [{ id: "irq_x", created_at: 5 }]).loose, ["irq_x"]);
+});
+
+test("Inbox lists the open requests, under its place", () => {
+  const rows = [
+    { id: "irq_1", place: { kind: "project", project: "prj_a" }, state: "open", blocking: false },
+    { id: "irq_2", place: { kind: "home" }, state: "open", blocking: true },
+    { id: "irq_3", place: { kind: "project", project: "prj_a" }, state: "answered" },
+  ];
+  const ids = (xs) => xs.map((r) => r.id);
+  assert.deepEqual(ids(R.inboxRequests(rows, null)), ["irq_1", "irq_2"]);
+  assert.deepEqual(ids(R.inboxRequests(rows, "prj_a")), ["irq_1"]);
+  assert.deepEqual(ids(R.inboxRequests(rows, "prj_b")), []);
+  assert.equal(R.inboxRequests.length, 2, "no filter picks left to pass: the place is the only scope");
+});
+
+test("the access request card: three answers of its own, no Dismiss beside Deny (Ruling 2)", () => {
+  const src = code("settings/integrations/AccessRequestCard.tsx");
+  assert.ok(!/Dismiss/.test(src), "no Dismiss");
+  // Owner (20 Dec 2026): an open request says no mode word, never "In the background" nor "Waiting on you" (the thread's
+  // head says it); once answered its head says "Answered". Its `data-mode` still carries the mode.
+  assert.ok(!src.includes("In the background"), "never In the background");
+  assert.ok(!src.includes("Waiting on you"), "never Waiting on you");
+  assert.ok(!/\bue-card-m\b|\bue-card-2\b|\bword\(\)/.test(src), "no mode chip");
+  assert.ok(/<Show when=\{!open\(\)\}>\s*<span class="ue-card-s">Answered<\/span>\s*<\/Show>/.test(src), "Answered, once answered");
+  assert.ok(src.includes('data-mode={open() ? (r().blocking ? "you" : "background") : undefined}'), "the mode, as data-mode");
+  for (const w of ["Grant to ${place}", '"Allow once"', '"Deny"', '"This thread only."', "Asked you: ", "Answered", "You answered", '"Every profile"', "Question for you"]) assert.ok(src.includes(w), w);
+  assert.ok(src.includes('class="u-facts um-int-asked"'), "the facts, on the kit's dl");
+  assert.ok(src.includes('class="ue-kids um-int-made"'), "after a grant, a row to Settings");
+  assert.ok(src.includes("resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) })"), "answered through the one call");
+  assert.ok(src.includes("<dt>Other machines</dt>"), "Ruling 36: a fact, never a sentence");
+  assert.ok(src.includes("useAccessRequest(id)"), "Inbox and its thread draw the same row");
+});
+
+test("Surface D's words: Inbox never Needs you, no mid-dot, no raw password field", () => {
+  for (const f of ["settings/integrations/ThreadSuggestCard.tsx", "settings/integrations/AccessRequestCard.tsx", "design/integrations.css"]) {
+    const s = source(f);
+    assert.ok(!s.includes("·") && !s.includes("&middot;"), `${f}: no mid-dot`);
+    assert.ok(!/Needs you/.test(s), `${f}: Inbox, never Needs you`);
+    assert.ok(!/type="password"/.test(s), f);
+    assert.ok(!/orange/i.test(s), f);
+    if (f.endsWith(".tsx")) assert.ok(!/\bNode\b/.test(code(f)), `${f}: Machine, never Node`);
+  }
+  const card = code("settings/integrations/AccessRequestCard.tsx");
+  // Back returns to where the request was opened from (its thread's card), else to Inbox, and says which.
+  assert.ok(card.includes("backToList()") && card.includes("goBack(listPlace())") && card.includes("backLabelFor(backTo(), liveNames)"), "the page goes back where it came from, else Inbox, named");
+  // Inbox and the ask's page carry the requests.
+  const needs = source("asks/NeedsYou.tsx");
+  assert.ok(needs.includes("<AccessRequestGroup") && needs.includes("requests().length"), "listed and counted in Inbox");
+  const view = source("asks/AskView.tsx");
+  assert.match(view, /<Show when=\{!isAccessRequestId\(props\.id\)\} fallback=\{<AccessRequestPage id=\{props\.id\} \/>\}>/);
+  // The thread draws both cards and the sheet's host.
+  const thread = source("thread/Thread.tsx");
+  assert.ok(thread.includes("<ThreadSuggestCard") && thread.includes("<AccessRequestCard") && thread.includes("<SetupHost />"));
+  assert.ok(thread.includes("placeRequests(calls, mine)"));
+});
+
+test("the scratch styles: tokens only, the phone's 44px rows, the start edge kept", () => {
+  const css = source("design/integrations.css");
+  // Comments cite issues (`#19439`), never colours: only the rules are held to tokens.
+  assert.ok(!/#[0-9a-f]{3,8}\b/i.test(css.replace(/\/\*[\s\S]*?\*\//g, "")), "no colour of its own");
+  assert.match(css, /html\[data-u-at="phone"\] \.um-int-card \.ue-card-2 \{[^}]*display: block/, "the suggestion card's second part, on the phone");
+  assert.ok(!/\.ue-card-m\b/.test(css), "no dead mode-chip rule");
+  assert.ok(!css.includes('.um-int-card[data-kind="ask"] .ue-card-2'), "no dead ask second-part rule");
+  assert.match(css, /min-height: var\(--u-row\)/);
+  assert.ok(!/margin-inline-start:\s*-/.test(css) && !/margin-left:\s*-/.test(css), "no negative inline-start overhang");
+});

@@ -1,0 +1,123 @@
+/* Native context menus (Wave N9c, kit/ContextMenu.tsx): the one menu a right click, the ContextMenu key or a held finger
+   opens on a thread, a project, a Deliverable, a message or an entity chip. The floating surface of the kit's menus
+   (--u-float: ink-3 in Dark, #DEDED9 in Light, one tone with .upop; held off the page by tone and shadow, no hairline), the compact 32px rows with a mouse and 44px under a finger. Under a
+   finger the page behind is blurred and what was held is lifted where it stood, a card of facts beside the menu. Moved by
+   transform and opacity alone; at once under reduced motion. No dots, no colour: words, outline icons and the tokens. */
+
+.cxm-layer{position:fixed;inset:0;z-index:2147483000;pointer-events:none;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+
+/* The menu: fixed where the JS places it, hidden until it is (one frame), scrolling inside itself when taller. */
+.cxm{position:fixed;left:0;top:0;box-sizing:border-box;min-width:208px;max-width:min(320px,calc(100vw - 16px));
+  max-height:calc(100dvh - 16px);margin:0;padding:4px;overflow:hidden auto;overscroll-behavior:contain;
+  pointer-events:auto;visibility:hidden;
+  border-radius:var(--u-r-panel,12px);background:var(--u-float);color:var(--u-text);font:var(--u-t-ui);border:0;
+  box-shadow:var(--u-shadow-float); /* taste-skill-ignore: a real overlay, held off the page by its tone and this shadow */
+  --u-step:var(--u-float-step);
+  transform-origin:top left;opacity:0;transform:scale(.97);
+  transition:opacity var(--u-fast,120ms) var(--u-ease-out),transform var(--u-fast,120ms) var(--u-ease-out)}
+.cxm[data-placed]{visibility:visible;opacity:1;transform:none}
+[dir="rtl"] .cxm{transform-origin:top right}
+
+.cxm-i{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:32px;padding:0 8px;margin:0;
+  border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;
+  white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.cxm-i[data-hl]:not(:disabled),.cxm-i[aria-expanded="true"]{background:var(--u-step)}
+.cxm-i:disabled{opacity:var(--u-dim,.45);cursor:default}
+/* The menu sits on the body, outside the boards' scoped .ic rule (board9c.css @scope .bd): its icons are lines here too. */
+.cxm .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cxm-i .cxm-ic{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.cxm-l{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cxm-h{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.cxm-i .cxm-c{flex:none;width:14px;height:14px;color:var(--u-text-2);margin-inline-end:-2px;stroke-width:2}
+/* A toggle on (Don't auto settle): its tick at the row's end, as the row's More shows it. */
+.cxm-i .cxm-chk{flex:none;width:16px;height:16px;margin-inline-start:auto;color:var(--u-text);stroke-width:2}
+[dir="rtl"] .cxm-i .cxm-c,[dir="rtl"] .cxm-back .cxm-ic{transform:scaleX(-1)}
+.cxm-i.danger,.cxm-i.danger .cxm-ic{color:var(--u-fault)}
+.cxm-back{color:var(--u-text-2);font:var(--u-t-name)}
+.cxm-r{height:1px;margin:4px 8px;background:var(--u-rule)}
+
+/* A submenu beside its row (a mouse, the keys). */
+.cxm-sub{min-width:224px}
+
+/* ── Under a finger ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* Every row a finger's, on a tablet's desktop frame as on a phone. */
+@media (pointer:coarse){.cxm-i{min-height:44px;padding:0 12px;gap:12px}}
+.cxm-touch .cxm-i{min-height:44px;padding:0 12px;gap:12px;font:var(--u-t-read)}
+.cxm-touch .cxm-h{font:var(--u-t-ui)}
+.cxm-touch .cxm{min-width:0;max-width:none;border-radius:var(--u-r-window,16px);padding:6px;transform-origin:top center;transform:translateY(-6px) scale(.98)}
+/* It comes out of the card: down from under it, or up from over it (`data-side`). Which side is known only as it is
+   placed, so its way in is an animation, never a transition from the other side's start. Where the card had to leave
+   its spot (`--cxm-dy`, on the layer), the menu goes with it, on the card's own curve: one column, never one part
+   sliding out from under the other. It is seen sooner than it settles. */
+.cxm-touch[data-side="above"] .cxm{transform-origin:bottom center}
+.cxm-touch .cxm[data-placed]{transform:none;transition:none;
+  animation:cxm-in 160ms var(--u-ease) backwards,cxm-down 280ms cubic-bezier(.2,.9,.3,1) backwards}
+.cxm-touch[data-side="above"] .cxm[data-placed]{animation-name:cxm-in,cxm-up}
+@keyframes cxm-down{from{transform:translateY(calc(var(--cxm-dy,0px) - 6px)) scale(.98)}}
+@keyframes cxm-up{from{transform:translateY(calc(var(--cxm-dy,0px) + 6px)) scale(.98)}}
+.cxm-touch .cxm-r{margin:6px 12px}
+
+/* The page behind, blurred and dimmed a little: a tap on it closes the menu. */
+.cxm-scrim{position:fixed;inset:0;pointer-events:auto;background:color-mix(in srgb,var(--u-ground) 34%,transparent);
+  -webkit-backdrop-filter:blur(10px) saturate(1.1);backdrop-filter:blur(10px) saturate(1.1);
+  animation:cxm-in 180ms var(--u-ease) both;-webkit-tap-highlight-color:transparent}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.cxm-scrim{background:color-mix(in srgb,var(--u-ground) 72%,transparent)}}
+@keyframes cxm-in{from{opacity:0}to{opacity:1}}
+
+/* What was held, lifted: a card of facts where it stood, the menu under it or over it. It rises in place, and only a
+   card that had to move for the menu's room starts from the spot it left (`--cxm-dy`). To rest and never past it. */
+.cxm-pv{position:fixed;left:0;top:0;box-sizing:border-box;display:grid;gap:8px;padding:14px 16px;pointer-events:none;
+  visibility:hidden;border-radius:var(--u-r-window,16px);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);border:0;
+  box-shadow:var(--u-shadow-window); /* taste-skill-ignore: a real overlay, held off the blurred page by its tone and this shadow */
+  transform-origin:var(--cxm-ox,50%) 50%;opacity:0}
+.cxm-pv[data-placed]{visibility:visible;opacity:1;
+  animation:cxm-in 200ms var(--u-ease) backwards,cxm-lift 280ms cubic-bezier(.2,.9,.3,1) backwards}
+/* The menu above: the card over its shadow, which falls downward. (Below, the card's own would fall on the menu.) Never
+   where the two overlap (`data-overlap`, a window too short for both): there every row of the menu is seen. */
+.cxm-touch[data-side="above"]:not([data-overlap]) .cxm-pv{z-index:1}
+/* Over the card's foot, the menu's shadow (--u-shadow-float's own) is thrown up onto the card: in Light the two are one
+   tone, and with it falling away from the card their edge would be lost. */
+.cxm-touch[data-side="below"][data-overlap] .cxm{
+  box-shadow:0 -1px 2px var(--u-shade),0 -12px 28px -8px var(--u-shade)} /* taste-skill-ignore: a real overlay, its shadow on the card it covers */
+@keyframes cxm-lift{from{transform:translate3d(0,var(--cxm-dy,0px),0) scale(.96)}to{transform:translate3d(0,0,0) scale(1)}}
+html[data-mode="paper"] .cxm-pv{background:var(--u-float)}
+/* On the body, outside every surface's context: its chips step off the card by tone alone, no outline (ink-3 on ink-2
+   in Dark; in Light the paper on the float, 1.23:1). */
+.cxm-pv{--u-step:var(--u-control)}
+.cxm-pv-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.cxm-chip{display:inline-flex;align-items:center;max-width:100%;box-sizing:border-box;height:22px;padding:0 8px;
+  border-radius:var(--u-r-pill,999px);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-mode="paper"] .cxm-pv .cxm-chip{background:var(--u-float-step)}
+.cxm-chip.cxm-k{color:var(--u-text);font-weight:600}
+.cxm-chip.cxm-t{margin-inline-start:auto}
+.cxm-chip.cxm-id{justify-self:start;font-family:var(--u-mono)}
+.cxm-pv-t{margin:0;font:var(--u-t-name);font-size:15px;line-height:22px;color:var(--u-text);overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.cxm-pv-x{margin:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden}
+.cxm-pv-n{display:flex;gap:16px;margin:0;padding:0;list-style:none}
+.cxm-pv-n li{display:grid;gap:0}
+.cxm-pv-n b{font:var(--u-t-name);font-size:15px;color:var(--u-text)}
+.cxm-pv-n span{font:var(--u-t-small);color:var(--u-text-2)}
+/* A window this short (a phone on its side, its keyboard up): the card keeps its name, and the menu gets the room. */
+@media (max-height:300px){.cxm-touch .cxm-pv-n{display:none}}
+
+/* A held target gives a little before its menu opens; it lets go at once when the finger moves. */
+[data-ctx-pressing]{transform:scale(.985);transition:transform 260ms var(--u-ease);will-change:transform}
+/* The OS's own long-press callout never opens over a target the app's menu takes. */
+@media (pointer:coarse){
+  li.trw[data-row-id],li.swr[data-row-id],[data-thread-id],button[data-project],[data-deliverable],[data-entity][data-kind]{-webkit-touch-callout:none}
+}
+
+/* Windows' forced colours drop the shadow and paint every surface Canvas: there the menu and the card keep a frame. */
+@media (forced-colors:active){.cxm,.cxm-pv{border:1px solid CanvasText}}
+
+@media (prefers-reduced-motion:reduce){
+  .cxm,.cxm-touch .cxm,.cxm-touch .cxm[data-placed],.cxm-touch[data-side="above"] .cxm[data-placed]{transform:none;transition:none;animation:none}
+  .cxm-pv,.cxm-pv[data-placed]{transform:none;transition:none;animation:none}
+  .cxm-scrim{animation:none}
+  [data-ctx-pressing]{transform:none;transition:none}
+}

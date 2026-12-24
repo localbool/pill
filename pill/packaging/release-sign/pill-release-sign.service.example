@@ -1,0 +1,69 @@
+# The release signing console, as a systemd service of its own user, behind
+# Caddyfile.example. It holds no signing key: each signature is a YubiKey's,
+# made in the browser. What it does hold is what publishing needs, so the
+# user, the folder and the environment file are its alone.
+#
+# An example: nothing installs it. Before it is used:
+#   useradd --system --home-dir /var/lib/pill-release-sign --shell /usr/sbin/nologin pill-release-sign
+#   install -m 0755 pill-release-sign pill-release /usr/local/bin/
+#   install -d -m 0700 /etc/pill-release-sign        (and in it `env`, mode 0600)
+# `gh` (one whose `attestation verify` knows --source-digest, as 2.97 does),
+# `aws` and `curl` are on the PATH below.
+#
+# /etc/pill-release-sign/env:
+#   GH_TOKEN=               this repository alone: contents write, attestations read.
+#                           Not workflows: publishing needs that only for a
+#                           draft with no tag, and release.yml tags before it drafts
+#   R2_ENDPOINT=            as `pill-release publish` reads it
+#   AWS_ACCESS_KEY_ID=      the releases bucket alone
+#   AWS_SECRET_ACCESS_KEY=
+#   AWS_DEFAULT_REGION=auto
+
+[Unit]
+Description=Pill release signing console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pill-release-sign
+Group=pill-release-sign
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/pill-release-sign
+EnvironmentFile=/etc/pill-release-sign/env
+# A release's files are a few gigabytes, there until it is published.
+StateDirectory=pill-release-sign
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/pill-release-sign --bind 127.0.0.1:7440 --rp-id release-sign.pill.dev --work /var/lib/pill-release-sign
+Restart=on-failure
+RestartSec=5
+# A publication under way is let end.
+TimeoutStopSec=30min
+KillMode=mixed
+
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,408 @@
+{
+ "entity": "Halden & Rowe Inc",
+ "period": {
+  "label": "Nov 2026",
+  "from": "2026-11-01",
+  "to": "2026-11-30"
+ },
+ "as_of": "2026-12-01",
+ "links": {
+  "discussion": "November close",
+  "outcome": "Close November books"
+ },
+ "accounts": [
+  {
+   "account": "1000",
+   "label": "Operating",
+   "currency": "USD",
+   "statement": "Mercury statement Nov 2026 · r2",
+   "opening": "48210.55",
+   "name": "Operating account"
+  },
+  {
+   "account": "1010",
+   "label": "Stripe",
+   "currency": "USD",
+   "statement": "Stripe payout report PO-7731",
+   "opening": "0.00",
+   "name": "Stripe clearing"
+  },
+  {
+   "account": "1020",
+   "label": "EUR",
+   "currency": "EUR",
+   "statement": "Wise statement Nov 2026 · r1",
+   "opening": "6200.00",
+   "name": "EUR account"
+  }
+ ],
+ "ledger": [
+  {
+   "id": "JE-1103:1000",
+   "entry": "JE-1103",
+   "account": "1000",
+   "date": "2026-11-04",
+   "memo": "November rent · Calder Works",
+   "source": "Bill B-3310",
+   "amount": "-4200.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1104:1010",
+   "entry": "JE-1104",
+   "account": "1010",
+   "date": "2026-11-05",
+   "memo": "Card payments INV-2038 and INV-2039",
+   "source": "Stripe charges batch",
+   "amount": "1000.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1105:1010",
+   "entry": "JE-1105",
+   "account": "1010",
+   "date": "2026-11-06",
+   "memo": "Refund · INV-2039 partial",
+   "source": "Stripe refund",
+   "amount": "-40.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1106:1000",
+   "entry": "JE-1106",
+   "account": "1000",
+   "date": "2026-11-07",
+   "memo": "Stripe payout to Operating",
+   "source": "Payout PO-7731",
+   "amount": "930.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1106:1010",
+   "entry": "JE-1106",
+   "account": "1010",
+   "date": "2026-11-07",
+   "memo": "Stripe payout to Operating",
+   "source": "Payout PO-7731",
+   "amount": "-930.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1107:1000",
+   "entry": "JE-1107",
+   "account": "1000",
+   "date": "2026-11-10",
+   "memo": "Moreno & Ash pays INV-2036",
+   "source": "Remittance MA-5521",
+   "amount": "6000.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1118:1000",
+   "entry": "JE-1118",
+   "account": "1000",
+   "date": "2026-11-10",
+   "memo": "Moreno & Ash pays INV-2037",
+   "source": "Remittance MA-5521",
+   "amount": "2400.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1110:1000",
+   "entry": "JE-1110",
+   "account": "1000",
+   "date": "2026-11-15",
+   "memo": "Payroll Nov 1–15",
+   "source": "Payroll register P-22",
+   "amount": "-9600.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1111:1000",
+   "entry": "JE-1111",
+   "account": "1000",
+   "date": "2026-11-18",
+   "memo": "Pay Studio Supply Co",
+   "source": "Bill B-3297",
+   "amount": "-2870.40",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1113:1000",
+   "entry": "JE-1113",
+   "account": "1000",
+   "date": "2026-11-24",
+   "memo": "Card statement payment",
+   "source": "Bank line 1124",
+   "amount": "-2318.75",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1117:1000",
+   "entry": "JE-1117",
+   "account": "1000",
+   "date": "2026-11-30",
+   "memo": "Outgoing wire fee",
+   "source": "Bank line 1130",
+   "amount": "-25.00",
+   "currency": "USD"
+  },
+  {
+   "id": "JE-1153:1020",
+   "entry": "JE-1153",
+   "account": "1020",
+   "date": "2026-11-16",
+   "memo": "Vossberg Verlag pays INV-E-112",
+   "source": "Bank line E-1116",
+   "amount": "3600.00",
+   "currency": "EUR"
+  },
+  {
+   "id": "JE-1155:1020",
+   "entry": "JE-1155",
+   "account": "1020",
+   "date": "2026-11-27",
+   "memo": "Pay Jonas Ebert",
+   "source": "Bank line E-1127",
+   "amount": "-1780.00",
+   "currency": "EUR"
+  },
+  {
+   "id": "JE-1156:1020",
+   "entry": "JE-1156",
+   "account": "1020",
+   "date": "2026-11-30",
+   "memo": "Transfer fee",
+   "source": "Bank line E-1130",
+   "amount": "-4.10",
+   "currency": "EUR"
+  }
+ ],
+ "statement": [
+  {
+   "id": "B-01",
+   "account": "1000",
+   "date": "2026-11-04",
+   "description": "Calder Works rent Nov",
+   "amount": "-4200.00",
+   "ref": "ACH 88213",
+   "kind": "Debit"
+  },
+  {
+   "id": "B-02",
+   "account": "1000",
+   "date": "2026-11-07",
+   "description": "Stripe payout PO-7731",
+   "amount": "930.00",
+   "ref": "PO-7731",
+   "kind": "Credit"
+  },
+  {
+   "id": "B-03",
+   "account": "1000",
+   "date": "2026-11-10",
+   "description": "Wire in · Moreno & Ash",
+   "amount": "8400.00",
+   "ref": "MA-5521",
+   "kind": "Credit"
+  },
+  {
+   "id": "B-04",
+   "account": "1000",
+   "date": "2026-11-15",
+   "description": "Gusto payroll",
+   "amount": "-9600.00",
+   "ref": "GUSTO 1115",
+   "kind": "Debit"
+  },
+  {
+   "id": "B-05",
+   "account": "1000",
+   "date": "2026-11-18",
+   "description": "Studio Supply Co",
+   "amount": "-2870.40",
+   "ref": "ACH 88702",
+   "kind": "Debit"
+  },
+  {
+   "id": "B-06",
+   "account": "1000",
+   "date": "2026-11-24",
+   "description": "Ramp card payment",
+   "amount": "-2318.75",
+   "ref": "RAMP 1124",
+   "kind": "Debit"
+  },
+  {
+   "id": "B-07",
+   "account": "1000",
+   "date": "2026-11-29",
+   "description": "Calder Works rent Nov",
+   "amount": "-4200.00",
+   "ref": "ACH 88213",
+   "kind": "Debit",
+   "duplicate_of": "B-01"
+  },
+  {
+   "id": "B-08",
+   "account": "1000",
+   "date": "2026-11-30",
+   "description": "Outgoing wire fee",
+   "amount": "-25.00",
+   "ref": "FEE 1130",
+   "kind": "Fee"
+  },
+  {
+   "id": "B-09",
+   "account": "1000",
+   "date": "2026-11-30",
+   "description": "Interest",
+   "amount": "3.12",
+   "ref": "INT 1130",
+   "kind": "Credit"
+  },
+  {
+   "id": "P-01",
+   "account": "1010",
+   "date": "2026-11-05",
+   "description": "Charges · INV-2038, INV-2039",
+   "amount": "1000.00",
+   "ref": "CH batch 1105",
+   "kind": "Charges"
+  },
+  {
+   "id": "P-02",
+   "account": "1010",
+   "date": "2026-11-06",
+   "description": "Refund · INV-2039",
+   "amount": "-40.00",
+   "ref": "RF 1106",
+   "kind": "Refund"
+  },
+  {
+   "id": "P-03",
+   "account": "1010",
+   "date": "2026-11-07",
+   "description": "Processing fees",
+   "amount": "-30.00",
+   "ref": "FEE PO-7731",
+   "kind": "Fee"
+  },
+  {
+   "id": "P-04",
+   "account": "1010",
+   "date": "2026-11-07",
+   "description": "Payout to Operating",
+   "amount": "-930.00",
+   "ref": "PO-7731",
+   "kind": "Payout"
+  },
+  {
+   "id": "E-01",
+   "account": "1020",
+   "date": "2026-11-16",
+   "description": "Vossberg Verlag",
+   "amount": "3600.00",
+   "ref": "SEPA 7741",
+   "kind": "Credit"
+  },
+  {
+   "id": "E-02",
+   "account": "1020",
+   "date": "2026-11-27",
+   "description": "Jonas Ebert",
+   "amount": "-1780.00",
+   "ref": "SEPA 7802",
+   "kind": "Debit"
+  },
+  {
+   "id": "E-03",
+   "account": "1020",
+   "date": "2026-11-30",
+   "description": "Transfer fee",
+   "amount": "-4.10",
+   "ref": "FEE 1130",
+   "kind": "Fee"
+  }
+ ],
+ "matches": [
+  {
+   "line": "B-01",
+   "entry": "JE-1103:1000",
+   "amount": "-4200.00",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:02"
+  },
+  {
+   "line": "B-02",
+   "entry": "JE-1106:1000",
+   "amount": "930.00",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:04"
+  },
+  {
+   "line": "B-03",
+   "entry": "JE-1107:1000",
+   "amount": "6000.00",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:12"
+  },
+  {
+   "line": "B-04",
+   "entry": "JE-1110:1000",
+   "amount": "-9600.00",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:15"
+  },
+  {
+   "line": "B-05",
+   "entry": "JE-1111:1000",
+   "amount": "-2870.40",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:16"
+  },
+  {
+   "line": "P-01",
+   "entry": "JE-1104:1010",
+   "amount": "1000.00",
+   "by": "A. Rowe",
+   "at": "2026-12-01 10:20"
+  },
+  {
+   "line": "P-02",
+   "entry": "JE-1105:1010",
+   "amount": "-40.00",
+   "by": "A. Rowe",
+   "at": "2026-12-01 10:21"
+  },
+  {
+   "line": "P-04",
+   "entry": "JE-1106:1010",
+   "amount": "-930.00",
+   "by": "A. Rowe",
+   "at": "2026-12-01 10:21"
+  },
+  {
+   "line": "E-01",
+   "entry": "JE-1153:1020",
+   "amount": "3600.00",
+   "by": "A. Rowe",
+   "at": "2026-12-01 11:05"
+  },
+  {
+   "line": "E-02",
+   "entry": "JE-1155:1020",
+   "amount": "-1780.00",
+   "by": "A. Rowe",
+   "at": "2026-12-01 11:06"
+  }
+ ],
+ "excluded": [
+  {
+   "line": "B-07",
+   "reason": "Pending reversal",
+   "by": "M. Okafor",
+   "at": "2026-12-01 09:20"
+  }
+ ]
+}

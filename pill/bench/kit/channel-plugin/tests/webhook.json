@@ -1,0 +1,20 @@
+[
+  {
+    "headers": [],
+    "body": {
+      "type": "message",
+      "id": "conformance-1",
+      "from": "@alice",
+      "text": "hello"
+    },
+    "expect": {
+      "from": {
+        "kind": "username",
+        "address": "@alice"
+      },
+      "parts": [
+        "text"
+      ]
+    }
+  }
+]

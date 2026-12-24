@@ -1,0 +1,305 @@
+pill: the guest stays inside the folders it was given.
+
+A name the guest sends in a directory operation (lookup, create, mknod,
+mkdir, symlink, link, unlink, rmdir, rename) must be one entry of that
+directory: not empty, ".", ".." or anything with a "/". The macOS
+passthrough joins the name onto "/.vol/<dev>/<ino>/", so "../x" or "a/b"
+walked out of the share, and ".." from a share's root reached its parent
+on both systems. Refused with EINVAL.
+
+On macOS an inode addressed by its /.vol path is never followed when it
+is a symlink: open adds O_NOFOLLOW instead of clearing it, chmod becomes
+fchmodat(AT_SYMLINK_NOFOLLOW), and the xattr calls pass XATTR_NOFOLLOW,
+so none of them act on what a symlink in the share points at.
+
+diff -ru a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs	2026-12-05 15:57:59
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs	2026-12-05 15:59:01
+@@ -363,7 +363,9 @@
+ 
+     if let Some(mode) = mode {
+         let res = match file {
+-            InodeHandle::Path(path) => unsafe { libc::chmod(path.as_ptr(), mode as u16) },
++            InodeHandle::Path(path) => unsafe {
++                libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode as u16, libc::AT_SYMLINK_NOFOLLOW)
++            },
+             InodeHandle::Fd(fd) => unsafe { libc::fchmod(*fd, mode as u16) },
+         };
+ 
+@@ -766,7 +768,8 @@
+             InodeHandle::Path(c_path) => unsafe {
+                 libc::open(
+                     c_path.as_ptr(),
+-                    (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW) & (!libc::O_EXLOCK),
++                    // pill patch 0002: never follow a symlink the inode is.
++                    (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) & (!libc::O_EXLOCK),
+                 )
+             },
+             // Check if we have recently unlinked the inode and kept open a file descriptor to it.
+@@ -1218,7 +1221,9 @@
+ 
+     let tmp_mode = st.st_mode | libc::S_IWUSR;
+     let ret = match file {
+-        InodeHandle::Path(path) => unsafe { libc::chmod(path.as_ptr(), tmp_mode) },
++        InodeHandle::Path(path) => unsafe {
++            libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), tmp_mode, libc::AT_SYMLINK_NOFOLLOW)
++        },
+         InodeHandle::Fd(fd) => unsafe { libc::fchmod(*fd, tmp_mode) },
+     };
+     if ret < 0 {
+@@ -1230,7 +1235,9 @@
+     let secctx_ret = do_set_secctx(file, &secctx, options);
+ 
+     let ret = match file {
+-        InodeHandle::Path(path) => unsafe { libc::chmod(path.as_ptr(), st.st_mode) },
++        InodeHandle::Path(path) => unsafe {
++            libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), st.st_mode, libc::AT_SYMLINK_NOFOLLOW)
++        },
+         InodeHandle::Fd(fd) => unsafe { libc::fchmod(*fd, st.st_mode) },
+     };
+     if ret < 0 {
+@@ -1250,7 +1257,11 @@
+ fn remove_security_capability(file: &InodeHandle) {
+     let ret = match file {
+         InodeHandle::Path(path) => unsafe {
+-            libc::removexattr(path.as_ptr(), SECURITY_CAPABILITY.as_ptr() as *const i8, 0)
++            libc::removexattr(
++                path.as_ptr(),
++                SECURITY_CAPABILITY.as_ptr() as *const i8,
++                libc::XATTR_NOFOLLOW,
++            )
+         },
+         InodeHandle::Fd(fd) => unsafe {
+             libc::fremovexattr(*fd, SECURITY_CAPABILITY.as_ptr() as *const i8, 0)
+@@ -2395,7 +2406,7 @@
+                     value.as_ptr() as *const libc::c_void,
+                     value.len(),
+                     0,
+-                    mflags as libc::c_int,
++                    mflags as libc::c_int | libc::XATTR_NOFOLLOW,
+                 )
+             },
+             InodeHandle::Fd(fd) => unsafe {
+@@ -2450,7 +2461,7 @@
+                         std::ptr::null_mut(),
+                         size as libc::size_t,
+                         0,
+-                        0,
++                        libc::XATTR_NOFOLLOW,
+                     )
+                 } else {
+                     libc::getxattr(
+@@ -2459,7 +2470,7 @@
+                         buf.as_mut_ptr() as *mut libc::c_void,
+                         size as libc::size_t,
+                         0,
+-                        0,
++                        libc::XATTR_NOFOLLOW,
+                     )
+                 }
+             },
+@@ -2511,7 +2522,7 @@
+                     c_path.as_ptr(),
+                     buf.as_mut_ptr() as *mut libc::c_char,
+                     512,
+-                    0,
++                    libc::XATTR_NOFOLLOW,
+                 )
+             },
+             InodeHandle::Fd(fd) => unsafe {
+@@ -2580,7 +2591,7 @@
+         // Safe because this doesn't modify any memory and we check the return value.
+         let res = match self.inode_to_handle(inode, true)? {
+             InodeHandle::Path(c_path) => unsafe {
+-                libc::removexattr(c_path.as_ptr(), name.as_ptr(), 0)
++                libc::removexattr(c_path.as_ptr(), name.as_ptr(), libc::XATTR_NOFOLLOW)
+             },
+             InodeHandle::Fd(fd) => unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) },
+         };
+diff -ru a/src/devices/src/virtio/fs/server.rs b/src/devices/src/virtio/fs/server.rs
+--- a/src/devices/src/virtio/fs/server.rs	2026-12-05 15:57:59
++++ b/src/devices/src/virtio/fs/server.rs	2026-12-05 15:59:01
+@@ -195,6 +195,9 @@
+ 
+         let name = bytes_to_cstr(buf.as_ref())?;
+ 
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self
+             .fs
+             .lookup(Context::from(in_header), in_header.nodeid.into(), name)
+@@ -309,11 +312,15 @@
+ 
+         let extensions = get_extensions(options, name.len() + linkname.len(), buf.as_slice())?;
+ 
++        let name = bytes_to_cstr(name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.symlink(
+             Context::from(in_header),
+             bytes_to_cstr(linkname)?,
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             extensions,
+         ) {
+             Ok(entry) => {
+@@ -344,10 +351,14 @@
+ 
+         let extensions = get_extensions(options, name.len(), buf.as_slice())?;
+ 
++        let name = bytes_to_cstr(name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.mknod(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             rdev,
+             umask,
+@@ -379,10 +390,14 @@
+ 
+         let extensions = get_extensions(options, name.len(), buf.as_slice())?;
+ 
++        let name = bytes_to_cstr(name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.mkdir(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             umask,
+             extensions,
+@@ -404,10 +419,14 @@
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
++        let name = bytes_to_cstr(&name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.unlink(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
++            name,
+         ) {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+             Err(e) => reply_error(e, in_header.unique, w),
+@@ -422,10 +441,14 @@
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
++        let name = bytes_to_cstr(&name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.rmdir(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
++            name,
+         ) {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+             Err(e) => reply_error(e, in_header.unique, w),
+@@ -457,13 +480,19 @@
+             .ok_or(Error::MissingParameter)?;
+ 
+         let (oldname, newname) = buf.split_at(split_pos);
+-
++        let (oldname, newname) = (bytes_to_cstr(oldname)?, bytes_to_cstr(newname)?);
++        if let Err(e) = path_component(oldname) {
++        return reply_error(e, in_header.unique, w);
++        }
++        if let Err(e) = path_component(newname) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.rename(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(oldname)?,
++            oldname,
+             newdir.into(),
+-            bytes_to_cstr(newname)?,
++            newname,
+             flags,
+         ) {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+@@ -497,11 +526,15 @@
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
++        let name = bytes_to_cstr(&name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.link(
+             Context::from(in_header),
+             oldnodeid.into(),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
++            name,
+         ) {
+             Ok(entry) => {
+                 let out = EntryOut::from(entry);
+@@ -1132,10 +1165,14 @@
+ 
+         let kill_priv = open_flags & OPEN_KILL_SUIDGID != 0;
+ 
++        let name = bytes_to_cstr(name)?;
++        if let Err(e) = path_component(name) {
++        return reply_error(e, in_header.unique, w);
++        }
+         match self.fs.create(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             kill_priv,
+             flags,
+@@ -1488,6 +1525,36 @@
+ 
+     debug_assert_eq!(header.len as usize, w.bytes_written());
+     Ok(w.bytes_written())
++}
++
++/// A name the guest asks for inside a directory must be one entry of it:
++/// not empty, not "." or "..", and without a "/". The macOS passthrough
++/// joins the name onto a "/.vol/<dev>/<ino>/" path, and a lookup of ".."
++/// from the shared folder's root reaches its parent: either way the guest
++/// would leave the folder it was given (pill patch 0002).
++fn path_component(name: &CStr) -> io::Result<()> {
++    let bytes = name.to_bytes();
++    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
++        return Err(linux_error(io::Error::from_raw_os_error(libc::EINVAL)));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod pill_path_component_tests {
++    use super::*;
++
++    #[test]
++    fn only_one_entry_of_a_directory_is_a_name() {
++        for bad in [&b"\0"[..], b".\0", b"..\0", b"/\0", b"a/b\0", b"../x\0", b"x/..\0", b"/etc\0"] {
++            let name = CStr::from_bytes_with_nul(bad).unwrap();
++            assert!(path_component(name).is_err(), "{name:?} was let through");
++        }
++        for good in [&b"a\0"[..], b"...\0", b".a\0", b"a..\0", b"..a\0", b"f.txt\0"] {
++            let name = CStr::from_bytes_with_nul(good).unwrap();
++            assert!(path_component(name).is_ok(), "{name:?} was refused");
++        }
++    }
+ }
+ 
+ fn bytes_to_cstr(buf: &[u8]) -> Result<&CStr> {

@@ -1,0 +1,181 @@
+{
+  "spec": 1,
+  "id": "dev.pill.flighty",
+  "name": "Flighty",
+  "aliases": [
+    "flights",
+    "airlines",
+    "travel",
+    "gates",
+    "boarding"
+  ],
+  "version": "0.1.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Flight status, gates, delays and friend flights",
+  "about": "Reads your own Flighty account, so answers include your trips, connections and flight history.",
+  "tags": [
+    "flights",
+    "airlines",
+    "travel",
+    "aviation",
+    "airports",
+    "boarding"
+  ],
+  "setup_url": "https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token",
+  "setup_note": "On a Mac with Flighty signed in, connect from the Flighty app in one click. Otherwise paste your account token from Flighty on an iPhone. Setup proves the sign-in with a read-only sync of your account.",
+  "category": "everyday_personal",
+  "subcategory": "health_rides",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/swiftyspiffy/flighty-mcp",
+  "binary_name": "flighty-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "0.1.1",
+    "package_spec": "pill-flighty-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "flighty-mcp",
+    "args": [
+      "--transport",
+      "stdio"
+    ],
+    "env_overrides": {
+      "FLIGHTY_ALLOW_WRITES": "false",
+      "FLIGHTY_ALLOW_ACCOUNT_DELETION": "false",
+      "FLIGHTY_ALLOW_TELEMETRY": "false",
+      "FLIGHTY_TRUST_ENV_PROXY": "true",
+      "FLIGHTY_TOKEN_FILE": "",
+      "FLIGHTY_BUILD_TOKEN_FILE": ""
+    },
+    "blocked_flags": [
+      { "flag": "--transport" },
+      { "flag": "--transpor" },
+      { "flag": "--transpo" },
+      { "flag": "--transp" },
+      { "flag": "--trans" },
+      { "flag": "--tran" },
+      { "flag": "--tra" },
+      { "flag": "--tr" },
+      { "flag": "--t" },
+      { "flag": "--host" },
+      { "flag": "--hos" },
+      { "flag": "--ho" },
+      { "flag": "--port" },
+      { "flag": "--por" },
+      { "flag": "--po" },
+      { "flag": "--path" },
+      { "flag": "--pat" },
+      { "flag": "--pa" },
+      { "flag": "--p" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "providers_label": "How to connect",
+    "legacy_provider": "token",
+    "providers": [
+      {
+        "id": "macos_app",
+        "name": "Flighty app on this Mac",
+        "note": "One click",
+        "flow": "api_key_guided",
+        "os_support": [
+          "macos"
+        ],
+        "local_secret_import": "flighty_macos_app",
+        "secrets": [
+          {
+            "name": "token",
+            "label": "Flighty account token",
+            "env": "FLIGHTY_TOKEN",
+            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+          }
+        ],
+        "test_mcp_tool": {
+          "name": "sync_account",
+          "arguments": {
+            "refresh": false
+          }
+        },
+        "test_json_match": {
+          "writes_enabled": false
+        }
+      },
+      {
+        "id": "token",
+        "name": "Account token",
+        "note": "From Flighty on an iPhone",
+        "flow": "api_key_guided",
+        "os_support": [
+          "macos",
+          "linux"
+        ],
+        "secrets": [
+          {
+            "name": "token",
+            "label": "Flighty account token",
+            "env": "FLIGHTY_TOKEN",
+            "placeholder": "eyJ...",
+            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+            "create_note": "Flighty has no web sign-in or official API, so the token comes from the app. In Flighty on your iPhone, open a flight and press and hold the standalone Report Data Issue button (not the flight menu). In the Mail draft that opens, save CloudKit-Debug-Log.txt privately to Files, then discard the draft: never send it to Flighty support. Copy only the value after Current token: without spaces or quotes."
+          }
+        ],
+        "test_mcp_tool": {
+          "name": "sync_account",
+          "arguments": {
+            "refresh": false
+          }
+        },
+        "test_json_match": {
+          "writes_enabled": false
+        }
+      }
+    ]
+  },
+  "agent_hints": {
+    "recommend_when": "Use when the member wants Flighty flight status, live delays, gate changes, airport or airline lookups, friends' flights and personal flight history. Prefer over generic web search for flight tracking.",
+    "summary_line": "Flighty (read-only MCP): the member's flights, live status, gates, delays, friends' flights, airports and airlines.",
+    "capability_tags": [
+      "flights",
+      "travel",
+      "airports",
+      "airlines",
+      "flight-status"
+    ],
+    "quick_examples": [
+      "list_flights: the member's upcoming flights",
+      "get_flight: live status, gate and delay for one flight from list_flights",
+      "list_friend_flights: flights shared by the member's Flighty Friends",
+      "search_airlines then search_flights: find EK 202 on a given day"
+    ],
+    "safety_notes": [
+      "Unofficial: it uses Flighty's private app API, which can change without notice. Avoid polling; rate limits are undocumented.",
+      "The token is the member's full Flighty account credential and has no expiry date. Never ask for it, print it or pass it in a tool argument.",
+      "Strictly read-only: every write, account deletion and app telemetry is refused before any request. To add or edit a flight, the member uses the Flighty app or forwards the booking email to Flighty."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.flightyapp.com",
+      "websockets.flightyapp.com"
+    ]
+  }
+}

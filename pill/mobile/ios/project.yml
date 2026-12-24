@@ -1,0 +1,171 @@
+# The iOS project, for XcodeGen (https://github.com/yonaskolb/XcodeGen). The generated App/App.xcodeproj is not
+# checked in. Generate it from pill/mobile/ios, after `npm run sync:ios` has copied the web build into App/App/public:
+#
+#   xcodegen generate --spec project.yml --project-root App --project App
+#
+# `--project-root App` makes every path below relative to ios/App, the directory the project is written to. XcodeGen
+# writes local package paths and path build settings into the project as they are, so they must be relative to the
+# project's own directory; with the root there, sources, packages and settings all agree.
+#
+# Dogfood signing: these environment variables, read when the project is generated (and by xcodebuild, as build
+# settings), override the defaults. Nothing secret lives here.
+#   PILL_IOS_TEAM_ID     Apple developer team                          (default: none, set it in Xcode)
+#   PILL_IOS_BUNDLE_ID   the app's bundle id; extensions add a suffix  (default: dev.pill.app)
+#   PILL_IOS_APP_GROUP   the App Group the app and extensions share    (default: group.dev.pill.app)
+
+name: App
+
+options:
+  bundleIdPrefix: dev.pill
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+
+settings:
+  base:
+    # An unset variable stays `${NAME}`, which Xcode reads as a build setting: empty unless the environment sets it,
+    # and then `:default=` supplies the default.
+    PILL_BUNDLE_ID_OVERRIDE: ${PILL_IOS_BUNDLE_ID}
+    PILL_BUNDLE_ID: $(PILL_BUNDLE_ID_OVERRIDE:default=dev.pill.app)
+    PILL_APP_GROUP_OVERRIDE: ${PILL_IOS_APP_GROUP}
+    PILL_APP_GROUP: $(PILL_APP_GROUP_OVERRIDE:default=group.dev.pill.app)
+    DEVELOPMENT_TEAM: ${PILL_IOS_TEAM_ID}
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # Swift 5 language mode; any Swift 5.9 or newer toolchain builds it.
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: NO
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      ENABLE_DEBUG_DYLIB: NO
+    Release:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
+
+packages:
+  # PillCore: ios/PillCore/Package.swift (separate folder so SwiftPM identity doesn't collide with @capacitor/ios).
+  PillCore:
+    path: ../PillCore
+  # Capacitor's own package, managed by the Capacitor CLI (`cap sync`).
+  CapApp-SPM:
+    path: CapApp-SPM
+
+targets:
+  App:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - public
+          - capacitor.config.json
+          - config.xml
+          - "*.entitlements"
+      # Written by `cap sync`: the web build, and the Capacitor config it reads at launch.
+      - path: App/public
+        type: folder
+        buildPhase: resources
+        optional: true
+      - path: App/capacitor.config.json
+        buildPhase: resources
+        optional: true
+      - path: ../PillNativePlugin
+      # The widgets' views, data and intents: the app runs their Open intent and, in Debug, draws their preview gallery.
+      - path: ../PillWidgets/Shared
+      - path: ../PillWidgets/Assets.xcassets
+      - path: ../PillWidgets/Fonts/InstrumentSans-Variable.ttf
+        buildPhase: resources
+      # The share sheet's views, for the Debug-only visual preview (`DebugSharePreview`, SceneDelegate.swift): each file
+      # compiles to nothing in the app's Release build (`#if DEBUG || PILL_SHARE_EXTENSION`). Their drawings and font are
+      # read from the extension the app embeds (`ShareBundle`), so the app bundles no second copy.
+      - path: ../PillShareExtension/ShareSheetView.swift
+      - path: ../PillShareExtension/ShareDesign.swift
+      - path: ../PillShareExtension/ShareGlyphs.swift
+    dependencies:
+      - package: PillCore
+      - package: CapApp-SPM
+        product: CapApp-SPM
+      - target: PillNotificationService
+      - target: PillShareExtension
+      - target: PillWidgets
+    settings:
+      base:
+        PRODUCT_NAME: App
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILL_BUNDLE_ID)
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    scheme: {}
+
+  PillNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../PillNotificationService
+        excludes:
+          - "*.entitlements"
+    dependencies:
+      - package: PillCore
+    settings:
+      base:
+        PRODUCT_NAME: PillNotificationService
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILL_BUNDLE_ID).notification-service
+        INFOPLIST_FILE: ../PillNotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ../PillNotificationService/PillNotificationService.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+
+  PillShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../PillShareExtension
+        excludes:
+          - "*.entitlements"
+          - "*.js"
+      # `Assets.xcassets` (Glossy Buddy and the glyphs, `scripts/gen-share-assets.mjs`) and `Fonts/` (Instrument Sans,
+      # `UIAppFonts`) come in with the folder, as resources.
+      # Safari runs it when a page is shared to Pill (NSExtensionJavaScriptPreprocessingFile): a resource, not a source.
+      - path: ../PillShareExtension/SharePreprocessing.js
+        buildPhase: resources
+    dependencies:
+      - package: PillCore
+    settings:
+      base:
+        PRODUCT_NAME: PillShareExtension
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILL_BUNDLE_ID).share
+        INFOPLIST_FILE: ../PillShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ../PillShareExtension/PillShareExtension.entitlements
+        # The share sheet's views compile here in every build (`ShareSheetView.swift`); in the app, only in Debug.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PILL_SHARE_EXTENSION"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+
+  # The Home Screen and Lock Screen widgets (wiki ux/widgets). iOS 17 for this extension only: AppIntentConfiguration,
+  # containerBackground and interactive buttons are iOS 17's; the app itself still runs on iOS 16.
+  PillWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ../PillWidgets
+        excludes:
+          - "*.entitlements"
+          # UIApplication and the app's own preview: never in an extension.
+          - "Shared/Debug/**"
+    dependencies:
+      - package: PillCore
+    settings:
+      base:
+        PRODUCT_NAME: PillWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(PILL_BUNDLE_ID).widgets
+        INFOPLIST_FILE: ../PillWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ../PillWidgets/PillWidgets.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"

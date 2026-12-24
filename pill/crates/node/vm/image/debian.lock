@@ -1,0 +1,29 @@
+# What the guest's root is made from, pinned: Debian 13 (trixie) with its
+# security updates, as the archive was at one moment, and Node.js. Read by
+# build.sh and gpl-sources.sh (sh) and by debian.py: plain settings only.
+# packages.lock.<arch> pins every package by its sum.
+#
+# Debian, and not Alpine: Antigravity's two programs and OpenCode's and
+# Claude Code's glibc builds need glibc itself. On Alpine with gcompat they
+# stop on symbols it lacks (cabsf128, register_printf_modifier, __res_init).
+DEBIAN_SUITE=trixie
+# The archive at this time, on snapshot.debian.org, and the sums of its two
+# Release files, which Debian signs and which name every index. A new time:
+# build.sh --arch <a> --refresh-lock --snapshot <time>, for both.
+DEBIAN_SNAPSHOT=20261220T000000Z
+DEBIAN_RELEASE_SHA256_main=4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d
+DEBIAN_RELEASE_SHA256_security=f96e4237d5dd5ba127e20acbcf30c02f57f2b396c8b17b406db377850e4849e4
+# What agents and harnesses reach for, over Debian's essential packages.
+# ripgrep and fd-find: OpenCode and Pi otherwise download builds of their
+# own, unpinned, as they run. musl: the loader of the harnesses' musl builds.
+# udhcpc, iproute2 and mount: the init's. libstdc++6: Node's.
+DEBIAN_PACKAGES="bash bsdextrautils bzip2 ca-certificates coreutils curl e2fsprogs fd-find findutils gawk git grep iproute2 jq less libstdc++6 make mount musl openssl patch procps python3 python3-venv ripgrep sed udhcpc unzip util-linux wget xz-utils zip"
+# Needed only by packages' own install scripts, which are not run here.
+DEBIAN_OMIT="debconf debconf-2.0"
+# Node.js, its makers' own build (Debian 13's 20 is older than codex-security,
+# from 22.13, and Pi, from 22.19, take): the newest of the LTS line 24. The
+# sums are those of the release's SHASUMS256.txt.
+NODE_VERSION=24.24.0
+NODE_SHA256_x86_64=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+NODE_SHA256_aarch64=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+NODE_SOURCE_SHA256=8ee4652b61182ed3770d20d2d2e3ac9cdab571328ebd3f0289359ae2392fbbdd

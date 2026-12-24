@@ -1,0 +1,146 @@
+{
+  "spec": 1,
+  "id": "dev.pill.wacli",
+  "name": "WhatsApp",
+  "aliases": ["wacli", "WhatsApp chats"],
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Your chats, read and answered at a person's pace",
+  "about": "Searches chats and groups; each message or file sent as you waits for your approval.",
+  "tags": ["whatsapp", "messages", "chats", "groups", "messaging", "chat", "texting", "media"],
+  "setup_url": "https://faq.whatsapp.com/1317564962315842",
+  "setup_note": "On your phone, open WhatsApp, Settings, Linked devices, Link a device, and scan the code Pill shows.",
+  "setup_steps": [
+    { "text": "On your phone, open WhatsApp and go to Settings, then Linked devices." },
+    { "text": "Tap Link a device and scan the QR code Pill shows. On a phone, link with the pairing code instead." },
+    { "text": "Pill links this profile as one more device on your account. Unlink it there at any time." }
+  ],
+  "tips": [
+    {
+      "title": "What each level can do",
+      "text": "Read-only reads and searches your chats and never sends. Standard sends and replies as you, after you approve each send. WhatsApp has no level that sends without asking, to keep your number safe from bans."
+    },
+    {
+      "title": "Always up to date",
+      "text": "Once this device is linked, the machine that keeps it stays connected quietly in the background, so new messages arrive within seconds at every level. It never shows you as online, and it pauses on its own while a backfill or sign-in runs."
+    },
+    {
+      "title": "One chat per person",
+      "text": "WhatsApp sometimes files a contact's messages under a private ID instead of their number. Reading or searching a chat by number shows both halves together, and new-message routines name the person by their number."
+    },
+    {
+      "title": "Human-paced sending",
+      "text": "Pill sends one message at a time, as you would. It never sends bulk, broadcast or automated runs of messages."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "messaging",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/openclaw/wacli",
+  "binary_name": "wacli",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.28.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/openclaw/wacli/releases/download/v0.28.0/wacli_0.28.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "98ecb5ac8dfd7c12cc62d4ced25e15f43feac60df3b4e654646bd23b94eadec3",
+      "darwin_x86_64": "0baa5e997cf5beb301379ec4423eacdfa9a70d383d4bc76ffb06301028cef60a",
+      "linux_x86_64": "cda688e7381c047c7cb2d4ad1dcedb8f52c91ad3086ea8a5f3a7a2ba77f01e1d",
+      "linux_arm64": "3cd1781b70980b78e0f1086b11fed28db6193311870ccf1118520a6d87ee1521"
+    },
+    "asset_pattern": "wacli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "wacli",
+    "blocked_subcommands": [["accounts"]],
+    "blocked_flags": [
+      { "subcommand": ["sync"], "flag": "--webhook" },
+      { "subcommand": ["sync"], "flag": "--webhook-secret" },
+      { "subcommand": ["sync"], "flag": "--webhook-allow-private" },
+      { "subcommand": ["sync"], "flag": "--webhook-events" },
+      { "flag": "--store" },
+      { "flag": "--account" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"],
+    "tier_runtime": { "read_only": { "env": { "WACLI_READONLY": "1" } } }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "config_dir_flag",
+    "config_dir_flag": "--store",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "qr_code",
+    "scan_hint": "In WhatsApp, open Linked Devices and tap Link a Device.",
+    "login_args": ["auth", "--qr-format", "text", "--idle-exit", "5s"],
+    "test_args": ["--json", "auth", "status"],
+    "test_json_match": { "data.authenticated": true }
+  },
+  "agent_hints": {
+    "summary_line": "WhatsApp (wacli): read and search chats and groups; send as the member after they approve each send.",
+    "recommend_when": "Use to read and search the member's WhatsApp chats and groups, and to send messages or media as the member after they approve each send. Not for iMessage or Slack.",
+    "capability_tags": ["whatsapp", "messages", "chats", "groups", "send", "media"],
+    "quick_examples": [
+      "wacli --json chats list",
+      "wacli --json messages search \"invoice\"",
+      "wacli --json auth status",
+      "wacli --json contacts resolve 123456789@lid",
+      "wacli send text --to <jid> --message \"On my way\" --no-preview"
+    ],
+    "safety_notes": [
+      "Standard: send and reply as the member, after the member approves each send. Show the chat and the exact text first, and send one message at a time: never bulk, broadcast or scripted runs, which get numbers banned.",
+      "Read-only grants run with wacli's own read-only mode on (WACLI_READONLY=1): it refuses send, presence, poll, messages delete/revoke/edit/forward/purge, groups, channels, chats archive/pin/mute/cleanup, profile, contacts save, store cleanup, sync, history and auth logout, and never writes to WhatsApp or opens a WhatsApp session. media download --output still fetches a message's media to a local file.",
+      "The local store is already current: the hosting machine keeps a quiet sync --follow running for every linked profile. Do not run sync yourself to refresh it; read with messages list, messages search or chats list.",
+      "One person's chat can sit under their phone JID (…@s.whatsapp.net) and their LID (…@lid). Pass --chat as their number or either JID: messages list and messages search read both halves together. contacts resolve <lid|phone> maps one to the other.",
+      "Never pass --webhook, --webhook-secret or --webhook-allow-private to sync: they post the member's messages to an outside address.",
+      "Sending a link fetches it for a preview: pass --no-preview unless the member wants one.",
+      "Never pass --store or --account yourself: Pill sets the profile's store, and another store is another linked device."
+    ]
+  },
+  "triggers": [
+    {
+      "kind": "stream",
+      "id": "messages.new",
+      "name": "New message",
+      "description": "A message arrives in, or is sent from, any chat. The hosting machine keeps this device's local store current with a quiet background sync and reads each new message from it; nothing listens on the network. Each message is passed on once, by its id, oldest first; one stored late (sent while a phone was offline) is still passed on, up to ten minutes behind newer ones. Messages already there when the routine starts are never passed on. Each read passes on at most 2,000 messages; a larger backlog continues on the next reads, a few seconds apart. A contact filed under a LID is named by their phone number where this device knows it.",
+      "command_args": ["--json", "messages", "list", "--asc", "--limit", "200", "--after", "{cursor}"],
+      "cursor_field": "created_at",
+      "dedupe_key": "id",
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "chat_jid", "is_from_me", "created_at"],
+        "properties": {
+          "id": { "type": "string", "description": "The message's WhatsApp id." },
+          "chat_jid": { "type": "string", "description": "The chat: a phone JID (…@s.whatsapp.net), a group (…@g.us), or a LID (…@lid) this device cannot match to a number." },
+          "chat_lid": { "type": "string", "description": "The chat's LID, when it came under one and chat_jid is the matching phone JID." },
+          "chat_name": { "type": "string" },
+          "sender_jid": { "type": "string", "description": "Who sent it, named as chat_jid names people." },
+          "sender_lid": { "type": "string" },
+          "sender_name": { "type": "string" },
+          "is_from_me": { "type": "boolean" },
+          "text": { "type": ["string", "null"], "description": "Its text, or a media message's caption." },
+          "media_type": { "type": "string", "description": "image, video, audio, document or sticker, for media." },
+          "created_at": { "type": "string", "description": "When it was sent: RFC 3339 in UTC, to the second." }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "permissions": {
+    "network": ["web.whatsapp.com", "*.whatsapp.net", "*.whatsapp.com"]
+  }
+}

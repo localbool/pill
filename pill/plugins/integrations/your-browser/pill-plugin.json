@@ -1,0 +1,126 @@
+{
+  "spec": 1,
+  "id": "dev.pill.your-browser",
+  "name": "BrowserSkill",
+  "display_name": "Your Browser",
+  "aliases": ["My Browser", "Google Chrome", "Microsoft Edge", "browser extension"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Lets agents use your Chrome or Edge, signed in as you",
+  "about": "Agents work in a window of their own in your browser: watch it, or close it to stop them.",
+  "instead": {
+    "id": "dev.pill.agent-browser",
+    "says": "To give agents a browser of their own instead, use"
+  },
+  "tags": ["browser", "logged-in", "extension", "automation", "forms", "screenshots", "tabs", "website", "logins", "cookies", "bsk", "browserskill", "chrome", "edge", "accounts"],
+  "setup_url": "https://github.com/Tencent/BrowserSkill#quick-start",
+  "setup_note": "Add the extension to Chrome or Edge on this machine, pair it, and let a short test run. Agents work in a window of their own you can watch or close.",
+  "category": "web_media_design",
+  "subcategory": "web",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/Tencent/BrowserSkill",
+  "binary_name": "bsk",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.6.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-unknown-linux-musl.tar.gz",
+      "linux_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-unknown-linux-musl.tar.gz",
+      "windows_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-pc-windows-msvc.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "e79ccbf61ba91bc430418938435026d6c18a27386b202d717a42084ddd5d8828",
+      "darwin_x86_64": "ffc4b1108a81048d8779900b7915e1235b495366babf2fe73c100eebd5b3201d",
+      "linux_x86_64": "59a4ead3ef8ec6e9239a71dd2afc5dd8c8f6a455e08881d78f28778be3ecedb7",
+      "linux_arm64": "4466b7f663fcb68309422d3f3b401e6e615108a2893558eb3b1deefb0435029d",
+      "windows_x86_64": "0eced2d87fc33a9abb072544eb983d5155f6ab3a81bcd78c10f3ad07bf0d4541"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bsk",
+    "env_overrides": {
+      "BSK_AUTO_UPDATE": "off",
+      "BSK_UPDATE_MANIFEST_URL": ""
+    },
+    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["mcp"]],
+    "blocked_flags": [{ "flag": "--browser" }, { "subcommand": ["session", "stop"], "flag": "--all" }],
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "local_host_only",
+    "capability_tiers": ["read_only", "standard"],
+    "proxy_allowed": false,
+    "per_machine": true,
+    "tier_subcommands": {
+      "read_only": [["status"], ["doctor"], ["browsers"], ["session", "start"], ["session", "stop"], ["tab", "list"], ["snapshot"], ["read"], ["get-html"], ["extract"], ["screenshot"], ["console"], ["network"], ["wait-for-element"], ["wait-for-navigation"], ["wait-ms"], ["logs"], ["ledger", "status"]]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "BSK_HOME",
+    "default_profile": "default",
+    "config_dir_scope": "per_machine",
+    "arg_bindings": [
+      { "subcommand": ["session", "start"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
+      { "subcommand": ["record", "start"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
+      { "subcommand": ["recipe", "run"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" }
+    ]
+  },
+  "auth": {
+    "flow": "extension_pair",
+    "test_args": ["doctor", "--json"],
+    "extension_pair": {
+      "extension_name": "BrowserSkill",
+      "stores_label": "Browser",
+      "stores": [
+        {
+          "browser": "chrome",
+          "name": "Chrome",
+          "label": "Chrome Web Store",
+          "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi"
+        },
+        {
+          "browser": "edge",
+          "name": "Edge",
+          "label": "Edge Add-ons",
+          "url": "https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg"
+        }
+      ],
+      "enable_instructions": "Add the extension to {browser}, then turn on its connection.",
+      "stop_args": ["daemon", "stop"],
+      "pair_args": ["daemon", "pair"],
+      "pair_link_regex": "ws://127\\.0\\.0\\.1:[0-9]{1,5}/#bsk-local\\.v1\\.[A-Za-z0-9._~-]+",
+      "pair_ttl_secs": 300,
+      "pair_instructions": "Paste the link into the extension's Connection settings, under Pairing link.",
+      "pair_note": "So nothing else on this machine can pose as Pill",
+      "pair_replace_args": ["daemon", "pair", "--replace", "{browser_id}"],
+      "verify_args": ["doctor", "--json"],
+      "verify_poll_ms": 2000,
+      "browsers_args": ["browsers", "--json"],
+      "smoke_test_args": ["session", "start", "--browser", "{browser_id}", "--no-focus", "--json"],
+      "smoke_cleanup_args": ["session", "stop", "{session_id}"],
+      "test_note": "A window opens and closes in the background",
+      "revoke_args": ["daemon", "revoke", "--all"],
+      "revoke_one_args": ["daemon", "revoke", "{browser_id}"],
+      "trust_disclosure": ["Agents work in your own {browser} on {machine}, signed in as you. On any site you are signed in to, they can do what you can.", "They work in a window of their own: watch it, or close it to stop them. They ask before they use one of your tabs."]
+    }
+  },
+  "agent_hints": {
+    "summary_line": "BrowserSkill (bsk): drive the member's own logged-in Chrome or Edge in a background Agent Window.",
+    "recommend_when": "Use when you need the member's logged-in Chrome or Edge: sites behind their sign-ins, accounts, dashboards, carts or forms, in an agent window they can watch. Not for anonymous browsing (Agent Browser) or test suites (Playwright).",
+    "capability_tags": ["browser", "logged-in", "forms", "screenshots", "tabs", "automation"],
+    "quick_examples": ["bsk session start --no-focus --json", "bsk navigate --session <id> https://example.com", "bsk read --session <id>", "bsk screenshot --session <id>", "bsk session stop <id>"],
+    "safety_notes": ["This is the member's real browser and logins: never buy, send, post, delete or change settings without asking first.", "Always stop the sessions you start (bsk session stop <id>); a stopped session returns borrowed tabs and closes its Agent Window.", "Borrow an existing tab only when the member asks, and give it back when done.", "Never turn verification off (daemon trust-local, Skip local verification) to get past an authentication failure: ask the member to pair again."]
+  },
+  "permissions": {
+    "network": []
+  }
+}

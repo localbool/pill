@@ -1,0 +1,1318 @@
+//! Attachments taken in: one way every source (channel media, composer
+//! uploads, discussion posts) stores a file. The bytes are streamed to a
+//! private temporary file under a byte cap, hashed as they go, sniffed for
+//! what they really are, and moved, atomically and exclusively, to
+//! `<uploads>/<sha[0:2]>/<sha>/<safe name>`. The same bytes under the same
+//! name are kept once.
+//!
+//! Nothing here trusts the sender: not the declared type (kept beside the
+//! sniffed one), not the name (reduced to one safe component), not the
+//! uploads folder's contents (no link is followed under it).
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use pill_proto::{AttachmentClass, AttachmentId, AttachmentMeta, Derivative, RunsAt};
+use sha2::{Digest, Sha256};
+
+pub use crate::sniff::{class_of, heif_dims_in, image_dims, safe_name, sniff};
+
+/// The most pixels an image may have to be kept (100 megapixels).
+pub const MAX_PIXELS: u64 = 100_000_000;
+/// Bytes read at a time.
+const CHUNK: usize = 64 << 10;
+/// Bytes kept in memory for sniffing and dimensions.
+const HEAD: usize = 1 << 20;
+/// The folder under the uploads root where files are written before they
+/// are moved into place.
+const INCOMING: &str = ".incoming";
+/// The longest side of a preview.
+const PREVIEW_SIDE: u32 = 2000;
+/// How long a converter may run.
+const CONVERT_FOR: Duration = Duration::from_secs(30);
+/// How long every converter tried for one preview may run together.
+const CONVERT_TOTAL: Duration = Duration::from_secs(45);
+/// The CPU time a converter may use, and on Linux the memory it may map.
+#[cfg(unix)]
+const CONVERT_CPU_SECONDS: u64 = 30;
+#[cfg(target_os = "linux")]
+const CONVERT_MEMORY: u64 = 4 << 30;
+/// The largest preview kept.
+const PREVIEW_MAX_BYTES: u64 = 64 << 20;
+
+#[derive(Debug, Clone)]
+pub struct IngestOptions<'a> {
+    /// The root of the place's uploads folder; made (mode 0700) if missing.
+    pub uploads: &'a Path,
+    /// The most bytes taken: reading stops and fails as soon as it is passed.
+    pub max_bytes: u64,
+    /// What the sender or provider said the type is; kept, never trusted.
+    pub declared_mime: Option<&'a str>,
+    /// The name it came with (untrusted).
+    pub name: Option<&'a str>,
+    pub id: AttachmentId,
+    pub runs_at: Option<RunsAt>,
+    /// An image past [`MAX_PIXELS`] is kept as a plain file (no size, so
+    /// no preview and never given to a model as a picture) rather than
+    /// refused: for the owner's own files, held to no limit of the hub's.
+    pub allow_oversized_images: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestError {
+    TooLarge { max: u64 },
+    TooManyPixels { width: u32, height: u32 },
+    Empty,
+    Unsafe(String),
+    Io(String),
+}
+
+impl std::fmt::Display for IngestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IngestError::TooLarge { max } => write!(f, "the file is larger than the limit of {}", bytes(*max)),
+            IngestError::TooManyPixels { width, height } => {
+                write!(f, "the image is {width}×{height}, more than the limit of {} megapixels", MAX_PIXELS / 1_000_000)
+            }
+            IngestError::Empty => write!(f, "the file is empty"),
+            IngestError::Unsafe(why) => write!(f, "the file was not stored because it would not be safe: {why}"),
+            IngestError::Io(why) => write!(f, "the file could not be stored: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for IngestError {}
+
+fn bytes(n: u64) -> String {
+    match n {
+        n if n >= 1 << 30 && n % (1 << 30) == 0 => format!("{} GiB", n >> 30),
+        n if n >= 1 << 20 && n % (1 << 20) == 0 => format!("{} MiB", n >> 20),
+        n if n >= 1 << 10 && n % (1 << 10) == 0 => format!("{} KiB", n >> 10),
+        n => format!("{n} bytes"),
+    }
+}
+
+fn io_err(what: &str, path: &Path, e: io::Error) -> IngestError {
+    IngestError::Io(format!("{what} {}: {e}", path.display()))
+}
+
+/// A temporary file, removed when dropped unless it was kept.
+struct Temp {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+// ----------------------------------------------------------------- folders
+
+/// Makes `dir` (mode 0700) if it is missing and checks it is a real folder,
+/// not a link to one.
+fn real_dir(dir: &Path) -> Result<(), IngestError> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(io_err("could not make the folder", dir, e)),
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err("could not look at", dir, e))?;
+    // On Windows any reparse point (a junction, a mount point) is a link.
+    if pill_platform::sealed_root::is_link(&meta) {
+        return Err(IngestError::Unsafe(format!("{} is a link", dir.display())));
+    }
+    if !meta.is_dir() {
+        return Err(IngestError::Unsafe(format!("{} is not a folder", dir.display())));
+    }
+    Ok(())
+}
+
+/// The uploads root, made (mode 0700) if missing, resolved to an absolute
+/// path. The root itself may be reached through links (it is the caller's
+/// own configuration); nothing under it may.
+fn uploads_root(uploads: &Path) -> Result<PathBuf, IngestError> {
+    if !uploads.exists() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(uploads).map_err(|e| io_err("could not make the uploads folder", uploads, e))?;
+    }
+    let root = std::fs::canonicalize(uploads).map_err(|e| io_err("could not find the uploads folder", uploads, e))?;
+    if !root.is_dir() {
+        return Err(IngestError::Unsafe(format!("{} is not a folder", root.display())));
+    }
+    Ok(root)
+}
+
+fn unique(prefix: &str) -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{prefix}-{}-{n}-{nanos}", std::process::id())
+}
+
+/// A new file, exclusively created (never through a link, on Windows any
+/// reparse point), mode 0600 on Unix.
+fn create_new(path: &Path) -> io::Result<File> {
+    let mut open = OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        open.open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        pill_platform::sealed_root::open_no_follow(&mut open, path, false)
+    }
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+/// Elsewhere as the platform does it: on Windows the folder's buffers
+/// flushed where it may be opened to write.
+#[cfg(not(unix))]
+fn sync_dir(dir: &Path) {
+    let _ = pill_platform::sealed_root::sync_dir(dir);
+}
+
+// ------------------------------------------------------------------ ingest
+
+/// Stores what `reader` yields, under the uploads root in `opts`, and says
+/// what it is.
+pub fn ingest(reader: &mut dyn Read, opts: &IngestOptions) -> Result<AttachmentMeta, IngestError> {
+    let root = uploads_root(opts.uploads)?;
+    let incoming = root.join(INCOMING);
+    real_dir(&incoming)?;
+
+    let temp_path = incoming.join(format!("{}.part", unique(opts.id.as_str())));
+    let mut file = create_new(&temp_path).map_err(|e| io_err("could not make", &temp_path, e))?;
+    let temp = Temp { path: temp_path, armed: true };
+
+    // Stream it: hash, count and keep the head as it goes.
+    let mut hasher = Sha256::new();
+    let mut head: Vec<u8> = Vec::with_capacity(64 << 10);
+    let mut buf = vec![0u8; CHUNK];
+    let mut size: u64 = 0;
+    loop {
+        // Never ask for more than one byte past the cap.
+        let room = opts.max_bytes.saturating_sub(size).saturating_add(1);
+        let want = (CHUNK as u64).min(room) as usize;
+        let n = match reader.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(IngestError::Io(format!("could not read the file: {e}"))),
+        };
+        size += n as u64;
+        if size > opts.max_bytes {
+            return Err(IngestError::TooLarge { max: opts.max_bytes });
+        }
+        let chunk = &buf[..n];
+        hasher.update(chunk);
+        if head.len() < HEAD {
+            let take = (HEAD - head.len()).min(n);
+            head.extend_from_slice(&chunk[..take]);
+        }
+        file.write_all(chunk).map_err(|e| io_err("could not write", &temp.path, e))?;
+    }
+    if size == 0 {
+        return Err(IngestError::Empty);
+    }
+
+    let (mime, class, dims, pdf) = what_it_is(&head, &temp.path, opts)?;
+    drop(head);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| io_err("could not protect", &temp.path, e))?;
+    }
+    file.sync_all().map_err(|e| io_err("could not save", &temp.path, e))?;
+    drop(file);
+
+    let sha = hex(&hasher.finalize());
+    let name = safe_name(opts.name, mime);
+    let path = place(&root, &sha, &name, &temp, size)?;
+    Ok(meta_of(opts, sha, size, mime, name, class, dims, path, pdf))
+}
+
+/// A file's type, its class, a picture's size, and what a PDF says of
+/// itself ([`pdf_facts_of`]).
+type WhatItIs = (&'static str, AttachmentClass, Option<(u32, u32)>, Option<crate::pdf_facts::PdfFacts>);
+
+/// The largest PDF whose pages and encryption are read at ingest: past it
+/// none is ever sent to a model natively anyway, so it is left unread
+/// (its pages unknown, and so never sent natively).
+const PDF_FACTS_MOST: u64 = 64 << 20;
+
+/// What the PDF at `path` says of itself (whole, encrypted, its pages),
+/// read whole within [`PDF_FACTS_MOST`]; None past it or unreadable.
+fn pdf_facts_of(path: &Path) -> Option<crate::pdf_facts::PdfFacts> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() > PDF_FACTS_MOST {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(PDF_FACTS_MOST + 1).read_to_end(&mut bytes).ok()?;
+    Some(crate::pdf_facts::inspect(&bytes))
+}
+
+/// What a file is, from its first bytes (and the whole file at `path`, for
+/// a HEIC/HEIF/AVIF whose size lies past them): its type, its class, and a
+/// picture's size. An image past [`MAX_PIXELS`] is refused, or kept as a
+/// plain file with no size where `opts` allow it.
+fn what_it_is(head: &[u8], path: &Path, opts: &IngestOptions) -> Result<WhatItIs, IngestError> {
+    let mime = sniff(head, opts.name);
+    let mut class = class_of(mime);
+    let mut dims = if class == AttachmentClass::Image { image_dims(head, mime) } else { None };
+    // A HEIC/HEIF/AVIF whose `meta` lies past its first bytes: read from
+    // the whole file, so its size is known and held to the most pixels.
+    if dims.is_none() && is_heif(mime) {
+        dims = File::open(path).ok().and_then(|mut written| heif_dims_in(&mut written));
+    }
+    if let Some((width, height)) = dims {
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            if !opts.allow_oversized_images {
+                return Err(IngestError::TooManyPixels { width, height });
+            }
+            class = AttachmentClass::Binary;
+            dims = None;
+        }
+    }
+    // A PDF's pages and encryption, read once here, so the hub routes it
+    // by them (`pill_proto::route_attachment_within`) without reading it again.
+    let pdf = (class == AttachmentClass::Pdf).then(|| pdf_facts_of(path)).flatten();
+    Ok((mime, class, dims, pdf))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn meta_of(opts: &IngestOptions, sha: String, size: u64, mime: &str, name: String, class: AttachmentClass, dims: Option<(u32, u32)>, path: PathBuf, pdf: Option<crate::pdf_facts::PdfFacts>) -> AttachmentMeta {
+    AttachmentMeta {
+        // A PDF cut short says no pages: never sent natively.
+        pages: pdf.filter(|facts| facts.whole).and_then(|facts| facts.pages),
+        encrypted: pdf.is_some_and(|facts| facts.encrypted),
+        id: opts.id.clone(),
+        sha256: sha,
+        size,
+        mime: mime.to_owned(),
+        declared_mime: opts.declared_mime.map(str::to_owned),
+        name,
+        class,
+        dims,
+        runs_at: opts.runs_at.clone(),
+        path: path.to_string_lossy().into_owned(),
+        derivatives: vec![],
+    }
+}
+
+/// Stores a file the hub put together under the uploads root itself (a
+/// member's file sent in pieces, `<uploads>/.staging/<id>.part`) where it
+/// lies: read once to hash and sniff it, then moved into place, never
+/// copied (kept once where the same bytes already are, and let go). The
+/// file is never left where it was, whatever comes of it. A link is not
+/// followed, anything but a plain file is refused, and one outside the
+/// uploads root is refused: it must be on the same file system to move.
+pub fn ingest_staged_file(path: &Path, opts: &IngestOptions) -> Result<AttachmentMeta, IngestError> {
+    let root = uploads_root(opts.uploads)?;
+    let within = path.parent().and_then(|dir| std::fs::canonicalize(dir).ok()).is_some_and(|dir| dir.starts_with(&root));
+    if !within {
+        // Never let go of a file outside it: refused as it is.
+        return Err(IngestError::Unsafe(format!("{} is not under the uploads folder", path.display())));
+    }
+    let temp = Temp { path: path.to_path_buf(), armed: true };
+    let mut file = open_staged(path)?;
+    let meta = file.metadata().map_err(|e| io_err("could not look at", path, e))?;
+    if !meta.file_type().is_file() {
+        return Err(IngestError::Unsafe(format!("{} is not a plain file", path.display())));
+    }
+    if meta.len() > opts.max_bytes {
+        return Err(IngestError::TooLarge { max: opts.max_bytes });
+    }
+    let mut hasher = Sha256::new();
+    let mut head: Vec<u8> = Vec::with_capacity(64 << 10);
+    let mut buf = vec![0u8; CHUNK];
+    let mut size: u64 = 0;
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(IngestError::Io(format!("could not read the file: {e}"))),
+        };
+        size += n as u64;
+        if size > opts.max_bytes {
+            return Err(IngestError::TooLarge { max: opts.max_bytes });
+        }
+        hasher.update(&buf[..n]);
+        if head.len() < HEAD {
+            let take = (HEAD - head.len()).min(n);
+            head.extend_from_slice(&buf[..take]);
+        }
+    }
+    if size == 0 {
+        return Err(IngestError::Empty);
+    }
+    let (mime, class, dims, pdf) = what_it_is(&head, path, opts)?;
+    drop(head);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| io_err("could not protect", path, e))?;
+    }
+    file.sync_all().map_err(|e| io_err("could not save", path, e))?;
+    drop(file);
+    let sha = hex(&hasher.finalize());
+    let name = safe_name(opts.name, mime);
+    // Linked into place (or found there already); `temp` lets go of the
+    // staged name as it drops.
+    let placed = place(&root, &sha, &name, &temp, size)?;
+    Ok(meta_of(opts, sha, size, mime, name, class, dims, placed, pdf))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 0xF)] as char);
+    }
+    s
+}
+
+/// What sits at `path` already: nothing, the same file (kept once), or
+/// something that must not be touched.
+fn existing(path: &Path, size: u64) -> Result<bool, IngestError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() && meta.len() == size => Ok(true),
+        Ok(meta) if meta.file_type().is_file() => {
+            Err(IngestError::Unsafe(format!("a different file of {} bytes already sits at {}", meta.len(), path.display())))
+        }
+        Ok(_) => Err(IngestError::Unsafe(format!("{} is not a plain file", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_err("could not look at", path, e)),
+    }
+}
+
+/// Moves the temporary file to `<root>/<sha[0:2]>/<sha>/<name>`, never over
+/// anything, and answers the final path.
+fn place(root: &Path, sha: &str, name: &str, temp: &Temp, size: u64) -> Result<PathBuf, IngestError> {
+    let dir = root.join(&sha[..2]);
+    real_dir(&dir)?;
+    let dir = dir.join(sha);
+    real_dir(&dir)?;
+    let target = dir.join(name);
+
+    if existing(&target, size)? {
+        return Ok(target);
+    }
+    match std::fs::hard_link(&temp.path, &target) {
+        Ok(()) => {}
+        // Someone stored the same bytes under the same name just now.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return if existing(&target, size)? { Ok(target) } else { Err(io_err("could not store", &target, e)) };
+        }
+        // A file system without hard links: copy into an exclusively
+        // created file instead.
+        Err(_) => copy_new(&temp.path, &target, size)?,
+    }
+    sync_dir(&dir);
+    Ok(target)
+}
+
+fn copy_new(from: &Path, to: &Path, size: u64) -> Result<(), IngestError> {
+    let mut out = match create_new(to) {
+        Ok(out) => out,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return if existing(to, size)? { Ok(()) } else { Err(io_err("could not store", to, e)) };
+        }
+        Err(e) => return Err(io_err("could not store", to, e)),
+    };
+    let written = (|| {
+        let mut src = File::open(from)?;
+        io::copy(&mut src, &mut out)?;
+        out.sync_all()
+    })();
+    if let Err(e) = written {
+        drop(out);
+        let _ = std::fs::remove_file(to);
+        return Err(io_err("could not store", to, e));
+    }
+    Ok(())
+}
+
+/// Stores the file at `path`. A link is not followed and anything but a
+/// plain file (a folder, a device, a pipe) is refused.
+pub fn ingest_file(path: &Path, opts: &IngestOptions) -> Result<AttachmentMeta, IngestError> {
+    let mut file = open_source(path)?;
+    let meta = file.metadata().map_err(|e| io_err("could not look at", path, e))?;
+    if !meta.file_type().is_file() {
+        return Err(IngestError::Unsafe(format!("{} is not a plain file", path.display())));
+    }
+    if meta.len() > opts.max_bytes {
+        return Err(IngestError::TooLarge { max: opts.max_bytes });
+    }
+    ingest(&mut file, opts)
+}
+
+#[cfg(unix)]
+fn open_source(path: &Path) -> Result<File, IngestError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK: opening a pipe must not wait for a writer; it is refused
+    // once opened. It changes nothing for reading a plain file.
+    let opened = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+    opened.map_err(|e| {
+        let link = e.raw_os_error() == Some(libc::ELOOP)
+            || std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        if link {
+            IngestError::Unsafe(format!("{} is a link", path.display()))
+        } else {
+            io_err("could not open", path, e)
+        }
+    })
+}
+
+/// The staged file [`ingest_staged_file`] reads, syncs and moves: on Unix
+/// as any source is opened; on Windows to write as well, since a flush
+/// (`FlushFileBuffers`) needs a handle that may write, and the staged file
+/// is the hub's own, under the uploads root.
+#[cfg(unix)]
+fn open_staged(path: &Path) -> Result<File, IngestError> {
+    open_source(path)
+}
+
+#[cfg(not(unix))]
+fn open_staged(path: &Path) -> Result<File, IngestError> {
+    open_source_with(path, true)
+}
+
+#[cfg(not(unix))]
+fn open_source(path: &Path) -> Result<File, IngestError> {
+    open_source_with(path, false)
+}
+
+/// Elsewhere: opened never through a link (on Windows any reparse point
+/// that shows as one: a symbolic link, a junction, a mount point; a Cloud
+/// Files placeholder shows as a plain file), what opened looked at again
+/// once open, so none swapped in since a look is followed.
+#[cfg(not(unix))]
+fn open_source_with(path: &Path, write: bool) -> Result<File, IngestError> {
+    let mut open = OpenOptions::new();
+    open.read(true).write(write);
+    pill_platform::sealed_root::open_no_follow(&mut open, path, false).map_err(|e| {
+        let link = pill_platform::sealed_root::is_link_or_not_dir(&e) || std::fs::symlink_metadata(path).is_ok_and(|m| pill_platform::sealed_root::is_link(&m));
+        if link {
+            IngestError::Unsafe(format!("{} is a link", path.display()))
+        } else {
+            io_err("could not open", path, e)
+        }
+    })
+}
+
+// ----------------------------------------------------------------- preview
+
+/// A JPEG preview, longest side at most 2000, of a HEIC/HEIF/AVIF image or
+/// of any image larger than that, stored the same content-addressed way.
+/// `None` when it needs none, no converter is installed, or converting
+/// fails. A HEIC/HEIF/AVIF whose size could not be read from its bytes is
+/// converted all the same, scaled down to at most 2000 on its longest side.
+pub fn make_preview(meta: &AttachmentMeta, uploads: &Path) -> Option<Derivative> {
+    make_preview_with(meta, uploads, &installed)
+}
+
+fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
+    let (longest, dims) = preview_wanted(meta)?;
+    let root = uploads_root(uploads).ok()?;
+    let incoming = root.join(INCOMING);
+    real_dir(&incoming).ok()?;
+    let work = private_dir(&incoming)?;
+    let out = work.join("preview.jpg");
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find);
+    let result = made.and_then(|()| store_preview(&out, meta, &root));
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// A JPEG preview of an attachment's file, as [`make_preview`] makes one,
+/// written as `<stem>-preview.jpg` straight inside `dir` (a real folder,
+/// made 0700 if missing) instead of into an uploads folder: for a machine
+/// that holds a copy of a file whose own preview could not be made where
+/// it was kept. Its path and size; `None` as for [`make_preview`].
+pub fn preview_into(meta: &AttachmentMeta, dir: &Path) -> Option<(PathBuf, u64)> {
+    preview_into_with(meta, dir, &installed)
+}
+
+fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<(PathBuf, u64)> {
+    let (longest, dims) = preview_wanted(meta)?;
+    real_dir(dir).ok()?;
+    let work = private_dir(dir)?;
+    let out = work.join("preview.jpg");
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find).and_then(|()| checked_jpeg(&out));
+    let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
+    let named = crate::sniff::safe_name(Some(&format!("{stem}-preview.jpg")), "image/jpeg");
+    // Never the original's own name (one cut to its most, ending `.jpg`).
+    let original = Path::new(&meta.path).file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+    let named = if named == original { crate::sniff::safe_name(Some(&format!("preview-{named}")), "image/jpeg") } else { named };
+    let kept = dir.join(&named);
+    let result = made.filter(|_| named != original).and_then(|_| {
+        let size = std::fs::metadata(&out).ok()?.len();
+        (size <= PREVIEW_MAX_BYTES).then_some(())?;
+        // A link or folder planted where it goes is never written through.
+        if std::fs::symlink_metadata(&kept).is_ok_and(|found| !found.file_type().is_file()) {
+            return None;
+        }
+        std::fs::rename(&out, &kept).ok()?;
+        Some((kept.clone(), size))
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// Whether an attachment wants a preview, and the longest side its
+/// converter is told it has: an image of known size within
+/// [`MAX_PIXELS`] larger than a preview, or any HEIC/HEIF/AVIF (one whose
+/// size its bytes do not say is taken as larger than a preview, so it is
+/// always scaled down). Never a file that is not a plain file. With it, its
+/// size in pixels where known.
+fn preview_wanted(meta: &AttachmentMeta) -> Option<(u32, Option<(u32, u32)>)> {
+    if meta.class != AttachmentClass::Image {
+        return None;
+    }
+    let heif = is_heif(&meta.mime);
+    let src_meta = std::fs::symlink_metadata(&meta.path).ok()?;
+    if !src_meta.file_type().is_file() {
+        return None;
+    }
+    // Its size read from the whole file when its metadata does not say.
+    let dims = meta.dims.or_else(|| if heif { File::open(&meta.path).ok().and_then(|mut file| heif_dims_in(&mut file)) } else { None });
+    let longest = match dims {
+        Some((w, h)) => {
+            if u64::from(w) * u64::from(h) > MAX_PIXELS || w == 0 || h == 0 {
+                return None;
+            }
+            w.max(h)
+        }
+        None if heif => PREVIEW_SIDE + 1,
+        None => return None,
+    };
+    if !heif && longest <= PREVIEW_SIDE {
+        return None;
+    }
+    Some((longest, dims))
+}
+
+fn is_heif(mime: &str) -> bool {
+    matches!(mime, "image/heic" | "image/heif" | "image/avif")
+}
+
+/// An image file's size in pixels, from its first bytes, or for a
+/// HEIC/HEIF/AVIF from the whole file ([`heif_dims_in`]) where they do not
+/// say it.
+pub fn image_dims_of_file(path: &Path, mime: &str) -> Option<(u32, u32)> {
+    let mut head = Vec::new();
+    File::open(path).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
+    image_dims(&head, mime).or_else(|| if is_heif(mime) { File::open(path).ok().and_then(|mut file| heif_dims_in(&mut file)) } else { None })
+}
+
+/// A folder only this call made, inside `parent`, so nothing can be planted
+/// where a converter writes.
+fn private_dir(parent: &Path) -> Option<PathBuf> {
+    let work = parent.join(format!(".{}", unique("preview")));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&work).ok()?;
+    Some(work)
+}
+
+/// A converter's output, checked: a JPEG whose longest side is at most a
+/// preview's. Its size in pixels.
+fn checked_jpeg(out: &Path) -> Option<(u32, u32)> {
+    let mut head = Vec::new();
+    File::open(out).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
+    if sniff(&head, None) != "image/jpeg" {
+        return None;
+    }
+    let (w, h) = image_dims(&head, "image/jpeg")?;
+    (w.max(h) <= PREVIEW_SIDE).then_some((w, h))
+}
+
+fn store_preview(out: &Path, meta: &AttachmentMeta, root: &Path) -> Option<Derivative> {
+    // Check what the converter made before keeping it.
+    checked_jpeg(out)?;
+    let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
+    let name = format!("{stem}-preview.jpg");
+    let opts = IngestOptions {
+        uploads: root,
+        max_bytes: PREVIEW_MAX_BYTES,
+        declared_mime: Some("image/jpeg"),
+        name: Some(&name),
+        id: meta.id.clone(),
+        runs_at: meta.runs_at.clone(),
+        allow_oversized_images: false,
+    };
+    let stored = ingest_file(out, &opts).ok()?;
+    Some(Derivative { purpose: "preview".into(), mime: "image/jpeg".into(), sha256: stored.sha256, path: stored.path, size: stored.size })
+}
+
+/// Where a program is installed: on PATH, or where Homebrew and the system
+/// put it.
+fn program(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).collect();
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// The converters this machine has, by name: macOS's own `sips` only where
+/// the system keeps it; ImageMagick 6's `convert` never on Windows, where
+/// that name is the system's disk tool; any other on PATH ([`program`]).
+fn installed(name: &str) -> Option<PathBuf> {
+    match name {
+        "sips" => Some(PathBuf::from("/usr/bin/sips")).filter(|sips| sips.is_file()),
+        "convert" if cfg!(windows) => None,
+        other => program(other),
+    }
+}
+
+/// The ImageMagick coder for a sniffed type, so a file is read as what it
+/// was sniffed as and nothing else.
+fn coder(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpeg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tiff",
+        "image/heic" | "image/heif" => "heic",
+        "image/avif" => "avif",
+        _ => return None,
+    })
+}
+
+/// ImageMagick (7's `magick` or 6's `convert`, the same arguments) reading
+/// `source` as `coder` only, its first frame, turned upright and scaled down
+/// to a preview, written as a JPEG.
+fn imagemagick(program: &Path, coder: &str, source: &Path, out: &Path) -> Command {
+    let mut c = Command::new(program);
+    let mut input = std::ffi::OsString::from(format!("{coder}:"));
+    input.push(source.as_os_str());
+    input.push("[0]");
+    let mut output = std::ffi::OsString::from("jpeg:");
+    output.push(out.as_os_str());
+    // Held to its own limits before it reads anything, on two threads.
+    c.env("MAGICK_THREAD_LIMIT", "2");
+    c.args(["-limit", "memory", "512MiB", "-limit", "map", "512MiB", "-limit", "area", "128MP", "-limit", "disk", "512MiB", "-limit", "time", "20"]);
+    c.arg(input).args(["-auto-orient", "-resize", &format!("{PREVIEW_SIDE}x{PREVIEW_SIDE}>"), "-quality", "85"]).arg(output);
+    c
+}
+
+/// FFmpeg reading `source` as a file (never another protocol), its first
+/// frame scaled down (never up) to a preview, written as one JPEG.
+fn ffmpeg(program: &Path, source: &Path, out: &Path) -> Command {
+    let mut c = Command::new(program);
+    let mut input = std::ffi::OsString::from("file:");
+    input.push(source.as_os_str());
+    let mut output = std::ffi::OsString::from("file:");
+    output.push(out.as_os_str());
+    let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
+    c.args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(input).args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
+    c
+}
+
+/// Converts `source` into a JPEG preview at `out` with the first converter
+/// that works, each found by `find`: macOS's `sips`, ImageMagick 7 then 6,
+/// for HEIC/HEIF/AVIF `heif-convert` (which writes the full size, then
+/// scaled down by any of the others that reads a JPEG), then FFmpeg. What it
+/// writes must be a JPEG no larger than a preview on either side; what
+/// FFmpeg makes of a HEIC/HEIF/AVIF must also be the whole picture
+/// ([`whole_picture`]), so of one whose size (`dims`) is unknown it makes
+/// none.
+fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<()> {
+    convert_within(source, mime, out, longest, dims, find, CONVERT_TOTAL)
+}
+
+/// Whether a preview `got` pixels in size is the whole of a picture `want`
+/// in size, either way up: its longest side that of a preview of it, and
+/// its shape the same, each within 2%. FFmpeg before 7.1 reads a HEIC made
+/// of tiles (every iPhone photo: a grid of 512 px tiles) as its first tile
+/// or its thumbnail, and either is a JPEG small enough to pass as a
+/// preview.
+fn whole_picture(got: (u32, u32), want: (u32, u32)) -> bool {
+    let (long, short) = (u64::from(got.0.max(got.1)), u64::from(got.0.min(got.1)));
+    let (want_long, want_short) = (u64::from(want.0.max(want.1)), u64::from(want.0.min(want.1)));
+    if short == 0 || want_short == 0 {
+        return false;
+    }
+    let side = want_long.min(u64::from(PREVIEW_SIDE));
+    long * 100 >= side * 98 && (long * want_short).abs_diff(want_long * short) * 50 <= want_long * short
+}
+
+/// [`convert_with`], every converter it tries running within `total`
+/// together: each for at most [`CONVERT_FOR`] and what is left of it.
+fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration) -> Option<()> {
+    let heif = is_heif(mime);
+    let by = Instant::now() + total;
+    let left = || by.saturating_duration_since(Instant::now()).min(CONVERT_FOR);
+    let run_left = |c: &mut Command| {
+        let limit = left();
+        !limit.is_zero() && run(c, limit)
+    };
+    let tried = |mut c: Command| {
+        let _ = std::fs::remove_file(out);
+        run_left(&mut c) && checked_jpeg(out).is_some()
+    };
+    if let Some(sips) = find("sips") {
+        let mut c = Command::new(sips);
+        c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85"]);
+        if longest > PREVIEW_SIDE {
+            c.args(["-Z", &PREVIEW_SIDE.to_string()]);
+        }
+        c.arg(source).arg("--out").arg(out);
+        if tried(c) {
+            return Some(());
+        }
+    }
+    if let Some(coder) = coder(mime) {
+        for name in ["magick", "convert"] {
+            if let Some(program) = find(name) {
+                if tried(imagemagick(&program, coder, source, out)) {
+                    return Some(());
+                }
+            }
+        }
+    }
+    if heif {
+        if let Some(hc) = find("heif-convert") {
+            // Its full size, beside `out`, then scaled down when larger
+            // than a preview.
+            let full = out.with_file_name("full.jpg");
+            let _ = std::fs::remove_file(&full);
+            let mut c = Command::new(hc);
+            c.args(["-q", "85"]).arg(source).arg(&full);
+            if run_left(&mut c) && full.is_file() {
+                let mut head = Vec::new();
+                let read = File::open(&full).and_then(|file| file.take(HEAD as u64).read_to_end(&mut head)).is_ok();
+                let dims = (read && sniff(&head, None) == "image/jpeg").then(|| image_dims(&head, "image/jpeg")).flatten();
+                let done = match dims {
+                    Some((w, h)) if w.max(h) <= PREVIEW_SIDE => std::fs::rename(&full, out).is_ok() && checked_jpeg(out).is_some(),
+                    Some(_) => {
+                        let mut scalers: Vec<Command> = ["magick", "convert"].iter().filter_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
+                        scalers.extend(find("ffmpeg").map(|program| ffmpeg(&program, &full, out)));
+                        if let Some(sips) = find("sips") {
+                            let mut c = Command::new(sips);
+                            c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &PREVIEW_SIDE.to_string()]).arg(&full).arg("--out").arg(out);
+                            scalers.push(c);
+                        }
+                        scalers.into_iter().any(&tried)
+                    }
+                    None => false,
+                };
+                let _ = std::fs::remove_file(&full);
+                if done {
+                    return Some(());
+                }
+            }
+            let _ = std::fs::remove_file(&full);
+        }
+    }
+    // FFmpeg reads a HEIC/HEIF/AVIF made of tiles whole only from 7.1 on:
+    // what it makes of one is kept only when it is the whole picture, and
+    // of one whose size is unknown it is never asked for.
+    if let Some(program) = find("ffmpeg").filter(|_| !heif || dims.is_some()) {
+        if tried(ffmpeg(&program, source, out)) && (!heif || dims.zip(checked_jpeg(out)).is_some_and(|(want, got)| whole_picture(got, want))) {
+            return Some(());
+        }
+    }
+    let _ = std::fs::remove_file(out);
+    None
+}
+
+/// Runs `cmd` (never through a shell) with no input or output, and kills it
+/// past `limit`. Whether it finished well.
+fn run(cmd: &mut Command, limit: Duration) -> bool {
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own CPU time held, and on Linux the memory it may map: a file
+    // made to blow up its decoder ends it, not the machine. (Never the
+    // memory on macOS, where `sips` maps far more than it uses.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: only `setrlimit` (a raw syscall on glibc and libSystem)
+        // runs between fork and exec, and nothing is allocated.
+        unsafe {
+            cmd.pre_exec(|| {
+                let cpu = libc::rlimit { rlim_cur: CONVERT_CPU_SECONDS as libc::rlim_t, rlim_max: CONVERT_CPU_SECONDS as libc::rlim_t };
+                if libc::setrlimit(libc::RLIMIT_CPU, &cpu) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // One that dies of its limits leaves no core behind.
+                let core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                if libc::setrlimit(libc::RLIMIT_CORE, &core) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let memory = libc::rlimit { rlim_cur: CONVERT_MEMORY as libc::rlim_t, rlim_max: CONVERT_MEMORY as libc::rlim_t };
+                    if libc::setrlimit(libc::RLIMIT_AS, &memory) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_is_lowercase() {
+        assert_eq!(hex(&[0x00, 0xAB, 0x0F, 0xFF]), "00ab0fff");
+    }
+
+    #[test]
+    fn errors_read_plainly() {
+        assert_eq!(IngestError::TooLarge { max: 25 << 20 }.to_string(), "the file is larger than the limit of 25 MiB");
+        assert_eq!(IngestError::TooLarge { max: 10 }.to_string(), "the file is larger than the limit of 10 bytes");
+        assert_eq!(IngestError::Empty.to_string(), "the file is empty");
+        assert!(IngestError::TooManyPixels { width: 20000, height: 20000 }.to_string().contains("100 megapixels"));
+    }
+
+    /// A HEIC of `w`×`h` whose `meta` box follows a `free` box of `free`
+    /// bytes, as an encoder that writes its pixels first might lay it out.
+    fn heic_with_meta_after(free: usize, w: u32, h: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(24u32.to_be_bytes());
+        b.extend(b"ftypheic");
+        b.extend(0u32.to_be_bytes());
+        b.extend(b"mif1heic");
+        b.extend(((free + 8) as u32).to_be_bytes());
+        b.extend(b"free");
+        b.extend(std::iter::repeat_n(0u8, free));
+        b.extend(48u32.to_be_bytes());
+        b.extend(b"meta");
+        b.extend(0u32.to_be_bytes());
+        b.extend(36u32.to_be_bytes());
+        b.extend(b"iprp");
+        b.extend(28u32.to_be_bytes());
+        b.extend(b"ipco");
+        b.extend(20u32.to_be_bytes());
+        b.extend(b"ispe");
+        b.extend(0u32.to_be_bytes());
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-ingest-{name}-{}", unique("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// MM-2: a PDF is kept with its pages and whether it is encrypted, as
+    /// its bytes say them (the engine's own check, `crate::pdf_facts`), so
+    /// the hub routes it natively only within a model's pages; one cut
+    /// short, or whose pages cannot be read, says none (never sent natively).
+    #[test]
+    fn a_pdf_is_kept_with_its_pages_and_whether_it_is_encrypted() {
+        use crate::pdf_facts::fixtures::{compressed, plain};
+        let dir = scratch_dir("pdf-facts");
+        let options = |name: &'static str| IngestOptions { uploads: &dir, max_bytes: 8 << 20, declared_mime: None, name: Some(name), id: pill_proto::IdGen::new().id(1), runs_at: None, allow_oversized_images: false };
+        let kept = ingest(&mut &plain(12, "")[..], &options("deck.pdf")).unwrap();
+        assert_eq!((kept.class, kept.pages, kept.encrypted), (AttachmentClass::Pdf, Some(12), false));
+        let kept = ingest(&mut &compressed(150)[..], &options("long.pdf")).unwrap();
+        assert_eq!((kept.pages, kept.encrypted), (Some(150), false));
+        let kept = ingest(&mut &plain(2, "/Encrypt 9 0 R")[..], &options("locked.pdf")).unwrap();
+        assert!(kept.encrypted);
+        let whole = plain(2, "");
+        let kept = ingest(&mut &whole[..whole.len() - 7], &options("cut.pdf")).unwrap();
+        assert_eq!((kept.class, kept.pages), (AttachmentClass::Pdf, None), "cut short: no pages said");
+        // Anything else says neither.
+        let kept = ingest(&mut &b"just words"[..], &options("notes.txt")).unwrap();
+        assert_eq!((kept.pages, kept.encrypted), (None, false));
+    }
+
+    #[test]
+    fn a_heic_whose_meta_lies_past_its_first_bytes_is_sized_from_the_whole_file_and_held_to_the_most_pixels() {
+        let dir = scratch_dir("meta-after");
+        let id = || pill_proto::IdGen::new().id(1);
+        let options = |id| IngestOptions { uploads: &dir, max_bytes: 8 << 20, declared_mime: None, name: Some("IMG_0454.heic"), id, runs_at: None, allow_oversized_images: false };
+        // Its head says nothing of its size: 1.5 MiB of `free` come first.
+        let photo = heic_with_meta_after(3 << 19, 4032, 3024);
+        assert_eq!(image_dims(&photo[..HEAD], "image/heic"), None);
+        let kept = ingest(&mut &photo[..], &options(id())).unwrap();
+        assert_eq!((kept.mime.as_str(), kept.dims), ("image/heic", Some((4032, 3024))));
+        assert_eq!(image_dims_of_file(Path::new(&kept.path), "image/heic"), Some((4032, 3024)));
+        // One past the most pixels is refused, wherever its size is said.
+        let huge = heic_with_meta_after(3 << 19, 20_000, 20_000);
+        assert_eq!(ingest(&mut &huge[..], &options(id())), Err(IngestError::TooManyPixels { width: 20_000, height: 20_000 }));
+        // The walk reads no `meta` past its most, and stops after so many boxes.
+        let mut big_meta = heic_with_meta_after(16, 10, 10);
+        let at = big_meta.len() - 48;
+        big_meta[at..at + 4].copy_from_slice(&((sniff_meta_most() + 1) as u32).to_be_bytes());
+        big_meta.extend(std::iter::repeat_n(0u8, sniff_meta_most() as usize));
+        assert_eq!(heif_dims_in(&mut std::io::Cursor::new(&big_meta)), None);
+        let mut many = Vec::new();
+        for _ in 0..crate::sniff::TOP_BOXES_MOST {
+            many.extend(8u32.to_be_bytes());
+            many.extend(b"free");
+        }
+        many.extend(heic_with_meta_after(0, 10, 10));
+        assert_eq!(heif_dims_in(&mut std::io::Cursor::new(&many)), None, "past the most boxes");
+        assert_eq!(heif_dims_in(&mut std::io::Cursor::new(heic_with_meta_after(0, 10, 10))), Some((10, 10)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sniff_meta_most() -> u64 {
+        crate::sniff::META_MOST
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_converter_runs_held_to_its_cpu_time_and_with_no_core_dump() {
+        if !Path::new("/bin/sh").is_file() {
+            return;
+        }
+        let dir = scratch_dir("limits");
+        let said = dir.join("limits.txt");
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(format!("echo \"$(ulimit -c) $(ulimit -t)\" > '{}'", said.display()));
+        assert!(run(&mut c, Duration::from_secs(10)));
+        assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), format!("0 {CONVERT_CPU_SECONDS}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_converter_that_hangs_is_killed() {
+        if !Path::new("/bin/sleep").is_file() {
+            return;
+        }
+        let start = Instant::now();
+        let mut c = Command::new("/bin/sleep");
+        c.arg("10");
+        assert!(!run(&mut c, Duration::from_millis(200)));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Converters stood in for by shell scripts, found by name the way the
+    /// real ones are.
+    #[cfg(unix)]
+    mod converters {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// The first bytes of a JPEG of this size: enough for its type and size.
+        fn jpeg(w: u16, h: u16) -> Vec<u8> {
+            let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0];
+            b.extend([0xFF, 0xC0, 0x00, 0x11, 0x08]);
+            b.extend(h.to_be_bytes());
+            b.extend(w.to_be_bytes());
+            b.extend([0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9]);
+            b
+        }
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("pill-preview-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        /// A script that copies `from` to its last argument, less `strip` in
+        /// front; it fails, writing nothing, when its first argument begins
+        /// with `refuse`.
+        fn writer(dir: &Path, name: &str, from: &Path, strip: &str, refuse: Option<&str>) -> PathBuf {
+            let path = dir.join(name);
+            let refuse = refuse.map(|r| format!("case \"$1\" in {r}*) exit 1;; esac\n")).unwrap_or_default();
+            let body = format!("#!/bin/sh\n{refuse}for a; do last=$a; done\ncp '{}' \"${{last#{strip}}}\"\n", from.display());
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn heic(path: &Path, dims: Option<(u32, u32)>) -> AttachmentMeta {
+            AttachmentMeta { pages: None, encrypted: false,
+                id: pill_proto::IdGen::new().id(1),
+                sha256: "67".repeat(32),
+                size: 12,
+                mime: "image/heic".into(),
+                declared_mime: None,
+                name: "IMG_0454.heic".into(),
+                class: AttachmentClass::Image,
+                dims,
+                runs_at: None,
+                path: path.display().to_string(),
+                derivatives: vec![],
+            }
+        }
+
+        /// A script written a moment ago may be busy for an instant while
+        /// another test starts a process: tried a few times.
+        fn again<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
+            for _ in 0..3 {
+                if let Some(done) = f() {
+                    return Some(done);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            None
+        }
+
+        fn dims_of(path: &Path) -> Option<(u32, u32)> {
+            image_dims(&std::fs::read(path).ok()?, "image/jpeg")
+        }
+
+        #[test]
+        fn an_iphone_heic_whose_size_is_unread_is_converted_full_size_then_scaled_down() {
+            let dir = scratch("iphone");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"not really a heic").unwrap();
+            std::fs::write(dir.join("full.src"), jpeg(4032, 3024)).unwrap();
+            std::fs::write(dir.join("small.src"), jpeg(2000, 1500)).unwrap();
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            // libheif writes the full size; ImageMagick 6 has no HEIC
+            // reader here, but scales a JPEG down.
+            let heif_convert = writer(&bin, "heif-convert", &dir.join("full.src"), "", None);
+            let convert = writer(&bin, "convert", &dir.join("small.src"), "jpeg:", Some("heic:"));
+            let find = |name: &str| match name {
+                "heif-convert" => Some(heif_convert.clone()),
+                "convert" => Some(convert.clone()),
+                _ => None,
+            };
+            let meta = heic(&photo, None);
+            assert_eq!(preview_wanted(&meta), Some((PREVIEW_SIDE + 1, None)), "a HEIC of unknown size is always scaled down");
+
+            let out = dir.join("staged");
+            let (path, size) = again(|| preview_into_with(&meta, &out, &find)).expect("a preview of a 4032x3024 HEIC");
+            assert_eq!(path, out.join("IMG_0454-preview.jpg"));
+            assert_eq!(size, jpeg(2000, 1500).len() as u64);
+            assert_eq!(dims_of(&path), Some((2000, 1500)));
+            let left: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert_eq!(left.len(), 1, "nothing of the work is left: {left:?}");
+
+            let uploads = dir.join("uploads");
+            let derivative = again(|| make_preview_with(&meta, &uploads, &find)).expect("kept by content too");
+            assert_eq!((derivative.purpose.as_str(), derivative.mime.as_str()), ("preview", "image/jpeg"));
+            assert!(derivative.path.ends_with("IMG_0454-preview.jpg"), "{}", derivative.path);
+            assert_eq!(dims_of(Path::new(&derivative.path)), Some((2000, 1500)));
+        }
+
+        #[test]
+        fn a_small_heif_convert_output_is_kept_as_it_is_and_a_large_one_with_no_scaler_is_not() {
+            let dir = scratch("heif-alone");
+            let photo = dir.join("small.heic");
+            std::fs::write(&photo, b"heic").unwrap();
+            std::fs::write(dir.join("small.src"), jpeg(1200, 900)).unwrap();
+            std::fs::write(dir.join("full.src"), jpeg(4032, 3024)).unwrap();
+            let small = writer(&dir, "heif-convert-small", &dir.join("small.src"), "", None);
+            let full = writer(&dir, "heif-convert-full", &dir.join("full.src"), "", None);
+            let meta = heic(&photo, Some((1200, 900)));
+            let made = again(|| preview_into_with(&meta, &dir.join("a"), &|name| (name == "heif-convert").then(|| small.clone())));
+            assert_eq!(made.map(|(path, _)| dims_of(&path)), Some(Some((1200, 900))));
+            // Nothing can scale the full size down: no preview, rather than
+            // one larger than a preview may be.
+            let meta = heic(&photo, None);
+            assert_eq!(preview_into_with(&meta, &dir.join("b"), &|name| (name == "heif-convert").then(|| full.clone())), None);
+            assert!(std::fs::read_dir(dir.join("b")).unwrap().next().is_none(), "nothing is left behind");
+        }
+
+        #[test]
+        fn ffmpeg_is_the_last_resort_and_what_any_converter_writes_is_checked() {
+            let dir = scratch("ffmpeg");
+            let photo = dir.join("p.avif");
+            std::fs::write(&photo, b"avif").unwrap();
+            std::fs::write(dir.join("ok.src"), jpeg(2000, 2000)).unwrap();
+            std::fs::write(dir.join("big.src"), jpeg(3000, 3000)).unwrap();
+            std::fs::write(dir.join("text.src"), b"not a picture at all").unwrap();
+            let ffmpeg = writer(&dir, "ffmpeg", &dir.join("ok.src"), "file:", None);
+            // A converter that writes something too large, or not a JPEG,
+            // is passed over for the next.
+            let big = writer(&dir, "magick", &dir.join("big.src"), "jpeg:", None);
+            let text = writer(&dir, "convert", &dir.join("text.src"), "jpeg:", None);
+            let mut meta = heic(&photo, Some((3000, 3000)));
+            meta.mime = "image/avif".into();
+            let find = |name: &str| match name {
+                "ffmpeg" => Some(ffmpeg.clone()),
+                "magick" => Some(big.clone()),
+                "convert" => Some(text.clone()),
+                _ => None,
+            };
+            let made = again(|| preview_into_with(&meta, &dir.join("out"), &find)).expect("ffmpeg's preview");
+            assert_eq!(dims_of(&made.0), Some((2000, 2000)));
+            assert_eq!(preview_into_with(&meta, &dir.join("none"), &|_| None), None, "no converter: no preview");
+        }
+
+        /// FFmpeg before 7.1 reads an iPhone HEIC (a grid of 512 px tiles)
+        /// as one tile or its thumbnail: neither is kept as its preview, and
+        /// a HEIC whose size is unknown is never given to FFmpeg at all.
+        #[test]
+        fn ffmpeg_s_preview_of_a_tiled_heic_is_kept_only_when_it_is_the_whole_picture() {
+            let dir = scratch("ffmpeg-grid");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let cases = [
+                ("tile", jpeg(512, 512), false),
+                ("thumb", jpeg(320, 240), false),
+                ("whole", jpeg(2000, 1500), true),
+                // `irot` applied: the whole picture, turned upright.
+                ("upright", jpeg(1500, 2000), true),
+            ];
+            let meta = heic(&photo, Some((4032, 3024)));
+            for (name, bytes, kept) in cases {
+                let src = dir.join(format!("{name}.src"));
+                std::fs::write(&src, &bytes).unwrap();
+                let ffmpeg = writer(&bin, &format!("ffmpeg-{name}"), &src, "file:", None);
+                let find = |n: &str| (n == "ffmpeg").then(|| ffmpeg.clone());
+                let out = dir.join(format!("out-{name}"));
+                let made = if kept { again(|| preview_into_with(&meta, &out, &find)) } else { preview_into_with(&meta, &out, &find) };
+                assert_eq!(made.is_some(), kept, "{name}");
+                if kept {
+                    assert_eq!(dims_of(&made.unwrap().0), image_dims(&bytes, "image/jpeg"), "{name}");
+                } else {
+                    assert!(std::fs::read_dir(&out).unwrap().next().is_none(), "{name}: nothing is left behind");
+                }
+            }
+            // Its size unknown: FFmpeg is never asked, so nothing is made.
+            let asked = dir.join("asked");
+            let marker = bin.join("ffmpeg-marker");
+            std::fs::write(&marker, format!("#!/bin/sh\ntouch '{}'\n", asked.display())).unwrap();
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let meta = heic(&photo, None);
+            assert_eq!(preview_into_with(&meta, &dir.join("out-unknown"), &|n| (n == "ffmpeg").then(|| marker.clone())), None);
+            assert!(!asked.exists(), "ffmpeg was never run");
+        }
+
+        #[test]
+        fn a_whole_picture_is_told_from_a_tile_or_a_thumbnail() {
+            assert!(whole_picture((2000, 1500), (4032, 3024)));
+            assert!(whole_picture((1500, 2000), (4032, 3024)), "either way up");
+            assert!(whole_picture((1999, 1499), (4032, 3024)), "rounding");
+            assert!(whole_picture((1200, 900), (1200, 900)), "smaller than a preview, as it is");
+            assert!(!whole_picture((512, 512), (4032, 3024)), "a tile");
+            assert!(!whole_picture((320, 240), (4032, 3024)), "the thumbnail");
+            assert!(!whole_picture((2000, 2000), (4032, 3024)), "the wrong shape");
+            assert!(!whole_picture((0, 0), (4032, 3024)));
+            assert!(!whole_picture((2000, 1500), (0, 3024)));
+        }
+
+        #[test]
+        fn each_converter_reads_the_file_only_as_what_it_is() {
+            let (src, out) = (Path::new("/u/a.heic"), Path::new("/w/preview.jpg"));
+            let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            let im = imagemagick(Path::new("/usr/bin/convert"), "heic", src, out);
+            assert_eq!(
+                args(&im),
+                [
+                    "-limit", "memory", "512MiB", "-limit", "map", "512MiB", "-limit", "area", "128MP", "-limit", "disk", "512MiB", "-limit", "time", "20",
+                    "heic:/u/a.heic[0]", "-auto-orient", "-resize", "2000x2000>", "-quality", "85", "jpeg:/w/preview.jpg"
+                ]
+            );
+            assert!(im.get_envs().any(|(key, value)| key == "MAGICK_THREAD_LIMIT" && value == Some(std::ffi::OsStr::new("2"))), "its threads held");
+            let ff = args(&ffmpeg(Path::new("/usr/bin/ffmpeg"), src, out));
+            assert!(ff.contains(&"file:/u/a.heic".to_owned()) && ff.last().map(String::as_str) == Some("file:/w/preview.jpg"), "{ff:?}");
+            assert!(ff.contains(&"scale='min(2000,iw)':'min(2000,ih)':force_original_aspect_ratio=decrease".to_owned()), "{ff:?}");
+            assert!(ff.windows(2).any(|w| w == ["-frames:v", "1"]), "one frame: {ff:?}");
+        }
+
+        #[test]
+        fn a_preview_never_takes_the_name_of_the_file_beside_it() {
+            let dir = scratch("same-name");
+            // A HEIC kept under a name at its most, ending `.jpg`: the
+            // preview's name, cut to the most, would be the same.
+            let name = format!("{}.jpg", "a".repeat(crate::sniff::NAME_MAX - 4));
+            let photo = dir.join(&name);
+            std::fs::write(&photo, b"the original").unwrap();
+            std::fs::write(dir.join("small.src"), jpeg(1200, 900)).unwrap();
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let heif_convert = writer(&bin, "heif-convert", &dir.join("small.src"), "", None);
+            let mut meta = heic(&photo, Some((1200, 900)));
+            meta.name = name.clone();
+            let (path, _) = again(|| preview_into_with(&meta, &dir, &|n| (n == "heif-convert").then(|| heif_convert.clone()))).expect("a preview");
+            assert_ne!(path, photo);
+            assert!(path.file_name().unwrap().to_string_lossy().starts_with("preview-"), "{}", path.display());
+            assert_eq!(std::fs::read(&photo).unwrap(), b"the original", "the original is never written over");
+        }
+
+        #[test]
+        fn the_whole_chain_of_converters_runs_within_one_budget() {
+            let dir = scratch("budget");
+            let photo = dir.join("slow.heic");
+            std::fs::write(&photo, b"heic").unwrap();
+            let slow = dir.join("slow.sh");
+            std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
+            std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Every converter there is, each of which would take 5 s.
+            let find = |_: &str| Some(slow.clone());
+            let began = Instant::now();
+            let made = convert_within(&photo, "image/heic", &dir.join("out.jpg"), PREVIEW_SIDE + 1, None, &find, Duration::from_millis(400));
+            assert_eq!(made, None);
+            assert!(began.elapsed() < Duration::from_secs(3), "the chain stopped at its budget, not 5 s a converter: {:?}", began.elapsed());
+        }
+
+        #[test]
+        fn a_picture_of_unknown_size_that_is_not_heif_wants_no_preview() {
+            let dir = scratch("unknown");
+            let photo = dir.join("p.png");
+            std::fs::write(&photo, b"png").unwrap();
+            let mut meta = heic(&photo, None);
+            meta.mime = "image/png".into();
+            assert_eq!(preview_wanted(&meta), None);
+            meta.dims = Some((800, 600));
+            assert_eq!(preview_wanted(&meta), None, "small enough as it is");
+            meta.dims = Some((4000, 3000));
+            assert_eq!(preview_wanted(&meta), Some((4000, Some((4000, 3000)))));
+            meta.dims = Some((20_000, 20_000));
+            assert_eq!(preview_wanted(&meta), None, "past the most pixels kept");
+        }
+    }
+}

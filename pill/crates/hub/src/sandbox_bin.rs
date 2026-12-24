@@ -1,0 +1,3221 @@
+//! Putting `pill-node` into a thread's cloud sandbox (or a warm base's
+//! staging sandbox) that has none, or one of another release.
+//!
+//! - **Asked of the sandbox first.** One `exec` says its system and
+//!   machine and whether it has `gzip` and `base64`: Linux alone, on
+//!   `x86_64` or `aarch64`; never sent where it could not run.
+//! - **Of the sandboxes' release.** The hub's own, unless the fleet's
+//!   machines moved past it ([`sandbox_release`],
+//!   [`crate::fleet::sandbox_node_target`]): a hub whose own update stalled
+//!   never holds sandboxes on its older build once a persistent machine
+//!   passed on a newer one of its channel. `PILL_HUB_SANDBOX_NODE_BIN`
+//!   always means the hub's own.
+//! - **Found on the hub, in order.** For the hub's own release:
+//!   `PILL_HUB_SANDBOX_NODE_BIN` when set (a script is taken there alone,
+//!   for tests); else the `pill-node` beside the hub's own program, when
+//!   the hub is a Linux one of the sandbox's machine; else the release's
+//!   Linux programs for that machine. For a newer release the machines
+//!   took: that release's Linux programs alone. Either fetched and checked
+//!   against its signed manifest ([`crate::release::Releases`]), its
+//!   `pill-node` taken out once under `<data>/sandbox-bins/`. A program is
+//!   checked to be a Linux one of the sandbox's machine before it is sent.
+//! - **Falling back to the hub's own.** A newer release that cannot be
+//!   had for the sandbox's machine, or does not run there (its `--version`
+//!   fails: a newer glibc, say), gives way to the hub's own, with a
+//!   warning; never for a failure on the way. The release is not fetched
+//!   again for that machine for a while, and the provider whose sandbox
+//!   it did not run in is sent the hub's own while that release is the
+//!   target ([`FollowMarks`]): never fetched, sent and refused at every
+//!   turn.
+//! - **Sent over `exec`'s stdin.** Compressed where the sandbox can
+//!   unpack it (kept compressed on the hub, so sent again without work),
+//!   in parts of [`CHUNK_BYTES`] as base64, so a sandbox with no way out
+//!   to the network gets it too. Checked by its SHA-256 where the sandbox
+//!   has `sha256sum`, unpacked, run once (`--version`), and only then put
+//!   in place, in one step: `$PILL_SANDBOX_HOME/bin/pill-node` (else
+//!   `~/.pill/bin/pill-node`), which the bootstrap and the warm base's
+//!   staging look for first.
+//! - **Fixed scripts.** Every command run in the sandbox is one of this
+//!   file's, whatever it is given as its arguments; what the sandbox says
+//!   back is redacted before it is shown.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use pill_proto::{SandboxProvider, SandboxProviderId};
+use sha2::{Digest, Sha256};
+
+/// The largest `pill-node` taken out of a release or sent into a sandbox.
+pub const MAX_BIN_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How much of the program goes in one `exec` (about 2 MiB as base64).
+pub const CHUNK_BYTES: usize = 1_500_000;
+
+/// How long the sandbox may take to say what it is.
+const PROBE_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long each part, and putting it in place, may take.
+const STEP_WITHIN: Duration = Duration::from_secs(60);
+
+/// How many pushes of `pill-node` run at once into one provider's
+/// sandboxes ([`PushLimiter`]): probe, parts and putting in place alike.
+pub const MAX_CONCURRENT_PUSHES_PER_PROVIDER: usize = 4;
+
+/// How long a step that failed on the way (a transient
+/// [`EnsureErrorKind::Transport`] failure) waits before each try again:
+/// tried again twice at most, three tries in all.
+pub const RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(250), Duration::from_millis(750)];
+
+/// What the sandbox is asked: its system, its machine, and whether it has
+/// `gzip` and `base64`.
+pub const PROBE: &str = r#"printf 'os=%s\n' "$(uname -s 2>/dev/null)"
+printf 'arch=%s\n' "$(uname -m 2>/dev/null)"
+if command -v gzip >/dev/null 2>&1; then echo gzip=1; else echo gzip=0; fi
+if command -v base64 >/dev/null 2>&1; then echo base64=1; else echo base64=0; fi
+"#;
+
+/// The first part of the program, base64 on stdin, begins the file it is
+/// put together in. (As [`STAGE_MORE`] and [`FINISH`] with three
+/// arguments: kept for a hub that sends so; this one sends
+/// [`STAGE_PART`].)
+pub const STAGE_FIRST: &str = r#"umask 077; d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; mkdir -p "$d/bin"; base64 -d > "$d/bin/.pill-node.stage""#;
+
+/// Each part after the first is added to it.
+pub const STAGE_MORE: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; base64 -d >> "$d/bin/.pill-node.stage""#;
+
+/// Each part of the program, base64 on stdin, `$1` its number from 0: put
+/// whole beside the others (`.pill-node.parts/<n>`) in one step, through
+/// a `.tmp.<pid>` of its own moved over it, so a part sent again (a try again after a
+/// failure on the way) replaces itself and never adds to what is there.
+/// Part 0 begins anew. Shell built-ins and `base64`, `mkdir`, `rm`, `mv`
+/// alone.
+pub const STAGE_PART: &str = r#"umask 077; case "$1" in ''|*[!0-9]*) echo "not a part's number: $1" >&2; exit 2 ;; esac; d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.pill-node.parts"; if [ "$1" = 0 ]; then rm -rf "$p"; fi; mkdir -p "$p" && base64 -d > "$p/$1.tmp.$$" && mv -f "$p/$1.tmp.$$" "$p/$1""#;
+
+/// What was sent, checked (`$1`, its SHA-256, where the sandbox has
+/// `sha256sum`, else `$3`, its size in bytes, by `wc -c`), unpacked (`$2`:
+/// `gz` or `raw`; 4 when it cannot be), run once, and put in place in one
+/// step. Linked into `/usr/local/bin` where that may be
+/// written and holds none, unless `PILL_SANDBOX_NO_LINK` is set.
+///
+/// With `$4`, the number of parts [`STAGE_PART`] put in place: every part
+/// is checked to be there first (3 when one is missing), and they are read
+/// in order, never put together in a file of their own: compressed, straight
+/// into the check and then the unpacking; not compressed, once, straight
+/// into the program's own file, which is then checked (3, let go when it
+/// differs). They are let go once it is in place or refused (3, 4, 5). Run
+/// again once it is in place (its answer lost on the way), it answers 0:
+/// the SHA-256 it put in place last, and the size of what it put there
+/// where the sandbox has `wc`, are kept beside it (`.pill-node.sent`), so a
+/// program put there since is never taken for it. A size `wc` cannot say
+/// is never noted (nor taken for one), and never ends it.
+///
+/// Whatever else ends it with a failure (`set -e`: a full disk, a `chmod`
+/// or `mv` refused) lets go of what it left half-made; a signal that ends
+/// it (its transport cut) is never trapped, so its parts are kept for a
+/// try again.
+pub const FINISH: &str = r#"set -e
+umask 077
+want="$1"
+kind="$2"
+size="$3"
+count="${4:-}"
+d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
+s="$d/bin/.pill-node.stage"
+t="$d/bin/.pill-node.tmp"
+p="$d/bin/.pill-node.parts"
+k="$d/bin/.pill-node.sent"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$s" "$t" "$p"
+  fi
+}
+trap cleanup EXIT
+sent_mark() {
+  if command -v wc >/dev/null 2>&1; then
+    sz=$(wc -c < "$d/bin/pill-node" 2>/dev/null) || return 1
+    set -- $sz
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s %s\n' "$want" "$1"
+  else
+    printf '%s\n' "$want"
+  fi
+}
+stream_parts() {
+  j=0
+  while [ "$j" -lt "$count" ]; do
+    cat "$p/$j"
+    j=$((j + 1))
+  done
+}
+if [ -n "$count" ]; then
+  if [ ! -d "$p" ] && [ -x "$d/bin/pill-node" ] && [ -s "$k" ] && [ "$(cat "$k")" = "$(sent_mark)" ]; then
+    exit 0
+  fi
+  rm -f "$s"
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    if [ ! -f "$p/$i" ]; then
+      echo "the pill-node sent did not arrive whole: part $((i + 1)) of $count is missing" >&2
+      exit 3
+    fi
+    i=$((i + 1))
+  done
+  rm -f "$t"
+  if [ "$kind" = gz ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      got=$(stream_parts | sha256sum) || got=
+      set -- $got
+      if [ "${1:-}" != "$want" ]; then
+        echo "the pill-node sent did not arrive whole: its SHA-256 differs" >&2
+        exit 3
+      fi
+    elif command -v wc >/dev/null 2>&1; then
+      n=$(stream_parts | wc -c) || n=
+      set -- $n
+      n="${1:-0}"
+      if [ "$n" != "$size" ]; then
+        echo "the pill-node sent did not arrive whole: $n bytes of $size" >&2
+        exit 3
+      fi
+    fi
+    if ! stream_parts | gzip -dc > "$t"; then
+      echo "the pill-node sent could not be unpacked" >&2
+      exit 4
+    fi
+  else
+    stream_parts > "$t"
+    if command -v sha256sum >/dev/null 2>&1; then
+      got=$(sha256sum < "$t") || got=
+      set -- $got
+      if [ "${1:-}" != "$want" ]; then
+        echo "the pill-node sent did not arrive whole: its SHA-256 differs" >&2
+        exit 3
+      fi
+    elif command -v wc >/dev/null 2>&1; then
+      n=$(wc -c < "$t") || n=
+      set -- $n
+      n="${1:-0}"
+      if [ "$n" != "$size" ]; then
+        echo "the pill-node sent did not arrive whole: $n bytes of $size" >&2
+        exit 3
+      fi
+    fi
+  fi
+else
+  if command -v sha256sum >/dev/null 2>&1; then
+    if ! printf '%s  %s\n' "$want" "$s" | sha256sum -c - >/dev/null 2>&1; then
+      echo "the pill-node sent did not arrive whole: its SHA-256 differs" >&2
+      exit 3
+    fi
+  elif command -v wc >/dev/null 2>&1; then
+    n=$(wc -c < "$s") || n=
+    set -- $n
+    n="${1:-0}"
+    if [ "$n" != "$size" ]; then
+      echo "the pill-node sent did not arrive whole: $n bytes of $size" >&2
+      exit 3
+    fi
+  fi
+  rm -f "$t"
+  if [ "$kind" = gz ]; then
+    if ! gzip -dc < "$s" > "$t"; then
+      echo "the pill-node sent could not be unpacked" >&2
+      exit 4
+    fi
+    rm -f "$s"
+  else
+    mv -f "$s" "$t"
+  fi
+fi
+chmod 755 "$t"
+if ! said="$("$t" --version 2>&1 >/dev/null)"; then
+  echo "the pill-node sent does not run here: $said" >&2
+  exit 5
+fi
+mv -f "$t" "$d/bin/pill-node"
+sent_mark > "$k" || rm -f "$k" || true
+rm -rf "$p"
+if [ -z "${PILL_SANDBOX_NO_LINK:-}" ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ] && [ ! -e /usr/local/bin/pill-node ] && [ ! -L /usr/local/bin/pill-node ]; then
+  ln -sf "$d/bin/pill-node" /usr/local/bin/pill-node 2>/dev/null || true
+fi
+exit 0
+"#;
+
+/// A sandbox's machine, as `pill-node` is built for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arch {
+    X86_64,
+    Aarch64,
+}
+
+impl Arch {
+    /// As a release's artifacts name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Arch::X86_64 => "x86_64",
+            Arch::Aarch64 => "aarch64",
+        }
+    }
+
+    /// Its ELF header's `e_machine`.
+    pub fn elf_machine(self) -> u16 {
+        match self {
+            Arch::X86_64 => 62,
+            Arch::Aarch64 => 183,
+        }
+    }
+
+    /// From `uname -m`.
+    pub fn parse(machine: &str) -> Result<Arch, String> {
+        match machine.trim().to_ascii_lowercase().as_str() {
+            "x86_64" | "amd64" => Ok(Arch::X86_64),
+            "aarch64" | "arm64" => Ok(Arch::Aarch64),
+            "" => Err("the sandbox did not say what machine it is".into()),
+            other => Err(format!("the sandbox's machine is {other}: pill-node is built for x86_64 and aarch64 alone")),
+        }
+    }
+
+    /// The machine the hub itself was built for, when it is one of these.
+    pub fn host() -> Option<Arch> {
+        if cfg!(target_arch = "x86_64") {
+            Some(Arch::X86_64)
+        } else if cfg!(target_arch = "aarch64") {
+            Some(Arch::Aarch64)
+        } else {
+            None
+        }
+    }
+}
+
+impl std::fmt::Display for Arch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What the sandbox said of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guest {
+    pub arch: Arch,
+    /// It can unpack what is sent compressed.
+    pub gzip: bool,
+}
+
+/// The system `uname -s` names: Linux alone.
+pub fn check_os(os: &str) -> Result<(), String> {
+    match os.trim() {
+        "" => Err("the sandbox did not say what system it runs".into()),
+        os if os.eq_ignore_ascii_case("linux") => Ok(()),
+        os => Err(format!("the sandbox runs {os}, not Linux: pill-node is put only into Linux sandboxes")),
+    }
+}
+
+/// What [`PROBE`] printed.
+pub fn parse_probe(out: &str) -> Result<Guest, String> {
+    let (mut os, mut arch, mut gzip, mut base64) = ("", "", false, false);
+    for line in out.lines() {
+        match line.trim().split_once('=') {
+            Some(("os", value)) => os = value,
+            Some(("arch", value)) => arch = value,
+            Some(("gzip", value)) => gzip = value.trim() == "1",
+            Some(("base64", value)) => base64 = value.trim() == "1",
+            _ => {}
+        }
+    }
+    check_os(os)?;
+    let arch = Arch::parse(arch)?;
+    if !base64 {
+        return Err("the sandbox has no `base64`, so pill-node cannot be sent into it".into());
+    }
+    Ok(Guest { arch, gzip })
+}
+
+fn machine_name(machine: u16) -> String {
+    match machine {
+        3 => "x86".into(),
+        40 => "arm".into(),
+        62 => "x86_64".into(),
+        183 => "aarch64".into(),
+        243 => "riscv".into(),
+        other => format!("machine {other}"),
+    }
+}
+
+/// Whether a program's first bytes are a Linux program for `arch`: an ELF
+/// one of its machine, or, where `script_ok`, a script (`#!`).
+pub fn check_program(head: &[u8], arch: Arch, script_ok: bool) -> Result<(), String> {
+    if head.starts_with(b"\x7fELF") {
+        let Some(bytes) = head.get(18..20) else { return Err("it is an ELF program cut short".into()) };
+        // 64-bit (`EI_CLASS` 2) and little-endian (`EI_DATA` 1), as every
+        // `pill-node` is: `e_machine` is read so.
+        if head[4] != 2 {
+            return Err(format!("it is a 32-bit program, not one for {arch}"));
+        }
+        if head[5] != 1 {
+            return Err(format!("it is a big-endian program, not one for {arch}"));
+        }
+        let machine = u16::from_le_bytes([bytes[0], bytes[1]]);
+        return if machine == arch.elf_machine() { Ok(()) } else { Err(format!("it is a program for {}, not {arch}", machine_name(machine))) };
+    }
+    if head.starts_with(b"#!") {
+        return if script_ok { Ok(()) } else { Err("it is a script, not a Linux program".into()) };
+    }
+    let macho: [[u8; 4]; 4] = [[0xcf, 0xfa, 0xed, 0xfe], [0xce, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe], [0xfe, 0xed, 0xfa, 0xcf]];
+    if macho.iter().any(|magic| head.starts_with(magic)) {
+        return Err(format!("it is a macOS program, not a Linux one for {arch}"));
+    }
+    Err(format!("it is not a Linux program for {arch}"))
+}
+
+/// [`check_program`] of a file, which must be one no larger than
+/// [`MAX_BIN_BYTES`].
+pub fn check_file(path: &Path, arch: Arch, script_ok: bool) -> Result<(), String> {
+    let shown = path.display();
+    let meta = std::fs::metadata(path).map_err(|err| format!("{shown}: {err}"))?;
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a file"));
+    }
+    if meta.len() > MAX_BIN_BYTES {
+        return Err(format!("{shown} is larger than {MAX_BIN_BYTES} bytes"));
+    }
+    let mut head = Vec::with_capacity(64);
+    std::fs::File::open(path).and_then(|file| file.take(64).read_to_end(&mut head)).map_err(|err| format!("{shown}: {err}"))?;
+    check_program(&head, arch, script_ok).map_err(|why| format!("{shown}: {why}"))
+}
+
+/// The release a build is, as releases are published: its build metadata
+/// (`+…`) dropped.
+pub fn release_of(version: &str) -> String {
+    let version = crate::release::release_version(version);
+    version.split_once('+').map_or(version.as_str(), |(release, _)| release).to_owned()
+}
+
+/// The channel a release is published on, by its version alone: a
+/// Redpill build's (`-redpill.`), else `stable`. Never the workspace's: a
+/// release is on one channel only, whatever the fleet follows now.
+pub fn channel_for(version: &str) -> String {
+    if version.contains("-redpill.") { "redpill" } else { "stable" }.into()
+}
+
+/// Where the hub keeps the programs it sends.
+fn bins_dir(data: &Path) -> PathBuf {
+    data.join("sandbox-bins")
+}
+
+/// A name's letters a file may carry.
+fn file_safe(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect()
+}
+
+/// One lock per key, so what is taken out or compressed for one is done
+/// once however many sandboxes ask at once.
+fn key_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_owned()).or_default().clone()
+}
+
+/// A name no other write uses, beside `dest`.
+fn temp_beside(dest: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    dest.with_file_name(format!(".{name}.{}-{}.part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Writes `bytes` to `dest` in one step, with `mode`.
+fn write_atomic(dest: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let dir = dest.parent().ok_or("no folder to write in")?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let tmp = temp_beside(dest);
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        set_mode(&tmp, mode)?;
+        std::fs::rename(&tmp, dest)
+    })();
+    written.map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {err}", dest.display())
+    })
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+/// Takes `pill-node` out of a release's `.tar.gz` into `dest`, in one step
+/// and runnable: only a regular file named `pill-node`, at the archive's
+/// top or in a folder of it (never through `..` or from `/`), no larger
+/// than `most`. Links and every other entry are passed over.
+pub fn extract_node(archive: &Path, dest: &Path, most: u64) -> Result<(), String> {
+    let shown = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = std::fs::File::open(archive).map_err(|err| format!("{shown}: {err}"))?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
+    let entries = tar.entries().map_err(|err| format!("{shown}: {err}"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|err| format!("{shown}: {err}"))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let Ok(path) = entry.path().map(|p| p.into_owned()) else { continue };
+        if !path.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) || path.file_name().is_none_or(|name| name != "pill-node") {
+            continue;
+        }
+        if entry.size() > most {
+            return Err(format!("the pill-node in {shown} is larger than {most} bytes"));
+        }
+        let dir = dest.parent().ok_or("no folder to take pill-node out into")?;
+        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        let tmp = temp_beside(dest);
+        let taken = (|| -> Result<(), String> {
+            let mut out = std::fs::File::create(&tmp).map_err(|err| err.to_string())?;
+            let copied = std::io::copy(&mut (&mut entry).take(most + 1), &mut out).map_err(|err| err.to_string())?;
+            if copied > most {
+                return Err(format!("larger than {most} bytes"));
+            }
+            out.sync_all().map_err(|err| err.to_string())?;
+            set_mode(&tmp, 0o755).map_err(|err| err.to_string())?;
+            std::fs::rename(&tmp, dest).map_err(|err| err.to_string())
+        })();
+        return taken.map_err(|why| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("the pill-node in {shown} could not be taken out: {why}")
+        });
+    }
+    Err(format!("{shown} holds no pill-node"))
+}
+
+/// Release `version`'s `pill-node` for `arch` (the hub's own, or a newer
+/// one the fleet's machines took): taken out of its Linux programs,
+/// fetched once and checked against the release's signed manifest
+/// ([`crate::release::Releases::own_release`]: signed by `channel`'s root,
+/// never refused for a newer release taken since, nor for its manifest
+/// having expired), and kept under `<data>/sandbox-bins/`, once however
+/// many sandboxes ask at once. Those of other releases for `arch` are let
+/// go, but for the hub's own: kept to fall back on.
+pub async fn from_release(releases: &crate::release::Releases, data: &Path, version: &str, channel: &str, arch: Arch) -> Result<PathBuf, String> {
+    let prefix = "pill-node-";
+    let suffix = format!("-linux-{arch}");
+    let dest = bins_dir(data).join(format!("{prefix}{}{suffix}", file_safe(version)));
+    let lock = key_lock(&dest.display().to_string());
+    let _held = lock.lock().await;
+    if check_file(&dest, arch, false).is_ok() {
+        return Ok(dest);
+    }
+    let release = releases.own_release(version, channel).await.map_err(|why| format!("release v{version} ({channel}) could not be had: {why}"))?;
+    let artifact = release
+        .manifest
+        .artifacts
+        .iter()
+        .find(|a| a.os == "linux" && a.arch == arch.as_str() && a.kind == "cli")
+        .cloned()
+        .ok_or_else(|| format!("release v{version} has no Linux programs for {arch}"))?;
+    let archive = releases.artifact(&release, &artifact.name).await?;
+    let (from, to) = (archive.clone(), dest.clone());
+    tokio::task::spawn_blocking(move || extract_node(&from, &to, MAX_BIN_BYTES)).await.map_err(|err| err.to_string())??;
+    if let Err(why) = check_file(&dest, arch, false) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("the pill-node in {}: {why}", artifact.name));
+    }
+    // Only this release's is kept for `arch`, and the hub's own beside it.
+    let own = format!("{prefix}{}{suffix}", file_safe(&hub_release()));
+    for entry in std::fs::read_dir(bins_dir(data)).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(prefix) && name.ends_with(&suffix) && entry.path() != dest && name != own {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(dest)
+}
+
+/// The `pill-node` beside the hub's own program, when the hub is a Linux
+/// one of the sandbox's machine and it is a Linux program of it.
+fn sibling(arch: Arch) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") || Arch::host() != Some(arch) {
+        return None;
+    }
+    let path = std::env::current_exe().ok()?.parent()?.join("pill-node");
+    check_file(&path, arch, false).ok().map(|()| path)
+}
+
+/// The hub's own `pill-node` to send a sandbox of `arch`, found in order:
+/// the one named, the one beside the hub, the hub's release's.
+async fn resolve_own(places: &crate::places::Places, arch: Arch) -> Result<PathBuf, String> {
+    if let Some(path) = &places.config.sandbox_node_bin {
+        check_file(path, arch, true).map_err(|why| format!("PILL_HUB_SANDBOX_NODE_BIN: {why}"))?;
+        return Ok(path.clone());
+    }
+    if let Some(path) = sibling(arch) {
+        return Ok(path);
+    }
+    let fleet = places.fleet.get().ok_or("this hub fetches no releases and has no pill-node beside it to send (PILL_HUB_SANDBOX_NODE_BIN names one)")?;
+    let version = hub_release();
+    let channel = channel_for(&version);
+    from_release(&fleet.releases, &places.config.data, &version, &channel, arch).await
+}
+
+/// Release `release`'s `pill-node` for `arch`, a newer one than the hub's
+/// the fleet's machines took: that release's own, never the one beside
+/// the hub (the hub's build). Not fetched again for `arch` while an
+/// earlier fetch's failure cools ([`FollowMarks::fetch_cooling`]).
+async fn resolve_release(places: &crate::places::Places, release: &str, arch: Arch) -> Result<PathBuf, String> {
+    let fleet = places.fleet.get().ok_or("this hub fetches no releases")?;
+    if let Some(left) = fleet.sandbox_marks.fetch_cooling(release, arch) {
+        return Err(format!("release v{release}'s pill-node for {arch} could not be had lately; not fetched again for {} s", left.as_secs()));
+    }
+    match from_release(&fleet.releases, &places.config.data, release, &channel_for(release), arch).await {
+        Ok(path) => {
+            fleet.sandbox_marks.fetched(release, arch);
+            Ok(path)
+        }
+        Err(why) => {
+            let wait = fleet.sandbox_marks.fetch_failed(release, arch);
+            Err(format!("{why} (not fetched again for {} s)", wait.as_secs()))
+        }
+    }
+}
+
+/// The hub's own release, as releases are published.
+pub fn hub_release() -> String {
+    release_of(crate::config::VERSION)
+}
+
+/// A release just after `release` on its channel (its last number one
+/// more: `0.1.1` → `0.1.2`, `0.1.1-redpill.23` → `0.1.1-redpill.24`):
+/// tests alone.
+#[doc(hidden)]
+pub fn newer_release(release: &str) -> String {
+    let release = release_of(release);
+    match release.rsplit_once('.') {
+        Some((head, last)) if last.parse::<u64>().is_ok() => format!("{head}.{}", last.parse::<u64>().unwrap_or(0) + 1),
+        _ => format!("{release}.1"),
+    }
+}
+
+/// The release cloud sandboxes are given now: the newer one the fleet's
+/// machines passed on ([`crate::fleet::Fleet::sandbox_target`]), else the
+/// hub's own; always the hub's own where `PILL_HUB_SANDBOX_NODE_BIN` names
+/// what is sent.
+pub fn sandbox_release(places: &crate::places::Places) -> String {
+    if places.config.sandbox_node_bin.is_some() {
+        return hub_release();
+    }
+    places.fleet.get().and_then(|fleet| fleet.sandbox_target()).map_or_else(hub_release, |target| release_of(&target))
+}
+
+/// The release `provider`'s sandboxes are given now: the sandboxes'
+/// ([`sandbox_release`]), unless it did not run in a sandbox of
+/// `provider`'s, or could not be had, and the hub's own was put in instead
+/// ([`FollowMarks`]): then the hub's own, while that mark stands. So a
+/// link on the hub's own is never taken for stale again and again.
+pub fn effective_sandbox_release(places: &crate::places::Places, provider: &SandboxProviderId) -> String {
+    let release = sandbox_release(places);
+    if release != hub_release() && places.fleet.get().is_some_and(|fleet| fleet.sandbox_marks.refused(provider, &release)) {
+        return hub_release();
+    }
+    release
+}
+
+/// How long a newer release that could not be had for a machine is not
+/// fetched again: doubled each time it fails again, up to
+/// [`FETCH_COOLDOWN_MOST`].
+pub const FETCH_COOLDOWN_FIRST: Duration = Duration::from_secs(5 * 60);
+pub const FETCH_COOLDOWN_MOST: Duration = Duration::from_secs(60 * 60);
+
+/// Where following the fleet's newer release failed for sandboxes, so the
+/// hub's own is sent instead without trying again at every turn:
+/// - a release whose `pill-node` could not be had for a machine (its
+///   fetch failed, or it has no build for it) is not fetched again for a
+///   while ([`FETCH_COOLDOWN_FIRST`], doubled to [`FETCH_COOLDOWN_MOST`]);
+/// - a provider whose sandbox would not take it (it did not run there, or
+///   could not be had) is given the hub's own while that release is the
+///   sandboxes': for good where it did not run, else for the cooldown.
+///
+/// Each mark is of one release: one newer that qualifies is tried afresh.
+#[derive(Default)]
+pub struct FollowMarks {
+    inner: Mutex<Marks>,
+}
+
+#[derive(Default)]
+struct Marks {
+    /// A release's fetch for a machine that failed: until when, and how
+    /// many times in a row.
+    fetch: HashMap<(String, Arch), (Instant, u32)>,
+    /// A provider given the hub's own in place of a release: until when
+    /// (None: while that release is the sandboxes').
+    refused: HashMap<(SandboxProviderId, String), Option<Instant>>,
+}
+
+impl FollowMarks {
+    fn marks(&self) -> std::sync::MutexGuard<'_, Marks> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How long `release` is not fetched again for `arch`, if it is not.
+    pub fn fetch_cooling(&self, release: &str, arch: Arch) -> Option<Duration> {
+        let now = Instant::now();
+        self.marks().fetch.get(&(release.to_owned(), arch)).and_then(|(until, _)| until.checked_duration_since(now)).filter(|left| !left.is_zero())
+    }
+
+    /// `release` could not be had for `arch`: how long it is not fetched
+    /// again. Marks of other releases are let go.
+    pub fn fetch_failed(&self, release: &str, arch: Arch) -> Duration {
+        let mut marks = self.marks();
+        marks.fetch.retain(|(r, _), _| r == release);
+        let fails = marks.fetch.get(&(release.to_owned(), arch)).map_or(0, |(_, n)| *n) + 1;
+        let wait = FETCH_COOLDOWN_FIRST.saturating_mul(1u32 << (fails - 1).min(8)).min(FETCH_COOLDOWN_MOST);
+        marks.fetch.insert((release.to_owned(), arch), (Instant::now() + wait, fails));
+        wait
+    }
+
+    /// `release` was had for `arch`.
+    pub fn fetched(&self, release: &str, arch: Arch) {
+        self.marks().fetch.remove(&(release.to_owned(), arch));
+    }
+
+    /// `provider` is given the hub's own in place of `release`: until
+    /// `until`, or while `release` is the sandboxes' (None). Marks of other
+    /// releases are let go.
+    pub fn refuse(&self, provider: &SandboxProviderId, release: &str, until: Option<Instant>) {
+        let mut marks = self.marks();
+        marks.refused.retain(|(_, r), _| r == release);
+        marks.refused.insert((provider.clone(), release.to_owned()), until);
+    }
+
+    /// Whether `provider` is given the hub's own in place of `release` now.
+    pub fn refused(&self, provider: &SandboxProviderId, release: &str) -> bool {
+        let now = Instant::now();
+        self.marks().refused.get(&(provider.clone(), release.to_owned())).is_some_and(|until| until.is_none_or(|until| now < until))
+    }
+}
+
+/// What is sent: the program, compressed where the sandbox can unpack it.
+#[derive(Clone, Debug)]
+pub struct Payload {
+    pub bytes: Vec<u8>,
+    /// `gz` or `raw`, as [`FINISH`] takes it.
+    pub kind: &'static str,
+    /// Of `bytes`, lowercase hex.
+    pub sha256: String,
+    /// Where it is kept compressed: let go if the sandbox cannot unpack it.
+    pub cached: Option<PathBuf>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How many compressed programs are kept, the newest.
+const GZ_KEPT: usize = 4;
+
+/// The program at `bin` as it is sent: compressed when `gzip` (kept so,
+/// by its own SHA-256, under `<data>/sandbox-bins/gz/`, compressed well
+/// once so every send after has fewer parts, and taken from there next
+/// time), else as it is.
+pub fn payload(data: &Path, bin: &Path, gzip: bool) -> Result<Payload, String> {
+    let raw = std::fs::read(bin).map_err(|err| format!("{}: {err}", bin.display()))?;
+    if raw.is_empty() || raw.len() as u64 > MAX_BIN_BYTES {
+        return Err(format!("{} is empty or larger than {MAX_BIN_BYTES} bytes", bin.display()));
+    }
+    if !gzip {
+        let sha256 = hex(&Sha256::digest(&raw));
+        return Ok(Payload { bytes: raw, kind: "raw", sha256, cached: None });
+    }
+    let dir = bins_dir(data).join("gz");
+    let kept = dir.join(format!("{}.gz", hex(&Sha256::digest(&raw))));
+    let bytes = match std::fs::read(&kept) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 3), flate2::Compression::default());
+            encoder.write_all(&raw).map_err(|err| err.to_string())?;
+            let bytes = encoder.finish().map_err(|err| err.to_string())?;
+            // Kept if it can be; sent all the same if not.
+            if write_atomic(&kept, &bytes, 0o600).is_ok() {
+                prune_gz(&dir);
+            }
+            bytes
+        }
+    };
+    let sha256 = hex(&Sha256::digest(&bytes));
+    Ok(Payload { bytes, kind: "gz", sha256, cached: Some(kept) })
+}
+
+/// Only the newest [`GZ_KEPT`] compressed programs are kept.
+fn prune_gz(dir: &Path) {
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "gz"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    kept.sort_by_key(|k| std::cmp::Reverse(k.0));
+    for (_, path) in kept.into_iter().skip(GZ_KEPT) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Runs one of this file's scripts in the sandbox: `sh -c <script> pill
+/// <args>`.
+/// How a script is run where `pill-node` is put: in a provider's sandbox,
+/// or on an Agent-Managed server over SSH (`crate::agent_managed_nodes`).
+pub(crate) trait Exec {
+    async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String>;
+}
+
+struct InSandbox<'a> {
+    sandboxes: &'a crate::sandboxes::Sandboxes,
+    provider: &'a SandboxProvider,
+    sandbox: &'a str,
+}
+
+impl Exec for InSandbox<'_> {
+    async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
+        let mut command = vec!["sh", "-c", script, "pill"];
+        command.extend_from_slice(args);
+        self.sandboxes.exec_in(self.provider, self.sandbox, &command, stdin, within).await
+    }
+}
+
+/// Why `pill-node` could not be put into a sandbox, by what failed: the
+/// way to it, the hub having none to send, or the sandbox itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnsureErrorKind {
+    /// The way to the sandbox: its provider's plugin could not run or
+    /// reach it, or said it failed (its JSON error on stdout), or what was
+    /// said is plainly a transport's (timed out, a connection refused or
+    /// reset, a bad gateway, …). Never the sandbox's release.
+    Transport,
+    /// No `pill-node` the sandbox can run is had on the hub (none named,
+    /// beside it or published for its release), or the sandbox is not one
+    /// it can be put in (not Linux, not x86_64 or aarch64, no `base64`).
+    BinaryUnavailable,
+    /// The sandbox refused it: a script it ran failed (a program not
+    /// found, not arrived whole, would not unpack or run there).
+    Guest,
+}
+
+/// Why `pill-node` could not be put into a sandbox ([`ensure_in_sandbox_for`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnsureError {
+    pub kind: EnsureErrorKind,
+    /// The provider's plugin's own error code, where it said one.
+    pub code: Option<String>,
+    /// A failure on the way that may pass: tried again.
+    pub transient: bool,
+    /// What is shown, redacted.
+    pub message: String,
+}
+
+impl EnsureError {
+    pub fn transport(code: Option<String>, transient: bool, message: String) -> EnsureError {
+        EnsureError { kind: EnsureErrorKind::Transport, code, transient, message }
+    }
+
+    pub fn unavailable(message: String) -> EnsureError {
+        EnsureError { kind: EnsureErrorKind::BinaryUnavailable, code: None, transient: false, message }
+    }
+
+    pub fn guest(message: String) -> EnsureError {
+        EnsureError { kind: EnsureErrorKind::Guest, code: None, transient: false, message }
+    }
+
+    /// The way to the sandbox failed, not the sandbox nor the hub's program.
+    pub fn is_transport(&self) -> bool {
+        self.kind == EnsureErrorKind::Transport
+    }
+
+    /// Tried again: a transport failure that may pass.
+    fn retryable(&self) -> bool {
+        self.is_transport() && self.transient
+    }
+
+    /// The same, its words put in `context`.
+    fn context(self, context: impl FnOnce(&str) -> String) -> EnsureError {
+        EnsureError { message: context(&self.message), ..self }
+    }
+}
+
+impl std::fmt::Display for EnsureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for EnsureError {}
+
+/// How many pushes into one provider's sandboxes fail on the way in a row
+/// (each a retryable [`EnsureErrorKind::Transport`] failure, after its own
+/// tries again) before its pushes are paused ([`PushLimiter`]).
+pub const PUSH_BREAKER_THRESHOLD: usize = 3;
+
+/// How long a provider's pushes are paused once they keep failing on the
+/// way: then one push alone tries the way again.
+pub const PUSH_BREAKER_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// How long a push waits for its turn behind its provider's others before
+/// it fails on the way (`timeout`). Long enough to queue behind a fleet's
+/// worth of sandboxes all upgraded at once as a release rolls out (each
+/// push a probe, a send and its tries again), and less than the wait a
+/// turn gives its sandbox to be made ready by default
+/// (`PILL_HUB_SANDBOX_WAKE_MS`, 300 s). Only the wait for the turn is
+/// bounded: the probe, the send and its tries again come after it, so a
+/// push that got its turn late may outlast its thread's wait. So may one
+/// still queued where that wait is set shorter. Never capped to it: the
+/// thread's message is then parked, not failed, and the push keeps its
+/// place, where one given up would begin again at the back.
+pub const PUSH_PERMIT_WAIT: Duration = Duration::from_secs(180);
+
+/// What a push says when no turn at its provider came within
+/// [`PUSH_PERMIT_WAIT`] ([`PushLimiter::acquire`]): read as passing by a
+/// turn's sandbox start ([`crate::runner::sandbox_says_transient`]) and a
+/// transfer's wake ([`crate::sandbox_links::transfer_wake_passes`]), so the
+/// turn waits and is tried again, never failed.
+pub const PUSH_NO_TURN: &str = "no turn to push pill-node into this provider's sandboxes";
+
+/// How a push refused at once while its provider's breaker is open (or
+/// half-open, its one push trying the way again) begins: passing as
+/// [`PUSH_NO_TURN`] is.
+pub const PUSH_BREAKER_SAID: &str = "pushes of pill-node into this provider's sandboxes";
+
+/// A provider's pushes failing on the way: how many in a row, until when
+/// they are paused, whether the one push trying the way again runs now,
+/// and the last one's words (redacted). Its `epoch` is begun anew each time
+/// it closes or trips: the push trying the way again is marked with the one
+/// it began in, so a push from one before ([`PushPermit::settle`], or
+/// dropped) never counts as it, nor lets go of the mark of the one trying
+/// now. `probing` is set only while the one push marked with this `epoch`
+/// runs.
+#[derive(Default)]
+struct Breaker {
+    failures: usize,
+    open_until: Option<tokio::time::Instant>,
+    probing: bool,
+    last: Option<String>,
+    epoch: u64,
+}
+
+impl Breaker {
+    /// Closed: its count begun again, a new epoch.
+    fn reset(&mut self) {
+        self.failures = 0;
+        self.open_until = None;
+        self.probing = false;
+        self.last = None;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Paused until `until`, a new epoch: no push of one before tries the
+    /// way again for it.
+    fn trip(&mut self, until: tokio::time::Instant) {
+        self.open_until = Some(until);
+        self.probing = false;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+}
+
+/// One provider's pushes: their bound, their breaker, and the waiters woken
+/// the moment it trips.
+struct Lane {
+    sem: Arc<tokio::sync::Semaphore>,
+    breaker: Mutex<Breaker>,
+    tripped: tokio::sync::Notify,
+}
+
+impl Lane {
+    fn breaker(&self) -> std::sync::MutexGuard<'_, Breaker> {
+        self.breaker.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Bounds how many pushes of `pill-node` run at once into one provider's
+/// sandboxes ([`MAX_CONCURRENT_PUSHES_PER_PROVIDER`]): one semaphore per
+/// provider, held by a hub's own [`crate::sandboxes::Sandboxes`], so no
+/// two hubs (nor tests) share one. A push holds its permit from its probe
+/// to its program put in place; failed or cancelled (its future dropped),
+/// the permit is let go with it.
+///
+/// Each provider's pushes also have a breaker: once
+/// [`PUSH_BREAKER_THRESHOLD`] in a row fail on the way, its pushes fail at
+/// once (`circuit_open`, a transient transport failure) for
+/// [`PUSH_BREAKER_COOLDOWN`], those waiting their turn too, instead of
+/// queueing behind tries again that will fail; then one push alone tries
+/// the way again, and the breaker closes when it gets through (or the
+/// sandbox itself answers), or opens again when it fails on the way. A
+/// push waits [`PUSH_PERMIT_WAIT`] at most for its turn.
+pub struct PushLimiter {
+    limit: AtomicUsize,
+    threshold: AtomicUsize,
+    cooldown_ms: AtomicU64,
+    permit_wait_ms: AtomicU64,
+    per: Mutex<HashMap<SandboxProviderId, Arc<Lane>>>,
+}
+
+impl Default for PushLimiter {
+    fn default() -> PushLimiter {
+        PushLimiter::new(MAX_CONCURRENT_PUSHES_PER_PROVIDER)
+    }
+}
+
+fn millis(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whole seconds, at least one, as a pause is said.
+fn secs(wait: Duration) -> u64 {
+    wait.as_millis().div_ceil(1000).max(1) as u64
+}
+
+impl PushLimiter {
+    /// At most `limit` pushes at once per provider (one at the least).
+    pub fn new(limit: usize) -> PushLimiter {
+        PushLimiter {
+            limit: AtomicUsize::new(limit.max(1)),
+            threshold: AtomicUsize::new(PUSH_BREAKER_THRESHOLD),
+            cooldown_ms: AtomicU64::new(millis(PUSH_BREAKER_COOLDOWN)),
+            permit_wait_ms: AtomicU64::new(millis(PUSH_PERMIT_WAIT)),
+            per: Mutex::default(),
+        }
+    }
+
+    /// [`PushLimiter::new`], its breaker tripped after `threshold` pushes
+    /// in a row fail on the way (one at the least) and paused `cooldown`.
+    pub fn with_breaker(self, threshold: usize, cooldown: Duration) -> PushLimiter {
+        self.set_breaker(threshold, cooldown);
+        self
+    }
+
+    /// [`PushLimiter::new`], a push waiting `wait` at most for its turn.
+    pub fn with_permit_wait(self, wait: Duration) -> PushLimiter {
+        self.set_permit_wait(wait);
+        self
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    /// The bound for providers not pushed to yet: a provider's is fixed by
+    /// its first push.
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// How many pushes in a row fail on the way before a provider's are
+    /// paused (one at the least), and for how long.
+    pub fn set_breaker(&self, threshold: usize, cooldown: Duration) {
+        self.threshold.store(threshold.max(1), Ordering::Relaxed);
+        self.cooldown_ms.store(millis(cooldown), Ordering::Relaxed);
+    }
+
+    /// How long a push waits at most for its turn.
+    pub fn set_permit_wait(&self, wait: Duration) {
+        self.permit_wait_ms.store(millis(wait), Ordering::Relaxed);
+    }
+
+    fn cooldown(&self) -> Duration {
+        Duration::from_millis(self.cooldown_ms.load(Ordering::Relaxed))
+    }
+
+    fn permit_wait(&self) -> Duration {
+        Duration::from_millis(self.permit_wait_ms.load(Ordering::Relaxed))
+    }
+
+    fn lane(&self, provider: &SandboxProviderId) -> Arc<Lane> {
+        let mut per = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        per.entry(provider.clone())
+            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
+            .clone()
+    }
+
+    /// Why a push fails at once while its provider's breaker is open, or
+    /// half-open with its one push trying the way again; `None` when it may
+    /// go on.
+    fn refused(breaker: &Breaker, now: tokio::time::Instant) -> Option<EnsureError> {
+        let until = breaker.open_until?;
+        let last = breaker.last.as_deref().unwrap_or("it failed on the way");
+        let message = if now < until {
+            format!("{PUSH_BREAKER_SAID} are paused for {} s, as those before kept failing on the way: {last}", secs(until - now))
+        } else if breaker.probing {
+            format!("{PUSH_BREAKER_SAID} wait for the one trying the way again, as those before kept failing on the way: {last}")
+        } else {
+            return None;
+        };
+        Some(EnsureError::transport(Some("circuit_open".into()), true, message))
+    }
+
+    /// A push's permit for `provider`, waited for while as many as its
+    /// bound run, [`PUSH_PERMIT_WAIT`] at most: held until dropped. Refused
+    /// at once (and those waiting, the moment it trips) while the
+    /// provider's breaker is open; once it is half-open, the one push that
+    /// tries the way again.
+    pub async fn acquire(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
+        let lane = self.lane(provider);
+        let wait = self.permit_wait();
+        let deadline = tokio::time::Instant::now() + wait;
+        let permit = loop {
+            // Waited on before the breaker is read, so no trip is missed.
+            let tripped = lane.tripped.notified();
+            tokio::pin!(tripped);
+            tripped.as_mut().enable();
+            if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
+                return Err(refused);
+            }
+            tokio::select! {
+                permit = lane.sem.clone().acquire_owned() => break permit.map_err(|_| EnsureError::transport(None, false, "the hub sends no more pill-node into sandboxes".into()))?,
+                () = &mut tripped => {
+                    if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
+                        return Err(refused);
+                    }
+                    // Closed again (or its pause over) before this one
+                    // woke: back to waiting its turn, within the same wait.
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err(EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} came within {} s ({} at once already)", secs(wait), self.limit())));
+                }
+            }
+        };
+        // Read again: it may have tripped, or a push begun trying the way
+        // again, while this one waited.
+        let probe = {
+            let mut breaker = lane.breaker();
+            if let Some(refused) = Self::refused(&breaker, tokio::time::Instant::now()) {
+                return Err(refused);
+            }
+            breaker.open_until.is_some().then(|| {
+                breaker.probing = true;
+                breaker.epoch
+            })
+        };
+        Ok(PushPermit { _permit: permit, lane: Arc::clone(&lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
+    }
+
+    /// The permits free now for `provider`.
+    pub fn available(&self, provider: &SandboxProviderId) -> usize {
+        self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).map_or_else(|| self.limit(), |lane| lane.sem.available_permits())
+    }
+}
+
+/// A push's turn at its provider ([`PushLimiter::acquire`]): its permit,
+/// and, the one push trying the way again, that mark (the breaker's epoch
+/// it began in). Dropped unsettled (its push cancelled), the mark is let go
+/// (while its epoch is the breaker's still) and nothing is counted against
+/// the provider.
+pub struct PushPermit {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    lane: Arc<Lane>,
+    probe: Option<u64>,
+    threshold: usize,
+    cooldown: Duration,
+}
+
+impl PushPermit {
+    /// Whether this began as the one push trying the way again.
+    pub fn is_probe(&self) -> bool {
+        self.probe.is_some()
+    }
+
+    /// How its push ended (`None`: put in place), as the breaker counts
+    /// it: through (or the sandbox's own answer) closes it; a failure on
+    /// the way that may pass counts, and trips it at its threshold (or at
+    /// once, when it was the push trying the way again); any other leaves
+    /// it as it is. Only the push trying the way again in the breaker's
+    /// epoch still counts as that one: one begun before it last closed or
+    /// tripped counts as any other.
+    pub fn settle(mut self, failed: Option<&EnsureError>) {
+        let probe = self.probe.take();
+        let mut breaker = self.lane.breaker();
+        match failed {
+            None => breaker.reset(),
+            Some(error) if error.kind == EnsureErrorKind::Guest => breaker.reset(),
+            Some(error) if error.retryable() => {
+                let is_probe = probe == Some(breaker.epoch);
+                breaker.failures += 1;
+                breaker.last = Some(said(&error.message));
+                if is_probe {
+                    breaker.probing = false;
+                }
+                if is_probe || breaker.failures >= self.threshold {
+                    breaker.trip(tokio::time::Instant::now() + self.cooldown);
+                    drop(breaker);
+                    self.lane.tripped.notify_waiters();
+                }
+            }
+            Some(_) => {
+                if probe == Some(breaker.epoch) {
+                    breaker.probing = false;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PushPermit {
+    fn drop(&mut self) {
+        if let Some(epoch) = self.probe {
+            let mut breaker = self.lane.breaker();
+            if breaker.epoch == epoch {
+                breaker.probing = false;
+            }
+        }
+    }
+}
+
+/// What the sandbox said, fit to show.
+fn said(err: &str) -> String {
+    crate::sandboxes::redact_token(err.trim()).chars().take(300).collect()
+}
+
+/// A Pill Sandbox Plugin's own error, as every plugin says one: JSON on
+/// its stdout's last line that is not blank (`{"error":{"code":…,
+/// "message":…}}`), as `crate::sandboxes::answer_err` reads a call's. Its
+/// code (where it said one) and its words. Its error said as words alone
+/// (`{"error":"…"}`, not blank) is taken as words with no code, as the
+/// plugin's process failing.
+pub fn plugin_error(stdout: &str) -> Option<(Option<String>, String)> {
+    let line = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let error = value.get("error")?;
+    if let Some(words) = error.as_str() {
+        let words = words.trim();
+        return (!words.is_empty()).then(|| (None, words.to_owned()));
+    }
+    let error = error.as_object()?;
+    let text = |field: &str| error.get(field).and_then(serde_json::Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let (code, message) = (text("code"), text("message"));
+    if code.is_none() && message.is_none() {
+        return None;
+    }
+    Some((code, message.unwrap_or_default()))
+}
+
+/// [`plugin_error`], as one line to show (redacted): its code and its
+/// words, the code alone where it said no words.
+pub fn plugin_error_said(stdout: &str) -> Option<String> {
+    let (code, message) = plugin_error(stdout)?;
+    let line = match code {
+        Some(code) if message.is_empty() => code,
+        Some(code) if !message.contains(&code) => format!("{code}: {message}"),
+        _ => message,
+    };
+    Some(said(&line))
+}
+
+/// Why a script failed, as it is shown: the plugin's own JSON error (and
+/// any stderr beside it); else its stderr; else its stdout; else its exit.
+pub(crate) fn exec_failed(code: Option<i32>, out: &str, err: &str) -> String {
+    let err = said(err);
+    if let Some(plugin) = plugin_error_said(out) {
+        return if err.is_empty() { plugin } else { format!("{plugin} (stderr: {err})") };
+    }
+    if !err.is_empty() {
+        return err;
+    }
+    match said(out) {
+        out if !out.is_empty() => out,
+        _ => match code {
+            Some(code) => format!("it exited {code}"),
+            None => "it was ended by a signal".into(),
+        },
+    }
+}
+
+/// A plugin's error codes that say a failure on the way that may pass.
+/// Any other (`unauthorized`, `payment_required`, `not_found`,
+/// `invalid_input`, `bad_args`, `unsupported`, `no_credential`,
+/// `not_private`, `inbound_closed`, or one pill does not know) never does.
+const TRANSIENT_CODES: &[&str] = &["network", "timeout", "rate_limited", "capacity_exhausted", "sandbox_stopping", "bad_answer", "internal", "unavailable", "http_5xx"];
+
+/// Whether a plugin's error code says a failure that may pass: one of
+/// [`TRANSIENT_CODES`], or an HTTP 5xx however written (`503`,
+/// `http_502`).
+pub fn transient_code(code: &str) -> bool {
+    let code = code.trim().to_ascii_lowercase();
+    if TRANSIENT_CODES.contains(&code.as_str()) {
+        return true;
+    }
+    let status = code.strip_prefix("http_").or_else(|| code.strip_prefix("http")).unwrap_or(&code);
+    status.len() == 3 && status.starts_with('5') && status[1..].chars().all(|c| c.is_ascii_digit() || c == 'x')
+}
+
+/// Words that are plainly a transport's, whoever said them.
+const TRANSPORT_WORDS: &[&str] = &["timed out", "timeout", "connection refused", "connection reset", "broken pipe", "unexpected eof", "dial tcp", "network is unreachable", "no route to host", "bad gateway", "service unavailable", "gateway timeout"];
+
+fn says_transport(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    TRANSPORT_WORDS.iter().any(|w| text.contains(w))
+}
+
+/// Which script a failure is of, as it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Probe,
+    Stage,
+    Finish,
+}
+
+/// What a script's failure (exit `code`, its stdout and stderr) is: the
+/// plugin's own JSON error, a transport's; else the sandbox's own word (a
+/// program not found, 127, or [`FINISH`]'s refusals, 3 to 5), its own;
+/// else plainly a transport's words, a transport's; else its own.
+fn classify(step: Step, code: Option<i32>, out: &str, err: &str) -> EnsureError {
+    let message = exec_failed(code, out, err);
+    if let Some((plugin, _)) = plugin_error(out) {
+        // No code: the plugin's process failed, as `answer_err` takes it.
+        let transient = plugin.as_deref().is_none_or(transient_code);
+        return EnsureError::transport(plugin, transient, message);
+    }
+    let guests_word = code == Some(127) || (step == Step::Finish && matches!(code, Some(3..=5)));
+    if !guests_word && (says_transport(err) || says_transport(out)) {
+        return EnsureError::transport(None, true, message);
+    }
+    EnsureError::guest(message)
+}
+
+/// Runs one of this file's scripts (`step`), tried again after each of
+/// `backoff` while it fails on the way ([`EnsureError::retryable`]), never
+/// once the sandbox itself refused. What it printed; else why it failed,
+/// with its exit.
+async fn run_step(exec: &impl Exec, step: Step, script: &str, args: &[&str], stdin: Option<&[u8]>, within: Duration, backoff: &[Duration]) -> Result<String, (EnsureError, Option<i32>)> {
+    let mut waits = backoff.iter();
+    loop {
+        let (error, exit) = match exec.run(script, args, stdin.map(<[u8]>::to_vec), within).await {
+            Ok((Some(0), out, _)) => return Ok(out),
+            Ok((code, out, err)) => (classify(step, code, &out, &err), code),
+            Err(why) => {
+                let why = said(&why);
+                (EnsureError::transport(None, true, if why.is_empty() { "the sandbox could not be reached".into() } else { why }), None)
+            }
+        };
+        match waits.next() {
+            Some(wait) if error.retryable() => {
+                eprintln!("pill-hub: putting pill-node into a sandbox failed on the way ({step:?}), tried again in {} ms: {}", wait.as_millis(), error.message);
+                tokio::time::sleep(*wait).await;
+            }
+            _ => return Err((error, exit)),
+        }
+    }
+}
+
+/// Asks the sandbox what it is, tried again after each of `backoff` while
+/// it fails on the way.
+async fn probe_with(exec: &impl Exec, backoff: &[Duration]) -> Result<Guest, EnsureError> {
+    let out = run_step(exec, Step::Probe, PROBE, &[], None, PROBE_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("the sandbox could not say what it is: {why}")))?;
+    parse_probe(&out).map_err(EnsureError::unavailable)
+}
+
+/// Asks the sandbox what it is: also a dial that changes nothing on it
+/// (`agent_managed_nodes`). Asked once.
+pub(crate) async fn probe(exec: &impl Exec) -> Result<Guest, String> {
+    probe_with(exec, &[]).await.map_err(|error| error.message)
+}
+
+/// Base64 in lines of 76, as `base64 -d` takes it everywhere.
+fn base64_lines(bytes: &[u8]) -> Vec<u8> {
+    let text = crate::pictures::base64_encode(bytes);
+    let mut out = Vec::with_capacity(text.len() + text.len() / 76 + 1);
+    for line in text.as_bytes().chunks(76) {
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out
+}
+
+/// Sends `payload` in parts of `chunk` bytes ([`STAGE_PART`]), and puts
+/// it in place ([`FINISH`]): each step tried again after each of `backoff`
+/// while it fails on the way. What was kept compressed is let go only
+/// when the sandbox could not unpack it, never for a failure on the way.
+async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
+    if payload.bytes.is_empty() {
+        return Err(EnsureError::unavailable("nothing to send".into()));
+    }
+    let chunk = chunk.max(1);
+    let parts = payload.bytes.len().div_ceil(chunk);
+    for (at, part) in payload.bytes.chunks(chunk).enumerate() {
+        let (number, lines) = (at.to_string(), base64_lines(part));
+        run_step(exec, Step::Stage, STAGE_PART, &[&number], Some(&lines), STEP_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("part {} of {parts} could not be sent: {why}", at + 1)))?;
+    }
+    let (size, count) = (payload.bytes.len().to_string(), parts.to_string());
+    match run_step(exec, Step::Finish, FINISH, &[&payload.sha256, payload.kind, &size, &count], None, STEP_WITHIN, backoff).await {
+        Ok(_) => Ok(()),
+        Err((error, exit)) => {
+            // What was kept compressed would not unpack: made again next time.
+            if exit == Some(4) && error.kind == EnsureErrorKind::Guest {
+                if let Some(kept) = &payload.cached {
+                    let _ = std::fs::remove_file(kept);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Sends the program at `bin` to a sandbox that said it is `guest`.
+async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: &[Duration]) -> Result<usize, EnsureError> {
+    let lock = key_lock(&format!("gz:{}", bin.display()));
+    let made = {
+        let _held = lock.lock().await;
+        let (data, bin, gzip) = (data.to_path_buf(), bin.to_path_buf(), guest.gzip);
+        tokio::task::spawn_blocking(move || payload(&data, &bin, gzip)).await.map_err(|err| EnsureError::unavailable(err.to_string()))?.map_err(EnsureError::unavailable)?
+    };
+    upload(exec, &made, CHUNK_BYTES, backoff).await?;
+    Ok(made.bytes.len())
+}
+
+/// No program to fall back on ([`push_or_fall_back`]).
+type NoFallBack = fn(Arch) -> std::future::Ready<Result<PathBuf, String>>;
+
+/// Puts the program `resolve` finds for its machine into what `exec`
+/// reaches: asked what it is, found, sent and put in place, each step
+/// tried again after each of `backoff` while it fails on the way. With
+/// `bound`, one of that provider's pushes at once as its [`PushLimiter`]
+/// allows: the permit taken before the probe (its wait counts against no
+/// step's time) and held to the end, or until the push is dropped, and how
+/// it ended told to the provider's breaker ([`PushPermit::settle`]). Its
+/// machine and the bytes sent.
+async fn push<F>(exec: &impl Exec, bound: Option<(&PushLimiter, &SandboxProviderId)>, data: &Path, backoff: &[Duration], resolve: impl FnOnce(Arch) -> F) -> Result<(Guest, usize), EnsureError>
+where
+    F: Future<Output = Result<PathBuf, String>>,
+{
+    let none: Option<NoFallBack> = None;
+    push_or_fall_back(exec, bound, data, backoff, resolve, none).await.map(|(guest, sent, _)| (guest, sent))
+}
+
+/// [`push`], falling back to what `fall_back` finds where the program
+/// `resolve` finds could not be had (no build for the sandbox's machine,
+/// a fetch that failed) or was refused by the sandbox (it did not arrive
+/// whole, unpack or run there: [`FINISH`]'s 3 to 5), all under the one
+/// permit; never for a failure on the way, which is said as it is. Its
+/// machine, the bytes sent, and why `resolve`'s gave way, where it did.
+async fn push_or_fall_back<F, G>(
+    exec: &impl Exec,
+    bound: Option<(&PushLimiter, &SandboxProviderId)>,
+    data: &Path,
+    backoff: &[Duration],
+    resolve: impl FnOnce(Arch) -> F,
+    fall_back: Option<impl FnOnce(Arch) -> G>,
+) -> Result<(Guest, usize, Option<EnsureError>), EnsureError>
+where
+    F: Future<Output = Result<PathBuf, String>>,
+    G: Future<Output = Result<PathBuf, String>>,
+{
+    let permit = match bound {
+        Some((limiter, provider)) => Some(limiter.acquire(provider).await?),
+        None => None,
+    };
+    let pushed = async {
+        let guest = probe_with(exec, backoff).await?;
+        let first = async {
+            let bin = resolve(guest.arch).await.map_err(EnsureError::unavailable)?;
+            send(exec, data, &bin, guest, backoff).await
+        }
+        .await;
+        let (why, fall_back) = match (first, fall_back) {
+            (Ok(sent), _) => return Ok((guest, sent, None)),
+            (Err(why), Some(fall_back)) if !why.is_transport() => (why, fall_back),
+            (Err(why), _) => return Err(why),
+        };
+        let nor = |error: EnsureError| error.context(|theirs| format!("{}; nor could the hub's own: {theirs}", why.message));
+        let bin = fall_back(guest.arch).await.map_err(|theirs| nor(EnsureError::unavailable(theirs)))?;
+        let sent = send(exec, data, &bin, guest, backoff).await.map_err(nor)?;
+        Ok::<_, EnsureError>((guest, sent, Some(why)))
+    }
+    .await;
+    if let Some(permit) = permit {
+        permit.settle(pushed.as_ref().err());
+    }
+    pushed
+}
+
+/// Puts a `pill-node` of `release` into `sandbox` at `provider`, in place
+/// of any it has: asked what it is, found on the hub, sent, run once and
+/// put where the bootstrap looks first. `release` is the sandboxes'
+/// ([`effective_sandbox_release`]), worked out once by the caller and
+/// never again on the way, so what it checks for afterwards is what was
+/// put in. At most [`MAX_CONCURRENT_PUSHES_PER_PROVIDER`] at once per
+/// provider; a step that fails on the way is tried again
+/// ([`RETRY_BACKOFF`]). Why not, by what failed ([`EnsureErrorKind`]).
+///
+/// A `release` newer than the hub's that could not be had for the
+/// sandbox's machine, or that the sandbox refused (it would not run
+/// there), gives way to the hub's own where `allow_hub_fallback`, with a
+/// warning, and the provider is marked so the hub's own is what its
+/// sandboxes are given meanwhile ([`FollowMarks`]); never for a failure
+/// on the way. The release put in: `release`, or the hub's own.
+pub async fn ensure_in_sandbox_for(places: &crate::places::Places, provider: &SandboxProvider, sandbox: &str, release: &str, allow_hub_fallback: bool) -> Result<String, EnsureError> {
+    let exec = InSandbox { sandboxes: &places.sandboxes, provider, sandbox };
+    let bound = (places.sandboxes.push_limiter(), &provider.id);
+    let hub = hub_release();
+    // What is named is always the hub's own.
+    let want = if places.config.sandbox_node_bin.is_some() { hub.clone() } else { release_of(release) };
+    let pushed = if want == hub {
+        push(&exec, Some(bound), &places.config.data, &RETRY_BACKOFF, |arch| resolve_own(places, arch)).await.map(|(guest, sent)| (guest, sent, None))
+    } else {
+        let fall_back = allow_hub_fallback.then_some(|arch| resolve_own(places, arch));
+        push_or_fall_back(&exec, Some(bound), &places.config.data, &RETRY_BACKOFF, |arch| resolve_release(places, &want, arch), fall_back).await
+    };
+    match pushed {
+        Ok((guest, sent, None)) => {
+            eprintln!("pill-hub: pill-node {want} was put into {}'s sandbox {sandbox} ({}, {sent} bytes sent)", provider.name, guest.arch);
+            Ok(want)
+        }
+        Ok((guest, sent, Some(why))) => {
+            let sticky = note_refused_on(places, &provider.id, &want, &why, Some(guest.arch));
+            eprintln!(
+                "pill-hub: WARNING: the fleet's pill-node {want} could not be put into {}'s sandbox {sandbox} ({}): {}; the hub's own {hub} was put in instead ({sent} bytes sent), and its sandboxes are given the hub's own {}",
+                provider.name,
+                guest.arch,
+                why.message,
+                if sticky { format!("while {want} is the fleet's") } else { "for a while".to_owned() }
+            );
+            Ok(hub)
+        }
+        Err(error) => Err(error.context(|why| format!("pill-node could not be put into {}'s sandbox (release {want}): {why}", provider.name))),
+    }
+}
+
+/// `provider`'s sandboxes are given the hub's own in place of `release`,
+/// which would not go into one of them (`why`, never a failure on the
+/// way): while `release` is the sandboxes' where it was refused there
+/// (it did not run), else while its fetch cools ([`FollowMarks`]).
+pub fn note_refused(places: &crate::places::Places, provider: &SandboxProviderId, release: &str, why: &EnsureError) {
+    note_refused_on(places, provider, &release_of(release), why, None);
+}
+
+/// [`note_refused`], `arch` the sandbox's machine where known. Whether the
+/// mark stands while `release` is the sandboxes'.
+fn note_refused_on(places: &crate::places::Places, provider: &SandboxProviderId, release: &str, why: &EnsureError, arch: Option<Arch>) -> bool {
+    let Some(fleet) = places.fleet.get() else { return false };
+    let until = match why.kind {
+        EnsureErrorKind::Guest => None,
+        _ => Some(Instant::now() + arch.and_then(|arch| fleet.sandbox_marks.fetch_cooling(release, arch)).unwrap_or(FETCH_COOLDOWN_FIRST)),
+    };
+    fleet.sandbox_marks.refuse(provider, release, until);
+    until.is_none()
+}
+
+/// Puts a `pill-node` of the hub's release on a server `exec` reaches (an
+/// Agent-Managed node over SSH), as [`ensure_in_sandbox_for`] does in a
+/// sandbox: asked what it is, found on the hub, sent, run once and put
+/// where the bootstrap looks first. Always the hub's own release, never the
+/// sandboxes'. Each step run once. Answers its machine and the bytes sent.
+pub(crate) async fn ensure_over(exec: &impl Exec, places: &crate::places::Places) -> Result<(Arch, usize), String> {
+    let (guest, sent) = push(exec, None, &places.config.data, &[], |arch| resolve_own(places, arch)).await.map_err(|error| error.message)?;
+    Ok((guest.arch, sent))
+}
+
+#[cfg(test)]
+mod tests {
+    // Some helpers serve Unix-only tests alone (a `/bin/sh` stand-in, modes,
+    // signals): unused on other systems.
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+    use super::*;
+
+    /// No wait between tries again, so tests run at once.
+    const NO_WAIT: &[Duration] = &[Duration::ZERO, Duration::ZERO];
+
+    fn scratch(name: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("pill-sandbox-bin-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn elf(machine: u16) -> Vec<u8> {
+        let mut head = vec![0u8; 64];
+        head[..4].copy_from_slice(b"\x7fELF");
+        head[4] = 2;
+        head[5] = 1;
+        head[18..20].copy_from_slice(&machine.to_le_bytes());
+        head
+    }
+
+    #[test]
+    fn a_sandboxs_system_and_machine_are_read_and_only_linux_on_x86_64_or_aarch64_is_taken() {
+        assert_eq!(Arch::parse("x86_64").unwrap(), Arch::X86_64);
+        assert_eq!(Arch::parse(" AMD64\n").unwrap(), Arch::X86_64);
+        assert_eq!(Arch::parse("aarch64").unwrap(), Arch::Aarch64);
+        assert_eq!(Arch::parse("arm64").unwrap(), Arch::Aarch64);
+        assert!(Arch::parse("riscv64").unwrap_err().contains("riscv64"));
+        assert!(Arch::parse("").is_err());
+        assert!(check_os("Linux").is_ok() && check_os("linux\n").is_ok());
+        assert!(check_os("Darwin").unwrap_err().contains("not Linux"));
+        assert!(check_os("").is_err());
+
+        let guest = parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=1\n").unwrap();
+        assert_eq!(guest, Guest { arch: Arch::X86_64, gzip: true });
+        assert_eq!(parse_probe("os=Linux\narch=aarch64\ngzip=0\nbase64=1\n").unwrap(), Guest { arch: Arch::Aarch64, gzip: false });
+        assert!(parse_probe("os=Darwin\narch=arm64\ngzip=1\nbase64=1\n").unwrap_err().contains("Darwin"));
+        assert!(parse_probe("os=Linux\narch=s390x\ngzip=1\nbase64=1\n").unwrap_err().contains("s390x"));
+        assert!(parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=0\n").unwrap_err().contains("base64"));
+        assert!(parse_probe("").is_err(), "a sandbox that says nothing is never sent anything");
+    }
+
+    #[test]
+    fn only_a_linux_program_of_the_sandboxs_machine_is_sent_and_a_script_only_when_named() {
+        assert!(check_program(&elf(62), Arch::X86_64, false).is_ok());
+        assert!(check_program(&elf(183), Arch::Aarch64, false).is_ok());
+        assert!(check_program(&elf(183), Arch::X86_64, false).unwrap_err().contains("aarch64, not x86_64"));
+        assert!(check_program(&elf(62), Arch::Aarch64, true).unwrap_err().contains("x86_64, not aarch64"));
+        assert!(check_program(b"\x7fELF\x02\x01", Arch::X86_64, false).unwrap_err().contains("cut short"));
+        let mut x32 = elf(62);
+        x32[4] = 1;
+        assert!(check_program(&x32, Arch::X86_64, false).unwrap_err().contains("32-bit"), "an x32 or i386 file is never taken for x86_64");
+        let mut big = elf(183);
+        big[5] = 2;
+        assert!(check_program(&big, Arch::Aarch64, false).unwrap_err().contains("big-endian"));
+        assert!(check_program(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1], Arch::X86_64, true).unwrap_err().contains("macOS"));
+        assert!(check_program(&[0xca, 0xfe, 0xba, 0xbe], Arch::Aarch64, true).unwrap_err().contains("macOS"));
+        assert!(check_program(b"#!/bin/sh\necho hi\n", Arch::X86_64, true).is_ok(), "a script, where one is named");
+        assert!(check_program(b"#!/bin/sh\necho hi\n", Arch::X86_64, false).unwrap_err().contains("script"));
+        assert!(check_program(b"MZ\x90\x00", Arch::X86_64, true).unwrap_err().contains("not a Linux program"));
+
+        let dir = scratch("check-file");
+        let path = dir.join("pill-node");
+        std::fs::write(&path, elf(62)).unwrap();
+        assert!(check_file(&path, Arch::X86_64, false).is_ok());
+        assert!(check_file(&path, Arch::Aarch64, false).unwrap_err().starts_with(&path.display().to_string()));
+        assert!(check_file(&dir, Arch::X86_64, true).unwrap_err().contains("not a file"));
+        assert!(check_file(&dir.join("missing"), Arch::X86_64, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_release_and_channel_are_the_hubs_own() {
+        assert_eq!(release_of("0.1.1-redpill.8"), "0.1.1-redpill.8");
+        assert_eq!(release_of("0.1.1-redpill.8+1a2b3c4d5e6f"), "0.1.1-redpill.8");
+        assert_eq!(release_of("v0.2.0-1a2b3c4d5e6f"), "0.2.0");
+        assert_eq!(channel_for("0.1.1-redpill.8"), "redpill", "a Redpill build is on its own channel");
+        assert_eq!(channel_for("0.2.0"), "stable", "whatever channel the workspace follows now");
+        assert_eq!(channel_for("0.3.0-rc.1"), "stable");
+        assert_eq!(exec_failed(Some(7), "", " \n"), "it exited 7", "a script that says nothing is said by its exit");
+        assert_eq!(exec_failed(None, "", ""), "it was ended by a signal");
+        assert_eq!(exec_failed(Some(1), "", "nope _token=abc"), "nope _token=[redacted]");
+        assert_eq!(exec_failed(Some(1), "said on stdout\n", ""), "said on stdout", "stdout, where stderr says nothing");
+        assert_eq!(exec_failed(Some(1), "out", "err"), "err", "stderr first");
+    }
+
+    /// A `.tar.gz` of `entries`: (name as written, kind, bytes).
+    fn archive(path: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
+        let gz = flate2::write::GzEncoder::new(std::fs::File::create(path).unwrap(), flate2::Compression::fast());
+        let mut builder = tar::Builder::new(gz);
+        for (name, kind, bytes) in entries {
+            let mut header = tar::Header::new_gnu();
+            // Written raw, so `..` and `/` go in as an archive could hold them.
+            let field = &mut header.as_old_mut().name;
+            field.fill(0);
+            field[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(*kind);
+            header.set_mode(0o755);
+            header.set_size(if kind.is_file() { bytes.len() as u64 } else { 0 });
+            if !kind.is_file() {
+                header.set_link_name("/bin/sh").unwrap();
+            }
+            header.set_cksum();
+            builder.append(&header, if kind.is_file() { *bytes } else { &[][..] }).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn pill_node_is_taken_out_of_a_release_safely_or_not_at_all() {
+        let dir = scratch("extract");
+        let body = elf(62);
+        let dest = dir.join("out").join("pill-node-x");
+        // At the top, `./`, or in a folder: taken, runnable.
+        for name in ["pill-node", "./pill-node", "pill-v0.2.0-linux-x86_64/bin/pill-node"] {
+            let tgz = dir.join("good.tar.gz");
+            archive(&tgz, &[("README", tar::EntryType::Regular, b"hi"), (name, tar::EntryType::Regular, &body), ("pill-hub", tar::EntryType::Regular, b"hub")]);
+            let _ = std::fs::remove_file(&dest);
+            extract_node(&tgz, &dest, MAX_BIN_BYTES).unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert_eq!(std::fs::read(&dest).unwrap(), body, "{name}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o755);
+            }
+        }
+        // Through `..`, from `/`, or a link: never taken.
+        let _ = std::fs::remove_file(&dest);
+        for (name, kind) in [("../pill-node", tar::EntryType::Regular), ("bin/../../pill-node", tar::EntryType::Regular), ("/pill-node", tar::EntryType::Regular), ("pill-node", tar::EntryType::Symlink), ("pill-node", tar::EntryType::Link)] {
+            let tgz = dir.join("bad.tar.gz");
+            archive(&tgz, &[(name, kind, &body)]);
+            let why = extract_node(&tgz, &dest, MAX_BIN_BYTES).unwrap_err();
+            assert!(why.contains("holds no pill-node"), "{name} {kind:?}: {why}");
+            assert!(!dest.exists(), "{name} {kind:?}");
+        }
+        // Larger than allowed: refused, nothing left.
+        let tgz = dir.join("big.tar.gz");
+        archive(&tgz, &[("pill-node", tar::EntryType::Regular, &[7u8; 4096])]);
+        assert!(extract_node(&tgz, &dest, 1024).unwrap_err().contains("larger than 1024"));
+        assert!(!dest.exists());
+        assert!(std::fs::read_dir(dir.join("out")).map(|d| d.count()).unwrap_or(0) == 0, "no part left behind");
+        // Not an archive.
+        std::fs::write(dir.join("junk.tar.gz"), b"not gzip").unwrap();
+        assert!(extract_node(&dir.join("junk.tar.gz"), &dest, MAX_BIN_BYTES).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox stand-in: the scripts run by this machine's `sh`, with
+    /// `PILL_SANDBOX_HOME` its folder, and `path` its whole `PATH` when set.
+    struct Local {
+        home: PathBuf,
+        path: Option<PathBuf>,
+    }
+
+    impl Exec for Local {
+        async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
+            use tokio::io::AsyncWriteExt;
+            let mut command = tokio::process::Command::new("/bin/sh");
+            if let Some(path) = &self.path {
+                command.env("PATH", path);
+            }
+            let mut child = command
+                .arg("-c")
+                .arg(script)
+                .arg("pill")
+                .args(args)
+                .env("PILL_SANDBOX_HOME", &self.home)
+                .env("PILL_SANDBOX_NO_LINK", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut input = child.stdin.take().unwrap();
+            // Fed while its output is read, as the sandbox's own exec does: a
+            // script that stops reading (one that failed at once) ends the
+            // write, and its exit says why. Any other write error is the
+            // stand-in's own and said.
+            let feed = async move {
+                if let Some(bytes) = stdin {
+                    match input.write_all(&bytes).await {
+                        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                        wrote => wrote.map_err(|e| e.to_string())?,
+                    }
+                }
+                drop(input);
+                Ok::<_, String>(())
+            };
+            let (fed, out) = tokio::time::timeout(within, async { tokio::join!(feed, child.wait_with_output()) }).await.map_err(|_| "timed out".to_owned())?;
+            fed?;
+            let out = out.map_err(|e| e.to_string())?;
+            Ok((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
+        }
+    }
+
+    /// A stand-in `pill-node`: a script that says its version, padded with
+    /// `pad` bytes of letters that compress about as well as a program.
+    fn fake_node(path: &Path, version_ok: bool, pad: usize) -> Vec<u8> {
+        let mut text = String::from("#!/bin/sh\n");
+        text.push_str(if version_ok { "echo \"pill-node 9.9.9\"; exit 0\n" } else { "echo \"cannot run: wrong machine\" >&2; exit 1\n" });
+        let mut seed = Sha256::digest(b"pill");
+        while text.len() < pad {
+            text.push_str("# ");
+            text.push_str(&hex(&seed));
+            text.push('\n');
+            seed = Sha256::digest(seed);
+        }
+        std::fs::write(path, &text).unwrap();
+        set_mode(path, 0o755).unwrap();
+        text.into_bytes()
+    }
+
+    fn tools_present(names: &[&str]) -> bool {
+        names.iter().all(|n| std::process::Command::new("sh").arg("-c").arg(format!("command -v {n}")).output().is_ok_and(|o| o.status.success()))
+    }
+
+    #[tokio::test]
+    async fn pill_node_is_sent_in_parts_compressed_or_not_checked_and_put_in_place() {
+        if !tools_present(&["base64", "gzip"]) {
+            eprintln!("skipped: this machine has no base64 or gzip");
+            return;
+        }
+        let dir = scratch("upload");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 200_000);
+        for (gzip, chunk) in [(true, 7_000), (false, 50_000), (true, CHUNK_BYTES)] {
+            let home = dir.join(format!("sandbox-{gzip}-{chunk}"));
+            let local = Local { home: home.clone(), path: None };
+            let made = payload(&data, &bin, gzip).unwrap();
+            assert_eq!(made.kind, if gzip { "gz" } else { "raw" });
+            if gzip {
+                assert!(made.bytes.len() < body.len(), "compressed");
+                assert!(data.join("sandbox-bins/gz").join(format!("{}.gz", hex(&Sha256::digest(&body)))).is_file(), "kept compressed");
+                assert_eq!(payload(&data, &bin, true).unwrap().bytes, made.bytes, "taken from what was kept");
+            }
+            upload(&local, &made, chunk, NO_WAIT).await.unwrap_or_else(|why| panic!("gzip {gzip}, parts of {chunk}: {why}"));
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "whole, gzip {gzip}");
+            assert!(!home.join("bin/.pill-node.stage").exists() && !home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists(), "nothing left beside it");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(home.join("bin/pill-node")).unwrap().permissions().mode() & 0o777, 0o755);
+            }
+            // Sent again over it (an upgrade in place): replaced whole.
+            upload(&local, &made, chunk, NO_WAIT).await.unwrap();
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+        }
+
+        // Spoilt on the way: refused where the sandbox can check, never
+        // put in place.
+        if tools_present(&["sha256sum"]) {
+            let home = dir.join("sandbox-spoilt");
+            let mut made = payload(&data, &bin, true).unwrap();
+            made.sha256 = "0".repeat(64);
+            let why = upload(&Local { home: home.clone(), path: None }, &made, 50_000, NO_WAIT).await.unwrap_err();
+            assert!(why.message.contains("did not arrive whole"), "{why}");
+            assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
+            assert!(!home.join("bin/pill-node").exists() && !home.join("bin/.pill-node.stage").exists() && !home.join("bin/.pill-node.parts").exists());
+        }
+
+        // One that does not run there: never put in place, the one before kept.
+        let home = dir.join("sandbox-true-7000");
+        let kept = std::fs::read(home.join("bin/pill-node")).unwrap();
+        let broken = dir.join("broken-node");
+        fake_node(&broken, false, 1_000);
+        let why = upload(&Local { home: home.clone(), path: None }, &payload(&data, &broken, true).unwrap(), CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert!(why.message.contains("does not run here") && why.message.contains("wrong machine"), "{why}");
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), kept, "the one it had is kept");
+        assert!(!home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of this machine's own programs, those named alone.
+    fn tools_only(dir: &Path, names: &[&str]) -> PathBuf {
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for name in names {
+            if let Some(found) = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()) {
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(found, tools.join(name));
+                #[cfg(not(unix))]
+                let _ = found;
+            }
+        }
+        tools
+    }
+
+    /// With no `sha256sum`, what arrives is checked by its size; a cached
+    /// compressed program that will not unpack is let go, so the next send
+    /// makes it again; a script that fails saying nothing is said by its
+    /// exit code.
+    #[tokio::test]
+    async fn without_sha256sum_the_size_is_checked_and_a_broken_cache_is_let_go() {
+        if !tools_present(&["base64", "gzip", "wc"]) {
+            eprintln!("skipped: this machine has no base64, gzip or wc");
+            return;
+        }
+        let dir = scratch("no-sha256sum");
+        let tools = tools_only(&dir, &["sh", "base64", "gzip", "wc", "mkdir", "rm", "mv", "chmod", "cat", "printf"]);
+        assert!(!tools.join("sha256sum").exists());
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 20_000);
+        let home = dir.join("sandbox");
+        let local = Local { home: home.clone(), path: Some(tools.clone()) };
+
+        // Whole: put in place.
+        let made = payload(&data, &bin, false).unwrap();
+        upload(&local, &made, 5_000, NO_WAIT).await.unwrap();
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+
+        // Cut short on the way (its size said is not what arrived): refused.
+        let (code, _, _) = local.run(STAGE_FIRST, &[], Some(base64_lines(&made.bytes[..1_000])), STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0));
+        let (code, _, err) = local.run(FINISH, &[&made.sha256, "raw", &made.bytes.len().to_string()], None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(3), "{err}");
+        assert!(err.contains("1000 bytes of"), "{err}");
+        assert!(!home.join("bin/.pill-node.stage").exists());
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "the one before kept");
+
+        // A cached compressed program that will not unpack: let go.
+        let cached = dir.join("broken.gz");
+        std::fs::write(&cached, b"not gzip at all").unwrap();
+        let broken = Payload { bytes: b"not gzip at all".to_vec(), kind: "gz", sha256: hex(&Sha256::digest(b"not gzip at all")), cached: Some(cached.clone()) };
+        let why = upload(&local, &broken, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert!(why.message.contains("could not be unpacked"), "{why}");
+        assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
+        assert!(!cached.exists(), "made again next time");
+
+        // A script that fails and says nothing: its exit code.
+        let silent = Local { home: home.clone(), path: Some(dir.join("nowhere")) };
+        let why = upload(&silent, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert!(why.message.contains("exited 127") || why.message.contains("not found"), "{why}");
+        assert_eq!(why.kind, EnsureErrorKind::Guest, "a program not found is the sandbox's own word: {why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A script that ends without reading what it is sent is said by its
+    /// exit, never by the broken pipe: more than a pipe holds, so the write
+    /// always outlives it.
+    #[tokio::test]
+    async fn a_script_that_ends_unread_is_said_by_its_exit_not_a_broken_pipe() {
+        let dir = scratch("unread");
+        let local = Local { home: dir.clone(), path: None };
+        let (code, _, err) = local.run("exit 7", &[], Some(vec![b'a'; 1 << 20]), STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(7), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Exactly what a Linux sandbox says of itself is what the hub reads.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_linux_machine_is_read_as_itself() {
+        let dir = scratch("probe");
+        let local = Local { home: dir.clone(), path: None };
+        if !tools_present(&["base64"]) {
+            return;
+        }
+        let guest = probe(&local).await.unwrap();
+        assert_eq!(Some(guest.arch), Arch::host());
+        assert_eq!(guest.gzip, tools_present(&["gzip"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Publishes `version` on the Redpill channel at `mirror` (its manifest
+    /// numbered `seq`), with one Linux `cli` archive per (arch, file).
+    fn publish(mirror: &Path, version: &str, seq: u64, archives: &[(Arch, PathBuf)]) {
+        publish_until(mirror, version, seq, 30 * 86_400, archives);
+    }
+
+    /// [`publish`], its manifest expiring `lasts` seconds from now (in the
+    /// past when negative).
+    fn publish_until(mirror: &Path, version: &str, seq: u64, lasts: i64, archives: &[(Arch, PathBuf)]) {
+        let now = crate::now_ms() as u64 / 1000;
+        let artifacts = archives
+            .iter()
+            .map(|(arch, path)| {
+                let bytes = std::fs::read(path).unwrap();
+                pill_release::Artifact {
+                    name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                    os: "linux".into(),
+                    arch: arch.as_str().into(),
+                    kind: "cli".into(),
+                    sha256: hex(&Sha256::digest(&bytes)),
+                    size: bytes.len() as u64,
+                    url: format!("file://{}", path.display()),
+                    mirrors: vec![],
+                }
+            })
+            .collect();
+        let manifest = pill_release::Manifest {
+            schema: 1,
+            channel: "redpill".into(),
+            version: version.into(),
+            manifest_seq: seq,
+            published_at: now,
+            expires_at: now.saturating_add_signed(lasts),
+            root_version: 1,
+            commit: "0".repeat(40),
+            protocol_range: pill_release::manifest::ProtocolRange { min: 1, max: pill_proto::wire::WIRE_VERSION },
+            min_node_version: "0.1.0".into(),
+            interrupts_threads: None,
+            node_version: String::new(),
+            schema_version: 0,
+            notes: String::new(),
+            artifacts,
+        };
+        let text = manifest.render();
+        let sig = pill_release::sshsig::sign_ed25519(&pill_release::keys::test::redpill_primary(), text.as_bytes(), pill_release::MANIFEST_NAMESPACE);
+        let at = mirror.join(format!("v{version}"));
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("manifest.json"), &text).unwrap();
+        std::fs::write(at.join("manifest.json.sig"), &sig).unwrap();
+    }
+
+    #[tokio::test]
+    async fn with_none_named_or_beside_the_hub_the_releases_own_is_fetched_checked_and_kept() {
+        let dir = scratch("release");
+        let data = dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        let mirror = dir.join("mirror");
+        let files = dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let (x86, arm) = (elf(62), elf(183));
+        let version = "0.2.0-redpill.4";
+        let x86_tgz = files.join(format!("pill-v{version}-linux-x86_64.tar.gz"));
+        let arm_tgz = files.join(format!("pill-v{version}-linux-aarch64.tar.gz"));
+        archive(&x86_tgz, &[("pill-hub", tar::EntryType::Regular, b"hub"), ("pill-node", tar::EntryType::Regular, &x86)]);
+        archive(&arm_tgz, &[("bin/pill-node", tar::EntryType::Regular, &arm)]);
+        publish(&mirror, version, 4, &[(Arch::X86_64, x86_tgz.clone()), (Arch::Aarch64, arm_tgz)]);
+        let mut releases = crate::release::Releases::new(&data, version);
+        releases.on_mirror(format!("file://{}", mirror.display()));
+        // A program of an older release for the same machine, let go.
+        let old = bins_dir(&data).join("pill-node-0.2.0-redpill.3-linux-x86_64");
+        write_atomic(&old, &x86, 0o755).unwrap();
+
+        // Many sandboxes at once: taken out once, each the right machine's.
+        let (a, b, c) = tokio::join!(
+            from_release(&releases, &data, version, "redpill", Arch::X86_64),
+            from_release(&releases, &data, version, "redpill", Arch::X86_64),
+            from_release(&releases, &data, version, "redpill", Arch::Aarch64),
+        );
+        let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+        assert_eq!(a, b);
+        assert_eq!(a, bins_dir(&data).join(format!("pill-node-{version}-linux-x86_64")));
+        assert_eq!(std::fs::read(&a).unwrap(), x86);
+        assert_eq!(std::fs::read(&c).unwrap(), arm);
+        assert_eq!(releases.fetches().get(x86_tgz.file_name().unwrap().to_str().unwrap()), Some(&1), "fetched once");
+        assert!(!old.exists(), "another release's let go");
+        // Kept: asked again, nothing fetched.
+        std::fs::remove_file(&x86_tgz).unwrap();
+        assert_eq!(from_release(&releases, &data, version, "redpill", Arch::X86_64).await.unwrap(), a);
+
+        // A release not published, or one whose archive is not its manifest's.
+        assert!(from_release(&releases, &data, "0.2.0-redpill.9", "redpill", Arch::X86_64).await.unwrap_err().contains("could not be had"));
+        let tampered = "0.2.0-redpill.5";
+        let tgz = files.join(format!("pill-v{tampered}-linux-x86_64.tar.gz"));
+        archive(&tgz, &[("pill-node", tar::EntryType::Regular, &x86)]);
+        publish(&mirror, tampered, 5, &[(Arch::X86_64, tgz.clone())]);
+        archive(&tgz, &[("pill-node", tar::EntryType::Regular, &arm)]);
+        let why = from_release(&releases, &data, tampered, "redpill", Arch::X86_64).await.unwrap_err();
+        assert!(why.contains("could not be fetched"), "{why}");
+        assert!(!bins_dir(&data).join(format!("pill-node-{tampered}-linux-x86_64")).exists());
+        // One whose program is another machine's: refused, never kept.
+        let wrong = "0.2.0-redpill.6";
+        let tgz = files.join(format!("pill-v{wrong}-linux-x86_64.tar.gz"));
+        archive(&tgz, &[("pill-node", tar::EntryType::Regular, &arm)]);
+        publish(&mirror, wrong, 6, &[(Arch::X86_64, tgz)]);
+        let why = from_release(&releases, &data, wrong, "redpill", Arch::X86_64).await.unwrap_err();
+        assert!(why.contains("aarch64, not x86_64"), "{why}");
+        assert!(!bins_dir(&data).join(format!("pill-node-{wrong}-linux-x86_64")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hub's own release is had however the channel moved on since (a
+    /// newer manifest taken, its own expired), checked by its root and
+    /// version alone, and the trust state is left as it was.
+    #[tokio::test]
+    async fn the_hubs_own_release_is_had_after_a_newer_one_is_taken_and_once_it_expired() {
+        let dir = scratch("own-release");
+        let data = dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        let (mirror, files) = (dir.join("mirror"), dir.join("files"));
+        std::fs::create_dir_all(&files).unwrap();
+        let x86 = elf(62);
+        let (own, newer) = ("0.2.0-redpill.4", "0.2.0-redpill.7");
+        let tgz = files.join(format!("pill-v{own}-linux-x86_64.tar.gz"));
+        archive(&tgz, &[("pill-node", tar::EntryType::Regular, &x86)]);
+        // Its own manifest has expired; a newer one, numbered on, is taken.
+        publish_until(&mirror, own, 4, -60, &[(Arch::X86_64, tgz.clone())]);
+        publish(&mirror, newer, 10, &[]);
+        let mut releases = crate::release::Releases::new(&data, own);
+        releases.on_mirror(format!("file://{}", mirror.display()));
+        releases.release(newer, "redpill").await.unwrap();
+        assert!(releases.release(own, "redpill").await.is_err(), "as an update, never taken now");
+
+        let got = from_release(&releases, &data, own, "redpill", Arch::X86_64).await.unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), x86);
+        // A hub started again: from its disk, the trust state as it was.
+        let trust = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(data.join(pill_release::trust::TRUST_FILE)).unwrap()).unwrap() };
+        assert_eq!(trust()["seen"]["redpill"]["seq"], 10);
+        let mut again = crate::release::Releases::new(&data, own);
+        again.on_mirror(format!("file://{}", dir.join("no-mirror").display()));
+        assert_eq!(again.own_release(own, "redpill").await.unwrap().manifest.version, own);
+        assert_eq!(trust()["seen"]["redpill"]["seq"], 10, "nothing of the trust state changed");
+        // Never another channel's, nor another version's.
+        assert!(again.own_release(own, "stable").await.is_err());
+        let _ = std::fs::remove_dir_all(data.join("releases").join(format!("v{own}")));
+        let mut bare = crate::release::Releases::new(&data, own);
+        bare.on_mirror(format!("file://{}", dir.join("no-mirror").display()));
+        assert!(bare.own_release(own, "redpill").await.is_err(), "nothing to read it from");
+        std::fs::create_dir_all(mirror.join("v0.2.0-redpill.5")).unwrap();
+        for name in ["manifest.json", "manifest.json.sig"] {
+            std::fs::copy(mirror.join(format!("v{own}/{name}")), mirror.join(format!("v0.2.0-redpill.5/{name}"))).unwrap();
+        }
+        releases.on_mirror(format!("file://{}", mirror.display()));
+        assert!(releases.own_release("0.2.0-redpill.5", "redpill").await.unwrap_err().contains("is of 0.2.0-redpill.4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `FINISH` notes what it put in place before it lets its parts go, so
+    /// one cut between the two is never left with neither (a try again
+    /// would find no part to put together and no note it was done); each
+    /// part is written through a `.tmp.<pid>` of its own. The note is the
+    /// SHA-256 sent and the size put in place where the sandbox has `wc`,
+    /// the SHA-256 alone where it has none, read the same way it is
+    /// written. `sha256sum -c` is run in one place alone (the three
+    /// arguments' way), as the hub's tests count it to count programs put
+    /// in.
+    #[test]
+    fn finish_notes_what_it_put_in_place_before_it_lets_its_parts_go() {
+        let placed = FINISH.find("mv -f \"$t\" \"$d/bin/pill-node\"").unwrap();
+        let noted = FINISH.find("sent_mark > \"$k\"").unwrap();
+        let let_go = FINISH[placed..].find("rm -rf \"$p\"").map(|at| placed + at).unwrap();
+        assert!(placed < noted && noted < let_go, "put in place, noted, then its parts let go");
+        assert!(FINISH.contains(r#"[ -s "$k" ] && [ "$(cat "$k")" = "$(sent_mark)" ]"#), "read as it is written, never an empty one");
+        assert!(FINISH.contains("sent_mark > \"$k\" || rm -f \"$k\""), "a size it cannot say is never noted");
+        assert!(FINISH.contains(r#"sz=$(wc -c < "$d/bin/pill-node" 2>/dev/null) || return 1"#) && FINISH.contains(r#"printf '%s %s\n' "$want" "$1""#), "its size only where the sandbox has `wc` and says one");
+        assert!(FINISH.contains("case \"${1:-}\" in ''|*[!0-9]*) return 1 ;; esac"), "only digits taken for a size");
+        assert!(!FINISH.contains("$(($("), "no arithmetic over what a program said: `dash` ends on one it cannot read");
+        assert_eq!(FINISH.matches("sha256sum -c").count(), 1);
+        assert!(!FINISH.contains("cut ") && !FINISH.contains("awk"), "no more programs asked of the sandbox");
+        assert!(FINISH.contains("trap cleanup EXIT") && !FINISH.contains("TERM") && !FINISH.contains("INT"), "an end by a signal keeps its parts");
+        assert!(STAGE_PART.contains(r#"base64 -d > "$p/$1.tmp.$$" && mv -f "$p/$1.tmp.$$" "$p/$1""#));
+    }
+
+    /// Every script is plain POSIX `sh`, as read by `sh -n` (and `dash -n`
+    /// and `bash --posix -n`, where this machine has them).
+    #[test]
+    fn every_script_is_read_by_a_posix_sh() {
+        let shells: [&[&str]; 3] = [&["sh", "-n"], &["dash", "-n"], &["bash", "--posix", "-n"]];
+        for shell in shells {
+            if !tools_present(&[shell[0]]) {
+                continue;
+            }
+            for (name, script) in [("PROBE", PROBE), ("STAGE_FIRST", STAGE_FIRST), ("STAGE_MORE", STAGE_MORE), ("STAGE_PART", STAGE_PART), ("FINISH", FINISH)] {
+                let out = std::process::Command::new(shell[0]).args(&shell[1..]).arg("-c").arg(script).output().unwrap();
+                assert!(out.status.success(), "{shell:?} {name}: {}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+
+    /// What a [`Flaky`] sandbox does to a script it is asked to run.
+    #[derive(Clone)]
+    enum Fault {
+        /// The plugin could not run or reach it (`exec` itself failed).
+        Unreached(&'static str),
+        /// The plugin said it failed: its JSON error on stdout, its exit
+        /// and its stderr.
+        Plugin { code: &'static str, message: &'static str, exit: i32, stderr: &'static str },
+        /// Half of what it is sent is run for real (a part cut short on
+        /// the way, a `.tmp.<pid>` left behind), then [`Fault::Plugin`].
+        HalfThen(Box<Fault>),
+        /// Run whole for real, then its answer lost on the way.
+        RanThen(Box<Fault>),
+    }
+
+    fn network(message: &'static str) -> Fault {
+        Fault::Plugin { code: "network", message, exit: 1, stderr: "" }
+    }
+
+    /// [`Local`], with faults set for scripts (`probe`, `stage <n>`,
+    /// `finish`), each taken once, in order; every run noted.
+    struct Flaky {
+        local: Local,
+        faults: Mutex<Vec<(String, Fault)>>,
+        runs: Mutex<Vec<String>>,
+    }
+
+    impl Flaky {
+        fn new(home: &Path, faults: &[(&str, Fault)]) -> Flaky {
+            Flaky { local: Local { home: home.to_path_buf(), path: None }, faults: Mutex::new(faults.iter().map(|(at, f)| ((*at).to_owned(), f.clone())).collect()), runs: Mutex::default() }
+        }
+
+        fn runs(&self, of: &str) -> usize {
+            self.runs.lock().unwrap().iter().filter(|r| r.as_str() == of).count()
+        }
+
+        async fn fault(&self, fault: Fault, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
+            match fault {
+                Fault::Unreached(why) => Err(why.to_owned()),
+                Fault::Plugin { code, message, exit, stderr } => Ok((Some(exit), format!("{{\"error\":{{\"code\":\"{code}\",\"message\":\"{message}\"}}}}\n"), stderr.to_owned())),
+                Fault::HalfThen(then) => {
+                    let half = stdin.map(|mut bytes| {
+                        bytes.truncate(bytes.len() / 2 / 77 * 77);
+                        bytes
+                    });
+                    let _ = self.local.run(script, args, half, within).await;
+                    std::fs::create_dir_all(self.local.home.join("bin/.pill-node.parts")).unwrap();
+                    std::fs::write(self.local.home.join(format!("bin/.pill-node.parts/{}.tmp.4242", args.first().copied().unwrap_or("x"))), b"left over").unwrap();
+                    Box::pin(self.fault(*then, script, args, None, within)).await
+                }
+                Fault::RanThen(then) => {
+                    let _ = self.local.run(script, args, stdin, within).await;
+                    Box::pin(self.fault(*then, script, args, None, within)).await
+                }
+            }
+        }
+    }
+
+    impl Exec for Flaky {
+        async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
+            let at = match script {
+                PROBE => "probe".to_owned(),
+                STAGE_PART => format!("stage {}", args.first().copied().unwrap_or_default()),
+                FINISH => "finish".to_owned(),
+                _ => "other".to_owned(),
+            };
+            self.runs.lock().unwrap().push(at.clone());
+            let fault = {
+                let mut faults = self.faults.lock().unwrap();
+                faults.iter().position(|(on, _)| *on == at).map(|i| faults.remove(i).1)
+            };
+            match fault {
+                Some(fault) => self.fault(fault, script, args, stdin, within).await,
+                None => self.local.run(script, args, stdin, within).await,
+            }
+        }
+    }
+
+    /// A push of the stand-in program at `bin` into `exec`'s home, as it
+    /// is (so its parts are known: 60 000 bytes and a little more are three
+    /// of 25 000), in parts of `chunk` bytes, tried again at once.
+    async fn push_parts(exec: &impl Exec, data: &Path, bin: &Path, chunk: usize) -> Result<(), EnsureError> {
+        probe_with(exec, NO_WAIT).await?;
+        let made = payload(data, bin, false).map_err(EnsureError::unavailable)?;
+        upload(exec, &made, chunk, NO_WAIT).await
+    }
+
+    /// Every step that fails on the way (the plugin unreached, or its
+    /// transient JSON error) is tried again, at most twice, and the push
+    /// goes on whole: a part cut short is replaced in one step (sent again
+    /// through a `.tmp.<pid>` of its own), a stray `.tmp.<pid>` left by a
+    /// cut send is never read by `FINISH` and goes with its parts, and a
+    /// `FINISH` whose answer was lost after it put the program in place
+    /// answers so when run again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_push_that_fails_on_the_way_is_tried_again_and_arrives_whole() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("retried");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 60_000);
+        // (case, faults met in order, how many times each step runs)
+        type Case = (&'static str, Vec<(&'static str, Fault)>, Vec<(&'static str, usize)>);
+        let cases: Vec<Case> = vec![
+            ("probe twice", vec![("probe", network("connect timeout 350ms")), ("probe", Fault::Unreached("pill-sandbox-x exec did not answer within 30 s"))], vec![("probe", 3)]),
+            ("a part twice", vec![("stage 1", Fault::HalfThen(Box::new(network("connection reset by peer")))), ("stage 1", Fault::Plugin { code: "http_503", message: "upstream 503", exit: 1, stderr: "" })], vec![("stage 0", 1), ("stage 1", 3), ("stage 2", 1)]),
+            ("the first part, once", vec![("stage 0", Fault::HalfThen(Box::new(Fault::Plugin { code: "timeout", message: "exec timed out", exit: 1, stderr: "" })))], vec![("stage 0", 2), ("stage 1", 1)]),
+            ("finish, its answer lost", vec![("finish", Fault::RanThen(Box::new(Fault::Unreached("connection reset"))))], vec![("finish", 2)]),
+            ("finish, unreached", vec![("finish", Fault::Unreached("dial tcp: i/o timeout"))], vec![("finish", 2)]),
+        ];
+        for (case, faults, runs) in cases {
+            let home = dir.join(case.replace([' ', ','], "-"));
+            let flaky = Flaky::new(&home, &faults);
+            push_parts(&flaky, &data, &bin, 25_000).await.unwrap_or_else(|why| panic!("{case}: {why}"));
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "{case}: whole");
+            assert!(!home.join("bin/.pill-node.parts").exists() && !home.join("bin/.pill-node.stage").exists() && !home.join("bin/.pill-node.tmp").exists(), "{case}: nothing left beside it");
+            for (step, n) in runs {
+                assert_eq!(flaky.runs(step), n, "{case}: {step} run {n} times: {:?}", flaky.runs.lock().unwrap());
+            }
+            assert!(flaky.faults.lock().unwrap().is_empty(), "{case}: every fault met");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A step that fails on the way three times fails the push with the
+    /// plugin's own words (its code, its message, its stderr, redacted),
+    /// never "it exited 1"; one whose plugin says a code that will not
+    /// pass is never tried again, a transport's failure all the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_push_that_keeps_failing_on_the_way_says_the_plugins_own_error() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("unsent");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 60_000);
+        let leaky = Fault::Plugin { code: "network", message: "dial https://edge.example/x?_token=abc123 failed", exit: 1, stderr: "proxy said _token=def456 refused" };
+        let home = dir.join("exhausted");
+        let flaky = Flaky::new(&home, &[("stage 1", leaky.clone()), ("stage 1", leaky.clone()), ("stage 1", leaky)]);
+        let why = push_parts(&flaky, &data, &bin, 25_000).await.unwrap_err();
+        assert_eq!((why.kind, why.code.as_deref(), why.transient), (EnsureErrorKind::Transport, Some("network"), true), "{why}");
+        assert_eq!(flaky.runs("stage 1"), 3, "tried three times in all");
+        assert_eq!(flaky.runs("finish"), 0);
+        assert!(why.message.contains("part 2 of 3") && why.message.contains("network: dial https://edge.example/x?_token=[redacted] failed"), "{why}");
+        assert!(why.message.contains("stderr: proxy said _token=[redacted] refused"), "{why}");
+        assert!(!why.message.contains("abc123") && !why.message.contains("def456") && !why.message.contains("exited 1"), "{why}");
+        assert!(!home.join("bin/pill-node").exists());
+
+        for (code, plugin_said) in [("unauthorized", "the key was refused"), ("not_found", "no such sandbox"), ("payment_required", "the plan is out of credit")] {
+            let home = dir.join(code);
+            let flaky = Flaky::new(&home, &[("probe", Fault::Plugin { code, message: plugin_said, exit: 1, stderr: "" })]);
+            let why = push_parts(&flaky, &data, &bin, 25_000).await.unwrap_err();
+            assert_eq!((why.kind, why.code.as_deref(), why.transient), (EnsureErrorKind::Transport, Some(code), false), "{why}");
+            assert_eq!(flaky.runs("probe"), 1, "{code}: never tried again");
+            assert!(why.message.contains(plugin_said) && !why.message.contains("exited"), "{why}");
+        }
+
+        // The plugin unreached every time: a transport's failure too.
+        let home = dir.join("unreached");
+        let unreached = Fault::Unreached("pill-sandbox-x exec did not answer within 60 s");
+        let flaky = Flaky::new(&home, &[("finish", unreached.clone()), ("finish", unreached.clone()), ("finish", unreached)]);
+        let why = push_parts(&flaky, &data, &bin, CHUNK_BYTES).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Transport, true), "{why}");
+        assert_eq!(flaky.runs("finish"), 3);
+        assert!(why.message.contains("did not answer within 60 s"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How a failure is read: the plugin's JSON first, whatever the exit;
+    /// a sandbox's own refusal (127, or `FINISH`'s 3 to 5) is its own
+    /// whatever it says; plain transport words otherwise are a
+    /// transport's.
+    #[test]
+    fn a_failure_is_read_as_the_transports_or_the_sandboxs_own() {
+        let json = |code: &str| format!("noise\n{{\"error\":{{\"code\":\"{code}\",\"message\":\"m\"}}}}\n\n");
+        for code in ["network", "timeout", "rate_limited", "capacity_exhausted", "sandbox_stopping", "bad_answer", "internal", "unavailable", "http_5xx", "502", "503", "504", "http_500", "HTTP_503"] {
+            let e = classify(Step::Stage, Some(1), &json(code), "");
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Transport, true), "{code}");
+            assert_eq!(e.code.as_deref(), Some(code));
+        }
+        for code in ["unauthorized", "payment_required", "not_found", "invalid_input", "bad_args", "unsupported", "no_credential", "not_private", "inbound_closed", "some_new_code", "404"] {
+            let e = classify(Step::Probe, Some(1), &json(code), "");
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Transport, false), "{code}");
+        }
+        // The plugin's JSON even on an exit `FINISH` could give.
+        let e = classify(Step::Finish, Some(4), &json("network"), "");
+        assert_eq!((e.kind, e.transient), (EnsureErrorKind::Transport, true));
+        // No code: the plugin's process failed.
+        let e = classify(Step::Stage, Some(1), r#"{"error":{"message":"HTTP 503 Service Unavailable"}}"#, "");
+        assert_eq!((e.kind, e.code, e.transient), (EnsureErrorKind::Transport, None, true));
+        assert_eq!(e.message, "HTTP 503 Service Unavailable");
+        // Plain words.
+        for said in ["ssh: connect to host x port 22: Connection refused", "read: connection reset by peer", "502 Bad Gateway", "dial tcp 10.0.0.1:443: i/o timeout", "operation timed out"] {
+            let e = classify(Step::Stage, Some(255), "", said);
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Transport, true), "{said}");
+        }
+        // The sandbox's own word, whatever it says.
+        assert_eq!(classify(Step::Stage, Some(127), "", "sh: base64: not found").kind, EnsureErrorKind::Guest);
+        assert_eq!(classify(Step::Stage, Some(127), "", "timeout: not found").kind, EnsureErrorKind::Guest);
+        for exit in 3..=5 {
+            assert_eq!(classify(Step::Finish, Some(exit), "", "the pill-node sent does not run here: timed out").kind, EnsureErrorKind::Guest, "{exit}");
+        }
+        assert_eq!(classify(Step::Stage, Some(1), "", "No space left on device").kind, EnsureErrorKind::Guest);
+        assert_eq!(classify(Step::Stage, Some(1), "", "").message, "it exited 1");
+        // Never a plugin's error from what is not one.
+        assert_eq!(plugin_error(r#"{"ok":true}"#), None);
+        assert_eq!(plugin_error(r#"{"error":{}}"#), None);
+        assert_eq!(plugin_error("{\"error\":{\"code\":\"network\"}}\n"), Some((Some("network".into()), String::new())));
+        assert_eq!(plugin_error_said("{\"error\":{\"code\":\"network\"}}"), Some("network".into()));
+        assert_eq!(plugin_error_said(r#"{"error":{"code":"timeout","message":"exec timeout after 60s"}}"#), Some("exec timeout after 60s".into()), "its code once");
+    }
+
+    /// The sandbox's own refusals are never tried again, and what was kept
+    /// compressed is let go only when the sandbox could not unpack it,
+    /// never for a failure on the way.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sandboxs_own_refusal_is_never_tried_again_and_the_cache_kept_on_the_way() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("refused");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 20_000);
+        let made = payload(&data, &bin, true).unwrap();
+        let cached = made.cached.clone().unwrap();
+        assert!(cached.is_file());
+
+        // The plugin's transient error on an exit of 4: the cache kept.
+        let home = dir.join("on-the-way");
+        let lost = Fault::Plugin { code: "network", message: "lost", exit: 4, stderr: "" };
+        let flaky = Flaky::new(&home, &[("finish", lost.clone()), ("finish", lost.clone()), ("finish", lost)]);
+        let why = upload(&flaky, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert_eq!(why.kind, EnsureErrorKind::Transport, "{why}");
+        assert!(cached.is_file(), "never let go for a failure on the way");
+
+        // Not whole (3): its own, once.
+        let home = dir.join("not-whole");
+        let flaky = Flaky::new(&home, &[]);
+        let spoilt = Payload { sha256: "0".repeat(64), ..made.clone() };
+        let why = upload(&flaky, &spoilt, 7_000, NO_WAIT).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+        assert_eq!(flaky.runs("finish"), 1);
+        assert!(cached.is_file());
+        assert!(!home.join("bin/.pill-node.parts").exists(), "its parts let go");
+
+        // A part missing (3): its own.
+        let home = dir.join("part-missing");
+        let flaky = Flaky::new(&home, &[]);
+        let (code, _, err) = flaky.run(STAGE_PART, &["0"], Some(base64_lines(&made.bytes)), STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0), "{err}");
+        let size = made.bytes.len().to_string();
+        let (code, out, err) = flaky.run(FINISH, &[&made.sha256, "gz", &size, "2"], None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(3), "{err}");
+        assert!(err.contains("part 2 of 2 is missing"), "{err}");
+        assert_eq!(classify(Step::Finish, code, &out, &err).kind, EnsureErrorKind::Guest);
+        assert!(!home.join("bin/.pill-node.parts").exists());
+
+        // Would not unpack (4): its own, once, and the cache let go.
+        let home = dir.join("no-unpack");
+        let flaky = Flaky::new(&home, &[]);
+        let junk = b"not gzip at all".to_vec();
+        let broken = Payload { sha256: hex(&Sha256::digest(&junk)), bytes: junk, kind: "gz", cached: Some(cached.clone()) };
+        let why = upload(&flaky, &broken, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+        assert_eq!(flaky.runs("finish"), 1);
+        assert!(!cached.exists(), "made again next time");
+
+        // Does not run there (5): its own, once.
+        let home = dir.join("no-run");
+        let flaky = Flaky::new(&home, &[]);
+        let broken_bin = dir.join("broken-node");
+        fake_node(&broken_bin, false, 1_000);
+        let why = upload(&flaky, &payload(&data, &broken_bin, true).unwrap(), CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+        assert!(why.message.contains("does not run here"), "{why}");
+        assert_eq!(flaky.runs("finish"), 1);
+
+        // Not found (127): its own, once.
+        let home = dir.join("bare");
+        let bare = Local { home: home.clone(), path: Some(dir.join("nowhere")) };
+        let why = upload(&bare, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
+        assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
+
+        // Not a sandbox pill-node can go in, or none to send: none on the hub.
+        let mac = Flaky::new(&dir.join("mac"), &[]);
+        struct Says(&'static str);
+        impl Exec for Says {
+            async fn run(&self, _: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+                Ok((Some(0), self.0.to_owned(), String::new()))
+            }
+        }
+        let why = push(&Says("os=Darwin\narch=arm64\ngzip=1\nbase64=1\n"), None, &data, NO_WAIT, |_| async { Ok(bin.clone()) }).await.unwrap_err();
+        assert_eq!(why.kind, EnsureErrorKind::BinaryUnavailable, "{why}");
+        let why = push(&mac, None, &data, NO_WAIT, |_| async { Err("this hub has no pill-node to send".to_owned()) }).await.unwrap_err();
+        assert_eq!((why.kind, why.message.as_str()), (EnsureErrorKind::BinaryUnavailable, "this hub has no pill-node to send"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in sandbox for many pushes at once: every script answers
+    /// after `delay`, as a Linux one with no `gzip`; how many of its
+    /// provider's, and of all, run at once is counted.
+    struct Counted<'a> {
+        provider: usize,
+        delay: Duration,
+        counts: &'a Counts,
+    }
+
+    #[derive(Default)]
+    struct Counts {
+        now: [AtomicUsize; 2],
+        most: [AtomicUsize; 2],
+        all_now: AtomicUsize,
+        all_most: AtomicUsize,
+        runs: AtomicUsize,
+    }
+
+    impl Exec for Counted<'_> {
+        async fn run(&self, script: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+            let c = self.counts;
+            let now = c.now[self.provider].fetch_add(1, Ordering::SeqCst) + 1;
+            c.most[self.provider].fetch_max(now, Ordering::SeqCst);
+            let all = c.all_now.fetch_add(1, Ordering::SeqCst) + 1;
+            c.all_most.fetch_max(all, Ordering::SeqCst);
+            c.runs.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            c.now[self.provider].fetch_sub(1, Ordering::SeqCst);
+            c.all_now.fetch_sub(1, Ordering::SeqCst);
+            Ok((Some(0), if script == PROBE { "os=Linux\narch=x86_64\ngzip=0\nbase64=1\n".into() } else { String::new() }, String::new()))
+        }
+    }
+
+    fn provider_id(n: u8) -> SandboxProviderId {
+        SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    /// However many pushes are asked at once, no more than the bound run
+    /// into one provider's sandboxes at once (probe and parts alike),
+    /// another provider's on beside them; a permit goes back when its push
+    /// fails, and when it is dropped mid-way.
+    #[tokio::test]
+    async fn pushes_into_one_providers_sandboxes_are_bounded_and_their_permits_always_go_back() {
+        let dir = scratch("bounded");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 4_000);
+        let limiter = PushLimiter::new(2);
+        let (a, b) = (provider_id(1), provider_id(2));
+        assert_eq!(PushLimiter::default().limit(), MAX_CONCURRENT_PUSHES_PER_PROVIDER);
+        assert_eq!(limiter.available(&a), 2, "none taken yet");
+
+        let counts = Counts::default();
+        let execs: Vec<(Counted, &SandboxProviderId)> = (0..12).map(|i| (Counted { provider: i % 2, delay: Duration::from_millis(30), counts: &counts }, if i % 2 == 0 { &a } else { &b })).collect();
+        let pushed = futures_util::future::join_all(execs.iter().map(|(exec, provider)| push(exec, Some((&limiter, *provider)), &data, NO_WAIT, |_| async { Ok(bin.clone()) }))).await;
+        assert!(pushed.iter().all(Result::is_ok), "{pushed:?}");
+        assert_eq!(counts.runs.load(Ordering::SeqCst), 12 * 3, "a probe, a part and its putting in place each");
+        assert_eq!(counts.most[0].load(Ordering::SeqCst), 2, "never more than the bound into one provider's");
+        assert_eq!(counts.most[1].load(Ordering::SeqCst), 2);
+        assert_eq!(counts.all_most.load(Ordering::SeqCst), 4, "each provider's bound its own");
+        assert_eq!((limiter.available(&a), limiter.available(&b)), (2, 2), "every permit back");
+
+        // Failed: its permit back.
+        struct Fails;
+        impl Exec for Fails {
+            async fn run(&self, _: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+                Ok((Some(127), String::new(), "sh: uname: not found".into()))
+            }
+        }
+        assert_eq!(push(&Fails, Some((&limiter, &a)), &data, NO_WAIT, |_| async { Ok(bin.clone()) }).await.unwrap_err().kind, EnsureErrorKind::Guest);
+        assert_eq!(limiter.available(&a), 2);
+
+        // Dropped mid-way (its turn cut, its caller gone): its permit back.
+        let stuck = Counts::default();
+        let hangs = Counted { provider: 0, delay: Duration::from_secs(3600), counts: &stuck };
+        let running = async {
+            while stuck.runs.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            limiter.available(&a)
+        };
+        tokio::select! {
+            _ = push(&hangs, Some((&limiter, &a)), &data, NO_WAIT, |_| async { Ok(bin.clone()) }) => panic!("it never ends"),
+            free = running => assert_eq!(free, 1, "held while it runs"),
+        }
+        assert_eq!(limiter.available(&a), 2, "let go with it");
+
+        // A bound set later holds for providers not pushed to yet.
+        limiter.set_limit(1);
+        assert_eq!((limiter.available(&a), limiter.available(&provider_id(3))), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With its parts, `FINISH` reads them in order straight into its check
+    /// and its unpacking: the file the three arguments' way puts them
+    /// together in is only ever let go there.
+    #[test]
+    fn finish_with_its_parts_never_puts_them_together_in_a_file() {
+        let begun = FINISH.find("if [ -n \"$count\" ]; then").unwrap();
+        let ended = begun + FINISH[begun..].find("\nelse\n").unwrap();
+        let parts_way = &FINISH[begun..ended];
+        assert_eq!(parts_way.matches("\"$s\"").count(), 1, "{parts_way}");
+        assert!(parts_way.contains("rm -f \"$s\""), "{parts_way}");
+        assert!(parts_way.contains("stream_parts | sha256sum") && parts_way.contains("stream_parts | gzip -dc > \"$t\"") && parts_way.contains("stream_parts > \"$t\""), "{parts_way}");
+        // Not compressed: read once, into the program's own file, which is
+        // what is checked.
+        let raw = &parts_way[parts_way.find("\n  else\n").unwrap()..];
+        let written = raw.find("stream_parts > \"$t\"").unwrap();
+        assert!(written < raw.find("sha256sum < \"$t\"").unwrap() && written < raw.find("wc -c < \"$t\"").unwrap(), "{raw}");
+        assert_eq!(raw.matches("stream_parts").count(), 1, "{raw}");
+        assert_eq!(FINISH.matches("sha256sum -c").count(), 1, "the three arguments' way alone");
+    }
+
+    /// Run again with no parts left, `FINISH` answers 0 only for the very
+    /// program it put in place: one changed since (its size not what was
+    /// noted) is never taken for it. Where the sandbox has no `wc`, the
+    /// SHA-256 alone is noted and read.
+    #[tokio::test]
+    async fn finish_run_again_trusts_only_the_program_it_put_in_place() {
+        if !tools_present(&["base64", "gzip", "sha256sum", "wc"]) {
+            eprintln!("skipped: this machine has no base64, gzip, sha256sum or wc");
+            return;
+        }
+        let dir = scratch("sent-mark");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 20_000);
+        let made = payload(&data, &bin, true).unwrap();
+        let (size, count) = (made.bytes.len().to_string(), made.bytes.len().div_ceil(7_000).to_string());
+        let args: [&str; 4] = [&made.sha256, made.kind, &size, &count];
+
+        let home = dir.join("with-wc");
+        let local = Local { home: home.clone(), path: None };
+        upload(&local, &made, 7_000, NO_WAIT).await.unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("bin/.pill-node.sent")).unwrap(), format!("{} {}\n", made.sha256, body.len()), "its SHA-256 and the size put in place");
+        let (code, _, err) = local.run(FINISH, &args, None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0), "its answer lost, run again: {err}");
+        // Put there since, another program of the same name.
+        let mut other = body.clone();
+        other.extend_from_slice(b"# changed\n");
+        std::fs::write(home.join("bin/pill-node"), &other).unwrap();
+        let (code, _, err) = local.run(FINISH, &args, None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(3), "never taken for the one it put: {err}");
+        assert!(err.contains("part 1 of"), "{err}");
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), other, "left as it is");
+
+        // No `wc`: its SHA-256 alone.
+        let tools = tools_only(&dir, &["sh", "base64", "gzip", "sha256sum", "mkdir", "rm", "mv", "chmod", "cat", "printf"]);
+        assert!(!tools.join("wc").exists());
+        let home = dir.join("without-wc");
+        let bare = Local { home: home.clone(), path: Some(tools) };
+        upload(&bare, &made, 7_000, NO_WAIT).await.unwrap();
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+        assert_eq!(std::fs::read_to_string(home.join("bin/.pill-node.sent")).unwrap(), format!("{}\n", made.sha256));
+        let (code, _, err) = bare.run(FINISH, &args, None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `FINISH` that fails where it never meant to (`set -e`: here its
+    /// unpacked file cannot be replaced) lets go of its parts and what it
+    /// half-made; one ended by a signal (its transport cut) keeps its parts
+    /// for a try again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn finish_that_fails_unforeseen_lets_its_parts_go_but_one_cut_keeps_them() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("finish-exit");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 20_000);
+        let made = payload(&data, &bin, true).unwrap();
+        let size = made.bytes.len().to_string();
+        async fn stage(local: &Local, bytes: &[u8]) -> (Option<i32>, String, String) {
+            local.run(STAGE_PART, &["0"], Some(base64_lines(bytes)), STEP_WITHIN).await.unwrap()
+        }
+
+        let home = dir.join("unforeseen");
+        let local = Local { home: home.clone(), path: None };
+        assert_eq!(stage(&local, &made.bytes).await.0, Some(0));
+        std::fs::create_dir_all(home.join("bin/.pill-node.tmp/in-the-way")).unwrap();
+        let (code, _, err) = local.run(FINISH, &[&made.sha256, "gz", &size, "1"], None, STEP_WITHIN).await.unwrap();
+        assert!(code.is_some_and(|c| c != 0 && !(3..=5).contains(&c)), "{code:?}: {err}");
+        assert!(!home.join("bin/.pill-node.parts").exists() && !home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.stage").exists(), "nothing half-made left");
+        assert!(!home.join("bin/pill-node").exists());
+
+        // Cut by a signal mid-way (its `gzip` ends the script): its parts
+        // kept, where `sh` runs no exit trap for a signal not trapped.
+        let dash = std::fs::canonicalize("/bin/sh").is_ok_and(|sh| sh.file_name().is_some_and(|n| n == "dash"));
+        if dash {
+            let tools = tools_only(&dir, &["sh", "base64", "sha256sum", "mkdir", "rm", "mv", "chmod", "cat", "printf", "sleep", "kill"]);
+            let gzip = tools.join("gzip");
+            std::fs::write(&gzip, "#!/bin/sh\nkill -TERM \"$PPID\"\nsleep 1\n").unwrap();
+            set_mode(&gzip, 0o755).unwrap();
+            let home = dir.join("cut");
+            let cut = Local { home: home.clone(), path: Some(tools) };
+            assert_eq!(stage(&cut, &made.bytes).await.0, Some(0));
+            let (code, _, err) = cut.run(FINISH, &[&made.sha256, "gz", &size, "1"], None, STEP_WITHIN).await.unwrap();
+            assert_eq!(code, None, "ended by its signal: {err}");
+            assert!(home.join("bin/.pill-node.parts/0").is_file(), "its parts kept for a try again");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's error said as words alone (`{"error":"…"}`) is its own,
+    /// with no code (its process failing: a transport's, that may pass);
+    /// blank, `null`, a number or a list is none.
+    #[test]
+    fn a_plugins_error_said_as_words_alone_is_its_own() {
+        assert_eq!(plugin_error("{\"error\":\" exec failed: connection reset \"}\n"), Some((None, "exec failed: connection reset".into())));
+        assert_eq!(plugin_error_said(r#"{"error":"lost _token=abc"}"#), Some("lost _token=[redacted]".into()));
+        for none in [r#"{"error":""}"#, r#"{"error":"   "}"#, r#"{"error":null}"#, r#"{"error":7}"#, r#"{"error":["a"]}"#, r#"{"error":true}"#] {
+            assert_eq!(plugin_error(none), None, "{none}");
+        }
+        let e = classify(Step::Stage, Some(1), "{\"error\":\"exec failed\"}\n", "");
+        assert_eq!((e.kind, e.code, e.transient), (EnsureErrorKind::Transport, None, true));
+        assert_eq!(e.message, "exec failed");
+    }
+
+    fn transient(message: &str) -> EnsureError {
+        EnsureError::transport(Some("network".into()), true, message.into())
+    }
+
+    /// A provider's pushes that keep failing on the way trip its breaker:
+    /// then each fails at once, saying the last failure's words (redacted),
+    /// as a transient transport failure (`circuit_open`) until its pause
+    /// ends; then one push alone tries the way again: its failure opens it
+    /// again at once, its success (or one dropped) never leaves it stuck.
+    /// Another provider's pushes go on beside it.
+    #[tokio::test(start_paused = true)]
+    async fn a_providers_pushes_that_keep_failing_on_the_way_trip_its_breaker() {
+        let limiter = PushLimiter::new(2).with_breaker(3, Duration::from_secs(30));
+        let (a, b) = (provider_id(1), provider_id(2));
+        for n in 0..2 {
+            let permit = limiter.acquire(&a).await.unwrap();
+            assert!(!permit.is_probe());
+            permit.settle(Some(&transient(&format!("connect timeout {n} _token=abc"))));
+        }
+        limiter.acquire(&a).await.expect("two in a row: not yet").settle(Some(&transient("connect timeout 2 _token=abc")));
+        let open = limiter.acquire(&a).await.err().expect("three in a row: paused");
+        assert_eq!((open.kind, open.code.as_deref(), open.transient), (EnsureErrorKind::Transport, Some("circuit_open"), true), "{open}");
+        assert!(open.message.contains("paused for 30 s") && open.message.contains("connect timeout 2 _token=[redacted]") && !open.message.contains("abc"), "{open}");
+        assert_eq!(limiter.available(&a), 2, "no permit kept by what failed at once");
+        limiter.acquire(&b).await.expect("another provider's go on").settle(None);
+
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(limiter.acquire(&a).await.err().unwrap().message.contains("paused for 10 s"));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        // Half-open: one push alone tries the way again.
+        let probe = limiter.acquire(&a).await.unwrap();
+        assert!(probe.is_probe());
+        let waits = limiter.acquire(&a).await.err().expect("one alone");
+        assert_eq!(waits.code.as_deref(), Some("circuit_open"));
+        assert!(waits.message.contains("trying the way again"), "{waits}");
+        // Dropped (its push cancelled): never stuck, nothing counted.
+        drop(probe);
+        let probe = limiter.acquire(&a).await.unwrap();
+        assert!(probe.is_probe(), "the next tries the way again");
+        // It fails on the way: paused again at once.
+        probe.settle(Some(&transient("still down")));
+        let open = limiter.acquire(&a).await.err().unwrap();
+        assert!(open.message.contains("paused for 30 s") && open.message.contains("still down"), "{open}");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        // It gets through: closed, every push goes on.
+        let probe = limiter.acquire(&a).await.unwrap();
+        assert!(probe.is_probe());
+        probe.settle(None);
+        let (one, two) = (limiter.acquire(&a).await.unwrap(), limiter.acquire(&a).await.unwrap());
+        assert!(!one.is_probe() && !two.is_probe());
+        drop((one, two));
+        // Its count began again: two in a row trip nothing.
+        for _ in 0..2 {
+            limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+        }
+        limiter.acquire(&a).await.expect("closed").settle(None);
+    }
+
+    /// Only failures on the way that may pass count: the sandbox's own
+    /// refusal (its transport got through) closes it again; none on the
+    /// hub to send, or a plugin's code that will not pass, leave it as it
+    /// is, and never stick the push trying the way again.
+    #[tokio::test(start_paused = true)]
+    async fn only_failures_on_the_way_that_may_pass_trip_a_providers_breaker() {
+        let limiter = PushLimiter::new(1).with_breaker(2, Duration::from_secs(30));
+        let a = provider_id(1);
+        let unauthorized = EnsureError::transport(Some("unauthorized".into()), false, "the key was refused".into());
+        let nothing = EnsureError::unavailable("this hub has no pill-node to send".into());
+        let refused = EnsureError::guest("the pill-node sent does not run here".into());
+        for error in [&unauthorized, &nothing, &unauthorized, &nothing] {
+            limiter.acquire(&a).await.unwrap().settle(Some(error));
+        }
+        limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+        limiter.acquire(&a).await.unwrap().settle(Some(&refused));
+        limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+        limiter.acquire(&a).await.expect("the sandbox's own answer began the count again").settle(Some(&transient("down")));
+        assert!(limiter.acquire(&a).await.is_err(), "two in a row");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        for error in [&unauthorized, &nothing] {
+            let probe = limiter.acquire(&a).await.unwrap();
+            assert!(probe.is_probe());
+            probe.settle(Some(error));
+        }
+        let probe = limiter.acquire(&a).await.unwrap();
+        assert!(probe.is_probe(), "still half-open, never stuck");
+        probe.settle(Some(&refused));
+        assert!(!limiter.acquire(&a).await.unwrap().is_probe(), "closed: the way got through");
+    }
+
+    /// A push waits its turn [`PUSH_PERMIT_WAIT`] at most, then fails on
+    /// the way (`timeout`); those waiting fail at once the moment the
+    /// breaker trips, never after their wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_waits_its_turn_within_bounds_and_is_woken_when_the_breaker_trips() {
+        assert_eq!((PUSH_BREAKER_THRESHOLD, PUSH_BREAKER_COOLDOWN, PUSH_PERMIT_WAIT), (3, Duration::from_secs(30), Duration::from_secs(180)));
+        // By default, less than the wait a turn gives its sandbox to be made
+        // ready: only the wait for its turn, not the send after it.
+        assert!(PUSH_PERMIT_WAIT < Duration::from_millis(crate::config::Config::at("/nonexistent").sandbox_wake_ms), "by default a push's wait for its turn ends before its thread's wait for the sandbox");
+        let limiter = PushLimiter::new(1).with_breaker(1, Duration::from_secs(30)).with_permit_wait(Duration::from_secs(5));
+        let a = provider_id(1);
+        let held = limiter.acquire(&a).await.unwrap();
+        let begun = tokio::time::Instant::now();
+        let late = limiter.acquire(&a).await.err().expect("no turn within its wait");
+        assert_eq!((late.kind, late.code.as_deref(), late.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{late}");
+        assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
+        assert!(late.message.contains("within 5 s") && late.message.starts_with(PUSH_NO_TURN), "{late}");
+
+        limiter.set_permit_wait(Duration::from_secs(3600));
+        let begun = tokio::time::Instant::now();
+        let (waited, ()) = tokio::join!(limiter.acquire(&a), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            held.settle(Some(&transient("connect timeout 350ms")));
+        });
+        let waited = waited.err().expect("woken by the trip");
+        assert_eq!(waited.code.as_deref(), Some("circuit_open"), "{waited}");
+        assert!(waited.message.contains("connect timeout 350ms") && waited.message.starts_with(PUSH_BREAKER_SAID), "{waited}");
+        assert!(begun.elapsed() < Duration::from_secs(1), "at once, never after its wait");
+        assert_eq!(limiter.available(&a), 1);
+    }
+
+    /// #itm_01MAER5D4ZNHG3211Q43J1M577: as a release rolls out, a fifth
+    /// sandbox's push into a provider whose four at once each take longer
+    /// than a minute (put in, one after another) waits its turn by default
+    /// and gets it, never failing at 60 s; past [`PUSH_PERMIT_WAIT`] it
+    /// says so in words a turn reads as passing.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_queued_behind_a_rollout_waits_past_a_minute_for_its_turn() {
+        let limiter = PushLimiter::default();
+        let a = provider_id(1);
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONCURRENT_PUSHES_PER_PROVIDER {
+            held.push(limiter.acquire(&a).await.unwrap());
+        }
+        let begun = tokio::time::Instant::now();
+        let (fifth, ()) = tokio::join!(limiter.acquire(&a), async {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            held.pop().expect("one of four").settle(None);
+        });
+        let fifth = fifth.expect("its turn came within its wait");
+        assert!((Duration::from_secs(90)..Duration::from_secs(91)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
+        held.push(fifth);
+        let begun = tokio::time::Instant::now();
+        let late = limiter.acquire(&a).await.err().expect("none freed within its wait");
+        assert!((PUSH_PERMIT_WAIT..PUSH_PERMIT_WAIT + Duration::from_secs(1)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
+        assert_eq!((late.kind, late.code.as_deref(), late.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{late}");
+        assert!(late.message.contains("within 180 s (4 at once already)"), "{late}");
+        assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "a turn waits it out: {late}");
+        drop(held);
+        assert_eq!(limiter.available(&a), MAX_CONCURRENT_PUSHES_PER_PROVIDER);
+    }
+
+    /// Through [`push`]: pushes into a provider that keep failing on the
+    /// way trip its breaker, and the next fails at once without asking the
+    /// sandbox anything.
+    #[tokio::test]
+    async fn pushes_that_keep_failing_on_the_way_stop_asking_the_sandbox() {
+        struct Down(AtomicUsize);
+        impl Exec for Down {
+            async fn run(&self, _: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok((Some(1), "{\"error\":{\"code\":\"network\",\"message\":\"connect timeout 350ms\"}}\n".into(), String::new()))
+            }
+        }
+        let dir = scratch("breaker-push");
+        let data = dir.join("hub");
+        let limiter = PushLimiter::new(4);
+        let a = provider_id(1);
+        let down = Down(AtomicUsize::new(0));
+        for _ in 0..PUSH_BREAKER_THRESHOLD {
+            let why = push(&down, Some((&limiter, &a)), &data, NO_WAIT, |_| async { Err("never asked".to_owned()) }).await.unwrap_err();
+            assert_eq!(why.code.as_deref(), Some("network"), "{why}");
+        }
+        assert_eq!(down.0.load(Ordering::SeqCst), PUSH_BREAKER_THRESHOLD * 3, "each tried three times");
+        let why = push(&down, Some((&limiter, &a)), &data, NO_WAIT, |_| async { Err("never asked".to_owned()) }).await.unwrap_err();
+        assert_eq!((why.kind, why.code.as_deref(), why.transient), (EnsureErrorKind::Transport, Some("circuit_open"), true), "{why}");
+        assert!(why.message.contains("connect timeout 350ms"), "{why}");
+        assert_eq!(down.0.load(Ordering::SeqCst), PUSH_BREAKER_THRESHOLD * 3, "the sandbox never asked");
+        assert_eq!(limiter.available(&a), 4);
+        // Unbounded (an Agent-Managed node over SSH): no breaker.
+        assert_eq!(push(&down, None, &data, NO_WAIT, |_| async { Err("never asked".to_owned()) }).await.unwrap_err().code.as_deref(), Some("network"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ends `permit` the given way: dropped unsettled, or settled so.
+    fn end(permit: PushPermit, how: Option<&EnsureError>) {
+        match how {
+            Some(error) => permit.settle(Some(error)),
+            None => drop(permit),
+        }
+    }
+
+    /// A push that began trying the way again before the breaker last
+    /// closed (another push got through meanwhile) is one like any other
+    /// once it ends: its failure on the way is counted, never trips a
+    /// breaker closed since at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_trying_the_way_again_from_before_the_breaker_closed_counts_as_any_other() {
+        let limiter = PushLimiter::new(4).with_breaker(2, Duration::from_secs(30));
+        let a = provider_id(1);
+        let begun_before = limiter.acquire(&a).await.unwrap();
+        for _ in 0..2 {
+            limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+        }
+        assert!(limiter.acquire(&a).await.is_err(), "tripped");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let probe = limiter.acquire(&a).await.unwrap();
+        assert!(probe.is_probe());
+        // The one begun before the trip gets through: closed.
+        begun_before.settle(None);
+        // The one that tried the way again fails on it, after.
+        probe.settle(Some(&transient("down late")));
+        let next = limiter.acquire(&a).await.expect("one failure in a row of two: never tripped at once");
+        assert!(!next.is_probe());
+        // Counted like any other: a second in a row trips it.
+        next.settle(Some(&transient("down again")));
+        assert!(limiter.acquire(&a).await.err().unwrap().message.contains("paused for 30 s"));
+    }
+
+    /// A push that began trying the way again before the breaker closed and
+    /// tripped again never lets go of the mark of the one trying the way
+    /// again since, however it ends; one failing on the way is counted as
+    /// any other (here a trip again), and never leaves it stuck.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_trying_the_way_again_from_before_never_lets_go_of_the_ones_since() {
+        let unauthorized = EnsureError::transport(Some("unauthorized".into()), false, "the key was refused".into());
+        let nothing = EnsureError::unavailable("this hub has no pill-node to send".into());
+        let down = transient("down late");
+        for how in [None, Some(&unauthorized), Some(&nothing), Some(&down)] {
+            let limiter = PushLimiter::new(4).with_breaker(2, Duration::from_secs(30));
+            let a = provider_id(1);
+            let begun_before = limiter.acquire(&a).await.unwrap();
+            for _ in 0..2 {
+                limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+            }
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let stale = limiter.acquire(&a).await.unwrap();
+            assert!(stale.is_probe());
+            begun_before.settle(None);
+            for _ in 0..2 {
+                limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+            }
+            assert!(limiter.acquire(&a).await.is_err(), "tripped again");
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let probe = limiter.acquire(&a).await.unwrap();
+            assert!(probe.is_probe(), "{how:?}");
+            end(stale, how);
+            let after = limiter.acquire(&a).await.err().unwrap_or_else(|| panic!("{how:?}: still refused"));
+            if how.is_some_and(EnsureError::retryable) {
+                assert!(after.message.contains("paused for 30 s"), "{how:?}: counted, at its threshold: {after}");
+                // The one trying then is of an epoch before: dropped, it
+                // never leaves the breaker stuck once its pause ends.
+                drop(probe);
+                tokio::time::advance(Duration::from_secs(30)).await;
+                let again = limiter.acquire(&a).await.unwrap();
+                assert!(again.is_probe(), "{how:?}");
+                again.settle(None);
+            } else {
+                assert!(after.message.contains("trying the way again"), "{how:?}: the mark of the one since kept: {after}");
+                probe.settle(None);
+            }
+            assert!(!limiter.acquire(&a).await.unwrap().is_probe(), "{how:?}: closed");
+        }
+    }
+
+    /// A push begun before a trip that trips it again while one push tries
+    /// the way again begins a new pause: once it ends, a new push tries the
+    /// way again (the one before never leaves the breaker stuck), and the
+    /// one before, however it ends, never lets go of its mark.
+    #[tokio::test(start_paused = true)]
+    async fn tripped_again_while_a_push_tries_the_way_again_is_never_stuck() {
+        let unauthorized = EnsureError::transport(Some("unauthorized".into()), false, "the key was refused".into());
+        for how in [None, Some(&unauthorized)] {
+            let limiter = PushLimiter::new(4).with_breaker(2, Duration::from_secs(30));
+            let a = provider_id(1);
+            let begun_before = limiter.acquire(&a).await.unwrap();
+            for _ in 0..2 {
+                limiter.acquire(&a).await.unwrap().settle(Some(&transient("down")));
+            }
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let in_flight = limiter.acquire(&a).await.unwrap();
+            assert!(in_flight.is_probe());
+            begun_before.settle(Some(&transient("down from before")));
+            let open = limiter.acquire(&a).await.err().unwrap();
+            assert!(open.message.contains("paused for 30 s") && open.message.contains("down from before"), "{open}");
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let probe = limiter.acquire(&a).await.expect("a new pause ended: a new push tries the way again");
+            assert!(probe.is_probe());
+            end(in_flight, how);
+            assert!(limiter.acquire(&a).await.err().unwrap().message.contains("trying the way again"), "{how:?}");
+            probe.settle(None);
+            assert!(!limiter.acquire(&a).await.unwrap().is_probe(), "closed");
+        }
+    }
+
+    /// A push waiting its turn woken by a trip that the breaker is closed
+    /// again from before it wakes waits on for its turn, within the wait it
+    /// began with, never refused as if it were still tripped.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_woken_by_a_trip_already_closed_again_waits_on_within_its_wait() {
+        let limiter = PushLimiter::new(1).with_breaker(1, Duration::from_secs(30)).with_permit_wait(Duration::from_secs(5));
+        let a = provider_id(1);
+        let trip_then_close = || {
+            let lane = limiter.lane(&a);
+            lane.breaker().trip(tokio::time::Instant::now() + Duration::from_secs(30));
+            lane.tripped.notify_waiters();
+            lane.breaker().reset();
+        };
+
+        // Its turn comes after: it has it.
+        let held = limiter.acquire(&a).await.unwrap();
+        let begun = tokio::time::Instant::now();
+        let (waited, ()) = tokio::join!(limiter.acquire(&a), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            trip_then_close();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(held);
+        });
+        let waited = waited.expect("woken, closed again: waited on for its turn");
+        assert!(!waited.is_probe());
+        assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
+
+        // Its turn never comes: refused at the end of the wait it began
+        // with, not one begun again when it woke.
+        let begun = tokio::time::Instant::now();
+        let (late, ()) = tokio::join!(limiter.acquire(&a), async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            trip_then_close();
+        });
+        let late = late.err().expect("no turn within its wait");
+        assert_eq!(late.code.as_deref(), Some("timeout"), "{late}");
+        assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
+        drop(waited);
+        assert_eq!(limiter.available(&a), 1);
+    }
+
+    /// `tools_only`, with `cat` one that notes each file it is asked for
+    /// (in `cat.log`) before it reads it.
+    fn tools_noting_cat(dir: &Path, names: &[&str]) -> (PathBuf, PathBuf) {
+        assert!(!names.contains(&"cat"));
+        let tools = tools_only(dir, names);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let cat = std::env::split_paths(&path).map(|d| d.join("cat")).find(|p| p.is_file()).unwrap();
+        let log = dir.join("cat.log");
+        std::fs::write(tools.join("cat"), format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), cat.display())).unwrap();
+        set_mode(&tools.join("cat"), 0o755).unwrap();
+        (tools, log)
+    }
+
+    /// Not compressed, each part is read once, into the program's own
+    /// file, which is what is checked (by its SHA-256, else its size): one
+    /// that differs is refused (3), and let go with its parts.
+    #[tokio::test]
+    async fn finish_reads_parts_not_compressed_once_and_checks_what_it_wrote() {
+        if !tools_present(&["base64", "gzip", "sha256sum", "wc"]) {
+            eprintln!("skipped: this machine has no base64, gzip, sha256sum or wc");
+            return;
+        }
+        let dir = scratch("raw-once");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 20_000);
+        let common = ["sh", "base64", "gzip", "mkdir", "rm", "mv", "chmod", "printf"];
+        for (sha, gzip) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut names = common.to_vec();
+            names.push(if sha { "sha256sum" } else { "wc" });
+            let case = dir.join(format!("sha-{sha}-gz-{gzip}"));
+            let (tools, log) = tools_noting_cat(&case, &names);
+            let home = case.join("sandbox");
+            let local = Local { home: home.clone(), path: Some(tools) };
+            let made = payload(&data, &bin, gzip).unwrap();
+            let count = made.bytes.len().div_ceil(7_000);
+            upload(&local, &made, 7_000, NO_WAIT).await.unwrap_or_else(|why| panic!("sha {sha}, gzip {gzip}: {why}"));
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+            let read = std::fs::read_to_string(&log).unwrap();
+            for part in 0..count {
+                let times = read.lines().filter(|l| l.ends_with(&format!(".pill-node.parts/{part}"))).count();
+                assert_eq!(times, if gzip { 2 } else { 1 }, "sha {sha}, gzip {gzip}, part {part}: {read}");
+            }
+
+            // What it wrote differs from what was said (its SHA-256, else
+            // its size, as the sandbox checks): refused, let go.
+            if gzip {
+                continue;
+            }
+            for (n, chunk) in made.bytes.chunks(7_000).enumerate() {
+                let (code, _, err) = local.run(STAGE_PART, &[&n.to_string()], Some(base64_lines(chunk)), STEP_WITHIN).await.unwrap();
+                assert_eq!(code, Some(0), "{err}");
+            }
+            let (want, size) = if sha { ("0".repeat(64), made.bytes.len().to_string()) } else { (made.sha256.clone(), "7".to_owned()) };
+            let (code, _, err) = local.run(FINISH, &[&want, "raw", &size, &count.to_string()], None, STEP_WITHIN).await.unwrap();
+            assert_eq!(code, Some(3), "sha {sha}: {err}");
+            assert!(err.contains("did not arrive whole") && err.contains(if sha { "SHA-256 differs" } else { "bytes of 7" }), "{err}");
+            assert!(!home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists() && !home.join("bin/.pill-node.stage").exists(), "let go");
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "the one before kept");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where `wc` says no size (it fails, says nothing, or says other than
+    /// a number), `FINISH` still puts the program in place and answers 0 in
+    /// every POSIX `sh` here (`dash` never ends on it), notes nothing, and
+    /// run again never takes the program for the one it put (nor an empty
+    /// note for its own).
+    #[tokio::test]
+    async fn finish_where_wc_says_no_size_still_puts_it_in_place_and_notes_nothing() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("wc-says-nothing");
+        let data = dir.join("hub");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 20_000);
+        // Found on this machine's `PATH`: each is run with the stand-in's.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let named: [(&str, &[&str]); 3] = [("sh", &[]), ("dash", &[]), ("bash", &["--posix"])];
+        let shells: Vec<(PathBuf, &[&str])> = named
+            .into_iter()
+            .filter_map(|(name, args)| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()).map(|found| (found, args)))
+            .collect();
+        for (n, wc) in ["#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 0\n", "#!/bin/sh\necho 'x 12'\n", "#!/bin/sh\necho nope\n"].iter().enumerate() {
+            for shell in &shells {
+                for gzip in [true, false] {
+                    let (program, args) = shell;
+                    let name = program.file_name().unwrap().to_string_lossy();
+                    let case = dir.join(format!("wc{n}-{name}-{gzip}"));
+                    let tools = tools_only(&case, &["base64", "gzip", "sha256sum", "mkdir", "rm", "mv", "chmod", "cat", "printf"]);
+                    std::fs::write(tools.join("wc"), wc).unwrap();
+                    set_mode(&tools.join("wc"), 0o755).unwrap();
+                    let home = case.join("sandbox");
+                    let local = Local { home: home.clone(), path: Some(tools.clone()) };
+                    let made = payload(&data, &bin, gzip).unwrap();
+                    let chunks: Vec<&[u8]> = made.bytes.chunks(7_000).collect();
+                    for (i, chunk) in chunks.iter().enumerate() {
+                        let (code, _, err) = local.run(STAGE_PART, &[&i.to_string()], Some(base64_lines(chunk)), STEP_WITHIN).await.unwrap();
+                        assert_eq!(code, Some(0), "{err}");
+                    }
+                    let finish = || {
+                        let out = std::process::Command::new(program)
+                            .args(*args)
+                            .arg("-c")
+                            .arg(FINISH)
+                            .arg("pill")
+                            .args([made.sha256.as_str(), made.kind, &made.bytes.len().to_string(), &chunks.len().to_string()])
+                            .env("PATH", &tools)
+                            .env("PILL_SANDBOX_HOME", &home)
+                            .env("PILL_SANDBOX_NO_LINK", "1")
+                            .output()
+                            .unwrap();
+                        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+                    };
+                    let label = format!("wc {n}, {name} {args:?}, gzip {gzip}");
+                    let (code, err) = finish();
+                    assert_eq!(code, Some(0), "{label}: {err}");
+                    assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "{label}");
+                    assert!(!home.join("bin/.pill-node.sent").exists(), "{label}: nothing noted");
+                    assert!(!home.join("bin/.pill-node.parts").exists(), "{label}");
+                    // Run again: never taken for the one it put.
+                    let (code, err) = finish();
+                    assert_eq!(code, Some(3), "{label}: {err}");
+                    assert!(err.contains("part 1 of"), "{label}: {err}");
+                    // An empty note is never taken for its own.
+                    std::fs::write(home.join("bin/.pill-node.sent"), b"").unwrap();
+                    let (code, err) = finish();
+                    assert_eq!(code, Some(3), "{label}: an empty note: {err}");
+                    assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "{label}: left as it is");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A newer release's `pill-node` that cannot be had for the sandbox's
+    /// machine, or that does not run there (`FINISH`'s 5), gives way to
+    /// the hub's own under the one push; one that runs is put in as it
+    /// is. Never where falling back is not allowed, never for a failure on
+    /// the way, and where the hub's own fails too, both are said.
+    #[tokio::test]
+    async fn a_newer_release_that_cannot_be_had_or_does_not_run_gives_way_to_the_hubs_own() {
+        if !tools_present(&["base64", "gzip", "sha256sum", "uname"]) {
+            eprintln!("skipped: this machine has no base64, gzip, sha256sum or uname");
+            return;
+        }
+        let dir = scratch("fall-back");
+        let data = dir.join("hub");
+        let (newer, broken, own) = (dir.join("newer"), dir.join("broken"), dir.join("own"));
+        let newer_bytes = fake_node(&newer, true, 2_000);
+        fake_node(&broken, false, 2_500);
+        let own_bytes = fake_node(&own, true, 3_000);
+        let hubs_own = || {
+            let own = own.clone();
+            Some(move |_: Arch| async move { Ok::<_, String>(own) })
+        };
+        let none: Option<NoFallBack> = None;
+        let put = |home: &Path| std::fs::read(home.join("bin/pill-node")).unwrap();
+
+        // Not had for its machine: the hub's own, and why.
+        let home = dir.join("not-had");
+        let exec = Local { home: home.clone(), path: None };
+        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, |arch| async move { Err::<PathBuf, _>(format!("release v9.9.9 has no Linux programs for {arch}")) }, hubs_own()).await.unwrap();
+        let why = why.expect("fell back");
+        assert_eq!(why.kind, EnsureErrorKind::BinaryUnavailable, "{why}");
+        assert_eq!(put(&home), own_bytes);
+
+        // Had, but it does not run there (5): the hub's own.
+        let home = dir.join("does-not-run");
+        let exec = Local { home: home.clone(), path: None };
+        let b = broken.clone();
+        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, hubs_own()).await.unwrap();
+        let why = why.expect("fell back");
+        assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
+        assert!(why.message.contains("does not run here"), "{why}");
+        assert_eq!(put(&home), own_bytes, "the hub's own put in its place");
+
+        // One that runs: put in, nothing fallen back on.
+        let home = dir.join("runs");
+        let exec = Local { home: home.clone(), path: None };
+        let n = newer.clone();
+        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, hubs_own()).await.unwrap();
+        assert!(why.is_none());
+        assert_eq!(put(&home), newer_bytes);
+
+        // Not allowed to fall back (a warm base is of one release): said.
+        let home = dir.join("not-allowed");
+        let exec = Local { home: home.clone(), path: None };
+        let b = broken.clone();
+        let why = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, none).await.unwrap_err();
+        assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
+        assert!(!home.join("bin/pill-node").exists(), "nothing put in");
+
+        // The hub's own fails too: both said.
+        let home = dir.join("neither");
+        let exec = Local { home: home.clone(), path: None };
+        let (b, b2) = (broken.clone(), broken.clone());
+        let why = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, Some(move |_: Arch| async move { Ok::<_, String>(b2) })).await.unwrap_err();
+        assert!(why.message.contains("nor could the hub's own"), "{why}");
+
+        // A failure on the way: never fallen back on, said as it is.
+        struct Cut;
+        impl Exec for Cut {
+            async fn run(&self, script: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+                if script == PROBE {
+                    return Ok((Some(0), "os=Linux\narch=x86_64\ngzip=0\nbase64=1\n".into(), String::new()));
+                }
+                Err("connection reset by peer".into())
+            }
+        }
+        let n = newer.clone();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let fall_back = |_: Arch| {
+            asked.store(true, Ordering::SeqCst);
+            async { Err::<PathBuf, String>("the hub's own".into()) }
+        };
+        let why = push_or_fall_back(&Cut, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, Some(fall_back)).await.unwrap_err();
+        assert!(why.is_transport(), "{why}");
+        assert!(!asked.load(Ordering::SeqCst), "never fallen back on for a failure on the way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A release that could not be had for a machine is not fetched again
+    /// for a while, longer each time, for that machine and release alone;
+    /// a provider held to the hub's own is, for that release alone, until
+    /// its mark ends. A newer release starts afresh.
+    #[test]
+    fn follow_marks_cool_a_fetch_longer_each_time_and_hold_a_provider_to_the_hubs_own() {
+        let marks = FollowMarks::default();
+        let (a, b) = (provider_id(1), provider_id(2));
+        assert_eq!(marks.fetch_cooling("0.2.0", Arch::X86_64), None);
+        assert_eq!(marks.fetch_failed("0.2.0", Arch::X86_64), FETCH_COOLDOWN_FIRST);
+        assert!(marks.fetch_cooling("0.2.0", Arch::X86_64).is_some_and(|left| left <= FETCH_COOLDOWN_FIRST));
+        assert_eq!(marks.fetch_cooling("0.2.0", Arch::Aarch64), None, "another machine's own");
+        assert_eq!(marks.fetch_failed("0.2.0", Arch::X86_64), FETCH_COOLDOWN_FIRST * 2);
+        for _ in 0..10 {
+            marks.fetch_failed("0.2.0", Arch::X86_64);
+        }
+        assert_eq!(marks.fetch_failed("0.2.0", Arch::X86_64), FETCH_COOLDOWN_MOST, "bounded");
+        marks.fetched("0.2.0", Arch::X86_64);
+        assert_eq!(marks.fetch_cooling("0.2.0", Arch::X86_64), None, "had at last");
+        marks.fetch_failed("0.2.0", Arch::X86_64);
+        assert_eq!(marks.fetch_failed("0.3.0", Arch::X86_64), FETCH_COOLDOWN_FIRST, "a newer release afresh");
+        assert_eq!(marks.fetch_cooling("0.2.0", Arch::X86_64), None, "the older one's let go");
+
+        marks.refuse(&a, "0.2.0", None);
+        assert!(marks.refused(&a, "0.2.0"));
+        assert!(!marks.refused(&b, "0.2.0"), "another provider's own");
+        assert!(!marks.refused(&a, "0.3.0"), "a newer release tried afresh");
+        marks.refuse(&b, "0.2.0", Some(Instant::now() + Duration::from_secs(60)));
+        assert!(marks.refused(&b, "0.2.0"));
+        marks.refuse(&b, "0.2.0", Some(Instant::now()));
+        assert!(!marks.refused(&b, "0.2.0"), "its time ended");
+        marks.refuse(&b, "0.3.0", None);
+        assert!(!marks.refused(&a, "0.2.0"), "the older release's marks let go");
+        assert_eq!(newer_release("0.1.1"), "0.1.2");
+        assert_eq!(newer_release("0.1.1-redpill.23+abc"), "0.1.1-redpill.24");
+    }
+}

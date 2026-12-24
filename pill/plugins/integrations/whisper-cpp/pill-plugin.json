@@ -1,0 +1,184 @@
+{
+  "spec": 1,
+  "id": "dev.pill.whisper-cpp",
+  "name": "whisper.cpp",
+  "display_name": "Offline Transcription",
+  "aliases": [
+    "Whisper",
+    "whisper-cli",
+    "speech to text",
+    "subtitles",
+    "SRT"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Transcribes speech on your machine, word by word",
+  "about": "Turns recordings into timed subtitles and word-level transcripts without sending audio anywhere.",
+  "tags": [
+    "transcription",
+    "subtitles",
+    "captions",
+    "srt",
+    "vtt",
+    "podcast",
+    "audio",
+    "offline",
+    "words",
+    "timestamps",
+    "local"
+  ],
+  "setup_url": "https://github.com/ggml-org/whisper.cpp#quick-start",
+  "setup_note": "Nothing to sign in to. Needs a ggml model file; Pill installs Homebrew's whisper.cpp, so Linux nodes need Homebrew.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/ggml-org/whisper.cpp",
+  "binary_name": "whisper-cli",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "1.9.6",
+    "package_spec": "whisper.cpp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "whisper-cli",
+    "args": [
+      "--no-prints"
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node",
+    "blocked_flags": [
+      {
+        "flag": "-owts"
+      },
+      {
+        "flag": "--output-words"
+      },
+      {
+        "flag": "-of",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-file",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-otxt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-txt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-ovtt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-vtt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-osrt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-srt",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-olrc",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-lrc",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-ocsv",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-csv",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-oj",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-json",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-ojf",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-json-full",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-ls",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-score",
+        "tier": "read_only"
+      }
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "whisper.cpp: offline transcription with word timestamps; writes SRT, VTT, TXT, CSV or JSON beside the audio.",
+    "recommend_when": "Use for a private, offline transcript or subtitles of 16 kHz WAV audio (convert with FFmpeg first): word-level timing, SRT or VTT captions, JSON for editing, 99 languages. Not for speaker labels or hosted accuracy (ElevenLabs) or cutting silence (Auto-Editor).",
+    "capability_tags": [
+      "transcription",
+      "transcripts",
+      "subtitles",
+      "word-timestamps",
+      "offline"
+    ],
+    "quick_examples": [
+      "whisper-cli -m models/ggml-base.en.bin -f talk.wav -osrt -of talk",
+      "whisper-cli -m models/ggml-base.en.bin -f talk.wav -ml 1 -sow -oj -of talk_words",
+      "whisper-cli -m models/ggml-small.bin -f interview.wav -l auto -ovtt -of interview"
+    ],
+    "safety_notes": [
+      "Feed it 16 kHz mono WAV: convert other audio or video with FFmpeg (-ar 16000 -ac 1 -c:a pcm_s16le) first.",
+      "Read-only prints the timed transcript to stdout; writing SRT, VTT, TXT, LRC, CSV or JSON files (-o*, -of) or a token score file (-ls) needs Standard. -owts is refused (it writes a shell script).",
+      "Models are files the caller names with -m; fetch one from the ggerganov/whisper.cpp model repository (the Hugging Face integration) and check its SHA-256 first.",
+      "Transcripts are drafts: names, numbers and overlapping speech need a human check before captions ship."
+    ],
+    "exclude_terms": [
+      "text to speech",
+      "generate a voiceover",
+      "create a voiceover",
+      "make a voiceover",
+      "dub into",
+      "voice cloning"
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "spec": 1,
+  "id": "dev.pill.huggingface",
+  "name": "Hugging Face",
+  "aliases": [
+    "Spaces",
+    "Transformers",
+    "HF Hub"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Open-source AI models, datasets and demo apps",
+  "about": "Searches and downloads models or datasets, publishes to your own repos and runs jobs on Hub hardware.",
+  "tags": [
+    "ai",
+    "models",
+    "datasets",
+    "spaces",
+    "ml",
+    "machine-learning",
+    "llm",
+    "open-models",
+    "weights"
+  ],
+  "setup_url": "https://huggingface.co/settings/tokens",
+  "setup_note": "Create an access token (read, or write to upload) and paste it below.",
+  "category": "research_data",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/huggingface/huggingface_hub",
+  "binary_name": "hf",
+  "install": {
+    "strategy": "uv",
+    "version": "2.7.0",
+    "package_spec": "huggingface_hub",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "hf",
+    "env_overrides": {
+      "HF_HUB_DISABLE_TELEMETRY": "1",
+      "HF_HUB_DISABLE_UPDATE_CHECK": "1",
+      "HF_HUB_DISABLE_EXPERIMENTAL_WARNING": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "update"
+      ],
+      [
+        "extensions",
+        "install"
+      ],
+      [
+        "extensions",
+        "update"
+      ],
+      [
+        "ext",
+        "install"
+      ],
+      [
+        "ext",
+        "update"
+      ],
+      [
+        "skills",
+        "add"
+      ],
+      [
+        "skills",
+        "update"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "HF_HOME",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "HF_TOKEN",
+        "label": "Access token",
+        "create_url": "https://huggingface.co/settings/tokens",
+        "permissions": {
+          "read_only": [
+            "Token type: Read"
+          ],
+          "standard": [
+            "Token type: Write"
+          ],
+          "admin": [
+            "Token type: Write"
+          ]
+        },
+        "placeholder": "hf_...",
+        "pattern": "^hf_[A-Za-z0-9]{20,}$"
+      }
+    ],
+    "test_args": [
+      "auth",
+      "whoami",
+      "--format",
+      "json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Hugging Face: search and download models and datasets, upload to repos, manage Spaces, run Jobs.",
+    "recommend_when": "Use for open AI models and datasets on the Hugging Face Hub: search and download models or datasets, upload to model repos, manage Spaces demos and run Jobs on Hub hardware. Not for web search (Perplexity).",
+    "capability_tags": [
+      "models",
+      "datasets",
+      "spaces",
+      "upload",
+      "download",
+      "jobs"
+    ],
+    "quick_examples": [
+      "hf download <repo_id> <file>",
+      "hf upload <repo_id> ./out .",
+      "hf auth whoami --format json"
+    ],
+    "safety_notes": [
+      "`hf jobs`, `hf endpoints` and `hf sandbox` run paid compute on the member's account: confirm cost first.",
+      "Deleting repos, files or branches, and making a repo public, cannot be undone: confirm first.",
+      "Downloads land in this profile's own HF_HOME cache and can be very large."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "huggingface.co",
+      "*.huggingface.co",
+      "*.hf.co"
+    ]
+  },
+  "subcategory": "notebooks_data"
+}

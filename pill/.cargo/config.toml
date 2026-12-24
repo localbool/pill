@@ -1,0 +1,25 @@
+# How the bundled SQLite is compiled for everything built here.
+#
+# As it comes, it is built so that every connection in a process shares one
+# page cache under one lock, and so that every allocation is counted under
+# another. The record has one connection that writes and others that read:
+# with those two locks a reader holds the writer up at every page. Both are
+# turned off here. Nothing in pill.dev asks SQLite to give memory back or to
+# say how much it uses.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DEFAULT_MEMSTATUS=0"
+
+# Linking on Linux goes through scripts/fast-link. Cargo reads a relative
+# `linker` path from the folder that holds this file's .cargo/ folder (pill/),
+# not from .cargo/ itself or from where cargo runs, so it is always
+# pill/scripts/fast-link. It hands `cc` the arguments rustc gave it, adding
+# mold when an `ld.mold` is installed that `cc` will run. Otherwise the link
+# is exactly rustc's own (rust-lld on x86_64). Release builds
+# (SOURCE_DATE_EPOCH set) and PILL_FAST_LINK=0 always get rustc's own link.
+# Like the SQLite flags above, it applies when cargo runs from pill/ or
+# below (pill/scripts/home-rust's runs, build-release.sh, `cd pill && cargo ...`).
+[target.x86_64-unknown-linux-gnu]
+linker = "scripts/fast-link"
+
+[target.aarch64-unknown-linux-gnu]
+linker = "scripts/fast-link"

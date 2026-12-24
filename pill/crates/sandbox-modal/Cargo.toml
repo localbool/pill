@@ -1,0 +1,43 @@
+[package]
+name = "pill-sandbox-modal"
+description = "Modal as a pill sandbox provider: the Pill Sandbox Plugin API with v1.2 sizes and GPUs (docs/pill-sandbox-plugin-spec.md), over Modal's gRPC API in pure Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_modal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-modal"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking and TLS
+# (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# Modal's messages, written by hand with their protos' field numbers
+# (src/proto.rs): no `protoc`, no build script.
+prost = "0.14"
+# gRPC over HTTP/2 (src/grpc.rs): the same hyper, hyper-rustls and tokio
+# the SDK's HTTP/1.1 client uses, with HTTP/2 on.
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http2", "ring", "tls12", "logging"] }
+http-body-util = "0.1"
+# `sync`: the sandbox's work arrives as a base64 gzipped tar.
+base64 = "0.22"
+
+[dev-dependencies]
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }
+# tests/support: a gRPC (HTTP/2) stand-in in front of the SDK's HTTP/1.1
+# `MockApi`, so its faults and conformance checks reach Modal's protocol.
+tokio = { version = "1", features = ["rt", "net", "time"] }
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

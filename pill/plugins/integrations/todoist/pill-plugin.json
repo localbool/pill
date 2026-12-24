@@ -1,0 +1,112 @@
+{
+  "spec": 1,
+  "id": "dev.pill.todoist",
+  "name": "Todoist",
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Tasks, projects and due dates",
+  "about": "Adds tasks with due dates, checks off what is done and shows today and upcoming at a glance.",
+  "tags": [
+    "tasks",
+    "todo",
+    "productivity",
+    "to-do",
+    "reminders",
+    "checklist",
+    "due-dates",
+    "personal",
+    "todoist"
+  ],
+  "setup_url": "https://developer.todoist.com/api/v1/#tag/Todoist-MCP",
+  "setup_note": "Sign in with your Todoist account and approve access. A Read-only profile asks Todoist for read access only.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Todoist in the browser."
+    },
+    {
+      "text": "Approve the access. Read-only asks only to read; Standard also asks to write, so agents can add, complete and move tasks."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Hosted by Todoist",
+      "text": "Todoist runs this server itself. It publishes the code, but Pill can't check the copy that runs there. Your tasks and projects pass through Todoist, as they would in its own apps."
+    },
+    {
+      "title": "Full access or read-only",
+      "text": "On a Standard profile, Todoist's approval page may offer both. Pick Full access, or agents can't change tasks."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://ai.todoist.net/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "data:read"
+        ],
+        "standard": [
+          "data:read_write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Todoist (hosted): list today and upcoming, add, complete and move tasks, manage projects and labels.",
+    "recommend_when": "Use for the member's personal tasks in Todoist: see today and upcoming, create tasks with due dates, complete, move or label them, and manage projects. Not for Linear or Jira issues.",
+    "capability_tags": [
+      "tasks",
+      "todo",
+      "projects",
+      "labels",
+      "reminders",
+      "due-dates"
+    ],
+    "quick_examples": [
+      "What is due today, by project",
+      "Add \"Call the bank\" for tomorrow at 10:00, priority 1",
+      "Everything overdue in the Home project"
+    ],
+    "safety_notes": [
+      "Hosted by Todoist, and Pill can't check the copy that runs there: tasks and projects pass through Todoist.",
+      "Read-only grants ask Todoist for read access only, and Pill also refuses tools Todoist doesn't mark read-only.",
+      "Completing, moving, rescheduling or deleting changes the member's tasks, and a shared project's for everyone in it: confirm anything beyond a clear request.",
+      "If a Standard profile can't change tasks, the member may have picked read-only on Todoist's approval page: ask them to sign in again and pick Full access."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "ai.todoist.net",
+      "todoist.com"
+    ]
+  }
+}

@@ -1,0 +1,358 @@
+// Pictures of First-Class Stripe Link UX (waves/active #21325) for the UI quality gate's Layer 2 (engineering/ui-quality-
+// gate): the five surfaces of the Step 0 subpage inventory, at desktop (1440x900, a mouse), tablet (834x1194, a finger)
+// and phone (390x844, a finger), in Dark (Ink) and Light (Paper). Not a test: it says what it could not reach and goes
+// on, and writes manifest.json beside the pictures.
+//
+//   1. Settings → Integrations → Stripe Link: two Link accounts' wallets (cards, a bank account, the Link balance, a
+//      nickname, the default method (a card on Personal, a bank account on Business)), Add another Link account and
+//      Refresh wallet. No card routing: Settings gives access alone (ask_01MAEVZ66A72XBWT3GDZJCTFD4).
+//   2. Settings → Integrations → Stripe Link → Personal: that account's wallet alone.
+//   3. Stripe Link's Access sheet for a project: its accounts and levels alone.
+//   4. The sign-in sheet for another Link account: the two scope switches (payments alone, then both on).
+//   5. Inbox and the thread: a spend waiting for approval in Link, one that needs a browser step-up and one an
+//      identity (SSN) step-up (`requires_action`).
+//
+//   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
+//   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
+//   enough to carry off a build server in its output. Each picture is probed for content wider than the view (the
+//   page, a wallet row or a sheet); any found is listed under `overflow` in manifest.json and the run exits 1.
+//
+// Needs what every real-hub picture needs (demo/run.mjs): `pill/target/release/pill-hub` and the stand-in node
+// (`npm -C ../sync run stand-in`), and the built app (`npm run build`). What the record holds is seeded through the
+// hub's own commands (the connection, two profiles, a project's access, and three spend asks raised as the
+// hub raises them from an agent's request: its seat, `--as-hub`, under PILL_HUB_DEMO_SEATS=1);
+// the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
+// `integration.wallet_list` answer by a stand-in on the sync worker's line (no Link account is ever reached), as
+// integrations-wave-b-shots.mjs gives the member's own plugin.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { openApp } from "./browser.mjs";
+import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+import { signInSeeded } from "./integrations-signed-in.mjs";
+
+const J = JSON.stringify;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const out = resolve(process.argv[2] ?? "stripe-link-shots");
+mkdirSync(out, { recursive: true });
+const taken = [];
+const missed = [];
+const overflow = [];
+const seedLog = [];
+const MODES = (process.env.SHOTS_MODES ?? "ink,paper").split(",");
+const VIEWS = [
+  ["desktop", 1440, 900, false],
+  ["tablet", 834, 1194, true],
+  ["phone", 390, 844, true],
+].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
+
+const idIn = (v, prefix) => J(v).match(new RegExp(`"(${prefix}_[0-9A-HJKMNP-TV-Z]{26})"`))?.[1] ?? null;
+/** A command as the hub itself (its demo seat): what only the hub raises, a Link spend's ask. */
+const hubCmd = (hub, name, args) => {
+  let out;
+  try {
+    out = execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 }).toString();
+  } catch (e) {
+    throw new Error(`${name} refused: ${`${e.stdout ?? ""}${e.stderr ?? ""}`.slice(0, 1500)}`);
+  }
+  const v = JSON.parse(out);
+  if (v && v.ok === false) throw new Error(`${name} refused: ${out.slice(0, 1500)}`);
+  return v;
+};
+const tryCmd = (hub, what, name, args, thread, asHub = false) => {
+  try {
+    const v = asHub ? hubCmd(hub, name, args) : cmd(hub, name, args, thread);
+    seedLog.push(`${what}: ok`);
+    return v;
+  } catch (e) {
+    seedLog.push(`${what}: ${String(e.message ?? e).slice(0, 400)}`);
+    return null;
+  }
+};
+
+/** The wallet the page is given for `integration.wallet_list`, by the seeded profiles' ids. */
+function walletOf(personal, business) {
+  return {
+    profiles: [
+      {
+        profile_id: personal,
+        slug: "personal",
+        name: "Personal",
+        account_label: "sam@northfield.example",
+        auth_state: "ok",
+        provider: "payments_insights",
+        status: "ok",
+        wallet_url: "https://app.link.com",
+        payment_methods: [
+          { id: "csmrpd_visa4242", kind: "card", brand: "visa", last4: "4242", exp_month: 4, exp_year: 2029, nickname: "Travel", is_default: true },
+          { id: "csmrpd_mc4444", kind: "card", brand: "mastercard", last4: "4444", exp_month: 11, exp_year: 2027, is_default: false },
+          { id: "csmrpd_chase6789", kind: "bank_account", bank_name: "Chase", last4: "6789", account_type: "checking", nickname: "Household", is_default: false },
+          { id: "csmrpd_balance", kind: "link_balance", balance_amount: 12840, balance_currency: "usd", is_default: false },
+        ],
+      },
+      {
+        profile_id: business,
+        slug: "business",
+        name: "Business",
+        account_label: "ops@northfield.example",
+        auth_state: "ok",
+        provider: "payments",
+        status: "ok",
+        wallet_url: "https://app.link.com",
+        payment_methods: [
+          { id: "csmrpd_amex0005", kind: "card", brand: "amex", last4: "0005", exp_month: 2, exp_year: 2028, nickname: "Ops", is_default: false },
+          // A bank account as the default: its chip says Default method, never Default card.
+          { id: "csmrpd_svb1116", kind: "bank_account", bank_name: "First Harbor Bank", last4: "1116", account_type: "savings", is_default: true },
+        ],
+      },
+    ],
+  };
+}
+
+/** The sync worker's answer to `integration.wallet_list`, stood in (a profile asked for alone: that one). */
+const WALLET_STUB = (wallet) => `(() => {
+  const wallet = ${J(wallet)};
+  const reqs = new Map();
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener("message", (ev) => {
+        try {
+          const d = ev.data;
+          if (!d || d.op !== "reply" || !reqs.has(d.req)) return;
+          const args = reqs.get(d.req);
+          reqs.delete(d.req);
+          delete d.failed;
+          d.value = args && args.profile_id ? { profiles: wallet.profiles.filter((p) => p.profile_id === args.profile_id) } : wallet;
+        } catch {}
+      });
+    }
+    postMessage(m, ...rest) {
+      try {
+        if (m && m.op === "get" && m.ask && m.ask.what === "read" && m.ask.name === "integration.wallet_list") reqs.set(m.req, m.ask.args || {});
+      } catch {}
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
+/** Seeds the record as a member makes it, and three spend asks as the hub raises them from an agent's call. */
+function seed(app) {
+  const hub = app.hub;
+  const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
+  const studio = nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0];
+  const project = app.world.projects[0];
+  tryCmd(hub, "connect stripe-link", "integration.connect", { integration_id: "stripe-link", default_node: studio?.id });
+  tryCmd(hub, "profile Personal", "integration.profile_add", { integration_id: "stripe-link", name: "Personal", account_label: "sam@northfield.example", capability_tier: "standard", provider: "payments_insights" });
+  tryCmd(hub, "profile Business", "integration.profile_add", { integration_id: "stripe-link", name: "Business", account_label: "ops@northfield.example", capability_tier: "standard", provider: "payments" });
+  const signed = signInSeeded(HUB, hub);
+  seedLog.push(`signed in: ${signed.refused.length ? J(signed.refused) : "ok"}`);
+  const profiles = rows(hub, "integration_profile").filter((p) => p.integration_id === "stripe-link");
+  const personal = profiles.find((p) => p.name === "Personal")?.id ?? "ipr_personal";
+  const business = profiles.find((p) => p.name === "Business")?.id ?? "ipr_business";
+  if (project) {
+    tryCmd(hub, "project access", "integration.set_access", { place: { kind: "project", project }, integration_id: "stripe-link", all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: business, max_capability_tier: "standard" }, { profile: personal, max_capability_tier: "standard" }] });
+  }
+  tryCmd(hub, "home access", "integration.set_access", { place: { kind: "home" }, integration_id: "stripe-link", all_profiles: true, max_capability_tier: "standard", profiles: [] });
+  // A thread that pays, and the two asks the hub raises from its spend requests.
+  const thread = idIn(tryCmd(hub, "thread", "thread.create", { project: project ?? null, title: "Book Build Week tickets" }), "thr");
+  const asks = {};
+  if (thread) {
+    const base = { kind: "spend", currency: "usd", how_often: "once", integration_id: "stripe-link", profile: "Personal", profile_id: personal, payment_method: "Visa •••• 4242" };
+    tryCmd(hub, "ask pending", "ask.raise", {
+      thread,
+      title: "Pay Example Events $480.00",
+      context: "Two tickets to Build Week, the dates the team agreed on.",
+      parts: [{ ...base, vendor: "Example Events", item: "Two Build Week tickets", amount: 48000, approval_url: "https://app.link.com/spend-requests/lsrq_1NqP7Example", spend_request_id: "lsrq_1NqP7Example", expires_at: Date.now() + 14 * 60_000, approval_status: "pending_approval" }],
+    }, thread, true);
+    tryCmd(hub, "ask step-up", "ask.raise", {
+      thread,
+      title: "Pay Harbor Hotels $612.40",
+      context: "Three nights near the venue, refundable until a week before.",
+      parts: [
+        {
+          ...base,
+          vendor: "Harbor Hotels",
+          item: "Three nights, refundable",
+          amount: 61240,
+          approval_url: "https://app.link.com/spend-requests/lsrq_2Hh9Example",
+          spend_request_id: "lsrq_2Hh9Example",
+          expires_at: Date.now() + 9 * 60_000,
+          approval_status: "requires_action",
+          next_action: { kind: "redirect_to_url", resolution: "auto_resume_after_completion", display_message: "Harbor Hotels' bank asks you to confirm this payment.", action_url: "https://app.link.com/spend-requests/lsrq_2Hh9Example/verify" },
+        },
+      ],
+    }, thread, true);
+    tryCmd(hub, "ask identity step-up", "ask.raise", {
+      thread,
+      title: "Pay Northwind Rentals $1,250.00",
+      context: "A van for the booth, the week of Build Week.",
+      parts: [
+        {
+          ...base,
+          vendor: "Northwind Rentals",
+          item: "Cargo van, one week",
+          amount: 125000,
+          approval_url: "https://app.link.com/spend-requests/lsrq_3Ss5Example",
+          spend_request_id: "lsrq_3Ss5Example",
+          expires_at: Date.now() + 22 * 60_000,
+          approval_status: "requires_action",
+          next_action: { kind: "ssn_verification", resolution: "create_new_spend_request_after_completion", display_message: "Link needs to confirm your identity before a payment this large.", action_url: "https://app.link.com/verify/identity" },
+        },
+      ],
+    }, thread, true);
+    for (const a of rows(hub, "ask")) {
+      if (a.title === "Pay Example Events $480.00") asks.pending = a.id;
+      if (a.title === "Pay Harbor Hotels $612.40") asks.stepUp = a.id;
+      if (a.title === "Pay Northwind Rentals $1,250.00") asks.identity = a.id;
+    }
+  }
+  return { studio, project, personal, business, thread, threadProject: project ?? null, asks };
+}
+
+const go = (app, screen, project = null) => app.run(`__pill.go({ project: ${J(project)}, screen: ${J(screen)} })`);
+const settings = (app, ...path) => go(app, { kind: "settings-page", area: "integrations", ...(path.length ? { path } : {}) });
+const PAGE = `!!document.querySelector('.us-page #us-t')?.textContent`;
+const SHEET = `!!document.querySelector('.u-sheet')`;
+const press = (app, scope, words) =>
+  app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled).find((b) => b.textContent.trim() === ${J(words)} || b.getAttribute('aria-label') === ${J(words)}); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+const into = (app, selector) => app.run(`(() => { const e = document.querySelector(${J(selector)}); e?.scrollIntoView({ block: 'start' }); return !!e; })()`);
+const closeSheets = async (app) => {
+  await app.run(`(() => { for (const b of document.querySelectorAll('.u-sheet .u-sheet-x')) b.click(); return true; })()`);
+  await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
+};
+
+/** What is wider than the view, or than its wallet row or sheet: the page itself, a row's part, a sheet's content. */
+const OVERFLOW = `(() => {
+  const out = [];
+  const de = document.documentElement;
+  if (de.scrollWidth > innerWidth + 1) out.push('page ' + de.scrollWidth + '>' + innerWidth);
+  for (const r of document.querySelectorAll('.slink-pm-r, .slink-acct, .u-sheet')) {
+    if (!r.getClientRects().length) continue;
+    const b = r.getBoundingClientRect();
+    if (b.right > innerWidth + 1 || b.left < -1) out.push((r.className.split(' ')[0] || r.tagName) + ' off-view');
+    if (r.matches('.slink-pm-r')) for (const c of r.children) {
+      if (!c.getClientRects().length) continue;
+      const cb = c.getBoundingClientRect();
+      if (cb.right > b.right + 1 || cb.left < b.left - 1) out.push((c.className.split(' ')[0] || c.tagName) + ' past its row');
+    }
+  }
+  return out;
+})()`;
+
+const ONLY = process.env.SHOTS_ONLY ? new Set(process.env.SHOTS_ONLY.split(",").map((n) => n.trim()).filter(Boolean)) : null;
+const WEBP = Number(process.env.SHOTS_WEBP) || 0;
+
+async function shot(app, name, ready, tag) {
+  if (ONLY && !ONLY.has(`${name}-${tag}`)) return;
+  try {
+    if (ready) await app.until(ready, 15_000);
+    await wait(500);
+    const over = await app.run(OVERFLOW).catch(() => []);
+    if (Array.isArray(over) && over.length) overflow.push(`${name}-${tag}: ${over.join(", ")}`);
+    const file = join(out, `${name}-${tag}.${WEBP ? "webp" : "png"}`);
+    if (WEBP) {
+      const g = await app.send("Page.captureScreenshot", { format: "webp", quality: Math.min(100, Math.max(1, WEBP)) });
+      writeFileSync(file, Buffer.from(g.data, "base64"));
+    } else await app.shot(file);
+    taken.push(file);
+  } catch (e) {
+    missed.push(`${name}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
+  }
+}
+
+async function walk(app, tag, w) {
+  const W = `section[data-sec-name="Wallet"]`;
+  const wallet = `!!document.querySelector('${W} .slink-pm-r')`;
+  // 1. The integration's page: the wallets (no Card routing section).
+  await settings(app, "stripe-link");
+  await shot(app, "1-detail-wallet", `${PAGE} && ${wallet}`, tag);
+  // Business: a bank account its default method. Its row (First Harbor Bank) scrolled to the middle of the view, at
+  // every width, and the picture taken only once that row and its Default method chip are both on screen.
+  const bank = `[...document.querySelectorAll('${W} .slink-pm-r[data-kind="bank_account"]')].find((r) => r.textContent.includes('First Harbor Bank'))`;
+  const bankShown = `(() => { const r = ${bank}; const c = r?.querySelector('.slink-default'); if (!r || !c || !c.getClientRects().length) return false; const a = r.getBoundingClientRect(), b = c.getBoundingClientRect(); return a.top >= 0 && a.bottom <= innerHeight && b.top >= 0 && b.bottom <= innerHeight; })()`;
+  await app.run(`(() => { const r = ${bank}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
+  await wait(400);
+  await app.run(`(() => { const r = ${bank}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
+  await shot(app, "1-detail-wallet-bank-default", bankShown, tag);
+  if (await app.run(`!!document.querySelector('section[data-sec-name="Card routing"], .slink-rt, .slink-pm-routes')`)) missed.push(`1-detail-${tag}: card routing is still drawn`);
+  // Rename open on the first card.
+  await into(app, W);
+  if (await press(app, W, "Rename Visa •••• 4242")) await shot(app, "1-detail-rename", `!!document.querySelector('.slink-nick-in')`, tag);
+  else missed.push(`1-detail-rename-${tag}: no Rename`);
+
+  // 2. A Link account's own page.
+  await settings(app, "stripe-link", "personal");
+  await shot(app, "2-profile-wallet", `${PAGE} && ${wallet}`, tag);
+
+  // 3. A project's Access sheet: its accounts and their levels, and no default account or card.
+  await settings(app, "stripe-link");
+  await app.until(PAGE, 10_000).catch(() => {});
+  const opened = await app.run(`(() => { const s = document.querySelector('section[data-sec-name="Access"]'); const b = s?.querySelector('button.us-row, .us-row-go'); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+  if (opened) {
+    await app.until(SHEET, 10_000).catch(() => {});
+    await shot(app, "3-access-sheet", `${SHEET} && document.querySelector('.u-sheet').textContent.includes('Personal')`, tag);
+    if (await app.run(`!!document.querySelector('.u-sheet') && /Default Link account|Default card|Pays with/.test(document.querySelector('.u-sheet').textContent)`)) missed.push(`3-access-sheet-${tag}: a default account or card is still drawn`);
+    await closeSheets(app);
+  } else missed.push(`3-access-sheet-${tag}: no Access row to press`);
+
+  // 4. The sign-in sheet for another Link account: the scope switches.
+  await settings(app, "stripe-link");
+  await app.until(wallet, 10_000).catch(() => {});
+  if (await press(app, W, "Add another Link account")) {
+    await shot(app, "4-setup-scope-payments", `${SHEET} && document.querySelector('.u-sheet').textContent.includes('Financial insights')`, tag);
+    await app.run(`(() => { const t = [...document.querySelectorAll('.u-sheet .u-toggle')].find((l) => l.textContent.includes('Financial insights')); t?.click(); return !!t; })()`);
+    await shot(app, "4-setup-scope-both", SHEET, tag);
+    await closeSheets(app);
+  } else missed.push(`4-setup-scope-${tag}: no Add another Link account`);
+
+  // 5. Inbox: the two spend asks on their own pages, then the thread's cards.
+  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity]]) {
+    if (!id) {
+      missed.push(`${name}-${tag}: the ask was not raised`);
+      continue;
+    }
+    await app.run(`(location.hash = ${J(`#/inbox/${id}`)}, true)`);
+    await shot(app, name, `!!document.querySelector('.main.akv .spa')`, tag);
+  }
+  await go(app, { kind: "needs" });
+  await shot(app, "5-inbox-list", `!!document.querySelector('.main.akn')`, tag);
+  if (w.thread) {
+    await go(app, { kind: "thread", id: w.thread }, w.threadProject);
+    await app.run(`(() => { const c = document.querySelector('.spa'); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
+    await shot(app, "5-thread-docked-spend", `!!document.querySelector('.spa')`, tag);
+  }
+}
+
+for (const [view, width, height, finger] of VIEWS) {
+  const app = await openApp({ width, height, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
+  try {
+    const seeded = seed(app);
+    console.log(`seed (${view}):\n  ${seedLog.splice(0).join("\n  ")}`);
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WALLET_STUB(walletOf(seeded.personal, seeded.business)) });
+    if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    for (const mode of MODES) {
+      await app.send("Page.navigate", { url: "about:blank" });
+      await wait(300);
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
+      await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+      await wait(400);
+      await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, seeded);
+    }
+  } catch (e) {
+    missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
+  } finally {
+    await app.close();
+  }
+}
+
+writeFileSync(join(out, "manifest.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed, overflow }, null, 1));
+console.log(`shots: ${taken.length} taken in ${out}`);
+if (missed.length) console.log(`shots: not taken:\n  ${missed.join("\n  ")}`);
+console.log(`shots: overflow: ${overflow.length}`);
+if (overflow.length) {
+  console.log(`  ${overflow.join("\n  ")}`);
+  process.exitCode = 1;
+}

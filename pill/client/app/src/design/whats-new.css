@@ -1,0 +1,122 @@
+/* What's New (.wn, over the frame) and the release track in Places' Updates (.pftr). One update, read top down: the
+   version and its track, the headline and the line under it, the summary, at most four highlights, then the rest
+   folded by section. Every <details> keeps its spacing on an inner wrapper (.wn-sb), never on itself. */
+
+/* ---------- the modal ---------- */
+.bd .dlw.wnw{z-index:9}
+.bd .wn{display:flex;flex-direction:column;box-sizing:border-box;width:min(560px,100%);max-height:min(760px,100%);border:1px solid var(--line);border-radius:20px;background:var(--ground);color:var(--text);font:var(--t-ui);box-shadow:0 2px 4px var(--shade,rgba(0,0,0,.2)),0 24px 48px -12px var(--shade,rgba(0,0,0,.35));outline:0;overflow:hidden;animation:wn-in .32s cubic-bezier(.16,1,.3,1)} /* taste-skill-ignore: a dialog floats */
+.bd .wn:is(:focus,:focus-visible){outline:0}
+.wn :is(h1,h2,p,ul){margin:0}
+.wn ul{padding:0;list-style:none}
+.wn ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
+.wn :is(button,summary):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+.wn-h{display:flex;align-items:center;gap:8px;min-height:44px;padding:12px 12px 0 24px}
+.wn-tag{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;min-width:0}
+.wn-v{color:var(--text-2);font:var(--t-name);font-variant-numeric:tabular-nums}
+.wn-track{display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-time)}
+/* Light's control fill is its ground: the badge takes the panel's, as the sections do. */
+.scr[data-mode=paper] .wn-track{background:var(--panel)}
+.wn-x{color:var(--text-2)}
+.wn-x:hover{color:var(--text)}
+
+.wn-b{display:grid;gap:20px;align-content:start;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 24px 8px}
+.wn-hd{display:grid;gap:4px}
+.wn h1{font:var(--t-title);letter-spacing:-.01em;text-wrap:balance}
+.wn-sub{color:var(--text-2);font:var(--t-ui)}
+.wn-sum{max-width:62ch;color:var(--text);font:var(--t-read);text-wrap:pretty}
+.wn .q{color:var(--text-2)}
+
+/* Highlights: each a bold title over its plain words. */
+.wn-hl,.wn-is{display:grid;gap:14px}
+.wn-hl>li,.wn-is>li{display:grid;gap:2px;min-width:0}
+.wn-hl b,.wn-is b{color:var(--text);font:var(--t-name)}
+.wn-hl span,.wn-is span{max-width:62ch;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+
+/* The rest, by section: folded, with how many each holds. */
+.wn-ss{display:grid;gap:8px}
+.wn-ssh{display:flex;justify-content:flex-end}
+.wn-s{border-radius:12px;background:var(--panel)}
+.wn-s>summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px 0 16px;border-radius:12px;color:var(--text);font:var(--t-name);cursor:pointer;list-style:none}
+.wn-s>summary::-webkit-details-marker{display:none}
+.wn-s>summary:hover .wn-cv{color:var(--text)}
+.wn-st{flex:1;min-width:0}
+.wn-n{display:inline-grid;place-items:center;box-sizing:border-box;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:var(--control);color:var(--text-2);font:var(--t-time);font-variant-numeric:tabular-nums}
+.wn-cv{color:var(--text-2);transition:transform .2s cubic-bezier(.16,1,.3,1)}
+.wn-s[open]>summary .wn-cv{transform:rotate(90deg)}
+.wn-sb{display:grid;gap:14px;padding:4px 16px 16px}
+
+/* Earlier updates: each release as it was published. */
+.wn-early{margin-bottom:4px}
+.wn-ers{display:grid;gap:20px}
+.wn-er{display:grid;gap:6px;min-width:0}
+.wn-erh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.wn-erh b{font:var(--t-name);font-variant-numeric:tabular-nums}
+.wn-ert{font:var(--t-name)}
+.wn-er>.wn-is{margin-top:6px}
+
+.wn-f{display:flex;justify-content:flex-end;gap:8px;padding:16px 24px 20px}
+.wn-f .btn{height:36px;padding:0 20px}
+
+/* A phone: a sheet from the foot, its buttons full height for a thumb. */
+.bd .dlw.phw.wnw{place-items:end stretch}
+.bd .dlw.phw .wn{width:100%;max-height:100%;border-radius:20px 20px 16px 16px}
+.dlw.phw .wn-h{padding:8px 8px 0 20px}
+.dlw.phw .wn-b{padding:8px 20px 8px}
+.dlw.phw .wn-f{padding:12px 16px calc(16px + var(--u-safe-b,0px))}
+.dlw.phw .wn-f .btn{flex:1;height:44px}
+.dlw.phw .wn :is(.ib,.wn-all){min-width:44px;height:44px}
+.dlw.phw .wn-s>summary{min-height:48px}
+@media (pointer:coarse){
+  .wn :is(.ib,.btn){min-width:44px;min-height:44px}
+  .wn-s>summary{min-height:48px}
+}
+
+@keyframes wn-in{from{opacity:0;transform:translateY(8px) scale(.98)}}
+@media (prefers-reduced-motion:reduce){
+  .bd .wn{animation:none}
+  .wn-cv{transition:none}
+}
+
+/* ---------- Places > Updates: the release track and the notes ---------- */
+.plc .pftr .seg{display:inline-flex;flex:none;max-width:100%;gap:2px;padding:2px;border-radius:999px;background:var(--panel)}
+.plc .pftr .seg>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.plc .pftr .seg>[data-slot=segmented-control-item]:hover:not([aria-disabled=true]){color:var(--text)}
+.plc .pftr .seg>[data-slot=segmented-control-item]:is([data-checked],[aria-checked=true]){background:var(--ground);color:var(--text);font:var(--t-name)}
+/* ui-sdk marks a disabled group's items aria-disabled, never the native attribute. */
+.plc .pftr .seg>[data-slot=segmented-control-item][aria-disabled=true]{cursor:default;opacity:.6}
+.plc .pftr .seg>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.plc .pftr .seg [data-slot=segmented-control-indicator]{display:none}
+.plc .phr>.pftd{flex-basis:100%;margin-top:-4px;white-space:normal}
+:is(.phn,.phw) .plc .pftr .seg{width:100%}
+:is(.phn,.phw) .plc .pftr .seg>*{flex:1 1 0;min-height:44px}
+@media (pointer:coarse){.plc .pftr .seg>[data-slot=segmented-control-item]{min-height:44px}}
+/* The release's notes, read into parts (`releaseNotes`): its headline, the summary, section headings, items as a bold
+   title over plain words (as What's New draws them), and each folded group with how many items it holds. */
+.plc .pfn>.pfnb{display:grid;gap:12px;min-width:0;padding:0 0 16px 20px}
+.plc .pfnb :is(h3,h4,p,ul){margin:0}
+.plc .pfnb ul{padding:0;list-style:none}
+.plc .pfn-t{color:var(--text);font:var(--t-title);letter-spacing:-.01em;text-wrap:balance}
+.plc .pfn-p{max-width:70ch;color:var(--text);font:var(--t-ui);text-wrap:pretty}
+.plc .pfnb .pfn-h{margin-top:8px;color:var(--text-2);font:var(--t-name)}
+.plc .pfnb .pfn-t+.pfn-p{margin-top:-4px}
+.plc .pfn-l{display:grid;gap:10px;max-width:70ch}
+.plc .pfn-l>li{display:grid;gap:2px;min-width:0}
+.plc .pfn-l b{color:var(--text);font:var(--t-name);overflow-wrap:anywhere}
+.plc .pfn-l span{color:var(--text-2);font:var(--t-ui);text-wrap:pretty;overflow-wrap:anywhere}
+.plc .pfn-l b+span{max-width:62ch}
+/* Tinted from the text colour, so the fold shows on the notes' panel in Dark and in Light alike. */
+.plc .pfn-g{min-width:0;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:10px;background:color-mix(in srgb,var(--text) 3%,transparent)}
+.plc .pfn-g>summary{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px 0 12px;border-radius:10px;color:var(--text);font:var(--t-name);cursor:pointer;list-style:none}
+.plc .pfn-g>summary::-webkit-details-marker{display:none}
+.plc .pfn-g>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.plc .pfn-gt{flex:1;min-width:0;overflow-wrap:anywhere}
+.plc .pfn-n{display:inline-grid;place-items:center;box-sizing:border-box;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);font:var(--t-time);font-variant-numeric:tabular-nums}
+.plc .pfn-cv{flex:none;color:var(--text-2);transition:transform .2s cubic-bezier(.16,1,.3,1)}
+.plc .pfn-g>summary:hover .pfn-cv{color:var(--text)}
+.plc .pfn-g[open]>summary .pfn-cv{transform:rotate(90deg)}
+.plc .pfn-gb{display:grid;gap:12px;min-width:0;padding:4px 12px 12px}
+:is(.phn,.phw) .plc .pfn>.pfnb{padding-left:0}
+:is(.phn,.phw) .plc .pfn-g>summary{min-height:44px}
+@media (pointer:coarse){.plc :is(.pfn,.pfn-g)>summary{min-height:44px}}
+@media (prefers-reduced-motion:reduce){.plc .pfn-cv{transition:none}}

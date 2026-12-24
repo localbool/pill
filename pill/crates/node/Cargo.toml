@@ -1,0 +1,155 @@
+# The node: our own binary over the thread engine.
+#
+# A workspace of its own, not a member of `pill/`. The engine and the record
+# crate each bring a different version of the SQLite binding, and one workspace
+# can link only one. It also keeps the engine's several hundred crates out of
+# the lockfile the other crates share. Its lockfile starts as a copy of the
+# engine's, so the engine is built here from the versions upstream tested.
+
+[workspace]
+
+[package]
+name = "pill-node"
+description = "The node: links the thread engine, drives it in process, and keeps one connection to a hub."
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pill_node"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-node"
+path = "src/main.rs"
+
+# The same `pill-shim` the main workspace builds (`pill/crates/shim`), built
+# here too so it sits beside `pill-node` and the node's tests can run it.
+[[bin]]
+name = "pill-shim"
+path = "src/bin/pill-shim.rs"
+
+# It is also a program it starts by another name, so it has a `main` of its own.
+[[test]]
+name = "vm_turns_windows"
+path = "tests/vm_turns_windows.rs"
+harness = false
+
+[dependencies]
+pill-proto = { path = "../proto" }
+pill-git-confine = { path = "../git-confine" }                                   # git run in a folder a guest may write, without its config
+pill-git-handoff = { path = "../git-handoff" }                                   # branch handoffs: bundles exported, bridged and applied
+pill-files = { path = "../files" }                                               # folders listed, files read and searched
+pill-vm-wire = { path = "vm/wire" }                                              # the Isolated VM's frames: every OS, Windows too
+pill-release = { path = "../release" }                                          # the signed manifest and the pinned root a self-update checks
+pill-shim = { path = "../shim" }                                                # processes that outlive the node
+pill-platform = { path = "../platform" }                                         # the OS seams: process trees started, cancelled and reaped as one; sealed folders walked from a handle held open (harness_tools::at); owner-only files, folders and locks
+pill-vault-sync = { path = "../vault-sync" }                                    # password managers synced on this machine (VS-1): adapters, origins pinned
+
+# The engine, by path. Only `src/engine.rs` names these.
+zeron-engine = { path = "../../../crates/engine" }
+zeron-doc = { path = "../../../crates/doc" }
+zeron-cli = { path = "../../../crates/cli" }
+zeron-rpc = { path = "../../../crates/rpc" }
+zeron-mcp = { path = "../../../crates/mcp" }
+zeron-proto = { path = "../../../crates/proto" }
+zeron-harness = { path = "../../../crates/harness" }                              # which Antigravity build a launch resolves to
+
+# Each of these is already in the engine's own tree at this version.
+tokio = { version = "1", features = ["full"] }                                      # the runtime
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }   # the connection to the hub
+futures = "0.3"                                                                     # streams and sinks
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+async-trait = "0.1"                                                                 # the engine's hooks are async traits
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }                             # what is kept until acknowledged
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }  # finding processes left by a crash
+libc = "0.2"                                                                        # the open-file limit, signals
+socket2 = "0.6"                                                                     # TCP keepalive on the line to the hub
+regex = "1"                                                                         # what a forge's tool says of who is signed in
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "v7"] }                                   # the engine's own ids, and new ids for copied sessions
+shell-words = "1"                                                                   # an MCP server's command line, split as a shell would
+toml_edit = "0.22"                                                                  # MCP servers merged into a harness's TOML settings
+memchr = "2"                                                                        # the usage importer's line and marker search
+xxhash-rust = { version = "0.8", features = ["xxh3"] }                              # the usage importer's check of a file's bytes before its cursor
+sha2 = "0.10"                                                                       # the guest image's sums
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }  # a self-update's tarball, from the hub's relay
+flate2 = "1"                                                                        # unpacking it
+tar = "0.4"
+zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }  # Node.js for Windows, as the harness crate reads archives
+# A `.tar.xz` release (Linear's), pure Rust: no liblzma, nothing for a musl
+# build to link, and no `unsafe` (its `optimization` feature left off).
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
+# A `.tar.zst` release (Lean's, Baku's on Linux), pure Rust: no libzstd to
+# link; `std` alone pulls in no other crate.
+# `std` only, no `hash` (the download's SHA-256 is checked first); 0.9.1 is past RUSTSEC-2024-0400.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+pill-macpkg = { path = "../macpkg" }                                                # a macOS .pkg release: its payload alone, its scripts never run
+semver = "1"                                                                        # which of a harness's installs is newest
+# A sandbox server's own HTTP: its hub's WebSocket door and its loopback
+# gateway tunnel. Each is already in this lockfile (reqwest's tree).
+hyper = { version = "1", features = ["server", "client", "http1"] }               # and a proxied integration run's egress proxy (`integration_egress`)
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+# A proxied integration run's absolute-form `https://` requests: TLS the
+# egress proxy makes itself, verified against the web's roots. Both already
+# in this lockfile (tokio-tungstenite's tree), ring as its provider.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }  # an Isolated VM run's own authority, for the one address its egress proxy answers for
+base64 = "0.22"                                                                     # live computer-use frames: a screenshot's size, read from its header
+notify = "7"                                                                        # FSEvents on macOS (and Windows's watcher): a folder's changes without polling
+getrandom = "0.3"                                                                   # secrets and host proofs from the OS's CSPRNG on every OS (no /dev/urandom on Windows); already in this lockfile
+zeroize = "1"                                                                       # a card's value, wiped once typed into a page (`vault_fill`)
+
+# The coalition pool's workers and the node's side of them (macOS uses it;
+# every Unix builds and tests it). Its dependencies are already in this
+# lockfile.
+[target.'cfg(unix)'.dependencies]
+pill-coalition = { path = "../coalition" }
+pill-vm-guest = { path = "vm/guest" }                                            # the Isolated VM's guest agent (Unix only): the mock driver's guest
+
+[dev-dependencies]
+pill-git-confine = { path = "../git-confine", features = ["testing"] }
+# The test keys' fixture root (`keys::test::seed_trust`), for the update tests
+# alone; never in a shipped node.
+pill-release = { path = "../release", features = ["test-fixtures"] }
+pill-macpkg = { path = "../macpkg", features = ["test-fixtures"] }                 # small .pkg releases for the unpack tests
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }  # small .tar.xz releases for the unpack tests
+tokio = { version = "1", features = ["full", "test-util"] }                         # paused time in tests
+
+# Debug info: line tables for the node, so panics and backtraces keep
+# file:line, and none for the engine and other dependencies. Full debug info
+# over the engine's several hundred crates made each test binary slow to link.
+# For locals in a debugger, `--profile dev-debug` (everything unoptimised).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# `--profile dev-debug`: dev with full debug info everywhere, for a debugger.
+# Builds into target/dev-debug.
+[profile.dev-debug]
+inherits = "dev"
+debug = true
+
+[profile.dev-debug.package."*"]
+debug = true
+
+# The build that is shipped and measured: upstream's own release settings.
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+# The build the tests run against: optimised, without the long link.
+[profile.quick]
+inherits = "release"
+lto = false
+strip = "none"
+codegen-units = 32
+incremental = true

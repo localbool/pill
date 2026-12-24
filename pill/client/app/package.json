@@ -1,0 +1,68 @@
+{
+  "name": "@pill/app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The pill.dev web client: the screens, drawn from the device's copy that @pill/sync keeps.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/client/app"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "scripts": {
+    "predev": "node tools/gen-integrations-roster.mjs",
+    "dev": "vite",
+    "prebuild": "node tools/gen-integrations-roster.mjs --prebuild",
+    "build": "tsc --noEmit -p . && vite build",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "npm run build && PILL_DSF_STRICT=${PILL_DSF_STRICT:-1} node --test --test-concurrency=1 --test-timeout=180000 --test-reporter=spec test/*.test.mjs",
+    "test:pbt": "node --test --test-concurrency=1 --test-reporter=spec \"test/**/*.pbt.test.mjs\"",
+    "test:tear": "bash ../../scripts/tear-run.sh test test/*.tear.ts --runs 200 --allow-empty",
+    "test:tear:browser": "bash ../../scripts/tear-browser.sh test test/*.tear.tsx --runs 40 --allow-empty",
+    "test:tear:browser:pins": "TEAR_BROWSER_REQUIRED=1 node ../../scripts/tear-pins.mjs --pins tear.browser-pins.json --tear-run ../../scripts/tear-browser.sh",
+    "test:tear:pins": "node ../../scripts/tear-pins.mjs",
+    "layout-lint": "node test/layout-lint.mjs",
+    "measure": "npm run build && npm -C ../sync run measure",
+    "gen:roster": "node tools/gen-integrations-roster.mjs",
+    "build:secrets": "vite build -c vite.secrets.config.ts"
+  },
+  "dependencies": {
+    "@f-office/core": "0.9.1",
+    "@ironcalc/wasm-xlsx": "0.9.1",
+    "@p10node/office-engine": "0.22.0",
+    "@pierre/diffs": "1.6.4",
+    "@pierre/highlights": "0.5.1",
+    "@pierre/theming": "1.0.2",
+    "@pierre/trees": "1.0.0",
+    "@pierre/words": "0.1.1",
+    "@solidjs/web": "2.0.0",
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/solid": "0.1.0-beta.13",
+    "@videojs/html": "10.9.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "libheif-js": "1.23.7",
+    "mermaid": "12.3.0",
+    "pdfjs-dist": "6.5.438",
+    "solid-js": "2.0.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@anomaly/tear-browser": "0.4.0",
+    "@solidjs/vite-plugin": "3.0.0",
+    "@types/node": "24.19.2",
+    "@types/three": "0.187.0",
+    "playwright-core": "1.62.1",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}

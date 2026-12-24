@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "cybersecurity.asset_inventory",
+  "template_version": "1.0.0",
+  "niche": "cybersecurity",
+  "title": "Asset Inventory",
+  "icon": "database",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "inventory", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
+    { "slot": "findings", "contract": "security.findings@1", "mode": "read_only", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "cybersecurity.inventory_review",
+  "summary": "Two dated inventory snapshots compared by stable key, grouped by owner."
+}

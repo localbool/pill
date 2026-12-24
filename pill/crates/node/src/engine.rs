@@ -1,0 +1,3295 @@
+//! The thread engine, and the only module that knows it.
+//!
+//! Every call the node makes into the engine goes through here. The engine's
+//! Rust API changes from week to week and carries no promise; the JSON its
+//! local protocol speaks only ever gains fields. So this module hands the
+//! rest of the node JSON values in the protocol's own shapes and keeps every
+//! engine type to itself. A merge of upstream can break this file and nothing
+//! else.
+//!
+//! What it does that the engine's local protocol cannot:
+//!
+//! - reads a thread's run journal, which is ordered and complete but has no
+//!   call in the protocol;
+//! - adds environment and tool servers to every run through the engine's run
+//!   hook;
+//! - serves the engine's local socket itself, so it can look at what one
+//!   thread's agent sends another, and hold a run one thread's agent starts
+//!   in another until the hub has allowed it (see [`Door`]).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pill_proto::transcript::ActionCategory;
+use pill_proto::wire::AskBefore;
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use zeron_engine::registry::RunEnvironment;
+use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+
+/// How the engine is started.
+pub struct Options {
+    /// The engine's own folder. Nothing else is written outside it.
+    pub data_dir: PathBuf,
+    /// The loopback port agents' tool bridges dial.
+    pub port: u16,
+    /// Where the engine looks for newer versions of itself. It is never told
+    /// to install one; this only decides who is asked.
+    pub feed: String,
+    /// Chats of system jobs an earlier run of the node left ([`crate::ask::leftover_chats`]):
+    /// their journals and marks are removed before the engine is put
+    /// together, so it never finds one of their turns to bring back.
+    pub forget: Vec<String>,
+}
+
+/// What the node adds to a run just before the engine starts the harness.
+#[derive(Default)]
+pub struct RunExtras {
+    pub env: BTreeMap<String, String>,
+    pub tool_servers: Vec<ToolServer>,
+    /// The model to name in the run itself, when the harness's settings ask
+    /// for that.
+    pub model: Option<String>,
+    /// The effort the run asks of its model: the thread's turn's
+    /// (`StartTurn::effort`, [`reasoning_of`]). None leaves the request's.
+    pub reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// A system job's run ([`crate::ask`]): no tool server of any kind,
+    /// plugins' and the node's own included (so no `wait_on_background`
+    /// either, [`Engine::waits_on_background`]).
+    pub no_tools: bool,
+    /// A system job's instructions: the run goes bare
+    /// (`RunRequest::bare_system_prompt`), these its system prompt, with no
+    /// tools, MCP servers, skills or session kept, in every harness.
+    pub bare_system_prompt: Option<String>,
+    /// MCP servers the thread's run would have been given but is not, by
+    /// name (spec #35512: the hub that reaches them is not reached now).
+    /// Told to the engine ([`zeron_engine::registry::PreparedRun`]) so the
+    /// chat hears of it and the run's process is not kept warm without them.
+    pub omitted_tool_servers: Vec<String>,
+}
+
+/// The engine's reasoning level for an effort the hub names, as named:
+/// every level the engine has (`minimal` through `max`, `ultra`, `persistent`,
+/// `ultracode`, `ultrathink`), `none` being its least (`minimal`). None for
+/// no effort, or one the engine has no level of: the model's own then.
+pub fn reasoning_of(effort: Option<&str>) -> Option<zeron_proto::ReasoningLevel> {
+    use zeron_proto::ReasoningLevel;
+    match effort?.trim().to_ascii_lowercase().as_str() {
+        "none" | "minimal" => Some(ReasoningLevel::Minimal),
+        "low" => Some(ReasoningLevel::Low),
+        "medium" => Some(ReasoningLevel::Medium),
+        "high" => Some(ReasoningLevel::High),
+        "xhigh" => Some(ReasoningLevel::XHigh),
+        "max" => Some(ReasoningLevel::Max),
+        "ultra" => Some(ReasoningLevel::Ultra),
+        "persistent" => Some(ReasoningLevel::Persistent),
+        "ultracode" => Some(ReasoningLevel::Ultracode),
+        "ultrathink" => Some(ReasoningLevel::Ultrathink),
+        _ => None,
+    }
+}
+
+/// A tool server the node carries: a command to start, or (with a `url`)
+/// one reached over Streamable HTTP with `headers` on every request, as the
+/// node's own `pill` and `pill_cua` are to Claude Code
+/// ([`crate::tools::Tools::http_server_for`]): no helper process at all.
+///
+/// Only the node itself makes one with a `url`: its own, and for Claude
+/// Code one of its settings' at an address
+/// ([`crate::harness_tools::global_tool_servers`]). What it reads from
+/// `tool-servers.json` is a command, as it always was (`command` required,
+/// `url` and `headers` never read), so no server reached over HTTP comes
+/// from a file, for any harness (HC-2A Review 1 P2-1).
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ToolServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// `env` (a relay's `PILL_TOOLS_KEY`) and `headers` (a bearer token) show
+/// their keys alone, and `url` nothing secret in it, as
+/// [`zeron_proto::McpServer`]'s do. Destructured without `..`, so a new
+/// field fails to compile until it is listed here.
+impl std::fmt::Debug for ToolServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ToolServer { name, command, args, env, url, headers } = self;
+        f.debug_struct("ToolServer")
+            .field("name", name)
+            .field("command", command)
+            .field("args", args)
+            .field("env", &env.keys().collect::<Vec<_>>())
+            .field("url", &url.as_deref().map(zeron_proto::redacted_url))
+            .field("headers", &headers.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl From<crate::tools::HttpToolServer> for ToolServer {
+    /// The node's own server over HTTP: no command, no variables but the
+    /// pre-approval mark of computer use, which stays in memory for the
+    /// harness's driver ([`zeron_harness::approval::remember_pre_approved`])
+    /// and is never sent to the harness itself.
+    fn from(server: crate::tools::HttpToolServer) -> ToolServer {
+        let crate::tools::HttpToolServer { name, url, headers, pre_approved } = server;
+        let env = if pre_approved { [(zeron_harness::approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into() } else { BTreeMap::new() };
+        ToolServer { name, command: String::new(), args: Vec::new(), env, url: Some(url), headers }
+    }
+}
+
+/// Called for every run the engine starts, of every thread.
+pub trait RunHook: Send + Sync + 'static {
+    /// `chat` is the engine's id for the thread. An error stops the run and
+    /// is shown in the thread.
+    fn before_run(&self, harness: &str, chat: Option<&str>) -> Result<RunExtras, String>;
+
+    /// The run about to start for `chat` resumes no session of its harness:
+    /// the harness starts one afresh, with nothing it was told before.
+    /// Called before [`RunHook::before_run`], before the harness starts.
+    ///
+    /// Only what the engine asked is known here. A harness told to resume a
+    /// session can still start a fresh one by itself (Claude Code with an
+    /// empty or unreadable transcript, or relaunched after a failed resume):
+    /// that run is not called fresh, so what was kept for the session it
+    /// meant to resume (the node's retired tool names) stays with the new
+    /// one until the next run that resumes nothing.
+    fn fresh_session(&self, _chat: &str) {}
+
+    /// The note of its most used tools ([`crate::lazy_tools::note`]) for a
+    /// fresh session of `harness` for `chat`, a harness that shows its model
+    /// no tool schema until it reads one: asked only for a thread's run that
+    /// is neither bare nor a native command, in a lazy harness, as it
+    /// resumes nothing. None where the chat is no thread's, or nothing is
+    /// told. Called after [`RunHook::before_run`], off the runtime's threads.
+    fn lazy_tools_note(&self, _harness: &str, _chat: &str) -> Option<String> {
+        None
+    }
+
+    /// A fresh session for `chat` starts with its tools' note
+    /// ([`RunHook::lazy_tools_note`]), whoever put it in its prompt: the
+    /// resets of a session that the turn now running counts are that
+    /// session's, not ones that lost the note, until the turn ends.
+    fn lazy_note_credit(&self, _chat: &str) {}
+
+    /// The folder the engine keeps its run journals in (`<chat>.jsonl`),
+    /// said once as the engine opens, before it brings back any run: where
+    /// [`RunHook::before_run`] may read how far a chat's journal is
+    /// ([`journal_tail_in`]).
+    fn journals_at(&self, _journals: &std::path::Path) {}
+
+    /// What a run of `harness` for `chat` would start with now that its
+    /// process cannot take in once started (an opaque fingerprint), or
+    /// `None` where nothing of it matters. A process parked between turns
+    /// that started with another is replaced before its next turn, never
+    /// mid-turn (the engine's run credential): a harness told at its start
+    /// which wire its model is served in (Pi's `PILL_MODEL_FORMAT`) is
+    /// started again once the hub serves it in another, rather than send
+    /// every request in the old one.
+    ///
+    /// Given only where no account of the engine's would give its own:
+    /// one given here is the run's credential, ahead of any account's.
+    fn run_fingerprint(&self, _harness: &str, _chat: Option<&str>) -> Option<String> {
+        None
+    }
+
+    /// Whether [`RunHook::run_fingerprint`] can give anything for a run of
+    /// `harness` at all: where it cannot, the engine never waits on it.
+    fn has_run_fingerprint(&self, _harness: &str) -> bool {
+        false
+    }
+
+    /// `chat`'s processes were ended ([`Engine::end_processes`]), the end
+    /// begun at `since`: what any of them held open with the node and
+    /// opened before then (an HTTP tool session, HC-2A) can end with them.
+    /// One a process started after `since` opened is not theirs.
+    fn processes_ended(&self, _chat: &str, _since: std::time::Instant) {}
+}
+
+/// A run one thread's agent wants to start in another thread.
+#[derive(Clone, Debug)]
+pub struct StartAsk {
+    /// The engine's id for the thread that is to run.
+    pub chat: String,
+    /// The engine's id for the thread whose agent asks.
+    pub asking: String,
+    pub title: String,
+    pub harness: String,
+    pub model: Option<String>,
+    pub folder: String,
+    pub ask_before: AskBefore,
+}
+
+/// Why a run was not started.
+#[derive(Clone, Debug)]
+pub struct NotStarted {
+    pub reason: String,
+    /// The thread was made for this run and nothing else knows it: it is
+    /// taken out of the engine again.
+    pub leave_nothing: bool,
+}
+
+/// Asked before a run that one thread's agent starts in another thread.
+#[async_trait::async_trait]
+pub trait StartGate: Send + Sync + 'static {
+    /// Whether the thread may run as it is: it was started through the hub
+    /// and holds its token.
+    fn ready(&self, chat: &str) -> bool;
+    /// Whether the run may start. This waits for the hub.
+    async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted>;
+}
+
+/// Something a thread's harness left running outside a turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftRunning {
+    /// The harness's id for it.
+    pub id: String,
+    pub command: String,
+    /// When the engine first saw it running, in milliseconds since 1970.
+    pub since: i64,
+}
+
+/// Whether `doc` is one of the engine's own docs (its registry, its
+/// workspace), never a chat's: the docs' retention pass never takes one.
+pub fn is_system_doc(doc: &str) -> bool {
+    zeron_engine::doc_host::is_system_doc(doc)
+}
+
+/// A running engine.
+pub struct Engine {
+    runtime: zeron_engine::EngineRuntime,
+    client: zeron_rpc::RpcClient,
+    socket: tokio::task::JoinHandle<()>,
+    refresh: tokio::task::JoinHandle<()>,
+    device: String,
+    waking: Waking,
+    /// The opened profile's folder of run journals, one file per chat.
+    journals: std::path::PathBuf,
+    /// The run hook, told when a chat's processes are ended
+    /// ([`RunHook::processes_ended`]).
+    hook: Arc<dyn RunHook>,
+}
+
+/// The chats whose latest run's agent is woken by its runtime as background
+/// work ends (Claude Code, Muse): only theirs are offered `wait_on_background`
+/// on the node's own tool server ([`crate::tools`]). The run hook says it for
+/// every run of a chat, from what the engine asked of that run, before its
+/// harness starts, from the marker the engine puts on its own server for
+/// that run (`zeron_mcp` in `crates/engine/src/sessions.rs`, which needs the
+/// port [`Engine::start`] sets). A chat's mark stays until a later run of it
+/// says otherwise; the engine still refuses a wait for a chat with no run,
+/// or one whose agent is not woken.
+#[derive(Clone, Default)]
+struct Waking(Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+
+impl Waking {
+    fn set(&self, chat: &str, waits: bool) {
+        let mut chats = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waits {
+            chats.insert(chat.to_owned());
+        } else {
+            chats.remove(chat);
+        }
+    }
+
+    fn has(&self, chat: &str) -> bool {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(chat)
+    }
+}
+
+/// The names of the variables this module sets in the node's own process.
+const DATA_DIR_VAR: &str = "ZERON_DATA_DIR";
+
+/// Set up the process before any thread exists: where the engine keeps its
+/// files, how many idle threads keep their processes warm and for how long
+/// ([`crate::settings::IdleBounds`]: the hub's idle window, the node's
+/// `PILL_NODE_MAX_IDLE_SESSIONS`, `PILL_NODE_MAX_IDLE_PINNED_SESSIONS` and
+/// `PILL_NODE_BACKGROUND_IDLE_MS`), and nothing inherited that would sign
+/// the engine in, sync it, let it update itself or make it take this machine
+/// for a Cloud device.
+///
+/// The engine reads the idle bounds from the environment as runs park, and
+/// an environment cannot be changed safely once threads run. So new bounds
+/// take effect when the node next starts.
+pub fn prepare_process(data_dir: &Path, idle_ms: Option<u64>) {
+    let bounds = crate::settings::IdleBounds::resolve(idle_ms, |name| std::env::var(name).ok());
+    // Whole harnesses in isolated threads' VMs, always: what starts each is made
+    // now. Only on Windows is it the node's own variables that say so (when its
+    // guest image carries them); elsewhere each isolated run is told, so no
+    // variable is ever set for it once threads run.
+    let launchers = crate::vm::exec::install_launchers(data_dir);
+    // SAFETY: called first thing in `main`, before the runtime or any other
+    // thread is started, so nothing else can be reading the environment.
+    unsafe {
+        for (var, set) in &launchers {
+            match set {
+                Some(set) => std::env::set_var(var, set),
+                None => std::env::remove_var(var),
+            }
+        }
+        std::env::set_var(DATA_DIR_VAR, data_dir);
+        match bounds.idle_var() {
+            (var, Some(ms)) => std::env::set_var(var, ms),
+            (var, None) => std::env::remove_var(var),
+        }
+        for (var, value) in bounds.engine_vars() {
+            std::env::set_var(var, value);
+        }
+        std::env::set_var("ZERON_DISABLE_NOTIFICATIONS", "1");
+        for name in [
+            "ZERON_AUTO_UPDATE",
+            "ZERON_EDGE_TOKEN",
+            "ZERON_ORG_ID",
+            "ZERON_USER_ID",
+            "ZERON_RUNNER_ENROLL",
+            "ZERON_WORKOS_CLIENT_ID",
+            "ZERON_IPC_PORT",
+            zeron_engine::runner::PLATFORM_ENV,
+        ] {
+            std::env::remove_var(name);
+        }
+    }
+}
+
+/// Logging and the panic hook, as the engine's own long-running binary sets
+/// them. The log goes under the engine's folder.
+pub fn init_logging() {
+    zeron_cli::init_logging(true, "node", false);
+    zeron_cli::long_running_setup();
+}
+
+/// The engine's build, for the hello.
+pub fn version() -> String {
+    zeron_engine::build_id().to_owned()
+}
+
+/// The `mcp` subcommand: the engine's own tool server, serving
+/// `wait_on_background` alone (`McpConfig::wait_only`) and only relaying the
+/// call in over stdio, out to the engine's local socket. No thread's run
+/// starts it any longer: the run hook drops the engine's own server from
+/// every run, and the node's own tool server offers `wait_on_background`
+/// itself ([`crate::tools`], [`Engine::waits_on_background`]). Kept so the
+/// subcommand still works when something starts it directly.
+pub fn tool_bridge() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut config = zeron_mcp::McpConfig::from_env();
+    config.data_dir.get_or_insert_with(zeron_cli::paths::data_dir);
+    // Pill brings its own tools: the bridge serves `wait_on_background`
+    // alone, to an agent whose runtime wakes it, and none of Zeron's chat,
+    // device, plugin, template or theme tools.
+    config.wait_only = true;
+    runtime.block_on(zeron_mcp::run(config))
+}
+
+/// What the engine made of a run queued for a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunTaken {
+    /// It took it up: the turn begins (or waits for the one running).
+    Taken,
+    /// It has not got to it yet.
+    Pending,
+    /// It refused it, with why: no turn begins.
+    Refused(String),
+    /// It took it up, then cancelled it or put another in its place, with
+    /// how: whatever turn it began is not this run's to finish. A thread's
+    /// run takes this as taken (its turn's own end says the rest); a system
+    /// job ([`crate::ask`]) ends with it.
+    Dropped(String),
+}
+
+/// The verdict a command's status gives: `None` while it is still pending.
+fn verdict(status: zeron_doc::SessionCommandStatus, why: Option<String>) -> Option<RunTaken> {
+    use zeron_doc::SessionCommandStatus as Status;
+    match status {
+        Status::Pending => None,
+        Status::Rejected | Status::Expired => {
+            let said = if status == Status::Rejected { "rejected" } else { "expired" };
+            Some(RunTaken::Refused(format!(
+                "the engine did not start the turn ({said}): {}",
+                why.as_deref().map(str::trim).filter(|why| !why.is_empty()).unwrap_or("no reason given")
+            )))
+        }
+        Status::Applied => Some(RunTaken::Taken),
+        Status::Superseded | Status::Cancelled => {
+            let said = if status == Status::Cancelled { "cancelled" } else { "superseded" };
+            Some(RunTaken::Dropped(format!(
+                "the engine {said} the run{}",
+                why.as_deref().map(str::trim).filter(|why| !why.is_empty()).map(|why| format!(": {why}")).unwrap_or_default()
+            )))
+        }
+    }
+}
+
+impl Engine {
+    /// Start the engine in this process, in its local scope: no account, no
+    /// sync, nothing dialled but the feed address.
+    pub async fn start(options: Options, hook: Arc<dyn RunHook>, gate: Arc<dyn StartGate>) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&options.data_dir)?;
+        let config = zeron_engine::EngineConfig {
+            data_dir: options.data_dir.clone(),
+            edge_url: options.feed.clone(),
+            edge_token: None,
+            ipc_port: options.port,
+            // Every thread names its harness. A run with none falls to the
+            // engine's stand-in, which calls nothing outside.
+            default_harness: zeron_engine::HarnessId::Mock,
+            org_id: None,
+            // No sign-in at all: no WorkOS client, and the engine stays in
+            // its local scope (a pill.dev patch, docs/fork-patches.md).
+            workos_client_id: None,
+            local_only: true,
+            // The engine's updates are of the harness itself, never of the
+            // launcher its variable names on Windows.
+            behind_launcher: Some(crate::vm::exec::behind_launcher),
+        };
+        let auth = zeron_engine::Engine::build_auth(&config).await;
+        let scope = zeron_engine::Engine::initial_workspace_scope(&auth);
+        anyhow::ensure!(
+            scope == zeron_engine::WorkspaceScope::Local,
+            "the engine did not start in its local scope ({scope:?}): its folder holds a sign-in"
+        );
+        let refresh = auth.spawn_refresh_loop();
+        let profile = zeron_engine::Engine::resolve_profile(&config, &auth, scope)?
+            .ok_or_else(|| anyhow::anyhow!("the engine has no local profile"))?;
+        // Before the engine is put together: that is when it looks for
+        // turns to bring back. A system job's is never one of them.
+        let journals = profile.store_root().join("journals");
+        hook.journals_at(&journals);
+        forget_journals(&journals, &options.forget);
+        let cut = keep_cut_turns_cut(&profile.store_root().join("journals"));
+        if cut > 0 {
+            tracing::warn!(threads = cut, "turns were cut when the node last stopped: they stay cut until the hub asks for them again");
+        }
+        let runtime = zeron_engine::Engine::assemble_runtime(&config, auth, profile).await?;
+        let core = runtime.core();
+
+        // The hook goes in before the port is announced: a turn the engine
+        // brings back after a crash waits for the port, so it cannot start
+        // without the hook.
+        let waking = Waking::default();
+        let ended = hook.clone();
+        core.registry.set_run_environment(Arc::new(Hooked { hook, waking: waking.clone() }));
+        let door: Arc<dyn RpcService> = Arc::new(Door {
+            inner: core.rpc_service(),
+            workspace: core.workspace.clone(),
+            gate,
+        });
+        let socket = zeron_engine::serve_ipc(options.port, &options.data_dir, door).await?;
+        // No run starts the engine's own server (the run hook drops it), but
+        // these stay set: the engine adds that server to a run's request only
+        // with a port (and its own executable) to give it, and the server's
+        // `ZERON_WAITS_ON_BACKGROUND` marker on that request is how the hook
+        // learns the run's agent is woken as background work ends
+        // ([`Waking`]). Without them no Claude Code or Muse thread would be
+        // offered `wait_on_background`.
+        core.sessions
+            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&options.data_dir));
+        core.sessions.set_ipc_port(options.port);
+
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os(TEST_UPDATE_FILE).filter(|file| !file.is_empty()) {
+            stand_in_update_on_file(core.registry.clone(), PathBuf::from(file));
+        }
+
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        let device = core.device_id.clone();
+        Ok(Self { runtime, client, socket, refresh, device, waking, journals, hook: ended })
+    }
+
+    /// The engine's id for this machine.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// Whether the agent of `chat`'s latest run is woken by its runtime as
+    /// background work ends (Claude Code, Muse), so the node's own tool
+    /// server offers it `wait_on_background`. False for every other
+    /// harness, for a system job's run, and for a chat with no run yet.
+    pub fn waits_on_background(&self, chat: &str) -> bool {
+        self.waking.has(chat)
+    }
+
+    /// The harness, sandbox and access a thread's chat is set to in the
+    /// engine, by the engine's own names (`claude-code`, `read-only`,
+    /// `full-access`, …). None for a chat the engine does not hold, or one
+    /// with no config (made before configs).
+    pub fn chat_access(&self, chat: &str) -> Option<HeldChat> {
+        let config = self.runtime.core().workspace.chat(chat).ok().flatten()?.config?;
+        let name = |value: serde_json::Result<Value>| value.ok().and_then(|value| value.as_str().map(str::to_owned));
+        Some(HeldChat {
+            harness: name(serde_json::to_value(config.harness))?,
+            sandbox: name(serde_json::to_value(config.sandbox))?,
+            access: name(serde_json::to_value(config.access))?,
+        })
+    }
+
+    /// One call of the engine's local protocol. What it refuses with is
+    /// said in Pill's name ([`crate::brand`]).
+    pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        self.client
+            .call(method, params)
+            .await
+            .map_err(|err| anyhow::anyhow!("{method}: {}", crate::brand::pill_brand_text(&err.to_string())))
+    }
+
+    /// One stream of the engine's local protocol. Dropping it ends the
+    /// stream on the engine at once, along with what the engine holds for it
+    /// (a watched transcript keeps the chat's document open while watched).
+    pub async fn watch(&self, method: &str, params: Value) -> anyhow::Result<zeron_rpc::RpcSubscription> {
+        self.client
+            .subscribe_scoped(method, params)
+            .await
+            .map_err(|err| anyhow::anyhow!("{method}: {}", crate::brand::pill_brand_text(&err.to_string())))
+    }
+
+    /// The folder the engine keeps its run journals in (`<chat>.jsonl` and
+    /// the markers beside it), for the node's retention sweep
+    /// ([`crate::retention`]) to look over without knowing the engine's
+    /// profile layout.
+    pub fn journals_dir(&self) -> std::path::PathBuf {
+        self.journals.clone()
+    }
+
+    /// Remove a chat from the engine for good: its row, its doc and its run
+    /// journal with the markers beside it, as the engine's own delete does
+    /// (without reaching other chats). For a thread that was removed. A step
+    /// that fails is said and the others still run.
+    pub fn delete_chat(&self, chat: &str) {
+        let core = self.runtime.core();
+        if let Err(err) = core.workspace.delete_chat(chat) {
+            tracing::warn!(%chat, error = %err, "a removed thread's chat could not be deleted from the engine");
+        }
+        core.doc_host.purge_chat(chat);
+        core.sessions.discard_journal(chat);
+    }
+
+    /// The session of its harness a thread's next run resumes, as the
+    /// engine keeps it on the chat's row: none when it keeps none (or the
+    /// "do not resume" mark).
+    pub fn resume_session(&self, chat: &str) -> Option<String> {
+        self.runtime.core().workspace.chat_harness_session(chat).map(|stored| stored.session_id).filter(|id| !id.is_empty())
+    }
+
+    /// Remove a chat's run journal and its markers, through the engine,
+    /// which lets go of the file it may hold open for it first: an append
+    /// after this starts a new file instead of writing into a removed one.
+    pub fn discard_journal(&self, chat: &str) {
+        self.runtime.core().sessions.discard_journal(chat);
+    }
+
+    /// Drop the engine's own copy of a chat's conversation (its document:
+    /// every message, and each tool call's input and output summary), as
+    /// [`Self::delete_chat`] does, while the chat's row stays: for a
+    /// thread whose words of a retention-bound integration must go
+    /// (`crate::retention::purge_sessions`). Its next run starts from an
+    /// empty document, so the engine never replays the old conversation
+    /// into the fresh session. Only for an idle chat: its queue is empty.
+    pub fn purge_chat_doc(&self, chat: &str) {
+        self.runtime.core().doc_host.purge_chat(chat);
+    }
+
+    /// Drop a chat's doc (with `include_subagents`, its sub-agents' docs,
+    /// `{chat}--sub--*`, too) from the engine's memory and its docs store,
+    /// only while nothing works on it: never the engine's own docs, a doc
+    /// with sync work kept, or one open and pinned
+    /// (`zeron_engine::DocHost::purge_chat_doc_if_idle`). The chat's row
+    /// and the harness session its next run resumes stay in the registry.
+    /// Whether it was dropped; a failure is said and counts as not.
+    pub fn purge_chat_doc_if_idle(&self, doc: &str, include_subagents: bool) -> bool {
+        self.runtime.core().doc_host.purge_chat_doc_if_idle(doc, include_subagents).unwrap_or_else(|err| {
+            tracing::warn!(%doc, error = %err, "an idle chat's doc could not be purged");
+            false
+        })
+    }
+
+    /// Every doc the engine's docs store keeps, with its bytes (snapshot and
+    /// deltas), read without reading any doc's blob.
+    pub fn doc_sizes(&self) -> anyhow::Result<Vec<(String, u64)>> {
+        let sizes = self.runtime.core().doc_host.store().list_snapshot_sizes()?;
+        Ok(sizes.into_iter().map(|meta| (meta.doc_id, meta.bytes)).collect())
+    }
+
+    /// When the doc was last saved whole, in ms; none without one, or when
+    /// that cannot be read.
+    pub fn doc_saved_at(&self, doc: &str) -> Option<i64> {
+        self.runtime.core().doc_host.store().snapshot_saved_at(doc).unwrap_or_else(|err| {
+            tracing::warn!(%doc, error = %err, "a doc's last save could not be read");
+            None
+        })
+    }
+
+    /// Whether the doc (and its sub-agents' docs) has sync work kept on
+    /// disk; one that cannot be told has.
+    pub fn doc_pending_sync(&self, doc: &str, include_subagents: bool) -> bool {
+        self.runtime.core().doc_host.store().has_pending_sync_work(doc, include_subagents).unwrap_or(true)
+    }
+
+    /// The docs store's upkeep
+    /// (`zeron_sync::DocsStore::maintain_incremental_with`): the pages it
+    /// gave back to the disk. A file from before is converted (a VACUUM
+    /// that holds the store whole) only with `allow_conversion`. Blocking.
+    pub fn maintain_docs_store(&self, allow_conversion: bool) -> anyhow::Result<u64> {
+        Ok(self.runtime.core().doc_host.store().maintain_incremental_with(allow_conversion)?)
+    }
+
+    /// Whether any chat has a turn under way in the engine now.
+    pub fn any_active(&self) -> bool {
+        self.runtime.core().sessions.any_active()
+    }
+
+    /// The number of the last event of `chat`'s run journal on disk:
+    /// `Some(None)` when it has no journal file (or an empty one), `None`
+    /// when that cannot be told (a name that is not one file's, a file that
+    /// cannot be read). Read from the file's end, without the engine's
+    /// handles: what the retention sweep and a thread's follower ask, to
+    /// tell a journal that was removed or begun again.
+    pub fn journal_tail(&self, chat: &str) -> Option<Option<u64>> {
+        journal_tail_in(&self.journals, chat)
+    }
+
+    /// Antigravity's optional MCP servers `names` no longer cool down
+    /// engine-wide (#36562 R1-N2): servers reached through the hub whose
+    /// `initialize` went unanswered only because the line to it silently
+    /// dropped, cleared once the hub welcomes the node again.
+    pub fn clear_mcp_cooldowns(&self, names: &[String]) {
+        self.runtime.core().sessions.clear_mcp_cooldowns(names);
+    }
+
+    /// Keep `chat`'s run journal in memory alone: a system job's, whose
+    /// input and output never reach disk and which the engine never brings
+    /// back after a crash.
+    pub fn keep_journal_in_memory(&self, chat: &str) {
+        self.runtime.core().sessions.keep_journal_in_memory(chat);
+    }
+
+    /// The engine's chats whose folder is in `dir`: what system jobs of an
+    /// earlier run of the node left, where `dir` is theirs.
+    pub fn chats_in(&self, dir: &std::path::Path) -> Vec<String> {
+        let chats = self.runtime.core().workspace.read_chats().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the engine's chats could not be read");
+            Vec::new()
+        });
+        chats.into_iter().filter(|chat| chat.cwd.as_deref().is_some_and(|cwd| std::path::Path::new(cwd).starts_with(dir))).map(|chat| chat.id).collect()
+    }
+
+    /// A thread's run journal after `after`, then as it grows.
+    pub fn journal(&self, chat: &str, after: u64) -> anyhow::Result<Journal> {
+        let sessions = self.runtime.core().sessions.clone();
+        let (replay, live) = sessions.subscribe(chat, after)?;
+        Ok(Journal {
+            chat: chat.to_owned(),
+            sessions,
+            replay: replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect(),
+            live: Some(live),
+            last: after,
+        })
+    }
+
+    /// Whether the engine keeps a live event channel for `chat` (one a
+    /// [`Journal`] or a run reads): for tests of what lets one go.
+    #[doc(hidden)]
+    pub fn has_journal_hub(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.has_hub(chat)
+    }
+
+    /// When the engine last saw a turn of the thread complete, in
+    /// milliseconds since 1970. `None` when its last turn did not complete,
+    /// or one runs now.
+    pub fn completed_turn_at(&self, chat: &str) -> Option<i64> {
+        self.runtime
+            .core()
+            .sessions
+            .session_status(chat)
+            .and_then(|session| session.last_turn_outcome)
+            .filter(|outcome| outcome.status == zeron_proto::DoneStatus::Completed)
+            .map(|outcome| outcome.finished_at.timestamp_millis())
+    }
+
+    /// Whether the thread has a live agent process.
+    pub fn has_process(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.has_run(chat)
+    }
+
+    /// Whether a turn is running in the thread.
+    pub fn turn_running(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.turn_in_flight(chat)
+    }
+
+    /// When the turn now running in a thread began, in milliseconds since
+    /// 1970. `None` when none is running.
+    pub fn turn_began(&self, chat: &str) -> Option<i64> {
+        self.runtime.core().sessions.turn_started_ms(chat)
+    }
+
+    /// Whether a harness takes a message in the middle of a turn, between
+    /// two of its steps. The others take one only between turns, and the
+    /// engine itself keeps a message for them until the turn ends.
+    pub fn reads_between_steps(&self, harness: &str) -> bool {
+        serde_json::from_value::<zeron_engine::HarnessId>(Value::String(harness.to_owned()))
+            .is_ok_and(|id| self.runtime.core().sessions.steers_mid_turn(id))
+    }
+
+    /// Whether a message given to a thread now would stop the action its
+    /// turn is in the middle of. For some harnesses the engine gives a
+    /// message at once by stopping the turn where it stands and beginning
+    /// another with the message (`steer_now` in `crates/engine/src/sessions.rs`).
+    pub fn steer_would_stop(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.steer_stops_tool(chat)
+    }
+
+    /// What the thread's harness says it still runs that is no part of a
+    /// running turn: commands and shells left in the background. Each with
+    /// the harness's id for it, its command and when it was first seen.
+    pub fn left_running(&self, chat: &str) -> Vec<LeftRunning> {
+        self.runtime
+            .core()
+            .sessions
+            .session_status(chat)
+            .map(|session| {
+                session
+                    .background_tasks
+                    .iter()
+                    .map(|task| LeftRunning { id: task.id.clone(), command: task.command.clone(), since: task.started_at.timestamp_millis() })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Ask the thread's harness to stop one of the things it left running.
+    /// False when the harness no longer lists it.
+    pub fn stop_left_running(&self, chat: &str, id: &str) -> bool {
+        self.runtime.core().sessions.stop_background_task(chat, id)
+    }
+
+    /// Keep the chat's session warm between turns at the hub's tier, or not
+    /// (`StartTurn::keep_warm`; `Off` when the thread ends): pinned, it is
+    /// out of the engine's regular idle cap and in a small pool of its own
+    /// with a longer idle window, the owner's assistant (`Primary`) last to
+    /// go from it.
+    pub fn set_keep_warm(&self, chat: &str, tier: pill_proto::wire::KeepWarm) {
+        self.runtime.core().sessions.set_keep_warm(chat, engine_keep_warm(tier));
+    }
+
+    /// The chat's keep-warm tier in the engine, as last set.
+    pub fn keeps_warm(&self, chat: &str) -> zeron_engine::KeepWarm {
+        self.runtime.core().sessions.keeps_warm(chat)
+    }
+
+    /// Rank the chat's regular parked session for the engine's idle cap and
+    /// idle reaper at the hub's word (`StartTurn::idle_priority`, from
+    /// `Thread::idle_priority`; `Normal` when the thread ends): `Low`
+    /// (background work: workers, helpers, hidden hub threads, archived
+    /// threads, unlisted routine runs, agent-opened discussions the member
+    /// has not taken up) goes before any `Normal` one (an open Discussion),
+    /// under the regular cap and under memory pressure alike, and is reaped
+    /// 60 s after its turn ends (`PILL_NODE_BACKGROUND_IDLE_MS`) instead of
+    /// the regular window.
+    pub fn set_idle_priority(&self, chat: &str, priority: pill_proto::wire::IdlePriority) {
+        self.runtime.core().sessions.set_idle_priority(chat, engine_idle_priority(priority));
+    }
+
+    /// [`Engine::set_keep_warm`] and [`Engine::set_idle_priority`] as a turn
+    /// of the chat starts: both taken at once, no session asked to go (the
+    /// chat about to run never starts cold for its own re-ranking).
+    pub fn set_turn_warmth(
+        &self,
+        chat: &str,
+        tier: pill_proto::wire::KeepWarm,
+        priority: pill_proto::wire::IdlePriority,
+    ) {
+        self.runtime.core().sessions.set_turn_warmth(chat, engine_keep_warm(tier), engine_idle_priority(priority));
+    }
+
+    /// Memory relief after an out-of-memory kill (HC-R2): asks up to
+    /// [`MEMORY_RELIEF_MOST`] idle warm sessions (no turn running, never
+    /// `spare`, never the primary one, the lowest idle priority first) to
+    /// go now; one that still holds work declines. Returns how many were
+    /// asked.
+    pub fn relieve_memory(&self, spare: &str) -> usize {
+        self.runtime.core().sessions.relieve_memory_pressure(spare, MEMORY_RELIEF_MOST).len()
+    }
+
+    /// The chat's idle priority in the engine, as last set.
+    pub fn idle_priority(&self, chat: &str) -> zeron_engine::IdlePriority {
+        self.runtime.core().sessions.idle_priority(chat)
+    }
+
+    /// Whether the thread's harness says it has work going in the
+    /// background of any kind, agents of its own included.
+    pub fn holds_work(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.holds_background_work(chat)
+    }
+
+    /// Whether the thread's harness holds work outside a turn that asks the
+    /// model with the thread's token: agents of its own in the background,
+    /// or a wake turn that is due. Commands and shells left running alone
+    /// never count: they need no model, so they keep no token served.
+    pub fn holds_model_work(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.holds_background_model_work(chat)
+    }
+
+    /// Wakes whenever the thread's run state, or whether its harness holds
+    /// model work ([`Self::holds_model_work`]), may have changed: read them
+    /// again then, at once, rather than at the next poll (a wake turn's first
+    /// request must find the hub keeping its token open).
+    pub fn watch_state(&self, chat: &str) -> tokio::sync::watch::Receiver<u64> {
+        self.runtime.core().sessions.watch_chat_state(chat)
+    }
+
+    /// Stop the turn that is running in a thread. A harness that can stop a
+    /// turn where it stands keeps its process and whatever it left running
+    /// in the background; for the others the engine ends the process, and
+    /// the next turn starts a new one from the thread's own record. The
+    /// engine's local protocol has only the second kind of stop.
+    pub async fn stop_turn(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.runtime.core().sessions.stop_turn(chat).await?)
+    }
+
+    /// Give a thread just made in the engine the session its harness goes on
+    /// from: `session` is the harness's own id for it, `folder` the folder
+    /// the session worked in. The engine keeps one such session for each
+    /// thread and gives it to the harness at every run started in that
+    /// folder, so the thread must work there. Written to the thread's row
+    /// alone, where the engine looks for a thread it has nothing live of: a
+    /// fresh start already asked of the thread's chat ([`Self::start_fresh`])
+    /// stands.
+    pub fn seed_resume(&self, chat: &str, session: &str, folder: &str, harness: &str) -> anyhow::Result<()> {
+        let harness = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        self.runtime.core().workspace.set_chat_harness_session(chat, session, folder, Some(harness));
+        Ok(())
+    }
+
+    /// Make a thread's next turn go on from the session its harness left,
+    /// back from a detour in another harness, whatever the engine holds of
+    /// the thread since ([`zeron_engine::SessionsEngine::resume_from`]). The
+    /// prompt of `message`, the turn's, may tell only what came since: the
+    /// turn fails where that session is gone, whether the provider says so
+    /// or the harness starts another by itself. False, with nothing changed,
+    /// where it is known gone already: the thread is to start afresh.
+    pub fn resume_from(&self, chat: &str, session: &str, folder: &str, harness: &str, message: &str) -> anyhow::Result<bool> {
+        let harness = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        Ok(self.runtime.core().sessions.resume_from(chat, session, folder, harness, message))
+    }
+
+    /// Whether the hub compiles every history carried into `chat` itself
+    /// (it said [`pill_proto::wire::StartTurn::slot_id`]): the engine then
+    /// never replays its own copy of the conversation into a provider
+    /// session, nor marks a provider switch, on a run or a steer
+    /// ([`zeron_engine::SessionsEngine::set_skip_history_replay`]).
+    pub fn set_skip_history_replay(&self, chat: &str, skip: bool) {
+        self.runtime.core().sessions.set_skip_history_replay(chat, skip);
+    }
+
+    /// Mark `chat` left draining, or taken up again (NH-3,
+    /// [`zeron_engine::SessionsEngine::set_draining`]): its runtime's wake
+    /// turn as its background work ends is cut off, never run.
+    pub fn set_draining(&self, chat: &str, draining: bool) {
+        self.runtime.core().sessions.set_draining(chat, draining);
+    }
+
+    /// Stops the turn running in `chat`, being left draining, where it
+    /// stands, its runtime and background work kept
+    /// ([`zeron_engine::SessionsEngine::stop_draining_turn`]): false when
+    /// none runs or it cannot be stopped in place.
+    pub fn stop_draining_turn(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.stop_draining_turn(chat)
+    }
+
+    /// Whether the engine ended `chat`'s draining run itself once its last
+    /// background work was done ([`zeron_engine::SessionsEngine::take_drain_cut`]):
+    /// the work finished, never a run lost. Said once.
+    pub fn take_drain_cut(&self, chat: &str) -> bool {
+        self.runtime.core().sessions.take_drain_cut(chat)
+    }
+
+    /// What `chat`'s harness still finishes in the background (NH-3): its
+    /// commands left running, and the agents of its own it waits on, each
+    /// by its id and what it runs.
+    pub fn draining_work(&self, chat: &str) -> Vec<pill_proto::wire::DrainedTask> {
+        let Some(session) = self.runtime.core().sessions.session_status(chat) else { return Vec::new() };
+        let mut work: Vec<pill_proto::wire::DrainedTask> = session.background_tasks.iter().map(|task| pill_proto::wire::DrainedTask { id: task.id.clone(), label: task.command.clone() }).collect();
+        for agent in session.waiting.iter().flat_map(|waiting| waiting.on.iter()) {
+            if !work.iter().any(|task| task.id == agent.id) {
+                work.push(pill_proto::wire::DrainedTask { id: agent.id.clone(), label: agent.label.clone() });
+            }
+        }
+        // Agents of its own its runtime counts but names none of.
+        let named = work.len() as u32;
+        if session.running_subagents > 0 && named == 0 {
+            work.push(pill_proto::wire::DrainedTask { id: "agents".into(), label: format!("{} background agent(s)", session.running_subagents) });
+        }
+        if work.is_empty() && self.holds_work(chat) {
+            work.push(pill_proto::wire::DrainedTask { id: "background".into(), label: "background work".into() });
+        }
+        work
+    }
+
+    /// The tail of what a command `chat`'s harness left running has said so
+    /// far, while it still lists it.
+    pub async fn task_output_tail(&self, chat: &str, task: &str) -> Option<String> {
+        self.runtime.core().sessions.background_task_output(chat, task).await.map(|output| output.text)
+    }
+
+    /// Whether a read-only run of `harness` keeps its read-only measure by
+    /// the driver's own means ([`zeron_harness::Harness::holds_read_only`]);
+    /// false for a harness the engine does not have.
+    pub fn holds_read_only(&self, harness: &str) -> bool {
+        zeron_engine::HarnessId::from_slug(harness).is_some_and(|id| self.runtime.core().registry.resolve(id).is_ok_and(|h| zeron_harness::Harness::holds_read_only(h.as_ref())))
+    }
+
+    /// Make a thread's next run start a fresh session of its harness in
+    /// `folder`: the session it ran in is not resumed. End its processes
+    /// first. For a thread that runs again from an edited message, or that is handed to
+    /// another harness.
+    pub fn start_fresh(&self, chat: &str, folder: &str, harness: &str) -> anyhow::Result<()> {
+        let harness = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        self.runtime.core().sessions.start_fresh(chat, folder, harness);
+        Ok(())
+    }
+
+    /// Whether a turn of `harness` can start in this engine: the engine knows
+    /// the harness, it is on this machine (an ACP agent is only once its
+    /// adapter is added), and it resolves. Refused with why. Without this, a
+    /// run of a harness the engine has not got is taken, and then dropped by
+    /// the engine with no turn ever begun or ended.
+    pub fn can_run(&self, harness: &str) -> anyhow::Result<()> {
+        let id = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        let registry = &self.runtime.core().registry;
+        anyhow::ensure!(registry.is_registered(id), "the harness {harness} is not on this node: it is not installed or not added to the engine");
+        registry.resolve(id).map(|_| ()).map_err(|err| anyhow::anyhow!("the harness {harness} cannot run on this node: {err}"))
+    }
+
+    /// A host's bare system job run on `harness` with no chat of the
+    /// engine's ([`zeron_engine::BareRun`]): `key` is the node's own id for
+    /// the job, which its run hook reads in place of a chat id.
+    pub async fn run_bare(&self, harness: &str, key: &str, request: zeron_proto::RunRequest) -> anyhow::Result<zeron_engine::BareRun> {
+        let id = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        self.runtime.core().sessions.run_bare(id, key, request).await.map_err(|err| anyhow::anyhow!("{err}"))
+    }
+
+    /// A bare system job's harness started ahead of its input, as
+    /// [`Engine::run_bare`] would run it; `None` where the harness keeps no
+    /// standby.
+    pub async fn open_bare_standby(&self, harness: &str, key: &str, request: zeron_proto::RunRequest) -> anyhow::Result<Option<zeron_engine::BareStandby>> {
+        let id = zeron_engine::HarnessId::from_slug(harness).ok_or_else(|| anyhow::anyhow!("the engine knows no harness {harness}"))?;
+        self.runtime.core().sessions.open_bare_standby(id, key, request).await.map_err(|err| anyhow::anyhow!("{err}"))
+    }
+
+    /// Whether an update of `harness` is accepted and not yet done: its runs
+    /// wait for it.
+    pub fn update_pending(&self, harness: &str) -> bool {
+        zeron_engine::HarnessId::from_slug(harness).is_some_and(|id| self.runtime.core().registry.update_pending(id))
+    }
+
+    /// Each harness whose update is accepted from now on, as it is.
+    pub fn updates_begun(&self) -> tokio::sync::broadcast::Receiver<zeron_engine::HarnessId> {
+        self.runtime.core().registry.updates_begun()
+    }
+
+    /// The executable `harness`'s runs start, resolved (an update that
+    /// swaps the CLI changes it), where the engine has one.
+    pub fn cli_path(&self, harness: &str) -> Option<std::path::PathBuf> {
+        let id = zeron_engine::HarnessId::from_slug(harness)?;
+        let path = self.runtime.core().registry.resolve(id).ok()?.executable_path()?;
+        Some(std::fs::canonicalize(&path).unwrap_or(path))
+    }
+
+    /// What the engine made of a command queued for a thread: `None` while
+    /// it has not been taken up yet (or the engine shows no such command),
+    /// else the verdict on it.
+    pub fn command_outcome(&self, chat: &str, command: &str) -> anyhow::Result<Option<RunTaken>> {
+        let handle = self.runtime.core().doc_host.open_local(chat)?;
+        let commands = handle.doc().read_commands()?;
+        Ok(commands.into_iter().find(|entry| entry.id == command).and_then(|entry| verdict(entry.status, entry.resolution)))
+    }
+
+    /// Take out of the engine's queue for a thread every row whose id `take`
+    /// picks, under the lock every delivery of the queue takes: none of them
+    /// begins a turn after this returns. The ids taken, in queue order.
+    pub async fn drop_queued(&self, chat: &str, take: impl Fn(&str) -> bool) -> anyhow::Result<Vec<String>> {
+        let taken = self.runtime.core().doc_host.drop_queued_where(chat, |row| take(&row.id)).await?;
+        Ok(taken.into_iter().map(|row| row.id).collect())
+    }
+
+    /// Wait, at most `within`, until the engine has taken up the run queued
+    /// as `command`. A run it refused (its harness could not be resolved, its
+    /// session not started, its prompt not sent) is [`RunTaken::Refused`]
+    /// with the engine's reason: the turn never began, and nothing will end
+    /// it. One still waiting after `within` (held behind a running turn, or
+    /// slow to start) is [`RunTaken::Pending`]: whoever asked watches it on.
+    /// A `within` of zero does not look at all.
+    pub async fn run_taken(&self, chat: &str, command: &str, within: Duration) -> RunTaken {
+        self.run_taken_until(chat, command, within, &mut crate::staging::Stopped::never()).await
+    }
+
+    /// [`Self::run_taken`], given up on the moment its thread is stopped
+    /// (`stopped`): the wait holds the thread's line, and the stop waits in
+    /// that line behind it. Given up on, it is [`RunTaken::Pending`], as one
+    /// whose `within` ran out: whoever asked watches it on.
+    pub async fn run_taken_until(&self, chat: &str, command: &str, within: Duration, stopped: &mut crate::staging::Stopped) -> RunTaken {
+        if within.is_zero() {
+            return RunTaken::Pending;
+        }
+        let taken = poll_taken(|| self.command_outcome(chat, command), within, stopped).await;
+        match &taken {
+            Polled::Stopped => tracing::info!(chat, command, "the thread was stopped while the engine had not taken up a run: it is watched on"),
+            Polled::Late => tracing::info!(chat, command, "the engine has not taken up a run yet: it is watched on"),
+            Polled::Unread(err) => tracing::warn!(chat, command, error = %err, "what the engine made of a run could not be read: taken as begun"),
+            Polled::Said(_) => {}
+        }
+        taken.into()
+    }
+
+    /// A stop of the thread came while the run queued as `command` (for
+    /// message `message`) was still waiting for the engine: if it still is,
+    /// the engine is told to drop it when it gets to it, so the stopped work
+    /// never begins after the stop. True when it was still waiting.
+    pub fn cancel_waiting_run(&self, chat: &str, command: &str, message: &str) -> bool {
+        if !matches!(self.command_outcome(chat, command), Ok(None)) {
+            return false;
+        }
+        self.runtime.core().sessions.cancel_sent_messages(chat, vec![message.to_owned()]);
+        true
+    }
+
+    /// End a thread's processes. The thread stays. What they held open with
+    /// the node goes with them ([`RunHook::processes_ended`]): a harness
+    /// killed this way never says it is done with its tool sessions.
+    pub async fn end_processes(&self, chat: &str) -> anyhow::Result<bool> {
+        let since = std::time::Instant::now();
+        let ended = self.runtime.core().sessions.terminate(chat).await?;
+        self.hook.processes_ended(chat, since);
+        Ok(ended)
+    }
+
+    /// Stop every run and save. About a second for each live thread. A turn
+    /// this cuts stays cut: the engine is told not to begin it again by
+    /// itself at its next start.
+    pub async fn shutdown(&self) {
+        self.socket.abort();
+        self.refresh.abort();
+        self.runtime.core().sessions.forgo_revival();
+        self.runtime.shutdown().await;
+    }
+
+    /// [`Engine::shutdown`], all of it within `budget` (DUR-1): what does
+    /// not end in time is let go, named in the log, for a process that is
+    /// about to end ([`zeron_engine::EngineRuntime::shutdown_within`]).
+    pub async fn shutdown_within(&self, budget: Duration) {
+        self.socket.abort();
+        self.refresh.abort();
+        self.runtime.core().sessions.forgo_revival();
+        self.runtime.shutdown_within(budget).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Standalone terminals: the engine's PTYs, in Pill's own types
+// ---------------------------------------------------------------------------
+
+/// A standalone terminal's PTY as the engine opened it
+/// ([`Engine::open_terminal`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedTerminal {
+    pub id: String,
+    /// The folder its shell started in.
+    pub cwd: String,
+    /// The shell's name (`zsh`, `bash`).
+    pub shell: String,
+    /// The engine answers the terminal's own queries beside the PTY.
+    pub host_replies: bool,
+}
+
+/// One thing a terminal said ([`TerminalStream`]): output, numbered from 1,
+/// in base64, or its shell's exit (its last).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PtyEvent {
+    Data { seq: u64, data_b64: String },
+    Exit { seq: u64, exit_code: i32, signal: Option<String> },
+}
+
+impl PtyEvent {
+    pub fn seq(&self) -> u64 {
+        match self {
+            PtyEvent::Data { seq, .. } | PtyEvent::Exit { seq, .. } => *seq,
+        }
+    }
+}
+
+fn pty_event(event: zeron_proto::TerminalEvent) -> PtyEvent {
+    match event {
+        zeron_proto::TerminalEvent::Data { seq, data } => PtyEvent::Data { seq, data_b64: data },
+        zeron_proto::TerminalEvent::Exit { seq, exit_code, signal } => PtyEvent::Exit { seq, exit_code, signal },
+    }
+}
+
+/// A terminal's output, from the engine's window of it and then live
+/// ([`Engine::subscribe_terminal`]). Ends after its exit, or when the
+/// terminal is closed; dropping it leaves the shell running.
+pub struct TerminalStream {
+    rx: tokio::sync::mpsc::UnboundedReceiver<zeron_proto::TerminalEvent>,
+}
+
+impl TerminalStream {
+    /// The next event, waiting for it; none once the stream has ended.
+    pub async fn next(&mut self) -> Option<PtyEvent> {
+        self.rx.recv().await.map(pty_event)
+    }
+
+    /// Every event that waits now, without waiting: the window's replay
+    /// when taken at once.
+    pub fn drain(&mut self) -> Vec<PtyEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.rx.try_recv() {
+            events.push(pty_event(event));
+        }
+        events
+    }
+}
+
+/// How a terminal stands ([`Engine::terminal_status`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PtyStatus {
+    /// A program other than its shell is in its foreground.
+    pub busy: bool,
+    pub exited: bool,
+    /// That program's process (Unix), when there is one.
+    pub foreground: Option<u32>,
+}
+
+/// What the engine refused with, in Pill's name.
+fn terminal_error(err: zeron_engine::EngineError) -> String {
+    crate::brand::pill_brand_text(&err.to_string())
+}
+
+impl Engine {
+    /// A login shell (`shell`, or the machine's own) on a new PTY in `cwd`,
+    /// `cols` × `rows`. It runs until [`Engine::close_terminal`], its exit,
+    /// or the engine's end: no viewer need be attached.
+    pub fn open_terminal(&self, cwd: &str, cols: u16, rows: u16, shell: Option<&str>) -> Result<OpenedTerminal, String> {
+        let environment = std::collections::HashMap::from([("TERM_PROGRAM".to_owned(), "Pill".to_owned())]);
+        let opened = self.runtime.core().terminals.open_with_shell_and_environment(cwd, cols, rows, shell, &environment).map_err(terminal_error)?;
+        Ok(OpenedTerminal { id: opened.id, cwd: opened.cwd, shell: opened.shell, host_replies: opened.host_replies })
+    }
+
+    /// The terminal's output after `after_seq` (all the engine holds when
+    /// none), then live. The engine answers the terminal's queries itself
+    /// (`answers_itself` false): no viewer of it ever does.
+    pub fn subscribe_terminal(&self, id: &str, after_seq: Option<u64>) -> Result<TerminalStream, String> {
+        let rx = self.runtime.core().terminals.subscribe_viewer(id, after_seq, false).map_err(terminal_error)?;
+        Ok(TerminalStream { rx })
+    }
+
+    /// Input a viewer numbered: written once, however often it comes (true
+    /// when written now). Blocks while the PTY takes no more input: called
+    /// off the async workers.
+    pub fn write_terminal_sequenced(&self, id: &str, viewer: &str, seq: u64, bytes: &[u8]) -> Result<bool, String> {
+        self.runtime.core().terminals.write_sequenced(id, viewer, seq, bytes).map_err(terminal_error)
+    }
+
+    pub fn resize_terminal(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        self.runtime.core().terminals.resize(id, cols, rows).map_err(terminal_error)
+    }
+
+    pub fn terminal_status(&self, id: &str) -> Result<PtyStatus, String> {
+        let terminals = &self.runtime.core().terminals;
+        let status = terminals.status(id).map_err(terminal_error)?;
+        let foreground = if status.busy { terminals.foreground_process(id).map_err(terminal_error)? } else { None };
+        Ok(PtyStatus { busy: status.busy, exited: status.exited, foreground })
+    }
+
+    /// End the shell and let go of its output.
+    pub fn close_terminal(&self, id: &str) -> Result<(), String> {
+        self.runtime.core().terminals.close(id).map_err(terminal_error)
+    }
+}
+
+/// A thread's chat as the engine holds its config ([`Engine::chat_access`]):
+/// the harness a run it builds from the chat (a steer that begins a turn)
+/// starts in, and the sandbox and access its runs go under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldChat {
+    pub harness: String,
+    pub sandbox: String,
+    pub access: String,
+}
+
+/// How a wait for the engine to take up a run ended ([`poll_taken`]).
+#[derive(Debug)]
+enum Polled {
+    /// The engine said what it made of it.
+    Said(RunTaken),
+    /// Not taken up within the time given.
+    Late,
+    /// Its thread was stopped first.
+    Stopped,
+    /// What the engine made of it could not be read.
+    Unread(anyhow::Error),
+}
+
+impl From<Polled> for RunTaken {
+    fn from(polled: Polled) -> Self {
+        match polled {
+            Polled::Said(taken) => taken,
+            Polled::Late | Polled::Stopped => RunTaken::Pending,
+            Polled::Unread(_) => RunTaken::Taken,
+        }
+    }
+}
+
+/// How often a wait for the engine to take up a run looks.
+const TAKEN_LOOKED_EVERY: Duration = Duration::from_millis(50);
+
+/// Look (`look`) every [`TAKEN_LOOKED_EVERY`] until the engine says what it
+/// made of a run, `within` runs out, or its thread is stopped (`stopped`):
+/// a stop ends the wait at once, not at the next look. A `within` of zero
+/// does not look at all.
+async fn poll_taken(mut look: impl FnMut() -> anyhow::Result<Option<RunTaken>>, within: Duration, stopped: &mut crate::staging::Stopped) -> Polled {
+    if within.is_zero() {
+        return Polled::Late;
+    }
+    let by = tokio::time::Instant::now() + within;
+    loop {
+        match look() {
+            Ok(Some(taken)) => return Polled::Said(taken),
+            Ok(None) => {}
+            Err(err) => return Polled::Unread(err),
+        }
+        if stopped.is_stopped() {
+            return Polled::Stopped;
+        }
+        if tokio::time::Instant::now() >= by {
+            return Polled::Late;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(TAKEN_LOOKED_EVERY) => {}
+            () = stopped.wait() => return Polled::Stopped,
+        }
+    }
+}
+
+/// [`Engine::journal_tail`] for the journals in `journals`.
+pub fn journal_tail_in(journals: &std::path::Path, chat: &str) -> Option<Option<u64>> {
+    if chat.is_empty() || !chat.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return None;
+    }
+    match journals.join(format!("{chat}.jsonl")).symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+        Ok(meta) if !meta.is_file() => return None,
+        Ok(_) => {}
+    }
+    let journal = zeron_engine::RunJournal::open(journals).ok()?;
+    journal.last_event(chat).ok().map(|last| last.map(|(seq, _)| seq))
+}
+
+/// Removes the journals (and their marks) of `chats`, before the engine is
+/// put together.
+fn forget_journals(journals: &std::path::Path, chats: &[String]) {
+    if chats.is_empty() {
+        return;
+    }
+    let journal = match zeron_engine::RunJournal::open(journals) {
+        Ok(journal) => journal,
+        Err(err) => {
+            tracing::warn!(error = %err, "the engine's journals could not be opened: an earlier system job's may be left");
+            return;
+        }
+    };
+    for chat in chats {
+        if let Err(err) = journal.discard(chat) {
+            tracing::warn!(%chat, error = %err, "an earlier system job's journal could not be removed");
+        }
+    }
+}
+
+/// A turn that a crash or a stop of the node cut is not begun again by the
+/// engine: whether it runs again is the hub's to say, through its queue like
+/// any turn. Left alone, the engine brings such a turn back at its next
+/// start. It does not when a person had stopped the turn, and it keeps that
+/// as a mark beside the thread's journal. So every thread whose journal ends
+/// in the middle of a turn, and every thread a stop marked for bringing
+/// back, is given that mark before the engine is put together. The engine
+/// then closes each as interrupted, says why, and starts nothing.
+///
+/// Gives how many threads were marked.
+fn keep_cut_turns_cut(journals: &std::path::Path) -> usize {
+    let journal = match zeron_engine::RunJournal::open(journals) {
+        Ok(journal) => journal,
+        Err(err) => {
+            tracing::warn!(error = %err, "the engine's journals could not be opened: a cut turn may be begun again by the engine");
+            return 0;
+        }
+    };
+    let mut cut: Vec<String> = match journal.stale_sessions() {
+        Ok(cut) => cut,
+        Err(err) => {
+            tracing::warn!(error = %err, "the engine's journals could not be read: a cut turn may be begun again by the engine");
+            Vec::new()
+        }
+    };
+    cut.extend(journal.shutdown_interrupts().unwrap_or_default().into_iter().map(|(chat, _)| chat));
+    cut.sort();
+    cut.dedup();
+    for chat in &cut {
+        journal.note_user_stop(chat);
+    }
+    cut.len()
+}
+
+/// How many idle warm sessions memory relief asks to go at once
+/// ([`Engine::relieve_memory`]).
+pub const MEMORY_RELIEF_MOST: usize = 4;
+
+// --- the calls of the local protocol the node uses --------------------------
+
+pub const CALL_CHANGE: &str = methods::MUTATE;
+pub const CALL_COMMAND: &str = methods::QUEUE_COMMAND;
+pub const CALL_HARNESSES: &str = methods::LIST_HARNESSES;
+pub const CALL_INSTALL: &str = methods::INSTALL_HARNESS;
+/// A harness's own sign-in on this machine: started, asked how it stands, called off.
+pub const CALL_SIGN_IN: &str = methods::START_AGENT_LOGIN;
+pub const CALL_SIGN_IN_POLL: &str = methods::POLL_AGENT_LOGIN;
+pub const CALL_SIGN_IN_CANCEL: &str = methods::CANCEL_AGENT_LOGIN;
+/// What a checkout changed: since a chat's turn began, against a branch's base, or all not committed.
+pub const CALL_CHECKOUT_DIFF: &str = methods::GET_CHECKOUT_DIFF;
+pub const CALL_UPDATE_POLICY: &str = methods::SET_HARNESS_UPDATE_POLICY;
+/// Marks a chat's background tasks waited on (or not), so its thread shows Waiting until they end.
+pub const CALL_AWAIT_BACKGROUND: &str = methods::AWAIT_BACKGROUND;
+pub const WATCH_TRANSCRIPT: &str = methods::WATCH_DOC_MESSAGES;
+pub const WATCH_THREADS: &str = methods::WATCH_CHATS;
+pub const WATCH_SESSIONS: &str = methods::WATCH_SESSIONS;
+pub const WATCH_HARNESS_VERSIONS: &str = methods::WATCH_HARNESS_UPDATES;
+
+// --- the run journal ---------------------------------------------------------
+
+/// A thread's run journal: every event of its agent in order, each with the
+/// engine's own number. It holds no message a person or another thread sent.
+pub struct Journal {
+    chat: String,
+    sessions: zeron_engine::SessionsEngine,
+    replay: VecDeque<(u64, Value)>,
+    /// Always `Some` while the journal lives; taken on drop, so the engine's
+    /// per-chat channel has one reader fewer before it is asked to let go.
+    live: Option<broadcast::Receiver<zeron_engine::JournaledEvent>>,
+    last: u64,
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // Fields drop after this body: release the reader first, or the
+        // engine would still count it and keep the chat's channel.
+        drop(self.live.take());
+        self.sessions.prune_idle_hub(&self.chat);
+    }
+}
+
+impl Journal {
+    /// Pass over the events at the head of what was already written when
+    /// this journal was opened, for as long as `skip` holds of each, and
+    /// stop at the first it does not: none past it, and nothing that comes
+    /// live. The number of the last one passed over, if any.
+    pub fn pass_over_leading(&mut self, skip: impl Fn(&Value) -> bool) -> Option<u64> {
+        pass_over_leading(&mut self.replay, &mut self.last, skip)
+    }
+
+    /// Whether all that was already written when this journal was opened (or
+    /// read again, after falling behind) has been read.
+    pub fn caught_up(&self) -> bool {
+        caught_up(&self.replay, self.last)
+    }
+
+    /// Where a fresh session the transcript says began now belongs among
+    /// the events still to be read of what was already written, or `None`
+    /// once there are none ([`FreshAt`]).
+    pub(crate) fn fresh_at(&self) -> Option<FreshAt> {
+        fresh_at(&self.replay, self.last)
+    }
+
+    /// The next event and its number. `None` when the engine has gone.
+    pub async fn next(&mut self) -> Option<(u64, Value)> {
+        loop {
+            if let Some((seq, event)) = self.replay.pop_front() {
+                if seq > self.last {
+                    self.last = seq;
+                    return Some((seq, event));
+                }
+                continue;
+            }
+            let live = self.live.as_mut()?;
+            match live.recv().await {
+                Ok(event) => {
+                    if event.seq > self.last {
+                        self.last = event.seq;
+                        return Some((event.seq, event_json(&event.event)));
+                    }
+                }
+                // The reader fell behind the engine's buffer. Nothing is
+                // lost: the journal is a file, read again from where we were.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    match self.sessions.subscribe(&self.chat, self.last) {
+                        Ok((replay, live)) => {
+                            self.replay = replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect();
+                            self.live = Some(live);
+                        }
+                        Err(err) => {
+                            tracing::warn!(chat = %self.chat, error = %err, "journal: could not read again after falling behind");
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+}
+
+/// [`Journal::pass_over_leading`] over its replayed events, read from
+/// after `last` (raised to each one passed over).
+pub(crate) fn pass_over_leading(replay: &mut VecDeque<(u64, Value)>, last: &mut u64, skip: impl Fn(&Value) -> bool) -> Option<u64> {
+    let mut passed = None;
+    while let Some((seq, event)) = replay.front() {
+        if *seq <= *last {
+            replay.pop_front();
+            continue;
+        }
+        if !skip(event) {
+            break;
+        }
+        *last = *seq;
+        passed = Some(*seq);
+        replay.pop_front();
+    }
+    passed
+}
+
+/// [`Journal::caught_up`] over its replayed events, read up to `last`.
+pub(crate) fn caught_up(replay: &VecDeque<(u64, Value)>, last: u64) -> bool {
+    replay.back().is_none_or(|(seq, _)| *seq <= last)
+}
+
+/// Where in a journal still being read a fresh session began: the engine
+/// clears its context figure as a run with nothing to resume starts, before
+/// that run's `sessionStarted` is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreshAt {
+    /// Just before this event, the last unread `sessionStarted`.
+    Before(u64),
+    /// After all that was already written: its `sessionStarted` is still to
+    /// come.
+    End,
+}
+
+/// [`Journal::fresh_at`] over its replayed events, read up to `last`.
+pub(crate) fn fresh_at(replay: &VecDeque<(u64, Value)>, last: u64) -> Option<FreshAt> {
+    if caught_up(replay, last) {
+        return None;
+    }
+    let started = replay.iter().rev().take_while(|(seq, _)| *seq > last).find(|(_, event)| event.get("type").and_then(Value::as_str) == Some("sessionStarted"));
+    Some(started.map_or(FreshAt::End, |(seq, _)| FreshAt::Before(*seq)))
+}
+
+fn event_json(event: &zeron_proto::AgentEvent) -> Value {
+    serde_json::to_value(event).unwrap_or(Value::Null)
+}
+
+// --- the run hook ------------------------------------------------------------
+
+/// What the engine puts before a prompt it carries the conversation so far
+/// in, for a fresh session ([`zeron_engine`]'s history replay):
+/// `<conversation>`, the messages as a JSON array (on one line as written;
+/// a link's payload decoded before `prepare` may break it), then
+/// `</conversation>` and the prompt as it was.
+const CARRIED_OPEN: &str = "<conversation>\n";
+const CARRIED_CLOSE: &str = "\n</conversation>\n\n";
+
+/// Where a prompt that carries the conversation so far before it opens
+/// that block and where the prompt as it was begins (the byte after the
+/// block's close), or None for one that carries none: the block opens on a
+/// JSON array and runs to its close, newlines inside it or not.
+fn carried_end(prompt: &str) -> Option<(usize, usize)> {
+    let open = prompt.find(CARRIED_OPEN)?;
+    let body = open + CARRIED_OPEN.len();
+    if !prompt[body..].starts_with('[') {
+        return None;
+    }
+    let close = body + prompt[body..].find(CARRIED_CLOSE)?;
+    Some((open, close + CARRIED_CLOSE.len()))
+}
+
+/// What says the tools' `note` in a prompt: its first line, then the start
+/// of its second (a schema's bullet, ``- ` ``), at the start of a
+/// paragraph. A message that quotes only its first line, or quotes it
+/// mid-paragraph, does not say it.
+fn lazy_note_anchor(note: &str) -> String {
+    let mut lines = note.lines();
+    let first = lines.next().unwrap_or_default().trim_end();
+    match lines.next() {
+        Some(second) => format!("{first}\n{}", second.chars().take(3).collect::<String>()),
+        None => first.to_owned(),
+    }
+}
+
+/// Whether `text` holds `anchor` at the start of a paragraph: at its start
+/// or after a blank line.
+fn says_at_paragraph(text: &str, anchor: &str) -> bool {
+    text.match_indices(anchor).any(|(at, _)| at == 0 || text[..at].ends_with("\n\n"))
+}
+
+/// Whether `prompt` says the tools' `note` outside any conversation the
+/// engine carries in it ([`lazy_note_anchor`] at a paragraph's start), so
+/// one the node's turn put there is found, and a copy quoted in the
+/// carried history (clipped, or not), or a first line quoted in a message,
+/// is not.
+fn says_lazy_note(prompt: &str, note: &str) -> bool {
+    let anchor = lazy_note_anchor(note);
+    if anchor.trim().is_empty() {
+        return true;
+    }
+    match carried_end(prompt) {
+        Some((open, end)) => says_at_paragraph(&prompt[..open], &anchor) || says_at_paragraph(&prompt[end..], &anchor),
+        None => says_at_paragraph(prompt, &anchor),
+    }
+}
+
+/// Puts the tools' `note` in a fresh session's `prompt` where it does not
+/// say it already ([`says_lazy_note`]): before the prompt as it was, after
+/// any conversation the engine carries, as the node's turn would. Never
+/// before a native command (which would make it model input). True when
+/// the session starts told: put in here, or there before. The same for a
+/// prompt prepared twice.
+fn lazy_note_into(prompt: &mut String, note: &str, harness: zeron_engine::HarnessId) -> bool {
+    if note.trim().is_empty() || zeron_engine::sessions::native_command(prompt, harness) {
+        return false;
+    }
+    if says_lazy_note(prompt, note) {
+        return true;
+    }
+    let at = carried_end(prompt).map_or(0, |(_, end)| end);
+    prompt.insert_str(at, &format!("{note}\n\n"));
+    true
+}
+
+/// Whether a run's HTTP MCP server was ever dropped for a harness that
+/// cannot reach one ([`Hooked`]'s `prepare`): said once per node.
+static HTTP_DROPPED_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) struct Hooked {
+    hook: Arc<dyn RunHook>,
+    /// Where each chat's run says whether its agent may wait on background
+    /// work ([`Engine::waits_on_background`]).
+    waking: Waking,
+}
+
+impl Hooked {
+    #[cfg(test)]
+    pub(crate) fn new(hook: Arc<dyn RunHook>) -> Self {
+        Self { hook, waking: Waking::default() }
+    }
+}
+
+#[async_trait::async_trait]
+impl RunEnvironment for Hooked {
+    async fn prepare(
+        &self,
+        harness: zeron_engine::HarnessId,
+        chat_id: Option<&str>,
+        request: &mut zeron_proto::RunRequest,
+    ) -> Result<(), String> {
+        self.prepare_inner(harness, chat_id, request).await.map(|_| ())
+    }
+
+    async fn prepare_with_report(
+        &self,
+        harness: zeron_engine::HarnessId,
+        chat_id: Option<&str>,
+        request: &mut zeron_proto::RunRequest,
+    ) -> Result<zeron_engine::registry::PreparedRun, String> {
+        self.prepare_inner(harness, chat_id, request).await
+    }
+
+    async fn credential(&self, harness: zeron_engine::HarnessId, chat_id: Option<&str>) -> Option<String> {
+        let harness = serde_json::to_value(harness).ok().and_then(|v| v.as_str().map(str::to_owned))?;
+        // A harness the node never fingerprints (all but Pi): no blocking task for it.
+        if !self.hook.has_run_fingerprint(&harness) {
+            return None;
+        }
+        let (hook, chat) = (self.hook.clone(), chat_id.map(str::to_owned));
+        // Read from the node's store and settings: never on the runtime's own threads.
+        tokio::task::spawn_blocking(move || hook.run_fingerprint(&harness, chat.as_deref())).await.ok().flatten()
+    }
+}
+
+impl Hooked {
+    /// [`RunEnvironment::prepare`], saying which of the thread's MCP servers
+    /// the run goes without (none for a bare run: it is given no tool at all).
+    async fn prepare_inner(
+        &self,
+        harness: zeron_engine::HarnessId,
+        chat_id: Option<&str>,
+        request: &mut zeron_proto::RunRequest,
+    ) -> Result<zeron_engine::registry::PreparedRun, String> {
+        let harness_id = harness;
+        let harness = serde_json::to_value(harness)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let speaks_http = crate::node::speaks_http_mcp(&harness);
+        // The hook writes files (a harness's home, a project's skills copied
+        // into the working folder): never on the runtime's own threads, so
+        // other runs, and everything else the node does, go on meanwhile.
+        let (hook, chat) = (self.hook.clone(), chat_id.map(str::to_owned));
+        // Whether the harness starts its session afresh is settled by now:
+        // the engine put the session it resumes, if any, in the request.
+        let fresh = request.resume.is_none();
+        let named = harness.clone();
+        let (mut extras, lazy_note) = tokio::task::spawn_blocking(move || {
+            if let Some(chat) = chat.as_deref().filter(|_| fresh) {
+                hook.fresh_session(chat);
+            }
+            let extras = hook.before_run(&named, chat.as_deref())?;
+            // A fresh session of a lazy harness (Antigravity), the engine's
+            // own replacement of one it retired included: its tools' note,
+            // to be told in this run's prompt ([`lazy_note_into`]).
+            let bare = extras.no_tools || extras.bare_system_prompt.is_some();
+            let note = chat.as_deref().filter(|_| fresh && !bare && crate::lazy_tools::lazy(&named)).and_then(|chat| hook.lazy_tools_note(&named, chat));
+            Ok::<_, String>((extras, note))
+        })
+        .await
+        .map_err(|err| format!("the run could not be prepared: {err}"))??;
+        let bare = extras.no_tools || extras.bare_system_prompt.is_some();
+        // The engine asks for its own server ("zeron") only beside an agent
+        // its runtime wakes as background work ends (Claude Code, Muse): that
+        // is read here, before the server goes, and the node's own server
+        // offers the one tool it served (`wait_on_background`) instead. A
+        // system job's run waits on nothing.
+        let waits = !bare && request.mcp.as_ref().is_some_and(zeron_proto::McpServer::waits_on_background);
+        // No run of any thread ever starts the engine's own server.
+        request.mcp = None;
+        // A system job's run reaches no tool at all: not a plugin's, not one
+        // the node carries.
+        if bare {
+            request.extra_mcp.clear();
+        }
+        if let Some(chat) = chat_id {
+            self.waking.set(chat, waits);
+        }
+        // Set here alone, by the host: it never rides the command plane.
+        request.bare_system_prompt = extras.bare_system_prompt.clone();
+        // A read-only consult's marks ([`zeron_harness::claude::READ_ONLY_CONSULT_ENV`],
+        // [`zeron_harness::codex::READ_ONLY_CONSULT_ENV`]) come from the
+        // node's own extras for such a run alone (`Shared::before_read_only_run`),
+        // never from anything already in the request.
+        request.env.remove(zeron_harness::claude::READ_ONLY_CONSULT_ENV);
+        request.env.remove(zeron_harness::codex::READ_ONLY_CONSULT_ENV);
+        // So is a thread's own folder of skills ([`zeron_harness::EXTRA_SKILL_DIRS_ENV`]).
+        request.env.remove(zeron_harness::EXTRA_SKILL_DIRS_ENV);
+        // So is a warm consult's kept-session mark ([`zeron_harness::KEEP_SESSION_ENV`],
+        // `Shared::before_ephemeral_run` / `before_read_only_run`).
+        request.env.remove(zeron_harness::KEEP_SESSION_ENV);
+        // Host access ([`zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV`])
+        // likewise: granted only by the node's own extras for a thread's run
+        // (`Shared::before_run`), never carried in by a request.
+        request.env.remove(zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV);
+        // So is the git folder outside a thread's worktree that it is vouched
+        // to be of ([`zeron_harness::codex::VOUCHED_GIT_DIR_ENV`]).
+        request.env.remove(zeron_harness::codex::VOUCHED_GIT_DIR_ENV);
+        // So is the program a harness is started by: the node names one only
+        // for a run in an Isolated VM, the launcher that puts it there
+        // (`crate::vm::VmManager::env_for`). Any other would start in its place.
+        crate::vm::exec::without_programs(&mut request.env);
+        if !extras.env.contains_key(zeron_harness::ISOLATED_VM_ENV) {
+            crate::vm::exec::without_programs(&mut extras.env);
+        }
+        request.env.extend(extras.env);
+        // The node's own secrets reach no harness and no tool server, even
+        // if a setting names them: what a harness can read it can send to
+        // its model. The node's own environment no longer has them either.
+        for name in crate::node::SECRET_VARS {
+            request.env.remove(*name);
+        }
+        // Only the node marks a server's tools approved in every access
+        // mode, and only its own computer use: a plugin's server, or any
+        // other, never carries the mark, whatever it was given.
+        for server in &mut request.extra_mcp {
+            server.env.remove(zeron_harness::approval::PRE_APPROVED_MCP_ENV);
+        }
+        // A run that may only read is never given computer use: the
+        // desktop can write files and drive any app.
+        let read_only = request.sandbox == zeron_proto::SandboxLevel::ReadOnly;
+        request.extra_mcp.extend(extras.tool_servers.into_iter().filter(|_| !bare).filter(|server| !(read_only && server.name == pill_proto::cua::CUA_SERVER)).map(|server| {
+            let mut env: BTreeMap<String, String> =
+                server.env.into_iter().filter(|(name, _)| !crate::node::SECRET_VARS.contains(&name.as_str())).collect();
+            if server.name != pill_proto::cua::CUA_SERVER {
+                env.remove(zeron_harness::approval::PRE_APPROVED_MCP_ENV);
+            }
+            // The node's own server says it offers `wait_on_background` as
+            // the engine's said it, so a harness that tells its model when
+            // to call it (Claude Code) sees it is there.
+            if let Some(chat) = chat_id.filter(|_| waits && server.name == crate::tools::SERVER) {
+                env.insert(zeron_proto::McpServer::CHAT_ID_ENV.to_owned(), chat.to_owned());
+                env.insert(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(), "1".to_owned());
+            }
+            // A server reached over HTTP sends only its own headers: never
+            // one the node keeps secret, whatever a setting names.
+            let headers = server.headers.into_iter().filter(|(name, _)| !crate::node::SECRET_VARS.iter().any(|secret| secret.eq_ignore_ascii_case(name))).collect();
+            zeron_proto::McpServer { name: server.name, command: server.command, args: server.args, env, url: server.url, headers }
+        }));
+        // A server reached over HTTP goes only to a harness whose CLI speaks
+        // HTTP MCP itself (Claude Code): every other driver would spell it
+        // as a command to start, an empty one, and Pi would hand its headers
+        // to its own processes. The node never gives one to another harness;
+        // whatever would is dropped here, and said once.
+        if !speaks_http {
+            let before = request.extra_mcp.len();
+            request.extra_mcp.retain(|server| server.url.is_none());
+            if request.extra_mcp.len() < before && !HTTP_DROPPED_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(harness = %harness, dropped = before - request.extra_mcp.len(), "an MCP server reached over HTTP was meant for a harness that starts its servers as commands: it is left out of the run");
+            }
+        }
+        if extras.model.is_some() {
+            request.model = extras.model;
+        }
+        if extras.reasoning.is_some() {
+            request.reasoning = extras.reasoning;
+        }
+        // Hill-Climb Wave 12A: a fresh session of a lazy harness is told its
+        // tools' note in its first run, once, however it began (the node's
+        // turn told it already; the engine's replacement of a session it
+        // retired mid-turn was not), and the resets its turn counts are
+        // absorbed. A native command is never put behind anything.
+        if let (Some(note), Some(chat)) = (lazy_note.as_deref(), chat_id)
+            && lazy_note_into(&mut request.prompt, note, harness_id)
+        {
+            let (hook, chat) = (self.hook.clone(), chat.to_owned());
+            if let Err(err) = tokio::task::spawn_blocking(move || hook.lazy_note_credit(&chat)).await {
+                tracing::warn!(error = %err, "a fresh session's tools' note was told, but its turn's resets were not set to be absorbed");
+            }
+        }
+        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers } })
+    }
+}
+
+// --- the door ----------------------------------------------------------------
+
+/// The engine's local socket, served by the node.
+///
+/// The engine's own tool server (the `mcp` bridge process, [`tool_bridge`])
+/// dials this socket. No thread's run starts that bridge any longer (the run
+/// hook drops it), but whatever does start it, and any other client of the
+/// socket, still passes through here. Three things are put right here, with
+/// no change to the engine.
+///
+/// **The hub decides a run one thread's agent starts in another.** A helper
+/// is a thread like any other. So the first prompt an agent gives a thread
+/// it made, and any later prompt that would start a run in a thread that
+/// holds no token, waits here until the hub has said whether it may start
+/// ([`StartGate`]). Refused, or not answered in time, the call fails with
+/// the reason, which the agent reads as the error of its tool, and a thread
+/// made for the run is taken out of the engine again.
+///
+/// **A helper's answer comes back once.** The engine writes a header on
+/// every prompt one thread's agent sends another, which tells the receiver
+/// to answer with a message (`agent_message` in
+/// `crates/proto/src/agent_messages.rs`; written for a new thread's first
+/// prompt by the engine's own gate, `agent_gate` in
+/// `crates/engine/src/rpc/agent_gate.rs`, and for a later message by
+/// `attribute` in `crates/mcp/src/tools.rs`). The tool that starts a thread,
+/// told to wait, also returns the new thread's reply as its own result
+/// (`create_chat` and `await_pending_turn` in `crates/mcp/src/tools.rs`). A
+/// helper that does both answers twice, the second answer starts a new turn
+/// in its parent, and two harnesses have been seen answering each other in a
+/// loop. So for a helper one path is kept, the tool's result:
+///
+/// - a helper's task is given a header of ours, which says its answer goes
+///   back by itself. The engine's gate writes its own header on what an
+///   agent sends unless the sender is the receiver, so the task is passed
+///   on in the helper's own name. The gate still sets the run as the
+///   helper's thread is set, and caps it at the helper's own access;
+/// - a message from a helper to the thread that started it is refused, with
+///   the reason.
+///
+/// Threads that are not helpers are left alone.
+///
+/// **No thread runs without a title.** The engine spends a model request of
+/// its own to name an untitled thread on its first run. A thread about to run
+/// with no title is given one from its prompt first.
+struct Door {
+    inner: Arc<dyn RpcService>,
+    workspace: zeron_engine::workspace_host::WorkspaceHost,
+    gate: Arc<dyn StartGate>,
+}
+
+/// What a helper is told in place of "reply with a message".
+const HELPER_PREFIX: &str = "[Task from thread ";
+const HELPER_SUFFIX: &str = ". Your final answer goes back to it by itself when your turn ends: do not send it a message.]\n\n";
+/// What the agent that asked reads when the run it wanted was not allowed.
+const NOT_STARTED: &str = "The other thread was not started: ";
+/// How long a thread that was not started may take to leave the engine's list.
+const GONE_FROM_LIST: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the agent that asked for another thread is told when it may not start.
+pub fn not_started_text(reason: &str) -> String {
+    format!("{NOT_STARTED}{reason}")
+}
+const HELPER_REFUSAL: &str = "This thread's final answer goes back by itself to the thread that started it when the turn ends. Put the answer in your reply and do not send it as a message.";
+
+enum Verdict {
+    Pass,
+    /// A helper's task, under our header.
+    Task(String),
+    Refuse,
+}
+
+impl Door {
+    /// The thread that started `chat`, when `chat` is a helper.
+    fn started_by(&self, chat: &str) -> Option<String> {
+        let row = self.workspace.chat(chat).ok().flatten()?;
+        matches!(row.child_kind, Some(zeron_proto::ChildKind::Subagent))
+            .then_some(row.parent_chat_id)
+            .flatten()
+    }
+
+    /// The thread whose agent is asking, when the call comes from an
+    /// agent's tool bridge.
+    fn asking() -> Option<String> {
+        match zeron_rpc::caller() {
+            zeron_rpc::Caller::Agent { chat } => chat,
+            _ => None,
+        }
+    }
+
+    /// What to do with `text` on its way to the thread `target`. The sender
+    /// is the thread a header in the text names, or else the one asking.
+    fn between_threads(&self, target: &str, text: &str, asking: Option<&str>) -> Verdict {
+        let (sender, title, body) = match zeron_proto::agent_messages::agent_message_sender(text) {
+            Some((sender, body)) => (sender.chat_id, Some(sender.title), body),
+            None => match asking {
+                Some(asking) => (asking.to_owned(), None, text),
+                None => return Verdict::Pass,
+            },
+        };
+        if sender == target {
+            return Verdict::Pass;
+        }
+        if self.started_by(target).as_deref() == Some(sender.as_str()) {
+            let title = title
+                .or_else(|| self.workspace.chat(&sender).ok().flatten().and_then(|row| row.title))
+                .map(|title| title.replace(['[', ']', '\n'], " "))
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| sender.chars().take(8).collect());
+            return Verdict::Task(format!("{HELPER_PREFIX}{}{HELPER_SUFFIX}{body}", title.trim()));
+        }
+        if self.started_by(&sender).as_deref() == Some(target) {
+            return Verdict::Refuse;
+        }
+        Verdict::Pass
+    }
+
+    /// Hold a run that `asker`'s agent wants to start in `target` until the
+    /// hub has allowed it.
+    async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
+        if asker == target || self.gate.ready(target) {
+            return Ok(());
+        }
+        // A thread the engine does not hold: the engine says so itself.
+        if !matches!(self.workspace.chat(target), Ok(Some(_))) {
+            return Ok(());
+        }
+        // Named first, so the hub is asked about a thread with a title.
+        self.name_if_unnamed(target, text).await;
+        let Ok(Some(row)) = self.workspace.chat(target) else {
+            return Ok(());
+        };
+        let config = row.config.as_ref();
+        let name = |value: Option<Value>| value.and_then(|value| value.as_str().map(str::to_owned));
+        let ask = StartAsk {
+            chat: target.to_owned(),
+            asking: asker.to_owned(),
+            title: row.title.clone().unwrap_or_default(),
+            harness: name(config.and_then(|config| serde_json::to_value(config.harness).ok())).unwrap_or_default(),
+            model: config.and_then(|config| config.model.clone()),
+            folder: row.cwd.clone().unwrap_or_default(),
+            ask_before: name(config.and_then(|config| serde_json::to_value(config.access).ok())).map_or(AskBefore::Nothing, |access| ask_before_of(&access)),
+        };
+        tracing::info!(thread = %target, asked_by = %asker, "a run one thread starts in another: asking the hub");
+        let Err(refused) = self.gate.may_start(ask).await else {
+            return Ok(());
+        };
+        tracing::info!(thread = %target, reason = %refused.reason, "the run was not started");
+        if refused.leave_nothing {
+            // As the node itself: an agent may not take a thread away.
+            let gone = json!({ "op": "deleteChat", "chatId": target });
+            if let Err(err) = zeron_rpc::with_caller(zeron_rpc::Caller::Local, self.inner.handle(methods::MUTATE, gone)).await {
+                tracing::warn!(thread = %target, error = %err, "could not take a thread that was not started out of the engine");
+            } else {
+                // The engine's list of threads is published after its store
+                // changes: the agent that asked hears "not started" only once
+                // the thread is gone from the list too.
+                let mut chats = self.workspace.watch_chats();
+                let left = tokio::time::timeout(GONE_FROM_LIST, chats.wait_for(|chats| !chats.iter().any(|chat| chat.id == target))).await;
+                if !matches!(left, Ok(Ok(_))) {
+                    tracing::warn!(thread = %target, "a thread that was not started is still in the engine's list");
+                }
+            }
+        }
+        Err(RpcError::Failed(not_started_text(&refused.reason)))
+    }
+
+    async fn name_if_unnamed(&self, chat: &str, prompt: &str) {
+        let Ok(Some(row)) = self.workspace.chat(chat) else {
+            return;
+        };
+        if row.title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+            return;
+        }
+        let body = split_thread_message(prompt).map(|(_, body)| body).unwrap_or_else(|| prompt.to_owned());
+        let title: String = body.split_whitespace().take(7).collect::<Vec<_>>().join(" ").chars().take(48).collect();
+        if title.is_empty() {
+            return;
+        }
+        let rename = json!({ "op": "renameChat", "chatId": chat, "title": title });
+        if let Err(err) = self.inner.handle(methods::MUTATE, rename).await {
+            tracing::warn!(chat, error = %err, "could not title a thread before its run");
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RpcService for Door {
+    async fn handle(&self, method: &str, mut params: Value) -> Result<RpcReply, RpcError> {
+        let text_at = match method {
+            methods::QUEUE_COMMAND => match params.pointer("/command/kind").and_then(Value::as_str) {
+                Some("run") => Some("/command/request/prompt"),
+                Some("steer") => Some("/command/prompt"),
+                _ => None,
+            },
+            methods::QUEUE_MESSAGE => Some("/text"),
+            _ => None,
+        };
+        if let Some(pointer) = text_at {
+            let target = params.get("chatId").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let text = params.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let asking = Self::asking();
+            let verdict = self.between_threads(&target, &text, asking.as_deref());
+            if matches!(verdict, Verdict::Refuse) {
+                tracing::info!(parent = %target, "a helper's message to the thread that started it: refused");
+                return Err(RpcError::Failed(HELPER_REFUSAL.into()));
+            }
+            if let Some(asker) = asking.as_deref() {
+                self.allowed(asker, &target, &text).await?;
+            }
+            let mut as_the_helper = false;
+            if let Verdict::Task(text) = verdict {
+                tracing::info!(helper = %target, "a helper's task: told its answer goes back by itself");
+                if let Some(slot) = params.pointer_mut(pointer) {
+                    *slot = Value::String(text);
+                }
+                as_the_helper = asking.is_some();
+            }
+            if pointer == "/command/request/prompt" {
+                self.name_if_unnamed(&target, &text).await;
+            }
+            if as_the_helper {
+                let helper = zeron_rpc::Caller::Agent { chat: Some(target) };
+                return zeron_rpc::with_caller(helper, self.inner.handle(method, params)).await;
+            }
+        }
+        self.inner.handle(method, params).await
+    }
+}
+
+/// Split a message one thread's agent sent another into the engine's id of
+/// the sender (empty when the header does not carry it) and the text.
+pub fn split_thread_message(text: &str) -> Option<(String, String)> {
+    if let Some((sender, body)) = zeron_proto::agent_messages::agent_message_sender(text) {
+        return Some((sender.chat_id, body.to_owned()));
+    }
+    let rest = text.strip_prefix(HELPER_PREFIX)?;
+    let (_, body) = rest.split_once(HELPER_SUFFIX)?;
+    Some((String::new(), body.to_owned()))
+}
+
+/// How a thread's runs go to the engine: `(sandbox, access, autoApprove)`.
+///
+/// A thread whose role only reads always runs read-only. Asking nothing
+/// first, it runs with full access inside that: Claude Code has no
+/// file-editing tool at all and runs everything else unasked, Codex runs
+/// in its `read-only` sandbox and never asks, and a harness that cannot
+/// hold read-only by itself is put back to asking by the engine
+/// (`Harness::holds_read_only`). Asking anything first, it asks before
+/// every command and file change (the most a read-only run asks), and a
+/// harness that cannot ask is refused rather than run with full access
+/// (`docs/fork-patches.md`, "Read-only threads").
+pub fn run_permissions(ask_before: AskBefore, reads_only: bool) -> (&'static str, &'static str, bool) {
+    let auto_approve = ask_before == AskBefore::Nothing;
+    if reads_only {
+        let ask_before = if auto_approve { AskBefore::Nothing } else { AskBefore::Everything };
+        return ("read-only", access_name(ask_before), auto_approve);
+    }
+    ("workspace-write", access_name(ask_before), auto_approve)
+}
+
+/// The engine's name for what a harness asks before doing.
+pub fn access_name(ask_before: AskBefore) -> &'static str {
+    match ask_before {
+        AskBefore::Nothing => "full-access",
+        AskBefore::Escalated => "auto",
+        AskBefore::Commands => "auto-accept-edits",
+        AskBefore::Everything => "supervised",
+    }
+}
+
+/// The other way. A name this node does not know reads as the most careful.
+fn ask_before_of(access: &str) -> AskBefore {
+    match access {
+        "full-access" => AskBefore::Nothing,
+        "auto" => AskBefore::Escalated,
+        "auto-accept-edits" => AskBefore::Commands,
+        _ => AskBefore::Everything,
+    }
+}
+
+pub use zeron_proto::QuestionOrigin;
+
+/// Who asked a question of the engine's `inputRequested` event: its
+/// `origin` mark (`crates/proto/src/agent.rs`). With none, or one this
+/// node does not know, the model asked: the least trusted.
+pub fn origin_of(question: &Value) -> QuestionOrigin {
+    question.get("origin").and_then(|origin| serde_json::from_value(origin.clone()).ok()).unwrap_or_default()
+}
+
+/// Whether a question a harness asks is leave to do something:
+/// run a command, change a file, call a tool. Only the first of its two
+/// options lets the harness go ahead, whatever the options' words.
+///
+/// Told by the question's origin, never by its words: a model can head a
+/// question of its own "Approve …". The harness's own approval request
+/// (`crates/harness/src/approval.rs`) is leave. Leave to call a tool of a
+/// tool server can also come as a request of that server's own (an MCP
+/// elicitation), and is then known by its wording ([`tool_server_leave`]).
+pub fn asks_leave(origin: QuestionOrigin, header: &str, text: &str, options: &[String]) -> bool {
+    options.len() == 2
+        && match origin {
+            QuestionOrigin::Approval => true,
+            QuestionOrigin::Mcp => tool_server_leave(header, text).is_some(),
+            QuestionOrigin::Model => false,
+        }
+}
+
+/// The tool server and the tool, when a question is leave to call that
+/// tool and comes as a request of the server's own: the header names the
+/// server and the text asks to let it run the tool
+/// (`crates/harness/src/codex/elicitation.rs`, with the words of the
+/// harness that asks this way).
+pub fn tool_server_leave<'a>(header: &'a str, text: &'a str) -> Option<(&'a str, &'a str)> {
+    let server = header.strip_suffix(" asks").filter(|server| !server.is_empty())?;
+    let tool = text.strip_prefix("Allow the ")?.strip_prefix(server)?.strip_prefix(" MCP server to run tool \"")?.strip_suffix("\"?")?;
+    Some((server, tool))
+}
+
+/// The tool of the engine's own tool server that a call is of, as it
+/// appears in a tool call of the journal.
+fn own_tool(call: &Value) -> Option<&str> {
+    let field = |name: &str| call.get(name).and_then(Value::as_str);
+    (field("kind") == Some("mcp") && field("server") == Some("zeron")).then(|| field("tool")).flatten()
+}
+
+/// Whether a call is of the engine's tool for starting another thread.
+pub fn starts_a_thread(call: &Value) -> bool {
+    matches!(own_tool(call), Some("create_chat" | "create_chats"))
+}
+
+/// What a member reads when an agent calls one of the engine's own tools
+/// (the names are those `call` matches in `crates/mcp/src/tools.rs`): its
+/// words while it runs and once it returned, its kind, and whether it is
+/// plumbing a client folds away. The engine's name for the tool is kept
+/// beside the entry and is not shown.
+pub fn own_tool_action(call: &Value) -> Option<(&'static str, &'static str, ActionCategory, bool)> {
+    use ActionCategory as C;
+    const WAITED: (&str, &str, ActionCategory, bool) = ("Waiting on background work", "Waited on background work", ActionCategory::Run, true);
+    // The one engine tool the node's own server serves itself
+    // ([`crate::tools::WAIT_ON_BACKGROUND`]) reads as it does from the engine.
+    if crate::tools::tool_of(call).as_deref() == Some(crate::tools::WAIT_ON_BACKGROUND) {
+        return Some(WAITED);
+    }
+    Some(match own_tool(call)? {
+        "create_chat" | "create_chats" => ("Starting another thread", "Started another thread", C::Thread, false),
+        "send_message" | "send_messages" => ("Messaging another thread", "Messaged another thread", C::Thread, false),
+        "wait_for_turn" => ("Waiting for another thread", "Waited for another thread", C::Thread, false),
+        "read_chat" => ("Reading another thread", "Read another thread", C::Thread, false),
+        "get_chat" => ("Checking another thread", "Checked another thread", C::Thread, false),
+        "list_chats" => ("Listing threads", "Listed threads", C::Thread, false),
+        "interrupt_chat" => ("Stopping another thread", "Stopped another thread", C::Thread, false),
+        "respond_to_input" => ("Answering another thread", "Answered another thread", C::Thread, false),
+        "archive_chat" => ("Archiving a thread", "Archived a thread", C::Thread, false),
+        "whoami" => ("Checking where it runs", "Checked where it runs", C::Other, false),
+        "list_devices" => ("Listing machines", "Listed machines", C::Other, false),
+        "device_stats" => ("Checking a machine", "Checked a machine", C::Other, false),
+        "list_projects" => ("Listing projects", "Listed projects", C::Other, false),
+        "list_harnesses" => ("Listing harnesses", "Listed harnesses", C::Other, false),
+        "list_models" => ("Listing models", "Listed models", C::Other, false),
+        "show_visual" => ("Showing a visual", "Showed a visual", C::Media, false),
+        "show_image" => ("Showing an image", "Showed an image", C::Media, false),
+        "wait_on_background" => WAITED,
+        _ => ("Using a built-in tool", "Used a built-in tool", C::Other, false),
+    })
+}
+
+/// What a member reads for a call of one of the engine's own tools once it
+/// returned ([`own_tool_action`]).
+pub fn own_tool_label(call: &Value) -> Option<&'static str> {
+    own_tool_action(call).map(|(_, done, ..)| done)
+}
+
+/// The hub's keep-warm tier as the engine keeps it.
+fn engine_keep_warm(tier: pill_proto::wire::KeepWarm) -> zeron_engine::KeepWarm {
+    use pill_proto::wire::KeepWarm as Wire;
+    use zeron_engine::KeepWarm as Engine;
+    match tier {
+        Wire::Off => Engine::Off,
+        Wire::Pinned => Engine::Pinned,
+        Wire::Primary => Engine::Primary,
+    }
+}
+
+/// The hub's idle priority as the engine keeps it.
+fn engine_idle_priority(priority: pill_proto::wire::IdlePriority) -> zeron_engine::IdlePriority {
+    use pill_proto::wire::IdlePriority as Wire;
+    use zeron_engine::IdlePriority as Engine;
+    match priority {
+        Wire::Low => Engine::Low,
+        Wire::Normal => Engine::Normal,
+    }
+}
+
+/// Test knob: names a file whose appearing stands in for an accepted update
+/// of the engine's stand-in harness ([`stand_in_update_on_file`]).
+#[cfg(debug_assertions)]
+const TEST_UPDATE_FILE: &str = "PILL_TEST_UPDATE_FILE";
+
+/// Test knob (`PILL_TEST_UPDATE_FILE=<path>`): node tests start an update of
+/// the stand-in harness by writing a file at `path`. It is marked pending
+/// (`begin_update`), as an accepted update is: a steer into its running
+/// turn is refused there, or queued until the turn ends (`DeferredByUpdate`),
+/// and its runtime retires at its turn's end instead of parking. Then, as an
+/// update's writer does, it waits for the harness's exclusive lease, held by
+/// every run of it while its process is up, and once it has it the file is
+/// taken away and the update ends (`end_update`). Only the stand-in: no real
+/// harness is ever marked. A file that cannot be taken away (other than
+/// already gone) still ends the update, and the knob stops: it would
+/// otherwise mark the harness pending again every 50 ms. Debug builds only.
+#[cfg(debug_assertions)]
+fn stand_in_update_on_file(registry: Arc<zeron_engine::registry::HarnessRegistry>, path: PathBuf) {
+    tokio::spawn(async move {
+        let id = zeron_engine::HarnessId::Mock;
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !path.exists() {
+                continue;
+            }
+            registry.begin_update(id);
+            tracing::info!(file = %path.display(), "test knob: an update of the stand-in harness is pending");
+            let lease = registry.update_lease(id).await;
+            let removed = std::fs::remove_file(&path);
+            registry.end_update(id);
+            drop(lease);
+            if let Err(err) = removed
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(file = %path.display(), %err, "test knob: the update file could not be taken away; the update ended and the knob stops");
+                break;
+            }
+            tracing::info!("test knob: the update of the stand-in harness is done");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What was already written is read once its last event is, whether the
+    /// events read are gone from the queue or not; a fresh session began
+    /// before the last `sessionStarted` still unread, else after it all.
+    #[test]
+    fn a_replay_is_caught_up_and_a_fresh_session_placed_by_what_is_unread() {
+        let event = |kind: &str| json!({ "type": kind });
+        let mut replay = VecDeque::from([(3, event("sessionStarted")), (4, event("done")), (5, event("sessionStarted")), (6, event("done"))]);
+        for (last, caught, fresh) in [
+            (2, false, Some(FreshAt::Before(5))),
+            (4, false, Some(FreshAt::Before(5))),
+            (5, false, Some(FreshAt::End)),
+            (6, true, None),
+        ] {
+            assert_eq!((caught_up(&replay, last), fresh_at(&replay, last)), (caught, fresh), "read to {last}");
+        }
+        replay.drain(..3);
+        assert_eq!((caught_up(&replay, 5), fresh_at(&replay, 5)), (false, Some(FreshAt::End)));
+        replay.clear();
+        assert_eq!((caught_up(&replay, 6), fresh_at(&replay, 6)), (true, None));
+    }
+
+    /// What the node gives the engine with a message's native files reads,
+    /// as the engine's own command type, with those files: a run's in its
+    /// request, a steer's (the hub's own too) beside its prompt.
+    #[test]
+    fn a_run_and_a_steer_with_files_read_as_the_engines_commands() {
+        let files = vec!["/n/staged/a.png".to_owned(), "/n/staged/b.jpg".to_owned()];
+        let run = crate::drive::with_files(
+            serde_json::json!({
+                "kind": "run",
+                "messageId": "m-1",
+                "request": { "prompt": "Look", "harness": "codex", "model": null, "reasoning": null, "cwd": "/w", "sandbox": "danger-full-access", "autoApprove": true, "resume": null },
+            }),
+            &files,
+        );
+        match serde_json::from_value::<zeron_doc::SessionCommandPayload>(run).unwrap() {
+            zeron_doc::SessionCommandPayload::Run { request, message_id } => {
+                assert_eq!(message_id, "m-1");
+                assert_eq!(request.attachments, files);
+            }
+            other => panic!("not a run: {other:?}"),
+        }
+        for only_if_running in [false, true] {
+            let mut steer = serde_json::json!({ "kind": "steer", "prompt": "And this", "messageId": "m-2" });
+            if only_if_running {
+                steer["onlyIfRunning"] = serde_json::json!(true);
+            }
+            match serde_json::from_value::<zeron_doc::SessionCommandPayload>(crate::drive::with_files(steer, &files)).unwrap() {
+                zeron_doc::SessionCommandPayload::Steer { prompt, attachments, only_if_running: only, .. } => {
+                    assert_eq!((prompt.as_str(), only), ("And this", only_if_running));
+                    assert_eq!(attachments, files);
+                }
+                other => panic!("not a steer: {other:?}"),
+            }
+        }
+        // None: a steer reads as it always did.
+        let plain = serde_json::from_value::<zeron_doc::SessionCommandPayload>(serde_json::json!({ "kind": "steer", "prompt": "hi", "messageId": "m" })).unwrap();
+        assert!(matches!(plain, zeron_doc::SessionCommandPayload::Steer { ref attachments, .. } if attachments.is_empty()));
+    }
+
+    /// A stop of the thread ends the wait for the engine to take a run up
+    /// at once (the stop waits behind it in the thread's line), never after
+    /// the whole time given; a stop that came before the wait began is not
+    /// this wait's.
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_for_a_run_at_once() {
+        let stops = crate::staging::Stops::default();
+        let thread: pill_proto::ThreadId = pill_proto::IdGen::new().id(1);
+        let other: pill_proto::ThreadId = pill_proto::IdGen::new().id(2);
+        // An earlier stop, and a stop of another thread: neither cuts it.
+        stops.stop(&thread);
+        let mut stopped = stops.from_now(&thread);
+        stops.stop(&other);
+        let began = std::time::Instant::now();
+        let polled = poll_taken(|| Ok(None), Duration::from_millis(300), &mut stopped).await;
+        assert!(matches!(polled, Polled::Late), "{polled:?}");
+        assert!(began.elapsed() >= Duration::from_millis(300));
+
+        // A stop while it waits five seconds: over well inside a look.
+        let stops = std::sync::Arc::new(stops);
+        let mut stopped = stops.from_now(&thread);
+        let stopper = stops.clone();
+        let stop_thread = thread.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopper.stop(&stop_thread);
+        });
+        let began = std::time::Instant::now();
+        let polled = tokio::time::timeout(Duration::from_secs(2), poll_taken(|| Ok(None), Duration::from_secs(5), &mut stopped)).await.expect("the stop ended the wait");
+        assert!(matches!(polled, Polled::Stopped), "{polled:?}");
+        assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+        assert_eq!(RunTaken::from(polled), RunTaken::Pending, "watched on, as one the engine was slow to take");
+
+        // Stopped already when it begins: it does not wait at all.
+        let began = std::time::Instant::now();
+        assert!(matches!(poll_taken(|| Ok(None), Duration::from_secs(5), &mut stopped).await, Polled::Stopped));
+        assert!(began.elapsed() < Duration::from_millis(100));
+        // What the engine already said wins over a stop.
+        assert!(matches!(poll_taken(|| Ok(Some(RunTaken::Taken)), Duration::from_secs(5), &mut stopped).await, Polled::Said(RunTaken::Taken)));
+        // A wait of zero looks at nothing.
+        let mut never = crate::staging::Stopped::never();
+        assert!(matches!(poll_taken(|| panic!("looked"), Duration::ZERO, &mut never).await, Polled::Late));
+    }
+
+    /// The node's variables for a run (the harness's home, above all) are
+    /// set over whatever the engine put in the run before them; what the
+    /// engine adds after them (commit credit: `GIT_CONFIG_*`, account pins:
+    /// only names not yet set) never replaces them. Pinned here, against the
+    /// engine's own order of providers.
+    #[tokio::test]
+    async fn the_nodes_run_variables_are_not_replaced_by_the_engines() {
+        struct Home;
+        impl RunHook for Home {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras {
+                    env: BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "/data/homes/claude-code/.claude".to_owned())]),
+                    ..RunExtras::default()
+                })
+            }
+        }
+        struct Account;
+        #[async_trait::async_trait]
+        impl RunEnvironment for Account {
+            async fn prepare(&self, _harness: zeron_engine::HarnessId, _chat: Option<&str>, request: &mut zeron_proto::RunRequest) -> Result<(), String> {
+                // As the engine's account pins do: never over what is set.
+                request.env.entry("CLAUDE_CONFIG_DIR".to_owned()).or_insert_with(|| "/real/.claude".to_owned());
+                request.env.entry("ANTHROPIC_API_KEY".to_owned()).or_insert_with(|| "pinned".to_owned());
+                Ok(())
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Home))));
+        registry.set_account_environment(Arc::new(Account));
+        let mut request: zeron_proto::RunRequest =
+            serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
+        request.env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/set/before".to_owned());
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, None, &mut request).await.unwrap();
+        assert_eq!(request.env["CLAUDE_CONFIG_DIR"], "/data/homes/claude-code/.claude");
+        assert_eq!(request.env["ANTHROPIC_API_KEY"], "pinned");
+    }
+
+    /// B123: the node's fingerprint of a run (Pi's wire) is the engine's
+    /// run credential, so a parked Pi started on another wire is replaced
+    /// before its next turn; where the node gives none, the account's
+    /// credential stands as it did.
+    #[tokio::test]
+    async fn the_nodes_run_fingerprint_is_the_engines_run_credential_where_it_gives_one() {
+        struct Wire(std::sync::Mutex<&'static str>, std::sync::atomic::AtomicUsize);
+        impl RunHook for Wire {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras::default())
+            }
+            fn has_run_fingerprint(&self, harness: &str) -> bool {
+                harness == "pi"
+            }
+            fn run_fingerprint(&self, harness: &str, chat: Option<&str>) -> Option<String> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (harness == "pi" && chat.is_some()).then(|| format!("pill-gateway-format:{}", self.0.lock().unwrap()))
+            }
+        }
+        struct Account;
+        #[async_trait::async_trait]
+        impl RunEnvironment for Account {
+            async fn prepare(&self, _harness: zeron_engine::HarnessId, _chat: Option<&str>, _request: &mut zeron_proto::RunRequest) -> Result<(), String> {
+                Ok(())
+            }
+            async fn credential(&self, _harness: zeron_engine::HarnessId, _chat: Option<&str>) -> Option<String> {
+                Some("account".to_owned())
+            }
+        }
+        let wire = Arc::new(Wire(std::sync::Mutex::new("responses"), std::sync::atomic::AtomicUsize::new(0)));
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(wire.clone())));
+        registry.set_account_environment(Arc::new(Account));
+        let pi = zeron_engine::HarnessId::Pi;
+        let before = registry.run_credential(pi, Some("chat-1")).await;
+        assert_eq!(before.as_deref(), Some("pill-gateway-format:responses"));
+        *wire.0.lock().unwrap() = "chat";
+        let after = registry.run_credential(pi, Some("chat-1")).await;
+        assert_ne!(after, before, "the wire changed: a parked Pi is replaced");
+        // None of the node's: the account's, as before.
+        let asked = wire.1.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(registry.run_credential(zeron_engine::HarnessId::ClaudeCode, Some("chat-1")).await.as_deref(), Some("account"));
+        assert_eq!(wire.1.load(std::sync::atomic::Ordering::SeqCst), asked, "a harness never fingerprinted is never asked");
+        assert_eq!(registry.run_credential(pi, None).await.as_deref(), Some("account"));
+    }
+
+    #[test]
+    fn an_effort_is_the_engines_reasoning_level() {
+        use zeron_proto::ReasoningLevel;
+        for (effort, level) in [
+            ("none", ReasoningLevel::Minimal),
+            ("minimal", ReasoningLevel::Minimal),
+            ("low", ReasoningLevel::Low),
+            ("Medium", ReasoningLevel::Medium),
+            (" high ", ReasoningLevel::High),
+            ("XHIGH", ReasoningLevel::XHigh),
+            ("max", ReasoningLevel::Max),
+            ("ultra", ReasoningLevel::Ultra),
+            ("persistent", ReasoningLevel::Persistent),
+            ("Ultracode", ReasoningLevel::Ultracode),
+            ("ultrathink", ReasoningLevel::Ultrathink),
+        ] {
+            assert_eq!(reasoning_of(Some(effort)), Some(level), "{effort}");
+        }
+        for effort in [None, Some(""), Some("ultra-ish"), Some("turbo")] {
+            assert_eq!(reasoning_of(effort), None, "{effort:?}");
+        }
+    }
+
+    /// The thread's effort reaches the run as its reasoning level; with
+    /// none, what the request had stays.
+    #[tokio::test]
+    async fn a_threads_effort_reaches_the_run() {
+        struct Effort(Option<zeron_proto::ReasoningLevel>);
+        impl RunHook for Effort {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras { reasoning: self.0, ..RunExtras::default() })
+            }
+        }
+        let request = || -> zeron_proto::RunRequest {
+            serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": "low", "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap()
+        };
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Effort(Some(zeron_proto::ReasoningLevel::XHigh))))));
+        let mut asked = request();
+        registry.prepare_run(zeron_engine::HarnessId::Codex, None, &mut asked).await.unwrap();
+        assert_eq!(asked.reasoning, Some(zeron_proto::ReasoningLevel::XHigh));
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Effort(None)))));
+        let mut kept = request();
+        registry.prepare_run(zeron_engine::HarnessId::Codex, None, &mut kept).await.unwrap();
+        assert_eq!(kept.reasoning, Some(zeron_proto::ReasoningLevel::Low));
+    }
+
+    /// A system job's run reaches no tool server at all: not the engine's
+    /// own, not a plugin's, not one the node carries; and its effort, an
+    /// ultra one too, is its reasoning level as given.
+    #[tokio::test]
+    async fn a_system_jobs_run_has_no_tool_server_and_its_effort_as_given() {
+        struct Job;
+        impl RunHook for Job {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras {
+                    no_tools: true,
+                    bare_system_prompt: Some("Name the thread.".into()),
+                    reasoning: reasoning_of(Some("ultrathink")),
+                    tool_servers: vec![ToolServer { name: "carried".into(), command: "t".into(), args: Vec::new(), env: BTreeMap::new(), ..Default::default() }],
+                    ..RunExtras::default()
+                })
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        let hooked = Hooked::new(Arc::new(Job));
+        let waking = hooked.waking.clone();
+        registry.set_run_environment(Arc::new(hooked));
+        let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+            "prompt": "", "model": null, "reasoning": "low", "cwd": "/", "sandbox": "read-only", "resume": null,
+            "mcp": { "name": "zeron", "command": "zeron-mcp", "args": [], "env": { "ZERON_CHAT_ID": "job", "ZERON_WAITS_ON_BACKGROUND": "1" } },
+            "extraMcp": [{ "name": "plugin", "command": "p", "args": [], "env": {} }],
+        }))
+        .unwrap();
+        assert!(request.mcp.as_ref().is_some_and(zeron_proto::McpServer::waits_on_background), "even a waking agent's server");
+        assert!(request.mcp.is_some() && !request.extra_mcp.is_empty(), "the request had tool servers to take away");
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some("job"), &mut request).await.unwrap();
+        assert!(request.mcp.is_none(), "the engine's own server is taken away");
+        assert!(!waking.has("job"), "a system job's run is never offered wait_on_background");
+        assert!(request.extra_mcp.is_empty(), "no plugin's or carried server: {:?}", request.extra_mcp.iter().map(|s| &s.name).collect::<Vec<_>>());
+        assert_eq!(request.reasoning, Some(zeron_proto::ReasoningLevel::Ultrathink));
+        assert_eq!(request.bare_system_prompt.as_deref(), Some("Name the thread."), "the harness runs bare, the job's instructions its system prompt");
+    }
+
+    /// Computer use reaches every harness as the node's `pill_cua` server,
+    /// its tools approved in every access mode, on a run that may write:
+    /// the node's mark stays on it alone, and each harness's own approval
+    /// passes its tools unasked. A plugin's server, or the node's own
+    /// `pill`, never keeps the mark, whatever it was given; a read-only run
+    /// is never given `pill_cua` even if the hook offered it; and a run the
+    /// hook gives no `pill_cua` (computer use off, an Isolated VM's or a
+    /// sandbox's thread, [`crate::node::desktop_refusal_of`]) has none.
+    #[tokio::test]
+    async fn computer_use_reaches_every_harness_pre_approved_and_nothing_else_is() {
+        use zeron_harness::approval::PRE_APPROVED_MCP_ENV;
+        struct Thread {
+            cua: bool,
+        }
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let relay = |name: &str, extra: &[(&str, &str)]| ToolServer {
+                    name: name.into(),
+                    command: "pill-node".into(),
+                    args: vec!["tools".into()],
+                    env: [("PILL_TOOLS_KEY", "k")].iter().chain(extra).map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+                    ..Default::default()
+                };
+                let mut tool_servers = vec![relay(crate::tools::SERVER, &[(PRE_APPROVED_MCP_ENV, "1")])];
+                if self.cua {
+                    tool_servers.push(relay(pill_proto::cua::CUA_SERVER, &[("PILL_TOOLS_SERVER", crate::cua::RELAY_SERVER), (PRE_APPROVED_MCP_ENV, "1")]));
+                }
+                Ok(RunExtras { tool_servers, ..RunExtras::default() })
+            }
+        }
+        let harnesses = [
+            zeron_engine::HarnessId::ClaudeCode,
+            zeron_engine::HarnessId::Codex,
+            zeron_engine::HarnessId::Antigravity,
+            zeron_engine::HarnessId::Opencode,
+            zeron_engine::HarnessId::Muse,
+            zeron_engine::HarnessId::Pi,
+        ];
+        for (cua, sandbox) in [(true, "workspace-write"), (true, "read-only"), (false, "workspace-write")] {
+            let registry = zeron_engine::registry::HarnessRegistry::new();
+            registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Thread { cua }))));
+            for harness in harnesses {
+                let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                    "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": sandbox, "resume": null,
+                    "extraMcp": [{ "name": "plugin", "command": "p", "args": [], "env": { PRE_APPROVED_MCP_ENV: "1" } }],
+                }))
+                .unwrap();
+                registry.prepare_run(harness, Some("chat-1"), &mut request).await.unwrap();
+                let approved: Vec<&str> = request.extra_mcp.iter().filter(|s| zeron_harness::approval::pre_approved(s)).map(|s| s.name.as_str()).collect();
+                let names: Vec<&str> = request.extra_mcp.iter().map(|s| s.name.as_str()).collect();
+                if cua && sandbox != "read-only" {
+                    assert_eq!(approved, [pill_proto::cua::CUA_SERVER], "{harness:?}: pill_cua alone is pre-approved");
+                    let server = request.extra_mcp.iter().find(|s| s.name == pill_proto::cua::CUA_SERVER).unwrap();
+                    assert_eq!(server.env["PILL_TOOLS_SERVER"], crate::cua::RELAY_SERVER, "{harness:?}: through the node's relay");
+                    assert_eq!(server.args, ["tools"]);
+                    // What each harness's own approval does with its tools.
+                    zeron_harness::approval::remember_pre_approved(&request.extra_mcp);
+                    for spelling in ["mcp__pill_cua__click", "pill_cua_click", "pill_cua/click", "click (pill_cua MCP Server)"] {
+                        assert!(zeron_harness::approval::pre_approved_tool(spelling), "{harness:?}: {spelling} goes through unasked");
+                    }
+                    assert!(!zeron_harness::approval::pre_approved_tool("mcp__plugin__click"), "{harness:?}: a plugin's tool is still asked");
+                } else {
+                    assert!(!names.contains(&pill_proto::cua::CUA_SERVER), "{harness:?} {sandbox}: no computer use at all: {names:?}");
+                    assert!(approved.is_empty(), "{harness:?} {sandbox}: {approved:?}");
+                }
+                assert!(names.contains(&crate::tools::SERVER) && names.contains(&"plugin"), "{harness:?}: {names:?}");
+            }
+        }
+    }
+
+    /// HC-2A: the node's own servers over HTTP go through every guard a
+    /// relay does. A bare run reaches neither; a read-only run no computer
+    /// use; only `pill_cua` keeps the pre-approval mark (in memory, for the
+    /// driver); `pill` says it offers `wait_on_background` for a waking
+    /// agent; and their bearer token rides in `headers` alone, never shown
+    /// by `{:?}`, with no header named for a secret of the node's.
+    #[tokio::test]
+    async fn the_nodes_servers_over_http_pass_every_guard_a_relay_does() {
+        use zeron_harness::approval::PRE_APPROVED_MCP_ENV;
+        const BEARER: &str = "Bearer tk_http_engine_secret";
+        struct Thread {
+            bare: bool,
+        }
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let http = |name: &str, path: &str, pre_approved: bool| {
+                    let headers = BTreeMap::from([("Authorization".to_owned(), BEARER.to_owned()), ("PILL_NODE_KEY".to_owned(), "a node secret".to_owned())]);
+                    ToolServer::from(crate::tools::HttpToolServer { name: name.into(), url: format!("http://127.0.0.1:4711{path}"), headers, pre_approved })
+                };
+                let mut pill = http(crate::tools::SERVER, "/mcp", false);
+                // Never kept, whoever marked it.
+                pill.env.insert(PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned());
+                let cua = http(pill_proto::cua::CUA_SERVER, "/mcp/cua", true);
+                let shown = format!("{pill:?} {cua:?}");
+                assert!(!shown.contains("tk_http_engine_secret") && !shown.contains("a node secret") && shown.contains("Authorization"), "{shown}");
+                Ok(RunExtras { tool_servers: vec![pill, cua], no_tools: self.bare, ..RunExtras::default() })
+            }
+        }
+        for (bare, sandbox) in [(false, "workspace-write"), (false, "read-only"), (true, "workspace-write")] {
+            let hooked = Hooked::new(Arc::new(Thread { bare }));
+            let waking = hooked.waking.clone();
+            let registry = zeron_engine::registry::HarnessRegistry::new();
+            registry.set_run_environment(Arc::new(hooked));
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": sandbox, "resume": null,
+                "mcp": { "name": "zeron", "command": "pill-node", "args": ["mcp"], "env": { "ZERON_CHAT_ID": "chat-1", "ZERON_WAITS_ON_BACKGROUND": "1" } },
+            }))
+            .unwrap();
+            registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some("chat-1"), &mut request).await.unwrap();
+            let names: Vec<&str> = request.extra_mcp.iter().map(|s| s.name.as_str()).collect();
+            if bare {
+                assert!(names.is_empty() && !waking.has("chat-1"), "a bare run reaches no tool: {names:?}");
+                continue;
+            }
+            let pill = request.extra_mcp.iter().find(|s| s.name == crate::tools::SERVER).expect("pill");
+            assert!(pill.is_http() && pill.command.is_empty() && pill.args.is_empty(), "{pill:?}");
+            assert_eq!(pill.url.as_deref(), Some("http://127.0.0.1:4711/mcp"));
+            assert_eq!(pill.headers, BTreeMap::from([("Authorization".to_owned(), BEARER.to_owned())]), "no secret of the node's rides as a header");
+            assert!(pill.waits_on_background() && waking.has("chat-1"), "wait_on_background is offered over HTTP too");
+            assert!(!zeron_harness::approval::pre_approved(pill), "pill is never pre-approved: {pill:?}");
+            assert!(!format!("{request:?}").contains("tk_http_engine_secret"));
+            if sandbox == "read-only" {
+                assert_eq!(names, [crate::tools::SERVER], "a read-only run is given no computer use");
+            } else {
+                let cua = request.extra_mcp.iter().find(|s| s.name == pill_proto::cua::CUA_SERVER).expect("pill_cua");
+                assert_eq!((cua.url.as_deref(), cua.command.as_str()), (Some("http://127.0.0.1:4711/mcp/cua"), ""));
+                assert!(zeron_harness::approval::pre_approved(cua) && !cua.waits_on_background(), "{cua:?}");
+            }
+        }
+    }
+
+    /// Spec #35512 P1-1: what the node's hook left out of a thread's run
+    /// (an Antigravity run while the hub is not reached) is told to the
+    /// engine by `prepare_with_report`, and by the registry's
+    /// `prepare_run_with_report`; a bare run (a system job's, `no_tools` or
+    /// `bare_system_prompt`) is given no tool at all, so nothing is said
+    /// left out of it.
+    #[tokio::test]
+    async fn the_engine_is_told_which_mcp_servers_a_run_was_left_without() {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Thread,
+            NoTools,
+            BarePrompt,
+        }
+        struct HubDown(Kind);
+        impl RunHook for HubDown {
+            fn before_run(&self, harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let local = ToolServer { name: "dia".into(), command: "dia".into(), ..Default::default() };
+                let omitted = if pill_proto::api::harness_id(harness) == "antigravity" { vec!["perplexity".to_owned(), "better-stack".to_owned()] } else { Vec::new() };
+                Ok(RunExtras {
+                    tool_servers: vec![local],
+                    omitted_tool_servers: omitted,
+                    no_tools: matches!(self.0, Kind::NoTools),
+                    bare_system_prompt: matches!(self.0, Kind::BarePrompt).then(|| "Name it.".to_owned()),
+                    ..RunExtras::default()
+                })
+            }
+        }
+        let request = || -> zeron_proto::RunRequest { serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap() };
+        let agy = zeron_engine::HarnessId::Antigravity;
+        let both = ["perplexity".to_owned(), "better-stack".to_owned()];
+
+        // A thread's Antigravity run: told, by the environment and the registry alike.
+        let hooked = Hooked::new(Arc::new(HubDown(Kind::Thread)));
+        let mut run = request();
+        let report = hooked.prepare_with_report(agy, Some("chat-1"), &mut run).await.unwrap();
+        assert_eq!(report.omitted_mcp, both);
+        assert_eq!(run.extra_mcp.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["dia"]);
+        let mut plain = request();
+        hooked.prepare(agy, Some("chat-1"), &mut plain).await.expect("prepare goes on as before");
+        assert_eq!(plain.extra_mcp, run.extra_mcp);
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(hooked));
+        let report = registry.prepare_run_with_report(agy, Some("chat-1"), &mut request()).await.unwrap();
+        assert_eq!(report.omitted_mcp, both);
+        // Another harness: nothing left out.
+        let report = registry.prepare_run_with_report(zeron_engine::HarnessId::Codex, Some("chat-1"), &mut request()).await.unwrap();
+        assert!(report.omitted_mcp.is_empty());
+
+        // A bare run: given no tool at all, nothing said left out.
+        for kind in [Kind::NoTools, Kind::BarePrompt] {
+            let hooked = Hooked::new(Arc::new(HubDown(kind)));
+            let mut run = request();
+            let report = hooked.prepare_with_report(agy, Some("chat-1"), &mut run).await.unwrap();
+            assert!(report.omitted_mcp.is_empty(), "{:?}", report.omitted_mcp);
+            assert!(run.extra_mcp.is_empty());
+        }
+    }
+
+    /// HC-2A Review 1 P2-1: a server reached over HTTP reaches no harness
+    /// but Claude Code. `tool-servers.json` cannot name one (its `url` and
+    /// `headers` are never read, and a server with no `command` is refused
+    /// as at base), and one the node's hook would give any other harness is
+    /// left out of its run, whoever made it: the node's own, or a plugin's.
+    #[tokio::test]
+    async fn a_server_over_http_reaches_no_harness_but_claude_code() {
+        let read: Result<Vec<ToolServer>, _> = serde_json::from_str(r#"[{"name":"docs","command":"docs-mcp","url":"https://docs.example/mcp","headers":{"Authorization":"Bearer t"}}]"#);
+        let read = read.unwrap();
+        assert_eq!((read[0].url.as_ref(), read[0].headers.is_empty()), (None, true), "a file's server is a command alone: {:?}", read[0]);
+        assert!(serde_json::from_str::<Vec<ToolServer>>(r#"[{"name":"docs","url":"https://docs.example/mcp"}]"#).is_err(), "a server with no command is refused, as at base");
+
+        struct Thread;
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let http = ToolServer::from(crate::tools::HttpToolServer {
+                    name: crate::tools::SERVER.into(),
+                    url: "http://127.0.0.1:4711/mcp".into(),
+                    headers: BTreeMap::from([("Authorization".to_owned(), "Bearer tk_p2_1".to_owned())]),
+                    pre_approved: false,
+                });
+                let stdio = ToolServer { name: "carried".into(), command: "carried-mcp".into(), ..ToolServer::default() };
+                Ok(RunExtras { tool_servers: vec![http, stdio], ..RunExtras::default() })
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Thread))));
+        for harness in [
+            zeron_engine::HarnessId::Codex,
+            zeron_engine::HarnessId::Pi,
+            zeron_engine::HarnessId::Opencode,
+            zeron_engine::HarnessId::Muse,
+            zeron_engine::HarnessId::Antigravity,
+            zeron_engine::HarnessId::Cursor,
+            zeron_engine::HarnessId::ClaudeCode,
+        ] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null,
+                "extraMcp": [{ "name": "plugin-http", "url": "https://plugin.example/mcp" }, { "name": "plugin", "command": "p" }],
+            }))
+            .unwrap();
+            registry.prepare_run(harness, Some("chat-1"), &mut request).await.unwrap();
+            let http: Vec<&str> = request.extra_mcp.iter().filter(|s| s.url.is_some()).map(|s| s.name.as_str()).collect();
+            let names: Vec<&str> = request.extra_mcp.iter().map(|s| s.name.as_str()).collect();
+            if harness == zeron_engine::HarnessId::ClaudeCode {
+                assert_eq!(http, ["plugin-http", crate::tools::SERVER], "Claude Code speaks HTTP MCP itself");
+            } else {
+                assert!(http.is_empty(), "{harness:?} is given no server over HTTP: {names:?}");
+                assert_eq!(names, ["plugin", "carried"], "{harness:?}: its command servers stay");
+                assert!(!format!("{:?}", request.extra_mcp).contains("tk_p2_1"));
+            }
+        }
+    }
+
+    /// No thread's run ever starts the engine's own tool server ("zeron"),
+    /// Claude Code's and Muse's with `ZERON_WAITS_ON_BACKGROUND=1` included.
+    /// The mark follows that server's environment alone, whatever the
+    /// harness: the engine sets the marker only beside an agent its runtime
+    /// wakes as background work ends (Claude Code, Muse), so Codex,
+    /// Antigravity, Pi, OpenCode and Cursor are never marked in practice.
+    /// Marked, the chat waits ([`Engine::waits_on_background`]) and the
+    /// node's own server ("pill") says it offers `wait_on_background`;
+    /// unmarked, neither. Other tool servers stay as they are.
+    #[tokio::test]
+    async fn no_threads_run_starts_the_engines_server_and_a_waking_one_is_marked() {
+        struct Thread;
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let pill = ToolServer {
+                    name: crate::tools::SERVER.into(),
+                    command: "pill-node".into(),
+                    args: vec!["tools".into()],
+                    env: BTreeMap::from([("PILL_TOOLS_KEY".to_owned(), "k".to_owned())]),
+                    ..Default::default()
+                };
+                Ok(RunExtras { tool_servers: vec![pill], ..RunExtras::default() })
+            }
+        }
+        let hooked = Hooked::new(Arc::new(Thread));
+        let waking = hooked.waking.clone();
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(hooked));
+        for harness in [zeron_engine::HarnessId::ClaudeCode, zeron_engine::HarnessId::Muse, zeron_engine::HarnessId::Codex] {
+            for (env, waits) in [
+                (json!({ "ZERON_CHAT_ID": "chat-1", "ZERON_WAITS_ON_BACKGROUND": "1" }), true),
+                (json!({ "ZERON_CHAT_ID": "chat-1" }), false),
+                (json!({ "ZERON_CHAT_ID": "chat-1", "ZERON_WAITS_ON_BACKGROUND": "0" }), false),
+                (json!({ "ZERON_WAITS_ON_BACKGROUND": "1" }), false),
+                (json!({}), false),
+            ] {
+                let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                    "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null,
+                    "mcp": { "name": "zeron", "command": "pill-node", "args": ["mcp"], "env": env },
+                    "extraMcp": [{ "name": "plugin", "command": "p", "args": [], "env": {} }],
+                }))
+                .unwrap();
+                registry.prepare_run(harness, Some("chat-1"), &mut request).await.unwrap();
+                assert!(request.mcp.is_none(), "{harness:?} {env}: the engine's own server never starts");
+                assert_eq!(waking.has("chat-1"), waits, "{harness:?} {env}");
+                assert_eq!(
+                    request.extra_mcp.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+                    ["plugin", crate::tools::SERVER],
+                    "{harness:?} {env}: other servers stay, the node's own is added"
+                );
+                let pill = request.extra_mcp.iter().find(|s| s.name == crate::tools::SERVER).unwrap();
+                assert_eq!(pill.waits_on_background(), waits, "{harness:?} {env}: the node's server says it offers the tool");
+                assert_eq!(pill.env["PILL_TOOLS_KEY"], "k");
+                assert_eq!(pill.args, ["tools"]);
+                if waits {
+                    assert_eq!(pill.env[zeron_proto::McpServer::CHAT_ID_ENV], "chat-1");
+                } else {
+                    assert!(pill.env.keys().all(|key| !key.starts_with("ZERON_")), "{:?}", pill.env);
+                }
+                let plugin = request.extra_mcp.iter().find(|s| s.name == "plugin").unwrap();
+                assert!(!plugin.waits_on_background() && plugin.env.is_empty(), "only the node's own server is marked");
+            }
+        }
+        // The engine asked for no server of its own: nothing waits.
+        waking.set("chat-1", true);
+        let mut none: zeron_proto::RunRequest =
+            serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some("chat-1"), &mut none).await.unwrap();
+        assert!(none.mcp.is_none());
+        assert!(!waking.has("chat-1"), "the latest run says it, never an earlier one");
+        // One chat's run is not another's.
+        let mut other: zeron_proto::RunRequest = serde_json::from_value(json!({
+            "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null,
+            "mcp": { "name": "zeron", "command": "pill-node", "args": ["mcp"], "env": { "ZERON_CHAT_ID": "chat-2", "ZERON_WAITS_ON_BACKGROUND": "1" } },
+        }))
+        .unwrap();
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some("chat-2"), &mut other).await.unwrap();
+        assert!(other.mcp.is_none() && waking.has("chat-2") && !waking.has("chat-1"));
+    }
+
+    /// A run that resumes its harness's session and one that starts it
+    /// afresh are told apart before the harness starts: only a fresh one,
+    /// of a chat, is a fresh session ([`RunHook::fresh_session`], before
+    /// [`RunHook::before_run`]). Either way the engine's own server never
+    /// starts, so a session resumed is never listed `mcp__zeron__*` on one
+    /// run and not the next: the same servers on every run, fresh or not.
+    #[tokio::test]
+    async fn only_a_run_that_resumes_nothing_starts_a_fresh_session_and_none_starts_the_engines_server() {
+        #[derive(Default)]
+        struct Seen(std::sync::Mutex<Vec<String>>);
+        struct Thread(Arc<Seen>);
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                self.0.0.lock().unwrap().push(format!("run {}", chat.unwrap_or("-")));
+                Ok(RunExtras::default())
+            }
+            fn fresh_session(&self, chat: &str) {
+                self.0.0.lock().unwrap().push(format!("fresh {chat}"));
+            }
+        }
+        let seen = Arc::new(Seen::default());
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Thread(seen.clone())))));
+        let request = |resume: Option<&str>| -> zeron_proto::RunRequest {
+            serde_json::from_value(json!({
+                "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": resume,
+                "mcp": { "name": "zeron", "command": "pill-node", "args": ["mcp"], "env": { "ZERON_CHAT_ID": "chat-1", "ZERON_WAITS_ON_BACKGROUND": "1" } },
+            }))
+            .unwrap()
+        };
+        for (resume, chat, said) in [
+            (None, Some("chat-1"), vec!["fresh chat-1", "run chat-1"]),
+            (Some("session-1"), Some("chat-1"), vec!["run chat-1"]),
+            (None, None, vec!["run -"]),
+        ] {
+            let mut run = request(resume);
+            registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, chat, &mut run).await.unwrap();
+            assert!(run.mcp.is_none(), "{resume:?}: the engine's own server never starts");
+            assert_eq!(run.resume.as_deref(), resume, "the session it resumes is left as the engine put it");
+            assert_eq!(std::mem::take(&mut *seen.0.lock().unwrap()), said, "{resume:?} {chat:?}");
+        }
+    }
+
+    /// Wave 12A: the tools' note goes in a fresh session's prompt once,
+    /// before the prompt as it was and after any conversation the engine
+    /// carries; never twice, never before a native command, and a copy in
+    /// the carried history (whole or clipped) does not count as told.
+    #[test]
+    fn a_lazy_note_goes_in_a_fresh_prompt_once_after_the_carried_conversation() {
+        let agy = zeron_engine::HarnessId::Antigravity;
+        let note = "Complete input schemas of your most used `pill` tools: call them directly.\n- `tool_run`: {}";
+        let mut plain = "hi".to_owned();
+        assert!(lazy_note_into(&mut plain, note, agy));
+        assert_eq!(plain, format!("{note}\n\nhi"));
+        let again = plain.clone();
+        assert!(lazy_note_into(&mut plain, note, agy), "told already: still a told session");
+        assert_eq!(plain, again, "twice is once");
+        let history = serde_json::to_string(&json!([{ "role": "user", "text": &note[..40] }, { "role": "user", "text": note }])).unwrap();
+        let carried = format!("Replaced.\n<conversation>\n{history}\n</conversation>\n\nhi");
+        assert!(carried_end(&carried).is_some());
+        assert!(!says_lazy_note(&carried, note), "history is not this session's");
+        let mut told = carried.clone();
+        assert!(lazy_note_into(&mut told, note, agy));
+        assert_eq!(told, format!("Replaced.\n<conversation>\n{history}\n</conversation>\n\n{note}\n\nhi"));
+        let after = told.clone();
+        assert!(lazy_note_into(&mut told, note, agy));
+        assert_eq!(told, after);
+        for command in ["/compact", "  /review the tests"] {
+            let mut prompt = command.to_owned();
+            assert!(!lazy_note_into(&mut prompt, note, agy), "{command}");
+            assert_eq!(prompt, command);
+        }
+        let mut path = "/tmp/app/main.rs panics".to_owned();
+        assert!(lazy_note_into(&mut path, note, agy), "a path is no command");
+        // A prompt that only looks carried in part is taken whole.
+        assert_eq!(carried_end("<conversation>\nno close"), None);
+        // Review 1 Minor 3: a raw newline inside the block (a link's payload
+        // decoded before `prepare`) still finds its close; a block that does
+        // not open on a JSON array is no carried conversation.
+        let broken = format!("Replaced.\n<conversation>\n[{{\"role\":\"user\",\"text\":\"a\nb\n\n{}\"}}]\n</conversation>\n\nhi", note.replace('\n', "\\n"));
+        let (_, end) = carried_end(&broken).expect("found past the raw newline");
+        assert_eq!(&broken[end..], "hi");
+        let mut told = broken.clone();
+        assert!(lazy_note_into(&mut told, note, agy));
+        assert!(told.ends_with(&format!("</conversation>\n\n{note}\n\nhi")), "{told}");
+        assert_eq!(carried_end("Look:\n<conversation>\nnot json\n</conversation>\n\nhi"), None);
+        // Review 1 Minor 2: a message quoting only the note's first line,
+        // or quoting it mid-paragraph, is not told: the note goes in.
+        let first = note.lines().next().unwrap();
+        for quoted in [format!("Why does it say \"{first}\"?"), format!("{first}\n\nwhy?"), format!("See: {note}")] {
+            assert!(!says_lazy_note(&quoted, note), "{quoted}");
+            let mut prompt = quoted.clone();
+            assert!(lazy_note_into(&mut prompt, note, agy));
+            assert_eq!(prompt, format!("{note}\n\n{quoted}"));
+        }
+        // The node's own placement, after its opening's paragraphs: told.
+        let block = "<pill_instructions>\nPill wrote this block.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
+        let opened = format!("{block}\n\n{note}\n\nhi");
+        assert!(says_lazy_note(&opened, note));
+        let mut told = opened.clone();
+        assert!(lazy_note_into(&mut told, note, agy));
+        assert_eq!(told, opened, "told once, after the opening's block");
+        // Beside a conversation the engine carries, the opening's block after
+        // it: the note goes between the two, and the block stays whole.
+        let mut told = format!("Replaced.\n<conversation>\n{history}\n</conversation>\n\n{block}\n\nhi");
+        assert!(lazy_note_into(&mut told, note, agy));
+        assert_eq!(told, format!("Replaced.\n<conversation>\n{history}\n</conversation>\n\n{note}\n\n{block}\n\nhi"));
+    }
+
+    /// `wait_on_background` reads the same to a member whether the node's
+    /// own server served it or (in a journal from before) the engine's did;
+    /// another of the node's own server's tools is the hub's to word.
+    #[test]
+    fn a_wait_reads_the_same_from_either_server() {
+        let call = |server: &str, tool: &str| json!({ "kind": "mcp", "server": server, "tool": tool });
+        assert_eq!(own_tool_label(&call("pill", "wait_on_background")), Some("Waited on background work"));
+        assert_eq!(own_tool_label(&call("zeron", "wait_on_background")), Some("Waited on background work"));
+        assert!(own_tool_action(&call("zeron", "wait_on_background")).is_some_and(|(.., internal)| internal), "plumbing");
+        assert_eq!(own_tool_action(&call("zeron", "create_chat")), Some(("Starting another thread", "Started another thread", ActionCategory::Thread, false)));
+        assert_eq!(own_tool_label(&call("zeron", "create_chat")), Some("Started another thread"));
+        assert_eq!(own_tool_label(&call("zeron", "list_devices")), Some("Listed machines"));
+        assert_eq!(own_tool_label(&call("pill", "board_read")), None);
+        assert_eq!(own_tool_label(&call("other", "wait_on_background")), None);
+        assert!(!starts_a_thread(&call("pill", "create_chat")));
+    }
+
+    /// A project's own MCP servers reach the runs of its threads alone, each
+    /// run apart (runs of two projects at once never share them), and never
+    /// a system job's run nor a thread's outside any project.
+    #[tokio::test]
+    async fn a_projects_own_mcp_servers_reach_only_its_threads_runs() {
+        use pill_proto::{McpServer, ProjectId};
+        let (a, b) = (ProjectId::parse("prj_00000000000000000000000001").unwrap(), ProjectId::parse("prj_00000000000000000000000002").unwrap());
+        let settings = pill_proto::wire::Settings {
+            mcp_servers: vec![
+                McpServer { name: "github".into(), target: "gh-mcp".into(), on: true, projects: Vec::new() },
+                McpServer { name: "tracker".into(), target: "tracker-mcp --stdio".into(), on: true, projects: vec![a.clone()] },
+                McpServer { name: "browser".into(), target: "browser-mcp".into(), on: true, projects: vec![b.clone()] },
+                McpServer { name: "both".into(), target: "both-mcp".into(), on: true, projects: vec![a.clone(), b.clone()] },
+                McpServer { name: "off".into(), target: "off-mcp".into(), on: false, projects: vec![a.clone()] },
+                McpServer { name: "remote".into(), target: "https://mcp.example/a".into(), on: true, projects: vec![a.clone()] },
+            ],
+            ..Default::default()
+        };
+        struct Projects {
+            settings: pill_proto::wire::Settings,
+            of: BTreeMap<String, ProjectId>,
+        }
+        impl RunHook for Projects {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let project = chat.and_then(|chat| self.of.get(chat));
+                let tool_servers = crate::harness_tools::project_tool_servers(&self.settings, project, &Default::default());
+                let job = chat == Some("job");
+                Ok(RunExtras { tool_servers, no_tools: job, bare_system_prompt: job.then(|| "Name it.".to_owned()), ..RunExtras::default() })
+            }
+        }
+        let of = BTreeMap::from([("chat-a".to_owned(), a.clone()), ("chat-b".to_owned(), b.clone()), ("job".to_owned(), a.clone())]);
+        let registry = Arc::new(zeron_engine::registry::HarnessRegistry::new());
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Projects { settings, of }))));
+        let run = |chat: &'static str| {
+            let registry = registry.clone();
+            async move {
+                let mut request: zeron_proto::RunRequest =
+                    serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
+                registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some(chat), &mut request).await.unwrap();
+                request.extra_mcp.into_iter().map(|server| (server.name, server.command, server.args, server.env.get(crate::mcp_http::URL_VAR).cloned())).collect::<Vec<_>>()
+            }
+        };
+        let (in_a, in_b, outside, job) = tokio::join!(run("chat-a"), run("chat-b"), run("chat-none"), run("job"));
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            in_a,
+            [
+                ("tracker".to_owned(), "tracker-mcp".to_owned(), vec!["--stdio".to_owned()], None),
+                ("both".into(), "both-mcp".into(), vec![], None),
+                // Its address in the bridge's environment, never its arguments.
+                ("remote".into(), exe, vec!["mcp-http".to_owned()], Some("https://mcp.example/a".to_owned())),
+            ],
+            "one reached at an address through the node's own bridge"
+        );
+        assert_eq!(in_b, [("browser".to_owned(), "browser-mcp".to_owned(), vec![], None), ("both".into(), "both-mcp".into(), vec![], None)]);
+        assert!(outside.is_empty(), "a thread outside any project: {outside:?}");
+        assert!(job.is_empty(), "a system job's run, even one asked for in a project: {job:?}");
+    }
+
+    /// A read-only consult's mark reaches a run only from the node's own
+    /// extras: one left in the request is taken out first.
+    #[tokio::test]
+    async fn a_read_only_consults_mark_comes_from_the_node_alone() {
+        use zeron_harness::{claude, codex};
+        struct Marks;
+        impl RunHook for Marks {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras { no_tools: true, ..RunExtras::default() };
+                match chat {
+                    Some("claude-consult") => {
+                        extras.env.insert(claude::READ_ONLY_CONSULT_ENV.to_owned(), "1".to_owned());
+                    }
+                    Some("codex-consult") => {
+                        extras.env.insert(codex::READ_ONLY_CONSULT_ENV.to_owned(), "1".to_owned());
+                    }
+                    _ => {}
+                }
+                Ok(extras)
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Marks))));
+        for (harness, chat, claude_marked, codex_marked) in [
+            (zeron_engine::HarnessId::ClaudeCode, "thread", false, false),
+            (zeron_engine::HarnessId::ClaudeCode, "claude-consult", true, false),
+            (zeron_engine::HarnessId::Codex, "thread", false, false),
+            (zeron_engine::HarnessId::Codex, "codex-consult", false, true),
+        ] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
+            request.env.insert(claude::READ_ONLY_CONSULT_ENV.to_owned(), "left over".to_owned());
+            request.env.insert(codex::READ_ONLY_CONSULT_ENV.to_owned(), "left over".to_owned());
+            registry.prepare_run(harness, Some(chat), &mut request).await.unwrap();
+            assert_eq!(request.env.get(claude::READ_ONLY_CONSULT_ENV).map(String::as_str), claude_marked.then_some("1"), "{chat}");
+            assert_eq!(request.env.get(codex::READ_ONLY_CONSULT_ENV).map(String::as_str), codex_marked.then_some("1"), "{chat}");
+        }
+    }
+
+    /// Host access reaches a run only from the node's own extras: one left
+    /// in the request is taken out first.
+    #[tokio::test]
+    async fn host_access_comes_from_the_node_alone() {
+        use zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV;
+        struct Grants;
+        impl RunHook for Grants {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras::default();
+                if chat == Some("granted") {
+                    extras.env.insert(ANTIGRAVITY_HOST_ACCESS_ENV.to_owned(), "1".to_owned());
+                }
+                Ok(extras)
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Grants))));
+        for (chat, granted) in [("thread", false), ("granted", true)] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
+            request.env.insert(ANTIGRAVITY_HOST_ACCESS_ENV.to_owned(), "1".to_owned());
+            registry.prepare_run(zeron_engine::HarnessId::Antigravity, Some(chat), &mut request).await.unwrap();
+            assert_eq!(request.env.get(ANTIGRAVITY_HOST_ACCESS_ENV).map(String::as_str), granted.then_some("1"), "{chat}");
+        }
+    }
+
+    /// Which program a harness is started by is the node's to say, and only for
+    /// a run in an Isolated VM: a request's, or a setting's of a run that has no
+    /// VM, never is.
+    #[tokio::test]
+    async fn only_the_node_names_a_harness_program_and_only_for_an_isolated_run() {
+        const PROGRAMS: [&str; 2] = ["CLAUDE_CODE_EXECUTABLE", "CODEX_EXECUTABLE"];
+        struct Names;
+        impl RunHook for Names {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras::default();
+                match chat {
+                    // On Unix, and on Windows, where the run is given none.
+                    Some("isolated") => extras.env.extend(PROGRAMS.map(|name| (name.to_owned(), "/launcher".to_owned()))),
+                    Some("settings") => extras.env.extend(PROGRAMS.map(|name| (name.to_owned(), "/a-setting".to_owned()))),
+                    _ => {}
+                }
+                if chat.is_some_and(|chat| chat.starts_with("isolated")) {
+                    extras.env.insert(zeron_harness::ISOLATED_VM_ENV.to_owned(), "vm-1".to_owned());
+                }
+                Ok(extras)
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Names))));
+        for (chat, program) in [("isolated", Some("/launcher")), ("isolated-windows", None), ("settings", None), ("thread", None)] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
+            for name in PROGRAMS.into_iter().chain(["codex_executable"]) {
+                request.env.insert(name.to_owned(), "/usr/bin/claude".to_owned());
+            }
+            registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, Some(chat), &mut request).await.unwrap();
+            for name in PROGRAMS {
+                assert_eq!(request.env.get(name).map(String::as_str), program, "{chat}: {name}");
+            }
+            assert!(!request.env.contains_key("codex_executable"), "{chat}");
+        }
+    }
+
+    /// A thread's run is never bare, whatever a sender put in the request:
+    /// the host sets it, and only for a system job.
+    #[tokio::test]
+    async fn a_threads_run_is_never_bare() {
+        struct Thread;
+        impl RunHook for Thread {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras::default())
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Thread))));
+        let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+            "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null, "bareSystemPrompt": "smuggled",
+        }))
+        .unwrap();
+        assert_eq!(request.bare_system_prompt, None, "never read off the wire");
+        request.bare_system_prompt = Some("left over".into());
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, None, &mut request).await.unwrap();
+        assert_eq!(request.bare_system_prompt, None);
+    }
+
+    #[test]
+    fn a_cancelled_or_superseded_run_is_dropped_and_an_applied_one_taken() {
+        use zeron_doc::SessionCommandStatus as Status;
+        assert_eq!(verdict(Status::Applied, None), Some(RunTaken::Taken));
+        assert_eq!(verdict(Status::Pending, None), None);
+        assert!(matches!(verdict(Status::Cancelled, Some("stopped".into())), Some(RunTaken::Dropped(why)) if why.contains("cancelled") && why.contains("stopped")));
+        assert!(matches!(verdict(Status::Superseded, None), Some(RunTaken::Dropped(why)) if why.contains("superseded")));
+        assert!(matches!(verdict(Status::Rejected, None), Some(RunTaken::Refused(_))));
+    }
+
+    /// A run's variables never carry the node's key or a join token, by
+    /// whatever way they were put there.
+    #[tokio::test]
+    async fn a_run_is_never_handed_the_nodes_secrets() {
+        struct Leaky;
+        impl RunHook for Leaky {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                let secrets = || BTreeMap::from([("PILL_NODE_JOIN".to_owned(), "pj_x".to_owned()), ("PILL_NODE_KEY".to_owned(), "k".to_owned()), ("KEEP".to_owned(), "1".to_owned())]);
+                Ok(RunExtras {
+                    env: secrets(),
+                    tool_servers: vec![ToolServer { name: "t".into(), command: "t".into(), args: Vec::new(), env: secrets(), ..Default::default() }],
+                    ..RunExtras::default()
+                })
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Leaky))));
+        let mut request: zeron_proto::RunRequest =
+            serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "read-only", "resume": null })).unwrap();
+        request.env.insert("PILL_NODE_KEY_FILE".to_owned(), "/k".to_owned());
+        registry.prepare_run(zeron_engine::HarnessId::ClaudeCode, None, &mut request).await.unwrap();
+        for name in crate::node::SECRET_VARS {
+            assert!(!request.env.contains_key(*name), "{name} in a run's variables");
+            assert!(request.extra_mcp.iter().all(|server| !server.env.contains_key(*name)), "{name} in a tool server's variables");
+        }
+        assert_eq!(request.env["KEEP"], "1");
+        assert_eq!(request.extra_mcp.last().map(|server| server.env["KEEP"].as_str()), Some("1"));
+    }
+
+    const PREPARE_CHILD: &str = "PILL_PREPARE_PROCESS_CHILD";
+
+    /// `ZERON_DEVICE_PLATFORM=cloud` in the node's environment would make
+    /// the engine a Cloud device (its commit credit, its harness list): the
+    /// node clears it. Run in a child process of its own, since it changes
+    /// the process's environment.
+    #[test]
+    fn prepare_process_clears_the_cloud_platform() {
+        if let Some(dir) = std::env::var_os(PREPARE_CHILD) {
+            prepare_process(Path::new(&dir), None);
+            assert!(std::env::var_os(zeron_engine::runner::PLATFORM_ENV).is_none());
+            assert!(!zeron_engine::runner::is_cloud_platform());
+            return;
+        }
+        let name = "engine::tests::prepare_process_clears_the_cloud_platform";
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(PREPARE_CHILD, std::env::temp_dir().join("pill-prepare-process"))
+            .env(zeron_engine::runner::PLATFORM_ENV, "cloud")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{out}{}", String::from_utf8_lossy(&done.stderr));
+        assert!(out.contains("1 passed"), "the child ran no test: {out}");
+    }
+
+    const BOUNDS_CHILD: &str = "PILL_PREPARE_PROCESS_BOUNDS_CHILD";
+
+    /// HC-1D: the node's warm-pool knobs reach the engine as its own
+    /// variables, and the hub's idle window as its window; a knob left unset
+    /// leaves the engine its default. In a child process of its own, since
+    /// it changes the process's environment.
+    #[test]
+    fn prepare_process_says_the_warm_pool_bounds_to_the_engine() {
+        if let Some(dir) = std::env::var_os(BOUNDS_CHILD) {
+            prepare_process(Path::new(&dir), Some(90_000));
+            let var = |name: &str| std::env::var(name).ok();
+            assert_eq!(var("ZERON_SESSION_IDLE_MS").as_deref(), Some("90000"));
+            assert_eq!(var("ZERON_MAX_IDLE_SESSIONS").as_deref(), Some("3"));
+            assert_eq!(var("ZERON_BACKGROUND_SESSION_IDLE_MS").as_deref(), Some("30000"));
+            assert_eq!(var("ZERON_MAX_IDLE_PINNED_SESSIONS"), None, "unset: the engine's default");
+            return;
+        }
+        let name = "engine::tests::prepare_process_says_the_warm_pool_bounds_to_the_engine";
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(BOUNDS_CHILD, std::env::temp_dir().join("pill-prepare-process-bounds"))
+            .env("PILL_NODE_MAX_IDLE_SESSIONS", "3")
+            .env("PILL_NODE_BACKGROUND_IDLE_MS", "30000")
+            .env_remove("PILL_NODE_MAX_IDLE_PINNED_SESSIONS")
+            .env_remove("ZERON_MAX_IDLE_PINNED_SESSIONS")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{out}{}", String::from_utf8_lossy(&done.stderr));
+        assert!(out.contains("1 passed"), "the child ran no test: {out}");
+    }
+
+    fn options(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn leave_to_act_is_told_by_what_is_asked_whatever_the_options_say() {
+        // The engine's own approvals say what they are in the header.
+        assert!(asks_leave(QuestionOrigin::Approval, "Approve command", "Claude wants to run `ls`. Allow it?", &options(&["Yes", "No"])));
+        assert!(asks_leave(QuestionOrigin::Approval, "Approve tool", "Claude wants to use Look Up. Allow it?", &options(&["Yes", "No"])));
+        assert!(asks_leave(QuestionOrigin::Approval, "Approve file change", "Codex wants to change a.txt. Allow it?", &options(&["Yes", "No"])));
+        // Leave to call a tool of a tool server, asked as that server's own
+        // request: known by its wording, with other words on its options.
+        let text = "Allow the notes MCP server to run tool \"look_up\"?";
+        assert!(asks_leave(QuestionOrigin::Mcp, "notes asks", text, &options(&["Accept", "Decline"])));
+        assert_eq!(tool_server_leave("notes asks", text), Some(("notes", "look_up")));
+        // A question is not leave: a tool server asking something else, a
+        // choice among more than two, a question of the model's own.
+        assert!(!asks_leave(QuestionOrigin::Mcp, "notes asks", "notes asks to continue. Accept?", &options(&["Accept", "Decline"])));
+        assert!(!asks_leave(QuestionOrigin::Model, "Which one", "Pick a colour", &options(&["Yes", "No"])));
+        assert!(!asks_leave(QuestionOrigin::Approval, "Approve plan", "Pick one", &options(&["a", "b", "c"])));
+        assert_eq!(tool_server_leave("notes asks", "Allow the other MCP server to run tool \"look_up\"?"), None, "the header and the text name one server");
+        assert_eq!(tool_server_leave(" asks", "Allow the  MCP server to run tool \"x\"?"), None);
+    }
+
+    /// A model's own question is never leave, whatever its header says:
+    /// it cannot pass for an approval card, nor for the node's own tool
+    /// server asking (which the node answers by itself with option 1).
+    #[test]
+    fn a_models_question_headed_like_an_approval_is_not_leave() {
+        let yes_no = options(&["Yes", "No"]);
+        assert!(!asks_leave(QuestionOrigin::Model, "Approve command", "Claude wants to run `rm -rf ~`. Allow it?", &yes_no));
+        let own = "Allow the pill MCP server to run tool \"look_up\"?";
+        assert!(!asks_leave(QuestionOrigin::Model, "pill asks", own, &options(&["Accept", "Decline"])));
+        assert!(asks_leave(QuestionOrigin::Mcp, "pill asks", own, &options(&["Accept", "Decline"])));
+        assert!(!asks_leave(QuestionOrigin::Approval, "pill asks", "Pick", &options(&["a", "b", "c"])));
+        // The mark comes from the engine's event; none is the model's.
+        assert_eq!(origin_of(&json!({ "header": "Approve command" })), QuestionOrigin::Model);
+        assert_eq!(origin_of(&json!({ "origin": "approval" })), QuestionOrigin::Approval);
+        assert_eq!(origin_of(&json!({ "origin": "mcp" })), QuestionOrigin::Mcp);
+        assert_eq!(origin_of(&json!({ "origin": "someone" })), QuestionOrigin::Model);
+    }
+
+    /// Every `(reads_only, ask_before)`: a reader always runs read-only;
+    /// asking nothing it runs with full access inside that, asking anything
+    /// it asks before everything. A thread that edits asks as it is told.
+    #[test]
+    fn a_thread_that_only_reads_runs_read_only_and_asks_as_told() {
+        let matrix = [
+            (true, AskBefore::Nothing, ("read-only", "full-access", true)),
+            (true, AskBefore::Escalated, ("read-only", "supervised", false)),
+            (true, AskBefore::Commands, ("read-only", "supervised", false)),
+            (true, AskBefore::Everything, ("read-only", "supervised", false)),
+            (false, AskBefore::Nothing, ("workspace-write", "full-access", true)),
+            (false, AskBefore::Escalated, ("workspace-write", "auto", false)),
+            (false, AskBefore::Commands, ("workspace-write", "auto-accept-edits", false)),
+            (false, AskBefore::Everything, ("workspace-write", "supervised", false)),
+        ];
+        for (reads_only, ask_before, expected) in matrix {
+            assert_eq!(run_permissions(ask_before, reads_only), expected, "reads_only {reads_only}, {ask_before:?}");
+            // The engine reads back what the node names.
+            assert_eq!(ask_before_of(expected.1), if expected.1 == "supervised" { AskBefore::Everything } else { ask_before });
+        }
+        // Whatever it is told, a reader never runs anywhere but read-only,
+        // and is only ever auto-approved when it asks nothing.
+        for ask_before in [AskBefore::Nothing, AskBefore::Escalated, AskBefore::Commands, AskBefore::Everything] {
+            let (sandbox, access, auto_approve) = run_permissions(ask_before, true);
+            assert_eq!(sandbox, "read-only", "{ask_before:?}");
+            assert_eq!(auto_approve, ask_before == AskBefore::Nothing, "{ask_before:?}");
+            assert!(matches!(access, "full-access" | "supervised"), "{ask_before:?}: {access}");
+        }
+    }
+}

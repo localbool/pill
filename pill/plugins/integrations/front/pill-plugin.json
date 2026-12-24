@@ -1,0 +1,123 @@
+{
+  "spec": 1,
+  "id": "dev.pill.front",
+  "name": "Front",
+  "aliases": ["Frontapp", "shared inbox", "help desk"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Shared inbox conversations, drafts and contacts",
+  "about": "Triages your Front inboxes, reads whole conversations and writes drafts for you to send.",
+  "tags": [
+    "support",
+    "customer-support",
+    "customer-service",
+    "conversations",
+    "inbox",
+    "shared-inbox",
+    "drafts",
+    "contacts",
+    "accounts",
+    "tasks",
+    "helpdesk"
+  ],
+  "setup_url": "https://dev.frontapp.com/docs/mcp-server",
+  "setup_note": "Have a Front admin create a developer app with Front MCP enabled, then paste its Client ID and secret.",
+  "setup_steps": [
+    { "text": "As a Front company admin, open Developer settings and click Create app." },
+    {
+      "text": "On the Features tab, add Front MCP with this redirect URI:",
+      "copy": "{redirect_uri}"
+    },
+    { "text": "Under Resource permissions, enable read (plus write for drafts, and send only if agents may send replies), then save." },
+    { "text": "Paste the app's Client ID and Client secret below, then click Continue to Front." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Front runs this server itself. What an agent reads or changes through it is sent to Front, as it would be from Front's own apps."
+    },
+    {
+      "title": "Your company's own app",
+      "text": "Front has no shared sign-in for outside tools, so Pill signs in with an app your company creates. One app serves every teammate: each signs in with their own Front account and reaches only what their role can."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists and calls only the tools Front marks as read-only. For a Read-only profile, give the app read permission alone, so Front itself refuses any change. Standard can make drafts, comment, tag, assign and archive, and can send replies when the app has the send permission. Agents are told to draft first and confirm the exact wording with you before sending, but Pill doesn't block a send. To rule sending out, keep the profile at Read-only or leave send off the app."
+    },
+    {
+      "title": "Changing the app's permissions",
+      "text": "Front applies new resource permissions only after you disconnect and connect again."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.frontapp.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "create_url": "https://app.frontapp.com/settings/developers",
+        "create_label": "Open Front developer settings",
+        "create_note": "Create an app with the Front MCP feature, add http://localhost/callback as its redirect URI, then copy the Client ID and secret."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "FRONT_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://app.frontapp.com/settings/developers"
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost/callback"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Front (hosted): search and read conversations, contacts and accounts; draft replies, comment, tag, assign and archive.",
+    "recommend_when": "Use for support or shared inbox work in Front: triage inboxes, read a conversation's whole timeline across email, chat and SMS, look up contacts and accounts, write drafts and internal comments for the member. Not for Intercom, Help Scout, Plain, Pylon or Zoho Desk.",
+    "capability_tags": ["support", "conversations", "shared-inbox", "drafts", "contacts", "comments"],
+    "quick_examples": [
+      "search_conversations: open conversations tagged billing in the Support inbox",
+      "read_conversation: the whole timeline, then create_draft a reply for the member to review",
+      "search_contacts, then read_contact: a customer's handles and linked accounts"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Front.",
+      "Customer replies are draft-only: use create_draft (it never sends) and tell the member the draft is waiting in Front. Call send_message only when the member, in this conversation, approves sending that exact draft; it reaches the customer and can't be unsent.",
+      "Archiving or reopening, assigning, moving to another inbox and tagging change the member's shared inboxes; comments are seen by teammates and @mentions notify them: confirm each first.",
+      "Front's server is for work the member directs, not unattended routines: Front points autonomous agents to its separate AI agents setup.",
+      "Every tool call counts against the member's Front plan limit per minute; a refusal says how long to wait. Wait that long rather than retrying sooner.",
+      "Each profile reaches one Front company through its app. Say which one before changing anything."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.frontapp.com", "app.frontapp.com"]
+  }
+}

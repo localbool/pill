@@ -1,0 +1,1657 @@
+#!/usr/bin/env node
+// green-main-watch: the post-merge green-main watcher (wiki
+// `engineering/merge-train-and-throughput`, Phase 2). The merge train
+// (pill-merge-train.mjs) verifies a batch only on the paths it changed and
+// trusts Step 4 receipts for the rest, so a cross-lane interaction can still
+// land red. This runs the full suite on every new `origin/main` and, when it
+// is red, finds the commit that turned it red.
+//
+//   node pill/scripts/green-main-watch.mjs [--once] [--interval 300] [--dry-run] [--json]
+//        [--repo DIR] [--remote origin] [--main main] [--holder thr_...]
+//        [--state-seq N | --state-file FILE] [--last-green SHA]
+//        [--suite rust-pill,rust-node,app,e2e] [--step 'name=cmd']... [--verify-cmd CMD]
+//        [--revert off|queue|main] [--incident-channel ops/deploys] [--log-dir DIR] [--log-keep 200]
+//        [--break-stale-lock MIN] [--reclaim-own]
+//   node pill/scripts/green-main-watch.mjs --init-state      (posts the state post, prints its seq)
+//   node pill/scripts/green-main-watch.mjs --self-test       (runs the offline suite)
+//
+// One tick, in order:
+//   1. Take the watcher's lock on its state (the state post's `lock` label by
+//      compare-and-set, as the merge train's lane locks; or a lock file next to
+//      --state-file). Busy: exit 3, nothing touched. The lock's `claimed_at` is
+//      refreshed before every install and before and after every step, so
+//      only a dead watcher's lock goes stale (--break-stale-lock, 180 min);
+//      every state write is fenced on this run's claim. --reclaim-own takes
+//      back one this holder's dead run left, as the train's.
+//   2. Fetch main. At `last_green` already: idle.
+//   3. Run the full suite on main's head in a throwaway worktree: every step,
+//      one red step hiding none after it (a step whose `needs` failed is
+//      skipped). A step killed by a timeout or signal runs once more, in one
+//      run with the steps skipped behind it, so they are judged when it
+//      passes; killed again it is neither red nor green this tick
+//      (`infra-error`, nobody blamed), and so is a step its retry skips (a
+//      need that passed before failed). Every step is judged on its own from
+//      here.
+//   4. A step that passes resolves its own open incident at once, even while
+//      another step is red. `last_green` moves to head only when every step
+//      passed.
+//   5. A red step with its incident open: one "still red" reply per new head;
+//      no second bisect. (An incident filed with no green commit to bisect
+//      from is bisected again, and superseded, once one is known: once per
+//      baseline and head, `rebisect_at`.)
+//   6. A newly red step: checked on `last_green` first (red there too: the box
+//      or a flaky test changed, `base-red`, P1, no culprit). Then bisect the
+//      first-parent commits `last_green..head` (one per merge-train merge) on
+//      that step alone (a culprit another step already found this tick, and
+//      its parent, first; a commit where a step it `needs` fails is skipped,
+//      not red: a culprit not pinned down to one commit is named with its
+//      candidates and never reverted), and run the culprit once more (green
+//      this time: `flaky`, P1, no revert; a step it needs failing there
+//      settles nothing: once more again, and still unsettled the culprit is
+//      not pinned, as above). A regression files a P0 incident on
+//      `ops/deploys` (labels kind=incident severity=p0 status=open
+//      source=green-main-watch culprit last_green red_head step) and replies
+//      on the culprit's `waves/merges` root when its merge names one. Its
+//      incident is in the state as soon as it is filed. A refused incident
+//      post records nothing (the next tick files it again) and exits 1.
+//   7. --revert queue: a clean revert commit of the culprit on head (git
+//      plumbing, `merge-tree --merge-base`), checked on the failing step,
+//      pushed to `wip/green-main-revert-<sha>` and enqueued as a p0 root on
+//      `waves/merges` in the culprit's lane: the train lands it like any other
+//      branch, no lane blocked. --revert main: pushed onto main itself under
+//      `main-push` (#15957), fast-forward only. If main moved, main-push is let
+//      go, the revert made again on the new main and checked again, then
+//      main-push taken again (at most 3 times): what lands is always what was
+//      checked. A revert that conflicts or stays red is said on the incident,
+//      not pushed. Neither push goes without the merge train's AI attribution
+//      guard: a runner whose git identity is AI-attributed makes no revert,
+//      and the revert commit is scanned (wip-common.sh) right before it goes
+//      up; a hit (or a check that cannot run) is said on the incident, not
+//      pushed, and a dry run says what it would hold. A refused main-push
+//      release is tried again. One revert per culprit: a later step it broke
+//      names the step it was checked on.
+//   8. Record the state and let the lock go: `last_green`, `last_checked`,
+//      `red_head` (only once every red step is on record, nothing killed twice
+//      or unsettled, and every skipped step sits behind a red one), one
+//      `inc.<step>=<seq>|<kind>|<culprit>|<revert>` label per open incident,
+//      and `incident`/`red_step`/`culprit`/`revert` mirroring the first.
+//
+// The state post is a root in `ops/deploys` labelled `kind=green-main-watch`,
+// `lock=free` (make it with --init-state). An ephemeral Boat box keeps
+// nothing, so the board is where `last_green` lives; --state-file is for a
+// warm box of its own or tests. With neither, the first run seeds from
+// --last-green (kept even when that tick is red) or from a green head.
+//
+// Suite (default, the CI's Boat and Chrome jobs together; Chrome must be on
+// the box or found by pill/client/sync/bench/chrome.sh): `rust-pill` pill/
+// workspace nextest (profile boat) + doc tests, `rust-node` pill-node's
+// workspace nextest, `e2e: build` (the release pill-hub and clients, via
+// pill/e2e/scripts/offbox-verify.sh), `app` the boot gate's tests on the
+// built client/app/dist (pill/scripts/tests/app-boot-gate.sh, Chrome required:
+// its negative controls and the real app) and pill/client/app `npm test`
+// (Chrome tests included; both need the build), `e2e` pill-e2e --fast. --suite
+// picks some, --step adds one, --verify-cmd replaces them all. Also as CI:
+// the hub's gateway end-to-end test with the real pill-gateway (rust-pill)
+// and pill-node's doc tests (rust-node). A custom step whose name is not its
+// own label slug gets a short hash in it, so two never share an incident.
+// Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
+// the merge train's buildVerifyEnv (toolchain variables only, never the board
+// token or git credentials) plus CI's env (PILL_HUB_RELEASE_CHECK_MS=0,
+// C.UTF-8, RUST_BACKTRACE, line-tables-only debug info), CHROME and
+// PILL_CHROME_BIN when set, and PILL_GREEN_MAIN_{TIP,LAST_GREEN}.
+//
+// The board is reached through `pill-hub board ... --json` (`PILL_HUB_BIN`,
+// `PILL_THREAD_TOKEN`, `PILL_PROJECT`), as the merge train. --dry-run writes
+// nothing: no labels, posts, pushes or state; the summary (with the incident it
+// would file) goes to stdout for whoever runs it.
+//
+// Exit: 0 done (idle, green, red reported), 1 failure (infra-error, a refused
+// incident post or state write), 2 usage, 3 the watcher's lock is busy.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { AI_GUARD_STEP, LOCKS, acquireLock, aiAttribution, aiSummary, backoffMs, buildVerifyEnv, commitTree, failureTail, isAncestor, makeGit, makeWorktree, messagesOf, newRunId, prepareNodeModules, releaseLock, revParse, run, runnerAiIdentity } from "./pill-merge-train.mjs";
+
+export const INCIDENT_CHANNEL = "ops/deploys";
+export const MERGES_CHANNEL = "waves/merges";
+export const STATE_KIND = "green-main-watch";
+/** State labels the watcher owns on its post (or keys in its file). */
+export const STATE_KEYS = Object.freeze(["last_green", "last_checked", "red_head", "red_step", "culprit", "incident", "revert", "rebisect_at"]);
+export const REVERT_MODES = Object.freeze(["off", "queue", "main"]);
+const LOG_TAIL_LINES = 60;
+const USAGE = `usage: node pill/scripts/green-main-watch.mjs [--once] [--interval SECS] [--dry-run] [--json]
+       [--repo DIR] [--remote origin] [--main main] [--holder ID]
+       [--state-seq N | --state-file FILE] [--last-green SHA]
+       [--suite rust-pill,rust-node,app,e2e] [--step NAME=CMD]... [--verify-cmd CMD] [--step-timeout SECS]
+       [--revert off|queue|main] [--incident-channel CHANNEL] [--break-stale-lock MIN] [--reclaim-own] [--log-dir DIR] [--log-keep N]
+       node pill/scripts/green-main-watch.mjs --init-state | --self-test | --help
+A live run needs a stable holder (--holder, PILL_GREEN_MAIN_HOLDER or PILL_THREAD) and a state (--state-seq or --state-file).
+Never pass --reclaim-own to scheduled or overlapping --once ticks: it takes this holder's lock from a run that may still be alive.`;
+
+export class UsageError extends Error {}
+
+/** The tick stopped without blaming anyone (`infra-error`). */
+export class TickAbort extends Error {
+  constructor(status, detail = {}) {
+    super(`${status}${detail.step ? ` at ${detail.step}` : ""}`);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Arguments
+
+export function parseArgs(argv, env = process.env) {
+  const opts = {
+    once: false,
+    dryRun: false,
+    json: false,
+    repo: null,
+    remote: "origin",
+    main: "main",
+    holder: env.PILL_GREEN_MAIN_HOLDER || env.PILL_THREAD || null,
+    stateSeq: env.PILL_GREEN_MAIN_STATE_SEQ ? int(env.PILL_GREEN_MAIN_STATE_SEQ, "PILL_GREEN_MAIN_STATE_SEQ") : null,
+    stateFile: null,
+    lastGreen: null,
+    suite: null,
+    steps: [],
+    verifyCmd: env.PILL_GREEN_MAIN_VERIFY_CMD || null,
+    stepTimeoutMs: 90 * 60_000,
+    revert: "off",
+    incidentChannel: INCIDENT_CHANNEL,
+    breakStaleLockMin: 180,
+    reclaimOwn: false,
+    interval: 300,
+    logDir: null,
+    logKeep: 200,
+    gitTimeoutMs: 120_000,
+    lockRetries: 20,
+    lockWaitMs: 15_000,
+    initState: false,
+    selfTest: false,
+    help: false,
+  };
+  const valued = {
+    "--repo": (v) => (opts.repo = v),
+    "--remote": (v) => (opts.remote = v),
+    "--main": (v) => (opts.main = v),
+    "--holder": (v) => (opts.holder = v),
+    "--state-seq": (v) => (opts.stateSeq = int(v.replace(/^#/, ""), "--state-seq")),
+    "--state-file": (v) => (opts.stateFile = v),
+    "--last-green": (v) => (opts.lastGreen = v),
+    "--suite": (v) => (opts.suite = v.split(",").map((s) => s.trim()).filter(Boolean)),
+    "--step": (v) => opts.steps.push(parseStep(v)),
+    "--verify-cmd": (v) => (opts.verifyCmd = v),
+    "--step-timeout": (v) => (opts.stepTimeoutMs = int(v, "--step-timeout") * 1000),
+    "--revert": (v) => (opts.revert = v),
+    "--incident-channel": (v) => (opts.incidentChannel = v),
+    "--break-stale-lock": (v) => (opts.breakStaleLockMin = int(v, "--break-stale-lock")),
+    "--interval": (v) => (opts.interval = int(v, "--interval")),
+    "--log-dir": (v) => (opts.logDir = v),
+    "--log-keep": (v) => (opts.logKeep = int(v, "--log-keep")),
+    "--git-timeout": (v) => (opts.gitTimeoutMs = int(v, "--git-timeout") * 1000),
+  };
+  const switches = {
+    "--once": () => (opts.once = true),
+    "--dry-run": () => (opts.dryRun = true),
+    "--json": () => (opts.json = true),
+    "--init-state": () => (opts.initState = true),
+    "--reclaim-own": () => (opts.reclaimOwn = true),
+    "--self-test": () => (opts.selfTest = true),
+    "--help": () => (opts.help = true),
+    "-h": () => (opts.help = true),
+  };
+  for (let i = 0; i < argv.length; i++) {
+    let word = argv[i];
+    let inline = null;
+    const eq = word.indexOf("=");
+    if (word.startsWith("--") && eq > 0) {
+      inline = word.slice(eq + 1);
+      word = word.slice(0, eq);
+    }
+    if (valued[word]) {
+      const value = inline ?? argv[++i];
+      if (value === undefined) throw new UsageError(`${word} needs a value`);
+      valued[word](value);
+    } else if (switches[word] && inline === null) switches[word]();
+    else throw new UsageError(`unknown argument: ${argv[i]}`);
+  }
+  if (opts.help || opts.selfTest || opts.initState) return opts;
+  if (!REVERT_MODES.includes(opts.revert)) throw new UsageError(`--revert is one of ${REVERT_MODES.join(", ")}`);
+  if (opts.stateSeq !== null && opts.stateFile) throw new UsageError("--state-seq and --state-file: one state, not two");
+  if (opts.suite) for (const s of opts.suite) if (!SUITES.includes(s)) throw new UsageError(`--suite: unknown ${s} (${SUITES.join(", ")})`);
+  if (opts.lastGreen !== null && !/^[0-9a-f]{7,64}$/i.test(opts.lastGreen)) throw new UsageError("--last-green is a commit sha");
+  if (opts.breakStaleLockMin < 1) throw new UsageError("--break-stale-lock is at least 1 minute");
+  if (opts.interval <= 0) throw new UsageError("--interval is at least 1 second");
+  if (opts.stepTimeoutMs <= 0) throw new UsageError("--step-timeout is at least 1 second");
+  if (opts.logKeep < 1) throw new UsageError("--log-keep is at least 1");
+  if (!opts.dryRun) {
+    if (!opts.holder) throw new UsageError("a live run needs a stable holder: --holder, PILL_GREEN_MAIN_HOLDER or PILL_THREAD");
+    if (opts.stateSeq === null && !opts.stateFile) throw new UsageError("a live run needs a state: --state-seq N (the board) or --state-file FILE");
+  }
+  if (!opts.holder) opts.holder = `green-main-watch@${hostname()}`;
+  return opts;
+}
+
+function int(value, name) {
+  const n = Number.parseInt(value, 10);
+  if (!Number.isFinite(n) || String(n) !== String(value).trim()) throw new UsageError(`${name} is a whole number`);
+  return n;
+}
+
+/** `name=cmd` (cwd the repository root) or `name@dir=cmd`. */
+export function parseStep(text) {
+  const m = /^([^=@]+?)(?:@([^=]+))?=(.+)$/s.exec(text);
+  if (!m) throw new UsageError(`--step is NAME=CMD or NAME@DIR=CMD, not ${text}`);
+  return { name: m[1].trim(), cwd: (m[2] || ".").trim(), cmd: m[3] };
+}
+
+// ---------------------------------------------------------------------------
+// The suite
+
+export const SUITES = Object.freeze(["rust-pill", "rust-node", "app", "e2e"]);
+const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
+/** CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one collation. */
+export const CI_ENV = Object.freeze({
+  CI: "1",
+  LANG: "C.UTF-8",
+  LC_ALL: "C.UTF-8",
+  RUST_BACKTRACE: "1",
+  CARGO_PROFILE_TEST_DEBUG: "line-tables-only",
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only",
+  PILL_HUB_RELEASE_CHECK_MS: "0",
+});
+/** Chrome for the browser tests, as pill/e2e/scripts/offbox-verify.sh `chrome()` finds it (run from pill/client/app). */
+const APP_CHROME = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh ../sync/bench/chrome.sh)}}" && export CHROME && PILL_CHROME_BIN="$CHROME" && export PILL_CHROME_BIN';
+/** The boot gate's own tests in Chrome (a missing Chrome a failure, not a skip) and on the app `e2e: build` built (run from the root). */
+const APP_BOOT_GATE = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh pill/client/sync/bench/chrome.sh)}}" && export CHROME && APP_BOOT_GATE_REQUIRED=1 APP_BOOT_GATE_DIST=pill/client/app/dist bash pill/scripts/tests/app-boot-gate.sh';
+
+/**
+ * The environment the suite's steps run in: the merge train's buildVerifyEnv
+ * (toolchain variables only, never the board token or git credentials), CI's
+ * env, Chrome when the box names it, and the watcher's own variables.
+ */
+export function suiteEnv(baseEnv = process.env, { tip = "", lastGreen = "" } = {}) {
+  const chrome = {};
+  for (const k of ["CHROME", "PILL_CHROME_BIN"]) if (baseEnv[k]) chrome[k] = baseEnv[k];
+  return buildVerifyEnv(baseEnv, { ...CI_ENV, ...chrome, PILL_GREEN_MAIN_TIP: tip, PILL_GREEN_MAIN_LAST_GREEN: lastGreen || "" });
+}
+
+/**
+ * The full post-merge suite for a tree (`fs.exists`), in order: cheap and
+ * broad first. Each: { name, suite, cwd, cmd, pkg?, needs? }. `e2e: build`
+ * builds the release pill-hub and the clients the app's browser tests and
+ * pill-e2e drive, so it runs before both and each `needs` it.
+ */
+export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {}) {
+  if (verifyCmd) return [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: verifyCmd }];
+  const want = (s) => !suite || suite.includes(s);
+  const steps = [];
+  if (want("rust-pill") && fs.exists("pill/Cargo.toml")) {
+    const profile = fs.exists("pill/.config/nextest.toml") ? " --profile boat" : "";
+    steps.push({ name: "rust: pill workspace nextest", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo nextest run --locked${profile} --no-fail-fast` });
+    steps.push({ name: "rust: pill workspace doc tests", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo test --doc --locked` });
+    // CI's rust-workspace job: the hub starts the real pill-gateway (crates/hub/tests/gateway.rs, ignored under nextest).
+    if (fs.exists("pill/crates/hub/tests/gateway.rs")) {
+      steps.push({ name: "rust: hub gateway end-to-end", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo build --locked -p pill-gateway && cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1` });
+    }
+  }
+  if (want("rust-node") && fs.exists("pill/crates/node/Cargo.toml")) {
+    const nodeSetup = `(cd ../.. && ${RUST_SETUP}) && . ../../scripts/boat-rust-env.sh && export PATH="$HOME/.local/bin:$PATH"`;
+    steps.push({ name: "rust: pill-node workspace nextest", suite: "rust-node", cwd: "pill/crates/node", cmd: `${nodeSetup} && cargo nextest run --locked --workspace --no-fail-fast` });
+    // CI runs `cargo test --locked` there, doc tests included; nextest runs none.
+    steps.push({ name: "rust: pill-node workspace doc tests", suite: "rust-node", cwd: "pill/crates/node", cmd: `${nodeSetup} && cargo test --doc --locked` });
+  }
+  const e2eBuild = (want("app") || want("e2e")) && fs.exists("pill/e2e/scripts/offbox-verify.sh");
+  if (e2eBuild) steps.push({ name: "e2e: build", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh build" });
+  // The release's boot gate, kept honest on main: its negative controls (a TDZ, the init listener, the reload counter,
+  // the watchdog) still fail what they should, and the app the build just made still boots.
+  if (want("app") && e2eBuild && fs.exists("pill/scripts/tests/app-boot-gate.sh")) {
+    steps.push({ name: "client/app: boot gate (Chrome)", suite: "app", cwd: ".", cmd: APP_BOOT_GATE, needs: ["e2e: build"] });
+  }
+  if (want("app") && fs.exists("pill/client/app/package.json")) {
+    // With the build, its `npm ci` is the install; without it, the verifier installs.
+    const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && npm test` };
+    steps.push(e2eBuild ? { ...app, needs: ["e2e: build"] } : { ...app, pkg: "pill/client/app" });
+  }
+  if (want("e2e") && e2eBuild) {
+    steps.push({ name: "e2e: pill-e2e --fast (Chrome)", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh fast", needs: ["e2e: build"] });
+  }
+  for (const s of extra) steps.push({ suite: "custom", ...s });
+  return steps;
+}
+
+/**
+ * The suite's verifier over a throwaway worktree. `verify({ tip, onlyStep, lastGreen, beat })`
+ * checks out `tip` and runs:
+ * - the whole suite (no `onlyStep`): every step, a red one stopping nothing
+ *   (one red step never hides another); a step whose `needs` went red is
+ *   skipped, neither red nor green;
+ * - or only `onlyStep` and the steps it `needs`, the first red one stopping
+ *   it; `onlyStep` not planned at this commit is nothing to run (green);
+ * - or `onlySteps` (a retry of killed steps with what was skipped behind
+ *   them) and what they `needs`, as the whole suite: nothing stops it, a step
+ *   whose `needs` went red is skipped.
+ * `beat` (or the factory's) runs before each install and before and after
+ * each step, so a long suite keeps the watcher's claim fresh.
+ * Returns { ok, steps, failures: [{ step, tail, code, signal, timedOut, infra, logFile }],
+ * skipped: [names], failed, tail, infra, logFile } (`failed`... from the first failure).
+ */
+export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, runStep = runShell, beat: factoryBeat = null }) {
+  let n = 0;
+  return ({ tip, onlyStep = null, onlySteps = null, lastGreen = null, beat = factoryBeat }) => {
+    const alive = () => beat && beat();
+    alive();
+    const dir = worktree.checkout(tip);
+    let steps = fullSuite(fsOf(dir), { suite: opts.suite, extra: opts.steps || [], verifyCmd: opts.verifyCmd });
+    if (onlyStep) steps = stepsFor(steps, onlyStep);
+    else if (onlySteps) steps = stepsFor(steps, onlySteps);
+    const name = `verify-${String(++n).padStart(2, "0")}-${tip.slice(0, 10)}${onlyStep ? "-only" : onlySteps ? "-retry" : ""}`;
+    const logFile = join(opts.logDir, `${name}.log`);
+    const env = suiteEnv(process.env, { tip, lastGreen });
+    let text = `# green-main-watch verify ${tip}${onlyStep ? ` (only ${onlyStep})` : onlySteps ? ` (again: ${onlySteps.join(", ")})` : ""}\n`;
+    const failures = [];
+    const skipped = [];
+    const red = new Set();
+    const prepared = new Set();
+    const done = () => {
+      writeFileSync(logFile, text);
+      const first = failures[0];
+      return first
+        ? { ok: false, steps, failures, skipped, failed: first.step, tail: first.tail, code: first.code, signal: first.signal, timedOut: first.timedOut, infra: first.infra, logFile }
+        : { ok: true, steps, failures, skipped, logFile };
+    };
+    const fail = (step, res) => {
+      failures.push({ step: step.name, tail: failureTail(res), code: res.code, signal: res.signal || null, timedOut: !!res.timedOut, infra: !!res.infra, logFile });
+      red.add(step.name);
+    };
+    for (const step of steps) {
+      const blocked = (step.needs || []).find((d) => red.has(d) || skipped.includes(d));
+      if (blocked) {
+        skipped.push(step.name);
+        red.add(step.name);
+        text += `\n## ${step.name}: skipped (needs ${blocked}, which did not pass)\n`;
+        continue;
+      }
+      if (step.pkg && !prepared.has(step.pkg)) {
+        prepared.add(step.pkg);
+        alive();
+        const p = prepareNodeModules({ repo: git.repo, dir, pkg: step.pkg, warm: false, env });
+        text += `\n## ${step.pkg}: node_modules ${p.how}${p.res ? ` (exit ${p.res.code})\n${p.res.stdout}${p.res.stderr}` : "\n"}`;
+        if (!p.ok) {
+          fail(step, p.res);
+          if (onlyStep) return done();
+          continue;
+        }
+      }
+      log(`verify ${tip.slice(0, 10)}: ${step.name}`);
+      alive();
+      const started = Date.now();
+      const res = runStep(step, { cwd: join(dir, step.cwd), env, timeoutMs: opts.stepTimeoutMs });
+      alive();
+      text += `\n## ${step.name} (exit ${res.code}${res.timedOut ? ", timed out" : res.signal ? `, ${res.signal}` : ""}, ${Math.round((Date.now() - started) / 1000)}s)\n$ ${step.cmd}\n${res.stdout || ""}${res.stderr || ""}`;
+      if (res.code !== 0) {
+        fail(step, res);
+        if (onlyStep) return done();
+      }
+    }
+    return done();
+  };
+}
+
+function runShell(step, { cwd, env, timeoutMs }) {
+  return run("sh", ["-c", step.cmd], { cwd, env, replaceEnv: true, timeoutMs, group: true });
+}
+
+/** `name` (or each of a list) and the steps it `needs` (at any depth), in suite order; none when not planned here (nothing to run: green). */
+export function stepsFor(steps, name) {
+  const want = new Set();
+  const add = (n) => {
+    const step = steps.find((s) => s.name === n);
+    if (!step || want.has(n)) return;
+    want.add(n);
+    for (const dep of step.needs || []) add(dep);
+  };
+  for (const n of [].concat(name)) add(n);
+  return steps.filter((s) => want.has(s.name));
+}
+
+/** Every step `name` needs, at any depth, by the planned steps' `needs`. */
+export function needsOf(steps, name) {
+  const byName = new Map(steps.map((s) => [s.name, s]));
+  const out = new Set();
+  const walk = (n) => {
+    for (const d of byName.get(n)?.needs || []) {
+      if (out.has(d)) continue;
+      out.add(d);
+      walk(d);
+    }
+  };
+  walk(name);
+  return out;
+}
+// ---------------------------------------------------------------------------
+// Bisect
+
+/** Main's own history from `good` (exclusive) to `bad`, oldest first: one commit per merge the train landed. */
+export function firstParentRange(git, good, bad) {
+  const out = git(["rev-list", "--first-parent", "--reverse", `${good}..${bad}`]).split("\n").map((s) => s.trim()).filter(Boolean);
+  return out;
+}
+
+/**
+ * The first commit of `commits` (oldest first; the last is known red, the one
+ * before the first known green) for which `isRed(sha)` holds: `git bisect
+ * --first-parent`, without moving any checkout. `isRed` answering null is
+ * `git bisect skip` (the step could not run there: a step it needs failed);
+ * the nearest unskipped commit is probed instead. Returns { index, sha,
+ * tested, skipped, candidates } where `tested` lists [sha, red] in the order
+ * run and `candidates` the commits the first red is among: one, unless every
+ * commit between the last green probe and `sha` was skipped.
+ */
+export function bisectFirstRed(commits, isRed) {
+  if (commits.length === 0) throw new Error("bisect: nothing between last green and head");
+  let lo = 0; // commits before lo are green
+  let hi = commits.length - 1; // commits[hi] is red
+  const tested = [];
+  const skipped = new Set();
+  const pick = () => {
+    const mid = Math.floor((lo + hi) / 2);
+    for (let d = 0; d <= hi - lo; d++) {
+      for (const i of d ? [mid + d, mid - d] : [mid]) if (i >= lo && i < hi && !skipped.has(i)) return i;
+    }
+    return null;
+  };
+  while (lo < hi) {
+    const mid = pick();
+    if (mid === null) break;
+    const red = isRed(commits[mid]);
+    tested.push([commits[mid], red]);
+    if (red === null) skipped.add(mid);
+    else if (red) hi = mid;
+    else lo = mid + 1;
+  }
+  return { index: hi, sha: commits[hi], tested, skipped: [...skipped].sort((a, b) => a - b).map((i) => commits[i]), candidates: commits.slice(lo, hi + 1) };
+}
+
+/** What a merge commit says about where it came from: the `waves/merges` root, branch, lane, item. */
+export function culpritInfo(git, sha) {
+  const message = git(["log", "-1", "--format=%B", sha]);
+  const subject = message.split("\n")[0].trim();
+  const author = git(["log", "-1", "--format=%an <%ae>", sha]).trim();
+  const parents = git(["log", "-1", "--format=%P", sha]).trim().split(/\s+/).filter(Boolean);
+  const info = { sha, subject, author, merge: parents.length > 1, seq: null, branch: null, lane: null, item: null, reviewed: null };
+  const trailer = /^merge-train: lane ([A-C?])(?:, item (itm_[0-9A-Za-z]+))?, reviewed ([0-9a-f]+) \(#(\d+)\)\s*$/m.exec(message);
+  if (trailer) {
+    info.lane = trailer[1] === "?" ? null : trailer[1];
+    info.item = trailer[2] || null;
+    info.reviewed = trailer[3];
+    info.seq = Number(trailer[4]);
+  }
+  const head = /^Merge branch '([^']+)'(?: \(#(\d+)\))?/.exec(subject);
+  if (head) {
+    info.branch = head[1];
+    if (info.seq === null && head[2]) info.seq = Number(head[2]);
+  } else if (info.seq === null) {
+    const pr = /\(#(\d+)\)\s*$/.exec(subject);
+    if (pr) info.seq = Number(pr[1]);
+  }
+  return info;
+}
+
+// ---------------------------------------------------------------------------
+// Revert
+
+/**
+ * A revert of `culprit` on `onto` with plumbing only: the three-way merge of
+ * `onto` and the culprit's first parent over the culprit (`git revert -m 1`
+ * for a merge). Returns { ok, commit, files } or { ok: false, conflicts }.
+ */
+export function makeRevert(git, culprit, onto, { why = "" } = {}) {
+  const parent = revParse(git, `${culprit}^1`);
+  if (!parent) return { ok: false, conflicts: [], reason: "the culprit has no parent" };
+  const res = git.try(["merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base", culprit, onto, parent]);
+  if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-tree (revert ${culprit.slice(0, 10)}) failed: ${res.stderr.trim()}`);
+  const lines = res.stdout.split("\n");
+  const tree = lines[0].trim();
+  if (res.code === 1) {
+    const conflicts = [];
+    for (const l of lines.slice(1)) {
+      if (!l.trim()) break;
+      if (!conflicts.includes(l.trim())) conflicts.push(l.trim());
+    }
+    return { ok: false, conflicts, reason: "the revert conflicts with main" };
+  }
+  if (tree === git(["rev-parse", `${onto}^{tree}`]).trim()) return { ok: false, conflicts: [], reason: "the culprit's changes are no longer on main" };
+  const subject = git(["log", "-1", "--format=%s", culprit]).trim();
+  const message = `Revert "${subject}"\n\nThis reverts commit ${culprit}.\n${why ? `\n${why.trim()}\n` : ""}`;
+  const commit = commitTree(git, tree, [onto], message);
+  const files = git(["diff", "--name-only", "--no-renames", onto, commit]).split("\n").map((s) => s.trim()).filter(Boolean);
+  return { ok: true, commit, files };
+}
+
+/** The merge-train lane a change to `files` goes through (wiki table): the heaviest lane any file needs. */
+export function laneOf(files) {
+  let lane = "A";
+  for (const f of files) {
+    if (/^pill\/crates\/(hub|proto|record|sync|plugin|gateway|watchdog)\//.test(f)) return "C";
+    if (/^(pill\/crates\/node\/|crates\/(harness|engine)\/|pill\/desktop\/|pill\/harnesses\/)/.test(f)) lane = "B";
+    else if (lane === "A" && /^(pill\/crates\/|crates\/)/.test(f)) lane = "C"; // other crates: the careful lane
+  }
+  return lane;
+}
+
+// ---------------------------------------------------------------------------
+// State
+//
+// Every store answers read() -> { last_green, last_checked, red_head,
+// red_step, culprit, incident, revert, incidents } where `incidents` maps a
+// step's slug to its open incident { seq, kind, culprit, revert } (kind:
+// regression | candidates | flaky | base-red | no-baseline; `candidates` is a
+// regression not pinned to one commit, its `culprit` the first commit seen
+// red: never reverted, never mirrored). On the board each is one
+// label `inc.<slug>=<seq>|<kind>|<culprit>|<revert>`, inside the hub's limits
+// (32 labels a post, 256 bytes a value, keys [a-z][a-z0-9_.-]{0,63}). The
+// single `incident`/`red_step`/`culprit`/`revert` keys mirror the first open
+// incident for people and older readers.
+
+export const INCIDENT_PREFIX = "inc.";
+/**
+ * At most this many open step incidents are kept. The state post's other
+ * labels take 14 of the hub's 32 (6 lock labels: kind, lock, holder, run,
+ * claimed_at, head; and the 8 STATE_KEYS), so 16 `inc.*` keys leave 2 spare.
+ */
+export const MAX_STEP_INCIDENTS = 16;
+
+/** The built-in suite's step names: their slugs are plain (and on live state posts already), and never collide with each other. */
+export const BUILTIN_STEPS = Object.freeze([
+  "rust: pill workspace nextest",
+  "rust: pill workspace doc tests",
+  "rust: hub gateway end-to-end",
+  "rust: pill-node workspace nextest",
+  "rust: pill-node workspace doc tests",
+  "e2e: build",
+  "client/app: boot gate (Chrome)",
+  "client/app: npm test (Chrome)",
+  "e2e: pill-e2e --fast (Chrome)",
+  "verify-cmd",
+]);
+const SLUG_MAX = 56;
+
+function plainSlug(step) {
+  const s = String(step).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return /^[a-z]/.test(s) ? s : `s-${s}`;
+}
+const BUILTIN_SLUGS = new Set(BUILTIN_STEPS.map(plainSlug));
+
+/**
+ * A step's name as a board label key part: `rust: pill workspace nextest` ->
+ * `rust-pill-workspace-nextest`. A built-in step, or a name that already is
+ * its own slug, keeps it plain; any other name (sanitized, truncated, or
+ * landing on a built-in's slug) ends in 6 hex of its hash, so two custom
+ * `--step` names never share one incident.
+ */
+export function slugOf(step) {
+  const name = String(step);
+  const plain = plainSlug(name);
+  if (BUILTIN_STEPS.includes(name) || (plain === name && plain.length <= SLUG_MAX && !BUILTIN_SLUGS.has(plain))) return plain.slice(0, SLUG_MAX).replace(/-+$/, "");
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 6);
+  return `${plain.slice(0, SLUG_MAX - 7).replace(/-+$/, "")}-${hash}`;
+}
+
+export function encodeIncident(i) {
+  return [i.seq, i.kind, i.culprit || "", i.revert || ""].join("|");
+}
+
+export function decodeIncident(value) {
+  const [seq, kind, culprit, revert] = String(value).split("|");
+  const n = Number(seq);
+  if (!Number.isFinite(n) || n <= 0 || !kind) return null;
+  return { seq: n, kind, culprit: culprit || null, revert: revert || null };
+}
+
+function stateOf(get, incidents) {
+  const out = {};
+  for (const k of STATE_KEYS) out[k] = get(k) ?? null;
+  out.incidents = incidents;
+  return out;
+}
+
+/** State on the board: labels of the state post, the `lock` label taken by CAS like the train's lane locks. */
+export class BoardState {
+  constructor(board, seq, holder, { breakStaleMs = null, reclaimOwn = false, retries = 0, waitMs = 0, sleep, now = Date.now } = {}) {
+    Object.assign(this, { board, seq, holder, breakStaleMs, reclaimOwn, retries, waitMs, sleep, now, runId: null });
+  }
+  acquire(run) {
+    const res = acquireLock(this.board, this.seq, this.holder, { run, retries: this.retries, waitMs: this.waitMs, sleep: this.sleep, breakStaleMs: this.breakStaleMs, reclaimOwn: this.reclaimOwn, now: this.now });
+    if (res.ok) this.runId = res.run;
+    return res;
+  }
+  /** Still alive: `claimed_at` to now, by CAS on this run's claim. */
+  heartbeat() {
+    return this.board.label(this.seq, { if: { lock: "claimed", holder: this.holder, run: this.runId }, set: { claimed_at: String(this.now()) } });
+  }
+  #labels() {
+    const labels = this.board.readMessage(this.seq)?.labels;
+    if (!labels) throw new Error(`state post #${this.seq} was not found`);
+    return labels;
+  }
+  read() {
+    const labels = this.#labels();
+    const incidents = {};
+    for (const [k, v] of Object.entries(labels)) {
+      if (!k.startsWith(INCIDENT_PREFIX)) continue;
+      const i = decodeIncident(v);
+      if (i) incidents[k.slice(INCIDENT_PREFIX.length)] = i;
+    }
+    return stateOf((k) => labels[k], incidents);
+  }
+  /** Sets or clears state keys; `incidents` (a whole map) replaces the `inc.*` labels. Fenced on this run's claim. */
+  write(fields) {
+    const set = {};
+    const unset = [];
+    for (const [k, v] of Object.entries(fields)) {
+      if (k === "incidents") continue;
+      if (!STATE_KEYS.includes(k)) throw new Error(`state: unknown key ${k}`);
+      if (v === null || v === undefined || v === "") unset.push(k);
+      else set[k] = String(v);
+    }
+    if (fields.incidents) {
+      const want = Object.entries(fields.incidents).slice(0, MAX_STEP_INCIDENTS);
+      for (const k of Object.keys(this.#labels())) if (k.startsWith(INCIDENT_PREFIX) && !want.some(([slug]) => `${INCIDENT_PREFIX}${slug}` === k)) unset.push(k);
+      for (const [slug, i] of want) set[`${INCIDENT_PREFIX}${slug}`] = encodeIncident(i);
+    }
+    return this.board.label(this.seq, { if: { lock: "claimed", holder: this.holder, run: this.runId }, set, unset });
+  }
+  release(head) {
+    return releaseLock(this.board, this.seq, this.holder, head, this.runId);
+  }
+}
+
+/**
+ * State in a JSON file, with a lock file beside it (O_EXCL; a dead holder's
+ * lock goes after `breakStaleMs`, or with `reclaimOwn` a dead run of this
+ * holder's). Heartbeats and writes are fenced: refused once the lock file no
+ * longer names this holder and run.
+ */
+export class FileState {
+  constructor(file, holder, { breakStaleMs = null, reclaimOwn = false, now = Date.now } = {}) {
+    Object.assign(this, { file, holder, breakStaleMs, reclaimOwn, now, lockFile: `${file}.lock`, runId: null });
+  }
+  #held() {
+    try {
+      return JSON.parse(readFileSync(this.lockFile, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+  #mine() {
+    const held = this.#held();
+    return !!this.runId && held.holder === this.holder && held.run === this.runId;
+  }
+  #replace(path, text) {
+    const tmp = `${path}.tmp-${process.pid}-${this.runId || "none"}`;
+    writeFileSync(tmp, text);
+    renameSync(tmp, path);
+  }
+  heartbeat() {
+    if (!this.#mine()) return { ok: false, error: "lock lost" };
+    this.#replace(this.lockFile, JSON.stringify({ holder: this.holder, run: this.runId, claimed_at: this.now() }));
+    return { ok: true };
+  }
+  acquire(run) {
+    mkdirSync(dirname(resolve(this.file)), { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(this.lockFile, "wx");
+        writeFileSync(fd, JSON.stringify({ holder: this.holder, run, claimed_at: this.now() }));
+        closeSync(fd);
+        this.runId = run;
+        return { ok: true, run };
+      } catch (err) {
+        if (err.code !== "EEXIST") throw err;
+        const held = this.#held();
+        const stale = this.breakStaleMs !== null && Number.isFinite(held.claimed_at) && this.now() - held.claimed_at > this.breakStaleMs;
+        if (attempt === 0 && (stale || (this.reclaimOwn && held.holder === this.holder && held.run && held.run !== run))) {
+          rmSync(this.lockFile, { force: true });
+          continue;
+        }
+        return { ok: false, run, holder: held.holder || null, lockRun: held.run || null };
+      }
+    }
+    return { ok: false, run };
+  }
+  read() {
+    let data = {};
+    try {
+      data = JSON.parse(readFileSync(this.file, "utf8"));
+    } catch {}
+    const incidents = {};
+    for (const [slug, i] of Object.entries(data.incidents || {})) if (i && Number(i.seq) > 0) incidents[slug] = { seq: Number(i.seq), kind: i.kind, culprit: i.culprit || null, revert: i.revert || null };
+    return stateOf((k) => data[k], incidents);
+  }
+  write(fields) {
+    if (!this.#mine()) return { ok: false, error: "lock lost" };
+    const data = this.read();
+    for (const [k, v] of Object.entries(fields)) {
+      if (k === "incidents") {
+        data.incidents = Object.fromEntries(Object.entries(v || {}).slice(0, MAX_STEP_INCIDENTS));
+        continue;
+      }
+      if (!STATE_KEYS.includes(k)) throw new Error(`state: unknown key ${k}`);
+      data[k] = v === undefined || v === null || v === "" ? null : String(v);
+    }
+    this.#replace(this.file, `${JSON.stringify(data, null, 2)}\n`);
+    return { ok: true };
+  }
+  release() {
+    if (this.#mine()) rmSync(this.lockFile, { force: true });
+    return { ok: true };
+  }
+}
+
+/** State that only remembers in memory: a dry run, or a first look with no state yet. */
+export class MemoryState {
+  constructor(initial = {}) {
+    this.data = { incidents: { ...(initial.incidents || {}) } };
+    for (const k of STATE_KEYS) this.data[k] = initial[k] ?? null;
+  }
+  acquire(run) {
+    return { ok: true, run };
+  }
+  heartbeat() {
+    return { ok: true };
+  }
+  read() {
+    return { ...this.data, incidents: { ...this.data.incidents } };
+  }
+  write(fields) {
+    for (const [k, v] of Object.entries(fields)) this.data[k] = k === "incidents" ? { ...v } : v === undefined || v === "" ? null : v;
+    return { ok: true };
+  }
+  release() {
+    return { ok: true };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Board
+
+/** `pill-hub board post|reply|label|read --json`, as the merge train's CliBoard. */
+export class HubBoard {
+  constructor({ bin = process.env.PILL_HUB_BIN || "pill-hub", token = process.env.PILL_THREAD_TOKEN, project = process.env.PILL_PROJECT } = {}) {
+    Object.assign(this, { bin, token, project });
+  }
+  call(args) {
+    const extra = [];
+    if (this.project) extra.push("--project", this.project);
+    extra.push("--json");
+    if (this.token) extra.push("--as-thread", this.token);
+    const res = run(this.bin, ["board", ...args, ...extra], { timeoutMs: 60_000 });
+    let answer = null;
+    try {
+      answer = JSON.parse(res.stdout.trim().split("\n").filter(Boolean).pop() || "null");
+    } catch {}
+    if (!answer) return { ok: false, error: (res.stderr || res.stdout || String(res.error || "no answer")).trim() };
+    return answer;
+  }
+  readMessage(seq) {
+    const answer = this.call(["read", String(seq), "--view", "full", "--limit", "1"]);
+    if (answer.ok === false) throw new Error(`board read #${seq}: ${errorText(answer)}`);
+    return messagesOf(answer).find((m) => m.seq === seq) || null;
+  }
+  label(seq, { if: cond = {}, ifUnset = [], set = {}, unset = [] }) {
+    const args = ["label", String(seq)];
+    for (const [k, v] of Object.entries(set)) args.push("--set", `${k}=${v}`);
+    for (const k of unset) args.push("--unset", k);
+    for (const [k, v] of Object.entries(cond)) args.push("--if", `${k}=${v}`);
+    for (const k of ifUnset) args.push("--if-unset", k);
+    return okOf(this.call(args));
+  }
+  /** A post the hub took but whose seq cannot be read is a failed post: nothing could ever resolve or dedupe it. */
+  post(channel, body, labels = {}) {
+    const args = ["post", channel, body];
+    for (const [k, v] of Object.entries(labels)) args.push("--label", `${k}=${v}`);
+    const answer = this.call(args);
+    if (answer.ok !== true) return { ok: false, error: errorText(answer) };
+    const seq = seqOf(answer);
+    return seq === null ? { ok: false, error: "board.post returned no seq" } : { ok: true, seq };
+  }
+  reply(seq, body) {
+    return okOf(this.call(["reply", String(seq), body]));
+  }
+}
+
+function okOf(answer) {
+  return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
+}
+
+/** The new message's seq in a `board.post` answer: the hub's `{ok, result: {output: {board: {seq}}}}` first. */
+export function seqOf(answer) {
+  const seen = [answer?.result?.output?.board?.seq, answer?.result?.seq, answer?.result?.message?.seq, answer?.seq, answer?.result?.root?.seq];
+  for (const s of seen) if (typeof s === "number") return s;
+  return messagesOf(answer)[0]?.seq ?? null;
+}
+
+function errorText(answer) {
+  const e = answer?.error ?? answer?.rejected ?? answer;
+  if (typeof e === "string") return e;
+  const why = e?.reason || e?.message;
+  if (why) return e.code ? `${e.code}: ${why}` : why;
+  return JSON.stringify(e).slice(0, 400);
+}
+
+/** A board that writes nothing and remembers what it would have written: --dry-run. Posts get no seq. */
+export class DryBoard {
+  constructor(inner = null) {
+    this.inner = inner;
+    this.writes = [];
+    this.dry = true;
+  }
+  readMessage(seq) {
+    return this.inner ? this.inner.readMessage(seq) : null;
+  }
+  label(seq, change) {
+    this.writes.push({ label: seq, ...change });
+    return { ok: true };
+  }
+  post(channel, body, labels) {
+    this.writes.push({ post: channel, body, labels });
+    return { ok: true, seq: null };
+  }
+  reply(seq, body) {
+    this.writes.push({ reply: seq, body });
+    return { ok: true };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One tick
+
+const short = (sha) => (sha ? sha.slice(0, 10) : "?");
+
+function tail(text, lines = LOG_TAIL_LINES) {
+  return String(text || "").trimEnd().split("\n").slice(-lines).join("\n");
+}
+
+/** A verify answer's failures, from `failures` or (a single-step verifier) `failed`. */
+function failuresOf(r) {
+  if (r.ok) return [];
+  if (Array.isArray(r.failures) && r.failures.length) return r.failures;
+  return [{ step: r.failed || "check", tail: r.tail, code: r.code, signal: r.signal, timedOut: r.timedOut, infra: !!r.infra, logFile: r.logFile }];
+}
+
+const STATUS_RANK = ["red", "flaky", "base-red", "no-baseline-red", "infra-error", "still-red"];
+
+/**
+ * One look at main. `deps`: { git, board, state, verify, log?, sleep? }.
+ * Every step of the suite is judged on its own: a step that passes resolves
+ * its open incident; a step red with one open says so once per head; a step
+ * newly red is checked on the last green, bisected and filed. `last_green`
+ * moves to head only when every step passed.
+ * Returns a summary { status, head, last_green, results[], boardWriteFailed, ... }.
+ * `status` (the worst step's): lock-busy, idle, seeded, green, recovered,
+ * still-red, red (a culprit found), flaky, base-red, no-baseline-red,
+ * infra-error.
+ */
+export function runTick(opts, deps) {
+  const { git, board, state, verify } = deps;
+  const log = deps.log || (() => {});
+  const sleep = deps.sleep || (() => {});
+  const runId = opts.runId || newRunId();
+  const summary = { status: null, head: null, last_green: null, results: [], writes: [], notes: [], boardWriteFailed: false };
+  const got = state.acquire(runId);
+  if (!got.ok) return { ...summary, status: "lock-busy", lockHolder: got.holder || null };
+  let head = null;
+  try {
+    const fetched = git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
+    if (fetched.code !== 0) throw new Error(`git fetch ${opts.remote} ${opts.main} failed: ${fetched.stderr.trim()}`);
+    head = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+    if (!head) throw new Error(`${opts.remote}/${opts.main} was not found`);
+    summary.head = head;
+    const st = state.read();
+    const incidents = { ...(st.incidents || {}) };
+    const valid = (sha, what) => {
+      if (!sha) return null;
+      if (!revParse(git, sha)) {
+        summary.notes.push(`${what} ${short(sha)} is not in this clone (history rewritten?): not used`);
+        return null;
+      }
+      if (!isAncestor(git, sha, head)) {
+        summary.notes.push(`${what} ${short(sha)} is not on main's history (force-pushed?): not used`);
+        return null;
+      }
+      return revParse(git, sha);
+    };
+    let lastGreen = valid(st.last_green, "last green");
+    let seeded = false;
+    if (!lastGreen && opts.lastGreen) {
+      lastGreen = valid(opts.lastGreen, "--last-green");
+      if (!lastGreen && !revParse(git, opts.lastGreen)) throw new Error(`--last-green ${opts.lastGreen} was not found`);
+      if (lastGreen) {
+        seeded = true;
+        summary.notes.push(`seeded last green from --last-green ${short(lastGreen)}`);
+      }
+    }
+    summary.last_green = lastGreen;
+    if (lastGreen === head) {
+      if (seeded) mustWrite(state.write({ last_green: lastGreen }), "state");
+      summary.status = "idle";
+      return summary;
+    }
+    // A baseline now known for a step filed with none: bisect it, whatever was seen at this head before;
+    // once per baseline and head (the step may be skipped behind a red one there, and stay unjudged).
+    const rebisectKey = lastGreen ? `${lastGreen}..${head}` : null;
+    const rebisect = !!lastGreen && Object.values(incidents).some((i) => i.kind === "no-baseline") && st.rebisect_at !== rebisectKey;
+    if (!rebisect && st.last_checked === head && st.red_head === head) {
+      summary.status = "still-red";
+      summary.notes.push(`head ${short(head)} was checked already (red at ${st.red_step})`);
+      return summary;
+    }
+    const seenHead = st.last_checked === head;
+
+    const beat = () => {
+      const res = state.heartbeat?.();
+      if (res && res.ok === false) throw new Error(`state lock lost (heartbeat refused: ${res.error}); another watcher took it`);
+    };
+    /** One step on one commit; killed twice is TickAbort (infra), nobody blamed. */
+    const check = (args) => {
+      let r = verify({ lastGreen, beat, ...args });
+      beat();
+      if (!r.ok && r.infra) {
+        log(`verify ${short(args.tip)}: ${r.failed} was killed (${r.timedOut ? "timed out" : r.signal || `exit ${r.code}`}); once more`);
+        r = verify({ lastGreen, beat, ...args });
+        beat(); // still ours before anything is acted on: a watcher that lost its claim posts nothing
+      }
+      if (!r.ok && r.infra) throw new TickAbort("infra-error", { step: r.failed, tail: r.tail, logFile: r.logFile, tip: args.tip });
+      return r;
+    };
+    const persist = (extra = {}) => mustWrite(state.write({ ...legacyOf(incidents, planned), incidents, ...extra }), "state");
+
+    log(`main ${short(head)}: full suite (last green ${short(lastGreen) || "none"})`);
+    const full = verify({ tip: head, lastGreen, beat });
+    beat();
+    const planned = (full.steps || []).map((s) => s.name);
+    const plannedSteps = full.steps || [];
+    summary.steps = planned;
+    // A step killed on head runs once more, with the steps skipped behind it (and no red step), in one run;
+    // killed again it is neither red nor green this tick. A step its retry skips stays unknown.
+    const fullFailures = failuresOf(full);
+    const failures = fullFailures.filter((f) => !f.infra);
+    const killed = fullFailures.filter((f) => f.infra).map((f) => f.step);
+    const infra = [];
+    let skipped = [...(full.skipped || [])];
+    if (killed.length) {
+      const redOnFull = new Set(failures.map((f) => f.step));
+      const behind = skipped.filter((name) => {
+        const needs = needsOf(plannedSteps, name);
+        return killed.some((k) => needs.has(k)) && ![...needs].some((d) => redOnFull.has(d));
+      });
+      const retry = [...killed, ...behind];
+      log(`verify ${short(head)}: ${killed.join(", ")} killed; once more${behind.length ? `, with ${behind.join(", ")}` : ""}`);
+      const again = verify({ tip: head, onlySteps: retry, lastGreen, beat });
+      beat();
+      const againFailures = failuresOf(again);
+      const againSkipped = new Set(again.skipped || []);
+      skipped = skipped.filter((name) => !behind.includes(name));
+      for (const name of retry) {
+        const fa = againFailures.find((x) => x.step === name);
+        if (fa?.infra) infra.push({ step: name, tail: fa.tail, logFile: fa.logFile });
+        else if (fa) failures.push(fa);
+        else if (againSkipped.has(name)) skipped.push(name);
+      }
+      // A step that passed on the full suite and failed on the retry (a need of a killed step): not judged this tick.
+      for (const fa of againFailures) {
+        if (retry.includes(fa.step) || infra.some((i) => i.step === fa.step)) continue;
+        infra.push({ step: fa.step, tail: fa.tail, logFile: fa.logFile });
+        summary.notes.push(`\`${fa.step}\` passed on the full suite and ${fa.infra ? "was killed" : "failed"} when run again under ${killed.join(", ")}: neither red nor green this tick`);
+      }
+      const order = (name) => planned.indexOf(name) + 1 || 1e9;
+      failures.sort((a, b) => order(a.step) - order(b.step));
+      skipped.sort((a, b) => order(a) - order(b));
+    }
+    const unknown = new Set([...skipped, ...infra.map((i) => i.step)]);
+    const redSteps = new Set(failures.map((f) => f.step));
+    const allGreen = failures.length === 0 && unknown.size === 0;
+    if (lastGreen && seeded) summary.notes.push("the seeded last green is kept even if this tick is red");
+    for (const i of infra) summary.results.push({ step: i.step, outcome: "infra-error", tail: i.tail });
+    for (const s of skipped) summary.results.push({ step: s, outcome: "skipped" });
+
+    // Steps that passed (or are no longer in the suite) resolve their own incidents now.
+    const plannedSlugs = new Map(planned.map((n) => [slugOf(n), n]));
+    for (const [slug, inc] of Object.entries(incidents)) {
+      const name = plannedSlugs.get(slug);
+      const gone = planned.length > 0 && !name;
+      const passed = name && !redSteps.has(name) && !unknown.has(name);
+      if (!(allGreen || passed || gone)) continue;
+      const why = gone ? "its step is no longer in the suite" : `\`${name || slug}\` passes at \`${short(head)}\``;
+      writeOrNote(summary, board.reply(inc.seq, `**green-main-watch: resolved**: ${why}.`), `reply #${inc.seq}`);
+      writeOrNote(summary, board.label(inc.seq, { if: { status: "open" }, set: { status: "resolved", green: head } }), `label #${inc.seq}`);
+      delete incidents[slug];
+      summary.resolved = [...(summary.resolved || []), inc.seq];
+      summary.results.push({ step: name || slug, outcome: "resolved", incident: inc.seq });
+    }
+
+    if (allGreen) {
+      persist({ last_green: head, last_checked: head, red_head: null, rebisect_at: null });
+      summary.status = !lastGreen ? "seeded" : summary.resolved?.length ? "recovered" : "green";
+      summary.last_green = head;
+      return summary;
+    }
+    const base = { last_checked: head, ...(seeded ? { last_green: lastGreen } : {}) };
+    persist(base);
+
+    const reverts = new Map(); // culprit -> revert outcome, one per culprit
+    const repliedRoots = new Set();
+    const culprits = []; // found this tick, in order: probed first for a later red step
+    const incidentOf = new Map(); // culprit -> the incident that named it first
+    for (const f of failures) {
+      const slug = slugOf(f.step);
+      const open = incidents[slug];
+      if (open && !(open.kind === "no-baseline" && lastGreen)) {
+        if (!seenHead) writeOrNote(summary, board.reply(open.seq, `**green-main-watch: still red** at \`${short(head)}\` on \`${f.step}\` (${stillRedWhy(open)}).`), `reply #${open.seq}`);
+        summary.results.push({ step: f.step, outcome: "still-red", incident: open.seq, culprit: namedCulprit(open) });
+        continue;
+      }
+      let res;
+      try {
+        res = judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, summary, deps, reverts, repliedRoots, culprits, incidentOf });
+      } catch (err) {
+        if (!(err instanceof TickAbort)) throw err;
+        summary.results.push({ step: f.step, outcome: "infra-error", tail: err.detail.tail });
+        infra.push({ step: f.step });
+        continue;
+      }
+      summary.results.push(res.result);
+      const c = res.result.outcome === "red" && !res.result.bisect?.candidates ? res.result.culprit : null;
+      if (c && !culprits.includes(c)) culprits.push(c);
+      if (c && res.incident && !incidentOf.has(c)) incidentOf.set(c, res.incident.seq);
+      if (!res.incident) continue; // the post failed: nothing recorded, the next tick files it again
+      if (open) supersede(board, summary, open, res.incident.seq);
+      incidents[slug] = res.incident;
+      persist(base);
+    }
+
+    // The worst outcome names the tick; red_head only once every red step is on record and every skipped
+    // step sits behind a step that is red (one behind a killed or unsettled step was never judged).
+    const outcomes = summary.results.map((r) => r.outcome);
+    summary.status = STATUS_RANK.find((s) => outcomes.includes(s)) || (failures.length ? "still-red" : "infra-error");
+    const first = failures[0];
+    if (first) {
+      summary.step = first.step;
+      summary.tail = first.tail;
+      summary.logFile = first.logFile;
+    }
+    const firstNew = summary.results.find((r) => r.incident && r.outcome !== "still-red" && r.outcome !== "resolved");
+    if (firstNew) summary.incident = firstNew.incident;
+    else if (summary.results.find((r) => r.outcome === "still-red")) summary.incident = summary.results.find((r) => r.outcome === "still-red").incident;
+    const reg = summary.results.find((r) => r.outcome === "red");
+    if (reg) {
+      summary.culprit = reg.culprit;
+      summary.culpritInfo = reg.culpritInfo;
+      summary.bisect = reg.bisect;
+      summary.revert = reg.revert;
+    } else {
+      const other = summary.results.find((r) => r.culprit);
+      if (other) summary.culprit = other.culprit;
+    }
+    const unjudged = skipped.filter((name) => ![...needsOf(plannedSteps, name)].some((d) => redSteps.has(d)));
+    if (unjudged.length) summary.notes.push(`not judged this tick (skipped behind a step that is not red): ${unjudged.join(", ")}`);
+    const recorded = !summary.boardWriteFailed && infra.length === 0 && unjudged.length === 0;
+    const noBaselineLeft = Object.values(incidents).some((i) => i.kind === "no-baseline");
+    persist({ ...base, red_head: recorded ? head : null, rebisect_at: recorded && lastGreen && noBaselineLeft ? rebisectKey : null });
+    return summary;
+  } catch (err) {
+    if (err instanceof TickAbort) {
+      summary.status = err.status;
+      summary.abort = { ...err.detail };
+      if (head) state.write({ last_checked: head });
+      return summary;
+    }
+    throw err;
+  } finally {
+    const rel = state.release(head);
+    if (rel && rel.ok === false) summary.notes.push(`state lock release failed: ${rel.error}`);
+  }
+}
+
+/** The single legacy keys, from the first open incident (suite order): culprit and revert only where there is one. */
+export function legacyOf(incidents, planned = []) {
+  const order = planned.map(slugOf);
+  const slugs = Object.keys(incidents).sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
+  const slug = slugs[0];
+  if (!slug) return { incident: null, red_step: null, culprit: null, revert: null };
+  const i = incidents[slug];
+  const name = planned.find((n) => slugOf(n) === slug) || slug;
+  return { incident: i.seq, red_step: name, culprit: namedCulprit(i), revert: i.kind === "regression" ? i.revert : null };
+}
+
+/** The culprit an incident names for sure (a regression, or a flaky bisect): an unpinned `candidates` one names none. */
+function namedCulprit(i) {
+  return i.kind === "regression" || i.kind === "flaky" ? i.culprit || null : null;
+}
+
+function stillRedWhy(i) {
+  switch (i.kind) {
+    case "regression":
+      return `culprit \`${short(i.culprit)}\`${i.revert ? `, revert \`${short(i.revert)}\` not on main yet` : ", not reverted yet"}`;
+    case "candidates":
+      return `culprit not pinned to one commit (first seen red on \`${short(i.culprit)}\`): nothing reverted, find it by hand`;
+    case "flaky":
+      return `flaky: the bisected \`${short(i.culprit)}\` passed when run again`;
+    case "base-red":
+      return "red on the last green too: not a commit";
+    case "no-baseline":
+      return "no green commit known to bisect from";
+    default:
+      return i.kind;
+  }
+}
+
+function supersede(board, summary, old, by) {
+  writeOrNote(summary, board.reply(old.seq, `**green-main-watch: superseded** by #${by} (bisected now that a green commit is known).`), `reply #${old.seq}`);
+  writeOrNote(summary, board.label(old.seq, { if: { status: "open" }, set: { status: "superseded", superseded_by: String(by) } }), `label #${old.seq}`);
+}
+
+/**
+ * A newly red step: no baseline, red on the last green too, flaky, or a
+ * regression with its culprit (and revert). Files its incident.
+ * Returns { result, incident: { seq, kind, culprit, revert } | null }.
+ */
+function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, summary, deps, reverts, repliedRoots, culprits = [], incidentOf = new Map() }) {
+  const step = f.step;
+  const filed = (kind, seq, culprit = null, revert = null) => (seq ? { seq, kind, culprit, revert } : null);
+  if (!lastGreen) {
+    const seq = fileIncident(opts, board, summary, {
+      severity: "p0",
+      title: `main is red at \`${short(head)}\` on \`${step}\`, and no green commit is known to bisect from`,
+      labels: { culprit: "unknown", red_head: head, step },
+      lines: ["Seed one with `--last-green <sha>` (a commit known green on the full suite): the next tick bisects from it."],
+      tail: f.tail,
+      logFile: f.logFile,
+    });
+    return { result: { step, outcome: "no-baseline-red", incident: seq }, incident: filed("no-baseline", seq, "unknown") };
+  }
+  // Main is never assumed green: the last green runs the failing step again before anyone is blamed.
+  const baseRun = check({ tip: lastGreen, onlyStep: step });
+  if (!baseRun.ok) {
+    const seq = fileIncident(opts, board, summary, {
+      severity: "p1",
+      title: `\`${step}\` is red on main's head \`${short(head)}\` and on the last green \`${short(lastGreen)}\` too: a flaky test or a change on the box, not a commit`,
+      labels: { culprit: "none", last_green: lastGreen, red_head: head, step },
+      lines: ["Nothing bisected, nothing reverted. Fix the test or the runner image; this incident resolves when the step passes."],
+      tail: baseRun.tail || f.tail,
+      logFile: baseRun.logFile || f.logFile,
+    });
+    return { result: { step, outcome: "base-red", incident: seq }, incident: filed("base-red", seq) };
+  }
+  const commits = firstParentRange(git, lastGreen, head);
+  log(`bisect: ${commits.length} first-parent commits ${short(lastGreen)}..${short(head)} on ${step}`);
+  // Each commit's verdict on this step: red, green, or null (a step it needs failed there: `git bisect skip`).
+  const runs = new Map([[head, f]]);
+  const verdicts = new Map([[head, true], [lastGreen, false]]);
+  const tested = [];
+  const probe = (sha) => {
+    if (verdicts.has(sha)) return verdicts.get(sha);
+    const r = check({ tip: sha, onlyStep: step });
+    const v = r.ok ? false : stepRedIn(r, step) ? true : null;
+    if (v === null) log(`bisect ${short(sha)}: \`${r.failed}\` (needed by ${step}) failed there: skipped`);
+    runs.set(sha, r);
+    verdicts.set(sha, v);
+    tested.push([sha, v]);
+    return v;
+  };
+  // A culprit this tick already found for another step: it and its parent first, before a whole bisect.
+  let found = null;
+  for (const known of culprits) {
+    const index = commits.indexOf(known);
+    if (index < 0) continue;
+    const parent = index > 0 ? commits[index - 1] : lastGreen;
+    if (probe(known) === true && probe(parent) === false) {
+      found = { index, sha: known, candidates: [known], skipped: [], known: true };
+      log(`bisect: ${short(known)} (already a culprit this tick) is red on ${step} and its parent green`);
+      break;
+    }
+  }
+  if (!found) found = bisectFirstRed(commits, probe);
+  const culprit = found.sha;
+  const red = runs.get(culprit);
+  // Once more on the culprit: red twice is a regression, green the second time is a flake. A step it
+  // needs failing on the confirm run settles nothing (the step never ran): once more again, and still
+  // unsettled the culprit is not pinned (filed with its candidates, never reverted).
+  let again = check({ tip: culprit, onlyStep: step });
+  let confirms = 1;
+  if (!again.ok && !stepRedIn(again, step)) {
+    log(`confirm ${short(culprit)}: \`${needOf(again)}\` (needed by ${step}) failed there; once more`);
+    again = check({ tip: culprit, onlyStep: step });
+    confirms++;
+  }
+  const unconfirmed = !again.ok && !stepRedIn(again, step);
+  const need = unconfirmed ? needOf(again) : null;
+  const unsure = found.candidates.length > 1 || unconfirmed;
+  const info = culpritInfo(git, culprit);
+  const bisect = { range: commits.length, tested: tested.map(([sha, r]) => ({ sha, red: r })), ...(found.known ? { known: true } : {}), ...(found.skipped.length ? { skipped: found.skipped } : {}), ...(unsure ? { candidates: found.candidates } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) };
+  const skippedText = found.skipped.length ? `, ${found.skipped.length} skipped (a step \`${step}\` needs failed there)` : "";
+  const runsText = `${tested.length} bisect probe${tested.length === 1 ? "" : "s"}${found.known ? " (a culprit already found this tick, and its parent)" : ""}${skippedText} + ${confirms} confirm run${confirms === 1 ? "" : "s"} (after the full suite on head and a check of the last green)`;
+  if (again.ok) {
+    const seq = fileIncident(opts, board, summary, {
+      severity: "p1",
+      title: `\`${step}\` is flaky on main: red at \`${short(head)}\`, bisected to \`${short(culprit)}\` ${quoteSubject(info)}, which then passed when run again`,
+      labels: { culprit, last_green: lastGreen, red_head: head, step, flaky: "true" },
+      lines: [`Range \`${short(lastGreen)}..${short(head)}\` (${commits.length} first-parent commits, ${runsText}). Nothing reverted.`],
+      tail: red?.tail || f.tail,
+      logFile: red?.logFile || f.logFile,
+    });
+    return { result: { step, outcome: "flaky", incident: seq, culprit, culpritInfo: info, bisect }, incident: filed("flaky", seq, culprit) };
+  }
+  if (unsure) {
+    const list = found.candidates.map(short);
+    const several = list.length > 1;
+    const before = list.slice(0, -1).map((c) => `\`${c}\``).join(", ");
+    const seq = fileIncident(opts, board, summary, {
+      severity: "p0",
+      title: several
+        ? `main went red on \`${step}\` at one of ${list.length} commits \`${list[0]}\`..\`${short(culprit)}\`: the step could not be checked on all but the last (a step it needs failed there)`
+        : `main went red on \`${step}\`, first seen red at \`${short(culprit)}\` ${quoteSubject(info)}, but not confirmed there (a step it needs failed on ${confirms} confirm runs)`,
+      labels: { culprit, last_green: lastGreen, red_head: head, step, candidates: list.join(",").slice(0, 250), ...(unconfirmed ? { unconfirmed: "true" } : {}) },
+      lines: [
+        `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}. \`${short(culprit)}\` ${quoteSubject(info)} is the first commit it ran red on${unconfirmed ? `, once: on the confirm run${confirms === 1 ? "" : "s"} \`${need}\`, which \`${step}\` needs, failed there, so \`${step}\` never ran again` : ", twice"}${several ? `; the commits before it back to a green one could not run it: ${before}` : ""}.`,
+        `Nothing reverted (the culprit is not known for sure). ${unconfirmed ? `Fix \`${need}\` (flaky?)` : "Fix the step it needs on those commits"}, or find the culprit by hand.`,
+      ],
+      tail: red?.tail || f.tail,
+      logFile: red?.logFile || f.logFile,
+    });
+    return { result: { step, outcome: "red", incident: seq, culprit, culpritInfo: info, bisect, revert: null }, incident: filed("candidates", seq, culprit) };
+  }
+  // The P0 goes out first; a revert (one more run of the failing step, or more if main moves) follows on it.
+  const seq = fileIncident(opts, board, summary, {
+    severity: "p0",
+    title: `main went red at \`${short(culprit)}\` ${quoteSubject(info)}: \`${step}\``,
+    labels: { culprit, last_green: lastGreen, red_head: head, step, ...(info.seq ? { merge_seq: String(info.seq) } : {}) },
+    lines: [
+      `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}; the culprit failed twice and its parent \`${short(found.index > 0 ? commits[found.index - 1] : lastGreen)}\` passed.`,
+      ...(incidentOf.has(culprit) ? [`The same culprit broke another step this tick: #${incidentOf.get(culprit)}.`] : []),
+      `Culprit: \`${culprit}\` ${quoteSubject(info)} by ${info.author}${info.seq ? ` (\`${MERGES_CHANNEL}\` #${info.seq}${info.branch ? `, branch \`${info.branch}\`` : ""}${info.item ? `, ${info.item}` : ""})` : ""}.`,
+      opts.revert === "off" ? "Revert it (`git revert -m 1` for a merge) or fix forward; other lanes keep merging." : `Revert (\`--revert ${opts.revert}\`): being made and checked; the outcome follows here.`,
+    ],
+    tail: red?.tail || f.tail,
+    logFile: red?.logFile || f.logFile,
+  });
+  let revert = null;
+  if (opts.revert !== "off" && (seq || board.dry)) {
+    revert = reverts.get(culprit);
+    if (!revert) {
+      revert = tryRevert(opts, deps, { culprit, head, info, step, lastGreen, check, log, sleep, summary });
+      reverts.set(culprit, revert);
+    }
+    // One revert per culprit, checked on the step that found it first: say which step that was.
+    const checkedOn = revert.step || step;
+    const elsewhere = revert.step && revert.step !== step ? ` It was checked on \`${checkedOn}\`${incidentOf.has(culprit) ? ` (#${incidentOf.get(culprit)})` : ""}, the step this culprit broke first; \`${step}\` was not run on it: the next tick's full suite does.` : "";
+    const said =
+      revert.pushed === "main"
+        ? `Reverted on main in \`${revert.commit}\` (\`${checkedOn}\` green on it, checked on the main it was pushed onto); the next tick runs the full suite.${elsewhere}`
+        : revert.pushed === "queue"
+          ? `Revert \`${short(revert.commit)}\` (\`${checkedOn}\` green on it) pushed to \`${revert.branch}\` and enqueued as p0 on \`${MERGES_CHANNEL}\`${revert.seq ? ` #${revert.seq}` : ""} (lane ${revert.lane}).${elsewhere}`
+          : `No revert: ${revert.reason}.${elsewhere}`;
+    if (seq) {
+      writeOrNote(summary, board.reply(seq, `**green-main-watch:** ${said}`), `reply #${seq}`);
+      if (revert.pushed) writeOrNote(summary, board.label(seq, { set: { revert: revert.commit } }), `label #${seq}`);
+    }
+  }
+  if (info.seq && seq && !repliedRoots.has(info.seq)) {
+    repliedRoots.add(info.seq);
+    writeOrNote(
+      summary,
+      board.reply(info.seq, `**green-main-watch: this merge turned main red** (\`${step}\`, after the full post-merge suite). P0 incident: \`${opts.incidentChannel}\` #${seq}.${revert?.pushed === "main" ? ` Reverted in \`${short(revert.commit)}\`.` : revert?.pushed === "queue" ? ` Revert queued as #${revert.seq ?? "?"}.` : ""} Fix it, then enqueue again.`),
+      `reply #${info.seq}`,
+    );
+  }
+  return { result: { step, outcome: "red", incident: seq, culprit, culpritInfo: info, bisect, revert }, incident: filed("regression", seq, culprit, revert?.pushed ? revert.commit : null) };
+}
+
+/** Whether a check of `step` failed on `step` itself, not on a step it needs (a verifier naming no step: itself). */
+function stepRedIn(r, step) {
+  if (r.ok) return false;
+  if (!r.failed && !(Array.isArray(r.failures) && r.failures.length)) return true;
+  return failuresOf(r).some((x) => x.step === step);
+}
+
+/** The step that failed in a check of a step that is not red itself (a need). */
+function needOf(r) {
+  return failuresOf(r)[0]?.step || r.failed || "a needed step";
+}
+
+function quoteSubject(info) {
+  return `("${info.subject.replace(/`/g, "'").slice(0, 120)}")`;
+}
+
+function writeOrNote(summary, res, what) {
+  summary.writes.push(what);
+  if (res && res.ok === false) summary.notes.push(`${what} failed: ${res.error}`);
+  return res;
+}
+
+function mustWrite(res, what) {
+  if (res && res.ok === false) throw new Error(`${what} write refused: ${res.error}`);
+}
+
+/**
+ * Posts the incident root on the incident channel; its seq, or null when the
+ * post failed (then `summary.boardWriteFailed`, and the tick exits 1). A dry
+ * run's post has no seq and is no failure.
+ */
+function fileIncident(opts, board, summary, { severity, title, labels, lines = [], tail: t, logFile }) {
+  const body = [`**${severity.toUpperCase()} green-main-watch:** ${title}.`, "", ...lines];
+  if (t) body.push("", "Failing output (tail):", "```", tail(t).slice(-6000), "```");
+  if (logFile) body.push("", `Full log on the watcher: \`${logFile}\``);
+  const all = { kind: "incident", severity, status: "open", source: STATE_KIND, ...labels };
+  summary.incidentPosts = [...(summary.incidentPosts || []), { channel: opts.incidentChannel, labels: all, body: body.join("\n") }];
+  summary.incidentPost = summary.incidentPosts[0];
+  const res = board.post(opts.incidentChannel, body.join("\n"), all);
+  summary.writes.push(`post ${opts.incidentChannel}`);
+  if (!res.ok || (res.seq == null && !board.dry)) {
+    summary.boardWriteFailed = true;
+    summary.notes.push(`incident post failed: ${res.error || "no seq"}`);
+    return null;
+  }
+  return res.seq ?? null;
+}
+
+/**
+ * Makes a revert of the culprit on head, checks the failing step on it, and
+ * pushes it the way `opts.revert` says. A revert pushed onto main is always
+ * the very commit that was checked: when main moved, main-push is let go,
+ * the revert made again on the new main and checked again, and main-push
+ * taken again (at most 3 times). Neither push goes without the merge
+ * train's AI attribution guard: a runner whose git identity is AI-attributed
+ * makes no revert, and the revert commit is scanned right before each push
+ * (a dry run says what it would hold); a hit, or a check that cannot run, is
+ * a `reason`, nothing pushed. Returns { commit?, pushed?: "main"|"queue", reason? }.
+ */
+export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, check, log, sleep, summary }) {
+  const { git, board } = deps;
+  const why = `green-main-watch: \`${step}\` went red at this commit (last green ${short(lastGreen)}, red head ${short(head)}).`;
+  const checked = (commit) => {
+    try {
+      const r = check({ tip: commit, onlyStep: step });
+      if (r.ok) return null;
+      if (!stepRedIn(r, step)) return `\`${r.failed}\`, which \`${step}\` needs, is red with the revert (${short(commit)}): \`${step}\` could not be checked, not pushed`;
+      return `\`${step}\` is still red with the revert (${short(commit)}): more than one commit is involved`;
+    } catch (err) {
+      if (err instanceof TickAbort) return `checking the revert ${short(commit)} was killed twice (${err.detail.step || step}): not pushed`;
+      throw err;
+    }
+  };
+  // The merge train's AI attribution guard (wip-common.sh's): a runner whose
+  // own identity is AI-attributed makes no revert at all (nothing checked for
+  // a commit that could never go up), and the very commit pushed, onto main or
+  // the queue, is scanned last. A dry run says what a live run would hold. A
+  // check that cannot run holds the revert too (fails closed) and is said on
+  // the incident like any other refusal, never thrown out of the tick.
+  const dry = opts.dryRun ? "dry run: " : "";
+  const failed = (err) => `${dry}AI attribution check failed (${String(err?.message || err).trim()}): not pushed`;
+  let runnerAi;
+  try {
+    runnerAi = runnerAiIdentity(git);
+  } catch (err) {
+    return { reason: failed(err) };
+  }
+  if (runnerAi.length) return { reason: `${dry}the runner's git identity is AI-attributed (${runnerAi.map((f) => f.text).join("; ")}): no revert made; ${AI_GUARD_STEP}` };
+  const aiHeld = (onto, commit) => {
+    let found;
+    try {
+      found = aiAttribution(git, `${onto}..${commit}`);
+    } catch (err) {
+      return failed(err);
+    }
+    return found.length ? `${dry}${aiSummary(found)} on the revert ${short(commit)} (${found.map((f) => f.text).join("; ")}): not pushed; ${AI_GUARD_STEP}` : null;
+  };
+  const made = makeRevert(git, culprit, head, { why });
+  if (!made.ok) return { reason: `${made.reason}${made.conflicts?.length ? ` (${made.conflicts.join(", ")})` : ""}` };
+  const out = (fields) => ({ step, ...fields });
+  const red = checked(made.commit);
+  if (red) return out({ commit: made.commit, reason: red });
+  if (opts.dryRun) return out({ commit: made.commit, reason: aiHeld(head, made.commit) || "dry run: nothing pushed" });
+  if (opts.revert === "queue") {
+    const branch = `wip/green-main-revert-${culprit.slice(0, 10)}`;
+    const held = aiHeld(head, made.commit);
+    if (held) return out({ commit: made.commit, reason: held });
+    const pushed = git.try(["push", "--quiet", opts.remote, `${made.commit}:refs/heads/${branch}`], { timeoutMs: opts.gitTimeoutMs });
+    if (pushed.code !== 0) return out({ commit: made.commit, reason: `push to ${branch} failed: ${pushed.stderr.trim()}` });
+    const lane = info.lane || laneOf(made.files);
+    const res = board.post(
+      MERGES_CHANNEL,
+      `**green-main-watch: revert of \`${short(culprit)}\`** ${quoteSubject(info)}, which turned main red on \`${step}\`. Checked green on that step. Tier 0, p0.`,
+      { status: "ready", lane, branch, commit: made.commit, tier: "0", priority: "p0", kind: "revert", reverts: culprit },
+    );
+    summary.writes.push(`post ${MERGES_CHANNEL}`);
+    if (!res.ok) return out({ commit: made.commit, branch, reason: `pushed ${branch}, but enqueueing failed: ${res.error}` });
+    return out({ commit: made.commit, pushed: "queue", branch, lane, seq: res.seq ?? null });
+  }
+  // --revert main: onto main itself, under main-push, never an unchecked commit.
+  const mainPush = LOCKS["main-push"];
+  const take = () => acquireLock(board, mainPush, opts.holder, { retries: opts.lockRetries ?? 0, waitMs: opts.lockWaitMs ?? 0, sleep });
+  const letGo = (lock, at) => releaseMainPush(board, mainPush, opts.holder, at, lock.run, { sleep, summary });
+  const ATTEMPTS = 3;
+  let tip = made.commit;
+  let onto = head;
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    // The last word before main moves, as the merge train's push gate: before main-push is taken, never held over it.
+    const held = aiHeld(onto, tip);
+    if (held) return out({ commit: tip, reason: held });
+    const lock = take();
+    if (!lock.ok) return out({ commit: tip, reason: `main-push (#${mainPush}) is held by ${lock.holder || "someone"}` });
+    const pushed = git.try(["push", "--quiet", opts.remote, `${tip}:refs/heads/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
+    if (pushed.code === 0) {
+      letGo(lock, tip);
+      log(`revert ${short(tip)} pushed onto ${opts.main}`);
+      return out({ commit: tip, pushed: "main", onto, attempts: attempt + 1 });
+    }
+    git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
+    const moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+    // Let main-push go before anything slow: the other lanes push while the revert is checked again.
+    letGo(lock, null);
+    if (!moved || moved === onto || !isAncestor(git, onto, moved)) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
+    // The last attempt: a revert made and checked again now could never be pushed.
+    if (attempt === ATTEMPTS - 1) break;
+    const again = makeRevert(git, culprit, moved, { why });
+    if (!again.ok) return out({ commit: tip, reason: `main moved to ${short(moved)} and ${again.reason}${again.conflicts?.length ? ` (${again.conflicts.join(", ")})` : ""}` });
+    log(`main moved to ${short(moved)}; revert made again as ${short(again.commit)} and checked again`);
+    summary.notes.push(`main moved to ${short(moved)} under the revert; made again as ${short(again.commit)}`);
+    const stillRed = checked(again.commit);
+    if (stillRed) return out({ commit: again.commit, reason: `main moved to ${short(moved)} and ${stillRed}` });
+    tip = again.commit;
+    onto = moved;
+  }
+  return out({ commit: tip, reason: `main kept moving (${ATTEMPTS} pushes refused); revert not pushed` });
+}
+
+/**
+ * Lets main-push (#15957) go, again on a refusal while it is still this run's
+ * (a hub blip must not strand the train's lock until it goes stale). Not
+ * ours any more (broken as stale by another): nothing to let go.
+ */
+export function releaseMainPush(board, seq, holder, head, run, { sleep = () => {}, summary = null, tries = 3 } = {}) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    const res = releaseLock(board, seq, holder, head, run);
+    if (!res || res.ok !== false) return { ok: true, tries: i + 1 };
+    last = res.error;
+    let labels = null;
+    try {
+      labels = board.readMessage(seq)?.labels || null;
+    } catch {}
+    if (labels && !(labels.lock === "claimed" && labels.holder === holder && (!run || labels.run === run))) return { ok: true, notOurs: true, tries: i + 1 };
+    if (i < tries - 1) sleep(1000 * 2 ** i);
+  }
+  summary?.notes.push(`main-push (#${seq}) release refused ${tries} times (${last}): it stays claimed until it goes stale`);
+  return { ok: false, error: last };
+}
+// ---------------------------------------------------------------------------
+// CLI
+
+function treeFs(dir) {
+  return { exists: (p) => existsSync(join(dir, p)) };
+}
+
+export function humanSummary(s) {
+  const lines = [`green-main-watch: ${s.status}${s.head ? ` (head ${short(s.head)}, last green ${short(s.last_green) || "none"})` : ""}`];
+  if (s.step) lines.push(`  red step: ${s.step}`);
+  if (s.culprit) lines.push(`  culprit: ${s.culprit}${s.culpritInfo ? ` ${quoteSubject(s.culpritInfo)}${s.culpritInfo.seq ? ` (#${s.culpritInfo.seq})` : ""}` : ""}`);
+  if (s.bisect) lines.push(`  bisect: ${s.bisect.range} first-parent commits, ${s.bisect.tested.length} probes`);
+  if (s.revert) lines.push(`  revert: ${s.revert.pushed ? `${s.revert.pushed} ${short(s.revert.commit)}${s.revert.seq ? ` (#${s.revert.seq})` : ""}` : s.revert.reason}`);
+  if (s.incident) lines.push(`  incident: #${s.incident}`);
+  if (s.abort) lines.push(`  stopped (${s.status}) at ${s.abort.step || "?"}: nobody blamed`);
+  if (s.lockHolder) lines.push(`  watcher lock held by ${s.lockHolder}`);
+  for (const n of s.notes || []) lines.push(`  note ${n}`);
+  return lines.join("\n");
+}
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * A long-running watcher's logs: the newest `keep` verify logs (and none
+ * older than `maxAgeMs`) stay in `dir`, the rest go. Only `verify-*.log`
+ * files are touched. Returns the names removed.
+ */
+export function pruneLogs(dir, { keep = 200, maxAgeMs = 7 * 24 * 3600_000, now = Date.now(), rm = rmSync } = {}) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const logs = [];
+  for (const name of names) {
+    if (!/^verify-.*\.log$/.test(name)) continue;
+    try {
+      const st = statSync(join(dir, name));
+      if (st.isFile()) logs.push({ name, at: st.mtimeMs });
+    } catch {}
+  }
+  logs.sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : -1));
+  const removed = [];
+  logs.forEach((l, i) => {
+    if (i < keep && now - l.at <= maxAgeMs) return;
+    rm(join(dir, l.name), { force: true });
+    removed.push(l.name);
+  });
+  return removed;
+}
+
+/**
+ * Loop mode's pruning between ticks: a log that cannot go (EPERM, EBUSY) is a
+ * note in the watcher's log, never the end of the watcher. Returns the names
+ * removed ([] on an error).
+ */
+export function pruneLoopLogs(dir, { keep, log = () => {}, ...rest } = {}) {
+  try {
+    const pruned = pruneLogs(dir, { keep, ...rest });
+    if (pruned.length) log(`pruned ${pruned.length} old log file${pruned.length === 1 ? "" : "s"} in ${dir}`);
+    return pruned;
+  } catch (err) {
+    log(`note: pruning old logs in ${dir} failed (${err.code || err.message}); the watcher keeps going`);
+    return [];
+  }
+}
+
+function main(argv) {
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      process.stderr.write(`green-main-watch: ${err.message}\n${USAGE}\n`);
+      return 2;
+    }
+    throw err;
+  }
+  if (opts.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (opts.selfTest) {
+    const test = join(dirname(fileURLToPath(import.meta.url)), "tests", "green-main-watch.test.mjs");
+    return spawnSync(process.execPath, ["--test", test], { stdio: "inherit" }).status ?? 1;
+  }
+  if (opts.initState) {
+    const res = new HubBoard().post(opts.incidentChannel, "**green-main-watch state.** Labels: `last_green` (main's newest commit green on the full suite), `lock` (taken by CAS for each tick), the open red incident. Written by pill/scripts/green-main-watch.mjs; never edit by hand while `lock=claimed`.", { kind: STATE_KIND, lock: "free" });
+    if (!res.ok) {
+      process.stderr.write(`green-main-watch: --init-state: ${res.error}\n`);
+      return 1;
+    }
+    process.stdout.write(`${JSON.stringify({ state_seq: res.seq })}\n`);
+    return 0;
+  }
+  const top = run("git", ["rev-parse", "--show-toplevel"], { cwd: opts.repo || process.cwd() });
+  if (top.code !== 0) {
+    process.stderr.write(`green-main-watch: ${opts.repo || process.cwd()} is not a git repository\n`);
+    return 1;
+  }
+  const v = run("git", ["version"]).stdout.match(/(\d+)\.(\d+)/);
+  if (v && (Number(v[1]) < 2 || (Number(v[1]) === 2 && Number(v[2]) < 40))) {
+    process.stderr.write("green-main-watch: needs git 2.40 or newer (merge-tree --write-tree --merge-base)\n");
+    return 1;
+  }
+  const git = makeGit(top.stdout.trim());
+  opts.logDir = resolve(opts.logDir || join(tmpdir(), "green-main-watch", String(Date.now())));
+  mkdirSync(opts.logDir, { recursive: true });
+  opts.runId = newRunId();
+  const log = (line) => process.stderr.write(`[green-main-watch${opts.dryRun ? " dry-run" : ""}] ${line}\n`);
+  const hub = opts.stateSeq !== null || !opts.dryRun ? new HubBoard() : null;
+  const board = opts.dryRun ? new DryBoard(hub) : hub;
+  const breakStaleMs = opts.breakStaleLockMin * 60_000;
+  let state;
+  if (opts.dryRun) {
+    let initial = {};
+    try {
+      if (opts.stateSeq !== null) initial = new BoardState(hub, opts.stateSeq, opts.holder).read();
+      else if (opts.stateFile) initial = new FileState(opts.stateFile, opts.holder).read();
+    } catch (err) {
+      log(`state not read (${err.message}); starting empty`);
+    }
+    state = new MemoryState(initial);
+  } else if (opts.stateSeq !== null) state = new BoardState(board, opts.stateSeq, opts.holder, { breakStaleMs, reclaimOwn: opts.reclaimOwn });
+  else state = new FileState(opts.stateFile, opts.holder, { breakStaleMs, reclaimOwn: opts.reclaimOwn });
+  const worktree = makeWorktree(git, opts.logDir);
+  const verify = makeSuiteVerifier({ git, worktree, opts, log, fsOf: treeFs });
+  let streak = 0;
+  let last = null;
+  try {
+    for (;;) {
+      let summary;
+      try {
+        summary = runTick(opts, { git, board, state, verify, log, sleep: sleepSync });
+      } catch (err) {
+        log(`failed: ${err.message}`);
+        if (opts.once || opts.dryRun) return 1;
+        streak = last === err.message ? streak + 1 : 0;
+        last = err.message;
+        sleepSync(backoffMs(opts.interval * 1000, streak));
+        continue;
+      }
+      if (opts.dryRun && board.writes) summary.dryRunWrites = board.writes.splice(0);
+      process.stdout.write(`${opts.json ? JSON.stringify(summary) : humanSummary(summary)}\n`);
+      if (!opts.once && !opts.dryRun) pruneLoopLogs(opts.logDir, { keep: opts.logKeep, log });
+      // A refused incident post is a failure too: nothing on the board says main is red.
+      const failed = summary.status === "infra-error" || summary.boardWriteFailed;
+      if (opts.once || opts.dryRun) return failed ? 1 : summary.status === "lock-busy" ? 3 : 0;
+      const bad = failed;
+      streak = bad && last === summary.status ? streak + 1 : 0;
+      last = bad ? summary.status : null;
+      sleepSync(bad ? backoffMs(opts.interval * 1000, streak) : opts.interval * 1000);
+    }
+  } finally {
+    worktree.dispose();
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

@@ -1,0 +1,162 @@
+{
+  "spec": 1,
+  "id": "dev.pill.replicate",
+  "name": "Replicate",
+  "aliases": [
+    "Replicate CLI",
+    "Image Generation",
+    "Video Generation"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Runs image, video and audio AI models in the cloud",
+  "about": "Runs hosted open models for images, photo edits, video, music and upscaling, billed to your Replicate account.",
+  "tags": [
+    "ai",
+    "image-generation",
+    "video-generation",
+    "audio",
+    "models",
+    "ml",
+    "video",
+    "images",
+    "text-to-image",
+    "text-to-video",
+    "music",
+    "upscaling",
+    "generative-ai"
+  ],
+  "setup_url": "https://replicate.com/account/api-tokens",
+  "setup_note": "Create an API token and paste it below. Installed through Replicate's own Homebrew tap, which builds from source on every platform. The tap (replicate/tap) and Homebrew's Go, about 250 MB, stay installed in your Homebrew afterwards. Runs are billed to your Replicate account.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/replicate/cli",
+  "binary_name": "replicate",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "0.8.0",
+    "package_spec": "replicate/tap/replicate",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "replicate",
+    "blocked_subcommands": [
+      ["auth"],
+      ["scaffold"]
+    ],
+    "blocked_flags": [
+      { "flag": "--web" },
+      { "flag": "--save" },
+      { "flag": "--output-directory" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["account", "current"],
+        ["hardware", "list"],
+        ["model", "list"],
+        ["model", "show"],
+        ["model", "schema"],
+        ["prediction", "list"],
+        ["prediction", "show"],
+        ["training", "show"],
+        ["deployments", "list"],
+        ["deployments", "show"],
+        ["deployments", "schema"]
+      ],
+      "standard": [
+        ["account", "current"],
+        ["hardware", "list"],
+        ["model", "list"],
+        ["model", "show"],
+        ["model", "schema"],
+        ["prediction", "list"],
+        ["prediction", "show"],
+        ["training", "show"],
+        ["deployments", "list"],
+        ["deployments", "show"],
+        ["deployments", "schema"],
+        ["run"],
+        ["stream"],
+        ["prediction", "create"],
+        ["model", "run"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "REPLICATE_API_TOKEN",
+        "label": "API token",
+        "create_url": "https://replicate.com/account/api-tokens",
+        "create_note": "Choose Create token and give it a name, like Pill.",
+        "hint": "Replicate tokens reach the whole account: Pill's access level decides what agents may run.",
+        "placeholder": "r8_..."
+      }
+    ],
+    "test_args": [
+      "account",
+      "current",
+      "--json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Replicate: run image, video, audio and language models in the cloud; inspect models and predictions.",
+    "recommend_when": "Use to run hosted open-source AI models: text-to-image (Flux), AI photo edits like background removal, text- or image-to-video, music, upscaling or open LLMs; each run bills the member's account. Not for a ComfyUI server, voice cloning or TTS, or plain trims (FFmpeg).",
+    "capability_tags": [
+      "image-generation",
+      "video-generation",
+      "audio",
+      "llm",
+      "models",
+      "text-to-image",
+      "text-to-video",
+      "upscaling"
+    ],
+    "quick_examples": [
+      "replicate model schema black-forest-labs/flux-schnell --json",
+      "replicate run black-forest-labs/flux-schnell prompt=\"a lighthouse at dusk\"",
+      "replicate stream meta/meta-llama-3-8b-instruct prompt=\"Write a haiku\"",
+      "replicate prediction show <id> --json"
+    ],
+    "safety_notes": [
+      "Metered renders: media_render_estimate prices a model per output or by GPU seconds; media_render_start with command runs the prediction in the background (never retried on timeout; output_file_path is registered), or report one you poll with media_render_update. Intermediate images or clips are output_role working_asset with parent_deliverable; the chosen result is final_deliverable",
+      "Every run, stream, prediction create and model run is billed to the member's Replicate account, and video models can cost dollars per run: check the model's price and confirm before large or repeated runs.",
+      "A call waits for its run to finish, 2 minutes unless you pass a longer call timeout (10 minutes at most). A run that outlives it is stopped here and its output is lost, but it keeps running, and billing, on Replicate, and this version cannot cancel it. Before retrying after a timeout, find it with replicate prediction list --json so it is not billed twice, and give video and other slow models a longer call timeout up front.",
+      "Admin access adds commands with effects beyond a single run: train and training create bill for training; deployments create or update with --min-instances above 0 keep GPUs billing around the clock until scaled back to 0; deployments update also swaps a live deployment's version or hardware, so it changes what production callers get; and model create --public lists a new model publicly under the member's name. Confirm each first.",
+      "An input written key=@path uploads that local file to Replicate and hands it to the model, whose author may be anyone: upload only files the member asked to use.",
+      "Outputs come back as replicate.delivery links, which expire after an hour for API predictions: hand them to the member or download them promptly. Pill blocks --save and --output-directory."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.replicate.com",
+      "stream.replicate.com",
+      "streaming.api.replicate.com",
+      "*.replicate.net"
+    ]
+  }
+}

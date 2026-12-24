@@ -1,0 +1,68 @@
+/* What the retired model modal's rows left behind that other parts still use. The model picker itself is the kit's
+   (kit/ModelPicker.tsx, kit/model-picker.css); where a thread runs is its own chip and popover (thread/Picker.tsx,
+   .plp). Tokens are picker.css's; nothing new. */
+/* A harness's own picture (`harness.set_icon`) in its mark's place: the mark's box, the picture whole inside it. */
+img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
+/* Where it runs: a place's word ("Where new runs start", "Unavailable") wraps where it has no room, never cut. */
+.plp :is(.pkpv,.pka){overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+
+/* ---- the choice line: the model chip, then where it runs (spec 7.2) ------------------------------------------------
+   Never wraps. Where the two do not fit, thread/Picker.tsx steps the row they stand in (`data-pk-fit`): 1, the effort's
+   word (and the speed's word) leaves the model chip, and "failovers" the place's badge, its count kept; 2, the place's name is cut to about five letters; 3, the model's name gives way too. */
+[data-pk-fit] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+[data-pk-fit] > .u-btn:is(.u-mp-chip, .u-mp-place) {
+  flex: none;
+}
+[data-pk-fit]:is([data-pk-fit="1"], [data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-chip > .u-mp-chip-e {
+  display: none;
+}
+/* The speed's word leaves with the effort's; its bolts stay (one Fast, two Ultra Fast). */
+[data-pk-fit]:is([data-pk-fit="1"], [data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-chip > .u-mp-chip-s > span {
+  display: none;
+}
+[data-pk-fit]:is([data-pk-fit="1"], [data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-place > .u-mp-place-b > .u-mp-place-bw {
+  display: none;
+}
+/* Alone in its row (`data-pk-alone`: a project's thread, no model to pick) the place's chip takes the room there is:
+   its name gives way only once the word has gone. */
+[data-pk-fit][data-pk-alone] > .u-btn.u-mp-place {
+  flex: 0 1 auto;
+}
+[data-pk-fit]:is([data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-place > .u-mp-place-n {
+  max-width: 5ch;
+}
+[data-pk-fit="3"] > .u-btn.u-mp-chip {
+  flex: 0 1 auto;
+}
+
+/* On the app's own panel surface (a composer's box) a control takes the panel's control colour, as the kit's
+   `.u-on-panel` gives it: on the ground's colour the chips would not show against the panel. Never on the ground: in
+   Paper the panel's control colour is the ground's own (a Roles row's chip once read as bare words there). */
+.comp .u-btn:is(.u-mp-chip, .u-mp-place) {
+  --u-step: var(--u-control);
+}
+
+/* The choice line starts on the composer's own inner edge (its padding), as Attach does above it and Send ends on the
+   other side: no 4px more of its own (app.css). */
+.bd .app.r27 .comp > .comp-r {
+  padding-left: 0;
+}
+/* A phone's chips are 44 tall at any pointer (`--u-tap`, its frame's): the painted pill is the touch pill's 36 inside a
+   clear 4px edge above and below, as a tablet's under a finger (tablet-touch.css). That edge is the gap to the words'
+   row, so the row takes none of its own. Its ends round 18 across and 22 down, so less that edge they are 18px circles. */
+.bd .app.r27.phn .comp > .comp-r {
+  margin-top: 0;
+}
+.bd .app.r27.phn .comp .comp-r .u-btn:is(.u-mp-chip, .u-mp-place):not(.pkp *) {
+  height: 44px;
+  border-block: 4px solid transparent;
+  border-inline: 0;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}

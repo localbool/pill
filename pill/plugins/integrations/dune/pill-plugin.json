@@ -1,0 +1,117 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dune",
+  "name": "Dune",
+  "aliases": [
+    "Dune Analytics",
+    "onchain data",
+    "blockchain analytics",
+    "DuneSQL",
+    "crypto analytics"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Onchain data tables, queries, charts and dashboards",
+  "about": "Finds onchain tables and reads saved results; Standard also runs queries, edits saved work and archives dashboards.",
+  "tags": [
+    "blockchain",
+    "onchain",
+    "crypto",
+    "analytics",
+    "queries",
+    "dashboards",
+    "charts",
+    "defi",
+    "ethereum",
+    "solana"
+  ],
+  "setup_url": "https://dune.com/docs/docs/agents/mcp",
+  "setup_note": "Sign in with your Dune account. Running queries uses that account's Dune credits.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Dune in the browser, then allow access."
+    },
+    {
+      "text": "Keep Read-only to search tables and read results of saved queries. Standard runs new queries (saved to your Dune account) and can also overwrite saved queries, archive dashboards, and delete charts, folders, schedules and materialized views."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Dune runs this server itself. Queries and results go through Dune, as they would on dune.com."
+    },
+    {
+      "title": "Uses your Dune credits",
+      "text": "Running a query uses credits from your Dune plan. Reading the latest results of a saved query does not run it again."
+    }
+  ],
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.dune.com/mcp/v1",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Dune (hosted): onchain tables, saved query results; Standard runs DuneSQL, charts, dashboards (credits)",
+    "recommend_when": "Use for blockchain analytics on Dune: find decoded tables for a protocol or contract, read saved query results, and on a Standard grant write and run DuneSQL queries and build charts and dashboards. Not for spot crypto prices (CoinGecko).",
+    "capability_tags": [
+      "blockchain",
+      "onchain",
+      "analytics",
+      "queries",
+      "tables",
+      "charts",
+      "dashboards",
+      "credits"
+    ],
+    "quick_examples": [
+      "searchTables: protocol \"uniswap\", chain \"ethereum\"",
+      "searchTablesByContractAddress: a contract address",
+      "searchDuneQueries then getLatestQueryResult: a saved query's last results, without running it",
+      "getUsage: credits used this billing period",
+      "createAndExecuteQuery (Standard): a DuneSQL query, then getExecutionResults"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: queries and results go through Dune.",
+      "Read-only grants only search tables and docs and read saved queries and results. Pill's remote-MCP engine refuses tools Dune does not mark read-only.",
+      "Running queries, executing saved ones and refreshing materialized views spend the member's Dune credits: check getUsage and say the rough cost before large or repeated runs.",
+      "createAndExecuteQuery and createDuneQuery save queries to the member's Dune account; updates, archives and deletes change shared queries and dashboards. Confirm before changing anything the member didn't ask for."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.dune.com",
+      "dune.com"
+    ]
+  }
+}

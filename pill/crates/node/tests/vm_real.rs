@@ -1,0 +1,185 @@
+//! A real microVM, booted by this machine's driver (libkrun first, then
+//! Virtualization.framework or cloud-hypervisor), checked as `pill-node vm
+//! check` checks one: a command runs in the guest through the guest agent as
+//! a user (never root), its output and exit come back, a file it writes shows
+//! up in the shared folder on the machine; with the network on the guest
+//! has eth0, resolves a name and fetches https://example.com, and never
+//! reaches the machine's loopback, cloud metadata or the tailnet; off, it has
+//! loopback alone, and turned off while it sleeps the VM boots again
+//! without it. Its root is its own, not a `chroot`: a command there may make a
+//! user namespace, and with it a sandbox that holds, as an agent's does.
+//! Ignored unless asked for (CI's KVM job runs it):
+//!
+//!   PILL_VM_IMAGE=<dir build.sh filled> PILL_VM_KRUN=<pill-vm-krun> PILL_VM_NET=<pill-vm-net> \
+//!     cargo test --manifest-path crates/node/Cargo.toml --test vm_real -- --ignored --nocapture
+//!
+//! `PILL_VM_DRIVER=krun|vz|ch` keeps one driver. `PILL_VM_CODEX=<folder>` (one
+//! with Codex's `bin/codex` for the guest's processor, as `harness-pins.json`
+//! pins it) also tries Codex's own sandbox in the guest. Each runs in a folder of its
+//! own under /tmp (never a node's), with one VM, stopped at the end.
+
+use pill_node::vm::check::{Options, Report, run};
+use pill_proto::vm::VmNetwork;
+
+async fn check(network: VmNetwork, switch: bool) -> Report {
+    let image = std::env::var_os("PILL_VM_IMAGE").map(std::path::PathBuf::from);
+    let report = run(Options { image, data: None, keep: false, memory_mb: None, network: Some(network), switch }).await.expect("the check ran");
+    eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+    report
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+async fn a_real_vm_with_the_network_reaches_the_internet_and_nothing_of_the_machines() {
+    let report = check(VmNetwork::default(), true).await;
+    assert!(report.problems.is_empty(), "{:#?}", report.problems);
+    assert!(report.stdout.starts_with("Linux "), "uname -a: {}", report.stdout);
+    let net = report.net.expect("the network was examined");
+    assert_eq!(net.https, "200");
+    assert!(net.reached.iter().all(|(_, code)| code == "000"), "{:?}", net.reached);
+    // Its network turned off while it slept: booted again, loopback alone.
+    let switched = report.switched.expect("the network was switched off");
+    assert!(!switched.kept_tmp && switched.interfaces == "lo", "{switched:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+async fn a_real_vm_without_the_network_has_loopback_alone() {
+    let report = check(VmNetwork::OFF, false).await;
+    assert!(report.problems.is_empty(), "{:#?}", report.problems);
+    assert_eq!(report.interfaces, "lo");
+    assert!(report.net.is_none());
+}
+
+/// What the guest is asked of its root and its user, one `name value` a line.
+#[cfg(unix)]
+const ROOT_COMMAND: &str = r#"
+echo "user $(id -u)"
+echo "capabilities $(awk '/^Cap(Inh|Prm|Eff|Amb)/ {print $2}' /proc/self/status | sort -u | tr '\n' ' ')"
+echo "init $(cat /proc/1/comm)"
+echo "roots $(awk '$5 == "/" {n++; sub(/.* - /, ""); kind = kind $1} END {print n, kind}' /proc/self/mountinfo)"
+echo "disks $(grep -c -- ' - ext4 ' /proc/self/mountinfo)"
+echo "left $(ls -A /mnt/root /mnt/overlay | grep -v -e : -e '^$' | wc -l)"
+echo "mounted $(for at in /proc /sys /dev /dev/pts /tmp; do mountpoint -q $at && printf '%s ' $at; done)"
+bash -c 'setsid sleep 0.2 &'
+sleep 1
+echo "zombies $(cat /proc/[0-9]*/stat 2>/dev/null | grep -c ') Z ')"
+echo "skills $(cat "$SKILLS/there") $( (echo x > "$SKILLS/new") 2>/dev/null && echo written || echo refused)"
+echo "namespace $(unshare -Ur id -u 2>&1)"
+echo x > ~/out && echo "home writable"
+rm -f ~/out
+"#;
+
+/// A sandbox made as `bwrap` makes one, by a user: all of the root read only
+/// but the working folder, which is a mount of its own.
+#[cfg(unix)]
+const SANDBOX_COMMAND: &str = r#"
+export at=$(mktemp -d)
+unshare -Urm --propagation private /bin/sh -ec '
+  mount --rbind / "$at"
+  mount -o remount,bind,ro "$at"
+  cd "$at" && pivot_root . . && umount -l . && cd "$OLDPWD"
+  echo x > sandboxed && echo "inside written"
+  (echo x > ~/out) 2>/dev/null && echo "outside written" || echo "outside refused"
+  (mount -o remount,bind,rw "$SKILLS" && echo x > "$SKILLS/new") 2>/dev/null && echo "skills written" || echo "skills refused"
+' 2>&1
+ls ~/out 2>/dev/null
+rm -f sandboxed
+"#;
+
+/// The same of Codex's own (`bwrap`), with the network off as it has it.
+#[cfg(unix)]
+const CODEX_COMMAND: &str = r#"
+./codex/bin/codex sandbox -c sandbox_mode=workspace-write -- /bin/sh -c '
+  echo "user $(id -u)"
+  echo x > sandboxed && echo "inside written"
+  (echo x > ~/out) 2>/dev/null && echo "outside written" || echo "outside refused"
+' 2>&1
+echo "exit $?"
+ls ~/out 2>/dev/null
+rm -f sandboxed
+"#;
+
+/// The guest's init hands over to a root of the VM's own: nothing of the root
+/// it booted from is left mounted, commands are a user's with no capability,
+/// and a user may make a namespace, in which a sandbox holds. Then once more
+/// in a VM booted again, on the overlay the first boot left.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real VM: needs KVM or Apple's hypervisor, an image and the helpers"]
+async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
+    use pill_node::vm::{VmManager, config::SystemClock, exec, image, this_machines_driver};
+    use pill_proto::vm::{Isolation, VmSettings, exec::Request};
+
+    let root = std::path::PathBuf::from(format!("/tmp/pvr-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    // The thread's folder is not its own, so the VM has its skills beside it,
+    // read only: a share no guest may write to.
+    let (data, folder) = (root.join("node"), root.join("work"));
+    let skills = data.join("threads").join("root").join(".pill-skills");
+    for dir in [&folder, &skills] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(skills.join("there"), "read").unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let (data, folder, skills) = (root.join("node"), root.join("work"), root.join("node/threads/root/.pill-skills"));
+    let codex = std::env::var_os("PILL_VM_CODEX");
+    if let Some(codex) = &codex {
+        assert!(std::process::Command::new("cp").arg("-R").arg(codex).arg(folder.join("codex")).status().unwrap().success());
+    }
+    let built = std::env::var_os("PILL_VM_IMAGE").expect("PILL_VM_IMAGE names the guest image");
+    image::install(&data, std::path::Path::new(&built)).unwrap();
+    let manager = VmManager::new(&data, this_machines_driver(), std::sync::Arc::new(SystemClock), std::env::current_exe().unwrap());
+    manager.configure(VmSettings { enabled: true, network: VmNetwork::OFF, ..VmSettings::default() }).await.unwrap();
+    let probe = manager.probe().await;
+    assert!(probe.available, "{probe:?}");
+    manager.run().unwrap();
+    let vm = manager.assign(&Isolation { key: "root".into(), compartment: None, label: "a test".into(), network: None }, &folder).unwrap();
+    let console = image::instances_dir(&data).join(&vm).join("console.log");
+    let ask = async |script: &'static str| {
+        let request = Request { vm: vm.clone(), argv: vec!["/bin/bash".into(), "-c".into(), script.into()], cwd: folder.to_str().unwrap().into(), env: [("SKILLS".to_owned(), skills.to_str().unwrap().to_owned())].into() };
+        let socket = manager.exec_socket();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (ran, out, err) = tokio::task::spawn_blocking(move || {
+            let ran = exec::run(&socket, &request, std::io::empty(), &mut out, &mut err);
+            (ran, out, err)
+        })
+        .await
+        .unwrap();
+        let (out, err) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+        eprintln!("{out}{err}");
+        assert!(ran.is_ok(), "{ran:?}: {err}\n{}", std::fs::read_to_string(&console).unwrap_or_default());
+        out
+    };
+    for boot in ["first", "again"] {
+        eprintln!("== {boot}");
+        let said = ask(ROOT_COMMAND).await;
+        let line = |name: &str| said.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).unwrap_or_default().trim().to_owned();
+        assert!(!["", "0"].contains(&line("user").as_str()), "{said}");
+        assert_eq!(line("capabilities"), "0000000000000000", "{said}");
+        assert_eq!(line("init"), "pill-vm-guest", "{said}");
+        assert_eq!(line("roots"), "1 overlay", "one root, the VM's own: {said}");
+        assert_eq!((line("disks").as_str(), line("left").as_str()), ("0", "0"), "{said}");
+        assert_eq!(line("mounted"), "/proc /sys /dev /dev/pts /tmp", "{said}");
+        assert_eq!(line("zombies"), "0", "{said}");
+        assert_eq!(line("skills"), "read refused", "{said}");
+        assert_eq!(line("namespace"), "0", "a user makes a namespace and is root in it: {said}");
+        assert_eq!(line("home"), "writable", "{said}");
+        assert_eq!(ask(SANDBOX_COMMAND).await, "inside written\noutside refused\nskills refused\n");
+        if codex.is_some() {
+            let said = ask(CODEX_COMMAND).await;
+            for line in ["inside written", "outside refused", "exit 0"] {
+                assert!(said.lines().any(|l| l == line), "{line}: {said}");
+            }
+            assert!(!said.contains("/home/pill/out"), "{said}");
+        }
+        assert!(!skills.join("new").exists());
+        if boot == "first" {
+            ask("echo kept > ~/kept").await;
+            manager.sleep_all().await;
+        } else {
+            assert_eq!(ask("cat ~/kept").await, "kept\n", "its overlay, from the boot before");
+        }
+    }
+    manager.stop(&vm).await.unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}

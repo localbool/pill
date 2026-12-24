@@ -1,0 +1,1948 @@
+//! Steers and orders: sending, keeping, folding and carrying them.
+
+use super::*;
+
+// A steer carries its words, channel and files; a stop only its ids. A
+// thread keeps a handful at most, so the stop's spare room costs nothing
+// worth a box on every steer.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+pub enum Order {
+    /// A message into the turn that is running.
+    Steer {
+        id: String,
+        thread: ThreadId,
+        by: Actor,
+        text: String,
+        /// The roles, models or projects it tags, as the record checked them.
+        mentions: Vec<pill_proto::TurnMention>,
+        /// What the agent is told of them, read when the record took it.
+        context: Option<String>,
+        /// Only for the turn it was sent into (the registry's reminder): a
+        /// steer whose turn has ended is dropped, never folded into the
+        /// thread's next message. Every other steer (a member's, an ask's
+        /// answer, a wake) is durable, and is folded.
+        ephemeral: bool,
+        /// The channel it came in on, when a line brought it, and its files.
+        channel: ChannelSteer,
+        /// What its channel is shown once its turn has it (a read receipt):
+        /// sent with its first frame, never again, and never for a steer
+        /// folded before it went out.
+        signal: Option<crate::channels::TurnSignal>,
+    },
+    /// Stop the running turn in place.
+    Interrupt { id: String, thread: ThreadId },
+}
+
+/// A steer that went out to a node and is not answered yet.
+#[derive(Clone, Debug)]
+pub struct SentSteer {
+    /// The message's id, as the record named it.
+    pub id: String,
+    pub thread: ThreadId,
+    pub text: String,
+    pub mentions: Vec<pill_proto::TurnMention>,
+    pub by: Actor,
+    pub ephemeral: bool,
+    /// Its channel and its files as they came, never as sent: a steer the
+    /// node hands back is folded with its own words and files, so the turn
+    /// that takes it describes each file once.
+    pub channel: ChannelSteer,
+}
+
+/// What a steer that came in on a line carries of it: the channel, the
+/// provider's id, who sent it there and in which group, what it was, and
+/// the files it came with, as the record stored them. Empty for every
+/// other steer. The same for every line, built in or a member's own.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelSteer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_from: Option<pill_proto::ChannelAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_group: Option<String>,
+    #[serde(default, skip_serializing_if = "pill_proto::InboundEvent::is_message")]
+    pub via_event: pill_proto::InboundEvent,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<pill_proto::AttachmentMeta>,
+    /// It is a contact's, on the owner's own assistant thread, which still
+    /// answers him: the turn's channel (`turn_via`) stays his.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_reply: bool,
+    /// The message it answers there, and a preview of what that said
+    /// ([`QueuedMessage::via_reply_to`]), for a single message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_reply_to_text: Option<String>,
+    /// Each of several messages it joins, apart ([`QueuedMessage::via_parts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_parts: Vec<pill_proto::ChannelMessagePart>,
+    /// The name the line showed for its sender, as the provider gave it
+    /// ([`QueuedMessage::via_from_name`]): never one the record resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_from_name: Option<String>,
+    /// The routine whose run it is (invariant 9), as its event said
+    /// (`routine`): a steer the record marked keeps that mark when it misses
+    /// its turn and is folded back or carried on, whoever sent it and
+    /// whatever turn the thread runs by then ([`SteerFolded::from_routine`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<pill_proto::RoutineId>,
+    /// Whether `thread.send_attached` wrote it, as its event said
+    /// (`attached`, [`QueuedMessage::attached`]): None from an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached: Option<bool>,
+}
+
+impl ChannelSteer {
+    /// As a steer's event says it: each field read on its own, so one the
+    /// hub cannot read loses only itself.
+    pub fn of_detail(detail: &serde_json::Value) -> ChannelSteer {
+        let field = |name: &str| detail.get(name).cloned().unwrap_or(serde_json::Value::Null);
+        ChannelSteer {
+            via: field("via").as_str().map(str::trim).filter(|via| !via.is_empty()).map(str::to_owned),
+            via_id: field("via_id").as_str().map(str::to_owned),
+            via_from: serde_json::from_value(field("via_from")).ok(),
+            via_group: field("via_group").as_str().map(str::to_owned),
+            via_event: serde_json::from_value(field("via_event")).unwrap_or_default(),
+            attachments: serde_json::from_value(field("attachments")).unwrap_or_default(),
+            keeps_reply: false,
+            via_reply_to: field("via_reply_to").as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned),
+            via_reply_to_text: field("via_reply_to_text").as_str().and_then(pill_proto::preview_of),
+            via_parts: pill_proto::cleaned_parts(serde_json::from_value(field("via_parts")).unwrap_or_default()),
+            // Made safe as the record keeps it: a stranger's own words.
+            via_from_name: field("via_from_name").as_str().map(|name| pill_proto::untrusted(name, pill_proto::GROUP_MEMBER_NAME_MOST)).filter(|name| !name.is_empty()),
+            routine: Self::routine_of(detail),
+            attached: detail.get("attached").and_then(serde_json::Value::as_bool),
+        }
+    }
+
+    /// The routine an event's detail says its steer is the run of
+    /// (`routine`), if it names one.
+    pub fn routine_of(detail: &serde_json::Value) -> Option<pill_proto::RoutineId> {
+        detail.get("routine").and_then(serde_json::Value::as_str).and_then(|routine| pill_proto::RoutineId::parse(routine).ok())
+    }
+
+    /// A steer that no line brought: what the hub, a routine, another
+    /// thread or the member in the app sent, with its files or none (a
+    /// member's `thread.send_attached` steer carries files the hub keeps,
+    /// and is the member's own all the same).
+    pub fn is_plain(&self) -> bool {
+        self.via.is_none()
+    }
+
+    /// The steer as a message of the thread's, for what is worked out from
+    /// one: its channel's note, its signal, its files' routing.
+    pub fn message(&self, id: &str, text: &str, by: &Actor, at: Millis, mentions: Vec<pill_proto::TurnMention>) -> QueuedMessage {
+        QueuedMessage {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            by: by.clone(),
+            at,
+            via: self.via.clone(),
+            via_id: self.via_id.clone(),
+            via_from: self.via_from.clone(),
+            via_group: self.via_group.clone(),
+            via_event: self.via_event,
+            attachments: self.attachments.clone(),
+            mentions,
+            via_reply_to: self.via_reply_to.clone(),
+            via_reply_to_text: self.via_reply_to_text.clone(),
+            via_parts: self.via_parts.clone(),
+            from_routine: self.routine.clone(),
+            via_from_name: self.via_from_name.clone(),
+            job_ended: Vec::new(),
+            execution_target: None,
+            directed_by: None,
+            attached: self.attached,
+        }
+    }
+}
+
+/// A carry-on (`again`) a routine's folded steer joins is that run's
+/// (invariant 9), as the record keeps a joined message's mark
+/// (`keep_routine_mark`), so the record is told so if it is put back
+/// ([`Runner::keep_carry_on`]).
+pub(super) fn keep_routine(message: &mut QueuedMessage, channel: &ChannelSteer) {
+    if message.from_routine.is_none() {
+        message.from_routine = channel.routine.clone();
+    }
+}
+
+/// A durable steer whose turn was gone before it reached it: its words,
+/// its tags, who sent it, its message's id, and its channel and files.
+#[derive(Clone, Debug)]
+pub(crate) struct Late {
+    pub text: String,
+    pub mentions: Vec<pill_proto::TurnMention>,
+    pub by: Actor,
+    pub id: String,
+    pub channel: ChannelSteer,
+}
+
+impl Late {
+    /// A steer that is to go into the thread's next message if it misses
+    /// its turn: any but one only for its turn. None for a stop.
+    pub fn of(order: Order) -> Option<Late> {
+        match order {
+            Order::Steer { text, mentions, by, ephemeral: false, id, channel, .. } => Some(Late { text, mentions, by, id, channel }),
+            _ => None,
+        }
+    }
+
+    /// A steer the node could not take, as it was sent.
+    pub fn of_sent(sent: SentSteer) -> Option<Late> {
+        (!sent.ephemeral).then_some(Late { text: sent.text, mentions: sent.mentions, by: sent.by, id: sent.id, channel: sent.channel })
+    }
+
+    /// What goes with others of it into one folded message: who sent it
+    /// and where, when a line brought it or someone outside sent it. None
+    /// for the rest, which fold together as before.
+    pub(super) fn provenance(&self) -> Option<Provenance> {
+        if self.channel.is_plain() && !matches!(self.by, Actor::Outside { .. }) {
+            return None;
+        }
+        Some((self.by.clone(), self.channel.via.clone(), self.channel.via_from.clone(), self.channel.via_group.clone()))
+    }
+}
+
+/// Who sent a steer, and on which line, from whom there and in which group:
+/// steers alike in all of it fold into one message.
+pub(super) type Provenance = (Actor, Option<String>, Option<pill_proto::ChannelAddress>, Option<String>);
+
+/// Steers folded into one message: consecutive ones of the same provenance.
+#[derive(Clone, Debug)]
+pub(super) struct FoldRun {
+    pub(super) ids: Vec<String>,
+    pub(super) text: String,
+    pub(super) by: Actor,
+    pub(super) mentions: Vec<pill_proto::TurnMention>,
+    pub(super) channel: ChannelSteer,
+    /// Steers of a member's own in the app among them: he is told they
+    /// did not reach their turn.
+    pub(super) members: usize,
+    /// No line brought them and nobody outside sent them.
+    pub(super) plain: bool,
+    /// Someone other than the hub sent one of them: folded into the hub's
+    /// own words, its summary says a queued message is in it
+    /// ([`Runner::again_steered`]).
+    pub(super) others: bool,
+    /// Whose words they are: a stretch told as one sender's ([`plain_by`])
+    /// may hold several's, and its agent is told so.
+    pub(super) folded: Folded,
+    /// Each message a line brought among them, apart, oldest first: kept
+    /// on the folded message once there are two or more.
+    pub(super) parts: Vec<pill_proto::ChannelMessagePart>,
+}
+
+/// [`Runner::awaits_resend`] of a durable steer that went out, from the
+/// node that runs its thread now (`runner`), the node and connection it
+/// went out on this run of the hub (`sent_on`), the node it last went out
+/// to as kept on disk (`kept_node`), and each node's present connection.
+pub(super) fn awaits_resend_on(runner: Option<&NodeId>, sent_on: Option<&(NodeId, u64)>, kept_node: Option<&NodeId>, connection: impl Fn(&NodeId) -> Option<u64>) -> bool {
+    match (sent_on, kept_node) {
+        (Some((sent_node, sent_conn)), _) => runner == Some(sent_node) && connection(sent_node) != Some(*sent_conn),
+        // Sent before the hub started: sent again when its node is back,
+        // if the thread still runs there.
+        (None, Some(sent_node)) => runner == Some(sent_node),
+        // Written down by a hub from before it kept the node: as before,
+        // sent again when the thread's node is back.
+        (None, None) => true,
+    }
+}
+
+/// The node an order kept in `kept` last went out to, as far as the hub
+/// knows: the one it went out on this run of the hub (`sent_on`), else the
+/// one kept on disk (`kept_node`). None for one never sent, or one a hub
+/// from before wrote down without its node.
+pub(super) fn sent_node_of<'a>(sent_on: Option<&'a (NodeId, u64)>, kept_node: Option<&'a NodeId>) -> Option<&'a NodeId> {
+    sent_on.map(|(node, _)| node).or(kept_node)
+}
+
+/// Whether an order that went out went to a known node other than `target`
+/// (the node that runs its thread now, or the one it would be sent to).
+/// That node never hands it back to the thread's node now, and the
+/// thread's node never saw it: it is never sent there again as one sent,
+/// nor does it hold back what came after it. One with no known node (from
+/// a hub before the node was kept) is not: it goes as it always did.
+pub(super) fn sent_elsewhere(sent_on: Option<&(NodeId, u64)>, kept_node: Option<&NodeId>, target: Option<&NodeId>) -> bool {
+    sent_node_of(sent_on, kept_node).is_some_and(|sent| target != Some(sent))
+}
+
+/// Whether a durable steer that went out, unanswered when its thread is
+/// archived, stays kept for its node's answer: only when that node (`sent`)
+/// is known, still runs the thread, is connected now, and the thread has no
+/// cloud sandbox about to be torn down with it (`sandbox_bound`). Then the
+/// node answers it, in order, before it archives the thread; any other
+/// would wait for an answer that never comes.
+pub(super) fn answered_after_archive(sent: Option<&NodeId>, runner: Option<&NodeId>, connected: impl Fn(&NodeId) -> bool, sandbox_bound: bool) -> bool {
+    !sandbox_bound && sent.is_some_and(|sent| runner == Some(sent) && connected(sent))
+}
+
+/// The ids of the steers of `steers` the member is told of when nothing
+/// takes them in an archived thread: all but the hub's own, whoever else
+/// sent them (a member, a line, an agent, a routine).
+pub(super) fn told_ids(steers: &[Late]) -> Vec<&str> {
+    steers.iter().filter(|late| !matches!(late.by, Actor::Hub)).map(|late| late.id.as_str()).collect()
+}
+
+/// What the member is told of `count` messages that missed their turn in
+/// `thread` after it was archived ([`Runner::fold_archived`]).
+pub(super) fn archived_notice(thread: &ThreadId, count: usize) -> String {
+    format!(
+        "{} sent into a turn of thread {thread} did not reach it before the thread was archived; {} not delivered.",
+        if count == 1 { "A message" } else { "Messages" },
+        if count == 1 { "it was" } else { "they were" },
+    )
+}
+
+/// What the member is told of `count` messages sent into a turn of
+/// `thread` that never answered for them before it was archived
+/// ([`Runner::discard_kept_archived`]): they may or may not have reached it.
+pub(super) fn archived_unanswered_notice(thread: &ThreadId, count: usize) -> String {
+    format!(
+        "{} into a turn of thread {thread} may not have reached it before the thread was archived.",
+        if count == 1 { "A message sent" } else { "Messages sent" },
+    )
+}
+
+/// Splits steers into runs that fold into one message each, in order: one
+/// for each stretch from the same sender on the same line and conversation,
+/// and one for each stretch no line brought (the member's own in the app,
+/// the hub's, a routine's, a thread's), as all of those were folded before.
+pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
+    let mut runs: Vec<(Option<Provenance>, FoldRun)> = Vec::new();
+    for late in steers {
+        let key = late.provenance();
+        let same = runs.last().is_some_and(|(last, _)| *last == key);
+        if !same {
+            // A plain stretch starts as its first sender's ([`plain_by`]).
+            let by = key.as_ref().map(|key| key.0.clone()).unwrap_or_else(|| late.by.clone());
+            let run = FoldRun {
+                ids: Vec::new(),
+                text: String::new(),
+                by,
+                mentions: Vec::new(),
+                channel: ChannelSteer { via: late.channel.via.clone(), via_from: late.channel.via_from.clone(), via_group: late.channel.via_group.clone(), via_from_name: late.channel.via_from_name.clone(), ..ChannelSteer::default() },
+                members: 0,
+                plain: key.is_none(),
+                others: false,
+                folded: Folded::default(),
+                parts: Vec::new(),
+            };
+            runs.push((key, run));
+        }
+        let Some((_, run)) = runs.last_mut() else { continue };
+        // Each message a line brought kept apart: with its own id and what
+        // it answers, or the parts it was already.
+        if run.channel.via.is_some() {
+            let own = match late.channel.via_parts.is_empty() {
+                true => vec![pill_proto::ChannelMessagePart::of(&late.text, late.channel.via_id.as_deref(), late.channel.via_reply_to.as_deref(), late.channel.via_reply_to_text.as_deref(), late.channel.via_event, at)],
+                false => late.channel.via_parts.clone(),
+            };
+            run.parts = pill_proto::joined_parts(std::mem::take(&mut run.parts), own);
+        }
+        run.ids.push(late.id);
+        if !late.text.trim().is_empty() {
+            if !run.text.is_empty() {
+                run.text.push_str("\n\n");
+            }
+            run.text.push_str(&late.text);
+        }
+        merge_tags(&mut run.mentions, &late.mentions);
+        if run.plain {
+            if matches!(late.by, Actor::Member { .. }) {
+                run.members += 1;
+            }
+            run.by = plain_by(&run.by, &late.by);
+        }
+        run.others |= !matches!(late.by, Actor::Hub);
+        run.folded.join(&late.by);
+        // The newest message's id stands for them; a message among them
+        // makes them one, else they are what the last one was.
+        if late.channel.via_id.is_some() {
+            run.channel.via_id = late.channel.via_id.clone();
+        }
+        // The name the line showed last for their sender stands for them,
+        // as the record's queue keeps it (`coalesce_after`).
+        if late.channel.via_from_name.is_some() {
+            run.channel.via_from_name = late.channel.via_from_name.clone();
+        }
+        if run.ids.len() == 1 || !run.channel.via_event.is_message() {
+            run.channel.via_event = late.channel.via_event;
+        }
+        run.channel.attachments.extend(late.channel.attachments);
+        // A routine's steer among them makes them that run's (invariant 9),
+        // as the record's queue keeps a joined message's mark
+        // (`keep_routine_mark`): a member's or another sender's words beside
+        // it never take the mark away.
+        if run.channel.routine.is_none() {
+            run.channel.routine = late.channel.routine;
+        }
+        // Whether `thread.send_attached` wrote it: one steer alone keeps
+        // what it was; several joined are so only when each was, else their
+        // words are read as typed (fail closed).
+        run.channel.attached = match run.ids.len() {
+            1 => late.channel.attached,
+            _ => pill_proto::joined_attached(run.channel.attached, late.channel.attached),
+        };
+    }
+    // One message alone keeps what it answers on itself; several keep it
+    // on each part, as the record's queue does.
+    for (_, run) in &mut runs {
+        let mut parts = std::mem::take(&mut run.parts);
+        if parts.len() >= 2 {
+            run.channel.via_parts = parts;
+        } else if let Some(one) = parts.pop() {
+            run.channel.via_reply_to = one.reply_to;
+            run.channel.via_reply_to_text = one.reply_to_text;
+        }
+    }
+    runs.into_iter().map(|(_, run)| run).collect()
+}
+
+/// Who a plain stretch of folded steers is from, once `next` joins it: its
+/// one sender while they all have the same one, so a member's, a routine's
+/// or another thread's late steer keeps who sent it and is never told as
+/// the system's; a member's once a member sent any of them (its turn then
+/// waits for a person, as before); else, senders mixed, the hub's.
+pub(super) fn plain_by(was: &Actor, next: &Actor) -> Actor {
+    match (was, next) {
+        _ if was == next => was.clone(),
+        (Actor::Member { .. }, _) => was.clone(),
+        (_, Actor::Member { .. }) => next.clone(),
+        _ => Actor::Hub,
+    }
+}
+
+/// Steers kept for a turn taken up again: those no line brought that come
+/// first, which go into its carry-on as before, and every one from the
+/// first a line brought (or someone outside sent) on, in order, which keep
+/// their provenance and files in a message of their own.
+pub(super) fn split_plain(steers: Vec<Late>) -> (Vec<Late>, Vec<Late>) {
+    let at = steers.iter().position(|late| late.provenance().is_some()).unwrap_or(steers.len());
+    let mut plain = steers;
+    let rest = plain.split_off(at);
+    (plain, rest)
+}
+
+/// Whether a steer the record accepted is only for its turn. A record from
+/// before it said so marks only the registry's reminder that way.
+pub(super) fn ephemeral_of(detail: &serde_json::Value) -> bool {
+    detail["ephemeral"].as_bool().unwrap_or_else(|| detail["kind"].as_str() == Some("registry_nudge"))
+}
+
+/// The summary of what a Sidebar Page sends a thread.
+pub(super) const PAGE_SENT: &str = "Sent via a view";
+
+/// The summary of what a routine sends a thread.
+pub(super) const ROUTINE_RAN: &str = "Routine ran";
+
+/// The summary of what a thread sends itself (`thread_send`,
+/// `thread_send_attached`, `thread_steer` or a `continue_with`): its own
+/// words, never shown as the member's.
+pub(super) const SELF_SENT: &str = "Sent by this thread";
+
+/// The summary of a carry-on of the hub's that holds someone else's words
+/// folded into it ([`Runner::again_steered`]).
+pub(super) const RESUMED_WITH_QUEUED: &str = "Thread was resumed with queued message";
+
+/// The summary of a message of the hub's that the record queued for a
+/// thread with someone else's words folded into it, no carry-on: what a
+/// turn under way was not told in time ([`Runner::again_steered`]).
+pub(super) const QUEUED_MIXED: &str = "System update with queued message";
+
+/// Whose words a queued message holds, each sender once, in the order
+/// they came: the hub's own (a carry-on's note) among them. Noted for a
+/// message folded from more than one sender's words, or from someone
+/// else's into the hub's ([`Runner::again_steered`]), so its agent is told
+/// who wrote what is in it ([`sender_message_context`]), never one
+/// sender's name over another's words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Folded {
+    pub(super) senders: Vec<Actor>,
+}
+
+impl Folded {
+    /// The words of these senders.
+    pub(crate) fn of<'a>(senders: impl IntoIterator<Item = &'a Actor>) -> Folded {
+        let mut folded = Folded::default();
+        for by in senders {
+            folded.join(by);
+        }
+        folded
+    }
+
+    /// `by`'s words join them.
+    pub(super) fn join(&mut self, by: &Actor) {
+        if !self.senders.contains(by) {
+            self.senders.push(by.clone());
+        }
+    }
+
+    /// The words of another folded message join them.
+    pub(super) fn join_all(&mut self, other: &Folded) {
+        for by in &other.senders {
+            self.join(by);
+        }
+    }
+
+    /// More than one sender's words.
+    pub(super) fn mixed(&self) -> bool {
+        self.senders.len() > 1
+    }
+
+    /// A member's words among them.
+    pub(super) fn has_member(&self) -> bool {
+        self.senders.iter().any(|by| matches!(by, Actor::Member { .. }))
+    }
+
+    /// The hub's own words among them.
+    pub(super) fn has_hub(&self) -> bool {
+        self.senders.iter().any(Actor::is_hub)
+    }
+
+    /// Words of someone neither a member nor the hub among them: another
+    /// agent's, a routine's, a view's, someone outside's.
+    pub(super) fn has_other(&self) -> bool {
+        self.senders.iter().any(|by| !matches!(by, Actor::Member { .. } | Actor::Hub))
+    }
+}
+
+/// What is noted for a queued message ([`Runner::again_steered`]): the
+/// summary a message of the hub's with someone else's words folded into it
+/// is shown under ([`steered_from`]), and whose words it holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Steered {
+    pub summary: Option<&'static str>,
+    pub folded: Folded,
+}
+
+/// What [`Runner::again_steered`] holds: by thread, by message id, what is
+/// noted for a message with someone else's words folded into it.
+pub(crate) type SteeredIds = HashMap<ThreadId, HashMap<String, Steered>>;
+
+/// The summary noted for the message `id` of `thread`'s.
+pub(super) fn steered_of(steered: &SteeredIds, thread: &ThreadId, id: &str) -> Option<&'static str> {
+    steered.get(thread).and_then(|ids| ids.get(id)).and_then(|noted| noted.summary)
+}
+
+/// All that is noted for the message `id` of `thread`'s.
+pub(super) fn steered_noted<'a>(steered: &'a SteeredIds, thread: &ThreadId, id: &str) -> Option<&'a Steered> {
+    steered.get(thread).and_then(|ids| ids.get(id))
+}
+
+/// Notes `summary` for the message `id` of `thread`'s, and only for it;
+/// whose words it holds stays as noted. The runner notes all of it at once
+/// ([`steered_put`]); the tests note a summary alone.
+#[cfg(test)]
+pub(super) fn steered_set(steered: &mut SteeredIds, thread: &ThreadId, id: &str, summary: &'static str) {
+    steered.entry(thread.clone()).or_default().entry(id.to_owned()).or_default().summary = Some(summary);
+}
+
+/// Notes all of `noted` for the message `id` of `thread`'s, in place of
+/// what was; nothing worth noting forgets it.
+pub(super) fn steered_put(steered: &mut SteeredIds, thread: &ThreadId, id: &str, noted: Steered) {
+    if noted.summary.is_none() && !noted.folded.mixed() {
+        steered_clear(steered, thread, id);
+        return;
+    }
+    steered.entry(thread.clone()).or_default().insert(id.to_owned(), noted);
+}
+
+/// Forgets what was noted for the message `id` of `thread`'s, and returns
+/// it; the thread's entry goes with its last. Another message of the
+/// thread's keeps what was noted for it.
+pub(super) fn steered_clear(steered: &mut SteeredIds, thread: &ThreadId, id: &str) -> Option<Steered> {
+    let ids = steered.get_mut(thread)?;
+    let was = ids.remove(id);
+    if ids.is_empty() {
+        steered.remove(thread);
+    }
+    was
+}
+
+/// What was noted for the message `from` goes with it to the id it waits
+/// under now, `to`.
+pub(super) fn steered_move(steered: &mut SteeredIds, thread: &ThreadId, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    if let Some(noted) = steered_clear(steered, thread, from) {
+        steered.entry(thread.clone()).or_default().insert(to.to_owned(), noted);
+    }
+}
+
+/// Keeps what was noted for the messages of `thread`'s that may still be
+/// run (`live`), and forgets the rest.
+pub(super) fn steered_keep(steered: &mut SteeredIds, thread: &ThreadId, live: impl Fn(&str) -> bool) {
+    let Some(ids) = steered.get_mut(thread) else { return };
+    ids.retain(|id, _| live(id));
+    if ids.is_empty() {
+        steered.remove(thread);
+    }
+}
+
+/// The message what is folded into a running turn goes behind
+/// ([`SteerFolded::after`]): the one its node was handed for this very
+/// turn (`sent`, named for `turn`), whether the turn is open there or not
+/// (a held turn's stop ends it with nothing open and nothing handed, its
+/// message long gone from the queue); else, while the turn waits to be
+/// handed, the head of its queue (`head`), which it is to take. A turn
+/// open on its node whose message was kept before turns were kept with it
+/// goes behind that message too.
+pub(super) fn fold_after(sent: &str, turn: Option<&str>, open: bool, head: Option<&str>) -> Option<String> {
+    let (sent_turn, message) = sent_parts(sent);
+    let this_turn = sent_turn.is_some() && sent_turn == turn;
+    if (open || this_turn) && !message.is_empty() {
+        return Some(message.to_owned());
+    }
+    if open {
+        return None;
+    }
+    head.map(str::to_owned)
+}
+
+/// Whether a running turn whose thread no node holds now was handed to one
+/// already: open there (`open`), handed on this run of the hub (`handed`),
+/// or its message written down as handed for this very turn (`sent`, named
+/// for `running`); one written down before turns were named with it counts
+/// while it is no longer first in the queue (`head`). Its message left the
+/// queue when it was handed: what is first there now is a later message.
+/// None of these, it was never handed, and the head is its own message.
+pub(super) fn already_handed(sent: &str, running: Option<&str>, open: bool, handed: bool, head: Option<&str>) -> bool {
+    let (sent_turn, message) = sent_parts(sent);
+    open || handed || (sent_turn.is_some() && sent_turn == running) || (sent_turn.is_none() && !message.is_empty() && head != Some(message))
+}
+
+/// The summary of the message the record queues for a stretch of folded
+/// steers: the hub's words with someone else's among them say a queued
+/// message is in them ([`QUEUED_MIXED`]); a stretch of one sender's is
+/// told as theirs.
+pub(super) fn folded_summary(run: &FoldRun) -> Option<&'static str> {
+    (matches!(run.by, Actor::Hub) && run.others).then_some(QUEUED_MIXED)
+}
+
+/// Who a message is from, as a node is told it ([`from_of`]), with what
+/// was noted for it (`steered`): a message of the hub's with someone
+/// else's words folded into it says so, never only what the hub said.
+pub(super) fn steered_from(steered: Option<&'static str>, by: &Actor, thread: &ThreadId, text: &str, supports_system: bool) -> MessageFrom {
+    match steered {
+        Some(summary) if supports_system && matches!(by, Actor::Hub) => MessageFrom::System { summary: Some(summary.into()) },
+        _ => from_of(by, thread, text, supports_system),
+    }
+}
+
+/// The id a message was queued under in the record (`hub.steer_folded`):
+/// its own, or the one it joined.
+pub(super) fn queued_as(applied: &pill_proto::Applied) -> Option<String> {
+    applied.events.iter().find(|event| event.kind == EventKind::ThreadMessageQueued).and_then(|event| event.detail["message"].as_str()).map(str::to_owned)
+}
+
+/// Whether `order` is a durable steer of the hub's own: one a node is told
+/// comes from the hub itself ([`from_of`]: a system message, or from the
+/// thread itself), from the hub, a routine or an outside caller. Only such
+/// a steer is handed back by its node when the turn it was sent into is
+/// gone, so only such a steer is kept, and sent again, after it went out; a
+/// member's or an agent's went to that turn alone.
+pub(super) fn is_hub_durable_steer(order: &Order) -> bool {
+    // By what the node is told, so the two never disagree: the same on a
+    // node that reads system messages as on one from before.
+    matches!(order, Order::Steer { by, thread, ephemeral: false, .. } if from_of(by, thread, "", false).is_hubs_own(thread))
+}
+
+/// Whether `order` is a durable steer, whoever sent it: the hub, a routine,
+/// an outside caller, a member or an agent. Such a steer, sent and never
+/// answered, is kept until its node answers it, and is sent again to a
+/// node that is back and reads `only_running` (`steer_only_running`), only
+/// for a turn that still runs there: one that missed is handed back and
+/// folded into the thread's next message, never lost.
+pub(super) fn is_durable_steer(order: &Order) -> bool {
+    matches!(order, Order::Steer { ephemeral: false, .. })
+}
+
+/// Whether a node whose connection reads `speaks` may be sent `order`:
+/// anything but a durable steer of the hub's own, which only a node that
+/// reads `ephemeral` keeps (`durable_steer`); one from before would drop it
+/// at a stop.
+///
+/// The hub's own is anything a node is told comes from the thread itself
+/// ([`from_of`]): the hub's, a routine's, an outside caller's.
+pub(super) fn takes_steer(speaks: &Speaks, order: &Order) -> bool {
+    !is_hub_durable_steer(order) || speaks.durable_steer
+}
+
+/// Whether `message` holds what only some nodes read, so was made for what
+/// one connection of its node's does: a project tag, a message of the hub's
+/// own said as one, its files' descriptors apart, a PDF sent natively.
+pub(super) fn made_for_its_line(message: &TurnMessage) -> bool {
+    message.attachment_notes.is_some()
+        || matches!(message.from, MessageFrom::System { .. })
+        || message.mentions.iter().any(|tag| matches!(tag, pill_proto::TurnMention::Project { .. }))
+        || message.attachments.iter().any(|file| file.mime == "application/pdf")
+}
+
+impl Runner {
+    /// What a steer a line brought in is told of its channel (as a turn's
+    /// message from there is, [`message_context`], with its id
+    /// where the thread may react to it), and what its channel is shown:
+    /// a read receipt, never typing, as the turn is already under way; and
+    /// whether the thread is the owner's own assistant. Read from the
+    /// record as it is now.
+    ///
+    /// Where an earlier line message of the same running turn was told
+    /// that a send with no `to` answers its sender (`turn_default_reply`),
+    /// and this steer moved the thread's `reply_on` to someone else, its
+    /// note also says leaving `to` out no longer answers them
+    /// ([`with_shifted_reply`]); and this steer's own promise, if it makes
+    /// one, is kept for the next: only while the row still runs the turn
+    /// the steer was for (`turn`), so one folded or sent to a turn that
+    /// already ended promises nothing.
+    pub(super) async fn steer_note(&mut self, thread: &ThreadId, turn: Option<&str>, message: &QueuedMessage) -> (Option<String>, Option<crate::channels::TurnSignal>, bool) {
+        let offered = offered_by(&self.tools, thread);
+        let (id, said, turn) = (thread.clone(), message.clone(), turn.map(str::to_owned));
+        let prev = self.turn_default_reply.get(thread).cloned();
+        let (note, signal, on_assistant, kept) = self
+            .record
+            .read(move |store| {
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok((None, None, false, None)) };
+                let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
+                let on_assistant = owners_assistant(workspace.as_ref(), &row);
+                let caller = crate::tools::caller_in(store, &id)?;
+                let tools = exposed_for(store, &offered, &id, &caller)?;
+                // Whether a contact's own conversation still answers them,
+                // whether this message is theirs, and whether it may name
+                // others: read only for one.
+                let facts = ConversationFacts::read(store, &row, &said).unwrap_or_default();
+                let later_via = another_sender_queued(&row.queued, &said) || reply_on_elsewhere(&row, &said, facts.contacts_own());
+                let sends = tools.offers("channel_send");
+                let on_channel = turn_channel(store, &row, &said, sends, false)?;
+                // A group's sender read on its own: a read that fails loses
+                // only who wrote it, never the note, signal or receipt.
+                let group = group_note(store, &said).ok().flatten();
+                let tracks = tracks_reply_default(&row, on_assistant, sends, facts.may_name);
+                let next = TurnReplyDefault::from_note(&row, &said, group.as_ref(), later_via, tracks);
+                let shifted = shifted_reply(&row, &said, group.as_ref(), prev.as_ref(), next.as_ref(), tracks);
+                // Kept only for the turn the steer was for, while it runs:
+                // what this steer says now, else nothing once the earlier
+                // promise was taken back.
+                let runs = row.state == ThreadState::Running && turn.is_some_and(|turn| row.turn.as_ref().is_some_and(|at| at.to_string() == turn));
+                let kept = match (runs, next, &shifted) {
+                    (true, Some(next), _) => Some(Some(next)),
+                    (true, None, Some(_)) => Some(None),
+                    _ => None,
+                };
+                let note = with_shifted_reply(message_context(said.via.as_deref(), &said.by, group.as_ref(), on_assistant, later_via, &tools), shifted.as_ref());
+                let (note, signal) = with_turn_channel(note, on_channel, false);
+                Ok((note, signal, on_assistant, kept))
+            })
+            .await
+            .unwrap_or_default();
+        match kept {
+            Some(Some(next)) => {
+                self.turn_default_reply.insert(thread.clone(), next);
+            }
+            Some(None) => {
+                self.turn_default_reply.remove(thread);
+            }
+            None => {}
+        }
+        (note, signal, on_assistant)
+    }
+
+    /// What the thread's running turn's model takes beside text, kept for
+    /// its steers' files: when the hub did not start the turn (it restarted
+    /// since), read from the thread's model now; text only if the record
+    /// does not say.
+    pub(super) async fn ensure_turn_input(&mut self, thread: &ThreadId) {
+        if self.turn_input.contains_key(thread) {
+            return;
+        }
+        let id = thread.clone();
+        let default_harness = self.config.harness.clone();
+        let input = self
+            .record
+            .read(move |store| {
+                let row = store.find::<Thread>(id.as_str())?;
+                let harness = row.as_ref().and_then(|row| row.harness.clone()).or(default_harness);
+                // As the turn's start worked it out ([`turn_input_of`]).
+                let input = turn_input_of(
+                    store,
+                    row.as_ref().and_then(|row| row.model.as_deref()),
+                    row.as_ref().and_then(|row| row.account.as_ref()).map(|a| a.name.as_str()),
+                    harness.as_deref(),
+                )?;
+                let share = path_share(&crate::tools::caller_in(store, &id)?);
+                Ok((input, share))
+            })
+            .await
+            // Not read: text only, and every file copied, as a contact's.
+            .unwrap_or((pill_proto::ModelInput::default(), PathShare::Never));
+        self.turn_input.insert(thread.clone(), input);
+    }
+
+    /// Tells a running turn's node what the record accepted: a message into
+    /// the turn, or a stop. A turn that has ended, or whose node is away,
+    /// is not told: the record has it.
+    pub(super) async fn on_order(&mut self, turn: Option<String>, order: Order) {
+        let thread = match &order {
+            Order::Steer { thread, .. } | Order::Interrupt { thread, .. } => thread.clone(),
+        };
+        // A turn held after a limit runs nowhere: a steer only for it is
+        // dropped, and any other is kept, unsent (and on disk), for the
+        // message the turn is run again with ([`Runner::on_retry`]).
+        if let Order::Steer { ephemeral, .. } = &order {
+            if self.retrying.get(&thread).is_some_and(|r| r.held) {
+                if !*ephemeral {
+                    self.orders.keep(turn.as_deref(), &order);
+                    self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
+                }
+                return;
+            }
+        }
+        // A compaction of the hub's own runs ahead of the turn's message
+        // ([`compaction`]): a steer never goes into its `/compact`. It waits
+        // in the queue right behind that message, which runs first once the
+        // compaction ends (a steer only for the turn is dropped).
+        if matches!(order, Order::Steer { .. }) && self.compacting.contains_key(&thread) {
+            if let Some(late) = Late::of(order) {
+                self.fold(&thread, vec![late]).await;
+            }
+            return;
+        }
+        let assigned = self.transcripts.view(&thread).and_then(|view| view.runner());
+        // No node holds the thread (none was handed its turn yet, or the
+        // one it was handed to was let go since): nothing runs to be
+        // stopped and nothing would send a kept stop, so the stop ends the
+        // turn here.
+        if let (None, Order::Interrupt { id, .. }) = (&assigned, &order) {
+            let id = id.clone();
+            self.stop_unhanded(&thread, turn.as_deref(), &id).await;
+            return;
+        }
+        // No node holds the thread yet (its first turn waits for a lease or
+        // a node): none will come back to be sent what is kept, so a steer
+        // only for the turn is dropped and any other goes into the
+        // thread's next message.
+        if assigned.is_none() && matches!(order, Order::Steer { .. }) {
+            if let Some(late) = Late::of(order) {
+                self.fold(&thread, vec![late]).await;
+            }
+            return;
+        }
+        // Its node with the connection it has now, and what that one reads:
+        // what is decided below is decided, and sent, for that one alone.
+        let node = assigned.and_then(|node| self.outbox.link(&node).map(|link| (node, link)));
+        // Kept in order when the node is away, or when something kept
+        // before and not sent yet is still to go first.
+        let waiting = self.kept.get(&thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent));
+        if node.is_none() || waiting {
+            self.orders.keep(turn.as_deref(), &order);
+            self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
+            return;
+        }
+        // The turn it was for may have been settled by now (its node came
+        // back without it): a stop for it is dropped, and so is a steer
+        // only for that turn; any other steer is not lost.
+        let running = self.thread(&thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
+        if running.is_none() || (turn.is_some() && turn != running) {
+            if let Some(late) = Late::of(order) {
+                self.fold(&thread, vec![late]).await;
+            }
+            return;
+        }
+        if let (Some((_, (_, speaks))), Order::Steer { .. }) = (&node, &order) {
+            // Nothing runs on the node yet (the turn waits for a lease, or
+            // for its node), or the node would drop a durable steer of the
+            // hub's own (from before `durable_steer`): a steer only for the
+            // turn is dropped, any other goes into the thread's next message.
+            // A hand-over for another turn than the one running (a cut
+            // turn's, whose carry-on is not handed yet) holds no turn open.
+            let open = self.transcripts.view(&thread).is_some_and(|view| view.turn_open) || self.handed_running(&thread, running.as_deref());
+            if !open || !takes_steer(speaks, &order) {
+                if let Some(late) = Late::of(order) {
+                    self.fold(&thread, vec![late]).await;
+                }
+                return;
+            }
+        }
+        if let Some((node, link)) = node {
+            self.orders.keep(turn.as_deref(), &order);
+            self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order: order.clone(), sent: false, node: None });
+            self.send_order(&node, link, order, false).await;
+        }
+    }
+
+    /// Ends a running turn that a stop (`id`) was asked for while no node
+    /// holds its thread: nothing runs to be stopped and nothing would send
+    /// a kept stop. One no node was ever handed (its first, waiting for a
+    /// lease or a node) ends as a stop before a turn began does
+    /// ([`Runner::stopped_before_it_began`]): its message leaves the queue
+    /// for good (a carry-on of the hub's goes). One handed already, whose
+    /// machine was let go since ([`already_handed`]), took its message out
+    /// of the queue when it was handed: what waits there now is a later
+    /// message, and stays. Either way what was kept for it goes into the
+    /// thread's next message, and the turn ends Interrupted. A stop for
+    /// another turn, or with none running, has nothing to stop.
+    pub(super) async fn stop_unhanded(&mut self, thread: &ThreadId, turn: Option<&str>, id: &str) {
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return };
+        let running = row.turn.as_ref().map(ToString::to_string);
+        if turn.is_some() && turn != running.as_deref() {
+            return;
+        }
+        let head = row.queued.first().map(|message| message.id.clone());
+        let view = self.transcripts.view(thread);
+        let open = view.as_ref().is_some_and(|view| view.turn_open);
+        let sent = view.map(|view| view.sent).unwrap_or_default();
+        let handed = already_handed(&sent, running.as_deref(), open, self.handed.contains_key(thread), head.as_deref());
+        // A carry-on of the hub's it would have run goes first: nothing
+        // kept is folded into what is let go.
+        let carried = self.again.remove(thread);
+        if let Some(gone) = &carried {
+            self.clear_steered(thread, &gone.id);
+        }
+        // Folded behind the turn's own message while it is still the head
+        // ([`fold_after`]), so what was kept for the turn comes before
+        // whatever was queued after it once that message leaves.
+        self.drain_kept(thread).await;
+        self.unrefuse(thread);
+        self.in_flight.remove(thread);
+        // Nothing waits for its lease, or for room, any more.
+        self.lease_held.remove(thread);
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+        self.sandbox_said.remove(thread);
+        if !(self.retrying.get(thread).is_some_and(|r| r.held) || self.signin_held.contains_key(thread)) {
+            self.limit_watch.release_held(thread);
+        }
+        if let (None, false, Some(head)) = (&carried, handed, head) {
+            self.requeue_tries.remove(&head);
+            self.openings.remove(&head);
+            self.project_pulses_pending.remove(&head);
+            self.clear_steered(thread, &head);
+            let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.clone() });
+            let _ = self.record.hub(queued_sent_id(thread, running.as_deref(), &head), sent).await;
+        }
+        let why = if handed { "it was stopped while its machine was no longer attached" } else { "it was stopped before its turn reached a machine" };
+        self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+        self.end_turn(thread, format!("turn-ended:{thread}:unhanded-stop:{id}"), HowEnded::Interrupted, Some(why.into())).await;
+    }
+
+    /// Sends an order written down in `orders` and kept in `kept` on `node`'s
+    /// connection `link`, what it was decided for; it stays in both, marked
+    /// sent, until the node answers it or its turn ends. `only_running`
+    /// marks a steer so: one sent again after a reconnect, that only a turn
+    /// running on the node now may take; one that misses is handed back to
+    /// be folded.
+    ///
+    /// False, with nothing sent, marked or counted, where that connection is
+    /// the node's no longer: it stays kept as it is for the `NodeUp` still
+    /// to come ([`Runner::send_kept`]), and so must whatever goes after it.
+    pub(super) async fn send_order(&mut self, node: &NodeId, link: Link, order: Order, only_running: bool) -> bool {
+        // A steer's files are routed by what the turn's model takes: worked
+        // out as the turn started, or now, for a turn this hub did not
+        // start (it restarted since, and sends what it kept).
+        if let Order::Steer { thread, channel, .. } = &order {
+            if !channel.attachments.is_empty() {
+                let thread = thread.clone();
+                self.ensure_turn_input(&thread).await;
+            }
+        }
+        // Who wrote a steer, last in what it is told, right above its words:
+        // worked out for this frame alone, so one sent again is never tagged
+        // twice. None where its channel's note says. Read before the rest,
+        // which waits on nothing from here on.
+        let sender = match &order {
+            Order::Steer { by, text, thread, channel, .. } => self.steer_sender_tag(by, thread, text, channel.via.as_deref()).await,
+            Order::Interrupt { .. } => None,
+        };
+        #[cfg(test)]
+        self.outbox.paused("steer:ready").await;
+        if self.outbox.link(node) != Some(link) {
+            return false;
+        }
+        let (connection, speaks) = link;
+        #[cfg(test)]
+        self.outbox.paused("steer:linked").await;
+        // Sent again to the node that is back, should this connection go
+        // before the node answers it.
+        let resent = is_hub_durable_steer(&order) || (is_durable_steer(&order) && speaks.steer_only_running);
+        let frame_id = crate::orders::frame_id(&order);
+        let thread = match &order {
+            Order::Steer { thread, .. } | Order::Interrupt { thread, .. } => thread.clone(),
+        };
+        if let Some(kept) = self.kept.get_mut(&thread).and_then(|kept| kept.iter_mut().find(|kept| crate::orders::frame_id(&kept.order) == frame_id)) {
+            kept.sent = true;
+            kept.node = Some(node.clone());
+            // Its channel is shown it was read with this frame alone: sent
+            // again (a reconnect), it shows nothing more.
+            if let Order::Steer { signal, .. } = &mut kept.order {
+                *signal = None;
+            }
+        }
+        let mut shown = None;
+        let frame = match order {
+            Order::Steer { id, by, text, thread, mentions, context, ephemeral, channel, signal } => {
+                // Its words and files as they came: one the node hands back is
+                // folded with them, never with the files' descriptors baked in.
+                let sent = SentSteer { id: id.clone(), thread: thread.clone(), text: text.clone(), mentions: mentions.clone(), by: by.clone(), ephemeral, channel: channel.clone() };
+                self.steers.insert(frame_id.clone(), sent);
+                if !mentions.is_empty() {
+                    merge_tags(self.turn_tags.entry(thread.clone()).or_default(), &mentions);
+                }
+                // The turn now answers on the channel it came in on, as a
+                // turn taken up again is told.
+                if let (Some(via), false) = (&channel.via, channel.keeps_reply) {
+                    self.turn_via.insert(thread.clone(), via.clone());
+                }
+                // Each file routed by what the turn's model takes, as a
+                // turn's message is: natively, or as a descriptor.
+                // Every file the hub keeps of it is copied onto the turn's
+                // node first, as a turn's message's is, granted to that node.
+                let (notes, attachments, staged) = match channel.attachments.is_empty() {
+                    true => (None, Vec::new(), Vec::new()),
+                    false => {
+                        let (input, share) = self.turn_input.get(&thread).cloned().unwrap_or((pill_proto::ModelInput::default(), PathShare::Never));
+                        // No PDF natively to a node whose engine sends none,
+                        // and the session's bytes and pages counted (MM-2).
+                        let input = if speaks.native_pdf { input } else { input.without_pdf() };
+                        let mut spent = self.inline_spent.get(&thread).copied().unwrap_or_default();
+                        let parts = with_attachments_spent(&channel.message(&id, &text, &by, self.clock.now(), Vec::new()), &input, &share, &mut spent);
+                        self.inline_spent.insert(thread.clone(), spent);
+                        parts
+                    }
+                };
+                // Its words as they came: the transcript's.
+                let (text, attachment_notes) = notes_for(text, notes, speaks.attachment_notes);
+                if !staged.is_empty() {
+                    self.staged_grants.grant(node, &thread, staged.iter().map(|file| file.id.clone()));
+                }
+                shown = signal.map(|signal| (thread.clone(), id.clone(), signal));
+                let files = message_files(&channel.attachments);
+                let in_app = in_app(&by, channel.via.as_deref());
+                let from = from_of(&by, &thread, &text, speaks.system_message);
+                let context = join_context(context.as_deref(), sender);
+                // Who of a group wrote it, and the name its line showed for
+                // them as it came: the transcript's ([`turn_sender`]).
+                let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref());
+                // A project tag only to a node that reads one.
+                let mentions = crate::mentions::for_node(&mentions, speaks.project_mentions);
+                let message = TurnMessage { id, from, text, attachment_notes, files, attachments, mentions, context, staged, via: entry_via(&by, channel.via.as_deref()), in_app, via_from, sender_name, attached: channel.attached };
+                HubFrame::Steer(Steer { id: frame_id.clone(), thread, message, ephemeral: Some(ephemeral), only_running })
+            }
+            Order::Interrupt { thread, .. } => {
+                // The member's Stop stops what its earlier harnesses still
+                // drain too (NH-3, spec A.2, Review 1 P2-8c): their leases
+                // go now, and the node ends their work.
+                if !self.tokens.revoke_draining(&thread).is_empty() {
+                    self.ask_again(&thread);
+                }
+                // Nor is a message refused for the drain cap tried again
+                // as they end (Review 2 P2-9).
+                self.drain_cap_refused.remove(&thread);
+                HubFrame::Interrupt(ThreadOrder { id: frame_id.clone(), thread })
+            }
+        };
+        // On this connection alone where one that takes its place would be
+        // sent it again, or might not read it as it is made: an older node
+        // drops a frame it cannot read, saying nothing. Any other goes to
+        // whichever the node has, as nothing would send it again.
+        let pinned = match &frame {
+            HubFrame::Steer(steer) => {
+                self.sent_on.insert(frame_id.clone(), (node.clone(), connection));
+                resent || made_for_its_line(&steer.message)
+            }
+            _ => false,
+        };
+        match pinned {
+            true => self.transcripts.send_after_on(node, connection, &frame),
+            false => self.transcripts.send_after(node, &frame),
+        }
+        self.orders.sent(&frame_id, node);
+        // The message is read: told on its channel once, never holding it.
+        if let Some((thread, id, signal)) = shown {
+            let signal = read_once(&mut self.signalled_read, &thread, Some(signal));
+            signal_once(&mut self.signalled, self.signals.as_ref(), &thread, &id, signal);
+        }
+        true
+    }
+
+    /// A node is back: what was kept for each of its threads goes to it in
+    /// order, while the turn it was for still runs: those never sent, and
+    /// those sent that it never answered (a frame the connection lost; the
+    /// node does a frame id once). For a turn that ended or was cut
+    /// meanwhile, a stop is dropped, and a steer that never went out goes
+    /// into the thread's next message. One that went out is never folded
+    /// here: the node may have carried it out before its turn ended. A
+    /// durable one that went out is sent again under its frame id, so the
+    /// node answers what it came to: of the hub's own to a node that reads
+    /// `ephemeral`, and a member's or an agent's to one that reads
+    /// `only_running`, marked so (it is sent before any turn is sent again,
+    /// so it can only reach a turn the node still has).
+    ///
+    /// Of its connection `conn` alone, whose word `live` is: once that is
+    /// the node's no longer, what is left stays kept as it is for the
+    /// `NodeUp` of the one after it.
+    pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
+        let threads: Vec<ThreadId> = self
+            .kept
+            .keys()
+            .filter(|thread| self.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(node))
+            .cloned()
+            .collect();
+        for thread in threads {
+            // One look for all that is decided and sent of the thread.
+            let Some(link) = self.outbox.link(node).filter(|(now, _)| *now == conn) else { return };
+            let speaks = link.1;
+            let Some(kept) = self.kept.remove(&thread) else { continue };
+            let row = self.thread(&thread).await;
+            let running = row.as_ref().filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn.as_ref()).map(ToString::to_string);
+            // The running turn's message was handed to the node and never
+            // answered, and the node is back showing no turn of it: it may
+            // still be copying the message's files (the same process,
+            // back on a new line), or it may never start it (a node
+            // restarted). A stop for that turn is carried out here and now
+            // rather than waiting on either: it is sent once more, so a
+            // start still copying ends, and the turn is settled as stopped
+            // ([`Runner::settle_stopped_start`]), so the start is never
+            // sent again and a late answer to it changes nothing.
+            let unanswered = match (&row, &running) {
+                (Some(row), Some(turn)) if !live.contains(&thread) => self.handed_unanswered(row, turn),
+                _ => None,
+            };
+            let mut stopped_here = false;
+            let mut late = Vec::new();
+            // What stays kept, in the order it came: `Some(only_running)`
+            // is sent now, `None` stays unsent behind what is.
+            let mut again: Vec<(crate::orders::KeptOrder, Option<bool>)> = Vec::new();
+            // A durable steer is being sent again ahead: a durable one kept
+            // unsent behind it goes after it, never folded ahead of it (the
+            // one sent again is folded only when its node hands it back).
+            let mut behind_resent = false;
+            for mut kept in kept {
+                // A durable steer that went out to a node the thread has
+                // since left (a cloud sandbox on a link let go): this node
+                // never saw it, so it is never sent here again as one sent,
+                // which this node would hand back to be folded behind what
+                // came after it. Folded now, in its place; behind one sent
+                // again ahead of it, it goes as one never sent, behind that
+                // one, never overtaking it.
+                if kept.sent && is_durable_steer(&kept.order) && self.went_elsewhere(&kept, Some(node)) {
+                    if !behind_resent {
+                        let done = crate::orders::frame_id(&kept.order);
+                        self.sent_on.remove(&done);
+                        self.steers.remove(&done);
+                        self.orders.done(&done);
+                        if let Some(steer) = Late::of(kept.order) {
+                            late.push(steer);
+                        }
+                        continue;
+                    }
+                    self.unsend(&mut kept);
+                }
+                if unanswered.is_some() && matches!(kept.order, Order::Interrupt { .. }) && (kept.turn.is_none() || kept.turn == running) {
+                    let done = crate::orders::frame_id(&kept.order);
+                    // As any stop sent: what earlier harnesses drain ends
+                    // too, and no message refused for the drain cap is
+                    // tried again as they end.
+                    if !self.tokens.revoke_draining(&thread).is_empty() {
+                        self.ask_again(&thread);
+                    }
+                    self.drain_cap_refused.remove(&thread);
+                    // Never kept: its answer arms no look at the turn
+                    // ([`Msg::StopCheck`]), which is settled below.
+                    self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id: done.clone(), thread: thread.clone() }));
+                    self.sent_on.remove(&done);
+                    self.orders.done(&done);
+                    stopped_here = true;
+                    continue;
+                }
+                let live = live.contains(&thread) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+                if live && takes_steer(&speaks, &kept.order) {
+                    behind_resent |= is_durable_steer(&kept.order);
+                    again.push((kept, Some(false)));
+                    continue;
+                }
+                // A durable steer of the hub's own sent and never answered
+                // (its turn may have ended while the hub or the line was
+                // down): sent again under its frame id to a node that hands
+                // such a steer back, which answers what it came to (it does
+                // a frame once), so a steer that missed its turn comes back
+                // and is folded, and one given is not given twice.
+                if kept.sent && is_hub_durable_steer(&kept.order) && speaks.durable_steer {
+                    behind_resent = true;
+                    again.push((kept, Some(false)));
+                    continue;
+                }
+                // A member's or an agent's durable steer sent and never
+                // answered (the connection it went out on was dying): sent
+                // again under its frame id, only for a turn that runs on
+                // the node now. One the node did already is answered from
+                // its note of that frame; one that missed is handed back
+                // and folded behind the thread's message, never lost. A
+                // node that does not read `only_running` could start a
+                // turn with it, so it is never sent one again.
+                if kept.sent && is_durable_steer(&kept.order) && speaks.steer_only_running {
+                    behind_resent = true;
+                    again.push((kept, Some(true)));
+                    continue;
+                }
+                // A durable steer that never went out, behind one sent
+                // again: it follows that one to the node, in order, only
+                // for a turn that runs there, so the node hands both back
+                // in the order they were sent and they are folded so. A
+                // node that reads neither keeps it unsent behind the one
+                // sent again, until that one is answered
+                // ([`Runner::release_kept`]).
+                if behind_resent && !kept.sent && is_durable_steer(&kept.order) {
+                    let mode = if is_hub_durable_steer(&kept.order) && speaks.durable_steer {
+                        Some(false)
+                    } else if speaks.steer_only_running {
+                        Some(true)
+                    } else {
+                        None
+                    };
+                    again.push((kept, mode));
+                    continue;
+                }
+                // Folded into the next message, or a stop with nothing left
+                // to stop, or a steer only for its turn, or sent already:
+                // done with either way.
+                let done = crate::orders::frame_id(&kept.order);
+                self.sent_on.remove(&done);
+                self.orders.done(&done);
+                if let (false, Some(steer)) = (kept.sent, Late::of(kept.order)) {
+                    late.push(steer);
+                }
+            }
+            if !again.is_empty() {
+                let orders: Vec<(Order, bool)> = again.iter().filter_map(|(kept, mode)| mode.map(|only_running| (kept.order.clone(), only_running))).collect();
+                self.kept.insert(thread.clone(), again.into_iter().map(|(kept, _)| kept).collect());
+                for (order, only_running) in orders {
+                    if !self.send_order(node, link, order, only_running).await {
+                        break;
+                    }
+                }
+            }
+            // Settled before anything is folded, so what was steered for
+            // the stopped turn never joins its message on the way out.
+            if let (true, Some(message), Some(turn)) = (stopped_here, unanswered.as_deref(), running.as_deref()) {
+                let carry_on = message.starts_with(AGAIN);
+                self.settle_stopped_start(&thread, row.as_ref(), Some(turn), message, carry_on, true).await;
+            }
+            if !late.is_empty() {
+                self.fold(&thread, late).await;
+            }
+        }
+    }
+
+    /// Whether a steer that went out is to be sent again before it is
+    /// answered: its node, which still runs the thread, is away, or it went
+    /// out on a connection of that node's that is not the present one (one
+    /// that dropped), or before the hub started, either of which may have
+    /// lost it. One on the present connection is answered there, in order,
+    /// and is never sent again; nor is one sent to a node the thread has
+    /// since left for another ([`Runner::send_kept`] sends only to the
+    /// thread's node), so neither holds anything behind it. Which node it
+    /// went to outlives the hub (`KeptOrder::node`): one sent before the hub
+    /// started to a node the thread has since left holds nothing back
+    /// either, so a thread that moved on (a cloud sandbox on a new link)
+    /// never waits for its old node to come back.
+    pub(super) fn awaits_resend(&self, thread: &ThreadId, kept: &crate::orders::KeptOrder) -> bool {
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner());
+        let sent_on = self.sent_on.get(&crate::orders::frame_id(&kept.order));
+        awaits_resend_on(runner.as_ref(), sent_on, kept.node.as_ref(), |node| self.outbox.connection(node))
+    }
+
+    /// [`sent_elsewhere`] of a kept order: it went out to a known node
+    /// other than `target`.
+    pub(super) fn went_elsewhere(&self, kept: &crate::orders::KeptOrder, target: Option<&NodeId>) -> bool {
+        sent_elsewhere(self.sent_on.get(&crate::orders::frame_id(&kept.order)), kept.node.as_ref(), target)
+    }
+
+    /// A kept order that went out to a node its thread has since left, kept
+    /// again as one never sent, on disk too: it goes in its place behind
+    /// what waits ahead of it, and a late answer from the node it left
+    /// folds nothing twice.
+    pub(super) fn unsend(&mut self, kept: &mut crate::orders::KeptOrder) {
+        let done = crate::orders::frame_id(&kept.order);
+        self.sent_on.remove(&done);
+        self.steers.remove(&done);
+        self.orders.unsent(&done);
+        kept.sent = false;
+        kept.node = None;
+    }
+
+    /// Whatever was kept for a thread and never sent, now that nothing will
+    /// send it (a hold over, a turn ended): its durable steers go into the
+    /// thread's next message, the rest is dropped.
+    pub(super) async fn drain_kept(&mut self, thread: &ThreadId) {
+        let late = self.kept_steers(thread);
+        if !late.is_empty() {
+            self.fold(thread, late).await;
+        }
+    }
+
+    /// [`Runner::drain_kept`] for a pickup let go for good
+    /// ([`Runner::fence_pickup`]): what is not folded into its carry-on is
+    /// queued as the hub puts a message back ([`REQUEUE_FAILED`]), so its
+    /// being queued is no one acting on the thread and asks for no turn: it
+    /// waits, held with the rest, until someone acts.
+    pub(super) async fn drain_kept_held(&mut self, thread: &ThreadId) {
+        let late = self.kept_steers(thread);
+        if !late.is_empty() {
+            Box::pin(self.fold_as(thread, late, REQUEUE_FAILED)).await;
+        }
+    }
+
+    /// The steers kept for a thread that never went out, taken out; its
+    /// kept stops and steers only for their turn are dropped. A durable
+    /// steer sent already, whoever sent it, stays kept until its node
+    /// answers: it may have carried it out, or will hand it back to be
+    /// folded (or is sent it again when it is back, [`Runner::send_kept`]).
+    /// A node's return settles its cut turns before what was kept is sent
+    /// again, so this never loses one in between. A durable steer that
+    /// never went out, behind one such, stays kept behind it too: folded
+    /// now, it would come before the one sent earlier, which is folded
+    /// only when its node hands it back. One sent to a node the thread has
+    /// since left is no such: nothing hands it back, so it is folded in its
+    /// place, ahead of what came after it.
+    pub(super) fn kept_steers(&mut self, thread: &ThreadId) -> Vec<Late> {
+        let Some(kept) = self.kept.remove(thread) else { return Vec::new() };
+        let mut late = Vec::new();
+        let mut unanswered = Vec::new();
+        // A durable steer is kept ahead that may come back when it is sent
+        // again: what never went out waits behind it.
+        let mut behind = false;
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner());
+        for mut kept in kept {
+            let durable = is_durable_steer(&kept.order);
+            // One that went out to a node the thread has since left: that
+            // node never answers it here, and [`Runner::send_kept`] never
+            // sends it to the thread's node as one sent. Folded now, in its
+            // place, ahead of what came after it; behind one that waits to
+            // be sent again, it waits as one never sent, behind that one.
+            if durable && kept.sent && self.went_elsewhere(&kept, runner.as_ref()) {
+                if !behind {
+                    let done = crate::orders::frame_id(&kept.order);
+                    self.sent_on.remove(&done);
+                    self.steers.remove(&done);
+                    self.orders.done(&done);
+                    if let Some(steer) = Late::of(kept.order) {
+                        late.push(steer);
+                    }
+                    continue;
+                }
+                self.unsend(&mut kept);
+            }
+            if durable && kept.sent {
+                behind |= self.awaits_resend(thread, &kept);
+                unanswered.push(kept);
+                continue;
+            }
+            if durable && behind {
+                unanswered.push(kept);
+                continue;
+            }
+            let done = crate::orders::frame_id(&kept.order);
+            self.sent_on.remove(&done);
+            self.orders.done(&done);
+            if let (false, Some(steer)) = (kept.sent, Late::of(kept.order)) {
+                late.push(steer);
+            }
+        }
+        if !unanswered.is_empty() {
+            self.kept.insert(thread.clone(), unanswered);
+        }
+        late
+    }
+
+    /// What was kept unsent behind a durable steer that went out, once that
+    /// one is answered ([`Runner::kept_steers`], [`Runner::send_kept`]): the
+    /// orders at the front of the thread's kept, up to the next durable
+    /// steer still waiting for its answer, go now, in order. Each goes to
+    /// the node where [`Runner::on_order`] would send it: the one ahead was
+    /// given (`answered_ok`), and the turn it was for still runs there,
+    /// handed, and takes it. One whose node is away while its turn runs
+    /// waits for it. Else a durable steer goes into the thread's next
+    /// message, right after the one just answered (folded first when it was
+    /// handed back, so never overtaken by what came after it), and the rest
+    /// is dropped. A turn held after a limit keeps them all, unsent, for
+    /// the message it is run again with, as `on_order` keeps a steer then.
+    /// Never left behind with nothing to send it.
+    pub(super) async fn release_kept(&mut self, thread: &ThreadId, answered_ok: bool) {
+        if self.retrying.get(thread).is_some_and(|r| r.held) {
+            return;
+        }
+        let Some(kept) = self.kept.get(thread) else { return };
+        let ahead = kept.iter().position(|kept| kept.sent && is_durable_steer(&kept.order)).unwrap_or(kept.len());
+        if !kept[..ahead].iter().any(|kept| !kept.sent) {
+            return;
+        }
+        let Some(mut kept) = self.kept.remove(thread) else { return };
+        let rest = kept.split_off(ahead);
+        let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
+        let node = self.transcripts.view(thread).and_then(|view| view.runner()).and_then(|node| self.outbox.link(&node).map(|link| (node, link)));
+        let open = self.transcripts.view(thread).is_some_and(|view| view.turn_open) || self.handed_running(thread, running.as_deref());
+        let mut keep = Vec::new();
+        let mut send = Vec::new();
+        let mut late = Vec::new();
+        for kept in kept {
+            if kept.sent {
+                keep.push(kept);
+                continue;
+            }
+            let runs = answered_ok && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+            match &node {
+                Some((_, (_, speaks))) if runs && open && takes_steer(speaks, &kept.order) => {
+                    send.push(kept.order.clone());
+                    keep.push(kept);
+                }
+                // Its node is away while its turn runs: sent when it is back.
+                None if runs => keep.push(kept),
+                _ => {
+                    let done = crate::orders::frame_id(&kept.order);
+                    self.sent_on.remove(&done);
+                    self.orders.done(&done);
+                    if let Some(steer) = Late::of(kept.order) {
+                        late.push(steer);
+                    }
+                }
+            }
+        }
+        keep.extend(rest);
+        if !keep.is_empty() {
+            self.kept.insert(thread.clone(), keep);
+        }
+        if let Some((node, link)) = node {
+            for order in send {
+                if !self.send_order(&node, link, order, false).await {
+                    break;
+                }
+            }
+        }
+        if !late.is_empty() {
+            self.fold(thread, late).await;
+        }
+    }
+
+    /// Whether `message`, taken up again for `thread`, holds the words of
+    /// someone other than the hub: theirs alone, or folded into the hub's
+    /// ([`Runner::again_steered`]).
+    pub(super) fn holds_others(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
+        !matches!(message.by, Actor::Hub) || self.steered_summary(thread, &message.id).is_some()
+    }
+
+    /// The summary noted for the message `id` of `thread`'s that holds
+    /// someone else's words folded into the hub's ([`Runner::again_steered`]).
+    pub(super) fn steered_summary(&self, thread: &ThreadId, id: &str) -> Option<&'static str> {
+        steered_of(&self.again_steered, thread, id)
+    }
+
+    /// Notes, for the carry-on `id` made for `thread`, whether it holds
+    /// someone else's words folded into the hub's (`steered`: its summary
+    /// says so) and whose words it holds (`folded`). Only that id: another
+    /// message of the thread's keeps what was noted for it.
+    pub(super) fn mark_steered(&mut self, thread: &ThreadId, id: &str, steered: bool, folded: Folded) {
+        let summary = steered.then_some(RESUMED_WITH_QUEUED);
+        steered_put(&mut self.again_steered, thread, id, Steered { summary, folded });
+    }
+
+    /// All that is noted for the message `id` of `thread`'s.
+    pub(super) fn noted(&self, thread: &ThreadId, id: &str) -> Option<&Steered> {
+        steered_noted(&self.again_steered, thread, id)
+    }
+
+    /// Whose words `message` of `thread`'s holds: as noted for it when it
+    /// was folded from several's, else its sender's alone.
+    pub(super) fn folded_in(&self, thread: &ThreadId, message: &QueuedMessage) -> Folded {
+        match self.noted(thread, &message.id) {
+            Some(noted) if !noted.folded.senders.is_empty() => noted.folded.clone(),
+            _ => Folded::of([&message.by]),
+        }
+    }
+
+    pub(super) fn clear_steered(&mut self, thread: &ThreadId, id: &str) -> Option<Steered> {
+        steered_clear(&mut self.again_steered, thread, id)
+    }
+
+    pub(super) fn move_steered(&mut self, thread: &ThreadId, from: &str, to: &str) {
+        steered_move(&mut self.again_steered, thread, from, to);
+    }
+
+    /// Forgets what was noted for the messages of `thread`'s no longer
+    /// anywhere to be run: not its carry-on, not in its queue (`row`), not
+    /// the message its turn was handed.
+    pub(super) fn prune_steered(&mut self, thread: &ThreadId, row: Option<&Thread>) {
+        let again = self.again.get(thread).map(|message| message.id.as_str());
+        let flight = self.in_flight.get(thread).map(|flight| flight.message.id.as_str());
+        let live = |id: &str| Some(id) == again || Some(id) == flight || row.is_some_and(|row| row.queued.iter().any(|queued| queued.id == id));
+        steered_keep(&mut self.again_steered, thread, live);
+    }
+
+    /// Who `message` is from, as a node that reads the hub's own messages as
+    /// such (`system`) or not is told it ([`from_of`]): a
+    /// message of the hub's with someone else's words folded into it says
+    /// a queued message is in it, never only what the hub said.
+    pub(super) fn sender_for(&self, system: bool, thread: &ThreadId, message: &QueuedMessage) -> MessageFrom {
+        steered_from(self.steered_summary(thread, &message.id), &message.by, thread, &message.text, system)
+    }
+
+    /// Who wrote a steer for `thread`, as its agent is told right above
+    /// its words ([`sender_message_context`]): the record is read for the
+    /// sender's names only where the tag names them, on the point-lookup
+    /// readers ([`Record::read_fast`]), never behind a long read.
+    pub(super) async fn steer_sender_tag(&self, by: &Actor, thread: &ThreadId, text: &str, via: Option<&str>) -> Option<String> {
+        let names = match needs_sender_names(by, thread, text, via) {
+            true => {
+                let (who, at) = (by.clone(), thread.clone());
+                self.record.read_fast(move |store| sender_names(store, &who, &at)).await.unwrap_or_default()
+            }
+            false => SenderNames::default(),
+        };
+        sender_message_context(by, thread, text, via, None, &names)
+    }
+
+    /// A thread's turn ended: what was sent for it has nothing left to
+    /// reach, and goes; what was never sent stays, to be folded into the
+    /// next message when the node is back. Most turns have nothing kept,
+    /// and touch no disk.
+    ///
+    /// A durable steer sent and not answered stays, whoever sent it, until
+    /// its node answers (or is sent it again when it is back): it may hand
+    /// it back, and the turn's end may reach the hub before its answer.
+    pub(super) fn orders_turn_ended(&mut self, thread: &ThreadId) {
+        let Some(kept) = self.kept.get_mut(thread) else { return };
+        if !kept.iter().any(|kept| kept.sent) {
+            return;
+        }
+        let orders = self.orders.clone();
+        let sent_on = &mut self.sent_on;
+        kept.retain(|kept| {
+            if kept.sent && !is_durable_steer(&kept.order) {
+                let done = crate::orders::frame_id(&kept.order);
+                sent_on.remove(&done);
+                orders.done(&done);
+                return false;
+            }
+            true
+        });
+        if kept.is_empty() {
+            self.kept.remove(thread);
+        }
+    }
+
+    /// The turns a node held that it says are no longer live, when it is
+    /// back: each was cut, and is taken up again like any cut turn, unless
+    /// someone stopped it meanwhile: that one ends stopped (B47 Review 2
+    /// R5). Its end, if the node still sends one, changes nothing.
+    ///
+    /// `conn` is the connection the node said `live` on: a turn handed on
+    /// that same connection was handed after it said so, and is never cut
+    /// for not being among it ([`cut_on_settle`]). Each turn cut is stopped
+    /// on the node at once (`interrupt:{thread}:away:{started}`, the same
+    /// id a later hand-off sends), never left running there unowned until
+    /// the thread is next handed something.
+    pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
+        // Taken up again in Ranked Outcomes order, spread apart, so a node
+        // or host that came back never starts every harness at once (HC-R2).
+        let gone: Vec<(ThreadId, ThreadView)> = self.transcripts.threads_on(node).into_iter().filter(|(thread, view)| cut_on_settle(view, thread, live, self.handed.get(thread), node, conn)).collect();
+        let order = self.in_recovery_order(gone.iter().map(|(thread, _)| thread.clone()).collect()).await;
+        let mut taken_up = 0;
+        for thread in order {
+            let Some((_, view)) = gone.iter().find(|(id, _)| *id == thread).cloned() else { continue };
+            let why = "its node came back without it";
+            self.transcripts.set(&thread, Meta::Cut(view.started_seq));
+            // Stopped there now, if it is still going: never left to run on
+            // as a turn the hub no longer holds open (its MCP calls refused
+            // as ended), whether it is taken up again, ends stopped or ends
+            // spent below.
+            let id = format!("interrupt:{thread}:away:{}", view.started_seq);
+            self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+            self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+            let turn = self.thread(&thread).await.and_then(|row| row.turn);
+            let stopped = turn.is_some() && self.is_user_stopped(&thread, turn.as_ref());
+            // A node that comes back without the turn again and again with
+            // no progress between (a boot loop) stops taking it up.
+            let spent = if stopped || turn.is_none() {
+                false
+            } else {
+                let progress = self.progress_since(&thread, view.started_seq, view.last_seq + 1, None).await;
+                match self.count_crash(&thread, view.last_seq + 1, progress, false).await {
+                    CrashStep::Spent(spent) => {
+                        self.tell_crash_spent(&thread, view.last_seq + 1, why, spent).await;
+                        true
+                    }
+                    CrashStep::Resume(_) => false,
+                }
+            };
+            // Spread before it is cut: the record's start of the turn
+            // taken up hands it no sooner than its place says.
+            if !stopped && !spent {
+                self.stagger(&thread, taken_up);
+            }
+            if !stopped && !spent && self.cut(&thread, view.last_seq + 1, Some(why.into())).await {
+                taken_up += 1;
+                continue;
+            }
+            if !stopped && !spent {
+                self.clear_resume_wait(&thread);
+            }
+            if stopped {
+                // Stopped while its node was away: the stop is its end,
+                // never a run again (B47 Review 2 R5).
+                let why = "it was stopped while its node was away";
+                self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+                self.end_turn(&thread, format!("turn-ended:{thread}:stopped-away:{}", view.started_seq), HowEnded::Interrupted, Some(why.into())).await;
+            } else if spent {
+                self.end_turn(&thread, format!("turn-ended:{thread}:boot-loop:{}", view.started_seq), HowEnded::Failed, Some(why.into())).await;
+            }
+        }
+        // And the turns the hub ended while it was away past its time.
+        self.recover_pending(node, taken_up).await;
+    }
+
+    /// Steers whose turn was gone before they reached it, or that the node
+    /// turned down: none is lost. They go into the thread's next message,
+    /// after the carry-on one if its turn was cut, or as a message of their
+    /// own. The member is told of those he sent in the app; what the hub or
+    /// an agent sent (an ask's answer, a wake, another thread's
+    /// `thread_steer`), and what came in on a line (his own messages there
+    /// too), just goes on into the next turn, with no notice.
+    ///
+    /// Those from one sender on one line fold into one message that keeps
+    /// where they came from, who sent them and their files, as they came
+    /// ([`fold_runs`]); a stretch of others folds into one as before. Each
+    /// is its own message, in the order they were sent.
+    ///
+    /// A message of their own is kept in the record, in the thread's queue
+    /// (`hub.steer_folded`), so a hub that restarts, or a thread that waits
+    /// long (blocked by an ask, its project paused, no room), loses none of
+    /// it. It is a member's when a member sent one of them: its turn then
+    /// waits for a person. Only a cut or held turn's carry-on (`again`)
+    /// takes them in memory, as that message is run next anyway.
+    pub(super) async fn fold(&mut self, thread: &ThreadId, steers: Vec<Late>) {
+        Box::pin(self.fold_as(thread, steers, "")).await;
+    }
+
+    /// [`Runner::fold`], each message of its own queued under a command id
+    /// that starts with `prefix` ([`REQUEUE_FAILED`]: put back by the hub,
+    /// no reason to run it).
+    async fn fold_as(&mut self, thread: &ThreadId, steers: Vec<Late>, prefix: &str) {
+        // A stale-work steer that missed its turn wakes nothing: it is told
+        // on the thread's next turn instead (HM-9b).
+        let ids: Vec<String> = steers.iter().map(|late| late.id.clone()).collect();
+        let stale = self.stale_work.fold_out(thread, &ids);
+        let any_stale = stale.iter().any(|stale| *stale);
+        let steers: Vec<Late> = steers.into_iter().zip(stale).filter(|(_, stale)| !stale).map(|(late, _)| late).collect();
+        if any_stale && steers.is_empty() {
+            return;
+        }
+        // An archived thread takes nothing more: the record keeps none of
+        // it (`hub.steer_folded` skips it). Whoever's words they were, the
+        // member is told they were not kept, never that they wait for a
+        // next message that will not come; the hub's own go with no notice.
+        if self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Archived) {
+            self.fold_archived(thread, &steers).await;
+            return;
+        }
+        let at = self.clock.now();
+        let runs = fold_runs(steers, at);
+        // The member is told of what he sent in the app; what came in on a
+        // line goes on into the thread's next message as it would have
+        // waited in its queue, with no notice.
+        // Behind a compaction, they wait for the turn's own message, which
+        // has not run yet either: nothing missed, nothing to tell.
+        let compacting = self.compacting.contains_key(thread);
+        let members: usize = if compacting { 0 } else { runs.iter().map(|run| run.members).sum() };
+        // Named by the steers folded, never by the time: two folds in one
+        // millisecond are two commands.
+        let named = runs.iter().flat_map(|run| run.ids.iter().cloned()).collect::<Vec<_>>().join("+");
+        if members > 0 {
+            let text = format!(
+                "{} sent into a turn of thread {thread} did not reach it; {} the thread's next message.",
+                if members == 1 { "A message" } else { "Messages" },
+                if members == 1 { "it is" } else { "they are" },
+            );
+            self.notice(text, format!("steer-late:{thread}:{named}"), Some(thread)).await;
+        }
+        let mut runs = runs.into_iter().peekable();
+        // A carry-on its node has not been handed yet takes those no line
+        // brought, up to the first that one did: that one and all after it
+        // keep where they came from, who sent them and their files, and wait
+        // right behind the carry-on, in order. One it was handed has gone,
+        // and what is added to it now would be lost. Handed on this run of
+        // the hub, or written down as handed before it went out (a hub
+        // restarted since, or one whose hand-over was let go by the end of
+        // an earlier turn).
+        let unhanded_again = self.again.contains_key(thread) && !self.again_handed(thread);
+        // Never into someone else's words, though: they wait behind it.
+        let theirs = self.again.get(thread).is_some_and(|message| matches!(message.by, Actor::Outside { .. }));
+        if unhanded_again && !theirs {
+            while let Some(run) = runs.next_if(|run| run.plain) {
+                // Someone else's words in the hub's own: its summary says
+                // so, and whose words it holds now is noted.
+                if let Some(again) = self.again.get(thread) {
+                    let id = again.id.clone();
+                    let mut senders = self.folded_in(thread, again);
+                    senders.join_all(&run.folded);
+                    let summary = if run.others { Some(RESUMED_WITH_QUEUED) } else { self.steered_summary(thread, &id) };
+                    steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders });
+                }
+                if let Some(message) = self.again.get_mut(thread) {
+                    if !run.text.is_empty() {
+                        message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
+                        // Its parts, if it joins several, no longer tell
+                        // its words.
+                        if !message.via_parts.is_empty() {
+                            message.forget_channel_parts();
+                        }
+                        // Words joined from several sends are the hub's own
+                        // block only when each was ([`fold_runs`]).
+                        message.attached = pill_proto::joined_attached(message.attached, run.channel.attached);
+                    }
+                    merge_tags(&mut message.mentions, &run.mentions);
+                    keep_routine(message, &run.channel);
+                    // A member's files sent from the app go with his words.
+                    message.attachments.extend(run.channel.attachments);
+                }
+            }
+        }
+        // A turn held after a limit is run again with `again`: what no line
+        // brought, up to the first that one did, goes with it.
+        let held = self.retrying.get(thread).is_some_and(|r| r.held) && !self.again.contains_key(thread);
+        if held {
+            let plain: Vec<FoldRun> = std::iter::from_fn(|| runs.next_if(|run| run.plain)).collect();
+            if !plain.is_empty() {
+                self.carry(thread, plain, at).await;
+            }
+        }
+        let rest: Vec<FoldRun> = runs.collect();
+        if rest.is_empty() {
+            return;
+        }
+        // Behind the message the running turn took: the one its node was
+        // handed, or, while the turn waits to be handed (a lease, its
+        // node), the head of its queue, which it is to take. A held turn
+        // took its message already, and a carry-on not handed yet runs
+        // first, ahead of the queue: these go right behind it, ahead of
+        // whatever waits there.
+        let after = match self.thread(thread).await {
+            // Behind a compaction: the turn's own message, first in its
+            // queue, never the compaction's.
+            Some(row) if row.state == ThreadState::Running && compacting => row.queued.first().map(|message| message.id.clone()),
+            Some(row) if row.state == ThreadState::Running && !held && !unhanded_again => {
+                let view = self.transcripts.view(thread);
+                let turn = row.turn.map(|turn| turn.to_string());
+                let open = view.as_ref().is_some_and(|view| view.turn_open) || self.handed_running(thread, turn.as_deref());
+                let sent = view.map(|view| view.sent).unwrap_or_default();
+                fold_after(&sent, turn.as_deref(), open, row.queued.first().map(|message| message.id.as_str()))
+            }
+            _ => None,
+        };
+        // Each kept in the record, in the thread's queue, in order: a hub
+        // that restarts, or a thread that waits long, loses none of it.
+        let mut unqueued = Vec::new();
+        let mut rest = rest.into_iter();
+        for run in rest.by_ref() {
+            let channel = run.channel.clone();
+            let folded = Command::HubSteerFolded(SteerFolded {
+                thread: thread.clone(),
+                text: run.text.clone(),
+                by: run.by.clone(),
+                mentions: run.mentions.clone(),
+                after: after.clone(),
+                via: channel.via,
+                via_id: channel.via_id,
+                via_from: channel.via_from,
+                via_group: channel.via_group,
+                via_event: channel.via_event,
+                attachments: channel.attachments,
+                front: false,
+                failed: false,
+                via_reply_to: channel.via_reply_to,
+                via_reply_to_text: channel.via_reply_to_text,
+                via_parts: channel.via_parts,
+                via_from_name: channel.via_from_name,
+                from_routine: channel.routine,
+                attached: channel.attached,
+            });
+            // Queued (its event asks for the thread's turn), or the thread
+            // is archived and takes nothing more.
+            match self.record.hub(format!("{prefix}steer-folded:{thread}:{}", run.ids.join("+")), folded).await {
+                // The hub's words with someone else's among them: its
+                // summary says a queued message is in it.
+                // Several senders' words in it: whose they are is noted.
+                Ok(applied) => {
+                    if let Some(queued) = queued_as(&applied) {
+                        steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone() });
+                    }
+                }
+                Err(err) => {
+                    eprintln!("pill-hub: messages that did not reach thread {thread}'s turn could not be queued, kept for its next turn: {err}");
+                    unqueued.push(run);
+                    break;
+                }
+            }
+        }
+        // What the record could not take is kept for the thread's next turn
+        // here, and what came after it, so none overtakes another.
+        unqueued.extend(rest);
+        if !unqueued.is_empty() {
+            self.carry(thread, unqueued, at).await;
+        }
+    }
+
+    /// Steers that missed their turn in a thread archived since: nothing
+    /// takes them now. The member is told of each that was not the hub's
+    /// own (theirs, a line's, an agent's, a routine's), in one notice, so
+    /// none goes without a word ([`told_ids`]).
+    pub(super) async fn fold_archived(&mut self, thread: &ThreadId, steers: &[Late]) {
+        for late in steers {
+            eprintln!("pill-hub: steer {} for thread {thread} missed its turn after the thread was archived; it is not delivered", late.id);
+        }
+        let ids = told_ids(steers);
+        if ids.is_empty() {
+            return;
+        }
+        let text = archived_notice(thread, ids.len());
+        self.notice(text, format!("steer-archived:{thread}:{}", ids.join("+")), Some(thread)).await;
+    }
+
+    /// A thread was archived: what was kept for it and never sent has no
+    /// turn to reach. Its stops and steers only for their turn are dropped;
+    /// its durable steers too, with an archived notice ([`Runner::fold`]),
+    /// never left on disk until some node comes back. A durable steer that
+    /// went out stays until its node answers only when that node still runs
+    /// the thread, is connected, and is no cloud sandbox about to be torn
+    /// down ([`answered_after_archive`]): the node is told to archive the
+    /// thread after it, in order, and handed back, it is told the same. Any
+    /// other would wait for an answer that never comes: it is dropped now,
+    /// and the member told it may not have reached the thread.
+    pub(super) async fn discard_kept_archived(&mut self, thread: &ThreadId) {
+        let Some(kept) = self.kept.remove(thread) else { return };
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner());
+        let sandbox_bound = self.sandbox_links.as_ref().is_some_and(|links| links.binding(thread).is_some());
+        let mut late = Vec::new();
+        let mut unanswered = Vec::new();
+        let mut dropped = Vec::new();
+        for kept in kept {
+            let done = crate::orders::frame_id(&kept.order);
+            if kept.sent && is_durable_steer(&kept.order) {
+                let sent = sent_node_of(self.sent_on.get(&done), kept.node.as_ref());
+                if answered_after_archive(sent, runner.as_ref(), |node| self.outbox.connected(node), sandbox_bound) {
+                    unanswered.push(kept);
+                    continue;
+                }
+                self.sent_on.remove(&done);
+                self.steers.remove(&done);
+                self.orders.done(&done);
+                if let Some(steer) = Late::of(kept.order) {
+                    dropped.push(steer);
+                }
+                continue;
+            }
+            self.sent_on.remove(&done);
+            self.orders.done(&done);
+            if let (false, Some(steer)) = (kept.sent, Late::of(kept.order)) {
+                late.push(steer);
+            }
+        }
+        if !unanswered.is_empty() {
+            self.kept.insert(thread.clone(), unanswered);
+        }
+        // Those that went out first, as they came: they may have reached
+        // the thread, or not.
+        for steer in &dropped {
+            eprintln!("pill-hub: steer {} for thread {thread} was never answered before the thread was archived; it is let go", steer.id);
+        }
+        let ids = told_ids(&dropped);
+        if !ids.is_empty() {
+            let text = archived_unanswered_notice(thread, ids.len());
+            self.notice(text, format!("steer-archived-unanswered:{thread}:{}", ids.join("+")), Some(thread)).await;
+        }
+        if !late.is_empty() {
+            self.fold(thread, late).await;
+        }
+    }
+
+    /// Folded steers the record does not keep: run next in the thread's
+    /// carry-on (`again`), made for them where there is none, with the
+    /// channel, the sender and the files of the first that has them.
+    pub(super) async fn carry(&mut self, thread: &ThreadId, runs: Vec<FoldRun>, at: Millis) {
+        // A carry-on its node was handed already has gone: what is added to
+        // it would go with it when the node's answer takes it away. A fresh
+        // one takes these.
+        if self.again_handed(thread) {
+            self.again.remove(thread);
+        }
+        // Whose words it holds once these join it: those it held already,
+        // and each run's.
+        let mut senders = self.again.get(thread).map(|message| self.folded_in(thread, message)).unwrap_or_default();
+        for run in &runs {
+            senders.join_all(&run.folded);
+        }
+        let made = !self.again.contains_key(thread);
+        let message = self.again.entry(thread.clone()).or_insert_with(|| {
+            let first = runs.first();
+            let by = first.map(|run| run.by.clone()).unwrap_or(Actor::Hub);
+            let channel = first.map(|run| run.channel.clone()).unwrap_or_default();
+            let mut message = channel.message(&format!("{AGAIN}steer-{at}"), "", &by, at, Vec::new());
+            message.attachments.clear();
+            message
+        });
+        // Someone else's words in the hub's own: its summary says so, and
+        // whose words it holds is noted.
+        let id = message.id.clone();
+        let summary = if runs.iter().any(|run| run.others) { Some(RESUMED_WITH_QUEUED) } else { steered_of(&self.again_steered, thread, &id) };
+        steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders });
+        // Made from the first run, it keeps that run's parts while its
+        // words are that run's alone; anything else's words make them no
+        // longer tell it.
+        for (n, run) in runs.into_iter().enumerate() {
+            if !run.text.is_empty() {
+                message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
+                if (n > 0 || !made) && !message.via_parts.is_empty() {
+                    message.forget_channel_parts();
+                }
+            }
+            // Made from the first run, it is what that run was; anything
+            // joined after keeps it the hub's own block only when it was too.
+            if n > 0 || !made {
+                message.attached = pill_proto::joined_attached(message.attached, run.channel.attached);
+            }
+            merge_tags(&mut message.mentions, &run.mentions);
+            keep_routine(message, &run.channel);
+            message.attachments.extend(run.channel.attachments);
+            if matches!(run.by, Actor::Member { .. }) && !matches!(message.by, Actor::Member { .. }) && message.via.is_none() {
+                message.by = run.by;
+            }
+        }
+        if made {
+            self.want(thread).await;
+        }
+    }
+
+    /// Whether the thread's carry-on (`again`) was handed to its node
+    /// already: on this run of the hub, or written down as handed before
+    /// it went out (a hub restarted since, or one whose hand-over was let
+    /// go by the end of an earlier turn). False with none.
+    pub(super) fn again_handed(&self, thread: &ThreadId) -> bool {
+        let Some(again) = self.again.get(thread) else { return false };
+        let sent = self.transcripts.view(thread).map(|view| sent_parts(&view.sent).1.to_owned()).unwrap_or_default();
+        sent == again.id || self.handed.get(thread).is_some_and(|(_, _, sent, _)| *sent == again.id)
+    }
+}
+
+/// [`Runner::settle`]'s rule for one turn on the node that came back on
+/// connection `conn` saying `live`: cut when it is open there, not cut
+/// already, not among `live`, and not handed on that same connection
+/// (`handed`, [`Runner::handed`]): a turn handed after the node said what
+/// is live is never cut for not being among it. One handed on an earlier
+/// connection, or whose hand-off was let go, is cut.
+pub(super) fn cut_on_settle(view: &ThreadView, thread: &ThreadId, live: &[ThreadId], handed: Option<&(NodeId, u64, String, Option<String>)>, node: &NodeId, conn: u64) -> bool {
+    view.turn_open && view.cut_seq == 0 && !live.contains(thread) && !handed.is_some_and(|(to, on, _, _)| to == node && *on == conn)
+}

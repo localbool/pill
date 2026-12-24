@@ -1,0 +1,1557 @@
+//! Proton Pass (VS-2D): logins read and written through Proton's official
+//! `pass-cli`, on the hub, 24/7, with a vault-scoped personal access token.
+//!
+//! How a call runs:
+//! - **One session per call**: a fresh session folder (`0700`, wiped when
+//!   the call ends) named by `PROTON_PASS_SESSION_DIR`, its local key a
+//!   random one in the environment (`PROTON_PASS_KEY_PROVIDER=env`), so no
+//!   two sources (nor the hub's own keyring) ever share one; `pass-cli
+//!   login` with the token in `PROTON_PASS_PERSONAL_ACCESS_TOKEN`, and a
+//!   best-effort `pass-cli logout` at the end, so no server session outlives
+//!   the call.
+//! - **The token never on an argument list**: in the login run's
+//!   environment alone; every later run has it taken out. Values written go
+//!   on standard input (`item create login --from-template -`).
+//! - **Agent tokens**: `PROTON_PASS_AGENT_REASON` is set on every run, so an
+//!   agent's audited commands (view, create, update, trash) run too.
+//!
+//! What `pass-cli` (2.8) can and cannot do shapes the write-back:
+//! - A pull reads each vault's logins whole in one call (`item list
+//!   --show-secrets --output json`); an agent token, which may not, views
+//!   each login in turn (`item view --output json`). No revision is carried:
+//!   an item's revision is its keyed fingerprint ([`item_hash`]), what a
+//!   write-back checks upstream against. A login listed but then not read
+//!   (gone, or misread) leaves the pull never `complete`, so nothing live is
+//!   taken as deleted.
+//! - `item update` takes values only as `--field name=value` arguments, and
+//!   never edits a TOTP key. So a patch writes the title and added urls
+//!   alone; one that would change a username, password, TOTP key or note is
+//!   refused (`pass_cli_cannot_update_secret_fields`) before anything is
+//!   written, never put on an argument list. A url is only ever added by the
+//!   CLI: a patch removing one is refused (`pass_cli_cannot_remove_urls`).
+//! - A new login is created whole from a template on standard input. The
+//!   template has no note field, so a new login with a note is refused
+//!   (`pass_cli_cannot_write_notes`) before anything runs, never created
+//!   without it. Its fingerprint is read back from what upstream then holds;
+//!   a write that applied but could not be read back is still `Applied`
+//!   (with no fingerprint), never retried into a duplicate.
+//! - A delete moves the item to Proton Pass's trash (`item trash`),
+//!   recoverable there, never `item delete` (permanent).
+//!
+//! External ids are `<share_id>:<item_id>` (an item id is unique only
+//! within its share); a bare `<item_id>` is looked for in every vault.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::de::DeserializeOwned;
+use zeroize::{Zeroize, Zeroizing};
+
+use super::private_home::PrivateHome;
+use crate::cli::{CliOutput, CliSpec, CommandRunner, SystemCommandRunner};
+use crate::*;
+
+/// The CLI's name on the path.
+pub const PASS_CLI: &str = "pass-cli";
+/// Where `pass-cli login` reads a personal access token.
+pub const PAT_ENV: &str = "PROTON_PASS_PERSONAL_ACCESS_TOKEN";
+const SESSION_DIR_ENV: &str = "PROTON_PASS_SESSION_DIR";
+const KEY_PROVIDER_ENV: &str = "PROTON_PASS_KEY_PROVIDER";
+const ENCRYPTION_KEY_ENV: &str = "PROTON_PASS_ENCRYPTION_KEY";
+const AGENT_REASON_ENV: &str = "PROTON_PASS_AGENT_REASON";
+/// What an agent token's audit log says each run was for.
+const AGENT_REASON: &str = "Pill vault sync";
+/// Never inherited by a run: another session's token or extra password,
+/// or what would point it elsewhere (another environment, extra headers,
+/// a keyring, experimental features).
+const INHERITED_ENV: [&str; 8] = [
+    PAT_ENV,
+    "PROTON_PASS_EXTRA_PASSWORD",
+    "PROTON_PASS_EXTRA_PASSWORD_FILE",
+    "PROTON_PASS_ENVIRONMENT",
+    "PROTON_PASS_CLI_EXTRA_HEADERS",
+    "PROTON_PASS_LINUX_KEYRING",
+    "PROTON_PASS_EXPERIMENTAL_FEATURES",
+    "PROTON_PASS_APP_HEADER",
+];
+/// Set on every run (each read by `pass-cli` as present or not).
+const QUIET_ENV: [&str; 2] = ["PROTON_PASS_DISABLE_TELEMETRY", "PROTON_PASS_NO_UPDATE_CHECK"];
+
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(90);
+const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const LIST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A share whose policy hides its items' values: skipped, the pull then
+/// never `complete`.
+const HIDDEN_BY_POLICY: &str = "hidden_by_policy";
+/// `--show-secrets` refused to an agent token: each login viewed instead.
+const AGENT_SESSION: &str = "agent_session";
+/// A new login with a note (the create template has no note field).
+pub const NOTES_REFUSED: &str = "pass_cli_cannot_write_notes";
+/// A patch that would put a value on an argument list.
+pub const SECRET_UPDATE_REFUSED: &str = "pass_cli_cannot_update_secret_fields";
+/// A patch that removes a url (the CLI only adds them).
+pub const URL_REMOVAL_REFUSED: &str = "pass_cli_cannot_remove_urls";
+
+/// Proton Pass's adapter: `pass-cli` run by its runner.
+#[derive(Clone)]
+pub struct ProtonPassAdapter {
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl Default for ProtonPassAdapter {
+    /// The system's runner, as it comes: the hub's own secrets
+    /// ([`crate::cli::PILL_SECRET_ENV`]) taken out of every run.
+    fn default() -> ProtonPassAdapter {
+        ProtonPassAdapter { runner: Arc::new(SystemCommandRunner::default()) }
+    }
+}
+
+impl std::fmt::Debug for ProtonPassAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProtonPassAdapter").finish_non_exhaustive()
+    }
+}
+
+impl ProtonPassAdapter {
+    /// With `runner` (a test's script).
+    pub fn with_runner(runner: Arc<dyn CommandRunner>) -> ProtonPassAdapter {
+        ProtonPassAdapter { runner }
+    }
+
+    async fn pull_in(&self, session: &Session<'_>, req: &PullRequest) -> Result<PullBatch, SyncError> {
+        let vaults = session.vaults().await?;
+        let mut chosen: Vec<&VaultEntry> = match setting(&req.settings, "vault") {
+            Some(wanted) => vec![pick_vault(&vaults, wanted).ok_or_else(|| SyncError::Invalid("unknown_vault".into()))?],
+            None => vaults.iter().collect(),
+        };
+        if !req.scope.vaults.is_empty() {
+            chosen.retain(|vault| req.scope.vaults.iter().any(|name| name.trim().eq_ignore_ascii_case(vault.name.trim())));
+        }
+        let mut items = Vec::new();
+        let mut complete = true;
+        // An agent token may not list values: once refused, every vault is
+        // read item by item.
+        let mut agent = false;
+        let take = |view: ViewItem, items: &mut Vec<ExternalItem>| {
+            if let Some(item) = to_external(view, &vaults, &req.secrets.salt) {
+                if scope_takes(&req.scope, &item) {
+                    items.push(item);
+                }
+            }
+        };
+        for vault in chosen {
+            if !agent {
+                match session.list_logins_whole(&vault.share_id).await {
+                    Ok(views) => {
+                        for view in views {
+                            take(view, &mut items);
+                        }
+                        continue;
+                    }
+                    Err(SyncError::Provider(code)) if code == AGENT_SESSION => agent = true,
+                    Err(SyncError::Provider(code)) if code == HIDDEN_BY_POLICY => {
+                        complete = false;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            for summary in session.list_logins(&vault.share_id).await? {
+                let share_id = if summary.share_id.trim().is_empty() { vault.share_id.as_str() } else { summary.share_id.trim() };
+                match session.view(share_id, summary.id.trim()).await {
+                    Ok(view) => take(view, &mut items),
+                    // Listed but not read (gone since, or misread): left
+                    // out, and never taken as deleted.
+                    Err(SyncError::NotFound) => complete = false,
+                    Err(SyncError::Provider(code)) if code == HIDDEN_BY_POLICY => {
+                        complete = false;
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        Ok(PullBatch { items, complete, truncated: false })
+    }
+
+    /// The item an external id names: its share, its id and what upstream
+    /// holds. A bare item id is looked for in every vault.
+    async fn locate(&self, session: &Session<'_>, vaults: &[VaultEntry], external_id: &str) -> Result<(String, String, ViewItem), SyncError> {
+        let external_id = external_id.trim();
+        if external_id.is_empty() {
+            return Err(SyncError::Invalid("empty_external_id".into()));
+        }
+        if let Some((share_id, item_id)) = external_id.split_once(':') {
+            let (share_id, item_id) = (share_id.trim(), item_id.trim());
+            if share_id.is_empty() || item_id.is_empty() {
+                return Err(SyncError::Invalid("bad_external_id".into()));
+            }
+            let view = session.view(share_id, item_id).await?;
+            return Ok((share_id.to_owned(), item_id.to_owned(), view));
+        }
+        for vault in vaults {
+            match session.view(&vault.share_id, external_id).await {
+                Ok(view) => return Ok((vault.share_id.clone(), external_id.to_owned(), view)),
+                Err(SyncError::NotFound) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(SyncError::NotFound)
+    }
+
+    async fn jit_in(&self, session: &Session<'_>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
+        let vaults = session.vaults().await?;
+        let (_, _, view) = self.locate(session, &vaults, &req.external_id).await?;
+        let item = to_external(view, &vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
+        Ok(Zeroizing::new(item))
+    }
+
+    async fn push_in(&self, session: &Session<'_>, req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        let vaults = session.vaults().await?;
+        match req.op {
+            WritebackOp::Delete => self.delete_in(session, &vaults, req).await,
+            WritebackOp::Upsert if req.item.external_id.trim().is_empty() => self.create_in(session, &vaults, req).await,
+            WritebackOp::Upsert => self.update_in(session, &vaults, req).await,
+        }
+    }
+
+    async fn create_in(&self, session: &Session<'_>, vaults: &[VaultEntry], req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        let item = &req.item;
+        let title = item.label.trim();
+        if title.is_empty() {
+            return Err(SyncError::Invalid("empty_label".into()));
+        }
+        let share_id = target_share(vaults, req)?;
+        let totp = item.totp_uri.as_deref().and_then(|uri| normalize_totp(uri, title)).map(Zeroizing::new);
+        let urls = dedup_urls(&item.urls);
+        let template = LoginTemplate {
+            title,
+            username: non_empty(item.username.trim()),
+            email: None,
+            password: non_empty(&item.password),
+            totp_uri: totp.as_deref().map(String::as_str),
+            urls: urls.iter().map(String::as_str).collect(),
+            extra_fields: Vec::new(),
+        };
+        let input = Zeroizing::new(serde_json::to_vec(&template).map_err(|_| SyncError::Invalid("unwritable_item".into()))?);
+        drop(template);
+        let out = session.run(session.spec(["item", "create", "login", "--share-id", share_id.as_str(), "--from-template", "-"], CALL_TIMEOUT).stdin(input), Stage::Write).await?;
+        let item_id = created_id(&out)?;
+        Ok(self.applied(session, vaults, &share_id, &item_id, &req.secrets.salt).await)
+    }
+
+    async fn update_in(&self, session: &Session<'_>, vaults: &[VaultEntry], req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        let (share_id, item_id, view) = self.locate(session, vaults, &req.item.external_id).await?;
+        let upstream = to_external(view, vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
+        if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
+            return Ok(PushOutcome::Conflict { upstream });
+        }
+        let fields = patch_fields(&upstream, &req.item, &req.changed)?;
+        if fields.is_empty() {
+            return Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: upstream.external_hash.clone(), updated_at: upstream.external_updated_at });
+        }
+        let mut args = vec!["item".to_owned(), "update".into(), "--share-id".into(), share_id.clone(), "--item-id".into(), item_id.clone()];
+        for field in fields {
+            args.push("--field".into());
+            args.push(field);
+        }
+        session.run(session.spec(args, CALL_TIMEOUT), Stage::Write).await?;
+        Ok(self.applied(session, vaults, &share_id, &item_id, &req.secrets.salt).await)
+    }
+
+    async fn delete_in(&self, session: &Session<'_>, vaults: &[VaultEntry], req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        if req.item.external_id.trim().is_empty() {
+            return Err(SyncError::Invalid("empty_external_id".into()));
+        }
+        let (share_id, item_id, view) = match self.locate(session, vaults, &req.item.external_id).await {
+            Ok(found) => found,
+            // Already gone upstream: nothing left to delete.
+            Err(SyncError::NotFound) => return Ok(PushOutcome::Applied { external_id: req.item.external_id.trim().to_owned(), new_hash: String::new(), updated_at: None }),
+            Err(err) => return Err(err),
+        };
+        let upstream = to_external(view, vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
+        if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
+            return Ok(PushOutcome::Conflict { upstream });
+        }
+        session.run(session.spec(["item", "trash", "--share-id", share_id.as_str(), "--item-id", item_id.as_str()], CALL_TIMEOUT), Stage::Write).await?;
+        Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: String::new(), updated_at: None })
+    }
+
+    /// A write applied: what upstream now holds, read back. One that cannot
+    /// be read back (a timeout, a rate limit) is applied all the same, with
+    /// no fingerprint: an error would have it retried (a second login
+    /// created, a patch taken for a conflict).
+    async fn applied(&self, session: &Session<'_>, vaults: &[VaultEntry], share_id: &str, item_id: &str, salt: &[u8]) -> PushOutcome {
+        let unread = || PushOutcome::Applied { external_id: format!("{share_id}:{item_id}"), new_hash: String::new(), updated_at: None };
+        let Ok(view) = session.view(share_id, item_id).await else { return unread() };
+        match to_external(view, vaults, salt) {
+            Some(written) => PushOutcome::Applied { external_id: written.external_id.clone(), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at },
+            None => unread(),
+        }
+    }
+}
+
+#[async_trait]
+impl VaultSyncAdapter for ProtonPassAdapter {
+    fn provider(&self) -> VaultProvider {
+        VaultProvider::ProtonPass
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities { supports_writeback: true, supports_jit: true, supports_hub_cloud: true, supports_machine_local: false, default_locality: SyncLocality::Hub }
+    }
+
+    async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
+        let caps = self.capabilities();
+        let probe = |state: ProbeState, detail: Option<&str>| ProviderProbe { provider: VaultProvider::ProtonPass, state, detail: detail.map(str::to_owned), supports_writeback: caps.supports_writeback, node: None };
+        // A hub-only manager: on a machine (or in its sandbox) it never runs.
+        if !ctx.on_hub {
+            return probe(ProbeState::Unavailable, None);
+        }
+        match self.runner.which(PASS_CLI) {
+            Some(_) => probe(ProbeState::Ready, None),
+            None => probe(ProbeState::Missing, Some("pass_cli_missing")),
+        }
+    }
+
+    async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
+        let token = personal_access_token(&req.secrets)?;
+        let session = Session::open(self.runner.as_ref(), &token).await?;
+        drop(token);
+        let result = self.pull_in(&session, req).await;
+        session.close().await;
+        result
+    }
+
+    async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        refuse_unwritable(req)?;
+        let token = personal_access_token(&req.secrets)?;
+        let session = Session::open(self.runner.as_ref(), &token).await?;
+        drop(token);
+        let result = self.push_in(&session, req).await;
+        session.close().await;
+        result
+    }
+
+    async fn jit_fetch(&self, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
+        let token = personal_access_token(&req.secrets)?;
+        let session = Session::open(self.runner.as_ref(), &token).await?;
+        drop(token);
+        let result = self.jit_in(&session, req).await;
+        session.close().await;
+        result
+    }
+}
+
+/// What no `pass-cli` run could write, refused before any runs: a new
+/// login with a note (the create template has none) or without a title.
+fn refuse_unwritable(req: &PushRequest) -> Result<(), SyncError> {
+    let creating = req.op == WritebackOp::Upsert && req.item.external_id.trim().is_empty();
+    if creating && req.item.notes.as_deref().is_some_and(|notes| !notes.trim().is_empty()) {
+        return Err(SyncError::Invalid(NOTES_REFUSED.into()));
+    }
+    if creating && req.item.label.trim().is_empty() {
+        return Err(SyncError::Invalid("empty_label".into()));
+    }
+    Ok(())
+}
+
+/// The source's personal access token: the credential as it is, or a JSON
+/// object's `pat`, `token`, `access_token` or `personal_access_token`; a
+/// `PROTON_PASS_PERSONAL_ACCESS_TOKEN=` prefix (as `pass-cli agent create`
+/// prints it) taken off. None, or one that cannot be a token: refused.
+pub(crate) fn personal_access_token(secrets: &SourceSecrets) -> Result<Zeroizing<String>, SyncError> {
+    let raw = secrets.credential.as_ref().ok_or(SyncError::BadCredential)?;
+    let raw = raw.trim();
+    let token: Zeroizing<String> = if raw.starts_with('{') {
+        let mut json: CredentialJson = serde_json::from_str(raw).map_err(|_| SyncError::BadCredential)?;
+        let found = [&mut json.pat, &mut json.token, &mut json.access_token, &mut json.personal_access_token].into_iter().find_map(|value| value.take().filter(|v| !v.trim().is_empty()));
+        Zeroizing::new(found.ok_or(SyncError::BadCredential)?)
+    } else {
+        Zeroizing::new(raw.to_owned())
+    };
+    let bare = token.trim();
+    let bare = bare.strip_prefix(PAT_ENV).and_then(|rest| rest.strip_prefix('=')).unwrap_or(bare).trim();
+    if bare.is_empty() || bare.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(SyncError::BadCredential);
+    }
+    Ok(Zeroizing::new(bare.to_owned()))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct CredentialJson {
+    #[serde(default)]
+    pat: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    personal_access_token: Option<String>,
+}
+
+impl Drop for CredentialJson {
+    fn drop(&mut self) {
+        for value in [&mut self.pat, &mut self.token, &mut self.access_token, &mut self.personal_access_token].into_iter().flatten() {
+            value.zeroize();
+        }
+    }
+}
+
+/// Where a failed run was: what its error is read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Login,
+    Read,
+    Write,
+}
+
+/// A failed run's fixed error, read from what it printed (never carried).
+fn classify(out: &CliOutput, stage: Stage) -> SyncError {
+    let mut text = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&out.stdout).to_ascii_lowercase());
+    // Phrases anywhere; short codes only as whole words, so an id in the
+    // message (base64, `ab401Xy`) is never read as one.
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    let word = |words: &[&str]| words.iter().any(|w| has_word(&text, w));
+    let err = if word(&["429"]) || has(&["too many requests", "rate limit", "rate-limit"]) {
+        SyncError::Provider("rate_limited".into())
+    } else if has(&["not allowed with an agent session"]) {
+        SyncError::Provider(AGENT_SESSION.into())
+    } else if has(&["not included in your current plan", "not allowed to use the cli"]) {
+        SyncError::Unavailable("this Proton plan has no CLI access".into())
+    } else if has(&["not allowed by policy"]) {
+        SyncError::Provider(HIDDEN_BY_POLICY.into())
+    } else if has(&["timed out", "timeout"]) {
+        SyncError::TimedOut
+    } else if word(&["2fa"]) || has(&["session has been invalidated", "there is no session", "not logged in", "session lock", "extra password", "two-factor"]) {
+        SyncError::Locked
+    } else if word(&["401", "403"]) || has(&["personal access token", "access token", "unauthorized", "unauthorised", "expired", "revoked", "invalid token", "invalid credentials"]) {
+        SyncError::BadCredential
+    } else if stage != Stage::Login && has(&["item not found", "item does not exist", "no item found"]) {
+        // Only what names an item as missing: a delete takes it as done.
+        SyncError::NotFound
+    } else if word(&["dns"]) || has(&["network", "connection refused", "connection reset", "unreachable"]) {
+        SyncError::Provider("network_error".into())
+    } else if stage == Stage::Login {
+        SyncError::BadCredential
+    } else {
+        SyncError::Provider("pass_cli_failed".into())
+    };
+    text.zeroize();
+    err
+}
+
+/// Whether `word` is in `text` with no letter or digit either side.
+fn has_word(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(word).any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(at + word.len()).copied();
+        !before.is_some_and(|b| b.is_ascii_alphanumeric()) && !after.is_some_and(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// A call's own session folder.
+fn session_dir() -> Result<PrivateHome, SyncError> {
+    PrivateHome::new(&std::env::temp_dir(), "pill-proton-pass").map_err(|_| SyncError::Provider("session_dir_failed".into()))
+}
+
+/// 32 random bytes as hex: the session's local key. From the system's
+/// random source, else from per-process random hasher keys and the clock.
+fn random_key() -> Zeroizing<String> {
+    use sha2::{Digest, Sha256};
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    let from_os = std::fs::File::open("/dev/urandom").and_then(|mut file| std::io::Read::read_exact(&mut file, &mut bytes[..])).is_ok();
+    if !from_os {
+        use std::hash::{BuildHasher, Hasher};
+        let mut seed = Sha256::new();
+        for n in 0..8u64 {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(n);
+            seed.update(hasher.finish().to_le_bytes());
+        }
+        seed.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default().to_le_bytes());
+        seed.update(std::process::id().to_le_bytes());
+        bytes.copy_from_slice(&seed.finalize());
+    }
+    let mut hex = Zeroizing::new(String::with_capacity(64));
+    for byte in bytes.iter() {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// One logged-in `pass-cli` session, for one call.
+struct Session<'r> {
+    runner: &'r dyn CommandRunner,
+    dir: PrivateHome,
+    key: Zeroizing<String>,
+}
+
+impl<'r> Session<'r> {
+    /// Logs in with `token` (in the login run's environment alone).
+    async fn open(runner: &'r dyn CommandRunner, token: &Zeroizing<String>) -> Result<Session<'r>, SyncError> {
+        let session = Session { runner, dir: session_dir()?, key: random_key() };
+        let mut login = session.spec(["login"], LOGIN_TIMEOUT);
+        login.env_remove.retain(|key| key != PAT_ENV);
+        let login = login.env(PAT_ENV, token.clone());
+        session.run(login, Stage::Login).await?;
+        Ok(session)
+    }
+
+    /// `pass-cli` with `args`, in this session.
+    fn spec<I, S>(&self, args: I, timeout: Duration) -> CliSpec
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut spec = CliSpec::new(PASS_CLI, args)
+            .env(SESSION_DIR_ENV, Zeroizing::new(self.dir.path.to_string_lossy().into_owned()))
+            .env(KEY_PROVIDER_ENV, Zeroizing::new("env".into()))
+            .env(ENCRYPTION_KEY_ENV, self.key.clone())
+            .env(AGENT_REASON_ENV, Zeroizing::new(AGENT_REASON.into()))
+            .timeout(timeout);
+        for key in QUIET_ENV {
+            spec = spec.env(key, Zeroizing::new("1".into()));
+        }
+        for key in INHERITED_ENV {
+            spec = spec.env_remove(key);
+        }
+        spec
+    }
+
+    async fn run(&self, spec: CliSpec, stage: Stage) -> Result<CliOutput, SyncError> {
+        let out = self.runner.run(&spec).await.map_err(SyncError::from)?;
+        if !out.success() {
+            return Err(classify(&out, stage));
+        }
+        Ok(out)
+    }
+
+    async fn json<T: DeserializeOwned>(&self, spec: CliSpec) -> Result<T, SyncError> {
+        self.run(spec, Stage::Read).await?.stdout_json()
+    }
+
+    async fn vaults(&self) -> Result<Vec<VaultEntry>, SyncError> {
+        let list: VaultList = self.json(self.spec(["vault", "list", "--output", "json"], LIST_TIMEOUT)).await?;
+        Ok(list.vaults.into_iter().filter(|vault| !vault.share_id.trim().is_empty()).collect())
+    }
+
+    /// A vault's active logins, values and all, in one run.
+    async fn list_logins_whole(&self, share_id: &str) -> Result<Vec<ViewItem>, SyncError> {
+        let list: WholeList = self.json(self.spec(["item", "list", "--share-id", share_id, "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"], LIST_TIMEOUT)).await?;
+        Ok(list.items)
+    }
+
+    async fn list_logins(&self, share_id: &str) -> Result<Vec<ItemSummary>, SyncError> {
+        let list: ItemList = self.json(self.spec(["item", "list", "--share-id", share_id, "--filter-type", "login", "--filter-state", "active", "--output", "json"], LIST_TIMEOUT)).await?;
+        Ok(list.items.into_iter().filter(|item| !item.id.trim().is_empty() && item.item_type.as_deref().is_none_or(|kind| kind.eq_ignore_ascii_case("login"))).collect())
+    }
+
+    async fn view(&self, share_id: &str, item_id: &str) -> Result<ViewItem, SyncError> {
+        let view: ViewOutput = self.json(self.spec(["item", "view", "--share-id", share_id, "--item-id", item_id, "--output", "json"], CALL_TIMEOUT)).await?;
+        Ok(view.item)
+    }
+
+    /// Ends the server's session (best effort); the folder goes with it.
+    async fn close(self) {
+        let _ = self.runner.run(&self.spec(["logout"], CALL_TIMEOUT)).await;
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct VaultList {
+    #[serde(default)]
+    vaults: Vec<VaultEntry>,
+}
+
+#[derive(serde::Deserialize, Default, Clone, Debug)]
+struct VaultEntry {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    share_id: String,
+    #[serde(default)]
+    vault_id: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ItemList {
+    #[serde(default)]
+    items: Vec<ItemSummary>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ItemSummary {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    share_id: String,
+    #[serde(default)]
+    item_type: Option<String>,
+}
+
+/// `item list --show-secrets --output json`: every item whole.
+#[derive(serde::Deserialize)]
+struct WholeList {
+    #[serde(default)]
+    items: Vec<ViewItem>,
+}
+
+/// `item view --output json`: `{"item": {...}, "attachments": [...]}`.
+#[derive(serde::Deserialize)]
+struct ViewOutput {
+    item: ViewItem,
+}
+
+#[derive(serde::Deserialize)]
+struct ViewItem {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    share_id: String,
+    #[serde(default)]
+    vault_id: String,
+    content: ItemData,
+    #[serde(default)]
+    modify_time: Option<String>,
+}
+
+/// An item's content; its note wiped when it goes.
+#[derive(serde::Deserialize, Default)]
+struct ItemData {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    content: TypedContent,
+}
+
+impl Drop for ItemData {
+    fn drop(&mut self) {
+        self.note.zeroize();
+    }
+}
+
+/// The type-tagged content (`{"Login": {...}}`): only a login is read.
+#[derive(serde::Deserialize, Default)]
+struct TypedContent {
+    #[serde(default, rename = "Login", alias = "login")]
+    login: Option<LoginContent>,
+}
+
+/// A login's fields; every value wiped when it goes. Passkeys and the
+/// rest are never read.
+#[derive(serde::Deserialize, Default)]
+struct LoginContent {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    totp_uri: String,
+    #[serde(default)]
+    autofill_urls: Vec<AutofillUrl>,
+}
+
+impl Drop for LoginContent {
+    fn drop(&mut self) {
+        self.email.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+        self.totp_uri.zeroize();
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AutofillUrl {
+    #[serde(default)]
+    url: String,
+}
+
+/// A login template for `item create login --from-template -`.
+#[derive(serde::Serialize)]
+struct LoginTemplate<'a> {
+    title: &'a str,
+    username: Option<&'a str>,
+    email: Option<&'a str>,
+    password: Option<&'a str>,
+    totp_uri: Option<&'a str>,
+    urls: Vec<&'a str>,
+    extra_fields: Vec<serde_json::Value>,
+}
+
+fn non_empty(text: &str) -> Option<&str> {
+    (!text.is_empty()).then_some(text)
+}
+
+fn setting<'a>(settings: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    settings.get(key).map(|value| value.trim()).filter(|value| !value.is_empty())
+}
+
+/// A vault by its share id, else by its name (case aside).
+fn pick_vault<'v>(vaults: &'v [VaultEntry], wanted: &str) -> Option<&'v VaultEntry> {
+    let wanted = wanted.trim();
+    vaults.iter().find(|vault| vault.share_id == wanted).or_else(|| vaults.iter().find(|vault| vault.name.trim().eq_ignore_ascii_case(wanted)))
+}
+
+/// Where a new login goes: the item's vault, else the source's `vault`
+/// setting, else the token's one vault. One named and not found: refused.
+fn target_share(vaults: &[VaultEntry], req: &PushRequest) -> Result<String, SyncError> {
+    let unknown = || SyncError::Invalid("unknown_vault".into());
+    if let Some(wanted) = req.item.vault.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        return pick_vault(vaults, wanted).map(|vault| vault.share_id.clone()).ok_or_else(unknown);
+    }
+    if let Some(wanted) = setting(&req.settings, "vault") {
+        return pick_vault(vaults, wanted).map(|vault| vault.share_id.clone()).ok_or_else(unknown);
+    }
+    match vaults {
+        [only] => Ok(only.share_id.clone()),
+        _ => Err(SyncError::Invalid("no_target_vault".into())),
+    }
+}
+
+/// The id `item create` printed: its first line.
+fn created_id(out: &CliOutput) -> Result<String, SyncError> {
+    let id = out.stdout_str().and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty())).unwrap_or_default();
+    if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_whitespace() || c == ':') {
+        return Err(SyncError::Provider("unreadable_output".into()));
+    }
+    Ok(id.to_owned())
+}
+
+/// Urls trimmed, empty ones left out, each once (as normalized).
+fn dedup_urls(urls: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    urls.iter().map(|url| url.trim()).filter(|url| !url.is_empty() && seen.insert(url_key(url))).map(str::to_owned).collect()
+}
+
+fn url_key(url: &str) -> String {
+    normalize_url(url).unwrap_or_else(|| url.trim().to_owned())
+}
+
+/// A TOTP key as an `otpauth://` URI: one already is, trimmed; a bare
+/// base32 secret (spaces and dashes aside) becomes one under `label`.
+pub(crate) fn normalize_totp(raw: &str, label: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.len() >= 10 && raw.is_char_boundary(10) && raw[..10].eq_ignore_ascii_case("otpauth://") {
+        return Some(raw.to_owned());
+    }
+    let mut secret: String = raw.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect();
+    if secret.is_empty() || !secret.chars().all(|c| matches!(c, 'A'..='Z' | '2'..='7' | '=')) {
+        secret.zeroize();
+        return Some(raw.to_owned());
+    }
+    let label = if label.trim().is_empty() { "Proton Pass" } else { label.trim() };
+    let uri = format!("otpauth://totp/{}?secret={}", percent_encode(label), secret.trim_end_matches('='));
+    secret.zeroize();
+    Some(uri)
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A civil `modify_time` (`2026-03-04T05:06:07[.fff]`), read as UTC, in
+/// milliseconds since the epoch.
+pub(crate) fn civil_millis(text: &str) -> Option<pill_proto::Millis> {
+    let text = text.trim().trim_end_matches('Z');
+    let (date, time) = text.split_once(['T', ' '])?;
+    let mut date = date.splitn(3, '-');
+    let (year, month, day): (i64, i64, i64) = (date.next()?.parse().ok()?, date.next()?.parse().ok()?, date.next()?.parse().ok()?);
+    let (clock, fraction) = time.split_once('.').unwrap_or((time, ""));
+    let mut clock = clock.splitn(3, ':');
+    let (hour, minute, second): (i64, i64, i64) = (clock.next()?.parse().ok()?, clock.next()?.parse().ok()?, clock.next().unwrap_or("0").parse().ok()?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let millis: i64 = if fraction.is_empty() {
+        0
+    } else {
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        format!("{:0<3}", &fraction[..fraction.len().min(3)]).parse().ok()?
+    };
+    // Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total = ((days * 24 + hour) * 60 + minute) * 60 + second;
+    total.checked_mul(1000)?.checked_add(millis)
+}
+
+/// A viewed login as Pill keeps it: `<share_id>:<item_id>`, its vault's
+/// name, its urls (both lists, each once), its TOTP key as a URI and its
+/// keyed fingerprint. Not a login: none.
+fn to_external(mut view: ViewItem, vaults: &[VaultEntry], salt: &[u8]) -> Option<ExternalItem> {
+    let item_id = view.id.trim().to_owned();
+    if item_id.is_empty() {
+        return None;
+    }
+    let share_id = view.share_id.trim().to_owned();
+    let vault = vaults.iter().find(|vault| !share_id.is_empty() && vault.share_id == share_id).or_else(|| vaults.iter().find(|vault| !view.vault_id.is_empty() && vault.vault_id == view.vault_id)).map(|vault| vault.name.clone());
+    let title = view.content.title.trim().to_owned();
+    let note = std::mem::take(&mut view.content.note);
+    let modify_time = view.modify_time.take();
+    let login = view.content.content.login.as_mut()?;
+    let external_id = if share_id.is_empty() { item_id } else { format!("{share_id}:{item_id}") };
+    let mut item = ExternalItem::new(external_id, title);
+    item.vault = vault;
+    // Copied trimmed: the originals are wiped with the login.
+    item.username = if login.username.trim().is_empty() { login.email.trim().to_owned() } else { login.username.trim().to_owned() };
+    item.password = std::mem::take(&mut login.password);
+    let mut urls: Vec<String> = std::mem::take(&mut login.urls);
+    urls.extend(login.autofill_urls.drain(..).map(|autofill| autofill.url));
+    item.urls = dedup_urls(&urls);
+    item.totp_uri = normalize_totp(&login.totp_uri, &item.label);
+    item.notes = (!note.is_empty()).then_some(note);
+    item.kind = if item.password.is_empty() && item.totp_uri.is_some() { pill_proto::vault::SecretKind::Totp } else { pill_proto::vault::SecretKind::Password };
+    item.external_updated_at = modify_time.as_deref().and_then(civil_millis);
+    item.external_hash = item_hash(salt, &item);
+    Some(item)
+}
+
+/// The `--field` arguments a patch writes: the title and urls added, each
+/// only where it differs from upstream. A value that differs where the CLI
+/// would need it on an argument list (username, password, TOTP key, note),
+/// or a url removed, refuses the whole patch before anything is written.
+fn patch_fields(upstream: &ExternalItem, want: &ExternalItem, changed: &BTreeSet<pill_proto::vault::ItemField>) -> Result<Vec<String>, SyncError> {
+    use pill_proto::vault::ItemField;
+    let mut fields = Vec::new();
+    let mut secret_changed = false;
+    for field in changed {
+        match field {
+            ItemField::Label => {
+                let label = want.label.trim();
+                if label.is_empty() {
+                    return Err(SyncError::Invalid("empty_label".into()));
+                }
+                if label != upstream.label.trim() {
+                    fields.push(format!("title={label}"));
+                }
+            }
+            ItemField::Urls => {
+                let have: BTreeSet<String> = upstream.urls.iter().map(|url| url_key(url)).collect();
+                let wanted = dedup_urls(&want.urls);
+                let wanted_keys: BTreeSet<String> = wanted.iter().map(|url| url_key(url)).collect();
+                if !have.is_subset(&wanted_keys) {
+                    return Err(SyncError::Invalid(URL_REMOVAL_REFUSED.into()));
+                }
+                let added: Vec<&String> = wanted.iter().filter(|url| !have.contains(&url_key(url))).collect();
+                if added.iter().any(|url| url.contains(',')) {
+                    return Err(SyncError::Invalid("url_with_comma".into()));
+                }
+                if !added.is_empty() {
+                    fields.push(format!("urls={}", added.iter().map(|url| url.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+            }
+            ItemField::Username => secret_changed |= want.username.trim() != upstream.username.trim(),
+            ItemField::Password => secret_changed |= want.password != upstream.password,
+            ItemField::TotpUri => {
+                let wanted = want.totp_uri.as_deref().and_then(|uri| normalize_totp(uri, &upstream.label)).map(Zeroizing::new);
+                secret_changed |= wanted.as_deref().map(String::as_str) != upstream.totp_uri.as_deref();
+            }
+            ItemField::Notes => secret_changed |= want.notes.as_deref().unwrap_or_default() != upstream.notes.as_deref().unwrap_or_default(),
+            _ => {}
+        }
+    }
+    if secret_changed {
+        return Err(SyncError::Invalid(SECRET_UPDATE_REFUSED.into()));
+    }
+    Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{CliError, MockCommandRunner};
+    use pill_proto::vault::ItemField;
+    use serde_json::json;
+
+    const PAT: &str = "pst_abcDEF123::TOKENKEYsecret";
+    const PASSWORD: &str = "correct-horse-battery";
+    const SALT: &[u8] = b"source-salt";
+    const WORK: &str = "shareWork==";
+    const PERSONAL: &str = "sharePersonal==";
+
+    fn secrets() -> SourceSecrets {
+        SourceSecrets { salt: Zeroizing::new(SALT.to_vec()), credential: Some(Zeroizing::new(PAT.into())) }
+    }
+
+    fn adapter(mock: &Arc<MockCommandRunner>) -> ProtonPassAdapter {
+        ProtonPassAdapter::with_runner(mock.clone())
+    }
+
+    fn failed(stderr: &str) -> Result<CliOutput, CliError> {
+        Ok(CliOutput { status: 1, stdout: Zeroizing::new(Vec::new()), stderr: Zeroizing::new(stderr.as_bytes().to_vec()), truncated: false })
+    }
+
+    fn vaults_json() -> String {
+        json!({"vaults": [
+            {"name": "Work", "vault_id": "vWork", "share_id": WORK},
+            {"name": "Personal", "vault_id": "vPersonal", "share_id": PERSONAL},
+        ]})
+        .to_string()
+    }
+
+    fn list_json(share: &str, ids: &[&str]) -> String {
+        let items: Vec<serde_json::Value> = ids.iter().map(|id| json!({"id": id, "share_id": share, "vault_id": "v", "state": "Active", "flags": [], "create_time": "2026-01-01T00:00:00", "modify_time": "2026-01-01T00:00:00", "title": "t", "item_type": "login"})).collect();
+        json!({"items": items, "folders": []}).to_string()
+    }
+
+    struct Login<'a> {
+        share: &'a str,
+        id: &'a str,
+        title: &'a str,
+        username: &'a str,
+        email: &'a str,
+        password: &'a str,
+        urls: &'a [&'a str],
+        autofill: &'a [&'a str],
+        totp: &'a str,
+        note: &'a str,
+    }
+
+    impl Default for Login<'_> {
+        fn default() -> Self {
+            Login { share: WORK, id: "itemA", title: "GitHub", username: "alice", email: "", password: PASSWORD, urls: &[], autofill: &["https://github.com/login"], totp: "", note: "" }
+        }
+    }
+
+    fn item_value(login: &Login<'_>) -> serde_json::Value {
+        json!({
+            "id": login.id,
+            "share_id": login.share,
+            "vault_id": "v",
+            "content": {
+                "title": login.title,
+                "note": login.note,
+                "item_uuid": "u",
+                "content": {"Login": {
+                    "email": login.email,
+                    "username": login.username,
+                    "password": login.password,
+                    "urls": login.urls,
+                    "totp_uri": login.totp,
+                    "passkeys": [{"key_id": "pk", "content": [1, 2, 3]}],
+                    "autofill_urls": login.autofill.iter().map(|url| json!({"url": url, "mode": "Default"})).collect::<Vec<_>>(),
+                }},
+                "extra_fields": [{"name": "Recovery", "content": {"Hidden": "keep-me"}}],
+                "platform_specific": null,
+                "custom_icon": null,
+            },
+            "state": "Active",
+            "flags": [],
+            "create_time": "2026-01-01T00:00:00",
+            "modify_time": "2026-03-04T05:06:07.250",
+            "last_use_time": null,
+            "pinned": false,
+        })
+    }
+
+    fn view_json(login: &Login<'_>) -> String {
+        json!({"item": item_value(login), "attachments": []}).to_string()
+    }
+
+    fn note_value() -> serde_json::Value {
+        json!({"id": "n1", "share_id": WORK, "vault_id": "v", "content": {"title": "A note", "note": "text", "item_uuid": "u", "content": {"Note": null}, "extra_fields": []}, "state": "Active", "flags": [], "create_time": "2026-01-01T00:00:00", "modify_time": "2026-01-01T00:00:00"})
+    }
+
+    /// `item list --show-secrets --output json`.
+    fn whole_json(items: Vec<serde_json::Value>) -> String {
+        json!({"items": items, "folders": []}).to_string()
+    }
+
+    fn whole_args(share: &str) -> Vec<String> {
+        ["item", "list", "--share-id", share, "--filter-type", "login", "--filter-state", "active", "--output", "json", "--show-secrets"].map(str::to_owned).to_vec()
+    }
+
+    const AGENT_REFUSED: &str = "Error: --show-secrets is not allowed with an agent session";
+
+    /// Every run's guarantees: the token and password never on an
+    /// argument list, the token only in the login run's environment, every
+    /// run in its own session with its own key.
+    fn assert_hygiene(mock: &MockCommandRunner) {
+        mock.assert_never_in_args(PAT);
+        mock.assert_never_in_args(PASSWORD);
+        for (n, run) in mock.runs().iter().enumerate() {
+            assert_eq!(run.program, PASS_CLI);
+            for key in [SESSION_DIR_ENV, KEY_PROVIDER_ENV, ENCRYPTION_KEY_ENV, AGENT_REASON_ENV].into_iter().chain(QUIET_ENV) {
+                assert!(run.env_keys.iter().any(|k| k == key), "run {n} lacks {key}");
+            }
+            let is_login = run.args == ["login"];
+            assert_eq!(run.env_keys.iter().any(|k| k == PAT_ENV), is_login, "the token only in the login run's environment (run {n}: {:?})", run.args);
+        }
+    }
+
+    fn pull_req(scope: VaultSourceScope, settings: &[(&str, &str)]) -> PullRequest {
+        PullRequest { source_id: "vs_pp".into(), scope, secrets: secrets(), settings: settings.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Default::default() }
+    }
+
+    fn push_req(op: WritebackOp, item: ExternalItem, base: Option<String>, changed: &[ItemField]) -> PushRequest {
+        PushRequest { source_id: "vs_pp".into(), op, item, base_revision: base, changed: changed.iter().copied().collect(), secrets: secrets(), settings: BTreeMap::new() }
+    }
+
+    fn upstream(login: &Login<'_>) -> ExternalItem {
+        let view: ViewOutput = serde_json::from_str(&view_json(login)).unwrap();
+        let vaults: VaultList = serde_json::from_str(&vaults_json()).unwrap();
+        to_external(view.item, &vaults.vaults, SALT).unwrap()
+    }
+
+    #[test]
+    fn the_default_adapter_builds_and_says_what_it_can() {
+        let adapter = ProtonPassAdapter::default();
+        assert_eq!(adapter.provider(), VaultProvider::ProtonPass);
+        let caps = adapter.capabilities();
+        assert_eq!(caps, ProviderCapabilities { supports_writeback: true, supports_jit: true, supports_hub_cloud: true, supports_machine_local: false, default_locality: SyncLocality::Hub });
+        assert!(!format!("{adapter:?}").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_probe_finds_the_cli_on_the_hub_and_never_runs_elsewhere() {
+        let installed = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        let probe = adapter(&installed).probe(&ProbeContext::here(true, false)).await;
+        assert_eq!((probe.state, probe.detail.as_deref(), probe.supports_writeback), (ProbeState::Ready, None, true));
+        let missing = Arc::new(MockCommandRunner::new());
+        let probe = adapter(&missing).probe(&ProbeContext::here(true, false)).await;
+        assert_eq!((probe.state, probe.detail.as_deref()), (ProbeState::Missing, Some("pass_cli_missing")));
+        for (on_hub, in_sandbox) in [(false, true), (false, false)] {
+            let probe = adapter(&installed).probe(&ProbeContext::here(on_hub, in_sandbox)).await;
+            assert_eq!(probe.state, ProbeState::Unavailable, "on a machine or in a sandbox");
+        }
+        assert!(installed.runs().is_empty(), "a probe runs nothing");
+    }
+
+    #[tokio::test]
+    async fn a_pull_reads_each_vaults_logins_whole_in_one_run() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("Successfully logged in");
+        mock.push_ok(vaults_json());
+        mock.push_ok(whole_json(vec![
+            item_value(&Login { urls: &["https://github.com/login"], autofill: &["https://github.com/login", "https://gist.github.com"], totp: "jbsw y3dp ehpk 3pxp", note: "recovery: none", ..Default::default() }),
+            item_value(&Login { id: "itemB", title: "Mail", username: "", email: "alice@example.com", password: "pw-b", autofill: &[], totp: "otpauth://totp/Mail?secret=ABC", ..Default::default() }),
+        ]));
+        mock.push_ok(whole_json(vec![note_value()]));
+        mock.push_ok("Successfully logged out");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert!(batch.complete && !batch.truncated);
+        assert_eq!(batch.items.len(), 2, "a note is no login");
+        let a = &batch.items[0];
+        assert_eq!(a.external_id, format!("{WORK}:itemA"));
+        assert_eq!((a.label.as_str(), a.vault.as_deref(), a.username.as_str(), a.password.as_str()), ("GitHub", Some("Work"), "alice", PASSWORD));
+        assert_eq!(a.urls, vec!["https://github.com/login".to_owned(), "https://gist.github.com".to_owned()], "both url lists, each once");
+        assert_eq!(a.totp_uri.as_deref(), Some("otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP"));
+        assert_eq!(a.notes.as_deref(), Some("recovery: none"));
+        assert_eq!(a.external_updated_at, civil_millis("2026-03-04T05:06:07.250"));
+        assert!(a.external_hash.starts_with(crate::hash::HASH_PREFIX));
+        assert_eq!(a.external_hash, item_hash(SALT, a), "its revision is its keyed fingerprint");
+        assert_eq!(*a, upstream(&Login { urls: &["https://github.com/login"], autofill: &["https://github.com/login", "https://gist.github.com"], totp: "jbsw y3dp ehpk 3pxp", note: "recovery: none", ..Default::default() }), "read whole as a view reads it");
+        let b = &batch.items[1];
+        assert_eq!((b.username.as_str(), b.totp_uri.as_deref()), ("alice@example.com", Some("otpauth://totp/Mail?secret=ABC")), "an email stands in for a missing username");
+        let runs = mock.runs();
+        assert_eq!(runs.len(), 5, "one run per vault, no view");
+        assert_eq!(runs[0].args, ["login"]);
+        assert_eq!(runs[1].args, ["vault", "list", "--output", "json"]);
+        assert_eq!(runs[2].args, whole_args(WORK));
+        assert_eq!(runs[3].args, whole_args(PERSONAL));
+        assert_eq!(runs.last().unwrap().args, ["logout"]);
+        assert_hygiene(&mock);
+        assert!(!format!("{runs:?}").contains(PASSWORD));
+    }
+
+    #[tokio::test]
+    async fn an_agent_token_reads_item_by_item_and_a_misread_is_never_a_delete() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(WORK, &["itemA", "gone"]));
+        mock.push_ok(view_json(&Login::default()));
+        mock.push(failed("Error: Error retrieving item: Item not found"));
+        // Refused once: the next vault goes straight to item by item.
+        mock.push_ok(list_json(PERSONAL, &["p1"]));
+        mock.push_ok(view_json(&Login { share: PERSONAL, id: "p1", ..Default::default() }));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert_eq!(batch.items.iter().map(|i| i.external_id.clone()).collect::<Vec<_>>(), vec![format!("{WORK}:itemA"), format!("{PERSONAL}:p1")]);
+        assert!(!batch.complete, "a listed item not read leaves the pull incomplete: nothing taken as deleted");
+        let runs = mock.runs();
+        assert_eq!(runs.iter().filter(|run| run.args.iter().any(|arg| arg == "--show-secrets")).count(), 1, "asked once");
+        assert_eq!(runs[3].args, ["item", "list", "--share-id", WORK, "--filter-type", "login", "--filter-state", "active", "--output", "json"]);
+        assert_eq!(runs[4].args, ["item", "view", "--share-id", WORK, "--item-id", "itemA", "--output", "json"]);
+        assert_hygiene(&mock);
+
+        // Every login read: complete.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(WORK, &["itemA"]));
+        mock.push_ok(view_json(&Login::default()));
+        mock.push_ok(list_json(PERSONAL, &[]));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert!(batch.complete && batch.items.len() == 1);
+
+        // A failure that names no item (an id in it that looks like a
+        // code) is no `NotFound`: the pull fails, nothing is dropped.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(WORK, &["itemA"]));
+        mock.push(failed("Error: share sh404Ab401x: resource not found"));
+        mock.push_ok("bye");
+        assert_eq!(adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap_err(), SyncError::Provider("pass_cli_failed".into()));
+    }
+
+    #[tokio::test]
+    async fn a_pull_keeps_to_its_scope_and_vault_setting() {
+        // Scoped to one vault: the other is never listed; a domain scope
+        // drops what it does not allow.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(whole_json(vec![
+            item_value(&Login { share: PERSONAL, id: "p1", autofill: &["https://github.com"], ..Default::default() }),
+            item_value(&Login { share: PERSONAL, id: "p2", autofill: &["https://gitlab.com"], ..Default::default() }),
+        ]));
+        mock.push_ok("bye");
+        let scope = VaultSourceScope { vaults: vec!["personal".into()], allow_domains: vec!["github.com".into()], ..Default::default() };
+        let batch = adapter(&mock).pull(&pull_req(scope, &[])).await.unwrap();
+        assert_eq!(batch.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), vec![format!("{PERSONAL}:p1")]);
+        assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == WORK)), "the Work vault is never listed");
+        assert_hygiene(&mock);
+
+        // The `vault` setting, by share id or by name.
+        for wanted in [WORK, "work"] {
+            let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+            mock.push_ok("ok");
+            mock.push_ok(vaults_json());
+            mock.push_ok(whole_json(vec![]));
+            mock.push_ok("bye");
+            let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[("vault", wanted)])).await.unwrap();
+            assert!(batch.items.is_empty() && batch.complete);
+            assert_eq!(mock.runs()[2].args, whole_args(WORK));
+            assert_eq!(mock.runs().iter().filter(|run| run.args.first().map(String::as_str) == Some("item")).count(), 1);
+        }
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok("bye");
+        let err = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[("vault", "Nope")])).await.unwrap_err();
+        assert_eq!(err, SyncError::Invalid("unknown_vault".into()));
+        assert_eq!(mock.runs().last().unwrap().args, ["logout"], "logged out on an error too");
+    }
+
+    #[tokio::test]
+    async fn a_pull_maps_failures_to_fixed_codes() {
+        let cases: Vec<(Result<CliOutput, CliError>, SyncError)> = vec![
+            (failed("Error: Error in personal access token login flow\n\nCaused by: invalid"), SyncError::BadCredential),
+            (failed("Error: something odd"), SyncError::BadCredential),
+            (failed("Error: Your session has been invalidated"), SyncError::Locked),
+            (failed("Error: Enter Pass extra password"), SyncError::Locked),
+            (failed("Error: API error 429 Too Many Requests"), SyncError::Provider("rate_limited".into())),
+            (failed("CLI access is not included in your current plan"), SyncError::Unavailable("this Proton plan has no CLI access".into())),
+            (Err(CliError::TimedOut), SyncError::TimedOut),
+            (Err(CliError::NotFound(PASS_CLI.into())), SyncError::Unavailable("pass-cli is not installed".into())),
+        ];
+        for (login, want) in cases {
+            let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+            mock.push(login);
+            let err = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap_err();
+            assert_eq!(err, want);
+            assert!(!err.to_string().contains(PAT));
+            assert_eq!(mock.runs().len(), 1, "nothing runs past a failed login");
+            assert_hygiene(&mock);
+        }
+        // A failure past the login: its code, and a logout.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push(failed("Error: request timed out"));
+        mock.push_ok("bye");
+        assert_eq!(adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap_err(), SyncError::TimedOut);
+        assert_eq!(mock.runs().last().unwrap().args, ["logout"]);
+        // No credential: refused before anything runs.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        let req = PullRequest { secrets: SourceSecrets::default(), ..pull_req(VaultSourceScope::default(), &[]) };
+        assert_eq!(adapter(&mock).pull(&req).await.unwrap_err(), SyncError::BadCredential);
+        assert!(mock.runs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vault_hidden_by_policy_is_skipped_and_the_pull_is_never_complete() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed("Error: Viewing the contents of this item is not allowed by policy"));
+        mock.push_ok(whole_json(vec![item_value(&Login { share: PERSONAL, id: "p1", ..Default::default() })]));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert_eq!(batch.items.len(), 1);
+        assert!(!batch.complete, "a hidden vault's items are unknown, never deleted");
+
+        // Item by item (an agent token): the rest of a hidden vault is
+        // never viewed.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed(AGENT_REFUSED));
+        mock.push_ok(list_json(WORK, &["w1", "w2"]));
+        mock.push(failed("Error: Viewing the contents of this item is not allowed by policy"));
+        mock.push_ok(list_json(PERSONAL, &["p1"]));
+        mock.push_ok(view_json(&Login { share: PERSONAL, id: "p1", ..Default::default() }));
+        mock.push_ok("bye");
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert!(batch.items.len() == 1 && !batch.complete);
+        assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "w2")));
+    }
+
+    #[test]
+    fn a_credential_is_read_in_every_form_the_ui_sends() {
+        let read = |credential: &str| personal_access_token(&SourceSecrets { credential: Some(Zeroizing::new(credential.into())), ..Default::default() }).map(|token| token.as_str().to_owned());
+        assert_eq!(read(PAT).unwrap(), PAT);
+        assert_eq!(read(&format!("  {PAT}\n")).unwrap(), PAT);
+        for key in ["pat", "token", "access_token", "personal_access_token"] {
+            assert_eq!(read(&format!("{{\"{key}\": \"{PAT}\"}}")).unwrap(), PAT, "{key}");
+        }
+        assert_eq!(read(&format!("{PAT_ENV}={PAT}")).unwrap(), PAT, "as `pass-cli agent create` prints it");
+        for bad in ["", "   ", "{}", "{\"token\": \"\"}", "{not json", "two words"] {
+            assert_eq!(read(bad).unwrap_err(), SyncError::BadCredential, "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jit_fetch_reads_one_item() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(view_json(&Login::default()));
+        mock.push_ok("bye");
+        let req = JitFetchRequest { source_id: "vs_pp".into(), external_id: format!("{WORK}:itemA"), secrets: secrets(), settings: BTreeMap::new() };
+        let item = adapter(&mock).jit_fetch(&req).await.unwrap();
+        assert_eq!((item.password.as_str(), item.vault.as_deref()), (PASSWORD, Some("Work")));
+        assert_eq!(mock.runs()[2].args, ["item", "view", "--share-id", WORK, "--item-id", "itemA", "--output", "json"]);
+        assert_hygiene(&mock);
+
+        // A bare item id: looked for in each vault in turn.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed("Error: Error retrieving item: Item not found"));
+        mock.push_ok(view_json(&Login { share: PERSONAL, ..Default::default() }));
+        mock.push_ok("bye");
+        let item = adapter(&mock).jit_fetch(&JitFetchRequest { external_id: "itemA".into(), ..req.clone() }).await.unwrap();
+        assert_eq!(item.external_id, format!("{PERSONAL}:itemA"));
+
+        // Not found anywhere, and a refused token.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed("Error: Item not found"));
+        mock.push_ok("bye");
+        assert_eq!(adapter(&mock).jit_fetch(&req).await.unwrap_err(), SyncError::NotFound);
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push(failed("Error: Error creating personal access token session: 401 Unauthorized"));
+        assert_eq!(adapter(&mock).jit_fetch(&req).await.unwrap_err(), SyncError::BadCredential);
+        assert_hygiene(&mock);
+    }
+
+    #[tokio::test]
+    async fn a_new_login_is_created_from_standard_input() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok("newItem42\n");
+        mock.push_ok(view_json(&Login { share: PERSONAL, id: "newItem42", title: "Bank", autofill: &["https://bank.example"], totp: "otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP", ..Default::default() }));
+        mock.push_ok("bye");
+        let item = ExternalItem::new("", "Bank").with(|i| {
+            i.vault = Some("Personal".into());
+            i.username = "alice".into();
+            i.password = PASSWORD.into();
+            i.urls = vec!["https://bank.example".into(), "https://bank.example/".into()];
+            i.totp_uri = Some("JBSWY3DPEHPK3PXP".into());
+        });
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap();
+        let written = upstream(&Login { share: PERSONAL, id: "newItem42", title: "Bank", autofill: &["https://bank.example"], totp: "otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP", ..Default::default() });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{PERSONAL}:newItem42"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
+        let runs = mock.runs();
+        assert_eq!(runs[2].args, ["item", "create", "login", "--share-id", PERSONAL, "--from-template", "-"]);
+        assert!(runs[2].stdin_bytes.is_some());
+        assert!(mock.any_input_contains(PASSWORD.as_bytes()) && mock.any_input_contains(b"\"title\":\"Bank\""));
+        assert!(mock.any_input_contains(b"otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP"), "a bare TOTP secret goes as a URI");
+        assert!(mock.any_input_contains(b"\"urls\":[\"https://bank.example\"]"), "urls each once");
+        assert!(!mock.any_input_contains(PAT.as_bytes()));
+        assert_hygiene(&mock);
+
+        // No vault named and several to choose from: refused.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok("bye");
+        let item = ExternalItem::new("", "X").with(|i| i.password = PASSWORD.into());
+        assert_eq!(adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap_err(), SyncError::Invalid("no_target_vault".into()));
+        assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "create")));
+    }
+
+    #[tokio::test]
+    async fn a_patch_writes_only_the_title_and_added_urls() {
+        let before = Login { autofill: &["https://github.com/login"], ..Default::default() };
+        let after = Login { title: "GitHub (work)", autofill: &["https://github.com/login", "https://github.com/enterprise"], ..Default::default() };
+        let base = upstream(&before);
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(view_json(&before));
+        mock.push_ok("Updated field: title");
+        mock.push_ok(view_json(&after));
+        mock.push_ok("bye");
+        // The password named as changed but the same as upstream: no write.
+        let mut item = base.clone().with(|i| {
+            i.label = "GitHub (work)".into();
+            i.urls.push("https://github.com/enterprise".into());
+        });
+        item.external_hash = String::new();
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(base.external_hash.clone()), &[ItemField::Label, ItemField::Urls, ItemField::Password])).await.unwrap();
+        let written = upstream(&after);
+        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
+        assert_ne!(written.external_hash, base.external_hash);
+        let update = &mock.runs()[3];
+        assert_eq!(update.args, ["item", "update", "--share-id", WORK, "--item-id", "itemA", "--field", "title=GitHub (work)", "--field", "urls=https://github.com/enterprise"]);
+        assert_eq!(update.stdin_bytes, None);
+        assert_hygiene(&mock);
+    }
+
+    #[tokio::test]
+    async fn a_patch_never_writes_over_a_newer_upstream() {
+        let login = Login::default();
+        let current = upstream(&login);
+        for base in [Some("h1:stale".to_owned()), None] {
+            let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+            mock.push_ok("ok");
+            mock.push_ok(vaults_json());
+            mock.push_ok(view_json(&login));
+            mock.push_ok("bye");
+            let item = current.clone().with(|i| i.label = "Renamed".into());
+            let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, base, &[ItemField::Label])).await.unwrap();
+            assert_eq!(outcome, PushOutcome::Conflict { upstream: current.clone() });
+            assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "update")), "nothing written");
+            assert_hygiene(&mock);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_patch_that_needs_a_value_on_the_argument_list_is_refused() {
+        let login = Login::default();
+        let current = upstream(&login);
+        let cases: Vec<(ItemField, ExternalItem, &str)> = vec![
+            (ItemField::Password, current.clone().with(|i| i.password = "new-password-value".into()), SECRET_UPDATE_REFUSED),
+            (ItemField::Username, current.clone().with(|i| i.username = "bob".into()), SECRET_UPDATE_REFUSED),
+            (ItemField::Notes, current.clone().with(|i| i.notes = Some("a new note".into())), SECRET_UPDATE_REFUSED),
+            (ItemField::TotpUri, current.clone().with(|i| i.totp_uri = Some("JBSWY3DPEHPK3PXP".into())), SECRET_UPDATE_REFUSED),
+            (ItemField::Urls, current.clone().with(|i| i.urls.clear()), URL_REMOVAL_REFUSED),
+        ];
+        for (field, item, code) in cases {
+            let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+            mock.push_ok("ok");
+            mock.push_ok(vaults_json());
+            mock.push_ok(view_json(&login));
+            mock.push_ok("bye");
+            let err = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(current.external_hash.clone()), &[ItemField::Label, field])).await.unwrap_err();
+            assert_eq!(err, SyncError::Invalid(code.into()), "{field:?}");
+            assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "update")), "{field:?}: nothing written, not even the rest");
+            mock.assert_never_in_args("new-password-value");
+            assert_hygiene(&mock);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_moves_to_trash_only_while_upstream_is_unchanged() {
+        let login = Login::default();
+        let current = upstream(&login);
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(view_json(&login));
+        mock.push_ok("Item successfully moved to trash");
+        mock.push_ok("bye");
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
+        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: String::new(), updated_at: None });
+        assert_eq!(mock.runs()[3].args, ["item", "trash", "--share-id", WORK, "--item-id", "itemA"]);
+        assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "delete")), "never a permanent delete");
+        assert_hygiene(&mock);
+
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(view_json(&login));
+        mock.push_ok("bye");
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some("h1:older".into()), &[])).await.unwrap();
+        assert_eq!(outcome, PushOutcome::Conflict { upstream: current.clone() });
+        assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "trash")));
+
+        // Already gone: nothing left to do.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed("Error: Item does not exist"));
+        mock.push_ok("bye");
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
+        assert!(matches!(outcome, PushOutcome::Applied { ref new_hash, .. } if new_hash.is_empty()));
+    }
+
+    #[test]
+    fn a_session_folder_is_private_and_wiped() {
+        let dir = session_dir().unwrap();
+        let path = dir.path.clone();
+        assert!(path.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        std::fs::write(path.join("session.db"), b"x").unwrap();
+        let other = session_dir().unwrap();
+        assert_ne!(other.path, path, "each call its own");
+        drop(dir);
+        assert!(!path.exists());
+        let (a, b) = (random_key(), random_key());
+        assert!(a.len() == 64 && a.chars().all(|c| c.is_ascii_hexdigit()) && a != b);
+    }
+
+    #[test]
+    fn times_and_totp_keys_are_read_as_pill_keeps_them() {
+        assert_eq!(civil_millis("1970-01-01T00:00:00"), Some(0));
+        assert_eq!(civil_millis("2026-03-04T05:06:07.250"), Some(1_772_600_767_250));
+        assert_eq!(civil_millis("2000-02-29T23:59:59.999999999"), Some(951_868_799_999));
+        assert_eq!(civil_millis("not a time"), None);
+        assert_eq!(civil_millis("2026-13-01T00:00:00"), None);
+        assert_eq!(normalize_totp("  ", "x"), None);
+        assert_eq!(normalize_totp(" otpauth://totp/A?secret=X ", "x").as_deref(), Some("otpauth://totp/A?secret=X"));
+        assert_eq!(normalize_totp("jbsw-y3dp ehpk3pxp==", "My Site").as_deref(), Some("otpauth://totp/My%20Site?secret=JBSWY3DPEHPK3PXP"));
+        assert_eq!(normalize_totp("not*base32", "x").as_deref(), Some("not*base32"), "kept as it is when it cannot be a secret");
+    }
+
+    #[tokio::test]
+    async fn a_new_login_with_a_note_is_refused_before_anything_runs() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        let item = ExternalItem::new("", "Bank").with(|i| {
+            i.password = PASSWORD.into();
+            i.notes = Some("security answers".into());
+        });
+        let err = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap_err();
+        assert_eq!(err, SyncError::Invalid(NOTES_REFUSED.into()));
+        let untitled = ExternalItem::new("", "  ").with(|i| i.password = PASSWORD.into());
+        assert_eq!(adapter(&mock).push(&push_req(WritebackOp::Upsert, untitled, None, &ItemField::ALL)).await.unwrap_err(), SyncError::Invalid("empty_label".into()));
+        assert!(mock.runs().is_empty(), "never logged in, never created without its note");
+        // A blank note is no note.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(json!({"vaults": [{"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string());
+        mock.push_ok("new1");
+        mock.push_ok(view_json(&Login { id: "new1", ..Default::default() }));
+        mock.push_ok("bye");
+        let item = ExternalItem::new("", "GitHub").with(|i| {
+            i.password = PASSWORD.into();
+            i.notes = Some("  ".into());
+        });
+        assert!(matches!(adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap(), PushOutcome::Applied { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_write_that_applied_but_cannot_be_read_back_is_still_applied() {
+        // Created, then the read back times out: applied, no fingerprint,
+        // never an error the hub would retry into a second login.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok("newItem42\n");
+        mock.push(Err(CliError::TimedOut));
+        mock.push_ok("bye");
+        let item = ExternalItem::new("", "Bank").with(|i| {
+            i.vault = Some("Work".into());
+            i.password = PASSWORD.into();
+        });
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap();
+        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:newItem42"), new_hash: String::new(), updated_at: None });
+        assert_hygiene(&mock);
+
+        // Patched, then the read back is rate limited: the same.
+        let login = Login::default();
+        let current = upstream(&login);
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push_ok(view_json(&login));
+        mock.push_ok("Updated field: title");
+        mock.push(failed("Error: API error 429 Too Many Requests"));
+        mock.push_ok("bye");
+        let item = current.clone().with(|i| i.label = "Renamed".into());
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(current.external_hash.clone()), &[ItemField::Label])).await.unwrap();
+        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: String::new(), updated_at: None });
+
+        // The write itself failing is still an error.
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults_json());
+        mock.push(failed("Error: API error 429 Too Many Requests"));
+        mock.push_ok("bye");
+        let item = ExternalItem::new("", "Bank").with(|i| {
+            i.vault = Some("Work".into());
+            i.password = PASSWORD.into();
+        });
+        assert_eq!(adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap_err(), SyncError::Provider("rate_limited".into()));
+    }
+
+    #[test]
+    fn short_codes_count_only_as_whole_words() {
+        let read = |text: &str, stage| classify(&failed(text).unwrap(), stage);
+        assert_eq!(read("Error: share Ab401cD== refused", Stage::Read), SyncError::Provider("pass_cli_failed".into()), "an id holding 401 is no 401");
+        assert_eq!(read("Error: share x429y", Stage::Read), SyncError::Provider("pass_cli_failed".into()));
+        assert_eq!(read("Error: item k2faQ", Stage::Read), SyncError::Provider("pass_cli_failed".into()));
+        assert_eq!(read("Error: http 401: bad", Stage::Read), SyncError::BadCredential);
+        assert_eq!(read("Error: (429)", Stage::Read), SyncError::Provider("rate_limited".into()));
+        assert_eq!(read("Error: dns lookup failed", Stage::Read), SyncError::Provider("network_error".into()));
+        assert_eq!(read(AGENT_REFUSED, Stage::Read), SyncError::Provider(AGENT_SESSION.into()));
+        // A missing item only where an item is named as missing, and never
+        // over a refused token.
+        assert_eq!(read("Error: Item not found", Stage::Read), SyncError::NotFound);
+        assert_eq!(read("Error: 404 not found", Stage::Read), SyncError::Provider("pass_cli_failed".into()));
+        assert_eq!(read("Error: access token expired; item not found", Stage::Read), SyncError::BadCredential);
+        assert!(has_word("a 2fa b", "2fa") && has_word("2fa", "2fa") && !has_word("x2fa", "2fa") && !has_word("2fax", "2fa"));
+    }
+
+    #[test]
+    fn a_failure_is_read_without_carrying_its_text() {
+        let out = CliOutput { status: 1, stdout: Zeroizing::new(Vec::new()), stderr: Zeroizing::new(format!("Error: password {PASSWORD} rejected").into_bytes()), truncated: false };
+        let err = classify(&out, Stage::Write);
+        assert_eq!(err, SyncError::Provider("pass_cli_failed".into()));
+        assert!(!err.to_string().contains(PASSWORD));
+        assert_eq!(classify(&out, Stage::Login), SyncError::BadCredential);
+    }
+}

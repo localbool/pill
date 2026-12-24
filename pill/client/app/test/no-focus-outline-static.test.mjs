@@ -1,0 +1,258 @@
+// No focus outlines anywhere (owner, 2026-12-15: "Native apps do not get focus outlines"; waves/active #14745). Read as
+// source, so it runs on every PR with the web lane's unit tests: no-focus-outline.css loads last and takes every ring
+// off, the one on the focused element and each one a sheet draws on another element (a wrapper, the face beside a hidden
+// input, a keyboard-only or highlighted item), named one by one so a state outline stays; no sheet draws a focus ring as
+// a box-shadow; a Page's frame (kit.css), the desktop's startup page, diffs' shadow root and the Android WebView draw
+// none either. The same rules in the page, focused for real, are no-focus-outline.test.mjs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SRC = resolve(HERE, "../src");
+const PILL = resolve(HERE, "../../..");
+const J = JSON.stringify;
+const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const files = (dir, ext) => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p, ext) : p.endsWith(ext) ? [p] : []; });
+const noComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+const OFF = "design/no-focus-outline.css";
+
+/** A selector list split at its top-level commas. */
+function splitTop(list) {
+  const out = [];
+  let depth = 0, cur = "";
+  for (const ch of list) {
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    if (ch === "," && depth === 0) (out.push(cur.trim()), (cur = ""));
+    else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** The selector's subject: its last compound, past any combinator outside brackets. */
+function subject(sel) {
+  let depth = 0, last = 0;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (depth === 0 && " >+~".includes(ch)) last = i + 1;
+  }
+  return sel.slice(last);
+}
+const outsideBrackets = (s) => { let out = "", d = 0; for (const ch of s) { if (ch === "(" || ch === "[") d++; else if (ch === ")" || ch === "]") { d--; continue; } if (!d) out += ch; } return out; };
+/** One way to write a selector, to compare two: the scope's `:where(…)` at its end dropped, combinators spaced alike. */
+const norm = (s) => s.replace(/:where\((?:[^()]|\([^()]*\))*\)$/, "").replace(/\s*([>+~])\s*/g, " $1 ").replace(/\s+/g, " ").trim();
+
+/**
+ * Every declaration a sheet holds, each with its full selectors (nesting resolved) and its at-rules. A block's last
+ * declaration counts though no `;` ends it (most of the app's blocks are written so); `;`, `{` and `}` inside a string
+ * or brackets (a data URL, `content: "{"`) are only text.
+ */
+function declarations(css) {
+  const src = noComments(css);
+  const out = [];
+  const stack = [];
+  let buf = "", quote = "", depth = 0, escaped = false;
+  const flush = () => {
+    const m = /^\s*(-?[A-Za-z][-\w]*)\s*:([\s\S]*)$/.exec(buf);
+    buf = "";
+    if (!m) return;
+    let sels = [""];
+    for (const pre of stack.filter((p) => !p.startsWith("@"))) {
+      const parts = splitTop(pre);
+      sels = sels.flatMap((p) => parts.map((c) => (c.includes("&") ? c.replaceAll("&", p || ":scope") : p ? `${p} ${c}` : c)));
+    }
+    out.push({ prop: m[1].toLowerCase(), value: m[2].replace(/\s+/g, " ").trim(), sels, ats: stack.filter((p) => p.startsWith("@")) });
+  };
+  for (const ch of src) {
+    if (escaped) (buf += ch), (escaped = false);
+    else if (ch === "\\") (buf += ch), (escaped = true);
+    else if (quote) (buf += ch), ch === quote && (quote = "");
+    else if (ch === '"' || ch === "'") (buf += ch), (quote = ch);
+    else if (ch === "(" || ch === "[") (buf += ch), depth++;
+    else if (ch === ")" || ch === "]") (buf += ch), (depth = Math.max(0, depth - 1));
+    else if (depth) buf += ch;
+    else if (ch === "{") (stack.push(buf.replace(/\s+/g, " ").trim()), (buf = ""));
+    else if (ch === "}") (flush(), stack.pop());
+    else if (ch === ";") flush();
+    else buf += ch;
+  }
+  // Read whole: a block, a bracket or a string left open would have hidden every declaration after it.
+  assert.ok(!stack.length && !depth && !quote, `a sheet read whole, every block, bracket and string closed: ${J({ open: stack.length, depth, quote })}`);
+  return out;
+}
+const zero = (value) => /^(0|0px|none)(\s*!important)?$/i.test(value);
+/** Every outline a sheet draws (a width that shows), each with its full selectors and at-rules. */
+const outlines = (css) => declarations(css).filter((d) => /^outline(-width|-style)?$/.test(d.prop) && !zero(d.value));
+
+const FOCUS = /:focus|data-kbd|\[data-highlighted\]|data-modality=keyboard/;
+/** Whether a ring is on the focused element itself (its subject is :focus / :focus-visible, or their ::before / ::after). */
+const onFocused = (sel) => /:focus(-visible)?(?![-\w])/.test(outsideBrackets(subject(sel))) && !/::(?!before|after)/.test(subject(sel));
+
+const SHEETS = files(SRC, ".css").map((f) => [relative(SRC, f), readFileSync(f, "utf8")]);
+
+test("no-focus-outline.css loads last and takes the focused element's ring off, with `!important`, and the tap flash", () => {
+  const main = source("main.tsx");
+  const imports = [...main.matchAll(/^import "\.\/design\/([^"]+\.css)";/gm)].map((m) => m[1]);
+  assert.equal(imports.at(-1), "no-focus-outline.css", "imported after every other design sheet");
+  assert.ok(main.indexOf('import "./design/no-focus-outline.css"') < main.indexOf('import { App } from "./App"'), "before the app (and its components' sheets) loads");
+  const off = noComments(source(OFF));
+  assert.match(off, /html\{-webkit-tap-highlight-color:transparent\}/);
+  assert.match(off, /:focus,\s*:focus-visible,\s*:focus::before,\s*:focus::after,\s*:focus-visible::before,\s*:focus-visible::after\{outline:none !important\}/);
+  // The keyboard's own state (main.tsx) stays: the entity hover cards read it.
+  assert.match(main, /document\.documentElement\.dataset\.kbd = "1"/);
+});
+
+test("every ring a sheet draws off the focused element is named in no-focus-outline.css; never a blanket :has(:focus)", () => {
+  const off = noComments(source(OFF));
+  const named = new Set();
+  for (const m of off.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/outline:none !important/.test(m[2])) continue;
+    for (const s of splitTop(m[1].trim())) named.add(norm(s));
+  }
+  const missing = [];
+  let found = 0;
+  for (const [sheet, css] of SHEETS) {
+    if (sheet === OFF || sheet === "sidebar-pages/kit.css") continue;
+    for (const r of outlines(css)) {
+      for (const sel of r.sels) {
+        if (!FOCUS.test(sel) || onFocused(sel)) continue;
+        found++;
+        if (!named.has(norm(sel))) missing.push(`${sheet}: ${sel} { outline: ${r.value} }`);
+      }
+    }
+  }
+  assert.ok(found > 0, `the scan finds the wrappers' and the faces' rings (${found})`);
+  assert.deepEqual(missing, [], "a ring drawn off the focused element that no-focus-outline.css does not take off");
+  for (const s of named) {
+    assert.ok(!/^(\*|:where\(\*\))?:has\(/.test(s) && !/^(\*|:where\(\*\))?:focus-within$/.test(s), `a blanket rule takes state outlines off too: ${s}`);
+  }
+});
+
+test("the sheet reader finds a block's last declaration with no `;`, nested rules, and nothing inside strings", () => {
+  const sels = (css) => outlines(css).flatMap((r) => r.sels);
+  assert.deepEqual(sels(".x:has(input:focus-visible){outline:2px solid var(--text)}"), [".x:has(input:focus-visible)"], "the last declaration, no `;`");
+  assert.deepEqual(sels(".w:focus-within{border-radius:8px;outline:2px solid var(--text)}"), [".w:focus-within"]);
+  assert.deepEqual(sels(".a{color:red;&:focus-visible{outline:1px solid}}"), [".a:focus-visible"], "a nested rule");
+  assert.deepEqual(sels("@scope (.bd) to (.th) {.op:has(:focus-visible){outline:2px solid var(--text)}}"), [".op:has(:focus-visible)"], "in an at-rule");
+  assert.deepEqual(sels(`.u{background:url("data:image/svg+xml;a{b}");outline:0}.v:focus{outline:2px solid}`), [".v:focus"], "a data URL's `;` and braces are text");
+  assert.deepEqual(sels(".z:focus-visible{outline:none}.y{outline:0 !important}"), [], "a ring taken off is none");
+  assert.deepEqual(declarations(".b:focus{box-shadow:0 0 0 2px red}").map((d) => [d.prop, d.value]), [["box-shadow", "0 0 0 2px red"]]);
+  assert.deepEqual(sels(`.e{content:"\\"}";outline:0}.f:focus-visible{outline:2px solid}`), [".f:focus-visible"], "an escaped quote stays in its string");
+  assert.throws(() => declarations(".open{outline:2px solid"), /read whole/, "an unclosed block is said, never read past");
+});
+
+test("guards the override relies on: no other `!important` focus ring, no @layer, no box-shadow focus ring", () => {
+  const important = [], layers = [], shadows = [];
+  for (const [sheet, css] of SHEETS) {
+    if (/@layer\b/.test(noComments(css))) layers.push(sheet);
+    if (sheet === OFF) continue;
+    for (const d of declarations(css)) {
+      const focused = d.sels.filter((s) => FOCUS.test(s));
+      if (!focused.length) continue;
+      // A ring on the focused element is taken off by the global rule at (0,1,0) only while it is not `!important`
+      // too: `.x:focus-visible{outline:2px … !important}` at (0,2,0) would win.
+      if (/^outline(-width|-style)?$/.test(d.prop) && !zero(d.value) && /!important/i.test(d.value)) important.push(`${sheet}: ${focused[0]} { ${d.prop}: ${d.value} }`);
+      // A ring drawn as a shadow is no outline, so nothing takes it off: none, but the autofill's repaint (a fill).
+      if (d.prop === "box-shadow" && !zero(d.value) && !(sheet === "design/forms.css" && focused.every((s) => /autofill/.test(s)))) shadows.push(`${sheet}: ${focused[0]} { box-shadow: ${d.value} }`);
+    }
+  }
+  assert.ok(SHEETS.length > 50, `every sheet read: ${SHEETS.length}`);
+  assert.deepEqual(important, [], "a focus ring made `!important` outweighs no-focus-outline.css");
+  assert.deepEqual(layers, [], "@layer: a layered `!important` beats the unlayered one no-focus-outline.css relies on");
+  assert.deepEqual(shadows, [], "a focus ring drawn as a box-shadow");
+});
+
+test("state outlines stay: none is named in no-focus-outline.css, and the ones on focusable elements are kept while focused", () => {
+  const off = noComments(source(OFF));
+  const offRules = [...off.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: splitTop(m[1].trim()).map(norm), body: m[2] }));
+  const taken = offRules.filter((r) => /outline:none/.test(r.body)).flatMap((r) => r.sels);
+  for (const state of [".dlv-grid td[aria-selected=true]", ".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected", ".dlv-note.is-selected", ".uzr .heat i[data-today]", ".uu-day[data-today]", ".uu-day[data-on]", ".s10m .ab-row.flash", ".shot .dup", ".lga.cur", ":is(.pdr,.pwz) .popt.on", ".pc.sel"]) {
+    assert.ok(!taken.some((s) => s.startsWith(norm(state))), `${state}'s outline is left alone`);
+  }
+  // The page history's picked version, marked in forced colors by its outline alone (asks-pages.css), keeps it focused.
+  assert.match(noComments(source("design/asks-pages.css")), /\.pgr-vs button\.on\{outline:1px solid CanvasText\}/);
+  assert.match(off, /@media \(forced-colors: active\)\{\s*\.pgr-vs button\.on:is\(:focus,:focus-visible\)\{outline:1px solid CanvasText !important\}\s*\}/);
+  // The deliverables' cells and markers take the focus: their state outline is put back for that case, as drawn.
+  const kept = Object.fromEntries(offRules.filter((r) => /outline:[^n]/.test(r.body)).flatMap((r) => r.sels.map((s) => [s, r.body.replace(/\s*!important/, "")])));
+  const dlv = noComments(source("deliverables/deliverables.css"));
+  for (const sel of [".dlv-grid td[aria-selected=true]", ".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected"]) {
+    const own = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{[^}]*?(outline:[^;}]+)`).exec(dlv)?.[1];
+    assert.ok(own, `deliverables.css draws ${sel}`);
+    assert.equal(kept[`${sel}:is(:focus,:focus-visible)`], own, `${sel} keeps its outline focused`);
+  }
+});
+
+test("the inline rename's field is a tone-stepped capsule with no line round it, never an outline; the title's hover ground is that capsule", () => {
+  const css = noComments(source("design/inline-rename.css"));
+  assert.doesNotMatch(css, /outline/, "no outline in inline-rename.css");
+  assert.doesNotMatch(css, /box-shadow/, "nor a ring drawn as a shadow");
+  assert.match(css, /li\.trw>\.row-rn\{[^}]*border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/);
+  assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
+  assert.match(css, /\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*background:var\(--control-g\)/);
+  // Forced colors draw every ground in one colour: there it is marked by a border inside the same box, 1.5px of padding given back.
+  assert.match(css, /@media \(forced-colors: active\)\{\s*\.bd \.app \.col li\.trw>\.row-rn\{border:1\.5px solid CanvasText;padding-inline:calc\(var\(--rn\) - 1\.5px\)\}\s*\.bd \.thh #th-title>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);
+  assert.match(css, /@media \(forced-colors: active\) and \(pointer:coarse\)\{\s*\.bd \.thh #th-title>\.th-title-in\{padding-block:0\}\s*\}/);
+  // Its hover ground's corner is the window's token, and the button itself draws no corner of its own.
+  assert.match(css, /#th-title>\.th-title-btn:hover::before\{[^}]*border-radius:var\(--u-r-window,16px\)/);
+  assert.doesNotMatch(css, /#th-title>\.th-title-btn\{[^}]*border-radius/, "the title's button draws no corner");
+  // The second pane's title says the same rules again (split-pane.css): the same capsule, hover ground and forced-colors border.
+  const split = noComments(source("design/split-pane.css"));
+  const own = [...split.matchAll(/[^{}]*#th-title-split[^{}]*\{[^{}]*\}/g)].map((m) => m[0]).join("\n");
+  assert.ok(own.length > 0, "split-pane.css says the second pane's title rules");
+  assert.doesNotMatch(own, /outline/, "no outline on the second pane's title");
+  assert.doesNotMatch(own, /box-shadow/, "nor a ring drawn as a shadow");
+  assert.match(split, /#th-title-split>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "the second pane's field is the same capsule");
+  assert.match(split, /#th-title-split>\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*border-radius:var\(--u-r-window,16px\);[^}]*background:var\(--control-g\)/);
+  assert.doesNotMatch(split, /#th-title-split>\.th-title-btn\{[^}]*border-radius/, "its button draws no corner");
+  assert.match(split, /@media \(forced-colors: active\)\{\s*\.bd \.thh #th-title-split>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);
+  assert.match(split, /@media \(forced-colors: active\) and \(pointer:coarse\)\{\s*\.bd \.thh #th-title-split>\.th-title-in\{padding-block:0\}\s*\}/);
+});
+
+test("a Page's frame (kit.css) draws no focus ring; a field shows its focus by its line", () => {
+  const kit = noComments(source("sidebar-pages/kit.css"));
+  assert.match(kit, /:focus, :focus-visible, :focus::before, :focus::after, :focus-visible::before, :focus-visible::after \{ outline: none !important; \}/);
+  const rings = outlines(kit).flatMap((r) => r.sels.filter((s) => FOCUS.test(s)).map((s) => `${s} { outline: ${r.value} }`));
+  assert.deepEqual(rings, [], "no ring under a focus selector in kit.css");
+  assert.match(kit, /\.u-input:focus-visible, \.u-select:focus-visible \{ border-color: var\(--u-text-2\); \}/, "the field's line, never transparent");
+  assert.match(kit, /-webkit-tap-highlight-color: transparent/);
+});
+
+test("the desktop's startup page, diffs' shadow root, @pierre/trees and Android's WebView draw no focus ring", () => {
+  const page = readFileSync(resolve(PILL, "desktop/ui/index.html"), "utf8");
+  assert.doesNotMatch(page, /outline:\s*[1-9]/, "no ring on the desktop's startup page");
+  assert.match(page, /:focus, :focus-visible \{ outline: none; \}/);
+  assert.match(page, /html \{ -webkit-tap-highlight-color: transparent; \}/);
+  // diffs' shadow root, which the page's CSS never reaches: the no-ring sheet adopted into every view it draws, wrapped
+  // or scrolling, a diff too; only the scrollbar thumb's hint is the scroller's alone.
+  const pierre = source("md/pierre.ts");
+  assert.match(pierre, /export const SHADOW_NO_RING = ":focus,:focus-visible,:focus::before,:focus::after,:focus-visible::before,:focus-visible::after\{outline:none!important\}";/);
+  const code = source("md/Code.tsx");
+  assert.doesNotMatch(/const THUMB =([^;]*);/.exec(code)?.[1] ?? "", /outline/, "the thumb's hint draws no ring");
+  assert.match(code, /if \(phase === "unmount" \|\| !root\) return;\s*(\/\/[^\n]*\n\s*)*noShadowRing\(node\);\s*if \(on\(\)\)/, "no ring before, and whatever, the scroll mode");
+  const posts = [];
+  for (const f of ["md/Code.tsx", "deliverables/adapters/CodeAndDocsAdapter.tsx", "thread/Changes.tsx"]) {
+    const src = source(f);
+    const views = (src.match(/new d\.(File|FileDiff)\b/g) ?? []).length;
+    const hooks = [...src.matchAll(/onPostRender: ([^\n]*(\n[^\n]*){0,3})/g)].map((m) => m[1]);
+    assert.equal(hooks.length, views, `${f}: every view diffs draws has its onPostRender`);
+    for (const h of hooks) if (!/noShadowRing\(|reach\(|reachScroller\(/.test(h)) posts.push(`${f}: ${h.split("\n")[0]}`);
+  }
+  assert.deepEqual(posts, [], "a diffs view whose shadow root keeps the browser's ring");
+  assert.match(noComments(source("design/pierre.css")), /\.pz-t\{[^}]*--trees-focus-ring-color-override:transparent;/);
+  assert.match(noComments(source(OFF)), /:root,\.pz-t\{--trees-focus-ring-color-override:transparent !important;--trees-selected-focused-border-color-override:transparent !important\}/, "over the boards' own overrides too, a selected item's ring as well");
+  // An agent's html-view frame: the same rules start its page, `!important` over its own styles.
+  const view = source("viz/view.ts");
+  assert.match(view, /export const NO_RING = "html\{-webkit-tap-highlight-color:transparent\}:focus,:focus-visible,:focus::before,:focus::after,:focus-visible::before,:focus-visible::after\{outline:none!important\}";/);
+  assert.match(view, /const base = `[^`]*\$\{NO_RING\}`;/, "in every view's base sheet");
+  const android = resolve(PILL, "mobile/android/app/src/main");
+  assert.match(readFileSync(resolve(android, "java/dev/pill/app/MainActivity.kt"), "utf8"), /webView\?\.defaultFocusHighlightEnabled = false/);
+  assert.match(readFileSync(resolve(android, "res/layout/activity_main.xml"), "utf8"), /android:defaultFocusHighlightEnabled="false"/);
+  assert.match(readFileSync(resolve(PILL, "mobile/android/variables.gradle"), "utf8"), /minSdkVersion = (2[6-9]|[3-9]\d)\b/, "API 26 or later, where the attribute is");
+});

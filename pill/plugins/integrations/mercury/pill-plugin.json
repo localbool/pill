@@ -1,0 +1,138 @@
+{
+  "spec": 1,
+  "id": "dev.pill.mercury",
+  "name": "Mercury",
+  "aliases": [
+    "business banking",
+    "bank account",
+    "treasury"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Business bank balances, transactions and payments",
+  "about": "Reads balances, transactions and statements, and drafts payments and transfers that wait for approval in Mercury.",
+  "tags": [
+    "mercury",
+    "banking",
+    "bank",
+    "transactions",
+    "balances",
+    "statements",
+    "payments",
+    "transfers",
+    "reimbursements",
+    "receipts",
+    "budgets"
+  ],
+  "setup_url": "https://docs.mercury.com/docs/connecting-mercury-mcp",
+  "setup_note": "Sign in to Mercury, pick the account to share and approve the access asked for. A Read-only profile asks for read access alone.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Mercury in the browser."
+    },
+    {
+      "text": "Pick the account to share and check the access listed, then press Allow. A Read-only profile asks only to read; a Standard profile also asks to request payments, transfers and new recipients, and to edit categories, budgets, receipts and reimbursements."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Mercury runs this server itself. What an agent reads or asks for through it is sent to Mercury, as it would be from Mercury's own apps."
+    },
+    {
+      "title": "Money moves only after approval in Mercury",
+      "text": "Payments, internal transfers and new recipients are requests: nothing moves until someone approves it under Needs approval in Mercury. Category, note, budget and receipt changes apply at once."
+    },
+    {
+      "title": "More access needs a new sign-in",
+      "text": "Mercury never widens an existing connection. To let a Read-only profile act, raise its level in Pill and sign in again."
+    },
+    {
+      "title": "Business tools",
+      "text": "Budgets, receipts and reimbursements work on business accounts only, and what an agent sees follows the signed-in person's own Mercury permissions."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.mercury.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "read",
+          "offline_access"
+        ],
+        "standard": [
+          "read",
+          "offline_access",
+          "transactions:request",
+          "transfers:request",
+          "recipients:request",
+          "approval_requests:cancel",
+          "categories:create",
+          "categories:edit",
+          "transactions:update",
+          "budgets:manage",
+          "receipts:manage",
+          "reimbursements:manage"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Mercury (hosted): read business bank balances, transactions and statements; request payments and transfers for approval.",
+    "recommend_when": "Use when the member banks with Mercury: balances, transactions, statements, recipients and approval requests; also drafts payments and transfers that wait for approval in Mercury. Not for bookkeeping ledgers (Xero, QuickBooks) or card spend (Ramp).",
+    "capability_tags": [
+      "banking",
+      "transactions",
+      "balances",
+      "payments",
+      "approvals"
+    ],
+    "quick_examples": [
+      "list accounts and balances, then transactions for last month",
+      "getApprovalRequest: the status of a payment request",
+      "requestSendMoney: a payment to an existing recipient, left for approval in Mercury"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Mercury.",
+      "requestSendMoney, requestTransferMoney and createRecipient only create requests: say plainly that nothing has moved until someone approves it in Mercury, and never call a request sent.",
+      "Before any request, show the amount, the currency, the recipient and the account it leaves from, and confirm with the member.",
+      "updateTransaction, budget, receipt and category tools change the member's records at once, and cancelApprovalRequest can't be undone: confirm first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.mercury.com"
+    ]
+  }
+}

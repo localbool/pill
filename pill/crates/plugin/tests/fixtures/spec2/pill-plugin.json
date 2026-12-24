@@ -1,0 +1,28 @@
+{
+  "spec": 2,
+  "id": "dev.test.spec2",
+  "name": "A stand-in spec 2 channel",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "tests",
+  "icon": "icon.svg",
+  "run": { "command": "node", "args": ["main.mjs"] },
+  "capabilities": {
+    "addresses": [
+      { "kind": "phone", "pattern": "\\+[1-9][0-9]{6,14}", "example": "+15550000001" },
+      { "kind": "group_id", "pattern": "group:[a-z0-9-]{1,40}", "example": "group:g-1" }
+    ],
+    "conversations": ["direct", "group"],
+    "features": { "direct": ["typing", "read_receipt", "reply_to"], "group": ["reply_to"] },
+    "send": ["text", "typing", "read_receipt", "image", "file"],
+    "receive": ["text", "image", "file", "voice_note", "reaction"],
+    "emits": ["typing"],
+    "inbound": "webhook",
+    "backfill": true,
+    "profile_photo": true,
+    "debounce": { "quiet_ms": 2000, "triggers": ["typing"], "fallback": { "when": ["group", "basic_transport"], "quiet_ms": 4000 } },
+    "limits": { "per_minute": 600, "text_length": 50, "media_bytes": 1000, "media_mimes": ["image/*", "application/pdf"] }
+  },
+  "auth": [{ "name": "webhook", "kind": "webhook_secret", "verify": { "header": "x-proof", "scheme": "equals" } }],
+  "permissions": { "public_webhook": true }
+}

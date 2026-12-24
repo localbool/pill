@@ -1,0 +1,67 @@
+{
+  "spec": 1,
+  "id": "dev.pill.typst",
+  "name": "Typst",
+  "aliases": ["LaTeX"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Typesets papers and reports as polished PDFs",
+  "about": "Compiles papers, letters, invoices and CVs in seconds, with real fonts, math and page layouts.",
+  "tags": ["typesetting", "pdf", "papers", "markup", "document-typesetting", "typeset", "layout", "reports", "resume", "cv", "letters", "math"],
+  "setup_url": "https://typst.app/docs/",
+  "setup_note": "Nothing to sign in to.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/typst/typst",
+  "binary_name": "typst",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.15.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz",
+      "darwin_x86_64": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-apple-darwin.tar.xz",
+      "linux_x86_64": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz",
+      "linux_arm64": "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-unknown-linux-musl.tar.xz",
+      "windows_x86_64": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a",
+      "darwin_x86_64": "7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa",
+      "linux_x86_64": "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c",
+      "linux_arm64": "5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee",
+      "windows_x86_64": "19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "typst",
+    "blocked_subcommands": [["update"], ["watch"], ["w"]],
+    "os_support": ["macos", "linux", "windows"],
+    "capability_tiers": ["read_only", "standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Typst: compile .typ documents to PDF, PNG, SVG or HTML; query and list fonts.",
+    "recommend_when": "Use to typeset polished PDFs fast: papers, reports, letters, invoices and CVs from .typ markup, with fonts, math and page layouts; also PNG, SVG or HTML; a modern LaTeX alternative. Not for Word or EPUB conversion (Pandoc).",
+    "capability_tags": ["typesetting", "pdf", "papers", "reports", "layout"],
+    "quick_examples": ["typst compile paper.typ paper.pdf", "typst compile --format png slides.typ 'slide-{p}.png'", "typst query paper.typ '<abstract>' --field value", "typst fonts"],
+    "safety_notes": ["Importing @preview packages downloads them from packages.typst.org."]
+  },
+  "permissions": {
+    "network": ["packages.typst.org"]
+  }
+}

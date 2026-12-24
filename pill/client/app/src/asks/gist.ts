@@ -1,0 +1,82 @@
+// What an ask's row says under its title, so it can be decided from the list (Inbox, a project's overview, Home): what
+// the answer it offers does, in the asker's own words. An approve says what it does, a choice what its recommended
+// option means, a draft who it goes to and what it says, a spend how much and to whom; an ask with none of those, its
+// question or the first sentence of its context. One line, plain words, never a repeat of the title. Pure.
+
+import type { Row } from "@pill/sync";
+import { isCardApprovalPart } from "./cardApproval";
+import { contextOf } from "./lead";
+import { openAsked } from "./quick";
+import { plainMarkdownTitle } from "../kit/plainMarkdown";
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+/** The longest a gist runs before its row cuts it: about two lines on a phone. */
+const MOST = 180;
+
+/** Markdown read as words: no emphasis, code ticks, heading or list marks, and a link as its label. */
+export function plain(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, "")
+    .replace(/[*_~`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The first sentence of some words; all of them when they are one. */
+export function firstSentence(words: string): string {
+  const m = /^(.+?[.!?])(?=\s+["'“(]?\p{Lu}|\s*$)/u.exec(words);
+  return m ? m[1]! : words;
+}
+
+const cut = (words: string): string => (words.length > MOST ? `${words.slice(0, MOST - 1).trimEnd()}…` : words);
+/** The same words, case and end marks aside. */
+const same = (a: string, b: string): boolean => {
+  const n = (s: string) => s.toLowerCase().replace(/[\s.?!:]+/g, " ").trim();
+  return n(a) === n(b);
+};
+
+/** A spend's amount as the ask page says it (`Questions.tsx` `spendAmount`): given, so this stays pure. */
+export type Amount = (amount: unknown, currency: string) => string;
+
+/** What answering `part` as offered does, in words; empty when its kind has nothing to say. */
+function effectOf(part: Row, amount?: Amount): string {
+  const s = obj(part.spec);
+  switch (text(s.kind)) {
+    case "approve":
+      return text(s.does);
+    case "choice": {
+      const options = Array.isArray(s.options) ? s.options.map(obj) : [];
+      const rec = text(part.recommended);
+      return rec ? text(options.find((o) => text(o.id) === rec)?.consequence) : "";
+    }
+    case "draft":
+      return [text(s.recipient) && `To ${text(s.recipient)}`, text(s.text)].filter(Boolean).join(": ");
+    case "spend": {
+      const sum = amount ? amount(s.amount, text(s.currency)) : "";
+      return [sum, text(s.vendor) && `to ${text(s.vendor)}`].filter(Boolean).join(" ");
+    }
+    case "secret":
+      return text(s.what);
+    default:
+      return "";
+  }
+}
+
+/** The line under an ask's title. Empty when the title says it all. */
+export function gistOf(ask: Row, amount?: Amount): string {
+  const title = titleOf(ask);
+  const part = openAsked(ask)[0];
+  // A share's title, and what its row says in the answer's place, say it all: what allowing it does is the title again.
+  if (isCardApprovalPart(part)) return "";
+  const s = obj(part?.spec);
+  const says = [part ? effectOf(part, amount) : "", firstSentence(plain(contextOf(ask))), text(s.question)];
+  const line = says.map(plain).find((w) => w && !same(w, title));
+  return line ? cut(line) : "";
+}
+
+/** A title as a row prints it: in plain words, as its toast says it (an agent may write one in markdown). */
+export const titleOf = (ask: Row): string => plainMarkdownTitle(text(ask.title)) || text(ask.title);

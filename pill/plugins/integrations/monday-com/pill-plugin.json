@@ -1,0 +1,93 @@
+{
+  "spec": 1,
+  "id": "dev.pill.monday-com",
+  "name": "monday.com",
+  "aliases": ["mondaycom", "monday work management", "monday dev"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Boards, items, docs and dashboards",
+  "about": "Finds and edits items, posts updates, writes docs, and builds dashboards and forms.",
+  "tags": ["boards", "work-management", "project-tracking", "team-planning", "dashboards", "workdocs"],
+  "setup_url": "https://support.monday.com/hc/en-us/articles/28515034903314-Get-started-with-monday-MCP",
+  "setup_note": "Sign in with monday.com. An account admin may have to approve Pill first; viewers can't connect.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with monday.com in the browser."
+    },
+    {
+      "text": "If it says Admin approval required, choose Request approval. An admin approves Pill under Administration, Connections, AI connectors, Dynamic connectors."
+    },
+    {
+      "text": "Once approved, press Connect again and choose Authorize."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "monday.com runs this server itself. What an agent reads or changes through it is sent to monday.com, as it would be from monday.com's own apps."
+    },
+    {
+      "title": "Admin approval",
+      "text": "An account admin approves Pill once for everyone. If your hub's address changes, monday.com asks again."
+    },
+    {
+      "title": "Who can connect",
+      "text": "Admins and members on every plan. Guests need an Enterprise admin to allow it, and viewers have no access."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "monday.com grants every connection the same permissions, so Pill holds Read-only itself: agents see only the tools monday.com marks as read-only."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.monday.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "monday.com (hosted): read and update boards, items, updates, docs, dashboards, forms and automations.",
+    "recommend_when": "Use when the team runs its work in monday.com: find or update items on a board, post updates, read or write workdocs, summarize a board, or build a dashboard. Not for Jira, Linear or Trello boards.",
+    "exclude_terms": ["monday", "outage", "incident", "status page"],
+    "capability_tags": ["boards", "items", "workdocs", "dashboards", "forms"],
+    "quick_examples": [
+      "search: find a board by name, then get_board_info for its columns and groups",
+      "get_board_items_page: the items on a board, page by page",
+      "create_update: post a comment on an item, once the member approves the words"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for monday.com.",
+      "Boards are shared: say which board and items will change, and confirm before bulk edits.",
+      "all_monday_api runs any query or change on the account, deletions included: prefer the named tools, and show the exact call and confirm before a change.",
+      "Updates and notifications reach teammates as the member: show the words and confirm first.",
+      "Automations, workflows and monday.com agents act on their own once on: publish, turn on or run one only when the member asks.",
+      "On a Read-only grant only tools monday.com marks read-only are listed; never try to write on it."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.monday.com", "auth.monday.com"]
+  }
+}

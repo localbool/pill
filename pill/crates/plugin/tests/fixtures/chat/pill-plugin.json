@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "id": "dev.test.chat",
+  "name": "A stand-in bot chat",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "tests",
+  "icon": "icon.svg",
+  "run": { "command": "node", "args": ["main.mjs"] },
+  "capabilities": {
+    "addresses": [{ "kind": "user_id", "pattern": "[1-9][0-9]{0,14}", "example": "1001" }],
+    "audience": "self_only",
+    "conversations": ["direct"],
+    "features": { "direct": ["reply_to", "buttons", "edit", "delete"] },
+    "send": ["text"],
+    "receive": ["text"],
+    "inbound": "poll",
+    "limits": { "text_length": 50 }
+  },
+  "auth": [{ "name": "pairing", "kind": "pairing", "label": "Pair with the bot", "required": false }],
+  "permissions": {}
+}

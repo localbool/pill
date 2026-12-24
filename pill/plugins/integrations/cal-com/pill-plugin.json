@@ -1,0 +1,115 @@
+{
+  "spec": 1,
+  "id": "dev.pill.cal-com",
+  "name": "Cal.com",
+  "aliases": [
+    "Calcom",
+    "booking page",
+    "meeting scheduler"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Bookings, event types and availability",
+  "about": "Finds open times, reads and manages bookings, and edits event types on your Cal.com booking pages.",
+  "tags": [
+    "bookings",
+    "event-types",
+    "availability",
+    "booking-links",
+    "meeting-scheduling",
+    "interview-scheduling"
+  ],
+  "setup_url": "https://cal.com/docs/mcp-server",
+  "setup_note": "Press Connect and sign in to Cal.com; it shows what it will share before you approve.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Cal.com in the browser. Cal.com shows what the connection will reach; approve it."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only. Team and organization tools follow your role in each team."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Cal.com runs this hosted server itself. What an agent reads or changes through it goes through Cal.com, as it would in Cal.com's own apps."
+    },
+    {
+      "title": "Bookings reach people",
+      "text": "Booking, rescheduling and cancelling send Cal.com's emails and calendar updates to attendees. On Standard, call_business_to_book and book_online also contact outside businesses for you."
+    },
+    {
+      "title": "Read-only by Cal.com's own labels",
+      "text": "At Read-only, Pill lists only the tools Cal.com marks read-only."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "mail_calendar",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.cal.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Cal.com (hosted): bookings, event types, schedules and availability, contacts, teams and routing forms.",
+    "recommend_when": "Use for Cal.com booking pages: find open slots, list, book, reschedule or cancel bookings, edit event types and schedules, and run team routing forms, e.g. interview slots. Not for syncing calendars and contacts (Calendar & Contacts) or timed routines.",
+    "capability_tags": [
+      "bookings",
+      "availability",
+      "event-types",
+      "booking-links",
+      "routing-forms"
+    ],
+    "quick_examples": [
+      "get_availability for an event type next week",
+      "get_bookings: upcoming bookings with their attendees",
+      "get_event_types, then get_app_link to share a booking page"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Cal.com's servers, as it would from Cal.com's own apps.",
+      "Creating, rescheduling, cancelling or confirming a booking, adding attendees, inviting guests and changing team or organization memberships reach other people: show who and when, and confirm each first.",
+      "call_business_to_book and book_online contact real businesses on the member's behalf: never use them without the member's explicit approval in this conversation.",
+      "Deleting event types, schedules or contacts can't be undone: confirm first.",
+      "Bookings, attendees and contacts hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation."
+    ],
+    "exclude_terms": [
+      "cron",
+      "crontab",
+      "cron job"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.cal.com"
+    ]
+  }
+}

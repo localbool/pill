@@ -1,0 +1,684 @@
+// A thread follows its end and lets go of it (Thread.tsx): whether it is held there (`stuck`), what is the reader's
+// own doing (a wheel, a finger, a key, a pointer held on it) and what is only the page moving (a turn redrawn
+// shorter, the pane resized, the list keeping the turn read in place), and the watches that put it back at its end
+// before a frame is drawn. Its own module so what Thread.tsx runs is what the long list's browser model
+// (test/virtual-scroll-anchor.tear.tsx) mounts, line for line.
+
+import { onCleanup } from "solid-js";
+import type { useVirtual } from "./virtual";
+import { isPassedThroughWheel } from "../shell/scrollPassThrough";
+import { paneOwnsKey } from "./paneScope";
+
+/** How long after its turns are first in a thread is still opening (held at its end whatever the layout does). */
+export const OPEN_MS = 1000;
+/** The longest a thread is opening, its turns in or not (a window that never comes). */
+export const OPEN_MAX_MS = 8000;
+/** How many frames a fling's scroll down stays the reader's after the last one, however long those frames take. */
+const COAST_FRAMES = 3;
+
+/** What of the long list (virtual.ts) the follow tells: let go of just now, scrolled, resized, to measure in a frame. */
+export type FollowList = Pick<ReturnType<typeof useVirtual>, "capture" | "scrolled" | "resized"> & Partial<Pick<ReturnType<typeof useVirtual>, "measure">>;
+
+/** How far a finger moves on the thread before it says a way: a tap's wobble (a few pixels) never lets go of the end. */
+export const TOUCH_SLOP = 8;
+/** Scrolled down to within this of the end by the reader's own input, the thread is held there again at once. */
+export const NEAR_END = 8;
+/** How long since the thread last scrolled before it is at rest (a fling's frames come one a frame apart). */
+export const SCROLL_REST_MS = 150;
+
+export interface ThreadFollow {
+  /** Held at the end: the reader is at the end and has not scrolled away. */
+  stuck: boolean;
+  /** When the reader last scrolled up on purpose (`performance.now()`), -Infinity once that is over. */
+  upAt: number;
+  /** When the reader's own input last came (`performance.now()`), -Infinity once it no longer counts. */
+  intent: number;
+  /** The reader's hand is on the thread, or their input came within 1.2s. */
+  own(): boolean;
+  /** The reader scrolled up within 1.2s. */
+  goingUp(): boolean;
+  /** The thread may put itself at its end. */
+  follows(): boolean;
+  /** Held at its end, as the long list reads it (`useVirtual`'s `atEnd`). */
+  atEnd(): boolean;
+  /** A finger or the main button on the thread (`useVirtual`'s `hand`). */
+  hand(): boolean;
+  /** Still opening: held at its end whatever the layout does. */
+  opening(): boolean;
+  /** The thread's turns are in: it stops opening `ms` from now (once). */
+  opened(ms: number): void;
+  /**
+   * Opened again at its end, its turns drawn anew (the live tail back in place of a window jumped to): held there
+   * whatever the layout does, as when it opened, until `opened` or the reader's own input.
+   */
+  reopen(): void;
+  /** How tall the turns are, read now (a layout), the lowest kept for `onScroll`. */
+  tall(el: HTMLElement): number;
+  /** A height read by someone else (the list's measuring, the pane's): a turn shorter for that moment clamped the scroll then. */
+  noteMeasure(h: number): void;
+  /**
+   * The list scrolled the thread itself (keeping the turn read in place): that scroll is not the reader's. With how tall
+   * the turns and the pane were as it wrote it (read for the write itself), the next scroll is read against those.
+   */
+  noteTop(top: number, height?: number, view?: number): void;
+  /** To the end now. */
+  endNow(): void;
+  /** To the end in the next frame; `force`: whatever the reader does. */
+  toEnd(force?: boolean): void;
+  /** Tell the watch on every change that the end was held or let go of. */
+  watchEnd(): void;
+  /** The thread's scroll (its `onScroll`). */
+  onScroll(): void;
+  /** The reader's own input on the thread (a wheel, a finger, a press, a key). */
+  reader(e: Event): void;
+  /**
+   * Once the thread is on the page (`onSettled`): its watches and listeners, and their teardown. `end: false`: not put
+   * at its end on the first frame (Back to a reading kept as its file was Expanded, `#31183`).
+   */
+  mount(opts?: { end?: boolean }): (() => void) | undefined;
+}
+
+export function createThreadFollow(o: {
+  scroller: () => HTMLElement | undefined;
+  /** The long list, read once it is made (it is made from this follow's own reads). */
+  list: () => FollowList;
+  /** A window jumped to, away from the live tail: its foot is not the thread's end. */
+  detached?: () => boolean;
+  /** Told whether it is held at its end each time the reader's scroll or input settles it (Jump to latest). */
+  onStuckChange?: (stuck: boolean) => void;
+  /** After each scroll is told to the list. */
+  onScrolled?: () => void;
+  /** After each resize the watch tells (the pane shown). */
+  onResize?: () => void;
+}): ThreadFollow {
+  const detached = o.detached ?? (() => false);
+  const sync = (s: boolean) => o.onStuckChange?.(s);
+  // Held at the end: the reader is at the end and has not scrolled away. Only the reader's own scroll (a wheel, a
+  // touch, a key, the scrollbar) lets go of it; a scroll the page made (a status row gone, a spacer resized, the end
+  // clamped) never does, so a growing turn never unpins the thread under the reader.
+  let stuck = true;
+  // Watching every change in the thread is only for keeping it at its end: set up once the thread is on the page
+  // (`mount`), and told each time the end is held or let go.
+  let watchEnd: (() => void) | undefined;
+  // Starts holding the end every frame again (`mount`), for a thread opened again.
+  let rehold: (() => void) | undefined;
+  let intent = -Infinity;
+  // A pointer held down on the thread (its scrollbar's thumb above all, held a while before it is dragged) is the
+  // reader's until it is let go.
+  let pressed = false;
+  // Fingers on the thread now (a pan's pointer is cancelled as it starts, so `pressed` does not say a finger rests).
+  let touching = 0;
+  let touchAt = -Infinity;
+  const own = () => pressed || performance.now() - intent < 1200;
+  // When the reader last scrolled up on purpose (a wheel or a finger up, an up key): the end is let go of at once, and
+  // nothing the thread does on its own takes them back down while their hand is on it.
+  let upAt = -Infinity;
+  const goingUp = () => performance.now() - upAt < 1200;
+  // Frames drawn since the last scroll down of a fling of the reader's (`onScroll`), counted only for a few: its next
+  // scroll comes a frame later however long a frame takes. On a slow page (a long reply streaming, frames of a second
+  // or more) that is past the time the reader's input is remembered (`own`), and the fling would no longer be theirs.
+  let coast = Infinity;
+  let coastFrame = 0;
+  const coasting = () => coast <= COAST_FRAMES;
+  const coastOn = () => {
+    // No frames to count (no requestAnimationFrame): never a coast, so it never outlasts the reader's input.
+    if (typeof requestAnimationFrame !== "function") return void (coast = Infinity);
+    coast = 0;
+    if (coastFrame) return;
+    const tick = () => {
+      coastFrame = 0;
+      if (++coast <= COAST_FRAMES) coastFrame = requestAnimationFrame(tick);
+    };
+    coastFrame = requestAnimationFrame(tick);
+  };
+  // The thread may put itself at its end: held there, and the reader is neither holding it nor scrolling it up.
+  // Never on a window jumped to, away from the live tail: its foot is not the thread's end (Find, Wave F).
+  const follows = () => stuck && !pressed && !goingUp() && !detached();
+  // How tall the turns are, read now. Reading it lays the page out now: turns that are shorter for that moment (one
+  // redrawn, about to grow back) clamp the scroll then, so the lowest read is kept for the next scroll to know that
+  // clamp for what it is (`onScroll`), never the reader scrolling up.
+  const tall = (el: HTMLElement) => {
+    const h = el.scrollHeight;
+    lowest = Math.min(lowest, h);
+    return h;
+  };
+  // To the end now: one read of how tall the turns are (a layout, if anything changed since the last), then one write,
+  // and only when it is short of the end. For what runs once the page is laid out already: an animation frame, a resize
+  // or a scroll, the reader's own input.
+  const endNow = () => {
+    const el = o.scroller();
+    if (!el) return;
+    const h = tall(el);
+    if (h - el.scrollTop - el.clientHeight > 1) el.scrollTop = h;
+    // Where it is, as the next scroll is read against: the end it settled at, not the one before. At the end already (a
+    // turn shorter clamped the scroll there before its scroll was heard), that clamp is the page's, never the reader's.
+    seen(el.scrollTop, h, el.clientHeight);
+  };
+  // The scroll as the next one is read against. A rubber band past either end (a WebKit phone or iPad) is where it
+  // springs back to: the spring back is no move of the reader's. Read against the scroll as it is now, any turn shorter
+  // or pane resized before it (`lowest`, `viewMoved`) is in it already: kept, they would read the reader's next scroll
+  // up as the end clamping, however long after, and put it back at the end.
+  const seen = (top: number, height: number, view: number) => {
+    lastTop = Math.max(0, Math.min(top, height - view));
+    lastHeight = height;
+    laidOut = height;
+    lastView = view;
+    lowest = Infinity;
+    viewMoved = false;
+  };
+  // The thread's pane as last laid out had room: told by the resize watch (`mount`), never read here. A thread
+  // whose pane is hidden is not put at its end until it is shown again (the watch then does it).
+  let paneShown = true;
+  // To the end in the next frame, before it is drawn: asked for as often as pieces stream in, done once a frame, so the
+  // page is laid out once a frame and not once a piece. It is asked for only while the thread follows its end; in that
+  // frame it still goes there unless the end was let go of or the reader scrolled up since (a press alone, with no way
+  // up, keeps the pieces that came before it: they were asked for while it followed). `force`: whatever the reader
+  // does (the thread opened, the reader's own Send).
+  let ending = 0;
+  let endForce = false;
+  const toEnd = (force = false) => {
+    endForce ||= force;
+    if (ending) return;
+    ending = requestAnimationFrame(() => {
+      ending = 0;
+      const forced = endForce;
+      endForce = false;
+      const scroller = o.scroller();
+      if (!scroller?.isConnected || !paneShown) return;
+      if (forced || (stuck && !goingUp())) endNow();
+    });
+  };
+  onCleanup(() => {
+    if (ending) cancelAnimationFrame(ending);
+    ending = 0;
+    if (coastFrame) cancelAnimationFrame(coastFrame);
+    coastFrame = 0;
+  });
+  // Opening: from the thread drawn until a moment after its turns are first in (their words, code and pictures drawn,
+  // the Desk settled), only the reader's own input lets go of the end, and the end is held frame by frame. A turn
+  // redrawn as it opens (plain words made markdown, code highlighted) can get shorter and grow back between two
+  // scrolls: the end clamping then reads as a scroll up, and was let go of, leaving the thread short of its end.
+  let openedAt = performance.now();
+  let openUntil = Infinity;
+  const opening = () => performance.now() < Math.min(openUntil, openedAt + OPEN_MAX_MS) && !own();
+  const opened = (ms: number) => {
+    if (openUntil === Infinity) openUntil = performance.now() + ms;
+  };
+  let lastTop = 0;
+  let lastHeight = 0;
+  let lastView = 0;
+  // How tall the turns were as last laid out: at the last scroll, or since, as the resize watch saw them grow (`mount`)
+  // or the long list measured them (`noteMeasure`).
+  // The end as it stood a frame ago, where `lastHeight` can be one from long before (no scroll since).
+  let laidOut = 0;
+  // The shortest the turns were, and whether the pane resized, at any layout since the last scroll: scroll events come
+  // once a frame, so the turns can get shorter (clamping the scroll) and grow back between two of them.
+  let lowest = Infinity;
+  let viewMoved = false;
+  // When the thread last scrolled, by anyone: a fling coasts on long after the reader's input stops counting (`own`).
+  let scrolledAt = -Infinity;
+  const onScroll = () => {
+    const scroller = o.scroller();
+    if (!scroller) return;
+    scrolledAt = performance.now();
+    const list = o.list();
+    const height = scroller.scrollHeight;
+    const view = scroller.clientHeight;
+    // Pulled past either end (a WebKit rubber band, past the end or the top) is read as at it: the spring back to it
+    // is no scroll up, nor down to the end.
+    const top = Math.max(0, Math.min(scroller.scrollTop, height - view));
+    const gap = height - scroller.scrollTop - view;
+    // The turns or the pane changed size since the last scroll: a turn streaming in, turns drawn and measured, the
+    // composer growing or shrinking as it is typed in (B21).
+    const resized = height !== lastHeight || view !== lastView || lowest !== Infinity || viewMoved;
+    // Only the turns getting shorter or the pane resizing pulls the scroll back (the end clamping it): content growing
+    // below never moves it up, so a scroll up while a turn streams is the reader's, however it came (a held scrollbar,
+    // keys, find in the page, a screen reader).
+    const clamped = Math.min(height, lowest) < lastHeight || view !== lastView || viewMoved;
+    // Moved up and away from the end by anything but the end clamping (the reader, or the app bringing something into
+    // sight): let go.
+    const fell = top < lastTop - 2;
+    // Down to the end as it stood at the last scroll: a fling that ran into the end while turns grew below it.
+    const reached = top + view >= lastHeight - 4;
+    // Down to the end as it was last laid out (a frame ago at most, or as of the last scroll): whatever is below now came
+    // after the scroll got there. On a slow page (a long reply streaming, each frame long) a frame's pieces can be more
+    // than the 40 the end at the last scroll is allowed.
+    const caught = laidOut > 0 && top + view >= laidOut - 4;
+    const up = fell && !clamped;
+    // However slowly: a fling's last frames (a trackpad's, an iPad's or an iPhone's momentum) move by a fraction of a
+    // pixel as they come to rest at the end.
+    const down = top > lastTop + 0.05;
+    // How far the screen itself went up: the end moving away as turns grow below is no move of it.
+    const rose = lastTop - top;
+    const grew = height > lastHeight;
+    seen(top, height, view);
+    // Held at the end, it is let go of by the reader moving it up (any distance: a trackpad's few pixels too), or moving
+    // it away from the end; by anything else (find in the page, a screen reader) only once it is away from the end and
+    // the thread has opened. Let go of, it is held again only when the reader's own scroll comes back down to the end:
+    // never because the end came near on its own or the page moved it (a status row gone, a turn shorter, turns drawn
+    // or measured), nor while they are scrolling up.
+    // With the reader's hand on it, only the screen moving up lets go: a scroll up the end did not clamp, or, with a
+    // pointer held on it, one that went up and away from the end even as the turns got shorter (a held scrollbar's thumb
+    // dragged up). The end moving away as turns grow below it (a click, a tap or a scroll down while a reply streams),
+    // or a turn shorter for a moment just after one, is no move of the screen.
+    const was = stuck;
+    if (stuck) {
+      // With no input of theirs, only the screen itself going up and away lets go (find in the page, a screen reader):
+      // a turn streaming in below widens the gap with every piece, and a scroll pulled back a few pixels then (a clamp
+      // the thread never saw laid out) is not that.
+      if (own() ? up || (pressed && fell && gap >= 40) : up && !opening() && (rose >= 40 || (!grew && gap >= 40))) stuck = false;
+    } else if (down && (own() || coasting()) && (pressed || !goingUp())) {
+      // Still going down since the reader's own input (a fling coasting on, longer than their input is remembered):
+      // theirs for as long as it goes on, so reaching the very end holds it there: the end now, or the end as it stood
+      // at the last scroll, turns grown below since by less than 40, or the end as last laid out with whatever came below
+      // since (`caught`: the frame's pieces, followed as they would have been). Short of any by a few pixels (a trackpad's
+      // wobble a little above the end) it stays where the reader left it. Nothing else scrolls a thread let go of
+      // down: the list's own moves are not counted (`onAdjust`), and the end clamping only moves it up.
+      intent = performance.now();
+      coastOn();
+      if (gap <= 4 || (reached && gap < 40) || caught) (stuck = true), (upAt = -Infinity);
+    }
+    // Let go of just now: what is on screen is held from this moment (virtual.ts), before any piece streams in.
+    if (was && !stuck) list.capture();
+    // Held at the end, and left short of it by the layout (or still opening): back to it, unless the reader's hand is
+    // on it or they are scrolling up.
+    if (follows() && gap > 1 && (resized || opening())) endNow();
+    sync(stuck);
+    watchEnd?.();
+    list.scrolled();
+    o.onScrolled?.();
+  };
+  // Which way the reader's input scrolls the thread: up (-1), down (1), or it does not say (0: a press, a tap, a pinch).
+  // A finger is read from where it was last read, not from the last move: a slow drag (under a pixel a move) adds up
+  // until it says a way; sideways (a wide table or code panned) says nothing.
+  // `slop`: not yet further than a tap's wobble from where it landed.
+  // `id`: the finger it follows; another finger's move (one of two lifted) starts again from where that one is.
+  let touch: { x: number; y: number; slop: boolean; id: number } | undefined;
+  const way = (e: Event) => {
+    if (e.type === "wheel") return (e as WheelEvent).ctrlKey ? 0 : Math.sign((e as WheelEvent).deltaY);
+    if (e.type === "keydown") {
+      const k = (e as KeyboardEvent).key;
+      if (k === "ArrowUp" || k === "PageUp" || k === "Home" || (k === " " && (e as KeyboardEvent).shiftKey)) return -1;
+      return k === "ArrowDown" || k === "PageDown" || k === "End" || k === " " ? 1 : 0;
+    }
+    if (e.type === "touchstart" || e.type === "touchmove") {
+      const t = (e as TouchEvent).touches[0];
+      if (!t) return (touch = undefined), 0;
+      const was = touch;
+      if (e.type === "touchstart" || !was || was.id !== t.identifier) return (touch = { x: t.clientX, y: t.clientY, slop: true, id: t.identifier }), 0;
+      const dy = t.clientY - was.y;
+      const dx = t.clientX - was.x;
+      // A tap's wobble says nothing until the finger has gone further than it from where it landed: the screen has not
+      // moved, so the end is not let go of (a real drag scrolls, and its scroll lets go at once).
+      if (was.slop ? Math.abs(dy) < TOUCH_SLOP && Math.abs(dx) < TOUCH_SLOP : Math.abs(dy) <= 1 && Math.abs(dx) <= 1) return 0;
+      touch = { x: t.clientX, y: t.clientY, slop: false, id: t.identifier };
+      // A finger moving down the screen scrolls the thread up.
+      return Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? -1 : 1) : 0;
+    }
+    return 0;
+  };
+  // A box inside a turn that scrolls that way itself (a long output, a wide table) takes the wheel or the finger first:
+  // the thread does not move, so it says nothing of where the reader is going in the thread.
+  // A wheel handed on to the thread over such a box (shell/scrollPassThrough.ts: a sweep going past it, the box at its
+  // end, a wide table's sideways noise) moved the thread: it says where the reader is going.
+  const inner = (e: Event, dir: number) => {
+    if (isPassedThroughWheel(e)) return false;
+    const scroller = o.scroller();
+    for (let n = e.target instanceof Element ? e.target : null; n && n !== scroller; n = n.parentElement) {
+      if (n.scrollHeight <= n.clientHeight + 1) continue;
+      const style = getComputedStyle(n);
+      if (style.overflowY !== "auto" && style.overflowY !== "scroll") continue;
+      // One that keeps its scroll to itself (overscroll contained) takes it even at its edge: the thread never moves.
+      if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") return true;
+      if (dir < 0 ? n.scrollTop > 0 : n.scrollTop + n.clientHeight < n.scrollHeight - 1) return true;
+    }
+    return false;
+  };
+  // The reader's own input can come after the scroll it caused (a wheel scrolled on the compositor): it is read again a
+  // frame later, and a scroll up lets go of the end at once.
+  const reader = (e: Event) => {
+    // A pinch (a wheel with Ctrl, as a trackpad zooms): no scroll of the thread, and nothing of the reader's on it.
+    if (e.type === "wheel" && (e as WheelEvent).ctrlKey) return;
+    const scroller = o.scroller();
+    intent = performance.now();
+    // The reader's hand is on it: the thread is theirs from now on, opened or not.
+    openUntil = 0;
+    let dir = way(e);
+    if (dir && e.type !== "keydown" && inner(e, dir)) dir = 0;
+    // Where the screen was as the input came: a press or a tap lets go of the end only once the screen itself went up
+    // from here, never because the end moved away as turns grew below it. Read only for those (no way), and through
+    // `tall`: the layout this read forces is the thread's own, so a turn shorter for that moment is known for a clamp.
+    const from = dir === 0 && scroller ? (tall(scroller), scroller.scrollTop) : 0;
+    // Scrolling up lets go of the end at once, however little it moved, and nothing takes it back while it goes on. A
+    // thread shorter than its pane has nowhere to go up to: it stays where it is.
+    // Turned back up: no fling down goes on (its frames counted for it end here).
+    if (dir < 0) coast = Infinity;
+    if (dir < 0 && scroller && tall(scroller) - scroller.clientHeight > 1) {
+      const was = stuck;
+      stuck = false;
+      upAt = performance.now();
+      // Let go of just now: what is on screen is held from this moment (virtual.ts), before any piece streams in.
+      if (was) o.list().capture();
+    } else if (dir > 0) {
+      upAt = -Infinity;
+      // Down at (or within a few pixels of) the end: held again now, not only a frame later, when a piece streamed in
+      // meanwhile may have moved the end away.
+      if (!stuck && scroller && tall(scroller) - scroller.scrollTop - scroller.clientHeight <= NEAR_END) stuck = true;
+    }
+    sync(stuck);
+    watchEnd?.();
+    requestAnimationFrame(() => {
+      const scroller = o.scroller();
+      if (!scroller) return;
+      const gap = tall(scroller) - scroller.scrollTop - scroller.clientHeight;
+      // Held at the end, a scroll down never lets go of it, and a press, a tap or a key that says no way only once the
+      // screen went up and away (the scrollbar, keys a widget passed on). Let go of, scrolling down to the very end
+      // with no room left to scroll (no scroll to say so) holds it again. Anything else leaves it as the scroll left it.
+      if (stuck) {
+        if (dir === 0 && scroller.scrollTop < from - 2 && gap >= 40) {
+          stuck = false;
+          o.list().capture();
+        }
+      } else if (dir > 0 && gap <= NEAR_END && !goingUp()) (stuck = true), (upAt = -Infinity);
+      sync(stuck);
+      watchEnd?.();
+    });
+  };
+  const mount = (opts: { end?: boolean } = {}) => {
+    if (opts.end !== false) toEnd(true);
+    // Every part of the thread is watched, not only its box: a reply's words as they stream and as their markdown and
+    // code are drawn, a status row coming and going, the Desk and the composer growing. A resize is seen after layout
+    // and before paint, so the correction is never drawn as a jump: at the end, it stays at the end.
+    const scroller = o.scroller();
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const el = scroller;
+    // Held at the end every frame while it opens (a margin or a gap that changes is no box that resizes).
+    let holding = 0;
+    const hold = () => {
+      holding = 0;
+      if (!opening()) return;
+      if (stuck && paneShown) endNow();
+      holding = requestAnimationFrame(hold);
+    };
+    holding = requestAnimationFrame(hold);
+    rehold = () => {
+      if (!holding) holding = requestAnimationFrame(hold);
+    };
+    // Scrolled up, the list itself keeps the turn at the top in place as turns above it resize (virtual.ts), told here
+    // before the frame is drawn: a second hand on the scroll here would fight it.
+    const ro = new ResizeObserver((entries) => {
+      let self = false;
+      for (const e of entries) if (e.target === el) (self = true), (paneShown = e.contentRect.height > 0 && e.contentRect.width > 0);
+      // Hidden (its pane not drawn), there is nothing to hold: once shown again, this is told again.
+      if (!paneShown) return;
+      // Only ever higher between two scrolls (`seen` starts it again): a turn shorter for a moment and grown back is
+      // no end the reader reached, as with `noteMeasure`.
+      laidOut = Math.max(laidOut, el.scrollHeight);
+      lowest = Math.min(lowest, el.scrollHeight);
+      if (el.clientHeight !== lastView) viewMoved = true;
+      if (follows()) endNow();
+      else if (!self && !own() && !coasting() && performance.now() - scrolledAt > SCROLL_REST_MS && below(entries)) {
+        // Scrolled up and reading (no input of the reader's under way, the scroll at rest: a fling, a drag or its momentum
+        // coasting on past the input still measures as it goes),
+        // and only turns that start below the top of the screen resized (the reply streaming under the reader):
+        // nothing above the line read moved, so nothing is put back now, piece by piece; the list measures them in its
+        // next look.
+        o.list().measure?.();
+        return;
+      } else o.list().resized();
+      // A taller pane, or turns that got shorter, can leave the top of the thread on screen.
+      o.onResize?.();
+    });
+    ro.observe(el);
+    // Every box resized starts below the top of the screen: growing or shrinking, it moves only what is under it. Read
+    // after layout (a resize watch), so no layout is forced.
+    const below = (entries: ResizeObserverEntry[]) => {
+      const edge = el.scrollTop + 1;
+      for (const e of entries) {
+        const t = e.target as Partial<HTMLElement>;
+        if (typeof t.offsetTop !== "number" || t.offsetParent !== el || t.offsetTop < edge) return false;
+      }
+      return entries.length > 0;
+    };
+    // Never the list's spacers: their heights are the list's own (virtual.ts), set by it as it answers this very watch,
+    // and watched they would be told again in the same frame ("ResizeObserver loop completed with undelivered
+    // notifications" in WebKit).
+    const watch = (n: Element) => {
+      if (!n.classList.contains("vsp")) ro.observe(n);
+    };
+    for (const c of el.children) watch(c);
+    const mo = new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) if (n instanceof Element) watch(n);
+        for (const n of r.removedNodes) if (n instanceof Element) ro.unobserve(n);
+      }
+    });
+    mo.observe(el, { childList: true });
+    // Anything changed in the thread, held at its end: looked at once in the next frame, before it is drawn. A margin or
+    // a gap that moves (a first turn's, a class or style changed) is no box that resizes, so the watch above misses it.
+    let looking = 0;
+    const look = () => {
+      looking = 0;
+      if (follows() && paneShown) endNow();
+    };
+    const changed = new MutationObserver(() => {
+      if (stuck && !looking) looking = requestAnimationFrame(look);
+    });
+    // Watched only while held at its end: scrolled up, a streaming reply makes no records for it.
+    let watching = false;
+    watchEnd = () => {
+      if (stuck === watching) return;
+      watching = stuck;
+      if (watching) changed.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style"] });
+      else changed.disconnect();
+    };
+    watchEnd();
+    // The boundary: a turn shorter for a moment and grown back is told from the reader scrolling up only when the
+    // moment was laid out by a read the thread knows of: its own (`tall`), the long list's measuring (virtual.ts
+    // `onMeasure`), the pane's (`noteMeasure`), or seen by its resize watch. A layout forced by anything else in that
+    // moment still reads as a scroll up once the thread has opened: as find in the page or a screen reader moving it
+    // does, it lets go, and Jump to latest is offered.
+    const events = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
+    for (const e of events) el.addEventListener(e, reader, { passive: true });
+    // A finger's moves are all aimed at what it first touched, even once that is gone from the page (a streaming reply's
+    // words drawn again under it): they never reach the thread then. So each finger is heard on what it touched too,
+    // and its moves told to the thread only once that is no longer in it (in it, they reach the thread themselves).
+    // Heard until that finger is lifted (or the next touch finds it lifted unseen); a finger on the thread's own box
+    // reaches it whatever happens.
+    const fingers = new Map<Node, () => void>();
+    // How many fingers are on the screen, as the last touch told it (all of them, wherever they rest): heard on the thread,
+    // and on what each finger touched, so a finger lifted from a turn drawn away meanwhile is heard lifted at once.
+    const fingersOn = (e: TouchEvent) => {
+      touching = e.touches.length;
+      touchAt = performance.now();
+      // Every finger lifted: nothing holds the thread any more, whether or not its pointer was told let go (a tap on a
+      // card that opened a sheet, a gesture cancelled, a touch-only iPad or iPhone).
+      if (touching === 0 && (e.type === "touchend" || e.type === "touchcancel")) {
+        touch = undefined;
+        release();
+      }
+    };
+    const touched = (e: TouchEvent) => {
+      for (const [n, drop] of fingers) if (![...e.touches].some((t) => t.target === n)) drop();
+      const n = e.target;
+      if (!(n instanceof Node) || n === el || fingers.has(n)) return;
+      const moved = (m: Event) => {
+        fingersOn(m as TouchEvent);
+        if (!el.contains(n)) reader(m);
+      };
+      const lifted = (m: Event) => {
+        fingersOn(m as TouchEvent);
+        if (![...(m as TouchEvent).touches].some((t) => t.target === n)) drop();
+      };
+      const drop = () => {
+        fingers.delete(n);
+        n.removeEventListener("touchmove", moved);
+        n.removeEventListener("touchend", lifted);
+        n.removeEventListener("touchcancel", lifted);
+      };
+      n.addEventListener("touchmove", moved, { passive: true });
+      n.addEventListener("touchend", lifted, { passive: true });
+      n.addEventListener("touchcancel", lifted, { passive: true });
+      fingers.set(n, drop);
+    };
+    el.addEventListener("touchstart", touched, { passive: true });
+    // Pressed on the thread's own box rather than a turn in it: its scrollbar (or the padding around the turns).
+    let onBar = false;
+    // Only the main button holds the thread: a right click opens a menu, and its letting go is often never told.
+    const press = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      pressed = true;
+      onBar = e.target === el;
+      // The reader's hand on it: what is on screen is held from now, before any piece streams in (virtual.ts).
+      o.list().capture();
+    };
+    // Let go of: held at the end, what came in while it was held is caught up with at once.
+    const release = () => {
+      onBar = false;
+      if (!pressed) return;
+      pressed = false;
+      if (follows()) toEnd();
+    };
+    // Let go wherever it is let go, seen before anything else hears of it; and a pointer moving with no button down is
+    // proof it was let go, should the letting go itself have been missed.
+    const moved = (e: PointerEvent) => e.buttons === 0 && release();
+    // A scrollbar's thumb dragged down to the end and let go of: macOS often tells no letting go of it (no pointerup, no
+    // move after). The scroll coming to rest at the end, held there again, is let go of then.
+    const rested = () => {
+      if (pressed && onBar && stuck) release();
+    };
+    for (const e of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) el.addEventListener(e, fingersOn, { passive: true });
+    el.addEventListener("pointerdown", press, { passive: true });
+    el.addEventListener("scrollend", rested, { passive: true });
+    const ends = ["pointerup", "pointercancel", "mouseup", "lostpointercapture", "contextmenu"] as const;
+    for (const e of ends) globalThis.addEventListener(e, release, { capture: true, passive: true });
+    // A finger lifted anywhere (the turn it touched drawn away, a sheet opened over the thread): heard as it is.
+    for (const e of ["touchend", "touchcancel"] as const) globalThis.addEventListener(e, fingersOn, { capture: true, passive: true });
+    // The window losing focus (another app, another tab): not an element's blur, such as the composer's as the thread
+    // is pressed, which a capturing listener would hear too.
+    globalThis.addEventListener("blur", release, { passive: true });
+    globalThis.addEventListener("pointermove", moved, { capture: true, passive: true });
+    // Keys scroll the thread only with the focus on the page (after a click on a turn's words) or in the thread itself,
+    // and never in a field or a widget that takes those keys for itself: an ask's answer typed in, a menu, a list or a
+    // group of options moved through, the sidebar's rows reordered (Alt), the composer (B21). Heard as they bubble, so
+    // a widget that handles one first (and says so) keeps it.
+    const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+    const OWN_KEYS =
+      'input, textarea, select, [contenteditable], [role="menu"], [role="menubar"], [role="listbox"], [role="radiogroup"], [role="combobox"], [role="tree"], [role="slider"], [role="spinbutton"], [role="dialog"], [role="alertdialog"]';
+    const key = (e: KeyboardEvent) => {
+      if (!SCROLL_KEYS.has(e.key) || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target;
+      const inScroller = t instanceof Node && el.contains(t);
+      if (t !== document.body && t !== document.documentElement && !inScroller) return;
+      // Two threads side by side (Wave N12): a key on the page itself scrolls only the pane it is meant for.
+      if (!inScroller && !paneOwnsKey(el, e)) return;
+      if (t instanceof Element && t.closest(OWN_KEYS)) return;
+      // Space presses a button, opens a link or a fold: it scrolls nothing then.
+      if (e.key === " " && t instanceof Element && t.closest("button, a[href], summary")) return;
+      reader(e);
+    };
+    document.addEventListener("keydown", key, { passive: true });
+    // The keyboard's focus landing on a control in the thread while it is let go of (Shift+Tab from Jump to latest to the
+    // last reply's buttons). The browser scrolls it clear of the Desk's band laid over the thread's foot (the thread's
+    // scroll padding), but at the very end there is no room left to scroll, and Tab is no scroll of the reader's: the
+    // control stayed whole under the band (WCAG 2.2 SC 2.4.11). There, the thread is held at its end again, as a scroll
+    // down to it does, so the band goes. Only for a control that is hidden: one in sight near the end, one higher up, or
+    // one the browser had the room to bring into view, leaves the reader where they are (a card opened with Enter lets go
+    // of the end on purpose: Thread's `showCard`). Read a frame later, the browser's own scroll done.
+    const focused = (e: FocusEvent) => {
+      const t = e.target;
+      if (stuck || !(t instanceof Element) || t === el || !t.matches(":focus-visible")) return;
+      requestAnimationFrame(() => {
+        if (stuck || pressed || detached() || !paneShown || !el.isConnected || document.activeElement !== t) return;
+        const gap = tall(el) - el.scrollTop - el.clientHeight;
+        if (!hiddenAtEnd(t, gap)) return;
+        // As Jump to latest: the reader's own say, over a flick up just before it.
+        stuck = true;
+        upAt = -Infinity;
+        intent = -Infinity;
+        sync(stuck);
+        watchEnd?.();
+        endNow();
+        o.list().scrolled();
+      });
+    };
+    // Under what is laid over the thread's foot (as tall as its scroll padding), with less than that left to scroll, and
+    // less than it would take to bring it out.
+    const hiddenAtEnd = (t: Element, gap: number) => {
+      const pad = parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0;
+      if (gap > pad) return false;
+      const under = t.getBoundingClientRect().bottom - (el.getBoundingClientRect().top + el.clientTop + el.clientHeight - pad);
+      return under > 1 && under > gap;
+    };
+    el.addEventListener("focusin", focused, { passive: true });
+    return () => {
+      watchEnd = undefined;
+      rehold = undefined;
+      ro.disconnect();
+      mo.disconnect();
+      changed.disconnect();
+      if (looking) cancelAnimationFrame(looking);
+      if (holding) cancelAnimationFrame(holding);
+      for (const e of events) el.removeEventListener(e, reader);
+      el.removeEventListener("touchstart", touched);
+      for (const drop of [...fingers.values()]) drop();
+      el.removeEventListener("pointerdown", press);
+      el.removeEventListener("scrollend", rested);
+      for (const e of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) el.removeEventListener(e, fingersOn);
+      for (const e of ends) globalThis.removeEventListener(e, release, { capture: true });
+      for (const e of ["touchend", "touchcancel"] as const) globalThis.removeEventListener(e, fingersOn, { capture: true });
+      globalThis.removeEventListener("blur", release);
+      globalThis.removeEventListener("pointermove", moved, { capture: true });
+      document.removeEventListener("keydown", key);
+      el.removeEventListener("focusin", focused);
+    };
+  };
+  return {
+    get stuck() {
+      return stuck;
+    },
+    set stuck(v: boolean) {
+      stuck = v;
+    },
+    get upAt() {
+      return upAt;
+    },
+    set upAt(v: number) {
+      upAt = v;
+    },
+    get intent() {
+      return intent;
+    },
+    set intent(v: number) {
+      intent = v;
+    },
+    own,
+    goingUp,
+    follows,
+    atEnd: () => stuck && !detached(),
+    hand: () => pressed || (touching > 0 && performance.now() - touchAt < 4000),
+    opening,
+    opened,
+    reopen: () => {
+      openedAt = performance.now();
+      openUntil = Infinity;
+      rehold?.();
+    },
+    tall,
+    noteMeasure: (h) => {
+      lowest = Math.min(lowest, h);
+      // Only ever higher between two scrolls: a turn shorter for a moment (one redrawn, about to grow back) is no end.
+      if (h > laidOut) laidOut = h;
+    },
+    noteTop: (top, height, view) => {
+      const el = height === undefined || view === undefined ? o.scroller() : undefined;
+      seen(top, height ?? el?.scrollHeight ?? lastHeight, view ?? el?.clientHeight ?? lastView);
+    },
+    endNow,
+    toEnd,
+    watchEnd: () => watchEnd?.(),
+    onScroll,
+    reader,
+    mount,
+  };
+}

@@ -1,0 +1,72 @@
+/* Dismiss an ask (Needs you, notes/spec/needs.md): "More" on an open ask, its card in a thread and a Settled row; the
+   question it asks first (a centred window on the desktop, a sheet from the foot on a phone); and who dismissed a
+   closed ask, with the note kept with it. Monochrome as the rest: the fault colour is the one button that dismisses. */
+
+/* ---------- More ---------- */
+/* Quiet, of the second rank: an icon button whose outer edge lines up with its row, never pulled past it. */
+.akd-more.ib{flex:none;width:32px;height:32px;margin:0;color:var(--text-2)}
+.akd-more.ib:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--text)}
+.akd-more.ib .ic{width:16px;height:16px}
+.akv-m>.akd-more.ib{margin-inline-start:0}
+@media (pointer:coarse){.akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}}
+.phn .akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}
+.akd-menu .mi{min-width:160px}
+
+/* A Settled row: More in the tick's slot, always in sight; its swipe actions sit left of it. */
+.bd .app ul.al>li.akd-st{--apr-w:36px;display:grid;grid-template-columns:minmax(0,1fr) var(--apr-w);column-gap:4px;align-items:center}
+.bd .app ul.al>li.akd-st>.ar{grid-column:1;grid-row:1;min-width:0}
+.bd .app ul.al>li.akd-st>.akd-more{grid-column:2;grid-row:1;justify-self:center;touch-action:pan-y}
+/* A finger still scrolls the list from it; only a mouse's press is kept from starting a swipe. */
+@media (hover:hover) and (pointer:fine){.bd .app ul.al>li.akd-st>.akd-more{touch-action:none}}
+.bd .app ul.al.akrl>li.akr.akd-st>.ar.akr{padding-right:8px}
+.bd .app ul.al>li.akd-st.swr>.ra{inset-inline-end:calc(var(--apr-w) + 8px)}
+.bd .app ul.al>li.akd-st.swr[data-sw]>.ra.ra.ra.ra.ra{inset-inline-end:calc(var(--apr-w) + 4px)}
+/* The wide Inbox's: its own More hides as it is swiped (settle-touch.css), the tray's More in its stead, so the tray
+   takes that column too and stands at the row's end, never short of an empty one. The face gives way only once the tray
+   has filled the column (`--swf`, the room to the row's end, kit/swipeRow.ts): its time never jumps as a swipe begins. */
+.bd .app ul.al.akrl>li.akr.akd-st.swr[data-sw]>.ra.ra.ra.ra.ra{inset-inline-end:0}
+.bd .app ul.al.akrl>li.akr.akd-st.swr[data-sw]>.ar.akr{max-width:min(100%,calc(var(--swf,100%) - max(0px,calc(-1 * var(--sx,0px)))))}
+@media (any-hover:none),(pointer:coarse){.bd .app ul.al>li.akd-st{--apr-w:44px}}
+.bd .app.phn ul.al>li.akd-st{--apr-w:44px}
+
+/* ---------- The question ---------- */
+.akd-veil{position:fixed;inset:0;background:color-mix(in srgb,var(--scrim,#0A0A09) 58%,transparent);transition:opacity .2s ease-out}
+.akd-veil:is([data-starting-style],[data-ending-style]){opacity:0}
+.akd{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;box-sizing:border-box;width:min(480px,calc(100vw - 32px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 32px);margin:auto;padding:0;overflow:auto;border:0;border-radius:16px;background:var(--panel);color:var(--text);box-shadow:0 2px 4px var(--shade),0 24px 48px -16px var(--shade)} /* taste-skill-ignore: a dialog over the page */
+.akd::backdrop{background:transparent}
+.akd-in{display:grid;gap:12px;padding:20px}
+.akd-t{margin:0;font:var(--t-name);font-size:17px;line-height:24px;color:var(--text)}
+.akd-q{margin:0;color:var(--text-2)}
+.akd-f{display:grid;gap:6px;margin-top:4px}
+.akd-l{font:var(--t-ui);color:var(--text)}
+.akd-n{box-sizing:border-box;width:100%;min-height:56px;max-height:min(240px,calc(var(--app-h,100dvh) * .35));padding:8px 12px;border:0;border-radius:10px;background:var(--control);color:var(--text);font:var(--t-ui);line-height:20px;resize:vertical;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.akd-n:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+.akd-n:disabled{opacity:.6}
+.akd-h{margin:0;color:var(--text-2);font-size:13px}
+.akd-er{margin:0;color:var(--fault)}
+.akd-b{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.akd-b>.btn{height:32px}
+/* A finger's target wherever the window is not a phone's sheet (a tablet): 44px tall, side by side as with a mouse. */
+@media (pointer:coarse){.akd-b>.btn{height:44px}}
+.akd-b>.btn:disabled{opacity:.5;cursor:default}
+.akd-b>.akd-keep{background:var(--step);color:var(--text)}
+
+/* On a phone: a sheet from the foot, each button the sheet's width and 44px tall, "Keep ask" the lower. */
+/* As every sheet from the foot (unified.css `--_sheet-*`): clear of the status bar, its top corners, its grab and the
+   hairline on its top edge in Dark. No rise of its own: the library's dialog fades it in with its veil, and the shell
+   slides it with the keys (shell/viewport.ts), which leaves a part already moving be. */
+.akd.akd-ph{inset:auto 0 var(--kb,0px) 0;width:100%;max-width:none;max-height:calc(var(--app-h,100dvh) - var(--_sheet-gap,56px));margin:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;padding-bottom:var(--u-safe-b,env(safe-area-inset-bottom,0px));box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
+.akd.akd-ph::before{content:"";display:block;width:36px;height:4px;margin:8px auto 0;border-radius:2px;background:var(--_sheet-grab)}
+.akd.akd-ph .akd-in{padding:12px 16px 16px}
+.akd.akd-ph .akd-b{flex-direction:column-reverse;align-items:stretch}
+.akd.akd-ph .akd-b>.btn{width:100%;height:44px}
+@media (max-width:640px){
+  .akd{inset:auto 0 var(--kb,0px) 0;width:100%;max-width:none;max-height:calc(var(--app-h,100dvh) - var(--_sheet-gap,56px));margin:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;padding-bottom:var(--u-safe-b,env(safe-area-inset-bottom,0px))}
+  .akd .akd-b{flex-direction:column-reverse;align-items:stretch}
+  .akd .akd-b>.btn{width:100%;height:44px}
+}
+
+/* ---------- A dismissed ask, read later ---------- */
+.akd-by{margin:0;font:var(--t-ui);color:var(--text)}
+.akd-nt{margin:0;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.akv-wd>.akd-by+*{margin-top:4px}

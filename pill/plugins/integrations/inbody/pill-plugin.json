@@ -1,0 +1,116 @@
+{
+  "spec": 1,
+  "id": "dev.pill.inbody",
+  "name": "InBody",
+  "aliases": ["body composition", "body fat", "muscle mass", "InBody scan", "BIA"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Body composition scans, muscle, body fat and impedance",
+  "about": "Reads your past scans too, so you can see how weight, muscle and body fat change over time.",
+  "tags": ["health", "fitness", "body-composition", "body-fat", "muscle", "weight", "bmi", "scale", "impedance", "wellness"],
+  "setup_url": "https://github.com/rwestergren/inbody-api-mcp#quick-start",
+  "setup_note": "Enter your InBody country code, registration phone number (digits only, not email) and password. Setup verifies your credentials with one read-only scan-count check.",
+  "setup_steps": [
+    { "text": "Pick the two-letter country your InBody app account is registered in." },
+    { "text": "Enter the phone number you signed up with: digits only, no + or country code. Your email won't work." },
+    { "text": "Enter your InBody app password. Connect signs in once and reads your scan count." }
+  ],
+  "tips": [
+    {
+      "title": "Read-only",
+      "text": "It reads your profile and scans. It can't add, edit or delete anything in your InBody account."
+    },
+    {
+      "title": "Unofficial app API",
+      "text": "InBody has no public API, so this uses the same endpoints as the InBody mobile app. They can change without notice."
+    },
+    {
+      "title": "Not on Intel Macs yet",
+      "text": "A library it needs has no Intel Mac build at a safe version, so install stops there. Apple silicon Macs, Linux and Windows work."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "health_rides",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/rwestergren/inbody-api-mcp",
+  "binary_name": "inbody-api-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "0.1.0",
+    "package_spec": "inbody-api-mcp",
+    "constraints": ["mcp>=1.30,<2", "cryptography>=50", "python-dotenv>=1.2"],
+    "python": "3.14",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "inbody-api-mcp",
+    "env_overrides": {
+      "PYTHON_DOTENV_DISABLED": "1"
+    },
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "country_code",
+        "label": "Country code",
+        "env": "INBODY_COUNTRY_CODE",
+        "default": "US",
+        "placeholder": "US",
+        "pattern": "^(?:[A-WYZa-wyz][A-Za-z]|[Xx][A-WYZa-wyz])$",
+        "hint": "Two-letter ISO code for your InBody app region (e.g. US, AE, GB, KR)."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "login_id",
+        "env": "INBODY_LOGIN_ID",
+        "label": "InBody phone number",
+        "placeholder": "2015550123",
+        "pattern": "^[0-9]{6,20}$",
+        "hint": "Digits only, as registered in the InBody app."
+      },
+      {
+        "name": "login_pw",
+        "env": "INBODY_LOGIN_PW",
+        "label": "InBody password"
+      }
+    ],
+    "test_mcp_tool": { "name": "get_scan_count", "arguments": {} },
+    "test_json_match": { "status": "success" }
+  },
+  "agent_hints": {
+    "summary_line": "InBody (read-only MCP): the member's profile and body composition scans, from body fat to segmental impedance.",
+    "recommend_when": "Use when the member asks about their InBody scans: body fat, skeletal muscle mass, weight, BMI, body water or segmental impedance, and trends across scans. Read-only. Not for recovery, sleep or strain (WHOOP).",
+    "capability_tags": ["health", "body-composition", "body-fat", "muscle-mass", "fitness"],
+    "quick_examples": [
+      "get_scan_count: how many scans the account has",
+      "list_scans: newest scans with weight, BMI, body fat and muscle mass (limit, offset)",
+      "get_scan: every metric of one scan by its raw_datetime from list_scans (newest 100 only), or the latest",
+      "get_profile: height, weight, age and sex to read scan results against"
+    ],
+    "safety_notes": [
+      "Personal health data: share scan results only with the member unless they ask otherwise.",
+      "Unofficial: it uses InBody's private mobile app API, which can change without notice. Avoid polling; rate limits are undocumented.",
+      "The phone number and password are the member's full InBody account sign-in. Never ask for them, print them or pass them in a tool argument.",
+      "get_scan finds a raw_datetime only among the newest 100 scans. For older scans, list_scans with an offset gives headline metrics; their full metrics aren't reachable.",
+      "An answer with \"status\": \"error\" is a failure; tell the member and don't retry in a loop."
+    ]
+  },
+  "permissions": {
+    "network": ["appapicommon.lookinbody.com", "*.lookinbody.com", "wechat.lookinbody.cn"]
+  }
+}

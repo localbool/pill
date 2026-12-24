@@ -1,0 +1,254 @@
+// The composer's rows and an empty thread's intro, lined up on every frame: a desktop's mouse (1440×900), an iPad
+// under a finger in portrait (834×1194) and landscape (1194×834), a short window under a finger (844×390: a phone on
+// its side, a Stage Manager window) and a phone (390×844).
+// - One line of words is exactly as tall as Attach (+) beside it (32px under a mouse and in the short window, 44 under a
+//   finger with the room, and on a phone), its padding even above and below, so the words' line and its caret sit on
+//   Attach's, Speak's and Send's centres (to 1px). The iPad drew the words 5px under them (inline-composer.css' 34px
+//   field beside 44px buttons, held to the row's bottom edge).
+// - A three-line draft grows the field, and Attach and Send stay on its last line's centre (to 2px), nothing cut off (two
+//   lines in the short window, whose field is held to about 64px there: short-landscape-shell).
+// - The model and place chips: a finger's 44 to tap with the painted pill the touch pill's 36 (a clear 4px edge above and
+//   below, its ends 18px circles) where the row has the room; 32 whole in the short window and under a mouse.
+// - The chips start on Attach's start edge, and Attach and Send stand as far from the composer's sides (8px rails; a
+//   phone's 4), but where a Pill Pal rests in the composer's start (`.desk-in`), whose pocket is 56px. With capsules
+//   there are no pals and no pocket: a thread at rest in a narrow pane once lost its start padding whole there, its place
+//   chip against the composer's edge (an iPad on its side). So all of it is measured with and without capsules, on a
+//   thread that has come to rest, a desktop's narrow window among the frames.
+// - An empty thread's intro (Hive's pal and name) stays centred on the composer, its box and what it draws, its name 6px
+//   off the pal. A new discussion has none, at Home or in a project.
+// Home's composer is measured on its new discussion too (the model chip and the place chip); a phone's Home is the
+// sidebar's list, with no composer, so there only its new discussion is.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openApp, synced } from "./browser.mjs";
+
+const J = JSON.stringify;
+const step = (what) => console.log(`step: ${what}`);
+
+// `tap`: Attach's (and the words' one line) height there; `pill`: the chips' painted height; `hit`: their tap height.
+const FRAMES = [
+  { name: "desktop 1440×900 mouse", width: 1440, height: 900, finger: false, mobile: false, tap: 32, pill: 32, hit: 32 },
+  { name: "iPad portrait 834×1194 finger", width: 834, height: 1194, finger: true, mobile: true, tap: 44, pill: 36, hit: 44 },
+  { name: "iPad landscape 1194×834 finger", width: 1194, height: 834, finger: true, mobile: true, tap: 44, pill: 36, hit: 44 },
+  // A window beside another: the pane is narrow, so a thread's owner rests in its composer.
+  { name: "narrow desktop 1000×800 mouse", width: 1000, height: 800, finger: false, mobile: false, tap: 32, pill: 32, hit: 32 },
+  // A phone on its side: the phone's frame (UX-01), with a phone's measures.
+  { name: "short 844×390 finger", width: 844, height: 390, finger: true, mobile: true, tap: 44, pill: 36, hit: 44, short: true, phone: true },
+  { name: "phone 390×844 finger", width: 390, height: 844, finger: true, mobile: true, tap: 44, pill: 36, hit: 44, phone: true },
+];
+
+/** The composer on screen, measured: its box, Attach, the words, the buttons on its row, its chips and the intro. */
+const MEASURE = `(() => {
+  const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height, cx: (b.left + b.right) / 2, cy: (b.top + b.bottom) / 2 }; };
+  const comp = document.querySelector('.app.r27 .th form.comp');
+  if (!comp) return { missing: 'the composer' };
+  const row = comp.querySelector(':scope>.comp-t');
+  const rte = row.querySelector('.rte');
+  // Attach wherever the tools hold it (a file input's label may wrap it).
+  const attach = row.querySelector(':scope>.tools [aria-label=Attach]');
+  if (!rte || !attach) return { missing: !rte ? 'the words' : 'Attach' };
+  const s = getComputedStyle(rte);
+  const lh = parseFloat(s.lineHeight), pt = parseFloat(s.paddingTop), pb = parseFloat(s.paddingBottom);
+  const words = box(rte);
+  // Its line boxes: the first one's centre and the last one's.
+  const first = words.t + pt + lh / 2, last = words.b - pb - lh / 2;
+  // What the words draw, where there are words: the middle of the last line's glyphs.
+  let ink = null;
+  const tw = document.createTreeWalker(rte, NodeFilter.SHOW_TEXT);
+  let n, lastText = null;
+  while ((n = tw.nextNode())) if (n.textContent.trim()) lastText = n;
+  if (lastText) { const g = document.createRange(); g.selectNodeContents(lastText); const rs = [...g.getClientRects()]; const q = rs[rs.length - 1]; if (q) ink = (q.top + q.bottom) / 2; }
+  // The buttons on the words' row beside them, on a thread at rest: Speak (when there), Send.
+  const buttons = [...row.querySelectorAll(':scope>button, :scope>span>button, :scope>.sendc>button')].filter((b) => b !== attach && b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden').map((b) => ({ label: b.getAttribute('aria-label') || b.textContent.trim(), ...box(b) }));
+  const send = row.querySelector('.sendc>button[type=submit]');
+  const chips = [...comp.querySelectorAll(':scope>.comp-r .u-btn:is(.u-mp-chip,.u-mp-place)')].filter((b) => b.getClientRects().length && !b.closest('.pkp')).map((b) => ({ label: b.getAttribute('aria-label') || b.textContent.trim(), clientH: b.clientHeight, radius: getComputedStyle(b).borderTopLeftRadius, ...box(b) }));
+  const cs = getComputedStyle(comp);
+  const intro = document.querySelector('.app.r27 .th>.desk>.desk-intro');
+  return {
+    capsule: document.documentElement.hasAttribute('data-capsule'),
+    pointer: matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine',
+    comp: { ...box(comp), pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), deskIn: comp.classList.contains('desk-in') },
+    attach: box(attach),
+    words: { ...words, lh, pt, pb, first, last, ink, lines: Math.round((words.h - pt - pb) / lh), overflow: rte.scrollHeight - rte.clientHeight, empty: rte.hasAttribute('data-empty') },
+    buttons,
+    send: send ? box(send) : null,
+    chips,
+    // The intro's box, and what it draws (the pal and its name): the union of its children's boxes.
+    intro: intro ? { ...box(intro), gap: parseFloat(getComputedStyle(intro).columnGap), drawn: (() => { const rs = [...intro.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0); const l = Math.min(...rs.map((r) => r.left)), r = Math.max(...rs.map((r) => r.right)); return { l, r, cx: (l + r) / 2, n: rs.length }; })() } : null,
+  };
+})()`;
+
+const RTE = `document.querySelector('.app.r27 .th form.comp .rte')`;
+const frames = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`;
+const still = `!document.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming?.().endTime ?? Infinity))`;
+
+/**
+ * The app, its first turns told and then at rest (`quiet`: a busy discussion rests only between its turns, and would
+ * run again while it is measured); `capsules`: on a hub that offers them, else on one that offers no gated feature,
+ * whatever PILL_DEMO_HUB_ENV the caller set or stage capsules have reached.
+ */
+async function opened(t, capsules) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: capsules ? "none,capsules" : "none" });
+  const app = await openApp({ width: 1440, height: 900, quiet: true, signal: t.signal }).finally(() => {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  });
+  if (capsules) await app.until(`document.documentElement.hasAttribute('data-capsule')`, 30_000).catch(async (e) => {
+    await app.close();
+    throw e;
+  });
+  return app;
+}
+
+/** A thread of the seed's that has come to rest (none may have as this starts: asked round after round). */
+async function atRest(app) {
+  for (const end = Date.now() + 60_000; Date.now() < end; ) {
+    for (const id of app.world.threads) {
+      await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+      if (await app.until(`document.querySelector('.app.r27>.th>.desk')?.dataset.desk === 'rest' && !!document.querySelector('.app.r27>.th form.comp>.comp-r .u-btn')`, 2_000).then(() => true, () => false)) return id;
+    }
+  }
+  throw new Error("no thread of the seed's came to rest");
+}
+
+for (const capsules of [false, true]) test(`the composer's words, buttons and chips line up${capsules ? ", with capsules and no pals," : ", and an empty thread's intro is centred on it,"} on every frame`, async (t) => {
+  const app = await opened(t, capsules);
+  const failed = [];
+  let projectNew = null;
+  // The frames a thread at rest was measured on with its owner's place in the composer's start (`.desk-in`).
+  const restedIn = [];
+  const near = (where, what, a, b, tol) => {
+    if (!(Math.abs(a - b) <= tol)) failed.push(`${where}: ${what} ${a.toFixed(2)} vs ${b.toFixed(2)} (off by ${Math.abs(a - b).toFixed(2)}, ${tol} at most)`);
+  };
+  try {
+    const project = app.world.projects[0];
+    const thread = await atRest(app);
+    const made = await app.run(`__pill.the().send("thread.create", { project: ${J(project)}, title: "" }).answer`);
+    assert.equal(made.ok, true, J(made));
+    const empty = made.output.row.id;
+    await synced(app, empty);
+    const screens = [
+      { name: "a project's new discussion", go: `__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`, ready: `!!document.querySelector('#nt-t') && !document.querySelector('.app.r27 .th>.desk') && !!document.querySelector('.app.r27 .th form.comp>.comp-r .u-btn')` },
+      { name: "an empty thread", go: `__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(empty)} } })`, ready: `!!document.querySelector('.app.r27 .th>.desk>.desk-intro') && !!document.querySelector('.app.r27 .th form.comp>.comp-r .u-btn')`, intro: true },
+      { name: "a thread", go: `__pill.go({ project: __pill.the().row('thread', ${J(thread)})?.project ?? ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`, ready: `!!document.querySelector('#th-title') && !!document.querySelector('.app.r27>.th form.comp>.comp-r .u-btn')`, drafts: true },
+      { name: "a new Home discussion", go: `__pill.go({ project: null, screen: { kind: "new" } })`, ready: `!!document.querySelector('#nt-t') && !document.querySelector('.app.r27 .th>.desk>.desk-intro') && !!document.querySelector('.app.r27 .th form.comp>.comp-r .u-mp-chip')`, model: true },
+      { name: "Home", go: `__pill.go({ project: null, screen: { kind: "none" } })`, ready: `!!document.querySelector('.app.r27>.th.home-th form.comp>.comp-r .u-mp-chip')`, model: true, notOnPhone: true },
+    ];
+    const settle = async () => {
+      await app.until(frames, 5_000);
+      await app.until(still, 3_000).catch(() => console.log("still moving: measured anyway"));
+      await app.until(frames, 5_000);
+    };
+    const draft = async (text) => {
+      await app.run(`(() => { const t = ${RTE}; t.focus(); t.value = ${J(text)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      await app.until(`(() => { const t = ${RTE}; return !!t && ${text ? "!t.hasAttribute('data-empty')" : "t.hasAttribute('data-empty')"}; })()`, 5_000);
+      await settle();
+    };
+    const measure = async (where) => {
+      const m = await app.run(MEASURE);
+      assert.ok(!m.missing, `${where}: no ${m.missing}`);
+      return m;
+    };
+    /** One line of words (or none), and the row beside it. */
+    const oneLine = (where, f, m) => {
+      near(where, "the words' height against Attach's", m.words.h, m.attach.h, 0.5);
+      near(where, "Attach's height", m.attach.h, f.tap, 0.5);
+      near(where, "the words' padding above against below", m.words.pt, m.words.pb, 0);
+      near(where, "the words' line centre against Attach's", m.words.first, m.attach.cy, 1);
+      if (m.words.ink !== null) near(where, "the words' glyphs' centre against Attach's", m.words.ink, m.attach.cy, 2);
+      for (const b of m.buttons) if (b.t < m.attach.b) near(where, `${b.label}'s centre against Attach's`, b.cy, m.attach.cy, 1);
+    };
+    for (const f of FRAMES) {
+      await app.send("Emulation.setTouchEmulationEnabled", f.finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      await app.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: f.finger ? "none" : "hover" },
+          { name: "pointer", value: f.finger ? "coarse" : "fine" },
+          { name: "any-hover", value: f.finger ? "none" : "hover" },
+          { name: "any-pointer", value: f.finger ? "coarse" : "fine" },
+        ],
+      });
+      await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 0, mobile: f.mobile });
+      assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches`), f.finger, `${f.name}: the pointer said`);
+      assert.equal(await app.run(`!!document.querySelector('.app.r27.phn')`), !!f.phone, `${f.name}: the phone's frame or not`);
+      for (const s of screens) {
+        if (s.notOnPhone && f.phone) continue;
+        const where = `${f.name}, ${s.name}`;
+        step(where);
+        await app.run(`(${s.go}, true)`);
+        await app.until(s.ready, 15_000);
+        await settle();
+        const m = await measure(where);
+        assert.ok(m.words.empty, `${where}: the words start empty`);
+        oneLine(`${where} (empty)`, f, m);
+
+        // Attach and Send stand as far in from the composer's sides; the chips start on Attach's start edge.
+        assert.ok(m.send, `${where}: Send`);
+        assert.equal(m.capsule, capsules, `${where}: capsules are ${capsules ? "on" : "off"}`);
+        if (m.comp.deskIn) restedIn.push(f.name);
+        const inset = m.attach.l - m.comp.l;
+        if (!m.comp.deskIn || m.capsule) {
+          const rail = f.phone ? 4 : 8;
+          near(where, "the composer's start padding", m.comp.pl, rail, 0);
+          near(where, "the composer's end padding", m.comp.pr, rail, 0);
+          near(where, "Attach's inset from the composer's start against Send's from its end", inset, m.comp.r - m.send.r, 1);
+        } else near(where, "the pal's pocket in the composer's start", m.comp.pl, 56, 0);
+        assert.ok(m.chips.length >= (s.model ? 2 : 1), `${where}: the choice line's chips (${m.chips.map((c) => c.label).join(", ")})`);
+        // The pal at rest in the composer's start (`.desk-in`) moves Attach and the chips alike: they still share a start.
+        near(where, "the first chip's start against Attach's", m.chips[0].l, m.attach.l, 1);
+        // One screen wherever it starts: Home's new thread and a project's new discussion hold the composer alike.
+        if (s.name === "a project's new discussion") projectNew = m.comp;
+        if (s.name === "a new Home discussion") {
+          near(where, "the composer's middle against a project's new discussion's", m.comp.cx, projectNew.cx, 1);
+          near(where, "the composer's top against a project's new discussion's", m.comp.t, projectNew.t, 1);
+        }
+        for (const c of m.chips) {
+          near(where, `${c.label}: its tap height`, c.h, f.hit, 0.5);
+          near(where, `${c.label}: its painted height`, c.clientH, f.pill, 0);
+          // A 36 pill in a 44 tap: its ends 18 across and 22 down, so less the 4px clear edge they are 18px circles.
+          if (f.hit > f.pill && c.radius !== "18px 22px") failed.push(`${where}: ${c.label}'s corner radius is ${c.radius}, not 18px 22px (round 18px ends on its 36px pill)`);
+          // The painted pill keeps a gap under the words' row (no pill drawn against it).
+          if (c.t + (c.h - c.clientH) / 2 < m.attach.b + 3.5) failed.push(`${where}: ${c.label}'s painted pill ${((c.t + (c.h - c.clientH) / 2) - m.attach.b).toFixed(1)}px under the words' row (4 at least)`);
+        }
+
+        // The empty thread's intro, centred on the composer; none is drawn with capsules.
+        if (s.intro && m.capsule) near(where, "the intro's width, with capsules", m.intro.w, 0, 0);
+        else if (s.intro) {
+          assert.ok(m.intro, `${where}: the intro`);
+          near(where, "the intro's centre against the composer's", m.intro.cx, m.comp.cx, 1.5);
+          assert.ok(m.intro.drawn.n >= 2, `${where}: the intro's pal and name`);
+          near(where, "the intro's pal and name, centred together, against the composer's centre", m.intro.drawn.cx, m.comp.cx, 1.5);
+          near(where, "the intro's pal-to-name gap", m.intro.gap, 6, 0);
+        }
+
+        if (s.drafts) {
+          await draft("One line");
+          const one = await measure(`${where}, one line`);
+          oneLine(`${where}, one line`, f, one);
+          const lines = f.short ? 2 : 3;
+          await draft(["The first line of a draft", "The second line", "The third line"].slice(0, lines).join("\n"));
+          const three = await measure(`${where}, ${lines} lines`);
+          if (three.words.lines !== lines) failed.push(`${where}, ${lines} lines: the words drew ${three.words.lines} lines (${J(three.words)})`);
+          if (!(three.words.h > three.attach.h)) failed.push(`${where}, ${lines} lines: the words did not grow (${three.words.h})`);
+          if (three.words.overflow > 1) failed.push(`${where}, ${lines} lines: the words scroll ${three.words.overflow}px inside their box`);
+          near(`${where}, ${lines} lines`, "Attach's centre against the last line's", three.attach.cy, three.words.last, 2);
+          if (three.send.t < three.attach.b) near(`${where}, ${lines} lines`, "Send's centre against the last line's", three.send.cy, three.words.last, 2);
+          if (three.words.ink !== null) near(`${where}, ${lines} lines`, "the last line's glyphs' centre against Attach's", three.words.ink, three.attach.cy, 2.5);
+          await draft("");
+          await app.run(`(document.activeElement?.blur?.(), true)`);
+        }
+      }
+    }
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    // What this is measured for: the thread at rest did stand in a narrow pane's composer, under a finger and a mouse.
+    for (const name of ["narrow desktop 1000×800 mouse", "iPad portrait 834×1194 finger", "iPad landscape 1194×834 finger"]) if (!restedIn.includes(name)) failed.push(`${name}: no thread at rest had its owner's place in the composer (${restedIn.join(", ") || "on no frame"})`);
+    assert.deepEqual(failed, [], "the composer's rows or the intro out of line");
+  } catch (e) {
+    if (failed.length) console.log(`failed[] at the error (${failed.length}):\n${failed.join("\n")}`);
+    throw e;
+  } finally {
+    await app.close();
+  }
+});

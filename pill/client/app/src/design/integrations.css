@@ -1,0 +1,2006 @@
+/* Settings → Integrations (Wave B; INTEGRATIONS_UNIFIED_SPEC section 12): every rule the area adds, under the class
+   prefix .um-int-, on the kit's tokens (unified.css) and the Settings ledger's own classes (settings2.css: .us-*).
+   Colour, type and radius come from the tokens; every gap is one of 4, 8, 12, 16, 24, 28, 32. Nothing here draws a
+   status dot, a brand mark, a mid-dot or a second raised surface: a state is a word. Targets are 32px with a fine
+   pointer and 44px with a finger; a field's type is 16px on the phone, so the page does not zoom; nothing scrolls
+   sideways at 390. The page's column is the ledger's own (.us-col, the lab's .u-col). */
+
+
+/* ── the tier, in words: "Custom" only (a .u-chip) ─────────────────────────────────────────────────────────── */
+/* Custom (a member's own plugin, a custom connection from before Wave B) is quiet and flat: the second colour on the step, no hairline. A vendor's hosted server and open source carry no chip. */
+.um-int-tier-custom {
+  background: var(--u-step);
+  color: var(--u-text-2);
+}
+
+/* A row's name with its chip right after it. Where the line is short the chip goes under the name rather than the name
+   giving way to it; a name too long for the line on its own ends in an ellipsis. The chip is never cut. */
+.um-int-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+/* A name is never cut on a row (A20): it wraps. In the Connected table, whose cells keep one line, it ends in an
+   ellipsis instead (its page says it whole). */
+.um-int-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:is(.us-table-b, .um-int-still) .um-int-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.um-int-title > .um-int-tier {
+  flex: 0 0 auto;
+}
+.us-row-n:has(> .um-int-title) {
+  display: flex;
+  min-width: 0;
+}
+.um-int-conn :is(.us-table-b, .um-int-still) > .um-int-title {
+  flex: 1 1 auto;
+}
+/* A row whose chip went under its name keeps room above and below it: never on the hairlines. */
+.um-int-conn tbody > tr > :is(th, td) {
+  padding-block: 8px;
+}
+
+/* ── an integration's icon: its glyph in the text's colour on a soft tile ────────────────────────────────────── */
+.um-int-ic {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--u-r-hover);
+  background: var(--u-control);
+  color: var(--u-text);
+}
+/* In Paper the control is the ground's own colour: the tile takes the step, so it still reads as one. */
+html[data-mode="paper"] .um-int-ic {
+  background: var(--u-step);
+}
+/* A retired built-in's empty slot, quieter than any icon. */
+.um-int-ic[data-kind="retired"] {
+  color: var(--u-text-2);
+}
+.um-int-ic > svg {
+  width: 18px;
+  height: 18px;
+}
+.um-int-ic[data-size="26"] {
+  width: 26px;
+  height: 26px;
+}
+.um-int-ic[data-size="26"] > svg {
+  width: 16px;
+  height: 16px;
+}
+.um-int-ic[data-size="28"] {
+  width: 28px;
+  height: 28px;
+}
+.um-int-ic[data-size="28"] > svg {
+  width: 16px;
+  height: 16px;
+}
+.um-int-ic[data-size="36"] {
+  width: 36px;
+  height: 36px;
+}
+.um-int-ic[data-size="36"] > svg {
+  width: 20px;
+  height: 20px;
+}
+/* A checked plugin's icon among its facts (Add plugin): the tile, then "Default" where it brings none of its own. */
+.um-int-add-ic {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── the first page: a wide, flat ledger (Direction C) ──────────────────────────────────────────────────────── */
+/* 1040 inside the wide column, on its start edge under the page's name. Its container is what the shelf's two
+   columns and the Connected table's columns are measured against. */
+.um-int-root {
+  container: um-int-root / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  width: 100%;
+  max-width: 1040px;
+  min-width: 0;
+}
+/* The search and Add custom plugin, side by side; on a narrow column the button goes under the field. */
+.um-int-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.um-int-top > .u-search {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.um-int-top > .u-btn {
+  flex: none;
+}
+@media (pointer: coarse) {
+  .um-int-top > .u-btn {
+    min-height: 44px;
+  }
+}
+.um-int-found:empty {
+  display: none;
+}
+.um-int-top + .u-sr + .um-int-found {
+  margin-top: 12px;
+}
+.um-int-found > .us-none + .us-acts {
+  margin-top: 4px;
+}
+.um-int-browse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  margin-top: 16px;
+}
+
+/* The tabs: one row of pills that scrolls sideways when it is longer than the column, never down; the one shown
+   inverted (the text's colour as its ground), each count in figures of one width. */
+.um-int-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  /* A tab brought into sight stops clear of the fade (the 24px below). */
+  scroll-padding-inline: 24px;
+}
+.um-int-tabs::-webkit-scrollbar {
+  display: none;
+}
+/* An edge the row can still scroll to fades over its last 24px (Area.tsx sets data-fade), so a cut tab reads as more. */
+.um-int-tabs[data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+.um-int-tabs[data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+}
+.um-int-tabs[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent);
+}
+.um-int-tabs[data-fade="end"]:is([dir=rtl],[dir=rtl] *) {
+  -webkit-mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+}
+.um-int-tabs[data-fade="start"]:is([dir=rtl],[dir=rtl] *) {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+.um-int-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.um-int-tab-n {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.um-int-tab[aria-selected="true"] {
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.um-int-tab[aria-selected="true"] > .um-int-tab-n {
+  color: var(--u-ground);
+}
+@media (hover: hover) {
+  .um-int-tab:hover {
+    background: var(--u-hover);
+  }
+  .um-int-tab[aria-selected="true"]:hover {
+    background: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .um-int-tab {
+    min-height: 44px;
+  }
+}
+
+/* The panel: a category's groups under hairline heads, or the Connected table. */
+.um-int-shelf {
+  min-width: 0;
+  scroll-margin-top: 12px;
+}
+.um-int-parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  min-width: 0;
+}
+.um-int-part {
+  min-width: 0;
+}
+.um-int-part-h {
+  display: flex;
+  align-items: flex-end;
+  min-height: 28px;
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+/* Two balanced columns where the page has the room (a tablet's column and wider; a phone's stays one), read across:
+   each row a hairline over it but the first pair, which sits under the group's head. */
+@container um-int-root (min-width: 480px) {
+  .um-int-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 32px;
+  }
+  .um-int-grid > li + li {
+    border-top: 0;
+  }
+  .um-int-grid > li:nth-child(n + 3) {
+    border-top: 1px solid var(--u-rule);
+  }
+}
+/* A category with no groups starts on a hairline of its own. */
+.um-int-part:not(:has(> .um-int-part-h)) > .um-int-grid {
+  border-top: 1px solid var(--u-rule);
+}
+.um-int-row .us-row-l {
+  min-width: 32px;
+}
+.um-int-next {
+  margin-top: 24px;
+  border-top: 1px solid var(--u-rule);
+}
+
+/* The Connected table, flat on hairlines. Each name is its button: the icon, the name and its chip. In a narrow
+   column it gives up, in turn, what the integration's own page says anyway: its triggers, its machine, then its
+   profiles. Never the chip. */
+.um-int-conn {
+  container: um-int-conn / inline-size;
+}
+.um-int-conn :is(.us-table-b, .um-int-still) {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  min-width: 0;
+}
+/* A row whose integration has left the catalog opens nothing and ends with its Disconnect. A finger's button is 44 round
+   a smaller pill: that is its room, so the row adds none and stands as tall as its neighbours. */
+.um-int-conn tbody > tr > .um-int-c-do {
+  padding-block: 0;
+}
+:is(.um-int-conn-rows, .um-int-found) .us-row:has(> .us-row-e > .u-btn) {
+  padding-block: 4px;
+}
+/* The other rows' chevrons: centred on the row, as the button is. */
+.um-int-conn td.end > .ic {
+  display: block;
+  margin-inline-start: auto;
+}
+/* A finger's 44px on a short name ("Cliq"): the button is at least as wide as it is tall. */
+@media (pointer: coarse) {
+  .um-int-conn .us-table-b {
+    min-inline-size: 44px;
+  }
+}
+@container um-int-conn (max-width: 699px) {
+  .um-int-conn .um-int-c-trig {
+    display: none;
+  }
+}
+@container um-int-conn (max-width: 479px) {
+  .um-int-conn .um-int-c-on {
+    display: none;
+  }
+}
+@container um-int-conn (max-width: 379px) {
+  .um-int-conn .um-int-c-prof {
+    display: none;
+  }
+}
+/* The tool behind an entry, at a row's end under "What runs": its own name, then its program where that is
+   another word. */
+.um-int-tool {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* ── add custom plugin: one choice, one form, and what came of it ─────────────────────────────────────────── */
+:is(.u-col, .us-col) > * + .um-int-add {
+  margin-top: 24px;
+}
+.um-int-add-out:not(:empty) {
+  margin-top: 32px;
+}
+/* What it adds, then What it runs: a section's own gap, as on any settings page. */
+.um-int-add-out > .us-sec + .us-sec {
+  margin-top: 32px;
+}
+html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
+  margin-top: 28px;
+}
+.um-int-add-out > * + .us-acts {
+  margin-top: 16px;
+}
+/* A brief an agent would be sent, shown before it is: on a flat step, as code is, in reading type. */
+.um-int-brief {
+  display: grid;
+  gap: 8px;
+  max-width: 68ch;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.um-int-brief > p {
+  margin: 0;
+}
+
+/* What a plugin of the member's own runs (PluginRuns.tsx): each line of a value on its own, code wrapping anywhere so a
+   long address or hash never pushes the column wider. */
+.um-int-runs {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.um-int-runs-l {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.um-int-runs-sec code,
+.um-int-runs-cf code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.um-int-runs-cf {
+  margin-top: 12px;
+}
+.um-int-runs-cf .u-facts {
+  --u-facts-k: 120px;
+}
+
+/* ── a code the member carries to another screen ──────────────────────────────────────────────────────────── */
+/* The code and its Copy on one plate, a tone step up from the sheet: the one thing to look at. Its Copy takes the step
+   back down, so it reads as a control on the plate. */
+.um-int-code {
+  --u-step: var(--u-panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px 12px 12px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control);
+}
+/* Under it, where the code goes and how long it lasts: a fact on each edge, wrapping apart where a name is long. */
+.um-int-code-m {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.um-int-code-v {
+  color: var(--u-text);
+  font: 500 32px/40px var(--u-mono);
+  font-variant-ligatures: none;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+
+/* ── a sign-in finished with a code pasted back: its field, then the page again and the session it belongs to ─────── */
+.um-int-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* What the sign-in waits on, the site it is on across from it. */
+.um-int-paste-now,
+.um-int-paste-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.um-int-paste-now {
+  gap: 2px 16px;
+}
+.um-int-paste-at {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* The session's own name, as the page shows it too: one pill on the field's tone, its copy inside it. */
+.um-int-session {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: var(--u-tap);
+  padding-inline-start: 12px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.um-int-session-k {
+  margin-inline-end: 8px;
+  color: var(--u-text-2);
+}
+.um-int-session > code {
+  background: none;
+  font-family: var(--u-mono);
+  user-select: all;
+}
+/* Copy sits by what it copies, quieter than it: its own target gives the gap. On the chip's tone, the kit's fill would
+   not show, so under a pointer it is the sheet's, a disc inside the pill, as a segmented control's choice is. The disc is
+   smaller than the target, so it takes no shade, which would be drawn past it (pointer-hover.css, its clear-edge ones). */
+.um-int-session > .u-ib {
+  --_lift-shade: transparent;
+  padding: 4px;
+  color: var(--u-text-2);
+}
+@media (hover: hover) {
+  .um-int-session > .u-ib:hover:not(:disabled) {
+    background: var(--u-surf) content-box;
+    color: var(--u-text);
+  }
+}
+.um-int-session > .u-ib:active:not(:disabled) {
+  background: var(--u-surf) content-box;
+  color: var(--u-text);
+}
+/* Under a finger the two pills of this row are 36 drawn in their 44 target, as a settings page draws its buttons
+   (settings2.css): the pair is one height wherever the sheet opens, and lighter than the field over it. */
+@media (pointer: coarse) {
+  .um-int-paste-row > :is(.u-btn, .um-int-session) {
+    box-sizing: border-box;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .um-int-session > .u-ib {
+    margin-block: -4px;
+    padding: 8px;
+  }
+}
+html[data-u-at="phone"] .um-int-paste-row > :is(.u-btn, .um-int-session) {
+  box-sizing: border-box;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .um-int-session > .u-ib {
+  margin-block: -4px;
+  padding: 8px;
+}
+
+/* ── a QR code: ink on its own paper plate in both modes, so a phone's camera reads it ─────────────────────── */
+/* Drawn a whole number of px a module (`qrSide`: ≥3, about 200px across), so every edge falls on a pixel at 1x:
+   WhatsApp's universal-link QR (≈270 bytes: version 12–13 at ECC M, 65–69 modules, 73–77 with its quiet zone) is
+   3px a module, 219–231px, on a 243–255px plate. A sheet narrower than that scales it down. Centred in the sheet. */
+.um-int-qr {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: min(calc(var(--um-int-qr-side, 216px) + 30px), 100%);
+  align-self: center;
+  margin-inline: auto;
+  padding: 14px;
+  border: 1px solid var(--u-rule);
+  border-radius: 14px;
+  /* The paper is the drawing's own (#F4F4F1, src/qr.ts): one surface, never a box inside a box. */
+  background: var(--u-paper);
+  color: var(--u-ink);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.24);
+}
+html[data-mode="paper"] .um-int-qr {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+.um-int-qr > svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+/* ── the sign-in sheet: one column, each name over its control, everything on the start edge ─────────────────── */
+.um-int-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+/* The sign-in sheet's own column is closer knit (Step 4c); the access and routine sheets keep 24. */
+.um-int-setup-sheet .um-int-setup {
+  gap: 16px;
+}
+.um-int-setup-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+/* The live region (`<Live>`, the only child with `aria-live`) stays drawn while it says nothing, so a screen reader hears
+   what is said next: one shown and filled in the same step is often missed. */
+.um-int-setup > :empty:not([aria-live]) {
+  display: none;
+}
+/* The fields, held while nowhere's note stands in for them: no box of their own, so the column's gap is unchanged. */
+.um-int-setup-held {
+  display: contents;
+}
+.um-int-setup-held[hidden] {
+  display: none;
+}
+/* A kind that draws nothing still lets the column collapse, as `:empty` does without the wrapper (Review 1 #40777 m1). */
+.um-int-setup > .um-int-setup-main:has(> .um-int-setup-held:only-child:empty) {
+  display: none;
+}
+/* A form a kind keeps whole, so it can be held still while a sign-in is tested. */
+.um-int-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+/* A one-click way's consent (Flighty from its Mac app): where it reads, where it is kept and what it may do, as facts.
+   The keys are one short word each, so their column is narrow and the values keep the width, a phone's too. */
+.um-int-import .u-facts {
+  --u-facts-k: 72px;
+  gap: 12px;
+}
+/* What a machine the way does not run on needs, said as a chip in the facts, its step under it. */
+.um-int-import .um-int-needs {
+  color: var(--u-text);
+}
+/* What a switch adds at the sheet's end comes into sight with the sheet's own space under it. */
+.um-int-setup > .um-int-group:last-child {
+  scroll-margin-block-end: 24px;
+}
+/* A name and what it names. The gap is the kit's own for a field (.u-field), so the two sit in one form. */
+.um-int-f {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+/* A sealed field's label stands as near its box as any other field's (secret.css gives a lone one more room). */
+.um-int-f.um-secret {
+  gap: 6px;
+}
+.um-int-k {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* "Can do" and the line on what the sign-in may ask for: one part of the form, so the line comes and goes under the
+   row and the row itself never moves. */
+.um-int-can-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.um-int-can-wrap:empty {
+  display: none;
+}
+.um-int-can-wrap > .u-field-h {
+  margin: 0;
+}
+.um-int-v {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.um-int-f > .u-field-h {
+  margin: 0;
+}
+html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
+  justify-self: stretch;
+}
+.um-int-f > .u-select {
+  justify-content: space-between;
+}
+/* What a level lets it do, a line each. */
+.um-int-scopes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.um-int-scopes > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+/* A permission's own name, in the app's code type (a bare `code` falls to the browser's monospace). */
+.um-int-scopes code {
+  font: var(--u-t-code);
+}
+.um-int-scopes > li > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+/* A sentence of the sheet's own; what it turns on (an account, a time left) is in the text colour. */
+.um-int-say {
+  max-width: 60ch;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+/* Code in the sheet (a server's name, a permission) is in the face its links are in. `:where`: the large device code
+   (`.um-int-code-v`) keeps its own size. */
+:where(.um-int-setup) code {
+  font: var(--u-t-code);
+}
+.um-int-say > :is(strong, code),
+.um-int-clock {
+  color: var(--u-text);
+}
+/* The sentence a sheet turns on: what the member is agreeing to, or what is theirs to do now. */
+.um-int-say.um-int-now {
+  color: var(--u-text);
+}
+.um-int-say > strong {
+  font-weight: 600;
+}
+.um-int-clock {
+  font-variant-numeric: tabular-nums;
+}
+.um-int-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.um-int-wait > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Steps the member takes somewhere else, numbered. */
+.um-int-steps {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  counter-reset: um-int-step;
+}
+.um-int-steps > li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  counter-increment: um-int-step;
+}
+.um-int-steps > li::before {
+  content: counter(um-int-step);
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.um-int-steps > li > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+.um-int-steps > li > div > :is(.um-secret, .u-field, .um-int-f) {
+  justify-self: stretch;
+}
+/* Steps of a line each sit closer than steps that hold a control. */
+.um-int-steps:not(:has(> li > div)) {
+  gap: 8px;
+}
+/* The steps at the vendor, each with what it asks for: a step's own parts closest, the steps apart from each other, and
+   the fields that take what they give further off. */
+.um-int-guide.um-int-steps {
+  gap: 12px;
+}
+.um-int-guide:not(:last-child) {
+  margin-block-end: 4px;
+}
+/* The guide is the sheet's one numbered list: a page left over its own fields is said by name alone, on the sheet's own
+   edge, never numbered from 1 again. */
+.um-int-guide ~ .um-int-steps > li {
+  grid-template-columns: minmax(0, 1fr);
+}
+.um-int-guide ~ .um-int-steps > li::before {
+  content: none;
+}
+/* A step's last line is never one word alone. */
+.um-int-guide > li > div > span {
+  text-wrap: pretty;
+}
+/* A step's page is read whole: it wraps between its names, its mark beside the last one. */
+.um-int-link-end {
+  white-space: nowrap;
+}
+.um-int-guide .um-int-link .u-ic {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 6px;
+  color: var(--u-text-2);
+  vertical-align: -3px;
+}
+/* A value to copy into the vendor's page: one flat row a tone up from the sheet, the value wrapping whole on the start
+   edge and its Copy on the end edge, which takes the step back down when it is pressed. */
+.um-int-copy-row {
+  --u-step: var(--u-panel);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  justify-self: stretch;
+  min-width: 0;
+  padding: 4px 4px 4px 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control);
+  box-shadow: none;
+}
+.um-int-copy-row > code {
+  min-width: 0;
+  color: var(--u-text);
+  /* Drawn as it is copied: the code face joins `://` into one sign, which reads as a space after the colon. */
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+/* A code beside the steps that use it. */
+.um-int-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 24px;
+}
+.um-int-pair > .um-int-steps {
+  flex: 1 1 200px;
+}
+/* A page the member opens to make a key: its address, in code type. */
+.um-int-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--u-text);
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-color: var(--u-rule);
+  text-underline-offset: 3px;
+}
+/* One line where it fits, the path's end cut where the sheet is narrower. The host is never cut: its last names say whose
+   site it is, so one longer than the line wraps, and the path goes under it when less than a few characters are left. */
+.um-int-link-t {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.um-int-link-h {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.um-int-link-p {
+  flex: 1 1 4ch;
+  min-width: 0;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.um-int-link > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+@media (hover: hover) {
+  .um-int-link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+/* ── an integration's page, a profile's page ──────────────────────────────────────────────────────────────── */
+/* A sentence, or what a level lets it do, under a section's rows: part of that section, at a row's distance. */
+.us-sec > :is(.um-int-say, .um-int-scopes),
+.um-int-after {
+  margin-top: 12px;
+}
+/* An integration's head: its icon on the column's start edge, its words beside it, and the one way in on the column's
+   end edge, centred on the icon. Flat on the page: no box, no rule; the first section follows at a section's distance.
+   Under 520px of column (an iPad's portrait pane, a phone) the way in takes a row of its own under the words. */
+.um-int-intro {
+  container: um-int-intro / inline-size;
+}
+.um-int-intro-in {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-columns: auto;
+  align-items: start;
+  column-gap: 14px;
+  row-gap: 16px;
+}
+/* Its words: the line in the text colour, then what sets it apart, a line apart (the tier is no line here: "Custom"
+   is the chip in the bar). The line's first baseline sits on the icon's middle. */
+.um-int-intro-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 8px;
+}
+.um-int-lead {
+  max-width: 58ch;
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.um-int-intro-act {
+  grid-column: 3;
+  display: flex;
+  justify-content: flex-end;
+  margin-top: calc((36px - var(--u-tap)) / 2);
+}
+/* The one way in: a deliberate pill, never a stub ("Connect"), and a long one ("Add Audio & Video Converter") whole. */
+.um-int-intro-act > .u-btn.u-btn.um-int-connect {
+  min-width: 104px;
+  padding: 0 20px;
+  font: var(--u-t-name);
+}
+@container um-int-intro (max-width: 519.98px) {
+  .um-int-intro-act {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+    margin-top: 0;
+  }
+}
+/* The phone: the way in as wide as the column, under the icon and the words, where a thumb is. */
+html[data-u-at="phone"] .um-int-intro-act {
+  grid-column: 1 / -1;
+}
+html[data-u-at="phone"] .um-int-intro-act > .u-btn.u-btn.um-int-connect {
+  width: 100%;
+}
+/* What sets an entry apart, under its line: the line's own second sentence, in the second colour. */
+.um-int-about {
+  max-width: 58ch;
+}
+/* The way to another page, inside a sentence: the sentence's own type, in the text colour, underlined. */
+.um-int-to {
+  color: var(--u-text);
+  text-decoration: underline;
+  text-decoration-color: var(--u-text-2);
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .um-int-to:hover {
+    text-decoration-color: currentColor;
+  }
+}
+/* What stops a connection, with the way out under it: one group, set off from the page's first line. */
+:is(.u-col, .us-col) > .um-int-intro + .um-int-stuck,
+:is(.u-col, .us-col) > .u-note.um-int-stuck + .us-acts {
+  margin-top: 16px;
+}
+
+/* ── what a sign-in asks for, drawn from the catalog's lists (int-3-setup-fields.js) ───────────────────────── */
+/* A server's name with its port beside it. */
+.um-int-hp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+}
+/* An example longer than its field (a 36-character ID on a phone) ends in an ellipsis until the field takes the focus.
+   WebKit and Blink clip a focused input whatever its `text-overflow`, so there it is cut at the field's edge until
+   something is typed; no CSS changes that. What is typed is left as it is. */
+:is(.um-int-setup, .um-int-add) input.u-input:placeholder-shown {
+  text-overflow: ellipsis;
+}
+/* A page something is made on: its address, then where on it to look. */
+.um-int-where {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+/* What a step gives sits under its page, at the sheet's own distance between fields. */
+.um-int-steps > li > div > .um-int-group {
+  justify-self: stretch;
+  margin-top: 6px;
+}
+/* One step is not a sequence: it carries no number. */
+.um-int-steps-1 > li {
+  grid-template-columns: minmax(0, 1fr);
+}
+.um-int-steps-1 > li::before {
+  content: none;
+}
+/* A choice that stopped the sheet says why under itself, as the kit's field does. */
+.um-int-f[data-state="error"] > .u-field-h {
+  color: var(--u-text);
+}
+
+/* ── in a thread: the card an agent's suggestion becomes (int-5-thread.js) ────────────────────────────────── */
+/* The card is the thread view's own (exec.css): its head, its lines, its rows and its buttons need nothing here.
+   One thing the kit lacks: a row inside a card has no phone form. On a phone its icon stands on the edge the
+   card's words start on, and its last word on the edge they end on. */
+html[data-u-at="phone"] .um-int-made > li > .ue-kid {
+  padding-inline: 0;
+}
+
+/* ── the sign-in sheet (Surface B): its parts beyond the frame above ────────────────────────────────────────── */
+
+/* The parts of the sheet's column under its top: each a column of its own, 16 between what it holds. */
+.um-int-setup-top,
+.um-int-setup-on,
+.um-int-setup-last {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+/* The kit's native select (span.sel) under a name: on the label's start edge, the width of its words; full width on
+   a phone, as the segmented control is. Its fill is `--step`: a control's, as the fields beside it, never the sheet's
+   own colour. */
+.um-int-f > .sel {
+  --step: var(--u-control);
+  justify-self: start;
+  max-width: 100%;
+}
+html[data-u-at="phone"] .um-int-f > .sel {
+  justify-self: stretch;
+  width: 100%;
+}
+html[data-u-at="phone"] .um-int-f > .sel > select {
+  width: 100%;
+}
+/* Its words start where the fields' words do: a phone's field is padded 16 (unified.css), the kit's select 12. */
+html[data-u-at="phone"] .um-int-f > .sel.pd-sel.pd-sel.pd-sel > :is(select, .sel-v) {
+  padding-inline-start: 16px;
+}
+
+/* The sealed field under its own label fills the column, as a field does, as near its label as a field is. */
+.um-int-f > .um-secret-new {
+  justify-self: stretch;
+  min-width: 0;
+}
+.um-int-f.um-secret {
+  gap: 6px;
+}
+/* Under a finger and on the phone it paints the fields' 36px pill in the same 44px that takes the tap (settings2.css,
+   "Field proportions"): two fields of one form are one size. */
+html[data-u-at="phone"] .um-int-setup .um-secret-box {
+  --u-tap: 36px;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}
+@media (pointer: coarse) {
+  .um-int-setup .um-secret-box {
+    --u-tap: 36px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+}
+
+/* A field's own column inside a step or a group starts on the same edge as the step's title. */
+.um-int-inputs .u-field,
+.um-int-hp > .u-field {
+  min-width: 0;
+}
+
+/* The QR's plate beside a sentence: the sentence wraps under it below 200px a side (.um-int-pair). */
+.um-int-pair > .um-int-say {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+/* The extension's three rows: the number in the kit's lead column, tabular. */
+.um-int-pairrows .us-row-l {
+  font-variant-numeric: tabular-nums;
+  color: var(--u-text-2);
+}
+
+/* A code's copy button keeps its own height beside the 40px code. */
+.um-int-code > .u-btn {
+  flex: none;
+  border-radius: var(--u-r-pill);
+}
+
+/* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already); 16px in the
+   fields on a phone (no zoom). */
+@media (pointer: coarse) {
+  .um-int-sheet .u-sheet-f > .u-btn,
+  .um-int-setup .us-row .u-btn {
+    min-height: 44px;
+  }
+}
+html[data-u-at="phone"] .um-int-sheet :is(input, textarea, select) {
+  font-size: 16px;
+}
+
+/* Every integration sheet's body (the access, routine and wallet sheets'): the foot is its own row, and the body keeps
+   room at its end so its last row is read whole above the foot once scrolled down. Rows still below the fold fade out
+   over the last 24px rather than being cut through by the body's edge. The room is always more than the fade, on a
+   phone and over its keys too (the kit's phone padding, 8px, and its keyboard padding, 16px, are named with more
+   weight than one class), so a body that does not scroll, or is scrolled to its end, never has its last line under
+   the fade. */
+.um-int-sheet .u-sheet-b,
+html[data-u-at="phone"] .um-int-sheet.u-sheet-in .u-sheet-b,
+html[data-u-at="phone"][data-u-kb] .um-int-sheet.u-sheet-in .u-sheet-b {
+  --um-int-fade: 24px;
+  padding-bottom: calc(var(--um-int-fade) + 8px);
+  scroll-padding-block: 16px calc(var(--um-int-fade) + 8px);
+  mask-image: linear-gradient(to bottom, black calc(100% - var(--um-int-fade)), transparent);
+}
+/* The phone: the close button keeps 12px from the screen's edge (the kit's header leaves 4px), its focus ring too. */
+html[data-u-at="phone"] .um-int-sheet .u-sheet-h {
+  padding-inline-end: 12px;
+}
+/* A phone on its side with the keys up, where Close leads the sheet's one row (unified.css, `u-sheet`): its 12px is
+   on the start edge then. */
+@container u-sheet (min-width: 540px) {
+  html[data-u-at="phone"][data-u-kb] .um-int-sheet.u-sheet-in:has(> .u-sheet-f > *) > .u-sheet-h {
+    padding-inline-start: 12px;
+  }
+}
+
+/* The sign-in sheet's own frame (.um-int-setup-sheet, SetupSheet alone; Step 4c): a focused 440 on the desktop and the
+   iPad (the phone's rises from the screen's edge, full width), its head and foot held apart from the body by hairlines,
+   so a body that scrolls ends on the foot's line and a short one has no dead room and no fade under it. Every other
+   integration sheet keeps the kit's 480 and the frame above. */
+html:not([data-u-at="phone"]) .um-int-setup-sheet.u-sheet-in {
+  width: min(440px, calc(100% - 32px));
+  max-height: min(800px, calc(100% - 64px));
+}
+.um-int-setup-sheet > .u-sheet-h {
+  min-height: 56px;
+  padding-block: 14px;
+  padding-inline: 20px 12px;
+  border-bottom: 1px solid var(--u-rule);
+}
+html[data-u-at="phone"] .um-int-setup-sheet > .u-sheet-h {
+  min-height: 48px;
+  padding-block: 6px 12px;
+  padding-inline: 16px 12px;
+}
+/* Named with the weight of the rules above and the kit's phone and keyboard rules, after them, so it holds there too. */
+.um-int-setup-sheet > .u-sheet-b,
+html[data-u-at="phone"] .um-int-setup-sheet.u-sheet-in > .u-sheet-b,
+html[data-u-at="phone"][data-u-kb] .um-int-setup-sheet.u-sheet-in > .u-sheet-b {
+  padding: 20px;
+  scroll-padding-block: 16px;
+  mask-image: none;
+}
+html[data-u-at="phone"] .um-int-setup-sheet.u-sheet-in > .u-sheet-b,
+html[data-u-at="phone"][data-u-kb] .um-int-setup-sheet.u-sheet-in > .u-sheet-b {
+  padding: 16px;
+}
+.um-int-setup-sheet > .u-sheet-f {
+  align-items: center;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--u-rule);
+}
+html[data-u-at="phone"] .um-int-setup-sheet > .u-sheet-f {
+  padding: 12px 16px 4px;
+}
+/* The title: the integration's mark, then its words, cut short with an ellipsis rather than wrapped. */
+.um-int-sheet-t {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.um-int-sheet-t > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the step waits on, at the foot's start, across from its button (desktop and iPad). */
+.um-int-foot-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-end: auto;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  /* One line beside the foot's buttons, never two cramped ones. */
+  white-space: nowrap;
+}
+
+/* ── a QR to scan: one centred column, the plate, then what to do with it ───────────────────────────────────── */
+.um-int-qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding-block: 4px;
+  text-align: center;
+}
+/* The plate's place until the first QR comes, the size a WhatsApp QR is drawn at (wacli v0.28's version 12 at ECC M:
+   73 modules with its quiet zone, 3px each, 219px, and the plate's 30px): nothing moves when it lands. */
+.um-int-qr-loading {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  inline-size: min(249px, 100%);
+  aspect-ratio: 1;
+  border: 1px solid var(--u-rule);
+  border-radius: 14px;
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-qr-copy {
+  display: grid;
+  justify-items: center;
+}
+.um-int-qr-lead {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.um-int-qr-sub {
+  max-width: 34ch;
+  margin: 4px 0 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* The phone says what it waits on under the copy, over its full-width Stop waiting. */
+.um-int-qr-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+/* Telegram's sign-in: flat steps, no outline or shadow at rest, its controls whole pills. */
+.um-int-tg .um-int-qr,
+.um-int-tg .um-int-qr-loading,
+.um-int-tg .um-int-status {
+  border: 0;
+  border-radius: var(--u-r-panel);
+  box-shadow: none;
+}
+/* The light plate's own shadow is set under its mode: taken off there too. */
+html[data-mode="paper"] .um-int-tg .um-int-qr {
+  box-shadow: none;
+}
+.um-int-tg .um-int-qr-loading {
+  inline-size: min(235px, 100%);
+}
+/* "Stopped waiting." is a line over the switch, as a failure is: a box of its own read as an empty field. */
+.um-int-tg > .um-int-status {
+  padding: 0;
+  background: none;
+}
+/* The sheet's one switch: the column's width, its two halves alike, at every size. */
+.um-int-tg > .u-seg {
+  display: flex;
+}
+.um-int-tg > .u-seg > button {
+  flex: 1 1 0;
+}
+/* What to do on the phone, and where: on the start edge before the QR, centred under it. */
+.um-int-tg-how {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.um-int-qr-stage > .um-int-tg-how {
+  justify-items: center;
+}
+.um-int-tg-path,
+.um-int-tg-sub,
+.um-int-tg-next {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* One step after another: a step is never broken, a narrow sheet folds between two. */
+.um-int-tg-path {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.um-int-tg-path > span {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.um-int-tg-path .u-ic {
+  width: 12px;
+  height: 12px;
+  margin-inline: 4px;
+}
+.um-int-tg-path .u-ic:is([dir="rtl"], [dir="rtl"] *) {
+  transform: scaleX(-1);
+}
+/* When the next QR comes: its line stands from the start, its digits in place. */
+.um-int-tg-next {
+  min-block-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+/* A machine with no Telegram app of Pill's: said on one flat step, its one action in the foot. */
+.um-int-tg-none {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+/* The code: its digits apart and in place, as they are read off the phone. */
+.um-int-tg .u-input.u-input[inputmode="numeric"] {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+}
+/* The password: typed, not pasted, so its words are the interface's; no count of what is typed; and one line under it
+   whatever it says, so the foot never moves. */
+.um-int-tg [data-k="password"] .um-secret-n {
+  display: none;
+}
+.um-int-tg [data-k="password"] .um-secret-in.u-input::placeholder {
+  font: var(--u-t-ui);
+}
+.um-int-tg .u-field-h.um-int-tg-line {
+  display: flex;
+}
+.um-int-tg .um-int-tg-line[data-state="error"] {
+  color: var(--u-text);
+}
+
+/* The other way in, a quiet line of words at the foot's start (on a phone, under what the sheet asks); over its own form,
+   the way back. Two classes: over the sheet's reset for a button. */
+.um-int-setup-sheet .um-int-way {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.um-int-way:not([data-back]) > span {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+.um-int-way > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.um-int-way > .u-ic:is([dir="rtl"], [dir="rtl"] *) {
+  transform: scaleX(-1);
+}
+.um-int-setup-sheet > .u-sheet-f > .um-int-way {
+  margin-inline-end: auto;
+}
+.um-int-setup-sheet .um-int-way:active {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .um-int-setup-sheet .um-int-way:hover {
+    color: var(--u-text);
+  }
+}
+html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  .um-int-setup-sheet .um-int-way {
+    min-height: 44px;
+  }
+}
+
+/* A step's state said once, framed and quiet ("Stopped waiting."). */
+.um-int-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--u-rule);
+  border-radius: var(--u-r-hover);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-status > .u-ic {
+  flex: none;
+}
+
+/* A ledger row: a name (and one quiet line under it) on the start edge, its value or control on the end edge. "Can do"
+   with one line of what its level does, and "Runs on". */
+.um-int-f[data-row="inline"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+.um-int-row-l {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.um-int-row-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-row-r {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+/* What a ledger row ends with is a value, in the second colour: Can do's one level as Runs on's machine. */
+.um-int-f[data-row="inline"] .um-int-v {
+  color: var(--u-text-2);
+}
+/* Runs on's note sits under its name as Can do's does (a select there keeps the row's own gap). */
+.um-int-f[data-k="on"]:has(> .um-int-v) {
+  row-gap: 2px;
+}
+/* A ledger at the head or the foot of the column takes the column's own space, never a row's on top of it. */
+.um-int-setup-held > .us-rows > li:first-child > .us-row {
+  min-height: 0;
+  padding-block-start: 0;
+}
+.um-int-setup-held > .us-rows > li:last-child > .us-row {
+  min-height: 0;
+  padding-block-end: 0;
+}
+/* A fact there reads as Can do and Runs on do: its name in their weight, its value on its name's line. */
+.um-int-setup-held > .us-rows > li > .us-row:has(> .us-row-e > .us-row-v:only-child) {
+  align-items: flex-start;
+}
+.um-int-setup-held > .us-rows .us-row-n {
+  font: var(--u-t-name);
+}
+.um-int-f[data-k="on"] > .u-field-h {
+  flex-basis: 100%;
+}
+/* The phone: Can do's name and line over its choice, the choice the column's width. One level is a word: it stays on
+   its row. */
+html[data-u-at="phone"] .um-int-f[data-k="can"][data-row="inline"]:has(> .um-int-row-r > .u-seg) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+html[data-u-at="phone"] .um-int-f[data-k="can"] > .um-int-row-r:has(> .u-seg),
+html[data-u-at="phone"] .um-int-f[data-k="can"] > .um-int-row-r > .u-seg {
+  width: 100%;
+}
+/* The phone: Runs on's machines, when there is a choice, under its name and the column's width, as Can do's choice. */
+html[data-u-at="phone"] .um-int-f[data-k="on"]:has(> .sel, > .u-select) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+html[data-u-at="phone"] .um-int-f[data-k="on"] > :is(.sel, .u-select) {
+  justify-self: stretch;
+  width: 100%;
+}
+/* Runs on sits apart from what the sheet asks above it. */
+.um-int-setup-on {
+  padding-top: 14px;
+  border-top: 1px solid var(--u-rule);
+}
+
+/* ── one integration, a profile, a plugin, and their sheets (Surface C) ────────────────────────────────────── */
+
+/* A row that ends in a segmented choice (a profile's level, how it clones). On the phone the choice runs under the
+   row's words, the column's width, starting on their start edge. */
+.us-row.um-int-segrow > .us-row-e {
+  min-width: 0;
+}
+html[data-u-at="phone"] .us-row.um-int-segrow {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e {
+  flex: 1 1 100%;
+  justify-content: stretch;
+}
+html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
+  flex: 1;
+}
+
+/* A trigger's own button ("Create routine") holds its words on one line; the row's words wrap first. Scoped to the
+   integration page's Triggers section (Detail.tsx, `id="int-triggers"`): nothing outside this area is touched. */
+.us-sec[aria-labelledby="int-triggers"] .us-row > .us-row-e > .u-btn {
+  white-space: nowrap;
+}
+
+/* The routine sheet's "Says" holds a field of the kit's: no space of its own. */
+.um-int-says {
+  display: grid;
+  min-width: 0;
+}
+
+/* ── in a thread, and in Inbox (Surface D): the setup card and the access request ──────────────────────────── */
+
+/* ── the card ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.um-int-card {
+  --um-int-card-in: 24px; /* the icon's 16px and the gap after it: where the title, and so the body, start */
+  display: grid;
+  justify-self: start;
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.um-int-card > .ue-card-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--u-tap);
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--u-r-hover);
+  -webkit-tap-highlight-color: transparent;
+}
+.um-int-card > .ue-card-h::-webkit-details-marker {
+  display: none;
+}
+.um-int-card > .ue-card-h:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+/* 16px, as `--um-int-card-in` counts it, so the body starts on the title's own edge (a class over the boards' 14px
+   `.ic.s`, whose scope wins a tie). */
+.um-int-card > .ue-card-h > .ue-card-i {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+  stroke-width: 1.6;
+}
+.um-int-card .ue-card-t {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+/* The kind's word under the title is the phone's; a desktop says it in the body's first line. */
+.um-int-card .ue-card-2 {
+  display: none;
+}
+.um-int-card .ue-card-k,
+.um-int-card .ue-card-s {
+  flex: none;
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+/* The chevron points right while folded, as the sprite draws it, and down once open (the thread's own fold rule). */
+.um-int-card .ue-chev {
+  flex: none;
+  color: var(--u-text-2);
+  transition: transform var(--u-fast, 120ms) ease;
+}
+.um-int-card[open] .ue-chev {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .um-int-card .ue-chev {
+    transition: none;
+  }
+}
+
+/* Its body: on the title's start edge, one gap between its parts. */
+.um-int-card > .ue-card-b {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 0 12px var(--um-int-card-in);
+}
+.um-int-card .ue-card-meta {
+  margin: 0;
+  color: var(--u-text-2);
+}
+.um-int-card .ue-qa-t > p,
+.um-int-rqp .um-int-why > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.um-int-card .ue-qa {
+  display: grid;
+  gap: 4px;
+}
+.um-int-card .ue-k,
+:is(.um-int-card, .um-int-rqp) .ue-qa > .ue-k {
+  color: var(--u-text-2);
+}
+:is(.um-int-card, .um-int-rqp) .ue-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.um-int-card, .um-int-rqp) .u-facts {
+  justify-self: stretch;
+  --u-facts-k: 120px;
+}
+:is(.um-int-card, .um-int-rqp) .ask-err {
+  margin: 0;
+}
+
+/* A row to Settings: the connection made from the card, or what a grant gave. Its icon on the words' start edge. */
+:is(.um-int-card, .um-int-rqp) .ue-kids.um-int-made {
+  display: grid;
+  justify-self: stretch;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--u-row);
+  padding: 0;
+  border-radius: var(--u-r-hover);
+  color: var(--u-text);
+  text-decoration: none;
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid:hover {
+  background: var(--u-hover);
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-i {
+  flex: none;
+  color: var(--u-text-2);
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-n {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-s {
+  flex: none;
+  color: var(--u-text-2);
+}
+/* The row leads to its page in Settings: its chevron under the head's, on one edge. */
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-go {
+  flex: none;
+  color: var(--u-text-2);
+}
+
+/* Ruling 36: where its owner turned other machines off (the facts' "Other machines" row says so), the switch that turns
+   them on with the answer, the row's width, then the way to the integration's page under it. */
+.um-int-only {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  margin: 0;
+}
+.um-int-only > .um-int-only-on {
+  justify-self: stretch;
+}
+.um-int-only-go {
+  min-height: var(--u-tap);
+  padding: 0;
+}
+
+/* The phone: the kind's word is the head's second line, the facts are the kit's rows (name at the start, value at
+   the end), and the buttons wrap ("Not now" on its own line under two Connect buttons at 390). */
+html[data-u-at="phone"] .um-int-card > .ue-card-h {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding: 6px 0;
+}
+html[data-u-at="phone"] .um-int-card .ue-card-2 {
+  display: block;
+  order: 5;
+  flex: 1 0 100%;
+  padding-inline-start: var(--um-int-card-in);
+}
+html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked > div {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: var(--u-row);
+  align-items: center;
+}
+html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked dd {
+  text-align: end;
+}
+
+/* ── Inbox: the request's row and its page ─────────────────────────────────────────────────────────────────── */
+/* The row is the Inbox's own (.akr), with its group's place among the others. Its answer ("Grant to Cobalt") is longer
+   than most, so from 640px to 899.98px of pane, where the Inbox's second line gives the answer what is left beside a
+   240px "who asked", the request's answer takes its own width first and who asked takes the rest, cut at its end: the
+   answer is never squeezed to a sliver under the attribution. Under 640px (an iPad's portrait pane of about 477px) the
+   Inbox's own three lines hold (asks-focus.css): the answer has a line of its own, and these four tracks would put who
+   asked in a max-content track over the time (#19439). */
+.um-int-rqs + .gp {
+  margin-top: 0;
+}
+@container um-needs (min-width: 640px) and (max-width: 899.98px) {
+  html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq > .ar.akr {
+    grid-template-columns: 20px minmax(0, max-content) minmax(0, 1fr) auto;
+  }
+}
+/* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
+   a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane). */
+html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq > .ar.akr:where(.app.r27:not(.phn) > .main.akn > .akn-l[data-pw~="ge640"][data-pw~="le899.98"] *) {
+  grid-template-columns: 20px minmax(0, max-content) minmax(0, 1fr) auto;
+}
+/* The phone: who asked reads whole, wrapping to a second line (the project, the role, the thread), never cut twice. */
+.bd .phn .app ul.al.akrl > li.akr.um-int-rq > .ar.akr > .l2,
+.bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .l2 {
+  display: block;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.bd .phn .app ul.al.akrl > li.akr.um-int-rq > .ar.akr > .l2 :is(.akr-by, .akp),
+.bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .l2 :is(.akr-by, .akp) {
+  display: inline;
+}
+.bd .phn .app ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at,
+.bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at {
+  align-self: start;
+}
+.um-int-rqp .akv-m > .ask-src {
+  flex: none;
+}
+/* The page's choice: each answer and what it does under it, its radio on the question's start edge. No box. */
+.um-int-rqp .um-int-q {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+.um-int-rqp .um-int-why {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.um-int-picks {
+  display: grid;
+  justify-self: stretch;
+  gap: 4px;
+  min-width: 0;
+}
+.um-int-pick {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  /* A one-line choice keeps its words on the 48's middle, never stretched from its top. */
+  align-content: center;
+  gap: 12px;
+  min-height: var(--u-row-2);
+  padding: 6px 0;
+  cursor: pointer;
+}
+.um-int-pick > input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--u-text);
+}
+.um-int-pick > input:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.um-int-pick-t {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.um-int-pick-n {
+  font: var(--u-t-name);
+}
+.um-int-pick-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+/* The request's page in Inbox: the ask page's question is a grid of a label column and an answer column (asks-focus.css,
+   .akq), made for a question over its answers. A request's facts and its three answers read as one column, the
+   question's own words over them. */
+.bd .akq.um-int-q,
+.um-int-rqp .akq.um-int-q {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 12px;
+}
+.um-int-rqp .akq.um-int-q > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* ── any finger: 44px targets; the phone: 16px fields ─────────────────────────────────────────────────────── */
+@media (pointer: coarse) {
+  /* The search's Clear: a 44px target around its mark, the field's height kept. */
+  html[data-u-at] .um-int-top .u-search-x {
+    width: 44px;
+    height: 44px;
+    margin-block: -6px;
+    margin-inline-end: -10px;
+  }
+  /* A page to make a key at, and the entry told apart in a sentence: 44px tall to a finger, above the label after
+     them, the line's own height kept. */
+  .um-int-link {
+    min-height: 44px;
+    margin-block: -12px;
+  }
+  /* In the steps, and under the name of a page, the 44px reach into the lines around, which press nothing, so they stand
+     as close as a mouse's; never over a value to copy. */
+  :is(.um-int-guide, .um-int-where) .um-int-link {
+    min-height: 0;
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+  .um-int-guide .um-int-copy-row + .um-int-link {
+    margin-block-start: -6px;
+  }
+  /* The row is the button's own 44px, with no more around it; a value of several lines keeps its room. */
+  .um-int-copy-row {
+    padding-block: 0;
+  }
+  .um-int-copy-row > code {
+    padding-block: 8px;
+  }
+  .um-int-setup .um-secret-box .um-secret-b {
+    margin-block: -4px;
+  }
+  .um-int-to {
+    position: relative;
+    z-index: 1;
+    display: inline-block;
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+  /* The request's page in Inbox: Back and Open thread as tall as any other target. */
+  .um-int-rqp :is(.akv-bk, .ask-src) {
+    min-height: 44px;
+  }
+}
+html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, textarea, select) {
+  font-size: 16px;
+}
+:is(.um-int-setup, .um-int-add, .um-int-found, .um-int-browse, .um-int-conn) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Health (IH-2): a check's error under its name, wrapping, never cut. */
+.um-int-err .us-row-s {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* The Vault row, the same at every width: its name with how it unlocks under it, its state and Lock now at its end on one
+   line, never a chip wrapped or cut off beside the button. */
+.um-int-vault > .us-row > .us-row-e {
+  max-width: none;
+}
+.um-int-vault-st {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Lock now while it locks: its size kept, its words in place unseen, a spinner in their middle, never dimmed. */
+.um-int-lock {
+  position: relative;
+}
+.u-btn.um-int-lock[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
+.um-int-lock[aria-busy="true"] > span:first-child {
+  visibility: hidden;
+}
+.um-int-lock > .u-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+/* ── A failure said plainly, with what the tool said under Details (Wave 2C) ─────────────────────────────────────── */
+/* One line in the note's own words; the tool's raw output folds under a pill toggle, on a flat tone step (no outline). */
+/* The line is the sheet's news, so it is in the text colour; the red stays on its one icon. What follows it (the form to
+   try again with) stands a step further off than its own parts do. */
+.um-int-fault {
+  align-items: flex-start;
+}
+.um-int-fault:not(:last-child) {
+  margin-block-end: 8px;
+}
+.um-int-fault-b {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.um-int-fault-b > span {
+  color: var(--u-text);
+}
+.um-int-why {
+  min-width: 0;
+}
+.um-int-why-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--u-fast) var(--u-ease-out);
+}
+.um-int-why-t::-webkit-details-marker {
+  display: none;
+}
+.um-int-why-t:hover {
+  color: var(--u-text);
+}
+.um-int-why-t:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.um-int-why-i {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--u-move) var(--u-ease);
+}
+.um-int-why[open] > .um-int-why-t .um-int-why-i {
+  transform: rotate(90deg);
+}
+.um-int-why-raw {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-code);
+  /* What it said, letter for letter: `->` is never drawn as an arrow. */
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+/* A suggested integration connected but not ready yet: its state's own word, a fault in the fault colour. */
+:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-s[data-fault] {
+  color: var(--u-fault);
+}
+/* "Last error"'s Details: under its row, inset to the row's words, no rule between. */
+.us-rows > li.um-int-err-x {
+  padding: 0 0 12px;
+  min-width: 0;
+}
+/* On the page's own ground (a profile's or an integration's page, Light's paper and Dark's ink alike), the toggle and
+   the box take the ground's control step, so they read apart from it; on a sheet or a card they take a panel's. */
+.um-int-err-x :is(.um-int-why-t, .um-int-why-raw) {
+  background: var(--u-control-g);
+}
+.um-int-why-raw:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+/* In a sheet, its body is what scrolls: the box grows with what it holds, never a scroller inside a scroller. */
+.um-int-fault .um-int-why-raw {
+  max-height: none;
+  overflow: visible;
+}
+.us-rows > li + li.um-int-err-x {
+  border-top: 0;
+}
+/* A finger's 44px with a 36px face, as the kit's buttons are drawn (settings2.css); the face keeps its place, so the
+   gaps round it give the 4px back. After the ground's `background` above, which would set the clip back. */
+@media (pointer: coarse) {
+  .um-int-why > .um-int-why-t,
+  .um-int-code > .u-btn {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .um-int-why-t {
+    padding: 0 12px 0 14px;
+  }
+  .um-int-fault-b {
+    gap: 4px;
+  }
+  .um-int-why-raw {
+    margin-block-start: 4px;
+  }
+  .um-int-code {
+    padding-block: 8px;
+  }
+}

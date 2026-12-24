@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.fathom",
+  "name": "Fathom",
+  "aliases": [
+    "Fathom AI",
+    "Fathom Video",
+    "Fathom notetaker"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Call recordings, transcripts and summaries",
+  "about": "Searches recorded calls, reads transcripts and summaries, and drafts follow-ups from what was actually said.",
+  "tags": [
+    "fathom",
+    "meetings",
+    "transcripts",
+    "calls",
+    "recordings",
+    "summaries",
+    "action-items",
+    "sales-calls",
+    "customer-success",
+    "research"
+  ],
+  "setup_url": "https://developers.fathom.ai/mcp-docs",
+  "setup_note": "Sign in with Fathom; agents reach only meetings your account can view.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with Fathom in the browser."
+    },
+    {
+      "text": "Approve access. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Fathom runs this server itself. Questions and searches an agent sends go to Fathom, as they would from Fathom's own apps."
+    },
+    {
+      "title": "Read-only vs Standard",
+      "text": "Read-only lists only the tools Fathom marks read-only. Standard lists every tool, including any Fathom doesn't mark read-only. Fathom's server reads meetings, so Read-only covers what most people need."
+    },
+    {
+      "title": "Plans",
+      "text": "Fathom includes its MCP server with Premium and paid Team plans. Free accounts get a 30-day trial, and after that up to 5 free users per work email domain keep access."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.fathom.ai/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Fathom (hosted): search recorded meetings, read transcripts, summaries and action items.",
+    "recommend_when": "Use when the member records calls with Fathom: find what a customer pushed back on, read a call's transcript or summary, or draft a recap, QBR or battlecard from real calls. Not for Fireflies or Granola, and not for Fathom HQ financial reporting.",
+    "capability_tags": [
+      "meetings",
+      "transcripts",
+      "summaries",
+      "action-items",
+      "search",
+      "calls"
+    ],
+    "quick_examples": [
+      "Search last week's calls with a customer, then read the summary and action items",
+      "Pull the customer's exact words on an objection from a transcript",
+      "Draft a recap email from the most recent call's summary"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: questions and searches leave this workspace for Fathom.",
+      "Transcripts hold what other people said: quote them only where the member asks, and never send them to anyone else without the member's go-ahead.",
+      "On a Read-only grant, only read; Pill refuses tools Fathom does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.fathom.ai",
+      "fathom.video"
+    ]
+  }
+}

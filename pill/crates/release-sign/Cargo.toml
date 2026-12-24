@@ -1,0 +1,32 @@
+[package]
+name = "pill-release-sign"
+description = "Signs a release from a browser: a console for the owner's tailnet that checks a draft release, has a YubiKey sign its manifest and What's New over WebAuthn, and publishes it. Holds no key."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-release-sign"
+path = "src/main.rs"
+
+[dependencies]
+pill-release = { path = "../release" }
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+base64 = "0.22"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "fs"] }
+
+[dev-dependencies]
+sha2.workspace = true
+# The WebAuthn test keys' type (`pill_release::keys::test`), to sign with.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"

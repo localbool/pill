@@ -1,0 +1,107 @@
+/* Pill Office, built in: what OfficeView draws around the three editors (the disclosure icon and its list, Compare's
+   summary, the conflict and held lines). The editors' own rows are in sheet.css, document.css and deck.css. */
+/* The disclosure is one of the bar's icon tools (deliverables.css `.dlv-tool.is-icon`), pressed while its list is open. */
+/* The list stays a DOM descendant of .dlv; ui-sdk lifts it into the top layer (`popover="manual"` + showPopover()) over
+   the toolbar and filmstrip. Its own Ink & Paper surface, `u-on-float`'s --u-surf (a kit menu itself floats on
+   --u-float, unified.css), not the legacy `.pop`'s, which it does not carry. Only what floats has a shadow
+   (--u-shadow-float, deep enough to lift it off Light's paper ground), and nothing has a border and a shadow: `.bd .upop`'s hairline is taken off
+   (`.bd .upop.dlv-cap-pop` outweighs it). Held to the room its placement leaves, and scrolls inside itself. z-index
+   matters only in ui-sdk's fallback without the Popover API (portaled to body); the top layer orders it otherwise. */
+.dlv-cap-pop{max-width:min(360px,calc(100vw - 32px));padding:12px 14px;display:grid;gap:8px}
+.bd .upop.dlv-cap-pop,.upop.dlv-cap-pop{z-index:30;border:0;border-radius:var(--u-r-panel);background:var(--u-surf,var(--u-control));color:var(--u-text);font:var(--u-t-ui);box-shadow:var(--u-shadow-float);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain} /* taste-skill-ignore: floating capability disclosure popover */
+.dlv-cap-head{margin:0;font:var(--u-t-name)}
+/* Under a finger there is no tip to say what the eye is: on a phone the disclosure says its words beside it. */
+.dlv-cap-word{display:none}
+.dlv[data-placement=mobile] .dlv-cap-pill{width:auto;gap:6px;padding:0 12px 0 10px}
+.dlv[data-placement=mobile] .dlv-cap-word{display:inline;font:var(--u-t-small);white-space:nowrap}
+.dlv-cap-lead{margin:0;color:var(--u-text-2)}
+.dlv-cap-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.dlv-cap-list li{display:grid;gap:2px}
+.dlv-cap-n{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.dlv-cap-why{color:var(--u-text-2)}
+.dlv-office-conflict,.dlv-office-held{flex:none}
+.dlv-office-diff{flex:none;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel);max-height:40%;overflow:auto}
+/* Its one line stands at the row's middle (under a finger the row is 44px), and a chevron at its end says it opens. */
+.dlv-office-diff summary{display:flex;gap:8px;align-items:center;min-height:var(--u-tap);cursor:pointer;font-weight:600;list-style:none}
+.dlv-office-diff summary::-webkit-details-marker{display:none}
+.dlv-office-diff-sum{font-weight:400;color:var(--u-text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dlv-office-diff-i{flex:none;width:16px;height:16px;margin-inline-start:auto;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-office-diff[open] .dlv-office-diff-i{transform:rotate(180deg)}
+.dlv-office-diff ul{margin:4px 0 0;padding:0 0 0 18px;display:grid;gap:4px}
+.dlv-office-diff-more{margin:6px 0 0;color:var(--u-text-2)}
+.dlv-office[data-placement=inline] .dlv-office-diff{display:none}
+/* Office's own notices (edits restored, a conflict, edits held) run edge to edge above the menu bar and toolbar, flush
+   with the editor under them, as the surface's banner does: no inset, no rounded card floating over a full-bleed row. */
+.dlv-office>.dlv-notice{min-height:calc(var(--u-tap) + 12px);box-sizing:border-box;margin:0;padding:6px 12px;border-radius:0;border-bottom:1px solid var(--u-rule)}
+
+/* Find and replace on a phone held upright (MobileFind.tsx), one look for the three editors, as a phone's Docs draws
+   it. The top bar is the Find, flat on the bar's ground: ✕, the field (its count inside it, after the words, only once
+   something is typed), the previous and next match, the options. The bottom bar is the Replace row over the keys while
+   the file can be edited. Every control is a pill and every field a capsule one flat tone step (--u-panel) off the
+   bar's ground, with no outline at all: the caret says where the keys are (design/no-focus-outline.css). Every press is 44px; the fields'
+   words are 16px, so a phone never zooms into them. The
+   editors' own card looks (`.dlv-docfind`, `.dlv-ss-find`, `.dlv-sp-find`, which these parts also carry) are taken off
+   here, a step more specific than theirs. Portal's own wrapper, where there is one, is no box of its own. */
+.dlv-bar-find>:not(.dlv-mfind,.dlv-find),.dlv-bottom-find>:not(.dlv-mfind){display:contents}
+.dlv-mfind.dlv-mfind-top,.dlv-mfind.dlv-mfind-foot{position:static;inset:auto;z-index:auto;display:flex;flex-direction:row;align-items:center;flex:1 1 auto;box-sizing:border-box;inline-size:100%;width:100%;max-inline-size:none;height:auto;min-width:0;margin:0;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--u-text);pointer-events:auto}
+.dlv-mfind.dlv-mfind-top{gap:0;min-height:44px;padding:0}
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-btn{flex:none;width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border-radius:var(--u-r-pill)}
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field{display:flex;align-items:center;flex:1 1 auto;box-sizing:border-box;min-width:0;min-height:40px;margin:0 2px;padding-block:0;padding-inline:14px 12px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);cursor:text}
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-input{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:38px;min-height:38px;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-n{flex:none;min-width:0;margin-block:0;margin-inline:8px 0;padding:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-n:empty{display:none}
+/* The count reads in its own order (`2 / 8`) on a page that runs right to left, never `8 / 2`. */
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-n{unicode-bidi:plaintext}
+/* An option set away from its default (Match case on, a workbook searched on one sheet): a dot on ⋯ says so. */
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-opts{position:relative}
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-opts[data-active=true]{color:var(--u-text)}
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-opts[data-active=true]::after{content:"";position:absolute;inset-block-start:11px;inset-inline-end:11px;width:6px;height:6px;border-radius:50%;background:currentColor}
+.dlv-mfind-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--u-text)}
+.dlv-mfind-check:not([data-checked]) .ic{visibility:hidden}
+.dlv-mfind.dlv-mfind-foot{gap:6px;min-height:50px;padding:4px 10px}
+.dlv-mfind.dlv-mfind-foot .dlv-input.dlv-mfind-by{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;min-height:44px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv-mfind.dlv-mfind-foot .dlv-btn.dlv-mfind-act{flex:none;min-height:44px;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none}
+.dlv-mfind.dlv-mfind-foot .dlv-docfind-kept{flex:none;padding:0 2px}
+/* An empty field's word is the app's (unified.css `.u-input`): the second colour, never the browser's grey (3.7:1 on the
+   panel), in the interface's 13px, as Replace and All beside it, and 1px up on their line: a browser stands it on the
+   line of the 16px that is typed there. */
+.dlv-mfind .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+/* Replace and All, pressed or with the keys on them: the step a pointer shows, on the face alone. */
+.dlv .dlv-mfind .dlv-btn.dlv-mfind-act:is(:active,:focus-visible):not(:disabled){background-color:var(--dlv-over)}
+/* On a short, wide surface (`data-short-wide`: a phone on its side, a low split) the one bar holds the Replace too, after
+   the Find, each field half of what the buttons leave. The bar is 44px: a field's face is 32px in it, as a button's is,
+   and a press on its whole height is the field's. */
+.dlv-mfind-in{display:contents}
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-more{display:none}
+.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by){flex:1 1 0;box-sizing:border-box;width:auto;min-width:0;height:44px;min-height:44px;margin:0;padding-block:0;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-input{height:32px;min-height:0}
+/* Two fields side by side: the one the keys are in stands a step up, so which of them is typed in is seen at once. */
+.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by):focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}
+.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-btn.dlv-mfind-act{flex:none;padding-inline:12px}
+.dlv-mfind.dlv-mfind-top .dlv-docfind-kept{flex:none;padding:0 6px}
+@media not (pointer:coarse){
+  .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-btn{width:32px;min-width:32px;height:32px;min-height:32px}
+  .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-opts[data-active=true]::after{inset-block-start:5px;inset-inline-end:5px}
+  .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-btn.dlv-mfind-act+.dlv-mfind-act{margin-inline-start:6px}
+}
+/* Under 720px of bar two fields and their buttons are too many: the Replace folds behind the chevron the desktop's Find
+   has. Folded, its field is no width at all but still takes the keys (Tab, an editor's Ctrl+H), which unfold it. */
+@container dlv (max-width:719px){
+  .dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-more{display:inline-grid;place-items:center}
+  .dlv-mfind-top[data-replace=folded]>.dlv-mfind-in>:not(.dlv-mfind-by){display:none}
+  .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top[data-replace=folded] .dlv-input.dlv-mfind-by{flex:0 0 0;width:0;padding:0;border-width:0;opacity:0;pointer-events:none}
+}
+/* Unfolded, the chevron turns and takes no disc, as Docs' own on a desktop: the fields it opened say the rest. Right to
+   left it starts a half turn round, so it turns to the same place and never flattens on the way. */
+.dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-more[aria-expanded=true]:not(:focus-visible,:active){background-color:transparent}
+.dlv-mfind-more>.ic{transition:transform .15s cubic-bezier(.2,.8,.2,1)}
+[dir=rtl] .dlv-mfind-more>.ic{transform:rotate(180deg)}
+.dlv-mfind .dlv-mfind-more[aria-expanded=true]>.ic{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.dlv-mfind-more>.ic{transition:none}}
+/* The Replace row is the bottom bar's whole width; the bar keeps only its inset over the home bar. */
+.dlv-bottom.dlv-bottom-find{padding-block-start:0;padding-inline:0}
+/* A workbook's Find on a phone: its formula bar gives way, so the grid starts right under the Find, as Sheets does. */
+.dlv-office-sheet[data-find-mobile=true] .dlv-formula{display:none}
+
+/* A Find's count is drawn only once there is one: no blank before anything is typed, at any width. */
+.dlv-docfind .dlv-docfind-count:empty,.dlv-ss-find .dlv-ss-find-n:empty,.dlv-sp-find .dlv-sp-find-n:empty{display:none;min-width:0;margin:0}

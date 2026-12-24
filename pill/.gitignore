@@ -1,0 +1,7 @@
+/target
+.*.offbox-local-*
+
+# The review hub's local files: wrangler's state, local secrets, and the reviewer link's QR (it holds the token).
+deploy/review-hub/.wrangler/
+deploy/review-hub/.dev.vars
+deploy/review-hub/review-link.png

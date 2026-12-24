@@ -1,0 +1,61 @@
+{
+  "spec": 1,
+  "id": "dev.pill.marimo",
+  "name": "marimo",
+  "aliases": ["Jupyter"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Interactive notebooks for data work in Python",
+  "about": "Converts Jupyter notebooks to marimo and back, and exports any notebook as a web page or a Python script.",
+  "tags": ["notebooks", "python", "data-science", "reproducible", "jupyter", "ipynb", "data-analysis"],
+  "setup_url": "https://docs.marimo.io/cli/",
+  "setup_note": "Nothing to sign in to. Editing and serving notebooks stay off; agents check and export.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/marimo-team/marimo",
+  "binary_name": "marimo",
+  "install": {
+    "strategy": "uv",
+    "version": "0.26.1",
+    "package_spec": "marimo",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "marimo",
+    "env_overrides": {
+      "MARIMO_SKIP_UPDATE_CHECK": "true"
+    },
+    "blocked_subcommands": [["edit"], ["run"], ["new"], ["tutorial"], ["pair"], ["development"]],
+    "blocked_flags": [
+      { "flag": "--sandbox" },
+      { "flag": "--watch" }
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "capability_tiers": ["read_only", "standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "marimo: lint, convert and export reactive Python notebooks to HTML, scripts or ipynb.",
+    "recommend_when": "Use for reactive Python notebooks: lint, convert Jupyter .ipynb to marimo and back, and export notebooks to HTML pages or Python scripts for sharing. Not for reports rendered from Markdown (Quarto).",
+    "capability_tags": ["notebooks", "python", "export", "convert", "lint"],
+    "quick_examples": ["marimo check notebook.py", "marimo export html notebook.py -o notebook.html", "marimo convert analysis.ipynb -o analysis.py"],
+    "safety_notes": ["Exporting runs the notebook's Python with the member's file access.", "Never pass --sandbox (installs unpinned packages with uv at run time) or --watch (never exits)."]
+  },
+  "permissions": {
+    "network": []
+  }
+}

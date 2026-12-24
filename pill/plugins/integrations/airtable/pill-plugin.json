@@ -1,0 +1,95 @@
+{
+  "spec": 1,
+  "id": "dev.pill.airtable",
+  "name": "Airtable",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Bases, tables, records and interfaces",
+  "about": "Searches and updates records, and builds tables, interfaces and automations in the bases you share.",
+  "tags": ["bases", "tables", "spreadsheet", "no-code", "interfaces", "record-tracking", "airtable"],
+  "setup_url": "https://airtable.com/developers/agents/mcp/getting-started",
+  "setup_note": "Sign in with Airtable and pick the bases and workspaces Pill may reach.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with Airtable in the browser."
+    },
+    {
+      "text": "Choose the bases, interfaces or workspaces Pill may reach, then approve. You can change them later in Airtable under Integrations, Third-party integrations."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Airtable runs this server itself. What an agent reads or changes through it is sent to Airtable, as it would be from Airtable's own apps."
+    },
+    {
+      "title": "Your Airtable role applies",
+      "text": "Agents can do only what you can do in each base. If your organization restricts third-party integrations, an Airtable admin has to allow Pill first."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only signs in with Airtable's read permissions alone. Standard can also add comments, and add, change and delete records, tables and interfaces."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.airtable.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": ["data.records:read", "schema.bases:read", "data.recordComments:read", "workspacesAndBases:read"],
+        "standard": [
+          "data.records:read",
+          "data.records:write",
+          "schema.bases:read",
+          "schema.bases:write",
+          "data.recordComments:read",
+          "data.recordComments:write",
+          "workspacesAndBases:read"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Airtable (hosted): search, read and edit records; create bases, tables, fields, interfaces and automations.",
+    "recommend_when": "Use when the data lives in Airtable: search or filter records in a base, add or update them, change tables and fields, or build an interface or form. Not for Notion databases or local CSV files (DuckDB).",
+    "capability_tags": ["bases", "tables", "fields", "interfaces", "automations"],
+    "quick_examples": [
+      "search_bases: find a base by name, then list_tables_for_base for its tables and fields",
+      "list_records_for_table: records in one table, filtered and sorted",
+      "update_records_for_table: change named fields on records already read"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Airtable.",
+      "Bases are shared: say which base and table will change, and confirm before bulk edits.",
+      "Deleting a table, interface, page or record removes it for everyone who uses the base: name exactly what goes and confirm each time.",
+      "submit_form sends a real response, and an automation can message people once it is on: do either only when the member asks.",
+      "A Read-only grant reads records, comments and base structure only; never try to write on it."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.airtable.com", "airtable.com"]
+  }
+}

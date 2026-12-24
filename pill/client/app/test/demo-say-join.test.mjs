@@ -1,0 +1,57 @@
+// What comes into a thread from outside its turns while one is still told there (the demo's `/__demo/say`: a line's
+// message, one an older node kept) joins that turn: it never ends it, so the thread runs on until the turn's own end,
+// and the next message sent there is taken by a turn of its own and written. A turn of its own told beside the hub's
+// ended the hub's turn early (an end names no turn); the hub's own end, come later, then ended the next turn the hub
+// started before it was told, its message taken from the queue and never written (attachment-chips' "Words alone").
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openApp, ownThread } from "./browser.mjs";
+
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("a line's message that comes in mid-turn joins it: the turn runs to its own end, and the next message is written", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    const { id } = await ownThread(app, "A line's message mid-turn");
+    const row = `__pill.the().row('thread', ${J(id)})`;
+    const where = async () => J(await app.run(`(() => { const r = ${row}; const w = __pill.the().thread(${J(id)}); return { state: r?.state, queued: (r?.queued ?? []).map((q) => q.text), last: w?.last, tail: (w?.pieces ?? []).slice(-6).map((p) => [p.seq, p.turn?.mark ?? p.entry?.kind, String(p.entry?.text ?? '').slice(0, 30)]) }; })()`));
+    const said = (text) => `(__pill.the().thread(${J(id)})?.pieces ?? []).some((p) => p.entry?.kind === 'message' && p.entry?.from?.kind === 'member' && p.entry.text === ${J(text)})`;
+
+    // A reply streamed for several seconds: still being told when the line's message comes in.
+    const ASK = "show me a long stream 12";
+    const sent = await app.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: ${J(ASK)} }).answer`);
+    assert.equal(sent.ok, true, J(sent));
+    await app.until(`(() => { const r = ${row}; return r?.state === 'running' && (__pill.the().thread(${J(id)})?.pieces ?? []).some((p) => /Part 1\\b/.test(String(p.entry?.text ?? ''))); })()`, 30_000).catch(async (e) => {
+      throw new Error(`${e.message}: ${await where()}`);
+    });
+
+    // Answered once written: its words are in the transcript by then.
+    const line = "On the line: the photo from this morning";
+    const said2 = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, {
+      method: "POST",
+      body: J({ thread: id, entries: [{ kind: "message", from: { kind: "contact", contact: "ctc_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, text: line }] }),
+    }).then((r) => r.json());
+    assert.equal(said2.ok, true, J(said2));
+    await app.until(`(__pill.the().thread(${J(id)})?.pieces ?? []).some((p) => p.entry?.text === ${J(line)})`, 10_000).catch(async (e) => {
+      throw new Error(`${e.message}: ${await where()}`);
+    });
+    // The turn is not over: the line's message ended nothing, and the stream is still coming.
+    await sleep(500);
+    assert.equal(await app.run(`${row}?.state`), "running", `still running after the line's message: ${await where()}`);
+
+    // Its own end, then a message of the member's: a turn of its own takes it, and its words are written.
+    await app.until(`(() => { const r = ${row}; return !!r && r.state !== 'running' && r.state !== 'queued' && !(r.queued ?? []).length; })()`, 90_000).catch(async (e) => {
+      throw new Error(`${e.message}: ${await where()}`);
+    });
+    const NEXT = "Words after the stream";
+    const next = await app.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: ${J(NEXT)} }).answer`);
+    assert.equal(next.ok, true, J(next));
+    await app.until(said(NEXT), 30_000).catch(async (e) => {
+      throw new Error(`the next message's copy, written by its own turn: ${e.message}: ${await where()}`);
+    });
+  } finally {
+    await app.close();
+  }
+});

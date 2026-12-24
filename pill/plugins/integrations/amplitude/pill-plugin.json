@@ -1,0 +1,149 @@
+{
+  "spec": 1,
+  "id": "dev.pill.amplitude",
+  "name": "Amplitude",
+  "aliases": [
+    "product analytics"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Product analytics, charts and experiments",
+  "about": "Answers usage questions from your charts, dashboards and cohorts, and reads experiment results.",
+  "tags": [
+    "amplitude",
+    "analytics",
+    "product-analytics",
+    "charts",
+    "dashboards",
+    "cohorts",
+    "funnels",
+    "retention",
+    "experiments",
+    "events"
+  ],
+  "setup_url": "https://amplitude.com/docs/amplitude-ai/amplitude-mcp",
+  "setup_note": "Pick the region your Amplitude organization is in, then sign in with Amplitude and approve access.",
+  "setup_steps": [
+    {
+      "text": "Pick your region: US if you sign in at app.amplitude.com, EU if you sign in at app.eu.amplitude.com."
+    },
+    {
+      "text": "Press Connect and sign in to Amplitude in the browser."
+    },
+    {
+      "text": "Approve the access Amplitude asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Amplitude runs this server itself. What an agent reads or changes through it goes to Amplitude, as it would from Amplitude's own apps."
+    },
+    {
+      "title": "Read-only asks for read access only",
+      "text": "A Read-only profile signs in with Amplitude's read permission alone, so Amplitude itself refuses any change."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.mcp}/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Amplitude organization's data is kept.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States (app.amplitude.com)",
+            "vars": {
+              "mcp": "mcp.amplitude.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe (app.eu.amplitude.com)",
+            "vars": {
+              "mcp": "mcp.eu.amplitude.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "all:read",
+          "offline_access"
+        ],
+        "standard": [
+          "all:read",
+          "all:write",
+          "offline_access"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Amplitude (hosted): query charts, dashboards, cohorts, events and experiment results; build charts and dashboards.",
+    "recommend_when": "Use when the member's product analytics live in Amplitude: usage trends, funnels, retention, cohorts, dashboards or experiment results. Not for PostHog, Mixpanel or Pendo, or for server logs and errors.",
+    "capability_tags": [
+      "analytics",
+      "product-analytics",
+      "charts",
+      "dashboards",
+      "cohorts",
+      "funnels",
+      "retention",
+      "experiments"
+    ],
+    "quick_examples": [
+      "Weekly active users for the last 12 weeks, split by platform",
+      "Signup-to-purchase funnel conversion this month against last month",
+      "Results of the checkout experiment, by variant"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Amplitude.",
+      "Read-only grants may search, read and query only: Amplitude grants them its read permission alone, and Pill lists only tools Amplitude marks read-only.",
+      "Creating or editing charts, dashboards, cohorts, notebooks or experiments changes what the member's team sees: say what will change and confirm first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.amplitude.com",
+      "mcp.eu.amplitude.com"
+    ]
+  }
+}

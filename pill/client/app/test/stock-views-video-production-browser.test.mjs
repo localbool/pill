@@ -1,0 +1,233 @@
+// The Video Production Views in a split pane narrower than a desk's (`itm_01MAEWPA9H4KW9VAZTD632N1RK`), measured in
+// Chrome in the real app on a real hub, its split 880 px wide (about the least that stands side by side beside the app's
+// own sidebar) and 960, and on an iPad's 1194×834 (coarse, where it stacks): a shot's words keep their room beside its
+// takes, Delivery's search keeps its own beside Clear and its setup buttons (the sample's one and a set up matrix's
+// three), each delivery's state ends inside its own cell (six languages go sideways, the matrix alone), and a two-line
+// caption is shown whole where an engine has no `field-sizing`.
+//
+//   CHROME=… [SHOTS=<folder>] node --test test/stock-views-video-production-browser.test.mjs
+//
+// With SHOTS, each View at each width is also kept as a picture, Dark and Light. Skipped where there is no built hub or
+// no browser, as the other suites measured in a page are.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { packages } from "./stock-views-shots.mjs";
+
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
+const skip = !(existsSync(HUB) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
+const SHOTS = process.env.SHOTS ? resolve(process.env.SHOTS) : null;
+/** The View's split this wide (the app's window found for it), or a device's window as it is. */
+const SIZES = [
+  { name: "pane880", split: 880, height: 900, touch: false },
+  { name: "pane960", split: 960, height: 900, touch: false },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true },
+];
+
+test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its search, and a caption both its lines", { skip, timeout: 900_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd, rows } = await import("./deliverables-seed.mjs");
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  await app.listen();
+  try {
+    const project = rows(app.hub, "project")[0].id;
+    const views = packages().filter((p) => p.niche === "video_production");
+    const slugOf = (p) => p.manifest.template_id.replace(/[._]/g, "-");
+    for (const p of views) cmd(app.hub, "sidebar_page.upsert", { project, slug: slugOf(p), title: p.manifest.title, icon: p.manifest.icon, layout: p.manifest.layout, html: p.html, contracts: p.manifest.contracts });
+    const inFrame = async (expression) => {
+      const { targetInfos } = await app.cdp("Target.getTargets", {});
+      const t = targetInfos.find((x) => x.type === "iframe" && /\/sandbox\/frame\.html/.test(x.url));
+      assert.ok(t, "the View's frame");
+      const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
+      try {
+        const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+        assert.ok(!r.exceptionDetails, J(r.exceptionDetails));
+        return r.result.value;
+      } finally {
+        await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
+      }
+    };
+    const window_ = (width, height) => app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+    const go = async (slug) => {
+      await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "none" } }), true)`);
+      await sleep(250);
+      await app.run(`(__pill.go({ project: ${J(project)}, screen: ${J({ kind: "view", slug: `video-production-${slug}` })} }), true)`);
+      await app.until(`!!document.querySelector('.vw-stage[data-state="ready"] iframe')`, 30_000);
+      await sleep(1_000);
+    };
+    const open = async (slug, size) => {
+      await go(slug);
+      // The app's own sidebar follows the window's width, so the window is moved until the split is as wide as asked, and
+      // the View opened again there: it reads its width as it starts.
+      for (let i = 0; size.split && i < 10; i++) {
+        const off = size.split - (await inFrame(`Math.round(document.querySelector(".u-split").getBoundingClientRect().width)`));
+        if (Math.abs(off) <= 1) break;
+        await window_((await app.run("innerWidth")) + off, size.height);
+        await sleep(400);
+        await go(slug);
+      }
+      const at = await inFrame(`({ frame: innerWidth, split: Math.round(document.querySelector(".u-split").getBoundingClientRect().width), stacked: !!document.querySelector(".u-split[data-stack]"), list: document.querySelector(".u-split-list").clientWidth, over: document.documentElement.scrollWidth - innerWidth })`);
+      if (size.split) assert.ok(Math.abs(at.split - size.split) <= 1 && !at.stacked, `${slug} ${size.name}: ${J(at)}`);
+      assert.ok(at.over <= 0, `${slug} ${size.name}: nothing sideways`);
+      return at;
+    };
+    const shot = async (slug, size, mode, what = "") => { if (SHOTS) await app.shot(join(SHOTS, `${slug}-${size.name}${what}-${mode}.png`)); };
+    /** Words typed in the View's search as a person's are, so Clear shows. */
+    const find = (q) => inFrame(`(async () => { const i = document.querySelector(".u-filterbar-q > .u-input"); i.value = ${J(q)}; i.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 600)); return true; })()`);
+    // The search and what shares its bar: each one's box, none over another.
+    const BAR = `(() => { const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width }; };
+      const q = box(document.querySelector(".u-filterbar-q")), list = document.querySelector(".u-split-list").getBoundingClientRect();
+      const rest = [...document.querySelectorAll(".u-filterbar-clear, .dm-setup > .u-btn")].filter((e) => e.getBoundingClientRect().width > 0).map(box);
+      const all = [q, ...rest];
+      return { search: q.w, buttons: rest.length, over: all.some((a, i) => all.some((b, j) => j > i && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5)), out: all.some((a) => a.l < list.left - 0.5 || a.r > list.right + 0.5) }; })()`;
+
+    // Each cell's words against the cell's own box, and the matrix: how far it goes sideways, never down inside the list;
+    // `end`, once it is scrolled there, whether its last column is all in sight.
+    const CELLS = `(() => { const g = document.querySelector(".dm-grid"), cells = [...g.querySelectorAll(".dm-cell")];
+      const cut = cells.flatMap((c) => { const b = c.getBoundingClientRect(); return [...c.querySelectorAll(".dm-tok, .dm-cs")].filter((e) => { const r = document.createRange(); r.selectNodeContents(e); const w = r.getBoundingClientRect(); return w.width > 0 && (w.right > b.right - 4 || w.left < b.left); }).map((e) => c.dataset.id + " " + e.textContent); });
+      const broken = cells.filter((c) => { const e = c.querySelector(".dm-cs[data-none]"); return e && e.getBoundingClientRect().height > 20; }).map((c) => c.dataset.id);
+      const side = g.scrollWidth - g.clientWidth, down = g.scrollHeight - g.clientHeight; g.scrollLeft = side;
+      const box = g.getBoundingClientRect(), end = cells.every((c) => c.getBoundingClientRect().right <= box.right + 0.5), kept = [...g.querySelectorAll(".dm-dest")].every((d) => Math.abs(d.getBoundingClientRect().left - box.left) <= 0.5); g.scrollLeft = 0;
+      const first = g.querySelector(".dm-dest").getBoundingClientRect().width;
+      return { cells: cells.length, cut, broken, kept, side, down, end, first, langs: [...g.querySelectorAll(".dm-hr[data-lang]")].map((h) => Math.round(h.getBoundingClientRect().width)) }; })()`;
+    const heldCells = (c, who, sideways) => {
+      assert.ok(c.cells > 0, `${who}: its deliveries`);
+      assert.deepEqual(c.cut, [], `${who}: words past their cell`);
+      assert.deepEqual(c.broken, [], `${who}: No file or No check on two lines`);
+      assert.ok(c.kept, `${who}: a destination stays as its languages go sideways`);
+      assert.ok(c.down <= 1 && c.end && (sideways ? c.side > 0 : c.side <= 1), `${who}: ${J(c)}`);
+    };
+    /** The app at a size, in a mode, started afresh. */
+    const dress = async (mode, size) => {
+      await app.send("Emulation.setTouchEmulationEnabled", size.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      await window_(size.width ?? 1200, size.height);
+      await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
+      await app.send("Page.reload", { ignoreCache: false });
+      await sleep(500);
+      await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+    };
+    const MODES = SHOTS ? ["dark", "light"] : ["dark"];
+
+    for (const mode of MODES) {
+      for (const size of SIZES) {
+        await dress(mode, size);
+
+        const sb = await open("selects-board", size);
+        const beat = await inFrame(`(() => { const w = [...document.querySelectorAll(".sb-rm")].map((e) => e.getBoundingClientRect().width);
+          const hit = [...document.querySelectorAll(".sb-row")].filter((r) => { const a = r.querySelector(".sb-rm").getBoundingClientRect(), b = r.querySelector(".sb-strip").getBoundingClientRect(); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }).length;
+          return { rows: w.length, least: Math.min(...w), hit }; })()`);
+        console.log(`MEASURE selects-board ${size.name} ${mode} ${J({ ...sb, ...beat })}`);
+        assert.ok(beat.rows > 0, `${size.name}: its shots`);
+        assert.ok(beat.least >= 180, `${size.name}: a shot's words have ${beat.least}px`);
+        assert.equal(beat.hit, 0, `${size.name}: takes over the words`);
+        await shot("selects-board", size, mode);
+
+        const dm = await open("delivery-matrix", size);
+        const cells = await inFrame(CELLS);
+        console.log(`MEASURE delivery-matrix-cells ${size.name} ${mode} ${J(cells)}`);
+        heldCells(cells, `${size.name} ${mode}`, false);
+        await shot("delivery-matrix", size, mode);
+        await find("a");
+        const bar = await inFrame(BAR);
+        console.log(`MEASURE delivery-matrix ${size.name} ${mode} ${J({ ...dm, ...bar })}`);
+        assert.ok(bar.buttons >= 2, `${size.name}: Clear and the setup button both show`);
+        assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${size.name}: ${J(bar)}`);
+        await shot("delivery-matrix", size, mode, "-search");
+
+        await open("caption-timing", size);
+        await inFrame(`(() => { document.querySelector(".ct-row[data-id]").click(); return true; })()`);
+        await shot("caption-timing", size, mode);
+      }
+    }
+
+    // `field-sizing` taken away: a caption is as tall as its lines as they are typed, and when its cue is opened again.
+    await open("caption-timing", SIZES[0]);
+    const cue = await inFrame(`(async () => {
+      const row = (i) => document.querySelectorAll(".ct-row[data-id]")[i];
+      const pick = async (i) => { row(i).click(); await new Promise((r) => setTimeout(r, 200)); };
+      const field = () => { const t = document.querySelector(".ct-line textarea"); t.style.setProperty("field-sizing", "fixed"); return t; };
+      const seen = (t) => ({ lines: t.value.split("\\n").length, rows: t.rows, clip: t.scrollHeight - t.clientHeight, height: t.clientHeight });
+      const type = async (t, more) => { t.focus(); t.value += more; t.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 200)); };
+      await pick(0);
+      const t = field(), one = seen(t);
+      await type(t, "\\nTwo"); const two = seen(t);
+      await type(t, "\\nThree"); const three = seen(t);
+      t.dispatchEvent(new Event("change", { bubbles: true })); t.blur();
+      await pick(1); await pick(0);
+      const next = field();
+      return { one, two, three, again: { ...seen(next), rebuilt: next !== t } };
+    })()`);
+    console.log(`MEASURE caption-timing ${J(cue)}`);
+    for (const [k, lines] of [["one", 1], ["two", 2], ["three", 3], ["again", 3]]) assert.ok(cue[k].lines === lines && cue[k].rows === lines && cue[k].clip <= 1, `${k}: ${J(cue[k])}`);
+    assert.ok(cue.again.rebuilt && cue.three.height > cue.two.height, J(cue));
+
+    // Set up for the project as a person does, through its own buttons and forms, Delivery has three buttons there: the
+    // widest its bar gets. Its pictures are taken once what each save said has gone.
+    await dress(MODES[0], SIZES[0]);
+    await open("delivery-matrix", SIZES[0]);
+    const press = (name, words = []) => inFrame(`(async () => {
+      const setup = document.querySelector(".dm-setup"), by = (t) => [...setup.querySelectorAll(".u-btn")].find((x) => x.textContent.trim() === t);
+      by(${J(name)}).click();
+      const words = ${J(words)};
+      if (words.length) { [...setup.querySelectorAll("input")].slice(0, words.length).forEach((f, i) => { f.value = words[i]; }); (by("Add") || by("Set")).click(); }
+      for (let i = 0; i < 100 && (setup.querySelector(".dm-form") || !by("+ Language")); i++) await new Promise((r) => setTimeout(r, 100));
+      return !setup.querySelector(".dm-form") && !!by("+ Language");
+    })()`);
+    assert.ok(await press("Set up for this project"), "set up");
+    assert.ok(await press("Set master", ["m1"]), "a master");
+    for (const l of ["EN", "FR", "DE", "AR"]) assert.ok(await press("+ Language", [l]), l);
+    for (const d of ["Instagram Reels", "Broadcast", "Festival screener"]) assert.ok(await press("+ Destination", [d]), d);
+    const quiet = () => app.until(`!document.querySelector(".u-toasts .u-toast-item")`, 30_000);
+    for (const mode of MODES) {
+      for (const s of SIZES) {
+        await dress(mode, s);
+        await open("delivery-matrix", s);
+        await find("a");
+        await quiet();
+        const bar = await inFrame(BAR), cells = await inFrame(CELLS);
+        console.log(`MEASURE delivery-matrix-live ${s.name} ${mode} ${J({ ...bar, ...cells })}`);
+        assert.equal(bar.buttons, 4, `${s.name}: Clear, + Destination, + Language and the master`);
+        assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${s.name}: ${J(bar)}`);
+        heldCells(cells, `${s.name} ${mode}, set up`, false);
+        await shot("delivery-matrix", s, mode, "-live");
+      }
+    }
+    // Six languages are more than the narrow list holds: it goes sideways to the last, and nothing is cut.
+    await dress(MODES[0], SIZES[0]);
+    await open("delivery-matrix", SIZES[0]);
+    for (const l of ["PT", "ES"]) assert.ok(await press("+ Language", [l]), l);
+    await quiet();
+    const six = await inFrame(CELLS);
+    console.log(`MEASURE delivery-matrix-six ${SIZES[0].name} ${J(six)}`);
+    assert.equal(six.langs.length, 6);
+    heldCells(six, "six languages", true);
+    // A cell gone to is in sight: clear of the bar over the list (its controls at a finger's 44 px, the tallest it gets)
+    // and of the destinations beside it, though the matrix is a scroller of its own inside the list.
+    await window_(await app.run("innerWidth"), 420);
+    await sleep(400);
+    const seen = await inFrame(`(async () => {
+      document.documentElement.style.setProperty("--u-tap", "44px");
+      const list = document.querySelector(".dm-list"), g = document.querySelector(".dm-grid"), rest = () => new Promise((r) => setTimeout(r, 150));
+      await rest();
+      list.scrollTop = list.scrollHeight; g.scrollLeft = g.scrollWidth; await rest();
+      const cell = g.querySelector(".dm-cell"), was = cell.getBoundingClientRect(), hid = was.top < document.querySelector(".dm-tool").getBoundingClientRect().bottom && was.left < g.querySelector(".dm-dest").getBoundingClientRect().right;
+      cell.focus({ preventScroll: true }); cell.scrollIntoView({ block: "nearest", inline: "nearest" }); await rest();
+      const c = cell.getBoundingClientRect(), bar = document.querySelector(".dm-tool").getBoundingClientRect(), dest = g.querySelector(".dm-dest").getBoundingClientRect();
+      document.documentElement.style.removeProperty("--u-tap");
+      return { hid, bar: bar.height, under: c.top - bar.bottom, beside: c.left - dest.right };
+    })()`);
+    console.log(`MEASURE delivery-matrix-goto ${J(seen)}`);
+    assert.ok(seen.hid && seen.under >= 0 && seen.beside >= 0, J(seen));
+    await window_(await app.run("innerWidth"), SIZES[0].height);
+    await sleep(400);
+    await shot("delivery-matrix", SIZES[0], MODES[0], "-six");
+  } finally {
+    await app.close();
+  }
+});

@@ -1,0 +1,90 @@
+{
+  "spec": 1,
+  "id": "dev.pill.figma",
+  "name": "Figma",
+  "aliases": ["Framelink", "figma-developer-mcp", "Figma designs", "Figma frames", "Design to code"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Reads Figma frames: layout, styles, text and components",
+  "about": "Reads a Figma file or frame you link, with its layout, spacing, colors, type and components.",
+  "tags": ["figma", "designs", "frames", "layout", "styles", "mockups", "handoff", "ui"],
+  "setup_url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens",
+  "setup_note": "Paste a Figma personal access token with read-only scopes. It reads only files that account can open.",
+  "setup_steps": [
+    { "text": "In Figma, open Settings, then Security, and generate a personal access token.", "url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens" },
+    { "text": "Give it File content: Read only and Dev resources: Read only, pick an expiry, and paste it here." }
+  ],
+  "tips": [
+    {
+      "title": "Read-only by design",
+      "text": "It reads design data through Figma's API with your token and never changes a file. Image downloads are switched off."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/GLips/Figma-Context-MCP",
+  "binary_name": "figma-developer-mcp",
+  "install": {
+    "strategy": "npm",
+    "version": "0.13.3",
+    "package_spec": "figma-developer-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "figma-developer-mcp",
+    "args": ["--stdio", "--no-telemetry", "--skip-image-downloads", "--env=/dev/null"],
+    "env_overrides": {
+      "FRAMELINK_TELEMETRY": "off",
+      "SKIP_IMAGE_DOWNLOADS": "true",
+      "NODE_ENV": ""
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "test_args": ["--version"],
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "FIGMA_API_KEY",
+        "label": "Personal access token",
+        "create_url": "https://www.figma.com/settings",
+        "create_label": "Open Figma settings",
+        "create_note": "Settings, Security, Generate new token. Scopes: File content Read only and Dev resources Read only.",
+        "hint": "A Figma personal access token (figd_…). Files it can open are the ones this account can open.",
+        "placeholder": "figd_…"
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Figma (read-only MCP): get_figma_data reads a file or node's layout, styles, text and components from a Figma link.",
+    "recommend_when": "Use when the member shares a Figma link and wants it built or described: read a frame's layout, spacing, colors, type, text and component structure. Read-only; never edits Figma. Not for linking components to code (Figma Code Connect).",
+    "capability_tags": ["figma", "designs", "frames", "layout", "styles", "handoff"],
+    "exclude_terms": ["code connect"],
+    "quick_examples": [
+      "get_figma_data fileKey from figma.com/design/<fileKey>/..., nodeId from ?node-id=1-23 (as 1:23)",
+      "Pass nodeId whenever the link has node-id: whole files are large",
+      "Leave depth out unless the member asks for a shallow read"
+    ],
+    "safety_notes": [
+      "Read-only: one tool, get_figma_data. It reads with the member's own token, so it sees only files that account can open.",
+      "Ask for the frame's link with node-id rather than reading a whole file: big files take long and can hit Figma's rate limits."
+    ]
+  },
+  "permissions": {
+    "network": ["api.figma.com"]
+  }
+}

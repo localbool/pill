@@ -1,0 +1,752 @@
+{
+  "spec": 1,
+  "id": "dev.pill.heroku",
+  "name": "Heroku",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Apps, releases, add-ons and logs",
+  "about": "Scales or restarts app instances, rolls back a release, and manages config vars, Heroku Postgres and pipelines.",
+  "tags": [
+    "heroku",
+    "deploy",
+    "hosting",
+    "dynos",
+    "add-ons",
+    "postgres",
+    "redis",
+    "logs",
+    "pipelines",
+    "releases",
+    "rollback",
+    "paas",
+    "scaling"
+  ],
+  "setup_url": "https://dashboard.heroku.com/account/applications",
+  "setup_note": "Create an authorization for Pill under Applications, then paste its token below.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "open_source_cli",
+  "license": "ISC",
+  "upstream_repo": "https://github.com/heroku/cli",
+  "binary_name": "heroku",
+  "install": {
+    "strategy": "npm",
+    "version": "11.15.0",
+    "package_spec": "heroku",
+    "allow_scripts": false,
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "heroku",
+    "env_overrides": {
+      "DISABLE_TELEMETRY": "true",
+      "HEROKU_DISABLE_AUTOUPDATE": "1",
+      "HEROKU_SKIP_NEW_VERSION_CHECK": "true"
+    },
+    "blocked_subcommands": [
+      [
+        "login"
+      ],
+      [
+        "auth:login"
+      ],
+      [
+        "auth",
+        "login"
+      ],
+      [
+        "logout"
+      ],
+      [
+        "auth:logout"
+      ],
+      [
+        "auth",
+        "logout"
+      ],
+      [
+        "auth:token"
+      ],
+      [
+        "auth",
+        "token"
+      ],
+      [
+        "accounts"
+      ],
+      [
+        "accounts:add"
+      ],
+      [
+        "accounts:current"
+      ],
+      [
+        "accounts:remove"
+      ],
+      [
+        "accounts:set"
+      ],
+      [
+        "git:credentials"
+      ],
+      [
+        "git",
+        "credentials"
+      ],
+      [
+        "authorizations:create"
+      ],
+      [
+        "authorizations:info"
+      ],
+      [
+        "authorizations:rotate"
+      ],
+      [
+        "authorizations:update"
+      ],
+      [
+        "authorizations",
+        "update"
+      ],
+      [
+        "clients:create"
+      ],
+      [
+        "clients:info"
+      ],
+      [
+        "clients:rotate"
+      ],
+      [
+        "update"
+      ],
+      [
+        "autoupgrade"
+      ],
+      [
+        "plugins"
+      ],
+      [
+        "plugins:install"
+      ],
+      [
+        "plugins:add"
+      ],
+      [
+        "plugins:link"
+      ],
+      [
+        "plugins:update"
+      ],
+      [
+        "plugins:uninstall"
+      ],
+      [
+        "plugins:unlink"
+      ],
+      [
+        "plugins:remove"
+      ],
+      [
+        "plugins:reset"
+      ],
+      [
+        "plugins:inspect"
+      ],
+      [
+        "autocomplete"
+      ],
+      [
+        "autocomplete:create"
+      ],
+      [
+        "autocomplete:doctor"
+      ],
+      [
+        "autocomplete:options"
+      ],
+      [
+        "autocomplete:script"
+      ],
+      [
+        "pg:psql"
+      ],
+      [
+        "psql"
+      ],
+      [
+        "data:pg:psql"
+      ],
+      [
+        "pg",
+        "psql"
+      ],
+      [
+        "data",
+        "pg",
+        "psql"
+      ],
+      [
+        "pg:push"
+      ],
+      [
+        "pg:pull"
+      ],
+      [
+        "pg",
+        "push"
+      ],
+      [
+        "pg",
+        "pull"
+      ],
+      [
+        "redis:cli"
+      ],
+      [
+        "redis",
+        "cli"
+      ],
+      [
+        "ps:exec"
+      ],
+      [
+        "ps:forward"
+      ],
+      [
+        "ps:socks"
+      ],
+      [
+        "ps",
+        "exec"
+      ],
+      [
+        "ps",
+        "forward"
+      ],
+      [
+        "ps",
+        "socks"
+      ],
+      [
+        "run"
+      ],
+      [
+        "run:inside"
+      ],
+      [
+        "ps:copy"
+      ],
+      [
+        "ps",
+        "copy"
+      ],
+      [
+        "console"
+      ],
+      [
+        "rake"
+      ],
+      [
+        "ci:debug"
+      ],
+      [
+        "ci",
+        "debug"
+      ],
+      [
+        "repl"
+      ],
+      [
+        "config:edit"
+      ],
+      [
+        "config",
+        "edit"
+      ],
+      [
+        "local"
+      ],
+      [
+        "local:run"
+      ],
+      [
+        "local:start"
+      ],
+      [
+        "local:version"
+      ],
+      [
+        "mcp"
+      ],
+      [
+        "mcp:start"
+      ],
+      [
+        "container:login"
+      ],
+      [
+        "container:logout"
+      ],
+      [
+        "container:push"
+      ],
+      [
+        "container:pull"
+      ],
+      [
+        "container:release"
+      ],
+      [
+        "container:rm"
+      ],
+      [
+        "container:run"
+      ],
+      [
+        "container"
+      ],
+      [
+        "dashboard"
+      ],
+      [
+        "open"
+      ],
+      [
+        "apps:open"
+      ],
+      [
+        "addons:open"
+      ],
+      [
+        "ci:open"
+      ],
+      [
+        "orgs:open"
+      ],
+      [
+        "pipelines:open"
+      ],
+      [
+        "keys:add"
+      ],
+      [
+        "addons:docs"
+      ],
+      [
+        "addons",
+        "docs"
+      ],
+      [
+        "data:pg:docs"
+      ],
+      [
+        "data",
+        "pg",
+        "docs"
+      ],
+      [
+        "pipelines:setup"
+      ],
+      [
+        "pipelines",
+        "setup"
+      ],
+      [
+        "search"
+      ],
+      [
+        "pg:credentials:url"
+      ],
+      [
+        "pg",
+        "credentials:url"
+      ],
+      [
+        "pg:credentials",
+        "url"
+      ],
+      [
+        "pg",
+        "credentials",
+        "url"
+      ],
+      [
+        "data:pg:credentials:url"
+      ],
+      [
+        "data",
+        "pg:credentials:url"
+      ],
+      [
+        "data:pg",
+        "credentials:url"
+      ],
+      [
+        "data:pg:credentials",
+        "url"
+      ],
+      [
+        "data",
+        "pg",
+        "credentials:url"
+      ],
+      [
+        "data",
+        "pg:credentials",
+        "url"
+      ],
+      [
+        "data:pg",
+        "credentials",
+        "url"
+      ],
+      [
+        "data",
+        "pg",
+        "credentials",
+        "url"
+      ],
+      [
+        "redis:credentials"
+      ],
+      [
+        "redis",
+        "credentials"
+      ],
+      [
+        "pg:fdwsql"
+      ],
+      [
+        "pg",
+        "fdwsql"
+      ],
+      [
+        "pg:backups:url"
+      ],
+      [
+        "pg",
+        "backups:url"
+      ],
+      [
+        "pg:backups",
+        "url"
+      ],
+      [
+        "pg",
+        "backups",
+        "url"
+      ],
+      [
+        "pg:diagnose"
+      ],
+      [
+        "pg",
+        "diagnose"
+      ],
+      [
+        "spaces:vpn:config"
+      ],
+      [
+        "spaces",
+        "vpn:config"
+      ],
+      [
+        "spaces:vpn",
+        "config"
+      ],
+      [
+        "spaces",
+        "vpn",
+        "config"
+      ],
+      [
+        "spaces:vpn:info"
+      ],
+      [
+        "spaces",
+        "vpn:info"
+      ],
+      [
+        "spaces:vpn",
+        "info"
+      ],
+      [
+        "spaces",
+        "vpn",
+        "info"
+      ],
+      [
+        "spaces:vpn:wait"
+      ],
+      [
+        "spaces",
+        "vpn:wait"
+      ],
+      [
+        "spaces:vpn",
+        "wait"
+      ],
+      [
+        "spaces",
+        "vpn",
+        "wait"
+      ],
+      [
+        "spaces:vpn:connections"
+      ],
+      [
+        "spaces",
+        "vpn:connections"
+      ],
+      [
+        "spaces:vpn",
+        "connections"
+      ],
+      [
+        "spaces",
+        "vpn",
+        "connections"
+      ],
+      [
+        "telemetry:info"
+      ],
+      [
+        "telemetry",
+        "info"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "subcommand": [
+          "authorizations"
+        ],
+        "flag": "--json"
+      },
+      {
+        "subcommand": [
+          "authorizations"
+        ],
+        "flag": "-j"
+      },
+      {
+        "subcommand": [
+          "clients"
+        ],
+        "flag": "--json"
+      },
+      {
+        "subcommand": [
+          "clients"
+        ],
+        "flag": "-j"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "apps"
+        ],
+        [
+          "apps:info"
+        ],
+        [
+          "apps:errors"
+        ],
+        [
+          "apps:stacks"
+        ],
+        [
+          "addons"
+        ],
+        [
+          "addons:info"
+        ],
+        [
+          "addons:plans"
+        ],
+        [
+          "addons:services"
+        ],
+        [
+          "releases"
+        ],
+        [
+          "releases:output"
+        ],
+        [
+          "ps"
+        ],
+        [
+          "logs"
+        ],
+        [
+          "domains"
+        ],
+        [
+          "domains:info"
+        ],
+        [
+          "pipelines"
+        ],
+        [
+          "pipelines:info"
+        ],
+        [
+          "auth:whoami"
+        ],
+        [
+          "whoami"
+        ],
+        [
+          "regions"
+        ],
+        [
+          "buildpacks"
+        ],
+        [
+          "buildpacks:info"
+        ],
+        [
+          "features"
+        ],
+        [
+          "features:info"
+        ],
+        [
+          "labs"
+        ],
+        [
+          "labs:info"
+        ],
+        [
+          "access"
+        ],
+        [
+          "certs"
+        ],
+        [
+          "certs:info"
+        ],
+        [
+          "spaces"
+        ],
+        [
+          "spaces:info"
+        ],
+        [
+          "teams"
+        ],
+        [
+          "members"
+        ],
+        [
+          "orgs"
+        ],
+        [
+          "pg"
+        ],
+        [
+          "pg:info"
+        ],
+        [
+          "pg:backups:info"
+        ],
+        [
+          "redis"
+        ],
+        [
+          "redis:info"
+        ],
+        [
+          "maintenance"
+        ],
+        [
+          "status"
+        ],
+        [
+          "version"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "HEROKU_CACHE_DIR": "cache/heroku"
+    }
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "HEROKU_API_KEY",
+        "label": "Authorization token",
+        "create_url": "https://dashboard.heroku.com/account/applications",
+        "create_label": "Create an authorization",
+        "create_note": "Under Authorizations, choose Create authorization, describe it as Pill, then copy its token.",
+        "placeholder": "HRKU-..."
+      }
+    ],
+    "test_args": [
+      "auth:whoami"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Heroku: apps, dynos, releases, logs, config vars, add-ons, Postgres and pipelines.",
+    "recommend_when": "Use for apps on Heroku: deploys and releases, rollbacks, dyno scaling and restarts, logs, config vars, add-ons, Heroku Postgres and Redis, and pipeline promotions. Not for Vercel, Netlify, Fly.io or Railway hosting.",
+    "capability_tags": [
+      "apps",
+      "deploy",
+      "dynos",
+      "logs",
+      "config",
+      "add-ons",
+      "postgres",
+      "pipelines",
+      "releases",
+      "rollback",
+      "scaling"
+    ],
+    "quick_examples": [
+      "heroku apps --json",
+      "heroku apps:info --app <app> --json",
+      "heroku releases --app <app> --json",
+      "heroku logs --app <app> --num 200",
+      "heroku ps --app <app> --json"
+    ],
+    "safety_notes": [
+      "apps:destroy, addons:destroy, pg:reset and pg:backups:restore delete or overwrite production data: confirm the app first.",
+      "config:set and config:unset restart the app's dynos.",
+      "These print secrets: config, config:get and releases:info (every config var) and drains (drain URLs, which often carry an API key). Blocked, in colon and space forms: pg:credentials:url, data:pg:credentials:url and redis:credentials (connection URLs with passwords), pg:fdwsql (SQL holding the password), pg:backups:url (a signed link to the whole dump), pg:diagnose (posts the database URL to an outside service), spaces:vpn:config, info, wait and connections (VPN pre-shared keys) and telemetry:info (exporter headers).",
+      "releases:rollback, ps:restart, ps:scale, maintenance:on and pipelines:promote change what is live.",
+      "auth:2fa:disable weakens the account's sign-in: never run it unasked.",
+      "run:detached starts a one-off dyno that runs code in production.",
+      "Commands that sign in or out, print tokens (authorizations and clients --json too), install plugins, update the CLI, open shells, tunnels or browsers, copy files from dynos, or run Docker are blocked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "*.heroku.com",
+      "api.status.salesforce.com"
+    ]
+  }
+}

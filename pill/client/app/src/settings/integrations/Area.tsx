@@ -1,0 +1,689 @@
+// Settings → Integrations, the area's first page (INTEGRATIONS_UNIFIED_SPEC 5.1, 5.2; Direction C, waves/active #19564).
+//
+// A wide, cardless ledger (1040px). The search and Add custom plugin first, side by side, so both are in sight on a
+// phone however much is connected; then one row of tabs: Connected first while anything is (and not there at all
+// while nothing is), then the eight categories. Under them the one panel: what is connected and whether it is working,
+// in one table of built-ins, the member's plugins and the custom connections made before Wave B, what needs the member
+// first (and a connection whose integration has left the catalog, with its Disconnect: it has no page to do it from);
+// or a category's shelf, its groups under hairline heads in two balanced columns. What is typed puts the tabs and the
+// panel away and lists what it finds; emptying it brings them back as they were. The search and the chosen tab outlive
+// the page, so a member who opens an integration and comes back finds both as they left them.
+
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { Row } from "@pill/sync";
+import { useRows } from "../../sync";
+import { hasFeature } from "../../features";
+import { Ic, str } from "../../ui";
+import { Btn, Confirm, Search, phone, toast } from "../../kit";
+import { plainWords } from "../../shell/refusals";
+import { LPage, LRow, LRows } from "../DetailParts";
+import { connHealth, runsOnLabel } from "../connections";
+import { gitLabel, gitRows } from "../Git";
+import type { GoTo } from "../areaPage";
+import { placesUsing, usePlaces } from "./AccessSheet";
+import type { PlaceRef } from "./AccessSheet";
+import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
+import { CATEGORIES, FIRST_CATEGORY, REMOVED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, machineName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, said, runsOn, search, triggersSay } from "./catalog";
+import { StopsRows, wakesOf } from "./Detail";
+import { CatRow, IntegrationIcon, RowTitle } from "./parts";
+import type { IconKind } from "./parts";
+import type { AccessPolicyRow, CategoryId, ConnectionRow, Entry, Health, Machine, PluginRow, ProfileRow, Tier } from "./types";
+
+// ------------------------------------------------------------------ what outlives the page
+
+/** A tab of the first page: Connected, or one of the eight categories. */
+export type TabId = "connected" | CategoryId;
+
+const [query, setQuery] = createSignal("", { ownedWrite: true });
+const [chosen, setChosen] = createSignal<TabId>(FIRST_CATEGORY, { ownedWrite: true });
+/** Whether the member chose a tab (a press, an arrow key, a category's address): until then Connected leads. */
+const [userPicked, setUserPicked] = createSignal(false, { ownedWrite: true });
+
+/**
+ * The tab shown: until the member picks one, Connected while anything is connected, else the first category. Connected
+ * once picked, and then emptied (the last one removed), falls back to the first category: its tab is gone.
+ */
+export function activeTabOf(picked: boolean, tab: TabId, connected: number): TabId {
+  if (!picked) return connected > 0 ? "connected" : FIRST_CATEGORY;
+  if (tab === "connected" && connected === 0) return FIRST_CATEGORY;
+  return tab;
+}
+
+/** A tab the member chose: kept for the page's next visit. */
+function pickTab(id: TabId) {
+  setChosen(id);
+  setUserPicked(true);
+}
+
+/** `…/all/<category>`: that category chosen on the first page, the search emptied. False for a category not there. */
+export function chooseCategory(id: string | undefined): boolean {
+  const c = categoryOf(id);
+  if (!c) return false;
+  pickTab(c.id);
+  setQuery("");
+  return true;
+}
+
+// ------------------------------------------------------------------ what is connected
+
+/**
+ * A legacy Git account's state, in the words its own page uses: "Ok", "Failing" (a fault, so it sorts first and the
+ * sidebar's count of it is seen here), or "Not checked yet".
+ */
+export function gitState(g: Row): Health {
+  if (g.state === "failing") return { word: "Failing", fault: true, why: "" };
+  // Not checked yet: listed, never counted as connected (`readyHealth`).
+  return g.state === "ok" ? { word: "Ok", fault: false, why: "" } : { word: "Not checked yet", fault: false, why: "", notYet: true };
+}
+
+/**
+ * The Git accounts made before Wave B that no profile has taken over yet (a profile's `git_config.legacy_git_account`
+ * names the one it migrated, or the member's own it moved onto): once the hub moves them, none is left to show twice.
+ * Given the `catalog`, only a profile whose integration the catalog has hides its account: one moved onto a forge it
+ * lacks (an Other forge's `git` profile, which `builtInStates` drops) stays listed, with its own state, never hidden.
+ */
+export function gitLeft(accounts: readonly Row[], profiles: readonly ProfileRow[], catalog?: readonly Entry[]): Row[] {
+  const shown = catalog ? profiles.filter((p) => !!entryOf(catalog, p.integration_id)) : profiles;
+  const taken = new Set(shown.map((p) => str(p.git_config?.legacy_git_account)).filter(Boolean));
+  return accounts.filter((g) => !taken.has(str(g.id)));
+}
+
+/** One row of the Connected table: a built-in's connection, a plugin, a custom connection or a Git account from before Wave B. */
+export interface ConnectedRow {
+  key: string;
+  name: string;
+  /** Custom (`plugin`) for a member's plugin and a custom connection from before Wave B; a built-in's own tier. */
+  tier?: Tier;
+  /** Its icon: a custom plugin's own (`svg`), a built-in's by its catalog id, else the glyph of its kind. */
+  icon: { id?: string; kind?: IconKind; svg?: string };
+  profiles: string;
+  on: string;
+  triggers: string;
+  state: Health;
+  /** Its page, under `…/integrations`. */
+  path: string[];
+  /** Its connection, where its integration has left the catalog: no page to open, so its row disconnects it. */
+  removed?: ConnectionRow;
+}
+
+/** The profiles of one connection (the record keys them by the catalog id or the manifest's). */
+const profilesFor = (all: readonly ProfileRow[], k: ConnectionRow, e: Entry): ProfileRow[] => all.filter((p) => p.integration_id === k.integration_id || p.integration_id === e.id || p.integration_id === e.manifestId);
+
+/** Each built-in connection the catalog knows, with its entry, profiles and state. */
+export function builtInStates(catalog: readonly Entry[], connections: readonly ConnectionRow[], profiles: readonly ProfileRow[], machines: readonly Machine[], now = Date.now(), perLease = hasFeature("vault_lease")) {
+  return connections.flatMap((k) => {
+    const e = entryOf(catalog, k.integration_id);
+    if (!e) return [];
+    const ps = profilesFor(profiles, k, e);
+    return [{ e, k, ps, state: health(e, k, ps, machines, now, (p) => browserOnline(e.id, p), perLease) }];
+  });
+}
+
+/**
+ * The states the Settings sidebar counts (2): every built-in connection's, one whose integration has left the catalog
+ * among them, and every plugin's. The custom connections from before Wave B are counted by `integrationsWaiting` as
+ * they always were.
+ */
+export function waveStates(): Health[] {
+  const r = integrationRows();
+  const m = useMachines()();
+  return [...builtInStates(useCatalog()(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
+}
+
+/** The row of a connection whose integration has left the catalog. */
+export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machines: readonly Machine[]): ConnectedRow {
+  const ps = all.filter((p) => p.integration_id === k.integration_id);
+  const on = said(removedHosts(k, ps).on.map((id) => machineName(machines, id)), "machines");
+  return { key: `gone:${k.id}`, name: retiredName(k.integration_id), icon: { kind: "retired" }, profiles: ps.length ? profilesSay(ps) : "", on, triggers: "", state: REMOVED, path: [], removed: k };
+}
+
+/** The triggers a connection's routines use, by trigger id: read off each routine's `when` (`integration.<id>.<trigger>`). */
+function triggersUsed(routines: readonly Row[], e: Entry): string[] {
+  const ids = new Set([e.id, e.manifestId]);
+  return routines.flatMap((r) => {
+    const w = (r.when ?? {}) as Row;
+    const ev = w.kind === "on" ? str(w.event) : "";
+    const m = /^integration\.(.+)\.([^.]+)$/.exec(ev);
+    return m && ids.has(m[1]!) ? [m[2]!] : [];
+  });
+}
+
+function useConnected() {
+  const catalog = useCatalog();
+  const plugins = usePlugins();
+  const machines = useMachines();
+  const shipped = useShipped();
+  const r = integrationRows();
+  const routines = useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
+  const nodes = useRows("node", () => ({ kind: "node" }));
+  const git = gitRows();
+  const rows = createMemo((): ConnectedRow[] => {
+    const m = machines();
+    const built = builtInStates(catalog(), r.connections(), r.profiles(), m).map(
+      ({ e, k, ps, state }): ConnectedRow => ({ key: `int:${e.id}`, name: e.name, tier: e.tier, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, m), triggers: triggersSay(e, triggersUsed(routines(), e)), state, path: [e.id] }),
+    );
+    const own = plugins().map((p): ConnectedRow => ({ key: `plugin:${p.id}`, name: p.name, tier: "plugin", icon: { kind: "plugin", ...(p.iconSvg ? { svg: p.iconSvg } : {}) }, profiles: "", on: p.node ? machineName(m, p.node) : "", triggers: "", state: pluginHealth(p, m), path: ["plugins", p.id] }));
+    const legacy = r.legacy().map((c): ConnectedRow => {
+      const l = connHealth(c);
+      // A custom connection is the member's own, as a plugin is: Custom too.
+      return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
+    });
+    const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
+    const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
+    // What needs the member comes first; otherwise the order they were read in.
+    return [...built, ...own, ...legacy, ...accounts, ...removed].map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.state.fault) - Number(a.x.state.fault) || a.i - b.i).map(({ x }) => x);
+  });
+  /** Each built-in's state on its catalog row, by catalog id. */
+  const states = createMemo(() => new Map(builtInStates(catalog(), r.connections(), r.profiles(), machines()).map((x) => [x.e.id, x.state] as const)));
+  const loaded = () => r.loaded() && r.legacyLoaded() && git.loaded();
+  return { catalog, plugins, machines, routines, rows, states, loaded };
+}
+
+/**
+ * A Connected row's second line on a phone: "Work and Personal, on Mac Studio"; a plugin "On Mac mini". Profiles keep
+ * their own case (a Git login "dev-sam" stays as it is); only "On" is capitalized, where no profile comes before it. A
+ * machine's own words keep their case ("Mac Studio"); "Any machine" is a phrase, so it reads "on any machine". A profile
+ * named after its machine (Docker's "Mac Studio") is said once: "On Mac Studio".
+ */
+export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on">): string {
+  const on = r.on && /^Any /.test(r.on) ? r.on.charAt(0).toLowerCase() + r.on.slice(1) : r.on;
+  const profiles = r.profiles && r.profiles !== r.on ? r.profiles : "";
+  const where = on ? `on ${on}` : "";
+  return profiles ? [profiles, where].filter(Boolean).join(", ") : cap(where);
+}
+
+/** The Disconnect a row whose integration has left the catalog ends with. */
+function LeaveBtn(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
+  return (
+    <Btn aria-label={`Disconnect ${props.row.name}`} aria-haspopup="dialog" onClick={() => props.leave(props.row.removed!)}>
+      Disconnect
+    </Btn>
+  );
+}
+
+/** Such a row among what a search finds: its state under its name, and its Disconnect. */
+function RemovedLine(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
+  return <LRow class="um-int-row" lead={<IntegrationIcon kind={props.row.icon.kind} />} name={<RowTitle name={props.row.name} />} line={props.row.state.word} end={<LeaveBtn row={props.row} leave={props.leave} />} detailKey={props.row.key} />;
+}
+
+/**
+ * The Connected table: each row's icon, its name with its tier chip, its profiles, where it runs, its triggers (a
+ * column only while any row has one) and its state; fewer columns in a narrow column (integrations.css), never the
+ * chip. The kit's rows on a phone, each with its icon and its chip. A row whose integration has left the catalog opens
+ * nothing: it ends with its Disconnect (on a phone its state is its second line, which leaves the button its room).
+ */
+function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) => void; leave: (k: ConnectionRow) => void }): JSX.Element {
+  const second = connectedSecond;
+  // No routine uses a trigger of any of them: the column would be empty, so it is not drawn.
+  const triggers = () => !props.rows.every((r) => !r.triggers);
+  return (
+    <Show
+      when={!phone()}
+      fallback={
+        <LRows label="Connected integrations" class="um-int-conn-rows">
+          <For each={props.rows} keyed={(r) => r.key}>
+            {(r) => (
+              <LRow
+                class="um-int-row"
+                lead={<IntegrationIcon id={r().icon.id} kind={r().icon.kind} svg={r().icon.svg} size={28} />}
+                name={<RowTitle name={r().name} tier={r().tier} />}
+                line={(r().removed ? r().state.word : second(r())) || undefined}
+                value={r().removed ? undefined : r().state.word || undefined}
+                fault={r().state.fault}
+                end={r().removed ? <LeaveBtn row={r()} leave={props.leave} /> : undefined}
+                onOpen={r().removed ? undefined : () => props.open(r().path)}
+                detailKey={r().key}
+              />
+            )}
+          </For>
+        </LRows>
+      }
+    >
+      <div class="um-int-conn">
+        <table class="us-table" aria-label="Connected integrations">
+          <thead>
+            <tr>
+              <th scope="col">Integration</th>
+              <th scope="col" class="um-int-c-prof">
+                Profiles
+              </th>
+              <th scope="col" class="um-int-c-on">
+                Runs on
+              </th>
+              <Show when={triggers()}>
+                <th scope="col" class="um-int-c-trig">
+                  Triggers
+                </th>
+              </Show>
+              <th scope="col" class="um-int-c-st">
+                Status
+              </th>
+              <td class="end" />
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.rows} keyed={(r) => r.key}>
+              {(r) => (
+                <tr>
+                  <th scope="row">
+                    <Show
+                      when={!r().removed}
+                      fallback={
+                        <span class="um-int-still">
+                          <IntegrationIcon kind={r().icon.kind} size={26} />
+                          <RowTitle name={r().name} />
+                        </span>
+                      }
+                    >
+                      <button type="button" class="us-table-b" data-detail-key={r().key} onClick={() => props.open(r().path)}>
+                        <IntegrationIcon id={r().icon.id} kind={r().icon.kind} svg={r().icon.svg} size={26} />
+                        <RowTitle name={r().name} tier={r().tier} />
+                      </button>
+                    </Show>
+                  </th>
+                  <td class="um-int-c-prof">{r().profiles}</td>
+                  <td class="um-int-c-on">{r().on}</td>
+                  <Show when={triggers()}>
+                    <td class="um-int-c-trig">{r().triggers}</td>
+                  </Show>
+                  <td class={r().state.fault ? "um-int-c-st fault" : "um-int-c-st"}>{r().state.word}</td>
+                  <td class={r().removed ? "end um-int-c-do" : "end"}>
+                    <Show when={r().removed} fallback={<Ic i="i-chev" class="ic s" />}>
+                      <LeaveBtn row={r()} leave={props.leave} />
+                    </Show>
+                  </td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+    </Show>
+  );
+}
+
+// ------------------------------------------------------------------ rows
+
+/**
+ * A plugin's row (5.2): the plugin's glyph, its name with Custom after it (always: a fault or a search's other name
+ * never puts it away), and at its end its fault's word, or `by`, the other name a search found it by.
+ */
+function PluginLine(props: { plugin: PluginRow; machines: readonly Machine[]; by?: string; onOpen: () => void }): JSX.Element {
+  const s = () => pluginHealth(props.plugin, props.machines);
+  const value = () => props.by || (s().fault ? s().word : "");
+  return (
+    <LRow
+      class="um-int-row"
+      lead={<IntegrationIcon kind="plugin" svg={props.plugin.iconSvg} />}
+      name={<RowTitle name={props.plugin.name} tier="plugin" />}
+      line={props.plugin.line || undefined}
+      value={value() || undefined}
+      fault={!props.by && s().fault}
+      onOpen={props.onOpen}
+      detailKey={`plugin:${props.plugin.id}`}
+    />
+  );
+}
+
+// ------------------------------------------------------------------ the catalog, read in place (5.2)
+
+/** The nearest ancestor that scrolls, else the window. */
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+
+/** A tab of the row: its words, its count, and its press. */
+interface Tab {
+  id: TabId;
+  name: string;
+  n: number;
+}
+
+function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[]; machines: readonly Machine[]; states: ReadonlyMap<string, Health>; rows: ConnectedRow[]; leave: (k: ConnectionRow) => void; go: GoTo }): JSX.Element {
+  let strip: HTMLDivElement | undefined;
+  let shelf: HTMLDivElement | undefined;
+  const open = (path: string[]) => props.go("integrations", path);
+  const mine = (cat: string) => props.plugins.filter((p) => p.cat === cat);
+  const size = (cat: string) => inCategory(props.catalog, cat).length + mine(cat).length;
+  const active = createMemo(() => activeTabOf(userPicked(), chosen(), props.rows.length));
+  /** Connected first while anything is connected (else not there at all), then the eight categories in their order. */
+  const tabs = createMemo((): Tab[] => [
+    // Listed while there is any row (one not ready yet keeps its fix reachable). Its pill counts the rows listed under
+    // it, as every other tab's does; the Settings sidebar's "N connected" counts the ready ones alone (`readyHealth`).
+    ...(props.rows.length ? [{ id: "connected" as const, name: "Connected", n: props.rows.length }] : []),
+    ...CATEGORIES.map((c) => ({ id: c.id, name: c.name, n: size(c.id) })),
+  ]);
+  const now = () => categoryOf(active()) ?? CATEGORIES[0]!;
+  const next = () => CATEGORIES[CATEGORIES.indexOf(now()) + 1];
+
+  /** The chosen category's groups that hold something; a plugin whose group is not one of them goes under "Other". */
+  const parts = createMemo(() => {
+    const c = now();
+    const built = inCategory(props.catalog, c.id);
+    const own = mine(c.id);
+    if (!c.groups.length) return [{ id: "all", name: "", built, own }];
+    const known = new Set(c.groups.map((g) => g.id));
+    return [
+      ...c.groups.map((g) => ({ id: g.id, name: g.name, built: built.filter((e) => e.group === g.id), own: own.filter((p) => p.group === g.id) })),
+      { id: "other", name: "Other", built: built.filter((e) => !known.has(e.group ?? "")), own: own.filter((p) => !known.has(p.group ?? "")) },
+    ].filter((p) => p.built.length + p.own.length > 0);
+  });
+
+  /** Where the shelf starts under the fold, a press on a tab brings its first 120px into sight, and no further. */
+  const peek = () =>
+    requestAnimationFrame(() => {
+      if (!shelf) return;
+      const box = scrollerOf(shelf);
+      const room = (box ? box.getBoundingClientRect().bottom : window.innerHeight) - shelf.getBoundingClientRect().top;
+      if (room < 120) (box ?? window).scrollBy({ top: 120 - room });
+    });
+  const pick = (id: TabId, pressed = false) => {
+    if (id === active()) return;
+    pickTab(id);
+    if (pressed) peek();
+  };
+  /** "Next": the next category, the focus on its first row, the shelf's top in sight. */
+  const lead = (id: CategoryId) => {
+    pick(id);
+    requestAnimationFrame(() => {
+      shelf?.querySelector<HTMLElement>("button.us-row")?.focus({ preventScroll: true });
+      shelf?.scrollIntoView({ block: "start" });
+    });
+  };
+  // The row fades at an edge it can still scroll to (`data-fade`: start, end or both), so a tab cut there reads as more
+  // to come; none while it fits.
+  // The strip and each tab are watched: a tab that grows ("Connected 9" to "10", a font come in) moves the edge too.
+  let sized: ResizeObserver | undefined;
+  const fade = () => {
+    if (!strip) return;
+    const max = strip.scrollWidth - strip.clientWidth;
+    const at = Math.abs(strip.scrollLeft);
+    strip.dataset.fade = max <= 1 ? "" : at <= 1 ? "end" : at >= max - 1 ? "start" : "both";
+  };
+  // Gone once the strip is disposed: a frame queued before that never observes it again.
+  let gone = false;
+  const watch = () => {
+    if (gone || !strip?.isConnected) return;
+    sized?.disconnect();
+    sized ??= new ResizeObserver(fade);
+    sized.observe(strip);
+    for (const t of strip.querySelectorAll(".um-int-tab")) sized.observe(t);
+    fade();
+  };
+  onSettled(watch);
+  onCleanup(() => {
+    gone = true;
+    sized?.disconnect();
+  });
+  // Keyed on how many tabs there are (Connected come or gone), never on each new list of them.
+  const tabCount = createMemo(() => tabs().length);
+  createEffect(tabCount, () => {
+    requestAnimationFrame(watch);
+  });
+  // The row scrolls sideways: the tab shown is kept in sight in it (an address that chose the last category, Next),
+  // moving the row alone and never the page.
+  createEffect(active, (id) => {
+    requestAnimationFrame(() => {
+      if (gone || !strip?.isConnected) return;
+      const el = strip.querySelector<HTMLElement>(`#um-int-tab-${id}`);
+      if (!el) return;
+      // Clear of the 24px fade at either edge (the strip's scroll-padding).
+      const b = strip.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const pad = 24;
+      if (r.left < b.left + pad) strip.scrollLeft -= b.left + pad - r.left;
+      else if (r.right > b.right - pad) strip.scrollLeft += r.right - (b.right - pad);
+      fade();
+    });
+  });
+  // The arrow keys walk the row (either pair: the row is one line), Home and End go to its ends. The panel follows
+  // the focus, so holding one key reads the whole catalog.
+  const keys = (e: KeyboardEvent) => {
+    if (!strip) return;
+    const els = [...strip.querySelectorAll<HTMLButtonElement>(".um-int-tab")];
+    const i = els.indexOf(document.activeElement as HTMLButtonElement);
+    if (i < 0) return;
+    const side = getComputedStyle(strip).direction === "rtl" ? -1 : 1;
+    const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, ArrowRight: side, ArrowLeft: -side };
+    const to = e.key === "Home" ? 0 : e.key === "End" ? els.length - 1 : e.key in step ? i + step[e.key]! : -1;
+    if (to < 0 || to >= els.length) return;
+    e.preventDefault();
+    const t = tabs()[to];
+    if (!t) return;
+    els[to]!.focus();
+    els[to]!.scrollIntoView({ inline: "nearest", block: "nearest" });
+    pick(t.id);
+  };
+
+  const builtRow = (e: Entry) => <CatRow entry={e} health={props.states.get(e.id)} onOpen={() => open([e.id])} />;
+  const ownRow = (p: PluginRow) => <PluginLine plugin={p} machines={props.machines} onOpen={() => open(["plugins", p.id])} />;
+  return (
+    <div class="um-int-browse">
+      <div class="um-int-tabs" role="tablist" aria-label="Categories" data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
+        <For each={tabs()} keyed={(t) => t.id}>
+          {(t) => (
+            <button
+              type="button"
+              class="um-int-tab"
+              role="tab"
+              id={`um-int-tab-${t().id}`}
+              aria-controls="um-int-shelf"
+              aria-selected={active() === t().id ? "true" : "false"}
+              tabindex={active() === t().id ? 0 : -1}
+              aria-label={`${t().name}, ${count(t().n, "integration")}`}
+              onClick={() => pick(t().id, true)}
+            >
+              <span class="um-int-tab-t">{t().name}</span>
+              <span class="um-int-tab-n">{t().n}</span>
+            </button>
+          )}
+        </For>
+      </div>
+      <div class="um-int-shelf" role="tabpanel" id="um-int-shelf" data-tab={active()} aria-labelledby={`um-int-tab-${active()}`} ref={(el) => (shelf = el)}>
+        <Show
+          when={active() === "connected"}
+          fallback={
+            <>
+              <div class="um-int-parts">
+                <For each={parts()} keyed={(p) => `${now().id}:${p.id}`}>
+                  {(p) => (
+                    <section class="um-int-part">
+                      <Show when={p().name}>
+                        <h2 class="um-int-part-h">{p().name}</h2>
+                      </Show>
+                      <LRows class="um-int-grid">
+                        <For each={p().built} keyed={(e) => e.id}>
+                          {(e) => builtRow(e())}
+                        </For>
+                        <For each={p().own} keyed={(x) => x.id}>
+                          {(x) => ownRow(x())}
+                        </For>
+                      </LRows>
+                    </section>
+                  )}
+                </For>
+              </div>
+              <Show when={next()}>
+                {(n) => (
+                  <div class="um-int-next">
+                    <LRows>
+                      <LRow lead="Next" name={n().name} onOpen={() => lead(n().id)} detailKey="cat-next" />
+                    </LRows>
+                  </div>
+                )}
+              </Show>
+            </>
+          }
+        >
+          <ConnectedTable rows={props.rows} open={open} leave={props.leave} />
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ one whose integration has left the catalog
+
+/** What its confirm says, read once each time it opens: the record lets go of all of it while the confirm still closes. */
+interface Leaving {
+  k: ConnectionRow;
+  name: string;
+  lead: string;
+  /** The machines that may keep a sign-in (`removedHosts`). */
+  hosts: string[];
+  groups: Array<{ name: string; items: string[] }>;
+}
+
+/** What stops with it: the places that use it and the routines it wakes, found by its ids, never by its name. */
+export function removedStops(k: ConnectionRow, profiles: readonly ProfileRow[], places: readonly PlaceRef[], policies: readonly AccessPolicyRow[], routines: readonly Row[]): Leaving["groups"] {
+  return [
+    { name: "Places", items: placesUsing(places, policies, k.integration_id, profiles).map((pl) => pl.name) },
+    { name: "Routines", items: wakesOf(routines, { id: catalogId({ id: k.integration_id }), manifestId: k.integration_id, triggers: [] }).map((w) => str(w.routine.name)).filter(Boolean) },
+  ];
+}
+
+/**
+ * The confirm before a connection whose integration has left the catalog goes: what stops, as an integration's own page
+ * says it. `integration.disconnect` alone: the hub wipes each profile off its machine and lets go of the sign-ins it
+ * keeps from the record, while a profile's secrets are cleared by name only for an integration the catalog has.
+ *
+ * One confirm serves every such row, and Cancel works while a disconnect is out (offline it waits for the line). So what
+ * is out is kept by connection, and an answer closes the confirm or says why in it only while it asks of that one.
+ */
+function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]; onClose: () => void }): JSX.Element {
+  const rows = integrationRows();
+  const machines = useMachines();
+  const places = usePlaces();
+  /** The connections whose disconnect is out, by id. */
+  const [out, setOut] = createSignal<readonly string[]>([]);
+  /** Why one was refused, for the opening it was said in alone (`k` is a new object each time): opened again, it says nothing. */
+  const [refused, setRefused] = createSignal<{ k: ConnectionRow; why: string } | null>(null);
+  // Disconnected, its row and the button that opened this go: the focus then goes to the tab shown, or to the search.
+  let gone = false;
+  const leavingOf = (k: ConnectionRow): Leaving => {
+    const ps = rows.profiles().filter((p) => p.integration_id === k.integration_id);
+    return { k, name: retiredName(k.integration_id), lead: removedLead(ps, machines()), hosts: removedHosts(k, ps).maybe, groups: removedStops(k, ps, places(), rows.policies(), props.routines) };
+  };
+  const about = createMemo((was?: Leaving) => {
+    const k = props.k;
+    return k && k !== was?.k ? untrack(() => leavingOf(k)) : was;
+  });
+  const busy = () => out().includes(about()?.k.id ?? "");
+  const why = () => (refused()?.k === about()?.k ? (refused()?.why ?? "") : "");
+  const close = (left: boolean) => {
+    gone = left;
+    props.onClose();
+  };
+  const go = async () => {
+    const a = about();
+    if (!a || busy()) return;
+    const { id } = a.k;
+    setRefused(null);
+    setOut((ids) => [...ids, id]);
+    const done = await disconnect(id);
+    setOut((ids) => ids.filter((x) => x !== id));
+    const asking = props.k?.id === id ? props.k : null;
+    if (!done.ok) return void (asking && setRefused({ k: asking, why: plainWords(done.reason, "Not disconnected") || "Not disconnected" }));
+    if (asking) close(true);
+    const left = removedLeft(a.hosts, machines(), machines.loaded());
+    toast(left ? `${a.name} disconnected.${left}` : `${a.name} disconnected`);
+  };
+  return (
+    <Confirm
+      open={!!props.k}
+      title={`Disconnect ${about()?.name ?? ""}?`}
+      lead={about()?.lead ?? ""}
+      ok="Disconnect"
+      danger
+      busy={busy()}
+      why={why()}
+      onOk={() => void go()}
+      onCancel={() => close(false)}
+      returnTo={() => (gone ? (document.querySelector<HTMLElement>('.um-int-tab[aria-selected="true"]') ?? document.querySelector<HTMLElement>(".um-int-top input")) : null)}
+    >
+      <StopsRows groups={about()?.groups ?? []} />
+    </Confirm>
+  );
+}
+
+// ------------------------------------------------------------------ the page
+
+/** `…/integrations`: the search and Add custom plugin, then the tabs (Connected first while anything is) and their panel. */
+export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
+  const k = useConnected();
+  const typed = () => query().trim();
+  const removed = createMemo(() => k.rows().filter((r) => r.removed));
+  const findable = createMemo(() => [...k.catalog().map(findableEntry), ...k.plugins().map(findablePlugin), ...removed().map((r) => findableRemoved(r.key, r.removed!))]);
+  const found = createMemo(() => (typed() ? search(findable(), typed()) : []));
+  const byKey = createMemo(() => new Map<string, Entry | PluginRow | ConnectedRow>([...k.catalog().map((e) => [e.id, e] as const), ...k.plugins().map((p) => [`plugin:${p.id}`, p] as const), ...removed().map((r) => [r.key, r] as const)]));
+  const add = () => props.go("integrations", ["plugins", "add"]);
+  const open = (path: string[]) => props.go("integrations", path);
+  const [leaving, setLeaving] = createSignal<ConnectionRow | null>(null, { ownedWrite: true });
+  const leave = (c: ConnectionRow) => setLeaving({ ...c });
+  // Ready once what is connected is read (the record's rows and the hub's answer for the member's plugins), or after
+  // 1.5s at most whatever has come. Once ready it stays so: a reconnect's catch-up, a row arriving or going offline
+  // never takes the tabs and their panel away again.
+  const answered = useListsPlugins();
+  const [waited, setWaited] = createSignal(false, { ownedWrite: true });
+  const cap = setTimeout(() => setWaited(true), 1500);
+  onCleanup(() => clearTimeout(cap));
+  const ready = createMemo((was?: boolean) => !!was || waited() || (k.loaded() && answered() !== undefined));
+  return (
+    <LPage wide>
+      <div class="um-int-root">
+        <div class="um-int-top">
+          <Search label="Search integrations" placeholder="Search integrations" value={query()} onInput={setQuery} controls="um-int-found" />
+          <Btn icon="i-plus" onClick={add}>
+            Add custom plugin
+          </Btn>
+        </div>
+        <p class="u-sr" role="status">
+          {typed() ? resultsSay(found().length) : ""}
+        </p>
+        <div class="um-int-found" id="um-int-found">
+          <Show when={typed()}>
+            <Show
+              when={found().length}
+              fallback={<p class="us-none">{`No integration matches "${typed()}". You can add your own.`}</p>}
+            >
+              <LRows label="Results">
+                <For each={found()} keyed={(f) => f.key}>
+                  {(f) => {
+                    const item = () => byKey().get(f().key);
+                    return (
+                      <Show when={item()}>
+                        {(x) => {
+                          const it = x();
+                          if (f().key.startsWith("gone:")) return <RemovedLine row={it as ConnectedRow} leave={leave} />;
+                          return f().key.startsWith("plugin:") ? (
+                            <PluginLine plugin={it as PluginRow} machines={k.machines()} by={f().by} onOpen={() => open(["plugins", (it as PluginRow).id])} />
+                          ) : (
+                            <CatRow entry={it as Entry} health={k.states().get((it as Entry).id)} by={f().by || undefined} onOpen={() => open([(it as Entry).id])} />
+                          );
+                        }}
+                      </Show>
+                    );
+                  }}
+                </For>
+              </LRows>
+            </Show>
+          </Show>
+        </div>
+        {/* What is typed puts the tabs and their panel away: they are not drawn until the field is empty again. Until what
+            is connected has been read, neither is drawn, so a cold load never shows the first category and then swaps
+            to Connected under the member's finger (unless the member already chose a tab). */}
+        <Show when={!typed()}>
+          <Show when={ready() || userPicked()} fallback={<div class="um-int-browse" aria-busy="true" />}>
+            <Browse catalog={k.catalog()} plugins={k.plugins()} machines={k.machines()} states={k.states()} rows={k.rows()} leave={leave} go={props.go} />
+          </Show>
+        </Show>
+        <LeaveRemoved k={leaving()} routines={k.routines()} onClose={() => setLeaving(null)} />
+      </div>
+    </LPage>
+  );
+}

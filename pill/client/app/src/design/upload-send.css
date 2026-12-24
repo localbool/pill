@@ -1,0 +1,139 @@
+/* A message sent while its files upload (thread/UploadSend.tsx): the bubble it will be at the thread's end
+   (`.me-up`), or a row of the strip over the composer (`.cmp-up`) for a queued one and a new discussion's first.
+   Warm monochrome: a hairline says how far, a few words what it waits on; the fault colour only on its small mark once
+   it failed.
+   Imported after the component sheets and before no-focus-outline.css (main.tsx); rules lead with `.bd` to outweigh
+   the boards' `@scope (.bd)` rules by specificity, never by `!important`. */
+
+/* ---------- the bubble: the sent bubble's own surface and padding (message-actions.css .me-b), so its words stay where
+   they are as it lands; no line round it, in flight or failed: its foot says which */
+.bd .th .msgs>.me.me-up{box-sizing:border-box;padding:12px 16px;background:var(--panel)}
+.bd .phn .th .msgs>.me.me-up{padding:8px 12px}
+.bd .me-up .me-up-files,.bd .me-up .me-up-refs{margin:0 0 6px}
+.bd .me-up .me-up-files:last-child,.bd .me-up .me-up-refs:last-child{margin-bottom:0}
+.bd .me-up .me-up-notes{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;background:var(--control);color:var(--text-2);font:var(--t-ui)}
+
+/* ---------- a file of a waiting message: as a sent one's chip, with its picture small and a spinner while it goes */
+.bd .up-ch{max-width:min(28ch,100%)}
+.bd .up-ch .icth{flex:none;width:18px;height:18px;margin-left:-2px;border-radius:4px;object-fit:cover;background:var(--line)}
+/* The ring a quarter ink over a faint whole, so it reads as a spinner on the chip's ground in ink and paper alike. */
+.bd .up-ch .icsp{flex:none;width:12px;height:12px;box-sizing:border-box;border:1.6px solid color-mix(in srgb,var(--text-2) 26%,transparent);border-top-color:var(--text-2);border-radius:50%;animation:up-spin .8s linear infinite}
+.bd .up-ch[data-state="uploading"],.bd .up-ch[data-state="decoding"]{color:var(--text-2)}
+.bd .up-ch .ic.s.up-fail,.bd .me-up-st .ic.s.up-fail{color:var(--fault)}
+@keyframes up-spin{to{transform:rotate(1turn)}}
+
+/* ---------- the foot: the hairline right over the meta row, then what it waits on and its actions */
+.bd .me-up-foot{margin-top:8px}
+.bd .me-up-bar{position:relative;height:2px;border-radius:999px;background:var(--line);overflow:hidden}
+.bd .me-up-bar.off{visibility:hidden}
+.bd .me-up-fill{position:absolute;inset:0 auto 0 0;width:0;border-radius:inherit;background:var(--text);transition:width .18s ease-out}
+.bd .me-up-bar.indet .me-up-fill{width:32%;animation:up-slide 1.2s cubic-bezier(.4,0,.2,1) infinite}
+@keyframes up-slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+.bd .me-up-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;min-width:0}
+.bd .me-up-st{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text-2);font:var(--t-ui)}
+.bd .me-up-st .num{color:var(--text);font-variant-numeric:tabular-nums}
+.bd .me-up-st>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.bd .me-up-act{display:flex;align-items:center;gap:2px;flex:none;margin-inline-end:-6px}
+.bd .me-up-act .btn{height:28px;padding:0 10px;background:none;color:var(--text-2);font:var(--t-ui)}
+.bd .me-up-act .btn:hover{color:var(--text);opacity:1}
+/* Retry: an ink pill drawn inside its button, which is only the hit area (a finger's 44px where one is needed). */
+.bd .me-up-act .btn.me-up-retry{display:inline-flex;align-items:center;justify-content:center;padding:0;background:none}
+.bd .me-up-retry-in{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:999px;background:var(--button);color:var(--on-button);font:var(--t-ui);white-space:nowrap}
+.bd .me-up-act .btn.me-up-retry:hover .me-up-retry-in{opacity:.84}
+.bd .me-up-act .btn.me-up-retry+.me-up-b{margin-inline-start:4px}
+/* Failed, Edit is a way on too: a quiet pill beside Retry's ink one, drawn inside its button as Retry's is. */
+.bd [data-phase="error"] .me-up-act .btn.me-up-b{position:relative;isolation:isolate;padding:0 12px;color:var(--text)}
+.bd [data-phase="error"] .me-up-act .btn.me-up-b::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:999px;background:var(--control);transition:background-color .12s ease-out}
+.bd [data-phase="error"] .me-up-act .btn.me-up-b:active::before{background:color-mix(in srgb,var(--text) 12%,var(--control))}
+@media (hover:hover){.bd [data-phase="error"] .me-up-act .btn.me-up-b:hover::before{background:color-mix(in srgb,var(--text) 7%,var(--control))}}
+.bd .me-up-act .ib.me-up-x{width:28px;height:28px}
+.bd .me-up-act .ib.me-up-x:hover{color:var(--text)}
+
+/* ---------- failed: no hairline to measure by, so a rule of its own sets the recovery row apart from the message */
+.bd [data-phase="error"] .me-up-foot{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.bd [data-phase="error"] .me-up-bar{display:none}
+.bd [data-phase="error"] .me-up-row{margin-top:0}
+
+/* ---------- the strip over the composer: a card of its own, exactly as wide as the composer's and 8px above it;
+   in each row its words on one line, its files under them, then the hairline and the meta row */
+.bd .cmp>.cmp-up{display:block;box-sizing:border-box;margin:0 0 8px;padding:10px 12px;border-radius:12px;background:var(--panel);list-style:none}
+.bd .app.r27>.th>.cmp>.cmp-up{flex:0 0 auto;max-height:40vh;overflow-y:auto;overscroll-behavior:contain}
+.bd .cmp-up-i{display:flex;flex-direction:column;min-width:0}
+.bd .cmp-up-i+.cmp-up-i{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.bd .cmp-up-tx{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font:var(--t-ui)}
+.bd .cmp-up-files{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
+.bd .cmp-up-tx+.cmp-up-files{margin-top:6px}
+.bd .cmp-up-files .up-ch{max-width:min(32ch,100%)}
+.bd .cmp-up-more{flex:none;color:var(--text-2);font:var(--t-ui)}
+.bd .cmp-up-i>.me-up-foot{margin-top:8px}
+.bd .cmp-up-tag{flex:none;padding:0 8px;border-radius:999px;background:var(--control);color:var(--text-2);font:var(--t-ui)}
+
+/* ---------- a phone: a wider bubble, the strip at the composer's width, every action a finger's 44px */
+.bd .phn .th .msgs>.me.me-up{max-width:92%}
+.bd .phn .me-up-row{flex-wrap:wrap}
+.bd .phn .me-up-act{margin-inline:auto -10px}
+.bd .phn .me-up-act .btn{height:44px;min-width:44px}
+.bd .phn .me-up-retry-in{height:30px;padding:0 14px}
+.bd .phn .me-up-act .ib.me-up-x{width:44px;height:44px}
+.bd .phn [data-phase="error"] .me-up-act .btn.me-up-b{padding:0 14px}
+.bd .phn [data-phase="error"] .me-up-act .btn.me-up-b::before{inset-block:7px}
+/* The row is a finger's 44 already: it brings its own air, over it and under it. */
+.bd .phn .me-up-row{row-gap:0;margin-top:0}
+/* A long reason takes the line over the actions: a line with its own air. */
+.bd .phn .me-up-st{min-height:32px}
+.bd .phn .me-up-foot{margin-bottom:-6px}
+.bd .phn [data-phase="error"] .me-up-foot{padding-top:0}
+.bd .phn .up-ch{min-height:32px}
+
+/* ---------- a finger on the desktop frame (an iPad): the actions at 44px, the rest as it is */
+@media (pointer:coarse) and (min-height:501px){
+  .bd .me-up-act .btn{height:44px;min-width:44px}
+  .bd .me-up-retry-in{height:30px;padding:0 14px}
+  .bd .me-up-act .ib.me-up-x{width:44px;height:44px}
+  .bd .me-up-act{margin-inline-end:-10px}
+  .bd [data-phase="error"] .me-up-act .btn.me-up-b{padding:0 14px}
+  .bd [data-phase="error"] .me-up-act .btn.me-up-b::before{inset-block:7px}
+  .bd .me-up-row{margin-top:0}
+  .bd .me-up-foot{margin-bottom:-8px}
+  .bd [data-phase="error"] .me-up-foot{padding-top:0}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .bd .up-ch .icsp{animation:none;border-top-color:color-mix(in srgb,var(--text-2) 26%,transparent)}
+  .bd .me-up-fill{transition:none}
+  .bd .me-up-bar.indet .me-up-fill{width:100%;animation:none;opacity:.35}
+}
+
+/* ---------- sent while its spoken words are still being written down (uploadSend.ts `dictation`): the spoken mark, its
+   bars alive (dictation-wave.css .wvm-live), before "Transcribing…". The hairline slides in the ink of those words, soft
+   at both ends: plainly moving, never the darkest thing in the message. */
+.bd .me-up-st .wvm.me-up-wvm{flex:none;width:14px;height:14px}
+.bd :is(.me-up-dic,.cmp-up-dic) .me-up-bar.indet .me-up-fill{width:44%;background:linear-gradient(90deg,transparent,var(--text-2) 40%,var(--text-2) 60%,transparent);animation:dic-slide 1.6s cubic-bezier(.45,0,.55,1) infinite}
+.bd :is(.me-up-dic,.cmp-up-dic) .me-up-bar.indet:is([dir=rtl] *) .me-up-fill{animation-direction:reverse}
+@keyframes dic-slide{from{transform:translateX(-100%)}to{transform:translateX(228%)}}
+
+/* A message all spoken is its foot alone, a small card of its own, never an empty box: the words of what it is doing,
+   the hairline under them as they would stand over it in a bubble with words. */
+.bd .me-up.me-up-only{min-width:min(240px,100%)}
+.bd :is(.me-up-only,.cmp-up-only)>.me-up-foot{display:flex;flex-direction:column-reverse;gap:8px;margin-block:0}
+.bd :is(.me-up-only,.cmp-up-only)>.me-up-foot>.me-up-row{margin-top:0}
+.bd .th .msgs>.me.me-up.me-up-only{padding-block:8px 12px}
+.bd .th .msgs>.me.me-up.me-up-only[data-phase="error"]{padding-block:8px}
+.bd .cmp-up-i.cmp-up-only>.me-up-foot{margin-top:-4px}
+.bd .cmp-up-i.cmp-up-only[data-phase="error"]>.me-up-foot{margin-block:-4px}
+.bd [data-phase="error"]:is(.me-up-only,.cmp-up-only)>.me-up-foot{padding-top:0;border-top:0}
+.bd .phn :is(.me-up-only,.cmp-up-only)>.me-up-foot{gap:0}
+.bd .phn .th .msgs>.me.me-up.me-up-only{padding-block:2px 12px}
+.bd .phn .th .msgs>.me.me-up.me-up-only[data-phase="error"]{padding-block:4px}
+.bd .phn .cmp-up-i.cmp-up-only>.me-up-foot{margin-block:-8px 2px}
+.bd .phn .cmp-up-i.cmp-up-only[data-phase="error"]>.me-up-foot{margin-block:-6px}
+@media (pointer:coarse) and (min-height:501px){
+  .bd :is(.me-up-only,.cmp-up-only)>.me-up-foot{gap:0}
+  .bd .th .msgs>.me.me-up.me-up-only{padding-block:2px 12px}
+  .bd .th .msgs>.me.me-up.me-up-only[data-phase="error"]{padding-block:4px}
+  .bd .cmp-up-i.cmp-up-only>.me-up-foot{margin-block:-8px 2px}
+  .bd .cmp-up-i.cmp-up-only[data-phase="error"]>.me-up-foot{margin-block:-6px}
+}
+@media (prefers-reduced-motion:reduce){
+  .bd :is(.me-up-dic,.cmp-up-dic) .me-up-bar.indet .me-up-fill{width:100%;background:var(--text-2);animation:none;opacity:.45}
+}

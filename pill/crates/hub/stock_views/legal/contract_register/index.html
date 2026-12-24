@@ -1,0 +1,588 @@
+<main class="u-page cr" id="cr" data-layout="full">
+<header class="cr-top">
+<h2 class="cr-matter" id="cr-matter"></h2>
+<dl class="cr-meta" id="cr-meta"></dl>
+<button type="button" class="u-btn quiet cr-csv" id="cr-csv">Export CSV</button>
+</header>
+<div class="cr-split" id="cr-split">
+<section class="u-split-list cr-list" aria-label="Contract register">
+<div class="cr-tool"><div id="cr-filter"></div></div>
+<ul class="cr-rows" id="cr-rows" role="listbox" aria-label="Agreements"></ul>
+</section>
+<aside class="u-split-detail u-insp cr-insp" id="cr-insp" aria-label="Selected agreement"></aside>
+</div>
+</main>
+<style>
+/* Contract Register: executed agreements by their next notice date; each opens to its notice arithmetic and what is still owed.
+   The date leads and its state sits under it in words; the one red word is a date a person has to look at again. */
+.u-page.cr { gap: 12px; padding-bottom: 0; }
+.cr-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
+.cr-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
+.cr-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.cr-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
+.cr-meta dt { color: var(--u-text-2); font-size: 12px; }
+.cr-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.cr-csv { margin-inline-start: auto; color: var(--u-text-2); }
+.cr-csv:hover { color: var(--u-text); }
+
+.cr-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.cr-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; padding-bottom: 10px; background: var(--u-ground); }
+.cr-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
+.cr-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
+.cr-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.cr-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.cr-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.cr-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
+.cr-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
+.cr-tool .u-filterbar-count { display: none; }
+.cr-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
+.cr-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 16px; padding: 12px 14px; border-radius: 12px; cursor: pointer; }
+.cr-row:hover { background: var(--u-step); }
+.cr-row[aria-selected="true"] { background: var(--u-panel); }
+.cr-row:focus-visible { background: var(--u-step); }
+.cr-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cr-rt { font: 600 13.5px/19px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.cr-rt > span { color: var(--u-text-2); font-weight: 400; }
+.cr-rs { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--u-text-2); font-size: 12px; line-height: 17px; }
+.cr-rs > .u-mono { font-size: 11.5px; }
+.cr-rd, .cr-ob-r { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.cr-date { font: 500 13.5px/19px var(--u-sans); font-variant-numeric: tabular-nums; color: var(--u-text); white-space: nowrap; }
+.cr-date[data-past] { color: var(--u-text-2); font-weight: 400; }
+.cr-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.cr-none { color: var(--u-text-2); padding: 24px 14px; }
+.cr-obls > .cr-none { padding: 4px 8px; }
+
+/* State in words under its date, never a dot or a badge. */
+.cr-tok { color: var(--u-text-2); font: 400 12px/17px var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cr-tok[data-tok="soon"], .cr-tok[data-tok="proposed"] { color: var(--u-text); font-weight: 500; }
+.cr-tok[data-tok="overdue"], .cr-tok[data-tok="reopened"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: the kit's minimal inspector (.u-insp-*): the notice date reads first, then its arithmetic.
+   Its right padding is room for the link rows' own bleed; the margin gives it back. */
+.cr-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
+.cr-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.cr-ik .cr-more { margin-inline-start: auto; }
+.cr-is { margin-top: -4px; color: var(--u-text-2); font-size: 13px; line-height: 1.45; }
+.cr .u-insp-kv > .cr-wide { grid-column: 1 / -1; }
+.cr .u-insp-kv dd { font-variant-numeric: tabular-nums; }
+.cr-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.cr-big > b { font: 600 22px/28px var(--u-sans); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; color: var(--u-text); }
+.cr-big > .cr-tok { font-size: 13px; line-height: 20px; }
+.cr-mis { flex-basis: 100%; color: var(--u-text-2); font: 400 12.5px/18px var(--u-sans); font-variant-numeric: tabular-nums; }
+.cr-call { display: flex; flex-direction: column; gap: 6px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); } /* taste-skill-ignore: the spec's citation rule and decision accent */
+.cr-call-h { font-weight: 600; }
+.cr-call-w { color: var(--u-text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
+.cr-call > .u-insp-kv { padding-top: 8px; }
+.cr-obls { list-style: none; margin: -4px -8px -8px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cr-ob { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; width: 100%; min-height: var(--u-tap); padding: 9px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.cr-ob:hover, .cr-ob:focus-visible, .cr-ob[aria-expanded="true"] { background: var(--u-panel); }
+.cr-ob-m { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cr-ob-t { font: 600 13px/19px var(--u-sans); overflow-wrap: break-word; }
+.cr-ob-s { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 17px; }
+.cr-ob-s > .u-mono { font-size: 11.5px; }
+.cr-ob-r > .cr-date { font-size: 13px; }
+.cr-ob-x { display: flex; flex-direction: column; gap: 10px; padding: 12px 8px 16px; }
+.cr-quote { margin: 0; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; } /* taste-skill-ignore: the spec's citation rule and decision accent */
+.cr-proof { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-inline-start: 16px; font-size: 13px; }
+.cr-proof > span:first-child { color: var(--u-text-2); font-size: 12px; }
+
+.cr .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
+.cr .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
+
+/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
+.cr .u-btn.quiet:focus-visible, .cr .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
+.cr .u-btn.soft:focus-visible { background: var(--u-step); }
+.cr .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
+
+/* Phone: the register alone; an agreement opens on its own screen. */
+.cr-pbar, .cr-pfoot { display: none; }
+.cr .cr-more { min-width: var(--u-tap); padding: 0; }
+.cr[data-narrow] .cr-csv { display: none; }
+.cr[data-narrow] .cr-list { padding-inline-end: 0; }
+.cr[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.cr[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
+.cr[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
+@container u-page (min-width: 421px) { .cr[data-narrow] .cr-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
+.cr[data-narrow] .cr-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 12px; }
+.cr[data-narrow] .cr-chev { display: inline; align-self: center; }
+/* On a phone the title takes its own line and the law waits for the agreement's own screen. */
+@container u-page (max-width: 420px) { .cr-rt > span { display: block; font-size: 13.5px; } .cr-rs > .cr-law { display: none; } }
+.u-page.cr[data-narrow][data-detail] { padding-top: 0; }
+.cr[data-narrow][data-detail] .cr-top { display: none; }
+.cr[data-narrow] .cr-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.cr[data-narrow] .cr-insp { padding: 0 0 8px; margin: 0; }
+.cr[data-narrow] .cr-ih { position: static; padding-top: 16px; }
+.cr[data-narrow] .cr-ik, .cr[data-narrow] .cr-acts { display: none; }
+.cr[data-narrow] .cr-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.cr[data-narrow] .cr-pbar > :first-child { justify-self: start; }
+.cr[data-narrow] .cr-pbar > :last-child { justify-self: end; }
+.cr[data-narrow] .cr-pid { font: 600 13px/1 var(--u-mono); }
+.cr[data-narrow] .cr-pfoot { display: flex; flex-wrap: nowrap; }
+.cr[data-narrow] .cr-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.cr[data-narrow] .cr-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Executed vendor contracts","links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"register":{"items":[{"id":"AGR-101","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","executed":"2025-03-01","law":"England and Wales","owner":"J. Alvarez","term_end":"2027-02-28","renewal":"12 months","notice_days":90,"notice_rule":"90 days before term end","zone":"Europe/London","notice_on":"2026-11-30","date_state":"confirmed","confirmed_by":"J. Alvarez","state":"Renewing"}},{"id":"AGR-104","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4 · Amendment 2","executed":"2024-07-15","law":"England and Wales","owner":"S. Lindqvist","term_end":"2027-07-14","renewal":"12 months","notice_days":120,"notice_rule":"120 days before term end","zone":"Europe/London","notice_on":"2027-03-16","date_state":"proposed","state":"Amended","reopened":"Amendment 2 §3.1 extends the Initial Term to 36 months","prior_term_end":"2026-07-14","prior_notice_on":"2026-03-16"}},{"id":"AGR-109","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","executed":"2026-01-20","law":"New York","owner":"M. Haddad","term_end":"2027-01-24","renewal":"12 months","notice_days":30,"notice_rule":"30 days before renewal","zone":"America/New_York","notice_on":"2026-12-25","date_state":"confirmed","confirmed_by":"M. Haddad","state":"Notice due"}},{"id":"AGR-112","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","executed":"2026-04-01","law":"Delaware","owner":"M. Haddad","term_end":"2027-03-31","renewal":"12 months","notice_days":30,"notice_rule":"30 days before term end","zone":"America/New_York","notice_on":"2027-03-01","date_state":"proposed","state":"Renewing"}},{"id":"AGR-115","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","executed":"2024-02-01","law":"England and Wales","owner":"J. Alvarez","term_end":"2027-08-31","renewal":"36 months","notice_days":180,"notice_rule":"180 days before term end","zone":"Europe/London","notice_on":"2027-03-04","date_state":"confirmed","confirmed_by":"J. Alvarez","state":"Renewing"}},{"id":"AGR-118","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","executed":"2025-09-01","law":"Ireland","owner":"R. Okafor","term_end":"2026-12-31","renewal":"None","notice_days":0,"notice_rule":"Expires at term end","zone":"Europe/Dublin","notice_on":"","date_state":"none","state":"Expiring"}},{"id":"AGR-121","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Quillon Legal Data","title":"Database Licence","version":"v1","executed":"2026-06-10","law":"England and Wales","owner":"R. Okafor","term_end":"2027-06-09","renewal":"12 months","notice_days":60,"notice_rule":"60 days before term end","zone":"Europe/London","notice_on":"2027-04-10","date_state":"proposed","state":"Performing"}},{"id":"AGR-124","rev":"1","cells":{"kind":"legal_agreement","counterparty":"Harrow & Finch Couriers","title":"Framework Agreement","version":"v2","executed":"2025-11-03","law":"Scotland","owner":"J. Alvarez","term_end":"2028-11-02","renewal":"None","notice_days":0,"notice_rule":"No renewal","zone":"Europe/London","notice_on":"","date_state":"none","state":"Performing"}},{"id":"OBL-01","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Annual service credit report","party":"Northbeam","trigger":"Each 31 Jan","due":"2027-01-31","quote":"The Supplier shall deliver an annual report of Service Credits within thirty (30) days after each contract year.","locator":"Sch. 3 ¶5","proof":"","state":"Due"}},{"id":"OBL-02","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Insurance certificate","party":"Northbeam","trigger":"On renewal","due":"2027-03-01","quote":"The Supplier shall provide evidence of the insurance required by clause 11 on each renewal.","locator":"§11.3","proof":"","state":"Due"}},{"id":"OBL-03","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-101","title":"Q3 volume forecast","party":"Halden","trigger":"Quarterly","due":"2026-10-01","quote":"The Customer shall provide a non-binding volume forecast before each quarter.","locator":"§6.1","proof":"Sent 28 Sep · forecast-q3.pdf","state":"Done"}},{"id":"OBL-04","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Annual DPA audit report","party":"Larkspur","trigger":"Each 15 Jul","due":"2027-07-15","quote":"The Processor shall make available an independent audit report once in each contract year.","locator":"DPA §9.1","proof":"","state":"Due"}},{"id":"OBL-05","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Sub-processor list update","party":"Larkspur","trigger":"30 days before change","due":"2027-01-05","quote":"The Processor shall give at least thirty (30) days' notice of any new Sub-processor.","locator":"DPA §5.3","proof":"Notice received 2 Dec · subproc-v7.pdf","state":"Done"}},{"id":"OBL-06","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-104","title":"Renewal pricing proposal","party":"Larkspur","trigger":"150 days before term end","due":"2027-02-14","quote":"The Supplier shall propose renewal Charges no later than one hundred and fifty (150) days before the end of the Term.","locator":"§3.4","proof":"","state":"Proposed"}},{"id":"OBL-07","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-109","title":"Cancel or renew decision","party":"Halden","trigger":"30 days before renewal","due":"2026-12-25","quote":"Subscriptions renew automatically unless cancelled at least thirty (30) days before renewal.","locator":"§4.3","proof":"","state":"Due"}},{"id":"OBL-08","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-109","title":"SOC 2 Type II report","party":"Corvid","trigger":"On request","due":"2027-01-15","quote":"Provider will make its most recent SOC 2 Type II report available on request.","locator":"§9.4","proof":"","state":"Due"}},{"id":"OBL-09","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-112","title":"Usage true-up","party":"Halden","trigger":"Each 31 Mar","due":"2027-03-31","quote":"Customer will report actual usage annually and pay any overage at the then-current rate.","locator":"Order Form ¶5","proof":"","state":"Proposed"}},{"id":"OBL-10","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-115","title":"Penetration test summary","party":"Brightwater","trigger":"Each 1 Feb","due":"2027-02-01","quote":"The Supplier shall provide a summary of its annual penetration test.","locator":"Sch. 4 ¶6","proof":"","state":"Due"}},{"id":"OBL-11","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-115","title":"Business continuity test","party":"Brightwater","trigger":"Annually","due":"2026-09-30","quote":"The Supplier shall test its business continuity plan at least annually and share the results.","locator":"§17.2","proof":"Results received 24 Sep · bcp-2026.pdf","state":"Done"}},{"id":"OBL-12","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-118","title":"Return of materials","party":"Tessellate","trigger":"On expiry","due":"2027-01-30","quote":"Within thirty (30) days after expiry the Supplier shall return or destroy all Customer Materials.","locator":"§14.2","proof":"","state":"Due"}},{"id":"OBL-13","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-121","title":"Seat count statement","party":"Halden","trigger":"Each 10 Jun","due":"2027-06-10","quote":"The Licensee shall confirm the number of Authorised Users on each anniversary.","locator":"§4.2","proof":"","state":"Proposed"}},{"id":"OBL-14","rev":"1","cells":{"kind":"legal_obligation","agreement":"AGR-124","title":"Quarterly service review","party":"Both","trigger":"Quarterly","due":"2027-01-15","quote":"The parties shall meet quarterly to review service levels.","locator":"§8.1","proof":"","state":"Due"}}]}}}/*sample:end*/;
+var STORE_KEY = "legal_contract_register_v1";
+var page = document.getElementById("cr");
+var ROWS = [], LINKS = {};
+var state = { q: "", tab: "all", sel: null, open: {} };
+var TABS = [["all", "All"], ["soon", "Upcoming"], ["confirm", "To confirm"], ["reopened", "Reopened"]];
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var HORIZON = 90;
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var C = function (r) { return r.cells || {}; };
+var day = function (iso) { var p = String(iso || "").split("-"); return p.length === 3 ? Date.UTC(+p[0], +p[1] - 1, +p[2]) : NaN; };
+var fmt = function (iso) { var t = day(iso); if (isNaN(t)) return "\u2014"; var d = new Date(t); return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear(); };
+var asOf = function () { return (MODE !== "live" && day(SAMPLE.as_of)) || Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()); };
+var daysTo = function (iso) { var t = day(iso); return isNaN(t) ? null : Math.round((t - asOf()) / 86400000); };
+var agreements = function () { return ROWS.filter(function (r) { return C(r).kind === "legal_agreement"; }); };
+var obligations = function (id) { return ROWS.filter(function (r) { return C(r).kind === "legal_obligation" && C(r).agreement === id; }).sort(function (a, b) { return day(C(a).due) - day(C(b).due); }); };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+/* The notice date, computed: term end less the notice days, a calendar day count. The stored `notice_on` is checked
+   against it, never shown in its place: a difference is a Mismatch, said where a person confirms. */
+var iso = function (t) { var d = new Date(t); return d.getUTCFullYear() + "-" + (d.getUTCMonth() < 9 ? "0" : "") + (d.getUTCMonth() + 1) + "-" + (d.getUTCDate() < 10 ? "0" : "") + d.getUTCDate(); };
+var computed = function (c) { var t = day(c.term_end), n = Number(c.notice_days) || 0; return n > 0 && !isNaN(t) ? iso(t - n * 86400000) : ""; };
+var differs = function (c) { var k = computed(c); return !!(k && c.notice_on && c.notice_on !== k); };
+/* A person who confirmed the stored date over the computed one has answered the difference (`date_basis`), for the
+   term, the days and the date they saw (`date_basis_for`): any of them changing asks again. */
+var basisFor = function (c, on) { return [c.term_end || "", Number(c.notice_days) || 0, on || ""].join("|"); };
+var settled = function (c) { return c.date_state === "confirmed" && c.date_basis === "stored" && c.date_basis_for === basisFor(c, c.notice_on); };
+var mismatch = function (c) { return differs(c) && !settled(c); };
+/* While the two disagree, the earlier is the one to act on (the earliest plausible risk): a day count cannot say
+   "three months before" or "before renewal", so the stored date may be the right, earlier one. */
+var nd = function (c) { var k = computed(c); return settled(c) ? c.notice_on : mismatch(c) ? (c.notice_on < k ? c.notice_on : k) : k || c.notice_on || ""; };
+var soon = function (c) { var d = daysTo(nd(c)); return d !== null && d >= 0 && d <= HORIZON; };
+var inTab = function (r, t) { var c = C(r); return t === "all" || (t === "soon" && soon(c)) || (t === "confirm" && c.date_state === "proposed") || (t === "reopened" && !!c.reopened); };
+var count = function (t) { return agreements().filter(function (r) { return inTab(r, t); }).length; };
+var openObls = function () { return ROWS.filter(function (r) { return C(r).kind === "legal_obligation" && oState(C(r)) !== "Done"; }).length; };
+var narrow = function () { return document.getElementById("cr-split").hasAttribute("data-stack"); };
+var order = function (r) { var d = daysTo(nd(C(r))); return d === null ? 1e6 : d < 0 ? 5e5 - d : d; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return agreements().filter(function (r) { var c = C(r); return inTab(r, state.tab) && (!q || (r.id + " " + c.counterparty + " " + c.title + " " + c.law + " " + c.owner + " " + obligations(r.id).map(function (o) { return C(o).title; }).join(" ")).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return order(a) - order(b); });
+};
+var noticeTok = function (c) {
+  var d = daysTo(nd(c)), t = el("span", "cr-tok");
+  if (mismatch(c)) { t.setAttribute("data-tok", "overdue"); t.textContent = "Mismatch"; return t; }
+  if (c.reopened && c.date_state === "proposed") { t.setAttribute("data-tok", "reopened"); t.textContent = "Reopened"; return t; }
+  if (c.date_state === "proposed") { t.setAttribute("data-tok", "proposed"); t.textContent = "To confirm"; return t; }
+  if (d === null) { t.setAttribute("data-tok", "quiet"); t.textContent = c.renewal === "None" ? "Ends \u00b7 no renewal" : "Ends \u00b7 no notice"; return t; }
+  if (d < 0) { t.setAttribute("data-tok", "quiet"); t.textContent = "Window closed"; return t; }
+  t.setAttribute("data-tok", d <= 30 ? "soon" : "quiet"); t.textContent = d === 0 ? "Today" : "In " + d + (d === 1 ? " day" : " days"); return t;
+};
+var oState = function (x) { return x.state !== "Done" && x.due && daysTo(x.due) < 0 ? "Overdue" : x.state || "Due"; };
+var oblTok = function (o) { var s = oState(C(o)), t = el("span", "cr-tok", s); t.setAttribute("data-tok", s === "Done" ? "done" : s === "Overdue" ? "overdue" : s === "Proposed" ? "proposed" : "quiet"); return t; };
+
+var SLOTS = ["register"];
+/* This View's rows in its own table (each View's storage.table@1 is its own). */
+var mine = function (r) { if (!r || !r.cells) return false; if (!r.cells.kind) r.cells.kind = r.cells.agreement ? "legal_obligation" : "legal_agreement"; return r.cells.kind === "legal_agreement" || r.cells.kind === "legal_obligation"; };
+/* ---- data: each slot's rows, 100 a page (the hub's most) following `next` to a bound; live once its slot has rows ---- */
+var PAGES_MOST = 20, LOG_MOST = 50;
+/* "sample" until a slot answers rows, then "live" for good: a failed or empty reload never brings the sample back. */
+var MODE = null, PARTIAL = false;
+/* A slot's rows: { ok: true, items, partial }, or { ok: false, code } when it did not answer (`unavailable` and
+   `rate_limited` pass; `unsupported`, `denied`, `invalid` stay). */
+var TRANSIENT = { unavailable: 1, rate_limited: 1, unknown_outcome: 1 };
+var list = function (slot) {
+  try {
+    if (!window.pill || !pill.contract || !pill.contract.call) return Promise.resolve({ ok: false, code: "unsupported" });
+    var all = [], waits = 0;
+    var more = function (cursor, n) {
+      var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+      return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+        if (res && res.ok === false && res.code === "rate_limited" && waits++ < 3) return new Promise(function (go) { setTimeout(go, Math.min(Number(res.retryAfterMs) || 250, 5000)); }).then(function () { return more(cursor, n); });
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.items)) return n ? { ok: true, items: all, partial: true } : { ok: false, code: (res && res.code) || "unavailable" };
+        all = all.concat(res.data.items);
+        if (res.data.next && n + 1 < PAGES_MOST) return more(res.data.next, n + 1);
+        return { ok: true, items: all, partial: !!res.data.next };
+      });
+    };
+    return more(null, 0).catch(function () { return { ok: false, code: "unavailable" }; });
+  } catch (e) { return Promise.resolve({ ok: false, code: "unavailable" }); }
+};
+var freshKey = function () { return "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
+var clip = function (s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* A brief as the bridge takes it (DISCUSS_MOST): every field clipped, empty facts dropped, never refused. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var stamp = function () { return new Date().toISOString(); };
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+/* A local calendar date, as the member's own day (the same day `as of` counts from). */
+var today = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var lc = function (v) { return String(v == null ? "" : v).toLowerCase(); };
+var say = function (t) { pill.toast(clip(t, 200)); };
+var ask = function (o) { return Promise.resolve(pill.confirm({ title: clip(o.title, 120), body: clip(o.body, 1000), confirm: clip(o.confirm, 40), danger: !!o.danger })); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var when = function (iso) { var d = new Date(iso); if (!iso || isNaN(d.getTime()) || !/\d{4}-\d{2}-\d{2}T/.test(String(iso))) return String(iso || ""); var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getDate() + " " + MON[d.getMonth()] + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
+var escId = function (id) { return window.CSS && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/["\\]/g, "\\$&"); };
+/* A write: to a live slot, its row's id in the input, a fresh key and the row's revision; true once saved. */
+var write = function (slot, r, op, params) {
+  if (MODE !== "live") return Promise.resolve(true);
+  return Promise.resolve(pill.contract.call(slot, op, Object.assign({ id: r.id }, params), { key: freshKey(), expectedRev: r.rev })).then(function (res) {
+    if (res && res.ok) { if (res.data && res.data.rev != null) r.rev = String(res.data.rev); reload(); return true; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); reload(); }
+    else if (code === "conflict") { say("Changed elsewhere \u00b7 reloaded"); reload(); }
+    else say(code === "denied" ? "Not allowed" : code === "confirmation_required" ? "Needs your approval" : "Not saved");
+    return false;
+  }, function () { say("Not saved"); return false; });
+};
+/* One reload at a time and one more queued: slot events arriving together read once. A read that fails in passing
+   (`unavailable`) is tried again after 1, 2 and 4 s; live rows and tasks already drawn stay until a read answers. */
+var loading = null, again = false, retries = 0, retrying = false;
+/* Slots whose source moved on or went away (`reset`, `unavailable` events): what they showed is not kept. */
+var dropped = {};
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = Promise.all(SLOTS.map(list)).then(function (got) {
+    var r0 = got[0], r1 = got[1];
+    var main = r0 && r0.ok ? { items: r0.items.filter(mine), partial: r0.partial } : null;
+    var was = MODE;
+    if (main && main.items.length) MODE = "live"; else if (MODE !== "live") MODE = "sample";
+    if (MODE === "live") {
+      if (main) {
+        PARTIAL = main.partial;
+        /* tasks: rows when its slot answered, kept as they were when it failed in passing, none when it is not bound */
+        /* tasks: rows when its slot answered; the live tasks drawn kept through a passing failure (never the sample's, never
+           after its slot was reset or the retries ran out); otherwise none (an unbound slot answers `unavailable` too) */
+        var keep = r1 && !r1.ok && TRANSIENT[r1.code] && was === "live" && !dropped[SLOTS[1]] && retries < 3;
+        if (r1 && r1.ok) delete dropped[SLOTS[1]];
+        adopt(main.items, !r1 ? [] : r1.ok ? r1.items : keep ? null : []);
+        LINKS = {};
+      }
+    } else { PARTIAL = false; adopt(null, null); }
+    var passing = got.some(function (r) { return r && !r.ok && TRANSIENT[r.code]; });
+    if (passing && retries < 3 && !retrying) { retrying = true; setTimeout(function () { retrying = false; reload(); }, 1000 * Math.pow(2, retries++)); }
+    else if (!passing) retries = 0;
+    if (was !== MODE) loadBook();
+    redraw();
+  }).catch(function () {}).then(function () { loading = null; if (again) { again = false; reload(); } });
+  return loading;
+};
+/* What the View keeps: live History in the page's store (shared); a preview's own edits and History per member,
+   apart, so the sample never reaches a live View's History. Under 48 KiB, the oldest History going first. */
+var STORE_MOST = 48 * 1024;
+var BOOK = { sample: { local: {}, log: {} }, live: { local: {}, log: {} } };
+var book = function () { return BOOK[MODE === "live" ? "live" : "sample"]; };
+var bookKey = function () { return MODE === "live" ? STORE_KEY : STORE_KEY + "_preview"; };
+var bookOpts = function () { return MODE === "live" ? {} : { scope: "member" }; };
+var loadBook = function () {
+  var into = book(), key = bookKey(), opts = bookOpts();
+  try {
+    Promise.resolve(pill.store.get(key, opts)).then(function (got) {
+      var v = got && got.value; if (!v || into !== book()) return;
+      into.local = v.local || {}; into.log = v.log || {};
+      if (MODE !== "live") adopt(null, null);
+      redraw();
+    }).catch(function () {});
+  } catch (e) {}
+};
+var log = function (r, title, detail) {
+  var all = book().log, l = (all[r.id] = all[r.id] || []);
+  l.push({ id: "l" + freshKey(), at: stamp(), title: clip(title, 160), detail: clip(detail || "", 160) });
+  if (l.length > LOG_MOST) l.splice(0, l.length - LOG_MOST);
+};
+var logged = function (r) { return (book().log[r.id] || []).map(function (e) { return { id: e.id, at: when(e.at), title: e.title, detail: e.detail }; }); };
+var oldest = function (all) { var at = null; Object.keys(all).forEach(function (id) { var e = all[id][0]; if (e && (!at || String(e.at) < String(at.e.at))) at = { id: id, e: e }; }); return at; };
+var save = function () {
+  var b = book(), value = function () { return MODE === "live" ? { log: b.log } : { local: b.local, log: b.log }; };
+  for (var o; JSON.stringify(value()).length > STORE_MOST && (o = oldest(b.log)); ) { b.log[o.id].shift(); if (!b.log[o.id].length) delete b.log[o.id]; }
+  try { Promise.resolve(pill.store.set(bookKey(), value(), bookOpts())).catch(function () {}); } catch (e) {}
+};
+/* A change to one row: written (when live), then kept, logged and said only once it saved. */
+var commit = function (r, to, title, detail, said) {
+  return write(SLOTS[0], r, "patch", { cells: to }).then(function (ok) {
+    if (!ok) return false;
+    Object.assign(r.cells, to);
+    if (MODE !== "live") book().local[r.id] = Object.assign(book().local[r.id] || {}, to);
+    log(r, title, detail); save(); redraw(); if (said) say(said);
+    return true;
+  });
+};
+/* A live row's cells, every one this View reads there (a missing one reads empty, a number as its digits: a cell may be either). */
+var TEXT_CELLS = ["counterparty", "title", "version", "executed", "law", "owner", "term_end", "renewal", "notice_rule", "zone", "notice_on", "date_state", "state", "agreement", "trigger", "due", "quote", "locator", "proof", "party"];
+var norm = function (c) { TEXT_CELLS.forEach(function (k) { c[k] = c[k] == null ? "" : String(c[k]); }); c.notice_days = Number(c.notice_days) || 0; if (!c.date_state) c.date_state = computed(c) ? "proposed" : "none"; return c; };
+/* Live rows, or (null) the sample with this preview's own edits on it. */
+var adopt = function (items) {
+  ROWS = (items || SAMPLE.slots.register.items).map(function (r) { return { id: r.id, rev: r.rev, cells: norm(Object.assign({}, r.cells)) }; });
+  if (!items) { var lo = BOOK.sample.local; Object.keys(lo).forEach(function (id) { var r = row(id); if (r) Object.assign(r.cells, lo[id]); }); }
+  if (!row(state.sel)) { var s = shown()[0]; state.sel = s ? s.id : null; }
+};
+var findLinks = function () {
+  if (MODE !== "sample") return; /* the sample's links are the sample's: live rows name none */
+  var want = SAMPLE.links || {};
+  /* By title, a page of id and title at a time (a View's reads are capped, so never whole rows), bounded; no id is baked in. */
+  var pick = function (collection, title) {
+    var t = String(title || "").toLowerCase();
+    if (!t || !window.pill || !pill.call) return Promise.resolve(null);
+    var more = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+        var a = res && res.answer ? res.answer : res;
+        var rows = Array.isArray(a) ? a : (a && (a.rows || a.items || a.entries)) || [];
+        var hit = rows.map(function (x) { return x && x.row && typeof x.row === "object" ? Object.assign({ id: x.id }, x.row) : x; }).filter(function (x) { return x && x.id && String(x.title || x.name || "").toLowerCase() === t; })[0];
+        if (hit) return hit;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 10 ? more(next, n + 1) : null;
+      });
+    };
+    return more(null, 0).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (MODE !== "sample") return; /* live came first: the sample's links never land on live rows */
+    LINKS = { thread: got[0] && got[0].id, threadTitle: got[0] ? String(got[0].title || want.discussion) : "", outcome: got[1] && got[1].id, outcomeTitle: got[1] ? String(got[1].title || want.outcome) : "" };
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+
+
+/* ---- header and register ---- */
+var drawTop = function () {
+  document.getElementById("cr-matter").textContent = MODE === "live" ? "Contract register" : SAMPLE.matter || "Contract register";
+  var meta = document.getElementById("cr-meta"); meta.textContent = "";
+  [["Agreements", String(agreements().length)], ["Open obligations", String(openObls())], ["As of", fmt(new Date(asOf()).toISOString().slice(0, 10))], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+};
+var rowsEl = document.getElementById("cr-rows");
+var drawList = function () {
+  var rows = shown(); rowsEl.textContent = "";
+  if (!rows.length) { rowsEl.append(el("li", "cr-none", "No agreements match")); return; }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  rows.forEach(function (r) {
+    var c = C(r), li = el("li", "cr-row");
+    li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel ? 0 : -1;
+    var m = el("div", "cr-rm"), t = el("span", "cr-rt", c.counterparty + " "); t.append(el("span", null, c.title));
+    var s = el("span", "cr-rs"); s.append(el("span", "u-mono", r.id), el("span", "cr-law", c.law), el("span", null, c.owner));
+    m.append(t, s);
+    var d = el("div", "cr-rd"), n0 = nd(c), dt = el("span", "cr-date", n0 ? fmt(n0) : fmt(c.term_end));
+    if (!n0 || daysTo(n0) < 0) dt.setAttribute("data-past", "");
+    dt.setAttribute("aria-label", (n0 ? "Notice by " : "Term ends ") + fmt(n0 || c.term_end));
+    d.append(dt, noticeTok(c));
+    li.append(m, d, el("span", "cr-chev", "\u203a"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    rowsEl.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".cr-row")); };
+var step = function (by) { var all = items(); if (!all.length) return; var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, at + by))]; select(to.getAttribute("data-id"), false); var now = rowsEl.querySelector('.cr-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); } };
+rowsEl.addEventListener("keydown", function (e) { if (e.key === "ArrowDown") { e.preventDefault(); step(1); } else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); } else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); } });
+
+/* ---- actions ---- */
+var arithmetic = function (c) { return computed(c) ? fmt(c.term_end) + " \u2212 " + c.notice_days + " days = " + fmt(computed(c)) : "\u2014"; };
+/* A person confirms the computed date (and says so when the stored one differed); confirming never calendars it. */
+/* A person confirms a date (it is never calendared from here). When the stored and computed dates disagree, they pick
+   which, the earlier first and each named; nothing is overwritten without that choice. */
+var confirmDate = function (r) {
+  var c = C(r);
+  var pick = !mismatch(c) ? Promise.resolve(nd(c)) : Promise.resolve(pill.select({ title: "Which notice date?", options: [{ id: c.notice_on, label: fmt(c.notice_on) + " \u00b7 stored" }, { id: computed(c), label: fmt(computed(c)) + " \u00b7 computed (" + c.notice_days + " days)" }].sort(function (a, b) { return a.id < b.id ? -1 : 1; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id;
+  });
+  pick.then(function (k) {
+    if (!k) return;
+    var was = mismatch(c) ? " \u00b7 " + (k === c.notice_on ? "stored" : "computed") + " \u00b7 Mismatch: stored " + fmt(c.notice_on) + ", computed " + fmt(computed(c)) : "";
+    return ask({ title: "Confirm notice date?", body: r.id + " \u00b7 " + fmt(k) + " \u00b7 " + c.notice_rule + " \u00b7 " + arithmetic(c) + " \u00b7 " + c.zone + was, confirm: "Confirm date" }).then(function (ok) {
+      if (!ok) return;
+      var to = { date_state: "confirmed", notice_on: k, confirmed_on: today(), confirmed_by: MODE === "live" ? null : "You", date_basis: k === computed(c) ? "computed" : "stored", date_basis_for: basisFor(c, k), reopened: null, prior_notice_on: null, prior_term_end: null };
+      if (c.state === "Amended") to.state = c.renewal && c.renewal !== "None" ? "Renewing" : "Performing";
+      commit(r, to, "Notice date confirmed", fmt(k) + was, r.id + " \u00b7 " + fmt(k) + " confirmed");
+    });
+  }).catch(function () {});
+};
+var owners = function () { var seen = {}; agreements().forEach(function (r) { seen[C(r).owner] = 1; }); return Object.keys(seen).sort(); };
+var assign = function (r) {
+  Promise.resolve(pill.select({ title: "Owner of " + r.id, options: owners().map(function (o) { return { id: o, label: o }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    if (!who || who === C(r).owner) return; commit(r, { owner: who }, "Owner " + who, "", r.id + " owner " + who);
+  }).catch(function () {});
+};
+var discuss = function (r) {
+  var c = C(r), obs = obligations(r.id).filter(function (o) { return oState(C(o)) !== "Done"; });
+  var facts = [["Agreement", c.counterparty + " " + c.title], ["Version", c.version], ["Governing law", c.law], ["Owner", c.owner], ["Notice by", nd(c) ? fmt(nd(c)) + (c.date_state === "proposed" ? " (proposed)" : "") + (mismatch(c) ? " (stored " + fmt(c.notice_on) + ", computed " + fmt(computed(c)) + ")" : "") : "\u2014"], ["Rule", c.notice_rule], ["Arithmetic", arithmetic(c)], ["Zone", c.zone], ["Open obligations", String(obs.length)]];
+  var brief = {
+    title: r.id + " " + c.counterparty,
+    subject: c.counterparty + " \u00b7 " + c.title,
+    kind: "Contract",
+    facts: facts,
+    instruction: c.reopened
+      ? "Help me re-check the notice date for " + c.counterparty + " " + c.title + ": " + c.reopened + ". Recalculate it from the executed text, say whether " + fmt(nd(c)) + " is right and which obligations move with it. Dates stay proposed until I confirm them; not legal advice."
+      : "Help me review " + c.counterparty + " " + c.title + ": what is still owed, the next notice date and anything to do before it. Dates stay proposed until I confirm them; not legal advice.",
+    prompt: "Anything to add about " + r.id + "?",
+  };
+  /* What is still owed goes in the words the member sees (a View's hidden context is never carried). */
+  if (obs.length) brief.instruction += "\n\nStill owed:" + obs.map(function (o) { var x = C(o); return "\n" + clip([x.title, x.party, oState(x) === "Due" ? "" : oState(x), "due " + fmt(x.due), x.locator].filter(Boolean).join(" \u00b7 "), 140); }).join("");
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var exportCsv = function () {
+  var head = ["Agreement", "Counterparty", "Title", "Version", "Governing law", "Owner", "Term ends", "Renewal", "Notice by", "Date", "Rule", "Zone"];
+  var rows = shown().map(function (r) { var c = C(r); return [r.id, c.counterparty, c.title, c.version, c.law, c.owner, c.term_end, c.renewal, nd(c), c.date_state, c.notice_rule, c.zone]; });
+  Promise.resolve(pill.export.csv({ filename: "contract-register.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (r) {
+  var c = C(r);
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy notice calculation" }, { id: "csv", label: "Export register CSV" }, { id: "owner", label: "Change owner" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(r.id + " " + c.counterparty + " \u00b7 " + c.notice_rule + " \u00b7 " + arithmetic(c) + " \u00b7 " + c.zone + " \u00b7 " + (c.date_state === "proposed" ? "proposed" : "confirmed"))).then(function (ok) { say(ok ? "Calculation copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv();
+    else if (id === "owner") assign(r);
+  }).catch(function () {});
+};
+
+/* ---- inspector ---- */
+var insp = document.getElementById("cr-insp");
+var sec = function (label, n) { var s = el("section", "u-insp-sec cr-sec"); if (label) { var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (n !== undefined) h.append(el("span", "u-insp-lab u-num", String(n))); s.append(h); } return s; };
+var facts = function (pairs, wide) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { var w = el("div", wide && wide.indexOf(p[0]) >= 0 ? "cr-wide" : null); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); }); return dl; };
+var historyOf = function (r) {
+  var c = C(r), h = [{ id: "h1", at: fmt(c.executed), title: "Executed", detail: String(c.version || "").split(" \u00b7 ")[0] }];
+  if (MODE !== "live") {
+    if (c.reopened) h.push({ id: "h2", at: "Dec 14", title: "Amendment recorded", detail: String(c.version || "").split(" \u00b7 ")[1] || String(c.version || "") });
+    if (c.date_state === "confirmed" && c.confirmed_by && c.confirmed_by !== "You") h.push({ id: "h3", at: "Dec 10", title: "Notice date confirmed", detail: c.confirmed_by });
+  } else if (c.date_state === "confirmed" && c.confirmed_on) h.push({ id: "h3", at: fmt(c.confirmed_on), title: "Notice date confirmed", detail: "" });
+  return h.concat(logged(r));
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "cr-none", "Pick an agreement")); return; }
+  var c = C(r);
+  var pbar = el("div", "cr-pbar"), m1 = button("\u22ef", "quiet cr-more", function () { moreMenu(r); }); m1.setAttribute("aria-label", "More for " + r.id);
+  pbar.append(button("\u2039 All contracts", "quiet", function () { goBack(); }), el("span", "cr-pid", r.id), m1);
+  var head = el("header", "u-insp-head cr-ih"), k = el("div", "u-insp-meta cr-ik"), more = button("\u22ef", "quiet cr-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + r.id);
+  k.append(el("span", null, r.id + " " + c.version), more);
+  var acts = el("div", "u-insp-acts cr-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (c.date_state === "proposed" || mismatch(c)) acts.append(button("Confirm date", "quiet", function () { confirmDate(r); }, "calendar"));
+  acts.append(button("Owner", "quiet", function () { assign(r); }, "users"));
+  head.append(k, el("h2", "u-insp-title cr-it", c.counterparty), el("p", "cr-is", c.title), acts);
+  insp.append(pbar, head);
+
+  if (c.reopened) {
+    var rs = sec(null), call = el("div", "cr-call");
+    call.append(el("span", "cr-call-h", "Notice date reopened"), el("span", "cr-call-w", c.reopened));
+    call.append(facts([["Before", fmt(c.prior_notice_on)], ["Now", fmt(nd(c)) + " \u00b7 proposed"]]));
+    rs.append(call); insp.append(rs);
+  }
+
+  var ns = sec("Notice"), big = el("div", "cr-big");
+  big.append(el("b", null, nd(c) ? fmt(nd(c)) : c.renewal === "None" ? "No renewal" : "No notice"));
+  var tk = noticeTok(c); if (nd(c) || tk.getAttribute("data-tok") !== "quiet") big.append(tk); /* with no date, the heading already says why; what is left to do is still said */
+  if (differs(c)) big.append(el("span", "cr-mis", "Stored " + fmt(c.notice_on) + " \u00b7 Computed " + fmt(computed(c))));
+  ns.append(big);
+  if (c.notice_days > 0) ns.append(facts([["Rule", c.notice_rule], ["Trigger", "Term ends " + fmt(c.term_end)], ["Zone", c.zone], ["Arithmetic", arithmetic(c)], ["Date", c.date_state === "proposed" ? "Proposed" : "Confirmed" + (settled(c) ? " \u00b7 stored date" : "") + (c.confirmed_by ? " \u00b7 " + c.confirmed_by : c.confirmed_on ? " \u00b7 " + fmt(c.confirmed_on) : "")]], ["Rule", "Arithmetic"]));
+  else ns.append(facts([["Rule", c.notice_rule], ["Term ends", fmt(c.term_end)]]));
+  insp.append(ns);
+
+  var obs = obligations(r.id), os = sec("Obligations", obs.length), ul = el("ul", "cr-obls");
+  obs.forEach(function (o) {
+    var x = C(o), li = el("li", "cr-obl"), b = el("button", "cr-ob"); b.type = "button";
+    var open = !!state.open[o.id]; b.setAttribute("aria-expanded", String(open));
+    var m = el("span", "cr-ob-m"), s = el("span", "cr-ob-s"); s.append(el("span", null, x.party), el("span", null, x.trigger), el("span", "u-mono", x.locator));
+    m.append(el("span", "cr-ob-t", x.title), s);
+    var rr = el("span", "cr-ob-r"); rr.append(el("span", "cr-date", fmt(x.due)), oblTok(o));
+    b.append(m, rr);
+    b.addEventListener("click", function () { state.open[o.id] = !state.open[o.id]; drawInsp(); });
+    li.append(b);
+    if (open) {
+      var xx = el("div", "cr-ob-x"); xx.append(el("blockquote", "cr-quote", "\u201c" + x.quote + "\u201d"));
+      var pf = el("div", "cr-proof"); pf.append(el("span", null, "Proof"), el("span", null, x.proof || "None yet")); xx.append(pf);
+      li.append(xx);
+    }
+    ul.append(li);
+  });
+  if (!obs.length) ul.append(el("li", "cr-none", "No obligations recorded"));
+  os.append(ul); insp.append(os);
+
+  var ts = sec("Terms");
+  ts.append(facts([["Governing law", c.law], ["Owner", c.owner], ["Executed", fmt(c.executed)], ["Term ends", fmt(c.term_end)], ["Renewal", c.renewal], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]]));
+  insp.append(ts);
+
+  if (LINKS.thread || LINKS.outcome) {
+    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
+    [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
+      if (!l[3]) return;
+      var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+      b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+      wrap.append(b);
+    });
+    ls.append(wrap); insp.append(ls);
+  }
+  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History for " + r.id, events: historyOf(r) });
+  var foot = el("div", "u-actionbar cr-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (c.date_state === "proposed" || mismatch(c)) foot.append(button("Confirm date", "quiet", function () { confirmDate(r); }));
+  else foot.append(button("Owner", "quiet", function () { assign(r); }));
+  insp.append(foot);
+};
+
+/* ---- the keyboard's place ---- */
+/* A redraw nobody asked for (a slot read again, a retry, a link found) rebuilds these nodes: focus goes back to the same
+   control, or to the chosen row when that control is gone. */
+var keeping = function (box, draw) {
+  var named = function (e) { return e.getAttribute("data-id") || e.getAttribute("aria-label") || e.textContent; };
+  var all = function () { return Array.prototype.slice.call(box.querySelectorAll("[data-id], button")); };
+  return function () {
+    var before = all(), at = before.indexOf(document.activeElement);
+    if (at < 0) return draw();
+    var key = named(before[at]), like = function (e) { return named(e) === key; }, nth = before.slice(0, at).filter(like).length;
+    draw();
+    var to = all().filter(like)[nth] || page.querySelector('[data-id="' + escId(state.sel) + '"]');
+    if (to) to.focus({ preventScroll: true });
+  };
+};
+drawList = keeping(rowsEl, drawList);
+drawInsp = keeping(insp, drawInsp);
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("cr-split"), { label: "Contract register", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var listY = 0;
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var goBack = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = rowsEl.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
+};
+var select = function (id, open) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && open) { var se = document.scrollingElement; listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+};
+var bar = pill.ui.filterBar(document.getElementById("cr-filter"), {
+  label: "Agreements", placeholder: "Search counterparty, law, obligation\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+document.getElementById("cr-csv").addEventListener("click", exportCsv);
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+addEventListener("resize", markNarrow);
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+/* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
+markNarrow();
+redraw();
+var readied = false;
+var ready = function () { if (readied) return; readied = true; pill.ready(); };
+setTimeout(function () { if (MODE === null) { MODE = "sample"; adopt(null, null); loadBook(); redraw(); } ready(); }, 2500);
+reload().then(function () {
+  ready();
+  findLinks();
+  try { SLOTS.forEach(function (s) { if (pill.contract && pill.contract.subscribe) pill.contract.subscribe(s, function (ev) { if (ev && (ev.kind === "reset" || ev.kind === "unavailable")) dropped[s] = true; reload(); }); }); } catch (e) {}
+});
+})();
+</script>

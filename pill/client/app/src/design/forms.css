@@ -1,0 +1,141 @@
+/* Fields, app-wide. Loaded last, after the board layers.
+   Board rules sit in `@scope (.bd)` and win ties over unscoped ones (scope proximity), so every rule here is
+   weighted with `.bd` and one class more than the board rule it settles. */
+
+/* One focus treatment. The pill (`.fld`, `.srch`, `.spk`) draws the ring with :focus-within; the native control
+   inside it draws nothing. The board's `.scr :focus-visible` outline (0,2,0) outweighed `.fld input{outline:0}`
+   (0,1,1), so a focused field drew a second, square box inside its ring wherever no settings container reset it. */
+.bd :is(.fld, .srch, .spk) :is(input, textarea, select):is(:focus, :focus-visible) {
+  outline: 0;
+  box-shadow: none; /* taste-skill-ignore: removes one */
+}
+.bd :is(.fld, .srch) :is(input, textarea) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Autofill paints its own box (Safari yellow, Chrome blue) over the pill: covered with the pill's own colour, the
+   text kept in the theme's ink. The long transition holds off the browser's background for good. */
+.bd :is(.fld, .srch) input:is(:-webkit-autofill, :autofill),
+.bd :is(.fld, .srch) input:is(:-webkit-autofill, :autofill):is(:hover, :focus) {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  -webkit-box-shadow: 0 0 0 100vmax var(--fld-fill, var(--step)) inset; /* taste-skill-ignore: a fill, not a shadow */
+  box-shadow: 0 0 0 100vmax var(--fld-fill, var(--step)) inset; /* taste-skill-ignore: a fill, not a shadow */
+  transition: background-color 9999s step-end, color 9999s step-end;
+}
+
+/* The fields drawn on another fill than --step, so autofill is covered in theirs. */
+.bd .plc .fld:is(.nrn, .srch),
+.bd .pdr .fld.pmx,
+.bd .pdr .pcnr .rlyf > .fld {
+  --fld-fill: var(--panel);
+}
+/* Connection, a page of Places (.plc2): the relay's address field sits on a card's control step. */
+.bd .plc2 .pcnr .rlyf > .fld {
+  --fld-fill: var(--u-control, var(--panel));
+}
+.bd .pdr .pbwr > .fld {
+  --fld-fill: var(--ctl);
+}
+
+/* A field takes the room its row gives it. In a sheet row (`.stfr`: label, then what sets it) the value column
+   flexes and a text field fills it, wherever the sheet is: Settings, a drawer opened from any screen, a modal.
+   Number fields keep their own small width. */
+.bd .stfv > .fld:not(.num) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+.bd .stfv > .fld.num {
+  flex: none;
+}
+.bd .stfv > .spk {
+  max-width: none;
+}
+
+/* A drawer's form: label beside the field while both fit, label above it when the drawer is narrow. */
+.bd .pdb {
+  container: pdb / inline-size;
+}
+@container pdb (max-width: 459.98px) {
+  .bd .pdb .stfr {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+}
+
+/* A settings list row's field (`.jl`): wider than the old 280px, so an address or a key reads whole. */
+.bd .jl .fld:not(.num, .rao, .snz-amt, .snz-time) {
+  max-width: 440px;
+}
+
+/* Advanced, in a drawer's form: closed, it is one quiet row; open, its rows line up with the ones above. */
+.bd .pdb .psx.cwa {
+  margin-top: 4px;
+}
+.bd .pdb .psx.cwa > .psxb {
+  gap: 8px;
+}
+
+/* A sheet row's label never runs under its field: a long one wraps, its tip kept beside it. A drawer gives the
+   labels a wider column, as its fields have the room. */
+.bd .stfr > .ilb {
+  min-width: 0;
+}
+.bd .stfr > .ilb > .kl {
+  min-width: 0;
+  white-space: normal;
+}
+.bd .pdb {
+  --slc: 200px;
+}
+
+/* A heading given an info tip sits in `.ilb.hlp` with it: the heading keeps the place and the type it had alone. */
+.bd .plc .plh > .ilb.hlp {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bd .plc .plh > .ilb.hlp > h2 {
+  font: var(--t-name);
+}
+.bd .adsh > .ilb.hlp {
+  margin-right: auto;
+}
+.bd .adsh > .ilb.hlp > h3 {
+  margin: 0;
+}
+
+/* A sheet's own cap: wide enough that an address or a key reads whole beside its label (it was 560px). */
+.bd .stf.stf {
+  max-width: 720px;
+}
+.bd .db .s10g :is(.ad, .lv, .num > li) > .stf > :is(h3, .stfb, .why) {
+  max-width: 720px;
+}
+.bd .pdr .stf.stf,
+.bd .sec.set > .stf.stf,
+.bd .db .s10g :is(.ad, .lv, .num > li) > .stf.stf {
+  max-width: none;
+}
+
+/* An info tip's mark is a 44px target wherever the pointer is a finger (an iPad's too, not only a phone's): a hit
+   area around it, so the mark itself and the row's layout stay as they are. */
+@media (pointer: coarse) {
+  .bd .scr .inf {
+    position: relative;
+  }
+  .bd .scr .inf::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}

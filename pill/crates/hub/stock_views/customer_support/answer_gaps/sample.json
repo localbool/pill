@@ -1,0 +1,421 @@
+{
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "Help center review, December",
+    "outcome": "Answers in every language"
+  },
+  "locales": [
+    "EN",
+    "DE",
+    "FR",
+    "JA"
+  ],
+  "rows": [
+    {
+      "id": "TOP-07",
+      "topic": "Reset two-factor on a new phone",
+      "product": "Accounts",
+      "version": "4.18",
+      "source": "KB-212",
+      "current": "r15",
+      "revised": "Dec 18",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 31,
+          "answer": "KB-212",
+          "base": "r15",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 9,
+          "answer": "KB-212-de",
+          "base": "r14",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 6,
+          "answer": "KB-212-fr",
+          "base": "r14",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 4,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 2",
+          "title": "Topic confirmed",
+          "detail": "38 cases mapped"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 18",
+          "title": "Source revised r14 to r15",
+          "detail": "New recovery-code step"
+        }
+      ]
+    },
+    {
+      "id": "TOP-03",
+      "topic": "Export more than 10,000 rows",
+      "product": "Reports",
+      "version": "4.18.2",
+      "source": "KB-188",
+      "current": "r9",
+      "revised": "Dec 19",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 22,
+          "answer": "KB-188",
+          "base": "r9",
+          "reviewed": false
+        },
+        {
+          "loc": "DE",
+          "cases": 5,
+          "answer": "KB-188-de",
+          "base": "r8",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 3,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        },
+        {
+          "loc": "JA",
+          "cases": 1,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 12",
+          "title": "Topic confirmed",
+          "detail": "Linked to ENG-1482"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 19",
+          "title": "Source revised r8 to r9",
+          "detail": "Drafted after the fix shipped"
+        }
+      ]
+    },
+    {
+      "id": "TOP-02",
+      "topic": "Sign in with single sign-on on Safari",
+      "product": "Accounts",
+      "version": "4.18",
+      "source": "KB-175",
+      "current": "r11",
+      "revised": "Nov 20",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 18,
+          "answer": "KB-175",
+          "base": "r11",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 3,
+          "answer": "KB-175-de",
+          "base": "r11",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 2,
+          "answer": "KB-175-fr",
+          "base": "r11",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 6,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 20",
+          "title": "Source revised r10 to r11",
+          "detail": "Safari 18 steps"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 14",
+          "title": "Japanese cases rising",
+          "detail": "6 since Dec 1"
+        }
+      ]
+    },
+    {
+      "id": "TOP-21",
+      "topic": "Move a payment to another invoice",
+      "product": "Billing",
+      "version": "4.18",
+      "source": "KB-270",
+      "current": "r2",
+      "revised": "Dec 10",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 7,
+          "answer": "KB-270",
+          "base": "r2",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 4,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        },
+        {
+          "loc": "FR",
+          "cases": 2,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        },
+        {
+          "loc": "JA",
+          "cases": 0,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 10",
+          "title": "Source published r2",
+          "detail": "Billing team review"
+        }
+      ]
+    },
+    {
+      "id": "TOP-15",
+      "topic": "Connect a shared room calendar",
+      "product": "Integrations",
+      "version": "4.18.1",
+      "source": "KB-251",
+      "current": "r3",
+      "revised": "Dec 13",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 9,
+          "answer": "KB-251",
+          "base": "r3",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 2,
+          "answer": "KB-251-de",
+          "base": "r3",
+          "reviewed": false
+        },
+        {
+          "loc": "FR",
+          "cases": 1,
+          "answer": "KB-251-fr",
+          "base": "r3",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 0,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 13",
+          "title": "Source revised r2 to r3",
+          "detail": "Recurring events fix"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 16",
+          "title": "German translation drafted",
+          "detail": "Waiting on review"
+        }
+      ]
+    },
+    {
+      "id": "TOP-19",
+      "topic": "Import users from a spreadsheet",
+      "product": "Imports",
+      "version": "4.18",
+      "source": "KB-263",
+      "current": "r4",
+      "revised": "Dec 20",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 12,
+          "answer": "KB-263",
+          "base": "r4",
+          "reviewed": false
+        },
+        {
+          "loc": "DE",
+          "cases": 3,
+          "answer": "KB-263-de",
+          "base": "r3",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 0,
+          "answer": "KB-263-fr",
+          "base": "r3",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 2,
+          "answer": "KB-263-ja",
+          "base": "r3",
+          "reviewed": true
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 20",
+          "title": "Source revised r3 to r4",
+          "detail": "5 MB limit added"
+        }
+      ]
+    },
+    {
+      "id": "TOP-11",
+      "topic": "Change the VAT rate on invoices",
+      "product": "Billing",
+      "version": "4.18.2",
+      "source": "KB-240",
+      "current": "r6",
+      "revised": "Dec 19",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 14,
+          "answer": "KB-240",
+          "base": "r6",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 11,
+          "answer": "KB-240-de",
+          "base": "r6",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 4,
+          "answer": "KB-240-fr",
+          "base": "r6",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 0,
+          "answer": null,
+          "base": null,
+          "reviewed": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 19",
+          "title": "Source revised r5 to r6",
+          "detail": "Rate change after ENG-1469"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 20",
+          "title": "Translations reviewed",
+          "detail": "DE, FR"
+        }
+      ]
+    },
+    {
+      "id": "TOP-08",
+      "topic": "Read chart labels in dark mode",
+      "product": "Reports",
+      "version": "4.18",
+      "source": "KB-199",
+      "current": "r5",
+      "revised": "Dec 5",
+      "cells": [
+        {
+          "loc": "EN",
+          "cases": 3,
+          "answer": "KB-199",
+          "base": "r5",
+          "reviewed": true
+        },
+        {
+          "loc": "DE",
+          "cases": 1,
+          "answer": "KB-199-de",
+          "base": "r5",
+          "reviewed": true
+        },
+        {
+          "loc": "FR",
+          "cases": 0,
+          "answer": "KB-199-fr",
+          "base": "r5",
+          "reviewed": true
+        },
+        {
+          "loc": "JA",
+          "cases": 0,
+          "answer": "KB-199-ja",
+          "base": "r5",
+          "reviewed": true
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 5",
+          "title": "Source revised r4 to r5",
+          "detail": "Fix shipped in 4.18.0"
+        }
+      ]
+    }
+  ]
+}

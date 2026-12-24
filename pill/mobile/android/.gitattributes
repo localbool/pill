@@ -1,0 +1,3 @@
+# Windows scripts keep CRLF in the checkout; the repository stores LF.
+*.bat text eol=crlf
+gradlew text eol=lf

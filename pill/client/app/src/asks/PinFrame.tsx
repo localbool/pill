@@ -1,0 +1,77 @@
+// The box a pinned file stands in, in an ask or a notice (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): in the column, or,
+// Expanded and in Compare, over the whole window. Over the window, what is behind it is inert (no tab stop, no press
+// reaches it) and Escape goes back to the column, through the file's close steps first (an Office save, R-5). A menu or a
+// dialog that is open takes Escape first.
+
+import { createEffect } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { TOAST_HOST } from "../kit/Toast";
+import { composing } from "../shell/inlineRename";
+
+/**
+ * What stays live beside a modal, as `Sheet` keeps it (`persistentElements`): the toasts, the app's announcer (with the
+ * regions drawn as its, `[data-announcer]`), and ui-sdk's own regions on the page's body (an inserted chip said).
+ */
+export const KEEP_LIVE = `${TOAST_HOST}, [data-announcer], [data-ui-sdk-announcer]`;
+
+/**
+ * Makes everything but `el` and what holds it inert, up to the page's body; returns the undo. What stays live
+ * (`KEEP_LIVE`) is never made inert: a sibling that holds one is gone into, and only the rest of it made inert.
+ */
+export function inertAround(el: HTMLElement): () => void {
+  const set: Element[] = [];
+  const shut = (sib: Element) => {
+    if (sib.hasAttribute("inert") || sib.tagName === "SCRIPT" || sib.tagName === "STYLE" || sib.matches(KEEP_LIVE)) return;
+    if (sib.querySelector(KEEP_LIVE)) {
+      for (const child of sib.children) shut(child);
+      return;
+    }
+    sib.setAttribute("inert", "");
+    set.push(sib);
+  };
+  let node: HTMLElement | null = el;
+  while (node && node !== document.body && node.parentElement) {
+    for (const sib of node.parentElement.children) if (sib !== node) shut(sib);
+    node = node.parentElement;
+  }
+  return () => {
+    for (const s of set) s.removeAttribute("inert");
+  };
+}
+
+export function PinFrame(props: { placement: string; onEscape: () => void; children: JSX.Element }): JSX.Element {
+  let box: HTMLDivElement | undefined;
+  const over = () => props.placement !== "panel" && props.placement !== "inline";
+  createEffect(over, (on) => {
+    if (!on || !box || typeof document === "undefined") return;
+    const undo = inertAround(box);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || composing(e)) return;
+      // Escape on a toast (or the announcer) beside the frame is the toast's, not the file's.
+      if (e.target instanceof Element && e.target.closest(KEEP_LIVE)) return;
+      // A menu or a dialog open over the file (or inside it) takes Escape first, a confirm's too; the frame's own dialog
+      // (the overlay it stands in) and anything gone inert behind it do not.
+      const OVER = '[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open]';
+      const frames = (el: Element) => el === box || el.contains(box ?? null);
+      for (const el of document.querySelectorAll(OVER)) {
+        if (el.closest("[inert]") || frames(el)) continue;
+        return;
+      }
+      // One that closed on this very key (its own handler ran first) still holds the key's target.
+      const at = e.target instanceof Element ? e.target.closest(OVER) : null;
+      if (at && !frames(at)) return;
+      e.preventDefault();
+      props.onEscape();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      undo();
+    };
+  });
+  return (
+    <div class="akp-file" data-placement={props.placement} ref={(el) => (box = el)}>
+      {props.children}
+    </div>
+  );
+}

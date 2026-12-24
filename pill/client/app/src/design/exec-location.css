@@ -1,0 +1,51 @@
+/* Where a thread, a discussion or a task runs (thread/ExecBadge.tsx): an outline mark and a few words in the time
+   weight, ink only, under the title or on a task's row. A long node name is cut short, never wraps or widens a header. */
+.exl{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;font:var(--t-time);color:var(--text-2);white-space:nowrap;vertical-align:middle}
+.exl>.ic{flex:none;width:14px;height:14px;stroke-width:1.6}
+.exl-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+/* The thread's header: its own line under the title, as wide as the title may be. */
+.thh .who .exw{display:flex;min-width:0;max-width:100%;margin:0}
+.thh .who .exw .exl{max-width:min(100%,40ch)}
+
+/* A task's row: under its second line, at the start edge of the words, as the part tag sits. */
+.ar .exl-c{grid-column:1;justify-self:start;max-width:min(100%,32ch);margin-top:2px}
+
+/* A task's panel: under who works on it, or as the value of its own field. */
+.fd .v2>.exl{justify-self:start;max-width:min(100%,40ch)}
+
+@media (max-width:600px){
+  .thh .who .exw .exl,.ar .exl-c,.fd .v2>.exl{max-width:100%}
+}
+
+/* A task's one-off target (Thread Mobility S3, outcome/Task.tsx): the badge in ink and in the type of the ledger's other
+   values, level with its label (the row gives the room round it), then a quiet "One-off" token drawn as the failovers'
+   count is (kit/model-picker.css `.u-mp-place-b`), on one line that wraps only between them. */
+.tkfd .v2.tk-target,.v2.tk-target{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:4px 8px;min-width:0;min-height:20px;padding-block:0}
+.v2.tk-target>*{flex:0 1 auto;min-width:0;justify-self:start;width:auto}
+.tk-target>.exl-once{gap:6px;color:var(--u-text,var(--text));font:var(--u-t-ui);max-width:min(100%,40ch)}
+.v2.tk-target>.tk-once{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 8%,transparent);color:color-mix(in srgb,var(--u-text) 25%,var(--u-text-2));font:500 11px/18px var(--u-sans);white-space:nowrap}
+
+/* An Agent-Managed server (ExecBadge.tsx `AgentManagedPill`): the cloud mark, the integration's name in the second
+   colour, the server's label, then the "Agent Managed" chip. Parts apart by the gap, never a character. Never a
+   control: no chevron, no press. Short of room the label gives way (never to nothing); the name and the chip stay
+   whole. */
+.exl-am{gap:6px}
+/* Never shrunk by the row: its own cap (wide enough for any built-in's name) is the only thing that cuts it. Short of
+   room the label gives way instead, never below 8ch; a phone's header leaves the name out (below). */
+.exl-am .exl-i{flex:none;min-width:0;max-width:24ch;overflow:hidden;text-overflow:ellipsis}
+.exl-am .exl-t{flex:0 1 auto;min-width:min(8ch,100%);color:var(--u-text)}
+.exl-b{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:500 11px/18px var(--u-sans)}
+
+/* Where a place picker would stand (a composer's bar): as tall as the model's chip beside it, outlined rather than
+   filled, so it reads as a fact and not a button. */
+.exl-chip{box-sizing:border-box;flex:0 1 auto;height:var(--u-tap);padding-inline:10px;border:1px solid var(--u-line);border-radius:var(--u-r-pill);font:var(--u-t-ui);color:var(--u-text-2);cursor:default}
+.exl-chip>.ic{width:16px;height:16px}
+/* The thread's header: the pill may use the whole line. */
+.thh .who .exw .exl-am{max-width:100%}
+@media (max-width:600px){
+  .exl-am .exl-i{max-width:10ch}
+  /* A phone's header says the server and the chip only (its name and title still say the integration, as does the
+     composer's pill): no empty part, no doubled gap. */
+  .thh .who .exw .exl-am .exl-i{display:none}
+}

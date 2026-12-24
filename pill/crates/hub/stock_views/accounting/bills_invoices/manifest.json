@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "accounting.bills_invoices",
+  "template_version": "1.0.0",
+  "niche": "accounting",
+  "title": "Bills & Invoices",
+  "icon": "inbox",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "open_items",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "accounting.payables_receivables",
+  "summary": "Owed and due aging lists per currency: credits, payments, disputes, missing proof, changed payment details and a ledger control."
+}

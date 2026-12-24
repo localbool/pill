@@ -1,0 +1,438 @@
+{
+ "as_of": "2026-12-20",
+ "scope": {
+  "name": "Gateway 2.14 release review",
+  "revision": "r7",
+  "pass": "Release 2.14",
+  "next_pass": "Release 2.15",
+  "updated": "2026-12-20T16:40:00Z"
+ },
+ "links": {
+  "discussion": "Gateway release triage",
+  "outcome": "Signed artifacts live"
+ },
+ "lenses": [
+  {
+   "key": "deps",
+   "label": "Dependency audit"
+  },
+  {
+   "key": "sast",
+   "label": "Static analysis"
+  },
+  {
+   "key": "image",
+   "label": "Image scan"
+  },
+  {
+   "key": "authz",
+   "label": "AuthZ review"
+  }
+ ],
+ "owners": [
+  "M. Chen",
+  "P. Nair",
+  "D. Park",
+  "T. Mansour",
+  "J. Reyes",
+  "E. Novak",
+  "A. Rivera",
+  "L. Fischer"
+ ],
+ "rows": [
+  {
+   "id": "COV-01",
+   "cells": {
+    "target": "gateway-api",
+    "team": "Edge",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "Verified",
+    "owner": "M. Chen",
+    "proof": "rcpt-sbom-77c1",
+    "observed": "2026-11-12",
+    "expires": "2026-12-12",
+    "attempt": "2 of 3",
+    "task_title": "Renew SBOM receipt",
+    "task_state": "In progress",
+    "finding_id": "FND-014",
+    "finding_title": "OpenSSL X.509 name-constraint bypass"
+   }
+  },
+  {
+   "id": "COV-02",
+   "cells": {
+    "target": "gateway-api",
+    "team": "Edge",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Verified",
+    "owner": "M. Chen",
+    "proof": "rcpt-sarif-4c9e",
+    "observed": "2026-12-18",
+    "expires": "2027-01-17"
+   }
+  },
+  {
+   "id": "COV-03",
+   "cells": {
+    "target": "gateway-api",
+    "team": "Edge",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "Verified",
+    "owner": "D. Park",
+    "proof": "rcpt-trivy-8a1f",
+    "observed": "2026-12-19",
+    "expires": "2027-01-18"
+   }
+  },
+  {
+   "id": "COV-04",
+   "cells": {
+    "target": "gateway-api",
+    "team": "Edge",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Pending",
+    "owner": "P. Nair",
+    "proof": "rcpt-authz-21d0",
+    "observed": "2026-12-20",
+    "expires": "2027-01-19",
+    "attempt": "1 of 3"
+   }
+  },
+  {
+   "id": "COV-05",
+   "cells": {
+    "target": "orders-svc",
+    "team": "Payments",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "Verified",
+    "owner": "P. Nair",
+    "proof": "rcpt-sbom-5b02",
+    "observed": "2026-12-17",
+    "expires": "2027-01-16"
+   }
+  },
+  {
+   "id": "COV-06",
+   "cells": {
+    "target": "orders-svc",
+    "team": "Payments",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Gap",
+    "owner": "M. Chen",
+    "proof": null,
+    "observed": null,
+    "expires": null,
+    "attempt": "1 of 3",
+    "finding_id": "FND-013",
+    "finding_title": "SQL built from a request parameter"
+   }
+  },
+  {
+   "id": "COV-07",
+   "cells": {
+    "target": "orders-svc",
+    "team": "Payments",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "Verified",
+    "owner": "D. Park",
+    "proof": "rcpt-trivy-90ae",
+    "observed": "2026-12-19",
+    "expires": "2027-01-18"
+   }
+  },
+  {
+   "id": "COV-08",
+   "cells": {
+    "target": "orders-svc",
+    "team": "Payments",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Verified",
+    "owner": "P. Nair",
+    "proof": "rcpt-authz-0f3b",
+    "observed": "2026-12-16",
+    "expires": "2027-01-15"
+   }
+  },
+  {
+   "id": "COV-09",
+   "cells": {
+    "target": "billing-xml",
+    "team": "Payments",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "Verified",
+    "owner": "T. Mansour",
+    "proof": "rcpt-sbom-c418",
+    "observed": "2026-12-17",
+    "expires": "2027-01-16"
+   }
+  },
+  {
+   "id": "COV-10",
+   "cells": {
+    "target": "billing-xml",
+    "team": "Payments",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Verified",
+    "owner": "E. Novak",
+    "proof": "rcpt-sarif-7d21",
+    "observed": "2026-12-18",
+    "expires": "2027-01-17"
+   }
+  },
+  {
+   "id": "COV-11",
+   "cells": {
+    "target": "billing-xml",
+    "team": "Payments",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "N/A",
+    "owner": null,
+    "proof": null,
+    "reason": "Library, ships no image"
+   }
+  },
+  {
+   "id": "COV-12",
+   "cells": {
+    "target": "billing-xml",
+    "team": "Payments",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Deferred",
+    "owner": "T. Mansour",
+    "proof": null,
+    "deferred_to": "Release 2.15",
+    "task_title": "AuthZ review of invoice export",
+    "task_state": "Open"
+   }
+  },
+  {
+   "id": "COV-13",
+   "cells": {
+    "target": "ingest-worker",
+    "team": "Ingest",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "Verified",
+    "owner": "E. Novak",
+    "proof": "rcpt-sbom-e7a9",
+    "observed": "2026-12-18",
+    "expires": "2027-01-17"
+   }
+  },
+  {
+   "id": "COV-14",
+   "cells": {
+    "target": "ingest-worker",
+    "team": "Ingest",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Gap",
+    "owner": "E. Novak",
+    "proof": null,
+    "observed": null,
+    "expires": null,
+    "attempt": "1 of 3",
+    "finding_id": "FND-007",
+    "finding_title": "Path traversal in archive extract"
+   }
+  },
+  {
+   "id": "COV-15",
+   "cells": {
+    "target": "ingest-worker",
+    "team": "Ingest",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "Verified",
+    "owner": "D. Park",
+    "proof": "rcpt-trivy-3c55",
+    "observed": "2026-12-19",
+    "expires": "2027-01-18"
+   }
+  },
+  {
+   "id": "COV-16",
+   "cells": {
+    "target": "ingest-worker",
+    "team": "Ingest",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Verified",
+    "owner": "E. Novak",
+    "proof": "rcpt-authz-6a12",
+    "observed": "2026-12-15",
+    "expires": "2027-01-14"
+   }
+  },
+  {
+   "id": "COV-17",
+   "cells": {
+    "target": "web-console",
+    "team": "Front office",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "Gap",
+    "owner": "L. Fischer",
+    "proof": null,
+    "observed": null,
+    "expires": null,
+    "attempt": "0 of 3"
+   }
+  },
+  {
+   "id": "COV-18",
+   "cells": {
+    "target": "web-console",
+    "team": "Front office",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Verified",
+    "owner": "L. Fischer",
+    "proof": "rcpt-sarif-b830",
+    "observed": "2026-12-18",
+    "expires": "2027-01-17"
+   }
+  },
+  {
+   "id": "COV-19",
+   "cells": {
+    "target": "web-console",
+    "team": "Front office",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "Verified",
+    "owner": "D. Park",
+    "proof": "rcpt-trivy-41f7",
+    "observed": "2026-12-19",
+    "expires": "2027-01-18"
+   }
+  },
+  {
+   "id": "COV-20",
+   "cells": {
+    "target": "web-console",
+    "team": "Front office",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Deferred",
+    "owner": "A. Rivera",
+    "proof": null,
+    "deferred_to": "Release 2.15"
+   }
+  },
+  {
+   "id": "COV-21",
+   "cells": {
+    "target": "edge-tls",
+    "team": "Edge",
+    "lens": "deps",
+    "lens_label": "Dependency audit",
+    "state": "N/A",
+    "owner": null,
+    "proof": null,
+    "reason": "Configuration only"
+   }
+  },
+  {
+   "id": "COV-22",
+   "cells": {
+    "target": "edge-tls",
+    "team": "Edge",
+    "lens": "sast",
+    "lens_label": "Static analysis",
+    "state": "Verified",
+    "owner": "A. Rivera",
+    "proof": "rcpt-conf-12e4",
+    "observed": "2026-12-18",
+    "expires": "2027-01-17"
+   }
+  },
+  {
+   "id": "COV-23",
+   "cells": {
+    "target": "edge-tls",
+    "team": "Edge",
+    "lens": "image",
+    "lens_label": "Image scan",
+    "state": "N/A",
+    "owner": null,
+    "proof": null,
+    "reason": "Configuration only"
+   }
+  },
+  {
+   "id": "COV-24",
+   "cells": {
+    "target": "edge-tls",
+    "team": "Edge",
+    "lens": "authz",
+    "lens_label": "AuthZ review",
+    "state": "Verified",
+    "owner": "A. Rivera",
+    "proof": "rcpt-authz-9e60",
+    "observed": "2026-12-16",
+    "expires": "2027-01-15"
+   }
+  }
+ ],
+ "history": {
+  "COV-01": [
+   {
+    "id": "h1",
+    "at": "2026-11-12T10:02:00Z",
+    "title": "Receipt rcpt-sbom-77c1 verified",
+    "detail": "Trivy 0.56 · 30-day window"
+   },
+   {
+    "id": "h2",
+    "at": "2026-12-12T00:00:00Z",
+    "title": "Receipt expired",
+    "detail": "Release 2.14 needs fresh proof"
+   },
+   {
+    "id": "h3",
+    "at": "2026-12-18T09:21:00Z",
+    "title": "Linked to FND-014",
+    "detail": "openssl 3.0.13"
+   },
+   {
+    "id": "h4",
+    "at": "2026-12-19T14:02:00Z",
+    "title": "Task opened: Renew SBOM receipt",
+    "detail": "M. Chen"
+   }
+  ],
+  "COV-12": [
+   {
+    "id": "h1",
+    "at": "2026-12-09T11:30:00Z",
+    "title": "Assigned to E. Novak",
+    "detail": "Release 2.14"
+   },
+   {
+    "id": "h2",
+    "at": "2026-12-19T16:05:00Z",
+    "title": "Reassigned to T. Mansour",
+    "detail": "E. Novak on the ingest fix"
+   },
+   {
+    "id": "h3",
+    "at": "2026-12-19T16:08:00Z",
+    "title": "Deferred to Release 2.15",
+    "detail": "Approved in Inbox"
+   }
+  ]
+ }
+}

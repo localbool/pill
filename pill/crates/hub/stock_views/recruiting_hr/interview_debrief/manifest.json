@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "recruiting_hr.interview_debrief",
+  "template_version": "1.0.0",
+  "niche": "recruiting_hr",
+  "title": "Interview Debrief",
+  "icon": "file-text",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "observations",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "recruiting_hr.interview_debrief",
+  "summary": "One application's released observations compared criterion by criterion, never averaged, with gaps turned into follow-up questions."
+}

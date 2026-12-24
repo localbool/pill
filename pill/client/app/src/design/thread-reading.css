@@ -1,0 +1,43 @@
+/* Reading a conversation: an agent's words flat on the ground, and whole. Tone steps and room set things
+   apart, never a box: a table is its rows' hairlines, code a flat panel. Loaded with the words' renderer (md/Words.tsx),
+   after the boards and structured-content.css, whose selectors these outweigh by the frame's class. A thread's turns
+   only (`.th .msgs`): the wiki, a notice, an ask's own screen, a deliverable and a page beside the thread keep their own
+   sheets, as Words.tsx marks figures and folds code only there too. */
+
+/* ---- Tables: no box. The heading stands on the words' own edge, a hairline under it and between rows. ---- */
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw{border:0;border-radius:0;background:none}
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"],[data-markdown="td"]){padding:9px 12px;border-bottom-color:var(--u-rule)}
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw [data-markdown="th"]{padding-block:4px 8px;background:none}
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"],[data-markdown="td"]):first-child{padding-inline-start:0}
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"],[data-markdown="td"]):last-child{padding-inline-end:0}
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw [data-fig]{text-align:end;font-variant-numeric:tabular-nums}
+/* Wider than the pane, it scrolls: its end fades, so what is past it is seen to be there. */
+.bd .th .msgs .pz-w[data-markdown="root"] .pz-tw[tabindex="0"]{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}
+[dir="rtl"] .bd .th .msgs .pz-w[data-markdown="root"] .pz-tw[tabindex="0"]{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 32px),transparent)}
+
+/* ---- Code: a flat panel, whole. Show all is a pill, as every control is. ---- */
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]{border:0;border-radius:var(--u-r-panel)}
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"][data-cut]>pre{overflow-y:hidden;padding-block-end:0;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 56px),transparent)}
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"][data-whole]>pre{max-height:none}
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more{display:block;box-sizing:border-box;width:calc(100% - 8px);min-height:max(36px,var(--u-tap));margin:0 4px 4px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);text-align:start;cursor:pointer}
+@media (hover:hover){.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more:hover{background:var(--u-control);color:var(--u-text)}}
+
+/* ---- One right edge for what is wide. ---- */
+/* An ask in a thread is as wide as the composer under it and the helpers' cards beside it, never a narrower card. */
+.bd .app .th .msgs .ask,.bd .app .th .msgs .th-ask{max-width:100%}
+
+/* ---- The way back to the latest. A band there only because the reader scrolled away is laid over the thread's foot
+   (thread-unified.css `.desk-band.over`: its row's ground, the pane never resized). On a wide pane, a band that holds
+   the button alone floats it instead in the empty gutter beside the composer, with no ground behind it (none of the
+   overlay's edges or fill), on a tone that shows on the page and on a panel alike, Dark and Light. The band keeps the
+   overlay's height (the thread's scroll padding is that height), its button at its foot. A narrow pane (a
+   tablet upright, a phone) has no gutter: there the overlay is as main draws it. A band that says something (who
+   works, what failed) is the overlay's too. ---- */
+.th>.desk[data-wide]>.desk-band.over:not(:has(>:is(.desk-st,.desk-own))){z-index:2;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap));align-items:flex-end;background:none;pointer-events:none}
+.th>.desk[data-wide]>.desk-band.over:not(:has(>:is(.desk-st,.desk-own)))>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
+@keyframes desk-dn{from{opacity:0;translate:0 6px}}
+/* The words pass under the composer's edge, never cut across a line: a fade just above the Desk, under any band laid
+   there (it paints first, at the Desk's own level), never over the band's words or its button. Not while a Terminal is
+   open: the Terminal stands right above the Desk and its foot is read whole. */
+.th:not(.home-th,.fresh):not(:has(>.term))>.desk::before{content:"";position:absolute;z-index:0;inset:auto 0 100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none}
+@media (prefers-reduced-motion:reduce){.th>.desk>.desk-band>.desk-dn{animation:none}}

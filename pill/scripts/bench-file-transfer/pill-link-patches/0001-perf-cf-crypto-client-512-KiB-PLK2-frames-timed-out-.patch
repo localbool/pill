@@ -1,0 +1,1801 @@
+From e2d6bdb54bc7acdcef7ebdc06ea5c893603899f8 Mon Sep 17 00:00:00 2001
+From: Abdullah1738 <12951142+Abdullah1738@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:24:46 +0000
+Subject: [PATCH] perf(cf,crypto,client): 512 KiB PLK2 frames, timed-out hub DO
+ reset & per-hub fair use
+
+- A hub that timed out (auth, liveness probe, or not reading for the
+  write timeout) is sent no bye. With no other peer left the object
+  re-arms its alarm, syncs storage and resets at once
+  (ctx.abort(reason, { retryAlarm: false })), dropping the stuck
+  WebSocket write that kept it billed for 8-15 min. A healthy hub, or one
+  still within its auth time, keeps the object. Known residuals (a
+  healthy peer keeps the object): a 4013 takeover's old socket and a
+  4008 device while its hub is online. flushIfIdle after webSocketClose,
+  webSocketError and alarm; no stray flush backstop once nothing is
+  marked.
+- PLK2 fragments up to 512 KiB (MAX_FRAGMENT_V2), MAX_FRAME 512 KiB + 64,
+  Open window 2 MiB (two sealed 512 KiB frames must fit it), welcome
+  window and stream windows 8 MiB, growth 12 MiB, 8 MiB per-stream queue.
+  Older relays (256 KiB + 64, 1 MiB Open window) still get 256 KiB, and
+  version 1 relays 16 KiB. Held budgets 28 + 12 + 8 = 48 MiB of the
+  128 MiB isolate (workerd#8477): 8 downloads in full flight, 5 uploaders.
+- Pump: bytes draining mid-frame are progress (stall clock and fastest
+  beat), and new bytes in flight bring a backed-off beat forward.
+  Hub -> device data is sent as a view of the hub's message, uncopied.
+- Fair use: a lazily refilled per-hub byte bucket (2 GiB burst,
+  100 MiB/s; PILL_LINK_HUB_BYTES_BURST / _PER_SEC), no timer; a frame past
+  it closes its stream 4029 "hub transfer rate limit". README: billing
+  alert thresholds.
+---
+ cf/README.md             |  76 ++++++++--
+ cf/package.json          |   2 +-
+ cf/src/hub_relay.ts      | 293 +++++++++++++++++++++++++++++++-----
+ cf/test/buffered.test.ts |   9 +-
+ cf/test/config.test.ts   |  45 +++++-
+ cf/test/dead.test.ts     | 313 +++++++++++++++++++++++++++++++++++++++
+ cf/test/held.test.ts     |  80 ++++++++--
+ cf/test/hot_path.test.ts | 237 +++++++++++++++++++++++++++++
+ cf/test/live.test.ts     |  45 +++---
+ cf/test/window.test.ts   |  32 ++--
+ crates/client/src/hub.rs |  15 +-
+ crates/crypto/src/lib.rs |   5 +-
+ docs/protocol.md         |  13 +-
+ 13 files changed, 1048 insertions(+), 117 deletions(-)
+ create mode 100644 cf/test/dead.test.ts
+ create mode 100644 cf/test/hot_path.test.ts
+
+diff --git a/cf/README.md b/cf/README.md
+index 3311065..8ed39c7 100644
+--- a/cf/README.md
++++ b/cf/README.md
+@@ -61,16 +61,73 @@ An authenticated hub with idle tunnels lets its object hibernate, and nothing wa
+   The pump runs only while bytes are in flight: unsent in a socket's buffer (`bufferedAmount`), or
+   waiting for the hub's credit; credit for what drained at once goes back with the frame itself.
+   Its beat backs off to 64 ms at most, so its timer (which keeps the object from hibernating, and
+-  so billed) outlives the last bytes' drain by at most that.
++  so billed) outlives the last bytes' drain by at most that. Bytes leaving a socket mid-frame count
++  as progress, so it stays at its fastest beat (5 ms) while a large frame drains, and new bytes in
++  flight bring a backed-off beat forward.
++- **A hub that times out, with no other peer, costs nothing after it.** A `bye` or close queued on
++  a black-holed socket keeps the object's WebSocket pump awake (and billed, 60 s a minute) until
++  TCP gives up on it, 8 to 15 minutes later (`workerd#8243`; `setHibernatableWebSocketEventTimeout`
++  does not bound it). So a hub that timed out (no answer to its challenge, no answer to a liveness
++  probe, or not reading its socket for the write timeout) is sent no `bye`. Once no peer is left
++  (no hub socket still authenticating or authenticated, no open tunnel), the object sets its alarm
++  to what is still due, makes that durable (`storage.sync()`), and resets at once with
++  `ctx.abort(reason, { retryAlarm: false })`, which drops the stuck write. A healthy hub or a hub
++  still within its auth time keeps the object (and the dead socket is left to the runtime).
++  Tunnels of a hub that timed out may see an abnormal close (1006) instead of 4012 when the reset
++  beats their close frame; they reconnect as for any lost connection and see 4004 until the hub is
++  back.
++- **Known residuals (a healthy peer keeps the object, so it is not reset):**
++  - a hub replaced by its own reconnect (4013): its old socket, often the one that died, still
++    gets its `bye` and close;
++  - a device that stops reading while its hub is online (4008): what was already written to it
++    stays queued on its socket.
++
++  Either can keep the object awake until TCP gives up on that socket. How often they happen in
++  production is being measured (the 24 h billing audit) before a fix is chosen.
+ 
+ So the bill is requests and messages actually relayed, not connected time.
+ 
++### Fair use and memory
++
++- **Per-hub byte bucket.** The data a hub's tunnels carry, both ways together, is bounded by a
++  lazily refilled token bucket in the object's memory: 2 GiB at once, then 100 MiB/s
++  (`PILL_LINK_HUB_BYTES_BURST`, `PILL_LINK_HUB_BYTES_PER_SEC`; 0 or unset keeps these defaults).
++  It refills only when bytes are taken, with no timer or alarm, so idle hubs still cost nothing;
++  a hibernation starts it full again. A frame past it closes only its own stream, 4029 "hub
++  transfer rate limit"; the hub and its other tunnels carry on. Normal transfers never reach it.
++- **Memory ceiling.** Bytes written to a socket and not yet sent count toward the object's
++  128 MiB isolate (`workerd#8477`), so the three budgets stay within 48 MiB together: hub data not
++  yet drained to devices 28 MiB, device data waiting for the hub 12 MiB, the hub socket's unsent
++  bytes 8 MiB (48 MiB).
++- **Concurrency.** Hub → device: 8 streams downloading at once in full flight (two of them grown to
++  8 MiB, the rest at their 2 MiB Open window), or 14 that have not grown, before the next frame is
++  refused (4029 "relay buffer full"). Device → hub: what the hub has credited goes on into its
++  socket (8 MiB unsent at most), and 12 MiB more waits here: 5 lines uploading 512 KiB pieces with
++  3.5 MiB each unanswered fit, toward a hub that has stopped reading. Past it, the stream holding
++  the most is closed (4029).
++
++### Billing alerts (recommended for a hosted relay)
++
++Set these in the Cloudflare dashboard (Notifications → Usage-based billing) on the account that
++runs the relay, scaled to its number of hubs:
++
++| Metric | Alert at | Why |
++| --- | --- | --- |
++| Durable Objects duration (GB-s, daily) | 2× the trailing 7-day daily mean, and an absolute floor of 50,000 GB-s/day | A stuck object (a dead socket's pump, a pump that never stops) bills 60 s a minute; idle hubs bill nothing |
++| Durable Objects requests (daily; incoming WebSocket messages count 1 per 20) | 2× the 7-day mean | Traffic surges or a looping client; 512 KiB frames halve messages per byte |
++| Workers requests (daily) | 2× the 7-day mean | Connect or tunnel storms past the rate limiting bindings |
++| Monthly spend (Billing → Budget alerts) | 50 %, 80 % and 100 % of the month's budget | A backstop for everything above |
++
++Duration is what an idle relay must never accrue: a daily DO duration well above what the day's
++transfers explain points at objects kept awake without traffic.
++
+ ## Differences from the Rust relay
+ 
+ The wire protocol and close codes are the Rust relay's. Its limits are larger (protocol v1 lets a relay announce
+-its own): `max_frame` 256 KiB + 64 (17 KiB on the Rust relay), so hubs that read it may agree 256 KiB fragments
+-with their devices (`PLK2`, docs/protocol.md), and a 4 MiB `window`, so one stream can keep a long leg full. What a
+-Worker cannot do, or need not:
++its own): `max_frame` 512 KiB + 64 (17 KiB on the Rust relay), so hubs that read it may agree 512 KiB fragments
++with their devices (`PLK2`, docs/protocol.md; hubs and devices that top out at 256 KiB agree 256 KiB, and `PLK1`
++peers keep 16 KiB), and an 8 MiB `window`, so one stream can keep a long leg full. What a Worker cannot do, or need
++not:
+ 
+ | | Rust relay | Cloudflare relay |
+ | --- | --- | --- |
+@@ -78,11 +135,11 @@ Worker cannot do, or need not:
+ | Relay → hub pings | binary `Ping` every 20 s, drops a silent hub after 60 s (4014) | none while idle; a hub's RFC 6455 pings are answered by the edge. A hub quiet for a ping interval gets one `Ping` frame when a tunnel opens or its status is asked, and 10 s to answer (else 4014, tunnels 4012) |
+ | Device pings | WebSocket pings every 20 s; answered pings count as activity | none sent; text `ping` → `pong` at the edge; RFC 6455 pings answered by the edge |
+ | Idle tunnels | closed after 300 s with no traffic (4008) | kept; a dead peer is noticed when the edge closes its socket |
+-| Window toward devices | the `window` of `welcome`, fixed | the Open frame's 1 MiB, grown fourfold at the first grant to 4 MiB, while every stream's growth together stays within 8 MiB per hub (a hub adds any Window credit it gets to its own; only data past the grown window ends a stream, 4000) |
+-| Device data without credit | held back over TCP | waits in memory: 4 MiB per stream and 12 MiB per hub, else 4029 "relay buffer full". A full hub budget closes the stream holding the most (the sender itself when no other holds strictly more than it would), so one flooding device cannot keep others from queueing. Nothing of it sent on for 300 s → 4008 "the hub is not reading" |
+-| Hub data not yet drained to devices | held back over TCP | its own budget of 24 MiB per hub (16 Open windows and all the growth; each stream's window already bounds it), else that stream 4029 "relay buffer full". Device data never counts against it, so devices flooding the hub cannot end the hub's streams to anyone else |
++| Window toward devices | the `window` of `welcome`, fixed | the Open frame's 2 MiB (two 512 KiB frames: a hub agrees a fragment only when two of its sealed frames fit), grown fourfold at the first grant to 8 MiB, while every stream's growth together stays within 12 MiB per hub (a hub adds any Window credit it gets to its own; only data past the grown window ends a stream, 4000) |
++| Device data without credit | held back over TCP | waits in memory: 8 MiB per stream and 12 MiB per hub, else 4029 "relay buffer full". A full hub budget closes the stream holding the most (the sender itself when no other holds strictly more than it would), so one flooding device cannot keep others from queueing. Nothing of it sent on for 300 s → 4008 "the hub is not reading" |
++| Hub data not yet drained to devices | held back over TCP | its own budget of 28 MiB per hub (8 streams in full flight: 6 Open windows and two grown to 8 MiB; each stream's window already bounds it), else that stream 4029 "relay buffer full". Device data never counts against it, so devices flooding the hub cannot end the hub's streams to anyone else |
+ | Hub → device credit | handed back when the write to the device completes; device not reading 20 s → 4008 | handed back as the bytes drain from the device socket (`bufferedAmount`), checked as each hub frame is forwarded and by the pump only while some have not drained, coalesced per quarter window; nothing drained for 20 s → 4008 "the device is not reading". A `bufferedAmount` the relay cannot read (not a finite number ≥ 0, or a throwing getter) counts as nothing drained: 4008 "the relay cannot read the device socket's buffer" |
+-| Hub not reading | write timeout 20 s → 4014 | device data waits while the hub socket has 4 MiB unsent; nothing drained for 20 s → 4014 "the hub is not reading". A `bufferedAmount` the relay cannot read counts as full, and a count becoming readable again is not progress: 4014 "the relay cannot read the hub socket's buffer" |
++| Hub not reading | write timeout 20 s → 4014 | device data waits while the hub socket has 8 MiB unsent; nothing drained for 20 s → 4014 "the hub is not reading", with no `bye` (it would only queue behind what the hub never took). A `bufferedAmount` the relay cannot read counts as full, and a count becoming readable again is not progress: 4014 "the relay cannot read the hub socket's buffer" |
+ | Device message larger than `max_frame` | refused at its frame header (1009) | the runtime reads the whole message first (up to 32 MiB), then 1009 |
+ | Per-address limits | in process | Workers rate limiting bindings (`wrangler.toml`), a minute's allowance each, keyed like the Rust relay's rates (IPv4 address or IPv6 /64): hub connects (`HUB_CONNECT_LIMITER`, 30), tunnel opens (`TUNNEL_LIMITER`, 120), status (`STATUS_LIMITER`, 60) and pairing links (`PAIR_LIMITER`, 60; 429 "too many pairing requests", checked before the id, the metrics point and the redirect). They **fail open** on purpose: with a binding unset, or a call to it throwing (Rate Limiting unavailable), the request goes through. They are a first line against floods, not a security boundary: every path behind them is bounded on its own, and a Rate Limiting outage must not take pairing, status and tunnels down with it. Per hub, in the object: takeovers (persisted), stream opens, the stream caps, pings |
+ | Open tunnels per hub | 256 streams per hub (`max_streams_per_hub`). Per address the cap is **relay-wide**, across every hub: `max_tunnels_per_ip` 128 per IPv4 address or IPv6 /64 (256 per /56, 512 per /48), refused at the upgrade with HTTP 429 "too many open tunnels from this address" (`crates/server/src/tunnel.rs`). It never evicts an open tunnel | Per hub (each hub is its own object; nothing is relay-wide): 256 streams per hub (`maxStreams`), and per address 32 per IPv4 address or IPv6 /64, 64 per /56 and 128 per /48 (never above `maxStreams`; IPv4-mapped IPv6 counts as its IPv4 address). Refusals are 4029 on an accepted socket, not HTTP 429. Below the hub's cap, a caller past its share gets 4029 "too many streams to this hub from this address". **At** the hub's cap a caller past its share gets 4029 "too many streams to this hub" and evicts nothing. Otherwise, at the cap, the hub **evicts**: the oldest tunnel of the most crowded group (an IPv4 address or IPv6 /48) is closed with 4029 "evicted: hub at stream limit" (the hub gets `Close`) to admit a caller from a group holding strictly fewer; when no group holds more than the caller's, the caller gets 4029 "too many streams to this hub". The eviction is decided before any rate is spent and done only once the caller's address and hub open rates let it in |
+@@ -124,7 +181,8 @@ object with no active time between connecting and the next message (Cloudflare's
+ Tuning (all optional; defaults are the Rust relay's): `PILL_LINK_PING_INTERVAL_MS` (20000),
+ `PILL_LINK_IDLE_TIMEOUT_MS` (300000), `PILL_LINK_WRITE_TIMEOUT_MS` (20000), `PILL_LINK_MAX_STREAMS`
+ (256). `wrangler.toml` sets none of them, and `test/config.test.ts` checks that it doesn't.
+-`wrangler.test.toml` sets short ones for the live tests.
++`wrangler.test.toml` sets short ones for the live tests. Fair use: `PILL_LINK_HUB_BYTES_BURST`
++(2 GiB) and `PILL_LINK_HUB_BYTES_PER_SEC` (100 MiB/s), set in no wrangler file.
+ 
+ ## Metrics
+ 
+diff --git a/cf/package.json b/cf/package.json
+index 29e5d5a..1a0ec17 100644
+--- a/cf/package.json
++++ b/cf/package.json
+@@ -9,7 +9,7 @@
+     "node": ">=22.18"
+   },
+   "scripts": {
+-    "test": "node --experimental-strip-types --no-warnings --test test/frame.test.ts test/auth.test.ts test/http.test.ts test/buffered.test.ts test/config.test.ts test/deploy.test.ts test/probe.test.ts test/address.test.ts test/pending.test.ts test/metrics.test.ts test/streams.test.ts test/held.test.ts test/window.test.ts test/index.test.ts test/push.test.ts test/well_known.test.ts",
++    "test": "node --experimental-strip-types --no-warnings --test test/frame.test.ts test/auth.test.ts test/http.test.ts test/buffered.test.ts test/config.test.ts test/deploy.test.ts test/probe.test.ts test/address.test.ts test/pending.test.ts test/metrics.test.ts test/streams.test.ts test/held.test.ts test/window.test.ts test/index.test.ts test/push.test.ts test/well_known.test.ts test/dead.test.ts test/hot_path.test.ts",
+     "typecheck": "tsc -p . && tsc -p tsconfig.test.json",
+     "dev": "wrangler dev",
+     "build": "wrangler deploy --dry-run --outdir dist",
+diff --git a/cf/src/hub_relay.ts b/cf/src/hub_relay.ts
+index 27225b0..88df0a9 100644
+--- a/cf/src/hub_relay.ts
++++ b/cf/src/hub_relay.ts
+@@ -62,6 +62,9 @@ export interface Env {
+   PILL_LINK_IDLE_TIMEOUT_MS?: string;
+   PILL_LINK_WRITE_TIMEOUT_MS?: string;
+   PILL_LINK_MAX_STREAMS?: string;
++  /** Optional fair-use bound on the bytes one hub moves (both ways): its burst, and its sustained rate per second. */
++  PILL_LINK_HUB_BYTES_BURST?: string;
++  PILL_LINK_HUB_BYTES_PER_SEC?: string;
+   /** Optional per-address limits (Workers rate limiting bindings). */
+   HUB_CONNECT_LIMITER?: RateLimit;
+   TUNNEL_LIMITER?: RateLimit;
+@@ -93,33 +96,37 @@ export const CODE = {
+ } as const;
+ 
+ /**
+- * The largest Data payload: a 256 KiB fragment sealed end to end (`PLK2`, docs/protocol.md), with room to spare, far
+- * under Cloudflare's 1 MiB WebSocket message. Peers on `PLK1` still send 16 KiB fragments: a larger limit only lets
+- * hubs that read it from `welcome` agree larger ones with their devices.
++ * The largest Data payload: a 512 KiB fragment sealed end to end (`PLK2`, docs/protocol.md), with room to spare, under
++ * Cloudflare's 1 MiB WebSocket message. Twice Phase 2's 256 KiB: half the billed incoming messages per byte. Peers on
++ * `PLK1` still send 16 KiB fragments, and hubs or devices that top out at 256 KiB still agree 256 KiB: a larger limit
++ * only lets hubs that read it from `welcome` agree larger ones with their devices.
+  */
+-export const MAX_FRAME = 256 * 1024 + 64;
++export const MAX_FRAME = 512 * 1024 + 64;
+ /**
+  * Credit per stream toward the hub (device → hub): what the relay may forward unacknowledged, as `welcome` announces.
+- * Enough to keep a 160 ms leg full at ~25 MB/s. It costs this object nothing held: what it forwards waits in the hub
++ * Enough to keep a 160 ms leg full at ~50 MB/s. It costs this object nothing held: what it forwards waits in the hub
+  * socket (bounded by MAX_HUB_BUFFERED), not here.
+  */
+-export const WINDOW = 4 * 1024 * 1024;
++export const WINDOW = 8 * 1024 * 1024;
+ /**
+- * The hub's credit toward a device when a stream opens (the Open frame's window). Room for two of the largest frames
+- * (`MAX_FRAME`), so a hub on 256 KiB fragments never waits on a single frame's credit.
++ * The hub's credit toward a device when a stream opens (the Open frame's window). Room for two of the largest frames:
++ * a hub agrees a fragment only when two of its sealed frames fit this window (`relay_fragment` in
++ * crates/client/src/hub.rs: 2 × 524,433 > 1 MiB), so 512 KiB fragments need 2 MiB here.
+  */
+-export const OPEN_WINDOW = 1024 * 1024;
++export const OPEN_WINDOW = 2 * 1024 * 1024;
+ /**
+  * The most a stream's hub → device window grows to while bytes drain to its device: each grant handed back quadruples
+- * it (1 → 4 MiB), within WINDOW_GROWTH per hub. A hub takes Window credit past its Open window (it only caps its sum).
++ * it at most (2 → 8 MiB), within WINDOW_GROWTH per hub. A hub takes Window credit past its Open window (it only caps
++ * its sum).
+  */
+-export const MAX_STREAM_WINDOW = 4 * 1024 * 1024;
++export const MAX_STREAM_WINDOW = 8 * 1024 * 1024;
+ /**
+- * What the streams that move bytes may have grown past OPEN_WINDOW, together, per hub. A stream that has sent its device
+- * nothing for STREAM_IDLE_MS gives its growth back to it, and its window shrinks back to OPEN_WINDOW as its next grants
+- * withhold the excess (the hub may still hold that credit: what it sends with it is still taken).
++ * What the streams that move bytes may have grown past OPEN_WINDOW, together, per hub (two streams in full). A stream
++ * that has sent its device nothing for STREAM_IDLE_MS gives its growth back to it, and its window shrinks back to
++ * OPEN_WINDOW as its next grants withhold the excess (the hub may still hold that credit: what it sends with it is
++ * still taken).
+  */
+-export const WINDOW_GROWTH = 8 * 1024 * 1024;
++export const WINDOW_GROWTH = 12 * 1024 * 1024;
+ /** How long a stream may send its device nothing before its window's growth goes back to the hub's budget. */
+ export const STREAM_IDLE_MS = 10_000;
+ 
+@@ -129,8 +136,18 @@ export interface Config {
+   idleTimeoutMs: number;
+   writeTimeoutMs: number;
+   maxStreams: number;
++  /** Fair use: the bytes one hub may move at once, and per second after (both ways, data payloads). */
++  hubBytesBurst: number;
++  hubBytesPerSec: number;
+ }
+ 
++/**
++ * Fair-use defaults, far past any real transfer (a 2 GiB file at line speed never waits): they bound only abuse of a
++ * hosted relay. 0 or unset in the environment keeps them.
++ */
++export const HUB_BYTES_BURST = 2 * 1024 * 1024 * 1024;
++export const HUB_BYTES_PER_SEC = 100 * 1024 * 1024;
++
+ function setting(value: string | undefined, fallback: number, min: number, max: number): number {
+   const n = Number(value);
+   return value !== undefined && value !== "" && Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+@@ -142,6 +159,8 @@ export function config(env: Env): Config {
+     idleTimeoutMs: setting(env.PILL_LINK_IDLE_TIMEOUT_MS, 300_000, 1_000, 3_600_000),
+     writeTimeoutMs: setting(env.PILL_LINK_WRITE_TIMEOUT_MS, 20_000, 1_000, 600_000),
+     maxStreams: setting(env.PILL_LINK_MAX_STREAMS, 256, 1, 4096),
++    hubBytesBurst: setting(env.PILL_LINK_HUB_BYTES_BURST, HUB_BYTES_BURST, 1024 * 1024, 2 ** 40),
++    hubBytesPerSec: setting(env.PILL_LINK_HUB_BYTES_PER_SEC, HUB_BYTES_PER_SEC, 64 * 1024, 2 ** 40),
+   };
+ }
+ 
+@@ -172,7 +191,7 @@ const MAX_PENDING_HUBS = 16;
+ /** And per address (IPv4, or IPv6 /64; twice that per /56 and four times per /48). */
+ const MAX_PENDING_PER_ADDRESS = 4;
+ /** Device bytes (flow-control cost) held for one stream while the hub grants no credit. */
+-export const MAX_QUEUED_PER_STREAM = 4 * 1024 * 1024;
++export const MAX_QUEUED_PER_STREAM = 8 * 1024 * 1024;
+ /**
+  * Everything held for one hub, per direction (the Rust relay's 4 MiB
+  * per-hub share, split): device bytes waiting for the hub's credit or room,
+@@ -181,20 +200,27 @@ export const MAX_QUEUED_PER_STREAM = 4 * 1024 * 1024;
+  */
+ export const MAX_HELD_FROM_DEVICES = 12 * 1024 * 1024;
+ /**
+- * Hub → device: every stream's Open window and all the growth any may have had (WINDOW_GROWTH) fit 16 streams
+- * sending at once, all in full; past that, only a hub with more than 16 streams in full flight is refused. Growth an
+- * idle stream gave back (`sh`) may still be spent by the hub while another stream grows into it, so for a moment a hub
+- * may hold more than WINDOW_GROWTH grown in flight: this is then a cap on memory, not a promise (the frame past it
+- * ends its stream with 4029, "relay buffer full"), as for 16 streams in full flight.
++ * Hub → device: every stream's Open window and all the growth any may have had (WINDOW_GROWTH) fit 8 streams sending
++ * at once, all in full (two of them grown to MAX_STREAM_WINDOW: 2 × 8 + 6 × 2 = 28 MiB), or 14 that have not grown;
++ * past that, only a hub with more streams in full flight is refused. Growth an idle stream gave
++ * back (`sh`) may still be spent by the hub while another stream grows into it, so for a moment a hub may hold more
++ * than WINDOW_GROWTH grown in flight: this is then a cap on memory, not a promise (the frame past it ends its stream
++ * with 4029, "relay buffer full").
++ *
++ * The three budgets (this, MAX_HELD_FROM_DEVICES, MAX_HUB_BUFFERED) are a memory ceiling: bytes written to a socket
++ * and not yet sent count toward the object's 128 MiB isolate (workerd#8477), so together they stay within 48 MiB
++ * (28 + 12 + 8 = 48 MiB).
+  */
+-export const MAX_HELD_TO_DEVICES = 16 * OPEN_WINDOW + WINDOW_GROWTH;
++export const MAX_HELD_TO_DEVICES = 28 * 1024 * 1024;
+ /**
+  * Open tunnels per hub from one address (IPv4, or IPv6 /64; twice that per
+  * /56 and four times per /48), never more than the hub's `maxStreams`.
+  */
+ export const MAX_STREAMS_PER_ADDRESS = 32;
+ /** Device data waits while the hub socket has this much unsent. */
+-const MAX_HUB_BUFFERED = 4 * 1024 * 1024;
++export const MAX_HUB_BUFFERED = 8 * 1024 * 1024;
++/** What the three held budgets may hold together: well under the 128 MiB isolate. */
++export const MAX_HELD_TOTAL = 48 * 1024 * 1024;
+ /** Hub-bound credit is handed back once a quarter of the stream's window has drained to its device (coalesced). */
+ function grantAt(window: number): number {
+   return window / 4;
+@@ -238,6 +264,30 @@ export class Bucket {
+   }
+ }
+ 
++/**
++ * A byte bucket: `burst` bytes at once, then `perSec` a second, refilled lazily when bytes are taken (no timer, so an
++ * idle hub still costs nothing). In memory only: a hibernation (~10 s of quiet) starts it full again.
++ */
++export class ByteBucket {
++  readonly burst: number;
++  readonly perMs: number;
++  tokens: number;
++  at: number;
++  constructor(burst: number, perSec: number, now: number) {
++    this.burst = burst;
++    this.perMs = perSec / 1000;
++    this.tokens = burst;
++    this.at = now;
++  }
++  take(bytes: number, now: number): boolean {
++    this.tokens = Math.min(this.burst, this.tokens + Math.max(0, now - this.at) * this.perMs);
++    this.at = now;
++    if (this.tokens < bytes) return false;
++    this.tokens -= bytes;
++    return true;
++  }
++}
++
+ /** Takeovers (every successful auth) per hub: 12 a minute, bursts of 6. */
+ const TAKEOVER = { burst: 6, everyMs: 5_000 };
+ /** New streams per hub from every address: 6,000 a minute, bursts of 1,200. */
+@@ -349,8 +399,13 @@ type Flow = {
+   inflightBytes: number;
+   inflightCost: number;
+   progressAt: number;
++  /** The device socket's unsent bytes when last read: any shrink is progress, even mid-frame. */
++  lastBuffered: number;
+ };
+ 
++/** The reason a stream past its hub's fair-use bucket is closed with (4029). */
++export const HUB_RATE_LIMIT = "hub transfer rate limit";
++
+ const TAG_HUB = "hub";
+ const TAG_DEVICE = "dev";
+ const streamTag = (id: number) => `s:${id}`;
+@@ -406,7 +461,11 @@ export class HubRelay extends DurableObject<Env> {
+   /** Bytes (flow-control cost) written to this hub's devices, not yet drained (every flow's `inflightCost`). */
+   private heldToDevices = 0;
+   private pumpTimer: ReturnType<typeof setTimeout> | undefined;
++  /** When the pending pump beat is due. */
++  private pumpDueAt = 0;
+   private pumpDelay = PUMP_MIN_MS;
++  /** Fair use: the bytes this hub moves, both ways (in memory, lazily refilled). */
++  private hubBytes: ByteBucket | null = null;
+   /** The hub socket's unsent bytes at the last beat, and when they last went down. */
+   private hubBuffered = 0;
+   private hubProgressAt = 0;
+@@ -460,6 +519,15 @@ export class HubRelay extends DurableObject<Env> {
+     this.atts.set(ws, att);
+     this.dirty.delete(ws);
+     ws.serializeAttachment(att);
++    this.clearFlushTimerIfClean();
++  }
++
++  /** Nothing marked is left (a save wrote the last of it): the backstop timer would only keep the object awake. */
++  private clearFlushTimerIfClean(): void {
++    if (this.dirty.size === 0 && this.flushTimer !== undefined) {
++      clearTimeout(this.flushTimer);
++      this.flushTimer = undefined;
++    }
+   }
+ 
+   /** Marks `att` changed on the hot path: written within FLUSH_MS (`flush`), never once per frame. */
+@@ -475,6 +543,7 @@ export class HubRelay extends DurableObject<Env> {
+    */
+   private flushIfIdle(): void {
+     if (this.dirty.size > 0 && this.flows.size === 0 && this.pumpTimer === undefined) this.flush();
++    else this.clearFlushTimerIfClean();
+   }
+ 
+   /** Writes every marked attachment. A socket already gone just drops its copy. */
+@@ -659,7 +728,16 @@ export class HubRelay extends DurableObject<Env> {
+   private flow(stream: number, now: number): Flow {
+     let flow = this.flows.get(stream);
+     if (!flow) {
+-      flow = { queue: [], queued: 0, queuedSince: now, inflight: [], inflightBytes: 0, inflightCost: 0, progressAt: now };
++      flow = {
++        queue: [],
++        queued: 0,
++        queuedSince: now,
++        inflight: [],
++        inflightBytes: 0,
++        inflightCost: 0,
++        progressAt: now,
++        lastBuffered: 0,
++      };
+       this.flows.set(stream, flow);
+     }
+     return flow;
+@@ -712,22 +790,101 @@ export class HubRelay extends DurableObject<Env> {
+   override async alarm(): Promise<void> {
+     const now = Date.now();
+     const due = (at: number) => at - now <= ALARM_SLACK_MS;
++    let dead: string | undefined;
+     for (const ws of this.ctx.getWebSockets(TAG_HUB)) {
+       const att = this.att(ws);
+       if (att?.r !== "hub") continue;
++      // Neither answered in time: its socket may be black-holed, so it is told nothing (`dead`). A bye or close
++      // queued on such a socket keeps this object awake, and billed, until TCP gives up on it (8 to 15 minutes).
+       if (att.s === "pending" && due(att.at + AUTH_TIMEOUT_MS)) {
+-        this.bye(ws, att, CODE.AUTH_FAILED, "no answer to the challenge");
++        this.bye(ws, att, CODE.AUTH_FAILED, "no answer to the challenge", { dead: true });
++        dead ??= "dead pending hub";
+       } else if (att.s === "authed" && att.pr !== 0 && due(att.pr + PROBE_TIMEOUT_MS)) {
+-        this.bye(ws, att, CODE.HEARTBEAT_TIMEOUT, "no heartbeat");
++        this.bye(ws, att, CODE.HEARTBEAT_TIMEOUT, "no heartbeat", { dead: true });
++        dead = "dead hub";
+       }
+     }
++    await this.forgetTakeoverIfFull(now);
++    await this.rearm();
++    this.maybeHeartbeat();
++    this.flushIfIdle();
++    // Last: nothing runs after an abort. What was re-armed is made durable first (an abort breaks the output gate).
++    if (dead && !this.hasPeers()) {
++      await this.syncStorage();
++      this.resetIfNoPeers(dead);
++    }
++  }
++
++  /** Waits for the writes made so far to reach storage, where the runtime offers it (tests' doubles may not). */
++  private async syncStorage(): Promise<void> {
++    try {
++      await this.ctx.storage.sync?.();
++    } catch {
++      // Not durable: the worst is an extra alarm wake or a takeover bucket kept a little longer.
++    }
++  }
++
++  /** Deletes the takeover bucket once it is full again: nothing left worth keeping about this hub. */
++  private async forgetTakeoverIfFull(now: number): Promise<void> {
+     const takeover = await this.ctx.storage.get<{ tokens: number; at: number }>(TAKEOVER_KEY);
+-    if (takeover && due(new Bucket(TAKEOVER.burst, TAKEOVER.everyMs, takeover.at, takeover.tokens).fullAt())) {
+-      // Full again: nothing left worth keeping about this hub.
++    if (takeover && new Bucket(TAKEOVER.burst, TAKEOVER.everyMs, takeover.at, takeover.tokens).fullAt() - now <= ALARM_SLACK_MS) {
+       await this.ctx.storage.delete(TAKEOVER_KEY);
+     }
+-    await this.rearm();
+-    this.maybeHeartbeat();
++  }
++
++  /** Whether any peer is still worth this object's life: a hub socket not done, or an open device stream. */
++  private hasPeers(): boolean {
++    for (const ws of this.ctx.getWebSockets(TAG_HUB)) {
++      const att = this.att(ws);
++      if (att?.r === "hub" && att.s !== "done") return true;
++    }
++    return this.openDevices().length > 0;
++  }
++
++  /**
++   * After a dead socket's teardown, with no peer left: resets the object at once (`ctx.abort`), so the runtime drops
++   * the dead socket's stuck write instead of keeping the object awake for it until TCP gives up. Its storage (the
++   * alarm, the takeover bucket) is already as it must be: the alarm is not retried. A runtime without `abort` (tests'
++   * doubles) carries on as before. Whether it aborted (it does not return then: nothing runs after it).
++   */
++  private resetIfNoPeers(reason: string): boolean {
++    if (this.hasPeers()) return false;
++    if (this.pumpTimer !== undefined) clearTimeout(this.pumpTimer);
++    this.pumpTimer = undefined;
++    if (this.flushTimer !== undefined) clearTimeout(this.flushTimer);
++    this.flushTimer = undefined;
++    this.dirty.clear();
++    this.flows.clear();
++    this.heldFromDevices = 0;
++    this.heldToDevices = 0;
++    return this.abortIfSupported(reason);
++  }
++
++  private abortIfSupported(reason: string): boolean {
++    if (typeof this.ctx.abort !== "function") return false;
++    this.ctx.abort(reason, { retryAlarm: false });
++    return true;
++  }
++
++  /** The pump's dead-socket teardown, out of the timer: the alarm set to what is still due, then a reset if no peer. */
++  private async afterDeadSocket(reason: string): Promise<void> {
++    if (this.hasPeers()) return;
++    try {
++      await this.forgetTakeoverIfFull(Date.now());
++      await this.rearm();
++    } catch {
++      // Storage failed: the alarm still set covers it (it re-arms from the sockets).
++    }
++    if (this.hasPeers()) return;
++    await this.syncStorage();
++    this.resetIfNoPeers(reason);
++  }
++
++  /** Keeps the object's event alive until `work` ends, where the runtime offers it; never an unhandled rejection. */
++  private untilDone(work: Promise<void>): void {
++    const settled = work.catch(() => {});
++    const state = this.ctx as { waitUntil?: (promise: Promise<unknown>) => void };
++    if (typeof state.waitUntil === "function") state.waitUntil(settled);
+   }
+ 
+   /** Sets the alarm to the next deadline still ahead, or clears it. */
+@@ -889,10 +1046,12 @@ export class HubRelay extends DurableObject<Env> {
+     // Only what the hub itself has in flight to devices counts here: devices
+     // flooding the other direction cannot end the hub's streams.
+     if (this.heldToDevices + cost > MAX_HELD_TO_DEVICES) return this.closeStream(stream, CODE.LIMIT, "relay buffer full");
+-    if (!safeSend(device.ws, payload.slice())) return this.closeStream(stream, CODE.GOING_AWAY, "device gone");
++    const now = Date.now();
++    if (!this.fairUse(payload.length, now)) return this.closeStream(stream, CODE.LIMIT, HUB_RATE_LIMIT);
++    // The payload is a view into the hub's message, past its header: sent as is, no copy (only its own bytes go).
++    if (!safeSend(device.ws, payload)) return this.closeStream(stream, CODE.GOING_AWAY, "device gone");
+     device.att.ow += cost;
+     if (this.metrics) countData(device.att, payload.length);
+-    const now = Date.now();
+     device.att.la = now;
+     const flow = this.flow(stream, now);
+     if (flow.inflight.length === 0) flow.progressAt = now;
+@@ -913,7 +1072,13 @@ export class HubRelay extends DurableObject<Env> {
+    */
+   private settle(stream: number, ws: WebSocket, att: DeviceAttachment, flow: Flow, now: number): boolean {
+     if (flow.inflight.length === 0) return false;
+-    const drained = flow.inflightBytes - buffered(ws);
++    const unsent = buffered(ws);
++    // Bytes leaving the socket mid-frame are progress too: the stall clock restarts, and the pump keeps its fastest
++    // beat while a large frame drains. A count that becomes readable again is no shrink (as the hub socket's).
++    const shrank = unsent < flow.lastBuffered && flow.lastBuffered !== UNKNOWN_BUFFERED;
++    flow.lastBuffered = unsent;
++    if (shrank) flow.progressAt = now;
++    const drained = flow.inflightBytes - unsent;
+     let freedBytes = 0;
+     let freedCost = 0;
+     while (flow.inflight.length > 0 && freedBytes + flow.inflight[0]! <= drained) {
+@@ -921,7 +1086,7 @@ export class HubRelay extends DurableObject<Env> {
+       freedBytes += n;
+       freedCost += dataCost(n);
+     }
+-    if (freedCost === 0) return false;
++    if (freedCost === 0) return shrank;
+     flow.inflightBytes -= freedBytes;
+     flow.inflightCost -= freedCost;
+     this.heldToDevices -= freedCost;
+@@ -930,6 +1095,12 @@ export class HubRelay extends DurableObject<Env> {
+     return true;
+   }
+ 
++  /** Takes `bytes` from the hub's fair-use bucket: whether they may go. */
++  private fairUse(bytes: number, now: number): boolean {
++    this.hubBytes ??= new ByteBucket(this.cfg.hubBytesBurst, this.cfg.hubBytesPerSec, now);
++    return this.hubBytes.take(bytes, now);
++  }
++
+   /** The hub granted `credit` more on `stream`: forward what waits. */
+   private grant(stream: number, credit: number): void {
+     const device = this.device(stream);
+@@ -981,6 +1152,7 @@ export class HubRelay extends DurableObject<Env> {
+     if (!hub) return this.closeStream(stream, CODE.HUB_GONE, "hub disconnected");
+     const cost = dataCost(bytes.length);
+     const now = Date.now();
++    if (!this.fairUse(bytes.length, now)) return this.closeStream(stream, CODE.LIMIT, HUB_RATE_LIMIT);
+     const existing = this.flows.get(stream);
+     if ((existing === undefined || existing.queue.length === 0) && att.cr >= cost && this.hubHasRoom(hub.ws, cost)) {
+       att.cr -= cost;
+@@ -1032,7 +1204,18 @@ export class HubRelay extends DurableObject<Env> {
+   /** Starts the pump soon (it stops itself when nothing is in flight). */
+   private kick(): void {
+     this.pumpDelay = PUMP_MIN_MS;
+-    if (this.pumpTimer === undefined) this.pumpTimer = setTimeout(() => this.pump(), PUMP_MIN_MS);
++    const now = Date.now();
++    // A beat backed off (up to PUMP_MAX_MS) is brought forward: new bytes in flight are looked at within PUMP_MIN_MS.
++    if (this.pumpTimer !== undefined) {
++      if (this.pumpDueAt <= now + PUMP_MIN_MS) return;
++      clearTimeout(this.pumpTimer);
++    }
++    this.schedulePump(PUMP_MIN_MS, now);
++  }
++
++  private schedulePump(delay: number, now: number): void {
++    this.pumpDueAt = now + delay;
++    this.pumpTimer = setTimeout(() => this.pump(), delay);
+   }
+ 
+   /**
+@@ -1064,7 +1247,13 @@ export class HubRelay extends DurableObject<Env> {
+           // As the Rust relay's write timeout toward a hub. With Workers
+           // Logs off the reason is the only signal, so it says which.
+           const reason = unsent === UNKNOWN_BUFFERED ? "the relay cannot read the hub socket's buffer" : "the hub is not reading";
+-          this.bye(hub.ws, hub.att, CODE.HEARTBEAT_TIMEOUT, reason);
++          // It is not reading: a bye would only queue behind what it never took.
++          this.bye(hub.ws, hub.att, CODE.HEARTBEAT_TIMEOUT, reason, { dead: true });
++          // Its backlog went with it: a successor starts from nothing.
++          this.hubBuffered = 0;
++          this.hubProgressAt = now;
++          this.flushIfIdle();
++          this.untilDone(this.afterDeadSocket(reason));
+           return;
+         }
+       }
+@@ -1082,7 +1271,7 @@ export class HubRelay extends DurableObject<Env> {
+           if (now - flow.progressAt > this.cfg.writeTimeoutMs) {
+             const unreadable = buffered(device.ws) === UNKNOWN_BUFFERED;
+             const reason = unreadable ? "the relay cannot read the device socket's buffer" : "the device is not reading";
+-            this.closeStream(stream, CODE.IDLE_TIMEOUT, reason);
++            this.stalledDevice(stream, device.ws, device.att, reason);
+             continue;
+           }
+           busy = true;
+@@ -1104,12 +1293,29 @@ export class HubRelay extends DurableObject<Env> {
+ 
+     if (busy) {
+       this.pumpDelay = progressed ? PUMP_MIN_MS : Math.min(this.pumpDelay * 2, PUMP_MAX_MS);
+-      this.pumpTimer = setTimeout(() => this.pump(), this.pumpDelay);
++      this.schedulePump(this.pumpDelay, now);
+     } else {
+       this.flushIfIdle();
+     }
+   }
+ 
++  /**
++   * A device that has drained nothing for the write timeout (4008): its stream ends, the hub is told (Close), and
++   * nothing more is sent to the device. With a hub on, the device gets its close code. With none, its socket is left to
++   * the runtime (a close queued behind what it never read would keep this object awake until TCP gives up), and the
++   * object resets once no peer is left.
++   */
++  private stalledDevice(stream: number, ws: WebSocket, att: DeviceAttachment, reason: string): void {
++    this.endDevice(ws, att);
++    const hub = this.hub();
++    if (hub) {
++      safeClose(ws, CODE.IDLE_TIMEOUT, reason);
++      safeSend(hub.ws, encode({ kind: "close", stream, code: CODE.IDLE_TIMEOUT, reason }));
++    } else {
++      this.untilDone(this.afterDeadSocket(reason));
++    }
++  }
++
+   /**
+    * `cost` drained to the device: owed back to the hub, granted in coalesced Windows once a quarter of the stream's
+    * window is owed. A grant also grows the window (`growth`) while it is under MAX_STREAM_WINDOW, so a stream that
+@@ -1212,14 +1418,17 @@ export class HubRelay extends DurableObject<Env> {
+ 
+   /**
+    * Tells a hub socket why it is being closed (`bye`), then closes it; an
+-   * authenticated hub takes its streams along (4012).
++   * authenticated hub takes its streams along (4012). `dead`: the socket
++   * timed out (auth, probe, or not reading), so no bye is sent: on a
++   * black-holed socket it would never leave, and would keep this object
++   * awake until TCP gives up.
+    */
+-  private bye(ws: WebSocket, att: HubAttachment, code: number, reason: string): void {
++  private bye(ws: WebSocket, att: HubAttachment, code: number, reason: string, opts?: { dead?: boolean }): void {
+     const wasAuthed = att.s === "authed";
+     if (wasAuthed && this.metrics) this.quietly(() => this.hubOffline(ws));
+     att.s = "done";
+     this.save(ws, att);
+-    safeSend(ws, JSON.stringify({ t: "bye", code, reason }));
++    if (!opts?.dead) safeSend(ws, JSON.stringify({ t: "bye", code, reason }));
+     safeClose(ws, code, reason);
+     if (wasAuthed) this.closeAllDevices(CODE.HUB_GONE, "hub disconnected");
+   }
+@@ -1229,11 +1438,13 @@ export class HubRelay extends DurableObject<Env> {
+     // runtime has answered it itself).
+     safeClose(ws, isSendable(code) ? code : CODE.NORMAL, reason);
+     this.gone(ws, code === 1006 ? null : code);
++    this.flushIfIdle();
+   }
+ 
+   override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+     safeClose(ws, CODE.GOING_AWAY, "");
+     this.gone(ws, null);
++    this.flushIfIdle();
+   }
+ 
+   /** A socket ended from the far side: `code` null when it just broke. */
+diff --git a/cf/test/buffered.test.ts b/cf/test/buffered.test.ts
+index 6d898f1..34432b1 100644
+--- a/cf/test/buffered.test.ts
++++ b/cf/test/buffered.test.ts
+@@ -43,8 +43,8 @@ const { HubRelay, buffered, UNKNOWN_BUFFERED, CODE, WINDOW, OPEN_WINDOW } = rela
+ 
+ const WRITE_TIMEOUT_MS = 1_000;
+ const IDLE_TIMEOUT_MS = 5_000;
+-/** A hub backlog over the relay's 4 MiB room: a hub that is not reading. */
+-const HUB_STALLED = 8 * 1024 * 1024;
++/** A hub backlog over the relay's 8 MiB room: a hub that is not reading. */
++const HUB_STALLED = 16 * 1024 * 1024;
+ /** 16 KiB frames enough to drain a quarter of a stream's Open window: what earns the hub a Window back. */
+ const TO_GRANT = Math.ceil(OPEN_WINDOW / 4 / dataCost(16 * 1024));
+ 
+@@ -235,7 +235,8 @@ for (const [name, reading] of BAD_READINGS) {
+     // Past it: a hub that never had room is dropped, its streams with it.
+     run(600);
+     assert.deepEqual(hub.frames(), [], "the waiting data never went out");
+-    assert.deepEqual(hub.sent, [JSON.stringify({ t: "bye", code: CODE.HEARTBEAT_TIMEOUT, reason: HUB_UNREADABLE })]);
++    // Timed out on its writes: told nothing (a bye would only queue behind what it never took).
++    assert.deepEqual(hub.sent, []);
+     assert.deepEqual(hub.closed, { code: CODE.HEARTBEAT_TIMEOUT, reason: HUB_UNREADABLE });
+     assert.deepEqual(device.closed, { code: CODE.HUB_GONE, reason: "hub disconnected" });
+   });
+@@ -290,7 +291,7 @@ test("recovery: a device count NaN for 500 ms, then 0, hands the credit back wit
+   assert.deepEqual(hub.frames().filter((f) => f.kind === "window"), [], "no credit while the count is unknown");
+ 
+   run(WRITE_TIMEOUT_MS * 3);
+-  // What drained, and the window grown fourfold (1 MiB to 4 MiB) on the first grant.
++  // What drained, and the window grown fourfold (2 MiB to 8 MiB) on the first grant.
+   assert.deepEqual(hub.frames().filter((f) => f.kind === "window"), [
+     { kind: "window", stream: 1, credit: TO_GRANT * dataCost(16 * 1024) + 3 * OPEN_WINDOW },
+   ]);
+diff --git a/cf/test/config.test.ts b/cf/test/config.test.ts
+index 3e62095..792e97b 100644
+--- a/cf/test/config.test.ts
++++ b/cf/test/config.test.ts
+@@ -20,7 +20,14 @@ registerHooks({
+ });
+ 
+ // Imported by URL so the test's type check does not pull in the Workers types.
+-type Config = { pingIntervalMs: number; idleTimeoutMs: number; writeTimeoutMs: number; maxStreams: number };
++type Config = {
++  pingIntervalMs: number;
++  idleTimeoutMs: number;
++  writeTimeoutMs: number;
++  maxStreams: number;
++  hubBytesBurst: number;
++  hubBytesPerSec: number;
++};
+ const { config, limits } = (await import(new URL("../src/hub_relay.ts", import.meta.url).href)) as {
+   config: (env: Record<string, string | undefined>) => Config;
+   limits: (cfg: Config) => Record<string, number>;
+@@ -29,7 +36,17 @@ const { config, limits } = (await import(new URL("../src/hub_relay.ts", import.m
+ /** The tuning settings config() reads. */
+ const TUNING = ["PILL_LINK_PING_INTERVAL_MS", "PILL_LINK_IDLE_TIMEOUT_MS", "PILL_LINK_WRITE_TIMEOUT_MS", "PILL_LINK_MAX_STREAMS"];
+ 
+-const DEFAULTS: Config = { pingIntervalMs: 20_000, idleTimeoutMs: 300_000, writeTimeoutMs: 20_000, maxStreams: 256 };
++/** The fair-use settings: unset in every wrangler file, so the relay's generous defaults hold. */
++const FAIR_USE = ["PILL_LINK_HUB_BYTES_BURST", "PILL_LINK_HUB_BYTES_PER_SEC"];
++
++const DEFAULTS: Config = {
++  pingIntervalMs: 20_000,
++  idleTimeoutMs: 300_000,
++  writeTimeoutMs: 20_000,
++  maxStreams: 256,
++  hubBytesBurst: 2 * 1024 * 1024 * 1024,
++  hubBytesPerSec: 100 * 1024 * 1024,
++};
+ 
+ /** Which config() field each tuning setting sets. */
+ const FIELDS: [string, keyof Config][] = [
+@@ -61,10 +78,10 @@ test("with no tuning set, config() gives the Rust relay's defaults", () => {
+   assert.deepEqual(config({}), DEFAULTS);
+ });
+ 
+-test("welcome announces the production limits: 256 KiB fragments (PLK2) and a 4 MiB window", () => {
++test("welcome announces the production limits: 512 KiB fragments (PLK2) and an 8 MiB window", () => {
+   assert.deepEqual(limits(config({})), {
+-    max_frame: 256 * 1024 + 64,
+-    window: 4 * 1024 * 1024,
++    max_frame: 512 * 1024 + 64,
++    window: 8 * 1024 * 1024,
+     max_streams: 256,
+     ping_interval_ms: 20_000,
+     idle_timeout_ms: 300_000,
+@@ -78,6 +95,10 @@ test("wrangler.toml sets no tuning, so production runs on the defaults", () => {
+   assert.deepEqual(tuningIn(prod), []);
+   // Control: the same check finds the test config's short values.
+   assert.deepEqual(tuningIn(wrangler("wrangler.test.toml")), TUNING);
++  // Fair use is never tuned in a wrangler file: production and the live suites run on the defaults.
++  for (const file of ["wrangler.toml", "wrangler.test.toml"]) {
++    assert.deepEqual(FAIR_USE.filter((name) => wrangler(file).includes(name)), [], file);
++  }
+ });
+ 
+ test("the wrangler check finds tuning however TOML spells the key", () => {
+@@ -103,13 +124,25 @@ test("config() reads exactly the tuning settings, each into its own field", () =
+     },
+   });
+   assert.deepEqual(config(env), DEFAULTS);
+-  assert.deepEqual([...new Set(read)].sort(), [...TUNING].sort());
++  assert.deepEqual([...new Set(read)].sort(), [...TUNING, ...FAIR_USE].sort());
+   assert.deepEqual(FIELDS.map(([name]) => name), TUNING);
+   for (const [name, field] of FIELDS) {
+     assert.deepEqual(config({ [name]: "4000" }), { ...DEFAULTS, [field]: 4000 }, name);
+   }
+ });
+ 
++test("fair use: 0, unset or out of range keeps the defaults; a whole number in range is taken", () => {
++  for (const bad of ["", "0", "-1", "abc", "1.5", "1000", String(2 ** 41)]) {
++    assert.equal(config({ PILL_LINK_HUB_BYTES_BURST: bad }).hubBytesBurst, DEFAULTS.hubBytesBurst, bad);
++    assert.equal(config({ PILL_LINK_HUB_BYTES_PER_SEC: bad }).hubBytesPerSec, DEFAULTS.hubBytesPerSec, bad);
++  }
++  assert.deepEqual(config({ PILL_LINK_HUB_BYTES_BURST: String(64 * 1024 * 1024), PILL_LINK_HUB_BYTES_PER_SEC: String(1024 * 1024) }), {
++    ...DEFAULTS,
++    hubBytesBurst: 64 * 1024 * 1024,
++    hubBytesPerSec: 1024 * 1024,
++  });
++});
++
+ test("a setting that is not a whole number in range falls back to its default", () => {
+   for (const bad of ["", "abc", "1.5", "-1", "0", "999", "600001", "1e9"]) {
+     assert.equal(config({ PILL_LINK_PING_INTERVAL_MS: bad }).pingIntervalMs, 20_000, bad);
+diff --git a/cf/test/dead.test.ts b/cf/test/dead.test.ts
+new file mode 100644
+index 0000000..7a1a561
+--- /dev/null
++++ b/cf/test/dead.test.ts
+@@ -0,0 +1,313 @@
++// Dead sockets cost nothing. A `bye` or close queued on a black-holed socket
++// keeps the object's WebSocket pump awake (and billed) until TCP gives up on
++// it, 8 to 15 minutes later (workerd#8243). So a hub that timed out (auth,
++// probe, or not reading its socket) is told nothing, and once no peer is
++// left the object resets at once: `ctx.abort(reason, { retryAlarm: false })`,
++// after its alarm is set to what is still due. A healthy peer keeps it.
++
++import assert from "node:assert/strict";
++import { registerHooks } from "node:module";
++import { type TestContext, test } from "node:test";
++
++import { type Frame, decode, encode } from "../src/frame.ts";
++
++registerHooks({
++  resolve(specifier, context, next) {
++    if (specifier === "cloudflare:workers") {
++      const source = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
++      return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
++    }
++    return next(specifier, context);
++  },
++});
++Object.assign(globalThis, {
++  WebSocketRequestResponsePair: class {
++    constructor(_request: string, _response: string) {}
++  },
++});
++
++type Relay = {
++  alarm(): Promise<void>;
++  webSocketMessage(ws: FakeSocket, message: string | ArrayBuffer): Promise<void>;
++  webSocketClose(ws: FakeSocket, code: number, reason: string, wasClean: boolean): Promise<void>;
++};
++const relayModule = (await import(new URL("../src/hub_relay.ts", import.meta.url).href)) as {
++  HubRelay: new (ctx: unknown, env: Record<string, string>) => Relay;
++  CODE: Record<string, number>;
++  AUTH_TIMEOUT_MS: number;
++  PROBE_TIMEOUT_MS: number;
++};
++const { HubRelay, CODE, AUTH_TIMEOUT_MS, PROBE_TIMEOUT_MS } = relayModule;
++
++const WRITE_TIMEOUT_MS = 1_000;
++
++class FakeSocket {
++  readonly tags: string[];
++  readonly sent: (string | Uint8Array)[] = [];
++  closed: { code: number; reason: string } | null = null;
++  unsent = 0;
++  private att: unknown;
++  constructor(tags: string[], att: unknown) {
++    this.tags = tags;
++    this.att = structuredClone(att);
++  }
++  get bufferedAmount(): number {
++    return this.unsent;
++  }
++  send(data: string | Uint8Array): void {
++    if (this.closed) throw new Error("closed");
++    this.sent.push(typeof data === "string" ? data : data.slice());
++  }
++  close(code: number, reason: string): void {
++    this.closed ??= { code, reason };
++  }
++  serializeAttachment(att: unknown): void {
++    this.att = structuredClone(att);
++  }
++  deserializeAttachment(): unknown {
++    return structuredClone(this.att);
++  }
++  texts(): string[] {
++    return this.sent.filter((m): m is string => typeof m === "string");
++  }
++  frames(): Frame[] {
++    return this.sent.filter((m): m is Uint8Array => typeof m !== "string").map((m) => decode(m));
++  }
++}
++
++type Event = string;
++
++/**
++ * A relay over the given sockets. `abort`: whether the runtime offers `ctx.abort` (the tests' doubles of older suites
++ * do not). Every storage write and the abort are logged in order.
++ */
++function setup(t: TestContext, opts: { abort?: boolean; waitUntil?: boolean } = {}) {
++  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
++  const now = Date.now();
++  const sockets: FakeSocket[] = [];
++  const log: Event[] = [];
++  const aborts: { reason: unknown; options: unknown }[] = [];
++  const ctx: Record<string, unknown> = {
++    getWebSockets: (tag: string) => sockets.filter((ws) => ws.tags.includes(tag)),
++    setWebSocketAutoResponse: () => {},
++    acceptWebSocket: () => {},
++    storage: {
++      getAlarm: async () => null,
++      setAlarm: async (at: number) => void log.push(`setAlarm:${at - now}`),
++      deleteAlarm: async () => void log.push("deleteAlarm"),
++      get: async () => undefined,
++      put: async () => {},
++      delete: async () => void log.push("delete"),
++      sync: async () => void log.push("sync"),
++    },
++  };
++  const waited: Promise<unknown>[] = [];
++  if (opts.waitUntil !== false) ctx.waitUntil = (p: Promise<unknown>) => void waited.push(p);
++  if (opts.abort !== false) {
++    ctx.abort = (reason: unknown, options: unknown) => {
++      log.push("abort");
++      aborts.push({ reason, options });
++    };
++  }
++  const relay = new HubRelay(ctx, { PILL_LINK_WRITE_TIMEOUT_MS: String(WRITE_TIMEOUT_MS) });
++  const internals = relay as unknown as {
++    pumpTimer: unknown;
++    flushTimer: unknown;
++    dirty: Set<unknown>;
++    hubBuffered: number;
++    mark(ws: FakeSocket, att: unknown): void;
++    save(ws: FakeSocket, att: unknown): void;
++  };
++  const hubAtt = (s: "pending" | "authed", extra: Record<string, unknown> = {}) => ({
++    r: "hub", s, id: "hub", o: "http://relay.test", ip: "ip", ch: "", at: now, sp: s === "authed", ns: 9, hd: now, pr: 0,
++    ...extra,
++  });
++  const addHub = (s: "pending" | "authed", extra: Record<string, unknown> = {}) => {
++    const ws = new FakeSocket(["hub"], hubAtt(s, extra));
++    sockets.push(ws);
++    return ws;
++  };
++  const addDevice = (id: number) => {
++    const ws = new FakeSocket(["dev", `s:${id}`], { r: "dev", s: "open", id, cr: 8 * 1024 * 1024, ow: 0, dr: 0, ip: "ip", at: now });
++    sockets.push(ws);
++    return ws;
++  };
++  /** Lets the pump's teardown (out of its timer, awaiting storage) finish. */
++  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
++  return { relay, log, aborts, waited, internals, now, addHub, addDevice, settle, tick: (ms: number) => t.mock.timers.tick(ms) };
++}
++
++const att = (ws: FakeSocket) => ws.deserializeAttachment() as { s: string };
++
++test("a pending hub that never answers: no bye, closed 4001, and alone it resets the object after re-arming", async (t) => {
++  const s = setup(t);
++  const pending = s.addHub("pending", { at: s.now - AUTH_TIMEOUT_MS - 1 });
++  await s.relay.alarm();
++  assert.deepEqual(pending.texts(), [], "no bye on a socket that may be black-holed");
++  assert.deepEqual(pending.closed, { code: CODE.AUTH_FAILED, reason: "no answer to the challenge" });
++  assert.equal(att(pending).s, "done");
++  assert.deepEqual(s.aborts, [{ reason: "dead pending hub", options: { retryAlarm: false } }]);
++  // The alarm is settled (nothing left due: deleted) before the reset, never after.
++  assert.ok(s.log.indexOf("deleteAlarm") >= 0 && s.log.indexOf("deleteAlarm") < s.log.indexOf("abort"), s.log.join());
++  // Re-armed, then made durable, then reset: an abort breaks the output gate, so the sync goes first.
++  assert.deepEqual(s.log.slice(-2), ["sync", "abort"], s.log.join());
++});
++
++test("a pending hub that never answers, while a healthy hub is on: no bye, and no reset", async (t) => {
++  const s = setup(t);
++  const healthy = s.addHub("authed");
++  const device = s.addDevice(1);
++  const pending = s.addHub("pending", { at: s.now - AUTH_TIMEOUT_MS - 1 });
++  await s.relay.alarm();
++  assert.deepEqual(pending.texts(), []);
++  assert.equal(pending.closed?.code, CODE.AUTH_FAILED);
++  assert.deepEqual(s.aborts, [], "the healthy hub keeps the object");
++  assert.equal(healthy.closed, null);
++  assert.equal(device.closed, null);
++  assert.equal(att(healthy).s, "authed");
++});
++
++test("a pending hub that never answers, while another is still within its time: no reset", async (t) => {
++  const s = setup(t);
++  s.addHub("pending", { at: s.now - AUTH_TIMEOUT_MS - 1 });
++  const fresh = s.addHub("pending", { at: s.now });
++  await s.relay.alarm();
++  assert.deepEqual(s.aborts, []);
++  assert.equal(fresh.closed, null);
++  // Its own deadline stays armed.
++  assert.ok(s.log.includes(`setAlarm:${AUTH_TIMEOUT_MS}`), s.log.join());
++});
++
++test("an authenticated hub that misses its probe: no bye, tunnels 4012, timers gone, and the object resets", async (t) => {
++  const s = setup(t);
++  const hub = s.addHub("authed", { pr: s.now - PROBE_TIMEOUT_MS - 1 });
++  const device = s.addDevice(1);
++  // Something marked on the hot path, and its backstop timer pending.
++  await s.relay.webSocketMessage(device, new Uint8Array(100).buffer);
++  device.unsent = 0;
++  await s.relay.alarm();
++  assert.deepEqual(hub.texts(), [], "no bye");
++  assert.deepEqual(hub.closed, { code: CODE.HEARTBEAT_TIMEOUT, reason: "no heartbeat" });
++  assert.deepEqual(device.closed, { code: CODE.HUB_GONE, reason: "hub disconnected" });
++  assert.deepEqual(s.aborts, [{ reason: "dead hub", options: { retryAlarm: false } }]);
++  assert.ok(s.log.indexOf("deleteAlarm") < s.log.indexOf("abort"), s.log.join());
++  assert.equal(s.internals.pumpTimer, undefined);
++  assert.equal(s.internals.flushTimer, undefined);
++});
++
++test("an authenticated hub that misses its probe while its successor authenticates: no reset", async (t) => {
++  const s = setup(t);
++  const old = s.addHub("authed", { pr: s.now - PROBE_TIMEOUT_MS - 1 });
++  const successor = s.addHub("pending", { at: s.now });
++  await s.relay.alarm();
++  assert.deepEqual(old.texts(), []);
++  assert.equal(old.closed?.code, CODE.HEARTBEAT_TIMEOUT);
++  assert.deepEqual(s.aborts, []);
++  assert.equal(successor.closed, null);
++});
++
++test("a hub that stops reading its socket: no bye, and with no peer left the object resets", async (t) => {
++  const s = setup(t);
++  const hub = s.addHub("authed");
++  const device = s.addDevice(1);
++  hub.unsent = 16 * 1024 * 1024;
++  await s.relay.webSocketMessage(device, new Uint8Array(100).buffer);
++  for (let left = WRITE_TIMEOUT_MS + 400; left > 0; left -= 10) s.tick(10);
++  await s.settle();
++  assert.deepEqual(hub.texts(), [], "no bye queued behind what it never took");
++  assert.deepEqual(hub.closed, { code: CODE.HEARTBEAT_TIMEOUT, reason: "the hub is not reading" });
++  assert.deepEqual(device.closed, { code: CODE.HUB_GONE, reason: "hub disconnected" });
++  assert.deepEqual(s.aborts, [{ reason: "the hub is not reading", options: { retryAlarm: false } }]);
++  assert.ok(s.log.indexOf("deleteAlarm") < s.log.indexOf("abort"), s.log.join());
++  assert.deepEqual(s.log.slice(-2), ["sync", "abort"], s.log.join());
++  // The teardown ran out of the pump's timer, kept alive by waitUntil; the hub's backlog went with the hub.
++  assert.equal(s.waited.length, 1);
++  assert.equal(s.internals.hubBuffered, 0);
++});
++
++test("a hub that stops reading while its successor authenticates: dropped, no reset", async (t) => {
++  const s = setup(t);
++  const hub = s.addHub("authed");
++  const successor = s.addHub("pending", { at: s.now });
++  const device = s.addDevice(1);
++  hub.unsent = 16 * 1024 * 1024;
++  await s.relay.webSocketMessage(device, new Uint8Array(100).buffer);
++  for (let left = WRITE_TIMEOUT_MS + 400; left > 0; left -= 10) s.tick(10);
++  await s.settle();
++  assert.equal(hub.closed?.code, CODE.HEARTBEAT_TIMEOUT);
++  assert.deepEqual(s.aborts, []);
++  assert.equal(successor.closed, null);
++});
++
++test("a runtime without ctx.abort: the same teardown, no bye, nothing thrown", async (t) => {
++  const s = setup(t, { abort: false });
++  const pending = s.addHub("pending", { at: s.now - AUTH_TIMEOUT_MS - 1 });
++  const hub = s.addHub("authed", { pr: s.now - PROBE_TIMEOUT_MS - 1 });
++  await s.relay.alarm();
++  assert.deepEqual(pending.texts(), []);
++  assert.deepEqual(hub.texts(), []);
++  assert.equal(pending.closed?.code, CODE.AUTH_FAILED);
++  assert.equal(hub.closed?.code, CODE.HEARTBEAT_TIMEOUT);
++  assert.ok(!s.log.includes("abort"));
++});
++
++test("a device that stops reading, with the hub on: 4008 both sides, nothing more sent to it, no reset", async (t) => {
++  const s = setup(t);
++  const hub = s.addHub("authed");
++  const device = s.addDevice(1);
++  device.unsent = Number.MAX_SAFE_INTEGER;
++  const data = encode({ kind: "data", stream: 1, payload: new Uint8Array(16 * 1024) });
++  await s.relay.webSocketMessage(hub, data.slice().buffer as ArrayBuffer);
++  const before = device.sent.length;
++  for (let left = WRITE_TIMEOUT_MS + 400; left > 0; left -= 10) s.tick(10);
++  await s.settle();
++  assert.deepEqual(device.closed, { code: CODE.IDLE_TIMEOUT, reason: "the device is not reading" });
++  assert.equal(device.sent.length, before, "nothing sent to the stalled device");
++  assert.deepEqual(hub.frames().filter((f) => f.kind === "close"), [
++    { kind: "close", stream: 1, code: CODE.IDLE_TIMEOUT, reason: "the device is not reading" },
++  ]);
++  assert.equal(hub.closed, null);
++  assert.deepEqual(s.aborts, []);
++});
++
++test("a hub's own clean timeouts elsewhere still say bye: a refused auth is told why", async (t) => {
++  const s = setup(t);
++  const pending = s.addHub("pending");
++  await s.relay.webSocketMessage(pending, new Uint8Array(4).buffer);
++  assert.deepEqual(pending.texts(), [JSON.stringify({ t: "bye", code: CODE.PROTOCOL, reason: "expected auth" })]);
++  assert.deepEqual(s.aborts, []);
++});
++
++test("a device closing cleanly leaves nothing marked and no flush timer to keep the object up", async (t) => {
++  const s = setup(t);
++  s.addHub("authed");
++  const device = s.addDevice(1);
++  await s.relay.webSocketMessage(device, new Uint8Array(100).buffer);
++  await s.relay.webSocketClose(device, 1000, "done", true);
++  assert.equal(s.internals.flushTimer, undefined);
++  assert.equal(s.internals.dirty.size, 0);
++  assert.deepEqual(s.aborts, [], "a clean close is no dead socket");
++});
++
++test("a mark then a save in one event: nothing is left marked, so no 2 s backstop timer keeps the object up", async (t) => {
++  const s = setup(t);
++  const device = s.addDevice(1);
++  const att = device.deserializeAttachment();
++  s.internals.mark(device, att);
++  assert.notEqual(s.internals.flushTimer, undefined, "marked: the backstop is armed");
++  s.internals.save(device, att);
++  assert.equal(s.internals.dirty.size, 0);
++  assert.equal(s.internals.flushTimer, undefined, "saved: nothing left for the backstop to write");
++});
++
++test("a runtime without waitUntil or storage.sync: the hub write-timeout teardown still resets", async (t) => {
++  const s = setup(t, { waitUntil: false });
++  const hub = s.addHub("authed");
++  const device = s.addDevice(1);
++  hub.unsent = 16 * 1024 * 1024;
++  await s.relay.webSocketMessage(device, new Uint8Array(100).buffer);
++  for (let left = WRITE_TIMEOUT_MS + 400; left > 0; left -= 10) s.tick(10);
++  await s.settle();
++  assert.deepEqual(hub.texts(), []);
++  assert.equal(s.aborts.length, 1);
++});
+diff --git a/cf/test/held.test.ts b/cf/test/held.test.ts
+index 2c98ea9..1a43d5d 100644
+--- a/cf/test/held.test.ts
++++ b/cf/test/held.test.ts
+@@ -34,9 +34,12 @@ const relayModule = (await import(new URL("../src/hub_relay.ts", import.meta.url
+   MAX_HELD_FROM_DEVICES: number;
+   MAX_HELD_TO_DEVICES: number;
+   MAX_QUEUED_PER_STREAM: number;
++  MAX_HUB_BUFFERED: number;
++  MAX_HELD_TOTAL: number;
+   OPEN_WINDOW: number;
+ };
+-const { HubRelay, MAX_HELD_FROM_DEVICES, MAX_HELD_TO_DEVICES, MAX_QUEUED_PER_STREAM, OPEN_WINDOW } = relayModule;
++const { HubRelay, MAX_HELD_FROM_DEVICES, MAX_HELD_TO_DEVICES, MAX_QUEUED_PER_STREAM, MAX_HUB_BUFFERED, MAX_HELD_TOTAL, OPEN_WINDOW } =
++  relayModule;
+ /** The hub's window toward a device on a stream that has not grown (nothing drains here, so none grows). */
+ const WINDOW = OPEN_WINDOW;
+ const FULL = { code: 4029, reason: "relay buffer full" };
+@@ -120,23 +123,30 @@ function setup(t: TestContext, n: number) {
+ /** Frames of PAYLOAD that one stream may queue. */
+ const PER_STREAM = Math.floor(MAX_QUEUED_PER_STREAM / COST);
+ 
+-/** Streams it takes, each at its own cap, to fill the device budget (3). */
+-const FILLERS = MAX_HELD_FROM_DEVICES / MAX_QUEUED_PER_STREAM;
++/** Streams that fill the device budget between them, each well under its own cap. */
++const FILLERS = 3;
++/** Frames of PAYLOAD each filler's share of the budget holds. */
++const PER_FILLER = Math.floor(MAX_HELD_FROM_DEVICES / FILLERS / COST);
+ 
+-test("the budgets: 12 MiB from devices (three streams' 4 MiB), 16 Open windows and the growth toward them", () => {
+-  assert.equal(MAX_QUEUED_PER_STREAM, 4 * 1024 * 1024);
++test("the budgets: 12 MiB from devices, 8 MiB per stream, 28 MiB to devices, 8 MiB in the hub socket: 48 MiB in all", () => {
++  assert.equal(MAX_QUEUED_PER_STREAM, 8 * 1024 * 1024);
+   assert.equal(MAX_HELD_FROM_DEVICES, 12 * 1024 * 1024);
+-  assert.equal(MAX_HELD_TO_DEVICES, 24 * 1024 * 1024);
+-  assert.equal(FILLERS, 3);
++  assert.equal(MAX_HELD_TO_DEVICES, 28 * 1024 * 1024);
++  assert.equal(MAX_HUB_BUFFERED, 8 * 1024 * 1024);
++  // Unsent socket bytes count toward the 128 MiB isolate (workerd#8477): the three stay within 48 MiB.
++  assert.equal(MAX_HELD_TO_DEVICES + MAX_HELD_FROM_DEVICES + MAX_HUB_BUFFERED, 48 * 1024 * 1024);
++  assert.ok(MAX_HELD_TO_DEVICES + MAX_HELD_FROM_DEVICES + MAX_HUB_BUFFERED <= MAX_HELD_TOTAL);
++  assert.equal(MAX_HELD_TOTAL, 48 * 1024 * 1024);
++  assert.ok(PER_FILLER * COST < MAX_QUEUED_PER_STREAM);
+ });
+ 
+ test("a full device budget evicts the largest queue, not the small sender", async (t) => {
+   const { hub, devices, held, fromDevice } = setup(t, FILLERS + 1);
+   const big = devices.slice(0, FILLERS);
+   const c = devices[FILLERS]!;
+-  // All but one frame each: the budget is all but FILLERS frames full, and no stream is at its own cap.
+-  for (const d of big) for (let i = 0; i < PER_STREAM - 1; i++) await fromDevice(d);
+-  assert.equal(held().from, FILLERS * (PER_STREAM - 1) * COST);
++  // All but one frame of each share: the budget is all but FILLERS frames full, and no stream is at its own cap.
++  for (const d of big) for (let i = 0; i < PER_FILLER - 1; i++) await fromDevice(d);
++  assert.equal(held().from, FILLERS * (PER_FILLER - 1) * COST);
+   for (const d of big) assert.equal(d.closed, null);
+   // The small stream keeps sending; once the budget is full, the largest (the first of equals) goes.
+   const a = big[0]!;
+@@ -149,7 +159,7 @@ test("a full device budget evicts the largest queue, not the small sender", asyn
+   assert.deepEqual(a.closed, FULL);
+   for (const d of big.slice(1)) assert.equal(d.closed, null);
+   assert.equal(c.closed, null, "the well-behaved sender is never the one closed");
+-  assert.equal(held().from, ((FILLERS - 1) * (PER_STREAM - 1) + sent) * COST);
++  assert.equal(held().from, ((FILLERS - 1) * (PER_FILLER - 1) + sent) * COST);
+   const closes = hub.frames().filter((f) => f.kind === "close");
+   assert.deepEqual(closes, [{ kind: "close", stream: 1, code: FULL.code, reason: FULL.reason }]);
+ });
+@@ -179,7 +189,7 @@ test("the stream holding the most, when it is the sender, closes itself and nobo
+   assert.equal(held().from, (frames - Math.ceil(frames / n)) * COST);
+ });
+ 
+-test("a stream past its own 4 MiB closes itself, whatever the budget", async (t) => {
++test("a stream past its own 8 MiB closes itself, whatever the budget", async (t) => {
+   const { devices, held, fromDevice } = setup(t, 1);
+   const a = devices[0]!;
+   for (let i = 0; i < PER_STREAM; i++) await fromDevice(a);
+@@ -190,11 +200,12 @@ test("a stream past its own 4 MiB closes itself, whatever the budget", async (t)
+ });
+ 
+ test("devices flooding the hub cannot end the hub's streams to other devices", async (t) => {
+-  // Four flooders each try to queue a full 4 MiB (more than the budget),
++  // Four flooders each queue a third of the budget (more than it in all: the fourth evicts the first),
+   // then the hub writes a window's worth to a fifth device.
+   const { devices, held, fromDevice, fromHub } = setup(t, 5);
+   const flooders = devices.slice(0, 4);
+-  for (const d of flooders) for (let i = 0; i < PER_STREAM && d.closed === null; i++) await fromDevice(d);
++  for (const d of flooders) for (let i = 0; i < PER_FILLER && d.closed === null; i++) await fromDevice(d);
++  assert.deepEqual(flooders[0]!.closed, FULL, "the largest queue gave way");
+   assert.ok(held().from <= MAX_HELD_FROM_DEVICES);
+   assert.ok(held().from > MAX_HELD_FROM_DEVICES - 2 * COST, "the device budget is full");
+   const innocent = devices[4]!;
+@@ -209,7 +220,7 @@ test("the hub → device budget is its own: the stream that would pass it closes
+   const streams = MAX_HELD_TO_DEVICES / WINDOW;
+   const { devices, held, fromDevice, fromHub } = setup(t, streams + 2);
+   const size = WINDOW / 4 - dataCost(0);
+-  // An Open window on each of 24 streams that never drain: exactly the budget.
++  // An Open window on each of 14 streams that never drain: exactly the budget.
+   for (let s = 1; s <= streams; s++) for (let i = 0; i < 4; i++) await fromHub(s, size);
+   assert.equal(held().to, MAX_HELD_TO_DEVICES);
+   for (const d of devices.slice(0, streams)) assert.equal(d.closed, null);
+@@ -245,3 +256,42 @@ test("neither budget drifts: every stream closing gives back exactly what it hel
+   await relay.webSocketClose(devices[3]!, 1006, "", false);
+   assert.deepEqual(held(), { from: 0, to: 0 });
+ });
++
++test("8 slow downloaders in full flight (two grown to 8 MiB) and 5 uploaders at once: nobody is refused", async (t) => {
++  const MiB = 1024 * 1024;
++  const GROWN = 8 * MiB;
++  const downloaders = 8;
++  const uploaders = 5;
++  const { hub, devices, held, fromDevice, fromHub } = setup(t, downloaders + uploaders + 1);
++  // Two streams already grew their window to 8 MiB (growth is the hub's to hand out, 12 MiB in all); six are at 2 MiB.
++  for (const d of devices.slice(0, 2)) {
++    const att = d.deserializeAttachment() as Record<string, unknown>;
++    d.serializeAttachment({ ...att, w: GROWN });
++  }
++  // Uploaders hold the hub's credit (welcome's window), as a line does.
++  for (const d of devices.slice(downloaders, downloaders + uploaders)) {
++    const att = d.deserializeAttachment() as Record<string, unknown>;
++    d.serializeAttachment({ ...att, cr: 8 * MiB });
++  }
++  const frame = 512 * 1024 - dataCost(0); // one 512 KiB frame's cost
++  // Every downloader's window, to devices that read nothing.
++  for (let s = 1; s <= downloaders; s++) {
++    const window = s <= 2 ? GROWN : OPEN_WINDOW;
++    for (let i = 0; i < window / (512 * 1024); i++) await fromHub(s, frame);
++  }
++  assert.equal(held().to, 2 * GROWN + 6 * OPEN_WINDOW);
++  assert.equal(held().to, MAX_HELD_TO_DEVICES, "eight streams in full flight: exactly the budget");
++  // Five uploaders, 3.5 MiB of 512 KiB pieces each, toward a hub whose socket fills at 8 MiB and is never read.
++  for (let k = 0; k < 7; k++) {
++    for (const d of devices.slice(downloaders, downloaders + uploaders)) await fromDevice(d, 512 * 1024);
++  }
++  for (const d of devices.slice(0, downloaders + uploaders)) assert.equal(d.closed, null);
++  assert.ok(held().from > 0, "what the hub socket could not take waits here");
++  assert.ok(held().from <= MAX_HELD_FROM_DEVICES);
++  assert.equal(hub.closed, null);
++  // One more downloader frame anywhere is past the hub → device budget: only that stream closes.
++  const extra = devices[downloaders + uploaders]!;
++  await fromHub(downloaders + uploaders + 1, 1);
++  assert.deepEqual(extra.closed, FULL);
++  for (const d of devices.slice(0, downloaders + uploaders)) assert.equal(d.closed, null);
++});
+diff --git a/cf/test/hot_path.test.ts b/cf/test/hot_path.test.ts
+new file mode 100644
+index 0000000..e0abdd1
+--- /dev/null
++++ b/cf/test/hot_path.test.ts
+@@ -0,0 +1,237 @@
++// The hot path of Phase 3b: a hub's fair-use byte bucket (4029, no timer),
++// hub → device data forwarded without a copy (and only its own bytes), and a
++// pump that keeps its fastest beat while a large frame drains mid-way.
++
++import assert from "node:assert/strict";
++import { registerHooks } from "node:module";
++import { type TestContext, test } from "node:test";
++
++import { type Frame, HEADER_LEN, decode, encode } from "../src/frame.ts";
++
++registerHooks({
++  resolve(specifier, context, next) {
++    if (specifier === "cloudflare:workers") {
++      const source = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
++      return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
++    }
++    return next(specifier, context);
++  },
++});
++Object.assign(globalThis, {
++  WebSocketRequestResponsePair: class {
++    constructor(_request: string, _response: string) {}
++  },
++});
++
++type Relay = {
++  webSocketMessage(ws: FakeSocket, message: string | ArrayBuffer): Promise<void>;
++};
++type ByteBucketLike = { take(bytes: number, now: number): boolean; tokens: number };
++const relayModule = (await import(new URL("../src/hub_relay.ts", import.meta.url).href)) as {
++  HubRelay: new (ctx: unknown, env: Record<string, string>) => Relay;
++  ByteBucket: new (burst: number, perSec: number, now: number) => ByteBucketLike;
++  CODE: Record<string, number>;
++  HUB_BYTES_BURST: number;
++  HUB_BYTES_PER_SEC: number;
++  HUB_RATE_LIMIT: string;
++  PUMP_MIN_MS: number;
++  MAX_FRAME: number;
++};
++const { HubRelay, ByteBucket, CODE, HUB_BYTES_BURST, HUB_BYTES_PER_SEC, HUB_RATE_LIMIT, PUMP_MIN_MS, MAX_FRAME } = relayModule;
++
++const MiB = 1024 * 1024;
++const WRITE_TIMEOUT_MS = 1_000;
++
++class FakeSocket {
++  readonly tags: string[];
++  /** Exactly what was passed to send, uncopied. */
++  readonly raw: (string | Uint8Array)[] = [];
++  closed: { code: number; reason: string } | null = null;
++  unsent = 0;
++  private att: unknown;
++  constructor(tags: string[], att: unknown) {
++    this.tags = tags;
++    this.att = structuredClone(att);
++  }
++  get bufferedAmount(): number {
++    return this.unsent;
++  }
++  send(data: string | Uint8Array): void {
++    if (this.closed) throw new Error("closed");
++    this.raw.push(data);
++  }
++  close(code: number, reason: string): void {
++    this.closed ??= { code, reason };
++  }
++  serializeAttachment(att: unknown): void {
++    this.att = structuredClone(att);
++  }
++  deserializeAttachment(): unknown {
++    return structuredClone(this.att);
++  }
++  /** Binary messages, as the peer would receive them: only each view's own bytes. */
++  received(): Uint8Array[] {
++    return this.raw.filter((m): m is Uint8Array => typeof m !== "string").map((m) => m.slice());
++  }
++  frames(): Frame[] {
++    return this.received().map((m) => decode(m));
++  }
++}
++
++function setup(t: TestContext, env: Record<string, string> = {}, streams = 2) {
++  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
++  const now = Date.now();
++  const hub = new FakeSocket(["hub"], {
++    r: "hub", s: "authed", id: "hub", o: "http://relay.test", ip: "ip", ch: "", at: now, sp: true, ns: streams + 1, hd: now, pr: 0,
++  });
++  const devices = Array.from(
++    { length: streams },
++    (_, i) => new FakeSocket(["dev", `s:${i + 1}`], { r: "dev", s: "open", id: i + 1, cr: 8 * MiB, ow: 0, dr: 0, ip: "ip", at: now }),
++  );
++  const sockets = [hub, ...devices];
++  const ctx = {
++    getWebSockets: (tag: string) => sockets.filter((ws) => ws.tags.includes(tag)),
++    setWebSocketAutoResponse: () => {},
++    acceptWebSocket: () => {},
++    storage: {
++      getAlarm: async () => null,
++      setAlarm: async () => {},
++      deleteAlarm: async () => {},
++      get: async () => undefined,
++      put: async () => {},
++      delete: async () => {},
++    },
++  };
++  const relay = new HubRelay(ctx, { PILL_LINK_WRITE_TIMEOUT_MS: String(WRITE_TIMEOUT_MS), ...env });
++  const internals = relay as unknown as { pumpTimer: unknown; pumpDelay: number; pumpDueAt: number };
++  const fromDevice = (device: FakeSocket, size: number) => relay.webSocketMessage(device, new Uint8Array(size).buffer);
++  const fromHub = (stream: number, payload: Uint8Array) =>
++    relay.webSocketMessage(hub, encode({ kind: "data", stream, payload }).slice().buffer as ArrayBuffer);
++  return { relay, hub, devices, internals, fromDevice, fromHub, tick: (ms: number) => t.mock.timers.tick(ms) };
++}
++
++// ------------------------------------------------------------ fair use
++
++test("the byte bucket: a burst at once, then its rate, refilled lazily", () => {
++  const b = new ByteBucket(4 * MiB, MiB, 0);
++  assert.ok(b.take(4 * MiB, 0), "the whole burst at once");
++  assert.ok(!b.take(1, 0), "then nothing");
++  assert.ok(!b.take(MiB, 999));
++  assert.ok(b.take(MiB, 1000), "a second refills its rate");
++  assert.ok(b.take(4 * MiB, 1000 + 4 * 1000), "never more than the burst");
++  assert.ok(!b.take(1, 1000 + 4 * 1000));
++  // Time that goes backwards refills nothing.
++  assert.ok(!b.take(1, 0));
++});
++
++test("fair-use defaults: 2 GiB at once and 100 MiB/s, past any real transfer", () => {
++  assert.equal(HUB_BYTES_BURST, 2 * 1024 * MiB);
++  assert.equal(HUB_BYTES_PER_SEC, 100 * MiB);
++  const b = new ByteBucket(HUB_BYTES_BURST, HUB_BYTES_PER_SEC, 0);
++  // A 2 GiB file at once, then a minute at 100 MiB/s.
++  assert.ok(b.take(2 * 1024 * MiB, 0));
++  for (let s = 1; s <= 60; s++) assert.ok(b.take(100 * MiB, s * 1000), `second ${s}`);
++});
++
++test("a hub past its burst: the stream that tips it closes 4029, the hub and other streams stay", async (t) => {
++  const s = setup(t, { PILL_LINK_HUB_BYTES_BURST: String(MiB), PILL_LINK_HUB_BYTES_PER_SEC: String(64 * 1024) });
++  const [a, b] = s.devices as [FakeSocket, FakeSocket];
++  const frame = 64 * 1024;
++  // The burst passes: 16 frames of 64 KiB, half each way.
++  for (let i = 0; i < 8; i++) await s.fromDevice(a, frame);
++  for (let i = 0; i < 8; i++) await s.fromHub(2, new Uint8Array(frame));
++  assert.equal(s.hub.frames().filter((f) => f.kind === "data").length, 8);
++  assert.equal(b.received().length, 8);
++  assert.equal(a.closed, null);
++  assert.equal(b.closed, null);
++  // One byte more, either way, is over: that stream closes 4029.
++  await s.fromDevice(a, 1);
++  assert.deepEqual(a.closed, { code: CODE.LIMIT, reason: HUB_RATE_LIMIT });
++  assert.deepEqual(s.hub.frames().filter((f) => f.kind === "close"), [
++    { kind: "close", stream: 1, code: CODE.LIMIT, reason: HUB_RATE_LIMIT },
++  ]);
++  await s.fromHub(2, new Uint8Array(1));
++  assert.deepEqual(b.closed, { code: CODE.LIMIT, reason: HUB_RATE_LIMIT });
++  assert.equal(b.received().length, 8, "the frame past it never went");
++  assert.equal(s.hub.closed, null, "the hub itself stays");
++});
++
++test("a hub past its burst gets its rate back as time passes: sustained refill, no timer", async (t) => {
++  const s = setup(t, { PILL_LINK_HUB_BYTES_BURST: String(MiB), PILL_LINK_HUB_BYTES_PER_SEC: String(64 * 1024) }, 3);
++  const [a, b, c] = s.devices as [FakeSocket, FakeSocket, FakeSocket];
++  for (let i = 0; i < 16; i++) await s.fromDevice(a, 64 * 1024);
++  assert.equal(a.closed, null);
++  assert.equal(s.internals.pumpTimer, undefined, "the bucket keeps no timer");
++  // A second later: 64 KiB more, and not a byte past it.
++  s.tick(1_000);
++  await s.fromDevice(b, 64 * 1024);
++  assert.equal(b.closed, null);
++  await s.fromDevice(c, 1);
++  assert.deepEqual(c.closed, { code: CODE.LIMIT, reason: HUB_RATE_LIMIT });
++  assert.equal(a.closed, null);
++  assert.equal(b.closed, null);
++});
++
++// ------------------------------------------------------------ zero copy
++
++test("hub → device data goes uncopied, and only its own bytes: never the frame header before it", async (t) => {
++  const s = setup(t);
++  const payload = new Uint8Array(1000).map((_, i) => (i * 7 + 3) & 255);
++  // A header that would show if the view's buffer were sent whole.
++  await s.fromHub(1, payload);
++  const sent = s.devices[0]!.raw[0];
++  assert.ok(sent instanceof Uint8Array);
++  // A view into the hub's message, past its header: no copy was made.
++  assert.equal(sent.byteOffset, HEADER_LEN);
++  assert.equal(sent.byteLength, payload.length);
++  assert.ok(sent.buffer.byteLength > sent.byteLength, "the hub's whole message is behind the view");
++  // What the view shows (and what workerd sends: the view's range) is exactly the payload.
++  assert.deepEqual(new Uint8Array(sent.buffer, sent.byteOffset, sent.byteLength), payload);
++  assert.deepEqual(s.devices[0]!.received(), [payload]);
++  // The header bytes are in the buffer, outside the view.
++  const header = new Uint8Array(sent.buffer, 0, HEADER_LEN);
++  assert.equal(header[0], 2, "the Data kind sits before the view, never in it");
++});
++
++test("a 512 KiB fragment's frame passes the relay; one byte past MAX_FRAME does not", async (t) => {
++  const s = setup(t);
++  await s.fromHub(1, new Uint8Array(512 * 1024 + 17));
++  assert.equal(s.devices[0]!.received().length, 1);
++  assert.ok(MAX_FRAME >= 512 * 1024 + 17);
++  await s.fromHub(2, new Uint8Array(MAX_FRAME + 1));
++  assert.equal(s.hub.closed?.code, CODE.PROTOCOL);
++});
++
++// ------------------------------------------------------------ the pump
++
++test("a large frame draining mid-way keeps the pump at its fastest beat and the stream alive", async (t) => {
++  const s = setup(t);
++  const device = s.devices[0]!;
++  const size = 512 * 1024;
++  device.unsent = size;
++  await s.fromHub(1, new Uint8Array(size));
++  // The device drains 512 bytes every beat: never a whole frame within the write timeout, but always moving.
++  for (let ms = 0; ms < 3 * WRITE_TIMEOUT_MS; ms += PUMP_MIN_MS) {
++    device.unsent -= 512;
++    s.tick(PUMP_MIN_MS);
++    assert.equal(s.internals.pumpDelay, PUMP_MIN_MS, `beat at ${ms} ms`);
++  }
++  assert.equal(device.closed, null, "a device that reads, however slowly, is reading");
++  // It stops reading altogether: 4008 after the write timeout.
++  for (let ms = 0; ms < WRITE_TIMEOUT_MS + 200; ms += 10) s.tick(10);
++  assert.deepEqual(device.closed, { code: CODE.IDLE_TIMEOUT, reason: "the device is not reading" });
++});
++
++test("new bytes in flight bring a backed-off pump beat forward", async (t) => {
++  const s = setup(t);
++  const device = s.devices[0]!;
++  device.unsent = Number.MAX_SAFE_INTEGER;
++  await s.fromHub(1, new Uint8Array(16 * 1024));
++  // Nothing drains: the beat backs off.
++  for (let ms = 0; ms < 500; ms += 1) s.tick(1);
++  assert.ok(s.internals.pumpDelay > PUMP_MIN_MS, `${s.internals.pumpDelay}`);
++  // The other stream gets data: its bytes are looked at within PUMP_MIN_MS, not a backed-off beat later.
++  s.devices[1]!.unsent = 16 * 1024;
++  await s.fromHub(2, new Uint8Array(16 * 1024));
++  assert.ok(s.internals.pumpDueAt - Date.now() <= PUMP_MIN_MS, `${s.internals.pumpDueAt - Date.now()} ms`);
++});
+diff --git a/cf/test/live.test.ts b/cf/test/live.test.ts
+index 7168e58..5245d89 100644
+--- a/cf/test/live.test.ts
++++ b/cf/test/live.test.ts
+@@ -22,10 +22,14 @@ const live = { skip: !relay || !hubKey || process.env.PILL_LINK_LIVE_CF !== "1"
+ const slow = { skip: live.skip || (process.env.PILL_LINK_LIVE_SLOW !== "1" ? "set PILL_LINK_LIVE_SLOW=1" : false) };
+ const text = new TextDecoder();
+ /** Device → hub credit per stream (`welcome`'s window). */
+-const WINDOW = 4 * 1024 * 1024;
++const WINDOW = 8 * 1024 * 1024;
+ /** The hub's credit toward a device when a stream opens (its Open frame), and the most it grows to. */
+-const OPEN_WINDOW = 1024 * 1024;
+-const MAX_STREAM_WINDOW = 4 * 1024 * 1024;
++const OPEN_WINDOW = 2 * 1024 * 1024;
++const MAX_STREAM_WINDOW = 8 * 1024 * 1024;
++/** The largest Data payload (`welcome`'s max_frame): a sealed 512 KiB fragment with room to spare. */
++const MAX_FRAME = 512 * 1024 + 64;
++/** Device bytes (flow-control cost) the relay queues for one stream while the hub grants nothing. */
++const MAX_QUEUED_PER_STREAM = 8 * 1024 * 1024;
+ const PING_MS = Number(process.env.PILL_LINK_LIVE_PING_MS ?? 20_000);
+ const IDLE_MS = Number(process.env.PILL_LINK_LIVE_IDLE_MS ?? 300_000);
+ const WRITE_MS = Number(process.env.PILL_LINK_LIVE_WRITE_MS ?? 20_000);
+@@ -137,7 +141,7 @@ test("a hub proves its key and is welcomed with the relay's limits", live, async
+     v: 1,
+     hub_id: keys.hubId,
+     replaced: false,
+-    limits: { max_frame: 17408, window: 65536, max_streams: MAX_STREAMS, ping_interval_ms: PING_MS, idle_timeout_ms: IDLE_MS },
++    limits: { max_frame: MAX_FRAME, window: WINDOW, max_streams: MAX_STREAMS, ping_interval_ms: PING_MS, idle_timeout_ms: IDLE_MS },
+   });
+   const status = await fetch(`${relay}/v1/hub/${keys.hubId}/status`);
+   assert.deepEqual(await status.json(), { online: true });
+@@ -171,10 +175,12 @@ test("a hub that does not answer its challenge is dropped after the auth timeout
+   const keys = await newHubKeys();
+   const started = Date.now();
+   const { hub } = await rawHub(relay, keys, { answer: false });
+-  const bye = await hub.nextJson(20_000);
++  // Timed out: told nothing (a bye on a dead socket would keep the object awake until TCP gives up), and with no
++  // other peer the object resets, so the close may be abnormal.
++  const message = await hub.next(20_000);
+   const waited = Date.now() - started;
+-  assert.deepEqual(bye, { t: "bye", code: 4001, reason: "no answer to the challenge" });
+-  assert.equal((await hub.closed).code, 4001);
++  assert.equal(message, null, `no bye: ${String(message)}`);
++  assert.ok([4001, 1006].includes((await hub.closed).code));
+   assert.ok(waited >= 8_500 && waited < 15_000, `${waited} ms`);
+ });
+ 
+@@ -284,7 +290,7 @@ test("device frames: text 1003, empty 4000, oversized 1009, and the hub is told"
+   const cases: [string | Uint8Array, number][] = [
+     ["hello", 1003],
+     [new Uint8Array(0), 4000],
+-    [new Uint8Array(17_409), 1009],
++    [new Uint8Array(MAX_FRAME + 1), 1009],
+   ];
+   for (const [message, code] of cases) {
+     const device = await rawDevice(relay, keys.hubId);
+@@ -299,9 +305,9 @@ test("device frames: text 1003, empty 4000, oversized 1009, and the hub is told"
+   const device = await rawDevice(relay, keys.hubId);
+   const open = await hub.nextFrame();
+   assert.ok(open?.kind === "open");
+-  device.send(new Uint8Array(17_408).fill(7));
++  device.send(new Uint8Array(MAX_FRAME).fill(7));
+   const data = await hub.nextFrame();
+-  assert.ok(data?.kind === "data" && data.payload.length === 17_408);
++  assert.ok(data?.kind === "data" && data.payload.length === MAX_FRAME);
+   // A device closing its end reaches the hub with its code.
+   device.ws.close(4321, "bye");
+   const close = await hub.nextFrame();
+@@ -463,16 +469,16 @@ test("a hub that went quiet is probed when a tunnel opens: no answer, 4014, tunn
+   const device = await rawDevice(relay, keys.hubId);
+   const opened = Date.now();
+   const ended = await device.closed;
+-  assert.equal(ended.code, 4012);
+-  assert.equal(ended.reason, "hub disconnected");
++  // 4012 "hub disconnected", or abnormal when the object reset (no peer left) before that close went out.
++  assert.ok(ended.code === 1006 || (ended.code === 4012 && ended.reason === "hub disconnected"), JSON.stringify(ended));
+   const waited = Date.now() - opened;
+   assert.ok(waited >= 8_000 && waited < 30_000, `${waited} ms`);
+-  // What the hub was sent: Open, the probe Ping, then bye 4014.
++  // What the hub was sent: Open and the probe Ping. No bye: it timed out, so it is told nothing.
+   const frames: string[] = [];
+   for (let m = await hub.next(1000); m !== null; m = await hub.next(1000)) {
+     frames.push(typeof m === "string" ? m : `frame:${m[0]}`);
+   }
+-  assert.deepEqual(frames, ["frame:1", "frame:5", JSON.stringify({ t: "bye", code: 4014, reason: "no heartbeat" })]);
++  assert.deepEqual(frames, ["frame:1", "frame:5"]);
+   assert.deepEqual(await (await fetch(`${relay}/v1/hub/${keys.hubId}/status`)).json(), { online: false });
+   const late = await rawDevice(relay, keys.hubId);
+   assert.equal((await late.closed).code, 4004);
+@@ -511,8 +517,9 @@ test("device data past the per-stream queue is refused (4029)", live, async () =
+   const device = await rawDevice(relay, keys.hubId);
+   const open = await hub.nextFrame();
+   assert.ok(open?.kind === "open");
+-  // The hub grants nothing; 1 MiB waits at most.
+-  for (let i = 0; i < 80; i++) device.send(new Uint8Array(16_000));
++  // The hub grants nothing: past its welcome window's credit, MAX_QUEUED_PER_STREAM waits at most.
++  const frames = Math.ceil((WINDOW + MAX_QUEUED_PER_STREAM) / dataCost(16_000)) + 20;
++  for (let i = 0; i < frames; i++) device.send(new Uint8Array(16_000));
+   const closed = await device.closed;
+   assert.equal(closed.code, 4029);
+   assert.equal(closed.reason, "relay buffer full");
+@@ -527,7 +534,9 @@ test("device data the hub never grants for is dropped after the idle timeout (40
+   const device = await rawDevice(relay, keys.hubId);
+   const open = await hub.nextFrame();
+   assert.ok(open?.kind === "open");
+-  for (let i = 0; i < 6; i++) device.send(new Uint8Array(16_000));
++  // Past the welcome window's credit (forwarded at once), six frames wait for a grant that never comes.
++  const forwarded = Math.floor(WINDOW / dataCost(16_000));
++  for (let i = 0; i < forwarded + 6; i++) device.send(new Uint8Array(16_000));
+   const started = Date.now();
+   let close = await hub.nextFrame(IDLE_MS + 5_000);
+   while (close && close.kind !== "close") close = await hub.nextFrame(IDLE_MS + 5_000);
+@@ -568,7 +577,7 @@ test("hub limits: a Ping flood (4029), an oversized frame (4000), too many takeo
+ 
+   keys = await newHubKeys();
+   ({ hub } = await rawHub(relay, keys));
+-  hub.sendFrame({ kind: "data", stream: 1, payload: new Uint8Array(17_409) });
++  hub.sendFrame({ kind: "data", stream: 1, payload: new Uint8Array(MAX_FRAME + 1) });
+   assert.deepEqual(await hub.nextJson(), { t: "bye", code: 4000, reason: "frame larger than max_frame" });
+ 
+   // Six connections in a burst are fine; the seventh within the minute is not.
+diff --git a/cf/test/window.test.ts b/cf/test/window.test.ts
+index 4578489..39eb58a 100644
+--- a/cf/test/window.test.ts
++++ b/cf/test/window.test.ts
+@@ -118,14 +118,18 @@ function setup(t: TestContext, streams = 1) {
+   return { relay, hub, devices, fromHub, fromDevice, writes, att, internals, flush, tick: (ms: number) => t.mock.timers.tick(ms) };
+ }
+ 
+-const FRAG = 256 * 1024;
++const FRAG = 512 * 1024;
+ 
+-test("limits: 256 KiB fragments fit a frame; the Open window holds two; WINDOW keeps a 160 ms leg full", () => {
++test("limits: 512 KiB fragments fit a frame; the Open window holds two; WINDOW keeps a 160 ms leg full", () => {
+   assert.ok(MAX_FRAME >= 1 + FRAG + 16);
+   assert.ok(MAX_FRAME < MiB, "under Cloudflare's 1 MiB message");
+   assert.ok(OPEN_WINDOW >= 2 * dataCost(MAX_FRAME));
+-  assert.equal(WINDOW, 4 * MiB);
+-  assert.equal(MAX_STREAM_WINDOW, 4 * MiB);
++  // A hub agrees 512 KiB only when two of its sealed frames fit the Open window: 1 MiB would not (2 × 524,433).
++  assert.ok(2 * dataCost(1 + FRAG + 16) > MiB);
++  assert.equal(OPEN_WINDOW, 2 * MiB);
++  assert.equal(WINDOW, 8 * MiB);
++  assert.equal(MAX_STREAM_WINDOW, 8 * MiB);
++  assert.equal(WINDOW_GROWTH, 12 * MiB);
+ });
+ 
+ test("no attachment is written per frame while bytes are in flight; once nothing is, all of it at once, no timer left", async (t) => {
+@@ -190,11 +194,11 @@ test("bytes that have not drained are still handed back by the pump, once they d
+ test("a stream's window grows to MAX_STREAM_WINDOW, and data past the grown window still ends it", async (t) => {
+   const s = setup(t);
+   const device = s.devices[0]!;
+-  // Fill the Open window, drained: grant + growth to 4 MiB.
++  // Fill the Open window, drained: grant + growth to 8 MiB.
+   for (let i = 0; i < OPEN_WINDOW / 4 / FRAG; i++) await s.fromHub(1, FRAG);
+   s.tick(FLUSH_MS);
+   assert.equal(s.att(device).w, MAX_STREAM_WINDOW);
+-  // Now 4 MiB may be in flight to a device that stops reading.
++  // Now 8 MiB may be in flight to a device that stops reading.
+   device.unsent = Number.MAX_SAFE_INTEGER;
+   const fits = Math.floor(MAX_STREAM_WINDOW / dataCost(FRAG));
+   for (let i = 0; i < fits; i++) await s.fromHub(1, FRAG);
+@@ -211,12 +215,12 @@ test("windows grow only within the hub's WINDOW_GROWTH, together", async (t) =>
+   }
+   s.tick(FLUSH_MS);
+   const grown = s.devices.map((d) => s.att(d).w! - OPEN_WINDOW);
+-  // 8 MiB of growth: the first two streams grow 3 MiB each, the third the 2 MiB left, the fourth none.
+-  assert.deepEqual(grown, [3 * MiB, 3 * MiB, 2 * MiB, 0]);
++  // 12 MiB of growth: the first two streams grow 6 MiB each (2 → 8 MiB), the others none.
++  assert.deepEqual(grown, [6 * MiB, 6 * MiB, 0, 0]);
+   assert.equal(grown.reduce((a, b) => a + b, 0), WINDOW_GROWTH);
+ });
+ 
+-test("streams that went idle give their growth back: a later stream grows to 4 MiB, and an idle one shrinks as it pays it off", async (t) => {
++test("streams that went idle give their growth back: a later stream grows to 8 MiB, and an idle one shrinks as it pays it off", async (t) => {
+   const streams = 4;
+   const s = setup(t, streams);
+   const growOnce = async (id: number) => {
+@@ -225,13 +229,13 @@ test("streams that went idle give their growth back: a later stream grows to 4 M
+   for (let id = 1; id <= 3; id++) await growOnce(id);
+   const w = () => s.devices.map((d) => (s.att(d).w ?? OPEN_WINDOW) - OPEN_WINDOW);
+   s.flush();
+-  assert.deepEqual(w(), [3 * MiB, 3 * MiB, 2 * MiB, 0], "the budget spent first come");
++  assert.deepEqual(w(), [6 * MiB, 6 * MiB, 0, 0], "the budget spent first come");
+   // Streams 1-3 send nothing for longer than STREAM_IDLE_MS; stream 4 starts moving bytes.
+   s.tick(STREAM_IDLE_MS + 1);
+   await growOnce(4);
+   s.flush();
+-  assert.deepEqual(w(), [0, 0, 0, 3 * MiB], "the idle streams' growth is back in the budget: the new one grows to 4 MiB");
+-  // Stream 1 still may use the credit it holds (its old 4 MiB): taken, and its grants withhold the excess until paid off.
++  assert.deepEqual(w(), [0, 0, 0, 6 * MiB], "the idle streams' growth is back in the budget: the new one grows to 8 MiB");
++  // Stream 1 still may use the credit it holds (its old 8 MiB): taken, and its grants withhold the excess until paid off.
+   const one = s.devices[0]!;
+   one.unsent = Number.MAX_SAFE_INTEGER;
+   const before = s.hub.windows().length;
+@@ -244,8 +248,8 @@ test("streams that went idle give their growth back: a later stream grows to 4 M
+   s.flush();
+   const now = s.att(one);
+   assert.equal(now.sh ?? 0, 0, "paid off");
+-  // The hub held its old 4 MiB; it spent `fits` frames and got `back`: what it holds now is exactly the window the
+-  // relay counts (moving again, it grew back within the budget). Without the withholding it would hold 3 MiB more.
++  // The hub held its old 8 MiB; it spent `fits` frames and got `back`: what it holds now is exactly the window the
++  // relay counts (moving again, it grew back within the budget). Without the withholding it would hold 6 MiB more.
+   assert.equal(MAX_STREAM_WINDOW - fits * dataCost(FRAG) + back, now.w);
+   const grown = s.devices.map((d) => (s.att(d).w ?? OPEN_WINDOW) - OPEN_WINDOW).reduce((x, y) => x + y, 0);
+   assert.ok(grown <= WINDOW_GROWTH, `${grown} grown in all`);
+diff --git a/crates/client/src/hub.rs b/crates/client/src/hub.rs
+index 149cfd7..125b951 100644
+--- a/crates/client/src/hub.rs
++++ b/crates/client/src/hub.rs
+@@ -939,8 +939,15 @@ mod tests {
+     fn a_relays_limits_bound_the_fragment_a_device_may_agree() {
+         // Version 1's limits (the Rust relay, an older Cloudflare relay): version 1's fragment.
+         assert_eq!(relay_fragment(17 * 1024, 64 * 1024), MIN_FRAGMENT);
+-        // The Cloudflare relay's 256 KiB + 64 frames and 1 MiB Open window: the largest.
+-        assert_eq!(relay_fragment(256 * 1024 + 64, 1024 * 1024), MAX_FRAGMENT_V2);
++        // The Cloudflare relay's 512 KiB + 64 frames and 2 MiB Open window: the largest.
++        assert_eq!(MAX_FRAGMENT_V2, 512 * 1024);
++        assert_eq!(relay_fragment(512 * 1024 + 64, 2 * 1024 * 1024), MAX_FRAGMENT_V2);
++        // Its 1 MiB Open window alone would not hold two 512 KiB frames (2 × 524,433 > 1 MiB): 256 KiB.
++        assert!(2 * data_cost(sealed_len(512 * 1024)) > 1024 * 1024);
++        assert_eq!(relay_fragment(512 * 1024 + 64, 1024 * 1024), 256 * 1024);
++        // An older Cloudflare relay (256 KiB + 64 frames, 1 MiB Open window): 256 KiB, as before.
++        assert_eq!(relay_fragment(256 * 1024 + 64, 1024 * 1024), 256 * 1024);
++        assert_eq!(relay_fragment(256 * 1024 + 64, 2 * 1024 * 1024), 256 * 1024);
+         // Large frames, a small window: two frames must fit it.
+         assert_eq!(relay_fragment(256 * 1024 + 64, 64 * 1024), MIN_FRAGMENT);
+         assert_eq!(relay_fragment(256 * 1024 + 64, 300 * 1024), 128 * 1024);
+@@ -955,12 +962,14 @@ mod tests {
+     fn a_stream_grants_per_quarter_window_but_always_before_the_relay_runs_short() {
+         // The Cloudflare relay: 4 MiB windows, 256 KiB + 64 frames: a grant per MiB read.
+         assert_eq!(grant_at(4 * 1024 * 1024, 256 * 1024 + 64), 1024 * 1024);
++        // And its 8 MiB windows with 512 KiB + 64 frames: a grant per 2 MiB read.
++        assert_eq!(grant_at(8 * 1024 * 1024, 512 * 1024 + 64), 2 * 1024 * 1024);
+         // Version 1's limits: a quarter of 64 KiB still leaves room for the largest frame.
+         assert_eq!(grant_at(64 * 1024, 17 * 1024), 16 * 1024);
+         // A window barely over one frame: what is left must carry it, so the hub grants early.
+         let (window, frame) = (40 * 1024, 32 * 1024);
+         assert_eq!(grant_at(window, frame), window - data_cost(frame));
+-        for (window, frame) in [(4u64 << 20, 256 * 1024 + 64), (64 * 1024, 17 * 1024), (40 * 1024, 32 * 1024), (1 << 20, 17 * 1024)] {
++        for (window, frame) in [(8u64 << 20, 512 * 1024 + 64), (4u64 << 20, 256 * 1024 + 64), (64 * 1024, 17 * 1024), (40 * 1024, 32 * 1024), (1 << 20, 17 * 1024)] {
+             assert!(window - grant_at(window, frame) >= data_cost(frame), "{window}/{frame}: the relay keeps a frame's credit");
+         }
+     }
+diff --git a/crates/crypto/src/lib.rs b/crates/crypto/src/lib.rs
+index 0b67f4b..73a5e0c 100644
+--- a/crates/crypto/src/lib.rs
++++ b/crates/crypto/src/lib.rs
+@@ -95,8 +95,9 @@ pub const HELLO_V2_LEN: usize = 41;
+ pub const REPLY_V2_LEN: usize = 105;
+ /// The smallest fragment version 2 agrees: version 1's.
+ pub const MIN_FRAGMENT: usize = MAX_FRAGMENT;
+-/// The largest fragment version 2 agrees.
+-pub const MAX_FRAGMENT_V2: usize = 256 * 1024;
++/// The largest fragment version 2 agrees: a power of two, so a hub halves it
++/// down to what an older relay (256 KiB, 16 KiB) carries.
++pub const MAX_FRAGMENT_V2: usize = 512 * 1024;
+ /// The largest sealed frame of version 2.
+ pub const MAX_SEALED_V2: usize = 1 + MAX_FRAGMENT_V2 + TAG_LEN;
+ /// Bytes the AEAD adds to each frame.
+diff --git a/docs/protocol.md b/docs/protocol.md
+index 85184ab..30ac23b 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -338,10 +338,15 @@ hub → device   REPLY = "PLK2" ‖ 0x02 ‖ e_h ‖ fragment (u32) ‖ sig
+ ```
+ 
+ - `max_fragment` is the most `data` per frame the device takes (16 KiB to
+-  256 KiB). The hub answers `fragment`: at most that, at most what its way to
+-  the device carries (through a relay, the largest power of two from 16 KiB
+-  to 256 KiB whose sealed frame fits `max_frame` and two of which fit the
+-  stream's window; straight to the hub, 256 KiB), at least 16 KiB.
++  512 KiB; devices and hubs before Phase 3b offer at most 256 KiB). The hub
++  answers `fragment`: at most that, at most what its way to the device
++  carries (through a relay, the largest power of two from 16 KiB to 512 KiB
++  whose sealed frame fits `max_frame` and two of which fit the stream's
++  window; straight to the hub, up to 512 KiB: a hub may agree less there,
++  as Pill's hub caps lines straight to it at 256 KiB, where larger frames
++  gain nothing), at least 16 KiB. A relay announcing
++  256 KiB + 64 frames or a 1 MiB Open window therefore gets 256 KiB
++  fragments, and one announcing version 1's limits 16 KiB.
+ - `th = SHA-256("pill-link/v2/e2e-transcript" ‖ hub_key ‖ HELLO ‖ e_h ‖ fragment)`:
+   the whole hello (the offer with it) and the hub's choice are signed, so a
+   relay changing either is a bad signature.
+-- 
+2.43.0
+

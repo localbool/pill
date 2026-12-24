@@ -1,0 +1,532 @@
+// DL-2C Step 4 (board #13256, #13266): where the Deliverable Surface is hosted. The pure parts are compiled and run (an
+// ask's answer and what it carries, a thread's cards kept by id, the file beside a thread and its close steps, a
+// reader's trouble words); the wiring that needs a page is read from its source (every file an ask pins, the pin's
+// window and its Escape, Notice Focus's ways out and Delivered, Start thread with the replies that wait, links to
+// files outside a thread, the retired words).
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadMany } from "./ts.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SRC = resolve(here, "../src");
+const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+// A rule inside an `@media (hover:hover)` block, however many rules (or selector lists) that block holds; comments never count.
+const underHover = (css, sel, decl) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@media \(hover:hover\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)].some(([, body]) =>
+  [...body.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some(([, s, d]) => s.split(",").map((x) => x.trim()).includes(sel) && d.split(";").map((x) => x.trim()).includes(decl)));
+
+const [pins, cards, beside, explorer] = await loadMany(["asks/askPin", "thread/deliverablePlacement", "thread/besideStore", "files/explorer"]);
+
+const ME = { kind: "member", member: "mem_owner" };
+const OTHER = { kind: "member", member: "mem_other" };
+
+describe("an ask's answer carries what was written on its files", () => {
+  const fresh = pins.askPinModel({ pin: { is_stale: false }, me: ME });
+  const edited = pins.askPinModel({ pin: { is_stale: true, moved_by: ME, pinned_state: "committed" }, me: ME });
+  const stale = pins.askPinModel({ pin: { is_stale: true, moved_by: OTHER, pinned_state: "committed" }, me: ME, pinnedSeq: 12, headSeq: 13 });
+  const compared = pins.askPinModel({ pin: { is_stale: true, moved_by: OTHER, pinned_state: "committed" }, me: ME, pinnedSeq: 12, headSeq: 13, compared: true });
+
+  test("Approve with my edits names the revision edited, with no drafts too", () => {
+    assert.deepEqual(pins.carryPlan({ verdict: "yes", lead: { model: edited, head: "rev_14" }, draftIds: [] }), { edited_revision: "rev_14", attached_note_ids: [] });
+  });
+  test("Approve rev Y, once compared, names rev Y", () => {
+    assert.deepEqual(pins.carryPlan({ verdict: "yes", lead: { model: compared, head: "rev_13" }, draftIds: ["dnt_1"] }), { edited_revision: "rev_13", attached_note_ids: ["dnt_1"] });
+    assert.equal(pins.carryPlan({ verdict: "yes", lead: { model: stale, head: "rev_13" }, draftIds: [] }), null, "not compared yet: nothing approved");
+  });
+  test("a fresh Approve or Request changes carries only the drafts; nothing at all sends no review", () => {
+    assert.equal(pins.carryPlan({ verdict: "yes", lead: { model: fresh, head: "rev_3" }, draftIds: [] }), null);
+    assert.deepEqual(pins.carryPlan({ verdict: "no", lead: { model: edited, head: "rev_14" }, draftIds: ["dnt_1", "dnt_2"] }), { attached_note_ids: ["dnt_1", "dnt_2"] });
+    assert.deepEqual(pins.carryPlan({ verdict: null, lead: { model: edited, head: "rev_14" }, draftIds: ["dnt_1"] }), { attached_note_ids: ["dnt_1"] }, "an ask of several questions");
+  });
+
+  test("the ask's screen sends it only once the answer is ready, never before", () => {
+    const view = code(read("asks/AskView.tsx"));
+    const verdict = view.indexOf("if (list.length === 1 && verdict) {");
+    const carried = view.indexOf("await carried(", verdict);
+    const answered = view.indexOf("ok = await sendDraft(", verdict);
+    assert.ok(verdict > 0 && carried > verdict && carried < answered, "the verdict path: carried before it answers, after the checks");
+    assert.ok(view.indexOf("if (uploading()) return;") < verdict, "a file still uploading stops it first");
+    const several = view.indexOf("if (missing.length) return showMissing(missing);");
+    const carriedMany = view.indexOf("await carried(", several);
+    assert.ok(several > 0 && carriedMany > several && carriedMany < view.indexOf('send("ask.answer_many"'), "several questions: carried after the checks");
+    assert.match(view, /onCarry=\{\(c\) => \(carry = c\)\}/);
+    const pin = code(read("asks/AskPin.tsx"));
+    const press = pin.slice(pin.indexOf("const press = (e: MouseEvent"), pin.indexOf("const answerable = () =>"));
+    assert.ok(press.includes("props.onAnswer(e"), "a press answers through the ask's screen");
+    assert.doesNotMatch(press, /answer_review|sendDeliverableCommand/, "the pin never sends the review on its own");
+    // Every file's replies go IN the one review (#36396 B1), and leave the queue once it is taken.
+    assert.match(pin, /\.\.\.\(allReplies\.length \? \{ replies: allReplies \} : \{\}\)/, "replies in the review, every file's together");
+    // Taken for the answer, released with it: taken by the hub, they leave the queue; refused, they wait (#36396 P2-1).
+    // Let go in a `finally` (#36396 m-B): a throw anywhere after the take never leaves them on their way.
+    assert.match(pin, /let answered = false;\s*try \{/);
+    assert.match(pin, /answered = true;\s*\} finally \{\s*for \(const r of replies\) r\.done\(answered\);\s*\}/);
+    // Sent at once (Wave Instant-Client, #33256) only when nothing is carried: a pinned ask always waits for its carry.
+    assert.equal((view.match(/if \(!carry && [^\n]*goesAtOnce\(/g) ?? []).length, 2, "both paths that go at once check there is no carry");
+  });
+
+  test("every file the ask pins is shown, and the foot is drawn only with answers in it", () => {
+    const pin = code(read("asks/AskPin.tsx"));
+    assert.doesNotMatch(pin, /deliverables\?\.\[0\]/);
+    assert.match(pin, /<For each=\{pins\(\)\.map\(\(p\) => p\.deliverable\)\}>/);
+    assert.match(pin, /foot=\{answerable\(\) \? answers\(true\) : undefined\}/);
+    assert.match(pin, /foot=\{props\.open !== "panel" \? props\.foot : undefined\}/);
+  });
+});
+
+describe("a pinned file over the window", () => {
+  test("Escape goes back through the file's close steps; what is behind is inert", () => {
+    const frame = code(read("asks/PinFrame.tsx"));
+    assert.match(frame, /sib\.setAttribute\("inert", ""\)/);
+    assert.match(frame, /e\.key !== "Escape"/);
+    for (const f of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) {
+      const v = code(read(f));
+      assert.match(v, /<PinFrame placement=/, f);
+      assert.match(v, /if \(check && !\(await check\(\)\)\) return;/, `${f}: the close steps first`);
+      // Notice Focus hands each file's close steps up from its newest mount alone (`newest`), Dismiss running them all.
+      if (f === "asks/NoticeView.tsx") assert.match(v, /const closeOf = newest<\(\) => Promise<boolean>>\(\(c\) => \{\s*check = c;/, f);
+      else assert.match(v, /closeCheck=\{\(c\) => \(check = c\)\}/, f);
+      assert.match(v, /setMount\(\(n\) => n \+ 1\)/, `${f}: mounted again, no frame latched to a released session`);
+    }
+  });
+});
+
+describe("Notice Focus", () => {
+  const view = code(read("asks/NoticeView.tsx"));
+  test("Delivered stays in Compare; More has the ways out Expanded and compared", () => {
+    assert.match(view, /pin=\{props\.pin\}\s*delivered\s/);
+    assert.match(view, /onOpenThread=\{fromThread\(\) \?/);
+    assert.match(view, /onOpenInFiles=\{inFilesOf\(id\) \?/);
+  });
+  test("Start thread carries the replies that wait, counted in its words, sent only on Start", () => {
+    assert.match(view, /queuedReplies: repliesToSend\(id, l\?\.draftIds \?\? \[\]\)/);
+    // Start's own count is its brief's: a reply that stays back is in neither. Dismiss still asks about every one.
+    assert.match(view, /const startTakes = \(id: string\) => \(loadedOf\(id\)\?\.drafts \?\? 0\) \+ repliesToSend\(id, loadedOf\(id\)\?\.draftIds \?\? \[\]\);/);
+    assert.match(view, /noticePinModel\(\{[^}]*drafts: startTakes\(p\.deliverable\)/);
+    assert.match(view, /const sendsBackOf = \(id: string\) => !!sendBackThread\(id\) && \(waitingHere\(id\) > 0/);
+    assert.match(view, /const waitingHere = \(id: string\) => \(loadedOf\(id\)\?\.drafts \?\? 0\) \+ queuedReplies\(id\)\.size;/);
+    // A file's own Start thread (`DeliverableView`) says the same of its brief.
+    assert.match(code(read("deliverables/DeliverableView.tsx")), /draftIds,\s*queuedReplies: t\.kind === "deliverable" \? repliesToSend\(r\.id, draftIds\) : 0,/);
+    // Flushed by the composer once Start made the thread (`deliverables/carry.ts`), never from Notice Focus.
+    assert.doesNotMatch(view, /flushReplies\(/);
+  });
+  test("the Inbox's cards read their pins in one read", () => {
+    assert.match(view, /readManyPins\(\{ notices \}\)/);
+    assert.match(view, /usePins\(\(\) => props\.notice, true, undefined, \(\) => row\(\)\?\.rev\)/);
+  });
+});
+
+describe("a thread's cards", () => {
+  test("kept by id: a list read again with the same files draws nothing again", () => {
+    const a = [{ id: "del_b", rev: 2, updated_at: 2, created_at: 2, name: "b", revision_count: 1 }, { id: "del_a", rev: 1, updated_at: 1, created_at: 1, name: "a", revision_count: 1 }];
+    const first = cards.keepRecords([], a);
+    assert.equal(cards.keepRecords(first, a.map((d) => ({ ...d }))), first, "new objects, same ids: the same array");
+    const placed = cards.placeDeliverables([], first, { hasEarlier: false });
+    assert.deepEqual(placed.loose.map((d) => d.id), ["del_a", "del_b"], "oldest change first");
+    assert.equal(cards.keepPlacement(placed, cards.placeDeliverables([], a.map((d) => ({ ...d })), { hasEarlier: false })), placed);
+    const card = code(read("thread/DeliverableCard.tsx"));
+    assert.match(card, /<For each=\{props\.placed \?\? \[\]\} keyed=\{\(p\) => p\.key\}>/);
+    assert.match(card, /<For each=\{props\.list\} keyed=\{\(d\) => d\.id\}>/);
+  });
+  test("Compare and Review open Compare on the proposal that waits", () => {
+    const card = code(read("thread/DeliverableCard.tsx"));
+    // The crop pressed while it shows a proposal opens that proposal, as the head says it (#36396 A1).
+    assert.match(card, /const rev = compare \? proposal\(\)\?\.id : \(cropRev\(\) \?\? undefined\);/);
+    assert.match(card, /view: "compare" as const \} : \{\}\), \.\.\.\(rev \? \{ rev \} : \{\}\)/);
+  });
+});
+
+describe("the file beside a thread", () => {
+  test("a second file waits for the first one's close steps; a no keeps the first", async () => {
+    const t = "thr_x";
+    const a = { target: { kind: "deliverable", id: "del_a" } };
+    const b = { target: { kind: "deliverable", id: "del_b" } };
+    assert.equal(await beside.openBeside(t, a), true);
+    let asked = 0;
+    beside.setBesideCheck(t, async () => (asked++, false));
+    assert.equal(await beside.openBeside(t, a), true, "the same file: nothing asked");
+    assert.equal(asked, 0);
+    assert.equal(await beside.openBeside(t, b), false);
+    assert.equal(beside.besideOf(t).target.id, "del_a");
+    assert.equal(await beside.leaveBeside(t), false, "Escape, the scrim, the lineage: stays");
+    beside.setBesideCheck(t, async () => true);
+    assert.equal(await beside.openBeside(t, b), true);
+    assert.equal(beside.besideOf(t).target.id, "del_b");
+    beside.setBesideView(t, "expanded");
+    assert.equal(beside.besideOf(t).view, "expanded", "Expanded in place: the same file");
+    beside.setBesideView(t, undefined);
+    assert.equal(beside.besideOf(t).view, undefined);
+    assert.equal(await beside.leaveBeside(t), true);
+    assert.equal(beside.besideOf(t), null);
+    beside.setBesideCheck(t, null);
+  });
+  test("the thread closes and replaces its file through those steps; a phone shows Full screen; Expand works for any file", () => {
+    const thread = code(read("thread/Thread.tsx"));
+    assert.match(thread, /closeFile: \(\) => leaveBeside\(props\.id\)/);
+    assert.match(thread, /<FileFrame[^>]*onClose=\{\(\) => leaveBeside\(props\.id\)\}/);
+    assert.match(thread, /closeCheck=\{\(c\) => setBesideCheck\(props\.id, c\)\}/);
+    assert.match(thread, /const surfacePlacement = \(\): DeliverablePlacement => \(phone\(\) \? "mobile" :/);
+    assert.match(thread, /placement=\{surfacePlacement\(\)\}/);
+    assert.match(thread, /if \(!routed \|\| phone\(\)\) return setBesideView\(props\.id, p === "compare" \? "compare" : "expanded"\);/);
+    assert.match(thread, /if \(!\(await mayLeaveBeside\(props\.id\)\)\) return;/);
+    assert.match(thread, /<Show when=\{besideKey\(\)\} keyed>/, "kept by which file, not by the object");
+    const layout = code(read("thread/ThreadLayout.tsx"));
+    assert.match(layout, /void Promise\.resolve\(i\.closeFile\?\.\(\) \?\? true\)\.then\(\(ok\) => \{\s*if \(!ok\) return;/);
+    assert.match(layout, /if \(!\(await props\.onClose\(\)\)\) return;/);
+  });
+});
+
+describe("Files: what went wrong, said, with Try again", () => {
+  test("each trouble in its own words", () => {
+    assert.deepEqual(explorer.readerTrouble("/w/a.txt: No such file or directory"), { title: "File not found", text: "It may have been moved or removed.", gone: true });
+    assert.equal(explorer.readerTrouble("nod_1 is offline", "Studio").title, "Studio is offline");
+    assert.equal(explorer.readerTrouble("offline").title, "You're offline");
+    assert.equal(explorer.readerTrouble("the line dropped").title, "Connection dropped");
+    assert.equal(explorer.readerTrouble("/w/a.txt: Permission denied", "Studio").title, "No permission to read this");
+    assert.equal(explorer.readerTrouble("weird").title, "This file did not load");
+    for (const why of ["nod_1 is offline", "offline", "the line dropped", "/w/a: Permission denied", "weird"]) assert.equal(explorer.readerTrouble(why).gone, false, why);
+  });
+  test("the reader and a deliverable's page draw it, with Retry and a way back; the reader's file closes through its steps", () => {
+    const files = code(read("files/Files.tsx"));
+    // #17508 Minor 2: no surface means no bar, so the trouble holds the reader's own Back (on a phone, the only one).
+    assert.match(files, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} machine=\{nameOfNode\(s\.node\)\} file=\{file\} onRetry=\{retry\} back=\{\{ label: backLabel\(\), run: closeReader \}\} \/>\}/);
+    assert.match(files, /onClose=\{closeReader\}/);
+    assert.match(files, /closeCheck=\{\(c\) => \(readerCheck = c\)\}/);
+    assert.match(files, /void leaveFile\(\)/);
+    assert.match(code(read("deliverables/DeliverablePage.tsx")), /fallback=\{\(why, retry, file\) => <ReaderTrouble/);
+    assert.match(code(read("files/ReaderTrouble.tsx")), /Try again/);
+  });
+});
+
+describe("links to files, and the retired words", () => {
+  test("a link to a file goes to Files outside a thread too; one that can't be made whole is text", () => {
+    const words = code(read("md/Words.tsx"));
+    assert.match(words, /const BASE: HtmlOptions = \{[\s\S]*?urlTransform: urlTransform\(true\),/);
+    assert.doesNotMatch(words, /if \(!inThread\(root\)\) return;/);
+    assert.match(words, /a\.removeAttribute\("href"\)/);
+  });
+  test("Page and Wiki page are Deliverable and Wiki doc", () => {
+    assert.match(read("asks/ReviewBlocks.tsx"), /page: "Deliverable"/);
+    assert.match(read("asks/AskCard.tsx"), /page: \["i-doc", "Deliverable"\]/);
+    assert.match(read("asks/AskAttached.tsx"), /\|\| "Deliverable";/);
+    const composer = read("thread/composerModel.ts");
+    assert.match(composer, /page: "Deliverable",\s*wiki: "Wiki doc",/);
+    for (const f of ["asks/ReviewBlocks.tsx", "asks/AskCard.tsx", "asks/AskAttached.tsx", "thread/composerModel.ts"]) assert.doesNotMatch(code(read(f)), /"Wiki page"|"Page"/, f);
+  });
+});
+
+// ------------------------------------------------------------------------- DL-3B-UI: Track 3B-B QA fixes (#16553)
+
+describe("DL-3B-UI #4: the pin is read as the file is here (#16423)", () => {
+  const rev = (id, seq, actor, state = "committed") => ({ id, seq, actor, state });
+  const PIN = { deliverable: "del_1", revision: "rev_2", is_stale: false, pinned_state: "committed" };
+  const before = { head: rev("rev_2", 2, OTHER), revisions: [rev("rev_2", 2, OTHER), rev("rev_1", 1, OTHER)] };
+  const saved = { head: rev("rev_4", 4, ME), revisions: [rev("rev_4", 4, ME), rev("rev_3", 3, OTHER, "proposed"), rev("rev_2", 2, OTHER), rev("rev_1", 1, OTHER)] };
+  const twice = { head: rev("rev_5", 5, ME), revisions: [rev("rev_5", 5, ME), ...saved.revisions] };
+
+  test("nothing read yet, or the head is the pinned revision: the pin as the hub said", () => {
+    assert.deepEqual(pins.livePinOf(PIN, null, ME), { pin: PIN, edits: 0 });
+    assert.deepEqual(pins.livePinOf(PIN, before, ME), { pin: PIN, edits: 0 });
+    assert.equal(pins.livePinOf(PIN, before, ME).pin, PIN, "the very same object: nothing drawn again");
+  });
+
+  test("a save here: stale, moved by the member, at the new head, one edit; a second save, two", () => {
+    const one = pins.livePinOf(PIN, saved, ME);
+    assert.equal(one.pin.is_stale, true);
+    assert.equal(one.pin.head_revision, "rev_4");
+    assert.deepEqual(one.pin.moved_by, ME);
+    assert.equal(one.pin.pinned_state, "committed");
+    assert.equal(one.edits, 1, "a proposal by someone else is no edit of the member's");
+    assert.equal(pins.livePinOf(PIN, twice, ME).edits, 2);
+  });
+
+  test("Approve turns into Approve with my edits (N) at once, Includes your edits over it, and the answer names the live head", () => {
+    const fresh = pins.askPinModel({ pin: pins.livePinOf(PIN, before, ME).pin, me: ME });
+    assert.equal(fresh.primary.label, "Approve");
+    const live = pins.livePinOf(PIN, saved, ME);
+    const m = pins.askPinModel({ pin: live.pin, me: ME, edits: live.edits });
+    assert.equal(m.state, "edited");
+    assert.equal(m.cue, "Includes your edits");
+    assert.equal(m.primary.label, "Approve with my edits (1)");
+    const two = pins.livePinOf(PIN, twice, ME);
+    assert.equal(pins.askPinModel({ pin: two.pin, me: ME, edits: two.edits }).primary.label, "Approve with my edits (2)");
+    assert.deepEqual(pins.carryPlan({ verdict: "yes", lead: { model: m, head: saved.head.id }, draftIds: [] }), { edited_revision: "rev_4", attached_note_ids: [] });
+  });
+
+  test("someone else moved it: Compare first, never Approve; a notice says it changed since delivery", () => {
+    const moved = { head: rev("rev_4", 4, OTHER), revisions: [rev("rev_4", 4, OTHER), ...before.revisions] };
+    const live = pins.livePinOf(PIN, moved, ME);
+    assert.equal(live.edits, 0);
+    const m = pins.askPinModel({ pin: live.pin, me: ME, pinnedSeq: 2, headSeq: 4, edits: live.edits });
+    assert.equal(m.state, "stale");
+    assert.equal(m.primary.label, "Compare rev 2 with rev 4");
+    const n = pins.noticePinModel({ pin: pins.livePinOf(PIN, saved, null).pin, pinnedSeq: 2, headSeq: 4 });
+    assert.equal(n.cue, "The file changed since this was delivered");
+    assert.equal(n.compare, "Compare rev 2 with rev 4");
+  });
+
+  test("the head the member wrote counts once even when the list read holds only the head", () => {
+    assert.equal(pins.livePinOf(PIN, { head: rev("rev_9", 9, ME), revisions: [rev("rev_9", 9, ME)] }, ME).edits, 1);
+    // The pinned revision not among those listed: the member's older revisions are not counted (Review 1 Minor 3).
+    assert.equal(pins.livePinOf(PIN, { head: rev("rev_9", 9, ME), revisions: [rev("rev_9", 9, ME), rev("rev_8", 8, ME), rev("rev_1", 1, ME)] }, ME).edits, 1);
+    assert.equal(pins.livePinOf(PIN, { head: rev("rev_9", 9, OTHER), revisions: [rev("rev_9", 9, OTHER), rev("rev_8", 8, ME)] }, ME).edits, 0);
+  });
+
+  // Review 1 P1-1: a proposal is never the head; the hub judges it against the head it was proposed on.
+  const THREAD = { kind: "thread", thread: "thr_1" };
+  const PROPOSAL = { deliverable: "del_1", revision: "rev_2", head_revision: "rev_1", is_stale: false, pinned_state: "proposed" };
+  const proposed = { head: rev("rev_1", 1, OTHER), revisions: [rev("rev_2", 2, THREAD, "proposed"), rev("rev_1", 1, OTHER)] };
+
+  test("a fresh proposal pin stays fresh: Approve, no cue, and Approve carries no other revision", () => {
+    const live = pins.livePinOf(PROPOSAL, proposed, ME);
+    assert.equal(live.pin, PROPOSAL, "the pin as the hub said, the very same object");
+    assert.equal(live.edits, 0);
+    const m = pins.askPinModel({ pin: live.pin, me: ME, pinnedSeq: 2, headSeq: 1, edits: live.edits });
+    assert.equal(m.state, "fresh");
+    assert.equal(m.cue, "");
+    assert.equal(m.primary.label, "Approve");
+    assert.equal(pins.carryPlan({ verdict: "yes", lead: { model: m, head: "rev_1" }, draftIds: [] }), null, "never the base head");
+    assert.equal(pins.noticePinModel({ pin: pins.livePinOf(PROPOSAL, proposed, null).pin, pinnedSeq: 2, headSeq: 1 }).cue, "", "a notice: no false cue");
+  });
+
+  test("a proposal pin once the head moves past it: stale, Compare first", () => {
+    const moved = { head: rev("rev_3", 3, OTHER), revisions: [rev("rev_3", 3, OTHER), ...proposed.revisions] };
+    const live = pins.livePinOf(PROPOSAL, moved, ME);
+    assert.equal(live.pin.is_stale, true);
+    assert.equal(live.pin.head_revision, "rev_3");
+    assert.equal(live.pin.pinned_state, "proposed");
+    const m = pins.askPinModel({ pin: live.pin, me: ME, pinnedSeq: 2, headSeq: 3, edits: live.edits });
+    assert.equal(m.state, "stale");
+    assert.equal(m.primary.label, "Compare rev 2 with rev 3");
+  });
+
+  test("a pin the hub already says the member moved keeps its count when the pins are read again: (2), never (1)", () => {
+    const hubStale = { ...PIN, is_stale: true, moved_by: ME, head_revision: "rev_5" };
+    const live = pins.livePinOf(hubStale, twice, ME);
+    assert.equal(live.pin, hubStale, "as the hub said");
+    assert.equal(live.edits, 2);
+    assert.equal(pins.askPinModel({ pin: live.pin, me: ME, edits: live.edits }).primary.label, "Approve with my edits (2)");
+    // And before the hub caught up (its head still rev_2), the same (2) from the surface's own read.
+    assert.equal(pins.askPinModel({ pin: pins.livePinOf(PIN, twice, ME).pin, me: ME, edits: pins.livePinOf(PIN, twice, ME).edits }).primary.label, "Approve with my edits (2)");
+  });
+
+  test("AskPin and Notice Focus read the live pin, and read the pins again when the head moves", () => {
+    const ask = code(read("asks/AskPin.tsx"));
+    assert.match(ask, /const live = livePinOf\(p, loaded\(\)\.get\(p\.deliverable\), me\(\)\);/);
+    assert.match(ask, /askPinModel\(\{ pin: live\.pin, me: me\(\),[^}]*headSeq: seqOf\(p, live\.pin\.head_revision\), edits: live\.edits/);
+    // A pin made again (V2 over V1) shows at once (#36396 A3), and one landed while open: `pins_rev` and the count, or
+    // the ask's own revision on a row with no count (an older hub's). Also on Try again (#38128).
+    assert.match(ask, /const pinsKey = createMemo\(\(\) => \(props\.pinnedCount === undefined \? `row\|\$\{props\.askRev \?\? ""\}` : `\$\{props\.pinsRev \?\? 0\}\|\$\{props\.pinnedCount\}`\)\);/);
+    assert.match(ask, /\(\) => \[props\.ask, link\(\), again\(\), pinsKey\(\), retried\(\)\] as const,/);
+    assert.match(ask, /if \(moved\) setAgain\(\(n\) => n \+ 1\);/);
+    const notice = code(read("asks/NoticeView.tsx"));
+    assert.match(notice, /const live = \(p: DeliverablePinRecord\) => livePinOf\(p, loadedOf\(p\.deliverable\), null\)\.pin;/);
+    assert.match(notice, /const modelOf = \(p: DeliverablePinRecord\) => \{\s*const l = live\(p\);[\s\S]*?return noticePinModel\(\{ pin: l\b/);
+    // The notice's row revision and a file said changed elsewhere read the pins again (#36396 A3); a pin landed while open (`pins_rev`, the count) and Try again too (#38128).
+    assert.match(notice, /\(\) => \[notice\(\), link\(\), again\(\), rev\(\), changed\(\), pinsKey\(\), retried\(\)\] as const,/);
+    assert.match(notice, /onLoaded=\{\(l\) => onLoaded\(id, l\)\}/);
+    assert.match(notice, /if \(moved\) setAgain\(\(n\) => n \+ 1\);/);
+    // Compare compares the pinned revision with the head as it is here, in the ask as in Notice Focus (Review 1 Minor 2).
+    assert.match(ask, /head=\{livePinOf\(p\(\), loaded\(\)\.get\(id\), me\(\)\)\.pin\.head_revision \?\? null\}/);
+    // A pinned committed revision is before the head; a pinned proposal is after its base (DL-2C follow-up R6).
+    // Outside Compare the revision picked in `Rev N ▾` / `View Rev N` (#36396 A3), else the pinned one.
+    assert.match(ask, /rev=\{props\.open === "compare" \? compareAfter\(\) : \(props\.picked \?\? props\.pin\.revision \?\? null\)\}/);
+    assert.match(ask, /const compareAfter = \(\) => \(proposed\(\) \? \(props\.pin\.revision \?\? null\) : \(props\.head \?\? props\.pin\.head_revision \?\? null\)\);/);
+  });
+});
+
+describe("DL-3B-UI #3: one surface beside the thread and Expanded (#16411, 2.2, 2.3)", () => {
+  test("the app mounts the one shared surface; the thread and Expanded each draw its slot, never a surface of their own", () => {
+    const app = code(read("App.tsx"));
+    assert.match(app, /import \{ SharedSurfaceHost \} from "\.\/deliverables\/sharedSurface";/);
+    assert.match(app, /<SharedSurfaceHost \/>/);
+    const thread = code(read("thread/Thread.tsx"));
+    assert.match(thread, /<FileFrame[\s\S]*?<SharedSurface\s[\s\S]*?placement=\{surfacePlacement\(\)\}[\s\S]*?<\/FileFrame>/);
+    assert.doesNotMatch(thread, /<DeliverableView\s/, "the thread draws no surface of its own");
+    const page = code(read("deliverables/DeliverablePage.tsx"));
+    assert.match(page, /<SharedSurface\s/);
+    assert.doesNotMatch(page, /<DeliverableView\s/);
+  });
+
+  test("Panel to Expanded runs no close steps for a deliverable or a page; Files (its own reader) still does", () => {
+    const thread = code(read("thread/Thread.tsx"));
+    const expand = thread.slice(thread.indexOf("const expand = async"), thread.indexOf("const surfacePlacement ="));
+    const toPage = expand.indexOf('if (t.kind === "deliverable") go(');
+    const leave = expand.indexOf("if (!(await mayLeaveBeside(props.id))) return;");
+    assert.ok(toPage > 0 && leave > toPage, "the close steps only on the way to Files, after the deliverable's and page's own address");
+    assert.ok(expand.indexOf('else if (t.kind === "node" && t.node) {') < leave);
+    // Expanded at its own address keeps the same mount; only a move in place that ran the close steps mounts it again.
+    assert.match(thread, /if \(inPlace\) movedInPlace\(from, p\);/);
+    assert.match(thread, /if \(placementCloses\(from, to\)\) remountSurface\(\);/);
+    assert.match(code(read("deliverables/DeliverablePage.tsx")), /if \(!t\) return;\s*void openBeside/);
+  });
+
+  test("the shared surface: kept by its file, moved with its state, handed on, and let go only when no host holds it", () => {
+    const s = code(read("deliverables/sharedSurface.tsx"));
+    // Kept by which file (and a remount), not by its host: the memo follows the file (`follow`, N9b follow-up), which
+    // gives back its `keyOf` key.
+    assert.match(s, /function follow\([\s\S]*?\): string \| null \{\s*const k = c \? keyOf\(c\) : null;[\s\S]*?return k;\s*\}/, "follow gives back the file's own key");
+    assert.match(s, /const k = follow\(c\);\s*return c \? `\$\{k\}#\$\{mount\(\)\}` : null;/, "kept by which file (and a remount), not by its host");
+    assert.match(s, /move\.call\(to, box, null\)/, "moveBefore where the browser has it");
+    assert.match(s, /el\.scrollTop = top;/, "scroll offsets put back");
+    assert.match(s, /c\.props\(\)\.closeCheck\?\.\(check\)/, "the close steps handed to the host that holds it");
+    assert.match(s, /c\.props\(\)\.onLoaded\?\.\(l\.value\)/, "a host that takes it already read is told what it shows");
+    assert.match(s, /letGo = setTimeout\(\(\) => \{[\s\S]*?if \(untrack\(claims\)\.length === 0\) \{\s*setCurrent\(null\);/);
+    // Review 1 P1-2: a host that closed its file lets it go at once, never parked with a target it can no longer read.
+    // Track 3B-B Review 1 Minor 4: and its parked offsets with it.
+    // Closed: the ghost collapses onto this file's own card (#41670; the N9b follow-up keeps the card per file) and the
+    // card is let go first, then parked and let go as before; the file's phase (`onPhase`, #46950) forgotten with what
+    // it read.
+    assert.match(s, /if \(frozen\.held === false \|\| !frozen\.target\) \{\s*const shut = frozen\.target \? targetKey\(frozen\.target\) : followed\?\.key \?\? null;\s*const o = opener;\s*opener = null;\s*collapseGhost\(surfaceRect\(\), shrinkTarget\(o && o\.key === shut \? o\.ref\.deref\(\) : null\)\);\s*toPark\(\);\s*parkedAt = null;\s*followed = null;\s*setCurrent\(null\);\s*loaded = null;\s*phaseState = null;\s*parkedScrolls = null;\s*return;/);
+    // Review 1 Minor 1: parked at the surface's own size (its slot and box are display: contents, 0 by 0).
+    assert.match(s, /const r = box\?\.firstElementChild\?\.getBoundingClientRect\(\);/);
+    const thread = code(read("thread/Thread.tsx"));
+    assert.match(thread, /const b = \(\): Beside => \(was = beside\(\) \?\? was\)!;/, "never a read of a file that is gone");
+    assert.match(thread, /held=\{!!beside\(\)\}/);
+    // Review 1 P2-1: Back from Expanded runs the close steps (unsaved Office edits saved), then goes back.
+    // A pop-out (Wave N3) has no Back out of itself: no close step there.
+    assert.match(code(read("deliverables/DeliverablePage.tsx")), /onClose=\{(?:pop \? undefined : )?back\}/);
+    const css = read("deliverables/sharedSurface.css");
+    assert.match(css, /\.dlv-host-slot,\.dlv-shared\{display:contents\}/);
+    assert.match(css, /\.dlv-park\{[^}]*visibility:hidden/);
+  });
+});
+
+describe("DL-3B-UI #1, #2, #5: the boxes that drew nothing", () => {
+  test("#1 a notice's file is one line in the words' column, never a card drawn in the list (#16390; owner, 16 Dec 2026)", () => {
+    const css = read("design/asks-focus.css");
+    // The line stands inside the row's words (`.akno-w`), so it can never be auto-placed in the narrow tap column.
+    assert.match(css, /\.bd \.akno-w\{position:relative;grid-area:body;[^}]*min-width:0\}/);
+    assert.match(css, /\.bd \.akno-w>\.akno-att\{display:inline-flex;[^}]*justify-self:start;[^}]*max-width:min\(100%,480px\);[^}]*background:var\(--u-control-g\);/);
+    assert.ok(underHover(css, ".bd .akno>.ar:hover .akno-att", "background:var(--u-control)"), "lifted under a hover");
+    assert.match(css, /\.bd \.akno-att>\.akno-att-n\{[^}]*text-overflow:ellipsis;white-space:nowrap;/, "a long name is cut, never wrapped over the row");
+    assert.doesNotMatch(css, /\.akn-card|\.dlc-crop/, "no file card in the Inbox's list");
+    assert.doesNotMatch(code(read("asks/NeedsYou.tsx")), /<NoticeCard|dlc-crop/);
+  });
+  test("#2 a file Expanded from Files is one row the height of the pane, never a page's bar row (#16455)", () => {
+    const files = code(read("files/Files.tsx"));
+    assert.match(files, /<section class="fx-page dlv-page" data-layout="full">/);
+    assert.doesNotMatch(files, /class="u-page fx-page dlv-page"/);
+    assert.match(read("design/files-explorer.css"), /\.u-page\.fx-page\.dlv-page,\s*\.fx-page\.dlv-page \{[^}]*grid-template-rows: minmax\(0, 1fr\);[^}]*height: 100%;/);
+  });
+  test("#5 a data grid's sort buttons are a control's height, 44px under a finger (#16505)", () => {
+    const css = read("deliverables/adapters/adapters.css");
+    assert.match(css, /\.dla-grid-head\{[^}]*box-sizing:content-box;height:var\(--u-tap\);/);
+    assert.doesNotMatch(css, /\.dla-grid-head\{[^}]*height:32px/);
+  });
+});
+
+// ---------------------------------------------------- DL-3B Track 3B-B P2-2: the stale approval across tabs (#29370)
+
+describe("P2-2: a yes is checked against the hub's pins before it goes (#29370)", () => {
+  const rev = (id, seq, actor, state = "committed") => ({ id, seq, actor, state });
+  const PIN = { deliverable: "del_1", revision: "rev_2", is_stale: false, pinned_state: "committed" };
+  // Tab A read the file at rev 3 (its own save); Tab B since saved rev 4, and the hub's pins say so first.
+  const tabA = { head: rev("rev_3", 3, ME), revisions: [rev("rev_3", 3, ME), rev("rev_2", 2, OTHER), rev("rev_1", 1, OTHER)] };
+  const before = { head: rev("rev_2", 2, OTHER), revisions: [rev("rev_2", 2, OTHER), rev("rev_1", 1, OTHER)] };
+
+  test("livePinOf never lays the hub's newer head back to the older one read here", () => {
+    const hubMine = { ...PIN, is_stale: true, moved_by: ME, head_revision: "rev_4" };
+    const live = pins.livePinOf(hubMine, tabA, ME);
+    assert.equal(live.pin, hubMine, "the hub's word, the very same object");
+    assert.equal(live.pin.head_revision, "rev_4", "never rev_3");
+    assert.equal(live.edits, 1);
+    // Read here before any save: still at least the member's one edit the hub says moved it.
+    assert.equal(pins.livePinOf(hubMine, before, ME).edits, 1);
+    assert.equal(pins.askPinModel({ pin: live.pin, me: ME, edits: live.edits }).primary.label, "Approve with my edits (1)");
+    // Someone else's rev 4: stale, theirs, Compare first; no edit of the member's is made up.
+    const hubOther = { ...PIN, is_stale: true, moved_by: OTHER, head_revision: "rev_4" };
+    const other = pins.livePinOf(hubOther, before, ME);
+    assert.equal(other.pin, hubOther);
+    assert.deepEqual(other.pin.moved_by, OTHER);
+    assert.equal(other.edits, 0);
+    assert.equal(pins.askPinModel({ pin: other.pin, me: ME, pinnedSeq: 2, edits: other.edits }).primary.does, "compare");
+    // The hub's head listed here but older than the head read here: the newer one read here wins, as before.
+    const hubOlder = { ...PIN, is_stale: true, moved_by: OTHER, head_revision: "rev_2" };
+    assert.equal(pins.livePinOf(hubOlder, tabA, ME).pin.head_revision, "rev_3");
+    // The hub's head listed here and newer than the head read here (the list read after the head): the hub's.
+    const listedNewer = { head: rev("rev_3", 3, ME), revisions: [rev("rev_4", 4, OTHER), ...tabA.revisions] };
+    assert.equal(pins.livePinOf(hubOther, listedNewer, ME).pin, hubOther);
+  });
+
+  const fresh = pins.askPinModel({ pin: { is_stale: false }, me: ME });
+  const edited = (n) => pins.askPinModel({ pin: { is_stale: true, moved_by: ME, pinned_state: "committed" }, me: ME, edits: n });
+  const staleBy = (compared) => pins.askPinModel({ pin: { is_stale: true, moved_by: OTHER, pinned_state: "committed" }, me: ME, pinnedSeq: 3, headSeq: 4, compared });
+
+  test("nothing moved since this tab drew it: the yes goes", () => {
+    assert.equal(pins.approvalCheck({ shown: new Map([["del_1", "rev_2"]]), fresh: [{ deliverable: "del_1", head: "rev_2" }], lead: { deliverable: "del_1", model: fresh } }), null);
+    assert.equal(pins.approvalCheck({ shown: new Map([["del_1", "rev_3"]]), fresh: [{ deliverable: "del_1", head: "rev_3" }], lead: { deliverable: "del_1", model: edited(1) } }), null, "the member's own edit, the one shown");
+    assert.equal(pins.approvalCheck({ shown: new Map([["del_1", "rev_4"]]), fresh: [{ deliverable: "del_1", head: "rev_4" }], lead: { deliverable: "del_1", model: staleBy(true) } }), null, "compared at this head: Approve rev 4 goes");
+    assert.equal(pins.approvalCheck({ shown: new Map(), fresh: [], lead: null }), null);
+  });
+
+  test("the member saved in another tab: held, the answers redrawn (Approve with my edits), no Compare forced", () => {
+    assert.deepEqual(pins.approvalCheck({ shown: new Map([["del_1", "rev_3"]]), fresh: [{ deliverable: "del_1", head: "rev_4" }], lead: { deliverable: "del_1", model: edited(2) } }), { deliverable: "del_1", compare: false });
+    // A fresh pin shown as fresh, now the member's edit from the other tab.
+    assert.deepEqual(pins.approvalCheck({ shown: new Map([["del_1", "rev_2"]]), fresh: [{ deliverable: "del_1", head: "rev_4" }], lead: { deliverable: "del_1", model: edited(1) } }), { deliverable: "del_1", compare: false });
+    // Any pinned file that moved holds the yes, not only the lead.
+    assert.deepEqual(
+      pins.approvalCheck({ shown: new Map([["del_1", "rev_2"], ["del_2", "rev_7"]]), fresh: [{ deliverable: "del_1", head: "rev_2" }, { deliverable: "del_2", head: "rev_8" }], lead: { deliverable: "del_1", model: fresh } }),
+      { deliverable: "del_2", compare: false },
+    );
+  });
+
+  test("someone else moved it: held, and Compare is the step; a head past the one compared is compared again", () => {
+    assert.deepEqual(pins.approvalCheck({ shown: new Map([["del_1", "rev_3"]]), fresh: [{ deliverable: "del_1", head: "rev_4" }], lead: { deliverable: "del_1", model: staleBy(false) } }), { deliverable: "del_1", compare: true });
+    // Compared at rev 4 (`<ask>|<deliverable>|<head>`), then rev 5 lands: not compared at rev 5, so Compare again.
+    const compared = new Set(["ask_1|del_1|rev_4"]);
+    const at = (head) => pins.askPinModel({ pin: { is_stale: true, moved_by: OTHER, pinned_state: "committed" }, me: ME, pinnedSeq: 3, headSeq: Number(head.slice(4)), compared: compared.has(`ask_1|del_1|${head}`) });
+    assert.equal(at("rev_4").primary.label, "Approve rev 4");
+    assert.equal(at("rev_5").primary.label, "Compare rev 3 with rev 5");
+    assert.deepEqual(pins.approvalCheck({ shown: new Map([["del_1", "rev_4"]]), fresh: [{ deliverable: "del_1", head: "rev_5" }], lead: { deliverable: "del_1", model: at("rev_5") } }), { deliverable: "del_1", compare: true });
+  });
+
+  test("AskPin: a yes reads the pins again first; held, it sends nothing and answers nothing", () => {
+    const pin = code(read("asks/AskPin.tsx"));
+    // Compared is keyed by the head compared, read and written alike.
+    assert.match(pin, /const comparedKey = \(ask: string, deliverable: string, head: string \| null \| undefined\) => `\$\{ask\}\|\$\{deliverable\}\|\$\{head \?\? ""\}`;/);
+    assert.match(pin, /compared: seen\(\)\.has\(comparedKey\(props\.ask, p\.deliverable, live\.pin\.head_revision\)\)/);
+    assert.match(pin, /const k = comparedKey\(props\.ask, p\.deliverable, livePinOf\(p, loaded\(\)\.get\(p\.deliverable\), me\(\)\)\.pin\.head_revision\);/);
+    assert.doesNotMatch(pin, /`\$\{props\.ask\}\|\$\{p\.deliverable\}`/, "never a key with no head");
+    // The check: what this tab showed, read before the hub is asked; the newest read wins; then held or let go.
+    const check = pin.slice(pin.indexOf("const confirmYes = async"), pin.indexOf("const carry = async"));
+    assert.ok(check.indexOf("const shown = new Map(pins().map((p) => [p.deliverable, headOf(p)] as const));") < check.indexOf("await readPins({ ask: props.ask })"), "shown before the read");
+    assert.match(check, /const asked = \+\+pinsAsked;/, "an older read in flight never lands over it");
+    // The newest read: it also settles the block's own read it took the place of (#38128).
+    assert.match(check, /if \(asked === pinsAsked\) \{\s*takePins\(fresh\);\s*setReading\(false\);\s*\}/);
+    assert.match(check, /const hold = approvalCheck\(\{ shown, fresh: fresh\.map\(\(p\) => \(\{ deliverable: p\.deliverable, head: headOf\(p\) \}\)\), lead: /);
+    assert.match(check, /if \(hold\.compare && p\) compare\(p\);\s*else toast\(\{ text: "The file changed since it loaded\. Review the latest revision, then approve\.", tone: "neutral", icon: "i-warn" \}\);\s*return false;/);
+    // In carry: before any reply, review or answer; a yes only.
+    const carry = pin.slice(pin.indexOf("const carry = async"), pin.indexOf("createEffect(", pin.indexOf("const carry = async")));
+    const gate = carry.indexOf('if (verdict === "yes" && pins().length > 0 && !(await confirmYes())) return false;');
+    assert.ok(gate > 0 && gate < carry.indexOf("takeBatchReplies(") && gate < carry.indexOf('"deliverable.answer_review"'), "held before anything is sent");
+    // The revision approved is the head as it is here, the hub's newer one included.
+    assert.match(carry, /head: livePinOf\(l\.pin, loaded\(\)\.get\(l\.pin\.deliverable\), me\(\)\)\.pin\.head_revision \?\? loaded\(\)\.get\(l\.pin\.deliverable\)\?\.head\?\.id/);
+    // Back to the tab: the pins read again at once, and the listeners let go with the pin.
+    assert.match(pin, /document\.addEventListener\("visibilitychange", refresh\);\s*window\.addEventListener\("focus", refresh\);\s*onCleanup\(\(\) => \{\s*document\.removeEventListener\("visibilitychange", refresh\);\s*window\.removeEventListener\("focus", refresh\);/);
+    assert.match(pin, /if \(document\.visibilityState !== "visible" \|\| Date\.now\(\) - refreshedAt < REFRESH_GAP_MS\) return;\s*refreshedAt = Date\.now\(\);\s*setAgain\(\(n\) => n \+ 1\);/);
+  });
+
+  test("Review 1 P2-A: a check that cannot reach the hub holds the yes (fails closed) and says so", () => {
+    const pin = code(read("asks/AskPin.tsx"));
+    const check = pin.slice(pin.indexOf("const confirmYes = async"), pin.indexOf("const carry = async"));
+    assert.match(check, /\} catch \{\s*toast\(\{ text: "Couldn't check the file is up to date\. Try again\.", tone: "neutral", icon: "i-warn" \}\);\s*return false;\s*\}/);
+    assert.doesNotMatch(check, /catch \{\s*return true;/, "never queued offline to approve whatever head the hub has once back");
+  });
+
+  test("Review 1 Minor 1, 2: a read again that fails keeps the last pinned state; a tab switch reads once", () => {
+    const pin = code(read("asks/AskPin.tsx"));
+    // Only before any read of this ask succeeded is a failure a failure (the ask's own bar then shows): a read again
+    // that fails keeps the files read, and so the pinned state, which follows what the block shows (#38128).
+    assert.match(pin, /readFor = ask;\s*takePins\(r\.deliverables \?\? \[\]\);/);
+    assert.match(pin, /if \(readFor !== ask\) setFailed\(true\);/);
+    assert.match(pin, /\(\) => pinsHoldAnswers\(shown\(\), props\.pinnedCount\),\s*\(any\) => \{\s*props\.onPinned\?\.\(any\);/);
+    assert.doesNotMatch(pin, /props\.onPinned\?\.\(false\);/);
+    // Visible and focused together: one read, at most one a second.
+    assert.match(pin, /const REFRESH_GAP_MS = 1000;/);
+    assert.match(pin, /let refreshedAt = 0;/);
+  });
+});

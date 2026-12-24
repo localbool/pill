@@ -1,0 +1,180 @@
+{
+  "as_of": "2026-12-21",
+  "stale_after_days": 90,
+  "teams": [
+    "Payments",
+    "Storefront",
+    "Identity",
+    "Messaging",
+    "Platform",
+    "Ledger",
+    "Search",
+    "Media",
+    "Risk"
+  ],
+  "services": [
+    {
+      "key": "checkout-api",
+      "name": "Checkout API",
+      "team": "Payments",
+      "tier": "Tier 1",
+      "on_call": "R. Okafor",
+      "runbook": "runbooks/checkout-api",
+      "depends_on": [
+        "payments-gw",
+        "cart-service",
+        "auth-service",
+        "geo-lookup"
+      ],
+      "last_review": "2026-11-30"
+    },
+    {
+      "key": "payments-gw",
+      "name": "Payments gateway",
+      "team": "Payments",
+      "tier": "Tier 1",
+      "on_call": "R. Okafor",
+      "runbook": "runbooks/payments-gw",
+      "depends_on": [
+        "ledger-writer",
+        "fraud-scorer"
+      ],
+      "last_review": "2026-12-02"
+    },
+    {
+      "key": "cart-service",
+      "name": "Cart service",
+      "team": "Storefront",
+      "tier": "Tier 1",
+      "on_call": "J. Whitfield",
+      "runbook": "runbooks/cart-service",
+      "depends_on": [
+        "inventory",
+        "user-prefs"
+      ],
+      "last_review": "2026-10-19"
+    },
+    {
+      "key": "auth-service",
+      "name": "Auth service",
+      "team": "Identity",
+      "tier": "Tier 1",
+      "on_call": "S. Lindqvist",
+      "runbook": "runbooks/auth-service",
+      "depends_on": [
+        "user-prefs"
+      ],
+      "last_review": "2026-11-11"
+    },
+    {
+      "key": "user-prefs",
+      "name": "User preferences",
+      "team": "Identity",
+      "tier": "Tier 2",
+      "on_call": "S. Lindqvist",
+      "runbook": "runbooks/user-prefs",
+      "depends_on": [
+        "notifications"
+      ],
+      "last_review": "2026-10-02"
+    },
+    {
+      "key": "notifications",
+      "name": "Notifications",
+      "team": "Messaging",
+      "tier": "Tier 2",
+      "on_call": "M. Haddad",
+      "runbook": "runbooks/notifications",
+      "depends_on": [
+        "user-prefs",
+        "webhooks",
+        "pdf-renderer"
+      ],
+      "last_review": "2026-11-24"
+    },
+    {
+      "key": "webhooks",
+      "name": "Webhooks",
+      "team": "Platform",
+      "tier": "Tier 2",
+      "on_call": "M. Haddad",
+      "runbook": "runbooks/webhooks",
+      "depends_on": [],
+      "last_review": "2026-09-10"
+    },
+    {
+      "key": "ledger-writer",
+      "name": "Ledger writer",
+      "team": "Ledger",
+      "tier": "Tier 1",
+      "on_call": "T. Nakamura",
+      "runbook": "runbooks/ledger-writer",
+      "depends_on": [],
+      "last_review": "2026-12-09"
+    },
+    {
+      "key": "fraud-scorer",
+      "name": "Fraud scorer",
+      "team": null,
+      "tier": "Tier 2",
+      "on_call": null,
+      "runbook": "runbooks/fraud-scorer",
+      "depends_on": [
+        "feature-store"
+      ],
+      "last_review": "2026-06-02"
+    },
+    {
+      "key": "inventory",
+      "name": "Inventory",
+      "team": "Storefront",
+      "tier": "Tier 2",
+      "on_call": "J. Whitfield",
+      "runbook": "runbooks/inventory",
+      "depends_on": [
+        "search-indexer"
+      ],
+      "last_review": "2026-12-01"
+    },
+    {
+      "key": "search-indexer",
+      "name": "Search indexer",
+      "team": "Search",
+      "tier": "Tier 2",
+      "on_call": "J. Whitfield",
+      "runbook": "runbooks/search-indexer",
+      "depends_on": [],
+      "last_review": "2026-11-28"
+    },
+    {
+      "key": "image-resizer",
+      "name": "Image resizer",
+      "team": "Media",
+      "tier": "Tier 3",
+      "on_call": "A. Kowalczyk",
+      "runbook": "runbooks/image-resizer",
+      "depends_on": [],
+      "last_review": "2026-08-14"
+    },
+    {
+      "key": "pdf-renderer",
+      "name": "PDF renderer",
+      "team": null,
+      "tier": "Tier 3",
+      "on_call": null,
+      "runbook": null,
+      "depends_on": [],
+      "last_review": "2026-11-05"
+    }
+  ],
+  "links": [
+    {
+      "kind": "thread",
+      "title": "Dev rebuild runbook"
+    },
+    {
+      "kind": "outcome",
+      "title": "Signed artifacts live"
+    }
+  ]
+}

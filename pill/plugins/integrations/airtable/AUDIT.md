@@ -1,0 +1,49 @@
+# Audit: Airtable (`dev.pill.airtable`)
+
+Audited 2026-12-23 against Airtable's hosted MCP server and its developer documentation. Every check ran signed out of Airtable.
+
+| | |
+|---|---|
+| Server | Airtable's own hosted MCP server, Streamable HTTP |
+| Address | `https://mcp.airtable.com/mcp` |
+| Documentation | https://airtable.com/developers/agents/mcp/getting-started (the manifest's `setup_url`), https://airtable.com/developers/agents/mcp/tools |
+| Tier | `official_remote_mcp` |
+| License | `LicenseRef-Proprietary-Remote-MCP`: closed source, run by Airtable |
+| Install | `remote_mcp`: nothing is downloaded, so there is no version or checksum to pin |
+| Category | `projects_tasks` |
+
+## Live checks (2026-12-23 UTC)
+
+- `POST /mcp` (`initialize`, no token): **HTTP 401**, `WWW-Authenticate: Bearer error="invalid_token"` with `resource_metadata="https://mcp.airtable.com/.well-known/oauth-protected-resource"`.
+- **RFC 9728** `https://mcp.airtable.com/.well-known/oauth-protected-resource`: **HTTP 200**, `resource` `https://mcp.airtable.com` (the server's origin), `authorization_servers` `["https://airtable.com/oauth2/v1"]`, and the seven scopes below.
+- **RFC 8414** `https://airtable.com/.well-known/oauth-authorization-server/oauth2/v1`: **HTTP 200**, `issuer` `https://airtable.com/oauth2/v1`, authorize, token and register endpoints under it, `code_challenge_methods_supported` `["S256"]`, `token_endpoint_auth_methods_supported` `["client_secret_basic", "none"]`.
+- **Registration** (RFC 7591, a public client): **HTTP 201** with `token_endpoint_auth_method` `none`, both for a loopback redirect and for an `https://` one. No `redirect_uri` is pinned, so the hub uses its own callback.
+
+## Sign-in and levels
+
+`remote_mcp_oauth` with `registration: "dcr"`, PKCE `S256`, one token set per profile. The member picks the bases, interfaces and workspaces on Airtable's consent page and can change them there later.
+
+| Level | Scopes |
+|---|---|
+| Read-only | `data.records:read`, `schema.bases:read`, `data.recordComments:read`, `workspacesAndBases:read` |
+| Standard | the same, with `data.records:write`, `schema.bases:write`, `data.recordComments:write` |
+
+**Read-only is held by scopes** (`read_only_enforcement: "oauth_scopes"`). These are the exact four scopes Airtable's help center gives for a read-only connection. Airtable also applies the member's own role in each base.
+
+## Tools
+
+Airtable documents tools to search and read bases, tables, records, interfaces and automations; to create and update them; and to delete records, tables, interfaces, pages and automations that are off. `submit_form` sends a real form response. A new automation is saved as a draft and stays off until a person turns it on in Airtable. The safety notes ask for confirmation before bulk edits, deletions and form responses.
+
+## Checks
+
+- **Data leaves the workspace.** Every call goes to Airtable; a tip and the first safety note say so.
+- **Network.** `mcp.airtable.com` is the server, `airtable.com` the sign-in.
+- **No program, no triggers, no listener, no webhooks.**
+
+## Not checked
+
+No Airtable account was signed in, so the signed-in tool list and a refused write on a Read-only profile are still to be confirmed.
+
+## Re-audit
+
+Re-read both metadata documents and the tools reference when Airtable changes them; it says tool names and behavior may change.

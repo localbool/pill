@@ -1,0 +1,175 @@
+// The phone's dock (UNIFIED_SPEC 4.2; slice S3), as rules the tests can read: five places at the foot, which of them
+// the screen shown belongs to, when the dock steps aside, and what the "More" sheet holds. Pure: `Dock.tsx` draws it.
+
+import { inboxHistoryActive } from "../asks/historyOffered";
+import { terminalAway } from "../terminal/offered";
+import type { Place } from "../route";
+
+/** The dock's places, in order: Home, the Inbox with its count (ruling 45), New (the one primary action), Search and More. */
+export type DockTab = "home" | "needs" | "new" | "search" | "more";
+export const DOCK_TABS: ReadonlyArray<{ tab: DockTab; label: string; icon: string }> = [
+  { tab: "home", label: "Home", icon: "i-home" },
+  { tab: "needs", label: "Inbox", icon: "i-ask" },
+  { tab: "new", label: "New", icon: "i-compose" },
+  { tab: "search", label: "Search", icon: "i-search" },
+  { tab: "more", label: "More", icon: "i-more" },
+];
+
+/** New's name, for where it starts one: a thread at Home, a discussion in a project. */
+export const newName = (project: string | null): string => (project ? "New discussion" : "New thread");
+
+/** Home's name, with the assistant's unread In-app messages when there are any ("Home, 3 unread messages"). */
+export const homeName = (n: number): string => (n > 0 ? `Home, ${n} unread ${n === 1 ? "message" : "messages"}` : "Home");
+
+/** The Inbox's name, with its count when there is one ("Inbox, 13"). */
+export const needsName = (n: number): string => (n > 0 ? `Inbox, ${n}` : "Inbox");
+
+/** The count drawn on the Inbox: none at zero, "99+" past 99. */
+export const dockCount = (n: number): string | null => (n > 0 ? (n > 99 ? "99+" : String(n)) : null);
+
+/**
+ * The place a screen belongs to, marked in the dock: the Inbox for itself; More for what the More sheet opens (Home's
+ * Overview, the Assistant, a contact's chat and wiki, Routines, Files, Terminal, Usage, Home's Views, and Settings, but nothing of a project's); Home for the rest, which is
+ * Home itself and what a project holds (its overview, its lists, its routines, a discussion, an Outcome, the Wiki, Roles, Agent discussions).
+ */
+export function dockTab(p: Place): DockTab {
+  const k = p.screen.kind;
+  if (k === "needs") return "needs";
+  // A contact's wiki is the Assistant's (`#/assistant/wiki/<contact>`), under More with it.
+  // Home, where the hub does not offer the Terminal its address names.
+  if (terminalAway(p.screen)) return "home";
+  if (k === "assistant" || k === "chat" || k === "files" || k === "terminal" || k === "usage" || (p.screen.kind === "wiki" && !!p.screen.contact)) return "more";
+  // Home's overview opens from More on the phone; a project's is a row of its own list, under Home.
+  if (k === "overview") return p.project ? "home" : "more";
+  // A project's Routines are a row of its own list, as its Wiki and Roles are.
+  if (k === "runs" || k === "settings") return p.project ? "home" : "more";
+  // Home's All views opens from More on the phone; a project's from its sidebar's `All views (N)` (drawn when it holds a
+  // hidden, suggested or past-the-cap row) or from Search, under Home.
+  if (k === "views") return p.project ? "home" : "more";
+  // Settings as a place is under More; a project's own page stands under Home (7.12).
+  if (k === "settings-page") return p.screen.kind === "settings-page" && p.screen.area === "projects" ? "home" : "more";
+  return "home";
+}
+
+/**
+ * Whether the dock shows (ruling 9): everywhere but a focused flow with its own actions at the foot. The thread and a
+ * new one (the composer), the In-app chat (its own composer) and the open ask (its answer bar) hide it, and so does the channel setup wizard (section 7.7,
+ * W8), on every step of it: `#/assistant/lines/add`, a service's `add-<service>`, a plugin's `add:<plugin>` and a
+ * half-made channel's `setup/<channel>` (and the older `setup:<channel>`). The chat keeps it: its foot is read-only. A
+ * screen pushed from a list keeps it under it.
+ */
+export function dockShown(p: Place): boolean {
+  const s = p.screen;
+  if (s.kind === "thread" || s.kind === "new") return false;
+  // The In-app chat is a conversation with its own composer at the foot (and Back to Home in its bar), as a thread is.
+  if (s.kind === "in-app") return false;
+  // A View or a pinned Deliverable is a pushed screen of its own, its frame to the foot (Sidebar Pages S4).
+  if (s.kind === "view") return false;
+  // The Terminal's touch keys (Esc, Tab, Ctrl, the arrows) own the foot, docked over the keyboard.
+  if (s.kind === "terminal") return terminalAway(s);
+  if (s.kind === "needs" && s.ask) return false;
+  if (s.kind === "assistant" && s.tab === "lines" && (s.add || /^(add[-:]|setup[/:])/.test(s.sel ?? ""))) return false;
+  return true;
+}
+
+/**
+ * What the dock does with what is on screen, not only with the address: on the phone a screen's Back opens the root
+ * list over it (`drawer`) while the address still names the screen. With the list up the dock shows and marks Home;
+ * otherwise the address decides.
+ */
+export function dockState(p: Place, drawer: boolean): { shown: boolean; tab: DockTab } {
+  if (drawer) return { shown: true, tab: "home" };
+  return { shown: dockShown(p), tab: dockTab(p) };
+}
+
+/** A root: a screen whose name stands on the page's edge in the bar, with no Back (Home, a project, and the lists the dock and More open). */
+export function isRoot(p: Place): boolean {
+  const s = p.screen;
+  if (s.kind === "none") return true;
+  // An ask, and Inbox History, are pushed from the Inbox: each has Back.
+  if (s.kind === "needs") return !s.ask && !inboxHistoryActive(s);
+  if (s.kind === "runs") return !s.id;
+  if (s.kind === "files") return !s.path;
+  // The Terminal is one workspace whatever session it shows: its sessions are tabs, never pushed screens.
+  if (s.kind === "terminal") return true;
+  // A contact's wiki is opened from the contact's page: never a root, it has Back.
+  if (s.kind === "wiki") return !s.contact && !s.slug && s.folder === undefined;
+  // A plugin's page, Attach, Create and a channel's wizard are pages under Channels (`sel`), never a root; an older
+  // plugin address is moved onto them before it is shown.
+  if (s.kind === "assistant") return !s.sel && !s.add && !s.plugins;
+  if (s.kind === "settings-page") return !s.area && !s.unknown;
+  return s.kind === "usage";
+}
+
+/** Where Home in the dock goes: from inside a project to the project's list; from a root, Home itself. */
+export function homeOf(p: Place): Place {
+  if (p.project && !(p.screen.kind === "none")) return { project: p.project, screen: { kind: "none" } };
+  return { project: null, screen: { kind: "none" } };
+}
+
+/**
+ * What the More sheet holds, in order: the destinations the dock does not. "Settings" opens the place, `#/settings`.
+ * `signal`: what the row says beyond its name, as the sidebar's row says it at desktop width (`MoreSignals`).
+ */
+export interface MorePlace {
+  label: string;
+  icon: string;
+  to: Place | "settings";
+  signal?: keyof MoreSignals;
+}
+// Adding a channel is the Assistant's Channels' own (7.1, BUILD_DELTAS 6), never a destination of its own here.
+export const MORE_PLACES: readonly MorePlace[] = [
+  // Home's overview, the page a desktop shows beside its list; a project's stays a row of the project's own list.
+  { label: "Overview", icon: "i-overview", to: { project: null, screen: { kind: "overview" } } },
+  { label: "Assistant", icon: "i-bubble", to: { project: null, screen: { kind: "assistant" } }, signal: "waiting" },
+  { label: "Routines", icon: "i-rout", to: { project: null, screen: { kind: "runs" } }, signal: "failed" },
+  { label: "Files", icon: "i-folder", to: { project: null, screen: { kind: "files" } } },
+  { label: "Terminal", icon: "i-term", to: { project: null, screen: { kind: "terminal" } } },
+  { label: "Usage", icon: "i-chart", to: { project: null, screen: { kind: "usage" } } },
+  // Home's All views (Sidebar Pages S4, Hive #22269): the phone's Home column draws no list until a View is pinned, so
+  // a hidden or suggested Home View is reached from here (or Search), as a project's is from its sidebar's
+  // `All views (N)`, drawn when the project holds a hidden, suggested or past-the-cap row.
+  { label: "Views", icon: "i-layers", to: { project: null, screen: { kind: "views" } } },
+  { label: "Settings", icon: "i-gear", to: "settings" },
+];
+
+/** What the More sheet lists now: every place it holds, the Terminal only where the hub offers it. */
+export const morePlaces = (): MorePlace[] => MORE_PLACES.filter((p) => p.to === "settings" || !terminalAway(p.to.screen));
+
+/**
+ * What the phone's Home no longer draws on its own rows (they are More's): the senders the Assistant holds for the
+ * owner's OK (the sidebar's Assistant count) and Home's own routines, outside projects, that are on and whose last runs
+ * failed (the sidebar's Routines failed mark). Said on More's rows and summed on the dock's More; nothing at zero.
+ */
+export interface MoreSignals {
+  waiting: number;
+  failed: number;
+}
+
+/** "1 routine failed", "3 routines failed". */
+const routinesFailed = (n: number): string => `${n} ${n === 1 ? "routine" : "routines"} failed`;
+
+/**
+ * What a More row shows at its end, and its name for a screen reader: a plain count of the senders waiting (the
+ * Assistant), or how many routines failed with the outline fault mark (Routines). Null for a row with none, or none now.
+ */
+export function moreRowSignal(p: MorePlace, s: MoreSignals): { kind: "count" | "failed"; text: string; name: string } | null {
+  if (p.signal === "waiting" && s.waiting > 0) return { kind: "count", text: dockCount(s.waiting)!, name: `${p.label}, ${s.waiting} waiting for approval` };
+  if (p.signal === "failed" && s.failed > 0) return { kind: "failed", text: `${s.failed} failed`, name: `${p.label}, ${s.failed} failed` };
+  return null;
+}
+
+/** The count drawn on the dock's More: what its rows say together (senders waiting and routines failed), as `dockCount`. */
+export const moreCount = (s: MoreSignals): string | null => dockCount(s.waiting + s.failed);
+
+/**
+ * The dock's More by name: each thing its sheet holds that wants a look, in the sheet's order, then Health's fault
+ * ("More, Assistant 2 waiting for approval, 1 routine failed, Home server offline"). Plain "More" when all is quiet.
+ */
+export function moreName(s: MoreSignals, health: { well: boolean; fault: string }): string {
+  const said = [...(s.waiting > 0 ? [`Assistant ${s.waiting} waiting for approval`] : []), ...(s.failed > 0 ? [routinesFailed(s.failed)] : []), ...(health.well ? [] : [health.fault || "health issue"])];
+  return said.length ? `More, ${said.join(", ")}` : "More";
+}
+
+/** The keyboard covers more than this much of the foot: it is up, and the dock steps aside (spec 3.5). */
+export const KEYBOARD_UP_PX = 80;

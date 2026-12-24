@@ -1,0 +1,242 @@
+{
+  "as_of": "2026-12-21",
+  "matter": "Corvid Analytics SaaS agreement",
+  "rounds": {
+    "from": "v3",
+    "to": "v4",
+    "received": "Dec 18"
+  },
+  "links": {
+    "discussion": "Vendor MSA renewal review",
+    "outcome": "Q1 vendor renewals signed"
+  },
+  "slots": {
+    "clauses": {
+      "items": [
+        {
+          "id": "cl_01",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§1.4",
+            "topic": "Definition of Confidential Information",
+            "ours": "\"Confidential Information\" means all information disclosed by a party, including Customer Data and any data derived from it.",
+            "theirs": "\"Confidential Information\" means all information disclosed by a party and marked as confidential, including Customer Data.",
+            "position": "Covers derived data, marked or not",
+            "fallback": "Derived data covered by §6.1 instead",
+            "ask": "Only marked information; derived data dropped",
+            "disposition": "open",
+            "reviewer": "R. Okafor",
+            "depends": "",
+            "rationale": "Dropping derived data guts §6.1 and §11.2: both lean on this definition.",
+            "round": "v4",
+            "changed": true,
+            "task": "t1"
+          }
+        },
+        {
+          "id": "cl_02",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§6.1",
+            "topic": "Use restrictions",
+            "ours": "Provider shall use Confidential Information only to provide the Services.",
+            "theirs": "Provider shall use Confidential Information only to provide the Services.",
+            "position": "Use only to provide the Services",
+            "fallback": "Allow aggregated, de-identified statistics",
+            "ask": "No change to the text",
+            "disposition": "reopened",
+            "prior": "accepted",
+            "reviewer": "R. Okafor",
+            "depends": "§1.4",
+            "rationale": "Text is unchanged but its scope narrows with the §1.4 definition.",
+            "round": "v4",
+            "changed": false,
+            "task": "t1"
+          }
+        },
+        {
+          "id": "cl_03",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§8.2",
+            "topic": "Limitation of liability",
+            "ours": "Each party's liability is limited to the fees paid in the twelve (12) months before the claim.",
+            "theirs": "Each party's liability is limited to the fees paid in the six (6) months before the claim.",
+            "position": "12 months' fees",
+            "fallback": "9 months' fees",
+            "ask": "6 months' fees",
+            "disposition": "open",
+            "reviewer": "M. Haddad",
+            "depends": "",
+            "rationale": "Benchmark across the portfolio is 12 months; 9 is the approved floor.",
+            "round": "v4",
+            "changed": true
+          }
+        },
+        {
+          "id": "cl_04",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§8.3",
+            "topic": "Data breach super-cap",
+            "ours": "For breach of clause 11, liability is limited to three times (3x) the annual fees.",
+            "theirs": "",
+            "position": "3x annual fees for data breach",
+            "fallback": "2x annual fees",
+            "ask": "Clause deleted",
+            "disposition": "open",
+            "reviewer": "M. Haddad",
+            "depends": "",
+            "rationale": "Deletion falls back to the general §8.2 cap, which is being cut at the same time.",
+            "round": "v4",
+            "changed": true,
+            "missing": true
+          }
+        },
+        {
+          "id": "cl_05",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§9.1",
+            "topic": "IP indemnity",
+            "ours": "Provider shall defend and indemnify Customer against third-party claims that the Services infringe intellectual property rights.",
+            "theirs": "Provider shall defend and indemnify Customer against third-party claims that the Services, as provided, infringe intellectual property rights.",
+            "position": "Uncapped IP indemnity",
+            "fallback": "Capped at 2x annual fees",
+            "ask": "Excludes modified Services",
+            "disposition": "accepted",
+            "reviewer": "R. Okafor",
+            "depends": "",
+            "rationale": "Standard carve-out for customer modifications.",
+            "round": "v4",
+            "changed": true
+          }
+        },
+        {
+          "id": "cl_06",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§10.2",
+            "topic": "Renewal notice",
+            "ours": "Either party may prevent renewal by notice at least thirty (30) days before the renewal date.",
+            "theirs": "Either party may prevent renewal by notice at least sixty (60) days before the renewal date.",
+            "position": "30 days' notice",
+            "fallback": "60 days' notice",
+            "ask": "60 days' notice",
+            "disposition": "fallback",
+            "reviewer": "M. Haddad",
+            "depends": "",
+            "rationale": "Within the fallback ladder; diary entry follows once signed.",
+            "round": "v4",
+            "changed": true
+          }
+        },
+        {
+          "id": "cl_07",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§11.2",
+            "topic": "Return and deletion of data",
+            "ours": "On termination Provider shall delete all Confidential Information within thirty (30) days.",
+            "theirs": "On termination Provider shall delete all Confidential Information within thirty (30) days.",
+            "position": "Delete all within 30 days",
+            "fallback": "Delete within 60 days with certificate",
+            "ask": "No change to the text",
+            "disposition": "reopened",
+            "prior": "accepted",
+            "reviewer": "R. Okafor",
+            "depends": "§1.4",
+            "rationale": "Narrower §1.4 would let derived data survive termination.",
+            "round": "v4",
+            "changed": false,
+            "task": "t1"
+          }
+        },
+        {
+          "id": "cl_08",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§12.4",
+            "topic": "Assignment",
+            "ours": "Neither party may assign this Agreement without the other party's prior written consent.",
+            "theirs": "Either party may assign this Agreement to an Affiliate without consent.",
+            "position": "Consent for any assignment",
+            "fallback": "Affiliates allowed with notice and guarantee",
+            "ask": "Free assignment to Affiliates",
+            "disposition": "rejected",
+            "reviewer": "R. Okafor",
+            "depends": "",
+            "rationale": "No guarantee offered with the affiliate transfer.",
+            "round": "v4",
+            "changed": true
+          }
+        },
+        {
+          "id": "cl_09",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_redline_clause",
+            "from_round": "v3",
+            "received": "2026-12-18",
+            "clause": "§13.3",
+            "topic": "Audit rights",
+            "ours": "Customer may audit Provider's compliance once in any twelve-month period on thirty (30) days' notice.",
+            "theirs": "",
+            "position": "Annual audit on 30 days' notice",
+            "fallback": "Rely on SOC 2 report plus one audit for cause",
+            "ask": "Moved to Schedule 3",
+            "disposition": "open",
+            "reviewer": "M. Haddad",
+            "depends": "",
+            "rationale": "Text appears moved; match it by hand before deciding.",
+            "round": "v4",
+            "changed": true,
+            "missing": true,
+            "moved_to": "Sch. 3 ¶2",
+            "task": "t2"
+          }
+        }
+      ]
+    },
+    "tasks": {
+      "items": [
+        {
+          "id": "t1",
+          "rev": "1",
+          "title": "Counsel review of §1.4 definition change",
+          "state": "in_progress"
+        },
+        {
+          "id": "t2",
+          "rev": "1",
+          "title": "Match §13.3 audit rights to Schedule 3",
+          "state": "open"
+        }
+      ]
+    }
+  }
+}

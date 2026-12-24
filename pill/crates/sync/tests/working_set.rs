@@ -1,0 +1,1155 @@
+//! A client that holds a working set (`working_set`): a catch-up sends it
+//! the threads that matter now, their `seen` rows and the latest notices,
+//! never the thousands of workers and check-ins at rest nor archived
+//! threads nothing names; a warm catch-up never leaves a row it holds
+//! stale; a catch-up after it fell behind is cut the same; and what it does
+//! not hold it reads a page at a time. A client without it is sent every
+//! row, as before.
+//!
+//! The record here is played: rows put as given, so a thread can be any
+//! kind of thread (a hidden check-in, a dispatched worker, a pinned
+//! discussion) without the commands that make each.
+
+mod common;
+mod synth;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use common::*;
+use synth::*;
+use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, PageGot, Part, ThreadPageBucket, Wanted, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE};
+use pill_proto::client::ThreadPageSearchKind as ThreadSearchKind;
+use pill_proto::*;
+use pill_sync::Config;
+use serde_json::json;
+
+// ---------------------------------------------------------------------------
+// A client
+// ---------------------------------------------------------------------------
+
+fn ws_hello(have: Have, project: Option<&ProjectId>) -> Hello {
+    Hello {
+        token: "owner".into(),
+        have,
+        project: project.cloned(),
+        parts: true,
+        features: vec!["catch_up_parts".into(), WORKING_SET_FEATURE.into()],
+        ..Hello::default()
+    }
+}
+
+fn threads_held(client: &Client) -> HashSet<ThreadId> {
+    client.rows[2].values().filter_map(|row| if let AnyRow::Thread(t) = row { Some(t.id.clone()) } else { None }).collect()
+}
+
+fn seen_held(client: &Client) -> Vec<Seen> {
+    client.rows[2].values().filter_map(|row| if let AnyRow::Seen(s) = row { Some(s.clone()) } else { None }).collect()
+}
+
+fn notices_held(client: &Client) -> HashSet<NoticeId> {
+    client.rows[1].values().filter_map(|row| if let AnyRow::Notice(n) = row { Some(n.id.clone()) } else { None }).collect()
+}
+
+async fn get(client: &mut Client, req: u64, what: Wanted) -> FeedFrame {
+    client.send(ClientFrame::Get(GetRequest { req, what })).await;
+    assert!(client.until(Duration::from_secs(10), |c| c.replies.contains_key(&req)).await, "no answer to {req}");
+    client.replies.remove(&req).unwrap()
+}
+
+fn page_of(frame: FeedFrame) -> PageGot {
+    match frame {
+        FeedFrame::ThreadsPage(page) | FeedFrame::NoticesPage(page) | FeedFrame::ItemsPage(page) => page,
+        other => panic!("not a page: {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A small workspace with one of each kind
+// ---------------------------------------------------------------------------
+
+struct Small {
+    synth: Synth,
+    member: MemberId,
+    on_screen: ProjectId,
+    other: ProjectId,
+    archived_project: ProjectId,
+    /// The threads the working set holds, and those it never does.
+    held: HashSet<ThreadId>,
+    left: HashSet<ThreadId>,
+    /// Notices it holds.
+    notices: HashSet<NoticeId>,
+    running: ThreadId,
+    /// Open items it holds.
+    items: HashSet<ItemId>,
+}
+
+fn small() -> Small {
+    let t = templates();
+    let synth = Synth::new();
+    let member = MemberId::from_ulid(ulid(4_000_000));
+    let on_screen = project_id(1);
+    let other = project_id(2);
+    let archived_project = project_id(3);
+    synth.put_all(vec![project_row(1, "active"), project_row(2, "active"), project_row(3, "archived")]);
+    let mut held = HashSet::new();
+    let mut left = HashSet::new();
+    let mut rows = Vec::new();
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        n
+    };
+    // 200 discussions on screen at rest: the first 150 as a list orders them
+    // (newest made first), and the pinned one wherever it sorts.
+    let mut on_screen_ids = Vec::new();
+    for _ in 0..200 {
+        let k = next();
+        rows.push(thread(k, Some(&on_screen), "asleep", Opener::Member, false, START + k as i64, &member));
+        on_screen_ids.push(thread_id(k));
+    }
+    // Newest made first: the last 150 put.
+    for id in on_screen_ids.iter().rev().take(150) {
+        held.insert(id.clone());
+    }
+    for id in on_screen_ids.iter().rev().skip(150) {
+        left.insert(id.clone());
+    }
+    // 40 of another project: 10 held; 30 on Home: 25 held.
+    for place in [Some(&other), None] {
+        let count = if place.is_some() { 40 } else { 30 };
+        let ids: Vec<ThreadId> = (0..count)
+            .map(|_| {
+                let k = next();
+                rows.push(thread(k, place, "asleep", Opener::Member, false, START + k as i64, &member));
+                thread_id(k)
+            })
+            .collect();
+        let most = if place.is_some() { 10 } else { 25 };
+        held.extend(ids.iter().rev().take(most).cloned());
+        left.extend(ids.iter().rev().skip(most).cloned());
+    }
+    // An archived project's discussions: none.
+    for _ in 0..5 {
+        let k = next();
+        rows.push(thread(k, Some(&archived_project), "asleep", Opener::Member, false, START, &member));
+        left.insert(thread_id(k));
+    }
+    // Hidden check-ins at rest and archived discussions: none.
+    for _ in 0..60 {
+        let k = next();
+        rows.push(thread(k, Some(&on_screen), "asleep", Opener::CheckIn, false, START + 10_000 + k as i64, &member));
+        left.insert(thread_id(k));
+    }
+    for _ in 0..30 {
+        let k = next();
+        rows.push(thread(k, Some(&other), "archived", Opener::Member, false, START + 20_000 + k as i64, &member));
+        left.insert(thread_id(k));
+    }
+    // Running and warm (a hidden one too), and pinned (an archived one too): all.
+    let k = next();
+    let running = thread_id(k);
+    rows.push(thread(k, Some(&other), "running", Opener::CheckIn, false, START, &member));
+    held.insert(running.clone());
+    for (state, origin, pinned) in [("warm", Opener::Member, false), ("asleep", Opener::Member, true), ("archived", Opener::Member, true)] {
+        let k = next();
+        rows.push(thread(k, Some(&archived_project), state, origin, pinned, START, &member));
+        held.insert(thread_id(k));
+    }
+    // Queued, or holding background work (a hidden check-in asleep with
+    // agents of its own): moving, held. Archived, it holds none that counts.
+    for (state, origin, works, keep) in [("queued", Opener::Member, false, true), ("asleep", Opener::CheckIn, true, true), ("parked", Opener::CheckIn, true, true), ("archived", Opener::CheckIn, true, false)] {
+        let k = next();
+        let mut row = thread(k, Some(&archived_project), state, origin, false, START, &member);
+        row["holds_work"] = json!(works);
+        rows.push(row);
+        if keep {
+            held.insert(thread_id(k));
+        } else {
+            left.insert(thread_id(k));
+        }
+    }
+    // Waiting on its helpers at rest, a listed discussion: moving, held, so a
+    // list's Waiting section has it, as with no end. A hidden check-in
+    // parked on its helpers is no list's: left out. Archived, it waits on
+    // nothing that counts.
+    let helpers = json!([thread_id(2)]);
+    for (state, origin, field, value, keep) in [
+        ("asleep", Opener::Member, "waits_on_helpers", helpers.clone(), true),
+        ("parked", Opener::Member, "helper_wait_indefinite", json!(true), true),
+        ("parked", Opener::CheckIn, "helper_wait_indefinite", json!(true), false),
+        ("archived", Opener::Member, "waits_on_helpers", helpers, false),
+    ] {
+        let k = next();
+        let mut row = thread(k, Some(&archived_project), state, origin, false, START, &member);
+        row[field] = value;
+        rows.push(row);
+        if keep {
+            held.insert(thread_id(k));
+        } else {
+            left.insert(thread_id(k));
+        }
+    }
+    // Archived or hidden, but named: by an ask, a claimed item, an open
+    // request for an integration, a recent notice's poster. All held.
+    let named: Vec<ThreadId> = (0..4)
+        .map(|_| {
+            let k = next();
+            rows.push(thread(k, Some(&other), "archived", Opener::CheckIn, false, START, &member));
+            thread_id(k)
+        })
+        .collect();
+    held.extend(named.iter().cloned());
+    synth.put_all(rows);
+    // Items: one claimed elsewhere and one of the place on screen are held;
+    // one elsewhere, unclaimed, is read a page at a time.
+    // One elsewhere an open ask is about, and one a pending wake is for, are held too; and an item's link to a
+    // thing goes with it.
+    let mut ask_about = t.ask(2, &running);
+    ask_about["item"] = json!(item_id(4));
+    let wake = json!({"__kind": "wake", "id": WakeId::from_ulid(ulid(3_000_000)), "target": {"kind": "item", "item": item_id(5)}, "due_at": START + 60_000,
+        "event": null, "state": "pending", "fired_at": null, "rev": 0, "created_rev": 0});
+    let link = json!({"__kind": "item_thing", "item": item_id(2), "thing": ThingId::from_ulid(ulid(2_000_000)), "relation": "about", "rev": 0, "created_rev": 0});
+    synth.put_all(vec![
+        t.ask(1, &named[0]),
+        t.item(1, &other, Some(&named[1])),
+        t.item(2, &other, None),
+        t.item(3, &on_screen, None),
+        t.item(4, &other, None),
+        t.item(5, &other, None),
+        access_request(1, &named[2]),
+    ]);
+    synth.put_all(vec![ask_about, wake, link]);
+    let items: HashSet<ItemId> = [1, 3, 4, 5].into_iter().map(item_id).collect();
+    // 150 notices, each put later dated earlier (as notices of past events
+    // that came in late): the newest 100 by date are the first 100 put; the
+    // member has not seen the last 30 put (by revision), the last posted by
+    // `named[3]`. Held: the newest 100, and the 30 not seen.
+    let mut notices = HashSet::new();
+    for k in 0..150u64 {
+        let poster = if k == 149 { &named[3] } else { &running };
+        synth.put(notice(k, Some(&other), poster, START + (149 - k as i64) * 1000));
+        if !(100..120).contains(&k) {
+            notices.insert(notice_id(k));
+        }
+    }
+    let last_notice = synth.rev().0;
+    // Seen rows: of a thread held, of one left out, and the member's marks
+    // on the lists, which name no thread. Notices are read by `needs_you`
+    // alone: a `what_changed` mark no screen writes any more, long stale,
+    // adds none.
+    synth.put_all(vec![
+        seen_thread(&member, &thread_id(200), last_notice),
+        seen_thread(&member, &thread_id(1), last_notice),
+        seen_list(&member, "what_changed", 1),
+        seen_list(&member, "needs_you", last_notice - 30),
+    ]);
+    assert_eq!(notices.len(), 130);
+    Small { synth, member, on_screen, other, archived_project, held, left, notices, running, items }
+}
+
+/// Every thread running, warm, pinned or named, and the first listed
+/// discussions of each place; the `seen` rows of those alone, with every
+/// list's mark; the newest notices and those not seen; and core whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_set_holds_what_matters_now_and_leaves_the_rest() {
+    let world = small();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    client.catch_up().await;
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    assert!(client.welcomed.as_ref().unwrap().features.iter().any(|f| f == WORKING_SET_FEATURE), "the hub says it holds a working set");
+    let parts: Vec<Option<Part>> = client.parts_seen.iter().map(|(part, _, _)| *part).collect();
+    assert_eq!(parts, vec![Some(Part::Core), Some(Part::First), Some(Part::Threads), None]);
+
+    let threads = threads_held(&client);
+    let missing: Vec<_> = world.held.difference(&threads).collect();
+    let extra: Vec<_> = threads.intersection(&world.left).collect();
+    assert!(missing.is_empty(), "threads the working set lacks: {missing:?}");
+    assert!(extra.is_empty(), "threads it should leave out: {extra:?}");
+    assert_eq!(threads.len(), world.held.len());
+    // Running ones are held whole-cut as any other.
+    assert!(threads.contains(&world.running));
+
+    let seen = seen_held(&client);
+    let lists: Vec<_> = seen.iter().filter_map(|s| s.list).collect();
+    assert_eq!(lists.len(), 2, "a list's mark names no thread and is always held: {seen:?}");
+    let seen_threads: Vec<_> = seen.iter().filter(|s| s.row.kind == RowKind::Thread).map(|s| s.row.id.clone()).collect();
+    assert_eq!(seen_threads, vec![thread_id(200).to_string()], "the seen row of a thread left out is left out too");
+
+    let notices = notices_held(&client);
+    assert_eq!(notices, world.notices);
+    // Core whole: every project, the archived one too.
+    assert_eq!(client.rows[0].values().filter(|r| r.kind() == RowKind::Project).count(), 3);
+    // Asks whole; items of the place on screen and those claimed.
+    let items: HashSet<ItemId> = client.rows[1].values().filter_map(|r| if let AnyRow::Item(i) = r { Some(i.id.clone()) } else { None }).collect();
+    assert_eq!(items, world.items);
+    assert_eq!(client.rows[1].values().filter(|r| r.kind() == RowKind::Ask).count(), 2);
+    assert_eq!(client.rows[1].values().filter(|r| r.kind() == RowKind::ItemThing).count(), 0, "the link of an item left out is left out");
+
+    // A second client of the same place is sent the same frames, made once.
+    let before = hub.feed.stats();
+    let mut again = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    again.catch_up().await;
+    assert_eq!(threads_held(&again), threads);
+    let after = hub.feed.stats();
+    assert!(after.snapshot_hits > before.snapshot_hits, "a working set sent whole is made once: {before:?} {after:?}");
+    hub.stop();
+}
+
+/// A client that does not say `working_set` is sent every row, as before,
+/// and a hello taken whole (no parts) with it is cut the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_without_a_working_set_is_sent_every_row_and_one_taken_whole_is_cut() {
+    let world = small();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut all = Client::dial(hub.addr, Hello { token: "owner".into(), project: Some(world.on_screen.clone()), parts: true, ..Hello::default() }).await;
+    all.catch_up().await;
+    assert!(all.broken.is_empty(), "{:?}", all.broken);
+    assert!(!all.welcomed.as_ref().unwrap().features.iter().any(|f| f == WORKING_SET_FEATURE));
+    let every = world.synth.all();
+    let held: usize = all.rows.iter().map(HashMap::len).sum();
+    assert_eq!(held, every.len(), "every row");
+    assert_eq!(threads_held(&all).len(), world.held.len() + world.left.len());
+
+    let whole = Hello { token: "owner".into(), project: Some(world.on_screen.clone()), features: vec![WORKING_SET_FEATURE.into()], ..Hello::default() };
+    let mut cut = Client::dial(hub.addr, whole).await;
+    cut.catch_up().await;
+    assert!(cut.broken.is_empty(), "{:?}", cut.broken);
+    assert_eq!(threads_held(&cut), world.held);
+    assert_eq!(notices_held(&cut), world.notices);
+    hub.stop();
+}
+
+/// Back after a while: a thread it held that changed (one that ran and is
+/// archived now) is sent as it is now; a worker made and put to rest while
+/// it was away is not; a discussion made meanwhile is; and once caught up,
+/// every batch is sent as it comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_warm_catch_up_never_leaves_a_row_stale_and_skips_workers_that_came_and_went() {
+    let world = small();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    client.catch_up().await;
+    let have = client.have;
+    let rows = client.rows.clone();
+    drop(client);
+
+    // Away: the running thread is archived; 40 check-ins come and go to
+    // rest; one is left running; a discussion is made on screen; one of the
+    // discussions left out is renamed; 120 notices come.
+    let mut archived = thread(0, Some(&world.other), "archived", Opener::CheckIn, false, START + 99, &world.member);
+    archived["id"] = json!(world.running);
+    archived["created_rev"] = json!(5);
+    world.synth.put(archived);
+    let ephemeral: Vec<ThreadId> = (0..40).map(|k| thread_id(50_000 + k)).collect();
+    for (k, _) in ephemeral.iter().enumerate() {
+        let k = 50_000 + k as u64;
+        world.synth.put(thread(k, Some(&world.on_screen), "running", Opener::CheckIn, false, START + 50_000, &world.member));
+        let mut rest = thread(k, Some(&world.on_screen), "archived", Opener::CheckIn, false, START + 50_001, &world.member);
+        rest["created_rev"] = json!(world.synth.rev().0);
+        world.synth.put(rest);
+    }
+    let still = thread_id(60_000);
+    world.synth.put(thread(60_000, Some(&world.on_screen), "running", Opener::CheckIn, false, START + 60_000, &world.member));
+    let fresh = thread_id(60_001);
+    world.synth.put(thread(60_001, Some(&world.on_screen), "asleep", Opener::Member, false, START + 60_001, &world.member));
+    let renamed = world.left.iter().find(|t| **t == thread_id(1)).unwrap().clone();
+    let mut old = thread(1, Some(&world.on_screen), "asleep", Opener::Member, false, START + 1, &world.member);
+    old["title"] = json!("Renamed while away");
+    old["created_rev"] = json!(5);
+    world.synth.put(old);
+    for k in 0..120u64 {
+        world.synth.put(notice(1_000 + k, None, &still, START + 1_000_000 + k as i64));
+    }
+    world.synth.idle(200_000);
+    hub.level().await;
+    let before = hub.feed.stats();
+
+    let mut back = Client::dial(hub.addr, ws_hello(have, Some(&world.on_screen))).await;
+    back.rows = rows;
+    back.catch_up().await;
+    assert!(back.broken.is_empty(), "{:?}", back.broken);
+    assert!(back.resets.is_empty(), "nothing goes whole: {:?}", back.resets);
+    assert_eq!(hub.feed.stats().wholes, before.wholes, "no collection was sent whole");
+    let threads = threads_held(&back);
+    match back.rows[2].get(&RowRef::new(RowKind::Thread, world.running.to_string())) {
+        Some(AnyRow::Thread(t)) => assert_eq!(t.state, ThreadState::Archived, "a row it held is never left stale"),
+        other => panic!("the thread that ran is gone: {other:?}"),
+    }
+    for t in &ephemeral {
+        assert!(!threads.contains(t), "a worker that came and went while away was sent");
+    }
+    assert!(threads.contains(&still) && threads.contains(&fresh));
+    match back.rows[2].get(&RowRef::new(RowKind::Thread, renamed.to_string())) {
+        Some(AnyRow::Thread(t)) => assert_eq!(t.title, "Renamed while away", "an old thread's change is sent, held or not"),
+        other => panic!("{other:?}"),
+    }
+    // More than 100 new notices: those the working set holds are sent, here
+    // every one, as the member has seen none of them.
+    let new: usize = notices_held(&back).iter().filter(|n| (1_000..1_120).any(|k| notice_id(k) == **n)).count();
+    assert_eq!(new, 120);
+
+    // Live: each batch, whole.
+    let next = thread_id(70_000);
+    world.synth.put(thread(70_000, Some(&world.on_screen), "asleep", Opener::CheckIn, false, START, &world.member));
+    back.reach(world.synth.rev()).await;
+    assert!(threads_held(&back).contains(&next), "a batch is sent as it comes");
+    hub.stop();
+}
+
+/// A client behind what the feed's copy knows of rows that left is caught
+/// up from the record: the record's changes are cut as the copy's would be
+/// (workers that came and went skipped, a held row that changed sent).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catch_up_read_from_the_record_is_cut_to_the_working_set() {
+    let world = small();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, Config { markers_kept: 2, ..quick() }, None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    client.catch_up().await;
+    let (have, rows) = (client.have, client.rows.clone());
+    drop(client);
+
+    // Away: workers come and go; the thread that ran is archived; and more
+    // rows leave than the copy keeps markers of, so it no longer knows what
+    // left since the client's revision.
+    let ephemeral: Vec<ThreadId> = (0..20).map(|k| thread_id(55_000 + k)).collect();
+    for k in 0..20u64 {
+        let k = 55_000 + k;
+        world.synth.put(thread(k, Some(&world.on_screen), "running", Opener::CheckIn, false, START, &world.member));
+        let mut rest = thread(k, Some(&world.on_screen), "archived", Opener::CheckIn, false, START, &world.member);
+        rest["created_rev"] = json!(world.synth.rev().0);
+        world.synth.put(rest);
+    }
+    let mut archived = thread(0, Some(&world.other), "archived", Opener::CheckIn, false, START + 99, &world.member);
+    archived["id"] = json!(world.running);
+    archived["created_rev"] = json!(5);
+    world.synth.put(archived);
+    for k in 0..5u64 {
+        world.synth.gone(RowRef::new(RowKind::Thread, world.left.iter().nth(k as usize).unwrap().to_string()));
+    }
+    hub.level().await;
+    let reads = hub.feed.stats().record_reads;
+
+    let mut back = Client::dial(hub.addr, ws_hello(have, Some(&world.on_screen))).await;
+    back.rows = rows;
+    back.catch_up().await;
+    assert!(back.broken.is_empty(), "{:?}", back.broken);
+    assert!(hub.feed.stats().record_reads > reads, "the record was read");
+    assert!(back.resets.is_empty(), "nothing goes whole: {:?}", back.resets);
+    let threads = threads_held(&back);
+    for t in &ephemeral {
+        assert!(!threads.contains(t), "a worker that came and went was sent from the record");
+    }
+    match back.rows[2].get(&RowRef::new(RowKind::Thread, world.running.to_string())) {
+        Some(AnyRow::Thread(t)) => assert_eq!(t.state, ThreadState::Archived),
+        other => panic!("{other:?}"),
+    }
+    hub.stop();
+}
+
+/// A client that falls behind is caught up again from what it has, cut to
+/// its working set as the first catch-up was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catch_up_after_falling_behind_keeps_the_working_set() {
+    let world = small();
+    let config = Config { stall: Duration::from_millis(100), dead: Duration::from_secs(20), queue_frames: 64, queue_bytes: 256 * 1024, ..quick() };
+    let hub = SynthHub::start(world.synth.clone(), &world.member, config, Some(8 * 1024)).await;
+    hub.level().await;
+    let mut client = Client::dial_with(hub.addr, ws_hello(Have::default(), Some(&world.on_screen)), Some(8 * 1024)).await;
+    client.catch_up().await;
+    client.reach(world.synth.rev()).await;
+
+    // It reads nothing while check-ins come and go to rest, with large rows.
+    let mut came = Vec::new();
+    for k in 0..60u64 {
+        let k = 80_000 + k;
+        let mut busy = thread(k, Some(&world.on_screen), "running", Opener::CheckIn, false, START, &world.member);
+        busy["last_line"] = json!(noise(k, 4_000));
+        world.synth.put(busy);
+        let mut rest = thread(k, Some(&world.on_screen), "archived", Opener::CheckIn, false, START, &world.member);
+        rest["created_rev"] = json!(world.synth.rev().0);
+        rest["last_line"] = json!(noise(k + 1, 4_000));
+        world.synth.put(rest);
+        came.push(thread_id(k));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    client.reach(world.synth.rev()).await;
+    assert!(client.behind >= 1, "the line never fell behind");
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    let threads = threads_held(&client);
+    let sent: Vec<_> = came.iter().filter(|t| threads.contains(t)).collect();
+    // Some came in batches before the line stalled; those after, in the
+    // catch-up, did not.
+    assert!(sent.len() < came.len(), "the catch-up after falling behind sent every worker: it was not cut");
+    hub.stop();
+}
+
+/// Pages of threads: by bucket, place and cursor, a thread made while
+/// paging neither repeated nor skipping one; `limit` held to 1..=200; a
+/// cursor that is no cursor answered `failed`. Pages of notices, newest
+/// first, with their posters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn threads_and_notices_are_read_a_page_at_a_time() {
+    let world = small();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    client.catch_up().await;
+    let mut req = 100;
+    let mut page = |project: Option<&ProjectId>, home_only: bool, bucket: ThreadPageBucket, after: Option<String>, limit: Option<u32>| {
+        req += 1;
+        (req, Wanted::ThreadsPage { project: project.cloned(), home_only, bucket, outcome: None, after, limit, query: None, hidden_hub: None, contact: None, channel: None, routine: None, origin_thread: None, search_kind: None })
+    };
+
+    // Settled: the other project's 30 archived discussions, 7 a page.
+    let mut seen_ids = Vec::new();
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let (r, what) = page(Some(&world.other), false, ThreadPageBucket::Settled, after.clone(), Some(7));
+        let got = page_of(get(&mut client, r, what).await);
+        assert_eq!(got.total, if pages < 2 { 30 } else { 31 });
+        pages += 1;
+        if pages == 2 {
+            // A discussion archived while paging, the most lately active of all: before the cursor, never sent again.
+            world.synth.put(thread(90_000, Some(&world.other), "archived", Opener::Member, false, START + 9_000_000, &world.member));
+            hub.level().await;
+        }
+        for row in &got.rows {
+            if let AnyRow::Thread(t) = row {
+                assert_eq!(t.state, ThreadState::Archived);
+                seen_ids.push(t.id.clone());
+            }
+        }
+        if !got.has_more {
+            assert!(got.next_cursor.is_none());
+            break;
+        }
+        after = got.next_cursor.clone();
+    }
+    assert_eq!(pages, 5);
+    let distinct: HashSet<_> = seen_ids.iter().collect();
+    assert_eq!(distinct.len(), seen_ids.len(), "no thread twice");
+    assert_eq!(seen_ids.len(), 30, "none skipped");
+    let mut by_recent = seen_ids.clone();
+    by_recent.sort_by_key(|t| std::cmp::Reverse(t.to_string()));
+    // Made in order, each more lately active than the last: newest first.
+    assert_eq!(by_recent, seen_ids);
+
+    // Agent: the hidden ones; Listed: as a list orders them, with the seen row.
+    let (r, what) = page(Some(&world.on_screen), false, ThreadPageBucket::Agent, None, Some(500));
+    let got = page_of(get(&mut client, r, what).await);
+    assert_eq!(got.total, 60);
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 60, "a limit past 200 is 200: all 60");
+    let (r, what) = page(Some(&world.on_screen), false, ThreadPageBucket::Listed, None, Some(0));
+    let got = page_of(get(&mut client, r, what).await);
+    assert_eq!(got.total, 200);
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 1, "a limit of 0 is 1");
+    match &got.rows[0] {
+        AnyRow::Thread(t) => assert_eq!(t.id, thread_id(200), "newest made first"),
+        other => panic!("{other:?}"),
+    }
+    assert!(got.rows.iter().any(|r| matches!(r, AnyRow::Seen(s) if s.row.id == thread_id(200).to_string())), "with its seen row");
+    let mut next = got.next_cursor.clone();
+    let mut listed = 1;
+    while let Some(cursor) = next {
+        let (r, what) = page(Some(&world.on_screen), false, ThreadPageBucket::Listed, Some(cursor), None);
+        let got = page_of(get(&mut client, r, what).await);
+        listed += got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count();
+        next = got.next_cursor;
+    }
+    assert_eq!(listed, 200);
+
+    // Home alone, as its list orders it: the member's order (none before
+    // any), then the newest made; a cursor across ranked threads.
+    let ranked: Vec<ThreadId> = [("000003", 95_001u64), ("000001", 95_002), ("000002", 95_003)]
+        .into_iter()
+        .map(|(rank, k)| {
+            let mut row = thread(k, None, "asleep", Opener::Member, false, START, &world.member);
+            row["rank"] = json!(rank);
+            world.synth.put(row);
+            thread_id(k)
+        })
+        .collect();
+    hub.level().await;
+    let mut home_order = Vec::new();
+    let mut after = None;
+    loop {
+        let (r, what) = page(None, true, ThreadPageBucket::Listed, after.clone(), Some(7));
+        let got = page_of(get(&mut client, r, what).await);
+        assert_eq!(got.total, 33);
+        home_order.extend(got.rows.iter().filter_map(|r| if let AnyRow::Thread(t) = r { Some(t.id.clone()) } else { None }));
+        match got.next_cursor {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(home_order.len(), 33);
+    assert_eq!(home_order[30..], [ranked[1].clone(), ranked[2].clone(), ranked[0].clone()], "ranked after unranked, by rank");
+    assert_eq!(home_order.iter().collect::<HashSet<_>>().len(), 33);
+    let (r, what) = page(None, false, ThreadPageBucket::All, None, None);
+    let all = page_of(get(&mut client, r, what).await);
+    assert_eq!(all.total as usize, world.held.len() + world.left.len() + 1 + 3);
+    assert_eq!(all.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 50, "50 when none is said");
+
+    // A cursor that is no cursor, or one of another order.
+    let (r, what) = page(None, false, ThreadPageBucket::All, Some("not a cursor".into()), None);
+    assert!(matches!(get(&mut client, r, what).await, FeedFrame::Failed(_)));
+    let (r, what) = page(None, false, ThreadPageBucket::Listed, all.next_cursor.clone(), None);
+    assert!(matches!(get(&mut client, r, what).await, FeedFrame::Failed(_)));
+    // A bucket from a newer client: `failed`, and the line stays open.
+    let (r, what) = page(None, false, ThreadPageBucket::Unknown, None, None);
+    assert!(matches!(get(&mut client, r, what).await, FeedFrame::Failed(_)));
+    assert!(client.bye.is_none() && !client.closed);
+
+    // Notices: newest first, with the poster of each, once. A notice of no
+    // project posted by a thread of one is that project's, as the Inbox
+    // places it, and not Home's.
+    world.synth.put(notice(500, None, &world.running, START - 5_000_000));
+    hub.level().await;
+    let got = page_of(get(&mut client, 900, Wanted::NoticesPage { project: Some(world.other.clone()), home_only: false, after: None, limit: Some(60) }).await);
+    assert_eq!(got.total, 151);
+    let ats: Vec<i64> = got.rows.iter().filter_map(|r| if let AnyRow::Notice(n) = r { Some(n.at) } else { None }).collect();
+    assert_eq!(ats.len(), 60);
+    assert!(ats.windows(2).all(|w| w[0] >= w[1]), "newest first");
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 1, "each poster once");
+    let rest = page_of(get(&mut client, 901, Wanted::NoticesPage { project: Some(world.other.clone()), home_only: false, after: got.next_cursor.clone(), limit: Some(200) }).await);
+    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Notice).count(), 91);
+    assert!(rest.rows.iter().any(|r| matches!(r, AnyRow::Notice(n) if n.id == notice_id(500))));
+    assert_eq!(rest.rows.iter().filter(|r| r.kind() == RowKind::Thread).count(), 2);
+    assert!(!rest.has_more);
+    let home = page_of(get(&mut client, 902, Wanted::NoticesPage { project: None, home_only: true, after: None, limit: None }).await);
+    assert_eq!(home.total, 0);
+
+    // Items a working set leaves out, a page at a time, in their order, each with its links to things.
+    let mut paged: HashSet<ItemId> = HashSet::new();
+    let mut links = 0;
+    let mut after = None;
+    let mut req = 950;
+    loop {
+        req += 1;
+        let got = page_of(get(&mut client, req, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, after: after.clone(), limit: Some(1) }).await);
+        assert_eq!(got.total, 4);
+        for row in &got.rows {
+            match row {
+                AnyRow::Item(i) => assert!(paged.insert(i.id.clone()), "no item twice"),
+                AnyRow::ItemThing(l) => {
+                    assert_eq!(l.item, item_id(2));
+                    links += 1;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        match got.next_cursor {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(paged, [1, 2, 4, 5].into_iter().map(item_id).collect());
+    assert_eq!(links, 1, "the link comes with its item");
+    let every = page_of(get(&mut client, 960, Wanted::ItemsPage { project: None, home_only: false, outcome: None, after: None, limit: None }).await);
+    assert_eq!(every.total, 5, "every project's");
+    let home_items = page_of(get(&mut client, 961, Wanted::ItemsPage { project: None, home_only: true, outcome: None, after: None, limit: None }).await);
+    assert_eq!(home_items.total, 0, "Home's alone");
+    let bad = get(&mut client, 962, Wanted::ItemsPage { project: Some(world.other.clone()), home_only: false, outcome: None, after: all.next_cursor.clone(), limit: None }).await;
+    assert!(matches!(bad, FeedFrame::Failed(_)), "a cursor of threads is no cursor of items");
+
+    // Items by id: the open ones the hub holds, with their links; 200 at most, as threads by id.
+    let FeedFrame::Got(got) = get(&mut client, 970, Wanted::Items { items: vec![item_id(2), item_id(99)] }).await else { panic!("not got") };
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::Item).count(), 1);
+    assert_eq!(got.rows.iter().filter(|r| r.kind() == RowKind::ItemThing).count(), 1);
+    let too_many = get(&mut client, 971, Wanted::Items { items: (0..201).map(item_id).collect() }).await;
+    assert!(matches!(too_many, FeedFrame::Failed(_)));
+    let too_many = get(&mut client, 972, Wanted::Threads { threads: (0..201).map(thread_id).collect() }).await;
+    assert!(matches!(too_many, FeedFrame::Failed(_)));
+    // A few threads by id on the line itself; many, in their turn: both answered.
+    let FeedFrame::Got(few) = get(&mut client, 973, Wanted::Threads { threads: vec![thread_id(1), thread_id(2)] }).await else { panic!("not got") };
+    assert_eq!(few.rows.len(), 2);
+    let FeedFrame::Got(many) = get(&mut client, 974, Wanted::Threads { threads: (1..=50).map(thread_id).collect() }).await else { panic!("not got") };
+    assert_eq!(many.rows.len(), 50);
+    let _ = &world.archived_project;
+    hub.stop();
+}
+
+
+/// The filters a page of threads is narrowed by
+/// (`threads_page_filters`): a title's words, case aside, across every
+/// page of the bucket; the hub's hidden check-ins or all but them; a
+/// contact's conversations on a line (a channel's and the Assistant's,
+/// never their agent's, never a routine's run); a routine's threads; and
+/// those a thread started. Each counts in `total`, pages on in order, and a
+/// rename moves a thread in or out of a query. A query past 500 characters
+/// is refused; an empty one is none. A hello without the feature is never
+/// welcomed with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_of_threads_is_narrowed_by_its_filters() {
+    let world = small();
+    let member = world.member.clone();
+    let contact = ContactId::from_ulid(ulid(5_000_001));
+    let other_contact = ContactId::from_ulid(ulid(5_000_002));
+    let routine = RoutineId::from_ulid(ulid(5_100_001));
+    let opener = thread_id(1);
+    let session = |contact: &ContactId, line: &str, agent: bool| {
+        json!({"session_context": "message_assistant", "contact_id": contact, "contact_name": "Sam", "contact_tier": "trusted", "line": line, "agent": agent})
+    };
+    let mut rows = Vec::new();
+    // 60 Home threads titled "Launch plan N" (so more than one page), the oldest archived.
+    for k in 0..60u64 {
+        let mut row = thread(70_000 + k, None, if k < 5 { "archived" } else { "asleep" }, Opener::Member, false, START + 30_000 + k as i64, &member);
+        row["title"] = json!(format!("Launch PLAN {k}"));
+        rows.push(row);
+    }
+    // A contact's: two a channel began on telegram, one on imessage, one of
+    // another contact; the Assistant's session with them on telegram, one
+    // with their agent, and a routine's run tagged for them.
+    let channel_thread = |k: u64, line: &str, who: &ContactId| {
+        let mut row = thread(k, None, "asleep", Opener::Member, false, START + k as i64, &member);
+        row["origin"] = json!({"kind": "channel", "channel": line, "contact": who});
+        row
+    };
+    rows.push(channel_thread(71_001, "telegram", &contact));
+    rows.push(channel_thread(71_002, "telegram", &contact));
+    rows.push(channel_thread(71_003, "imessage", &contact));
+    rows.push(channel_thread(71_004, "telegram", &other_contact));
+    let mut tagged = thread(71_005, None, "asleep", Opener::Member, false, START, &member);
+    tagged["assistant"] = session(&contact, "telegram", false);
+    rows.push(tagged);
+    let mut agent = thread(71_006, None, "asleep", Opener::Member, false, START, &member);
+    agent["assistant"] = session(&contact, "telegram", true);
+    rows.push(agent);
+    // What the Assistant's session with them began, tagged for them to stay apart from work: a helper, a handoff,
+    // and a handoff whose parent went (its origin still the thread). Never one of their conversations.
+    let mut helper = thread(71_007, None, "asleep", Opener::Member, false, START, &member);
+    helper["assistant"] = session(&contact, "imessage", false);
+    helper["parent"] = json!({"thread": thread_id(71_005), "as": "helper"});
+    rows.push(helper);
+    let mut handoff = thread(71_008, None, "asleep", Opener::Member, false, START, &member);
+    handoff["assistant"] = session(&contact, "imessage", false);
+    handoff["origin"] = json!({"kind": "thread", "thread": thread_id(71_005)});
+    handoff["parent"] = json!({"thread": thread_id(71_005), "as": "handoff"});
+    rows.push(handoff);
+    let mut detached = thread(71_009, None, "asleep", Opener::Member, false, START, &member);
+    detached["assistant"] = session(&contact, "imessage", false);
+    detached["origin"] = json!({"kind": "thread", "thread": thread_id(71_005)});
+    rows.push(detached);
+    // A routine's runs: 3 of it (one tagged for the contact), 1 of another routine.
+    for k in 0..3u64 {
+        let mut row = thread(72_000 + k, None, "asleep", Opener::Member, false, START + k as i64, &member);
+        row["origin"] = json!({"kind": "routine", "routine": routine});
+        if k == 0 {
+            row["assistant"] = session(&contact, "telegram", false);
+        }
+        rows.push(row);
+    }
+    let mut other_run = thread(72_100, None, "asleep", Opener::Member, false, START, &member);
+    other_run["origin"] = json!({"kind": "routine", "routine": RoutineId::from_ulid(ulid(5_100_002))});
+    rows.push(other_run);
+    // Threads a thread started: 2, one archived.
+    for (k, state) in [(73_001u64, "asleep"), (73_002, "archived")] {
+        let mut row = thread(k, Some(&world.other), state, Opener::Member, false, START, &member);
+        row["origin"] = json!({"kind": "thread", "thread": opener});
+        rows.push(row);
+    }
+    world.synth.put_all(rows);
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut hello = ws_hello(Have::default(), Some(&world.on_screen));
+    hello.features.push(THREADS_PAGE_FILTERS_FEATURE.into());
+    let mut client = Client::dial(hub.addr, hello).await;
+    client.catch_up().await;
+    assert!(client.welcomed.as_ref().unwrap().features.iter().any(|f| f == THREADS_PAGE_FILTERS_FEATURE), "the hub says it narrows pages");
+    let mut plain = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+    plain.catch_up().await;
+    assert!(!plain.welcomed.as_ref().unwrap().features.iter().any(|f| f == THREADS_PAGE_FILTERS_FEATURE), "never to a client that did not say it");
+    drop(plain);
+
+    let mut req = 2_000;
+    let ids = |page: &PageGot| -> Vec<ThreadId> { page.rows.iter().filter_map(|r| if let AnyRow::Thread(t) = r { Some(t.id.clone()) } else { None }).collect() };
+
+    // A title's words, case aside and trimmed, over two pages, archived ones too in `all`.
+    let mut found = Vec::new();
+    let mut after = None;
+    loop {
+        let got = page_of(ask_page(&mut client, &mut req, F { home_only: true, query: Some("  launch plan ".into()), after: after.clone(), limit: Some(40), ..F::default() }).await);
+        assert_eq!(got.total, 60);
+        found.extend(ids(&got));
+        match got.next_cursor {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(found.len(), 60, "every match, across pages");
+    assert_eq!(found.iter().collect::<HashSet<_>>().len(), 60, "none twice");
+    let settled = page_of(ask_page(&mut client, &mut req, F { home_only: true, bucket: ThreadPageBucket::Settled, query: Some("LAUNCH".into()), ..F::default() }).await);
+    assert_eq!(settled.total, 5, "with the bucket: archived ones alone");
+    let none = page_of(ask_page(&mut client, &mut req, F { home_only: true, query: Some("no such title".into()), ..F::default() }).await);
+    assert_eq!((none.total, none.has_more, none.rows.len()), (0, false, 0));
+    // Empty or whitespace: no filter at all.
+    let every_home = page_of(ask_page(&mut client, &mut req, F { home_only: true, ..F::default() }).await).total;
+    assert_eq!(page_of(ask_page(&mut client, &mut req, F { home_only: true, query: Some("   ".into()), ..F::default() }).await).total, every_home);
+    // Past 500 characters: refused, and the line stays open.
+    let long = "a".repeat(501);
+    assert!(matches!(ask_page(&mut client, &mut req, F { home_only: true, query: Some(long), ..F::default() }).await, FeedFrame::Failed(_)));
+    let at_most = "é".repeat(500);
+    assert!(matches!(ask_page(&mut client, &mut req, F { home_only: true, query: Some(at_most), ..F::default() }).await, FeedFrame::ThreadsPage(_)), "500 characters (not bytes) is taken");
+    assert!(client.bye.is_none() && !client.closed);
+
+    // A rename moves a thread into a query, and out of the one before.
+    let mut renamed = thread(70_010, None, "asleep", Opener::Member, false, START + 30_010, &member);
+    renamed["title"] = json!("Quarterly Review");
+    world.synth.put(renamed);
+    hub.level().await;
+    assert_eq!(page_of(ask_page(&mut client, &mut req, F { home_only: true, query: Some("launch plan".into()), ..F::default() }).await).total, 59);
+    let review = page_of(ask_page(&mut client, &mut req, F { home_only: true, query: Some("quarterly".into()), ..F::default() }).await);
+    assert_eq!(ids(&review), vec![thread_id(70_010)]);
+
+    // Hidden check-ins alone, or all but them (the 60 of the place on screen).
+    let hidden = page_of(ask_page(&mut client, &mut req, F { project: Some(world.on_screen.clone()), hidden_hub: Some(true), ..F::default() }).await);
+    assert_eq!(hidden.total, 60);
+    let shown = page_of(ask_page(&mut client, &mut req, F { project: Some(world.on_screen.clone()), hidden_hub: Some(false), ..F::default() }).await);
+    assert_eq!(shown.total, 200);
+    let both = page_of(ask_page(&mut client, &mut req, F { project: Some(world.on_screen.clone()), ..F::default() }).await);
+    assert_eq!(both.total, 260, "none given: as before");
+
+    // A contact's conversations: the channel's and the Assistant's session with them, never their agent's, a routine's
+    // run, or a helper or handoff a conversation began.
+    let theirs = page_of(ask_page(&mut client, &mut req, F { home_only: true, contact: Some(contact.clone()), ..F::default() }).await);
+    let mut got = ids(&theirs);
+    got.sort();
+    assert_eq!(got, vec![thread_id(71_001), thread_id(71_002), thread_id(71_003), thread_id(71_005)]);
+    // On one line: the same source says both.
+    let on_line = page_of(ask_page(&mut client, &mut req, F { home_only: true, contact: Some(contact.clone()), channel: Some("telegram".into()), ..F::default() }).await);
+    let mut got = ids(&on_line);
+    got.sort();
+    assert_eq!(got, vec![thread_id(71_001), thread_id(71_002), thread_id(71_005)]);
+    let line_alone = page_of(ask_page(&mut client, &mut req, F { home_only: true, channel: Some("telegram".into()), ..F::default() }).await);
+    assert_eq!(line_alone.total, 5, "a line alone: every contact's on it, a routine's run tagged on it too");
+    // Paged in order, the total of what matches.
+    let first = page_of(ask_page(&mut client, &mut req, F { home_only: true, contact: Some(contact.clone()), limit: Some(2), ..F::default() }).await);
+    assert_eq!((first.total, first.has_more, ids(&first).len()), (4, true, 2));
+    let rest = page_of(ask_page(&mut client, &mut req, F { home_only: true, contact: Some(contact.clone()), after: first.next_cursor.clone(), limit: Some(2), ..F::default() }).await);
+    assert_eq!((rest.has_more, ids(&rest).len()), (false, 2));
+    assert!(ids(&rest).iter().all(|t| !ids(&first).contains(t)));
+
+    // A routine's threads alone.
+    let runs = page_of(ask_page(&mut client, &mut req, F { home_only: true, routine: Some(routine.clone()), ..F::default() }).await);
+    assert_eq!(runs.total, 3);
+    let runs_agent = page_of(ask_page(&mut client, &mut req, F { home_only: true, bucket: ThreadPageBucket::Agent, routine: Some(routine.clone()), ..F::default() }).await);
+    assert_eq!(runs_agent.total, 3, "a routine's runs are agents' threads");
+
+    // On the line the session's helpers are tagged with: still never theirs.
+    let on_imessage = page_of(ask_page(&mut client, &mut req, F { home_only: true, contact: Some(contact.clone()), channel: Some("imessage".into()), ..F::default() }).await);
+    assert_eq!(ids(&on_imessage), vec![thread_id(71_003)]);
+    // Those the session began are still found as its own.
+    let began = page_of(ask_page(&mut client, &mut req, F { origin_thread: Some(thread_id(71_005)), ..F::default() }).await);
+    let mut got = ids(&began);
+    got.sort();
+    assert_eq!(got, vec![thread_id(71_008), thread_id(71_009)]);
+
+    // Those a thread started, archived ones too, in every place.
+    let started = page_of(ask_page(&mut client, &mut req, F { origin_thread: Some(opener.clone()), ..F::default() }).await);
+    let mut got = ids(&started);
+    got.sort();
+    assert_eq!(got, vec![thread_id(73_001), thread_id(73_002)]);
+    // Filters together: each must hold.
+    let none = page_of(ask_page(&mut client, &mut req, F { origin_thread: Some(opener.clone()), routine: Some(routine.clone()), ..F::default() }).await);
+    assert_eq!(none.total, 0);
+    hub.stop();
+}
+
+/// A page's scopes (`threads_page_scopes`), welcomed only to a client
+/// that said them: one outcome's check-ins alone, however many newer ones
+/// of another outcome or the project's own there are, and the Discussions
+/// or every other thread as search tells them apart (a hidden check-in is
+/// neither).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_of_threads_is_narrowed_by_its_scopes() {
+    let world = small();
+    let member = world.member.clone();
+    let ours = OutcomeId::from_ulid(ulid(5_200_001));
+    let theirs = OutcomeId::from_ulid(ulid(5_200_002));
+    let mut rows = Vec::new();
+    // 2 of ours, the oldest, then 100 newer of another outcome's.
+    for (k, outcome, at) in [(74_001u64, &ours, 1i64), (74_002, &ours, 2)].into_iter().chain((0..100u64).map(|k| (74_100 + k, &theirs, 1_000 + k as i64))) {
+        let mut row = thread(k, Some(&world.on_screen), "asleep", Opener::CheckIn, false, START + at, &member);
+        row["origin"]["scope"] = json!({"kind": "outcome", "outcome": outcome});
+        rows.push(row);
+    }
+    world.synth.put_all(rows);
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut hello = ws_hello(Have::default(), Some(&world.on_screen));
+    hello.features.push(THREADS_PAGE_FILTERS_FEATURE.into());
+    hello.features.push(THREADS_PAGE_SCOPES_FEATURE.into());
+    let mut client = Client::dial(hub.addr, hello).await;
+    client.catch_up().await;
+    assert!(client.welcomed.as_ref().unwrap().features.iter().any(|f| f == THREADS_PAGE_SCOPES_FEATURE), "the hub says it scopes pages");
+    let mut filters_only = ws_hello(Have::default(), Some(&world.on_screen));
+    filters_only.features.push(THREADS_PAGE_FILTERS_FEATURE.into());
+    let mut older = Client::dial(hub.addr, filters_only).await;
+    older.catch_up().await;
+    assert!(!older.welcomed.as_ref().unwrap().features.iter().any(|f| f == THREADS_PAGE_SCOPES_FEATURE), "never to a client that did not say it");
+    drop(older);
+
+    let mut req = 3_000;
+    let ids = |page: &PageGot| -> Vec<ThreadId> { page.rows.iter().filter_map(|r| if let AnyRow::Thread(t) = r { Some(t.id.clone()) } else { None }).collect() };
+    let p = || Some(world.on_screen.clone());
+    let one = page_of(ask_page(&mut client, &mut req, F { project: p(), bucket: ThreadPageBucket::Agent, hidden_hub: Some(true), outcome: Some(ours.clone()), ..F::default() }).await);
+    assert_eq!((one.total, one.has_more), (2, false), "ours alone, never crowded out");
+    assert_eq!(ids(&one), vec![thread_id(74_002), thread_id(74_001)]);
+    let theirs_page = page_of(ask_page(&mut client, &mut req, F { project: p(), bucket: ThreadPageBucket::Agent, hidden_hub: Some(true), outcome: Some(theirs.clone()), ..F::default() }).await);
+    assert_eq!((theirs_page.total, theirs_page.has_more, ids(&theirs_page).len()), (100, true, 50));
+    let none = page_of(ask_page(&mut client, &mut req, F { project: p(), bucket: ThreadPageBucket::Agent, hidden_hub: Some(true), outcome: Some(OutcomeId::from_ulid(ulid(5_200_003))), ..F::default() }).await);
+    assert_eq!((none.total, none.has_more, none.rows.len()), (0, false, 0), "an outcome with no check-ins: an empty page");
+
+    // Discussions and Threads: together every thread but the hidden check-ins.
+    let all = page_of(ask_page(&mut client, &mut req, F { project: p(), ..F::default() }).await).total;
+    let hidden = page_of(ask_page(&mut client, &mut req, F { project: p(), hidden_hub: Some(true), ..F::default() }).await).total;
+    let discussions = page_of(ask_page(&mut client, &mut req, F { project: p(), search_kind: Some(ThreadSearchKind::Discussions), ..F::default() }).await);
+    let threads = page_of(ask_page(&mut client, &mut req, F { project: p(), search_kind: Some(ThreadSearchKind::Threads), ..F::default() }).await);
+    assert!(hidden >= 162, "{hidden}");
+    assert!(discussions.total >= 200, "the member's own discussions: {}", discussions.total);
+    assert_eq!(discussions.total + threads.total, all - hidden);
+    let hidden_threads = page_of(ask_page(&mut client, &mut req, F { project: p(), hidden_hub: Some(true), search_kind: Some(ThreadSearchKind::Threads), ..F::default() }).await);
+    assert_eq!(hidden_threads.total, 0, "a hidden check-in is no thread of search's");
+    // A kind of search from a newer client: refused, and the line stays open.
+    assert!(matches!(ask_page(&mut client, &mut req, F { project: p(), search_kind: Some(ThreadSearchKind::Unknown), ..F::default() }).await, FeedFrame::Failed(_)));
+    assert!(matches!(ask_page(&mut client, &mut req, F { project: p(), search_kind: Some(ThreadSearchKind::Threads), ..F::default() }).await, FeedFrame::ThreadsPage(_)));
+    assert!(client.bye.is_none() && !client.closed, "never a protocol bye");
+    hub.stop();
+}
+
+/// A page of threads asked with its filters (`a_page_of_threads_is_narrowed_by_its_filters`).
+#[derive(Default)]
+struct F {
+    project: Option<ProjectId>,
+    home_only: bool,
+    bucket: ThreadPageBucket,
+    after: Option<String>,
+    limit: Option<u32>,
+    query: Option<String>,
+    hidden_hub: Option<bool>,
+    contact: Option<ContactId>,
+    channel: Option<String>,
+    routine: Option<RoutineId>,
+    origin_thread: Option<ThreadId>,
+    outcome: Option<OutcomeId>,
+    search_kind: Option<ThreadSearchKind>,
+}
+
+async fn ask_page(client: &mut Client, req: &mut u64, f: F) -> FeedFrame {
+    *req += 1;
+    let what = Wanted::ThreadsPage {
+        project: f.project,
+        home_only: f.home_only,
+        bucket: f.bucket,
+        outcome: f.outcome,
+        after: f.after,
+        limit: f.limit,
+        query: f.query,
+        hidden_hub: f.hidden_hub,
+        contact: f.contact,
+        channel: f.channel,
+        routine: f.routine,
+        origin_thread: f.origin_thread,
+        search_kind: f.search_kind,
+    };
+    get(client, *req, what).await
+}
+
+// ---------------------------------------------------------------------------
+// Notices the Inbox does not list
+// ---------------------------------------------------------------------------
+
+/// One of the hub's own alerts (`Actor::Hub`): the Inbox never lists it.
+fn hub_alert(n: u64, at: i64) -> serde_json::Value {
+    let mut row = notice(n, None, &thread_id(0), at);
+    row["from"] = json!({"kind": "hub"});
+    row
+}
+
+/// The hub's notice for the member (`for_member`, a rule's use or a routine
+/// failing): the Inbox lists it.
+fn hub_for_member(n: u64, place: Option<&ProjectId>, at: i64) -> serde_json::Value {
+    let mut row = hub_alert(n, at);
+    row["project"] = json!(place);
+    row["for_member"] = json!(true);
+    row
+}
+
+/// A notice a routine's run posted: the Inbox lists it.
+fn routine_notice(n: u64, place: Option<&ProjectId>, at: i64) -> serde_json::Value {
+    let mut row = notice(n, place, &thread_id(0), at);
+    row["from"] = json!({"kind": "routine", "routine": RoutineId::from_ulid(ulid(7_000_000 + n))});
+    row
+}
+
+fn notices_of(page: &PageGot) -> HashSet<NoticeId> {
+    page.rows.iter().filter_map(|row| if let AnyRow::Notice(n) = row { Some(n.id.clone()) } else { None }).collect()
+}
+
+/// A workspace whose 30 thread notices, 20 routine notices, 10 of a
+/// member's and 5 of the hub's for the member (listed) sit among 120 of the
+/// hub's own alerts, newer than every one, and 10 past: the member has seen
+/// them all, so a working set holds the newest 100 it lists alone.
+struct Alerts {
+    synth: Synth,
+    member: MemberId,
+    project: ProjectId,
+    poster: ThreadId,
+    listed: HashSet<NoticeId>,
+    unlisted: HashSet<NoticeId>,
+}
+
+fn alerts() -> Alerts {
+    let synth = Synth::new();
+    let member = MemberId::from_ulid(ulid(4_000_000));
+    let project = project_id(1);
+    synth.put(project_row(1, "active"));
+    let poster = thread_id(1);
+    synth.put(thread(1, Some(&project), "asleep", Opener::Member, false, START, &member));
+    let (mut listed, mut unlisted) = (HashSet::new(), HashSet::new());
+    for k in 0..30u64 {
+        synth.put(notice(k, Some(&project), &poster, START + k as i64 * 1000));
+        listed.insert(notice_id(k));
+    }
+    for k in 30..50u64 {
+        synth.put(routine_notice(k, Some(&project), START + k as i64 * 1000));
+        listed.insert(notice_id(k));
+    }
+    for k in 50..60u64 {
+        let mut past = notice(k, Some(&project), &poster, START + k as i64 * 1000);
+        past["past"] = json!(true);
+        synth.put(past);
+        unlisted.insert(notice_id(k));
+    }
+    for k in 60..70u64 {
+        let mut by_member = notice(k, Some(&project), &poster, START + 5_000_000 + k as i64);
+        by_member["from"] = json!({"kind": "member", "member": member});
+        synth.put(by_member);
+        listed.insert(notice_id(k));
+    }
+    for k in 190..195u64 {
+        synth.put(hub_for_member(k, Some(&project), START + 4_000_000 + k as i64));
+        listed.insert(notice_id(k));
+    }
+    for k in 70..190u64 {
+        synth.put(hub_alert(k, START + 6_000_000 + k as i64));
+        unlisted.insert(notice_id(k));
+    }
+    synth.put(seen_list(&member, "needs_you", synth.rev().0));
+    Alerts { synth, member, project, poster, listed, unlisted }
+}
+
+/// More than 100 of the hub's own alerts, newer than every listed notice,
+/// never take a listed notice's place in a working set, and a page of
+/// notices counts and holds the listed alone: the Inbox never shows a
+/// `Load more` that loads nothing it lists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hubs_own_alerts_never_take_a_listed_notices_place_nor_count_in_a_page() {
+    let world = alerts();
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.project))).await;
+    client.catch_up().await;
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    assert_eq!(notices_held(&client), world.listed, "every listed notice, and none of the hub's");
+
+    let all = page_of(get(&mut client, 1, Wanted::NoticesPage { project: None, home_only: false, after: None, limit: Some(200) }).await);
+    assert_eq!(all.total, 65);
+    assert!(!all.has_more);
+    assert_eq!(notices_of(&all), world.listed);
+    let first = page_of(get(&mut client, 2, Wanted::NoticesPage { project: Some(world.project.clone()), home_only: false, after: None, limit: Some(40) }).await);
+    assert_eq!((first.total, notices_of(&first).len(), first.has_more), (65, 40, true));
+    let rest = page_of(get(&mut client, 3, Wanted::NoticesPage { project: Some(world.project.clone()), home_only: false, after: first.next_cursor.clone(), limit: None }).await);
+    assert_eq!((notices_of(&rest).len(), rest.has_more), (25, false), "the last page holds listed notices, never an empty one");
+    assert!(notices_of(&first).union(&notices_of(&rest)).all(|n| world.listed.contains(n)));
+    let home = page_of(get(&mut client, 4, Wanted::NoticesPage { project: None, home_only: true, after: None, limit: None }).await);
+    assert_eq!((home.total, home.rows.len()), (0, 0), "the hub's alerts of no project are not Home's to page");
+    hub.stop();
+}
+
+/// Back after a while, from the copy or from the record: the hub's own
+/// alerts made meanwhile (more than 100 of them) are not sent, the listed
+/// notices made meanwhile are, and a listed notice held that was dismissed
+/// is sent as it is now.
+async fn a_catch_up_skips_new_hub_alerts(from_record: bool) {
+    let world = alerts();
+    let config = if from_record { Config { markers_kept: 2, ..quick() } } else { quick() };
+    let hub = SynthHub::start(world.synth.clone(), &world.member, config, None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.project))).await;
+    client.catch_up().await;
+    let (have, rows) = (client.have, client.rows.clone());
+    drop(client);
+
+    // Away: 130 hub alerts, 3 thread notices, 2 routine notices and one of
+    // the hub's for the member come; a
+    // listed one held is dismissed; three of the old alerts leave (more
+    // than the copy keeps markers of, read from the record).
+    let mut came = HashSet::new();
+    let mut alerts = HashSet::new();
+    for k in 0..130u64 {
+        world.synth.put(hub_alert(2_000 + k, START + 9_000_000 + k as i64));
+        alerts.insert(notice_id(2_000 + k));
+    }
+    for k in 0..3u64 {
+        world.synth.put(notice(3_000 + k, Some(&world.project), &world.poster, START + 8_000_000 + k as i64));
+        came.insert(notice_id(3_000 + k));
+    }
+    for k in 3..5u64 {
+        world.synth.put(routine_notice(3_000 + k, None, START + 8_000_000 + k as i64));
+        came.insert(notice_id(3_000 + k));
+    }
+    world.synth.put(hub_for_member(3_005, None, START + 8_000_005));
+    came.insert(notice_id(3_005));
+    let mut dismissed = notice(0, Some(&world.project), &world.poster, START);
+    dismissed["past"] = json!(true);
+    // Made third (after the project and the poster): as it was.
+    dismissed["created_rev"] = json!(13);
+    world.synth.put(dismissed);
+    for k in 70..73u64 {
+        world.synth.gone(RowRef::new(RowKind::Notice, notice_id(k).to_string()));
+    }
+    hub.level().await;
+    let reads = hub.feed.stats().record_reads;
+
+    let mut back = Client::dial(hub.addr, ws_hello(have, Some(&world.project))).await;
+    back.rows = rows;
+    back.catch_up().await;
+    assert!(back.broken.is_empty(), "{:?}", back.broken);
+    assert!(back.resets.is_empty(), "nothing goes whole: {:?}", back.resets);
+    if from_record {
+        assert!(hub.feed.stats().record_reads > reads, "the record was read");
+    }
+    let held = notices_held(&back);
+    assert!(held.is_disjoint(&alerts), "a hub alert made while away was sent");
+    assert!(held.is_disjoint(&world.unlisted), "a notice never listed is held");
+    assert!(came.is_subset(&held), "a listed notice made while away was not sent");
+    match back.rows[1].get(&RowRef::new(RowKind::Notice, notice_id(0).to_string())) {
+        Some(AnyRow::Notice(n)) => assert!(n.past, "a notice held that was dismissed is sent as it is now"),
+        other => panic!("the dismissed notice: {other:?}"),
+    }
+
+    // Live: a listed notice comes as it is made.
+    world.synth.put(notice(4_000, Some(&world.project), &world.poster, START + 9_900_000));
+    back.reach(world.synth.rev()).await;
+    assert!(notices_held(&back).contains(&notice_id(4_000)));
+    hub.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_warm_catch_up_skips_the_hubs_alerts_made_while_away() {
+    a_catch_up_skips_new_hub_alerts(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catch_up_from_the_record_skips_the_hubs_alerts_made_while_away() {
+    a_catch_up_skips_new_hub_alerts(true).await;
+}

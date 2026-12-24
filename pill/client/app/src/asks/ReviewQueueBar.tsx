@@ -1,0 +1,251 @@
+// The Review queue's chrome (Wave N11, `reviewQueue.ts`): on the open ask, the bar in place of the stepper (where the
+// session stands, `2 / 7`, a 2px hairline under the row, Previous and Next, Snooze, Exit), and on a desktop's wide pane
+// the keys it takes; in the Inbox, the calm panel the session leaves when the last ask has gone (Queue cleared).
+
+import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Menu as UiMenu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import type { createMenuController } from "@ui-sdk/solid/menu";
+import { Ic, now } from "../ui";
+import { presets, snoozeSaid, wakeLabel } from "../shell/settle";
+import "./review-queue.css";
+import { rqEnterHint, rqMatters } from "./reviewQueue";
+
+// Kept beside the queue's other selectors (`reviewQueue.ts`, pure, so its tests need no page); said here too.
+export { RQ_KEYS_IGNORED, rqMatters } from "./reviewQueue";
+
+/** The Snooze menu's controller (`createMenuController`): the view opens it by S, with the focus on its first preset. */
+export type SnoozeMenuController = ReturnType<typeof createMenuController<string>>;
+
+/** Snooze's presets on the bar, open by its button or by S (`menu`), as the thread header's Snooze says them. */
+function QueueSnooze(props: { thread: string; name: string; menu: SnoozeMenuController; onOpen: (open: boolean) => void; onSnoozed: () => void; phone: boolean }): JSX.Element {
+  const choices = createMemo(() => presets(now()));
+  // Gone while open (its thread gone from the ask, the bar left): closed, and the view never kept thinking it open.
+  onCleanup(() => {
+    props.menu.close();
+    props.onOpen(false);
+  });
+  return (
+    <UiMenu
+      controller={props.menu}
+      onOpenChange={(o: boolean) => props.onOpen(o)}
+      onAction={(v: string) => {
+        const p = presets(Date.now()).find((c) => c.id === v);
+        props.onOpen(false);
+        if (!p) return;
+        // Said as Snooze's menu says it: a toast with Undo.
+        snoozeSaid([props.thread], p.until, props.name || undefined);
+        props.onSnoozed();
+      }}
+      presentation={props.phone ? "sheet" : "popover"}
+    >
+      <MenuTrigger class="ib rq-snz" aria-label="Snooze" title="Snooze (S)">
+        <Ic i="i-clock" class="ic s" />
+      </MenuTrigger>
+      <MenuContent class={props.phone ? "u-menu u-menu-sheet u-on-float rq-snz-m" : "pop upop snz rq-snz-m"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+        <For each={choices()} keyed={(c) => c.id}>
+          {(c) => (
+            <MenuItem class={props.phone ? "u-menu-i" : "mi"} value={c().id}>
+              <span class={props.phone ? "u-menu-l" : undefined}>{c().label}</span>
+              <span class={props.phone ? "u-menu-h num" : "mt num"}>{wakeLabel(c().until)}</span>
+            </MenuItem>
+          )}
+        </For>
+      </MenuContent>
+    </UiMenu>
+  );
+}
+
+export function ReviewQueueBar(props: {
+  /** Where the session stands (`reviewQueuePosition`). */
+  current: number;
+  total: number;
+  canPrev: boolean;
+  canNext: boolean;
+  onStep: (by: 1 | -1) => void;
+  onExit: () => void;
+  /** The ask's thread, to snooze; none (an ask a View raised): no Snooze. */
+  thread: string | null;
+  /** The thread's name, for Snooze's toast. */
+  threadName: string;
+  /** Snooze's menu, opened by its button or by S. */
+  snoozeMenu: SnoozeMenuController;
+  onSnoozeOpen: (open: boolean) => void;
+  onSnoozed: () => void;
+  phone: boolean;
+}): JSX.Element {
+  const share = () => (props.total > 0 ? Math.min(1, Math.max(0, props.current / props.total)) : 0);
+  return (
+    <span class="rq-bar" role="group" aria-label="Quick review" data-phone={props.phone ? "" : undefined}>
+      <Show when={!props.phone}>
+        <span class="rq-name">Quick review</span>
+      </Show>
+      <span class="num rq-pos">
+        <span class="sr">Ask </span>
+        {props.current}
+        <span aria-hidden="true"> / </span>
+        <span class="sr"> of </span>
+        {props.total}
+      </span>
+      <Show when={!props.phone}>
+        <span class="rq-step">
+          <button type="button" class="ib rq-prev" aria-label="Previous ask" title="Previous" disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
+            <Ic i="i-back" class="ic s" />
+          </button>
+          <button type="button" class="ib rq-next" aria-label="Next ask" title="Next" disabled={!props.canNext} onClick={() => props.onStep(1)}>
+            <Ic i="i-forward" class="ic s" />
+          </button>
+        </span>
+      </Show>
+      <Show when={props.thread}>
+        {(t) => <QueueSnooze thread={t()} name={props.threadName} menu={props.snoozeMenu} onOpen={props.onSnoozeOpen} onSnoozed={props.onSnoozed} phone={props.phone} />}
+      </Show>
+      <Show
+        when={props.phone}
+        fallback={
+          <button type="button" class="btn rq-exit" title="Exit (Esc)" onClick={() => props.onExit()}>
+            Exit
+          </button>
+        }
+      >
+        <button type="button" class="ib rq-exit" aria-label="Exit quick review" title="Exit" onClick={() => props.onExit()}>
+          <Ic i="i-x" class="ic s" />
+        </button>
+      </Show>
+      <span class="rq-track" aria-hidden="true">
+        <span class="rq-fill" style={{ transform: `scaleX(${share()})` }} />
+      </span>
+    </span>
+  );
+}
+
+type Seen = { options: boolean; enter: "Answer" | "Compare" | null; note: boolean };
+
+/**
+ * The keys the queue takes, on a desktop's wide pane only (`review-queue.css`): each said only where it does something
+ * on this ask (1 to 9 with options to pick, Enter with a filled button and What changes? closed (`rqEnterHint`), reading
+ * Compare while a pinned file has changed, S with a thread, N with a comment field), read from the ask as drawn.
+ */
+export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean }): JSX.Element {
+  const [seen, setSeen] = createSignal<Seen>({ options: false, enter: null, note: false }, { ownedWrite: true, equals: (a, b) => a.options === b.options && a.enter === b.enter && a.note === b.note });
+  onSettled(() => {
+    const root = props.root();
+    if (!root) return;
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      setSeen({
+        options: !!root.querySelector("[data-rq-opt-target] fieldset.aop"),
+        // What Enter does now, as the view's Enter decides it: nothing with What changes? open (the caret goes there) or
+        // a held button (a file still going up).
+        enter: rqEnterHint(root),
+        // A comment's field, never a secret's own (the value pasted, or said in words).
+        note: [...root.querySelectorAll(".akb textarea, .akq textarea")].some((f) => !f.closest(".um-secret-wrap, .um-secret-wf")),
+      });
+    };
+    // Only the ask's own changes: never a pal drawing itself, the hints themselves, or a menu, a dialog or a modal in or
+    // over the ask (as the Inbox's list reads its own, `NeedsYou.tsx`).
+    const seenChanges = new MutationObserver((records) => {
+      if (!records.some((m) => rqMatters(m, root))) return;
+      if (!frame) frame = requestAnimationFrame(read);
+    });
+    seenChanges.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-rq-opt-target", "disabled"] });
+    read();
+    return () => {
+      seenChanges.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  });
+  return (
+    <p class="kh q rq-kh">
+      <Show when={props.answerable && seen().options}>
+        <span>
+          <kbd>1</kbd>–<kbd>9</kbd> Pick
+        </span>
+      </Show>
+      <Show when={props.answerable ? seen().enter : null}>
+        {(w) => (
+          <span>
+            <kbd>Enter</kbd> {w()}
+          </span>
+        )}
+      </Show>
+      <Show when={props.snoozable}>
+        <span>
+          <kbd>S</kbd> Snooze
+        </span>
+      </Show>
+      <Show when={props.answerable && seen().note}>
+        <span>
+          <kbd>N</kbd> Comment
+        </span>
+      </Show>
+      <span>
+        <kbd>←</kbd> <kbd>→</kbd> Move
+      </span>
+      <span>
+        <kbd>Esc</kbd> Exit
+      </span>
+    </p>
+  );
+}
+
+/**
+ * The session's end, in the Inbox: a check, Queue cleared, what was done as counts (only those that happened), and what
+ * is next: Review the asks that arrived since, View the notices that wait, or Done.
+ */
+export function ReviewQueueComplete(props: {
+  answered: number;
+  snoozed: number;
+  dismissed: number;
+  /** Asks that wait now: arrived since the queue was cleared. */
+  waiting: number;
+  notices: number;
+  onReview: () => void;
+  onNotices: () => void;
+  onDone: () => void;
+}): JSX.Element {
+  let heading: HTMLHeadingElement | undefined;
+  const tokens = createMemo(() => [
+    ...(props.answered > 0 ? [`${props.answered} answered`] : []),
+    ...(props.snoozed > 0 ? [`${props.snoozed} snoozed`] : []),
+    ...(props.dismissed > 0 ? [`${props.dismissed} dismissed`] : []),
+  ]);
+  // The heading takes the focus once the Inbox has placed its own (two frames on), so the end is read out.
+  onSettled(() => {
+    let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => heading?.focus({ preventScroll: true }))));
+    return () => cancelAnimationFrame(frame);
+  });
+  return (
+    <section class="rq-done" aria-labelledby="rq-done-h">
+      <span class="rq-done-mk" aria-hidden="true">
+        <Ic i="i-check" class="ic" />
+      </span>
+      <div class="rq-done-b">
+        <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={(el: HTMLHeadingElement) => (heading = el)}>
+          Quick review complete
+        </h2>
+        <Show when={tokens().length > 0}>
+          <ul class="rq-done-t" aria-label="Summary">
+            <For each={tokens()}>{(t) => <li class="num">{t}</li>}</For>
+          </ul>
+        </Show>
+      </div>
+      <div class="rq-done-acts">
+        <Show when={props.waiting > 0}>
+          <button type="button" class="btn pri" onClick={() => props.onReview()}>
+            Review {props.waiting} new
+          </button>
+        </Show>
+        <Show when={props.notices > 0}>
+          <button type="button" class="btn" onClick={() => props.onNotices()}>
+            {props.notices === 1 ? "View 1 notice" : `View ${props.notices} notices`}
+          </button>
+        </Show>
+        <button type="button" class="btn" onClick={() => props.onDone()}>
+          Done
+        </button>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,288 @@
+// A stage: a canvas a capsule is drawn on. It draws while its scene moves and once more, finer, when it comes to rest.
+
+import { draw, drained, ready, share, tooSlow, warm } from "./engine";
+import type { Look, Scene } from "./engine";
+import { filmed, run, running, unseen } from "./clock";
+import { Ring } from "./ring";
+
+export interface Play {
+  /** The scene `dt` seconds on, and whether it still moves. */
+  (dt: number): { scene: Scene; moving: boolean };
+}
+const FILM_SPP = 3;
+const REST_SPP = 12;
+/** Under a finger the screen is small and close-set, and the graphics chip a tenth of a desk's. */
+const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+/** How finely it is drawn while it moves, finest first: pixels a point (never more than the screen's), and looks at each. */
+const STEPS: readonly { dpr: number; spp: number }[] = coarse
+  ? [{ dpr: 2, spp: 2 }, { dpr: 2, spp: 1 }, { dpr: 1.5, spp: 1 }, { dpr: 1.1, spp: 1 }]
+  : [{ dpr: 3, spp: 3 }, { dpr: 3, spp: 2 }, { dpr: 2, spp: 2 }, { dpr: 1.5, spp: 2 }, { dpr: 1.2, spp: 1 }];
+/** What a frame may take of the graphics chip (ms): well within one, with the page's own drawing beside it (a phone's is
+ *  16 ms, a desk's may be 8). */
+const FRAME_MS = coarse ? 7 : 5;
+/** What a million looks take it (ms): a guess on the safe side until it is measured (`prepare`). */
+const GUESS = coarse ? 14 : 2;
+let cost = GUESS;
+
+/** The finest step to start from: what it was found to keep up with, for every stage from then on. */
+let level = 0;
+/** Frames late, lately; how many have been in time since, and how many it takes to try a step finer again. */
+let late = 0;
+let good = 0;
+let trust = 90;
+/** At the last step, how many came far too late. */
+let hopeless = 0;
+/** Told how long each frame took while one is drawn: whatever was measured, this is what is so. A saver's 30 a second is
+ *  slow too, and drawn at the last step. */
+function paced(ms: number, at: number): void {
+  // a page that was away, or busy with something else for once
+  if (ms > 400) return;
+  const slow = ms > 24;
+  late = slow ? late + 1 : Math.max(0, late - 0.34);
+  good = slow ? 0 : good + 1;
+  // it was something else that was slow, and is over: finer again, less readily each time
+  if (level && good > trust) return void (level--, (good = late = 0), (trust *= 3));
+  if (at < STEPS.length - 1) {
+    if (late >= 4) ((level = at + 1), (late = 0));
+    return;
+  }
+  hopeless = ms > 55 ? hopeless + 1 : Math.max(0, hopeless - 1);
+  if (hopeless > 14) tooSlow();
+}
+/**
+ * While nothing is waiting for it: has everything made, and measures what drawing takes on this device, by how much
+ * longer a larger picture takes than a small one. A device that could not keep up at the last step is shown pictures.
+ */
+export function prepare(): void {
+  warm(() => {
+    if (cost === GUESS) void measure();
+  });
+}
+/** Asked again this much later, where something else was going on: a page that has just opened is busy. */
+const AGAIN_MS = 5_000;
+let asked = 0;
+let slowBefore = false;
+async function measure(): Promise<void> {
+  const got = await timed();
+  const again = () => void setTimeout(() => void measure(), AGAIN_MS);
+  if (got === null) {
+    if (++asked < 5) again();
+    return;
+  }
+  cost = got;
+  // a phone's ring at the last step is an eighth of a million looks: rougher than that, a picture is the better one
+  if (cost * 0.128 <= 14) return;
+  // only a device that is as slow a second time is one: the page's own work is in these times too
+  if (slowBefore) return tooSlow();
+  slowBefore = true;
+  again();
+}
+/** What a million looks take (ms), the best of a few tries; null where it could not be told. */
+async function timed(): Promise<number | null> {
+  const cv = document.createElement("canvas");
+  const ring = new Ring();
+  ring.rise.set(1);
+  const { scene } = ring.play(1 / 60);
+  const best = async (w: number, h: number, tries: number): Promise<number | null> => {
+    cv.width = w;
+    cv.height = h;
+    let ms = Infinity;
+    for (let i = 0; i < tries; i++) {
+      // one being drawn meanwhile would be counted with it
+      if (running() || !draw(cv, scene, { ground: "#1d1e1c", dark: true }, 1)) return null;
+      ms = Math.min(ms, await drained());
+    }
+    return ms;
+  };
+  // the first has the graphics chip make ready for it
+  if ((await best(160, 100, 1)) === null) return null;
+  const small = await best(160, 100, 3);
+  if (small === null) return null;
+  if (small >= 60) return small / 0.016;
+  const large = await best(960, 600, 2);
+  return large === null ? null : Math.max(0.3, (large - small) / 0.56);
+}
+
+export interface StageOptions {
+  /** The surface it is drawn on, by its token; `auto`, whatever is painted behind it. */
+  surface?: () => string;
+  /** It is gone once it is still: it is not drawn finer then. */
+  passing?: boolean;
+  /** The page is busy with something else meanwhile: a late frame says nothing of the drawing. */
+  busy?: boolean;
+  /** The drawing was taken away, and is not to be had again: what waits for this to end is told. */
+  lost?: () => void;
+}
+export class Stage {
+  private gone = false;
+  private on = false;
+  private seen = true;
+  private io: IntersectionObserver | null = null;
+  private mo: MutationObserver;
+  private lastAt = 0;
+  /** Frames since it woke: the first few carry what woke it. */
+  private frames = 0;
+  /** The first row still to be drawn finer, at rest. */
+  private row = 0;
+  private rest: Scene | null = null;
+  first: (() => void) | null = null;
+  /** Another stage draws what this one shows: it waits, and steps nothing. */
+  hold = false;
+
+  constructor(
+    readonly cv: HTMLCanvasElement,
+    private w: number,
+    private h: number,
+    private play: Play,
+    private o: StageOptions = {},
+  ) {
+    this.mo = new MutationObserver(() => ((this.lit = null), this.wake()));
+    this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
+    document.addEventListener("visibilitychange", this.back);
+    if (typeof IntersectionObserver !== "undefined") {
+      this.io = new IntersectionObserver((es) => {
+        this.seen = es[es.length - 1]!.isIntersecting;
+        if (this.seen) this.wake();
+      });
+      this.io.observe(cv);
+    }
+    this.wake();
+  }
+  size(w: number, h: number): void {
+    if (w === this.w && h === this.h) return;
+    this.w = w;
+    this.h = h;
+    this.wake();
+  }
+  wake(): void {
+    // what was being drawn finer is not what it is any more
+    this.rest = null;
+    if (this.on || this.gone || this.hold) return;
+    this.on = true;
+    this.lit = null;
+    this.lastAt = this.frames = 0;
+    run(this.tick);
+  }
+  /** A page back from behind others may have lost what was drawn on it. */
+  private back = (): void => {
+    if (document.visibilityState === "visible") this.wake();
+  };
+  /** Draws it here and now: what takes over from another stage is there before that one goes. */
+  now(): void {
+    this.wake();
+    this.tick(0);
+  }
+  dispose(): void {
+    this.gone = true;
+    this.io?.disconnect();
+    this.mo.disconnect();
+    document.removeEventListener("visibilitychange", this.back);
+  }
+  /** What is painted behind it. */
+  private under(): string {
+    for (let e = this.cv.parentElement; e; e = e.parentElement) {
+      const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(getComputedStyle(e).backgroundColor);
+      if (m && Number(m[4] ?? 1) > 0.98) return `#${[m[1], m[2], m[3]].map((x) => Number(x).toString(16).padStart(2, "0")).join("")}`;
+    }
+    return "";
+  }
+  /** The surface it is on, looked for once each time it wakes. */
+  private lit: Look | null = null;
+  private look(): Look {
+    if (this.lit) return this.lit;
+    const dark = document.documentElement.dataset.mode !== "paper";
+    const on = this.o.surface?.() ?? "--u-ground";
+    const own = on === "auto" ? this.under() : getComputedStyle(this.cv).getPropertyValue(on).trim();
+    return (this.lit = { ground: /^#[0-9a-f]{6}$/i.test(own) ? own : dark ? "#121311" : "#f4f4f1", dark });
+  }
+  private tick = (dt: number): boolean => {
+    if (this.gone || this.hold) return (this.on = false);
+    if (!ready()) {
+      this.on = false;
+      this.o.lost?.();
+      return false;
+    }
+    const { scene, moving } = this.play(dt);
+    if (!this.seen && !filmed()) {
+      // out of sight: its springs go on, nothing is drawn
+      if (!moving) this.on = false;
+      return moving;
+    }
+    if (unseen() && !this.first) return true;
+    if (filmed()) {
+      this.paint(scene, 3, FILM_SPP);
+      return (this.on = moving);
+    }
+    const now = performance.now();
+    if (moving) {
+      if (this.lastAt && ++this.frames > 3 && !this.o.busy) paced(now - this.lastAt, this.at);
+      this.lastAt = now;
+      this.rest = null;
+      const { dpr, spp } = STEPS[(this.at = this.fit(scene))]!;
+      this.paint(scene, dpr, spp);
+      return true;
+    }
+    this.lastAt = 0;
+    return (this.on = !this.o.passing && this.settle(scene));
+  };
+  /** The step it was last drawn at. */
+  private at = 0;
+  /** The finest step at which this fits its frame. */
+  private fit(scene: Scene): number {
+    const own = globalThis.devicePixelRatio || 1;
+    const area = this.w * this.h * share(scene, this.w, this.h);
+    const i = STEPS.findIndex(({ dpr, spp }, i) => i >= level && ((area * Math.min(own, dpr) ** 2 * spp) / 1e6) * cost <= FRAME_MS);
+    return i < 0 ? STEPS.length - 1 : i;
+  }
+  /** The whole of it, at so many pixels a point. */
+  private paint(scene: Scene, dpr: number, spp: number): void {
+    const k = Math.min(globalThis.devicePixelRatio || 1, dpr);
+    const W = Math.round(this.w * k);
+    const H = Math.round(this.h * k);
+    if (this.cv.width !== W || this.cv.height !== H) {
+      this.cv.width = W;
+      this.cv.height = H;
+    }
+    this.drawn = draw(this.cv, scene, this.look(), spp);
+    const f = this.first;
+    this.first = null;
+    f?.();
+  }
+  /** Something has been drawn on it. */
+  private drawn = false;
+  /** At rest: at the screen's own pixels, finer from the top, a band a frame. Whether there is more to do. */
+  private settle(scene: Scene): boolean {
+    if (!this.rest) {
+      this.rest = scene;
+      this.row = 0;
+      if (this.drawn) this.stretch();
+      else this.paint(scene, 3, 2);
+      return true;
+    }
+    const { width: W, height: H } = this.cv;
+    const rows = Math.min(H - this.row, Math.max(8, Math.floor((FRAME_MS * 1e6) / (cost * W * REST_SPP))));
+    if (rows <= 0 || !draw(this.cv, this.rest, this.look(), REST_SPP, [this.row, rows])) return (this.rest = null), false;
+    this.row += rows;
+    if (this.row < H) return true;
+    this.rest = null;
+    return false;
+  }
+  /** What it last drew as it moved, at the size it rests at: what is there until each band of it is. */
+  private stretch(): void {
+    const { cv } = this;
+    const k = Math.min(globalThis.devicePixelRatio || 1, 3);
+    const W = Math.round(this.w * k);
+    const H = Math.round(this.h * k);
+    if ((cv.width === W && cv.height === H) || !cv.width || !cv.height || !W || !H) return;
+    const was = document.createElement("canvas");
+    was.width = cv.width;
+    was.height = cv.height;
+    was.getContext("2d")?.drawImage(cv, 0, 0);
+    cv.width = W;
+    cv.height = H;
+    const c = cv.getContext("2d");
+    if (!c) return;
+    c.imageSmoothingQuality = "high";
+    c.drawImage(was, 0, 0, W, H);
+  }
+}

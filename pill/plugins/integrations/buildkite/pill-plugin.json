@@ -1,0 +1,86 @@
+{
+  "spec": 1,
+  "id": "dev.pill.buildkite",
+  "name": "Buildkite",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Pipelines, builds and jobs, and why they broke",
+  "about": "Reads why a build broke from its jobs' output, then retries, unblocks or cancels it.",
+  "tags": ["builds", "jobs", "agents", "clusters", "queues", "artifacts", "annotations", "buildkite"],
+  "setup_url": "https://buildkite.com/user/api-access-tokens/new",
+  "setup_note": "Create an API access token for your organization with the read scopes (add write scopes to retry or create builds).",
+  "category": "software_cloud",
+  "subcategory": "code",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/buildkite/buildkite-mcp-server",
+  "binary_name": "buildkite-mcp-server",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.45.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/buildkite/buildkite-mcp-server/releases/download/v1.45.0/buildkite-mcp-server_Darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/buildkite/buildkite-mcp-server/releases/download/v1.45.0/buildkite-mcp-server_Darwin_x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/buildkite/buildkite-mcp-server/releases/download/v1.45.0/buildkite-mcp-server_Linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/buildkite/buildkite-mcp-server/releases/download/v1.45.0/buildkite-mcp-server_Linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "0b493d4bd240b41eca811ef3a3497cc1175bbf3a4b68d0d58f61f06c6e7782de",
+      "darwin_x86_64": "469b9095d5081901e2658455bc36840340406aadba3b1bf5a1e069997d3a4957",
+      "linux_x86_64": "e1d9f5b85e50e357f448e2ed8c6910e355bda44b6909a66bd70cb76a3f9b476e",
+      "linux_arm64": "d73c80da30156e3f367f2d8c870a9e2d87c701e5abe3f7363c8564602c30daa0"
+    },
+    "asset_pattern": "buildkite-mcp-server",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "buildkite-mcp-server",
+    "args": ["stdio"],
+    "env_overrides": {
+      "CI": "1"
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "BUILDKITE_API_TOKEN",
+        "label": "API access token",
+        "create_url": "https://buildkite.com/user/api-access-tokens/new",
+        "create_note": "Pick the organization, then tick the scopes below. Give it an expiry.",
+        "permissions": {
+          "read_only": ["read_builds", "read_build_logs", "read_pipelines", "read_artifacts", "read_agents", "read_clusters", "read_suites", "read_test_pool", "read_organizations", "read_user"],
+          "standard": ["read_builds", "read_build_logs", "read_pipelines", "read_artifacts", "read_agents", "read_clusters", "read_suites", "read_test_pool", "read_organizations", "read_user", "write_builds", "retry_builds", "write_pipelines"]
+        },
+        "placeholder": "bkua_..."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "current_user",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Buildkite (MCP): pipelines, builds, jobs and their output, agents and clusters; retry, cancel or start builds.",
+    "recommend_when": "Use for CI on Buildkite: see why a build broke from its jobs' output, list pipelines, builds, jobs and agents, and retry, unblock, cancel or start builds. Not for GitHub Actions (GitHub) or CircleCI.",
+    "capability_tags": ["builds", "jobs", "agents", "clusters", "artifacts"],
+    "quick_examples": ["user_token_organization: the organization slug, which most other tools need", "list_builds for a pipeline with state failed, then get_build_failure_summary on one", "search_logs or tail_logs on a failed job", "retry_failed_jobs on a build once the cause is fixed"],
+    "safety_notes": ["Starting, retrying, cancelling or unblocking builds runs or stops CI jobs (and can deploy): confirm with the member first.", "Changing pipelines, clusters, queues or secrets' access policies changes how the team's CI runs: confirm first.", "get_job_env shows a job's environment variables, which may hold values the team treats as private: read only what is asked for."]
+  },
+  "permissions": {
+    "network": ["api.buildkite.com", "graphql.buildkite.com"]
+  }
+}

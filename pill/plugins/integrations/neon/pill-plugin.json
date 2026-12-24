@@ -1,0 +1,117 @@
+{
+  "spec": 1,
+  "id": "dev.pill.neon",
+  "name": "Neon",
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Postgres databases that branch like code",
+  "about": "Lists projects, branches and tables; Standard also runs queries and creates, resets or deletes branches.",
+  "tags": [
+    "postgres",
+    "databases",
+    "branches",
+    "neon",
+    "database",
+    "serverless",
+    "sql",
+    "preview-branches"
+  ],
+  "setup_url": "https://neon.com/docs/ai/neon-mcp-server",
+  "setup_note": "Sign in with your Neon account and approve access. A Read-only profile asks Neon for read access only.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Neon in the browser."
+    },
+    {
+      "text": "Approve the access. Read-only asks only to read; Standard also asks to write, so agents can run SQL and create, reset or delete branches."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Hosted by Neon",
+      "text": "Neon runs this server itself. It publishes the code, but Pill can't check the copy that runs there. What an agent reads or changes through it goes to Neon, as it would from Neon's own console."
+    },
+    {
+      "title": "SQL needs Standard",
+      "text": "Neon marks its SQL tools as able to change data, so a Read-only profile lists projects, branches and tables but doesn't run queries."
+    },
+    {
+      "title": "Keep production out",
+      "text": "Neon recommends this server for development and testing, not for production databases."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "databases",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.neon.tech/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "read"
+        ],
+        "standard": [
+          "read",
+          "write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Neon (hosted): projects, branches, tables, SQL, roles and connection strings; SQL and changes need Standard.",
+    "recommend_when": "Use for Neon serverless Postgres: create, reset or delete database branches for previews or tests, inspect tables, run SQL, and get connection strings. Not for Supabase or PlanetScale databases.",
+    "capability_tags": [
+      "postgres",
+      "databases",
+      "branches",
+      "serverless",
+      "sql",
+      "connection-strings"
+    ],
+    "quick_examples": [
+      "List my projects and their branches",
+      "Create a branch of main for this preview",
+      "Describe the orders table on the staging branch",
+      "Slowest queries on the main branch"
+    ],
+    "safety_notes": [
+      "Hosted by Neon, and Pill can't check the copy that runs there: whatever is sent through it leaves this workspace for Neon.",
+      "Read-only grants ask Neon for read access only, and Pill also refuses every tool Neon doesn't mark read-only, its SQL tools among them.",
+      "Deleting or resetting a branch, deleting a project and SQL that writes lose or change data: say what will change and confirm with the member first. Try a migration on a branch before the main one.",
+      "Connection strings hold the role's password: share them only with the member, and never write them to a file or a log."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.neon.tech"
+    ]
+  }
+}

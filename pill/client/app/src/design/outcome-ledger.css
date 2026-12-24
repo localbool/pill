@@ -1,0 +1,203 @@
+/* Outcome and task detail as a structured ledger (Direction A, waves/active #31562). Loaded right after r5a-work.css,
+   whose Wave I block stays as it is: this file only adds to it. Tokens only: the ground, its panel and controls, the one
+   hairline, the two text colours, the fault word, mono for codes. No fill on a ledger panel, no shadow, no status dot,
+   and no colour but the fault word's. */
+
+/* ── The phone's bar holds still ──────────────────────────────────────────────────────────────────────────────────
+   On a phone the outcome's bar and the task's bar stay at the top of the page as it scrolls, opaque, over a hairline:
+   what scrolls goes under the bar, never up under the status bar (the frame keeps the safe area above the page). */
+.bd .app.r27.phn>.main.s10e>.pgh.wrh{position:sticky;top:0;z-index:4;background:var(--u-ground,var(--ground));border-bottom:1px solid var(--u-rule,var(--line))}
+/* A held bar is two lines of title at most, the whole title its tooltip: a long one never pins a fifth of the screen.
+   No room under the lines (the 9px below is a margin): a cut line never shows through in the box's own padding. */
+.bd .app.r27.phn>.main.s10e>.pgh.wrh>h1.tt.who{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-block:0 9px;padding-block:9px 0}
+/* The task's bar names the screen ("Task"), and the task's code beside it, so a reader far down still knows which. */
+.s10e .pgh.wrh>.who.wr{display:flex;align-items:center;gap:8px;min-width:0}
+.s10e .pgh.wrh>.who.wr>.tk-bar-code{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+
+/* ── A task's code ─────────────────────────────────────────────────────────────────────────────────────────────────
+   A short code the title opened with, set apart in mono on a hairline, so the title reads as words. The same on any
+   surface in both themes: a line, never a fill. Clipped, never hidden: `clip` ends a long code in an ellipsis without
+   making the badge a scroll container. Set on its line's top, never on a baseline: WebKit (iPadOS, iOS, Safari) puts
+   any inline-block's baseline on its bottom edge once overflow is not `visible`, `clip` too (Blink keeps it on the
+   words), so a baseline-relative alignment there lifted the badge ~6px above its title's words, pushing line 1 to 26px.
+   The badge is 20px (an 18px line and its 1px borders), its title's line height: `top` fills line 1 exactly, level with
+   its words in every engine and font, never taller, never cut by the title's line clamp. `middle` sits on the font's
+   x-height and runs ~2px low, growing line 1 to ~22px. */
+.s10e .tk-code{display:inline-block;box-sizing:border-box;max-width:100%;margin-inline-end:8px;padding:0 6px;border:1px solid var(--u-rule,var(--line));border-radius:6px;color:var(--u-text-2,var(--text-2));font:500 11px/18px var(--pd-mono);letter-spacing:0;overflow:clip;text-overflow:ellipsis;white-space:nowrap;vertical-align:top;font-variant-numeric:tabular-nums}
+/* Beside the task's chips and in the phone's bar the badge is a flex item: the row aligns it. No `vertical-align` here:
+   should either row stop being flex, the base rule's `top` still holds. */
+.s10e .tkd>.tkc>.tk-code,.s10e .who.wr>.tk-code{margin-inline-end:0}
+
+/* ── Find, folded behind its icon on a phone ───────────────────────────────────────────────────────────────────── */
+.s10e .pgh.wrh>.oc-fb[aria-pressed=true]{color:var(--u-text,var(--text))}
+.s10e .oc-srch-drawer{margin-inline:calc(var(--phx,16px) * -1);padding:8px var(--phx,16px) 10px;border-bottom:1px solid var(--u-rule,var(--line));background:var(--u-ground,var(--ground))}
+.s10e .oc-srch-drawer>.srch{height:44px;padding-inline:12px 4px;background:var(--u-control-g,var(--step))}
+.s10e .oc-srch-drawer>.srch>input{flex:1 1 auto;min-width:0}
+/* Clear sits above the phone's field hit area (screens.css `.phn .srch::before`, absolute over the whole bar), which
+   otherwise takes its tap and only focuses the field. */
+.s10e .oc-srch-drawer .oc-clr{position:relative;z-index:1;flex:none;width:36px;height:36px;border-radius:999px}
+/* Under a finger Clear is a 44px target: the bar's own height, its circle concentric with the bar's rounded end. */
+@media (any-hover:none),(pointer:coarse){
+  .s10e .oc-srch-drawer>.srch{padding-inline-end:0}
+  .s10e .oc-srch-drawer .oc-clr{width:44px;height:44px}
+}
+.phn .s10e .oc-srch-drawer>.srch{padding-inline-end:0}
+.phn .s10e .oc-srch-drawer .oc-clr{width:44px;height:44px}
+
+/* ── The statement folds to two or three lines ─────────────────────────────────────────────────────────────────────
+   Folded long words show `--ltx-fold` of themselves (LongText's `foldHeight`: 140px for a brief, 80px for an outcome's
+   statement) under a short fade, so Show more sits right under the last words, never under an empty band. */
+.s10e .ltx[data-long]:not([data-open])>.ltxb{max-height:var(--ltx-fold,140px);-webkit-mask-image:linear-gradient(to bottom,currentColor calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,currentColor calc(100% - 18px),transparent)}
+.s10e .ltx.stm{gap:0}
+
+/* ── The lane strip ────────────────────────────────────────────────────────────────────────────────────────────────
+   Active, Queued, Waiting and Closed: four even cells of tabular counts, divided by the one hairline. A tap narrows the
+   list to that lane; the picked cell takes the control's surface, a tap again shows every lane. Each cell's words start
+   on the page title's start edge (the strip hangs 8px before it, the room a cell's surface needs; never past its end). */
+.s10e .cnt.oc-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;min-height:0;margin-inline:-8px 0;padding:0;list-style:none}
+.s10e .pgh+.cnt.oc-strip,.s10e .pgh+.oc-srch-drawer+.cnt.oc-strip,.s10e .pto+.cnt.oc-strip{margin-top:8px}
+.s10e .cnt.oc-strip>li{display:flex;min-width:0;padding:0;white-space:normal}
+.s10e .cnt.oc-strip>li+li{border-inline-start:1px solid var(--u-rule,var(--line))}
+.s10e .oc-strip .oc-cell{display:grid;align-content:center;gap:2px;width:100%;min-width:0;min-height:48px;margin:2px 4px;padding:4px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer;transition:background-color .12s ease-out}
+.s10e .oc-strip .oc-k{overflow:hidden;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-time));text-overflow:ellipsis;white-space:nowrap}
+.s10e .oc-strip .oc-v{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;min-width:0}
+.s10e .oc-strip .oc-v>b{color:var(--u-text,var(--text));font:600 16px/22px var(--pd-sans);font-variant-numeric:tabular-nums}
+.s10e .oc-strip .oc-flag{color:var(--u-fault,var(--bad));font:600 12px/16px var(--pd-sans);font-variant-numeric:tabular-nums;white-space:nowrap}
+.s10e .oc-strip .oc-cell[aria-pressed=true]{background:var(--u-control-g,var(--control))}
+.s10e .oc-strip .oc-cell:disabled{cursor:default}
+.s10e .oc-strip .oc-cell:disabled .oc-v>b{color:var(--u-text-2,var(--text-2))}
+.s10e .oc-strip .oc-cell:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+@media (hover:hover){.s10e .oc-strip .oc-cell:not(:disabled,[aria-pressed=true]):hover{background:var(--u-panel,var(--panel))}}
+@media (any-hover:none),(pointer:coarse){.s10e .oc-strip .oc-cell{min-height:52px}}
+/* Under 600px of pane the open task takes the pane alone and the header is the task's: the outcome's strip and its
+   "Part of" go with the list they narrow, never dead cells over a task. */
+@container mn (max-width:599.98px){.s10e.tko>.mh.lh>:is(.cnt.oc-strip,.pto){display:none}}
+
+/* The strip stands on the one hairline, from the page title's start edge to the end (the cells' surface hangs 8px
+   before it, the rule does not). */
+.s10e .cnt.oc-strip{padding-bottom:6px;background:linear-gradient(var(--u-rule,var(--line)),var(--u-rule,var(--line))) 8px 100%/calc(100% - 8px) 1px no-repeat}
+.s10e .cnt.oc-strip:is([dir=rtl],[dir=rtl] *){background-position:0 100%}
+
+/* ── An outcome's task rows ────────────────────────────────────────────────────────────────────────────────────────
+   Each task's words start on its lane heading's start edge on every screen. Under a pointer or a tablet's finger the
+   row (its `li`) hangs 8px before that edge, the room its hover and open fill need, and gives the 8px back inside;
+   the list itself stays on the edge (Wave I). On a phone nothing hangs: the row is flush, its fill square. */
+html:not([data-u-at="phone"]) .s10e .oc-ng .al{--oc-hang:8px}
+.s10e .oc-ng .al>li{margin-inline-start:calc(var(--oc-hang,0px) * -1)}
+.s10e .oc-ng .ar.ot{column-gap:12px;padding-block:10px;padding-inline-start:var(--oc-hang,0px);border-radius:8px}
+/* A hairline between two tasks, from the heading's edge to the end, as the lanes' own rules run. */
+.s10e .oc-ng .al>li+li::before{content:"";position:absolute;inset-inline:var(--oc-hang,0px) 0;top:0;border-top:1px solid var(--u-rule,var(--line));pointer-events:none}
+/* A hovered or open row's fill stands alone: no rule over it or under it. */
+/* The open row says it is (`data-cur`, Outcome.tsx, with its button's aria-current): a `:has()` left of `li::before`
+   re-ran for every node a streaming reply appended (css-has-perf.test.mjs). */
+.s10e .oc-ng .al>li:is(:hover,[data-cur])::before,.s10e .oc-ng .al>li:is(:hover,[data-cur])+li::before{border-top-color:transparent}
+/* The title in the first colour; who has it, why it is stuck and how many wait behind it, quieter and smaller under
+   or beside it: never a second line as loud as the title. */
+.s10e .oc-ng .ar.ot>.l1{color:var(--u-text,var(--text));font-weight:500;line-height:20px}
+.s10e .oc-ng .ar.ot>.l2{margin-top:4px;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-time));line-height:18px}
+.s10e .oc-ng .ar.ot>.l2:empty{display:none}
+.s10e .oc-ng .ar.ot>.l2 .st{color:var(--u-text-2,var(--text-2));font:inherit}
+.s10e .oc-ng .ar.ot>.bn{padding-top:1px;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-time));line-height:18px;font-variant-numeric:tabular-nums}
+.s10e .oc-ng .ar.ot>.ax{margin-top:6px}
+@container (min-width:600px){
+  .s10e .oc-ng .ar.ot{column-gap:16px}
+  .s10e .oc-ng .ar.ot>.l2{margin-top:0;padding-top:1px}
+}
+html[data-u-at="phone"] .s10e .oc-ng .ar.ot{column-gap:8px;min-height:56px;padding:12px 0;border-radius:0}
+html[data-u-at="phone"] .s10e .oc-ng .ar.ot>.l2{margin-top:6px}
+html[data-u-at="phone"] .s10e .oc-ng .ar.ot>.bn{align-self:start;margin-top:6px;padding:0;padding-inline-start:4px}
+/* A row's copy centred on its title's first line (its 10px over a 20px line, a 28px button). */
+@media (any-hover:hover) and (pointer:fine){.bd .s10e .oc-ng .al>.cpw>.cpr{top:6px}}
+/* A narrow list beside a task puts the count on who has it's line (Wave I): level with it there. */
+@container (max-width:380px){.s10e.tko .pn.ls .oc-ng .ar.ot>.bn{margin-top:4px;padding-top:0}}
+
+/* ── Lanes and their waits ─────────────────────────────────────────────────────────────────────────────────────────
+   More room over a heading than under it: an open lane's first task sits close under its heading (the heading keeps
+   its 44px under a finger), the lanes keep Wave I's 12px either side of their rule. A wait's own heading (Stuck, On
+   you…) is quieter and smaller than its lane's, its tasks close under it, a hairline between two of them. */
+.s10e .oc-ng .gp>div>.al,.s10e .oc-ng .wg>div>.al{margin-top:-2px}
+/* A count beside a group's name: apart from it, in the second colour, never run into it as one more word. */
+.s10e .oc-ng :is(.fw,.wg>.fold) .ct{margin-inline-start:3px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.s10e .oc-ng .wg>.fold{color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-time))}
+/* The first task pulled up under a heading never takes the heading's own target: the heading stays on top. */
+.s10e .oc-ng :is(.fw,.wg>.fold){position:relative;z-index:1}
+.s10e .oc-ng .wg+.wg{margin-top:4px;border-top:1px solid var(--u-rule,var(--line))}
+@media (any-hover:none),(pointer:coarse){.s10e .oc-ng .gp>div>.al,.s10e .oc-ng .wg>div>.al{margin-top:-6px}}
+html[data-u-at="phone"] .s10e .oc-ng :is(.gp,.wg)>div>.al{margin-top:-6px}
+
+/* Show more under folded words: its label at the top of its target, right under the fade, never centred in a 44px
+   band below it. */
+.s10e .ltx>.ltxm{align-items:flex-start;padding-top:6px}
+
+/* ── The task's facts: a two-column ledger on every screen ─────────────────────────────────────────────────────────
+   Each fact a row of 40px at least, its name in a narrow column and its value beside it, the one hairline between rows
+   and over and under the whole; never the phone's old column of sentences 28px apart. */
+.s10e .tkd>.tkf:has(>*){display:block;margin-top:16px;border-block:1px solid var(--u-rule,var(--line))}
+.s10e .tkf>.tkfd{--vp:0px;grid-template-columns:120px minmax(0,1fr);column-gap:12px;align-items:start;min-height:40px;padding-block:4px}
+.s10e .tkf>.tkfd+.tkfd{border-top:1px solid var(--u-rule,var(--line))}
+.s10e .tkf>.tkfd>dt{padding-block:6px}
+.s10e .tkf>.tkfd>dd{grid-column:2;padding-block:6px}
+.s10e .tkf>.tkfd>dd:has(>.cr){padding-block:0}
+/* A fact whose value is a control (Holder's chip): its name centred on the control, whatever the control's height. */
+.s10e .tkf>.tkfd[data-has-cr]{align-items:center}
+.s10e .tkf>.tkfd[data-has-cr]>dt{padding-block:0}
+html[data-u-at="phone"] .s10e .tkd>.tkf:has(>*){display:block;gap:0;margin-top:16px}
+html[data-u-at="phone"] .s10e .tkf>.tkfd{grid-template-columns:84px minmax(0,1fr);column-gap:12px;row-gap:0;min-height:40px;padding-block:4px}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dt{padding-block:6px}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dd{grid-column:2;min-height:0}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dd:has(>.cr){padding-block:0}
+html[data-u-at="phone"] .s10e .tkf>.tkfd[data-has-cr]>dt{padding-block:0}
+/* Holder's chip hangs before the value column by its own border and inset, so its words (or its harness mark) start
+   where Closes' words do (a phone's chip is 6px roomier); the 12px between the columns takes the hang. */
+.s10e .tkf>.tkfd>dd>.cr .chip{margin-inline-start:-16px}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dd>.cr .chip{margin-inline-start:-22px}
+/* Who made it and when, together in the value column, 6px apart. */
+.s10e .tkf .vl>.lr{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-start;gap:0 6px;padding:0}
+@media (any-hover:none),(pointer:coarse){.s10e .tkf>.tkfd[data-has-cr]{min-height:52px}.s10e .tkf>.tkfd>dd>.cr>.chip{min-height:44px}}
+
+/* ── The task's head ───────────────────────────────────────────────────────────────────────────────────────────────
+   Find is a tool of the task's head, beside its title (and its copy and menu beside a list), never the end of the
+   state line. Under 600px of pane beside a list the head is the bar's and the task's own title is hidden: Find alone
+   keeps its place at the end of the state's line: the two share the task's first grid cell, Find centred on the line
+   whatever its chips' height, over the line (which comes after it) so a tap on Find is Find's, the line giving it the
+   room. On a phone the bar already names the
+   task's code, so the state line does not say it twice. */
+.s10e .tkd>.ih>.tf-task{flex:none}
+@container mn (max-width:599.98px){
+  .s10e .sp .tkd>.ih[data-has-find]{position:relative;z-index:1;display:flex;grid-area:1/1;justify-self:end;align-self:center;margin-top:12px}
+  .s10e .sp .tkd>.ih[data-has-find]>:not(.tf-task){display:none}
+  .s10e .sp .tkd>.ih[data-has-find]+.tkc{grid-area:1/1;padding-inline-end:calc(var(--u-tap,32px) + 8px)}
+}
+html[data-u-at="phone"] .s10e .tkd>.tkc>.tk-code{display:none}
+
+/* ── The live run leads the task ───────────────────────────────────────────────────────────────────────────────────
+   Claimed (or finished), "Working on it" sits right under the title and its state, framed by the one hairline: its
+   role, where and since when, its state, then the threads it started under a hairline, indented. No fill, no shadow. */
+.s10e .tkd>.u-sec.tkwo[data-has-list]{gap:0;padding:14px 0 0;border:0;border-top:1px solid var(--u-rule,var(--line));border-radius:0}
+.s10e .tkd>.tkc+.u-sec.tkwo,.s10e .tkd>.why+.u-sec.tkwo,.s10e .tkd>.tf-inline+.tkc+.u-sec.tkwo{margin-top:16px}
+.s10e .tkd>.u-sec.tkwo[data-has-list]>h3{margin:0;padding:0 0 6px;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-time))}
+/* The run's row: its mark on the heading's start edge, its hover fill hanging 8px before it (never past the end). */
+.s10e .tkd>.u-sec.tkwo>.u-list .u-row{width:calc(100% + 8px);margin-inline-start:-8px;padding-inline:8px 4px}
+/* The run's row leads with its harness's mark, the size of a row's icon, in the second colour. */
+.s10e .tkd>.u-sec.tkwo>.u-list .u-row>.pg{flex:none;width:var(--u-ic,18px);height:var(--u-ic,18px);color:var(--u-text-2,var(--text-2))}
+/* The threads it started: on the same start edge under a hairline, a hairline between each, and each one's latest line
+   under its name (16px mark, 8px gap), never under its mark. On a phone the model takes a quiet line of its own under
+   the name, so neither is cut against the state at the end. */
+.s10e .tkd>.u-sec.tkwo>.hb-n.tkn:has(>li){margin:4px 0 0;padding-block:0;padding-inline:0;border-top:1px solid var(--u-rule,var(--line))}
+.s10e .tkd>.u-sec.tkwo>.hb-n.tkn>li+li{border-top:1px solid var(--u-rule,var(--line))}
+.s10e .tkd .hb-n.tkn li>.hb-l{grid-column:1/-1;padding-inline-start:24px}
+.s10e .tkd .hb-n.tkn .hb-w>.q{font:var(--u-t-small,var(--t-time))}
+html[data-u-at="phone"] .s10e .tkd .hb-n.tkn .hb-w{flex-wrap:wrap;gap:0 8px;white-space:normal}
+html[data-u-at="phone"] .s10e .tkd .hb-n.tkn .hb-w>b{max-width:100%}
+html[data-u-at="phone"] .s10e .tkd .hb-n.tkn .hb-w>.q{flex:1 0 100%;white-space:nowrap}
+.s10e .tkd>.u-sec.tkwo+.ibd{margin-top:16px}
+
+/* A thread's latest line, its Markdown drawn: bold in the first colour, code as a quiet mono pill; two lines at most
+   under a task. On an outcome or a task, code is mono words in the first colour, no pill: a line of two or three
+   codes reads as words, not a row of boxes. */
+.hb-l code{padding:0 4px;border-radius:4px;background:var(--u-control,var(--control));color:var(--u-text,var(--text));font:500 .92em/1 var(--pd-mono);overflow-wrap:anywhere}
+.s10e .hb-l code{padding:0;border-radius:0;background:none;color:var(--u-text,var(--text));font:500 .92em/1.35 var(--pd-mono)}
+/* Code in a statement or a brief: a soft panel, not the control's heavier fill. */
+.s10e .ltx .pz-w :not(pre)>[data-markdown=code]{padding:1px 4px;border-radius:4px;background:var(--u-panel,var(--panel))}
+.hb-l b{color:var(--u-text,var(--text));font-weight:600}
+.hb-n.tkn .hb-l{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}

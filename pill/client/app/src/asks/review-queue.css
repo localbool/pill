@@ -1,0 +1,95 @@
+/* Review queue (Wave N11; ReviewQueueBar.tsx, reviewQueue.ts): where the session stands on the open ask, in the row of
+   Back where the stepper stands otherwise, a 2px hairline under that row, the keys it takes on a desktop's wide pane,
+   1 to 9 drawn on the options those keys pick, and the calm panel it leaves in the Inbox. The app's flat tokens alone:
+   nothing new in colour. Moves by opacity and transform only, and not at all under reduced motion. */
+
+/* ---- The bar: beside Back (a desktop's Back row) or in the head's end (a phone's), never a row of its own ---- */
+.bd .main.akv[data-review-queue]>:is(.akv-nav,.pgh){position:relative}
+.bd .rq-bar{display:flex;align-items:center;gap:8px;min-width:0}
+/* Back's word and the bar's name are both words: 16px between them (Close is an icon with room of its own). */
+.bd .akv-nav>.akv-bk~.rq-bar{margin-inline-start:8px}
+.bd .rq-name{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.bd .rq-pos{min-width:4ch;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap}
+.bd .rq-step{display:inline-flex;align-items:center;gap:2px}
+.bd .rq-bar .ib{color:var(--u-text-2)}
+.bd .rq-bar .ib:hover:not(:disabled){color:var(--u-text)}
+.bd .rq-bar .ib:disabled{opacity:.4}
+.bd .rq-bar :is(.ib,.btn):focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* A step goes the way the page reads. */
+.bd .rq-step .ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+/* A narrow pane: the name goes first, the counter and the controls stay. */
+@container akv-pane (max-width:560px){.bd .rq-name{display:none}}
+
+/* The hairline: 2px under the head row, in the gap before the ask, across the column. Its fill says how far along. */
+.bd .rq-track{position:absolute;inset-inline:0;bottom:-9px;height:2px;border-radius:1px;background:var(--u-rule);overflow:hidden;pointer-events:none}
+.bd .rq-fill{display:block;width:100%;height:100%;background:var(--u-text);transform-origin:left center;transition:transform 180ms ease-out}
+.bd .rq-fill:is([dir=rtl],[dir=rtl] *){transform-origin:right center}
+html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
+
+/* A finger: every control 44px square at least, the row 8px clear of the pane's edge. */
+@media (pointer:coarse),(any-hover:none){
+  .bd .rq-bar :is(.ib,.btn){min-width:44px;min-height:44px}
+  .bd .rq-bar .ib{width:44px;height:44px}
+}
+.bd .phn .rq-bar{gap:4px;margin-inline-end:8px}
+.bd .phn .rq-bar .ib{width:44px;height:44px;min-width:44px;min-height:44px}
+
+/* ---- The keys it takes: a desktop's mouse and a pane wider than 560px only; never on a finger or a phone ---- */
+.bd .rq-kh{display:none}
+@media (hover:hover) and (pointer:fine){
+  @container akv-pane (min-width:561px){
+    .bd .main.akv[data-review-queue]>.rq-kh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+  }
+}
+.bd .phn .rq-kh{display:none !important}
+.bd .rq-kh>span{display:inline-flex;align-items:center;gap:4px}
+.bd .rq-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.rq-kh{box-sizing:border-box;width:100%;max-width:752px;justify-self:center}
+
+/* ---- 1 to 9 on the options the keys pick (the question marked `data-rq-opt-target`), as the keys hint does ---- */
+@media (hover:hover) and (pointer:fine){
+  @container akv-pane (min-width:561px){
+    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
+    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
+    /* The row is a grid of its mark and its words (asks-fixes.css): the key stands at its end, out of the grid, the
+       words kept clear of it. */
+    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
+    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
+      content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
+      border:1px solid var(--u-line);border-radius:4px;color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
+    }
+  }
+}
+
+/* ---- The next ask comes in gently ---- */
+.bd .main.akv[data-review-queue]>.akv-a{animation:rq-in 140ms ease-out both}
+@keyframes rq-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* ---- Queue cleared: a calm panel at the top of the Inbox ---- */
+.bd .rq-done{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin:0 0 16px;padding:16px;border:1px solid var(--u-line);border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);animation:rq-done-in 160ms ease-out both}
+@keyframes rq-done-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.bd .rq-done-mk{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:999px;background:var(--u-control);color:var(--u-text)}
+.bd .rq-done-b{display:grid;gap:4px;flex:1 1 200px;min-width:0}
+.bd .rq-done-h{margin:0;font:var(--u-t-ui);font-weight:600;color:var(--u-text)}
+.bd .rq-done-h:focus{outline:0}
+.bd .rq-done-h:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
+.bd .rq-done-t{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.bd .rq-done-t>li{padding:1px 8px;border:1px solid var(--u-line);border-radius:999px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.bd .rq-done-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-inline-start:auto}
+@media (pointer:coarse),(any-hover:none){.bd .rq-done-acts .btn{min-height:44px}}
+.bd .phn .rq-done{margin:8px 0 12px}
+.bd .phn .rq-done-acts{width:100%;margin-inline-start:0}
+.bd .phn .rq-done-acts .btn{flex:1 1 0;min-height:44px}
+
+/* ---- The way in: Review queue in the Inbox's head, with how many wait ---- */
+.bd .main.akn>.mh>.rq-go{display:inline-flex;align-items:center;gap:8px;margin-inline-start:auto;min-height:32px}
+/* The sync status takes the free room before it (sync.css): the button stands right after it, both at the head's end. */
+.bd .main.akn>.mh>.sy-st+.rq-go{margin-inline-start:0}
+.bd .rq-go .rq-cnt{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+@media (pointer:coarse),(any-hover:none){.bd .main.akn>.mh>.rq-go{min-height:44px}}
+.bd .mbi .mbi-rq{min-height:44px}
+
+@media (prefers-reduced-motion:reduce){
+  .bd .rq-fill{transition:none}
+  .bd .main.akv[data-review-queue]>.akv-a,.bd .rq-done{animation:none}
+}

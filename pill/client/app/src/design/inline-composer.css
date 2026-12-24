@@ -1,0 +1,135 @@
+/* Wave 4: the composer's field with chips in place, the chips a message's words
+   draw for what they name, and a sent message drawn as it was written. Its own
+   file, apart from the board sheets; tokens only (board9a.css). */
+
+/* ------------------------------------------------------------ the field */
+.comp .rte-w{display:flex;flex:1;min-width:0}
+/* One line of words is exactly as tall as the 32px buttons beside it (4 + 24 + 4): with the row's ends held to its
+   bottom edge (`.comp-t`, board9a.css), the words' line and its caret sit on Attach's, Speak's and Send's centres, and a
+   longer draft keeps them on its last line. */
+.comp .rte{display:block;flex:1;min-width:0;min-height:32px;max-height:240px;margin:0 4px;padding:4px 0;overflow-y:auto;
+  border:0;outline:0;background:transparent;color:inherit;caret-color:var(--text);font:var(--t-read);
+  white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:none;cursor:text}
+.comp .rte::-webkit-scrollbar{display:none}
+.comp .rte:focus-visible{outline:0}
+/* No ring round the box while its field has the focus, by pointer or keyboard: the caret says where the words go
+   (`mobile-composer-fixes.css`). Send fills once there are words. Their copies for the design screens' scopes too. */
+.scr .comp:has(.rte:not([data-empty])) .snd{background:var(--button);color:var(--on-button)}
+.scr .cmp:has(.rte:not([data-empty])) .snd:where(.s10e, .s10e *){background:var(--button);color:var(--on-button)}
+.scr .comp:has(.rte:not([data-empty])) .snd:where(.s10f, .s10f *){background:var(--button);color:var(--on-button)}
+.comp .rte[data-empty]::before{content:attr(aria-placeholder);color:var(--text-2);pointer-events:none}
+.comp .rte::selection,.comp .rte *::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
+.th .comp .rte-w{flex:1 1 120px;min-width:120px}
+/* The phone's 44px buttons: one line is 44 too (10 + 24 + 10), and the words start right after Attach's own room. */
+.phn .comp .rte{min-height:44px;margin:0;padding:10px 0}
+
+/* Code where it is typed, inline and fenced: marked without touching the words (CSS Custom Highlight API). */
+::highlight(pill-code){background-color:var(--control);color:var(--text)}
+
+/* A chip in the field: one piece the caret steps over. A capsule, as a sent message's file is (canvas.css `.ach`). At its
+   widest it is the line less its own margins: any more and the space after it wraps, onto a line of its own. Its margins
+   above and below hold wrapped lines of chips apart. */
+.rte .ich{display:inline-flex;align-items:center;gap:5px;max-width:min(28ch,calc(100% - 2px));margin:1px;padding-block:1px;padding-inline:8px 3px;
+  border-radius:999px;background:var(--control);color:var(--text);
+  font:500 13px/22px var(--pd-sans);vertical-align:baseline;white-space:nowrap;user-select:none}
+.rte .ich .ic.s{flex:none;color:var(--text-2)}
+/* The chip stands on its name's baseline, so its name is on the line's own words' and every chip of a line is level:
+   left to its mark, a picture's (18px) stood 2px over an icon's. */
+.rte .ich .icht{align-self:baseline;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rte .ich .icth{flex:none;width:18px;height:18px;margin-inline-start:-4px;border-radius:6px;object-fit:cover;background:var(--line)}
+.rte .ich[data-selected]{background:color-mix(in srgb,var(--text) 22%,var(--control))}
+.rte .ich[data-pending]{color:var(--text-2)}
+/* Selected, its mark, words and spinner take the words colour: the 22% fill dims --text-2 below 3:1. */
+.rte .ich[data-selected],.rte .ich[data-selected] .ic.s,.rte .ich[data-selected] :is(.icpc,.icby){color:var(--text)}
+.rte .ich[data-selected] .icsp{border-top-color:var(--text)}
+/* A press on a chip opens what it stands for (its ×, apart, takes it off). */
+.rte .ich[data-opens]{cursor:pointer}
+.rte .ich[data-opens]:not([data-selected]):hover{background:color-mix(in srgb,var(--text) 8%,var(--control))}
+.rte .ich .icx{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:999px;color:var(--text-2);cursor:pointer}
+.rte .ich .icx:hover{background:var(--line);color:var(--text)}
+.rte .ich .icsp{flex:none;width:12px;height:12px;border:1.6px solid var(--line);border-top-color:var(--text-2);border-radius:50%;animation:ich-spin .8s linear infinite}
+@keyframes ich-spin{to{transform:rotate(1turn)}}
+/* How much of a large file is sent, beside its spinner. */
+.rte .ich .icpc{flex:none;min-width:3ch;text-align:end;color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums}
+/* A file its model is handed by its path rather than shown (`turnInput.ts`), said where the percent stood: quieter than
+   its name and never cut short, with the room it takes added to the chip's. */
+.rte .ich .icby{flex:none;color:var(--text-2);font-size:12px}
+.rte .ich[data-goes]{max-width:min(35ch,calc(100% - 2px))}
+@media (prefers-reduced-motion:reduce){.rte .ich .icsp{animation:none;border-top-color:var(--line);opacity:.7}}
+/* Under a finger the × is 44px tall to the touch (::after above and below its drawn square), so it never makes the
+   chip's line taller; never wider than itself, so a tap on the chip's name or just past the chip (the caret's slot) is
+   never a removal (as a peer's chip, peer-consult.css). Wrapped, chips stand 4px apart both ways, closer than a 44px
+   reach: each one's name, progress and drawn × lie over the reach of the × above and below it, so a tap on a file never
+   takes off its neighbour. */
+@media (pointer:coarse){
+  .rte{isolation:isolate}
+  .rte .ich{margin-block:2px}
+  .rte .ich .icx{position:relative;width:28px;height:28px;margin-block:-3px;margin-inline:0 -3px}
+  .rte .ich .icx::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+  .rte .ich .icx::before{content:"";position:absolute;z-index:1;inset:0}
+  .rte .ich>:is(.ic,.icth,.icht,.icby,.icsp,.icpc){position:relative;z-index:1}
+}
+
+/* A quote in the field, on a line of its own: a quote mark, one line of the passage, a bubble when it carries a
+   comment, its ×. A capsule on the control tone, never a box: the passage reads quieter than the reply typed under it. */
+.rte .ich.icq{max-width:min(52ch,calc(100% - 2px));gap:4px;padding-block:1px;padding-inline:8px 2px;border-radius:999px;color:var(--text-2);font-weight:400}
+.rte .ich.icq .icqm{flex:none;margin-top:5px;color:var(--text-2);font:600 17px/1 var(--pd-sans)}
+.rte .ich.icq .icht{font-style:italic}
+.rte .ich.icq .icqc{width:14px;height:14px}
+.rte .ich.icq .icx{border-radius:999px}
+.rte .ich.icq[data-selected] .icqm{color:var(--text)}
+
+/* A quote opened from the field: the passage above its comment, in the note editor (NoteEditCard, dictation.css's
+   `.nec`): one flat panel on the control tone, no outline (`.bd .upop`'s hairline is not this one's), 16px round. Under a
+   finger its actions are 44px (`.nec-a`). */
+.icq-pop,.bd .upop.icq-pop{z-index:30;display:block;width:min(400px,calc(100vw - 24px));margin:0;padding:12px;border:0;border-radius:16px;
+  background:var(--control);color:var(--text);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
+.icq-pop .nec-q.ctq{font:var(--t-ui);font-style:italic}
+
+/* ------------------------------------------------------------ a sent message's quotes, where they stand */
+/* Each set off from the words around it by a rule at its start; three lines of the passage until opened. */
+.cte{margin:10px 0;padding:0;padding-inline-start:12px;border-inline-start:2px solid var(--line)}
+.cte:first-child{margin-top:0}
+.cte:last-child{margin-bottom:0}
+.cte blockquote{margin:0}
+.cte blockquote p{margin:0;color:var(--text-2);font-style:italic;overflow-wrap:anywhere}
+.cte blockquote p[data-clamp]{display:-webkit-box;overflow:hidden;-webkit-line-clamp:3;line-clamp:3;-webkit-box-orient:vertical}
+.cte figcaption{margin-top:4px;color:var(--text)}
+.cte .cte-more{position:relative;min-height:24px;margin-top:2px;color:var(--text-2);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;cursor:pointer}
+.cte .cte-more:hover{color:var(--text)}
+/* Under a finger it is 44px tall to the touch by reaching above and below its line (::after), never by margins that
+   would pull the comment under it up over it. */
+@media (pointer:coarse){.cte .cte-more::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}}
+
+/* ------------------------------------------------------------ chips in words (a reply, a message, a tool's line) */
+.ech{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;max-width:min(32ch,100%);padding:1px 7px 1px 5px;
+  border-radius:6px;background:var(--control);color:var(--text);
+  font:500 0.92em/1.6 var(--pd-sans);vertical-align:baseline;white-space:nowrap;text-decoration:none;cursor:pointer}
+.ech .ic.s{flex:none;width:14px;height:14px;color:var(--text-2)}
+.ech .echt{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ech:hover{background:color-mix(in srgb,var(--text) 8%,var(--control))}
+.ech:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.ech.file{cursor:default}
+button.ech.file{cursor:pointer}
+a.ech,a.ech:hover{text-decoration:none;color:var(--text)}
+/* Under a finger a chip in words that does something (a link or a button; never a plain file's name) is 44px tall to
+   the touch by reaching above and below its line (::after), never sideways, as a peer's chip does (peer-consult.css):
+   the line keeps its height. */
+@media (pointer:coarse){
+  :is(a,button).ech{position:relative}
+  :is(a,button).ech::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+}
+
+/* What a creating call made, under its line. Under a finger each chip is a 36px pill and wrapped rows stand 8px apart:
+   a chip's 44px reach (4px above and below it, the ::after above) meets the next row's edge to edge, never over it,
+   and the rows still read as one group. Its sides are logical, so a right-to-left line mirrors them. */
+.al .alx{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 6px 28px}
+@media (pointer:coarse){
+  .al .alx{gap:8px}
+  .al .alx>.ech{min-height:36px;padding-block:4px;padding-inline:10px 12px;border-radius:var(--u-r-pill)}
+}
+
+/* ------------------------------------------------------------ a sent message, as written */
+.utx{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.utx code{font:var(--t-code);font-size:.9em;padding:1px 5px;border-radius:5px;background:var(--control)}
+.utc{margin:6px 0}

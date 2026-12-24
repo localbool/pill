@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "app_build",
+  "provider": "appdrop",
+  "provider_name": "AppDrop",
+  "drop_id": "k7Qm2xLp9a",
+  "name": "Tideline",
+  "bundle_id": "dev.pill.tideline",
+  "platform": "ios",
+  "artifact_type": "ipa",
+  "version": "42",
+  "short_version": "1.4",
+  "revision": 2,
+  "updated": true,
+  "size_bytes": 15520412,
+  "has_icon": true,
+  "icon_png_base64": "iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAIAAAC2BqGFAAACYUlEQVR42u3QWXLTYBRE4bsCsBMn2Rh4kGfLA+ycRx5YAOLBVVBhMI7Ut3/pVJ0FdH/x7sOUBAUEQANNQAMN9McpCWqgZyQIaKCBprugpzMSFO+nMxIEtA56ToKABrpv0LM5CQIa6N5BL0gQ0DLo+YIEAa2CHs0XJAhooHsHXZGgGC0qElQS9JdvX18HdIe4fwrobn2LEI+eEdtyx6iqTGqR+Bduj3cN9NKhjpSv1vkHo/fKJtYxrpaJCYh/LvFpDEc51zoGpZxoHePlMqVM6Iy/DfRKX6Ly1Vp9OQaonGINdE+hTZT11jFerZR5QQuPx2CVxdZA66DXmgyVr9aK+/GwWmuyhdbcB1oGvV5r8oWW3I+BK8usgQa6d9AbQfbQnQvEw2YjyB26ewGggQYaaKCNoR+3W022ypr7QAMNNNDW0J7Wsu9Ay6B3W1mO0KrvDfROmZmy7jjQPYX2sRa/ToB2sNZfjsf9Tl8+tPxyTPa7lBKVU/6mQWdZZ51toPeJyZXTniZDK61zb+ZDa6zTP8bksDepK2KPd0APD7oLa59rDfTBpw6gXa55QbdrbfUrJvXBqjahnX7ZQbdl7XYqnuqDW61Au51yhH67teEjoHXQtWdvUHa8E0/H2rP7oS3v+ELfZ237BWig/9/a+QjQMuhTbd6tyt4vGuijfzcou18AWgX9fDoW0V+Ui9gPNNC3WZcyPp7Px1L6PXQh4xvoU0G9Ui5mOdBA/8u6rNlAy6Avp+L6oVzaZqCB7lcN9JkExcvlTIKAlkF/OpMgoIEGmu6DvpCgePl8IUFAAw00Ae3bdy0+KNkfReUlAAAAAElFTkSuQmCC",
+  "label": "release/1.4",
+  "build": null,
+  "warnings": [
+    "Build 42 has no push notification entitlement; notifications stay off on testers' phones."
+  ],
+  "published_at": 1797760000000,
+  "share_url": "https://appdrop.app/d/k7Qm2xLp9a"
+}

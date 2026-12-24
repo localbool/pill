@@ -1,0 +1,35 @@
+[package]
+name = "pill-sandbox-e2b"
+description = "E2B (e2b.dev) as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over E2B's control-plane REST API and its sandboxes' envd ConnectRPC."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_e2b"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-e2b"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking, the JSON
+# client and its TLS (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# envd's output arrives base64 in JSON, and a synced work tree too.
+base64 = "0.22"
+# envd's ConnectRPC frames, read as they arrive, over the SDK's TLS: the
+# same hyper stack the SDK's client is built on.
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+
+[dev-dependencies]
+# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

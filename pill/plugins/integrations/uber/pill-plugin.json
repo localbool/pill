@@ -1,0 +1,140 @@
+{
+  "spec": 1,
+  "id": "dev.pill.uber",
+  "name": "Uber",
+  "version": "0.3.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Ride fares, bookings, live trips and receipts",
+  "about": "Every ride request shows its fare first and waits for your confirmation before a car is booked.",
+  "tags": [
+    "rides",
+    "travel",
+    "taxi",
+    "receipts",
+    "mobility",
+    "ride",
+    "cab",
+    "fares",
+    "booking",
+    "uber"
+  ],
+  "setup_url": "https://m.uber.com",
+  "setup_note": "Sign in to Uber in pill's browser with your phone number and the code Uber texts you.",
+  "tips": [
+    {
+      "title": "Your sign-in stays safe",
+      "text": "Uber keeps its sign-in locked with a key in your Mac's Keychain. If the Keychain is slow or locked, Uber stops with a clear error instead of losing your sign-in: unlock your Mac or try again in a moment."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "health_rides",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/crafter-station/uber-cli",
+  "binary_name": "uber",
+  "install": {
+    "strategy": "npm",
+    "version": "0.1.0",
+    "package_spec": "@crafter/uber-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "uber",
+    "env_overrides": {
+      "UBER_MAP": "off",
+      "NO_COLOR": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "status"
+      ]
+    ],
+    "blocked_flags": [
+      { "flag": "--profile" },
+      { "subcommand": ["trips", "receipt"], "flag": "--save", "tier": "read_only" }
+    ],
+    "os_support": [
+      "macos"
+    ],
+    "execution_locality": "any_node",
+    "tier_subcommands": {
+      "read_only": [
+        ["me"],
+        ["balance"],
+        ["promos"],
+        ["auth", "status"],
+        ["trips", "list"],
+        ["trips", "get"],
+        ["trips", "receipt"],
+        ["eats", "me"],
+        ["eats", "orders"],
+        ["eats", "carts"],
+        ["places", "search"],
+        ["places", "saved"],
+        ["rides", "estimate"],
+        ["rides", "status"],
+        ["audit"],
+        ["schema"]
+      ]
+    },
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "profile_flag",
+    "profile_flag": "--profile",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "browser_session",
+    "requires_integrations": [
+      "dev.pill.agent-browser"
+    ],
+    "login_args": [
+      "login"
+    ],
+    "test_args": [
+      "auth",
+      "status",
+      "--json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Uber: live fares, ride requests (preview, then confirm), the ride in progress, trips and receipts.",
+    "recommend_when": "Use for the member's Uber rides: live fare estimates, request a ride (preview, then confirm), track the ride in progress, and past trips and receipts for expenses. Not for food delivery.",
+    "capability_tags": [
+      "rides",
+      "fares",
+      "booking",
+      "trips",
+      "receipts",
+      "tracking"
+    ],
+    "quick_examples": [
+      "uber rides estimate --from home --to airport --json",
+      "uber rides request --from home --to airport --product Comfort --json",
+      "uber rides status --json",
+      "uber trips list --json"
+    ],
+    "safety_notes": [
+      "`rides request` and `rides cancel` only preview; booking or cancelling needs `--confirm <token>` from that exact preview, once the member has asked for it.",
+      "Bare `uber status` is blocked: it probes Eats and opens a headed browser. Use `uber rides status --json`.",
+      "If `uber killswitch` is on, leave it on and tell the member.",
+      "\"Keychain did not answer\" or \"Keychain read failed\" means the Mac's Keychain was slow, locked or refused: nothing was changed and the sign-in is intact. Retry once after a short wait, then ask the member to unlock their Mac; never run `uber login` or `uber logout` to work around it."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "uber.com",
+      "*.uber.com",
+      "*.ubereats.com"
+    ]
+  }
+}

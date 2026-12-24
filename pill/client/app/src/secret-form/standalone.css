@@ -1,0 +1,12 @@
+/* The secret form's own page (secrets.pill.link): its typefaces, from its own origin, and nothing else of the app. */
+@font-face{font-family:"Instrument Sans";src:url(../../public/fonts/InstrumentSans-latin.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(../../public/fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
+html,
+body {
+  margin: 0;
+  background: var(--u-ground, #121311);
+}
+#root > svg:first-child,
+body > svg:first-child {
+  display: none;
+}

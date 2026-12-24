@@ -1,0 +1,475 @@
+# The checks every pull request and every push to main runs, in parallel.
+#
+# Runners follow the repository's visibility (github.event.repository
+# .private). Public, GitHub's hosted runners cost nothing, so every job that
+# fits on one (ubuntu-24.04: 4 vCPU, 16 GB) runs there, a fork's pull request
+# included. While the repository is private, those same jobs fall back to
+# Boat CI (boat-small, boat, boat-large) and spend no Actions minutes; the
+# switch needs no edit when the repository goes public. Boat CI (stock
+# Ubuntu 24.04, billed per second) always runs the full pill/ workspace
+# suite (boat-large: 8 vCPU, 16 GB), which outgrows a hosted runner. Each
+# job installs what its image lacks through pill/scripts/ci/ (and
+# pill/scripts/boat-rust-tools.sh), the same on both.
+#
+# - rust-workspace (Boat): the pill/ workspace's tests under cargo-nextest
+#   (profile `boat`, pill/.config/nextest.toml), then its doc tests, then
+#   the hub's gateway end-to-end tests with the real `pill-gateway`, and
+#   pill/tear-hosts (a workspace of its own) type-checked. On main, a pull
+#   request from a branch of this repository opened by a person, and by
+#   hand.
+# - rust-workspace-basic (hosted): a fork's or a bot's pull request, in its
+#   place: the whole workspace type-checked (every target), every crate's
+#   library unit tests under nextest, and pill/tear-hosts type-checked.
+# - rust-workspace-gate, "Rust workspace": passes when the one of those two
+#   that this run needs passed. The single check a ruleset requires, for
+#   every pull request alike.
+# - rust-node: pill-node's own workspace (pill/crates/node).
+# - harness-contracts: zeron-harness's library unit tests, then the
+#   harnesses' pins and session contracts, offline (its harness_contracts
+#   test; harness-smoke.yml is the live half).
+# - web: the sync client and the web app built (the app's build is its
+#   typecheck, then vite), the sync client's tear property and model
+#   tests, the app's unit tests that need no browser, the Office deck
+#   placeholder alignment against @p10node/office-engine
+#   (office-render-align.mjs), then the app's tear model tests and its
+#   pinned regressions replayed.
+# - scripts-and-lint: the release-path and installer checks, the e2e
+#   harness's own unit tests, the scripts' offline tests, the mobile
+#   shell's static checks (pill/mobile: npm ci, no Xcode or Gradle),
+#   actionlint, and last the prebuilt Office WASM's sources fingerprint.
+#
+# What keeps untrusted code off Boat VMs is Boat CI itself: on a public
+# repository it runs jobs only for the accounts in its publicRepoUsers
+# allowlist (never --anyone), whatever a workflow file says. A fork's pull
+# request runs the fork's own copy of this file, so the `if:` guards here
+# are no security boundary. They exist so an honest fork's or bot's pull
+# request skips the Boat job cleanly (and runs rust-workspace-basic)
+# instead of waiting a day on a runner Boat will refuse. A pull request is
+# sent to Boat only if its head repository is this one (a deleted fork's is
+# null, so it is not) and its author is not a bot (Dependabot's pull
+# requests come from a branch of this repository).
+#
+# Cargo runs from pill/ (or below), so pill/.cargo/config.toml applies as it
+# does on a developer's machine: its SQLite flags, and links through
+# pill/scripts/fast-link, which uses mold once boat-rust-tools.sh (or
+# apt-install.sh mold) has installed it. On hosted runners the dependencies'
+# build is cached (Swatinem/rust-cache, after setup-rust.sh has handed
+# CARGO_HOME and RUSTUP_HOME on, as is web's npm download cache); on Boat
+# nothing is cached.
+#
+# Browser (Chrome) tests, live-secret tests and macOS-only tests stay out:
+# they run where their tools are (pill/e2e, pill/client/app's `npm test`).
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request's branch takes the place of a run still
+# going. A run on main is never cancelled once it has started; a run on main
+# still waiting in the group gives way to a newer one (GitHub's rule).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # Boat CI VMs set LC_ALL=en_US.UTF-8; GitHub's hosted Linux runners run
+  # in C.UTF-8. One collation (sort, ls, Node's default locale) on both.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  # The toolchain and Node release.yml builds with.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  NODE_VERSION: "24.22.3"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  RUST_BACKTRACE: "1"
+  # Line tables only: backtraces still name the line, at a fraction of the
+  # time and disk of full debug info.
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # No hub started here asks releases.pill.dev for a release: a test that
+  # checks for one names its own mirror and check interval.
+  PILL_HUB_RELEASE_CHECK_MS: "0"
+
+jobs:
+  rust-workspace:
+    name: Rust workspace (nextest)
+    # main, by hand, and a person's pull request from a branch of this
+    # repository. A fork's pull request (or one whose head repository is
+    # gone: null) and a bot's are false here and run rust-workspace-basic
+    # instead: Boat would refuse them (see the header).
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: boat-large
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash scripts/ci/setup-rust.sh
+      - name: mold and cargo-nextest
+        run: |
+          set -euo pipefail
+          bash scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: Tests
+        run: cargo nextest run --locked --profile boat
+      - name: Doc tests
+        run: cargo test --doc --locked
+      # pill/tear-hosts is a workspace of its own, out of pill/Cargo.toml and every release build: checked here
+      # only so it cannot rot unseen (wiki engineering/tear-testing).
+      - name: Tear hosts check (isolated)
+        run: cargo check --locked --manifest-path tear-hosts/Cargo.toml
+      # The real `pill-gateway`, started by the real hub
+      # (crates/hub/tests/gateway.rs). Ignored in the run above: the test
+      # needs the gateway's program built beside the hub's, which nextest
+      # does not build. One at a time, as each starts its own hub and gateway.
+      - name: Gateway end-to-end (real pill-gateway)
+        run: |
+          set -euo pipefail
+          cargo build --locked -p pill-gateway
+          cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nextest-junit
+          path: pill/target/nextest/boat/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A fork's or a bot's pull request: the pill/ workspace checked on a
+  # hosted runner, where such code may run. Every target type-checked, then
+  # every crate's library unit tests (the integration tests, the 10k-thread
+  # pill-record::sized among them, and the doc and gateway tests stay with
+  # rust-workspace once a person's change is on a branch of this
+  # repository).
+  rust-workspace-basic:
+    name: Rust workspace (fork/bot PR, basic)
+    # Exactly the complement of rust-workspace's condition.
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.type == 'Bot') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash scripts/ci/setup-rust.sh
+      - name: mold and cargo-nextest
+        run: |
+          set -euo pipefail
+          bash scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      # After the toolchain: the key names its rustc, and CARGO_HOME is the
+      # one setup-rust.sh handed on. Paths are from the repository's root.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            pill -> target
+            pill/tear-hosts -> target
+          key: rust-workspace-basic
+      - name: Check (every target)
+        run: cargo check --locked --workspace --all-targets
+      - name: Library unit tests
+        run: cargo nextest run --locked --profile boat --lib
+      # pill/tear-hosts is a workspace of its own, out of pill/Cargo.toml and every release build: checked here
+      # only so it cannot rot unseen (wiki engineering/tear-testing).
+      - name: Tear hosts check (isolated)
+        run: cargo check --locked --manifest-path tear-hosts/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: nextest-junit-basic
+          path: pill/target/nextest/boat/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The one required check for the pill/ workspace: whichever of
+  # rust-workspace (Boat) and rust-workspace-basic (a fork's or a bot's pull
+  # request) this run needs must have passed, and the other must not have
+  # failed. USE_BASIC_CHECK is rust-workspace-basic's own condition. Every
+  # value reaches the script through env, never spliced into it.
+  rust-workspace-gate:
+    name: Rust workspace
+    needs: [rust-workspace, rust-workspace-basic]
+    if: always()
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    env:
+      USE_BASIC_CHECK: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.type == 'Bot') }}
+      FULL_RESULT: ${{ needs.rust-workspace.result }}
+      BASIC_RESULT: ${{ needs.rust-workspace-basic.result }}
+    steps:
+      - name: The expected job passed
+        run: |
+          set -euo pipefail
+          echo "fork or bot pull request (basic check): $USE_BASIC_CHECK; rust-workspace: $FULL_RESULT; rust-workspace-basic: $BASIC_RESULT"
+          if [ "$USE_BASIC_CHECK" = true ]; then
+            want=rust-workspace-basic; got="$BASIC_RESULT"; other=rust-workspace; other_got="$FULL_RESULT"
+          else
+            want=rust-workspace; got="$FULL_RESULT"; other=rust-workspace-basic; other_got="$BASIC_RESULT"
+          fi
+          if [ "$got" != success ]; then
+            echo "::error::$want is the check this run needs, and it ended $got"
+            exit 1
+          fi
+          case "$other_got" in
+            failure | cancelled) echo "::error::$other ended $other_got"; exit 1 ;;
+          esac
+          echo "$want passed"
+
+  rust-node:
+    name: pill-node workspace
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: pill/crates/node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash ../../scripts/ci/setup-rust.sh
+      - name: mold
+        run: bash ../../scripts/ci/apt-install.sh mold
+      # After the toolchain (see rust-workspace-basic). pill-node is a
+      # workspace of its own, with its own target/. On a hosted runner alone:
+      # on Boat (while the repository is private) nothing is cached.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !github.event.repository.private }}
+        with:
+          workspaces: pill/crates/node -> target
+          key: rust-node
+      - name: Tests
+        run: cargo test --locked
+
+  # The harnesses' contracts, offline and at no spend: every built-in harness
+  # in pill/packaging/harness-pins.json and its pins matching the code's own
+  # (crates/harness, pill-node's ANTIGRAVITY_MIN_VERSION), each harness's
+  # session/new contract snapshot (crates/harness/tests/fixtures/contracts)
+  # well formed and drift caught, and the model/effort selection rules run on
+  # those snapshots (Antigravity 1.5.2's thinking_level split among them).
+  # zeron-harness's library unit tests (crates/harness/src) run first in the
+  # same build: nothing else in CI tests the root workspace's crates. The
+  # live half is harness-smoke.yml.
+  harness-contracts:
+    name: Harness contracts (offline)
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !github.event.repository.private }}
+        with:
+          workspaces: ". -> target"
+          key: harness-contracts
+      - name: Unit tests and contracts
+        run: cargo test --manifest-path Cargo.toml --locked -p zeron-harness --lib --test harness_contracts --no-fail-fast
+
+  web:
+    name: Web app and sync client
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # npm's download cache (~/.npm), keyed on both lockfiles, on a
+          # hosted runner alone (empty: none, on Boat while private); `npm
+          # ci` still installs exactly what they pin. `!private && 'npm' ||
+          # ''`, never `private && '' || 'npm'`: '' is falsy, so that form
+          # would always give npm.
+          cache: ${{ !github.event.repository.private && 'npm' || '' }}
+          cache-dependency-path: |
+            pill/client/sync/package-lock.json
+            pill/client/app/package-lock.json
+      - name: Sync client
+        run: |
+          set -euo pipefail
+          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/sync run build
+      # anomalyco/tear (wiki engineering/tear-testing): the sync client's
+      # property tests under node:test, then its model tests (*.tear.ts),
+      # whose hosts run in Bun. pill/scripts/tear-run.sh finds tear and Bun
+      # and skips Linux namespaces where the runner's container denies
+      # unshare(). A failure prints its tpbt replay token. Then every bug a
+      # model pinned (pill/client/sync/tear.pins.json) is replayed twice
+      # against the fixed code (pill/scripts/tear-pins.mjs).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.3.14"
+      - name: Sync client property and model tests (tear)
+        run: |
+          set -euo pipefail
+          npm --prefix pill/client/sync run test:pbt
+          npm --prefix pill/client/sync run test:tear
+          npm --prefix pill/client/sync run test:tear:pins
+      - name: Web app (typecheck and build)
+        run: |
+          set -euo pipefail
+          # Before the build: the committed roster and icons are what the plugins say
+          # (the build's own step only checks under CI, and writes elsewhere).
+          node pill/client/app/tools/gen-integrations-roster.mjs --check
+          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app run build
+      # Every test file that drives no browser and starts no hub, picked by
+      # tools/list-unit-tests.mjs from what its code does, not the words in
+      # it: comments are dropped and string, template and regex literals are
+      # values, so a file that only names layout-lint, browser.mjs or a
+      # *-shots.mjs in a comment, an assertion's message or a readFileSync()
+      # of a helper's source runs here. A file leaves for `npm test` (where
+      # Chrome is) only when its code needs one: it imports browser.mjs /
+      # *-browser.mjs, shots.mjs / *-shots.mjs, controls.mjs, layout-lint.mjs,
+      # deliverables-(inline-)seed.mjs or demo/run.mjs (directly or through a
+      # local module that does), reads process.env.CHROME / HUB / PILL_HUB,
+      # names target/{release,debug}/pill-hub, demo/run.mjs or --headless as a
+      # path or flag, or spawns Chrome, a pill-hub, layout-lint.mjs or a
+      # *-shots.mjs through node:child_process (imported by name, as a default,
+      # `* as` or `{ default: cp }` namespace, destructured from one, require()d,
+      # createRequire()d or promisify()d), by the command's own name or node's
+      # script past its flags, also inside a shell command string (split outside
+      # quotes, past env / nohup / timeout / xvfb-run) or a shell's `-c` (also
+      # nested), and fork()'s module.
+      # `--explain` prints why each excluded file is excluded.
+      - name: Web app unit tests (no browser)
+        working-directory: pill/client/app
+        run: |
+          set -euo pipefail
+          # Not `mapfile < <(…)`: a substitution's exit code is lost, so a crash would read as an empty list.
+          list="$(node tools/list-unit-tests.mjs)"
+          # Before mapfile: `<<<""` reads as one empty element, never an empty list.
+          [ -n "$list" ] || { echo "::error::no browser-free test file found"; exit 1; }
+          mapfile -t tests <<<"$list"
+          printf '%s\n' "${tests[@]}"
+          node --test --test-concurrency=1 --test-timeout=180000 --test-reporter=spec "${tests[@]}"
+      # Where @p10node/office-engine draws a deck's placeholders against the
+      # boxes the prebuilt Office WASM gives the canvas (render_copy's draw
+      # copy, the files as they come, the transform and style ops), so an
+      # office-engine upgrade (or a WASM sync) re-verifies the alignment. No
+      # browser: Node and the app's node_modules (npm ci above). Run even
+      # when the unit tests failed (unless the run was cancelled).
+      - name: Office deck placeholder alignment (office-render-align)
+        if: ${{ !cancelled() }}
+        working-directory: pill/client/app
+        run: node test/office-render-align.mjs
+      # The web app's model tests (*.tear.ts, Bun set up above), each held to its `cover:` floors, then every bug
+      # pinned in pill/client/app/tear.pins.json replayed against the fixed code twice (pill/scripts/tear-pins.mjs:
+      # PASS, no divergence). A failure prints its tpbt replay token. It reports even when a step before it failed
+      # (unless the run was cancelled), so a red unit step never hides the model gate.
+      - name: Web app model tests and pinned regressions (tear)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          npm --prefix pill/client/app run test:tear
+          npm --prefix pill/client/app run test:tear:pins
+
+  scripts-and-lint:
+    name: Scripts, release checks and actionlint
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # pill-deploy-version.sh compares pill-deploy with this branch's
+          # base on main (git merge-base HEAD origin/main).
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: No release path names a stale repo
+        run: bash pill/scripts/check-release-urls.sh
+      # Every file but package.test.mjs, which packs real release binaries
+      # (libkrun, pill-vm-krun, pill-vm-net built first) and runs where they
+      # are built. pill-deploy.test.mjs's stand-in hosts need jq, git and
+      # rsync (plus coreutils, perl, util-linux): PILL_DEPLOY_TEST_STRICT=1
+      # makes a missing one a red check, not a quiet skip of the signing and
+      # deploy cases it guards.
+      # PillBench's kit tests (pill/bench/kit) run beside them: no model, no hub.
+      # So do the sandbox provider suite's unit tests, which hold its
+      # CREATE_OPTIONS to pill-hub's (crates/hub/src/sandboxes.rs).
+      - name: The e2e harness's own unit tests
+        env:
+          PILL_DEPLOY_TEST_STRICT: "1"
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh jq rsync
+          # Every PillBench suite's tests are found, so a new track's land without touching this file.
+          mapfile -t tests < <({ printf '%s\n' pill/e2e/test/*.test.mjs pill/e2e/sandbox-provider-suite/test/units.test.mjs; find pill/bench -name '*.test.mjs' -not -path '*/node_modules/*' -not -path 'pill/bench/out/*' | sort; } | grep -vE '/package\.test\.mjs$')
+          printf '%s\n' "${tests[@]}"
+          # node --test skips a missing path in silence when others exist, so a moved file would drop out of CI unseen.
+          [ "${#tests[@]}" -gt 0 ] || { echo "no test files selected" >&2; exit 1; }
+          for f in "${tests[@]}"; do
+            [ -f "$f" ] || { echo "missing test file: $f" >&2; exit 1; }
+          done
+          node --test --test-concurrency=1 --test-timeout=300000 --test-reporter=spec "${tests[@]}"
+          # WayBench's anti-overfit lint: no Track B/C scenario text may leak into Pill's prompts or tool docs.
+          node pill/bench/way/overfit-lint.mjs
+          # AskBench's anti-overfit lint: no AskBench fixture text may leak into Pill's prompts or tool docs, nor share a 6-gram with another suite.
+          node pill/bench/ask/overfit-lint.mjs
+      - name: The scripts' offline tests
+        run: |
+          set -euo pipefail
+          for t in pill/scripts/tests/*.sh; do
+            echo "::group::$t"
+            bash "$t"
+            echo "::endgroup::"
+          done
+      # The mobile shell's static checks: every pill/mobile/scripts/*.test.mjs
+      # (the iOS Swift read as text, beside the installed @capacitor/ios's
+      # own; the Android manifest; the web sync's config) and the push
+      # vectors against their generator. Building the apps is Xcode's and
+      # Gradle's, elsewhere.
+      - name: The mobile shell's static checks
+        run: |
+          set -euo pipefail
+          npm --prefix pill/mobile ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/mobile test
+          npm --prefix pill/mobile run test:vectors
+      # Every workflow, with .github/actionlint.yaml's runner labels. The
+      # shellcheck and pyflakes passes are off by name, so the result does
+      # not change with what the runner happens to have installed.
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/setup-actionlint.sh
+          "$HOME/.local/bin/actionlint" -color -shellcheck= -pyflakes=
+      # The app's prebuilt Office WASM is synced on Boat and committed: a
+      # change to crates/office or crates/office-wasm (their sources, build
+      # script, manifests, the wasm-release profile, the office crates'
+      # dependencies in Cargo.lock) or to the toolchain pin without a fresh
+      # sync (or a prebuilt file hand-edited) fails here, with no build. Last,
+      # with the PDF one below, and run even when a step before it failed
+      # (unless the run was cancelled), so it never hides the steps above nor
+      # is hidden by them.
+      - name: The prebuilt Office WASM is synced from these sources
+        if: ${{ !cancelled() }}
+        working-directory: pill
+        run: bash crates/office-wasm/scripts/client-wasm-sources.sh --check
+      # The same for the PDF WASM, built from crates/pdf-wasm (its sources,
+      # assets, manifest and lock) and the toolchain pin.
+      - name: The prebuilt PDF WASM is synced from these sources
+        if: ${{ !cancelled() }}
+        working-directory: pill
+        run: bash crates/pdf-wasm/scripts/client-wasm-sources.sh --check

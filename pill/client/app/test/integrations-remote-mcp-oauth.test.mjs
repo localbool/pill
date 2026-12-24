@@ -1,0 +1,1241 @@
+// Bridge 2, a hosted MCP server's sign-in run by the hub (`integration.remote_mcp_oauth_start` / `_poll` / `_finish` /
+// `_cancel`) as `api.ts` runs it and the sheet and the profile page draw it: the callback origin offered only where the
+// hub can take it, each call's exact name and arguments, a wait that ends done, expired, refused or called off (once,
+// on the hub too), a pasted address, a wake from the callback page, the four calls kept off the device, and a lowered
+// level that signs a hosted server's profile out asked first. No page: `api.ts` compiled with the hub stood in for.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const KINDS = source("settings/integrations/SetupKinds.tsx");
+const PROFILE = source("settings/integrations/Profile.tsx");
+const SHEET = source("settings/integrations/SetupSheet.tsx");
+
+// The hub's line, stood in for: each command goes to `globalThis.__rmHub(name, args)`, which answers (or waits).
+const api = await load("settings/integrations/api", {
+  ...FEATURES_STUB,
+  "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__rmHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
+  "@pill/sync": "const keptOffDevice = () => true;",
+  "../areaPage": "const shared = (f) => f;",
+  "../../files/stream": "const directOrigin = () => globalThis.__rmDirect ?? null;",
+  "./roster.gen": "const BUNDLED_MANIFESTS = [];",
+  "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
+  "./types": "const LEVELS = [];",
+});
+const [disk] = await loadMany(["../../sync/src/disk"]);
+
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Waits, bounded, until `pred` answers truthy (an assertion it throws counts as not yet), polling every `intervalMs`: a
+ * state reached through async hops is waited on, never raced against a fixed sleep. On a timeout the last assertion it
+ * threw is rethrown (its diff intact), or else one naming `label`.
+ */
+async function waitFor(pred, { timeoutMs = 2000, intervalMs = 5, label = "the condition" } = {}) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    let err;
+    try {
+      if (pred()) return;
+    } catch (e) {
+      err = e;
+    }
+    if (Date.now() >= until) throw err ?? new assert.AssertionError({ message: `timed out after ${timeoutMs} ms waiting for ${label}` });
+    await tick(intervalMs);
+  }
+}
+/** Nothing in `rows`: every row taken back. */
+const bare = (rows) => rows.connections.length === 0 && rows.profiles.length === 0;
+const started = (more = {}) => ({ ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: "rmf_1", authorize_url: "https://auth.example.com/authorize?x=1", redirect_uri: "https://hub.tail/oauth/remote-mcp/callback", callback_mode: "hub", expires_in_secs: 600, ...more } });
+const stood = (state, more = {}) => ({ ok: true, output: { kind: "integration_remote_mcp_oauth", flow_id: "rmf_1", state, ...more } });
+
+/** A hub that answers from a script: polls in turn, a finish, a cancel; every command kept. */
+function hub({ polls = [stood("pending")], finish = stood("done", { tool_count: 3 }), start = started() } = {}) {
+  const sent = [];
+  let i = 0;
+  globalThis.__rmHub = async (name, args) => {
+    sent.push({ name, args });
+    if (name === "integration.remote_mcp_oauth_start") return start;
+    if (name === "integration.remote_mcp_oauth_cancel") return { ok: true, output: { kind: "integration_remote_mcp_oauth_cancelled", flow_id: args.flow_id, cancelled: true } };
+    if (name === "integration.remote_mcp_oauth_finish") return typeof finish === "function" ? finish(args) : finish;
+    if (name === "integration.remote_mcp_oauth_poll") {
+      const next = polls[Math.min(i++, polls.length - 1)];
+      return typeof next === "function" ? next(args) : next;
+    }
+    return { ok: false, reason: `unexpected ${name}` };
+  };
+  return sent;
+}
+const named = (sent, name) => sent.filter((s) => s.name === `integration.remote_mcp_oauth_${name}`);
+
+test("the callback origin is offered only on this machine's loopback or over https", () => {
+  for (const o of ["http://127.0.0.1:5173", "http://localhost:8790", "http://[::1]:3000", "https://hub.tail", "https://hub.example.ts.net"]) assert.equal(api.callbackOrigin(o), o, o);
+  for (const o of ["http://192.168.1.4:8790", "http://hub.tail", "file://", "null", "", "https://user:pw@hub.tail", "https://hub.tail/path", "javascript:alert(1)", "ws://127.0.0.1:1"]) assert.equal(api.callbackOrigin(o), undefined, o);
+});
+
+test("the hub's own address is the callback's, only on a line straight to it; through a relay, none (paste)", () => {
+  globalThis.__rmDirect = "https://hub.tail/";
+  assert.equal(api.hubCallbackOrigin(), "https://hub.tail");
+  globalThis.__rmDirect = "http://127.0.0.1:7777";
+  assert.equal(api.hubCallbackOrigin(), "http://127.0.0.1:7777");
+  globalThis.__rmDirect = "http://192.168.1.4:7777";
+  assert.equal(api.hubCallbackOrigin(), undefined, "plain http on the network: the hub cannot take it");
+  globalThis.__rmDirect = null;
+  assert.equal(api.hubCallbackOrigin(), undefined, "a relay, or end to end: paste");
+  assert.doesNotMatch(KINDS, /location\.origin/, "never the page's own origin (app.pill.link, capacitor://localhost)");
+});
+
+test("the callback's path and the pasted-back address are the hub's own, word for word", () => {
+  const hub = readFileSync(resolve(SRC, "../../../crates/hub/src/remote_mcp_oauth.rs"), "utf8");
+  const path = /pub const CALLBACK_PATH: &str = "([^"]+)";/.exec(hub)?.[1];
+  const port = /pub const PASTE_PORT: u16 = (\d+);/.exec(hub)?.[1];
+  assert.ok(path && port, "both are named in remote_mcp_oauth.rs");
+  assert.equal(api.REMOTE_MCP_CALLBACK_PATH, path);
+  assert.equal(api.REMOTE_MCP_PASTE_REDIRECT, `http://127.0.0.1:${port}/`);
+  assert.match(hub, /format!\("http:\/\/127\.0\.0\.1:\{PASTE_PORT\}\/"\)/, "the hub's loopback paste address is built from PASTE_PORT");
+});
+
+test("each call names its command and its arguments exactly, and leaves out what is not given", async () => {
+  const sent = hub();
+  await api.remoteMcpOauthStart({ integration: "pagerduty", profile: "ipr_1", provider: "eu", fields: { region: "eu" }, secrets: { client_secret: "s3cr3t-value" }, tier: "read_only", origin: "https://hub.tail" });
+  await api.remoteMcpOauthStart({ integration: "better-stack", fields: {}, secrets: {} });
+  await api.remoteMcpOauthPoll("rmf_1");
+  await api.remoteMcpOauthFinish("rmf_1", "http://localhost:51130/callback?code=c&state=s");
+  await api.remoteMcpOauthFinish("rmf_1");
+  await api.remoteMcpOauthCancel("rmf_1");
+  assert.deepEqual(sent, [
+    { name: "integration.remote_mcp_oauth_start", args: { integration_id: "pagerduty", profile_id: "ipr_1", provider: "eu", fields: { region: "eu" }, secrets: { client_secret: "s3cr3t-value" }, tier: "read_only", callback_origin: "https://hub.tail" } },
+    { name: "integration.remote_mcp_oauth_start", args: { integration_id: "better-stack" } },
+    { name: "integration.remote_mcp_oauth_poll", args: { flow_id: "rmf_1" } },
+    { name: "integration.remote_mcp_oauth_finish", args: { flow_id: "rmf_1", returned_url: "http://localhost:51130/callback?code=c&state=s" } },
+    { name: "integration.remote_mcp_oauth_finish", args: { flow_id: "rmf_1" } },
+    { name: "integration.remote_mcp_oauth_cancel", args: { flow_id: "rmf_1" } },
+  ]);
+});
+
+test("a wait polls while pending and ends done with what the hub said; nothing is called off once it ended", async () => {
+  const sent = hub({ polls: [stood("pending"), stood("pending"), stood("done", { tool_count: 7, profile: "ipr_1", integration: "better-stack" })] });
+  const w = api.waitRemoteMcpOauth("rmf_1", 1);
+  const end = await w.done;
+  assert.equal(end.state, "done");
+  assert.deepEqual([end.done.tool_count, end.done.profile], [7, "ipr_1"]);
+  assert.equal(named(sent, "poll").length, 3);
+  w.cancel();
+  w.poke();
+  await tick();
+  assert.equal(named(sent, "cancel").length, 0, "a cancel after the end sends nothing");
+  assert.equal(named(sent, "poll").length, 3, "a poke after the end asks nothing");
+});
+
+test("an expired sign-in, a refusal, and a poll that never reached the hub", async () => {
+  hub({ polls: [stood("pending"), stood("expired")] });
+  assert.equal((await api.waitRemoteMcpOauth("rmf_1", 1).done).state, "expired");
+  hub({ polls: [{ ok: false, reason: "the access token is for another audience than https://mcp.example.com/mcp: refused" }] });
+  assert.deepEqual(await api.waitRemoteMcpOauth("rmf_1", 1).done, { state: "failed", reason: "the access token is for another audience than https://mcp.example.com/mcp: refused" });
+  const sent = hub({ polls: [{ ok: false, reason: "" }, { ok: false, reason: "" }, stood("done")] });
+  assert.equal((await api.waitRemoteMcpOauth("rmf_1", 1).done).state, "done", "lost twice, then read on");
+  assert.equal(named(sent, "poll").length, 3);
+  hub({ polls: [{ ok: false, reason: "" }] });
+  assert.equal((await api.waitRemoteMcpOauth("rmf_1", 1).done).state, "failed", "given up on after three lost polls");
+});
+
+test("a poke asks at once, one poll at a time; a cancel ends it once, on the hub too", async () => {
+  let release;
+  const sent = hub({ polls: [() => new Promise((r) => (release = () => r(stood("pending"))))] });
+  const w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  w.poke();
+  w.poke();
+  w.poke();
+  await waitFor(() => release, { label: "the first poll on its way" });
+  await tick();
+  assert.equal(named(sent, "poll").length, 1, "one poll on its way; the pokes wait for it");
+  const first = release;
+  release = undefined;
+  first();
+  await waitFor(() => release, { label: "the poll asked for the pokes" });
+  assert.equal(named(sent, "poll").length, 2, "asked once more after it, for the pokes during it");
+  w.cancel();
+  w.cancel();
+  await waitFor(() => named(sent, "cancel").length >= 1, { label: "the cancel sent to the hub" });
+  await tick();
+  assert.deepEqual(named(sent, "cancel").map((s) => s.args), [{ flow_id: "rmf_1" }], "sent once");
+  assert.equal((await w.done).state, "cancelled");
+  release();
+});
+
+test("a pasted address finishes it; one a finish already under way answers waits; a refused one is said and keeps waiting", async () => {
+  let sent = hub({ polls: [stood("pending")], finish: stood("done", { tool_count: 2 }) });
+  let w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  assert.equal(await w.finish("http://localhost:51122/?code=abc&state=xyz"), "");
+  assert.equal((await w.done).state, "done");
+  assert.deepEqual(named(sent, "finish")[0].args, { flow_id: "rmf_1", returned_url: "http://localhost:51122/?code=abc&state=xyz" });
+
+  sent = hub({ polls: [stood("pending")], finish: stood("pending") });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  assert.equal(await w.finish("http://localhost:51122/?code=abc&state=xyz"), "", "a finish under way (the vendor's own return): nothing said");
+  w.cancel();
+  assert.equal((await w.done).state, "cancelled");
+
+  // A typo: the hub refuses it with the sign-in still waiting, so it is said and corrected in place.
+  sent = hub({ polls: [stood("pending")], finish: { ok: false, reason: "that address is from another sign-in: paste the one this sign-in sent you to" } });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  assert.equal(await w.finish("http://localhost:51122/?code=abc&state=nope"), "that address is from another sign-in: paste the one this sign-in sent you to");
+  await waitFor(() => named(sent, "poll").length >= 1, { label: "a poll after the refused finish" });
+  assert.ok(named(sent, "poll").length >= 1, "asked again at once");
+  w.cancel();
+  assert.equal((await w.done).state, "cancelled", "still waiting until then");
+});
+
+test("a finish under way holds the sheet's deadline off until it answers", async () => {
+  let answer;
+  hub({ polls: [stood("pending")], finish: () => new Promise((r) => (answer = r)) });
+  const w = api.waitRemoteMcpOauth("rmf_1", 60_000, 0.001);
+  const sent = w.finish("http://localhost:51122/?code=abc&state=xyz");
+  await new Promise((r) => setTimeout(r, api.REMOTE_MCP_DEADLINE_MARGIN_MS + 1500));
+  answer(stood("done", { tool_count: 1 }));
+  assert.equal(await sent, "");
+  assert.equal((await w.done).state, "done", "the late finish was let land");
+});
+
+test("a sheet never waits past the hub's own deadline, and a hub never reached is said as such", async () => {
+  hub({ polls: [stood("pending")] });
+  const w = api.waitRemoteMcpOauth("rmf_1", 60_000, 0.001);
+  const end = await Promise.race([w.done, new Promise((r) => setTimeout(() => r({ state: "still" }), api.REMOTE_MCP_DEADLINE_MARGIN_MS + 2000))]);
+  assert.equal(end.state, "expired");
+  hub({ polls: [{ ok: false, reason: "" }] });
+  assert.deepEqual(await api.waitRemoteMcpOauth("rmf_1", 1).done, { state: "failed", reason: "", away: true });
+});
+
+test("the callback page wakes the sheet: a message of this origin alone, or the shared channel", async () => {
+  const listeners = new Map();
+  const was = { location: globalThis.location, addEventListener: globalThis.addEventListener, removeEventListener: globalThis.removeEventListener };
+  globalThis.location = { origin: "https://hub.tail" };
+  globalThis.addEventListener = (type, fn) => listeners.set(type, fn);
+  globalThis.removeEventListener = (type, fn) => listeners.get(type) === fn && listeners.delete(type);
+  try {
+    let woke = 0;
+    const stop = api.onRemoteMcpCallback(() => woke++);
+    const msg = listeners.get("message");
+    msg({ origin: "https://evil.example", data: { type: api.REMOTE_MCP_MESSAGE } });
+    msg({ origin: "https://hub.tail", data: { type: "something-else" } });
+    msg({ origin: "https://hub.tail", data: "pill-remote-mcp-oauth-callback" });
+    assert.equal(woke, 0, "another origin, another message, or a bare string wakes nothing");
+    msg({ origin: "https://hub.tail", data: { type: api.REMOTE_MCP_MESSAGE } });
+    assert.equal(woke, 1);
+    if (typeof BroadcastChannel === "function") {
+      const peer = new BroadcastChannel(api.REMOTE_MCP_CHANNEL);
+      peer.postMessage({ type: "callback" });
+      await waitFor(() => woke >= 2, { label: "the shared channel's wake" });
+      assert.equal(woke, 2, "the shared channel wakes it");
+      peer.close();
+    }
+    stop();
+    assert.ok(!listeners.has("message"), "it stops listening");
+  } finally {
+    Object.assign(globalThis, was);
+  }
+});
+
+test("the hosted sheet says where the server runs, never that the integration's namesake runs it", () => {
+  const whose = KINDS.slice(KINDS.indexOf('data-k="whose"'), KINDS.indexOf("{f.el()}", KINDS.indexOf('data-k="whose"'))).replace(/\{\/\*.*?\*\/\}/gs, "");
+  assert.match(whose, /This server runs outside Pill\n\s+<Show when=\{host\(\)\}>/, "at its address, where it has one");
+  assert.doesNotMatch(whose, /\bwho\b|x\.vendor|runs this server/, "Adobe runs Frame.io's, Atlassian Trello's");
+});
+
+test("the four calls never stay on the device: a client secret and a one-time code ride in them", () => {
+  for (const name of ["integration.remote_mcp_oauth_start", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_cancel"]) assert.ok(disk.keptOffDevice(name, { flow_id: "rmf_1" }), name);
+  assert.ok(disk.carriesSecret("integration.remote_mcp_oauth_start", { integration_id: "pagerduty", secrets: { client_secret: "x" } }));
+});
+
+test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret sent once and its field emptied, a wait that can be stopped and pasted into", () => {
+  const body = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
+  assert.match(body, /const f = useInputs\(x, \{ guided: hasGuide, guide: guided \? guide : undefined, onEnter: \(\) => void go\(\) \}\);/, "the way's fields and secrets, with the steps that hold their links");
+  assert.match(body, /\{f\.el\(\)\}/);
+  assert.doesNotMatch(body, /<TierChip/, "no Official Remote MCP chip on the sheet");
+  assert.ok(body.includes(", so Pill cannot inspect its code."), "who runs it, said in words");
+  assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: hubCallbackOrigin\(\) \}\)/);
+  // Zoho Cliq: "working" takes the sealed field off the page and its cleanup empties it, so the secret is read
+  // (and its field emptied) before the stage moves, never after the awaits; the one copy is let go however a try ends.
+  assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else");
+  assert.ok(body.indexOf("f.clear();") < body.indexOf('x.to("working");'), "emptied before the stage moves");
+  assert.equal(body.match(/f\.secrets\(\)/g).length, 1, "read once, as Continue is pressed");
+  assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
+  assert.match(body, /\} finally \{\n\s+secrets = undefined;\n\s+\}\n\s+\};/, "let go on every way out");
+  assert.match(body, /waitRemoteMcpOauth\(s\.flow_id, undefined, s\.expires_in_secs\)/, "the hub's own deadline, kept here too");
+  assert.match(body, /end\.away \? lost :/, "a hub never reached is not a closed page");
+  assert.match(body, /serverHost\(x\.entry\.runs\.host, x\.way, x\.values\(\)\)/, "the vendor's server as the way's choices fill it in");
+  assert.match(body, /REMOTE_MCP_PASTE_REDIRECT/, "the member's own unpinned client is told the pasted-back address too");
+  assert.match(body, /if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(x\.way, hubCallbackOrigin\(\), REMOTE_MCP_CALLBACK_PATH\)\];/, "a program's own sign-in: the one address sent");
+  assert.match(body, /if \(!spec\?\.client_id \|\| !pages\.length \|\| pages\.some\(\(u\) => readyMade\(u, spec\.redirect_uri\)\)\) return \[\];\n\s+if \(spec\.redirect_uri\) return \[spec\.redirect_uri\];/, "only for a client the member makes, and the address pinned for it alone");
+  assert.equal(body.match(/f\.clear\(\)/g).length, 1, "emptied once, before the hub has even been asked");
+  assert.match(body, /openOut\(s\.authorize_url\)/, "the vendor's page opens only through openOut (https alone)");
+  assert.match(body, /onRemoteMcpCallback\(w\.poke\)/);
+  assert.match(body, /cancel: drop,/, "closing the sheet calls it off on the hub");
+  assert.match(body, /label: "Stop waiting"/);
+  assert.match(body, /replacesCancel: \(\) => working\(x\)/);
+  assert.match(body, /label: "Open the page again"/);
+  assert.match(body, /<WayLine words="Paste address instead" onPick=\{\(\) => setPasting\(true\)\} \/>/, "the sheet's own line to another way, on its text edge");
+  assert.match(body, /setPasting\(s\.callback_mode === "paste"\)/, "a vendor's fixed address asks for the paste at once");
+  assert.match(body, /label: "Try again", on: \(\) => void go\(\)/, "Try again starts the sign-in again at once");
+  assert.doesNotMatch(body, /profileSecretSet|ownerStep|x\.run\(/, "no secret is kept on a machine");
+  // A hosted server's sign-in runs nothing on a machine; a program's own (`cli`, `oauth_pkce` with a `token_env`) adds
+  // the program first and tests it there after, and only then.
+  assert.match(body, /if \(cli\) \{\n\s+const added = await x\.install\(\);/);
+  assert.match(body, /if \(cli\) \{\n\s+\/\/ The hub handed the machine its token: the program's own test, there\.\n\s+const t = await profileTest\(/);
+  assert.equal(body.match(/install\(|profileTest\(/g).length, 2, "nowhere else");
+  assert.doesNotMatch(body, /window\.open\(/);
+});
+
+// ------------------------------------------------------------------ the profile page: a lowered level signs it out
+
+/** Anything: callable, any property, iterable. */
+const stub = new Proxy(function () {}, {
+  get: (_, k) => (k === Symbol.iterator ? function* () { yield stub; yield stub; } : k === Symbol.toPrimitive ? () => "" : stub),
+  apply: () => stub,
+  construct: () => stub,
+});
+
+/**
+ * Imports `src/<rel>.tsx` with no page: its JSX draws nothing (or what `h`, given each element's type and props, does
+ * with it), every import is `stub` but those named in `real`.
+ */
+async function loadTsx(rel, real = {}, h = () => null) {
+  const js = ts.transpileModule(source(`${rel}.tsx`), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
+  }).outputText;
+  const deps = `__rmo_${Math.random().toString(36).slice(2)}`;
+  globalThis[deps] = { real, stub, h };
+  const body = js
+    .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
+      const list = names.split(",").map((n) => n.trim()).filter(Boolean).map((n) => n.replace(/\s+as\s+/, ": "));
+      return `const { ${list.join(", ")} } = new Proxy(globalThis.${deps}.real[${JSON.stringify(spec)}] ?? {}, { get: (t, k) => (k in t ? t[k] : globalThis.${deps}.stub) });`;
+    });
+  assert.doesNotMatch(body, /^import\s/m, `an import of ${rel} was not stood in for`);
+  const out = join(mkdtempSync(join(tmpdir(), "pill-rmo-")), `${rel.replaceAll("/", "__")}.mjs`);
+  writeFileSync(out, `const __h = (...a) => globalThis.${deps}.h(...a); const __F = () => null;\n${body}`);
+  return import(pathToFileURL(out).href);
+}
+
+test("lowering a hosted MCP server's level asks first, and its signed-out row says why with Sign in again", async () => {
+  const C = await load("settings/integrations/catalog");
+  const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
+  const refusals = { plainWords: (r, f) => r || f };
+  const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals });
+  const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
+  const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals, "./AccessSheet": A, "./Detail": D });
+  const hosted = { auth: "remote_mcp_oauth", tier: "remote", setup: { flow: "remote_mcp_oauth" } };
+  const byWay = { auth: "api_key_guided", tier: "remote", setup: { flow: "api_key_guided", providers: [{ id: "oauth", flow: "remote_mcp_oauth" }, { id: "key", flow: "api_key_guided" }] } };
+  assert.equal(P.lowerSignsOut(hosted, {}), true);
+  assert.equal(P.lowerSignsOut(byWay, { provider: "oauth" }), true, "the way the profile took");
+  assert.equal(P.lowerSignsOut(byWay, { provider: "key" }), false);
+  assert.equal(P.lowerSignsOut({ setup: { flow: "oauth_pkce" } }, {}), false, "a machine's sign-in lowers at once");
+  assert.equal(P.lowerSignsOut({ setup: { flow: "oauth_pkce", hub_signin: true } }, {}), true, "a program's sign-in the hub keeps is let go, as a hosted one");
+  const says = P.lowerSays({ name: "Work" }, "read_only");
+  assert.equal(says.title, "Lower Work to Read-only?");
+  assert.equal(says.ok, "Lower");
+  assert.ok(says.lead.length <= 60, "one short line");
+  assert.match(PROFILE, /if \(lowerSignsOut\(props\.entry, props\.p\)\) \{\n\s+setWhy\(""\);\n\s+return void setLowering\(to\);/);
+  const k = { id: "con_1", integration_id: "notion" };
+  const reason = "Level lowered, sign in again";
+  assert.deepEqual(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: reason }, []), { word: "Signed out", why: reason, fault: true, fix: "Sign in again" });
+  assert.equal(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "Signed out" }, []).why, "", "never said twice");
+  // The way the profile took decides (wayOf), as lowerSignsOut: a key way of a hosted integration says no reason.
+  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "oauth", auth_state: "expired", auth_reason: reason }, []).why, reason);
+  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "key", auth_state: "expired", auth_reason: "probe: HTTP 401" }, []).why, "");
+  // The server named as the way's selects fill it, at their defaults on the entry's page.
+  const pagerduty = { fields: [{ name: "region", type: "select", default: "us", options: [{ value: "us", vars: { mcp: "mcp.pagerduty.com" } }, { value: "eu", vars: { mcp: "mcp.eu.pagerduty.com" } }] }] };
+  assert.equal(C.serverHost("{region.mcp}", pagerduty), "mcp.pagerduty.com");
+  assert.equal(C.serverHost("{region.mcp}", pagerduty, { region: "eu" }), "mcp.eu.pagerduty.com");
+  assert.equal(C.serverHost("mcp.notion.com", {}), "mcp.notion.com");
+  assert.equal(C.serverHost("{nope.x}", pagerduty), "", "never a raw placeholder");
+  assert.match(source("settings/integrations/Detail.tsx"), /serverHost\(e\(\)\.runs\.host, e\(\)\.setup\)/);
+  assert.equal(P.signInState({ auth: "api_key_guided", tier: "remote" }, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "probe: HTTP 401 from api.example.com" }, []).why, "", "another kind's reason (a probe's output) is never shown");
+});
+
+// ------------------------------------------------------------------ a sign-in that could not start leaves nothing behind (#26251)
+
+const words = await load("settings/integrations/remoteWords");
+const writes = await load("settings/integrations/profileWrites");
+
+test("why a hosted sign-in could not start is said plainly: the vendor down, not reached, refusing Pill, never a raw address", () => {
+  const who = "Run Cloud";
+  const fallback = `${who}'s sign-in could not start.`;
+  const said = (reason, ownClient = false) => words.remoteStartWords(reason, { who, ownClient }, fallback);
+  const reach = "Your hub could not reach Run Cloud's server. Check the hub's internet connection and the server address, then try again.";
+  // Run Cloud on https://hub.tail (#26275): every address answered 503, "temporarily offline".
+  const offline = "no protected resource metadata was found for https://mcp.run.cloud/mcp: https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp answered 503; https://mcp.run.cloud/.well-known/oauth-protected-resource answered 503";
+  assert.equal(said(offline), "Run Cloud's server is not answering right now. Try again later.");
+  // Not reached: no connection, no answer in time, and no name found (Review 1 M2).
+  for (const r of ["https://mcp.run.cloud/mcp could not be reached", "https://mcp.run.cloud/mcp did not answer within 20 s", "mcp.run.cloud does not resolve", "mcp.run.cloud did not resolve within 5 s"]) assert.equal(said(r), reach, r);
+  assert.equal(said("mcp.internal.example resolves to a private, loopback, link-local or shared address: pill only calls a public server"), "Run Cloud's server address leads into a private network. Pill only signs in to public servers.");
+  // Zoho Cliq (#26251): its registration refused the hub's callback and the pasted-back one too, or (on a line that
+  // pastes from the start) the pasted-back one alone. For good: never "try again later".
+  const refused = "https://mcp.zoho.in/baas/mcp/v1/oauth/x/zservices/register refused the registration (400); registering for a pasted-back address failed too: https://mcp.zoho.in/baas/mcp/v1/oauth/x/zservices/register refused the registration (400)";
+  const refusedOnce = "https://mcp.zoho.in/baas/mcp/v1/oauth/x/zservices/register refused the registration (400)";
+  // The hub says "refused" of a 4xx alone, whatever the endpoint's path (RFC 7591 fixes none: Review 2 M-a).
+  for (const r of [refused, refusedOnce, "https://auth.example.com/oauth/register refused the registration: invalid_redirect_uri: not allowed", "https://idp.example.com/oauth2/clients refused the registration (403)"]) assert.equal(said(r), "Run Cloud refused to register Pill for sign-in.", r);
+  // A 5xx is an outage, whatever code its body carries: never a refusal, never "make an OAuth app" (Review 2 R2-P2-2).
+  for (const r of ["https://auth.example.com/register answered 500: InternalServerError", "https://auth.example.com/register answered 503: ServiceUnavailable", "https://auth.example.com/register answered 503: temporarily_unavailable: try later", "https://auth.example.com/register answered 502"]) for (const own of [false, true]) assert.equal(said(r, own), "Run Cloud's server is not answering right now. Try again later.", r);
+  assert.equal(said(refused, true), "Run Cloud refused to register Pill for sign-in. Make an OAuth app in Run Cloud's developer settings and enter its client ID here.");
+  // Only a way with a client ID field is told to enter one (Review 1 P2-3): Better Stack, Notion, Zoho have none.
+  const noDcr = "https://auth.example.com offers neither client id metadata documents nor dynamic client registration: register an OAuth client with it";
+  assert.equal(said(noDcr), "Run Cloud doesn't let Pill register for sign-in.");
+  assert.equal(said(noDcr, true), "Run Cloud needs an OAuth app of your own. Make an OAuth app in Run Cloud's developer settings and enter its client ID here.");
+  assert.equal(said("the authorization server offers no dynamic client registration (registration_endpoint)"), "Run Cloud doesn't let Pill register for sign-in.");
+  // No vendor's own field names (Review 1 M3: "data center" is Zoho's alone).
+  assert.equal(said("no protected resource metadata was found for https://x.example.com/mcp: https://x.example.com/.well-known/oauth-protected-resource answered 404"), "Run Cloud's server did not say how to sign in. Check the server address, then try again.");
+  assert.match(said("32 sign-ins are waiting already: finish or stop one, then retry"), /^Too many sign-ins are waiting/);
+  // A plain sentence of the hub's is said as it is; anything else, the fallback. Never an address, a path or an id.
+  assert.equal(said("the screen's address cannot take a sign-in's return: open Pill on its https:// address or on this machine"), "The screen's address cannot take a sign-in's return: open Pill on its https:// address or on this machine");
+  assert.equal(said("`region` is invalid for thr_01ARZ3NDEKTSV4RRFFQ69G5FAV"), fallback);
+  assert.equal(said(""), fallback);
+  assert.equal(said(undefined), fallback);
+  for (const reason of [offline, refused, refusedOnce, noDcr]) for (const own of [false, true]) assert.doesNotMatch(said(reason, own), /https?:|\/|answered|\d{3}|data center/, reason);
+});
+
+const { inFlight } = await load("settings/integrations/inFlight");
+const { madeRows } = await load("settings/integrations/madeRows");
+
+test("a take-back waits for every create on its way, the earliest too, and never for one that failed", async () => {
+  const on = inFlight();
+  const held = () => {
+    let release;
+    const p = new Promise((r, no) => (release = { ok: r, no }));
+    return [p, release];
+  };
+  const [slow, slowGo] = held();
+  const [quick, quickGo] = held();
+  const [bad, badGo] = held();
+  void on.track(slow);
+  void on.track(quick);
+  void on.track(bad).catch(() => undefined);
+  assert.equal(on.count(), 3);
+  let landed = false;
+  void on.landed().then(() => (landed = true));
+  quickGo.ok("q");
+  badGo.no(new Error("refused"));
+  await waitFor(() => on.count() === 1, { label: "the quick and the failed creates off the count" });
+  assert.equal(on.count(), 1);
+  assert.equal(landed, false, "the earliest is still on its way");
+  slowGo.ok("s");
+  await waitFor(() => landed, { label: "landed() once the earliest create answered" });
+  assert.equal(on.count(), 0);
+  assert.equal(landed, true);
+  assert.equal(await on.track(Promise.resolve(7)), 7, "what it answers is passed through");
+  await on.landed();
+});
+
+/**
+ * The sheet's hosted sign-in drawn with no page: the hub's four calls stood in for, and a frame (`Setup`) that keeps
+ * the rows as SetupSheet does, with its real count of creates on their way (`inFlight.ts`) and its real take-back
+ * (`madeRows.ts`): creates and take-backs are
+ * calls to the hub that take time (`rpc`), or, by name, are held until let go (`hold`, `release`). A connection there
+ * already is handed back as it is (`conn()`); one and a profile the sheet made are taken back once every create has
+ * landed, profile first, the connection only where no other profile is on it; a profile signed in again never is.
+ * Closing the sheet takes back at once, and a create that lands after it is taken back as it lands.
+ *
+ * `secret`: the way asks for a sealed client secret, typed as given (`""`: left empty). Its field is drawn as the real
+ * one is: read now, emptied by `clear()`, and emptied too when "working" takes it off the page (`SealedSecretField`'s
+ * cleanup); back on the page it is a new, empty field. `cli`: a program's own sign-in, the program added first
+ * (`install`). `refuse`: a step (`install`, `connect`, `profile_add`) that answers with a refusal. `finish`: what the
+ * hub says of a pasted address ("" where it took it), or a promise of it; `paste` types one, `enter` presses Enter in
+ * its field, and `said` is every value the kind's signals were given (the field's own error among them). `test`: what a
+ * program's test on its machine answers. `phone`: drawn on a phone.
+ */
+async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false } = {}) {
+  const hubCalls = [];
+  const said = [];
+  let field;
+  let keyDown;
+  let focused = 0;
+  const effects = [];
+  const input = { focus: () => focused++ };
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  globalThis.document = { body: {}, activeElement: null };
+  const signal = (v) => {
+    let s = v;
+    return [() => s, (n) => (said.push((s = typeof n === "function" ? n(s) : n)), s)];
+  };
+  const api = {
+    REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback",
+    REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/",
+    hubCallbackOrigin: () => "https://hub.tail",
+    remoteMcpOauthStart: async (args) => (hubCalls.push(["start", args]), start),
+    remoteMcpOauthCancel: async (id) => hubCalls.push(["cancel", id]),
+    waitRemoteMcpOauth: (id) => ({ done: Promise.resolve(end), poke() {}, cancel: () => hubCalls.push(["wait-cancel", id]), finish: (url) => (hubCalls.push(["finish", url]), finish(url)) }),
+    onRemoteMcpCallback: () => () => {},
+    profileTest: async () => (hubCalls.push(["test"]), tests()),
+  };
+  const sealed = secret === undefined ? null : { typed: secret, atWorking: [] };
+  const form = sealed && {
+    check: () => sealed.typed !== "",
+    secrets: () => (sealed.typed ? { client_secret: sealed.typed } : {}),
+    clear: () => (sealed.typed = ""),
+    account: () => "",
+    host: () => "",
+    testSays: () => "",
+    failSays: () => "",
+    perms: false,
+  };
+  const Inputs = function Inputs() {};
+  const h = (type, props) => {
+    if (type === Inputs && form) props?.ref?.(form);
+    if (props?.label === "Address you were sent to") field = props;
+    if (type === "div" && props?.onKeyDown) {
+      keyDown = props.onKeyDown;
+      props.ref({ querySelector: (q) => (q === "input" ? input : null) });
+    }
+    return null;
+  };
+  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => effects.push(() => then(of())), onCleanup: () => {} }, "../../kit": { phone: () => phone }, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: () => {}, Inputs } }, h);
+  const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
+  const sent = [];
+  const holds = [];
+  const holding = new Set();
+  /** One call to the hub: it takes `rpcMs`, or (one of the names held) waits to be let go. */
+  const rpc = (name, apply) => {
+    sent.push(name);
+    const run = () => apply();
+    if (holding.has(name)) return new Promise((r) => holds.push(() => r(run())));
+    return new Promise((r) => setTimeout(() => r(run()), rpcMs));
+  };
+  const creates = inFlight();
+  const made = madeRows({
+    inFlight: creates,
+    removeProfile: (p) => rpc("profile_remove", () => (rows.profiles = rows.profiles.filter((x) => x !== p))),
+    disconnect: (k) => rpc("disconnect", () => ((rows.connections = rows.connections.filter((x) => x !== k)), (rows.profiles = []))),
+    keepsOtherThan: (p) => rows.profiles.some((x) => x !== p),
+    host: () => "nod_1",
+  });
+  let n = 0;
+  let cancelled = false;
+  const undo = () => made.undo();
+  let gen = 0;
+  let stage = "idle";
+  let why = "";
+  let parts = {};
+  const finished = [];
+  const x = {
+    vendor: "Zoho Cliq",
+    who: "Zoho Cliq",
+    entry: { id: "dev.pill.zoho-cliq", name: "Zoho Cliq", setupStepItems: [], runs: { host: "cliq.zohomcp.{region.tld}" } },
+    way,
+    ways,
+    provider: ways ? way.id : "",
+    again: again ? { id: "ipr_again", name: "Work", auth_state: "ok" } : undefined,
+    stage: () => stage,
+    to: (s, w = "") => {
+      // "working" takes the inputs off the page: the sealed field's cleanup empties it.
+      if (sealed && s === "working") sealed.atWorking.push(sealed.typed), (sealed.typed = "");
+      gen += 1;
+      stage = s;
+      why = w;
+    },
+    gen: () => gen,
+    live: (g) => g === gen,
+    values: () => values,
+    setValue: () => {},
+    level: () => "standard",
+    say: () => {},
+    Can: () => null,
+    words: (r, f) => f,
+    use: (p) => (parts = p),
+    install: async () => {
+      await rpc("install", () => {});
+      return refuse === "install" ? "The program could not be added." : "";
+    },
+    conn: () => (rows.connections.length ? { id: rows.connections[0], default_node_id: "nod_1" } : undefined),
+    host: () => "nod_1",
+    hostName: () => "Mac",
+    connection: async () => {
+      if (refuse === "connect") return await rpc("connect", () => ({ reason: "The connection was refused." }));
+      if (rows.connections.length && !made.tookBack(rows.connections[0])) return { id: rows.connections[0] };
+      if (made.connection) return { id: made.connection };
+      const id = await creates.track(rpc("connect", () => (rows.connections.push(`con_${++n}`), `con_${n}`)));
+      made.connection = id;
+      if (cancelled) undo();
+      return { id };
+    },
+    profile: async () => {
+      if (refuse === "profile_add") return await rpc("profile_add", () => ({ reason: "The profile was refused." }));
+      if (again) return { id: "ipr_again" };
+      if (made.profile) return { id: made.profile };
+      const id = await creates.track(rpc("profile_add", () => (rows.profiles.push(`ipr_${++n}`), `ipr_${n}`)));
+      made.profile = id;
+      if (cancelled) undo();
+      return { id };
+    },
+    takeBack: () => made.takeBack(),
+    finish: async (m) => finished.push(m),
+  };
+  K.RemoteKind({ x, cli });
+  return {
+    /** The member types into the sealed field (a new one, back on the page). */
+    type: (v) => (sealed.typed = v),
+    sealed,
+    act: () => parts.act(),
+    alt: () => parts.alt?.(),
+    replacesCancel: () => parts.replacesCancel?.(),
+    paste: (v) => field.onInput(v),
+    enter: (more = {}) => keyDown({ key: "Enter", isComposing: false, preventDefault() {}, target: {}, ...more }),
+    field: () => field,
+    /** How often the pasted address's field was given the caret; `focusOn` says what has it ("body": dropped). */
+    focused: () => focused,
+    focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what),
+    /** Runs the kind's effects as they stand. */
+    effects: () => effects.forEach((run) => run()),
+    said,
+    close: () => ((cancelled = true), (gen += 1), parts.cancel?.(), undo()),
+    hold: (name) => holding.add(name),
+    release: () => (holding.clear(), holds.splice(0).forEach((go) => go())),
+    rows,
+    sent,
+    hubCalls,
+    finished,
+    stage: () => stage,
+    why: () => why,
+  };
+}
+
+test("a sign-in that could not start says why at once, then takes back the connection and profile it made (#26251, #26275)", async () => {
+  const sheet = await remoteSheet({ rpcMs: 15, start: { ok: false, reason: "no protected resource metadata was found for https://mcp.run.cloud/mcp: https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp answered 503" } });
+  assert.equal(sheet.act().label, "Continue to Zoho Cliq");
+  // The take-back is held on the hub: Failed is said while it is still on its way, never after it.
+  sheet.hold("profile_remove");
+  sheet.act().on();
+  await waitFor(() => sheet.stage() === "failed", { label: "the sheet saying failed" });
+  assert.equal(sheet.why(), "Zoho Cliq's server is not answering right now. Try again later.", "why, never only 'could not start'");
+  await waitFor(() => sheet.sent.at(-1) === "profile_remove", { label: "the take-back on its way" });
+  assert.equal(sheet.stage(), "failed", "said at once (Review 1 M1): a slow take-back never holds the sheet on Waiting");
+  assert.deepEqual(sheet.rows, { connections: ["con_1"], profiles: ["ipr_2"] }, "the take-back is still held");
+  sheet.release();
+  await waitFor(() => bare(sheet.rows) && sheet.sent.length === 4, { label: "the take-back landed" });
+  assert.deepEqual(sheet.rows, { connections: [], profiles: [] }, "no profile left reading as Connected behind the sheet");
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect"]);
+  assert.equal(sheet.act().label, "Try again");
+  assert.deepEqual(sheet.finished, []);
+});
+
+test("a profile signed in again, and a connection there before, are kept when its sign-in could not start", async () => {
+  const sheet = await remoteSheet({ again: true, start: { ok: false, reason: "https://mcp.zoho.in/x/register refused the registration (400); registering for a pasted-back address failed too: https://mcp.zoho.in/x/register refused the registration (400)" } });
+  sheet.act().on();
+  await waitFor(() => sheet.stage() === "failed", { label: "the sheet saying failed" });
+  assert.equal(sheet.why(), "Zoho Cliq refused to register Pill for sign-in.");
+  await tick(20);
+  assert.deepEqual(sheet.rows, { connections: ["con_had"], profiles: ["ipr_again"] });
+  assert.deepEqual(sheet.sent, [], "nothing made, nothing taken back");
+  // A new profile on a connection that was there before: only the profile goes.
+  const more = await remoteSheet({ connected: true, start: { ok: false, reason: "boom" } });
+  more.act().on();
+  await waitFor(() => more.stage() === "failed" && more.sent.at(-1) === "profile_remove" && more.rows.profiles.length === 0, { label: "the new profile taken back" });
+  await tick(20);
+  assert.deepEqual(more.rows, { connections: ["con_had"], profiles: [] });
+  assert.deepEqual(more.sent, ["profile_add", "profile_remove"], "the connection there before is never taken back");
+  // A way with a client ID field of its own is told where to make one.
+  const own = await remoteSheet({ way: { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "client_id" } }, start: { ok: false, reason: "https://auth.example.com offers neither client id metadata documents nor dynamic client registration" } });
+  own.act().on();
+  await waitFor(() => own.stage() === "failed", { label: "the sheet saying failed" });
+  assert.match(own.why(), /enter its client ID here\.$/);
+});
+
+test("a sign-in that ran out, failed or was stopped takes back what it made; one that is done keeps it", async () => {
+  for (const end of [{ state: "expired" }, { state: "failed", reason: "refused" }]) {
+    const sheet = await remoteSheet({ start: started({ callback_mode: "paste", redirect_uri: "http://127.0.0.1:51180/" }), end });
+    sheet.act().on();
+    // The stage moves only once the rows were made, so empty rows with it are rows taken back.
+    await waitFor(() => sheet.stage() === end.state && bare(sheet.rows), { label: `${end.state}: taken back` });
+    assert.equal(sheet.stage(), end.state, end.state);
+    assert.deepEqual(sheet.rows, { connections: [], profiles: [] }, end.state);
+    assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect"], end.state);
+  }
+  const stopped = await remoteSheet({ start: started(), end: new Promise(() => {}) });
+  stopped.act().on();
+  await waitFor(() => stopped.hubCalls.some(([name]) => name === "start"), { label: "the sign-in started" });
+  assert.equal(stopped.stage(), "working");
+  assert.deepEqual(stopped.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
+  assert.equal(stopped.alt().label, "Stop waiting");
+  stopped.alt().on();
+  assert.equal(stopped.stage(), "idle");
+  await waitFor(() => bare(stopped.rows) && stopped.sent.at(-1) === "disconnect", { label: "the stopped try taken back" });
+  assert.equal(stopped.stage(), "idle");
+  assert.deepEqual(stopped.rows, { connections: [], profiles: [] }, "stopped: nothing left behind");
+  const done = await remoteSheet({ start: started() });
+  done.act().on();
+  await waitFor(() => done.finished.length > 0, { label: "the sign-in finished" });
+  assert.deepEqual(done.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
+  assert.deepEqual(done.finished, [{ lead: "Connected to ", profile: "ipr_2", connection: "con_1" }]);
+});
+
+test("Stop, then Continue at once: the new try waits for the take-back and builds fresh rows, never on one about to go (Review 1 P2-1a)", async () => {
+  const sheet = await remoteSheet({ rpcMs: 10, start: started(), end: new Promise(() => {}) });
+  const starts = () => sheet.hubCalls.filter(([name]) => name === "start").length;
+  sheet.act().on();
+  await waitFor(() => starts() === 1, { label: "the first try's sign-in started" });
+  assert.deepEqual(sheet.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
+  sheet.alt().on();
+  assert.equal(sheet.stage(), "idle");
+  assert.equal(sheet.act().label, "Continue to Zoho Cliq");
+  sheet.act().on();
+  assert.equal(sheet.stage(), "working", "the new try shows at once");
+  await waitFor(() => starts() === 2, { label: "the new try's sign-in started" });
+  assert.deepEqual(sheet.rows, { connections: ["con_3"], profiles: ["ipr_4"] }, "the old rows went first; the new try made its own");
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect", "connect", "profile_add"]);
+  sheet.alt().on();
+  await waitFor(() => bare(sheet.rows), { label: "the new try's rows taken back" });
+  assert.deepEqual(sheet.rows, { connections: [], profiles: [] }, "and the new try's rows are its own to take back");
+  assert.deepEqual(sheet.sent.slice(6), ["profile_remove", "disconnect"]);
+});
+
+test("Stop, Continue, Stop, Continue while the first take-back is slow: every try waits for every take-back before it (Review 2 R2-P2-1)", async () => {
+  const sheet = await remoteSheet({ start: started(), end: new Promise(() => {}) });
+  const starts = () => sheet.hubCalls.filter(([name]) => name === "start").length;
+  sheet.act().on();
+  await waitFor(() => starts() === 1, { label: "the first try's sign-in started" });
+  assert.deepEqual(sheet.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
+  sheet.hold("profile_remove");
+  sheet.alt().on();
+  sheet.act().on();
+  assert.equal(sheet.stage(), "working");
+  sheet.alt().on();
+  sheet.act().on();
+  assert.equal(sheet.stage(), "working");
+  await waitFor(() => sheet.sent.at(-1) === "profile_remove", { label: "the first take-back on its way" });
+  // Settle, only so a try that wrongly built past the held take-back would show.
+  await tick(20);
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove"], "no try builds while the first take-back is held");
+  assert.deepEqual(sheet.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
+  sheet.release();
+  await waitFor(() => starts() === 2, { label: "the last try's sign-in started" });
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect", "connect", "profile_add"], "the old connection goes before the new try's");
+  assert.deepEqual(sheet.rows, { connections: ["con_3"], profiles: ["ipr_4"] }, "only the last try built, on rows of its own");
+  assert.equal(starts(), 2, "the first try's start, then the last one's");
+  sheet.alt().on();
+  await waitFor(() => bare(sheet.rows), { label: "the last try's rows taken back" });
+  assert.deepEqual(sheet.rows, { connections: [], profiles: [] }, "the last try's rows are tracked: Stop takes them all back");
+});
+
+test("Stop while a create is on its way: what lands after is taken back, not left reading as Connected (Review 1 P2-1b)", async () => {
+  for (const at of ["connect", "profile_add"]) {
+    const sheet = await remoteSheet({ start: started(), end: new Promise(() => {}) });
+    sheet.hold(at);
+    sheet.act().on();
+    await waitFor(() => sheet.sent.at(-1) === at, { label: `${at} on its way` });
+    assert.equal(sheet.stage(), "working");
+    sheet.alt().on();
+    assert.equal(sheet.stage(), "idle");
+    sheet.release();
+    // What the held create made lands, then goes: the take-back ends with the connection.
+    await waitFor(() => sheet.sent.at(-1) === "disconnect" && bare(sheet.rows), { label: `${at}: what landed taken back` });
+    assert.deepEqual(sheet.rows, { connections: [], profiles: [] }, at);
+    await tick(20);
+    assert.equal(sheet.hubCalls.filter(([name]) => name === "start").length, 0, `${at}: the stopped try never went on to start a sign-in`);
+  }
+});
+
+test("Close while a take-back is on its way: nothing goes twice, and nothing is left (Review 1 M5)", async () => {
+  const sheet = await remoteSheet({ start: { ok: false, reason: "boom" } });
+  sheet.hold("profile_remove");
+  sheet.act().on();
+  await waitFor(() => sheet.stage() === "failed" && sheet.sent.at(-1) === "profile_remove", { label: "failed, with the take-back on its way" });
+  await sheet.close();
+  sheet.release();
+  await waitFor(() => bare(sheet.rows) && sheet.sent.length >= 4, { label: "the take-back landed" });
+  // Settle, only so a second take-back would show.
+  await tick(20);
+  assert.deepEqual(sheet.rows, { connections: [], profiles: [] });
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect"], "each row taken back once");
+});
+
+const starts = (sheet) => sheet.hubCalls.filter(([name]) => name === "start").map(([, args]) => args);
+
+test("Zoho Cliq: the pasted client secret is read and emptied before \"working\" takes its field away, and still reaches the start", async () => {
+  for (const cli of [false, true]) {
+    const sheet = await remoteSheet({ rpcMs: 5, cli, secret: "zoho-secret-1", start: started() });
+    const said = cli ? "a program's own sign-in" : "a hosted server's";
+    sheet.act().on();
+    assert.deepEqual(sheet.sealed.atWorking, [""], `${said}: emptied before the stage moved`);
+    await waitFor(() => sheet.finished.length > 0, { label: `${said}: the sign-in finished` });
+    const [args, more] = starts(sheet);
+    assert.equal(more, undefined, `${said}: started once`);
+    assert.deepEqual(args.secrets, { client_secret: "zoho-secret-1" }, `${said}: the secret rode in the start, after every await`);
+    assert.deepEqual(args.fields, { region: "in" });
+    assert.deepEqual(sheet.sent, cli ? ["install", "connect", "profile_add"] : ["connect", "profile_add"], said);
+    assert.equal(sheet.sealed.typed, "", `${said}: nothing left in the field`);
+    if (cli) assert.deepEqual(sheet.hubCalls.map(([name]) => name).filter((name) => name !== "wait-cancel"), ["start", "test"], "the program tested once the hub handed it its token");
+  }
+});
+
+test("Zoho Cliq: a try that ends before the start sends nothing, and Try again with the field left empty is stopped there", async () => {
+  // Stopped while the connection is on its way.
+  const stopped = await remoteSheet({ cli: true, secret: "zoho-secret-2", start: started() });
+  stopped.hold("connect");
+  stopped.act().on();
+  await waitFor(() => stopped.sent.at(-1) === "connect", { label: "the connection on its way" });
+  stopped.alt().on();
+  assert.equal(stopped.stage(), "idle");
+  stopped.release();
+  await waitFor(() => bare(stopped.rows) && stopped.sent.at(-1) === "disconnect", { label: "what landed taken back" });
+  await tick(20);
+  assert.deepEqual(starts(stopped), [], "stopped: the secret was never sent");
+  assert.equal(stopped.sealed.typed, "");
+  const before = stopped.sent.length;
+  stopped.act().on();
+  await tick(20);
+  assert.equal(stopped.stage(), "idle", "an empty field stops Continue at the check");
+  assert.equal(stopped.sent.length, before, "nothing made again");
+  assert.deepEqual(starts(stopped), [], "and no secret replayed");
+  // Refused before the start: the program, the connection, the profile.
+  for (const refuse of ["install", "connect", "profile_add"]) {
+    const sheet = await remoteSheet({ cli: true, refuse, secret: "zoho-secret-3", start: started() });
+    sheet.act().on();
+    await waitFor(() => sheet.stage() === "failed", { label: `${refuse}: failed` });
+    await tick(20);
+    assert.deepEqual(starts(sheet), [], `${refuse}: the secret was never sent`);
+    assert.equal(sheet.sealed.typed, "", refuse);
+    assert.equal(sheet.act().label, "Try again");
+    sheet.act().on();
+    await tick(20);
+    assert.equal(sheet.stage(), "failed", `${refuse}: Try again with the field empty is stopped at the check`);
+    assert.deepEqual(starts(sheet), [], `${refuse}: no secret replayed`);
+    // Typed again, the new try sends the new one.
+    sheet.type("zoho-secret-4");
+    sheet.act().on();
+    await waitFor(() => sheet.stage() === "failed" && sheet.sealed.atWorking.length === 2, { label: `${refuse}: the new try` });
+    assert.deepEqual(sheet.sealed.atWorking, ["", ""], `${refuse}: emptied before each try's stage moved`);
+  }
+});
+
+test("Email, its own server's form drawn first, then Google or Outlook: the sign-in starts with that way's own values alone", async () => {
+  const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
+  const ways = BUNDLED_MANIFESTS.find((m) => m.folder === "emails").auth.providers;
+  const custom = ways.find((w) => w.id === "custom");
+  // What that form leaves behind it with nothing typed (SetupFields.tsx): its ports.
+  const left = Object.fromEntries(custom.fields.flatMap((f) => (f.port ? [[f.port.name, String(f.port.default)]] : [])));
+  assert.deepEqual(left, { imap_port: "993", smtp_port: "587" });
+  const typed = { email: "sam@example.com", client_id: "client-1" };
+  for (const id of ["google_oauth", "outlook_oauth"]) {
+    const way = ways.find((w) => w.id === id);
+    const values = { ...left, imap_host: "", ...typed };
+    const sheet = await remoteSheet({ cli: true, ways, way, values, start: started() });
+    sheet.act().on();
+    await waitFor(() => sheet.finished.length > 0, { label: `${id}: the sign-in finished` });
+    const [args] = starts(sheet);
+    assert.deepEqual([args.provider, args.fields], [id, typed], id);
+    // One signed in again is sent what it keeps, as before.
+    const again = await remoteSheet({ cli: true, again: true, ways, way, values, start: started() });
+    again.act().on();
+    await waitFor(() => starts(again).length > 0, { label: `${id}: signed in again` });
+    assert.deepEqual(starts(again)[0].fields, { ...left, ...typed }, id);
+  }
+});
+
+test("a hosted sign-in that asks for no secret still starts with none", async () => {
+  const sheet = await remoteSheet({ start: started() });
+  sheet.act().on();
+  await waitFor(() => sheet.finished.length > 0, { label: "the sign-in finished" });
+  assert.deepEqual(starts(sheet).map((a) => a.secrets), [{}]);
+  assert.deepEqual(sheet.finished, [{ lead: "Connected to ", profile: "ipr_2", connection: "con_1" }]);
+});
+
+test("the frame's take-back waits for every create on its way, then is its own undo: only rows this sheet made, the profile before the connection", () => {
+  const SHEET = source("settings/integrations/SetupSheet.tsx");
+  assert.match(SHEET, /\n\s+takeBack,\n/);
+  // The sheet's take-back and undo are `madeRows.ts`'s, given the sheet's own count of creates and its hub calls.
+  assert.match(SHEET, /const takeBack = \(\) => ours\.takeBack\(\);/);
+  assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
+  assert.match(SHEET, /const ours = madeRows\(\{\n\s+inFlight,\n\s+removeProfile: \(id, at\) => removeProfile\(e\.id, \{ id, node_id: at \}, \{ node: at \}\),\n\s+disconnect,\n\s+keepsOtherThan: \(id\) => profiles\(\)\.some\(\(x\) => x\.id !== id\),/);
+  assert.match(SHEET, /const profiles = \(\) => profilesOf\(rows\.profiles\(\), e\.id\)\.filter\(\(p\) => !removedDrafts\.has\(p\.id\)\);/, "a draft it removed itself, listed for a moment more, never keeps the connection");
+  assert.match(SHEET, /const a = await inFlight\.track\(connectCall\(/, "a connection on its way is counted");
+  assert.match(SHEET, /const a = await inFlight\.track\(profileAdd\(\{/, "a profile on its way is counted");
+  const MADE = source("settings/integrations/madeRows.ts");
+  assert.match(MADE, /takeBack: async \(\) => \{\n\s+await d\.inFlight\.landed\(\);\n\s+void rows\.undo\(\);\n\s+await undoing;\n\s+\},/, "every take-back before it is waited for too");
+  const undo = MADE.slice(MADE.indexOf("undo: () => {"), MADE.indexOf("takeBack: async"));
+  assert.ok(undo.length > 0, "undo found");
+  assert.match(undo, /if \(d\.inFlight\.count\(\) > 0\) return Promise\.resolve\(\);/);
+  assert.match(undo, /const run = \(async \(\) => \{/, "the take-back can be waited on");
+  assert.match(undo, /undoing = Promise\.allSettled\(\[undoing, run\]\);\n\s+return run;/, "and joins every one still on its way");
+  assert.match(undo, /const p = rows\.profile;\n\s+const k = rows\.connection;/, "only what it made: a profile signed in again is never its own");
+  assert.match(undo, /if \(p\) await d\.removeProfile\(p, at\);\n\s+if \(k && !d\.keepsOtherThan\(p\)\) \{/);
+  assert.match(SHEET, /if \(again\) \{\n[^\n]+\n\s+return no \? \{ reason: [^\n]+ \} : \{ id: again\.id \};/, "a profile signed in again is handed back as it is, never made");
+  const remote = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
+  // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
+  assert.match(remote, /const gen = x\.gen\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
+  assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
+  assert.match(remote, /<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b)");
+});
+
+// ------------------------------------------------------------------ the member's own client: steps, the address, the fields
+
+const C = await load("settings/integrations/catalog");
+const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
+const CATALOG = C.buildCatalog(BUNDLED_MANIFESTS);
+
+/**
+ * A sheet's body as it is drawn before anything is pressed, for a built-in by its folder (`provider`: one of its ways):
+ * what the member reads, in order. `S:` a numbered step, `C:` a value to copy (`copies` names its button), `L:` a page a
+ * step opens, `K:` a name over a control, `FIRST:` the choices drawn over the steps, `FIELDS` where the way's other inputs
+ * go, with the way they are drawn from.
+ * `again`: the profile signed in again.
+ */
+async function drawn(folder, { provider, origin = "https://hub.tail", again } = {}) {
+  const entry = CATALOG.find((e) => e.id === folder);
+  assert.ok(entry, folder);
+  const way = provider ? entry.setup.providers.find((w) => w.id === provider) : entry.setup;
+  const out = [];
+  const copies = [];
+  let inputs;
+  const text = (kids) => kids.flat(9).filter((k) => typeof k === "string").join("");
+  const real = {
+    Show: (p) => (p.when ? (typeof p.children === "function" ? p.children(() => p.when) : p.children) : p.fallback),
+    For: (p) => (p.each ?? []).map((v, i) => p.children(v, () => i)),
+    // Counted as the tree is read, not as it is made: here both sides of a `Show` are made, and one is drawn.
+    CopyButton: (p) => ({ copy: [p.label, p.text()] }),
+    Inputs: (p) => ((inputs = p.way), [p.first?.length ? { first: p.first } : null, p.guide?.(), { fields: true }]),
+  };
+  // Elements are kept as plain nodes and a component is run as it is met, so the tree reads as the page would.
+  const h = (type, props, ...kids) => {
+    const children = kids.length > 1 ? kids : kids[0];
+    if (type === stub) return null;
+    if (type?.name === "__F") return kids;
+    if (typeof type === "function") return type({ ...props, children });
+    return { type, props: props ?? {}, kids };
+  };
+  const signal = (v) => [() => v, () => {}];
+  const K = await loadTsx(
+    "settings/integrations/SetupKinds",
+    {
+      "solid-js": { createSignal: signal, onCleanup: () => {}, createEffect: () => {}, createMemo: (f) => f, Show: real.Show, For: real.For },
+      "../../kit/Code": { CopyButton: real.CopyButton },
+      "./api": { REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback", REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/", hubCallbackOrigin: () => origin },
+      "./catalog": C,
+      "./SetupFields": { Inputs: real.Inputs, asksAnything: (w) => !!(w.fields?.length || w.secrets?.length), openOut: () => {}, Wait: () => null },
+    },
+    h,
+  );
+  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", say: () => {}, use: () => {}, Can: () => null };
+  const walk = (n) => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!n || typeof n !== "object") return;
+    if (n.fields) return void out.push("FIELDS");
+    if (n.first) return void out.push(`FIRST:${n.first}`);
+    if (n.copy) return void copies.push(n.copy);
+    const cls = n.props.class ?? "";
+    if (n.type === "li") out.push(`S:${text(n.kids[0].kids[0].kids)}`);
+    if (cls === "um-int-copy-row") out.push(`C:${text(n.kids[0].kids)}`);
+    if (cls === "um-int-link") out.push(`L:${n.props.href}`);
+    if (cls === "um-int-k") out.push(`K:${text(n.kids)}`);
+    n.kids.forEach(walk);
+  };
+  walk(K.KindBody({ x }));
+  const notes = [...(inputs?.fields ?? []), ...(inputs?.secrets ?? [])].map((d) => d.create_note).filter(Boolean);
+  return { out, copies, notes, inputs, entry, way, guided: K.showsInlineSetupGuide(entry, way) };
+}
+
+/** A page's address up to its query: Slack's carries a whole app in it. */
+const upToQuery = (l) => l.replace(/\?.*$/, "");
+
+const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51129/callback", front: "http://localhost/callback", pagerduty: "http://localhost:51130/callback" };
+
+/** Where each of them opens the page the app is made on, and the step (from 0) that asks for the redirect address. */
+const PAGE = { xero: "https://developer.xero.com/app/manage", hubspot: "https://app.hubspot.com/l/mcp-auth-apps/", front: "https://app.frontapp.com/settings/developers", pagerduty: "https://app.pagerduty.com/" };
+const ASKS = { xero: 0, hubspot: 1, front: 1, pagerduty: 1 };
+
+test("the member's own app on a hosted server: each step holds the page it opens and the address it asks for, then the fields", async () => {
+  for (const [folder, uri] of Object.entries(OWN_APP)) {
+    const { out, copies, notes, entry, way, inputs } = await drawn(folder);
+    const steps = entry.setupSteps.flatMap((s, i) => [`S:${s.endsWith(uri) ? s.slice(0, -uri.length - 1) : s}`, ...(i === ASKS[folder] ? [`C:${uri}`] : []), ...(i === 0 ? [`L:${PAGE[folder]}`] : [])]);
+    assert.deepEqual(out, [...(folder === "pagerduty" ? ["FIRST:region"] : []), ...steps, "FIELDS"], folder);
+    assert.match(out.find((l, i) => out[i + 1] === `C:${uri}`), /redirect URI:$/, `${folder}: the row finishes the line that asks for it`);
+    assert.ok([...inputs.fields, ...(inputs.secrets ?? [])].every((d) => !d.create_url && !d.create_label), `${folder}: under the steps, the fields alone`);
+    assert.deepEqual(copies, [["Copy redirect URI", uri]], folder);
+    assert.equal(way.remote_mcp_oauth.redirect_uri, uri, `${folder}: the address the manifest pins`);
+    assert.deepEqual(notes, [], `${folder}: the steps say it once`);
+  }
+});
+
+test("Zoho Cliq's address is the hub's own, or the one pasted back where Zoho takes no such name", async () => {
+  for (const [origin, uri] of [["https://hub.tail", "http://127.0.0.1:51180/"], ["https://hub.example.com", "https://hub.example.com/oauth/remote-mcp/callback"]]) {
+    const { out, copies, entry } = await drawn("zoho-cliq", { origin });
+    const [one, two, three] = entry.setupSteps;
+    assert.deepEqual(out, ["FIRST:region", `S:${one}`, "L:https://api-console.zoho.com/", `S:${two}`, `C:${uri}`, `S:${three}`, "FIELDS"], origin);
+    assert.deepEqual(copies, [["Copy redirect URI", uri]]);
+  }
+});
+
+test("WHOOP's address is copied from the step that asks for it, as its program sends it", async () => {
+  const { out, notes, entry } = await drawn("whoop");
+  const [one, two, three] = entry.setupSteps;
+  assert.deepEqual(out, [`S:${one}`, "L:https://developer-dashboard.whoop.com/", `S:${two}`, "C:http://localhost:3000/callback", `S:${three}`, "FIELDS"]);
+  assert.deepEqual(notes, []);
+});
+
+test("a client the vendor hands out has steps and no redirect address: there is nowhere to put one", async () => {
+  const { out, copies } = await drawn("personio");
+  assert.equal(out.filter((l) => l.startsWith("S:")).length, 3);
+  assert.ok(out.includes("L:https://www.personio.com/login/"), "the page its step names");
+  assert.equal(out.at(-1), "FIELDS");
+  assert.deepEqual(copies, []);
+  assert.deepEqual((await drawn("shiphero")).copies, [], "ShipHero: the same, with nothing to type");
+});
+
+test("a server the hub registers itself with draws neither steps nor an address", async () => {
+  assert.deepEqual((await drawn("better-stack")).out, []);
+});
+
+test("Email's own clients have no steps: the address stays under the fields, whose note says \"shown below\"", async () => {
+  for (const provider of ["google_oauth", "outlook_oauth"]) {
+    const { out, notes } = await drawn("emails", { provider });
+    assert.deepEqual(out, ["FIELDS", "K:Redirect URI", "C:http://127.0.0.1:51180/"], provider);
+    assert.equal(notes.length, 1, `${provider}: its note is still said`);
+  }
+});
+
+test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
+  const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
+  const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
+  assert.deepEqual(shown.sort(), ["asana", "box", "front", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
+  for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
+    const { out, guided } = await drawn(folder, { provider });
+    assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);
+  }
+  const steps = { setupStepItems: [{ text: "Make an app." }] };
+  assert.equal(K.showsInlineSetupGuide(steps, undefined), false, "no way chosen yet");
+  assert.equal(K.showsInlineSetupGuide(steps, { flow: "api_key_guided", secrets: [{ name: "key" }] }), false, "a pasted key's sheet says its own");
+  assert.equal(K.showsInlineSetupGuide({ setupStepItems: [] }, { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } }), false, "no steps to draw");
+});
+
+const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-workspace", "slack", "shiphero"];
+
+test("a page that makes the app ready-made leaves nowhere to put an address, and is linked once", async () => {
+  for (const folder of ["google-workspace", "slack"]) {
+    const { out, copies, notes, entry, way, inputs } = await drawn(folder);
+    const pages = folder === "slack" ? { 0: ["L:https://api.slack.com/apps"] } : { 0: ["L:https://console.cloud.google.com/auth/overview/personal"], 1: ["L:https://developers.google.com/workspace/guides/configure-mcp-servers"] };
+    assert.deepEqual(out.map(upToQuery), [...entry.setupSteps.flatMap((s, i) => [`S:${s}`, ...(pages[i] ?? [])]), "FIELDS"], folder);
+    assert.ok(out.includes(`L:${way.fields[0].create_url}`), `${folder}: the link makes the app, whole`);
+    assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), `${folder}: no second link that reads the same`);
+    assert.deepEqual(copies, [], folder);
+    assert.deepEqual(notes, [], folder);
+    assert.ok(way.remote_mcp_oauth.redirect_uri, `${folder} pins an address all the same`);
+  }
+  const gw = CATALOG.find((e) => e.id === "google-workspace");
+  assert.equal(gw.setupStepItems[0].url, gw.setup.fields[0].create_url, "the page its first step names is the one its field links");
+  assert.match(gw.setupSteps[1], /Workspace work account.*Audience Internal.*marked for an AI-powered agent/, "a work account's own setup, said and linked");
+  assert.doesNotMatch(JSON.stringify(BUNDLED_MANIFESTS.find((m) => m.folder === "slack")), /HTTPS callback/, "never asks for an address the hub does not send");
+});
+
+/** A profile its sheet is opened for: one a check has found good, and one that never got that far (`expired` all the same). */
+const SIGNED_IN = { id: "ipr_again", name: "Work", auth_state: "expired", last_tested_at: 2_000, health_last_ok_at: 1_000 };
+const NEVER = { id: "ipr_again", name: "Work", auth_state: "expired", last_tested_at: 2_000 };
+
+test("a profile that has signed in before gets no steps and no pinned address, and is never sent to make a second app", async () => {
+  for (const folder of GUIDED) {
+    const { out, copies, notes, inputs, entry, guided } = await drawn(folder, { again: SIGNED_IN });
+    // Zoho Cliq's address follows the screen the member is on: a new one has to be added to the app, so it is shown.
+    const zoho = folder === "zoho-cliq";
+    assert.deepEqual(out, folder === "shiphero" ? [] : ["FIELDS", ...(zoho ? ["K:Redirect URI", "C:http://127.0.0.1:51180/"] : [])], folder);
+    assert.deepEqual(copies, zoho ? [["Copy redirect URI", "http://127.0.0.1:51180/"]] : [], folder);
+    assert.deepEqual(notes, [], `${folder}: its note on making the app stays hidden`);
+    assert.equal(guided, true, `${folder}: the shared rule is the way's, not the profile's`);
+    for (const d of inputs?.fields ?? []) {
+      assert.ok(!d.create_label || d.create_label === `Your app in ${entry.name}`, `${folder}: ${d.create_label}`);
+      assert.doesNotMatch(d.create_url ?? "", /new_app=1|clientType=desktop/, `${folder}: a link that only makes another app`);
+    }
+  }
+  // Slack's ID and secret are found on one page: one heading over both, not a page and a count for the secret alone.
+  const { fields, secrets } = (await drawn("slack", { again: SIGNED_IN })).inputs;
+  assert.deepEqual([...fields, ...secrets].map((d) => [d.create_url, d.create_label]), Array(2).fill(["https://api.slack.com/apps", "Your app in Slack"]));
+  assert.deepEqual((await drawn("zoho-cliq", { again: SIGNED_IN, origin: "https://hub.example.com" })).copies, [["Copy redirect URI", "https://hub.example.com/oauth/remote-mcp/callback"]], "from another address, that address");
+  // Email has no steps: its note still names the address under the fields, so the address stays.
+  assert.deepEqual((await drawn("emails", { provider: "outlook_oauth", again: SIGNED_IN })).copies, [["Copy redirect URI", "http://127.0.0.1:51180/"]]);
+});
+
+test("a profile that never signed in is set up as a new one is: its steps, its address and the page to make its app", async () => {
+  for (const folder of GUIDED) {
+    const fresh = await drawn(folder);
+    const never = await drawn(folder, { again: NEVER });
+    assert.ok(never.out.some((l) => l.startsWith("S:")), `${folder}: the steps`);
+    assert.deepEqual(never.out, fresh.out, folder);
+    assert.deepEqual(never.copies, fresh.copies, folder);
+    assert.deepEqual(never.inputs, fresh.inputs, `${folder}: the same pages, under the same names`);
+  }
+  assert.ok((await drawn("slack", { again: NEVER })).out.some((l) => /^L:.*new_app=1/.test(l)), "Slack's pre-filled app is there to make");
+});
+
+test("Xero's first step makes an app for this profile alone", () => {
+  const xero = CATALOG.find((e) => e.id === "xero");
+  assert.match(xero.setupSteps[0], /for this profile alone/);
+  assert.match(xero.setup.fields[0].create_note, /^One app per profile\./);
+});
+
+test("a client from before the guide still reads the address in the field's note", () => {
+  for (const [id, uri] of [...Object.entries(OWN_APP), ["whoop", "http://localhost:3000/callback"]]) {
+    const note = CATALOG.find((e) => e.id === id).setup.fields.find((d) => d.name === "client_id").create_note;
+    assert.ok(note?.includes(`${uri} `), `${id}: ${note}`);
+  }
+});
+
+test("every guided sheet's steps are three or four short lines, and name the button the sheet has", () => {
+  for (const id of GUIDED) {
+    const e = CATALOG.find((x) => x.id === id);
+    assert.ok(e.setupSteps.length === 3 || e.setupSteps.length === 4, `${id}: ${e.setupSteps.length} steps`);
+    for (const s of e.setupSteps) assert.doesNotMatch(s, /\. [A-Z]|[Pp]ress Connect|AirPlay|multi-DC/, `${id}: one sentence each`);
+    assert.ok(e.setupSteps.some((s) => (id === "whoop" ? /click Continue in browser/ : new RegExp(`([Cc]lick|[Cc]hoose) Continue to ${e.name}`)).test(s)), id);
+  }
+});
+
+test("PagerDuty's and Zoho's pages follow the region chosen", () => {
+  const page = (id, region) => {
+    const w = CATALOG.find((e) => e.id === id).setup;
+    return C.fillUrl(w.fields.find((d) => d.name === "client_id").create_url, { region }, C.selectVars(w, { region }));
+  };
+  assert.deepEqual(["us", "eu"].map((r) => page("pagerduty", r)), ["https://app.pagerduty.com/", "https://app.eu.pagerduty.com/"]);
+  assert.deepEqual(["us", "eu", "in", "au", "ca", "sa", "jp", "ae", "uk"].map((r) => page("zoho-cliq", r)), ["zoho.com", "zoho.eu", "zoho.in", "zoho.com.au", "zohocloud.ca", "zoho.sa", "zoho.jp", "zoho.ae", "zoho.uk"].map((d) => `https://api-console.${d}/`));
+});
+
+// ------------------------------------------------------------------ a pasted address: Finish is the sheet's primary
+
+const pasteStart = (more = {}) => started({ callback_mode: "paste", redirect_uri: "http://127.0.0.1:51180/", ...more });
+const never = new Promise(() => {});
+const BACK = "http://127.0.0.1:51180/?code=c&state=s";
+/** A sheet waiting on the vendor's page, its start answered. */
+async function waiting(o = {}) {
+  const sheet = await remoteSheet({ start: pasteStart(), end: never, ...o });
+  sheet.act().on();
+  await waitFor(() => sheet.act()?.label && sheet.stage() === "working", { label: "the sign-in started" });
+  return sheet;
+}
+const finishes = (sheet) => sheet.hubCalls.filter(([name]) => name === "finish").map(([, url]) => url);
+
+test("while it waits, the primary is the page again; once the address is asked for, it is Finish", async () => {
+  const away = await waiting({ start: started() });
+  assert.deepEqual([away.act().label, away.act().icon, away.alt().label], ["Open the page again", "i-open", "Stop waiting"]);
+  assert.ok(!away.act().busy);
+  const asked = await waiting();
+  assert.deepEqual([asked.act().label, asked.act().busy, asked.alt().label], ["Finish", false, "Stop waiting"]);
+  for (const s of [away, asked]) assert.equal(s.replacesCancel(), true, "Stop waiting stands in for Cancel");
+});
+
+const MISSED = "Paste the whole address from the address bar.";
+test("Finish with nothing pasted says so, puts the caret in the field and asks the hub nothing", async () => {
+  const sheet = await waiting();
+  for (const [n, blank] of [undefined, "   "].entries()) {
+    if (blank) sheet.paste(blank);
+    sheet.said.length = 0;
+    sheet.act().on();
+    await tick();
+    assert.ok(sheet.said.includes(MISSED));
+    assert.equal(sheet.focused(), n + 1);
+    assert.equal(sheet.act().busy, false);
+  }
+  assert.deepEqual(finishes(sheet), []);
+});
+
+test("a pasted address on its way marks the same Finish busy, and is never sent twice", async () => {
+  const sheet = await waiting({ finish: () => never });
+  sheet.paste(`  ${BACK} `);
+  const act = sheet.act();
+  act.on();
+  // The button already drawn turns busy (K21): were `busy` a plain value, it would be drawn anew and lose the focus.
+  assert.equal(act.busy, true);
+  assert.equal(sheet.act().busy, true);
+  sheet.act().on();
+  sheet.enter();
+  assert.deepEqual(finishes(sheet), [BACK], "sent once, trimmed");
+});
+
+test("a refused address is said, frees Finish and can be sent again; the caret goes back only where it was dropped", async () => {
+  const no = "that address carries no sign-in code: paste the whole address from the address bar";
+  const answers = [];
+  const sheet = await waiting({ finish: () => new Promise((r) => answers.push(r)) });
+  sheet.paste("http://127.0.0.1:51180/");
+  for (const [n, [where, caret]] of [["body", 1], ["Stop waiting", 1], [null, 2]].entries()) {
+    sheet.said.length = 0;
+    const act = sheet.act();
+    act.on();
+    assert.equal(act.busy, true);
+    sheet.focusOn(where);
+    answers[n](no);
+    await waitFor(() => !act.busy, { label: "Finish free again" });
+    await tick(20);
+    assert.ok(sheet.said.includes(no), "the hub's own words");
+    assert.equal(sheet.stage(), "working", "still waiting: put right in place");
+    assert.equal(sheet.focused(), caret, `focus on ${where}`);
+  }
+  assert.equal(finishes(sheet).length, 3, "sent again each time");
+});
+
+test("a program's sign-in: Finish stays busy once its address is taken, until its test on the machine has ended", async () => {
+  let end;
+  let tested;
+  const sheet = await waiting({ cli: true, end: new Promise((r) => (end = r)), finish: async () => (end({ state: "done" }), ""), test: () => new Promise((r) => (tested = r)) });
+  sheet.paste(BACK);
+  const act = sheet.act();
+  act.on();
+  await waitFor(() => tested, { label: "the program's test on its way" });
+  await tick(20);
+  assert.equal(sheet.stage(), "working");
+  assert.equal(act.busy, true, "never live again, with nothing left to finish");
+  act.on();
+  assert.deepEqual(finishes(sheet), [BACK]);
+  assert.deepEqual(sheet.finished, []);
+  tested({ ok: true });
+  await waitFor(() => sheet.finished.length === 1, { label: "connected" });
+});
+
+test("the field takes the caret as it comes, but on a phone", async () => {
+  for (const [phone, caret] of [[false, 1], [true, 0]]) {
+    const sheet = await waiting({ phone });
+    sheet.effects();
+    await tick(20);
+    assert.equal(sheet.focused(), caret);
+  }
+});
+
+test("Enter in the field finishes, but not one that ends a composition", async () => {
+  const sheet = await waiting();
+  sheet.paste(BACK);
+  sheet.enter({ isComposing: true });
+  sheet.enter({ key: "a" });
+  assert.deepEqual(finishes(sheet), []);
+  sheet.enter();
+  assert.deepEqual(finishes(sheet), [BACK]);
+});
+
+test("stopped with an address on its way: the next try starts free, and the old answer says nothing on it", async () => {
+  let answer;
+  const sheet = await waiting({ finish: () => new Promise((r) => (answer = r)) });
+  sheet.paste(BACK);
+  sheet.act().on();
+  sheet.alt().on();
+  assert.equal(sheet.stage(), "idle");
+  sheet.act().on();
+  await waitFor(() => sheet.act()?.label === "Finish", { label: "the new try asking for its address" });
+  assert.equal(sheet.act().busy, false);
+  sheet.said.length = 0;
+  answer("that address is from another sign-in");
+  await tick(20);
+  assert.deepEqual(sheet.said, [], "the first try's answer touches nothing of the second's");
+});
+
+test("the paste always says where its address is found, the page is a plain press under it, and the foot's button waits as K21 asks", async () => {
+  const sheet = await waiting({ start: started() });
+  assert.equal(sheet.field().hint, "Copy it from the address bar after you approve.", "asked for by the hub or opened by hand");
+  const body = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
+  assert.match(body, /placeholder=\{siteOf\(started\(\)\?\.redirect_uri\) \? `Starts with \$\{siteOf\(started\(\)\?\.redirect_uri\)\}` : undefined\}/, "never an address that looks filled in");
+  assert.match(body, /<Btn icon="i-open" onClick=\{\(\) => void openOut\(started\(\)\?\.authorize_url\)\}>\s+Open the page again/);
+  assert.match(body, /get busy\(\) \{\s+return sending\(\);/, "read by the button alone, never as act is made");
+  assert.match(SHEET, /busy\?: boolean;/);
+  const btn = SHEET.slice(SHEET.indexOf("const btn = ("), SHEET.indexOf("const standing = "));
+  assert.match(btn, /disabled=\{!!a\.disabled\}/);
+  assert.match(btn, /aria-busy=\{a\.busy \? "true" : undefined\}/);
+  assert.match(btn, /aria-disabled=\{a\.busy \? "true" : undefined\}/);
+  assert.match(btn, /if \(a\.busy\) return;\s+a\.on\(\);/);
+});

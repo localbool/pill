@@ -1,0 +1,201 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zoho-books",
+  "name": "Zoho Books",
+  "aliases": [
+    "Zoho",
+    "bookkeeping",
+    "invoicing"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Invoices, bills, payments and accounting reports",
+  "about": "Chases overdue invoices, records expenses and pulls a profit and loss report.",
+  "tags": [
+    "accounting",
+    "invoices",
+    "bills",
+    "expenses",
+    "payments",
+    "reports",
+    "zoho",
+    "bookkeeping",
+    "invoicing",
+    "finance"
+  ],
+  "setup_url": "https://www.zoho.com/us/books/help/mcp/zoho-books-mcp.html",
+  "setup_note": "Pick the data center your Zoho account is in, then sign in with your Zoho account and approve the access Zoho asks for.",
+  "setup_steps": [
+    {
+      "text": "Pick your Zoho data center: the domain you sign in to Zoho at, such as zoho.com, zoho.eu or zoho.in."
+    },
+    {
+      "text": "Press Connect and sign in to Zoho Books in the browser."
+    },
+    {
+      "text": "Approve the access Zoho asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Zoho runs this server itself. What an agent reads or changes through it is sent to Zoho, as it would be from Zoho Books' own apps."
+    },
+    {
+      "title": "Pick your data center",
+      "text": "Each profile connects to the one Zoho data center you pick, so an account in another data center needs a profile of its own. Singapore isn't offered: Zoho doesn't run Zoho Books's server there yet."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://books.zohomcp.{region.tld}/mcp/message",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Data center",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Zoho account is kept: the domain you sign in to Zoho at.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States (zoho.com)",
+            "vars": {
+              "tld": "com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe (zoho.eu)",
+            "vars": {
+              "tld": "eu"
+            }
+          },
+          {
+            "value": "in",
+            "label": "India (zoho.in)",
+            "vars": {
+              "tld": "in"
+            }
+          },
+          {
+            "value": "au",
+            "label": "Australia (zoho.com.au)",
+            "vars": {
+              "tld": "com.au"
+            }
+          },
+          {
+            "value": "ca",
+            "label": "Canada (zohocloud.ca)",
+            "vars": {
+              "tld": "ca"
+            }
+          },
+          {
+            "value": "sa",
+            "label": "Saudi Arabia (zoho.sa)",
+            "vars": {
+              "tld": "sa"
+            }
+          },
+          {
+            "value": "jp",
+            "label": "Japan (zoho.jp)",
+            "vars": {
+              "tld": "jp"
+            }
+          },
+          {
+            "value": "ae",
+            "label": "United Arab Emirates (zoho.ae)",
+            "vars": {
+              "tld": "ae"
+            }
+          },
+          {
+            "value": "uk",
+            "label": "United Kingdom (zoho.uk)",
+            "vars": {
+              "tld": "uk"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Zoho Books (hosted): read invoices, bills, payments and reports; create and change accounting records.",
+    "recommend_when": "Use for bookkeeping in Zoho Books: read and create invoices, bills, expenses and payments, chase overdue invoices and pull profit and loss or other accounting reports. Not for card payments (Stripe).",
+    "capability_tags": [
+      "accounting",
+      "invoices",
+      "bills",
+      "payments",
+      "reports",
+      "expenses"
+    ],
+    "quick_examples": [
+      "ZohoMCP_listTools: see what this server offers",
+      "ZohoMCP_getSchema: one tool's inputs, before calling it",
+      "ZohoMCP_executeTool: list unpaid invoices"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Zoho.",
+      "Each profile reaches one Zoho data center, the one picked at sign-in: an account in another data center needs a profile of its own.",
+      "Invoices, bills, payments, expenses and journal entries change the member's books, and sending an invoice or a payment reminder emails their customers: show the amounts and the recipient and confirm first.",
+      "Deleting or voiding customers, vendors, items, taxes or transactions can't always be undone and affects tax filings: confirm each one.",
+      "Zoho runs every action through ZohoMCP_executeTool on a full-access sign-in, so this integration has no Read-only level."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "books.zohomcp.com",
+      "books.zohomcp.eu",
+      "books.zohomcp.in",
+      "books.zohomcp.com.au",
+      "books.zohomcp.ca",
+      "books.zohomcp.sa",
+      "books.zohomcp.jp",
+      "books.zohomcp.ae",
+      "books.zohomcp.uk",
+      "mcp.zoho.com",
+      "mcp.zoho.eu",
+      "mcp.zoho.in",
+      "mcp.zoho.com.au",
+      "mcp.zohocloud.ca",
+      "mcp.zoho.sa",
+      "mcp.zoho.jp",
+      "mcp.zoho.ae",
+      "mcp.zoho.uk"
+    ]
+  }
+}

@@ -1,0 +1,721 @@
+<main class="u-page cv" id="cv" data-layout="full">
+<header class="cv-top">
+<div class="cv-kpis" id="cv-kpis" role="group" aria-label="Filter by summary"></div>
+<div class="cv-src"><span class="cv-mode" id="cv-mode"></span><span id="cv-scope"></span><button type="button" class="u-btn quiet" id="cv-csv">Export CSV</button></div>
+</header>
+<div class="cv-attn" id="cv-attn"></div>
+<div class="cv-split" id="cv-split">
+<section class="u-split-list cv-list" id="cv-list" aria-label="Coverage matrix"><div class="cv-tool"><div id="cv-filter"></div></div><div class="cv-body" id="cv-body"></div></section>
+<aside class="u-split-detail u-insp cv-insp" id="cv-insp" aria-label="Selected check"></aside>
+</div>
+<style>
+/* Coverage: the denominator first, the one lapse waiting, then the target x check ledger and its inspector.
+   Findings' own grammar: words carry the state, tone steps the selection, hairlines the rows; no fill says a state. */
+.u-page.cv { gap: 12px; padding-bottom: 0; }
+.cv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
+.cv-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.cv-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
+.cv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.cv-kpi > .cv-of { margin-inline-start: -1px; font-size: 13px; line-height: 20px; font-weight: 400; color: var(--u-text-2); }
+.cv-kpi:hover { color: var(--u-text); }
+.cv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.cv-kpi:focus-visible { background: var(--u-step); }
+.cv-src { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.cv-src > .u-btn { font-family: var(--u-sans); }
+.cv-said { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.cv-mode { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text-2); font: 500 12px/1 var(--u-sans); white-space: nowrap; }
+.cv-mode:empty { display: none; }
+
+/* The one lapse waiting: its state in a word, what it is, two calm actions. */
+.cv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--u-rule); }
+.cv-attn[hidden] { display: none; }
+.cv-attn-say { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.cv-attn-k { flex: none; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.cv-attn-k[data-state="Expired"] { color: var(--u-fault); }
+.cv-attn-id { flex: none; color: var(--u-text); font: 500 12px/16px var(--u-mono); }
+.cv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.cv-attn-w > span + span { margin-inline-start: 8px; }
+.cv-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
+.cv-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+.cv-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The toolbar: state tabs on a hairline, then a search that is a tone step, never an outline. */
+.cv-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.cv-tool { position: sticky; top: 0; z-index: 4; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; background: var(--u-ground); }
+.cv-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 0; }
+.cv-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.cv-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.cv-tool .u-filterbar-q > .u-input { border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); padding-inline: 34px 36px; }
+.cv-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
+.cv-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.cv-tool .u-filterbar-q > .u-filterbar-kbd { border: 0; background: var(--u-step); }
+.cv-tool .u-filterbar-count { display: none; }
+.cv-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 8px; }
+
+/* The ledger: targets down, checks across, both footed. Verified recedes; what still lacks proof is in ink. */
+.cv-split[data-fill] > .cv-list[data-mode="matrix"] { overflow: hidden; }
+.cv-split[data-fill] > .cv-list[data-mode="matrix"] > .cv-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.cv-mxw { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.cv-mx { width: 100%; min-width: calc(188px + 112px * var(--cv-cols, 4)); border-collapse: separate; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.cv-mx th { padding: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: start; }
+.cv-mx thead th { position: sticky; top: 0; z-index: 2; padding: 10px 2px 8px 12px; background: var(--u-ground); vertical-align: bottom; }
+.cv-mx thead th:first-child { inset-inline-start: 0; z-index: 3; width: 19%; }
+.cv-mx tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); vertical-align: middle; }
+.cv-mx tr > :first-child { padding-inline-start: 0; }
+.cv-mx td { padding: 4px 0; vertical-align: middle; }
+.cv-mx tbody th, .cv-mx tbody td, .cv-mx tfoot th, .cv-mx tfoot td { border-top: 1px solid var(--u-rule); }
+.cv-mx tfoot th, .cv-mx tfoot td { position: sticky; bottom: 0; z-index: 1; height: 44px; background: var(--u-ground); }
+.cv-mx tfoot th { inset-inline-start: 0; z-index: 2; }
+.cv-mx tfoot td { padding: 0 12px; }
+.cv-mx .cv-n { width: 60px; padding-inline: 0; text-align: end; }
+.cv-n > .u-num, .cv-mx tfoot .u-num { color: var(--u-text-2); font-size: 12px; }
+.cv-mx tfoot td:not(.cv-n) > .u-num { display: block; text-align: start; }
+.cv-mx tfoot .cv-n > .u-num { color: var(--u-text); }
+.cv-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cv-tn { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
+.cv-team { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; }
+.cv-cell { box-sizing: border-box; position: relative; display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-height: 56px; padding: 8px 12px; border: 0; border-radius: 12px; background: transparent; color: var(--u-text-2); font: inherit; text-align: start; cursor: pointer; }
+.cv-cell:hover, .cv-cell:focus-visible { background: var(--u-step); }
+.cv-w { font-size: 13px; line-height: 18px; font-weight: 500; white-space: nowrap; }
+.cv-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-cell[data-state="Gap"] .cv-w { color: var(--u-text); font-weight: 600; }
+.cv-cell[data-state="Pending"] .cv-w { color: var(--u-text); }
+.cv-cell[data-state="Expired"] .cv-w { color: var(--u-fault); font-weight: 600; }
+.cv-cell[aria-pressed="true"] { background: var(--u-panel); }
+.cv-cell[aria-pressed="true"]:not([data-state="Expired"]) .cv-w { color: var(--u-text); }
+.cv-cell[aria-pressed="true"]::before { content: ""; position: absolute; inset-inline-start: 0; top: 12px; bottom: 12px; width: 2px; background: var(--u-text); }
+.cv-cell[data-state="Expired"][aria-pressed="true"]::before { width: 2px; background: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.cv-cell[data-state="N/A"], .cv-cell[data-state="N/A"]:hover { background: transparent; cursor: default; }
+/* Filtered: what matches is in ink, the rest keeps its place, quiet. */
+.cv-mx[data-filtered] .cv-cell:not([data-dim]):not([data-state="Expired"]):not([data-state="N/A"]) .cv-w { color: var(--u-text); }
+.cv-mx[data-filtered] .cv-cell[data-dim] .cv-w { color: var(--u-text-2); font-weight: 400; }
+.cv-none { color: var(--u-text-2); padding: 24px 0; }
+
+/* The phone's list: one group per target, one row per check. */
+.cv-groups { display: flex; flex-direction: column; gap: 20px; padding: 8px 0 24px; }
+.cv-g-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 12px 6px; }
+.cv-g-n { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.cv-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cv-row { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px; border-radius: 12px; color: var(--u-text); text-align: start; cursor: pointer; }
+.cv-row:hover, .cv-row:active, .cv-row:focus-visible { background: var(--u-step); }
+.cv-row[aria-selected="true"] { background: var(--u-panel); }
+.cv-rl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cv-row .cv-s > span + span { margin-inline-start: 6px; }
+.cv-rn { font-weight: 500; line-height: 20px; }
+.cv-chev { color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.cv-tok { flex: none; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.cv-tok[data-state="Gap"], .cv-tok[data-state="Pending"] { color: var(--u-text); }
+.cv-tok[data-state="Gap"] { font-weight: 600; }
+.cv-tok[data-state="Expired"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: its header and actions stay; the rest reads down. A 2px edge marks the one thing to decide. */
+.cv-insp { min-width: 0; padding: 0 12px 24px 24px; }
+.cv-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.cv-insp .u-insp-meta > .cv-more { margin-inline-start: auto; }
+.cv-check { margin-inline-start: 2px; color: var(--u-text-2); font-weight: 500; }
+.cv-lab { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; }
+.cv-call { display: flex; flex-direction: column; gap: 12px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
+.cv-call[data-state="Expired"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.cv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--u-text); font-weight: 600; }
+.cv-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.cv-kv dt { color: var(--u-text-2); line-height: 20px; }
+.cv-kv dd { margin: 0; min-width: 0; line-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.cv-kv dd.u-mono, .cv-insp .u-insp-kv dd.u-mono { font-size: 12px; }
+.cv-call-a { display: flex; flex-wrap: wrap; gap: 8px; }
+/* A row that opens nothing says its whole title: it wraps, never cut. */
+.cv-insp div.u-insp-link { padding-block: 6px; cursor: default; }
+.cv-insp div.u-insp-link > :nth-child(2) { white-space: normal; overflow-wrap: break-word; line-height: 20px; }
+.cv-insp div.u-insp-link:hover { background: none; }
+
+/* Narrow: the ledger or list alone; a check opens on its own screen with a bar at the top and its actions at the foot. */
+.cv-pbar, .cv-pfoot { display: none; }
+.cv[data-narrow] .cv-top { padding: 0 0 10px; row-gap: 8px; }
+.cv[data-narrow] .cv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.cv[data-narrow] .cv-kpi { justify-content: flex-start; align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+.cv[data-narrow] .cv-kpi > .u-num { font-size: 18px; line-height: 24px; }
+.cv[data-narrow] .cv-kpi[aria-pressed="true"] { background: var(--u-step); }
+.cv[data-narrow] .cv-src { flex-wrap: nowrap; margin-inline-start: 0; }
+.cv[data-narrow] .cv-src > .u-btn { display: none; }
+.cv[data-narrow] .cv-attn { flex-wrap: wrap; gap: 6px 12px; padding: 4px 0 10px; }
+.cv[data-narrow] .cv-attn-say { flex-wrap: wrap; flex-basis: 100%; gap: 4px 10px; }
+.cv[data-narrow] .cv-attn-w { flex-basis: 100%; white-space: normal; }
+.cv[data-narrow] .cv-attn-a { margin: 0; flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+.cv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.cv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.cv[data-narrow] .cv-list { padding-inline-end: 0; }
+.cv[data-narrow] .cv-row[aria-selected="true"]:not(:active) { background: transparent; }
+.cv[data-narrow] .cv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.u-page.cv[data-narrow][data-detail] { padding-top: 0; }
+.cv[data-narrow][data-detail] .cv-top, .cv[data-narrow][data-detail] .cv-attn { display: none; }
+.cv[data-narrow] .cv-insp { padding: 0 0 8px; }
+.cv[data-narrow] .cv-insp > .u-insp-head { position: static; padding-top: 16px; }
+.cv[data-narrow] .cv-insp .u-insp-meta, .cv[data-narrow] .cv-insp .u-insp-acts { display: none; }
+.cv[data-narrow] .cv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.cv[data-narrow] .cv-pbar > .cv-pid { font: 600 13px/1 var(--u-mono); }
+.cv[data-narrow] .cv-pbar > :first-child { justify-self: start; }
+.cv[data-narrow] .cv-pbar > :last-child { justify-self: end; }
+.cv[data-narrow] .cv-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
+.cv[data-narrow] .cv-pfoot > .u-btn { flex: 0 0 auto; }
+.cv[data-narrow] .cv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-20","scope":{"name":"Gateway 2.14 release review","revision":"r7","pass":"Release 2.14","next_pass":"Release 2.15","updated":"2026-12-20T16:40:00Z"},"links":{"discussion":"Gateway release triage","outcome":"Signed artifacts live"},"lenses":[{"key":"deps","label":"Dependency audit"},{"key":"sast","label":"Static analysis"},{"key":"image","label":"Image scan"},{"key":"authz","label":"AuthZ review"}],"owners":["M. Chen","P. Nair","D. Park","T. Mansour","J. Reyes","E. Novak","A. Rivera","L. Fischer"],"rows":[{"id":"COV-01","cells":{"target":"gateway-api","team":"Edge","lens":"deps","lens_label":"Dependency audit","state":"Verified","owner":"M. Chen","proof":"rcpt-sbom-77c1","observed":"2026-11-12","expires":"2026-12-12","attempt":"2 of 3","task_title":"Renew SBOM receipt","task_state":"In progress","finding_id":"FND-014","finding_title":"OpenSSL X.509 name-constraint bypass"}},{"id":"COV-02","cells":{"target":"gateway-api","team":"Edge","lens":"sast","lens_label":"Static analysis","state":"Verified","owner":"M. Chen","proof":"rcpt-sarif-4c9e","observed":"2026-12-18","expires":"2027-01-17"}},{"id":"COV-03","cells":{"target":"gateway-api","team":"Edge","lens":"image","lens_label":"Image scan","state":"Verified","owner":"D. Park","proof":"rcpt-trivy-8a1f","observed":"2026-12-19","expires":"2027-01-18"}},{"id":"COV-04","cells":{"target":"gateway-api","team":"Edge","lens":"authz","lens_label":"AuthZ review","state":"Pending","owner":"P. Nair","proof":"rcpt-authz-21d0","observed":"2026-12-20","expires":"2027-01-19","attempt":"1 of 3"}},{"id":"COV-05","cells":{"target":"orders-svc","team":"Payments","lens":"deps","lens_label":"Dependency audit","state":"Verified","owner":"P. Nair","proof":"rcpt-sbom-5b02","observed":"2026-12-17","expires":"2027-01-16"}},{"id":"COV-06","cells":{"target":"orders-svc","team":"Payments","lens":"sast","lens_label":"Static analysis","state":"Gap","owner":"M. Chen","proof":null,"observed":null,"expires":null,"attempt":"1 of 3","finding_id":"FND-013","finding_title":"SQL built from a request parameter"}},{"id":"COV-07","cells":{"target":"orders-svc","team":"Payments","lens":"image","lens_label":"Image scan","state":"Verified","owner":"D. Park","proof":"rcpt-trivy-90ae","observed":"2026-12-19","expires":"2027-01-18"}},{"id":"COV-08","cells":{"target":"orders-svc","team":"Payments","lens":"authz","lens_label":"AuthZ review","state":"Verified","owner":"P. Nair","proof":"rcpt-authz-0f3b","observed":"2026-12-16","expires":"2027-01-15"}},{"id":"COV-09","cells":{"target":"billing-xml","team":"Payments","lens":"deps","lens_label":"Dependency audit","state":"Verified","owner":"T. Mansour","proof":"rcpt-sbom-c418","observed":"2026-12-17","expires":"2027-01-16"}},{"id":"COV-10","cells":{"target":"billing-xml","team":"Payments","lens":"sast","lens_label":"Static analysis","state":"Verified","owner":"E. Novak","proof":"rcpt-sarif-7d21","observed":"2026-12-18","expires":"2027-01-17"}},{"id":"COV-11","cells":{"target":"billing-xml","team":"Payments","lens":"image","lens_label":"Image scan","state":"N/A","owner":null,"proof":null,"reason":"Library, ships no image"}},{"id":"COV-12","cells":{"target":"billing-xml","team":"Payments","lens":"authz","lens_label":"AuthZ review","state":"Deferred","owner":"T. Mansour","proof":null,"deferred_to":"Release 2.15","task_title":"AuthZ review of invoice export","task_state":"Open"}},{"id":"COV-13","cells":{"target":"ingest-worker","team":"Ingest","lens":"deps","lens_label":"Dependency audit","state":"Verified","owner":"E. Novak","proof":"rcpt-sbom-e7a9","observed":"2026-12-18","expires":"2027-01-17"}},{"id":"COV-14","cells":{"target":"ingest-worker","team":"Ingest","lens":"sast","lens_label":"Static analysis","state":"Gap","owner":"E. Novak","proof":null,"observed":null,"expires":null,"attempt":"1 of 3","finding_id":"FND-007","finding_title":"Path traversal in archive extract"}},{"id":"COV-15","cells":{"target":"ingest-worker","team":"Ingest","lens":"image","lens_label":"Image scan","state":"Verified","owner":"D. Park","proof":"rcpt-trivy-3c55","observed":"2026-12-19","expires":"2027-01-18"}},{"id":"COV-16","cells":{"target":"ingest-worker","team":"Ingest","lens":"authz","lens_label":"AuthZ review","state":"Verified","owner":"E. Novak","proof":"rcpt-authz-6a12","observed":"2026-12-15","expires":"2027-01-14"}},{"id":"COV-17","cells":{"target":"web-console","team":"Front office","lens":"deps","lens_label":"Dependency audit","state":"Gap","owner":"L. Fischer","proof":null,"observed":null,"expires":null,"attempt":"0 of 3"}},{"id":"COV-18","cells":{"target":"web-console","team":"Front office","lens":"sast","lens_label":"Static analysis","state":"Verified","owner":"L. Fischer","proof":"rcpt-sarif-b830","observed":"2026-12-18","expires":"2027-01-17"}},{"id":"COV-19","cells":{"target":"web-console","team":"Front office","lens":"image","lens_label":"Image scan","state":"Verified","owner":"D. Park","proof":"rcpt-trivy-41f7","observed":"2026-12-19","expires":"2027-01-18"}},{"id":"COV-20","cells":{"target":"web-console","team":"Front office","lens":"authz","lens_label":"AuthZ review","state":"Deferred","owner":"A. Rivera","proof":null,"deferred_to":"Release 2.15"}},{"id":"COV-21","cells":{"target":"edge-tls","team":"Edge","lens":"deps","lens_label":"Dependency audit","state":"N/A","owner":null,"proof":null,"reason":"Configuration only"}},{"id":"COV-22","cells":{"target":"edge-tls","team":"Edge","lens":"sast","lens_label":"Static analysis","state":"Verified","owner":"A. Rivera","proof":"rcpt-conf-12e4","observed":"2026-12-18","expires":"2027-01-17"}},{"id":"COV-23","cells":{"target":"edge-tls","team":"Edge","lens":"image","lens_label":"Image scan","state":"N/A","owner":null,"proof":null,"reason":"Configuration only"}},{"id":"COV-24","cells":{"target":"edge-tls","team":"Edge","lens":"authz","lens_label":"AuthZ review","state":"Verified","owner":"A. Rivera","proof":"rcpt-authz-9e60","observed":"2026-12-16","expires":"2027-01-15"}}],"history":{"COV-01":[{"id":"h1","at":"2026-11-12T10:02:00Z","title":"Receipt rcpt-sbom-77c1 verified","detail":"Trivy 0.56 · 30-day window"},{"id":"h2","at":"2026-12-12T00:00:00Z","title":"Receipt expired","detail":"Release 2.14 needs fresh proof"},{"id":"h3","at":"2026-12-18T09:21:00Z","title":"Linked to FND-014","detail":"openssl 3.0.13"},{"id":"h4","at":"2026-12-19T14:02:00Z","title":"Task opened: Renew SBOM receipt","detail":"M. Chen"}],"COV-12":[{"id":"h1","at":"2026-12-09T11:30:00Z","title":"Assigned to E. Novak","detail":"Release 2.14"},{"id":"h2","at":"2026-12-19T16:05:00Z","title":"Reassigned to T. Mansour","detail":"E. Novak on the ingest fix"},{"id":"h3","at":"2026-12-19T16:08:00Z","title":"Deferred to Release 2.15","detail":"Approved in Inbox"}]}}/*sample:end*/;
+// What the member did to the sample (never to bound rows), kept for them alone.
+var STORE_KEY = "coverage_sample_v2";
+var MEMBER = { scope: "member" };
+var PAGE_MOST = 100, PAGES_MOST = 10, LOG_MOST = 20;
+var DISCUSS = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+/** Words side by side, each its own span; a space between them for whoever reads them aloud. */
+var parts = function (cls, words) { var w = el("span", cls); words.filter(Boolean).forEach(function (t, i) { if (i) w.append(document.createTextNode(" ")); w.append(el("span", null, t)); }); return w; };
+var clone = function (v) { return JSON.parse(JSON.stringify(v)); };
+var clip = function (s, n) { s = s === undefined || s === null ? "" : String(s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var clipText = function (s, n) { s = s === undefined || s === null ? "" : String(s).trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var freshKey = function () { var b = new Uint8Array(16); crypto.getRandomValues(b); return Array.prototype.map.call(b, function (x) { return (x < 16 ? "0" : "") + x.toString(16); }).join(""); };
+var nowIso = function () { return new Date().toISOString(); };
+/* Days and times as Pill says them ("Dec 12", "Dec 19 14:02"), the year only when it is not this one; an ISO day, or
+   its midnight, is that day anywhere. Anything else is shown as it came. */
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+var inYear = function (y) { return D && D.today && String(y) !== D.today.slice(0, 4) ? ", " + y : ""; };
+var day = function (s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || "")); return m && MONTHS[m[2] - 1] ? MONTHS[m[2] - 1] + " " + Number(m[3]) + inYear(m[1]) : String(s || ""); };
+var when = function (at) {
+  var s = String(at || "").replace(/T00:00(:00(\.0+)?)?Z$/, "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return day(s);
+  var t = Date.parse(s); if (isNaN(t)) return s;
+  var d = new Date(t), y = inYear(d.getFullYear());
+  return MONTHS[d.getMonth()] + " " + d.getDate() + (y || " " + pad(d.getHours()) + ":" + pad(d.getMinutes()));
+};
+var daysSince = function (s) { var n = Math.round((Date.parse(D.today) - Date.parse(s)) / 864e5); return n > 0 ? n + (n === 1 ? " day ago" : " days ago") : ""; };
+var esc = function (s) { return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"); };
+
+/* ---- data: the bound slot's rows once it holds any (and from then on), else the template's sample ---- */
+var CELL_KEYS = ["target", "team", "lens", "lens_label", "state", "owner", "proof", "observed", "expires", "attempt", "deferred_to", "reason", "task_title", "task_state", "task_ref", "finding_id", "finding_title", "pass", "next_pass", "scope_name", "scope_revision", "discussion_title", "outcome_title"];
+var STATES = ["Verified", "Gap", "Pending", "Deferred", "N/A"];
+var live = false, partial = false;
+var D = null;
+var state = { q: "", tab: "all", sel: null, log: {} };
+var sampleData = function () {
+  var s = SAMPLE;
+  return { scope: clone(s.scope), links: clone(s.links || {}), lenses: clone(s.lenses), owners: clone(s.owners), today: s.as_of, history: clone(s.history || {}),
+    cells: s.rows.map(function (r) { var c = clone(r.cells); c.id = r.id; c.rev = null; return c; }) };
+};
+var fromItems = function (items) {
+  var cells = items.map(function (it) {
+    var src = it && it.cells && typeof it.cells === "object" ? it.cells : {};
+    var c = { id: String(it.id), rev: it.rev === undefined || it.rev === null ? null : String(it.rev) };
+    CELL_KEYS.forEach(function (k) { c[k] = src[k] === undefined ? null : src[k]; });
+    return c;
+  }).filter(function (c) { return c.id && c.target && c.lens && STATES.indexOf(c.state) >= 0; });
+  var lenses = [], owners = [], first = cells[0] || {};
+  cells.forEach(function (c) {
+    if (!lenses.some(function (l) { return l.key === c.lens; })) lenses.push({ key: c.lens, label: c.lens_label || c.lens });
+    if (c.owner && owners.indexOf(c.owner) < 0) owners.push(c.owner);
+  });
+  var withLink = cells.filter(function (c) { return c.discussion_title || c.outcome_title; })[0] || {};
+  return { scope: { name: first.scope_name || "", revision: first.scope_revision || "", pass: first.pass || "", next_pass: first.next_pass || "", updated: "" },
+    links: { discussion: withLink.discussion_title || "", outcome: withLink.outcome_title || "" }, lenses: lenses, owners: owners.sort(), today: nowIso().slice(0, 10), history: {}, cells: cells };
+};
+D = sampleData();
+state.sel = D.cells[0].id;
+
+var lensOf = function (k) { return D.lenses.filter(function (l) { return l.key === k; })[0] || { key: k, label: k }; };
+var targetsOf = function () { var out = []; D.cells.forEach(function (c) { if (!out.some(function (t) { return t.key === c.target; })) out.push({ key: c.target, team: c.team || "" }); }); return out; };
+var cellOf = function (id) { return D.cells.filter(function (c) { return c.id === id; })[0] || null; };
+var at = function (t, l) { return D.cells.filter(function (c) { return c.target === t && c.lens === l; })[0] || null; };
+/* Expired is never stored: a verified check whose receipt's ISO expiry is past. */
+var isoDay = function (s) { return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null; };
+var current = function (c) { var e = isoDay(c.expires); return !!(c.proof && e && e >= D.today); };
+var eff = function (c) { var e = isoDay(c.expires); return c.state === "Verified" && e && e < D.today ? "Expired" : c.state; };
+var required = function () { return D.cells.filter(function (c) { return c.state !== "N/A"; }); };
+var TABS = [["all", "All"], ["gaps", "Gaps"], ["pending", "Pending"], ["deferred", "Deferred"], ["verified", "Verified"]];
+var WORD = { Verified: "Verified", Gap: "No proof", Expired: "Expired", Pending: "Pending", Deferred: "Deferred", "N/A": "\u2014" };
+var inTab = function (c, t) {
+  var s = eff(c);
+  if (s === "N/A") return t === "all";
+  return t === "all" || (t === "gaps" && (s === "Gap" || s === "Expired")) || (t === "pending" && s === "Pending") || (t === "deferred" && s === "Deferred") || (t === "verified" && s === "Verified");
+};
+var count = function (t) { return required().filter(function (c) { return inTab(c, t); }).length; };
+var hit = function (c) {
+  var q = state.q.trim().toLowerCase();
+  return !q || [c.id, c.target, c.team, lensOf(c.lens).label, c.owner, c.proof].join(" ").toLowerCase().indexOf(q) >= 0;
+};
+var match = function (c) { return inTab(c, state.tab) && hit(c); };
+var sub = function (c) {
+  var s = eff(c);
+  if (s === "Verified" || s === "Pending") return day(c.observed);
+  if (s === "Expired") return "Lapsed " + day(c.expires);
+  if (s === "Deferred") return c.deferred_to ? "To " + String(c.deferred_to).replace(/^Release /, "") : "";
+  if (s === "Gap") return c.owner || "Unassigned";
+  return "";
+};
+var owners = function () { return (D.owners || []).slice(); };
+/** Verified of required, as the headline says it: over any of the cells. */
+var tally = function (cells) { var req = cells.filter(function (c) { return c.state !== "N/A"; }); return req.filter(function (c) { return eff(c) === "Verified"; }).length + "/" + req.length; };
+
+/* ---- the bound slots: paged reads, sticky live mode, one reload in flight and one queued ---- */
+var hasContract = function () { return !!(window.pill && pill.contract && typeof pill.contract.call === "function"); };
+var call = function (slot, op, input, opts) {
+  if (!hasContract()) return Promise.resolve({ ok: false, code: "unsupported" });
+  return Promise.resolve(opts ? pill.contract.call(slot, op, input, opts) : pill.contract.call(slot, op, input)).catch(function () { return { ok: false, code: "unavailable" }; });
+};
+var listAll = function (slot) {
+  var items = [], pages = 0;
+  var step = function (cursor) {
+    return call(slot, "list", cursor ? { limit: PAGE_MOST, cursor: cursor } : { limit: PAGE_MOST }).then(function (r) {
+      if (!r || !r.ok) return { ok: false, code: r && r.code, retryAfterMs: r && r.retryAfterMs };
+      var d = r.data || {};
+      items = items.concat(Array.isArray(d.items) ? d.items : []); pages++;
+      if (d.next && pages < PAGES_MOST) return step(d.next);
+      return { ok: true, items: items, partial: !!d.next };
+    });
+  };
+  return step(null);
+};
+var loading = false, again = false, seq = 0;
+var reload = function () {
+  if (loading) { again = true; return Promise.resolve(); }
+  loading = true;
+  var mine = ++seq;
+  var done = function () { loading = false; if (again) { again = false; reload(); } };
+  return Promise.all([listAll("coverage"), listAll("findings")]).then(function (got) {
+    if (mine !== seq) return;
+    var cov = got[0], fnd = got[1];
+    if (cov.ok && (cov.items.length || live)) {
+      var keep = state.sel;
+      D = fromItems(cov.items); live = true; partial = cov.partial;
+      state.sel = cellOf(keep) ? keep : (required()[0] || D.cells[0] || {}).id || null;
+    } else if (!cov.ok && cov.retryAfterMs) setTimeout(reload, Math.min(cov.retryAfterMs, 60000));
+    if (live && fnd.ok) {
+      var titles = {};
+      fnd.items.forEach(function (f) { if (f && f.id) titles[String(f.id)] = String(f.title || ""); });
+      D.cells.forEach(function (c) { if (c.finding_id && titles[c.finding_id]) c.finding_title = titles[c.finding_id]; });
+    }
+    redraw(); findLinks();
+  }).then(done, done);
+};
+var follow = function (slot) { try { if (pill.contract && typeof pill.contract.subscribe === "function") pill.contract.subscribe(slot, function () { reload(); }); } catch (e) {} };
+
+/* ---- writes: a bound row through its contract, keyed fresh per intent; the sample in the member's own store ---- */
+var log = function (c, title, detail) {
+  var l = state.log[c.id] = (state.log[c.id] || []).concat([{ id: "l" + freshKey().slice(0, 8), at: nowIso(), title: title, detail: detail || "" }]);
+  if (l.length > LOG_MOST) state.log[c.id] = l.slice(-LOG_MOST);
+};
+var saveSample = function () {
+  if (live) return;
+  var cells = {};
+  D.cells.forEach(function (c) { var o = {}; ["state", "owner", "proof", "observed", "expires", "deferred_to"].forEach(function (k) { o[k] = c[k] === undefined ? null : c[k]; }); cells[c.id] = o; });
+  var ids = Object.keys(state.log).slice(-50), logs = {};
+  ids.forEach(function (id) { logs[id] = state.log[id]; });
+  try { Promise.resolve(pill.store.set(STORE_KEY, { cells: cells, log: logs }, MEMBER)).catch(function () {}); } catch (e) {}
+};
+var cellsOf = function (c) { var o = {}; CELL_KEYS.forEach(function (k) { if (c[k] !== undefined && c[k] !== null) o[k] = c[k]; }); return o; };
+var pendingKey = {};
+var WHY = { denied: "Not changed", invalid: "Not saved: refused as invalid", rate_limited: "Busy: try again shortly", unavailable: "Not saved: source unavailable", unsupported: "Not saved: source is read only", confirmation_required: "Not saved: needs confirming" };
+var commit = function (c, change, title, detail) {
+  var label = c.target + " \u00b7 " + lensOf(c.lens).label;
+  if (!live) {
+    Object.keys(change).forEach(function (k) { c[k] = change[k]; });
+    log(c, title, detail); saveSample(); redraw(); pill.toast(label + " \u00b7 " + title);
+    return Promise.resolve(true);
+  }
+  // A patch merges: a cleared cell is sent as null (left out, it would stay).
+  var next = cellsOf(c); Object.keys(change).forEach(function (k) { next[k] = change[k]; });
+  var intent = JSON.stringify(next);
+  var p = pendingKey[c.id];
+  var key = p && p.intent === intent ? p.key : freshKey();
+  pendingKey[c.id] = { intent: intent, key: key };
+  return call("coverage", "patch", { id: c.id, cells: next }, { key: key, expectedRev: c.rev === null ? "0" : c.rev }).then(function (r) {
+    if (r && r.ok) {
+      delete pendingKey[c.id];
+      Object.keys(change).forEach(function (k) { c[k] = change[k]; });
+      if (r.rev !== null && r.rev !== undefined) c.rev = String(r.rev);
+      log(c, title, detail); redraw(); pill.toast(label + " \u00b7 " + title);
+      return true;
+    }
+    var code = r && r.code;
+    if (code === "unknown_outcome") { pill.toast("May have saved \u00b7 reloading"); reload(); return false; }
+    delete pendingKey[c.id];
+    if (code === "conflict") { pill.toast("Changed elsewhere \u00b7 reloaded"); reload(); return false; }
+    pill.toast(WHY[code] || "Not saved");
+    return false;
+  });
+};
+
+/* ---- summary strip and the lapse waiting ---- */
+var kpis = document.getElementById("cv-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  var req = required().length;
+  [["verified", count("verified"), "Verified", req], ["gaps", count("gaps"), "Gaps"], ["pending", count("pending"), "Pending"], ["deferred", count("deferred"), "Deferred"]].forEach(function (k) {
+    var b = el("button", "cv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])));
+    if (k[3] !== undefined) b.append(el("span", "cv-of", "/ " + k[3]));
+    b.append(el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(state.tab === k[0] ? "all" : k[0]); });
+    kpis.append(b);
+  });
+  var s = D.scope;
+  var scope = document.getElementById("cv-scope"); scope.textContent = ""; scope.append(parts("cv-said", [s.name, s.revision, s.updated ? "As of " + when(s.updated) : ""]));
+  document.getElementById("cv-mode").textContent = !live ? "Sample" : partial ? "Partial \u00b7 first " + PAGE_MOST * PAGES_MOST : "";
+};
+var attn = document.getElementById("cv-attn");
+var drawAttn = function () {
+  var c = D.cells.filter(function (x) { return eff(x) === "Expired"; })[0] || D.cells.filter(function (x) { return eff(x) === "Gap"; })[0];
+  attn.textContent = "";
+  if (!c) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var st = eff(c), say = el("span", "cv-attn-say"); say.setAttribute("role", "status");
+  var k = el("span", "cv-attn-k", WORD[st]); k.setAttribute("data-state", st);
+  say.append(k, el("span", "cv-attn-id", c.id), parts("cv-attn-w", [c.target, lensOf(c.lens).label, st === "Expired" ? "Lapsed " + day(c.expires) : c.owner || "Unassigned"]));
+  var acts = el("span", "cv-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select(c.id, true); }), button("Discuss", "soft", function () { discuss(c); }, "message"));
+  attn.append(say, acts);
+};
+
+/* ---- the matrix (or, narrow, the grouped list) ---- */
+var body = document.getElementById("cv-body");
+var listEl = document.getElementById("cv-list");
+var asList = function () { return (listEl.clientWidth || innerWidth) < 560; };
+var targets = function () { return targetsOf().filter(function (t) { return D.cells.some(function (c) { return c.target === t.key && match(c); }); }); };
+var cellNode = function (c, row) {
+  var s = eff(c);
+  var b = el(row ? "li" : "button", row ? "cv-row" : "cv-cell");
+  if (row) b.setAttribute("role", "option"); else b.type = "button";
+  b.setAttribute("data-id", c.id); b.setAttribute("data-state", s);
+  b.setAttribute(row ? "aria-selected" : "aria-pressed", String(c.id === state.sel));
+  if (s === "N/A") { b.setAttribute("aria-disabled", "true"); b.tabIndex = -1; return b; }
+  if (row) b.tabIndex = c.id === state.sel ? 0 : -1;
+  b.addEventListener("click", function () { select(c.id, true); });
+  if (row) b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(c.id, true); } });
+  return b;
+};
+var drawBody = function () {
+  var was = state.sel;
+  body.textContent = "";
+  var ts = targets();
+  var visible = D.cells.filter(function (c) { return match(c) && c.state !== "N/A"; });
+  if (!D.cells.length) { body.append(el("p", "cv-none", live ? "No checks in this scope yet" : "No checks")); }
+  else if (!ts.length || !visible.length) body.append(el("p", "cv-none", "No checks match"));
+  if (visible.length && !visible.some(function (c) { return c.id === state.sel; }) && !narrow()) state.sel = visible[0].id;
+  if (!visible.length) { if (state.sel !== was) drawInsp(); return; }
+  listEl.setAttribute("data-mode", asList() ? "list" : "matrix");
+  if (asList()) {
+    var groups = el("div", "cv-groups");
+    var roving = visible.some(function (c) { return c.id === state.sel; }) ? state.sel : visible[0].id;
+    ts.forEach(function (t) {
+      var cells = D.cells.filter(function (c) { return c.target === t.key && match(c) && c.state !== "N/A"; });
+      if (!cells.length) return;
+      var all = D.cells.filter(function (c) { return c.target === t.key && c.state !== "N/A"; });
+      var g = el("section", "cv-g");
+      var h = el("div", "cv-g-h"); h.append(el("span", "cv-tn", t.key), el("span", "cv-g-n", tally(all) + " verified"));
+      var ul = el("ul", "cv-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", t.key + " checks");
+      cells.forEach(function (c) {
+        var b = cellNode(c, true); b.tabIndex = c.id === roving ? 0 : -1;
+        var l = el("span", "cv-rl"); l.append(el("span", "cv-rn", lensOf(c.lens).label), parts("cv-s", eff(c) === "Gap" ? [sub(c)] : [c.owner, sub(c)]));
+        var tk = el("span", "cv-tok", WORD[eff(c)]); tk.setAttribute("data-state", eff(c));
+        b.append(l, tk, el("span", "cv-chev", "\u203a")); b.setAttribute("aria-label", t.key + ", " + lensOf(c.lens).label + ", " + WORD[eff(c)]);
+        ul.append(b);
+      });
+      g.append(h, ul); groups.append(g);
+    });
+    body.append(groups);
+  } else {
+    var wrap = el("div", "cv-mxw");
+    var table = el("table", "cv-mx"); table.setAttribute("aria-label", "Coverage by target and check"); table.style.setProperty("--cv-cols", String(D.lenses.length));
+    if (state.tab !== "all" || state.q.trim()) table.setAttribute("data-filtered", "");
+    var hr = el("tr"); var corner = el("th", null, "Target"); corner.scope = "col"; hr.append(corner);
+    D.lenses.forEach(function (l) { var th = el("th", null, l.label); th.scope = "col"; hr.append(th); });
+    var total = el("th", "cv-n", "Verified"); total.scope = "col"; hr.append(total);
+    // Each row and column says its own verified of required; they foot to the headline's.
+    var foot = function (cells) { var td = el("td"); td.append(el("span", "u-num", tally(cells))); return td; };
+    var thead = el("thead"); thead.append(hr);
+    var tb = el("tbody");
+    ts.forEach(function (t) {
+      var tr = el("tr"); var th = el("th"); th.scope = "row";
+      var tt = el("span", "cv-t"); tt.append(el("span", "cv-tn", t.key)); if (t.team) tt.append(el("span", "cv-team", t.team)); th.append(tt); tr.append(th);
+      D.lenses.forEach(function (l) {
+        var td = el("td"); var c = at(t.key, l.key);
+        if (c) {
+          var b = cellNode(c, false), s = eff(c);
+          if (!match(c) && s !== "N/A") b.setAttribute("data-dim", "");
+          b.setAttribute("aria-label", s === "N/A" ? "Not applicable" + (c.reason ? ": " + c.reason : "") : t.key + ", " + l.label + ", " + WORD[s]);
+          b.append(el("span", "cv-w", WORD[s]), el("span", "cv-s", sub(c)));
+          td.append(b);
+        }
+        tr.append(td);
+      });
+      var sum = foot(D.cells.filter(function (c) { return c.target === t.key; })); sum.className = "cv-n"; tr.append(sum);
+      tb.append(tr);
+    });
+    var inRows = D.cells.filter(function (c) { return ts.some(function (t) { return t.key === c.target; }); });
+    var fr = el("tr"); var fh = el("th", null, "Verified"); fh.scope = "row"; fr.append(fh);
+    D.lenses.forEach(function (l) { fr.append(foot(inRows.filter(function (c) { return c.lens === l.key; }))); });
+    var all1 = foot(inRows); all1.className = "cv-n"; fr.append(all1);
+    var tf = el("tfoot"); tf.append(fr);
+    table.append(thead, tb, tf); wrap.append(table); body.append(wrap);
+  }
+  if (state.sel !== was) drawInsp();
+};
+var cellButtons = function () { return Array.prototype.slice.call(body.querySelectorAll("[data-id]")).filter(function (b) { return b.getAttribute("data-state") !== "N/A"; }); };
+body.addEventListener("keydown", function (e) {
+  var all = cellButtons(); if (!all.length) return;
+  var i = all.indexOf(document.activeElement); if (i < 0) return;
+  var to = null;
+  if (e.key === "ArrowRight" || (asList() && e.key === "ArrowDown")) to = all[i + 1];
+  else if (e.key === "ArrowLeft" || (asList() && e.key === "ArrowUp")) to = all[i - 1];
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    var me = cellOf(all[i].getAttribute("data-id")); var li = D.lenses.findIndex(function (l) { return l.key === me.lens; });
+    var rows = targets().map(function (t) { return t.key; }); var ri = rows.indexOf(me.target) + (e.key === "ArrowDown" ? 1 : -1);
+    while (ri >= 0 && ri < rows.length && !to) { var c = at(rows[ri], D.lenses[li].key); if (c && c.state !== "N/A") to = body.querySelector('[data-id="' + esc(c.id) + '"]'); ri += e.key === "ArrowDown" ? 1 : -1; }
+  }
+  if (to) { e.preventDefault(); select(to.getAttribute("data-id"), false); var now = body.querySelector('[data-id="' + esc(state.sel) + '"]'); if (now) now.focus(); }
+});
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("cv-insp");
+var factsOf = function (c) {
+  var s = eff(c);
+  return [["Target", c.target], ["Check", lensOf(c.lens).label], ["Pass", s === "Deferred" ? c.deferred_to : D.scope.pass], ["State", s === "N/A" ? "Not applicable" : WORD[s]], ["Owner", c.owner || "Unassigned"], ["Proof", c.proof || "None"], ["Observed", c.observed], ["Expires", c.expires]]
+    .filter(function (f) { return f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; });
+};
+/** The brief Pill's New discussion opens with: every field held to the bridge's caps, no empty fact. */
+var briefOf = function (c) {
+  var check = lensOf(c.lens).label, s = eff(c), sc = D.scope;
+  var pass = sc.pass ? " for " + sc.pass : "";
+  var what = "";
+  if (s === "Expired") what = "Its proof " + c.proof + " lapsed on " + c.expires + ". Say what fresh evidence counts and who produces it" + (sc.pass ? " before " + sc.pass : "") + ".";
+  else if (s === "Gap") what = "There is no proof yet. Say what evidence would count" + (c.finding_id ? ", how it relates to " + c.finding_id : "") + (sc.next_pass ? ", and whether to close it now or defer it to " + sc.next_pass : "") + ".";
+  else if (s === "Pending") what = "Proof " + c.proof + " is waiting for verification. Check it against the scope and say whether to accept it.";
+  else if (s === "Deferred") what = "It was deferred" + (c.deferred_to ? " to " + c.deferred_to : "") + ". Check that the deferral still holds.";
+  else if (s === "Verified") what = "It is verified by " + c.proof + (c.expires ? " until " + c.expires : "") + ". Note anything that would make it lapse early.";
+  var facts = factsOf(c);
+  var scope = [sc.name, sc.revision].filter(Boolean).join(" \u00b7 ");
+  if (scope) facts.push(["Scope", scope]);
+  if (c.finding_id) facts.push(["Finding", [c.finding_id, c.finding_title].filter(Boolean).join(" \u00b7 ")]);
+  var brief = {
+    title: clip(c.target + " \u00b7 " + check, DISCUSS.title),
+    subject: clip(c.id + " \u00b7 " + c.target + " \u00b7 " + check, DISCUSS.subject),
+    kind: clip("Coverage check", DISCUSS.kind),
+    facts: facts.slice(0, DISCUSS.facts).map(function (f) { return [clip(f[0], DISCUSS.fact), clip(f[1], DISCUSS.fact)]; }),
+    instruction: clipText("Help me with the " + check + " check on " + c.target + pass + ". " + what, DISCUSS.instruction),
+    prompt: clip("Anything to add about " + c.id + "?", DISCUSS.prompt),
+  };
+  return brief;
+};
+var discuss = function (c) {
+  try { Promise.resolve(pill.discuss(briefOf(c))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) { pill.toast("A discussion could not open from here"); }
+};
+var assign = function (c) {
+  var list = owners();
+  if (!list.length) { pill.toast("No owners known yet"); return; }
+  Promise.resolve(pill.select({ title: clip("Assign " + c.target + " \u00b7 " + lensOf(c.lens).label, 80), options: list.map(function (o) { return { id: o, label: o }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    if (!who || who === c.owner) return;
+    commit(c, { owner: who }, "Assigned to " + who, c.owner ? "From " + c.owner : "");
+  }).catch(function () {});
+};
+var dispose = function (c, to) {
+  var check = lensOf(c.lens).label, sc = D.scope;
+  if (to === "accept") {
+    if (!current(c)) { pill.toast("No current receipt to accept"); return; }
+    return Promise.resolve(pill.confirm({ title: "Accept " + c.proof + "?", body: c.target + " \u00b7 " + check + " counts as verified until " + c.expires + ".", confirm: "Accept proof" })).then(function (ok) { if (ok) commit(c, { state: "Verified" }, "Proof accepted", c.proof); }).catch(function () {});
+  }
+  if (to === "reject") return commit(c, { state: "Gap", proof: null, observed: null, expires: null }, "Proof rejected", c.proof || "");
+  if (to === "defer") {
+    if (!sc.next_pass) return;
+    return Promise.resolve(pill.confirm({ title: "Defer to " + sc.next_pass + "?", body: c.target + " \u00b7 " + check + " leaves this pass and stays listed as deferred.", confirm: "Defer" })).then(function (ok) { if (ok) commit(c, { state: "Deferred", deferred_to: sc.next_pass }, "Deferred to " + sc.next_pass); }).catch(function () {});
+  }
+  if (to === "reopen") { var back = current(c) ? "Pending" : "Gap"; return commit(c, { state: back, deferred_to: null }, "Reopened as " + WORD[back].toLowerCase()); }
+};
+var openTask = function (c) { if (c.task_ref) Promise.resolve(pill.open({ kind: "task", id: c.task_ref })).catch(function () {}); };
+var stateMenu = function (c) {
+  var s = eff(c), items = [];
+  if (s === "Pending") items.push({ id: "accept", label: "Accept proof", disabled: !current(c) }, { id: "reject", label: "Reject proof" });
+  if (D.scope.next_pass && s !== "Deferred") items.push({ id: "defer", label: "Defer to " + D.scope.next_pass });
+  if (s === "Deferred" || s === "Verified") items.push({ id: "reopen", label: "Reopen" });
+  if (c.task_ref) items.push({ id: "task", label: "Open task" });
+  if (!items.length) { pill.toast("Close it through its task or a discussion"); return; }
+  Promise.resolve(pill.menu(items)).then(function (id) { if (id === "task") openTask(c); else if (id) dispose(c, id); }).catch(function () {});
+};
+var exportCsv = function (cells, name) {
+  var head = ["ID", "Target", "Team", "Check", "State", "Owner", "Proof", "Observed", "Expires", "Deferred to"];
+  var rows = cells.map(function (c) { return [c.id, c.target, c.team || "", lensOf(c.lens).label, eff(c), c.owner || "", c.proof || "", c.observed || "", c.expires || "", c.deferred_to || ""]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (c) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export this check" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write([c.id, c.target, lensOf(c.lens).label, WORD[eff(c)], c.owner || "Unassigned", c.proof || "no proof"].join(" \u00b7 "))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([c], c.id.toLowerCase() + ".csv");
+  }).catch(function () {});
+};
+var historyOf = function (c) {
+  var base = (D.history[c.id] || []).slice();
+  if (!base.length && c.observed && c.proof) base.push({ id: "i1", at: c.observed, title: eff(c) === "Pending" ? "Receipt " + c.proof + " submitted" : "Receipt " + c.proof + " verified", detail: c.expires ? "Valid until " + day(c.expires) : "" });
+  return base.concat(state.log[c.id] || []).map(function (h) { return { id: h.id, at: when(h.at), title: h.title, detail: h.detail }; });
+};
+/* The one thing to decide on a check: what is wrong, since when, the receipt in question, its calm actions. */
+var callout = function (c) {
+  var s = eff(c), sc = D.scope;
+  var heads = { Expired: ["Proof expired", daysSince(c.expires)], Gap: ["No proof yet", ""], Pending: ["Waiting for verification", c.observed ? "Submitted " + day(c.observed) : ""], Deferred: ["Deferred" + (c.deferred_to ? " to " + c.deferred_to : ""), ""] };
+  if (!heads[s]) return null;
+  var box = el("div", "cv-call"); box.setAttribute("data-state", s);
+  var head = el("div", "cv-call-h"); head.append(el("span", null, heads[s][0])); if (heads[s][1]) head.append(el("span", "cv-lab", heads[s][1]));
+  box.append(head);
+  if (receiptInCall(c)) {
+    var kv = el("dl", "cv-kv"), span = [day(c.observed), day(c.expires)].filter(Boolean).join(" \u2192 ");
+    kv.append(el("dt", null, "Receipt"), el("dd", "u-mono", c.proof));
+    if (span) kv.append(el("dt", null, "Valid"), el("dd", null, span));
+    box.append(kv);
+  }
+  var a = el("div", "cv-call-a");
+  if (s === "Pending") { if (current(c)) a.append(button("Accept proof", "soft", function () { dispose(c, "accept"); })); a.append(button("Reject proof", "soft", function () { dispose(c, "reject"); })); }
+  if ((s === "Expired" || s === "Gap") && c.task_ref) a.append(button("Open task", "soft", function () { openTask(c); }));
+  if ((s === "Expired" || s === "Gap") && sc.next_pass) a.append(button("Defer to " + String(sc.next_pass).replace(/^Release /, ""), "soft", function () { dispose(c, "defer"); }));
+  if (s === "Deferred") a.append(button("Reopen", "soft", function () { dispose(c, "reopen"); }));
+  if (a.children.length) box.append(a);
+  var sec = el("section", "u-insp-sec"); sec.append(box);
+  return sec;
+};
+var receiptInCall = function (c) { var s = eff(c); return !!c.proof && (s === "Expired" || s === "Pending"); };
+/** What the inspector's ledger says: never again what its title or its callout already did. */
+var detailsOf = function (c) {
+  var s = eff(c), list = [["State", WORD[s]], ["Owner", c.owner || "Unassigned"], ["Pass", s === "Deferred" ? c.deferred_to : D.scope.pass], ["Attempt", c.attempt]];
+  if (!receiptInCall(c)) list.push(["Receipt", c.proof, true], ["Observed", day(c.observed)], ["Expires", day(c.expires)]);
+  return list.filter(function (f) { return f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; });
+};
+/* ---- Linked in Pill: the discussion and outcome found by title (no id baked in), the task by its reference ---- */
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+/* Read as `record.rows`, each row's id and title alone, page by page (a View's read is answered in pages of a few
+   kilobytes: whole rows would cut a long list short before the one it looks for). */
+var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+var rowsIn = function (a) { var inner = a && a.read === true && "answer" in a ? a.answer : a; return { rows: Array.isArray(inner) ? inner : (inner && (inner.rows || inner.items)) || [], next: inner && inner.next_cursor }; };
+var findByTitle = function (collection, title) {
+  if (!title || !window.pill || typeof pill.call !== "function") return Promise.resolve(null);
+  var t = String(title).toLowerCase();
+  var page = function (cursor, left) {
+    var args = { collection: collection, fields: ["id", "title"], limit: PAGE_MOST }; if (cursor) args.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", args)).then(function (a) {
+      var got = rowsIn(a);
+      var hit = got.rows.filter(function (r) { return r && titled(r).toLowerCase() === t; })[0];
+      if (hit) return hit;
+      return got.next && left > 0 ? page(got.next, left - 1) : null;
+    });
+  };
+  return page(null, 20).catch(function () { return null; });
+};
+var linkSeq = 0, linkKey = null;
+var findLinks = function () {
+  var want = D.links || {}, key = (want.discussion || "") + "\n" + (want.outcome || "");
+  if (key === linkKey) return;
+  linkKey = key;
+  var mine = ++linkSeq;
+  Promise.all([findByTitle("threads", want.discussion), findByTitle("outcomes", want.outcome)]).then(function (got) {
+    if (mine !== linkSeq) return;
+    LINKS = { thread: got[0] ? String(got[0].id) : null, threadTitle: got[0] ? titled(got[0]) : "", outcome: got[1] ? String(got[1].id) : null, outcomeTitle: got[1] ? titled(got[1]) : "" };
+    drawInsp();
+  });
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var c = cellOf(state.sel);
+  if (!c || c.state === "N/A") { insp.append(el("p", "cv-none", "Pick a check")); return; }
+  var check = lensOf(c.lens).label, s = eff(c);
+  var bar = el("div", "cv-pbar");
+  var more1 = button("\u22ef", "quiet", function () { moreMenu(c); }); more1.setAttribute("aria-label", "More for " + c.id);
+  bar.append(button("\u2039 All checks", "quiet", function () { back(); }), el("span", "cv-pid", c.id), more1);
+  var head = el("header", "u-insp-head");
+  var meta = el("div", "u-insp-meta");
+  [c.id, D.scope.revision, s === "Deferred" ? c.deferred_to : D.scope.pass].filter(Boolean).forEach(function (t) { meta.append(el("span", null, t)); });
+  var more = button("\u22ef", "quiet cv-more", function () { moreMenu(c); }); more.setAttribute("aria-label", "More for " + c.id);
+  meta.append(more);
+  var h = el("h2", "u-insp-title", c.target + " "); h.append(el("span", "cv-check", check));
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(c); }, "message"), button("Assign", "quiet", function () { assign(c); }, "users"), button("Disposition \u25be", "quiet", function () { stateMenu(c); }));
+  head.append(meta, h, acts);
+  insp.append(bar, head);
+  var call1 = callout(c); if (call1) insp.append(call1);
+  var fs = el("section", "u-insp-sec"); var fh = el("div", "u-insp-sec-h"); fh.append(el("span", "u-insp-lab", "Details")); fs.append(fh);
+  var facts = el("dl", "u-insp-kv");
+  detailsOf(c).forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", f[2] ? "u-mono" : null, f[1])); facts.append(w); });
+  fs.append(facts); insp.append(fs);
+  var rows = el("div", "u-insp-links");
+  var link = function (k, v, s2, target) {
+    var r = el(target ? "button" : "div", "u-insp-link");
+    if (target) { r.type = "button"; r.addEventListener("click", function () { Promise.resolve(pill.open(target)).catch(function () {}); }); }
+    r.append(el("span", null, k), el("span", null, v), el("span", null, target ? (s2 ? s2 + " " : "") + "\u203a" : s2 || ""));
+    rows.append(r);
+  };
+  if (LINKS.thread) link("Discussion", LINKS.threadTitle, "", { kind: "thread", id: LINKS.thread });
+  if (LINKS.outcome) link("Outcome", LINKS.outcomeTitle, "", { kind: "outcome", id: LINKS.outcome });
+  if (c.task_title || c.task_ref) link("Task", c.task_title || "Task", c.task_state || "", c.task_ref ? { kind: "task", id: c.task_ref } : null);
+  if (c.finding_id) link("Finding", c.finding_title || c.finding_id, c.finding_id, null);
+  if (rows.children.length) {
+    var ls = el("section", "u-insp-sec"); var lh = el("div", "u-insp-sec-h"); lh.append(el("span", "u-insp-lab", "Linked in Pill")); ls.append(lh, rows); insp.append(ls);
+  }
+  var events = historyOf(c);
+  if (events.length) {
+    var hs = el("section", "u-insp-sec"); var hh = el("div", "u-insp-sec-h"); hh.append(el("span", "u-insp-lab", "History")); hs.append(hh);
+    var tl = el("div"); hs.append(tl); insp.append(hs);
+    pill.ui.timeline(tl, { label: "History of " + c.id, events: events });
+  }
+  var foot = el("div", "u-actionbar cv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(c); }, "message"), button("Assign", "quiet", function () { assign(c); }), button("Disposition \u25be", "quiet", function () { stateMenu(c); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("cv");
+var split = pill.ui.splitPane(document.getElementById("cv-split"), { label: "Coverage matrix", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 820, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("cv-split").hasAttribute("data-stack"); };
+// A stacked detail is never shorter than its frame: its actions sit at the foot of the screen, not under a short check.
+var FOOT_PAD = 8;
+var markNarrow = function () { var on = narrow(); if (on) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); insp.style.minHeight = on ? innerHeight - FOOT_PAD + "px" : ""; };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); drawBody(); var s = body.querySelector('[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); if (s.scrollIntoView) s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  state.sel = id;
+  Array.prototype.slice.call(body.querySelectorAll("[data-id]")).forEach(function (b) {
+    var on = b.getAttribute("data-id") === id;
+    b.setAttribute(b.tagName === "LI" ? "aria-selected" : "aria-pressed", String(on));
+    if (b.tagName === "LI") b.tabIndex = on ? 0 : -1;
+  });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.filterBar(document.getElementById("cv-filter"), {
+  label: "Coverage", placeholder: "Search target, check, owner", shortcut: "/", tabs: tabs(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); }
+});
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); };
+document.getElementById("cv-csv").addEventListener("click", function () { exportCsv(D.cells.filter(function (c) { return match(c) && c.state !== "N/A"; }), "coverage.csv"); });
+var redraw = function () { bar.update({ tabs: tabs() }); markNarrow(); drawKpis(); drawAttn(); drawBody(); drawInsp(); split.update({}); };
+var lastList = null;
+addEventListener("resize", function () { markNarrow(); var l = asList(); if (l !== lastList) { lastList = l; drawBody(); } });
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "d") { var c = cellOf(state.sel); if (c && c.state !== "N/A") { e.preventDefault(); discuss(c); } }
+});
+var restore = function () {
+  return Promise.resolve(pill.store.get(STORE_KEY, MEMBER)).then(function (got) {
+    var v = got && got.value; if (!v || live) return;
+    D.cells.forEach(function (c) { var s = v.cells && v.cells[c.id]; if (!s) return; ["state", "owner", "proof", "observed", "expires", "deferred_to"].forEach(function (k) { if (k in s) c[k] = s[k]; }); });
+    state.log = v.log || {};
+    redraw();
+  }).catch(function () {});
+};
+// The sample is drawn at once and said ready; a bound slot's rows replace it whenever they come, and stay.
+redraw(); lastList = asList(); pill.ready();
+restore();
+findLinks();
+follow("coverage"); follow("findings");
+reload();
+})();
+</script>
+</main>

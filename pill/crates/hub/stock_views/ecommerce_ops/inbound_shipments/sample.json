@@ -1,0 +1,493 @@
+{
+  "as_of": "2026-12-21T09:00:00Z",
+  "links": {
+    "discussion": "Supplier receiving check-in",
+    "outcome": "Inbound reconciled weekly"
+  },
+  "slots": {
+    "lines": [
+      {
+        "id": "po-1042-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1042/1",
+          "po": "PO-1042",
+          "supplier": "Kiln & Co",
+          "sku": "PO-MATTE",
+          "name": "Ceramic pour-over, matte",
+          "unit": "ea",
+          "ordered": 100,
+          "site": "Leeds",
+          "eta": "2026-12-18",
+          "buyer": "N. Haddad"
+        }
+      },
+      {
+        "id": "po-1042-2",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1042/2",
+          "po": "PO-1042",
+          "supplier": "Kiln & Co",
+          "sku": "FP-100",
+          "name": "Filter papers, 100 pack",
+          "unit": "pack",
+          "ordered": 240,
+          "site": "Leeds",
+          "eta": "2026-12-15",
+          "buyer": "N. Haddad"
+        }
+      },
+      {
+        "id": "po-1048-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1048/1",
+          "po": "PO-1048",
+          "supplier": "Ferro Tools",
+          "sku": "GR-HAND",
+          "name": "Hand burr grinder",
+          "unit": "ea",
+          "ordered": 60,
+          "site": "Leeds",
+          "eta": "2026-12-12",
+          "buyer": "T. Brandt"
+        }
+      },
+      {
+        "id": "po-1049-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1049/1",
+          "po": "PO-1049",
+          "supplier": "Tidewater Goods",
+          "sku": "TT-350",
+          "name": "Travel tumbler 350 ml",
+          "unit": "ea",
+          "ordered": 200,
+          "site": "Reno",
+          "eta": "2026-12-23",
+          "buyer": "T. Brandt"
+        }
+      },
+      {
+        "id": "po-1051-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1051/1",
+          "po": "PO-1051",
+          "supplier": "Northlight Glass",
+          "sku": "CF-600",
+          "name": "Glass carafe 600 ml",
+          "unit": "ea",
+          "ordered": 144,
+          "site": "Reno",
+          "eta": "2026-12-27",
+          "buyer": "N. Haddad"
+        }
+      },
+      {
+        "id": "po-1051-2",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1051/2",
+          "po": "PO-1051",
+          "supplier": "Northlight Glass",
+          "sku": "CF-1000",
+          "name": "Glass carafe 1 l",
+          "unit": "ea",
+          "ordered": 96,
+          "site": "Reno",
+          "eta": "2026-12-20",
+          "buyer": "N. Haddad"
+        }
+      },
+      {
+        "id": "po-1053-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1053/1",
+          "po": "PO-1053",
+          "supplier": "Ferro Tools",
+          "sku": "SC-01",
+          "name": "Brew scale 0.1 g",
+          "unit": "ea",
+          "ordered": 50,
+          "site": "Reno",
+          "eta": "2026-12-19",
+          "buyer": "T. Brandt"
+        }
+      },
+      {
+        "id": "po-1055-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_line",
+          "line": "PO-1055/1",
+          "po": "PO-1055",
+          "supplier": "Kiln & Co",
+          "sku": "KT-090",
+          "name": "Gooseneck kettle 0.9 l",
+          "unit": "ea",
+          "ordered": 80,
+          "site": "Leeds",
+          "eta": "2027-01-06",
+          "buyer": "N. Haddad"
+        }
+      },
+      {
+        "id": "sh-881",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-881",
+          "line": "PO-1042/1",
+          "qty": 60,
+          "site": "Leeds",
+          "eta": "2026-12-16",
+          "carrier": "DHL Freight",
+          "shipped_on": "2026-12-09",
+          "customs": "cleared",
+          "customs_on": "2026-12-14"
+        }
+      },
+      {
+        "id": "sh-889",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-889",
+          "line": "PO-1042/1",
+          "qty": 40,
+          "site": "Leeds",
+          "eta": "2026-12-19",
+          "carrier": "DHL Freight",
+          "shipped_on": "2026-12-12",
+          "customs": "held",
+          "customs_on": "2026-12-18"
+        }
+      },
+      {
+        "id": "sh-882",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-882",
+          "line": "PO-1042/2",
+          "qty": 240,
+          "site": "Leeds",
+          "eta": "2026-12-15",
+          "carrier": "DHL Freight",
+          "shipped_on": "2026-12-08",
+          "customs": "cleared",
+          "customs_on": "2026-12-12"
+        }
+      },
+      {
+        "id": "sh-871",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-871",
+          "line": "PO-1048/1",
+          "qty": 60,
+          "site": "Leeds",
+          "eta": "2026-12-12",
+          "carrier": "Maersk LCL",
+          "shipped_on": "2026-11-10",
+          "customs": "cleared",
+          "customs_on": "2026-12-10"
+        }
+      },
+      {
+        "id": "sh-895",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-895",
+          "line": "PO-1049/1",
+          "qty": 120,
+          "site": "Reno",
+          "eta": "2026-12-18",
+          "carrier": "Estes",
+          "shipped_on": "2026-12-14"
+        }
+      },
+      {
+        "id": "sh-896",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-896",
+          "line": "PO-1049/1",
+          "qty": 80,
+          "site": "Reno",
+          "eta": "2026-12-23",
+          "carrier": "Estes",
+          "shipped_on": "2026-12-19"
+        }
+      },
+      {
+        "id": "sh-902",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-902",
+          "line": "PO-1051/1",
+          "qty": 144,
+          "site": "Reno",
+          "eta": "2026-12-27",
+          "carrier": "Old Dominion",
+          "shipped_on": "2026-12-20"
+        }
+      },
+      {
+        "id": "sh-903",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-903",
+          "line": "PO-1051/2",
+          "qty": 48,
+          "site": "Reno",
+          "eta": "2026-12-17",
+          "carrier": "Old Dominion",
+          "shipped_on": "2026-12-13"
+        }
+      },
+      {
+        "id": "sh-904",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-904",
+          "line": "PO-1051/2",
+          "qty": 48,
+          "site": "Leeds",
+          "eta": "2026-12-29",
+          "carrier": "DHL Freight",
+          "shipped_on": "2026-12-18",
+          "customs": "pending"
+        }
+      },
+      {
+        "id": "sh-898",
+        "rev": "r1",
+        "cells": {
+          "row": "po_shipment",
+          "shipment": "SH-898",
+          "line": "PO-1053/1",
+          "qty": 50,
+          "site": "Reno",
+          "eta": "2026-12-19",
+          "carrier": "Estes",
+          "shipped_on": "2026-12-15"
+        }
+      },
+      {
+        "id": "gr-5521-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5521",
+          "shipment": "SH-881",
+          "line": "PO-1042/1",
+          "qty": 60,
+          "unit": "ea",
+          "site": "Leeds",
+          "at": "2026-12-17T10:12:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5522-2",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5522",
+          "shipment": "SH-882",
+          "line": "PO-1042/2",
+          "qty": 120,
+          "unit": "pack",
+          "site": "Leeds",
+          "at": "2026-12-15T14:30:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5530-3",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5530",
+          "shipment": "SH-882",
+          "line": "PO-1042/2",
+          "qty": 120,
+          "unit": "pack",
+          "site": "Leeds",
+          "at": "2026-12-16T09:05:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5501-4",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5501",
+          "shipment": "SH-871",
+          "line": "PO-1048/1",
+          "qty": 44,
+          "unit": "ea",
+          "site": "Leeds",
+          "at": "2026-12-13T11:48:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5501-5",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5501",
+          "shipment": "SH-871",
+          "line": "PO-1048/1",
+          "qty": 44,
+          "unit": "ea",
+          "site": "Leeds",
+          "at": "2026-12-13T11:48:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5533-6",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5533",
+          "shipment": "SH-895",
+          "line": "PO-1049/1",
+          "qty": 120,
+          "unit": "ea",
+          "site": "Reno",
+          "at": "2026-12-18T16:20:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5540-7",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5540",
+          "shipment": "SH-903",
+          "line": "PO-1051/2",
+          "qty": 50,
+          "unit": "ea",
+          "site": "Reno",
+          "at": "2026-12-18T08:55:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5544-8",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5544",
+          "shipment": "SH-898",
+          "line": "PO-1053/1",
+          "qty": 5,
+          "unit": "case of 10",
+          "site": "Reno",
+          "at": "2026-12-19T13:10:00Z",
+          "sku": null
+        }
+      },
+      {
+        "id": "gr-5550-9",
+        "rev": "r1",
+        "cells": {
+          "row": "po_receipt",
+          "receipt": "GR-5550",
+          "shipment": null,
+          "line": null,
+          "qty": 24,
+          "unit": "ea",
+          "site": "Leeds",
+          "at": "2026-12-20T15:40:00Z",
+          "sku": "MUG-350"
+        }
+      },
+      {
+        "id": "l-fu-1042-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_followup",
+          "followup": "FU-1042-1",
+          "ref": "PO-1042/1"
+        }
+      },
+      {
+        "id": "l-fu-1048-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_followup",
+          "followup": "FU-1048-1",
+          "ref": "PO-1048/1"
+        }
+      },
+      {
+        "id": "l-fu-1053-1",
+        "rev": "r1",
+        "cells": {
+          "row": "po_followup",
+          "followup": "FU-1053-1",
+          "ref": "PO-1053/1"
+        }
+      },
+      {
+        "id": "l-fu-5550",
+        "rev": "r1",
+        "cells": {
+          "row": "po_followup",
+          "followup": "FU-5550",
+          "ref": "GR-5550"
+        }
+      }
+    ],
+    "followups": [
+      {
+        "id": "FU-1042-1",
+        "rev": "r1",
+        "title": "Chase 40 open units on SH-889",
+        "state": "in_progress"
+      },
+      {
+        "id": "FU-1048-1",
+        "rev": "r1",
+        "title": "Ask Ferro Tools about 16 short",
+        "state": "open"
+      },
+      {
+        "id": "FU-1053-1",
+        "rev": "r1",
+        "title": "Confirm case pack for SC-01",
+        "state": "blocked"
+      },
+      {
+        "id": "FU-5550",
+        "rev": "r1",
+        "title": "Match 24 mugs received without a PO",
+        "state": "open"
+      }
+    ]
+  }
+}

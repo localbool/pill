@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>pill.dev</title>
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32x32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/favicon-16x16.png" sizes="16x16" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#121311" />
+    <link rel="preload" href="/fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- Declared here, not in the bundle's stylesheet: Chrome keeps a stylesheet parsed across a reload, with the font
+         it fetched, so a face declared there never asks the new page's preload for it and Chrome warns it went unused. -->
+    <style>@font-face{font-family:"Instrument Sans";src:url(/fonts/InstrumentSans-latin.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:block}</style>
+    <!-- Shown until the app is drawn (main.tsx empties #root first), and again between a sign-in and the app: Pill's
+         hairline sweep after 80ms, so a cached load never flashes it, then "Connecting…" under it once the wait is long
+         enough to read (a hub asked over the tailnet, a first start), so a slow load is never a dead screen. The ground
+         under it is app.css's (its stylesheet blocks the first paint); the html ground here is only the fallback should
+         none load. Its words use the system face, so they paint at once, never waiting on Instrument Sans. Its tones (the line, the second text) follow the same data-mode app.css and theme.ts key Light on,
+         never the system's scheme, which the app's Dark default ignores. No dot, no accent; still with reduced motion. -->
+    <style>
+      html{background:#121311}
+      .boot{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;pointer-events:none;color:#9FA197;font:400 13px/20px "Instrument Sans",ui-sans-serif,system-ui,sans-serif}
+      .boot i{position:relative;display:block;width:160px;height:3px;border-radius:999px;overflow:hidden;background:#2A2B27;opacity:0;animation:boot-in .2s ease-out .08s forwards}
+      .boot i::after{content:"";position:absolute;top:0;bottom:0;left:0;width:30%;border-radius:inherit;background:#9FA197;animation:boot-run 1.6s cubic-bezier(.65,0,.35,1) infinite}
+      .boot b{font-weight:400;font-family:ui-sans-serif,system-ui,sans-serif;opacity:0;animation:boot-in .2s ease-out .6s forwards}
+      .boot button{pointer-events:auto;min-height:32px;padding:0 14px;border:1px solid #2A2B27;border-radius:8px;background:none;color:inherit;font:inherit;font-family:ui-sans-serif,system-ui,sans-serif;cursor:pointer}
+      .boot button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+      @media (pointer:coarse){.boot button{min-height:44px}}
+      html[data-mode=paper] .boot button{border-color:#D6D6D0}
+      .boot.now i,.boot.now b{animation-delay:0s}
+      @keyframes boot-in{to{opacity:1}}
+      @keyframes boot-run{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+      html[data-mode=paper] .boot{color:#5A5C54}
+      html[data-mode=paper] .boot i{background:#D6D6D0}
+      html[data-mode=paper] .boot i::after{background:#5A5C54}
+      @media (prefers-reduced-motion:reduce){.boot i,.boot b{animation-duration:.01ms}.boot i::after{width:100%;opacity:.35;animation:none}}
+    </style>
+  </head>
+  <body>
+    <div id="root"><div class="boot" role="status"><i></i><b>Connecting…</b></div></div>
+    <!-- Before the app's module, and never inline (script-src 'self'): until main.tsx runs, an error that would leave
+         "Connecting…" up for good says "Pill couldn't start" with a Reload instead, as main.tsx's bootFailed does.
+         Keep it parser-blocking (no defer, no async): the build moves the app's module script into the head, and
+         only a classic script that blocks the parser is sure to run before that deferred module does. -->
+    <script src="/boot-guard.js"></script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

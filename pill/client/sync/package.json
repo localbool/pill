@@ -1,0 +1,37 @@
+{
+  "name": "@pill/sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The client's half of the feed: a copy of the workspace kept current from the hub, in a worker.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/client/sync"
+  },
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "stand-in": "cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-sync --example stand_in --example stand_in_node && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-hub --bin pill-hub && cargo build --quiet --release --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link",
+    "test": "npm run build && npm run stand-in && node --test --test-concurrency=1 --test-timeout=120000 --test-reporter=spec \"dist/test/*.test.js\"",
+    "test:pbt": "npm run build && node --test --test-concurrency=1 --test-reporter=spec \"dist/test/*.pbt.test.js\"",
+    "test:tear": "bash ../../scripts/tear-run.sh test test/*.tear.ts --runs 200",
+    "test:tear:pins": "node ../../scripts/tear-pins.mjs",
+    "measure": "npm run build && npm run stand-in && CHROME=\"${CHROME:-$(sh bench/chrome.sh)}\" node dist/bench/drive.js",
+    "scale": "npm run build && npm run stand-in && node dist/bench/scale.js"
+  },
+  "dependencies": {
+    "fflate": "0.8.2"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@types/node": "24.19.2",
+    "fake-indexeddb": "6.2.8",
+    "typescript": "6.0.3"
+  }
+}

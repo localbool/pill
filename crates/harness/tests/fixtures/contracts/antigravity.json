@@ -1,0 +1,686 @@
+{
+  "harness": "antigravity",
+  "version": "1.5.2",
+  "wire": "acp",
+  "mode": "live-openrouter",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64), isolated home; agy_acp_server 1.5.2 with gateway auth: initialize and the CLI companion in job_01MA208MWHM97VGM3ZZJWPGTZ7, session/new with AGY_LLM_GATEWAY_MODELS=gemini-4-hydrogen,google/gemini-2.5-flash-lite in job_01MA27VX557X0CYSDVAZ9B293H (the gemini-4-neon session recorded before is gateway_neon_session)",
+  "initialize": {
+    "protocolVersion": 1,
+    "agentCapabilities": [
+      "_meta.antigravity",
+      "auth.logout",
+      "loadSession",
+      "mcpCapabilities.http",
+      "mcpCapabilities.sse",
+      "promptCapabilities.audio",
+      "promptCapabilities.embeddedContext",
+      "promptCapabilities.image",
+      "sessionCapabilities.additionalDirectories",
+      "sessionCapabilities.list",
+      "sessionCapabilities.resume"
+    ],
+    "authMethods": [
+      "agent-platform",
+      "gemini-api-key",
+      "oauth-business",
+      "oauth-personal"
+    ]
+  },
+  "initialize_raw": {
+    "agentCapabilities": {
+      "_meta": {
+        "antigravity": {
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "audio": true,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "list": {},
+        "resume": {}
+      }
+    },
+    "agentInfo": {
+      "name": "antigravity-acp",
+      "title": "Google Antigravity",
+      "version": "1.5.2"
+    },
+    "authMethods": [
+      {
+        "description": "Log in with your Google account",
+        "id": "oauth-personal",
+        "name": "Log in with Google"
+      },
+      {
+        "description": "Log in with your Gemini Enterprise account",
+        "id": "oauth-business",
+        "name": "Log in with Gemini Enterprise"
+      },
+      {
+        "description": "Use an API key with Gemini Developer API",
+        "id": "gemini-api-key",
+        "name": "Gemini API key"
+      },
+      {
+        "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials or an API key",
+        "id": "agent-platform",
+        "name": "Gemini Enterprise Agent Platform"
+      }
+    ],
+    "protocolVersion": 1
+  },
+  "session_new": {
+    "configOptions": [
+      {
+        "category": "mode",
+        "id": "mode",
+        "type": "select",
+        "values": [
+          "default",
+          "auto_edit",
+          "yolo"
+        ]
+      },
+      {
+        "category": "model",
+        "id": "model",
+        "type": "select",
+        "values": [
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-extra_high",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-low",
+          "google/gemini-2.5-flash-lite"
+        ]
+      }
+    ],
+    "models": {
+      "availableModels": [
+        "gemini-4-hydrogen-extra_high",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-medium",
+        "google/gemini-2.5-flash-lite"
+      ]
+    }
+  },
+  "session_new_raw": {
+    "configOptions": [
+      {
+        "category": "model",
+        "currentValue": "gemini-4-hydrogen-high",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Gemini 4 Hydrogen (High)",
+            "name": "Gemini 4 Hydrogen (High)",
+            "value": "gemini-4-hydrogen-high"
+          },
+          {
+            "description": "Gemini 4 Hydrogen (Extra High)",
+            "name": "Gemini 4 Hydrogen (Extra High)",
+            "value": "gemini-4-hydrogen-extra_high"
+          },
+          {
+            "description": "Gemini 4 Hydrogen (Medium)",
+            "name": "Gemini 4 Hydrogen (Medium)",
+            "value": "gemini-4-hydrogen-medium"
+          },
+          {
+            "description": "Gemini 4 Hydrogen (Low)",
+            "name": "Gemini 4 Hydrogen (Low)",
+            "value": "gemini-4-hydrogen-low"
+          },
+          {
+            "description": "google/gemini-2.5-flash-lite",
+            "name": "google/gemini-2.5-flash-lite",
+            "value": "google/gemini-2.5-flash-lite"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Session Mode",
+        "options": [
+          {
+            "description": "Default permission prompt flow",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Auto-approve file edit tools",
+            "name": "Auto Edit",
+            "value": "auto_edit"
+          },
+          {
+            "description": "Auto-approve all tools",
+            "name": "YOLO",
+            "value": "yolo"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "models": {
+      "availableModels": [
+        {
+          "description": "Gemini 4 Hydrogen (High)",
+          "modelId": "gemini-4-hydrogen-high",
+          "name": "Gemini 4 Hydrogen (High)"
+        },
+        {
+          "description": "Gemini 4 Hydrogen (Extra High)",
+          "modelId": "gemini-4-hydrogen-extra_high",
+          "name": "Gemini 4 Hydrogen (Extra High)"
+        },
+        {
+          "description": "Gemini 4 Hydrogen (Medium)",
+          "modelId": "gemini-4-hydrogen-medium",
+          "name": "Gemini 4 Hydrogen (Medium)"
+        },
+        {
+          "description": "Gemini 4 Hydrogen (Low)",
+          "modelId": "gemini-4-hydrogen-low",
+          "name": "Gemini 4 Hydrogen (Low)"
+        },
+        {
+          "description": "google/gemini-2.5-flash-lite",
+          "modelId": "google/gemini-2.5-flash-lite",
+          "name": "google/gemini-2.5-flash-lite"
+        }
+      ],
+      "currentModelId": "gemini-4-hydrogen-high"
+    },
+    "modes": {
+      "availableModes": [
+        {
+          "description": "Default permission prompt flow",
+          "id": "default",
+          "name": "Default"
+        },
+        {
+          "description": "Auto-approve file edit tools",
+          "id": "auto_edit",
+          "name": "Auto Edit"
+        },
+        {
+          "description": "Auto-approve all tools",
+          "id": "yolo",
+          "name": "YOLO"
+        }
+      ],
+      "currentModeId": "default"
+    },
+    "sessionId": "c2f639a0-8874-4d6f-9bd7-0d34c6a9885a"
+  },
+  "efforts": {
+    "config_id": "model",
+    "values": [
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-extra_high",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-low"
+    ],
+    "note": "Gateway sessions carry effort in the model id: each variant is selected and read back, then its turn runs on the Gemini API wire as the variant's base model (OpenRouter google/<model>), its thinkingConfig.thinkingLevel asserted against wire (agy sends extra_high as XHIGH, the others lower case). harness-pins.json effort_models_reason gives the model and its cost.",
+    "wire_path": "/generationConfig.thinkingConfig/thinkingLevel",
+    "wire": {
+      "gemini-4-hydrogen-high": "high",
+      "gemini-4-hydrogen-extra_high": "XHIGH",
+      "gemini-4-hydrogen-medium": "medium",
+      "gemini-4-hydrogen-low": "low"
+    }
+  },
+  "companions": {
+    "antigravity-cli": {
+      "version": "1.6.3",
+      "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MAKEDKB9VCC0RTT05WJ5S4JN), isolated home; antigravity acp 1.6.3 (--disable-telemetry, also initialized standalone with AGY_CLI_DISABLE_AUTO_UPDATE=true and no provider, asking for no host: job_01MAKBET7W21KAKVK2W9GHK95T), gateway wire openai; initialize and session/new identical to 1.6.2 (job_01MAFPTGSKRAE8MSCQYRJWX63R), 1.6.1 (job_01MA7WF31VAJHQ7HK4MZCNTXPG) and 1.5.32 (job_01MA2F9QWMCYQZ38KXXQR8V2C1) but for agentInfo.version",
+      "initialize": {
+        "protocolVersion": 1,
+        "agentCapabilities": [
+          "_meta.antigravity",
+          "auth.logout",
+          "loadSession",
+          "load_session",
+          "mcpCapabilities.http",
+          "mcp_capabilities.http",
+          "promptCapabilities.audio",
+          "promptCapabilities.embeddedContext",
+          "promptCapabilities.image",
+          "sessionCapabilities.additionalDirectories",
+          "sessionCapabilities.close",
+          "sessionCapabilities.fork",
+          "sessionCapabilities.list",
+          "sessionCapabilities.load",
+          "sessionCapabilities.resume",
+          "session_capabilities.additionalDirectories",
+          "session_capabilities.close",
+          "session_capabilities.fork",
+          "session_capabilities.list",
+          "session_capabilities.load",
+          "session_capabilities.resume"
+        ],
+        "authMethods": [
+          "agent-platform",
+          "gemini-api-key",
+          "oauth-personal"
+        ]
+      },
+      "initialize_raw": {
+        "agentCapabilities": {
+          "_meta": {
+            "antigravity": {
+              "autoReview": true,
+              "systemPrompt": {
+                "append": true
+              },
+              "tier": true,
+              "turnUsage": true
+            }
+          },
+          "auth": {
+            "logout": {}
+          },
+          "loadSession": true,
+          "load_session": true,
+          "mcpCapabilities": {
+            "http": true
+          },
+          "mcp_capabilities": {
+            "http": true
+          },
+          "promptCapabilities": {
+            "audio": true,
+            "embeddedContext": true,
+            "image": true
+          },
+          "sessionCapabilities": {
+            "additionalDirectories": {},
+            "close": {},
+            "fork": {},
+            "list": {},
+            "load": {},
+            "resume": {}
+          },
+          "session_capabilities": {
+            "additionalDirectories": {},
+            "close": {},
+            "fork": {},
+            "list": {},
+            "load": {},
+            "resume": {}
+          }
+        },
+        "agentInfo": {
+          "name": "Antigravity ACP Server",
+          "version": "1.6.3"
+        },
+        "authMethods": [
+          {
+            "description": "Log in with your Google account",
+            "id": "oauth-personal",
+            "name": "Continue with Google"
+          },
+          {
+            "description": "Use an API key with Gemini Developer API",
+            "id": "gemini-api-key",
+            "name": "Gemini API key"
+          },
+          {
+            "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials",
+            "id": "agent-platform",
+            "name": "Gemini Enterprise Agent Platform"
+          }
+        ],
+        "protocolVersion": 1
+      },
+      "session_new": {
+        "models": {
+          "availableModels": [
+            "gemini-pro-orchestrator",
+            "google/gemini-2.5-flash-lite"
+          ]
+        },
+        "configOptions": [
+          {
+            "id": "mode",
+            "category": "mode",
+            "type": "select",
+            "values": [
+              "default",
+              "accept-edits",
+              "auto",
+              "plan"
+            ]
+          },
+          {
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "values": [
+              "google/gemini-2.5-flash-lite",
+              "gemini-pro-orchestrator"
+            ]
+          }
+        ]
+      },
+      "session_new_raw": {
+        "configOptions": [
+          {
+            "category": "model",
+            "currentValue": "google/gemini-2.5-flash-lite",
+            "id": "model",
+            "name": "Model",
+            "options": [
+              {
+                "name": "google/gemini-2.5-flash-lite",
+                "value": "google/gemini-2.5-flash-lite"
+              },
+              {
+                "name": "Orchestrator",
+                "value": "gemini-pro-orchestrator"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "category": "mode",
+            "currentValue": "default",
+            "id": "mode",
+            "name": "Mode",
+            "options": [
+              {
+                "description": "Ask before edits and commands, per your permission settings.",
+                "name": "Default",
+                "value": "default"
+              },
+              {
+                "description": "Approve file edits in the workspace without asking.",
+                "name": "Accept edits",
+                "value": "accept-edits"
+              },
+              {
+                "description": "Approve edits and safe commands; ask before irreversible actions.",
+                "name": "Auto",
+                "value": "auto"
+              },
+              {
+                "description": "Plan carefully before executing a task.",
+                "name": "Plan",
+                "value": "plan"
+              }
+            ],
+            "type": "select"
+          }
+        ],
+        "models": {
+          "availableModels": [
+            {
+              "modelId": "google/gemini-2.5-flash-lite",
+              "name": "google/gemini-2.5-flash-lite"
+            },
+            {
+              "modelId": "gemini-pro-orchestrator",
+              "name": "Orchestrator"
+            }
+          ],
+          "currentModelId": "google/gemini-2.5-flash-lite"
+        },
+        "modes": {
+          "availableModes": [
+            {
+              "description": "Ask before edits and commands, per your permission settings.",
+              "id": "default",
+              "name": "Default"
+            },
+            {
+              "description": "Approve file edits in the workspace without asking.",
+              "id": "accept-edits",
+              "name": "Accept edits"
+            },
+            {
+              "description": "Approve edits and safe commands; ask before irreversible actions.",
+              "id": "auto",
+              "name": "Auto"
+            },
+            {
+              "description": "Plan carefully before executing a task.",
+              "id": "plan",
+              "name": "Plan"
+            }
+          ],
+          "currentModeId": "default"
+        },
+        "sessionId": "smoke-session"
+      }
+    }
+  },
+  "thinking_level_session": {
+    "version": "1.5.2",
+    "source": "agy_acp_server 1.5.2 signed in to a Google account: base-id model select + thinking_level select, as recorded with 7f1a94ce1e (crates/harness/src/acp/mod.rs antigravity_thinking_level_catalog). Not reachable from an API gateway (whose sessions list effort variants as model ids), so not captured by the live smoke.",
+    "session_new_raw": {
+      "configOptions": [
+        {
+          "id": "model",
+          "category": "model",
+          "type": "select",
+          "currentValue": "gemini-4-neon",
+          "options": [
+            {
+              "value": "gemini-4-neon"
+            },
+            {
+              "value": "gemini-4-carbon"
+            },
+            {
+              "value": "gemini-4-hydrogen"
+            }
+          ]
+        },
+        {
+          "id": "thinking_level",
+          "category": "thought_level",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {
+              "value": "low"
+            },
+            {
+              "value": "medium"
+            },
+            {
+              "value": "high"
+            },
+            {
+              "value": "xhigh"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "gateway_neon_session": {
+    "version": "1.5.2",
+    "source": "agy_acp_server 1.5.2 behind an API gateway with AGY_LLM_GATEWAY_MODELS=gemini-4-neon,google/gemini-2.5-flash-lite, captured live on boat.dev (job_01MA208MWHM97VGM3ZZJWPGTZ7; wire efforts job_01MA23GQ7C3CVXWAVVH5MV5GYF). The live smoke now drives gemini-4-hydrogen (half the price, the same ladder); this shape keeps gemini-4-neon's variants, extra_high among them, covered offline.",
+    "efforts": [
+      "gemini-4-neon-high",
+      "gemini-4-neon-extra_high",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-low"
+    ],
+    "wire_path": "/generationConfig.thinkingConfig/thinkingLevel",
+    "wire": {
+      "gemini-4-neon-high": "high",
+      "gemini-4-neon-extra_high": "XHIGH",
+      "gemini-4-neon-medium": "medium",
+      "gemini-4-neon-low": "low"
+    },
+    "session_new": {
+      "models": {
+        "availableModels": [
+          "gemini-4-neon-extra_high",
+          "gemini-4-neon-high",
+          "gemini-4-neon-low",
+          "gemini-4-neon-medium",
+          "google/gemini-2.5-flash-lite"
+        ]
+      },
+      "configOptions": [
+        {
+          "id": "mode",
+          "category": "mode",
+          "type": "select",
+          "values": [
+            "default",
+            "auto_edit",
+            "yolo"
+          ]
+        },
+        {
+          "id": "model",
+          "category": "model",
+          "type": "select",
+          "values": [
+            "gemini-4-neon-high",
+            "gemini-4-neon-extra_high",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-low",
+            "google/gemini-2.5-flash-lite"
+          ]
+        }
+      ]
+    },
+    "session_new_raw": {
+      "configOptions": [
+        {
+          "category": "model",
+          "currentValue": "gemini-4-neon-high",
+          "id": "model",
+          "name": "Model",
+          "options": [
+            {
+              "description": "Gemini 4 Neon (High)",
+              "name": "Gemini 4 Neon (High)",
+              "value": "gemini-4-neon-high"
+            },
+            {
+              "description": "Gemini 4 Neon (Extra High)",
+              "name": "Gemini 4 Neon (Extra High)",
+              "value": "gemini-4-neon-extra_high"
+            },
+            {
+              "description": "Gemini 4 Neon (Medium)",
+              "name": "Gemini 4 Neon (Medium)",
+              "value": "gemini-4-neon-medium"
+            },
+            {
+              "description": "Gemini 4 Neon (Low)",
+              "name": "Gemini 4 Neon (Low)",
+              "value": "gemini-4-neon-low"
+            },
+            {
+              "description": "google/gemini-2.5-flash-lite",
+              "name": "google/gemini-2.5-flash-lite",
+              "value": "google/gemini-2.5-flash-lite"
+            }
+          ],
+          "type": "select"
+        },
+        {
+          "category": "mode",
+          "currentValue": "default",
+          "id": "mode",
+          "name": "Session Mode",
+          "options": [
+            {
+              "description": "Default permission prompt flow",
+              "name": "Default",
+              "value": "default"
+            },
+            {
+              "description": "Auto-approve file edit tools",
+              "name": "Auto Edit",
+              "value": "auto_edit"
+            },
+            {
+              "description": "Auto-approve all tools",
+              "name": "YOLO",
+              "value": "yolo"
+            }
+          ],
+          "type": "select"
+        }
+      ],
+      "models": {
+        "availableModels": [
+          {
+            "description": "Gemini 4 Neon (High)",
+            "modelId": "gemini-4-neon-high",
+            "name": "Gemini 4 Neon (High)"
+          },
+          {
+            "description": "Gemini 4 Neon (Extra High)",
+            "modelId": "gemini-4-neon-extra_high",
+            "name": "Gemini 4 Neon (Extra High)"
+          },
+          {
+            "description": "Gemini 4 Neon (Medium)",
+            "modelId": "gemini-4-neon-medium",
+            "name": "Gemini 4 Neon (Medium)"
+          },
+          {
+            "description": "Gemini 4 Neon (Low)",
+            "modelId": "gemini-4-neon-low",
+            "name": "Gemini 4 Neon (Low)"
+          },
+          {
+            "description": "google/gemini-2.5-flash-lite",
+            "modelId": "google/gemini-2.5-flash-lite",
+            "name": "google/gemini-2.5-flash-lite"
+          }
+        ],
+        "currentModelId": "gemini-4-neon-high"
+      },
+      "modes": {
+        "availableModes": [
+          {
+            "description": "Default permission prompt flow",
+            "id": "default",
+            "name": "Default"
+          },
+          {
+            "description": "Auto-approve file edit tools",
+            "id": "auto_edit",
+            "name": "Auto Edit"
+          },
+          {
+            "description": "Auto-approve all tools",
+            "id": "yolo",
+            "name": "YOLO"
+          }
+        ],
+        "currentModeId": "default"
+      },
+      "sessionId": "smoke-session"
+    }
+  }
+}

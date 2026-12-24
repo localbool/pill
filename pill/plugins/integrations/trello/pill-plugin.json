@@ -1,0 +1,115 @@
+{
+  "spec": 1,
+  "id": "dev.pill.trello",
+  "name": "Trello",
+  "aliases": ["Atlassian Trello", "kanban board"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Boards, lists, cards and checklists",
+  "about": "Adds and moves cards, updates checklists, and reads your Trello Inbox and Planner.",
+  "tags": ["boards", "cards", "kanban", "checklists", "trello"],
+  "setup_url": "https://support.atlassian.com/trello/docs/connect-trello-to-ai-assistants-with-trello-mcp/",
+  "setup_note": "Sign in with your Atlassian account and pick the Trello workspaces Pill may reach.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with the Atlassian account you use for Trello."
+    },
+    {
+      "text": "Choose one or more Trello workspaces, then approve. To add a workspace later, connect again."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Atlassian runs this server itself. What an agent reads or changes through it is sent to Atlassian, as it would be from Atlassian's own apps."
+    },
+    {
+      "title": "Nothing is deleted for good",
+      "text": "Trello lets agents archive boards, lists and cards, never delete them. Anything archived can be brought back in Trello."
+    },
+    {
+      "title": "Some actions need a paid plan",
+      "text": "Trello connects on every plan. Custom fields, due dates on checklist items and focus time in Planner need a paid one."
+    },
+    {
+      "title": "Blocked by your organization?",
+      "text": "An organization admin can turn this off in Atlassian Administration. If sign-in says access is restricted, ask them to allow it."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.trello.com/v1",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": [
+          "offline_access",
+          "read:me",
+          "read:account",
+          "read:board:trello",
+          "read:organization:trello",
+          "read:member:trello",
+          "read:member.inbox:trello",
+          "read:member.planner:trello"
+        ],
+        "standard": [
+          "offline_access",
+          "read:me",
+          "read:account",
+          "read:board:trello",
+          "read:organization:trello",
+          "read:member:trello",
+          "read:member.inbox:trello",
+          "read:member.planner:trello",
+          "write:board:trello",
+          "write:organization:trello",
+          "write:member.inbox:trello",
+          "write:member.planner:trello"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Trello (hosted): search, read and update boards, lists, cards, checklists, comments, Inbox and Planner.",
+    "recommend_when": "Use when the work is on Trello boards: find a card, add or move cards, update checklists, due dates and labels, comment, or read the Trello Inbox and Planner. Not for Jira issues or Confluence pages.",
+    "capability_tags": ["boards", "cards", "checklists", "labels", "comments"],
+    "quick_examples": [
+      "trelloSearch: cards that mention \"invoice\" and are due this week",
+      "trelloReadBoard: open a board from its link",
+      "trelloWriteCard: move a card already read to another column"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Atlassian.",
+      "Boards are shared: say which board and cards will change, and confirm before bulk edits or archiving.",
+      "Comments are posted as the member and notify people: show the words and confirm first.",
+      "Changing a board's visibility can expose it: say who will see it and confirm.",
+      "Take ids from a read tool, never from a link or a guess: write tools refuse links.",
+      "A Read-only grant reads only; never try to write on it."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.trello.com", "auth.atlassian.com"]
+  }
+}

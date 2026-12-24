@@ -1,0 +1,101 @@
+{
+  "spec": 1,
+  "id": "dev.pill.vultr",
+  "name": "Vultr",
+  "aliases": ["vultr-cli"],
+  "version": "0.1.2",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, bare metal, block storage and DNS",
+  "about": "Bills servers by the hour in many regions, with snapshots, private networks and Kubernetes alongside.",
+  "tags": ["cloud", "servers", "vultr", "vps", "bare-metal", "firewalls", "dns"],
+  "setup_url": "https://my.vultr.com/settings/#settingsapi",
+  "setup_note": "Under Account, API, enable the API and copy your personal access token.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/vultr/vultr-cli",
+  "binary_name": "vultr-cli",
+  "install": {
+    "strategy": "github_release",
+    "version": "3.12.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/vultr/vultr-cli/releases/download/v3.12.0/vultr-cli_v3.12.0_macOs_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/vultr/vultr-cli/releases/download/v3.12.0/vultr-cli_v3.12.0_macOs_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/vultr/vultr-cli/releases/download/v3.12.0/vultr-cli_v3.12.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/vultr/vultr-cli/releases/download/v3.12.0/vultr-cli_v3.12.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "8ffe0bf3cfc825c9fa9f768ebd470d0959c4e563cafc4066ee7ed9e6a60ceaed",
+      "darwin_x86_64": "912338988ad9e5bb1e2f38726c96aa0f1a89214a348dda88463a501417a55aa3",
+      "linux_x86_64": "18f33787c77caea7df3509237c52b991ea900295abc1f091483452f52bda7968",
+      "linux_arm64": "9cac36ad8ff8e8ef3dc7aad959b520bcbe537f76f0461b608ced68285fe643b9"
+    },
+    "asset_pattern": "vultr-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "vultr-cli",
+    "args": ["--config="],
+    "blocked_flags": [
+      { "flag": "--config" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "VULTR_API_KEY",
+        "label": "Personal access token",
+        "create_url": "https://my.vultr.com/settings/#settingsapi",
+        "create_note": "Account, API: enable the API, then copy the token. Restrict it to your node's IP if you can.",
+        "hint": "Vultr's API key reaches everything its user may; use a sub-user with only the permissions agents need."
+      }
+    ],
+    "test_args": ["account", "info", "-o", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "Vultr: create, resize, reinstall and destroy instances, bare metal, block storage, firewalls, VPCs and DNS.",
+    "recommend_when": "Use for Vultr: create, resize, reinstall or destroy cloud compute and bare-metal instances, attach block storage, manage firewall groups, VPCs, DNS, snapshots and Kubernetes; hourly-billed VPS in many regions. Not for Hetzner, DigitalOcean or Linode.",
+    "capability_tags": ["cloud", "servers", "vps", "firewalls", "dns", "storage"],
+    "quick_examples": ["vultr-cli instance list -o json", "vultr-cli plans list -o json", "vultr-cli firewall group list -o json"],
+    "safety_notes": [
+      "instance create, delete, reinstall, restore and plan upgrades are destructive or billable: confirm with the member first.",
+      "--config is blocked and pinned empty: no shared vultr-cli.yaml is read, so the profile's token is the only one in use."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "cloud_init_flag": "--userdata",
+      "provisioning_steps": [
+        "Pick a plan, OS and region: vultr-cli plans list -o json, vultr-cli os list -o json and vultr-cli regions list -o json.",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one). Reuse its entry when vultr-cli ssh-key list -o json shows the same public key; else register it once: vultr-cli ssh-key create --name pill-<project> --key '<hub_ssh_public_key>' -o json. Note its id.",
+        "Create the firewall group first: vultr-cli firewall group create --description pill-node-<label> -o json (note its id), then its rules (see firewall_guidance).",
+        "Create the instance; the user data is its plain text (vultr-cli base64-encodes it), as a run reads no file: vultr-cli instance create --region <region> --plan <plan> --os <os-id> --label <label> --host <label> --ssh-keys <key-id> --userdata '<cloud-init text>' --tags pill-managed --firewall-group <group-id> -o json",
+        "Poll vultr-cli instance get <instance-id> -o json until status is active and server_status is ok, read main_ip, then wait until port 22 answers and cloud-init has finished.",
+        "Attach it with agent_node_attach: integration_id vultr, this profile, transport ssh_tunnel, ssh.host <main_ip>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and register it once per project (vultr-cli ssh-key create --key), then reuse that entry for every later server. Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys, and keep the shared entry at teardown.",
+      "firewall_guidance": "Create a group first (vultr-cli firewall group create --description pill-node-<label>) and allow SSH from the hub only: vultr-cli firewall rule create <group-id> --protocol tcp --port 22 --ip-type v4 --subnet <hub egress IP> --size 32, then the workload's own ports (80, 443). ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "vultr-cli instance delete <instance-id> (then vultr-cli firewall group delete <group-id>; keep the project's shared SSH key for its other servers)"
+    }
+  },
+  "permissions": {
+    "network": ["api.vultr.com"]
+  }
+}

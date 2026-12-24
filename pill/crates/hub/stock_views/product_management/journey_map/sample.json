@@ -1,0 +1,281 @@
+{
+  "journey": {
+    "name": "Joining from an invite",
+    "wave": 2,
+    "updated": "Dec 18"
+  },
+  "stages": [
+    {
+      "id": "S1",
+      "name": "Get the invite"
+    },
+    {
+      "id": "S2",
+      "name": "Open the link"
+    },
+    {
+      "id": "S3",
+      "name": "Sign in"
+    },
+    {
+      "id": "S4",
+      "name": "Land in the workspace"
+    },
+    {
+      "id": "S5",
+      "name": "First task"
+    }
+  ],
+  "lanes": [
+    {
+      "id": "act",
+      "name": "Actions"
+    },
+    {
+      "id": "fri",
+      "name": "Friction"
+    },
+    {
+      "id": "wrk",
+      "name": "Workarounds"
+    }
+  ],
+  "segments": [
+    {
+      "id": "email",
+      "name": "Email sign-in",
+      "short": "Email"
+    },
+    {
+      "id": "sso",
+      "name": "SSO workspace",
+      "short": "SSO"
+    }
+  ],
+  "interviews": [
+    {
+      "id": "I01",
+      "alias": "Rosa",
+      "role": "Team admin",
+      "segment": "sso",
+      "wave": 1,
+      "consent": "analysis"
+    },
+    {
+      "id": "I02",
+      "alias": "Malik",
+      "role": "Invitee",
+      "segment": "email",
+      "wave": 1,
+      "consent": "analysis"
+    },
+    {
+      "id": "I03",
+      "alias": "Hana",
+      "role": "Invitee",
+      "segment": "email",
+      "wave": 1,
+      "consent": "analysis"
+    },
+    {
+      "id": "I04",
+      "alias": "Teo",
+      "role": "Team admin",
+      "segment": "sso",
+      "wave": 2,
+      "consent": "analysis"
+    },
+    {
+      "id": "I05",
+      "alias": "Priya",
+      "role": "Invitee",
+      "segment": "email",
+      "wave": 2,
+      "consent": "analysis"
+    },
+    {
+      "id": "I06",
+      "alias": "Jonas",
+      "role": "Team admin",
+      "segment": "sso",
+      "wave": 2,
+      "consent": "analysis"
+    },
+    {
+      "id": "I07",
+      "alias": "Withdrawn",
+      "role": "Invitee",
+      "segment": "email",
+      "wave": 2,
+      "consent": "withdrawn"
+    }
+  ],
+  "observations": [
+    {
+      "id": "O01",
+      "stage": "S1",
+      "lane": "act",
+      "segment": "email",
+      "text": "Finds the invite in the promotions folder",
+      "source": "I02",
+      "anchor": "03:15"
+    },
+    {
+      "id": "O02",
+      "stage": "S1",
+      "lane": "fri",
+      "segment": "email",
+      "text": "Does not recognise the workspace name",
+      "source": "I03",
+      "anchor": "05:01"
+    },
+    {
+      "id": "O03",
+      "stage": "S2",
+      "lane": "act",
+      "segment": "email",
+      "text": "Opens the link a week later",
+      "source": "I03",
+      "anchor": "04:12"
+    },
+    {
+      "id": "O04",
+      "stage": "S2",
+      "lane": "fri",
+      "segment": "email",
+      "text": "Link has expired and the page offers no next step",
+      "source": "I03",
+      "anchor": "04:20"
+    },
+    {
+      "id": "O05",
+      "stage": "S2",
+      "lane": "fri",
+      "segment": "email",
+      "text": "Phone browser asks to install the app first",
+      "source": "I05",
+      "anchor": "00:48"
+    },
+    {
+      "id": "O06",
+      "stage": "S2",
+      "lane": "wrk",
+      "segment": "email",
+      "text": "Asks the admin in chat to resend the invite",
+      "source": "I02",
+      "anchor": "06:52"
+    },
+    {
+      "id": "O07",
+      "stage": "S3",
+      "lane": "act",
+      "segment": "email",
+      "text": "Creates a password account",
+      "source": "I05",
+      "anchor": "01:50"
+    },
+    {
+      "id": "O08",
+      "stage": "S4",
+      "lane": "fri",
+      "segment": "email",
+      "text": "Lands as a viewer in an empty project",
+      "source": "I05",
+      "anchor": "02:10"
+    },
+    {
+      "id": "O09",
+      "stage": "S4",
+      "lane": "wrk",
+      "segment": "email",
+      "text": "Closes the tab and waits for the admin",
+      "source": "I05",
+      "anchor": "02:31"
+    },
+    {
+      "id": "O10",
+      "stage": "S1",
+      "lane": "act",
+      "segment": "sso",
+      "text": "Hears about the invite from the admin in chat",
+      "source": "I06",
+      "anchor": "03:02"
+    },
+    {
+      "id": "O11",
+      "stage": "S1",
+      "lane": "fri",
+      "segment": "sso",
+      "text": "Invite mentions a password they never set",
+      "source": "I04",
+      "anchor": "¶ 4"
+    },
+    {
+      "id": "O12",
+      "stage": "S2",
+      "lane": "act",
+      "segment": "sso",
+      "text": "Clicks through to the identity provider",
+      "source": "I06",
+      "anchor": "15:10"
+    },
+    {
+      "id": "O13",
+      "stage": "S3",
+      "lane": "fri",
+      "segment": "sso",
+      "text": "Loops back to sign-in when not yet in the directory",
+      "source": "I06",
+      "anchor": "15:20"
+    },
+    {
+      "id": "O14",
+      "stage": "S3",
+      "lane": "fri",
+      "segment": "sso",
+      "text": "Guest is offered email sign-in and is unsure which to use",
+      "source": "I01",
+      "anchor": "16:02"
+    },
+    {
+      "id": "O15",
+      "stage": "S3",
+      "lane": "wrk",
+      "segment": "sso",
+      "text": "Admin adds them to the directory by hand, then resends",
+      "source": "I06",
+      "anchor": "15:38"
+    },
+    {
+      "id": "O16",
+      "stage": "S4",
+      "lane": "act",
+      "segment": "sso",
+      "text": "Arrives with the role set in the directory",
+      "source": "I01",
+      "anchor": "16:20"
+    },
+    {
+      "id": "O17",
+      "stage": "S5",
+      "lane": "act",
+      "segment": "sso",
+      "text": "Starts on the onboarding checklist",
+      "source": "I04",
+      "anchor": "¶ 11"
+    },
+    {
+      "id": "O18",
+      "stage": "S5",
+      "lane": "fri",
+      "segment": "sso",
+      "text": "Checklist steps assume admin permissions",
+      "source": "I04",
+      "anchor": "¶ 12"
+    }
+  ],
+  "links": {
+    "discussion": "Invite recovery research",
+    "outcome": "Invite recovery"
+  }
+}

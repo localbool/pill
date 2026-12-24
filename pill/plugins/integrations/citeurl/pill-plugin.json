@@ -1,0 +1,192 @@
+{
+  "spec": 1,
+  "id": "dev.pill.citeurl",
+  "name": "CiteURL",
+  "display_name": "Legal Citation Extractor",
+  "aliases": [
+    "legal citations",
+    "case citations",
+    "citation extractor",
+    "table of authorities",
+    "Bluebook citations",
+    "legal memo",
+    "legal opinion",
+    "legal filing"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Finds and links the legal citations in a brief",
+  "about": "Cases, statutes and regulations a brief or motion cites.",
+  "tags": [
+    "legal",
+    "legal-citations",
+    "case-citations",
+    "citation-extraction",
+    "legal-brief",
+    "link-citations",
+    "bluebook"
+  ],
+  "setup_url": "https://github.com/raindrum/citeurl#readme",
+  "setup_note": "Nothing to sign in to.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/raindrum/citeurl",
+  "binary_name": "citeurl",
+  "install": {
+    "strategy": "uv",
+    "version": "12.0.4",
+    "package_spec": "citeurl",
+    "no_auto_update": true,
+    "with": [
+      "markdown==3.11.4"
+    ]
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "citeurl",
+    "blocked_subcommands": [
+      [
+        "host"
+      ],
+      [
+        "h"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "-b"
+      },
+      {
+        "flag": "--browse"
+      },
+      {
+        "flag": "--b"
+      },
+      {
+        "flag": "--br"
+      },
+      {
+        "flag": "--bro"
+      },
+      {
+        "flag": "--brow"
+      },
+      {
+        "flag": "--brows"
+      },
+      {
+        "tier": "read_only",
+        "flag": "-o"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--output"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--o"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--ou"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--out"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--outp"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--outpu"
+      }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "process"
+        ],
+        [
+          "p"
+        ],
+        [
+          "lookup"
+        ],
+        [
+          "l"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "CiteURL: finds and links the US case, statute and regulation citations of a legal brief or motion.",
+    "recommend_when": "Use for the cases, statutes and regulations a legal brief or motion cites. Not for academic paper references.",
+    "capability_tags": [
+      "legal-citations",
+      "citation-extraction",
+      "case-citations",
+      "link-citations"
+    ],
+    "quick_examples": [
+      "citeurl process -a -i brief.txt",
+      "citeurl process -m -i brief.md",
+      "citeurl lookup \"42 U.S.C. § 1983\"",
+      "citeurl process -a -t extra-sources.yaml -i memo.txt",
+      "citeurl process -a 10 -i brief.txt"
+    ],
+    "safety_notes": [
+      "Give a document with -i, never as words on the command line: run process -a -i to list its authorities, then send only those bare citations to CourtListener or GovInfo, never the text itself.",
+      "process drops the last character of its input, from -i or piped in: harmless when the text ends with a newline, so add one first, or a final citation loses its last digit (18 U.S.C. § 1030 reads as § 103).",
+      "Pass a lookup's citation as an argument: piped input never reaches lookup.",
+      "Knows about 130 US federal and state sources; anything else needs a YAML template (-t).",
+      "Links go to free sources (CourtListener, the Cornell LII, state legislatures); a pattern match is not a check that the authority exists or says what is claimed: verify cases with CourtListener.",
+      "Writing a linked copy (-o) needs Standard access and replaces whatever is at its path: write to a new file, never over the member's original."
+    ],
+    "exclude_terms": [
+      "bibtex",
+      "zotero",
+      "google scholar",
+      "bibliography",
+      "reference manager",
+      "reference list",
+      "academic paper",
+      "academic citation",
+      "research paper",
+      "my paper",
+      "doi number",
+      "doi lookup",
+      "citation count",
+      "apa style",
+      "mla style",
+      "chicago style"
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

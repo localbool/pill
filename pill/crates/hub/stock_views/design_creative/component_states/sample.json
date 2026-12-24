@@ -1,0 +1,175 @@
+{
+  "today": "2026-12-21",
+  "library": {
+    "name": "ui-kit",
+    "version": "4.2",
+    "file": "design/component-states.csv"
+  },
+  "links": {
+    "discussion": "ui-kit 4.2 state coverage",
+    "outcome": "Design system 4.2 release"
+  },
+  "themes": [
+    "Light",
+    "Dark"
+  ],
+  "sizes": [
+    "Desktop",
+    "Tablet",
+    "Phone"
+  ],
+  "components": [
+    {
+      "code": "BTN",
+      "name": "Button",
+      "rev": "r14",
+      "states": [
+        "Default",
+        "Hover",
+        "Focus",
+        "Pressed",
+        "Disabled",
+        "Loading"
+      ],
+      "proof": "Button states r14"
+    },
+    {
+      "code": "TXT",
+      "name": "Text field",
+      "rev": "r12",
+      "states": [
+        "Default",
+        "Hover",
+        "Focus",
+        "Filled",
+        "Error",
+        "Disabled"
+      ],
+      "proof": "Text field states r12"
+    },
+    {
+      "code": "SEL",
+      "name": "Select",
+      "rev": "r9",
+      "states": [
+        "Default",
+        "Open",
+        "Focus",
+        "Disabled",
+        "Error"
+      ],
+      "proof": "Select states r9"
+    },
+    {
+      "code": "CHK",
+      "name": "Checkbox",
+      "rev": "r7",
+      "states": [
+        "Off",
+        "On",
+        "Mixed",
+        "Focus",
+        "Disabled"
+      ],
+      "proof": "Checkbox states r7"
+    },
+    {
+      "code": "TAB",
+      "name": "Tabs",
+      "rev": "r6",
+      "states": [
+        "Default",
+        "Hover",
+        "Selected",
+        "Focus"
+      ],
+      "proof": "Tabs states r6"
+    },
+    {
+      "code": "TST",
+      "name": "Toast",
+      "rev": "r6",
+      "states": [
+        "Info",
+        "Success",
+        "Error",
+        "With action"
+      ],
+      "proof": "Toast states r6"
+    },
+    {
+      "code": "DLG",
+      "name": "Dialog",
+      "rev": "r5",
+      "states": [
+        "Default",
+        "Long content",
+        "Destructive"
+      ],
+      "proof": "Dialog states r5"
+    },
+    {
+      "code": "MNU",
+      "name": "Menu",
+      "rev": "r9",
+      "states": [
+        "Default",
+        "Hover",
+        "Submenu",
+        "Disabled item"
+      ],
+      "proof": "Menu states r9"
+    }
+  ],
+  "cells": {
+    "BTN|Focus|Dark|Phone": "absent",
+    "BTN|Loading|Light|Tablet": "r11",
+    "BTN|Hover|Light|Tablet": "omit:No hover on touch",
+    "BTN|Hover|Light|Phone": "omit:No hover on touch",
+    "BTN|Hover|Dark|Tablet": "omit:No hover on touch",
+    "BTN|Hover|Dark|Phone": "omit:No hover on touch",
+    "TXT|Error|Dark|Desktop": "r8",
+    "TXT|Focus|Dark|Phone": "absent",
+    "TXT|Hover|Light|Tablet": "omit:No hover on touch",
+    "TXT|Hover|Light|Phone": "omit:No hover on touch",
+    "TXT|Hover|Dark|Tablet": "omit:No hover on touch",
+    "TXT|Hover|Dark|Phone": "omit:No hover on touch",
+    "SEL|Open|Dark|Tablet": "absent",
+    "SEL|Error|Light|Phone": "absent",
+    "CHK|Mixed|Dark|Desktop": "r5",
+    "CHK|Mixed|Dark|Tablet": "r5",
+    "CHK|Mixed|Dark|Phone": "r5",
+    "TAB|Hover|Light|Tablet": "omit:No hover on touch",
+    "TAB|Hover|Light|Phone": "omit:No hover on touch",
+    "TAB|Hover|Dark|Tablet": "omit:No hover on touch",
+    "TAB|Hover|Dark|Phone": "omit:No hover on touch",
+    "TAB|Focus|Dark|Phone": "absent",
+    "TST|With action|Light|Phone": "r3",
+    "TST|Error|Dark|Tablet": "absent",
+    "DLG|Long content|Light|Phone": "absent",
+    "DLG|Long content|Dark|Phone": "absent",
+    "MNU|Hover|Light|Tablet": "omit:No hover on touch",
+    "MNU|Hover|Light|Phone": "omit:No hover on touch",
+    "MNU|Hover|Dark|Tablet": "omit:No hover on touch",
+    "MNU|Hover|Dark|Phone": "omit:No hover on touch",
+    "MNU|Submenu|Light|Phone": "omit:Drill-in sheet on phone",
+    "MNU|Submenu|Dark|Phone": "omit:Drill-in sheet on phone",
+    "MNU|Disabled item|Dark|Desktop": "r4"
+  },
+  "history": {
+    "BTN-focus": [
+      {
+        "id": "h1",
+        "at": "Dec 09",
+        "title": "Proofs r14 rendered",
+        "detail": "5 of 6 combinations"
+      },
+      {
+        "id": "h2",
+        "at": "Dec 16",
+        "title": "Focus ring token changed",
+        "detail": "ui-kit 4.2"
+      }
+    ]
+  }
+}

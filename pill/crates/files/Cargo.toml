@@ -1,0 +1,23 @@
+[package]
+name = "pill-files"
+description = "Files on a node: a folder listed, a file read, names and contents searched, on every system."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pill-proto.workspace = true
+pill-platform = { path = "../platform" }  # the sealed walker on Windows: handle-anchored opens, file identities
+ignore = "0.4.33"      # the folder walked as ripgrep walks it: .gitignore, .ignore, hidden files
+regex = "1.13"         # names and contents matched
+memchr = "2"           # lines counted
+sha2 = "0.10"          # attachments addressed by their content
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }  # a PDF's object streams opened to count its pages (src/pdf_facts.rs)
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"           # O_NOFOLLOW, O_NONBLOCK
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true

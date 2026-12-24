@@ -1,0 +1,129 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hetzner-cloud",
+  "name": "Hetzner Cloud",
+  "aliases": ["hcloud", "VPS"],
+  "version": "0.3.2",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, volumes and networks",
+  "about": "Creates, resizes or rebuilds servers in Europe, the US or Singapore, with firewalls, volumes and load balancers.",
+  "tags": ["cloud", "servers", "hetzner", "vps", "firewalls", "volumes", "europe"],
+  "setup_url": "https://console.hetzner.cloud/projects",
+  "setup_note": "Open the project, then Security, API tokens, and create a token (Read, or Read & Write).",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/hetznercloud/cli",
+  "binary_name": "hcloud",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.72.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-darwin-amd64.tar.gz",
+      "linux_x86_64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "d29d66796fb8f85055cac6e9c164bdb0503309127e795f156db9cf24b08c11db",
+      "darwin_x86_64": "9a64c6b91d3448d330c9bd0c75483b04af4d0391a3a73423227d880f6edf545d",
+      "linux_x86_64": "5b2fa697a333166b316444524d0e3763c9f94240d079acdef9519666c6a74a10",
+      "linux_arm64": "679a7a1bf8b59d4a4c4228e0f9c7ef59c0f2e5e85fd9d12a52fba3687a89ff24"
+    },
+    "asset_pattern": "hcloud",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "hcloud",
+    "blocked_subcommands": [
+      ["context", "create"],
+      ["context", "use"],
+      ["context", "delete"],
+      ["context", "rename"],
+      ["context", "unset"],
+      ["config", "set"],
+      ["config", "add"],
+      ["config", "remove"],
+      ["config", "unset"],
+      ["server", "ssh"],
+      ["servers", "ssh"],
+      ["server", "vnc-port-forward"],
+      ["servers", "vnc-port-forward"],
+      ["inference", "token", "create"],
+      ["inference", "tokens", "create"]
+    ],
+    "blocked_flags": [
+      { "flag": "--config" },
+      { "flag": "--context" },
+      { "flag": "--endpoint" },
+      { "flag": "--hetzner-endpoint" },
+      { "flag": "--allow-sensitive" }
+    ],
+    "block_dotted_flags": true,
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "proxy_allowed": true
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "file_envs": { "HCLOUD_CONFIG": "hcloud/cli.toml" },
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "HCLOUD_TOKEN",
+        "label": "Project API token",
+        "create_url": "https://console.hetzner.cloud/projects",
+        "create_note": "Open the project, then Security, API tokens.",
+        "permissions": {
+          "read_only": ["Read"],
+          "standard": ["Read & Write"],
+          "admin": ["Read & Write"]
+        },
+        "hint": "Project, Security, API tokens. Read for read-only use; Read & Write to manage resources.",
+        "pattern": "^[A-Za-z0-9]{64}$"
+      }
+    ],
+    "test_args": ["location", "list", "-o", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "Hetzner Cloud: list, create, resize and delete servers, volumes, networks and firewalls.",
+    "recommend_when": "Use for Hetzner Cloud: create, resize, rebuild or delete servers, attach volumes, set up networks, firewalls, floating IPs, load balancers and SSH keys; cheap European VPS hosting. Not for Hetzner dedicated (Robot) servers.",
+    "capability_tags": ["cloud", "servers", "volumes", "firewalls", "networks"],
+    "quick_examples": ["hcloud server list -o json", "hcloud server describe web-1 -o json", "hcloud firewall list -o json"],
+    "safety_notes": [
+      "delete, rebuild, reset and poweroff are destructive or billable: confirm with the member first.",
+      "context and config changes are blocked: each profile keeps its own config file (HCLOUD_CONFIG), and its token stays in the profile's secrets."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel"],
+      "provisioning_steps": [
+        "Pick a type, image and location: hcloud server-type list -o json, hcloud image list --type system -o json and hcloud location list -o json.",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one). Reuse its entry when hcloud ssh-key list -o json shows the same public key or fingerprint; else register it once: hcloud ssh-key create --name pill-<project> --public-key '<hub_ssh_public_key>' --label pill-managed=true",
+        "Create the firewall first: hcloud firewall create --name pill-node-<label>, then its rules (see firewall_guidance).",
+        "Create the server with no cloud-init (hcloud reads user data from a file or stdin alone, and a run passes words only, so outbound_join is not offered here): hcloud server create --name <label> --type <type> --image ubuntu-24.04 --location <location> --ssh-key <project key name or id> --firewall pill-node-<label> --label pill-managed=true -o json",
+        "Wait until hcloud server describe <label> -o json says status running, read public_net.ipv4.ip, then wait until port 22 answers.",
+        "Attach it with agent_node_attach: integration_id hetzner-cloud, this profile, transport ssh_tunnel, ssh.host <ipv4>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and register it once per project (hcloud ssh-key create --public-key), then reuse that entry, found by its fingerprint, for every later server: Hetzner refuses the same key twice. Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys, and keep the shared entry at teardown.",
+      "firewall_guidance": "Create the firewall before the server: hcloud firewall create --name pill-node-<label>, then hcloud firewall add-rule pill-node-<label> --direction in --protocol tcp --port 22 --source-ips <hub egress IP>/32, and the workload's own ports (80, 443). ssh_tunnel needs only 22 inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "hcloud server delete <label> (then hcloud firewall delete pill-node-<label>; keep the project's shared SSH key for its other servers)"
+    }
+  },
+  "permissions": {
+    "network": ["api.hetzner.cloud", "api.hetzner.com"]
+  }
+}

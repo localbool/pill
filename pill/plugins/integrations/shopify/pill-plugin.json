@@ -1,0 +1,187 @@
+{
+  "spec": 1,
+  "id": "dev.pill.shopify",
+  "name": "Shopify",
+  "aliases": [
+    "Online store",
+    "Admin API"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Orders, products, customers and inventory in your store",
+  "about": "Answers questions like what sold this week or what is running low, straight from your store's admin data.",
+  "tags": [
+    "ecommerce",
+    "orders",
+    "products",
+    "customers",
+    "inventory",
+    "store",
+    "shopify",
+    "sales",
+    "stock"
+  ],
+  "setup_url": "https://help.shopify.com/en/manual/your-account/staff-accounts",
+  "setup_note": "Enter your store's myshopify.com address, then approve read access in a browser on the machine that runs it (headless: ssh -L 13387:127.0.0.1:13387 first).",
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/Shopify/cli",
+  "binary_name": "shopify",
+  "install": {
+    "strategy": "npm",
+    "version": "5.2.4",
+    "package_spec": "@shopify/cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "shopify",
+    "env_overrides": {
+      "SHOPIFY_CLI_NO_ANALYTICS": "1",
+      "SHOPIFY_CLI_DEVICE_AUTH": "1"
+    },
+    "blocked_subcommands": [
+      ["upgrade"],
+      ["config", "autoupgrade", "on"],
+      ["config:autoupgrade:on"],
+      ["config", "autoupgrade:on"],
+      ["config", "autocorrect", "on"],
+      ["config:autocorrect:on"],
+      ["config", "autocorrect:on"],
+      ["plugins"],
+      ["plugins", "install"],
+      ["plugins", "add"],
+      ["plugins", "link"],
+      ["plugins", "update"],
+      ["plugins:install"],
+      ["plugins:add"],
+      ["plugins:link"],
+      ["plugins:update"],
+      ["plugins:reset"],
+      ["plugins:uninstall"],
+      ["plugins:unlink"],
+      ["plugins:remove"],
+      ["plugins:inspect"],
+      ["app", "init"],
+      ["app:init"],
+      ["app", "dev"],
+      ["app:dev"],
+      ["app", "graphiql"],
+      ["app:graphiql"],
+      ["app", "webhook", "trigger"],
+      ["app:webhook:trigger"],
+      ["app", "webhook:trigger"],
+      ["theme", "init"],
+      ["theme:init"],
+      ["theme", "dev"],
+      ["theme:dev"],
+      ["theme", "console"],
+      ["theme:console"],
+      ["theme", "language-server"],
+      ["theme:language-server"],
+      ["store", "graphiql"],
+      ["store:graphiql"],
+      ["store", "open"],
+      ["store:open"],
+      ["hydrogen", "init"],
+      ["hydrogen:init"],
+      ["hydrogen", "upgrade"],
+      ["hydrogen:upgrade"],
+      ["hydrogen", "login"],
+      ["hydrogen:login"],
+      ["hydrogen", "logout"],
+      ["hydrogen:logout"],
+      ["hydrogen", "dev"],
+      ["hydrogen:dev"],
+      ["hydrogen", "preview"],
+      ["hydrogen:preview"],
+      ["hydrogen", "debug", "cpu"],
+      ["hydrogen:debug:cpu"],
+      ["hydrogen", "debug:cpu"],
+      ["auth"],
+      ["auth:login"],
+      ["auth:logout"],
+      ["store", "auth"],
+      ["store:auth"],
+      ["store:auth:list"],
+      ["store", "auth:list"],
+      ["store", "stripe-auth"],
+      ["store:stripe-auth"],
+      ["store", "create"],
+      ["store:create:dev"],
+      ["store:create:preview"],
+      ["store", "create:dev"],
+      ["store", "create:preview"],
+      ["store", "delete"],
+      ["store:delete"],
+      ["send-analytics"]
+    ],
+    "blocked_flags": [
+      { "flag": "--store" },
+      { "flag": "-s" },
+      { "flag": "--allow-mutations" },
+      { "flag": "--output-file" }
+    ],
+    "os_support": ["linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only"],
+    "tier_subcommands": {
+      "read_only": [
+        ["store", "info"],
+        ["store", "execute"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "seed_files": [
+      {
+        "path": "config/shopify-cli-kit-nodejs/config.json",
+        "content": "{\"autoUpgradeEnabled\":false}",
+        "overwrite": true
+      }
+    ]
+  },
+  "auth": {
+    "flow": "device_code",
+    "fields": [
+      {
+        "name": "store",
+        "label": "Store address",
+        "env": "SHOPIFY_FLAG_STORE",
+        "hint": "Your store's myshopify.com address, not its custom domain.",
+        "placeholder": "your-store.myshopify.com",
+        "pattern": "^[a-z0-9][a-z0-9-]*\\.myshopify\\.com$",
+        "required": true,
+        "code": true
+      }
+    ],
+    "login_args": ["store", "auth", "--scopes", "read_orders,read_products,read_customers,read_inventory"],
+    "test_args": ["store", "info", "--json", "--no-input"]
+  },
+  "agent_hints": {
+    "summary_line": "Shopify: read a store's orders, products, customers and inventory through Admin GraphQL queries, as JSON.",
+    "recommend_when": "Use for a Shopify store: look up orders, products, variants, customers and inventory through the Admin GraphQL API, such as sales checks or stock reports. Not for card processing (Stripe).",
+    "capability_tags": ["orders", "products", "customers", "inventory", "graphql", "sales"],
+    "quick_examples": [
+      "shopify store info --json",
+      "shopify store execute --json --query '{ shop { name currencyCode } }'",
+      "shopify store execute --json --query 'query($n: Int!) { orders(first: $n, reverse: true) { nodes { name createdAt } } }' --variables '{\"n\": 10}'"
+    ],
+    "safety_notes": [
+      "Read-only: sign-in grants read_orders, read_products, read_customers and read_inventory only, and --allow-mutations is refused.",
+      "The store is the profile's own; --store and -s are refused everywhere. Use another profile for another store.",
+      "A read-only grant runs only `store info` and `store execute`; at every grant, project scaffolding, dev servers, tunnels, plugins, sign-in, upgrades and --output-file are blocked."
+    ]
+  },
+  "permissions": {
+    "network": ["*.myshopify.com", "accounts.shopify.com", "*.shopify.com"]
+  }
+}

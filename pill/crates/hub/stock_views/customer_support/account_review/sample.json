@@ -1,0 +1,340 @@
+{
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "Q1 renewal reviews",
+    "outcome": "Renewals on time"
+  },
+  "rows": [
+    {
+      "id": "ACC-104",
+      "name": "Harbor Dental Group",
+      "owner": "S. Patel",
+      "plan": "Business",
+      "seats": 120,
+      "notice": "2027-01-08",
+      "renewal": "2027-02-07",
+      "open_cases": 3,
+      "top_case": "High",
+      "last_contact": "Dec 12",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Rollout to all 3 clinics",
+          "due": "Dec 1",
+          "state": "Missed"
+        },
+        {
+          "name": "Admin training",
+          "due": "Nov 10",
+          "state": "Met"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 12",
+          "title": "Call: 2 of 3 clinics live",
+          "detail": "QBR notes r3"
+        },
+        {
+          "id": "e2",
+          "at": "Dec 9",
+          "title": "Case CS-20931 opened, export failing",
+          "detail": "Support desk"
+        },
+        {
+          "id": "e3",
+          "at": "Nov 30",
+          "title": "Weekly active seats 74 of 120",
+          "detail": "Usage export Nov 30"
+        }
+      ]
+    },
+    {
+      "id": "ACC-117",
+      "name": "Fieldstone Logistics",
+      "owner": "D. Ibrahim",
+      "plan": "Enterprise",
+      "seats": 340,
+      "notice": "2027-01-15",
+      "renewal": "2027-03-16",
+      "open_cases": 1,
+      "top_case": "Medium",
+      "last_contact": "Dec 18",
+      "concern": "Budget review moved renewal sign-off to the CFO",
+      "milestones": [
+        {
+          "name": "Warehouse scanners connected",
+          "due": "Dec 15",
+          "state": "Met"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 18",
+          "title": "Email: CFO now signs renewals",
+          "detail": "Shared inbox"
+        },
+        {
+          "id": "e2",
+          "at": "Dec 15",
+          "title": "Scanner integration accepted",
+          "detail": "Acceptance form v2"
+        },
+        {
+          "id": "e3",
+          "at": "Dec 1",
+          "title": "Weekly active seats 301 of 340",
+          "detail": "Usage export Dec 1"
+        }
+      ]
+    },
+    {
+      "id": "ACC-122",
+      "name": "Lumen Analytics",
+      "owner": "S. Patel",
+      "plan": "Business",
+      "seats": 45,
+      "notice": "2027-02-02",
+      "renewal": "2027-03-04",
+      "open_cases": 0,
+      "top_case": null,
+      "last_contact": "Dec 3",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Dashboards migrated",
+          "due": "Jan 20",
+          "state": "On track"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 3",
+          "title": "Call: migration half done",
+          "detail": "Call notes"
+        },
+        {
+          "id": "e2",
+          "at": "Nov 28",
+          "title": "Weekly active seats 41 of 45",
+          "detail": "Usage export Nov 28"
+        }
+      ]
+    },
+    {
+      "id": "ACC-131",
+      "name": "Brightwater Schools",
+      "owner": "K. Osei",
+      "plan": "Education",
+      "seats": 900,
+      "notice": "2027-01-04",
+      "renewal": "2027-01-31",
+      "open_cases": 2,
+      "top_case": "High",
+      "last_contact": null,
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Term-two rollout plan",
+          "due": null,
+          "state": null
+        }
+      ],
+      "evidence": []
+    },
+    {
+      "id": "ACC-138",
+      "name": "Kestrel Legal",
+      "owner": "D. Ibrahim",
+      "plan": "Business",
+      "seats": 60,
+      "notice": "2027-03-01",
+      "renewal": "2027-03-31",
+      "open_cases": 1,
+      "top_case": "Medium",
+      "last_contact": "Dec 20",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Matter templates live",
+          "due": "Dec 10",
+          "state": "Met"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 20",
+          "title": "Chat: export fix confirmed",
+          "detail": "Case CS-21004"
+        },
+        {
+          "id": "e2",
+          "at": "Dec 10",
+          "title": "Templates signed off",
+          "detail": "Acceptance form v1"
+        }
+      ]
+    },
+    {
+      "id": "ACC-143",
+      "name": "Orchard Health",
+      "owner": "K. Osei",
+      "plan": "Enterprise",
+      "seats": 510,
+      "notice": "2027-01-20",
+      "renewal": "2027-02-19",
+      "open_cases": 4,
+      "top_case": "High",
+      "last_contact": "Nov 21",
+      "concern": "Asked for a 15% discount at the last review",
+      "milestones": [
+        {
+          "name": "Second hospital onboarded",
+          "due": "Dec 5",
+          "state": "Missed"
+        },
+        {
+          "name": "SSO enforced",
+          "due": "Jan 15",
+          "state": "On track"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 15",
+          "title": "Case CS-21019 opened, export failing",
+          "detail": "Support desk"
+        },
+        {
+          "id": "e2",
+          "at": "Dec 5",
+          "title": "Second hospital go-live slipped",
+          "detail": "Project plan r7"
+        },
+        {
+          "id": "e3",
+          "at": "Nov 21",
+          "title": "Review: discount requested",
+          "detail": "QBR notes r2"
+        }
+      ]
+    },
+    {
+      "id": "ACC-150",
+      "name": "Pinecrest Hotels",
+      "owner": "M. Ferreira",
+      "plan": "Business",
+      "seats": 85,
+      "notice": "2027-04-12",
+      "renewal": "2027-05-12",
+      "open_cases": 2,
+      "top_case": "High",
+      "last_contact": "Dec 16",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Front-desk rollout",
+          "due": "Feb 1",
+          "state": "On track"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 16",
+          "title": "Call: login loop blocking 2 sites",
+          "detail": "Case CS-21012"
+        }
+      ]
+    },
+    {
+      "id": "ACC-156",
+      "name": "Atlas Freight",
+      "owner": "M. Ferreira",
+      "plan": "Business",
+      "seats": 150,
+      "notice": "2027-02-14",
+      "renewal": "2027-03-16",
+      "open_cases": 2,
+      "top_case": "High",
+      "last_contact": null,
+      "concern": null,
+      "milestones": [],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 19",
+          "title": "Case CS-21071 opened, import timing out",
+          "detail": "Support desk"
+        }
+      ]
+    },
+    {
+      "id": "ACC-162",
+      "name": "Copperleaf Retail",
+      "owner": "S. Patel",
+      "plan": "Starter",
+      "seats": 18,
+      "notice": "2027-05-30",
+      "renewal": "2027-06-29",
+      "open_cases": 0,
+      "top_case": null,
+      "last_contact": "Dec 19",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Second store added",
+          "due": "Nov 30",
+          "state": "Met"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 19",
+          "title": "Email: VAT fix confirmed",
+          "detail": "Case CS-20915"
+        }
+      ]
+    },
+    {
+      "id": "ACC-169",
+      "name": "Tidewater Energy",
+      "owner": "D. Ibrahim",
+      "plan": "Enterprise",
+      "seats": 260,
+      "notice": "2027-02-27",
+      "renewal": "2027-03-29",
+      "open_cases": 1,
+      "top_case": "Low",
+      "last_contact": "Dec 11",
+      "concern": null,
+      "milestones": [
+        {
+          "name": "Field app pilot",
+          "due": "Jan 30",
+          "state": "On track"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "e1",
+          "at": "Dec 11",
+          "title": "Call: pilot crews picked",
+          "detail": "Call notes"
+        },
+        {
+          "id": "e2",
+          "at": "Dec 1",
+          "title": "Weekly active seats 214 of 260",
+          "detail": "Usage export Dec 1"
+        }
+      ]
+    }
+  ]
+}

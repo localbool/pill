@@ -1,0 +1,157 @@
+/* A question between sessions (.peer, board peer/v7 note 55, owner notes 64 and 65) and a quick second opinion from
+   another model (.cns). Scoped to their cards: the boards use .xh, .pw, .lt and .in for other parts. Tokens only, so
+   Dark and Light come from the theme. */
+
+/* ================= .peer: the question, its answer, the session it went to ================= */
+.peer{display:grid;gap:4px;max-width:560px;min-width:0;padding:8px 12px;border-radius:12px;background:var(--panel);--step:var(--control)}
+/* the head: the bubble on its words' cap-height centre, who was asked, the time it was asked at the end */
+.peer .xh{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0}
+.peer .xh>.ic{margin-top:2px;color:var(--text-2)}
+.peer .pw{flex:1;min-width:0;overflow-wrap:anywhere}
+/* the other session's name: a link in its words (board 9c's .ln, which the app keeps scoped to its own parts) */
+.peer .ln{display:inline-flex;align-items:center;min-height:0;padding:0;border:0;border-radius:0;background:none;color:var(--text);font:inherit;text-align:start;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--text-2);cursor:pointer}
+.peer .ln:hover{text-decoration-color:currentColor}
+.peer .xh>.q{flex:none;white-space:nowrap}
+/* the asked side names the role, then the session that asked */
+.peer .xh .xr{margin-right:6px;font:var(--t-name)}
+/* a quiet tag in its head (Not waiting, Arrived later) */
+.peer>.xt{margin:0;font:var(--t-ui);color:var(--text-2)}
+/* note 64: the question's words start at the icon's edge, not at the words after it */
+.peer .xq{min-width:0;margin:0;padding-left:0;color:var(--text-2);text-wrap:pretty;overflow-wrap:anywhere}
+/* the answer line; the time waited at its end. Its words in the interface's weight, so the answer's own bold stands out */
+.peer .xa{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;font:var(--t-ui);text-wrap:pretty;overflow-wrap:anywhere}
+.peer .xa>.ic{margin-top:1px;color:var(--text-2)}
+.peer .xa>span:not(.xn):not(.run),.peer .xa-b{min-width:0}
+.peer .xa-b{flex:0 1 auto}
+/* the words as the thread draws them (code, chips, lists), at the card's size and line, not a message's */
+.peer :is(.xq,.xa-b)>.pz-w{gap:8px;font:inherit;line-height:20px;color:inherit}
+.peer :is(.xq,.xa-b)>.pz-w>p{max-width:none}
+.peer .pz-w :is([data-markdown=h1],[data-markdown=h2],[data-markdown=h3],[data-markdown=h4],[data-markdown=h5],[data-markdown=h6]){margin:0!important;font:var(--t-name);color:var(--text)}
+.peer .pz-w :not(pre)>[data-markdown=code]{padding:0 4px;font-size:12px;line-height:18px;overflow-wrap:anywhere;word-break:break-word}
+.peer .pz-w [data-markdown=code-block]{background:var(--step)}
+/* the reply renderer's own blocks (a shell block with Play, a chart, a table, a page) stand beside its words, never in
+   them: each a child of the question or the answer, on the card's step, flush with the box's top and bottom */
+.peer :is(.xq,.xa-b)>:is(.cbk,.viz){background:var(--step)}
+.peer :is(.xq,.xa-b)>:first-child{margin-top:0}
+.peer :is(.xq,.xa-b)>:last-child{margin-bottom:0}
+/* what is in such a block steps back to the card's own ground (Wrap, Copy and Run, a cell's code, a table's events), so
+   it still reads against the block's step: the panel on a painted card, the page's ground on a late answer. Never a
+   command's output (.jo), which paints the ground itself and keeps the step its Stop stands on. A fenced block in the
+   words is the same: its Wrap and Copy on the card's own ground. */
+.peer :is(.xq,.xa-b)>:is(.cbk,.viz)>:not(.jo),.peer .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--panel)}
+.peer.lt :is(.xq,.xa-b)>:is(.cbk,.viz)>:not(.jo),.peer.lt .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--ground)}
+/* a chip on the card's step, as its code is (the panel's on a question, the ground's on a late answer), so it reads as a
+   chip in Dark and Light; in the question at the words' full strength, not the question's quieter grey */
+.peer .pz-w .ech{background:var(--step)}
+.peer .pz-w .ech:hover{background:color-mix(in srgb,var(--text) 8%,var(--step))}
+.peer .xq .ech{color:var(--text)}
+/* six lines of each until opened; faded only where cut, so short words are shown whole and plain */
+/* clip, not a scroller: nothing (a find in the page, a focus) scrolls the cut words; hidden first for an older Safari */
+.peer :is(.xq,.xa-b)[data-clamp]{max-height:120px;overflow:hidden;overflow:clip}
+.peer :is(.xq,.xa-b)[data-clamp][data-long]{-webkit-mask-image:linear-gradient(to bottom,#000 70%,transparent);mask-image:linear-gradient(to bottom,#000 70%,transparent)}
+/* Show full answer, Show less: quiet words on the card's start edge (no hanging indent), above the faded words so the
+   whole target takes the tap */
+.peer .peer-more{position:relative;z-index:1;justify-self:start;min-height:32px;margin:-2px 0 -6px;padding:0;border:0;background:none;font:var(--t-ui);color:var(--text-2);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--text-2);cursor:pointer}
+.peer .peer-more:hover{color:var(--text);text-decoration-color:currentColor}
+/* unpainted, a late answer's toggle never reaches under what follows it */
+.peer.lt .peer-more{margin-bottom:0}
+.peer .xa .xn{margin-left:auto;padding-left:12px;font:var(--t-ui);white-space:nowrap}
+.peer .xa.xw{align-items:center}
+.peer .xa.xw>.run{margin:0 2.5px}
+.peer .xa.xw .xn{color:var(--text-2)}
+.peer .xa.xe>.ic{color:var(--text-2)}
+/* note 65: a late answer, unpainted, needs no room of its own beyond its lines */
+.peer.lt{background:none;padding:0;--step:var(--control-g)}
+/* a session named with no thread to open */
+.peer .xl{color:var(--text)}
+
+/* the phone: an answer holding a block (a command, fenced code, a chart, a table) gives it the card's whole width on its
+   own row, its time on the mark's row above it; a phone's column has no room beside the time for a block */
+.phn .peer .xa:has(.xa-b :is(.cbk,[data-markdown=code-block],.viz,.pz-tw)){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:4px 8px}
+.phn .peer .xa:has(.xa-b :is(.cbk,[data-markdown=code-block],.viz,.pz-tw))>.xa-b{grid-column:1/-1;grid-row:2}
+.phn .peer .xa:has(.xa-b :is(.cbk,[data-markdown=code-block],.viz,.pz-tw))>.xn{grid-column:2;grid-row:1;justify-self:end;padding-left:0}
+/* the phone: the link's row is the words' height, the link keeps 44px to the finger by reaching past the row */
+.phn .peer{padding:4px 12px 12px}
+.phn .peer.lt{padding:0}
+/* above a faded question (its mask is a layer of its own), so the whole 44px takes the tap */
+.phn .peer .ln{position:relative;z-index:1}
+.phn .peer .ln::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+.phn .peer .peer-more{min-height:44px;margin:-8px 0 -12px}
+.phn .peer.lt .peer-more{margin-bottom:0}
+/* a chip in the words: its line's height, 44px to the finger by reaching past it, as the session's link does */
+.phn .peer .pz-w .ech{position:relative}
+.phn .peer .pz-w .ech::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+@media (pointer:coarse){
+  .peer .ln{position:relative;z-index:1}
+  .peer .ln::before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+  .peer .peer-more{min-height:44px;margin:-8px 0 -12px}
+  .peer.lt .peer-more{margin-bottom:0}
+  .peer .pz-w .ech{position:relative}
+  .peer .pz-w .ech::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+}
+
+/* ================= .cns: a second opinion, compact ================= */
+/* the same panel, corner and start edge as a question between sessions; tighter than a helper's card, with no pal */
+.cns{display:grid;gap:4px;max-width:560px;min-width:0;padding:8px 12px;border-radius:12px;background:var(--panel);--step:var(--control)}
+.cns-h{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0}
+.cns .cns-h>:is(.ic,.pg){margin-top:3px;color:var(--text-2)}
+/* beats board9a's scoped .pd .pg (16px), which wins a tie */
+.cns .cns-h>.pg{width:14px;height:14px}
+/* who was asked: the model named, its effort and role after it as plain words, no separators drawn */
+.cns-w{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;flex:1;min-width:0}
+.cns-w>b{font:var(--t-name);color:var(--text);overflow-wrap:anywhere}
+/* how long it took, or how long it has run; a failure in words beside its mark */
+.cns-t{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:auto;padding-left:12px;font:var(--t-ui);white-space:nowrap}
+.cns-t>.run{margin:0 2.5px}
+.cns-t.bad{color:var(--text);font:var(--t-name)}
+.cns-t .fi{width:16px;height:16px;color:var(--fault)}
+/* the question: two lines, the rest a tap away */
+.cns-q{margin:0;color:var(--text-2);text-wrap:pretty;overflow-wrap:anywhere}
+.cns-q[data-clamp]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+/* the answer: its paragraphs, six lines of it until opened */
+.cns-a{display:grid;gap:8px;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+.cns-a>p{margin:0;text-wrap:pretty;white-space:pre-line}
+/* clip, not a scroller, as a question between sessions: hidden first for an older Safari */
+.cns-a[data-clamp]{max-height:120px;overflow:hidden;overflow:clip}
+/* the reply renderer's blocks in an answer, as a question between sessions has them: on the step, flush, their own parts
+   on the panel */
+.cns-a>:is(.cbk,.viz){background:var(--step)}
+.cns-a>:first-child{margin-top:0}
+.cns-a>:last-child{margin-bottom:0}
+.cns-a>:is(.cbk,.viz)>:not(.jo){--step:var(--panel)}
+/* a fenced block in a second opinion's words: on the step, as a question between sessions has it, its Wrap and Copy on
+   the panel */
+.cns .pz-w [data-markdown=code-block]{background:var(--step)}
+.cns .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--panel)}
+/* a table's code and events fill with --control, the step these cards paint their blocks with: the panel, so they show */
+:is(.peer:not(.lt) :is(.xq,.xa-b),.cns-a)>.viz :is(.vtbl td code,.vev){background:var(--panel)}
+/* faded only where it is cut: a short answer is shown whole and plain */
+.cns-a[data-clamp][data-long]{-webkit-mask-image:linear-gradient(to bottom,#000 70%,transparent);mask-image:linear-gradient(to bottom,#000 70%,transparent)}
+.cns-e{margin:0;font:var(--t-ui);text-wrap:pretty}
+/* Show full answer, Show less: quiet words on the card's start edge (no hanging indent); above the faded answer, so
+   the whole 44px takes the tap */
+.cns .cns-more{position:relative;z-index:1;justify-self:start;min-height:32px;margin:-2px 0 -6px;padding:0;border:0;background:none;font:var(--t-ui);color:var(--text-2);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--text-2)}
+.cns .cns-more:hover{color:var(--text);text-decoration-color:currentColor}
+.phn .cns .cns-more{min-height:44px;margin:-8px 0 -12px}
+@media (pointer:coarse){.cns .cns-more{min-height:44px;margin:-8px 0 -12px}}
+
+/* ================= .cns, Detachable Ops Phase 3b: background, paused, follow-up turns ================= */
+/* Turn 2, Background: quiet tokens in the head's row, spaced by its column gap, never a drawn separator. */
+.cns-w>:is(.cns-turn,.cns-bg,.cns-ro){white-space:nowrap}
+/* A paused turn's warm session: two tokens on one line (Warm session, 18 min left), or Session expired. */
+.cns-warm{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;margin:0;font:var(--t-ui)}
+/* A follow-up's earlier turns: under their disclosure, each its turn and how it ended, its question, what it said. Set
+   in from the card's start edge by a rule in the step's colour, no box of their own, so the words keep the panel. */
+.cns-hist{display:grid;gap:10px;min-width:0;margin:0;padding:2px 0 2px 12px;list-style:none;box-shadow:inset 2px 0 0 var(--step)}
+.cns-hist[hidden]{display:none}
+.cns-ht{display:grid;gap:2px;min-width:0}
+.cns-hh{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;margin:0;font:var(--t-ui)}
+.cns-hh>:first-child{color:var(--text);font:var(--t-name)}
+.cns-hq{margin:0;color:var(--text-2);text-wrap:pretty;overflow-wrap:anywhere}
+.cns-ha{display:grid;gap:6px;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+.cns-ha>p{margin:0;text-wrap:pretty;white-space:pre-line}
+.cns-he{margin:0;font:var(--t-ui);text-wrap:pretty}
+
+/* Its Pause and Stop, in the shell's foot (.mc-f > .mc-a), never inside the card: 44px to a finger. */
+.phn .mc[data-kind="consult"] .mc-a>.btn:is(.mc-pause,.mc-stop){height:44px;min-width:64px}
+@media (pointer:coarse){.mc[data-kind="consult"] .mc-a>.btn:is(.mc-pause,.mc-stop){height:44px;min-width:64px}}

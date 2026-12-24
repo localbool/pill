@@ -1,0 +1,28 @@
+# The wire between a node and its Isolated VM's guest agent
+# (`pill/docs/microvm.md`): the frames and what the agent takes beyond them.
+# Platform-neutral, so every node links it (Windows too); the agent itself,
+# `pill-vm-guest`, is Unix only and re-exports it.
+
+[package]
+name = "pill-vm-wire"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pill_vm_wire"
+path = "src/lib.rs"
+
+[dependencies]
+pill-proto = { path = "../../../proto" }
+tokio = { version = "1", features = ["io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The signal numbers a SIGNAL frame's names map to.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "rt"] }

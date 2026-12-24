@@ -1,0 +1,74 @@
+{
+  "spec": 1,
+  "id": "dev.pill.gltf-tools",
+  "name": "glTF Transform",
+  "display_name": "glTF Checker",
+  "aliases": ["glTF Validator", "GLB", "Khronos", "Meshopt", "Draco", "KTX2"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks and slims glTF and GLB 3D files for web and AR",
+  "about": "Reports meshes, textures and GPU memory, validates against the Khronos spec, then compresses or resizes.",
+  "tags": ["gltf", "glb", "validation", "meshes", "textures", "compression", "webgl", "budget", "draw-calls"],
+  "setup_url": "https://gltf-transform.dev/cli",
+  "setup_note": "Nothing to sign in to. Pill installs it with npm and runs it offline on files on this machine; network reads stay off.",
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/donmccurdy/glTF-Transform",
+  "binary_name": "gltf-transform",
+  "install": {
+    "strategy": "npm",
+    "version": "4.5.1",
+    "package_spec": "@gltf-transform/cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "gltf-transform",
+    "blocked_flags": [
+      { "flag": "--config" },
+      { "flag": "--allow-net" },
+      { "flag": "--allownet" },
+      { "flag": "--allow_net" }
+    ],
+    "block_dotted_flags": true,
+    "tier_subcommands": {
+      "read_only": [["inspect"], ["validate"], ["help"]]
+    },
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": ["help"]
+  },
+  "agent_hints": {
+    "summary_line": "gltf-transform: inspect and validate glTF/GLB; optimize, Draco/Meshopt/KTX2/WebP, resize, prune, merge.",
+    "recommend_when": "Use for glTF or GLB files: validate against the Khronos spec, report meshes, vertices, textures, draw calls and GPU memory against a budget, and compress, resize or prune them for web and AR. Not for modeling or scene lighting (Blender) or CAD parts.",
+    "capability_tags": ["gltf", "glb", "validation", "compression", "textures", "meshes", "budget"],
+    "quick_examples": [
+      "gltf-transform inspect model.glb --format md",
+      "gltf-transform validate model.glb",
+      "gltf-transform optimize model.glb model-web.glb --compress meshopt --texture-compress webp",
+      "gltf-transform resize model.glb model-1k.glb --width 1024 --height 1024",
+      "gltf-transform prune model.glb model-pruned.glb"
+    ],
+    "safety_notes": [
+      "Every command but inspect and validate writes the output path it is given and replaces a file already there: write to a new file unless the member asked to replace theirs.",
+      "Texture compression to KTX2 (etc1s, uastc) needs KTX-Software's ktx program installed on this machine; WebP, AVIF, PNG and JPEG run without it."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

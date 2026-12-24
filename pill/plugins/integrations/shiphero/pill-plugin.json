@@ -1,0 +1,134 @@
+{
+  "spec": 1,
+  "id": "dev.pill.shiphero",
+  "name": "ShipHero",
+  "aliases": [
+    "warehouse management",
+    "WMS",
+    "3PL",
+    "order fulfillment"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Warehouse inventory, orders, shipments and returns",
+  "about": "Looks up stock by SKU, held orders, shipments, purchase orders and returns, and updates them when allowed.",
+  "tags": [
+    "shiphero",
+    "warehouse",
+    "inventory",
+    "fulfillment",
+    "orders",
+    "shipments",
+    "holds",
+    "returns",
+    "purchase-orders",
+    "sku",
+    "ecommerce"
+  ],
+  "setup_url": "https://developer.shiphero.com/shiphero-ai-toolkit/mcp/",
+  "setup_note": "Sign in to ShipHero and pick read-only or read-write to match this profile's level. Your ShipHero user needs API access.",
+  "setup_steps": [
+    { "text": "Ask a ShipHero admin to turn on Enable API Access for your user under Users & Roles." },
+    { "text": "Click Continue to ShipHero, pick read-only or read-write to match this profile, and approve." },
+    { "text": "If you land on a page that does not load, copy its full address and paste it back into Pill." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "ShipHero runs this server itself. What an agent reads or changes through it is sent to ShipHero, as it would be from ShipHero's own apps."
+    },
+    {
+      "title": "Read-write changes live warehouse data",
+      "text": "Read-write lets an agent change orders, holds, stock, kits, purchase orders, returns, shipments and 3PL charges in your live account. Pick read-only on ShipHero's screen where that isn't wanted."
+    },
+    {
+      "title": "Read-only means read only",
+      "text": "If read-write is picked on ShipHero's screen for a Read-only profile, Pill sees the wider grant and refuses every tool until you sign in again with read-only."
+    },
+    {
+      "title": "Separate credit pool",
+      "text": "Requests through this server use ShipHero's AI Toolkit credits, not the credits of your Public API integrations. Specific questions use fewer."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.shiphero.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "00ks8TNFn5J9SrqePsRSHKmiakONdWjU",
+      "redirect_uri": "http://127.0.0.1:41592/oauth/callback",
+      "token_endpoint_auth_method": "none",
+      "scopes": {
+        "read_only": [
+          "read:public-api",
+          "offline_access"
+        ],
+        "standard": [
+          "read:public-api",
+          "read-write:public-api",
+          "offline_access"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "ShipHero (hosted): look up inventory, orders, holds, shipments, purchase orders and returns; update them on read-write.",
+    "recommend_when": "Use when the member's warehouse runs on ShipHero: stock by SKU, unfulfilled or held orders, shipments, purchase orders and returns, and on read-write order tags, holds, stock moves and shipments. Not for carrier rates or labels (Shippo) or the store itself (Shopify).",
+    "capability_tags": [
+      "warehouse",
+      "inventory",
+      "orders",
+      "fulfillment",
+      "shipments",
+      "returns"
+    ],
+    "quick_examples": [
+      "current on-hand and allocated stock for SKU ABC-123",
+      "orders with an address hold, oldest first",
+      "purchase orders expected to arrive this week"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for ShipHero.",
+      "shiphero_mutation_execute changes the live warehouse: show the exact change (orders, SKUs, quantities, warehouse) and confirm first. Never adjust stock or create shipments to make numbers match without the member's say-so.",
+      "Check queries with shiphero_schema_validate before running them, and ask for the exact order, SKU, date range or warehouse: broad queries spend ShipHero credits.",
+      "If a call fails with Public API access is disabled for this user, ask an account administrator to enable API access for that ShipHero user; retrying does not help."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.shiphero.com",
+      "login.shiphero.com"
+    ]
+  }
+}

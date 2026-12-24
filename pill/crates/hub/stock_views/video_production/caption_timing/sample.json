@@ -1,0 +1,539 @@
+{
+ "links": {
+  "discussion": "Night Ferry subtitles",
+  "outcome": "Night Ferry teaser delivered"
+ },
+ "source": {
+  "items": [
+   {
+    "id": "media-night-ferry-v7",
+    "rev": "v7",
+    "title": "night-ferry_teaser_v7.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   }
+  ]
+ },
+ "cues": {
+  "items": [
+   {
+    "id": "settings",
+    "rev": "r1",
+    "cells": {
+     "kind": "settings",
+     "fps": "24",
+     "languages": "EN,FR",
+     "max_cps": 20,
+     "min_gap": 2,
+     "source": "media-night-ferry-v7",
+     "source_rev": "v7",
+     "duration_f": 1080
+    }
+   },
+   {
+    "id": "cue-01",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 1,
+     "speaker": "CAPTAIN",
+     "start_f": 2,
+     "end_f": 22,
+     "en": "Last ferry out.",
+     "fr": "Dernier ferry.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-02",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 2,
+     "speaker": "CAPTAIN",
+     "start_f": 24,
+     "end_f": 44,
+     "en": "You're late.",
+     "fr": "Tu es en retard.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-03",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 3,
+     "speaker": "MARA",
+     "start_f": 46,
+     "end_f": 76,
+     "en": "The tide was early.",
+     "fr": "La marée était en avance.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-04",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 4,
+     "speaker": "DECKHAND",
+     "start_f": 78,
+     "end_f": 113,
+     "en": "Tickets, please.",
+     "fr": "Les billets, s'il vous plaît.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-05",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 5,
+     "speaker": "DECKHAND",
+     "start_f": 115,
+     "end_f": 135,
+     "en": "One way?",
+     "fr": "Aller simple ?",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-06",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 6,
+     "speaker": "MARA",
+     "start_f": 137,
+     "end_f": 157,
+     "en": "For now.",
+     "fr": "Pour l'instant.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-07",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 7,
+     "speaker": "DECKHAND",
+     "start_f": 159,
+     "end_f": 189,
+     "en": "Mind the cello.",
+     "fr": "Attention au violoncelle.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-08",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 8,
+     "speaker": "MARA",
+     "start_f": 191,
+     "end_f": 223,
+     "en": "It's older than you.",
+     "fr": "Il est plus vieux que toi.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-09",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 9,
+     "speaker": "CAPTAIN",
+     "start_f": 225,
+     "end_f": 263,
+     "en": "Sit by the window.",
+     "fr": "Assieds-toi près de la fenêtre.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-10",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 10,
+     "speaker": "CAPTAIN",
+     "start_f": 265,
+     "end_f": 294,
+     "en": "Lights go out at two.",
+     "fr": "On éteint à deux heures.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-11",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 11,
+     "speaker": "MARA",
+     "start_f": 296,
+     "end_f": 318,
+     "en": "Who told you that?",
+     "fr": "Qui t'a dit ça ?",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-12",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 12,
+     "speaker": "MARA",
+     "start_f": 327,
+     "end_f": 353,
+     "en": "My father ran this boat.",
+     "fr": "Mon père menait ce bateau.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-13",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 13,
+     "speaker": "CAPTAIN",
+     "start_f": 354,
+     "end_f": 374,
+     "en": "Thirty years.",
+     "fr": "Trente ans.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-14",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 14,
+     "speaker": "MARA",
+     "start_f": 376,
+     "end_f": 409,
+     "en": "He never spoke of you.",
+     "fr": "Il n'a jamais parlé de toi.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-15",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 15,
+     "speaker": "CAPTAIN",
+     "start_f": 411,
+     "end_f": 437,
+     "en": "He spoke of the sea.",
+     "fr": "Il parlait de la mer.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-16",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 16,
+     "speaker": "STRANGER",
+     "start_f": 439,
+     "end_f": 459,
+     "en": "Tea?",
+     "fr": "Du thé ?",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-17",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 17,
+     "speaker": "STRANGER",
+     "start_f": 461,
+     "end_f": 487,
+     "en": "It's cold out there.",
+     "fr": "Il fait froid dehors.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-18",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 18,
+     "speaker": "MARA",
+     "start_f": 489,
+     "end_f": 519,
+     "en": "Colder where I'm going.",
+     "fr": "Plus froid là où je vais.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-19",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 19,
+     "speaker": "STRANGER",
+     "start_f": 521,
+     "end_f": 541,
+     "en": "Where's that?",
+     "fr": "C'est où ?",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-20",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 20,
+     "speaker": "MARA",
+     "start_f": 543,
+     "end_f": 563,
+     "en": "The far side.",
+     "fr": "De l'autre côté.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-21",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 21,
+     "speaker": "STRANGER",
+     "start_f": 565,
+     "end_f": 592,
+     "en": "There's nothing there.",
+     "fr": "Il n'y a rien là-bas.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-22",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 22,
+     "speaker": "MARA",
+     "start_f": 594,
+     "end_f": 620,
+     "en": "There's a lighthouse.",
+     "fr": "Il y a un phare.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-23",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 23,
+     "speaker": "STRANGER",
+     "start_f": 622,
+     "end_f": 720,
+     "en": "It hasn't turned in years.",
+     "fr": "Il ne tourne plus depuis des années.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-24",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 24,
+     "speaker": "MARA",
+     "start_f": 713,
+     "end_f": 749,
+     "en": "Then who lit it tonight?",
+     "fr": "Alors qui l'a allumé ce soir ?",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-25",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 25,
+     "speaker": "DECKHAND",
+     "start_f": 751,
+     "end_f": 771,
+     "en": "Look.",
+     "fr": "Regarde.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-26",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 26,
+     "speaker": "CAPTAIN",
+     "start_f": 773,
+     "end_f": 795,
+     "en": "Mara, sit down.",
+     "fr": "Mara, assieds-toi.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-27",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 27,
+     "speaker": "MARA",
+     "start_f": 797,
+     "end_f": 826,
+     "en": "It's sweeping the water.",
+     "fr": "Il balaie l'eau.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-28",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 28,
+     "speaker": "CAPTAIN",
+     "start_f": 828,
+     "end_f": 852,
+     "en": "That's not possible.",
+     "fr": "C'est impossible.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-29",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 29,
+     "speaker": "MARA",
+     "start_f": 854,
+     "end_f": 887,
+     "en": "He said it would wait.",
+     "fr": "Il disait qu'il attendrait.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-30",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 30,
+     "speaker": "STRANGER",
+     "start_f": 889,
+     "end_f": 909,
+     "en": "Wait for what?",
+     "fr": "",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-31",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 31,
+     "speaker": "MARA",
+     "start_f": 911,
+     "end_f": 941,
+     "en": "For someone to come home.",
+     "fr": "Que quelqu'un rentre.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-32",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 32,
+     "speaker": "DECKHAND",
+     "start_f": 943,
+     "end_f": 971,
+     "en": "Engines are stopping.",
+     "fr": "Les moteurs s'arrêtent.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-33",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 33,
+     "speaker": "CAPTAIN",
+     "start_f": 973,
+     "end_f": 1007,
+     "en": "We're not there yet.",
+     "fr": "On n'est pas encore arrivés.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-34",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 34,
+     "speaker": "MARA",
+     "start_f": 1009,
+     "end_f": 1029,
+     "en": "We are.",
+     "fr": "Si.",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-35",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 35,
+     "speaker": "TITLE",
+     "start_f": 1031,
+     "end_f": 1051,
+     "en": "NIGHT FERRY",
+     "fr": "LE FERRY DE NUIT",
+     "source_rev": "v7"
+    }
+   },
+   {
+    "id": "cue-36",
+    "rev": "r1",
+    "cells": {
+     "kind": "cue",
+     "idx": 36,
+     "speaker": "TITLE",
+     "start_f": 1053,
+     "end_f": 1073,
+     "en": "Coming soon",
+     "fr": "Bientôt",
+     "source_rev": "v7"
+    }
+   }
+  ]
+ }
+}

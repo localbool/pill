@@ -1,0 +1,8 @@
+# The libkrun pill-vm-krun links on Windows (internal pre-release), pinned:
+# v2.0.0, the first release with the Windows Hypervisor Platform backend.
+# build-windows.sh fetches this tarball, checks its sum and FULL_VERSION, and
+# builds it. Change all four together. Linux and macOS keep libkrun.lock.
+LIBKRUN_VERSION=2.0.0
+LIBKRUN_COMMIT=35010041be248e17d662730b1869d249151918e2
+LIBKRUN_URL=https://github.com/libkrun/libkrun/archive/refs/tags/v2.0.0.tar.gz
+LIBKRUN_SHA256=8c9537beca68a4877122781fc7844e48449bd23007d01a1809f1fd08270da128

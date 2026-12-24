@@ -1,0 +1,1733 @@
+/* vault.css (VC-3): the vault's typed secrets. Three surfaces under two prefixes, tokens only, no colour of its own,
+   no orange, no status dot, nothing animates but the form's skeleton:
+   - `.vf-` the typed fields (secret-form/TypedSecretFields.tsx), shared by the `pill.link/secret` page, a `secret`
+     part in Inbox and a thread, and Settings' Add card and Add secret; and the `/secret` page around them.
+   - `.vt-` Settings > Vault, a project's Cards, and the chips a card is shown by (a `spend` part's badge). */
+
+/* ── The typed fields ─────────────────────────────────────────────────────────────────────────────────────────── */
+.vf-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 12px;
+  min-width: 0;
+}
+.vf-f {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.vf-f.vf-half {
+  grid-column: auto;
+}
+.vf-f > label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--u-text);
+}
+.vf-opt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vf-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.vf-in.u-input {
+  height: 40px;
+  padding-inline: 14px;
+}
+.vf-in.mono {
+  font: var(--u-t-code);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+textarea.vf-in.u-input {
+  height: auto;
+  min-height: 88px;
+  padding-block: 10px;
+}
+/* What ends a field (a card's brand, its check, the show-or-hide button) sits inside it; the words stop short of it. */
+.vf-box:has(.vf-tail) > .vf-in {
+  padding-inline-end: 92px;
+}
+.vf-box:has(.vf-eye) > .vf-in {
+  padding-inline-end: 48px;
+}
+.vf-tail {
+  position: absolute;
+  inset-inline-end: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.vf-brand.u-chip {
+  background: var(--u-control);
+  color: var(--u-text);
+  font-weight: 600;
+}
+.vf-ok.u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text);
+}
+.vf-eye.u-ib {
+  position: absolute;
+  inset-inline-end: 4px;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--u-r-pill);
+  color: var(--u-text-2);
+}
+.vf-eye[aria-pressed="true"] {
+  color: var(--u-text);
+}
+.vf-eye .u-ic {
+  width: 16px;
+  height: 16px;
+}
+/* A secret's field is covered by discs, never a password field: no browser offers to keep what is typed in it. */
+.vf-in[data-covered] {
+  -webkit-text-security: disc;
+}
+.vf-h.u-field-h {
+  min-height: 0;
+}
+.vf-f[data-state="error"] .vf-h {
+  color: var(--u-fault);
+}
+.vf-f[data-state="error"] .vf-h > .u-ic {
+  color: var(--u-fault);
+}
+.vf-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (pointer: coarse) {
+  .vf-in.u-input {
+    height: 48px;
+    font-size: 16px; /* no zoom on focus (iOS) */
+  }
+  .vf-in.mono {
+    font-size: 16px;
+    letter-spacing: 0;
+  }
+  .vf-eye.u-ib {
+    width: 44px;
+    height: 44px;
+    inset-inline-end: 2px;
+  }
+  .vf-box:has(.vf-eye) > .vf-in {
+    padding-inline-end: 52px;
+  }
+}
+/* On a phone a pair of halves stays a pair (expiry and CVV fit), each its own column. */
+@media (max-width: 360px) {
+  .vf-f.vf-half {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ── The `/secret` page ───────────────────────────────────────────────────────────────────────────────────────── */
+.vf-page {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  justify-items: center;
+  gap: 24px;
+  min-height: 100dvh;
+  padding: calc(var(--u-safe-t, env(safe-area-inset-top, 0px)) + 24px) calc(env(safe-area-inset-right, 0px) + 24px) calc(var(--u-safe-b, env(safe-area-inset-bottom, 0px)) + 24px) calc(env(safe-area-inset-left, 0px) + 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  background: var(--u-ground);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.vf-page.phn {
+  gap: 16px;
+  padding-inline: calc(env(safe-area-inset-left, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 16px);
+  padding-top: calc(var(--u-safe-t, env(safe-area-inset-top, 0px)) + 16px);
+}
+.vf-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(100%, 480px);
+}
+/* The lockup: one drawing for each mode, at the form's own size, wherever the form is served (the app's board sheets
+   size `.wmk` for its shell; the standalone bundle loads none of them). */
+.vf-top .vf-wmk {
+  display: block;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  line-height: 0;
+}
+.vf-top .vf-wmk svg {
+  display: block;
+  width: auto;
+  height: 28px;
+}
+.vf-top .vf-wmk svg:last-child,
+.vf-page[data-mode="paper"] .vf-top .vf-wmk svg:first-child {
+  display: none;
+}
+.vf-page[data-mode="paper"] .vf-top .vf-wmk svg:last-child {
+  display: block;
+}
+.vf-e2e.u-chip {
+  color: var(--u-text);
+}
+/* What the header says of where the secret goes: the hub it is sealed to (its short id), then the seal. Wraps under
+   the lockup on a narrow screen rather than crowding it. */
+.vf-top {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.vf-top-e {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.vf-hub.u-chip {
+  color: var(--u-text);
+}
+.vf-hub code {
+  font: var(--u-t-code);
+  font-size: 12px;
+}
+.vf-main {
+  display: grid;
+  align-content: start;
+  width: min(100%, 480px);
+  min-width: 0;
+}
+.vf-card {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding: 28px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  box-shadow: 0 1px 0 var(--u-rule) inset, 0 0 0 1px var(--u-rule);
+  outline: 0;
+}
+.vf-page.phn .vf-card {
+  padding: 20px 16px;
+}
+.vf-t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: var(--u-t-title);
+  font-size: 22px;
+  line-height: 28px;
+}
+.vf-t.vf-fault > .u-ic {
+  width: 20px;
+  height: 20px;
+  color: var(--u-fault);
+}
+.vf-what {
+  margin: -8px 0 0;
+  color: var(--u-text-2);
+  font: var(--u-t-read);
+  overflow-wrap: anywhere;
+}
+.vf-kv {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  border-top: 1px solid var(--u-rule);
+}
+.vf-r {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 16px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--u-rule);
+}
+.vf-r > dt {
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.vf-r > dd {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.vf-code {
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+}
+.vf-num {
+  font-variant-numeric: tabular-nums;
+}
+.vf-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.vf-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vf-send {
+  margin-top: 8px;
+}
+.vf-send > .u-btn.wide {
+  width: 100%;
+  height: 44px;
+  justify-content: center;
+}
+.vf-err[hidden] {
+  display: none;
+}
+.vf-done-mk {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-button);
+  color: var(--u-on-button);
+}
+.vf-done-mk > .u-ic {
+  width: 22px;
+  height: 22px;
+}
+.vf-skel {
+  display: grid;
+  gap: 12px;
+}
+.vf-skel > i {
+  display: block;
+  height: 40px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  animation: vf-pulse 1.4s ease-in-out infinite;
+}
+.vf-skel > i:first-child {
+  width: 60%;
+}
+@keyframes vf-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vf-skel > i {
+    animation: none;
+  }
+}
+.vf-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: min(100%, 480px);
+}
+@media (pointer: coarse) {
+  .vf-acts > .u-btn {
+    min-height: 44px;
+  }
+  .vf-r {
+    min-height: 44px;
+  }
+}
+
+/* ── A `secret` part asking for a typed secret ────────────────────────────────────────────────────────────────── */
+.um-secret-typed[hidden] {
+  display: none;
+}
+.um-secret-typed .vf-fields {
+  gap: 12px;
+}
+
+/* ── Chips a vault secret is shown by ─────────────────────────────────────────────────────────────────────────── */
+.vt-kind.u-chip,
+.vt-card.u-chip {
+  gap: 6px;
+}
+.vt-card.u-chip {
+  color: var(--u-text);
+}
+.vt-brand {
+  font-weight: 600;
+}
+.vt-last4 {
+  font-variant-numeric: tabular-nums;
+}
+.vt-spend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.vt-spend-l {
+  margin: 0 0 8px;
+}
+.vt-spend-r > dd {
+  display: flex;
+}
+
+/* ── Settings > Vault (VS-3R) ────────────────────────────────────────────────────────────────────────────────────
+   Built from the ground up on Integrations' grammar: one column on the page's start edge (1040 for the ledgers, 720 for
+   a page about one thing), facts in columns, one control to a row on the end edge, 36 between sections. Tokens only:
+   flat tone steps (--u-ground, --u-panel, --u-control), every control a pill, no box border, no rest shadow, no orange,
+   no status dot, no mid-dot. A state is a word, in the fault's colour only when something is wrong, so a vault with
+   nothing wrong in it has no colour at all. Targets are 44px with a finger; nothing scrolls sideways at 390. */
+
+.vt-root {
+  container: vt-root / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  width: 100%;
+  max-width: 1040px;
+  min-width: 0;
+}
+.vt-col {
+  container: vt-col / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+}
+
+/* On a pane wider than the measure the kit centres a page's column, away from its title: every page of the vault keeps
+   to the page's start edge, under its title, however wide the window. */
+.us-page > .u-body > .u-col:has(> .vt-area) {
+  margin-inline: 0;
+}
+.vt-area > .us-col {
+  margin-inline: 0;
+}
+
+/* The marks: a manager's or a site's, in the text's own tone, on Integrations' soft tile. */
+.um-int-ic.vt-mk > .u-ic {
+  width: 18px;
+  height: 18px;
+  color: var(--u-text-2);
+}
+.um-int-ic.vt-mk[data-size="28"] > .u-ic {
+  width: 16px;
+  height: 16px;
+}
+.um-int-ic.vt-mk[data-size="44"] {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--u-r-panel);
+}
+.um-int-ic.vt-mk[data-size="44"] > :is(svg, .u-ic) {
+  width: 24px;
+  height: 24px;
+}
+/* A site's own mark is told by its shape here, not its colour: one tone, so a list of twenty stays calm. A brand's blue
+   or purple is a dim grey on its own: each is brought up (down, in Light) to near the text's, so none is lost on its tile. */
+.vt-site > svg {
+  filter: grayscale(1) brightness(1.7);
+}
+html[data-mode="paper"] .vt-site > svg {
+  filter: grayscale(1) brightness(0.7);
+}
+.vt-gl {
+  display: inline-flex;
+  flex: none;
+}
+.vt-gl > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ── the first page: the search and Add, the tabs, the strip, the ledger ─────────────────────────────────────── */
+.vt-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.vt-top > .u-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.vt-top > .u-btn {
+  flex: none;
+}
+html[data-u-at="phone"] .vt-top {
+  gap: 8px;
+}
+.vt-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 16px;
+}
+.vt-bar > .vt-tabs {
+  flex: 0 1 auto;
+}
+.vt-bar > :is(.vt-filter-d, .vt-on) {
+  flex: none;
+  margin-inline-start: auto;
+}
+.vt-filter-d.u-btn {
+  color: var(--u-text-2);
+}
+/* The filter in force: its name, and the press that lets it go. */
+.vt-on {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  min-height: var(--u-tap);
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.vt-on:is([dir="rtl"], [dir="rtl"] *) {
+  padding: 0 12px 0 8px;
+}
+.vt-on > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-on > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+@media (pointer: coarse) {
+  .vt-on {
+    min-height: 44px;
+  }
+}
+/* In a narrow column the way to one source's entries is an icon by the search, so the tabs have the row to
+   themselves; one in force goes under them. */
+.vt-top > .vt-filter-b {
+  display: none;
+}
+@container vt-root (max-width: 619px) {
+  .vt-top > .vt-filter-b {
+    display: grid;
+    margin-inline: -6px;
+  }
+  .vt-bar > .vt-filter-d {
+    display: none;
+  }
+  .vt-bar {
+    flex-wrap: wrap;
+  }
+  .vt-bar > .vt-tabs {
+    flex: 1 1 100%;
+  }
+  .vt-bar > .vt-on {
+    margin-inline-start: 0;
+    max-width: 100%;
+  }
+}
+/* On a phone the five tabs fit one line with no counts. */
+html[data-u-at="phone"] {
+  .vt-bar {
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .vt-bar > .vt-tabs {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .vt-tab {
+    min-width: 52px;
+    justify-content: center;
+  }
+  .vt-tab-n {
+    display: none;
+  }
+}
+
+/* One quiet strip: whose, what, and the press that helps. */
+.vt-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+/* On a source's page it stands between the head and the figures. */
+html .vt-area .vt-col > .vt-strip {
+  margin-top: 24px;
+}
+.vt-col > .vt-strip + dl.vt-stats.vt-stats {
+  margin-top: 8px;
+}
+html .vt-strip .um-int-ic.vt-mk {
+  background: var(--u-control);
+}
+.vt-strip-m {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+.vt-strip-t {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  min-width: 0;
+}
+.vt-strip-n {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.vt-strip-s {
+  color: var(--u-text-2);
+}
+.vt-strip-b.u-btn {
+  flex: none;
+  background: var(--u-control);
+}
+/* The search's Clear is a finger's 44 without the field growing. */
+@media (pointer: coarse) {
+  .vt-search .u-search-x,
+  html[data-u-at] .vt-search .u-search-x {
+    width: 44px;
+    height: 44px;
+    margin-block: -6px;
+    margin-inline-end: -8px;
+  }
+}
+.vt-results {
+  min-width: 0;
+  margin-top: 12px;
+}
+html[data-u-at="phone"] .vt-strip {
+  margin-top: 12px;
+}
+html[data-u-at="phone"] .vt-strip-t {
+  flex-direction: column;
+  align-items: flex-start;
+}
+html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
+  display: none;
+}
+.vt-none {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 20px 0;
+  color: var(--u-text-2);
+}
+.vt-none > p {
+  margin: 0;
+}
+.vt-none > .vt-none-n {
+  margin-bottom: -10px;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+:is(.vt-root, .vt-col, .vt-cf, .vt-wz) .fault {
+  color: var(--u-fault);
+}
+
+/* The ledgers: every fact on a line of its own down the page. The columns hold their widths under every tab, so
+   nothing shifts from one to the next; the name takes what is left. */
+.vt-table tbody > tr > :is(th, td) {
+  height: 48px;
+}
+.vt-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vt-table td.end > .ic {
+  display: block;
+}
+.vt-results > .us-acts {
+  margin-top: 16px;
+}
+.vt-name.us-table-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+@media (pointer: coarse) {
+  .vt-name.us-table-b {
+    min-height: 44px;
+  }
+}
+.vt-src-st {
+  display: none;
+}
+.vt-name-t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.vt-name-n,
+.vt-name-s {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-name-n {
+  color: var(--u-text);
+}
+.vt-name-s {
+  display: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-c-acc {
+  min-width: 232px;
+  max-width: 232px;
+}
+.vt-c-det {
+  min-width: 176px;
+  max-width: 176px;
+}
+.vt-c-code {
+  min-width: 44px;
+}
+.vt-c-code > .u-ic {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.vt-c-src {
+  min-width: 164px;
+  max-width: 164px;
+}
+.vt-c-st {
+  min-width: 96px;
+}
+.vt-c-from {
+  min-width: 176px;
+}
+.us-table :is(th, td).vt-c-n {
+  min-width: 56px;
+  padding-inline-end: 40px;
+}
+.vt-c-last {
+  min-width: 112px;
+  font-variant-numeric: tabular-nums;
+}
+.vt-table-src .vt-c-st {
+  min-width: 160px;
+}
+.vt-src {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vt-src-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container vt-root (max-width: 939px) {
+  .vt-name-s {
+    display: block;
+  }
+  /* With no account, what stands in the next column is not said twice. */
+  .vt-name-s[data-alone] {
+    display: none;
+  }
+  .vt-table .vt-c-acc {
+    display: none;
+  }
+  .vt-table tbody > tr > :is(th, td) {
+    height: 56px;
+  }
+}
+@container vt-root (max-width: 619px) {
+  .vt-table :is(.vt-c-det, .vt-c-from, .vt-c-last) {
+    display: none;
+  }
+  .vt-name-s[data-alone] {
+    display: block;
+  }
+  .vt-table:not(.vt-table-src) :is(.vt-c-code, .vt-c-st) {
+    display: none;
+  }
+  .vt-src:has(+ .vt-src-st) {
+    display: none;
+  }
+  .vt-src-st {
+    display: inline;
+  }
+  .us-table :is(th, td).vt-c-n {
+    padding-inline-end: 24px;
+  }
+  .vt-table-src .vt-c-st {
+    min-width: 120px;
+  }
+}
+.vt-pl {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+}
+.vt-pl-a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-val {
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+}
+
+/* ── a page about one thing: its head, its figures, its facts ────────────────────────────────────────────────── */
+.vt-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.vt-head-t {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.vt-head-n {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text);
+  font: var(--u-t-title);
+}
+.vt-head-s {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.vt-head-a {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+html[data-u-at="phone"] .vt-head {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+html[data-u-at="phone"] .vt-head-t {
+  flex: 1 1 calc(100% - 56px);
+}
+html[data-u-at="phone"] .vt-head-a:not(:empty) {
+  flex: 1 1 100%;
+}
+html[data-u-at="phone"] .vt-head-a > .u-btn {
+  flex: 1;
+}
+
+/* Four figures in one strip, each its name over its value, on one quiet panel. */
+dl.vt-stats.vt-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 24px 0 0;
+  padding: 14px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+.vt-stats > div {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+}
+.vt-stats dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-stats dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-stat-b {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.vt-stat-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vt-stat-b > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.vt-stat-b > .vt-gl {
+  color: var(--u-text-2);
+}
+@media (hover: hover) {
+  .vt-stat-b:hover > .ic {
+    color: var(--u-text);
+  }
+}
+/* Where a login came from is a name, not a figure: it has the room of one, or a row of two. */
+dl.vt-stats.vt-stats[data-vault="provenance"] {
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+}
+@container vt-col (max-width: 559px) {
+  dl.vt-stats.vt-stats[data-vault="provenance"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 16px;
+  }
+}
+@container vt-col (max-width: 399px) {
+  dl.vt-stats.vt-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 16px;
+  }
+}
+@media (pointer: coarse) {
+  .vt-stat-b {
+    min-height: 44px;
+    margin-block: -12px;
+  }
+}
+
+/* A thing's facts: every value starts on one edge, on a phone too. */
+dl.vt-facts.vt-facts {
+  display: grid;
+  gap: 10px;
+  margin: 24px 0 0;
+}
+.vt-facts > div {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 16px;
+}
+/* A chip's room over and under its word is taken back, so it stands on its name's line and the facts keep one step. */
+.vt-facts dd:has(> .vt-kind) {
+  display: flex;
+}
+.vt-facts .vt-kind.u-chip {
+  margin-block: -2px;
+  color: var(--u-text);
+}
+.vt-facts dt {
+  color: var(--u-text-2);
+}
+.vt-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .vt-facts > div {
+  grid-template-columns: 112px minmax(0, 1fr);
+}
+/* On a phone the facts are one soft panel, as every list of Settings is there, and where a login came from is the next. */
+html[data-u-at="phone"] dl.vt-facts.vt-facts {
+  --u-step: var(--u-control);
+  padding: 14px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
+  margin-top: 8px;
+}
+.vt-nm {
+  color: var(--u-text-2);
+  font: var(--u-t-code);
+}
+.vt-sites {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.vt-sealed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--u-text-2);
+}
+/* Its lock's own room taken back, so it starts on the edge the words under it do. */
+.vt-sealed > .u-ic {
+  width: 14px;
+  height: 14px;
+  margin-inline-start: -2px;
+}
+.vt-col > * + .us-sec {
+  margin-top: 36px;
+}
+.vt-col > .us-danger {
+  margin-top: 36px;
+}
+html[data-u-at="phone"] .vt-col > * + :is(.us-sec, .us-danger) {
+  margin-top: 32px;
+}
+
+/* ── a setting: its name and a quiet line, its one control on the end edge ───────────────────────────────────── */
+.vt-set {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.us-row.vt-set-r {
+  min-height: 48px;
+}
+/* A sheet is a surface of its own: its rows stand on the edges its fields do, never in a panel inside it. */
+html[data-u-at="phone"] :is(.us-page, .pjp) .vt-add-f .us-rows.vt-set {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+/* What a row ends with stands on the column's own end edge here, a chevron as a switch and a choice do. */
+html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {
+  width: 16px;
+  height: 16px;
+  margin-inline: 0;
+}
+.vt-set-r[data-sub] {
+  padding-inline-start: 16px;
+}
+.vt-set-t {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.vt-set-n {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vt-set-l {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-wrap: pretty;
+}
+.vt-set-e {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+.vt-x.u-ib {
+  margin-inline-end: -8px;
+}
+.vt-add-li {
+  padding-block: 6px;
+}
+/* On a phone a section's action that adds nothing (Reset to source default) is a pill at its foot, never a bare line:
+   as every button the width of its column, its words centred (40 painted in the 44 a finger meets: settings2.css). */
+html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
+  justify-content: center;
+  width: auto;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  text-align: center;
+}
+/* A choice of two or three: every one the same width, so its two edges run straight down a page; the one taken stands
+   well off its track in Dark and Light alike (the kit's own takes the ground's tone, which is near the track's). */
+.vt-seg.u-seg {
+  display: flex;
+  width: 288px;
+  max-width: 100%;
+}
+.vt-seg.u-seg > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+}
+.vt-seg.u-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 26%, var(--u-step));
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.vt-seg-w.u-seg {
+  width: 100%;
+}
+.vt-cap-in {
+  display: grid;
+  grid-template-columns: 112px max-content;
+  gap: 4px 8px;
+}
+.vt-amt.u-input {
+  width: 100%;
+  text-align: end;
+}
+.vt-cap-h {
+  grid-column: 1 / -1;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+}
+@media (pointer: coarse) {
+  .us-row.vt-set-r {
+    min-height: 52px;
+  }
+  .vt-cap-in > .u-input,
+  .vt-cap-in > .vt-cur.sel > select {
+    height: 44px;
+  }
+}
+/* On a phone a choice goes under its name, the row's whole width; a switch and a value stay beside it. */
+html[data-u-at="phone"] .vt-set-r:has(> .vt-set-e > :is(.vt-seg, .vt-cap-in)) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding-block: 10px;
+}
+html[data-u-at="phone"] .vt-set-r > .vt-set-e:has(> :is(.vt-seg, .vt-cap-in)) {
+  flex: 1 1 100%;
+}
+html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
+  width: 100%;
+}
+html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+/* ── a list of names in one field ────────────────────────────────────────────────────────────────────────────── */
+.vt-tf {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+/* In a list, a field is a row: its name where another's name starts, the rows' own room over and under it. */
+.vt-set > li > .vt-tf {
+  padding-block: 12px;
+}
+.vt-fold-b > .vt-tf + .vt-tf {
+  margin-top: 16px;
+}
+.vt-tf-n,
+.vt-wz-l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.vt-add-f :is(.vt-tf-n, .vt-wz-l) {
+  font: var(--u-t-name);
+}
+/* Every field of a form is one height, a sealed one as a plain one: 40, and a finger's 44, painted whole (Settings'
+   own rows paint 36 of it). */
+.vt-wz-sealed {
+  --u-tap: 40px;
+}
+@media (pointer: coarse) {
+  .vt-wz-sealed {
+    --u-tap: 44px;
+  }
+  html .vt-add-f.vt-add-f.vt-add-f .vf-box > input.vf-in.u-input,
+  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > input.vt-amt.u-input {
+    height: 44px;
+    min-height: 44px;
+    border: 0;
+    border-radius: var(--u-r-pill);
+    background-clip: border-box;
+  }
+}
+.vt-tf-l {
+  margin: -4px 0 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* As round as its chips and the 4 round them: a pill while it is one line. */
+.vt-tf-f {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 4px;
+  border-radius: calc(var(--u-r-window) + 4px);
+  background: var(--u-step);
+  cursor: text;
+}
+.vt-tk {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 32px;
+  padding-inline-start: 12px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.vt-tk-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-tk-x {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.vt-tk-x > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.vt-tf-in {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* What is typed is 16px on a phone, so that it is not zoomed into; what stands there before is the page's own size. */
+.vt-tf-in::placeholder,
+.vt-add-f .vf-in:not(.mono)::placeholder {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  opacity: 1;
+}
+.vt-tf-in:focus {
+  outline: 0;
+}
+.vt-tf-go.u-btn {
+  flex: none;
+  background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.vt-tf-h.u-field-h {
+  margin: 0;
+  color: var(--u-fault);
+}
+.vt-tf-h > .u-ic {
+  color: var(--u-fault);
+}
+.vt-tf-o {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.vt-offer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 12px 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-step) 50%, transparent);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.vt-offer > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+@media (hover: hover) {
+  :is(.vt-offer, .vt-tk-x):hover {
+    background: var(--u-hover);
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .vt-tf-f {
+    min-height: 52px;
+    border-radius: calc(var(--u-r-window) + 10px);
+  }
+  :is(.vt-tk, .vt-tf-in, .vt-offer) {
+    min-height: 44px;
+  }
+  .vt-tf-in {
+    height: 44px;
+  }
+  .vt-tk-x {
+    width: 44px;
+    height: 44px;
+  }
+}
+html[data-u-at="phone"] .vt-tf-in {
+  font-size: 16px;
+}
+
+/* What is rarely needed, folded under a row that says what it comes to. */
+.vt-fold > summary {
+  min-height: 48px;
+  list-style: none;
+  cursor: pointer;
+}
+.vt-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.vt-fold-s > .vt-set-n {
+  flex: 1;
+}
+.vt-fold-c.ic {
+  color: var(--u-text-2);
+  transform: rotate(90deg);
+}
+.vt-fold[open] > summary .vt-fold-c {
+  transform: rotate(-90deg);
+}
+.vt-fold-b {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 4px 0 8px;
+}
+@media (pointer: coarse) {
+  .vt-fold > summary {
+    min-height: 52px;
+  }
+}
+
+/* ── sheets: adding, editing, a credential ───────────────────────────────────────────────────────────────────── */
+.vt-add-f {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.vt-add-f[hidden],
+.vt-add-f > .u-note[hidden] {
+  display: none;
+}
+.vt-add-f .vf-f > .vt-tf-l {
+  margin: -2px 0 2px;
+}
+.vt-whose {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin: 0 0 4px;
+}
+.vt-whose-n {
+  min-width: 0;
+  color: var(--u-text);
+  overflow: hidden;
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-whose-s {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-ref {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-width: 0;
+  margin: -8px 0 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-ref > code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--u-t-code);
+  font-size: 12px;
+}
+.vt-docs.u-btn {
+  text-decoration: none;
+}
+/* What a line of small words ends in is a pill as every other press is, no taller than the line asks. */
+.vt-ref-b.u-btn {
+  --u-tap: 28px;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .vt-ref-b.u-btn {
+    --u-tap: 44px;
+  }
+}
+.vt-urls.u-input {
+  height: auto;
+  min-height: 80px;
+  padding-block: 10px;
+  border-radius: var(--u-r-window);
+  line-height: 20px;
+  resize: vertical;
+}
+.vt-del-c {
+  margin: 12px 0 0;
+}
+.vt-keep.us-row {
+  margin-top: 12px;
+}
+.vt-keep > .vt-set-n {
+  flex: 1;
+}
+.vt-pj .vt-set {
+  margin-top: 4px;
+}
+
+/* ── a conflict: the two versions on the same rows ───────────────────────────────────────────────────────────── */
+.vt-cf-b {
+  display: grid;
+  gap: 16px;
+}
+.vt-cf-alike {
+  color: var(--u-text);
+}
+.vt-cf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr auto;
+  gap: 12px;
+}
+.vt-cf-side {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+html .vt-cf-side .um-int-ic.vt-mk {
+  background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
+}
+.vt-cf-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  font: var(--u-t-name);
+}
+.vt-cf-kv {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  margin: 0;
+}
+.vt-cf-kv dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-cf-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text);
+}
+.vt-cf-kv [data-same] > dd {
+  color: var(--u-text-2);
+}
+.vt-cf-kv [data-diff] > dd {
+  font: var(--u-t-name);
+}
+.vt-cf-none {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  color: var(--u-text-2);
+}
+.vt-cf-none > p {
+  margin: 0;
+}
+.vt-cf-act {
+  align-self: end;
+}
+.vt-cf-act > .u-btn {
+  background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.vt-cf-act > .u-btn.pri {
+  background: var(--u-button);
+}
+.vt-cf-no {
+  display: flex;
+  align-items: center;
+  min-height: var(--u-tap);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+@media (max-width: 600px) {
+  .vt-cf-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .vt-cf-side {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+}
+
+/* ── connect a password manager ──────────────────────────────────────────────────────────────────────────────── */
+.vt-wz .u-sheet-in,
+.u-sheet-in.vt-wz {
+  width: min(560px, calc(100% - 32px));
+}
+.vt-wz-b {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+.vt-wz-b:focus {
+  outline: 0;
+}
+.vt-steps {
+  display: flex;
+  gap: 4px;
+}
+.vt-steps > i {
+  flex: 1;
+  height: 4px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.vt-steps > i[data-on] {
+  background: var(--u-text);
+}
+/* Each manager's mark stands on the title's own edge and its chevron on the end one; the fill under a pointer reaches 8
+   past both. (Said at two classes and an element: a sheet's own reset takes any list's margins off.) */
+ul.vt-pv-list.vt-pv-list {
+  display: grid;
+  gap: 4px;
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+.vt-pv-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--u-r-window);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.vt-pv-go {
+  flex: none;
+  color: var(--u-text-2);
+}
+.vt-pv-go:is([dir="rtl"], [dir="rtl"] *) {
+  transform: scaleX(-1);
+}
+.vt-ready {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vt-pick-t {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.vt-pick-n {
+  font: var(--u-t-name);
+}
+.vt-pick-l {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-wrap: pretty;
+}
+.vt-wz-connect,
+.vt-wz-sync {
+  gap: 20px;
+}
+/* A choice among a few: what it is and what it comes to, the one taken a step up with a check at its end. */
+.vt-ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.vt-ways[data-n="one"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.vt-ways:has(.u-field) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.vt-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px 10px 16px;
+  border: 0;
+  border-radius: var(--u-r-window);
+  background: color-mix(in srgb, var(--u-step) 50%, transparent);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.vt-pick:is([dir="rtl"], [dir="rtl"] *) {
+  padding: 10px 16px 10px 12px;
+}
+.vt-pick[aria-checked="true"],
+.vt-pick-said {
+  background: var(--u-step);
+}
+.vt-pick-said {
+  cursor: default;
+}
+.vt-pick > .u-ic {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--u-text-2);
+}
+.vt-pick-said > .u-btn {
+  flex: none;
+  background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.vt-tick {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.vt-tick[data-on] {
+  background: var(--u-text);
+  color: var(--u-panel);
+}
+.vt-tick > .u-ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+@media (hover: hover) {
+  .vt-pv-b:hover,
+  button.vt-pick:not([aria-checked="true"]):hover {
+    background: var(--u-hover);
+  }
+}
+.vt-pv-b:focus-visible,
+button.vt-pick:focus-visible {
+  background: var(--u-hover);
+}
+.vt-say {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+.vt-say > p {
+  max-width: 56ch;
+  margin: 0;
+  color: var(--u-text-2);
+  text-wrap: pretty;
+}
+.vt-wz-f {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.vt-wz-fh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+}
+.vt-wz-m {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+/* A machine's own path belongs to the machine over it, not to the one under it. */
+.vt-wz-m:has(.u-field):not(:last-child) {
+  margin-bottom: 12px;
+}
+.vt-wz-pool > .u-field-h:empty {
+  display: none;
+}
+.vt-code-li {
+  padding: 2px 0 8px;
+}
+.vt-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  overflow-wrap: anywhere;
+  font: var(--u-t-code);
+  user-select: all;
+}
+.vt-wz-back.u-btn {
+  margin-inline-end: auto;
+}
+html[data-u-at="phone"] {
+  .vt-pick {
+    min-height: 60px;
+    padding-inline: 14px 12px;
+  }
+  .vt-ways {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

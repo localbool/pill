@@ -1,0 +1,40 @@
+{
+  "name": "@pill/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Pill app for iOS and Android: the web client, bundled, in a connect-only Capacitor shell.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/mobile"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "scripts": {
+    "sync": "node scripts/sync-web.mjs",
+    "sync:ios": "node scripts/sync-web.mjs ios",
+    "sync:android": "node scripts/sync-web.mjs android",
+    "typecheck": "tsc --noEmit -p .",
+    "test:vectors": "node scripts/gen-push-vectors.mjs --check",
+    "test:sync": "node --test scripts/sync-web.test.mjs",
+    "test:ios": "node --test scripts/ios-fullscreen.test.mjs scripts/ios-scene.test.mjs scripts/ios-keyboard-accessory.test.mjs scripts/ipad-shortcuts-bar.test.mjs",
+    "test:files": "node --test scripts/file-save-contract.test.mjs",
+    "test:store": "node --test scripts/store-hardening.test.mjs",
+    "test:orientation": "node --test scripts/mobile-orientation.test.mjs",
+    "test:transport": "node --test scripts/transport-rules.test.mjs",
+    "test": "node --test 'scripts/*.test.mjs'"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.1.1",
+    "@capacitor/core": "9.1.1",
+    "@capacitor/ios": "9.1.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.1",
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3"
+  }
+}

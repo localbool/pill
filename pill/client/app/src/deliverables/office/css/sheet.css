@@ -1,0 +1,112 @@
+/* Built-in spreadsheet editor: the contextual tool row over the formula bar, the inline cell editor, sheet tabs.
+   The tool row is icons in groups (deliverables.css `.dlv-tool.is-icon`, `.dlv-tool-group`, `.dlv-tool-sep`); it wraps
+   rather than scroll sideways, so every tool is in reach at every width (one line beside a thread, two on a phone), and
+   Find ends it. */
+.dlv-office-sheet>.dlv-office-tools{flex:none}
+.dlv-sheet-tools{position:static;display:flex;flex-wrap:wrap;align-items:center;gap:4px 2px;min-height:calc(var(--u-tap) + 8px);box-sizing:border-box;padding:4px 8px;background:var(--u-panel);min-width:0}
+.dlv-sheet-tools>*{flex:none}
+.dlv-sheet-tools .dlv-tool:not(.is-icon){min-height:var(--u-tap);padding:0 10px}
+.dlv-sheet-tools .dlv-tool[disabled],.dlv-color.is-off{opacity:.52;cursor:default}
+/* Number format: its figures and a chevron, the one tool here that keeps a word's pill. */
+.dlv-sheet-tools .dlv-sheet-numfmt{gap:2px;padding-inline:10px 6px;font-variant-numeric:tabular-nums}
+.dlv-sheet-numfmt>.ic{color:var(--u-text-2)}
+/* A colour tool: the glyph over a 3px bar of the colour in force, and the system's picker laid unseen over the whole
+   tool, so a press anywhere on it opens the picker. */
+.dlv-color{position:relative;cursor:pointer}
+.dlv-color>.ic{transform:translateY(-2px)}
+.dlv-color-bar{position:absolute;left:50%;bottom:calc(50% - 11px);width:16px;height:3px;margin-left:-8px;border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 24%,transparent);pointer-events:none}
+.dlv-color input[type=color]{position:absolute;inset:0;inline-size:100%;block-size:100%;margin:0;padding:0;border:0;opacity:0;cursor:inherit}
+.dlv-color.is-off,.dlv-color.is-off input{cursor:default}
+/* Find: one field at the row's end, the glyph inside its start. */
+.dlv-sheet-find{position:relative;display:inline-flex;align-items:center;gap:6px;flex:1 1 140px;min-width:140px;max-width:240px;margin-inline-start:auto;padding-inline-start:8px}
+.dlv-sheet-find .dlv-input{flex:1 1 auto;min-width:0;padding-inline-start:32px;border-radius:var(--u-r-pill);background:var(--dlv-well)}
+/* In the one strip, Find keeps its own width at the strip's end, never squeezed by the tools before it. */
+.dlv [data-strip] .dlv-sheet-find{flex:0 0 auto;width:200px;min-width:0;max-width:none}
+/* A read-only strip: Find stands beside Copy, and View only alone takes the trailing edge. */
+.dlv [data-readonly-chrome="true"] [data-strip] .dlv-sheet-find{margin-inline-start:0}
+@container dlv (max-width:599px){
+  .dlv [data-strip] .dlv-sheet-find{width:150px}
+}
+/* A phone's strip: Find gives way first (its words stay whole beside it), View only never cut. */
+@container dlv (max-width:479px){
+  .dlv [data-strip] .dlv-sheet-find{flex:1 1 120px;width:auto;min-width:112px;max-width:180px}
+}
+/* The View-only strip's View menu: its word and a chevron, as Number format is. */
+.dlv-sheet-tools .dlv-sheet-viewmenu{gap:2px;padding-inline:10px 6px}
+.dlv-sheet-viewmenu>.ic{color:var(--u-text-2)}
+.dlv-sheet-find-i{position:absolute;inset-inline-start:18px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2);pointer-events:none}
+.dlv-grid td.is-editing{padding:0;overflow:visible;outline:2px solid #3A6DB8;outline-offset:-2px;background:#FFFFFF}
+.dlv-cell-input{display:block;box-sizing:border-box;width:100%;min-width:120px;height:100%;min-height:20px;margin:0;padding:1px 6px;border:0;outline:0;background:#FFFFFF;color:#121311;font:inherit}
+.dlv-tab-input{width:14ch;min-height:var(--u-tap)}
+/* Sheet tabs: a tab at rest is its name alone on the foot, the sheet in view pressed; Add sheet is the sprite's plus. */
+.dlv-sheet-foot .dlv-tab{background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dlv-sheet-foot .dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-sheet-foot .dlv-tab:active:not(:disabled){color:var(--u-text)}
+.dlv-sheet-foot .dlv-tab[aria-selected=true]{background-color:var(--dlv-on);color:var(--u-text);font:var(--u-t-name)}
+.dlv-tab-add{min-width:var(--u-tap);padding:0}
+/* The formula bar: the cell's address, the fx mark, then its contents as a field. */
+.dlv-formula-fx{flex:none;color:var(--u-text-2);font:italic 500 13px/20px var(--u-mono)}
+/* The foot's figures: a name and its value each, in columns (never a mid-dot), the values in the text's colour. */
+.dlv-sheet-stats{display:inline-flex;flex:none;align-items:baseline;gap:14px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-sheet-stat{display:inline-flex;align-items:baseline;gap:5px;white-space:nowrap}
+.dlv-sheet-stat-v{color:var(--u-text)}
+@media (pointer:coarse){
+  .dlv-sheet-tools .dlv-tool,.dlv-sheet-tools .dlv-input,.dlv-formula .dlv-input,.dlv-tab,.dlv-tab-add{min-height:44px}
+  .dlv-sheet-tools .dlv-tool{min-width:44px}
+  .dlv-color input[type=color]{inline-size:28px;block-size:28px}
+}
+@media (max-width:520px){
+  .dlv-sheet-foot{flex-wrap:wrap}
+}
+/* In an ask's pin (never its Expanded or Compare) on a phone or a tablet the tools are one row that scrolls sideways,
+   as the surface's tool row does under 880px: wrapped onto finger-tall rows (Find on a row of its own) they took the
+   grid's height in the pin. */
+@media (max-width:600px),(pointer:coarse){
+  .akp-file[data-placement="panel"] .dlv-sheet-tools{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+  .akp-file[data-placement="panel"] .dlv-sheet-tools>*{flex:none}
+  .akp-file[data-placement="panel"] .dlv-sheet-tools .dlv-sheet-find{flex:0 0 auto;margin-inline-start:0}
+  .akp-file[data-placement="panel"] .dlv-sheet-tools .dlv-sheet-find .dlv-input{width:140px;max-width:none}
+}
+
+/* ------------------------------------------------------------------- Iter 3B (Track 3C) */
+
+/* A formula's references on the grid, in the paper's own colours (the grid is paper in both modes), in order. */
+.dlv-office-sheet{--ss-ref-0:#3A6DB8;--ss-ref-1:#B4532A;--ss-ref-2:#5B7F3A;--ss-ref-3:#7A4FA3;--ss-ref-4:#A06A12;--ss-ref-5:#2E7F86}
+
+/* Find and replace: over the grid's top right where there is room, its own row above the grid on a narrow surface (the
+   surface's container, never the device: a phone held sideways keeps it floating). */
+.dlv-ss-find-anchor{position:relative;z-index:9;block-size:0}
+.dlv-ss-find{position:absolute;inset-block-start:8px;inset-inline-end:16px;box-sizing:border-box;inline-size:min(400px,calc(100% - 32px));display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--u-panel);border-radius:var(--u-r-window);box-shadow:var(--u-shadow-float)}
+.dlv-ss-find-row{display:flex;align-items:center;gap:4px;min-width:0}
+.dlv-ss-find-row>.dlv-input{flex:1 1 auto;min-width:0;min-height:32px;padding:0 14px;background-color:var(--dlv-well);border-radius:var(--u-r-pill)}
+/* While the panel is open the toolbar's own Find gives way to it: one field, one count. */
+.dlv-sheet-tools .dlv-sheet-find[hidden]{display:none}
+.dlv-ss-find-n{flex:none;min-inline-size:56px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end}
+.dlv-ss-find-act{flex:none;min-height:32px;padding:0 12px}
+.dlv-ss-find-opts{flex-wrap:wrap;row-gap:4px}
+.dlv-ss-find .dlv-tool.dlv-ss-opt{min-height:28px;padding:0 10px;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-ss-find .dlv-tool.dlv-ss-opt[aria-pressed=true],.dlv-ss-find .dlv-tool.dlv-ss-opt[aria-checked=true]{background-color:var(--dlv-on);color:var(--u-text)}
+.dlv-ss-find-scope{display:inline-flex;gap:2px;margin-inline-start:auto}
+@container dlv (max-width:600px){
+  .dlv-ss-find-anchor{block-size:auto}
+  .dlv-ss-find{position:static;inline-size:auto;border-radius:0;box-shadow:none;padding:6px 8px}
+}
+@media (pointer:coarse){
+  .dlv-ss-find .dlv-input,.dlv-ss-find .dlv-tool,.dlv-ss-find .dlv-btn{min-height:44px}
+  .dlv-ss-find .dlv-tool.is-icon{min-width:44px}
+  .dlv-ss-find .dlv-tool.dlv-ss-opt{min-height:44px}
+}
+
+/* A function's hint under the formula field it belongs to: its name, then its arguments in the second colour. Kept in
+   what is seen of its area (Review 1 M7, `placeHint`): over the field near the area's foot (`data-up`), moved in from a
+   side (`--ss-hint-dx`), no taller than the room it has there (`--ss-hint-room`, then it scrolls). */
+.dlv-office-sheet .dlv-formula{position:relative}
+.dlv-ss-hint{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-start:0;z-index:20;min-inline-size:240px;max-inline-size:min(360px,calc(100vw - 24px));max-block-size:var(--ss-hint-room,none);overflow-y:auto;overscroll-behavior:contain;translate:var(--ss-hint-dx,0px) 0;padding:4px;background:var(--u-panel);border:0;border-radius:var(--u-r-panel,12px);box-shadow:var(--u-shadow-float)}
+.dlv-ss-hint[data-up]{inset-block-start:auto;inset-block-end:calc(100% + 4px)}
+.dlv-formula>.dlv-ss-hint{inset-inline-start:calc(var(--u-tap,44px) + 48px)}
+.dlv-ss-hint-i{display:flex;align-items:center;gap:6px;min-height:28px;padding:4px 8px;border-radius:var(--u-r-hover,8px);color:var(--u-text);font:var(--u-t-small);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlv-ss-hint-i[aria-selected=true]{background-color:var(--dlv-on)}
+@media (hover:hover){.dlv-ss-hint-i:hover:not([aria-selected=true]){background-color:var(--dlv-over)}}
+.dlv-ss-hint-n{font:500 13px/18px var(--u-mono)}
+.dlv-ss-hint-a{color:var(--u-text-2);overflow:hidden;text-overflow:ellipsis}
+@media (pointer:coarse){.dlv-ss-hint-i{min-height:44px}}

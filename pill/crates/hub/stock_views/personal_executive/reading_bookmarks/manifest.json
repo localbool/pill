@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "personal_executive.reading_bookmarks",
+  "template_version": "1.0.0",
+  "niche": "personal_executive",
+  "title": "Reading & Bookmarks",
+  "icon": "bookmark",
+  "scope": "home",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "queue",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "member_store"
+    },
+    {
+      "slot": "progress",
+      "contract": "storage.kv@1",
+      "mode": "read_write",
+      "optional": true,
+      "fallback": "member_store"
+    }
+  ],
+  "workflow_id": "personal_executive.reading_queue",
+  "summary": "Saved links, PDFs and chapters in Next, Reading and Finished, reopened at the last place with highlights; saves made twice grouped."
+}

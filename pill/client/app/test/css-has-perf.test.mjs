@@ -1,0 +1,533 @@
+// The `:has()` shapes that stall a streaming reply, read from the stylesheets themselves.
+//
+// Blink keys `:has()` invalidation on the rightmost compound of the selector a `:has()` sits left of. When that
+// compound names no class or id (`> *`, `> :not(.x)`, `> :first-child`, `[role=button]`, `svg`, `b`, `dt`…), every
+// node a reply appends is a candidate, and each append re-runs the `:has()` test for every such rule: on a 7–11k-char
+// live reply that is ~3 s of style recalc a 3 s window (5–9 fps), against ~0.3 s with no `:has()` at all. A rule whose
+// rightmost compound is held to a class or id costs nothing per append. A `:has()` on the document or the app's frame
+// (`html`, `:root`, `body`, `.bd`, `.scr`) is re-tested on every change anywhere in the app.
+//
+// So, over every sheet under src (inside `@media`, `@container`, `@supports`, `@scope`, `@layer` and CSS nesting):
+//   1. no `:has()` left of a combinator unless the rule's rightmost compound names a class or an id;
+//   2. no `:has()` on html, :root, body, .bd or .scr.
+// A subject `:has()` (`.x:has(.y)`, `.x:has(.y)::before`) is fine: it is the class/id it is attached to that is keyed.
+// The frame is one element under several names (`.scr.pd.app.r27`, App.tsx), all of them held to rule 2, and a `:has()`
+// counts wherever it sits in a compound: bare, or inside `:not()`, `:is()`, `:where()` or `:nth-child(… of …)`.
+// Its blind spots: only the sheets under src are read, so a package's sheet the app imports (`@pierre/words/styles.css`,
+// md/Words.tsx) is not; and a rule built at run time (a `<style>` a component writes) is not either.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, matchesGlob, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { load } from "./ts.mjs";
+
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = join(APP, "src");
+
+function sheets(dir, out = []) {
+  for (const n of readdirSync(dir)) {
+    if (n === "node_modules" || n === "dist" || n.startsWith(".")) continue;
+    const p = join(dir, n);
+    if (statSync(p).isDirectory()) sheets(p, out);
+    else if (n.endsWith(".css")) out.push(p);
+  }
+  return out;
+}
+
+/** Splits on `sep` (a test on one character) outside brackets, parens and strings. */
+function splitTop(s, sep) {
+  const out = [];
+  let d = 0, cur = "", q = null;
+  for (let k = 0; k < s.length; k++) {
+    const c = s[k];
+    if (q) { cur += c; if (c === "\\") cur += s[++k] ?? ""; else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") { q = c; cur += c; continue; }
+    if (c === "\\") { cur += c + (s[++k] ?? ""); continue; }
+    if (c === "(" || c === "[") d++;
+    if (c === ")" || c === "]") d--;
+    if (d === 0 && sep(c)) { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** A selector list's complex selectors. */
+export const list = (s) => splitTop(s, (c) => c === ",").map((x) => x.trim()).filter(Boolean);
+
+/** A complex selector's compounds, left to right (combinators dropped). */
+export function compounds(sel) {
+  const spaced = splitTop(sel.trim(), (c) => /[\s>+~]/.test(c));
+  return spaced.map((x) => x.trim()).filter(Boolean);
+}
+
+/** The top-level parts of a compound: `.a`, `#b`, `[x]`, `:pseudo`, `:fn(args)`, `::el`, a tag or `*`. */
+function parts(compound) {
+  const out = [];
+  let k = 0;
+  while (k < compound.length) {
+    const c = compound[k];
+    let j = k + 1;
+    if (c === "[") { let d = 1; while (j < compound.length && d) { if (compound[j] === "[") d++; else if (compound[j] === "]") d--; j++; } }
+    else if (c === ":") {
+      if (compound[j] === ":") j++;
+      while (j < compound.length && /[\w-]/.test(compound[j])) j++;
+      if (compound[j] === "(") {
+        let d = 1; j++;
+        while (j < compound.length && d) { if (compound[j] === "\\") { j += 2; continue; } if (compound[j] === "(") d++; else if (compound[j] === ")") d--; j++; }
+      }
+    } else {
+      while (j < compound.length && !/[.#\[:]/.test(compound[j])) { if (compound[j] === "\\") j++; j++; }
+    }
+    out.push(compound.slice(k, j));
+    k = j;
+  }
+  return out;
+}
+
+const fn = (part) => part.match(/^::?([\w-]+)\(([\s\S]*)\)$/);
+
+/** A compound holds a `:has()`, at its top level or inside `:not()`, `:is()` or `:where()`. */
+function holdsHas(compound) {
+  return parts(compound).some((p) => {
+    const m = fn(p);
+    if (!m) return false;
+    const name = m[1].toLowerCase();
+    if (name === "has") return true;
+    return inner(m).some((alt) => compounds(alt).some(holdsHas));
+  });
+}
+
+/** The selectors a functional pseudo-class holds: `:not()`, `:is()`, `:where()`, and the `of S` of `:nth-child()`. */
+function inner(m) {
+  const name = m[1].toLowerCase();
+  if (["not", "is", "where", "matches"].includes(name)) return list(m[2]);
+  if (name === "nth-child" || name === "nth-last-child") {
+    const of = m[2].match(/\bof\s+([\s\S]+)$/i);
+    return of ? list(of[1]) : [];
+  }
+  return [];
+}
+
+/** A compound names a class or id: at its top level, or in an `:is()` / `:where()` whose every alternative's subject does. */
+function keyed(compound) {
+  return parts(compound).some((p) => {
+    if (p.startsWith(".") || p.startsWith("#")) return true;
+    const m = fn(p);
+    if (!m || !["is", "where", "matches"].includes(m[1].toLowerCase())) return false;
+    const alts = list(m[2]);
+    return alts.length > 0 && alts.every((alt) => { const cs = compounds(alt); return cs.length > 0 && keyed(cs[cs.length - 1]); });
+  });
+}
+
+const ROOT = /^(html|body|:root|\.bd|\.scr|\.app|\.r27|\.pd)$/i;
+
+/** What is wrong with a complex selector, if anything: a non-subject `:has()` with an unkeyed rightmost compound, or a
+ *  `:has()` on the document or the app's frame. Looks inside `:is()`, `:where()` and `:not()` as well. */
+export function verdict(sel) {
+  const cs = compounds(sel);
+  if (!cs.length) return null;
+  for (const c of cs) {
+    const ps = parts(c);
+    if (holdsHas(c) && ps.some((p) => ROOT.test(p))) return "root";
+    // Inside a function the same rules hold for each alternative.
+    for (const p of ps) {
+      const m = fn(p);
+      if (m) for (const alt of inner(m)) { const v = verdict(alt); if (v) return v; }
+    }
+  }
+  const left = cs.slice(0, -1);
+  if (left.some(holdsHas) && !keyed(cs[cs.length - 1])) return "unkeyed";
+  return null;
+}
+
+const skipBody = /^@(-[\w]+-)?(keyframes|font-face|page|property|counter-style|font-feature-values|font-palette-values|view-transition)\b/i;
+
+/** Every style rule's complex selectors, resolved through nesting, with the line it starts on. */
+export function rules(css) {
+  const body = css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+  const out = [];
+  // Each frame: { kind: "rule" | "at" | "skip", sels: string[] | null } — `sels` the resolved selectors in force.
+  const stack = [];
+  let start = 0;
+  const current = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k].kind === "rule") return stack[k].sels; return null; };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '"' || c === "'") { i++; while (i < body.length && body[i] !== c) { if (body[i] === "\\") i++; i++; } continue; }
+    if (c === "{") {
+      const raw = body.slice(start, i);
+      const pre = raw.trim();
+      const line = body.slice(0, start + raw.length - raw.trimStart().length).split("\n").length;
+      if (stack.some((f) => f.kind === "skip")) stack.push({ kind: "skip" });
+      else if (pre.startsWith("@")) stack.push({ kind: skipBody.test(pre) ? "skip" : "at" });
+      else {
+        const parent = current();
+        const mine = list(pre);
+        const sels = parent
+          ? parent.flatMap((p) => mine.map((m) => (m.includes("&") ? m.replace(/&/g, p) : `${p} ${m}`)))
+          : mine;
+        for (const s of sels) out.push({ sel: s, line });
+        stack.push({ kind: "rule", sels });
+      }
+      start = i + 1;
+    } else if (c === "}") { stack.pop(); start = i + 1; }
+    else if (c === ";") start = i + 1;
+  }
+  return out;
+}
+
+/**
+ * The frame `:has()` rules kept, by sheet and selector, each with why. The phone dock's room for the "Updating the hub…"
+ * banner (shell/sync.css): a subject `:has()` keyed on the banner's own classes (`.uphr[data-at=dock] .uph`), on the
+ * phone frame with the dock alone, never a thread's turns. Not this wave's to move (shell/sync.css, the sync banner).
+ * And a View's page that ends in a filling split (sidebar-pages/kit.css): its `html` is the View's own iframe's, never
+ * the app's document, so nothing the app appends re-tests it (held below: the app never loads kit.css as a sheet).
+ */
+const ALLOW = new Map([
+  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
+  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:not(.side):has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
+  ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack]))", "a View's own iframe, not the app's document"],
+  ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack])) body", "a View's own iframe, not the app's document"],
+]);
+
+function scan() {
+  const bad = { unkeyed: [], root: [] };
+  const allowed = new Set();
+  let hasRules = 0;
+  const files = sheets(SRC);
+  for (const file of files) {
+    const css = readFileSync(file, "utf8");
+    for (const { sel, line } of rules(css)) {
+      if (!sel.includes(":has(")) continue;
+      hasRules++;
+      const v = verdict(sel);
+      const key = `${relative(SRC, file)}  ${sel.replace(/\s+/g, " ").trim()}`;
+      if (v && ALLOW.has(key)) { allowed.add(key); continue; }
+      if (v) bad[v].push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  }
+  return { bad, hasRules, files: files.length, allowed };
+}
+
+test("no :has() left of a combinator unless the rule's rightmost compound names a class or id", () => {
+  const { bad, hasRules, files } = scan();
+  assert.ok(files > 100, `the scan reads the sheets: ${files}`);
+  assert.ok(hasRules > 400, `the scan finds the :has() rules: ${hasRules}`);
+  assert.deepEqual(bad.unkeyed, [], `${bad.unkeyed.length} non-subject :has() rules whose rightmost compound is a tag, attribute, * or pseudo-class only: every appended node re-runs them. Key the rightmost compound on a class, or move the state onto a data attribute`);
+});
+
+test("no :has() on the document or the app's frame (html, :root, body, .bd, .scr, .app, .r27, .pd)", () => {
+  const { bad, allowed } = scan();
+  assert.deepEqual(bad.root, [], `${bad.root.length} :has() rules on the document or frame: every change in the app re-tests them`);
+  // Each kept one still there, word for word: a kept rule that moved is looked at again, never waved through.
+  assert.deepEqual([...ALLOW.keys()].filter((k) => !allowed.has(k)), [], "an allowed frame :has() that no longer exists: drop it from ALLOW");
+});
+
+const KIT = join(SRC, "sidebar-pages/kit.css");
+/** The files that can load a sheet: every script extension Vite takes, and the sheets themselves. */
+const LOADERS = /\.(?:[cm]?[jt]s|[jt]sx|css)$/;
+
+/** The file a specifier names, its `?query` dropped: `/…` from the app's root, as Vite reads it. In a script's import a
+ *  name with no `./` is a package's (null); in a sheet or a `new URL()` it is a file beside this one. */
+function named(file, spec, beside) {
+  const path = spec.split(/[?#]/)[0];
+  if (path.startsWith("/")) return join(APP, path);
+  return beside || path.startsWith(".") ? resolve(dirname(file), path) : null;
+}
+
+/** What a sheet loads: its `@import`s and `url()`s, comments and other strings passed over. */
+function sheetLoads(css) {
+  const gap = String.raw`(?:\s|/\*[\s\S]*?\*/)*`;
+  const token = new RegExp(String.raw`/\*[\s\S]*?\*/|@import${gap}(?:"([^"]*)"|'([^']*)')|\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'`, "gi");
+  return [...css.matchAll(token)].map((m) => m.slice(1).find((x) => x !== undefined)).filter((x) => x !== undefined);
+}
+
+/**
+ * Every way `file` loads kit.css, as written: an import or re-export, `import()`, `require()`, `new URL(…,
+ * import.meta.url)`, an `import.meta.glob()` that takes it in, and a sheet's `@import` or `url()`. Read as code, so a
+ * comment is nothing, and by the file named, so another `…kit.css` is nothing. Its blind spot: a specifier put together
+ * at run time (`import(name)`, a template with a `${}`).
+ */
+export function kitUses(file, text) {
+  if (file.endsWith(".css")) return sheetLoads(text).filter((s) => named(file, s, true) === KIT);
+  // Parsed only where it could matter: the name, or a glob, whose pattern need not say it.
+  if (!/kit\.css|\bglob\b/.test(text)) return [];
+  const uses = [];
+  const take = (node, beside = false) => { if (node && ts.isStringLiteralLike(node) && named(file, node.text, beside) === KIT) uses.push(node.text); };
+  const isMeta = (node, name) => ts.isPropertyAccessExpression(node) && ts.isMetaProperty(node.expression) && node.name.text === name;
+  const glob = ([globs, options]) => {
+    const said = (ts.isArrayLiteralExpression(globs) ? [...globs.elements] : [globs]).filter(ts.isStringLiteralLike).map((n) => n.text);
+    const base = options && ts.isObjectLiteralExpression(options) ? options.properties.find((p) => ts.isPropertyAssignment(p) && p.name.text === "base")?.initializer : null;
+    const from = base && ts.isStringLiteralLike(base) ? join(named(file, base.text, true), "_") : file;
+    const takes = (g) => matchesGlob(relative(APP, KIT), relative(APP, g.startsWith("**") ? join(APP, g) : named(from, g, true)));
+    if (!said.some((g) => g.startsWith("!") && takes(g.slice(1)))) uses.push(...said.filter((g) => !g.startsWith("!") && takes(g)));
+  };
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) take(node.arguments[0]);
+    else if (ts.isCallExpression(node) && isMeta(node.expression, "glob") && node.arguments.length) glob(node.arguments);
+    else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" && node.arguments?.[1] && isMeta(node.arguments[1], "url")) take(node.arguments[0], true);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest));
+  return uses;
+}
+
+test("kit.css never styles the app's document: only its text is imported, for a View's iframe", () => {
+  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), readFileSync(join(SRC, f), "utf8")).map((s) => `${f}  ${s}`));
+  assert.deepEqual(uses, ["sidebar-pages/index.ts  ./kit.css?raw"], `src/sidebar-pages/kit.css is loaded by ${JSON.stringify(uses)}. Only sidebar-pages/index.ts may, and only as text ("./kit.css?raw"): loaded as a sheet it styles the app's own document, where its html:has() rules are re-tested on every change. Take its text from sidebar-pages (\`kitCss\`) instead`);
+  assert.match(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8"), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
+});
+
+test("the kit.css guard itself: every way to load it, and nothing that only looks like one", () => {
+  const uses = (f, text) => (LOADERS.test(f) ? kitUses(join(SRC, f), text) : []);
+  for (const [f, text, spec] of [
+    ["sidebar-pages/a.ts", 'import "./kit.css";', "./kit.css"],
+    ["sidebar-pages/a.ts", 'import css from "./kit.css?raw";', "./kit.css?raw"],
+    ["views/a.tsx", 'export { default } from "../sidebar-pages/kit.css?inline";', "../sidebar-pages/kit.css?inline"],
+    ["views/a.tsx", 'const x = <a>{import("/src/sidebar-pages/kit.css")}</a>;', "/src/sidebar-pages/kit.css"],
+    ["sidebar-pages/a.ts", 'void import(/* a comment */ "./kit.css");', "./kit.css"],
+    ["sidebar-pages/a.ts", 'const u = new URL("./kit.css", import.meta.url);', "./kit.css"],
+    ["sidebar-pages/a.ts", "const u = new URL(`kit.css`, import.meta.url).href;", "kit.css"],
+    ["sidebar-pages/a.ts", 'import.meta.glob("./*.css", { eager: true });', "./*.css"],
+    ["views/a.ts", 'import.meta.glob(["./*.css", "../**/kit.css"]);', "../**/kit.css"],
+    ["views/a.ts", 'import.meta.glob<string>("/src/*/*.css");', "/src/*/*.css"],
+    ["views/a.ts", 'import.meta.glob("./*.css", { base: "../sidebar-pages" });', "./*.css"],
+    ...["js", "mjs", "cjs", "jsx", "mts", "cts"].map((ext) => [`sidebar-pages/a.${ext}`, 'import "./kit.css";', "./kit.css"]),
+    ["sidebar-pages/a.cjs", 'require("./kit.css");', "./kit.css"],
+    ["design/a.css", '@import "../sidebar-pages/kit.css";', "../sidebar-pages/kit.css"],
+    ["sidebar-pages/a.css", "@import/* a comment */'kit.css' layer(kit);", "kit.css"],
+    ["sidebar-pages/a.css", '.a { content: "/*"; } @import url(./kit.css) screen;', "./kit.css"],
+  ]) assert.deepEqual(uses(f, text), [spec], `${f}: ${text}`);
+  for (const [f, text] of [
+    ["sidebar-pages/a.ts", '// import "./kit.css";\n/* import("./kit.css") */ export const a = 1;'],
+    ["sidebar-pages/a.ts", 'export const said = \'import "./kit.css"\';'],
+    ["sidebar-pages/a.ts", 'import "./ui-kit.css"; import "../design/kit.css"; import "kit.css"; import "./kit.css.ts";'],
+    ["design/a.ts", 'import "./kit.css"; new URL("./kit.css", import.meta.url); import.meta.glob("./*.css");'],
+    ["sidebar-pages/a.ts", 'import.meta.glob(["./*.css", "!./kit.css"]);'],
+    ["sidebar-pages/a.ts", 'new URL("./kit.css", "https://example.com/");'],
+    ["sidebar-pages/a.css", '/* @import "./kit.css"; */ .a { content: "url(./kit.css)"; background: url(./ui-kit.css); }'],
+    ["sidebar-pages/a.md", 'import "./kit.css";'],
+  ]) assert.deepEqual(uses(f, text), [], `${f}: ${text}`);
+});
+
+test("the scan itself", () => {
+  // Unkeyed rightmost compounds.
+  for (const s of [
+    ".a:has(>.b) > *", ".a:has(>.b) > :not(.c)", ".a:has(.b) > :first-child", ".a:has(.b) [role=button]",
+    ".a:has(.b) svg", ".a:not(:has(>.ra :focus-visible)) > .ra :is(button,[role=button])", ".l:has(.x) b",
+    ".a:has(.b) > :is(.c, span)", ":is(.a:has(.b)) > dt", ".x :is(.a:has(.b) > *)",
+  ]) assert.equal(verdict(s), "unkeyed", s);
+  // Keyed rightmost compounds and subject :has().
+  for (const s of [
+    ".a:has(>.b) > .c", ".a:has(.b) > :is(.c, .d)", ".a:has(.b) > #x", ".a:has(.b) > span.c::before", ".a:has(.b)",
+    ".a:has(.b)::after", ".a .b:not(:has(.c))", "[data-k]:has(.x)", ".a > *", ".a:has(.b) > .c:not(.d)", ".a:has(.b) > :where(.c)",
+  ]) assert.equal(verdict(s), null, s);
+  // The document and the frame.
+  for (const s of ["html:has(.main.akv) .u-toast-stack", ".scr:has(.pgh)", ".scr:has(>.pgh + .pb) .x", ":root:has(.a)", "body:has(.a) .b", ".bd:has(.a)", ".scr.pd:has(.x) .y"]) assert.equal(verdict(s), "root", s);
+  for (const s of [".scr .a:has(.b)", "html[data-u-at=\"phone\"] .u-toast-stack", ".scrim:has(.a)", ".approw:has(.a)", ".pdx:has(.a) .b"]) assert.equal(verdict(s), null, s);
+  // Review 1 (#42014): a :has() wrapped in another pseudo on the frame, and the frame's other names.
+  for (const s of [".scr:not(:has(.x)) .y", "html:not(:has(.x)) .y", ".bd:is(:has(.a),:has(.b)) .c", ":root:where(:has(.a)) .b", "body:not(:has(.x))", ".app.r27:has(.x) .y", ".pd:has(.x)"]) assert.equal(verdict(s), "root", s);
+  // A :has() in an `of S`.
+  assert.equal(verdict(".a:nth-child(1 of :has(.b)) > *"), "unkeyed");
+  assert.equal(verdict(".a:nth-last-child(2 of .c:has(.b)) > .d"), null);
+  assert.equal(verdict(".a:nth-child(2n+1) > *"), null, "no `of`: no :has()");
+  // Nesting and at-rules.
+  const rs = rules(".a:has(.b){color:red; & > *{x:y} .c{x:y}}\n@media (max-width:10px){.d:has(.e) span{x:y}}\n@keyframes k{0%{a:b}}\n@supports (x:y){.f{&:has(.g) i{x:y}}}");
+  assert.deepEqual(rs.map((r) => r.sel), [".a:has(.b)", ".a:has(.b) > *", ".a:has(.b) .c", ".d:has(.e) span", ".f", ".f:has(.g) i"]);
+  assert.deepEqual(rs.map((r) => verdict(r.sel)), [null, "unkeyed", null, "unkeyed", null, "unkeyed"]);
+  assert.equal(rs[3].line, 2);
+});
+
+// The attributes the rewritten rules read in place of a `:has()`, each set by the very condition that draws what the
+// `:has()` looked for. A guard that drifts from that condition turns a rule on or off where the old one did not, so each
+// is read from the source here (the live probe, test/css-has-shots.mjs EQUIV, shows the same on the running app).
+const src = (path) => readFileSync(join(SRC, path), "utf8");
+/** One function of a module, from its `function name(` to the next top-level function. */
+function fnBody(code, name) {
+  const at = code.search(new RegExp(`\\nexport function ${name}\\(|\\nfunction ${name}\\(`));
+  assert.ok(at >= 0, `function ${name}`);
+  const next = code.slice(at + 1).search(/\n(export )?function [A-Za-z]/);
+  return code.slice(at, next < 0 ? undefined : at + 1 + next);
+}
+
+test("a label holds a tip (`data-has-inf`) exactly when its Help draws the .inf: Titled, FormRow, AddBar", () => {
+  const form = src("settings/Form.tsx");
+  // Help's trigger is the `.inf` (with a class beside it when asked for).
+  assert.match(fnBody(form, "Help"), /<PopoverTrigger class=\{props\.class \? `inf \$\{props\.class\[0\]\}` : "inf"\}/);
+  for (const name of ["Titled", "FormRow", "AddBar"]) {
+    const body = fnBody(form, name);
+    const span = body.match(/<span class="ilb( hlp)?" data-has-inf=\{props\.help \? "" : undefined\}>([\s\S]*?)\n {4,6}<\/span>/);
+    assert.ok(span, `${name}: its label says data-has-inf on props.help`);
+    assert.match(span[2], /<Show when=\{props\.help\}>\s*<Help\b/, `${name}: the Help it holds is drawn on the same props.help, a direct child of the label`);
+    assert.equal((body.match(/<Help\b/g) ?? []).length, 1, `${name}: one Help`);
+  }
+  assert.equal((src("design/app.css").match(/\[data-has-inf\]/g) ?? []).length, 1, "app.css reads it once");
+});
+
+test("a task's fact holds a control (`data-has-cr`) exactly on Holder, whose root is the .cr", () => {
+  const task = src("outcome/Task.tsx");
+  assert.match(fnBody(task, "Field"), /<div class="tkfd" data-has-cr=\{props\.cr \? "" : undefined\}>\s*<dt>\{props\.name\}<\/dt>\s*<dd class="fv">\{props\.children\}<\/dd>/);
+  assert.match(fnBody(task, "Holder"), /return \(\s*<div class="cr">/, "Holder's root is the .cr");
+  assert.match(task, /<Field name="Holder" cr>\s*<Holder i=\{x\(\)\} \/>\s*<\/Field>/);
+  // No other Field says it, and no other Field holds a .cr.
+  assert.equal((task.match(/<Field [^>]*\bcr\b[^>]*>/g) ?? []).length, 1, "only Holder's Field is a control's");
+  assert.equal((task.match(/class="cr"/g) ?? []).length, 1, "the one .cr is Holder's");
+});
+
+test("Working on it says it holds its list (`data-has-list`) on the branch that draws the .u-list, never the fallback", () => {
+  const task = src("outcome/Task.tsx");
+  const fallback = task.match(/fallback=\{\s*<Show when=\{!props\.closed\}>\s*(<section class="u-sec tkwo"[^>]*>)[\s\S]*?<\/section>/);
+  assert.ok(fallback, "the fallback section");
+  assert.doesNotMatch(fallback[1], /data-has-list/, "Nobody yet: no list, no attribute");
+  assert.match(task, /<section class="u-sec tkwo" aria-labelledby="tkwo-h" data-has-list="">\s*<h3 id="tkwo-h">\{heading\(\)\}<\/h3>\s*<ul class="u-list">/, "the list's own section, its ul its direct child");
+  assert.equal((task.match(/data-has-list/g) ?? []).length, 1);
+});
+
+test("an outcome's open row (`data-cur`) is its button's aria-current, the same expression", () => {
+  const oc = src("outcome/Outcome.tsx");
+  const row = oc.match(/<li class="cpw" data-cur=\{([^}]+)\}[\s\S]*?<button[\s\S]*?aria-current=\{([^}]+)\}/);
+  assert.ok(row, "the row and its button");
+  assert.equal(row[1].replace(/ \? ""/, " ?"), row[2].replace(/ \? "true"/, " ?"), "one condition for both");
+  assert.equal((oc.match(/aria-current=/g) ?? []).length, 1, "the row's button is the one aria-current here");
+});
+
+test("a sheet says it is filtered (`data-has-filter`) exactly when some header cell is `has-filter`", () => {
+  const sheet = src("deliverables/office/SpreadsheetEditor.tsx");
+  // Every column 0..cols-1 draws a header cell, `has-filter` when `filterable(c)`.
+  assert.match(sheet, /<For each=\{Array\.from\(\{ length: extent\(\)\.cols \}, \(_, i\) => i\)\}>\s*\{\(c\) => \(\s*<th\s+scope="col"\s+data-col=\{c\}\s+class=\{\{ "has-filter": filterable\(c\),/);
+  assert.match(sheet, /const filterable = \(c: number\) => \{\s*const f = sheetFilter\(\);\s*return !props\.compact && !!f && c >= f\.range\.c0 && c <= f\.range\.c1;\s*\};/);
+  // So some cell is: the filter's range [c0, c1] meets [0, cols).
+  assert.match(sheet, /const hasFilterHead = \(\) => \{\s*const f = sheetFilter\(\);\s*return !props\.compact && !!f && f\.range\.c0 <= f\.range\.c1 && f\.range\.c1 >= 0 && f\.range\.c0 < extent\(\)\.cols;\s*\};/);
+  assert.match(sheet, /class=\{\["dlv-grid", \{ "is-nogrid": !gridlines\(\) \}\]\}\s*data-sizes=\{sizeId\}\s*data-has-filter=\{hasFilterHead\(\) \? "" : undefined\}/);
+  // A grid draws 8 columns at least (a card's; 18 on a canvas): never none, so `c0 < cols` is the whole of it.
+  const model = src("deliverables/office/sheetModel.ts");
+  assert.match(model, /cols: Math\.min\(GRID_COLS_MOST, Math\.max\(lastCol \+ 1, canvas \? GRID_COLS_LEAST : GRID_COLS_CARD, fitCols\)\)/);
+  assert.ok(Number(model.match(/GRID_COLS_CARD = (\d+)/)[1]) >= 1 && Number(model.match(/GRID_COLS_LEAST = (\d+)/)[1]) >= 1, "the floors are columns");
+  // The same, worked: for ranges and widths, the cells drawn and the attribute agree.
+  const cells = (r, cols) => Array.from({ length: cols }, (_, c) => c >= r.c0 && c <= r.c1).some(Boolean);
+  const head = (r, cols) => r.c0 <= r.c1 && r.c1 >= 0 && r.c0 < cols;
+  for (const cols of [1, 5, 8, 26, 64]) for (const c0 of [-2, 0, 3, 5, 30]) for (const c1 of [-1, 0, 2, 4, 6, 40]) assert.equal(head({ c0, c1 }, cols), cells({ c0, c1 }, cols), JSON.stringify({ cols, c0, c1 }));
+});
+
+test("the tray's window says it is the popover (`html[data-tray]`), and a sheet hides the mini pill as its sibling", () => {
+  // Was `html:has(.tpop)`: the popover is drawn alone in its own window, so the tray branch says it before it draws.
+  const main = src("main.tsx");
+  assert.match(main, /const \{ TrayApp \} = await import\("\.\/tray\/TrayPopover"\);\s*\/\/[^\n]*\n\s*document\.documentElement\.setAttribute\("data-tray", ""\);\s*render\(\(\) => <TrayApp \/>, mount\(\)\);/);
+  assert.match(fnBody(src("tray/TrayPopover.tsx"), "TrayPopover"), /<div class="pd tpop"/, "the popover's root is the .tpop, drawn by TrayApp");
+  assert.match(src("design/desktop-companion.css"), /\nhtml\[data-tray\],\nhtml\[data-tray\] body \{\n {2}overflow: hidden;\n\}/);
+  // Was `.app.r27:has(>.sheet)>.map`: a `.sheet` sibling of the pill, before it or after it, the same weight.
+  assert.match(src("design/split-pane.css"), /\n\.app\.r27>\.sheet~\.map,\.app\.r27>\.map:has\(~\.sheet\)\{display:none\}/);
+});
+
+// ------------------------------------------------------------------- an Expanded file's folded column (#42252)
+// Was three `:has(>.main.dlv-page …)` rules on the app's frame (itm_01MAD8EK8HCVY1N1M93VPV837H): the page says it on the
+// root instead (`data-u-dlv-edge`, deliverables/dlvEdgeRoot.ts), `toggle` exactly where its bar draws `.dlv-sb-toggle`.
+
+/** A document whose root keeps its attributes, for the root's attribute alone. */
+function fakeRoot() {
+  const attrs = new Map();
+  const writes = [];
+  const documentElement = {
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    setAttribute: (k, v) => (writes.push([k, String(v)]), attrs.set(k, String(v))),
+    removeAttribute: (k) => (writes.push([k, null]), attrs.delete(k)),
+  };
+  return { document: { documentElement }, edge: () => (attrs.has("data-u-dlv-edge") ? attrs.get("data-u-dlv-edge") : null), writes };
+}
+
+test("holdDlvEdge: counted, `toggle` over `opening`, each release once, and nothing left once all are let go", async () => {
+  const { holdDlvEdge } = await load("deliverables/dlvEdgeRoot");
+  const was = globalThis.document;
+  const root = fakeRoot();
+  globalThis.document = root.document;
+  try {
+    assert.equal(root.edge(), null);
+    const open1 = holdDlvEdge("opening");
+    assert.equal(root.edge(), "opening");
+    const tog1 = holdDlvEdge("toggle");
+    assert.equal(root.edge(), "toggle", "the toggle wins over opening");
+    const tog2 = holdDlvEdge("toggle");
+    tog1();
+    assert.equal(root.edge(), "toggle", "a page that goes as the next comes takes nothing from the next");
+    tog1();
+    tog1();
+    assert.equal(root.edge(), "toggle", "a release said twice counts once");
+    tog2();
+    assert.equal(root.edge(), "opening", "back to opening while one still opens");
+    open1();
+    assert.equal(root.edge(), null, "all let go: no attribute");
+    open1();
+    tog2();
+    assert.equal(root.edge(), null, "late releases never go below none");
+    const again = holdDlvEdge("opening");
+    assert.equal(root.edge(), "opening", "and a new hold is said again (never counted under zero)");
+    const n = root.writes.length;
+    const same = holdDlvEdge("opening");
+    assert.equal(root.writes.length, n, "the same value is not written again");
+    same();
+    again();
+    assert.equal(root.edge(), null);
+  } finally {
+    globalThis.document = was;
+  }
+  // No document (a test with no page, a worker): holds and releases, writing nothing.
+  delete globalThis.document;
+  try {
+    const r = holdDlvEdge("toggle");
+    r();
+  } finally {
+    if (was !== undefined) globalThis.document = was;
+  }
+});
+
+test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, the toggle's condition, the rules", () => {
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+  const leaf = src("deliverables/dlvEdgeRoot.ts");
+  assert.doesNotMatch(strip(leaf), /(?:^|\n)\s*(?:import|export\b[^\n]*\bfrom)\b/, "a leaf: no imports nor re-exports, no cycle");
+  assert.match(leaf, /const v = held\.toggle > 0 \? "toggle" : held\.opening > 0 \? "opening" : null;/);
+
+  // The view's phase is its <Show> branches, in their order: the surface (record and view), else trouble, else skeleton.
+  const view = src("deliverables/DeliverableView.tsx");
+  assert.match(view, /const viewPhase = createMemo<DlvViewPhase>\(\(\) => \(record\(\) && view\(\) \? "ready" : failed\(\) \? "failed" : "opening"\)\);/);
+  assert.match(view, /createEffect\(viewPhase, \(ph\) => \{\s*props\.onPhase\?\.\(ph\);\s*\}\);/);
+  assert.match(view, /<Show\s+when=\{record\(\) && view\(\)\}/, "ready is the branch that mounts the surface");
+  assert.match(view, /<Show when=\{failed\(\)\} fallback=\{<div class="dlv-state" role="status" aria-label="Opening">/, "failed, else the Opening skeleton");
+
+  // The surface draws its toggle on `appSidebar`, outside a phone's, the panel's and a card's placements.
+  const surface = src("deliverables/DeliverableSurface.tsx");
+  assert.match(surface, /<Show when=\{props\.appSidebar && props\.placement !== "mobile" && props\.placement !== "panel" && props\.placement !== "inline"\}>\s*<button\s+type="button"\s+class="dlv-icon-btn dlv-sb-toggle"/);
+  assert.equal((surface.match(/dlv-sb-toggle/g) ?? []).length, 1, "the one toggle");
+
+  // The page: `appSidebar` and `toggle` on the same condition (not a pop-out, not a phone; its placements are fullpage,
+  // compare or a phone's mobile), held while mounted and let go at once with it.
+  const page = src("deliverables/DeliverablePage.tsx");
+  assert.match(page, /appSidebar=\{pop \|\| phone\(\) \? null : \{ open: !sidebarOff\(\), onToggle: toggleSidebar \}\}/);
+  assert.match(page, /const placement = \(\): DeliverablePlacement => \(props\.view === "compare" \? "compare" : phone\(\) \? "mobile" : "fullpage"\);/);
+  assert.match(page, /const edgeKind = createMemo<DlvEdgeKind \| null>\(\(\) => \(pop \|\| phone\(\) \? null : viewPhase\(\) === "ready" \? "toggle" : viewPhase\(\) === "opening" \? "opening" : null\)\);/);
+  assert.match(page, /createEffect\(edgeKind, \(kind\) => \(kind \? holdDlvEdge\(kind\) : undefined\)\);/);
+  assert.match(page, /onPhase=\{setViewPhase\}/);
+  assert.equal((page.match(/holdDlvEdge\(/g) ?? []).length, 1);
+
+  // The shared surface says the phase to the host holding it, and again at once to the next host of the same file.
+  const shared = src("deliverables/sharedSurface.tsx");
+  assert.match(shared, /const ph = phaseState && phaseState\.key === k \? phaseState\.value : "opening";\s*untrack\(\(\) => c\.props\(\)\.onPhase\?\.\(ph\)\);/);
+  assert.match(shared, /onPhase=\{\(ph\) => \{\s*phaseState = \{ key: k\.slice\(0, k\.lastIndexOf\("#"\)\), value: ph \};\s*(?:\/\/[^\n]*\s*)*if \(untrack\(claims\)\.length > 0\) untrack\(\(\) => p\(\)\.onPhase\?\.\(ph\)\);\s*\}\}/);
+  assert.equal((shared.match(/phaseState = null;/g) ?? []).length, 3, "forgotten with the file: closed, let go, remounted");
+
+  // A pinned Deliverable draws no toggle and says no edge: folded by hand, its strip stays.
+  const pinned = src("views/PinnedDeliverableScreen.tsx");
+  assert.doesNotMatch(pinned, /appSidebar|holdDlvEdge|dlvEdgeRoot/);
+  // The rules, after both the mouse's and the finger's room, on the root's attribute alone.
+  const ux = src("design/sidebar-ux.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const pad = ":root[data-u-dlv-edge] .bd .app.r27.sb-off{padding-inline-start:var(--u-safe-start)}";
+  const hide = ":root[data-u-dlv-edge=toggle]:not([data-resizing=sidebar]) .bd .app.r27.sb-off>.sb-pull{display:none}";
+  assert.ok(ux.includes(pad) && ux.includes(hide));
+  assert.ok(ux.indexOf(pad) > ux.indexOf(".bd .app.r27.sb-off{padding-inline-start:calc(44px + var(--u-safe-start))}"));
+  assert.ok(ux.indexOf(pad) > ux.indexOf(".bd .app.r27.sb-off{grid-template-columns:minmax(0,1fr);"));
+  assert.doesNotMatch(ux, /:has\(>\.main\.dlv-page/);
+  assert.equal((ux.match(/data-u-dlv-edge/g) ?? []).length, 2);
+});

@@ -1,0 +1,180 @@
+{
+  "spec": 1,
+  "id": "dev.pill.argocd",
+  "name": "Argo CD",
+  "aliases": ["ArgoCD", "GitOps"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Kubernetes apps kept in sync with Git, and their health",
+  "about": "Shows which apps drifted from Git and why, reads their pods' logs, then syncs or rolls them back.",
+  "tags": ["kubernetes", "gitops", "deploys", "sync", "rollback", "apps", "clusters", "drift", "argocd", "k8s"],
+  "setup_url": "https://argo-cd.readthedocs.io/en/stable/user-guide/commands/argocd_account_generate-token/",
+  "setup_note": "Enter your Argo CD server's address and an API token for an account with the access agents should have.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/argoproj/argo-cd",
+  "binary_name": "argocd",
+  "install": {
+    "strategy": "github_release",
+    "version": "3.6.7",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/argoproj/argo-cd/releases/download/v3.6.7/argocd-darwin-arm64",
+      "darwin_x86_64": "https://github.com/argoproj/argo-cd/releases/download/v3.6.7/argocd-darwin-amd64",
+      "linux_x86_64": "https://github.com/argoproj/argo-cd/releases/download/v3.6.7/argocd-linux-amd64",
+      "linux_arm64": "https://github.com/argoproj/argo-cd/releases/download/v3.6.7/argocd-linux-arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "168a58e90048f265b832d404e6fc892067279c8d7f163a8b28c6840bf3571404",
+      "darwin_x86_64": "074d70b74141389e105e8a774273fd7e858ba1604ae6d4f8fe0bf730d6c05d47",
+      "linux_x86_64": "ba0626c66c1edb9f2e0b19ed3bae641c9994c915abb586e3ff226a58bd19034b",
+      "linux_arm64": "073bd0bb7efd6c3d095aeed40b251e59146cec8cb29b75131a343c9679864bc4"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "argocd",
+    "blocked_subcommands": [
+      ["login"],
+      ["logout"],
+      ["relogin"],
+      ["configure"],
+      ["context"],
+      ["ctx"],
+      ["admin"],
+      ["account", "session-token"],
+      ["account", "generate-token"],
+      ["account", "bcrypt"],
+      ["account", "update-password"],
+      ["cluster", "add"],
+      ["app", "edit"],
+      ["proj", "edit"],
+      ["project", "edit"],
+      ["proj", "role", "create-token"],
+      ["proj", "role", "token-create"],
+      ["project", "role", "create-token"],
+      ["project", "role", "token-create"]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--server"
+      },
+      {
+        "flag": "--auth-token"
+      },
+      {
+        "flag": "--config"
+      },
+      {
+        "flag": "--argocd-context"
+      },
+      {
+        "flag": "--core"
+      },
+      {
+        "flag": "--port-forward"
+      },
+      {
+        "flag": "--port-forward-namespace"
+      },
+      {
+        "flag": "--kube-context"
+      },
+      {
+        "flag": "--insecure"
+      },
+      {
+        "flag": "--plaintext"
+      },
+      {
+        "flag": "--client-crt"
+      },
+      {
+        "flag": "--client-crt-key"
+      },
+      {
+        "flag": "--server-crt"
+      }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["app", "list"],
+        ["app", "get"],
+        ["app", "diff"],
+        ["app", "logs"],
+        ["app", "history"],
+        ["app", "manifests"],
+        ["app", "resources"],
+        ["app", "get-resource"],
+        ["appset", "list"],
+        ["appset", "get"],
+        ["cluster", "list"],
+        ["cluster", "get"],
+        ["proj", "list"],
+        ["proj", "get"],
+        ["proj", "role", "list"],
+        ["proj", "windows", "list"],
+        ["repo", "list"],
+        ["repo", "get"],
+        ["repocreds", "list"],
+        ["cert", "list"],
+        ["gpg", "list"],
+        ["account", "get-user-info"],
+        ["account", "get"],
+        ["account", "list"],
+        ["account", "can-i"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "ARGOCD_CONFIG_DIR": "argocd"
+    }
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Server address",
+        "type": "host",
+        "env": "ARGOCD_SERVER",
+        "placeholder": "argocd.example.com",
+        "hint": "The host (and port, if not 443) of your Argo CD API server, without https://.",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9](:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+        "code": true
+      }
+    ],
+    "secrets": [
+      {
+        "name": "auth_token",
+        "env": "ARGOCD_AUTH_TOKEN",
+        "label": "API token",
+        "create_url": "https://argo-cd.readthedocs.io/en/stable/user-guide/commands/argocd_account_generate-token/",
+        "create_label": "Generate an account token",
+        "create_note": "For a local account with the apiKey capability: argocd account generate-token --account <name>, or the account's Tokens tab in the web UI.",
+        "hint": "Give the account only the RBAC roles agents need (role:readonly for Read-only)."
+      }
+    ],
+    "test_args": ["account", "get-user-info", "-o", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "Argo CD CLI: list apps, their sync and health, diffs against Git, history and pod logs; sync and roll back.",
+    "recommend_when": "Use for GitOps on Argo CD: see which apps are out of sync or unhealthy, diff live state against Git, read history and pod logs, and sync or roll back an app. Not for installing charts by hand (Helm) or cloud resources (AWS, Google Cloud).",
+    "capability_tags": ["apps", "sync", "health", "diff", "rollback", "logs", "clusters"],
+    "quick_examples": ["argocd app list -o json", "argocd app get my-app -o json", "argocd app diff my-app", "argocd app logs my-app --tail 100", "argocd app history my-app"],
+    "safety_notes": ["app sync, rollback, delete, delete-resource, terminate-op and actions run change what is live on the cluster: confirm with the member first.", "app delete with cascade (the default) deletes the app's Kubernetes resources too.", "Blocked: login, logout, relogin, configure and context/ctx (local config and sign-in), admin (direct cluster access), cluster add (reads the node's kubeconfig), app/proj edit (an editor), token commands (account session-token and generate-token, proj role create-token), and --server, --argocd-context, --core, --port-forward, --insecure and --plaintext."]
+  }
+}

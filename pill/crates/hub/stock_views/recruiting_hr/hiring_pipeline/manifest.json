@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "recruiting_hr.hiring_pipeline",
+  "template_version": "1.0.0",
+  "niche": "recruiting_hr",
+  "title": "Hiring Pipeline",
+  "icon": "kanban",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "applications",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "next_steps",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "recruiting_hr.ats_triage",
+  "summary": "Applications by stage with stage age, the next human step and proposals checked against their source revision."
+}

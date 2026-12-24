@@ -1,0 +1,17 @@
+{
+  "about": "Words the In-app chat draws nothing for, as the app's blank() (client/app/src/chat/inApp.ts, JavaScript trim) and the hub's unread count (crates/hub/src/in_app.rs, says_nothing) both read them. Each side's test reads this file.",
+  "cases": [
+    { "words": "", "blank": true },
+    { "words": "   ", "blank": true },
+    { "words": " \n\t\r\u000b\u000c ", "blank": true },
+    { "words": "\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000", "blank": true },
+    { "words": "\ufeff", "blank": true },
+    { "words": " \ufeff\n", "blank": true },
+    { "words": "\u0085", "blank": false },
+    { "words": "\u200b", "blank": false },
+    { "words": "\u180e", "blank": false },
+    { "words": "Hi", "blank": false },
+    { "words": "  Hi  ", "blank": false },
+    { "words": "\ufeff.", "blank": false }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "spec": 1,
+  "id": "dev.pill.typefully",
+  "name": "Typefully",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Social post drafts, threads and scheduling",
+  "about": "Writes drafts and threads for X, LinkedIn, Threads, Bluesky and Mastodon, and reads your queue.",
+  "tags": [
+    "social-media",
+    "x",
+    "twitter",
+    "linkedin",
+    "threads",
+    "bluesky",
+    "mastodon",
+    "drafts",
+    "scheduling",
+    "content"
+  ],
+  "setup_url": "https://support.typefully.com/en/articles/13128440-typefully-mcp-server",
+  "setup_note": "Sign in with Typefully and approve access; Pill keeps the tokens.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, sign in to Typefully in the browser, and approve access."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Typefully runs this server itself. Drafts, media and comments sent through it go to Typefully, as they would from Typefully's own app."
+    },
+    {
+      "title": "Drafts first",
+      "text": "Agents are asked to save posts as drafts and to schedule or publish only after you confirm. On Standard that's their instruction, not a lock: use Read-only for review-only access."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.typefully.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Typefully (hosted): drafts and threads for X, LinkedIn, Threads, Bluesky, Mastodon; queue, comments, tags.",
+    "recommend_when": "Use to write, review and schedule social posts and threads in Typefully for X, LinkedIn, Threads, Bluesky or Mastodon, read the queue and published posts, or reply to draft comments. Not for Buffer queues or paid ads.",
+    "capability_tags": [
+      "social-media",
+      "drafts",
+      "threads",
+      "scheduling",
+      "x",
+      "linkedin",
+      "content"
+    ],
+    "quick_examples": [
+      "List my drafts and what is scheduled this week",
+      "Draft a LinkedIn post and an X thread from these notes, as drafts only",
+      "Show the comments on this draft and suggest edits"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Typefully.",
+      "Draft first: save posts as drafts and show them; schedule or publish only after the member confirms the text, accounts and time.",
+      "Publishing posts to the member's public accounts, which can't be unsent; deleting a draft can't be undone.",
+      "On a Read-only grant, only list drafts, the queue, published posts and accounts; never write."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.typefully.com",
+      "api.typefully.com"
+    ]
+  }
+}

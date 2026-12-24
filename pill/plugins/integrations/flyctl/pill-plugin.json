@@ -1,0 +1,129 @@
+{
+  "spec": 1,
+  "id": "dev.pill.flyctl",
+  "name": "Fly.io",
+  "aliases": ["flyctl", "Fly Machines"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Apps and machines that run close to your users",
+  "about": "Deploys, scales machines across regions, tails logs and sets secrets, volumes and certificates.",
+  "tags": ["deploy", "hosting", "machines", "fly", "regions", "volumes", "apps", "logs"],
+  "setup_url": "https://fly.io/user/personal_access_tokens",
+  "setup_note": "Create a token (or an org-scoped deploy token) and paste it below.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/superfly/flyctl",
+  "binary_name": "flyctl",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.5.33",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_macOS_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_macOS_x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_Linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/superfly/flyctl/releases/download/v0.5.33/flyctl_0.5.33_Linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "84b779ff94950c996f39d5978eed7418eab8d127e917168903e54cd5d5e23305",
+      "darwin_x86_64": "cc07c2f30c2fc7043438f6491be59d850c601a074f4fc3551f438351bae2721e",
+      "linux_x86_64": "56468699d01cdc278ad5b6269e7f5f74bc0ab63863f96c4c1b8f0873881d6a57",
+      "linux_arm64": "bdc103ea44b3db4f09321fec49991616a65ad16d2ac22d8e3270eca6463ad036"
+    },
+    "asset_pattern": "flyctl",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "flyctl",
+    "env_overrides": {
+      "FLY_NO_UPDATE_CHECK": "1",
+      "FLY_SEND_METRICS": "0",
+      "FLY_SYNTHETICS_AGENT": "0",
+      "FLY_TRACE_COLLECTOR_URL": "0",
+      "FLY_AGENT_ISOLATED": "1"
+    },
+    "blocked_subcommands": [
+      ["version", "upgrade"],
+      ["version", "update"],
+      ["settings", "autoupdate"],
+      ["settings", "analytics"],
+      ["proxy"],
+      ["machine", "api-proxy"],
+      ["machines", "api-proxy"],
+      ["m", "api-proxy"],
+      ["setup"],
+      ["skills"],
+      ["mcp"],
+      ["auth", "login"],
+      ["synthetics"],
+      ["settings", "synthetics"],
+      ["metrics"],
+      ["mpg", "proxy"],
+      ["redis", "proxy"],
+      ["sprites", "proxy"],
+      ["sprite", "proxy"],
+      ["auth", "token"],
+      ["tokens", "create"],
+      ["token", "create"],
+      ["tokens", "deploy"],
+      ["token", "deploy"],
+      ["tokens", "org"],
+      ["token", "org"],
+      ["wireguard", "create"],
+      ["wg", "create"],
+      ["wireguard", "token", "create"],
+      ["wg", "token", "create"],
+      ["ssh", "issue"],
+      ["tokens", "attenuate"],
+      ["token", "attenuate"],
+      ["tokens", "3p"],
+      ["token", "3p"],
+      ["tokens", "third-party"],
+      ["token", "third-party"],
+      ["agent"]
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "FLY_CONFIG_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "FLY_API_TOKEN",
+        "label": "Access token",
+        "create_url": "https://fly.io/user/personal_access_tokens",
+        "placeholder": "FlyV1 ..."
+      }
+    ],
+    "test_args": ["auth", "whoami", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Fly.io: deploy apps, scale Machines, read logs, manage secrets, volumes and certificates.",
+    "recommend_when": "Use for apps on Fly.io: deploy, scale Machines across regions, tail logs, set secrets, manage volumes, certificates and Postgres clusters. Not for Vercel, Netlify or Railway deploys.",
+    "capability_tags": ["deploy", "hosting", "machines", "logs", "secrets"],
+    "quick_examples": ["flyctl apps list --json", "flyctl status -a my-app --json", "flyctl logs -a my-app --no-tail"],
+    "safety_notes": [
+      "deploy, scale, destroy, secrets set and volumes destroy change production: confirm first.",
+      "ssh console, console and similar start Fly's WireGuard agent; FLY_AGENT_ISOLATED keeps it tied to the call, so it stops when the call ends.",
+      "Proxies and tunnels (proxy, machine api-proxy, mpg/redis/sprites proxy), mcp, setup, skills, auth login, synthetics and metrics are blocked.",
+      "Commands that print or mint credentials (auth token, tokens create, tokens deploy, tokens org, tokens attenuate, tokens 3p and tokens third-party, wireguard create and wireguard token create, ssh issue) and the agent command are blocked: create tokens in the Fly dashboard.",
+      "Usage metrics, the synthetics agent and deploy-trace export are switched off through env_overrides."
+    ]
+  },
+  "permissions": {
+    "network": ["api.fly.io", "api.machines.dev"]
+  }
+}

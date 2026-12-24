@@ -1,0 +1,1380 @@
+{
+ "links": {
+  "discussion": "Night Ferry selects",
+  "outcome": "Night Ferry teaser delivered"
+ },
+ "production": {
+  "title": "Night Ferry",
+  "round": 2,
+  "day": "Pickup day",
+  "fps": 24
+ },
+ "takes": {
+  "items": [
+   {
+    "id": "tk-1-01-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-01",
+     "beat": "Ferry horn over black water",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-1-01-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:04:00:00",
+     "tc_out": "01:04:06:00",
+     "frames": 144,
+     "note": "Horn late"
+    }
+   },
+   {
+    "id": "tk-1-01-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-01",
+     "beat": "Ferry horn over black water",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-1-01-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:04:16:00",
+     "tc_out": "01:04:20:13",
+     "frames": 109,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-1-01-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-01",
+     "beat": "Ferry horn over black water",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-1-01-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:04:30:13",
+     "tc_out": "01:04:36:15",
+     "frames": 146,
+     "note": "Gull in frame"
+    }
+   },
+   {
+    "id": "tk-1-02-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-02",
+     "beat": "Deckhand coils the stern line",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-1-02-t1",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:04:46:15",
+     "tc_out": "01:04:52:15",
+     "frames": 144,
+     "note": "Focus buzz"
+    }
+   },
+   {
+    "id": "tk-1-02-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-02",
+     "beat": "Deckhand coils the stern line",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-1-02-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:05:02:15",
+     "tc_out": "01:05:07:04",
+     "frames": 109,
+     "note": "Rope slips"
+    }
+   },
+   {
+    "id": "tk-1-02-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-02",
+     "beat": "Deckhand coils the stern line",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-1-02-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:05:17:04",
+     "tc_out": "01:05:23:06",
+     "frames": 146,
+     "note": "Slow"
+    }
+   },
+   {
+    "id": "tk-1-02-4",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-02",
+     "beat": "Deckhand coils the stern line",
+     "kind": "picture",
+     "take": 4,
+     "clip": "clip-1-02-t4",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:05:33:06",
+     "tc_out": "01:05:37:21",
+     "frames": 111,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-1-03-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-1-03-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:05:47:21",
+     "tc_out": "01:05:53:21",
+     "frames": 144,
+     "note": "Case clips rail"
+    }
+   },
+   {
+    "id": "tk-1-03-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-1-03-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:06:03:21",
+     "tc_out": "01:06:08:10",
+     "frames": 109,
+     "note": "Wide"
+    }
+   },
+   {
+    "id": "tk-1-03-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-1-03-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:06:18:10",
+     "tc_out": "01:06:24:12",
+     "frames": 146,
+     "note": "Clean, soft end"
+    }
+   },
+   {
+    "id": "tk-1-03-4",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 4,
+     "clip": "clip-1-03-t4",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:06:34:12",
+     "tc_out": "01:06:39:03",
+     "frames": 111,
+     "note": "Boom in frame"
+    }
+   },
+   {
+    "id": "tk-1-03-5",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 5,
+     "clip": "clip-1-03-t5",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:06:49:03",
+     "tc_out": "01:06:55:07",
+     "frames": 148,
+     "note": "Late cue"
+    }
+   },
+   {
+    "id": "tk-1-03-6",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 6,
+     "clip": "clip-1-03-t6",
+     "round": 2,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:07:05:07",
+     "tc_out": "01:07:10:00",
+     "frames": 113,
+     "note": "Pickup, tighter"
+    }
+   },
+   {
+    "id": "tk-1-03-7",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-03",
+     "beat": "Mara boards with the cello case",
+     "kind": "picture",
+     "take": 7,
+     "clip": "clip-1-03-t7",
+     "round": 2,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:07:20:00",
+     "tc_out": "01:07:26:06",
+     "frames": 150,
+     "note": "Pickup, rain"
+    }
+   },
+   {
+    "id": "tk-1-04-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-04",
+     "beat": "Gangway lifts from the quay",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-1-04-t1",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:07:36:06",
+     "tc_out": "01:07:42:06",
+     "frames": 144,
+     "note": "Crane shadow"
+    }
+   },
+   {
+    "id": "tk-1-04-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-04",
+     "beat": "Gangway lifts from the quay",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-1-04-t2",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:07:52:06",
+     "tc_out": "01:07:56:19",
+     "frames": 109,
+     "note": "Lens flare"
+    }
+   },
+   {
+    "id": "tk-1-05-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-05",
+     "beat": "Wide: ferry leaves the harbour",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-1-05-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:08:06:19",
+     "tc_out": "01:08:12:19",
+     "frames": 144,
+     "note": "Drone, steady"
+    }
+   },
+   {
+    "id": "tk-1-05-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-05",
+     "beat": "Wide: ferry leaves the harbour",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-1-05-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:08:22:19",
+     "tc_out": "01:08:27:08",
+     "frames": 109,
+     "note": "Drone, gust"
+    }
+   },
+   {
+    "id": "tk-1-05-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 1,
+     "shot": "1-05",
+     "beat": "Wide: ferry leaves the harbour",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-1-05-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:08:37:08",
+     "tc_out": "01:08:43:10",
+     "frames": 146,
+     "note": "Too dark"
+    }
+   },
+   {
+    "id": "tk-2-01-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-01",
+     "beat": "Mara at the rail",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-2-01-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:08:53:10",
+     "tc_out": "01:08:59:21",
+     "frames": 155,
+     "note": "Wind noise"
+    }
+   },
+   {
+    "id": "tk-2-01-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-01",
+     "beat": "Mara at the rail",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-2-01-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:09:09:21",
+     "tc_out": "01:09:14:21",
+     "frames": 120,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-2-01-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-01",
+     "beat": "Mara at the rail",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-2-01-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:09:24:21",
+     "tc_out": "01:09:31:10",
+     "frames": 157,
+     "note": "Hair in face"
+    }
+   },
+   {
+    "id": "tk-2-01-4",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-01",
+     "beat": "Mara at the rail",
+     "kind": "picture",
+     "take": 4,
+     "clip": "clip-2-01-t4",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:09:41:10",
+     "tc_out": "01:09:46:12",
+     "frames": 122,
+     "note": "Longer hold"
+    }
+   },
+   {
+    "id": "tk-2-02-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-02",
+     "beat": "Insert: ticket stub in the wind",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-2-02-t1",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:09:56:12",
+     "tc_out": "01:10:02:23",
+     "frames": 155,
+     "note": "Missed focus"
+    }
+   },
+   {
+    "id": "tk-2-02-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-02",
+     "beat": "Insert: ticket stub in the wind",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-2-02-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:10:12:23",
+     "tc_out": "01:10:17:23",
+     "frames": 120,
+     "note": "Fast"
+    }
+   },
+   {
+    "id": "tk-2-02-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-02",
+     "beat": "Insert: ticket stub in the wind",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-2-02-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:10:27:23",
+     "tc_out": "01:10:34:12",
+     "frames": 157,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-2-03-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-03",
+     "beat": "Engine room hum",
+     "kind": "audio",
+     "take": 1,
+     "clip": "clip-2-03-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:10:44:12",
+     "tc_out": "01:10:50:23",
+     "frames": 155,
+     "note": "Generator bleed"
+    }
+   },
+   {
+    "id": "tk-2-03-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-03",
+     "beat": "Engine room hum",
+     "kind": "audio",
+     "take": 2,
+     "clip": "clip-2-03-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:11:00:23",
+     "tc_out": "01:11:05:23",
+     "frames": 120,
+     "note": "Clean, 48 kHz"
+    }
+   },
+   {
+    "id": "tk-2-03-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-03",
+     "beat": "Engine room hum",
+     "kind": "audio",
+     "take": 3,
+     "clip": "clip-2-03-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:11:15:23",
+     "tc_out": "01:11:22:12",
+     "frames": 157,
+     "note": "Clipped"
+    }
+   },
+   {
+    "id": "tk-2-03-4",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-03",
+     "beat": "Engine room hum",
+     "kind": "audio",
+     "take": 4,
+     "clip": "clip-2-03-t4",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:11:32:12",
+     "tc_out": "01:11:37:14",
+     "frames": 122,
+     "note": "Low rumble"
+    }
+   },
+   {
+    "id": "tk-2-04-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-04",
+     "beat": "A stranger offers tea",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-2-04-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:11:47:14",
+     "tc_out": "01:11:54:01",
+     "frames": 155,
+     "note": "Line flub"
+    }
+   },
+   {
+    "id": "tk-2-04-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-04",
+     "beat": "A stranger offers tea",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-2-04-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:12:04:01",
+     "tc_out": "01:12:09:01",
+     "frames": 120,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-2-04-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-04",
+     "beat": "A stranger offers tea",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-2-04-t3",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:12:19:01",
+     "tc_out": "01:12:25:14",
+     "frames": 157,
+     "note": "Cup spill"
+    }
+   },
+   {
+    "id": "tk-2-04-4",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-04",
+     "beat": "A stranger offers tea",
+     "kind": "picture",
+     "take": 4,
+     "clip": "clip-2-04-t4",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:12:35:14",
+     "tc_out": "01:12:40:16",
+     "frames": 122,
+     "note": "Softer read"
+    }
+   },
+   {
+    "id": "tk-2-04-5",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-04",
+     "beat": "A stranger offers tea",
+     "kind": "picture",
+     "take": 5,
+     "clip": "clip-2-04-t5",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:12:50:16",
+     "tc_out": "01:12:57:07",
+     "frames": 159,
+     "note": "Clean, faster"
+    }
+   },
+   {
+    "id": "tk-2-05-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-05",
+     "beat": "Two-shot at the window",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-2-05-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:13:07:07",
+     "tc_out": "01:13:13:18",
+     "frames": 155,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-2-05-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-05",
+     "beat": "Two-shot at the window",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-2-05-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:13:23:18",
+     "tc_out": "01:13:28:18",
+     "frames": 120,
+     "note": "Reflection"
+    }
+   },
+   {
+    "id": "tk-2-05-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 2,
+     "shot": "2-05",
+     "beat": "Two-shot at the window",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-2-05-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:13:38:18",
+     "tc_out": "01:13:45:07",
+     "frames": 157,
+     "note": "Wider"
+    }
+   },
+   {
+    "id": "tk-3-01-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-01",
+     "beat": "Lighthouse sweep",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-3-01-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "alternate",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:13:55:07",
+     "tc_out": "01:14:02:05",
+     "frames": 166,
+     "note": "Early sweep"
+    }
+   },
+   {
+    "id": "tk-3-01-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-01",
+     "beat": "Lighthouse sweep",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-3-01-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:14:12:05",
+     "tc_out": "01:14:17:16",
+     "frames": 131,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-3-02-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-02",
+     "beat": "Mara wakes on the bench",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-3-02-t1",
+     "round": 1,
+     "usable": false,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:14:27:16",
+     "tc_out": "01:14:34:14",
+     "frames": 166,
+     "note": "Wrong lens"
+    }
+   },
+   {
+    "id": "tk-3-03-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-03",
+     "beat": "Dock lines thrown",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-3-03-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "preferred",
+     "picked_rev": "r1",
+     "picked_seen": 1,
+     "fps": 24,
+     "tc_in": "01:14:44:14",
+     "tc_out": "01:14:51:12",
+     "frames": 166,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-3-03-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-03",
+     "beat": "Dock lines thrown",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-3-03-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:15:01:12",
+     "tc_out": "01:15:06:23",
+     "frames": 131,
+     "note": "Line misses"
+    }
+   },
+   {
+    "id": "tk-3-03-3",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-03",
+     "beat": "Dock lines thrown",
+     "kind": "picture",
+     "take": 3,
+     "clip": "clip-3-03-t3",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:15:16:23",
+     "tc_out": "01:15:20:23",
+     "frames": 96,
+     "note": "Short"
+    }
+   },
+   {
+    "id": "tk-3-04-1",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-04",
+     "beat": "Final wide: the empty deck",
+     "kind": "picture",
+     "take": 1,
+     "clip": "clip-3-04-t1",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:15:30:23",
+     "tc_out": "01:15:37:21",
+     "frames": 166,
+     "note": "Clean"
+    }
+   },
+   {
+    "id": "tk-3-04-2",
+    "rev": "r1",
+    "cells": {
+     "scene": 3,
+     "shot": "3-04",
+     "beat": "Final wide: the empty deck",
+     "kind": "picture",
+     "take": 2,
+     "clip": "clip-3-04-t2",
+     "round": 1,
+     "usable": true,
+     "pick": "",
+     "picked_rev": null,
+     "picked_seen": 0,
+     "fps": 24,
+     "tc_in": "01:15:47:21",
+     "tc_out": "01:15:53:08",
+     "frames": 131,
+     "note": "Fog thicker"
+    }
+   }
+  ]
+ },
+ "media": {
+  "items": [
+   {
+    "id": "clip-1-01-t1",
+    "rev": "r1",
+    "title": "A001_C001.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-01-t2",
+    "rev": "r1",
+    "title": "A001_C002.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-01-t3",
+    "rev": "r1",
+    "title": "A001_C003.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-02-t1",
+    "rev": "r1",
+    "title": "A001_C004.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-02-t2",
+    "rev": "r1",
+    "title": "A001_C005.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-02-t3",
+    "rev": "r1",
+    "title": "A001_C006.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-02-t4",
+    "rev": "r1",
+    "title": "A001_C007.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t1",
+    "rev": "r1",
+    "title": "A001_C008.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t2",
+    "rev": "r1",
+    "title": "A002_C009.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t3",
+    "rev": "r1",
+    "title": "A002_C010.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t4",
+    "rev": "r1",
+    "title": "A002_C011.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t5",
+    "rev": "r1",
+    "title": "A002_C012.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t6",
+    "rev": "r1",
+    "title": "A012_C013.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-03-t7",
+    "rev": "r1",
+    "title": "A012_C014.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-04-t1",
+    "rev": "r1",
+    "title": "A002_C015.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-04-t2",
+    "rev": "r1",
+    "title": "A002_C016.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-05-t1",
+    "rev": "r1",
+    "title": "A002_C017.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-05-t2",
+    "rev": "r1",
+    "title": "A003_C018.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-1-05-t3",
+    "rev": "r1",
+    "title": "A003_C019.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-01-t1",
+    "rev": "r1",
+    "title": "A003_C020.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-01-t2",
+    "rev": "r1",
+    "title": "A003_C021.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-01-t3",
+    "rev": "r1",
+    "title": "A003_C022.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-01-t4",
+    "rev": "r1",
+    "title": "A003_C023.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-02-t1",
+    "rev": "r1",
+    "title": "A003_C024.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-02-t2",
+    "rev": "r1",
+    "title": "A003_C025.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-02-t3",
+    "rev": "r1",
+    "title": "A003_C026.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-03-t1",
+    "rev": "r1",
+    "title": "S004_T027.wav",
+    "mime": "audio/wav",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-03-t2",
+    "rev": "r1",
+    "title": "S004_T028.wav",
+    "mime": "audio/wav",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-03-t3",
+    "rev": "r1",
+    "title": "S004_T029.wav",
+    "mime": "audio/wav",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-03-t4",
+    "rev": "r1",
+    "title": "S004_T030.wav",
+    "mime": "audio/wav",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-04-t1",
+    "rev": "r1",
+    "title": "A004_C031.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-04-t2",
+    "rev": "r1",
+    "title": "A004_C032.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-04-t3",
+    "rev": "r1",
+    "title": "A004_C033.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-04-t4",
+    "rev": "r1",
+    "title": "A004_C034.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-04-t5",
+    "rev": "r1",
+    "title": "A004_C035.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-05-t1",
+    "rev": "r2",
+    "title": "A005_C036.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-05-t2",
+    "rev": "r1",
+    "title": "A005_C037.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-2-05-t3",
+    "rev": "r1",
+    "title": "A005_C038.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-01-t1",
+    "rev": "r1",
+    "title": "A005_C039.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-01-t2",
+    "rev": "r1",
+    "title": "A005_C040.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-02-t1",
+    "rev": "r1",
+    "title": "A005_C041.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-03-t1",
+    "rev": "r1",
+    "title": "A005_C042.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-03-t2",
+    "rev": "r1",
+    "title": "A005_C043.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-03-t3",
+    "rev": "r1",
+    "title": "A005_C044.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-04-t1",
+    "rev": "r1",
+    "title": "A006_C045.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   },
+   {
+    "id": "clip-3-04-t2",
+    "rev": "r1",
+    "title": "A006_C046.mov",
+    "mime": "video/quicktime",
+    "preview_ref": null
+   }
+  ]
+ },
+ "history": [
+  {
+   "shot": "1-03",
+   "at": "2026-12-18T16:40:00Z",
+   "title": "T3 preferred, T2 alternate",
+   "detail": "Round 1"
+  },
+  {
+   "shot": "1-03",
+   "at": "2026-12-20T11:05:00Z",
+   "title": "Pickup T6 and T7 added",
+   "detail": "Round 2"
+  },
+  {
+   "shot": "2-05",
+   "at": "2026-12-18T17:12:00Z",
+   "title": "T1 preferred, T3 alternate",
+   "detail": "Round 1"
+  },
+  {
+   "shot": "2-05",
+   "at": "2026-12-20T09:30:00Z",
+   "title": "T1 clip relinked",
+   "detail": "r1 to r2"
+  }
+ ]
+}

@@ -1,0 +1,87 @@
+/* round 40: board 16a's Pierre parts (pierre, diff, code, tree, words, file-icon), copied from parts16.css unchanged.
+   Change them there and copy again. */
+/* @part pierre: round 40 (owner, 22 Nov: "use these as primitives"). Code, diffs, files and agent messages are Pierre's open
+   source libraries, not drawings: @pierre/diffs (diff, code), @pierre/trees (tree), @pierre/highlights (all highlighting),
+   @pierre/words (messages) and Pierre's file icons. Their own markup and CSS (pierre/lib.css, from pierre/render.mjs) sit in
+   the light DOM under a host per library (.pz-d, .pz-t, .pz-w, .pz-fi), themed by pierre/pill-theme.mjs, the one theme the
+   client loads too. This part holds what pill.dev sets on top: the colourway follows the screen's Dark or Light mode (the
+   libraries read it through light-dark()), and the type is pill.dev's mono for code and sans for everything else */
+.pd :is(.pz-d,.pz-t,.pz-w,.pz-fi){color-scheme:dark}
+.pd[data-mode=paper] :is(.pz-d,.pz-t,.pz-w,.pz-fi){color-scheme:light}
+/* @end */
+/* @part diff: @pierre/diffs' FileDiff. Stacked (unified) by default, side by side (split) where the width allows; bars on
+   changed lines, word-level changes inside them (word-alt). Its header is the library's: the change icon, the path, the
+   counts. A CI result or a review comment is an annotation under its line, in pill.dev's own words. Code on the panel tone
+   (Ink 2, Paper 2), 12px corners on the ground; inside a panel it takes the panel's tone and no corners (.flat) */
+.pz-d{--diffs-font-family:var(--pd-mono);--diffs-header-font-family:var(--pd-sans);--diffs-font-size:13px;--diffs-line-height:20px;
+  --diffs-gap-inline:12px;--diffs-gap-block:8px;--diffs-tab-size:2;display:block;min-width:0;border-radius:12px;overflow:hidden;font:var(--t-ui)}
+.pz-d.flat{border-radius:0}
+.pz-d [hidden]{display:none!important}
+.pz-d [data-header-content]>.cfx:first-child{flex:none;margin-left:-8px;margin-right:-4px;color:var(--text-2)}
+.pz-d .cfx>.ic{transition:transform .12s ease-out}
+.pz-d .cfx[aria-expanded=true]>.ic{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.pz-d .cfx>.ic{transition:none}}
+.pz-d [data-diffs-header]{min-height:40px;padding-inline:var(--pz-x,12px);font:var(--t-ui)}
+.pz-d [data-diffs-header] [data-title]{font:var(--t-code)}
+.pz-d [data-metadata]{font:var(--t-ui);font-variant-numeric:tabular-nums}
+.pz-an{display:flex;gap:8px;align-items:flex-start;margin:4px 12px 8px;padding:8px 12px;border-radius:12px;background:var(--control);
+  font:var(--t-read);color:var(--text);white-space:normal}
+.pz-an p{margin:0}
+.pz-an>.ic{flex:none;margin-top:2px}
+.pz-an.ci>.ic{color:var(--sw-on,#2E9E5B)}
+.pz-an .who{font:var(--t-name)}
+.pz-an>.av{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:999px;background:var(--control-g);font:var(--t-name);color:var(--text-2)}
+/* @end */
+/* @part code: @pierre/diffs' File, a file opened to read: its line numbers, highlighting by @pierre/highlights, a selected
+   line as the library marks it. Its header is the screen's own (the frame says the file's name), so the part has none.
+   Output a job prints is the same part as plain text, no numbers (.pz-c.out) */
+.pz-c{border-radius:12px}
+.pz-c.flat{border-radius:0;background:none}
+.pz-c.out [data-line]{padding-inline:0}
+/* @end */
+/* @part tree: @pierre/trees' FileTree. Git status on each changed file (M, A, D, R, U) and a dot on a folder that holds
+   changes; a folder with one folder in it is shown flattened (lib / deep); search over the tree (it hides what doesn't
+   match); a size or count in the row's decoration lane. pill.dev's sans at 13, the rows 32 like every list, a row's box
+   on the column's edge and its words 12 inside (round 33). No focus ring (no-focus-outline.css): its colour is clear, its
+   width kept, as the tree's rows size themselves by it */
+.pz-t{--trees-font-family-override:var(--pd-sans);--trees-font-size-override:13px;--trees-font-weight-regular-override:500;
+  --trees-font-weight-semibold-override:600;--trees-padding-inline-override:0px;--trees-item-margin-x-override:0px;
+  --trees-item-padding-x-override:12px;--trees-border-radius-override:999px;--trees-icon-width-override:16px;
+  --trees-level-gap-override:16px;--trees-item-row-gap-override:8px;--trees-bg-override:transparent;--trees-selected-bg-override:var(--control);
+  --trees-focus-ring-color-override:transparent;--trees-search-bg-override:var(--control);
+  display:block;min-width:0;font:var(--t-ui)}
+.pz-t [data-file-tree-search-container]{margin-bottom:8px}
+.pz-t [data-file-tree-search-input]{height:32px;padding-inline:12px;border-radius:999px;font:var(--t-ui)}
+/* @end */
+/* @part words: @pierre/words, an agent's message as Markdown. Paragraphs, headings, lists, tables, inline code and fenced
+   code (highlighted by @pierre/highlights, with Copy) in pill.dev's type and the message's 12px rhythm; while a message
+   arrives its newest words fade in behind a caret (the library's own; reduced motion turns both off) */
+.pz-w{display:grid;gap:12px;min-width:0;font:var(--t-read);color:var(--text);line-height:22px;overflow-wrap:break-word}
+.pz-w>*{margin:0!important;min-width:0}
+.pz-w :is(p,li){text-wrap:pretty}
+.pz-w>p{max-width:68ch}
+.pz-w [data-markdown=h1],.pz-w [data-markdown=h2]{font:var(--t-title);letter-spacing:0;margin:4px 0 -4px!important}
+.pz-w :is([data-markdown=h3],[data-markdown=h4],[data-markdown=h5],[data-markdown=h6]){font:var(--t-name);font-size:14px;line-height:22px}
+.pz-w :is([data-markdown=ul],[data-markdown=ol]){display:grid;gap:4px;padding-inline-start:16px}
+.pz-w [data-markdown=li]::marker{color:var(--text-2)}
+.pz-w [data-markdown=strong]{font-weight:600}
+.pz-w [data-markdown=a]{color:var(--text);text-decoration-color:var(--text-2)}
+.pz-w :not(pre)>[data-markdown=code]{padding:1px 4px;border-radius:4px;background:var(--step,var(--control));font:var(--t-code);font-size:13px}
+.pz-w [data-markdown=table]{display:table;width:max-content;max-width:100%;border-collapse:collapse;font:var(--t-read)}
+.pz-w :is([data-markdown=th],[data-markdown=td]){padding:6px 24px 6px 0;border:0;border-bottom:1px solid var(--line);text-align:start}
+.pz-w [data-markdown=th]{font:var(--t-ui);color:var(--text-2);font-weight:500}
+.pz-w [data-markdown=code-block]{border:0;border-radius:12px;background:var(--panel)}
+.pz-w [data-markdown=code-header]{align-items:center;min-height:40px;padding:0 12px;border:0;font:var(--t-ui);color:var(--text-2)}
+.pz-w [data-markdown=code-header] button{min-height:32px;padding:0 12px;margin-right:-12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
+.pz-w [data-markdown=code-header] button:hover{color:var(--text)}
+.pz-w [data-markdown=code-header] button:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.pz-w [data-markdown=code-block] pre{gap:12px;padding:0 12px 12px;font:var(--t-code);background:none}
+.pz-w [data-markdown=line-numbers]{color:var(--text-2);opacity:1}
+.pz-w [data-markdown=caret]{color:var(--text-2)}
+/* @end */
+/* @part file-icon: Pierre's file icons (@pierre/vscode-icons, the set @pierre/trees draws): one per file type, its hue from
+   the theme (no orange). 16 in a row's 16 icon cell, on the cap-height centre of the name like every other icon; a folder
+   is Pierre's folder, in the row's grey */
+.pz-fi{display:block;flex:none;width:16px;height:16px}
+.pz-fo{display:block;flex:none;width:16px;height:16px;color:var(--text-2)}
+/* @end */

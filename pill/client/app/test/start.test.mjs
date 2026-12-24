@@ -1,0 +1,347 @@
+// A new workspace and a new device, against a real hub: the setup guide opened by itself once (src/onboarding), the
+// Assistant's first-run card on Home until the first thread, a message sent before anything is set up (its draft kept, what to connect said, no thread made), and the
+// sign-in page when the address the app was opened from gives no
+// hub: what is wrong, then signed in from an address that does.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openApp } from "./browser.mjs";
+
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
+const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub]).toString());
+const step = (what) => console.log(`step: ${what}`);
+const text = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent.trim())`;
+const click = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; e.click(); return true; })()`;
+const wait = async (ok, ms = 10_000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (ok()) return true;
+  return ok();
+};
+/**
+ * The lockup in a header: which drawing shows (0 Ink, 1 Paper), its width, and every url(#id) it paints with that
+ * does not resolve, once in the document, inside that drawing. Both drawings sit in the DOM at once.
+ */
+const lockup = (sel) => `(() => {
+  const w = document.querySelector(${JSON.stringify(sel)});
+  const svgs = [...w.querySelectorAll(':scope > svg')];
+  const shown = svgs.filter((s) => getComputedStyle(s).display !== 'none');
+  const s = shown[0];
+  const bad = [];
+  for (const el of s.querySelectorAll('[fill^="url(#"], [stroke^="url(#"]')) {
+    const v = el.getAttribute('fill')?.startsWith('url(#') ? el.getAttribute('fill') : el.getAttribute('stroke');
+    const id = v.slice(5, v.indexOf(')'));
+    const all = document.querySelectorAll('[id="' + id + '"]');
+    if (all.length !== 1 || !s.contains(all[0])) bad.push(id);
+  }
+  return { drawings: svgs.length, shown: shown.length, which: svgs.indexOf(s), width: Math.round(s.getBoundingClientRect().width), gradients: s.querySelectorAll('[fill^="url(#"]').length, bad };
+})()`;
+/** Types into a field and sends its form. */
+const submit = (form, field, value) => `(() => { const f = document.querySelector(${JSON.stringify(form)}); const i = f?.querySelector(${JSON.stringify(field)}); if (!i) return false; i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); f.requestSubmit(); return true; })()`;
+
+test("a new workspace: the Assistant's first-run card, and a message sent before setup keeps its draft", async (t) => {
+  const app = await openApp({ bare: true, signal: t.signal });
+  try {
+    // The stand-in gives even a bare workspace Antigravity's sign-in (demo/run.mjs): taken off, so nothing here can
+    // run a Home thread yet and the hub says so.
+    for (const a of rows(app.hub, "account")) {
+      const gone = cmd(app.hub, "account.remove", { account: a.name });
+      assert.ok(gone.ok, JSON.stringify(gone));
+    }
+    await app.until(`(__pill.the().list({ kind: 'account' }) ?? ['unread']).length === 0`, 15_000);
+    step("the setup guide: opened by itself on a workspace that cannot run anything yet");
+    // Opened again now that nothing can run: the guide is decided on the hub's first word, once the copy is whole.
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.onb #onb-h')`, 30_000);
+    assert.equal(await app.run(`document.querySelector('.onb #onb-h').textContent.trim()`), "Welcome to Pill");
+    assert.match(await app.run(`location.hash`), /^#\/onboarding$/, "the guide is a screen of its own");
+    const welcome = await app.run(`document.querySelector('.onb').textContent`);
+    // The machine is connected already: it is never asked for, and a harness is never a program.
+    assert.doesNotMatch(welcome, /Connect a machine|Program/);
+    assert.ok(!(await app.run(`/[\u00b7\u2014\u2013]/.test(document.querySelector('.onb').textContent)`)), "no mid-dot, em dash or en dash");
+    assert.ok(await app.run(`!!document.querySelector('.onb').closest('[role=dialog]')`), "a dialog");
+    step("the guide: a refused name stays typed, says why and holds the guide open; a saved one never flashes back");
+    await app.run(`[...document.querySelectorAll('.onb a')].find((a) => a.textContent.trim() === 'Skip to setup').click()`);
+    await app.until(`!!document.querySelector('.onb #onb-name') && location.hash === '#/onboarding/assistant'`);
+    // The hub refuses the first rename (a stand-in refusal); Later waits on the save and stays.
+    await app.run(`(() => { const p = __pill.the(); const was = p.send.bind(p); window.__nameRefused = 0; p.send = (n, a, o) => n === 'workspace.name_assistant' && !window.__nameRefused++ ? { answer: Promise.resolve({ ok: false, reason: 'Not now' }) } : was(n, a, o); return true; })()`);
+    await app.run(`(() => { const i = document.querySelector('#onb-name'); i.value = 'Moss'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await app.run(`document.querySelector('.onb .onb-later').click()`);
+    await app.until(`document.querySelector('#onb-name-s.bad')?.textContent.trim().length > 0`);
+    assert.ok(await app.run(`!!document.querySelector('.onb')`), "the guide stays open on a refused name");
+    assert.equal(await app.run(`location.hash`), "#/onboarding/assistant", "on the assistant step");
+    assert.equal(await app.run(`document.querySelector('#onb-name').value`), "Moss", "the name as typed");
+    // Sent again: saved, and the field keeps the new name from the moment it is sent until the workspace carries it.
+    // Every frame's field value, read until the workspace carries the name.
+    await app.run(`(() => { window.__seen = []; window.__watch = true; const tick = () => { if (!window.__watch) return; const i = document.querySelector('#onb-name'); if (i) window.__seen.push(i.value); requestAnimationFrame(tick); }; tick(); document.querySelector('.onb-name').requestSubmit(); return true; })()`);
+    await app.until(`document.querySelector('#onb-name-s')?.textContent.trim() === 'Saved'`);
+    // The hub keeps it, and the page has had time to hear back from it.
+    for (let i = 0; i < 150 && rows(app.hub, "workspace")[0]?.assistant_name !== "Moss"; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(rows(app.hub, "workspace")[0]?.assistant_name, "Moss");
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.deepEqual(await app.run(`(window.__watch = false, [...new Set(window.__seen)].filter((v) => v !== 'Moss'))`), [], "the field never shows the old name again");
+    assert.equal(await app.run(`document.querySelector('#onb-name').value`), "Moss");
+    await app.run(`document.querySelector('.onb .onb-later').click()`);
+    await app.until(`!document.querySelector('.onb')`);
+    assert.equal(await app.run(`localStorage.getItem('pill.welcome-seen')`), "1");
+    assert.doesNotMatch(await app.run(`location.hash`), /onboarding/, "closed into Home");
+    // Closed once, it stays closed.
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+    await new Promise((r) => setTimeout(r, 1_500));
+    assert.equal(await app.run(`document.querySelectorAll('.onb').length`), 0);
+
+    step("first run");
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    await app.until(`!!document.querySelector('.gs')`, 20_000);
+    // A harness is a harness, never a program, and the machine is never asked for.
+    assert.equal(await app.run(`document.querySelector('.gs #gs-h').textContent`), "Set up Pill");
+    const card = await app.run(`document.querySelector('.gs').textContent`);
+    assert.doesNotMatch(card, /Hive|Program|Roles|Connect a machine/);
+    // What is still missing is its way in: it opens the Settings page where it is done (Settings is a place, 7.12:
+    // Harnesses is Models' page), and Back (the sidebar header's: the list has none of its own beside it then) leads home
+    // again.
+    const todo = await app.until(`(${text(".gs button.gr .one")})[0]`);
+    assert.ok(todo, "a line still to do");
+    await app.run(click(".gs button.gr"));
+    await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
+    await app.run(click(`header.sh .sh-back`));
+    await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
+
+    step("sent before setup: the draft stays, the banner says what to connect, no thread is made");
+    // A bare workspace has no account (and no harness unless the hub was given its own): never ready.
+    const status = await app.run(`__pill.the().read('hub.status', {})`);
+    assert.equal(status?.setup?.ready, false, `a bare workspace is not set up: ${JSON.stringify(status?.setup)}`);
+    // The composer reads the same when the accounts change: given a moment to.
+    await new Promise((r) => setTimeout(r, 500));
+    const threadsBefore = rows(app.hub, "thread").length;
+    // Every thread.create the composer sends, counted: a double Enter must send one.
+    await app.run(`(() => { const p = __pill.the(); const was = p.send.bind(p); window.__creates = 0; p.send = (n, a, o) => (n === 'thread.create' && window.__creates++, was(n, a, o)); return true; })()`);
+    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Plan my week') : (t.value = 'Plan my week')); t.dispatchEvent(new Event('input', { bubbles: true })); const k = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(); k(); return true; })()`);
+    const banner = await app.until(`document.querySelector('.sub-setup span')?.textContent`, 15_000);
+    assert.match(banner, /^Connect (a harness|a provider or account|a harness and a provider or account) to run this$/);
+    assert.equal(await app.run(`window.__creates`), 1, "a double Enter sends one thread.create");
+    // Given time to make a thread it should not: none is made, and the exact words are still in the composer.
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week");
+    assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "still on Home");
+    assert.equal(rows(app.hub, "thread").length, threadsBefore, "no dead thread");
+    assert.equal(await app.run(`document.querySelector('.cmpw[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
+    // Its button opens where the missing part is connected: Models' page in Settings, and Back home to the draft.
+    await app.run(`document.querySelector('.sub-setup .btn').click()`);
+    await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
+    await app.run(click(`header.sh .sh-back`));
+    await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
+    assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week", "the draft outlives the setup window");
+
+    step("a late yes to a Home send: the words go, but nothing the member has since is taken or opened");
+    // The hub's answer held back 1.5 s; what reaches the thread is counted, nothing else is sent to the hub.
+    const slowCreate = `(() => { const p = __pill.the(); window.__wasSend ??= p.send.bind(p); window.__sent = []; p.send = (n, a, o) => { if (n === 'thread.create') return { answer: new Promise((r) => setTimeout(() => r({ ok: true }), 1500)) }; if (n === 'thread.send') { window.__sent.push(a); return { answer: Promise.resolve({ ok: true }) }; } return window.__wasSend(n, a, o); }; return true; })()`;
+    const type = (words) => `(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(words)}) : (t.value = ${JSON.stringify(words)})); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+    const enter = `document.querySelector('#msg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`;
+    await app.run(slowCreate);
+    // Edited while it was on its way: the edit stays, and Home stays.
+    await app.run(type("Plan my week"));
+    await app.run(enter);
+    await new Promise((r) => setTimeout(r, 300));
+    await app.run(type("Plan my month instead"));
+    await app.until(`window.__sent.length === 1`, 10_000);
+    assert.equal(await app.run(`window.__sent[0].text`), "Plan my week", "the words as sent");
+    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "not taken to the thread after an edit");
+    assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my month instead", "the edit kept");
+    // Gone elsewhere while it was on its way: no screen changes under them, and the draft as sent is not left to send twice.
+    await app.run(type("Plan the offsite"));
+    await app.run(enter);
+    await new Promise((r) => setTimeout(r, 200));
+    await app.run(`__pill.go({ project: null, screen: { kind: "usage" } })`);
+    await app.until(`window.__sent.length === 2`, 10_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.match(await app.run(`location.hash`), /usage/, "still where they went");
+    assert.equal(await app.run(`sessionStorage.getItem('pill:draft:new:home') ?? ''`), "", "the sent draft is not kept");
+
+    step("a late yes with a reference and a brief: what went is not left on the draft, and a brief opened since stays");
+    // The same held-back answer, and what goes with the words counted too.
+    await app.run(`(() => { const p = __pill.the(); window.__sent = []; p.send = (n, a, o) => { if (n === 'thread.create') return { answer: new Promise((r) => setTimeout(() => r({ ok: true }), 1500)) }; if (n === 'thread.send' || n === 'thread.send_attached') { window.__sent.push(a); return { answer: Promise.resolve({ ok: true }) }; } return window.__wasSend(n, a, o); }; return true; })()`);
+    await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
+    await app.until(`!!document.querySelector('#msg')`);
+    const brief = (title) => ({ project: null, kind: "New role", title, facts: [], instruction: `Write ${title}` });
+    await app.run(`(() => { __pill.briefs.set(${JSON.stringify(brief("First brief"))}); return true; })()`);
+    await app.run(`__pill.canvas.addRef('new:home', { kind: 'thread', id: 'thr_sent_ref', title: 'Sent along' })`);
+    await app.until(`!!document.querySelector('#msg')`);
+    await app.run(type("Draft the role"));
+    await app.run(enter);
+    await new Promise((r) => setTimeout(r, 300));
+    // Since Send: the words edited, another reference added, another brief opened.
+    await app.run(type("Draft the role, but shorter"));
+    await app.run(`__pill.canvas.addRef('new:home', { kind: 'thread', id: 'thr_added_since', title: 'Added since' })`);
+    await app.run(`(() => { __pill.briefs.set(${JSON.stringify(brief("Second brief"))}); return true; })()`);
+    await app.until(`window.__sent.length === 1`, 10_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(await app.run(`window.__sent[0].refs`), [{ kind: "thread", id: "thr_sent_ref" }], "the reference as sent");
+    assert.match(await app.run(`window.__sent[0].text`), /Write First brief/, "the brief as sent");
+    assert.deepEqual(await app.run(`__pill.canvas.refs('new:home').then((r) => r.map((x) => x.id))`), ["thr_added_since"], "the sent reference is off the draft, the one added since stays");
+    assert.equal(await app.run(`__pill.briefs.get()?.title ?? null`), "Second brief", "a brief opened since stays");
+    assert.equal(await app.run(`document.querySelector('#msg').value`), "Draft the role, but shorter", "the edit kept");
+    // The brief and the words cleared: the next steps send nothing.
+    await app.run(`(() => { __pill.briefs.set(null); return true; })()`);
+    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, '') : (t.value = '')); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+
+    await app.run(`(() => { __pill.the().send = window.__wasSend; return true; })()`);
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+
+    step("first thread");
+    // The record has a thread: the first-run card is gone. (A bare workspace has no harness yet, so it is made in a
+    // project: naming one is what lets a thread be made before setup.)
+    const project = cmd(app.hub, "project.create", { name: "First steps" });
+    assert.ok(project.ok, JSON.stringify(project));
+    const made = cmd(app.hub, "thread.create", { title: "First", project: project.result?.output?.row?.id ?? project.output?.row?.id ?? rows(app.hub, "project").find((p) => p.name === "First steps")?.id });
+    assert.ok(made.ok, JSON.stringify(made));
+    await app.until(`!document.querySelector('.gs')`, 20_000);
+
+    step("a populated workspace with its accounts removed: no setup guide, even on a device that never closed it");
+    // Still unable to run anything (no account), but it holds a project and a thread now: a new device or a
+    // cleared browser opens it without the welcome.
+    assert.equal((await app.run(`__pill.the().read('hub.status', {})`))?.setup?.ready, false);
+    await app.run(`(() => { localStorage.removeItem('pill.welcome-seen'); return true; })()`);
+    await app.send("Page.reload", {});
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+    await app.until(`(__pill.the().list({ kind: 'thread', limit: 1 }) ?? []).length === 1`, 15_000);
+    await new Promise((r) => setTimeout(r, 1_500));
+    assert.equal(await app.run(`document.querySelectorAll('.onb').length`), 0, "no setup guide on a populated workspace");
+    assert.equal(await app.run(`localStorage.getItem('pill.welcome-seen')`), null);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a device the address gives no hub: the sign-in page says where to pair, what is wrong with a typed address, then signs in from one that does", async (t) => {
+  const app = await openApp({ gate: true, signal: t.signal });
+  try {
+    // The page's own address serves the app alone (a 404 for /pill.json): nothing is wrong yet, so nothing is said
+    // against an address the person never typed. The field is empty and the hint says where a pairing link is made.
+    step("no hub here: calm, empty, where a pairing link is made");
+    assert.equal(await app.run(`document.querySelector('.gate h1').textContent`), "Sign in");
+    assert.equal(await app.run(`document.querySelector('.gate #si-e')`), null);
+    assert.equal(await app.run(`document.querySelector('.gate input').value`), "");
+    assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-invalid')`), null);
+    assert.equal(await app.run(`document.querySelector('#si-h').textContent.trim()`), "Make a pairing link in Settings, Devices on a signed-in screen");
+    assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-h");
+
+    step("an address typed here that gives no hub: said, and the field marked");
+    assert.ok(await app.run(submit(".gate form", "input", `http://127.0.0.1:${app.port}`)));
+    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No workspace at this address'`, 20_000);
+    assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-invalid')`), "true");
+    // No hub behind this page: the hint stays beside what went wrong.
+    assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-e si-h");
+
+    step("the lockup, in Paper and then in Ink: the drawing for the mode, 120px wide, its gradients its own");
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=paper` });
+    await app.until(`!!document.querySelector('.gate[data-mode=paper] .wmk svg')`, 30_000);
+    assert.deepEqual(await app.run(lockup(".gate .wmk")), { drawings: 2, shown: 1, which: 1, width: 120, gradients: 2, bad: [] });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/` });
+    await app.until(`!!document.querySelector('.gate[data-mode=ink] .wmk svg')`, 30_000);
+    assert.deepEqual(await app.run(lockup(".gate .wmk")), { drawings: 2, shown: 1, which: 0, width: 120, gradients: 2, bad: [] });
+
+    step("no answer");
+    assert.ok(await app.run(submit(".gate form", "input", "127.0.0.1:1")));
+    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer from this address'`, 20_000);
+    assert.equal(await app.run(`document.querySelector('.gate button[type=submit]').textContent.trim()`), "Try again");
+
+    step("signed in");
+    assert.ok(await app.run(submit(".gate form", "input", `http://localhost:${app.port}`)));
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+    assert.equal(await app.run(`document.querySelectorAll('.gate').length`), 0);
+    // Kept on the device: the next start goes straight to the hub.
+    assert.match(await app.run(`JSON.parse(localStorage.getItem('pill.hub')).url`), new RegExp(`^ws://localhost:${app.port}/feed`));
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * The sign-in page's lockup against the form: every visible part of the form, its rectangle, against the shown
+ * drawing's grown by the brand's 8px clear space. What overlaps, and the smallest gap below the drawing.
+ */
+const clear = `(() => {
+  const w = document.querySelector('.gate .wmk');
+  const s = [...w.querySelectorAll(':scope > svg')].find((x) => getComputedStyle(x).display !== 'none');
+  const d = s.getBoundingClientRect();
+  const k = { l: d.left - 8, t: d.top - 8, r: d.right + 8, b: d.bottom + 8 };
+  const over = [];
+  let gap = Infinity;
+  for (const el of document.querySelectorAll('.gate .gc, .gate .gc *')) {
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || el.closest('.sr')) continue;
+    for (const r of el.getClientRects()) {
+      if (r.width < 1 || r.height < 1) continue;
+      if (r.left < k.r && r.right > k.l && r.top < k.b && r.bottom > k.t) over.push((el.getAttribute('class') || el.tagName.toLowerCase()) + '@' + Math.round(r.top));
+      gap = Math.min(gap, r.top - d.bottom);
+    }
+  }
+  return { phone: document.querySelector('.gate').classList.contains('phn'), over, gap: Math.floor(gap) };
+})()`;
+
+test("a phone's sign-in page: the lockup keeps its clear space from the form, in Ink and in Paper", async (t) => {
+  const app = await openApp({ gate: true, width: 390, height: 844, signal: t.signal });
+  try {
+    for (const mode of ["ink", "paper"]) {
+      step(`390 x 844, ${mode}`);
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}` });
+      await app.until(`!!document.querySelector('.gate[data-mode=${mode}] .wmk svg') && !!document.querySelector('.gate .gc h1')`, 30_000);
+      await app.run(`document.fonts.ready.then(() => true)`);
+      assert.deepEqual(await app.run(lockup(".gate .wmk")), { drawings: 2, shown: 1, which: mode === "paper" ? 1 : 0, width: 120, gradients: 2, bad: [] });
+      const got = await app.run(clear);
+      assert.equal(got.phone, true, "the sign-in page is drawn for a phone");
+      assert.deepEqual(got.over, [], `nothing of the form inside the lockup's clear space (${mode})`);
+      assert.ok(got.gap >= 8, `the form starts ${got.gap}px below the drawing (needs 8, ${mode})`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+// The hub serves the app itself and hands no token by its address (`/pill.json` answers `{ url: "/" }`): this
+// screen is not paired yet, and is told where a pairing link is made. A pairing link pasted as the address, or one
+// opened in this tab (only the fragment changes, so nothing loads again), pairs it then and there.
+const HUB_SERVED = `{ const f = window.fetch; window.fetch = (u, o) => String(u?.url ?? u).endsWith('/pill.json') ? Promise.resolve(new Response('{"url":"/"}', { headers: { 'content-type': 'application/json' } })) : f(u, o); }`;
+
+test("a screen the hub serves with no token: not paired yet, where to pair, and a pairing link pasted or opened pairs it", async (t) => {
+  const app = await openApp({ gate: true, signal: t.signal });
+  try {
+    step("not paired yet, and where a link is made");
+    const page = await app.page(`http://127.0.0.1:${app.port}/`, { script: HUB_SERVED });
+    try {
+      await page.until(`!!document.querySelector('.gate #si-e')`, 30_000);
+      assert.equal(await page.run(`document.querySelector('#si-e').textContent`), "This screen isn’t paired yet");
+      assert.equal(await page.run(`document.querySelector('#si-h').textContent.trim()`), "Make a pairing link in Settings, Devices on a signed-in screen");
+      assert.equal(await page.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-e si-h");
+      assert.doesNotMatch(await page.run(`document.querySelector('.gate').textContent`), /·/);
+
+      step("a pairing link pasted as the address: the pairing screen, for that link");
+      // A direct link's key as a hub mints one (`hpk_…`): a pasted direct link is read whole first (`parsePairLink`).
+      assert.ok(await page.run(submit(".gate form", "input", `http://127.0.0.1:${app.port}/#k=hpk_0123456789abcdef0123&t=pt_pasted`)));
+      await page.until(`!!document.querySelector('.gate .gpr')`, 10_000);
+    } finally {
+      await page.close();
+    }
+
+    step("a link opened in the same tab: the pairing screen, for that link");
+    const tab = await app.page(`http://127.0.0.1:${app.port}/`, { script: HUB_SERVED });
+    try {
+      await tab.until(`document.querySelector('#si-e')?.textContent === 'This screen isn’t paired yet'`, 30_000);
+      await tab.run(`location.hash = '#k=hubkey&t=pt_opened'; true`);
+      await tab.until(`!!document.querySelector('.gate .gpr')`, 10_000);
+      assert.equal(await tab.run(`location.hash`), "", "gone from the address before the hub answers");
+      // Not reached (this stand-in hub has no feed at "/"): said with Retry, and the link it tries is the new one.
+      await tab.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      assert.equal(await tab.run(`location.hash`), "", "the link leaves the address as soon as it is read");
+    } finally {
+      await tab.close();
+    }
+  } finally {
+    await app.close();
+  }
+});

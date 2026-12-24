@@ -1,0 +1,864 @@
+<main class="u-page iv" id="iv" data-layout="full"><header class="iv-top"><div class="iv-kpis" id="iv-kpis" role="tablist" aria-label="Filter"></div><div class="iv-src"><span class="iv-src-t" id="iv-src-t"></span><button type="button" class="u-btn quiet" id="iv-csv">Export CSV</button></div></header><div class="iv-split" id="iv-split"><section class="u-split-list iv-list" id="iv-list" aria-label="Deal pipeline"><div class="iv-tool"><div class="iv-bar"><div id="iv-filter"></div></div><div class="iv-ch" id="iv-cols" aria-hidden="true"></div></div><div class="iv-rows" id="iv-rows" role="listbox" aria-label="Rounds"></div></section><aside class="u-split-detail iv-insp" id="iv-insp" aria-label="Selected round"></aside></div></main>
+<style>
+/* Page: the summary strip is the filter, then the register and its inspector fill the frame. Tone steps, no outlines. */
+.u-page.iv { gap: 0; padding-bottom: 0; }
+/* Every figure keeps its digits in columns, wherever it stands. */
+.u-page.iv * { font-variant-numeric: tabular-nums; }
+.iv-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; border-bottom: 1px solid var(--u-rule); }
+.iv-kpis { display: flex; gap: 28px; min-width: 0; }
+.iv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; margin-bottom: -1px; padding: 4px 1px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); white-space: nowrap; cursor: pointer; }
+.iv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.iv-kpi:hover { color: var(--u-text); }
+.iv-kpi[aria-selected="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.iv-kpi:focus-visible { border-radius: 8px 8px 0 0; background: var(--u-step); }
+.iv-src { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-src > .u-btn { margin-inline-end: -3px; color: var(--u-text-2); }
+.iv-src > .u-btn:hover { color: var(--u-text); }
+.iv-src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv-src-t > :first-child { color: var(--u-text); }
+/* Joined facts keep air around their middots: the face's own space is narrow. */
+.iv-src-t, .iv-sec-a, .iv-call-m, .iv-tbl .s, .iv-check-s, .iv-insp .u-insp-lab, .iv-insp .u-tl-d { word-spacing: 0.12em; }
+.iv-call-r dd, .iv-tbl .t, .iv-insp .u-insp-kv dd { word-spacing: 0.06em; }
+
+/* Register: a sticky toolbar with its column heads, then two-line rows whose figures share one set of columns. */
+.iv-list { container-type: inline-size; container-name: iv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.iv-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.iv-bar { display: flex; align-items: center; gap: 12px; }
+.iv-bar > .u-seg { flex: none; }
+.iv-bar > .u-filterbar { flex: 1 1 180px; flex-wrap: nowrap; gap: 4px; }
+.iv-tool .u-filterbar-tabs, .iv-tool .u-filterbar-count { display: none; }
+.iv-tool .u-filterbar-q { max-width: none; }
+.iv-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.iv-tool .u-filterbar-q > .u-input { padding-inline: 38px 40px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.iv-tool .u-filterbar-q > .u-input:hover, .iv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.iv-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 8px; border: 0; background: var(--u-step); }
+.iv-ch, .iv-row { display: grid; grid-template-columns: var(--iv-cols, minmax(0, 1fr)); column-gap: 16px; }
+.iv-ch { padding: 12px 14px 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: end; }
+.iv-ch > :first-child { text-align: start; }
+.iv-ch:empty { display: none; }
+.iv-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 0 20px; }
+.iv-gh { display: flex; align-items: baseline; gap: 8px; padding: 14px 14px 4px; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.iv-gh > .u-num { color: var(--u-text-2); font-weight: 400; }
+.iv-gh:first-child { padding-top: 4px; }
+.iv-row { align-items: start; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
+.iv-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, transparent); }
+.iv-row[aria-selected="true"] { background: var(--u-panel); }
+.iv-row:focus-visible { background: var(--u-step); }
+.iv-row[data-muted] .iv-rt { color: var(--u-text-2); font-weight: 500; }
+.iv-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv-rt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.iv-toks { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; }
+.iv-rs { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-rs > .u-mono { font-size: 11.5px; }
+/* A cell of the row: its value, then what qualifies it. */
+.iv-c { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; text-align: end; }
+.iv-c1 { color: var(--u-text); font: 500 13px/20px var(--u-sans); }
+.iv-c1.m { font: 400 12.5px/20px var(--u-mono); white-space: nowrap; }
+.iv-c2 { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-c[data-none] > .iv-c1, .iv-row[data-muted] .iv-c1 { color: var(--u-text-2); font-weight: 400; }
+.iv-rest { display: contents; }
+.iv-ld { display: none; }
+.iv-chev { display: none; align-self: center; width: 7px; height: 7px; border: solid var(--u-text-2); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.iv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* State said in words, by weight and tone: no outline, no dot, no fill. The fault colour is one word at most. */
+.iv-tok { display: inline-flex; align-items: center; gap: 0.28em; min-width: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.iv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.iv-tok[data-tone="fault"], .iv-fw { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: a memo page. One strong action and quiet ones, then sections parted by a hairline and room. */
+.iv-insp { padding: 0 12px 24px 24px; }
+.iv-insp .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 6px; padding: 12px 0 18px; background: var(--u-ground); }
+.iv-insp .u-insp-meta { flex-wrap: nowrap; }
+.iv-insp .u-insp-meta > .iv-toks { flex: 1 1 auto; gap: 2px 12px; }
+.iv-insp .u-insp-title { font-size: 18px; }
+.iv-insp .u-insp-acts { padding-top: 8px; }
+.iv-more { flex: none; margin-inline-end: -12px; color: var(--u-text-2); }
+.iv-caret { flex: none; width: 6px; height: 6px; margin: -3px 1px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.iv-p { max-width: 62ch; color: var(--u-text); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
+.iv-sec-a { color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; }
+
+/* A decision waiting: a quiet accent on its edge, aligned rows, its own actions under them. No box. */
+.iv-call { display: flex; flex-direction: column; gap: 10px; margin: 0 0 22px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
+.iv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.iv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.iv-call-t { font-weight: 600; color: var(--u-text); }
+.iv-call-m { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-call-r { display: grid; grid-template-columns: minmax(76px, max-content) minmax(0, 1fr); gap: 5px 16px; margin: 0; }
+.iv-call-r dt { color: var(--u-text-2); }
+.iv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.iv-call-a { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.u-insp-link[data-off] { cursor: default; }
+.u-insp-link[data-off]:hover { background: none; }
+.u-insp-link[data-off] > :nth-child(2) { color: var(--u-text-2); }
+
+/* Figures in the inspector: numbers to the end in one mono, rows parted by space, one rule only above a total. */
+.iv-tbl { width: 100%; border-collapse: collapse; }
+.iv-tbl th { padding: 0 0 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: start; white-space: nowrap; }
+.iv-tbl td { padding: 5px 0; vertical-align: baseline; }
+.iv-tbl .n { padding-inline-start: 10px; text-align: end; font-family: var(--u-mono); font-size: 12.5px; white-space: nowrap; }
+.iv-tbl th.n { font-family: var(--u-sans); font-size: 12px; }
+.iv-tbl .n.t { font-family: var(--u-sans); font-size: 13px; }
+.iv-tbl .n.q { color: var(--u-text-2); }
+.iv-tbl .s { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-tbl tr.iv-total td { padding-top: 8px; border-top: 1px solid var(--u-rule); font-weight: 600; }
+.iv-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.iv-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; }
+.iv-check-t { min-width: 0; overflow-wrap: break-word; }
+.iv-check-s { grid-column: 1; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-check > .iv-tok { grid-column: 2; grid-row: 1; }
+
+/* A narrow register: name and figure on the first line, the rest under them; no column heads. */
+.iv[data-narrow] .iv-chev { display: block; }
+.iv[data-narrow] .iv-ch, .iv[data-narrow] .iv-row { grid-template-columns: var(--iv-cols, minmax(0, 1fr)) 8px; }
+@container iv-list (max-width: 559px) {
+  .iv .iv-ch { display: none; }
+  .iv .iv-bar { flex-wrap: wrap; gap: 8px; }
+  .iv .iv-row, .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 11px 12px; }
+  .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+  .iv .iv-chev { grid-column: 3; grid-row: 1 / span 2; }
+  .iv .iv-rest { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .iv .iv-rest:empty { display: none; }
+  .iv .iv-rest > .iv-c { flex-direction: row; align-items: baseline; gap: 8px; text-align: start; }
+  .iv .iv-rest > .iv-c[data-none] { display: none; }
+  .iv .iv-rest .iv-c1 { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+  .iv .iv-ld { display: inline; }
+  .iv .iv-gh { padding-inline: 12px; }
+  .iv .iv-wide { display: none; }
+  .iv .iv-rs { column-gap: 8px; }
+}
+
+/* Phone: the register alone; an item opens on its own screen, a bar at its top and its actions at its foot. */
+.iv-pbar, .iv-pfoot { display: none; }
+.iv[data-narrow] .iv-top { border-bottom: 0; }
+.iv[data-narrow] .iv-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 8px; width: 100%; border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-kpi { flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; min-height: 56px; padding: 2px 0 8px; font-size: 12.5px; line-height: 16px; }
+.iv[data-narrow] .iv-src { width: 100%; padding-top: 10px; }
+.iv[data-narrow] .iv-src > .u-btn, .iv[data-narrow] .iv-cov { display: none; }
+.iv[data-narrow] .iv-src-t { white-space: normal; }
+.iv[data-narrow] .iv-list { padding-inline-end: 0; }
+.iv[data-narrow] .iv-tool { padding-top: 10px; }
+.u-page.iv[data-narrow][data-detail] { padding-top: 0; }
+.iv[data-narrow][data-detail] .iv-top { display: none; }
+.iv[data-narrow] .iv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.iv[data-narrow] .iv-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.iv[data-narrow] .u-insp-head { position: static; padding: 6px 0 18px; }
+.iv[data-narrow] .iv-more { margin-inline-end: 0; }
+.iv[data-narrow] .u-insp-meta, .iv[data-narrow] .u-insp-acts { display: none; }
+.iv[data-narrow] .iv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)) 8px; padding: 0 4px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-pbar > .iv-pid { font: 600 13px/1 var(--u-mono); }
+.iv[data-narrow] .iv-pbar > :first-child { justify-self: start; }
+.iv[data-narrow] .iv-pbar > :last-child { justify-self: end; }
+.iv[data-narrow] .iv-pfoot { display: flex; margin-top: auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn { flex: 0 0 auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.iv[data-narrow] .u-insp-link, .iv[data-narrow] .iv-call-a > .u-btn, .iv[data-narrow] .iv-more { min-height: 44px; }
+/* An item with little to say still keeps its actions at the screen's foot. */
+html:has(.iv[data-narrow][data-detail]) { height: 100%; }
+html:has(.iv[data-narrow][data-detail]) body { display: grid; grid-template-columns: minmax(0, 1fr); }
+.iv[data-narrow][data-detail] .iv-split { flex: 1 1 auto; }
+.iv[data-narrow][data-detail] .iv-insp { display: flex; flex-direction: column; }
+
+/* Round row: company, the raise over its pre-money, diligence over what is missing, its committee date. */
+.iv { --iv-cols: minmax(0, 1fr) 84px 76px 64px; }
+.iv-intros { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.iv-intro { display: flex; justify-content: space-between; gap: 16px; }
+.iv-intro > span:last-child { color: var(--u-text-2); white-space: nowrap; }
+/* Diligence on one line: the item, who has it, where it stands. */
+.iv-check[data-by] { grid-template-columns: minmax(0, 1fr) 88px 64px; }
+.iv-check[data-by] > .iv-check-s { grid-column: 2; }
+.iv-check[data-by] > .iv-tok { grid-column: 3; justify-content: flex-end; }
+/* Two revisions of the terms side by side: what changed in full ink, what stayed in grey. */
+.iv-cmp td:first-child { font-weight: 600; }
+.iv-cmp tr > :nth-child(2) { color: var(--u-text-2); }
+.iv-cmp tr:not([data-same]) > td:last-child { font-weight: 600; }
+.iv-cmp tr[data-same] > td { color: var(--u-text-2); font-weight: 400; }
+</style>
+<script>
+(function () {
+/* The sample this View draws until its slot has rows: its sample.json, made up and deterministic. */
+var SAMPLE = /*sample:begin*/{"source":{"label":"Sample data","revision":"rev 22","coverage":"12 rounds","as_of":"Dec 21 09:40 UTC","today":"2026-12-21"},"stages":["Sourcing","Diligence","IC","Invested","Pass"],"deals":[{"id":"DL-031","company":"Ferrous Labs","round":"Series A","raise":14,"pre":52,"currency":"USD","security":"Series A preferred","stage":"IC","ic":"2026-12-23","lead":"R. Okafor","memo":{"rev":2,"terms_rev":2,"on":"2026-12-11"},"terms":{"rev":3,"on":"2026-12-18","now":[["Raise","$14M"],["Pre-money","$52M"],["Pro rata","8%"],["Board","1 seat"],["Option pool","10% post"]],"before":[["Raise","$14M"],["Pre-money","$48M"],["Pro rata","10%"],["Board","1 seat"],["Option pool","10% post"]]},"conflicts":[{"kind":"Terms changed after memo","detail":"Memo rev 2 reviewed terms rev 2"}],"intros":[{"from":"A. Lindqvist, angel","on":"2026-11-02"},{"from":"Meridian Seed","on":"2026-11-09"}],"diligence":[{"item":"Customer calls","state":"Done","owner":"R. Okafor"},{"item":"Financial model","state":"Done","owner":"S. Varga"},{"item":"Market sizing","state":"Done","owner":"S. Varga"},{"item":"Reference checks","state":"Done","owner":"R. Okafor"},{"item":"Technical review","state":"In review","owner":"L. Fischer"},{"item":"Cap table","state":"Missing","owner":"Counsel"},{"item":"Security review","state":"Missing","owner":"L. Fischer"}],"decisions":[],"crm":true,"links":[{"kind":"thread","title":"Ferrous Labs IC prep"},{"kind":"outcome","title":"Fund II deployment"}],"history":[{"id":"h1","at":"Nov 2","title":"Introduced","detail":"A. Lindqvist"},{"id":"h2","at":"Nov 9","title":"Second intro combined","detail":"Meridian Seed · same round"},{"id":"h3","at":"Nov 20","title":"Moved to Diligence","detail":""},{"id":"h4","at":"Dec 11","title":"Memo rev 2","detail":"Terms rev 2"},{"id":"h5","at":"Dec 16","title":"Moved to IC","detail":"IC Dec 23"},{"id":"h6","at":"Dec 18","title":"Terms rev 3 received","detail":"Pre-money $48M → $52M"}]},{"id":"DL-034","company":"Pellmore Analytics","round":"Seed","raise":4.5,"pre":18,"currency":"USD","security":"SAFE, post-money cap","stage":"IC","ic":"2026-12-23","lead":"S. Varga","memo":{"rev":1,"terms_rev":1,"on":"2026-12-14"},"terms":{"rev":1,"on":"2026-12-02","now":[["Raise","$4.5M"],["Cap","$22.5M post"],["Pro rata","Yes"],["Board","Observer"]],"before":null},"conflicts":[],"intros":[{"from":"Northgate Ventures","on":"2026-11-18"}],"diligence":[{"item":"Customer calls","state":"Done","owner":"S. Varga"},{"item":"Financial model","state":"Done","owner":"S. Varga"},{"item":"Market sizing","state":"Done","owner":"S. Varga"},{"item":"Reference checks","state":"Done","owner":"S. Varga"},{"item":"Technical review","state":"Done","owner":"L. Fischer"},{"item":"Cap table","state":"In review","owner":"Counsel"}],"decisions":[],"crm":true,"links":[{"kind":"thread","title":"Pellmore IC prep"}],"history":[{"id":"h1","at":"Nov 18","title":"Introduced","detail":"Northgate Ventures"},{"id":"h2","at":"Dec 14","title":"Memo rev 1","detail":""},{"id":"h3","at":"Dec 15","title":"Moved to IC","detail":"IC Dec 23"}]},{"id":"DL-036","company":"Wrenfield Bio","round":"Series B","raise":40,"pre":160,"currency":"USD","security":"Series B preferred","stage":"Diligence","ic":"2027-01-13","lead":"L. Fischer","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":1,"on":"2026-12-04","now":[["Raise","$40M"],["Pre-money","$160M"],["Pro rata","Yes"],["Board","None"]],"before":null},"conflicts":[],"intros":[{"from":"Existing portfolio","on":"2026-11-25"}],"diligence":[{"item":"Clinical data review","state":"In review","owner":"L. Fischer"},{"item":"IP review","state":"Missing","owner":"Counsel"},{"item":"Financial model","state":"Done","owner":"S. Varga"},{"item":"Reference checks","state":"Missing","owner":"L. Fischer"}],"decisions":[],"crm":true,"links":[],"history":[{"id":"h1","at":"Nov 25","title":"Introduced","detail":"Existing portfolio"},{"id":"h2","at":"Dec 4","title":"Moved to Diligence","detail":""}]},{"id":"DL-038","company":"Aster Grid","round":"Series A","raise":18,"pre":64,"currency":"EUR","security":"Series A preferred","stage":"Diligence","ic":"2027-01-13","lead":"R. Okafor","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":1,"on":"2026-12-07","now":[["Raise","€18M"],["Pre-money","€64M"],["Pro rata","Yes"],["Board","1 seat"]],"before":null},"conflicts":[{"kind":"Partner conflict","detail":"R. Okafor sits on the board of Ombra Energy, a likely competitor"}],"intros":[{"from":"Solace Capital","on":"2026-11-30"}],"diligence":[{"item":"Customer calls","state":"In review","owner":"R. Okafor"},{"item":"Market sizing","state":"Done","owner":"S. Varga"},{"item":"Financial model","state":"Missing","owner":"S. Varga"},{"item":"Grid interconnect review","state":"Missing","owner":"L. Fischer"}],"decisions":[],"crm":true,"links":[{"kind":"thread","title":"Aster Grid conflict check"}],"history":[{"id":"h1","at":"Nov 30","title":"Introduced","detail":"Solace Capital"},{"id":"h2","at":"Dec 7","title":"Moved to Diligence","detail":""},{"id":"h3","at":"Dec 9","title":"Conflict flagged","detail":"Board overlap"}]},{"id":"DL-039","company":"Tidewater Labs","round":"Seed","raise":3,"pre":12,"currency":"USD","security":"Seed preferred","stage":"Diligence","ic":null,"lead":"S. Varga","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":1,"on":"2026-12-10","now":[["Raise","$3M"],["Pre-money","$12M"],["Pro rata","Yes"]],"before":null},"conflicts":[],"intros":[{"from":"Founder outreach","on":"2026-12-01"}],"diligence":[{"item":"Customer calls","state":"In review","owner":"S. Varga"},{"item":"Market sizing","state":"In review","owner":"S. Varga"},{"item":"Financial model","state":"Missing","owner":"S. Varga"}],"decisions":[],"crm":false,"links":[],"history":[{"id":"h1","at":"Dec 1","title":"Inbound","detail":"Founder outreach"},{"id":"h2","at":"Dec 10","title":"Moved to Diligence","detail":""}]},{"id":"DL-041","company":"Lowell Robotics","round":"Seed","raise":5,"pre":null,"currency":"USD","security":null,"stage":"Sourcing","ic":null,"lead":"L. Fischer","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":0,"on":null,"now":[],"before":null},"conflicts":[],"intros":[{"from":"K. Adeyemi, operator","on":"2026-12-08"},{"from":"Harbor Angels","on":"2026-12-12"},{"from":"Founder outreach","on":"2026-12-15"}],"diligence":[],"decisions":[],"crm":true,"links":[],"history":[{"id":"h1","at":"Dec 8","title":"Introduced","detail":"K. Adeyemi"},{"id":"h2","at":"Dec 12","title":"Second intro combined","detail":"Harbor Angels"},{"id":"h3","at":"Dec 15","title":"Third intro combined","detail":"Founder outreach"}]},{"id":"DL-042","company":"Merrin Health","round":"Series A","raise":12,"pre":null,"currency":"USD","security":null,"stage":"Sourcing","ic":null,"lead":"R. Okafor","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":0,"on":null,"now":[],"before":null},"conflicts":[],"intros":[{"from":"Bramble Partners","on":"2026-12-14"}],"diligence":[],"decisions":[],"crm":true,"links":[],"history":[{"id":"h1","at":"Dec 14","title":"Introduced","detail":"Bramble Partners"}]},{"id":"DL-043","company":"Quarry AI","round":"Pre-seed","raise":1.5,"pre":null,"currency":"USD","security":null,"stage":"Sourcing","ic":null,"lead":"S. Varga","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":0,"on":null,"now":[],"before":null},"conflicts":[],"intros":[{"from":"Demo day","on":"2026-12-17"}],"diligence":[],"decisions":[],"crm":false,"links":[],"history":[{"id":"h1","at":"Dec 17","title":"Met at demo day","detail":""}]},{"id":"DL-022","company":"Kestrel Mesh","round":"Series A","raise":16,"pre":58,"currency":"EUR","security":"Series A preferred","stage":"Invested","ic":"2026-09-23","lead":"S. Varga","memo":{"rev":4,"terms_rev":4,"on":"2026-09-18"},"terms":{"rev":4,"on":"2026-09-16","now":[["Raise","€16M"],["Pre-money","€58M"],["Pro rata","10%"],["Board","1 seat"]],"before":null},"conflicts":[],"intros":[{"from":"Existing portfolio","on":"2026-07-02"}],"diligence":[{"item":"Customer calls","state":"Done","owner":"S. Varga"},{"item":"Financial model","state":"Done","owner":"S. Varga"},{"item":"Technical review","state":"Done","owner":"L. Fischer"},{"item":"Cap table","state":"Done","owner":"Counsel"}],"decisions":[{"on":"2026-09-23","decision":"Invest","terms_rev":4,"by":"IC, 4 of 4"}],"crm":true,"links":[{"kind":"outcome","title":"Fund II deployment"}],"history":[{"id":"h1","at":"Jul 2","title":"Introduced","detail":""},{"id":"h2","at":"Sep 18","title":"Memo rev 4","detail":"Terms rev 4"},{"id":"h3","at":"Sep 23","title":"IC decision recorded","detail":"Invest · terms rev 4"}]},{"id":"DL-025","company":"Juniper Ledger","round":"Seed extension","raise":3,"pre":27,"currency":"USD","security":"Seed preferred","stage":"Invested","ic":"2026-10-14","lead":"S. Varga","memo":{"rev":2,"terms_rev":2,"on":"2026-10-09"},"terms":{"rev":2,"on":"2026-10-07","now":[["Raise","$3M"],["Pre-money","$27M"],["Pro rata","Yes"]],"before":null},"conflicts":[],"intros":[{"from":"Existing portfolio","on":"2026-09-12"}],"diligence":[{"item":"Financial model","state":"Done","owner":"S. Varga"},{"item":"Reference checks","state":"Done","owner":"S. Varga"}],"decisions":[{"on":"2026-10-14","decision":"Invest","terms_rev":2,"by":"IC, 3 of 4"}],"crm":true,"links":[],"history":[{"id":"h1","at":"Sep 12","title":"Follow-on opened","detail":""},{"id":"h2","at":"Oct 14","title":"IC decision recorded","detail":"Invest · terms rev 2"}]},{"id":"DL-027","company":"Hollis Freight","round":"Series A","raise":20,"pre":90,"currency":"USD","security":"Series A preferred","stage":"Pass","ic":"2026-11-18","lead":"R. Okafor","memo":{"rev":1,"terms_rev":2,"on":"2026-11-13"},"terms":{"rev":2,"on":"2026-11-10","now":[["Raise","$20M"],["Pre-money","$90M"]],"before":null},"conflicts":[],"intros":[{"from":"Crescent Growth","on":"2026-10-20"}],"diligence":[{"item":"Customer calls","state":"Done","owner":"R. Okafor"},{"item":"Financial model","state":"Done","owner":"S. Varga"}],"decisions":[{"on":"2026-11-18","decision":"Pass","terms_rev":2,"by":"IC, 4 of 4","why":"Valuation ahead of unit economics"}],"crm":true,"links":[],"history":[{"id":"h1","at":"Oct 20","title":"Introduced","detail":""},{"id":"h2","at":"Nov 18","title":"IC decision recorded","detail":"Pass · terms rev 2"}]},{"id":"DL-029","company":"Orrin Labs","round":"Seed","raise":2.5,"pre":10,"currency":"USD","security":null,"stage":"Pass","ic":null,"lead":"L. Fischer","memo":{"rev":0,"terms_rev":null,"on":null},"terms":{"rev":1,"on":"2026-11-21","now":[["Raise","$2.5M"],["Pre-money","$10M"]],"before":null},"conflicts":[],"intros":[{"from":"Founder outreach","on":"2026-11-15"}],"diligence":[{"item":"Customer calls","state":"Done","owner":"L. Fischer"}],"decisions":[{"on":"2026-11-28","decision":"Pass","terms_rev":1,"by":"L. Fischer","why":"Outside fund focus"}],"crm":false,"links":[],"history":[{"id":"h1","at":"Nov 15","title":"Inbound","detail":""},{"id":"h2","at":"Nov 28","title":"Passed","detail":"Outside fund focus"}]}]}/*sample:end*/;
+"use strict";
+var D = SAMPLE;
+var MINUS = "\u2212";
+var DASH = "\u2013";
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) {
+  var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button";
+  if (iconName) b.append(icon(iconName));
+  var menu = / \u25be$/.test(label);
+  b.append(document.createTextNode(menu ? label.slice(0, -2) : label));
+  if (menu) b.append(el("span", "iv-caret"));
+  b.addEventListener("click", function (e) { e.stopPropagation(); run(); });
+  return b;
+};
+var tok = function (text, tone) { var t = el("span", "iv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* A state whose one alarming word alone wears the fault colour; the rest of the token stays quiet. */
+var tokWord = function (word, rest, before) {
+  var t = el("span", "iv-tok"); t.setAttribute("data-tone", "strong");
+  var w = el("span", "iv-fw", word);
+  /* Separate spans, spaced by the token's gap: a flex box drops a text node's edge spaces. */
+  if (before) t.append(el("span", null, rest), w); else { t.append(w); if (rest) t.append(el("span", null, rest)); }
+  return t;
+};
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+/* Words joined by a middot, the empty ones left out: never a dangling separator. */
+var join = function (parts) { return parts.filter(function (p) { return p !== null && p !== undefined && String(p).trim() !== ""; }).join(" \u00b7 "); };
+/* Facts side by side, parted by space: they wrap whole, with no separator left hanging at a line's end. */
+var toks = function (parts, cls) {
+  var w = el("span", "iv-toks" + (cls ? " " + cls : ""));
+  parts.forEach(function (p) { if (p || p === 0) w.append(typeof p === "object" ? p : el("span", null, String(p))); });
+  return w;
+};
+var num = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var f = Math.abs(n).toFixed(dp || 0).split(".");
+  f[0] = f[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return (n < 0 ? MINUS : "") + f.join(".");
+};
+var signed = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var r = Number(n.toFixed(dp || 0));
+  return r === 0 ? num(0, dp) : (r > 0 ? "+" : MINUS) + num(Math.abs(r), dp);
+};
+/* Dates are kept as `YYYY-MM-DD` (date-only facts stay date-only). */
+var ymd = function (s) { var p = String(s).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2] || 1); };
+var days = function (a, b) { return Math.round((ymd(b) - ymd(a)) / 864e5); };
+var dayLabel = function (s) { if (!s) return ""; var p = String(s).split("-"); return p.length < 3 || !MON[+p[1] - 1] ? String(s) : MON[+p[1] - 1] + " " + (+p[2]); };
+var dowLabel = function (s) { return DOW[new Date(ymd(s)).getUTCDay()] + " " + dayLabel(s); };
+var monthLabel = function (s) { var p = String(s).split("-"); return MON[+p[1] - 1] + " " + p[0]; };
+var addDays = function (s, n) { var d = new Date(ymd(s) + n * 864e5); return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0"); };
+var TODAY = D.source.today;
+/* A field cut to the bridge's limit on a word, never past it; null and undefined are empty. */
+var clip = function (v, most) {
+  if (v === null || v === undefined) return "";
+  var s = String(v).replace(/\s+/g, " ").trim();
+  if (s.length <= most) return s;
+  var cut = s.slice(0, most - 1); var at = cut.lastIndexOf(" ");
+  return (at > most * 0.6 ? cut.slice(0, at) : cut) + "\u2026";
+};
+/* A write's idempotency key: fresh for every intent, never the row's id. */
+var freshKey = function () {
+  var c = typeof crypto !== "undefined" && crypto.getRandomValues ? crypto.getRandomValues(new Uint32Array(3)) : [Math.random() * 4294967296, Math.random() * 4294967296, Date.now()];
+  return "w-" + Array.prototype.map.call(c, function (n) { return (n >>> 0).toString(36); }).join("-");
+};
+var pad2 = function (n) { return String(n).padStart(2, "0"); };
+var todayIso = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var clock = function () { var d = new Date(); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var whenLabel = function (iso) { var d = new Date(iso); return isNaN(d.getTime()) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var plural = function (n, one, many) { var a = Math.abs(n); return a === 1 ? one : many; };
+/* A row's cell: its value, then what qualifies it (words or a token). `lead` and `tail` are the column's name, said
+   only where a narrow row has no column heads. With neither value nor note it is a quiet dash. */
+var cell = function (value, note, o) {
+  o = o || {};
+  var c = el("div", "iv-c"), v = el("span", "iv-c1" + (o.mono ? " m" : "")), none = value === null || value === undefined || value === "";
+  if (none && !note) c.setAttribute("data-none", "");
+  if (o.lead && !none) v.append(el("span", "iv-ld", o.lead + " "));
+  v.append(document.createTextNode(none ? DASH : value));
+  if (o.tail && !none) v.append(el("span", "iv-ld", " " + o.tail));
+  c.append(v);
+  if (note) c.append(typeof note === "object" ? note : el("span", "iv-c2", String(note)));
+  return c;
+};
+
+
+var DEALS = D.deals;
+var STAGES = D.stages;
+var EDIT = { stage: {}, decisions: {} };
+var ORDER = { IC: 0, Diligence: 1, Sourcing: 2, Invested: 3, Pass: 4 };
+var DTONE = { Done: null, "In review": null, Missing: "strong" };
+var showDiff = {};
+var CRM = null;
+/* A CRM stage as words: a plain slug is spelled out ("due_diligence" → "Due diligence"); an opaque id says only Linked. */
+var stageLabel = function (id) {
+  var s = id === undefined || id === null ? "" : String(id).trim();
+  if (!/^[A-Za-z][A-Za-z0-9 _-]{0,23}$/.test(s) || /\d{4,}/.test(s)) return "Linked";
+  var w = s.replace(/[_-]+/g, " ").toLowerCase();
+  return w.charAt(0).toUpperCase() + w.slice(1);
+};
+var money = function (r, v) { if (v === null || v === undefined) return null; var s = r.currency === "EUR" ? "\u20ac" : "$"; return s + (Math.round(v) === v ? v : v.toFixed(1)) + "M"; };
+var active = function (r) { return r.stage === "Sourcing" || r.stage === "Diligence" || r.stage === "IC"; };
+var done = function (r) { return r.diligence.filter(function (d) { return d.state === "Done"; }).length; };
+var missing = function (r) { return r.diligence.filter(function (d) { return d.state === "Missing"; }).length; };
+var stale = function (r) { return r.memo.rev > 0 && r.memo.terms_rev !== null && r.terms.rev > r.memo.terms_rev; };
+var conflicted = function (r) { return active(r) && r.conflicts.length > 0; };
+/* Two revisions of the terms as one table, matched by name, never by their place in the list. */
+var compare = function (r) {
+  var was = Object.create(null), now = Object.create(null);
+  r.terms.before.forEach(function (q) { was[q[0]] = q[1]; });
+  r.terms.now.forEach(function (p) { now[p[0]] = p[1]; });
+  var names = Object.keys(now).concat(Object.keys(was).filter(function (k) { return !(k in now); }));
+  var t = el("table", "iv-tbl iv-cmp"), hr = el("tr"), th = el("thead"), tb = el("tbody");
+  t.setAttribute("aria-label", "Terms rev " + (r.terms.rev - 1) + " against rev " + r.terms.rev + " for " + r.company);
+  hr.append(el("th", null, "Term"), el("th", "n", "rev " + (r.terms.rev - 1)), el("th", "n", "rev " + r.terms.rev)); th.append(hr);
+  names.forEach(function (k) {
+    var tr = el("tr"), a = k in was ? was[k] : DASH, b = k in now ? now[k] : DASH;
+    if (a === b) tr.setAttribute("data-same", "");
+    tr.append(el("td", null, k), el("td", "n t", a), el("td", "n t", b)); tb.append(tr);
+  });
+  t.append(th, tb);
+  return t;
+};
+var moveTo = function (r, to) {
+  var go = function () {
+    persist(r, { stage: to }, function () {
+      var from = r.stage; r.stage = to; EDIT.stage[r.id] = to;
+      log(r, "Moved to " + to, "From " + from + " \u00b7 stage only"); save(); redraw(); pill.toast(r.id + " \u00b7 " + to);
+    });
+  };
+  if (to !== "Invested" && to !== "Pass") return go();
+  Promise.resolve(pill.confirm({ title: "Move " + r.id + " to " + to + "?", body: "It records the stage in this pipeline only. No commitment, wire or signature is made.", confirm: "Move to " + to })).then(function (ok) { if (ok) go(); }).catch(function () {});
+};
+var stageMenu = function (r) {
+  Promise.resolve(pill.menu(STAGES.map(function (s) { return { id: s, label: s, disabled: r.stage === s }; }))).then(function (id) { if (id) moveTo(r, id); }).catch(function () {});
+};
+
+var V = {
+  label: "Deal pipeline", noun: ["round", "rounds"], back: "All rounds", pick: "Pick a round", none: "No rounds match",
+  search: "Search company, round, lead\u2026", searchShort: "Search rounds", storeKey: "deal_pipeline_v1", csvName: "deals.csv",
+  first: "DL-031",
+  rows: function () { return DEALS; },
+  kpis: [["active", "Active"], ["ic", "IC queue"], ["conflicts", "Conflicts"], ["closed", "Closed"]],
+  inTab: function (r, t) { return (t === "active" && active(r)) || (t === "ic" && r.stage === "IC") || (t === "conflicts" && (conflicted(r) || (active(r) && stale(r)))) || (t === "closed" && !active(r)); },
+  text: function (r) { return [r.id, r.company, r.round, r.lead, r.stage].concat(r.intros.map(function (i) { return i.from; })).join(" "); },
+  order: function (a, b) { return ORDER[a.stage] - ORDER[b.stage] || String(a.ic || "9").localeCompare(String(b.ic || "9")) || (a.id < b.id ? -1 : 1); },
+  group: function (r) { return r.stage; },
+  code: function (r) { return r.id; },
+  cols: function () { return ["Round", "Raise", "Diligence", "IC"].map(function (c) { return el("span", null, c); }); },
+  say: function (r) {
+    var on = active(r), dec = r.decisions[r.decisions.length - 1];
+    return [r.company, r.round, money(r, r.raise), on && (r.conflicts.length || stale(r)) ? "Conflict" : null, r.diligence.length ? done(r) + " of " + r.diligence.length + " diligence done" : null, on && r.ic ? "IC " + dayLabel(r.ic) : null, dec ? dec.decision : null];
+  },
+  drawRow: function (r, row) {
+    var on = active(r), dec = r.decisions[r.decisions.length - 1];
+    if (!on) row.setAttribute("data-muted", "");
+    var main = el("div", "iv-rm"), name = el("span", "iv-rt"), rest = el("div", "iv-rest");
+    name.append(el("span", null, r.company));
+    if (on && (r.conflicts.length || stale(r))) name.append(tok("Conflict", "fault"));
+    main.append(name, toks([el("span", "u-mono iv-wide", r.id), r.round, r.lead, r.intros.length > 1 ? word(r.intros.length, "intro", "intros") : null], "iv-rs"));
+    rest.append(
+      r.diligence.length ? cell(done(r) + " of " + r.diligence.length, missing(r) ? tok(missing(r) + " missing", "strong") : null, { tail: "diligence" }) : cell(null),
+      cell(r.ic ? dayLabel(r.ic) : null, dec ? dec.decision : null, { lead: "IC" }));
+    row.append(main, cell(money(r, r.raise), r.pre === null ? null : money(r, r.pre) + " pre", { mono: true }), rest);
+  },
+  line: function (r) { return [r.id, r.round, r.terms.rev ? "Terms rev " + r.terms.rev : null]; },
+  title: function (r) { return r.company; },
+  acts: function (r) { return [["Stage \u25be", function () { stageMenu(r); }]]; },
+  more: function (r) {
+    return r.terms.before ? [{ id: "cmp", label: showDiff[r.id] ? "Hide terms comparison" : "Compare terms", run: function () { showDiff[r.id] = !showDiff[r.id]; drawInsp(); } }] : [];
+  },
+  callout: function (r) {
+    if (!active(r)) return null;
+    if (stale(r)) {
+      /* Terms compared by their name, never their place in the list. */
+      var before = {}; (r.terms.before || []).forEach(function (q) { before[q[0]] = q[1]; });
+      var changed = r.terms.now.filter(function (p) { return p[0] in before && before[p[0]] !== p[1]; }).map(function (p) { return p[0] + " " + before[p[0]] + " \u2192 " + p[1]; });
+      return { title: "Terms changed after memo", tone: "fault", meta: "Terms rev " + r.terms.rev + " \u00b7 " + dayLabel(r.terms.on),
+        rows: [["Memo", "rev " + r.memo.rev + " \u00b7 reviewed terms rev " + r.memo.terms_rev], ["Changed", changed.length ? changed : DASH], ["IC", r.ic ? dayLabel(r.ic) : DASH]],
+        acts: r.terms.before ? [["Compare terms", function () { showDiff[r.id] = true; drawInsp(); var d = insp.querySelector(".iv-cmp"); if (d && d.scrollIntoView) d.scrollIntoView({ block: "nearest" }); }]] : [] };
+    }
+    var c = r.conflicts[0];
+    if (c) return { title: c.kind, tone: "fault", rows: [["Detail", c.detail || DASH], ["Lead", r.lead || DASH]] };
+    return null;
+  },
+  body: function (r, box) {
+    if (r.diligence.length) {
+      var ds = section("Diligence", done(r) + " of " + r.diligence.length + " done");
+      /* What is missing comes first, then what is under way; each state keeps its source's order. */
+      var rank = { Missing: 0, "In review": 1 };
+      ds.append(checks(r.diligence.map(function (d, i) { return [d.state in rank ? rank[d.state] : 2, i, d]; }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; })
+        .map(function (x) { return { text: x[2].item, state: x[2].state, tone: DTONE[x[2].state], by: x[2].owner || "" }; })));
+      box.append(ds);
+    }
+    var is = section("Introductions", r.intros.length > 1 ? word(r.intros.length, "intro", "intros") + " \u00b7 one round" : null);
+    var ul = el("ul", "iv-intros");
+    r.intros.forEach(function (i) { var li = el("li", "iv-intro"); li.append(el("span", null, i.from), el("span", null, dayLabel(i.on))); ul.append(li); });
+    is.append(ul); box.append(is);
+    if (r.terms.now.length) {
+      var ts = section("Terms", "rev " + r.terms.rev + (r.terms.on ? " \u00b7 " + dayLabel(r.terms.on) : ""));
+      if (showDiff[r.id] && r.terms.before) {
+        ts.append(compare(r));
+      } else {
+        var t = el("table", "iv-tbl"); var tb = el("tbody");
+        r.terms.now.forEach(function (p) { var tr = el("tr"); tr.append(el("td", null, p[0]), el("td", /^\D?[\d.,]+\s?[%A-Za-z]?$/.test(p[1]) ? "n" : "n t", p[1])); tb.append(tr); });
+        t.append(tb); ts.append(t);
+      }
+      box.append(ts);
+    }
+    var dec = r.decisions.concat(EDIT.decisions[r.id] || []);
+    var rs = section("Decisions", dec.length ? word(dec.length, "decision", "decisions") : "None recorded");
+    if (dec.length) {
+      var dt = el("table", "iv-tbl"); var db = el("tbody");
+      dec.forEach(function (x) { var tr = el("tr"); var w = el("td"); w.append(document.createTextNode(x.decision + " \u00b7 terms rev " + x.terms_rev), el("span", "s", join([x.by, x.why]))); tr.append(w, el("td", "n t", dayLabel(x.on))); db.append(tr); });
+      dt.append(db); rs.append(dt);
+    }
+    box.append(rs);
+  },
+  facts: function (r) {
+    /* The raise and the pre-money are the terms' own where the terms say them. */
+    var inTerms = function (k) { return r.terms.now.some(function (p) { return p[0] === k; }); };
+    return [["Lead", r.lead], ["Stage", r.stage], ["Round", r.round], inTerms("Raise") ? null : ["Raise", money(r, r.raise)], inTerms("Pre-money") ? null : ["Pre-money", money(r, r.pre)], ["Security", r.security], ["Memo", r.memo.rev ? "rev " + r.memo.rev + " \u00b7 " + dayLabel(r.memo.on) : "Not written"], ["CRM", r.crm ? (typeof r.crm === "string" && r.crm !== "Linked" ? "Linked \u00b7 " + r.crm : "Linked") : "Not linked"], ["First intro", r.intros[0] ? dayLabel(r.intros[0].on) : null]];
+  },
+  brief: function (r) {
+    var facts = [["Company", r.company], ["Round", join([r.round, money(r, r.raise), r.pre ? money(r, r.pre) + " pre" : null])], ["Stage", r.stage + (r.ic && active(r) ? " \u00b7 IC " + dayLabel(r.ic) : "")], ["Lead", r.lead]];
+    if (r.diligence.length) facts.push(["Diligence", done(r) + " of " + r.diligence.length + " done" + (missing(r) ? " \u00b7 missing " + r.diligence.filter(function (d) { return d.state === "Missing"; }).map(function (d) { return d.item; }).join(", ") : "")]);
+    if (r.intros.length > 1) facts.push(["Introductions", r.intros.map(function (i) { return i.from; }).join(" \u00b7 ")]);
+    if (r.memo.rev) facts.push(["Memo", "rev " + r.memo.rev + " \u00b7 reviewed terms rev " + r.memo.terms_rev]);
+    if (r.terms.rev) facts.push(["Terms", "rev " + r.terms.rev + " \u00b7 " + r.terms.now.map(function (p) { return p[0] + " " + p[1]; }).join(", ")]);
+    r.conflicts.forEach(function (c) { facts.push([c.kind, c.detail]); });
+    var ask = stale(r)
+      ? "Help me prepare " + r.id + " (" + r.company + ") for IC on " + dayLabel(r.ic) + ": the terms moved to rev " + r.terms.rev + " after memo rev " + r.memo.rev + " reviewed rev " + r.memo.terms_rev + ". List what the memo must update, which diligence is still missing, and the questions for the partner. A stage change never authorizes an investment."
+      : "Help me with " + r.id + " (" + r.company + ", " + r.round + "): what is missing before the next stage, any conflicts to clear, and the questions to ask. A stage change never authorizes an investment.";
+    return { title: r.id + " " + r.company + " " + r.round, subject: r.id + " \u00b7 " + r.company, kind: "Deal", facts: facts.slice(0, 12), instruction: ask, prompt: "Anything to add about " + r.company + "?" };
+  },
+  summary: function (r) { return join([r.id, r.company, r.round, money(r, r.raise), r.stage, r.lead]); },
+  csvHead: ["ID", "Company", "Round", "Raise", "Pre-money", "Currency", "Stage", "Lead", "IC", "Diligence done", "Intros", "Terms rev", "Memo rev"],
+  csvRow: function (r) { return [r.id, r.company, r.round, r.raise, r.pre === null ? "" : r.pre, r.currency, r.stage, r.lead, r.ic || "", done(r) + "/" + r.diligence.length, r.intros.length, r.terms.rev, r.memo.rev]; },
+  edits: function () { return EDIT; },
+  restore: function (e) { EDIT.stage = e.stage || {}; EDIT.decisions = e.decisions || {}; DEALS.forEach(function (r) { if (STAGES.indexOf(EDIT.stage[r.id]) >= 0) r.stage = EDIT.stage[r.id]; }); },
+  /* One round as the View reads it, or false: a company and a known stage; lists default to empty. */
+  valid: function (x) {
+    if (typeof x.company !== "string" || !x.company || STAGES.indexOf(x.stage) < 0) return false;
+    var arr = function (v) { return Array.isArray(v) ? v.filter(function (o) { return o && typeof o === "object"; }) : []; };
+    var pairs = function (v) { return Array.isArray(v) ? v.filter(function (q) { return Array.isArray(q) && q.length === 2; }) : []; };
+    x.intros = arr(x.intros); x.diligence = arr(x.diligence); x.conflicts = arr(x.conflicts); x.decisions = arr(x.decisions); x.links = arr(x.links);
+    var t = x.terms && typeof x.terms === "object" ? x.terms : {};
+    x.terms = { rev: typeof t.rev === "number" ? t.rev : 0, on: t.on || null, now: pairs(t.now), before: t.before ? pairs(t.before) : null };
+    var m = x.memo && typeof x.memo === "object" ? x.memo : {};
+    x.memo = { rev: typeof m.rev === "number" ? m.rev : 0, terms_rev: typeof m.terms_rev === "number" ? m.terms_rev : null, on: m.on || null };
+    if (typeof x.raise !== "number") x.raise = null;
+    if (typeof x.pre !== "number") x.pre = null;
+    return x;
+  },
+  load: function (pages) {
+    if (!pill.contract) return Promise.resolve(null);
+    return pages(function (o) { return pill.contract.call("deals", "list", o); }).then(function (main) {
+      return pages(function (o) { return pill.contract.call("pipeline", "list", o); }).then(function (crm) { return { main: main, extra: { crm: crm && crm.ok ? crm.items : undefined } }; });
+    });
+  },
+  watch: function (cb) { if (pill.contract) { pill.contract.subscribe("deals", cb); pill.contract.subscribe("pipeline", cb); } },
+  write: function (r, cells, key) { return pill.contract.call("deals", "patch", { id: r.id, cells: cells }, { key: key, expectedRev: r.rev }); },
+  /* A CRM card joins its round only by the id the round names (crm_id), never by title: the CRM is shared with other
+     Views. Its stage is read, never moved; a failed CRM read keeps the last good one. */
+  take: function (rows, extra) {
+    if (extra && Array.isArray(extra.crm)) {
+      CRM = {};
+      extra.crm.forEach(function (c) { if (c && c.id !== undefined && c.id !== null) CRM[String(c.id)] = stageLabel(c.stage_id); });
+    }
+    DEALS = rows.map(function (r) { if (CRM) r.crm = r.crm_id && CRM[String(r.crm_id)] ? CRM[String(r.crm_id)] : false; return r; });
+  },
+};
+
+/* ---- the frame of it all: summary strip, register, inspector, phone screens, source, store ---- */
+var page = document.getElementById("iv");
+var listEl = document.getElementById("iv-rows");
+var insp = document.getElementById("iv-insp");
+var kpis = document.getElementById("iv-kpis");
+var srcText = document.getElementById("iv-src-t");
+var colsEl = document.getElementById("iv-cols");
+/* `live` is decided on the first load that brings rows and then sticks: a failed reload keeps the rows it has. */
+var state = { q: "", tab: V.kpis[0][0], sel: V.first || null, log: {}, live: false, partial: false, dropped: 0, at: null };
+/* Linked discussions and outcomes, found in this project by title (no record id is baked into the View). */
+var LINKED = { thread: {}, outcome: {} };
+var LOG_PER_ROW = 20;
+var LOG_BYTES_MOST = 48000;
+var PAGES_MOST = 10;
+
+var utf8 = function (s) { return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : unescape(encodeURIComponent(s)).length; };
+var count = function (t) { return V.rows().filter(function (r) { return V.inTab(r, t); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return V.rows().filter(function (r) { return V.inTab(r, state.tab) && (!q || V.text(r).toLowerCase().indexOf(q) >= 0); }).sort(V.order);
+};
+var find = function (id) { return V.rows().filter(function (r) { return r.id === id; })[0] || null; };
+/* History: real times, at most LOG_PER_ROW a row, and the whole log kept under one store value's size. */
+var log = function (r, title, detail) {
+  var list = (state.log[r.id] = state.log[r.id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), iso: new Date().toISOString(), title: clip(title, 120), detail: clip(detail || "", 160) });
+  if (list.length > LOG_PER_ROW) list.splice(0, list.length - LOG_PER_ROW);
+  var ids = Object.keys(state.log);
+  while (utf8(JSON.stringify(state.log)) > LOG_BYTES_MOST && ids.length) {
+    var oldest = ids.map(function (k) { return [k, state.log[k][0] ? state.log[k][0].iso : ""]; }).sort(function (a, b) { return a[1] < b[1] ? -1 : 1; })[0][0];
+    state.log[oldest].shift();
+    if (!state.log[oldest].length) { delete state.log[oldest]; ids = Object.keys(state.log); }
+  }
+};
+var logged = function (r) { return (state.log[r.id] || []).map(function (e) { return { id: e.id, at: e.iso ? whenLabel(e.iso) : e.at || "", title: e.title, detail: e.detail }; }); };
+/* The View's store (shared by the project's members, last write wins) keeps the history, the sample's edits and any
+   marks a View keeps live (`keepEdits`); live rows themselves are always the source's. */
+var save = function () {
+  try { Promise.resolve(pill.store.set(V.storeKey, { edits: state.live && !V.keepEdits ? {} : V.edits(), log: state.log })).catch(function () {}); } catch (e) {}
+};
+var reloadSoon = function () { reload(); };
+/* A change to a row. Sample rows change here and in the store; a live row is written to its source as one intent
+   (`{ id, cells }`, a fresh key, its revision) and changes here only once the source took it. */
+var persist = function (r, cells, done) {
+  if (!state.live || !V.write) { done(); return; }
+  if (!r.rev) { pill.toast(V.code(r) + " has no revision to write over"); return; }
+  Promise.resolve(V.write(r, cells, freshKey())).then(function (res) {
+    if (res && res.ok) { if (res.rev) r.rev = res.rev; done(); return; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); }
+    else if (code === "conflict") { pill.toast(V.code(r) + " changed at its source \u00b7 reloading"); reloadSoon(); }
+    else if (code === "denied") pill.toast(V.code(r) + " is read-only for you");
+    else pill.toast(V.code(r) + " was not changed at its source");
+  }, function () { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); });
+};
+
+/* The source line, a span a part: a narrow strip leaves out the coverage its counts already say. */
+var drawSrc = function () {
+  var parts = state.live
+    ? [["Live"], [word(V.rows().length, V.noun[0], V.noun[1])], state.partial ? ["Partial"] : null, state.dropped ? [state.dropped + " unreadable"] : null, state.at ? ["as of " + state.at] : null]
+    : [[D.source.label], [D.source.revision], [D.source.coverage, "iv-cov"], [D.source.as_of], state.dropped ? [state.dropped + " live " + plural(state.dropped, "row", "rows") + " unreadable"] : null];
+  srcText.textContent = "";
+  parts.filter(function (p) { return p && p[0]; }).forEach(function (p, i) { srcText.append(el("span", p[1] || null, (i ? " \u00b7 " : "") + p[0])); });
+};
+/* The summary strip is the register's one set of tabs: each count is its filter, arrows move along it. */
+var drawKpis = function () {
+  kpis.textContent = "";
+  V.kpis.forEach(function (k) {
+    var on = state.tab === k[0];
+    var b = el("button", "iv-kpi"); b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("data-tab", k[0]); b.setAttribute("aria-controls", "iv-rows"); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+    b.append(el("span", "u-num", String(count(k[0]))), el("span", null, k[1]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+kpis.addEventListener("keydown", function (e) {
+  var all = Array.prototype.slice.call(kpis.querySelectorAll("[data-tab]"));
+  var at = all.findIndex(function (b) { return b.tabIndex === 0; });
+  var to = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
+  if (!all[to] || to === at) return;
+  e.preventDefault();
+  all.forEach(function (b, i) { b.tabIndex = i === to ? 0 : -1; });
+  all[to].focus();
+});
+
+/* ---- the register: rows, grouped when the view says so ---- */
+var drawRows = function () {
+  var rows = shown();
+  listEl.textContent = ""; colsEl.textContent = "";
+  if (!rows.length) { listEl.append(el("div", "iv-none", V.none)); return; }
+  if (V.cols) V.cols().forEach(function (c) { colsEl.append(c); });
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var group = null;
+  rows.forEach(function (r, i) {
+    if (V.group) {
+      var g = V.group(r);
+      if (g !== group) {
+        group = g;
+        var h = el("div", "iv-gh"); h.setAttribute("role", "presentation");
+        h.append(el("span", null, g), el("span", "u-num", String(rows.filter(function (x) { return V.group(x) === g; }).length)));
+        listEl.append(h);
+      }
+    }
+    var row = el("div", "iv-row");
+    row.setAttribute("role", "option");
+    row.setAttribute("data-id", r.id);
+    row.setAttribute("aria-selected", String(r.id === state.sel));
+    row.tabIndex = r.id === state.sel ? 0 : -1;
+    if (V.say) row.setAttribute("aria-label", V.say(r).filter(Boolean).join(", "));
+    V.drawRow(r, row, rows[i - 1] || null);
+    row.append(el("span", "iv-chev"));
+    row.addEventListener("click", function () { select(r.id, true); });
+    listEl.append(row);
+  });
+  if (!listEl.querySelector('[role="option"][tabindex="0"]')) { var f = listEl.querySelector('[role="option"]'); if (f) f.tabIndex = 0; }
+};
+var drawList = V.drawList || drawRows;
+/* Every option the register draws (rows, or a week's events), in order. */
+var items = function () { return Array.prototype.slice.call(listEl.querySelectorAll('[role="option"][data-id]')); };
+var step = V.step || function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[at < 0 ? 0 : Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = listEl.querySelector('[role="option"][aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+listEl.addEventListener("keydown", function (e) {
+  if (V.ownKeys) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); if (state.sel) select(state.sel, true); }
+});
+
+/* ---- the inspector's parts ---- */
+/* The bridge refuses an over-long or empty field rather than cut it: every field is clipped and empty facts go. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  /* No `context`: the bridge's strict brief takes the facts and the instruction alone. */
+  return out;
+};
+var discuss = function (r) {
+  try { Promise.resolve(pill.discuss(briefOf(V.brief(r)))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var section = function (label, aside) {
+  var s = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("h3", "u-insp-lab", label));
+  if (aside) h.append(el("span", "iv-sec-a", aside));
+  s.append(h);
+  return s;
+};
+var callout = function (c) {
+  var box = el("section", "iv-call");
+  if (c.tone) box.setAttribute("data-tone", c.tone);
+  box.setAttribute("aria-label", c.title);
+  var h = el("div", "iv-call-h"); h.append(el("span", "iv-call-t", c.title));
+  if (c.meta) h.append(el("span", "iv-call-m", c.meta));
+  box.append(h);
+  if (c.rows && c.rows.length) {
+    var dl = el("dl", "iv-call-r");
+    c.rows.forEach(function (p) {
+      /* Several values take a line each; `p[2]` marks a figure. */
+      var dd = el("dd", p[2] ? "u-mono" : null);
+      if (Array.isArray(p[1])) p[1].forEach(function (v) { dd.append(el("div", null, v)); }); else dd.textContent = p[1];
+      dl.append(el("dt", null, p[0]), dd);
+    });
+    box.append(dl);
+  }
+  if (c.acts && c.acts.length) {
+    var a = el("div", "iv-call-a");
+    c.acts.forEach(function (x) { a.append(button(x[0], "soft", x[1], x[2])); });
+    box.append(a);
+  }
+  return box;
+};
+var facts = function (pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.filter(function (p) { return p && p[1] !== null && p[1] !== undefined && p[1] !== ""; }).forEach(function (p) {
+    var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w);
+  });
+  return dl;
+};
+var checks = function (list) {
+  var ul = el("ul", "iv-checks");
+  list.forEach(function (c) {
+    var li = el("li", "iv-check");
+    if (c.by !== undefined) li.setAttribute("data-by", "");
+    li.append(el("span", "iv-check-t", c.text), tok(c.state, c.tone));
+    if (c.sub || c.by) li.append(el("span", "iv-check-s", c.sub || c.by));
+    ul.append(li);
+  });
+  return ul;
+};
+var linked = function (links) {
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  links.forEach(function (l) {
+    var id = LINKED[l.kind] ? LINKED[l.kind][String(l.title).toLowerCase()] : null;
+    var row = el(id ? "button" : "div", "u-insp-link");
+    if (id) {
+      row.type = "button";
+      row.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l.kind, id: id })).catch(function () {}); });
+    } else row.setAttribute("data-off", "");
+    row.append(el("span", null, l.kind === "outcome" ? "Outcome" : "Discussion"), el("span", null, l.title), el("span", null, id ? "\u203a" : ""));
+    box.append(row);
+  });
+  s.append(box);
+  return s;
+};
+var moreBtn = function (r) {
+  var b = button("\u22ef", "quiet iv-more", function () { more(r); });
+  b.setAttribute("aria-label", "More for " + V.code(r));
+  return b;
+};
+var more = function (r) {
+  var list = V.more(r).concat([{ id: "_copy", label: "Copy summary" }, { id: "_csv", label: "Export CSV" }]);
+  Promise.resolve(pill.menu(list.map(function (m) { return { id: m.id, label: m.label, danger: !!m.danger, disabled: !!m.disabled }; }))).then(function (id) {
+    if (!id) return;
+    if (id === "_copy") Promise.resolve(pill.clipboard.write(V.summary(r))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "_csv") exportCsv([r], V.code(r).toLowerCase() + ".csv");
+    else list.forEach(function (m) { if (m.id === id && m.run) m.run(); });
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  Promise.resolve(pill.export.csv({ filename: name, rows: [V.csvHead].concat(rows.map(V.csvRow)) })).catch(function () {});
+};
+
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = find(state.sel);
+  if (!r) { insp.append(el("p", "iv-none", V.pick)); return; }
+  var c = V.callout(r);
+  /* A callout's own action is never repeated in the header (one place to act on a decision). */
+  var acts = V.acts(r).filter(function (a) { return !(c && c.acts && c.acts.some(function (x) { return x[0] === a[0]; })); });
+  var bar = el("div", "iv-pbar");
+  bar.append(button("\u2039 " + V.back, "quiet", function () { back(); }), el("span", "iv-pid", V.code(r)), moreBtn(r));
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta"); line.append(toks(V.line(r)), moreBtn(r));
+  var strip = el("div", "u-insp-acts");
+  strip.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.forEach(function (a) { strip.append(button(a[0], "quiet", a[1], a[2])); });
+  head.append(line, el("h2", "u-insp-title", V.title(r)), strip);
+  insp.append(bar, head);
+  if (c) insp.append(callout(c));
+  V.body(r, insp);
+  var links = (r.links || []).filter(function (l) { return l && l.title && (l.kind === "thread" || l.kind === "outcome"); });
+  if (links.length) insp.append(linked(links));
+  var ds = section("Details"); ds.append(facts(V.facts(r))); insp.append(ds);
+  var hs = section("History"); var tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History of " + V.code(r), events: (Array.isArray(r.history) ? r.history : []).concat(logged(r)) });
+  var foot = el("div", "u-actionbar iv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.slice(0, 1).forEach(function (a) { foot.append(button(a[0], "quiet", a[1])); });
+  insp.append(foot);
+};
+
+/* ---- the split, the phone and selection ---- */
+var split = pill.ui.splitPane(document.getElementById("iv-split"), { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("iv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); if (V.onResize) V.onResize(); });
+var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).replace(/["\\]/g, "\\$&"); };
+var back = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  var s = state.sel ? listEl.querySelector('[data-id="' + esc(state.sel) + '"]') : null; if (s && s.focus) s.focus();
+};
+var select = function (id, openIt) {
+  state.sel = id;
+  if (V.drawList) drawList();
+  else items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* A filter or a search that moves the selection brings the inspector with it; one that matches nothing empties it. */
+var relist = function () { var was = state.sel; drawKpis(); drawList(); if (!shown().length) state.sel = null; if (state.sel !== was) drawInsp(); };
+pill.ui.filterBar(document.getElementById("iv-filter"), {
+  label: V.label, placeholder: narrow() ? V.searchShort : V.search, shortcut: "/",
+  onChange: function (s) { state.q = s.query; relist(); }
+});
+var setTab = function (t) { state.tab = t; relist(); var b = kpis.querySelector('[data-tab="' + t + '"]'); if (b) b.focus(); };
+document.getElementById("iv-csv").addEventListener("click", function () { exportCsv(shown(), V.csvName); });
+var redraw = function () { drawSrc(); drawKpis(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = find(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+redraw();
+pill.ready();
+
+/* What the member did, kept in the View's store: its history, and its edits while the View shows its sample. */
+Promise.resolve(pill.store.get(V.storeKey)).then(function (got) {
+  var v = got && got.value; if (!v) return;
+  if (!state.live || V.keepEdits) V.restore(v.edits || {});
+  state.log = v.log && typeof v.log === "object" ? v.log : {};
+  redraw();
+}).catch(function () {});
+
+/* ---- the source: every page of a slot, read 100 rows at a time ---- */
+/* `list` is one page; `pages(list)` follows `data.next` up to PAGES_MOST pages and says when it stopped short. */
+var pages = function (list) {
+  var got = [], n = 0;
+  var one = function (cursor) {
+    return Promise.resolve(list(cursor ? { limit: 100, cursor: cursor } : { limit: 100 })).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: got };
+      var d = res.data && typeof res.data === "object" ? res.data : {};
+      got = got.concat(Array.isArray(d.items) ? d.items : []);
+      n++;
+      if (d.next && n < PAGES_MOST) return one(d.next);
+      return { ok: true, items: got, partial: !!d.next };
+    }, function () { return { ok: false, code: "unavailable", items: got }; });
+  };
+  return one(null);
+};
+/* A row as the source gave it (`{id, rev, ...fields}`, a table's under `cells`; a cell holding JSON text read as JSON). */
+var rowOf = function (it) {
+  if (!it || typeof it !== "object" || it.id === undefined || it.id === null) return null;
+  var src = it.cells && typeof it.cells === "object" ? it.cells : it;
+  var out = {};
+  Object.keys(src).forEach(function (k) {
+    if (k === "rev") return;
+    var v = src[k];
+    if (typeof v === "string" && /^\s*[\[{]/.test(v)) { try { v = JSON.parse(v); } catch (e) {} }
+    out[k] = v;
+  });
+  out.id = String(it.id); out.rev = it.rev === undefined || it.rev === null ? null : String(it.rev);
+  return out;
+};
+var loading = false, queued = false, gen = 0, tries = 0, retry = null;
+var RETRIES_MOST = 5;
+/* A source that is busy or briefly away is asked again, 1 s then doubling, at most RETRIES_MOST times in a row. */
+var again = function (res) {
+  if (retry) { clearTimeout(retry); retry = null; }
+  if (tries >= RETRIES_MOST) return;
+  var wait = Math.max(1000 * Math.pow(2, tries), res && res.retryAfterMs ? Math.min(60000, res.retryAfterMs) : 0);
+  tries++;
+  retry = setTimeout(function () { retry = null; reload(); }, wait);
+};
+var reload = function () {
+  if (loading) { queued = true; return; }
+  loading = true;
+  var mine = ++gen;
+  Promise.resolve(V.load(pages)).then(function (got) {
+    if (mine !== gen) return;
+    var main = got && got.main;
+    if (main && main.ok) {
+      var rows = [], bad = 0;
+      main.items.forEach(function (it) { var r = rowOf(it); var ok = r && V.valid(r); if (ok) rows.push(ok === true ? r : ok); else bad++; });
+      tries = 0;
+      if (rows.length || state.live) {
+        var first = !state.live;
+        state.live = true; state.partial = !!main.partial; state.dropped = bad; state.at = clock(); TODAY = todayIso();
+        V.take(rows, got.extra || {}, first);
+        if (state.sel && !find(state.sel)) state.sel = null;
+        redraw();
+        findLinks();
+      } else if (bad) { state.dropped = bad; drawSrc(); }
+    } else if (main && (main.code === "unavailable" || main.code === "rate_limited")) {
+      again(main);
+    }
+  }).catch(function () {}).then(function () {
+    loading = false;
+    if (queued) { queued = false; reload(); }
+  });
+};
+reload();
+if (V.watch) { try { V.watch(function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) { linkFresh = true; reload(); } }); } catch (e) {} }
+
+/* ---- Linked in Pill: this project's discussions and outcomes, by title, a page of id and title at a time ---- */
+var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+var recordRows = function (res) {
+  var a = res && typeof res === "object" ? (res.answer && typeof res.answer === "object" ? res.answer : res) : null;
+  var rows = Array.isArray(res) ? res : a && Array.isArray(a.rows) ? a.rows : a && Array.isArray(a.items) ? a.items : [];
+  return { rows: rows.map(function (x) { return x && x.row && typeof x.row === "object" ? x.row : x; }), next: a && (a.next_cursor || a.next) || null };
+};
+/* Run at boot for the sample and again after a live load, for the titles the current rows name: skipped when those
+   titles are the ones already looked up, unless a slot event since asked for a fresh look. */
+var linkSig = { thread: null, outcome: null }, linkFresh = false;
+var findLinks = function () { var fresh = linkFresh; linkFresh = false; ["thread", "outcome"].forEach(function (kind) {
+  var wanted = {};
+  V.rows().forEach(function (r) { (r.links || []).forEach(function (l) { if (l && l.kind === kind && l.title && !LINKED[kind][String(l.title).toLowerCase()]) wanted[String(l.title).toLowerCase()] = true; }); });
+  var sig = Object.keys(wanted).sort().join("\n");
+  if (!sig || (!fresh && sig === linkSig[kind])) return;
+  linkSig[kind] = sig;
+  var hit = false, n = 0;
+  var one = function (cursor) {
+    var q = { collection: kind === "thread" ? "threads" : "outcomes", fields: ["id", "title"], limit: 100 };
+    if (cursor) q.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", q)).then(function (res) {
+      var got = recordRows(res);
+      got.rows.forEach(function (x) { var t = titled(x).toLowerCase(); if (x && x.id && wanted[t] && !LINKED[kind][t]) { LINKED[kind][t] = x.id; hit = true; } });
+      n++;
+      if (got.next && n < 20 && Object.keys(wanted).some(function (t) { return !LINKED[kind][t]; })) return one(got.next);
+    });
+  };
+  one(null).catch(function () {}).then(function () { if (hit) drawInsp(); });
+}); };
+findLinks();
+
+})();
+</script>

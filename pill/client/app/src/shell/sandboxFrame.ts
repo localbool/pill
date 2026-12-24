@@ -1,0 +1,81 @@
+// A sandboxed frame's page, handed to it by message rather than put in `srcdoc`. A `srcdoc` document inherits the
+// app's own Content-Security-Policy on top of its own, and the app's runs no inline script, so the frame instead loads
+// the app's static host page (`public/sandbox/frame.html`), served with a policy of its own (`sandbox allow-scripts
+// allow-forms`, inline script and style only, nothing loaded from anywhere: `_headers`, front.rs's `SANDBOX_FRAME_CSP`).
+// A frame's flags are the ones both its own `sandbox` attribute and that policy say: an html-view and the diagram frame
+// (`sandbox="allow-scripts"`) never gain forms; a Sidebar View (`allow-scripts allow-forms`) hears its forms' `submit`
+// and `reset`, and `form-action 'none'` still sends none anywhere. Once loaded
+// it says it is ready on the channel its address names after `#`; the app sends it the page once, over that channel,
+// and the host writes it in place of itself. The written page keeps its own `<meta>` policy too: both hold.
+//
+// A channel is random and the frame's own: a page in another frame, or one this frame's page was replaced by, never
+// receives what was meant for it. Handed once: after that nothing on the channel is answered.
+
+/** The host page every sandboxed frame loads (copied by Vite into `dist/sandbox/frame.html`). */
+export const FRAME_PATH = "/sandbox/frame.html";
+
+/** A channel: 96 to 256 random bits, as hex (the host page refuses any other). */
+const CHANNEL = /^[0-9a-f]{24,64}$/;
+
+/** The address a frame on `channel` loads. */
+export function frameSrc(channel: string): string {
+  if (!CHANNEL.test(channel)) throw new Error("A frame's channel is 96 to 256 random bits, as hex");
+  return `${FRAME_PATH}#${channel}`;
+}
+
+/** Whether `data` is the host page saying it is ready on `channel`. */
+export function readyOn(data: unknown, channel: string): boolean {
+  return !!data && typeof data === "object" && (data as { type?: unknown }).type === "pill-frame-ready" && (data as { channel?: unknown }).channel === channel;
+}
+
+/** The message that hands the host page its document. */
+export function docMessage(channel: string, html: string): { type: "pill-frame-doc"; channel: string; html: string } {
+  return { type: "pill-frame-doc", channel, html };
+}
+
+/** Where a frame's ready is heard: the page's window, or a stand-in for one. */
+interface Ear {
+  addEventListener(type: "message", fn: (e: MessageEvent) => void): void;
+  removeEventListener(type: "message", fn: (e: MessageEvent) => void): void;
+}
+
+/** Under a test harness only: the pages handed to frames (`__pillFrameDoc(el)`), what was a frame's `srcdoc`. */
+const TESTING = !!(globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__;
+const docs = new WeakMap<object, string>();
+
+/**
+ * Sends `html` to the frame `el` once its host page, loaded on `channel` (`frameSrc`), says it is ready from that
+ * frame's own window; only once, whatever else is said, then calls `onHanded`. Returns a stop that hears no more (for a
+ * frame taken down before it was ready). Set this up before the frame loads.
+ */
+export function handDoc(el: HTMLIFrameElement, channel: string, html: string, ear: Ear = window, onHanded?: () => void): () => void {
+  let done = false;
+  const stop = () => {
+    done = true;
+    ear.removeEventListener("message", on);
+  };
+  const on = (e: MessageEvent) => {
+    const win = el.contentWindow;
+    if (done || !win || e.source !== win || !readyOn(e.data, channel)) return;
+    stop();
+    // The host page has an opaque origin: no target origin names it.
+    win.postMessage(docMessage(channel, html), "*");
+    onHanded?.();
+  };
+  ear.addEventListener("message", on);
+  if (TESTING) docs.set(el, html);
+  return stop;
+}
+
+/**
+ * Empties a frame now, before the screen catches up: whatever page it is on goes at once. It goes to `about:blank`
+ * (no `srcdoc`, which would take the app's policy and a page of the app's).
+ */
+export function emptyFrame(el: HTMLIFrameElement): void {
+  el.removeAttribute("srcdoc");
+  el.src = "about:blank";
+}
+
+if (TESTING) {
+  (globalThis as { __pillFrameDoc?: unknown }).__pillFrameDoc = (el: object | null) => (el ? (docs.get(el) ?? "") : "");
+}

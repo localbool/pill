@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "ecommerce_ops.exceptions",
+  "template_version": "1.0.0",
+  "niche": "ecommerce_ops",
+  "title": "Exceptions",
+  "icon": "inbox",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "cases", "contract": "work.items@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
+    { "slot": "facts", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "ecommerce_ops.exception_triage",
+  "summary": "Shipping problems, returns, disputes and claims in one queue, ranked by deadline and money at risk."
+}

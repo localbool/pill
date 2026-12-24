@@ -1,0 +1,126 @@
+{
+  "spec": 1,
+  "id": "dev.pill.rippling",
+  "name": "Rippling",
+  "aliases": [
+    "Rippling HR",
+    "Rippling IT",
+    "Rippling MCP",
+    "HRIS"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "People, org chart, time off and company data",
+  "about": "Reaches Rippling and any other app your admin assigned you in its MCP Gateway; needs a Rippling AI plan.",
+  "tags": [
+    "hris",
+    "payroll",
+    "employees",
+    "org-chart",
+    "time-off",
+    "headcount",
+    "rippling"
+  ],
+  "setup_url": "https://developer.rippling.com/documentation/rippling-platform/mcp-gateway/unified-mcp",
+  "setup_note": "Ask a Rippling admin for MCP Gateway access first, then press Connect and sign in to Rippling.",
+  "setup_steps": [
+    {
+      "text": "Ask a Rippling admin to assign you the Rippling MCP and its tools in Rippling, under IT > MCP Gateway."
+    },
+    {
+      "text": "Press Connect and sign in to Rippling in the browser with your own account."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only. If a connector shows as not connected, connect it in Rippling under IT > My IT > MCP connectors."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Rippling runs this server itself. What an agent reads or changes through it goes through Rippling's MCP Gateway."
+    },
+    {
+      "title": "Needs Rippling AI and an admin",
+      "text": "Rippling's own tools answer only with a Rippling AI trial or subscription, and only for people an admin has assigned. The admin picks which read and write tools each person or group gets."
+    },
+    {
+      "title": "No Read-only level",
+      "text": "Rippling runs every action through one general tool and one permission, so Pill can't hold a connection to reads. For reads alone, ask your Rippling admin to assign you only read tools. Access ends when you leave the company in Rippling."
+    },
+    {
+      "title": "More than Rippling",
+      "text": "This connection reaches every connector your admin assigned to you in the MCP Gateway, which can include others such as GitHub, Slack or Gmail."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcpgateway.rippling.com/api/v2/unified/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "standard": [
+          "mcp",
+          "offline_access"
+        ]
+      }
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Rippling (hosted): people, org chart, time off, custom objects and company answers; drafts hires for review.",
+    "recommend_when": "Use for people and company data in Rippling: who someone reports to, department headcount, time off, custom objects, drafting a hire, or a question across Rippling's HR, IT and payroll data. Not for people kept in Gusto, Deel, HiBob or Personio.",
+    "capability_tags": [
+      "people-data",
+      "org-chart",
+      "time-off",
+      "headcount",
+      "draft-hires",
+      "custom-objects"
+    ],
+    "quick_examples": [
+      "rippling_list_mcp_connections: see which connectors the member can use",
+      "rippling_list_target_tools: one connector's tools and their inputs, before calling one",
+      "rippling_invoke_target_tool: ask who reports to a manager"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Rippling's MCP Gateway.",
+      "There is no Read-only level: Rippling runs every action through rippling_invoke_target_tool, so check what a tool does before calling it.",
+      "Time-off requests, draft hires, and changes to custom objects or sites act as the member in the real company account: show what will change and confirm each first. Deleting a custom object, its fields or records can't always be undone.",
+      "It also reaches every other connector the member's admin assigned, such as GitHub, Slack or Gmail: use only the Rippling connector unless the member asks for another.",
+      "HR, payroll and IT records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the member's Rippling permissions and what an admin assigned: an empty answer can mean no access or no Rippling AI subscription, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcpgateway.rippling.com",
+      "app.rippling.com"
+    ]
+  }
+}

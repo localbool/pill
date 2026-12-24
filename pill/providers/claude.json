@@ -1,0 +1,34 @@
+{
+  "id": "claude",
+  "aliases": ["anthropic", "claude"],
+  "name": "Claude",
+  "format": "messages",
+  "dialect": "claude",
+  "address": "https://api.anthropic.com",
+  "sign_in": "oauth",
+  "token_file": { "key": "claudeAiOauth", "body": "json" },
+  "oauth": {
+    "authorize_url": "https://claude.ai/oauth/authorize",
+    "redirect_uri": "https://console.anthropic.com/oauth/code/callback",
+    "scopes": ["org:create_api_key", "user:profile", "user:inference"],
+    "pkce": true,
+    "extra_authorize": { "code": "true" },
+    "exchange_body": "json",
+    "exchange_state": true,
+    "token_url": "https://console.anthropic.com/v1/oauth/token",
+    "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+    "refresh_body": "json",
+    "extra_token_hosts": ["platform.claude.com"]
+  },
+  "quota": {
+    "kind": "claude",
+    "summary": "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+    "profile": "/api/oauth/profile",
+    "claim_reset": "/api/organizations/{org}/reset_rate_limits",
+    "every_ms": 300000
+  },
+  "plans": [
+    { "name": "Pro", "worth": 1 },
+    { "name": "Max", "worth": 5 }
+  ]
+}

@@ -1,0 +1,24 @@
+/* One title line. On a desktop and an iPad every screen's name stands on the same line, 28px from the top of the pane,
+   so going from one to the next moves the words under it and never the name itself. Measured before (1440 and 834):
+   Routines, Files, Usage, Views and Agent Activity at 22, Inbox, Outcomes and Roles at 28, Settings at 34, Home at 35, a
+   thread at 35 or 44; Inbox, Roles and Assistant at 34 under a finger. A kit page's bar is 56px tall for it (its 1px
+   rule the last of them); a page with 12px over its head, and a thread, give back what a finger's taller controls add.
+   A phone's bars are their own (mobile-bar-line.css), and a split pane's. Loaded near the last (main.tsx): it sets no
+   colour and no type. */
+/* Every bar of the 56: a kit page's, the channel setup's (its page is not the pane's own child) and the In-app chat's. */
+.bd .app.r27:not(.phn)>.main>.u-page>.u-bar,
+.bd .app.r27:not(.phn)>.main.asx.asetup .u-bar,
+.bd .app.r27:not(.phn)>.main .iac-h{height:56px}
+.bd .app.r27:not(.phn)>.main:not(.s10h)>.mh:not(.omh):first-child,
+.bd .app.r27:not(.phn)>.main.rlp>.mh,
+.bd .app.r27:not(.phn)>.main.asx .amh{margin-top:max(-4px,calc((32px - var(--u-tap)) / 2))}
+/* (A finger's 44px controls are given back only to 8px from the pane's top, the floor every control keeps
+   (layout-lint uux-edge-clearance): such a head stands 2px under the line, never closer to the edge.) */
+.bd .app.r27:not(.phn,.sp-on)>.th>.thh{margin-top:-7px}
+.bd .app.r27:not(.phn,.sp-on)>.th:not(.home-th,.fresh)>.thh{margin-top:calc(-7px - (var(--u-tap) - 32px) * .75)}
+/* Settings: its page stood inside the pane's own 12px and 16px, so its name was lower and further in than any other
+   screen's. The page is the whole pane now, as its bar's rule already reads (the name 16px from the pane's edge, Back 8). */
+.bd .app.r27:not(.phn)>.main.us-main{padding:0}
+/* An iPad's sidebar: Home's name and a project's hold the same height (a project's has a finger's More beside it), so the
+   list under them never moves 12px going from one to the other. */
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.col>.pj{min-height:var(--u-tap)}}

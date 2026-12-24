@@ -1,0 +1,84 @@
+{
+  "spec": 1,
+  "id": "dev.pill.scancode-toolkit",
+  "name": "ScanCode Toolkit",
+  "display_name": "License Audit",
+  "aliases": [
+    "SBOM",
+    "SPDX"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Finds the licenses and copyrights in your code",
+  "about": "Writes an SPDX or CycloneDX bill of materials you can hand to legal before you ship.",
+  "tags": [
+    "licenses",
+    "sbom",
+    "copyright",
+    "open-source",
+    "compliance",
+    "spdx",
+    "due-diligence",
+    "legal",
+    "audit"
+  ],
+  "setup_url": "https://scancode-toolkit.readthedocs.io/en/stable/",
+  "setup_note": "No account needed. The first scan builds a local license index, which takes several minutes and can outlast a default call timeout.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0 AND CC-BY-4.0",
+  "upstream_repo": "https://github.com/aboutcode-org/scancode-toolkit",
+  "binary_name": "scancode",
+  "install": {
+    "strategy": "uv",
+    "version": "33.0.0",
+    "package_spec": "scancode-toolkit",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "scancode",
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "ScanCode: detect licenses, copyrights, packages and emails in a codebase; write JSON or SPDX/CycloneDX.",
+    "recommend_when": "Use to audit open-source licensing: detect licenses, copyrights and packages across a codebase and write SPDX or CycloneDX SBOMs, before shipping or for due diligence. Not for security vulnerabilities (Trivy).",
+    "capability_tags": [
+      "licenses",
+      "sbom",
+      "spdx",
+      "cyclonedx",
+      "copyright",
+      "compliance"
+    ],
+    "quick_examples": [
+      "scancode -clpi --json-pp scan.json ./src",
+      "scancode --license --cyclonedx sbom.json ./",
+      "scancode --license --spdx-tv out.spdx ./"
+    ],
+    "safety_notes": [
+      "The first scan builds the license index and can outlast a 120 s call timeout: start with a small folder and a long timeout.",
+      "Large trees take long: pass -n with a process count and scan a subfolder first.",
+      "Findings are evidence, not legal advice: say so when reporting."
+    ]
+  }
+}

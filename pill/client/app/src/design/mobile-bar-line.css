@@ -1,0 +1,24 @@
+/* A phone's section bars (Proposal 8c), and only a phone's: a desktop's and an iPad's names stand on their own line in
+   title-line.css, loaded right after this one. */
+
+/* The pane itself, edge to edge either way: Queue's keeps 20px at its start (screens.css), which the phone takes back on
+   the left alone (app.css), so right to left the whole pane, its bar too, stood 20px in. */
+.bd .app.r27.phn>.main.s10h{margin-right:0}
+
+/* A phone: a section pushed from a list (Queue, Roles) has the bar Routines, Views, Agent Activity and Settings have, its
+   name in the middle in the bar's voice. A thing opened (a thread, an outcome, a task, an ask) keeps its name at the
+   start, where a long one has the room. The bar's own 6px is on its right whichever way the page reads (app.css
+   `.pgh`), so the 6px that evens it is on its left: the name is in the screen's middle and not 3px off it. Back
+   reaches over the 6px at its own side to the screen's edge, and its chevron stands as far in from it either way (app.css
+   pads its left alone). */
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh){display:grid;grid-template-columns:minmax(min-content,1fr) minmax(0,auto) minmax(min-content,1fr);align-items:center;padding-left:6px}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.ib:first-child{grid-column:1;justify-self:start;margin-inline-start:-6px;padding-inline:calc(var(--phx) - 5.4px) 0}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.who{grid-column:2;grid-row:1;min-width:0;margin:0;text-align:center}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) :is(h1,h1.who){font:var(--u-t-bar);letter-spacing:0}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) .sub{justify-content:center;margin:0;font:var(--u-t-small)}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>:not(.ib:first-child,.who){grid-column:3;grid-row:1;justify-self:end}
+/* More than one thing at the bar's end (Queue's sync word and All projects): one box in the end cell, side by side, on
+   the phone's 16px gutter (the bar's 6px end padding, then 10), as one of them alone stands. Inside it neither keeps
+   the margins it takes as the bar's own child (`.pgh>.mhs`, `.pgh>.sy-st`): the box's gap spaces them. */
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end{display:flex;align-items:center;gap:8px;min-width:0;margin-inline-end:10px}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end>:is(.sy-st,.mhs){margin:0}

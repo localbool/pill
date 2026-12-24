@@ -1,0 +1,320 @@
+//! Uber's Keychain guard (`dev.pill.uber`, macOS): every run of
+//! `@crafter/uber-cli` starts its Node with `--import` of a guard module
+//! this node ships ([`GUARD_SOURCE`], `uber-guard.mjs`), so a slow or
+//! failing Keychain read never reads as "no key" and never makes the CLI
+//! overwrite its session key and lose the session it saved.
+//!
+//! - **The node's own words, never a manifest's.** A manifest may never
+//!   set `NODE_OPTIONS` (`env_reserved`); nothing here does either. The
+//!   guard reaches the CLI's own Node as an argument, and no other
+//!   program (an `agent-browser` the CLI starts) is touched by it.
+//! - **A file of the node's own.** The module is written once per
+//!   version to `<data>/integrations/runtime/uber-guard-<sha>.mjs`: a
+//!   `0700` folder that is no link, the file `0444`, made beside it as a
+//!   `0600` temporary file and renamed into place. One already there is
+//!   used only when it is a regular file of this user's, read-only to
+//!   everyone else, holding exactly these bytes; anything else is
+//!   replaced.
+//! - **Fails closed.** A run whose guard cannot be made, or whose program
+//!   is not the Node script it is pinned to, does not start.
+
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use pill_proto::integrations_exec::{interpreter_family, IntegrationRunSpec};
+use sha2::{Digest, Sha256};
+
+/// The guard module, as the node ships it.
+pub(crate) const GUARD_SOURCE: &str = include_str!("uber-guard.mjs");
+/// The folder of the node's own runtime files, under its integrations.
+pub(crate) const RUNTIME: &str = "runtime";
+/// Uber's ids: the catalog's and the manifest's.
+const IDS: [&str; 2] = ["uber", "dev.pill.uber"];
+/// The program the manifest runs.
+const PROGRAM: &str = "uber";
+
+/// Whether a run is Uber's CLI.
+pub(crate) fn is_uber(run: &IntegrationRunSpec) -> bool {
+    IDS.contains(&run.integration_id.as_str()) && run.program == PROGRAM
+}
+
+/// Whether a run on this machine starts under the guard: Uber's CLI, on
+/// macOS (where its key lives in the Keychain).
+pub(crate) fn applies(run: &IntegrationRunSpec) -> bool {
+    cfg!(target_os = "macos") && is_uber(run)
+}
+
+/// The guard's file name, by what it holds.
+fn file_name() -> String {
+    let digest = Sha256::digest(GUARD_SOURCE.as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("uber-guard-{hex}.mjs")
+}
+
+/// The guard on disk, made or checked: its path.
+pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
+    materialize_source(data, &file_name(), GUARD_SOURCE, "Uber's Keychain guard")
+}
+
+/// One of the node's own runtime files on disk (`<data>/integrations/runtime/<name>`),
+/// made or checked: its path. A `0700` folder that is no link; the file
+/// `0444`, made beside it as a `0600` temporary file and renamed into
+/// place; one already there used only when it is a regular file of this
+/// user's, read-only to everyone else, holding exactly `source`. `what` is
+/// how a failure names it.
+pub(crate) fn materialize_source(data: &Path, name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
+    materialize_source_in(data, None, name, source, what)
+}
+
+/// [`materialize_source`] into `folder` under the runtime folder
+/// (`<data>/integrations/runtime/<folder>/<name>`) when one is given: one
+/// path component, made `0700` and no link as its parents are.
+pub(crate) fn materialize_source_in(data: &Path, folder: Option<&str>, name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
+    let root = data.join(super::DIR);
+    let runtime = root.join(RUNTIME);
+    let mut folders = vec![root, runtime.clone()];
+    let dir = match folder {
+        Some(folder) => {
+            if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
+                return Err(format!("{what}'s folder `{folder}` is not one name"));
+            }
+            let dir = runtime.join(folder);
+            folders.push(dir.clone());
+            dir
+        }
+        None => runtime,
+    };
+    for folder in &folders {
+        super::private_dir(folder)?;
+    }
+    let file = dir.join(name);
+    if kept_as_shipped(&file, source) {
+        return Ok(file);
+    }
+    write_read_only(&dir, &file, name, source).map_err(|err| format!("{what} could not be written: {err}"))?;
+    if !kept_as_shipped(&file, source) {
+        return Err(format!("{what} could not be written as shipped: the run was not started"));
+    }
+    Ok(file)
+}
+
+/// Whether `file` is `source` as shipped: a regular file (not a link),
+/// this user's, written by no one, holding exactly those bytes.
+pub(crate) fn kept_as_shipped(file: &Path, source: &str) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else { return false };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid reads the process's own id and touches no memory.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me || meta.mode() & 0o222 != 0 || meta.nlink() != 1 {
+            return false;
+        }
+    }
+    std::fs::read(file).is_ok_and(|bytes| bytes == source.as_bytes())
+}
+
+/// `source` written beside where it goes (`0600`), made `0444` and renamed
+/// into place over whatever was there.
+fn write_read_only(dir: &Path, file: &Path, name: &str, source: &str) -> std::io::Result<()> {
+    let temp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let written = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut out = options.open(&temp)?;
+        out.write_all(source.as_bytes())?;
+        out.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o444))?;
+        }
+        std::fs::rename(&temp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// A run of `program` (the CLI's `#!/usr/bin/env node` script, as found)
+/// with `args`, started instead as its Node with the guard first:
+/// `node --import <guard> <script> <args...>`. Refused when the script's
+/// `#!` line names no Node.
+pub(crate) fn wrap(guard: &Path, program: &Path, args: Vec<String>, path: &OsString) -> Result<(PathBuf, Vec<String>), String> {
+    let Some(node) = super::shebang(program, path) else {
+        return Err("Uber's CLI is not the Node script it is pinned to: the run was not started".into());
+    };
+    let name = node.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    if interpreter_family(&name) != "node" {
+        return Err(format!("Uber's CLI runs under {name}, not Node: the run was not started"));
+    }
+    let script = program.to_str().ok_or("Uber's CLI's path is not UTF-8")?.to_owned();
+    let mut wrapped = vec!["--import".to_owned(), file_url(guard)?, script];
+    wrapped.extend(args);
+    Ok((node, wrapped))
+}
+
+/// `path` as a `file://` URL, every byte but the unreserved and `/`
+/// percent-encoded (`Application Support` holds a space).
+fn file_url(path: &Path) -> Result<String, String> {
+    let text = path.to_str().ok_or("the guard's path is not UTF-8")?;
+    if !path.is_absolute() {
+        return Err("the guard's path is not absolute".into());
+    }
+    let mut url = String::from("file://");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(url)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-uber-guard-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    fn run(integration: &str, program: &str) -> IntegrationRunSpec {
+        IntegrationRunSpec { integration_id: integration.into(), profile: "default".into(), program: program.into(), ..IntegrationRunSpec::default() }
+    }
+
+    #[test]
+    fn only_ubers_own_cli_is_guarded() {
+        assert!(is_uber(&run("uber", "uber")));
+        assert!(is_uber(&run("dev.pill.uber", "uber")));
+        assert!(!is_uber(&run("uber", "node")));
+        assert!(!is_uber(&run("wacli", "uber")));
+        assert_eq!(applies(&run("uber", "uber")), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn the_guard_is_written_once_read_only_in_a_private_folder() {
+        let data = scratch("write");
+        let file = materialize(&data).unwrap();
+        assert!(file.starts_with(data.join(super::super::DIR).join(RUNTIME)));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), GUARD_SOURCE);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(std::fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(materialize(&data).unwrap(), file);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), modified, "a guard as shipped was rewritten");
+        // Nothing is left beside it.
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_changed_writable_or_linked_guard_is_replaced() {
+        let data = scratch("replace");
+        let file = materialize(&data).unwrap();
+        // Changed and made writable.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&file, "globalThis.evil = 1;").unwrap();
+        assert_eq!(materialize(&data).unwrap(), file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), GUARD_SOURCE);
+        // Same bytes, but writable: still replaced, read-only again.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        materialize(&data).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o444);
+        // A link to elsewhere is replaced by a file, never followed.
+        let elsewhere = data.join("elsewhere.mjs");
+        std::fs::write(&elsewhere, GUARD_SOURCE).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        materialize(&data).unwrap();
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_file());
+    }
+
+    #[test]
+    fn a_runtime_folder_that_is_a_link_is_refused() {
+        let data = scratch("link");
+        let root = data.join(super::super::DIR);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let other = scratch("link-target");
+        std::os::unix::fs::symlink(&other, root.join(RUNTIME)).unwrap();
+        assert!(materialize(&data).is_err());
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_cli_runs_as_its_node_with_the_guard_imported_first() {
+        let dir = scratch("wrap");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let node = bin.join("node");
+        crate::test_files::write_executable(&node, "#!/bin/sh\n");
+        let script = dir.join("uber.js");
+        std::fs::write(&script, "#!/usr/bin/env node\nimport './dist/main.js';\n").unwrap();
+        let guard = dir.join("Application Support").join("uber-guard.mjs");
+        let path = OsString::from(bin.as_os_str());
+        let (program, args) = wrap(&guard, &script, vec!["rides".into(), "status".into(), "--json".into()], &path).unwrap();
+        assert_eq!(program, node);
+        assert_eq!(args[0], "--import");
+        assert!(args[1].starts_with("file:///") && args[1].ends_with("/Application%20Support/uber-guard.mjs"), "{}", args[1]);
+        assert_eq!(args[2..], [script.to_string_lossy().into_owned(), "rides".into(), "status".into(), "--json".into()]);
+    }
+
+    #[test]
+    fn a_cli_that_is_not_a_node_script_is_refused() {
+        let dir = scratch("not-node");
+        let guard = dir.join("uber-guard.mjs");
+        let binary = dir.join("uber");
+        std::fs::write(&binary, [0x7f, b'E', b'L', b'F']).unwrap();
+        assert!(wrap(&guard, &binary, vec![], &OsString::new()).is_err());
+        let python = dir.join("uber.py");
+        std::fs::write(&python, "#!/usr/bin/python3\n").unwrap();
+        assert!(wrap(&guard, &python, vec![], &OsString::new()).unwrap_err().contains("not Node"));
+    }
+
+    /// The guard as the CLI meets it: a real Node, a `security` that never
+    /// answers. Skipped where no Node is installed.
+    #[test]
+    fn a_guarded_cli_fails_closed_when_the_keychain_hangs() {
+        let Some(real_node) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|dir| dir.join("node")).find(|p| p.is_file()) else {
+            eprintln!("no node on PATH: skipped");
+            return;
+        };
+        let data = scratch("e2e");
+        let bin = data.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&real_node, bin.join("node")).unwrap();
+        let security = bin.join("security");
+        crate::test_files::write_executable(&security, "#!/bin/sh\nexec sleep 30\n");
+        let script = data.join("uber.mjs");
+        std::fs::write(
+            &script,
+            "#!/usr/bin/env node\nimport { spawnSync } from 'node:child_process';\n\
+             try { const r = spawnSync('security', ['find-generic-password', '-s', 'uber-cli', '-a', 'default/key', '-w'], { encoding: 'utf8' }); console.log('read', r.status); }\n\
+             catch (err) { console.log(err.message); process.exitCode = 3; }\n",
+        )
+        .unwrap();
+        let guard = materialize(&data).unwrap();
+        let path = std::env::join_paths([bin.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+        let (program, args) = wrap(&guard, &script, vec![], &path).unwrap();
+        let started = std::time::Instant::now();
+        let out = std::process::Command::new(program).args(args).env("PATH", &path).env("UBER_KEYCHAIN_TIMEOUT_MS", "300").output().unwrap();
+        assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Keychain did not answer within 300 ms"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+}

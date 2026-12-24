@@ -1,0 +1,32 @@
+{
+  "harness": "pi",
+  "version": "1.11.0",
+  "wire": "native",
+  "mode": "live-openrouter",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7; re-verified on 1.11.0, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "native": {
+    "reasoning_levels": [],
+    "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "event_kinds": [
+      "sessionStarted",
+      "textDelta",
+      "done"
+    ],
+    "efforts_note": "Pi offers no static ladder (reasoning_levels is empty): its levels come from the model, and the plumbing model is registered as a reasoning model",
+    "wire_effort_path": "/reasoning_effort",
+    "wire_efforts": {
+      "minimal": "minimal",
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "high"
+    },
+    "wire_efforts_note": "reasoning_effort each level sends, captured live from the pinned binary through zeron-harness behind the recording proxy on OpenRouter (boat.dev, job_01MA23GQ7C3CVXWAVVH5MV5GYF): Pi sends xhigh as high on the openai-completions API"
+  }
+}

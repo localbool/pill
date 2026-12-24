@@ -1,0 +1,972 @@
+//! Sandbox jobs on a par with the provider's own CLI: a sandbox a job keeps
+//! for a bounded time (`ttl_s`, eight hours at most) on a provider known to
+//! end it then is kept unasked; the hub says which sandbox a job keeps and
+//! when it is destroyed; that sandbox is run in again unasked by its owner
+//! alone (its thread, or its project's Hive), never by another project's,
+//! and never once destroyed; files a job brings back (`pull`) land unasked
+//! only where a folder could be sent from.
+//!
+//! Run with `cargo test -p pill-record --test sandbox_job_parity`.
+
+mod common;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::sandbox_jobs::{JobPlacement, JobPull, PlacementReason};
+use pill_proto::*;
+use pill_record::RecordStore;
+
+fn boat(w: &mut World) -> SandboxProviderId {
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+    provider_named(w, "boat.dev")
+}
+
+fn custom(w: &mut World, heavy: bool) -> SandboxProviderId {
+    // As the hub adds one once its plugin described itself: its fields said.
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Custom, plugin: "/opt/pill-sandbox-lab".into(), name: Some("Lab".into()), credential: None, fields: Some(SandboxFields::default()), key: None, setup_url: None, tier: None, use_for_heavy_jobs: heavy, capabilities: None }));
+    provider_named(w, "Lab")
+}
+
+fn provider_named(w: &World, name: &str) -> SandboxProviderId {
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    ws.sandbox_providers.into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no provider {name}")).id
+}
+
+fn in_sandbox(thread: &ThreadId, sandbox: JobSandbox) -> Command {
+    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+}
+
+fn kept_for(ttl: u32) -> JobSandbox {
+    JobSandbox { keep: true, ttl_s: Some(ttl), ..JobSandbox::default() }
+}
+
+fn running(id: &str) -> JobSandbox {
+    JobSandbox { sandbox: Some(id.into()), ..JobSandbox::default() }
+}
+
+/// How a thread's job start came out: `ran` (a job made, nothing asked),
+/// or `asked`.
+fn outcome(applied: &Applied) -> &'static str {
+    match &applied.output {
+        Output::Created { row } if row.kind == RowKind::Job => "ran",
+        Output::Raised { .. } => "asked",
+        other => panic!("neither ran nor asked: {other:?}"),
+    }
+}
+
+fn job_of(applied: &Applied) -> JobId {
+    match &applied.output {
+        Output::Created { row } if row.kind == RowKind::Job => JobId::parse(&row.id).unwrap(),
+        other => panic!("no job was made: {other:?}"),
+    }
+}
+
+fn job(w: &World, id: &JobId) -> Job {
+    w.store.find::<Job>(id.as_str()).unwrap().unwrap()
+}
+
+fn said(job: &JobId, state: JobState, provider: Option<&SandboxProviderId>, sandbox: Option<&str>, destroyed: bool) -> Command {
+    Command::HubJobState(JobStateSet {
+        job: job.clone(),
+        state,
+        exit_code: state.ended().then_some(0),
+        reason: None,
+        placement: provider.map(|p| JobPlacement { provider: p.clone(), reason: PlacementReason::Primary }),
+        output_bytes: 0,
+        output_tail: None,
+        sandbox_id: sandbox.map(str::to_owned),
+        sandbox_destroyed: destroyed,
+    })
+}
+
+/// A job `by` starts that keeps a sandbox, which the hub then says it made
+/// on `provider` as `sandbox`, and ends.
+fn keeps(w: &mut World, by: &ThreadId, thread: &ThreadId, provider: &SandboxProviderId, sandbox: &str) -> JobId {
+    let id = job_of(&w.ok(World::agent(by), in_sandbox(thread, kept_for(7_200))));
+    w.hub(said(&id, JobState::Running, Some(provider), None, false)).unwrap();
+    w.hub(said(&id, JobState::Running, None, Some(sandbox), false)).unwrap();
+    w.hub(said(&id, JobState::Done, None, None, false)).unwrap();
+    id
+}
+
+fn project(w: &mut World, name: &str) -> (ProjectId, ThreadId, ThreadId) {
+    let p = w.project(name);
+    let hive = w.hive(&p);
+    let worker = w.thread(Some(&p), "Worker");
+    (p, hive, worker)
+}
+
+/// A sandbox kept with a time to live of eight hours at most, on a
+/// provider known to end it then, is kept unasked; with none, or past the
+/// most, or where a provider it may fail over to is not known to end it,
+/// it is still asked.
+#[test]
+fn a_sandbox_kept_for_a_bounded_time_on_a_provider_that_ends_it_is_kept_unasked() {
+    let mut w = World::new();
+    boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(7_200)))), "ran");
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(28_800)))), "ran");
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, JobSandbox { keep: true, ..JobSandbox::default() }))), "asked", "kept with no time to live");
+    // Past the most, or under the job's own time: refused before anything is asked.
+    for bad in [kept_for(28_801), kept_for(600), JobSandbox { ttl_s: Some(60), timeout_s: Some(61), ..JobSandbox::default() }] {
+        let refused = w.store.apply(&Envelope::new(format!("c-{bad:?}"), World::agent(&hive), in_sandbox(&hive, bad.clone())), w.now);
+        assert!(matches!(refused, Err(Rejected::Invalid { .. })), "{bad:?}: {refused:?}");
+    }
+    // A provider it may fail over to that the record does not know ends its
+    // sandboxes: asked, so a failover never keeps one unbounded.
+    custom(&mut w, true);
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(7_200)))), "asked");
+}
+
+/// Narrows who may use `provider` to the work of `project` alone.
+fn only_for(w: &mut World, provider: &SandboxProviderId, project: &ProjectId) {
+    let set = ReachSet {
+        target: ReachTarget::SandboxProvider { provider: provider.clone() },
+        reach: Some(Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() }),
+        force: true,
+        inherit: false,
+    };
+    w.ok(w.member(), Command::ReachSet(set));
+}
+
+/// #48850 m3: only the providers a job may run on bear on whether its kept
+/// sandbox is bounded. One not known to end its sandboxes, whose reach
+/// leaves the work out, never makes the job asked; the work it reaches is
+/// still asked.
+#[test]
+fn a_provider_out_of_reach_never_makes_a_bounded_kept_sandbox_asked() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (ops, _, in_ops) = project(&mut w, "Ops");
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, kept_for(7_200)))), "asked", "the premise: Lab, in reach, is not known to end it");
+    only_for(&mut w, &lab, &ops);
+    for by in [&worker, &hive] {
+        assert_eq!(outcome(&w.ok(World::agent(by), in_sandbox(&worker, kept_for(7_200)))), "ran", "{by}: boat.dev alone may run it");
+    }
+    assert_eq!(outcome(&w.ok(World::agent(&in_ops), in_sandbox(&in_ops, kept_for(7_200)))), "asked", "Lab still reaches Ops");
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, JobSandbox { keep: true, ..JobSandbox::default() }))), "asked", "kept with no time to live");
+}
+
+/// #48850 m2: a sandbox its owner kept on a provider whose reach was then
+/// narrowed past the owner's work is refused, naming the sandbox alone,
+/// to its thread, its project's Hive and the member alike, never asked;
+/// reached again, it is run in as before.
+#[test]
+fn a_sandbox_kept_on_a_provider_no_longer_in_reach_is_refused_naming_it_alone() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (web, hive, worker) = project(&mut w, "Web");
+    let (ops, _, _) = project(&mut w, "Ops");
+    kept_on(&mut w, &worker, &lab, "sb-kept", JobState::Done);
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, running("sb-kept")))), "ran", "the premise: its own, in reach");
+    only_for(&mut w, &lab, &ops);
+    let (asks, jobs) = (w.store.all::<Ask>().unwrap().len(), w.store.all::<Job>().unwrap().len());
+    for actor in [World::agent(&worker), World::agent(&hive), w.member()] {
+        match w.send(actor.clone(), in_sandbox(&worker, running("sb-kept"))) {
+            Err(Rejected::Conflict { reason, .. }) => {
+                assert_eq!(reason, pill_proto::sandbox_jobs::kept_unreached("sb-kept"), "{actor:?}");
+                assert!(!reason.contains("Lab") && !reason.contains(lab.as_str()), "{reason}");
+            }
+            other => panic!("{actor:?}: {other:?}"),
+        }
+    }
+    assert_eq!((w.store.all::<Ask>().unwrap().len(), w.store.all::<Job>().unwrap().len()), (asks, jobs), "nothing asked, nothing run");
+    only_for(&mut w, &lab, &web);
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, running("sb-kept")))), "ran");
+}
+
+#[test]
+fn a_sandbox_kept_on_a_custom_provider_alone_is_still_asked() {
+    let mut w = World::new();
+    custom(&mut w, true);
+    let (_, hive, _) = project(&mut w, "Web");
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(3_600)))), "asked");
+    // A sandbox destroyed once it ends is unasked there as anywhere.
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, JobSandbox { ttl_s: Some(3_600), ..JobSandbox::default() }))), "ran");
+}
+
+/// The hub says which sandbox a job keeps, once made; it never changes
+/// after, and only a job that keeps one is said to; its destroying is said
+/// while it runs, or after it ended, and nothing else of an ended job moves.
+#[test]
+fn the_hub_says_which_sandbox_a_job_keeps_and_when_it_is_destroyed() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let t = w.thread(None, "Build");
+    let id = job_of(&w.ok(w.member(), in_sandbox(&t, kept_for(7_200))));
+    let row = job(&w, &id);
+    assert_eq!((row.sandbox_id.as_deref(), row.sandbox_destroyed), (None, false));
+    w.hub(said(&id, JobState::Running, Some(&on), None, false)).unwrap();
+    w.hub(said(&id, JobState::Running, None, Some("sb-kept"), false)).unwrap();
+    assert_eq!(job(&w, &id).sandbox_id.as_deref(), Some("sb-kept"));
+    assert!(job(&w, &id).keeps_sandbox(&on, "sb-kept"));
+    // Said again with another: the first stands.
+    w.hub(said(&id, JobState::Running, None, Some("sb-other"), false)).unwrap();
+    assert_eq!(job(&w, &id).sandbox_id.as_deref(), Some("sb-kept"));
+    w.hub(said(&id, JobState::Done, None, None, false)).unwrap();
+    let ended = job(&w, &id);
+    assert_eq!((ended.state, ended.exit_code, ended.sandbox_destroyed), (JobState::Done, Some(0), false));
+    // Destroyed after it ended, whatever state the word carries: marked,
+    // nothing else of it changes.
+    let applied = w.hub(said(&id, JobState::Running, None, None, true)).unwrap();
+    assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
+    let gone = job(&w, &id);
+    assert!(gone.sandbox_destroyed && !gone.keeps_sandbox(&on, "sb-kept") && gone.kept_sandbox(&on, "sb-kept"));
+    assert_eq!((gone.state, gone.exit_code, gone.ended), (ended.state, ended.exit_code, ended.ended));
+    // A job that keeps nothing is never said to keep one.
+    let plain = job_of(&w.ok(w.member(), in_sandbox(&t, JobSandbox::default())));
+    w.hub(said(&plain, JobState::Running, Some(&on), Some("sb-x"), false)).unwrap();
+    assert_eq!(job(&w, &plain).sandbox_id, None);
+    // Restarted while it ran: its kept sandbox is destroyed with it.
+    let mid = job_of(&w.ok(w.member(), in_sandbox(&t, kept_for(7_200))));
+    w.hub(said(&mid, JobState::Running, Some(&on), Some("sb-mid"), false)).unwrap();
+    w.hub(said(&mid, JobState::Failed, None, None, true)).unwrap();
+    assert!(job(&w, &mid).sandbox_destroyed);
+    // A row an older hub wrote reads as keeping nothing.
+    let text = serde_json::to_value(job(&w, &plain)).unwrap();
+    assert!(text.get("sandbox_id").is_none() && text.get("sandbox_destroyed").is_none(), "{text}");
+}
+
+/// A sandbox a job kept is run in again unasked by its owner alone: the
+/// thread whose job kept it, or its project's Hive for a job of the
+/// project; never another project's Hive, a thread not its owner, one no
+/// job kept, nor one destroyed.
+#[test]
+fn a_kept_sandbox_is_run_in_again_unasked_by_its_owner_alone() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (_, other_hive, _) = project(&mut w, "Ops");
+    // Hive's own, and one Hive kept for a worker under it.
+    keeps(&mut w, &hive, &hive, &on, "sb-hive");
+    let workers = keeps(&mut w, &hive, &worker, &on, "sb-worker");
+    assert_eq!(job(&w, &workers).thread, worker);
+    for sandbox in ["sb-hive", "sb-worker"] {
+        assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, running(sandbox)))), "ran", "{sandbox}");
+        assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&worker, running(sandbox)))), "ran", "{sandbox}: for a thread under it");
+        // Another project's Hive: asked, never run.
+        assert_eq!(outcome(&w.ok(World::agent(&other_hive), in_sandbox(&other_hive, running(sandbox)))), "asked", "{sandbox}");
+    }
+    // One no job kept, or kept on another provider than the job names.
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, running("sb-nobodys")))), "asked");
+    let lab = custom(&mut w, false);
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, JobSandbox { provider: Some(lab), ..running("sb-hive") }))), "asked");
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, JobSandbox { provider: Some(on.clone()), ..running("sb-hive") }))), "ran");
+    // Destroyed: never again. Its owner is told it is gone, never asked;
+    // another project's Hive is told nothing of it, and asked as before.
+    let hives = w.store.kept_sandbox_jobs("sb-hive").unwrap().remove(0).id;
+    w.hub(said(&hives, JobState::Done, None, None, true)).unwrap();
+    assert_eq!(tried_why(&mut w, &hive, running("sb-hive")), "refused: the sandbox `sb-hive` was already destroyed: run the job in a new sandbox");
+    assert_eq!(outcome(&w.ok(World::agent(&other_hive), in_sandbox(&other_hive, running("sb-hive")))), "asked");
+    assert_eq!(w.store.kept_sandbox_jobs("sb-hive").unwrap().len(), 1, "it is still found, destroyed");
+    assert!(w.store.kept_sandbox_jobs("sb-nobodys").unwrap().is_empty());
+}
+
+/// How a thread's job start came out, refusals too: `ran`, `asked` or
+/// `refused`.
+fn tried(w: &mut World, by: &ThreadId, sandbox: JobSandbox) -> &'static str {
+    let n = w.store.all::<Job>().unwrap().len() + w.store.all::<Ask>().unwrap().len();
+    match w.store.apply(&Envelope::new(format!("try-{n}-{sandbox:?}"), World::agent(by), in_sandbox(by, sandbox)), w.now) {
+        Ok(applied) => outcome(&applied),
+        Err(Rejected::Invalid { .. }) => "refused",
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// P1-1: files a job brings back are written on the thread's machine, so
+/// they land unasked only where the thread may write (as a save of a file
+/// is held): its own folder in Pill's state, or the folder the member gave
+/// it to work in, and folders inside. Anywhere else it only names or may
+/// read is asked; where nothing is ever written, for anyone, is refused.
+#[test]
+fn a_pull_lands_unasked_only_where_its_thread_may_write() {
+    let mut w = World::new();
+    boat(&mut w);
+    let create: ThreadCreate = serde_json::from_value(serde_json::json!({ "title": "Build", "folder": "/srv/work/app" })).unwrap();
+    let t = ThreadId::parse(&match w.ok(w.member(), Command::ThreadCreate(create)).output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    })
+    .unwrap();
+    let pull = |paths: &[&str], to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: paths.iter().map(|p| (*p).to_owned()).collect(), to: to.map(str::to_owned) }), ..JobSandbox::default() };
+    // Its folder, as given: unasked; so its own folder in Pill's state.
+    assert_eq!(tried(&mut w, &t, pull(&["target/release/app"], None)), "ran");
+    assert_eq!(tried(&mut w, &t, pull(&["dist"], Some("/srv/work/app/out"))), "ran");
+    assert_eq!(tried(&mut w, &t, pull(&["dist"], Some(&format!("~/.pill/node/threads/{t}/out")))), "ran");
+    // Folders it could send from, but never write: asked.
+    for to in ["/srv/work/other", "/srv/data", "~/.codex"] {
+        assert_eq!(tried(&mut w, &t, pull(&["config"], Some(to))), "asked", "{to}");
+    }
+    // Where a pull could run code on the machine: never unasked (asked, or
+    // refused outright where nothing is ever written).
+    for (to, path) in [("~/.config/git", "config"), ("~/.local/bin", "tool"), ("~/Library/LaunchAgents", "agent.plist"), ("/srv/work/app/.git/hooks", "pre-commit"), ("/opt/homebrew/bin", "tool"), ("~/.config/fish", "config.fish")] {
+        assert_ne!(tried(&mut w, &t, pull(&[path], Some(to))), "ran", "{to}/{path}");
+    }
+    // Where nothing is ever written, the member's yes or not: refused.
+    for (to, path) in [
+        ("~/Library/LaunchAgents", "agent.plist"),
+        ("/srv/work/app/.git/hooks", "pre-commit"),
+        ("/srv/work/app", ".git/hooks/pre-commit"),
+        ("/opt/homebrew/bin", "tool"),
+        ("~/.config/fish", "config.fish"),
+        ("/srv/work/app", ".zshrc"),
+    ] {
+        assert_eq!(tried(&mut w, &t, pull(&[path], Some(to))), "refused", "{to}/{path}");
+    }
+    // With no folder named, the folder it works in is held to the same.
+    assert_eq!(tried(&mut w, &t, pull(&[".git/hooks/pre-commit"], None)), "refused");
+    // Paths no sandbox could pull, or a folder never sent: refused.
+    for bad in [pull(&["../etc"], None), pull(&["/etc/passwd"], None), pull(&[], None), pull(&["a"], Some("~/.ssh")), pull(&["a"], Some("/Volumes/External"))] {
+        assert_eq!(tried(&mut w, &t, bad.clone()), "refused", "{bad:?}");
+    }
+}
+
+/// A thread a Hive started in a folder it was not given (one it names
+/// itself) writes nowhere unasked but its own folder in Pill's state.
+#[test]
+fn a_pull_of_a_thread_with_no_folder_given_lands_unasked_in_its_own_alone() {
+    let mut w = World::new();
+    boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let pull = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
+    // The Hive's discussion works in no folder: its own in Pill's state.
+    assert_eq!(tried(&mut w, &hive, pull(None)), "ran");
+    assert_eq!(tried(&mut w, &hive, pull(Some(&format!("~/.pill/node/threads/{hive}/out")))), "ran");
+    assert_eq!(tried(&mut w, &hive, pull(Some("/srv/work/out"))), "asked");
+}
+
+/// A thread given no folder (its task's paths read-only) brings files
+/// back unasked into its own folder in Pill's state itself, named under
+/// `~` or by the home's full name, `.` landing in it too, whatever folder
+/// it sends; never another thread's, nor `threads`, nor a secret, a
+/// shell's startup file or a hook inside its own.
+#[test]
+fn a_pull_lands_unasked_in_its_threads_own_folder_itself() {
+    let mut w = World::new();
+    boat(&mut w);
+    let create: ThreadCreate = serde_json::from_value(serde_json::json!({ "title": "Stills", "paths": ["/srv/data"] })).unwrap();
+    let t = ThreadId::parse(&match w.ok(w.member(), Command::ThreadCreate(create)).output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    })
+    .unwrap();
+    let other = w.thread(None, "Other");
+    let job = |folder: Option<&str>, paths: &[&str], to: Option<&str>| JobSandbox { folder: folder.map(str::to_owned), pull: Some(JobPull { paths: paths.iter().map(|p| (*p).to_owned()).collect(), to: to.map(str::to_owned) }), ..JobSandbox::default() };
+    let roots = [format!("/Users/ardud/.pill/node/threads/{t}"), format!("~/.pill/node/threads/{t}")];
+    for root in &roots {
+        for paths in [&["stills"][..], &["."][..], &["./"][..]] {
+            assert_eq!(tried(&mut w, &t, job(Some("/srv/data/app"), paths, Some(root.as_str()))), "ran", "{root} {paths:?}");
+            assert_eq!(tried(&mut w, &t, job(None, paths, Some(root.as_str()))), "ran", "{root} {paths:?}");
+        }
+        // The folder sent is its own folder itself: the pull lands there.
+        assert_eq!(tried(&mut w, &t, job(Some(root.as_str()), &["."], None)), "ran", "{root}");
+        // A secret, a shell's startup file or a hook inside it: refused.
+        for path in [".ssh/id_ed25519", ".bashrc", ".git/hooks/pre-commit", ".z\u{17F}hrc"] {
+            assert_eq!(tried(&mut w, &t, job(Some("/srv/data/app"), &[path], Some(root.as_str()))), "refused", "{root} {path}");
+        }
+    }
+    // Another thread's own folder, or `threads`: refused.
+    for to in [format!("~/.pill/node/threads/{other}"), format!("/Users/ardud/.pill/node/threads/{other}/out"), "~/.pill/node/threads".into(), "~/.pill/node".into()] {
+        assert_eq!(tried(&mut w, &t, job(Some("/srv/data/app"), &["."], Some(to.as_str()))), "refused", "{to}");
+    }
+    assert_eq!(tried(&mut w, &t, job(Some(format!("~/.pill/node/threads/{other}").as_str()), &["."], None)), "refused");
+    // A folder only shaped like a node's, its own id in it: asked, as any
+    // folder that is not its own.
+    for lead in ["/Users/victim/.codex", "/Users/ana/Documents", "/srv/pill-hub-data/uploads"] {
+        let to = format!("{lead}/local-node/data/threads/{t}");
+        assert_eq!(tried(&mut w, &t, job(Some("/srv/data/app"), &["stills"], Some(to.as_str()))), "asked", "{to}");
+    }
+}
+
+/// The member is asked of a job's warm base, what it brings back and for
+/// how long it keeps its sandbox, in words.
+#[test]
+fn a_jobs_ask_says_its_warm_base_what_it_brings_back_and_how_long_it_keeps_its_sandbox() {
+    let mut w = World::new();
+    boat(&mut w);
+    // Asked, though kept for a bounded time: its approvals ask first.
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let t = w.thread(None, "Build");
+    let asked = JobSandbox { from: Some("rust-warm".into()), ttl_s: Some(5_400), keep: true, timeout_s: Some(90), folder: Some("/srv/app".into()), pull: Some(JobPull { paths: vec!["target/release/app".into(), "reports".into()], to: None }), ..JobSandbox::default() };
+    let applied = w.ok(World::agent(&t), in_sandbox(&t, asked));
+    let ask = match &applied.output {
+        Output::Raised { ask } => (**ask).clone(),
+        other => panic!("{other:?}"),
+    };
+    let after = match &ask.parts[0].spec {
+        PartSpec::Change { after, .. } => after.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        after,
+        "cargo test --locked\nRuns in a new boat.dev sandbox\nStarts from the warm base rust-warm\nSends /srv/app\nBrings back to /srv/app: \"target/release/app\", \"reports\"\nKeeps the sandbox afterwards, for up to 90 minutes from when it is made\nStops after 2 minutes"
+    );
+}
+
+/// A job the member starts for `thread` that keeps a sandbox, which the
+/// hub then says it made on `provider` as `sandbox`, and ends `state`
+/// (a failure with exit code 1).
+fn kept_on(w: &mut World, thread: &ThreadId, provider: &SandboxProviderId, sandbox: &str, state: JobState) -> JobId {
+    let id = job_of(&w.ok(w.member(), in_sandbox(thread, kept_for(7_200))));
+    w.hub(said(&id, JobState::Running, Some(provider), None, false)).unwrap();
+    w.hub(said(&id, JobState::Running, None, Some(sandbox), false)).unwrap();
+    let mut end = said(&id, state, None, None, false);
+    if let Command::HubJobState(set) = &mut end {
+        set.exit_code = Some(if state == JobState::Failed { 1 } else { 0 });
+    }
+    w.hub(end).unwrap();
+    assert!(job(w, &id).keeps_sandbox(provider, sandbox));
+    id
+}
+
+/// The job `by` starts for `thread`, which must run unasked: its row.
+fn ran_job(w: &mut World, by: &ThreadId, thread: &ThreadId, sandbox: JobSandbox) -> Job {
+    let applied = w.ok(World::agent(by), in_sandbox(thread, sandbox));
+    assert_eq!(outcome(&applied), "ran");
+    job(w, &job_of(&applied))
+}
+
+/// The ask a thread's job start raised.
+fn raised_ask(applied: &Applied) -> Ask {
+    match &applied.output {
+        Output::Raised { ask } => (**ask).clone(),
+        other => panic!("not asked: {other:?}"),
+    }
+}
+
+/// What the member is asked of an ask's job, under its command.
+fn asked_words(ask: &Ask) -> String {
+    match &ask.parts[0].spec {
+        PartSpec::Change { after, .. } => after.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The job kept in an ask's change.
+fn asked_job(ask: &Ask) -> JobStart {
+    match &ask.parts[0].spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+            Command::JobStart(job) => job.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The member's yes to an ask's job, then the hub's start of it as him.
+fn member_approves(w: &mut World, ask: &Ask) -> Job {
+    let member = w.member();
+    w.ok(
+        member.clone(),
+        Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }),
+    );
+    let envelope = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), member, Command::JobStart(asked_job(ask)));
+    let applied = w.store.apply(&envelope, w.now).unwrap();
+    job(w, &job_of(&applied))
+}
+
+/// A sandbox kept on a secondary heavy-job provider (an overflow) is run in
+/// again unasked by its owner, the thread or its project's Hive, naming no
+/// provider, though its job failed; the job is pinned to that provider.
+#[test]
+fn a_sandbox_kept_on_an_overflow_provider_is_run_in_again_unasked_and_pinned_there() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let kept = kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Failed);
+    assert_eq!((job(&w, &kept).state, job(&w, &kept).exit_code), (JobState::Failed, Some(1)));
+    for by in [&worker, &hive] {
+        let row = ran_job(&mut w, by, &worker, running("sb-overflow"));
+        assert_eq!(row.sandbox.as_ref().and_then(|s| s.provider.clone()), Some(lab.clone()), "{by}");
+    }
+    let own = ran_job(&mut w, &hive, &hive, running("sb-overflow"));
+    assert_eq!(own.sandbox.and_then(|s| s.provider), Some(lab));
+}
+
+/// A sandbox kept on a provider that takes no heavy jobs, listed first or
+/// not, is found there all the same and the job pinned to it.
+#[test]
+fn a_sandbox_kept_on_a_provider_for_no_heavy_jobs_is_found_and_pinned_there() {
+    for lab_first in [true, false] {
+        let mut w = World::new();
+        let lab = if lab_first {
+            let lab = custom(&mut w, false);
+            boat(&mut w);
+            lab
+        } else {
+            boat(&mut w);
+            custom(&mut w, false)
+        };
+        let (_, _, worker) = project(&mut w, "Web");
+        kept_on(&mut w, &worker, &lab, "sb-light", JobState::Done);
+        let row = ran_job(&mut w, &worker, &worker, running("sb-light"));
+        assert_eq!(row.sandbox.and_then(|s| s.provider), Some(lab), "lab first: {lab_first}");
+    }
+}
+
+/// One sandbox id the caller keeps on two providers is refused with no
+/// provider named; naming one runs it there unasked.
+#[test]
+fn a_sandbox_kept_on_two_providers_must_name_its_provider() {
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    kept_on(&mut w, &worker, &boat_id, "sb-dup", JobState::Done);
+    kept_on(&mut w, &worker, &lab, "sb-dup", JobState::Done);
+    for by in [&worker, &hive] {
+        let refused = w.send(World::agent(by), in_sandbox(&worker, running("sb-dup")));
+        match refused {
+            Err(Rejected::Conflict { reason, .. }) => assert!(reason.contains("kept on 2 providers"), "{reason}"),
+            other => panic!("{by}: {other:?}"),
+        }
+    }
+    let row = ran_job(&mut w, &worker, &worker, JobSandbox { provider: Some(lab.clone()), ..running("sb-dup") });
+    assert_eq!(row.sandbox.and_then(|s| s.provider), Some(lab));
+}
+
+/// Another project's sandbox is never resolved for a caller: its job is
+/// asked and its ask names no provider of theirs. Ids that collide across
+/// projects resolve to the caller's own; a wrong provider named, or one
+/// destroyed, is asked.
+#[test]
+fn a_kept_sandbox_resolves_within_its_owners_compartment_alone() {
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive_a, worker_a) = project(&mut w, "Web");
+    let (_, hive_b, worker_b) = project(&mut w, "Ops");
+    kept_on(&mut w, &worker_a, &lab, "sb-overflow", JobState::Done);
+    for by in [&worker_b, &hive_b] {
+        let applied = w.ok(World::agent(by), in_sandbox(by, running("sb-overflow")));
+        let words = asked_words(&raised_ask(&applied));
+        assert!(words.contains("Runs in the boat.dev sandbox sb-overflow, already running") && !words.contains("Lab"), "{by}: {words}");
+    }
+    // The same id kept by each project, on another provider each.
+    kept_on(&mut w, &worker_a, &boat_id, "sb-same", JobState::Done);
+    kept_on(&mut w, &worker_b, &lab, "sb-same", JobState::Done);
+    let a = ran_job(&mut w, &worker_a, &worker_a, running("sb-same"));
+    assert_eq!(a.sandbox.and_then(|s| s.provider), Some(boat_id.clone()));
+    let b = ran_job(&mut w, &hive_b, &worker_b, running("sb-same"));
+    assert_eq!(b.sandbox.and_then(|s| s.provider), Some(lab.clone()));
+    // Named on the wrong provider: asked.
+    assert_eq!(outcome(&w.ok(World::agent(&worker_a), in_sandbox(&worker_a, JobSandbox { provider: Some(boat_id), ..running("sb-overflow") }))), "asked");
+    assert_eq!(outcome(&w.ok(World::agent(&hive_a), in_sandbox(&worker_a, running("sb-overflow")))), "ran");
+    // Destroyed: its owner is refused, saying so, never asked; another
+    // project's thread is asked, never pinned, and told nothing of it.
+    let kept = w.store.kept_sandbox_jobs("sb-overflow").unwrap().remove(0).id;
+    w.hub(said(&kept, JobState::Done, None, None, true)).unwrap();
+    let why = tried_why(&mut w, &worker_a, running("sb-overflow"));
+    assert!(why.starts_with("refused:") && why.contains("already destroyed"), "{why}");
+    let applied = w.ok(World::agent(&worker_b), in_sandbox(&worker_b, running("sb-overflow")));
+    let ask = raised_ask(&applied);
+    assert!(!asked_words(&ask).contains("Lab") && !asked_words(&ask).contains("destroyed"));
+    assert_eq!(member_approves(&mut w, &ask).sandbox.and_then(|s| s.provider), None, "the yes to it is never pinned");
+}
+
+/// #39173: a sandbox its owner's job kept and Pill saw destroyed (by a hub
+/// restart, its time to live, or a member) is refused to that owner (the
+/// thread, or its project's Hive) and to the member saying it is gone,
+/// rather than raised as an ask for a sandbox no one can run in. Another
+/// project's thread learns nothing of it, refused or asked alike as for any
+/// sandbox no job of its kept: no existence oracle across projects. A
+/// provider named that it was never kept on is no refusal either.
+#[test]
+fn a_destroyed_kept_sandbox_is_refused_to_its_owner_and_never_told_to_another_project() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (_, stranger_hive, stranger) = project(&mut w, "Ops");
+    let keeper = keeps(&mut w, &hive, &worker, &on, "sb-gone");
+    let lab = custom(&mut w, true);
+    assert_eq!(tried_why(&mut w, &worker, running("sb-gone")), "ran", "the premise: kept live, run in unasked");
+    w.hub(said(&keeper, JobState::Done, None, None, true)).unwrap();
+    let gone = "refused: the sandbox `sb-gone` was already destroyed: run the job in a new sandbox";
+    for by in [&worker, &hive] {
+        assert_eq!(tried_why(&mut w, by, running("sb-gone")), gone, "{by}");
+        assert_eq!(tried_why(&mut w, by, JobSandbox { provider: Some(on.clone()), ..running("sb-gone") }), gone, "{by}: named on its provider");
+        assert_eq!(tried_why(&mut w, by, JobSandbox { provider: Some(lab.clone()), ..running("sb-gone") }), "asked", "{by}: never kept on that provider");
+    }
+    // The member's own word sees every keeper.
+    let n = w.store.all::<Job>().unwrap().len();
+    match w.store.apply(&Envelope::new(format!("member-{n}"), w.member(), in_sandbox(&worker, running("sb-gone"))), w.now) {
+        Err(Rejected::Conflict { reason }) => assert!(reason.contains("already destroyed"), "{reason}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    // Another project's threads: as for any sandbox none of theirs kept.
+    let nobodys = (tried_why(&mut w, &stranger, running("sb-nobodys")), tried_why(&mut w, &stranger_hive, running("sb-nobodys")));
+    assert_eq!((tried_why(&mut w, &stranger, running("sb-gone")), tried_why(&mut w, &stranger_hive, running("sb-gone"))), nobodys);
+    assert_eq!(nobodys, ("asked".to_owned(), "asked".to_owned()));
+    // No job was made for any refusal.
+    assert_eq!(w.store.all::<Job>().unwrap().iter().filter(|j| j.sandbox.as_ref().and_then(|s| s.sandbox.as_deref()) == Some("sb-gone") && j.thread == worker).count(), 1, "only the run before it was destroyed");
+}
+
+/// A kept sandbox the hub is destroying (`hub.sandbox_destroying`, marked
+/// before its provider is asked) refuses a job in it to its owner (the
+/// thread, or its project's Hive) and to the member, saying so. Another
+/// project's thread learns nothing of it: its job is asked, as for any
+/// sandbox no job of its kept (no existence oracle across projects). The
+/// member's yes to such an ask weighs every keeper, so it is refused while
+/// the mark holds, and runs once the mark is cleared.
+#[test]
+fn a_kept_sandbox_being_destroyed_is_refused_to_its_owner_and_never_told_to_another_project() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (_, stranger_hive, stranger) = project(&mut w, "Ops");
+    let keeper = keeps(&mut w, &hive, &worker, &on, "sb-going");
+    let theirs = raised_ask(&w.ok(World::agent(&stranger), in_sandbox(&stranger, running("sb-going"))));
+    let mark = |destroying: bool| Command::HubSandboxDestroying(SandboxDestroying { job: keeper.clone(), destroying });
+    assert_eq!(w.hub(mark(true)).unwrap().output, Output::Done);
+    let marked = "refused: the sandbox `sb-going` is being destroyed (`sandbox_destroy`): run the job in a new sandbox";
+    for by in [&worker, &hive] {
+        assert_eq!(tried_why(&mut w, by, running("sb-going")), marked, "{by}");
+        assert_eq!(tried_why(&mut w, by, JobSandbox { provider: Some(on.clone()), ..running("sb-going") }), marked, "{by}: named on its provider");
+    }
+    // The member's own word sees every keeper.
+    let n = w.store.all::<Job>().unwrap().len();
+    match w.store.apply(&Envelope::new(format!("member-{n}"), w.member(), in_sandbox(&worker, running("sb-going"))), w.now) {
+        Err(Rejected::Conflict { reason }) => assert!(reason.contains("is being destroyed"), "{reason}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    // Another project's threads: as for any sandbox none of theirs kept.
+    let nobodys = (tried_why(&mut w, &stranger, running("sb-nobodys")), tried_why(&mut w, &stranger_hive, running("sb-nobodys")));
+    assert_eq!((tried_why(&mut w, &stranger, running("sb-going")), tried_why(&mut w, &stranger_hive, running("sb-going"))), nobodys);
+    assert_eq!(nobodys, ("asked".to_owned(), "asked".to_owned()));
+    // The member's yes to that ask: refused while the mark holds.
+    let member = w.member();
+    w.ok(
+        member.clone(),
+        Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: theirs.id.clone(), part: theirs.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }),
+    );
+    let yes = Envelope::new(format!("setting-approved:{}:{}", theirs.id, theirs.parts[0].id), member, Command::JobStart(asked_job(&theirs)));
+    match w.store.apply(&yes, w.now) {
+        Err(Rejected::Conflict { reason }) => assert!(reason.contains("`sb-going` is being destroyed"), "{reason}"),
+        other => panic!("a yes is never run in a sandbox being destroyed: {other:?}"),
+    }
+    // Cleared (its provider refused): its owner runs in it again.
+    assert_eq!(w.hub(mark(false)).unwrap().output, Output::Done);
+    assert_eq!(tried_why(&mut w, &worker, running("sb-going")), "ran");
+}
+
+/// An owner's ask of a job in its kept sandbox names the provider it is
+/// kept on, and the member's yes runs it there; the member's own job
+/// naming it is pinned there too. Another project's ask, said yes to, runs
+/// where its ask said, never resolved to a provider it was not shown.
+#[test]
+fn an_ask_of_a_kept_sandbox_names_its_provider_and_the_yes_runs_it_there() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, _, worker) = project(&mut w, "Web");
+    let (_, _, stranger) = project(&mut w, "Ops");
+    kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Done);
+    let pulled = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running("sb-overflow") };
+    let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, pulled.clone())));
+    let words = asked_words(&ask);
+    assert!(words.contains("Runs in the Lab sandbox sb-overflow, already running"), "{words}");
+    assert_eq!(asked_job(&ask).sandbox.and_then(|s| s.provider), None, "the ask keeps the job as asked");
+    let row = member_approves(&mut w, &ask);
+    assert_eq!(row.sandbox.and_then(|s| s.provider), Some(lab.clone()), "the yes runs it where the ask said");
+    // Another project's thread, said yes to: as its ask said.
+    let theirs = raised_ask(&w.ok(World::agent(&stranger), in_sandbox(&stranger, pulled)));
+    assert!(!asked_words(&theirs).contains("Lab"));
+    assert_eq!(member_approves(&mut w, &theirs).sandbox.and_then(|s| s.provider), None);
+    // The member's own job: pinned where it is kept.
+    let applied = w.ok(w.member(), in_sandbox(&worker, running("sb-overflow")));
+    let mine = job(&w, &job_of(&applied));
+    assert_eq!(mine.sandbox.and_then(|s| s.provider), Some(lab));
+}
+
+/// The asker's kept sandbox destroyed between its ask and the member's
+/// yes: the yes runs unpinned (fail closed), never on the provider it was
+/// kept on.
+#[test]
+fn a_yes_after_the_askers_kept_sandbox_is_destroyed_runs_unpinned() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, _, worker) = project(&mut w, "Web");
+    let kept = kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Done);
+    let pulled = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running("sb-overflow") };
+    let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, pulled)));
+    assert!(asked_words(&ask).contains("Runs in the Lab sandbox sb-overflow"), "the premise: asked there");
+    w.hub(said(&kept, JobState::Done, None, None, true)).unwrap();
+    assert_eq!(member_approves(&mut w, &ask).sandbox.and_then(|s| s.provider), None);
+}
+
+/// The member's own message, taken by a turn of `thread`: what it does
+/// next acts on his direct word (`Ctx::directed`).
+fn his_turn(w: &mut World, thread: &ThreadId) {
+    let member = w.member();
+    w.ok(member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Pull the build back".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    assert_eq!(row.state, ThreadState::Running, "the turn runs");
+    if let Some(head) = row.queued.first().map(|m| m.id.clone()) {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head })).unwrap();
+    }
+}
+
+/// A thread on the member's direct word, whose job would be asked else (it
+/// brings files back where it may not write), starts it at once as him:
+/// resolved as that thread, its own kept sandbox pinned to the provider it
+/// is on; another compartment's never seen, so one id both keep resolves
+/// to its own, and one only another keeps is asked, naming no provider of
+/// theirs.
+#[test]
+fn a_job_on_the_members_direct_word_resolves_as_the_thread_it_acts_for() {
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, _, worker_a) = project(&mut w, "Web");
+    let (_, _, worker_b) = project(&mut w, "Ops");
+    kept_on(&mut w, &worker_a, &lab, "sb-overflow", JobState::Done);
+    kept_on(&mut w, &worker_a, &lab, "sb-same", JobState::Done);
+    kept_on(&mut w, &worker_b, &boat_id, "sb-same", JobState::Done);
+    let pulled = |id: &str| JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running(id) };
+    his_turn(&mut w, &worker_a);
+    his_turn(&mut w, &worker_b);
+    let own = ran_job(&mut w, &worker_a, &worker_a, pulled("sb-overflow"));
+    assert!(own.directed_by.is_some(), "the premise: on his direct word");
+    assert_eq!(own.sandbox.and_then(|s| s.provider), Some(lab.clone()));
+    // An id both keep: each its own, never ambiguous as the member's own
+    // word would find it.
+    let a = ran_job(&mut w, &worker_a, &worker_a, pulled("sb-same"));
+    assert_eq!(a.sandbox.and_then(|s| s.provider), Some(lab));
+    let b = ran_job(&mut w, &worker_b, &worker_b, pulled("sb-same"));
+    assert!(b.directed_by.is_some());
+    assert_eq!(b.sandbox.and_then(|s| s.provider), Some(boat_id));
+    // Another compartment's alone: asked, naming no provider of theirs.
+    let ask = raised_ask(&w.ok(World::agent(&worker_b), in_sandbox(&worker_b, pulled("sb-overflow"))));
+    assert!(!asked_words(&ask).contains("Lab"), "{}", asked_words(&ask));
+}
+
+/// How a thread's job start came out, a refusal's words too: `ran`,
+/// `asked`, or `refused: <why>`.
+fn tried_why(w: &mut World, by: &ThreadId, sandbox: JobSandbox) -> String {
+    let n = w.store.all::<Job>().unwrap().len() + w.store.all::<Ask>().unwrap().len();
+    match w.store.apply(&Envelope::new(format!("try-why-{n}-{by}-{sandbox:?}"), World::agent(by), in_sandbox(by, sandbox)), w.now) {
+        Ok(applied) => outcome(&applied).to_owned(),
+        Err(Rejected::Invalid { reason } | Rejected::Conflict { reason }) => format!("refused: {reason}"),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// TEAR-W12-FU1 (P2-1, pinned by `sandbox-kept`'s strict token): a sandbox
+/// a job kept for a bounded time is its provider's to end when that time
+/// runs out, whatever the record was told, so once it has, no job of its
+/// owner's runs in it unasked, nor at all: it is refused, saying so. It is
+/// still found (to destroy, harmlessly), and still reads kept, not
+/// destroyed.
+#[test]
+fn a_kept_sandbox_past_its_time_to_live_is_neither_owned_nor_run_in() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let keeper = keeps(&mut w, &hive, &hive, &on, "sb-ttl");
+    // Kept for 7200 s from its start: the provider ends it then.
+    let expires = job(&w, &keeper).started.unwrap() + 7_200_000;
+    assert_eq!(tried_why(&mut w, &hive, running("sb-ttl")), "ran", "within its time to live");
+    w.now = expires;
+    assert!(job(&w, &keeper).keeps_sandbox(&on, "sb-ttl"), "the record was told nothing");
+    let why = tried_why(&mut w, &hive, running("sb-ttl"));
+    assert!(why.starts_with("refused:") && why.contains("time to live") && why.contains("ended it"), "{why}");
+    let why = tried_why(&mut w, &hive, JobSandbox { provider: Some(on.clone()), ..running("sb-ttl") });
+    assert!(why.starts_with("refused:"), "named on its provider too: {why}");
+    assert_eq!(w.store.kept_sandbox_jobs("sb-ttl").unwrap().len(), 1, "still found, to destroy");
+    assert!(!job(&w, &keeper).sandbox_destroyed);
+}
+
+/// TEAR-W12-FU1 (`reuse-outlived-ttl`, #32658): a job in a sandbox a job
+/// kept for a bounded time needs its time out, and the time to bring files
+/// back, within what is left of that time to live: else it is refused
+/// (never run to be cut short by the provider, its work lost), saying what
+/// is left and what to do. One that fits runs unasked as before.
+#[test]
+fn a_job_in_a_kept_sandbox_never_outlives_its_time_to_live() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let keeper = keeps(&mut w, &hive, &hive, &on, "sb-left");
+    let started = job(&w, &keeper).started.unwrap();
+    // 3200 s left: the default hour does not fit.
+    w.now = started + 4_000_000;
+    let why = tried_why(&mut w, &hive, running("sb-left"));
+    assert!(why.starts_with("refused:") && why.contains("3200s") && why.contains("3600s") && why.contains("timeout_s"), "{why}");
+    // Half an hour fits; with files to bring back (900 s more) it still does.
+    assert_eq!(tried_why(&mut w, &hive, JobSandbox { timeout_s: Some(1_800), ..running("sb-left") }), "ran");
+    let pull = Some(JobPull { paths: vec!["out".into()], to: None });
+    assert_eq!(tried_why(&mut w, &hive, JobSandbox { timeout_s: Some(1_800), pull: pull.clone(), ..running("sb-left") }), "ran");
+    // 2400 s and the pull's 900 s: past what is left.
+    let why = tried_why(&mut w, &hive, JobSandbox { timeout_s: Some(2_400), pull, ..running("sb-left") });
+    assert!(why.starts_with("refused:") && why.contains("bring files back"), "{why}");
+}
+
+/// TEAR-W12-FU1 (Review 1 P2-1a): the time left of a kept sandbox is its
+/// owner's business alone. A thread of another project naming it, short of
+/// time or past it, is never refused for it (nothing of the sandbox, nor of
+/// its time, is told to it): its job is asked of the member, as before.
+#[test]
+fn a_kept_sandboxs_time_left_is_never_told_to_another_projects_thread() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let (_, stranger, _) = project(&mut w, "Ops");
+    let keeper = keeps(&mut w, &hive, &hive, &on, "sb-wall");
+    let expires = job(&w, &keeper).started.unwrap() + 7_200_000;
+    // 1000 s left: short of the default hour.
+    w.now = expires - 1_000_000;
+    assert!(tried_why(&mut w, &hive, running("sb-wall")).starts_with("refused:"), "its owner is told");
+    assert_eq!(tried_why(&mut w, &stranger, running("sb-wall")), "asked");
+    assert_eq!(tried_why(&mut w, &stranger, JobSandbox { provider: Some(on.clone()), ..running("sb-wall") }), "asked");
+    // Past it: the same.
+    w.now = expires;
+    assert!(tried_why(&mut w, &hive, running("sb-wall")).contains("ended it"));
+    assert_eq!(tried_why(&mut w, &stranger, running("sb-wall")), "asked");
+}
+
+/// TEAR-W12-FU1 (Review 1 P2-1b): one sandbox name kept on two providers is
+/// two sandboxes: a job is held to the time left of the one on the provider
+/// it runs on (named, or resolved), never another's.
+#[test]
+fn only_the_kept_sandbox_on_the_provider_a_job_runs_on_bounds_it() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let short = keeps(&mut w, &hive, &hive, &on, "sb-two");
+    // Lab added once that keeper ran on boat.dev alone (a keeper that may
+    // fail over to a provider setting no time to live is asked).
+    let lab = custom(&mut w, true);
+    // The same name kept on Lab for eight hours, by the member for the
+    // same thread.
+    let long = job_of(&w.ok(w.member(), in_sandbox(&hive, JobSandbox { provider: Some(lab.clone()), ..kept_for(28_800) })));
+    w.hub(said(&long, JobState::Running, Some(&lab), Some("sb-two"), false)).unwrap();
+    assert!(job(&w, &long).keeps_sandbox(&lab, "sb-two"));
+    // 1000 s left on boat.dev: the default hour does not fit there, and
+    // fits on Lab, whatever the other keeper has left.
+    let expires = job(&w, &short).started.unwrap() + 7_200_000;
+    w.now = expires - 1_000_000;
+    let why = tried_why(&mut w, &hive, JobSandbox { provider: Some(on.clone()), ..running("sb-two") });
+    assert!(why.starts_with("refused:") && why.contains("1000s"), "{why}");
+    let why = tried_why(&mut w, &hive, JobSandbox { provider: Some(lab.clone()), ..running("sb-two") });
+    assert!(!why.starts_with("refused:"), "hours left on Lab: {why}");
+    // Past it on boat.dev: named with no provider, it resolves to Lab
+    // alone, and runs there.
+    w.now = expires;
+    assert!(tried_why(&mut w, &hive, JobSandbox { provider: Some(on.clone()), ..running("sb-two") }).contains("ended it"));
+    assert_eq!(tried_why(&mut w, &hive, running("sb-two")), "ran");
+}
+
+/// TEAR-W12-FU1 (Review 1 m2): in a kept sandbox's last second its time is
+/// said to be less than a second, never ended; once it has run out, ended.
+#[test]
+fn a_kept_sandboxs_last_second_is_said_as_such() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let keeper = keeps(&mut w, &hive, &hive, &on, "sb-last");
+    let expires = job(&w, &keeper).started.unwrap() + 7_200_000;
+    w.now = expires - 500;
+    let kept = job(&w, &keeper);
+    assert!(!kept.sandbox_lapsed(w.now) && kept.sandbox_remaining_ms(w.now) == Some(500) && kept.sandbox_remaining_ttl_s(w.now) == Some(0));
+    let why = tried_why(&mut w, &hive, JobSandbox { timeout_s: Some(1), ..running("sb-last") });
+    assert!(why.contains("less than 1s of its time to live left") && !why.contains("ended it"), "{why}");
+    w.now = expires;
+    assert!(job(&w, &keeper).sandbox_lapsed(w.now));
+    let why = tried_why(&mut w, &hive, JobSandbox { timeout_s: Some(1), ..running("sb-last") });
+    assert!(why.contains("ended it"), "{why}");
+}
+
+/// M10 (`itm_01MA78R1YXJGKCX5Q0598CSM15`): who owns a kept sandbox, and
+/// which provider it is on, is read from the job that kept it alone, so
+/// the record never lets go of that job while the sandbox is still there
+/// (`job::RETIRED`), however many newer jobs its thread runs past the
+/// newest it keeps (`JOBS_RETAINED`): its owner and its project's Hive
+/// still run in it unasked, pinned to its provider. Once its time to live
+/// ran out, or it is destroyed, it goes as any ended job does.
+#[test]
+fn a_kept_sandboxs_job_is_never_let_go_of_while_the_sandbox_is_there() {
+    let mut w = World::new();
+    boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let ttl_keeper = kept_on(&mut w, &worker, &lab, "sb-long", JobState::Done);
+    w.pass(1);
+    let destroyed_keeper = kept_on(&mut w, &worker, &lab, "sb-gone", JobState::Done);
+    w.pass(1);
+    let done = |w: &mut World| {
+        let id = job_of(&w.ok(w.member(), in_sandbox(&worker, JobSandbox::default())));
+        w.hub(said(&id, JobState::Running, Some(&lab), None, false)).unwrap();
+        w.hub(said(&id, JobState::Done, None, None, false)).unwrap();
+        id
+    };
+    let plain = done(&mut w);
+    w.hub(said(&destroyed_keeper, JobState::Done, None, None, true)).unwrap();
+    // The thread runs well past the newest the record keeps of it: the
+    // oldest eight are past it, and all but the one keeping its sandbox go.
+    for _ in 0..(pill_record::JOBS_RETAINED + 5) {
+        w.pass(1);
+        done(&mut w);
+    }
+    let (retired, _) = w.store.retire_jobs_and_runs(w.now, 1_000).unwrap();
+    assert_eq!(retired, 7, "the oldest ended jobs go");
+    assert!(w.store.find::<Job>(plain.as_str()).unwrap().is_none(), "a job that keeps nothing goes");
+    assert!(w.store.find::<Job>(destroyed_keeper.as_str()).unwrap().is_none(), "one whose sandbox is destroyed goes");
+    assert!(job(&w, &ttl_keeper).keeps_sandbox(&lab, "sb-long"), "the one still keeping its sandbox stays");
+    assert_eq!(w.store.kept_sandbox_jobs("sb-long").unwrap().len(), 1);
+    for by in [&worker, &hive] {
+        let row = ran_job(&mut w, by, &worker, running("sb-long"));
+        assert_eq!(row.sandbox.and_then(|s| s.provider), Some(lab.clone()), "{by}: still owned, pinned where it is kept");
+    }
+    // Nothing more goes until its time to live runs out; then it does.
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 2, "only the two jobs just run push older ones out");
+    assert!(w.store.find::<Job>(ttl_keeper.as_str()).unwrap().is_some());
+    w.now = job(&w, &ttl_keeper).started.unwrap() + 7_200_000 - 1;
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 0, "its last millisecond: still there");
+    w.now += 1;
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 1, "its time to live ran out");
+    assert!(w.store.find::<Job>(ttl_keeper.as_str()).unwrap().is_none());
+    assert!(w.store.kept_sandbox_jobs("sb-long").unwrap().is_empty());
+}
+
+/// N3 (#42033): a sandbox kept with no time to live (`ttl_s: None`, the
+/// member's own keep) never runs out, so the job that kept it stays
+/// however many newer jobs its thread runs past the newest the record
+/// keeps (`JOBS_RETAINED`) and however long after, until the hub says the
+/// sandbox is destroyed; then it goes as any ended job does.
+#[test]
+fn a_sandbox_kept_with_no_time_to_live_keeps_its_job_until_destroyed() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (_, _, worker) = project(&mut w, "Web");
+    let keeper = job_of(&w.ok(w.member(), in_sandbox(&worker, JobSandbox { keep: true, ttl_s: None, ..JobSandbox::default() })));
+    w.hub(said(&keeper, JobState::Running, Some(&on), None, false)).unwrap();
+    w.hub(said(&keeper, JobState::Running, None, Some("sb-forever"), false)).unwrap();
+    w.hub(said(&keeper, JobState::Done, None, None, false)).unwrap();
+    assert!(job(&w, &keeper).sandbox.as_ref().is_some_and(|s| s.keep && s.ttl_s.is_none()), "the premise");
+    assert!(job(&w, &keeper).keeps_sandbox(&on, "sb-forever"));
+    for _ in 0..(pill_record::JOBS_RETAINED + 3) {
+        w.pass(1);
+        let id = job_of(&w.ok(w.member(), in_sandbox(&worker, JobSandbox::default())));
+        w.hub(said(&id, JobState::Running, Some(&on), None, false)).unwrap();
+        w.hub(said(&id, JobState::Done, None, None, false)).unwrap();
+    }
+    // A month on: no time to live to run out.
+    w.pass(30 * 24 * 3_600_000);
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 3, "only the oldest plain jobs go");
+    assert!(job(&w, &keeper).keeps_sandbox(&on, "sb-forever"), "still kept past JOBS_RETAINED");
+    assert_eq!(w.store.kept_sandbox_jobs("sb-forever").unwrap().len(), 1);
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 0, "nothing more goes while it is there");
+    // Destroyed: it goes.
+    w.hub(said(&keeper, JobState::Done, None, None, true)).unwrap();
+    assert!(job(&w, &keeper).sandbox_destroyed);
+    assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 1, "once destroyed, it goes");
+    assert!(w.store.find::<Job>(keeper.as_str()).unwrap().is_none());
+    assert!(w.store.kept_sandbox_jobs("sb-forever").unwrap().is_empty());
+}

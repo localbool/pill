@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.taste-skill/
+/qa-out/
+/test/pdfe-shots/
+/test/pdfe-results.txt
+/test/out/
+/test-artifacts/
+/test/shots-out/
+dist-secrets/
+/shots/
+/.qa-shots/

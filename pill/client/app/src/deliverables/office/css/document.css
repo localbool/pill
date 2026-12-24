@@ -1,0 +1,227 @@
+/* The built-in document editor (DocumentEditor.tsx): its own scroller, so the tool row stays on top while the page
+   scrolls under it; the outline beside the page when there is room, behind a button when there is not. True white
+   paper (`.dlv-paper`), never inverted. */
+
+.dlv-office-docwrap{container-type:inline-size;display:flex;flex-direction:column;height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:var(--u-ground)}
+.dlv-office-docwrap[data-compact=true]{overflow:hidden}
+
+/* The contextual tool row: icons in groups (deliverables.css `.dlv-tool.is-icon`, `.dlv-tool-group`, `.dlv-tool-sep`),
+   a finger's size on a coarse pointer. It wraps rather than scroll sideways, so every tool is in reach at every width;
+   as icons it is one line beside a thread and two on a phone, where a paragraph's four alignments fold into one tool.
+   It keeps the height its lines take (`flex:none`): in the scroller's column a floor alone let it be squeezed back to
+   one line, its second drawn over the page. */
+.dlv-office-tools{position:sticky;top:0;z-index:3;display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px 2px;min-height:calc(var(--u-tap) + 8px);box-sizing:border-box;padding:4px 8px;background-color:var(--u-panel)}
+.dlv-office-tools>*{flex:none}
+/* A document's tools stand in one block inside their strip: as wide as the strip or as all of them, laid out as the
+   strip lays out its own (its gap at every pointer). The strip scrolls it; what is pinned is pinned inside it. */
+.dlv-strip-run{display:flex;align-items:center;gap:inherit;min-width:100%}
+.dlv-strip-run>*{flex:none}
+.dlv-office-tools .dlv-office-align-menu{display:none}
+@container (max-width: 599px){
+  .dlv-office-tools .dlv-office-align{display:none}
+  .dlv-office-tools .dlv-office-align-menu{display:inline-flex}
+}
+.dlv-office-tools .dlv-tool:not(.is-icon){min-width:var(--u-tap);padding:0 10px}
+.dlv-office-tools .dlv-tool:disabled{opacity:.52;cursor:default}
+/* The paragraph's style: its word, and a chevron that says it opens a list. */
+.dlv-office-style{min-width:124px;justify-content:space-between;gap:4px}
+.dlv-office-tools .dlv-office-style{padding-inline:12px 8px}
+.dlv-office-style-word{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dlv-office-style>.ic{color:var(--u-text-2)}
+
+/* Edit (or Text) and Pages: one track with two segments, the one in force a thumb on it (deliverables.css draws the
+   track); at the strip's end, on the same line as the tools at every width. Which page is in view sits before it. */
+.dlv-office-viewswitch{display:inline-flex;flex:none;gap:2px;margin-inline-start:8px;padding:2px;border-radius:var(--u-r-pill)}
+.dlv-office-tools .dlv-office-viewswitch .dlv-tool{border-radius:var(--u-r-pill)}
+.dlv-office-tools .dlv-office-viewswitch .dlv-tool{min-width:56px;min-height:28px;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dlv-office-tools .dlv-office-viewswitch .dlv-tool:hover{color:var(--u-text)}}
+.dlv-office-tools .dlv-office-viewswitch .dlv-tool:active:not([aria-pressed=true]){background-color:transparent;color:var(--u-text)}
+.dlv-office-tools .dlv-office-viewswitch .dlv-tool[aria-pressed=true]{background-color:var(--dlv-thumb);color:var(--u-text);font:var(--u-t-name)}
+/* The host's eye (what the file keeps as it is, or why it is view only) and the rule before it stand before the switch,
+   so the switch ends the strip in every state. The rule leads the two to the strip's far end; its room before it is
+   padding, which stays where the strip is full and an `auto` margin is nothing. After a View only token the rule keeps
+   its own place: the token has led there already. The switch follows the eye, by `~` and not `+`: the eye's list,
+   while it is open, is drawn in the strip between the two (ui-sdk shows it in place, in the top layer). */
+.dlv-office-docwrap[data-docs] .dlv-strip-run>:not(.dlv-view-only)+.dlv-tool-sep:has(+.dlv-cap-pill){box-sizing:content-box;margin-inline-start:auto;padding-inline-start:6px;background-clip:content-box}
+.dlv-office-docwrap[data-docs] .dlv-cap-pill~.dlv-office-viewswitch{margin-inline-start:8px}
+/* Under a mouse the switch keeps its place at the strip's end whatever the strip holds (a heading's Outline tool, the
+   host's eye: at a laptop's width the strip runs past its end): pinned on the band's ground, the tools passing under
+   it and fading at its edge, where the strip's own far-end fade was (deliverables.css `--_fade-r`); a tool the keys
+   take stops clear of it.
+   - The switch is the last of the strip's tools in every state (DocumentEditor.tsx), so it is held at the end exactly
+     while the strip has more past it: `data-more` and the pin say the same thing.
+   - A pin is measured from the strip's content box (Chrome, WebKit, Firefox): 0 is the strip's own padding from its
+     edge, and the ground behind the switch reaches on over that padding.
+   - The ground is always there, whatever the strip's marks say, so no tool ever shows through the switch; only its
+     reach before the switch follows `data-more` (`--_pin`: 32px while there is more, a pixel when not).
+   - It is a fade in every state, never one flat fill: over a flat fill Chrome draws the switch's words with sub-pixel
+     edges at the strip's far end, while the rest of the strip, under its mask, has none.
+   - The keys' room at the far end (`scroll-padding`) is the most the switch can take by its own rules (each word a
+     full em a letter, in its padding, never under its least width), the room after it and the fade; the browser-free
+     test works that sum out again from these rules and the switch's words.
+   - It is pinned inside the tools' own block (`.dlv-strip-run`), never as the strip's own child: WebKit sets a child
+     pinned at a right-to-left scroller's end short of that end, by what the scroller has to scroll. Right to left the
+     ground fades the other way, as the strip's own ends do. */
+@media not (pointer:coarse){@container (min-width:600px){
+  .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]{--_fade-r:0px;scroll-padding-inline-end:208px}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]>.dlv-strip-run>.dlv-office-viewswitch{--_pin:1px;position:sticky;inset-inline-end:0;z-index:1}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip][data-more]>.dlv-strip-run>.dlv-office-viewswitch{--_pin:32px}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]>.dlv-strip-run>.dlv-office-viewswitch::after{content:"";position:absolute;z-index:-2;inset-block:0;inset-inline:calc(0px - var(--_pin)) -8px;background:linear-gradient(to right,transparent,var(--u-panel) var(--_pin));pointer-events:none}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]:is([dir=rtl],[dir=rtl] *)>.dlv-strip-run>.dlv-office-viewswitch::after{background-image:linear-gradient(to left,transparent,var(--u-panel) var(--_pin))}
+}}
+.dlv-office-pagechip{position:relative;display:inline-flex;align-items:center;min-height:24px;margin-inline:auto 8px;padding:0 6px;background:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+.dlv-office-docbody{display:flex;align-items:flex-start;gap:16px;flex:1 0 auto;min-width:0;padding:0 16px}
+.dlv-office-docbody>.dlv-office-doc{flex:1 1 auto;min-width:0}
+
+/* The outline: beside the page from 900px of surface, stuck under the tool row. */
+.dlv-office-outline{position:sticky;top:64px;flex:none;width:220px;max-height:calc(100% - 80px);margin-top:16px;overflow:auto;scrollbar-width:thin}
+.dlv-office-outline ol{margin:0;padding:0;list-style:none}
+.dlv-office-outline-item{display:block;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:var(--u-r-hover);background:none;color:var(--u-text-2);font:var(--u-t-body, 13px/1.4 var(--u-sans));text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.dlv-office-outline-item:active{background:var(--dlv-over);color:var(--u-text)}
+@media (hover:hover){.dlv-office-outline-item:hover{background:var(--dlv-over);color:var(--u-text)}}
+/* The outline starts hidden at every width (Iter 1.6, canvas first): its Outline tool (and the rule before it) stands in
+   the strip at every width whenever the file has headings, pressed while the outline is shown. Said under the tool row,
+   so they outweigh an icon tool's and a rule's own display whatever order the sheets load in. */
+.dlv-office-tools .dlv-office-outline-toggle{display:inline-flex}
+.dlv-office-tools .dlv-office-outline-sep{display:block}
+@container (max-width: 899px){
+  .dlv-office-docbody{flex-direction:column;align-items:stretch;gap:0;padding:0}
+  .dlv-office-outline{display:none;position:static;width:auto;max-height:40vh;margin:0;padding:8px;background:var(--u-panel)}
+  .dlv-office-outline[data-open=true]{display:block}
+}
+
+/* Pages (PaginatedDocView.tsx): printed pages stacked on the ground, true white, a printed page's width where there is
+   room and the full width (less a gutter) where there is not. A canvas fills its page's box, so a page scrolled away
+   (its pixels given back) keeps its place. */
+.dlv-pages{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:center;gap:16px;padding:16px 0 32px}
+.dlv-pages-page{position:relative;flex:none;box-sizing:border-box;width:min(100%, var(--dlv-page-w, 816px));box-shadow:0 1px 3px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.06)}
+.dlv-pages-page canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
+.dlv-pages-skel{display:grid;align-content:start;gap:12px;aspect-ratio:8.5 / 11;padding:12% 10%}
+.dlv-pages-error{align-self:stretch}
+@container (max-width: 599px){
+  .dlv-pages{gap:8px;padding:8px}
+}
+
+/* The page. Arabic and Hebrew take the Noto faces when the system has them. `start`, not the physical `left` the app's
+   screen hands down (`.scr`, board9c.css): each paragraph and cell stands at its own direction's start edge, a
+   right-to-left one's at the right. */
+.dlv-office-doc{text-align:start;font-family:Georgia,"Times New Roman","Noto Naskh Arabic","Noto Sans Arabic","Noto Sans Hebrew",serif}
+.dlv-office-doc .dlv-para{min-height:1.6em;border-radius:2px}
+.dlv-office-doc[data-editable=true] .dlv-para{cursor:text}
+.dlv-office-doc[data-editable=true] .dlv-para.is-kept{cursor:default}
+/* The paragraph the tools act on: a bar at its start, never a focus ring. */
+.dlv-office-doc .dlv-para.is-current::before{content:"";position:absolute;inset-block:2px;inset-inline-start:-14px;width:3px;border-radius:2px;background:#3A6DB8}
+.dlv-office-doc .dlv-para.is-editing{box-shadow:0 0 0 2px #3A6DB8;background:#F6F8FC}
+/* Kept as it is: a quiet dotted rule at its start. */
+.dlv-office-doc .dlv-para.is-kept::after,.dlv-office-tablewrap.is-kept::after{content:"";position:absolute;inset-block:2px;inset-inline-start:-8px;border-inline-start:2px dotted #A9AAA2}
+.dlv-office-doc .dlv-para.is-list{padding-inline-start:1.4em}
+/* The edit box sets the words in the paragraph's own font and size (`paragraphEditStyle`), never the page's Georgia.
+   No floor of its own: 1.6em of a 20pt line's size stood taller than the line drawn, so the paragraph jumped as the box
+   opened; `.dlv-para` keeps its 1.6em floor in its own size, and `rows=1` with `grow` one line at least. */
+.dlv-office-edit{display:block;width:100%;box-sizing:border-box;min-height:0;margin:0;padding:0;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-family:var(--dlv-edit-font,inherit);font-size:var(--dlv-edit-size,inherit);line-height:inherit;letter-spacing:inherit;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word}
+
+.dlv-office-tablewrap{position:relative;max-width:100%;overflow-x:auto;overflow-y:hidden}
+.dlv-office-doc .dlv-doc-table td{min-width:48px}
+.dlv-office-doc .dlv-doc-table td.is-editable{cursor:text}
+.dlv-office-doc .dlv-doc-table td.is-editing{padding:0}
+.dlv-office-cell-edit{display:block;width:100%;box-sizing:border-box;min-height:28px;padding:4px 8px;border:0;outline:0;background:#F6F8FC;color:inherit;font:inherit}
+
+/* Narrow: the page fills the width with a phone's margins. */
+@container (max-width: 599px){
+  .dlv-office-doc{margin:8px;padding:24px 20px;font-size:16px}
+  .dlv-office-doc .dlv-para.is-current::before{inset-inline-start:-10px}
+}
+
+@media (pointer:coarse){
+  .dlv-office-tools .dlv-tool{min-height:44px;min-width:44px}
+  /* The track is its segments' own height under a finger: 44px targets, their faces 32px inside it. */
+  .dlv-office-viewswitch{padding:0;gap:0}
+  .dlv-office-tools .dlv-office-viewswitch .dlv-tool{border-radius:var(--u-r-pill)}
+  .dlv-office-tools .dlv-office-viewswitch .dlv-tool{min-height:44px}
+  .dlv-office-outline-item{min-height:44px}
+  .dlv-office-cell-edit{min-height:44px;font-size:16px}
+  /* At least 16px so iOS never zooms in on it; a larger size of the paragraph's own (a heading) is kept, over the app's
+     every-field 16px under a finger (design/app.css), which would set a 20pt heading's box at 16px. */
+  .dlv-office-doc textarea.dlv-office-edit{font-size:max(16px, var(--dlv-edit-size, 1em)) !important}
+}
+
+/* A table (Iter 2C): the cell the caret is in (its row and column tools act on it) a hairline in the caret's blue; a
+   cell the engine cut or left out (Iter 3E `cut_cells`) is drawn as it is, on a quiet ground, and never opens a box. The
+   paper's own colours (it is paper in both modes), named once (Review 1 M7). */
+.dlv-office-doc{--doc-cell-at:#3A6DB8;--doc-cell-kept:#F6F6F2;--doc-cell-kept-ink:#4A4B45;--doc-more-pill:#E8E8E2;--doc-more-pill-on:#DDDDD6;--doc-rule:#9A9B94;--doc-select:rgba(17,85,204,0.22)}
+.dlv-office-doc .dlv-doc-table td.is-at{box-shadow:inset 0 0 0 1px var(--doc-cell-at)}
+.dlv-office-doc .dlv-doc-table td.is-cut{cursor:default;background:var(--doc-cell-kept);color:var(--doc-cell-kept-ink)}
+/* A table past the engine's bound (500 rows, 50 columns): what is left undrawn counted under it as quiet tokens on the
+   kept cells' paper tone, with a pill to Pages (which draws it whole). A flat tone step: no rule, ring or shadow. It
+   stays at the table's start as the table scrolls sideways. It sits close under its table (6px) and the table's own
+   1em before the next block moves below it (`has-more`), so it reads as the table's and never kisses what follows. */
+.dlv-office-tablewrap.has-more>.dlv-doc-table{margin-bottom:0}
+.dlv-office-tablewrap.has-more{margin-bottom:1em}
+.dlv-office-doc .dlv-doc-table-more{position:sticky;inset-inline-start:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;box-sizing:border-box;max-width:100%;margin-top:6px;padding-block:6px;padding-inline:14px;border-radius:var(--u-r-panel,12px);background:var(--doc-cell-kept);color:var(--doc-cell-kept-ink);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-office-doc .dlv-doc-table-more-n{min-width:0}
+.dlv-office-doc .dlv-doc-table-more-pages{flex:none;min-height:28px;margin:0;margin-inline:auto -8px;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background:var(--doc-more-pill);color:var(--doc-cell-kept-ink);font:var(--u-t-small);cursor:pointer}
+@media (hover:hover){.dlv-office-doc .dlv-doc-table-more-pages:hover{background:var(--doc-more-pill-on)}}
+@media (pointer:coarse){.dlv-office-doc .dlv-doc-table-more-pages{min-height:44px;padding:0 18px}}
+/* A horizontal line (Insert › Horizontal line): the empty paragraph `crates/office` draws as a rule, drawn as one. */
+.dlv-office-doc .dlv-para.is-rule:not(.is-editing){background:linear-gradient(var(--doc-rule),var(--doc-rule)) center/100% 1px no-repeat}
+
+/* Find and replace (Iter 3B): one panel of chrome on the page's top corner, under the head as the page scrolls. Its
+   holder sticks at the head's foot with no height of its own, so it floats over the page (the ruler and the page's top
+   margin under it) and takes no line from the document on a desktop, a tablet or a phone on its side. Only a surface
+   under 600px wide (a phone upright, a narrow side panel) gives it a full-width row of its own over the page: decided
+   by the surface's own width, never by the placement, so a phone on its side (932×430) keeps the floating bar. */
+.dlv-docfind-dock{position:sticky;top:var(--dlv-docs-head,0px);z-index:4;flex:none;display:flex;justify-content:flex-end;height:0;padding-inline:16px;pointer-events:none}
+.dlv-docfind{pointer-events:auto;display:flex;flex-direction:column;gap:4px;box-sizing:border-box;width:min(420px,100%);height:max-content;margin-top:8px;padding:6px;border-radius:var(--u-r-window);background:var(--u-panel);box-shadow:var(--u-shadow-float);color:var(--u-text)}
+.dlv-docfind-row{display:flex;align-items:center;gap:2px;min-width:0}
+.dlv-docfind .dlv-docfind-input{flex:1 1 auto;width:auto;min-width:0;min-height:32px;padding:4px 14px;border-radius:var(--u-r-pill);background:var(--dlv-well);font:var(--u-t-ui)}
+.dlv-docfind .dlv-docfind-input:focus-visible{outline:0}
+.dlv-docfind .dlv-tool.is-icon{flex:none;width:32px;min-width:32px;min-height:32px}
+.dlv-docfind .dlv-docfind-count{flex:none;min-width:44px;margin-inline:4px 2px;text-align:center}
+.dlv-docfind .dlv-docfind-case{font:var(--u-t-name);letter-spacing:-.01em}
+.dlv-docfind-more>.ic{transform:rotate(-90deg);transition:transform .12s ease}
+/* Its chevron says it is open: no pressed face besides, which outweighed the bar's every other tool on a phone. */
+.dlv-docfind .dlv-docfind-more[aria-expanded=true]{background-color:transparent;box-shadow:none;color:var(--u-text)}
+.dlv-docfind-more[aria-expanded=true]>.ic{transform:none}
+[dir=rtl] .dlv-docfind-more:not([aria-expanded=true])>.ic{transform:rotate(90deg)}
+.dlv-docfind .dlv-docfind-act{flex:none;min-height:32px;padding:0 12px}
+/* What Replace all left as it is (a kept block, a cut cell): a quiet count, never a sentence. */
+.dlv-docfind-kept{flex:none;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.dlv-docfind-more>.ic{transition:none}}
+@container (max-width: 600px){
+  .dlv-docfind-dock{position:static;height:auto;padding:8px 8px 0}
+  .dlv-docfind{width:100%;margin-top:0;box-shadow:none}
+}
+@media (pointer:coarse){
+  .dlv-docfind .dlv-tool.is-icon{width:44px;min-width:44px;min-height:44px}
+  .dlv-docfind .dlv-docfind-input{min-height:44px;font-size:16px}
+  .dlv-docfind .dlv-docfind-act{min-height:44px;padding:0 12px}
+}
+
+/* An apply under way (Replace, Replace all): the button off, and saying so to the pointer. */
+.dlv-docfind .dlv-docfind-act[aria-busy=true]{cursor:progress}
+
+/* Link (Track 3B-Link): Find's dock, two rows as Find and replace has them: the address (the whole of it, never cut
+   short by the buttons) and Close; then Apply, and on a link Open and Remove. A field whose words make no address says
+   so in the fault's colour; Apply stays off. */
+.dlv-doclink .dlv-doclink-actions{justify-content:flex-end}
+.dlv-doclink .dlv-doclink-input[aria-invalid=true]{color:var(--u-fault)}
+/* A link on the paper (white in both themes): Docs' own blue, underlined just under the letters. */
+.dlv-office-doc .dlv-doc-link{color:#1155CC;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+
+/* Find's matches on the paper (white in both themes): every one a soft amber, the current one a deeper amber, as Docs
+   marks them; the words stay their own colour. */
+::highlight(dlv-docfind){background-color:#FCE8B2}
+::highlight(dlv-docfind-on){background-color:#F6B93B;color:#1A1A17}
+/* The words a link is being made on, while its address is typed: a selection's blue on the paper, apart from Find's amber. */
+::highlight(dlv-doclink-target){background-color:rgba(17,85,204,0.22)}
+/* A selection on the paper: that same blue, the words keeping their own ink, so a link stays blue and a colour its
+   colour while selected, in the paragraph's box and a cell's too. The app's own selection grounds itself in the theme's
+   text colour and inks in its ground: near-white on this white paper in Dark, and the words' colours lost in both. Two
+   classes, so it outweighs that rule wherever this sheet lands among the others. */
+.dlv .dlv-office-doc ::selection{background:var(--doc-select);color:currentColor}
+
+/* A table cell open for typing (Iter 3B): one crisp frame in the caret's blue, drawn on its box (a frame on the cell
+   is painted under the box's own ground, unseen), so Tab from cell to cell reads as the caret moving. The box takes
+   the table's font (set from the file). */
+.dlv-office-doc .dlv-doc-table .dlv-office-cell-edit{box-shadow:inset 0 0 0 2px var(--doc-cell-at)}

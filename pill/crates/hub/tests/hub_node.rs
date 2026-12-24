@@ -1,0 +1,1075 @@
+//! The node on the hub's own machine: the place that is the machine runs
+//! its threads on that node, by its id. Switched off, no turn is sent to it
+//! (the hub keeps running); switched on again, turns are. Its skills and
+//! MCP servers reach it, and only it, in its settings.
+//!
+//! The hub's own node program here is a stand-in that only sleeps; the test
+//! speaks for the node over the network with the id and key the hub made
+//! for it.
+//!
+//! Run with `cargo test -p pill-hub --test hub_node`.
+
+mod common;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+
+use common::*;
+use pill_proto::wire::{Applied, HubFrame, NodeFrame, StartTurn};
+use serde_json::json;
+
+const QUICK: Duration = Duration::from_secs(20);
+
+async fn a_turn(node: &mut StandIn) -> StartTurn {
+    tokio::time::timeout(
+        QUICK,
+        node.until("a turn", |frame| match frame {
+            HubFrame::StartTurn(turn) => Some(turn.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("a turn in time")
+}
+
+/// No turn reaches the node for `quiet`; what else comes is answered.
+async fn no_turn(node: &mut StandIn, quiet: Duration) {
+    let until = Instant::now() + quiet;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        match node.next(left).await {
+            Ok(HubFrame::StartTurn(turn)) => panic!("a turn was sent where none may go: {}", turn.message.text),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) if why.contains("no frame in time") => return,
+            Err(why) => panic!("the line closed: {why}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_off_the_node_on_the_hub_stops_turns_going_to_it() {
+    let scratch = Scratch::new("hub-node");
+    let sleeper = scratch.dir.join("sleeper.sh");
+    std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 3600\n").unwrap();
+    std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", sleeper.to_str().unwrap())]);
+    let folder = hub.data.join("local-node");
+    let id = wait("the hub's own node's id", QUICK, || std::fs::read_to_string(folder.join("id")).ok()).trim().to_owned();
+    let key = std::fs::read_to_string(folder.join("key")).unwrap().trim().to_owned();
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+
+    // On, with no place made for the machine yet: it runs threads as any
+    // node does.
+    let thread = client.created("thread.create", json!({ "title": "First", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
+    let first = a_turn(&mut node).await;
+    assert_eq!(first.message.text, "Count the files");
+    assert_eq!(first.keep_warm, pill_proto::wire::KeepWarm::Off, "a regular thread's session is not pinned warm on its node");
+    assert_eq!(first.idle_priority, pill_proto::wire::IdlePriority::Normal, "a member's Discussion is not background work");
+
+    // Off: the machine's place is made, off, naming this node. A new
+    // thread's turn is not sent to it.
+    client.done("workspace.set_hub_node", json!({ "on": false }));
+    let off = client.created("thread.create", json!({ "title": "Second", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": off, "text": "Not while it is off" }));
+    no_turn(&mut node, Duration::from_secs(4)).await;
+
+    // On again: a new thread's turn runs on it, at its place.
+    client.done("workspace.set_hub_node", json!({ "on": true }));
+    let on = client.created("thread.create", json!({ "title": "Third", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": on, "text": "Now it is on" }));
+    let third = tokio::time::timeout(
+        QUICK,
+        node.until("the third thread's turn", |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.message.text == "Now it is on" => Some(turn.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the turn in time");
+    assert_eq!(third.message.text, "Now it is on");
+
+    // Its skills, set for the node, are the place's, and reach it in its
+    // settings.
+    client.done(
+        "node.set_skills",
+        json!({ "node": id, "skills": [{ "name": "clean-copy", "from": "~/skills/clean-copy", "on": true }] }),
+    );
+    let settings = tokio::time::timeout(
+        QUICK,
+        node.until("settings with its skills", |frame| match frame {
+            HubFrame::Settings(settings) if !settings.skills.is_empty() => Some(settings.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("its settings in time");
+    assert_eq!(settings.skills[0].name, "clean-copy");
+}
+
+/// A helper's turn is ranked background work on its node
+/// (`StartTurn::idle_priority` low), so its parked session goes before any
+/// open Discussion's; its parent Discussion's is not.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helpers_turn_is_ranked_low_and_its_discussions_normal() {
+    use pill_proto::wire::IdlePriority;
+    let scratch = Scratch::new("hub-node-idle-rank");
+    let sleeper = scratch.dir.join("sleeper.sh");
+    std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 3600\n").unwrap();
+    std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", sleeper.to_str().unwrap())]);
+    let folder = hub.data.join("local-node");
+    let id = wait("the hub's own node's id", QUICK, || std::fs::read_to_string(folder.join("id")).ok()).trim().to_owned();
+    let key = std::fs::read_to_string(folder.join("key")).unwrap().trim().to_owned();
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+
+    let discussion = client.created("thread.create", json!({ "title": "A Discussion", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": discussion, "text": "Plan the launch" }));
+    let first = a_turn(&mut node).await;
+    assert_eq!(first.thread.as_str(), discussion);
+    assert_eq!(first.idle_priority, IdlePriority::Normal, "the member's Discussion");
+
+    let helper = client.created(
+        "thread.create",
+        json!({ "title": "Looks a thing up", "harness": "a-harness", "parent": { "thread": discussion, "as": "helper" } }),
+    );
+    client.done("thread.send", json!({ "thread": helper, "text": "Look the dates up" }));
+    let turn = tokio::time::timeout(
+        QUICK,
+        node.until("the helper's turn", |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.message.text == "Look the dates up" => Some(turn.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the helper's turn in time");
+    assert_eq!(turn.thread.as_str(), helper);
+    assert_eq!(turn.idle_priority, IdlePriority::Low, "a helper is background work on its node");
+    assert_eq!(turn.keep_warm, pill_proto::wire::KeepWarm::Off, "and is not pinned warm");
+}
+
+/// A hub started with no folder of harness defaults offers those that ship
+/// inside it, Antigravity and Gemini among them. So a subscription either
+/// holds is added on a fresh install, and the node it is held on is sent
+/// where each harness reads its MCP servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_hub_offers_the_shipped_harnesses_and_takes_antigravity_and_gemini_subscriptions() {
+    let scratch = Scratch::new("shipped-harnesses");
+    // Empty: as if not set, the default of an installed hub.
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", "")]);
+    let mut client = hub.client();
+    let rows = client.get("rows", json!({ "kind": "harness" }));
+    let names: Vec<&str> = rows.as_array().unwrap().iter().filter_map(|row| row["row"]["name"].as_str()).collect();
+    for harness in ["antigravity", "claude-code", "codex", "muse", "opencode"] {
+        assert!(names.contains(&harness), "{harness} is offered: {names:?}");
+    }
+    assert!(!names.contains(&"acp.gemini"), "Gemini CLI is no longer offered: {names:?}");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    // One account per provider.
+    for (account, provider) in [("Antigravity Pro", "google"), ("Gemini Pro", "gemini")] {
+        client.done(
+            "account.add",
+            json!({
+                "name": account, "provider": provider, "kind": "sign_in", "plan": "Pro", "format": "openai",
+                "address": "https://cloudcode-pa.googleapis.com",
+            }),
+        );
+    }
+    let accounts = client.get("rows", json!({ "kind": "account" }));
+    assert_eq!(accounts.as_array().map(Vec::len), Some(2), "{accounts}");
+
+    client.done("node.set_mcp_servers", json!({ "node": laptop, "servers": [{ "name": "github", "target": "gh-mcp --stdio", "on": true }] }));
+    let settings = tokio::time::timeout(
+        QUICK,
+        node.until("settings with its MCP servers", |frame| match frame {
+            HubFrame::Settings(settings) if !settings.mcp_servers.is_empty() => Some(settings.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("its settings in time");
+    let antigravity = settings.harnesses.iter().find(|table| table.harness == "antigravity").expect("antigravity's settings");
+    let mcp = antigravity.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).expect("where antigravity reads MCP servers");
+    assert_eq!((mcp.path.as_str(), mcp.at.as_str()), ("{home}/.gemini/config/mcp_config.json", "mcpServers"));
+    // Antigravity lives in its own folder inside the node's, never in ~/.gemini.
+    let home = antigravity.home.as_ref().expect("antigravity's home");
+    assert_eq!(home.env.get("GEMINI_HOME").map(String::as_str), Some("{home}/.gemini"));
+    assert!(settings.harnesses.iter().all(|table| table.harness != "acp.gemini"), "no Gemini CLI settings");
+}
+
+/// Once a second machine pairs, the hub's own machine is a place too
+/// (`This machine`, as many at once as a paired machine of its size, the
+/// next machine taking what it has no room for): both run threads, and the
+/// hub's own is not starved.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hubs_own_machine_keeps_running_threads_beside_a_paired_one() {
+    let scratch = Scratch::new("hub-and-studio");
+    let sleeper = scratch.dir.join("sleeper.sh");
+    std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 3600\n").unwrap();
+    std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_LOCAL_NODE", sleeper.to_str().unwrap())]);
+    let folder = hub.data.join("local-node");
+    let local = wait("the hub's own node's id", QUICK, || std::fs::read_to_string(folder.join("id")).ok()).trim().to_owned();
+    let local_key = std::fs::read_to_string(folder.join("key")).unwrap().trim().to_owned();
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (mut here, _) = StandIn::welcomed(&hub.address(), &local, &local_key).await;
+    let (studio, studio_key) = hub.pair("Studio");
+    let (mut there, _) = StandIn::welcomed(&hub.address(), &studio, &studio_key).await;
+
+    let places = client.get("rows", json!({ "kind": "place" }));
+    let of = |node: &str| -> Vec<serde_json::Value> {
+        places.as_array().unwrap().iter().map(|row| row["row"].clone()).filter(|row| row["node"].as_str() == Some(node)).collect()
+    };
+    let mine = of(&local);
+    assert_eq!(mine.len(), 1, "the hub's machine is a place: {places}");
+    assert_eq!((mine[0]["name"].as_str(), mine[0]["where"].as_str()), (Some("This machine"), Some("here")), "{places}");
+    assert_eq!((mine[0]["at_once"].as_u64(), mine[0]["when_full"]["then"].as_str()), (Some(8), Some("next")), "{places}");
+    assert_eq!(of(&studio).len(), 1, "{places}");
+
+    // One more thread than a place runs at once: the first place fills,
+    // the next takes the rest. Both machines run threads.
+    for n in 0..9 {
+        let thread = client.created("thread.create", json!({ "title": format!("Thread {n}"), "harness": "a-harness" }));
+        client.done("thread.send", json!({ "thread": thread, "text": format!("Job {n}") }));
+    }
+    let (a, b) = tokio::join!(a_turn(&mut here), a_turn(&mut there));
+    assert!(a.message.text.starts_with("Job ") && b.message.text.starts_with("Job "), "{} / {}", a.message.text, b.message.text);
+}
+
+fn place_of(places: &serde_json::Value, node: &str) -> serde_json::Value {
+    let own: Vec<serde_json::Value> = places.as_array().unwrap().iter().map(|row| row["row"].clone()).filter(|row| row["node"].as_str() == Some(node)).collect();
+    assert_eq!(own.len(), 1, "a place of its own: {places}");
+    own[0].clone()
+}
+
+/// A paired machine's own place, made by the hub, does not hold a thread
+/// to that machine while it is away: with another place its project
+/// offers online, the thread runs there, and its row says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_away_machine_does_not_keep_a_thread_from_another_its_project_offers() {
+    let scratch = Scratch::new("away-machine");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (away, _) = hub.pair("Away laptop");
+    let (online, online_key) = hub.pair("Online desktop");
+    let places = client.get("rows", json!({ "kind": "place" }));
+    let (away_place, online_place) = (place_of(&places, &away), place_of(&places, &online));
+    assert_eq!((away_place["at_once"].as_u64(), away_place["when_full"]["then"].as_str()), (Some(8), Some("next")));
+    assert_eq!(away_place["auto_node"], true);
+    // The project offers the away laptop first: the record puts its
+    // thread there.
+    let project = client.created("project.create", json!({ "name": "Spring launch" }));
+    client.done("project.set_places", json!({ "project": project, "tasks": [{ "place": away_place["id"], "on": true }, { "place": online_place["id"], "on": true }] }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &online, &online_key).await;
+
+    let thread = client.created("thread.create", json!({ "title": "Tidy", "project": project, "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Tidy the notes" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Tidy the notes");
+    // It runs at the desktop's place: the record says so, so the place it
+    // left has its room back and this one counts it.
+    let row = wait("the thread at the desktop's place", QUICK, || {
+        let row = client.get("row", json!({ "kind": "thread", "id": thread }))["row"].clone();
+        (row["place"] == online_place["id"]).then_some(row)
+    });
+    assert_eq!(row["node"].as_str(), Some(online.as_str()), "{row}");
+}
+
+/// A thread its project keeps to the away machine's place never spills
+/// onto another connected machine: it waits for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_kept_to_an_away_machine_by_its_project_waits_for_it() {
+    let scratch = Scratch::new("kept-away");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (away, _) = hub.pair("Away laptop");
+    let (online, online_key) = hub.pair("Online desktop");
+    let places = client.get("rows", json!({ "kind": "place" }));
+    let away_place = place_of(&places, &away);
+    place_of(&places, &online);
+    let project = client.created("project.create", json!({ "name": "Laptop work" }));
+    client.done("project.set_places", json!({ "project": project, "tasks": [{ "place": away_place["id"], "on": true }] }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &online, &online_key).await;
+
+    let thread = client.created("thread.create", json!({ "title": "Laptop only", "project": project, "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Only on the laptop" }));
+    no_turn(&mut node, Duration::from_secs(4)).await;
+    let row = client.get("row", json!({ "kind": "thread", "id": thread }))["row"].clone();
+    assert_eq!(row["place"], away_place["id"], "{row}");
+}
+
+/// The thread's row once `done` says so, the node answered and never sent
+/// a turn meanwhile.
+async fn row_once(node: &mut StandIn, client: &mut Client, thread: &str, what: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = Instant::now() + QUICK;
+    loop {
+        no_turn(node, Duration::from_millis(250)).await;
+        let (row, _) = client.thread(thread);
+        if done(&row) {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "waited {QUICK:?} for {what}: {row}");
+    }
+}
+
+/// Antigravity left on API by an older `gemini: api_only` route has no
+/// provider that can serve it: its turn is refused, the thread is not left
+/// running and its message stays queued. Retried (another harness's auth
+/// changed), it is refused again the same way, never stranded running.
+/// Set to its account, the message runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_turn_refused_again_is_never_left_running_and_runs_once_its_account_is_chosen() {
+    let scratch = Scratch::new("refused-again");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    // The record as an older hub left it: Antigravity routed `api_only`
+    // with no provider listed.
+    hub.stop();
+    {
+        let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+        let (id, body): (String, String) = db.query_row("SELECT id, body FROM r_workspace", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        body["routing"] = json!({ "api": { "gemini": { "policy": "api_only" } } });
+        db.execute("UPDATE r_workspace SET body = ?1 WHERE id = ?2", rusqlite::params![body.to_string(), id]).unwrap();
+    }
+    hub.start_again();
+    let mut client = hub.client();
+    client.harness("antigravity");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+
+    // Refused: no turn reaches the node, the turn ends failed, the thread
+    // is not running and the message is still queued.
+    let thread = client.created("thread.create", json!({ "title": "On API", "harness": "antigravity" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
+    let first = row_once(&mut node, &mut client, &thread, "the first refusal", |row| row["last_turn"]["how"] == "failed").await;
+    assert_ne!(first["state"], "running", "{first}");
+    assert!(first["turn"].is_null(), "{first}");
+    assert_eq!(first["queued"][0]["text"], "Plan the trip", "{first}");
+    let turn1 = first["last_turn"]["turn"].clone();
+
+    // Another harness's auth changes: the refused message is tried again,
+    // as a new turn, and refused again. Its end is that turn's own, so the
+    // thread is not stranded running.
+    client.done("harness.set_auth", json!({ "harness": "codex", "mode": "account" }));
+    let second = row_once(&mut node, &mut client, &thread, "the second refusal", |row| {
+        row["last_turn"]["how"] == "failed" && row["last_turn"]["turn"] != turn1 && row["state"] != "running"
+    })
+    .await;
+    assert!(second["turn"].is_null(), "{second}");
+    assert_eq!(second["queued"][0]["text"], "Plan the trip", "{second}");
+    no_turn(&mut node, Duration::from_secs(1)).await;
+    let (still, _) = client.thread(&thread);
+    assert_ne!(still["state"], "running", "{still}");
+    // One notice for the message, however often it was refused.
+    let notices = client.get("rows", json!({ "kind": "notice" }));
+    let refused = notices.as_array().unwrap().iter().filter(|n| n["row"]["text"].as_str().is_some_and(|t| t.contains("could not start"))).count();
+    assert_eq!(refused, 1, "{notices}");
+
+    // Its account chosen: the queued message starts a turn.
+    client.done("harness.set_auth", json!({ "harness": "antigravity", "mode": "account" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+}
+
+/// A message no node was there to run, tried again and failed again, is a
+/// new turn each time but one notice; the next message to fail so has a
+/// notice of its own (itm_01MAF5DBXMS3137DSHPP781V1E).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_no_node_ran_is_told_once_however_often_it_is_tried() {
+    let scratch = Scratch::new("no-node-told-once");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "300")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    // Its machine never connects.
+    hub.pair("My laptop");
+    let thread = client.created("thread.create", json!({ "title": "Away", "harness": "a-harness" }));
+    let failed_after = |client: &mut Client, before: &serde_json::Value| {
+        wait("a turn no node took to end failed", QUICK, || {
+            let (row, _) = client.thread(&thread);
+            (row["last_turn"]["how"] == "failed" && row["last_turn"]["turn"] != *before && row["state"] != "running").then_some(row)
+        })
+    };
+    let told = |client: &mut Client, count: usize| {
+        let texts = |client: &mut Client| -> Vec<String> {
+            let notices = client.get("rows", json!({ "kind": "notice" }));
+            notices.as_array().unwrap().iter().filter_map(|n| n["row"]["text"].as_str()).filter(|t| t.contains("could not start")).map(str::to_owned).collect()
+        };
+        // Posted just after the turn's end is recorded.
+        wait("its notice", QUICK, || (texts(client).len() >= count).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        let texts = texts(client);
+        assert_eq!(texts.len(), count, "{texts:?}");
+    };
+
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let first = failed_after(&mut client, &serde_json::Value::Null);
+    let head = first["queued"][0]["id"].clone();
+    assert_eq!(first["queued"][0]["text"], "First", "{first}");
+    told(&mut client, 1);
+
+    // Something new for it: the same message is tried again, and fails
+    // again in a turn of its own.
+    client.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    let again = failed_after(&mut client, &first["last_turn"]["turn"]);
+    assert_eq!(again["queued"][0]["id"], head, "the same message heads its queue: {again}");
+    told(&mut client, 1);
+
+    // That one taken back: the next message's failure is its own.
+    client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
+    let next = failed_after(&mut client, &again["last_turn"]["turn"]);
+    assert_eq!(next["queued"][0]["text"], "Second", "{next}");
+    told(&mut client, 2);
+}
+
+/// A thread made on an API provider that a member then switched off: its
+/// next turn is refused with why, never sent to the node, its message still
+/// queued. Switching the provider on again (as the refusal says to) starts
+/// the queued message's turn at once, with no new message sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_while_its_provider_is_switched_off_runs_once_it_is_on_again() {
+    let scratch = Scratch::new("switched-off-resume");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("hermes");
+    client.done(
+        "api_provider.add",
+        json!({ "name": "Lab", "preset": "custom", "base_url": "http://127.0.0.1:9/v1", "wire": "anthropic", "models": { "lab-large": "" }, "verify": false, "key": "sk-lab-test" }),
+    );
+    client.done("harness.set_auth", json!({ "harness": "hermes", "mode": "api", "provider": "Lab" }));
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "On Lab", "harness": "hermes" }));
+
+    // Switched off, then a message: refused with why, nothing reaches the node.
+    client.done("account.turn_off", json!({ "account": "Lab" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
+    let refused = row_once(&mut node, &mut client, &thread, "the refusal", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
+    assert_eq!(refused["queued"][0]["text"], "Plan the trip", "{refused}");
+    let events = client.events().iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n");
+    assert!(events.contains("API provider `Lab` is switched off"), "{events}");
+    no_turn(&mut node, Duration::from_millis(500)).await;
+
+    // On again: the queued message's turn starts, on the provider.
+    client.done("account.turn_on", json!({ "account": "Lab" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+}
+
+/// r1: a Pi thread whose API provider a member then unlinked from Pi
+/// (`api_provider.update` with its harnesses): its next turn is refused
+/// with why, never sent to the node, its message still queued. Linking the
+/// provider to Pi again (`api_provider.update`, an `{api}` change of the
+/// account's row) starts the queued message's turn at once, with no new
+/// message sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_want_of_a_provider_runs_once_one_is_linked_again() {
+    let scratch = Scratch::new("relinked-resume");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("pi");
+    client.done(
+        "api_provider.add",
+        json!({ "name": "Lab", "preset": "custom", "base_url": "http://127.0.0.1:9/v1", "wire": "anthropic", "models": { "lab-large": "" }, "harnesses": ["pi"], "verify": false, "key": "sk-lab-test" }),
+    );
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "On Lab", "harness": "pi" }));
+
+    // Unlinked from Pi, then a message: refused with why, nothing reaches the node.
+    client.done("api_provider.update", json!({ "name": "Lab", "harnesses": ["opencode"], "verify": false }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
+    let refused = row_once(&mut node, &mut client, &thread, "the refusal", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
+    assert_eq!(refused["queued"][0]["text"], "Plan the trip", "{refused}");
+    let events = client.events().iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n");
+    assert!(events.contains("Pi runs on an API provider, and has none it can run on"), "{events}");
+    no_turn(&mut node, Duration::from_millis(500)).await;
+
+    // Linked again: the queued message's turn starts, on the provider.
+    client.done("api_provider.update", json!({ "name": "Lab", "harnesses": ["pi"], "verify": false }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+}
+
+/// A node that cannot start a turn says so in its answer to the turn (its
+/// harness is not on it: an ACP agent whose adapter was never added, say).
+/// The turn ends failed with the node's reason, the thread is not left
+/// running, and its message stays queued for when the harness is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_the_node_cannot_start_ends_failed_and_the_thread_is_never_left_running() {
+    let scratch = Scratch::new("node-cannot-start");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("acp.kimi");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+
+    let thread = client.created("thread.create", json!({ "title": "Kimi, not added", "harness": "acp.kimi" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
+    let turn = a_turn(&mut node).await;
+    let why = "the harness acp.kimi is not on this node: it is not installed or not added to the engine";
+    node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(why.into()), stopped: false, rotated: false })).await;
+
+    let row = row_once(&mut node, &mut client, &thread, "the turn's end", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
+    assert!(row["turn"].is_null(), "{row}");
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|reason| reason.contains("not on this node")), "{row}");
+    assert_eq!(row["queued"][0]["text"], "Plan the trip", "{row}");
+    no_turn(&mut node, Duration::from_secs(1)).await;
+    let (still, _) = client.thread(&thread);
+    assert_ne!(still["state"], "running", "{still}");
+}
+
+/// What notices say a turn could not start.
+fn could_not_start(client: &mut Client) -> usize {
+    let notices = client.get("rows", json!({ "kind": "notice" }));
+    notices.as_array().unwrap().iter().filter(|n| n["row"]["text"].as_str().is_some_and(|t| t.contains("could not start"))).count()
+}
+
+/// A stop while a turn's files are still being copied onto its node: the
+/// node answers the turn as stopped before it began. The turn ends
+/// interrupted, as any stopped turn does, its message leaves the queue, and
+/// no notice says it could not start; neither the node dialling again nor a
+/// new message to the thread ever runs it: only the new message runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_a_turns_files_are_copied_ends_it_and_its_message_never_runs_again() {
+    use pill_proto::wire::STOPPED_BEFORE_BEGAN;
+    let scratch = Scratch::new("stopped-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = tokio::time::timeout(QUICK, node.until("the stop", |frame| match frame {
+        HubFrame::Interrupt(order) => Some(order.clone()),
+        _ => None,
+    }))
+    .await
+    .expect("the stop in time");
+    node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false })).await;
+    node.send(&NodeFrame::Applied(Applied { id: stop.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+
+    let row = row_once(&mut node, &mut client, &thread, "the turn's end", |row| row["last_turn"]["how"] == "interrupted" && row["state"] != "running").await;
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "the stopped message left the queue: {row}");
+    assert_eq!(could_not_start(&mut client), 0);
+
+    // The node dials again: nothing runs.
+    node.close().await;
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    // A new message: it alone runs.
+    client.done("thread.send", json!({ "thread": thread, "text": "Never mind, look at this" }));
+    let next = a_turn(&mut node).await;
+    assert_eq!(next.message.text, "Never mind, look at this");
+    assert_eq!(could_not_start(&mut client), 0, "no notice says the stopped turn could not start");
+}
+
+/// A thread archived while its turn's files are copied: the node answers
+/// the turn as stopped, and no notice says it could not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_archived_while_its_turns_files_are_copied_says_nothing_could_not_start() {
+    use pill_proto::wire::STOPPED_BEFORE_BEGAN;
+    let scratch = Scratch::new("archived-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    client.done("thread.archive", json!({ "thread": thread }));
+    tokio::time::timeout(QUICK, node.until("the archive", |frame| matches!(frame, HubFrame::ArchiveThread(_)).then_some(()))).await.expect("the archive in time");
+    node.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false })).await;
+    let row = row_once(&mut node, &mut client, &thread, "the thread, archived", |row| row["state"] == "archived").await;
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{row}");
+    no_turn(&mut node, Duration::from_secs(1)).await;
+    assert_eq!(could_not_start(&mut client), 0, "no notice says it could not start");
+}
+
+/// Welcomed as a node that takes the hub's entries into its transcripts.
+async fn welcomed_taking_entries(address: &str, node: &str, key: &str) -> StandIn {
+    match StandIn::hello_full(address, node, key, None, false, &["durable_steer", pill_proto::wire::THREAD_ENTRY_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    }
+}
+
+/// Answers `turn`'s start as stopped before it began.
+fn stopped_start(turn: &StartTurn) -> NodeFrame {
+    NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some(pill_proto::wire::STOPPED_BEFORE_BEGAN.into()), stopped: true, rotated: false })
+}
+
+/// Answers a stop as done.
+fn stop_done(stop: &pill_proto::wire::ThreadOrder) -> NodeFrame {
+    NodeFrame::Applied(Applied { id: stop.id.clone(), ok: true, error: None, stopped: false, rotated: false })
+}
+
+/// The next stop of `thread` the hub sends, answering what asks to be on
+/// the way. The turn `again` (sent again on a new line) may come too.
+async fn a_stop(node: &mut StandIn, thread: &str, again: &str) -> pill_proto::wire::ThreadOrder {
+    tokio::time::timeout(
+        QUICK,
+        node.until("the stop", |frame| match frame {
+            HubFrame::Interrupt(order) if order.thread.as_str() == thread => Some(order.clone()),
+            HubFrame::StartTurn(turn) if turn.id != again => panic!("a turn was sent where none may go: {}", turn.message.text),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the stop in time")
+}
+
+/// [`row_once`], where the turn `again` (sent again on a new line, its
+/// answer given already) may still come.
+async fn row_once_but(node: &mut StandIn, client: &mut Client, thread: &str, again: &str, what: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = Instant::now() + QUICK;
+    loop {
+        match node.next(Duration::from_millis(250)).await {
+            Ok(HubFrame::StartTurn(turn)) if turn.id == again => {}
+            Ok(HubFrame::StartTurn(turn)) => panic!("a turn was sent where none may go: {}", turn.message.text),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) if why.contains("no frame in time") => {}
+            Err(why) => panic!("the line closed: {why}"),
+        }
+        let (row, _) = client.thread(thread);
+        if done(&row) {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "waited {QUICK:?} for {what}: {row}");
+    }
+}
+
+/// What the end of a stopped turn left: ended interrupted, its message out
+/// of the queue, no notice that it could not start; the node dialling
+/// again runs nothing.
+async fn stopped_for_good(node: StandIn, client: &mut Client, thread: &str, again: &str, address: &str, laptop: &str, key: &str) {
+    let mut node = node;
+    let row = row_once_but(&mut node, client, thread, again, "the turn's end", |row| row["last_turn"]["how"] == "interrupted" && row["state"] != "running").await;
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "the stopped message left the queue: {row}");
+    assert_eq!(could_not_start(client), 0, "no notice says the stopped turn could not start");
+    node.close().await;
+    let (mut node, _) = StandIn::welcomed(address, laptop, key).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(thread);
+    assert_ne!(row["state"], "running", "{row}");
+    assert_eq!(could_not_start(client), 0);
+}
+
+/// Residual 1 (b): Stop is pressed while the node copying a turn's files is
+/// cut off. It comes back still copying, so it shows no turn yet: the stop
+/// is still the turn's, and is sent to it again rather than dropped. The
+/// copying ends at it, and the message never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_pressed_while_the_copying_node_is_away_reaches_it_once_it_is_back() {
+    let scratch = Scratch::new("stopped-away-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    // Cut off while the files copy; Stop is pressed meanwhile.
+    node.close().await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    // Back, still copying: no turn of the thread is live there.
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let stop = a_stop(&mut node, &thread, &turn.id).await;
+    // The copying ends at the stop: the start is answered as stopped, then
+    // the stop is done. Both answers come after the hub settled the turn.
+    node.send(&stopped_start(&turn)).await;
+    node.send(&stop_done(&stop)).await;
+    stopped_for_good(node, &mut client, &thread, &turn.id, &hub.address(), &laptop, &key).await;
+}
+
+/// Residual 1 (a): the node took the stop while it copied, and the line
+/// dropped before it answered either. Back, it is sent the stop again, and
+/// answers each from what it did: the stop first, then the start, stopped.
+/// The stop's answer coming first takes nothing from it: the message never
+/// runs, and no notice says it could not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_the_copying_node_took_before_its_line_dropped_still_stops_the_message() {
+    let scratch = Scratch::new("stopped-dropped-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = a_stop(&mut node, &thread, &turn.id).await;
+    node.close().await;
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let again = a_stop(&mut node, &thread, &turn.id).await;
+    assert_eq!(again.id, stop.id, "the same stop, sent again");
+    node.send(&stop_done(&stop)).await;
+    node.send(&stopped_start(&turn)).await;
+    stopped_for_good(node, &mut client, &thread, &turn.id, &hub.address(), &laptop, &key).await;
+}
+
+/// Residual 1, after a hub restart: the stop kept on disk is sent again,
+/// and the turn it was for is known as stopped, so the node answering the
+/// stop before the start (stopped) never runs the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_while_files_copy_sticks_across_a_hub_restart() {
+    let scratch = Scratch::new("stopped-restart-staging");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = a_stop(&mut node, &thread, &turn.id).await;
+    drop(node);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let again = a_stop(&mut node, &thread, &turn.id).await;
+    assert_eq!(again.id, stop.id, "the stop kept on disk, sent again");
+    node.send(&stop_done(&stop)).await;
+    node.send(&stopped_start(&turn)).await;
+    stopped_for_good(node, &mut client, &thread, &turn.id, &hub.address(), &laptop, &key).await;
+}
+
+/// Residual 2: a message stopped while its files copy left the queue, and
+/// no turn wrote it: it is said into its thread as the member sent it, so
+/// it can be sent again or edited, as after any other stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_stopped_while_its_files_copy_stays_in_its_thread() {
+    use pill_proto::transcript::{EntryBody, MessageFrom};
+    let scratch = Scratch::new("stopped-staging-stays");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let mut node = welcomed_taking_entries(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let stop = a_stop(&mut node, &thread, &turn.id).await;
+    node.send(&stopped_start(&turn)).await;
+    node.send(&stop_done(&stop)).await;
+    let said = tokio::time::timeout(
+        QUICK,
+        node.until("the stopped message, said", |frame| match frame {
+            HubFrame::ThreadEntry(order) if order.thread.as_str() == thread => Some(order.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the stopped message in time");
+    assert_eq!(said.key, format!("stopped:{}", turn.message.id));
+    assert!(!said.open);
+    match &said.entry {
+        EntryBody::Message { from, text, .. } => {
+            assert!(matches!(from, MessageFrom::Member { .. }), "{from:?}");
+            assert_eq!(text, "Look at this video");
+        }
+        other => panic!("not the message: {other:?}"),
+    }
+    let row = row_once(&mut node, &mut client, &thread, "the turn's end", |row| row["last_turn"]["how"] == "interrupted" && row["state"] != "running").await;
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{row}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// Residual 3: a start cut short by a stop the hub sent itself, for
+/// something else of the thread's (a turn its node began by itself, say),
+/// failed at nothing: no notice says it could not start, and its message,
+/// still queued, runs in a turn of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_the_hubs_own_stop_cut_short_runs_again_with_no_notice() {
+    let scratch = Scratch::new("hub-stop-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    // No member or agent asked for a stop.
+    node.send(&stopped_start(&turn)).await;
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, "Look at this video");
+    assert_ne!(again.id, turn.id, "a turn of its own");
+    assert_eq!(could_not_start(&mut client), 0, "nothing failed");
+}
+
+/// Step 3 P2-1: Stop is pressed while the node copying a turn's files is
+/// cut off, and what dials back is a node that restarted: it never had the
+/// turn, so it will never answer its start, only the stop sent again. The
+/// hub settles the stop itself as the node comes back: the stop goes once
+/// more (so a copy still running would end), the turn ends interrupted,
+/// the member's message is said into the thread as sent and leaves the
+/// queue, and its start is never sent again, the stop's answer looking at
+/// nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_for_a_start_a_restarted_node_never_answers_settles_once_it_is_back() {
+    use pill_proto::transcript::{EntryBody, MessageFrom};
+    let scratch = Scratch::new("stopped-restarted-node-staging");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let mut node = welcomed_taking_entries(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let turn = a_turn(&mut node).await;
+    // Never answered: the node goes down with the start still copying, and
+    // Stop is pressed meanwhile.
+    node.close().await;
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    // A fresh process dials back, holding no turn.
+    let mut node = welcomed_taking_entries(&hub.address(), &laptop, &key).await;
+    let mut stop = None;
+    let mut said = None;
+    let deadline = Instant::now() + QUICK;
+    while stop.is_none() || said.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the stop and the stopped message in time: stop {stop:?}, said {said:?}");
+        match node.next(left).await {
+            Ok(HubFrame::StartTurn(again)) => panic!("the stopped start was sent again: {} ({})", again.message.text, again.id),
+            Ok(HubFrame::Interrupt(order)) if order.thread.as_str() == thread => {
+                node.send(&stop_done(&order)).await;
+                stop = Some(order);
+            }
+            Ok(HubFrame::ThreadEntry(order)) if order.thread.as_str() == thread => said = Some(order),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) => panic!("the line: {why}"),
+        }
+    }
+    let said = said.unwrap();
+    assert_eq!(said.key, format!("stopped:{}", turn.message.id));
+    match &said.entry {
+        EntryBody::Message { from, text, .. } => {
+            assert!(matches!(from, MessageFrom::Member { .. }), "{from:?}");
+            assert_eq!(text, "Look at this video");
+        }
+        other => panic!("not the message: {other:?}"),
+    }
+    // Past the look a stop's answer could arm (a second): no start again.
+    no_turn(&mut node, Duration::from_secs(3)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert_ne!(row["state"], "running", "{row}");
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "the stopped message left the queue: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "no notice says it could not start");
+    // A late answer to the start (the old process's, say) changes nothing.
+    node.send(&stopped_start(&turn)).await;
+    no_turn(&mut node, Duration::from_secs(1)).await;
+    let (row, _) = client.thread(&thread);
+    assert_ne!(row["state"], "running", "{row}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// Step 3 Minor #3: the answer to an earlier turn's start, stopped, comes
+/// again after a later turn has begun (sent again on a new line): the turn
+/// running now is left as it is, neither ended nor refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_stopped_answer_for_an_earlier_turn_leaves_the_running_turn_alone() {
+    let scratch = Scratch::new("stopped-late-earlier-turn");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Two turns", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, "Done with the first"))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+    row_once(&mut node, &mut client, &thread, "the first turn's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "completed").await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    let second = a_turn(&mut node).await;
+    assert_eq!(second.message.text, "Second");
+    node.applied(&second.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 4, started()))).await;
+    let running = row_once(&mut node, &mut client, &thread, "the second turn, running", |row| row["state"] == "running" && row["turn"].is_string()).await;
+    // The first's start answered again, as stopped.
+    node.send(&stopped_start(&first)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "running", "the second turn runs on: {row}");
+    assert_eq!(row["turn"], running["turn"], "the same turn: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "nothing was refused");
+}
+
+/// A harness and an account serving `everyday`, a node welcomed, and a
+/// default model that runs nowhere yet (its harness is only offered): no
+/// other is put in its place, so what a thread made now names neither model
+/// nor harness. `everyday` is there from the start, so only what a test
+/// changes starts a refused message. Last, the node's id and key, to welcome
+/// it again.
+async fn naming_nothing(name: &str) -> (Scratch, HubProcess, Client, StandIn, String, String) {
+    let scratch = Scratch::new(name);
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done(
+        "model.add",
+        json!({ "name": "everyday", "names": { "harnesses": [{ "harness": "a-harness", "name": "everyday" }], "providers": [] }, "efforts": [], "accounts": [] }),
+    );
+    client.done(
+        "account.add",
+        json!({ "name": "mine", "provider": "a-provider", "kind": "key", "format": "messages", "address": "https://models.invalid", "credential": "a-key", "models": { "everyday": "everyday" } }),
+    );
+    client.done("harness.add", json!({ "name": "offered-harness", "version": "1", "available": true }));
+    client.done(
+        "model.add",
+        json!({ "name": "offered", "names": { "harnesses": [{ "harness": "offered-harness", "name": "offered" }], "providers": [] }, "efforts": [], "accounts": [] }),
+    );
+    client.done("workspace.set_default_model", json!({ "model": "offered", "harness": "offered-harness" }));
+    let (laptop, key) = hub.pair("My laptop");
+    let (node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    (scratch, hub, client, node, laptop, key)
+}
+
+/// A turn refused for having no harness to start in (its role named none,
+/// nor did it, and there was no default model) keeps its message queued.
+async fn refused_for_no_harness(node: &mut StandIn, client: &mut Client, thread: &str) {
+    client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
+    let refused = row_once(node, client, thread, "the refusal", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
+    assert!(refused["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("no harness is named")), "{refused}");
+    assert_eq!(refused["queued"][0]["text"], "Plan the trip", "{refused}");
+    no_turn(node, Duration::from_millis(500)).await;
+}
+
+/// B68: a thread made before the workspace had a default model that runs,
+/// its turn refused for want of a harness, starts its queued message as soon
+/// as one is set, on that model, with no new message sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_runs_once_a_default_model_is_set() {
+    let (_scratch, _hub, mut client, mut node, ..) = naming_nothing("refused-default-model").await;
+    let thread = client.created("thread.create", json!({ "title": "Made before a default" }));
+    let (row, _) = client.thread(&thread);
+    assert!(row["model"].is_null() && row["harness"].is_null(), "{row}");
+    refused_for_no_harness(&mut node, &mut client, &thread).await;
+
+    client.done("workspace.set_default_model", json!({ "model": "everyday", "harness": "a-harness" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+    let (row, _) = client.thread(&thread);
+    assert_eq!((row["model"].as_str(), row["harness"].as_str()), (Some("everyday"), Some("a-harness")), "{row}");
+}
+
+/// B68: a thread under a role that named no model, its turn refused for
+/// want of a harness, starts its queued message as soon as its role is
+/// given one, with no new message sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_runs_once_its_role_names_one() {
+    let (_scratch, _hub, mut client, mut node, ..) = naming_nothing("refused-role-update").await;
+    let (role, thread) = under_a_hive_naming_nothing(&mut client);
+    refused_for_no_harness(&mut node, &mut client, &thread).await;
+
+    client.done("role.update", json!({ "role": role, "model": "everyday", "harness": "a-harness" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+}
+
+/// B68 Review 1 P1-1: the same, with the role given a harness alone and no
+/// model: the role's harness is the thread's, and its queued message
+/// reaches the node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_no_harness_runs_once_its_role_names_a_harness_alone() {
+    let (_scratch, _hub, mut client, mut node, ..) = naming_nothing("refused-role-harness").await;
+    let (role, thread) = under_a_hive_naming_nothing(&mut client);
+    refused_for_no_harness(&mut node, &mut client, &thread).await;
+
+    client.done("role.update", json!({ "role": role, "harness": "a-harness" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+}
+
+/// B68 Review 2 R2-P1: a turn that starts in its role's harness with no
+/// model, while its node is away, is sent when the node is welcomed again.
+/// That send reads what the turn runs on from the thread's row, so the row
+/// must keep the role's harness: else it is refused again, for no harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_in_its_roles_harness_alone_is_sent_again_in_it_once_its_node_is_back() {
+    let (_scratch, hub, mut client, mut node, laptop, key) = naming_nothing("refused-role-harness-again").await;
+    let (role, thread) = under_a_hive_naming_nothing(&mut client);
+    refused_for_no_harness(&mut node, &mut client, &thread).await;
+
+    // The node goes away; the role is given a harness alone. The turn
+    // starts in the record, with nowhere to send it yet.
+    node.close().await;
+    wait("the node, away", QUICK, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
+    client.done("role.update", json!({ "role": role, "harness": "a-harness" }));
+    let started = wait("the turn, started with nowhere to go", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] == "running").then_some(row)
+    });
+    assert_eq!(started["harness"].as_str(), Some("a-harness"), "the row keeps its role's harness: {started}");
+    assert!(started["model"].is_null(), "{started}");
+
+    // Back: the turn is sent again from the row, in the role's harness.
+    let (mut back, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let turn = a_turn(&mut back).await;
+    assert_eq!(turn.message.text, "Plan the trip");
+    assert_eq!(turn.thread.as_str(), thread);
+}
+
+/// A project whose Hive role is made to name nothing (as an older record's
+/// could), and a discussion with it, naming nothing: the role and the
+/// thread.
+fn under_a_hive_naming_nothing(client: &mut Client) -> (String, String) {
+    let project = client.created("project.create", json!({ "name": "Spring launch" }));
+    let roles = client.get("rows", json!({ "kind": "role" }));
+    let role = roles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["row"]["scope"]["project"] == project.as_str() && row["row"]["project_role"] == "hive")
+        .and_then(|row| row["row"]["id"].as_str())
+        .expect("the project's Hive role")
+        .to_owned();
+    client.done("role.update", json!({ "role": role, "clear": ["model", "harness"] }));
+    let thread = client.created("thread.create", json!({ "title": "Under a role naming nothing", "project": project }));
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["role"].as_str(), Some(role.as_str()), "{row}");
+    assert!(row["model"].is_null() && row["harness"].is_null(), "{row}");
+    (role, thread)
+}

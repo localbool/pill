@@ -1,0 +1,940 @@
+<main class="u-page iv" id="iv" data-layout="full"><header class="iv-top"><div class="iv-kpis" id="iv-kpis" role="tablist" aria-label="Filter"></div><div class="iv-src"><span class="iv-src-t" id="iv-src-t"></span><button type="button" class="u-btn quiet" id="iv-csv">Export CSV</button></div></header><div class="iv-split" id="iv-split"><section class="u-split-list iv-list" id="iv-list" aria-label="Catalysts"><div class="iv-tool"><div class="iv-bar"><div class="u-seg" id="iv-vseg" role="group" aria-label="View"></div><div id="iv-filter"></div><div class="iv-wnav" id="iv-wnav"></div></div><div class="iv-ch" id="iv-cols" aria-hidden="true"></div></div><div class="iv-rows" id="iv-rows" role="listbox" aria-label="Events"></div></section><aside class="u-split-detail iv-insp" id="iv-insp" aria-label="Selected event"></aside></div></main>
+<style>
+/* Page: the summary strip is the filter, then the register and its inspector fill the frame. Tone steps, no outlines. */
+.u-page.iv { gap: 0; padding-bottom: 0; }
+/* Every figure keeps its digits in columns, wherever it stands. */
+.u-page.iv * { font-variant-numeric: tabular-nums; }
+.iv-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; border-bottom: 1px solid var(--u-rule); }
+.iv-kpis { display: flex; gap: 28px; min-width: 0; }
+.iv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; margin-bottom: -1px; padding: 4px 1px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); white-space: nowrap; cursor: pointer; }
+.iv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.iv-kpi:hover { color: var(--u-text); }
+.iv-kpi[aria-selected="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.iv-kpi:focus-visible { border-radius: 8px 8px 0 0; background: var(--u-step); }
+.iv-src { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-src > .u-btn { margin-inline-end: -3px; color: var(--u-text-2); }
+.iv-src > .u-btn:hover { color: var(--u-text); }
+.iv-src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv-src-t > :first-child { color: var(--u-text); }
+/* Joined facts keep air around their middots: the face's own space is narrow. */
+.iv-src-t, .iv-sec-a, .iv-call-m, .iv-tbl .s, .iv-check-s, .iv-insp .u-insp-lab, .iv-insp .u-tl-d { word-spacing: 0.12em; }
+.iv-call-r dd, .iv-tbl .t, .iv-insp .u-insp-kv dd { word-spacing: 0.06em; }
+
+/* Register: a sticky toolbar with its column heads, then two-line rows whose figures share one set of columns. */
+.iv-list { container-type: inline-size; container-name: iv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.iv-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.iv-bar { display: flex; align-items: center; gap: 12px; }
+.iv-bar > .u-seg { flex: none; }
+.iv-bar > .u-filterbar { flex: 1 1 180px; flex-wrap: nowrap; gap: 4px; }
+.iv-tool .u-filterbar-tabs, .iv-tool .u-filterbar-count { display: none; }
+.iv-tool .u-filterbar-q { max-width: none; }
+.iv-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.iv-tool .u-filterbar-q > .u-input { padding-inline: 38px 40px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.iv-tool .u-filterbar-q > .u-input:hover, .iv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.iv-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 8px; border: 0; background: var(--u-step); }
+.iv-ch, .iv-row { display: grid; grid-template-columns: var(--iv-cols, minmax(0, 1fr)); column-gap: 16px; }
+.iv-ch { padding: 12px 14px 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: end; }
+.iv-ch > :first-child { text-align: start; }
+.iv-ch:empty { display: none; }
+.iv-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 0 20px; }
+.iv-gh { display: flex; align-items: baseline; gap: 8px; padding: 14px 14px 4px; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.iv-gh > .u-num { color: var(--u-text-2); font-weight: 400; }
+.iv-gh:first-child { padding-top: 4px; }
+.iv-row { align-items: start; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
+.iv-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, transparent); }
+.iv-row[aria-selected="true"] { background: var(--u-panel); }
+.iv-row:focus-visible { background: var(--u-step); }
+.iv-row[data-muted] .iv-rt { color: var(--u-text-2); font-weight: 500; }
+.iv-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv-rt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.iv-toks { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; }
+.iv-rs { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-rs > .u-mono { font-size: 11.5px; }
+/* A cell of the row: its value, then what qualifies it. */
+.iv-c { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; text-align: end; }
+.iv-c1 { color: var(--u-text); font: 500 13px/20px var(--u-sans); }
+.iv-c1.m { font: 400 12.5px/20px var(--u-mono); white-space: nowrap; }
+.iv-c2 { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-c[data-none] > .iv-c1, .iv-row[data-muted] .iv-c1 { color: var(--u-text-2); font-weight: 400; }
+.iv-rest { display: contents; }
+.iv-ld { display: none; }
+.iv-chev { display: none; align-self: center; width: 7px; height: 7px; border: solid var(--u-text-2); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.iv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* State said in words, by weight and tone: no outline, no dot, no fill. The fault colour is one word at most. */
+.iv-tok { display: inline-flex; align-items: center; gap: 0.28em; min-width: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.iv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.iv-tok[data-tone="fault"], .iv-fw { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: a memo page. One strong action and quiet ones, then sections parted by a hairline and room. */
+.iv-insp { padding: 0 12px 24px 24px; }
+.iv-insp .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 6px; padding: 12px 0 18px; background: var(--u-ground); }
+.iv-insp .u-insp-meta { flex-wrap: nowrap; }
+.iv-insp .u-insp-meta > .iv-toks { flex: 1 1 auto; gap: 2px 12px; }
+.iv-insp .u-insp-title { font-size: 18px; }
+.iv-insp .u-insp-acts { padding-top: 8px; }
+.iv-more { flex: none; margin-inline-end: -12px; color: var(--u-text-2); }
+.iv-caret { flex: none; width: 6px; height: 6px; margin: -3px 1px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.iv-p { max-width: 62ch; color: var(--u-text); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
+.iv-sec-a { color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; }
+
+/* A decision waiting: a quiet accent on its edge, aligned rows, its own actions under them. No box. */
+.iv-call { display: flex; flex-direction: column; gap: 10px; margin: 0 0 22px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
+.iv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.iv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.iv-call-t { font-weight: 600; color: var(--u-text); }
+.iv-call-m { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-call-r { display: grid; grid-template-columns: minmax(76px, max-content) minmax(0, 1fr); gap: 5px 16px; margin: 0; }
+.iv-call-r dt { color: var(--u-text-2); }
+.iv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.iv-call-a { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.u-insp-link[data-off] { cursor: default; }
+.u-insp-link[data-off]:hover { background: none; }
+.u-insp-link[data-off] > :nth-child(2) { color: var(--u-text-2); }
+
+/* Figures in the inspector: numbers to the end in one mono, rows parted by space, one rule only above a total. */
+.iv-tbl { width: 100%; border-collapse: collapse; }
+.iv-tbl th { padding: 0 0 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: start; white-space: nowrap; }
+.iv-tbl td { padding: 5px 0; vertical-align: baseline; }
+.iv-tbl .n { padding-inline-start: 10px; text-align: end; font-family: var(--u-mono); font-size: 12.5px; white-space: nowrap; }
+.iv-tbl th.n { font-family: var(--u-sans); font-size: 12px; }
+.iv-tbl .n.t { font-family: var(--u-sans); font-size: 13px; }
+.iv-tbl .n.q { color: var(--u-text-2); }
+.iv-tbl .s { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-tbl tr.iv-total td { padding-top: 8px; border-top: 1px solid var(--u-rule); font-weight: 600; }
+.iv-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.iv-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; }
+.iv-check-t { min-width: 0; overflow-wrap: break-word; }
+.iv-check-s { grid-column: 1; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-check > .iv-tok { grid-column: 2; grid-row: 1; }
+
+/* A narrow register: name and figure on the first line, the rest under them; no column heads. */
+.iv[data-narrow] .iv-chev { display: block; }
+.iv[data-narrow] .iv-ch, .iv[data-narrow] .iv-row { grid-template-columns: var(--iv-cols, minmax(0, 1fr)) 8px; }
+@container iv-list (max-width: 559px) {
+  .iv .iv-ch { display: none; }
+  .iv .iv-bar { flex-wrap: wrap; gap: 8px; }
+  .iv .iv-row, .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 11px 12px; }
+  .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+  .iv .iv-chev { grid-column: 3; grid-row: 1 / span 2; }
+  .iv .iv-rest { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .iv .iv-rest:empty { display: none; }
+  .iv .iv-rest > .iv-c { flex-direction: row; align-items: baseline; gap: 8px; text-align: start; }
+  .iv .iv-rest > .iv-c[data-none] { display: none; }
+  .iv .iv-rest .iv-c1 { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+  .iv .iv-ld { display: inline; }
+  .iv .iv-gh { padding-inline: 12px; }
+  .iv .iv-wide { display: none; }
+  .iv .iv-rs { column-gap: 8px; }
+}
+
+/* Phone: the register alone; an item opens on its own screen, a bar at its top and its actions at its foot. */
+.iv-pbar, .iv-pfoot { display: none; }
+.iv[data-narrow] .iv-top { border-bottom: 0; }
+.iv[data-narrow] .iv-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 8px; width: 100%; border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-kpi { flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; min-height: 56px; padding: 2px 0 8px; font-size: 12.5px; line-height: 16px; }
+.iv[data-narrow] .iv-src { width: 100%; padding-top: 10px; }
+.iv[data-narrow] .iv-src > .u-btn, .iv[data-narrow] .iv-cov { display: none; }
+.iv[data-narrow] .iv-src-t { white-space: normal; }
+.iv[data-narrow] .iv-list { padding-inline-end: 0; }
+.iv[data-narrow] .iv-tool { padding-top: 10px; }
+.u-page.iv[data-narrow][data-detail] { padding-top: 0; }
+.iv[data-narrow][data-detail] .iv-top { display: none; }
+.iv[data-narrow] .iv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.iv[data-narrow] .iv-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.iv[data-narrow] .u-insp-head { position: static; padding: 6px 0 18px; }
+.iv[data-narrow] .iv-more { margin-inline-end: 0; }
+.iv[data-narrow] .u-insp-meta, .iv[data-narrow] .u-insp-acts { display: none; }
+.iv[data-narrow] .iv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)) 8px; padding: 0 4px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-pbar > .iv-pid { font: 600 13px/1 var(--u-mono); }
+.iv[data-narrow] .iv-pbar > :first-child { justify-self: start; }
+.iv[data-narrow] .iv-pbar > :last-child { justify-self: end; }
+.iv[data-narrow] .iv-pfoot { display: flex; margin-top: auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn { flex: 0 0 auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.iv[data-narrow] .u-insp-link, .iv[data-narrow] .iv-call-a > .u-btn, .iv[data-narrow] .iv-more { min-height: 44px; }
+/* An item with little to say still keeps its actions at the screen's foot. */
+html:has(.iv[data-narrow][data-detail]) { height: 100%; }
+html:has(.iv[data-narrow][data-detail]) body { display: grid; grid-template-columns: minmax(0, 1fr); }
+.iv[data-narrow][data-detail] .iv-split { flex: 1 1 auto; }
+.iv[data-narrow][data-detail] .iv-insp { display: flex; flex-direction: column; }
+
+/* Agenda: the date leads and is said once a day, then the local time, the event and how sure its date is. */
+.iv { --iv-cols: 48px 60px minmax(0, 1fr) 132px; }
+.iv-day, .iv-time { text-align: start; }
+.iv-day { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.iv-day > .iv-c1 { font-weight: 600; white-space: nowrap; }
+.iv-time > .iv-c1 { display: block; }
+.iv-time > .iv-c2 { display: block; margin-top: 2px; }
+.iv-time > .iv-c2:first-child { margin: 0; line-height: 20px; }
+.iv-row[data-sure="no"] .iv-day > .iv-c1 { color: var(--u-text-2); font-weight: 500; }
+.iv-ev-l { font-weight: 400; }
+.iv-st > .iv-tok { display: block; white-space: normal; line-height: 20px; }
+@container iv-list (max-width: 559px) {
+  .iv .iv-row, .iv[data-narrow] .iv-row { grid-template-columns: 46px auto minmax(0, 1fr) auto; row-gap: 2px; }
+  .iv[data-narrow] .iv-row { grid-template-columns: 46px auto minmax(0, 1fr) auto 8px; }
+  .iv .iv-row > .iv-rm { display: contents; }
+  .iv .iv-day { grid-column: 1; grid-row: 1 / span 2; }
+  .iv .iv-row .iv-rt { grid-column: 2 / 4; grid-row: 1; flex-direction: column; }
+  .iv .iv-time { grid-column: 2; grid-row: 2; display: flex; gap: 4px; }
+  .iv .iv-time > .iv-c1, .iv .iv-time > .iv-c2 { margin: 0; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+  .iv .iv-row .iv-rs { grid-column: 3; grid-row: 2; }
+  .iv .iv-st { grid-column: 4; grid-row: 1 / span 2; max-width: 108px; }
+  .iv .iv-chev { grid-column: 5; }
+}
+
+/* Week: seven columns parted by space, the weekend narrower; an event is one flat tile, an unsure one has none. */
+.iv-wnav { display: flex; align-items: center; gap: 2px; color: var(--u-text-2); font-size: 12px; white-space: nowrap; }
+.iv-wnav:empty { display: none; }
+.iv-wnav .u-btn { min-width: var(--u-tap); padding: 0; font-size: 16px; }
+.iv-week { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) repeat(2, minmax(0, 0.6fr)); gap: 6px; padding-top: 6px; }
+.iv-wd { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 260px; }
+.iv-wd-h { display: flex; align-items: baseline; gap: 6px; padding: 4px 8px 8px; border-bottom: 1px solid var(--u-rule); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-wd[data-today] .iv-wd-h { border-bottom-color: var(--u-text); color: var(--u-text); font-weight: 600; }
+.iv-ev { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; padding: 8px; border: 0; border-radius: 12px; background: var(--u-panel); color: var(--u-text); text-align: start; cursor: pointer; }
+.iv-ev[data-status="Tentative"], .iv-ev[data-status="Held"] { background: transparent; }
+.iv-ev[data-status="Held"] { color: var(--u-text-2); }
+.iv-ev:hover, .iv-ev[aria-selected="true"] { background: var(--u-step); }
+.iv-ev-t { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); }
+.iv-ev-t[data-word] { font-family: var(--u-sans); font-size: 12px; }
+.iv-ev-n { font: 600 12.5px/16px var(--u-sans); overflow-wrap: anywhere; }
+.iv-ev-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.iv-wnone { color: var(--u-text-2); padding: 24px 8px; }
+.iv-was { color: var(--u-text-2); text-decoration: line-through; text-decoration-color: var(--u-text-2); }
+.iv[data-narrow] .iv-bar > .u-seg[hidden] { display: none; }
+</style>
+<script>
+(function () {
+/* The sample this View draws until its slot has rows: its sample.json, made up and deterministic. */
+var SAMPLE = /*sample:begin*/{"source":{"label":"Sample data","revision":"rev 9","coverage":"15 events · 8 companies","as_of":"Dec 21 09:40 UTC","today":"2026-12-21"},"events":[{"id":"CAT-201","issuer":"Brackwater Foods","code":"BRKW","type":"Earnings","label":"Q2 FY27 results","date":"2026-12-22","time":"07:00","zone":"ET","status":"Confirmed","source":"Issuer press release","revision":2,"checks":[{"title":"Gross margin falsifier check","thesis":"THS-116","due":"2026-12-23","owner":"D. Park"}],"links":[],"history":[{"id":"h1","at":"Nov 24","title":"Date confirmed by issuer","detail":""}]},{"id":"CAT-202","issuer":"Saltire Robotics","code":"SLTR","type":"Investor day","label":"Investor day","date":"2026-12-22","time":"14:00","zone":"CET","status":"Confirmed","source":"Issuer events page","revision":1,"checks":[{"title":"Backlog conversion check","thesis":"THS-115","due":"2026-12-28","owner":"J. Reyes"}],"links":[{"kind":"thread","title":"Saltire investor day prep"}],"history":[{"id":"h1","at":"Oct 30","title":"Added","detail":"Issuer events page"}]},{"id":"CAT-203","issuer":"Lumen Ridge Bio","code":"LMRB","type":"Regulatory","label":"Advisory committee","date":"2026-12-23","time":null,"zone":null,"status":"Tentative","basis":"Agency docket lists the date only","source":"Agency docket","revision":1,"checks":[{"title":"Readout thesis check","thesis":"THS-112","due":"2026-12-30","owner":"E. Novak"}],"links":[{"kind":"thread","title":"Lumen Ridge readout prep"}],"history":[{"id":"h1","at":"Dec 2","title":"Added as tentative","detail":"Docket date, no time"}]},{"id":"CAT-204","issuer":"Vantor Payments","code":"VNTR","type":"Lockup","label":"IPO lockup expiry","date":"2026-12-24","time":null,"zone":null,"status":"Confirmed","source":"Prospectus, p. 212","revision":1,"checks":[{"title":"Lockup supply review","thesis":"THS-114","due":"2026-12-27","owner":"M. Chen"}],"links":[{"kind":"thread","title":"Vantor lockup plan"}],"history":[{"id":"h1","at":"Jul 14","title":"Added","detail":"Prospectus"}]},{"id":"CAT-210","issuer":"Saltire Robotics","code":"SLTR","type":"Business update","label":"Backlog update","date":"2027-01-14","time":"08:00","zone":"CET","status":"Confirmed","source":"Issuer press release","revision":1,"checks":[],"links":[],"history":[{"id":"h1","at":"Dec 1","title":"Date confirmed by issuer","detail":""}]},{"id":"CAT-205","issuer":"Ostrava Grid","code":"OSTG","type":"Regulatory","label":"Rate case final decision","date":"2027-01-20","time":null,"zone":null,"status":"Tentative","basis":"Regulator calendar, subject to change","source":"Regulator calendar","revision":1,"checks":[{"title":"Return on equity falsifier review","thesis":"THS-109","due":"2027-01-21","owner":"T. Mansour"}],"links":[{"kind":"thread","title":"Ostrava rate case"}],"history":[{"id":"h1","at":"Dec 16","title":"Added as tentative","detail":"Regulator calendar"}]},{"id":"CAT-212","issuer":"Brackwater Foods","code":"BRKW","type":"Investor day","label":"Investor day","date":"2027-01-26","time":"10:00","zone":"ET","status":"Moved","original":{"date":"2027-01-12","time":"10:00","zone":"ET"},"moved_on":"2026-12-14","source":"Issuer press release","revision":2,"checks":[],"links":[],"history":[{"id":"h1","at":"Nov 3","title":"Added","detail":"Jan 12 · 10:00 ET"},{"id":"h2","at":"Dec 14","title":"Date moved","detail":"Jan 12 → Jan 26"}]},{"id":"CAT-207","issuer":"Corvane Systems","code":"CRVN","type":"Earnings","label":"Q4 FY26 results","date":"2027-01-28","time":"17:00","zone":"ET","status":"Confirmed","source":"Issuer press release","revision":1,"checks":[{"title":"Retention metric update","thesis":"THS-107","due":"2027-01-29","owner":"P. Nair"}],"links":[],"history":[{"id":"h1","at":"Dec 10","title":"Date confirmed by issuer","detail":""}]},{"id":"CAT-209","issuer":"Vantor Payments","code":"VNTR","type":"Earnings","label":"Q4 FY26 results","date":"2027-02-05","time":null,"zone":null,"status":"Tentative","basis":"Estimated from last year's date","source":"Estimate","revision":1,"checks":[],"links":[],"history":[{"id":"h1","at":"Nov 12","title":"Estimated","detail":"Last year's pattern"}]},{"id":"CAT-208","issuer":"Quillmark Health","code":"QLMK","type":"Earnings","label":"Q4 FY26 results","date":"2027-02-09","time":"16:15","zone":"ET","status":"Moved","original":{"date":"2027-02-02","time":"16:15","zone":"ET"},"moved_on":"2026-12-11","source":"Issuer press release","revision":2,"checks":[{"title":"Visits falsifier check","thesis":"THS-111","due":"2027-02-10","owner":"D. Park"}],"links":[],"history":[{"id":"h1","at":"Nov 10","title":"Added","detail":"Feb 2 · 16:15 ET"},{"id":"h2","at":"Dec 11","title":"Date moved","detail":"Feb 2 → Feb 9"}]},{"id":"CAT-206","issuer":"Halden Freight","code":"HLDF","type":"Earnings","label":"Q4 FY26 results call","date":"2027-02-11","time":"08:00","zone":"ET","status":"Moved","original":{"date":"2027-02-04","time":"16:30","zone":"ET"},"moved_on":"2026-12-18","source":"Issuer press release","revision":3,"checks":[{"title":"Intermodal falsifier review","thesis":"THS-104","due":"2027-02-12","owner":"M. Chen"},{"title":"Contract renewals read","thesis":"THS-104","due":"2027-02-12","owner":"M. Chen"}],"links":[{"kind":"thread","title":"Halden Q3 read-through"},{"kind":"outcome","title":"Q1 portfolio review"}],"history":[{"id":"h1","at":"Oct 28","title":"Added","detail":"Feb 4 · 16:30 ET · estimate"},{"id":"h2","at":"Nov 20","title":"Date confirmed by issuer","detail":"Feb 4 · 16:30 ET"},{"id":"h3","at":"Dec 18","title":"Date moved","detail":"Feb 4 → Feb 11 · 08:00 ET"}]},{"id":"CAT-211","issuer":"Lumen Ridge Bio","code":"LMRB","type":"Clinical","label":"Phase 2 readout","date":"2027-03-15","time":null,"zone":null,"status":"Tentative","basis":"Company guides to March 2027","source":"Q3 report","revision":1,"checks":[{"title":"Primary endpoint falsifier","thesis":"THS-112","due":"2027-03-16","owner":"E. Novak"}],"links":[],"history":[{"id":"h1","at":"Nov 9","title":"Added as tentative","detail":"Month only"}]},{"id":"CAT-199","issuer":"Corvane Systems","code":"CRVN","type":"Product","label":"Platform launch","date":"2026-12-17","time":"10:00","zone":"PT","status":"Held","result":"Launched · list price +8%","source":"Issuer press release","revision":1,"checks":[],"links":[],"history":[{"id":"h1","at":"Nov 30","title":"Added","detail":""},{"id":"h2","at":"Dec 17","title":"Result recorded","detail":"Launched · list price +8%"}]},{"id":"CAT-198","issuer":"Ostrava Grid","code":"OSTG","type":"Regulatory","label":"Rate case proposed decision","date":"2026-12-16","time":null,"zone":null,"status":"Held","result":null,"source":"Regulator calendar","revision":1,"checks":[{"title":"Return on equity falsifier review","thesis":"THS-109","due":"2026-12-18","owner":"T. Mansour"}],"links":[{"kind":"thread","title":"Ostrava rate case"}],"history":[{"id":"h1","at":"Oct 2","title":"Added","detail":""}]},{"id":"CAT-197","issuer":"Tessaline","code":"TSLN","type":"Earnings","label":"Q3 2026 results","date":"2026-12-10","time":"07:30","zone":"CET","status":"Held","result":null,"source":"Issuer press release","revision":1,"checks":[],"links":[],"history":[{"id":"h1","at":"Sep 22","title":"Added","detail":""}]}]}/*sample:end*/;
+"use strict";
+var D = SAMPLE;
+var MINUS = "\u2212";
+var DASH = "\u2013";
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) {
+  var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button";
+  if (iconName) b.append(icon(iconName));
+  var menu = / \u25be$/.test(label);
+  b.append(document.createTextNode(menu ? label.slice(0, -2) : label));
+  if (menu) b.append(el("span", "iv-caret"));
+  b.addEventListener("click", function (e) { e.stopPropagation(); run(); });
+  return b;
+};
+var tok = function (text, tone) { var t = el("span", "iv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* A state whose one alarming word alone wears the fault colour; the rest of the token stays quiet. */
+var tokWord = function (word, rest, before) {
+  var t = el("span", "iv-tok"); t.setAttribute("data-tone", "strong");
+  var w = el("span", "iv-fw", word);
+  /* Separate spans, spaced by the token's gap: a flex box drops a text node's edge spaces. */
+  if (before) t.append(el("span", null, rest), w); else { t.append(w); if (rest) t.append(el("span", null, rest)); }
+  return t;
+};
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+/* Words joined by a middot, the empty ones left out: never a dangling separator. */
+var join = function (parts) { return parts.filter(function (p) { return p !== null && p !== undefined && String(p).trim() !== ""; }).join(" \u00b7 "); };
+/* Facts side by side, parted by space: they wrap whole, with no separator left hanging at a line's end. */
+var toks = function (parts, cls) {
+  var w = el("span", "iv-toks" + (cls ? " " + cls : ""));
+  parts.forEach(function (p) { if (p || p === 0) w.append(typeof p === "object" ? p : el("span", null, String(p))); });
+  return w;
+};
+var num = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var f = Math.abs(n).toFixed(dp || 0).split(".");
+  f[0] = f[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return (n < 0 ? MINUS : "") + f.join(".");
+};
+var signed = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var r = Number(n.toFixed(dp || 0));
+  return r === 0 ? num(0, dp) : (r > 0 ? "+" : MINUS) + num(Math.abs(r), dp);
+};
+/* Dates are kept as `YYYY-MM-DD` (date-only facts stay date-only). */
+var ymd = function (s) { var p = String(s).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2] || 1); };
+var days = function (a, b) { return Math.round((ymd(b) - ymd(a)) / 864e5); };
+var dayLabel = function (s) { if (!s) return ""; var p = String(s).split("-"); return p.length < 3 || !MON[+p[1] - 1] ? String(s) : MON[+p[1] - 1] + " " + (+p[2]); };
+var dowLabel = function (s) { return DOW[new Date(ymd(s)).getUTCDay()] + " " + dayLabel(s); };
+var monthLabel = function (s) { var p = String(s).split("-"); return MON[+p[1] - 1] + " " + p[0]; };
+var addDays = function (s, n) { var d = new Date(ymd(s) + n * 864e5); return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0"); };
+var TODAY = D.source.today;
+/* A field cut to the bridge's limit on a word, never past it; null and undefined are empty. */
+var clip = function (v, most) {
+  if (v === null || v === undefined) return "";
+  var s = String(v).replace(/\s+/g, " ").trim();
+  if (s.length <= most) return s;
+  var cut = s.slice(0, most - 1); var at = cut.lastIndexOf(" ");
+  return (at > most * 0.6 ? cut.slice(0, at) : cut) + "\u2026";
+};
+/* A write's idempotency key: fresh for every intent, never the row's id. */
+var freshKey = function () {
+  var c = typeof crypto !== "undefined" && crypto.getRandomValues ? crypto.getRandomValues(new Uint32Array(3)) : [Math.random() * 4294967296, Math.random() * 4294967296, Date.now()];
+  return "w-" + Array.prototype.map.call(c, function (n) { return (n >>> 0).toString(36); }).join("-");
+};
+var pad2 = function (n) { return String(n).padStart(2, "0"); };
+var todayIso = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var clock = function () { var d = new Date(); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var whenLabel = function (iso) { var d = new Date(iso); return isNaN(d.getTime()) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var plural = function (n, one, many) { var a = Math.abs(n); return a === 1 ? one : many; };
+/* A row's cell: its value, then what qualifies it (words or a token). `lead` and `tail` are the column's name, said
+   only where a narrow row has no column heads. With neither value nor note it is a quiet dash. */
+var cell = function (value, note, o) {
+  o = o || {};
+  var c = el("div", "iv-c"), v = el("span", "iv-c1" + (o.mono ? " m" : "")), none = value === null || value === undefined || value === "";
+  if (none && !note) c.setAttribute("data-none", "");
+  if (o.lead && !none) v.append(el("span", "iv-ld", o.lead + " "));
+  v.append(document.createTextNode(none ? DASH : value));
+  if (o.tail && !none) v.append(el("span", "iv-ld", " " + o.tail));
+  c.append(v);
+  if (note) c.append(typeof note === "object" ? note : el("span", "iv-c2", String(note)));
+  return c;
+};
+
+
+var EVENTS = D.events;
+var EDIT = { status: {}, result: {}, ack: {} };
+var mode = "agenda";
+var weekOf = function (s) { var d = new Date(ymd(s)).getUTCDay(); return addDays(s, -((d + 6) % 7)); };
+var week = weekOf(TODAY);
+var past = function (r) { return days(r.date, TODAY) > 0; };
+var noResult = function (r) { return past(r) && !r.result; };
+var when = function (x) { return x.time ? x.time + " " + x.zone : "Date only"; };
+var whenFull = function (x) { return dowLabel(x.date) + " \u00b7 " + when(x); };
+var shift = function (r) { return r.original ? days(r.original.date, r.date) : 0; };
+var RESULTS = ["Above guidance", "In line", "Below guidance", "Postponed"];
+var STATUS = ["Confirmed", "Tentative", "Moved", "Held"];
+var ago = function (n) { return n + " " + plural(n, "day", "days"); };
+var setStatus = function (r, to, why, more) { var cells = { status: to }; if (more) Object.keys(more).forEach(function (k) { cells[k] = more[k]; }); persist(r, cells, function () { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); EDIT.status[r.id] = to; if (more && more.basis) EDIT.basis = Object.assign(EDIT.basis || {}, (function (o) { o[r.id] = more.basis; return o; })({})); log(r, to === "Confirmed" ? "Date confirmed" : "Marked " + to.toLowerCase(), why || ""); save(); redraw(); pill.toast(r.id + " \u00b7 " + to); }); };
+var recordResult = function (r) {
+  Promise.resolve(pill.select({ title: "Result of " + r.label, options: RESULTS.map(function (x) { return { id: x, label: x }; }) })).then(function (v) {
+    var x = picked(v); if (!x) return;
+    persist(r, { result: x }, function () { r.result = x; EDIT.result[r.id] = x; log(r, "Result recorded", x); save(); redraw(); pill.toast(r.id + " \u00b7 " + x); });
+  }).catch(function () {});
+};
+var picked = function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; };
+var acknowledge = function (r) { EDIT.ack[r.id] = true; log(r, "Move acknowledged", r.checks.length ? word(r.checks.length, "check", "checks") + " reopened" : ""); save(); redraw(); pill.toast(r.id + " \u00b7 acknowledged"); };
+var WORK = null;
+var WSTATE = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
+/* Opening the week: keep the selection if it falls in it, else select the week's first event. */
+var pickInWeek = function () {
+  var inWeek = shown().filter(function (r) { var d = days(week, r.date); return d >= 0 && d < 7; }).sort(V.order);
+  if (inWeek.length && !inWeek.some(function (r) { return r.id === state.sel; })) state.sel = inWeek[0].id;
+};
+
+/* Agenda or week, and the week's own arrows. */
+var vseg = document.getElementById("iv-vseg");
+var wnav = document.getElementById("iv-wnav");
+var drawTool = function () {
+  vseg.textContent = ""; wnav.textContent = "";
+  var wide = !narrow();
+  if (!wide) mode = "agenda";
+  vseg.hidden = !wide;
+  [["agenda", "Agenda"], ["week", "Week"]].forEach(function (m) {
+    var b = el("button", null, m[1]); b.type = "button"; b.setAttribute("aria-pressed", String(mode === m[0]));
+    b.addEventListener("click", function () { mode = m[0]; if (mode === "week") pickInWeek(); drawTool(); drawList(); drawInsp(); });
+    vseg.append(b);
+  });
+  if (mode === "week") {
+    var prev = button("\u2039", "quiet", function () { week = addDays(week, -7); pickInWeek(); drawTool(); drawList(); drawInsp(); }); prev.setAttribute("aria-label", "Previous week");
+    var next = button("\u203a", "quiet", function () { week = addDays(week, 7); pickInWeek(); drawTool(); drawList(); drawInsp(); }); next.setAttribute("aria-label", "Next week");
+    wnav.append(prev, el("span", null, dayLabel(week) + "\u2013" + dayLabel(addDays(week, 6))), next);
+  }
+};
+
+var V = {
+  label: "Catalysts", noun: ["event", "events"], back: "All events", pick: "Pick an event", none: "No events match",
+  search: "Search company, event, ticker\u2026", searchShort: "Search events", storeKey: "catalysts_v1", csvName: "catalysts.csv",
+  first: "CAT-206",
+  rows: function () { return EVENTS; },
+  kpis: [["all", "Events"], ["moved", "Moved"], ["tentative", "Tentative"], ["noresult", "No result"]],
+  inTab: function (r, t) { return t === "all" || (t === "moved" && r.status === "Moved") || (t === "tentative" && r.status === "Tentative") || (t === "noresult" && noResult(r)); },
+  text: function (r) { return [r.id, r.issuer, r.code, r.type, r.label].join(" "); },
+  order: function (a, b) {
+    var pa = past(a), pb = past(b);
+    if (pa !== pb) return pa ? 1 : -1;
+    var k = (a.date + (a.time || "99")).localeCompare(b.date + (b.time || "99"));
+    return pa ? -k : k || (a.id < b.id ? -1 : 1);
+  },
+  group: function (r) { return past(r) ? "Earlier" : days(weekOf(TODAY), r.date) < 7 ? "This week" : monthLabel(r.date); },
+  code: function (r) { return r.id; },
+  /* How sure its date is, or how it went: one phrase and its tone. */
+  sure: function (r) {
+    if (r.status === "Moved") return ["Moved " + signed(shift(r)) + " " + plural(shift(r), "day", "days"), EDIT.ack[r.id] ? null : "strong"];
+    if (r.status === "Tentative") return ["Tentative"];
+    if (noResult(r)) return ["No result", "strong"];
+    if (r.status === "Held" || past(r)) return [r.result || "Held"];
+    return [r.status];
+  },
+  say: function (r) { return [r.issuer, r.label, dowLabel(r.date), when(r), V.sure(r)[0], r.checks.length ? word(r.checks.length, "check", "checks") : null]; },
+  drawRow: function (r, row, prev) {
+    if (past(r) && r.result) row.setAttribute("data-muted", "");
+    if (r.status === "Tentative") row.setAttribute("data-sure", "no");
+    /* The date is said once a day, on its first event. */
+    var day = el("div", "iv-day"), time = el("div", "iv-time"), main = el("div", "iv-rm"), name = el("span", "iv-rt"), side = el("div", "iv-c iv-st"), s = V.sure(r);
+    if (!prev || prev.date !== r.date) day.append(el("span", "iv-c1", dayLabel(r.date)), el("span", "iv-c2", r.date === TODAY ? "Today" : dowLabel(r.date).slice(0, 3)));
+    if (r.time) time.append(el("span", "iv-c1 m", r.time), el("span", "iv-c2", r.zone)); else time.append(el("span", "iv-c2", "Date only"));
+    name.append(el("span", null, r.issuer), el("span", "iv-ev-l", r.label));
+    main.append(name, toks([el("span", "u-mono", r.code), r.type.toLowerCase() === r.label.toLowerCase() ? null : el("span", "iv-wide", r.type), r.checks.length ? word(r.checks.length, "check", "checks") : null], "iv-rs"));
+    side.append(tok(s[0], s[1]));
+    if (r.status === "Moved" && r.original) side.append(el("span", "iv-c2", "from " + dayLabel(r.original.date)));
+    row.append(day, time, main, side);
+  },
+  drawList: function () {
+    drawTool();
+    if (mode === "agenda") return drawRows();
+    if (!state.sel) pickInWeek();
+    var rows = shown();
+    listEl.textContent = ""; colsEl.textContent = "";
+    var grid = el("div", "iv-week"); grid.setAttribute("role", "presentation");
+    var any = false;
+    for (var i = 0; i < 7; i++) {
+      var d = addDays(week, i);
+      var col = el("div", "iv-wd");
+      if (i >= 5) col.setAttribute("data-rest", "");
+      if (d === TODAY) col.setAttribute("data-today", "");
+      var h = el("div", "iv-wd-h"); h.append(el("span", null, DOW[(i + 1) % 7]), el("span", "u-num", String(+d.slice(8)))); col.append(h);
+      rows.filter(function (r) { return r.date === d; }).sort(V.order).forEach(function (r) {
+        any = true;
+        var b = el("button", "iv-ev"); b.type = "button"; b.setAttribute("role", "option"); b.setAttribute("data-id", r.id); b.setAttribute("data-status", r.status);
+        b.setAttribute("aria-selected", String(r.id === state.sel)); b.tabIndex = r.id === state.sel ? 0 : -1;
+        var at = el("span", "iv-ev-t", r.status === "Tentative" ? join(["Tentative", r.time ? r.time : null]) : r.time ? r.time + " " + r.zone : "Date only");
+        if (r.status === "Tentative" || !r.time) at.setAttribute("data-word", "");
+        b.append(at, el("span", "iv-ev-n", r.issuer), el("span", "iv-ev-s", r.label));
+        b.addEventListener("click", function () { select(r.id, true); });
+        col.append(b);
+      });
+      grid.append(col);
+    }
+    listEl.append(grid);
+    if (!any) listEl.append(el("div", "iv-wnone", "No events this week"));
+    else if (!listEl.querySelector('[role="option"][tabindex="0"]')) listEl.querySelector('[role="option"]').tabIndex = 0;
+  },
+  line: function (r) { return [r.id, r.code, r.type, typeof r.revision === "number" ? "rev " + r.revision : null]; },
+  title: function (r) { return r.issuer + " " + r.label; },
+  acts: function (r) {
+    if (noResult(r)) return [["Record result", function () { recordResult(r); }]];
+    if (r.status === "Tentative") return [["Confirm date", function () { setStatus(r, "Confirmed", "Confirmed by the member"); }]];
+    if (r.status === "Moved" && !EDIT.ack[r.id]) return [["Acknowledge", function () { acknowledge(r); }]];
+    return [];
+  },
+  more: function (r) {
+    var out = [];
+    if (!past(r) && r.status !== "Tentative") out.push({ id: "tent", label: "Mark tentative", run: function () { setStatus(r, "Tentative", "Marked by a member", { basis: "Marked tentative by a member" }); } });
+    if (past(r)) out.push({ id: "res", label: r.result ? "Change result" : "Record result", run: function () { recordResult(r); } });
+    return out;
+  },
+  callout: function (r) {
+    if (r.status === "Moved" && r.original) {
+      return { title: "Date moved", meta: join(["Announced " + dayLabel(r.moved_on), EDIT.ack[r.id] ? "Acknowledged" : null]),
+        rows: [["Original", whenFull(r.original)], ["Now", whenFull(r)], ["Shift", signed(shift(r)) + " " + plural(shift(r), "day", "days")], ["Reopens", r.checks.length ? word(r.checks.length, "thesis check", "thesis checks") : "None"]],
+        acts: EDIT.ack[r.id] ? [] : [["Acknowledge", function () { acknowledge(r); }]] };
+    }
+    if (r.status === "Tentative") {
+      return { title: "Tentative", meta: "Not confirmed by the issuer", rows: [["Basis", r.basis || DASH], ["Date", dowLabel(r.date)], ["Time", r.time ? when(r) : "Not given"]], acts: [["Confirm date", function () { setStatus(r, "Confirmed", "Confirmed by the member"); }]] };
+    }
+    if (noResult(r)) {
+      return { title: "No result recorded", tone: "fault", meta: ago(days(r.date, TODAY)) + " ago", rows: [["Held", whenFull(r)], ["Checks waiting", r.checks.length ? word(r.checks.length, "check", "checks") : "None"]], acts: [["Record result", function () { recordResult(r); }]] };
+    }
+    return null;
+  },
+  body: function (r, box) {
+    /* A decision waiting already says the dates and the status: here only what it leaves out. */
+    var told = !!V.callout(r), rows = [];
+    if (!told) rows.push([past(r) ? "Held" : "Expected", whenFull(r)]);
+    if (!told && r.original) rows.push(["Original", whenFull(r.original), true]);
+    if (r.result) rows.push(["Result", r.result]);
+    if (!told) rows.push(["Status", r.status]);
+    if (rows.length) {
+      var ws = section("When", r.zone ? "Local time" : "Date only"), t = el("table", "iv-tbl"), tb = el("tbody");
+      rows.forEach(function (x) { var tr = el("tr"); tr.append(el("td", null, x[0]), el("td", x[2] ? "n t iv-was" : "n t", x[1])); tb.append(tr); });
+      t.append(tb); ws.append(t); box.append(ws);
+    }
+    var cs = section("Thesis checks", r.checks.length ? String(r.checks.length) : "None");
+    if (r.checks.length) {
+      var ct = el("table", "iv-tbl"); var cb = el("tbody");
+      r.checks.forEach(function (c) { var tr = el("tr"); var w = el("td"); w.append(document.createTextNode(c.title), el("span", "s", join([c.thesis, c.owner, c.state ? WSTATE[c.state] || c.state : null]))); tr.append(w, el("td", "n t", c.due ? "Due " + dayLabel(c.due) : DASH)); cb.append(tr); });
+      ct.append(cb); cs.append(ct);
+    }
+    box.append(cs);
+  },
+  facts: function (r) { return [["Company", r.issuer + " \u00b7 " + r.code], ["Event", r.type], ["Source", r.source], ["Revision", typeof r.revision === "number" ? "rev " + r.revision : null]]; },
+  brief: function (r) {
+    var facts = [["Company", r.issuer + " (" + r.code + ")"], ["Event", r.type + " \u00b7 " + r.label], [past(r) ? "Held" : "Expected", whenFull(r)], ["Status", r.status], ["Source", join([r.source, typeof r.revision === "number" ? "rev " + r.revision : null])]];
+    if (r.original) facts.push(["Original", whenFull(r.original)]);
+    if (r.basis) facts.push(["Basis", r.basis]);
+    if (r.result) facts.push(["Result", r.result]);
+    r.checks.forEach(function (c) { facts.push(["Check", join([c.title, c.thesis, c.due ? "due " + dayLabel(c.due) : null])]); });
+    var ask = r.status === "Moved"
+      ? r.issuer + " moved its " + r.label + " from " + whenFull(r.original) + " to " + whenFull(r) + ". Help me re-plan the thesis checks it reopens and anything else on the watchlist that depends on it. No calendar changes."
+      : r.status === "Tentative"
+        ? "Help me confirm the date of " + r.issuer + "\u2019s " + r.label + (r.basis ? " (tentative: " + r.basis + ")" : " (tentative)") + " from the issuer\u2019s own sources, and say what changes if it slips."
+        : noResult(r)
+          ? "Help me record what happened at " + r.issuer + "\u2019s " + r.label + " on " + dayLabel(r.date) + ", with sources, and what it means for the linked thesis checks."
+          : "Help me prepare for " + r.issuer + "\u2019s " + r.label + " on " + dayLabel(r.date) + ": what to watch and which thesis checks it feeds.";
+    return { title: r.id + " " + r.issuer + " " + r.label, subject: r.id + " \u00b7 " + r.issuer, kind: "Catalyst", facts: facts.slice(0, 12), instruction: ask, prompt: "Anything to add about this event?" };
+  },
+  summary: function (r) { return join([r.id, r.issuer, r.label, whenFull(r), r.status]); },
+  csvHead: ["ID", "Company", "Ticker", "Event", "Label", "Date", "Time", "Zone", "Status", "Original date", "Result", "Source", "Revision"],
+  csvRow: function (r) { return [r.id, r.issuer, r.code, r.type, r.label, r.date, r.time || "", r.zone || "", r.status, r.original ? r.original.date : "", r.result || "", r.source || "", typeof r.revision === "number" ? r.revision : ""]; },
+  /* Acknowledgements live in the View's store (shared by the project's members), live or not; statuses and results
+     come from the source once live. */
+  keepEdits: true,
+  restore: function (e) {
+    EDIT.ack = e.ack || {};
+    if (state.live) return;
+    EDIT.status = e.status || {}; EDIT.result = e.result || {}; EDIT.basis = e.basis || {};
+    EVENTS.forEach(function (r) { if (STATUS.indexOf(EDIT.status[r.id]) >= 0) r.status = EDIT.status[r.id]; if (EDIT.result[r.id]) r.result = EDIT.result[r.id]; if (EDIT.basis[r.id]) r.basis = EDIT.basis[r.id]; });
+  },
+  edits: function () { return state.live ? { ack: EDIT.ack } : EDIT; },
+  /* One event as the View reads it, or false: a company, a label, an ISO date and one of the four statuses. */
+  valid: function (x) {
+    var iso = /^\d{4}-\d{2}-\d{2}$/;
+    if (typeof x.issuer !== "string" || !x.issuer || typeof x.label !== "string" || !iso.test(x.date || "") || STATUS.indexOf(x.status) < 0) return false;
+    x.checks = Array.isArray(x.checks) ? x.checks.filter(function (c) { return c && typeof c.title === "string"; }) : [];
+    x.links = Array.isArray(x.links) ? x.links : [];
+    if (typeof x.time !== "string" || !x.time) { x.time = null; x.zone = null; } else if (typeof x.zone !== "string") x.zone = "";
+    if (x.original && !(typeof x.original === "object" && iso.test(x.original.date || ""))) x.original = null;
+    if (x.original && typeof x.original.time !== "string") x.original.time = null;
+    /* A move without its first date cannot show what moved: dropped (counted as unreadable), never passed as Confirmed. */
+    if (x.status === "Moved" && !x.original) return false;
+    ["code", "type", "source"].forEach(function (k) { if (typeof x[k] !== "string") x[k] = ""; });
+    return x;
+  },
+  load: function (pages) {
+    if (!pill.contract) return Promise.resolve(null);
+    return pages(function (o) { return pill.contract.call("events", "list", o); }).then(function (main) {
+      return pages(function (o) { return pill.contract.call("checks", "list", o); }).then(function (w) { return { main: main, extra: { work: w && w.ok ? w.items : undefined } }; });
+    });
+  },
+  watch: function (cb) { if (pill.contract) { pill.contract.subscribe("events", cb); pill.contract.subscribe("checks", cb); } },
+  /* A work item joins a check only by the id the check names (work_id), never by title: work items are shared across
+     the project. Its state is read, not set; a failed read keeps the last good states. The first live load opens on
+     the live week. */
+  take: function (rows, extra, first) {
+    if (extra && Array.isArray(extra.work)) {
+      WORK = {};
+      extra.work.forEach(function (w) { if (w && w.id !== undefined && w.id !== null) WORK[String(w.id)] = w.state; });
+    }
+    EVENTS = rows.map(function (r) {
+      if (WORK) r.checks.forEach(function (c) { if (c.work_id !== undefined && c.work_id !== null && String(c.work_id) in WORK) c.state = WORK[String(c.work_id)]; });
+      return r;
+    });
+    if (first) week = weekOf(TODAY);
+  },
+  write: function (r, cells, key) { return pill.contract.call("events", "patch", { id: r.id, cells: cells }, { key: key, expectedRev: r.rev }); },
+  onResize: function () { drawList(); },
+};
+
+/* ---- the frame of it all: summary strip, register, inspector, phone screens, source, store ---- */
+var page = document.getElementById("iv");
+var listEl = document.getElementById("iv-rows");
+var insp = document.getElementById("iv-insp");
+var kpis = document.getElementById("iv-kpis");
+var srcText = document.getElementById("iv-src-t");
+var colsEl = document.getElementById("iv-cols");
+/* `live` is decided on the first load that brings rows and then sticks: a failed reload keeps the rows it has. */
+var state = { q: "", tab: V.kpis[0][0], sel: V.first || null, log: {}, live: false, partial: false, dropped: 0, at: null };
+/* Linked discussions and outcomes, found in this project by title (no record id is baked into the View). */
+var LINKED = { thread: {}, outcome: {} };
+var LOG_PER_ROW = 20;
+var LOG_BYTES_MOST = 48000;
+var PAGES_MOST = 10;
+
+var utf8 = function (s) { return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : unescape(encodeURIComponent(s)).length; };
+var count = function (t) { return V.rows().filter(function (r) { return V.inTab(r, t); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return V.rows().filter(function (r) { return V.inTab(r, state.tab) && (!q || V.text(r).toLowerCase().indexOf(q) >= 0); }).sort(V.order);
+};
+var find = function (id) { return V.rows().filter(function (r) { return r.id === id; })[0] || null; };
+/* History: real times, at most LOG_PER_ROW a row, and the whole log kept under one store value's size. */
+var log = function (r, title, detail) {
+  var list = (state.log[r.id] = state.log[r.id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), iso: new Date().toISOString(), title: clip(title, 120), detail: clip(detail || "", 160) });
+  if (list.length > LOG_PER_ROW) list.splice(0, list.length - LOG_PER_ROW);
+  var ids = Object.keys(state.log);
+  while (utf8(JSON.stringify(state.log)) > LOG_BYTES_MOST && ids.length) {
+    var oldest = ids.map(function (k) { return [k, state.log[k][0] ? state.log[k][0].iso : ""]; }).sort(function (a, b) { return a[1] < b[1] ? -1 : 1; })[0][0];
+    state.log[oldest].shift();
+    if (!state.log[oldest].length) { delete state.log[oldest]; ids = Object.keys(state.log); }
+  }
+};
+var logged = function (r) { return (state.log[r.id] || []).map(function (e) { return { id: e.id, at: e.iso ? whenLabel(e.iso) : e.at || "", title: e.title, detail: e.detail }; }); };
+/* The View's store (shared by the project's members, last write wins) keeps the history, the sample's edits and any
+   marks a View keeps live (`keepEdits`); live rows themselves are always the source's. */
+var save = function () {
+  try { Promise.resolve(pill.store.set(V.storeKey, { edits: state.live && !V.keepEdits ? {} : V.edits(), log: state.log })).catch(function () {}); } catch (e) {}
+};
+var reloadSoon = function () { reload(); };
+/* A change to a row. Sample rows change here and in the store; a live row is written to its source as one intent
+   (`{ id, cells }`, a fresh key, its revision) and changes here only once the source took it. */
+var persist = function (r, cells, done) {
+  if (!state.live || !V.write) { done(); return; }
+  if (!r.rev) { pill.toast(V.code(r) + " has no revision to write over"); return; }
+  Promise.resolve(V.write(r, cells, freshKey())).then(function (res) {
+    if (res && res.ok) { if (res.rev) r.rev = res.rev; done(); return; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); }
+    else if (code === "conflict") { pill.toast(V.code(r) + " changed at its source \u00b7 reloading"); reloadSoon(); }
+    else if (code === "denied") pill.toast(V.code(r) + " is read-only for you");
+    else pill.toast(V.code(r) + " was not changed at its source");
+  }, function () { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); });
+};
+
+/* The source line, a span a part: a narrow strip leaves out the coverage its counts already say. */
+var drawSrc = function () {
+  var parts = state.live
+    ? [["Live"], [word(V.rows().length, V.noun[0], V.noun[1])], state.partial ? ["Partial"] : null, state.dropped ? [state.dropped + " unreadable"] : null, state.at ? ["as of " + state.at] : null]
+    : [[D.source.label], [D.source.revision], [D.source.coverage, "iv-cov"], [D.source.as_of], state.dropped ? [state.dropped + " live " + plural(state.dropped, "row", "rows") + " unreadable"] : null];
+  srcText.textContent = "";
+  parts.filter(function (p) { return p && p[0]; }).forEach(function (p, i) { srcText.append(el("span", p[1] || null, (i ? " \u00b7 " : "") + p[0])); });
+};
+/* The summary strip is the register's one set of tabs: each count is its filter, arrows move along it. */
+var drawKpis = function () {
+  kpis.textContent = "";
+  V.kpis.forEach(function (k) {
+    var on = state.tab === k[0];
+    var b = el("button", "iv-kpi"); b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("data-tab", k[0]); b.setAttribute("aria-controls", "iv-rows"); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+    b.append(el("span", "u-num", String(count(k[0]))), el("span", null, k[1]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+kpis.addEventListener("keydown", function (e) {
+  var all = Array.prototype.slice.call(kpis.querySelectorAll("[data-tab]"));
+  var at = all.findIndex(function (b) { return b.tabIndex === 0; });
+  var to = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
+  if (!all[to] || to === at) return;
+  e.preventDefault();
+  all.forEach(function (b, i) { b.tabIndex = i === to ? 0 : -1; });
+  all[to].focus();
+});
+
+/* ---- the register: rows, grouped when the view says so ---- */
+var drawRows = function () {
+  var rows = shown();
+  listEl.textContent = ""; colsEl.textContent = "";
+  if (!rows.length) { listEl.append(el("div", "iv-none", V.none)); return; }
+  if (V.cols) V.cols().forEach(function (c) { colsEl.append(c); });
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var group = null;
+  rows.forEach(function (r, i) {
+    if (V.group) {
+      var g = V.group(r);
+      if (g !== group) {
+        group = g;
+        var h = el("div", "iv-gh"); h.setAttribute("role", "presentation");
+        h.append(el("span", null, g), el("span", "u-num", String(rows.filter(function (x) { return V.group(x) === g; }).length)));
+        listEl.append(h);
+      }
+    }
+    var row = el("div", "iv-row");
+    row.setAttribute("role", "option");
+    row.setAttribute("data-id", r.id);
+    row.setAttribute("aria-selected", String(r.id === state.sel));
+    row.tabIndex = r.id === state.sel ? 0 : -1;
+    if (V.say) row.setAttribute("aria-label", V.say(r).filter(Boolean).join(", "));
+    V.drawRow(r, row, rows[i - 1] || null);
+    row.append(el("span", "iv-chev"));
+    row.addEventListener("click", function () { select(r.id, true); });
+    listEl.append(row);
+  });
+  if (!listEl.querySelector('[role="option"][tabindex="0"]')) { var f = listEl.querySelector('[role="option"]'); if (f) f.tabIndex = 0; }
+};
+var drawList = V.drawList || drawRows;
+/* Every option the register draws (rows, or a week's events), in order. */
+var items = function () { return Array.prototype.slice.call(listEl.querySelectorAll('[role="option"][data-id]')); };
+var step = V.step || function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[at < 0 ? 0 : Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = listEl.querySelector('[role="option"][aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+listEl.addEventListener("keydown", function (e) {
+  if (V.ownKeys) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); if (state.sel) select(state.sel, true); }
+});
+
+/* ---- the inspector's parts ---- */
+/* The bridge refuses an over-long or empty field rather than cut it: every field is clipped and empty facts go. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  /* No `context`: the bridge's strict brief takes the facts and the instruction alone. */
+  return out;
+};
+var discuss = function (r) {
+  try { Promise.resolve(pill.discuss(briefOf(V.brief(r)))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var section = function (label, aside) {
+  var s = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("h3", "u-insp-lab", label));
+  if (aside) h.append(el("span", "iv-sec-a", aside));
+  s.append(h);
+  return s;
+};
+var callout = function (c) {
+  var box = el("section", "iv-call");
+  if (c.tone) box.setAttribute("data-tone", c.tone);
+  box.setAttribute("aria-label", c.title);
+  var h = el("div", "iv-call-h"); h.append(el("span", "iv-call-t", c.title));
+  if (c.meta) h.append(el("span", "iv-call-m", c.meta));
+  box.append(h);
+  if (c.rows && c.rows.length) {
+    var dl = el("dl", "iv-call-r");
+    c.rows.forEach(function (p) {
+      /* Several values take a line each; `p[2]` marks a figure. */
+      var dd = el("dd", p[2] ? "u-mono" : null);
+      if (Array.isArray(p[1])) p[1].forEach(function (v) { dd.append(el("div", null, v)); }); else dd.textContent = p[1];
+      dl.append(el("dt", null, p[0]), dd);
+    });
+    box.append(dl);
+  }
+  if (c.acts && c.acts.length) {
+    var a = el("div", "iv-call-a");
+    c.acts.forEach(function (x) { a.append(button(x[0], "soft", x[1], x[2])); });
+    box.append(a);
+  }
+  return box;
+};
+var facts = function (pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.filter(function (p) { return p && p[1] !== null && p[1] !== undefined && p[1] !== ""; }).forEach(function (p) {
+    var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w);
+  });
+  return dl;
+};
+var checks = function (list) {
+  var ul = el("ul", "iv-checks");
+  list.forEach(function (c) {
+    var li = el("li", "iv-check");
+    if (c.by !== undefined) li.setAttribute("data-by", "");
+    li.append(el("span", "iv-check-t", c.text), tok(c.state, c.tone));
+    if (c.sub || c.by) li.append(el("span", "iv-check-s", c.sub || c.by));
+    ul.append(li);
+  });
+  return ul;
+};
+var linked = function (links) {
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  links.forEach(function (l) {
+    var id = LINKED[l.kind] ? LINKED[l.kind][String(l.title).toLowerCase()] : null;
+    var row = el(id ? "button" : "div", "u-insp-link");
+    if (id) {
+      row.type = "button";
+      row.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l.kind, id: id })).catch(function () {}); });
+    } else row.setAttribute("data-off", "");
+    row.append(el("span", null, l.kind === "outcome" ? "Outcome" : "Discussion"), el("span", null, l.title), el("span", null, id ? "\u203a" : ""));
+    box.append(row);
+  });
+  s.append(box);
+  return s;
+};
+var moreBtn = function (r) {
+  var b = button("\u22ef", "quiet iv-more", function () { more(r); });
+  b.setAttribute("aria-label", "More for " + V.code(r));
+  return b;
+};
+var more = function (r) {
+  var list = V.more(r).concat([{ id: "_copy", label: "Copy summary" }, { id: "_csv", label: "Export CSV" }]);
+  Promise.resolve(pill.menu(list.map(function (m) { return { id: m.id, label: m.label, danger: !!m.danger, disabled: !!m.disabled }; }))).then(function (id) {
+    if (!id) return;
+    if (id === "_copy") Promise.resolve(pill.clipboard.write(V.summary(r))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "_csv") exportCsv([r], V.code(r).toLowerCase() + ".csv");
+    else list.forEach(function (m) { if (m.id === id && m.run) m.run(); });
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  Promise.resolve(pill.export.csv({ filename: name, rows: [V.csvHead].concat(rows.map(V.csvRow)) })).catch(function () {});
+};
+
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = find(state.sel);
+  if (!r) { insp.append(el("p", "iv-none", V.pick)); return; }
+  var c = V.callout(r);
+  /* A callout's own action is never repeated in the header (one place to act on a decision). */
+  var acts = V.acts(r).filter(function (a) { return !(c && c.acts && c.acts.some(function (x) { return x[0] === a[0]; })); });
+  var bar = el("div", "iv-pbar");
+  bar.append(button("\u2039 " + V.back, "quiet", function () { back(); }), el("span", "iv-pid", V.code(r)), moreBtn(r));
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta"); line.append(toks(V.line(r)), moreBtn(r));
+  var strip = el("div", "u-insp-acts");
+  strip.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.forEach(function (a) { strip.append(button(a[0], "quiet", a[1], a[2])); });
+  head.append(line, el("h2", "u-insp-title", V.title(r)), strip);
+  insp.append(bar, head);
+  if (c) insp.append(callout(c));
+  V.body(r, insp);
+  var links = (r.links || []).filter(function (l) { return l && l.title && (l.kind === "thread" || l.kind === "outcome"); });
+  if (links.length) insp.append(linked(links));
+  var ds = section("Details"); ds.append(facts(V.facts(r))); insp.append(ds);
+  var hs = section("History"); var tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History of " + V.code(r), events: (Array.isArray(r.history) ? r.history : []).concat(logged(r)) });
+  var foot = el("div", "u-actionbar iv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.slice(0, 1).forEach(function (a) { foot.append(button(a[0], "quiet", a[1])); });
+  insp.append(foot);
+};
+
+/* ---- the split, the phone and selection ---- */
+var split = pill.ui.splitPane(document.getElementById("iv-split"), { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("iv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); if (V.onResize) V.onResize(); });
+var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).replace(/["\\]/g, "\\$&"); };
+var back = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  var s = state.sel ? listEl.querySelector('[data-id="' + esc(state.sel) + '"]') : null; if (s && s.focus) s.focus();
+};
+var select = function (id, openIt) {
+  state.sel = id;
+  if (V.drawList) drawList();
+  else items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* A filter or a search that moves the selection brings the inspector with it; one that matches nothing empties it. */
+var relist = function () { var was = state.sel; drawKpis(); drawList(); if (!shown().length) state.sel = null; if (state.sel !== was) drawInsp(); };
+pill.ui.filterBar(document.getElementById("iv-filter"), {
+  label: V.label, placeholder: narrow() ? V.searchShort : V.search, shortcut: "/",
+  onChange: function (s) { state.q = s.query; relist(); }
+});
+var setTab = function (t) { state.tab = t; relist(); var b = kpis.querySelector('[data-tab="' + t + '"]'); if (b) b.focus(); };
+document.getElementById("iv-csv").addEventListener("click", function () { exportCsv(shown(), V.csvName); });
+var redraw = function () { drawSrc(); drawKpis(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = find(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+redraw();
+pill.ready();
+
+/* What the member did, kept in the View's store: its history, and its edits while the View shows its sample. */
+Promise.resolve(pill.store.get(V.storeKey)).then(function (got) {
+  var v = got && got.value; if (!v) return;
+  if (!state.live || V.keepEdits) V.restore(v.edits || {});
+  state.log = v.log && typeof v.log === "object" ? v.log : {};
+  redraw();
+}).catch(function () {});
+
+/* ---- the source: every page of a slot, read 100 rows at a time ---- */
+/* `list` is one page; `pages(list)` follows `data.next` up to PAGES_MOST pages and says when it stopped short. */
+var pages = function (list) {
+  var got = [], n = 0;
+  var one = function (cursor) {
+    return Promise.resolve(list(cursor ? { limit: 100, cursor: cursor } : { limit: 100 })).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: got };
+      var d = res.data && typeof res.data === "object" ? res.data : {};
+      got = got.concat(Array.isArray(d.items) ? d.items : []);
+      n++;
+      if (d.next && n < PAGES_MOST) return one(d.next);
+      return { ok: true, items: got, partial: !!d.next };
+    }, function () { return { ok: false, code: "unavailable", items: got }; });
+  };
+  return one(null);
+};
+/* A row as the source gave it (`{id, rev, ...fields}`, a table's under `cells`; a cell holding JSON text read as JSON). */
+var rowOf = function (it) {
+  if (!it || typeof it !== "object" || it.id === undefined || it.id === null) return null;
+  var src = it.cells && typeof it.cells === "object" ? it.cells : it;
+  var out = {};
+  Object.keys(src).forEach(function (k) {
+    if (k === "rev") return;
+    var v = src[k];
+    if (typeof v === "string" && /^\s*[\[{]/.test(v)) { try { v = JSON.parse(v); } catch (e) {} }
+    out[k] = v;
+  });
+  out.id = String(it.id); out.rev = it.rev === undefined || it.rev === null ? null : String(it.rev);
+  return out;
+};
+var loading = false, queued = false, gen = 0, tries = 0, retry = null;
+var RETRIES_MOST = 5;
+/* A source that is busy or briefly away is asked again, 1 s then doubling, at most RETRIES_MOST times in a row. */
+var again = function (res) {
+  if (retry) { clearTimeout(retry); retry = null; }
+  if (tries >= RETRIES_MOST) return;
+  var wait = Math.max(1000 * Math.pow(2, tries), res && res.retryAfterMs ? Math.min(60000, res.retryAfterMs) : 0);
+  tries++;
+  retry = setTimeout(function () { retry = null; reload(); }, wait);
+};
+var reload = function () {
+  if (loading) { queued = true; return; }
+  loading = true;
+  var mine = ++gen;
+  Promise.resolve(V.load(pages)).then(function (got) {
+    if (mine !== gen) return;
+    var main = got && got.main;
+    if (main && main.ok) {
+      var rows = [], bad = 0;
+      main.items.forEach(function (it) { var r = rowOf(it); var ok = r && V.valid(r); if (ok) rows.push(ok === true ? r : ok); else bad++; });
+      tries = 0;
+      if (rows.length || state.live) {
+        var first = !state.live;
+        state.live = true; state.partial = !!main.partial; state.dropped = bad; state.at = clock(); TODAY = todayIso();
+        V.take(rows, got.extra || {}, first);
+        if (state.sel && !find(state.sel)) state.sel = null;
+        redraw();
+        findLinks();
+      } else if (bad) { state.dropped = bad; drawSrc(); }
+    } else if (main && (main.code === "unavailable" || main.code === "rate_limited")) {
+      again(main);
+    }
+  }).catch(function () {}).then(function () {
+    loading = false;
+    if (queued) { queued = false; reload(); }
+  });
+};
+reload();
+if (V.watch) { try { V.watch(function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) { linkFresh = true; reload(); } }); } catch (e) {} }
+
+/* ---- Linked in Pill: this project's discussions and outcomes, by title, a page of id and title at a time ---- */
+var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+var recordRows = function (res) {
+  var a = res && typeof res === "object" ? (res.answer && typeof res.answer === "object" ? res.answer : res) : null;
+  var rows = Array.isArray(res) ? res : a && Array.isArray(a.rows) ? a.rows : a && Array.isArray(a.items) ? a.items : [];
+  return { rows: rows.map(function (x) { return x && x.row && typeof x.row === "object" ? x.row : x; }), next: a && (a.next_cursor || a.next) || null };
+};
+/* Run at boot for the sample and again after a live load, for the titles the current rows name: skipped when those
+   titles are the ones already looked up, unless a slot event since asked for a fresh look. */
+var linkSig = { thread: null, outcome: null }, linkFresh = false;
+var findLinks = function () { var fresh = linkFresh; linkFresh = false; ["thread", "outcome"].forEach(function (kind) {
+  var wanted = {};
+  V.rows().forEach(function (r) { (r.links || []).forEach(function (l) { if (l && l.kind === kind && l.title && !LINKED[kind][String(l.title).toLowerCase()]) wanted[String(l.title).toLowerCase()] = true; }); });
+  var sig = Object.keys(wanted).sort().join("\n");
+  if (!sig || (!fresh && sig === linkSig[kind])) return;
+  linkSig[kind] = sig;
+  var hit = false, n = 0;
+  var one = function (cursor) {
+    var q = { collection: kind === "thread" ? "threads" : "outcomes", fields: ["id", "title"], limit: 100 };
+    if (cursor) q.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", q)).then(function (res) {
+      var got = recordRows(res);
+      got.rows.forEach(function (x) { var t = titled(x).toLowerCase(); if (x && x.id && wanted[t] && !LINKED[kind][t]) { LINKED[kind][t] = x.id; hit = true; } });
+      n++;
+      if (got.next && n < 20 && Object.keys(wanted).some(function (t) { return !LINKED[kind][t]; })) return one(got.next);
+    });
+  };
+  one(null).catch(function () {}).then(function () { if (hit) drawInsp(); });
+}); };
+findLinks();
+
+})();
+</script>

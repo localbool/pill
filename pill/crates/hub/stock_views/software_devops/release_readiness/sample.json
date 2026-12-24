@@ -1,0 +1,488 @@
+{
+  "release": "2026.12.3",
+  "as_of": "Dec 21 09:40 UTC",
+  "environments": [
+    "staging",
+    "canary",
+    "prod-eu",
+    "prod-us"
+  ],
+  "services": [
+    {
+      "key": "checkout-api",
+      "owner": "Payments",
+      "candidate": {
+        "rev": "a41c9e2",
+        "digest": "sha256:d82c5d98bb04f4bd05d71429c98552425e13e5f9de5887c4ff590de162ec5d4b"
+      },
+      "previous": {
+        "rev": "7be0d14",
+        "digest": "sha256:ebf985ab2da6292aa45446b61114b1e1ca075cad9fa2aa0860966083c89e6ff5"
+      }
+    },
+    {
+      "key": "payments-gw",
+      "owner": "Payments",
+      "candidate": {
+        "rev": "5d2f8a1",
+        "digest": "sha256:5443c23ad7737e317e504111d7e85368b7a78fe1a0f1fc40f24e560558420910"
+      },
+      "previous": {
+        "rev": "e19c447",
+        "digest": "sha256:79caa94116f1e1a9186c41565d56d15c47ed7393505328b0641fccc8b49a8756"
+      }
+    },
+    {
+      "key": "search-indexer",
+      "owner": "Search",
+      "candidate": {
+        "rev": "c83b0f6",
+        "digest": "sha256:d0214ac9d1f9b3ccb8e2bcc0d29639fe243324228a93bf0ecd2a3b9ea69a2830"
+      },
+      "previous": {
+        "rev": "2a71d95",
+        "digest": "sha256:e9ac4a67a00394ca0885dd8b738f38f543a470d2ff7da83d45589534145cf52a"
+      }
+    },
+    {
+      "key": "notifications",
+      "owner": "Messaging",
+      "candidate": {
+        "rev": "9f04e7b",
+        "digest": "sha256:3078ec6c569a1d21008b62aad16a67621dd2ae55db3272fab1d733ff63a7aa20"
+      },
+      "previous": {
+        "rev": "41c6a20",
+        "digest": "sha256:d33eeae48f69dedfa30f91d799b103fe86def970a179adbb26186263b19dd56c"
+      }
+    },
+    {
+      "key": "auth-service",
+      "owner": "Identity",
+      "candidate": {
+        "rev": "e6a1c58",
+        "digest": "sha256:586f475d608818597152b98de1e1395a2a1259c504179fbf7bbde42a78fe917f"
+      },
+      "previous": {
+        "rev": "b30f9d2",
+        "digest": "sha256:6f7b5212d5686ae64ce0a978f420e53b6f1cdb80b19384fcf13a24d1153907e4"
+      }
+    },
+    {
+      "key": "ledger-writer",
+      "owner": "Ledger",
+      "candidate": {
+        "rev": "17d9b3e",
+        "digest": "sha256:d948fdbdaf151fc33fa7268423b1ad9102494b0df2623c8ae7ce0c169563c7b1"
+      },
+      "previous": {
+        "rev": "f5e28c0",
+        "digest": "sha256:e54a5d953e9e53e8ad5e6f4dd3e305a2570f2b6076a3307a6e6efb6d2c043612"
+      }
+    }
+  ],
+  "cells": [
+    {
+      "id": "checkout-api@staging",
+      "service": "checkout-api",
+      "env": "staging",
+      "observed_rev": "a41c9e2",
+      "observed_digest": "sha256:d82c5d98bb04f4bd05d71429c98552425e13e5f9de5887c4ff590de162ec5d4b",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8790",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "a41c9e2",
+          "result": "Passed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "a41c9e2",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 7be0d14"
+    },
+    {
+      "id": "checkout-api@canary",
+      "service": "checkout-api",
+      "env": "canary",
+      "observed_rev": "a41c9e2",
+      "observed_digest": "sha256:d82c5d98bb04f4bd05d71429c98552425e13e5f9de5887c4ff590de162ec5d4b",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": "run 8791",
+      "checks": [
+        {
+          "name": "Canary analysis",
+          "rev": "a41c9e2",
+          "result": "Passed"
+        },
+        {
+          "name": "Smoke: user path",
+          "rev": "a41c9e2",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 7be0d14"
+    },
+    {
+      "id": "checkout-api@prod-eu",
+      "service": "checkout-api",
+      "env": "prod-eu",
+      "observed_rev": "a41c9e2",
+      "observed_digest": "sha256:d82c5d98bb04f4bd05d71429c98552425e13e5f9de5887c4ff590de162ec5d4b",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": "run 8792",
+      "checks": [
+        {
+          "name": "Smoke: user path",
+          "rev": "a41c9e2",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 7be0d14"
+    },
+    {
+      "id": "checkout-api@prod-us",
+      "service": "checkout-api",
+      "env": "prod-us",
+      "observed_rev": "c7d0e13",
+      "observed_digest": "sha256:e55c32b2b823be11de7e5cb992eb86e6bb0a11c754bf68c16295b629fb926e75",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": "run 8793",
+      "checks": [
+        {
+          "name": "Smoke: user path",
+          "rev": "c7d0e13",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 7be0d14"
+    },
+    {
+      "id": "payments-gw@staging",
+      "service": "payments-gw",
+      "env": "staging",
+      "observed_rev": "5d2f8a1",
+      "observed_digest": "sha256:5443c23ad7737e317e504111d7e85368b7a78fe1a0f1fc40f24e560558420910",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8794",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "5d2f8a1",
+          "result": "Passed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "5d2f8a1",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to e19c447"
+    },
+    {
+      "id": "payments-gw@canary",
+      "service": "payments-gw",
+      "env": "canary",
+      "observed_rev": "5d2f8a1",
+      "observed_digest": "sha256:5443c23ad7737e317e504111d7e85368b7a78fe1a0f1fc40f24e560558420910",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": "run 8795",
+      "checks": [
+        {
+          "name": "Canary analysis",
+          "rev": "5d2f8a1",
+          "result": "Passed"
+        },
+        {
+          "name": "Smoke: user path",
+          "rev": "5d2f8a1",
+          "result": "Passed"
+        }
+      ],
+      "rollback": null
+    },
+    {
+      "id": "payments-gw@prod-eu",
+      "service": "payments-gw",
+      "env": "prod-eu",
+      "observed_rev": "e19c447",
+      "observed_digest": "sha256:79caa94116f1e1a9186c41565d56d15c47ed7393505328b0641fccc8b49a8756",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "payments-gw@prod-us",
+      "service": "payments-gw",
+      "env": "prod-us",
+      "observed_rev": "e19c447",
+      "observed_digest": "sha256:79caa94116f1e1a9186c41565d56d15c47ed7393505328b0641fccc8b49a8756",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "search-indexer@staging",
+      "service": "search-indexer",
+      "env": "staging",
+      "observed_rev": "c83b0f6",
+      "observed_digest": "sha256:d0214ac9d1f9b3ccb8e2bcc0d29639fe243324228a93bf0ecd2a3b9ea69a2830",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8796",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "2a71d95",
+          "result": "Passed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "c83b0f6",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 2a71d95"
+    },
+    {
+      "id": "search-indexer@canary",
+      "service": "search-indexer",
+      "env": "canary",
+      "observed_rev": "2a71d95",
+      "observed_digest": "sha256:e9ac4a67a00394ca0885dd8b738f38f543a470d2ff7da83d45589534145cf52a",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "search-indexer@prod-eu",
+      "service": "search-indexer",
+      "env": "prod-eu",
+      "observed_rev": "2a71d95",
+      "observed_digest": "sha256:e9ac4a67a00394ca0885dd8b738f38f543a470d2ff7da83d45589534145cf52a",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "search-indexer@prod-us",
+      "service": "search-indexer",
+      "env": "prod-us",
+      "observed_rev": "2a71d95",
+      "observed_digest": "sha256:e9ac4a67a00394ca0885dd8b738f38f543a470d2ff7da83d45589534145cf52a",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "notifications@staging",
+      "service": "notifications",
+      "env": "staging",
+      "observed_rev": "9f04e7b",
+      "observed_digest": "sha256:3078ec6c569a1d21008b62aad16a67621dd2ae55db3272fab1d733ff63a7aa20",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8797",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "9f04e7b",
+          "result": "Passed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "9f04e7b",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 41c6a20"
+    },
+    {
+      "id": "notifications@canary",
+      "service": "notifications",
+      "env": "canary",
+      "observed_rev": "9f04e7b",
+      "observed_digest": "sha256:3078ec6c569a1d21008b62aad16a67621dd2ae55db3272fab1d733ff63a7aa20",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": "run 8798",
+      "checks": [
+        {
+          "name": "Canary analysis",
+          "rev": "9f04e7b",
+          "result": "Passed"
+        },
+        {
+          "name": "Smoke: user path",
+          "rev": "9f04e7b",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 41c6a20"
+    },
+    {
+      "id": "notifications@prod-eu",
+      "service": "notifications",
+      "env": "prod-eu",
+      "observed_rev": "9f04e7b",
+      "observed_digest": "sha256:3078ec6c569a1d21008b62aad16a67621dd2ae55db3272fab1d733ff63a7aa20",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": "run 8799",
+      "checks": [
+        {
+          "name": "Smoke: user path",
+          "rev": "41c6a20",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to 41c6a20"
+    },
+    {
+      "id": "notifications@prod-us",
+      "service": "notifications",
+      "env": "prod-us",
+      "observed_rev": "41c6a20",
+      "observed_digest": "sha256:d33eeae48f69dedfa30f91d799b103fe86def970a179adbb26186263b19dd56c",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "auth-service@staging",
+      "service": "auth-service",
+      "env": "staging",
+      "observed_rev": "e6a1c58",
+      "observed_digest": "sha256:586f475d608818597152b98de1e1395a2a1259c504179fbf7bbde42a78fe917f",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8800",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "e6a1c58",
+          "result": "Failed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "e6a1c58",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to b30f9d2"
+    },
+    {
+      "id": "auth-service@canary",
+      "service": "auth-service",
+      "env": "canary",
+      "observed_rev": "b30f9d2",
+      "observed_digest": "sha256:6f7b5212d5686ae64ce0a978f420e53b6f1cdb80b19384fcf13a24d1153907e4",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "auth-service@prod-eu",
+      "service": "auth-service",
+      "env": "prod-eu",
+      "observed_rev": "b30f9d2",
+      "observed_digest": "sha256:6f7b5212d5686ae64ce0a978f420e53b6f1cdb80b19384fcf13a24d1153907e4",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "auth-service@prod-us",
+      "service": "auth-service",
+      "env": "prod-us",
+      "observed_rev": "b30f9d2",
+      "observed_digest": "sha256:6f7b5212d5686ae64ce0a978f420e53b6f1cdb80b19384fcf13a24d1153907e4",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "ledger-writer@staging",
+      "service": "ledger-writer",
+      "env": "staging",
+      "observed_rev": "17d9b3e",
+      "observed_digest": "sha256:d948fdbdaf151fc33fa7268423b1ad9102494b0df2623c8ae7ce0c169563c7b1",
+      "observed_at": "Dec 20 18:40",
+      "pipeline": "run 8801",
+      "checks": [
+        {
+          "name": "Integration suite",
+          "rev": "17d9b3e",
+          "result": "Passed"
+        },
+        {
+          "name": "Contract tests",
+          "rev": "17d9b3e",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to f5e28c0"
+    },
+    {
+      "id": "ledger-writer@canary",
+      "service": "ledger-writer",
+      "env": "canary",
+      "observed_rev": "0b8e6f4",
+      "observed_digest": "sha256:d47e01b5b095fefaa32f317f01f783020220d0c1928eddf3be444a506df9ed97",
+      "observed_at": "Dec 21 07:15",
+      "pipeline": "run 8802",
+      "checks": [
+        {
+          "name": "Canary analysis",
+          "rev": "0b8e6f4",
+          "result": "Passed"
+        },
+        {
+          "name": "Smoke: user path",
+          "rev": "0b8e6f4",
+          "result": "Passed"
+        }
+      ],
+      "rollback": "argo rollback to f5e28c0"
+    },
+    {
+      "id": "ledger-writer@prod-eu",
+      "service": "ledger-writer",
+      "env": "prod-eu",
+      "observed_rev": "f5e28c0",
+      "observed_digest": "sha256:e54a5d953e9e53e8ad5e6f4dd3e305a2570f2b6076a3307a6e6efb6d2c043612",
+      "observed_at": "Dec 21 08:05",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    },
+    {
+      "id": "ledger-writer@prod-us",
+      "service": "ledger-writer",
+      "env": "prod-us",
+      "observed_rev": "f5e28c0",
+      "observed_digest": "sha256:e54a5d953e9e53e8ad5e6f4dd3e305a2570f2b6076a3307a6e6efb6d2c043612",
+      "observed_at": "Dec 21 08:50",
+      "pipeline": null,
+      "checks": [],
+      "rollback": null
+    }
+  ],
+  "links": [
+    {
+      "kind": "thread",
+      "title": "Rollback plan"
+    },
+    {
+      "kind": "outcome",
+      "title": "Release paths tested end to end"
+    }
+  ]
+}

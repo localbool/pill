@@ -1,0 +1,215 @@
+/* Computer use in the thread (UNIFIED_SPEC 7.3; C1 to C8): the slot row with the live preview (.cua), its bar, the
+   enlarged view (.cua-big), and the end-of-flow lines (the wait line, the screen line, the recovery card). Imported by
+   the thread's own files only. The pane isolates its stacking (`isolation: isolate`), so the Tile and the enlarged view
+   stay inside it. Tokens only. */
+
+.th.pane{isolation:isolate}
+/* The slot row: in flow, on the thread's one reading rail (--th-x: its strip's edges are the transcript's cards', the
+   band's and the composer's), 8px above and below; it pushes the band down. */
+.th>.th-slot{position:relative;flex:none;display:grid;row-gap:8px;min-width:0;padding:8px 0}
+.th>.th-slot:empty{display:none}
+/* The phone: the slot row runs edge to edge with no padding and no gap of its own, so the fold's rule does too. The fold
+   owns its 8px above and below, inside its bottom rule (`.cua-fold`), so its pill buttons stay centred and clear of the
+   rule; the messages under it keep their own 8px (`.msgs`), and a session's bar under it its own margins. */
+.phn .th>.th-slot{padding:0;row-gap:0}
+.cua{display:grid;gap:8px;min-width:0;padding:8px 12px;border-radius:var(--u-r-panel,12px);background:var(--u-panel,var(--panel));color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans))}
+.cua .one,.cua-big .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cua-hd{display:flex;align-items:center;gap:8px;min-width:0}
+.cua-h{flex:1 1 auto;font:var(--u-t-name,600 13px/20px var(--u-sans))}
+.cua-tools{display:inline-flex;align-items:center;gap:4px;flex:none}
+.cua-pill{flex:none;padding:0 8px;border-radius:var(--u-r-pill,999px);background:var(--u-control,var(--control));color:var(--u-text,var(--text));font:var(--u-t-small,500 12px/16px var(--u-sans));line-height:20px}
+.cua-open{display:block;width:100%;margin:0;padding:0;border:0;border-radius:8px;background:none;cursor:zoom-in}
+.cua-open:focus-visible,.cua-fb:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:2px}
+.cua-pic{display:grid;place-items:center;aspect-ratio:16/10;width:100%;overflow:hidden;border-radius:8px;background:var(--u-surf,var(--ground))}
+.cua-pic img{display:block;width:100%;height:100%;object-fit:contain}
+/* "Reconnecting" or "Offline": the picture stands at half strength under the pill. */
+.cua-pic[data-dim]{opacity:.5}
+.cua-none{font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.cua-ft2{display:flex;align-items:center;gap:8px;min-width:0}
+.cua-line{flex:1 1 auto;margin:0;font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.cua-stop{flex:none;margin-inline-start:auto}
+.cua-stop[aria-disabled="true"]{opacity:.6;cursor:default}
+.cua-wait{margin:0;font:var(--u-t-small,500 12px/16px var(--u-sans))}
+
+/* The Tile: anchored to the slot row's top, out of flow, in the end gutter beside the reading column; 216px wide, its
+   padding inside, 16px from the column and at least 16px from the edge (the thread chooses it only where the gutter
+   holds that). Its foot stacks the step's line over the stop, so the line reads whole. */
+.cua-pv[data-form="tile"]{position:absolute;top:8px;inset-inline-end:0;z-index:5;box-sizing:border-box;width:216px;box-shadow:var(--u-shadow-float,none)}
+/* Its slot row collapses, unless a session's bar stands in it beside the Tile: the bar keeps the row's 8px. */
+.th>.th-slot:has(>.cua-pv[data-form="tile"]):not(:has(>.cua-bar)){padding:0;min-height:0}
+.cua-pv[data-form="tile"] .cua-ft2{flex-direction:column;align-items:stretch;gap:6px}
+.cua-pv[data-form="tile"] .cua-line{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere}
+.cua-pv[data-form="tile"] .cua-stop{width:100%;margin-inline-start:0;justify-content:center}
+/* The Wide strip: the picture beside its words. */
+.cua-pv[data-form="wide"]{grid-template-columns:176px minmax(0,1fr);grid-template-areas:"pic hd" "pic ft" "pic wt";align-items:start}
+.cua-pv[data-form="wide"]>.cua-open{grid-area:pic}
+.cua-pv[data-form="wide"]>.cua-hd{grid-area:hd}
+.cua-pv[data-form="wide"]>.cua-ft2{grid-area:ft}
+.cua-pv[data-form="wide"]>.cua-wait{grid-area:wt}
+/* The Narrow strip: the picture over a row of controls. */
+.cua-pv[data-form="narrow"] .cua-ft2{flex-wrap:wrap}
+
+/* The bar: the preview minimized, or a pane too short for its form. */
+.cua-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:var(--u-tap,32px);padding:4px 8px 4px 12px}
+.cua-bar>.cua-h{flex:1 1 auto}
+.cua-bar>.cua-wait{flex:1 0 100%}
+
+/* The phone's fold: its line is the kit's row, 8px above and below it inside the rule (never flush on it); opened, the
+   picture runs gutter to gutter, pinned over the messages, each part 8px under the last and 12px over the rule. */
+.cua-fold{gap:0;padding:8px var(--phx,16px);border-radius:0;background:none;border-bottom:1px solid var(--u-rule,var(--line))}
+.cua-fold[data-open]{padding-bottom:12px}
+.cua-fold .cua-wait{margin-top:8px}
+.cua-fh{display:flex;align-items:center;gap:8px;min-height:44px}
+.cua-fb{display:flex;flex:1 1 auto;align-items:center;gap:10px;min-width:0;min-height:44px;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start}
+.cua-ft{display:grid;min-width:0}
+.cua-fold[data-open] .lsp-sw{margin-top:8px}
+.cua-fold[data-open] .cua-pic-f{margin-top:8px}
+.cua-fold[data-open] .cua-line{margin:8px 0 0}
+
+/* "Reconnecting" or "Offline" where the line has no room for it beside the app's name, which it cut to a letter; neither
+   form grows for it. The Tile (`TILE_ROOM`): in the corner of the picture it dims, a step of the text's tone off the
+   ground, as a control's own is lost on a white page; a click there still opens the picture. The phone's fold: under the
+   name, in place of the machine's line. */
+.cua-pv[data-form="tile"]:not(.lsp)>.cua-hd{position:relative}
+.cua-pv[data-form="tile"]:not(.lsp)>.cua-hd>.cua-pill{position:absolute;top:calc(100% + 16px);inset-inline-start:8px;z-index:1;background:color-mix(in srgb,var(--u-text,var(--text)) 12%,var(--u-ground,var(--ground)));pointer-events:none}
+.cua-fb:has(>.cua-pill){display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;row-gap:2px}
+.cua-fb:has(>.cua-pill)>.ic{grid-area:1/1/3/2}
+.cua-fb:has(>.cua-pill)>.cua-ft{grid-area:1/2}
+.cua-fb:has(>.cua-pill)>.cua-ft>.q{display:none}
+.cua-fb:has(>.cua-pill)>.cua-pill{grid-area:2/2;justify-self:start;box-sizing:border-box;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* A narrow phone (under 360px; measured on the fold itself, never the viewport): "Reconnecting" is wider than what Detach
+   and the stop leave past the icon, and ran under them. The pill starts at the icon's own edge, the icon beside the name
+   over it; Detach's own 14px round its icon stand for the gap before it, 4px keep it off the stop, which gives 2px a side. */
+.cua-fold:not(.lsp){container-type:inline-size}
+@container (max-width:327px){.cua-fold:not(.lsp)>.cua-fh{gap:4px}.cua-fold:not(.lsp)>.cua-fh>.cua-det{margin-inline-start:-4px}.cua-fold:not(.lsp)>.cua-fh>.cua-stop{padding:0 10px}.cua-fb:has(>.cua-pill)>.ic{grid-area:1/1}.cua-fb:has(>.cua-pill)>.cua-pill{grid-area:2/1/3/3}}
+
+/* The enlarged view: over the slot row and the band, from the slot row's top to the foot's top edge, across the pane
+   alone (Review 1, P1-3). Its box is measured by the thread (the slot row's own coordinates, `band`); until it is, it
+   takes the slot row's width and a picture's room. Never the foot, never the side region. */
+.cua-big{position:absolute;top:0;left:0;box-sizing:border-box;width:100%;z-index:30;display:flex;flex-direction:column;gap:8px;padding:12px 16px;background:var(--u-ground,var(--ground))}
+.cua-big:not([style]){min-height:min(60vh,480px)}
+.cua-pic-big{flex:1 1 auto;aspect-ratio:auto;min-height:0}
+/* Its head and wait line keep to the thread's 768 column (`--th-x`, app.css): the view spans the pane, less its 16px, and
+   they centre in it at most 768 wide, so they stand where the transcript and composer do on any pane; the picture keeps
+   the whole stage. */
+.cua-big>.cua-hd,.cua-big>.cua-wait{width:100%;max-width:var(--th-col,768px);margin-inline:auto}
+
+/* The end of the flow: the recovery card, the wait line and the screen line, directly above the live line. */
+.th .cua-end{display:grid;gap:8px;max-width:640px;min-width:0}
+.th .cua-wl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:var(--u-tap,32px);margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.th .cua-wl>.ic{flex:none}
+.th .cua-wl>.cua-wl-t{flex:1 1 auto;min-width:0}
+/* The recovery card: the thread card's anatomy (CU 3.6), its panel and its own padding, 16px by 24px, 12px by 20px on a
+   phone; the shared access panel inside it (`cua/CuaAccessPanel.tsx`). */
+.th .cua-rc{display:grid;min-width:0;padding:16px 24px;border-radius:var(--u-r-panel,12px);background:var(--u-panel,var(--panel))}
+.phn .th .cua-rc{padding:12px 20px}
+
+/* A computer step's opened line: its kept picture once the node sends one (gap G9), and why it failed. */
+.th .al.cua-al .alc .ic{color:var(--u-text-2,var(--text-2))}
+.th .cua-sd{display:grid;gap:6px;padding:4px 0 8px 24px}
+.th .cua-thumb{max-width:240px;border-radius:6px}
+
+/* A finger: the preview's icon buttons take the kit's tap size, as the stop does, so the enlarged view's close never
+   shares its tap area with "Stop computer use" beside it. */
+@media (pointer:coarse){.cua-stop{min-height:var(--u-tap,44px)}.cua .ib,.cua-big .ib{width:var(--u-tap,44px);height:var(--u-tap,44px);min-width:var(--u-tap,44px);min-height:var(--u-tap,44px)}}
+
+/* The Tile moved (NI-P4): its head is its handle on a fine pointer; Dock (or a double-click on the head) puts it back.
+   Shared by computer use's preview and a metered session's (`.lsp`). */
+.cua-pv[data-form="tile"]>.cua-hd[data-grab]{cursor:grab;touch-action:none;user-select:none}
+.cua-pv[data-form="tile"][data-dragging]>.cua-hd[data-grab]{cursor:grabbing}
+.cua-pv[data-form="tile"][data-dragging]{transition:none;will-change:transform}
+.cua-pv[data-form="tile"][data-moved]{z-index:6}
+
+/* A metered session's live preview (`LiveSessionPreview.tsx`): computer use's grammar, a row of actions in its foot. */
+/* Every frame whole, portrait or landscape: the picture is laid over its neutral stage and fitted (never cut). */
+.lsp .cua-pic,.lsp-big .cua-pic{position:relative}
+.lsp .cua-pic>img,.lsp-big .cua-pic>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.lsp-big .cua-pic-big{min-height:0}
+/* A preview's card and its bar (computer use's and a session's) are a panel: the pills on them take a control's tone, or
+   they are the card's own and unseen. */
+.cua:is(.cua-pv,.cua-bar){--step:var(--u-control,var(--control));--u-step:var(--u-control,var(--control))}
+.lsp-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
+.lsp-acts>.cua-stop{margin-inline-start:0}
+/* The Tile: its actions in one compact row (Stop at its end), never three stacked bars. */
+.cua-pv.lsp[data-form="tile"] .lsp-acts{flex-wrap:wrap;gap:4px;margin-inline-start:0}
+.cua-pv.lsp[data-form="tile"] .lsp-acts>.btn{flex:0 1 auto;padding:0 8px}
+.cua-pv.lsp[data-form="tile"] .lsp-acts>.cua-stop{width:auto;margin-inline-start:auto}
+/* The opened fold's foot: the step's line and the actions on one row under the picture. */
+.cua-fold.lsp .lsp-foot{display:flex;align-items:center;gap:8px;min-width:0;margin-top:8px}
+.cua-fold.lsp .lsp-foot>.cua-line{flex:1 1 0;min-width:0;margin:0}
+.cua-fold.lsp .lsp-foot>.lsp-acts{flex:none;flex-wrap:nowrap}
+.lsp-live{text-decoration:none}
+/* One child, so the kit's grid button keeps the label and its count on one line. */
+.lsp-shots-t{white-space:nowrap}
+.lsp-shots .num{font-variant-numeric:tabular-nums}
+/* More than one live on the thread: a compact switch between them, above the picture. */
+.lsp-sw{display:flex;gap:4px;min-width:0;overflow-x:auto}
+.lsp-sw-b{flex:none;height:var(--u-tap,28px);padding:0 12px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.lsp-sw-b[aria-checked="true"]{background:var(--u-control,var(--control));color:var(--u-text,var(--text))}
+.lsp-sw-b:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:2px}
+.cua-pv.lsp[data-form="wide"]{grid-template-areas:"pic hd" "pic sw" "pic ft"}
+.cua-pv.lsp[data-form="wide"]>.lsp-sw{grid-area:sw}
+.cua-bar.lsp>.lsp-shots{flex:none}
+/* The phone: the slot row runs edge to edge (for the fold); a bar under computer use's fold keeps the page's gutters,
+   and 8px under the fold's rule and over the messages (the slot row keeps no padding of its own there). */
+.phn .th>.th-slot>.cua-bar.lsp{margin:8px var(--phx,16px)}
+/* The session's bar is one row: its head gives way (ellipsis), its actions never wrap under it. */
+.cua-bar.lsp{flex-wrap:nowrap}
+.cua-bar.lsp>.cua-h{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cua-bar.lsp>.btn,.cua-bar.lsp>.ib,.cua-bar.lsp>.cua-pill{flex:none}
+.cua-fold.lsp .cua-fh>.lsp-shots{flex:none;padding:0 12px}
+@media (pointer:coarse){.lsp-sw-b{height:var(--u-tap,44px)}.lsp .btn,.lsp-big .btn{height:auto;min-height:var(--u-tap,44px)}}
+
+/* A session's live view (Browser Use's viewer, a Run Cloud simulator's stream), framed over its newest picture: the
+   picture stands in until the viewer draws and wherever it may not. Watched, it is inert and passes every pointer
+   through (a Tile's click still expands it, its drag still moves it); taken over in the enlarged view, it takes the
+   pointer, keys and paste. Always drawn, never hidden while it connects: a hidden frame stops painting its stream. */
+.lsp-stage{position:relative;min-width:0}
+.cua-pv.lsp[data-form="wide"]>.lsp-stage{grid-area:pic}
+.lsp-live-wrap{position:absolute;inset:0;overflow:hidden;border-radius:8px;background:var(--u-surf,var(--ground));pointer-events:none}
+.lsp-frame{display:block;width:100%;height:100%;border:0;background:var(--u-surf,var(--ground));color-scheme:normal}
+.lsp-live-wrap[data-takeover]{pointer-events:auto}
+.lsp-live-wrap[data-takeover]>.lsp-frame{pointer-events:auto}
+.lsp-big .btn.lsp-takeover[aria-pressed="true"]{background:var(--u-button,var(--button));color:var(--u-on-button,var(--on-button))}
+/* The enlarged view's actions: 8px between two, and as much again before the stop, so ending a paid session never sits
+   against the controls of the view itself. */
+.lsp-big>.cua-hd>.cua-tools{gap:8px}
+.lsp-big>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:8px}
+/* A narrow enlarged view (a phone, or a narrow pane on a wide screen): its title keeps a row of its own, its actions
+   take the one under it from edge to edge, the view's own at its start, Stop and Close at its end. Measured on the view
+   itself, never the viewport. */
+.lsp-big{container-type:inline-size}
+@container (max-width:520px){.lsp-big>.cua-hd{flex-wrap:wrap;row-gap:8px}.lsp-big>.cua-hd>.cua-h{flex:1 1 100%}.lsp-big>.cua-hd>.cua-tools{flex:1 1 auto;flex-wrap:wrap}.lsp-big>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
+/* A device stands on its stage in its own shape (`--lsp-ar`, its width over its height: `deviceShape`), upright or on its
+   side, a phone's or a tablet's alike: its picture and its stream share the one box, so nothing of the one ever shows
+   past the other, and the viewer has no letterbox to paint. Measured on the stage: `--lsp-h` its height, `--lsp-in` the
+   room round the device, `--lsp-rr` how round its corners are for its short side. */
+.lsp>.lsp-stage,.lsp>.cua-pic-f[data-device]{container-type:inline-size;--lsp-h:62.5cqw;--lsp-in:6px}
+.cua-pic[data-device]>img,.lsp-live-wrap[data-device]{--lsp-w:min(100cqw - 2*var(--lsp-in),(var(--lsp-h) - 2*var(--lsp-in))*var(--lsp-ar));inset:0;width:var(--lsp-w);height:calc(var(--lsp-w)/var(--lsp-ar));--lsp-r:calc(min(var(--lsp-w),var(--lsp-w)/var(--lsp-ar))*var(--lsp-rr));margin:auto;border-radius:var(--lsp-r)}
+/* The picture keeps a pixel inside the stream's edge, so no rounding of either ever leaves a hairline of it past the frame. */
+.cua-pic[data-device]:has(>.lsp-live-wrap)>.cua-img,.lsp-stage:has(>.lsp-live-wrap[data-device]) .cua-pic>.cua-img{clip-path:inset(1px round var(--lsp-r))}
+/* The phone's fold lies on the ground: its device's stage is the enlarged view's quiet panel, not the page itself. */
+.cua-fold.lsp>.cua-pic-f[data-device]{border-radius:var(--u-r-panel,12px);background:var(--u-panel,var(--panel))}
+/* The enlarged view's stage: a quiet panel on the thread's 768 column, under its head and over its composer edge for
+   edge. A browser's picture and a computer's keep the pane's whole width: a page is wide, a device is not. */
+.lsp-big>.cua-pic-big[data-device]{width:100%;max-width:768px;margin-inline:auto;border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel));container-type:size;--lsp-h:100cqh;--lsp-in:12px}
+@container (max-width:520px){.lsp-big>.cua-pic-big[data-device]{--lsp-in:8px}}
+/* An upright device's compact stage stands upright with it, 4:5: the Wide strip's half as wide and as tall as it was, the
+   Tile's taller where the pane has the room (`upright`). */
+.cua-pv.lsp[data-upright]>.lsp-stage{--lsp-h:125cqw}
+.cua-pv.lsp[data-upright] .cua-pic{aspect-ratio:4/5}
+.cua-pv.lsp[data-form="wide"][data-upright]{grid-template-columns:88px minmax(0,1fr)}
+/* The newest picture shows through until the stream draws, never a blank between them, then steps back: a viewer whose
+   own page is clear shows the stage round its device, not the picture. The frame itself is never hidden. */
+.lsp-live-wrap[data-device],.lsp-live-wrap[data-device]>.lsp-frame{background:none}
+.cua-pic[data-device]>img{transition:opacity var(--u-fast,120ms) linear}
+:is(.lsp-stage,.cua-pic):has(>.lsp-live-wrap[data-device][data-streaming]) .cua-img{opacity:0}
+/* Its sound, the enlarged view's pill: an icon and one word. The view stands on the ground, where Light's `--u-control`
+   is the ground itself: on (pressed) is a full step of the text's own tone past the pills at rest, in either mode, and
+   short of Take over's solid. */
+.lsp-big .btn.lsp-audio{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--u-r-pill,999px)}
+.lsp-big .btn.lsp-audio>.ic{flex:none}
+.lsp-big .btn.lsp-audio[aria-pressed="true"]{background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text))}
+/* The same on the phone's fold and in the enlarged head, both on the ground: the switch's one shown, and the pill of
+   either preview (Reconnecting, Offline, Failed), take the ground's control tone, seen in Light too. */
+.cua-fold.lsp .lsp-sw-b[aria-checked="true"],.cua-fold .cua-pill,.cua-big .cua-pill{background:var(--u-control-g,var(--control-g))}

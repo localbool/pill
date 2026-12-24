@@ -1,0 +1,184 @@
+/* A plain notice read whole in the kit's sheet (`NoticeDetailSheet.tsx`): the phone's Inbox and the desktop's and the
+   tablet's share it, so its rules load with the sheet itself, wherever it is drawn. On the desktop and the tablet the
+   sheet is the kit's wide window (720px); its words read on the sheet's own measure. Tokens only. */
+
+/* Its words start where the page reads from (the board's own is the left): right to left, who sent it stands by its mark. */
+.u-sheet.mbi-sheet {
+  text-align: start;
+}
+/* The head's own room (unified.css, 20 before the title and 12 after Close; 16 and 4 on the phone) by the direction too, so
+   the title starts on the line its words do. */
+.u-sheet.mbi-sheet .u-sheet-h {
+  padding-inline: 20px 12px;
+}
+html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-h {
+  padding-inline: 16px 4px;
+}
+.u-sheet.mbi-sheet .mbi-sm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.u-sheet.mbi-sheet .mbi-pi {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.u-sheet.mbi-sheet .mbi-pi > :is(.ic, .pic, .akp-i) {
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.u-sheet.mbi-sheet .mbi-pi > .pic {
+  border-radius: calc(var(--u-r-hover) / 2);
+  font: var(--u-t-small);
+  line-height: var(--u-ic-s);
+  text-align: center;
+}
+/* A project's letter on its tile, as its row draws it: the sheet stands outside the board (`.bd .pd .pic.ltr`), so its
+   tile is said here, on --u-control, the step above the sheet's own --u-panel. */
+.u-sheet.mbi-sheet .mbi-pi > .pic.ltr {
+  display: grid;
+  place-items: center;
+  background: var(--u-control);
+  color: var(--u-text-2);
+  font-weight: 600;
+}
+.u-sheet.mbi-sheet .mbi-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-sheet.mbi-sheet .mbi-at {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* A title-only notice (`mbi-solo`): the who-and-when line is all its body holds, so its own gap under it and the body's
+   room under its words go, and the actions stand on the line at the foot's own top padding (12px; the phone's 8px),
+   about what the head leaves over it. Words or a comment under it bring the room back. */
+.u-sheet.mbi-sheet.mbi-solo .mbi-sm {
+  margin-bottom: 0;
+}
+.u-sheet.mbi-sheet.mbi-solo .u-sheet-b {
+  padding-bottom: 4px;
+}
+.u-sheet.mbi-sheet .mbi-words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Its lists keep their markers: the kit's reset (unified.css) takes them off every list, the words' too. */
+.u-sheet.mbi-sheet .mbi-words :is(ul, ol, [data-markdown="ul"], [data-markdown="ol"]) {
+  padding-inline-start: 20px;
+}
+.u-sheet.mbi-sheet .mbi-words :is(ul, [data-markdown="ul"]) {
+  list-style-type: disc;
+}
+.u-sheet.mbi-sheet .mbi-words :is(ol, [data-markdown="ol"]) {
+  list-style-type: decimal;
+}
+.u-sheet.mbi-sheet .mbi-words li::marker {
+  color: var(--u-text-2);
+}
+/* Inline code on its chip: the words' own chip reads `--step`, which outside the Inbox's card is the sheet's own colour. */
+.u-sheet.mbi-sheet .mbi-words :not(pre) > [data-markdown="code"] {
+  background: var(--u-control);
+}
+
+/* A sheet's head drawn from a title line with a link (`titleMd`): the head's own type, its link the kit's. */
+.u-sheet.mbi-sheet .mbi-tw,
+.u-sheet.mbi-sheet .mbi-tw :is(p, h1, h2, h3) {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+/* A comment on the notice as a whole (`NoticeCommentBox.tsx`), sent to the thread that posted it: one field, then
+   Cancel and Send at its end, an error beside them. In the sheet under the words; on Notice Focus over its actions. */
+.nc-box {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+textarea.u-input.nc-input {
+  field-sizing: content;
+  min-height: 88px;
+  max-height: 200px;
+}
+.nc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.nc-error {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+}
+.nc-acts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+@media (pointer: coarse) {
+  .nc-acts :is(.btn, .u-btn) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.u-sheet.mbi-sheet .nc-box {
+  margin-top: 16px;
+}
+
+/* A notice's links (`notice_post` `links`), under its words: one link card each (`LinkCard`, asks-blocks.css), the whole
+   sheet's measure wide. The card's own `--step` is the sheet's colour here, so it stands on --u-control, as inline code
+   does above. */
+.u-sheet.mbi-sheet .mbi-links {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 16px;
+}
+.u-sheet.mbi-sheet .mbi-sm + .mbi-links {
+  margin-top: 0;
+}
+.u-sheet.mbi-sheet .mbi-links > .rbk-link {
+  max-width: none;
+  background: var(--u-control);
+}
+@media (hover: hover) {
+  .u-sheet.mbi-sheet .mbi-links > .rbk-link:hover {
+    background: color-mix(in srgb, var(--u-text) 8%, var(--u-control));
+  }
+}
+@media (pointer: coarse) {
+  .u-sheet.mbi-sheet .mbi-links > .rbk-link {
+    min-height: 44px;
+  }
+}
+
+/* A past notice opened from Inbox History says so beside when it was posted: a quiet chip, no colour of its own. */
+.u-sheet.mbi-sheet .mbi-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding-inline: 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}

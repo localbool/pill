@@ -1,0 +1,67 @@
+/* Entity chips' state and the one hover card every chip shares (`attach/EntityHover.tsx`).
+   A task's chip carries where it stands after its title: quiet --text-2 for queued, waiting, later and ended; --text
+   at 600 for stuck and on you; plain --text while in progress, with the orbiting ring as its mark. A running thread's
+   chip turns the same ring. No dots, no colour: the words and the outline icons say it. */
+
+.ech[data-kind="item"][data-state],.ech[data-kind="task"][data-state]{max-width:min(42ch,100%)}
+.ech .echs{flex:none;color:var(--text-2);font-weight:500}
+.ech:is([data-state="stuck"],[data-state="you"]) .echs{color:var(--text);font-weight:600}
+.ech[data-state="in_progress"] .echs{color:var(--text)}
+.ech:is([data-state="stuck"],[data-state="you"]) .ic.s{color:var(--text)}
+.ech .run{width:11px;height:11px;margin:0 1px 0 1.5px}
+.acb .run{width:11px;height:11px;margin:0 2px}
+.acb .echs{flex:none;color:var(--text-2)}
+.acb[data-state="in_progress"] .echs{color:var(--text)}
+.acb:is([data-state="stuck"],[data-state="you"]) .echs{color:var(--text);font-weight:600}
+
+/* The card: the popover's surface, above the page (the top layer), beside the chip it is about. Its collision padding
+   is 12 (EntityHover.tsx), so a status bar or home indicator takes from its room only past those 12 (`--u-pop-pad`). */
+.ehc{--u-pop-pad:12px;box-sizing:border-box;width:300px;max-width:min(320px,calc(100vw - 24px));max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:12px 14px;border-radius:12px;
+  background:var(--control);color:var(--text);
+  border:1px solid var(--line); /* taste-skill-ignore: a real overlay in the top layer, the app's popover surface */
+  box-shadow:0 1px 2px var(--shade),0 12px 28px -8px var(--shade); /* taste-skill-ignore: a real overlay */
+  font:var(--t-ui);text-align:start;
+  transform-origin:var(--transform-origin);transition:opacity .14s ease,translate .14s ease}
+.ehc:is([data-starting-style],[data-ending-style]){opacity:0;translate:0 2px}
+.ehc[data-side="bottom"]:is([data-starting-style],[data-ending-style]){translate:0 -2px}
+@media (prefers-reduced-motion:reduce){.ehc{transition:none}.ehc .run.mv{animation:none}}
+@media (prefers-reduced-motion:reduce){.ech .run.mv,.acb .run.mv{animation:none}}
+
+.ehb{display:grid;gap:8px;min-width:0}
+/* the first line: what it is, the project, where it stands */
+.ehh{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text-2)}
+.ehk{flex:none;color:var(--text-2)}
+.ehp{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;color:var(--text-2)}
+.ehp .pic{width:16px;height:16px}
+.ehpn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ehs{display:inline-flex;align-items:center;gap:5px;flex:none;margin-inline-start:auto;color:var(--text-2);white-space:nowrap}
+.ehs .ic.s{width:14px;height:14px}
+.ehs:is([data-tone="attention"],[data-tone="bad"]){color:var(--text);font:var(--t-name)}
+.ehs[data-tone="active"]{color:var(--text)}
+/* the title it is about */
+.eht{margin:0;font:var(--t-name);color:var(--text);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+/* The card's own clamp classes (never the app's `.l2`, a scoped one-line grey row in board9c.css). */
+.eht.ehl2{-webkit-line-clamp:2;line-clamp:2}
+.eht.ehl3{-webkit-line-clamp:3;line-clamp:3}
+.ehpt{display:flex;align-items:center;gap:8px}
+.ehpt>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ehm{display:flex;gap:10px;margin:-4px 0 0;color:var(--text-2);font:var(--t-code)}
+/* labelled facts, one to a row */
+.ehd{display:grid;gap:4px;margin:0}
+.ehd:empty{display:none}
+.ehf{display:grid;grid-template-columns:minmax(84px,max-content) minmax(0,1fr);column-gap:12px;align-items:baseline}
+.ehf dt{color:var(--text-2)}
+.ehf dd{margin:0;min-width:0;color:var(--text);overflow-wrap:anywhere}
+.ehf dd code{font:var(--t-code)}
+.ehf .ehl2,.ehx.ehl2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.ehw{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.ehw .pg{vertical-align:0}
+.ehq{color:var(--text-2)}
+.ehx{margin:0;color:var(--text-2);overflow-wrap:anywhere}
+/* an outcome's tasks by where they stand: two columns of a name and its number, the numbers lined up */
+.ehn{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 16px;margin:0;padding:8px 10px;list-style:none;border-radius:8px;background:var(--control-g)}
+.ehn li{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.ehn span{order:-1;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ehn b{flex:none;font:var(--t-name);color:var(--text)}
+.ehn li[data-strong] span{color:var(--text);font:var(--t-name)}
+.ehn[data-waiting] b{visibility:hidden}

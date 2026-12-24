@@ -1,0 +1,115 @@
+/* A thread or discussion renamed in place (shell/inlineRename.ts): its sidebar row becomes a field the row's own size,
+   and the thread's title becomes a field in the title's own type. Nothing moves when either opens: the field sits in
+   the box the words sat in, its words where the words were, in their size and weight. Both fields are one surface: a
+   capsule a tone deeper (`--control`) than the row on screen and the title's hover ground (`--control-g`), with no line
+   round it, so a rename never reads as a selected row (its ring, app.css). `--rn` is the capsule's room beside its
+   words. Tokens only; the start edge is the row's and the title's. */
+
+/* ------------------------------------------------------------------ the sidebar row */
+.bd .app .col li.trw>.row-rn{--rn:12px;display:block;box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:var(--t-ui);text-overflow:clip;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+.bd .app .col li.trw>.row-rn::placeholder{color:var(--text-2);opacity:1}
+.bd .app .col li.trw>.row-rn::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
+/* Its words where the row's were: 8px in on a fold's rail and on the phone, whose rows stand 8px clear of the screen's
+   edges (sidebar-ux.css). */
+.bd .app .col .tfl-body li.trw>.row-rn{--rn:8px}
+/* The field has the whole row: no actions, no time, no wake beside it, on hover or not. */
+.bd .app .col li.trw[data-editing]>:is(.ra,.tr-at,.wk){display:none}
+/* Four `.ra`: as heavy as settle-touch.css's touch rule that keeps the actions for a screen reader
+   (`li.trw:not([data-sw])>.ra.ra.ra.ra`), and later, so a row being renamed shows none of them on a touch screen too. */
+.bd .app .col li.trw[data-editing]>.ra.ra.ra.ra{display:none}
+.bd .app.phn .col li.trw>.row-rn{--rn:8px;width:calc(100% - 16px);height:44px;margin-inline:8px}
+.bd .app.phn .col .tfl-body li.trw>.row-rn{width:100%;margin-inline:0}
+/* A finger's field keeps the row's own type: app.css sets every field to 16px under a coarse pointer (iOS zooms into a
+   smaller one on focus), which grew a 13px row's words as it opened. Here that zoom cannot happen (index.html's
+   viewport says `maximum-scale=1`), so the row's `--t-ui` wins, `!important` over app.css's own. */
+@media (pointer:coarse){
+  .bd .app .col li.trw>.row-rn{height:44px;font:var(--t-ui) !important}
+}
+/* And in the row's own weight, which says how much of the thread is read (mobile-composer-fixes.css): the name neither
+   thickens nor thins as its field opens. `!important` over the touch rule's whole `font` above. */
+.bd .app .col li.trw:is([data-reading=read],:not([data-reading]))>.row-rn{font-weight:400 !important}
+.bd .app .col li.trw[data-reading=running-new]>.row-rn{font-weight:600 !important}
+.bd .app .col li.trw[data-reading=new]>.row-rn{font-weight:700 !important}
+
+/* A rename the hub refused, under the list it was made in. */
+.bd .app .col .rn-why{margin:4px 12px 0;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}
+
+/* ------------------------------------------------------------------ the thread's title */
+/* The heading holds the title's button (or its field), however many lines the title wraps to. It clips nothing (the
+   hover ground stays whole); a long word breaks inside the title instead. */
+.bd .thh #th-title{display:flex;align-items:flex-start;gap:4px;min-width:0;overflow:visible;text-overflow:clip}
+/* The title is the button: its words, its type and its place as the heading had them. */
+.bd .thh #th-title>.th-title-btn{position:relative;display:block;flex:0 1 auto;min-width:0;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;text-align:start;text-wrap:inherit;overflow-wrap:anywhere;cursor:text;-webkit-tap-highlight-color:transparent}
+/* Its words, two lines at most: a long name (a file's, unbroken) never grows the header past them. The full name stays
+   in the button's tooltip and the rename field. A sub-agent's task, the head of its run, the same. */
+.bd .thh #th-run-title>.th-title-btn{display:block;min-width:0;overflow-wrap:anywhere}
+.bd .thh :is(#th-title,#th-run-title)>.th-title-btn>.th-title-tx{display:-webkit-box;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+/* A quiet ground under a hovering pointer only: a tap leaves none behind. It is the field's own capsule, a tone lighter,
+   so a click only deepens it; drawn behind the words and taking no press, it moves nothing. */
+@media (hover:hover){
+  .bd .thh #th-title>.th-title-btn:hover{isolation:isolate}
+  .bd .thh #th-title>.th-title-btn:hover::before{content:"";position:absolute;inset:-3px -8px;z-index:-1;border-radius:var(--u-r-window,16px);background:var(--control-g);pointer-events:none}
+}
+/* The field in the title's place: the title's type and line, on a capsule 32px high, a control's height. It reaches 3px
+   over and under the line, clear of the status line below, and `--rn` past each end of it: 8px, half the pane's 16px
+   gutter, so it stands clear of the pane's edge too. The negative margin takes that room back, so the words and the
+   header stay exactly where they were (no-focus-outline.css: never an outline). It is as wide as its words and grows as
+   they are typed, up to the row; where a field cannot size to its words (`field-sizing`, Safari 26.2 on) it takes the
+   row. */
+.bd .thh #th-title>.th-title-in{--rn:8px;display:block;flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:32px;margin-block:-3px;margin-inline:calc(var(--rn) * -1) 0;padding:3px var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:inherit;letter-spacing:inherit;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+@supports (field-sizing:content){
+  .bd .thh #th-title>.th-title-in{field-sizing:content;flex:0 1 auto;min-width:min(100%,120px)}
+}
+.bd .thh #th-title>.th-title-in::placeholder{color:var(--text-2);opacity:1}
+.bd .thh #th-title>.th-title-in::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
+
+/* A finger's target (on a phone, and wherever the pointer is a finger): the title's line, at least 44px high, taking the
+   row, its first line of words in the middle of those 44px: a title wrapped to two lines keeps its first on the middle
+   line of Back and the head's buttons, the second below. Its field is that same 44px, so a one-line header keeps its
+   height (the back button is 44px already).
+   The line under it stands right under its words, one line or two, as with a mouse: the 9px the target leaves below them
+   lie over that line, which is plain words with nothing to press. While the title is renamed its field fills those 9px,
+   so that one line steps aside, its room kept; nothing moves. Where a line under it holds a link (a fork's), the target
+   lies over nothing: it stands clear of the 6px the link reaches up (`.sub .lk`). */
+.bd .app.phn .thh #th-title>.th-title-btn{display:flex;align-items:flex-start;flex:1 1 auto;box-sizing:border-box;min-height:44px;padding-block:9px;padding-block:calc((44px - 1lh) / 2)}
+.bd .app.phn .thh #th-title:not(:has(~ .sub>.lk)){margin-bottom:-9px;margin-bottom:calc((1lh - 44px) / 2)}
+.bd .app.phn .thh #th-title:not(:has(~ .sub>.lk)):has(>.th-title-in)+.sub{visibility:hidden}
+.bd .app.phn .thh .who>#th-title:has(~ .sub>.lk){margin-bottom:6px}
+.bd .app.phn .thh #th-title>.th-title-in{height:44px;margin-block:0;padding-block:0}
+/* A sub-agent's run's title is no button: only its first line's place, on that same middle line. */
+.bd .app.phn .thh #th-run-title>.th-title-btn{padding-top:9px;padding-top:calc((44px - 1lh) / 2)}
+/* The title's own size too (`--t-title`, 18px), never app.css's coarse 16px: no focus zoom past index.html's
+   `maximum-scale=1`. */
+@media (pointer:coarse){
+  .bd .thh #th-title>.th-title-btn{display:flex;align-items:flex-start;flex:1 1 auto;box-sizing:border-box;min-height:44px;padding-block:9px;padding-block:calc((44px - 1lh) / 2)}
+  .bd .thh #th-title:not(:has(~ .sub>.lk)){margin-bottom:-9px;margin-bottom:calc((1lh - 44px) / 2)}
+  .bd .thh #th-title:not(:has(~ .sub>.lk)):has(>.th-title-in)+.sub{visibility:hidden}
+  .bd .thh .who>#th-title:has(~ .sub>.lk){margin-bottom:6px}
+  .bd .thh #th-title>.th-title-in{height:44px;margin-block:0;padding-block:0;font-size:inherit !important}
+  .bd .thh #th-run-title>.th-title-btn{padding-top:9px;padding-top:calc((44px - 1lh) / 2)}
+}
+/* A hovering pointer on those frames (an iPad's trackpad, a narrow window's mouse): the ground hugs the words, 3px over
+   and under them as on the desktop, never the whole target, which would lay it over the line below. */
+@media (hover:hover){
+  .bd .app.phn .thh #th-title>.th-title-btn:hover::before{inset-block:6px}
+}
+@media (hover:hover) and (pointer:coarse){
+  .bd .thh #th-title>.th-title-btn:hover::before{inset-block:6px}
+}
+/* Back keeps the whole of its 44px target while the title is renamed: the field reaches `--rn` (8px) toward it past the
+   header's 4px gap, and `.who`, painted after Back, would take Back's outer 4px. Raised above `.who` (a flex item takes
+   `z-index` with no `position`), Back is what a press there lands on; nothing moves and nothing is drawn differently. */
+.bd .thh>.bk{z-index:1}
+/* On a phone the crumbs' own 44px targets reach past their line (app.css, `.phn .lin .lk`): the title's line stands clear
+   of them, so no tap meant for one lands on the other. */
+.bd .app.phn .thh .who>.lin:not(.kids)+#th-title{margin-top:12px}
+
+/* Windows' forced colors draw every ground in one colour: there the field being renamed is marked by a border instead,
+   drawn inside the same box (border-box) with 1.5px less padding, so neither the box nor its words move. */
+@media (forced-colors: active){
+  .bd .app .col li.trw>.row-rn{border:1.5px solid CanvasText;padding-inline:calc(var(--rn) - 1.5px)}
+  .bd .thh #th-title>.th-title-in{border:1.5px solid CanvasText;padding:1.5px calc(var(--rn) - 1.5px)}
+}
+@media (forced-colors: active) and (pointer:coarse){
+  .bd .thh #th-title>.th-title-in{padding-block:0}
+}

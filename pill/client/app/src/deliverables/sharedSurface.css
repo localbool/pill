@@ -1,0 +1,15 @@
+/* The shared Deliverable Surface (sharedSurface.tsx): its host slot and its own box add no box of their own, so the
+   surface is laid out by its host exactly as when it was the host's own child. */
+.dlv-host-slot,.dlv-shared{display:contents}
+.dlv-page>.dlv-host-slot>.dlv-shared>.dlv{border-radius:0}
+/* Where it waits between two hosts (a moment, as the screen changes): laid out at the size it had, so nothing in it
+   is measured again from nothing, and never seen, pressed or reached. */
+.dlv-park{position:fixed;left:0;top:0;z-index:-1;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:0;height:0;overflow:hidden;visibility:hidden;opacity:0;pointer-events:none;contain:layout paint}
+/* Compare's stepper: the change in view, marked on the main side (compareMark.ts; shadow roots are taught it there). */
+.dlv [data-dlv-mark]{background-color:color-mix(in srgb,var(--u-text) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 45%,transparent)}
+/* A workbook's Find under 600px of surface (a phone): a row of its own, the query keeping room beside the readout
+   ("2 of 3 · Detail"). */
+@container dlv (max-width:599px){
+  .dlv .dlv-sheet-tools .dlv-sheet-find{flex:1 1 100%;min-width:0;max-width:none}
+  .dlv .dlv-sheet-find .dlv-input{min-width:96px}
+}

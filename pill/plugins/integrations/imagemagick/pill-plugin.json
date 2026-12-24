@@ -1,0 +1,69 @@
+{
+  "spec": 1,
+  "id": "dev.pill.imagemagick",
+  "name": "ImageMagick",
+  "display_name": "Image Editor & Resizer",
+  "aliases": ["PNG", "JPEG", "WebP", "HEIC"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Resizes, converts and edits images in bulk",
+  "about": "Works on whole folders at once: crop, compress, add text or borders, and convert between PNG, JPEG, WebP and HEIC.",
+  "tags": ["images", "convert", "resize", "media", "photos", "pictures", "crop", "thumbnail", "webp", "png", "jpeg", "compress", "batch"],
+  "setup_url": "https://imagemagick.org/script/command-line-processing.php",
+  "setup_note": "Nothing to sign in to.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "ImageMagick",
+  "upstream_repo": "https://github.com/ImageMagick/ImageMagick",
+  "binary_name": "magick",
+  "install": {
+    "strategy": "github_release",
+    "version": "7.1.2-37",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-macos-arm64.tar.xz",
+      "linux_x86_64": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-x64.tar.xz",
+      "linux_arm64": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-37/ImageMagick-7.1.2-37-portable-Q16-HDRI-linux-arm64.tar.xz"
+    },
+    "sha256": {
+      "darwin_arm64": "678e004e0edc4c8d18128ea766d8400c1de313aaec5ab049740eb884589d005d",
+      "linux_x86_64": "db19d840e1d3513103ff076ba84be48cfdabc46555489b46e62155a0425421c1",
+      "linux_arm64": "65919e143d2e890c0415e2a8b9600669b6ce16c4a56cf677a781b46226ef992a"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "magick",
+    "blocked_subcommands": [["display"], ["animate"], ["import"]],
+    "blocked_flags": [
+      { "flag": "-script" }
+    ],
+    "block_coder_paths": true,
+    "os_support": ["macos", "linux"],
+    "capability_tiers": ["standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "ImageMagick: convert, resize, crop, compose and identify images.",
+    "recommend_when": "Use for image files in bulk: resize, crop, convert between PNG, JPEG, WebP and HEIC, compress, add borders or text, make thumbnails and contact sheets, and read dimensions or metadata. Not for video (FFmpeg) or AI images from a prompt (Replicate).",
+    "exclude_terms": ["video", "mp4", "mov", "movie", "footage", "animation"],
+    "capability_tags": ["images", "convert", "resize", "thumbnails", "crop", "compress", "metadata"],
+    "quick_examples": ["magick in.png -resize 50% out.webp", "magick identify -format '%w x %h\\n' photo.jpg", "magick mogrify -path thumbs -thumbnail 256x256 *.jpg"],
+    "safety_notes": ["mogrify edits files in place unless -path is given.", "On this machine the bundled policy.xml allows every coder: text:/path renders any readable file, msl: and conjure run ImageMagick scripts, and url:/http(s)/ftp inputs fetch from the network. A call from another machine or a sandbox runs under Pill's strict policy.xml, which denies those, @file paths and every delegate.", "PS, EPS, PDF and XPS inputs run Ghostscript, and office files run LibreOffice, when those are installed: only open such files from trusted sources."]
+  },
+  "permissions": {
+    "network": []
+  }
+}

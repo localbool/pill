@@ -1,0 +1,1 @@
+{"t":"terminal_event","node":"nod_01JD0000000000000000000008","terminal_id":"pty-1","event":{"kind":"exit","seq":12,"exit_code":130,"signal":"SIGINT"}}

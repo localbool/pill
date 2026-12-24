@@ -1,0 +1,135 @@
+# The Isolated VM's guest images: the pinned kernel
+# (pill/crates/node/vm/image/kernel) and the Debian root with pill-vm-guest
+# (pill/crates/node/vm/image/build.sh), for aarch64 and x86_64; x86_64's also
+# carries a bzImage of the same kernel (Virtualization.framework on an Intel
+# Mac boots no ELF vmlinux). Each is built twice, in two folders, and refused
+# unless both builds are byte for byte the same. The images and their source
+# manifests are uploaded as `vmimage-<arch>`; release.yml takes them into
+# SHA256SUMS, so the signed release manifest names each one (kind `vm-image`,
+# `vm-source`), which is what `pill-node vm image install --release` checks.
+#
+# On GitHub's hosted runners once the repository is public (free): x86_64
+# on ubuntu-24.04, aarch64 on ubuntu-24.04-arm. While it is private the
+# x86_64 leg falls back to a Boat CI VM (boat-large), so it spends no
+# Actions minutes; aarch64 stays on ubuntu-24.04-arm. pill/scripts/ci/
+# installs what a runner lacks. Nothing is cached between runs: every image
+# is built from its pinned sources alone.
+#
+# Called by release.yml; run by hand (Actions, "vm-image", "Run workflow") to
+# build the images alone.
+
+name: vm-image
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      source_date_epoch:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The image's version (default: pill/Cargo.toml's)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # GitHub's hosted Linux runners run in C.UTF-8 (Boat CI VMs set
+  # en_US.UTF-8): one collation (sort, ls) wherever this runs.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+
+jobs:
+  image:
+    name: Guest image ${{ matrix.arch }}
+    # x86_64 on boat-large while the repository is private (see the header).
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tools
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh flex bison bc libelf-dev libssl-dev e2fsprogs build-essential python3
+          bash pill/scripts/ci/setup-rust.sh --target "${{ matrix.arch }}-unknown-linux-musl"
+          mke2fs -V
+      - name: Version
+        id: version
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_EPOCH: ${{ inputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          version="$IN_VERSION"
+          [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"/\1/p' pill/Cargo.toml | head -1)"
+          epoch="$IN_EPOCH"
+          [ -n "$epoch" ] || epoch="$(git log -1 --pretty=%ct)"
+          echo "version=${version#v}" >>"$GITHUB_OUTPUT"
+          echo "epoch=$epoch" >>"$GITHUB_OUTPUT"
+      - name: Build twice and compare
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image=pill/crates/node/vm/image
+          bash "$image/kernel/build-kernel.sh" --arch "$ARCH" --out "$RUNNER_TEMP/kernel-a"
+          bash "$image/kernel/build-kernel.sh" --arch "$ARCH" --out "$RUNNER_TEMP/kernel-b"
+          bash "$image/build.sh" --arch "$ARCH" --version "$VERSION" --kernel "$RUNNER_TEMP/kernel-a" --out "$RUNNER_TEMP/a"
+          bash "$image/build.sh" --arch "$ARCH" --version "$VERSION" --kernel "$RUNNER_TEMP/kernel-b" --out "$RUNNER_TEMP/b"
+          files=(vmlinux rootfs.img manifest.json "pill-vm-image-v$VERSION-linux-$ARCH.tar.gz" "pill-vm-source-v$VERSION-linux-$ARCH.json")
+          if [ "$ARCH" = x86_64 ]; then
+            files+=(bzImage)
+            # A real bzImage (the boot header's "HdrS" at 0x202), named with its sum in the manifest.
+            [ "$(dd if="$RUNNER_TEMP/a/bzImage" bs=1 skip=514 count=4 status=none)" = HdrS ] || { echo "::error::bzImage has no x86 boot header"; exit 1; }
+            want="$(sha256sum "$RUNNER_TEMP/a/bzImage" | cut -d' ' -f1)"
+            grep -q "\"bzimage_sha256\": \"$want\"" "$RUNNER_TEMP/a/manifest.json" || { echo "::error::manifest.json does not name bzImage's sum"; exit 1; }
+          fi
+          for f in "${files[@]}"; do
+            a="$(sha256sum "$RUNNER_TEMP/a/$f" | cut -d' ' -f1)"; b="$(sha256sum "$RUNNER_TEMP/b/$f" | cut -d' ' -f1)"
+            echo "$a  $f"
+            [ "$a" = "$b" ] || { echo "::error::$f differs between two builds ($a, $b)"; exit 1; }
+          done
+          mkdir -p "$RUNNER_TEMP/dist"
+          cp "$RUNNER_TEMP/a/pill-vm-image-v$VERSION-linux-$ARCH.tar.gz" "$RUNNER_TEMP/a/pill-vm-source-v$VERSION-linux-$ARCH.json" "$RUNNER_TEMP/dist/"
+          {
+            echo "### Guest image $ARCH"; echo; echo '```'
+            ls -l "$RUNNER_TEMP/dist"; du -h --apparent-size "$RUNNER_TEMP/a/rootfs.img"; du -h "$RUNNER_TEMP/a/rootfs.img"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Sources beside the image
+        # The kernel's and every package's sources, mirrored: the GPL's
+        # corresponding source travels with each release's image.
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: bash pill/crates/node/vm/image/gpl-sources.sh --arch "$ARCH" --version "$VERSION" --out "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vmimage-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          # release.yml's sums takes it after the apple-signing approval: kept
+          # as long as GitHub lets a whole run last, waiting included.
+          retention-days: 35

@@ -1,0 +1,188 @@
+import solid from "@solidjs/vite-plugin";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlib } from "node:zlib";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
+import type { Plugin } from "vite";
+
+/** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
+export type Stamp = { commit: string | null; dirty: boolean | null };
+
+/** A commit as git names it in full. */
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/**
+ * What this build was built from. A checkout says it itself, and nothing else is asked. Where there is no repository
+ * (a Boat sandbox is sent the tree without `.git`), the machine that sent it says it: `PILL_BUILD_COMMIT`, a full
+ * commit, and `PILL_BUILD_DIRTY`, `true` or `false`. Anything else is not taken: no commit, or a commit and no word on
+ * its changes, which `pill/scripts/deploy-app-pages.py` refuses for production either way. `git` runs git here and
+ * answers null where it can't; `warn` hears what was set and not taken.
+ */
+export function stampOf(git: (...args: string[]) => string | null, env: Record<string, string | undefined>, warn: (why: string) => void = () => {}): Stamp {
+  const said = env.PILL_BUILD_COMMIT?.trim();
+  const commit = git("rev-parse", "HEAD");
+  if (commit !== null) {
+    if (said && said !== commit) warn(`PILL_BUILD_COMMIT (${said}) ignored: this checkout is at ${commit}`);
+    const changed = git("status", "--porcelain", "--untracked-files=all", "--", ":/pill/client", ":/pill/docs");
+    return { commit, dirty: changed === null ? null : changed !== "" };
+  }
+  if (!said) return { commit: null, dirty: null };
+  if (!COMMIT.test(said)) {
+    warn("PILL_BUILD_COMMIT ignored: not a full commit (40 lowercase hex)");
+    return { commit: null, dirty: null };
+  }
+  const state = env.PILL_BUILD_DIRTY?.trim();
+  const dirty = state === "false" ? false : state === "true" ? true : null;
+  if (dirty === null) warn("PILL_BUILD_DIRTY is not true or false: the build does not say whether it differed from its commit");
+  return { commit: said, dirty };
+}
+
+/**
+ * `pill-build.json` beside the build: the commit it was built from and whether the sources it holds (`pill/client`,
+ * and `pill/docs`, which it bundles) differed from that commit (`stampOf`). `pill/scripts/deploy-app-pages.py`
+ * publishes to production only a build of the commit checked out, clean. Both are null where nothing can say. And
+ * `app_version`, the version the bundle is built as (`APP_VERSION`, empty when none): a release checks it is the one
+ * its hub says (`pill/scripts/pill-redpill-release`).
+ */
+function buildStamp(): Plugin {
+  const git = (...args: string[]): string | null => {
+    try {
+      return execFileSync("git", ["-C", fileURLToPath(new URL(".", import.meta.url)), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  return {
+    name: "pill-build-stamp",
+    apply: "build",
+    generateBundle() {
+      const stamp = { ...stampOf(git, process.env, (why) => this.warn(why)), app_version: APP_VERSION };
+      this.emitFile({ type: "asset", fileName: "pill-build.json", source: `${JSON.stringify(stamp)}\n` });
+    },
+  };
+}
+
+/**
+ * The app version this bundle is built as, when the build names one (the same `PILL_APP_VERSION` its hub is started
+ * with): a cached bundle then sees at once that the hub serves a newer app. Empty otherwise, and the first welcome's
+ * version is the session's.
+ */
+const APP_VERSION = process.env.PILL_APP_VERSION?.trim() ?? "";
+
+/** The release tracks whose notes the app carries. */
+export const WHATS_NEW_CHANNELS = ["stable", "redpill"] as const;
+
+/**
+ * A track's notes as the app carries them: `pill/changelog/<channel>.json` checked as JSON and kept as written, or an
+ * empty feed of that track when the file is not there. A file that does not read fails the build.
+ */
+export function whatsNewAsset(channel: string, read: (channel: string) => string | null): string {
+  const text = read(channel);
+  if (text === null) return `${JSON.stringify({ schema: 1, channel, releases: [] })}\n`;
+  const feed = JSON.parse(text) as { schema?: unknown; channel?: unknown; releases?: unknown };
+  if (feed?.schema !== 1 || feed.channel !== channel || !Array.isArray(feed.releases)) throw new Error(`pill/changelog/${channel}.json is not a schema 1 ${channel} feed`);
+  return text.endsWith("\n") ? text : `${text}\n`;
+}
+
+/**
+ * `whats-new-<channel>.json` beside the build, from `pill/changelog/<channel>.json`: the notes of each track, so a
+ * hub with no network still serves them (`<app_dir>/whats-new-<channel>.json`) and the app can show them offline.
+ */
+function whatsNewFeeds(): Plugin {
+  const read = (channel: string): string | null => {
+    const at = fileURLToPath(new URL(`../../changelog/${channel}.json`, import.meta.url));
+    return existsSync(at) ? readFileSync(at, "utf8") : null;
+  };
+  return {
+    name: "pill-whats-new-feeds",
+    // The dev server serves them too, at the same names.
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const m = /^\/whats-new-(stable|redpill)\.json(?:\?.*)?$/.exec(req.url ?? "");
+        if (!m) return next();
+        res.setHeader("content-type", "application/json");
+        res.setHeader("cache-control", "no-store");
+        res.end(whatsNewAsset(m[1]!, read));
+      });
+    },
+    generateBundle() {
+      for (const channel of WHATS_NEW_CHANNELS) {
+        let source: string;
+        try {
+          source = whatsNewAsset(channel, read);
+        } catch (e) {
+          return this.error(e instanceof Error ? e.message : String(e));
+        }
+        if (read(channel) === null) this.warn(`pill/changelog/${channel}.json is missing: whats-new-${channel}.json is an empty feed`);
+        this.emitFile({ type: "asset", fileName: `whats-new-${channel}.json`, source });
+      }
+    },
+  };
+}
+
+/**
+ * The hashed files a hub sends brotli'd when a browser asks for it (`pill/crates/hub/src/front.rs`): text,
+ * WebAssembly and raw TrueType fonts (the office viewer needs some `.ttf` byte for byte); never a source map, or a
+ * `.woff2`, which is compressed already.
+ */
+export const BROTLI_FILE = /\.(?:js|mjs|css|svg|json|wasm|ttf)$/;
+
+/**
+ * What a file is brotli'd to beside it, or null when that is no smaller. Brotli's best (quality 11): it is done once,
+ * at build time, so the hub never compresses a hashed asset for a browser that takes brotli.
+ */
+export async function brotliOf(bytes: Uint8Array): Promise<Buffer | null> {
+  const packed = await promisify(brotliCompress)(bytes, { params: { [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } });
+  return packed.length < bytes.length ? packed : null;
+}
+
+/**
+ * `<name>.br` beside every hashed text file under `assets/` once the build has written it, for the hub to send a
+ * browser that names `br` (a fifth or so smaller than gzip for the app's scripts and styles). The bytes on disk, so
+ * whatever a later plugin did to a chunk is what is compressed. A file brotli cannot shrink gets none, and the hub
+ * gzips it as before.
+ */
+function brotliAssets(): Plugin {
+  return {
+    name: "pill-brotli-assets",
+    apply: "build",
+    writeBundle: {
+      order: "post",
+      async handler(options) {
+        const dir = join(options.dir ?? fileURLToPath(new URL("./dist", import.meta.url)), "assets");
+        const names = existsSync(dir) ? (await readdir(dir)).filter((n) => BROTLI_FILE.test(n)) : [];
+        await Promise.all(
+          names.map(async (name) => {
+            const packed = await brotliOf(await readFile(join(dir, name)));
+            if (packed) await writeFile(join(dir, `${name}.br`), packed);
+          }),
+        );
+      },
+    },
+  };
+}
+
+/**
+ * `@pill/sync` is the sync package's source; `@pill/sync/<module>` one module of it alone (the secret form's bundle,
+ * `vite.secrets.config.ts`, takes `vault` and `secretIntake` and nothing else of the package).
+ */
+export const SYNC_ALIAS = [
+  { find: /^@pill\/sync\/(.+)$/, replacement: `${fileURLToPath(new URL("../sync/src/", import.meta.url))}$1.ts` },
+  { find: /^@pill\/sync$/, replacement: fileURLToPath(new URL("../sync/src/index.ts", import.meta.url)) },
+];
+
+export default defineConfig({
+  plugins: [solid(), buildStamp(), whatsNewFeeds(), brotliAssets()],
+  define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION) },
+  resolve: { alias: SYNC_ALIAS },
+  optimizeDeps: { exclude: ["@ui-sdk/core"] },
+  worker: { format: "es" },
+  // A capsule's pictures (craft/art) are fetched when one is drawn, never carried by everyone in the script.
+  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined) },
+  // The dev server may read the sync package and the docs it serves as downloads (the sandbox plugin spec, `?raw`).
+  server: { host: "127.0.0.1", fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL("../sync", import.meta.url)), fileURLToPath(new URL("../../docs", import.meta.url))] } },
+});

@@ -1,0 +1,234 @@
+{
+  "spec": 1,
+  "id": "dev.pill.microsoft-sentinel",
+  "name": "Microsoft Sentinel",
+  "aliases": [
+    "Azure Sentinel",
+    "SIEM",
+    "KQL",
+    "Log Analytics",
+    "Azure Monitor"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Hunt through security incidents, alerts and logs",
+  "about": "Queries Sentinel incidents, alerts and security logs, read-only, through an app in your own tenant.",
+  "tags": [
+    "security",
+    "siem",
+    "soc",
+    "incidents",
+    "alerts",
+    "threat-hunting",
+    "logs",
+    "kql",
+    "microsoft",
+    "log-analytics",
+    "detection"
+  ],
+  "setup_url": "https://learn.microsoft.com/entra/identity-platform/howto-create-service-principal-portal",
+  "setup_note": "Register an app in Microsoft Entra ID, give it read access to your Sentinel workspace, then enter its IDs and a client secret. Setup checks them by listing the subscription's workspaces.",
+  "setup_steps": [
+    {
+      "text": "In Microsoft Entra ID, register an app for Pill and create a client secret for it."
+    },
+    {
+      "text": "On the Log Analytics workspace that Sentinel uses, give the app the Microsoft Sentinel Reader role (or Log Analytics Reader), and Reader on its subscription so it can find the workspace."
+    },
+    {
+      "text": "Enter the app's tenant ID and client ID, the subscription that holds the workspace, then the client secret."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Read-only by design",
+      "text": "Pill runs Microsoft's server with its read-only switch on and offers only its Azure Monitor tools, so agents can query and list but never change anything. The roles you give the app are the second limit."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/microsoft/mcp",
+  "binary_name": "azmcp",
+  "install": {
+    "strategy": "npm",
+    "version": "3.0.3",
+    "package_spec": "@azure/mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "azmcp",
+    "args": [
+      "server",
+      "start",
+      "--namespace=monitor",
+      "--mode=all",
+      "--read-only",
+      "--disable-proxy-tools"
+    ],
+    "env_overrides": {
+      "AZURE_MCP_COLLECT_TELEMETRY": "false",
+      "AZURE_MCP_COLLECT_TELEMETRY_MICROSOFT": "false"
+    },
+    "blocked_flags": [
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--namespace"
+      },
+      {
+        "flag": "--mode"
+      },
+      {
+        "flag": "--tool"
+      },
+      {
+        "flag": "--read-only"
+      },
+      {
+        "flag": "--debug"
+      },
+      {
+        "flag": "--dangerously-disable-http-incoming-auth"
+      },
+      {
+        "flag": "--dangerously-disable-elicitation"
+      },
+      {
+        "flag": "--dangerously-disable-ssrf-protections-by-namespace"
+      },
+      {
+        "flag": "--outgoing-auth-strategy"
+      },
+      {
+        "flag": "--dangerously-write-support-logs-to-dir"
+      },
+      {
+        "flag": "--dangerously-disable-retry-limits"
+      },
+      {
+        "flag": "--cloud"
+      },
+      {
+        "flag": "--disable-proxy-tools"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "tenant_id",
+        "label": "Directory (tenant) ID",
+        "env": "AZURE_TENANT_ID",
+        "code": true,
+        "pattern": "^[0-9a-fA-F-]{36}$",
+        "placeholder": "00000000-0000-0000-0000-000000000000",
+        "hint": "On the app's Overview page in Microsoft Entra ID."
+      },
+      {
+        "name": "client_id",
+        "label": "Application (client) ID",
+        "env": "AZURE_CLIENT_ID",
+        "code": true,
+        "pattern": "^[0-9a-fA-F-]{36}$",
+        "placeholder": "00000000-0000-0000-0000-000000000000",
+        "hint": "On the same Overview page."
+      },
+      {
+        "name": "subscription_id",
+        "label": "Subscription ID",
+        "env": "AZURE_SUBSCRIPTION_ID",
+        "code": true,
+        "pattern": "^[0-9a-fA-F-]{36}$",
+        "placeholder": "00000000-0000-0000-0000-000000000000",
+        "hint": "The subscription that holds the Sentinel workspace. Agents may name another subscription the app can read."
+      },
+      {
+        "name": "credential",
+        "label": "Sign-in",
+        "type": "select",
+        "env": "AZURE_TOKEN_CREDENTIALS",
+        "default": "EnvironmentCredential",
+        "options": [
+          {
+            "value": "EnvironmentCredential",
+            "label": "App with a client secret",
+            "hint": "Only this app's secret is used: never a browser sign-in or this machine's own Azure sign-in."
+          }
+        ]
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "AZURE_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+        "create_label": "Create a client secret",
+        "create_note": "Open the app, then Certificates & secrets, and add a new client secret. Copy its Value, not its ID.",
+        "permissions": {
+          "read_only": [
+            "Microsoft Sentinel Reader (or Log Analytics Reader) on the workspace",
+            "Reader on the subscription"
+          ]
+        }
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "monitor_workspace_list",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Microsoft Sentinel (read-only MCP): KQL over the workspace's incidents, alerts and logs.",
+    "recommend_when": "Use to investigate Microsoft Sentinel: run KQL over SecurityIncident, SecurityAlert and the workspace's other log tables, list workspaces and tables, read the activity log and metrics. Read-only. Not for Splunk or Elastic.",
+    "capability_tags": [
+      "siem",
+      "incidents",
+      "alerts",
+      "kql",
+      "threat-hunting",
+      "logs"
+    ],
+    "quick_examples": [
+      "monitor_workspace_list, then monitor_table_list for the Sentinel workspace",
+      "monitor_workspace_log_query with table SecurityIncident, hours 168 and limit 200: SecurityIncident | where TimeGenerated > ago(7d) | summarize arg_max(TimeGenerated, *) by IncidentNumber | where Status != \"Closed\" | limit 200",
+      "monitor_workspace_log_query with table SecurityAlert, hours 24 and limit 100: SecurityAlert | where TimeGenerated > ago(1d) | summarize count() by AlertSeverity, ProviderName | limit 100"
+    ],
+    "safety_notes": [
+      "Read-only: Microsoft's server runs with its read-only switch on, so it can't change incidents, rules or settings. Closing or assigning an incident is done in the Defender or Azure portal.",
+      "monitor_workspace_log_query reads only the last `hours` (24 unless given) and returns at most `limit` rows (20 unless the query or the call sets one): set both to match the question, and keep a time filter (TimeGenerated > ago(...)) in the KQL too, since Log Analytics bills some queries by data scanned.",
+      "Security logs hold user names, addresses and hosts: share results only where the member asked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "login.microsoftonline.com",
+      "management.azure.com",
+      "api.loganalytics.io",
+      "api.loganalytics.azure.com",
+      "*.monitor.azure.com"
+    ]
+  }
+}

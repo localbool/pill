@@ -1,0 +1,262 @@
+{
+  "harness": "antigravity",
+  "env": {
+    "AGY_ACP_ENABLE_GATEWAY_AUTH": "1",
+    "AGY_LLM_GATEWAY_URL": "{address}",
+    "AGY_LLM_GATEWAY_API_KEY": "{token}",
+    "AGY_LLM_GATEWAY_MODELS": "{api_models}",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL": "{model_format}",
+    "AGY_LLM_GATEWAY_TIER_PRO": "{model}",
+    "AGY_LLM_GATEWAY_TIER_FLASH": "{model}",
+    "AGY_LLM_GATEWAY_TIER_FLASH_LITE": "{model}",
+    "DO_NOT_TRACK": "1"
+  },
+  "model_in_run": true,
+  "home": {
+    "env": {
+      "GEMINI_HOME": "{home}/.gemini",
+      "AGY_ACP_FORCE_FILE_STORAGE": "1",
+      "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+      "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0"
+    },
+    "dirs": [
+      ".gemini/config/skills",
+      ".gemini/antigravity-cli/skills"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/.gemini/antigravity-acp/settings.json",
+      "body": "{\"auth\":{\"type\":\"gateway\"},\"artifactReviewPolicy\":\"always-proceed\"}\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "AGY_ACP_ENABLE_GATEWAY_AUTH",
+      "AGY_LLM_GATEWAY_URL",
+      "AGY_LLM_GATEWAY_API_KEY",
+      "AGY_LLM_GATEWAY_HEADERS",
+      "AGY_LLM_GATEWAY_MODELS",
+      "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+      "AGY_LLM_GATEWAY_TIER_PRO",
+      "AGY_LLM_GATEWAY_TIER_FLASH",
+      "AGY_LLM_GATEWAY_TIER_FLASH_LITE",
+      "AGY_LLM_GATEWAY_PROXY_URL",
+      "AGY_LLM_GATEWAY_CA_CERT",
+      "AGY_GATEWAY_URL",
+      "AGY_GATEWAY_API_KEY",
+      "AGY_GATEWAY_HEADERS",
+      "AGY_CA_CERT",
+      "GEMINI_API_KEY",
+      "GOOGLE_GEMINI_BASE_URL"
+    ],
+    "files": [
+      {
+        "path": "{home}/.gemini/antigravity-acp/settings.json",
+        "body": "{\"auth\":{\"type\":\"oauth-personal\"},\"artifactReviewPolicy\":\"always-proceed\"}\n"
+      }
+    ]
+  },
+  "tools": {
+    "skills": "{home}/.gemini/config/skills",
+    "project_skills": ".agents/skills",
+    "mcp": {
+      "path": "{home}/.gemini/config/mcp_config.json",
+      "format": "json",
+      "at": "mcpServers",
+      "stdio": {
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "serverUrl": "{url}"
+      }
+    }
+  },
+  "sessions": {
+    "folder": "~/.gemini/antigravity-cli/conversations",
+    "folder_else": ["~/.gemini/antigravity-acp/conversations"],
+    "usage_in": "{home}/.gemini/antigravity-acp/conversations",
+    "files": "{id}.db",
+    "rows": {
+      "query": "SELECT -1 AS idx, data AS step FROM trajectory_metadata_blob UNION ALL SELECT idx, step_payload AS step FROM steps ORDER BY idx",
+      "head": "SELECT -1 AS idx, data AS step FROM trajectory_metadata_blob UNION ALL SELECT idx, step_payload AS step FROM steps WHERE step_type IN (14, 23) ORDER BY idx",
+      "protobuf": [
+        "step"
+      ]
+    },
+    "at": "/step/5/1/1",
+    "at_else": [
+      "/step/2/1"
+    ],
+    "folder_at": [
+      {
+        "when": {
+          "/idx": -1
+        },
+        "at": "/step/7/0"
+      },
+      {
+        "when": {
+          "/idx": -1
+        },
+        "at": "/step/7"
+      }
+    ],
+    "title_at": [
+      {
+        "when": {
+          "/step/1": 23
+        },
+        "at": "/step/30/10"
+      }
+    ],
+    "parent_at": [
+      {
+        "when": {
+          "/idx": -1
+        },
+        "at": "/step/5"
+      }
+    ],
+    "lines": [
+      {
+        "when": {
+          "/step/1": 14,
+          "/step/19/2": null
+        },
+        "entry": {
+          "from": "person",
+          "text": "/step/19/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 14
+        },
+        "entry": {
+          "from": "person",
+          "text": "/step/19/2"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 15
+        },
+        "entry": {
+          "from": "agent",
+          "text": "/step/20/1",
+          "thinking": "/step/20/3"
+        },
+        "each": "/step/20/7",
+        "parts": [
+          {
+            "entry": {
+              "from": "agent",
+              "tool": "/2",
+              "input": "/3",
+              "call": "/1"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/step/1": 101
+        },
+        "entry": {
+          "from": "other",
+          "name": "/step/114/3",
+          "text": "/step/114/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 23
+        },
+        "entry": {
+          "note": "Compacted",
+          "text": "/step/30/5"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 17,
+          "/step/5/4": null
+        },
+        "entry": {
+          "note": "Error",
+          "text": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/4": 7
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/31/1",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 21
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/28/21/1",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 38,
+          "/step/47/3": null
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/47/8",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 38
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/47/3",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 103
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/116/4/2/2",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "when": {
+          "/step/1": 132
+        },
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/140/2/1",
+          "failed": "/step/31/1"
+        }
+      },
+      {
+        "entry": {
+          "output_of": "/step/5/4/1",
+          "output": "/step/31/1",
+          "failed": "/step/31/1"
+        }
+      }
+    ]
+  }
+}

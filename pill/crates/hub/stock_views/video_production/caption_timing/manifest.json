@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "video_production.caption_timing",
+  "template_version": "1.0.1",
+  "niche": "video_production",
+  "title": "Caption Timing",
+  "icon": "clock",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "cues", "contract": "storage.table@1", "mode": "read_write", "optional": true, "fallback": "project_store" },
+    { "slot": "source", "contract": "media.assets@1", "mode": "read_only", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "video_production.captions",
+  "summary": "Cues in each language on one timecode: overlaps, flicker gaps, fast lines and missing lines, nudged by the frame, saved and copied out."
+}

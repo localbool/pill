@@ -1,0 +1,39 @@
+/* The composer's queued strip moved in line (thread/Composer.tsx `Queued`, thread/queuedOrder.ts). Hand-edited: the
+   board files are generated. `.bd` first, so each rule outweighs the `@scope (.bd)` board rule it refines (main.tsx). */
+
+/* While a row is dragged: no words selected, and the grabbing hand over the whole list, its buttons too
+   (`:where(.scr) button` would give them the pointing hand). */
+.bd .ql.drg,.bd .ql.drg *{-webkit-user-select:none;user-select:none;cursor:grabbing}
+
+/* Where a dragged row will land: the slot it opens among the others. Never the target of the pointer. */
+.bd .qsl{pointer-events:none}
+
+/* A grip that cannot move its row (the row being edited, or the only one): dimmed as a disabled button, no grab hand,
+   no brighter on hover. */
+.bd .scr .qg[aria-disabled="true"],.bd .scr .qg[aria-disabled="true"]:hover{opacity:.4;color:var(--text-2);cursor:default}
+
+/* The strip on the phone (T5): each row ends in one thing, "More", whose menu holds the row's actions. The message keeps
+   one line, cut with an ellipsis, and every row stays 44px, so four show above the composer and a drag keeps the one
+   row height it takes today (`slotAt`, `clampTop`). */
+.bd .qr .qa-more{display:inline-flex;flex:none}
+.bd .qr .qt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd :is(.phn,.phw) .qs .qr{min-height:44px;max-height:44px}
+.bd :is(.phn,.phw) .qs .ql{max-height:176px;overflow-y:auto;overscroll-behavior:contain}
+.bd :is(.phn,.phw) .qs .qr .qm{width:44px;height:44px}
+/* A finger on any width (a tablet's 834 or 1194, a phone's 390): every row and each of its controls 44px, as the phone's,
+   so four rows show and a drag keeps one row height (`--qrh`, read by `.qr.drag` and `.qsl`). A mouse keeps 32px. Only
+   the composer's strip (`.qs`): the Queue screen's `.qh` and `.qr` (board 10h) keep their own grid. */
+@media (pointer:coarse){
+  .bd .qs{--qrh:44px}
+  .bd .qs :is(.qh,.qr){grid-template-columns:44px minmax(0,1fr) auto;min-height:44px}
+  .bd .qs .qr{max-height:44px}
+  .bd .qs .ql{max-height:176px;overflow-y:auto;overscroll-behavior:contain}
+  .bd .qs .qr .qg{width:44px;min-width:44px;height:44px;min-height:44px}
+  .bd .qs .qr .qb{min-width:44px;height:44px;min-height:44px}
+  .bd .qs .qr .qb:not([aria-label]){padding:0 12px}
+}
+/* A short window to a finger (a phone on its side, 844x390): the same 44px rows, two in view, so the open strip leaves
+   the timeline and the composer's chips their room (as tablet-touch.css spares this window). */
+@media (pointer:coarse) and (max-height:500px){.bd .qs .ql{max-height:88px}}
+/* The menu is titled with the message: its words on one line above its items. */
+.qmenu .qmt{max-width:280px;margin:0;padding:6px 12px 4px;color:var(--text-2);font:var(--t-ui)}

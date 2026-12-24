@@ -1,0 +1,169 @@
+/* ---------- syncing: the first sync's screen over a newly paired device's app, then the rest behind it.
+   Neutral throughout: a hairline track on --line, its fill --text (how far) or --text-2 (a sweep, how far unknown) ---------- */
+
+/* A hairline track: how far, when the hub said how much there is; else a quiet sweep. */
+.syt{position:relative;height:3px;overflow:hidden;border-radius:999px;background:var(--line)}
+.sytf{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:var(--text);transition:width .4s cubic-bezier(.16,1,.3,1)}
+.sytf.ind{width:30%;background:var(--text-2);animation:sy-sweep 1.6s cubic-bezier(.65,0,.35,1) infinite}
+@keyframes sy-sweep{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+
+/* The first sync's screen: the sign-in page's frame (.gate, .gth, .gc), over the app, which stays up hidden under it. */
+/* `.bd>`: the screen is a `.scr` too, and the boards' scoped `.scr{position:relative}` would win a tie. */
+.bd>.isg{position:fixed;inset:0;z-index:40}
+.scr.isync{visibility:hidden}
+.isgc{gap:16px;max-width:360px;animation:isg-in .2s ease-out .15s both}
+.isgw{display:grid;justify-items:center;min-width:0}
+.isgw h1{margin:0;font:var(--t-title);letter-spacing:-.01em;text-wrap:balance}
+.isgc>.isgt{justify-self:stretch;width:100%;max-width:240px;margin-inline:auto}
+.isgd{min-height:20px;margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.isgb{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.isg .isgb .btn{height:44px;padding:0 20px}
+@keyframes isg-in{from{opacity:0}}
+
+/* Behind the app (waves/active #19262): one 2px hairline, taking no room and no pointer. Along the frame's top edge,
+   under a status bar (an iPad's 24px, a phone's notch) rather than behind it; on a phone then along the foot of the
+   screen's header, put there by measure (`SyncChromeHost`). */
+.syb{position:fixed;top:var(--u-safe-t,env(safe-area-inset-top,0px));left:0;right:0;z-index:35;height:2px;overflow:hidden;pointer-events:none;background:color-mix(in srgb,var(--line) 60%,transparent)}
+
+/* The sync's calm words in a header's own chrome, at its end before its tools: never a fault's colour, no dot. */
+.sy-st{flex:0 1 auto;align-self:center;min-width:0;max-width:45%;margin-inline-start:auto;overflow:hidden;color:var(--text-2);font:var(--t-ui);font-variant-numeric:tabular-nums;text-overflow:ellipsis;white-space:nowrap}
+.sy-st[hidden],.sy-off[hidden]{display:none}
+/* In a kit page's bar: inside its tools, a calm gap before their buttons; with none after it, on the gutter. */
+.u-bar-tools>.sy-st{max-width:none;margin-inline:0 4px}
+html[data-u-at="phone"] .u-bar-tools>.sy-st{margin-inline-end:8px}
+.u-bar-tools>.sy-st:last-child{margin-inline-end:0}
+html[data-u-at="phone"] .u-bar-tools>.sy-st:last-child{margin-inline-end:var(--u-gutter,16px)}
+/* A thread's head and an older page's head: before their buttons; last, on the phone's 16px gutter (their 6px end padding, then 10). */
+:is(.thh,.pgh)>.sy-st{margin-inline-end:4px}
+.phn :is(.thh,.pgh)>.sy-st:last-child{margin-inline-end:10px}
+.thh>.sy-st{align-self:center}
+/* A thread's and a run's head holds its buttons at its top, over a title of one line or two and its quiet line: the words
+   are on the buttons' middle line, a control's height (32px, a finger's 44px). New thread's and Home's heads are one row,
+   centred (app.css). */
+.th:not(.fresh,.home-th)>.thh>.sy-st{align-self:flex-start;line-height:var(--u-tap,32px)}
+/* The phone's drawer: across from the lockup, on the right gutter. The lockup's own auto margin puts it there (and
+   before Search and New when they show): a second auto margin would split the room and float it mid-header. */
+.sh>.sy-st{margin-inline:0}
+/* A page head with a button that pushes itself to the end (`.mh>.btn`, a chat's tools): the words take that push. */
+.mh>.sy-st+.btn,.ccbar>.sy-st+.cctools,.iac-h>.sy-st+.iac-tools,.mh>.sy-st+.mhs,.mh>.sy-st+.rlp-acts,.bd .akv-nav>.sy-st+.akv-end{margin-left:0;margin-inline-start:0}
+.mh>.sy-st{flex:none}
+/* An outcome's head is a grid of one row: the words in a column of their own at its end (the sessions' pill keeps its
+   own before the controls, r5a-work.css), whole, and on the controls' 32px line (6 above and below their 20), never
+   centred against a title of several lines. */
+.mh.omh>.sy-st{grid-column:7;align-self:start;min-width:max-content;max-width:none;margin-inline-start:8px;padding-block:6px}
+/* An ask's back row on a desktop: the words at its end, before its keys. */
+.akv-nav>.sy-st{margin-inline:auto 8px}
+
+/* Offline: one quiet bar right under the screen's header, edge to edge, its words on the gutter. In the page's flow
+   (pushing it down, never over its first row); fixed under the header only on a screen that has no slot for it. */
+.sy-off{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;box-sizing:border-box;min-width:0;min-height:44px;padding:4px var(--phx,var(--u-gutter,16px));background:var(--u-panel,var(--panel));border-bottom:1px solid var(--u-rule,var(--line));color:var(--text);font:var(--t-ui)}
+.sy-offw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sy-off>.sy-offb{flex:none;height:32px;padding:0 12px}
+.phn .sy-off>.sy-offb{height:44px}
+.phn .sy-off{min-height:52px}
+@media (pointer:coarse){.sy-off>.sy-offb{height:44px}.sy-off{min-height:52px}}
+.sy-fix{position:fixed;z-index:34;animation:isg-in .2s ease-out}
+/* The hairline a header draws of its own (Search laid over the frame): just under its foot, clear of the field pill. */
+.syb.syb-in{position:absolute;top:auto;bottom:-2px;z-index:1}
+.srp .pgh:has(>.syb-in){position:relative}
+/* Where a fixed box's 0,0 falls (the frame, once it contains fixed boxes): measured, never seen. */
+.sy-probe{position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none}
+/* A sub-agent's run laid over its thread hides the thread's other parts: the run's own offline bar is not one of them. */
+.scr.app .th[data-covered]>.thh.th-run+.sy-off.sy-off:not([hidden]){display:flex !important}
+/* A page in a pane that spaces its parts 12px apart (`.main`): flush under its head all the same. */
+.main>.sy-off{margin-top:-12px}
+.app.r27:not(.phn) .main>.sy-off{padding-inline:8px}
+/* A project's page (its last row takes the rest) and a chat (head, notice, flow): a row of their own for the bar. */
+.bd .app.r27>.main.dk:has(>.sy-off:not([hidden])){grid-template-rows:max-content max-content max-content minmax(max-content,1fr)}
+/* An ask: its pane spaces its parts 16px apart, and its rows' rule and padding (`.akv>div`) are not the bar's. */
+.bd .main.akv>.sy-off.sy-off{margin-top:-16px;padding-block:4px;border-top:0}
+.bd .app.r27>.main.s10k:has(>.sy-off:not([hidden])){grid-template-rows:auto auto auto minmax(0,1fr)}
+.s10k:has(>.sy-off:not([hidden]))>.sy-off{grid-row:2}
+.s10k:has(>.sy-off:not([hidden]))>.ccwhy.cctop{grid-row:3}
+.s10k:has(>.sy-off:not([hidden])) :is(.ccbody,.ccnone){grid-row:4}
+.app.r27 .main.s10k>.sy-off.sy-off{margin-top:0;padding-inline:var(--u-gutter,16px)}
+/* The In-app chat: the strip in the pane's own second row, flush under its bar (the pane keeps `.main`'s 12px gap,
+   board9c.css, which the strip takes back), its words on the bar's gutter. */
+.app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:-12px;padding-inline:var(--u-gutter,16px)}
+/* A kit page: a row of its own between its bar and its body. */
+.u-page:has(>.sy-off:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
+.u-page:has(>.sy-off:not([hidden])):has(>.u-pfoot){grid-template-rows:auto auto minmax(0,1fr) auto}
+.u-page>.sy-off{padding-inline:var(--u-edge,var(--u-gutter,16px))}
+/* Every page on the desktop frame: its bar holds the pane's edges (unified.css), and so does the strip under it. */
+html[data-u-at="desk"] .u-page>.sy-off{padding-inline:var(--u-gutter,16px)}
+/* A thread: edge to edge of its pane, under its head's rule (its head is inset by the pane's measure on a desktop). */
+.app.r27:not(.phn)>.th>.sy-off{margin-inline:0;padding-inline:8px}
+/* An older page's head (Queue, Search): the page's own gutter. */
+.pgh+.sy-off{margin-inline:calc(var(--pgx,0px) * -1);padding-inline:var(--pgx,var(--phx,16px))}
+/* The phone's Search, laid over the screen: its head is not pulled out to the edges, nor is the bar; its words end on its own 16px padding. */
+.srp .pgh+.sy-off{margin-inline:0;padding-inline:var(--phx,16px)}
+.srp .pgh>.sy-st,.srp .pgh>.sy-st:last-child{margin-inline-end:0}
+/* The phone's drawer: a row of its own across the bottom of its header, out to the screen's edges (the frame's 12px and the header's 4px: the
+   header keeps no inline padding, sidebar-ux.css, so its lockup sits on the list's 16px edge). */
+.sh:has(>.sy-off:not([hidden])){flex-wrap:wrap}
+.sh>.sy-off{--sh-frame-x:12px;--sh-mar-x:4px;--sh-pad-s:0px;--sh-pad-b:8px;flex-basis:calc(100% + var(--sh-frame-x) * 2 + var(--sh-mar-x) * 2 + var(--sh-pad-s));order:99;margin:8px calc((var(--sh-frame-x) + var(--sh-mar-x)) * -1) calc(var(--sh-pad-b) * -1) calc((var(--sh-frame-x) + var(--sh-mar-x) + var(--sh-pad-s)) * -1);padding-inline:16px}
+
+/* The Hub row's progress and route while it syncs, on lines of their own under it. */
+.hl>.hsy{grid-column:1/-1;padding:0 0 6px;color:var(--text-2);font:var(--t-ui);white-space:normal;overflow-wrap:anywhere}
+
+@media (prefers-reduced-motion:reduce){
+  .sytf{transition:none}
+  .sytf.ind{width:100%;opacity:.35;animation:none}
+  .isgc,.sy-fix{animation:none}
+}
+
+/* ---------- "Updating the hub…", on the phone (slice S10) ----------
+   With the dock up it keeps to it: a row of its own 12px over the dock, and the page ends that much sooner (12px, the
+   52px row, 12px), so it never covers a page's last row or its foot buttons. "Update available" and "Update ready" are
+   toasts now, at the top (`kit/Toast.tsx`). The dock steps aside for the keys and for the native app's bar alike
+   (`dock.css`), and the card goes back to the top with it, never left behind a 55px bar at the foot. */
+html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn>.uphr[data-at="dock"] .uphc{top:auto;bottom:calc(var(--u-dock,0px) + 12px)}
+html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock:has(>.uphr[data-at="dock"] .uph),
+html:not([data-u-kb]):not([data-u-kb-bar="native"]) .bd .app.r27.phn.dock:not(.side):has(>.uphr[data-at="dock"] .uph){padding-bottom:calc(var(--u-dock,0px) + 76px)}
+
+/* ---------- What's new: the kit's sheet after an update (slice S10) ----------
+   The release's title or "Highlights", its summary, its first four highlights; by hand, the rest folded under them. */
+.wnx{display:grid;gap:12px;min-width:0;text-align:start}
+.wnx-tag{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--u-text-2);font:var(--u-t-small)}
+.wnx-v{color:var(--u-text-2);font:var(--u-t-name);font-variant-numeric:tabular-nums}
+/* The release's headline over its lead and highlights, as the page tells it (places2.css; `--upn-title-s`, unified.css): a
+   step over the sheet's own title, 8 to the lead, 20 to the highlights (16 under a headline with no lead, as on the
+   page), 12 between them, 16 to the first fold's rule. */
+.wnx-h{color:var(--u-text);font:var(--upn-title-s);letter-spacing:-.015em;word-spacing:.04em;text-wrap:balance;overflow-wrap:anywhere}
+.wnx-h+.wnx-sum{margin-top:-4px}
+.wnx-sum{color:var(--u-text);font:var(--u-t-read);text-wrap:pretty}
+.wnx-is{display:grid;gap:12px}
+.wnx>.wnx-is{margin-top:8px}
+.wnx>.wnx-h+.wnx-is{margin-top:4px}
+.wnx-is>li{display:grid;gap:2px}
+.wnx-is b{color:var(--u-text);font:var(--u-t-name)}
+.wnx-is span{color:var(--u-text-2);font:var(--u-t-ui);text-wrap:pretty}
+.wnx-ss{display:grid}
+.wnx-is+.wnx-ss{margin-top:4px}
+.wnx-s{border-top:1px solid var(--u-rule)}
+.wnx-s>summary{display:flex;align-items:center;gap:8px;min-height:var(--u-row-2,48px);cursor:pointer;list-style:none;color:var(--u-text);font:var(--u-t-name)}
+.wnx-s>summary::-webkit-details-marker{display:none}
+.wnx-st{flex:1;min-width:0}
+.wnx-n{color:var(--u-text-2);font:var(--u-t-ui)}
+.wnx-cv{width:16px;height:16px;color:var(--u-text-2);transition:transform var(--u-fast,120ms) var(--u-ease-out,ease-out)}
+.wnx-s[open]>summary .wnx-cv{transform:rotate(90deg)}
+.wnx-sb{display:grid;gap:12px;padding-bottom:16px}
+.wnx-ers{display:grid;gap:16px}
+.wnx-er{display:grid;gap:6px}
+.wnx-erh{display:flex;gap:8px;align-items:baseline;color:var(--u-text-2);font:var(--u-t-small)}
+.wnx-erh b{color:var(--u-text);font:var(--u-t-name)}
+.wnx-ert{color:var(--u-text);font:var(--u-t-name)}
+.wnx-q{color:var(--u-text-2);font:var(--u-t-ui)}
+@media (prefers-reduced-motion:reduce){.wnx-cv{transition:none}}
+
+/* On-demand pages of a working set (Wave S3b): "Load more" under the list it extends, quiet as a fold's head, its
+   count in tabular figures; a fold reading its first page says Loading in the same quiet words. */
+.pgm{display:inline-flex;align-items:center;gap:6px;height:32px;margin-top:4px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--u-text-2);font:var(--u-t-ui);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+.pgm:hover{color:var(--u-text)}
+.pgm[aria-busy=true]{opacity:.6;cursor:progress}
+:is(.phn,.phw) .pgm{height:44px}
+@media (pointer:coarse){.pgm{height:44px}}
+.pgw{margin:0;padding:6px 12px;color:var(--u-text-2);font:var(--u-t-ui)}
+/* The Inbox's Show N more and Load more (`.akn .lk.sa`) on a tablet: it draws the desktop's Inbox, whose links keep the
+   desktop's 32px; a finger takes 44. Desktop sizes and alignment stay as they are. */
+@media (pointer:coarse){.akn .lk.sa{min-height:44px}}

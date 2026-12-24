@@ -1,0 +1,3746 @@
+//! The feed: one object the hub starts once and hands every client's
+//! connection to.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use pill_proto::client::{
+    join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
+    GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
+    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, WORKING_SET_FEATURE,
+};
+use pill_proto::version::{intersect_features, negotiate, Range};
+use pill_proto::{
+    Actor, AnyRow, BoardChannelId, BoardPost, BoardPostKind, BoardScope, Caller, Change, Command, Envelope, MemberId, ProjectId, Rejected, Revision, RowRef, SyncCollection, ThreadId,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::task::JoinSet;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+
+use crate::codec::{decode, encode, encode_binary, pack, read_client, Packing, Unread};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
+use crate::mirror::{
+    change_json, collection_of, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
+    ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
+};
+use crate::needs::{Needs, Read, Since};
+use crate::tails::{Keeping, Tails};
+use crate::warm::{choose, Opened, Times, Warmth};
+
+/// How the feed behaves. The defaults are what the architecture names.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The least time between two batches of changes to rows.
+    pub batch: Duration,
+    /// How long a board's changes gather before they are pushed as one
+    /// frame (16 to 50 ms).
+    pub board_every: Duration,
+    /// How frames are written.
+    pub packing: Packing,
+    /// The most JSON in one frame of a catch-up.
+    pub chunk_bytes: usize,
+    /// The same for a client that takes its catch-up in parts (a screen
+    /// that keeps its own copy): fewer, larger frames, each well within
+    /// what a client inflates (16 MiB).
+    pub parts_chunk_bytes: usize,
+    /// A collection in which more rows than this changed or left since
+    /// what a client has is sent whole instead of as changes. Each row
+    /// counts once however often it changed: never how far the revision
+    /// moved.
+    pub whole_over: usize,
+    /// How many rows that left a collection the copy remembers for each
+    /// collection, one marker for each row. A client behind the oldest of
+    /// them is answered from the record.
+    pub markers_kept: usize,
+    /// The most bytes of collections sent whole kept as the frames they
+    /// were sent as, so the next client sent the same is not deflated for
+    /// again.
+    pub snapshot_bytes: usize,
+    /// The bounds of what may wait for one client.
+    pub queue_frames: usize,
+    pub queue_bytes: usize,
+    /// The most batches held for a client while its catch-up is sent: past
+    /// it the client is behind again once the catch-up is queued. Room
+    /// for minutes of batches, so a phone on a slow line finishes its
+    /// catch-up on a busy hub.
+    pub held_most: usize,
+    /// A client whose socket takes nothing for this long is behind: what
+    /// waits for it live is dropped. Longer than a phone's radio takes to
+    /// change its state, or an app to come back from under Notification
+    /// Center, so such a pause costs no catch-up.
+    pub stall: Duration,
+    /// And after this much longer its connection is closed.
+    pub dead: Duration,
+    /// How long a connection may take to say hello.
+    pub hello_within: Duration,
+    /// How often the feed asks a quiet client whether it is there, and how
+    /// long it may say nothing at all.
+    pub ping_every: Duration,
+    pub silent_most: Duration,
+    /// The largest message taken from a client once its token is a paired
+    /// device's, and what it may inflate to.
+    pub inbound_most: usize,
+    /// The most a connection may send before that: its handshake and its
+    /// hello. Its hello inflates to at most eight times this.
+    pub hello_most: usize,
+    /// How many of a client's commands may wait their turn.
+    pub commands_waiting: usize,
+    /// How many answers to commands are remembered, so a repeat of an id
+    /// gets the first answer.
+    pub answers_kept: usize,
+    /// A thread's last screenful: at most this many stored pieces, and at
+    /// most this many bytes of them.
+    pub screen_pieces: usize,
+    pub screen_bytes: usize,
+    /// The most stored pieces in one page of older pieces, and the most
+    /// bytes of them. A page holds one piece at least.
+    pub page_most: usize,
+    pub page_bytes: usize,
+    /// How often a piece that is missing is asked for again, and how long
+    /// between.
+    pub fill_tries: u32,
+    pub fill_wait: Duration,
+    /// The warm set and its bounds.
+    pub warmth: Warmth,
+    /// How often a warm thread's new pieces are sent to a client.
+    pub warm_every: Duration,
+    /// How often the warm set is chosen again.
+    pub choose_every: Duration,
+    /// How many of the tails a client names in its hello are read.
+    pub tails_named: usize,
+    /// How many reads one client may have going at once.
+    pub reads_at_once: usize,
+    /// Keep how long each live piece took to leave, for [`Feed::delays`].
+    pub measure: bool,
+    /// The version of the app the hub serves, said in every welcome: a
+    /// client that sees it change across reconnects offers a reload.
+    pub app_version: Option<String>,
+    /// Which hub this is (its `hpk_` key), said in every welcome: a screen
+    /// keeps it, and goes down no way to a hub that says another.
+    pub hub_key: Option<String>,
+    /// The hub's Ed25519 key (43 characters of base64url), said in every
+    /// welcome while the hub takes end-to-end streams straight to it: a
+    /// screen pins it, and checks it on every direct way to the hub that
+    /// is not this machine.
+    pub hub_e2e_key: Option<String>,
+    /// What the hub says it offers its screens, said in every welcome after
+    /// the features both sides have, whether or not the hello named it: the
+    /// parts of the app that are on (`feat:<id>`,
+    /// [`pill_proto::features`]). One that does not begin with `feat:` is
+    /// never said: a feature of the frames is only ever agreed with the
+    /// client. Empty: nothing more is said.
+    pub advertised_features: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            batch: Duration::from_millis(100),
+            board_every: Duration::from_millis(25),
+            packing: Packing::default(),
+            chunk_bytes: 256 * 1024,
+            parts_chunk_bytes: 768 * 1024,
+            whole_over: 20_000,
+            markers_kept: 1_000_000,
+            snapshot_bytes: 64 << 20,
+            queue_frames: 1_024,
+            queue_bytes: 8 * 1024 * 1024,
+            held_most: 4_096,
+            stall: Duration::from_secs(6),
+            dead: Duration::from_secs(60),
+            hello_within: Duration::from_secs(10),
+            ping_every: Duration::from_secs(20),
+            silent_most: Duration::from_secs(75),
+            // A dictation carries up to 25 MiB of audio, base64.
+            inbound_most: 36 << 20,
+            hello_most: 1 << 20,
+            commands_waiting: 256,
+            answers_kept: 8_192,
+            screen_pieces: 400,
+            screen_bytes: 64 * 1024,
+            page_most: 1_000,
+            page_bytes: 1024 * 1024,
+            fill_tries: 25,
+            fill_wait: Duration::from_millis(20),
+            warmth: Warmth::default(),
+            warm_every: Duration::from_secs(1),
+            choose_every: Duration::from_secs(5),
+            tails_named: 256,
+            reads_at_once: 8,
+            measure: false,
+            app_version: None,
+            hub_key: None,
+            hub_e2e_key: None,
+            advertised_features: Vec::new(),
+        }
+    }
+}
+
+/// What the feed has done since it started, and what it holds now.
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    /// The revision the feed's copy of the rows is at.
+    pub rev: Revision,
+    /// Clients connected now, and ever.
+    pub connected: u64,
+    pub clients: u64,
+    /// Connections refused: no hello, a token that is no device's, or one
+    /// the hub could not check just now (told `stopping`, to dial again).
+    pub refused: u64,
+    /// Frames from a line that said hello which did not read but named what
+    /// they were for (a read with a bad id, a command, a change of what is
+    /// on screen): answered `failed`, refused as invalid, or dropped, the
+    /// line kept open. Counted, never logged: a client could send any number.
+    pub unread_frames: u64,
+    /// Batches of changes read from the record.
+    pub batches: u64,
+    /// Frames and bytes written to sockets: batches of rows, pieces, and
+    /// everything else (catch-ups, answers, pages).
+    pub rows_frames: u64,
+    pub rows_bytes: u64,
+    pub piece_frames: u64,
+    pub piece_bytes: u64,
+    pub other_frames: u64,
+    pub other_bytes: u64,
+    /// Catch-ups sent, how many collections went whole, and how many
+    /// catch-ups had to ask the record.
+    pub catch_ups: u64,
+    pub wholes: u64,
+    pub record_reads: u64,
+    /// Collections sent whole from frames made for an earlier client, and
+    /// those made afresh.
+    pub snapshot_hits: u64,
+    pub snapshot_misses: u64,
+    /// The markers of rows that left kept, by collection.
+    pub tombs: [usize; 3],
+    /// The bytes of collections sent whole kept as their frames.
+    pub snapshot_bytes: usize,
+    /// How often a client fell behind and had its backlog dropped.
+    pub lagged: u64,
+    /// How often a write to a client's socket took longer than `stall`
+    /// (whether or not that made it fall behind).
+    pub stalls: u64,
+    /// Pieces that reached the feed for threads some client holds.
+    pub pieces_in: u64,
+    /// How often a missing piece had to be read, and how often it could
+    /// not be and a tail started anew.
+    pub fills: u64,
+    pub holes: u64,
+    pub commands: u64,
+    /// Commands answered from the first answer to the same id.
+    pub repeats: u64,
+    /// Rows in the feed's copy, by collection, and the bytes of their JSON.
+    pub rows: [usize; 3],
+    pub rows_json: usize,
+    /// Thread tails kept, and the bytes of their pieces.
+    pub tails: usize,
+    pub tails_bytes: usize,
+}
+
+/// How long a client waits for a thread's last pieces to be read before it
+/// is told they could not be.
+const READ_WITHIN: Duration = Duration::from_secs(30);
+
+/// An answer already given to a command id.
+struct Answered {
+    /// What the command was, so the same id with other contents is told
+    /// apart.
+    hash: u64,
+    bytes: Bytes,
+}
+
+#[derive(Default)]
+struct Answers {
+    by_id: HashMap<(MemberId, String), Answered>,
+    order: VecDeque<(MemberId, String)>,
+}
+
+struct Inner {
+    config: Config,
+    needs: Needs,
+    mirror: Mutex<Mirror>,
+    /// The revision of the copy, for those who wait for it to move.
+    mirror_rev: watch::Sender<Revision>,
+    conns: Mutex<HashMap<u64, Arc<Conn>>>,
+    /// Collections sent whole, as their frames. Locked inside the copy's
+    /// lock, never the other way round.
+    snapshots: Mutex<Snapshots>,
+    tails: Tails,
+    answers: Mutex<Answers>,
+    opened: Mutex<Opened>,
+    times: Mutex<Times>,
+    counts: Arc<Counts>,
+    next_conn: AtomicU64,
+    stopping: watch::Sender<bool>,
+    /// Set when the hub stops to swap to a new release: the version.
+    updating: Mutex<Option<String>>,
+    /// The health row as the hub last set it, and as sent: at most once a
+    /// second, each time the frame every client is sent.
+    health_in: watch::Sender<Option<Health>>,
+    health_out: watch::Sender<Option<Bytes>>,
+    /// The `secrets.pill.link` form lines served now, at most
+    /// [`SECRET_INTAKE_LINES`] at once.
+    intake_lines: Arc<Semaphore>,
+}
+
+/// How a frame for one line went ([`Feed::to_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinePush {
+    /// Queued for it.
+    Sent,
+    /// Its queue had no room: nothing was queued.
+    Full,
+    /// The line has ended, or there is none by that number.
+    Gone,
+    /// Its sender no longer wanted it sent (`still` said no, looked at as
+    /// it would have been queued): nothing was queued
+    /// ([`Feed::to_line_wait`]).
+    Withdrawn,
+}
+
+/// The feed to clients. Cheap to clone.
+#[derive(Clone)]
+pub struct Feed {
+    inner: Arc<Inner>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Feed {
+    /// Reads every row clients hold and starts following the record.
+    /// Returns once the feed can serve.
+    pub async fn start(config: Config, needs: Needs) -> Result<Feed, String> {
+        let whole = needs.rows.whole(SyncCollection::ALL.to_vec()).await?;
+        let mut mirror = Mirror::new(config.packing, config.markers_kept);
+        mirror.load(whole.rows, whole.rev);
+        let counts = Arc::new(Counts::default());
+        let keeping = Keeping {
+            pieces: config.screen_pieces.max(1),
+            bytes: config.screen_bytes,
+            fill_tries: config.fill_tries,
+            fill_wait: config.fill_wait,
+            packing: config.packing,
+        };
+        let now = Instant::now();
+        let mut times = Times::new(whole.rev, now);
+        times.note(whole.rev, now, config.warmth.lately);
+        let inner = Arc::new(Inner {
+            tails: Tails::new(needs.pieces.clone(), keeping, counts.clone()),
+            mirror: Mutex::new(mirror),
+            snapshots: Mutex::new(Snapshots::new(config.snapshot_bytes)),
+            mirror_rev: watch::channel(whole.rev).0,
+            conns: Mutex::new(HashMap::new()),
+            answers: Mutex::new(Answers::default()),
+            opened: Mutex::new(Opened::default()),
+            times: Mutex::new(times),
+            counts,
+            next_conn: AtomicU64::new(1),
+            stopping: watch::channel(false).0,
+            updating: Mutex::new(None),
+            health_in: watch::channel(None).0,
+            health_out: watch::channel(None).0,
+            intake_lines: Arc::new(Semaphore::new(SECRET_INTAKE_LINES)),
+            config,
+            needs,
+        });
+        tokio::spawn(pump(inner.clone()));
+        tokio::spawn(board_frames(inner.clone()));
+        tokio::spawn(send_health(inner.clone()));
+        Ok(Feed { inner })
+    }
+
+    /// Serves one client on a connection the hub accepted, until it ends.
+    /// The connection is the plain byte stream, before the WebSocket
+    /// handshake; behind TLS, the stream TLS gives.
+    pub async fn serve<S>(&self, io: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(self.inner.config.inbound_most);
+        config.max_frame_size = Some(self.inner.config.inbound_most);
+        let hello = self.inner.config.hello_within;
+        // Until its token is a paired device's, a connection is read no
+        // further than its handshake and a hello: nobody unknown has the
+        // hub hold a dictation's worth of bytes.
+        let gate = Arc::new(Gate::new(self.inner.config.hello_most.saturating_add(HANDSHAKE_MOST)));
+        let io = Metered { io, gate: gate.clone() };
+        match tokio::time::timeout(hello, tokio_tungstenite::accept_async_with_config(io, Some(config))).await {
+            Ok(Ok(socket)) => serve(self.inner.clone(), socket, Some(gate)).await,
+            _ => Counts::add(&self.inner.counts.refused, 1),
+        }
+    }
+
+    /// Serves one client on a WebSocket the hub has already accepted.
+    pub async fn serve_socket<S>(&self, socket: WebSocketStream<S>)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        serve(self.inner.clone(), socket, None).await;
+    }
+
+    /// The workspace's health row, whole, as the hub works it out. Every
+    /// client is sent it after `welcome`, and again when it changes, at
+    /// most once a second: rows set in between are taken together, the
+    /// last one sent. The same row set again sends nothing.
+    pub fn health(&self, row: Health) {
+        self.inner.health_in.send_if_modified(|held| {
+            if held.as_ref() == Some(&row) {
+                return false;
+            }
+            *held = Some(row);
+            true
+        });
+    }
+
+    /// A frame for one member's devices alone, those connected now: the
+    /// address a sign-in asks to be opened, which can carry a secret. It is
+    /// kept nowhere, so a device that connects later is not sent it.
+    /// Returns how many lines it went to.
+    pub fn to_member(&self, member: &MemberId, frame: &FeedFrame) -> usize {
+        let bytes = self.inner.frame(frame);
+        let conns: Vec<Arc<Conn>> = locked(&self.inner.conns).values().filter(|conn| &conn.member == member).cloned().collect();
+        conns.iter().filter(|conn| conn.push_kept(bytes.clone())).count()
+    }
+
+    /// A frame for one member's devices alone, those connected now, whose
+    /// client has `feature` (a notification, for clients that take them)
+    /// and that `allow` lets have it, by the device the line belongs to.
+    /// Kept nowhere. Returns the devices it went to, as the hub names them
+    /// (a line that named none is counted, unnamed).
+    pub fn to_member_with(&self, member: &MemberId, feature: &str, allow: &dyn Fn(Option<&str>) -> bool, frame: &FeedFrame) -> Vec<Option<String>> {
+        let conns: Vec<Arc<Conn>> = locked(&self.inner.conns).values().filter(|conn| &conn.member == member && conn.has_feature(feature)).cloned().collect();
+        let conns: Vec<Arc<Conn>> = conns.into_iter().filter(|conn| allow(conn.device.as_deref())).collect();
+        if conns.is_empty() {
+            return Vec::new();
+        }
+        let bytes = self.inner.frame(frame);
+        conns.iter().filter(|conn| conn.push_kept(bytes.clone())).map(|conn| conn.device.clone()).collect()
+    }
+
+    /// Usage that landed, for every line that asked for a live usage
+    /// dashboard. Returns how many lines it went to.
+    pub fn usage_tick(&self, tick: &pill_proto::usage::UsageTick) -> usize {
+        let conns: Vec<Arc<Conn>> =
+            locked(&self.inner.conns).values().filter(|conn| conn.usage_live.load(std::sync::atomic::Ordering::Relaxed)).cloned().collect();
+        if conns.is_empty() {
+            return 0;
+        }
+        let bytes = self.inner.frame(&FeedFrame::UsageTick(tick.clone()));
+        conns.iter().filter(|conn| conn.push_kept(bytes.clone())).count()
+    }
+
+    /// One live picture of the desktop an open thread drives with computer
+    /// use, for the lines that have that thread on screen
+    /// ([`ClientFrame::Open`](pill_proto::client::ClientFrame::Open)) and
+    /// no other. Kept nowhere: a line that opens the thread later waits for
+    /// the next. A line with no room for it is passed over. Returns how
+    /// many lines it went to.
+    /// Whether a client has `thread` open now: a computer-use node takes
+    /// live frames only of threads someone watches.
+    pub fn watching(&self, thread: &ThreadId) -> bool {
+        self.inner.tails.get(thread).is_some_and(|tail| !tail.open_conns().is_empty())
+    }
+
+    pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
+        let Some(tail) = self.inner.tails.get(&frame.thread_id) else {
+            return 0;
+        };
+        let conns = tail.open_conns();
+        if conns.is_empty() {
+            return 0;
+        }
+        let bytes = self.inner.frame(&FeedFrame::CuaPip(frame.clone()));
+        conns.iter().filter(|conn| conn.push_pip(&frame.thread_id, bytes.clone())).count()
+    }
+
+    /// One live frame of a metered integration session (NI-P4), for the
+    /// lines that have its thread on screen and no other, as
+    /// [`Feed::cua_pip`]: kept nowhere, passed over by a line with no room.
+    /// A session of no thread goes to none. Returns how many lines it went
+    /// to.
+    pub fn integration_pip(&self, frame: &pill_proto::IntegrationPipFrameEvent) -> usize {
+        let Some(thread) = frame.thread_id.as_ref() else {
+            return 0;
+        };
+        let Some(tail) = self.inner.tails.get(thread) else {
+            return 0;
+        };
+        let conns = tail.open_conns();
+        if conns.is_empty() {
+            return 0;
+        }
+        let bytes = self.inner.frame(&FeedFrame::IntegrationPip(frame.clone()));
+        let slot = frame.session_id.as_str();
+        conns.iter().filter(|conn| conn.push_pip_slot(thread, slot, bytes.clone())).count()
+    }
+
+    /// A running cloud browser's whole live view, as it arrives or changes
+    /// (NI-P4), for the lines that have its thread on screen and no other,
+    /// as [`Feed::integration_pip`]: kept nowhere, the newest of a session's
+    /// in place of one still waiting (its own slot, never a frame's). A line
+    /// that missed it reads it with the session's frames. A session of no
+    /// thread goes to none. Returns how many lines it went to.
+    pub fn integration_session_live_url(&self, event: &pill_proto::IntegrationSessionLiveUrlEvent) -> usize {
+        let Some(thread) = event.thread_id.as_ref() else {
+            return 0;
+        };
+        let Some(tail) = self.inner.tails.get(thread) else {
+            return 0;
+        };
+        let conns = tail.open_conns();
+        if conns.is_empty() {
+            return 0;
+        }
+        let bytes = self.inner.frame(&FeedFrame::IntegrationSessionLiveUrl(event.clone()));
+        let slot = format!("live:{}", event.session_id);
+        conns.iter().filter(|conn| conn.push_pip_slot(thread, &slot, bytes.clone())).count()
+    }
+
+    /// A frame for each of `lines` alone (the feed's own numbers for them,
+    /// as [`crate::needs::Rows::ask_on`] is given), kept nowhere: a
+    /// terminal's events to the lines that watch it. `bounded`: a
+    /// terminal's output, queued only while a line's queue has room for it
+    /// and the line's terminal output stays within its own budget
+    /// ([`crate::conn::TERMINAL_FRAMES_MOST`],
+    /// [`crate::conn::TERMINAL_BYTES_MOST`], far below the queue's bound,
+    /// so a chatty terminal is told it lagged before it starves the line's
+    /// other sync; [`LinePush::Full`] when not, and nothing queued);
+    /// otherwise it must arrive, and is queued whatever waits. A line that
+    /// has ended is [`LinePush::Gone`].
+    pub fn to_lines(&self, lines: &[u64], frame: &FeedFrame, bounded: bool) -> Vec<(u64, LinePush)> {
+        let conns: Vec<(u64, Option<Arc<Conn>>)> = {
+            let held = locked(&self.inner.conns);
+            lines.iter().map(|line| (*line, held.get(line).cloned())).collect()
+        };
+        let bytes = self.inner.frame(frame);
+        conns
+            .into_iter()
+            .map(|(line, conn)| {
+                let push = match conn {
+                    None => LinePush::Gone,
+                    Some(conn) if bounded => {
+                        if conn.try_push_terminal(bytes.clone()) {
+                            LinePush::Sent
+                        } else if conn.is_closed() {
+                            LinePush::Gone
+                        } else {
+                            LinePush::Full
+                        }
+                    }
+                    Some(conn) => {
+                        if conn.push_kept(bytes.clone()) {
+                            LinePush::Sent
+                        } else {
+                            LinePush::Gone
+                        }
+                    }
+                };
+                (line, push)
+            })
+            .collect()
+    }
+
+    /// A terminal's output for line `line` alone, as [`Feed::to_lines`]
+    /// bounded, waiting `wait` at most for the room it lacks: a replay
+    /// pushed with backpressure, never a burst into a full queue.
+    /// [`LinePush::Full`] when no room was made in time.
+    ///
+    /// `still` is asked under the line's own queue lock, at the moment the
+    /// frame would be queued (and each time room is looked for): when it
+    /// says no, nothing is queued ([`LinePush::Withdrawn`]). A frame
+    /// another sender queues once `still` would say no (a `Lagged`) is
+    /// thereby never overtaken. `still` may take its sender's own locks,
+    /// which must never be held while pushing to a line.
+    pub async fn to_line_wait(&self, line: u64, frame: &FeedFrame, wait: Duration, still: &(dyn Fn() -> bool + Send + Sync)) -> LinePush {
+        let Some(conn) = locked(&self.inner.conns).get(&line).cloned() else {
+            return LinePush::Gone;
+        };
+        let bytes = self.inner.frame(frame);
+        match tokio::time::timeout(wait, conn.push_terminal_wait(bytes, still)).await {
+            Ok(crate::conn::Queued::Sent) => LinePush::Sent,
+            Ok(crate::conn::Queued::Withdrawn) => LinePush::Withdrawn,
+            Ok(crate::conn::Queued::Ended) => LinePush::Gone,
+            Err(_) if conn.is_closed() => LinePush::Gone,
+            Err(_) => LinePush::Full,
+        }
+    }
+
+    /// A device's access was taken away: each line it has open is sent
+    /// `bye` (`token`, with `reason`) at once and closed, before anything
+    /// else waiting for it, and no command of it still waiting its turn is
+    /// applied. The hub calls this when it revokes a device (or its
+    /// member: once for each of the member's devices). Its next dial is
+    /// refused by [`Devices::who`](crate::needs::Devices::who) as before.
+    /// Returns how many lines were cut.
+    pub fn revoke(&self, device: &str, reason: &str) -> usize {
+        let conns: Vec<Arc<Conn>> = locked(&self.inner.conns)
+            .values()
+            .filter(|conn| conn.device.as_deref() == Some(device))
+            .cloned()
+            .collect();
+        for conn in &conns {
+            conn.cut(reason);
+        }
+        conns.len()
+    }
+
+    /// Tells every client the hub is updating to `version` and ends their
+    /// connections: they keep their screens and dial again shortly.
+    pub fn stop_for_update(&self, version: &str) {
+        *locked(&self.inner.updating) = Some(version.to_owned());
+        self.stop();
+    }
+
+    /// Tells every client the hub is stopping and ends their connections.
+    pub fn stop(&self) {
+        self.inner.stopping.send_replace(true);
+        self.inner.tails.stop();
+    }
+
+    pub fn stats(&self) -> Stats {
+        let inner = &self.inner;
+        let counts = &inner.counts;
+        let (rev, rows, rows_json, tombs) = {
+            let mirror = locked(&inner.mirror);
+            (mirror.rev, mirror.sizes(), mirror.bytes(), [mirror.tombs(0).0, mirror.tombs(1).0, mirror.tombs(2).0])
+        };
+        let (tails, tails_bytes) = inner.tails.size();
+        Stats {
+            rev,
+            connected: Counts::get(&counts.connected),
+            clients: Counts::get(&counts.clients),
+            refused: Counts::get(&counts.refused),
+            unread_frames: Counts::get(&counts.unread_frames),
+            batches: Counts::get(&counts.batches),
+            rows_frames: Counts::get(&counts.rows_frames),
+            rows_bytes: Counts::get(&counts.rows_bytes),
+            piece_frames: Counts::get(&counts.piece_frames),
+            piece_bytes: Counts::get(&counts.piece_bytes),
+            other_frames: Counts::get(&counts.other_frames),
+            other_bytes: Counts::get(&counts.other_bytes),
+            catch_ups: Counts::get(&counts.catch_ups),
+            wholes: Counts::get(&counts.wholes),
+            record_reads: Counts::get(&counts.record_reads),
+            snapshot_hits: Counts::get(&counts.snapshot_hits),
+            snapshot_misses: Counts::get(&counts.snapshot_misses),
+            tombs,
+            snapshot_bytes: locked(&inner.snapshots).size().1,
+            lagged: Counts::get(&counts.lagged)
+                + locked(&inner.conns).values().map(|conn| conn.lock().lagged).sum::<u64>(),
+            stalls: Counts::get(&counts.stalls),
+            pieces_in: Counts::get(&counts.pieces_in),
+            fills: Counts::get(&counts.fills),
+            holes: Counts::get(&counts.holes),
+            commands: Counts::get(&counts.commands),
+            repeats: Counts::get(&counts.repeats),
+            rows,
+            rows_json,
+            tails,
+            tails_bytes,
+        }
+    }
+
+    /// With [`Config::measure`]: how long each live piece took from
+    /// reaching the feed to its write to a client's socket returning, in
+    /// microseconds. Taking them empties the list.
+    pub fn delays(&self) -> Vec<u32> {
+        std::mem::take(&mut *locked(&self.inner.counts.delays))
+    }
+}
+
+impl Inner {
+    fn stopped(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    fn frame(&self, frame: &FeedFrame) -> Bytes {
+        encode(frame, self.config.packing)
+    }
+
+    fn limits(&self) -> Limits {
+        Limits {
+            frames: self.config.queue_frames.max(1),
+            bytes: self.config.queue_bytes.max(1),
+            held: self.config.held_most.max(1),
+            low: self.config.queue_bytes / 16,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rows: the pump
+// ---------------------------------------------------------------------------
+
+/// Follows the record: whenever its revision has moved, reads what changed
+/// into the feed's copy and offers the same to every client. Batches are
+/// never closer together than the set time, and a change that comes after
+/// a quiet spell goes out at once.
+async fn pump(inner: Arc<Inner>) {
+    let mut follow = inner.needs.rows.follow();
+    let mut stopping = inner.stopping.subscribe();
+    let every = inner.config.batch;
+    let mut last = Instant::now().checked_sub(every).unwrap_or_else(Instant::now);
+    loop {
+        let at = locked(&inner.mirror).rev;
+        if *follow.borrow_and_update() <= at {
+            tokio::select! {
+                changed = follow.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                _ = stopping.changed() => return,
+            }
+            continue;
+        }
+        tokio::time::sleep_until((last + every).into()).await;
+        if inner.stopped() {
+            return;
+        }
+        // Whether the copy moved: then the boards watched are told, once the
+        // copy's lock is let go.
+        let mut moved = false;
+        match inner.needs.rows.since(SyncCollection::ALL.to_vec(), at).await {
+            Ok(Since::Changes { rev, changes }) => {
+                if rev > at {
+                    let mut mirror = locked(&inner.mirror);
+                    let batch = Arc::new(mirror.apply(changes, rev));
+                    // Offered with the copy still locked: a client whose
+                    // catch-up is being put together at this moment gets
+                    // either the copy before this batch and then the
+                    // batch, or the copy after it.
+                    for conn in locked(&inner.conns).values() {
+                        conn.offer_rows(&batch);
+                    }
+                    drop(mirror);
+                    Counts::add(&inner.counts.batches, 1);
+                    inner.mirror_rev.send_replace(rev);
+                    locked(&inner.times).note(rev, Instant::now(), inner.config.warmth.lately);
+                    moved = true;
+                } else {
+                    // The record says it moved and reads as it was: look
+                    // again shortly.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            Ok(Since::TooFar) => match inner.needs.rows.whole(SyncCollection::ALL.to_vec()).await {
+                Ok(whole) => {
+                    let mut mirror = locked(&inner.mirror);
+                    mirror.load(whole.rows, whole.rev);
+                    for conn in locked(&inner.conns).values() {
+                        conn.fall_behind();
+                    }
+                    drop(mirror);
+                    inner.mirror_rev.send_replace(whole.rev);
+                }
+                Err(why) => {
+                    eprintln!("pill-sync: the record could not be read whole: {why}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            },
+            Err(why) => {
+                eprintln!("pill-sync: the record's changes could not be read: {why}");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        if moved {
+            tell_boards(&inner, at).await;
+        }
+        last = Instant::now();
+    }
+}
+
+/// Tells each client watching a message board that it changed after `at`,
+/// which of its channels, and whether its schedules moved: the board's rows
+/// are in no collection, so no batch carries them. Nothing is read when
+/// nobody watches a board.
+async fn tell_boards(inner: &Inner, at: Revision) {
+    let watching: Vec<(Arc<Conn>, ProjectId)> = locked(&inner.conns)
+        .values()
+        .filter_map(|conn| locked(&conn.board).as_ref().map(|sub| (conn.clone(), sub.project.clone())))
+        .collect();
+    if watching.is_empty() {
+        return;
+    }
+    let mut projects: Vec<ProjectId> = watching.iter().map(|(_, project)| project.clone()).collect();
+    projects.sort();
+    projects.dedup();
+    // Neither read is made again for this batch (`at` has moved on). A
+    // failed channels read returns before the schedules are read, so it
+    // drops their flag too; a failed schedules read drops only its flag and
+    // the channels are told all the same. The Board heals either on the next
+    // change it is told, when its Leases or Schedules tab is shown holding a
+    // read older than a few seconds, or when its line comes back.
+    let touched = match inner.needs.rows.board_touched(projects.clone(), at).await {
+        Ok(touched) => touched,
+        Err(why) => {
+            eprintln!("pill-sync: what changed on the message boards could not be read: {why}");
+            return;
+        }
+    };
+    let scheduled = inner.needs.rows.board_schedules_touched(projects, at).await.unwrap_or_else(|why| {
+        eprintln!("pill-sync: the message boards' schedules could not be read: {why}");
+        Vec::new()
+    });
+    if touched.is_empty() && scheduled.is_empty() {
+        return;
+    }
+    let rev = locked(&inner.mirror).rev;
+    let mut by_project: HashMap<ProjectId, (Vec<BoardChannelId>, bool)> = HashMap::new();
+    for (project, channel) in touched {
+        by_project.entry(project).or_default().0.push(channel);
+    }
+    for project in scheduled {
+        by_project.entry(project).or_default().1 = true;
+    }
+    for (project, (channels, schedules)) in by_project {
+        let frame = inner.frame(&FeedFrame::Board(BoardChanged { project: project.clone(), rev, channels, schedules, tasks: false }));
+        for (conn, watched) in &watching {
+            if *watched == project {
+                conn.push_kept(frame.clone());
+            }
+        }
+    }
+}
+
+/// The most messages one board frame carries; past it the client is told
+/// of a gap and reads it.
+pub const BOARD_FRAME_MOST: usize = 256;
+
+/// Brings a client that put a board on screen up to date. With `rev` (the
+/// revision its own read was at): every message changed after it, new or
+/// not. With `after` alone: the messages after it. Either way past
+/// [`BOARD_FRAME_MOST`] it is a gap. With neither: from now on, from the
+/// board's head as it is now.
+async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Option<u64>, rev: Option<Revision>, n: u64) {
+    let read = match (rev, after) {
+        (Some(rev), _) => inner.needs.rows.board_changed(project.clone(), rev, BOARD_FRAME_MOST + 1).await,
+        (None, Some(after)) => inner.needs.rows.board_after(project.clone(), after, BOARD_FRAME_MOST + 1).await,
+        // Nothing past the head: the read gives the head and the revision
+        // it stands at, and no message.
+        (None, None) => inner.needs.rows.board_after(project.clone(), i64::MAX as u64, 1).await.map(|mut read| {
+            read.msgs.clear();
+            read.more = false;
+            read
+        }),
+    };
+    let read = match read {
+        Ok(read) => read,
+        Err(why) => {
+            eprintln!("pill-sync: a board could not be resumed: {why}");
+            return;
+        }
+    };
+    let pushed = {
+        let mut board = locked(&conn.board);
+        let Some(sub) = board.as_mut().filter(|sub| sub.n == n) else { return };
+        sub.rev = Some(read.rev);
+        if after.is_none() && rev.is_none() {
+            sub.after = read.head;
+        }
+        board_frame_for(inner, sub, &read)
+    };
+    push_board_changes(inner, conn, pushed);
+}
+
+/// A board frame on its way to one client, and the gap it becomes when the
+/// client is too slow to take it.
+struct BoardPush {
+    bytes: Bytes,
+    gap: BoardGap,
+}
+
+/// Queues a board frame, within the client's bound: past it the board's
+/// queued frames are dropped for one gap that spans them.
+fn push_board(inner: &Inner, conn: &Conn, push: BoardPush) {
+    let BoardPush { bytes, gap } = push;
+    let collapsed = |from: u64| inner.frame(&FeedFrame::BoardGap(BoardGap { from: from.min(gap.from), ..gap.clone() }));
+    conn.push_board(bytes, gap.from, collapsed);
+}
+
+/// What one client is pushed of a board's changes: a frame of those in its
+/// scope or a gap (or neither), and its board's change with `tasks` when a
+/// task or lease may have moved where its scope does not reach.
+struct BoardChanges {
+    push: Option<BoardPush>,
+    tasks: Option<Bytes>,
+}
+
+/// Queues what [`board_frame_for`] made for one client: the frame or gap
+/// first, then the change that says a task moved outside its scope.
+fn push_board_changes(inner: &Inner, conn: &Conn, changes: BoardChanges) {
+    if let Some(push) = changes.push {
+        push_board(inner, conn, push);
+    }
+    if let Some(tasks) = changes.tasks {
+        conn.push_kept(tasks);
+    }
+}
+
+/// What one client is pushed of a board's changes: a frame of those in its
+/// scope, a gap, or nothing. Moves its sub on. A gap starts one past the
+/// newest seq the client was sent: edits of older messages never pull it
+/// back.
+///
+/// The board's leases are the whole board's, but a frame carries only the
+/// scope watched: a task changed (claimed, renewed, released, done) or a
+/// notice written (a lease ran out) in another channel is told as the
+/// board's change with `tasks`, and so is a gap under a narrower scope,
+/// whose overflow was never looked at. A client watching every channel is
+/// pushed the tasks in its frames and never told `tasks`; a task in what
+/// any gap skipped (a burst, a slow line's frames collapsed into one) is
+/// the client's to catch: it reads its leases again on every gap.
+fn board_frame_for(inner: &Inner, sub: &mut BoardSub, read: &crate::needs::BoardChangedRead) -> BoardChanges {
+    let project = sub.project.clone();
+    let newest = read.head.max(read.msgs.iter().map(|m| m.seq).max().unwrap_or(0));
+    let tasks_at = |moved: bool| {
+        moved.then(|| inner.frame(&FeedFrame::Board(BoardChanged { project: project.clone(), rev: read.rev, channels: Vec::new(), schedules: false, tasks: true })))
+    };
+    if read.more || read.msgs.len() > BOARD_FRAME_MOST {
+        let gap = BoardGap { project: project.clone(), rev: read.rev, from: sub.after + 1, to: newest };
+        sub.after = sub.after.max(newest);
+        let bytes = inner.frame(&FeedFrame::BoardGap(gap.clone()));
+        return BoardChanges { push: Some(BoardPush { bytes, gap }), tasks: tasks_at(!matches!(sub.scope, BoardScope::All)) };
+    }
+    let (inside, outside): (Vec<&BoardPost>, Vec<&BoardPost>) = read.msgs.iter().partition(|m| sub.scope.covers(&m.path));
+    let tasks = tasks_at(outside.iter().any(|m| m.task.is_some() || matches!(m.kind, BoardPostKind::Notice)));
+    let msgs: Vec<BoardPost> = inside.into_iter().cloned().collect();
+    // The newest seq read moves on even when none of it is in scope.
+    let was = sub.after;
+    sub.after = sub.after.max(read.msgs.iter().map(|m| m.seq).max().unwrap_or(0));
+    if msgs.is_empty() {
+        return BoardChanges { push: None, tasks };
+    }
+    let (from, to) = (msgs.iter().map(|m| m.seq).min().unwrap_or(0), msgs.iter().map(|m| m.seq).max().unwrap_or(0));
+    let gap = BoardGap { project: project.clone(), rev: read.rev, from: was + 1, to: sub.after };
+    let bytes = inner.frame(&FeedFrame::BoardFrame(BoardFrame { project, rev: read.rev, from, to, msgs }));
+    BoardChanges { push: Some(BoardPush { bytes, gap }), tasks }
+}
+
+/// Pushes each board on screen what changed on it, gathered for
+/// `board_every` after the record moves, one read per board and
+/// revision however many clients watch it.
+async fn board_frames(inner: Arc<Inner>) {
+    let mut follow = inner.needs.rows.follow();
+    let mut stopping = inner.stopping.subscribe();
+    let every = inner.config.board_every;
+    loop {
+        tokio::select! {
+            changed = follow.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            _ = stopping.changed() => return,
+        }
+        tokio::time::sleep(every).await;
+        follow.borrow_and_update();
+        if inner.stopped() {
+            return;
+        }
+        let watching: Vec<(Arc<Conn>, BoardSub)> = locked(&inner.conns)
+            .values()
+            .filter_map(|conn| locked(&conn.board).clone().filter(|sub| sub.rev.is_some()).map(|sub| (conn.clone(), sub)))
+            .collect();
+        if watching.is_empty() {
+            continue;
+        }
+        let mut reads: HashMap<(ProjectId, Revision), crate::needs::BoardChangedRead> = HashMap::new();
+        for (_, sub) in &watching {
+            let key = (sub.project.clone(), sub.rev.unwrap_or(Revision::ZERO));
+            if reads.contains_key(&key) {
+                continue;
+            }
+            match inner.needs.rows.board_changed(key.0.clone(), key.1, BOARD_FRAME_MOST + 1).await {
+                Ok(read) => {
+                    reads.insert(key, read);
+                }
+                Err(why) => eprintln!("pill-sync: what changed on a board could not be read: {why}"),
+            }
+        }
+        for (conn, was) in watching {
+            let Some(read) = reads.get(&(was.project.clone(), was.rev.unwrap_or(Revision::ZERO))) else { continue };
+            let frame = {
+                let mut board = locked(&conn.board);
+                // A client that changed boards meanwhile is left to its resume.
+                let Some(sub) = board.as_mut().filter(|sub| sub.n == was.n && sub.rev == was.rev) else { continue };
+                if read.rev <= sub.rev.unwrap_or(Revision::ZERO) {
+                    continue;
+                }
+                sub.rev = Some(read.rev);
+                board_frame_for(&inner, sub, read)
+            };
+            push_board_changes(&inner, &conn, frame);
+        }
+    }
+}
+
+/// Waits until the feed's copy is at `rev` or later. False if it is not
+/// within `within`.
+async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
+    let mut at = inner.mirror_rev.subscribe();
+    let reached = async {
+        loop {
+            if *at.borrow_and_update() >= rev {
+                return true;
+            }
+            if at.changed().await.is_err() {
+                return false;
+            }
+        }
+    };
+    tokio::time::timeout(within, reached).await.unwrap_or(false)
+}
+
+/// Changes as they are sent, in JSON.
+#[cfg(test)]
+pub(crate) fn as_json_for_tests(changes: Vec<Change>) -> Vec<String> {
+    as_json_cut(changes, false).iter().map(|json| json.to_string()).collect()
+}
+
+/// Changes read from the record as they are sent, in JSON; with `slim`,
+/// thread rows cut to what a list draws.
+fn as_json_cut(changes: Vec<Change>, slim: bool) -> Vec<Arc<str>> {
+    changes.into_iter().filter_map(|change| change_json(change, slim)).collect()
+}
+
+/// What changed in `collections` after what the client has of each, read
+/// from the record at once: one read from the oldest revision among them,
+/// split by collection ([`split_since`]). None for a collection the record
+/// cannot answer. Also how many reads it took.
+async fn record_since(inner: &Inner, collections: &[SyncCollection], have: &Have) -> ([Option<(Revision, Vec<Change>)>; 3], u64) {
+    let mut out: [Option<(Revision, Vec<Change>)>; 3] = [None, None, None];
+    let Some(oldest) = collections.iter().map(|collection| have.of(*collection)).min() else {
+        return (out, 0);
+    };
+    let mut reads = 1;
+    match inner.needs.rows.since(collections.to_vec(), oldest).await {
+        Ok(Since::Changes { rev, changes }) => {
+            let mut split = split_since(changes, collections, have);
+            for collection in collections {
+                let n = index(*collection);
+                out[n] = Some((rev, std::mem::take(&mut split[n])));
+            }
+        }
+        // The record no longer knows that far back for the oldest: each
+        // collection that has more may still be answered from its own
+        // revision. Those at the oldest would be told the same again.
+        Ok(Since::TooFar) => {
+            for collection in collections.iter().filter(|collection| have.of(**collection) > oldest) {
+                reads += 1;
+                if let Ok(Since::Changes { rev, changes }) = inner.needs.rows.since(vec![*collection], have.of(*collection)).await {
+                    out[index(*collection)] = Some((rev, changes));
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    (out, reads)
+}
+
+/// Changes read from the record for `collections` from the oldest revision
+/// among them, by collection, each kept to what changed after what the
+/// client has of it: as if each had been read from its own revision.
+fn split_since(changes: Vec<Change>, collections: &[SyncCollection], have: &Have) -> [Vec<Change>; 3] {
+    let mut after: [Option<Revision>; 3] = [None; 3];
+    for collection in collections {
+        after[index(*collection)] = Some(have.of(*collection));
+    }
+    let mut split: [Vec<Change>; 3] = Default::default();
+    for change in changes {
+        let kind = match &change {
+            Change::Put { row } => row.kind(),
+            Change::Gone { row, .. } => row.kind,
+        };
+        let Some(n) = collection_of(kind) else { continue };
+        if after[n].is_some_and(|after| change.rev() > after) {
+            split[n].push(change);
+        }
+    }
+    split
+}
+
+/// Where each frame of a catch-up's changes ends: as many changes as fit
+/// `chunk` bytes of JSON, one at least; one frame when there are none.
+fn frame_ends(changes: &[Arc<str>], chunk: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut start = 0;
+    loop {
+        let mut end = start;
+        let mut size = 0;
+        while end < changes.len() && (end == start || size + changes[end].len() <= chunk) {
+            size += changes[end].len() + 1;
+            end += 1;
+        }
+        ends.push(end);
+        start = end;
+        if start >= changes.len() {
+            return ends;
+        }
+    }
+}
+
+/// A collection sent whole, made once for every client sent the same: the
+/// rows of its first frame, and every frame after it packed, all off the
+/// async threads. None when that could not be done (the runtime is
+/// stopping, or deflating panicked).
+async fn make_snapshot(changes: Vec<Arc<str>>, slim: bool, chunk: usize, packing: Packing, stamp: u64) -> Option<Snapshot> {
+    tokio::task::spawn_blocking(move || {
+        let ends = frame_ends(&changes, chunk);
+        let tail = ends.windows(2).map(|frame| pack(&rows_json_counted(None, None, &[], &[&changes[frame[0]..frame[1]]], slim, None, None), packing)).collect();
+        Snapshot::new(stamp, changes[..ends[0]].to_vec(), tail, changes.len())
+    })
+    .await
+    .ok()
+}
+
+/// Sends changes as they are, frame by frame; the first says `reset` and
+/// the counts not yet said. False when the line has ended.
+#[allow(clippy::too_many_arguments)]
+async fn push_changes(
+    conn: &Conn,
+    changes: &[Arc<str>],
+    reset: &mut Vec<SyncCollection>,
+    slim: bool,
+    chunk: usize,
+    packing: Packing,
+    catch_up_total: &mut Option<u32>,
+    part_total: &mut Option<u32>,
+) -> bool {
+    let mut start = 0;
+    for end in frame_ends(changes, chunk) {
+        let json = rows_json_counted(None, None, reset, &[&changes[start..end]], slim, catch_up_total.take(), part_total.take());
+        reset.clear();
+        // The frame could not be made: the line is ended rather than left
+        // catching for good, and the client dials again for a fresh one.
+        let Some(bytes) = pack_frame(json, packing).await else {
+            conn.close();
+            return false;
+        };
+        if !conn.push_wait(bytes).await {
+            return false;
+        }
+        start = end;
+    }
+    true
+}
+
+/// A frame's JSON packed, deflated off the async threads when it is large.
+/// None when that could not be done (the runtime is stopping, or deflating
+/// panicked).
+async fn pack_frame(json: Vec<u8>, packing: Packing) -> Option<Bytes> {
+    if json.len() > 64 * 1024 {
+        tokio::task::spawn_blocking(move || pack(&json, packing)).await.ok()
+    } else {
+        Some(pack(&json, packing))
+    }
+}
+
+/// Brings a client up to date from what it has: for each collection the
+/// changes since its revision, or all of it; then `caught_up`. When this
+/// returns, each later batch follows on the same line. `parts`: the client
+/// takes it in parts, with the project on screen. `ws`: the client holds a
+/// working set ([`WORKING_SET_FEATURE`]), with the project on screen.
+async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bool, parts: Option<Option<ProjectId>>, ws: Option<Option<ProjectId>>) {
+    let config = &inner.config;
+    Counts::add(&inner.counts.catch_ups, 1);
+    conn.catch_ups.fetch_add(1, Ordering::Relaxed);
+    if behind {
+        let from = have.core.min(have.open).min(have.threads);
+        conn.push_kept(inner.frame(&FeedFrame::Behind(Behind { from })));
+    }
+
+    let mut plan = locked(&inner.mirror).plan(&have);
+    // A client ahead of the copy: the copy may be a batch behind the
+    // record. If it stays behind, the client holds rows of a record that
+    // is gone, and takes everything afresh.
+    if plan.contains(&Tier::Ahead) {
+        let most = have.core.max(have.open).max(have.threads);
+        copy_reaches(&inner, most, Duration::from_secs(1)).await;
+        plan = locked(&inner.mirror).plan(&have);
+        for collection in SyncCollection::ALL {
+            if plan[index(collection)] == Tier::Ahead {
+                have.set(collection, Revision::ZERO);
+                plan[index(collection)] = Tier::Whole;
+            }
+        }
+    }
+
+    // What the copy cannot answer, the record is asked: once, for every
+    // collection it cannot.
+    let slim = parts.is_some();
+    let mut from_record: [Option<(Revision, Vec<Arc<str>>)>; 3] = [None, None, None];
+    // For a working set, the record's changes as they were read: which to
+    // send is worked out from the copy, below.
+    let mut raw_record: [Option<(Revision, Vec<Change>)>; 3] = [None, None, None];
+    let mut reach = Revision::ZERO;
+    let stored: Vec<SyncCollection> = SyncCollection::ALL.into_iter().filter(|collection| plan[index(*collection)] == Tier::Store).collect();
+    if !stored.is_empty() {
+        let (mut read, reads) = record_since(&inner, &stored, &have).await;
+        Counts::add(&inner.counts.record_reads, reads);
+        for collection in stored {
+            let n = index(collection);
+            match read[n].take() {
+                // The record sends each row once: as many rows changed.
+                Some((rev, changes)) if changes.len() <= config.whole_over => {
+                    reach = reach.max(rev);
+                    if ws.is_some() {
+                        raw_record[n] = Some((rev, changes));
+                    } else {
+                        from_record[n] = Some((rev, as_json_cut(changes, slim && collection == SyncCollection::Threads)));
+                    }
+                }
+                _ => plan[n] = Tier::Whole,
+            }
+        }
+    }
+    if reach > Revision::ZERO && !copy_reaches(&inner, reach, Duration::from_secs(5)).await {
+        for n in 0..3 {
+            if plan[n] == Tier::Store {
+                plan[n] = Tier::Whole;
+                from_record[n] = None;
+                raw_record[n] = None;
+            }
+        }
+    }
+
+    // One state of the copy for every collection. From here on the pump's
+    // batches are held for this client until the catch-up is queued.
+    //
+    // Taken whole, a catch-up is one step: each collection, then
+    // `caught_up`. Taken in parts, it is four, each ending in a `caught_up`
+    // naming it: core; what a first screen draws (the asks, and the threads
+    // of the project on screen); the rest of the threads; the rest.
+    let chunk = if parts.is_some() { config.parts_chunk_bytes } else { config.chunk_bytes }.max(1);
+    let (at, steps) = {
+        let mirror = locked(&inner.mirror);
+        let mut snapshots = locked(&inner.snapshots);
+        let on_screen = parts.clone().flatten();
+        // What a first screen draws: the asks, and the threads of the place
+        // on screen a list shows (Home's, or the project's discussions) and
+        // those running there; never thousands of workers at rest. Worked
+        // out only when a collection goes whole and was not made already.
+        let mut first_threads: Option<HashSet<ThreadId>> = None;
+        // A working set: what it is cut by, worked out from the notices
+        // alone, and what of the threads, notices and items it holds,
+        // worked out (reading every thread) only when it is needed: a
+        // collection sent as changes, or a cut not made already.
+        let mut ws_key = ws.as_ref().map(|on_screen| mirror.working_set_key(on_screen.as_ref(), &conn.member));
+        let ws_cut_key = ws_key.as_ref().map(|(key, _)| key.clone());
+        let mut working: Option<WorkingSet> = None;
+        let as_changes = SyncCollection::ALL.into_iter().any(|collection| matches!(plan[index(collection)], Tier::Memory | Tier::Store));
+        if as_changes {
+            if let Some((key, notices)) = ws_key.take() {
+                working = Some(mirror.working_set_of(key, notices));
+            }
+        }
+        let mut steps: Vec<Step> = Vec::new();
+        if parts.is_some() {
+            steps = vec![Step::new(Some(Part::Core)), Step::new(Some(Part::First)), Step::new(Some(Part::Threads)), Step::new(None)];
+        } else {
+            steps.push(Step::new(None));
+        }
+        for collection in SyncCollection::ALL {
+            let n = index(collection);
+            let since = have.of(collection);
+            // Thread rows go cut to what a list draws to a client that
+            // takes its catch-up in parts, as changes or whole: it asks for
+            // a whole row when it opens the thread.
+            let cut_rows = slim && collection == SyncCollection::Threads;
+            let changes = match (plan[n], from_record[n].take(), raw_record[n].take(), &working) {
+                (Tier::Memory, _, _, None) if mirror.knows_since(n, since) && !mirror.too_changed(n, since, config.whole_over) => {
+                    Some(mirror.delta(n, since, slim))
+                }
+                (Tier::Memory, _, _, Some(working)) if mirror.knows_since(n, since) && !mirror.too_changed(n, since, config.whole_over) => {
+                    Some(ws_delta(&mirror, working, n, since, since, slim))
+                }
+                (Tier::Store, Some((rev, mut changes)), _, _) if mirror.knows_since(n, rev) => {
+                    changes.extend(mirror.delta(n, rev, slim));
+                    Some(changes)
+                }
+                (Tier::Store, _, Some((rev, changes)), Some(working)) if mirror.knows_since(n, rev) => {
+                    let mut changes = ws_record(&mirror, working, n, since, changes, cut_rows);
+                    changes.extend(ws_delta(&mirror, working, n, since, rev, slim));
+                    Some(changes)
+                }
+                _ => None,
+            };
+            // Changes since a revision are sent as they are, in order, in
+            // the first step that can hold them: a row may be in them twice.
+            let (now, later) = match (parts.is_some(), collection) {
+                (false, _) => (0, 0),
+                (true, SyncCollection::Core) => (0, 0),
+                (true, SyncCollection::Threads) => (1, 2),
+                (true, SyncCollection::Open) => (1, 3),
+            };
+            if let Some(changes) = changes {
+                steps[now].parts.push(Lot::of(None, changes, cut_rows));
+                continue;
+            }
+            Counts::add(&inner.counts.wholes, 1);
+            let split = parts.is_some() && collection != SyncCollection::Core;
+            // A working set cuts the thread index and open; core goes whole.
+            let ws_cut = ws_cut_key.as_ref().filter(|_| collection != SyncCollection::Core);
+            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, cut };
+            let keys = match (ws_cut, split) {
+                (Some(cut), true) => vec![key(Cut::WsFirst(cut.clone())), key(Cut::WsRest(cut.clone()))],
+                (Some(cut), false) => vec![key(Cut::WsAll(cut.clone()))],
+                (None, true) => vec![key(Cut::First(on_screen.clone())), key(Cut::Rest(on_screen.clone()))],
+                (None, false) => vec![key(Cut::All)],
+            };
+            let made: Vec<Made> = keys
+                .into_iter()
+                .map(|key| {
+                    let stamp = mirror.stamp_of(&key);
+                    let made = snapshots.get(&key, stamp);
+                    (key, stamp, made)
+                })
+                .collect();
+            let mut rows: Vec<Vec<Arc<str>>> = if made.iter().all(|(_, _, made)| made.is_some()) {
+                vec![Vec::new(); made.len()]
+            } else if ws_cut.is_some() {
+                if working.is_none() {
+                    if let Some((key, notices)) = ws_key.take() {
+                        working = Some(mirror.working_set_of(key, notices));
+                    }
+                }
+                let Some(working) = working.as_ref() else { unreachable!("a working set's key is taken only to make it") };
+                if split {
+                    // What a first screen draws, of what the working set holds: the asks, and the
+                    // threads of the place on screen a first screen draws, with their `seen`.
+                    let first_threads = first_threads.get_or_insert_with(|| mirror.first_threads(on_screen.as_ref()));
+                    let pick = |_: &RowRef, fact: Option<&Fact>| -> Option<usize> {
+                        if !working.holds(fact) {
+                            return None;
+                        }
+                        Some(match fact {
+                            Some(Fact::Ask(_)) => 0,
+                            Some(Fact::Thread(thread) | Fact::Seen(_, thread)) if first_threads.contains(thread) => 0,
+                            _ => 1,
+                        })
+                    };
+                    mirror.whole_pick(n, slim, 2, &pick)
+                } else {
+                    mirror.whole_pick(n, false, 1, &|_: &RowRef, fact: Option<&Fact>| working.holds(fact).then_some(0))
+                }
+            } else if split {
+                let first_threads = first_threads.get_or_insert_with(|| mirror.first_threads(on_screen.as_ref()));
+                let first = |_: &RowRef, fact: &Fact| match fact {
+                    Fact::Ask(_) => true,
+                    Fact::Thread(thread) | Fact::Seen(_, thread) => first_threads.contains(thread),
+                    _ => false,
+                };
+                mirror.whole_split(n, slim, &first).into()
+            } else {
+                vec![mirror.whole(n)]
+            };
+            for (k, (key, stamp, made)) in made.into_iter().enumerate() {
+                let reset = (k == 0).then_some(collection);
+                let lot = match made {
+                    Some(made) => {
+                        Counts::add(&inner.counts.snapshot_hits, 1);
+                        Lot { reset, changes: Vec::new(), slim: cut_rows, made: Some(made), keep: None }
+                    }
+                    None => {
+                        Counts::add(&inner.counts.snapshot_misses, 1);
+                        Lot { reset, changes: std::mem::take(&mut rows[k]), slim: cut_rows, made: None, keep: Some((key, stamp)) }
+                    }
+                };
+                // The rest of a collection taken in parts follows later,
+                // when there is any.
+                if k == 0 {
+                    steps[now].parts.push(lot);
+                } else if lot.count() > 0 {
+                    steps[later].parts.push(lot);
+                } else if let Some((key, stamp)) = lot.keep {
+                    // Nothing to send: kept as nothing, so the next client
+                    // finds it made.
+                    snapshots.put(key, Snapshot::new(stamp, Vec::new(), Vec::new(), 0));
+                }
+            }
+        }
+        drop(snapshots);
+        conn.begin_catching(mirror.rev);
+        (mirror.rev, steps)
+    };
+
+    // How many rows follow, said on the first frame of the catch-up and of
+    // each part, so a screen can say how far along it is.
+    let count = |lots: &[Lot]| lots.iter().map(Lot::count).sum::<usize>();
+    let packing = config.packing;
+    let mut catch_up_total = Some(u32::try_from(steps.iter().map(|step| count(&step.parts)).sum::<usize>()).unwrap_or(u32::MAX));
+    for step in steps {
+        let mut part_total = Some(u32::try_from(count(&step.parts)).unwrap_or(u32::MAX));
+        for lot in step.parts {
+            if lot.reset.is_none() && lot.count() == 0 {
+                continue;
+            }
+            let Lot { reset, changes, slim, made, keep } = lot;
+            let mut reset: Vec<SyncCollection> = reset.into_iter().collect();
+            // A collection sent whole not made yet: every frame after the
+            // first is made at once, off the async threads, and kept before
+            // any is sent, so a client that dials meanwhile finds it made.
+            let made = match (made, keep) {
+                (Some(made), _) => Some(made),
+                (None, Some((key, stamp))) => {
+                    let Some(made) = make_snapshot(changes, slim, chunk, packing, stamp).await else {
+                        conn.close();
+                        return;
+                    };
+                    Some(locked(&inner.snapshots).put(key, made))
+                }
+                (None, None) => {
+                    if !push_changes(&conn, &changes, &mut reset, slim, chunk, packing, &mut catch_up_total, &mut part_total).await {
+                        return;
+                    }
+                    None
+                }
+            };
+            // Its first frame afresh (it says the reset and the counts),
+            // then the same bytes for every client.
+            if let Some(made) = made {
+                let said = (reset.clone(), catch_up_total.take(), part_total.take(), slim);
+                let bytes = match made.head_packed(&said) {
+                    Some(bytes) => bytes,
+                    None => {
+                        let json = rows_json_counted(None, None, &said.0, &[&made.head], slim, said.1, said.2);
+                        let Some(bytes) = pack_frame(json, packing).await else {
+                            conn.close();
+                            return;
+                        };
+                        made.keep_head(said, bytes.clone());
+                        bytes
+                    }
+                };
+                if !conn.push_wait(bytes).await {
+                    return;
+                }
+                for bytes in made.tail.iter() {
+                    if !conn.push_wait(bytes.clone()).await {
+                        return;
+                    }
+                }
+            }
+        }
+        let caught_up = inner.frame(&FeedFrame::CaughtUp(CaughtUp { rev: at, part: step.part }));
+        let queued = if step.part.is_none() { conn.push_caught_up(caught_up).await } else { conn.push_wait(caught_up).await };
+        if !queued {
+            return;
+        }
+    }
+    conn.finish_catching();
+}
+
+/// One step of a catch-up: what it sends, and the `caught_up` that ends it.
+struct Step {
+    part: Option<Part>,
+    parts: Vec<Lot>,
+}
+
+impl Step {
+    fn new(part: Option<Part>) -> Step {
+        Step { part, parts: Vec::new() }
+    }
+}
+
+/// A snapshot looked for: what it is of, the state of the copy now, and
+/// the snapshot if one of that state is kept.
+type Made = (SnapKey, u64, Option<Arc<Snapshot>>);
+
+/// Changes of one collection, in JSON.
+struct Lot {
+    /// The collection is sent whole: the client empties it first.
+    reset: Option<SyncCollection>,
+    /// The changes; none when it is sent as `made`.
+    changes: Vec<Arc<str>>,
+    /// Thread rows here are cut to what a list draws.
+    slim: bool,
+    /// Its frames as made for an earlier client.
+    made: Option<Arc<Snapshot>>,
+    /// Made now: kept as the snapshot of this, of the copy at that stamp.
+    keep: Option<(SnapKey, u64)>,
+}
+
+impl Lot {
+    fn of(reset: Option<SyncCollection>, changes: Vec<Arc<str>>, slim: bool) -> Lot {
+        Lot { reset, changes, slim, made: None, keep: None }
+    }
+
+    /// How many rows it sends.
+    fn count(&self) -> usize {
+        self.made.as_ref().map_or(self.changes.len(), |made| made.count)
+    }
+}
+
+/// What changed in collection `n` after `after` for a client with a working
+/// set that was at `since`: the copy's [`Mirror::delta`], less the threads
+/// (and their `seen`) made after `since` that the working set does not hold
+/// (a worker or check-in that came and went to rest while the client was
+/// away: it never held them), the notices made after `since` the Inbox does
+/// not list (the hub's own alerts: a working set never holds them), and,
+/// when more than [`WORKING_SET_NOTICES_MOST`] listed notices came
+/// meanwhile, the new ones the working set does not hold; and the items made after `since` it does not
+/// hold, with their links to things. A row the client could hold at `since` is
+/// always sent as it is now, so none it holds goes stale; every marker of a
+/// row that left is sent.
+fn ws_delta(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, after: Revision, slim: bool) -> Vec<Arc<str>> {
+    if n == index(SyncCollection::Threads) {
+        let keep = |_: &RowRef, fact: Option<&Fact>| match fact {
+            Some(Fact::Thread(thread) | Fact::Seen(_, thread)) => !mirror.thread_made_after(thread, since) || working.threads.contains(thread),
+            _ => true,
+        };
+        mirror.delta_keep(n, after, slim, &keep)
+    } else if n == index(SyncCollection::Open) {
+        let many_notices = mirror.notices_made_after(since) > WORKING_SET_NOTICES_MOST;
+        let keep = |_: &RowRef, fact: Option<&Fact>| match fact {
+            Some(Fact::Notice(notice)) => {
+                !mirror.notice_made_after(notice, since) || (mirror.notice_listed(notice) && (!many_notices || working.notices.contains(notice)))
+            }
+            // An item made while away that the working set does not hold
+            // (another project's, unclaimed), and its links: never held.
+            Some(Fact::Item(item) | Fact::ItemThing(item)) => !mirror.item_made_after(item, since) || working.items.contains(item),
+            _ => true,
+        };
+        mirror.delta_keep(n, after, slim, &keep)
+    } else {
+        mirror.delta(n, after, slim)
+    }
+}
+
+/// The record's changes for collection `n` after `since`, as [`ws_delta`]
+/// keeps them, in JSON; with `slim`, thread rows cut.
+fn ws_record(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, changes: Vec<Change>, slim: bool) -> Vec<Arc<str>> {
+    let many_notices = n == index(SyncCollection::Open) && mirror.notices_made_after(since) > WORKING_SET_NOTICES_MOST;
+    let keeps = |change: &Change| match change {
+        Change::Put { row: AnyRow::Thread(thread) } => thread.created_rev <= since || working.threads.contains(&thread.id),
+        Change::Put { row: AnyRow::Seen(seen) } if seen.row.kind == pill_proto::RowKind::Thread => {
+            ThreadId::parse(&seen.row.id).map_or(true, |thread| !mirror.thread_made_after(&thread, since) || working.threads.contains(&thread))
+        }
+        Change::Put { row: AnyRow::Notice(notice) } => {
+            notice.created_rev <= since || (notice_listed(notice) && (!many_notices || working.notices.contains(&notice.id)))
+        }
+        Change::Put { row: AnyRow::Item(item) } => item.created_rev <= since || working.items.contains(&item.id),
+        Change::Put { row: AnyRow::ItemThing(link) } => !mirror.item_made_after(&link.item, since) || working.items.contains(&link.item),
+        _ => true,
+    };
+    changes.into_iter().filter(keeps).filter_map(|change| change_json(change, slim)).collect()
+}
+
+/// Sends each new health row to every client, at most once a second.
+async fn send_health(inner: Arc<Inner>) {
+    let mut rows = inner.health_in.subscribe();
+    let mut stopping = inner.stopping.subscribe();
+    loop {
+        tokio::select! {
+            changed = rows.changed() => if changed.is_err() { return },
+            _ = stopping.changed() => return,
+        }
+        let row = rows.borrow_and_update().clone();
+        if let Some(row) = row {
+            let frame = inner.frame(&FeedFrame::Health(HealthFrame { row }));
+            inner.health_out.send_replace(Some(frame));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Starts a catch-up for a client unless one is going.
+fn start_catch_up(
+    inner: &Arc<Inner>,
+    conn: &Arc<Conn>,
+    have: Have,
+    behind: bool,
+    parts: Option<Option<ProjectId>>,
+    ws: Option<Option<ProjectId>>,
+    tasks: &mut JoinSet<()>,
+) {
+    if conn.catching.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (inner, conn) = (inner.clone(), conn.clone());
+    tasks.spawn(async move {
+        catch_up(inner, conn.clone(), have, behind, parts, ws).await;
+        conn.catching.store(false, Ordering::Release);
+        conn.caught.store(true, Ordering::Release);
+        // It may have fallen behind again while this one was sent.
+        conn.nudge();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// One client
+// ---------------------------------------------------------------------------
+
+/// The most messages one write takes from a client's queue, and the most
+/// bytes of them past the first: a catch-up's frames are up to
+/// `chunk_bytes` each, and a write of many of them over a slow line (a
+/// phone through the relay) would take longer than `stall` as one.
+const WRITE_FRAMES_MOST: usize = 16;
+const WRITE_BYTES_MOST: usize = 128 * 1024;
+
+/// Writes what waits for a client to its socket. When the socket takes
+/// nothing for the set time the client is marked as behind (live only:
+/// a catch-up being sent goes on, see `State::lag`), and after the longer
+/// time the connection is given up.
+async fn write<S>(
+    inner: Arc<Inner>,
+    conn: Arc<Conn>,
+    mut sink: futures_util::stream::SplitSink<WebSocketStream<S>, Message>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let config = &inner.config;
+    let counts = &inner.counts;
+    while let Some(entries) = conn.next(WRITE_FRAMES_MOST, WRITE_BYTES_MOST).await {
+        let mut born: Vec<Instant> = Vec::new();
+        for entry in &entries {
+            let size = entry.bytes.len() as u64;
+            match entry.kind {
+                Kind::Rows { .. } => {
+                    Counts::add(&counts.rows_frames, 1);
+                    Counts::add(&counts.rows_bytes, size);
+                }
+                Kind::Pieces { .. } => {
+                    Counts::add(&counts.piece_frames, 1);
+                    Counts::add(&counts.piece_bytes, size);
+                }
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Pip { .. } | Kind::Last { .. } | Kind::Terminal => {
+                    Counts::add(&counts.other_frames, 1);
+                    Counts::add(&counts.other_bytes, size);
+                }
+                Kind::Ping => {}
+            }
+            if config.measure {
+                born.extend(entry.born);
+            }
+        }
+        let ends_catch_up = entries.iter().filter(|entry| matches!(entry.kind, Kind::CaughtUp)).count() as u32;
+        let sending = async {
+            let mut last = false;
+            for Entry { bytes, kind, .. } in entries {
+                match kind {
+                    Kind::Ping => sink.feed(Message::Ping(Vec::new())).await?,
+                    // The goodbye, then the WebSocket's own close with the
+                    // reason: the client knows why before the line ends.
+                    Kind::Last { code, reason } => {
+                        sink.feed(Message::Binary(bytes.to_vec())).await?;
+                        sink.feed(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }))).await?;
+                        last = true;
+                        break;
+                    }
+                    _ => sink.feed(Message::Binary(bytes.to_vec())).await?,
+                }
+            }
+            sink.flush().await.map(|_| last)
+        };
+        tokio::pin!(sending);
+        // The write is never abandoned half way: when it is slow the
+        // client is marked, and the same write is waited for.
+        let sent = match tokio::time::timeout(config.stall, &mut sending).await {
+            Ok(sent) => sent,
+            Err(_) => {
+                Counts::add(&counts.stalls, 1);
+                conn.stalled();
+                match tokio::time::timeout(config.dead, &mut sending).await {
+                    Ok(sent) => sent,
+                    Err(_) => break,
+                }
+            }
+        };
+        if !matches!(sent, Ok(false)) {
+            break;
+        }
+        if ends_catch_up > 0 {
+            conn.catch_up_written(ends_catch_up);
+        }
+        if !born.is_empty() {
+            let now = Instant::now();
+            let mut delays = locked(&counts.delays);
+            if delays.len() < 4_000_000 {
+                delays.extend(born.iter().map(|born| now.duration_since(*born).as_micros().min(u32::MAX as u128) as u32));
+            }
+        }
+        if conn.wants_catch_up() {
+            conn.nudge();
+        }
+    }
+    conn.close();
+    let _ = sink.close().await;
+    conn.writer_ended();
+}
+
+/// What the connection's own task keeps between frames.
+struct Session {
+    project: Option<ProjectId>,
+    /// The last piece the client said it has of each thread, from its
+    /// hello: used when a thread becomes warm.
+    tails: HashMap<ThreadId, u64>,
+    warm: Vec<ThreadId>,
+    /// The client takes a catch-up in parts.
+    parts: bool,
+    /// The client holds a working set ([`WORKING_SET_FEATURE`]): every
+    /// catch-up it is sent, the first and each after it fell behind, is
+    /// cut to it.
+    working_set: bool,
+    chosen_at: Option<Instant>,
+    /// The reads going at once ([`Config::reads_at_once`]).
+    reads: Arc<Semaphore>,
+    /// The reads going or waiting their turn, at most [`READS_QUEUED_MOST`].
+    queued: Arc<Semaphore>,
+}
+
+/// How many reads one client may have going or waiting at once: more are
+/// refused at once, never waited on in the client's line.
+pub const READS_QUEUED_MOST: usize = 256;
+
+async fn refuse<S>(inner: &Inner, socket: &mut WebSocketStream<S>, why: ByeWhy, reason: &str)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Counts::add(&inner.counts.refused, 1);
+    let bye = inner.frame(&FeedFrame::Bye(Bye { why, reason: reason.into(), to: None }));
+    let _ = socket.send(Message::Binary(bye.to_vec())).await;
+    let close = CloseFrame { code: CloseCode::from(close_code(why)), reason: close_words(reason).into() };
+    let _ = socket.close(Some(close)).await;
+}
+
+/// What clients are told when the hub stops: that it is updating, and to
+/// what, or that it is stopping.
+fn goodbye(inner: &Inner) -> (ByeWhy, String) {
+    match locked(&inner.updating).clone() {
+        Some(version) => (ByeWhy::Updating, format!("the hub is updating to {version}")),
+        None => (ByeWhy::Stopping, "the hub is stopping".into()),
+    }
+}
+
+/// The WebSocket close code that goes with a goodbye: 4001 for a token
+/// that is no paired device's, the standard ones otherwise.
+fn close_code(why: ByeWhy) -> u16 {
+    match why {
+        ByeWhy::Token => 4001,
+        ByeWhy::Hello => 1008,
+        ByeWhy::Protocol => 1002,
+        ByeWhy::Stopping => 1001,
+        // Service Restart: the hub is back shortly.
+        ByeWhy::Updating => 1012,
+        ByeWhy::Dead | ByeWhy::Other => 1000,
+    }
+}
+
+/// A close's reason holds at most 123 bytes.
+fn close_words(reason: &str) -> String {
+    let mut end = reason.len().min(123);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_owned()
+}
+
+/// How often a line that waits for a pairing approval is pinged, so a
+/// proxy in between does not close it as idle.
+const PAIR_PING: Duration = Duration::from_secs(20);
+
+/// A screen with a pairing link: the hub pairs it, or says why not. While a
+/// member is asked to approve it, the screen is told (`pair_waiting`) and
+/// the line is kept alive. A screen that goes away drops the pairing.
+async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (waits, mut told) = crate::needs::PairWaits::new();
+    let answer = inner.needs.devices.pair(pair, waits);
+    tokio::pin!(answer);
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PAIR_PING, PAIR_PING);
+    let answered = loop {
+        tokio::select! {
+            answered = &mut answer => break Some(answered),
+            Some(waiting) = told.recv() => {
+                let frame = inner.frame(&FeedFrame::PairWaiting(waiting));
+                if socket.send(Message::Binary(frame.to_vec())).await.is_err() {
+                    break None;
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                    break None;
+                }
+            }
+            message = socket.next() => match message {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break None,
+                Some(Ok(_)) => {}
+            },
+        }
+    };
+    match answered {
+        // Gone: the pairing is dropped with its future.
+        None => {}
+        Some(Ok(paired)) => {
+            let frame = inner.frame(&FeedFrame::Paired(paired));
+            let _ = socket.send(Message::Binary(frame.to_vec())).await;
+            let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: "paired".into() })).await;
+        }
+        Some(Err(why)) => refuse(inner, &mut socket, ByeWhy::Token, &why).await,
+    }
+}
+
+/// The most secret form lines served at once: one more is refused at once,
+/// before its frame is read further.
+pub const SECRET_INTAKE_LINES: usize = 8;
+/// How long a form line waits for the secret after its spec.
+pub const SECRET_INTAKE_IDLE: Duration = Duration::from_secs(120);
+/// The largest frame a form line takes: a secret (64 KiB at most) and its
+/// frame around it.
+pub const SECRET_INTAKE_FRAME_MOST: usize = 128 << 10;
+
+/// A `secrets.pill.link` form's line (VC-1): at most one `get_spec`, then at
+/// most one `submit`, each answered with a `secret_intake_reply`; a refusal
+/// closes it at once, as a submit's answer does. It is never a device's:
+/// nothing of the record, the feed or a command is reached from it, and
+/// the hub ([`crate::needs::Devices::secret_intake`]) never says a value.
+async fn secret_intake_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, first: pill_proto::vault::SecretIntake, inflate_most: usize)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    use pill_proto::vault::SecretIntake;
+    let Ok(_slot) = inner.intake_lines.clone().try_acquire_owned() else {
+        return refuse(inner, &mut socket, ByeWhy::Other, "too many secret forms at once: try again in a moment").await;
+    };
+    let mut frame = first;
+    let mut spec_sent = false;
+    loop {
+        let submit = matches!(frame, SecretIntake::Submit { .. });
+        let reply = inner.needs.devices.secret_intake(frame).await;
+        let ok = reply.ok;
+        let bytes = inner.frame(&FeedFrame::SecretIntakeReply(reply));
+        if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
+            return;
+        }
+        if !ok || submit || spec_sent {
+            let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: if ok { "done" } else { "refused" }.into() })).await;
+            return;
+        }
+        spec_sent = true;
+        let next = tokio::time::timeout(SECRET_INTAKE_IDLE, async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Binary(message))) => return Some(message),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => return None,
+                }
+            }
+        })
+        .await;
+        let message = match next {
+            Ok(Some(message)) if message.len() <= SECRET_INTAKE_FRAME_MOST => message,
+            Ok(Some(_)) => return refuse(inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await,
+            _ => {
+                let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: "no secret came in time".into() })).await;
+                return;
+            }
+        };
+        frame = match decode::<ClientFrame>(&message, inflate_most.min(SECRET_INTAKE_FRAME_MOST * 2)) {
+            Ok(ClientFrame::SecretIntake(next @ SecretIntake::Submit { .. })) => next,
+            Ok(_) => return refuse(inner, &mut socket, ByeWhy::Protocol, "a form sends its secret next, once").await,
+            Err(why) => return refuse(inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
+        };
+    }
+}
+
+async fn serve<S>(inner: Arc<Inner>, mut socket: WebSocketStream<S>, gate: Option<Arc<Gate>>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let config = inner.config.clone();
+    // Deflated frames are text: allowed to grow eightfold, up to the
+    // largest plain frame and no further.
+    let inflate_most = config.inbound_most.saturating_mul(8).min(config.inbound_most.max(8 << 20).saturating_mul(2));
+    // A hello is small: it is taken at no more than `hello_most`, and
+    // inflates to eight times that at most, before anyone is known.
+    let hello_inflate = config.hello_most.saturating_mul(8);
+
+    // The first frame says who the device is and what it has.
+    let first = tokio::time::timeout(config.hello_within, async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Binary(message))) => return Some(message),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                _ => return None,
+            }
+        }
+    })
+    .await;
+    let hello: Hello = match first {
+        Ok(Some(message)) if message.len() > config.hello_most => {
+            return refuse(&inner, &mut socket, ByeWhy::Hello, "a hello is small").await;
+        }
+        Ok(Some(message)) => match decode::<ClientFrame>(&message, hello_inflate) {
+            Ok(ClientFrame::Hello(hello)) => hello,
+            // A screen with a pairing link: paired, given its token, and
+            // the line closes. It says hello again with the token.
+            Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, socket, pair).await,
+            // A secret form (`secrets.pill.link`): its spec, or the secret
+            // typed in, on a line of its own that is never a device's.
+            Ok(ClientFrame::SecretIntake(_)) if message.len() > SECRET_INTAKE_FRAME_MOST => {
+                return refuse(&inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
+            }
+            Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, socket, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2)).await,
+            Ok(_) => return refuse(&inner, &mut socket, ByeWhy::Hello, "the first frame is a hello").await,
+            Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
+        },
+        Ok(None) => return,
+        Err(_) => return refuse(&inner, &mut socket, ByeWhy::Hello, "no hello came in time").await,
+    };
+    // The highest version of the frames both speak; a client from before
+    // ranges speaks only the one in every message's first byte.
+    let peer = Range::of_peer(hello.version.unwrap_or(FEED_VERSION as u32), hello.min_version, hello.max_version);
+    let version = match negotiate(Range::new(CLIENT_MIN_VERSION, CLIENT_VERSION), peer) {
+        Ok(version) => version,
+        Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &format!("no version of the frames in common: {why}")).await,
+    };
+    let who = match inner.needs.devices.who(hello.token.clone()).await {
+        Ok(Some(who)) => who,
+        Ok(None) => return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await,
+        // The hub could not tell just now: that is no word on the token, so
+        // the device is not told to drop it, only to dial again in a while.
+        Err(why) => {
+            eprintln!("pill-sync: a device could not be checked: {why}");
+            return refuse(&inner, &mut socket, ByeWhy::Stopping, &format!("the hub could not check this device just now: {why}")).await;
+        }
+    };
+    if inner.stopped() {
+        let (why, reason) = goodbye(&inner);
+        return refuse(&inner, &mut socket, why, &reason).await;
+    }
+    // A paired device's: its frames may now be as large as a dictation.
+    if let Some(gate) = &gate {
+        gate.open();
+    }
+
+    let conn = Arc::new(Conn::new(
+        inner.next_conn.fetch_add(1, Ordering::Relaxed),
+        who.member.clone(),
+        who.device.clone(),
+        inner.limits(),
+    ));
+    Counts::add(&inner.counts.clients, 1);
+    Counts::add(&inner.counts.connected, 1);
+    let mut features = intersect_features(CLIENT_FEATURES, &hello.features);
+    let working_set = features.iter().any(|feature| feature == WORKING_SET_FEATURE);
+    // Both said so: a command may carry a file's bytes after its frame, as they are.
+    let binary = features.iter().any(|f| f == pill_proto::client::BINARY_BYTES_FEATURE);
+    // What the hub offers is its own to say: a client need not name it. Only
+    // ever a part of the app, never a feature of the frames, so nothing the
+    // two did not agree on is switched on by it.
+    for offered in config.advertised_features.iter().filter(|f| f.starts_with(pill_proto::features::FEATURE_PREFIX)) {
+        if !features.contains(offered) {
+            features.push(offered.clone());
+        }
+    }
+    *conn.features.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = features.clone();
+    conn.push_kept(inner.frame(&FeedFrame::Welcome(Welcome {
+        member: who.member.clone(),
+        rev: locked(&inner.mirror).rev,
+        batch_ms: config.batch.as_millis() as u64,
+        screenful: config.screen_pieces as u32,
+        warm_most: config.warmth.most as u32,
+        version: Some(version),
+        features,
+        app_version: config.app_version.clone(),
+        device: who.device.clone(),
+        hub_key: config.hub_key.clone(),
+        hub_e2e_key: config.hub_e2e_key.clone(),
+    })));
+    locked(&inner.conns).insert(conn.id, conn.clone());
+    let mut health = inner.health_out.subscribe();
+    if let Some(frame) = health.borrow_and_update().clone() {
+        conn.push_kept(frame);
+    }
+
+    let (sink, mut stream) = socket.split();
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    tasks.spawn(write(inner.clone(), conn.clone(), sink));
+    let (ordered, waiting) = mpsc::channel::<CommandFrame>(config.commands_waiting.max(1));
+    tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting));
+    let (held, waiting_held) = mpsc::channel::<CommandFrame>(config.commands_waiting.max(1));
+    tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting_held));
+    let commands = Lanes { ordered, held, setup: Arc::new(Semaphore::new(SETUP_AT_ONCE)), setup_queued: Arc::new(Semaphore::new(SETUP_QUEUED_MOST)) };
+    let parts = hello.parts.then(|| hello.project.clone());
+    let ws = working_set.then(|| hello.project.clone());
+    start_catch_up(&inner, &conn, hello.have, false, parts, ws, &mut tasks);
+
+    let mut session = Session {
+        project: hello.project,
+        tails: hello.tails.into_iter().take(config.tails_named).collect(),
+        warm: Vec::new(),
+        parts: hello.parts,
+        working_set,
+        chosen_at: None,
+        reads: Arc::new(Semaphore::new(config.reads_at_once.max(1))),
+        queued: Arc::new(Semaphore::new(READS_QUEUED_MOST.max(config.reads_at_once.max(1)))),
+    };
+    let mut stopping = inner.stopping.subscribe();
+    let mut tick = tokio::time::interval(config.warm_every);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = Instant::now();
+    let mut asked = Instant::now();
+    let mut bye: Option<(ByeWhy, String)> = None;
+
+    loop {
+        tokio::select! {
+            message = stream.next() => {
+                heard = Instant::now();
+                match message {
+                    Some(Ok(Message::Binary(message))) => match read_client(&message, inflate_most, binary) {
+                        Ok(frame) => {
+                            if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
+                                break;
+                            }
+                        }
+                        Err(Unread::Close(why)) => {
+                            bye = Some((ByeWhy::Protocol, why.to_string()));
+                            break;
+                        }
+                        Err(unread) => answer_unread(&inner, &conn, unread),
+                    },
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    Some(Ok(Message::Text(_))) => {
+                        bye = Some((ByeWhy::Protocol, "every message is binary".into()));
+                        break;
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                }
+            }
+            _ = conn.nudged() => {
+                if let Some(reason) = conn.take_cut() {
+                    bye = Some((ByeWhy::Token, reason));
+                    break;
+                }
+                if conn.is_closed() {
+                    break;
+                }
+                let from = conn.lock().behind_from();
+                if let Some(from) = from {
+                    if conn.wants_catch_up() {
+                        let parts = session.parts.then(|| session.project.clone());
+                        let ws = session.working_set.then(|| session.project.clone());
+                        start_catch_up(&inner, &conn, Have::all(from), true, parts, ws, &mut tasks);
+                    }
+                }
+                if session.chosen_at.is_none() && conn.caught.load(Ordering::Acquire) {
+                    choose_warm(&inner, &conn, &mut session, Instant::now());
+                }
+                top_up(&inner, &conn, true);
+            }
+            _ = tick.tick() => {
+                let now = Instant::now();
+                if now.duration_since(heard) > config.silent_most {
+                    bye = Some((ByeWhy::Dead, "nothing was heard from the client".into()));
+                    break;
+                }
+                if now.duration_since(heard) > config.ping_every && now.duration_since(asked) > config.ping_every {
+                    asked = now;
+                    conn.push_ping();
+                }
+                // Warm threads come after the first catch-up: their pieces
+                // would share the line with it.
+                let caught = conn.caught.load(Ordering::Acquire);
+                if caught && session.chosen_at.is_none_or(|at| now.duration_since(at) >= config.choose_every) {
+                    choose_warm(&inner, &conn, &mut session, now);
+                }
+                top_up(&inner, &conn, false);
+            }
+            _ = stopping.changed() => {
+                bye = Some(goodbye(&inner));
+                break;
+            }
+            Ok(()) = health.changed() => {
+                if let Some(frame) = health.borrow_and_update().clone() {
+                    conn.push_kept(frame);
+                }
+            }
+            // A task of this client that ended: nothing to do but take it
+            // off the set.
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
+        if conn.is_closed() {
+            break;
+        }
+    }
+
+    if let Some((why, reason)) = bye {
+        // The goodbye goes ahead of whatever waits, then the WebSocket's
+        // close with the reason; the line is cut once both have left, or
+        // after a second for a client that reads nothing.
+        let (code, words) = (close_code(why), close_words(&reason));
+        let to = if why == ByeWhy::Updating { locked(&inner.updating).clone() } else { None };
+        if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words) {
+            let _ = tokio::time::timeout(Duration::from_secs(1), conn.ended()).await;
+        }
+    }
+    locked(&inner.conns).remove(&conn.id);
+    // A line that closes is no longer a device in use.
+    if conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) {
+        let unfocus = crate::needs::DeviceNotice::Focus(pill_proto::notifications::Focus { focused: false, surface: None });
+        inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, unfocus).await;
+    }
+    Counts::add(&inner.counts.lagged, conn.lock().lagged);
+    let held: Vec<ThreadId> = conn.lock().threads.drain().map(|(thread, _)| thread).collect();
+    for thread in held {
+        if let Some(tail) = inner.tails.get(&thread) {
+            tail.detach(&conn);
+        }
+        inner.tails.release(&thread);
+    }
+    conn.close();
+    tasks.shutdown().await;
+    // Every read of the line has ended: nothing kept for it alone is made
+    // again after this.
+    inner.needs.rows.line_closed(conn.id);
+    inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Answers a frame that said hello's line could not read but that names
+/// what it was for ([`Unread`]): a read is told it failed, a command is
+/// refused as invalid, and a change of what is on screen is dropped. The
+/// line stays open, so one bad id a device holds never cuts its other reads
+/// and commands. Each answer is small (its reason bounded) and one per
+/// message the client sent, as a `pong` is: queued as one is.
+fn answer_unread(inner: &Inner, conn: &Conn, unread: Unread) {
+    if !matches!(unread, Unread::Close(_)) {
+        Counts::add(&inner.counts.unread_frames, 1);
+    }
+    let reason = unread.reason();
+    let frame = match unread {
+        Unread::Failed { req, .. } => FeedFrame::Failed(Failed { req, thread: None, reason }),
+        Unread::Refused { id, .. } => {
+            let rejected = Rejected::invalid(reason);
+            FeedFrame::Refused(Refused { id, reason: rejected.to_string(), rejected })
+        }
+        // What is on screen changes nothing here: the frame is dropped, unanswered, and never logged (a client
+        // could send any number of them), only counted.
+        Unread::Ignored { .. } | Unread::Close(_) => return,
+    };
+    conn.push_kept(inner.frame(&frame));
+}
+
+/// Acts on one frame from a client. False ends the connection.
+async fn handle(
+    inner: &Arc<Inner>,
+    conn: &Arc<Conn>,
+    session: &mut Session,
+    commands: &Lanes,
+    tasks: &mut JoinSet<()>,
+    frame: ClientFrame,
+) -> bool {
+    match frame {
+        // A second hello changes nothing: the first said who this is.
+        // A secret form's frame is never a device's: only a line of its own
+        // takes one.
+        ClientFrame::Hello(_) | ClientFrame::Pair(_) | ClientFrame::SecretIntake(_) | ClientFrame::Unknown => {}
+        // What the device says of its notifications, to the hub: never
+        // answered, never kept here, and only from a line that negotiated
+        // them (its unfocus on close is said the same way).
+        ClientFrame::Focus(_) | ClientFrame::RegisterPush(_) | ClientFrame::UnregisterPush if !conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) => {}
+        ClientFrame::Focus(focus) => {
+            inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, crate::needs::DeviceNotice::Focus(focus)).await;
+        }
+        ClientFrame::RegisterPush(register) => {
+            inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, crate::needs::DeviceNotice::RegisterPush(register)).await;
+        }
+        ClientFrame::UnregisterPush => {
+            inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, crate::needs::DeviceNotice::UnregisterPush).await;
+        }
+        ClientFrame::Ping(ping) => {
+            conn.push_kept(inner.frame(&FeedFrame::Pong(ping)));
+        }
+        ClientFrame::View(view) => {
+            if session.project != view.project {
+                session.project = view.project;
+                if conn.caught.load(Ordering::Acquire) {
+                    choose_warm(inner, conn, session, Instant::now());
+                }
+            }
+        }
+        ClientFrame::Open(open) => {
+            // Noted at once, so a close that follows directly is not
+            // overtaken by the opening.
+            let (newly, opening) = {
+                let mut state = conn.lock();
+                let newly = !state.threads.contains_key(&open.thread);
+                let sent = if newly { state.left_at(&open.thread) } else { 0 };
+                let cursor = state.threads.entry(open.thread.clone()).or_default();
+                if newly {
+                    cursor.sent = sent;
+                }
+                cursor.wanted = true;
+                cursor.open = false;
+                cursor.opening = cursor.opening.wrapping_add(1);
+                (newly, cursor.opening)
+            };
+            let tail = match newly {
+                true => inner.tails.hold(&open.thread),
+                false => match inner.tails.get(&open.thread) {
+                    Some(tail) => tail,
+                    None => return true,
+                },
+            };
+            locked(&inner.opened).note(&conn.member, &open.thread, Instant::now());
+            let (inner, conn) = (inner.clone(), conn.clone());
+            tasks.spawn(async move {
+                match tail.ready(READ_WITHIN).await {
+                    // The tail the client's interest is in now: one let go
+                    // and taken up again meanwhile is another.
+                    Ok(()) => {
+                        if inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail)) {
+                            tail.attach(&conn, open.have, opening);
+                        }
+                    }
+                    Err(reason) => {
+                        // It could not be put on screen, and is no longer
+                        // wanted there: the client asks again when it
+                        // likes.
+                        let let_go = {
+                            let mut state = conn.lock();
+                            let mine = state.threads.get(&open.thread).is_some_and(|cursor| cursor.opening == opening);
+                            let mut let_go = false;
+                            if mine {
+                                if let Some(cursor) = state.threads.get_mut(&open.thread) {
+                                    cursor.wanted = false;
+                                    let_go = !cursor.warm;
+                                }
+                                if let_go {
+                                    state.leave(&open.thread);
+                                }
+                            }
+                            let_go
+                        };
+                        if let_go {
+                            inner.tails.release(&open.thread);
+                        }
+                        conn.push_kept(inner.frame(&FeedFrame::Failed(Failed {
+                            req: 0,
+                            thread: Some(open.thread),
+                            reason,
+                        })));
+                    }
+                }
+            });
+        }
+        ClientFrame::Close(close) => {
+            let let_go = {
+                let mut state = conn.lock();
+                match state.threads.get_mut(&close.thread) {
+                    Some(cursor) => {
+                        cursor.wanted = false;
+                        cursor.open = false;
+                        let let_go = !cursor.warm;
+                        if let_go {
+                            state.leave(&close.thread);
+                        }
+                        Some(let_go)
+                    }
+                    None => None,
+                }
+            };
+            if let Some(let_go) = let_go {
+                if let Some(tail) = inner.tails.get(&close.thread) {
+                    tail.detach(conn);
+                }
+                if let_go {
+                    inner.tails.release(&close.thread);
+                }
+            }
+        }
+        ClientFrame::Page(page) => {
+            let Ok(leave) = session.reads.clone().acquire_owned().await else {
+                return false;
+            };
+            let (inner, conn) = (inner.clone(), conn.clone());
+            tasks.spawn(async move {
+                let bytes = read_page(&inner, page).await;
+                conn.push_wait(bytes).await;
+                drop(leave);
+            });
+        }
+        ClientFrame::Detail(detail) => {
+            let Ok(leave) = session.reads.clone().acquire_owned().await else {
+                return false;
+            };
+            let (inner, conn) = (inner.clone(), conn.clone());
+            tasks.spawn(async move {
+                let bytes = read_detail(&inner, detail).await;
+                conn.push_wait(bytes).await;
+                drop(leave);
+            });
+        }
+        ClientFrame::Board(watch) => {
+            let Some(project) = watch.project else {
+                *locked(&conn.board) = None;
+                return true;
+            };
+            let scope = watch.scope.as_deref().and_then(|scope| pill_proto::BoardScope::parse(scope).ok()).unwrap_or(pill_proto::BoardScope::All);
+            let n = inner.next_conn.fetch_add(1, Ordering::Relaxed);
+            let after = watch.after.unwrap_or(0);
+            *locked(&conn.board) = Some(BoardSub { project: project.clone(), scope, rev: None, after, n });
+            let (inner, conn) = (inner.clone(), conn.clone());
+            tasks.spawn(async move { resume_board(&inner, &conn, project, watch.after, watch.rev, n).await });
+        }
+        ClientFrame::Get(get) => {
+            // A live dashboard is sent ticks from the ask on; an ask without
+            // `live` stops them.
+            if let Wanted::UsageDashboard { live, .. } = &get.what {
+                conn.usage_live.store(*live, std::sync::atomic::Ordering::Relaxed);
+            }
+            if from_copy(inner, conn, &get) {
+                return true;
+            }
+            // A terminal's typing, resize and unsubscribe: answered here, in
+            // the order they came, never waiting their turn among the
+            // line's reads (keys typed fast would be refused, or reordered).
+            if matches!(get.what, Wanted::TerminalInput { .. } | Wanted::TerminalResize { .. } | Wanted::TerminalUnsubscribe { .. }) {
+                if let Some(answer) = inner.needs.rows.ask_now(conn.id, &conn.member, get.req, &get.what) {
+                    let frame = answer.unwrap_or_else(|reason| FeedFrame::Failed(Failed { req: get.req, thread: None, reason }));
+                    conn.push_kept(inner.frame(&frame));
+                    return true;
+                }
+            }
+            // The client's line is never held up by its own reads: a read
+            // waits for its turn in a task of its own (a Memory answer may
+            // take minutes), and a client with too many waiting already is
+            // told so at once.
+            let (inner, conn) = (inner.clone(), conn.clone());
+            let Ok(queued) = session.queued.clone().try_acquire_owned() else {
+                let busy = FeedFrame::Failed(Failed { req: get.req, thread: None, reason: format!("{READS_QUEUED_MOST} reads wait on this connection already: try again when some are answered") });
+                let bytes = encode(&busy, inner.config.packing);
+                tasks.spawn(async move {
+                    conn.push_wait(bytes).await;
+                });
+                return true;
+            };
+            // Told as it comes, in the line's order, before it waits its
+            // turn among the line's reads: a terminal's subscribe is stamped
+            // here, so an unsubscribe that follows it (answered at once,
+            // above, as it comes) is never undone by it.
+            inner.needs.rows.arrived(conn.id, &conn.member, get.req, &get.what);
+            let reads = session.reads.clone();
+            tasks.spawn(async move {
+                let Ok(leave) = reads.acquire_owned().await else { return };
+                let binary = Binary {
+                    bytes: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE),
+                    files: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE) && conn.has_feature(pill_proto::client::BINARY_FILES_FEATURE),
+                };
+                let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary).await;
+                conn.push_wait(bytes).await;
+                drop(leave);
+                drop(queued);
+            });
+        }
+        ClientFrame::Cmd(command) if UNRECORDED_SETUP.contains(&command.name.as_str()) => {
+            // An integration's setup step (an install may take a quarter of
+            // an hour) is answered in a task of its own, at most
+            // [`SETUP_AT_ONCE`] at a time: none is held up behind another,
+            // nor holds up this client's other commands. Too many waiting
+            // already: refused at once.
+            let (inner, conn) = (inner.clone(), conn.clone());
+            let Ok(queued) = commands.setup_queued.clone().try_acquire_owned() else {
+                let rejected = Rejected::Failed { error: format!("{SETUP_QUEUED_MOST} setup steps wait on this connection already: try again when some are answered") };
+                let busy = FeedFrame::Refused(Refused { id: command.id.clone(), reason: rejected.to_string(), rejected });
+                let bytes = inner.frame(&busy);
+                tasks.spawn(async move {
+                    conn.push_wait(bytes).await;
+                });
+                return true;
+            };
+            let at_once = commands.setup.clone();
+            tasks.spawn(async move {
+                let Ok(turn) = at_once.acquire_owned().await else { return };
+                // A device whose access was taken away has nothing more done.
+                if conn.is_cut() || conn.is_closed() {
+                    return;
+                }
+                let bytes = answer(&inner, &conn.member, command).await;
+                conn.push_wait(bytes).await;
+                drop(turn);
+                drop(queued);
+            });
+        }
+        ClientFrame::Cmd(command) => {
+            // Waits when too many wait already, which holds up only this
+            // client's own line.
+            let lane = if held_lane(&command.name) { &commands.held } else { &commands.ordered };
+            if lane.send(command).await.is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Threads
+// ---------------------------------------------------------------------------
+
+/// Sends a client what it lacks of the threads it holds: of those on
+/// screen only, or of the warm ones too.
+fn top_up(inner: &Inner, conn: &Conn, only_open: bool) {
+    let threads: Vec<ThreadId> = conn
+        .lock()
+        .threads
+        .iter()
+        .filter(|(_, cursor)| cursor.open || (cursor.warm && !only_open))
+        .map(|(thread, _)| thread.clone())
+        .collect();
+    for thread in threads {
+        if let Some(tail) = inner.tails.get(&thread) {
+            if tail.holds().1 > 0 {
+                tail.top_up(conn);
+            }
+        }
+    }
+}
+
+/// Chooses the warm set for a client again and tells it when it changed.
+fn choose_warm(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, now: Instant) {
+    session.chosen_at = Some(now);
+    let warmth = inner.config.warmth;
+    let chosen = {
+        let mirror = locked(&inner.mirror);
+        let mut opened = locked(&inner.opened);
+        opened.trim(now, warmth.lately);
+        let times = locked(&inner.times);
+        choose(&mirror, &conn.member, session.project.as_ref(), &opened, &times, now, &warmth)
+    };
+    if chosen == session.warm {
+        return;
+    }
+    let now_warm: HashSet<&ThreadId> = chosen.iter().collect();
+    let mut newly = Vec::new();
+    let mut let_go = Vec::new();
+    {
+        let mut state = conn.lock();
+        if state.closed {
+            return;
+        }
+        for thread in &chosen {
+            match state.threads.get_mut(thread) {
+                Some(cursor) => cursor.warm = true,
+                None => {
+                    // What the client said in its hello it has of the
+                    // thread counts once. A thread that turns warm again
+                    // later is sent whole.
+                    let claim = session.tails.remove(thread).unwrap_or(0);
+                    state.left_at(thread);
+                    state.threads.insert(thread.clone(), Cursor { claim, warm: true, ..Cursor::default() });
+                    newly.push(thread.clone());
+                }
+            }
+        }
+        for thread in &session.warm {
+            if now_warm.contains(thread) {
+                continue;
+            }
+            if let Some(cursor) = state.threads.get_mut(thread) {
+                cursor.warm = false;
+                if !cursor.wanted {
+                    state.leave(thread);
+                    let_go.push(thread.clone());
+                }
+            }
+        }
+    }
+    // The client hears which threads are warm before any of their pieces:
+    // a tail already read tops up at once, and must not get ahead of this.
+    session.warm = chosen;
+    conn.push_kept(inner.frame(&FeedFrame::Warm(Warm { threads: session.warm.clone() })));
+    for thread in &newly {
+        let tail = inner.tails.hold(thread);
+        // Its last screenful goes as soon as it is read, not at the next
+        // look.
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            if tail.ready(READ_WITHIN).await.is_ok() && !conn.is_closed() {
+                tail.top_up(&conn);
+            }
+        });
+    }
+    for thread in &let_go {
+        inner.tails.release(thread);
+    }
+}
+
+async fn read_page(inner: &Inner, page: PageRequest) -> Bytes {
+    let limit = (page.limit.unwrap_or(inner.config.screen_pieces as u32) as usize).clamp(1, inner.config.page_most.max(1));
+    let read = if let Some(seq) = page.around {
+        read_window(inner, &page.thread, seq, limit).await
+    } else if let Some(after) = page.after {
+        read_newer(inner, &page.thread, after, limit).await
+    } else {
+        read_older(inner, &page.thread, page.before.unwrap_or(u64::MAX), limit).await
+    };
+    let frame = match read {
+        Ok(read) => FeedFrame::Pieces(PiecesFrame {
+            thread: page.thread,
+            after: read.after,
+            pieces: join(read.pieces),
+            req: Some(page.req),
+            live: false,
+            has_older: read.has_older,
+            has_newer: read.has_newer,
+            window: page.around.is_some(),
+        }),
+        Err(reason) => FeedFrame::Failed(Failed { req: page.req, thread: None, reason }),
+    };
+    encode(&frame, inner.config.packing)
+}
+
+/// The highest piece number a store can hold: numbers are kept as `i64`.
+/// Asked from above it, a page reads nothing there rather than pass the
+/// store a number it would read as negative.
+const HIGHEST_SEQ: u64 = i64::MAX as u64;
+
+/// A page as read: a run with no gap, numbered above `after`.
+struct Paged {
+    after: u64,
+    pieces: Vec<Piece>,
+    has_older: bool,
+    has_newer: bool,
+}
+
+fn piece_size(piece: &Piece) -> usize {
+    serde_json::to_vec(piece).map_or(0, |json| json.len())
+}
+
+/// The pieces below `before` nearest to it that fit `limit` and the bound in
+/// bytes, one at least. The page then starts later than was asked, which
+/// its `after` says. One more than `limit` is read, to know whether older
+/// pieces are left.
+async fn read_older(inner: &Inner, thread: &ThreadId, before: u64, limit: usize) -> Result<Paged, String> {
+    let read = inner.needs.pieces.before(thread.clone(), before, limit + 1).await?;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut size = 0;
+    let mut cut = false;
+    for stored in read.iter().rev() {
+        let piece = Piece::of(stored);
+        size += piece_size(&piece);
+        if pieces.len() == limit || (!pieces.is_empty() && size > inner.config.page_bytes) {
+            cut = true;
+            break;
+        }
+        pieces.push(piece);
+    }
+    pieces.reverse();
+    let after = pieces.first().map_or(before.saturating_sub(1), |first| first.seq.saturating_sub(1));
+    // `u64::MAX` asks for the last page: with nothing in the thread, it starts at its start.
+    let after = if pieces.is_empty() && before == u64::MAX { 0 } else { after };
+    Ok(Paged { after, pieces, has_older: cut, has_newer: false })
+}
+
+/// The pieces above `after` nearest to it that fit `limit` and the bound in
+/// bytes, one at least. A page never starts later than was asked: it may
+/// end sooner, which `has_newer` says.
+async fn read_newer(inner: &Inner, thread: &ThreadId, after: u64, limit: usize) -> Result<Paged, String> {
+    if after >= HIGHEST_SEQ {
+        // No piece is numbered above it.
+        return Ok(Paged { after, pieces: Vec::new(), has_older: true, has_newer: false });
+    }
+    let read = inner.needs.pieces.after(thread.clone(), after, limit + 1).await?;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut size = 0;
+    let mut cut = false;
+    for stored in &read {
+        let piece = Piece::of(stored);
+        size += piece_size(&piece);
+        if pieces.len() == limit || (!pieces.is_empty() && size > inner.config.page_bytes) {
+            cut = true;
+            break;
+        }
+        pieces.push(piece);
+    }
+    // A run starts where it was asked from, so whether pieces come before it
+    // is whether the thread's pieces start before `after`.
+    Ok(Paged { after, pieces, has_older: after > 0, has_newer: cut })
+}
+
+/// A window of the thread with piece `seq` (or the nearest below it) in its
+/// middle: grown one piece at a time on each side in turn, newer first,
+/// until `limit` pieces or the bound in bytes. A side that ends, or whose
+/// next piece does not fit, lets the other side grow on alone, so a window
+/// near either end of the thread is as full as one in its middle. Both
+/// sides are read at once: one round trip to the store.
+async fn read_window(inner: &Inner, thread: &ThreadId, seq: u64, limit: usize) -> Result<Paged, String> {
+    // Past the highest number a store holds: the window around the last piece there can be.
+    let seq = seq.min(HIGHEST_SEQ);
+    let (older, newer) = tokio::join!(
+        inner.needs.pieces.before(thread.clone(), seq.saturating_add(1), limit + 1),
+        inner.needs.pieces.after(thread.clone(), seq, limit + 1),
+    );
+    // `older` holds `seq` itself, nearest first once reversed.
+    let older: Vec<Piece> = older?.iter().rev().map(Piece::of).collect();
+    let newer: Vec<Piece> = newer?.iter().map(Piece::of).collect();
+    let (mut took_older, mut took_newer) = (0usize, 0usize);
+    let (mut older_open, mut newer_open) = (true, true);
+    let mut size = 0usize;
+    let mut fits = |piece: &Piece, taken: usize| {
+        let more = piece_size(piece);
+        if taken > 0 && size + more > inner.config.page_bytes {
+            return false;
+        }
+        size += more;
+        true
+    };
+    // The piece jumped to (or the nearest below it) comes first, whatever its size.
+    if let Some(first) = older.first() {
+        fits(first, 0);
+        took_older = 1;
+    } else if let Some(first) = newer.first() {
+        fits(first, 0);
+        took_newer = 1;
+    }
+    let mut newer_turn = true;
+    while took_older + took_newer < limit && (older_open || newer_open) {
+        let side_newer = if older_open && newer_open { newer_turn } else { newer_open };
+        newer_turn = !newer_turn;
+        let taken = took_older + took_newer;
+        if side_newer {
+            match newer.get(took_newer) {
+                Some(piece) if fits(piece, taken) => took_newer += 1,
+                _ => newer_open = false,
+            }
+        } else {
+            match older.get(took_older) {
+                Some(piece) if fits(piece, taken) => took_older += 1,
+                _ => older_open = false,
+            }
+        }
+    }
+    let has_older = took_older < older.len();
+    let has_newer = took_newer < newer.len();
+    let mut pieces: Vec<Piece> = older.into_iter().take(took_older).collect();
+    pieces.reverse();
+    pieces.extend(newer.into_iter().take(took_newer));
+    let after = pieces.first().map_or(seq, |first| first.seq.saturating_sub(1));
+    Ok(Paged { after, pieces, has_older, has_newer })
+}
+
+async fn read_detail(inner: &Inner, detail: DetailRequest) -> Bytes {
+    let frame = match inner.needs.pieces.detail(detail.thread.clone(), detail.seq).await {
+        Ok(found) => {
+            FeedFrame::Detail(DetailReply { req: detail.req, thread: detail.thread, seq: detail.seq, detail: found })
+        }
+        Err(reason) => FeedFrame::Failed(Failed { req: detail.req, thread: None, reason }),
+    };
+    encode(&frame, inner.config.packing)
+}
+
+#[cfg(test)]
+async fn read_rows(inner: &Inner, line: u64, member: &MemberId, get: GetRequest) -> Bytes {
+    read_rows_on(inner, line, member, get, Binary::default()).await
+}
+
+/// What a line takes as bytes after a frame ([`pill_proto::client::FLAG_BINARY`]):
+/// `bytes`, a read's answer in [`BINARY_READS`] (it said
+/// [`pill_proto::client::BINARY_BYTES_FEATURE`]); `files`, a file's piece
+/// for [`Wanted::File`] too (it said that and
+/// [`pill_proto::client::BINARY_FILES_FEATURE`]: a client from before it
+/// refuses a binary `files` frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Binary {
+    bytes: bool,
+    files: bool,
+}
+
+#[cfg(test)]
+impl Binary {
+    /// Both, as a line of today's app says.
+    const ALL: Binary = Binary { bytes: true, files: true };
+}
+
+/// Read rows for a line that may take a file's bytes as they are
+/// (`binary`: it said [`pill_proto::client::BINARY_BYTES_FEATURE`]): a read
+/// in [`BINARY_READS`] whose answer offers its bytes ([`crate::raw::offer`])
+/// is sent with them after its frame ([`encode_binary`]), never as base64.
+async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary) -> Bytes {
+    let frame = match get.what {
+        Wanted::ClosedItems { project, since } => match inner.needs.rows.closed_items(project, since).await {
+            Ok(whole) => {
+                let rows: Vec<AnyRow> = whole.rows;
+                FeedFrame::Got(Got { req: get.req, rev: whole.rev, rows })
+            }
+            Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+        },
+        Wanted::Unknown => FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "this hub does not know what was asked for".into() }),
+        Wanted::Settings => {
+            let mut list = pill_proto::settings_json();
+            FeedFrame::Settings(SettingsGot { req: get.req, settings: list["settings"].take(), not_commands: list["not_commands"].take() })
+        }
+        wanted @ (Wanted::Folder { .. } | Wanted::File { .. }) => match files_read(inner, wanted, binary.files).await {
+            // A piece whose bytes the read offered ([`crate::raw::offer`]: a
+            // line that takes them as they are, `binary`): sent after its
+            // frame as they are, its `base64` left out, never deflated.
+            (Ok(Read::Piece(piece)), Some(raw)) => return encode_binary(&FeedFrame::Files(FilesGot { req: get.req, page: None, piece: Some(piece) }), &raw),
+            (Ok(Read::Page(page)), _) => FeedFrame::Files(FilesGot { req: get.req, page: Some(page), piece: None }),
+            // A piece in base64 is a file's bytes, already packed or not
+            // text: written plain, never deflated on the feed's async task
+            // (as `PLAIN_READS`). A text piece is packed as usual.
+            (Ok(Read::Piece(piece)), None) if piece.base64.is_some() => return encode(&FeedFrame::Files(FilesGot { req: get.req, page: None, piece: Some(piece) }), PLAIN),
+            (Ok(Read::Piece(piece)), None) => FeedFrame::Files(FilesGot { req: get.req, page: None, piece: Some(piece) }),
+            (Err(reason), _) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+        },
+        // From the copy, as the JSON it holds (`from_copy` answers these on
+        // the line itself, in order with its batches).
+        wanted @ (Wanted::Threads { .. } | Wanted::Items { .. } | Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. }) => {
+            let read = page_cursor(&wanted).and_then(|after| {
+                let mirror = locked(&inner.mirror);
+                copy_json(&mirror, member, get.req, &wanted, after.as_ref())
+            });
+            match read {
+                // Packed off the copy's lock, and off the async threads when large.
+                Ok(json) => return pack_frame(json.into_bytes(), inner.config.packing).await.unwrap_or_else(|| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "the answer could not be packed".into() }), inner.config.packing)),
+                Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+            }
+        }
+        Wanted::Page { page, version } => match inner.needs.rows.page(page, version).await {
+            Ok(Some(read)) => FeedFrame::PageRead(PageRead { req: get.req, rev: read.rev, page: read.page, version: read.version, content: read.content, notes: read.notes, open_notes: read.open_notes }),
+            Ok(None) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "there is no such page, or no such version of it".into() }),
+            Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+        },
+        wanted @ (Wanted::Found { .. }
+        | Wanted::Changes { .. }
+        | Wanted::SinceSeen { .. }
+        | Wanted::ChannelSent { .. }
+        | Wanted::BoardChannels { .. }
+        | Wanted::BoardRead { .. }
+        | Wanted::Providers
+        | Wanted::Read { .. }
+        | Wanted::UsageDashboard { .. }
+        | Wanted::UsageSettings { .. }
+        | Wanted::DictationTranscribe { .. }
+        | Wanted::DictationStatus
+        | Wanted::DictationWarm { .. }
+        | Wanted::DictationBegin { .. }
+        | Wanted::DictationChunk { .. }
+        | Wanted::DictationEnd { .. }
+        | Wanted::DictationAbort { .. }
+        | Wanted::HarnessSignIn { .. }
+        | Wanted::HarnessUpdates { .. }
+        | Wanted::SidebarPageAuth { .. }
+        | Wanted::IntegrationSessionFrames { .. }
+        | Wanted::TerminalOpen { .. }
+        | Wanted::TerminalList { .. }
+        | Wanted::TerminalSubscribe { .. }
+        | Wanted::TerminalUnsubscribe { .. }
+        | Wanted::TerminalInput { .. }
+        | Wanted::TerminalResize { .. }
+        | Wanted::TerminalClose { .. }
+        | Wanted::TerminalStatus { .. }) => {
+            // A session's frames are base64 pictures already packed: written
+            // plain, never deflated on the feed's async task (as a picture).
+            let plain = matches!(&wanted, Wanted::Read { name, .. } if PLAIN_READS.contains(&name.as_str())) || matches!(&wanted, Wanted::IntegrationSessionFrames { .. });
+            if binary.bytes && matches!(&wanted, Wanted::Read { name, .. } if BINARY_READS.contains(&name.as_str())) {
+                let (answered, raw) = crate::raw::scope(inner.needs.rows.ask_on(line, member.clone(), get.req, wanted)).await;
+                return match (answered, raw) {
+                    (Ok(frame), Some(raw)) => encode_binary(&frame, &raw),
+                    (Ok(frame), None) => encode(&frame, PLAIN),
+                    (Err(reason), _) => encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason }), inner.config.packing),
+                };
+            }
+            match inner.needs.rows.ask_on(line, member.clone(), get.req, wanted).await {
+                Ok(frame) if plain => return encode(&frame, PLAIN),
+                Ok(frame) => frame,
+                Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+            }
+        }
+        Wanted::Picture { at } => match inner.needs.rows.picture(at.clone()).await {
+            Ok(Some(picture)) => return picture_frame(get.req, at, picture),
+            Ok(None) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "no picture is kept there".into() }),
+            Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
+        },
+    };
+    encode(&frame, inner.config.packing)
+}
+
+/// A folder's page or a file's piece ([`Wanted::Folder`], [`Wanted::File`]),
+/// and the piece's bytes as they are when the read offered them: only a
+/// file's read on a line that takes a file's piece as its bytes (`binary`:
+/// [`Binary::files`]) runs where
+/// they are taken ([`crate::raw::scope`]); a piece whose bytes were offered
+/// leaves its `base64` out. A failed piece offers none.
+async fn files_read(inner: &Inner, wanted: Wanted, binary: bool) -> (Result<Read, String>, Option<Vec<u8>>) {
+    if !(binary && matches!(wanted, Wanted::File { .. })) {
+        return (inner.needs.rows.files(wanted).await, None);
+    }
+    match crate::raw::scope(inner.needs.rows.files(wanted)).await {
+        (Ok(Read::Piece(mut piece)), Some(raw)) if piece.error.is_none() => {
+            piece.base64 = None;
+            (Ok(Read::Piece(piece)), Some(raw))
+        }
+        (read, _) => (read, None),
+    }
+}
+
+/// The cursor of a page asked for, read in the page's order before the copy
+/// is locked; none for a first page, or for rows asked for by id.
+fn page_cursor(what: &Wanted) -> Result<Option<PageKey>, String> {
+    let (after, order) = match what {
+        Wanted::ThreadsPage { after, bucket, .. } => (after, if *bucket == pill_proto::client::ThreadPageBucket::Listed { PageOrder::Listed } else { PageOrder::Recent }),
+        Wanted::NoticesPage { after, .. } => (after, PageOrder::Recent),
+        Wanted::ItemsPage { after, .. } => (after, PageOrder::Item),
+        _ => return Ok(None),
+    };
+    after.as_deref().map(|cursor| PageKey::read(cursor, order)).transpose()
+}
+
+/// Rows read from the copy (threads or items by id, a page of threads,
+/// notices or items), as the JSON of the answer to `req`, or why not. With
+/// the copy locked: rows are joined as the copy holds them, never made.
+fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after: Option<&PageKey>) -> Result<String, String> {
+    let most = pill_proto::client::PAGE_ROWS_MOST as usize;
+    let page = match what {
+        Wanted::Items { items } if items.len() > most => return Err(format!("{} items asked for at once: {most} at most", items.len())),
+        Wanted::Threads { threads } => {
+            return Ok(format!(r#"{{"t":"got","req":{req},"rev":{},"rows":[{}]}}"#, mirror.rev.0, mirror.thread_rows(threads).join(",")));
+        }
+        Wanted::Items { items } => {
+            return Ok(format!(r#"{{"t":"got","req":{req},"rev":{},"rows":[{}]}}"#, mirror.rev.0, mirror.item_rows(items).join(",")));
+        }
+        Wanted::ThreadsPage { project, home_only, bucket, limit, query, hidden_hub, contact, channel, routine, origin_thread, outcome, search_kind, .. } => {
+            ThreadsPageFilters::read(query.as_deref(), *hidden_hub, contact.as_ref(), channel.as_deref(), routine.as_ref(), origin_thread.as_ref())
+                .and_then(|filters| match search_kind {
+                    Some(kind) => kind
+                        .known()
+                        .map(|kind| filters.scoped(outcome.as_ref(), Some(kind)))
+                        .ok_or_else(|| "this hub does not know that kind of search".to_owned()),
+                    None => Ok(filters.scoped(outcome.as_ref(), None)),
+                })
+                .and_then(|filters| mirror.threads_page(member, project.as_ref(), *home_only, *bucket, after, *limit, &filters))
+                .map(|page| ("threads_page", page))
+        }
+        Wanted::NoticesPage { project, home_only, limit, .. } => mirror.notices_page(project.as_ref(), *home_only, after, *limit).map(|page| ("notices_page", page)),
+        Wanted::ItemsPage { project, home_only, outcome, limit, .. } => {
+            mirror.items_page(project.as_ref(), *home_only, outcome.as_ref(), after, *limit).map(|page| ("items_page", page))
+        }
+        _ => Err("that is not read from the copy".into()),
+    };
+    page.map(|(t, page)| page_json(t, req, mirror.rev, page))
+}
+
+/// The most bytes of an answer read from the copy that are deflated while
+/// the copy is locked ([`from_copy`]); a larger one goes plain.
+const DEFLATE_LOCKED_MOST: usize = 64 * 1024;
+
+/// The most threads by id answered on the line itself ([`from_copy`]): a
+/// thread opened, a deep link. A larger batch (a client filling its rows
+/// in) is read in its turn off the line, as any read.
+const THREADS_IN_ORDER_MOST: usize = 8;
+
+/// Answers a read of rows the copy holds on the line itself: read, packed
+/// and queued with the copy locked, so it goes in order with the batches
+/// (which are queued under the same lock). A page read at P is never
+/// overtaken by the batch after P, which may say one of its rows went.
+/// Pages and items by id go this way, and threads by id a few at a time
+/// for a client with a working set; false for any other read, which waits
+/// its turn off the line. The cursor is read before the lock; an answer
+/// over [`DEFLATE_LOCKED_MOST`] goes plain, never deflated under the lock;
+/// and a client whose queue is full is told so rather than queued past
+/// its bound.
+fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
+    let failed = |reason: String| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason }), inner.config.packing);
+    // A client with a working set asks for threads by id 200 at a time at
+    // most; one without is answered as it always was, whatever it asks.
+    let most = pill_proto::client::PAGE_ROWS_MOST as usize;
+    if let Wanted::Threads { threads } = &get.what {
+        if threads.len() > most && conn.has_feature(WORKING_SET_FEATURE) {
+            conn.push_kept(failed(format!("{} threads asked for at once: {most} at most", threads.len())));
+            return true;
+        }
+    }
+    let in_order = match &get.what {
+        Wanted::ThreadsPage { .. } | Wanted::NoticesPage { .. } | Wanted::ItemsPage { .. } | Wanted::Items { .. } => true,
+        Wanted::Threads { threads } => conn.has_feature(WORKING_SET_FEATURE) && threads.len() <= THREADS_IN_ORDER_MOST,
+        _ => false,
+    };
+    if !in_order {
+        return false;
+    }
+    let after = match page_cursor(&get.what) {
+        Ok(after) => after,
+        Err(reason) => {
+            conn.push_kept(failed(reason));
+            return true;
+        }
+    };
+    let mirror = locked(&inner.mirror);
+    let bytes = match copy_json(&mirror, &conn.member, get.req, &get.what, after.as_ref()) {
+        Ok(json) if json.len() > DEFLATE_LOCKED_MOST => pack(json.as_bytes(), PLAIN),
+        Ok(json) => pack(json.as_bytes(), inner.config.packing),
+        Err(reason) => failed(reason),
+    };
+    if !conn.try_push_kept(bytes) {
+        conn.push_kept(failed("this connection's queue is full: read what waits, then ask again".into()));
+    }
+    drop(mirror);
+    true
+}
+
+/// A page frame (`threads_page`, `notices_page`, `items_page`) in JSON,
+/// from rows already in JSON.
+fn page_json(t: &str, req: u64, rev: Revision, page: PageOut) -> String {
+    let cursor = page.next_cursor.map(|cursor| format!(r#","next_cursor":{}"#, serde_json::Value::String(cursor))).unwrap_or_default();
+    format!(r#"{{"t":"{t}","req":{req},"rev":{},"rows":[{}],"total":{},"has_more":{}{cursor}}}"#, rev.0, page.rows.join(","), page.total, page.has_more)
+}
+
+/// Reads whose answer is a file's bytes in base64 (a wiki's picture, up to
+/// 8 MiB: about 11 MB of base64; a kept file whole, up to the hub's
+/// `UPLOAD_MOST` of 25 MiB, about 33 MB of base64, or a piece of one, up to
+/// 4 MiB; a kept picture): written plain, as [`picture_frame`] writes a
+/// picture, never deflated on the feed's async task for the quarter base64
+/// adds. Clients keep a wiki asset and a picture on the device once read.
+const PLAIN_READS: &[&str] = &["wiki.asset_read", "attachment.file", "attachment.picture"];
+
+/// Reads whose answer's bytes go as they are to a line that takes them
+/// ([`pill_proto::client::BINARY_BYTES_FEATURE`]): a kept file's piece, read
+/// by the app a piece at a time (`readKeptPieces`), its answer then without
+/// `bytes_b64`, the bytes after its frame. The app's only reader of it.
+const BINARY_READS: &[&str] = &["attachment.file"];
+
+/// How a frame of already packed bytes is written: never deflated.
+const PLAIN: Packing = Packing { deflate_over: usize::MAX, level: 1 };
+
+/// A picture read, written plain: the usual `picture_read`, its deflate flag
+/// unset. Its bytes are PNG, JPEG, GIF or WebP, already packed; deflating
+/// their base64 saves about a quarter of the transfer (base64's own
+/// overhead) but costs CPU on the feed's async task for every read of up to
+/// ~1.4 MB. Clients keep each picture on the device once read
+/// (`client/app/src/pictures.ts`), so a picture crosses the line about once
+/// per device and the larger transfer is the cheaper side.
+fn picture_frame(req: u64, at: String, picture: crate::needs::PictureData) -> Bytes {
+    let frame = FeedFrame::PictureRead(PictureRead { req, at, media_type: picture.media_type, data: picture.data });
+    encode(&frame, PLAIN)
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/// A connection's two lanes of commands, each answered one at a time in
+/// the order it came ([`answer_commands`]): `held` for the commands whose
+/// answer may be held a while ([`held_aside`]), `ordered` for every other.
+/// One held never stands in front of the commands sent after it.
+struct Lanes {
+    ordered: mpsc::Sender<CommandFrame>,
+    held: mpsc::Sender<CommandFrame>,
+    /// An integration's setup steps going at once ([`SETUP_AT_ONCE`]).
+    setup: Arc<Semaphore>,
+    /// Those going or waiting their turn ([`SETUP_QUEUED_MOST`]).
+    setup_queued: Arc<Semaphore>,
+}
+
+/// How many of a connection's integration setup steps are answered at once
+/// (Wave B-API Review 1 P2-3): each in a task of its own, so an install
+/// never holds up a secret saved, a profile tested or a pairing step.
+pub const SETUP_AT_ONCE: usize = 8;
+
+/// How many of a connection's integration setup steps may go or wait at
+/// once: more are refused at once.
+pub const SETUP_QUEUED_MOST: usize = 64;
+
+/// A command whose answer may be held a while for something to happen
+/// elsewhere, and that changes nothing in the record, so where it falls
+/// among the others is nothing to them: `channel.pair_finish`, held up to
+/// about 20 s for a pairing claim while its client asks again and again
+/// for ten minutes. On the ordered lane it held up every command of the
+/// device sent behind it (Save, Enable, Remove) for as long.
+///
+/// It no longer waits for the commands sent before it: it sees what they
+/// did only once they are answered. A client asks `channel.pair_finish`
+/// only after its `channel.pair_start` has answered; sent right behind it,
+/// the finish may find no wait yet and answer not paired at once.
+///
+/// `integration.extension_pair` is held aside too: a step of an
+/// extension's setup waits on the hosting machine's helper (up to a
+/// minute or two) and changes nothing in the record. So are Wave B's
+/// owner's setup commands ([`UNRECORDED_SETUP`]): an install may take
+/// minutes, and none is written. The setup commands are each answered in a
+/// task of their own; an extension's pairing steps
+/// ([`UNRECORDED_PAIRING`]) and `channel.pair_finish` on the held lane, one
+/// after another in the order the screen sent them (a cancel never
+/// overtakes the start before it), never behind an install.
+fn held_aside(name: &str) -> bool {
+    name == "channel.pair_finish" || UNRECORDED_INTEGRATION.contains(&name)
+}
+
+/// Whether a command waits on the held lane, apart from the device's
+/// ordered one: every held-aside command ([`held_aside`]);
+/// `mcp_server.test`, which waits on the server's host machine (up to
+/// [`pill_proto::MCP_TEST_WAIT_MS`]) before the record keeps what it found;
+/// and `consult.pause`, which waits (up to 10 s) for the consult's machine
+/// to stop its turn, so a slow or silent machine never holds up the
+/// device's messages, Stop or read marks sent behind it. These two are
+/// still applied as commands (`apply`, the hub's way in), never sent as the
+/// hub's own (`send_unrecorded`), as the held-aside ones are.
+fn held_lane(name: &str) -> bool {
+    held_aside(name) || name == MCP_SERVER_TEST || name == CONSULT_PAUSE
+}
+
+/// `mcp_server.test` ([`held_lane`]).
+const MCP_SERVER_TEST: &str = "mcp_server.test";
+/// `consult.pause` ([`held_lane`]).
+const CONSULT_PAUSE: &str = "consult.pause";
+
+/// A step of an extension's setup: the hub's own command, never a record
+/// command ([`crate::needs::Commands::send_unrecorded`]).
+const UNRECORDED_PAIRING: &str = pill_proto::integrations_exec::EXTENSION_PAIR_COMMAND;
+
+/// The owner's setup of an integration (Wave B): an install, a profile's
+/// secrets kept or forgotten, its check, a manifest's own setup command.
+/// The hub's own commands, never record commands; one carries a secret's
+/// value, so none is kept for a replay ([`kept_for_replay`]). The same
+/// list the hub takes them by.
+const UNRECORDED_SETUP: &[&str] = &pill_proto::integrations_exec::UNRECORDED_SETUP_COMMANDS;
+
+/// Every integration command that is the hub's own: the extension's
+/// pairing, the owner's setup and the owner's own plugins
+/// (`integration.plugin_*`, on the held lane in the order sent).
+const UNRECORDED_INTEGRATION: &[&str] = &pill_proto::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS;
+
+/// Whether a held-aside command's answer is kept for the same id's replay:
+/// never a one-time pairing link (`Output::SignInLink` of
+/// `integration.extension_pair`, Ruling 44), and never an owner's setup
+/// command's ([`UNRECORDED_SETUP`]); asked again, it is asked of the hub.
+fn kept_for_replay(name: &str, output: &pill_proto::Output) -> bool {
+    !(UNRECORDED_SETUP.contains(&name) || (name == UNRECORDED_PAIRING && matches!(output, pill_proto::Output::SignInLink { .. })))
+}
+
+/// Applies a lane's commands one at a time, in the order they came, and
+/// answers each.
+async fn answer_commands(inner: Arc<Inner>, conn: Arc<Conn>, mut waiting: mpsc::Receiver<CommandFrame>) {
+    while let Some(frame) = waiting.recv().await {
+        // A device whose access was taken away has nothing more applied.
+        if conn.is_cut() || conn.is_closed() {
+            return;
+        }
+        let bytes = answer(&inner, &conn.member, frame).await;
+        if !conn.push_wait(bytes).await {
+            return;
+        }
+    }
+}
+
+async fn answer(inner: &Inner, member: &MemberId, mut frame: CommandFrame) -> Bytes {
+    Counts::add(&inner.counts.commands, 1);
+    let key = (member.clone(), frame.id.clone());
+    // An upload is told by its bytes, never by how they came: a piece sent
+    // as its own bytes (`raw`) and sent again in base64 after a line drop
+    // (the engine resends what is unanswered with its hello, before it
+    // knows the line takes bytes) is the same command.
+    let raw = canonical_upload(&mut frame).await;
+    let hash = {
+        let mut hasher = DefaultHasher::new();
+        frame.name.hash(&mut hasher);
+        frame.args.to_string().hash(&mut hasher);
+        serde_json::to_string(&frame.expect).unwrap_or_default().hash(&mut hasher);
+        if let Some(raw) = &raw {
+            raw.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let refused = |rejected: Rejected| {
+        FeedFrame::Refused(Refused { id: frame.id.clone(), reason: rejected.to_string(), rejected })
+    };
+    // The same id again gets the first answer, whatever has changed since.
+    if let Some(first) = locked(&inner.answers).by_id.get(&key) {
+        Counts::add(&inner.counts.repeats, 1);
+        if first.hash == hash {
+            return first.bytes.clone();
+        }
+        return inner.frame(&refused(Rejected::IdReused { id: frame.id.clone() }));
+    }
+    // A command the hub takes itself, never written to the record, is
+    // answered there first; anything else is read as a record command.
+    // Only the held-aside commands may be one (`held_aside`): any other is
+    // read as a record command at once.
+    let unrecorded = if held_aside(&frame.name) {
+        inner.needs.commands.send_unrecorded(member.clone(), frame.id.clone(), frame.name.clone(), frame.args.clone(), frame.expect.clone()).await
+    } else {
+        None
+    };
+    // A one-time pairing link handed back (Ruling 44) is never kept, not
+    // even for the same id's replay: asked again, it is asked of the hub.
+    let mut keep = true;
+    let answer = match unrecorded {
+        Some(Ok(applied)) => {
+            keep = kept_for_replay(&frame.name, &applied.output);
+            FeedFrame::Done(Done { id: frame.id.clone(), rev: applied.revision, output: applied.output, again: applied.replayed })
+        }
+        Some(Err(rejected)) => {
+            keep = !UNRECORDED_SETUP.contains(&frame.name.as_str());
+            refused(rejected)
+        }
+        None => match serde_json::from_value::<Command>(serde_json::json!({ "name": frame.name, "args": frame.args })) {
+        Err(why) => refused(Rejected::invalid(format!("`{}`: {why}", frame.name))),
+        // What the hub records of its own doing is not a client's to send.
+        Ok(command) if command.caller() == Caller::Hub => {
+            refused(Rejected::HubOnly { command: frame.name.clone() })
+        }
+        // Bytes after the frame are a file's: an upload's alone, in place of its `data`.
+        Ok(Command::AttachmentUpload(upload)) if raw.is_some() && upload.data.is_some() => {
+            let _ = upload;
+            refused(Rejected::invalid("a piece goes in `data` or after the command, not both"))
+        }
+        Ok(command) if raw.is_some() && !matches!(command, Command::AttachmentUpload(_)) => {
+            refused(Rejected::invalid(format!("`{}` carries no bytes after it", frame.name)))
+        }
+        Ok(mut command) => {
+            // The bytes move on to the hub, uncopied.
+            if let (Command::AttachmentUpload(upload), Some(raw)) = (&mut command, raw) {
+                upload.raw = Some(pill_proto::client::RawBytes(raw));
+            }
+            let mut envelope = Envelope::new(frame.id.clone(), Actor::Member { member: member.clone() }, command);
+            envelope.expect = frame.expect.clone();
+            match inner.needs.commands.apply(envelope).await {
+                Ok(applied) => FeedFrame::Done(Done {
+                    id: frame.id.clone(),
+                    rev: applied.revision,
+                    output: applied.output,
+                    again: applied.replayed,
+                }),
+                Err(rejected) => refused(rejected),
+            }
+        }
+        },
+    };
+    let bytes = inner.frame(&answer);
+    if !keep {
+        return bytes;
+    }
+    let mut answers = locked(&inner.answers);
+    if !answers.by_id.contains_key(&key) {
+        answers.by_id.insert(key.clone(), Answered { hash, bytes: bytes.clone() });
+        answers.order.push_back(key);
+        while answers.order.len() > inner.config.answers_kept.max(1) {
+            if let Some(oldest) = answers.order.pop_front() {
+                answers.by_id.remove(&oldest);
+            }
+        }
+    }
+    bytes
+}
+
+/// The most base64 the feed decodes to tell an upload by its bytes: past
+/// it, the hub refuses the piece anyway (one piece holds at most 25 MiB).
+const UPLOAD_B64_MOST: usize = (32 << 20) / 3 * 4;
+
+/// An `attachment.upload`'s bytes, however they came, taken out of `frame`:
+/// those after its frame (a binary line), else its `data` in base64,
+/// decoded off the async workers and `data` dropped from its arguments, so
+/// a piece is the same command either way (its answer's hash, the hub's
+/// digest of it). `data` that is not base64, or past `UPLOAD_B64_MOST`, is
+/// left for the hub to refuse. None for any other command (its `raw`, if
+/// any, comes back as it was, for the hub to refuse).
+async fn canonical_upload(frame: &mut CommandFrame) -> Option<Vec<u8>> {
+    let raw = frame.raw.take().map(|raw| raw.0);
+    if frame.name != "attachment.upload" || raw.is_some() {
+        return raw;
+    }
+    let data = frame.args.get("data").and_then(serde_json::Value::as_str)?.trim().to_owned();
+    if data.len() > UPLOAD_B64_MOST {
+        return None;
+    }
+    let decoded = if data.is_empty() {
+        Ok(Vec::new())
+    } else {
+        tokio::task::spawn_blocking(move || pill_proto::sandbox_tunnel::b64_decode(&data)).await.unwrap_or_else(|err| Err(err.to_string()))
+    };
+    let bytes = decoded.ok()?;
+    if let Some(args) = frame.args.as_object_mut() {
+        args.remove("data");
+    }
+    Some(bytes)
+}
+
+/// What a connection's handshake may take beside its hello.
+const HANDSHAKE_MOST: usize = 64 << 10;
+
+/// How much of a connection is read before its hello is a paired device's.
+struct Gate {
+    budget: usize,
+    read: AtomicU64,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl Gate {
+    fn new(budget: usize) -> Gate {
+        Gate { budget, read: AtomicU64::new(0), open: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn open(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
+    /// Whether `more` bytes read keep the connection within its budget.
+    fn took(&self, more: usize) -> bool {
+        if self.open.load(Ordering::Acquire) {
+            return true;
+        }
+        let read = self.read.fetch_add(more as u64, Ordering::AcqRel) + more as u64;
+        read <= self.budget as u64
+    }
+}
+
+/// A connection's bytes, counted against its [`Gate`] until it opens: past
+/// the budget, the read fails and the connection ends.
+struct Metered<S> {
+    io: S,
+    gate: Arc<Gate>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Metered<S> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.io).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = &polled {
+            if !self.gate.took(buf.filled().len() - before) {
+                return std::task::Poll::Ready(Err(std::io::Error::other("more came before a hello than a hello is")));
+            }
+        }
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+    fn poll_write_vectored(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, bufs: &[std::io::IoSlice<'_>]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+}
+
+#[cfg(test)]
+mod held_aside_tests {
+    use super::*;
+
+    /// A3b-1 Review 2 Minors 3 and 5: only the held-aside commands are
+    /// offered to the hub's own lane, and a pairing link is never kept for
+    /// a replay.
+    #[test]
+    fn only_held_aside_commands_go_to_the_hub_and_a_pairing_link_is_never_kept() {
+        assert!(held_aside("channel.pair_finish") && held_aside("integration.extension_pair"));
+        for name in ["thread.send", "integration.profile_add", "integration.extension_pair.x", "channel.pair_start", ""] {
+            assert!(!held_aside(name), "{name}");
+        }
+        let link = pill_proto::Output::SignInLink { account: "your-browser extension".into(), link: "ws://127.0.0.1:1/#pair.x".into(), lapses_at: 1, code: None };
+        assert!(!kept_for_replay("integration.extension_pair", &link), "a one-time link is never replayed");
+        assert!(kept_for_replay("integration.extension_pair", &pill_proto::Output::Done), "a step's plain answer is");
+        assert!(kept_for_replay("channel.pair_finish", &link), "only an extension's pairing link is held back");
+        // Wave B: the owner's setup commands are held aside and never kept.
+        // A live sign-in's start, polls, input and cancel (§15.3) too: each in
+        // a task of its own, so a cancel never waits behind a poll; its input
+        // carries a one-time code, so a replay would hand it over again.
+        for name in [
+            "integration.install",
+            "integration.profile_secret_set",
+            "integration.profile_secret_clear",
+            "integration.profile_test",
+            "integration.owner_step",
+            "integration.owner_step_start",
+            "integration.owner_step_poll",
+            "integration.owner_step_input",
+            "integration.owner_step_cancel",
+            "integration.remote_mcp_oauth_start",
+            "integration.remote_mcp_oauth_poll",
+            "integration.remote_mcp_oauth_finish",
+            "integration.remote_mcp_oauth_cancel",
+            // Flighty's one-click sign-in: a replay would read the app's
+            // sign-in again with nobody watching.
+            "integration.profile_secret_import",
+        ] {
+            assert!(held_aside(name), "{name}");
+            assert!(UNRECORDED_SETUP.contains(&name), "{name}: a task of its own");
+            assert!(!kept_for_replay(name, &pill_proto::Output::Done), "{name}: never replayed");
+            let saved = pill_proto::Output::IntegrationSecretsSaved { ok: true, saved_keys: vec!["token".into()] };
+            assert!(!kept_for_replay(name, &saved), "{name}");
+        }
+        // The owner's own plugins: held aside, in the order the screen sent
+        // them (a check before its add), and nothing secret in them, so a
+        // repeat of the same id is answered as before.
+        for name in ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove"] {
+            assert!(held_aside(name), "{name}");
+            assert!(!UNRECORDED_SETUP.contains(&name), "{name}: on the held lane, never a task of its own");
+            let added = pill_proto::Output::IntegrationPluginAdded { id: "com.example.weatherdesk".into(), state: "test".into() };
+            assert!(kept_for_replay(name, &added), "{name}");
+        }
+        for name in ["integration.profile_add", "integration.profile_secret", "integration.install.x", "integration.plugin", "integration.plugin_check.x"] {
+            assert!(!held_aside(name), "{name}: a record command, or none");
+        }
+    }
+
+    /// S3: a test of an MCP server waits on its host machine, so it is held
+    /// apart from the device's ordered lane; it is still applied as a
+    /// record command (never sent to the hub as its own), and nothing else
+    /// moves lanes with it.
+    #[test]
+    fn an_mcp_server_test_waits_on_the_held_lane_as_a_record_command() {
+        assert!(held_lane("mcp_server.test"));
+        assert!(!held_aside("mcp_server.test"), "applied as a record command, never `send_unrecorded`");
+        assert!(serde_json::from_value::<Command>(serde_json::json!({ "name": "mcp_server.test", "args": { "id": "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01" } })).is_ok(), "read as a record command");
+        for name in ["mcp_server.add", "mcp_server.update", "thread.send", "mcp_server.test.x"] {
+            assert!(!held_lane(name), "{name}");
+        }
+        assert!(held_lane("channel.pair_finish"), "the held-aside commands keep their lane");
+    }
+
+    /// Phase 2.5 Review 1 P2-1: a pause of a consult waits on the
+    /// consult's machine to stop its turn, so it is held apart from the
+    /// device's ordered lane; it is still applied as a command through the
+    /// hub's way in (never `send_unrecorded`), and a cancel stays ordered.
+    #[test]
+    fn a_consult_pause_waits_on_the_held_lane_as_a_command() {
+        assert!(held_lane("consult.pause"));
+        assert!(!held_aside("consult.pause"), "applied as a command, never `send_unrecorded`");
+        let pause = serde_json::from_value::<Command>(serde_json::json!({ "name": "consult.pause", "args": { "consult_id": "cst_0123456789abcdef", "turn": 2 } }));
+        assert!(matches!(pause, Ok(Command::ConsultPause(_))), "read as a command: {pause:?}");
+        for name in ["consult.cancel", "consult.pause.x", "consult"] {
+            assert!(!held_lane(name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use pill_proto::client::{split, FLAG_DEFLATE};
+
+    #[test]
+    fn a_picture_read_is_sent_plain_whatever_its_size() {
+        // Large enough that the usual packing would deflate it.
+        let data = "iVBORw0KGgo".repeat(4096);
+        let bytes = picture_frame(42, "sha256:abc".into(), crate::needs::PictureData { media_type: "image/png".into(), data: data.clone() });
+        assert_eq!(bytes[1] & FLAG_DEFLATE, 0, "never deflated");
+        let (deflated, body) = split(&bytes).unwrap();
+        assert!(!deflated);
+        let frame: FeedFrame = serde_json::from_slice(body).unwrap();
+        match frame {
+            FeedFrame::PictureRead(read) => {
+                assert_eq!(read.req, 42);
+                assert_eq!(read.at, "sha256:abc");
+                assert_eq!(read.media_type, "image/png");
+                assert_eq!(read.data, data);
+            }
+            other => panic!("not a picture read: {other:?}"),
+        }
+        // What every client reads it with.
+        let again: FeedFrame = decode(&bytes, usize::MAX).unwrap();
+        assert!(matches!(again, FeedFrame::PictureRead(PictureRead { req: 42, .. })));
+    }
+
+    /// Rows with nothing in them but one picture.
+    struct OnePicture {
+        rev: watch::Sender<Revision>,
+        data: String,
+    }
+
+    impl crate::needs::Rows for OnePicture {
+        fn whole(&self, _: Vec<SyncCollection>) -> crate::needs::Fut<'_, Result<crate::needs::Whole, String>> {
+            Box::pin(async { Ok(crate::needs::Whole { rev: Revision::ZERO, rows: Vec::new() }) })
+        }
+        fn since(&self, _: Vec<SyncCollection>, rev: Revision) -> crate::needs::Fut<'_, Result<Since, String>> {
+            Box::pin(async move { Ok(Since::Changes { rev, changes: Vec::new() }) })
+        }
+        fn follow(&self) -> watch::Receiver<Revision> {
+            self.rev.subscribe()
+        }
+        fn closed_items(&self, _: ProjectId, _: Revision) -> crate::needs::Fut<'_, Result<crate::needs::Whole, String>> {
+            Box::pin(async { Ok(crate::needs::Whole { rev: Revision::ZERO, rows: Vec::new() }) })
+        }
+        fn picture(&self, at: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::PictureData>, String>> {
+            let data = self.data.clone();
+            Box::pin(async move { Ok((at == "sha256:kept").then(|| crate::needs::PictureData { media_type: "image/png".into(), data })) })
+        }
+        /// A folder's page; a file's piece, in base64 for `.bin`, as text
+        /// otherwise: each holding the picture's data, large enough that the
+        /// usual packing would deflate it.
+        fn files(&self, wanted: Wanted) -> crate::needs::Fut<'_, Result<Read, String>> {
+            let data = self.data.clone();
+            Box::pin(async move {
+                match wanted {
+                    Wanted::Folder { path, .. } => Ok(Read::Page(pill_proto::wire::FolderPage { id: "p".into(), path, error: Some(data), ..Default::default() })),
+                    Wanted::File { path, .. } if path.ends_with(".bin") => Ok(Read::Piece(pill_proto::wire::FilePiece { id: "f".into(), path, base64: Some(data), ..Default::default() })),
+                    // A machine's piece of bytes, offered to a line that takes them as they are (as the hub's
+                    // `Files::read` does), else in base64 (the data stands for both).
+                    Wanted::File { path, .. } if path.ends_with(".raw") => {
+                        let length = data.len() as u64;
+                        let base64 = crate::raw::offer(data.into_bytes()).err().map(|bytes| String::from_utf8(bytes).unwrap_or_default());
+                        Ok(Read::Piece(pill_proto::wire::FilePiece { id: "f".into(), path, base64, length, size: length, ..Default::default() }))
+                    }
+                    // A piece that failed offers nothing, even where it would be taken.
+                    Wanted::File { path, .. } if path.ends_with(".gone") => Ok(Read::Piece(pill_proto::wire::FilePiece { id: "f".into(), path, error: Some("no such file".into()), ..Default::default() })),
+                    Wanted::File { path, .. } => Ok(Read::Piece(pill_proto::wire::FilePiece { id: "f".into(), path, text: Some(data), ..Default::default() })),
+                    _ => Err("not a file".to_owned()),
+                }
+            })
+        }
+        /// Any read: its name, and the picture's bytes as its answer.
+        fn ask(&self, _: MemberId, req: u64, wanted: Wanted) -> crate::needs::Fut<'_, Result<FeedFrame, String>> {
+            let data = self.data.clone();
+            Box::pin(async move {
+                let Wanted::Read { name, .. } = wanted else { return Err("not a read".to_owned()) };
+                // A kept file's piece offers its bytes to a line that takes them, as the hub's does.
+                if name == "attachment.file" && crate::raw::offer(data.as_bytes().to_vec()).is_ok() {
+                    return Ok(FeedFrame::ReadGot(pill_proto::client::ReadGot { req, answer: serde_json::json!({ "name": name, "eof": true }) }));
+                }
+                Ok(FeedFrame::ReadGot(pill_proto::client::ReadGot { req, answer: serde_json::json!({ "name": name, "bytes_b64": data }) }))
+            })
+        }
+    }
+
+    struct Nothing;
+    impl crate::needs::Pieces for Nothing {
+        fn after(&self, _: ThreadId, _: u64, _: usize) -> crate::needs::Fut<'_, Result<Vec<pill_proto::wire::EntryFrame>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn before(&self, _: ThreadId, _: u64, _: usize) -> crate::needs::Fut<'_, Result<Vec<pill_proto::wire::EntryFrame>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn detail(&self, _: ThreadId, _: u64) -> crate::needs::Fut<'_, Result<Option<pill_proto::wire::ActionDetail>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn live(&self, _: &ThreadId) -> crate::needs::Listening {
+            crate::needs::Listening { last: 0, pieces: mpsc::channel(1).1 }
+        }
+    }
+    impl crate::needs::Devices for Nothing {
+        fn who(&self, _: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+    impl crate::needs::Commands for Nothing {
+        fn apply(&self, _: Envelope) -> crate::needs::Fut<'_, Result<pill_proto::Applied, Rejected>> {
+            Box::pin(async { Err(Rejected::invalid("nothing is applied here")) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_get_for_a_picture_is_answered_plain_and_a_missing_one_refused() {
+        let data = "iVBORw0KGgo".repeat(4096);
+        let nothing = Arc::new(Nothing);
+        let needs = Needs {
+            rows: Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: data.clone() }),
+            pieces: nothing.clone(),
+            devices: nothing.clone(),
+            commands: nothing,
+        };
+        let config = Config::default();
+        assert!(config.packing.deflate_over < data.len(), "the usual packing would deflate it");
+        let feed = Feed::start(config, needs).await.unwrap();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+
+        let kept = read_rows(&feed.inner, 0, &member, GetRequest { req: 7, what: Wanted::Picture { at: "sha256:kept".into() } }).await;
+        let (deflated, body) = split(&kept).unwrap();
+        assert!(!deflated, "a picture read goes plain");
+        assert_eq!(kept[1] & FLAG_DEFLATE, 0);
+        match serde_json::from_slice::<FeedFrame>(body).unwrap() {
+            FeedFrame::PictureRead(read) => assert_eq!((read.req, read.at.as_str(), read.media_type.as_str(), read.data == data), (7, "sha256:kept", "image/png", true)),
+            other => panic!("not a picture read: {other:?}"),
+        }
+
+        let missing = read_rows(&feed.inner, 0, &member, GetRequest { req: 8, what: Wanted::Picture { at: "sha256:gone".into() } }).await;
+        match decode::<FeedFrame>(&missing, usize::MAX).unwrap() {
+            FeedFrame::Failed(failed) => assert_eq!((failed.req, failed.reason.as_str()), (8, "no picture is kept there")),
+            other => panic!("not refused: {other:?}"),
+        }
+
+        // A wiki's picture read (`wiki.asset_read`) goes plain too; any
+        // other read is packed as usual.
+        let read = |req, name: &str| GetRequest { req, what: Wanted::Read { name: name.into(), args: serde_json::json!({ "asset": "was_x" }) } };
+        let asset = read_rows(&feed.inner, 0, &member, read(9, "wiki.asset_read")).await;
+        let (deflated, body) = split(&asset).unwrap();
+        assert!(!deflated, "a wiki picture's read goes plain");
+        match serde_json::from_slice::<FeedFrame>(body).unwrap() {
+            FeedFrame::ReadGot(got) => assert_eq!((got.req, got.answer["name"].as_str(), got.answer["bytes_b64"] == data), (9, Some("wiki.asset_read"), true)),
+            other => panic!("not a read: {other:?}"),
+        }
+        let other = read_rows(&feed.inner, 0, &member, read(10, "wiki.asset_list")).await;
+        assert!(split(&other).unwrap().0, "another read is deflated as before");
+        // A kept file or picture read (`attachment.file`,
+        // `attachment.picture`) goes plain as well.
+        for (req, name) in [(11, "attachment.file"), (12, "attachment.picture")] {
+            let kept = read_rows(&feed.inner, 0, &member, read(req, name)).await;
+            assert_eq!(kept[1] & FLAG_DEFLATE, 0, "{name} goes plain");
+            match decode::<FeedFrame>(&kept, 64 << 20).unwrap() {
+                FeedFrame::ReadGot(got) => assert_eq!((got.req, got.answer["name"].as_str(), got.answer["bytes_b64"] == data), (req, Some(name), true)),
+                other => panic!("not a read: {other:?}"),
+            }
+        }
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_sent_as_its_bytes_and_again_in_base64_is_the_same_command_and_gets_its_first_answer() {
+        use pill_proto::client::RawBytes;
+        /// Takes every upload piece (`done`), once each: a second apply would be a second answer.
+        struct Takes(std::sync::atomic::AtomicU64);
+        impl crate::needs::Commands for Takes {
+            fn apply(&self, envelope: Envelope) -> crate::needs::Fut<'_, Result<pill_proto::Applied, Rejected>> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::pin(async move {
+                    let Command::AttachmentUpload(upload) = envelope.command else { return Err(Rejected::invalid("not an upload")) };
+                    assert!(upload.raw.is_some() && upload.data.is_none(), "the hub is given the bytes, decoded once");
+                    Ok(pill_proto::Applied { revision: Revision(n), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })
+                })
+            }
+        }
+        let nothing = Arc::new(Nothing);
+        let takes = Arc::new(Takes(std::sync::atomic::AtomicU64::new(0)));
+        let needs = Needs {
+            rows: Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() }),
+            pieces: nothing.clone(),
+            devices: nothing,
+            commands: takes.clone(),
+        };
+        let feed = Feed::start(Config::default(), needs).await.unwrap();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let piece: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        let cmd = |id: &str, args: serde_json::Value, raw: Option<Vec<u8>>| CommandFrame { id: id.into(), name: "attachment.upload".into(), args, expect: Vec::new(), raw: raw.map(RawBytes) };
+        let place = serde_json::json!({ "upload_id": "ul_1", "offset": 0, "done": false });
+        // Sent as its bytes on a binary line, and answered `done`.
+        let first = answer(&feed.inner, &member, cmd("c1", place.clone(), Some(piece.clone()))).await;
+        assert!(matches!(decode::<FeedFrame>(&first, 1 << 20).unwrap(), FeedFrame::Done(Done { output: pill_proto::Output::Done, .. })));
+        // The line drops; the engine sends it again with its hello, in base64: the first answer, not a reused id.
+        let mut b64 = place.clone();
+        b64["data"] = serde_json::Value::String(pill_proto::sandbox_tunnel::b64_encode(&piece));
+        let again = answer(&feed.inner, &member, cmd("c1", b64.clone(), None)).await;
+        assert_eq!(again, first, "the cached first answer");
+        assert_eq!(takes.0.load(Ordering::SeqCst), 1, "applied once");
+        // Sent first in base64 and again as its bytes: the same.
+        let b = answer(&feed.inner, &member, cmd("c2", b64.clone(), None)).await;
+        assert_eq!(answer(&feed.inner, &member, cmd("c2", place.clone(), Some(piece.clone()))).await, b);
+        // The empty last piece (a file put by plain HTTP), either way.
+        let done = serde_json::json!({ "upload_id": "ul_1", "offset": 9, "done": true, "data": "" });
+        let e = answer(&feed.inner, &member, cmd("c3", done.clone(), None)).await;
+        let mut bare = done.clone();
+        bare.as_object_mut().unwrap().remove("data");
+        assert_eq!(answer(&feed.inner, &member, cmd("c3", bare, Some(Vec::new()))).await, e);
+        // Other bytes under the same id are still a reused id.
+        let mut other = piece.clone();
+        other[0] ^= 1;
+        let reused = answer(&feed.inner, &member, cmd("c1", place.clone(), Some(other))).await;
+        let reused = decode::<FeedFrame>(&reused, 1 << 20).unwrap();
+        assert!(matches!(&reused, FeedFrame::Refused(Refused { rejected: Rejected::IdReused { .. }, .. })), "other bytes: {reused:?}");
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_files_piece_goes_as_its_own_bytes_to_a_line_that_takes_them() {
+        use pill_proto::client::{split_binary, FLAG_BINARY};
+        let data = "\u{1}raw bytes, not base64 ".repeat(20_000);
+        let nothing = Arc::new(Nothing);
+        let needs = Needs {
+            rows: Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: data.clone() }),
+            pieces: nothing.clone(),
+            devices: nothing.clone(),
+            commands: nothing,
+        };
+        let feed = Feed::start(Config::default(), needs).await.unwrap();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let read = |req, name: &str| GetRequest { req, what: Wanted::Read { name: name.into(), args: serde_json::json!({}) } };
+
+        let binary = read_rows_on(&feed.inner, 0, &member, read(21, "attachment.file"), Binary::ALL).await;
+        assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
+        let parts = split_binary(&binary).unwrap();
+        assert_eq!(parts.raw, Some(data.as_bytes()));
+        assert_eq!(binary.len(), parts.json.len() + data.len() + 6, "no base64: a quarter less on the line");
+        match serde_json::from_slice::<FeedFrame>(parts.json).unwrap() {
+            FeedFrame::ReadGot(got) => {
+                assert_eq!((got.req, got.answer["name"].as_str(), got.answer["eof"].as_bool()), (21, Some("attachment.file"), Some(true)));
+                assert!(got.answer.get("bytes_b64").is_none(), "the JSON leaves them out");
+            }
+            other => panic!("not a read: {other:?}"),
+        }
+        // A line that did not say `binary_bytes` is answered in base64, plain, as before.
+        let plain = read_rows_on(&feed.inner, 0, &member, read(22, "attachment.file"), Binary::default()).await;
+        assert_eq!(plain[1], 0);
+        match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
+            FeedFrame::ReadGot(got) => assert_eq!(got.answer["bytes_b64"].as_str(), Some(data.as_str())),
+            other => panic!("not a read: {other:?}"),
+        }
+        // Only a kept file's piece goes so: a wiki picture's read stays as it was, even on such a line.
+        let wiki = read_rows_on(&feed.inner, 0, &member, read(23, "wiki.asset_read"), Binary::ALL).await;
+        assert_eq!(wiki[1], 0);
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machines_file_piece_goes_as_its_own_bytes_to_a_line_that_takes_them() {
+        use pill_proto::client::{split_binary, FLAG_BINARY};
+        // 510 KiB, a pill.link block's piece: the bytes alone after the frame, never a third more as base64.
+        let data = "\u{1}a machine's bytes ".repeat(522_240 / 20);
+        let nothing = Arc::new(Nothing);
+        let needs = Needs {
+            rows: Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: data.clone() }),
+            pieces: nothing.clone(),
+            devices: nothing.clone(),
+            commands: nothing,
+        };
+        let feed = Feed::start(Config::default(), needs).await.unwrap();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let file = |req, path: &str| GetRequest { req, what: Wanted::File { node: None, place: None, project: None, path: path.into(), offset: 0, length: Some(522_240), thread: None } };
+
+        let binary = read_rows_on(&feed.inner, 0, &member, file(31, "~/movie.raw"), Binary::ALL).await;
+        assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
+        let parts = split_binary(&binary).unwrap();
+        assert_eq!(parts.raw, Some(data.as_bytes()));
+        assert_eq!(binary.len(), parts.json.len() + data.len() + 6, "no base64 on the line");
+        match serde_json::from_slice::<FeedFrame>(parts.json).unwrap() {
+            FeedFrame::Files(got) => {
+                let piece = got.piece.expect("a piece");
+                assert_eq!((got.req, piece.length, piece.size, piece.base64.as_deref(), piece.text.as_deref()), (31, data.len() as u64, data.len() as u64, None, None));
+            }
+            other => panic!("not a piece: {other:?}"),
+        }
+        // A line that said `binary_bytes` alone (an app from before `binary_files`, which refuses a binary `files`
+        // frame) gets the piece in base64, plain, never FLAG_BINARY; an `attachment.file` read still goes binary there.
+        let older = read_rows_on(&feed.inner, 0, &member, file(36, "~/movie.raw"), Binary { bytes: true, files: false }).await;
+        assert_eq!(older[1], 0, "plain, never binary nor deflated");
+        match decode::<FeedFrame>(&older, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (36, Some(data.clone()))),
+            other => panic!("not a piece: {other:?}"),
+        }
+        let kept = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 37, what: Wanted::Read { name: "attachment.file".into(), args: serde_json::json!({}) } }, Binary { bytes: true, files: false }).await;
+        assert_eq!(kept[1], FLAG_BINARY, "a kept file's read answer is binary as before");
+        // A line that did not say `binary_bytes` gets the piece in base64, plain, as before.
+        let plain = read_rows_on(&feed.inner, 0, &member, file(32, "~/movie.raw"), Binary::default()).await;
+        assert_eq!(plain[1], 0, "plain, never binary nor deflated");
+        match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (32, Some(data.clone()))),
+            other => panic!("not a piece: {other:?}"),
+        }
+        // A piece that failed, a text piece and a folder's page stay as they were on such a line.
+        let gone = read_rows_on(&feed.inner, 0, &member, file(33, "~/movie.gone"), Binary::ALL).await;
+        assert_ne!(gone[1], FLAG_BINARY);
+        match decode::<FeedFrame>(&gone, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.error).as_deref(), Some("no such file")),
+            other => panic!("not a piece: {other:?}"),
+        }
+        let text = read_rows_on(&feed.inner, 0, &member, file(34, "~/notes.txt"), Binary::ALL).await;
+        assert_ne!(text[1], FLAG_BINARY);
+        match decode::<FeedFrame>(&text, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.text), Some(data.clone())),
+            other => panic!("not a piece: {other:?}"),
+        }
+        let folder = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 35, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }, Binary::ALL).await;
+        assert_ne!(folder[1], FLAG_BINARY);
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_files_piece_in_base64_goes_plain_and_text_or_a_folder_is_packed_as_usual() {
+        let data = "iVBORw0KGgo".repeat(4096);
+        let nothing = Arc::new(Nothing);
+        let needs = Needs {
+            rows: Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: data.clone() }),
+            pieces: nothing.clone(),
+            devices: nothing.clone(),
+            commands: nothing,
+        };
+        let config = Config::default();
+        assert!(config.packing.deflate_over < data.len(), "the usual packing would deflate it");
+        let feed = Feed::start(config, needs).await.unwrap();
+        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let file = |req, path: &str| GetRequest { req, what: Wanted::File { node: None, place: None, project: None, path: path.into(), offset: 0, length: None, thread: None } };
+
+        let binary = read_rows(&feed.inner, 0, &member, file(1, "~/a.bin")).await;
+        assert_eq!(binary[1] & FLAG_DEFLATE, 0, "a base64 piece goes plain");
+        match decode::<FeedFrame>(&binary, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => {
+                let piece = got.piece.expect("a piece");
+                assert_eq!((got.req, piece.base64.as_deref() == Some(data.as_str()), piece.text.is_none()), (1, true, true));
+            }
+            other => panic!("not a files frame: {other:?}"),
+        }
+
+        let text = read_rows(&feed.inner, 0, &member, file(2, "~/a.txt")).await;
+        assert_ne!(text[1] & FLAG_DEFLATE, 0, "a text piece is deflated as before");
+        match decode::<FeedFrame>(&text, 64 << 20).unwrap() {
+            FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.text).as_deref() == Some(data.as_str())), (2, true)),
+            other => panic!("not a files frame: {other:?}"),
+        }
+
+        let folder = read_rows(&feed.inner, 0, &member, GetRequest { req: 3, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }).await;
+        assert_ne!(folder[1] & FLAG_DEFLATE, 0, "a folder page is deflated as before");
+        assert!(matches!(decode::<FeedFrame>(&folder, 64 << 20).unwrap(), FeedFrame::Files(FilesGot { req: 3, page: Some(_), .. })));
+        feed.stop();
+    }
+}
+
+#[cfg(test)]
+mod store_split_tests {
+    use super::*;
+    use pill_proto::RowKind;
+
+    fn put(kind: RowKind, json: serde_json::Value) -> Change {
+        Change::Put { row: AnyRow::from_json(kind, &json.to_string()).unwrap() }
+    }
+
+    fn gone(kind: RowKind, id: &str, rev: u64) -> Change {
+        Change::Gone { row: RowRef::new(kind, id), rev: Revision(rev) }
+    }
+
+    fn core(rev: u64) -> Change {
+        put(RowKind::IntegrationConnection, serde_json::json!({ "id": format!("icn_01ARZ3NDEKTSV4RRFFQ69G5F{rev:02}"), "integration_id": "github", "default_node_id": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "proxy_allowed": false, "created_at": 1, "updated_at": 1, "rev": rev, "created_rev": rev }))
+    }
+
+    fn open(rev: u64) -> Change {
+        put(RowKind::IntegrationAccessRequest, serde_json::json!({ "id": format!("irq_01ARZ3NDEKTSV4RRFFQ69G5F{rev:02}"), "thread": "thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "place": { "kind": "home" }, "integration_id": "github", "requested_tier": "standard", "asked_tier": "standard", "reason": "to list pull requests", "created_at": 1, "rev": rev, "created_rev": rev }))
+    }
+
+    fn thread(rev: u64) -> Change {
+        put(RowKind::Thread, serde_json::json!({ "id": format!("thr_01ARZ3NDEKTSV4RRFFQ69G5F{rev:02}"), "state": "asleep", "origin": { "kind": "hub", "why": "work" }, "rev": rev, "created_rev": rev }))
+    }
+
+    /// One read of the record from the oldest revision among the
+    /// collections, split so each holds only what changed after what the
+    /// client has of it: puts and leavings alike, at the revision itself
+    /// left out.
+    #[test]
+    fn a_read_from_the_oldest_revision_keeps_each_collection_to_what_changed_after_its_own() {
+        let have = Have { core: Revision(30), open: Revision(20), threads: Revision(10) };
+        let changes = vec![
+            core(15), core(30), core(31), gone(RowKind::IntegrationConnection, "icn_01ARZ3NDEKTSV4RRFFQ69G5F99", 25), gone(RowKind::IntegrationConnection, "icn_01ARZ3NDEKTSV4RRFFQ69G5F98", 35),
+            open(12), open(20), open(21), gone(RowKind::IntegrationAccessRequest, "irq_01ARZ3NDEKTSV4RRFFQ69G5F99", 18), gone(RowKind::IntegrationAccessRequest, "irq_01ARZ3NDEKTSV4RRFFQ69G5F98", 22),
+            thread(10), thread(11), gone(RowKind::Thread, "thr_01ARZ3NDEKTSV4RRFFQ69G5F99", 9), gone(RowKind::Thread, "thr_01ARZ3NDEKTSV4RRFFQ69G5F98", 13),
+        ];
+        let all = [SyncCollection::Core, SyncCollection::Open, SyncCollection::Threads];
+        let split = split_since(changes.clone(), &all, &have);
+        let revs = |n: usize| split[n].iter().map(|change| (matches!(change, Change::Gone { .. }), change.rev().0)).collect::<Vec<_>>();
+        assert_eq!(revs(index(SyncCollection::Core)), [(false, 31), (true, 35)]);
+        assert_eq!(revs(index(SyncCollection::Open)), [(false, 21), (true, 22)]);
+        assert_eq!(revs(index(SyncCollection::Threads)), [(false, 11), (true, 13)]);
+        // A collection not asked for is never filled, whatever the record sent.
+        let split = split_since(changes, &[SyncCollection::Open], &have);
+        assert!(split[index(SyncCollection::Core)].is_empty() && split[index(SyncCollection::Threads)].is_empty());
+        assert_eq!(split[index(SyncCollection::Open)].len(), 2);
+    }
+}

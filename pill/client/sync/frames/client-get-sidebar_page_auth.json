@@ -1,0 +1,1 @@
+{"t":"get","req":30,"what":"sidebar_page_auth","page":"spg_01JD0000000000000000000019","scope":"page","provider":"github","action":{"op":"connect","bundle":{"kind":"oauth","access_token":"gho_example","token_type":"Bearer","refresh_token":"ghr_example","expires_at":1794877200000,"extra_headers":{"X-Api-Version":"2022-11-28"},"account_label":"octo@example.com"}}}

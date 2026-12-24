@@ -1,0 +1,68 @@
+# Agent Browser: audit
+
+| | |
+|---|---|
+| Upstream | https://github.com/vercel-labs/agent-browser (`agent-browser`, Rust) |
+| License | `Apache-2.0` |
+| Install | `github_release` v0.45.0 (latest at audit, 2026-11-25) |
+| Sign-in | `none`; optional `BROWSER_USE_API_KEY` for Browser Use Cloud browsers |
+| Audited | 2026-12-13, linux_x64 binary run in a sandbox (`--help`, `--version`, `install`, `upgrade`; its `AGENT_BROWSER_*`/`BROWSER_USE_*` variables read from the binary) |
+
+## Pinned artifacts
+
+Each file was downloaded and hashed in a clean cloud sandbox; every sum also matches the `digest` GitHub publishes for the asset. Bare binaries, so no `asset_pattern`.
+
+| Platform | File | SHA-256 | Program |
+|---|---|---|---|
+| darwin_arm64 | `agent-browser-darwin-arm64` | `bdd665cddefcc61488e0ffe383d7aee33d47b7a6b5b36dc75ae10d1e827826f7` | the file itself (a bare binary) |
+| darwin_x86_64 | `agent-browser-darwin-x64` | `4696167af4c90394c1cd1da78d461f39bd074d3e0d686ac57cf67b29e28b2171` | the file itself (a bare binary) |
+| linux_x86_64 | `agent-browser-linux-x64` | `5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087` | the file itself (a bare binary) |
+| linux_arm64 | `agent-browser-linux-arm64` | `dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224` | the file itself (a bare binary) |
+
+## Why this and not `browser-use`
+
+The catalog picks agent-browser with the Browser Use Cloud provider over
+`browser-use` v1.0, which runs a Python REPL on the host. agent-browser
+is one Rust binary driving Chrome over CDP; with `-p browser-use` (or
+`AGENT_BROWSER_PROVIDER`) it drives a remote Browser Use Cloud browser
+using `BROWSER_USE_API_KEY`.
+
+## Checks
+
+- **Updates.** `AGENT_BROWSER_NO_VERSION_CHECK=1`; `upgrade` (detects
+  npm, Homebrew or Cargo and updates itself) is blocked.
+- **No listeners.** `stream` (live view over a local WebSocket port) and
+  `dashboard` are blocked.
+- **No plugins.** `plugin` and `plugins` are blocked (the whole trees).
+  `plugin add|install <pkg>` writes `{command: "npx", args: ["-y", pkg]}`
+  into the global config and spawns it at once for manifest discovery, and
+  `plugin run` spawns it again (`cli/src/plugins.rs` at v0.45.0): unpinned
+  `npx -y`, a launcher the contract bans, reachable from sandboxes through
+  the hub.
+- **Browser download.** `agent-browser install` fetches Chrome for Testing
+  at setup; `install --with-deps` (short `-d`) runs the system package manager with
+  sudo on Linux. `runtime.blocked_flags` refuses both under `install`, and
+  the safety notes say so.
+- **Telemetry.** None found in the binary's variables.
+- **Uber depends on it:** `dev.pill.uber` signs in through this
+  integration (`requires_integrations`).
+- **Network.** `*.browser-use.com` for the cloud provider. A browser
+  reaches whatever sites it is pointed at; that cannot be listed ahead.
+
+## Residual risks
+
+- `multi_profile: false`: browser state and sockets live in the tool's own
+  folders; keeping two profiles apart needs the host to set
+  `AGENT_BROWSER_SOCKET_DIR`/`AGENT_BROWSER_PROFILE` per profile, which the
+  contract cannot yet express.
+- `eval` runs JavaScript inside the page (the browser's sandbox, not the
+  node); it is part of the tool's purpose and left available.
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
+
+- `--with-deps` under `install`
+- `-d` under `install`
+
+v0.45.0 `cli/src/main.rs` reads `a == "--with-deps" || a == "-d"` for `install`, so both spellings are blocked under `install`.

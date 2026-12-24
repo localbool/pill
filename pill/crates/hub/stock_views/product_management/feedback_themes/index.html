@@ -1,0 +1,650 @@
+<main class="u-page ft" id="ft" data-layout="full">
+<header class="ft-top">
+<div class="ft-sum"><span class="ft-name" id="ft-name"></span><span class="ft-toks" id="ft-toks"></span></div>
+<button type="button" class="u-btn quiet" id="ft-csv">Export CSV</button>
+</header>
+<div class="ft-split" id="ft-split">
+<section class="u-split-list ft-list" id="ft-list" aria-label="Feedback themes">
+<div class="ft-tool"><div id="ft-filter"></div><div class="ft-head" id="ft-head" aria-hidden="true"><span data-k="title">Theme</span><span data-k="items">Items</span><span data-k="change">Change</span><span data-k="accounts">Accounts</span><span>Top share</span></div></div>
+<ul class="ft-rows" id="ft-rows" role="listbox" aria-label="Themes"></ul>
+</section>
+<aside class="u-split-detail u-insp ft-insp" id="ft-insp" aria-label="Selected theme"></aside>
+</div>
+</main>
+<style>
+/* Feedback Themes: one row per theme, its counts kept apart (items, distinct known accounts, unknown), grouping
+   decisions kept across imports. Direction A, tokens only. The column it is sorted by carries the ink; what customers
+   said is set to be read. One filled control on the screen, Discuss. */
+.u-page.ft { gap: 0; padding-bottom: 0; }
+.ft-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 0 10px 4px; border-bottom: 1px solid var(--u-rule); }
+.ft-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; min-width: 0; }
+.ft-name { font: 600 15px/20px var(--u-sans); color: var(--u-text); font-variant-numeric: tabular-nums; }
+.ft-toks { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ft-toks > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ft-toks b { color: var(--u-text); font-weight: 500; }
+.ft-top > .u-btn { margin-inline: auto -12px; color: var(--u-text-2); }
+.ft-top > .u-btn:hover { color: var(--u-text); }
+
+/* The list pane measures itself: tabs, search and sort share a line while they fit. */
+.ft-list { container: ft-list / inline-size; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.ft-tool { position: sticky; top: 0; z-index: 2; padding: 10px 0 0; background: var(--u-ground); }
+.ft-tool .u-filterbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px 0; }
+.ft-tool .u-filterbar-tabs { grid-column: 1; grid-row: 1; padding-inline-start: 4px; }
+.ft-tool .u-filterbar-q { grid-column: 2; grid-row: 1; justify-self: end; width: calc(100% - 20px); max-width: 280px; }
+.ft-tool .u-filterbar-clear { grid-column: 3; grid-row: 1; margin-inline-start: 4px; }
+.ft-sort { grid-column: 4; grid-row: 1; margin-inline: 4px -2px; }
+.ft-tool .u-filterbar-count { display: none; }
+.ft-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.ft-tool .u-filterbar-q > .u-input:hover, .ft-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.ft-tool .u-filterbar-kbd { border-color: transparent; }
+.ft-tool .u-input:not(:placeholder-shown) ~ .u-filterbar-kbd { display: none; }
+.ft-sort.u-btn { color: var(--u-text-2); }
+.ft-sort.u-btn:hover { color: var(--u-text); }
+@container ft-list (max-width: 620px) {
+  .ft-tool .u-filterbar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .ft-tool .u-filterbar-tabs { grid-column: 1 / -1; }
+  .ft-tool .u-filterbar-q { grid-column: 1; grid-row: 2; width: 100%; max-width: none; }
+  .ft-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
+  .ft-sort { grid-column: 3; grid-row: 2; }
+}
+/* A tight pane gives the width back to the theme: closer figures, and where its items came from left to its details. */
+@container ft-list (max-width: 560px) {
+  .ft:not([data-narrow]) .ft-head, .ft:not([data-narrow]) .ft-row { grid-template-columns: minmax(0, 1fr) 40px 52px 60px 64px; column-gap: 8px; }
+  .ft:not([data-narrow]) .ft-src { display: none; }
+}
+
+/* Rows: the theme gets the width; figures end on one edge per column, in tabular digits. */
+.ft-head, .ft-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px 60px 72px 76px; column-gap: 12px; align-items: center; }
+.ft-head { padding: 14px 12px 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ft-head > span:not(:first-child) { text-align: end; }
+.ft-head > span[data-on="true"] { color: var(--u-text); }
+.ft-rows { list-style: none; margin: 0; padding: 0 0 20px; display: flex; flex-direction: column; gap: 2px; }
+.ft-row { padding: 11px 12px; border-radius: 12px; cursor: pointer; }
+.ft-row:hover, .ft-row:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.ft-row[aria-selected="true"] { background: var(--u-panel); }
+.ft-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ft-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; text-wrap: pretty; }
+.ft-rs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ft-rs > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ft-rs > .u-mono { font-size: 11.5px; }
+.ft-rs > .ft-flag { color: var(--u-text); }
+.ft-n { text-align: end; font: 400 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; color: var(--u-text-2); white-space: nowrap; }
+.ft-n[data-on="true"], .ft-n[data-q="ink"] { color: var(--u-text); }
+.ft-n[data-on="true"] { font-weight: 600; }
+.ft-n[data-q="dim"] { color: var(--u-text-2); font-weight: 400; }
+.ft-chev { display: none; margin-top: -4px; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.ft-none { color: var(--u-text-2); padding: 24px 12px; }
+
+/* The inspector: hairline sections, no boxes inside boxes; its title and actions stay as the evidence reads down. */
+.ft-insp { padding: 0 16px 24px 24px; }
+.ft-insp .u-insp-meta { font-family: var(--u-sans); }
+.ft-insp .ft-id { font: 400 11.5px/16px var(--u-mono); }
+.ft-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 18px 0 16px; background: var(--u-ground); }
+.ft-insp > .u-insp-head + .u-insp-sec { padding-top: 16px; }
+.ft-call { display: flex; flex-direction: column; gap: 4px; margin: 0 0 20px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-text-2); }
+.ft-call-h { font-weight: 600; color: var(--u-text); font-variant-numeric: tabular-nums; }
+.ft-call-r { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.ft-call-r > div { display: flex; gap: 6px; }
+.ft-call-r dd { margin: 0; color: var(--u-text); }
+.ft-call-a { display: flex; flex-wrap: wrap; margin-block: 2px -4px; margin-inline-start: -12px; }
+.ft-call-a > .u-btn { padding: 0 12px; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--u-text-2) 60%, var(--u-ground)); text-underline-offset: 4px; }
+.ft-call-a > .u-btn:hover { text-decoration-color: transparent; }
+/* Who sent it: name, a square-ended bar on one scale, the count. */
+.ft-acc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ft-acc li { display: grid; grid-template-columns: minmax(0, 14ch) minmax(0, 1fr) 3ch; gap: 12px; align-items: center; }
+.ft-acc-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-acc-v { font: 400 12.5px/20px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; color: var(--u-text-2); }
+.ft-acc-b { display: block; height: 3px; }
+.ft-acc-b > span { display: block; min-width: 8px; height: 100%; background: color-mix(in srgb, var(--u-text-2) 50%, var(--u-ground)); }
+.ft-acc li[data-top] .ft-acc-b > span { background: var(--u-text); }
+.ft-acc li[data-top] .ft-acc-v { color: var(--u-text); font-weight: 600; }
+.ft-acc li[data-unknown] .ft-acc-n { color: var(--u-text-2); }
+.ft-more { align-self: flex-start; margin-inline-start: -14px; }
+.ft-more.u-btn { color: var(--u-text-2); }
+.ft-more.u-btn:hover { color: var(--u-text); }
+/* What customers said: larger, lighter, no rule beside it; who and where underneath. */
+.ft-ex { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
+.ft-q { margin: 0; color: var(--u-text); font: 400 15px/1.5 var(--u-sans); overflow-wrap: break-word; text-wrap: pretty; }
+.ft-q::before { content: "\201C"; margin-inline-start: -0.45em; }
+.ft-q::after { content: "\201D"; }
+.ft-qm { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ft-qm > span { white-space: nowrap; }
+.ft-qm > .ft-who { color: var(--u-text); }
+.ft-qm > .u-mono { font-size: 11.5px; }
+.ft-work { list-style: none; margin: -6px 0; padding: 0; display: flex; flex-direction: column; }
+.ft-work li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 16px; padding: 6px 0; }
+.ft-ws { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.ft-ws[data-k="ink"] { color: var(--u-text); }
+.ft-empty { color: var(--u-text-2); }
+
+/* Phone: two-line rows; a theme on its own screen with a bar at the top and the actions at the foot. */
+.ft-pbar, .ft-pfoot { display: none; }
+.ft[data-narrow] .ft-top { padding-inline-start: 0; }
+.ft[data-narrow] .ft-top > .u-btn { display: none; }
+.ft[data-narrow] .ft-list { padding-inline-end: 0; }
+.ft[data-narrow] .ft-tool { padding-bottom: 8px; }
+.ft[data-narrow] .ft-sort { margin-inline-end: -14px; }
+.ft[data-narrow] .ft-head { display: none; }
+.ft[data-narrow] .u-filterbar-tabs { display: flex; gap: 24px; width: 100%; padding: 0; }
+html[data-frame="phone"] .ft .u-filterbar-tabs { justify-content: space-between; gap: 8px; }
+.ft[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.ft[data-narrow] .ft-rows { margin-inline: -12px; }
+.ft[data-narrow] .ft-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 12px; }
+.ft[data-narrow] .ft-row > .ft-n { display: none; }
+.ft[data-narrow] .ft-row > .ft-n[data-k="change"] { display: block; }
+.ft[data-narrow] .ft-chev { display: inline; }
+.u-page.ft[data-narrow][data-detail] { padding-top: 0; }
+.ft[data-narrow][data-detail] .ft-top { display: none; }
+.ft[data-narrow] .ft-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+/* As tall as the screen at least (`fit`), so the bar at the foot sits at the foot however little there is to read. */
+.ft[data-narrow] .ft-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.ft[data-narrow] .ft-pfoot { margin-top: auto; }
+.ft[data-narrow] .ft-insp > .u-insp-head { position: static; padding: 18px 0; }
+.ft[data-narrow] .u-insp-acts, .ft[data-narrow] .ft-id { display: none; }
+.ft[data-narrow] .ft-acc li { min-height: 24px; }
+.ft[data-narrow] .ft-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.ft[data-narrow] .ft-pbar > :first-child { justify-self: start; }
+.ft[data-narrow] .ft-pbar > :last-child { justify-self: end; }
+.ft[data-narrow] .ft-pid { font: 600 13px/1 var(--u-mono); }
+.ft[data-narrow] .ft-pfoot { display: flex; }
+.ft[data-narrow] .ft-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.ft[data-narrow] .ft-pfoot > .u-btn { flex: 0 0 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"themes":[{"id":"invite-expiry","code":"T01","title":"Invite links expire before people join","work":"Invite recovery page\nRequest a new link from an expired invite","work_ids":"W-01\nW-02"},{"id":"csv-import-timeouts","code":"T02","title":"Bulk CSV import times out","work":"Chunked CSV import","work_ids":"W-03"},{"id":"invite-roles","code":"T03","title":"Roles are hard to find when inviting","work":"Role picker in the invite dialog","work_ids":"W-04"},{"id":"guest-sso","code":"T04","title":"Guests want to sign in with SSO","work":"","work_ids":""},{"id":"mobile-install-wall","code":"T05","title":"Phone browser asks to install the app","work":"","work_ids":""},{"id":"pdf-export-tables","code":"T06","title":"PDF export loses table formatting","work":"Fixed column widths in PDF export","work_ids":"W-05"},{"id":"duplicate-notifications","code":"T07","title":"Notifications arrive twice","work":"Deduplicate mention emails","work_ids":"W-06"},{"id":"dark-mode-tables","code":"T08","title":"Table text is hard to read in dark mode","work":"","work_ids":""},{"id":"invite-spam","code":"T09","title":"Invitation email lands in spam","work":"","work_ids":""},{"id":"invalid-invite-page","code":"T10","title":"“Invitation no longer valid” page","work":"","work_ids":""}],"items":[{"id":"F0001","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-2291","date":"2026-12-14","text":"Our new hire's invite said it was no longer valid by Monday. Can these last longer?"},{"id":"F0002","theme":"invite-expiry","account":null,"source":"In-app","ref":"F-0418","date":"2026-12-11","text":"Link expired. No way to ask for a new one from the page."},{"id":"F0003","theme":"invite-expiry","account":"Oakridge","source":"Sales","ref":"N-0072","date":"2026-12-09","text":"Trial stalled because half the team never got past the expired invite."},{"id":"F0004","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3001","date":"2026-12-05","text":""},{"id":"F0005","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3002","date":"2026-11-28","text":""},{"id":"F0006","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3003","date":"2026-11-21","text":""},{"id":"F0007","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3004","date":"2026-12-14","text":""},{"id":"F0008","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3005","date":"2026-12-07","text":""},{"id":"F0009","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3006","date":"2026-11-30","text":""},{"id":"F0010","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3007","date":"2026-11-23","text":""},{"id":"F0011","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3008","date":"2026-12-16","text":""},{"id":"F0012","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3009","date":"2026-12-09","text":""},{"id":"F0013","theme":"invite-expiry","account":"Brightwell","source":"Support","ref":"S-3010","date":"2026-12-02","text":""},{"id":"F0014","theme":"invite-expiry","account":"Brightwell","source":"Support","ref":"S-3011","date":"2026-11-25","text":""},{"id":"F0015","theme":"invite-expiry","account":"Brightwell","source":"Support","ref":"S-3012","date":"2026-12-18","text":""},{"id":"F0016","theme":"invite-expiry","account":"Oakridge","source":"Support","ref":"S-3013","date":"2026-12-11","text":""},{"id":"F0017","theme":"invite-expiry","account":"Oakridge","source":"Support","ref":"S-3014","date":"2026-12-04","text":""},{"id":"F0018","theme":"invite-expiry","account":"Pinecrest","source":"Support","ref":"S-3015","date":"2026-11-27","text":""},{"id":"F0019","theme":"invite-expiry","account":"Pinecrest","source":"Support","ref":"S-3016","date":"2026-11-20","text":""},{"id":"F0020","theme":"invite-expiry","account":"Pinecrest","source":"Support","ref":"S-3017","date":"2026-12-13","text":""},{"id":"F0021","theme":"invite-expiry","account":"Lumen","source":"Support","ref":"S-3018","date":"2026-12-06","text":""},{"id":"F0022","theme":"invite-expiry","account":"Lumen","source":"Support","ref":"S-3019","date":"2026-11-29","text":""},{"id":"F0023","theme":"invite-expiry","account":"Tessel","source":"Support","ref":"S-3020","date":"2026-11-22","text":""},{"id":"F0024","theme":"invite-expiry","account":"Tessel","source":"Support","ref":"S-3021","date":"2026-12-15","text":""},{"id":"F0025","theme":"invite-expiry","account":"Quarry","source":"In-app","ref":"F-0601","date":"2026-12-08","text":""},{"id":"F0026","theme":"invite-expiry","account":"Quarry","source":"In-app","ref":"F-0602","date":"2026-12-01","text":""},{"id":"F0027","theme":"invite-expiry","account":"Marlow","source":"In-app","ref":"F-0603","date":"2026-11-24","text":""},{"id":"F0028","theme":"invite-expiry","account":"Marlow","source":"In-app","ref":"F-0604","date":"2026-12-17","text":""},{"id":"F0029","theme":"invite-expiry","account":"Fennick","source":"In-app","ref":"F-0605","date":"2026-12-10","text":""},{"id":"F0030","theme":"invite-expiry","account":"Fennick","source":"In-app","ref":"F-0606","date":"2026-12-03","text":""},{"id":"F0031","theme":"invite-expiry","account":"Corva","source":"In-app","ref":"F-0607","date":"2026-11-26","text":""},{"id":"F0032","theme":"invite-expiry","account":"Arden","source":"In-app","ref":"F-0608","date":"2026-11-19","text":""},{"id":"F0033","theme":"invite-expiry","account":"Belmont","source":"In-app","ref":"F-0609","date":"2026-12-12","text":""},{"id":"F0034","theme":"invite-expiry","account":null,"source":"In-app","ref":"F-0610","date":"2026-12-05","text":""},{"id":"F0035","theme":"invite-expiry","account":null,"source":"In-app","ref":"F-0611","date":"2026-11-28","text":""},{"id":"F0036","theme":"invite-expiry","account":null,"source":"Sales","ref":"N-0101","date":"2026-11-21","text":""},{"id":"F0037","theme":"invite-expiry","account":null,"source":"Sales","ref":"N-0102","date":"2026-12-14","text":""},{"id":"F0038","theme":"invite-expiry","account":null,"source":"Sales","ref":"N-0103","date":"2026-12-07","text":""},{"id":"F0039","theme":"invite-expiry","account":null,"source":"Support","ref":"S-3022","date":"2026-11-05","text":""},{"id":"F0040","theme":"invite-expiry","account":"Northwind","source":"In-app","ref":"F-0612","date":"2026-10-25","text":""},{"id":"F0041","theme":"invite-expiry","account":"Brightwell","source":"Sales","ref":"N-0104","date":"2026-11-13","text":""},{"id":"F0042","theme":"invite-expiry","account":"Oakridge","source":"Support","ref":"S-3023","date":"2026-11-02","text":""},{"id":"F0043","theme":"invite-expiry","account":"Pinecrest","source":"In-app","ref":"F-0613","date":"2026-10-22","text":""},{"id":"F0044","theme":"invite-expiry","account":null,"source":"Sales","ref":"N-0105","date":"2026-11-10","text":""},{"id":"F0045","theme":"invite-expiry","account":"Tessel","source":"Support","ref":"S-3024","date":"2026-10-30","text":""},{"id":"F0046","theme":"invite-expiry","account":"Quarry","source":"In-app","ref":"F-0614","date":"2026-11-18","text":""},{"id":"F0047","theme":"invite-expiry","account":"Marlow","source":"Sales","ref":"N-0106","date":"2026-11-07","text":""},{"id":"F0048","theme":"invite-expiry","account":"Fennick","source":"Support","ref":"S-3025","date":"2026-10-27","text":""},{"id":"F0049","theme":"invite-expiry","account":null,"source":"In-app","ref":"F-0615","date":"2026-11-15","text":""},{"id":"F0050","theme":"invite-expiry","account":"Arden","source":"Sales","ref":"N-0107","date":"2026-11-04","text":""},{"id":"F0051","theme":"invite-expiry","account":"Belmont","source":"Support","ref":"S-3026","date":"2026-10-24","text":""},{"id":"F0052","theme":"invite-expiry","account":"Halden","source":"In-app","ref":"F-0616","date":"2026-11-12","text":""},{"id":"F0053","theme":"invite-expiry","account":"Northwind","source":"Sales","ref":"N-0108","date":"2026-11-01","text":""},{"id":"F0054","theme":"invite-expiry","account":null,"source":"Support","ref":"S-3027","date":"2026-10-21","text":""},{"id":"F0055","theme":"invite-expiry","account":"Oakridge","source":"In-app","ref":"F-0617","date":"2026-11-09","text":""},{"id":"F0056","theme":"invite-expiry","account":"Pinecrest","source":"Sales","ref":"N-0109","date":"2026-10-29","text":""},{"id":"F0057","theme":"invite-expiry","account":"Lumen","source":"Support","ref":"S-3028","date":"2026-11-17","text":""},{"id":"F0058","theme":"invite-expiry","account":"Tessel","source":"In-app","ref":"F-0618","date":"2026-11-06","text":""},{"id":"F0059","theme":"invite-expiry","account":null,"source":"Sales","ref":"N-0110","date":"2026-10-26","text":""},{"id":"F0060","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-2310","date":"2026-12-17","text":"Import of 48,000 rows stops at 60% every time. Third ticket this week."},{"id":"F0061","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-2302","date":"2026-12-16","text":"Same import as yesterday, still timing out. We are splitting files by hand."},{"id":"F0062","theme":"csv-import-timeouts","account":"Lumen","source":"In-app","ref":"F-0431","date":"2026-12-12","text":"A 9,000 row CSV took four tries."},{"id":"F0063","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3029","date":"2026-11-29","text":""},{"id":"F0064","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3030","date":"2026-11-22","text":""},{"id":"F0065","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3031","date":"2026-12-15","text":""},{"id":"F0066","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3032","date":"2026-12-08","text":""},{"id":"F0067","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3033","date":"2026-12-01","text":""},{"id":"F0068","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3034","date":"2026-11-24","text":""},{"id":"F0069","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3035","date":"2026-12-17","text":""},{"id":"F0070","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3036","date":"2026-12-10","text":""},{"id":"F0071","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3037","date":"2026-12-03","text":""},{"id":"F0072","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3038","date":"2026-11-26","text":""},{"id":"F0073","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3039","date":"2026-11-19","text":""},{"id":"F0074","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3040","date":"2026-12-12","text":""},{"id":"F0075","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3041","date":"2026-12-05","text":""},{"id":"F0076","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3042","date":"2026-11-28","text":""},{"id":"F0077","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3043","date":"2026-11-21","text":""},{"id":"F0078","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3044","date":"2026-12-14","text":""},{"id":"F0079","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3045","date":"2026-12-07","text":""},{"id":"F0080","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3046","date":"2026-11-30","text":""},{"id":"F0081","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3047","date":"2026-11-23","text":""},{"id":"F0082","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3048","date":"2026-12-16","text":""},{"id":"F0083","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3049","date":"2026-12-09","text":""},{"id":"F0084","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3050","date":"2026-12-02","text":""},{"id":"F0085","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3051","date":"2026-11-25","text":""},{"id":"F0086","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3052","date":"2026-12-18","text":""},{"id":"F0087","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3053","date":"2026-12-11","text":""},{"id":"F0088","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3054","date":"2026-12-04","text":""},{"id":"F0089","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3055","date":"2026-11-27","text":""},{"id":"F0090","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3056","date":"2026-11-20","text":""},{"id":"F0091","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3057","date":"2026-12-13","text":""},{"id":"F0092","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3058","date":"2026-12-06","text":""},{"id":"F0093","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3059","date":"2026-11-29","text":""},{"id":"F0094","theme":"csv-import-timeouts","account":"Halden","source":"Support","ref":"S-3060","date":"2026-11-22","text":""},{"id":"F0095","theme":"csv-import-timeouts","account":"Halden","source":"Support","ref":"S-3061","date":"2026-12-15","text":""},{"id":"F0096","theme":"csv-import-timeouts","account":"Halden","source":"In-app","ref":"F-0619","date":"2026-12-08","text":""},{"id":"F0097","theme":"csv-import-timeouts","account":"Lumen","source":"In-app","ref":"F-0620","date":"2026-12-01","text":""},{"id":"F0098","theme":"csv-import-timeouts","account":"Tessel","source":"In-app","ref":"F-0621","date":"2026-11-24","text":""},{"id":"F0099","theme":"csv-import-timeouts","account":null,"source":"In-app","ref":"F-0622","date":"2026-12-17","text":""},{"id":"F0100","theme":"csv-import-timeouts","account":null,"source":"In-app","ref":"F-0623","date":"2026-12-10","text":""},{"id":"F0101","theme":"csv-import-timeouts","account":null,"source":"Support","ref":"S-3062","date":"2026-10-30","text":""},{"id":"F0102","theme":"csv-import-timeouts","account":"Halden","source":"In-app","ref":"F-0624","date":"2026-11-18","text":""},{"id":"F0103","theme":"csv-import-timeouts","account":"Lumen","source":"Support","ref":"S-3063","date":"2026-11-07","text":""},{"id":"F0104","theme":"csv-import-timeouts","account":"Tessel","source":"Support","ref":"S-3064","date":"2026-10-27","text":""},{"id":"F0105","theme":"csv-import-timeouts","account":"Northwind","source":"In-app","ref":"F-0625","date":"2026-11-15","text":""},{"id":"F0106","theme":"csv-import-timeouts","account":null,"source":"Support","ref":"S-3065","date":"2026-11-04","text":""},{"id":"F0107","theme":"csv-import-timeouts","account":"Lumen","source":"Support","ref":"S-3066","date":"2026-10-24","text":""},{"id":"F0108","theme":"csv-import-timeouts","account":"Tessel","source":"In-app","ref":"F-0626","date":"2026-11-12","text":""},{"id":"F0109","theme":"csv-import-timeouts","account":"Northwind","source":"Support","ref":"S-3067","date":"2026-11-01","text":""},{"id":"F0110","theme":"invite-roles","account":"Brightwell","source":"Support","ref":"S-2277","date":"2026-12-12","text":"I invited three people as viewers by accident and couldn't find where to change it."},{"id":"F0111","theme":"invite-roles","account":null,"source":"In-app","ref":"F-0402","date":"2026-12-06","text":"Where do I pick what the new person can do?"},{"id":"F0112","theme":"invite-roles","account":"Brightwell","source":"Support","ref":"S-3068","date":"2026-12-06","text":""},{"id":"F0113","theme":"invite-roles","account":"Brightwell","source":"Support","ref":"S-3069","date":"2026-11-29","text":""},{"id":"F0114","theme":"invite-roles","account":"Brightwell","source":"Support","ref":"S-3070","date":"2026-11-22","text":""},{"id":"F0115","theme":"invite-roles","account":"Oakridge","source":"Support","ref":"S-3071","date":"2026-12-15","text":""},{"id":"F0116","theme":"invite-roles","account":"Oakridge","source":"Support","ref":"S-3072","date":"2026-12-08","text":""},{"id":"F0117","theme":"invite-roles","account":"Oakridge","source":"Support","ref":"S-3073","date":"2026-12-01","text":""},{"id":"F0118","theme":"invite-roles","account":"Halden","source":"Support","ref":"S-3074","date":"2026-11-24","text":""},{"id":"F0119","theme":"invite-roles","account":"Halden","source":"Support","ref":"S-3075","date":"2026-12-17","text":""},{"id":"F0120","theme":"invite-roles","account":"Halden","source":"Support","ref":"S-3076","date":"2026-12-10","text":""},{"id":"F0121","theme":"invite-roles","account":"Pinecrest","source":"Support","ref":"S-3077","date":"2026-12-03","text":""},{"id":"F0122","theme":"invite-roles","account":"Pinecrest","source":"Support","ref":"S-3078","date":"2026-11-26","text":""},{"id":"F0123","theme":"invite-roles","account":"Marlow","source":"Support","ref":"S-3079","date":"2026-11-19","text":""},{"id":"F0124","theme":"invite-roles","account":"Marlow","source":"Support","ref":"S-3080","date":"2026-12-12","text":""},{"id":"F0125","theme":"invite-roles","account":"Quarry","source":"In-app","ref":"F-0627","date":"2026-12-05","text":""},{"id":"F0126","theme":"invite-roles","account":"Quarry","source":"In-app","ref":"F-0628","date":"2026-11-28","text":""},{"id":"F0127","theme":"invite-roles","account":"Corva","source":"In-app","ref":"F-0629","date":"2026-11-21","text":""},{"id":"F0128","theme":"invite-roles","account":"Corva","source":"In-app","ref":"F-0630","date":"2026-12-14","text":""},{"id":"F0129","theme":"invite-roles","account":"Arden","source":"In-app","ref":"F-0631","date":"2026-12-07","text":""},{"id":"F0130","theme":"invite-roles","account":"Fennick","source":"In-app","ref":"F-0632","date":"2026-11-30","text":""},{"id":"F0131","theme":"invite-roles","account":null,"source":"In-app","ref":"F-0633","date":"2026-11-23","text":""},{"id":"F0132","theme":"invite-roles","account":null,"source":"Sales","ref":"N-0111","date":"2026-12-16","text":""},{"id":"F0133","theme":"invite-roles","account":null,"source":"Sales","ref":"N-0112","date":"2026-12-09","text":""},{"id":"F0134","theme":"invite-roles","account":null,"source":"Support","ref":"S-3081","date":"2026-11-06","text":""},{"id":"F0135","theme":"invite-roles","account":"Oakridge","source":"In-app","ref":"F-0634","date":"2026-10-26","text":""},{"id":"F0136","theme":"invite-roles","account":"Halden","source":"Sales","ref":"N-0113","date":"2026-11-14","text":""},{"id":"F0137","theme":"invite-roles","account":"Pinecrest","source":"Support","ref":"S-3082","date":"2026-11-03","text":""},{"id":"F0138","theme":"invite-roles","account":"Marlow","source":"In-app","ref":"F-0635","date":"2026-10-23","text":""},{"id":"F0139","theme":"invite-roles","account":null,"source":"Sales","ref":"N-0114","date":"2026-11-11","text":""},{"id":"F0140","theme":"invite-roles","account":"Corva","source":"Support","ref":"S-3083","date":"2026-10-31","text":""},{"id":"F0141","theme":"invite-roles","account":"Arden","source":"In-app","ref":"F-0636","date":"2026-10-20","text":""},{"id":"F0142","theme":"invite-roles","account":"Fennick","source":"Sales","ref":"N-0115","date":"2026-11-08","text":""},{"id":"F0143","theme":"invite-roles","account":"Brightwell","source":"Support","ref":"S-3084","date":"2026-10-28","text":""},{"id":"F0144","theme":"invite-roles","account":null,"source":"In-app","ref":"F-0637","date":"2026-11-16","text":""},{"id":"F0145","theme":"invite-roles","account":"Halden","source":"Sales","ref":"N-0116","date":"2026-11-05","text":""},{"id":"F0146","theme":"invite-roles","account":"Pinecrest","source":"Support","ref":"S-3085","date":"2026-10-25","text":""},{"id":"F0147","theme":"invite-roles","account":"Marlow","source":"In-app","ref":"F-0638","date":"2026-11-13","text":""},{"id":"F0148","theme":"invite-roles","account":"Quarry","source":"Sales","ref":"N-0117","date":"2026-11-02","text":""},{"id":"F0149","theme":"invite-roles","account":null,"source":"Support","ref":"S-3086","date":"2026-10-22","text":""},{"id":"F0150","theme":"invite-roles","account":"Arden","source":"In-app","ref":"F-0639","date":"2026-11-10","text":""},{"id":"F0151","theme":"guest-sso","account":"Belmont","source":"Sales","ref":"N-0069","date":"2026-12-04","text":"Security review asks that contractors use our identity provider too."},{"id":"F0152","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3087","date":"2026-12-09","text":""},{"id":"F0153","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3088","date":"2026-12-02","text":""},{"id":"F0154","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3089","date":"2026-11-25","text":""},{"id":"F0155","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3090","date":"2026-12-18","text":""},{"id":"F0156","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3091","date":"2026-12-11","text":""},{"id":"F0157","theme":"guest-sso","account":"Lumen","source":"Support","ref":"S-3092","date":"2026-12-04","text":""},{"id":"F0158","theme":"guest-sso","account":"Lumen","source":"In-app","ref":"F-0640","date":"2026-11-27","text":""},{"id":"F0159","theme":"guest-sso","account":"Lumen","source":"In-app","ref":"F-0641","date":"2026-11-20","text":""},{"id":"F0160","theme":"guest-sso","account":"Lumen","source":"Sales","ref":"N-0118","date":"2026-12-13","text":""},{"id":"F0161","theme":"guest-sso","account":"Belmont","source":"Sales","ref":"N-0119","date":"2026-12-06","text":""},{"id":"F0162","theme":"guest-sso","account":"Belmont","source":"Sales","ref":"N-0120","date":"2026-11-29","text":""},{"id":"F0163","theme":"guest-sso","account":"Tessel","source":"Sales","ref":"N-0121","date":"2026-11-22","text":""},{"id":"F0164","theme":"guest-sso","account":"Tessel","source":"Sales","ref":"N-0122","date":"2026-12-15","text":""},{"id":"F0165","theme":"guest-sso","account":null,"source":"Sales","ref":"N-0123","date":"2026-12-08","text":""},{"id":"F0166","theme":"guest-sso","account":null,"source":"Support","ref":"S-3093","date":"2026-11-09","text":""},{"id":"F0167","theme":"guest-sso","account":"Lumen","source":"In-app","ref":"F-0642","date":"2026-10-29","text":""},{"id":"F0168","theme":"guest-sso","account":"Belmont","source":"Sales","ref":"N-0124","date":"2026-11-17","text":""},{"id":"F0169","theme":"guest-sso","account":"Tessel","source":"Support","ref":"S-3094","date":"2026-11-06","text":""},{"id":"F0170","theme":"guest-sso","account":"Oakridge","source":"In-app","ref":"F-0643","date":"2026-10-26","text":""},{"id":"F0171","theme":"guest-sso","account":null,"source":"Sales","ref":"N-0125","date":"2026-11-14","text":""},{"id":"F0172","theme":"guest-sso","account":"Belmont","source":"Support","ref":"S-3095","date":"2026-11-03","text":""},{"id":"F0173","theme":"guest-sso","account":"Tessel","source":"In-app","ref":"F-0644","date":"2026-10-23","text":""},{"id":"F0174","theme":"guest-sso","account":"Oakridge","source":"Sales","ref":"N-0126","date":"2026-11-11","text":""},{"id":"F0175","theme":"guest-sso","account":"Lumen","source":"Support","ref":"S-3096","date":"2026-10-31","text":""},{"id":"F0176","theme":"guest-sso","account":null,"source":"In-app","ref":"F-0645","date":"2026-10-20","text":""},{"id":"F0177","theme":"guest-sso","account":"Tessel","source":"Sales","ref":"N-0127","date":"2026-11-08","text":""},{"id":"F0178","theme":"guest-sso","account":"Oakridge","source":"Support","ref":"S-3097","date":"2026-10-28","text":""},{"id":"F0179","theme":"guest-sso","account":"Lumen","source":"In-app","ref":"F-0646","date":"2026-11-16","text":""},{"id":"F0180","theme":"guest-sso","account":"Belmont","source":"Sales","ref":"N-0128","date":"2026-11-05","text":""},{"id":"F0181","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0425","date":"2026-12-13","text":"I just want to read the project on my phone, not install anything."},{"id":"F0182","theme":"mobile-install-wall","account":"Pinecrest","source":"Support","ref":"S-2268","date":"2026-12-08","text":"Our field team gets stuck on the install banner."},{"id":"F0183","theme":"mobile-install-wall","account":"Pinecrest","source":"Support","ref":"S-3098","date":"2026-11-29","text":""},{"id":"F0184","theme":"mobile-install-wall","account":"Pinecrest","source":"Support","ref":"S-3099","date":"2026-11-22","text":""},{"id":"F0185","theme":"mobile-install-wall","account":"Arden","source":"Support","ref":"S-3100","date":"2026-12-15","text":""},{"id":"F0186","theme":"mobile-install-wall","account":"Arden","source":"Support","ref":"S-3101","date":"2026-12-08","text":""},{"id":"F0187","theme":"mobile-install-wall","account":"Marlow","source":"Support","ref":"S-3102","date":"2026-12-01","text":""},{"id":"F0188","theme":"mobile-install-wall","account":"Marlow","source":"Support","ref":"S-3103","date":"2026-11-24","text":""},{"id":"F0189","theme":"mobile-install-wall","account":"Corva","source":"In-app","ref":"F-0647","date":"2026-12-17","text":""},{"id":"F0190","theme":"mobile-install-wall","account":"Halden","source":"In-app","ref":"F-0648","date":"2026-12-10","text":""},{"id":"F0191","theme":"mobile-install-wall","account":"Fennick","source":"In-app","ref":"F-0649","date":"2026-12-03","text":""},{"id":"F0192","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0650","date":"2026-11-26","text":""},{"id":"F0193","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0651","date":"2026-11-19","text":""},{"id":"F0194","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0652","date":"2026-12-12","text":""},{"id":"F0195","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0653","date":"2026-12-05","text":""},{"id":"F0196","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0654","date":"2026-11-28","text":""},{"id":"F0197","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0655","date":"2026-11-21","text":""},{"id":"F0198","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0656","date":"2026-12-14","text":""},{"id":"F0199","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0657","date":"2026-12-07","text":""},{"id":"F0200","theme":"mobile-install-wall","account":null,"source":"Support","ref":"S-3104","date":"2026-10-30","text":""},{"id":"F0201","theme":"mobile-install-wall","account":"Arden","source":"In-app","ref":"F-0658","date":"2026-11-18","text":""},{"id":"F0202","theme":"mobile-install-wall","account":"Marlow","source":"Support","ref":"S-3105","date":"2026-11-07","text":""},{"id":"F0203","theme":"mobile-install-wall","account":"Corva","source":"Support","ref":"S-3106","date":"2026-10-27","text":""},{"id":"F0204","theme":"mobile-install-wall","account":"Halden","source":"In-app","ref":"F-0659","date":"2026-11-15","text":""},{"id":"F0205","theme":"mobile-install-wall","account":null,"source":"Support","ref":"S-3107","date":"2026-11-04","text":""},{"id":"F0206","theme":"mobile-install-wall","account":"Pinecrest","source":"Support","ref":"S-3108","date":"2026-10-24","text":""},{"id":"F0207","theme":"mobile-install-wall","account":"Arden","source":"In-app","ref":"F-0660","date":"2026-11-12","text":""},{"id":"F0208","theme":"mobile-install-wall","account":"Marlow","source":"Support","ref":"S-3109","date":"2026-11-01","text":""},{"id":"F0209","theme":"mobile-install-wall","account":"Corva","source":"Support","ref":"S-3110","date":"2026-10-21","text":""},{"id":"F0210","theme":"mobile-install-wall","account":null,"source":"In-app","ref":"F-0661","date":"2026-11-09","text":""},{"id":"F0211","theme":"pdf-export-tables","account":"Quarry","source":"Support","ref":"S-2241","date":"2026-11-30","text":"Column widths collapse in the PDF so the totals wrap."},{"id":"F0212","theme":"pdf-export-tables","account":"Brightwell","source":"Support","ref":"S-3111","date":"2026-12-01","text":""},{"id":"F0213","theme":"pdf-export-tables","account":"Brightwell","source":"Support","ref":"S-3112","date":"2026-11-24","text":""},{"id":"F0214","theme":"pdf-export-tables","account":"Brightwell","source":"Support","ref":"S-3113","date":"2026-12-17","text":""},{"id":"F0215","theme":"pdf-export-tables","account":"Quarry","source":"Support","ref":"S-3114","date":"2026-12-10","text":""},{"id":"F0216","theme":"pdf-export-tables","account":"Northwind","source":"Support","ref":"S-3115","date":"2026-12-03","text":""},{"id":"F0217","theme":"pdf-export-tables","account":"Northwind","source":"Support","ref":"S-3116","date":"2026-11-26","text":""},{"id":"F0218","theme":"pdf-export-tables","account":"Tessel","source":"Support","ref":"S-3117","date":"2026-11-19","text":""},{"id":"F0219","theme":"pdf-export-tables","account":null,"source":"In-app","ref":"F-0662","date":"2026-12-12","text":""},{"id":"F0220","theme":"pdf-export-tables","account":null,"source":"In-app","ref":"F-0663","date":"2026-12-05","text":""},{"id":"F0221","theme":"pdf-export-tables","account":null,"source":"In-app","ref":"F-0664","date":"2026-11-28","text":""},{"id":"F0222","theme":"pdf-export-tables","account":null,"source":"Support","ref":"S-3118","date":"2026-11-01","text":""},{"id":"F0223","theme":"pdf-export-tables","account":"Quarry","source":"In-app","ref":"F-0665","date":"2026-10-21","text":""},{"id":"F0224","theme":"pdf-export-tables","account":"Northwind","source":"Support","ref":"S-3119","date":"2026-11-09","text":""},{"id":"F0225","theme":"pdf-export-tables","account":"Tessel","source":"Support","ref":"S-3120","date":"2026-10-29","text":""},{"id":"F0226","theme":"pdf-export-tables","account":"Brightwell","source":"In-app","ref":"F-0666","date":"2026-11-17","text":""},{"id":"F0227","theme":"pdf-export-tables","account":null,"source":"Support","ref":"S-3121","date":"2026-11-06","text":""},{"id":"F0228","theme":"pdf-export-tables","account":"Northwind","source":"Support","ref":"S-3122","date":"2026-10-26","text":""},{"id":"F0229","theme":"pdf-export-tables","account":"Tessel","source":"In-app","ref":"F-0667","date":"2026-11-14","text":""},{"id":"F0230","theme":"pdf-export-tables","account":"Brightwell","source":"Support","ref":"S-3123","date":"2026-11-03","text":""},{"id":"F0231","theme":"pdf-export-tables","account":"Quarry","source":"Support","ref":"S-3124","date":"2026-10-23","text":""},{"id":"F0232","theme":"pdf-export-tables","account":null,"source":"In-app","ref":"F-0668","date":"2026-11-11","text":""},{"id":"F0233","theme":"pdf-export-tables","account":"Tessel","source":"Support","ref":"S-3125","date":"2026-10-31","text":""},{"id":"F0234","theme":"pdf-export-tables","account":"Brightwell","source":"Support","ref":"S-3126","date":"2026-10-20","text":""},{"id":"F0235","theme":"pdf-export-tables","account":"Quarry","source":"In-app","ref":"F-0669","date":"2026-11-08","text":""},{"id":"F0236","theme":"pdf-export-tables","account":"Northwind","source":"Support","ref":"S-3127","date":"2026-10-28","text":""},{"id":"F0237","theme":"pdf-export-tables","account":null,"source":"Support","ref":"S-3128","date":"2026-11-16","text":""},{"id":"F0238","theme":"pdf-export-tables","account":"Brightwell","source":"In-app","ref":"F-0670","date":"2026-11-05","text":""},{"id":"F0239","theme":"pdf-export-tables","account":"Quarry","source":"Support","ref":"S-3129","date":"2026-10-25","text":""},{"id":"F0240","theme":"duplicate-notifications","account":"Lumen","source":"In-app","ref":"F-0391","date":"2026-11-27","text":"Every mention emails me twice."},{"id":"F0241","theme":"duplicate-notifications","account":"Halden","source":"Support","ref":"S-3130","date":"2026-11-25","text":""},{"id":"F0242","theme":"duplicate-notifications","account":"Halden","source":"Support","ref":"S-3131","date":"2026-12-18","text":""},{"id":"F0243","theme":"duplicate-notifications","account":"Lumen","source":"Support","ref":"S-3132","date":"2026-12-11","text":""},{"id":"F0244","theme":"duplicate-notifications","account":"Belmont","source":"Support","ref":"S-3133","date":"2026-12-04","text":""},{"id":"F0245","theme":"duplicate-notifications","account":"Oakridge","source":"In-app","ref":"F-0671","date":"2026-11-27","text":""},{"id":"F0246","theme":"duplicate-notifications","account":null,"source":"In-app","ref":"F-0672","date":"2026-11-20","text":""},{"id":"F0247","theme":"duplicate-notifications","account":null,"source":"Support","ref":"S-3134","date":"2026-10-26","text":""},{"id":"F0248","theme":"duplicate-notifications","account":"Lumen","source":"In-app","ref":"F-0673","date":"2026-11-14","text":""},{"id":"F0249","theme":"duplicate-notifications","account":"Belmont","source":"Support","ref":"S-3135","date":"2026-11-03","text":""},{"id":"F0250","theme":"duplicate-notifications","account":"Oakridge","source":"Support","ref":"S-3136","date":"2026-10-23","text":""},{"id":"F0251","theme":"duplicate-notifications","account":"Halden","source":"In-app","ref":"F-0674","date":"2026-11-11","text":""},{"id":"F0252","theme":"duplicate-notifications","account":null,"source":"Support","ref":"S-3137","date":"2026-10-31","text":""},{"id":"F0253","theme":"duplicate-notifications","account":"Belmont","source":"Support","ref":"S-3138","date":"2026-10-20","text":""},{"id":"F0254","theme":"duplicate-notifications","account":"Oakridge","source":"In-app","ref":"F-0675","date":"2026-11-08","text":""},{"id":"F0255","theme":"duplicate-notifications","account":"Halden","source":"Support","ref":"S-3139","date":"2026-10-28","text":""},{"id":"F0256","theme":"duplicate-notifications","account":"Lumen","source":"Support","ref":"S-3140","date":"2026-11-16","text":""},{"id":"F0257","theme":"duplicate-notifications","account":null,"source":"In-app","ref":"F-0676","date":"2026-11-05","text":""},{"id":"F0258","theme":"duplicate-notifications","account":"Oakridge","source":"Support","ref":"S-3141","date":"2026-10-25","text":""},{"id":"F0259","theme":"duplicate-notifications","account":"Halden","source":"Support","ref":"S-3142","date":"2026-11-13","text":""},{"id":"F0260","theme":"duplicate-notifications","account":"Lumen","source":"In-app","ref":"F-0677","date":"2026-11-02","text":""},{"id":"F0261","theme":"dark-mode-tables","account":"Corva","source":"In-app","ref":"F-0399","date":"2026-12-02","text":"Grey on grey in the totals row at night."},{"id":"F0262","theme":"dark-mode-tables","account":"Corva","source":"Support","ref":"S-3143","date":"2026-12-02","text":""},{"id":"F0263","theme":"dark-mode-tables","account":"Marlow","source":"In-app","ref":"F-0678","date":"2026-11-25","text":""},{"id":"F0264","theme":"dark-mode-tables","account":"Arden","source":"In-app","ref":"F-0679","date":"2026-12-18","text":""},{"id":"F0265","theme":"dark-mode-tables","account":null,"source":"In-app","ref":"F-0680","date":"2026-12-11","text":""},{"id":"F0266","theme":"dark-mode-tables","account":null,"source":"In-app","ref":"F-0681","date":"2026-12-04","text":""},{"id":"F0267","theme":"dark-mode-tables","account":null,"source":"Support","ref":"S-3144","date":"2026-11-02","text":""},{"id":"F0268","theme":"dark-mode-tables","account":"Marlow","source":"In-app","ref":"F-0682","date":"2026-10-22","text":""},{"id":"F0269","theme":"dark-mode-tables","account":"Arden","source":"Support","ref":"S-3145","date":"2026-11-10","text":""},{"id":"F0270","theme":"dark-mode-tables","account":"Corva","source":"Support","ref":"S-3146","date":"2026-10-30","text":""},{"id":"F0271","theme":"dark-mode-tables","account":"Marlow","source":"In-app","ref":"F-0683","date":"2026-11-18","text":""},{"id":"F0272","theme":"dark-mode-tables","account":null,"source":"Support","ref":"S-3147","date":"2026-11-07","text":""},{"id":"F0273","theme":"invite-spam","account":"Quarry","source":"Support","ref":"S-2283","date":"2026-12-13","text":"Two of our invitees found the email in junk a week later."},{"id":"F0274","theme":"invite-spam","account":"Quarry","source":"Support","ref":"S-3148","date":"2026-12-07","text":""},{"id":"F0275","theme":"invite-spam","account":"Quarry","source":"Support","ref":"S-3149","date":"2026-11-30","text":""},{"id":"F0276","theme":"invite-spam","account":"Fennick","source":"Support","ref":"S-3150","date":"2026-11-23","text":""},{"id":"F0277","theme":"invite-spam","account":"Fennick","source":"Support","ref":"S-3151","date":"2026-12-16","text":""},{"id":"F0278","theme":"invite-spam","account":"Belmont","source":"Support","ref":"S-3152","date":"2026-12-09","text":""},{"id":"F0279","theme":"invite-spam","account":null,"source":"Support","ref":"S-3153","date":"2026-12-02","text":""},{"id":"F0280","theme":"invite-spam","account":null,"source":"In-app","ref":"F-0684","date":"2026-11-25","text":""},{"id":"F0281","theme":"invite-spam","account":null,"source":"In-app","ref":"F-0685","date":"2026-12-18","text":""},{"id":"F0282","theme":"invite-spam","account":null,"source":"Support","ref":"S-3154","date":"2026-11-07","text":""},{"id":"F0283","theme":"invite-spam","account":"Fennick","source":"In-app","ref":"F-0686","date":"2026-10-27","text":""},{"id":"F0284","theme":"invite-spam","account":"Belmont","source":"Support","ref":"S-3155","date":"2026-11-15","text":""},{"id":"F0285","theme":"invite-spam","account":"Quarry","source":"Support","ref":"S-3156","date":"2026-11-04","text":""},{"id":"F0286","theme":"invalid-invite-page","account":"Halden","source":"In-app","ref":"F-0433","date":"2026-12-15","text":"The page says the invitation is no longer valid and nothing else."},{"id":"F0287","theme":"invalid-invite-page","account":"Halden","source":"Support","ref":"S-3157","date":"2026-11-29","text":""},{"id":"F0288","theme":"invalid-invite-page","account":"Northwind","source":"Support","ref":"S-3158","date":"2026-11-22","text":""},{"id":"F0289","theme":"invalid-invite-page","account":"Lumen","source":"Support","ref":"S-3159","date":"2026-12-15","text":""},{"id":"F0290","theme":"invalid-invite-page","account":null,"source":"In-app","ref":"F-0687","date":"2026-12-08","text":""},{"id":"F0291","theme":"invalid-invite-page","account":null,"source":"Support","ref":"S-3160","date":"2026-10-30","text":""},{"id":"F0292","theme":"invalid-invite-page","account":"Northwind","source":"In-app","ref":"F-0688","date":"2026-11-18","text":""},{"id":"F0293","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3003","date":"2026-11-21","text":""},{"id":"F0294","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3004","date":"2026-12-14","text":""},{"id":"F0295","theme":"invite-expiry","account":"Halden","source":"Support","ref":"S-3005","date":"2026-12-07","text":""},{"id":"F0296","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3006","date":"2026-11-30","text":""},{"id":"F0297","theme":"invite-expiry","account":"Northwind","source":"Support","ref":"S-3007","date":"2026-11-23","text":""}],"work":[{"id":"W-01","title":"Invite recovery page","state":"in_progress"},{"id":"W-02","title":"Request a new link from an expired invite","state":"open"},{"id":"W-03","title":"Chunked CSV import","state":"open"},{"id":"W-04","title":"Role picker in the invite dialog","state":"done"},{"id":"W-05","title":"Fixed column widths in PDF export","state":"done"},{"id":"W-06","title":"Deduplicate mention emails","state":"done"}],"links":{"discussion":"Feedback review","outcome":"Invite recovery"}}/*sample:end*/;
+var STORE_KEY = "feedback_themes_v2";
+var KIND_PREFIX = "feedback_themes.";
+var DAYS = 30;
+var MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var PAGE = 100, PAGES = 10;
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/* The rows the View works from: one per feedback item (scalar cells: theme, account, source, ref, date, text), and
+   optionally one per theme (title, code, linked work titles one per line). The sample is the same shape. */
+var BASE = { themes: SAMPLE.themes, items: SAMPLE.items };
+var live = false, truncated = false;
+var state = { q: "", tab: "all", sel: null, sort: "change", ops: [], links: {}, work: null, allAcc: false };
+var D = null;
+var TABS = [["all", "All"], ["rising", "Rising"], ["falling", "Falling"], ["narrow", "One account"]];
+var SORTS = [["change", "Change"], ["items", "Items"], ["accounts", "Accounts"], ["title", "Title"]];
+var STATES = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var signed = function (n) { return n > 0 ? "+" + n : n < 0 ? "\u2212" + Math.abs(n) : "0"; };
+var clip = function (v, n) { v = String(v == null ? "" : v); return v.length <= n ? v : v.slice(0, n - 1) + "\u2026"; };
+var briefOf = function (b) {
+  var o = { title: clip(b.title || "Untitled", MOST.title) };
+  if (b.subject) o.subject = clip(b.subject, MOST.subject);
+  if (b.kind) o.kind = clip(b.kind, MOST.kind);
+  if (b.facts) o.facts = b.facts.filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, MOST.facts).map(function (f) { return [clip(f[0], MOST.fact), clip(f[1], MOST.fact)]; });
+  if (b.instruction) o.instruction = clip(b.instruction, MOST.instruction);
+  if (b.prompt) o.prompt = clip(b.prompt, MOST.prompt);
+  return o;
+};
+/* A brief's facts with as many of `rows` after them as it holds; past that the last one says how many it left out. */
+var withRows = function (facts, rows) {
+  facts = facts.filter(function (f) { return f[1] != null && String(f[1]) !== ""; });
+  var room = Math.max(1, MOST.facts - facts.length);
+  return rows.length <= room ? facts.concat(rows) : facts.concat(rows.slice(0, room - 1), [["More", rows.length - room + 1 + " not listed"]]);
+};
+/* Every page of a slot, following `next`, up to PAGES: `{ items, truncated }`, or `{ err }` saying why it failed. */
+var readAll = function (slot) {
+  var items = [];
+  var page = function (cursor, n) {
+    return Promise.resolve(pill.contract.call(slot, "list", cursor ? { limit: PAGE, cursor: cursor } : { limit: PAGE })).then(function (res) {
+      // A failed page is a failed read, whichever page it is: never a partial set shown as the whole.
+      if (!(res && res.ok && res.data)) { var err = res || { code: "unavailable" }; return { err: { code: err.code, retryAfterMs: err.retryAfterMs, partial: n > 0 } }; }
+      items = items.concat(res.data.items || []);
+      var next = res.data.next || null;
+      return next && n + 1 < PAGES ? page(next, n + 1) : { items: items, truncated: !!next };
+    });
+  };
+  return page(null, 0).catch(function () { return { err: { code: "unavailable", partial: false } }; });
+};
+/* One read in flight and one queued, the newest winning. A failed read keeps what is shown (the View never falls back
+   to its sample, nor to part of its rows) and tries again with a bounded backoff: when rate-limited as told, and when
+   unavailable or cut off mid-way while there are live rows to keep current. */
+var RETRIES = 5;
+var follow = function (slot, apply, isLive) {
+  var busy = false, again = false, seq = 0, tries = 0;
+  var run = function () {
+    if (busy) { again = true; return; }
+    busy = true; var mine = ++seq;
+    readAll(slot).then(function (got) {
+      if (!got.err) { tries = 0; if (mine === seq) apply(got); return; }
+      var e = got.err;
+      var worth = e.code === "rate_limited" || ((e.code === "unavailable" || e.partial) && (e.partial || (isLive && isLive())));
+      if (worth && tries < RETRIES) { var wait = e.code === "rate_limited" && +e.retryAfterMs ? +e.retryAfterMs : 500 * Math.pow(2, tries); tries++; setTimeout(run, Math.max(250, wait)); }
+    }).catch(function () {}).then(function () { busy = false; if (again) { again = false; run(); } });
+  };
+  try { if (pill.contract.subscribe) pill.contract.subscribe(slot, function () { run(); }); } catch (e) {}
+  return run;
+};
+/* A moment as it happened (ISO), and as it reads. */
+var nowIso = function () { return new Date().toISOString(); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var atOf = function (iso) { var d = new Date(iso); return isNaN(d) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+var UNDO_MOST = 50;
+var pushUndo = function (list, step) { list.push(step); if (list.length > UNDO_MOST) list.shift(); };
+/* A row's cells, then the store's own id and rev (a cell can never stand in for them). */
+var rowOf = function (r) { return Object.assign({}, r && r.cells, { id: r && r.id, rev: r && r.rev }); };
+var LOOKUP_FAILED = { failed: true };
+/* A thread or outcome of this project by its exact title, read a few pages at a time; null when none is. */
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var page = function (cursor, n) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = Array.isArray(a) ? a : (a && (a.rows || a.items)) || [];
+      for (var i = 0; i < rows.length; i++) { var r = rows[i] && rows[i].row ? rows[i].row : rows[i]; if (r && String(r.title || r.name || "") === title) return { id: r.id, title: title }; }
+      var next = a && (a.next_cursor || a.next);
+      return next && n < 20 ? page(next, n + 1) : null;
+    });
+  };
+  return page(null, 0).catch(function () { return LOOKUP_FAILED; });
+};
+/* A theme's linked work: work item ids one per line (`work_ids`), labelled by the titles kept beside them (`work`). */
+var workOf = function (m) {
+  if (!m) return [];
+  var ids = String(m.work_ids || "").split("\n"), labels = String(m.work || "").split("\n");
+  return ids.map(function (id, i) { return [labels[i] || "", id.trim()]; }).filter(function (w) { return w[1]; });
+};
+var dayOf = function (d) { var t = Date.parse(String(d || "").slice(0, 10) + "T00:00:00Z"); return isNaN(t) ? null : Math.floor(t / 864e5); };
+var fmtDay = function (n) { var d = new Date(n * 864e5); return MONTHS[d.getUTCMonth()] + " " + d.getUTCDate(); };
+var code = function (t) { return t.code ? String(t.code) : ""; };
+/* How a theme is named in words: its code and title, or its title alone. */
+var named = function (t) { return (code(t) ? code(t) + " " : "") + t.title; };
+var short = function (t) { return code(t) || clip(t.title, 40); };
+var acctOf = function (x) { var a = x.account == null ? "" : String(x.account).trim(); return a; };
+
+/* ---- the themes, worked out from the item rows and the member's grouping decisions ---- */
+var known = function (t) { return t.accounts.reduce(function (s, a) { return s + a[1]; }, 0); };
+var top = function (t) { var a = t.accounts.slice().sort(function (x, y) { return y[1] - x[1]; })[0]; return a ? { name: a[0], n: a[1], share: t.items ? Math.round((a[1] / t.items) * 100) : 0 } : null; };
+var change = function (t) { return t.prior === null ? null : t.items - t.prior; };
+var narrowTheme = function (t) { var tp = top(t); return !!tp && t.items >= 10 && tp.share >= 50; };
+var bump = function (pairs, name) { var hit = pairs.filter(function (q) { return q[0] === name; })[0]; if (hit) hit[1] += 1; else pairs.push([name, 1]); };
+var splitKey = function (from, account) { return "split:" + from + ":" + account; };
+var compute = function () {
+  // Overlapping imports: an item whose ref was already read is the same item.
+  var seen = {}, dups = 0, items = [];
+  BASE.items.forEach(function (x) { var r = x.ref ? String(x.ref) : ""; if (r && seen[r]) { dups++; return; } if (r) seen[r] = 1; items.push(x); });
+  var days = items.map(function (x) { return dayOf(x.date); }).filter(function (d) { return d !== null; });
+  var end = days.length ? Math.max.apply(null, days) : null;
+  var curFrom = end === null ? null : end - DAYS + 1, priorFrom = end === null ? null : end - 2 * DAYS + 1;
+  var hasPrior = days.some(function (d) { return d < curFrom; });
+  // Themes by their stable key: the theme row's id, or the key the item names.
+  var meta = {}; BASE.themes.forEach(function (t) { meta[t.id] = t; });
+  var themeOfItem = {}; items.forEach(function (x) { themeOfItem[x.id] = String(x.theme || ""); });
+  var made = {}, merged = {};
+  state.ops.forEach(function (op) {
+    if (op.kind === "merge" && op.from && op.into && op.from !== op.into) {
+      items.forEach(function (x) { if (themeOfItem[x.id] === op.from) themeOfItem[x.id] = op.into; });
+      (merged[op.into] = merged[op.into] || []).push(op.from);
+    } else if (op.kind === "split" && op.from && op.account) {
+      var key = splitKey(op.from, op.account);
+      items.forEach(function (x) { if (themeOfItem[x.id] === op.from && acctOf(x) === op.account) themeOfItem[x.id] = key; });
+      made[key] = { from: op.from, account: op.account };
+    }
+  });
+  var by = {}, order = [];
+  items.forEach(function (x) {
+    var k = themeOfItem[x.id]; if (!k) return;
+    var d = dayOf(x.date); if (d === null || d < priorFrom || d > end) return;
+    var t = by[k];
+    if (!t) {
+      var m = meta[k], mk = made[k], parent = mk ? meta[mk.from] : null;
+      t = by[k] = { id: k, code: m ? m.code : "", title: m && m.title ? String(m.title) : mk ? (parent && parent.title ? parent.title : mk.from) + " \u00b7 " + mk.account : k,
+        items: 0, prior: hasPrior ? 0 : null, accounts: [], unknown: 0, sources: [], examples: [],
+        work: workOf(m), from: mk ? mk.from : null, merged: merged[k] || null };
+      order.push(k);
+    }
+    if (d < curFrom) { if (t.prior !== null) t.prior++; return; }
+    t.items++;
+    var a = acctOf(x); if (a) bump(t.accounts, a); else t.unknown++;
+    if (x.source) bump(t.sources, String(x.source));
+    if (x.text) t.examples.push({ ref: String(x.ref || ""), source: String(x.source || ""), date: x.date, day: d, account: a || "Unattributed", text: String(x.text) });
+  });
+  var themes = order.map(function (k) { var t = by[k]; t.accounts.sort(function (x, y) { return y[1] - x[1]; }); t.examples.sort(function (x, y) { return y.day - x.day; }); t.examples = t.examples.slice(0, 3).map(function (x) { return { ref: x.ref, source: x.source, date: fmtDay(x.day), account: x.account, text: x.text }; }); return t; }).filter(function (t) { return t.items || t.prior; });
+  var srcs = {}; items.forEach(function (x) { var d = dayOf(x.date); if (d !== null && d >= curFrom && x.source) srcs[x.source] = 1; });
+  D = { label: end === null ? "" : fmtDay(curFrom) + " \u2013 " + fmtDay(end), prior: end === null ? "" : fmtDay(priorFrom) + " \u2013 " + fmtDay(curFrom - 1), duplicates: dups, sources: Object.keys(srcs).length, themes: themes };
+};
+var themeOf = function (id) { return D.themes.filter(function (t) { return t.id === id; })[0] || null; };
+var inTab = function (t, tab) { var c = change(t); return tab === "all" || (tab === "rising" && c !== null && c > 0) || (tab === "falling" && c !== null && c < 0) || (tab === "narrow" && narrowTheme(t)); };
+var count = function (tab) { return D.themes.filter(function (t) { return inTab(t, tab); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var list = D.themes.filter(function (t) {
+    if (!inTab(t, state.tab)) return false;
+    return !q || (code(t) + " " + t.title + " " + t.accounts.map(function (a) { return a[0]; }).join(" ") + " " + t.examples.map(function (x) { return x.text; }).join(" ")).toLowerCase().indexOf(q) >= 0;
+  });
+  var by = {
+    change: function (a, b) { var x = change(a), y = change(b); return (y === null ? -1e9 : y) - (x === null ? -1e9 : x) || b.items - a.items; },
+    items: function (a, b) { return b.items - a.items; },
+    accounts: function (a, b) { return b.accounts.length - a.accounts.length || b.items - a.items; },
+    title: function (a, b) { return a.title < b.title ? -1 : a.title > b.title ? 1 : 0; }
+  }[state.sort];
+  return list.sort(by);
+};
+
+/* ---- the summary line ---- */
+var drawTop = function () {
+  document.getElementById("ft-name").textContent = D.label;
+  var toks = document.getElementById("ft-toks"); toks.textContent = "";
+  var add = function (n, label) { var s = el("span"); if (n !== null) s.append(el("b", null, String(n)), document.createTextNode(" ")); s.append(document.createTextNode(label)); toks.append(s); };
+  var items = D.themes.reduce(function (s, t) { return s + t.items; }, 0);
+  var acc = {}; D.themes.forEach(function (t) { t.accounts.forEach(function (a) { acc[a[0]] = 1; }); });
+  var unk = D.themes.reduce(function (s, t) { return s + t.unknown; }, 0);
+  add(items, "items"); add(D.themes.length, "themes"); add(Object.keys(acc).length, "known accounts"); add(unk, "unattributed");
+  if (D.duplicates) add(D.duplicates, D.duplicates === 1 ? "duplicate removed" : "duplicates removed");
+  add(null, word(D.sources, "source", "sources"));
+  if (truncated) add(truncated, "rows shown, more not read");
+};
+
+/* ---- the rows ---- */
+var list = document.getElementById("ft-rows");
+var num = function (text, k) { var n = el("span", "ft-n", text); if (k) n.setAttribute("data-k", k); return n; };
+var drawList = function () {
+  var rows = shown();
+  list.textContent = "";
+  if (!rows.length) { list.append(el("li", "ft-none", "No themes match")); return; }
+  if (!rows.some(function (t) { return t.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  Array.prototype.forEach.call(document.querySelectorAll("#ft-head > span"), function (h) { h.setAttribute("data-on", String(h.getAttribute("data-k") === state.sort)); });
+  // The figure the list is sorted by carries the weight; on a phone it is the only one drawn, so it always does.
+  var figure = function (text, k, q) { var n = num(text, k); if (q) n.setAttribute("data-q", q); if (k && (k === state.sort || (k === "change" && narrow()))) n.setAttribute("data-on", "true"); return n; };
+  rows.forEach(function (t) {
+    var c = change(t), tp = top(t);
+    var li = el("li", "ft-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", t.id);
+    li.setAttribute("aria-selected", String(t.id === state.sel)); li.tabIndex = t.id === state.sel ? 0 : -1;
+    var main = el("div", "ft-rm"); var sub = el("span", "ft-rs");
+    if (code(t)) sub.append(el("span", "u-mono", code(t)));
+    if (narrow()) { sub.append(el("span", null, word(t.items, "item", "items")), el("span", null, word(t.accounts.length, "account", "accounts"))); }
+    else if (t.sources.length) t.sources.filter(function (s) { return s[1]; }).forEach(function (s) { sub.append(el("span", "ft-src", s[0] + " " + s[1])); });
+    if (t.from) sub.append(el("span", null, "Split from " + short(themeOf(t.from) || { title: t.from })));
+    if (t.merged) sub.append(el("span", null, "Merged " + t.merged.length));
+    if (narrowTheme(t)) sub.append(el("span", "ft-flag", "Mostly " + clip(tp.name, 24)));
+    main.append(el("span", "ft-rt", t.title), sub);
+    li.append(main, figure(String(t.items), "items", "ink"), figure(c === null ? "\u2014" : signed(c), "change", c ? null : "dim"), figure(String(t.accounts.length), "accounts"), figure(tp ? tp.share + "%" : "\u2014", null, narrowTheme(t) ? "ink" : null), el("span", "ft-chev", "\u203a"));
+    li.setAttribute("aria-label", t.title + ": " + word(t.items, "item", "items") + ", change " + (c === null ? "unknown" : signed(c)) + ", " + word(t.accounts.length, "known account", "known accounts"));
+    li.addEventListener("click", function () { select(t.id, true); });
+    list.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".ft-row")); };
+var step = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = list.querySelector('.ft-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- grouping decisions: previewed, confirmed, kept, undone ---- */
+/* Grouping decisions are kept as steps by theme key (never by position), one record per source of rows, and replayed
+   on every read, so a new import keeps them. */
+var storeKey = function () { return STORE_KEY + (live ? ":live" : ":sample"); };
+/* The ops are the team's, kept in the View's store by compare-and-set on the key's own `entry_rev` (0: not set). Never
+   written before a read has answered: a step taken earlier waits and lands after what was kept. A write that lost to
+   someone else's reads theirs and adds this View's steps again, a few times at most; any other refusal is said once. */
+var loaded = {}, pending = {}, entryRev = {}, lost = {}, misses = {};
+var STORE_TRIES = 5;
+var isConflict = function (e) { return !!e && (e.code === "conflict" || /at revision \d+, not \d+/.test(String(e.message || e))); };
+var write = function (key) {
+  var mine = pending[key] || []; pending[key] = [];
+  var rev = typeof entryRev[key] === "number" ? entryRev[key] : 0;
+  try {
+    Promise.resolve(pill.store.set(key, { ops: state.ops }, { expectedRev: rev })).then(function (out) {
+      if (out && typeof out.entry_rev === "number") entryRev[key] = out.entry_rev;
+      lost[key] = 0;
+    }, function (e) {
+      if (isConflict(e) && (lost[key] || 0) < STORE_TRIES) {
+        lost[key] = (lost[key] || 0) + 1; loaded[key] = false; pending[key] = mine.concat(pending[key] || []);
+        setTimeout(loadOps, 250 * Math.pow(2, lost[key] - 1));
+      } else pill.toast("Grouping not saved");
+    });
+  } catch (e) {}
+};
+var save = function (op) { var key = storeKey(); if (op) (pending[key] = pending[key] || []).push(op); if (loaded[key]) write(key); };
+var loadOps = function () {
+  var key = storeKey();
+  Promise.resolve(pill.store.get(key)).then(function (got) {
+    if (key !== storeKey()) return;
+    misses[key] = 0; loaded[key] = true;
+    entryRev[key] = got && typeof got.entry_rev === "number" ? got.entry_rev : 0;
+    var v = got && got.value, mine = pending[key] || [];
+    state.ops = (v && Array.isArray(v.ops) ? v.ops : []).concat(mine);
+    if (mine.length) write(key);
+    compute(); redraw();
+  }, function () {
+    // Not read: stay unwritten and read again, a few times at most.
+    if (key !== storeKey()) return;
+    misses[key] = (misses[key] || 0) + 1;
+    if (misses[key] <= STORE_TRIES) setTimeout(loadOps, 500 * Math.pow(2, misses[key] - 1));
+  });
+};
+var commit = function (op, sel, msg) { state.ops.push(op); compute(); state.sel = sel; save(op); redraw(); pill.toast(msg); };
+var undo = function () {
+  if (!state.ops.length) return;
+  var op = state.ops.pop(), key = storeKey();
+  if (pending[key]) pending[key] = pending[key].filter(function (x) { return x !== op; });
+  compute(); state.sel = op.from; save(); redraw(); pill.toast("Undone");
+};
+var pick = function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; };
+var merge = function (t) {
+  var others = D.themes.filter(function (x) { return x.id !== t.id; });
+  Promise.resolve(pill.select({ title: clip("Merge " + short(t) + " into", 120), options: others.map(function (x) { return { id: x.id, label: clip(named(x), 120) }; }) })).then(function (v) {
+    var into = themeOf(pick(v)); if (!into) return;
+    var accs = {}; into.accounts.concat(t.accounts).forEach(function (a) { accs[a[0]] = 1; });
+    return Promise.resolve(pill.confirm({ title: clip("Merge " + short(t) + " into " + short(into) + "?", 120), body: short(into) + " becomes " + word(into.items + t.items, "item", "items") + " from " + word(Object.keys(accs).length, "known account", "known accounts") + ". Tickets and priority stay as they are.", confirm: "Merge" })).then(function (ok) {
+      if (ok) commit({ kind: "merge", from: t.id, into: into.id }, into.id, short(t) + " merged into " + short(into));
+    });
+  }).catch(function () {});
+};
+var split = function (t, account) {
+  var go = function (name) {
+    var a = t.accounts.filter(function (x) { return x[0] === name; })[0]; if (!a) return;
+    Promise.resolve(pill.confirm({ title: clip("Split " + name + " out of " + short(t) + "?", 120), body: short(t) + " keeps " + word(t.items - a[1], "item", "items") + " from " + word(t.accounts.length - 1, "known account", "known accounts") + ". A theme of its own holds " + name + "'s " + a[1] + ".", confirm: "Split" })).then(function (ok) {
+      if (ok) commit({ kind: "split", from: t.id, account: name }, splitKey(t.id, name), name + " split out of " + short(t));
+    }).catch(function () {});
+  };
+  if (account) return go(account);
+  Promise.resolve(pill.select({ title: clip("Split an account out of " + short(t), 120), options: t.accounts.map(function (a) { return { id: a[0], label: a[0] + " \u00b7 " + word(a[1], "item", "items") }; }) })).then(function (v) { var n = pick(v); if (n) go(n); }).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("ft-insp");
+var discuss = function (t) {
+  var c = change(t), tp = top(t);
+  var facts = [["Theme", named(t)], ["Window", D.label], ["Items", String(t.items)], ["Change", c === null ? "Not comparable" : signed(c) + " vs " + D.prior], ["Known accounts", String(t.accounts.length)], ["Unattributed", word(t.unknown, "item", "items")]];
+  if (tp) facts.push(["Top account", tp.name + " " + tp.n + " of " + t.items + " (" + tp.share + "%)"]);
+  var brief = {
+    title: named(t), subject: named(t), kind: "Feedback theme",
+    // The examples themselves are facts: all the brief carries is what the member reads in it.
+    facts: withRows(facts, t.examples.map(function (x) { return [[x.ref, x.account, x.source, x.date].filter(Boolean).join(" · "), x.text]; })),
+    instruction: narrowTheme(t)
+      ? "Help me judge " + short(t) + ": " + tp.name + " sent " + tp.n + " of its " + t.items + " items. Say whether this is one account's problem or a wider one, what the other accounts' items show, and whether to split it out. Grouping changes no tickets or priority."
+      : "Help me understand " + short(t) + ": read the examples, check whether the change is real across accounts, and say what we should learn next.",
+    prompt: "Anything to add about " + short(t) + "?"
+  };
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var exportCsv = function (themes, name) {
+  var head = ["ID", "Theme", "Items", "Prior", "Change", "Known accounts", "Unattributed items", "Top account", "Top share"];
+  var body = themes.map(function (t) { var tp = top(t), c = change(t); return [code(t), t.title, t.items, t.prior === null ? "" : t.prior, c === null ? "" : c, t.accounts.length, t.unknown, tp ? tp.name : "", tp ? tp.share + "%" : ""]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
+};
+var moreMenu = function (t) {
+  Promise.resolve(pill.menu([{ id: "split", label: "Split an account out" }, { id: "copy", label: "Copy theme summary" }, { id: "csv", label: "Export theme CSV" }, { id: "undo", label: "Undo last grouping", disabled: !state.ops.length }])).then(function (id) {
+    if (id === "split") split(t);
+    else if (id === "copy") { var tp = top(t), c = change(t); Promise.resolve(pill.clipboard.write(named(t) + " · " + word(t.items, "item", "items") + " · " + (c === null ? "" : signed(c) + " · ") + word(t.accounts.length, "known account", "known accounts") + (tp ? " · top " + tp.name + " " + tp.share + "%" : ""))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); }); }
+    else if (id === "csv") exportCsv([t], (code(t) || "theme").toLowerCase() + ".csv");
+    else if (id === "undo") undo();
+  }).catch(function () {});
+};
+var section = function (label, extra) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(el("span", "u-insp-lab", extra)); s.append(h); return s; };
+/* A linked work title's state: from the work slot when it answers, else the sample's; none when nothing names it. */
+/* A linked work item by its id, from the work slot when it answers, else the sample's. */
+var workItem = function (id) {
+  var list = state.work || (live ? [] : SAMPLE.work || []);
+  return list.filter(function (w) { return String(w.id) === id; })[0] || null;
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var t = themeOf(state.sel);
+  if (!t) { insp.append(el("p", "ft-empty", "Pick a theme")); return; }
+  var c = change(t), tp = top(t);
+  var bar = el("div", "ft-pbar");
+  var m1 = button("\u22ef", "quiet", function () { moreMenu(t); }); m1.setAttribute("aria-label", clip("More for " + named(t), 120));
+  bar.append(button("\u2039 All themes", "quiet", function () { back(); }), el("span", "ft-pid", code(t)), m1);
+  var head = el("header", "u-insp-head");
+  var meta = el("div", "u-insp-meta"); if (code(t)) meta.append(el("span", "ft-id", code(t))); meta.append(el("span", null, word(t.items, "item", "items"))); if (c !== null) meta.append(el("span", null, signed(c) + " from " + t.prior));
+  var acts = el("div", "u-insp-acts");
+  var more = button("\u22ef", "quiet", function () { moreMenu(t); }); more.setAttribute("aria-label", clip("More for " + named(t), 120));
+  acts.append(button("Discuss", "pri", function () { discuss(t); }, "message"), button("Merge", "quiet", function () { merge(t); }), button("Split", "quiet", function () { split(t); }));
+  acts.append(more);
+  head.append(meta, el("h2", "u-insp-title", t.title), acts);
+  insp.append(bar, head);
+
+  if (narrowTheme(t)) {
+    var call = el("section", "ft-call");
+    call.append(el("div", "ft-call-h", "Single-account spike \u00b7 " + tp.share + "%"));
+    var dl = el("dl", "ft-call-r");
+    var rest = t.accounts.filter(function (a) { return a[0] !== tp.name; });
+    [[tp.name, tp.n + " of " + t.items], ["Others", (known(t) - tp.n) + " from " + word(rest.length, "account", "accounts")]].forEach(function (r) { var w = el("div"); w.append(el("dt", null, r[0]), el("dd", null, r[1])); dl.append(w); });
+    var ca = el("div", "ft-call-a"); ca.append(button("Split " + tp.name + " out", "quiet", function () { split(t, tp.name); }));
+    call.append(dl, ca); insp.append(call);
+  }
+
+  var as = section("Accounts", word(t.accounts.length, "known", "known"));
+  var ul = el("ul", "ft-acc");
+  var max = t.accounts.reduce(function (m, a) { return Math.max(m, a[1]); }, t.unknown) || 1;
+  var accs = state.allAcc ? t.accounts : t.accounts.slice(0, 6);
+  var bar1 = function (name, n) { var li = el("li"), b = el("span", "ft-acc-b"), f = el("span"); f.style.width = Math.max(1, Math.round((n / max) * 100)) + "%"; b.append(f); li.append(el("span", "ft-acc-n", name), b, el("span", "ft-acc-v", String(n))); ul.append(li); return li; };
+  accs.forEach(function (a) { var li = bar1(a[0], a[1]); if (tp && a[0] === tp.name) li.setAttribute("data-top", ""); });
+  if (t.unknown) bar1("Unattributed", t.unknown).setAttribute("data-unknown", "");
+  as.append(ul);
+  if (t.accounts.length > 6) as.append(button(state.allAcc ? "Show fewer" : "Show all " + t.accounts.length, "quiet ft-more", function () { state.allAcc = !state.allAcc; drawInsp(); }));
+  insp.append(as);
+
+  var es = section("Examples", String(t.examples.length));
+  if (!t.examples.length) es.append(el("p", "ft-empty", "None in this window"));
+  else {
+    var ex = el("ul", "ft-ex");
+    t.examples.forEach(function (x) { var li = el("li"); var m = el("div", "ft-qm"); m.append(el("span", x.account === "Unattributed" ? null : "ft-who", x.account), el("span", null, x.source), el("span", null, x.date), el("span", "u-mono", x.ref)); li.append(el("blockquote", "ft-q", x.text), m); ex.append(li); });
+    es.append(ex);
+  }
+  insp.append(es);
+
+  var ws = section("Linked work", t.work.length ? String(t.work.length) : "");
+  if (!t.work.length) ws.append(el("p", "ft-empty", "None linked"));
+  else { var wl = el("ul", "ft-work"); t.work.forEach(function (w) { var li = el("li"); var hit = workItem(w[1]); var st = hit ? STATES[hit.state] || null : null; li.append(el("span", null, hit && hit.title ? String(hit.title) : w[0] || w[1])); if (st) { var k = el("span", "ft-ws", st); if (st === "In progress" || st === "Blocked") k.setAttribute("data-k", "ink"); li.append(k); } wl.append(li); }); ws.append(wl); }
+  insp.append(ws);
+
+  var links = [["Discussion", state.links.thread, "thread"], ["Outcome", state.links.outcome, "outcome"]].filter(function (l) { return l[1]; });
+  if (links.length) {
+    var ls = section("Linked in Pill"); var box = el("div", "u-insp-links");
+    links.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1].title), el("span", null, "\u203a")); b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[1].id })).catch(function () {}); }); box.append(b); });
+    ls.append(box); insp.append(ls);
+  }
+
+  // The ledger last: who and what they said come first.
+  var fs = section("Details", D.label);
+  var kv = el("dl", "u-insp-kv");
+  [["Items", String(t.items)], ["Change", c === null ? "\u2014" : signed(c) + " vs prior " + DAYS + " days"], ["Known accounts", String(t.accounts.length)], ["Unattributed", word(t.unknown, "item", "items")], ["Top share", tp ? tp.share + "% " + tp.name : "\u2014"], ["Sources", t.sources.length ? t.sources.filter(function (s) { return s[1]; }).map(function (s) { return s[0] + " " + s[1]; }).join(", ") : t.from ? "Split from " + t.from : "\u2014"]].forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); kv.append(w); });
+  fs.append(kv); insp.append(fs);
+
+  var foot = el("div", "u-actionbar ft-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(t); }, "message"), button("Merge", "quiet", function () { merge(t); }), button("Split", "quiet", function () { split(t); }));
+  insp.append(foot);
+};
+
+/* ---- the frame ---- */
+var page = document.getElementById("ft");
+var splitEl = document.getElementById("ft-split");
+var pane = pill.ui.splitPane(splitEl, { label: "Feedback themes", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var wasNarrow = null;
+/* On a phone the open detail is at least the screen tall. */
+var fit = function () { insp.style.minHeight = narrow() && page.hasAttribute("data-detail") ? innerHeight + "px" : ""; };
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (wasNarrow !== null && wasNarrow !== n) drawList(); wasNarrow = n; fit(); };
+var back = function () { page.removeAttribute("data-detail"); pane.show("list"); var s = list.querySelector('.ft-row[data-id="' + (window.CSS && CSS.escape ? CSS.escape(String(state.sel)) : state.sel) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  if (state.sel !== id) state.allAcc = false;
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); pane.show("detail"); fit(); }
+};
+var bar = pill.ui.filterBar(document.getElementById("ft-filter"), {
+  label: "Themes", placeholder: narrow() ? "Search themes" : "Search themes, accounts\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: 0 }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+var sortBtn = button("Sort: Change \u25be", "quiet ft-sort", function () {
+  Promise.resolve(pill.select({ title: "Sort themes", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var s = SORTS.filter(function (x) { return x[0] === pick(v); })[0]; if (!s) return;
+    state.sort = s[0]; sortBtn.lastChild.textContent = "Sort: " + s[1] + " \u25be"; drawList();
+  }).catch(function () {});
+});
+document.getElementById("ft-filter").append(sortBtn);
+document.getElementById("ft-csv").addEventListener("click", function () { exportCsv(shown(), "feedback-themes.csv"); });
+var redraw = function () {
+  if (!themeOf(state.sel) && !narrow()) state.sel = shown()[0] ? shown()[0].id : null;
+  bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) });
+  drawTop(); drawList(); drawInsp(); pane.update({}); markNarrow();
+};
+addEventListener("resize", markNarrow);
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var th = themeOf(state.sel); if (th) { e.preventDefault(); discuss(th); } }
+});
+compute();
+state.sel = shown()[0] ? shown()[0].id : null;
+redraw();
+pill.ready();
+
+/* ---- what Pill holds: grouping decisions, the slot's item rows (this View's kinds only), linked work, links ---- */
+loadOps();
+var linkSeq = 0, linkSig = null;
+/* A lookup that failed is tried again next time; only an answer (found or not) is kept. */
+var findLinks = function (titles) {
+  titles = titles || {};
+  var sig = JSON.stringify([titles.discussion || "", titles.outcome || ""]);
+  if (sig === linkSig) return;
+  linkSig = sig;
+  var mine = ++linkSeq;
+  Promise.all([findTitled("threads", titles.discussion), findTitled("outcomes", titles.outcome)]).then(function (got) { if (mine !== linkSeq) return; if (got[0] === LOOKUP_FAILED || got[1] === LOOKUP_FAILED) { linkSig = null; got = got.map(function (x) { return x === LOOKUP_FAILED ? null : x; }); } state.links = { thread: got[0], outcome: got[1] }; drawInsp(); });
+};
+findLinks(SAMPLE.links);
+follow("feedback", function (got) {
+  var rows = got.items.map(rowOf);
+  var items = rows.filter(function (r) { return r.kind === KIND_PREFIX + "item" && r.theme != null && r.theme !== ""; });
+  // Live once item rows are read; from then on every read is shown as it is, never the sample again.
+  if (!live && !items.length) return;
+  var first = !live;
+  var head = rows.filter(function (r) { return r.kind === KIND_PREFIX + "view"; })[0] || null;
+  BASE = { themes: rows.filter(function (r) { return r.kind === KIND_PREFIX + "theme"; }), items: items };
+  live = true; truncated = got.truncated ? got.items.length : 0;
+  if (first) { state.ops = []; state.allAcc = false; }
+  compute();
+  if (!themeOf(state.sel)) state.sel = shown()[0] ? shown()[0].id : null;
+  redraw();
+  if (first) loadOps();
+  findLinks(head ? { discussion: head.discussion, outcome: head.outcome } : {});
+}, function () { return live; })();
+/* Linked work: the work slot's items (work.items@1: id, title, state), joined to themes by id. */
+follow("work", function (got) { state.work = got.items; drawInsp(); }, function () { return live; })();
+})();
+</script>

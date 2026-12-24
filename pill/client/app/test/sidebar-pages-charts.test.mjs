@@ -1,0 +1,419 @@
+// Sidebar Pages (S3): `window.pill.charts` and `window.pill.ui`. A chart takes no colour (only emphasis), at most
+// three series told apart by tone and dash and named where they end, bar / stacked bar / line / sparkline only, a
+// readout line instead of a floating tip, and the same drawing in SVG and on a canvas. Numbers carry a true minus.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./ts.mjs";
+import { Doc, FakeEvent } from "./sidebar-pages-dom.mjs";
+
+const { makeCharts, MAX_TICKS } = await load("sidebar-pages/charts");
+const { makeUi } = await load("sidebar-pages/ui");
+// What a Page gets, and (for these tests only) the pieces under it.
+const charts = makeCharts();
+const I = makeCharts(true).internals;
+const ui = makeUi();
+
+const labels = ["Mon", "Tue", "Wed", "Thu"];
+const two = { labels, series: [{ name: "Revenue", values: [10, 20, -5, 40] }, { name: "Costs", values: [8, 12, 9, null] }] };
+
+test("no colour, in any spelling, anywhere in the spec", () => {
+  for (const bad of [
+    { ...two, color: "#FF4019" },
+    { ...two, colors: ["red"] },
+    { ...two, palette: "warm" },
+    { labels, series: [{ name: "A", values: [1, 2, 3, 4], color: "orange" }] },
+    { labels, series: [{ name: "A", values: [1, 2, 3, 4], stroke: "#000" }] },
+    { labels, series: [{ name: "A", values: [1, 2, 3, 4], fill: true }] },
+    { labels, series: [{ name: "A", values: [1, 2, 3, 4], style: { colour: "red" } }] },
+    { ...two, theme: { background: "#fff" } },
+  ])
+    assert.throws(() => I.check(bad), /take no colour.*emphasis/);
+  assert.throws(() => I.check({ labels, series: [{ name: "A", values: [1, 2, 3, 4], emphasis: "orange" }] }), /emphasis/);
+  assert.doesNotThrow(() => I.check({ labels, series: [{ name: "A", values: [1, 2, 3, 4], emphasis: "muted" }] }));
+});
+
+test("no pie, donut, gauge or area; at most three series; values that match their labels", () => {
+  for (const type of ["pie", "donut", "doughnut", "gauge", "area", "radar"]) assert.throws(() => I.check({ ...two, type }), new RegExp(`no \`${type}\``));
+  assert.throws(() => I.check({ ...two, type: "scatter" }), /type/);
+  const four = { labels, series: ["A", "B", "C", "D"].map((name) => ({ name, values: [1, 2, 3, 4] })) };
+  assert.throws(() => I.check(four), /at most 3 series/);
+  assert.equal(charts.MAX_SERIES, 3);
+  assert.doesNotThrow(() => I.check({ ...four, series: four.series.slice(0, 3) }));
+  assert.throws(() => I.check({ labels, series: [{ name: "A", values: [1, 2] }] }), /2 values for 4 labels/);
+  assert.throws(() => I.check({ labels, series: [{ name: "A", values: [1, 2, NaN, 4] }] }), /not a number/);
+  assert.throws(() => I.check({ labels, series: [{ name: "", values: [1, 2, 3, 4] }] }), /name/);
+  assert.throws(() => I.check({ type: "sparkline", ...two }), /one series/);
+  assert.throws(() => I.check({ ...two, renderer: "webgl" }), /renderer/);
+});
+
+test("SVG: kit tones only, series told apart by tone and dash, named where they end, no legend", () => {
+  const svg = I.svg(I.check({ type: "line", ...two }), 640, 200);
+  assert.ok(!/#[0-9a-f]{3,8}\b/i.test(svg), "no hex colour");
+  assert.ok(!/rgba?\(|hsla?\(|gradient|shadow/i.test(svg));
+  const paints = new Set(Array.from(svg.matchAll(/(?:fill|stroke)="([^"]+)"/g), (m) => m[1]));
+  for (const p of paints) assert.match(p, /^(none|var\(--u-(text|text-2|rule|ground)\))$/, p);
+  const paths = Array.from(svg.matchAll(/<path [^>]*>/g), (m) => m[0]);
+  assert.equal(paths.length, 2, "one path a series (a missing value ends a run; nothing is drawn past it)");
+  assert.ok(paths[0].includes('stroke="var(--u-text)"') && !paths[0].includes("dasharray"), "the first series: text tone, solid");
+  assert.ok(paths.slice(1).every((p) => p.includes('stroke="var(--u-text-2)"') && p.includes('stroke-dasharray="6 4"')), "the second: muted, dashed");
+  assert.ok(svg.includes('class="u-chart-label">Revenue<') && svg.includes('class="u-chart-label">Costs<'), "direct labels");
+  assert.ok(!/legend/i.test(svg));
+  assert.match(svg, /aria-hidden="true"/, "the picture is hidden: the plot around it carries the name");
+  assert.ok(!/aria-label|role=/.test(svg), "no second name on the svg");
+  assert.match(svg, />−20</, "an axis below zero shows a true minus");
+  assert.ok(!/>-\d/.test(svg), "never a hyphen for a minus");
+});
+
+test("emphasis sets the tone; a third series is a dotted line, or a hollow dashed bar", () => {
+  const three = { labels, series: [{ name: "A", values: [1, 2, 3, 4], emphasis: "muted" }, { name: "B", values: [2, 3, 4, 5], emphasis: "primary" }, { name: "C", values: [3, 4, 5, 6] }] };
+  const n = I.check({ type: "line", ...three });
+  assert.deepEqual(n.series.map((s) => [s.tone, s.dash]), [["text-2", ""], ["text", "6 4"], ["text-2", "2 3"]]);
+  const bars = I.svg(I.check({ type: "bar", ...three }), 640, 200);
+  assert.ok(bars.includes('fill="none" stroke="var(--u-text-2)" stroke-width="1.5" stroke-dasharray="3 2"'), "the third bar series is an outline");
+  assert.equal((bars.match(/<rect /g) ?? []).length, 12);
+});
+
+test("stacked bars stack positives up and negatives down; bars include zero", () => {
+  const n = I.check({ type: "stacked-bar", labels: ["a", "b"], series: [{ name: "In", values: [3, 4] }, { name: "Out", values: [-2, 1] }] });
+  const { prims, plot } = I.layout(n, 400, 200);
+  const rects = prims.filter((p) => p.k === "rect");
+  assert.equal(rects.length, 4);
+  const zeroY = rects[0].y + rects[0].h; // the first segment stands on zero
+  const neg = rects.find((r) => r.tone === "text-2" && r.y >= zeroY - 1);
+  assert.ok(neg, "the negative segment hangs below zero");
+  assert.ok(rects.every((r) => r.y >= plot.y - 0.01 && r.y + r.h <= plot.y + plot.h + 0.01), "inside the plot");
+});
+
+test("Canvas draws the same geometry with the colours the frame resolves, nothing else", () => {
+  const calls = [];
+  const ctx = new Proxy(
+    {},
+    {
+      get: (t, k) => (k in t ? t[k] : (...a) => calls.push([k, ...a])),
+      set: (t, k, v) => (calls.push([`=${String(k)}`, v]), (t[k] = v), true),
+    },
+  );
+  const colors = { text: "#F4F4F1", "text-2": "#9FA197", rule: "#2A2B27", ground: "#121311" };
+  const n = I.check({ type: "line", renderer: "canvas", ...two });
+  I.drawCanvas(ctx, n, 640, 200, colors, 1);
+  const set = calls.filter((c) => c[0] === "=strokeStyle" || c[0] === "=fillStyle").map((c) => c[1]);
+  assert.ok(set.length > 0);
+  for (const c of set) assert.ok(Object.values(colors).includes(c), c);
+  assert.ok(calls.some((c) => c[0] === "setLineDash" && c[1].join() === "6,4"), "the second series dashed");
+  assert.ok(calls.some((c) => c[0] === "setLineDash" && c[1].join() === "2,2"), "the readout's guide line at the picked point");
+  assert.ok(calls.some((c) => c[0] === "fillText" && c[1] === "Revenue"));
+  const svgPaths = (I.svg(n, 640, 200).match(/<path /g) ?? []).length;
+  const strokes = calls.filter((c) => c[0] === "stroke").length;
+  assert.ok(strokes >= svgPaths, "every SVG path is stroked on the canvas too");
+});
+
+test("readout: one line above the plot, for the last point or the one picked", () => {
+  const spec = { type: "bar", unit: " ms", ...two };
+  assert.deepEqual(charts.readout(spec), { label: "Thu", items: [{ name: "Revenue", value: "40 ms" }, { name: "Costs", value: "–" }] });
+  assert.deepEqual(charts.readout(spec, 2).items[0], { name: "Revenue", value: "−5 ms" });
+  assert.deepEqual(I.readout(I.check(spec), 2), charts.readout(spec, 2));
+  assert.throws(() => charts.readout({ ...spec, color: "orange" }), /take no colour/, "the Page's readout checks its spec");
+  assert.equal(charts.format(-1234.5), "−1,235");
+  assert.equal(charts.format(-1234.5, 1), "−1,234.5");
+  assert.equal(charts.format(0.25), "0.25");
+  assert.equal(charts.format(-0.0001, 2), "0.00", "no minus on a zero");
+  assert.equal(charts.format(-1234, 0), "−1,234");
+});
+
+test("mounted: hover, a tap or the keys move the readout; nothing floats; update and destroy", () => {
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 2, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const el = doc.createElement("div");
+  doc.body.append(el);
+  const h = charts.bar(el, two);
+  const [out, plot] = el.children;
+  assert.ok(el.classList.contains("u-chart"));
+  assert.equal(out.getAttribute("aria-live"), null, "nothing is spoken until the keys move the readout");
+  assert.equal(plot.getAttribute("role"), "group");
+  assert.match(plot.getAttribute("aria-label"), /^Bar chart\. Thu: Revenue 40, Costs –$/, "the plot carries the one name");
+  assert.ok(!/aria-label|role="img"/.test(plot.innerHTML), "the svg inside is not named again");
+  assert.equal(plot.tabIndex, 0);
+  assert.equal(out.textContent, "ThuRevenue 40Costs –");
+  plot.dispatchEvent(new FakeEvent("keydown", { key: "Home" }));
+  assert.equal(out.getAttribute("aria-live"), "polite", "the keys move it: it is spoken");
+  assert.equal(out.textContent, "MonRevenue 10Costs 8");
+  plot.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" }));
+  assert.match(out.textContent, /^Tue/);
+  assert.match(plot.innerHTML, /stroke-dasharray="2 2"/, "a guide line at the point, in the plot");
+  assert.ok(!/position:\s*(absolute|fixed)/.test(plot.innerHTML), "no floating tip");
+  plot.dispatchEvent(new FakeEvent("pointermove", { clientX: 10 + 600, pointerType: "mouse" }));
+  assert.match(out.textContent, /^Thu/);
+  assert.equal(out.getAttribute("aria-live"), null, "a pointer passing over says nothing");
+  plot.dispatchEvent(new FakeEvent("keydown", { key: "End" }));
+  assert.equal(out.getAttribute("aria-live"), "polite");
+  plot.dispatchEvent(new FakeEvent("blur"));
+  assert.equal(out.getAttribute("aria-live"), null, "leaving the plot stops it speaking");
+  plot.dispatchEvent(new FakeEvent("pointerleave", { pointerType: "touch" }));
+  assert.match(out.textContent, /^Thu/, "a finger lifting keeps the readout");
+  h.update({ ...two, labels: ["a", "b", "c", "d"] });
+  assert.match(out.textContent, /^d/);
+  assert.throws(() => charts.bar(el, { ...two, type: "line" }), /bar/);
+  assert.throws(() => charts.line(el, { ...two, type: "pie" }), /no `pie`/);
+  h.destroy();
+  assert.equal(el.children.length, 0);
+  assert.equal(plot.count("keydown"), 0);
+});
+
+test("pill.ui.num: a true minus, no minus on zero, a sign when asked", () => {
+  assert.equal(ui.num(-1234.5), "−1,234.50");
+  assert.equal(ui.num(-0.001, { decimals: 2 }), "0.00");
+  assert.equal(ui.num(12, { sign: true, unit: "%" }), "+12%");
+  assert.equal(ui.num(null), "–");
+  assert.ok(!ui.num(-3).includes("-"), "never a hyphen");
+});
+
+test("pill.ui.windowOf: only rows near the screen, with overscan, never past the ends", () => {
+  assert.deepEqual(ui.windowOf(0, 800, 40, 100000, 8), { start: 0, end: 28, top: 0, total: 4000000 });
+  assert.deepEqual(ui.windowOf(40000, 800, 40, 100000, 8), { start: 992, end: 1028, top: 39680, total: 4000000 });
+  assert.deepEqual(ui.windowOf(4000000, 800, 40, 100000, 8), { start: 99992, end: 100000, top: 3999680, total: 4000000 });
+  assert.deepEqual(ui.windowOf(-500, 800, 40, 3), { start: 0, end: 3, top: 0, total: 120 });
+  assert.deepEqual(ui.windowOf(0, 800, 40, 0), { start: 0, end: 0, top: 0, total: 0 });
+});
+
+test("pill.ui.shownColumns: priority by width; a phone frame shows only the first priority", () => {
+  const cols = [{ key: "a", label: "A", prio: 1 }, { key: "b", label: "B", prio: 2 }, { key: "c", label: "C", prio: 3 }, { key: "d", label: "D" }];
+  const keys = (w, phone) => ui.shownColumns(cols, w, phone).map((c) => c.key).join("");
+  assert.equal(keys(1200, false), "abcd");
+  assert.equal(keys(900, false), "abd");
+  assert.equal(keys(600, false), "ad");
+  assert.equal(keys(1200, true), "ad");
+});
+
+test("the Page's pill.charts: only the drawing calls, frozen; the pieces under them are not on it", () => {
+  assert.deepEqual(Object.keys(charts).sort(), ["MAX_SERIES", "bar", "format", "line", "readout", "render", "sparkline", "stackedBar"]);
+  assert.ok(Object.isFrozen(charts));
+  for (const k of ["check", "layout", "svg", "drawCanvas", "internals", "ticks"]) assert.equal(charts[k], undefined, k);
+  assert.ok(Object.isFrozen(I));
+});
+
+test("a checked shape made up by the Page cannot reach an attribute: every call checks the spec again", () => {
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const forged = {
+    type: "line",
+    labels,
+    series: [
+      { name: "A", values: [1, 2, 3, 4], tone: 'text)" style="stroke:orange', dash: '1" style="stroke:orange', hollow: true },
+      { name: "B", values: [1, 2, 3, 4], tone: "x", dash: '" onload="x' },
+    ],
+    renderer: "svg",
+    height: 200,
+    unit: "",
+    decimals: null,
+    label: "",
+  };
+  for (const draw of ["render", "line"]) {
+    const el = doc.createElement("div");
+    charts[draw](el, forged);
+    const html = el.children[1].innerHTML;
+    assert.ok(!/orange|style=|onload/.test(html), `${draw}: ${html.slice(0, 200)}`);
+    const dashes = Array.from(html.matchAll(/stroke-dasharray="([^"]*)"/g), (m) => m[1]);
+    for (const d of dashes) assert.match(d, /^(6 4|2 3|2 2|3 2)$/);
+  }
+  const r = charts.readout(forged);
+  assert.equal(r.label, "Thu");
+  // A spec with more than three series or a pie is refused, however it is dressed.
+  assert.throws(() => charts.render(doc.createElement("div"), { ...forged, series: [...forged.series, ...forged.series] }), /at most 3 series/);
+  assert.throws(() => charts.render(doc.createElement("div"), { ...forged, type: "pie" }), /no `pie`/);
+});
+
+test("ticks are counted, not added up: huge numbers with a tiny spread draw promptly, at most 32 lines", () => {
+  for (const [lo, hi] of [
+    [1e17, 1e17 + 16],
+    [1.7e18, 1.7e18 + 300],
+    [-1.7e18 - 300, -1.7e18],
+    [0, 5e-324],
+    [-Number.MAX_VALUE, Number.MAX_VALUE],
+    [0.1, 0.30000000000000004],
+    [0, 1e6],
+  ]) {
+    const t0 = Date.now();
+    const a = I.ticks(lo, hi);
+    assert.ok(a.ticks.length >= 1 && a.ticks.length <= MAX_TICKS, `${lo}..${hi}: ${a.ticks.length} ticks`);
+    assert.ok(a.ticks.every(Number.isFinite), "every tick a number");
+    assert.ok(a.lo <= lo && a.hi >= hi && a.hi > a.lo, `${lo}..${hi} inside ${a.lo}..${a.hi}`);
+    for (let i = 1; i < a.ticks.length; i++) assert.ok(a.ticks[i] > a.ticks[i - 1], "ascending");
+    assert.ok(Date.now() - t0 < 50);
+  }
+  assert.equal(MAX_TICKS, 32);
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  for (const values of [
+    [1e17, 1e17 + 8, 1e17 + 16],
+    [1.7e18, 1.7e18 + 100, 1.7e18 + 300],
+  ]) {
+    const spec = { labels: ["a", "b", "c"], series: [{ name: "ns", values }] };
+    const t0 = Date.now();
+    for (const type of ["line", "bar"]) {
+      const svg = I.svg(I.check({ ...spec, type }), 640, 200);
+      const grid = (svg.match(/shape-rendering="crispEdges"/g) ?? []).length;
+      assert.ok(grid >= 1 && grid <= MAX_TICKS, `${type}: ${grid} gridlines`);
+    }
+    const calls = [];
+    const ctx = new Proxy({}, { get: (t, k) => (k in t ? t[k] : (...a) => calls.push([k, ...a])), set: (t, k, v) => ((t[k] = v), true) });
+    I.drawCanvas(ctx, I.check({ ...spec, type: "line", renderer: "canvas" }), 640, 200, { text: "a", "text-2": "b", rule: "c", ground: "d" });
+    assert.ok(calls.filter((c) => c[0] === "stroke").length <= MAX_TICKS + 4, "the canvas strokes a bounded grid");
+    charts.line(doc.createElement("div"), spec);
+    assert.equal(charts.readout(spec).items[0].value, charts.format(values[2]));
+    assert.ok(Date.now() - t0 < 500, "drawn promptly");
+  }
+});
+
+test("gridline labels keep the step's decimals: a 2.5 step reads 2.5 and 7.5, never 3 and 8", () => {
+  // The step decides the decimals: 2.5 needs one, 0.25 two, whole steps none.
+  for (const [lo, hi, decimals, step] of [
+    [0, 10, 1, 2.5],
+    [0, 1, 2, 0.25],
+    [0, 100, 0, 25],
+    [0, 20, 0, 5],
+    [0, 8, 0, 2],
+    [0, 2, 1, 0.5],
+    [0, 0.1, 3, 0.025],
+  ]) {
+    const a = I.ticks(lo, hi);
+    assert.ok(Math.abs(a.ticks[1] - a.ticks[0] - step) < 1e-12, `${lo}..${hi}: step ${a.ticks[1] - a.ticks[0]}`);
+    assert.equal(a.decimals, decimals, `${lo}..${hi}: decimals`);
+    // Every gridline's label reads back as the gridline's own value.
+    for (const t of a.ticks) assert.equal(Number(charts.format(t, a.decimals).replace("\u2212", "-").replace(/,/g, "")), Number(t.toFixed(a.decimals)));
+  }
+  // The reported chart: largest value 10, gridlines at 0, 2.5, 5, 7.5, 10.
+  const spec = { labels: ["a", "b"], series: [{ name: "n", values: [10, 4] }] };
+  const svg = I.svg(I.check({ ...spec, type: "bar" }), 640, 200);
+  const texts = [...svg.matchAll(/text-anchor="end"[^>]*>([^<]*)</g)].map((m) => m[1]);
+  assert.deepEqual(texts, ["0.0", "2.5", "5.0", "7.5", "10.0"]);
+  const calls = [];
+  const ctx = new Proxy({}, { get: (t, k) => (k in t ? t[k] : (...a) => calls.push([k, ...a])), set: (t, k, v) => ((t[k] = v), true) });
+  I.drawCanvas(ctx, I.check({ ...spec, type: "bar", renderer: "canvas" }), 640, 200, { text: "a", "text-2": "b", rule: "c", ground: "d" });
+  const drawn = calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
+  for (const s of ["2.5", "7.5"]) assert.ok(drawn.includes(s), `canvas draws ${s}: ${drawn.join(" ")}`);
+  for (const s of ["3", "8"]) assert.ok(!drawn.includes(s), `canvas never draws ${s}`);
+});
+
+test("a label at either end of the axis is whole: it moves in from the picture's edge, and a neighbour it meets stands aside", () => {
+  const wide = (p) => p.text.length * 6.6;
+  const cats = (spec, w) => {
+    const n = I.check(spec);
+    const { prims, plot } = I.layout(n, w, 200);
+    return prims.filter((p) => p.k === "text" && p.anchor === "middle" && p.y > plot.y + plot.h);
+  };
+  const whole = (list, w, say) => {
+    for (const p of list) assert.ok(p.x - wide(p) / 2 >= -0.01 && p.x + wide(p) / 2 <= w + 0.01, `${say}: "${p.text}" at ${p.x} in ${w}`);
+    for (let i = 1; i < list.length; i++) assert.ok(list[i].x - wide(list[i]) / 2 >= list[i - 1].x + wide(list[i - 1]) / 2, `${say}: "${list[i - 1].text}" runs into "${list[i].text}"`);
+  };
+  const line = (labels, more = {}) => ({ type: "line", labels, series: [{ name: "Score", values: labels.map((_, i) => i) }], ...more });
+  const runs = ["Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6"];
+  for (const renderer of ["svg", "canvas"]) {
+    const got = cats(line(runs, { renderer }), 640);
+    assert.deepEqual(got.map((p) => p.text), runs, "none is dropped where all fit");
+    whole(got, 640, renderer);
+  }
+  // Labels in the middle stay under their points.
+  const { xs } = I.layout(I.check(line(runs)), 640, 200);
+  assert.deepEqual(cats(line(runs), 640).slice(1, -1).map((p) => p.x), xs.slice(1, -1));
+  // Dates, 66px each and 80px apart: the ends move in over their neighbours, which go; the ends themselves stay.
+  const days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"];
+  const tight = cats(line(days), 344);
+  whole(tight, 344, "days");
+  assert.deepEqual(tight.map((p) => p.text), [days[0], days[2], days[4]]);
+  // Said in the drawing as it is laid out.
+  assert.match(I.svg(I.check(line(runs)), 640, 200), /<text x="623\.5" [^>]*text-anchor="middle">Run 6</);
+});
+
+test("a long table under a finger: its rows grow once one holds a control, keep it, and the row at the top stays there", () => {
+  const doc = new Doc();
+  const scrolled = [];
+  const asked = [];
+  let scrollY = 0;
+  doc.defaultView = {
+    innerHeight: 440,
+    // As kit.css says it: 44px, and 52px once [data-held] is on the table.
+    getComputedStyle: (e) => ({ getPropertyValue: () => (e.hasAttribute("data-held") ? "52px" : "44px") }),
+    addEventListener() {}, removeEventListener() {}, cancelAnimationFrame() {}, requestAnimationFrame: (f) => (f(), 0),
+    scrollBy: ({ top, behavior }) => { scrolled.push([top, behavior]); scrollY += top; },
+    // As a Page's `scroll-behavior: smooth` leaves it: asked for, not there yet.
+    get scrollY() { return scrollY; },
+    scrollTo: ({ top }) => asked.push(top),
+  };
+  const el = doc.createElement("div");
+  el.getBoundingClientRect = () => ({ top: -scrollY });
+  doc.body.append(el);
+  const rows = Array.from({ length: 300 }, (_, i) => ({ w: `Row ${i}` }));
+  const render = (row, c) => {
+    if (c.key !== "act" || Number(row.w.slice(4)) < 100) return row[c.key];
+    const b = doc.createElement("button");
+    b.className = "u-btn";
+    b.nodeType = 1; // the table draws a cell's own node only if it says it is one
+    return b;
+  };
+  const heights = () => [...new Set(el.children[1].children.map((r) => r.style.height))];
+  const t = ui.virtualTable(el, { columns: [{ key: "w", label: "What" }, { key: "act", label: "Next" }], rows, render });
+  assert.deepEqual(heights(), ["44px"], "no control drawn yet");
+  assert.equal(el.hasAttribute("data-held"), false);
+  scrollY = 44 * 100;
+  t.update(rows);
+  assert.deepEqual(heights(), ["52px"], "every row, once one holds a button");
+  assert.deepEqual(scrolled, [[100 * 8, "instant"]], "row 100 is still at the top, at once whatever the Page's scroll-behavior");
+  assert.deepEqual(asked, [], "nobody asked for a row");
+  assert.equal(el.children[1].style.height, `${300 * 52}px`);
+  assert.ok(t.range()[0] <= 100 && t.range()[1] > 100);
+  scrollY = 0;
+  t.update(rows);
+  assert.deepEqual(heights(), ["52px"], "and kept, where none does");
+  t.destroy();
+  assert.equal(el.hasAttribute("data-held"), false);
+
+  // On its way to row 200 when the rows grow: set off again, to where that row is now (#59099 m1).
+  const way = () => {
+    scrolled.length = asked.length = scrollY = 0;
+    return ui.virtualTable(el, { columns: [{ key: "w", label: "What" }, { key: "act", label: "Next" }], rows, render });
+  };
+  let v = way();
+  v.scrollTo(200);
+  assert.deepEqual(asked, [200 * 44]);
+  scrollY = 44 * 100;
+  v.update(rows);
+  assert.deepEqual(asked, [200 * 44, 200 * 52]);
+  v.destroy();
+  // There already, or arrived: forgotten, so rows that grow later, wherever the page is by then, never pull it back.
+  v = way();
+  v.scrollTo(0);
+  v.scrollTo(20);
+  scrollY = 44 * 20;
+  v.update(rows);
+  scrollY = 44 * 100;
+  v.update(rows);
+  assert.deepEqual(asked, [0, 20 * 44]);
+  v.destroy();
+
+  // Asked for from the Page's own key handler: that same key, on its way up to the window, does not let the row go
+  // (#60664 n2). A key of the hand's after it does.
+  const heard = new Set();
+  const tag = (t, f, o) => `${t} ${!!(o === true || o?.capture)}`;
+  doc.defaultView.addEventListener = (t, f, o) => heard.add([tag(t, f, o), f]);
+  doc.defaultView.removeEventListener = (t, f, o) => { for (const h of heard) if (h[0] === tag(t, f, o) && h[1] === f) heard.delete(h); };
+  const key = (page) => {
+    for (const [at, f] of [...heard]) if (at === "keydown true") f();
+    page?.();
+    for (const [at, f] of [...heard]) if (at === "keydown false") f();
+  };
+  v = way();
+  key(() => v.scrollTo(200));
+  scrollY = 44 * 100;
+  v.update(rows);
+  assert.deepEqual(asked, [200 * 44, 200 * 52]);
+  v.destroy();
+  assert.equal(heard.size, 0, "nothing left on the window");
+  v = way();
+  key(() => v.scrollTo(200));
+  key();
+  scrollY = 44 * 100;
+  v.update(rows);
+  assert.deepEqual(asked, [200 * 44]);
+  v.destroy();
+});

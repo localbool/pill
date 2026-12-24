@@ -1,0 +1,45 @@
+/* The assistant's picture (assistant/AssistantAvatar.tsx): a circle, the picture covering it. Under it, while it is
+   read or where none is set, one flat tone step and no line: never an outline, a ring or a shadow. */
+/* The step is the text's own colour, faint, over whatever ground it sits on: in Light --u-control is the paper the
+   page is, so a circle of it would vanish (Step 3 V2); this one reads on the ground, a panel and a card alike. */
+.aav{display:inline-grid;place-items:center;flex:none;box-sizing:border-box;width:var(--aav,40px);height:var(--aav,40px);border-radius:50%;overflow:hidden;background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent);color:var(--u-text-2,var(--text-2));vertical-align:middle}
+.aav>img{display:block;width:100%;height:100%;border-radius:50%;object-fit:cover}
+/* None set (Settings, the setup guide): a quiet person mark in the circle, half its side. */
+.aav.aav-none>:is(.ic,.onb-ic,svg){width:calc(var(--aav,40px) * .45);height:calc(var(--aav,40px) * .45)}
+
+/* Settings > General, under "Assistant name": the circle leads, Upload or Change and Remove end the row. */
+.us-rows>li.aavr .us-row-l{min-width:40px}
+.aavr .aavr-acts{display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-width:0}
+.aavr .aavr-acts[aria-busy=true]>.aavr-up{cursor:progress}
+
+/* The setup guide's assistant step, above the name: the circle, then its label and its two pills. */
+.onb .onb-pic{display:flex;align-items:center;gap:16px;max-width:328px}
+.onb .onb-pic+.onb-try{margin-top:20px}
+.onb .onb-pic-t{display:grid;gap:8px;min-width:0}
+.onb .onb-pic-t>.onb-lab{display:flex;align-items:center;gap:8px;margin:0}
+.onb .onb-opt{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;background:var(--onb-step);color:var(--text-2);font:var(--t-ui);font-size:12px}
+.onb .onb-pic-a{display:flex;flex-wrap:wrap;gap:8px}
+.onb .onb-pic-t>.onb-status{margin:0;min-height:0}
+.onb .onb-pic[aria-busy=true] .onb-btn{cursor:progress}
+
+/* The setup guide's preview: the picture before the assistant's name on its greeting, inside the window. */
+.onb .onb-msg>b.onb-msg-who{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+
+/* A message's sender line (the Assistant's contact chat) and a channel chat's run: the picture before the name, or
+   beside the run's time; small, so a phone's bubbles keep their width. */
+.atmh:has(>.aav){align-items:center}
+.atmh>.aav{margin-inline-end:-2px}
+.s10k .rn>.rn-aav{display:flex;align-items:center;gap:6px;min-width:0;margin-top:2px;padding-inline:14px}
+.s10k .rn[data-side=out]>.rn-aav{flex-direction:row-reverse}
+.s10k .rn>.rn-aav>.chts{padding-inline:0;font-size:11px;line-height:13px}
+@media (any-hover:hover){.s10k .rn:is(:hover,:focus-within)>.rn-aav>.chts{opacity:1}}
+
+/* The In-app chat's header and its empty hello: the picture in the mark's round frame, with no ring around a photo. */
+.iac-h .aav.iac-aav,.iac-hello>.aav.iac-aav{flex:none}
+
+/* A Home thread's turn header: the picture where the harness mark stood, 28px as a guest's pal is. */
+.ag>.hd>.aav{margin-block:-4px}
+
+/* A new Home thread's intro: the picture beside the assistant's name, in place of its pal. */
+.desk-intro:has(>.aav){align-items:center;gap:16px;margin-bottom:0;padding-bottom:16px}
+.desk-intro:has(>.aav)>.desk-who{padding-bottom:0}

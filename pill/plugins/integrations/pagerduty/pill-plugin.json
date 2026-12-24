@@ -1,0 +1,156 @@
+{
+  "spec": 1,
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "id": "dev.pill.pagerduty",
+  "name": "PagerDuty",
+  "summary": "Who is on call, and the incidents paging them",
+  "about": "Finds who is on call, reads an incident's alerts, notes and timeline, and on Standard updates or resolves it.",
+  "tags": ["pagerduty", "on-call", "incidents", "paging", "schedules", "escalation", "alerts", "sre"],
+  "setup_url": "https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server",
+  "setup_note": "Register a Scoped OAuth app in PagerDuty with Pill's redirect URI, then paste its Client ID and secret.",
+  "setup_steps": [
+    { "text": "In PagerDuty, open Integrations → App Registration and click New App." },
+    {
+      "text": "Under Functionality, add OAuth 2.0 with Scoped OAuth and this redirect URI: http://localhost:51130/callback",
+      "copy": "{redirect_uri}"
+    },
+    { "text": "Select the read scopes (plus write scopes for Standard), then save." },
+    { "text": "Paste the app's Client ID and Client secret below, then click Continue to PagerDuty." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "PagerDuty runs this server itself. What an agent reads or changes through it goes to PagerDuty, as it would from PagerDuty's own apps."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.mcp}/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Service region",
+        "type": "select",
+        "default": "us",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States",
+            "vars": { "mcp": "mcp.pagerduty.com", "app": "app.pagerduty.com" }
+          },
+          {
+            "value": "eu",
+            "label": "Europe",
+            "vars": { "mcp": "mcp.eu.pagerduty.com", "app": "app.eu.pagerduty.com" }
+          }
+        ]
+      },
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "pattern": "^[A-Za-z0-9_-]{8,128}$",
+        "create_url": "https://{region.app}",
+        "create_label": "Open PagerDuty (Integrations → App Registration)",
+        "create_note": "Create a new app with Scoped OAuth, add http://localhost:51130/callback as its redirect URI, then copy the Client ID and secret."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "PAGERDUTY_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://{region.app}"
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51130/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "scopes": {
+        "read_only": [
+          "abilities.read",
+          "change_events.read",
+          "escalation_policies.read",
+          "event_orchestrations.read",
+          "incident_workflows.read",
+          "incidents.read",
+          "oncalls.read",
+          "priorities.read",
+          "schedules.read",
+          "services.read",
+          "status_pages.read",
+          "teams.read",
+          "users.read"
+        ],
+        "standard": [
+          "abilities.read",
+          "change_events.read",
+          "escalation_policies.read",
+          "event_orchestrations.read",
+          "incident_workflows.read",
+          "incidents.read",
+          "oncalls.read",
+          "priorities.read",
+          "schedules.read",
+          "services.read",
+          "status_pages.read",
+          "teams.read",
+          "users.read",
+          "event_orchestrations.write",
+          "incident_workflows:instances.write",
+          "incidents.write",
+          "schedules.write",
+          "services.write",
+          "status_pages.write",
+          "teams.write"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "PagerDuty: on-call, schedules, incidents, alerts, services and status pages; update incidents on Standard.",
+    "recommend_when": "Use when the team pages through PagerDuty: who is on call, open and past incidents with their alerts and notes, services, schedules, escalation policies and change events. Not for incident.io or Better Stack.",
+    "capability_tags": ["on-call", "incidents", "schedules", "escalation", "alerts"],
+    "quick_examples": [
+      "browse_schedules: list_oncalls for the payments schedule",
+      "browse_incidents: list triggered and acknowledged incidents",
+      "browse_incidents: list_alerts for one incident"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for PagerDuty.",
+      "Acknowledging, resolving, reassigning or adding responders pages real people: confirm with the member first.",
+      "Read-only asks PagerDuty for read scopes alone, and holds only while PagerDuty's answer says it granted no more."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.pagerduty.com", "mcp.eu.pagerduty.com", "app.pagerduty.com"]
+  }
+}

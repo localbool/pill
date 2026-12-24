@@ -1,0 +1,37 @@
+{
+  "harness": "claude-code",
+  "version": "2.1.357",
+  "wire": "native",
+  "mode": "live-openrouter",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA7WF31VAJHQ7HK4MZCNTXPG; re-verified on 2.1.354: job_01MAD32NV3J5VNR5B2PAACY2T8, job_01MAD38ESBW7TDJV1FE3X2Y3YT; re-verified on 2.1.355, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R; re-verified on 2.1.357, the same: job_01MAKEDKB9VCC0RTT05WJ5S4JN, its --help identical to 2.1.355's: job_01MAKBET7W21KAKVK2W9GHK95T), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "native": {
+    "reasoning_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "event_kinds": [
+      "sessionStarted",
+      "textDelta",
+      "done"
+    ],
+    "wire_effort_path": "/output_config/effort",
+    "wire_efforts": {
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "max",
+      "max": "max"
+    },
+    "wire_efforts_note": "output_config.effort each level sends, captured live from the pinned binary through zeron-harness behind the recording proxy on OpenRouter (boat.dev, job_01MA23GQ7C3CVXWAVVH5MV5GYF; unchanged on 2.1.353, job_01MA7WF31VAJHQ7HK4MZCNTXPG, and on 2.1.354, whose --help is byte-identical to 2.1.353's: job_01MAD32NV3J5VNR5B2PAACY2T8): Claude Code sends xhigh as max on this model"
+  }
+}

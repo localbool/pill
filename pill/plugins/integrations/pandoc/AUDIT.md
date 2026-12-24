@@ -1,0 +1,198 @@
+# Pandoc — integration audit
+
+Audit record for the built-in `dev.pill.pandoc` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-13; PDF engine pin added 2026-12-21 (see "PDF engine"); GHC runtime options closed 2026-12-21 (see "GHC runtime options"); no-dot Lua writer and `-D/--print-default-template` closed 2026-12-21 (see "Read-only level"); files a document names probed 2026-12-23 (see "Files a document names").
+
+## Upstream
+
+|  |  |
+|---|---|
+| Repository | https://github.com/jgm/pandoc |
+| License (SPDX) | `GPL-2.0-or-later` |
+| Program | `pandoc` |
+| Pinned version | `3.14` (upstream release 2026-11-12) |
+| Why this version | Latest pandoc release (`3.14`). Pandoc uses two-part versions for some releases; `3.14` is one exact release, allowed for `github_release`. |
+
+## Provenance and checksums
+
+Strategy `github_release`: Pill downloads the platform's file over HTTPS and refuses it unless its SHA-256 matches.
+
+| Platform | Artifact | SHA-256 |
+|---|---|---|
+| darwin_arm64 | [pandoc-3.14-arm64-macOS.zip](https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-arm64-macOS.zip) | `58d6593884fec9d4424b641b92503c316d9c36decb2891ff8d73ae74dd3b6304` |
+| darwin_x86_64 | [pandoc-3.14-x86_64-macOS.zip](https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-x86_64-macOS.zip) | `891708579061e7b1c1a6ce0df30ebb3cb2b6d0ca045ed3c8554ab830c1e0c270` |
+| linux_x86_64 | [pandoc-3.14-linux-amd64.tar.gz](https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz) | `c5f4720cdefb3f7bdc5d07202ef579feef0d1370773c873804dd8fdaa8c4f1b8` |
+| linux_arm64 | [pandoc-3.14-linux-arm64.tar.gz](https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-arm64.tar.gz) | `c692f3d78a415741bbbac4cdbbbe26fa7edca1f43d2301b982fbf4009cc8cf7f` |
+| windows_x86_64 | [pandoc-3.14-windows-x86_64.zip](https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip) | `0144b96e8c7b023fd382ec5ef5bdc475e873f1019d6fa72502492df2c9a94a3b` |
+
+- **Where each sum came from:** the release's own asset digest as GitHub publishes it (`digest: sha256:…` on each release asset of the upstream repository).
+- **Recomputed, not copied:** every artifact above was downloaded again in a clean cloud sandbox and its SHA-256 recomputed with `sha256sum`; all matched.
+- **Program inside the archive** (listed in the same sandbox):
+  - `darwin_arm64`: `pandoc-3.14-arm64/bin/pandoc`
+  - `darwin_x86_64`: `pandoc-3.14-x86_64/bin/pandoc`
+  - `linux_x86_64`: `pandoc-3.14/bin/pandoc`
+  - `linux_arm64`: `pandoc-3.14/bin/pandoc`
+  - `windows_x86_64`: `pandoc-3.14/pandoc.exe`
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the install contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+
+## Runtime
+
+- argv: `pandoc --RTS --pdf-engine=pdflatex <caller arguments>` — `runtime.args` first ends GHC runtime options (see "GHC runtime options"), then pins the PDF engine (see "PDF engine"), no shell, `execution_locality: any_node`, `os_support`: macos, linux, windows.
+- `env_overrides`: none needed (see Telemetry); Pill's baseline still applies.
+- `blocked_subcommands`:
+  - `server`: `pandoc server` starts an HTTP server (it takes `--port`, confirmed on the pinned build): an inbound listener.
+  - `lua`: `pandoc lua` is a Lua interpreter: `pandoc lua -e "os.execute(...)"` runs code straight from argv (verified during the audit).
+
+## Telemetry, self-updates and listeners
+
+- Pandoc has no telemetry, no update check and no self-update.
+- Scope: the pinned build was checksum-verified and its `--help`/`--version` run in the sandbox. Its source was not re-audited line by line, so the telemetry findings rest on the upstream source and documentation for this release.
+- No TLS-weakening variable (`NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONHTTPSVERIFY`, `*_INSECURE`, `*_CA_BUNDLE`, proxies) is set anywhere in the manifest.
+- No webhook or tunnel is declared: the manifest has no `triggers`, and `permissions.public_webhook` is absent. Listener subcommands are blocked where the tool has them (see Runtime).
+
+## Network, sign-in and profiles
+
+- `permissions.network`: none. Local files by default. `--embed-resources`, remote images and `--citeproc` with remote CSL can fetch URLs named in the input; no host is granted for that.
+- `auth.flow: none`. Nothing to sign in to.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile. Pandoc's data folder (templates, filters, `init.lua`) is the profile's `$XDG_DATA_HOME/pandoc` **only if that folder exists**. Otherwise pandoc falls back to the host's `~/.pandoc`, and its `init.lua` runs (verified during the audit). Until the hub creates an empty `$XDG_DATA_HOME/pandoc` for each profile, a host `~/.pandoc` reaches every call.
+
+## Coder paths from another machine (`runtime.block_coder_paths`)
+
+pandoc reads an input that is a URL (`https://example.com/a.md`, a `file:` address) and searches `--resource-path`, a list split at `:` (`;` on Windows), for images and other resources: `--resource-path=.:/etc` named a host folder past the word check, which reads only the value's start. The manifest now sets `"block_coder_paths": true`, so a call from another machine or a sandbox is refused any `:` or quote before a host path (`--resource-path=.:/etc`, `--resource-path=a:~/x`, `--metadata=link:/etc/x`), any single-colon scheme aimed at one, and any `scheme://` address (the manifest names no network host), on the hub before it is sent and on the node again.
+
+Its own syntax still passes: a relative `--resource-path=.:images`, `-V geometry:margin=1in`, `-M title=Report`, `date:2026-12-22`, `--citeproc --bibliography refs.bib`. A run on the member's own machine is not held to it. The manifest declares no `triggers`.
+
+## Validation
+
+Run in a sandbox on a `git archive` of the commit that carries this file:
+- JSON Schema (python-jsonschema 4.23.0, Draft 2020-12): 0 errors against the branch schema and against the manifest schema at `288b34b56`.
+- `IntegrationManifest::from_json` + `check(None, allow_built_in = true)` (`pill-plugin` crate): pass.
+- Runner `check_blocked_subcommands`: each of the 2 blocked entries refuses a matching call (also after a flag), and a normal call runs.
+
+## Known gaps and follow-ups
+
+- `-L/--lua-filter` and `-F/--filter` run code from a file the caller names. They stay in `safety_notes` and are refused by `runtime.blocked_flags` (see "Blocked flags" below).
+- Custom Lua readers and writers are refused at every level: `.lua` anywhere in a word, any writer value ending in `lua`, and `-D/--print-default-template`, which loads its value as a Lua writer whatever it is named (see "Read-only level"). These are pandoc 3.14's three command-line ways into a custom Lua reader or writer (`engineLoadCustom`).
+- PDF output runs pdflatex alone, at every level (see "PDF engine"). Typst PDFs go through the Typst integration (`pandoc -t typst -o out.typ`, then `typst compile`).
+- Profile data folder: the hub should create `$XDG_DATA_HOME/pandoc` per profile so the host `~/.pandoc` fallback never applies.
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
+
+- `-L` (global)
+- `--lua-filter` (global)
+- `--lu` (global)
+- `--lua` (global)
+- `--lua-` (global)
+- `--lua-f` (global)
+- `--lua-fi` (global)
+- `--lua-fil` (global)
+- `--lua-filt` (global)
+- `--lua-filte` (global)
+- `-F` (global)
+- `--filter` (global)
+- `--filt` (global)
+- `--filte` (global)
+- `-d` (global)
+- `--defaults` (global)
+- `--pdf-engine` (global)
+- `--pdf-engine-` (global)
+- `--pdf-engine-o` (global)
+- `--pdf-engine-op` (global)
+- `--pdf-engine-opt` (global)
+- `-D` (global)
+- `--print-default-t` … `--print-default-template` (global, 8 spellings)
+
+Pandoc parses options with GetOpt's `getOpt'` (`CommandLineOptions.hs`), which takes any unique prefix of a long option: the audit ran a Lua filter through `--lua=`, `--lu=` and `--lua-filt=`, and an external filter through `--filt=`. So `--lu` through `--lua-filte` and `--filt`, `--filte` are blocked (`--fil` is ambiguous with `--file-scope`). A `-d/--defaults` file can name filters, a Lua writer, a PDF engine and its options too, so `-d` and `--defaults` are refused at every level (see "PDF engine"). `-D/--print-default-template FORMAT` prints a template, but a `FORMAT` with any extension (`notes.md`, `x.txt`) is split off with `splitExtension` and loaded as a custom Lua writer (`CommandLineOptions.hs:157-164`, `engineLoadCustom`), so it ran any readable file's Lua at every level: `-D` and `--print-default-t` … `--print-default-template` are refused at every level (`--p` … `--print-default-` are ambiguous with `--preserve-tabs` and `--print-default-data-file`, exit 6). A built-in template is read with `--print-default-data-file=templates/default.<format>` instead. One-letter `-L`/`-F`/`-d`/`-D` match case-sensitively, so `-f` (from) and `-l` are unaffected, but an attached value holding `L`, `F`, `d` or `D` (`-VmainFont=...`, `-Vdocumentclass=...`, `-VDate=...`) is refused: write `-V mainfont=...`, `-V documentclass=...`, `-V date=...`.
+
+## Read-only level
+
+Pandoc writes to stdout unless told otherwise, so its Read-only level is held by `tier: "read_only"` entries for every switch that writes a file or names one, in every spelling GetOpt takes (the 114 long options of 3.14's `CommandLineOptions.hs`):
+
+- `-o`, `--o` … `--output` (no other long option starts with `o`)
+- `--ex` … `--extract-media` (`--e` is ambiguous)
+- `--log` (`--lo` is ambiguous with `--lof`/`--lot`)
+- `--da` … `--data-dir` (`--d` is ambiguous; only `--data-dir` starts with `da`): a data folder supplies `custom/` writers, `defaults/`, `filters/` and templates. Fencing it keeps a Read-only call to the default data folder and the working folder.
+
+One-letter `-o` matches inside clusters, so at Read-only an attached value holding `o` (`-Vfontsize=...`) is refused: write `-V fontsize=...`.
+
+Every level: `runtime.blocked_arg_substrings: [".lua"]`. A custom reader or writer (`-t writer.lua`, `--from=reader.lua`) is Lua with `io` and `os`, exactly what `-L/--lua-filter` is blocked for, reached by another switch. The rule stops the dotted spelling only:
+- Readers need `.lua` (`App.hs`), so every Lua reader is refused.
+- Pandoc runs a writer as Lua whenever the writer name ends in `lua`, with or without the dot (`"lua" \`T.isSuffixOf\` format`, `OutputSettings.hs:127`), case aside (`./WLUA` ran too), before a `+`/`-` extension list as well. **Closed** by `runtime.blocked_flag_value_suffixes`: every writer spelling pandoc 3.14 takes refuses a value ending in `lua`, alone or before any `+` or `-` in it, at every level, before anything starts. The spellings are `-t`, `-w`, `--to` and `--write`'s unique GetOpt prefixes `--wri`, `--writ` and `--write` (`--t`, `--w` and `--wr` are ambiguous and fail, exit 6; `--writer` is unknown). A long spelling is matched in any ASCII case, by its next word or its `=` value; a short one by its next word or its attached value, wherever its letter sits in a single-dash cluster.
+  - Reach before the rule: any readable file named by path (`./wlua`, `/tmp/dir/wlua`, `w.mylua`), or one sitting in a data folder's `custom/` (`findFileWithDataFallback "custom"`, `pandoc-lua-engine/src/Text/Pandoc/Lua/Custom.hs:39`): the profile's, or the host's `~/.pandoc` until the data-folder follow-up above. Fencing `--data-dir` at Read-only only dropped the extra data-folder lookup; a path still reached a file.
+  - The script's top-level code runs as soon as the writer is chosen, before pandoc checks anything else: `-st ./wlua` and `-sw./wlua` (no template) and `wlua+smart`, `wlua-smart` and `/tmp/mydir/wlua+smart-raw_html` (unsupported extensions) each ran it and then failed (exit 87 and 23). A path holding a `-` before the name (`./my-wlua`, `/tmp/my-dir/wlua`) is read as a format and its extensions (`./my`), so it never reached a writer; the rule refuses it anyway.
+  - The third way in, `-D/--print-default-template`, loads any value with an extension as a writer (see "Blocked flags"), so it is refused as a flag rather than by its value.
+  - Fail-safe: a single-dash cluster holding `t` or `w` is read as that flag, so `-Vtitle=wlua` is refused: write `-V title=wlua`. `-- -t ./wlua` is refused too, though pandoc reads a word after `--` as a file.
+  - Still allowed: `-t gfm`, `-t html5+smart`, `-t markdown-smart+tex_math_dollars`, `-t pdf`, `-t latex`, `-t commonmark_x`, `-V title=wlua`, `-M author=alua` and file names such as `evaluation.md` and `lualatex.tex`.
+- False positives (fail-safe): the substring matches inside any word, so `https://www.lua.org/manual/…`, `notes.lua.md` or `*.luau` is refused at every level.
+
+Checked against the sha256-verified pandoc 3.14 linux-amd64 release binary, with a Lua writer that writes a marker file from its top level: `-t ./wlua`, `-t wlua`, `-twlua`, `-w ./wlua`, `--to ./wlua`, `--to=w.mylua`, `--write=./wlua`, `--wri ./wlua`, `-t /tmp/mydir/wlua` and `-t ./WLUA` each ran the writer (exit 0); the cases above that fail after choosing it each ran its top level; `-f ./rlua` and `--from=rlua` fail as unknown formats (exit 21), as readers need `.lua`; `--t`, `--w` and `--wr` fail as ambiguous and `--writer` as unknown (exit 6). With the same marker file as the value: `-D notes.md`, `-Dx.txt`, `-sDx.txt`, `-Dnotes.md`, `--print-default-template notes.md`, `--print-default-t x.md` and `--print-default-t=` … `--print-default-template=` each ran its top level (exit 87, no template), `--p=` … `--print-default-=` fail as ambiguous (exit 6), and `-D html` and `--print-default-data-file=templates/default.latex` print a built-in template without running Lua (exit 0).
+
+Checked against the pandoc 3.14 linux-amd64 release binary: every prefix of `--output`, `--extract-media`, `--log`, `--defaults` and `--pdf-engine-opt` was run, and the spellings it accepts are exactly the blocked ones (the rest fail as ambiguous or unknown); `--o=`, `-so` and a `-t writer.lua` custom writer each wrote a file.
+
+The `--da` … `--data-dir` set is from 3.14's `CommandLineOptions.hs` (114 long options; `data-dir`, `defaults`, `default-image-extension`, `dpi` and `dump-args` start with `d`) and was run against the same release binary: `--da=` … `--data-dir=` each read templates from the named folder, and `--d=` failed as ambiguous.
+
+TeX defaults: `openout_any=p` and `shell_escape=p` are TeX Live's defaults (and MacTeX's and Debian's). The manifest also offers Windows, where MiKTeX keeps its own policy; that was not checked. Nor was Windows' program lookup: `CreateProcess` searches the working folder before `PATH`, so at Standard a `pdflatex.exe` written there first (`--extract-media=.` saves a document's embedded files into it) could be what a PDF run starts.
+
+## PDF engine
+
+`runtime.args` pins `--pdf-engine=pdflatex`, and every level refuses the switches that would move it: `--pdf-engine` (exact: `--p` … `--pdf-engin` are ambiguous with `--pdf-engine-opt`), `--pdf-engine-` … `--pdf-engine-opt` (all four spellings GetOpt reads as `--pdf-engine-opt`), `-d` and `--defaults` (exact: `--d` … `--default` are ambiguous with `--default-image-extension`). The pin is the manifest's own word, so it is never refused; a caller's own spelling of any of these is, before anything starts, wherever the call runs.
+
+Why every level, not Read-only alone: Standard keeps `-o`, and `-o x.pdf` picks an engine from the output format when none is named (`CommandLineOptions.hs:211-223`): `-t html`/`html5` an HTML engine (WeasyPrint by default, or wkhtmltopdf, pagedjs-cli or Prince), `-t ms` groff or pdfroff, `-t context` ConTeXt, `-t typst` Typst, and `-t latex`/`beamer` a LaTeX engine; `-t revealjs` has no PDF engine at all. Every engine but pdflatex writes or runs commands from the caller's argv (checked against the 3.14 release binary with groff 1.23, latexmk 4.83 and TeX Live 2023):
+- `groff`: pandoc turns on groff's unsafe `-U` whenever the source holds `.PDFPIC`, and `.sy` then runs a shell command (from `-V header-includes=…` or a raw `{=ms}` block).
+- `lualatex`: `\directlua{io.open(…)}` writes anywhere; LuaTeX's Lua `io` ignores `openout_any`.
+- `latexmk`: runs a `./latexmkrc` (Perl) from the working folder, and a `latexmkrc` that turns on `-shell-escape` lets a raw `\write18` run a command.
+- An engine path (`--pdf-engine=./bin/pdflatex`) runs that file: pandoc checks only the base name.
+- `--pdf-engine-opt`: `-shell-escape` or `--enable-write18` lets pdflatex run commands, and `-output-directory` moves its writes.
+- A defaults file (`-d x.yaml`) read after the pinned `--pdf-engine=pdflatex` overrides it (to `groff`, to `lualatex`), passes `pdf-engine-opts: [-shell-escape]`, and names `filters:` and a Lua `writer:`.
+
+pdflatex starts in the run's working folder, told `-output-directory <temp>` (pandoc's temp folder, also `TEXMFOUTPUT`) (`PDF.hs:426-428`; `PDF.hs:447` starts it with no folder of its own), under TeX Live's defaults `openout_any=p` and `shell_escape=p`. `openout_any=p` refuses an absolute or `..` `\openout`, so a write stays in the run's working folder or pandoc's temp folder, which pandoc removes after the run. `shell_escape=p` is restricted mode, not off: `\write18` runs only the commands on `shell_escape_commands` (TeX Live 2023 `texmf.cnf:616` sets `shell_escape = p`, `627-637` lists the commands, `668` sets `openout_any = p`), which include `repstopdf`, run on any EPS image a document includes. `repstopdf` runs Ghostscript with `-dSAFER`, so the host's Ghostscript, and its patch level, is part of what a PDF run reaches.
+- Follow-up: pinning `openin_any=p` (see "Files a document names"), `openout_any=p` and `shell_escape=f` on every run would need `runtime.env_overrides` to take them, which `check_env_override` (`crates/plugin/src/integration.rs:161-191`) refuses today. A pinned `--pdf-engine-opt=-no-shell-escape` in `runtime.args` would turn restricted mode off on TeX Live (MiKTeX spells it `--disable-write18`), at the cost of EPS images, which would no longer convert on their own.
+
+Checked against the sha256-verified pandoc 3.14 linux-amd64 release binary, with `--pdf-engine=pdflatex` first on every call:
+- Every conversion that is not PDF runs as before (exit 0): `--version`, `--list-input-formats`, `-t html`, `-o out.docx`, `-o out.epub`, `-t ms -o out.ms`, `-t context -o out.tex`, `-t typst -o out.typ`.
+- LaTeX and Beamer PDFs (`-o x.pdf`, `-t beamer -o x.pdf`, `-t pdf` to stdout) run only `pdflatex -halt-on-error -interaction nonstopmode -output-directory <temp> <temp>/input.tex`.
+- An implicit engine fails closed in pandoc itself (exit 4, `pdf-engine pdflatex is not compatible with output format …`): `-t ms`, `-t context`, `-t html`, `-t html5`, `-t revealjs` and `-t typst`, each with `-o out.pdf`.
+- YAML metadata `pdf-engine: groff` and `pdf-engine-opts: [-shell-escape]` in the input is ignored (pdflatex runs, cleanly); an `init.lua` in a data folder does not run on a conversion; the old `--latex-engine` and `--latex-engine-opt` are gone in 3.14 (exit 6).
+
+Typst PDFs: the Typst integration typesets them (`pandoc -t typst -o out.typ`, then `typst compile out.typ`).
+
+## Files a document names
+
+No rule on a call's words sees what a document itself names. Probed 2026-12-23 on the sha256-verified pandoc 3.14 linux-amd64 release binary with TeX Live 2023, and again through the node's own runner, a call from elsewhere held by Landlock.
+
+**What a document reaches.** Given on standard input, each of these put a host file's text or bytes in the output (DOCX and EPUB output take a document's local images in too: see the table below): `![](/path)` and a raw `<img src="/path">` with `--embed-resources`, LaTeX `\input{/path}` read with `-f latex`, RST `.. include::` and `csv-table`'s `:file:`, Org `#+INCLUDE`, and raw TeX `\input{/path}` or `\openin` in a PDF run. The reader does not look at what the file is: `![](/etc/hosts)` was taken as an image too (exit 0, no warning). A file TeX cannot typeset (`\input{/etc/hosts}`, which holds `#`) fails the run (exit 43).
+
+**What already holds:**
+- **Read-only takes no standard input** (`runtime.allow_read_only_stdin` is not set), so a call there reads only documents that are files already.
+- **From another machine or a sandbox,** the OS sandbox holds the run. On Linux a file in the member's home was refused in every form tried (`permission denied`, or pandoc's "Could not load include file"). The system's own folders stay readable, `/etc` and `/opt` among them, so a world-readable file there (`/etc/passwd`) can still be included. pdflatex does not start at all (`posix_spawnp: permission denied`: a confined run starts its own program alone, and this manifest names no `exec_helpers`), so TeX's `\input` in a PDF run only happens on the member's own machine. macOS is held by the same list of programs and by its denied folders; that was not run live.
+- **On the member's own machine** nothing holds a document but the person's own rights, as with any program they run.
+
+**`--sandbox`** (pandoc's own: readers and writers get only the files the call names) closed every one of those reads but TeX's, which pdflatex makes, not pandoc. It is **not pinned**, since it breaks everyday work:
+
+| Call | With `--sandbox` |
+|---|---|
+| `notes.md -o notes.docx`, `report.docx -t gfm -o report.md` (`--extract-media` too), `paper.md --citeproc --bibliography refs.bib -o paper.html`, a bibliography named in the document, `--template`, `-H`, `--reference-doc`, several inputs, PDF and Beamer (an image too) | as before |
+| An image in a DOCX, an EPUB or an `--embed-resources` page; `--css` with `--embed-resources` | left out, with a warning (exit 0) |
+| A LaTeX `\input` or an RST `include` of a file beside the document | left out, with a warning (exit 0) |
+
+Nor is it pinned at Read-only (`runtime.tier_runtime`). A flag pinned at one level is refused from callers at every level (`implicit_blocked_flags`), so Standard, the one level that takes standard input, could no longer ask for it. A caller may pass it at both levels today, and a safety note says when. A pin would also need its other spellings (`--sa` to `--sandbo`) blocked, since a later `--sandbox=false` turns it off.
+
+**TeX's own guard.** `openin_any=p` refuses an absolute or `..` path to `\input` and `\openin`; TeX Live's default is `a`, any file. Set in the environment, or as `--pdf-engine-opt=-cnf-line=openin_any=p`, it closed both on TeX Live 2023, and plain documents, images (beside the document, absolute and in `..`) and an `\input` of a file beside the document typeset as before. It is **not applied**, since neither way in is open:
+- `runtime.env_overrides` takes upper-case names and opt-out values alone (`check_env_override`), so it can hold neither `openin_any` nor `p`. Allowing that exact pair (`PINNED_ENV_OVERRIDES` and the name pattern) is the follow-up.
+- `-cnf-line` is TeX Live's. MiKTeX 23.10's pdfTeX refuses it (exit 1), which would break every PDF on Windows machines that use MiKTeX, and TeX Live 2019 ignores it with a warning.
+- `shell_escape=f`, or `-no-shell-escape`, closes none of these reads, and EPS images would no longer convert (see "PDF engine").
+
+## GHC runtime options
+
+`runtime.args` starts with `--RTS`, ahead of the PDF engine pin and of every word a caller passes.
+
+Pandoc is a Haskell program, and pandoc 3.14's `pandoc-cli` links it with GHC's `-rtsopts` (`pandoc-cli.cabal:61-66`; line 63 is `-rtsopts -with-rtsopts=-A8m`), so the GHC runtime reads any `+RTS … -RTS` block on the command line before pandoc sees it. Three of those options write a statistics file wherever their argument points (GHC 9.10.3, which pandoc 3.14's release is built with, `rts/RtsFlags.c:1403-1428`): `+RTS -S<file>`, `-s<file>` and `-t<file>`. `runtime.blocked_flags` cannot fence them: `-s` and `-t` are everyday pandoc flags (`-s/--standalone`, `-t/--to`), and GHC reads those letters as runtime options only inside a `+RTS` block, before pandoc sees its argv, so a block on the letters would refuse everyday conversions and still not say which words the runtime takes. They work at Read-only, which only fences pandoc's own output switches.
+
+`--RTS` tells the runtime to stop reading runtime options (GHC 9.10.3 `rts/RtsFlags.c:776-781`): every later word, `+RTS` included, goes to pandoc unread. Pandoc takes a bare `+RTS` as an input file name, and the words after it (`-S<file>`, `-RTS`) as unknown pandoc options, which it refuses (exit 6) before reading or writing anything. Because the pin is the first word, a caller's words always land behind it. The runtime also reads options from a `GHCRTS` environment variable; the runner clears the environment before each run and no override sets it, so it never reaches pandoc.
+
+Checked against the sha256-verified pandoc 3.14 linux-amd64 release binary:
+- Without `--RTS`, `+RTS -S<file>`, `+RTS -s<file>` and `+RTS -t<file>` each wrote the named file and pandoc exited 0.
+- With `--RTS` first, all three exit 6 and write nothing, including behind a repeated `--RTS +RTS …`.
+- Maintenance: re-probe `--RTS` on every pandoc version bump. If upstream moves to `-rtsopts=ignore` or `ignoreAll`, GHC leaves `--RTS` in argv, where pandoc would refuse it as an unknown option on every call.
+- With `--RTS` first, everyday conversions still run (exit 0), an implicit PDF engine still fails closed (exit 4, see "PDF engine"), and `pandoc lua` and `pandoc server` are still refused by `runtime.blocked_subcommands` before anything starts.

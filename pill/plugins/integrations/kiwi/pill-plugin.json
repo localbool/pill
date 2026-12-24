@@ -1,0 +1,96 @@
+{
+  "spec": 1,
+  "id": "dev.pill.kiwi",
+  "name": "Kiwi.com",
+  "aliases": [
+    "Kiwi",
+    "flight search",
+    "cheap flights",
+    "airfare",
+    "flights"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Flight search with prices, routes and booking links",
+  "about": "Finds one-way and return flights between places on your dates, with prices, stops and a link to book on Kiwi.com.",
+  "tags": [
+    "flights",
+    "travel",
+    "airfare",
+    "search",
+    "trips"
+  ],
+  "setup_url": "https://www.kiwi.com/en/pages/mcp/",
+  "setup_note": "Nothing to sign in to: Kiwi.com's public flight search needs no account.",
+  "setup_steps": [
+    {
+      "text": "Press Connect. Kiwi.com's flight search needs no account or key; booking happens on Kiwi.com itself."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Kiwi.com runs this server itself. Routes, dates and passenger counts go to Kiwi.com, as they would on its website."
+    },
+    {
+      "title": "Search only",
+      "text": "It finds flights and gives booking links. Booking and payment happen on Kiwi.com, never here."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "health_rides",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.kiwi.com",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Kiwi.com (hosted, public): flight search with prices, stops, durations and booking links; search only",
+    "recommend_when": "Use to search flights and fares between places on given dates, with prices, stops, durations and booking links. It books nothing. Not for tracking a flight already booked (Flighty).",
+    "capability_tags": [
+      "flights",
+      "travel",
+      "airfare",
+      "search"
+    ],
+    "quick_examples": [
+      "search-flight: Prague to Barcelona, one-way, a date next month, 1 adult",
+      "search-flight: return trip with flexible dates, cheapest first"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: routes, dates and passenger counts go to Kiwi.com.",
+      "Search only: never claim a flight is booked; give the booking link for the member to book themselves. Prices change until booked.",
+      "Read-only grants hide feedback-to-devs, which sends text to Kiwi.com's developers."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.kiwi.com"
+    ]
+  }
+}

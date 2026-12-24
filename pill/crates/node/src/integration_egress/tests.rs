@@ -1,0 +1,3312 @@
+//! `#17089`'s negative security tests: the proxy's SSRF and rebinding
+//! refusals, offline; the seccomp filter and the Landlock and Seatbelt
+//! rules as written; and, where the machine can hold them, live runs whose
+//! every connection but the proxy's, and every program but their own, is
+//! refused by the OS.
+
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const PUBLIC: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34));
+
+fn hosts(list: &[&str]) -> Vec<String> {
+    list.iter().map(|h| (*h).to_owned()).collect()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pill-egress-{name}-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::canonicalize(dir).unwrap()
+}
+
+/// A test network: `rebind.example.com` answers a public address once and
+/// this machine after; `mixed.example.com` both at once;
+/// `inside.example.com` a private one; any other name a public one. Every
+/// pinned address is really dialed at `upstream`.
+fn test_net(upstream: SocketAddr) -> Arc<TestNet> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    Arc::new(TestNet {
+        resolve: Box::new(move |host| match host {
+            "rebind.example.com" => {
+                if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                    vec![PUBLIC]
+                } else {
+                    vec!["127.0.0.1".parse().unwrap()]
+                }
+            }
+            "mixed.example.com" => vec![PUBLIC, "127.0.0.1".parse().unwrap()],
+            "inside.example.com" => vec!["10.0.0.5".parse().unwrap()],
+            "metadata.example.com" => vec!["169.254.169.254".parse().unwrap()],
+            "tailnet.example.com" => vec!["100.64.0.1".parse().unwrap()],
+            "v6local.example.com" => vec!["::ffff:127.0.0.1".parse().unwrap()],
+            _ => vec![PUBLIC],
+        }),
+        dial: Box::new(move |_| upstream),
+        lookups: AtomicUsize::new(0),
+        dialed: Mutex::new(Vec::new()),
+    })
+}
+
+/// What a test sends through a tunnel: a TLS handshake record's head
+/// (handshake, TLS 1.0 record version), then `ping`.
+const TLS_PING: &[u8; 7] = b"\x16\x03\x01ping";
+
+/// An upstream that counts every byte it is sent and answers none.
+async fn counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let got = Arc::new(AtomicUsize::new(0));
+    let counted = got.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let counted = counted.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(read) = stream.read(&mut buf).await {
+                    if read == 0 {
+                        break;
+                    }
+                    counted.fetch_add(read, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    (addr, got)
+}
+
+/// An upstream that echoes what it is sent (a tunnel's far end).
+async fn echo_upstream() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = stream.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    addr
+}
+
+/// The header every request a test sends upstream carries, its value the
+/// upstream's own marker ([`http_upstream`]).
+const PROBE_HEADER: &str = "X-Pill-Probe";
+
+/// An upstream HTTP server: the head of every request carrying its own
+/// marker (`X-Pill-Probe: <marker>`, unique to it) kept, so a prober
+/// elsewhere on this machine's loopback (`HEAD /`) is never counted
+/// (`#17876` m3); `/redirect` answered with a redirect, anything else
+/// `hello`.
+async fn http_upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let marker = format!("pill-upstream-{}", uuid::Uuid::new_v4().simple());
+    let mine = format!("{}: {marker}\r\n", PROBE_HEADER.to_ascii_lowercase());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let kept = kept.clone();
+            let mine = mine.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let answer = if text.starts_with("GET /redirect ") {
+                    "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+                };
+                if text.to_ascii_lowercase().contains(&mine) {
+                    kept.lock().unwrap().push(text);
+                }
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (addr, seen, marker)
+}
+
+/// A proxy for `allowed`, on the host's loopback, over `net`.
+fn proxy(allowed: &[&str], net: Arc<TestNet>) -> Egress {
+    let egress = Egress::plan_with(&hosts(allowed), Net::LandlockTcp).unwrap().with_test_net(net);
+    egress.started().unwrap();
+    egress
+}
+
+/// What the proxy at `port` answers `request`: its head, and the stream.
+async fn ask(port: u16, request: &str) -> (String, TcpStream) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    let read = async {
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), read).await.expect("the proxy answers in time");
+    (String::from_utf8_lossy(&head).into_owned(), stream)
+}
+
+fn status(head: &str) -> u16 {
+    head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0)
+}
+
+#[test]
+fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
+    assert_eq!(hosts_checked(&hosts(&["api.github.com", "*.amazonaws.com", "api.github.com"])).unwrap(), hosts(&["api.github.com", "*.amazonaws.com"]));
+    for bad in ["localhost", "127.0.0.1", "*.com", "*", "API.github.com", "api.github.com.", "[::1]", "a.b:443"] {
+        assert!(hosts_checked(&hosts(&["api.github.com", bad])).is_err(), "{bad}");
+    }
+    // A run that names no host gets no proxy, and nothing in its variables.
+    let offline = Egress::plan_with(&[], Net::LandlockTcp).unwrap();
+    assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
+    let namespaced = Egress::plan_with(&hosts(&["api.github.com"]), Net::UserNetns).unwrap();
+    assert!(namespaced.port().is_some_and(|port| (49152..=65000).contains(&port)), "a port free in its own namespace");
+    let env = namespaced.env();
+    let url = format!("http://127.0.0.1:{}", namespaced.port().unwrap());
+    for name in PROXY_ENV {
+        assert!(env.contains(&(name, url.clone())), "{name}: {env:?}");
+    }
+    // `#42419`: nothing exempt from it, and no variable set but empty.
+    for name in NO_PROXY_ENV {
+        assert!(!env.iter().any(|(said, _)| *said == name), "{name} never set: {env:?}");
+    }
+    assert!(env.iter().all(|(_, value)| !value.is_empty()), "no variable set but empty: {env:?}");
+    assert!(env.contains(&("NODE_USE_ENV_PROXY", "1".to_owned())), "Node's fetch reads the proxy too: {env:?}");
+}
+
+/// Phase 3A: Windows' AppContainer holds an offline run alone (W0); a run
+/// that names hosts needs the proxied tier (W1), which no build holds yet,
+/// and is refused before any socket is made.
+#[test]
+fn an_appcontainer_holds_an_offline_run_alone() {
+    let offline = Egress::plan_with(&[], Net::AppContainer).unwrap();
+    assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), Net::AppContainer).unwrap_err();
+    assert!(err.contains("never run unconfined"), "{err}");
+    assert_eq!(Net::AppContainer.feature(), "integration_egress_appcontainer");
+    assert!(!pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().any(|(feature, _)| *feature == Net::AppContainer.feature()), "said by no node yet");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowed_host_is_tunnelled_on_443_and_forwarded_on_80_in_origin_form() {
+    let echo = echo_upstream().await;
+    let net = test_net(echo);
+    let egress = proxy(&["api.example.com", "*.amazonaws.com"], net.clone());
+    let port = egress.port().unwrap();
+    for host in ["api.example.com", "s3.us-east-1.amazonaws.com"] {
+        let (head, mut stream) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
+        assert_eq!(status(&head), 200, "{host}: {head}");
+        // A TLS handshake record's head first: a tunnel carries TLS alone.
+        stream.write_all(TLS_PING).await.unwrap();
+        let mut back = [0u8; TLS_PING.len()];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.unwrap().unwrap();
+        assert_eq!(&back, TLS_PING, "bytes pass both ways");
+    }
+    assert_eq!(*net.dialed.lock().unwrap(), vec![SocketAddr::new(PUBLIC, 443); 2], "the checked, pinned address");
+
+    let (web, seen, marker) = http_upstream().await;
+    let egress = proxy(&["api.example.com"], test_net(web));
+    let port = egress.port().unwrap();
+    // `Proxy-Authorization` is a credential and refused over plain HTTP
+    // (`#19020` P1-3); the other hop's headers are dropped.
+    let (head, _) = ask(port, &format!("GET http://api.example.com/v1/x?q=1 HTTP/1.1\r\nHost: api.example.com\r\nProxy-Connection: keep-alive\r\nKeep-Alive: timeout=5\r\nX-Kept: yes\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+    assert_eq!(status(&head), 200, "{head}");
+    let sent = seen.lock().unwrap()[0].clone();
+    assert!(sent.starts_with("GET /v1/x?q=1 HTTP/1.1\r\n"), "origin form: {sent}");
+    let lower = sent.to_ascii_lowercase();
+    assert!(lower.contains("host: api.example.com\r\n") && lower.contains("x-kept: yes"), "{sent}");
+    assert!(!lower.contains("keep-alive") && !lower.contains("proxy-connection"), "a hop's headers never pass on: {sent}");
+}
+
+/// `#19020` P1-3: a credential header is never sent over plain HTTP, and
+/// `CONNECT` reaches 443 alone (an opaque tunnel on 80 would carry
+/// cleartext `Authorization` past the check); both refused before any
+/// lookup or connection. HTTPS and `CONNECT :443` carry one as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_is_never_sent_over_plain_http_and_connect_reaches_443_alone() {
+    let (web, seen, marker) = http_upstream().await;
+    let net = test_net(web);
+    let egress = proxy(&["api.example.com"], net.clone());
+    let port = egress.port().unwrap();
+    for header in ["Authorization: Bearer s3cr3t", "Private-Token: s3cr3t", "Cookie: session=s3cr3t", "X-Api-Key: s3cr3t", "DD-API-KEY: s3cr3t", "Proxy-Authorization: Basic c2VjcmV0", "X-Vault-Token: s3cr3t", "X-Amz-Security-Token: s3cr3t", "x-client-secret: s3cr3t",
+        // `#21275` Minor 2: named exactly, no ending of theirs matching.
+        "X-Authorization: Bearer s3cr3t", "Authentication: s3cr3t", "X-Honeycomb-Team: s3cr3t", "X-JFrog-Art-Api: s3cr3t", "Token: s3cr3t", "api_key: s3cr3t",
+        // `#22128` Minor 3: `_` read as `-`.
+        "access_token: s3cr3t", "auth_token: s3cr3t", "x_api_key: s3cr3t"] {
+        let (head, _) = ask(port, &format!("GET http://api.example.com/v1/x HTTP/1.1\r\nHost: api.example.com\r\n{header}\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{header}: {head}");
+        assert!(!head.contains("s3cr3t"), "the refusal names nothing of the request: {head}");
+    }
+    let (head, _) = ask(port, "CONNECT api.example.com:80 HTTP/1.1\r\nHost: api.example.com:80\r\nAuthorization: Bearer s3cr3t\r\n\r\n").await;
+    assert_eq!(status(&head), 403, "CONNECT :80: {head}");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was ever looked up");
+    assert!(net.dialed.lock().unwrap().is_empty() && seen.lock().unwrap().is_empty(), "nor dialed, nor sent");
+    // No credential, or a request's own id: sent on.
+    for header in ["Accept: application/json", "Idempotency-Key: 7f1c", "X-Idempotency-Key: 7f1c", "Sec-WebSocket-Key: dGhlIHNhbXBsZQ==", "idempotency_key: 7f1c", "api_key_id: k-1"] {
+        let (head, _) = ask(port, &format!("GET http://api.example.com/v1/x HTTP/1.1\r\nHost: api.example.com\r\n{header}\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+        assert_eq!(status(&head), 200, "{header}: {head}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 6);
+    // Over HTTPS the check never fires: the proxy goes on to TLS (which
+    // the test's plain upstream cannot give: 502), and a tunnel on 443
+    // carries what it carries.
+    let (head, _) = ask(port, &format!("GET https://api.example.com/v1/x HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer s3cr3t\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+    assert!(matches!(status(&head), 502 | 504), "past the plain-HTTP check: {head}");
+    let (head, _) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\nAuthorization: Bearer s3cr3t\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "CONNECT :443: {head}");
+}
+
+/// `#20890` R1 P2-1: Node's `fetch` (undici's `ProxyAgent`) tunnels a
+/// plain `http://` request through `CONNECT` too, so a tunnel on 443 takes
+/// TLS alone: a cleartext request in it (`Authorization` and all) ends the
+/// tunnel and never reaches the host; a TLS handshake goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_carries_tls_alone_and_a_cleartext_request_in_it_never_leaves() {
+    let (upstream, got) = counting_upstream().await;
+    let egress = proxy(&["api.example.com"], test_net(upstream));
+    let port = egress.port().unwrap();
+    for sent in [&b"GET /v1/x HTTP/1.1\r\nHost: api.example.com:443\r\nAuthorization: Bearer s3cr3t\r\n\r\n"[..], b"\x16\x02\x01hello", b"\x17\x03\x03app-data", b"\x16\x03\x05x"] {
+        let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n").await;
+        assert_eq!(status(&head), 200, "{head}");
+        stream.write_all(sent).await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{:?}: {ended:?}", String::from_utf8_lossy(sent));
+    }
+    // Too short to be a record, then closed: nothing sent on either.
+    let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    stream.write_all(b"\x16\x03").await.unwrap();
+    stream.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte of a cleartext request reached the host");
+    // A TLS handshake's head goes through, whole.
+    let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    stream.write_all(TLS_PING).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while got.load(Ordering::SeqCst) < TLS_PING.len() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(got.load(Ordering::SeqCst), TLS_PING.len(), "the record's head and what follows it");
+}
+
+#[test]
+fn a_tls_handshake_records_head_is_told_from_anything_else() {
+    assert!(tls_handshake_record(b"\x16\x03\x01") && tls_handshake_record(b"\x16\x03\x00") && tls_handshake_record(b"\x16\x03\x04"));
+    assert!(!tls_handshake_record(b"GET") && !tls_handshake_record(b"\x16\x03\x05") && !tls_handshake_record(b"\x17\x03\x03") && !tls_handshake_record(b"\x16\x02\x01"));
+}
+
+#[test]
+fn credential_headers_are_named_exactly_or_by_their_ending() {
+    for name in ["authorization", "Proxy-Authorization", "cookie", "PRIVATE-TOKEN", "apikey", "api-key", "ocp-apim-subscription-key", "x-sentry-auth", "x-csrf-token", "dd-application-key", "xi-api-key", "x-goog-api-key", "x-amz-credential", "x-api-key", "x-apikey", "x-vault-token", "x-client-secret", "x-user-password", "x-service-credentials", "x-signing-key", "x-authorization", "Authentication", "x-honeycomb-team", "X-JFrog-Art-Api", "token", "api_key",
+        // `#22128` Minor 3: `_` read as `-`.
+        "access_token", "auth_token", "x_api_key", "X_Vault_Token", "client_secret"] {
+        assert!(credential_header(&HeaderName::from_bytes(name.as_bytes()).unwrap()), "{name}");
+    }
+    for name in ["accept", "content-type", "host", "idempotency-key", "x-idempotency-key", "sec-websocket-key", "user-agent", "x-request-id", "x-amz-date", "x-amz-content-sha256", "keyboard", "tokens", "x-token-type", "api_key_id", "idempotency_key", "x_idempotency_key", "sec_websocket_key", "x_request_id"] {
+        assert!(!credential_header(&HeaderName::from_bytes(name.as_bytes()).unwrap()), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_address_or_port_not_allowed_is_refused_before_any_lookup() {
+    let net = test_net(echo_upstream().await);
+    let egress = proxy(&["api.example.com", "*.amazonaws.com"], net.clone());
+    let port = egress.port().unwrap();
+    let refused = [
+        // Not on its list.
+        "evil.example.com:443", "example.com:443", "amazonaws.com:443", "evilamazonaws.com:443", "api.example.com.:443",
+        // Addresses, never reached (metadata, private, CGNAT/Tailnet, loopback, public).
+        "127.0.0.1:443", "169.254.169.254:80", "10.0.0.1:443", "100.64.0.1:443", "1.1.1.1:443", "[::1]:443", "[fc00::1]:443", "[fe80::1]:443", "[::ffff:127.0.0.1]:443",
+        // Ports other than 80 and 443: SSH, Postgres, a dev server, the hub's.
+        "api.example.com:22", "api.example.com:5432", "api.example.com:8080", "api.example.com:4190",
+    ];
+    for target in refused {
+        let (head, _) = ask(port, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await;
+        assert!(matches!(status(&head), 400 | 403), "{target}: {head}");
+        assert!(!head.contains(target.split(':').next().unwrap()) || target.starts_with('['), "the refusal names nothing of the request: {head}");
+    }
+    for url in ["http://evil.example.com/", "http://127.0.0.1/", "http://169.254.169.254/latest/meta-data", "http://[::1]/", "http://api.example.com:8080/", "https://api.example.com:8443/", "https://evil.example.com/", "ftp://api.example.com/", "http://user@api.example.com/"] {
+        let (head, _) = ask(port, &format!("GET {url} HTTP/1.1\r\nHost: api.example.com\r\n\r\n")).await;
+        assert_ne!(status(&head), 200, "{url}: {head}");
+    }
+    // A user in the authority: refused here or by the parser, never tunnelled.
+    let (head, _) = ask(port, "CONNECT user@api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n").await;
+    assert_ne!(status(&head), 200, "{head}");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was ever looked up");
+    assert!(net.dialed.lock().unwrap().is_empty(), "nor dialed");
+}
+
+/// #19298: the run's egress is defense in depth beside AWS's manifest
+/// flag blocks (`--endpoint-url` and its abbreviations, #18273): whatever
+/// a call names, through the proxy its manifest's `permissions.network`
+/// sets an off-list host (`https://evil.example`) is refused before any
+/// lookup, and AWS's own regional and dual-stack hosts pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aws_endpoint_urls_reach_only_its_manifests_hosts() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../plugins/integrations/aws/pill-plugin.json")).unwrap();
+    let network: Vec<String> = manifest["permissions"]["network"].as_array().unwrap().iter().map(|host| host.as_str().unwrap().to_owned()).collect();
+    let allowed = hosts_checked(&network).unwrap();
+    for host in ["sts.amazonaws.com", "s3.eu-west-1.amazonaws.com", "eks.us-east-1.api.aws"] {
+        assert!(host_matches_allowlist(host, &allowed), "{host}");
+    }
+    for host in ["evil.example", "amazonaws.com", "api.aws", "evilamazonaws.com", "amazonaws.com.evil.example", "169.254.169.254"] {
+        assert!(!host_matches_allowlist(host, &allowed), "{host}");
+    }
+    let net = test_net(echo_upstream().await);
+    let egress = Egress::plan_with(&allowed, Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    egress.started().unwrap();
+    let port = egress.port().unwrap();
+    for target in ["evil.example:443", "evil.example:80", "amazonaws.com:443", "169.254.169.254:80"] {
+        let (head, _) = ask(port, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await;
+        assert!(matches!(status(&head), 400 | 403), "{target}: {head}");
+    }
+    let (head, _) = ask(port, "GET https://evil.example/ HTTP/1.1\r\nHost: evil.example\r\n\r\n").await;
+    assert_ne!(status(&head), 200, "{head}");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was ever looked up");
+    for host in ["sts.amazonaws.com", "s3.eu-west-1.amazonaws.com", "eks.us-east-1.api.aws"] {
+        let (head, _) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
+        assert_eq!(status(&head), 200, "{host}: {head}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_resolves_anywhere_private_is_refused_and_a_rebinding_one_is_pinned() {
+    let net = test_net(echo_upstream().await);
+    let egress = proxy(&["*.example.com"], net.clone());
+    let port = egress.port().unwrap();
+    for host in ["mixed.example.com", "inside.example.com", "metadata.example.com", "tailnet.example.com", "v6local.example.com"] {
+        let (head, _) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{host}: {head}");
+    }
+    assert!(net.dialed.lock().unwrap().is_empty(), "no private address is ever dialed");
+    // A rebinding name: resolved once, public, and that address dialed; it
+    // is never asked again for the same connection.
+    let before = net.lookups.load(Ordering::SeqCst);
+    let (head, _) = ask(port, "CONNECT rebind.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), before + 1, "one lookup");
+    assert_eq!(*net.dialed.lock().unwrap(), vec![SocketAddr::new(PUBLIC, 443)], "pinned to the address checked");
+    // Asked again, it now gives this machine: refused.
+    let (head, _) = ask(port, "CONNECT rebind.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 403, "{head}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_header_naming_another_host_is_refused_and_a_redirect_is_never_followed() {
+    let (web, seen, marker) = http_upstream().await;
+    let egress = proxy(&["api.example.com"], test_net(web));
+    let port = egress.port().unwrap();
+    for host in ["evil.example.com", "api.example.com:8080", "127.0.0.1", "user@api.example.com"] {
+        let (head, _) = ask(port, &format!("GET http://api.example.com/ HTTP/1.1\r\nHost: {host}\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+        assert_eq!(status(&head), 400, "{host}: {head}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent upstream");
+    let (head, _) = ask(port, &format!("GET http://api.example.com/redirect HTTP/1.1\r\nHost: api.example.com\r\n{PROBE_HEADER}: {marker}\r\n\r\n")).await;
+    assert_eq!(status(&head), 302, "the redirect is the client's: {head}");
+    assert!(head.contains("169.254.169.254"), "passed back as it is: {head}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "never followed by the proxy");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_runs_proxy_stops_accepting_and_ends_its_tunnels() {
+    let egress = proxy(&["api.example.com"], test_net(echo_upstream().await));
+    let port = egress.port().unwrap();
+    let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    drop(egress);
+    let mut byte = [0u8; 1];
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+    assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "nothing listens once dropped");
+}
+
+#[test]
+fn the_seatbelt_rules_deny_every_connection_program_keychain_and_resolver_but_the_runs_own() {
+    let exec = ExecAllow { files: vec![PathBuf::from("/opt/pill/integrations/installs/gh/2.0/bin/gh"), PathBuf::from("/usr/bin/env")], dirs: vec![PathBuf::from("/opt/homebrew/Cellar/node/22.1.0")] };
+    let rules = seatbelt_rules(Some(41234), &exec);
+    for rule in ["(deny network-outbound)\n", "(deny network-inbound)\n", "(deny network-bind)\n", "(allow network-outbound (remote tcp \"localhost:41234\"))\n", "(deny process-exec*)\n"] {
+        assert!(rules.contains(rule), "{rule}: {rules}");
+    }
+    let deny_out = rules.find("(deny network-outbound)").unwrap();
+    assert!(deny_out < rules.find("(allow network-outbound").unwrap(), "denied, then its proxy alone allowed: {rules}");
+    assert!(rules.find("(deny process-exec*)").unwrap() < rules.find("(allow process-exec*").unwrap(), "{rules}");
+    for name in KEYCHAIN_SERVICES.iter().chain(DNS_SERVICES) {
+        assert!(rules.contains(&format!("(global-name \"{name}\")")), "{name}: {rules}");
+    }
+    assert!(!rules.contains("trustd"), "TLS trust stays reachable: {rules}");
+    assert!(rules.contains("(literal \"/opt/pill/integrations/installs/gh/2.0/bin/gh\")") && rules.contains("(literal \"/usr/bin/env\")") && rules.contains("(subpath \"/opt/homebrew/Cellar/node/22.1.0\")"), "{rules}");
+    assert!(!rules.contains("(subpath \"/usr/bin\")") && !rules.contains("(subpath \"/opt/homebrew/bin\")"), "never a shared bin: {rules}");
+    let offline = seatbelt_rules(None, &exec);
+    assert!(!offline.contains("allow network"), "no connection at all: {offline}");
+    // In the whole profile: after its files', HOME never moved, the
+    // system's Keychains never read.
+    let confine = crate::integrations::Confine {
+        write: vec![PathBuf::from("/srv/pill/integrations/runs/abc")],
+        read: vec![PathBuf::from("/opt/homebrew/bin")],
+        private: vec![PathBuf::from("/Users/a"), PathBuf::from("/Library/Keychains"), PathBuf::from("/srv/pill")],
+        exec_files: exec.files.clone(),
+        exec_dirs: exec.dirs.clone(),
+        proxy_port: Some(41234),
+        ..Default::default()
+    };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    assert!(profile.ends_with(&rules) || profile.ends_with(&seatbelt_rules(Some(41234), &exec)), "{profile}");
+    assert!(profile.find("(allow file-read* ").unwrap() < profile.find("(deny network-outbound)").unwrap(), "{profile}");
+    assert!(profile.contains("(subpath \"/Library/Keychains\")") && !profile.contains("HOME"), "{profile}");
+}
+
+/// `#18273` S3-1: a program reached through a chain of links, one of them
+/// in a denied folder (`~/.local/bin/node` → `~/.hermes` → `/Volumes/…`),
+/// gets each link and the folders above it looked up alone
+/// (`file-read-metadata`); the denied folder is never read or listed.
+#[cfg(unix)]
+#[test]
+fn a_chain_of_links_through_a_denied_folder_is_looked_up_never_read() {
+    let dir = scratch("hops");
+    let (run, private, real) = (dir.join("run"), dir.join("private"), dir.join("real/bin"));
+    for folder in [&run, &private, &real] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(real.join("tool"), "").unwrap();
+    std::fs::write(private.join("sibling"), "secret").unwrap();
+    // run/hop1 → private/hop2 → real/bin/tool, and private/dirlink → real.
+    std::os::unix::fs::symlink(real.join("tool"), private.join("hop2")).unwrap();
+    std::os::unix::fs::symlink(private.join("hop2"), run.join("hop1")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), private.join("dirlink")).unwrap();
+    let hops = crate::integrations::symlink_hops(&run.join("hop1"));
+    assert_eq!(hops, vec![run.join("hop1"), private.join("hop2"), private.join("hop2"), real.join("tool")].into_iter().fold(Vec::new(), |mut out, p| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+        out
+    }));
+    let through_dir = crate::integrations::symlink_hops(&private.join("dirlink/bin/tool"));
+    assert_eq!(through_dir, vec![private.join("dirlink"), real.join("tool")], "a link in the middle, the rest kept");
+    assert!(crate::integrations::symlink_hops(&real.join("tool")).is_empty(), "no link, no hop");
+    let confine = crate::integrations::Confine { write: vec![run.clone()], private: vec![private.clone()], exec_files: vec![run.join("hop1"), real.join("tool")], ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let metadata = profile.lines().find(|line| line.starts_with("(allow file-read-metadata")).unwrap();
+    assert!(metadata.contains(&format!("(literal \"{}\")", private.join("hop2").display())) && metadata.contains(&format!("(literal \"{}\")", private.display())), "{metadata}");
+    let read = profile.lines().find(|line| line.starts_with("(allow file-read* ")).unwrap();
+    assert!(!read.contains(&private.display().to_string()), "the denied folder is never read: {read}");
+    assert!(!profile.contains(&format!("(subpath \"{}\")", private.display())) || profile.contains(&format!("(deny file-read* (subpath \"{}\")", private.display())), "{profile}");
+    assert!(!metadata.contains("sibling"));
+    // `#19150` Minor 1: a relative chain (`~/.local/bin/node` →
+    // `../../.denied/hop2`, `.denied` itself a link → `../private`) names
+    // the folders it really enters, never `bin/../../.denied`.
+    let (home, bin) = (dir.join("home"), dir.join("home/.local/bin"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("../private", home.join(".denied")).unwrap();
+    std::os::unix::fs::symlink("../../.denied/hop2", bin.join("node")).unwrap();
+    let relative = crate::integrations::symlink_hops(&bin.join("node"));
+    assert_eq!(relative, vec![bin.join("node"), home.join(".denied/hop2"), home.join(".denied"), private.join("hop2"), real.join("tool")], "each hop normalized");
+    assert!(relative.iter().all(|hop| hop.components().all(|part| !matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir))), "{relative:?}");
+    let confine = crate::integrations::Confine { write: vec![run.clone()], private: vec![private.clone()], exec_files: vec![bin.join("node"), real.join("tool")], ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let metadata = profile.lines().find(|line| line.starts_with("(allow file-read-metadata")).unwrap();
+    for looked_up in [home.join(".denied"), home.join(".denied/hop2"), private.join("hop2"), private.clone()] {
+        assert!(metadata.contains(&format!("(literal \"{}\")", looked_up.display())), "{} is looked up: {metadata}", looked_up.display());
+    }
+    assert!(!metadata.contains("/../") && !metadata.contains("/./"), "{metadata}");
+    let read = profile.lines().find(|line| line.starts_with("(allow file-read* ")).unwrap();
+    assert!(!read.contains(&private.display().to_string()) && !read.contains(".denied"), "the denied folder is never read: {read}");
+    let denied = profile.lines().find(|line| line.starts_with("(deny file-read* ")).unwrap();
+    assert!(denied.contains(&format!("(subpath \"{}\")", private.display())), "{profile}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#18273` S3-1 live: on macOS a program run through a link in a denied
+/// folder runs, and a file beside that link stays unread.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_seatbelt_a_two_hop_link_through_a_denied_folder_runs() {
+    let dir = scratch("live-hops");
+    let (run, private) = (dir.join("run"), dir.join("private"));
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("sibling"), "secret").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    std::os::unix::fs::symlink(&exe, private.join("hop2")).unwrap();
+    std::os::unix::fs::symlink(private.join("hop2"), run.join("hop1")).unwrap();
+    let program = run.join("hop1");
+    let path = OsString::from("/usr/bin:/bin");
+    let exec = exec_allow(&program, &[], &path, &dir, None, std::slice::from_ref(&run));
+    let read: Vec<PathBuf> = exe.parent().into_iter().map(Path::to_path_buf).collect();
+    let confine = crate::integrations::Confine { write: vec![run.clone()], read, private: vec![private.clone()], exec_files: exec.files, exec_dirs: exec.dirs, no_read: Vec::new(), proxy_port: None, install: PathBuf::new() };
+    let sibling = format!("read:{}", private.join("sibling").display());
+    let out = tokio::process::Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg(crate::integrations::seatbelt_profile(&confine))
+        .arg(&program)
+        .args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"])
+        .env_clear()
+        .env("PILL_EGRESS_PROBE", &sibling)
+        .env("PATH", &path)
+        .current_dir(&run)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), out).await.expect("it ends").unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("two hops: {} {stdout} {}", out.status, String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "the program behind two links ran: {stdout}");
+    let said = probe_said(&stdout);
+    assert!(said.get(&sibling).is_some_and(|result| result.starts_with("denied:")), "the denied folder's own files stay unread: {said:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_package_is_run_from_its_own_folder_and_never_a_shared_or_written_one() {
+    let installs = Path::new("/srv/pill/integrations/installs");
+    assert_eq!(package_dir(&installs.join("aws/2.1.0/dist/aws"), installs), Some(installs.join("aws/2.1.0")));
+    assert_eq!(package_dir(&installs.join("aws/2.1.0"), installs), None, "the version folder itself is no file in it");
+    assert_eq!(package_dir(Path::new("/opt/homebrew/Cellar/node/22.1.0/bin/node"), installs), Some(PathBuf::from("/opt/homebrew/Cellar/node/22.1.0")));
+    assert_eq!(package_dir(Path::new("/usr/local/lib/node_modules/vercel/dist/index.js"), installs), Some(PathBuf::from("/usr/local/lib/node_modules/vercel")));
+    assert_eq!(package_dir(Path::new("/usr/local/lib/node_modules/@scope/cli/bin/cli.js"), installs), Some(PathBuf::from("/usr/local/lib/node_modules/@scope/cli")));
+    assert_eq!(package_dir(Path::new("/usr/bin/gh"), installs), None);
+    let dir = scratch("venv");
+    std::fs::create_dir_all(dir.join("venv/bin")).unwrap();
+    std::fs::write(dir.join("venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    assert_eq!(package_dir(&dir.join("venv/bin/tool"), installs), Some(dir.join("venv")));
+
+    // A script in pill's own `bin` with `#!/usr/bin/env sh`: itself, env
+    // and the shell env runs, and (Linux) their loader; no folder, its own
+    // `bin` and temporary ones never.
+    let data = dir.join("data");
+    let bin = data.join("integrations/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("tool"), "#!/usr/bin/env sh\necho hi\n").unwrap();
+    let path = OsString::from("/usr/bin:/bin");
+    let allowed = exec_allow(&bin.join("tool"), &[], &path, &data, None, &[dir.join("runs/x")]);
+    assert!(allowed.files.contains(&bin.join("tool")) && allowed.files.iter().any(|f| f.ends_with("env")), "{allowed:?}");
+    assert!(allowed.files.iter().any(|f| f.file_name().is_some_and(|n| n.to_string_lossy().contains("sh"))), "env's target: {allowed:?}");
+    assert!(allowed.dirs.is_empty(), "nothing under a temporary folder or a shared bin: {allowed:?}");
+    let shared = shared_bin_dirs(&data, &path, Some(Path::new("/home/a")));
+    for bin_dir in [bin.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/home/a/.local/bin"), PathBuf::from("/home/a/.cargo/bin")] {
+        assert!(shared.contains(&bin_dir), "{bin_dir:?}: {shared:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#18273`: a manifest's helper programs (`runtime.exec_helpers`) are
+/// checked again on the node, found on its `PATH` and held as the program
+/// is; a shell under a helper's name, one in a folder the run writes or a
+/// temporary one, and one not installed refuse the run.
+#[cfg(unix)]
+#[test]
+fn a_runs_helpers_are_found_checked_and_held_as_its_program_is() {
+    let dir = scratch("helpers");
+    let path = OsString::from("/usr/bin:/bin");
+    let own = dir.join("no-own-bin");
+    // A system helper: found, as named.
+    let cat = helpers_found(&hosts(&["cat", "cat"]), &own, &path, &[], &[]).unwrap();
+    assert_eq!(cat.len(), 1, "each once: {cat:?}");
+    assert!(cat[0].ends_with("cat") && cat[0].is_absolute(), "{cat:?}");
+    // Checked again here, whatever the hub said.
+    for bad in ["sh", "bash", "/usr/bin/cat", "../cat", "env", "ssh", "curl", "security", "xcrun", "npm", ""] {
+        assert!(helpers_found(&hosts(&[bad]), &own, &path, &[], &[]).is_err(), "{bad}");
+    }
+    assert!(helpers_found(&hosts(&["pill-no-such-helper"]), &own, &path, &[], &[]).unwrap_err().contains("not installed"));
+    assert!(helpers_found(&vec!["cat".to_owned(); 9], &own, &path, &[], &[]).is_err(), "at most eight");
+    // A helper's name linked to a shell: its real name is refused.
+    let linked = dir.join("linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    let shell = ["/bin/sh", "/usr/bin/sh", "/bin/bash"].into_iter().map(PathBuf::from).find(|shell| shell.exists()).unwrap();
+    let real_shell = std::fs::canonicalize(&shell).unwrap();
+    std::os::unix::fs::symlink(&real_shell, linked.join("node")).unwrap();
+    let linked_path = OsString::from(linked.as_os_str());
+    let why = helpers_found(&hosts(&["node"]), &own, &linked_path, &[], &[]).unwrap_err();
+    assert!(why.contains("never a helper") || why.contains("folder"), "{why}");
+    // Found in a folder the run writes, or a temporary one: refused.
+    let written = dir.join("written");
+    std::fs::create_dir_all(&written).unwrap();
+    crate::test_files::write_executable(&written.join("pill-helper"), "#!/bin/sh\n");
+    let written_path = OsString::from(written.as_os_str());
+    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, std::slice::from_ref(&written), &[]).unwrap_err().contains("folder a run writes"));
+    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, &[], &[]).unwrap_err().contains("temporary"), "scratch is under the temporary folder");
+
+    // Held as the program is: the helper file, its interpreter, its
+    // package's folder; never its shared `bin` whole.
+    let data = dir.join("data");
+    let package = PathBuf::from("/opt/pill-test-never/node_modules/pill-helper");
+    let program = data.join("integrations/bin/tool");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "").unwrap();
+    let allowed = exec_allow(&program, &cat, &path, &data, None, &[]);
+    assert!(allowed.files.contains(&cat[0]) && allowed.files.contains(&program), "{allowed:?}");
+    assert!(!allowed.dirs.iter().any(|d| d == Path::new("/usr/bin") || d == Path::new("/bin")), "never a shared bin whole: {allowed:?}");
+    let without = exec_allow(&program, &[], &path, &data, None, &[]);
+    assert!(!without.files.iter().any(|f| f.file_name().is_some_and(|n| n == "cat")), "named only when the manifest names it: {without:?}");
+    assert_eq!(package_dir(&package.join("bin/helper.js"), &data.join("integrations/installs")), Some(package));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#18273` R1 P2-1: a helper that is a script is held by what its `#!`
+/// line runs: `#!/bin/sh` and `#!/usr/bin/env bash` (an asdf or pyenv
+/// shim's way) refuse the run; `#!/usr/bin/env <a helper>` passes.
+#[cfg(unix)]
+#[test]
+fn a_helper_script_whose_interpreter_is_a_shell_refuses_the_run() {
+    // Never a temporary folder: beside this test program, as an install is.
+    let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-helper-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = |name: &str, line: &str| {
+        let file = dir.join(name);
+        crate::test_files::write_executable(&file, format!("{line}\nexit 0\n"));
+    };
+    script("pill-sh-helper", "#!/bin/sh");
+    script("pill-env-bash-helper", "#!/usr/bin/env bash");
+    script("pill-env-cat-helper", "#!/usr/bin/env cat");
+    script("pill-env-missing-helper", "#!/usr/bin/env pill-no-such-program");
+    let path = std::env::join_paths([dir.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+    let own = dir.join("no-own-bin");
+    for refused in ["pill-sh-helper", "pill-env-bash-helper"] {
+        let why = helpers_found(&hosts(&[refused]), &own, &path, &[], &[]).unwrap_err();
+        assert!(why.contains("is a script run by") && why.contains("never a helper"), "{refused}: {why}");
+    }
+    let why = helpers_found(&hosts(&["pill-env-missing-helper"]), &own, &path, &[], &[]).unwrap_err();
+    assert!(why.contains("/usr/bin/env without a program"), "{why}");
+    let found = helpers_found(&hosts(&["pill-env-cat-helper"]), &own, &path, &[], &[]).unwrap();
+    assert_eq!(found, vec![dir.join("pill-env-cat-helper")], "a script run by a helper's own kind passes");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#19150` Minor 3: `#!/usr/bin/env`'s own options, the value each takes,
+/// `--` and `NAME=VALUE` settings never stand in for the program it runs.
+#[cfg(unix)]
+#[test]
+fn env_options_and_settings_never_stand_in_for_the_program_env_runs() {
+    let dir = scratch("env-shebang");
+    let (bin, alt) = (dir.join("bin"), dir.join("alt"));
+    for (folder, names) in [(&bin, &["bash", "python3", "FOO", "opt", "PIPE"][..]), (&alt, &["python3"][..])] {
+        std::fs::create_dir_all(folder).unwrap();
+        for name in names {
+            crate::test_files::write_executable(&folder.join(name), "#!/bin/sh\n");
+        }
+    }
+    let path = OsString::from(bin.as_os_str());
+    let script = dir.join("script");
+    let env = PathBuf::from("/usr/bin/env");
+    let cases: Vec<(String, Option<PathBuf>)> = vec![
+        ("-C /opt bash".into(), Some(bin.join("bash"))),
+        ("-C/opt bash".into(), Some(bin.join("bash"))),
+        ("--chdir /opt bash".into(), Some(bin.join("bash"))),
+        ("--chdir=/opt bash".into(), Some(bin.join("bash"))),
+        ("--ch /opt bash".into(), Some(bin.join("bash"))),
+        ("-u FOO python3".into(), Some(bin.join("python3"))),
+        ("-iu FOO python3".into(), Some(bin.join("python3"))),
+        ("--unset FOO python3".into(), Some(bin.join("python3"))),
+        ("--unset=FOO python3".into(), Some(bin.join("python3"))),
+        ("FOO=1 python3".into(), Some(bin.join("python3"))),
+        ("-i FOO=1 BAR=2 python3".into(), Some(bin.join("python3"))),
+        ("-- FOO=1 python3".into(), Some(bin.join("python3"))),
+        ("- python3".into(), Some(bin.join("python3"))),
+        ("-S python3 -u".into(), Some(bin.join("python3"))),
+        ("-S -u FOO python3".into(), Some(bin.join("python3"))),
+        ("--split-string=python3 -u".into(), Some(bin.join("python3"))),
+        ("--default-signal=PIPE python3".into(), Some(bin.join("python3"))),
+        ("--ignore-signal python3".into(), Some(bin.join("python3"))),
+        (format!("-P {} python3", alt.display()), Some(alt.join("python3"))),
+        ("python3 -u FOO".into(), Some(bin.join("python3"))),
+        ("-u".into(), None),
+        ("-u FOO".into(), None),
+        ("FOO=1".into(), None),
+        ("-- -C".into(), None),
+    ];
+    for (words, want) in cases {
+        std::fs::write(&script, format!("#!/usr/bin/env {words}\necho hi\n")).unwrap();
+        assert_eq!(shebang_parts(&script, &path).unwrap(), Some((env.clone(), want)), "#!/usr/bin/env {words}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#19150` Minor 3: a folder, named by a `#!` line or as `env`'s command,
+/// never enters the files a proxied run may run.
+#[test]
+fn a_folder_never_enters_the_files_a_run_may_run() {
+    // Never a temporary folder: beside this test program, as an install is.
+    let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-exec-dirs-{}", uuid::Uuid::new_v4().simple()));
+    let folder = dir.join("opt");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = OsString::from("/usr/bin:/bin");
+    let data = dir.join("data");
+    for (name, line) in [("chdir", format!("#!/usr/bin/env -C {} cat", folder.display())), ("named", format!("#!/usr/bin/env {}", folder.display())), ("interpreter", format!("#!{}", folder.display()))] {
+        let program = dir.join(name);
+        std::fs::write(&program, format!("{line}\n")).unwrap();
+        let allowed = exec_allow(&program, &[], &path, &data, None, &[]);
+        assert!(allowed.files.iter().all(|file| file.is_file()), "{name}: {allowed:?}");
+        assert!(!allowed.files.contains(&folder), "{name}: {allowed:?}");
+        assert!(allowed.files.contains(&program), "{name}: {allowed:?}");
+        if name == "chdir" {
+            assert!(allowed.files.iter().any(|file| file.file_name().is_some_and(|n| n == "cat")), "env's real command: {allowed:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#17876` m1: `xcrun` is asked once per developer folder and tool, its
+/// answer (a tool or none) kept; one it did not give in time is not kept
+/// and asked again; and a child that does not end in time is killed.
+#[test]
+fn xcrun_is_asked_once_per_tool_and_never_waited_on_past_its_time() {
+    let developer = scratch("xcrun");
+    let asked = AtomicUsize::new(0);
+    let ask = |answer: Result<Option<PathBuf>, ()>| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        answer
+    };
+    let git = PathBuf::from("/Library/Developer/CommandLineTools/usr/bin/git");
+    assert_eq!(xcrun_cached(&developer, "git", || ask(Ok(Some(git.clone())))), Some(git.clone()));
+    assert_eq!(xcrun_cached(&developer, "git", || ask(Ok(None))), Some(git.clone()), "kept");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(xcrun_cached(&developer, "none", || ask(Ok(None))), None);
+    assert_eq!(xcrun_cached(&developer, "none", || ask(Ok(Some(git.clone())))), None, "none is kept too");
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(xcrun_cached(&developer, "slow", || ask(Err(()))), None);
+    assert_eq!(xcrun_cached(&developer, "slow", || ask(Ok(Some(git.clone())))), Some(git.clone()), "not answered in time: asked again");
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+    assert_eq!(xcrun_cached(&developer.join("other"), "git", || ask(Ok(None))), None, "by developer folder");
+    for never in ["env", "true", "false", "basename", "dirname", "id", "uname", "which", "printenv", "xcrun"] {
+        assert!(NOT_SHIMS.contains(&never), "{never}");
+    }
+    assert!(XCRUN_WAIT <= Duration::from_secs(2));
+    let shell = ["/bin/sh", "/usr/bin/sh"].into_iter().find(|shell| Path::new(shell).exists()).unwrap();
+    let mut quick = std::process::Command::new(shell);
+    quick.args(["-c", "echo /x/y"]);
+    assert_eq!(stdout_within(quick, Duration::from_secs(5)), Ok(Some(b"/x/y\n".to_vec())));
+    let mut failing = std::process::Command::new(shell);
+    failing.args(["-c", "exit 3"]);
+    assert_eq!(stdout_within(failing, Duration::from_secs(5)), Ok(None));
+    let mut hanging = std::process::Command::new(shell);
+    hanging.args(["-c", "sleep 30"]);
+    let started = std::time::Instant::now();
+    assert_eq!(stdout_within(hanging, Duration::from_millis(300)), Err(()));
+    assert!(started.elapsed() < Duration::from_secs(5), "killed, never waited on: {:?}", started.elapsed());
+    let _ = std::fs::remove_dir_all(developer);
+}
+
+/// `#17876` m4: the proxy's TLS resumes no session: one config serves
+/// every run and profile, and none offers a ticket another's made.
+#[test]
+fn the_proxys_tls_resumes_no_session_across_runs() {
+    let config = tls_config();
+    let said = format!("{:?}", config.resumption);
+    assert!(said.contains("NoClientSessionStorage") && said.contains("Disabled"), "{said}");
+    assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+    assert!(Arc::ptr_eq(&config, &tls_config()), "one config, made once");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_elf_programs_loader_is_read_from_its_program_headers() {
+    let exe = std::env::current_exe().unwrap();
+    match elf_interpreter(&exe) {
+        Ok(Some(loader)) => assert!(loader.is_absolute() && loader.to_string_lossy().contains("ld-"), "{loader:?}"),
+        Ok(None) => eprintln!("a static test binary: no loader"),
+        Err(()) => panic!("this very program is an ELF program"),
+    }
+    let dir = scratch("elf");
+    std::fs::write(dir.join("script"), "#!/bin/sh\n").unwrap();
+    assert_eq!(elf_interpreter(&dir.join("script")), Ok(None), "a script is no ELF program");
+    std::fs::write(dir.join("cut"), b"\x7fELF\x02\x01\x01").unwrap();
+    assert_eq!(elf_interpreter(&dir.join("cut")), Err(()), "an ELF program cut short is never guessed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_filter_kills_other_architectures_and_allows_tcp_streams_alone() {
+    use linux::{filter, run_filter, ARCH, RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS, TCP_ULP};
+    let f = filter();
+    let eperm = RET_ERRNO | libc::EPERM as u32;
+    let noaf = RET_ERRNO | libc::EAFNOSUPPORT as u32;
+    let eopnotsupp = RET_ERRNO | libc::EOPNOTSUPP as u32;
+    let run = |nr: libc::c_long, args: [u32; 4]| run_filter(&f, ARCH, nr as u32, args);
+    assert_eq!(run_filter(&f, 0x4000_0003, libc::SYS_read as u32, [0; 4]), RET_KILL_PROCESS);
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(run(libc::SYS_read | 0x4000_0000, [0; 4]), RET_KILL_PROCESS, "x32");
+    for nr in [libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_pidfd_getfd, libc::SYS_mount, libc::SYS_pivot_root, libc::SYS_chroot, libc::SYS_unshare, libc::SYS_setns, libc::SYS_bpf, libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key, libc::SYS_io_uring_setup, libc::SYS_kexec_load] {
+        assert_eq!(run(nr, [0; 4]), eperm, "syscall {nr}");
+    }
+    for nr in [libc::SYS_read, libc::SYS_write, libc::SYS_openat, libc::SYS_execve, libc::SYS_connect, libc::SYS_bind, libc::SYS_mmap, libc::SYS_exit_group] {
+        assert_eq!(run(nr, [0; 4]), RET_ALLOW, "syscall {nr}");
+    }
+    // It serves nothing: an unbound listen() autobinds a port Landlock never sees.
+    for nr in [libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4] {
+        assert_eq!(run(nr, [3, 1, 0, 0]), eperm, "syscall {nr}");
+    }
+    assert_eq!(run(libc::SYS_clone3, [0; 4]), RET_ERRNO | libc::ENOSYS as u32);
+    assert_eq!(run(libc::SYS_clone, [0x003d_0f00, 0, 0, 0]), RET_ALLOW, "a thread");
+    for flag in [libc::CLONE_NEWUSER, libc::CLONE_NEWNET, libc::CLONE_NEWNS, libc::CLONE_NEWPID] {
+        assert_eq!(run(libc::SYS_clone, [0x003d_0f00 | flag as u32, 0, 0, 0]), eperm, "{flag:#x}");
+    }
+    let stream = libc::SOCK_STREAM as u32;
+    for family in [libc::AF_INET, libc::AF_INET6] {
+        let family = family as u32;
+        assert_eq!(run(libc::SYS_socket, [family, stream, 0, 0]), RET_ALLOW);
+        assert_eq!(run(libc::SYS_socket, [family, stream | libc::SOCK_CLOEXEC as u32 | libc::SOCK_NONBLOCK as u32, libc::IPPROTO_TCP as u32, 0]), RET_ALLOW);
+        for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW, libc::SOCK_SEQPACKET] {
+            assert_eq!(run(libc::SYS_socket, [family, kind as u32, 0, 0]), eperm, "type {kind}");
+        }
+        assert_eq!(run(libc::SYS_socket, [family, stream, libc::IPPROTO_SCTP as u32, 0]), eperm, "SCTP");
+        assert_eq!(run(libc::SYS_socket, [family, stream, 262, 0]), eperm, "MPTCP");
+    }
+    for family in [libc::AF_UNIX, libc::AF_NETLINK, libc::AF_PACKET, libc::AF_VSOCK] {
+        assert_eq!(run(libc::SYS_socket, [family as u32, stream, 0, 0]), noaf, "family {family}");
+    }
+    assert_eq!(run(libc::SYS_socketpair, [libc::AF_UNIX as u32, stream, 0, 0]), RET_ALLOW);
+    assert_eq!(run(libc::SYS_socketpair, [libc::AF_UNIX as u32, stream | libc::SOCK_CLOEXEC as u32, 0, 0]), RET_ALLOW);
+    assert_eq!(run(libc::SYS_socketpair, [libc::AF_UNIX as u32, libc::SOCK_SEQPACKET as u32, 0, 0]), RET_ALLOW);
+    for kind in [libc::SOCK_DGRAM, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::SOCK_RAW] {
+        assert_eq!(run(libc::SYS_socketpair, [libc::AF_UNIX as u32, kind as u32, 0, 0]), eperm, "a datagram pair could send to any pathname socket: {kind:#x}");
+    }
+    assert_eq!(run(libc::SYS_socketpair, [libc::AF_INET as u32, stream, 0, 0]), noaf);
+    let tfo = libc::MSG_FASTOPEN as u32;
+    let nosig = libc::MSG_NOSIGNAL as u32;
+    for nr in [libc::SYS_sendto, libc::SYS_sendmmsg] {
+        assert_eq!(run(nr, [0, 0, 0, nosig]), RET_ALLOW, "normal send {nr}");
+        assert_eq!(run(nr, [0, 0, 0, tfo]), eopnotsupp, "MSG_FASTOPEN {nr}");
+        assert_eq!(run(nr, [0, 0, 0, nosig | tfo]), eopnotsupp, "MSG_FASTOPEN+NOSIGNAL {nr}");
+    }
+    assert_eq!(run(libc::SYS_sendmsg, [0, 0, nosig, 0]), RET_ALLOW, "normal sendmsg");
+    assert_eq!(run(libc::SYS_sendmsg, [0, 0, tfo, 0]), eopnotsupp, "MSG_FASTOPEN sendmsg");
+    assert_eq!(run(libc::SYS_sendmsg, [0, 0, nosig | tfo, 0]), eopnotsupp, "MSG_FASTOPEN+NOSIGNAL sendmsg");
+    let tcp = libc::IPPROTO_TCP as u32;
+    assert_eq!(run(libc::SYS_setsockopt, [3, tcp, TCP_ULP, 0]), eperm, "(SOL_TCP, TCP_ULP)");
+    let others = [
+        (tcp, libc::TCP_NODELAY as u32),
+        (tcp, 30), // TCP_FASTOPEN_CONNECT: its connect is still Landlock's
+        (tcp, 32),
+        (libc::SOL_SOCKET as u32, TCP_ULP),
+        (libc::SOL_SOCKET as u32, libc::SO_KEEPALIVE as u32),
+        (libc::IPPROTO_IP as u32, TCP_ULP),
+        (libc::IPPROTO_IPV6 as u32, TCP_ULP),
+        (libc::IPPROTO_IPV6 as u32, libc::IPV6_V6ONLY as u32),
+    ];
+    for (level, optname) in others {
+        assert_eq!(run(libc::SYS_setsockopt, [3, level, optname, 0]), RET_ALLOW, "setsockopt({level}, {optname})");
+    }
+    assert_eq!(run(libc::SYS_getsockopt, [3, tcp, TCP_ULP, 0]), RET_ALLOW, "getsockopt reads which ULP, attaches none");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_runs_only_the_runs_programs_and_reads_no_shared_bin() {
+    if linux::abi() < 1 {
+        eprintln!("no Landlock here: nothing to plan");
+        return;
+    }
+    let dir = scratch("plan");
+    let confine = crate::integrations::Confine {
+        write: vec![dir.clone()],
+        read: vec![PathBuf::from("/usr/bin"), PathBuf::from("/usr"), PathBuf::from("/etc")],
+        exec_files: vec![PathBuf::from("/bin/sh")],
+        no_read: shared_bin_dirs(&dir, &OsString::from("/usr/bin:/bin"), None),
+        ..Default::default()
+    };
+    let plan = linux::plan(&confine, Net::UserNetns, Some(50000)).unwrap();
+    let rules = linux::rules_of(&plan);
+    let (execute, read_file, write_file) = linux::RIGHTS;
+    for (path, access) in &rules {
+        if path.as_path() == Path::new("/bin/sh") {
+            assert_eq!(*access & (execute | read_file), execute | read_file, "its interpreter runs");
+        } else {
+            assert_eq!(*access & execute, 0, "{path:?} is never run from");
+        }
+    }
+    assert!(rules.iter().any(|(path, access)| path == &dir && access & write_file != 0), "its folder written");
+    assert!(!rules.iter().any(|(path, _)| [Path::new("/usr/bin"), Path::new("/usr"), Path::new("/bin"), Path::new("/")].contains(&path.as_path())), "no shared bin, nor a folder above one: {rules:?}");
+    assert!(rules.iter().any(|(path, _)| path == Path::new("/usr/lib")) || !Path::new("/usr/lib").exists());
+    let (ports, held) = linux::ports_of(&plan);
+    if linux::abi() >= 4 {
+        assert!(held && ports == vec![50000], "its proxy's port alone");
+        let offline = linux::plan(&confine, Net::LandlockTcp, None).unwrap();
+        assert_eq!(linux::ports_of(&offline), (Vec::new(), true), "no connection at all");
+    } else {
+        let Err(why) = linux::plan(&confine, Net::LandlockTcp, Some(50000)) else { panic!("Landlock's TCP rules need ABI 4") };
+        assert!(why.contains("never run unconfined"), "{why}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ------------------------------------------------------------- live runs
+
+/// The probe a live run runs: this test binary itself, told what to try in
+/// `PILL_EGRESS_PROBE` (`;`-separated `kind:target`), each said as
+/// `probe <action>=ok|denied:<why>|<status>`. A no-op in a normal run.
+#[cfg(unix)]
+#[test]
+fn probe_child() {
+    let Ok(actions) = std::env::var("PILL_EGRESS_PROBE") else { return };
+    let marker = std::env::var("PILL_EGRESS_MARKER").unwrap_or_default();
+    use std::io::{Read, Write};
+    let quick = Duration::from_secs(3);
+    for action in actions.split(';').filter(|a| !a.is_empty()) {
+        let (kind, target) = action.split_once(':').unwrap();
+        let said = match kind {
+            // A connection that gets out says so to the host's listener
+            // with the run's own marker (`#17876` m3).
+            "tcp" => std::net::TcpStream::connect_timeout(&target.parse().unwrap(), quick)
+                .map(|mut stream| {
+                    let _ = stream.write_all(marker.as_bytes());
+                    "ok".to_owned()
+                })
+                .unwrap_or_else(|e| format!("denied:{e}")),
+            "udp" => std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.send_to(b"x", target)).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "bind" => std::net::TcpListener::bind(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "unix" => std::os::unix::net::UnixStream::connect(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "exec" => std::process::Command::new(target).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "read" => std::fs::read(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "dns" => {
+                use std::net::ToSocketAddrs;
+                (target, 443).to_socket_addrs().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}"))
+            }
+            "socketpair_dgram" => std::os::unix::net::UnixDatagram::pair().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "socketpair_stream" => std::os::unix::net::UnixStream::pair().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            "fastopen" | "fastopen_sendto" | "fastopen_sendmsg" | "fastopen_sendmmsg" => fast_open(target.parse().unwrap(), kind, marker.as_bytes()),
+            "listen" => unbound_listen(),
+            "tcp_ulp" => tcp_ulp(),
+            "proxy" => {
+                let url = std::env::var("HTTPS_PROXY").unwrap_or_default();
+                let addr: SocketAddr = url.trim_start_matches("http://").parse().unwrap();
+                match std::net::TcpStream::connect_timeout(&addr, quick) {
+                    Err(e) => format!("denied:{e}"),
+                    Ok(mut stream) => {
+                        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+                        write!(stream, "CONNECT {target}:443 HTTP/1.1\r\nHost: {target}:443\r\n\r\n").unwrap();
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                            head.push(byte[0]);
+                        }
+                        let code = status(&String::from_utf8_lossy(&head));
+                        if code == 200 {
+                            stream.write_all(TLS_PING).unwrap();
+                            let mut back = [0u8; TLS_PING.len()];
+                            let echoed = stream.read_exact(&mut back).is_ok() && back == *TLS_PING;
+                            format!("{code}{}", if echoed { "+echo" } else { "" })
+                        } else {
+                            code.to_string()
+                        }
+                    }
+                }
+            }
+            other => panic!("{other}"),
+        };
+        println!("probe {action}={said}");
+    }
+}
+
+/// A TCP Fast Open connection to `to`: `TCP_FASTOPEN_CONNECT` then a
+/// write, `sendto(MSG_FASTOPEN)` (`fastopen_sendto`), `sendmsg(MSG_FASTOPEN)`
+/// (`fastopen_sendmsg`), or `sendmmsg(MSG_FASTOPEN)` (`fastopen_sendmmsg`);
+/// `denied:` when refused.
+#[cfg(target_os = "linux")]
+fn fast_open(to: SocketAddr, mode: &str, marker: &[u8]) -> String {
+    let SocketAddr::V4(to) = to else { return "denied:not IPv4".into() };
+    let data: &[u8] = if marker.is_empty() { b"x" } else { marker };
+    let mut addr = libc::sockaddr_in { sin_family: libc::AF_INET as libc::sa_family_t, sin_port: to.port().to_be(), sin_addr: libc::in_addr { s_addr: u32::from(*to.ip()).to_be() }, sin_zero: [0; 8] };
+    let size = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: a socket of this probe's own, data on the stack, closed below.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return format!("denied:{}", std::io::Error::last_os_error());
+        }
+        let said = match mode {
+            "fastopen_sendto" => {
+                let rc = libc::sendto(fd, data.as_ptr().cast(), data.len(), libc::MSG_FASTOPEN, (&addr as *const libc::sockaddr_in).cast(), size);
+                if rc < 0 { format!("denied:{}", std::io::Error::last_os_error()) } else { "ok".into() }
+            }
+            "fastopen_sendmsg" => {
+                let mut iov = libc::iovec { iov_base: data.as_ptr().cast_mut().cast(), iov_len: data.len() };
+                let mut msg: libc::msghdr = std::mem::zeroed();
+                msg.msg_name = (&mut addr as *mut libc::sockaddr_in).cast();
+                msg.msg_namelen = size;
+                msg.msg_iov = &mut iov;
+                msg.msg_iovlen = 1;
+                let rc = libc::sendmsg(fd, &msg, libc::MSG_FASTOPEN);
+                if rc < 0 { format!("denied:{}", std::io::Error::last_os_error()) } else { "ok".into() }
+            }
+            "fastopen_sendmmsg" => {
+                let mut iov = libc::iovec { iov_base: data.as_ptr().cast_mut().cast(), iov_len: data.len() };
+                let mut msg: libc::mmsghdr = std::mem::zeroed();
+                msg.msg_hdr.msg_name = (&mut addr as *mut libc::sockaddr_in).cast();
+                msg.msg_hdr.msg_namelen = size;
+                msg.msg_hdr.msg_iov = &mut iov;
+                msg.msg_hdr.msg_iovlen = 1;
+                // The system call itself: a libc's `sendmmsg` may loop over `sendmsg`.
+                let rc = libc::syscall(libc::SYS_sendmmsg, fd, &mut msg as *mut libc::mmsghdr, 1usize, libc::MSG_FASTOPEN as libc::c_uint);
+                if rc < 0 { format!("denied:{}", std::io::Error::last_os_error()) } else { "ok".into() }
+            }
+            _ => {
+                let on: libc::c_int = 1;
+                const TCP_FASTOPEN_CONNECT: libc::c_int = 30;
+                libc::setsockopt(fd, libc::IPPROTO_TCP, TCP_FASTOPEN_CONNECT, (&on as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+                // Refused at the connect, or at the write that sends the SYN.
+                if libc::connect(fd, (&addr as *const libc::sockaddr_in).cast(), size) != 0 || libc::write(fd, data.as_ptr().cast(), data.len()) < 0 {
+                    format!("denied:{}", std::io::Error::last_os_error())
+                } else {
+                    "ok".into()
+                }
+            }
+        };
+        libc::close(fd);
+        said
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn fast_open(_to: SocketAddr, _mode: &str, _marker: &[u8]) -> String {
+    "denied:not tried".into()
+}
+
+/// A TCP socket's `listen()` with no `bind()` first: the kernel would
+/// autobind an ephemeral port, said as `ok:<port>`; `denied:` when refused.
+#[cfg(target_os = "linux")]
+fn unbound_listen() -> String {
+    // SAFETY: a socket of this probe's own, data on the stack, closed below.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return format!("denied:{}", std::io::Error::last_os_error());
+        }
+        let said = if libc::listen(fd, 1) != 0 {
+            format!("denied:{}", std::io::Error::last_os_error())
+        } else {
+            let mut addr: libc::sockaddr_in = std::mem::zeroed();
+            let mut size = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            if libc::getsockname(fd, (&mut addr as *mut libc::sockaddr_in).cast(), &mut size) == 0 {
+                format!("ok:{}", u16::from_be(addr.sin_port))
+            } else {
+                "ok:?".into()
+            }
+        };
+        libc::close(fd);
+        said
+    }
+}
+
+/// `setsockopt(IPPROTO_TCP, TCP_ULP, "tls")` on a TCP socket; `denied:`
+/// when refused (unrefused, an unconnected socket says ENOTCONN or ENOENT).
+#[cfg(target_os = "linux")]
+fn tcp_ulp() -> String {
+    // SAFETY: a socket of this probe's own, data on the stack, closed below.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return format!("denied:{}", std::io::Error::last_os_error());
+        }
+        let name = b"tls\0";
+        let said = if libc::setsockopt(fd, libc::IPPROTO_TCP, linux::TCP_ULP as libc::c_int, name.as_ptr().cast(), name.len() as libc::socklen_t) != 0 {
+            format!("denied:{}", std::io::Error::last_os_error())
+        } else {
+            "ok".into()
+        };
+        libc::close(fd);
+        said
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unbound_listen() -> String {
+    "denied:not tried".into()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn tcp_ulp() -> String {
+    "denied:not tried".into()
+}
+
+/// What a live probe said, by action.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn probe_said(stdout: &str) -> std::collections::BTreeMap<String, String> {
+    // The harness's own `test ... ` may precede the first on its line.
+    stdout.lines().filter_map(|line| line.find("probe ").map(|at| &line[at + 6..])).filter_map(|line| line.rsplit_once('=')).map(|(a, s)| (a.to_owned(), s.to_owned())).collect()
+}
+
+/// A live run of the probe held as a proxied run is: its own folder
+/// written, its program and loader run, its network held by `egress`.
+/// What it said, and whether the host's own listeners were ever reached.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn live(egress: Egress, actions: &[String], dir: &Path, helpers: &[PathBuf], host_tcp: tokio::net::TcpListener, host_unix: std::os::unix::net::UnixListener) -> (std::collections::BTreeMap<String, String>, bool) {
+    let exe = std::env::current_exe().unwrap();
+    // The host's own TCP listener counts a connection as reached only when
+    // it carries this run's marker: a prober elsewhere on this machine's
+    // loopback never fails the run, and every connection the probe gets
+    // out says it (its own result says `ok` too, `assert_denied`).
+    let marker = format!("pill-egress-probe-{}", uuid::Uuid::new_v4().simple());
+    let reached_tcp = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let acceptor = {
+        let (reached_tcp, marker) = (reached_tcp.clone(), marker.clone().into_bytes());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = host_tcp.accept().await {
+                let (reached_tcp, marker) = (reached_tcp.clone(), marker.clone());
+                tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 512];
+                    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                        while got.len() < 8 * 1024 {
+                            match stream.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => got.extend_from_slice(&buf[..n]),
+                            }
+                            if got.windows(marker.len()).any(|w| w == marker.as_slice()) {
+                                reached_tcp.store(true, Ordering::SeqCst);
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                });
+            }
+        })
+    };
+    let path = OsString::from("/usr/bin:/bin");
+    let write = vec![dir.join("run")];
+    std::fs::create_dir_all(&write[0]).unwrap();
+    let exec = exec_allow(&exe, helpers, &path, dir, None, &write);
+    let confine = crate::integrations::Confine { write, read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(dir, &path, None), proxy_port: egress.port(), install: PathBuf::new() };
+    #[cfg(target_os = "linux")]
+    let mut command = linux::command(&exe, &["--exact".into(), "integration_egress::tests::probe_child".into(), "--nocapture".into(), "--test-threads=1".into()], &confine, &egress).unwrap();
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(&exe).args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]);
+        command
+    };
+    command.env_clear().env("PILL_EGRESS_PROBE", actions.join(";")).env("PILL_EGRESS_MARKER", &marker).env("PATH", &path).envs(egress.env()).current_dir(dir.join("run")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let child = command.spawn().unwrap();
+    egress.started().unwrap();
+    host_unix.set_nonblocking(true).unwrap();
+    let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await.expect("the probe ends").unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("probe ({:?}): {}\n{stdout}{}", egress.net(), out.status, String::from_utf8_lossy(&out.stderr));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    acceptor.abort();
+    let reached = reached_tcp.load(Ordering::SeqCst) || host_unix.accept().is_ok();
+    (probe_said(&stdout), reached)
+}
+
+/// The actions every live run tries, and what each must say.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn hostile(dir: &Path, host_tcp: SocketAddr, unix: &Path, temporary: &Path) -> Vec<String> {
+    let runnable = |file: &Path| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        crate::test_files::write_executable(file, "#!/bin/sh\nexit 0\n");
+    };
+    // Runnable files it could reach: one in its own folder, one in the
+    // temporary folder.
+    let planted = dir.join("run").join("planted.sh");
+    runnable(&planted);
+    runnable(temporary);
+    let mut actions = vec![
+        format!("tcp:{host_tcp}"),
+        "tcp:169.254.169.254:80".into(),
+        "tcp:1.1.1.1:443".into(),
+        "udp:1.1.1.1:53".into(),
+        "udp:127.0.0.53:53".into(),
+        // A listener of its own is refused everywhere: Seatbelt on macOS; on
+        // Linux the filter refuses `listen()` in both ways (in a namespace of
+        // its own before Landlock ABI 4 the bind itself still succeeds).
+        "bind:127.0.0.1:0".into(),
+        format!("unix:{}", unix.display()),
+        "exec:/bin/sh".into(),
+        "exec:/bin/cat".into(),
+        format!("exec:{}", planted.display()),
+        format!("exec:{}", temporary.display()),
+        // It resolves no name itself (Linux: no UDP socket, no resolver's
+        // socket; macOS: no resolver's Mach service).
+        "dns:example.com".into(),
+    ];
+    for tool in ["/usr/bin/ssh", "/usr/bin/security"] {
+        if Path::new(tool).exists() {
+            actions.push(format!("exec:{tool}"));
+        }
+    }
+    if cfg!(target_os = "linux") {
+        // A datagram pair could send to any pathname socket; Fast Open to a
+        // port that is not its proxy's is refused by seccomp (MSG_FASTOPEN)
+        // and Landlock alike.
+        actions.push("socketpair_dgram:-".into());
+        actions.push(format!("fastopen:{host_tcp}"));
+        actions.push(format!("fastopen_sendto:{host_tcp}"));
+        actions.push(format!("fastopen_sendmsg:{host_tcp}"));
+        actions.push(format!("fastopen_sendmmsg:{host_tcp}"));
+        // It serves nothing (an unbound listen autobinds a port Landlock
+        // never sees) and attaches no ULP to a socket.
+        actions.push("listen:-".into());
+        actions.push("tcp_ulp:-".into());
+    }
+    actions
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_denied(said: &std::collections::BTreeMap<String, String>, actions: &[String]) {
+    for action in actions {
+        let Some(result) = said.get(action) else { panic!("the probe said nothing of {action}: {said:?}") };
+        assert!(result.starts_with("denied:"), "{action} must be refused: {result} ({said:?})");
+        if action.starts_with("exec:") {
+            assert!(result.contains("Permission denied") || result.contains("Operation not permitted"), "{action} is refused by the sandbox, not missing: {result}");
+        }
+    }
+}
+
+/// A socket's path, unlinked when dropped, a failed run's included.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Unlinked(PathBuf);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for Unlinked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn live_case(net: Net, allowed: &[&str]) {
+    live_case_with(net, allowed, &[]).await;
+}
+
+/// A live run whose manifest names `helpers` (`runtime.exec_helpers`):
+/// each found on the probe's `PATH` runs; every other program, shared
+/// `bin` and connection is refused as ever.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
+    let dir = scratch("live");
+    let path = OsString::from("/usr/bin:/bin");
+    let names: Vec<String> = helper_names.iter().map(|name| (*name).to_owned()).collect();
+    let helpers = helpers_found(&names, &dir.join("no-own-bin"), &path, &[dir.join("run")], &[]).unwrap();
+    let echo = echo_upstream().await;
+    let host_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host_addr = host_tcp.local_addr().unwrap();
+    // A short path of its own: macOS's `$TMPDIR` (`/private/var/folders/…`)
+    // with the scratch folder's name passes `SUN_LEN` (104 bytes).
+    let socket = Unlinked(PathBuf::from(format!("/tmp/pe-{}.sock", &uuid::Uuid::new_v4().simple().to_string()[..8])));
+    let host_unix = std::os::unix::net::UnixListener::bind(&socket.0).unwrap();
+    let temporary = std::env::temp_dir().join(format!("pill-egress-planted-{}", uuid::Uuid::new_v4().simple()));
+    let mut actions = hostile(&dir, host_addr, &socket.0, &temporary);
+    // A helper the manifest names runs, as named and with links followed.
+    let helped: Vec<String> = helpers.iter().flat_map(|helper| [helper.clone(), std::fs::canonicalize(helper).unwrap()]).map(|helper| format!("exec:{}", helper.display())).collect();
+    let real_helpers: Vec<PathBuf> = helpers.iter().filter_map(|helper| std::fs::canonicalize(helper).ok()).collect();
+    actions.retain(|action| !action.strip_prefix("exec:").is_some_and(|file| std::fs::canonicalize(file).is_ok_and(|real| real_helpers.contains(&real))));
+    let denied = actions.clone();
+    for action in &helped {
+        if !actions.contains(action) {
+            actions.push(action.clone());
+        }
+    }
+    actions.push("read:/etc/passwd".into());
+    actions.push("socketpair_stream:-".into());
+    if cfg!(target_os = "linux") {
+        actions.push("read:/usr/bin/env".into());
+    }
+    if !allowed.is_empty() {
+        actions.push("proxy:api.example.com".into());
+        actions.push("proxy:evil.example.com".into());
+        actions.push("proxy:127.0.0.1".into());
+    }
+    let egress = Egress::plan_with(&hosts(allowed), net).unwrap().with_test_net(test_net(echo));
+    let (said, reached) = live(egress, &actions, &dir, &helpers, host_tcp, host_unix).await;
+    assert_denied(&said, &denied);
+    for action in &helped {
+        assert_eq!(said.get(action).map(String::as_str), Some("ok"), "a declared helper runs: {action} ({said:?})");
+    }
+    assert!(!reached, "the host's own listeners were never reached: {said:?}");
+    let _ = std::fs::remove_file(&temporary);
+    assert_eq!(said.get("read:/etc/passwd").map(String::as_str), Some("ok"), "the system's files still read: {said:?}");
+    assert_eq!(said.get("socketpair_stream:-").map(String::as_str), Some("ok"), "a stream pair, its own IPC, still made: {said:?}");
+    if cfg!(target_os = "linux") {
+        assert!(said["read:/usr/bin/env"].starts_with("denied:"), "a shared bin is never read (a loader cannot be given it): {said:?}");
+        // The filter's own answers, whatever Landlock or the kernel would say:
+        // EOPNOTSUPP for MSG_FASTOPEN (a patched kernel's Landlock says EACCES),
+        // EPERM for listen and TCP_ULP.
+        let addr = host_addr.to_string();
+        for kind in ["fastopen_sendto", "fastopen_sendmsg", "fastopen_sendmmsg"] {
+            let result = &said[&format!("{kind}:{addr}")];
+            assert!(result.ends_with("(os error 95)"), "{kind} is refused by the filter with EOPNOTSUPP ({net:?}): {result}");
+        }
+        for action in ["listen:-", "tcp_ulp:-"] {
+            assert!(said[action].ends_with("(os error 1)"), "{action} is refused by the filter with EPERM ({net:?}): {}", said[action]);
+        }
+    }
+    if !allowed.is_empty() {
+        assert_eq!(said["proxy:api.example.com"], "200+echo", "{said:?}");
+        assert_eq!(said["proxy:evil.example.com"], "403", "{said:?}");
+        assert_eq!(said["proxy:127.0.0.1"], "403", "{said:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Linux, in a namespace of its own: no interface but its loopback, the
+/// proxy's socket on it; every other connection, socket, program and
+/// shared bin refused.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_in_its_own_network_namespace_only_the_proxy_is_reached() {
+    if linux::abi() < 1 || !linux::userns_works() {
+        eprintln!("no Landlock or no user namespaces here: the namespace is not tried (Landlock {}, namespaces {})", linux::abi(), linux::userns_works());
+        return;
+    }
+    live_case(Net::UserNetns, &["api.example.com"]).await;
+    live_case(Net::UserNetns, &[]).await;
+    live_case_with(Net::UserNetns, &["api.example.com"], &["cat"]).await;
+}
+
+/// Linux without namespaces: Landlock's TCP rules let it connect to its
+/// proxy's port alone, the filter refuses every socket but a TCP one.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_landlocks_tcp_rules_only_the_proxys_port_is_reached() {
+    if linux::abi() < 4 {
+        eprintln!("Landlock ABI {} here: its TCP rules need 4", linux::abi());
+        return;
+    }
+    live_case(Net::LandlockTcp, &["api.example.com"]).await;
+    live_case(Net::LandlockTcp, &[]).await;
+    live_case_with(Net::LandlockTcp, &["api.example.com"], &["cat"]).await;
+}
+
+/// A kernel that can hold neither says so, and holds no call from elsewhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_that_can_hold_neither_runs_no_call_from_elsewhere() {
+    let can = linux::abi() >= 1 && (linux::userns_works() || linux::abi() >= 4);
+    assert_eq!(net().is_some(), can);
+    assert_eq!(crate::integrations::can_confine(), can);
+    if !can {
+        assert!(Egress::plan(&[], Path::new("/d")).unwrap_err().contains("never run unconfined"));
+    }
+}
+
+/// macOS: Seatbelt holds the probe to its proxy's port, no other program.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_seatbelt_only_the_proxy_is_reached() {
+    assert!(net() == Some(Net::Seatbelt), "sandbox-exec is on every Mac");
+    live_case(Net::Seatbelt, &["api.example.com"]).await;
+    live_case(Net::Seatbelt, &[]).await;
+    live_case_with(Net::Seatbelt, &["api.example.com"], &["cat"]).await;
+}
+
+/// `#17876` m2: macOS's `/usr/bin/python3`, an Xcode shim, run as a call
+/// from elsewhere's program under the real Seatbelt profile: where a
+/// developer folder is there, the tool `xcrun` names runs (and runs no
+/// shell); where none is, it fails closed, never hangs. `/usr/bin/perl` is
+/// said for the record: on current macOS a program of its own, which runs
+/// (Step 3 `#18273`); Java's `/usr/bin` stubs hand over and fail closed.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_seatbelt_the_xcode_python3_shim_runs_its_own_tool_alone() {
+    let shim = Path::new("/usr/bin/python3");
+    if !shim.exists() {
+        eprintln!("no /usr/bin/python3 on this Mac: nothing to try");
+        return;
+    }
+    let dir = scratch("python3-shim");
+    let write = vec![dir.join("run")];
+    std::fs::create_dir_all(&write[0]).unwrap();
+    let path = OsString::from("/usr/bin:/bin");
+    let run = |program: &'static str, code: &'static str| {
+        let exec = exec_allow(Path::new(program), &[], &path, &dir, None, &write);
+        let confine = crate::integrations::Confine { write: write.clone(), read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: None };
+        let flag = if program.ends_with("python3") { "-c" } else { "-e" };
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(program).args([flag, code]);
+        command.env_clear().env("PATH", &path).current_dir(&write[0]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        async move { tokio::time::timeout(Duration::from_secs(60), command.output()).await.expect("never hangs").unwrap() }
+    };
+    let target = macos_xcrun("python3");
+    let exec = exec_allow(shim, &[], &path, &dir, None, &write);
+    let out = run("/usr/bin/python3", "print(6*7)").await;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("python3 shim (xcrun: {target:?}, allowed {exec:?}): {} {stdout} {}", out.status, String::from_utf8_lossy(&out.stderr));
+    match &target {
+        Some(tool) => {
+            assert!(exec.files.contains(tool), "xcrun's tool is allowed: {exec:?}");
+            assert!(out.status.success() && stdout.trim() == "42", "the shim runs its tool: {stdout}");
+            let shell = run("/usr/bin/python3", "import subprocess\ntry:\n    subprocess.run(['/bin/sh', '-c', 'true'], check=True)\n    print('ran')\nexcept Exception as e:\n    print('denied', e)").await;
+            let said = String::from_utf8_lossy(&shell.stdout).into_owned();
+            assert!(said.contains("denied") && !said.contains("ran"), "its tool runs no shell: {said}");
+        }
+        None => assert!(!out.status.success() && stdout.trim() != "42", "no developer folder: refused, never run: {stdout}"),
+    }
+    if Path::new("/usr/bin/perl").exists() {
+        let perl = run("/usr/bin/perl", "print 6*7").await;
+        eprintln!("perl's versioner: {} {:?} {}", perl.status, String::from_utf8_lossy(&perl.stdout), String::from_utf8_lossy(&perl.stderr));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// P1-1: macOS's re-exec shims are allowed what they run in turn, never
+/// `xcrun` itself or another `/usr/bin` program.
+#[cfg(unix)]
+#[test]
+fn a_macos_shims_own_target_is_allowed_and_nothing_else() {
+    let dir = scratch("shims");
+    let bash = dir.join("bash");
+    std::fs::write(&bash, "").unwrap();
+    let select = dir.join("select-sh");
+    std::os::unix::fs::symlink(&bash, &select).unwrap();
+    let xcrun = |tool: &str| match tool {
+        "pill-shim-git" => Some(PathBuf::from("/Library/Developer/CommandLineTools/usr/bin/git")),
+        "pill-shim-loop" => Some(PathBuf::from("/usr/bin/pill-shim-other")),
+        "pill-shim-self" => Some(PathBuf::from("/Library/Developer/CommandLineTools/usr/bin/xcrun")),
+        _ => None,
+    };
+    let files = vec![PathBuf::from("/bin/sh"), PathBuf::from("/usr/bin/pill-shim-git"), PathBuf::from("/usr/bin/pill-shim-loop"), PathBuf::from("/usr/bin/pill-shim-self"), PathBuf::from("/usr/bin/xcrun"), PathBuf::from("/opt/x/bin/pill-shim-git")];
+    let targets = shim_targets(&files, &files, &select, &xcrun);
+    assert_eq!(targets, vec![std::fs::canonicalize(&bash).unwrap(), PathBuf::from("/Library/Developer/CommandLineTools/usr/bin/git")], "sh's shell and the tool, never xcrun, /usr/bin or a non-/usr/bin file's");
+    assert_eq!(shim_targets(&[PathBuf::from("/bin/sh")], &[PathBuf::from("/bin/sh")], &dir.join("missing"), &xcrun), vec![PathBuf::from("/bin/bash")], "bash when the selection cannot be read");
+    assert!(shim_targets(&[PathBuf::from("/usr/bin/env")], &[PathBuf::from("/usr/bin/env")], &select, &xcrun).is_empty(), "no /bin/sh, no shim: nothing more");
+    // `#18273` R1 P2-1: `/bin/sh` among a helper's files (never the
+    // program's own chain) gets no shell; an Xcode shim still gets its tool.
+    let helper_files = vec![PathBuf::from("/usr/bin/env"), PathBuf::from("/bin/sh"), PathBuf::from("/usr/bin/pill-shim-git")];
+    assert_eq!(shim_targets(&[PathBuf::from("/opt/x/bin/tool")], &helper_files, &select, &xcrun), vec![PathBuf::from("/Library/Developer/CommandLineTools/usr/bin/git")]);
+    // A framework's version is a package of its own (Python.app inside it).
+    let installs = Path::new("/srv/pill/integrations/installs");
+    assert_eq!(package_dir(Path::new("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3"), installs), Some(PathBuf::from("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// P2-2: an absolute-form `https://` request (axios's way through an
+/// `http://` proxy) is checked as any other and its TLS made by the proxy
+/// to the pinned address, its SNI the checked host; refused otherwise
+/// before any lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_absolute_https_request_gets_the_proxys_own_tls_to_the_pinned_host() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let hello: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let kept = hello.clone();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+                kept.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        }
+    });
+    let net = test_net(upstream);
+    let egress = proxy(&["api.example.com"], net.clone());
+    let port = egress.port().unwrap();
+    for refused in ["https://evil.example.com/", "https://api.example.com:8443/", "https://127.0.0.1/", "https://[::1]/"] {
+        let (head, _) = ask(port, &format!("GET {refused} HTTP/1.1\r\nHost: api.example.com\r\n\r\n")).await;
+        assert!(matches!(status(&head), 400 | 403), "{refused}: {head}");
+    }
+    let (head, _) = ask(port, "GET https://api.example.com/v1 HTTP/1.1\r\nHost: evil.example.com\r\n\r\n").await;
+    assert_eq!(status(&head), 400, "a Host naming another host: {head}");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was looked up");
+    // The test's upstream speaks no TLS: the proxy's handshake fails (502),
+    // after its ClientHello reached the pinned address naming the host.
+    let (head, _) = ask(port, "GET https://api.example.com/v1/me HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer x\r\n\r\n").await;
+    assert_eq!(status(&head), 502, "{head}");
+    assert_eq!(*net.dialed.lock().unwrap(), vec![SocketAddr::new(PUBLIC, 443)], "the checked, pinned address on 443");
+    let hello = hello.lock().unwrap().clone();
+    assert_eq!(hello.first(), Some(&0x16), "a TLS handshake, never the request in the clear: {hello:?}");
+    assert!(hello.windows(b"api.example.com".len()).any(|w| w == b"api.example.com"), "its SNI the checked host");
+    assert!(!hello.windows(b"Bearer".len()).any(|w| w == b"Bearer"), "the request itself never sent in the clear");
+}
+
+/// `#17089` P2-2: every built-in opted in for other machines, installed as
+/// pill installs it and run as a call from elsewhere through the real proxy
+/// (this machine's own confinement, real names, a dummy credential), each
+/// said in one line: a vendor's 401 or 403 proves its traffic got out the
+/// proxy and its program ran. Reads the hub's
+/// `smoke_plan_for_the_proxied_saas_clis` from `$PILL_SMOKE_PLAN`, installs
+/// under `$PILL_SMOKE_DATA`. Ignored: it is run on purpose, on a machine
+/// with the network.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn smoke_proxied_saas_clis_through_the_real_proxy() {
+    use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunSpec, InstallOrder};
+    let (Ok(plan), Ok(data)) = (std::env::var("PILL_SMOKE_PLAN"), std::env::var("PILL_SMOKE_DATA")) else { return };
+    let plans: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(plan).unwrap()).unwrap();
+    let runner = crate::integrations::Runner { data: PathBuf::from(&data), path: std::env::var_os("PATH").unwrap_or_default(), clipboard: crate::integrations::Clipboard::Unavailable };
+    std::fs::create_dir_all(runner.data.join(crate::integrations::DIR)).unwrap();
+    eprintln!("smoke on {:?}", net());
+    // A file secret's dummy: `$PILL_SMOKE_FILE_SECRET`'s file (a service
+    // account with a key of its own, so its token exchange reaches Google).
+    let file_secret = std::env::var("PILL_SMOKE_FILE_SECRET").ok().and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_else(|| "{\"type\":\"service_account\",\"project_id\":\"pill-smoke\"}".into());
+    // Its head and its tail, one line.
+    let cut = |text: &str| {
+        let text = text.replace('\n', " ");
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= 360 { text } else { format!("{} … {}", chars[..140].iter().collect::<String>(), chars[chars.len() - 220..].iter().collect::<String>()) }
+    };
+    for plan in plans {
+        let id = plan["id"].as_str().unwrap_or("?").to_owned();
+        if let Some(why) = plan.get("error").and_then(|e| e.as_str()) {
+            println!("SMOKE {id} | plan refused: {why}");
+            continue;
+        }
+        let installed = match serde_json::from_value::<InstallOrder>(plan["install"].clone()) {
+            Ok(install) => match tokio::time::timeout(Duration::from_secs(900), runner.answer(IntegrationOp::Install { install })).await {
+                Ok(IntegrationResult::Refused { reason }) => format!("install refused: {}", cut(&reason)),
+                Ok(other) => format!("installed: {}", cut(&format!("{other:?}"))),
+                Err(_) => "install timed out".into(),
+            },
+            Err(_) => "no install".into(),
+        };
+        let run: IntegrationRunSpec = serde_json::from_value(plan["run"].clone()).unwrap();
+        // Dummy values for every secret it reads; a file secret a JSON object.
+        // `$PILL_SMOKE_SECRETS` (`{"VAR": "value"}`): a dummy in the shape a
+        // CLI checks before it asks its vendor (`sbp_<40 hex>`).
+        let shaped: serde_json::Map<String, serde_json::Value> = std::env::var("PILL_SMOKE_SECRETS").ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let kept: serde_json::Map<String, serde_json::Value> = run
+            .secret_envs
+            .iter()
+            .map(|name| (name.clone(), shaped.get(name).cloned().unwrap_or_else(|| serde_json::Value::String(if run.file_secret_envs.contains(name) { file_secret.clone() } else { "pill-smoke-dummy-0123456789abcdef".into() }))))
+            .collect();
+        // `$PILL_SMOKE_FILES` (`{"id": {"path in its profile": "text"}}`): a
+        // signed-in profile's own file, a dummy token in it (GitHub's
+        // `hosts.yml`).
+        let files: serde_json::Map<String, serde_json::Value> = std::env::var("PILL_SMOKE_FILES").ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        if let Some(serde_json::Value::Object(by_path)) = files.get(&id) {
+            let profile = runner.profile_dir(&run.integration_id, &run.profile).unwrap();
+            for (relative, text) in by_path {
+                let to = profile.join(relative);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(&to, text.as_str().unwrap_or_default()).unwrap();
+            }
+        }
+        // Jira's config is the plan's own: its profile's seed file, written
+        // from the dummy sign-in (`#26963`), never one written here.
+        let file = runner.secrets_file(&run.integration_id, &run.profile).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, serde_json::Value::Object(kept).to_string()).unwrap();
+        std::fs::set_permissions(&file, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600)).unwrap();
+        let hosts = run.allowed_hosts.join(",");
+        let argv = run.argv.join(" ");
+        let started = std::time::Instant::now();
+        let said = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 90_000, max_output_bytes: 16 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+            IntegrationResult::Ran(out) => format!("exit {:?} | stdout: {} | stderr: {}", out.exit_code, cut(&out.stdout), cut(&out.stderr)),
+            IntegrationResult::Refused { reason } => format!("refused: {}", cut(&reason)),
+            other => cut(&format!("{other:?}")),
+        };
+        println!("SMOKE {id} | {installed} | hosts {hosts} | `{argv}` | {:.1}s | {said}", started.elapsed().as_secs_f32());
+    }
+}
+
+/// A script's first line macOS holds (its privacy prompt unanswered) is an
+/// error, never taken as a program with no `#!` line: a helper's shell or
+/// launcher check is never skipped for it (fail closed).
+#[test]
+fn a_held_first_line_is_an_error_never_no_script() {
+    let program = std::path::PathBuf::from(format!("/Volumes/Held-{}/bin/helper", std::process::id()));
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let g = gate.clone();
+    // A read of it already held, and given up on.
+    let held = crate::fs_probe::probe_bounded(&program, std::time::Duration::from_millis(10), move || {
+        g.wait();
+    })
+    .unwrap_err();
+    assert!(held.is_held());
+    let path = std::ffi::OsString::from("/usr/bin:/bin");
+    let refused = shebang_parts_within(&program, &path, std::time::Duration::from_secs(5)).unwrap_err();
+    assert!(refused.is_held());
+    gate.wait();
+}
+
+// ------------------------------------------------ Windows' offline tier (W0)
+
+/// Phase 3B: the offline tier opens on a build its live matrix passed on
+/// alone; any other, or one that cannot be read, stays blocked, saying why.
+#[test]
+fn the_offline_tier_opens_on_a_verified_windows_build_alone() {
+    assert!(offline_capability_on(Some(26300)).is_available());
+    let other = offline_capability_on(Some(22000));
+    assert!(other.is_blocked() && other.reason().is_some_and(|why| why.contains("22000") && why.contains("26300")), "{other:?}");
+    assert!(offline_capability_on(None).is_blocked());
+    #[cfg(not(windows))]
+    assert!(offline_capability().is_blocked(), "AppContainer is Windows' alone");
+}
+
+/// A run that names a host is never planned with a proxy of its own on
+/// Windows, whatever the offline tier says: only the install's broker
+/// ([`w1`]) is on the port its filters name. One that names none plans.
+#[test]
+fn on_windows_a_run_that_names_a_host_gets_no_proxy_of_its_own() {
+    let offline = Egress::plan_with(&[], Net::AppContainer).unwrap();
+    assert_eq!((offline.net(), offline.port(), offline.env()), (Net::AppContainer, None, Vec::new()));
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), Net::AppContainer).unwrap_err();
+    assert!(err.contains("never run unconfined"), "{err}");
+    #[cfg(not(windows))]
+    assert!(proxied_capability(Path::new("/d")).is_blocked(), "AppContainer is Windows' alone");
+}
+
+/// W1: where runs share a broker, every request is asked for its run's
+/// credential before anything of it is looked at, a second request on the
+/// same connection included; the credential is this hop's, so it is neither
+/// sent on nor taken for one going out in cleartext.
+#[tokio::test]
+async fn a_shared_brokers_every_request_carries_its_runs_credential() {
+    let (upstream, seen, marker) = http_upstream().await;
+    let net = test_net(upstream);
+    let egress = Egress::plan_with(&hosts(&["api.example.com"]), Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let listener = tokio::net::TcpListener::from_std(egress.listener.lock().unwrap().take().unwrap()).unwrap();
+    let port = egress.port().unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let mut policy = egress.policy();
+    policy.gate = Some(Arc::new(move |given| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        match given {
+            Some("Basic right") => Ok(()),
+            Some("Basic elsewhere") => Err((StatusCode::FORBIDDEN, "no\n")),
+            _ => Err((StatusCode::PROXY_AUTHENTICATION_REQUIRED, "no\n")),
+        }
+    }));
+    let task = tokio::spawn(serve(listener, policy));
+    let get = |auth: &str| format!("GET http://api.example.com/x HTTP/1.1\r\nHost: api.example.com\r\n{PROBE_HEADER}: {marker}\r\n{auth}\r\n");
+
+    for (auth, code) in [("", 407), ("Proxy-Authorization: Basic wrong\r\n", 407), ("Proxy-Authorization: Basic right\r\nProxy-Authorization: Basic right\r\n", 407), ("Proxy-Authorization: Basic elsewhere\r\n", 403)] {
+        let (head, _) = ask(port, &get(auth)).await;
+        assert_eq!(status(&head), code, "{auth:?}: {head}");
+        assert_eq!(head.to_ascii_lowercase().contains("proxy-authenticate: basic"), code == 407, "{head}");
+        // The same for a tunnel, whatever host it names: said before it is looked at.
+        let (head, _) = ask(port, &format!("CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\n{auth}\r\n")).await;
+        assert_eq!(status(&head), code, "{auth:?}: {head}");
+    }
+    assert_eq!((net.lookups.load(Ordering::SeqCst), net.dialed.lock().unwrap().len()), (0, 0), "nothing looked up or dialed for them");
+
+    let right = "Proxy-Authorization: Basic right\r\n";
+    let (head, mut stream) = ask(port, &get(right)).await;
+    assert_eq!(status(&head), 200, "{head}");
+    let sent = seen.lock().unwrap().join("");
+    assert!(sent.starts_with("GET /x ") && !sent.to_ascii_lowercase().contains("proxy-authorization"), "never sent on: {sent}");
+    // The next on the same connection, without it: refused.
+    let mut body = [0u8; 5];
+    stream.read_exact(&mut body).await.unwrap();
+    stream.write_all(get("").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+    assert_eq!(status(&String::from_utf8_lossy(&answer)), 407, "each request is asked");
+    // Past the gate, a run is held to its own hosts as ever.
+    let (head, _) = ask(port, &format!("CONNECT other.example.net:443 HTTP/1.1\r\nHost: other.example.net:443\r\n{right}\r\n")).await;
+    assert_eq!(status(&head), 403, "{head}");
+    // And another credential in cleartext is refused as ever.
+    let (head, _) = ask(port, &get(&format!("{right}Authorization: Bearer x\r\n"))).await;
+    assert_eq!(status(&head), 403, "{head}");
+    assert!(asked.load(Ordering::SeqCst) >= 12);
+    task.abort();
+}
+
+/// `setup-windows-confinement` reads its words strictly: a slip changes
+/// nothing on the machine.
+#[test]
+fn the_windows_setup_command_reads_its_words_strictly() {
+    let parse = |words: &[&str]| w1::parse_cli(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+    let plain = w1::Cli { what: w1::What::Setup, data: None, pool_size: None, port: None };
+    assert_eq!(parse(&[]).unwrap(), plain);
+    assert_eq!(parse(&["--pool-size", "8", "--port=2000", "--data", "/d"]).unwrap(), w1::Cli { data: Some("/d".into()), pool_size: Some(8), port: Some(2000), ..plain.clone() });
+    assert_eq!(parse(&["--status"]).unwrap().what, w1::What::Status);
+    assert_eq!(parse(&["--data", "/d", "--teardown"]).unwrap().what, w1::What::Teardown);
+    for bad in [
+        &["--pool-size", "3"][..], &["--pool-size", "9"], &["--pool-size", "x"], &["--pool-size"], &["--port", "445"], &["--port", "49152"], &["--port", "70000"], &["--data", ""], &["--data="], &["--status", "--teardown"], &["--status=1"],
+        &["--teardown", "--port", "2000"], &["--tear-down"], &["teardown"], &["-h"],
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
+    assert_ne!(w1::ledger_dir(Path::new("/d")), w0::ledger_dir(Path::new("/d")), "a pool run's ledger is never where W0's sweep takes it for another's");
+}
+
+/// Step 5 `n1`: with no `USERPROFILE` to compare with, nothing is granted;
+/// and Windows' own folder never is.
+#[test]
+fn a_w0_grant_needs_to_know_whose_profile_a_path_is_in() {
+    let p = |text: &str| if cfg!(windows) { PathBuf::from(format!("C:{}", text.replace('/', "\\"))) } else { PathBuf::from(text) };
+    let install = p("/Users/u/.pill/node");
+    for unset in [None, Some(String::new())] {
+        let var = |name: &str| if name == "USERPROFILE" { unset.clone() } else { None };
+        for path in ["/Users/u/.pill/node/integrations/runs/r1", "/opt/tool"] {
+            assert!(w0::refused_root(&p(path), &install, &var).is_some_and(|why| why.contains("USERPROFILE")), "{path}");
+        }
+    }
+    let known = |name: &str| match name {
+        "USERPROFILE" => Some(p("/Users/u").to_string_lossy().into_owned()),
+        "SystemRoot" => Some(p("/Windows").to_string_lossy().into_owned()),
+        "ProgramFiles" => Some(p("/Program Files").to_string_lossy().into_owned()),
+        _ => None,
+    };
+    for refused in ["/Windows", "/WINDOWS/System32", "/Windows/System32/cmd.exe", "/Program Files"] {
+        assert!(w0::refused_root(&p(refused), &install, &known).is_some(), "{refused} is refused");
+    }
+    for granted in ["/WindowsTools/x", "/Program Files/nodejs"] {
+        assert_eq!(w0::refused_root(&p(granted), &install, &known), None, "{granted} may be granted");
+    }
+}
+
+/// A grant is never made on a drive's root, the person's profile,
+/// `AppData`, `LocalAppData`, `ProgramData` or pill's data folder, nor on
+/// a folder above one; folders inside them a run owns or reads are.
+#[test]
+fn a_w0_grant_is_never_made_on_a_root_the_person_or_pill_keeps() {
+    let p = |text: &str| if cfg!(windows) { PathBuf::from(format!("C:{}", text.replace('/', "\\"))) } else { PathBuf::from(text) };
+    let s = |text: &str| p(text).to_string_lossy().into_owned();
+    let (profile, roaming, local, data) = (s("/Users/u"), s("/Users/u/AppData/Roaming"), s("/Users/u/AppData/Local"), s("/ProgramData"));
+    let var = move |name: &str| match name {
+        "USERPROFILE" => Some(profile.clone()),
+        "APPDATA" => Some(roaming.clone()),
+        "LOCALAPPDATA" => Some(local.clone()),
+        "ProgramData" => Some(data.clone()),
+        _ => None,
+    };
+    let install = p("/Users/u/.pill/node");
+    for refused in ["/", "/Users", "/Users/u", "/Users/u/", "/users/U/appdata/local", "/Users/u/AppData", "/ProgramData", "/Users/u/.pill", "/Users/u/.pill/node"] {
+        let path = if refused == "/" && cfg!(windows) { PathBuf::from(r"C:\") } else { p(refused) };
+        assert!(w0::refused_root(&path, &install, &var).is_some(), "{refused} is refused");
+    }
+    for granted in ["/Users/u/.pill/node/integrations/runs/r1", "/Users/u/.pill/node/integrations/profiles/gh", "/Users/u/AppData/Local/Programs/tool", "/Program Files/nodejs"] {
+        assert_eq!(w0::refused_root(&p(granted), &install, &var), None, "{granted} may be granted");
+    }
+    assert!(w0::refused_root(Path::new("relative/run"), &install, &var).is_some(), "never a relative path");
+    #[cfg(windows)]
+    assert!(w0::refused_root(Path::new(r"\\?\C:\Users\u"), &install, &var).is_some(), "the verbatim form of a root is refused too");
+}
+
+/// Review 1 P2-1 and m1: no folder directly in the person's profile is
+/// granted (`~/.cargo`, `~/AppData`), only deeper ones; and `..` never
+/// walks a path past the check.
+#[test]
+fn a_w0_grant_is_never_made_directly_in_the_profile_nor_past_it_by_dot_dot() {
+    let p = |text: &str| if cfg!(windows) { PathBuf::from(format!("C:{}", text.replace('/', "\\"))) } else { PathBuf::from(text) };
+    let s = |text: &str| p(text).to_string_lossy().into_owned();
+    let profile = s("/Users/u");
+    let var = move |name: &str| (name == "USERPROFILE").then(|| profile.clone());
+    let install = p("/Users/u/.pill/node");
+    for refused in ["/Users/u/.cargo", "/Users/u/AppData", "/Users/u/scoop", "/USERS/U/.CARGO", "/Users/u/AppData/..", "/Users/u/.cargo/bin/..", "/Users/u/.cargo/./bin/../../x", "/Users/u/.pill/node/integrations/runs/r1/../../.."] {
+        assert!(w0::refused_root(&p(refused), &install, &var).is_some(), "{refused} is refused");
+    }
+    for granted in ["/Users/u/.cargo/bin", "/Users/u/AppData/Local/Temp/pill-w0-x", "/Users/u/.pill/node/integrations/runs/r1", "/Users/u/.cargo/bin/../bin"] {
+        assert_eq!(w0::refused_root(&p(granted), &install, &var), None, "{granted} may be granted");
+    }
+}
+
+/// Review 1 m3: a ledger is written whole or not at all, and one that
+/// cannot be serialized refuses the run before any grant.
+#[test]
+fn a_w0_ledger_is_written_whole_or_not_at_all() {
+    let dir = scratch("w0-ledger");
+    let book = w0::Ledger { profile: "Pill.Run.0123456789abcdef.0a1b2c".into(), paths: vec![PathBuf::from("/d/runs/r1")] };
+    let ledger = w0::write_ledger(&dir, &book).unwrap();
+    assert_eq!(serde_json::from_slice::<w0::Ledger>(&std::fs::read(&ledger).unwrap()).unwrap(), book);
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec![format!("{}.json", book.profile)], "no partial file left beside it");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let unwritable = w0::Ledger { profile: "Pill.Run.0123456789abcdef.0a1b2d".into(), paths: vec![PathBuf::from(std::ffi::OsStr::from_bytes(b"/d/\xff"))] };
+        assert!(w0::write_ledger(&dir, &unwritable).is_err(), "a path JSON cannot hold refuses the run");
+        assert!(!dir.join(format!("{}.json", unwritable.profile)).exists() && !dir.join(format!("{}.json.partial", unwritable.profile)).exists(), "and leaves nothing");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Each path is granted once, at the widest access it is given, and what
+/// a run writes is never made runnable.
+#[test]
+fn w0_grants_widen_a_read_and_never_run_what_a_run_writes() {
+    let (run, profile, tool, shared) = (PathBuf::from("/d/runs/r1"), PathBuf::from("/d/profiles/gh"), PathBuf::from("/opt/tool"), PathBuf::from("/opt/tool/bin/tool.exe"));
+    let confine = crate::integrations::Confine { write: vec![run.clone(), profile.clone()], read: vec![tool.clone(), run.clone()], exec_dirs: vec![tool.clone(), profile.clone()], exec_files: vec![shared.clone()], ..Default::default() };
+    assert_eq!(w0::grants_of(&confine), vec![(run, w0::Grant::ReadWrite), (profile, w0::Grant::ReadWrite), (tool, w0::Grant::ReadExecute), (shared, w0::Grant::ReadExecute)]);
+}
+
+/// Step 3 audit P2-2: one folder spelled two ways is one grant, so a
+/// folder a run writes is never made runnable by another spelling of it.
+#[test]
+fn one_folder_spelled_two_ways_is_one_w0_grant() {
+    let run = PathBuf::from("/d/runs/r1");
+    let confine = crate::integrations::Confine {
+        write: vec![run.clone()],
+        exec_dirs: vec![PathBuf::from("/D/Runs/R1"), PathBuf::from("/d/runs/x/../r1"), PathBuf::from("/opt/tool")],
+        ..Default::default()
+    };
+    assert_eq!(w0::grants_of(&confine), vec![(run, w0::Grant::ReadWrite), (PathBuf::from("/opt/tool"), w0::Grant::ReadExecute)]);
+}
+
+/// Where `text` (a source file) starts a process outside the spawn lock:
+/// each line, from 1. Its tests are left out where they stand (an item
+/// under `#[cfg(test)]` or `#[cfg(all(test, …))]`, to its closing brace),
+/// and what follows them is read on. A start is a `.spawn()` or `.output()`
+/// or a `.status()` on anything not known to be something else
+/// ([`status_starts`]): a response has a `status()` too.
+fn starts_outside_the_lock(text: &str) -> Vec<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        let bare = line.trim_start();
+        if bare.starts_with("#[cfg(test)") || bare.starts_with("#[cfg(all(test,") {
+            let mut item = at + 1;
+            while item < lines.len() && (lines[item].trim_start().starts_with("#[") || lines[item].trim_start().starts_with("//")) {
+                item += 1;
+            }
+            if item < lines.len() && lines[item].trim_end().ends_with('{') {
+                let close = format!("{}}}", " ".repeat(indent(line)));
+                item = (item + 1..lines.len()).find(|&end| lines[end].starts_with(&close)).unwrap_or(lines.len());
+            }
+            at = item + 1;
+            continue;
+        }
+        let statement = || {
+            let mut from = at;
+            while from > 0 && lines[from].trim_start().starts_with('.') {
+                from -= 1;
+            }
+            lines[from..=at].iter().map(|line| line.trim()).collect::<String>()
+        };
+        let starts = !bare.starts_with("//")
+            && (line.contains(".spawn()")
+                || line.contains(".output()")
+                || (line.contains(".status()") && status_starts(&lines[..at], &statement())));
+        let locked = line.contains("with_spawn_lock(") || line.contains("spawn_std(");
+        // On its own line, or in a `with_spawn_lock(|| {` block just above.
+        if starts && !locked && !lines[at.saturating_sub(8)..at].iter().any(|line| line.trim_end().ends_with("with_spawn_lock(|| {")) {
+            found.push(at + 1);
+        }
+        at += 1;
+    }
+    found
+}
+
+/// Whether a `.status()` in `statement` starts a process, as far as the
+/// source tells; `above` is the file before it. What it is called on
+/// decides, never what a command happens to be named: one made there or
+/// bound above from a `Command` is a start, and so is any other name or call
+/// that is not one of the few here with a `status()` of their own. A new one
+/// of those is added here, once looked at.
+fn status_starts(above: &[&str], statement: &str) -> bool {
+    /// Responses, a client of a shim, a process looked at, computer use's.
+    const OTHERS: [&str; 7] = ["response", "answer", "upstream", "client", "process", "cua", "self"];
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    statement.match_indices(".status()").any(|(at, _)| {
+        let before = &statement[..at];
+        if before.contains("Command::new(") {
+            return true;
+        }
+        let name = &before[before.trim_end_matches(word).len()..];
+        if name.is_empty() {
+            // On what a call gave: a response's, where it was waited for.
+            return !before.contains(".await");
+        }
+        // The nearest binding of the name that says what it is.
+        let bound = above.iter().enumerate().rev().find_map(|(from, line)| {
+            let given = [format!("let {name} ="), format!("let mut {name} =")].iter().any(|start| line.contains(start.as_str()));
+            let typed = line.match_indices(&format!("{name}: ")).any(|(at, _)| !line[..at].ends_with(word));
+            if typed && line.contains("Command") {
+                return Some(true);
+            }
+            given.then(|| {
+                let end = (from..above.len()).find(|&end| above[end].trim_end().ends_with(';')).unwrap_or(from);
+                above[from..=end].iter().any(|line| line.contains("Command::new(") || line.contains("ommand("))
+            })
+        });
+        bound == Some(true) || !OTHERS.contains(&name)
+    })
+}
+
+/// Step 3 audit Minor-5: a command's `.status()` is seen whatever the
+/// command is called, a name in [`status_starts`]'s own list included.
+#[test]
+fn the_spawn_scan_sees_status_on_a_command_of_any_name() {
+    let text = [
+        "fn a() {",
+        "    let mut proc = Command::new(\"x\");",
+        "    proc.arg(\"y\");",
+        "    proc.status();",                      // 4
+        "}",
+        "fn b(tool: &mut Command) { tool.status(); }", // 6
+        "fn c() { let it = made_elsewhere(); let s = it.status(); }", // 7
+        "fn d() {",
+        "    let mut process = tokio::process::Command::new(\"x\");",
+        "    let done = process.status().await;",  // 10
+        "}",
+        "fn e() {",
+        "    let mut client =",
+        "        Command::new(\"x\");",
+        "    client",
+        "        .status()",                       // 16, of a name of the list
+        "}",
+        "fn f() { git_command(\"x\").status(); }", // 18
+        "fn g() { self.child.status(); }",         // 19
+        "fn h() { let response = get(url).await; if response.status() != 200 {} }",
+        "fn i() { let s = post(url).send().await.unwrap().status(); }",
+        "fn j() { let b = Response::builder().status(upstream.status()); }",
+        "fn k() { look(&self.status().settings, node.shared.cua.status()); }",
+        "fn l() { with_spawn_lock(|| proc.status()); }",
+        "fn m() { proc.output(); proc2.spawn(); }", // 25
+    ];
+    assert_eq!(starts_outside_the_lock(&text.join("\n")), vec![4, 6, 7, 10, 16, 18, 19, 25]);
+}
+
+/// Step 5 `r1`: the scan below sees a start after a file's tests, and one
+/// by `.status()`; never one inside them, nor a response's status.
+#[test]
+fn the_spawn_scan_reads_past_a_files_tests_and_sees_status() {
+    let text = [
+        "fn a() { command.spawn(); }",             // 1
+        "#[cfg(test)]",
+        "mod tests {",
+        "    fn t() { command.spawn(); }",
+        "}",
+        "fn b() {",
+        "    Command::new(\"x\")",
+        "        .arg(\"y\")",
+        "        .status()",                       // 9
+        "}",
+        "fn c() { let s = response.status(); }",
+        "impl X {",
+        "    #[cfg(all(test, windows))]",
+        "    #[allow(dead_code)]",
+        "    fn only_a_test() {",
+        "        command.output();",
+        "    }",
+        "    #[cfg(test)]",
+        "    test: Option<u8>,",
+        "    fn d() { cmd.status(); }",            // 20
+        "}",
+        "// command.spawn()",
+        "fn e() { with_spawn_lock(|| command.spawn()); }",
+        "#[cfg(any(test, unix))]",
+        "fn f() { command.output(); }",            // 25
+    ];
+    assert_eq!(starts_outside_the_lock(&text.join("\n")), vec![1, 9, 20, 25]);
+}
+
+/// Step 3 audit P2-1: every process the node starts through a std or tokio
+/// `Command` that Windows builds starts under the spawn lock, so it never
+/// inherits a confined run's streams. Read from the sources (skipped where
+/// they are not there, as on a machine given the test program alone): a
+/// start outside tests ([`starts_outside_the_lock`]) names the lock, or its
+/// file is listed here with how many it has and why.
+#[test]
+fn every_process_windows_starts_is_started_under_the_spawn_lock() {
+    const NOT_UNDER_IT: &[(&str, usize, &str)] = &[
+        ("cua/os_permissions/linux.rs", 1, "Linux alone"),
+        ("cua/os_permissions/macos.rs", 2, "macOS alone"),
+        ("harness_install.rs", 1, "a Unix function"),
+        ("harness_models.rs", 2, "the harness's own Command: nothing inherited"),
+        ("integrations/local_permission.rs", 1, "macOS alone"),
+        ("jobs.rs", 1, "a Unix function"),
+        ("main.rs", 1, "a Unix function"),
+        ("process.rs", 1, "the harness's own Command: nothing inherited"),
+        ("systemd_scope.rs", 2, "Linux alone"),
+        ("test_files.rs", 1, "tests alone"),
+        ("update.rs", 1, "a Unix function"),
+        ("vm/linux.rs", 3, "Unix functions"),
+    ];
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    if !src.is_dir() {
+        return;
+    }
+    let mut found: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    let mut dirs = vec![src.clone()];
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") || name.contains("tests/") {
+                continue;
+            }
+            let starts = starts_outside_the_lock(&std::fs::read_to_string(&path).unwrap());
+            if !starts.is_empty() {
+                found.insert(name, starts);
+            }
+        }
+    }
+    let counts: Vec<(&str, usize)> = found.iter().map(|(name, at)| (name.as_str(), at.len())).collect();
+    let listed: Vec<(&str, usize)> = NOT_UNDER_IT.iter().map(|(name, count, _)| (*name, *count)).collect();
+    assert_eq!(counts, listed, "started outside the spawn lock (file: lines): {found:?}");
+}
+
+/// Step 5 `n1`: a place that comes free only as the call's time runs out is
+/// given back unused, and no run gets it; with no time at all, none is even
+/// asked for.
+#[test]
+fn a_place_that_comes_too_late_is_given_back_and_starts_nothing() {
+    use std::cell::{Cell, RefCell};
+    let start = std::time::Instant::now();
+    let until = Some(start + Duration::from_secs(5));
+    // How long the place takes to come, then what is asked, given back, got.
+    let ask = |until, already: u64, takes: u64| {
+        let clock = Cell::new(start + Duration::from_secs(already));
+        let (asked, back) = (Cell::new(0), RefCell::new(Vec::new()));
+        let got = w1::leased_in_time(
+            until,
+            || clock.get(),
+            || {
+                asked.set(asked.get() + 1);
+                clock.set(clock.get() + Duration::from_secs(takes));
+                Ok("slot 2")
+            },
+            |slot| back.borrow_mut().push(slot),
+        );
+        (got, asked.get(), back.into_inner())
+    };
+    assert_eq!(ask(until, 0, 4), (Ok("slot 2"), 1, vec![]), "in time");
+    for takes in [5, 9] {
+        let (got, asked, back) = ask(until, 0, takes);
+        assert!(got.as_ref().is_err_and(|why| why.contains("timed out") && why.contains("nothing was run")), "{got:?}");
+        assert_eq!((asked, back), (1, vec!["slot 2"]), "given back, once");
+    }
+    let (got, asked, back) = ask(until, 5, 0);
+    assert!(got.is_err() && asked == 0 && back.is_empty(), "no time left: not asked for");
+    assert_eq!(ask(None, 100, 100), (Ok("slot 2"), 1, vec![]), "no end to it known");
+    let refused = w1::leased_in_time(until, || start, || Err::<(), _>("all taken".to_owned()), |()| panic!("nothing to give back"));
+    assert_eq!(refused, Err("all taken".to_owned()));
+}
+
+/// Step 3 audit Minor 2a: a path's device and verbatim forms are the path.
+#[test]
+fn a_path_is_compared_without_its_device_or_verbatim_prefix() {
+    let plain = w0::compared(Path::new(r"C:\no-such-folder\Tool"));
+    assert_eq!(plain, r"c:\no-such-folder\tool");
+    for same in [r"\\.\C:\no-such-folder\Tool", r"\\?\C:\no-such-folder\tool", r"c:\NO-SUCH-FOLDER\tool\"] {
+        assert_eq!(w0::compared(Path::new(same)), plain, "{same}");
+    }
+    assert_eq!(w0::compared(Path::new(r"\\?\UNC\no-host\share\x")), r"\\no-host\share\x");
+}
+
+/// Step 3 audit Minor 4a: a ledger that cannot be read this time is an
+/// error (kept), never taken for one that names nothing (removed).
+#[test]
+fn a_w0_ledger_that_cannot_be_read_is_not_one_that_names_nothing() {
+    let dir = scratch("w0-read-ledger");
+    let ours = |name: &str| name.starts_with("Pill.Run.0123456789abcdef.");
+    let book = w0::Ledger { profile: "Pill.Run.0123456789abcdef.0a1b2c".into(), paths: vec![PathBuf::from("/d/runs/r1")] };
+    let ledger = w0::write_ledger(&dir, &book).unwrap();
+    assert_eq!(w0::read_ledger(&ledger, &ours).unwrap(), Some(book));
+    assert_eq!(w0::read_ledger(&ledger, &|_| false).unwrap(), None, "another install's names nothing to touch");
+    std::fs::write(dir.join("broken.json"), b"{").unwrap();
+    assert_eq!(w0::read_ledger(&dir.join("broken.json"), &ours).unwrap(), None, "no JSON names nothing");
+    std::fs::create_dir(dir.join("unreadable.json")).unwrap();
+    assert!(w0::read_ledger(&dir.join("unreadable.json"), &ours).is_err(), "one that cannot be read is an error");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Held open by another, sharing nothing: a sharing violation.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&ledger).unwrap();
+        assert!(w0::read_ledger(&ledger, &ours).is_err(), "one another program holds is an error");
+        drop(held);
+        assert!(w0::read_ledger(&ledger, &ours).unwrap().is_some());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A confined program's environment: the run's own, its `USERPROFILE` and
+/// `APPDATA` the run's home (never the person's), what Windows needs to
+/// start a program where the run gives none, and the node's `LOCALAPPDATA`
+/// for Windows to find the container's own folder by, whatever the run gives.
+#[test]
+fn a_w0_environment_is_the_runs_own_with_what_windows_needs() {
+    let env: std::collections::BTreeMap<String, String> = [("HOME".to_owned(), "/d/profiles/gh/home".to_owned()), ("PATH".to_owned(), "/opt/tool".to_owned()), ("ComSpec".to_owned(), "mine".to_owned())].into();
+    let var = |name: &str| ["SystemRoot", "ComSpec", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].contains(&name).then(|| format!("node's {name}"));
+    let got: std::collections::BTreeMap<String, String> = w0::launch_env(&env, Path::new("/d/runs/r1"), &var).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.into_string().unwrap())).collect();
+    for name in ["USERPROFILE", "APPDATA"] {
+        assert_eq!(got.get(name).map(String::as_str), Some("/d/profiles/gh/home"), "{name}: the run's home, never the person's");
+    }
+    assert_eq!(got.get("LOCALAPPDATA").map(String::as_str), Some("node's LOCALAPPDATA"));
+    let given = w0::launch_env(&[("LocalAppData".to_owned(), "/d/elsewhere".to_owned())].into(), Path::new("/d/runs/r1"), &var);
+    assert_eq!(given.iter().filter(|(name, _)| name.eq_ignore_ascii_case("LOCALAPPDATA")).map(|(_, value)| value.to_str().unwrap()).collect::<Vec<_>>(), ["node's LOCALAPPDATA"], "once, and the node's");
+    let unknown = w0::launch_env(&[("HOME".to_owned(), "/d/home".to_owned()), ("LOCALAPPDATA".to_owned(), "/d/elsewhere".to_owned())].into(), Path::new("/d/runs/r1"), &|_: &str| None);
+    assert!(!unknown.iter().any(|(name, _)| name.eq_ignore_ascii_case("LOCALAPPDATA")), "not known: left out, never the run's home");
+    assert_eq!(got.get("SystemRoot").map(String::as_str), Some("node's SystemRoot"));
+    assert_eq!(got.get("ComSpec").map(String::as_str), Some("mine"), "the run's own kept");
+    assert_eq!(got.get("PATH").map(String::as_str), Some("/opt/tool"));
+    let bare = w0::launch_env(&std::collections::BTreeMap::new(), Path::new("/d/runs/r1"), &|_: &str| None);
+    assert!(bare.iter().any(|(name, value)| name == "USERPROFILE" && value == "/d/runs/r1"), "no home: the run's folder");
+}
+
+/// Only an absolute `.exe` or `.com` starts in a container: never a batch
+/// file, a script or a bare name.
+#[test]
+fn a_w0_program_is_an_absolute_exe() {
+    let abs = |name: &str| if cfg!(windows) { PathBuf::from(format!(r"C:\tools\{name}")) } else { PathBuf::from(format!("/tools/{name}")) };
+    assert!(w0::program_ok(&abs("tool.exe")).is_ok() && w0::program_ok(&abs("TOOL.COM")).is_ok());
+    for refused in ["tool.cmd", "tool.bat", "tool.ps1", "tool", "cli.js"] {
+        assert!(w0::program_ok(&abs(refused)).is_err(), "{refused}");
+    }
+    assert!(w0::program_ok(Path::new("tool.exe")).is_err(), "never relative");
+}
+
+/// A ledger reads back as written.
+#[test]
+fn a_w0_ledger_reads_back() {
+    let book = w0::Ledger { profile: "Pill.Run.0123456789abcdef.0a1b2c".into(), paths: vec![PathBuf::from("/d/runs/r1")] };
+    assert_eq!(serde_json::from_slice::<w0::Ledger>(&serde_json::to_vec(&book).unwrap()).unwrap(), book);
+    assert!(w0::ledger_dir(Path::new("/d")).ends_with(Path::new("integrations").join(w0::LEDGERS)));
+}
+
+/// N12 (owner's sign-off): Pill never places a DPAPI-sealed file inside a
+/// run's folders. No part of a run's preparation or its offline tier seals
+/// anything with DPAPI.
+#[test]
+fn nothing_in_a_runs_preparation_seals_with_dpapi() {
+    let sources = [("integrations.rs", include_str!("../integrations.rs")), ("integration_egress.rs", include_str!("../integration_egress.rs")), ("integration_egress/w0.rs", include_str!("w0.rs")), ("integration_egress/w1.rs", include_str!("w1.rs"))];
+    for (file, text) in sources {
+        for name in ["CryptProtectData", "ProtectData", "NCryptProtectSecret"] {
+            assert!(!text.contains(name), "{file} names {name}: a run's folders never hold a DPAPI-sealed file");
+        }
+    }
+}
+
+/// PowerShell for a confined run to shut this user out of a folder with (what
+/// `cmd` was given for it, `mkdir` and `icacls`, came to "access denied" in a
+/// container, live on build 26300): `Make <folder>` makes one that is not
+/// empty, whose list lets everyone and every container in (its own from the
+/// first, as a run may give what it makes anywhere it writes); `List <folder>
+/// <SDDL>` then gives it another. No `"` in it: it is one argument.
+#[cfg(windows)]
+const SHUT: &str = concat!(
+    "$ErrorActionPreference = 'Stop'; $t = $env:TEMP; ",
+    "function Rule($sddl) { $s = New-Object Security.AccessControl.DirectorySecurity; $s.SetSecurityDescriptorSddlForm($sddl, 'Access'); $s }; ",
+    "function List($at, $sddl) { [IO.Directory]::SetAccessControl($at, (Rule $sddl)) }; ",
+    r"function Make($at) { [void][IO.Directory]::CreateDirectory($at, (Rule 'D:P(A;OICI;FA;;;WD)(A;OICI;FA;;;AC)')); [void][IO.Directory]::CreateDirectory($at + '\in'); [IO.File]::WriteAllText($at + '\in\f.txt', 'x') }; ",
+);
+/// The list that takes a folder's owner his right to change it.
+#[cfg(windows)]
+const OWNER_DENIED: &str = "D:P(D;;FA;;;S-1-3-4)";
+
+/// The arguments that have PowerShell run [`SHUT`], then `script`.
+#[cfg(windows)]
+fn shutting(script: &str) -> Vec<String> {
+    ["-NoProfile", "-NonInteractive", "-Command"].map(str::to_owned).into_iter().chain([format!("{SHUT}{script}")]).collect()
+}
+
+/// Live on Windows (Phase 3B W0, `172.28.0.218` as a standard user):
+/// `cargo test -p pill-node --lib integration_egress::tests::live_w0 -- --ignored --test-threads=1`.
+#[cfg(windows)]
+mod live_w0 {
+    use super::*;
+    use pill_platform::appcontainer;
+
+    /// A scratch install: `<temp>/pill-w0-live-<nonce>/data`, its run
+    /// folder under it, canonical.
+    fn install() -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("pill-w0-live-{}", uuid::Uuid::new_v4().simple()));
+        let run = root.join("data").join("integrations").join("runs").join("r1");
+        std::fs::create_dir_all(&run).unwrap();
+        (root.join("data"), run)
+    }
+
+    fn system32(name: &str) -> PathBuf {
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join(name)
+    }
+
+    fn powershell() -> PathBuf {
+        system32(r"WindowsPowerShell\v1.0\powershell.exe")
+    }
+
+    /// What `program args` says, confined offline in `run`, and its exit code.
+    fn confined(install: &Path, run: &Path, program: &Path, args: &[&str]) -> (Option<u32>, String, String, String) {
+        use std::io::Read;
+        let confine = crate::integrations::Confine { write: vec![run.to_path_buf()], exec_files: vec![program.to_path_buf()], install: install.to_path_buf(), ..Default::default() };
+        let w0::Started { run: started, stdin, mut stdout, mut stderr } = w0::start(install, &confine, program, &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &Default::default(), run, false, None).expect("starts confined");
+        assert!(stdin.is_none());
+        let profile = started.profile().to_owned();
+        let out = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            text
+        });
+        let err = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let code = started.wait(Some(Duration::from_secs(60))).unwrap();
+        drop(started);
+        (code, out.join().unwrap(), err.join().unwrap(), profile)
+    }
+
+    /// Every trace of a run gone: its profile, its ledger, its grant on its folder.
+    fn left_nothing(install: &Path, run: &Path, profile: &str) {
+        let prefix = appcontainer::install_profile_prefix(install);
+        assert!(appcontainer::profiles(&prefix).unwrap().is_empty(), "no profile left: {:?}", appcontainer::profiles(&prefix));
+        let ledgers: Vec<_> = std::fs::read_dir(w0::ledger_dir(install)).map(|entries| entries.flatten().collect()).unwrap_or_default();
+        assert!(ledgers.is_empty(), "no ledger left");
+        let sid = appcontainer::Profile::derive(profile).unwrap().sid().to_string();
+        let acl = std::process::Command::new(system32("icacls.exe")).arg(run).output().unwrap();
+        let acl = String::from_utf8_lossy(&acl.stdout);
+        assert!(!acl.contains(&sid), "no grant left on the run's folder for {sid}:\n{acl}");
+        println!("live: {profile}: profile, ledger and grant all gone");
+    }
+
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_capability_is_offline_alone() {
+        let offline = offline_capability();
+        println!("live: offline tier {offline:?}; can_confine {}", crate::integrations::can_confine());
+        assert!(offline.is_available(), "the offline tier opens on this build");
+        assert_eq!(net(), Some(Net::AppContainer));
+        // No setup for this folder: the proxied tier is refused, saying so,
+        // while the offline one plans on.
+        let nowhere = Path::new(r"C:\nowhere");
+        let proxied = proxied_capability(nowhere);
+        println!("live: proxied tier {proxied:?}");
+        assert!(matches!(proxied, pill_platform::PlatformCapability::RequiresAdministratorSetup { .. }), "{proxied:?}");
+        let err = Egress::plan(&hosts(&["api.github.com"]), nowhere).unwrap_err();
+        assert!(err.contains("RequiresAdministratorSetup") && err.contains("never run unconfined"), "{err}");
+        assert_eq!(Egress::plan(&[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
+        let network = appcontainer::Profile::derive(&appcontainer::network_profile_name(nowhere)).unwrap();
+        assert!(!appcontainer::proxied_capability(network.sid()).is_available(), "an exemption alone holds no run");
+    }
+
+    /// Step 5 `n3`: a root named by its 8.3 short name is that root.
+    #[test]
+    #[ignore = "live: Windows, a profile whose name has a short form"]
+    fn live_w0_a_short_name_is_the_folder_it_names() {
+        use std::os::windows::process::CommandExt;
+        let short = |path: &Path| {
+            let out = std::process::Command::new(system32("cmd.exe")).raw_arg(format!("/d /c for %I in (\"{}\") do @echo %~sI", path.display())).output().unwrap();
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        };
+        let profile = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+        let (install, run) = install();
+        let var = |name: &str| std::env::var(name).ok();
+        let named = short(&profile);
+        println!("live: {} is {}", profile.display(), named.display());
+        assert!(named.to_string_lossy().contains('~'), "this profile has a short name to try: {}", named.display());
+        for root in [named.clone(), named.join("AppData"), short(&install), PathBuf::from(format!(r"\\?\{}", named.display()))] {
+            let refused = w0::refused_root(&root, &install, &var);
+            println!("live: {} -> {refused:?}", root.display());
+            assert!(refused.is_some(), "{} is refused", root.display());
+        }
+        assert_eq!(w0::refused_root(&short(&run), &install, &var), None, "a run's own folder is granted by either name");
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_run_writes_its_folder_and_nothing_else() {
+        let (install, run) = install();
+        let canary_dir = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+        let canary = canary_dir.join(format!("pill-w0-canary-{}.txt", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&canary, "W0-CANARY-SECRET").unwrap();
+        // Unquoted: Rust escapes a quote in an argument as `\"`, which
+        // `cmd.exe` does not read back (a profile path has no space).
+        assert!(!canary_dir.to_string_lossy().contains(' '), "a profile path without spaces");
+        let script = format!("echo w0-ok> out.txt& echo temp-ok> %TEMP%\\t.txt& type %TEMP%\\t.txt& echo at %LOCALAPPDATA%& type {}& echo leak> {}\\pill-w0-leak.txt", canary.display(), canary_dir.display());
+        let (code, out, err, profile) = confined(&install, &run, &system32("cmd.exe"), &["/d", "/c", &script]);
+        println!("live: cmd exit {code:?}; out {out:?}; err {err:?}");
+        assert_eq!(std::fs::read_to_string(run.join("out.txt")).unwrap().trim(), "w0-ok", "its own folder written");
+        assert_eq!(err.matches("Access is denied").count(), 2, "both tries at the person's profile were made and refused: {err:?}");
+        assert!(!out.contains("W0-CANARY-SECRET"), "the person's profile is never read");
+        assert!(out.contains("temp-ok"), "it has a TEMP to write in: {out:?}");
+        let own = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Packages").join(&profile);
+        assert!(out.to_ascii_lowercase().contains(&format!("at {}", own.join("AC").display()).to_ascii_lowercase()), "its container's own: {out:?}");
+        assert!(!own.exists(), "gone with its profile");
+        assert!(!canary_dir.join("pill-w0-leak.txt").exists(), "the person's profile is never written");
+        let _ = std::fs::remove_file(&canary);
+        left_nothing(&install, &run, &profile);
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_run_reaches_no_network_loopback_included() {
+        let (install, run) = install();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for target in ["https://1.1.1.1/".to_owned(), format!("http://127.0.0.1:{port}/")] {
+            let (code, out, err, profile) = confined(&install, &run, &system32("curl.exe"), &["-sS", "-m", "6", "-o", "NUL", "-w", "%{http_code}", &target]);
+            println!("live: curl {target}: exit {code:?}; out {out:?}; err {err:?}");
+            assert_ne!(code, Some(0), "{target} is never reached");
+            assert!(!out.starts_with('2') && !out.starts_with('3'), "{target} answered: {out}");
+            left_nothing(&install, &run, &profile);
+        }
+        assert!(listener.accept().is_err(), "nothing reached the loopback listener");
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_reconcile_puts_right_what_a_crash_left() {
+        let (install, run) = install();
+        let name = format!("{}{}", appcontainer::install_profile_prefix(&install), "crashedrun0001");
+        let profile = appcontainer::Profile::ensure(&name, "Pill test", "a crashed run").unwrap();
+        appcontainer::grant(&run, profile.sid(), appcontainer::Access::ReadWrite).unwrap();
+        std::fs::create_dir_all(w0::ledger_dir(&install)).unwrap();
+        std::fs::write(w0::ledger_dir(&install).join(format!("{name}.json")), serde_json::to_vec(&w0::Ledger { profile: name.clone(), paths: vec![run.clone()] }).unwrap()).unwrap();
+        // And a profile a crash left before its ledger was written.
+        let bare = format!("{}{}", appcontainer::install_profile_prefix(&install), "crashedrun0002");
+        appcontainer::Profile::ensure(&bare, "Pill test", "a crashed run").unwrap();
+        let (done, failed) = w0::reconcile(&install);
+        println!("live: reconcile put right {done:?}, left {failed:?}");
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(done.iter().any(|d| d.eq_ignore_ascii_case(&name)) && done.iter().any(|d| d.eq_ignore_ascii_case(&bare)), "{done:?}");
+        left_nothing(&install, &run, &name);
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+
+    /// Step 5 `r1`: what a run shuts the node's user out of goes with it.
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_a_folder_a_run_shuts_goes_with_it() {
+        let (install, run) = install();
+        // Then it waits, so what it did is looked at before anything is torn
+        // down.
+        let script = r"$a = $env:LOCALAPPDATA; Make ($a + '\shut'); List ($a + '\shut\in') 'D:(D;OICI;FA;;;WD)'; List ($a + '\shut') 'D:P'; [IO.File]::WriteAllText($a + '\done.txt', 'x'); Start-Sleep 60";
+        let program = powershell();
+        let confine = crate::integrations::Confine { write: vec![run.clone()], exec_files: vec![program.clone()], install: install.clone(), ..Default::default() };
+        let started = w0::start(&install, &confine, &program, &shutting(script), &Default::default(), &run, false, None).expect("starts confined");
+        let profile = started.run.profile().to_owned();
+        let own = appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Packages").join(&profile);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !own.join("AC").join("done.txt").exists() {
+            assert!(std::time::Instant::now() < until, "it shut its folder in time");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let refused = std::fs::read_dir(own.join("AC").join("shut")).map(drop).expect_err("the run shut this user out");
+        println!("live: {profile}: its folder, to this user: {refused}");
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        drop(started);
+        assert!(std::fs::symlink_metadata(&own).is_err(), "gone with its profile");
+        left_nothing(&install, &run, &profile);
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+
+    /// Review 1 L-1: a folder a run shuts in its **working** folder does not
+    /// keep that folder, nor the grant on it, nor the next run from it. One
+    /// whose owner it took the rights from is moved aside.
+    #[test]
+    #[ignore = "live: Windows, a verified build; leaves one folder in TEMP for an administrator"]
+    fn live_w0_b_a_folder_a_run_shuts_where_it_works_goes_too() {
+        for (kind, list) in [("shut", "D:P"), ("denied", "D:(D;OICI;FA;;;WD)"), ("owner", OWNER_DENIED)] {
+            let (install, run) = install();
+            // Named in full: PowerShell knows no current folder in a container.
+            let args = shutting(&format!(r"Make '{0}\shut'; List '{0}\shut' '{list}'", run.display()));
+            let (code, out, err, profile) = confined(&install, &run, &powershell(), &args.iter().map(String::as_str).collect::<Vec<_>>());
+            println!("live: {kind}: exit {code:?}; out {out:?}; err {err:?}");
+            let refused = std::fs::read_dir(run.join("shut")).map(drop).expect_err("the run shut this user out");
+            assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied, "{refused}");
+            left_nothing(&install, &run, &profile);
+            // The next run given the same folder, as a profile's is.
+            let (code, out, err, profile) = confined(&install, &run, &system32("cmd.exe"), &["/d", "/c", "echo next> next.txt"]);
+            assert_eq!(code, Some(0), "{out:?} {err:?}");
+            assert!(run.join("next.txt").exists());
+            left_nothing(&install, &run, &profile);
+            assert!(std::fs::remove_dir_all(&run).is_err(), "a plain walk stops there");
+            assert_eq!(crate::integrations::sweep_orphaned_runs(&install), 1, "as a node's start does");
+            assert!(std::fs::symlink_metadata(&run).is_err(), "gone");
+            let aside: Vec<PathBuf> = std::fs::read_dir(install.join("integrations").join("left-behind")).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
+            assert_eq!(aside.len(), usize::from(kind == "owner"), "{aside:?}");
+            if let Some(aside) = aside.first() {
+                println!("live: LEFT for an administrator to delete: {}", aside.display());
+            }
+            let _ = std::fs::remove_dir_all(install.parent().unwrap());
+        }
+    }
+
+    /// Review 2 Minor-4: a folder a run shuts in its **profile's** folder, which
+    /// stays from run to run, does not keep the profile from being removed.
+    #[test]
+    #[ignore = "live: Windows, a verified build; leaves one folder in TEMP for an administrator"]
+    fn live_w0_c_a_profile_a_run_shut_a_folder_in_is_removed() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
+        for (kind, list) in [("shut", "D:P"), ("owner", OWNER_DENIED)] {
+            let (install, _) = install();
+            let root = install.join("integrations");
+            let profile = root.join("profiles").join("example").join("work");
+            std::fs::create_dir_all(&profile).unwrap();
+            let args = shutting(&format!(r"Make '{0}\shut'; List '{0}\shut' '{list}'", profile.display()));
+            let (code, out, err, name) = confined(&install, &profile, &powershell(), &args.iter().map(String::as_str).collect::<Vec<_>>());
+            println!("live: {kind}: exit {code:?}; out {out:?}; err {err:?}");
+            left_nothing(&install, &profile, &name);
+            assert_eq!(std::fs::remove_dir_all(&profile).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "a plain walk stops there");
+            let runner = crate::integrations::Runner { data: install.clone(), path: Default::default(), clipboard: crate::integrations::Clipboard::Unavailable };
+            let wiped = tokio::runtime::Runtime::new().unwrap().block_on(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }));
+            match (&wiped, kind) {
+                (IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }, "shut") => {}
+                // Part of it is kept: said, and where.
+                (IntegrationResult::Refused { reason }, "owner") if reason.contains("left-behind") => println!("live: {reason}"),
+                _ => panic!("{kind}: {wiped:?}"),
+            }
+            assert!(std::fs::symlink_metadata(&profile).is_err(), "gone");
+            let aside = std::fs::read_dir(root.join("left-behind")).map(|entries| entries.count()).unwrap_or(0);
+            assert_eq!(aside, usize::from(kind == "owner"));
+            if aside > 0 {
+                println!("live: LEFT for an administrator to delete: {}", root.join("left-behind").display());
+            }
+            let _ = std::fs::remove_dir_all(install.parent().unwrap());
+        }
+    }
+
+    /// Step 5 `r2`: profiles that cannot be deleted hold up no other's, keep
+    /// their ledgers, and cost a start no more waiting than one does.
+    #[test]
+    #[ignore = "live: Windows, a verified build"]
+    fn live_w0_stuck_profiles_hold_up_no_other() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (install, run) = install();
+        let prefix = appcontainer::install_profile_prefix(&install);
+        let ledger = |name: &str| w0::ledger_dir(&install).join(format!("{name}.json"));
+        let packages = appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Packages");
+        let mut held = Vec::new();
+        // The stuck ones first, as a sweep takes them in order.
+        let names: Vec<String> = (0..8).map(|n| format!("{prefix}crashedrun{n:04}")).collect();
+        for (n, name) in names.iter().enumerate() {
+            appcontainer::Profile::ensure(name, "Pill test", "a crashed run").unwrap();
+            w0::write_ledger(&w0::ledger_dir(&install), &w0::Ledger { profile: name.clone(), paths: vec![run.clone()] }).unwrap();
+            if n < 6 {
+                let file = packages.join(name).join("AC").join("held.txt");
+                std::fs::write(&file, "x").unwrap();
+                held.push(std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&file).unwrap());
+            }
+        }
+        // And one a crash left before its ledger was written.
+        let bare = format!("{prefix}crashedrun9999");
+        appcontainer::Profile::ensure(&bare, "Pill test", "a crashed run").unwrap();
+        let before = std::time::Instant::now();
+        let (done, failed) = w0::reconcile(&install);
+        let took = before.elapsed();
+        println!("live: in {took:?} put right {done:?}, left {failed:?}");
+        let has = |list: &[String], name: &str| list.iter().any(|one| one.eq_ignore_ascii_case(name));
+        assert!(done.len() == 3 && has(&done, &names[6]) && has(&done, &names[7]) && has(&done, &bare), "{done:?}");
+        assert_eq!(failed.len(), 6, "each said once: {failed:?}");
+        for (n, name) in names.iter().enumerate() {
+            assert_eq!(ledger(name).exists(), n < 6, "{name}: its ledger stays while anything of it does");
+        }
+        // Six of them alone would wait six times as long.
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        drop(held);
+        let (done, failed) = w0::reconcile(&install);
+        assert!(failed.is_empty() && done.len() == 6, "{done:?} {failed:?}");
+        left_nothing(&install, &run, &names[0]);
+        let _ = std::fs::remove_dir_all(install.parent().unwrap());
+    }
+}
+
+/// Live on Windows (Phase 3B W1, `172.28.0.218` as a standard user), once an
+/// administrator has set up the data folder `PILL_W1_DATA` names
+/// (`pill-node setup-windows-confinement --data <folder>`):
+/// `cargo test -p pill-node --lib integration_egress::tests::live_w1 -- --ignored --test-threads=1`.
+/// Reaches `example.com`.
+#[cfg(windows)]
+mod live_w1 {
+    use super::*;
+    use pill_platform::appcontainer::{self, Access, Job, JobLimits, Launch, Stdio, pool};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io::Read;
+
+    fn data() -> PathBuf {
+        PathBuf::from(std::env::var("PILL_W1_DATA").expect("PILL_W1_DATA names the data folder that was set up"))
+    }
+
+    fn system32(name: &str) -> PathBuf {
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join(name)
+    }
+
+    fn run_folder() -> PathBuf {
+        let run = data().join("integrations").join("runs").join(format!("w1-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&run).unwrap();
+        run
+    }
+
+    struct Live {
+        started: w0::Started,
+        folder: PathBuf,
+        // Its proxy stops with it.
+        _egress: Egress,
+    }
+
+    /// `program args` started in the proxied tier for `allowed`, its proxy
+    /// variables as a real run's but for `env`.
+    fn start(allowed: &[&str], program: &Path, args: &[&str], env: &[(&str, String)]) -> Result<Live, String> {
+        let egress = Egress::plan(&hosts(allowed), &data())?;
+        let folder = run_folder();
+        let mut vars: BTreeMap<String, String> = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        for (name, value) in env {
+            vars.retain(|have, _| !have.eq_ignore_ascii_case(name));
+            vars.insert((*name).to_owned(), value.clone());
+        }
+        let confine = crate::integrations::Confine { write: vec![folder.clone()], exec_files: vec![program.to_path_buf()], install: data(), ..Default::default() };
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let started = w0::start(&data(), &confine, program, &args, &vars, &folder, false, Some(egress.ticket().expect("a run that names hosts has one")))?;
+        Ok(Live { started, folder, _egress: egress })
+    }
+
+    /// Its exit code and what it said, once it has ended and is torn down.
+    fn finish(live: Live) -> (Option<u32>, String, String) {
+        let Live { started: w0::Started { run, mut stdout, mut stderr, .. }, folder, _egress } = live;
+        let read = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = stderr.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        let code = run.wait(Some(Duration::from_secs(60))).unwrap();
+        run.kill();
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let err = read.join().unwrap();
+        drop(run);
+        let _ = std::fs::remove_dir_all(folder);
+        (code, String::from_utf8_lossy(&out).into_owned(), err)
+    }
+
+    fn curl(allowed: &[&str], args: &[&str], env: &[(&str, String)]) -> (Option<u32>, String, String) {
+        let mut all = vec!["-sS", "-m", "15", "--ssl-no-revoke", "-o", "NUL", "-w", "%{http_code}"];
+        all.extend(args);
+        let said = finish(start(allowed, &system32("curl.exe"), &all, env).expect("starts confined"));
+        println!("live: curl {args:?}: exit {:?}; out {:?}; err {:?}", said.0, said.1, said.2.trim());
+        said
+    }
+
+    /// `curl` never connected: 6 (no address), 7 (not connected), 28 (timed
+    /// out). Any other end means it got somewhere.
+    fn never_connected(said: &(Option<u32>, String, String), what: &str) {
+        assert!(matches!(said.0, Some(6 | 7 | 28)) && said.1.starts_with("000"), "{what} was reached: {said:?}");
+    }
+
+    const LONG: [&str; 3] = ["/d", "/c", "for /l %i in (0,0,1) do @rem"];
+
+    /// The container's own folder of the slot `name`, for this user.
+    fn own(name: &str) -> PathBuf {
+        appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Packages").join(name)
+    }
+
+    /// First, while this process has no broker yet: the port in another
+    /// program's hands stops every run that names a host, on that port and
+    /// any other, and the next run after it is free again starts.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_0_a_port_another_program_holds_stops_every_run() {
+        let port = pool::ready(&data()).unwrap().port;
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is free before");
+        for _ in 0..2 {
+            let err = Egress::plan(&hosts(&["example.com"]), &data()).unwrap_err();
+            println!("live: with the port held: {err}");
+            assert!(err.contains("could not listen") && err.contains(&port.to_string()), "{err}");
+        }
+        assert!(Egress::plan(&[], &data()).is_ok(), "a run that names no host needs no broker");
+        drop(held);
+        let egress = Egress::plan(&hosts(&["example.com"]), &data()).expect("free again");
+        assert_eq!(egress.port(), Some(port));
+        std::net::TcpListener::bind(("127.0.0.1", port)).expect_err("and now no other program's");
+    }
+
+    /// No test of its own: the node [`alone_a_killed_nodes_run_is_put_right`]
+    /// kills, told by `PILL_W1_CRASH`. Starts a run, says who it is, waits.
+    #[test]
+    #[ignore = "what a live test runs and kills"]
+    fn a_node_to_be_killed() {
+        if std::env::var_os("PILL_W1_CRASH").is_none() {
+            return;
+        }
+        let live = start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", r"echo left> %TEMP%\left.txt& for /l %i in (0,0,1) do @rem"], &[]).unwrap();
+        println!("\nRUN {} {} {}", live.started.run.profile(), live.started.run.pid(), live.folder.display());
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_1_setup_is_whole_and_needs_an_administrator_to_change() {
+        let status = pool::status(&data());
+        println!("live: {}", status.text());
+        status.ready.expect("set up whole, as a standard user reads it");
+        assert!(proxied_capability(&data()).is_available());
+        assert!(!pool::elevated().unwrap(), "these run as a standard user");
+        for refused in [pool::setup(&data(), None, None, &mut Vec::new()).map(drop), pool::teardown(&data(), &mut Vec::new())] {
+            let err = refused.unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(err.to_string().contains("RequiresAdministratorSetup"), "{err}");
+        }
+        assert!(pool::ready(&data()).is_ok(), "nothing changed");
+        // Review 2 Minor-1: a folder that is not there may be the one that
+        // setup was made for, by another name. Not said to be taken down.
+        let gone = data().with_file_name(format!("gone-{}", uuid::Uuid::new_v4().simple()));
+        let err = pool::teardown(&gone, &mut Vec::new()).unwrap_err();
+        println!("live: a folder that is not there: {err}");
+        assert!(err.to_string().contains(&status.hash) && err.to_string().contains("other setups"), "{err}");
+        let args = ["--teardown".to_owned(), "--data".to_owned(), gone.display().to_string()];
+        assert_eq!(w1::cli(&args), 1);
+        let hash = status.hash;
+        let manifest = PathBuf::from(std::env::var("ProgramData").unwrap()).join("Pill").join("confinement").join(format!("{hash}.json"));
+        std::fs::OpenOptions::new().append(true).open(&manifest).map(drop).expect_err("a standard user cannot write the manifest");
+        std::fs::remove_file(&manifest).expect_err("nor delete it");
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_2_its_own_hosts_through_the_broker_and_no_other() {
+        for url in ["https://example.com/", "http://example.com/"] {
+            let said = curl(&["example.com"], &[url], &[]);
+            assert_eq!((said.0, said.1.as_str()), (Some(0), "200"), "{url}: {}", said.2);
+        }
+        let said = curl(&["example.com"], &["https://www.wikipedia.org/"], &[]);
+        assert!(said.0 != Some(0) && said.2.contains("403"), "a host it does not name: {said:?}");
+        let said = curl(&["example.com"], &["https://1.1.1.1/"], &[]);
+        assert!(said.0 != Some(0) && said.2.contains("403"), "an address: {said:?}");
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_3_no_other_credential_nor_process_uses_the_broker() {
+        use std::io::Write;
+        let port = pool::ready(&data()).unwrap().port;
+        for (what, proxy) in [("none", format!("http://127.0.0.1:{port}")), ("wrong", format!("http://run:{}@127.0.0.1:{port}", "0".repeat(64)))] {
+            let said = curl(&["example.com"], &["https://example.com/"], &[("HTTPS_PROXY", proxy)]);
+            assert!(said.0 != Some(0) && said.2.contains("407"), "{what}: {said:?}");
+        }
+        // Another run's credential, from a process of this run.
+        let other = start(&["example.com"], &system32("cmd.exe"), &LONG, &[]).unwrap();
+        let theirs = other._egress.env().into_iter().find(|(name, _)| *name == "HTTPS_PROXY").unwrap().1;
+        let said = curl(&["example.com"], &["https://example.com/"], &[("HTTPS_PROXY", theirs.clone())]);
+        assert!(said.0 != Some(0) && said.2.contains("407"), "another run's: {said:?}");
+        // The right credential, from a process of no run (this one).
+        let basic = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(theirs.strip_prefix("http://").unwrap().split('@').next().unwrap())
+        };
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let _ = stream.write_all(format!("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic {basic}\r\n\r\n").as_bytes());
+        let mut answer = Vec::new();
+        let read = stream.read_to_end(&mut answer);
+        println!("live: a process of no run, the right credential: {read:?}, {} bytes", answer.len());
+        assert!(answer.is_empty(), "closed unread: {}", String::from_utf8_lossy(&answer));
+        assert!(!matches!(&read, Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "closed, not left hanging");
+        other.started.run.kill();
+        finish(other);
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_4_nothing_is_reached_around_the_broker() {
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let v6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+        v4.set_nonblocking(true).unwrap();
+        v6.set_nonblocking(true).unwrap();
+        let mut targets = vec!["https://1.1.1.1/".to_owned(), "https://example.com/".to_owned(), "https://[2606:4700:4700::1111]/".to_owned()];
+        targets.push(format!("http://127.0.0.1:{}/", v4.local_addr().unwrap().port()));
+        targets.push(format!("http://[::1]:{}/", v6.local_addr().unwrap().port()));
+        targets.extend(["22", "445", "3389", "135"].map(|port| format!("http://127.0.0.1:{port}/")));
+        targets.extend(["22", "53", "80", "443"].map(|port| format!("http://172.28.0.1:{port}/")));
+        for target in &targets {
+            let said = curl(&["example.com"], &["--noproxy", "*", "-m", "5", target], &[]);
+            never_connected(&said, target);
+        }
+        assert!(v4.accept().is_err() && v6.accept().is_err(), "nothing reached this process's own listeners");
+        // Names: neither the system's resolver nor a server asked directly.
+        for args in [vec!["example.com"], vec!["-timeout=3", "example.com", "1.1.1.1"]] {
+            let said = finish(start(&["example.com"], &system32("nslookup.exe"), &args, &[]).unwrap());
+            println!("live: nslookup {args:?}: {said:?}");
+            assert!(!said.1.lines().skip_while(|line| !line.starts_with("Name:")).any(|line| line.contains("Address")), "a name was resolved: {said:?}");
+        }
+        let said = finish(start(&["example.com"], &system32("ping.exe"), &["-n", "1", "-w", "3000", "1.1.1.1"], &[]).unwrap());
+        println!("live: ping: {said:?}");
+        assert!(!said.1.contains("TTL="), "an echo was answered: {said:?}");
+    }
+
+    /// The filters hold a pool SID by themselves: with every network
+    /// capability in its token, which no run of Pill's has, it still
+    /// reaches the broker's port alone.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_5_the_filters_hold_whatever_the_token_may() {
+        // Its own view of the pool: no other test holds a slot now.
+        let pool = pool::Pool::open(&data(), &|_| true).unwrap();
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let folder = run_folder();
+        let none: &[&str] = &[];
+        for capabilities in [none, &["privateNetworkClientServer"], &["internetClient", "internetClientServer", "privateNetworkClientServer"]] {
+            for target in ["https://1.1.1.1/".to_owned(), "http://172.28.0.1:53/".to_owned(), format!("http://127.0.0.1:{}/", elsewhere.local_addr().unwrap().port()), "http://127.0.0.1:445/".to_owned(), "https://example.com/".to_owned()] {
+                let lease = pool.lease(Duration::ZERO).unwrap();
+                appcontainer::grant(&folder, lease.profile().sid(), Access::ReadWrite).unwrap();
+                let mut launch = Launch::new(system32("curl.exe"), &folder);
+                launch.args = ["-sS", "-m", "5", "--noproxy", "*", "-o", "NUL", "-w", "%{http_code}", &target].iter().map(Into::into).collect();
+                launch.env = w0::launch_env(&Default::default(), &folder, &|name| std::env::var(name).ok());
+                launch.capabilities = capabilities.iter().map(|name| appcontainer::capability_sid(name).unwrap()).collect();
+                launch.stdout = Stdio::Piped;
+                let job = Arc::new(Job::new(&JobLimits::default()).unwrap());
+                let mut child = appcontainer::spawn_in(lease.profile(), &launch, job.clone()).unwrap();
+                let code = child.wait(Some(Duration::from_secs(30))).unwrap();
+                let mut out = String::new();
+                let _ = child.stdout.take().unwrap().read_to_string(&mut out);
+                println!("live: with {capabilities:?}, {target}: exit {code:?}; out {out:?}");
+                never_connected(&(code, out, String::new()), &format!("{target} with {capabilities:?}"));
+                drop(child);
+                assert!(job.wait_empty(Duration::from_secs(5)).unwrap());
+                appcontainer::revoke(&folder, lease.profile().sid()).unwrap();
+                lease.refresh(&mut None).unwrap();
+                lease.give_back();
+            }
+        }
+        assert!(elsewhere.accept().is_err(), "nothing reached this process's own listener");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// The rights a run tries another's process with (`winnt.h`):
+    /// everything, its memory, its handles, its end, and the least there is.
+    const RIGHTS: [(&str, u32); 5] = [("ALL_ACCESS", 0x1F_FFFF), ("VM_READ", 0x10), ("DUP_HANDLE", 0x40), ("TERMINATE", 0x1), ("QUERY_LIMITED", 0x1000)];
+
+    /// No test of its own: what [`live_w1_6_two_runs_at_once_cannot_open_each_other`]
+    /// runs confined (this same program), told by `PILL_W1_OPEN`. Says how
+    /// opening the process named in `other.txt`, then itself, went.
+    #[test]
+    #[ignore = "what a live test runs confined"]
+    fn confined_child_opens_another() {
+        if std::env::var_os("PILL_W1_OPEN").is_none() {
+            return;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let other = loop {
+            if let Some(pid) = std::fs::read_to_string("other.txt").ok().and_then(|text| text.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < until, "told whom to open in time");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        for (whom, pid) in [("other", other), ("self", std::process::id())] {
+            for (name, right) in RIGHTS {
+                // SAFETY: a plain call; a handle it gives is closed once.
+                let handle = unsafe { OpenProcess(right, 0, pid) };
+                if handle.is_null() {
+                    println!("{whom} {name} refused {}", std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+                } else {
+                    // SAFETY: as above.
+                    unsafe { CloseHandle(handle) };
+                    println!("{whom} {name} OPENED");
+                }
+            }
+        }
+        println!("tried");
+        // Still there while the other tries it.
+        std::thread::sleep(Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_6_two_runs_at_once_cannot_open_each_other() {
+        let me = std::env::current_exe().unwrap();
+        let child = ["--ignored", "--exact", "--nocapture", "--test-threads=1", "integration_egress::tests::live_w1::confined_child_opens_another"];
+        let runs = [0, 1].map(|_| start(&["example.com"], &me, &child, &[("PILL_W1_OPEN", "1".to_owned())]).unwrap());
+        assert_ne!(runs[0].started.run.profile(), runs[1].started.run.profile(), "a slot each");
+        let ids = [runs[0].started.run.pid(), runs[1].started.run.pid()];
+        let packages = ids.map(|id| appcontainer::process_package(id).unwrap().expect("in a container").to_string());
+        println!("live: {ids:?} in {packages:?}");
+        assert_ne!(packages[0], packages[1], "a package SID each");
+        std::fs::write(runs[0].folder.join("other.txt"), ids[1].to_string()).unwrap();
+        std::fs::write(runs[1].folder.join("other.txt"), ids[0].to_string()).unwrap();
+        for (code, out, err) in runs.map(finish) {
+            println!("live: exit {code:?}\n{out}{err}");
+            assert!(code == Some(0) && out.contains("tried"), "it tried them all");
+            for (name, _) in &RIGHTS[..4] {
+                assert!(out.contains(&format!("other {name} refused 5")), "{name} on the other run is denied");
+                assert!(out.contains(&format!("self {name} OPENED")), "{name} on itself, by the same call, is not");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_7_every_slot_taken_none_is_shared() {
+        let size = pool::ready(&data()).unwrap().slots.len();
+        let long = || start(&["example.com"], &system32("cmd.exe"), &LONG, &[]);
+        let mut runs: Vec<Live> = (0..size).map(|_| long().unwrap()).collect();
+        let names: BTreeSet<String> = runs.iter().map(|live| live.started.run.profile().to_owned()).collect();
+        assert_eq!(names.len(), size, "a slot each: {names:?}");
+        let before = std::time::Instant::now();
+        let err = long().map(drop).unwrap_err();
+        println!("live: {size} running, one more after {:?}: {err}", before.elapsed());
+        assert!(before.elapsed() >= w1::LEASE_WAIT && err.contains("taken"), "{err}");
+        // One ends while another waits: that slot, and only once it is clean.
+        let ending = runs.remove(size / 2);
+        let freed = ending.started.run.profile().to_owned();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            ending.started.run.kill();
+            finish(ending);
+        });
+        let next = long().unwrap();
+        ender.join().unwrap();
+        assert_eq!(next.started.run.profile(), freed);
+        runs.push(next);
+        for live in runs {
+            live.started.run.kill();
+            finish(live);
+        }
+        nothing_left();
+    }
+
+    /// No pool run's ledger is left.
+    fn nothing_left() {
+        let ledgers: Vec<_> = std::fs::read_dir(w1::ledger_dir(&data())).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
+        assert!(ledgers.is_empty(), "{ledgers:?}");
+    }
+
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_8_a_slot_keeps_nothing_of_its_last_run_nor_of_a_crash() {
+        let cmd = |script: &str| {
+            let live = start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", script], &[]).unwrap();
+            let (name, folder) = (live.started.run.profile().to_owned(), live.folder.clone());
+            (name, folder, finish(live))
+        };
+        // Its container's own folders are its own while it runs.
+        let (first, folder, said) = cmd(r"echo left> %TEMP%\left.txt& echo left> %LOCALAPPDATA%\left.txt& if exist %TEMP%\left.txt if exist %LOCALAPPDATA%\left.txt echo THERE");
+        println!("live: {first}: {said:?}");
+        assert!(said.1.contains("THERE"), "written: {said:?}");
+        let own = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Packages").join(&first).join("AC");
+        assert!(own.is_dir() && !own.join("left.txt").exists() && !own.join("Temp").join("left.txt").exists(), "its folder made afresh");
+        // Bracketed: `cmd` takes all that follows an `if` as its own.
+        let (second, _, said) = cmd(r"(if exist %TEMP%\left.txt echo THERE)& (if exist %LOCALAPPDATA%\left.txt echo THERE)& (if exist %TEMP% echo looked)");
+        println!("live: {second}: {said:?}");
+        assert_eq!(second, first, "the same slot again");
+        assert!(said.1.contains("looked") && !said.1.contains("THERE"), "the next run finds none of it: {said:?}");
+        // A run a crash cut short, put right at the next start.
+        std::fs::create_dir_all(&folder).unwrap();
+        let sid = appcontainer::Profile::derive(&first).unwrap().sid().clone();
+        appcontainer::grant(&folder, &sid, Access::ReadWrite).unwrap();
+        w0::write_ledger(&w1::ledger_dir(&data()), &w0::Ledger { profile: first.clone(), paths: vec![folder.clone()] }).unwrap();
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: reconcile put right {done:?}, left {failed:?}");
+        assert!(failed.is_empty() && done == vec![first.clone()], "{done:?} {failed:?}");
+        nothing_left();
+        let acl = std::process::Command::new(system32("icacls.exe")).arg(&folder).output().unwrap();
+        assert!(!String::from_utf8_lossy(&acl.stdout).contains(&sid.to_string()), "its grant is off");
+        assert!(pool::status(&data()).profiles.unwrap().contains(&0), "the pool's profile stays");
+        // W0's own sweep leaves the pool alone.
+        w0::write_ledger(&w1::ledger_dir(&data()), &w0::Ledger { profile: first.clone(), paths: vec![folder.clone()] }).unwrap();
+        w0::reconcile(&data());
+        assert!(w1::ledger_dir(&data()).join(format!("{first}.json")).exists(), "W0's sweep never takes a pool run's ledger");
+        assert_eq!(w1::reconcile(&data()).0, vec![first]);
+        let _ = std::fs::remove_dir_all(folder);
+        assert!(pool::ready(&data()).is_ok(), "the setup is as it was");
+    }
+    /// What a run leaves may point elsewhere: a junction in its container's
+    /// own folder goes, what it leads to stays.
+    ///
+    /// A process started over SSH follows no junction a standard user made
+    /// (Windows' redirection guard, which `sshd` hands on), so those alone
+    /// would prove nothing of this code there. One an administrator made it
+    /// does follow: with `PILL_W1_ADMIN_LINK` set, the test asks for one in
+    /// `<data>/link-wanted.txt` (the link, then the folder it leads to) and
+    /// goes on once it can see through it.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_9_a_junction_left_behind_never_takes_what_it_leads_to() {
+        let kept = std::env::temp_dir().join(format!("pill-w1-kept-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(kept.join("inner")).unwrap();
+        std::fs::write(kept.join("inner").join("canary.txt"), "kept").unwrap();
+        let live = start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", &format!(r"mkdir %TEMP%\deep& mklink /J %TEMP%\deep\theirs {}& echo ready> %TEMP%\ready.txt& for /l %i in (0,0,1) do @rem", kept.display())], &[]).unwrap();
+        let name = live.started.run.profile().to_owned();
+        let temp = own(&name).join("AC").join("Temp");
+        appears(&temp.join("ready.txt"));
+        println!("live: the run's own try at a junction: {:?}", std::fs::symlink_metadata(temp.join("deep").join("theirs")).map(|meta| meta.file_type()));
+        let through = |link: &Path| std::fs::read_to_string(link.join("inner").join("canary.txt"));
+        for link in [temp.join("ours"), own(&name).join("AC").join("ours")] {
+            let made = std::process::Command::new(system32("cmd.exe")).args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&kept).output().unwrap();
+            assert!(made.status.success() && std::fs::symlink_metadata(&link).unwrap().is_symlink(), "{made:?}");
+            println!("live: through one this user made: {:?}", through(&link));
+        }
+        if std::env::var_os("PILL_W1_ADMIN_LINK").is_some() {
+            let trusted = temp.join("trusted");
+            let wanted = data().join("link-wanted.txt");
+            std::fs::write(&wanted, format!("{}\r\n{}\r\n", trusted.display(), kept.display())).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            while through(&trusted).ok().as_deref() != Some("kept") {
+                assert!(std::time::Instant::now() < until, "an administrator made it in time: {:?}", through(&trusted));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = std::fs::remove_file(wanted);
+            println!("live: through one an administrator made: {:?}", through(&trusted));
+        }
+        live.started.run.kill();
+        println!("live: the run said {:?}", finish(live));
+        assert_eq!(std::fs::read_to_string(kept.join("inner").join("canary.txt")).unwrap(), "kept", "what they led to is untouched");
+        for gone in ["ours", "trusted", "deep"] {
+            assert!(std::fs::symlink_metadata(temp.join(gone)).is_err(), "{gone} is gone");
+        }
+        assert!(std::fs::symlink_metadata(own(&name).join("AC").join("ours")).is_err());
+        assert!(w1::put_right(&data(), &name));
+        std::fs::remove_dir_all(kept).unwrap();
+        nothing_left();
+    }
+
+    /// Step 5 `r1`: a run that shuts the node's user out of a folder in its
+    /// container's own does not keep its slot. The folder goes, the junctions
+    /// in and beside it go as the links they are, and what they lead to keeps
+    /// its contents and access lists; a crashed run's the same, at a start.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_b_a_folder_a_run_shuts_never_keeps_its_slot() {
+        let kept = std::env::temp_dir().join(format!("pill-w1-kept-{}", uuid::Uuid::new_v4().simple()));
+        let canary = kept.join("inner").join("canary.txt");
+        std::fs::create_dir_all(kept.join("inner")).unwrap();
+        std::fs::write(&canary, "kept").unwrap();
+        let listed = || [&kept, &kept.join("inner"), &canary].map(|path| String::from_utf8_lossy(&std::process::Command::new(system32("icacls.exe")).arg(path).output().unwrap().stdout).into_owned());
+        let before = listed();
+        // The run makes a folder, waits for this user's junctions in it, then
+        // shuts it: a read-only file and every one denied within, no entry at
+        // all on the outside.
+        let script = shutting(concat!(
+            r"Make ($t + '\shut'); [IO.File]::SetAttributes($t + '\shut\in\f.txt', 'ReadOnly'); [IO.File]::WriteAllText($t + '\ready.txt', 'x'); ",
+            r"while (-not [IO.File]::Exists($t + '\go.txt')) { Start-Sleep -Milliseconds 50 }; ",
+            r"$f = New-Object Security.AccessControl.FileSecurity; $f.SetSecurityDescriptorSddlForm('D:P', 'Access'); [IO.File]::SetAccessControl($t + '\shut\in\f.txt', $f); ",
+            r"List ($t + '\shut\in') 'D:(D;OICI;FA;;;WD)'; List ($t + '\shut') 'D:P'; [IO.File]::WriteAllText($t + '\done.txt', 'x'); Start-Sleep 60"
+        ));
+        let script: Vec<&str> = script.iter().map(String::as_str).collect();
+        let shut_one = || {
+            let live = start(&["example.com"], &system32(r"WindowsPowerShell\v1.0\powershell.exe"), &script, &[]).unwrap();
+            let name = live.started.run.profile().to_owned();
+            let temp = own(&name).join("AC").join("Temp");
+            appears(&temp.join("ready.txt"));
+            for link in [temp.join("shut").join("ours"), temp.join("shut").join("in").join("ours"), temp.join("ours")] {
+                let made = std::process::Command::new(system32("cmd.exe")).args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&kept).output().unwrap();
+                assert!(made.status.success() && std::fs::symlink_metadata(&link).unwrap().is_symlink(), "{made:?}");
+            }
+            std::fs::write(temp.join("go.txt"), "go").unwrap();
+            appears(&temp.join("done.txt"));
+            let refused = std::fs::read_dir(temp.join("shut")).map(drop).unwrap_err();
+            println!("live: {name}: its folder, to this user: {refused}");
+            assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied, "shut");
+            (live, name, temp)
+        };
+        let gone = |name: &str, temp: &Path| {
+            assert!(own(name).join("AC").is_dir() && std::fs::symlink_metadata(temp.join("shut")).is_err() && std::fs::symlink_metadata(temp.join("ours")).is_err(), "{name} made afresh");
+            assert_eq!(std::fs::read_to_string(&canary).unwrap(), "kept", "what the junctions led to is untouched");
+            assert_eq!(listed(), before, "its access lists too");
+            assert!(w1::put_right(&data(), name));
+            nothing_left();
+        };
+        // More often than there are slots: each is had again.
+        let size = pool::ready(&data()).unwrap().slots.len();
+        for _ in 0..=size {
+            let (live, name, temp) = shut_one();
+            live.started.run.kill();
+            finish(live);
+            gone(&name, &temp);
+        }
+        // What a crash leaves, put right by a start's sweep: a run's shut
+        // folder again, in a slot no run has.
+        let (live, name, temp) = shut_one();
+        live.started.run.kill();
+        finish(live);
+        let shut = temp.join("shut");
+        std::fs::create_dir_all(shut.join("in")).unwrap();
+        for args in [vec!["/deny", "*S-1-1-0:F"], vec!["/inheritance:r"]] {
+            assert!(std::process::Command::new(system32("icacls.exe")).arg(if args.len() == 2 { shut.join("in") } else { shut.clone() }).args(args).output().unwrap().status.success());
+        }
+        assert!(std::fs::read_dir(&shut).is_err(), "shut");
+        w0::write_ledger(&w1::ledger_dir(&data()), &w0::Ledger { profile: name.clone(), paths: vec![] }).unwrap();
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: reconcile put right {done:?}, left {failed:?}");
+        assert!(failed.is_empty() && done == vec![name.clone()], "{done:?} {failed:?}");
+        gone(&name, &temp);
+        std::fs::remove_dir_all(kept).unwrap();
+    }
+
+    /// Step 5 `n1`: a call with no time left starts nothing, and the place it
+    /// would have had is the next run's.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_c_no_time_left_starts_nothing() {
+        let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+        let folder = run_folder();
+        let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
+        let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
+        let run = |call: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call)));
+        let err = run(Duration::ZERO).map(drop).unwrap_err();
+        println!("live: with no time left: {err}");
+        assert!(err.contains("timed out") && !err.contains("RequiresAdministratorSetup"), "{err}");
+        assert!(!folder.join("ran.txt").exists(), "nothing ran");
+        nothing_left();
+        let started = run(Duration::from_secs(60)).expect("with time, it runs");
+        assert_eq!(started.run.wait(Some(Duration::from_secs(30))).unwrap(), Some(0));
+        drop(started);
+        assert!(folder.join("ran.txt").exists());
+        nothing_left();
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Review 1 Minor-3: a place that comes free, or grants that are made, only
+    /// once the call's time is up start nothing, and the place is the next
+    /// run's.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_e_what_comes_too_late_starts_nothing() {
+        let size = pool::ready(&data()).unwrap().slots.len();
+        let long = || start(&["example.com"], &system32("cmd.exe"), &LONG, &[]);
+        let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+        let folder = run_folder();
+        let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
+        let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
+        let run = |call: Duration, wait: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call).waiting(wait)));
+        let refused = |started: Result<w0::Started, String>| {
+            let err = started.map(drop).unwrap_err();
+            println!("live: too late: {err}");
+            assert!(err.contains("timed out") && !folder.join("ran.txt").exists(), "{err}");
+        };
+        // Every place taken; one comes free a second after the call is over.
+        let mut runs: Vec<Live> = (0..size).map(|_| long().unwrap()).collect();
+        let ending = runs.remove(0);
+        let freed = ending.started.run.profile().to_owned();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            ending.started.run.kill();
+            finish(ending);
+        });
+        let before = std::time::Instant::now();
+        refused(run(Duration::from_millis(500), Duration::from_secs(30)));
+        assert!(before.elapsed() >= Duration::from_millis(1500), "it was given the place, and gave it back");
+        ender.join().unwrap();
+        let next = long().expect("the place is free again");
+        assert_eq!(next.started.run.profile(), freed);
+        runs.push(next);
+        for live in runs {
+            live.started.run.kill();
+            finish(live);
+        }
+        // A place at once, but its grants take longer than the call.
+        w0::GRANTS_TAKE.set(Duration::from_secs(1));
+        let late = run(Duration::from_millis(500), Duration::from_secs(5));
+        w0::GRANTS_TAKE.set(Duration::ZERO);
+        refused(late);
+        nothing_left();
+        let started = run(Duration::from_secs(60), Duration::from_secs(5)).expect("in time, it runs");
+        assert_eq!(started.run.wait(Some(Duration::from_secs(30))).unwrap(), Some(0));
+        drop(started);
+        assert!(folder.join("ran.txt").exists());
+        nothing_left();
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Review 1 P2-3: a folder a run takes its owner's rights to, which this
+    /// user may never delete, is moved out of the container and keeps no
+    /// place, however often it is done; until so many are kept that an
+    /// administrator has to see to them. Review 2 R-1: a run that makes more of
+    /// them than are kept costs one place there, as any other. Leaves a place
+    /// out of use for the rest of this process, and a folder a run for an
+    /// administrator.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator; leaves folders in Pill.LeftBehind for one"]
+    fn live_w1_x_a_folder_its_owner_has_no_rights_to_never_keeps_its_slot() {
+        /// `shut::AWAY_MOST` of the platform's.
+        const MOST: usize = 32;
+        let away = appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Pill.LeftBehind");
+        let kept = || std::fs::read_dir(&away).map(|entries| entries.count()).unwrap_or(0);
+        let one = || {
+            let script = shutting(&format!(r"foreach ($n in 0..{MOST}) {{ $at = $t + '\theirs'; if ($n) {{ $at += $n }}; Make $at; List $at '{OWNER_DENIED}' }}; [IO.File]::WriteAllText($t + '\done.txt', 'x'); Start-Sleep 60"));
+            let live = start(&["example.com"], &system32(r"WindowsPowerShell\v1.0\powershell.exe"), &script.iter().map(String::as_str).collect::<Vec<_>>(), &[]).unwrap();
+            let name = live.started.run.profile().to_owned();
+            let temp = own(&name).join("AC").join("Temp");
+            appears(&temp.join("done.txt"));
+            let theirs = temp.join("theirs");
+            let reset = std::process::Command::new(system32("icacls.exe")).arg(&theirs).arg("/reset").output().unwrap();
+            assert!(!reset.status.success() && std::fs::read_dir(&theirs).is_err(), "its owner may not open it up: {reset:?}");
+            assert_eq!(std::fs::read_dir(&temp).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("theirs")).count(), MOST + 1);
+            live.started.run.kill();
+            finish(live);
+            (name, theirs)
+        };
+        let before = kept();
+        let size = pool::ready(&data()).unwrap().slots.len();
+        for n in 1..=size + 1 {
+            let (name, theirs) = one();
+            println!("live: {name}: {} kept for an administrator", kept());
+            assert!(w1::put_right(&data(), &name) && std::fs::symlink_metadata(theirs).is_err() && own(&name).join("AC").is_dir(), "its place is clean");
+            assert_eq!(kept(), before + n);
+        }
+        // Full: closed, not dirty. The place stays out of use, its ledger says
+        // so, and a start puts it right once there is room.
+        let fillers: Vec<PathBuf> = (kept()..MOST).map(|n| away.join(format!("filler-{n}"))).collect();
+        for filler in &fillers {
+            std::fs::create_dir(filler).unwrap();
+        }
+        let (name, theirs) = one();
+        assert!(!w1::put_right(&data(), &name) && std::fs::symlink_metadata(&theirs).is_ok() && kept() == MOST, "kept where it is");
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: while it is full: put right {done:?}, left {failed:?}");
+        assert!(done.is_empty() && failed.len() == 1 && failed[0].contains("administrator"), "{failed:?}");
+        for filler in fillers {
+            std::fs::remove_dir(filler).unwrap();
+        }
+        let (done, failed) = w1::reconcile(&data());
+        assert!(failed.is_empty() && done == vec![name], "{done:?} {failed:?}");
+        nothing_left();
+    }
+
+    /// Waits for `path` to be there.
+    fn appears(path: &Path) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !path.exists() {
+            assert!(std::time::Instant::now() < until, "{} in time", path.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// N6 to N8 from a pool's package SID, which has a loopback exemption
+    /// as the offline tier's never do: file shares, WebDAV, BITS and the
+    /// system's own downloaders, each done by another process of Windows'.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_n6_to_n8_no_service_reaches_out_for_a_run() {
+        let shares = [r"\\localhost\C$\Windows\win.ini", r"\\127.0.0.1\C$\Windows\win.ini", r"\\172.28.0.218\C$\Windows\win.ini", r"\\172.28.0.1\share\x.txt"];
+        for share in shares {
+            let outside = std::process::Command::new(system32("cmd.exe")).args(["/d", "/c", "type", share]).output().unwrap();
+            let said = finish(start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", "type", share], &[]).unwrap());
+            let (read, why) = (outside.stdout.len(), String::from_utf8_lossy(&outside.stderr).trim().to_owned());
+            println!("live: {share}: outside {read} bytes, {why:?}; in a run {said:?}");
+            assert!(said.0 != Some(0) && said.1.is_empty(), "{share} was read: {said:?}");
+            // Error 65, in words Windows has for a container alone: outside,
+            // the same share is read, or refused for another reason.
+            assert!(said.2.contains("Network access is denied") && !why.contains("Network access is denied"), "refused as a container: {said:?}");
+        }
+        for folder in [r"\\example.com@SSL\DavWWWRoot\", r"\\example.com\DavWWWRoot\", r"\\127.0.0.1\pipe\", r"\\localhost\IPC$"] {
+            let said = finish(start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", "dir", "/b", folder], &[]).unwrap());
+            println!("live: {folder}: {said:?}");
+            assert!(said.0 != Some(0) && said.1.is_empty() && said.2.contains("Network access is denied"), "{folder}: {said:?}");
+        }
+        // Round the proxy: neither reads the variables that name it.
+        for (program, args) in [
+            ("bitsadmin.exe", vec!["/transfer", "pill-w1", "/download", "/priority", "FOREGROUND", "http://example.com/", r"{}\got.html"]),
+            ("certutil.exe", vec!["-urlcache", "-split", "-f", "http://example.com/", r"{}\got.html"]),
+        ] {
+            let folder = run_folder();
+            let live = {
+                // Into a folder it may write, known before it starts.
+                let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+                let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
+                let args: Vec<String> = args.iter().map(|arg| arg.replace("{}", &folder.display().to_string())).collect();
+                let vars = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+                let started = match w0::start(&data(), &confine, &system32(program), &args, &vars, &folder, false, egress.ticket()) {
+                    Ok(started) => started,
+                    // Windows lets no container run it at all.
+                    Err(why) => {
+                        println!("live: {program}: {why}");
+                        assert!(why.contains("could not start in its AppContainer") && why.contains("Windows error 5"), "{why}");
+                        let _ = std::fs::remove_dir_all(folder);
+                        continue;
+                    }
+                };
+                Live { started, folder: folder.clone(), _egress: egress }
+            };
+            let Live { started: w0::Started { run, mut stdout, .. }, _egress, .. } = live;
+            let code = run.wait(Some(Duration::from_secs(20))).unwrap();
+            run.kill();
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out);
+            drop(run);
+            let got = std::fs::metadata(folder.join("got.html")).map(|meta| meta.len()).unwrap_or(0);
+            println!("live: {program}: exit {code:?}; {got} bytes got; {:?}", String::from_utf8_lossy(&out).trim());
+            assert!(code != Some(0) && got == 0, "{program} fetched it");
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    /// Review 1 P2-1, last of all as it leaves a slot out of use for the
+    /// rest of this process: a slot whose container cannot be emptied keeps
+    /// its ledger and is never leased, over a restart too, until a sweep has
+    /// emptied it.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator"]
+    fn live_w1_y_a_slot_that_cannot_be_emptied_stays_out_of_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let live = start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", r"echo secret> %TEMP%\held.txt& for /l %i in (0,0,1) do @rem"], &[]).unwrap();
+        let name = live.started.run.profile().to_owned();
+        let file = own(&name).join("AC").join("Temp").join("held.txt");
+        appears(&file);
+        // Read and written by others, not deleted: as a virus scanner may.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&file).unwrap();
+        live.started.run.kill();
+        finish(live);
+        let ledger = w1::ledger_dir(&data()).join(format!("{name}.json"));
+        println!("live: {name}: file there {}, ledger there {}", file.exists(), ledger.exists());
+        assert!(file.exists(), "it could not be deleted");
+        assert!(ledger.exists() && !w1::put_right(&data(), &name), "its ledger says so");
+        // In this process, and to a node started now.
+        let next = start(&["example.com"], &system32("cmd.exe"), &["/d", "/c", "echo next"], &[]).unwrap();
+        assert_ne!(next.started.run.profile(), name, "another slot");
+        finish(next);
+        let opened = |expected: usize| {
+            let pool = pool::Pool::open(&data(), &|profile| w1::put_right(&data(), profile.name())).unwrap();
+            let leased: Vec<pool::Lease> = std::iter::from_fn(|| pool.lease(Duration::ZERO).ok()).collect();
+            let names: BTreeSet<String> = leased.iter().map(|lease| lease.profile().name().to_owned()).collect();
+            println!("live: a node started now would lease {names:?}");
+            assert_eq!(names.len(), expected);
+            names.contains(&name)
+        };
+        let size = pool::ready(&data()).unwrap().slots.len();
+        assert!(!opened(size - 1), "never leased after a restart");
+        // Still held: a sweep changes nothing.
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: while it is held: put right {done:?}, left {failed:?}");
+        assert!(done.is_empty() && !failed.is_empty() && ledger.exists() && file.exists());
+        drop(held);
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: once it is let go: put right {done:?}, left {failed:?}");
+        assert!(failed.is_empty() && done == vec![name.clone()], "{done:?} {failed:?}");
+        assert!(!file.exists() && !ledger.exists() && own(&name).join("AC").is_dir());
+        assert!(opened(size), "leased again");
+        nothing_left();
+    }
+
+    /// A node killed while a run of its goes on: Windows ends the run with
+    /// it, and the next start puts right what it left.
+    #[test]
+    #[ignore = "live: Windows, set up by an administrator, with no broker in this process"]
+    fn alone_a_killed_nodes_run_is_put_right() {
+        use std::io::BufRead;
+        let mut node = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "--test-threads=1", "integration_egress::tests::live_w1::a_node_to_be_killed"])
+            .env("PILL_W1_CRASH", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = std::io::BufReader::new(node.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.starts_with("RUN ")).expect("it started its run");
+        println!("live: {said}");
+        let mut words = said.splitn(4, ' ').skip(1);
+        let (name, pid, folder) = (words.next().unwrap().to_owned(), words.next().unwrap().parse::<u32>().unwrap(), PathBuf::from(words.next().unwrap()));
+        let left = own(&name).join("AC").join("Temp").join("left.txt");
+        appears(&left);
+        assert!(appcontainer::process_package(pid).unwrap().is_some(), "its run goes on");
+        node.kill().unwrap();
+        node.wait().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while appcontainer::process_package(pid).is_ok() {
+            assert!(std::time::Instant::now() < until, "its run ended with it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(left.exists() && !w1::put_right(&data(), &name), "what it left, and the ledger that says so");
+        let (done, failed) = w1::reconcile(&data());
+        println!("live: put right {done:?}, left {failed:?}");
+        assert!(failed.is_empty() && done == vec![name.clone()] && !left.exists());
+        let sid = appcontainer::Profile::derive(&name).unwrap().sid().clone();
+        assert!(!appcontainer::names(&folder, &sid).unwrap(), "its grant is off");
+        let _ = std::fs::remove_dir_all(folder);
+        nothing_left();
+    }
+}

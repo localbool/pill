@@ -1,0 +1,16 @@
+{
+  "spec": 2,
+  "template_id": "cybersecurity.findings",
+  "template_version": "1.0.0",
+  "niche": "cybersecurity",
+  "title": "Findings",
+  "icon": "shield",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "findings", "contract": "security.findings@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "cybersecurity.findings_triage",
+  "summary": "Reconcile scanner findings, resolve alias conflicts, and track remediation."
+}

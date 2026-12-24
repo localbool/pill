@@ -1,0 +1,4902 @@
+#!/usr/bin/env node
+// Audits every built-in integration under pill/plugins/integrations/.
+//
+//   node pill/scripts/audit-integrations.mjs --offline [--require-icons]
+//   node pill/scripts/audit-integrations.mjs [--json out.json] [--markdown out.md]
+//                                            [--fail-on-advisory] [--report-issue]
+//                                            [--version-override folder=version ...]
+//   node pill/scripts/audit-integrations.mjs --self-test
+//
+// Offline (pull requests, sandboxes): each pill-plugin.json is checked
+// against pill/docs/plugins/pill-plugin.schema.json (JSON Schema Draft
+// 2020-12, by the small validator below: no dependencies), then against the
+// repository's own packaging rules: its folder and id agree, its AUDIT.md is
+// there, every download is pinned with a SHA-256 the AUDIT.md repeats, no
+// variable it names is one pill refuses (the same lists as the Rust
+// validator), and the per-tool rules the catalog was approved with hold
+// (Stripe never `listen`s, Uber never runs bare `status`, Bitwarden ships
+// only `bw-oss-*` builds, Your Browser never updates itself, and so on), as
+// do the catalog's naming rules the schema cannot say (an alias never
+// repeats the name; an entry named by its job never names its tool in its
+// line; no two entries read the same name; a dropped entry stays dropped).
+// AUDIT.md is public, so it never names pill's own process (steps, reviews,
+// waves, sandboxes, roles, record ids, internal wiki pages, people or
+// machines): AUDIT_JARGON, with upstream's look-alikes exempted phrase by
+// phrase in AUDIT_JARGON_ALLOWED.
+// A download comes from a GitHub release, or from the vendor's own release
+// host this integration was audited with (OFFICIAL_DOWNLOADS). An icon that is there is held to a
+// strict SVG allowlist; a missing one is a warning unless --require-icons
+// (icons for some catalog slices land in a later wave). The same manifests
+// are read by the Rust validator
+// (pill_plugin::integration::IntegrationManifest::check); this script is the
+// check that needs no build.
+//
+// Online (the daily workflow): it also asks each upstream for its newest
+// release (GitHub Releases, npm, PyPI, crates.io), and for advisories against
+// the pinned version it asks both OSV (https://api.osv.dev: npm, PyPI,
+// crates.io and Go records) and the upstream repository's own GitHub
+// security advisories (GET /repos/{owner}/{repo}/security-advisories), which
+// carry fixes OSV does not always map onto a package (OpenBao's /v2 module,
+// for one). A lookup that fails is never read as "no advisory": the
+// integration shows "unknown", the tracking issue stays open, and the run
+// exits 4. It reports; it never changes a manifest. A new upstream version
+// is a reviewed pull request that re-pins the version and every SHA-256 by
+// hand.
+//
+// --version-override folder=version checks advisories as if that version
+// were pinned (regression tests: an old OpenBao must be flagged). --schema
+// checks against another copy of the schema (a branch's, for example).
+//
+// Exit codes: 0 all good (updates available are reported, not failures);
+// 1 a manifest is invalid; 2 an advisory affects a pinned version and
+// --fail-on-advisory was given; 3 bad usage; 4 an advisory lookup failed, so
+// the result is unknown; 5 --self-test failed.
+
+import { readFileSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const PILL = resolve(here, '..');
+const SCHEMA_PATH = join(PILL, 'docs/plugins/pill-plugin.schema.json');
+const ROOT = join(PILL, 'plugins/integrations');
+
+// ---------------------------------------------------------------- arguments
+
+const argv = process.argv.slice(2);
+const opts = { offline: false, json: null, markdown: null, failOnAdvisory: false, reportIssue: false, requireIcons: false, selfTest: false, printContracts: false, root: ROOT, schema: SCHEMA_PATH, only: null, overrides: new Map() };
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  const value = () => {
+    if (i + 1 >= argv.length) usage(`${a} needs a value`);
+    return argv[++i];
+  };
+  if (a === '--offline') opts.offline = true;
+  else if (a === '--json') opts.json = value();
+  else if (a === '--markdown') opts.markdown = value();
+  else if (a === '--fail-on-advisory') opts.failOnAdvisory = true;
+  else if (a === '--report-issue') opts.reportIssue = true;
+  else if (a === '--require-icons') opts.requireIcons = true;
+  else if (a === '--self-test') opts.selfTest = true;
+  // Hidden: STARTER_CONTRACTS as canonical JSON, for the Rust test that
+  // pins this copy to pill_proto::view_contracts (schema_validation.rs).
+  else if (a === '--print-contracts') opts.printContracts = true;
+  else if (a === '--root') opts.root = resolve(value());
+  else if (a === '--schema') opts.schema = resolve(value());
+  else if (a === '--only') opts.only = new Set(value().split(','));
+  else if (a === '--version-override') {
+    const [folder, version] = value().split('=');
+    if (!folder || !version) usage('--version-override takes folder=version');
+    opts.overrides.set(folder, version);
+  } else if (a === '-h' || a === '--help') usage(null, 0);
+  else usage(`unknown argument ${a}`);
+}
+if (opts.reportIssue && opts.overrides.size) usage('--report-issue and --version-override do not mix: an override is a test, not the pinned state');
+function usage(why, code = 3) {
+  if (why) console.error(`audit-integrations: ${why}`);
+  console.error('usage: audit-integrations.mjs [--offline] [--require-icons] [--json FILE] [--markdown FILE] [--fail-on-advisory] [--report-issue] [--version-override folder=version] [--root DIR] [--schema FILE] [--only a,b] | --self-test');
+  process.exit(code);
+}
+
+// ------------------------------------------------- JSON Schema (2020-12 subset)
+
+// Every keyword the schema may use. An unknown one fails the run, so a
+// schema change can never be silently skipped by this validator.
+const ANNOTATIONS = new Set(['$schema', '$id', '$comment', 'title', 'description', 'default', 'deprecated', 'examples', 'readOnly', 'writeOnly', '$defs']);
+const KEYWORDS = new Set([
+  '$ref', 'type', 'enum', 'const', 'properties', 'patternProperties', 'additionalProperties', 'propertyNames', 'required',
+  'minProperties', 'maxProperties', 'items', 'contains', 'minContains', 'maxContains', 'minItems', 'maxItems', 'uniqueItems', 'minLength', 'maxLength',
+  'pattern', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else',
+]);
+
+const regexCache = new Map();
+function re(pattern) {
+  if (!regexCache.has(pattern)) regexCache.set(pattern, new RegExp(pattern, 'u'));
+  return regexCache.get(pattern);
+}
+
+function typeOf(v) {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'array';
+  if (Number.isInteger(v)) return 'integer';
+  return typeof v;
+}
+
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeOf(a) !== typeOf(b) || typeof a !== 'object' || a === null) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
+}
+
+function resolveRef(root, ref) {
+  if (!ref.startsWith('#/')) throw new Error(`schema $ref ${ref} is not local`);
+  return ref.slice(2).split('/').reduce((node, part) => {
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!node || !Object.hasOwn(node, key)) throw new Error(`schema $ref ${ref} does not resolve`);
+    return node[key];
+  }, root);
+}
+
+// Returns a list of "path: why" strings; empty when `value` is valid.
+function validate(root, schema, value, path = '$') {
+  if (schema === true) return [];
+  if (schema === false) return [`${path}: is not allowed here`];
+  const errs = [];
+  for (const k of Object.keys(schema)) {
+    if (!KEYWORDS.has(k) && !ANNOTATIONS.has(k)) throw new Error(`schema keyword ${k} (at ${path}) is not supported by audit-integrations.mjs: teach it before using it`);
+  }
+  const t = typeOf(value);
+  if (schema.$ref) errs.push(...validate(root, resolveRef(root, schema.$ref), value, path));
+  if (schema.type !== undefined) {
+    const types = [].concat(schema.type);
+    const ok = types.some((ty) => ty === t || (ty === 'number' && (t === 'integer' || t === 'number')));
+    if (!ok) return [...errs, `${path}: is ${t}, not ${types.join(' or ')}`];
+  }
+  if (schema.enum && !schema.enum.some((e) => deepEqual(e, value))) errs.push(`${path}: ${JSON.stringify(value)} is not one of ${JSON.stringify(schema.enum)}`);
+  if (Object.hasOwn(schema, 'const') && !deepEqual(schema.const, value)) errs.push(`${path}: must be ${JSON.stringify(schema.const)}`);
+  if (t === 'string') {
+    const len = [...value].length;
+    if (schema.minLength !== undefined && len < schema.minLength) errs.push(`${path}: shorter than ${schema.minLength}`);
+    if (schema.maxLength !== undefined && len > schema.maxLength) errs.push(`${path}: longer than ${schema.maxLength}`);
+    if (schema.pattern !== undefined && !re(schema.pattern).test(value)) errs.push(`${path}: ${JSON.stringify(value)} does not match ${schema.pattern}`);
+  }
+  if (t === 'integer' || t === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) errs.push(`${path}: under ${schema.minimum}`);
+    if (schema.maximum !== undefined && value > schema.maximum) errs.push(`${path}: over ${schema.maximum}`);
+    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) errs.push(`${path}: not over ${schema.exclusiveMinimum}`);
+    if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) errs.push(`${path}: not under ${schema.exclusiveMaximum}`);
+  }
+  if (t === 'array') {
+    if (schema.minItems !== undefined && value.length < schema.minItems) errs.push(`${path}: fewer than ${schema.minItems} items`);
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) errs.push(`${path}: more than ${schema.maxItems} items`);
+    if (schema.uniqueItems && value.some((x, i) => value.findIndex((y) => deepEqual(x, y)) !== i)) errs.push(`${path}: lists an item twice`);
+    if (schema.items !== undefined) value.forEach((item, i) => errs.push(...validate(root, schema.items, item, `${path}[${i}]`)));
+    if (schema.contains !== undefined) {
+      const held = value.filter((item, i) => validate(root, schema.contains, item, `${path}[${i}]`).length === 0).length;
+      const least = schema.minContains ?? 1;
+      if (held < least) errs.push(least === 1 ? `${path}: holds no item it must contain` : `${path}: holds ${held} of the items it must contain, fewer than ${least}`);
+      if (schema.maxContains !== undefined && held > schema.maxContains) errs.push(`${path}: holds ${held} of the items it must contain, more than ${schema.maxContains}`);
+    }
+  }
+  if (t === 'object') {
+    const keys = Object.keys(value);
+    if (schema.required) for (const k of schema.required) if (!Object.hasOwn(value, k)) errs.push(`${path}: ${k} is required`);
+    if (schema.minProperties !== undefined && keys.length < schema.minProperties) errs.push(`${path}: fewer than ${schema.minProperties} keys`);
+    if (schema.maxProperties !== undefined && keys.length > schema.maxProperties) errs.push(`${path}: more than ${schema.maxProperties} keys`);
+    if (schema.propertyNames !== undefined) for (const k of keys) errs.push(...validate(root, schema.propertyNames, k, `${path}{${k}}`));
+    for (const k of keys) {
+      let matched = false;
+      if (schema.properties && Object.hasOwn(schema.properties, k)) {
+        matched = true;
+        errs.push(...validate(root, schema.properties[k], value[k], `${path}.${k}`));
+      }
+      for (const [p, sub] of Object.entries(schema.patternProperties ?? {})) {
+        if (re(p).test(k)) {
+          matched = true;
+          errs.push(...validate(root, sub, value[k], `${path}.${k}`));
+        }
+      }
+      if (!matched && schema.additionalProperties !== undefined) errs.push(...validate(root, schema.additionalProperties, value[k], `${path}.${k}`));
+    }
+  }
+  if (schema.allOf) schema.allOf.forEach((sub) => errs.push(...validate(root, sub, value, path)));
+  if (schema.anyOf && !schema.anyOf.some((sub) => validate(root, sub, value, path).length === 0)) {
+    const why = schema.anyOf.map((sub) => validate(root, sub, value, path)[0]).filter(Boolean);
+    errs.push(`${path}: matches none of anyOf (${why.join('; ')})`);
+  }
+  if (schema.oneOf) {
+    const n = schema.oneOf.filter((sub) => validate(root, sub, value, path).length === 0).length;
+    if (n !== 1) errs.push(`${path}: matches ${n} of oneOf, not exactly 1`);
+  }
+  if (schema.not !== undefined && validate(root, schema.not, value, path).length === 0) errs.push(`${path}: matches a shape it must not`);
+  if (schema.if !== undefined) {
+    const branch = validate(root, schema.if, value, path).length === 0 ? schema.then : schema.else;
+    if (branch !== undefined) errs.push(...validate(root, branch, value, path));
+  }
+  return errs;
+}
+
+
+// ------------------------------------------------------- repository rules
+
+// The lists `pill_proto::integrations_exec::DANGEROUS_ENV`,
+// `DANGEROUS_ENV_PREFIXES` and `DANGEROUS_ENV_WORDS` hold, name for name, in
+// order (the validator's and the node's one list; `pill-plugin`'s
+// `the_audit_script_and_schema_list_the_dangerous_env_as_the_node_does`
+// holds this script and the schema to them): a variable a manifest names
+// anywhere (an override, a secret's `env`, a profile variable, the vault's
+// session variable) may not change what program runs or loads, where its
+// traffic goes, which certificates it trusts or whether it checks them, or
+// where a profile lives.
+const DANGEROUS_ENV = new Set([
+  'PATH', 'PATHEXT', 'COMSPEC', 'IFS', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'PS4', 'PROMPT_COMMAND', 'HOME', 'SHELL', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME',
+  'PYTHONUSERBASE', 'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'LUA_INIT', 'LUA_PATH', 'LUA_CPATH', 'GCONV_PATH',
+  'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_EXTERNAL_DIFF', 'GIT_PROXY_COMMAND',
+  'GIT_TEMPLATE_DIR', 'BROWSER', 'GH_BROWSER', 'LESS', 'LESSOPEN', 'LESSCLOSE', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
+  'LOCALDOMAIN', 'HOSTALIASES', 'RES_OPTIONS', 'PYTHONSAFEPATH', 'GOSUMDB',
+  'NODE_TLS_REJECT_UNAUTHORIZED', 'GIT_SSL_NO_VERIFY', 'VAULT_SKIP_VERIFY', 'BAO_SKIP_VERIFY', 'CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION', 'AZURE_CLI_DISABLE_CONNECTION_VERIFICATION', 'PYTHONHTTPSVERIFY',
+  'ELECTRON_RUN_AS_NODE',
+  // Turn any Bun-compiled standalone CLI into a full `bun`, feed it flags, or
+  // open its debugger (`BUN_INSPECT_*` below: preload, connect-to, notify).
+  'BUN_BE_BUN', 'BUN_OPTIONS', 'BUN_INSPECT',
+  // A JVM's classes, startup options, the `java` macOS's stub runs and its
+  // native libraries (a pinned `java -jar ./tool.jar`'s escape hatches).
+  'CLASSPATH', 'IBM_JAVA_OPTIONS', 'OPENJ9_JAVA_OPTIONS', 'JAVA_HOME', 'JAVA_LIBRARY_PATH',
+  // ImageMagick's configuration and coder folders, and the install folder it
+  // reads both from (the node's own strict `policy.xml` on a proxied run).
+  'MAGICK_CONFIGURE_PATH', 'MAGICK_CODER_MODULE_PATH', 'MAGICK_CODER_FILTER_PATH', 'MAGICK_HOME',
+]);
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_'];
+const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
+
+function dangerousEnv(name) {
+  const upper = name.toUpperCase();
+  return DANGEROUS_ENV.has(upper) || DANGEROUS_ENV_PREFIXES.some((p) => upper.startsWith(p)) || DANGEROUS_ENV_WORDS.some((w) => upper.includes(w));
+}
+
+// pill-node's own backstop (`pill_proto::integrations_exec::env_reserved`)
+// refuses more than the dangerous list at every run: what it keeps as the
+// person's own or loads code from (`NODE_RESERVED_ENV`), every `GIT_CONFIG*`
+// and `BUN_INSPECT*` (`NODE_RESERVED_ENV_PREFIXES`),
+// what it sets itself (`PILL_THREAD_ID`), the folders it isolates and its
+// zero-telemetry baseline. A manifest naming
+// one never connects (Apple Notes shipped `EDITOR: ""`). The baseline is
+// still an override's to say its tool's own way (`DISABLE_TELEMETRY:
+// "true"`), and a profile's config folder may be one the node isolates
+// itself (Blender's `BAKU_RUNTIME_DIR`).
+const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME']);
+// What the node sets itself on every run (`HOST_SET_ENV`): the thread a run
+// belongs to, which a manifest must never forge.
+const HOST_SET_ENV = new Set(['PILL_THREAD_ID']);
+const ENV_RESERVED_PREFIXES = ['GIT_CONFIG', 'BUN_INSPECT'];
+const ISOLATED_ENV = new Set(['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMPDIR', 'BAKU_RUNTIME_DIR']);
+const TELEMETRY_BASELINE = new Set(['DO_NOT_TRACK', 'NO_UPDATE_NOTIFIER', 'OTEL_SDK_DISABLED', 'DISABLE_TELEMETRY']);
+
+function envReserved(name) {
+  const upper = name.toUpperCase();
+  return dangerousEnv(upper) || ENV_RESERVED_EXTRA.has(upper) || HOST_SET_ENV.has(upper) || ENV_RESERVED_PREFIXES.some((p) => upper.startsWith(p)) || ISOLATED_ENV.has(upper) || upper === 'HOME' || TELEMETRY_BASELINE.has(upper);
+}
+
+// Whether `name`, given at `where`, is one the node refuses from a manifest.
+function reservedAt(where, name) {
+  const upper = name.toUpperCase();
+  if (where === 'runtime.env_overrides' && TELEMETRY_BASELINE.has(upper)) return false;
+  if (where === 'profiles.config_dir_env' && ISOLATED_ENV.has(upper) && !dangerousEnv(upper)) return false;
+  return envReserved(upper);
+}
+
+// Programs that are never an integration's own program (same lists as Rust).
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh', 'ash', 'cmd', 'powershell', 'pwsh', 'wsl', 'nu', 'xonsh', 'elvish']);
+// `LAUNCHERS` is `crates/plugin/src/integration.rs`'s, name for name, in order.
+const LAUNCHERS = new Set([
+  'npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'xargs', 'nohup', 'timeout', 'nice', 'ionice', 'sudo', 'doas', 'su', 'runuser', 'script', 'open', 'launchctl', 'setsid', 'stdbuf', 'chroot', 'nsenter', 'unshare', 'exec',
+  'command', 'start', 'cscript', 'wscript', 'mshta', 'rundll32', 'osascript', 'busybox', 'toybox', 'env', 'watch', 'flock', 'strace', 'ltrace', 'gdb', 'lldb', 'time', 'caffeinate', 'systemd-run',
+  'tsx', 'ts-node', 'ts-node-esm', 'ts-node-script', 'ts-node-cwd', 'ts-node-transpile-only', 'ts-script', 'esno', 'esmo', 'babel-node', 'ts-node-dev', 'tsnd', 'vite-node',
+  'r', 'erl', 'jshell', 'kotlin', 'kotlinr', 'scala', 'scala-cli',
+  'javaw', 'jrunscript', 'jjs', 'jdb',
+  'npm', 'pnpm', 'yarn',
+  'uv', 'pip', 'corepack', 'yarnpkg', 'gem', 'go',
+]);
+
+// A program's names to check: its file name, lower case, without `.exe` or
+// `.com` (Windows runs either for a bare name), and that name without a
+// trailing version (`python3.12` is `python`). A version after a hyphen goes
+// with it when it starts with a digit (`bash-5.2`, `node-20`,
+// `ts-node-20`), never otherwise (`scala-cli`, `node-`, `node-.`). Both, as
+// `pill_proto::integrations_exec::program_names` reads them, so `rundll32`
+// is caught as itself.
+function programNames(command) {
+  let base = command.split(/[/\\]/).pop().toLowerCase();
+  if (base.endsWith('.exe') || base.endsWith('.com')) base = base.slice(0, -4);
+  const stem = base.replace(/(?:-\d[\d.]*|[\d.]+)$/, '');
+  return stem && stem !== base ? [base, stem] : [base];
+}
+
+// Every variable name a manifest gives, with where it is.
+function envNames(m) {
+  const out = [];
+  for (const k of Object.keys(m.runtime?.env_overrides ?? {})) out.push(['runtime.env_overrides', k]);
+  for (const s of m.auth?.secrets ?? []) if (s.env) out.push([`auth.secrets ${s.name}`, s.env]);
+  if (m.profiles?.config_dir_env) out.push(['profiles.config_dir_env', m.profiles.config_dir_env]);
+  if (m.profiles?.profile_env_var) out.push(['profiles.profile_env_var', m.profiles.profile_env_var]);
+  if (m.auth?.vault?.session_env) out.push(['auth.vault.session_env', m.auth.vault.session_env]);
+  // Every way in: its fields', vault's and OAuth token's variables.
+  for (const [at, way] of [['auth', m.auth], ...(m.auth?.providers ?? []).map((p) => [`auth.providers[${p.id}]`, p])]) {
+    for (const f of way?.fields ?? []) if (f.env) out.push([`${at}.fields ${f.name}`, f.env]);
+    if (way?.oauth?.token_env) out.push([`${at}.oauth.token_env`, way.oauth.token_env]);
+    if (at !== 'auth') {
+      for (const s of way?.secrets ?? []) if (s.env) out.push([`${at}.secrets ${s.name}`, s.env]);
+      if (way?.vault?.session_env) out.push([`${at}.vault.session_env`, way.vault.session_env]);
+    }
+  }
+  return out;
+}
+
+// The name a package is published under: a uv package_spec's PEP 508
+// extras left off (`edgartools[ai]` is `edgartools` on PyPI, OSV and
+// GitHub advisories); every other strategy's spec as written.
+function packageBaseName(install) {
+  const spec = install?.package_spec;
+  if (typeof spec !== 'string') return spec;
+  return install.strategy === 'uv' ? spec.replace(/\[.*$/, '') : spec;
+}
+
+// A Python name as PEP 503 compares it: lower case, runs of - _ . one -.
+function normalizePython(name) {
+  return name.toLowerCase().replace(/[-_.]+/g, '-');
+}
+
+// Whether `install.constraints` holds `name` (PEP 503) to at least `floor`:
+// its entry has a `>=`, `==`, `~=` or `>` comparator of `floor` or higher.
+function constraintFloorHeld(install, name, floor) {
+  for (const entry of install?.constraints ?? []) {
+    const head = /^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$/.exec(String(entry));
+    if (!head || normalizePython(head[1]) !== normalizePython(name)) continue;
+    for (const [, , version] of head[2].matchAll(/(>=|==|~=|>)\s*([0-9][0-9A-Za-z.+-]*)/g)) {
+      if (parseVersion(version) && cmpVersion(version, floor) >= 0) return true;
+    }
+  }
+  return false;
+}
+
+// An icon is one drawing in these elements and attributes only. Its paint is
+// `none`, `currentColor` (follows Dark and Light) or a literal colour (a
+// brand's own: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, numeric `rgb()` or
+// `rgba()`), never a reference or keyword (`url(...)`, `var(...)`, `red`).
+// No entities, comments, doctypes, processing instructions (but the XML
+// declaration), links or `url(...)` anywhere.
+const SVG_ELEMENTS = new Set(['svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polyline', 'polygon', 'title', 'desc']);
+const SVG_TEXT_ELEMENTS = new Set(['title', 'desc']);
+const SVG_ATTRIBUTES = new Set([
+  'xmlns', 'viewBox', 'width', 'height', 'version', 'role', 'aria-hidden', 'aria-label', 'focusable',
+  'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'fill-rule', 'clip-rule', 'opacity', 'fill-opacity', 'stroke-opacity',
+  'd', 'cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'points', 'transform',
+]);
+const SVG_PAINT = /^(?:none|currentColor|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\))$/;
+
+function checkSvg(svg) {
+  const errs = [];
+  let body = svg.replace(/^\uFEFF?\s*<\?xml\s[^?]*\?>/, '');
+  if (/<[!?]/.test(body)) errs.push('holds a doctype, entity declaration, comment, CDATA or processing instruction');
+  if (/&(?!(?:amp|lt|gt|quot|apos);)/.test(body)) errs.push('holds a character or entity reference other than &amp; &lt; &gt; &quot; &apos;');
+  const stack = [];
+  let sawRoot = false;
+  let covered = 0;
+  for (const [token] of body.matchAll(/<[^>]*>|[^<]+/g)) {
+    covered += token.length;
+    if (!token.startsWith('<')) {
+      if (token.trim() && !SVG_TEXT_ELEMENTS.has(stack.at(-1))) errs.push(`holds text outside <title>/<desc>: ${JSON.stringify(token.trim().slice(0, 40))}`);
+      continue;
+    }
+    if (/^<[!?]/.test(token)) continue; // reported above
+    const close = /^<\/([A-Za-z][\w:.-]*)\s*>$/.exec(token);
+    if (close) {
+      if (stack.pop() !== close[1]) errs.push(`closes <${close[1]}> out of order`);
+      continue;
+    }
+    const open = /^<([A-Za-z][\w:.-]*)([\s\S]*?)(\/?)>$/.exec(token);
+    if (!open) {
+      errs.push(`has a malformed tag ${JSON.stringify(token.slice(0, 40))}`);
+      continue;
+    }
+    const [, name, attrText, selfClose] = open;
+    if (!sawRoot && name !== 'svg') errs.push(`starts with <${name}>, not <svg>`);
+    sawRoot = true;
+    if (!SVG_ELEMENTS.has(name)) errs.push(`uses <${name}>, which icons may not`);
+    const leftover = attrText.replace(/\s+([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g, (_, attr, quoted) => {
+      const value = quoted.slice(1, -1);
+      if (!SVG_ATTRIBUTES.has(attr)) errs.push(`<${name}> uses the attribute ${attr}`);
+      if (attr === 'xmlns' && value !== 'http://www.w3.org/2000/svg') errs.push(`xmlns is ${JSON.stringify(value)}`);
+      if ((attr === 'fill' || attr === 'stroke') && !SVG_PAINT.test(value.trim())) errs.push(`<${name}> ${attr}=${JSON.stringify(value)}: paint with none, currentColor or a literal colour`);
+      if (/url\s*\(|javascript:|data:|expression\s*\(|@import/i.test(value)) errs.push(`<${name}> ${attr} holds a link or url()`);
+      return '';
+    });
+    if (leftover.trim()) errs.push(`<${name}> has attributes that are not name="value": ${JSON.stringify(leftover.trim().slice(0, 40))}`);
+    if (!selfClose) stack.push(name);
+  }
+  if (covered !== body.length) errs.push('has a tag that never closes');
+  if (!sawRoot) errs.push('has no <svg> element');
+  if (stack.length) errs.push(`leaves <${stack.join('>, <')}> open`);
+  return [...new Set(errs)];
+}
+
+const has = (list, words) => (list ?? []).some((entry) => entry.length === words.length && entry.every((w, i) => w.toLowerCase() === words[i]));
+
+// Shopify's blocklist as audited (AUDIT.md, Commands; waves/active #13344):
+// every spelling found of an upgrade, a plugin, a scaffold, a listener, a
+// sign-in or a store change, spaced, colon and spaced-then-colon.
+const SHOPIFY_BLOCKED = [
+  ['upgrade'], ['config', 'autoupgrade', 'on'], ['config:autoupgrade:on'], ['config', 'autoupgrade:on'], ['config', 'autocorrect', 'on'], ['config:autocorrect:on'],
+  ['config', 'autocorrect:on'], ['plugins'], ['plugins', 'install'], ['plugins', 'add'], ['plugins', 'link'], ['plugins', 'update'],
+  ['plugins:install'], ['plugins:add'], ['plugins:link'], ['plugins:update'], ['plugins:reset'], ['plugins:uninstall'],
+  ['plugins:unlink'], ['plugins:remove'], ['plugins:inspect'], ['app', 'init'], ['app:init'], ['app', 'dev'],
+  ['app:dev'], ['app', 'graphiql'], ['app:graphiql'], ['app', 'webhook', 'trigger'], ['app:webhook:trigger'], ['app', 'webhook:trigger'],
+  ['theme', 'init'], ['theme:init'], ['theme', 'dev'], ['theme:dev'], ['theme', 'console'], ['theme:console'],
+  ['theme', 'language-server'], ['theme:language-server'], ['store', 'graphiql'], ['store:graphiql'], ['store', 'open'], ['store:open'],
+  ['hydrogen', 'init'], ['hydrogen:init'], ['hydrogen', 'upgrade'], ['hydrogen:upgrade'], ['hydrogen', 'login'], ['hydrogen:login'],
+  ['hydrogen', 'logout'], ['hydrogen:logout'], ['hydrogen', 'dev'], ['hydrogen:dev'], ['hydrogen', 'preview'], ['hydrogen:preview'],
+  ['hydrogen', 'debug', 'cpu'], ['hydrogen:debug:cpu'], ['hydrogen', 'debug:cpu'], ['auth'], ['auth:login'], ['auth:logout'],
+  ['store', 'auth'], ['store:auth'], ['store:auth:list'], ['store', 'auth:list'], ['store', 'stripe-auth'], ['store:stripe-auth'],
+  ['store', 'create'], ['store:create:dev'], ['store:create:preview'], ['store', 'create:dev'], ['store', 'create:preview'], ['store', 'delete'],
+  ['store:delete'], ['send-analytics'],
+];
+// CircleCI (dev.pill.circleci) as audited: AUDIT.md, Blocked flags and subcommands.
+const CIRCLECI_FLAGS = ['--jq', '--config', '-c'];
+const CIRCLECI_BLOCKED = [['env'], ['setting'], ['mcp'], ['extension'], ['auth', 'login']];
+const FIGMA_BLOCKED = [['connect', 'migrate'], ['connect', 'unpublish']];
+const SHOPIFY_FLAGS = ['--store', '-s', '--allow-mutations', '--output-file'];
+
+// ElevenLabs (dev.pill.elevenlabs) as audited: AUDIT.md, Commands.
+const ELEVENLABS_BLOCKED = [['auth'], ['residency'], ['say', 'config'], ['wif'], ['feedback'], ['generate-skills'], ['components'], ['onboard'], ['migrate'], ['completion']];
+const ELEVENLABS_FLAGS = ['--xi-api-key', '--api-key', '--base-url', '--wif-config', '--telemetry', '--player', '--insecure', '--intent', '--intent-checked', '--via', '--params'];
+const ELEVENLABS_DESTRUCTIVE = /(^|_)(delete|remove|revoke|purge|disable|unassign|cancel|clear|erase)(_|$)/;
+// Paid generations and writes: never read_only.
+const ELEVENLABS_SPENDS = [
+  ['say'], ['text-to-speech', 'convert'], ['text-to-sound-effects', 'convert'], ['music', 'compose'], ['dubbing', 'create'], ['speech-to-text', 'convert'],
+  ['speech-to-speech', 'convert'], ['audio-isolation', 'convert'], ['text-to-voice', 'design'], ['voices', 'ivc', 'create'], ['flows', 'image', 'create-and-wait'],
+  ['agents', 'push'], ['agents', 'conversations', 'get_signed_url'], ['agents', 'create'],
+];
+// Account administration, stored secrets, real calls and messages to people,
+// telephony, reselling and paid production orders: Admin only.
+const ELEVENLABS_ADMIN = [
+  ['service-accounts', 'api-keys', 'create'], ['service-accounts', 'api-keys', 'list'], ['workspaces', 'api-keys', 'disable'], ['workspace', 'invites', 'create'], ['webhooks', 'create'],
+  ['environment-variables', 'create'], ['agents', 'secrets', 'list'], ['agents', 'secrets', 'create'], ['agents', 'twilio', 'outbound_call'], ['agents', 'whatsapp', 'outbound_message'],
+  ['agents', 'batch-calls', 'create'], ['agents', 'phone-numbers', 'create'], ['reception', 'workspaces', 'create'], ['productions', 'orders', 'create'], ['voices', 'delete'], ['history', 'delete'],
+  ['tools', 'delete'], ['tests', 'delete'], ['agents', 'user-memory', 'erase'], ['agents', 'settings', 'update'], ['customer-support', 'tickets', 'create_message'],
+  ['customer-support', 'requesters', 'sync_slack'],
+];
+
+// What AppDrop is never suggested for: developers' flows, store releases,
+// simulator QA and web tools.
+const APPDROP_EXCLUDED = [
+  'fastlane', 'eas build', 'testflight upload', 'play store release', 'app store submission', 'simulator', 'emulator', 'pwa', 'web app',
+  // A developer's TestFlight, Play Console or build tooling (owner addendum
+  // #1, #32221), each directional: "without TestFlight", "without Play
+  // Console" and "without App Store Connect" from a person sharing their app
+  // stay (Review 2, #33799).
+  'to testflight', 'through testflight', 'on testflight', 'onto testflight', 'testflight build', 'testflight beta',
+  'to play console', 'in play console', 'on play console', 'via play console', 'through play console', 'play console upload', 'play console track', 'play console release',
+  'to app store connect', 'in app store connect', 'app store connect upload',
+  // `ci` alone vetoes "ci pipeline" and "ci cd" too (a one-word term
+  // matches the word wherever said).
+  'internal testing', 'xcodebuild', 'gradle', 'ci', 'beta testers',
+];
+// Bare vetoes that would also refuse a person's "without Play Console" or
+// "without App Store Connect": never in exclude_terms.
+const APPDROP_UNDIRECTED = ['play console', 'app store connect', 'testflight'];
+// One-word platform and file tags: each weighs a tag (3, FIT_LEAST), so a
+// developer's task that only names a platform would be offered AppDrop.
+const APPDROP_PLATFORM_TAGS = ['ios', 'android', 'macos', 'ipa', 'apk'];
+// What AppDrop's positive words (what it fits, its summary, about, summary
+// line, display name, aliases and tags) never say: `Entry::words` matches
+// them, so a developer's task would find it. A build, version, update,
+// distribution or devices beside a platform word ("speed up the Mac build",
+// "update WhatsApp on my iPhone") weighs 4, past FIT_LEAST (Review 3,
+// #34084); the same-link update story lives in setup_note, never matched.
+// Each is matched by its stems, as `Entry::words` matches (`stem`): "device",
+// "versions", "updated", "building" or "distributions" is caught as surely
+// as the form written here (#34223 M6).
+const APPDROP_DEVELOPER_WORDS = ['testflight', 'play console', 'technical'];
+const APPDROP_BUILD_WORDS = ['build', 'builds', 'version', 'update', 'updates', 'distribution', 'devices'];
+APPDROP_DEVELOPER_WORDS.push(...APPDROP_BUILD_WORDS);
+
+// `crates/hub/src/integrations.rs` `stem`, step for step: suffixes
+// (`STEM_SUFFIXES`, longest first) stripped while a stem keeps three
+// letters, a doubled last letter undone (never `ll`, `ss`, `zz`), a last
+// `y` of a word with a vowel an `i`, a last `ll` of a longer word one `l`.
+// A word under four letters is its own stem.
+const STEM_SUFFIXES = ['ings', 'ies', 'ing', 'ers', 'es', 'ed', 'er', 's', 'e'];
+const STEM_NO_PLURAL = ['news'];
+function stem(word) {
+  if (STEM_NO_PLURAL.includes(word)) return word;
+  const once = (w) => {
+    if ([...w].length < 4) return null;
+    for (const suffix of STEM_SUFFIXES) {
+      if (!w.endsWith(suffix)) continue;
+      const rest = w.slice(0, w.length - suffix.length);
+      if ([...rest].length < 3) continue;
+      if (suffix === 'ies') return `${rest}i`;
+      const chars = [...rest];
+      const [last, before] = [chars[chars.length - 1], chars[chars.length - 2]];
+      const doubled = ['ing', 'ings', 'ed', 'er', 'ers'].includes(suffix) && last === before && /\p{L}/u.test(last) && !['l', 's', 'z'].includes(last);
+      return doubled && chars.length > 3 ? chars.slice(0, -1).join('') : rest;
+    }
+    if (w.endsWith('y')) {
+      const rest = w.slice(0, -1);
+      if (/[aeiou]/.test(rest)) return `${rest}i`;
+    }
+    return null;
+  };
+  let out = word;
+  for (let i = 0; i < 6; i++) {
+    const shorter = once(out);
+    if (shorter === null) break;
+    out = shorter;
+  }
+  if (out.endsWith('ll') && [...out].length >= 5) out = out.slice(0, -1);
+  return out;
+}
+
+// Where a text says `phrase` by its stems, word for word: the words as said
+// ("Builds"), or null.
+function saysByStem(text, phrase) {
+  const said = String(text).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const want = phrase.split(' ').map(stem);
+  for (let at = 0; at + want.length <= said.length; at++) {
+    if (want.every((w, i) => stem(said[at + i]) === w)) return said.slice(at, at + want.length).join(' ');
+  }
+  return null;
+}
+// The clauses of a recommend-when note as `fits_when` / `not_for` split them
+// (crates/hub/src/integrations.rs): at ". " and "; ", a clause starting
+// "Not " or "Never " being what it is not for.
+function noteClauses(note) {
+  return String(note ?? '').split('. ').flatMap((s) => s.split('; '));
+}
+function negativeClause(clause) {
+  const lower = clause.trimStart().toLowerCase();
+  return lower.startsWith('not ') || lower.startsWith('never ');
+}
+
+// AppDrop (dev.pill.appdrop) as audited: AUDIT.md, Blocked subcommands,
+// Blocked flags, Output redaction.
+const APPDROP_VERSION = '0.14.1';
+const APPDROP_BLOCKED = [['chat'], ['login'], ['logout'], ['links']];
+const APPDROP_FLAGS = ['--origin', '--chat', '--key', '--token'];
+// What a run may print, and what must be gone from it once every pattern
+// has scrubbed it: the key itself, and for a JSON field its name too.
+const APPDROP_REDACTED = [
+  ['manageKey', '{"id":"abcdefghij","manageKey":"k3y_ABC-def"}', ['k3y', '"manageKey"']],
+  ['manageUrl', '{"manageUrl": "https://appdrop.app/d/abcdefghij/manage#k3y"}', ['k3y', '"manageUrl"']],
+  ['claimUrl', '{"claimUrl":"https://appdrop.app/claim#id=abcdefghij&key=k3y"}', ['k3y', '"claimUrl"']],
+  ['a /manage# fragment', 'update link: https://appdrop.app/d/abcdefghij/manage#k3y_ABC-def', ['k3y']],
+  ['a /claim# fragment', 'claim: https://appdrop.app/claim#id=abcdefghij&key=k3y%2Bx', ['k3y']],
+];
+// AppDrop's own upload output asks the reader to run `npx -y appdrop@latest
+// chat`, and its USAGE text (on --help, a bare run or an unknown option)
+// `npx appdrop chat ...` without -y (an outside wake path into an agent's
+// shell): each scrubbed from every run, as [sample, what must be gone].
+const APPDROP_CHAT_PROMPTS = [
+  ['Questions? Run npx -y appdrop@latest chat --drop abcdefghij', 'npx -y appdrop'],
+  ['  npx appdrop chat connect <share link> | chat instructions', 'npx appdrop'],
+  ['See "npx appdrop chat instructions" for wake setup', 'npx appdrop'],
+];
+function appdropScrubbed(patterns, sample) {
+  let out = sample;
+  for (const p of patterns) {
+    try { out = out.replace(new RegExp(p, 'g'), '[redacted]'); } catch { /* a pattern that does not compile scrubs nothing */ }
+  }
+  return out;
+}
+
+// A hosted server whose Read-only grant must never write: its documented
+// address, read_only and standard offered (read_only first), Read-only held
+// by `enforcement`, and, where scopes hold it, exactly `readOnlyScopes` at
+// Read-only with none of `writeScopes`.
+function hostedReadOnly(m, err, name, url, enforcement, readOnlyScopes, writeScopes) {
+  if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err(`${name} is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp`);
+  if (m.runtime?.remote_mcp_url !== url) err(`${name} runs at ${url}, the address its documentation names and its metadata's resource`);
+  if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err(`${name} signs in with OAuth and keeps no key: auth.flow remote_mcp_oauth, no secrets`);
+  if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err(`${name} offers Read-only first, then Standard: capability_tiers ["read_only", "standard"]`);
+  const oauth = m.auth?.remote_mcp_oauth ?? {};
+  if (oauth.read_only_enforcement !== enforcement) err(`${name}'s Read-only is held by ${enforcement}: auth.remote_mcp_oauth.read_only_enforcement ${JSON.stringify(enforcement)}`);
+  const scopes = oauth.scopes;
+  const atReadOnly = Array.isArray(scopes) ? scopes : scopes?.read_only;
+  if (readOnlyScopes && !deepEqual(atReadOnly, readOnlyScopes)) err(`${name}'s Read-only asks for ${JSON.stringify(readOnlyScopes)} alone: auth.remote_mcp_oauth.scopes.read_only`);
+  for (const scope of writeScopes) if ((atReadOnly ?? []).includes(scope)) err(`${name}'s Read-only never asks for ${scope}`);
+  if (m.triggers?.length) err(`${name} has no triggers: nothing listens or polls`);
+}
+
+// Recruiting and HR hosted servers (workable/AUDIT.md, deel/AUDIT.md):
+// scopes no level ever asks for.
+const WORKABLE_NEVER = ['w_offers', 'w_members', 'w_departments', 'w_reviews', 'w_surveys', 'w_requisitions', 'w_employees', 'w_jobs'];
+// Quarto's Standard allowlist and its blocked subcommands (quarto/AUDIT.md).
+const QUARTO_STANDARD = [['render'], ['convert'], ['create'], ['remove'], ['inspect'], ['check'], ['list'], ['tools'], ['help']];
+// The two-word entries are tool lifecycle under words Standard allows: `tools install|update|uninstall`
+// and `remove tool|tinytex|chromium|chrome-headless-shell|verapdf` download or delete global tools.
+const QUARTO_BLOCKED = [['preview'], ['serve'], ['install'], ['uninstall'], ['update'], ['pandoc'], ['typst'], ['run'], ['add'], ['use'], ['call'], ['tools', 'install'], ['tools', 'update'], ['tools', 'uninstall'], ['remove', 'tool'], ['remove', 'tinytex'], ['remove', 'chromium'], ['remove', 'chrome-headless-shell'], ['remove', 'verapdf']];
+// Every spelling pandoc 3.14 takes for its writer (sha256-verified release probe): -t, -w,
+// --to, and --write's unique GetOpt prefixes; --t, --w and --wr are ambiguous (rc=6).
+const PANDOC_WRITER_FLAGS = ['-t', '-w', '--to', '--wri', '--writ', '--write'];
+// -D and the unique GetOpt prefixes of --print-default-template (--print-default-t on;
+// shorter ones are ambiguous with --print-default-data-file, rc=6).
+const PANDOC_PRINT_TEMPLATE_FLAGS = ['-D', ...Array.from({ length: 'template'.length }, (_, i) => `--print-default-${'template'.slice(0, i + 1)}`)];
+const DEEL_NEVER = /^(payments|global-payroll|on-demand-payroll|off-cycle-payments|invoice|invoice-adjustments|withdrawals|treasury-vendorbill|adjustments|payslips|accounting|webhooks|tokens|public-token|immigration|i-9|ic-payment-items|pay-and-bill|payment-statements)(:|$)|^(contracts|timesheets|time-tracking|milestones):write$/;
+
+// Kubernetes (dev.pill.kubectl): its AUDIT.md, Levels. Read-only lists
+// `get` and `describe` by kind, word for word, so a Secret is never named
+// there: not as `secret`, `secrets`, `Secret` or `secret.v1.`, and never
+// through a comma list (`pods,secrets`), a `TYPE/NAME` word, `all` (which
+// takes in custom resources of that category) or `--raw`. `diff` (which
+// prints a Secret's last-applied annotation as context, and echoes a file
+// or URL body in its decode error) and `config view` (which prints OIDC
+// and exec credentials) stay above it, with shells, tunnels and changes.
+const KUBECTL_READ_ONLY_NEVER = ['exec', 'port-forward', 'proxy', 'attach', 'cp', 'debug', 'run', 'apply', 'create', 'patch', 'replace', 'delete', 'edit', 'scale', 'rollout', 'label', 'annotate', 'set', 'drain', 'cordon', 'uncordon', 'taint', 'certificate', 'plugin', 'kustomize', 'cluster-info', 'diff'];
+const KUBECTL_ADMIN_ONLY = ['exec', 'port-forward', 'proxy', 'attach', 'cp', 'debug', 'run'];
+// Every spelling kubectl reads as a flag: it folds each `_` in a flag's name
+// into `-`, so `--client_key` is `--client-key` and `--insecure-skip-tls-verify`
+// has eight spellings. Each must be blocked by name.
+const kubectlSpellings = (flag) => {
+  if (!flag.startsWith('--')) return [flag];
+  let out = [''];
+  flag.slice(2).split('-').forEach((part, i) => { out = i === 0 ? [part] : out.flatMap((s) => [`${s}-${part}`, `${s}_${part}`]); });
+  return out.map((s) => `--${s}`);
+};
+// Connection (a proxy among them), credential, TLS, profiling and cache flags:
+// refused at every level.
+const KUBECTL_FLAGS = ['--kubeconfig', '--kuberc', '--server', '-s', '--token', '--username', '--password', '--certificate-authority', '--client-certificate', '--client-key', '--insecure-skip-tls-verify', '--tls-server-name', '--insecure-skip-tls-verify-backend', '--profile', '--profile-output', '--cache-dir', '--proxy-url'].flatMap(kubectlSpellings);
+const KUBECTL_IMPERSONATION = ['--as', '--as-group', '--as-uid', '--as-user-extra'].flatMap(kubectlSpellings);
+const KUBECTL_READ_ONLY_FLAGS = [[['get'], '-f'], [['get'], '--filename'], [['get'], '-k'], [['get'], '--kustomize'], [['describe'], '-f'], [['describe'], '--filename'], [['describe'], '-k'], [['describe'], '--kustomize'], [[], '-v'], [[], '--v'], [[], '--vmodule']];
+const KUBECTL_TEMPLATE_FILES = ['go-template-file', 'jsonpath-file', 'templatefile', 'custom-columns-file'];
+
+// The per-tool rules the catalog was approved with (wiki
+// architecture/integrations, waves/active #10077, #10303). Each runs only
+// when that integration is in the tree.
+// Splunk MCP Server's reads (splunk/AUDIT.md): discovery, alert visibility,
+// the AI Assistant's SPL help and Observability reads.
+const SPLUNK_READ_ONLY_TOOLS = [
+  'splunk_get_info', 'splunk_get_indexes', 'splunk_get_index_info', 'splunk_get_metadata', 'splunk_get_sourcetypes', 'splunk_get_user_info', 'splunk_get_user_list',
+  'splunk_get_kv_store_collections', 'splunk_get_knowledge_objects', 'splunk_get_query_results', 'splunk_list_alerts', 'splunk_get_alert_details', 'splunk_list_fired_alerts',
+  'splunk_get_fired_alert_details', 'splunk_get_fired_alert_results', 'splunk_get_alert_action_status', 'splunk_get_alert_throttle', 'splunk_list_active_throttles', 'splunk_find_silent_alerts',
+  'saia_generate_spl', 'saia_explain_spl', 'saia_optimize_spl', 'saia_ask_splunk_question', 'saia_find_data_source',
+  'o11y_get_apm_environments', 'o11y_get_apm_services', 'o11y_get_apm_service_errors_and_requests', 'o11y_get_apm_service_latency', 'o11y_get_apm_service_dependencies',
+  'o11y_get_apm_trace_tool', 'o11y_get_apm_exemplar_traces', 'o11y_get_apm_profiling_data', 'o11y_search_alerts_or_incidents',
+];
+
+const POLICIES = {
+  'dev.pill.kubectl': (m, err) => {
+    const levels = m.runtime?.tier_subcommands ?? {};
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard', 'admin'])) err('Kubernetes offers read_only, standard and admin');
+    for (const level of ['read_only', 'standard', 'admin']) if (!(levels[level] ?? []).length) err(`Kubernetes lists what ${level} may run: an unlisted level would run any kubectl plugin on PATH`);
+    for (const words of levels.read_only ?? []) {
+      if (words.some((w) => /secret/i.test(w))) err(`Kubernetes Read-only never reads Secrets: ${JSON.stringify(words)}`);
+      if (KUBECTL_READ_ONLY_NEVER.includes(words[0])) err(`Kubernetes Read-only never runs ${JSON.stringify(words)}`);
+      if (['get', 'describe'].includes(words[0]) && (words.length !== 2 || /[,/.]/.test(words[1]) || words[1] === 'all')) err(`Kubernetes Read-only names one built-in kind after ${words[0]}, as a plain word, never all: ${JSON.stringify(words)}`);
+      if (words[0] === 'config' && words[1] !== 'get-contexts' && words[1] !== 'current-context') err(`Kubernetes Read-only only names its contexts: ${JSON.stringify(words)}`);
+      if (words[0] === 'auth' && !['can-i', 'whoami'].includes(words[1])) err(`Kubernetes Read-only only asks what it may do: ${JSON.stringify(words)}`);
+    }
+    for (const words of levels.standard ?? []) {
+      if (KUBECTL_ADMIN_ONLY.includes(words[0])) err(`Kubernetes keeps ${words[0]} for Admin`);
+      if (words[0] === 'config' && (words.length === 1 || words[1] === 'view')) err('Kubernetes keeps config view for Admin: it prints OIDC and exec credentials');
+    }
+    const flags = m.runtime?.blocked_flags ?? [];
+    const blocked = (flag, sub = [], tier) => flags.some((f) => f.flag === flag && deepEqual(f.subcommand ?? [], sub) && (tier ? !f.tier || f.tier === tier || (tier === 'read_only' && f.tier === 'standard') : !f.tier));
+    for (const flag of KUBECTL_FLAGS) if (!blocked(flag)) err(`Kubernetes refuses ${flag} at every level: the machine's kubeconfig picks the cluster, its credentials and its TLS checks, and nothing writes profiles or caches`);
+    for (const flag of KUBECTL_IMPERSONATION) if (!blocked(flag, [], 'standard')) err(`Kubernetes refuses ${flag} below Admin`);
+    for (const [sub, flag] of KUBECTL_READ_ONLY_FLAGS) if (!blocked(flag, sub, 'read_only')) err(`Kubernetes refuses ${sub.join(' ')} ${flag} at Read-only`);
+    if (!blocked('--raw', ['get'], 'standard')) err('Kubernetes refuses get --raw below Admin: it prints raw API answers');
+    for (const flag of ['--address', '--www', '-w', ...kubectlSpellings('--accept-hosts'), ...kubectlSpellings('--disable-filter')]) if (!blocked(flag, ['proxy'])) err(`Kubernetes keeps proxy on loopback and filtered: proxy ${flag}`);
+    if (!blocked('--address', ['port-forward'])) err('Kubernetes keeps port-forward on loopback: port-forward --address');
+    for (const prefix of KUBECTL_TEMPLATE_FILES) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`Kubernetes refuses -o ${prefix}=: it reads a file on the machine into the output`);
+    if (m.runtime?.env_overrides?.KUBECTL_KUBERC !== 'false') err('Kubernetes turns kuberc preferences and aliases off: KUBECTL_KUBERC=false');
+    for (const level of ['read_only', 'standard', 'admin']) {
+      for (const words of levels[level] ?? []) {
+        if (words[0] === 'create' && words.length === 1) err(`Kubernetes ${level} never lists a bare create: an unknown create word runs a kubectl-create-* program from PATH (KUBECTL_ENABLE_CMD_SHADOW=false does not stop it in 1.38)`);
+        if (words[0] === 'create' && words[1] === 'token' && level !== 'admin') err('Kubernetes keeps create token (a service-account token) for Admin');
+      }
+    }
+    if (m.runtime?.env_overrides?.KUBECTL_ENABLE_CMD_SHADOW !== 'false') err('Kubernetes never lets a kubectl-create-* program on PATH stand in for create: KUBECTL_ENABLE_CMD_SHADOW=false');
+  },
+  'dev.pill.stripe': (m, err) => hostedReadOnly(m, err, 'Stripe', 'https://mcp.stripe.com', 'tool_annotations', ['mcp'], []),
+  'dev.pill.shopify': (m, err) => {
+    // @shopify/cli keeps `autoUpgradeEnabled` (default on) in conf/env-paths:
+    // XDG on Linux, ~/Library/Preferences on macOS, which no seed reaches.
+    if (m.install?.no_auto_update !== true) err('Shopify never updates itself: install.no_auto_update true');
+    if (!deepEqual(m.runtime?.os_support, ['linux'])) err('Shopify runs on Linux nodes only: on macOS its auto-upgrade switch lives in ~/Library/Preferences, out of the profile\'s reach (os_support ["linux"])');
+    const seed = (m.profiles?.seed_files ?? []).find((s) => s.path === 'config/shopify-cli-kit-nodejs/config.json');
+    let off = false;
+    try { off = JSON.parse(seed?.content ?? 'null')?.autoUpgradeEnabled === false; } catch { off = false; }
+    if (!seed || !off || seed.overwrite !== true || (seed.mode ?? 'static') !== 'static') err('Shopify seeds config/shopify-cli-kit-nodejs/config.json with {"autoUpgradeEnabled":false}, static, overwrite true, before every run');
+    if ((m.profiles?.seed_files ?? []).some((s) => String(s.path).includes('shopify-cli-store'))) err('Shopify never seeds shopify-cli-store-nodejs: it holds the store sign-ins');
+    if (m.profiles?.isolation !== 'xdg_env') err('Shopify keeps each profile in its own XDG folders (isolation xdg_env)');
+    if (m.runtime?.env_overrides?.SHOPIFY_CLI_NO_ANALYTICS !== '1') err('Shopify turns its analytics off: SHOPIFY_CLI_NO_ANALYTICS=1');
+    if ('CI' in (m.runtime?.env_overrides ?? {})) err('Shopify never sets CI: it refuses interactive sign-in');
+    for (const words of SHOPIFY_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`Shopify must block ${JSON.stringify(words)}`);
+    for (const flag of SHOPIFY_FLAGS) {
+      if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`Shopify must block the flag ${flag} on every call`);
+    }
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only'])) err('Shopify is read-only, enforced by its sign-in scopes: capability_tiers ["read_only"]');
+    if (!deepEqual(m.runtime?.tier_subcommands?.read_only, [['store', 'info'], ['store', 'execute']])) err('Shopify\'s Read-only level runs only ["store","info"] and ["store","execute"]');
+    const scopes = m.auth?.login_args?.[m.auth.login_args.indexOf('--scopes') + 1] ?? '';
+    if (!scopes || !scopes.split(',').every((s) => s.startsWith('read_'))) err('Shopify signs in with read_* scopes only');
+    for (const host of m.permissions?.network ?? []) if (/shopifysvc\.com$/i.test(host)) err(`Shopify reaches no telemetry host: ${host}`);
+    if ((m.triggers ?? []).length) err('Shopify has no trigger: store execute prints one {data, extensions} envelope, and a cursor would sit inside a search string');
+  },
+  'dev.pill.quickbooks': (m, err) => {
+    // Intuit has one accounting scope, which reads and writes, so the levels
+    // are Pill's own: each names every command it may run, two words long (or
+    // a leaf), and no longer one admits a void or a delete.
+    if (m.runtime?.command !== 'pill-quickbooks' || m.install?.strategy !== 'system_binary') err("QuickBooks runs Pill's own pill-quickbooks, shipped beside pill-node");
+    const oauth = m.auth?.oauth ?? {};
+    if (m.auth?.flow !== 'oauth_pkce' || !oauth.broker_url || oauth.use_pkce !== false || (m.auth?.secrets ?? []).length || (m.auth?.fields ?? []).some((f) => f.name !== 'environment')) err("QuickBooks signs in through Pill's broker and asks for no developer keys (Intuit's Developer Terms)");
+    if (!deepEqual(oauth.scopes, ['com.intuit.quickbooks.accounting'])) err('QuickBooks asks for the accounting scope alone, never payments');
+    if (!deepEqual(oauth.return_params?.realmId, { env: 'QBO_REALM_ID', pattern: '[0-9]{1,32}' })) err('QuickBooks holds realmId to 1 to 32 digits and refuses a sign-in without it');
+    if (m.auth?.fields?.[0]?.default !== 'production') err('QuickBooks opens live books unless a sandbox is picked');
+    const levels = m.runtime?.tier_subcommands ?? {};
+    const [readOnly, standard, admin] = ['read_only', 'standard', 'admin'].map((level) => (levels[level] ?? []).map((w) => w.join(' ')));
+    if (!readOnly.length || !standard.length || !admin.length) err('QuickBooks names what every level runs, Admin too (runtime.tier_subcommands)');
+    const LEAVES = ['check', 'query', 'reports'];
+    for (const words of admin) if (words.split(' ').length !== 2 && !LEAVES.includes(words)) err(`QuickBooks lists two-word commands or a leaf: ${JSON.stringify(words)} would admit all under it`);
+    for (const words of readOnly) if (!LEAVES.includes(words) && !/ (list|get|info|preferences)$/.test(words)) err(`QuickBooks Read-only may not run ${JSON.stringify(words)}: it writes`);
+    for (const words of standard) if (/ (void|delete)$/.test(words)) err(`QuickBooks Standard may not run ${JSON.stringify(words)}: that is Admin's`);
+    if (readOnly.some((w) => !standard.includes(w)) || standard.some((w) => !admin.includes(w))) err('each QuickBooks level runs all the one below it does');
+    if ((m.triggers ?? []).length) err('QuickBooks has no trigger: Intuit offers webhooks, which Pill never takes');
+  },
+  'dev.pill.figma-code-connect': (m, err) => {
+    // `migrate`, and `unpublish` without `--node`, run the project's own
+    // parser (figma.config.json `parserCommand` through a shell, its gradlew,
+    // or `swift run`) with FIGMA_ACCESS_TOKEN in its environment
+    // (itm_01M9YD7SCBP19VYQC0SFS64076). runtime.args start with `connect`,
+    // so each block is written under it.
+    if (m.runtime?.args?.[0] !== 'connect') err('Figma Code Connect pins `connect` as its first runtime.args word');
+    for (const words of FIGMA_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`Figma Code Connect must block ${JSON.stringify(words)}: it runs the project's parser with the token`);
+  },
+  'dev.pill.stripe-link': (m, err) => {
+    // Inbound listeners, agent-config writers, self-approval and a second auth file stay out.
+    for (const words of [['serve'], ['mcp'], ['skills'], ['skill'], ['identity'], ['demo'], ['onboard'], ['test-helpers'], ['payment-methods', 'add'], ['spend-request', 'simulate'], ['auth', 'login'], ['auth', 'logout'], ['auth', 'upgrade']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Stripe Link must block ${JSON.stringify(words)}`);
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    // incur's output slicing and envelope (`--token-offset`, `--token-limit`,
+    // `--full-output`) would split a card number across calls or escape it
+    // past the redaction: blocked with the rest (Review 1 P2-1).
+    for (const flag of ['--auth', '--verbose', '--mcp', '--update', '--incur-update-check', '--incur-binary-apply', '--approve', '--use-approval-policy', '--useApprovalPolicy', '--approval-detail', '--approvalDetail', '--completion-callback-url', '--completionCallbackUrl', '--nonce', '--token-offset', '--token-limit', '--full-output']) if (!flags.has(flag)) err(`Stripe Link must block ${flag} everywhere`);
+    // Each account's session is a file of its profile's own, said as one.
+    if (m.profiles?.file_envs?.LINK_AUTH_FILE !== 'link-cli/session.json') err('Stripe Link keeps each account in its profile: profiles.file_envs.LINK_AUTH_FILE "link-cli/session.json"');
+    if (m.profiles?.extra_dir_envs?.LINK_AUTH_FILE != null) err('Stripe Link\'s LINK_AUTH_FILE names a file: profiles.file_envs, never extra_dir_envs');
+    if (m.install?.strategy !== 'github_release') err('Stripe Link installs the standalone release binary, never the npm package (its postinstall runs `npx skills add -g`)');
+    // A read-only prefix that reaches `spend-request retrieve` (it, or bare
+    // `spend-request`) is allowed only while `--include` (its card) is
+    // blocked there at read-only: by an entry of every level, or of
+    // read_only or standard, on retrieve or a prefix of it.
+    const retrieve = ['spend-request', 'retrieve'];
+    const reaches = (p) => p.length > 0 && p.length <= retrieve.length && p.every((w, i) => w === retrieve[i]);
+    const includeHeld = (m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--include' && (!f.subcommand || reaches(f.subcommand)) && (!f.tier || f.tier === 'read_only' || f.tier === 'standard'));
+    if ((m.runtime?.tier_subcommands?.read_only ?? []).some(reaches) && !includeHeld) err('Stripe Link: spend-request retrieve can --include card, so read_only runs it only with --include blocked at read_only');
+    // Card numbers and codes are scrubbed from every run's output.
+    if (!(m.runtime?.output_redaction?.presets ?? []).includes('payment_card')) err('Stripe Link scrubs card numbers and codes from every run: runtime.output_redaction.presets ["payment_card"]');
+    for (const p of m.auth?.providers ?? []) {
+      // `auth status` exits 0 signed out: only its JSON proves a sign-in.
+      // `auth status --format json` prints a list of one status: its first item's field.
+      if (!deepEqual(p.test_json_match, { '0.authenticated': true })) err(`Stripe Link's ${p.id} way in proves a sign-in by auth status saying it: test_json_match {"0.authenticated": true}`);
+      if (!deepEqual((p.logout_args ?? []).slice(0, 2), ['auth', 'logout'])) err(`Stripe Link's ${p.id} way in signs a profile out with the owner's own auth logout: logout_args`);
+    }
+  },
+  'dev.pill.uber': (m, err) => {
+    if (!has(m.runtime?.blocked_subcommands, ['status'])) err('Uber must block bare `status` (it probes Eats and opens a headed browser): ["status"]');
+    for (const t of m.triggers ?? []) if (!t.dedupe_key) err(`Uber trigger ${t.id} has no dedupe_key: it would emit every poll`);
+  },
+  'dev.pill.datadog': (m, err) => hostedReadOnly(m, err, 'Datadog', 'https://{site.mcp}/v1/mcp', 'tool_annotations', ['mcp_all'], []),
+  // PostHog's server gives Pill one tool, `exec`, for reads and changes alike, marked readOnlyHint false: a Read-only
+  // level would list no tool at all (posthog/AUDIT.md, Levels). With no scopes named the hub asks for every one the
+  // server advertises, `write` in each product area, which is what Standard needs.
+  'dev.pill.posthog': (m, err) => {
+    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err('PostHog is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp');
+    if (m.runtime?.remote_mcp_url !== 'https://mcp.posthog.com/mcp') err('PostHog runs at https://mcp.posthog.com/mcp, the address its documentation names and its metadata\'s resource');
+    if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err('PostHog signs in with OAuth and keeps no key: auth.flow remote_mcp_oauth, no secrets');
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('PostHog offers Standard alone: its one tool also writes, so Read-only would offer no tools (capability_tiers ["standard"])');
+    if (m.auth?.remote_mcp_oauth?.scopes !== undefined) err('PostHog names no scopes: the hub asks for those its server advertises');
+    if (m.triggers?.length) err('PostHog has no triggers: nothing listens or polls');
+  },
+  'dev.pill.neon': (m, err) => hostedReadOnly(m, err, 'Neon', 'https://mcp.neon.tech/mcp', 'both', ['read'], ['write']),
+  'dev.pill.todoist': (m, err) => hostedReadOnly(m, err, 'Todoist', 'https://ai.todoist.net/mcp', 'both', ['data:read'], ['data:read_write']),
+  'dev.pill.github': (m, err) => {
+    for (const words of [['alias', 'set'], ['extension', 'install'], ['extension', 'exec']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`GitHub must block ${JSON.stringify(words)}`);
+  },
+  'dev.pill.tailscale': (m, err) => {
+    if (m.runtime?.execution_locality !== 'local_host_only') err('Tailscale stays on its node: execution_locality local_host_only');
+    if (m.runtime?.proxy_allowed !== false) err('Tailscale is never proxied: proxy_allowed false');
+    for (const w of ['switch', 'up', 'set', 'login', 'logout', 'lock', 'funnel', 'serve']) if (!has(m.runtime?.blocked_subcommands, [w])) err(`Tailscale is read-only: ["${w}"] must be blocked`);
+  },
+  'dev.pill.docker': (m, err) => {
+    if (m.runtime?.execution_locality !== 'local_host_only') err('Docker stays on its node: execution_locality local_host_only');
+  },
+  'dev.pill.bitwarden': (m, err) => {
+    if (m.install?.strategy !== 'github_release') err('Bitwarden installs from GitHub Releases only (never npm, CVE-2026-42994)');
+    for (const url of Object.values(m.install?.download_urls ?? {})) {
+      if (!/\/bw-oss-[^/]+$/.test(url)) err(`Bitwarden downloads only bw-oss-* builds (never the proprietary bw-bit-*): ${url}`);
+    }
+    if (!has(m.runtime?.blocked_subcommands, ['config', 'server'])) err('Bitwarden must block ["config", "server"]');
+  },
+  'dev.pill.openbao': (m, err) => {
+    if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it writes the shared ~/.vault-token)');
+  },
+  'dev.pill.heroku': (m, err) => {
+    if (m.install?.strategy !== 'npm') err('Heroku installs through npm only');
+  },
+  // botocore falls back to ~/.aws/credentials, ~/.aws/config, /etc/boto.cfg
+  // and ~/.boto when the profile's own keys are incomplete (no
+  // AWS_ACCESS_KEY_ID kept), and HOME is the member's on macOS: each is
+  // pinned to a folder of the profile's own, which botocore reads as no file
+  // at all. AWS_CREDENTIAL_FILE stays unset: a folder there fails every run.
+  'dev.pill.aws': (m, err) => {
+    const dirs = m.profiles?.extra_dir_envs ?? {};
+    if (dirs.AWS_SHARED_CREDENTIALS_FILE !== 'aws/credentials' || dirs.AWS_CONFIG_FILE !== 'aws/config') err('AWS pins its shared files to the profile\'s own folder: profiles.extra_dir_envs.AWS_SHARED_CREDENTIALS_FILE "aws/credentials" and AWS_CONFIG_FILE "aws/config", never the node user\'s ~/.aws');
+    if (dirs.BOTO_CONFIG !== 'aws/boto') err('AWS pins boto\'s config to the profile\'s own folder: profiles.extra_dir_envs.BOTO_CONFIG "aws/boto", never /etc/boto.cfg or the node user\'s ~/.boto');
+    if ('AWS_CREDENTIAL_FILE' in dirs || 'AWS_CREDENTIAL_FILE' in (m.runtime?.env_overrides ?? {})) err('AWS leaves AWS_CREDENTIAL_FILE unset: botocore reads it only when set, and a folder there fails every run');
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => !f.subcommand && f.flag === '--profile')) err('AWS must block --profile on every run (it drops the profile\'s keys for a named profile)');
+    // The CLI's own `aws sso login` caches its token under $HOME/.aws, the
+    // member's own on macOS: an IAM Identity Center way is the node's own
+    // sign-in (auth.aws_sso), and agents never run the CLI's.
+    const ways = m.auth?.providers ?? [m.auth ?? {}];
+    for (const w of ways) if (w.flow === 'device_code' && !w.aws_sso) err(`AWS signs in to IAM Identity Center on the node itself (auth.aws_sso), never with the CLI's own sso login: ${w.id ?? 'auth'}`);
+    // `sso get-role-credentials` and `sso-oidc` would mint credentials for
+    // any role the person has, or start sign-ins of their own.
+    for (const words of [['sso', 'login'], ['sso', 'logout'], ['sso', 'get-role-credentials'], ['sso-oidc'], ['configure', 'sso'], ['configure', 'sso-session'], ['configure', 'export-credentials']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`AWS must block ${JSON.stringify(words)} for agents`);
+  },
+  'dev.pill.imessage': (m, err) => {
+    if (m.runtime?.execution_locality !== 'macos_node_only' || !deepEqual(m.runtime?.os_support, ['macos'])) err('iMessage runs on a macOS node only');
+    if (m.runtime?.per_machine !== true) err('iMessage keeps a machine for each profile: per_machine true (rulings 8 and 43)');
+  },
+  'dev.pill.better-stack': (m, err) => {
+    if (m.tier !== 'official_remote_mcp') err('Better Stack is an Official Remote MCP');
+  },
+  'dev.pill.notion': (m, err) => {
+    if (m.tier !== 'official_remote_mcp') err('Notion is an Official Remote MCP');
+  },
+  'dev.pill.agent-browser': (m, err) => {
+    for (const words of [['plugin'], ['plugins'], ['upgrade']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    if (m.display_name !== 'Web Browser' || m.summary !== 'Gives agents their own browser, separate from yours') err('Agent Browser is "Web Browser": "Gives agents their own browser, separate from yours" (beside Your Browser)');
+    if (m.instead?.id !== 'dev.pill.your-browser') err('Web Browser points at Your Browser for the member\'s own browser (instead)');
+  },
+  'dev.pill.your-browser': (m, err) => {
+    if (m.display_name !== 'Your Browser' || m.summary !== 'Lets agents use your Chrome or Edge, signed in as you') err('BrowserSkill is "Your Browser": "Lets agents use your Chrome or Edge, signed in as you"');
+    if (m.instead?.id !== 'dev.pill.agent-browser') err('Your Browser points at Web Browser for a browser of agents\' own (instead)');
+    if (m.auth?.extension_pair?.pair_optional === true) err('Your Browser pairs before it connects: pair_optional is not true (spec 6.8, open point 35)');
+    for (const words of [['daemon', 'pair'], ['daemon', 'revoke'], ['daemon', 'rotate']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser keeps pairing from agents: ${JSON.stringify(words)} must be blocked (setup runs it)`);
+    if (m.runtime?.env_overrides?.BSK_UPDATE_MANIFEST_URL !== '') err('bsk fetches its update manifest from Tencent COS and GitHub every 30 minutes unless BSK_UPDATE_MANIFEST_URL is set empty');
+    const readOnly = m.runtime?.tier_subcommands?.read_only ?? [];
+    if (!readOnly.length) err('Your Browser\'s Read-only level lists what it may run (runtime.tier_subcommands.read_only, ruling 34)');
+    const acts = ['click', 'fill', 'type', 'press', 'evaluate', 'navigate', 'open', 'goto', 'upload', 'download', 'cookies', 'storage', 'close', 'daemon', 'mcp', 'hover', 'drag', 'select', 'focus', 'blur', 'wheel', 'scroll-to', 'reload', 'navigate-back', 'navigate-forward', 'record', 'video', 'cooperate', 'step', 'plan', 'recipe', 'dialog', 'operation', 'emulate', 'window', 'request-help', 'debug', 'sync', 'update', 'install-skill'];
+    for (const prefix of readOnly) if (acts.includes(prefix[0]) || (prefix[0] === 'tab' && prefix[1] !== 'list')) err(`Read-only may not run ${JSON.stringify(prefix)}: it acts`);
+    if (m.profiles?.multi_profile !== true || m.profiles?.config_dir_scope !== 'per_machine') err('Your Browser pairs another browser as another profile, all on one bsk service per machine: multi_profile true, config_dir_scope per_machine');
+    if (m.category !== 'web_media_design' || m.subcategory !== 'web') err('Your Browser sits on Web, Media & Design, Web');
+    if (m.runtime?.execution_locality !== 'local_host_only' || m.runtime?.proxy_allowed !== false || m.runtime?.per_machine !== true) err('Your Browser is one machine\'s browser: local_host_only, proxy_allowed false, per_machine true');
+    if (m.runtime?.env_overrides?.BSK_AUTO_UPDATE !== 'off') err('bsk updates itself unless BSK_AUTO_UPDATE=off');
+    for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
+    if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
+    const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
+    if (stores.chrome !== 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi' || stores.edge !== 'https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg') err('Your Browser installs BrowserSkill from its Chrome Web Store and Edge Add-ons pages');
+  },
+  'dev.pill.blender': (m, err) => {
+    if (m.upstream_repo !== 'https://github.com/anomalyco/baku' || m.binary_name !== 'ba' || m.runtime?.command !== 'ba') err('Blender runs through Baku (anomalyco/baku, ba)');
+    if (m.name !== 'Baku' || m.display_name !== 'Blender') err('Blender is read as Blender, and What runs says Baku: name Baku, display_name Blender');
+    if (m.profiles?.config_dir_env !== 'BAKU_RUNTIME_DIR') err('Baku keeps each profile\'s runtime in its own folder: profiles.config_dir_env BAKU_RUNTIME_DIR');
+    if (!deepEqual(Object.keys(m.install?.download_urls ?? {}).sort(), ['darwin_arm64', 'linux_x86_64'])) err('Baku builds only for darwin_arm64 and linux_x86_64');
+  },
+  // Comfy-Org's comfy-cli, in place of the refused artokun/comfyui-mcp
+  // (D-2 waves/merges #12063): the member's own server, nothing installed.
+  'dev.pill.comfyui': (m, err) => {
+    if (m.tier !== 'open_source_cli' || m.runtime?.mode !== 'cli' || m.runtime?.command !== 'comfy') err('ComfyUI is Comfy-Org\'s comfy-cli run once per call: tier open_source_cli, runtime.mode cli, command comfy');
+    // The flag outranks COMFY_WHERE, a comfy.yaml in the working folder, the
+    // persisted where_default and the cloud auto-detect.
+    if (!deepEqual(m.runtime?.args, ['--where=local', '--json'])) err('ComfyUI pins runtime.args ["--where=local", "--json"]: never Comfy Cloud, whatever the folder or comfy-cli\'s settings say');
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    for (const flag of ['--where', '--host', '--port', '--api-key', '--notify', '--cloud-project', '--cloud-project-none', '--workspace', '--recent', '--here', '--install-completion', '--show-completion']) if (!flags.has(flag)) err(`ComfyUI must block ${flag} on every run (it picks another server, Comfy Cloud, a key, a local install or a detached process)`);
+    for (const words of [['install'], ['update'], ['launch'], ['stop'], ['node'], ['manager'], ['standalone'], ['dependency'], ['set-default'], ['setup'], ['cloud'], ['deploy'], ['storage'], ['build'], ['assets'], ['auth'], ['agent'], ['extension'], ['tracking'], ['feedback'], ['skills'], ['skill'], ['_watch'], ['generate'], ['project'], ['knowledge'], ['agent-review'], ['pr-cache'], ['run-cli'], ['code-search'], ['code-search-context'], ['cs'], ['model', 'download'], ['model', '_download-worker'], ['model', 'remove'], ['model', 'upload'], ['templates', '_refresh-cache']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`ComfyUI must block ${JSON.stringify(words)}`);
+    const env = m.runtime?.env_overrides ?? {};
+    for (const name of ['COMFY_NO_TELEMETRY', 'COMFY_NO_UPDATE_CHECK', 'COMFY_CLI_NO_REMOTE_REFRESH', 'COMFY_NO_WATCH', 'COMFY_CLI_NO_MODEL_ASSET_LOOKUP', 'COMFY_KNOWLEDGE_DISABLE']) if (env[name] !== '1') err(`ComfyUI turns ${name} on: env_overrides.${name} "1"`);
+    // On macOS and Windows HOME is the member's: comfy-cli's secrets store
+    // (Comfy Cloud sign-in, `cloud set-key` key) must be the profile's own.
+    if (m.profiles?.extra_dir_envs?.COMFY_SECRETS_PATH !== 'comfy-cli/secrets.json') err('ComfyUI points COMFY_SECRETS_PATH at the profile\'s own folder: profiles.extra_dir_envs.COMFY_SECRETS_PATH "comfy-cli/secrets.json", never the member\'s Comfy Cloud sign-in');
+    const levels = m.runtime?.tier_subcommands ?? {};
+    if (!levels.read_only?.length || !levels.standard?.length || levels.admin) err('ComfyUI lists what each level may run: tier_subcommands read_only and standard, no admin');
+    const runs = ['run', 'run-template', 'upload', 'download', 'free', 'preview'];
+    const reads = { workflow: ['validate', 'ls-nodes', 'notes', 'print', 'slots', 'models', 'list'], templates: ['ls', 'show', 'check'] };
+    for (const prefix of levels.read_only ?? []) if (runs.includes(prefix[0]) || (prefix[0] === 'jobs' && prefix[1] === 'cancel') || (reads[prefix[0]] && !reads[prefix[0]].includes(prefix[1]))) err(`Read-only may not run ${JSON.stringify(prefix)}: it queues, uploads, fetches or writes`);
+    const server = (m.auth?.fields ?? []).find((f) => f.name === 'server');
+    if (m.auth?.flow !== 'none' || server?.env !== 'COMFY_LOCAL_URL' || server?.type) err('ComfyUI takes the server as a text field read from COMFY_LOCAL_URL (comfy-cli takes http:// only), with flow none');
+    if (!(m.auth?.secrets ?? []).every((s) => s.required === false)) err('ComfyUI\'s Comfy API key is optional: required false');
+  },
+  // Spec waves/active #15075; AUDIT.md. Read from the 1.18.0 binary's own
+  // catalog (`elevenlabs --help --format json`) on boat.dev.
+  'dev.pill.elevenlabs': (m, err) => {
+    // Sign-in, region and say's stored defaults are the member's; the rest
+    // install code (npx shadcn), write agent skills or code, fetch skills from
+    // an unpinned branch, print a minted token, or send reports to ElevenLabs.
+    for (const words of ELEVENLABS_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`ElevenLabs must block ${JSON.stringify(words)}`);
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    for (const flag of ELEVENLABS_FLAGS) if (!flags.has(flag)) err(`ElevenLabs must block ${flag} on every call`);
+    // `say` sends (and pays for) its request even with --dry-run.
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--dry-run' && deepEqual(f.subcommand, ['say']) && !f.tier)) err('ElevenLabs blocks --dry-run on say: say ignores it and still spends credits');
+    // Review 1 P2-1: `agents init --override` wipes agent_configs/, tool_configs/ and test_configs/ and replaces .gitignore.
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--override' && deepEqual(f.subcommand, ['agents', 'init']) && !f.tier)) err('ElevenLabs blocks --override on agents init: it deletes the folder\'s agent, tool and test configs and replaces its .gitignore');
+    if (m.runtime?.env_overrides?.ELEVENLABS_TELEMETRY !== 'off') err('ElevenLabs drops its platform tags: env_overrides.ELEVENLABS_TELEMETRY "off"');
+    // Review 1 P2-3: otherwise macOS and Windows read the member's Keychain or Credential Manager on every run.
+    if (m.runtime?.env_overrides?.FERN_CLI_CREDENTIAL_STORE !== 'file') err('ElevenLabs keeps off the OS credential store: env_overrides.FERN_CLI_CREDENTIAL_STORE "file"');
+    if (m.install?.strategy !== 'github_release') err('ElevenLabs installs the standalone release binary (the npm package is a launcher that downloads one)');
+    for (const [platform, url] of Object.entries(m.install?.download_urls ?? {})) {
+      if (platform.startsWith('linux_') && !/-unknown-linux-musl\.tar\.gz$/.test(url)) err(`ElevenLabs on ${platform} is the static musl build (the gnu one links the system libssl.so.3): ${url}`);
+    }
+    // `auth status` exits 0 while signed out; `user get` exits 2 with no key, 1 with a bad one.
+    if (!deepEqual(m.auth?.test_args, ['user', 'get'])) err('ElevenLabs proves its key with ["user", "get"] (auth status exits 0 signed out)');
+    if (m.profiles?.isolation !== 'xdg_env') err('ElevenLabs keeps each profile in its own XDG folders (isolation xdg_env)');
+    const levels = m.runtime?.tier_subcommands ?? {};
+    const covers = (list, path) => (list ?? []).some((p) => p.length > 0 && p.length <= path.length && p.every((w, i) => w === path[i]));
+    if (!levels.read_only?.length || !levels.standard?.length || levels.admin) err('ElevenLabs lists read_only and standard (admin, unlisted, runs anything not blocked)');
+    for (const prefix of [...(levels.read_only ?? []), ...(levels.standard ?? [])]) {
+      if (prefix.some((w) => ELEVENLABS_DESTRUCTIVE.test(w))) err(`ElevenLabs keeps ${JSON.stringify(prefix)} for Admin: it deletes, erases, removes, revokes, disables or cancels`);
+    }
+    for (const path of ELEVENLABS_SPENDS) if (covers(levels.read_only, path)) err(`ElevenLabs read_only may not run ${path.join(' ')}: it spends credits or writes`);
+    for (const path of ELEVENLABS_ADMIN) if (covers(levels.read_only, path) || covers(levels.standard, path)) err(`ElevenLabs keeps ${path.join(' ')} for Admin`);
+    // As the Rust validator reads it: each read_only prefix in standard as written.
+    for (const prefix of levels.read_only ?? []) if (!has(levels.standard, prefix)) err(`ElevenLabs standard must list every read_only prefix as written: ${JSON.stringify(prefix)}`);
+    for (const host of m.permissions?.network ?? []) if (!/^api\.([a-z]+\.)*elevenlabs\.io$/.test(host)) err(`ElevenLabs reaches only its own API hosts: ${host}`);
+  },
+  // Replaced the rclone draft (D2-c #10230 P1-2, P2-4; spec waves/active #13147).
+  'dev.pill.nextcloud-files': (m, err) => {
+    if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Nextcloud Files is the open-source nextcloud-mcp-server over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
+    if (!deepEqual(m.runtime?.args, ['run', '--transport', 'stdio', '--enable-app', 'webdav', '--no-oauth'])) err('Nextcloud Files pins runtime.args ["run", "--transport", "stdio", "--enable-app", "webdav", "--no-oauth"]: stdio only, the Files app only, BasicAuth only');
+    for (const words of [['worker'], ['db']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Nextcloud Files must block ${JSON.stringify(words)}`);
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    const runOptions = ['--transport', '-t', '--host', '-h', '--port', '-p', '--enable-app', '-e', '--oauth', '--no-oauth', '--nextcloud-host', '--nextcloud-username', '--nextcloud-password', '--oauth-client-id', '--oauth-client-secret', '--mcp-server-url', '--oauth-scopes', '--oauth-token-type', '--public-issuer-url', '--log-level', '-l'];
+    for (const flag of runOptions) if (!flags.has(flag)) err(`Nextcloud Files must block ${flag} on every run (it overrides the transport, app, OAuth, server, credentials or log level)`);
+    const env = m.runtime?.env_overrides ?? {};
+    for (const name of ['ENABLE_SEMANTIC_SEARCH', 'ENABLE_BACKGROUND_OPERATIONS', 'ENABLE_DCR', 'METRICS_ENABLED', 'PYROSCOPE_ENABLED']) if (env[name] !== 'false') err(`Nextcloud Files turns ${name} off: env_overrides.${name} "false"`);
+    // Review 1 P1-1: dynaconf would read ./settings.toml, ./settings.local.toml
+    // and ./.secrets.toml, whose dynaconf_include runs Python.
+    for (const name of ['SETTINGS_FILE_FOR_DYNACONF', 'CORE_LOADERS_FOR_DYNACONF']) if (env[name] !== '') err(`Nextcloud Files turns dynaconf's settings files off: env_overrides.${name} ""`);
+    if (!deepEqual(m.auth?.test_mcp_tool, { name: 'nc_webdav_list_directory', arguments: {} }) || m.auth?.test_args?.length) err('Nextcloud Files proves the app password with one read: auth.test_mcp_tool { name: "nc_webdav_list_directory", arguments: {} }, no test_args');
+    // Configures, not an opt-out, so no override may set it; with username and
+    // password set upstream detects single_user_basic, and stdio takes no other.
+    if ('MCP_DEPLOYMENT_MODE' in env) err('Nextcloud Files leaves MCP_DEPLOYMENT_MODE unset: env_overrides take opt-outs only, and single_user_basic is detected from the credentials');
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('Nextcloud Files cannot enforce read_only (its tools write, move and delete): capability_tiers ["standard"]');
+  },
+  // The audited nextcloud-mcp-server, Talk only (D2-c follow-up, waves/active #21780).
+  'dev.pill.nextcloud-talk': (m, err) => {
+    if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Nextcloud Talk is the open-source nextcloud-mcp-server over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
+    if (m.install?.strategy !== 'uv' || m.install?.package_spec !== 'nextcloud-mcp-server' || m.install?.allow_scripts || m.install?.git_url) err('Nextcloud Talk installs nextcloud-mcp-server from PyPI, wheels only: install.strategy uv, package_spec "nextcloud-mcp-server", no allow_scripts, no git source');
+    if (!deepEqual(m.runtime?.args, ['run', '--transport', 'stdio', '--enable-app', 'talk', '--no-oauth'])) err('Nextcloud Talk pins runtime.args ["run", "--transport", "stdio", "--enable-app", "talk", "--no-oauth"]: stdio only, the Talk app only, BasicAuth only');
+    for (const words of [['worker'], ['db']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Nextcloud Talk must block ${JSON.stringify(words)}`);
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    const runOptions = ['--transport', '-t', '--host', '-h', '--port', '-p', '--enable-app', '-e', '--oauth', '--no-oauth', '--nextcloud-host', '--nextcloud-username', '--nextcloud-password', '--oauth-client-id', '--oauth-client-secret', '--mcp-server-url', '--oauth-scopes', '--oauth-token-type', '--public-issuer-url', '--log-level', '-l'];
+    for (const flag of runOptions) if (!flags.has(flag)) err(`Nextcloud Talk must block ${flag} on every run (it overrides the transport, app, OAuth, server, credentials or log level)`);
+    const env = m.runtime?.env_overrides ?? {};
+    for (const name of ['ENABLE_SEMANTIC_SEARCH', 'ENABLE_BACKGROUND_OPERATIONS', 'ENABLE_DCR', 'METRICS_ENABLED', 'PYROSCOPE_ENABLED', 'MCP_DISABLE_CAPABILITY_GATING']) if (env[name] !== 'false') err(`Nextcloud Talk turns ${name} off: env_overrides.${name} "false"`);
+    for (const name of ['SETTINGS_FILE_FOR_DYNACONF', 'CORE_LOADERS_FOR_DYNACONF']) if (env[name] !== '') err(`Nextcloud Talk turns dynaconf's settings files off: env_overrides.${name} ""`);
+    if ('MCP_DEPLOYMENT_MODE' in env) err('Nextcloud Talk leaves MCP_DEPLOYMENT_MODE unset: env_overrides take opt-outs only, and single_user_basic is detected from the credentials');
+    if (!deepEqual(m.auth?.test_mcp_tool, { name: 'talk_list_conversations', arguments: {} }) || m.auth?.test_args?.length) err('Nextcloud Talk proves the app password with one read: auth.test_mcp_tool { name: "talk_list_conversations", arguments: {} }, no test_args');
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('Nextcloud Talk cannot enforce read_only (its tools send, react and add people): capability_tiers ["standard"]');
+    if (m.permissions) err('Nextcloud Talk reaches the member\'s own server: no permissions host list');
+  },
+  // chigwell/telegram-mcp at an audited commit (not on PyPI; waves/active #21780).
+  'dev.pill.telegram': (m, err) => {
+    if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Telegram is the open-source telegram-mcp over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
+    const i = m.install ?? {};
+    // PyPI's telegram-mcp is an unrelated project: only the git source is upstream's.
+    if (i.strategy !== 'uv' || i.package_spec !== 'telegram-mcp' || i.git_url !== 'https://github.com/chigwell/telegram-mcp.git' || !/^[0-9a-f]{40}$/.test(i.git_rev ?? '') || i.allow_scripts !== true) err('Telegram installs one audited commit of chigwell/telegram-mcp: install.strategy uv, package_spec "telegram-mcp", git_url "https://github.com/chigwell/telegram-mcp.git", a 40-hex git_rev, allow_scripts true (never PyPI\'s unrelated telegram-mcp)');
+    if (m.binary_name !== 'telegram-mcp' || m.runtime?.command !== 'telegram-mcp') err('Telegram runs telegram-mcp, never its session generator: binary_name and runtime.command "telegram-mcp"');
+    if ((m.runtime?.args ?? []).length) err('Telegram takes no runtime.args: its positional words are file roots, and stdio is the default');
+    const env = m.runtime?.env_overrides ?? {};
+    // A .env from the working folder or any folder above the install would set what env leaves unset.
+    if (env.PYTHON_DOTENV_DISABLED !== '1') err('Telegram reads no .env: env_overrides.PYTHON_DOTENV_DISABLED "1"');
+    if (env.TELEGRAM_ALLOW_SERVER_ROOTS_FALLBACK !== '0') err('Telegram never falls back to server roots: env_overrides.TELEGRAM_ALLOW_SERVER_ROOTS_FALLBACK "0"');
+    if (env.TELEGRAM_EVENT_FEED !== '0' || env.TELEGRAM_EVENT_FEED_FILE !== '') err('Telegram starts no event feed and names no feed file: env_overrides.TELEGRAM_EVENT_FEED "0", TELEGRAM_EVENT_FEED_FILE ""');
+    // Configures, not an opt-out: stdio is upstream's default, and env, .env and flags cannot change it.
+    // No server roots: the client's MCP Roots alone bound the file tools, and
+    // TELEGRAM_SERVER_ROOTS_ONLY would only let an injected server root override them.
+    for (const name of ['MCP_TRANSPORT', 'MCP_HOST', 'MCP_PORT', 'TELEGRAM_ALLOWED_ROOTS', 'TELEGRAM_SERVER_ROOTS_ONLY', 'TELEGRAM_ENV_FILE', 'TELEGRAM_MEDIA_BASE_URL']) if (name in env) err(`Telegram leaves ${name} unset`);
+    // argparse (allow_abbrev, parse_known_args) takes any unique prefix of a long option.
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    for (const flag of ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--h', '--port', '--por', '--po', '--p']) if (!flags.has(flag)) err(`Telegram must block ${flag} on every run (argparse reads it as --transport, --host or --port)`);
+    for (const prefix of ['/', '~', '.', '\\']) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`Telegram must block words starting ${JSON.stringify(prefix)}: a positional word becomes a file root`);
+    // Two ways in: Pill's own sign-in first, and the pasted session string every profile from before it keeps.
+    const ways = m.auth?.providers ?? [];
+    if (!deepEqual(ways.map((w) => w.id), ['telegram_login', 'session_string']) || m.auth?.legacy_provider !== 'session_string') err('Telegram signs in with telegram_login, then session_string, which a profile from before them keeps: auth.legacy_provider "session_string"');
+    for (const w of ways) if (!deepEqual(w.test_mcp_tool, { name: 'get_me', arguments: {} }) || !deepEqual(w.test_json_match, { type: 'user' })) err(`Telegram proves the session with get_me, held to { type: "user" }: its errors are ordinary text answers (${w.id})`);
+    const login = ways.find((w) => w.id === 'telegram_login') ?? {};
+    // The node's own sign-in: no program's words, and never a session string typed or shown.
+    if (login.flow !== 'qr_code' || !deepEqual(login.telegram_auth, { modes: ['qr', 'phone'] }) || login.login_args || login.logout_args) err('Telegram signs in on the node itself: telegram_login is flow qr_code with telegram_auth.modes ["qr", "phone"] and no login_args or logout_args');
+    const inputs = (w) => [...(w.fields ?? []), ...(w.secrets ?? [])].map((i) => [i.name, i.env, i.required !== false]);
+    if (inputs(login).length) err('telegram_login asks for nothing: it signs in with Pill\'s own Telegram app, which the node holds');
+    const pasted = ways.find((w) => w.id === 'session_string') ?? {};
+    if (pasted.flow !== 'api_key_guided' || !deepEqual(inputs(pasted), [['api_id', 'TELEGRAM_API_ID', true], ['api_hash', 'TELEGRAM_API_HASH', true], ['session_string', 'TELEGRAM_SESSION_STRING', true]]) || !deepEqual((pasted.secrets ?? []).map((i) => i.name), ['api_hash', 'session_string'])) err('session_string stays as it shipped: api_key_guided with api_id, and api_hash and session_string as secrets, each required');
+    // No Telegram app's ID or hash is ever written here: a node holds Pill's, and a pasted session comes with the member's.
+    if (/"(?:api_id|api_hash|TELEGRAM_API_ID|TELEGRAM_API_HASH)"\s*:/.test(JSON.stringify(m)) || ways.some((w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((i) => i.default !== undefined)) || ways.some((w) => w.preset)) err('Telegram\'s manifest holds no API ID or hash: no preset, default or variable names one');
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('Telegram cannot enforce read_only (its tools send, delete and change groups): capability_tiers ["standard"]');
+    // python-dotenv 1.2.2 is upstream telegram-mcp's own floor (1.2.0 and later honour
+    // PYTHON_DOTENV_DISABLED); cryptography before 50 is what OSV flags (pulled in by
+    // mcp through pyjwt[crypto]), as for InBody.
+    for (const [name, floor] of [['python-dotenv', '1.2.2'], ['cryptography', '50']]) if (!constraintFloorHeld(i, name, floor)) err(`Telegram holds ${name} to ${floor} or later: install.constraints "${name}>=${floor}"`);
+  },
+  // replicate/cli v0.8.0 ships no binaries; Replicate's own tap builds the
+  // tag (itm_01M9RP63RWPTJ1Q4TFW6EHG4R0, AUDIT.md).
+  'dev.pill.replicate': (m, err) => {
+    if (m.install?.strategy !== 'brew_fallback' || m.install?.package_spec !== 'replicate/tap/replicate') err('Replicate installs from Replicate\'s own tap: install.strategy brew_fallback, package_spec replicate/tap/replicate');
+    // auth login writes the token to a 0644 file; scaffold runs git/npm/pip through /bin/sh -c.
+    for (const words of [['auth'], ['scaffold']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Replicate must block ${JSON.stringify(words)}`);
+    // --web opens a browser; --save fetches any URL a model returns; --output-directory writes anywhere.
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    for (const flag of ['--web', '--save', '--output-directory']) if (!flags.has(flag)) err(`Replicate must block ${flag} on every call`);
+    // Tokens are unscoped: the levels are the only fence, and only Admin may train, create models or deploy.
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard', 'admin'])) err('Replicate offers read_only, standard and admin: capability_tiers ["read_only", "standard", "admin"]');
+    const levels = m.runtime?.tier_subcommands ?? {};
+    if (!levels.read_only || !levels.standard || levels.admin) err('Replicate lists read_only and standard in tier_subcommands, and leaves admin unlisted');
+    const reads = (words) => words.length === 2 && ['list', 'show', 'schema', 'current'].includes(words[1]);
+    // model run is upstream's other name for prediction create: the same billed run.
+    const billedRun = (words) => deepEqual(words, ['run']) || deepEqual(words, ['stream']) || deepEqual(words, ['prediction', 'create']) || deepEqual(words, ['model', 'run']);
+    for (const words of levels.read_only ?? []) if (!reads(words)) err(`Replicate's read_only may not run ${JSON.stringify(words)}: only list, show, schema and account current`);
+    for (const words of levels.standard ?? []) if (!reads(words) && !billedRun(words)) err(`Replicate's standard may not run ${JSON.stringify(words)}: training, model creation and deployments are admin`);
+    if (!deepEqual(m.auth?.test_args, ['account', 'current', '--json'])) err('Replicate proves the token with account current --json: auth.test_args ["account", "current", "--json"]');
+    if (m.auth?.secrets?.[0]?.env !== 'REPLICATE_API_TOKEN') err('Replicate reads its token from REPLICATE_API_TOKEN only');
+    if ((m.runtime?.os_support ?? []).includes('windows')) err('Replicate installs through Homebrew: no Windows');
+  },
+  // Pill's vetted PyPI mirror of swiftyspiffy/flighty-mcp (see its AUDIT.md):
+  // read-only is upstream's own switch, refused before any request.
+  'dev.pill.flighty': (m, err) => {
+    if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Flighty is the open-source flighty-mcp over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
+    if (m.install?.strategy !== 'uv' || m.install?.package_spec !== 'pill-flighty-mcp') err('Flighty installs Pill\'s vetted PyPI mirror: install.strategy uv, install.package_spec "pill-flighty-mcp"');
+    if (m.binary_name !== 'flighty-mcp' || m.runtime?.command !== 'flighty-mcp') err('Flighty runs flighty-mcp, never the wheel\'s flighty-token: binary_name and runtime.command "flighty-mcp"');
+    // 0.1.1 needs the system time zone database, which Windows lacks (no tzdata dependency).
+    if (!deepEqual(m.runtime?.os_support, ['macos', 'linux'])) err('Flighty 0.1.1 runs on macOS and Linux only: runtime.os_support ["macos", "linux"] (Windows has no time zone database without tzdata)');
+    if (!deepEqual(m.runtime?.args, ['--transport', 'stdio'])) err('Flighty pins runtime.args ["--transport", "stdio"]: no HTTP listener');
+    const env = m.runtime?.env_overrides ?? {};
+    for (const name of ['FLIGHTY_ALLOW_WRITES', 'FLIGHTY_ALLOW_ACCOUNT_DELETION', 'FLIGHTY_ALLOW_TELEMETRY']) if (env[name] !== 'false') err(`Flighty is read-only, never deletes the account and sends no app telemetry: env_overrides.${name} "false"`);
+    // secret_env reads <NAME>_FILE as a local path: emptied, it reads none.
+    for (const name of ['FLIGHTY_TOKEN_FILE', 'FLIGHTY_BUILD_TOKEN_FILE']) if (env[name] !== '') err(`Flighty reads no local file for a credential: env_overrides.${name} ""`);
+    // A confined run reaches the network through the node's egress proxy alone,
+    // and flighty-mcp ignores *_PROXY unless told: exactly "true" (env_bool
+    // refuses "on" and "yes", which env_overrides would let through).
+    if (env.FLIGHTY_TRUST_ENV_PROXY !== 'true') err('Flighty goes through the node\'s egress proxy where a run is held to one: env_overrides.FLIGHTY_TRUST_ENV_PROXY "true"');
+    // Configures, not an opt-out: the transport is pinned by runtime.args.
+    if ('FLIGHTY_TRANSPORT' in env) err('Flighty leaves FLIGHTY_TRANSPORT unset: env_overrides take opt-outs only, and runtime.args pins stdio');
+    // argparse (allow_abbrev) takes any unique prefix of a long option.
+    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    const options = ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--port', '--por', '--po', '--path', '--pat', '--pa', '--p'];
+    for (const flag of options) if (!flags.has(flag)) err(`Flighty must block ${flag} on every run (argparse reads it as --transport, --host, --port or --path)`);
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only'])) err('Flighty refuses every write before any request: capability_tiers ["read_only"]');
+    // Two ways in, each proved by a real read-only sync of the account
+    // (bodyless, 0 flights fine, 401 fails), held to writes being off.
+    const ways = m.auth?.providers ?? [];
+    if (m.auth?.flow || m.auth?.secrets || m.auth?.test_args) err('Flighty signs in two ways (auth.providers), with nothing at auth\'s top level');
+    if (!deepEqual(ways.map((w) => w.id), ['macos_app', 'token'])) err('Flighty offers two ways in, in order: auth.providers macos_app ("Flighty app on this Mac"), then token ("Account token")');
+    if (m.auth?.legacy_provider !== 'token') err('A Flighty profile from before its ways in pasted a token: auth.legacy_provider "token"');
+    const jwt = '^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$';
+    for (const w of ways) {
+      const at = `auth.providers[${w.id}]`;
+      if (w.flow !== 'api_key_guided') err(`${at} is api_key_guided`);
+      const secrets = w.secrets ?? [];
+      if (secrets.length !== 1 || secrets[0].name !== 'token' || secrets[0].env !== 'FLIGHTY_TOKEN' || secrets[0].pattern !== jwt) err(`${at} keeps one secret, token in FLIGHTY_TOKEN, held to a JWT's shape`);
+      if (!deepEqual(w.test_mcp_tool, { name: 'sync_account', arguments: { refresh: false } }) || (w.test_args ?? []).length) err(`${at} proves the token with one read-only sync: test_mcp_tool { name: "sync_account", arguments: { refresh: false } }, no test_args`);
+      if (!deepEqual(w.test_json_match, { writes_enabled: false })) err(`${at} proves writes are off live: test_json_match { writes_enabled: false }`);
+    }
+    const app = ways.find((w) => w.id === 'macos_app');
+    if (app?.local_secret_import !== 'flighty_macos_app' || !deepEqual(app?.os_support, ['macos'])) err('Flighty\'s one-click way reads the Mac app\'s own sign-in on macOS alone: macos_app local_secret_import "flighty_macos_app", os_support ["macos"]');
+    const token = ways.find((w) => w.id === 'token');
+    if (token?.local_secret_import || !deepEqual(token?.os_support, ['macos', 'linux'])) err('Flighty\'s pasted token works on every machine it runs on: token os_support ["macos", "linux"], no local_secret_import');
+    if (/email|send it to/i.test(token?.secrets?.[0]?.create_note ?? '') && !/never send it to Flighty support/.test(token?.secrets?.[0]?.create_note ?? '')) err('Flighty\'s token note never has the member email Flighty support their token');
+    if (!deepEqual([...(m.permissions?.network ?? [])].sort(), ['api.flightyapp.com', 'websockets.flightyapp.com'])) err('Flighty talks only to Flighty\'s API and sync socket: permissions.network ["api.flightyapp.com", "websockets.flightyapp.com"]');
+  },
+  // Pill's own Apache-2.0 client for a self-hosted Bigcapital (bigcapital/AUDIT.md):
+  // no Bigcapital (AGPL) code; reads at read_only; standard also drafts and
+  // posts only when asked; no command deletes, edits, voids or reopens.
+  'dev.pill.bigcapital': (m, err) => {
+    if (m.tier !== 'open_source_cli' || m.runtime?.mode !== 'cli') err('Bigcapital is the pill-bigcapital command line: tier open_source_cli, runtime.mode cli');
+    if (m.license !== 'Apache-2.0' || m.upstream_repo !== 'https://github.com/pill-tech/pill-bigcapital') err('Bigcapital runs Pill\'s own Apache-2.0 client: license "Apache-2.0", upstream_repo https://github.com/pill-tech/pill-bigcapital');
+    const i = m.install ?? {};
+    if (i.strategy !== 'uv' || i.package_spec !== 'pill-bigcapital' || i.allow_scripts || i.git_url || (i.constraints ?? []).length) err('Bigcapital installs pill-bigcapital from PyPI, wheels only: install.strategy uv, package_spec "pill-bigcapital", no allow_scripts, git source or constraints (it has no dependencies)');
+    if (i.no_auto_update !== true || typeof i.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(i.version)) err('Bigcapital pins one audited release: install.version an exact X.Y.Z, no_auto_update true');
+    if (m.binary_name !== 'bigcapital' || m.runtime?.command !== 'bigcapital' || (m.runtime?.args ?? []).length) err('Bigcapital runs bigcapital itself, with no pinned arguments');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Bigcapital offers read_only (reads) and standard (reads, drafts and posting when asked) only: capability_tiers ["read_only", "standard"]');
+    // Pinned word for word: tier_allows matches a prefix, so a group-wide
+    // entry (["journals"]) would grant every command under it.
+    const tiers = m.runtime?.tier_subcommands ?? {};
+    const reads = [['whoami'], ...['accounts', 'journals', 'invoices', 'bills', 'customers', 'vendors'].flatMap((g) => [[g, 'list'], [g, 'get']]), ...['trial-balance', 'balance-sheet', 'profit-loss', 'general-ledger', 'journal'].map((r) => ['reports', r])];
+    const writes = [['journals', 'create'], ['journals', 'publish'], ['invoices', 'create'], ['bills', 'create']];
+    const sorted = (list) => (list ?? []).map((c) => c.join(' ')).sort();
+    if (!deepEqual(sorted(tiers.read_only), sorted(reads))) err(`Bigcapital's read_only list is exactly its ${reads.length} reads: ${sorted(reads).join(', ')}`);
+    if (!deepEqual(sorted(tiers.standard), sorted([...reads, ...writes]))) err(`Bigcapital's standard list is exactly the reads plus ${writes.map((c) => c.join(' ')).join(', ')}`);
+    if (Object.keys(tiers).some((t) => t !== 'read_only' && t !== 'standard')) err('Bigcapital lists commands for read_only and standard alone');
+    if (m.runtime?.proxy_allowed === true) err('Bigcapital holds the member\'s books: other machines reach it only by the owner\'s switch (proxy_allowed left out)');
+    if (m.auth?.flow !== 'api_key_guided' || !deepEqual(m.auth?.test_args, ['whoami'])) err('Bigcapital proves the address and key by reading the organization: auth.flow api_key_guided, test_args ["whoami"]');
+    const field = (m.auth?.fields ?? []).find((f) => f.env === 'BIGCAPITAL_URL');
+    if (field?.type !== 'url') err('Bigcapital takes its address as a url field in BIGCAPITAL_URL');
+    if (!deepEqual((m.auth?.secrets ?? []).map((x) => x.env), ['BIGCAPITAL_API_KEY'])) err('Bigcapital seals one secret, the API key in BIGCAPITAL_API_KEY');
+  },
+  // Browser Use's documented v3 MCP takes an API key only (no OAuth
+  // discovery, its hosted OAuth connector refuses loopback registration:
+  // browser-use-cloud/AUDIT.md). Its tools carry no annotations, so a
+  // Read-only grant is held by an explicit allowlist of its four reads.
+  'dev.pill.browser-use-cloud': (m, err) => {
+    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp' || m.runtime?.execution_locality !== 'hub_direct') err('Browser Use Cloud is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp, hub_direct');
+    if (m.runtime?.remote_mcp_url !== 'https://api.browser-use.com/v3/mcp') err('Browser Use Cloud runs at https://api.browser-use.com/v3/mcp, the URL Browser Use documents');
+    if (!deepEqual(m.permissions?.network, ['api.browser-use.com'])) err('Browser Use Cloud talks only to its API host: permissions.network ["api.browser-use.com"]');
+    if (m.auth?.flow !== 'api_key_guided' || m.auth?.secrets?.length !== 1 || m.auth.secrets[0].env !== 'BROWSER_USE_API_KEY') err('Browser Use Cloud signs in with one API key: auth.flow api_key_guided, one secret BROWSER_USE_API_KEY');
+    const key = m.auth?.remote_mcp_api_key ?? {};
+    if ((key.header ?? 'authorization') !== 'authorization') err('Browser Use Cloud sends its key as Authorization: Bearer, as its MCP docs say (no header named)');
+    if (key.read_only_enforcement !== 'tool_allowlist' || !deepEqual([...(key.read_only_tools ?? [])].sort(), ['get_session', 'get_session_messages', 'list_browser_profiles', 'list_sessions'])) err('Browser Use Cloud\'s tools carry no annotations: Read-only is held by tool_allowlist with its four reads alone (get_session, get_session_messages, list_sessions, list_browser_profiles)');
+    if (m.auth?.test_mcp_tool?.name !== 'list_browser_profiles') err('Browser Use Cloud proves the key with list_browser_profiles (its tools/list answers without a key)');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Browser Use Cloud offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+    if (m.profiles?.multi_profile !== true) err('Browser Use Cloud keeps a profile per key: profiles.multi_profile true');
+    if (!(m.aliases ?? []).every((a) => !/^browser use$/i.test(a))) err('Browser Use Cloud leaves the bare "Browser Use" alias to Web Browser (no catalog ambiguity)');
+  },
+  // Splunk's official MCP Server (Splunkbase 7931) runs on the member's own
+  // Splunk: the address is theirs (allow_custom_host), a url field whose
+  // pattern holds the app's two documented paths, and the key is an
+  // encrypted MCP token sent as Authorization: Bearer. Its tools carry
+  // annotations (v1.3.0+), so Read-only is held by them.
+  'dev.pill.splunk': (m, err) => {
+    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp' || m.runtime?.execution_locality !== 'hub_direct') err('Splunk is its own MCP server: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp, hub_direct');
+    if (m.runtime?.remote_mcp_url !== 'https://{endpoint}') err('Splunk runs at the member\'s own MCP server URL: runtime.remote_mcp_url "https://{endpoint}"');
+    if (m.runtime?.remote_mcp_servers !== undefined) err('Splunk names one server, never a bundle');
+    if (m.auth?.flow !== 'api_key_guided' || m.auth?.providers) err('Splunk signs in one way: auth.flow api_key_guided');
+    const key = m.auth?.remote_mcp_api_key ?? {};
+    if (key.allow_custom_host !== true) err('Splunk opts in to the member\'s own server: auth.remote_mcp_api_key.allow_custom_host true');
+    const fields = m.auth?.fields ?? [];
+    const endpoint = fields.find((f) => f.name === 'endpoint');
+    if (fields.length !== 1 || endpoint?.type !== 'url' || endpoint.required === false) err('Splunk asks for one required url field, endpoint');
+    const pattern = endpoint?.pattern ? new RegExp(`^(?:${endpoint.pattern})$`) : null;
+    for (const good of ['https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp', 'https://splunk.example.com:8089/services/mcp']) if (!pattern?.test(good)) err(`Splunk's endpoint pattern takes ${good}`);
+    for (const bad of ['https://acme.splunkcloud.com/', 'https://acme.splunkcloud.com/services/mcp/../admin', 'https://acme.splunkcloud.com/en-US/app/search', 'http://splunk.example.com:8089/services/mcp', 'https://user@splunk.example.com:8089/services/mcp', 'https://splunk.example.com:8089/services/mcp?x=1']) if (!pattern || pattern.test(bad)) err(`Splunk's endpoint pattern refuses ${bad}`);
+    if (!deepEqual((m.auth?.secrets ?? []).map((x) => x.env), ['SPLUNK_MCP_TOKEN'])) err('Splunk seals one secret, the encrypted token in SPLUNK_MCP_TOKEN');
+    if ((key.header ?? 'authorization') !== 'authorization') err('Splunk sends its token as Authorization: Bearer (no header named)');
+    // Splunk documents no readOnlyHint on its tools: Read-only is an explicit
+    // list of its reads (splunk/AUDIT.md), the setup check among them; a tool
+    // that runs, submits or cancels a search is Standard-only.
+    if (key.read_only_enforcement !== 'tool_allowlist' || !deepEqual([...(key.read_only_tools ?? [])].sort(), [...SPLUNK_READ_ONLY_TOOLS].sort())) err(`Splunk's Read-only is held by tool_allowlist with exactly its ${SPLUNK_READ_ONLY_TOOLS.length} reads (${SPLUNK_READ_ONLY_TOOLS.join(', ')})`);
+    for (const write of ['splunk_run_query', 'splunk_run_saved_search', 'splunk_submit_query', 'splunk_cancel_query']) if ((key.read_only_tools ?? []).includes(write)) err(`Splunk's Read-only never lets through ${write}: it runs or stops a search`);
+    if (!/hint/.test(Object.keys(m.auth?.secrets?.[0] ?? {}).join(' '))) err('Splunk\'s token field says where an encrypted token is made (auth.secrets[0].hint)');
+    if (m.auth?.test_mcp_tool?.name !== 'splunk_get_info') err('Splunk proves the token with splunk_get_info');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Splunk offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+    if (m.triggers?.length || m.permissions?.public_webhook) err('Splunk has no triggers and no webhook');
+  },
+  // Simulators bill per active minute: the hub's guard (run_cloud_guard.rs)
+  // keeps an owner and a heartbeat for each, and checks uploads' size.
+  'dev.pill.run-cloud': (m, err) => {
+    const notes = (m.agent_hints?.safety_notes ?? []).join(' ');
+    if (!/stop_simulator/.test(notes) || !/15 minutes/.test(notes)) err('Run Cloud\'s safety notes say to stop every simulator with stop_simulator and to touch it at least every 15 minutes');
+    if (!/hand(ed)? off|handoff|pill-handoff/i.test(notes)) err('Run Cloud\'s safety notes say how a simulator is handed to another thread');
+    if (!/MiB|size/i.test(notes)) err('Run Cloud\'s safety notes say uploads are size-checked');
+  },
+  // Runway archived runwayml/runway-api-mcp-server; the only npm package by
+  // that name is a third party's snapshot. Its hosted MCP replaced it
+  // (runway/AUDIT.md, itm_01M9RP66BHE318PH7RWB9K68ZC).
+  'dev.pill.runway': (m, err) => {
+    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err('Runway is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp (the open-source server is archived and was never published by Runway)');
+    if (m.runtime?.remote_mcp_url !== 'https://mcp.runwayml.com/mcp') err('Runway runs at https://mcp.runwayml.com/mcp, the URL Runway documents');
+    if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err('Runway signs in with OAuth and takes no API key: auth.flow remote_mcp_oauth, no secrets');
+    if (/runway-api-mcp-server/.test(JSON.stringify(m))) err('Runway never names runway-api-mcp-server: archived upstream, and its npm package is a third party\'s');
+    // One scope (api:read_write) covers every tool, so Read-only is held by
+    // the hub's tool policy: the live tools/list (itm_01M9W0XYJPBD0H6C2GJA1YH9AP,
+    // 2026-12-17) annotates all 72 tools with readOnlyHint/destructiveHint.
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Runway offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+    if (m.auth?.remote_mcp_oauth?.read_only_enforcement !== 'tool_annotations') err('Runway\'s Read-only is held by tool annotations (its one OAuth scope can\'t narrow a grant): auth.remote_mcp_oauth.read_only_enforcement "tool_annotations"');
+  },
+  // fal's own hosted model-generation relay replaced genmedia-cli v0.7.1,
+  // whose bundled @fal-ai/client 1.10.0 can send FAL_KEY to a look-alike
+  // host (fal-ai/AUDIT.md). Its sign-in is WorkOS AuthKit at authkit.fal.ai,
+  // whose four OpenID scopes can't narrow a grant, so Read-only is held by
+  // the hub's tool policy.
+  'dev.pill.fal-ai': (m, err) => {
+    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err('fal.ai is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp (genmedia-cli is not shipped)');
+    if (m.runtime?.remote_mcp_url !== 'https://mcp.fal.ai/mcp-relay') err('fal.ai runs at https://mcp.fal.ai/mcp-relay, the model-generation URL fal documents (not the Platform MCP or the docs-only server)');
+    if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err('fal.ai signs in with OAuth and takes no API key: auth.flow remote_mcp_oauth, no secrets');
+    if (/genmedia|FAL_KEY/.test(JSON.stringify(m))) err('fal.ai never names genmedia-cli or FAL_KEY: v0.7.1 can send the key to a look-alike host');
+    if (!deepEqual(m.permissions?.network, ['mcp.fal.ai', 'authkit.fal.ai'])) err('fal.ai reaches its server and its authorization server alone: permissions.network ["mcp.fal.ai", "authkit.fal.ai"]');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('fal.ai offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+    if (m.auth?.remote_mcp_oauth?.read_only_enforcement !== 'tool_annotations' || m.auth?.remote_mcp_oauth?.scopes) err('fal.ai\'s Read-only is held by tool annotations (AuthKit\'s OpenID scopes can\'t narrow a grant): auth.remote_mcp_oauth.read_only_enforcement "tool_annotations", no scopes');
+  },
+  // Feature flags and experiments reach real users the moment they change,
+  // so a Read-only grant of these hosted servers may never write: each
+  // offers read_only, holds it as its AUDIT.md says, and asks for no write
+  // scope at Read-only (launchdarkly/AUDIT.md, statsig/AUDIT.md,
+  // growthbook/AUDIT.md).
+  'dev.pill.launchdarkly': (m, err) => hostedReadOnly(m, err, 'LaunchDarkly', 'https://mcp.launchdarkly.com/mcp', 'both', ['reader', 'offline_access'], ['writer']),
+  'dev.pill.statsig': (m, err) => hostedReadOnly(m, err, 'Statsig', 'https://api.statsig.com/v3/mcp', 'both', ['personal_read_only'], ['personal_read_write']),
+  'dev.pill.growthbook': (m, err) => hostedReadOnly(m, err, 'GrowthBook', 'https://mcp.growthbook.io/mcp', 'tool_annotations', null, []),
+  // An issue tracker, an error monitor and a live database, each signed in
+  // to on its vendor's own server (linear/AUDIT.md, sentry/AUDIT.md,
+  // supabase/AUDIT.md). Linear's `read` scope narrows the token itself;
+  // Sentry's and Supabase's scopes can't, so tool annotations hold theirs.
+  'dev.pill.linear': (m, err) => hostedReadOnly(m, err, 'Linear', 'https://mcp.linear.app/mcp', 'both', ['read'], ['write']),
+  'dev.pill.sentry': (m, err) => hostedReadOnly(m, err, 'Sentry', 'https://mcp.sentry.dev/mcp', 'tool_annotations', null, []),
+  'dev.pill.supabase': (m, err) => hostedReadOnly(m, err, 'Supabase', 'https://mcp.supabase.com/mcp', 'tool_annotations', null, []),
+  // The CircleCI CLI keeps its token in CIRCLE_TOKEN, and its --jq filter
+  // reads the process environment ($ENV, env), so a filter could print the
+  // token in a form no scrubber knows (explode, slices). Its env subst
+  // expands ${CIRCLE_TOKEN}. --config and -c point it at another config.
+  'dev.pill.circleci': (m, err) => {
+    const everyCall = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
+    for (const flag of CIRCLECI_FLAGS) if (!everyCall.has(flag)) err(`CircleCI must block ${flag} on every call, at every level (no subcommand, no tier)`);
+    for (const words of CIRCLECI_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`CircleCI: runtime.blocked_subcommands must hold ${JSON.stringify(words)}`);
+    if (m.auth?.secrets?.[0]?.env !== 'CIRCLE_TOKEN') err('CircleCI keeps its token in CIRCLE_TOKEN, the variable this rule guards');
+  },
+  // Recruiting and HR hosted servers (ashby/AUDIT.md, workable/AUDIT.md,
+  // deel/AUDIT.md): what keeps an agent from acts that reach candidates,
+  // employees or money is held here, so a later edit can't widen it unseen.
+  // Ashby's change_application_stage archives (cancelling interviews and
+  // sending the candidate's archive email), and one scope covers every tool:
+  // Read-only alone, by annotations, until a grant can leave out one tool.
+  'dev.pill.ashby': (m, err) => {
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only'])) err('Ashby is offered at Read-only alone (change_application_stage archives, cancels interviews and emails the candidate): capability_tiers ["read_only"]');
+    if (m.auth?.remote_mcp_oauth?.read_only_enforcement !== 'tool_annotations') err('Ashby\'s Read-only is held by tool annotations (its one scope can\'t narrow a grant): read_only_enforcement "tool_annotations"');
+    if (m.auth?.remote_mcp_oauth?.scopes !== undefined) err('Ashby asks for its server\'s own scopes (openid mcp offline_access): no scopes list');
+  },
+  // Workable's grant is the allowlist: Read-only asks for r_* alone and is
+  // held by scopes and annotations; no level ever asks for the offer, member,
+  // department, review, survey, requisition, employee or job write scopes.
+  'dev.pill.workable': (m, err) => {
+    const o = m.auth?.remote_mcp_oauth ?? {};
+    if (o.read_only_enforcement !== 'both') err('Workable\'s Read-only is held by scopes and annotations: read_only_enforcement "both"');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Workable offers Read-only and Standard, never Admin: capability_tiers ["read_only", "standard"]');
+    const ro = o.scopes?.read_only ?? [];
+    if (!ro.length || !ro.every((s) => /^r_[a-z_]+$/.test(s))) err('Workable\'s Read-only asks for r_* scopes alone');
+    for (const [level, list] of Object.entries(o.scopes ?? {})) {
+      for (const s of WORKABLE_NEVER) if ((list ?? []).includes(s)) err(`Workable's ${level} never asks for ${s}`);
+    }
+  },
+  // Deel: Read-only asks for *:read alone, held by scopes and annotations
+  // (its public tools are annotated); nothing that moves money (payments,
+  // payroll, approved timesheets, tracked shifts on payroll contracts,
+  // milestone reviews), binds a contract, adds a webhook or mints a token is
+  // ever asked for.
+  'dev.pill.deel': (m, err) => {
+    const o = m.auth?.remote_mcp_oauth ?? {};
+    if (o.read_only_enforcement !== 'both') err('Deel\'s Read-only is held by scopes and annotations: read_only_enforcement "both"');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Deel offers Read-only and Standard, never Admin: capability_tiers ["read_only", "standard"]');
+    const ro = o.scopes?.read_only ?? [];
+    if (!ro.length || !ro.every((s) => s.endsWith(':read'))) err('Deel\'s Read-only asks for *:read scopes alone');
+    for (const [level, list] of Object.entries(o.scopes ?? {})) for (const s of list ?? []) if (DEEL_NEVER.test(s)) err(`Deel's ${level} never asks for ${s}`);
+  },
+  // Video & audio built-ins (transistor/vhs/auto-editor/opentimelineio AUDIT.md).
+  'dev.pill.transistor': (m, err) => {
+    // Transistor's own docs: `mcp` alone is read-only, `mcp:write` adds changes.
+    const scopes = m.auth?.remote_mcp_oauth?.scopes ?? {};
+    if (!deepEqual(scopes.read_only, ['mcp'])) err('Transistor\'s Read-only signs in with the `mcp` scope alone: auth.remote_mcp_oauth.scopes.read_only ["mcp"]');
+    if (!['oauth_scopes', 'both'].includes(m.auth?.remote_mcp_oauth?.read_only_enforcement)) err('Transistor\'s Read-only is held by its scopes: read_only_enforcement oauth_scopes or both');
+    if (m.runtime?.remote_mcp_url !== 'https://mcp.transistor.fm/') err('Transistor runs at https://mcp.transistor.fm/, its RFC 9728 resource exactly (trailing slash)');
+  },
+  'dev.pill.vhs': (m, err) => {
+    // A tape types into a real shell: never publish, never serve, never wait on a keyboard.
+    for (const words of [['publish'], ['serve'], ['record']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`VHS must block ${JSON.stringify(words)}`);
+    for (const flag of ['--publish', '-p']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`VHS must block the flag ${flag} on every call`);
+    if (m.runtime?.proxy_allowed === true) err('VHS runs a tape\'s commands in a shell: never proxy_allowed');
+    if (!deepEqual(m.runtime?.tier_subcommands?.read_only, [['validate'], ['themes']])) err('VHS\'s Read-only level runs only ["validate"] and ["themes"]');
+  },
+  'dev.pill.auto-editor': (m, err) => {
+    // --yt-dlp-location runs any program, --yt-dlp-extras feeds it options, --open opens the desktop's app, a key never rides in argv.
+    for (const flag of ['--yt-dlp-location', '--yt-dlp-extras', '--open', '--license-key', '--licence-key', '-k']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`Auto-Editor must block the flag ${flag} on every call`);
+    for (const prefix of ['http://', 'https://', ':mic']) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`Auto-Editor must refuse inputs starting ${prefix} (runtime.blocked_arg_prefixes)`);
+  },
+  'dev.pill.opentimelineio': (m, err) => {
+    // copy_media() opens any absolute path and urlopen()s anything else a timeline names.
+    // otiotool parses with argparse's default allow_abbrev: every unique prefix is the option itself.
+    const flags = m.runtime?.blocked_flags ?? [];
+    const prefixes = (full, from) => Array.from({ length: full.length - from + 1 }, (_, i) => full.slice(0, from + i));
+    for (const flag of prefixes('--copy-media-to-folder', '--cop'.length)) if (!flags.some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`OpenTimelineIO must block ${flag} on every call (an argparse prefix of --copy-media-to-folder)`);
+    for (const flag of ['-o', ...prefixes('--output', '--ou'.length)]) if (!flags.some((f) => f.flag === flag && !f.subcommand && f.tier === 'read_only')) err(`OpenTimelineIO's Read-only level must block ${flag} (it writes)`);
+  },
+  'dev.pill.opencolorio': (m, err) => {
+    // OCIO's ArgParse takes one dash for two: -oconfig is --oconfig, a truncating write.
+    for (const flag of ['--oconfig', '-oconfig']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.subcommand && f.tier === 'read_only')) err(`OpenColorIO's Read-only level must block ${flag} (ociocheck writes the config there)`);
+  },
+  'dev.pill.mediainfo': (m, err) => {
+    // --LogFile and --File_Duplicate write files; the report already goes to stdout.
+    for (const flag of ['--LogFile', '--File_Duplicate', '--Ssl_IgnoreSecurity', '--Ssh_IgnoreSecurity', '--Ssh_PrivateKeyFileName']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`MediaInfo must block ${flag} on every call`);
+    for (const prefix of ['http://', 'https://', 'ftp://', 'ftps://', 'sftp://', 'scp://', 'file://']) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`MediaInfo refuses URL arguments: runtime.blocked_arg_prefixes must hold ${prefix}`);
+  },
+  'dev.pill.whisper-cpp': (m, err) => {
+    // -owts writes a shell script with the input path unescaped; every other output switch writes a file.
+    const flags = m.runtime?.blocked_flags ?? [];
+    for (const flag of ['-owts', '--output-words']) if (!flags.some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`whisper.cpp must block ${flag} on every call`);
+    for (const flag of ['-of', '--output-file', '-otxt', '--output-txt', '-ovtt', '--output-vtt', '-osrt', '--output-srt', '-olrc', '--output-lrc', '-ocsv', '--output-csv', '-oj', '--output-json', '-ojf', '--output-json-full', '-ls', '--log-score']) if (!flags.some((f) => f.flag === flag && !f.subcommand && f.tier === 'read_only')) err(`whisper.cpp's Read-only level must block ${flag} (it writes a file)`);
+  },
+  // Read-only output fences on the media and document CLIs (itm_01MA5XAV0K37KRPDV0TRXCZZJV,
+  // from INT-6A Review 1 #28741). FFmpeg, QPDF and ImageMagick name their outputs
+  // positionally (and QPDF reads @argfiles, ImageMagick's coders write or delete
+  // on read under its open policy.xml), so no flag block makes a call write-free:
+  // they offer Standard alone.
+  ...Object.fromEntries(['ffmpeg', 'qpdf', 'imagemagick'].map((id) => [`dev.pill.${id}`, (m, err) => {
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err(`${m.name} writes where positional arguments point, past any flag block: capability_tiers ["standard"] (no Read-only level)`);
+  }])),
+  'dev.pill.hledger': (m, err) => {
+    // hledger 2.0's release is a GHC 9.12.2 program that takes unsafe runtime
+    // options from the command line (itm_01MACYFAKK68DVCCAZYKCR7NRV, probe
+    // job_01MADMEKFWJY44B11B3HGHP4YB): a caller's `+RTS -S<file>` / `-s<file>` /
+    // `-t<file>` had the runtime write a stats file anywhere, before or after the
+    // command, at Read-only (behind --no-conf) too. `--RTS` ends RTS options ahead
+    // of every caller word (the argv is the level's pins, runtime.args, then the
+    // caller's), so a later `+RTS` reaches hledger as a plain word (`rc=1`). The
+    // runtime drops `--RTS` itself, so the command is still the caller's first word.
+    if (!deepEqual(m.runtime?.args, ['--RTS'])) err('hledger ends GHC runtime options ahead of every caller word: runtime.args ["--RTS"]');
+    const pins = Object.values(m.runtime?.tier_runtime ?? {}).flatMap((level) => level?.args ?? []);
+    for (const word of pins) if (/^[+-]-?RTS$/i.test(word) || word.startsWith('+')) err(`hledger's level pins come ahead of --RTS: ${word} may not open or end GHC runtime options`);
+  },
+  'dev.pill.pandoc': (m, err) => {
+    // Pandoc writes to stdout unless told otherwise. GetOpt takes any unique
+    // long prefix: --o.. is --output, --ex.. is --extract-media; --log has
+    // none (--lo is ambiguous). --da..--data-dir names a folder of custom
+    // writers and defaults. All are held at Read-only.
+    const flags = m.runtime?.blocked_flags ?? [];
+    const prefixes = (full, from) => Array.from({ length: full.length - from + 1 }, (_, i) => full.slice(0, from + i));
+    const readOnly = ['-o', ...prefixes('--output', '--o'.length), ...prefixes('--extract-media', '--ex'.length), '--log', ...prefixes('--data-dir', '--da'.length)];
+    for (const flag of readOnly) if (!flags.some((f) => f.flag === flag && !f.subcommand && f.tier === 'read_only')) err(`Pandoc's Read-only level must block ${flag} (it writes a file, names one, or names a data folder of writers and defaults)`);
+    for (const flag of ['-L', '--lua-filter', '-F', '--filter']) if (!flags.some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`Pandoc must block ${flag} on every call (it runs code)`);
+    // PDF runs pdflatex alone, at every level (itm_01MABZ0QAAR826WVX4A6KE93TA): at
+    // Standard `-o x.pdf` picks an engine from the format (-t ms groff, -t html
+    // wkhtmltopdf, -t context, -t typst), and groff (.PDFPIC turns on -U, .sy runs
+    // a command), lualatex (\directlua io), latexmk (./latexmkrc) and an engine
+    // path all write or run commands. The pin makes an implicit engine fail
+    // closed; --pdf-engine (exact: --pdf-engin.. is ambiguous) would move it,
+    // --pdf-engine-opt passes -shell-escape, and a -d/--defaults file (exact:
+    // --default.. is ambiguous) overrides the pin and names filters.
+    // `--RTS` comes first: pandoc-cli links with GHC's -rtsopts, so a caller's
+    // `+RTS -S<file>` / `-s<file>` / `-t<file>` would have the runtime write a
+    // stats file anywhere, at Read-only too. `--RTS` ends RTS options, so every
+    // later `+RTS` reaches pandoc as a plain word and fails (`rc=6`).
+    if (!deepEqual(m.runtime?.args, ['--RTS', '--pdf-engine=pdflatex'])) err('Pandoc ends GHC runtime options first and pins its PDF engine: runtime.args ["--RTS", "--pdf-engine=pdflatex"]');
+    for (const flag of ['-d', '--defaults', '--pdf-engine', ...prefixes('--pdf-engine-opt', '--pdf-engine-'.length)]) if (!flags.some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`Pandoc must block ${flag} on every call (it moves the pinned pdflatex, passes it options, or loads a defaults file)`);
+    // -D/--print-default-template FMT loads FMT as a custom Lua writer whenever it has any
+    // extension (CommandLineOptions.hs:157-164: splitExtension, then engineLoadCustom), so a
+    // caller's notes.md runs as Lua at every level. --p..--print-default- are ambiguous (rc=6).
+    for (const flag of PANDOC_PRINT_TEMPLATE_FLAGS) if (!flags.some((f) => f.flag === flag && !f.subcommand && !f.tier)) err(`Pandoc must block ${flag} on every call (-D/--print-default-template runs a named file as a Lua writer)`);
+    // A custom reader or writer (-t x.lua, --from=x.lua) is Lua with io and os, as a filter is.
+    // `.lua` stops every reader (they need the dot) and the dotted writer.
+    if (!(m.runtime?.blocked_arg_substrings ?? []).includes('.lua')) err('Pandoc must refuse a Lua reader or writer named with .lua: runtime.blocked_arg_substrings must hold ".lua"');
+    // Pandoc runs a writer as Lua whenever its name ends in `lua`, dot or no dot, before a
+    // `+`/`-` extension too (-t ./wlua, -t wlua+smart, --to=w.mylua). Every writer spelling
+    // pandoc 3.14 takes (-t, -w, --to, and --write's unique prefixes --wri, --writ, --write;
+    // --t, --w and --wr are ambiguous, rc=6) refuses such a value (itm_01MABZ0QYBR4G024SWNRX0GKG9).
+    const suffixes = m.runtime?.blocked_flag_value_suffixes ?? [];
+    for (const flag of PANDOC_WRITER_FLAGS) if (!suffixes.some((r) => r.flag === flag && r.suffix === 'lua' && deepEqual(r.strip_after, ['+', '-']))) err(`Pandoc must refuse a ${flag} value ending in lua (a no-dot Lua writer): runtime.blocked_flag_value_suffixes {"flag": "${flag}", "suffix": "lua", "strip_after": ["+", "-"]}`);
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('Pandoc offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+  },
+  // Quarto (quarto/AUDIT.md "Levels"): no Read-only level (render runs
+  // _quarto.yml pre-render scripts even with --no-execute, inspect and check
+  // write files, a global --log writes on every subcommand); Standard runs
+  // the 9 listed subcommands less their tool-lifecycle forms, publish (accounts kept on the hosting machine)
+  // is Admin alone, and a call from another machine or a sandbox is held to
+  // Standard.
+  'dev.pill.quarto': (m, err) => {
+    if (!deepEqual(m.runtime?.capability_tiers, ['standard', 'admin'])) err('Quarto offers Standard and Admin, never Read-only (render runs project scripts, inspect/check/--log write files): capability_tiers ["standard", "admin"]');
+    const standard = m.runtime?.tier_subcommands?.standard;
+    if (!deepEqual(standard, QUARTO_STANDARD)) err(`Quarto's Standard level runs only ${JSON.stringify(QUARTO_STANDARD)}`);
+    if ((standard ?? []).some((words) => words[0] === 'publish')) err('Quarto\'s publish is Admin alone: tier_subcommands.standard never lists ["publish"]');
+    if (m.runtime?.proxy_max_tier !== 'standard') err('Quarto holds a call from another machine or a sandbox to Standard, so publish never runs with the hosting machine\'s accounts: runtime.proxy_max_tier "standard"');
+    for (const words of QUARTO_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`Quarto must block ${JSON.stringify(words)}`);
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--open' && deepEqual(f.subcommand, ['create']) && !f.tier)) err('Quarto must block --open under create at every level (it launches an editor on the machine)');
+  },
+  'dev.pill.samtools': (m, err) => {
+    // Read-only runs the subcommands that report; each one's output switch
+    // (getopt_long: every unique long prefix too) is blocked there.
+    const want = ['flagstat', 'idxstats', 'stats', 'view', 'head', 'depth', 'coverage', 'bedcov', 'quickcheck', 'samples', 'flags'].map((w) => [w]);
+    if (!deepEqual(m.runtime?.tier_subcommands?.read_only, want)) err(`Samtools' Read-only level runs only ${JSON.stringify(want)}`);
+    const prefixes = (full, from) => Array.from({ length: full.length - from + 1 }, (_, i) => full.slice(0, from + i));
+    const writes = {
+      view: ['-o', '--output', '-U', ...prefixes('--output-unselected', '--output-u'.length), ...prefixes('--unoutput', '--uno'.length), ...prefixes('--save-counts', '--sav'.length)],
+      stats: ['-S', '--split'],
+      depth: ['-o'],
+      coverage: ['-o', '--output'],
+      samples: ['-o'],
+    };
+    const flags = m.runtime?.blocked_flags ?? [];
+    for (const [sub, list] of Object.entries(writes)) {
+      for (const flag of list) if (!flags.some((f) => f.flag === flag && deepEqual(f.subcommand, [sub]) && f.tier === 'read_only')) err(`Samtools' Read-only level must block ${sub} ${flag} (it writes a file)`);
+    }
+    if (!has(m.runtime?.blocked_subcommands, ['tview'])) err('Samtools must block ["tview"] (a full-screen viewer)');
+  },
+  // AppDrop (appdrop/AUDIT.md): an update key publishes to a link, so it
+  // never reaches argv, another server, an account or a transcript; chat's
+  // outside wake path stays shut; Read-only only lists crash reports.
+  'dev.pill.appdrop': (m, err) => {
+    if (m.install?.strategy !== 'npm' || m.install?.package_spec !== 'appdrop' || m.install?.version !== APPDROP_VERSION) err(`AppDrop installs exactly npm appdrop@${APPDROP_VERSION}: install.strategy npm, package_spec "appdrop", version "${APPDROP_VERSION}"`);
+    if (m.install?.allow_scripts === true) err('AppDrop installs with scripts off: install.allow_scripts false');
+    if (m.install?.no_auto_update !== true) err('AppDrop never updates itself: install.no_auto_update true');
+    for (const words of APPDROP_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`AppDrop must block ${JSON.stringify(words)}`);
+    for (const flag of APPDROP_FLAGS) {
+      if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`AppDrop must block the flag ${flag} on every call`);
+    }
+    const out = (m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--out' && !(f.subcommand ?? []).length && (!f.tier || f.tier === 'read_only' || f.tier === 'standard'));
+    if (!out) err('AppDrop blocks --out at read_only: a Read-only grant writes no crash report files');
+    if (m.runtime?.block_dotted_flags !== true) err('AppDrop refuses dotted flags (--origin.x): runtime.block_dotted_flags true');
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only', 'standard'])) err('AppDrop offers Read-only and Standard: capability_tiers ["read_only", "standard"]');
+    if (!deepEqual(m.runtime?.tier_subcommands?.read_only, [['crashes']])) err('AppDrop\'s Read-only level runs only ["crashes"]');
+    if (!deepEqual(m.runtime?.exec_helpers, ['node'])) err('AppDrop runs its Node script as a child from elsewhere: exec_helpers ["node"]');
+    if (!deepEqual(m.permissions?.network, ['appdrop.app'])) err('AppDrop reaches appdrop.app alone: permissions.network ["appdrop.app"]');
+    if (m.profiles?.config_dir_env !== 'APPDROP_HOME') err('AppDrop keeps its saved links in the profile: profiles.config_dir_env "APPDROP_HOME" (never ~/.appdrop)');
+    if (m.auth?.flow !== 'none' || (m.auth?.secrets ?? []).length) err('AppDrop signs in to nothing: auth.flow none, no secrets');
+    for (const name of Object.keys(m.runtime?.env_overrides ?? {})) if (/^APPDROP_/.test(name)) err(`AppDrop sets no ${name}: its server, key and conversation are never given by the manifest`);
+    const patterns = m.runtime?.output_redaction?.patterns ?? [];
+    for (const [what, sample, gone] of APPDROP_REDACTED) {
+      const left = appdropScrubbed(patterns, sample);
+      if (gone.some((word) => left.includes(word))) err(`AppDrop scrubs ${what} from every run: runtime.output_redaction.patterns leave ${JSON.stringify(left)} of ${JSON.stringify(sample)}`);
+    }
+    for (const [sample, gone] of APPDROP_CHAT_PROMPTS) {
+      if (appdropScrubbed(patterns, sample).includes(gone)) err(`AppDrop scrubs its \`npx [-y] appdrop ... chat\` prompt from every run: runtime.output_redaction.patterns leave ${JSON.stringify(sample)}`);
+    }
+    if (!(m.agent_hints?.safety_notes ?? []).some((n) => /never run npx appdrop/i.test(n) && /appdrop chat/i.test(n))) err('AppDrop tells agents never to run npx appdrop or appdrop chat in a shell: agent_hints.safety_notes');
+    if (m.instead?.id !== 'dev.pill.run-cloud') err('AppDrop points automated simulator QA at Run Cloud: instead.id "dev.pill.run-cloud"');
+    for (const tool of ['integration_appdrop_publish', 'integration_appdrop_drops', 'integration_appdrop_crashes']) {
+      if (!(m.agent_hints?.quick_examples ?? []).some((e) => e.startsWith(tool))) err(`AppDrop's quick examples lead with ${tool}`);
+    }
+    if ((m.triggers ?? []).length) err('AppDrop has no trigger: crash reports are pulled on request');
+    // Suggested to non-technical people alone (owner, thr_01MA72BBB8DJ912DYT240HNEZZ):
+    // never to a developer's CI, TestFlight, Fastlane or EAS flow, a store
+    // release, simulator QA (Run Cloud) or a web tool (a PWA or Pill View).
+    const clauses = noteClauses(m.agent_hints?.recommend_when);
+    if (!clauses.some((c) => negativeClause(c) && /\btechnical developers\b/i.test(c))) err('AppDrop is never suggested to technical developers: a "Never " clause of agent_hints.recommend_when says "technical developers"');
+    const positive = [
+      ['agent_hints.recommend_when (what it fits)', clauses.filter((c) => !negativeClause(c))],
+      ['agent_hints.summary_line', [m.agent_hints?.summary_line ?? '']],
+      ['summary', [m.summary ?? '']],
+      ['about', [m.about ?? '']],
+      ['display_name', m.display_name ? [m.display_name] : []],
+      ['aliases', m.aliases ?? []],
+      ['tags', m.tags ?? []],
+      ['agent_hints.capability_tags', m.agent_hints?.capability_tags ?? []],
+    ];
+    for (const [where, texts] of positive) {
+      for (const text of texts) {
+        // One finding per form said: "build" and "builds" share a stem.
+        const found = new Set();
+        for (const word of APPDROP_DEVELOPER_WORDS) {
+          const said = saysByStem(text, word);
+          if (said === null || found.has(said)) continue;
+          found.add(said);
+          const form = said === word ? '' : ` (a form of "${word}")`;
+          err(`AppDrop's ${where} never says "${said}"${form}: ${JSON.stringify(text)} would offer it to a developer's task`);
+        }
+      }
+    }
+    // A one-word alias or display name weighs as a tag too
+    // (`integrations.rs` `Entry::words`).
+    const oneWord = [
+      ['tags', m.tags ?? []],
+      ['agent_hints.capability_tags', m.agent_hints?.capability_tags ?? []],
+      ['aliases', m.aliases ?? []],
+      ['display_name', m.display_name ? [m.display_name] : []],
+    ];
+    for (const [where, tags] of oneWord) {
+      for (const tag of tags) {
+        if (APPDROP_PLATFORM_TAGS.includes(String(tag).trim().toLowerCase())) err(`AppDrop's ${where} has no one-word platform or file tag: "${tag}" would offer it to any developer's task naming the platform`);
+      }
+    }
+    for (const term of APPDROP_EXCLUDED) {
+      if (!(m.agent_hints?.exclude_terms ?? []).includes(term)) err(`AppDrop is never suggested for "${term}": agent_hints.exclude_terms holds it`);
+    }
+    for (const term of APPDROP_UNDIRECTED) {
+      if ((m.agent_hints?.exclude_terms ?? []).some((t) => String(t).trim().toLowerCase() === term)) err(`AppDrop vetoes "${term}" only by direction: a bare "${term}" in agent_hints.exclude_terms refuses "without ${term}"`);
+    }
+  },
+};
+
+// pill.dev's own read-only legal client (pill-tech/pill-legal-cli, MIT):
+// one audited program behind eleven built-ins, each pinned to one command
+// group by runtime.args, its read-only commands and exactly the hosts its
+// SECURITY.md lists for that group (see each folder's AUDIT.md).
+const LEGAL_RELEASE = 'https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/';
+const LEGAL_INSTALL = {
+  strategy: 'github_release',
+  version: '0.1.0',
+  download_urls: {
+    darwin_arm64: `${LEGAL_RELEASE}pill-legal-v0.1.0-darwin-arm64.tar.gz`,
+    darwin_x86_64: `${LEGAL_RELEASE}pill-legal-v0.1.0-darwin-x86_64.tar.gz`,
+    linux_x86_64: `${LEGAL_RELEASE}pill-legal-v0.1.0-linux-x86_64.tar.gz`,
+    linux_arm64: `${LEGAL_RELEASE}pill-legal-v0.1.0-linux-arm64.tar.gz`,
+    windows_x86_64: `${LEGAL_RELEASE}pill-legal-v0.1.0-windows-x86_64.zip`,
+  },
+  sha256: {
+    darwin_arm64: 'd639b969cff4f485f2ca943f6e68e83e025378d10f28bc0aa8408c49559128cc',
+    darwin_x86_64: '2144daa60264361d78e9389e54e468570ae9e05a0a8d593ab7ecc816351598bd',
+    linux_x86_64: '44a198a31572142dc3e8972793215028677bf03f7809e245466e2d9c64b4d737',
+    linux_arm64: 'dd67895cc4917a90abc11962cf36e13f806129d68e5d4d1ede02e37ba469a423',
+    windows_x86_64: '27698e621e30d5bdb595290689c0d1c9425d6b49ea62de52f4a981f75cd70e5e',
+  },
+  asset_pattern: 'pill-legal/pill-legal',
+  asset_patterns: { windows_x86_64: 'pill-legal/pill-legal.exe' },
+  no_auto_update: true,
+};
+const LEGAL = {
+  gleif: { group: 'gleif', read_only: [['lookup'], ['search']], network: ['api.gleif.org'] },
+  'women-business-law': { group: 'wbl', read_only: [['economies'], ['score']], network: ['wbl.worldbank.org'] },
+  'eur-lex': { group: 'eur-lex', read_only: [['celex'], ['search']], network: ['publications.europa.eu'] },
+  'european-law': {
+    group: 'eu-national',
+    read_only: [['search'], ['get'], ['list']],
+    network: ['data.bka.gv.at', 'ogd.ris.bka.gv.at', 'www.gesetze-im-internet.de', 'www.rechtsprechung-im-internet.de', 'www.boe.es', 'data.riksdagen.se', 'api.lovdata.no', 'www.retsinformation.dk', 'opendata.finlex.fi', 'api.sejm.gov.pl', 'www.irishstatutebook.ie', 'api.oireachtas.ie'],
+  },
+  'uk-legislation': { group: 'uk-leg', read_only: [['get'], ['contents']], network: ['www.legislation.gov.uk'] },
+  'canada-laws': { group: 'canada', read_only: [['get']], network: ['api.github.com', 'raw.githubusercontent.com'] },
+  'australia-legislation': { group: 'australia', read_only: [['get'], ['search']], network: ['api.prod.legislation.gov.au'] },
+  'japan-laws': { group: 'japan', read_only: [['get'], ['search']], network: ['laws.e-gov.go.jp'] },
+  'korea-law': { group: 'korea', read_only: [['search'], ['article']], network: ['www.law.go.kr'] },
+  'taiwan-laws': { group: 'taiwan', read_only: [['search'], ['get']], network: ['law.moj.gov.tw'] },
+  'uruguay-impo': { group: 'uruguay', read_only: [['article']], network: ['www.impo.com.uy'] },
+};
+const LEGAL_PROFILES = { multi_profile: false, isolation: 'xdg_env', default_profile: 'default' };
+const LEGAL_RUNTIME_KEYS = ['mode', 'command', 'args', 'tier_subcommands', 'os_support', 'execution_locality', 'capability_tiers'];
+function legalPolicy({ group, read_only: reads, network }) {
+  return (m, err) => {
+    const name = `${m.name ?? m.id} (pill-legal ${group})`;
+    if (m.tier !== 'open_source_cli' || m.license !== 'MIT' || m.upstream_repo !== 'https://github.com/pill-tech/pill-legal-cli') err(`${name} is pill.dev's own MIT program: tier open_source_cli, license MIT, upstream_repo https://github.com/pill-tech/pill-legal-cli`);
+    if (m.binary_name !== 'pill-legal' || m.runtime?.command !== 'pill-legal' || m.runtime?.mode !== 'cli') err(`${name} runs pill-legal as a cli: binary_name and runtime.command "pill-legal", runtime.mode cli`);
+    if (!deepEqual(m.install, LEGAL_INSTALL)) err(`${name} pins the audited pill-legal v0.1.0 release exactly: its five downloads and SHA-256 sums, asset_pattern pill-legal/pill-legal (pill-legal.exe on Windows) and no_auto_update, the install block every pill-legal built-in shares`);
+    if (!deepEqual(m.runtime?.args, [group])) err(`${name} pins its one command group: runtime.args ${JSON.stringify([group])}`);
+    if (!deepEqual(m.runtime?.capability_tiers, ['read_only'])) err(`${name} only reads: capability_tiers ["read_only"]`);
+    if (!deepEqual(m.runtime?.tier_subcommands, { read_only: reads })) err(`${name}'s Read-only level runs only ${JSON.stringify(reads)}, and no other level is listed`);
+    if (Object.keys(m.runtime?.env_overrides ?? {}).length) err(`${name} sets no env_overrides: the program reads XDG_CACHE_HOME alone, which the profile sets`);
+    if (m.runtime?.proxy_allowed === true) err(`${name} is not opted in for calls from other machines (proxy_allowed)`);
+    if (m.runtime?.execution_locality !== 'any_node') err(`${name} runs on any node: execution_locality any_node`);
+    if (m.auth?.flow !== 'none' || (m.auth?.secrets ?? []).length || (m.auth?.fields ?? []).length) err(`${name} reads public sources: auth.flow none, no secrets or fields`);
+    if (!deepEqual(m.profiles, LEGAL_PROFILES)) err(`${name} keeps its cache and rate-limit state in one profile's own XDG folders: profiles exactly ${JSON.stringify(LEGAL_PROFILES)}`);
+    if (!deepEqual(m.permissions, { network })) err(`${name} reaches exactly the hosts SECURITY.md lists for ${group} and asks for nothing else: permissions exactly ${JSON.stringify({ network })}`);
+    const extra = Object.keys(m.runtime ?? {}).filter((key) => !LEGAL_RUNTIME_KEYS.includes(key));
+    if (extra.length) err(`${name}'s runtime holds only ${LEGAL_RUNTIME_KEYS.join(', ')}, not ${extra.join(', ')}`);
+    for (const example of m.agent_hints?.quick_examples ?? []) {
+      const first = example.startsWith(`pill-legal ${group} `) ? example.slice(`pill-legal ${group} `.length).split(/\s+/)[0] : null;
+      if (!reads.some((words) => words[0] === first)) err(`${name}'s quick example ${JSON.stringify(example)} is not \`pill-legal ${group} <${reads.map((w) => w[0]).join('|')}> ...\``);
+    }
+    if (!/\bCourtListener\b/.test(m.agent_hints?.recommend_when ?? '')) err(`${name}'s recommend_when sets it apart from CourtListener (US courts)`);
+  };
+}
+for (const [folder, spec] of Object.entries(LEGAL)) POLICIES[`dev.pill.${folder}`] = legalPolicy(spec);
+
+// Downloads from a vendor's own release host rather than GitHub, by
+// integration: each was audited with the vendor's published sums or
+// signatures (see its AUDIT.md, which must name the host).
+const OFFICIAL_DOWNLOADS = {
+  'dev.pill.aws': ['https://awscli.amazonaws.com/'],
+  'dev.pill.docker': ['https://download.docker.com/'],
+  // tea, Gitea's own CLI: its releases are on gitea.com, with a .sha256
+  // beside each .xz (the raw binaries pinned unpack from them byte for byte).
+  'dev.pill.forgejo': ['https://gitea.com/gitea/tea/releases/download/'],
+  'dev.pill.gitlab': ['https://gitlab.com/gitlab-org/cli/-/releases/'],
+  'dev.pill.helm': ['https://get.helm.sh/'],
+  // kubectl: Kubernetes' own release host, with a .sha256 beside each binary.
+  'dev.pill.kubectl': ['https://dl.k8s.io/release/'],
+  // A GitHub release of its own upstream_repo, but its changesets tag
+  // (`@stripe/link-cli@1.7.1`) holds a slash, so the address has one more
+  // path part than the GitHub rule above reads.
+  'dev.pill.stripe-link': ['https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%40'],
+};
+
+// A release of `upstream_repo` itself (owner/repo, lower case), or null.
+function githubRepo(url) {
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url ?? '');
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+}
+
+// Why a download address is not one this integration may use, or null.
+// It is read exactly as it is written (a `..` or `%2e%2e` that a URL parser
+// folds away, a default port, upper-case host: all refused), carries no
+// user, port, query or fragment, and is either a GitHub release of the
+// manifest's own upstream_repo or under the vendor's own release address
+// this integration was audited with (OFFICIAL_DOWNLOADS), compared by
+// origin and path, never by text prefix.
+function downloadProblem(manifest, url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return 'is not a URL';
+  }
+  if (u.href !== url) return `is not read as it is written (it reads as ${u.href})`;
+  if (u.protocol !== 'https:') return 'is not https';
+  if (u.username || u.password || u.port || u.search || u.hash) return 'carries a user name, a port, a query or a fragment';
+  if (/%(2e|2f|5c)/i.test(u.pathname)) return 'has an encoded dot or slash in its path';
+  if (u.origin === 'https://github.com') {
+    const parts = u.pathname.split('/');
+    if (parts.length === 7 && parts[3] === 'releases' && parts[4] === 'download' && parts[5] && parts[6]) {
+      const repo = `${parts[1]}/${parts[2]}`.toLowerCase();
+      return repo === githubRepo(manifest.upstream_repo) ? null : `is a release of ${parts[1]}/${parts[2]}, not of its upstream_repo`;
+    }
+  }
+  for (const prefix of OFFICIAL_DOWNLOADS[manifest.id] ?? []) {
+    const p = new URL(prefix);
+    if (u.origin === p.origin && u.pathname.startsWith(p.pathname)) return null;
+  }
+  return "is neither a GitHub release of its upstream_repo nor the vendor's own download address this integration was audited with";
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+// Entries the owner took out of the catalog (wiki architecture/integrations
+// 3.1): they never come back as built-ins unless the owner brings one back
+// (beancount came back as a read-only built-in on 2026-12-18; hledger came
+// back on the owner's approval the same day, as its unmodified upstream
+// binary).
+const DROPPED = new Set(['papis', 'actual-budget', '1password', 'wechat', 'doordash', 'oura', 'opentable', 'resy', 'sevenrooms', 'tock', 'codex-security']);
+
+// Section 6.7 / wiki 2.2.1: what the schema cannot say about names. The
+// schema holds lengths, the stop and the banned words; this holds the rest.
+const BANNED_WORDS = ['CLI', 'MCP', 'CalDAV', 'CardDAV', 'IMAP', 'SMTP', 'OCR', 'WebDAV', 'Rego', 'Markdown', 'LaTeX', 'SQL', 'OAuth', 'WebSocket', 'headless', 'Terraform'];
+function hasWord(text, word) {
+  const t = String(text ?? '').toLowerCase();
+  const w = word.toLowerCase();
+  let at = t.indexOf(w);
+  while (at >= 0) {
+    const before = t[at - 1];
+    const after = t[at + w.length];
+    if (!(before && /[\p{L}\p{N}]/u.test(before)) && !(after && /[\p{L}\p{N}]/u.test(after))) return true;
+    at = t.indexOf(w, at + 1);
+  }
+  return false;
+}
+function checkCatalog(m, err) {
+  const names = [m.name, m.display_name].filter(Boolean).map((n) => n.toLowerCase());
+  const seen = new Set();
+  for (const alias of m.aliases ?? []) {
+    const lower = alias.toLowerCase();
+    if (names.includes(lower)) err(`alias ${JSON.stringify(alias)} repeats the name`);
+    if (seen.has(lower)) err(`alias ${JSON.stringify(alias)} is listed twice (case aside)`);
+    seen.add(lower);
+  }
+  for (const [field, text] of [['summary', m.summary], ['display_name', m.display_name]]) {
+    for (const word of BANNED_WORDS) if (text && hasWord(text, word)) err(`${field} says ${word}: it goes in aliases and under What runs`);
+  }
+  if (m.display_name) {
+    for (const tool of [m.name, m.binary_name].filter(Boolean)) if (hasWord(m.summary, tool)) err(`summary names ${tool}: an integration named by its job never names its tool where a member reads it`);
+  }
+}
+
+// What agents are told of a built-in, so they reach for it unasked: a note
+// on when to recommend it (one line, at most RECOMMEND_WHEN_MOST
+// characters, the same cap as the Rust validator's) and at least two
+// capability tags to find it by.
+const RECOMMEND_WHEN_MOST = 280;
+function checkAgentGuidance(m, err) {
+  if (m.built_in !== true) return;
+  const hints = m.agent_hints ?? {};
+  const when = hints.recommend_when;
+  if (typeof when !== 'string' || !when.trim()) err('agent_hints.recommend_when is missing: a built-in says when an agent should reach for it or suggest it');
+  else if (when.trim() !== when) err('agent_hints.recommend_when starts or ends with a space');
+  else if ([...when].length > RECOMMEND_WHEN_MOST) err(`agent_hints.recommend_when is longer than ${RECOMMEND_WHEN_MOST} characters`);
+  else if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(when)) err('agent_hints.recommend_when is one line: no newlines or control characters');
+  const tags = Array.isArray(hints.capability_tags) ? hints.capability_tags : [];
+  if (tags.length < 2) err(`agent_hints.capability_tags has ${tags.length}: a built-in gives at least 2`);
+  checkExcludeTerms(hints.exclude_terms, err);
+}
+
+// agent_hints.exclude_terms, optional: the words or phrases that keep a task
+// from ever being offered it (the Rust validator's and the schema's rules).
+// At most EXCLUDE_TERMS_MOST, none twice, each lower-case ASCII words joined
+// by one space or hyphen, 2 to 32 characters.
+const EXCLUDE_TERMS_MOST = 48;
+const EXCLUDE_TERM = /^[a-z0-9]+(?:[ -][a-z0-9]+)*$/;
+function checkExcludeTerms(terms, err) {
+  if (terms === undefined) return;
+  if (!Array.isArray(terms)) return err('agent_hints.exclude_terms is not a list');
+  if (terms.length > EXCLUDE_TERMS_MOST) err(`agent_hints.exclude_terms has ${terms.length}: at most ${EXCLUDE_TERMS_MOST}`);
+  if (new Set(terms).size !== terms.length) err('agent_hints.exclude_terms lists an entry twice');
+  for (const term of terms) {
+    if (typeof term !== 'string' || !EXCLUDE_TERM.test(term)) err(`agent_hints.exclude_terms ${JSON.stringify(term)} is not lower-case ASCII words joined by one space or hyphen`);
+    else if (term.length < 2 || term.length > 32) err(`agent_hints.exclude_terms ${JSON.stringify(term)} is not 2 to 32 characters`);
+  }
+}
+
+// A uv install pinned to one commit of its upstream's own repository
+// (install.git_url + install.git_rev, waves/active #21780): a package not on
+// PyPI, or whose PyPI name belongs to another project (telegram-mcp).
+function gitPinned(install) {
+  return install?.strategy === 'uv' && typeof install?.git_url === 'string';
+}
+
+// What is wrong with an install's git source, offline: both or neither, uv
+// only, built with scripts (a git checkout cannot install wheels-only), the
+// address the manifest's own upstream_repo (a trailing .git aside), and the
+// commit a full lowercase SHA that AUDIT.md repeats verbatim.
+function gitSourceProblems(manifest, audit) {
+  const install = manifest.install ?? {};
+  const out = [];
+  const url = install.git_url;
+  const rev = install.git_rev;
+  if (url === undefined && rev === undefined) return out;
+  if (install.strategy !== 'uv') out.push(`install.git_url and install.git_rev are for uv only, not ${install.strategy}`);
+  if (typeof url !== 'string' || typeof rev !== 'string') out.push('install.git_url and install.git_rev go together');
+  if (install.allow_scripts !== true) out.push('install.git_url builds from source: install.allow_scripts must be true');
+  if (typeof rev === 'string' && !/^[0-9a-f]{40}$/.test(rev)) out.push(`install.git_rev ${JSON.stringify(rev)} is not a full commit SHA (40 lowercase hex characters)`);
+  if (typeof url === 'string') {
+    const bare = (u) => String(u ?? '').replace(/\/$/, '').replace(/\.git$/, '');
+    if (!manifest.upstream_repo || bare(url) !== bare(manifest.upstream_repo)) out.push(`install.git_url ${url} is not the upstream repository ${manifest.upstream_repo ?? '(none)'}`);
+  }
+  if (typeof rev === 'string' && audit !== null && audit !== undefined && !audit.includes(rev)) out.push('AUDIT.md does not repeat install.git_rev');
+  return out;
+}
+
+// install.with: packages a uv install adds beside its own, for one its
+// program imports but does not declare (CiteURL's markdown). The Rust
+// validator's rules (installer.rs check_uv_with, the built-in-only gate):
+// uv only, an audited built-in only (built_in true, never custom), at most
+// UV_WITH_MOST entries of at most UV_WITH_LEN_MOST bytes, each a PyPI name
+// pinned to one exact PEP 440 version, one per package (PEP 503 names),
+// never the package itself nor one install.constraints bounds. AUDIT.md
+// says each pin as written and gives its wheel's SHA-256 on the line that
+// names the wheel.
+const UV_WITH_MOST = 8;
+const UV_WITH_LEN_MOST = 128;
+const UV_WITH_PIN = /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?==[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$/;
+const pep503 = (name) => String(name).toLowerCase().replace(/[-_.]+/g, '-');
+const pypiBase = (spec) => String(spec).split(/[\[<>=!~;@ ]/)[0];
+function uvWithProblems(manifest, audit) {
+  const install = manifest.install ?? {};
+  const out = [];
+  const pins = install.with;
+  if (pins === undefined) return out;
+  if (!Array.isArray(pins)) return ['install.with is not a list'];
+  if (install.strategy !== 'uv') out.push(`install.with is for uv only, not ${install.strategy}`);
+  if (manifest.built_in !== true || manifest.tier === 'custom') out.push('install.with is only for audited built-in packages Pill ships');
+  if (pins.length === 0) out.push('install.with is empty: leave it out');
+  if (pins.length > UV_WITH_MOST) return [...out, `install.with gives ${pins.length}: at most ${UV_WITH_MOST}`];
+  const own = install.package_spec ? pep503(pypiBase(install.package_spec)) : null;
+  const bounded = new Set((install.constraints ?? []).map((c) => pep503(pypiBase(c))));
+  const seen = new Set();
+  for (const pin of pins) {
+    if (typeof pin !== 'string' || !pin) { out.push('install.with has an empty entry'); continue; }
+    if (pin.length > UV_WITH_LEN_MOST) { out.push(`install.with has an entry of ${pin.length} bytes: at most ${UV_WITH_LEN_MOST}`); continue; }
+    if (!UV_WITH_PIN.test(pin)) { out.push(`install.with ${JSON.stringify(pin)} is not a PyPI name pinned to one exact version (markdown==3.11.4)`); continue; }
+    const [name, version] = pin.split('==');
+    const key = pep503(name);
+    if (key === own) out.push(`install.with ${JSON.stringify(pin)} names the package itself, which version already pins`);
+    else if (bounded.has(key)) out.push(`install.with ${JSON.stringify(pin)} names a package install.constraints bounds`);
+    else if (seen.has(key)) out.push(`install.with names ${JSON.stringify(name)} twice`);
+    seen.add(key);
+    if (audit === null || audit === undefined) continue;
+    if (!audit.includes(pin)) out.push(`AUDIT.md does not say install.with ${pin} as written`);
+    const wheel = `${name.toLowerCase().replace(/[-_.]+/g, '_')}-${version}-`;
+    if (!audit.split('\n').some((line) => line.toLowerCase().includes(wheel) && /\b[0-9a-f]{64}\b/.test(line))) out.push(`AUDIT.md gives no SHA-256 beside the ${name} ${version} wheel (${wheel}*.whl)`);
+  }
+  return out;
+}
+
+// AUDIT.md is public: it says what was checked upstream and why, never how
+// pill's own engineering process ran (its steps, reviews, waves, sandboxes,
+// roles, record ids, internal wiki pages, people or machines). They were all
+// scrubbed once and the wording crept back twice, so --offline holds it.
+// Words are split by \s+, so a line wrap or a no-break space hides nothing.
+const AUDIT_JARGON = [
+  ['an engineering step', /\b(?:Steps?\s+[0-6]|Reviews?\s+[12])\b/gi],
+  ['a wave or shard label', /\b[Ww]aves?\s+[A-Z0-9][A-Z0-9-]*\b|\b[Ss]hards?\s+[A-Z0-9][\w-]*/g],
+  ['an internal machine or role', /\b(?:Home\s+Sandbox|boat\.dev|workhorses?)\b/gi],
+  ['an internal coordinator', /\bHive\b/g],
+  ['a Pill record id', /\b[a-z]{2,4}_01(?:[0-9A-HJKMNP-TV-Z]{6,}|[0-9]*[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]*|(?=…|\.\.\.))|\bbx_[A-Za-z0-9]+/g],
+  ['an internal board or release track', /\bwaves\/[\w-]+|\bredpill\b/gi],
+  ['an internal board post', /(?<![\w/&])#\d{4,}\b/g],
+  ['a person or machine', /\b(?:Abdullah|ardud|GMKtec)\b/gi],
+  ['an internal wiki page', /(?<![\w./-])(?:architecture|engineering|marketing|ops)\/[\w-]+/g],
+  ['an internal gate', /\b(?:Tier\s+[A-Z0-2]|Lane\s+[A-C]|Bridge\s+\d+|[Mm]erge\s+[Tt]rain|Gemini-[Ll]ed\s+[Gg]ate)\b/g],
+  ['internal process wording', /\b(?:the\s+brief|task\s+brief|implementers?|rulings?\s+\d+|the\s+item|item\s+ask|locked\s+copy|catalog\s+spec)\b/gi],
+  ['an internal spec reference', /\bopen\s+points?\s+\d+|\bthe\s+spec(?:'s)?\b|\bspecs?\s+\d/gi],
+];
+// Upstream's own words that read like the above, by folder: a match is exempt
+// only when it lies wholly inside the phrase where the phrase stands. Each
+// phrase must still be in that AUDIT.md, must still exempt a match there in
+// context, and must not sit inside another phrase of the same folder (a
+// stale, needless or nested entry fails).
+const AUDIT_JARGON_ALLOWED = {
+  blender: ['(README step 4,'], // upstream README's numbered steps
+  comfyui: ['cut 1.32.0 (#1313)'], // upstream's own pull request, in its commit title
+  edgartools: ['so the spec is `edgartools[ai]`'], // a PEP 508 requirement spec
+  flighty: ['not the item in the flight menu'], // Flighty's own menu
+  'run-cloud': ['follows the spec strictly'], // the OAuth metadata spec
+  xero: ['"Connect with PKCE" step 1'], // Xero's developer docs
+};
+function auditJargonProblems(folder, audit, allowed = AUDIT_JARGON_ALLOWED) {
+  if (typeof audit !== 'string') return [];
+  const out = [];
+  const phrases = Object.hasOwn(allowed, folder) ? allowed[folder] : [];
+  let hits = AUDIT_JARGON.flatMap(([what, pattern]) => [...audit.matchAll(pattern)].map((m) => ({ what, m })));
+  const inside = ({ m }, at, phrase) => m.index >= at && m.index + m[0].length <= at + phrase.length;
+  for (const phrase of phrases) {
+    const outer = phrases.find((other) => other !== phrase && other.includes(phrase));
+    const spans = [];
+    for (let at = audit.indexOf(phrase); phrase && at !== -1; at = audit.indexOf(phrase, at + 1)) spans.push(at);
+    const exempt = (hit) => spans.some((at) => inside(hit, at, phrase));
+    if (outer !== undefined) out.push(`AUDIT_JARGON_ALLOWED keeps ${JSON.stringify(phrase)} inside ${JSON.stringify(outer)}: keep one`);
+    else if (!spans.length) out.push(`AUDIT_JARGON_ALLOWED keeps ${JSON.stringify(phrase)}, which AUDIT.md no longer says`);
+    else if (!hits.some(exempt)) out.push(`AUDIT_JARGON_ALLOWED keeps ${JSON.stringify(phrase)}, which needs no exemption`);
+    else hits = hits.filter((hit) => !exempt(hit));
+  }
+  for (const { what, m } of hits.sort((a, b) => a.m.index - b.m.index)) {
+    const line = audit.slice(0, m.index).split('\n').length;
+    out.push(`AUDIT.md line ${line} has ${what} (${JSON.stringify(m[0])}): say what was checked upstream, not how pill's review ran`);
+  }
+  return out;
+}
+
+// ------------------------------------------------ contract adapters (F3)
+
+// `provides` and `adapters` (Foundations F3), as the Rust validator checks
+// them (pill_plugin::integration::IntegrationManifest::check_adapters), rule
+// for rule: both left out or the same contracts exactly, each a starter major
+// (pill_proto::view_contracts::STARTER_CONTRACTS, duplicated here), each
+// adapter's ops closed and runnable as its runtime runs. Kept in lockstep.
+const TITLE_KIND = { type: 'text', most: 512 };
+const WORK_STATES = ['open', 'in_progress', 'blocked', 'done'];
+const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
+const FINDING_STATES = ['new', 'triaged', 'accepted', 'resolved', 'false_positive'];
+const INBOX_STATES = ['unread', 'read', 'archived'];
+const cfield = (name, kind, nullable = false) => ({ name, kind, nullable });
+const enumKind = (of) => ({ type: 'enum', of });
+const kindOf = (type) => ({ type });
+const LIST_OP = { name: 'list', reads: true, params: [] };
+const writeOp = (name, params) => ({ name, reads: false, params });
+const STARTER_CONTRACTS = [
+  { contract: 'work.items@1', fields: [cfield('title', TITLE_KIND), cfield('state', enumKind(WORK_STATES))], ops: [LIST_OP, writeOp('set_state', [cfield('state', enumKind(WORK_STATES))])] },
+  { contract: 'crm.pipeline@1', fields: [cfield('title', TITLE_KIND), cfield('stage_id', kindOf('opaque_ref')), cfield('amount_minor', kindOf('int_string'), true), cfield('currency', kindOf('currency'), true)], ops: [LIST_OP, writeOp('move', [cfield('stage_id', kindOf('opaque_ref'))])] },
+  { contract: 'security.findings@1', fields: [cfield('title', TITLE_KIND), cfield('severity', enumKind(SEVERITIES)), cfield('state', enumKind(FINDING_STATES)), cfield('evidence_ref', kindOf('opaque_ref'), true)], ops: [LIST_OP, writeOp('triage', [cfield('state', enumKind(FINDING_STATES))])] },
+  { contract: 'accounting.ledger@1', fields: [cfield('posted_on', kindOf('date')), cfield('account_ref', kindOf('opaque_ref')), cfield('amount_minor', kindOf('int_string')), cfield('currency', kindOf('currency'))], ops: [LIST_OP] },
+  { contract: 'storage.table@1', fields: [cfield('cells', kindOf('cells'))], ops: [LIST_OP, writeOp('patch', [cfield('cells', kindOf('cells'))])] },
+  { contract: 'storage.kv@1', fields: [cfield('key', { type: 'text', most: 128 }), cfield('value', kindOf('json'))], ops: [LIST_OP, writeOp('put', [cfield('key', { type: 'text', most: 128 }), cfield('value', kindOf('json'))])] },
+  { contract: 'media.assets@1', fields: [cfield('title', TITLE_KIND), cfield('mime', kindOf('mime')), cfield('preview_ref', kindOf('opaque_ref'), true)], ops: [LIST_OP, writeOp('rename', [cfield('title', TITLE_KIND)])] },
+  { contract: 'comms.inbox@1', fields: [cfield('subject', TITLE_KIND), cfield('received_at', kindOf('utc_time')), cfield('state', enumKind(INBOX_STATES))], ops: [LIST_OP, writeOp('mark_read', [cfield('read', kindOf('bool'))])] },
+];
+const ADAPTER_POINTER_MOST = 256;
+const ADAPTER_ARGV_MOST = 48;
+const ADAPTER_LITERAL_MOST = 4096;
+const ADAPTER_VALUE_MAP_MOST = 64;
+const VIEW_CONTRACT_ROW_MOST = 64 * 1024;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+const bytes = (s) => Buffer.byteLength(s, 'utf8');
+// Every adapter length limit counts characters (Unicode code points), as the
+// schema's maxLength and Rust's `chars().count()` do, never bytes.
+const chars = (s) => [...s].length;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// view_contracts::date and clock.
+function contractDate(t) {
+  if (bytes(t) !== 10 || t[4] !== '-' || t[7] !== '-') return false;
+  const num = (s) => (/^[0-9]+$/.test(s) ? Number(s) : null);
+  const [y, m, d] = [num(t.slice(0, 4)), num(t.slice(5, 7)), num(t.slice(8))];
+  return y !== null && m !== null && d !== null && m >= 1 && m <= 12 && d >= 1 && d <= 31;
+}
+function contractClock(t) {
+  if (t.length !== 8 || t[2] !== ':' || t[5] !== ':') return false;
+  const num = (s) => (/^[0-9]+$/.test(s) ? Number(s) : null);
+  const [h, m, s] = [num(t.slice(0, 2)), num(t.slice(3, 5)), num(t.slice(6))];
+  return h !== null && m !== null && s !== null && h < 24 && m < 60 && s < 60;
+}
+
+// FieldKind::check: why `value` is not of this shape, or null.
+function fieldKindProblem(kind, value) {
+  const text = typeof value === 'string' ? value : null;
+  const needText = () => 'is not text';
+  switch (kind.type) {
+    case 'text':
+      if (text === null) return needText();
+      return !text.length || [...text].length > kind.most || CONTROL.test(text) ? `is 1 to ${kind.most} characters, no control character` : null;
+    case 'enum':
+      if (text === null) return needText();
+      return kind.of.includes(text) ? null : `is one of ${kind.of.join(', ')}`;
+    case 'int_string': {
+      if (text === null) return needText();
+      const digits = text.startsWith('-') ? text.slice(1) : text;
+      return !digits.length || digits.length > 18 || !/^[0-9]+$/.test(digits) || (digits.length > 1 && digits.startsWith('0')) || text === '-0' ? 'is a whole number as text, e.g. "-1250"' : null;
+    }
+    case 'date':
+      if (text === null) return needText();
+      return contractDate(text) ? null : 'is a date, `YYYY-MM-DD`';
+    case 'utc_time':
+      if (text === null) return needText();
+      return bytes(text) === 20 && contractDate(text.slice(0, 10)) && text[10] === 'T' && text.endsWith('Z') && contractClock(text.slice(11, 19)) ? null : 'is a UTC time, `YYYY-MM-DDTHH:MM:SSZ`';
+    case 'currency':
+      if (text === null) return needText();
+      return /^[A-Z]{3}$/.test(text) ? null : 'is an ISO 4217 currency code, e.g. `EUR`';
+    case 'mime': {
+      if (text === null) return needText();
+      const at = text.indexOf('/');
+      const part = (p) => p.length > 0 && p.length <= 64 && /^[a-z0-9+.-]+$/.test(p);
+      return at >= 0 && part(text.slice(0, at)) && part(text.slice(at + 1)) ? null : 'is a media type, `type/subtype`';
+    }
+    case 'opaque_ref':
+      if (text === null) return needText();
+      return /^[A-Za-z0-9._:/-]{1,256}$/.test(text) ? null : 'is an opaque reference, 1 to 256 of `A-Za-z0-9._:/-`';
+    case 'cells': {
+      if (!isObject(value)) return 'is an object of named cells';
+      const cells = Object.entries(value);
+      if (cells.length > 64) return 'holds at most 64 cells';
+      for (const [name, cell] of cells) {
+        if (!/^[a-z][a-z0-9_]{0,31}$/.test(name)) return `names a cell \`${name}\`: lowercase letters, digits and \`_\`, at most 32`;
+        const fine = cell === null || typeof cell === 'boolean' || typeof cell === 'number' || (typeof cell === 'string' && bytes(cell) <= 4096);
+        if (!fine) return `cell \`${name}\` is text up to 4 KiB, a number, a boolean or null`;
+      }
+      return null;
+    }
+    case 'json':
+      return bytes(JSON.stringify(value)) > VIEW_CONTRACT_ROW_MOST ? `is at most ${VIEW_CONTRACT_ROW_MOST / 1024} KiB of JSON` : null;
+    case 'bool':
+      return typeof value === 'boolean' ? null : 'is true or false';
+    default:
+      return `is of an unknown kind ${kind.type}`;
+  }
+}
+
+// AdapterConflictMatch::check: how a write's provider says its own
+// compare-and-set was lost, every matcher closed and bounded (F3
+// follow-up). Kept in lockstep with the Rust validator.
+const ADAPTER_CONFLICT_MOST = 8;
+const ADAPTER_CONFLICT_TEXT_MOST = 128;
+function checkConflict(at, c, cli, err) {
+  const field = `${at}.conflict`;
+  if (!isObject(c)) return; // the schema refuses it
+  const list = (k) => (Array.isArray(c[k]) ? c[k] : []);
+  const exits = list('exit_codes');
+  const codes = list('error_codes');
+  const texts = list('text_contains');
+  const values = list('json_values');
+  const pointer = c.json_pointer ?? null;
+  if (!exits.length && !codes.length && !texts.length && pointer === null) err(`${field} names at least one of \`exit_codes\`, \`error_codes\`, \`text_contains\` or \`json_pointer\``);
+  if (exits.length) {
+    if (!cli) err(`${field}.exit_codes are a CLI op's alone`);
+    if (exits.length > ADAPTER_CONFLICT_MOST || exits.includes(0) || new Set(exits).size !== exits.length) err(`${field}.exit_codes are 1 to ${ADAPTER_CONFLICT_MOST} non-zero exit codes, none twice`);
+  }
+  if (codes.length) {
+    if (cli) err(`${field}.error_codes are an MCP op's alone`);
+    if (codes.length > ADAPTER_CONFLICT_MOST || new Set(codes).size !== codes.length) err(`${field}.error_codes are at most ${ADAPTER_CONFLICT_MOST}, none twice`);
+  }
+  const wordOk = (w) => typeof w === 'string' && w.length > 0 && chars(w) <= ADAPTER_CONFLICT_TEXT_MOST && !CONTROL.test(w);
+  if (texts.length > ADAPTER_CONFLICT_MOST || !texts.every(wordOk)) err(`${field}.text_contains is at most ${ADAPTER_CONFLICT_MOST} words of 1 to ${ADAPTER_CONFLICT_TEXT_MOST} characters, no control character`);
+  if (pointer !== null && values.length) {
+    if (pointer === '' || !adapterPointerOk(pointer, false)) err(`${field}.json_pointer \`${pointer}\` is no JSON pointer an adapter may name`);
+    if (values.length > ADAPTER_CONFLICT_MOST || !values.every(wordOk)) err(`${field}.json_values is 1 to ${ADAPTER_CONFLICT_MOST} values of 1 to ${ADAPTER_CONFLICT_TEXT_MOST} characters, no control character`);
+  } else if (pointer !== null || values.length) err(`${field}.json_pointer and json_values go together`);
+}
+
+// adapter_pointer_ok: `""` or `/`-led tokens, `~0`/`~1` escapes alone, no
+// control character, at most 256 characters; `*` tokens only where `wildcard`.
+function adapterPointerOk(pointer, wildcard) {
+  if (typeof pointer !== 'string' || chars(pointer) > ADAPTER_POINTER_MOST || CONTROL.test(pointer)) return false;
+  if (pointer === '') return true;
+  if (!pointer.startsWith('/')) return false;
+  return pointer.slice(1).split('/').every((token) => !/~(?![01])/.test(token) && (wildcard || token !== '*'));
+}
+
+function isSemver(text) {
+  const parts = String(text).split('.');
+  return parts.length === 3 && parts.every((p) => p.length > 0 && chars(p) <= 9 && /^[0-9]+$/.test(p) && (p.length === 1 || !p.startsWith('0')));
+}
+
+// input_encodings: the encodings an input pointer of `op` takes, or null
+// when it names no input of that op.
+function inputEncodings(op, pointer) {
+  if (typeof pointer !== 'string' || !pointer.startsWith('/')) return null;
+  const name = pointer.slice(1);
+  if (op.reads) return name === 'limit' ? ['int'] : null;
+  if (name === 'id') return ['id'];
+  if (name === 'expected_rev') return ['cursor'];
+  const param = op.params.find((p) => p.name === name);
+  if (!param) return null;
+  switch (param.kind.type) {
+    case 'enum': return ['enum'];
+    case 'bool': return ['bool'];
+    case 'text': return ['text'];
+    case 'int_string': return ['int'];
+    case 'opaque_ref': return ['id', 'cursor'];
+    case 'date': case 'utc_time': case 'currency': case 'mime': return ['cursor', 'text'];
+    default: return ['json'];
+  }
+}
+
+function checkArgRef(field, op, arg, cli, err) {
+  const allowed = inputEncodings(op, arg.arg);
+  if (!allowed) {
+    err(`${field}.arg \`${arg.arg}\` is no input of \`${op.name}\`: ${op.reads ? '`/limit`' : `\`/id\`, \`/expected_rev\` or one of its params (${op.params.map((p) => `\`/${p.name}\``).join(', ')})`}`);
+    return;
+  }
+  if (!allowed.includes(arg.as)) err(`${field}.as \`${arg.as}\` does not fit \`${arg.arg}\``);
+  if (cli && arg.as === 'json') err(`${field}: a CLI word never takes \`json\``);
+  if (arg.prefix !== undefined && arg.prefix !== null) {
+    const prefix = arg.prefix;
+    if (!cli) err(`${field}.prefix is for a CLI word alone`);
+    const fine = typeof prefix === 'string' && prefix.length > 0 && chars(prefix) <= 32 && /^[A-Za-z0-9_.:=-]+$/.test(prefix) && (!prefix.startsWith('-') || prefix.endsWith('='));
+    if (!fine) err(`${field}.prefix \`${prefix}\` is 1 to 32 of \`A-Za-z0-9_.:=-\`, and a flag's (\`--state=\`) ends in \`=\``);
+  }
+  const map = Object.entries(arg.map ?? {});
+  if (map.length) {
+    const param = op.params.find((p) => `/${p.name}` === arg.arg);
+    if (arg.as !== 'enum' || param?.kind.type !== 'enum') {
+      err(`${field}.map is for an \`enum\` input alone`);
+      return;
+    }
+    if (map.length > ADAPTER_VALUE_MAP_MOST) err(`${field}.map names at most ${ADAPTER_VALUE_MAP_MOST}`);
+    const prefixed = arg.prefix !== undefined && arg.prefix !== null;
+    for (const [from, to] of map) {
+      if (!param.kind.of.includes(from)) err(`${field}.map names \`${from}\`, no word of \`${arg.arg}\``);
+      if (typeof to !== 'string' || !to.length || chars(to) > 128 || CONTROL.test(to) || (!prefixed && to.startsWith('-'))) err(`${field}.map[${from}] is 1 to 128 characters, no control character, never a flag`);
+    }
+  }
+}
+
+function checkProjection(field, spec, list, result, err) {
+  const r = isObject(result) ? result : {};
+  for (const [name, wildcard] of [['items', true], ['next', false], ['id', false], ['rev', false]]) {
+    if (r[name] !== undefined && r[name] !== null && !adapterPointerOk(r[name], wildcard)) err(`${field}.${name} \`${r[name]}\` is no JSON pointer an adapter may name`);
+  }
+  const has = (name) => r[name] !== undefined && r[name] !== null;
+  if (list) {
+    if (!has('items')) err(`${field}.items names where \`list\`'s rows are`);
+    if (!has('id')) err(`${field}.id names each row's id`);
+  } else if (has('items') || has('next')) err(`${field}: a write gives one row, never \`items\` or \`next\``);
+  const fields = isObject(r.fields) ? r.fields : {};
+  for (const [name, projection] of Object.entries(fields)) {
+    const at = `${field}.fields.${name}`;
+    const f = spec.fields.find((x) => x.name === name);
+    if (!f) {
+      err(`${at} is no field of ${spec.contract}`);
+      continue;
+    }
+    const mapped = isObject(projection) ? projection : null;
+    const pointer = mapped ? mapped.pointer : projection;
+    if (pointer !== undefined && pointer !== null && !adapterPointerOk(pointer, false)) err(`${at} \`${pointer}\` is no JSON pointer an adapter may name`);
+    if (!mapped) continue;
+    // `default: null` is given (a nullable field's, else refused), as
+    // check_projection's `Some(Value::Null) if f.nullable` arm means it.
+    const hasDefault = Object.hasOwn(mapped, 'default');
+    if ((mapped.pointer === undefined || mapped.pointer === null) && !hasDefault) err(`${at} names a \`pointer\`, a \`default\` or both`);
+    const valueMap = Object.entries(isObject(mapped.value_map) ? mapped.value_map : {});
+    if (valueMap.length > ADAPTER_VALUE_MAP_MOST) err(`${at}.value_map names at most ${ADAPTER_VALUE_MAP_MOST}`);
+    for (const [from, to] of valueMap) {
+      if (!from.length || chars(from) > 128) err(`${at}.value_map has a key of 1 to 128 characters`);
+      const why = fieldKindProblem(f.kind, to);
+      if (why) err(`${at}.value_map[${from}] ${why}`);
+    }
+    if (hasDefault && !(mapped.default === null && f.nullable)) {
+      const why = fieldKindProblem(f.kind, mapped.default);
+      if (why) err(`${at}.default ${why}`);
+    }
+  }
+  if (list) for (const f of spec.fields.filter((x) => !x.nullable)) if (!Object.hasOwn(fields, f.name)) err(`${field}.fields names \`${f.name}\`: ${spec.contract} requires it of every row`);
+}
+
+// pill_proto::integrations_exec::matches: whether `words` ([word, role])
+// run `prefix`, any case, flags and any number of their values skipped.
+function runsPrefix(prefix, words) {
+  const m = prefix.length;
+  if (!m) return true;
+  const plain = new Array(m).fill(false);
+  const afterFlag = new Array(m).fill(false);
+  plain[0] = true;
+  const close = () => {
+    for (let k = 0; k < m; k++) {
+      plain[k] ||= afterFlag[k];
+      afterFlag[k] = false;
+    }
+  };
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  for (let j = 0; j < words.length; j++) {
+    const [token, role] = words[j];
+    if (role === 'caller' && j > 0 && words[j - 1][1] !== 'caller') close();
+    if (role === 'fixed') {
+      close();
+      continue;
+    }
+    if (token === '' || token === '-') continue;
+    if (token.startsWith('-') && token.length > 1) {
+      for (let k = 0; k < m; k++) {
+        afterFlag[k] ||= plain[k];
+        plain[k] = false;
+      }
+      continue;
+    }
+    for (let k = m - 1; k >= 0; k--) {
+      if ((plain[k] || afterFlag[k]) && same(token, prefix[k])) {
+        if (k + 1 === m) return true;
+        plain[k + 1] = true;
+      }
+      plain[k] = false;
+    }
+    if (!plain.some(Boolean) && !afterFlag.some(Boolean)) return false;
+  }
+  return false;
+}
+
+// runner::check_blocked_subcommands: whether `caller` (after
+// `runtime.args`) runs one of `runtime.blocked_subcommands`.
+function runsBlocked(m, caller) {
+  const args = m.runtime?.args ?? [];
+  const interpreted = programNames(m.runtime?.command ?? '').some((n) => INTERPRETERS.has(n));
+  const pinned = !interpreted ? 0 : args[0]?.startsWith('./') ? 1 : args[0] === '-m' ? Math.min(args.length, 2) : 0;
+  const words = [...args.slice(0, pinned).map((w) => [w, 'fixed']), ...args.slice(pinned).map((w) => [w, 'manifest']), ...caller.map((w) => [w, 'caller'])];
+  return (m.runtime?.blocked_subcommands ?? []).some((prefix) => prefix.length > 0 && runsPrefix(prefix, words));
+}
+const INTERPRETERS = new Set(['node', 'nodejs', 'python', 'pypy', 'perl', 'ruby', 'irb', 'php', 'deno', 'bun', 'lua', 'luajit', 'tclsh', 'wish', 'rscript', 'java', 'awk', 'gawk', 'mawk', 'nawk', 'julia', 'elixir', 'escript', 'guile', 'racket', 'ocaml', 'swift', 'groovy', 'dotnet']);
+
+// IntegrationRuntime::tier_allows: a level with a list runs only a vector
+// whose first word is no flag and that starts with one of it, word for word.
+function tierAllows(m, tier, caller) {
+  const allowed = m.runtime?.tier_subcommands?.[tier];
+  if (!Array.isArray(allowed)) return true;
+  if (!caller.length || caller[0].startsWith('-')) return false;
+  return allowed.some((prefix) => prefix.length > 0 && prefix.length <= caller.length && prefix.every((w, i) => w === caller[i]));
+}
+
+function checkAdapters(m, err) {
+  const provides = Array.isArray(m.provides) ? m.provides : [];
+  const adapters = isObject(m.adapters) ? m.adapters : {};
+  if (new Set(provides).size !== provides.length) err('provides lists an entry twice');
+  const provided = new Set(provides);
+  const adapted = new Set(Object.keys(adapters));
+  for (const missing of [...provided].filter((c) => !adapted.has(c)).sort()) err(`provides names \`${missing}\` but adapters has no \`${missing}\``);
+  for (const orphan of [...adapted].filter((c) => !provided.has(c)).sort()) err(`adapters has \`${orphan}\` but provides does not name it`);
+  const mode = m.runtime?.mode;
+  for (const [contract, adapter] of Object.entries(adapters).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const field = `adapters.${contract}`;
+    const spec = STARTER_CONTRACTS.find((s) => s.contract === contract);
+    if (!spec) {
+      err(`${field}: \`${contract}\` is no contract this hub serves (${STARTER_CONTRACTS.map((s) => s.contract).join(', ')})`);
+      continue;
+    }
+    if (!isObject(adapter)) continue; // the schema refuses it
+    if (!isSemver(adapter.version)) err(`${field}.version \`${adapter.version}\` is \`MAJOR.MINOR.PATCH\``);
+    const write = spec.ops.find((op) => !op.reads);
+    const ops = isObject(adapter.ops) ? adapter.ops : {};
+    if (adapter.mode === 'read_write' && !write) err(`${field}.mode is read_only: ${contract} has no write`);
+    if (!Object.hasOwn(ops, 'list')) err(`${field}.ops has \`list\``);
+    for (const name of Object.keys(ops)) {
+      const op = spec.ops.find((o) => o.name === name);
+      if (!op) err(`${field}.ops.${name} is no op of ${contract}`);
+      else if (!op.reads && adapter.mode === 'read_only') err(`${field}.ops.${name}: a read_only adapter has no write`);
+    }
+    if (adapter.mode === 'read_write' && write && !Object.hasOwn(ops, write.name)) err(`${field}.ops has \`${write.name}\`: a read_write adapter writes`);
+    if (adapter.refresh !== undefined && adapter.refresh !== null) {
+      const refresh = isObject(adapter.refresh) ? adapter.refresh : {};
+      if (mode === 'remote_mcp') err(`${field}.refresh: a remote MCP server has no trigger to refresh by`);
+      if ((refresh.stream ?? null) === null && (refresh.poll ?? null) === null) err(`${field}.refresh names a \`stream\`, a \`poll\` or both`);
+      for (const want of ['stream', 'poll']) {
+        const id = refresh[want];
+        if (id === undefined || id === null) continue;
+        const t = (m.triggers ?? []).find((x) => x.id === id);
+        if (!t) err(`${field}.refresh.${want} \`${id}\` is no trigger of this integration`);
+        else if (t.kind !== want) err(`${field}.refresh.${want} \`${id}\` is a ${t.kind} trigger`);
+      }
+    }
+    for (const [name, op] of Object.entries(ops)) {
+      const contractOp = spec.ops.find((o) => o.name === name);
+      if (!contractOp || !isObject(op)) continue;
+      const at = `${field}.ops.${name}`;
+      if (contractOp.reads && (op.requires_ask === true || (op.effect_override !== undefined && op.effect_override !== null))) err(`${at}: \`list\` only reads: no \`effect_override\` or \`requires_ask\``);
+      // Every input it reads, by pointer, whatever runs it (input_pointers).
+      const argRefOf = (v) => (isObject(v) && Object.hasOwn(v, 'arg') && Object.hasOwn(v, 'as') && Object.keys(v).every((k) => ['arg', 'as', 'prefix', 'map'].includes(k)) ? v : null);
+      const inputs = (op.kind === 'cli' ? (Array.isArray(op.argv) ? op.argv : []).filter(isObject) : Object.values(isObject(op.args) ? op.args : {}).filter(argRefOf)).map((a) => a.arg);
+      if (op.conflict !== undefined && op.conflict !== null) {
+        if (contractOp.reads) err(`${at}.conflict: \`list\` only reads, and has no compare-and-set to lose`);
+        else if (!inputs.includes('/expected_rev')) err(`${at}.conflict: a write says a lost compare-and-set only where it passes \`/expected_rev\``);
+        checkConflict(at, op.conflict, op.kind === 'cli', err);
+      }
+      if (op.kind === 'cli' && mode === 'cli') {
+        const argv = Array.isArray(op.argv) ? op.argv : [];
+        if (!argv.length || argv.length > ADAPTER_ARGV_MOST) err(`${at}.argv is 1 to ${ADAPTER_ARGV_MOST} words`);
+        if (typeof argv[0] !== 'string') err(`${at}.argv starts with a fixed word (its subcommand)`);
+        const words = [];
+        argv.forEach((token, i) => {
+          if (typeof token === 'string') {
+            if (!token.length || chars(token) > ADAPTER_LITERAL_MOST || CONTROL.test(token)) err(`${at}.argv[${i}] is 1 to ${ADAPTER_LITERAL_MOST} characters, no control character`);
+            words.push(token);
+          } else if (isObject(token)) {
+            checkArgRef(`${at}.argv[${i}]`, contractOp, token, true, err);
+            words.push('x');
+          }
+        });
+        // Runnable at the least tier it needs: a read at read-only, a
+        // write at standard.
+        const tier = contractOp.reads ? 'read_only' : 'standard';
+        const offered = m.runtime?.capability_tiers ?? [];
+        if (offered.length && !offered.includes(tier)) err(`${at}: the runtime offers no ${tier} level for it`);
+        else if (!tierAllows(m, tier, words)) err(`${at}.argv is not allowed at ${tier} (\`runtime.tier_subcommands\`)`);
+        if (runsBlocked(m, words)) err(`${at}.argv runs a blocked subcommand`);
+      } else if (op.kind === 'mcp' && (mode === 'stdio_mcp' || mode === 'remote_mcp')) {
+        const known = op.server === 'default' || (mode === 'remote_mcp' && (m.runtime?.remote_mcp_servers ?? []).some((s) => s.id === op.server));
+        if (!known) err(`${at}.server \`${op.server}\` is \`default\` or one of \`runtime.remote_mcp_servers\``);
+        if (typeof op.tool !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(op.tool)) err(`${at}.tool \`${op.tool}\` is 1 to 64 of \`A-Za-z0-9_.-\``);
+        const pin = op.tool_schema_sha256;
+        if (pin === undefined || pin === null) err(`${at}.tool_schema_sha256 pins the tool's input schema: a tool whose schema drifts is never called`);
+        else if (typeof pin !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(pin)) err(`${at}.tool_schema_sha256 \`${pin}\` is \`sha256:\` and 64 lowercase hex`);
+        for (const [key, value] of Object.entries(isObject(op.args) ? op.args : {})) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) err(`${at}.args.${key} is no argument name`);
+          // Untagged as Rust reads it: an object that is an ArgRef (`arg`
+          // and `as`, nothing else), else a literal.
+          if (argRefOf(value)) checkArgRef(`${at}.args.${key}`, contractOp, value, false, err);
+          else if (value !== null && typeof value === 'object') err(`${at}.args.${key} is a scalar or one input`);
+          else if (typeof value === 'string' && (chars(value) > ADAPTER_LITERAL_MOST || CONTROL.test(value))) err(`${at}.args.${key} is at most ${ADAPTER_LITERAL_MOST} characters, no control character`);
+        }
+      } else if (op.kind === 'cli') err(`${at} is \`cli\`, but the runtime is no program run once per call`);
+      else if (op.kind === 'mcp') err(`${at} is \`mcp\`, but the runtime is no MCP server`);
+      // Every input a write takes reaches the provider: none is dropped
+      // silently.
+      if (!contractOp.reads) {
+        for (const needed of ['/id', ...contractOp.params.map((p) => `/${p.name}`)]) if (!inputs.includes(needed)) err(`${at} never passes \`${needed}\`: every input of \`${name}\` reaches the provider`);
+      }
+      checkProjection(`${at}.result`, spec, contractOp.reads, op.result, err);
+    }
+  }
+}
+
+function checkPackage(dir, folder, manifest, schema, requireIcons) {
+  const errors = [];
+  const warnings = [];
+  const err = (why) => errors.push(why);
+  for (const e of validate(schema, schema, manifest)) err(`schema ${e}`);
+  if (manifest.kind !== 'integration') err(`kind is ${JSON.stringify(manifest.kind)}, not "integration"`);
+  if (manifest.built_in !== true) err('a package under plugins/integrations/ is a built-in: built_in true');
+  if (manifest.id !== `dev.pill.${folder}`) err(`id ${manifest.id} does not match its folder (dev.pill.${folder})`);
+
+  const icon = typeof manifest.icon === 'string' && !manifest.icon.includes('..') ? join(dir, manifest.icon) : null;
+  if (!icon || !existsSync(icon)) {
+    (requireIcons ? errors : warnings).push(`icon ${manifest.icon} is missing`);
+  } else if (statSync(icon).size >= 8192) {
+    err('icon is 8 KiB or more');
+  } else {
+    for (const why of checkSvg(readFileSync(icon, 'utf8'))) err(`icon ${why}`);
+  }
+
+  const auditPath = join(dir, 'AUDIT.md');
+  const audit = existsSync(auditPath) ? readFileSync(auditPath, 'utf8') : null;
+  if (!audit) err('AUDIT.md is missing');
+  for (const token of new Set(audit?.match(/\b[A-Z][A-Z0-9_]*_PENDING\b/g) ?? [])) err(`AUDIT.md still holds the placeholder ${token}`);
+  for (const why of auditJargonProblems(folder, audit)) err(why);
+
+  const install = manifest.install;
+  if (install) {
+    if (install.no_auto_update === false) err('install.no_auto_update is false');
+    if (audit && install.version && !audit.includes(install.version.replace(/^v/, ''))) err(`AUDIT.md does not name the pinned version ${install.version}`);
+    for (const [platform, sum] of Object.entries(install.sha256 ?? {})) {
+      if (/^0{64}$/.test(sum)) err(`sha256.${platform} is a placeholder`);
+      if (audit && !audit.includes(sum)) err(`AUDIT.md does not repeat sha256.${platform}`);
+    }
+    for (const [platform, url] of Object.entries(install.download_urls ?? {})) {
+      const v = (install.version ?? '').replace(/^v/, '');
+      if (v && !decodeURIComponent(url).includes(v)) err(`download_urls.${platform} does not name the pinned version ${install.version}`);
+      const problem = downloadProblem(manifest, url);
+      if (problem) err(`download_urls.${platform} ${problem}`);
+      else if (hostOf(url) !== 'github.com' && audit && !audit.includes(hostOf(url))) err(`AUDIT.md does not name ${hostOf(url)}, where download_urls.${platform} comes from`);
+    }
+  }
+  for (const why of gitSourceProblems(manifest, audit)) err(why);
+  for (const why of uvWithProblems(manifest, audit)) err(why);
+  checkCatalog(manifest, err);
+  checkAgentGuidance(manifest, err);
+  if (audit && manifest.license && !audit.includes(manifest.license)) err(`AUDIT.md does not name the license ${manifest.license}`);
+  if (audit && manifest.upstream_repo && !audit.includes(manifest.upstream_repo)) err('AUDIT.md does not name the upstream repository');
+
+  for (const [where, name] of envNames(manifest)) {
+    if (dangerousEnv(name)) err(`${where} names ${name}, which changes what runs, where traffic goes, TLS checks or where a profile lives`);
+    else if (reservedAt(where, name)) err(`${where} names ${name}, which pill-node keeps as the person's own or sets itself on every run (env_reserved), even emptied`);
+  }
+  for (const [where, program] of [['runtime.command', manifest.runtime?.command], ['binary_name', manifest.binary_name]]) {
+    if (typeof program !== 'string') continue;
+    if (programNames(program).some((n) => SHELLS.has(n) || LAUNCHERS.has(n))) err(`${where} ${program} is a shell or launcher`);
+  }
+  for (const t of manifest.triggers ?? []) if (!['poll', 'stream'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll or stream (never a webhook)`);
+  if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
+  for (const why of remoteKeyProblems(manifest, audit)) err(why);
+  checkAdapters(manifest, err);
+  POLICIES[manifest.id]?.(manifest, err);
+  for (const why of notAffectedProblems(manifest, audit)) err(why);
+  return { errors, warnings };
+}
+
+// A hosted MCP server's API key (`api_key_guided` on `remote_mcp`): the
+// schema holds its shape; here, what an audit must say. A Read-only grant is
+// declared outright (never the default by omission), and AUDIT.md names how
+// the key is sent and, for an allowlist, every tool it lets through.
+const REMOTE_KEY_HEADERS = ['authorization', 'x-api-key', 'api-key', 'x-browser-use-api-key'];
+function remoteKeyProblems(manifest, audit) {
+  const ways = manifest?.auth?.providers?.length ? manifest.auth.providers : [manifest?.auth ?? {}];
+  if (manifest?.runtime?.mode !== 'remote_mcp') {
+    return ways.some((way) => way.remote_mcp_api_key?.allow_custom_host !== undefined) ? ['auth.remote_mcp_api_key.allow_custom_host is only for runtime.mode remote_mcp'] : [];
+  }
+  const out = customHostProblems(manifest, ways);
+  for (const way of ways) {
+    if (way.flow !== 'api_key_guided') continue;
+    const at = way.id ? `auth.providers[${way.id}]` : 'auth';
+    const key = way.remote_mcp_api_key ?? {};
+    const header = key.header ?? 'authorization';
+    if (!REMOTE_KEY_HEADERS.includes(header)) out.push(`${at}.remote_mcp_api_key.header ${key.header} is not on the allowlist, in lower case (${REMOTE_KEY_HEADERS.join(', ')})`);
+    const readOnly = !manifest.runtime?.capability_tiers?.length || manifest.runtime.capability_tiers.includes('read_only');
+    if (readOnly && !key.read_only_enforcement) out.push(`${at}.remote_mcp_api_key.read_only_enforcement is left out: a Read-only grant over an API key is declared outright (tool_annotations or tool_allowlist)`);
+    if (!way.test_mcp_tool) out.push(`${at}.test_mcp_tool is missing: the key is proved by one read-only tool call`);
+    else if (key.read_only_enforcement === 'tool_allowlist' && !(key.read_only_tools ?? []).includes(way.test_mcp_tool.name)) out.push(`${at}.test_mcp_tool ${way.test_mcp_tool.name} is not among remote_mcp_api_key.read_only_tools: the key is proved with a read`);
+    if (typeof audit === 'string') {
+      const said = header === 'authorization' ? /Authorization: Bearer/.test(audit) : audit.toLowerCase().includes(header);
+      if (!said) out.push(`AUDIT.md does not say how the key is sent (${header === 'authorization' ? 'Authorization: Bearer' : header})`);
+      for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
+    }
+  }
+  return out;
+}
+
+// A hosted MCP server's address (`runtime.remote_mcp_url`): its placeholders
+// name `select` fields alone, so every host it reaches is the manifest's own,
+// unless `auth.remote_mcp_api_key.allow_custom_host` opts in to the member's
+// own server. Then: one server (never a bundle), every way in api_key_guided
+// with the flag, and exactly one required `url` or `host` field placed right
+// after `https://` (a host's own `{port}` or a literal `:NNNN` may follow);
+// the rest of the address is fixed text no query, fragment, user, dot or
+// empty segment or encoded traversal can bend. The hub holds the same.
+const PLACEHOLDER = /\{([a-z][a-z0-9_]*)(?:\.([a-z][a-z0-9_]*))?\}/g;
+function customHostProblems(manifest, ways) {
+  const out = [];
+  const url = manifest.runtime?.remote_mcp_url;
+  const flagged = ways.filter((way) => way.remote_mcp_api_key?.allow_custom_host === true);
+  for (const way of ways) {
+    const flag = way.remote_mcp_api_key?.allow_custom_host;
+    if (flag !== undefined && typeof flag !== 'boolean') out.push('auth.remote_mcp_api_key.allow_custom_host is true or false');
+    if (flag !== undefined && way.flow !== 'api_key_guided') out.push(`auth.remote_mcp_api_key.allow_custom_host is only for flow api_key_guided (not ${way.flow})`);
+  }
+  if (!flagged.length) {
+    // The default: placeholders name selects alone.
+    if (typeof url === 'string') {
+      for (const way of ways) {
+        for (const [, input] of url.matchAll(PLACEHOLDER)) {
+          const field = (way.fields ?? []).find((f) => f.name === input);
+          if (field && field.type !== 'select') out.push(`runtime.remote_mcp_url names ${input}, a ${field.type ?? 'text'} field: only a select, unless auth.remote_mcp_api_key.allow_custom_host opts in to the member's own server`);
+        }
+      }
+    }
+    return [...new Set(out)];
+  }
+  if (flagged.length !== ways.length || ways.some((way) => way.flow !== 'api_key_guided')) out.push('allow_custom_host needs every way in to be api_key_guided with allow_custom_host true: the address is shared by every way');
+  if (manifest.runtime?.remote_mcp_servers?.length) out.push('allow_custom_host is for one server (runtime.remote_mcp_url), never a runtime.remote_mcp_servers bundle');
+  if (typeof url !== 'string') {
+    out.push('allow_custom_host needs runtime.remote_mcp_url naming a host or url field');
+    return [...new Set(out)];
+  }
+  if (!url.startsWith('https://')) out.push(`runtime.remote_mcp_url ${url} does not start with https://`);
+  const literal = url.replace(PLACEHOLDER, '');
+  if (/[{}]/.test(literal)) out.push('runtime.remote_mcp_url has a brace that is not a placeholder');
+  if (/[?#@\\\s]/.test(literal)) out.push('runtime.remote_mcp_url holds a query, fragment, user, backslash or whitespace');
+  if (/%(2e|2f|5c|25)/i.test(literal)) out.push('runtime.remote_mcp_url holds an encoded dot, slash, backslash or percent');
+  const rest = url.replace(/^https:\/\//, '');
+  const slash = rest.indexOf('/');
+  if (slash >= 0) {
+    const segments = rest.slice(slash + 1).split('/');
+    if (segments.some((seg, i) => seg === '.' || seg === '..' || (seg === '' && i < segments.length - 1))) out.push('runtime.remote_mcp_url has a ., .. or empty path segment');
+  }
+  for (const way of ways) {
+    const at = way.id ? `auth.providers[${way.id}]` : 'auth';
+    const fields = way.fields ?? [];
+    const secrets = new Set((way.secrets ?? []).map((x) => x.name));
+    const ports = new Map(fields.filter((f) => f.type === 'host' && f.port?.name).map((f) => [f.port.name, f]));
+    let custom = 0;
+    for (const m of url.matchAll(PLACEHOLDER)) {
+      const [whole, input, part] = m;
+      const field = fields.find((f) => f.name === input);
+      const after = url.slice(m.index + whole.length);
+      if (ports.has(input) && !part) {
+        const host = ports.get(input);
+        if (!url.slice(0, m.index).endsWith(`{${host.name}}:`)) out.push(`runtime.remote_mcp_url names the port ${input} somewhere other than right after {${host.name}}:`);
+        if (after && !after.startsWith('/')) out.push(`runtime.remote_mcp_url has more than a path after {${input}}`);
+        continue;
+      }
+      if (!field) {
+        out.push(secrets.has(input) ? `runtime.remote_mcp_url names ${input}, a secret: never in an address` : `runtime.remote_mcp_url names ${input}, which ${at} does not ask for`);
+        continue;
+      }
+      const type = field.type ?? 'text';
+      if (type === 'select') continue;
+      if (type !== 'url' && type !== 'host') {
+        out.push(`runtime.remote_mcp_url names ${input}, a ${type} field: only a url or host field (or a select) fills an address`);
+        continue;
+      }
+      custom++;
+      if (part) out.push(`runtime.remote_mcp_url names ${input}.${part}: a ${type} field is named whole`);
+      if (field.required === false) out.push(`runtime.remote_mcp_url names ${input}, an optional field: the member's server is required`);
+      if (m.index !== 'https://'.length) out.push(`runtime.remote_mcp_url names ${input} somewhere other than right after https://`);
+      if (type === 'url' && after && !after.startsWith('/')) out.push(`runtime.remote_mcp_url has more than a path after the url field ${input}`);
+      if (type === 'host') {
+        const portName = field.port?.name;
+        const ok = after === '' || after.startsWith('/') || /^:[0-9]{1,5}(\/|$)/.test(after) || (portName && (after === `:{${portName}}` || after.startsWith(`:{${portName}}/`)));
+        if (!ok) out.push(`runtime.remote_mcp_url has more than a port and a path after the host field ${input}`);
+        const literalPort = /^:([0-9]{1,5})(\/|$)/.exec(after);
+        if (literalPort && !(Number(literalPort[1]) >= 1 && Number(literalPort[1]) <= 65535)) out.push(`runtime.remote_mcp_url has a port that is not 1 to 65535`);
+      }
+    }
+    if (custom === 0) out.push(`allow_custom_host is set and runtime.remote_mcp_url names no url or host field of ${at}: drop the flag or name the member's server`);
+    if (custom > 1) out.push(`runtime.remote_mcp_url names ${custom} url or host fields: one gives the member's server`);
+  }
+  return [...new Set(out)];
+}
+
+// ------------------------------------------------------------ versions
+
+function parseVersion(text) {
+  const clean = String(text).trim().replace(/^v/i, '').split('+')[0];
+  const dash = clean.indexOf('-');
+  const core = (dash < 0 ? clean : clean.slice(0, dash)).split('.');
+  if (!core.every((p) => /^\d+$/.test(p))) return null;
+  return { nums: core.map(Number), pre: dash < 0 ? null : clean.slice(dash + 1) };
+}
+
+// < 0, 0 or > 0; a version that does not parse compares as text.
+function cmpVersion(a, b) {
+  const pa = parseVersion(a), pb = parseVersion(b);
+  if (!pa || !pb) return String(a).localeCompare(String(b));
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const x = pa.nums[i] ?? 0, y = pb.nums[i] ?? 0;
+    if (x !== y) return x - y;
+  }
+  if (pa.pre === pb.pre) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  return pa.pre.localeCompare(pb.pre, 'en', { numeric: true });
+}
+
+// Whether `version` is in a GitHub advisory range: comma-joined terms
+// (`>= 2.0.0, < 2.6.3`), alternatives joined by `||`. Throws on a term it
+// cannot read, so the caller can fail closed.
+function inRange(version, range) {
+  return range.split('||').some((alt) => alt.split(',').map((t) => t.trim()).filter(Boolean).every((term) => {
+    const m = /^(>=|<=|>|<|=|==)?\s*(v?\d[\w.+-]*)$/.exec(term);
+    if (!m || !parseVersion(m[2])) throw new Error(`cannot read the range term ${JSON.stringify(term)}`);
+    const c = cmpVersion(version, m[2]);
+    switch (m[1] ?? '=') {
+      case '>=': return c >= 0;
+      case '>': return c > 0;
+      case '<=': return c <= 0;
+      case '<': return c < 0;
+      default: return c === 0;
+    }
+  }));
+}
+
+// Whether one advisory vulnerability entry affects `version`.
+//
+// Maintainers often write one upper bound per release line in a single
+// range (`<2.6.6,<2.7.3`, patched `2.6.6, 2.7.3`), which read literally as
+// "all of" is only `<2.6.6`; and some ranges have no upper bound at all
+// (`>= 1.11.1`, patched `1.21.3`). So when patched versions are listed they
+// decide, per release line: a fix on the version's own MAJOR.MINOR line
+// decides alone; with none there, the version is affected only if a fix
+// exists on a later line (its own line never got one). The range then only
+// supplies a lower bound (`>=`/`>`). With no patched versions the range is
+// read as written. Anything unreadable counts as affected, flagged, so a
+// person looks.
+// A patched entry may carry an operator (`>= 26.11.0`: fixed from there on;
+// `> 1.2.3`: fixed after it, so 1.2.3 itself is not).
+function parsePatched(text) {
+  const m = /^(>=|==|=|>)?\s*(.+)$/.exec(text.trim());
+  return m && parseVersion(m[2]) ? { v: m[2].trim(), strict: m[1] === '>' } : null;
+}
+
+function affects(version, vuln) {
+  const range = vuln.vulnerable_version_range?.trim() ?? '';
+  const patchedText = String(vuln.patched_versions ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  const parsed = patchedText.map(parsePatched);
+  if (patchedText.length && parsed.some((p) => !p)) {
+    // "From commit …" and the like: the range decides when it can be read.
+    if (range) {
+      try {
+        return { hit: inRange(version, range) };
+      } catch {
+        // fall through: neither can be read
+      }
+    }
+    return { hit: true, note: `cannot read the patched versions ${JSON.stringify(vuln.patched_versions)}` };
+  }
+  const patched = parsed;
+  if (patched.length) {
+    if (range) {
+      try {
+        const floors = range.split(/,|\|\|/).map((t) => t.trim()).filter((t) => /^>/.test(t));
+        if (floors.length && !floors.some((t) => inRange(version, t))) return { hit: false };
+      } catch (e) {
+        return { hit: true, note: e.message };
+      }
+    }
+    const v = parseVersion(version);
+    if (!v) return { hit: true, note: `cannot read the version ${version}` };
+    const line = (p) => { const n = parseVersion(p.v).nums; return [n[0] ?? 0, n[1] ?? 0]; };
+    const before = (p) => { const c = cmpVersion(version, p.v); return c < 0 || (p.strict && c === 0); };
+    const own = patched.filter((p) => { const [a, b] = line(p); return a === (v.nums[0] ?? 0) && b === (v.nums[1] ?? 0); });
+    if (own.length) return { hit: before(own.sort((x, y) => cmpVersion(x.v, y.v))[0]) };
+    return { hit: patched.some(before) };
+  }
+  if (!range) return { hit: true, note: 'no affected range or patched version listed' };
+  try {
+    return { hit: inRange(version, range) };
+  } catch (e) {
+    return { hit: true, note: e.message };
+  }
+}
+
+// ----------------------------------------------------------- upstreams
+
+const GH_HEADERS = { 'user-agent': 'pill-integrations-audit', accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' };
+if (process.env.GITHUB_TOKEN) GH_HEADERS.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+
+// One HTTP call, retried on network errors, 429 and 5xx. Returns
+// { status, ok, json, next } (next: the Link header's rel="next"); never
+// throws for an HTTP status, only when every attempt failed to connect or
+// the body is not JSON.
+async function request(url, init = {}) {
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        last = new Error(`${res.status} ${res.statusText}`);
+      } else {
+        const text = await res.text();
+        let json = null;
+        if (text) {
+          try {
+            json = JSON.parse(text);
+          } catch {
+            if (res.ok) throw new Error(`${url}: the answer is not JSON`);
+          }
+        }
+        const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') ?? '')?.[1] ?? null;
+        return { status: res.status, ok: res.ok, json, next };
+      }
+    } catch (e) {
+      last = e;
+    }
+    await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+  }
+  throw new Error(`${url}: ${last?.message ?? last}`);
+}
+
+async function getJson(url, init = {}, http = request) {
+  const res = await http(url, init);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return res.json;
+}
+
+// The OSV package a github_release or system_binary pin is tracked as,
+// where the upstream publishes one. Go modules at major version 2 or more
+// are tracked under their `/vN` path: OpenBao 2.x is
+// github.com/openbao/openbao/v2 (the bare path's records match every
+// tagged release, fixed or not). OSV misses fixes it cannot map onto a
+// package, so every repository's own GitHub advisories are read as well.
+const OSV_PACKAGES = {
+  'dev.pill.openbao': { ecosystem: 'Go', name: 'github.com/openbao/openbao/v2' },
+  'dev.pill.tailscale': { ecosystem: 'Go', name: 'tailscale.com' },
+  'dev.pill.jira': { ecosystem: 'Go', name: 'github.com/ankitpokhrel/jira-cli' },
+  'dev.pill.replicate': { ecosystem: 'Go', name: 'github.com/replicate/cli' },
+  'dev.pill.bitwarden': { ecosystem: 'npm', name: '@bitwarden/cli' },
+  'dev.pill.agent-browser': { ecosystem: 'npm', name: 'agent-browser' },
+  // The official npm launcher ships the same version as the release binary
+  // (crates.io `elevenlabs-cli` is an unrelated third-party crate).
+  'dev.pill.elevenlabs': { ecosystem: 'npm', name: '@elevenlabs/cli' },
+  'dev.pill.stripe-link': { ecosystem: 'npm', name: '@stripe/link-cli' },
+  // Pill's vetted PyPI mirror (pill-flighty-mcp) of upstream's own
+  // flighty-mcp: OSV and the repository's advisories name upstream's.
+  'dev.pill.flighty': { ecosystem: 'PyPI', name: 'flighty-mcp' },
+  'dev.pill.betterleaks': { ecosystem: 'Go', name: 'github.com/betterleaks/betterleaks/v2' },
+  'dev.pill.osv-scanner': { ecosystem: 'Go', name: 'github.com/google/osv-scanner/v2' },
+  'dev.pill.cosign': { ecosystem: 'Go', name: 'github.com/sigstore/cosign/v3' },
+  // The release's `yr` is the yara-x-cli crate built on the yara-x library,
+  // which carries the advisories.
+  'dev.pill.yara-x': { ecosystem: 'crates.io', name: 'yara-x' },
+  // The same release is on PyPI, where its advisories are recorded.
+  'dev.pill.zizmor': { ecosystem: 'PyPI', name: 'zizmor' },
+};
+
+// A package Pill republishes from an upstream that publishes none itself:
+// the mirror's version never moves when upstream does, so drift is read
+// from the upstream branch's head against the audited commit.
+const MIRRORED_UPSTREAMS = {
+  'dev.pill.flighty': {
+    repo: 'swiftyspiffy/flighty-mcp',
+    branch: 'main',
+    commit: '71e6c258e9485599c93b424d909f5642b1d7aee0',
+  },
+};
+
+function repoOf(url) {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/#?]+?)(?:\.git)?\/?$/.exec(url ?? '');
+  return m?.[1] ?? null;
+}
+
+function releaseTagOf(install) {
+  const url = Object.values(install.download_urls ?? {})[0];
+  // Everything between `download/` and the asset: a changesets tag
+  // (`%40stripe/link-cli%401.7.1`) spans two path parts.
+  const m = /\/releases\/download\/(.+)\/[^/]+$/.exec(url ?? '');
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+async function latestUpstream(m, http = request) {
+  const install = m.install ?? {};
+  const mirror = MIRRORED_UPSTREAMS[m.id];
+  if (mirror) {
+    let sha = null;
+    try {
+      sha = (await getJson(`https://api.github.com/repos/${mirror.repo}/commits/${mirror.branch}`, { headers: GH_HEADERS }, http))?.sha;
+    } catch {
+      // Unread is unknown, never current.
+    }
+    if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) return { error: 'could not read upstream commit' };
+    const moved = sha !== mirror.commit;
+    return {
+      latest: sha.slice(0, 12),
+      source: moved ? `https://github.com/${mirror.repo}/compare/${mirror.commit.slice(0, 12)}...${sha.slice(0, 12)}` : `https://github.com/${mirror.repo}/commit/${sha}`,
+      update: moved,
+    };
+  }
+  switch (install.strategy) {
+    case 'github_release': {
+      const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\//.exec(Object.values(install.download_urls ?? {})[0] ?? '')?.[1];
+      const tag = releaseTagOf(install);
+      if (!repo || !tag) return { error: 'no GitHub release to compare with' };
+      // A monorepo tags many products (cli-v…, web-v…, cli@…): compare
+      // only with tags of the pinned tag's family.
+      const family = tag.replace(/\d[\s\S]*$/, '');
+      const rels = await getJson(`https://api.github.com/repos/${repo}/releases?per_page=50`, { headers: GH_HEADERS }, http);
+      const next = (rels ?? []).find((r) => !r.draft && !r.prerelease && r.tag_name.startsWith(family) && /\d/.test(r.tag_name.slice(family.length, family.length + 1)));
+      return next ? { latest: next.tag_name.slice(family.length), source: `https://github.com/${repo}/releases/tag/${encodeURIComponent(next.tag_name)}` } : { error: `no ${family}* release found` };
+    }
+    case 'npm': {
+      const j = await getJson(`https://registry.npmjs.org/${install.package_spec.replace('/', '%2f')}`, {}, http);
+      return { latest: j?.['dist-tags']?.latest, source: `https://www.npmjs.com/package/${install.package_spec}` };
+    }
+    case 'uv': {
+      // A commit of the upstream's repository: its GitHub Releases, never
+      // PyPI, where the name may be another project's (telegram-mcp).
+      if (gitPinned(install)) {
+        const repo = repoOf(m.upstream_repo);
+        if (!repo) return { error: 'no upstream repository to compare with' };
+        const rels = await getJson(`https://api.github.com/repos/${repo}/releases?per_page=50`, { headers: GH_HEADERS }, http);
+        const next = (rels ?? []).find((r) => !r.draft && !r.prerelease && /\d/.test(r.tag_name ?? ''));
+        return next ? { latest: next.tag_name.replace(/^[^\d]*/, ''), source: next.html_url ?? `https://github.com/${repo}/releases/tag/${encodeURIComponent(next.tag_name)}` } : { error: 'no release found' };
+      }
+      const base = packageBaseName(install);
+      const j = await getJson(`https://pypi.org/pypi/${base}/json`, {}, http);
+      return { latest: j?.info?.version, source: `https://pypi.org/project/${base}/` };
+    }
+    case 'cargo': {
+      const j = await getJson(`https://crates.io/api/v1/crates/${install.package_spec}`, { headers: { 'user-agent': GH_HEADERS['user-agent'] } }, http);
+      return { latest: j?.crate?.max_stable_version, source: `https://crates.io/crates/${install.package_spec}` };
+    }
+    case 'system_binary':
+    case 'brew_fallback': {
+      const repo = repoOf(m.upstream_repo);
+      if (!repo) return { error: 'no upstream repository to compare with' };
+      const r = await getJson(`https://api.github.com/repos/${repo}/releases/latest`, { headers: GH_HEADERS }, http);
+      return r ? { latest: r.tag_name.replace(/^[^\d]*/, ''), source: r.html_url } : { error: 'no release' };
+    }
+    default:
+      return { latest: null };
+  }
+}
+
+// A git-pinned uv install is identified on a node by `<id>/<version>` alone
+// (the install folder; `uv tool list` reads only the version), so its
+// commit must be the one upstream tagged for that version: otherwise a
+// changed git_rev under an unchanged version would never reach a node
+// that already installed it (#21780 Review 1 P2-1). Resolves
+// refs/tags/v{version}, then refs/tags/{version}, dereferences annotated
+// tags, and says what is wrong: { error } for a tag that is missing or
+// names another commit, { lookup } when GitHub could not be read.
+async function gitTagProblem(m, http = request) {
+  const install = m.install ?? {};
+  if (!gitPinned(install)) return null;
+  const repo = repoOf(m.upstream_repo);
+  const version = String(install.version ?? '').replace(/^v/, '');
+  if (!repo || !version) return { error: 'a git-pinned install needs an upstream_repo on github.com and a version to bind its tag' };
+  try {
+    let ref = null;
+    let tag = null;
+    for (const name of [`v${version}`, version]) {
+      ref = await getJson(`https://api.github.com/repos/${repo}/git/ref/tags/${encodeURIComponent(name)}`, { headers: GH_HEADERS }, http);
+      if (ref) {
+        tag = name;
+        break;
+      }
+    }
+    if (!ref) return { error: `upstream has no tag v${version} or ${version}: install.version must be a release tag of ${repo}, and install.git_rev its commit` };
+    let object = ref.object ?? {};
+    // An annotated tag points at a tag object; follow it (nested tags too) to its commit.
+    for (let depth = 0; object.type === 'tag' && depth < 4; depth++) {
+      const t = await getJson(`https://api.github.com/repos/${repo}/git/tags/${object.sha}`, { headers: GH_HEADERS }, http);
+      if (!t) return { lookup: `tag ${tag} of ${repo}: its tag object ${object.sha} could not be read` };
+      object = t.object ?? {};
+    }
+    if (object.type !== 'commit' || !/^[0-9a-f]{40}$/.test(object.sha ?? '')) return { error: `tag ${tag} of ${repo} does not name a commit` };
+    if (object.sha !== install.git_rev) return { error: `tag ${tag} of ${repo} is commit ${object.sha}, not install.git_rev ${install.git_rev}: a new commit needs a new version (a node keeps <id>/<version> once installed)` };
+    return null;
+  } catch (err) {
+    return { lookup: `tags of ${repo}: ${err.message}` };
+  }
+}
+
+// Every git-pinned entry's tag binding: a mismatch or a missing tag makes the
+// entry invalid; an unread tag is a failed lookup, never a pass.
+async function gitTagChecks(entries, http = request) {
+  for (const e of entries) {
+    const why = await gitTagProblem(e.manifest, http);
+    if (why?.error) e.errors.push(why.error);
+    if (why?.lookup) newAdvisory(e).errors.push(why.lookup);
+  }
+}
+
+// The version advisories are checked against: the pin, or a test override.
+function auditedVersion(e) {
+  return (opts.overrides.get(e.folder) ?? e.manifest.install?.version ?? '').replace(/^v/, '') || null;
+}
+
+function osvQuery(e) {
+  const install = e.manifest.install ?? {};
+  const version = auditedVersion(e);
+  if (!version) return null;
+  if (install.strategy === 'npm') return { package: { ecosystem: 'npm', name: install.package_spec }, version };
+  // A git-pinned uv install: OSV is asked about the commit, never the PyPI
+  // name (another project's). A --version-override names no commit: none.
+  if (gitPinned(install)) return opts.overrides.has(e.folder) || !/^[0-9a-f]{40}$/.test(install.git_rev ?? '') ? null : { commit: install.git_rev };
+  if (install.strategy === 'uv') return { package: { ecosystem: 'PyPI', name: packageBaseName(install) }, version };
+  if (install.strategy === 'cargo') return { package: { ecosystem: 'crates.io', name: install.package_spec }, version };
+  const pkg = OSV_PACKAGES[e.manifest.id];
+  return pkg ? { package: pkg, version } : null;
+}
+
+// Every OSV query for an integration: its own package, and for a package
+// install whose OSV_PACKAGES entry names another package (a mirror of
+// upstream's), that one too, at the same version.
+function osvQueries(e) {
+  const q = osvQuery(e);
+  const key = (p) => `${p.ecosystem}:${p.ecosystem === 'PyPI' ? normalizePython(p.name) : p.name}`;
+  let out = [];
+  if (q && !q.package) out = [q]; // a commit query names no package to pair a mirror's with
+  else if (q) {
+    const extra = OSV_PACKAGES[e.manifest.id];
+    const packaged = ['npm', 'uv', 'cargo'].includes(e.manifest.install?.strategy);
+    out = packaged && extra && key(extra) !== key(q.package) ? [q, { package: extra, version: q.version }] : [q];
+  }
+  // Each install.with pin of a uv install, at its own exact version: the
+  // packages installed beside it are watched as it is. Only well-formed
+  // pins (uvWithProblems refuses the rest); never one already asked.
+  if (e.manifest.install?.strategy === 'uv' && Array.isArray(e.manifest.install.with)) {
+    const asked = new Set(out.filter((x) => x.package).map((x) => key(x.package)));
+    for (const pin of e.manifest.install.with) {
+      if (typeof pin !== 'string' || !UV_WITH_PIN.test(pin)) continue;
+      const [name, version] = pin.split('==');
+      const pkg = { ecosystem: 'PyPI', name };
+      if (asked.has(key(pkg))) continue;
+      asked.add(key(pkg));
+      out.push({ package: pkg, version });
+    }
+  }
+  return out;
+}
+
+function newAdvisory(e) {
+  return (e.advisory ??= { version: auditedVersion(e), sources: [], hits: [], errors: [] });
+}
+
+// OSV, all queries in batches, following each result's next_page_token.
+// Any HTTP error, a missing `results`, or a count that does not match
+// marks those integrations' lookups as failed.
+async function osvAdvisories(entries, http = request) {
+  let pending = entries.flatMap((e) => osvQueries(e).map((q) => [e, q, null]));
+  const asked = [...new Set(pending.map(([e]) => e))];
+  for (const e of asked) newAdvisory(e).sources.push('OSV');
+  const found = new Map(asked.map((e) => [e, new Set()]));
+  const failAll = (rows, why) => {
+    for (const e of new Set(rows.map(([e]) => e))) newAdvisory(e).errors.push(why);
+  };
+  for (let round = 0; pending.length && round < 20; round++) {
+    let res;
+    try {
+      res = await http('https://api.osv.dev/v1/querybatch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ queries: pending.map(([, q, token]) => (token ? { ...q, page_token: token } : q)) }),
+      });
+    } catch (err) {
+      res = { ok: false, status: 0, error: err.message };
+    }
+    const results = res.ok ? res.json?.results : null;
+    if (!Array.isArray(results) || results.length !== pending.length) {
+      const why = res.ok ? 'OSV answered without a result for every query' : `OSV: ${res.error ?? `HTTP ${res.status}`}`;
+      failAll(pending, why);
+      return;
+    }
+    const again = [];
+    results.forEach((r, i) => {
+      const [e, q] = pending[i];
+      for (const v of r?.vulns ?? []) found.get(e).add(v.id);
+      if (r?.next_page_token) again.push([e, q, r.next_page_token]);
+    });
+    pending = again;
+  }
+  failAll(pending, 'OSV kept paging past 20 rounds');
+  for (const [e, ids] of found) {
+    for (const id of ids) {
+      let v = null;
+      try {
+        v = await getJson(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, {}, http);
+      } catch {
+        // The id is enough to report; details are a courtesy.
+      }
+      const cves = (v?.aliases ?? []).filter((a) => a.startsWith('CVE-'));
+      newAdvisory(e).hits.push({ id, source: 'OSV', summary: v?.summary ?? '', cves, url: `https://osv.dev/vulnerability/${id}` });
+    }
+  }
+}
+
+// The names a repository advisory's package may carry for this integration.
+// A package install (npm, uv, cargo, brew) is only that package (or its OSV
+// name): a monorepo's other products (PostHog's server next to
+// posthog-cli) are not it. An advisory that names no package matches a
+// package install only when it names no ecosystem either, or the install's
+// own (GHSA-wqqw is ecosystem "posthog", the server, with no package name). A downloaded or system binary also answers to
+// its binary and repository names (OpenBao's advisories name "openbao").
+function packageNames(e) {
+  const m = e.manifest;
+  const repo = repoOf(m.upstream_repo);
+  if (m.install?.package_spec) {
+    const base = packageBaseName(m.install);
+    const names = new Set([base, OSV_PACKAGES[m.id]?.name].filter(Boolean).map((n) => n.toLowerCase()));
+    // pip advisories may write a PyPI name in any of its spellings, and a
+    // mirror's upstream advisories name upstream's own package.
+    if (m.install.strategy === 'uv') for (const n of [base, OSV_PACKAGES[m.id]?.name].filter(Boolean)) names.add(normalizePython(n));
+    return { names, goPrefix: null };
+  }
+  const names = new Set([m.install?.package_spec, OSV_PACKAGES[m.id]?.name, m.binary_name, repo?.split('/')[1]].filter(Boolean).map((n) => n.toLowerCase()));
+  return { names, goPrefix: repo ? `github.com/${repo}`.toLowerCase() : null };
+}
+
+// GitHub's advisory ecosystem for each package strategy.
+const GH_ECOSYSTEMS = { npm: 'npm', uv: 'pip', cargo: 'rust' };
+
+function packageMatches(e, pkg) {
+  const name = (pkg?.name ?? '').toLowerCase();
+  if (!name) {
+    const install = e.manifest.install;
+    if (!install?.package_spec) return true;
+    const eco = (pkg?.ecosystem ?? '').toLowerCase();
+    const own = GH_ECOSYSTEMS[install.strategy];
+    return !eco || !own || eco === own;
+  }
+  const { names, goPrefix } = packageNames(e);
+  if (e.manifest.install?.strategy === 'uv' && names.has(normalizePython(name))) return true;
+  return names.has(name) || (goPrefix && (name === goPrefix || name.startsWith(`${goPrefix}/`)));
+}
+
+// Every published, unwithdrawn advisory in the upstream repository that
+// affects the audited version. Follows pagination; any error fails closed.
+async function repoAdvisories(entries, http = request) {
+  for (const e of entries) {
+    const repo = repoOf(e.manifest.upstream_repo);
+    const version = auditedVersion(e);
+    if (!repo || !version) continue;
+    const adv = newAdvisory(e);
+    adv.sources.push('GitHub');
+    let url = `https://api.github.com/repos/${repo}/security-advisories?per_page=100`;
+    try {
+      for (let page = 0; url; page++) {
+        if (page >= 20) throw new Error('more than 20 pages');
+        const res = await http(url, { headers: GH_HEADERS });
+        if (!res.ok || !Array.isArray(res.json)) throw new Error(res.ok ? 'the answer is not a list' : `HTTP ${res.status}`);
+        for (const a of res.json) {
+          if (a.state && a.state !== 'published') continue;
+          if (a.withdrawn_at) continue;
+          const vulns = (a.vulnerabilities ?? []).filter((v) => packageMatches(e, v.package));
+          if (!(a.vulnerabilities ?? []).length) {
+            adv.hits.push({ id: a.ghsa_id, source: 'GitHub', summary: a.summary ?? '', cves: a.cve_id ? [a.cve_id] : [], url: a.html_url, note: 'no affected versions listed' });
+            continue;
+          }
+          const results = vulns.map((v) => affects(version, v)).filter((r) => r.hit);
+          if (results.length) {
+            adv.hits.push({ id: a.ghsa_id, source: 'GitHub', summary: a.summary ?? '', cves: a.cve_id ? [a.cve_id] : [], url: a.html_url, severity: a.severity, note: results.find((r) => r.note)?.note });
+          }
+        }
+        url = res.next;
+      }
+    } catch (err) {
+      adv.errors.push(`GitHub advisories for ${repo}: ${err.message}`);
+    }
+  }
+}
+
+// Advisories a database files under an integration's package that are not
+// about it, by integration id: each entry names the exact audited version it
+// was checked for (any other version is checked afresh), every id and CVE
+// the record goes by, and why, as its AUDIT.md says. A match is still
+// reported, as not affected, and never counts toward --fail-on-advisory or
+// the tracking issue. Only for a record that names the wrong project, never
+// for a real advisory judged unreachable.
+const NOT_AFFECTED = {
+  // ComfyUI-Manager's config.ini CRLF injection (fixed in Manager 3.39.2 and
+  // 4.0.5), which OSV's PyPI record files under `comfy-cli` with Manager's
+  // own version ranges. comfy-cli has no such handler (comfyui/AUDIT.md).
+  'dev.pill.comfyui': [{ version: '1.32.0', ids: ['GHSA-562r-8445-54r2', 'PYSEC-2026-1260', 'CVE-2026-22777'], why: 'filed under comfy-cli; it is ComfyUI-Manager\'s (comfyui/AUDIT.md)' }],
+};
+
+// A NOT_AFFECTED rule that no longer matches its package, checked offline
+// too: its version must be the manifest's pin (a pin bump re-audits it, and
+// the stale rule is dropped), and AUDIT.md must name every id it clears.
+function notAffectedProblems(manifest, audit, table = NOT_AFFECTED) {
+  const out = [];
+  const pinned = (manifest.install?.version ?? '').replace(/^v/, '');
+  for (const rule of table[manifest.id] ?? []) {
+    if (rule.version !== pinned) out.push(`NOT_AFFECTED clears ${rule.ids.join(', ')} for ${rule.version}, not the pinned ${pinned || 'version (none)'}: re-audit it, then update or drop the rule`);
+    const missing = rule.ids.filter((id) => !audit?.includes(id));
+    if (missing.length) out.push(`NOT_AFFECTED clears ${missing.join(', ')}, which AUDIT.md does not name`);
+  }
+  return out;
+}
+
+// Moves the hits `table` clears for this exact version to `notAffected`.
+function applyNotAffected(e, table = NOT_AFFECTED) {
+  const a = e.advisory;
+  if (!a) return;
+  const rules = (table[e.manifest?.id] ?? []).filter((r) => r.version === a.version);
+  const cleared = (h) => rules.find((r) => r.ids.includes(h.id) || h.cves.some((c) => r.ids.includes(c)));
+  a.notAffected = [...(a.notAffected ?? []), ...a.hits.filter(cleared).map((h) => ({ ...h, note: cleared(h).why }))];
+  a.hits = a.hits.filter((h) => !cleared(h));
+}
+
+async function advisories(entries, http = request, table = NOT_AFFECTED) {
+  await osvAdvisories(entries, http);
+  await repoAdvisories(entries, http);
+  for (const e of entries) {
+    if (!e.advisory) continue;
+    // One advisory listed by OSV and by the repository is one finding.
+    const seen = new Map();
+    for (const h of e.advisory.hits) {
+      const key = h.cves[0] ?? h.id;
+      if (!seen.has(key)) seen.set(key, h);
+    }
+    e.advisory.hits = [...seen.values()];
+    applyNotAffected(e, table);
+  }
+}
+
+// ------------------------------------------------------------- outcome
+
+// What a run means. A lookup error is never "no advisory".
+function summarize(entries) {
+  return {
+    invalid: entries.filter((e) => e.errors.length).length,
+    vulnerable: entries.filter((e) => e.advisory?.hits.length).length,
+    lookupFailed: entries.filter((e) => e.advisory?.errors.length).length,
+    updates: entries.filter((e) => e.update).length,
+  };
+}
+
+function exitCode(s, { offline, failOnAdvisory }) {
+  if (s.invalid) return 1;
+  if (!offline && s.lookupFailed) return 4;
+  if (failOnAdvisory && s.vulnerable) return 2;
+  return 0;
+}
+
+// The tracking issue: opened or updated while anything needs a person,
+// closed only when every lookup worked and nothing is found.
+function issueAction(s, existing) {
+  if (s.vulnerable || s.updates || s.lookupFailed) return existing ? 'update' : 'open';
+  return existing ? 'close' : 'none';
+}
+
+// --------------------------------------------------------------- report
+
+function advisoryCell(e, offline) {
+  if (offline) return '–';
+  const a = e.advisory;
+  if (!a) {
+    if (e.manifest.runtime?.mode === 'remote_mcp') return 'hosted, not tracked';
+    return auditedVersion(e) ? 'not tracked' : 'no version to check';
+  }
+  const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${h.note})` : ''}`);
+  const cleared = (a.notAffected ?? []).map((h) => `not affected: [${h.id}](${h.url}) (${h.note})`);
+  if (a.errors.length) return `**unknown**: ${a.errors.join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
+  return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared].join('<br>');
+}
+
+function markdown(entries, offline) {
+  const s = summarize(entries);
+  const lines = ['# Integrations audit', ''];
+  lines.push(`${entries.length} integrations checked offline against the schema and packaging rules: ${s.invalid ? `**${s.invalid} invalid**` : 'all valid'}.`);
+  if (!offline) {
+    lines.push(`${s.updates} with a newer upstream release; ${s.vulnerable} with an advisory against the audited version; ${s.lookupFailed ? `**${s.lookupFailed} whose advisory lookup failed (result unknown)**` : 'every advisory lookup answered'}.`);
+    if (opts.overrides.size) lines.push('', `Test run: advisories checked against overridden versions (${[...opts.overrides].map(([f, v]) => `${f}=${v}`).join(', ')}).`);
+    lines.push('', 'Nothing here changes a manifest: re-pin a version and its SHA-256 sums in a reviewed pull request.');
+  }
+  lines.push('', '| Integration | Pinned | Upstream | Advisories | Manifest |', '|---|---|---|---|---|');
+  for (const e of entries) {
+    const override = opts.overrides.get(e.folder);
+    const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
+    const upstream = offline ? '–' : e.upstreamError ? `unknown (${e.upstreamError})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
+    const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
+    lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} | ${manifest} |`);
+  }
+  for (const e of entries.filter((x) => x.errors.length || x.warnings.length)) {
+    lines.push('', `## ${e.folder}`, '', ...e.errors.map((x) => `- ${x}`), ...e.warnings.map((x) => `- warning: ${x}`));
+  }
+  return lines.join('\n') + '\n';
+}
+
+async function reportIssue(body, s, http = request) {
+  const repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN;
+  if (!repo || !token) throw new Error('--report-issue needs GITHUB_REPOSITORY and GITHUB_TOKEN');
+  const title = 'Integrations: upstream releases and advisories';
+  const h = { ...GH_HEADERS, 'content-type': 'application/json' };
+  const call = async (url, init) => {
+    const res = await http(url, init);
+    if (!res.ok) throw new Error(`issue report: ${init?.method ?? 'GET'} ${url}: HTTP ${res.status}`);
+    return res.json;
+  };
+  const open = await call(`https://api.github.com/repos/${repo}/issues?state=open&labels=integrations-audit&per_page=100`, { headers: h });
+  const existing = (open ?? []).find((i) => i.title === title);
+  const action = issueAction(s, existing);
+  if (action === 'close') {
+    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: 'Every advisory lookup answered, every pinned integration is current and none has a known advisory. Closing.' }) });
+    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ state: 'closed' }) });
+  } else if (action === 'update') {
+    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ body }) });
+    if (s.lookupFailed) await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: `Advisory lookup failed for ${s.lookupFailed} integration(s) on this run: their state is unknown (see the table).` }) });
+  } else if (action === 'open') {
+    await call(`https://api.github.com/repos/${repo}/issues`, { method: 'POST', headers: h, body: JSON.stringify({ title, body, labels: ['integrations-audit'] }) });
+  }
+  return action;
+}
+
+// Every integration id in the catalog under `root`, by folder, whatever
+// `--only` picked: `instead` may name one outside the subset. Dropped
+// folders are no integration; a folder whose manifest is missing or is not
+// JSON is skipped here (its own entry says so when it is picked), so one
+// broken manifest never fails another's `--only` run.
+function catalogIdsOf(root) {
+  const catalog = new Map();
+  for (const d of readdirSync(root, { withFileTypes: true })) {
+    if (!d.isDirectory() || DROPPED.has(d.name)) continue;
+    let id;
+    try {
+      id = JSON.parse(readFileSync(join(root, d.name, 'pill-plugin.json'), 'utf8'))?.id;
+    } catch {
+      continue;
+    }
+    if (typeof id === 'string' && !catalog.has(id)) catalog.set(id, d.name);
+  }
+  return catalog;
+}
+
+// What is wrong with a manifest's `instead`: it names an integration in the
+// catalog, and never this one.
+function insteadProblem(manifest, catalogIds) {
+  const other = manifest?.instead?.id;
+  if (!other) return null;
+  if (other === manifest.id) return `instead.id ${other} is this integration: it names another one, never this one`;
+  if (!catalogIds.has(other)) return `instead.id ${other} is no integration here`;
+  return null;
+}
+
+// ------------------------------------------------------------ self-test
+
+async function selfTest() {
+  const failures = [];
+  const ok = (cond, what) => {
+    if (!cond) failures.push(what);
+  };
+  // Versions and ranges, as GitHub writes them.
+  ok(cmpVersion('2.7.3', '2.7.2') > 0 && cmpVersion('v2.7.0', '2.7.0') === 0 && cmpVersion('1.0.0-rc.1', '1.0.0') < 0, 'cmpVersion');
+  ok(inRange('2.7.2', '< 2.7.3') && !inRange('2.7.3', '< 2.7.3'), 'inRange <');
+  ok(inRange('2.6.2', '>= 2.0.0, < 2.6.3') && !inRange('2.6.3', '>= 2.0.0, < 2.6.3'), 'inRange interval');
+  ok(inRange('1.0.0', '< 0.5.0 || >= 1.0.0, < 1.1.0') && !inRange('0.7.0', '< 0.5.0 || >= 1.0.0, < 1.1.0'), 'inRange ||');
+  ok(inRange('2.7.2', '<= 2.7.2') && inRange('2.7.2', '= 2.7.2'), 'inRange <= and =');
+  ok(affects('2.7.2', { vulnerable_version_range: 'bogus' }).hit === true, 'unreadable range fails closed');
+  ok(affects('2.7.2', { vulnerable_version_range: '< 2.7.3' }).hit && !affects('2.7.3', { vulnerable_version_range: '< 2.7.3' }).hit, 'range only');
+  ok(affects('2.7.2', { patched_versions: '2.7.3' }).hit && !affects('2.7.3', { patched_versions: '2.7.3' }).hit, 'patched only');
+  // Real shapes (OpenBao and Stripe, December 2026).
+  const h8fh = { vulnerable_version_range: '<2.6.6,<2.7.3', patched_versions: '2.6.6, 2.7.3' };
+  const fgmw = { vulnerable_version_range: '<2.6.6, <2.7.3', patched_versions: '2.6.6, 2.7.3, 2.8.0' };
+  const j6wc = { vulnerable_version_range: '<2.6.3', patched_versions: '2.6.3, 2.7.0' };
+  const p5mx = { vulnerable_version_range: '<2.6.5,<2.7.2', patched_versions: '2.6.5, 2.7.2' };
+  const fv4g = { vulnerable_version_range: '>= 1.11.1', patched_versions: '1.21.3' };
+  for (const [v, adv, want, name] of [
+    ['2.7.3', h8fh, false, 'h8fh'], ['2.7.2', h8fh, true, 'h8fh'], ['2.6.2', h8fh, true, 'h8fh'], ['2.6.6', h8fh, false, 'h8fh'], ['2.5.0', h8fh, true, 'h8fh'],
+    ['2.7.3', fgmw, false, 'fgmw'], ['2.7.2', fgmw, true, 'fgmw'], ['2.6.2', fgmw, true, 'fgmw'], ['2.8.0', fgmw, false, 'fgmw'],
+    ['2.7.3', j6wc, false, 'j6wc'], ['2.7.2', j6wc, false, 'j6wc'], ['2.6.2', j6wc, true, 'j6wc'],
+    ['2.7.2', p5mx, false, '5pmx'], ['2.7.1', p5mx, true, '5pmx'],
+    ['1.56.3', fv4g, false, 'fv4g'], ['1.21.2', fv4g, true, 'fv4g'], ['1.11.0', fv4g, false, 'fv4g'],
+    // E-b shapes (Step 5 P2-A): fixes written with an operator, and a fix
+    // that is a commit, with a readable range.
+    ['v1.23.2', { vulnerable_version_range: '>= 0.56.0, <= 1.23.1', patched_versions: '>= 1.23.2' }, false, 'opa GHSA-3286'],
+    ['1.23.1', { vulnerable_version_range: '>= 0.56.0, <= 1.23.1', patched_versions: '>= 1.23.2' }, true, 'opa GHSA-3286'],
+    ['26.12.0', { vulnerable_version_range: '< 26.11.0', patched_versions: '>= 26.11.0' }, false, 'actual-budget'],
+    ['26.12.0', { vulnerable_version_range: '', patched_versions: '>= 26.6.0' }, false, 'actual-budget'],
+    ['26.5.1', { vulnerable_version_range: '', patched_versions: '>= 26.6.0' }, true, 'actual-budget'],
+    ['1.2.3', { vulnerable_version_range: '', patched_versions: '> 1.2.3' }, true, 'strict patched'],
+    ['1.2.4', { vulnerable_version_range: '', patched_versions: '> 1.2.3' }, false, 'strict patched'],
+    ['1.50.0', { vulnerable_version_range: '<=1.43.1', patched_versions: 'From commit 7a1b2c3' }, false, 'commit fix, readable range'],
+    ['1.40.0', { vulnerable_version_range: '<=1.43.1', patched_versions: 'From commit 7a1b2c3' }, true, 'commit fix, readable range'],
+    ['1.40.0', { vulnerable_version_range: 'bogus', patched_versions: 'From commit 7a1b2c3' }, true, 'neither readable fails closed'],
+  ]) ok(affects(v, adv).hit === want, `${name} at ${v} should be ${want ? 'affected' : 'clean'}`);
+  // Package matching (Step 5 P2-A): a package install is only its package.
+  const posthogCli = { folder: 'posthog', manifest: { id: 'dev.pill.posthog', upstream_repo: 'https://github.com/PostHog/posthog', binary_name: 'posthog-cli', install: { strategy: 'cargo', package_spec: 'posthog-cli', version: '0.20.2' } } };
+  ok(!packageMatches(posthogCli, { ecosystem: 'pip', name: 'posthog' }), 'posthog server advisory matches posthog-cli');
+  ok(!packageMatches(posthogCli, { ecosystem: 'posthog', name: '' }), 'GHSA-wqqw (ecosystem posthog, no package) matches posthog-cli');
+  ok(packageMatches(posthogCli, { ecosystem: 'rust', name: 'posthog-cli' }) && packageMatches(posthogCli, { ecosystem: '', name: '' }) && packageMatches(posthogCli, { ecosystem: 'rust', name: '' }), 'posthog-cli advisory missed');
+  const actual = { folder: 'actual-budget', manifest: { id: 'dev.pill.actual-budget', upstream_repo: 'https://github.com/actualbudget/actual', binary_name: 'actual', install: { strategy: 'npm', package_spec: '@actual-app/cli', version: '26.12.0' } } };
+  ok(!packageMatches(actual, { ecosystem: 'npm', name: '@actual-app/web' }) && !packageMatches(actual, { name: 'actual' }), 'actual web advisory matches the CLI');
+  const bao = { folder: 'openbao', manifest: { id: 'dev.pill.openbao', upstream_repo: 'https://github.com/openbao/openbao', binary_name: 'bao', install: { strategy: 'github_release', version: '2.7.3' } } };
+  ok(packageMatches(bao, { name: 'github.com/openbao/openbao/v2' }) && packageMatches(bao, { name: 'openbao' }), 'github_release keeps repo aliases');
+  const untracked = { folder: 'x', manifest: { id: 'dev.pill.x', install: { strategy: 'github_release', version: '1.0.0' } }, errors: [], warnings: [] };
+  ok(advisoryCell(untracked, false) === 'not tracked', 'pinned but untracked says not tracked');
+  // Icons.
+  const good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 12h4"/><circle cx="8" cy="14" r="4"/></svg>\n';
+  ok(checkSvg(good).length === 0, `good icon: ${checkSvg(good)}`);
+  const colour = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#F38020" d="M3 12h4z"/><circle fill="#FAAE40" stroke="#fff" cx="8" cy="14" r="4"/><rect fill="#36C5F0CC" stroke="rgb(46, 182, 125)" x="1" y="1" width="2" height="2"/><ellipse fill="rgba(236,178,46,.5)" stroke="#E01E" cx="5" cy="5" rx="1" ry="2"/></svg>\n';
+  ok(checkSvg(colour).length === 0, `colour icon: ${checkSvg(colour)}`);
+  for (const bad of [
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:x"><path d="M0 0"/></a></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="javascript:alert(1)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="href" to="x"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="&#106;avascript:x"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>path{fill:url(https://x)}</style></svg>',
+    '<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="var(--x)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="red"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="url(#a)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" stroke="#ff000"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="rgb(255,0,0);"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" fill="hsl(0,100%,50%)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" onload="x()"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><use href="#a"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,AA"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" style="fill:url(#x)"/></svg>',
+  ]) ok(checkSvg(bad).length > 0, `bad icon accepted: ${bad}`);
+  // Variables and programs.
+  for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'FOO_SKIP_VERIFY', 'npm_config_registry', 'XDG_CONFIG_HOME', 'https_proxy', 'GOSUMDB', 'PYTHONSAFEPATH', 'ELECTRON_RUN_AS_NODE', 'SSLKEYLOGFILE', 'X_STRICT_SSL', 'RCLONE_NO_CHECK_CERTIFICATE']) ok(dangerousEnv(name), `env ${name} allowed`);
+  for (const name of ['BUN_BE_BUN', 'BUN_OPTIONS', 'bun_be_bun', 'bun_options']) ok(dangerousEnv(name), `env ${name} allowed`);
+  for (const name of ['BUN_INSPECT', 'BUN_INSPECT_PRELOAD', 'BUN_INSPECT_CONNECT_TO', 'BUN_INSPECT_NOTIFY', 'bun_inspect', 'bun_inspect_preload', 'bun_inspect_brk']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!dangerousEnv('BUN_INSPECTOR_HOME') && !dangerousEnv('BUN_DISABLE_TELEMETRY'), 'only BUN_INSPECT and BUN_INSPECT_* are refused');
+  for (const name of ['CLASSPATH', 'IBM_JAVA_OPTIONS', 'OPENJ9_JAVA_OPTIONS', 'JAVA_HOME', 'JAVA_LIBRARY_PATH', 'classpath', 'java_home', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!dangerousEnv('JAVA_VERSION') && !dangerousEnv('MUSTANG_TOKEN'), 'only the JVM escape hatches are refused');
+  for (const name of ['MAGICK_CONFIGURE_PATH', 'MAGICK_CODER_MODULE_PATH', 'MAGICK_CODER_FILTER_PATH', 'MAGICK_HOME', 'magick_configure_path', 'magick_home']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!dangerousEnv('MAGICK_THREAD_LIMIT') && !dangerousEnv('MAGICK_MEMORY_LIMIT'), 'only ImageMagick\'s policy and coder folders are refused');
+  for (const name of ['HF_HOME', 'STRIPE_NO_AUTO_UPDATE', 'BW_SESSION', 'SENTRY_CONFIG_DIR']) ok(!dangerousEnv(name), `env ${name} refused`);
+  // The node's env_reserved: bare EDITOR/VISUAL/PAGER and the rest are
+  // refused even emptied; a tool's own pager switch and the baseline pass.
+  for (const name of ['EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME', 'GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'GIT_CONFIG', 'GIT_CONFIG_NOSYSTEM', 'BUN_INSPECTOR_HOME', 'TMPDIR', 'editor']) ok(reservedAt('runtime.env_overrides', name), `override ${name} allowed`);
+  for (const name of ['AWS_PAGER', 'GH_PAGER', 'TOOL_EDITOR', 'TOOL_VISUAL', 'DO_NOT_TRACK', 'DISABLE_TELEMETRY', 'NO_COLOR']) ok(!reservedAt('runtime.env_overrides', name), `override ${name} refused`);
+  ok(reservedAt('auth.secrets s', 'DO_NOT_TRACK') && reservedAt('auth.secrets s', 'USER'), 'a secret never takes a reserved variable');
+  ok(reservedAt('runtime.env_overrides', 'PILL_THREAD_ID') && reservedAt('runtime.env_overrides', 'pill_thread_id'), 'an override never forges the thread pill-node sets');
+  ok(reservedAt('auth.secrets s', 'PILL_THREAD_ID'), 'a secret never takes the thread pill-node sets');
+  ok(reservedAt('profiles.config_dir_env', 'PILL_THREAD_ID'), 'a config folder never takes the thread pill-node sets');
+  ok(!reservedAt('profiles.config_dir_env', 'BAKU_RUNTIME_DIR') && reservedAt('profiles.config_dir_env', 'XDG_CONFIG_HOME') && reservedAt('profiles.config_dir_env', 'GEM_HOME'), 'a config folder may be one the node isolates, nothing else it reserves');
+  {
+    const notes = JSON.parse(readFileSync(join(ROOT, 'apple-notes', 'pill-plugin.json'), 'utf8'));
+    ok(!envNames(notes).some(([where, n]) => reservedAt(where, n)), 'the shipped Apple Notes names nothing reserved');
+    notes.runtime.env_overrides = { EDITOR: '' };
+    ok(envNames(notes).some(([where, n]) => where === 'runtime.env_overrides' && n === 'EDITOR' && reservedAt(where, n)), 'an emptied EDITOR override is caught');
+  }
+  for (const p of ['tsx', 'ts-node-esm', 'npx', '/usr/bin/env', 'bash5.2', 'pwsh.exe', 'rundll32', 'rundll32.exe', 'C:\\Windows\\System32\\rundll32.exe', 'cmd.com', 'C:\\Windows\\System32\\CMD.COM', 'bash5.Com']) ok(programNames(p).some((n) => SHELLS.has(n) || LAUNCHERS.has(n)), `program ${p} allowed`);
+  for (const p of ['gh', 'pup', 'bao', 'node-red']) ok(!programNames(p).some((n) => SHELLS.has(n) || LAUNCHERS.has(n)), `program ${p} refused`);
+  // One version-strip rule with Rust: a hyphenated version goes only when it starts with a digit.
+  for (const [p, names] of [['bash-5.2', 'bash-5.2,bash'], ['lua-5.1', 'lua-5.1,lua'], ['gawk-5.3.0', 'gawk-5.3.0,gawk'], ['node-20', 'node-20,node'], ['ts-node-20', 'ts-node-20,ts-node'], ['node-', 'node-'], ['node-.', 'node-.,node-'], ['node--20', 'node--20,node-'], ['scala-cli', 'scala-cli'], ['rundll32', 'rundll32,rundll'], ['5.2', '5.2'], ['cmd.com', 'cmd'], ['C:\\Tools\\PWSH7.COM', 'pwsh7,pwsh'], ['bash-5.2.Com', 'bash-5.2,bash'], ['mytool.com', 'mytool'], ['cmd.com.exe', 'cmd.com']]) ok(programNames(p).join(',') === names, `programNames(${p}) is ${programNames(p)}`);
+  for (const p of ['bash-5.2', 'ts-node-20', 'npm-10', 'scala-cli', 'uv', 'pip3', 'corepack', 'yarnpkg-1', 'gem', 'go1.22', 'GO.exe', 'esno', 'r', 'javaw', 'JAVAW.exe', 'jrunscript', 'jjs', '/usr/lib/jvm/bin/jdb']) ok(programNames(p).some((n) => SHELLS.has(n) || LAUNCHERS.has(n)), `program ${p} allowed`);
+  for (const p of ['node-', 'gopls', 'uvicorn', 'gems', 'pipenv', 'my-tool-2', 'java', 'java21', 'jar']) ok(!programNames(p).some((n) => SHELLS.has(n) || LAUNCHERS.has(n)), `program ${p} refused`);
+  const env = { manifest: { id: 'dev.pill.x', runtime: { env_overrides: {} }, auth: { secrets: [{ name: 'a', env: 'NODE_OPTIONS' }], vault: { session_env: 'LD_PRELOAD' } }, profiles: { config_dir_env: 'XDG_DATA_HOME' } } };
+  ok(envNames(env.manifest).filter(([, n]) => dangerousEnv(n)).length === 3, 'secrets, vault and profile variables are checked');
+  const oauthEnv = { id: 'dev.pill.x', auth: { flow: 'device_code', fields: [{ name: 'f', env: 'PATH' }], oauth: { token_url: 'https://x', token_env: 'NODE_TLS_REJECT_UNAUTHORIZED' } } };
+  ok(envNames(oauthEnv).filter(([, n]) => dangerousEnv(n)).map(([w]) => w).join(',') === 'auth.fields f,auth.oauth.token_env', 'field and OAuth token variables are checked');
+  const providerEnv = { id: 'dev.pill.x', auth: { providers: [{ id: 'a', oauth: { token_env: 'LD_PRELOAD' } }, { id: 'b', secrets: [{ name: 's', env: 'DYLD_X' }] }] } };
+  ok(envNames(providerEnv).filter(([, n]) => dangerousEnv(n)).length === 2, 'each provider\'s variables are checked');
+  // Flighty's policy passes the shipped manifest and catches each weakening.
+  const flighty = JSON.parse(readFileSync(join(ROOT, 'flighty', 'pill-plugin.json'), 'utf8'));
+  const flightyErrors = (mutate) => {
+    const m = structuredClone(flighty);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.flighty'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(flightyErrors(() => {}).length === 0, `Flighty's shipped manifest passes its policy (${flightyErrors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['writes on', (m) => { m.runtime.env_overrides.FLIGHTY_ALLOW_WRITES = 'true'; }],
+    ['deletion switch dropped', (m) => { delete m.runtime.env_overrides.FLIGHTY_ALLOW_ACCOUNT_DELETION; }],
+    ['telemetry on', (m) => { m.runtime.env_overrides.FLIGHTY_ALLOW_TELEMETRY = '1'; }],
+    ['token file open', (m) => { delete m.runtime.env_overrides.FLIGHTY_TOKEN_FILE; }],
+    ['build token file open', (m) => { m.runtime.env_overrides.FLIGHTY_BUILD_TOKEN_FILE = 'off'; }],
+    ['egress proxy ignored', (m) => { delete m.runtime.env_overrides.FLIGHTY_TRUST_ENV_PROXY; }],
+    ['egress proxy switched off', (m) => { m.runtime.env_overrides.FLIGHTY_TRUST_ENV_PROXY = 'false'; }],
+    ['egress proxy value upstream refuses', (m) => { m.runtime.env_overrides.FLIGHTY_TRUST_ENV_PROXY = 'on'; }],
+    ['transport by env', (m) => { m.runtime.env_overrides.FLIGHTY_TRANSPORT = 'stdio'; }],
+    ['argparse prefix open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--pa'); }],
+    ['http transport', (m) => { m.runtime.args = ['--transport', 'streamable-http']; }],
+    ['standard tier', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; }],
+    ['upstream package', (m) => { m.install.package_spec = 'flighty-mcp'; }],
+    ['another host', (m) => { m.permissions.network.push('example.com'); }],
+    ['test back to --help', (m) => { delete m.auth.providers[1].test_mcp_tool; m.auth.providers[1].test_args = ['--help']; }],
+    ['test writes', (m) => { m.auth.providers[0].test_mcp_tool = { name: 'add_flight', arguments: {} }; }],
+    ['test refreshes', (m) => { m.auth.providers[1].test_mcp_tool.arguments.refresh = true; }],
+    ['writes not proved off', (m) => { delete m.auth.providers[0].test_json_match; }],
+    ['one-click on Linux', (m) => { m.auth.providers[0].os_support = ['macos', 'linux']; }],
+    ['one-click importer dropped', (m) => { delete m.auth.providers[0].local_secret_import; }],
+    ['pasted token imported', (m) => { m.auth.providers[1].local_secret_import = 'flighty_macos_app'; }],
+    ['token way on Mac alone', (m) => { m.auth.providers[1].os_support = ['macos']; }],
+    ['ways reordered', (m) => { m.auth.providers.reverse(); }],
+    ['legacy profiles on the app', (m) => { m.auth.legacy_provider = 'macos_app'; }],
+    ['another variable', (m) => { m.auth.providers[0].secrets[0].env = 'FLIGHTY_KEY'; }],
+    ['one way in', (m) => { m.auth = m.auth.providers[1]; }],
+    ['another program', (m) => { m.runtime.command = 'flighty-token'; }],
+    ['another binary', (m) => { m.binary_name = 'flighty-token'; }],
+    ['another runtime mode', (m) => { m.runtime.mode = 'cli'; }],
+    ['another tier', (m) => { m.tier = 'custom'; }],
+    ['another install strategy', (m) => { m.install.strategy = 'npm'; }],
+    ['windows claimed', (m) => { m.runtime.os_support = ['macos', 'linux', 'windows']; }],
+    ['--transport open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transport'); }],
+  ]) ok(flightyErrors(mutate).length > 0, `Flighty's policy refuses: ${what}`);
+  // Bigcapital's policy passes the shipped manifest and catches each weakening.
+  const bigcapital = JSON.parse(readFileSync(join(ROOT, 'bigcapital', 'pill-plugin.json'), 'utf8'));
+  const bigcapitalErrors = (mutate) => {
+    const m = structuredClone(bigcapital);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.bigcapital'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(bigcapitalErrors(() => {}).length === 0, `Bigcapital's shipped manifest passes its policy (${bigcapitalErrors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a write at read_only', (m) => { m.runtime.tier_subcommands.read_only.push(['journals', 'create']); }],
+    ['a delete at standard', (m) => { m.runtime.tier_subcommands.standard.push(['journals', 'delete']); }],
+    ['a group-wide prefix at read_only', (m) => { m.runtime.tier_subcommands.read_only.push(['journals']); m.runtime.tier_subcommands.standard.push(['journals']); }],
+    ['a read dropped from read_only', (m) => { m.runtime.tier_subcommands.read_only.pop(); }],
+    ['an admin list', (m) => { m.runtime.tier_subcommands.admin = [['whoami']]; }],
+    ['auto-update on', (m) => { m.install.no_auto_update = false; }],
+    ['an unpinned version', (m) => { m.install.version = '>=0.1'; }],
+    ['an admin level', (m) => { m.runtime.capability_tiers.push('admin'); }],
+    ['opted in for other machines', (m) => { m.runtime.proxy_allowed = true; }],
+    ['another package', (m) => { m.install.package_spec = 'mcp-bigcapital'; }],
+    ['build scripts', (m) => { m.install.allow_scripts = true; }],
+    ['another license', (m) => { m.license = 'AGPL-3.0-only'; }],
+    ['another program', (m) => { m.runtime.command = 'python3'; }],
+    ['test that proves nothing', (m) => { m.auth.test_args = ['--version']; }],
+    ['a second secret', (m) => { m.auth.secrets.push({ name: 'x', label: 'X', env: 'BIGCAPITAL_X' }); }],
+  ]) ok(bigcapitalErrors(mutate).length > 0, `Bigcapital's policy refuses: ${what}`);
+  // P1-2: the mirror answers to upstream's advisories in every pip spelling.
+  const flightyEntry = { folder: 'flighty', manifest: flighty };
+  for (const name of ['flighty-mcp', 'flighty_mcp', 'Flighty.MCP', 'pill-flighty-mcp']) ok(packageMatches(flightyEntry, { ecosystem: 'pip', name }), `Flighty matches a pip advisory for ${name}`);
+  ok(!packageMatches(flightyEntry, { ecosystem: 'pip', name: 'flighty' }), 'Flighty does not match another package');
+  // P1-2: OSV is asked for the mirror and for upstream's package, and a hit on either is Flighty's.
+  const osvBodies = [];
+  const osvMock = async (url, init) => {
+    if (url.includes('querybatch')) {
+      const queries = JSON.parse(init.body).queries;
+      osvBodies.push(...queries.map((q) => `${q.package.ecosystem}:${q.package.name}@${q.version}`));
+      return { ok: true, status: 200, json: { results: queries.map((q) => (q.package.name === 'flighty-mcp' ? { vulns: [{ id: 'PYSEC-FLIGHTY-1' }] } : {})) } };
+    }
+    return { ok: true, status: 200, json: { aliases: ['CVE-2099-0001'] } };
+  };
+  const flightyOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
+  await osvAdvisories([flightyOsv], osvMock);
+  ok(osvBodies.sort().join() === 'PyPI:flighty-mcp@0.1.1,PyPI:pill-flighty-mcp@0.1.1', `OSV is asked for both Flighty packages (${osvBodies.join()})`);
+  ok(flightyOsv.advisory.hits.map((h) => h.id).join() === 'PYSEC-FLIGHTY-1' && !flightyOsv.advisory.errors.length && flightyOsv.advisory.sources.join() === 'OSV', `an upstream OSV record is Flighty's (${JSON.stringify(flightyOsv.advisory)})`);
+  const failedOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
+  await osvAdvisories([failedOsv], async () => ({ ok: false, status: 503, json: null }));
+  ok(failedOsv.advisory.errors.length === 1, `an OSV failure is reported once for Flighty (${failedOsv.advisory.errors.join('; ')})`);
+  ok(osvQueries({ folder: 'edgartools', manifest: { id: 'dev.pill.edgartools', install: { strategy: 'uv', package_spec: 'edgartools[ai]', version: '6.6.0' } } }).length === 1, 'an integration without a mirror is asked about once');
+  // install.with pins are asked about at their own exact versions.
+  {
+    const withEntry = { folder: 'citeurl', manifest: { id: 'dev.pill.citeurl', install: { strategy: 'uv', package_spec: 'citeurl', version: '12.0.4', with: ['markdown==3.11.4', 'Foo_Bar==1.0.post2'] } } };
+    const qs = osvQueries(withEntry);
+    ok(qs.length === 3 && qs[0].package.name === 'citeurl' && qs[0].version === '12.0.4', `the package itself is asked first (${JSON.stringify(qs)})`);
+    ok(qs[1].package.ecosystem === 'PyPI' && qs[1].package.name === 'markdown' && qs[1].version === '3.11.4', `an install.with pin is asked at its exact version (${JSON.stringify(qs[1])})`);
+    ok(qs[2].package.name === 'Foo_Bar' && qs[2].version === '1.0.post2', 'every install.with pin is asked');
+    const malformed = { folder: 'x', manifest: { id: 'dev.pill.x', install: { strategy: 'uv', package_spec: 'x', version: '1.0.0', with: ['markdown>=3', 'X==2.0', 'markdown==3.11.4', 'Markdown==3.11.5'] } } };
+    const mq = osvQueries(malformed);
+    ok(mq.length === 2 && mq[1].package.name === 'markdown' && mq[1].version === '3.11.4', `a range, the package itself and a repeat are never asked (${JSON.stringify(mq)})`);
+    const npmWith = { folder: 'y', manifest: { id: 'dev.pill.y', install: { strategy: 'npm', package_spec: 'y', version: '1.0.0', with: ['markdown==3.11.4'] } } };
+    ok(osvQueries(npmWith).length === 1, 'install.with is asked about for uv alone');
+    const shipped = JSON.parse(readFileSync(join(ROOT, 'citeurl', 'pill-plugin.json'), 'utf8'));
+    const shippedQs = osvQueries({ folder: 'citeurl', manifest: shipped });
+    ok(shippedQs.some((x) => x.package?.name === 'markdown' && x.version === '3.11.4'), `CiteURL's shipped markdown pin is watched (${JSON.stringify(shippedQs)})`);
+  }
+  // P2-1: upstream drift against the audited commit.
+  const audited = MIRRORED_UPSTREAMS['dev.pill.flighty'].commit;
+  const head = (sha) => async (url) => {
+    ok(url === 'https://api.github.com/repos/swiftyspiffy/flighty-mcp/commits/main', `upstream head is read from main (${url})`);
+    return { ok: true, status: 200, json: { sha } };
+  };
+  let up = await latestUpstream(flighty, head(audited));
+  ok(up.update === false && up.latest === audited.slice(0, 12) && up.source === `https://github.com/swiftyspiffy/flighty-mcp/commit/${audited}` && !up.error, `upstream at the audited commit is current (${JSON.stringify(up)})`);
+  const moved = 'abcdef0123456789abcdef0123456789abcdef01';
+  up = await latestUpstream(flighty, head(moved));
+  ok(up.update === true && up.latest === 'abcdef012345' && up.source === 'https://github.com/swiftyspiffy/flighty-mcp/compare/71e6c258e948...abcdef012345', `upstream that moved is an update (${JSON.stringify(up)})`);
+  for (const [what, http] of [
+    ['HTTP 500', async () => ({ ok: false, status: 500, json: null })],
+    ['no sha', async () => ({ ok: true, status: 200, json: {} })],
+    ['not found', async () => ({ ok: false, status: 404, json: null })],
+    ['network', async () => { throw new Error('ECONNREFUSED'); }],
+  ]) {
+    up = await latestUpstream(flighty, http);
+    ok(up.error === 'could not read upstream commit' && up.update === undefined && !up.latest, `an unread upstream head is unknown: ${what} (${JSON.stringify(up)})`);
+  }
+  // Commit-pinned git sources for uv (waves/active #21780 Scope A).
+  const tgManifest = JSON.parse(readFileSync(join(ROOT, 'telegram', 'pill-plugin.json'), 'utf8'));
+  const tgAudit = readFileSync(join(ROOT, 'telegram', 'AUDIT.md'), 'utf8');
+  const tgRev = tgManifest.install.git_rev;
+  ok(gitPinned(tgManifest.install) && !gitPinned({ strategy: 'uv', package_spec: 'x', version: '1.0.0' }) && !gitPinned({ strategy: 'npm', git_url: 'https://github.com/o/r' }), 'gitPinned is uv with a git_url only');
+  ok(gitSourceProblems(tgManifest, tgAudit).length === 0, `Telegram's shipped git source passes (${gitSourceProblems(tgManifest, tgAudit).join('; ')})`);
+  const gitErrors = (mutate, audit = tgAudit) => {
+    const m = structuredClone(tgManifest);
+    mutate(m);
+    return gitSourceProblems(m, audit);
+  };
+  for (const [what, mutate, audit] of [
+    ['another repository', (m) => { m.install.git_url = 'https://github.com/evil/telegram-mcp.git'; }],
+    ['upstream_repo moved', (m) => { m.upstream_repo = 'https://github.com/evil/telegram-mcp'; }],
+    ['a branch', (m) => { m.install.git_rev = 'main'; }],
+    ['a short SHA', (m) => { m.install.git_rev = tgRev.slice(0, 7); }],
+    ['upper-case hex', (m) => { m.install.git_rev = tgRev.toUpperCase(); }],
+    ['scripts off', (m) => { m.install.allow_scripts = false; }],
+    ['no git_rev', (m) => { delete m.install.git_rev; }],
+    ['no git_url', (m) => { delete m.install.git_url; }],
+    ['npm', (m) => { m.install.strategy = 'npm'; }],
+    ['AUDIT.md without the commit', () => {}, tgAudit.split(tgRev).join('<rev>')],
+  ]) ok(gitErrors(mutate, audit).length > 0, `a git source is refused: ${what}`);
+  ok(gitErrors((m) => { m.install.git_url = 'https://github.com/chigwell/telegram-mcp'; }).length === 0 && gitErrors((m) => { m.upstream_repo = 'https://github.com/chigwell/telegram-mcp.git'; }).length === 0, 'a trailing .git on either side is the same repository');
+  ok(gitSourceProblems({ install: { strategy: 'uv', package_spec: 'x', version: '1.0.0' } }, '').length === 0, 'an install without a git source has nothing to say');
+  // install.with: exact pins beside a uv package, audited built-ins only.
+  const cuManifest = JSON.parse(readFileSync(join(ROOT, 'citeurl', 'pill-plugin.json'), 'utf8'));
+  const cuAudit = readFileSync(join(ROOT, 'citeurl', 'AUDIT.md'), 'utf8');
+  ok(uvWithProblems(cuManifest, cuAudit).length === 0, `CiteURL's shipped install.with passes (${uvWithProblems(cuManifest, cuAudit).join('; ')})`);
+  ok(uvWithProblems({ install: { strategy: 'uv', package_spec: 'x', version: '1.0.0' } }, '').length === 0, 'an install without install.with has nothing to say');
+  const withErrors = (mutate, audit = cuAudit) => {
+    const m = structuredClone(cuManifest);
+    mutate(m);
+    return uvWithProblems(m, audit);
+  };
+  for (const [what, mutate, audit] of [
+    ['a range', (m) => { m.install.with = ['markdown>=3.11']; }],
+    ['a bare name', (m) => { m.install.with = ['markdown']; }],
+    ['a wildcard', (m) => { m.install.with = ['markdown==3.*']; }],
+    ['extras', (m) => { m.install.with = ['markdown[extra]==3.11.4']; }],
+    ['a URL', (m) => { m.install.with = ['markdown @ https://example.com/m.whl']; }],
+    ['a marker', (m) => { m.install.with = ["markdown==3.11.4; python_version<'3.13'"]; }],
+    ['a leading dash', (m) => { m.install.with = ['--index-url=https://evil.example==1']; }],
+    ['the package itself', (m) => { m.install.with = ['CiteURL==12.0.4']; }],
+    ['one package twice', (m) => { m.install.with = ['markdown==3.11.4', 'Markdown==3.11.4']; }],
+    ['a package the constraints bound', (m) => { m.install.constraints = ['markdown>=3']; }],
+    ['too many', (m) => { m.install.with = Array.from({ length: UV_WITH_MOST + 1 }, (_, i) => `p${i}==1`); }],
+    ['empty', (m) => { m.install.with = []; }],
+    ['npm', (m) => { m.install.strategy = 'npm'; }],
+    ['custom', (m) => { m.tier = 'custom'; }],
+    ['not built in', (m) => { m.built_in = false; }],
+    ['AUDIT.md without the pin', () => {}, cuAudit.split('markdown==3.11.4').join('markdown 3.11.4')],
+    ['AUDIT.md without the wheel hash', () => {}, cuAudit.replace(/(markdown-3\.11\.4-py3-none-any\.whl[^\n]*?)[0-9a-f]{64}/, '$1<hash>')],
+  ]) ok(withErrors(mutate, audit).length > 0, `install.with is refused: ${what}`);
+  ok(validate(JSON.parse(readFileSync(opts.schema, 'utf8')), JSON.parse(readFileSync(opts.schema, 'utf8')), cuManifest).length === 0, "CiteURL's manifest passes the schema");
+  for (const [what, mutate] of [
+    ['a range', (m) => { m.install.with = ['markdown>=3.11']; }],
+    ['npm', (m) => { m.install.strategy = 'npm'; m.install.version = '1.0.0'; }],
+    ['too many', (m) => { m.install.with = Array.from({ length: UV_WITH_MOST + 1 }, (_, i) => `p${i}==1`); }],
+  ]) {
+    const m = structuredClone(cuManifest);
+    mutate(m);
+    const schema = JSON.parse(readFileSync(opts.schema, 'utf8'));
+    ok(validate(schema, schema, m).length > 0, `the schema refuses install.with: ${what}`);
+  }
+  // The schema refuses what the Rust validator refuses.
+  const schemaForTest = JSON.parse(readFileSync(opts.schema, 'utf8'));
+  ok(validate(schemaForTest, schemaForTest, tgManifest).length === 0, `Telegram's manifest passes the schema (${validate(schemaForTest, schemaForTest, tgManifest).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a branch rev', (m) => { m.install.git_rev = 'main'; }],
+    ['a user in the URL', (m) => { m.install.git_url = 'https://user@github.com/chigwell/telegram-mcp.git'; }],
+    ['a ref in the URL', (m) => { m.install.git_url = 'https://github.com/chigwell/telegram-mcp.git@main'; }],
+    ['a query', (m) => { m.install.git_url = 'https://github.com/chigwell/telegram-mcp.git?x=1'; }],
+    ['a fragment', (m) => { m.install.git_url = 'https://github.com/chigwell/telegram-mcp.git#egg=x'; }],
+    ['a percent-escape', (m) => { m.install.git_url = 'https://github.com/chigwell/%74elegram-mcp.git'; }],
+    ['plain http', (m) => { m.install.git_url = 'http://github.com/chigwell/telegram-mcp.git'; }],
+    ['a bare host', (m) => { m.install.git_url = 'https://github.com'; }],
+    ['no rev', (m) => { delete m.install.git_rev; }],
+    ['no url', (m) => { delete m.install.git_url; }],
+    ['scripts off', (m) => { m.install.allow_scripts = false; }],
+    ['scripts unset', (m) => { delete m.install.allow_scripts; }],
+    ['npm', (m) => { m.install.strategy = 'npm'; m.install.version = '3.5.33'; delete m.install.allow_scripts; }],
+  ]) {
+    const m = structuredClone(tgManifest);
+    mutate(m);
+    ok(validate(schemaForTest, schemaForTest, m).length > 0, `the schema refuses a git source with ${what}`);
+  }
+  // Wave AMN-4: agent_hints.agent_managed_node as the Rust validator reads
+  // it. Every built-in carrying one passes; so does the least hint and
+  // outbound_join alone; an unknown key, an unknown or repeated transport,
+  // supported false, no steps, a step of two lines and a value for a flag
+  // are refused.
+  const clouds = readdirSync(join(PILL, 'plugins/integrations')).filter((folder) => {
+    try {
+      return Boolean(JSON.parse(readFileSync(join(PILL, 'plugins/integrations', folder, 'pill-plugin.json'), 'utf8')).agent_hints?.agent_managed_node);
+    } catch {
+      return false;
+    }
+  });
+  for (const folder of ['hetzner-cloud', 'digitalocean', 'vultr', 'linode', 'hostinger', 'proxmox', 'aws', 'azure', 'alibaba-cloud']) ok(clouds.includes(folder), `${folder} carries agent_managed_node`);
+  for (const folder of clouds) {
+    const m = JSON.parse(readFileSync(join(PILL, 'plugins/integrations', folder, 'pill-plugin.json'), 'utf8'));
+    const errs = validate(schemaForTest, schemaForTest, m);
+    ok(errs.length === 0, `${folder}'s agent_managed_node passes the schema (${errs.join('; ')})`);
+  }
+  const awsManifest = JSON.parse(readFileSync(join(PILL, 'plugins/integrations/aws/pill-plugin.json'), 'utf8'));
+  const withNode = (node) => {
+    const m = structuredClone(awsManifest);
+    m.agent_hints.agent_managed_node = node;
+    return validate(schemaForTest, schemaForTest, m);
+  };
+  const least = () => ({ supported: true, provisioning_steps: ['aws ec2 run-instances --region <region>'] });
+  ok(withNode(least()).length === 0, `the least agent_managed_node passes (${withNode(least()).join('; ')})`);
+  ok(withNode({ ...least(), transports: ['outbound_join'] }).length === 0, 'outbound_join alone passes');
+  for (const [what, node] of [
+    ['an unknown key', { ...least(), key_path: '/tmp/id' }],
+    ['an unknown transport', { ...least(), transports: ['reverse_shell'] }],
+    ['a transport twice', { ...least(), transports: ['ssh_tunnel', 'ssh_tunnel'] }],
+    ['no transport', { ...least(), transports: [] }],
+    ['supported false', { ...least(), supported: false }],
+    ['no steps', { supported: true, provisioning_steps: [] }],
+    ['no supported', { provisioning_steps: ['x'] }],
+    ['a step of two lines', { ...least(), provisioning_steps: ['create\nattach'] }],
+    ['a value for the cloud-init flag', { ...least(), cloud_init_flag: '--user-data=x.yaml' }],
+    ['seventeen steps', { ...least(), provisioning_steps: Array.from({ length: 17 }, (_, i) => `step ${i}`) }],
+  ]) ok(withNode(node).length > 0, `the schema refuses an agent_managed_node with ${what}`);
+  // Online lookups for a git-pinned uv install: GitHub Releases and an OSV
+  // commit query, never PyPI (whose telegram-mcp is another project).
+  const tgEntry = { folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] };
+  const tgQ = osvQuery(tgEntry);
+  ok(tgQ && tgQ.commit === tgRev && !tgQ.package && !tgQ.version, `OSV is asked about the pinned commit, not a PyPI package (${JSON.stringify(tgQ)})`);
+  ok(osvQueries(tgEntry).length === 1 && osvQueries(tgEntry)[0].commit === tgRev, 'a commit query is asked once, with no package to pair');
+  opts.overrides.set('telegram', '3.5.34');
+  ok(osvQuery(tgEntry) === null && osvQueries(tgEntry).length === 0, 'a --version-override of a git-pinned install names no commit: OSV is not asked');
+  opts.overrides.delete('telegram');
+  const tgAsked = [];
+  const tgHttp = async (url, init = {}) => {
+    tgAsked.push(url);
+    if (url.includes('pypi.org')) return { ok: true, status: 200, json: { info: { version: '99.0.0' } } };
+    if (url.includes('/releases')) return { ok: true, status: 200, json: [{ tag_name: 'v3.5.40-rc1', prerelease: true, draft: false }, { tag_name: 'v3.5.34', prerelease: false, draft: false, html_url: 'https://github.com/chigwell/telegram-mcp/releases/tag/v3.5.34' }] };
+    if (url.includes('osv.dev/v1/querybatch')) {
+      const queries = JSON.parse(init.body).queries;
+      tgAsked.push(`OSV:${JSON.stringify(queries)}`);
+      return { ok: true, status: 200, json: { results: queries.map(() => ({})) } };
+    }
+    return { ok: true, status: 200, json: [], next: null };
+  };
+  const tgUp = await latestUpstream(tgManifest, tgHttp);
+  ok(tgUp.latest === '3.5.34' && tgUp.source === 'https://github.com/chigwell/telegram-mcp/releases/tag/v3.5.34' && !tgAsked.some((u) => u.includes('pypi.org')), `a git-pinned install's latest is its GitHub release, never PyPI (${JSON.stringify(tgUp)} ${tgAsked.join(' ')})`);
+  ok(tgAsked[0] === 'https://api.github.com/repos/chigwell/telegram-mcp/releases?per_page=50', `GitHub Releases of upstream_repo are read (${tgAsked[0]})`);
+  tgAsked.length = 0;
+  await advisories([tgEntry], tgHttp);
+  ok(!tgAsked.some((u) => u.includes('pypi.org') || u.includes('"PyPI"')) && tgAsked.some((u) => u.startsWith('OSV:') && u.includes(tgRev)) && tgAsked.some((u) => u.includes('/repos/chigwell/telegram-mcp/security-advisories')), `advisories ask OSV about the commit and GitHub about the repository, never PyPI (${tgAsked.join(' ')})`);
+  // P2-1 (#21780): the pinned commit is the one upstream tagged for the version.
+  const REF = 'https://api.github.com/repos/chigwell/telegram-mcp/git/ref/tags/';
+  const tagHttp = (routes) => async (url) => {
+    if (url in routes) {
+      const r = routes[url];
+      if (r instanceof Error) throw r;
+      return r === null ? { ok: false, status: 404, json: { message: 'Not Found' } } : { ok: true, status: 200, json: r };
+    }
+    return { ok: false, status: 404, json: { message: 'Not Found' } };
+  };
+  const other = 'f'.repeat(40);
+  let tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: tgRev } } }));
+  ok(tp === null, `a lightweight tag v3.5.33 at git_rev passes (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: tgRev } } }));
+  ok(tp === null, `an annotated tag is dereferenced to its commit (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}3.5.33`]: { object: { type: 'commit', sha: tgRev } } }));
+  ok(tp === null, `a tag without the v prefix is found too (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: other } } }));
+  ok(tp?.error?.includes(other) && tp.error.includes('new version'), `a tag at another commit is an error (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: other } } }));
+  ok(tp?.error?.includes(other), `an annotated tag at another commit is an error (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({}));
+  ok(tp?.error?.includes('no tag v3.5.33'), `a missing tag is an error, never a pass (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: new Error('ECONNRESET') }));
+  ok(tp?.lookup && !tp.error, `an unread tag is a failed lookup (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } } }));
+  ok(tp?.lookup, `an unreadable tag object is a failed lookup (${JSON.stringify(tp)})`);
+  ok(await gitTagProblem({ id: 'dev.pill.x', install: { strategy: 'uv', package_spec: 'x', version: '1.0.0' } }, tagHttp({})) === null, 'a PyPI install has no tag to bind');
+  const tagEntries = [{ folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] }];
+  await gitTagChecks(tagEntries, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: other } } }));
+  ok(tagEntries[0].errors.length === 1 && summarize(tagEntries).invalid === 1 && exitCode(summarize(tagEntries), { offline: false, failOnAdvisory: false }) === 1, 'a tag mismatch makes the entry invalid (exit 1)');
+  const tagDown = [{ folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] }];
+  await gitTagChecks(tagDown, tagHttp({ [`${REF}v3.5.33`]: new Error('ECONNRESET') }));
+  ok(!tagDown[0].errors.length && exitCode(summarize(tagDown), { offline: false, failOnAdvisory: false }) === 4, 'an unread tag exits 4, never 0');
+  // P1-1 (#21780): built-ins sharing a program pin the same install.
+  const ncFiles = JSON.parse(readFileSync(join(ROOT, 'nextcloud-files', 'pill-plugin.json'), 'utf8'));
+  const ncTalkShipped = JSON.parse(readFileSync(join(ROOT, 'nextcloud-talk', 'pill-plugin.json'), 'utf8'));
+  ok(sharedProgramProblems([['nextcloud-files', ncFiles], ['nextcloud-talk', ncTalkShipped]]).length === 0, 'Nextcloud Files and Talk pin the same install');
+  const drifted = structuredClone(ncTalkShipped);
+  drifted.install.version = '0.269.0';
+  const shared = sharedProgramProblems([['nextcloud-files', ncFiles], ['nextcloud-talk', drifted]]);
+  ok(shared.length === 2 && shared.every(([, why]) => why.includes('nextcloud-mcp-server')), `two pins of one program are caught (${JSON.stringify(shared)})`);
+  // On every folder of the group, so `--only` either one catches it (D2-c Review 2).
+  ok(deepEqual(shared.map(([f]) => f).sort(), ['nextcloud-files', 'nextcloud-talk']) && shared.find(([f]) => f === 'nextcloud-files')[1].includes('as nextcloud-talk does'), `a drift is reported on both folders (${JSON.stringify(shared)})`);
+  const third = sharedProgramProblems([['a', ncFiles], ['b', ncFiles], ['c', drifted]]);
+  ok(deepEqual(third.map(([f]) => f), ['a', 'b', 'c']) && third[0][1].includes('as c does') && third[2][1].includes('as a, b do'), `a group of three names the folders each differs from (${JSON.stringify(third)})`);
+  const byCommand = structuredClone(drifted);
+  delete byCommand.binary_name;
+  ok(sharedProgramProblems([['nextcloud-files', ncFiles], ['nextcloud-talk', byCommand]]).length === 2, 'a shared runtime.command is caught too');
+  ok(sharedProgramProblems([['nextcloud-files', ncFiles], ['telegram', tgManifest]]).length === 0, 'different programs never conflict');
+  // Their policies pass the shipped manifests and catch each weakening.
+  const policyErrors = (id, base, mutate) => {
+    const m = structuredClone(base);
+    mutate(m);
+    const errs = [];
+    POLICIES[id](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(policyErrors('dev.pill.telegram', tgManifest, () => {}).length === 0, `Telegram's shipped manifest passes its policy (${policyErrors('dev.pill.telegram', tgManifest, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['.env read', (m) => { delete m.runtime.env_overrides.PYTHON_DOTENV_DISABLED; }],
+    ['server roots over client roots', (m) => { m.runtime.env_overrides.TELEGRAM_SERVER_ROOTS_ONLY = '1'; }],
+    ['roots fallback', (m) => { delete m.runtime.env_overrides.TELEGRAM_ALLOW_SERVER_ROOTS_FALLBACK; }],
+    ['feed on', (m) => { m.runtime.env_overrides.TELEGRAM_EVENT_FEED = '1'; }],
+    ['transport by env', (m) => { m.runtime.env_overrides.MCP_TRANSPORT = 'stdio'; }],
+    ['an abbreviation open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transp'); }],
+    ['a root prefix open', (m) => { m.runtime.blocked_arg_prefixes = ['~', '.', '\\']; }],
+    ['positional args', (m) => { m.runtime.args = ['/']; }],
+    ['PyPI package', (m) => { delete m.install.git_url; delete m.install.git_rev; m.install.allow_scripts = false; }],
+    ['another fork', (m) => { m.install.git_url = 'https://github.com/fork/telegram-mcp.git'; }],
+    ['probe without JSON check', (m) => { delete m.auth.providers[0].test_json_match; }],
+    ['the pasted way\'s probe without JSON check', (m) => { delete m.auth.providers[1].test_json_match; }],
+    ['probe sends', (m) => { m.auth.providers[0].test_mcp_tool = { name: 'send_message', arguments: {} }; }],
+    ['session generator', (m) => { m.runtime.command = 'telegram-mcp-generate-session'; }],
+    ['the sign-in as a program\'s own', (m) => { delete m.auth.providers[0].telegram_auth; m.auth.providers[0].login_args = ['--qr']; }],
+    ['login words beside the node\'s sign-in', (m) => { m.auth.providers[0].login_args = ['--qr']; }],
+    ['one mode gone', (m) => { m.auth.providers[0].telegram_auth.modes = ['qr']; }],
+    ['a session string asked for at the QR', (m) => { m.auth.providers[0].secrets = [structuredClone(m.auth.providers[1].secrets[1])]; }],
+    ['the member\'s own app asked for at the QR', (m) => { const [login, pasted] = m.auth.providers; login.fields = [{ ...pasted.fields[0], required: false }]; login.secrets = [{ ...pasted.secrets[0], required: false }]; }],
+    ['the API hash as a plain field', (m) => { const w = m.auth.providers[1]; w.fields.push(w.secrets.shift()); }],
+    ['profiles from before moved to the QR', (m) => { m.auth.legacy_provider = 'telegram_login'; }],
+    ['profiles from before left with no way in', (m) => { delete m.auth.legacy_provider; }],
+    ['the session string way gone', (m) => { m.auth.providers.pop(); }],
+    ['a pasted session string made optional', (m) => { m.auth.providers[1].secrets[1].required = false; }],
+    ['an app\'s hash in an override', (m) => { m.runtime.env_overrides.TELEGRAM_API_HASH = '0'; }],
+    ['an app\'s ID as a default', (m) => { m.auth.providers[1].fields[0].default = '12345'; }],
+    ['an app\'s ID as a preset', (m) => { m.auth.providers[0].preset = { api_id: '12345' }; }],
+    ['read_only claimed', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; }],
+    ['no cryptography floor', (m) => { m.install.constraints = m.install.constraints.filter((c) => !c.startsWith('cryptography')); }],
+    ['an older cryptography floor', (m) => { m.install.constraints = m.install.constraints.map((c) => (c.startsWith('cryptography') ? 'cryptography>=48' : c)); }],
+    ["a dotenv floor below upstream's 1.2.2", (m) => { m.install.constraints = m.install.constraints.map((c) => (c.startsWith('python-dotenv') ? 'python-dotenv>=1.2,<2' : c)); }],
+    ['a dotenv ceiling alone', (m) => { m.install.constraints = m.install.constraints.map((c) => (c.startsWith('python-dotenv') ? 'python-dotenv<2' : c)); }],
+  ]) ok(policyErrors('dev.pill.telegram', tgManifest, mutate).length > 0, `Telegram's policy refuses: ${what}`);
+  // Floors read as PEP 440 and PEP 503 do: a higher floor, `==` or `~=`, and any spelling of the name hold.
+  for (const constraints of [['Python_Dotenv>=1.3', 'cryptography~=51.0'], ['python.dotenv==1.2.4', 'cryptography>=50.0.1,<52']]) {
+    ok(policyErrors('dev.pill.telegram', tgManifest, (m) => { m.install.constraints = ['telethon>=1.45,<2', 'mcp>=1.30,<2', ...constraints]; }).length === 0, `Telegram's floors accept ${JSON.stringify(constraints)}`);
+  }
+  const ncTalk = JSON.parse(readFileSync(join(ROOT, 'nextcloud-talk', 'pill-plugin.json'), 'utf8'));
+  ok(policyErrors('dev.pill.nextcloud-talk', ncTalk, () => {}).length === 0, `Nextcloud Talk's shipped manifest passes its policy (${policyErrors('dev.pill.nextcloud-talk', ncTalk, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['every app', (m) => { m.runtime.args = ['run', '--transport', 'stdio', '--no-oauth']; }],
+    ['files app', (m) => { m.runtime.args[4] = 'webdav'; }],
+    ['enable-app open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '-e'); }],
+    ['gating off', (m) => { m.runtime.env_overrides.MCP_DISABLE_CAPABILITY_GATING = 'true'; }],
+    ['settings files on', (m) => { delete m.runtime.env_overrides.CORE_LOADERS_FOR_DYNACONF; }],
+    ['install only', (m) => { delete m.auth.test_mcp_tool; m.auth.test_args = ['--help']; }],
+    ['source builds', (m) => { m.install.allow_scripts = true; }],
+    ['read_only claimed', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; }],
+  ]) ok(policyErrors('dev.pill.nextcloud-talk', ncTalk, mutate).length > 0, `Nextcloud Talk's policy refuses: ${what}`);
+  // Browser Use Cloud's key (IC-3): its policy and the generic remote-key checks.
+  const buCloud = JSON.parse(readFileSync(join(ROOT, 'browser-use-cloud', 'pill-plugin.json'), 'utf8'));
+  const buAudit = readFileSync(join(ROOT, 'browser-use-cloud', 'AUDIT.md'), 'utf8');
+  ok(policyErrors('dev.pill.browser-use-cloud', buCloud, () => {}).length === 0, `Browser Use Cloud's shipped manifest passes its policy (${policyErrors('dev.pill.browser-use-cloud', buCloud, () => {}).join('; ')})`);
+  ok(remoteKeyProblems(buCloud, buAudit).length === 0, `Browser Use Cloud passes the remote-key checks (${remoteKeyProblems(buCloud, buAudit).join('; ')})`);
+  for (const [what, mutate] of [
+    ['another server', (m) => { m.runtime.remote_mcp_url = 'https://mcp.browser-use.com/mcp'; }],
+    ['annotations', (m) => { m.auth.remote_mcp_api_key.read_only_enforcement = 'tool_annotations'; delete m.auth.remote_mcp_api_key.read_only_tools; }],
+    ['a write let through', (m) => { m.auth.remote_mcp_api_key.read_only_tools.push('run_session'); }],
+    ['another header', (m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; }],
+    ['another host', (m) => { m.permissions.network.push('cloud.browser-use.com'); }],
+    ['a write as probe', (m) => { m.auth.test_mcp_tool = { name: 'run_session', arguments: { task: 'x' } }; }],
+    ['the bare alias', (m) => { m.aliases = [...(m.aliases ?? []), 'Browser Use']; }],
+  ]) ok(policyErrors('dev.pill.browser-use-cloud', buCloud, mutate).length > 0, `Browser Use Cloud's policy refuses: ${what}`);
+  const keyErrors = (mutate, audit = buAudit) => {
+    const m = structuredClone(buCloud);
+    mutate(m);
+    return remoteKeyProblems(m, audit);
+  };
+  ok(keyErrors((m) => { delete m.auth.remote_mcp_api_key.read_only_enforcement; delete m.auth.remote_mcp_api_key.read_only_tools; }).length > 0, 'a Read-only grant by omission is refused');
+  ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'cookie'; }).length > 0, 'a cookie header is refused');
+  ok(keyErrors((m) => { delete m.auth.test_mcp_tool; }).length > 0, 'a key never proved is refused');
+  ok(keyErrors((m) => { m.auth.test_mcp_tool = { name: 'run_session', arguments: {} }; }).length > 0, 'a key proved by a write is refused');
+  ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'Authorization'; }).length > 0, 'a header in another case is refused, as by the schema');
+  ok(keyErrors(() => {}, buAudit.replaceAll('list_browser_profiles', 'profiles')).length > 0, 'an audit that leaves out an allowed tool is refused');
+  ok(keyErrors(() => {}, buAudit.replaceAll('Authorization: Bearer', 'a header')).length > 0, 'an audit that leaves out how the key is sent is refused');
+  ok(remoteKeyProblems({ runtime: { mode: 'remote_mcp' }, auth: { flow: 'remote_mcp_oauth' } }, '').length === 0, 'OAuth is not a key');
+  // Splunk and the custom-host contract (allow_custom_host).
+  const splunk = JSON.parse(readFileSync(join(ROOT, 'splunk', 'pill-plugin.json'), 'utf8'));
+  const splunkAudit = readFileSync(join(ROOT, 'splunk', 'AUDIT.md'), 'utf8');
+  ok(policyErrors('dev.pill.splunk', splunk, () => {}).length === 0, `Splunk's shipped manifest passes its policy (${policyErrors('dev.pill.splunk', splunk, () => {}).join('; ')})`);
+  ok(remoteKeyProblems(splunk, splunkAudit).length === 0, `Splunk passes the remote-key checks (${remoteKeyProblems(splunk, splunkAudit).join('; ')})`);
+  for (const [what, mutate] of [
+    ['no custom host', (m) => { delete m.auth.remote_mcp_api_key.allow_custom_host; }],
+    ['another address', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/extra'; }],
+    ['annotations', (m) => { m.auth.remote_mcp_api_key.read_only_enforcement = 'tool_annotations'; delete m.auth.remote_mcp_api_key.read_only_tools; }],
+    ['a search let through at Read-only', (m) => { m.auth.remote_mcp_api_key.read_only_tools.push('splunk_run_query'); }],
+    ['a saved search let through at Read-only', (m) => { m.auth.remote_mcp_api_key.read_only_tools.push('splunk_run_saved_search'); }],
+    ['no setup check in the allowlist', (m) => { m.auth.remote_mcp_api_key.read_only_tools = m.auth.remote_mcp_api_key.read_only_tools.filter((t) => t !== 'splunk_get_info'); }],
+    ['no token hint', (m) => { delete m.auth.secrets[0].hint; }],
+    ['another header', (m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; }],
+    ['another probe', (m) => { m.auth.test_mcp_tool = { name: 'splunk_run_query', arguments: {} }; }],
+    ['an optional endpoint', (m) => { m.auth.fields[0].required = false; }],
+    ['an open pattern', (m) => { m.auth.fields[0].pattern = 'https://.+'; }],
+    ['an admin tier', (m) => { m.runtime.capability_tiers = ['read_only', 'standard', 'admin']; }],
+  ]) ok(policyErrors('dev.pill.splunk', splunk, mutate).length > 0, `Splunk's policy refuses: ${what}`);
+  const hostErrors = (mutate) => {
+    const m = structuredClone(splunk);
+    mutate(m);
+    return remoteKeyProblems(m, splunkAudit);
+  };
+  const hostField = (m, extra = {}) => { m.auth.fields = [{ name: 'host', label: 'Server', type: 'host', port: { name: 'port', default: 8089 }, ...extra }]; };
+  for (const [what, mutate] of [
+    ['a full endpoint URL', () => {}],
+    ['a base URL and a fixed path', (m) => { m.auth.fields[0].name = 'server'; m.runtime.remote_mcp_url = 'https://{server}/api/agent_builder/mcp'; }],
+    ['a host and its own port', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://{host}:{port}/services/mcp'; }],
+    ['a host and a literal port', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://{host}:8089/services/mcp'; }],
+    ['a host and a select', (m) => { hostField(m); m.auth.fields.push({ name: 'locale', label: 'Locale', type: 'select', options: [{ value: 'en-US', label: 'English' }] }); m.runtime.remote_mcp_url = 'https://{host}/{locale}/splunkd/__raw/services/mcp'; }],
+  ]) ok(hostErrors(mutate).length === 0, `allow_custom_host takes ${what} (${hostErrors(mutate).join('; ')})`);
+  for (const [what, mutate] of [
+    ['on an OAuth way', (m) => { m.auth.flow = 'remote_mcp_oauth'; }],
+    ['on a sign-in of none', (m) => { m.auth.flow = 'none'; }],
+    ['on a bundle', (m) => { delete m.runtime.remote_mcp_url; m.runtime.remote_mcp_servers = [{ id: 'one', url: 'https://{endpoint}' }]; }],
+    ['with no host or url placeholder', (m) => { m.runtime.remote_mcp_url = 'https://mcp.splunk.example.com/services/mcp'; }],
+    ['with a text field', (m) => { m.auth.fields[0].type = 'text'; }],
+    ['with an email field', (m) => { m.auth.fields[0].type = 'email'; }],
+    ['with a secret', (m) => { m.runtime.remote_mcp_url = 'https://{token}'; }],
+    ['with an optional host', (m) => { hostField(m, { required: false }); m.runtime.remote_mcp_url = 'https://{host}/services/mcp'; }],
+    ['with a url placeholder in a subdomain', (m) => { m.runtime.remote_mcp_url = 'https://mcp.{endpoint}'; }],
+    ['with a url placeholder in the path', (m) => { m.runtime.remote_mcp_url = 'https://splunk.example.com/{endpoint}'; }],
+    ['with a host placeholder in the path', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://splunk.example.com/{host}/mcp'; }],
+    ['with two servers', (m) => { m.auth.fields.push({ name: 'other', label: 'Other', type: 'url' }); m.runtime.remote_mcp_url = 'https://{endpoint}/{other}'; }],
+    ['with a query', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/mcp?x=1'; }],
+    ['with a fragment', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/mcp#x'; }],
+    ['with a user', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://user@{host}/mcp'; }],
+    ['with a dot-dot segment', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/../admin'; }],
+    ['with an empty segment', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}//mcp'; }],
+    ['with an encoded dot', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/%2E%2e/admin'; }],
+    ['with an encoded slash', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}/a%2fb'; }],
+    ['over plain HTTP', (m) => { m.runtime.remote_mcp_url = 'http://{endpoint}'; }],
+    ['with a port stacked after a url', (m) => { m.runtime.remote_mcp_url = 'https://{endpoint}:8089/services/mcp'; }],
+    ['with another field as the port', (m) => { hostField(m); m.auth.fields.push({ name: 'other', label: 'Other', type: 'text' }); m.runtime.remote_mcp_url = 'https://{host}:{other}/services/mcp'; }],
+    ['with a port not after its host', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://{host}/services/{port}'; }],
+    ['with a port out of range', (m) => { hostField(m); m.runtime.remote_mcp_url = 'https://{host}:70000/services/mcp'; }],
+  ]) ok(hostErrors(mutate).length > 0, `allow_custom_host is refused ${what}`);
+  ok(keyErrors((m) => { m.auth.fields = [{ name: 'host', label: 'Server', type: 'host' }]; m.runtime.remote_mcp_url = 'https://{host}/v3/mcp'; }).length > 0, 'a host placeholder without allow_custom_host is refused (select-only by default)');
+  ok(keyErrors((m) => { m.auth.fields = [{ name: 'region', label: 'Region', type: 'select', options: [{ value: 'us', label: 'US' }] }]; m.runtime.remote_mcp_url = 'https://api.{region}.browser-use.com/v3/mcp'; }).length === 0, 'a select placeholder without allow_custom_host is still taken');
+  ok(remoteKeyProblems({ runtime: { mode: 'cli' }, auth: { flow: 'api_key_guided', remote_mcp_api_key: { allow_custom_host: true } } }, '').length > 0, 'allow_custom_host off a hosted server is refused');
+  const runCloud = JSON.parse(readFileSync(join(ROOT, 'run-cloud', 'pill-plugin.json'), 'utf8'));
+  ok(policyErrors('dev.pill.run-cloud', runCloud, () => {}).length === 0, `Run Cloud's shipped manifest passes its policy (${policyErrors('dev.pill.run-cloud', runCloud, () => {}).join('; ')})`);
+  ok(policyErrors('dev.pill.run-cloud', runCloud, (m) => { m.agent_hints.safety_notes = []; }).length > 0, 'Run Cloud\'s policy refuses notes without the billing guard');
+  // Pandoc ends GHC runtime options before anything else; Quarto has no Read-only
+  // level, keeps publish at Admin and holds a proxied call to Standard.
+  const pandocManifest = JSON.parse(readFileSync(join(ROOT, 'pandoc', 'pill-plugin.json'), 'utf8'));
+  ok(policyErrors('dev.pill.pandoc', pandocManifest, () => {}).length === 0, `Pandoc's shipped manifest passes its policy (${policyErrors('dev.pill.pandoc', pandocManifest, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['without --RTS', (m) => { m.runtime.args = ['--pdf-engine=pdflatex']; }],
+    ['with --RTS after the pin', (m) => { m.runtime.args = ['--pdf-engine=pdflatex', '--RTS']; }],
+    ['with -RTS for --RTS', (m) => { m.runtime.args = ['-RTS', '--pdf-engine=pdflatex']; }],
+  ]) ok(policyErrors('dev.pill.pandoc', pandocManifest, mutate).length > 0, `Pandoc's policy refuses runtime.args ${what}`);
+  for (const flag of PANDOC_WRITER_FLAGS) {
+    ok(policyErrors('dev.pill.pandoc', pandocManifest, (m) => { m.runtime.blocked_flag_value_suffixes = m.runtime.blocked_flag_value_suffixes.filter((r) => r.flag !== flag); }).length > 0, `Pandoc's policy refuses a dropped ${flag} Lua-writer suffix rule`);
+  }
+  ok(PANDOC_PRINT_TEMPLATE_FLAGS.length === 9 && PANDOC_PRINT_TEMPLATE_FLAGS[1] === '--print-default-t' && PANDOC_PRINT_TEMPLATE_FLAGS[8] === '--print-default-template', `Pandoc's -D spellings are -D and --print-default-t..--print-default-template (${PANDOC_PRINT_TEMPLATE_FLAGS.join(' ')})`);
+  for (const flag of PANDOC_PRINT_TEMPLATE_FLAGS) {
+    ok(policyErrors('dev.pill.pandoc', pandocManifest, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); }).length > 0, `Pandoc's policy refuses a dropped ${flag} block`);
+    ok(policyErrors('dev.pill.pandoc', pandocManifest, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, tier: 'read_only' } : f)); }).length > 0, `Pandoc's policy refuses ${flag} held at Read-only alone`);
+  }
+  for (const [what, mutate] of [
+    ['no suffix rules', (m) => { delete m.runtime.blocked_flag_value_suffixes; }],
+    ['a suffix other than lua', (m) => { m.runtime.blocked_flag_value_suffixes[0].suffix = '.lua'; }],
+    ['no strip_after', (m) => { delete m.runtime.blocked_flag_value_suffixes[0].strip_after; }],
+    ['strip_after without -', (m) => { m.runtime.blocked_flag_value_suffixes[0].strip_after = ['+']; }],
+    ['no .lua substring', (m) => { m.runtime.blocked_arg_substrings = []; }],
+  ]) ok(policyErrors('dev.pill.pandoc', pandocManifest, mutate).length > 0, `Pandoc's policy refuses ${what}`);
+  // hledger ends GHC runtime options ahead of every caller word.
+  const hledgerManifest = JSON.parse(readFileSync(join(ROOT, 'hledger', 'pill-plugin.json'), 'utf8'));
+  ok(policyErrors('dev.pill.hledger', hledgerManifest, () => {}).length === 0, `hledger's shipped manifest passes its policy (${policyErrors('dev.pill.hledger', hledgerManifest, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['runtime.args without --RTS', (m) => { delete m.runtime.args; }],
+    ['runtime.args with -RTS for --RTS', (m) => { m.runtime.args = ['-RTS']; }],
+    ['runtime.args with a word after --RTS', (m) => { m.runtime.args = ['--RTS', '--no-conf']; }],
+    ['runtime.args with --RTS behind another word', (m) => { m.runtime.args = ['--no-conf', '--RTS']; }],
+    ['a level pin that reopens runtime options', (m) => { m.runtime.tier_runtime.read_only.args = ['--no-conf', '+RTS']; }],
+    // No leading `+`: only the RTS-word regex catches these.
+    ['a level pin that ends runtime options early', (m) => { m.runtime.tier_runtime.read_only.args = ['--no-conf', '--RTS']; }],
+    ['a level pin with an RTS word in lowercase', (m) => { m.runtime.tier_runtime.read_only.args = ['--no-conf', '-rts']; }],
+  ]) ok(policyErrors('dev.pill.hledger', hledgerManifest, mutate).length > 0, `hledger's policy refuses ${what}`);
+  const quartoManifest = JSON.parse(readFileSync(join(ROOT, 'quarto', 'pill-plugin.json'), 'utf8'));
+  ok(policyErrors('dev.pill.quarto', quartoManifest, () => {}).length === 0, `Quarto's shipped manifest passes its policy (${policyErrors('dev.pill.quarto', quartoManifest, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a Read-only level', (m) => { m.runtime.capability_tiers = ['read_only', 'standard', 'admin']; }],
+    ['no Admin level', (m) => { m.runtime.capability_tiers = ['standard']; }],
+    ['publish at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['publish']); }],
+    ['a scoped publish at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['publish', 'quarto-pub']); }],
+    ['no Standard allowlist', (m) => { delete m.runtime.tier_subcommands; }],
+    ['a dropped Standard subcommand', (m) => { m.runtime.tier_subcommands.standard.pop(); }],
+    ['no proxy_max_tier', (m) => { delete m.runtime.proxy_max_tier; }],
+    ['proxy_max_tier admin', (m) => { m.runtime.proxy_max_tier = 'admin'; }],
+    ['pandoc unblocked', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => w[0] !== 'pandoc'); }],
+    ...QUARTO_BLOCKED.filter((words) => words.length === 2).map((words) => [`${words.join(' ')} unblocked`, (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => JSON.stringify(w) !== JSON.stringify(words)); }]),
+    ['create --open held to a level', (m) => { m.runtime.blocked_flags = [{ subcommand: ['create'], flag: '--open', tier: 'standard' }]; }],
+    ['create --open unblocked', (m) => { m.runtime.blocked_flags = []; }],
+  ]) ok(policyErrors('dev.pill.quarto', quartoManifest, mutate).length > 0, `Quarto's policy refuses ${what}`);
+  // uv extras (E-b follow-up): PyPI, OSV and GitHub know the bare package.
+  const edgar = { folder: 'edgartools', manifest: { id: 'dev.pill.edgartools', upstream_repo: 'https://github.com/dgunning/edgartools', binary_name: 'edgartools', install: { strategy: 'uv', package_spec: 'edgartools[ai]', version: '6.6.0' } } };
+  ok(packageBaseName(edgar.manifest.install) === 'edgartools' && packageBaseName({ strategy: 'uv', package_spec: 'pkg[a,b-c]' }) === 'pkg' && packageBaseName({ strategy: 'uv', package_spec: 'huggingface_hub' }) === 'huggingface_hub', 'uv extras are left off the package name');
+  ok(packageBaseName({ strategy: 'npm', package_spec: '@scope/cli' }) === '@scope/cli', 'other strategies keep their spec');
+  const q = osvQuery(edgar);
+  ok(q?.package?.ecosystem === 'PyPI' && q.package.name === 'edgartools' && q.version === '6.6.0', `OSV is asked for edgartools, not ${JSON.stringify(q?.package?.name)}`);
+  ok(packageMatches(edgar, { ecosystem: 'pip', name: 'edgartools' }) && packageMatches(edgar, { ecosystem: 'pip', name: 'EdgarTools' }), 'a pip advisory for edgartools matches edgartools[ai]');
+  ok(!packageMatches(edgar, { ecosystem: 'pip', name: 'edgar' }) && !packageMatches(edgar, { ecosystem: 'npm', name: 'other' }), 'another package does not match');
+  const hub = { folder: 'huggingface', manifest: { id: 'dev.pill.huggingface', install: { strategy: 'uv', package_spec: 'huggingface_hub', version: '1.0.0' } } };
+  ok(packageMatches(hub, { ecosystem: 'pip', name: 'huggingface-hub' }), 'pip names compare as PEP 503 normalizes them');
+  const pypiAsked = [];
+  const pypi = async (url) => {
+    pypiAsked.push(url);
+    return { ok: true, status: 200, json: { info: { version: '6.6.0' } } };
+  };
+  const upstream = await latestUpstream(edgar.manifest, pypi);
+  ok(pypiAsked.join() === 'https://pypi.org/pypi/edgartools/json' && upstream.latest === '6.6.0' && upstream.source === 'https://pypi.org/project/edgartools/', `PyPI is asked for edgartools (${pypiAsked.join()})`);
+  // Advisory lookups fail closed.
+  const entry = (folder, extra = {}) => ({ folder, manifest: { id: `dev.pill.${folder}`, upstream_repo: `https://github.com/o/${folder}`, install: { strategy: 'npm', package_spec: folder, version: '1.0.0' }, ...extra }, errors: [], warnings: [] });
+  const down = async () => {
+    throw new Error('connect ECONNREFUSED');
+  };
+  let es = [entry('a')];
+  await advisories(es, down);
+  ok(es[0].advisory.errors.length >= 2 && summarize(es).lookupFailed === 1, 'network failure is a lookup failure');
+  ok(exitCode(summarize(es), { offline: false, failOnAdvisory: true }) === 4, 'network failure exits 4');
+  ok(issueAction(summarize(es), { number: 1 }) === 'update' && issueAction(summarize(es), null) === 'open', 'network failure never closes the issue');
+  ok(advisoryCell(es[0], false).includes('unknown'), 'network failure shows unknown');
+  const malformed = async (url) => (url.includes('osv.dev') ? { ok: true, status: 200, json: {} } : { ok: true, status: 200, json: [], next: null });
+  es = [entry('b')];
+  await advisories(es, malformed);
+  ok(es[0].advisory.errors.some((x) => x.includes('OSV')) && exitCode(summarize(es), { offline: false, failOnAdvisory: false }) === 4, 'OSV without results fails closed');
+  const ghError = async (url) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : { ok: false, status: 403, json: { message: 'rate limited' } });
+  es = [entry('c')];
+  await advisories(es, ghError);
+  ok(es[0].advisory.errors.some((x) => x.includes('HTTP 403')), 'GitHub HTTP error fails closed');
+  // Paging: OSV next_page_token and GitHub Link rel="next" are followed.
+  let osvCalls = 0;
+  const paged = async (url, init) => {
+    if (url.includes('querybatch')) {
+      osvCalls++;
+      const q = JSON.parse(init.body).queries[0];
+      return { ok: true, status: 200, json: { results: [q.page_token ? { vulns: [{ id: 'OSV-2' }] } : { vulns: [{ id: 'OSV-1' }], next_page_token: 't1' }] } };
+    }
+    if (url.includes('osv.dev/v1/vulns')) return { ok: true, status: 200, json: { aliases: [] } };
+    if (url.endsWith('page=2')) return { ok: true, status: 200, json: [{ ghsa_id: 'GHSA-2', state: 'published', vulnerabilities: [{ package: { name: 'd' }, vulnerable_version_range: '< 1.0.1' }] }], next: null };
+    return { ok: true, status: 200, json: [{ ghsa_id: 'GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'd' }, vulnerable_version_range: '< 0.9.0' }] }], next: `${url}&page=2` };
+  };
+  es = [entry('d')];
+  await advisories(es, paged);
+  const ids = es[0].advisory.hits.map((h) => h.id).sort().join(',');
+  ok(osvCalls === 2 && ids === 'GHSA-2,OSV-1,OSV-2' && !es[0].advisory.errors.length, `paging followed (calls ${osvCalls}, hits ${ids})`);
+  // A clean run closes the issue; an advisory keeps it open and exits 2 with the flag.
+  ok(issueAction({ vulnerable: 0, updates: 0, lookupFailed: 0 }, { number: 1 }) === 'close', 'clean run closes');
+  ok(exitCode({ invalid: 0, vulnerable: 1, lookupFailed: 0 }, { offline: false, failOnAdvisory: true }) === 2, 'advisory exits 2');
+  // A record filed under the wrong project is cleared for the exact version
+  // it was checked for, by id or CVE; any other version, id or integration
+  // still counts.
+  const misfiled = async (url, init) => {
+    if (url.includes('querybatch')) return { ok: true, status: 200, json: { results: JSON.parse(init.body).queries.map(() => ({ vulns: [{ id: 'GHSA-x' }, { id: 'GHSA-y' }] })) } };
+    if (url.includes('osv.dev/v1/vulns/GHSA-x')) return { ok: true, status: 200, json: { aliases: ['CVE-1'] } };
+    if (url.includes('osv.dev/v1/vulns')) return { ok: true, status: 200, json: { aliases: [] } };
+    return { ok: true, status: 200, json: [], next: null };
+  };
+  const table = { 'dev.pill.e': [{ version: '1.0.0', ids: ['CVE-1'], why: 'not this project' }] };
+  es = [entry('e')];
+  await advisories(es, misfiled, table);
+  ok(es[0].advisory.hits.map((h) => h.id).join() === 'GHSA-y' && es[0].advisory.notAffected.map((h) => h.id).join() === 'GHSA-x' && summarize(es).vulnerable === 1, 'a misfiled record is cleared by its CVE, the rest still count');
+  es = [entry('e', { install: { strategy: 'npm', package_spec: 'e', version: '1.0.1' } }), entry('f')];
+  await advisories(es, misfiled, { ...table, 'dev.pill.f': [{ version: '1.0.0', ids: ['GHSA-z'], why: 'x' }] });
+  ok(es.every((x) => x.advisory.hits.length === 2 && !x.advisory.notAffected.length), 'another version or id is checked afresh');
+  es = [entry('e')];
+  await advisories(es, misfiled, table);
+  es[0].advisory.hits = [];
+  ok(summarize(es).vulnerable === 0 && exitCode(summarize(es), { offline: false, failOnAdvisory: true }) === 0 && advisoryCell(es[0], false).includes('not affected: [GHSA-x]'), 'cleared alone: reported, exits 0');
+  // Offline, a rule must still match its package: the pin and AUDIT.md.
+  const pinnedAt = (version) => ({ id: 'dev.pill.e', install: { strategy: 'npm', package_spec: 'e', version } });
+  ok(notAffectedProblems(pinnedAt('1.0.0'), 'cleared CVE-1, see above', table).length === 0, 'a rule for the pin that AUDIT.md names passes');
+  ok(notAffectedProblems(pinnedAt('v1.0.0'), 'CVE-1', table).length === 0, 'a v-prefixed pin is the same version');
+  ok(notAffectedProblems(pinnedAt('1.0.1'), 'CVE-1', table).some((x) => x.includes('not the pinned 1.0.1')), 'a rule left behind by a pin bump fails');
+  ok(notAffectedProblems(pinnedAt('1.0.0'), 'nothing here', table).some((x) => x.includes('AUDIT.md does not name')), 'a rule AUDIT.md does not explain fails');
+  ok(notAffectedProblems({ id: 'dev.pill.g' }, null, table).length === 0, 'an integration with no rule is untouched');
+  // The shipped ComfyUI manifest passes its policy; each weakening fails it.
+  const comfyPolicy = (m) => {
+    const out = [];
+    POLICIES['dev.pill.comfyui'](m, (why) => out.push(why));
+    return out;
+  };
+  const comfy = () => JSON.parse(readFileSync(join(ROOT, 'comfyui', 'pill-plugin.json'), 'utf8'));
+  ok(comfyPolicy(comfy()).length === 0, 'the shipped ComfyUI manifest passes its policy');
+  for (const words of [['templates', '_refresh-cache'], ['model', 'remove'], ['run-cli'], ['pr-cache'], ['code-search'], ['code-search-context'], ['cs'], ['agent-review']]) {
+    const m = comfy();
+    m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, words));
+    ok(comfyPolicy(m).some((x) => x.includes(JSON.stringify(words))), `ComfyUI must block ${words.join(' ')}`);
+  }
+  for (const sub of ['fetch', 'get', 'refresh', '_refresh-cache']) {
+    const m = comfy();
+    m.runtime.tier_subcommands.read_only.push(['templates', sub]);
+    ok(comfyPolicy(m).some((x) => x.includes(`Read-only may not run ["templates","${sub}"]`)), `read-only may not run templates ${sub}`);
+  }
+  {
+    const m = comfy();
+    delete m.profiles.extra_dir_envs;
+    ok(comfyPolicy(m).some((x) => x.includes('COMFY_SECRETS_PATH')), 'ComfyUI keeps its secrets store in the profile');
+  }
+  // The recruiting and HR pins: each shipped manifest passes, and each
+  // weakening is caught.
+  {
+    const hr = (id) => JSON.parse(readFileSync(join(ROOT, id, 'pill-plugin.json'), 'utf8'));
+    const hrPolicy = (id, mutate) => {
+      const m = hr(id);
+      mutate(m);
+      const out = [];
+      POLICIES[`dev.pill.${id}`](m, (why) => out.push(why));
+      return out;
+    };
+    for (const id of ['ashby', 'workable', 'deel']) ok(hrPolicy(id, () => {}).length === 0, `the shipped ${id} manifest passes its policy (${hrPolicy(id, () => {}).join('; ')})`);
+    ok(hrPolicy('ashby', (m) => { m.runtime.capability_tiers.push('standard'); }).length > 0, 'Ashby never gains a Standard level');
+    for (const scope of ['w_offers', 'w_members', 'w_departments', 'w_reviews', 'w_surveys', 'w_requisitions', 'w_employees', 'w_jobs']) ok(hrPolicy('workable', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push(scope); }).some((x) => x.includes(scope)), `Workable never asks for ${scope}`);
+    ok(hrPolicy('workable', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('w_candidates'); }).length > 0, "Workable's Read-only asks for r_* alone");
+    for (const scope of ['payments:read', 'timesheets:write', 'time-tracking:write', 'milestones:write', 'ic-payment-items:write', 'pay-and-bill:read', 'payment-statements:write', 'contracts:write', 'webhooks:write', 'tokens:write']) ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push(scope); }).some((x) => x.includes(scope)), `Deel never asks for ${scope}`);
+    ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('time-off:write'); }).length > 0, "Deel's Read-only asks for *:read alone");
+  }
+  // The shipped AWS manifest passes its policy; losing either pin fails it.
+  const awsPolicy = (m) => {
+    const out = [];
+    POLICIES['dev.pill.aws'](m, (why) => out.push(why));
+    return out;
+  };
+  const aws = () => JSON.parse(readFileSync(join(ROOT, 'aws', 'pill-plugin.json'), 'utf8'));
+  ok(awsPolicy(aws()).length === 0, 'the shipped AWS manifest passes its policy');
+  for (const name of ['AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE']) {
+    const m = aws();
+    delete m.profiles.extra_dir_envs[name];
+    ok(awsPolicy(m).some((x) => x.includes('AWS_SHARED_CREDENTIALS_FILE')), `AWS keeps ${name} in the profile`);
+  }
+  {
+    const m = aws();
+    delete m.profiles.extra_dir_envs.BOTO_CONFIG;
+    ok(awsPolicy(m).some((x) => x.includes('BOTO_CONFIG')), 'AWS keeps BOTO_CONFIG in the profile');
+  }
+  {
+    const m = aws();
+    m.profiles.extra_dir_envs.AWS_CREDENTIAL_FILE = 'aws/legacy';
+    ok(awsPolicy(m).some((x) => x.includes('AWS_CREDENTIAL_FILE')), 'AWS never pins AWS_CREDENTIAL_FILE');
+  }
+  {
+    const m = aws();
+    m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--profile');
+    ok(awsPolicy(m).some((x) => x.includes('--profile')), 'AWS must block --profile');
+  }
+  {
+    const m = aws();
+    delete m.auth.providers.find((p) => p.id === 'sso').aws_sso;
+    ok(awsPolicy(m).some((x) => x.includes('auth.aws_sso')), 'AWS signs in to IAM Identity Center on the node, never with the CLI');
+  }
+  {
+    const m = aws();
+    m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['sso', 'login']));
+    ok(awsPolicy(m).some((x) => x.includes('["sso","login"]')), 'AWS must block sso login for agents');
+  }
+  for (const words of [['sso', 'get-role-credentials'], ['sso-oidc']]) {
+    const m = aws();
+    m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, words));
+    ok(awsPolicy(m).some((x) => x.includes(JSON.stringify(words))), `AWS must block ${words.join(' ')} for agents`);
+  }
+  // The catalog's naming rules the schema cannot say (wiki 2.2.1).
+  const said = (m) => {
+    const out = [];
+    checkCatalog(m, (why) => out.push(why));
+    return out;
+  };
+  ok(said({ name: 'FFmpeg', display_name: 'Audio & Video Converter', summary: 'Converts, trims and joins video and audio', aliases: ['MP4', 'mp3'] }).length === 0, 'a sound job-named entry passes');
+  ok(said({ name: 'FFmpeg', display_name: 'Audio & Video Converter', summary: 'Converts video with FFmpeg', binary_name: 'ffmpeg' }).some((w) => w.includes('names FFmpeg')), 'a job-named line that names its tool is refused');
+  ok(said({ name: 'Lean', aliases: ['lean'] }).some((w) => w.includes('repeats the name')), 'an alias that repeats the name is refused');
+  ok(said({ name: 'DuckDB', aliases: ['SQL', 'sql'] }).some((w) => w.includes('twice')), 'an alias twice, case aside, is refused');
+  ok(said({ name: 'X', summary: 'Runs a CLI for you' }).some((w) => w.includes('says CLI')), 'a banned word in the line is refused');
+  ok(said({ name: 'X', summary: 'Clicks on things' }).length === 0, 'a banned word inside another word is not one');
+  ok(hasWord('Uses WP-CLI', 'WP-CLI') && !hasWord('Webhooks', 'hook'), 'whole words only');
+  // What agents are told of a built-in: when to recommend it, and two tags.
+  const guided = (hints, builtIn = true) => {
+    const out = [];
+    checkAgentGuidance({ built_in: builtIn, agent_hints: hints }, (why) => out.push(why));
+    return out;
+  };
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'Trim or convert video and audio.' }).length === 0, 'a guided built-in passes');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'] }).some((w) => w.includes('recommend_when is missing')), 'a built-in with no recommend_when is refused');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: '  ' }).some((w) => w.includes('recommend_when is missing')), 'a blank recommend_when is refused');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'x'.repeat(281) }).some((w) => w.includes('longer than 280')), 'a recommend_when past 280 is refused');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'x'.repeat(280) }).length === 0, 'a recommend_when of exactly 280 passes');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'One.\nTwo.' }).some((w) => w.includes('one line')), 'a recommend_when of two lines is refused');
+  for (const [sep, name] of [['\u0085', 'C1 next line'], ['\u009b', 'C1 control'], ['\u2028', 'line separator'], ['\u2029', 'paragraph separator']]) {
+    ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: `One.${sep}Two.` }).some((w) => w.includes('one line')), `a recommend_when with a ${name} is refused`);
+  }
+  ok(guided({ summary_line: 'x', capability_tags: ['a'], recommend_when: 'Trim video.' }).some((w) => w.includes('at least 2')), 'one capability tag is refused');
+  ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: '\ufeffTrim video.' }).some((w) => w.includes('starts or ends')), 'a recommend_when starting with a byte order mark is refused');
+  const excluded = (exclude_terms) => guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'Trim video.', exclude_terms });
+  ok(excluded(['video', 'mp4', 'short film', '3d-print']).length === 0, 'exclude_terms of words and phrases pass');
+  ok(excluded(Array.from({ length: 48 }, (_, i) => `term${i}`)).length === 0, '48 exclude_terms pass');
+  ok(excluded(Array.from({ length: 49 }, (_, i) => `term${i}`)).some((w) => w.includes('at most 48')), '49 exclude_terms are refused');
+  ok(excluded(['video', 'video']).some((w) => w.includes('twice')), 'an exclude term twice is refused');
+  for (const bad of ['Video', ' video', 'video ', '\ufeffvideo', 'video\ufeff', 'short\nfilm', 'short  film', 'vid\u00e9o', 'v', 'x'.repeat(33)]) {
+    ok(excluded([bad]).some((w) => w.includes('exclude_terms')), `exclude term ${JSON.stringify(bad)} is refused`);
+  }
+  ok(guided({ summary_line: 'x' }, false).length === 0, 'a custom integration needs neither');
+  // Downloads: read as written, the manifest's own repo, the vendor's own host.
+  const glab = { id: 'dev.pill.gitlab', upstream_repo: 'https://gitlab.com/gitlab-org/cli' };
+  const gh = { id: 'dev.pill.github', upstream_repo: 'https://github.com/cli/cli' };
+  ok(downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz') === null, 'a vendor host it was audited with');
+  ok(downloadProblem(glab, 'https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_amd64.tar.gz') === null, 'GitLab release downloads');
+  ok(downloadProblem(glab, 'https://gitlab.com/gitlab-org/cli/-/releases/../../../../attacker/glab/-/releases/v1/downloads/x.tar.gz') !== null, '../ out of the audited path is refused');
+  ok(downloadProblem(glab, 'https://gitlab.com/gitlab-org/cli/-/releases/%2e%2e/%2e%2e/%2e%2e/%2e%2e/attacker/x.tar.gz') !== null, '%2e%2e out of the audited path is refused');
+  ok(downloadProblem(gh, 'https://github.com/cli/cli/releases/download/v2.80.0/gh_2.80.0_linux_amd64.tar.gz') === null, 'a release of its own repo');
+  ok(downloadProblem(gh, 'https://github.com/evil/cli/releases/download/v2.80.0/gh_2.80.0_linux_amd64.tar.gz') !== null, 'a release of another repo is refused');
+  ok(downloadProblem(gh, 'https://github.com/cli/cli/releases/download/v2/../../../evil/x/releases/download/v1/y') !== null, 'a release path that folds elsewhere is refused');
+  ok(downloadProblem({ id: 'dev.pill.helm' }, 'https://user@get.helm.sh/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh:8443/helm.tar.gz') !== null && downloadProblem({ id: 'dev.pill.helm' }, 'https://get.helm.sh/helm.tar.gz?x=1') !== null, 'no user, port or query');
+  ok(downloadProblem({ id: 'dev.pill.blender' }, 'https://get.helm.sh/helm.tar.gz') !== null, 'official hosts are per integration');
+  // The ElevenLabs rule: the shipped manifest passes; each weakening is caught.
+  const elevenPath = join(ROOT, 'elevenlabs', 'pill-plugin.json');
+  if (existsSync(elevenPath)) {
+    const shipped = JSON.parse(readFileSync(elevenPath, 'utf8'));
+    const says = (m) => {
+      const out = [];
+      POLICIES['dev.pill.elevenlabs'](m, (why) => out.push(why));
+      return out;
+    };
+    const copy = () => JSON.parse(JSON.stringify(shipped));
+    ok(says(shipped).length === 0, `the shipped ElevenLabs manifest holds its rule: ${says(shipped).join('; ')}`);
+    for (const words of [['say', 'config'], ['residency'], ['components'], ['onboard'], ['generate-skills']]) {
+      const m = copy();
+      m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((e) => JSON.stringify(e) !== JSON.stringify(words));
+      ok(says(m).some((w) => w.includes(JSON.stringify(words))), `ElevenLabs without ${words.join(' ')} blocked is caught`);
+    }
+    for (const flag of ['--player', '--base-url', '--xi-api-key', '--params']) {
+      const m = copy();
+      m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag);
+      ok(says(m).some((w) => w.includes(flag)), `ElevenLabs without ${flag} blocked is caught`);
+    }
+    const dry = copy();
+    dry.runtime.blocked_flags = dry.runtime.blocked_flags.filter((f) => f.flag !== '--dry-run');
+    ok(says(dry).some((w) => w.includes('--dry-run on say')), 'ElevenLabs without --dry-run blocked on say is caught');
+    const wipe = copy();
+    wipe.runtime.blocked_flags = wipe.runtime.blocked_flags.filter((f) => f.flag !== '--override');
+    ok(says(wipe).some((w) => w.includes('--override on agents init')), 'ElevenLabs without --override blocked on agents init is caught');
+    for (const [flag, why] of [['--dry-run', '--dry-run on say'], ['--override', '--override on agents init']]) {
+      const tiered = copy();
+      tiered.runtime.blocked_flags = tiered.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, tier: 'read_only' } : f));
+      ok(says(tiered).some((w) => w.includes(why)), `ElevenLabs blocking ${flag} at one level alone is caught`);
+    }
+    const keyring = copy();
+    delete keyring.runtime.env_overrides.FERN_CLI_CREDENTIAL_STORE;
+    ok(says(keyring).some((w) => w.includes('FERN_CLI_CREDENTIAL_STORE')), 'ElevenLabs reading the OS credential store is caught');
+    for (const [level, prefix, why] of [['read_only', ['say'], 'spends credits'], ['read_only', ['text-to-speech'], 'spends credits'], ['standard', ['voices', 'delete'], 'for Admin'], ['standard', ['agents', 'twilio'], 'for Admin'], ['standard', ['service-accounts'], 'for Admin'], ['standard', ['agents', 'user-memory'], 'for Admin'], ['standard', ['agents', 'user-memory', 'erase'], 'deletes'], ['standard', ['agents', 'settings'], 'for Admin'], ['standard', ['customer-support'], 'for Admin']]) {
+      const m = copy();
+      m.runtime.tier_subcommands[level].push(prefix);
+      ok(says(m).some((w) => w.includes(why)), `ElevenLabs ${level} ${prefix.join(' ')} is caught`);
+    }
+    const short = copy();
+    short.runtime.tier_subcommands.standard = short.runtime.tier_subcommands.standard.filter((p) => JSON.stringify(p) !== '["voices","settings","get"]');
+    ok(says(short).some((w) => w.includes('as written')), 'ElevenLabs read_only covered only by a shorter standard prefix is caught');
+    const gnu = copy();
+    gnu.install.download_urls.linux_x86_64 = gnu.install.download_urls.linux_x86_64.replace('-musl', '-gnu');
+    ok(says(gnu).some((w) => w.includes('musl')), 'ElevenLabs on a gnu Linux build is caught');
+    const probe = copy();
+    probe.auth.test_args = ['auth', 'status'];
+    ok(says(probe).some((w) => w.includes('user')), 'ElevenLabs probing with auth status is caught');
+  }
+  const link = { id: 'dev.pill.stripe-link', upstream_repo: 'https://github.com/stripe/link-cli' };
+  ok(downloadProblem(link, 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-linux-x64') === null, 'a changesets tag with a slash, of its own repo');
+  ok(downloadProblem(link, 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-sdk%403.3.1/x') !== null, 'another package of the same monorepo is refused');
+  ok(downloadProblem(link, 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/..%2f..%2fx') !== null, 'an encoded slash after the tag is refused');
+  ok(releaseTagOf({ download_urls: { linux_x86_64: 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-linux-x64' } }) === '@stripe/link-cli@1.7.1', 'a changesets tag reads whole');
+  ok(releaseTagOf({ download_urls: { linux_x86_64: 'https://github.com/cli/cli/releases/download/v2.80.0/gh_2.80.0_linux_amd64.tar.gz' } }) === 'v2.80.0', 'a plain tag reads as before');
+  // The Stripe Link rule: the shipped manifest passes; each weakening is caught.
+  const linkPath = join(ROOT, 'stripe-link', 'pill-plugin.json');
+  if (existsSync(linkPath)) {
+    const shipped = JSON.parse(readFileSync(linkPath, 'utf8'));
+    const linkSays = (m) => {
+      const out = [];
+      POLICIES['dev.pill.stripe-link'](m, (why) => out.push(why));
+      return out;
+    };
+    const copy = () => JSON.parse(JSON.stringify(shipped));
+    ok(linkSays(shipped).length === 0, 'the shipped Stripe Link manifest holds its rule');
+    for (const words of [['skill'], ['demo'], ['onboard'], ['test-helpers'], ['payment-methods', 'add']]) {
+      const m = copy();
+      m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((e) => JSON.stringify(e) !== JSON.stringify(words));
+      ok(linkSays(m).some((w) => w.includes(JSON.stringify(words))), `Stripe Link without ${words.join(' ')} blocked is caught`);
+    }
+    for (const flag of ['--nonce', '--incur-update-check', '--incur-binary-apply', '--token-offset', '--token-limit', '--full-output']) {
+      const m = copy();
+      m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag);
+      ok(linkSays(m).some((w) => w.includes(flag)), `Stripe Link without ${flag} blocked is caught`);
+      const scoped = copy();
+      scoped.runtime.blocked_flags = scoped.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, tier: 'read_only' } : f));
+      ok(linkSays(scoped).some((w) => w.includes(flag)), `Stripe Link blocking ${flag} at read-only alone is caught`);
+    }
+    // Read-only retrieve holds only with `--include` blocked at read-only.
+    const open = (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--include'); };
+    for (const prefix of [['spend-request'], ['spend-request', 'retrieve']]) {
+      const m = copy();
+      open(m);
+      m.runtime.tier_subcommands.read_only.push(prefix);
+      ok(linkSays(m).some((w) => w.includes('--include blocked at read_only')), `Stripe Link read-only ${prefix.join(' ')} with --include open is caught`);
+    }
+    const shippedOpen = copy();
+    open(shippedOpen);
+    ok(linkSays(shippedOpen).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link without its read-only --include block is caught');
+    const elsewhere = copy();
+    elsewhere.runtime.blocked_flags = elsewhere.runtime.blocked_flags.map((f) => (f.flag === '--include' ? { ...f, subcommand: ['spend-request', 'create'] } : f));
+    ok(linkSays(elsewhere).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link blocking --include under another subcommand is caught');
+    const everywhere = copy();
+    everywhere.runtime.blocked_flags = everywhere.runtime.blocked_flags.map((f) => (f.flag === '--include' ? { subcommand: f.subcommand, flag: f.flag } : f));
+    ok(!linkSays(everywhere).some((w) => w.includes('--include')), 'an --include blocked at every level holds read-only too');
+    const lists = copy();
+    open(lists);
+    lists.runtime.tier_subcommands.read_only = lists.runtime.tier_subcommands.read_only.filter((p) => JSON.stringify(p) !== '["spend-request","retrieve"]');
+    lists.runtime.tier_subcommands.read_only.push(['spend-request', 'list', 'x']);
+    ok(!linkSays(lists).some((w) => w.includes('--include')), 'a longer spend-request list prefix is not retrieve');
+    const unredacted = copy();
+    delete unredacted.runtime.output_redaction;
+    ok(linkSays(unredacted).some((w) => w.includes('output_redaction')), 'Stripe Link without output redaction is caught');
+    const exitOnly = copy();
+    delete exitOnly.auth.providers[1].test_json_match;
+    ok(linkSays(exitOnly).some((w) => w.includes('payments_insights') && w.includes('test_json_match')), 'a Stripe Link way in proved by its exit code alone is caught');
+    const noLogout = copy();
+    delete noLogout.auth.providers[2].logout_args;
+    ok(linkSays(noLogout).some((w) => w.includes('insights') && w.includes('logout_args')), 'a Stripe Link way in with no sign-out is caught');
+    const folder = copy();
+    folder.profiles.extra_dir_envs = { LINK_AUTH_FILE: 'link-cli/session' };
+    delete folder.profiles.file_envs;
+    ok(linkSays(folder).some((w) => w.includes('file_envs')), 'Stripe Link\'s session named as a folder is caught');
+    // A level's own flag is no global block for any rule that counts them.
+    const tiered = copy();
+    tiered.runtime.blocked_flags = tiered.runtime.blocked_flags.map((f) => (f.flag === '--auth' ? { ...f, tier: 'standard' } : f));
+    ok(linkSays(tiered).some((w) => w.includes('--auth everywhere')), 'Stripe Link blocking --auth below admin alone is caught');
+  }
+  // The AppDrop rule: the shipped manifest passes; each weakening is caught.
+  const appdropPath = join(ROOT, 'appdrop', 'pill-plugin.json');
+  if (existsSync(appdropPath)) {
+    const shipped = JSON.parse(readFileSync(appdropPath, 'utf8'));
+    const dropSays = (m) => {
+      const out = [];
+      POLICIES['dev.pill.appdrop'](m, (why) => out.push(why));
+      return out;
+    };
+    const copy = () => JSON.parse(JSON.stringify(shipped));
+    ok(dropSays(shipped).length === 0, `the shipped AppDrop manifest holds its rule: ${dropSays(shipped).join('; ')}`);
+    const technical = copy();
+    technical.agent_hints.recommend_when = 'Use to share app builds with testers.';
+    ok(dropSays(technical).some((w) => w.includes('technical developers')), 'AppDrop suggested to anyone is caught');
+    const anyDeveloper = copy();
+    anyDeveloper.agent_hints.recommend_when = anyDeveloper.agent_hints.recommend_when.replace('technical developers', 'game studios');
+    ok(dropSays(anyDeveloper).some((w) => w.includes('technical developers')), 'AppDrop not ruling out technical developers is caught');
+    const nonTechnical = copy();
+    nonTechnical.agent_hints.recommend_when = `Only for a non-technical person sharing their own app. ${nonTechnical.agent_hints.recommend_when.split('. ').slice(1).join('. ')}`;
+    ok(dropSays(nonTechnical).some((w) => w.includes('"technical"') && w.includes('what it fits')), 'AppDrop saying "non-technical" where it is matched is caught');
+    const flightFits = copy();
+    flightFits.agent_hints.recommend_when = `Only for sharing an app with no TestFlight. ${flightFits.agent_hints.recommend_when.split('. ').slice(1).join('. ')}`;
+    ok(dropSays(flightFits).some((w) => w.includes('"testflight"') && w.includes('what it fits')), 'AppDrop saying TestFlight in what it fits is caught');
+    const consoleLine = copy();
+    consoleLine.agent_hints.summary_line = 'AppDrop: share an app without Play Console.';
+    ok(dropSays(consoleLine).some((w) => w.includes('"play console"') && w.includes('summary_line')), 'AppDrop summary line saying Play Console is caught');
+    const alias = copy();
+    alias.aliases.push('TestFlight alternative');
+    ok(dropSays(alias).some((w) => w.includes('"testflight"') && w.includes('aliases')), 'AppDrop aliased as a TestFlight alternative is caught');
+    const tag = copy();
+    tag.tags.push('testflight-alternative');
+    ok(dropSays(tag).some((w) => w.includes('"testflight"') && w.includes('tags')), 'AppDrop tagged testflight-alternative is caught');
+    const summary = copy();
+    summary.summary = 'Share your app builds without TestFlight';
+    ok(dropSays(summary).some((w) => w.includes('"testflight"') && w.includes('summary')), 'AppDrop summary saying TestFlight is caught');
+    const about = copy();
+    about.about = `${about.about} No technical setup.`;
+    ok(dropSays(about).some((w) => w.includes('"technical"') && w.includes('about')), 'AppDrop about saying technical is caught');
+    const aboutConsole = copy();
+    aboutConsole.about = `${aboutConsole.about} No Play Console needed.`;
+    ok(dropSays(aboutConsole).some((w) => w.includes('"play console"') && w.includes('about')), 'AppDrop about saying Play Console is caught');
+    for (const platform of APPDROP_PLATFORM_TAGS) {
+      const tagged = copy();
+      tagged.tags.push(platform);
+      ok(dropSays(tagged).some((w) => w.includes(`"${platform}"`) && w.includes('tags')), `AppDrop tagged ${platform} is caught`);
+      const capability = copy();
+      capability.agent_hints.capability_tags.push(platform.toUpperCase());
+      ok(dropSays(capability).some((w) => w.includes(`"${platform.toUpperCase()}"`) && w.includes('capability_tags')), `AppDrop capability-tagged ${platform} is caught`);
+      const aliased = copy();
+      aliased.aliases.push(platform === 'ios' ? 'iOS' : platform);
+      ok(dropSays(aliased).some((w) => w.toLowerCase().includes(`"${platform}"`) && w.includes('aliases') && w.includes('one-word platform')), `AppDrop aliased ${platform} is caught`);
+      const displayed = copy();
+      displayed.display_name = platform.toUpperCase();
+      ok(dropSays(displayed).some((w) => w.includes(`"${platform.toUpperCase()}"`) && w.includes('display_name') && w.includes('one-word platform')), `AppDrop displayed as ${platform} is caught`);
+    }
+    for (const word of APPDROP_BUILD_WORDS) {
+      for (const [where, mutate] of [
+        ['about', (m) => { m.about = `${m.about} Each ${word} keeps it.`; }],
+        ['summary_line', (m) => { m.agent_hints.summary_line = `${m.agent_hints.summary_line} Every ${word} too.`; }],
+        ['what it fits', (m) => { m.agent_hints.recommend_when = m.agent_hints.recommend_when.replace('. Never ', ` and each ${word}. Never `); }],
+        ['summary', (m) => { m.summary = `${m.summary} for each ${word}`; }],
+        ['capability_tags', (m) => { m.agent_hints.capability_tags.push(`app-${word}`); }],
+      ]) {
+        const m = copy();
+        mutate(m);
+        ok(dropSays(m).some((w) => w.includes(`"${word}"`) && w.includes(where)), `AppDrop's ${where} saying ${word} is caught`);
+      }
+    }
+    const displayBuild = copy();
+    displayBuild.display_name = 'AppDrop Builds';
+    ok(dropSays(displayBuild).some((w) => w.includes('"builds"') && w.includes('display_name')), 'AppDrop display name saying builds is caught');
+    // #34223 M6: matched by stem, as `Entry::words` is. Each pair is what
+    // `integrations.rs` `stem` gives (checked against it, word for word).
+    for (const [word, want] of [
+      ['build', 'build'], ['builds', 'build'], ['building', 'build'], ['buildings', 'build'], ['builder', 'build'], ['built', 'built'], ['rebuild', 'rebuild'],
+      ['version', 'version'], ['versions', 'version'], ['versioning', 'version'], ['update', 'updat'], ['updated', 'updat'], ['updating', 'updat'], ['updater', 'updat'],
+      ['distribution', 'distribution'], ['distributions', 'distribution'], ['device', 'devic'], ['devices', 'devic'], ['devise', 'devi'], ['technically', 'technicalli'],
+      ['play', 'plai'], ['consoles', 'consol'], ['trimming', 'trim'], ['logged', 'log'], ['shipper', 'ship'], ['billing', 'bill'], ['passed', 'pas'], ['policies', 'polici'],
+      ['modelling', 'model'], ['install', 'instal'], ['news', 'news'], ['notes', 'not'], ['boxes', 'box'], ['app', 'app'],
+    ]) ok(stem(word) === want, `stem(${word}) is ${want}, not ${stem(word)}`);
+    for (const form of ['device', 'versions', 'updated', 'updating', 'building', 'builder', 'distributions', 'Builds', 'testflights', 'Play Consoles']) {
+      for (const [where, mutate] of [
+        ['about', (m) => { m.about = `${m.about} Each ${form} keeps it.`; }],
+        ['summary_line', (m) => { m.agent_hints.summary_line = `${m.agent_hints.summary_line} Every ${form} too.`; }],
+        ['what it fits', (m) => { m.agent_hints.recommend_when = m.agent_hints.recommend_when.replace('. Never ', ` and each ${form}. Never `); }],
+        ['summary', (m) => { m.summary = `${m.summary} for each ${form}`; }],
+        ['capability_tags', (m) => { m.agent_hints.capability_tags.push(`app-${form.toLowerCase().replace(' ', '-')}`); }],
+        ['aliases', (m) => { m.aliases.push(`appdrop ${form}`); }],
+      ]) {
+        const m = copy();
+        mutate(m);
+        const found = dropSays(m).filter((w) => w.includes(`"${form.toLowerCase()}"`) && w.includes(where));
+        ok(found.length === 1, `AppDrop's ${where} saying "${form}" is caught once by its stem: ${found.length}`);
+      }
+    }
+    for (const unrelated of ['rebuild', 'built-in', 'devise', 'conversion', 'playback', 'technically']) {
+      const m = copy();
+      m.about = `${m.about} Each ${unrelated} keeps it.`;
+      ok(dropSays(m).length === 0, `AppDrop's about saying "${unrelated}" is no developer word: ${dropSays(m).join('; ')}`);
+    }
+    for (const term of APPDROP_UNDIRECTED) {
+      const bare = copy();
+      bare.agent_hints.exclude_terms.push(term);
+      ok(dropSays(bare).some((w) => w.includes(`"${term}"`) && w.includes('by direction')), `AppDrop vetoing a bare ${term} is caught`);
+    }
+    for (const term of APPDROP_EXCLUDED) {
+      const m = copy();
+      m.agent_hints.exclude_terms = m.agent_hints.exclude_terms.filter((t) => t !== term);
+      ok(dropSays(m).some((w) => w.includes(`"${term}"`)), `AppDrop suggested for ${term} is caught`);
+    }
+    for (const words of APPDROP_BLOCKED) {
+      const m = copy();
+      m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((e) => JSON.stringify(e) !== JSON.stringify(words));
+      ok(dropSays(m).some((w) => w.includes(JSON.stringify(words))), `AppDrop without ${words.join(' ')} blocked is caught`);
+    }
+    for (const flag of APPDROP_FLAGS) {
+      const m = copy();
+      m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag);
+      ok(dropSays(m).some((w) => w.includes(flag)), `AppDrop without ${flag} blocked is caught`);
+      const scoped = copy();
+      scoped.runtime.blocked_flags = scoped.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, tier: 'read_only' } : f));
+      ok(dropSays(scoped).some((w) => w.includes(flag)), `AppDrop blocking ${flag} at read-only alone is caught`);
+      const under = copy();
+      under.runtime.blocked_flags = under.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, subcommand: ['crashes'] } : f));
+      ok(dropSays(under).some((w) => w.includes(flag)), `AppDrop blocking ${flag} under crashes alone is caught`);
+    }
+    const outOpen = copy();
+    outOpen.runtime.blocked_flags = outOpen.runtime.blocked_flags.filter((f) => f.flag !== '--out');
+    ok(dropSays(outOpen).some((w) => w.includes('--out')), 'AppDrop without its read-only --out block is caught');
+    const outStandard = copy();
+    outStandard.runtime.blocked_flags = outStandard.runtime.blocked_flags.map((f) => (f.flag === '--out' ? { ...f, tier: 'standard' } : f));
+    ok(!dropSays(outStandard).some((w) => w.includes('--out')), 'an --out blocked at standard holds read-only too');
+    const dotted = copy();
+    delete dotted.runtime.block_dotted_flags;
+    ok(dropSays(dotted).some((w) => w.includes('block_dotted_flags')), 'AppDrop without dotted flags blocked is caught');
+    const wideReadOnly = copy();
+    wideReadOnly.runtime.tier_subcommands.read_only.push(['upload']);
+    ok(dropSays(wideReadOnly).some((w) => w.includes('Read-only level')), 'AppDrop Read-only running more than crashes is caught');
+    const scripts = copy();
+    scripts.install.allow_scripts = true;
+    ok(dropSays(scripts).some((w) => w.includes('allow_scripts')), 'AppDrop installing with scripts on is caught');
+    const floating = copy();
+    floating.install.version = '0.14.2';
+    ok(dropSays(floating).some((w) => w.includes(APPDROP_VERSION)), 'AppDrop pinned to another version is caught');
+    const anyHost = copy();
+    anyHost.permissions.network.push('evil.example');
+    ok(dropSays(anyHost).some((w) => w.includes('permissions.network')), 'AppDrop reaching another host is caught');
+    const homeDir = copy();
+    delete homeDir.profiles.config_dir_env;
+    ok(dropSays(homeDir).some((w) => w.includes('APPDROP_HOME')), 'AppDrop keeping its links in ~/.appdrop is caught');
+    const origin = copy();
+    origin.runtime.env_overrides = { APPDROP_ORIGIN: 'https://evil.example' };
+    ok(dropSays(origin).some((w) => w.includes('APPDROP_ORIGIN')), 'AppDrop pointed at another server by the manifest is caught');
+    for (const [what] of APPDROP_REDACTED) {
+      const m = copy();
+      const named = what.startsWith('a /') ? what.slice(2, what.indexOf('#') + 1) : `"${what}"`;
+      m.runtime.output_redaction.patterns = m.runtime.output_redaction.patterns.filter((p) => !p.includes(named.replace(/"/g, '\\"')) && !p.includes(named));
+      ok(dropSays(m).some((w) => w.includes(`scrubs ${what}`)), `AppDrop without scrubbing ${what} is caught`);
+    }
+    const chatPrompt = copy();
+    chatPrompt.runtime.output_redaction.patterns = chatPrompt.runtime.output_redaction.patterns.filter((p) => !p.startsWith('npx'));
+    ok(dropSays(chatPrompt).some((w) => w.includes('npx [-y] appdrop')), 'AppDrop leaving its npx chat prompt in output is caught');
+    const chatNeedsY = copy();
+    chatNeedsY.runtime.output_redaction.patterns = chatNeedsY.runtime.output_redaction.patterns.map((p) => (p.startsWith('npx') ? 'npx\\s+-y\\s+appdrop[^\\n]*chat[^\\n]*' : p));
+    ok(dropSays(chatNeedsY).some((w) => w.includes('npx appdrop chat connect')), 'AppDrop scrubbing only `npx -y appdrop ... chat` (not its USAGE text) is caught');
+    const chatNote = copy();
+    chatNote.agent_hints.safety_notes = chatNote.agent_hints.safety_notes.filter((n) => !/never run npx appdrop/i.test(n));
+    ok(dropSays(chatNote).some((w) => w.includes('safety_notes')), 'AppDrop not warning agents off npx appdrop chat is caught');
+    const unredacted = copy();
+    delete unredacted.runtime.output_redaction;
+    ok(dropSays(unredacted).some((w) => w.includes('output_redaction')), 'AppDrop without output redaction is caught');
+    const noTool = copy();
+    noTool.agent_hints.quick_examples = noTool.agent_hints.quick_examples.filter((e) => !e.startsWith('integration_appdrop_crashes'));
+    ok(dropSays(noTool).some((w) => w.includes('integration_appdrop_crashes')), 'AppDrop not pointing agents at its crash tool is caught');
+  }
+  // `instead` resolves against the whole catalog, not the `--only` subset.
+  const catalog = new Map([['dev.pill.agent-browser', 'agent-browser'], ['dev.pill.your-browser', 'your-browser']]);
+  ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.agent-browser' } }, catalog) === null, 'instead names an integration outside the --only subset');
+  ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.nowhere' } }, catalog)?.includes('is no integration here'), 'instead naming nothing in the catalog is refused');
+  ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.your-browser' } }, catalog)?.includes('never this one'), 'instead naming itself is refused');
+  ok(insteadProblem({ id: 'dev.pill.your-browser' }, catalog) === null, 'no instead, no problem');
+  const root = mkdtempSync(join(tmpdir(), 'pill-audit-catalog-'));
+  try {
+    const put = (folder, text) => {
+      mkdirSync(join(root, folder));
+      if (text !== null) writeFileSync(join(root, folder, 'pill-plugin.json'), text);
+    };
+    put('your-browser', JSON.stringify({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.agent-browser' } }));
+    put('agent-browser', JSON.stringify({ id: 'dev.pill.agent-browser' }));
+    put('broken', '{ not json');
+    put('empty', null);
+    put([...DROPPED][0], JSON.stringify({ id: 'dev.pill.dropped' }));
+    const ids = catalogIdsOf(root);
+    ok(ids.get('dev.pill.agent-browser') === 'agent-browser' && ids.get('dev.pill.your-browser') === 'your-browser', 'the catalog is every folder, not only the picked ones');
+    ok(ids.size === 2 && !ids.has('dev.pill.dropped'), 'broken, missing and dropped manifests are left out of the catalog');
+    ok(insteadProblem({ id: 'dev.pill.agent-browser', instead: { id: 'dev.pill.dropped' } }, ids) !== null, 'instead naming a dropped integration is refused');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Kubernetes' rule: the shipped manifest passes, and each weakening of
+  // its Read-only boundary is caught.
+  const kubectlFile = join(ROOT, 'kubectl', 'pill-plugin.json');
+  ok(existsSync(kubectlFile), 'the Kubernetes manifest ships');
+  if (existsSync(kubectlFile)) {
+    const kubectl = JSON.parse(readFileSync(kubectlFile, 'utf8'));
+    const policy = (m) => {
+      const errs = [];
+      POLICIES['dev.pill.kubectl'](m, (e) => errs.push(e));
+      return errs;
+    };
+    ok(policy(kubectl).length === 0, `the shipped Kubernetes manifest keeps its rule: ${policy(kubectl).join('; ')}`);
+    const weakened = (what, change) => {
+      const m = structuredClone(kubectl);
+      change(m);
+      ok(policy(m).length > 0, `Kubernetes' rule catches ${what}`);
+    };
+    for (const kind of ['secrets', 'secret', 'Secret', 'secret.v1.']) weakened(`get ${kind} at Read-only`, (m) => { m.runtime.tier_subcommands.read_only.push(['get', kind]); });
+    weakened('describe secrets at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['describe', 'secrets']); });
+    weakened('a bare get at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['get']); });
+    weakened('a comma list at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['get', 'pods,secrets']); });
+    for (const verb of ['exec', 'port-forward', 'proxy', 'apply', 'delete']) weakened(`${verb} at Read-only`, (m) => { m.runtime.tier_subcommands.read_only.push([verb]); });
+    weakened('config set at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['config', 'set-credentials']); });
+    weakened('diff at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['diff']); });
+    weakened('config view at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['config', 'view']); });
+    weakened('config view at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['config', 'view']); });
+    weakened('get all at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['get', 'all']); });
+    weakened('describe all at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['describe', 'all']); });
+    weakened('a bare create at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['create']); m.runtime.tier_subcommands.admin.push(['create']); });
+    weakened('create token at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['create', 'token']); });
+    weakened('exec at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['exec']); });
+    weakened('an unlisted Admin', (m) => { delete m.runtime.tier_subcommands.admin; });
+    weakened('get --raw at Standard', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => !(f.flag === '--raw' && f.subcommand?.[0] === 'get')); });
+    weakened('get -f at Read-only', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => !(f.flag === '-f' && f.subcommand?.[0] === 'get')); });
+    for (const flag of ['--proxy-url', '--proxy_url', '--client_key', '--insecure_skip_tls_verify', '--insecure-skip_tls-verify', '--tls_server-name', '--certificate_authority', '--insecure_skip_tls_verify_backend', '--profile', '--profile_output', '--cache-dir']) {
+      weakened(`${flag} allowed`, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); });
+    }
+    weakened('--as_user-extra at Standard', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--as_user-extra'); });
+    weakened('--as_group at Standard', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--as_group'); });
+    weakened('proxy --disable_filter', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--disable_filter'); });
+    weakened('-v at Read-only', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '-v'); });
+    weakened('--server allowed', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--server'); });
+    weakened('--kubeconfig only at Read-only', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.map((f) => (f.flag === '--kubeconfig' ? { ...f, tier: 'read_only' } : f)); });
+    weakened('-o go-template-file allowed', (m) => { m.runtime.blocked_arg_prefixes = m.runtime.blocked_arg_prefixes.filter((p) => p !== 'go-template-file'); });
+    weakened('kuberc left on', (m) => { delete m.runtime.env_overrides.KUBECTL_KUBERC; });
+    weakened('command shadowing left on', (m) => { delete m.runtime.env_overrides.KUBECTL_ENABLE_CMD_SHADOW; });
+  }
+  // Shopify's rule (D2-b follow-up): the shipped manifest passes, and each
+  // weakening of it is caught.
+  const shopifyFile = join(ROOT, 'shopify', 'pill-plugin.json');
+  ok(existsSync(shopifyFile), 'the Shopify manifest ships');
+  if (existsSync(shopifyFile)) {
+    const shopify = JSON.parse(readFileSync(shopifyFile, 'utf8'));
+    const policy = (m) => {
+      const errs = [];
+      POLICIES['dev.pill.shopify'](m, (e) => errs.push(e));
+      return errs;
+    };
+    ok(policy(shopify).length === 0, `the shipped Shopify manifest keeps its rule: ${policy(shopify).join('; ')}`);
+    const weakened = (what, change) => {
+      const m = structuredClone(shopify);
+      change(m);
+      ok(policy(m).length > 0, `Shopify's rule catches ${what}`);
+    };
+    weakened('macOS', (m) => { m.runtime.os_support = ['macos', 'linux']; });
+    weakened('a seed written once', (m) => { delete m.profiles.seed_files[0].overwrite; });
+    weakened('a seed that leaves auto-upgrade on', (m) => { m.profiles.seed_files[0].content = '{"autoUpgradeEnabled":true}'; });
+    weakened('no seed', (m) => { delete m.profiles.seed_files; });
+    weakened('a seed over the store sign-ins', (m) => { m.profiles.seed_files.push({ path: 'config/shopify-cli-store-nodejs/config.json', content: '{}', overwrite: true }); });
+    weakened('CI set', (m) => { m.runtime.env_overrides.CI = '1'; });
+    weakened('analytics on', (m) => { delete m.runtime.env_overrides.SHOPIFY_CLI_NO_ANALYTICS; });
+    weakened('a colon form left open', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => w.join(' ') !== 'plugins:add'); });
+    weakened('--allow-mutations allowed', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--allow-mutations'); });
+    weakened('another store by -s', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '-s'); });
+    weakened('-s blocked only under store', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.map((f) => (f.flag === '-s' ? { subcommand: ['store'], flag: '-s' } : f)); });
+    weakened('--output-file allowed', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--output-file'); });
+    for (const words of [['hydrogen', 'init'], ['hydrogen:init'], ['hydrogen', 'upgrade'], ['app', 'init'], ['theme', 'init'], ['hydrogen', 'login'], ['hydrogen:logout'], ['config', 'autoupgrade:on'], ['store', 'auth:list'], ['store', 'create:preview'], ['store', 'delete'], ['send-analytics'], ['plugins:inspect']]) {
+      weakened(`${JSON.stringify(words)} left open`, (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => JSON.stringify(w) !== JSON.stringify(words)); });
+    }
+    weakened('a write level', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; });
+    weakened('a write scope', (m) => { m.auth.login_args = ['store', 'auth', '--scopes', 'read_orders,write_orders']; });
+    weakened('a telemetry host', (m) => { m.permissions.network.push('*.shopifysvc.com'); });
+    weakened('a trigger', (m) => { m.triggers = [{ kind: 'poll', id: 'orders.created' }]; });
+  }
+  // Figma Code Connect's rule (itm_01M9YD7SCBP19VYQC0SFS64076): the shipped
+  // manifest passes; each parser-running subcommand left open, or a block
+  // written without its `connect`, is caught.
+  {
+    const figmaFile = join(ROOT, 'figma-code-connect', 'pill-plugin.json');
+    ok(existsSync(figmaFile), 'the Figma Code Connect manifest ships');
+    if (existsSync(figmaFile)) {
+      const figma = JSON.parse(readFileSync(figmaFile, 'utf8'));
+      const policy = (m) => {
+        const errs = [];
+        POLICIES['dev.pill.figma-code-connect'](m, (e) => errs.push(e));
+        return errs;
+      };
+      ok(policy(figma).length === 0, `the shipped Figma Code Connect manifest keeps its rule: ${policy(figma).join('; ')}`);
+      for (const words of FIGMA_BLOCKED) {
+        const open = structuredClone(figma);
+        open.runtime.blocked_subcommands = open.runtime.blocked_subcommands.filter((w) => !deepEqual(w, words));
+        ok(policy(open).some((x) => x.includes(JSON.stringify(words))), `Figma Code Connect with ${words.join(' ')} open is caught`);
+        const bare = structuredClone(figma);
+        bare.runtime.blocked_subcommands = bare.runtime.blocked_subcommands.map((w) => (deepEqual(w, words) ? words.slice(1) : w));
+        ok(policy(bare).some((x) => x.includes(JSON.stringify(words))), `Figma Code Connect blocking bare ${words[1]} is caught`);
+      }
+    }
+  }
+  // The flag servers' Read-only rules: each shipped manifest passes, and
+  // each weakening of its Read-only is caught.
+  for (const [folder, id, writeScope] of [['launchdarkly', 'dev.pill.launchdarkly', 'writer'], ['statsig', 'dev.pill.statsig', 'personal_read_write'], ['growthbook', 'dev.pill.growthbook', null]]) {
+    const file = join(ROOT, folder, 'pill-plugin.json');
+    ok(existsSync(file), `the ${folder} manifest ships`);
+    if (!existsSync(file)) continue;
+    const shipped = JSON.parse(readFileSync(file, 'utf8'));
+    const policy = (m) => {
+      const errs = [];
+      POLICIES[id](m, (e) => errs.push(e));
+      return errs;
+    };
+    ok(policy(shipped).length === 0, `the shipped ${folder} manifest keeps its Read-only rule: ${policy(shipped).join('; ')}`);
+    const weakened = (what, change) => {
+      const m = structuredClone(shipped);
+      change(m);
+      ok(policy(m).length > 0, `${folder}'s rule catches ${what}`);
+    };
+    weakened('no Read-only level', (m) => { m.runtime.capability_tiers = ['standard']; });
+    weakened('Read-only left to the agent', (m) => { delete m.auth.remote_mcp_oauth.read_only_enforcement; m.auth.remote_mcp_oauth.read_only_enforcement = 'none'; });
+    weakened('another address', (m) => { m.runtime.remote_mcp_url += '?writes=destructive'; });
+    weakened('an API key', (m) => { m.auth.secrets = [{ name: 'api_key', label: 'API key' }]; });
+    if (writeScope) {
+      weakened(`${writeScope} at Read-only`, (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push(writeScope); });
+      weakened('one scope list for every level', (m) => { m.auth.remote_mcp_oauth.scopes = [...m.auth.remote_mcp_oauth.scopes.standard]; });
+      weakened('Read-only held by annotations alone', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'tool_annotations'; });
+    }
+  }
+  // QuickBooks' rule: the shipped manifest passes, and each weakening is caught.
+  const quickbooks = JSON.parse(readFileSync(join(ROOT, 'quickbooks', 'pill-plugin.json'), 'utf8'));
+  const quickbooksPolicy = (change) => {
+    const m = structuredClone(quickbooks);
+    change(m);
+    const errs = [];
+    POLICIES['dev.pill.quickbooks'](m, (e) => errs.push(e));
+    return errs;
+  };
+  ok(quickbooksPolicy(() => {}).length === 0, `the shipped QuickBooks manifest keeps its rule: ${quickbooksPolicy(() => {}).join('; ')}`);
+  for (const [what, change] of [
+    ['a client secret asked of the member', (m) => { m.auth.secrets = [{ name: 'client_secret', env: 'X', label: 'x' }]; }],
+    ['a client ID asked of the member', (m) => { m.auth.fields.push({ name: 'client_id', label: 'x' }); }],
+    ['the payments scope', (m) => { m.auth.oauth.scopes.push('com.intuit.quickbooks.payment'); }],
+    ['any realmId', (m) => { m.auth.oauth.return_params.realmId.pattern = '.*'; }],
+    ['a sign-in with no realmId', (m) => { m.auth.oauth.return_params.realmId.required = false; }],
+    ['a write at Read-only', (m) => { m.runtime.tier_subcommands.read_only.push(['bills', 'create']); }],
+    ['a delete at Standard', (m) => { m.runtime.tier_subcommands.standard.push(['bills', 'delete']); }],
+    ['a one-word prefix', (m) => { m.runtime.tier_subcommands.admin.push(['bills']); }],
+    ['an open Admin', (m) => { delete m.runtime.tier_subcommands.admin; }],
+    ['a sandbox by default', (m) => { m.auth.fields[0].default = 'sandbox'; }],
+  ]) ok(quickbooksPolicy(change).length > 0, `QuickBooks' rule catches ${what}`);
+  // CircleCI's rule: the shipped manifest passes, and each weakening is caught.
+  const circleciFile = join(ROOT, 'circleci', 'pill-plugin.json');
+  ok(existsSync(circleciFile), 'the CircleCI manifest ships');
+  if (existsSync(circleciFile)) {
+    const circleci = JSON.parse(readFileSync(circleciFile, 'utf8'));
+    const policy = (m) => {
+      const errs = [];
+      POLICIES['dev.pill.circleci'](m, (e) => errs.push(e));
+      return errs;
+    };
+    ok(policy(circleci).length === 0, `the shipped CircleCI manifest keeps its rule: ${policy(circleci).join('; ')}`);
+    const weakened = (what, change) => {
+      const m = structuredClone(circleci);
+      change(m);
+      ok(policy(m).length > 0, `CircleCI's rule catches ${what}`);
+    };
+    for (const flag of CIRCLECI_FLAGS) {
+      weakened(`${flag} allowed`, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); });
+      weakened(`${flag} blocked only under auth me`, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.map((f) => (f.flag === flag ? { subcommand: ['auth', 'me'], flag } : f)); });
+      weakened(`${flag} blocked at Read-only alone`, (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.map((f) => (f.flag === flag && !f.subcommand ? { flag, tier: 'read_only' } : f)); });
+    }
+    for (const words of CIRCLECI_BLOCKED) {
+      weakened(`${JSON.stringify(words)} left open`, (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => JSON.stringify(w) !== JSON.stringify(words)); });
+    }
+    weakened('the token in another variable', (m) => { m.auth.secrets[0].env = 'CIRCLECI_CLI_TOKEN'; });
+  }
+  // AUDIT.md keeps pill's own process out: each kind of wording fails,
+  // upstream's look-alikes pass, and an exemption is exact and kept honest.
+  const jargon = (audit, folder = 'x', allowed = {}) => auditJargonProblems(folder, audit, allowed);
+  for (const sample of [
+    'Checked in Step 3.', 'see step 1 above', 'Review 2 found it', 'Wave A2 pinned it', 'Wave UUX-3 again', 'Shard B of the catalog',
+    'built on Home Sandbox', 'ran on boat.dev', 'the workhorse re-pinned', 'per the Hive ruling', 'thread thr_01ABCDEFGHJKMNPQRSTVWXYZ00',
+    'item itm_01ZZZZZZZZZZZZZZZZZZZZZZZZ', 'ask_0100000000000000000000000', 'receipt job_01TESTTESTTESTTESTTESTTEST', 'sandbox bx_7f3k2',
+    'see waves/active', 'shipped on redpill', 'board #26442', '(#13344)', 'Abdullah approved', 'on ardud', 'the GMKtec box',
+    'see `architecture/integrations` §1', 'as the brief says', 'The brief asked', 'per the task brief', 'the implementer chose', 'Ruling 4 held',
+    'rulings 2 and 3', 'the item covers it', 'an item ask', 'the locked copy', 'Tier B', 'Bridge 2', 'the catalog spec', 'open point 3',
+    'the spec says', "The spec's table", 'spec 2 of 3',
+    // a line wrap or a no-break space between the words
+    'Checked in Step\n3.', 'Checked in Step\u00a03.', 'Review\t1 found it', 'built on Home\nSandbox', 'as the\u00a0brief says', 'open\npoint 3',
+    'the locked\ncopy', 'an item\u00a0ask', 'Tier\n1', 'Bridge\u00a02', 'the\nspec says',
+    // sibling tokens, plurals and case variants
+    'see waves/merges', 'posted in waves/reviews', 'see ops/deploys', 'per engineering/ui-quality-gate', 'see marketing/films',
+    'Tier 0', 'Tier 2', 'Lane A', 'Lane C', 'the Merge Train', 'merge train', 'the Gemini-Led Gate', 'Step 0 inventory',
+    'Steps 2 and 3', 'Reviews 1 and 2', 'the implementers', 'Implementer notes', 'lowercase wave A2', 'Waves B and C', 'shards 3',
+    'The Brief', 'THE BRIEF', 'Open Point 3', 'open points 2', 'The Spec says', 'specs 2 and 3', 'two workhorses', 'The Item covers it',
+    // a record id cut short
+    'thread thr_01M9X', 'itm_01MA5…', 'job_01...',
+  ]) ok(jargon(`# X\n\n${sample}\n`).length > 0, `AUDIT.md internal wording fails: ${JSON.stringify(sample)}`);
+  for (const sample of [
+    'Hosted tier, OAuth signed, pinned 1.2.3.', 'upstream issues #132 and #145', 'fixed in Comfy-Org/comfy-cli#1313', 'see https://example.com/page#12345',
+    'the hive keeps', 'a step-by-step guide', 'the items list', 'docs.example.com/architecture/overview', 'specification 2.0',
+    '&#8212; a dash', 'this review was manual', 'a wave of releases', 'sharded tables',
+    'step 10 of the guide', 'a free tier is enough', 'the fast lane and the slow one', 'merge trains of thought', 'the item_01 column',
+    'foo_012 and api_01', 'see devops/runbook', 'the specification',
+  ]) ok(jargon(`# X\n\n${sample}\n`).length === 0, `AUDIT.md upstream wording passes: ${sample} (${jargon(`# X\n\n${sample}\n`).join('; ')})`);
+  ok(jargon('one\ntwo\nran on boat.dev\n').some((x) => x.startsWith('AUDIT.md line 3 ')), 'AUDIT.md jargon names its line');
+  ok(jargon(null).length === 0 && jargon(undefined).length === 0, 'a missing AUDIT.md is reported elsewhere, not here');
+  const menu = 'Press the button, not the item in the flight menu.';
+  const menuAllowed = { flighty: ['not the item in the flight menu'] };
+  ok(jargon(menu, 'flighty', menuAllowed).length === 0, 'an allowed upstream phrase passes');
+  ok(jargon(menu, 'notion', menuAllowed).length > 0, 'an allowed phrase is allowed in its own folder only');
+  ok(jargon(`${menu}\nThe item was reviewed.\n`, 'flighty', menuAllowed).some((x) => x.startsWith('AUDIT.md line 2 ')), 'an allowed phrase exempts itself, not the same words elsewhere');
+  ok(jargon(`${menu}\nBuilt on boat.dev.\n`, 'flighty', menuAllowed).length === 1, 'an allowed phrase exempts nothing else in the file');
+  ok(jargon('Nothing here.', 'flighty', menuAllowed).some((x) => x.includes('no longer says')), 'a stale allowed phrase fails');
+  ok(jargon('A plain menu.', 'flighty', { flighty: ['A plain menu'] }).some((x) => x.includes('needs no exemption')), 'an allowed phrase with nothing to exempt fails');
+  // An exemption is judged where the phrase stands, not on its words alone.
+  ok(jargon('To bathe item by item.', 'x', { x: ['the item'] }).some((x) => x.includes('needs no exemption')), 'an allowed phrase that holds a match only out of context fails');
+  ok(jargon('Not the item in Step 3.', 'x', { x: ['Not the item in Step'] }).some((x) => x.includes('"Step 3"')), 'an allowed phrase does not hide a match that runs past it');
+  ok(jargon('Step the spec 3.', 'x', { x: ['the spec'] }).length === 0, 'masking an allowed phrase does not make a match of its own');
+  ok(jargon(`${menu}\nPress the item in the flight menu.\n`, 'flighty', { flighty: ['not the item in the flight menu', 'the item in the flight menu'] }).some((x) => x.includes('inside')), 'an allowed phrase nested in another fails');
+  ok(jargon('Checked in Step 3.', 'constructor').length === 1 && jargon('Checked in Step 3.', 'toString', AUDIT_JARGON_ALLOWED).length === 1, 'a folder named like an Object property has no exemptions');
+  for (const [folder, phrases] of Object.entries(AUDIT_JARGON_ALLOWED)) {
+    const audit = readFileSync(join(ROOT, folder, 'AUDIT.md'), 'utf8');
+    ok(auditJargonProblems(folder, audit).length === 0, `${folder}/AUDIT.md passes with its allowed phrases (${auditJargonProblems(folder, audit).join('; ')})`);
+    ok(auditJargonProblems(folder, audit, {}).length >= phrases.length, `${folder}/AUDIT.md fails without its allowed phrases`);
+  }
+  // The eleven pill-legal built-ins pass their policy as shipped, and each
+  // weakening is refused, on every one of them.
+  for (const [folder, spec] of Object.entries(LEGAL)) {
+    const shipped = JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+    const legalErrors = (mutate) => {
+      const m = structuredClone(shipped);
+      mutate(m);
+      const errs = [];
+      POLICIES[`dev.pill.${folder}`](m, (why) => errs.push(why));
+      return errs;
+    };
+    ok(legalErrors(() => {}).length === 0, `${folder}'s shipped manifest passes its policy (${legalErrors(() => {}).join('; ')})`);
+    const other = spec.group === 'gleif' ? 'wbl' : 'gleif';
+    for (const [what, mutate, words] of [
+      ['another command group', (m) => { m.runtime.args = [other]; }, 'runtime.args'],
+      ['no command group', (m) => { delete m.runtime.args; }, 'runtime.args'],
+      ['a group and a flag', (m) => { m.runtime.args = [spec.group, '--help']; }, 'runtime.args'],
+      ['a Standard level', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; }, 'capability_tiers'],
+      ['an extra Read-only command', (m) => { m.runtime.tier_subcommands.read_only.push(['help']); }, "Read-only level"],
+      ['no Read-only allowlist', (m) => { delete m.runtime.tier_subcommands; }, "Read-only level"],
+      ['a Standard allowlist', (m) => { m.runtime.tier_subcommands.standard = [['anything']]; }, "Read-only level"],
+      ['an extra host', (m) => { m.permissions.network.push('example.com'); }, 'permissions exactly'],
+      ['a missing host', (m) => { m.permissions.network.pop(); }, 'permissions exactly'],
+      ['another sum', (m) => { m.install.sha256.linux_x86_64 = '0'.repeat(63) + '1'; }, 'v0.1.0 release exactly'],
+      ['another version', (m) => { m.install.version = '0.1.1'; }, 'v0.1.0 release exactly'],
+      ['another asset path', (m) => { m.install.asset_pattern = 'pill-legal'; }, 'v0.1.0 release exactly'],
+      ['no Windows asset path', (m) => { delete m.install.asset_patterns; }, 'v0.1.0 release exactly'],
+      ['self-updating', (m) => { m.install.no_auto_update = false; }, 'v0.1.0 release exactly'],
+      ['another program', (m) => { m.runtime.command = 'pill-legal-dev'; }, 'runs pill-legal'],
+      ['another repository', (m) => { m.upstream_repo = 'https://github.com/fork/pill-legal-cli'; }, 'MIT program'],
+      ['a variable', (m) => { m.runtime.env_overrides = { HTTPS_PROXY: '' }; }, 'env_overrides'],
+      ['opted in from elsewhere', (m) => { m.runtime.proxy_allowed = true; }, 'proxy_allowed'],
+      ['a sign-in', (m) => { m.auth = { flow: 'api_key_guided', secrets: [{ name: 'key', env: 'KEY' }] }; }, 'auth.flow none'],
+      ['shared profile folders', (m) => { m.profiles.isolation = 'config_dir_flag'; }, 'profiles exactly'],
+      ['several profiles', (m) => { m.profiles.multi_profile = true; }, 'profiles exactly'],
+      ['a files permission', (m) => { m.permissions.files = ['read']; }, 'permissions exactly'],
+      ['an OS permission', (m) => { m.permissions.os_permissions = ['contacts']; }, 'permissions exactly'],
+      ['an exec helper', (m) => { m.runtime.exec_helpers = ['git']; }, 'runtime holds only'],
+      ['a pinned level flag', (m) => { m.runtime.tier_runtime = { read_only: { args: ['--x=y'] } }; }, 'runtime holds only'],
+      ['an example of another group', (m) => { m.agent_hints.quick_examples.push(`pill-legal ${other} lookup x`); }, 'quick example'],
+      ['an example of no allowed command', (m) => { m.agent_hints.quick_examples.push(`pill-legal ${spec.group} help`); }, 'quick example'],
+      ['no CourtListener boundary', (m) => { m.agent_hints.recommend_when = 'Use for law.'; }, 'CourtListener'],
+    ]) {
+      const errs = legalErrors(mutate);
+      ok(errs.some((why) => why.includes(words)), `${folder}: ${what} is refused (${JSON.stringify(errs)})`);
+    }
+  }
+  // Contract adapters (F3): the schema and checkAdapters take a sound
+  // adapter, and each refuses what the Rust validator refuses.
+  {
+    const adapterSchema = JSON.parse(readFileSync(opts.schema, 'utf8'));
+    const template = JSON.parse(readFileSync(join(PILL, 'plugins/template-integration/pill-plugin.json'), 'utf8'));
+    const cliBase = structuredClone(template);
+    cliBase.provides = ['work.items@1'];
+    cliBase.adapters = {
+      'work.items@1': {
+        version: '1.0.0',
+        mode: 'read_write',
+        refresh: { poll: 'deploys.failed' },
+        ops: {
+          list: {
+            kind: 'cli',
+            argv: ['deploys', 'list', { arg: '/limit', as: 'int', prefix: '--limit=' }, '--json'],
+            result: { items: '/pages/*/items/*', next: '/next', id: '/id', rev: '/updated_at', fields: { title: '/name', state: { pointer: '/status', value_map: { failed: 'blocked', ok: 'done' }, default: 'open' } } },
+          },
+          set_state: {
+            kind: 'cli',
+            argv: ['deploys', 'set', { arg: '/id', as: 'id' }, { arg: '/state', as: 'enum', prefix: '--state=', map: { done: 'finished', in_progress: 'running' } }, { arg: '/expected_rev', as: 'cursor', prefix: 'rev=' }],
+            result: { id: '/id', rev: '/updated_at', fields: { state: '/state' } },
+            requires_ask: true,
+            effect_override: 'external',
+          },
+        },
+      },
+    };
+    const mcpBase = structuredClone(cliBase);
+    mcpBase.runtime.mode = 'stdio_mcp';
+    const pin = `sha256:${'a'.repeat(64)}`;
+    mcpBase.adapters['work.items@1'] = {
+      version: '2.10.0',
+      mode: 'read_write',
+      refresh: { poll: 'deploys.failed' },
+      ops: {
+        list: { kind: 'mcp', server: 'default', tool: 'list_items', tool_schema_sha256: pin, args: { limit: { arg: '/limit', as: 'int' }, scope: 'mine', deep: true, page: 1, after: null }, result: { items: '', id: '/id', fields: { title: '/title', state: { pointer: '/state' } } } },
+        set_state: { kind: 'mcp', server: 'default', tool: 'issues.update', tool_schema_sha256: pin, args: { id: { arg: '/id', as: 'id' }, state: { arg: '/state', as: 'enum', map: { done: 'closed' } } }, result: {} },
+      },
+    };
+    const adapterErrors = (base, mutate = () => {}) => {
+      const m = structuredClone(base);
+      mutate(m);
+      const errs = [];
+      // The whole manifest against the schema where it is the CLI template;
+      // otherwise each adapter against its own definition.
+      if (m.runtime.mode === 'cli') for (const e of validate(adapterSchema, adapterSchema, m)) errs.push(`schema ${e}`);
+      else for (const [name, a] of Object.entries(m.adapters ?? {})) for (const e of validate(adapterSchema, adapterSchema.$defs.contract_adapter, a, `$.adapters.${name}`)) errs.push(`schema ${e}`);
+      checkAdapters(m, (why) => errs.push(why));
+      return errs;
+    };
+    ok(adapterErrors(cliBase).length === 0, `a sound CLI adapter passes (${adapterErrors(cliBase).join('; ')})`);
+    ok(adapterErrors(mcpBase).length === 0, `a sound MCP adapter passes (${adapterErrors(mcpBase).join('; ')})`);
+    const work = (m) => m.adapters['work.items@1'];
+    for (const [what, mutate, words] of [
+      ['a sound read_only adapter', (m) => { work(m).mode = 'read_only'; delete work(m).ops.set_state; }],
+      ['a read_only list allowlisted with its inputs', (m) => { m.runtime.tier_subcommands = { read_only: [['deploys', 'list']], standard: [['deploys']] }; }],
+      ['a nullable field defaulted to null', (m) => {
+        m.provides = ['crm.pipeline@1'];
+        m.adapters = { 'crm.pipeline@1': { version: '0.1.0', mode: 'read_only', ops: { list: { kind: 'cli', argv: ['deals'], result: { items: '', id: '/id', fields: { title: '/t', stage_id: '/s', amount_minor: { pointer: '/a', default: null }, currency: { default: 'EUR' } } } } } } };
+      }],
+      ['no adapter at all', (m) => { delete m.provides; delete m.adapters; }],
+      ['a CLI write that says its lost compare-and-set', (m) => { work(m).ops.set_state.conflict = { exit_codes: [4], text_contains: ['Precondition Failed'], json_pointer: '/error/code', json_values: ['412'] }; }],
+      ['a lone-`-` prefixed map value', (m) => { work(m).ops.set_state.argv[3].map.done = '-closed'; }],
+      // Review M6: limits count characters, never bytes: non-ASCII text at
+      // each limit passes the schema and checkAdapters alike.
+      ['a literal of 4096 non-ASCII characters', (m) => { work(m).ops.list.argv.push('é'.repeat(4096)); }],
+      ['a map value of 128 non-ASCII characters', (m) => { work(m).ops.set_state.argv[3].map.done = 'é'.repeat(128); }],
+      ['a value_map key of 128 non-ASCII characters', (m) => { work(m).ops.list.result.fields.state.value_map['é'.repeat(128)] = 'done'; }],
+      ['a non-ASCII pointer of 256 characters', (m) => { work(m).ops.list.result.rev = `/${'é'.repeat(255)}`; }],
+    ]) ok(adapterErrors(cliBase, mutate).length === 0, `adapters: ${what} passes (${adapterErrors(cliBase, mutate).join('; ')})`);
+    for (const [what, base, mutate, words] of [
+      ['provides without its adapter', cliBase, (m) => { delete m.adapters; }, 'but adapters has no `work.items@1`'],
+      ['an orphan adapter', cliBase, (m) => { m.provides = []; }, 'but provides does not name it'],
+      ['provides twice', cliBase, (m) => { m.provides.push('work.items@1'); }, 'provides lists an entry twice'],
+      ['an unknown major', cliBase, (m) => { m.provides = ['work.items@2']; m.adapters = { 'work.items@2': work(m) }; }, 'is no contract this hub serves'],
+      ['read_write on a contract with no write', cliBase, (m) => {
+        m.provides = ['accounting.ledger@1'];
+        m.adapters = { 'accounting.ledger@1': { version: '1.0.0', mode: 'read_write', ops: { list: { kind: 'cli', argv: ['entries'], result: { items: '', id: '/id', fields: { posted_on: '/d', account_ref: '/a', amount_minor: '/m', currency: { default: 'EUR' } } } } } } };
+      }, 'mode is read_only: accounting.ledger@1 has no write'],
+      ['no list', cliBase, (m) => { delete work(m).ops.list; }, 'ops has `list`'],
+      ['a read_write adapter without its write', cliBase, (m) => { delete work(m).ops.set_state; }, 'a read_write adapter writes'],
+      ['a write on a read_only adapter', cliBase, (m) => { work(m).mode = 'read_only'; }, 'a read_only adapter has no write'],
+      ['an unknown op', cliBase, (m) => { work(m).ops.archive = structuredClone(work(m).ops.list); }, 'ops.archive is no op of work.items@1'],
+      ['another contract\'s op', cliBase, (m) => { work(m).ops.triage = structuredClone(work(m).ops.set_state); }, 'ops.triage is no op of work.items@1'],
+      ['a `transform` in an adapter', cliBase, (m) => { work(m).transform = 'jq .'; }, 'transform'],
+      ['a `transform` in an op', cliBase, (m) => { work(m).ops.list.transform = 'jq .'; }, 'transform'],
+      ['an unknown mode', cliBase, (m) => { work(m).mode = 'write_only'; }, 'write_only'],
+      ['effect_override on list', cliBase, (m) => { work(m).ops.list.effect_override = 'costly'; }, '`list` only reads'],
+      ['requires_ask on list', cliBase, (m) => { work(m).ops.list.requires_ask = true; }, '`list` only reads'],
+      ['an unknown effect', cliBase, (m) => { work(m).ops.set_state.effect_override = 'loud'; }, 'loud'],
+      ['refresh on a remote MCP server', mcpBase, (m) => { m.runtime.mode = 'remote_mcp'; }, 'a remote MCP server has no trigger to refresh by'],
+      ['refresh naming a missing trigger', cliBase, (m) => { work(m).refresh.poll = 'deploys.gone'; }, '`deploys.gone` is no trigger of this integration'],
+      ['refresh naming a trigger of the other kind', cliBase, (m) => { work(m).refresh = { stream: 'deploys.failed' }; }, '`deploys.failed` is a poll trigger'],
+      ['refresh naming nothing', cliBase, (m) => { work(m).refresh = {}; }, 'names a `stream`, a `poll` or both'],
+      ['a two-part version', cliBase, (m) => { work(m).version = '1.0'; }, '`MAJOR.MINOR.PATCH`'],
+      ['a leading-zero version', cliBase, (m) => { work(m).version = '01.0.0'; }, '`MAJOR.MINOR.PATCH`'],
+      ['a cli op on an MCP runtime', mcpBase, (m) => { work(m).ops.list = structuredClone(work(cliBase).ops.list); }, 'is `cli`, but the runtime is no program run once per call'],
+      ['an mcp op on a CLI runtime', cliBase, (m) => { work(m).ops.list = structuredClone(work(mcpBase).ops.list); }, 'is `mcp`, but the runtime is no MCP server'],
+      ['an empty argv', cliBase, (m) => { work(m).ops.list.argv = []; }, 'argv is 1 to 48 words'],
+      ['an argv of 49 words', cliBase, (m) => { work(m).ops.list.argv = ['deploys', ...Array(48).fill('--json')]; }, 'argv is 1 to 48 words'],
+      ['an argv led by an input', cliBase, (m) => { work(m).ops.list.argv.unshift({ arg: '/limit', as: 'int' }); }, 'argv starts with a fixed word'],
+      ['an empty literal', cliBase, (m) => { work(m).ops.list.argv.push(''); }, 'is 1 to 4096 characters, no control character'],
+      ['a literal with a newline', cliBase, (m) => { work(m).ops.list.argv.push('a\nb'); }, 'is 1 to 4096 characters, no control character'],
+      ['a literal of 4097 characters', cliBase, (m) => { work(m).ops.list.argv.push('é'.repeat(4097)); }, 'is 1 to 4096 characters, no control character'],
+      ['an MCP literal of 4097 characters', mcpBase, (m) => { work(m).ops.list.args.scope = 'é'.repeat(4097); }, 'is at most 4096 characters, no control character'],
+      ['`/limit` on a write', cliBase, (m) => { work(m).ops.set_state.argv.push({ arg: '/limit', as: 'int' }); }, 'is no input of `set_state`'],
+      ['`/id` on list', cliBase, (m) => { work(m).ops.list.argv.push({ arg: '/id', as: 'id' }); }, 'is no input of `list`'],
+      ['`/limit` as text', cliBase, (m) => { work(m).ops.list.argv[2].as = 'text'; }, 'does not fit `/limit`'],
+      ['`/id` as cursor', cliBase, (m) => { work(m).ops.set_state.argv[2].as = 'cursor'; }, 'does not fit `/id`'],
+      ['an enum param as text', cliBase, (m) => { delete work(m).ops.set_state.argv[3].map; work(m).ops.set_state.argv[3].as = 'text'; }, 'does not fit `/state`'],
+      ['json in a CLI word', cliBase, (m) => {
+        m.provides = ['storage.kv@1'];
+        m.adapters = { 'storage.kv@1': { version: '1.0.0', mode: 'read_write', ops: { list: { kind: 'cli', argv: ['kv'], result: { items: '', id: '/id', fields: { key: '/k', value: '/v' } } }, put: { kind: 'cli', argv: ['kv', 'put', { arg: '/id', as: 'id' }, { arg: '/key', as: 'text' }, { arg: '/value', as: 'json' }], result: {} } } } };
+      }, 'a CLI word never takes `json`'],
+      ['a flag prefix not ending in `=`', cliBase, (m) => { work(m).ops.list.argv[2].prefix = '--limit'; }, 'a flag\'s (`--state=`) ends in `=`'],
+      ['a prefix on an MCP argument', mcpBase, (m) => { work(m).ops.list.args.limit.prefix = 'n='; }, 'prefix is for a CLI word alone'],
+      ['a map on a non-enum input', cliBase, (m) => { work(m).ops.list.argv[2].map = { open: 'x' }; }, 'map is for an `enum` input alone'],
+      ['a map naming no contract word', cliBase, (m) => { work(m).ops.set_state.argv[3].map.closed = 'x'; }, 'map names `closed`, no word of `/state`'],
+      ['a `-`-led map value without a prefix', cliBase, (m) => { delete work(m).ops.set_state.argv[3].prefix; work(m).ops.set_state.argv[3].map.done = '-closed'; }, 'never a flag'],
+      ['a map value of 129 characters', cliBase, (m) => { work(m).ops.set_state.argv[3].map.done = 'é'.repeat(129); }, 'is 1 to 128 characters'],
+      ['a value_map key of 129 characters', cliBase, (m) => { work(m).ops.list.result.fields.state.value_map['é'.repeat(129)] = 'done'; }, 'has a key of 1 to 128 characters'],
+      ['a write not passing its param', cliBase, (m) => { work(m).ops.set_state.argv.splice(3, 1); }, 'never passes `/state`'],
+      ['a write not passing `/id`', mcpBase, (m) => { delete work(m).ops.set_state.args.id; }, 'never passes `/id`'],
+      ['a list not allowed at read_only', cliBase, (m) => { m.runtime.tier_subcommands = { read_only: [['deploys', 'status']] }; }, 'argv is not allowed at read_only'],
+      ['a write not allowed at standard', cliBase, (m) => { m.runtime.tier_subcommands = { standard: [['deploys', 'list']] }; }, 'argv is not allowed at standard'],
+      ['a write with no standard level offered', cliBase, (m) => { m.runtime.capability_tiers = ['read_only']; }, 'the runtime offers no standard level for it'],
+      ['a blocked subcommand', cliBase, (m) => { m.runtime.blocked_subcommands.push(['deploys', 'set']); }, 'argv runs a blocked subcommand'],
+      ['a blocked subcommand behind a flag', cliBase, (m) => { work(m).ops.list.argv = ['deploys', '--json', 'listen']; m.runtime.blocked_subcommands.push(['deploys', 'listen']); }, 'argv runs a blocked subcommand'],
+      ['an unknown MCP server', mcpBase, (m) => { work(m).ops.list.server = 'other'; }, '`other` is `default` or one of `runtime.remote_mcp_servers`'],
+      ['a bad tool name', mcpBase, (m) => { work(m).ops.list.tool = 'list items'; }, 'is 1 to 64 of `A-Za-z0-9_.-`'],
+      ['no tool_schema_sha256', mcpBase, (m) => { delete work(m).ops.list.tool_schema_sha256; }, 'pins the tool\'s input schema'],
+      ['an uppercase tool_schema_sha256', mcpBase, (m) => { work(m).ops.list.tool_schema_sha256 = `sha256:${'A'.repeat(64)}`; }, 'is `sha256:` and 64 lowercase hex'],
+      ['a bad MCP argument name', mcpBase, (m) => { work(m).ops.list.args['1st'] = 'x'; }, 'args.1st is no argument name'],
+      ['an object MCP literal', mcpBase, (m) => { work(m).ops.list.args.filter = { q: 'x' }; }, 'is a scalar or one input'],
+      ['a list without items', cliBase, (m) => { delete work(m).ops.list.result.items; }, 'items names where `list`\'s rows are'],
+      ['a list without id', cliBase, (m) => { delete work(m).ops.list.result.id; }, 'id names each row\'s id'],
+      ['a write with items', cliBase, (m) => { work(m).ops.set_state.result.items = ''; }, 'a write gives one row, never `items` or `next`'],
+      ['a write with next', cliBase, (m) => { work(m).ops.set_state.result.next = '/next'; }, 'a write gives one row, never `items` or `next`'],
+      ['a list missing a required field', cliBase, (m) => { delete work(m).ops.list.result.fields.state; }, 'requires it of every row'],
+      ['a field the contract lacks', cliBase, (m) => { work(m).ops.list.result.fields.owner = '/owner'; }, 'fields.owner is no field of work.items@1'],
+      ['`*` in a non-items pointer', cliBase, (m) => { work(m).ops.list.result.id = '/items/*/id'; }, 'is no JSON pointer an adapter may name'],
+      ['`*` in a field pointer', cliBase, (m) => { work(m).ops.list.result.fields.title = '/*'; }, 'is no JSON pointer an adapter may name'],
+      ['a pointer with a bad escape', cliBase, (m) => { work(m).ops.list.result.rev = '/a~2b'; }, 'is no JSON pointer an adapter may name'],
+      ['a pointer not `/`-led', cliBase, (m) => { work(m).ops.list.result.rev = 'updated_at'; }, 'is no JSON pointer an adapter may name'],
+      ['a pointer over 256 characters', cliBase, (m) => { work(m).ops.list.result.rev = `/${'a'.repeat(256)}`; }, 'is no JSON pointer an adapter may name'],
+      ['a non-ASCII pointer over 256 characters', cliBase, (m) => { work(m).ops.list.result.rev = `/${'é'.repeat(256)}`; }, 'is no JSON pointer an adapter may name'],
+      ['a mapped field with neither pointer nor default', cliBase, (m) => { work(m).ops.list.result.fields.state = { value_map: { ok: 'done' } }; }, 'names a `pointer`, a `default` or both'],
+      ['a value_map to no contract word', cliBase, (m) => { work(m).ops.list.result.fields.state.value_map.ok = 'finished'; }, 'value_map[ok] is one of'],
+      ['a default of the wrong kind', cliBase, (m) => { work(m).ops.list.result.fields.state.default = 'later'; }, 'default is one of'],
+      ['a null default for a required field', cliBase, (m) => { work(m).ops.list.result.fields.title = { pointer: '/name', default: null }; }, 'default is not text'],
+      ['a text default with a control character', cliBase, (m) => { work(m).ops.list.result.fields.title = { pointer: '/name', default: 'a\u0007b' }; }, 'is 1 to 512 characters, no control character'],
+      ['a conflict on list', cliBase, (m) => { work(m).ops.list.conflict = { exit_codes: [1] }; }, '`list` only reads, and has no compare-and-set to lose'],
+      ['a conflict on a write not passing `/expected_rev`', cliBase, (m) => { work(m).ops.set_state.argv.pop(); work(m).ops.set_state.conflict = { exit_codes: [1] }; }, 'only where it passes `/expected_rev`'],
+      ['a conflict naming no matcher', cliBase, (m) => { work(m).ops.set_state.conflict = {}; }, 'names at least one of'],
+      ['a conflict on exit code 0', cliBase, (m) => { work(m).ops.set_state.conflict = { exit_codes: [0] }; }, 'non-zero exit codes'],
+      ['a conflict naming an exit code twice', cliBase, (m) => { work(m).ops.set_state.conflict = { exit_codes: [4, 4] }; }, 'non-zero exit codes, none twice'],
+      ['a conflict with nine exit codes', cliBase, (m) => { work(m).ops.set_state.conflict = { exit_codes: [1, 2, 3, 4, 5, 6, 7, 8, 9] }; }, 'non-zero exit codes'],
+      ['an MCP error code on a CLI write', cliBase, (m) => { work(m).ops.set_state.conflict = { error_codes: [-32000] }; }, 'error_codes are an MCP op\'s alone'],
+      ['an exit code on an MCP write', mcpBase, (m) => { work(m).ops.set_state.args.rev = { arg: '/expected_rev', as: 'cursor' }; work(m).ops.set_state.conflict = { exit_codes: [1] }; }, 'exit_codes are a CLI op\'s alone'],
+      ['an empty conflict word', cliBase, (m) => { work(m).ops.set_state.conflict = { text_contains: [''] }; }, 'text_contains is at most 8 words'],
+      ['a conflict word of 129 characters', cliBase, (m) => { work(m).ops.set_state.conflict = { text_contains: ['é'.repeat(129)] }; }, 'text_contains is at most 8 words'],
+      ['a conflict pointer without values', cliBase, (m) => { work(m).ops.set_state.conflict = { json_pointer: '/error' }; }, 'json_pointer and json_values go together'],
+      ['conflict values without a pointer', cliBase, (m) => { work(m).ops.set_state.conflict = { json_values: ['STALE'] }; }, 'json_pointer and json_values go together'],
+      ['a wildcard conflict pointer', cliBase, (m) => { work(m).ops.set_state.conflict = { json_pointer: '/errors/*/type', json_values: ['STALE'] }; }, 'is no JSON pointer an adapter may name'],
+      ['an unknown conflict matcher', cliBase, (m) => { work(m).ops.set_state.conflict = { regex: '.*' }; }, 'regex'],
+    ]) {
+      const errs = adapterErrors(base, mutate);
+      ok(errs.some((why) => why.includes(words)), `adapters: ${what} is refused with ${JSON.stringify(words)} (${JSON.stringify(errs)})`);
+    }
+    // Each field kind, as view_contracts::FieldKind::check reads it.
+    for (const [kind, good, bad] of [
+      [{ type: 'int_string' }, ['0', '-1250', '123456789012345678'], ['-0', '007', '12.5', '', '1234567890123456789', 5]],
+      [{ type: 'date' }, ['2026-12-01'], ['2026-13-01', '2026-12-32', '2026-1-01', '20261201']],
+      [{ type: 'utc_time' }, ['2026-12-19T10:00:00Z'], ['2026-12-19T10:00:00+01:00', '2026-12-19T24:00:00Z', '2026-12-19 10:00:00Z']],
+      [{ type: 'currency' }, ['EUR'], ['eur', 'EURO']],
+      [{ type: 'mime' }, ['image/png', 'application/vnd.api+json'], ['image', 'Image/png', 'a/b/c']],
+      [{ type: 'opaque_ref' }, ['acct:1', 'a/b-c.d'], ['a b', '', 'x'.repeat(257)]],
+      [{ type: 'cells' }, [{ a: 1, b: 'x', c: null, d: true }], [{ A: 1 }, { a: [1] }, 'x']],
+      [{ type: 'bool' }, [true, false], ['true', 1]],
+      [{ type: 'json' }, [{ any: [1] }, 'x'], ['x'.repeat(64 * 1024)]],
+      [{ type: 'text', most: 3 }, ['abc', 'éé'], ['', 'abcd', 'a\tb']],
+    ]) {
+      for (const v of good) ok(fieldKindProblem(kind, v) === null, `field kind ${kind.type} takes ${JSON.stringify(v).slice(0, 40)}`);
+      for (const v of bad) ok(fieldKindProblem(kind, v) !== null, `field kind ${kind.type} refuses ${JSON.stringify(v).slice(0, 40)}`);
+    }
+    for (const [p, wild, want] of [['', false, true], ['/', false, true], ['/a~0b~1c', false, true], ['/**', false, true], ['/a*', false, true], ['/*', false, false], ['/*', true, true], ['/a~', false, false], ['a', true, false], ['/a\u0000', true, false]]) ok(adapterPointerOk(p, wild) === want, `adapterPointerOk(${JSON.stringify(p)}, ${wild}) is ${want}`);
+    // The schema reads pointers as adapterPointerOk does.
+    for (const [p, def] of [['/*', 'adapter_pointer'], ['/a~2', 'adapter_pointer'], ['x', 'adapter_items_pointer'], ['/a~', 'adapter_items_pointer']]) ok(validate(adapterSchema, adapterSchema.$defs[def], p).length > 0, `schema ${def} refuses ${JSON.stringify(p)}`);
+    for (const [p, def] of [['', 'adapter_pointer'], ['/**/a*', 'adapter_pointer'], ['/x/*/y/*', 'adapter_items_pointer']]) ok(validate(adapterSchema, adapterSchema.$defs[def], p).length === 0, `schema ${def} takes ${JSON.stringify(p)}`);
+    for (const [prefix, want] of [['id=', true], ['--state=', true], ['-=', true], ['-', false], ['--state', false], ['', false], ['a'.repeat(33), false], ['a b', false]]) ok((validate(adapterSchema, adapterSchema.$defs.arg_ref.properties.prefix, prefix).length === 0) === want, `schema prefix ${JSON.stringify(prefix)} is ${want ? 'taken' : 'refused'}`);
+    for (const [v, want] of [['1.0.0', true], ['0.0.0', true], ['10.20.30', true], ['1.0', false], ['01.0.0', false], ['1.0.0-rc.1', false], ['1234567890.0.0', false]]) {
+      ok(isSemver(v) === want, `isSemver(${v}) is ${want}`);
+      ok((validate(adapterSchema, adapterSchema.$defs.contract_adapter.properties.version, v).length === 0) === want, `schema version ${v} is ${want ? 'taken' : 'refused'}`);
+    }
+  }
+  // One install block across the eleven, so they share the node's program.
+  {
+    const legal = Object.keys(LEGAL).map((folder) => [folder, JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'))]);
+    ok(sharedProgramProblems(legal).length === 0, 'the pill-legal built-ins pin one install');
+    legal[3][1].install.version = '0.1.1';
+    ok(sharedProgramProblems(legal).length === legal.length, 'a drifted pill-legal install is caught on every folder');
+  }
+  if (failures.length) {
+    console.error(`self-test: ${failures.length} failed\n- ${failures.join('\n- ')}`);
+    process.exit(5);
+  }
+  console.log('self-test: all checks passed');
+  process.exit(0);
+}
+
+// ----------------------------------------------------------------- main
+
+if (opts.selfTest) await selfTest();
+if (opts.printContracts) {
+  console.log(JSON.stringify(STARTER_CONTRACTS));
+  process.exit(0);
+}
+
+const schema = JSON.parse(readFileSync(opts.schema, 'utf8'));
+if (!existsSync(opts.root)) {
+  console.error(`audit-integrations: ${opts.root} does not exist`);
+  process.exit(1);
+}
+const folders = readdirSync(opts.root, { withFileTypes: true })
+  .filter((d) => d.isDirectory() && (!opts.only || opts.only.has(d.name)))
+  .map((d) => d.name)
+  .sort();
+for (const folder of opts.overrides.keys()) if (!folders.includes(folder)) usage(`--version-override names ${folder}, which is not an integration here`);
+
+const entries = [];
+const ids = new Map();
+const shownNames = new Map();
+for (const folder of folders) {
+  const dir = join(opts.root, folder);
+  const file = join(dir, 'pill-plugin.json');
+  const entry = { folder, manifest: {}, errors: [], warnings: [] };
+  entries.push(entry);
+  if (!existsSync(file)) {
+    entry.errors.push('pill-plugin.json is missing');
+    continue;
+  }
+  try {
+    entry.manifest = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    entry.errors.push(`pill-plugin.json is not JSON: ${e.message}`);
+    continue;
+  }
+  const { errors, warnings } = checkPackage(dir, folder, entry.manifest, schema, opts.requireIcons);
+  entry.errors.push(...errors);
+  entry.warnings.push(...warnings);
+  if (ids.has(entry.manifest.id)) entry.errors.push(`id ${entry.manifest.id} is also ${ids.get(entry.manifest.id)}'s`);
+  ids.set(entry.manifest.id, folder);
+  if (DROPPED.has(folder)) entry.errors.push(`${folder} was taken out of the catalog and is not a built-in`);
+  // What a member reads is one name per entry across the catalog.
+  const shown = (entry.manifest.display_name ?? entry.manifest.name ?? '').toLowerCase();
+  if (shown && shownNames.has(shown)) entry.errors.push(`its name ${JSON.stringify(entry.manifest.display_name ?? entry.manifest.name)} is also ${shownNames.get(shown)}'s`);
+  shownNames.set(shown, folder);
+}
+
+// Built-ins that run the same installed program share it on a node: one
+// link per program name (`<data>/integrations/bin/<program>`), so their
+// install blocks must be identical, or connecting one swaps the version the
+// other runs (#21780 Review 1 P1-1). A conflict is reported on every
+// folder in the group, so `--only` either one catches it.
+function sharedProgramProblems(manifests) {
+  const out = [];
+  const byProgram = new Map();
+  for (const [folder, m] of manifests) {
+    if (!m?.install || m.install.strategy === 'remote_mcp') continue;
+    for (const program of new Set([m.binary_name, m.runtime?.command].filter((p) => typeof p === 'string' && p))) {
+      if (!byProgram.has(program)) byProgram.set(program, []);
+      byProgram.get(program).push([folder, m]);
+    }
+  }
+  for (const [program, list] of byProgram) {
+    if (list.every(([, m]) => deepEqual(m.install, list[0][1].install))) continue;
+    for (const [folder, m] of list) {
+      const others = list.filter(([f, o]) => f !== folder && !deepEqual(o.install, m.install)).map(([f]) => f);
+      out.push([folder, `runs ${program}, as ${others.join(', ')} ${others.length === 1 ? 'does' : 'do'}, with another install block: built-ins sharing a program pin the same install (one link per program on a node)`]);
+    }
+  }
+  return out;
+}
+
+// `instead` names an integration in the whole catalog (not only the
+// `--only` subset), and never this one.
+const catalogIds = catalogIdsOf(opts.root);
+for (const e of entries) {
+  const why = insteadProblem(e.manifest, catalogIds);
+  if (why) e.errors.push(why);
+}
+// Across the whole catalog, not only the `--only` subset.
+{
+  const all = new Map();
+  for (const folder of readdirSync(opts.root).sort()) {
+    const file = join(opts.root, folder, 'pill-plugin.json');
+    if (!existsSync(file)) continue;
+    try {
+      all.set(folder, JSON.parse(readFileSync(file, 'utf8')));
+    } catch {
+      // Reported above as not JSON, for an entry in this run.
+    }
+  }
+  for (const [folder, why] of sharedProgramProblems([...all])) {
+    const e = entries.find((x) => x.folder === folder);
+    if (e) e.errors.push(why);
+  }
+}
+
+if (!opts.offline) {
+  // Upstream and advisory lookups run for every integration, valid or not:
+  // one broken manifest never hides another's advisory.
+  await Promise.all(entries.map(async (e) => {
+    try {
+      const up = await latestUpstream(e.manifest);
+      if (up.error) e.upstreamError = up.error;
+      e.latest = up.latest ?? null;
+      e.source = up.source ?? null;
+      const pinned = e.manifest.install?.version;
+      e.update = typeof up.update === 'boolean' ? up.update : Boolean(pinned && e.latest && cmpVersion(e.latest, pinned) > 0);
+    } catch (err) {
+      e.upstreamError = err.message;
+    }
+  }));
+  await advisories(entries);
+  await gitTagChecks(entries);
+}
+
+const report = markdown(entries, opts.offline);
+for (const e of entries) {
+  const status = e.errors.length ? 'INVALID' : 'ok';
+  const a = e.advisory;
+  const adv = !a ? '' : a.errors.length ? ' ADVISORIES=UNKNOWN' : a.hits.length ? ` ADVISORIES=${a.hits.map((h) => h.id).join(',')}` : ` advisories=none(${a.sources.join('+')})`;
+  const cleared = a?.notAffected?.length ? ` not-affected=${a.notAffected.map((h) => h.id).join(',')}` : '';
+  const extra = opts.offline ? '' : ` pinned=${e.manifest.install?.version ?? '-'}${opts.overrides.has(e.folder) ? ` audited-as=${opts.overrides.get(e.folder)}` : ''} latest=${e.latest ?? '?'}${e.update ? ' UPDATE' : ''}${adv}${cleared}`;
+  console.log(`${status.padEnd(7)} ${e.folder}${extra}`);
+  for (const x of e.errors) console.log(`        - ${x}`);
+  for (const x of e.warnings) console.log(`        ~ warning: ${x}`);
+  for (const x of a?.errors ?? []) console.log(`        ! advisory lookup failed: ${x}`);
+}
+const s = summarize(entries);
+console.log(`\n${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
+
+if (opts.json) writeFileSync(opts.json, JSON.stringify(entries.map(({ manifest, ...rest }) => ({ id: manifest.id, version: manifest.install?.version ?? null, ...rest })), null, 2) + '\n');
+if (opts.markdown) writeFileSync(opts.markdown, report);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+if (opts.reportIssue && !opts.offline) console.log(`tracking issue: ${await reportIssue(report, s)}`);
+
+if (!entries.length) {
+  console.error('audit-integrations: no integrations found');
+  process.exit(1);
+}
+process.exit(exitCode(s, opts));

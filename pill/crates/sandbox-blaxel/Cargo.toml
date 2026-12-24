@@ -1,0 +1,34 @@
+[package]
+name = "pill-sandbox-blaxel"
+description = "Blaxel (blaxel.ai) as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over its Control Plane and each sandbox's Data Plane."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_blaxel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-blaxel"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking, the JSON
+# client and its TLS (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# `sync`: the sandbox's work arrives as a base64 gzipped tar.
+base64 = "0.22"
+# src/raw.rs: a process's stdin is written raw (`application/octet-stream`),
+# which the SDK's JSON client does not send. The same client, on its TLS.
+tokio = { version = "1", features = ["rt", "time"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+
+[dev-dependencies]
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

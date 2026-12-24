@@ -1,0 +1,279 @@
+// What a thread's next turn runs on, as the composer and its queue show it (NH-4): the target each queued message
+// carries (`execution_target`), where the line of queued messages switches harness, model or effort, and what a message
+// sent now is stamped with; and the timeline's handoff seam, said in tokens. Pure, so the node tests read it with no page.
+
+import type { Row } from "@pill/sync";
+import { harnessId } from "../settings/harnessAuth";
+import { harnessLabel } from "./modelHarnesses";
+import { effortWord, pickedSpeed, speedWord } from "../kit/modelPick";
+import type { HandoffEndOf, HandoffTurn } from "./blocks";
+
+/** A harness, a model and an effort, each possibly unknown, and the speed (left out or none: Standard). */
+export interface Target {
+  harness: string | null;
+  model: string | null;
+  effort: string | null;
+  speed?: string | null;
+}
+
+/** The wire's `ExecutionTarget`: each half left out where it says nothing. */
+export interface ExecutionTarget {
+  harness?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/** Two harnesses are one by their id (`Claude Code` is `claude-code`); none is the same as none only. */
+export function sameHarness(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = str(a);
+  const y = str(b);
+  return !x || !y ? !x && !y : harnessId(x) === harnessId(y);
+}
+
+const sameWord = (a: string | null, b: string | null) => (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
+
+/** Whether two targets run the same harness, model, effort and speed (Standard by any name is none). */
+export function sameTarget(a: Target, b: Target): boolean {
+  return sameHarness(a.harness, b.harness) && sameWord(a.model, b.model) && sameWord(a.effort, b.effort) && pickedSpeed(a.speed) === pickedSpeed(b.speed);
+}
+
+/** A queued message's `execution_target`, as the hub keeps it; null when it names nothing. */
+export function targetOf(m: Row | null | undefined): ExecutionTarget | null {
+  const t = (m?.execution_target ?? null) as Row | null;
+  if (!t || typeof t !== "object") return null;
+  const out: ExecutionTarget = {};
+  if (str(t.harness)) out.harness = str(t.harness);
+  if (str(t.model)) out.model = str(t.model);
+  // An empty effort is said: it clears the thread's own.
+  if (typeof t.effort === "string") out.effort = t.effort.trim();
+  if (typeof t.speed === "string") out.speed = t.speed.trim();
+  return out.harness || out.model || out.effort !== undefined || out.speed !== undefined ? out : null;
+}
+
+/**
+ * Where a turn that takes a message with target `t` runs, after `prev`: what it names, the rest as `prev` (the thread
+ * goes on where the last switch took it). A new model with no effort named leaves the effort to the hub (unknown here).
+ */
+export function applied(prev: Target, t: ExecutionTarget | null): Target {
+  if (!t) return prev;
+  const model = t.model ?? prev.model;
+  const modelMoved = t.model !== undefined && !sameWord(t.model, prev.model);
+  const effort = t.effort !== undefined ? t.effort || null : modelMoved ? null : prev.effort;
+  // A speed goes with the model it was picked for: a new model with none named runs at Standard (as far as seen here).
+  const speed = t.speed !== undefined ? pickedSpeed(t.speed) : modelMoved ? null : pickedSpeed(prev.speed);
+  const out: Target = { harness: t.harness ?? prev.harness, model, effort };
+  if (speed) out.speed = speed;
+  return out;
+}
+
+/**
+ * For each queued message (in the order it runs), the target the line switches to at it, or null where it runs where
+ * the message before it (the running turn, for the first) does.
+ */
+export function queueSwitches(start: Target, items: readonly Row[]): (Target | null)[] {
+  let at = start;
+  return items.map((m) => {
+    const next = applied(at, targetOf(m));
+    const moved = !sameTarget(next, at);
+    at = next;
+    return moved ? next : null;
+  });
+}
+
+/** Where the last queued message leaves the thread: where a message queued now after them would run unless stamped. */
+export function tailTarget(start: Target, items: readonly Row[]): Target {
+  return items.reduce((at, m) => applied(at, targetOf(m)), start);
+}
+
+/** The wire form of `t`: each half it knows. */
+export function wireTarget(t: Target): ExecutionTarget {
+  const speed = pickedSpeed(t.speed);
+  return { ...(t.harness ? { harness: t.harness } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(speed ? { speed } : {}) };
+}
+
+/**
+ * What a message sent now is stamped with: the target staged in the composer, said whenever it differs from the running
+ * turn's or from where the queue before it leaves the thread, so a line of messages for another harness stays explicit
+ * whatever is moved around it. Nothing staged, or staged where both already run: none.
+ */
+export function stampOf(staged: Target | null, running: Target, tail: Target): ExecutionTarget | null {
+  if (!staged) return null;
+  if (sameTarget(staged, running) && sameTarget(staged, tail)) return null;
+  const out = wireTarget(staged);
+  // A pick of no effort where the line before it has one: said as none (`""` clears), never left to inherit it.
+  if (!staged.effort && tail.effort) out.effort = "";
+  // Standard picked where the line before it runs faster: said as `standard`, the member's own pick, never inherited.
+  if (!pickedSpeed(staged.speed) && pickedSpeed(tail.speed)) out.speed = "standard";
+  return out.harness || out.model || out.effort !== undefined || out.speed !== undefined ? out : null;
+}
+
+/** Whether a message to `staged` may go into the turn running on `running` now (steered): only the same target. */
+export function steersInto(staged: Target | null, running: Target): boolean {
+  return !staged || sameTarget(staged, running);
+}
+
+/** `128K`, `1M`, `240K`: a token count as the seam says it. */
+export function tokens(n: number): string {
+  // 999.5K and over round to a thousand K: said as 1M.
+  if (n >= 999_500) return `${+(n / 1e6).toFixed(n % 1e6 >= 1e5 && n >= 1e6 ? 1 : 0)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(Math.max(0, Math.round(n)));
+}
+
+/** `Pi · Opus 5.5 · High`: a target in the app's words, each part it knows. */
+export function targetLabel(t: Target, withEffort = true): string {
+  const effort = withEffort ? effortWord(t.effort) : "";
+  return [t.harness ? harnessLabel(t.harness) : "", t.model ?? "", effort, speedWord(t.speed)].filter(Boolean).join(" · ");
+}
+
+/** The words of an effort cleared on the same harness and model: the switch's only change, back to the model's default. */
+export const DEFAULT_EFFORT = "Default effort";
+
+/** The words of a speed dropped back to Standard: a switch's only change. */
+export const STANDARD_SPEED = "Standard";
+
+/** Whether `next` only drops `prev`'s speed back to Standard: the same harness, model and effort, faster before. */
+function speedDropped(prev: Target, next: Target): boolean {
+  return sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && sameWord(prev.effort, next.effort) && !!pickedSpeed(prev.speed) && !pickedSpeed(next.speed);
+}
+
+/** Whether `next` only clears `prev`'s effort: the same harness and model, an effort before and none after. */
+function effortCleared(prev: Target, next: Target): boolean {
+  return sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && !!prev.effort && !next.effort;
+}
+
+/**
+ * The words of a switch in the queue: `Switches to Pi · Opus 5.5`, the effort said only where it changes, the harness
+ * only where it changes or the model is new; an effort cleared on the same model, `Default effort`.
+ */
+export function switchLabel(prev: Target, next: Target): string {
+  if (speedDropped(prev, next)) return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), STANDARD_SPEED].filter(Boolean).join(" · ")}`;
+  if (effortCleared(prev, next)) return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), DEFAULT_EFFORT].filter(Boolean).join(" · ")}`;
+  const effortMoved = !sameWord(prev.effort, next.effort) && !!next.effort;
+  // A speed is said where it changes to one faster than Standard.
+  const speed = pickedSpeed(prev.speed) !== pickedSpeed(next.speed) ? (next.speed ?? null) : null;
+  // Dropped back to Standard with another change on the same model: said too, never silent.
+  const dropped = sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && !!pickedSpeed(prev.speed) && !pickedSpeed(next.speed);
+  return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: effortMoved ? next.effort : null, speed }), dropped ? STANDARD_SPEED : ""].filter(Boolean).join(" · ")}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The timeline's handoff seam (HandoffSeam.tsx): one line folded, one line opened, each in scannable tokens.
+
+/** The seam's destination, as its folded line says it: the model it went on in (its harness where that changed), or the kind of move. */
+export function seamTarget(t: Pick<HandoffTurn, "from" | "to">): string {
+  if (t.from.kind === "place" || t.to.kind === "place") return "Place move";
+  if (t.from.kind === "account" || t.to.kind === "account") return "Account switch";
+  if (t.to.kind !== "model") return "Handoff";
+  const to = t.to;
+  const from = t.from.kind === "model" ? t.from : null;
+  if (from && (!to.harness || sameHarness(from.harness, to.harness))) {
+    // The same model: only its effort changed, or was cleared back to the model's own.
+    if (sameWord(from.model, to.model)) return [to.model, effortWord(to.effort) || (from.effort ? DEFAULT_EFFORT : "")].filter(Boolean).join(" · ");
+    return to.model;
+  }
+  return [to.harness ? harnessLabel(to.harness) : "", to.model].filter(Boolean).join(" ");
+}
+
+/** The seam's mode word: how the conversation was carried, or where the switch stands. Never a count. */
+export function seamMode(t: Pick<HandoffTurn, "state" | "mode">): string {
+  if (t.state === "running") return "Switching…";
+  if (t.state === "failed") return "Failed";
+  switch (t.mode) {
+    case "compacted":
+      return "Condensed";
+    case "pruned":
+      return "Pruned";
+    case "verbatim":
+      return "Full context";
+    case "resumed_delta":
+      return "Resumed";
+    case "in_place":
+      return "In place";
+    case "recovery":
+      return "Recovery";
+    default:
+      return "";
+  }
+}
+
+/** The seam's folded line: where it went, then how (`Pi DeepSeek v4.1 · Condensed`). */
+export function seamLine(t: Pick<HandoffTurn, "from" | "to" | "state" | "mode">): string {
+  return [seamTarget(t), seamMode(t)].filter(Boolean).join(" · ");
+}
+
+type EndNames = { place?: string; account?: string };
+
+/** One end in words with no middot inside it (`Codex GPT 6.3 Astra`, `Claude Code Opus 5.5 (High)`), so the line's ` · ` alone divides it. */
+function endPlain(e: HandoffEndOf, names: EndNames = {}): string {
+  if (e.kind === "model") {
+    const name = [e.harness ? harnessLabel(e.harness) : "", e.model].filter(Boolean).join(" ");
+    return e.effort ? `${name} (${effortWord(e.effort)})` : name;
+  }
+  if (e.kind === "place") return names.place || "Another place";
+  if (e.kind === "account") return names.account || "Another account";
+  return "Unknown";
+}
+
+/**
+ * The opened seam's one line, as tokens in order, only those it knows: where it came from (and went, for a move of place
+ * or account), the context carried against the new window, and `Full history kept` where it was condensed or pruned.
+ */
+export function seamDetail(t: HandoffTurn, names: { from?: EndNames; to?: EndNames } = {}): string[] {
+  const move = t.from.kind === "place" || t.to.kind === "place" || t.from.kind === "account" || t.to.kind === "account";
+  const out = [move ? `From ${endPlain(t.from, names.from)} → ${endPlain(t.to, names.to)}` : `From ${endPlain(t.from, names.from)}`];
+  if (t.carriedTokens !== null || t.targetWindow !== null) out.push([t.carriedTokens !== null ? tokens(t.carriedTokens) : "", t.targetWindow !== null ? tokens(t.targetWindow) : ""].filter(Boolean).join(" / "));
+  if (t.mode === "compacted" || t.mode === "pruned") out.push("Full history kept");
+  return out;
+}
+
+/** Each queued message's place in the line: where the line runs before it, where it runs it, and whether it switches. */
+export interface QueueStep {
+  id: string;
+  prev: Target;
+  at: Target;
+  switches: boolean;
+}
+
+/** The line of queued messages, in the order they run, from where the running turn runs (`start`). */
+export function queuePlan(start: Target, items: readonly Row[]): QueueStep[] {
+  let prev = start;
+  return items.map((m) => {
+    const at = applied(prev, targetOf(m));
+    const step = { id: typeof m.id === "string" ? m.id : String(m.id ?? ""), prev, at, switches: !sameTarget(at, prev) };
+    prev = at;
+    return step;
+  });
+}
+
+/**
+ * What a queued message's "Run on" pick moves it to: the picker's target, only for a row the member may still move and
+ * only where it does not already run there; else none. Read again as the menu's pick is chosen, so a hub update while
+ * the menu was open leaves nothing to move to, never a pick of none that would clear the row's target.
+ */
+export function runOnPick(pick: Target | null | undefined, at: Target | null | undefined, movable: boolean): Target | null {
+  return movable && pick && at && !sameTarget(pick, at) ? pick : null;
+}
+
+/** Whether a kept target says what `asked` asked (none for none): an older hub drops a retarget it cannot read. */
+export function targetTook(kept: ExecutionTarget | null, asked: ExecutionTarget | null): boolean {
+  if (!asked) return !kept;
+  if (!kept) return false;
+  return sameHarness(kept.harness ?? null, asked.harness ?? null) && sameWord(kept.model ?? null, asked.model ?? null) && sameWord(kept.effort ?? null, asked.effort ?? null) && (asked.speed === undefined || pickedSpeed(kept.speed) === pickedSpeed(asked.speed));
+}
+
+/**
+ * A switch as a phone's narrow chip says it: only what changes, so it is never cut to its harness alone. In the same
+ * harness, the model (and the effort where it changes), or `Default effort` where only the effort is cleared; in
+ * another, the harness and the model.
+ */
+export function switchShort(prev: Target, next: Target): string {
+  if (speedDropped(prev, next)) return STANDARD_SPEED;
+  if (effortCleared(prev, next)) return DEFAULT_EFFORT;
+  const effortMoved = !sameWord(prev.effort, next.effort) && !!next.effort;
+  if (sameHarness(prev.harness, next.harness)) return targetLabel({ harness: null, model: sameWord(prev.model, next.model) ? null : next.model, effort: effortMoved ? next.effort : null }) || targetLabel(next);
+  return targetLabel({ ...next, effort: null });
+}

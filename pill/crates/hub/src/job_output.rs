@@ -1,0 +1,1779 @@
+//! What jobs printed, kept on the hub's disk (`job-output.db`) beside the
+//! record, so `job.output` reads a job's output after the hub restarted,
+//! and after the hub's memory let it go.
+//!
+//! [`crate::jobs::Jobs`] keeps each job's newest `KEEP_BYTES` in memory as
+//! it prints and hands this store snapshots of them: while it runs, every
+//! so often (its partial output survives a hub that stops mid-run), and
+//! once more when it ends, before its end is written to the record (a job
+//! the record says ended always has its output here, none at all too). A
+//! snapshot carries the job's chunks this store has not yet taken, each by
+//! its number (`seq`), and the number of the oldest still kept: older ones
+//! were cut from the front and go here too. Each snapshot has a version,
+//! one higher with every change to the job's output; a write older than
+//! the one kept is never taken, so a slow periodic write never undoes a
+//! newer one or a job's end.
+//!
+//! Jobs that ended are let go in two stages, oldest end first
+//! ([`Retention`]): first their output is cut to its newest
+//! `COMPACT_TAIL_BYTES` (what was printed in all, and where each byte kept
+//! starts, stay as they were, so a read still answers, saying the front was
+//! dropped); only long after is a job let go whole. One that runs never is
+//! cut or let go. A hub that starts marks every job still open here as
+//! ended (nothing runs it now), so what it printed stays readable and is
+//! let go in its turn.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use pill_proto::reads::{JobOutputArgs, JobOutputFrom};
+use pill_proto::sandbox_jobs::PackGit;
+use pill_proto::wire::JobStream;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+/// What is kept of each job's output: its newest bytes.
+pub const KEEP_BYTES: usize = 512 * 1024;
+/// The most one read gives.
+pub const READ_MOST: usize = 256 * 1024;
+/// How many ended jobs' output is kept at least (cut to its tail or not).
+pub const DISK_KEEP_JOBS: u64 = 4096;
+/// How long an ended job's output is kept at least, past `DISK_KEEP_JOBS`.
+pub const MIN_RETAIN_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The most ended jobs kept, however young.
+pub const DISK_HARD_MAX_JOBS: u64 = 32_768;
+/// The most bytes of ended jobs' output kept, however young.
+pub const DISK_HARD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// What is left of an ended job's output once it is cut: its newest bytes.
+pub const COMPACT_TAIL_BYTES: u64 = 16 * 1024;
+/// How many ended jobs keep their output whole at least (up to
+/// `KEEP_BYTES`), while under `DISK_FULL_MAX_BYTES`.
+pub const DISK_FULL_KEEP_JOBS: u64 = 1024;
+/// How long an ended job keeps its output whole at least, past
+/// `DISK_FULL_KEEP_JOBS`, while under `DISK_FULL_MAX_BYTES`.
+pub const FULL_MIN_RETAIN_MS: i64 = 24 * 60 * 60 * 1000;
+/// The most bytes of full-size ended output (jobs keeping more than
+/// `COMPACT_TAIL_BYTES`) kept, however young: past it, the oldest of them
+/// are cut to their tail. Tails already cut do not count; with every job
+/// at most a tail, this and `DISK_HARD_MAX_JOBS` tails fit in
+/// `DISK_HARD_MAX_BYTES`.
+pub const DISK_FULL_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// The most jobs one prune cuts while only past `DISK_FULL_KEEP_JOBS` or
+/// `DISK_FULL_MAX_BYTES`, so cutting a big backlog (a store opened after an
+/// upgrade) never holds the writer for long; past `hard_max_bytes` it cuts
+/// as many as it takes, before any job is let go.
+pub const COMPACT_BATCH_MOST: usize = 64;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS job_output_meta (
+    job_id TEXT PRIMARY KEY,
+    total_end INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    kept_bytes INTEGER NOT NULL,
+    ended INTEGER NOT NULL,
+    ended_at_ms INTEGER,
+    updated_at_ms INTEGER NOT NULL,
+    version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_output_chunks (
+    job_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    stream TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (job_id, seq),
+    FOREIGN KEY (job_id) REFERENCES job_output_meta(job_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS job_output_meta_ended ON job_output_meta(ended, ended_at_ms, updated_at_ms);
+CREATE INDEX IF NOT EXISTS job_output_meta_ended_kept ON job_output_meta(ended, kept_bytes, ended_at_ms);
+";
+
+/// The columns added since a table was first made (P0-B.1: where in Git a
+/// job's folder was packed from, [`PackGit`]), each `(table, column,
+/// type)`: added to a store made before them as it opens, empty (`NULL`)
+/// on the rows it already held.
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    ("job_output_meta", "git_head", "TEXT"),
+    ("job_output_meta", "git_tree", "TEXT"),
+    ("job_output_meta", "git_dirty", "INTEGER"),
+    ("job_receipts", "git_head", "TEXT"),
+    ("job_receipts", "git_tree", "TEXT"),
+    ("job_receipts", "git_dirty", "INTEGER"),
+    // Why a dirty folder read dirty ([`PackGit::dirty_paths`]), as a JSON
+    // list of strings; empty where none was said.
+    ("job_output_meta", "git_dirty_paths", "TEXT"),
+    ("job_receipts", "git_dirty_paths", "TEXT"),
+];
+
+/// Adds each of [`ADDED_COLUMNS`] its table lacks; none twice.
+fn add_missing_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, column, kind) in ADDED_COLUMNS {
+        let has: bool = conn.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"), [column], |row| row.get::<_, i64>(0)).map(|n| n > 0)?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Where in Git a job's folder was packed from, as a row keeps it in its
+/// `git_head`, `git_tree`, `git_dirty` and `git_dirty_paths` columns: none
+/// where the first three are empty (a folder outside Git, a node from
+/// before, a row from before); an unborn `HEAD` keeps only whether it was
+/// dirty. Paths that do not read as a JSON list of strings read as none.
+pub(crate) fn git_from_cols(head: Option<String>, tree: Option<String>, dirty: Option<i64>, dirty_paths: Option<String>) -> Option<PackGit> {
+    if head.is_none() && tree.is_none() && dirty.is_none() {
+        return None;
+    }
+    let dirty_paths = dirty_paths.and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok()).unwrap_or_default();
+    Some(PackGit { head, tree, dirty: dirty.is_some_and(|d| d != 0), dirty_paths })
+}
+
+/// The columns [`git_from_cols`] reads back, as a row keeps them.
+pub(crate) type GitCols<'a> = (Option<&'a str>, Option<&'a str>, Option<i64>, Option<String>);
+
+/// ... as [`git_from_cols`] reads them: `git_dirty_paths` empty (`NULL`)
+/// where there are none.
+pub(crate) fn git_cols(git: Option<&PackGit>) -> GitCols<'_> {
+    match git {
+        None => (None, None, None, None),
+        Some(g) => (
+            g.head.as_deref(),
+            g.tree.as_deref(),
+            Some(i64::from(g.dirty)),
+            (!g.dirty_paths.is_empty()).then(|| serde_json::to_string(&g.dirty_paths).unwrap_or_default()),
+        ),
+    }
+}
+
+/// Says where in Git a job's folder was packed from on what `job.output`
+/// or `job.find_verified` gives (`git_head`, `git_tree`, each where known,
+/// and `git_dirty`, with `git_dirty_paths` where it says why); nothing at
+/// all where it is not known.
+pub fn attach_git(out: &mut Value, git: Option<&PackGit>) {
+    let Some(git) = git else { return };
+    if let Some(head) = &git.head {
+        out["git_head"] = json!(head);
+    }
+    if let Some(tree) = &git.tree {
+        out["git_tree"] = json!(tree);
+    }
+    out["git_dirty"] = json!(git.dirty);
+    if !git.dirty_paths.is_empty() {
+        out["git_dirty_paths"] = json!(git.dirty_paths);
+    }
+}
+
+/// How much ended jobs' output is kept, in two stages. The oldest end goes
+/// first; a job that runs is never cut or let go.
+///
+/// First, cut: ended jobs keeping more than `compact_tail_bytes` are cut to
+/// their newest `compact_tail_bytes`, oldest end first, while the bytes
+/// those jobs keep are past `full_max_bytes`, all ended jobs' bytes are
+/// past `hard_max_bytes`, or while more than
+/// `full_keep_jobs` keep more and they ended at least `full_min_retain_ms`
+/// ago. A `compact_tail_bytes` of 0, or of `KEEP_BYTES` or more, cuts none.
+///
+/// Then, let go: past the hard ceilings (`hard_max_jobs` jobs,
+/// `hard_max_bytes` bytes) the oldest go, however young. Under them, the
+/// oldest go while more than `keep_jobs` are kept and they ended at least
+/// `min_retain_ms` ago.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    pub keep_jobs: u64,
+    pub min_retain_ms: i64,
+    pub hard_max_jobs: u64,
+    pub hard_max_bytes: u64,
+    pub compact_tail_bytes: u64,
+    pub full_keep_jobs: u64,
+    pub full_min_retain_ms: i64,
+    pub full_max_bytes: u64,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Retention {
+            keep_jobs: DISK_KEEP_JOBS,
+            min_retain_ms: MIN_RETAIN_MS,
+            hard_max_jobs: DISK_HARD_MAX_JOBS,
+            hard_max_bytes: DISK_HARD_MAX_BYTES,
+            compact_tail_bytes: COMPACT_TAIL_BYTES,
+            full_keep_jobs: DISK_FULL_KEEP_JOBS,
+            full_min_retain_ms: FULL_MIN_RETAIN_MS,
+            full_max_bytes: DISK_FULL_MAX_BYTES,
+        }
+    }
+}
+
+/// What one prune did: how many ended jobs' output was cut to its tail,
+/// and how many jobs were let go whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    pub compacted: usize,
+    pub deleted: usize,
+}
+
+/// One piece of a job's output, by its number in the job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChunk {
+    pub seq: u64,
+    /// Where it starts, in bytes since the job's first.
+    pub at: u64,
+    pub stream: JobStream,
+    pub text: String,
+}
+
+/// How a job's output stands, as the hub's memory has it, to be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub job: String,
+    /// One higher with every change to the job's output.
+    pub version: u64,
+    /// Bytes printed in all.
+    pub total_end: u64,
+    /// Where the oldest byte kept starts.
+    pub first_at: u64,
+    pub kept_bytes: u64,
+    pub ended: bool,
+    pub ended_at_ms: Option<i64>,
+    /// The number of the oldest chunk kept: every older one was cut. None
+    /// when none is kept.
+    pub min_seq: Option<u64>,
+    /// The chunks to write: those not written yet, and the oldest kept when
+    /// its front was cut since.
+    pub chunks: Vec<StoredChunk>,
+    /// Where in Git its folder was packed from, once known: never unsaid by
+    /// a snapshot that does not say it.
+    pub git: Option<PackGit>,
+}
+
+/// A job's output as this store keeps it, to be taken back into memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub version: u64,
+    pub total_end: u64,
+    pub chunks: Vec<StoredChunk>,
+    pub git: Option<PackGit>,
+}
+
+/// How a job stands in this store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands {
+    pub ended: bool,
+    pub ended_at_ms: Option<i64>,
+    pub version: u64,
+    pub total_end: u64,
+}
+
+/// What jobs printed, on disk.
+pub struct JobOutputStore {
+    /// Writes and prunes.
+    conn: Mutex<Connection>,
+    /// Reads, on a connection of their own: in WAL mode a reader never
+    /// waits on the writer, so `job.output` is never held up by a write.
+    reader: Mutex<Connection>,
+    retention: Retention,
+}
+
+/// Now, in milliseconds since the epoch.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// The largest index at or below `at` that starts a character.
+pub fn floor_char(text: &str, mut at: usize) -> usize {
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The smallest index at or above `at` that starts a character (the
+/// text's length past its end).
+pub fn ceil_char(text: &str, mut at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
+/// What a `job.output` read asks of a job's output: where from, how much
+/// at most, and which lines ([`OutputQuery::from_args`] checks the asked
+/// arguments into one).
+#[derive(Clone, Debug)]
+pub struct OutputQuery {
+    /// The byte to read from (`head` only).
+    pub after: u64,
+    /// The most bytes to give, 1 to `READ_MOST`.
+    pub max_bytes: usize,
+    pub from: JobOutputFrom,
+    /// Only the lines this matches, when given.
+    pub grep: Option<LineMatcher>,
+}
+
+/// What a line must hold to be kept: a text, matched as is, or a regular
+/// expression (a text matched without case is one too, escaped).
+#[derive(Clone, Debug)]
+pub enum LineMatcher {
+    Literal(String),
+    Regex(regex::Regex),
+}
+
+/// The most characters a `grep` holds.
+pub const GREP_MOST_CHARS: usize = 1_024;
+/// The most a `regex` `grep`'s compiled program may take: small enough that
+/// a pathological counted repetition (`[a-z]{0,4000}[^a-z]`) is refused when
+/// it is compiled, never matched slowly over a job's whole output.
+const GREP_NFA_SIZE_LIMIT: usize = 1 << 16;
+/// The same for a text matched without case (escaped, so it holds no
+/// repetition): room for `GREP_MOST_CHARS` characters, each folded.
+const GREP_TEXT_NFA_SIZE_LIMIT: usize = 1 << 20;
+/// The most a `grep`'s lazy DFA may cache as it matches.
+const GREP_DFA_SIZE_LIMIT: usize = 1 << 20;
+
+impl LineMatcher {
+    /// Whether `line` (its line ending left out) is one to keep.
+    pub fn is_match(&self, line: &str) -> bool {
+        match self {
+            LineMatcher::Literal(text) => line.contains(text.as_str()),
+            LineMatcher::Regex(re) => re.is_match(line),
+        }
+    }
+}
+
+impl OutputQuery {
+    /// Everything from byte `after`, as `job.output` read before it took
+    /// any option.
+    pub fn from_after(after: u64) -> OutputQuery {
+        OutputQuery { after, max_bytes: READ_MOST, from: JobOutputFrom::Head, grep: None }
+    }
+
+    /// The asked arguments checked into a query, or why they cannot be read.
+    pub fn from_args(args: &JobOutputArgs) -> Result<OutputQuery, String> {
+        let max_bytes = match args.max_bytes {
+            None => READ_MOST,
+            Some(0) => return Err("`max_bytes` must be at least 1".into()),
+            Some(n) => (n as usize).min(READ_MOST),
+        };
+        let from = args.from.unwrap_or_default();
+        if from == JobOutputFrom::Tail && args.after > 0 {
+            return Err("`from: \"tail\"` cannot be combined with `after`".into());
+        }
+        let grep = match args.grep.as_deref() {
+            None => {
+                if args.regex {
+                    return Err("`regex` requires `grep`".into());
+                }
+                if args.case_sensitive.is_some() {
+                    return Err("`case_sensitive` requires `grep`".into());
+                }
+                None
+            }
+            Some("") => return Err("`grep` must not be empty".into()),
+            Some(pat) if pat.chars().count() > GREP_MOST_CHARS => return Err(format!("`grep` is too long (at most {GREP_MOST_CHARS} characters)")),
+            Some(pat) => {
+                let sensitive = args.case_sensitive.unwrap_or_else(|| pat.chars().any(char::is_uppercase));
+                let build = |pattern: &str, nfa: usize| {
+                    regex::RegexBuilder::new(pattern).case_insensitive(!sensitive).size_limit(nfa).dfa_size_limit(GREP_DFA_SIZE_LIMIT).build()
+                };
+                Some(if args.regex {
+                    LineMatcher::Regex(build(pat, GREP_NFA_SIZE_LIMIT).map_err(|err| format!("invalid `grep` regex: {err}"))?)
+                } else if sensitive {
+                    LineMatcher::Literal(pat.to_owned())
+                } else {
+                    LineMatcher::Regex(build(&regex::escape(pat), GREP_TEXT_NFA_SIZE_LIMIT).map_err(|err| format!("invalid `grep` text: {err}"))?)
+                })
+            }
+        };
+        Ok(OutputQuery { after: args.after, max_bytes, from, grep })
+    }
+}
+
+/// What a job printed from byte `after`, as `job.output` gives it: at most
+/// `READ_MOST` bytes, cut on character boundaries, from the chunks kept
+/// (`at`, stream, text, oldest first) of a job that printed `end` bytes in
+/// all. `dropped` says bytes past `after` are no longer kept. Memory and
+/// disk read through [`read_chunks`] alone, so both answer alike.
+pub fn slice_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, after: u64) -> Value {
+    read_chunks(chunks, end, &OutputQuery::from_after(after))
+}
+
+/// What a job printed, as `job.output` gives it for `query`, from the
+/// chunks kept (`at`, stream, text, oldest first) of a job that printed
+/// `end` bytes in all: `chunks`, `next` to read on from, `end` and
+/// `dropped`, and with a `grep`, `truncated` (not every matching line
+/// fit). Memory and disk read through this alone, so both answer alike.
+pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery) -> Value {
+    match (&query.grep, query.from) {
+        (None, JobOutputFrom::Head) => head_bytes(chunks, end, query.after, query.max_bytes),
+        (None, JobOutputFrom::Tail) => tail_bytes(chunks, end, query.max_bytes),
+        (Some(matcher), _) => grep_lines(chunks, end, query, matcher),
+    }
+}
+
+/// From byte `after`, up to `most` bytes.
+fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, after: u64, most: usize) -> Value {
+    let mut chunks = chunks.into_iter().peekable();
+    let first = chunks.peek().map_or(end, |c| c.0);
+    let from = after.max(first);
+    let mut given = 0usize;
+    let mut out = Vec::new();
+    let mut next = from;
+    for (at, stream, text) in chunks {
+        let stop_at = at + text.len() as u64;
+        if stop_at <= from {
+            continue;
+        }
+        // A character given past the cap (one wider than it, alone) leaves
+        // no room: never less than none.
+        let room = most.saturating_sub(given);
+        if room == 0 {
+            break;
+        }
+        let start = floor_char(text, (from.saturating_sub(at)) as usize);
+        let mut stop = floor_char(text, (start + room).min(text.len()));
+        if stop <= start && given == 0 && start < text.len() {
+            // A cap smaller than the one character there: that character
+            // all the same, so reading on always gets somewhere.
+            stop = ceil_char(text, start + 1);
+        }
+        if stop <= start {
+            break;
+        }
+        given += stop - start;
+        next = at + stop as u64;
+        out.push(json!({ "stream": stream, "text": &text[start..stop] }));
+        if stop < text.len() {
+            break;
+        }
+    }
+    json!({ "chunks": out, "next": next, "end": end, "dropped": first > after })
+}
+
+/// The newest `most` bytes kept, starting on a character boundary (never
+/// more than `most`).
+fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize) -> Value {
+    let chunks: Vec<(u64, JobStream, &str)> = chunks.into_iter().collect();
+    let first = chunks.first().map_or(end, |c| c.0);
+    let wanted = end.saturating_sub(most as u64);
+    let from = wanted.max(first);
+    let mut out = Vec::new();
+    for (at, stream, text) in chunks {
+        if at + text.len() as u64 <= from {
+            continue;
+        }
+        let start = ceil_char(text, (from.saturating_sub(at)) as usize);
+        if start >= text.len() {
+            continue;
+        }
+        out.push(json!({ "stream": stream, "text": &text[start..] }));
+    }
+    json!({ "chunks": out, "next": end, "end": end, "dropped": first > wanted })
+}
+
+/// One line of output (its line ending kept), where it starts.
+struct Line<'a> {
+    at: u64,
+    stream: JobStream,
+    text: &'a str,
+}
+
+/// Chunks of one stream that follow each other byte for byte, joined, so a
+/// line printed across several chunks reads as one.
+fn runs<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>) -> Vec<(u64, JobStream, std::borrow::Cow<'a, str>)> {
+    let mut runs: Vec<(u64, JobStream, std::borrow::Cow<'a, str>)> = Vec::new();
+    for (at, stream, text) in chunks {
+        if text.is_empty() {
+            continue;
+        }
+        if let Some((run_at, run_stream, run_text)) = runs.last_mut() {
+            if *run_stream == stream && *run_at + run_text.len() as u64 == at {
+                run_text.to_mut().push_str(text);
+                continue;
+            }
+        }
+        runs.push((at, stream, std::borrow::Cow::Borrowed(text)));
+    }
+    runs
+}
+
+/// The lines matching `query`'s `grep`: from the head, those from `after`
+/// on, until `max_bytes` (`next` where the first left out starts); from
+/// the tail, the newest that fit.
+fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery, matcher: &LineMatcher) -> Value {
+    let from = query.from;
+    let runs = runs(chunks);
+    let first = runs.first().map_or(end, |r| r.0);
+    let start_at = match from {
+        JobOutputFrom::Head => query.after.max(first),
+        JobOutputFrom::Tail => first,
+    };
+    if from == JobOutputFrom::Head && start_at >= end {
+        return json!({ "chunks": [], "next": start_at, "end": end, "dropped": first > query.after, "truncated": false });
+    }
+    let mut lines = Vec::new();
+    for (at, stream, text) in &runs {
+        let text: &str = text;
+        if *at + text.len() as u64 <= start_at {
+            continue;
+        }
+        let mut line_at = floor_char(text, (start_at.saturating_sub(*at)) as usize);
+        // A line `after` cuts into (a page that stopped inside one too long
+        // for its cap) is matched whole and given from `after` on, so
+        // reading on from `next` gives the rest of it.
+        let mut line_start = text[..line_at].rfind('\n').map_or(0, |i| i + 1);
+        for line in text[line_at..].split_inclusive('\n') {
+            let whole = &text[line_start..line_at + line.len()];
+            if matcher.is_match(whole.trim_end_matches(['\r', '\n'])) {
+                lines.push(Line { at: at + line_at as u64, stream: *stream, text: line });
+            }
+            line_at += line.len();
+            line_start = line_at;
+        }
+    }
+    let most = query.max_bytes;
+    let mut given = 0usize;
+    let mut truncated = false;
+    let mut taken: Vec<(JobStream, &str)> = Vec::new();
+    let (next, dropped) = match from {
+        JobOutputFrom::Head => {
+            let mut next = end;
+            for (i, line) in lines.iter().enumerate() {
+                if given + line.text.len() <= most {
+                    given += line.text.len();
+                    taken.push((line.stream, line.text));
+                    continue;
+                }
+                if given == 0 {
+                    // One line longer than the cap: its front, and the rest
+                    // read on from where it stopped. A cap narrower than its
+                    // first character gives that character whole, which may
+                    // be the whole line: then only a later line is more.
+                    let mut stop = floor_char(line.text, most);
+                    if stop == 0 {
+                        stop = ceil_char(line.text, 1);
+                    }
+                    taken.push((line.stream, &line.text[..stop]));
+                    let rest = stop < line.text.len();
+                    let later = lines.get(i + 1);
+                    truncated = rest || later.is_some();
+                    next = match (rest, later) {
+                        (true, _) => line.at + stop as u64,
+                        (false, Some(later)) => later.at,
+                        (false, None) => end,
+                    };
+                } else {
+                    truncated = true;
+                    next = line.at;
+                }
+                break;
+            }
+            (next, first > query.after)
+        }
+        JobOutputFrom::Tail => {
+            for line in lines.iter().rev() {
+                if given + line.text.len() <= most {
+                    given += line.text.len();
+                    taken.push((line.stream, line.text));
+                    continue;
+                }
+                truncated = true;
+                if given == 0 {
+                    // One line longer than the cap: its end.
+                    let start = ceil_char(line.text, line.text.len().saturating_sub(most));
+                    if start < line.text.len() {
+                        taken.push((line.stream, &line.text[start..]));
+                    }
+                }
+                break;
+            }
+            taken.reverse();
+            (end, first > 0)
+        }
+    };
+    // Lines of one stream in a row as one chunk, never two pieces glued
+    // where no line ended between them.
+    let mut out: Vec<(JobStream, String)> = Vec::new();
+    for (stream, text) in taken {
+        match out.last_mut() {
+            Some((last_stream, last)) if *last_stream == stream && last.ends_with('\n') => last.push_str(text),
+            _ => out.push((stream, text.to_owned())),
+        }
+    }
+    let out: Vec<Value> = out.into_iter().map(|(stream, text)| json!({ "stream": stream, "text": text })).collect();
+    json!({ "chunks": out, "next": next, "end": end, "dropped": dropped, "truncated": truncated })
+}
+
+/// The last `most` bytes of what a job printed, from its chunks kept
+/// (oldest first), stdout and stderr in the order printed, starting on a
+/// character boundary: what a failed job's end wake shows of it. Memory
+/// and disk read through this alone, so both answer alike.
+pub fn tail_chunks<'a>(chunks: impl DoubleEndedIterator<Item = &'a str>, most: usize) -> String {
+    let mut taken: Vec<&str> = Vec::new();
+    let mut held = 0usize;
+    for text in chunks.rev() {
+        if held >= most {
+            break;
+        }
+        held += text.len();
+        taken.push(text);
+    }
+    let joined: String = taken.into_iter().rev().collect();
+    pill_proto::tail_on_char(&joined, most).to_owned()
+}
+
+fn stream_name(stream: JobStream) -> &'static str {
+    match stream {
+        JobStream::Stdout => "stdout",
+        JobStream::Stderr => "stderr",
+    }
+}
+
+fn stream_of(name: &str) -> JobStream {
+    if name == "stderr" {
+        JobStream::Stderr
+    } else {
+        JobStream::Stdout
+    }
+}
+
+impl JobOutputStore {
+    /// Opens (or makes) the store at `path`, with the default retention.
+    pub fn open(path: &Path) -> Result<JobOutputStore, String> {
+        Self::open_with(path, Retention::default())
+    }
+
+    pub fn open_with(path: &Path, retention: Retention) -> Result<JobOutputStore, String> {
+        let fail = |err: rusqlite::Error| format!("{}: {err}", path.display());
+        let conn = Connection::open(path).map_err(fail)?;
+        // NORMAL: in WAL mode a commit survives the hub's process ending;
+        // only the machine losing power may lose the newest, and job output
+        // is not the record.
+        // The write-ahead log is cut back to 64 MiB after each checkpoint.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;\
+             PRAGMA synchronous = NORMAL;\
+             PRAGMA busy_timeout = 5000;\
+             PRAGMA foreign_keys = ON;\
+             PRAGMA journal_size_limit = 67108864;",
+        )
+        .map_err(fail)?;
+        conn.execute_batch(SCHEMA).map_err(fail)?;
+        conn.execute_batch(crate::job_receipts::SCHEMA).map_err(fail)?;
+        add_missing_columns(&conn).map_err(fail)?;
+        conn.set_prepared_statement_cache_capacity(16);
+        // Opened once the writer made the store and put it in WAL mode.
+        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(fail)?;
+        reader.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;").map_err(fail)?;
+        reader.set_prepared_statement_cache_capacity(8);
+        Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The writer, for the receipts kept beside jobs' output
+    /// (`crate::job_receipts`).
+    pub(crate) fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn()
+    }
+
+    /// The reader, for the receipts kept beside jobs' output.
+    pub(crate) fn reads(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader()
+    }
+
+    /// Writes a snapshot, in one transaction. False, and nothing written,
+    /// when the store holds this version of the job or a newer one.
+    pub fn write(&self, snap: &Snapshot) -> Result<bool, String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let kept: Option<i64> = tx.query_row("SELECT version FROM job_output_meta WHERE job_id = ?1", [&snap.job], |row| row.get(0)).optional().map_err(|e| e.to_string())?;
+        if kept.is_some_and(|v| snap.version <= v as u64) {
+            return Ok(false);
+        }
+        let (git_head, git_tree, git_dirty, git_dirty_paths) = git_cols(snap.git.as_ref());
+        tx.execute(
+            "INSERT INTO job_output_meta (job_id, total_end, first_at, kept_bytes, ended, ended_at_ms, updated_at_ms, version, git_head, git_tree, git_dirty, git_dirty_paths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(job_id) DO UPDATE SET total_end = excluded.total_end, first_at = excluded.first_at, kept_bytes = excluded.kept_bytes,
+                 ended = excluded.ended, ended_at_ms = excluded.ended_at_ms, updated_at_ms = excluded.updated_at_ms, version = excluded.version,
+                 git_head = COALESCE(excluded.git_head, job_output_meta.git_head), git_tree = COALESCE(excluded.git_tree, job_output_meta.git_tree),
+                 git_dirty = COALESCE(excluded.git_dirty, job_output_meta.git_dirty),
+                 git_dirty_paths = CASE WHEN excluded.git_dirty IS NULL THEN job_output_meta.git_dirty_paths ELSE excluded.git_dirty_paths END",
+            params![snap.job, snap.total_end as i64, snap.first_at as i64, snap.kept_bytes as i64, snap.ended as i64, snap.ended_at_ms, now_ms(), snap.version as i64, git_head, git_tree, git_dirty, git_dirty_paths],
+        )
+        .map_err(|e| e.to_string())?;
+        match snap.min_seq {
+            Some(min) => tx.execute("DELETE FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2", params![snap.job, min as i64]),
+            None => tx.execute("DELETE FROM job_output_chunks WHERE job_id = ?1", params![snap.job]),
+        }
+        .map_err(|e| e.to_string())?;
+        {
+            let mut put = tx.prepare_cached("INSERT OR REPLACE INTO job_output_chunks (job_id, seq, at, stream, text) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(|e| e.to_string())?;
+            for c in &snap.chunks {
+                if snap.min_seq.is_some_and(|min| c.seq >= min) {
+                    put.execute(params![snap.job, c.seq as i64, c.at as i64, stream_name(c.stream), c.text]).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    fn chunks(conn: &Connection, job: &str) -> rusqlite::Result<Vec<StoredChunk>> {
+        let mut stmt = conn.prepare_cached("SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq")?;
+        let rows = stmt.query_map([job], |row| {
+            let stream: String = row.get(2)?;
+            Ok(StoredChunk { seq: row.get::<_, i64>(0)? as u64, at: row.get::<_, i64>(1)? as u64, stream: stream_of(&stream), text: row.get(3)? })
+        })?;
+        rows.collect()
+    }
+
+    /// What a job printed, as `job.output` gives it for `query`; None for a
+    /// job this store does not hold.
+    pub fn read(&self, job: &str, query: &OutputQuery) -> Result<Option<Value>, String> {
+        let Some(loaded) = self.load(job)? else { return Ok(None) };
+        let mut out = read_chunks(loaded.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), loaded.total_end, query);
+        attach_git(&mut out, loaded.git.as_ref());
+        Ok(Some(out))
+    }
+
+    /// How many bytes a job printed in all and the last `most` of them
+    /// ([`tail_chunks`]); None for a job this store does not hold.
+    pub fn tail(&self, job: &str, most: usize) -> Result<Option<(u64, String)>, String> {
+        let Some(loaded) = self.load(job)? else { return Ok(None) };
+        Ok(Some((loaded.total_end, tail_chunks(loaded.chunks.iter().map(|c| c.text.as_str()), most))))
+    }
+
+    /// A job's output as kept, to be taken back into memory.
+    pub fn load(&self, job: &str) -> Result<Option<Loaded>, String> {
+        let conn = self.reader();
+        // One read transaction: the meta row and the chunks as one write
+        // left them.
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let meta: Option<(i64, i64, Option<PackGit>)> = tx
+            .query_row("SELECT version, total_end, git_head, git_tree, git_dirty, git_dirty_paths FROM job_output_meta WHERE job_id = ?1", [job], |row| {
+                Ok((row.get(0)?, row.get(1)?, git_from_cols(row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((version, total_end, git)) = meta else { return Ok(None) };
+        let chunks = Self::chunks(&tx, job).map_err(|e| e.to_string())?;
+        drop(tx);
+        Ok(Some(Loaded { version: version as u64, total_end: total_end as u64, chunks, git }))
+    }
+
+    /// How a job stands here; None for one this store does not hold.
+    pub fn stands(&self, job: &str) -> Result<Option<Stands>, String> {
+        self.reader()
+            .query_row("SELECT ended, ended_at_ms, version, total_end FROM job_output_meta WHERE job_id = ?1", [job], |row| {
+                Ok(Stands { ended: row.get::<_, i64>(0)? != 0, ended_at_ms: row.get(1)?, version: row.get::<_, i64>(2)? as u64, total_end: row.get::<_, i64>(3)? as u64 })
+            })
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// At the hub's start: every job still open here ended at `now` (nothing
+    /// runs it now), and what is past the retention is let go. How many
+    /// were marked ended.
+    pub fn sweep(&self, now: i64) -> Result<usize, String> {
+        let marked = self
+            .conn()
+            .execute("UPDATE job_output_meta SET ended = 1, ended_at_ms = ?1, updated_at_ms = ?1, version = version + 1 WHERE ended = 0", [now])
+            .map_err(|e| e.to_string())?;
+        self.prune(now)?;
+        Ok(marked)
+    }
+
+    /// Lets go of ended jobs' output past the retention, oldest end first;
+    /// never a job that runs. How many were let go whole ([`Self::prune_with_stats`]).
+    pub fn prune(&self, now: i64) -> Result<usize, String> {
+        self.prune_with_stats(now).map(|pruned| pruned.deleted)
+    }
+
+    /// Keeps ended jobs' output within the retention, in one transaction:
+    /// first the oldest are cut to their tail, then, only past what is kept
+    /// even so, the oldest are let go whole. Never a job that runs.
+    pub fn prune_with_stats(&self, now: i64) -> Result<Pruned, String> {
+        let retention = self.retention;
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let compacted = Self::compact_oldest(&tx, &retention, now).map_err(|e| e.to_string())?;
+        let deleted = Self::delete_oldest(&tx, &retention, now).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Pruned { compacted, deleted })
+    }
+
+    /// Ended jobs' output: how many jobs, and how many bytes kept.
+    fn ended_totals(conn: &Connection) -> rusqlite::Result<(u64, u64)> {
+        conn.query_row("SELECT COUNT(*), COALESCE(SUM(kept_bytes), 0) FROM job_output_meta WHERE ended = 1", [], |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)))
+    }
+
+    /// The first stage: the oldest ended jobs keeping more than
+    /// `compact_tail_bytes` are cut to their tail, while past the bounds
+    /// on output kept whole. How many were cut.
+    fn compact_oldest(conn: &Connection, retention: &Retention, now: i64) -> rusqlite::Result<usize> {
+        let Retention { hard_max_bytes, compact_tail_bytes: tail, full_keep_jobs, full_min_retain_ms, full_max_bytes, .. } = *retention;
+        if tail == 0 || tail >= KEEP_BYTES as u64 {
+            return Ok(0);
+        }
+        // All ended jobs' bytes, against `hard_max_bytes`; those of jobs
+        // kept whole (more than `tail`), against `full_max_bytes`.
+        let (_, mut bytes) = Self::ended_totals(conn)?;
+        let (mut full, mut full_bytes): (u64, u64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(kept_bytes), 0) FROM job_output_meta WHERE ended = 1 AND kept_bytes > ?1",
+            [tail as i64],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+        )?;
+        if full_bytes <= full_max_bytes && bytes <= hard_max_bytes && full <= full_keep_jobs {
+            return Ok(0);
+        }
+        // Read oldest end first, only as far as some must be cut: every
+        // later one ended later still. What is left of each is at most
+        // `tail`, so the bytes counted as left are never fewer than are.
+        let mut doomed: Vec<String> = Vec::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT job_id, COALESCE(ended_at_ms, updated_at_ms), kept_bytes FROM job_output_meta WHERE ended = 1 AND kept_bytes > ?1 ORDER BY COALESCE(ended_at_ms, updated_at_ms) ASC, job_id ASC",
+            )?;
+            let mut rows = stmt.query([tail as i64])?;
+            while let Some(row) = rows.next()? {
+                let (job, ended_at, kept): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                let over_hard = bytes > hard_max_bytes;
+                let over_full = full_bytes > full_max_bytes || (full > full_keep_jobs && now.saturating_sub(ended_at) >= full_min_retain_ms);
+                if !over_hard && !over_full {
+                    break;
+                }
+                if !over_hard && doomed.len() >= COMPACT_BATCH_MOST {
+                    break;
+                }
+                // Once cut, it keeps at most `tail`: no longer kept whole.
+                full -= 1;
+                full_bytes = full_bytes.saturating_sub(kept as u64);
+                bytes = bytes.saturating_sub((kept as u64).saturating_sub(tail));
+                doomed.push(job);
+            }
+        }
+        for job in &doomed {
+            Self::compact(conn, job, tail)?;
+        }
+        Ok(doomed.len())
+    }
+
+    /// Cuts one job's output to its newest `tail` bytes at most, starting on
+    /// a character boundary: every chunk kept keeps its number, stream and
+    /// where it starts, and the oldest kept loses its front. What it printed
+    /// in all, its end and its version stay as they were.
+    fn compact(conn: &Connection, job: &str, tail: u64) -> rusqlite::Result<()> {
+        let chunks = Self::chunks(conn, job)?;
+        let tail = tail as usize;
+        // The oldest chunk kept whole, walking back from the newest.
+        let mut kept = 0usize;
+        let mut first = chunks.len();
+        while first > 0 && kept + chunks[first - 1].text.len() <= tail {
+            first -= 1;
+            kept += chunks[first].text.len();
+        }
+        // The chunk before it keeps its back, as much as fits.
+        let mut cut_front: Option<(u64, u64, &str)> = None;
+        if first > 0 {
+            let c = &chunks[first - 1];
+            let rem = tail - kept;
+            let cut = ceil_char(&c.text, c.text.len() - rem.min(c.text.len()));
+            if rem > 0 && cut < c.text.len() {
+                kept += c.text.len() - cut;
+                cut_front = Some((c.seq, c.at + cut as u64, &c.text[cut..]));
+            }
+        }
+        let oldest = cut_front.map(|(seq, at, _)| (seq, at)).or_else(|| chunks.get(first).map(|c| (c.seq, c.at)));
+        match oldest {
+            Some((seq, _)) => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2")?.execute(params![job, seq as i64])?,
+            None => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1")?.execute([job])?,
+        };
+        if let Some((seq, at, text)) = cut_front {
+            conn.prepare_cached("UPDATE job_output_chunks SET at = ?3, text = ?4 WHERE job_id = ?1 AND seq = ?2")?.execute(params![job, seq as i64, at as i64, text])?;
+        }
+        // None kept: the oldest byte kept would start at the end.
+        conn.prepare_cached("UPDATE job_output_meta SET first_at = COALESCE(?2, total_end), kept_bytes = ?3 WHERE job_id = ?1")?.execute(params![job, oldest.map(|(_, at)| at as i64), kept as i64])?;
+        Ok(())
+    }
+
+    /// The second stage: the oldest ended jobs let go whole, past what is
+    /// kept at least and old enough, or past the hard ceilings. How many.
+    fn delete_oldest(conn: &Connection, retention: &Retention, now: i64) -> rusqlite::Result<usize> {
+        let Retention { keep_jobs, min_retain_ms, hard_max_jobs, hard_max_bytes, .. } = *retention;
+        let (mut count, mut bytes) = Self::ended_totals(conn)?;
+        if count <= keep_jobs && count <= hard_max_jobs && bytes <= hard_max_bytes {
+            return Ok(0);
+        }
+        // Read oldest end first, only as far as some must go: every later
+        // one ended later still.
+        let mut doomed: Vec<String> = Vec::new();
+        {
+            let mut stmt = conn.prepare_cached("SELECT job_id, COALESCE(ended_at_ms, updated_at_ms), kept_bytes FROM job_output_meta WHERE ended = 1 ORDER BY COALESCE(ended_at_ms, updated_at_ms) ASC, job_id ASC")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let (job, ended_at, kept): (String, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                let over_hard = count > hard_max_jobs || bytes > hard_max_bytes;
+                let over_keep = count > keep_jobs && now.saturating_sub(ended_at) >= min_retain_ms;
+                if !over_hard && !over_keep {
+                    break;
+                }
+                count -= 1;
+                bytes = bytes.saturating_sub(kept as u64);
+                doomed.push(job);
+            }
+        }
+        let mut delete = conn.prepare_cached("DELETE FROM job_output_meta WHERE job_id = ?1")?;
+        for job in &doomed {
+            delete.execute([job])?;
+        }
+        Ok(doomed.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("pill-hub-job-output-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+
+        fn db(&self) -> std::path::PathBuf {
+            self.0.join("job-output.db")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn snap(job: &str, version: u64, text: &str, ended: Option<i64>) -> Snapshot {
+        let chunks = if text.is_empty() { Vec::new() } else { vec![StoredChunk { seq: 0, at: 0, stream: JobStream::Stdout, text: text.to_owned() }] };
+        Snapshot {
+            job: job.to_owned(),
+            version,
+            total_end: text.len() as u64,
+            first_at: 0,
+            kept_bytes: text.len() as u64,
+            ended: ended.is_some(),
+            ended_at_ms: ended,
+            min_seq: (!text.is_empty()).then_some(0),
+            chunks,
+            git: None,
+        }
+    }
+
+    fn text_of(store: &JobOutputStore, job: &str) -> Option<String> {
+        store.read(job, &OutputQuery::from_after(0)).unwrap().map(|v| v["chunks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap().to_owned()).collect())
+    }
+
+    /// A stale snapshot, written after a newer one, never undoes it or the
+    /// job's end.
+    #[test]
+    fn an_older_snapshot_never_overwrites_a_newer_one_or_its_end() {
+        let dir = Dir::new("version");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        assert!(store.write(&snap("job_a", 5, "the newest", Some(1_000))).unwrap());
+        assert!(!store.write(&snap("job_a", 3, "older", None)).unwrap(), "an older version is refused");
+        assert!(!store.write(&snap("job_a", 5, "same version", None)).unwrap(), "the same version is refused");
+        assert_eq!(text_of(&store, "job_a").as_deref(), Some("the newest"));
+        let stands = store.stands("job_a").unwrap().unwrap();
+        assert_eq!((stands.ended, stands.ended_at_ms, stands.version), (true, Some(1_000), 5));
+        assert!(store.write(&snap("job_a", 6, "newer still", Some(2_000))).unwrap());
+        assert_eq!(text_of(&store, "job_a").as_deref(), Some("newer still"));
+    }
+
+    /// Chunks are written as they come; those cut from the front go, and a
+    /// front cut since its last write is written again.
+    #[test]
+    fn snapshots_add_chunks_and_drop_those_cut_from_the_front() {
+        let dir = Dir::new("incremental");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let c = |seq: u64, at: u64, text: &str| StoredChunk { seq, at, stream: JobStream::Stdout, text: text.to_owned() };
+        let mut s = Snapshot { job: "job_b".into(), version: 1, total_end: 6, first_at: 0, kept_bytes: 6, ended: false, ended_at_ms: None, min_seq: Some(0), chunks: vec![c(0, 0, "abc"), c(1, 3, "def")], git: None };
+        store.write(&s).unwrap();
+        // Then: "abc" cut whole, "def" cut to "ef", "ghi" new.
+        s = Snapshot { job: "job_b".into(), version: 2, total_end: 9, first_at: 4, kept_bytes: 5, ended: false, ended_at_ms: None, min_seq: Some(1), chunks: vec![c(1, 4, "ef"), c(2, 6, "ghi")], git: None };
+        store.write(&s).unwrap();
+        let read = store.read("job_b", &OutputQuery::from_after(0)).unwrap().unwrap();
+        assert_eq!(read, json!({ "chunks": [{ "stream": "stdout", "text": "ef" }, { "stream": "stdout", "text": "ghi" }], "next": 9, "end": 9, "dropped": true }));
+        let loaded = store.load("job_b").unwrap().unwrap();
+        assert_eq!(loaded.chunks, vec![c(1, 4, "ef"), c(2, 6, "ghi")]);
+        // Only a new chunk: the rest stay.
+        s = Snapshot { job: "job_b".into(), version: 3, total_end: 10, first_at: 4, kept_bytes: 6, ended: true, ended_at_ms: Some(5), min_seq: Some(1), chunks: vec![c(3, 9, "j")], git: None };
+        store.write(&s).unwrap();
+        assert_eq!(text_of(&store, "job_b").as_deref(), Some("efghij"));
+    }
+
+    /// A failed job's tail: its last bytes across chunks, in order, cut
+    /// on a character boundary, and the total it printed; from the disk as
+    /// from memory.
+    #[test]
+    fn the_tail_is_the_last_bytes_on_a_character_boundary() {
+        assert_eq!(tail_chunks(["abc", "def"].into_iter(), 4), "cdef");
+        assert_eq!(tail_chunks(["abc", "def"].into_iter(), 100), "abcdef");
+        assert_eq!(tail_chunks(std::iter::empty(), 10), "");
+        // "é" is two bytes: a cut inside it moves past it.
+        assert_eq!(tail_chunks(["xé", "z"].into_iter(), 2), "z");
+        assert_eq!(tail_chunks(["xé", "z"].into_iter(), 3), "éz");
+        let dir = Dir::new("tail");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let c = |seq: u64, at: u64, text: &str| StoredChunk { seq, at, stream: JobStream::Stdout, text: text.to_owned() };
+        let s = Snapshot { job: "job_t".into(), version: 1, total_end: 12, first_at: 0, kept_bytes: 12, ended: true, ended_at_ms: Some(1), min_seq: Some(0), chunks: vec![c(0, 0, "hello "), c(1, 6, "wörld")], git: None };
+        store.write(&s).unwrap();
+        assert_eq!(store.tail("job_t", 5).unwrap(), Some((12, "örld".to_owned())));
+        assert_eq!(store.tail("job_none", 5).unwrap(), None);
+    }
+
+    /// Ended jobs go oldest end first, past what is kept at least and once
+    /// old enough, or past the hard ceilings at any age; one that runs never.
+    #[test]
+    fn retention_lets_the_oldest_ended_go_and_never_one_that_runs() {
+        let dir = Dir::new("retention");
+        let retention = Retention { keep_jobs: 3, min_retain_ms: 1_000, hard_max_jobs: 5, hard_max_bytes: 100, ..Retention::default() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let now = 1_000_000;
+        // One that runs, older than all: never let go.
+        store.write(&snap("job_running", 1, "xxxx", None)).unwrap();
+        // Old ends, written out of order: they go by when they ended.
+        for (job, at) in [("job_old_2", now - 50_000), ("job_old_1", now - 60_000), ("job_old_3", now - 40_000)] {
+            store.write(&snap(job, 1, "0123456789", Some(at))).unwrap();
+        }
+        // Young ends: kept past `keep_jobs`, up to the ceilings.
+        for (job, at) in [("job_young_1", now - 500), ("job_young_2", now - 400)] {
+            store.write(&snap(job, 1, "0123456789", Some(at))).unwrap();
+        }
+        let have = |store: &JobOutputStore| -> Vec<&str> {
+            ["job_running", "job_old_1", "job_old_2", "job_old_3", "job_young_1", "job_young_2"].into_iter().filter(|j| store.stands(j).unwrap().is_some()).collect()
+        };
+        // Five ended, three kept at least: the two oldest go; the third old
+        // one stays, within `keep_jobs`.
+        assert_eq!(store.prune(now).unwrap(), 2);
+        assert_eq!(have(&store), vec!["job_running", "job_old_3", "job_young_1", "job_young_2"]);
+        // More young ones: past `keep_jobs` but young, kept up to the hard
+        // ceiling of jobs; past it, the oldest go at any age.
+        for (n, job) in ["job_y3", "job_y4", "job_y5"].into_iter().enumerate() {
+            store.write(&snap(job, 1, "0123456789", Some(now - 300 + n as i64))).unwrap();
+        }
+        assert_eq!(store.prune(now).unwrap(), 1, "six ended, five at most: the oldest goes");
+        assert_eq!(have(&store), vec!["job_running", "job_young_1", "job_young_2"]);
+        assert!(store.stands("job_y5").unwrap().is_some());
+        // The byte ceiling: one big young end pushes the oldest out.
+        store.write(&snap("job_big", 1, &"b".repeat(70), Some(now - 10))).unwrap();
+        let gone = store.prune(now).unwrap();
+        assert!(gone >= 1);
+        let left: u64 = ["job_young_1", "job_young_2", "job_y3", "job_y4", "job_y5", "job_big"].iter().filter_map(|j| store.stands(j).unwrap()).map(|s| s.total_end).sum();
+        assert!(left <= 100, "within the byte ceiling: {left}");
+        assert!(store.stands("job_big").unwrap().is_some(), "the newest stays");
+        assert!(store.stands("job_young_1").unwrap().is_none(), "the oldest went first");
+        assert!(store.stands("job_running").unwrap().is_some(), "one that runs is never let go");
+        // Old enough now: down to `keep_jobs`.
+        let later = now + 10_000;
+        store.prune(later).unwrap();
+        let ended = ["job_young_1", "job_young_2", "job_y3", "job_y4", "job_y5", "job_big"].iter().filter(|j| store.stands(j).unwrap().is_some()).count();
+        assert_eq!(ended, 3);
+        assert!(store.stands("job_running").unwrap().is_some());
+    }
+
+    /// A hub that starts again marks what was open here as ended, so it
+    /// stays readable and is let go in its turn.
+    #[test]
+    fn the_sweep_ends_what_was_open_and_keeps_its_output() {
+        let dir = Dir::new("sweep");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&snap("job_open", 3, "half way", None)).unwrap();
+        store.write(&snap("job_done", 2, "all", Some(10))).unwrap();
+        drop(store);
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        assert_eq!(store.sweep(99).unwrap(), 1);
+        let open = store.stands("job_open").unwrap().unwrap();
+        assert_eq!((open.ended, open.ended_at_ms, open.version), (true, Some(99), 4));
+        assert_eq!(text_of(&store, "job_open").as_deref(), Some("half way"));
+        let done = store.stands("job_done").unwrap().unwrap();
+        assert_eq!((done.ended_at_ms, done.version), (Some(10), 2), "an ended job is left as it was");
+    }
+
+    /// Reads go through a connection of their own: one is answered while
+    /// the writer's is held (a write or a prune under way).
+    #[test]
+    fn reads_never_wait_on_the_writer() {
+        let dir = Dir::new("reader");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&snap("job_r", 1, "kept", Some(5))).unwrap();
+        let writing = store.conn();
+        assert_eq!(text_of(&store, "job_r").as_deref(), Some("kept"));
+        assert!(store.stands("job_r").unwrap().is_some_and(|s| s.ended));
+        assert_eq!(store.load("job_r").unwrap().unwrap().total_end, 4);
+        drop(writing);
+        // And the reader sees what is written after it opened.
+        store.write(&snap("job_r", 2, "kept more", Some(6))).unwrap();
+        assert_eq!(text_of(&store, "job_r").as_deref(), Some("kept more"));
+        let limit: i64 = store.conn().query_row("PRAGMA journal_size_limit", [], |row| row.get(0)).unwrap();
+        assert_eq!(limit, 64 * 1024 * 1024);
+    }
+
+    /// P0-B.1: a store made before the Git columns gains them as it opens
+    /// (once, however often it opens), its rows reading as from no Git;
+    /// where in Git a job was packed from is kept across opening again,
+    /// an unborn `HEAD` too, and a later snapshot that does not say it
+    /// never unsays it.
+    #[test]
+    fn git_provenance_is_kept_and_a_store_from_before_gains_its_columns() {
+        let dir = Dir::new("git-migrate");
+        {
+            let old = Connection::open(dir.db()).unwrap();
+            old.execute_batch(SCHEMA).unwrap();
+            old.execute_batch(
+                "CREATE TABLE job_receipts (job_id TEXT PRIMARY KEY, scope TEXT NOT NULL, tree TEXT NOT NULL, command TEXT NOT NULL, env TEXT NOT NULL,
+                 exit_code INTEGER NOT NULL, finished_at_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL, summary_tail TEXT NOT NULL, reused_of TEXT);",
+            )
+            .unwrap();
+            old.execute(
+                "INSERT INTO job_output_meta (job_id, total_end, first_at, kept_bytes, ended, ended_at_ms, updated_at_ms, version) VALUES ('job_legacy', 3, 0, 3, 1, 5, 5, 1)",
+                [],
+            )
+            .unwrap();
+            old.execute("INSERT INTO job_output_chunks (job_id, seq, at, stream, text) VALUES ('job_legacy', 0, 0, 'stdout', 'old')", []).unwrap();
+            old.execute(
+                "INSERT INTO job_receipts (job_id, scope, tree, command, env, exit_code, finished_at_ms, output_bytes, summary_tail, reused_of)
+                 VALUES ('job_legacy', 'prj_a', 't1-x', 'true', 'auto|default', 0, 5, 3, 'old', NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        drop(store);
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        for table in ["job_output_meta", "job_receipts"] {
+            let cols: Vec<String> = store
+                .conn()
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name LIKE 'git_%' ORDER BY cid"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(cols, ["git_head", "git_tree", "git_dirty", "git_dirty_paths"], "{table}");
+        }
+        let legacy = store.read("job_legacy", &OutputQuery::from_after(0)).unwrap().unwrap();
+        assert_eq!(legacy, json!({ "chunks": [{ "stream": "stdout", "text": "old" }], "next": 3, "end": 3, "dropped": false }), "no Git keys from a row from before");
+        assert_eq!(store.load("job_legacy").unwrap().unwrap().git, None);
+        let receipt = store.receipt("job_legacy").unwrap().expect("a receipt from before still reads");
+        assert_eq!((receipt.git.as_ref(), receipt.summary_tail.as_str()), (None, "old"));
+        let said = receipt.said(false);
+        assert!(["git_head", "git_tree", "git_dirty"].iter().all(|k| said.get(k).is_none()), "{said}");
+
+        let git = PackGit { head: Some("a".repeat(40)), tree: Some("b".repeat(40)), dirty: true, dirty_paths: vec!["?? verify-src/".into()] };
+        store.write(&Snapshot { git: Some(git.clone()), ..snap("job_git", 1, "built", None) }).unwrap();
+        let unborn = PackGit { head: None, tree: None, dirty: false, dirty_paths: Vec::new() };
+        store.write(&Snapshot { git: Some(unborn.clone()), ..snap("job_unborn", 1, "x", Some(9)) }).unwrap();
+        // A later snapshot that says nothing of Git keeps what was said.
+        store.write(&snap("job_git", 2, "built and tested", Some(10))).unwrap();
+        drop(store);
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        assert_eq!(store.load("job_git").unwrap().unwrap().git, Some(git.clone()));
+        let read = store.read("job_git", &OutputQuery::from_after(0)).unwrap().unwrap();
+        assert_eq!((read["git_head"].as_str(), read["git_tree"].as_str(), read["git_dirty"].as_bool()), (Some("a".repeat(40).as_str()), Some("b".repeat(40).as_str()), Some(true)));
+        assert_eq!(read["git_dirty_paths"], json!(["?? verify-src/"]), "why it read dirty, kept through a later snapshot and a reopen");
+        assert_eq!(read["end"], 16);
+        assert_eq!(store.load("job_unborn").unwrap().unwrap().git, Some(unborn));
+        let read = store.read("job_unborn", &OutputQuery::from_after(0)).unwrap().unwrap();
+        assert!(read.get("git_head").is_none() && read.get("git_tree").is_none() && read.get("git_dirty_paths").is_none(), "{read}");
+        assert_eq!(read["git_dirty"], false);
+    }
+
+    #[test]
+    fn git_columns_read_back_as_they_were_written() {
+        assert_eq!(git_from_cols(None, None, None, None), None);
+        assert_eq!(git_from_cols(None, None, None, Some("[\"?? x\"]".into())), None, "paths alone say nothing of Git");
+        for git in [
+            PackGit { head: Some("a".repeat(40)), tree: Some("b".repeat(40)), dirty: false, dirty_paths: Vec::new() },
+            PackGit { head: Some("c".repeat(64)), tree: Some("d".repeat(64)), dirty: true, dirty_paths: Vec::new() },
+            PackGit { head: None, tree: None, dirty: true, dirty_paths: Vec::new() },
+            PackGit { head: None, tree: None, dirty: false, dirty_paths: Vec::new() },
+            PackGit { head: Some("a".repeat(40)), tree: Some("b".repeat(40)), dirty: true, dirty_paths: vec!["?? verify-src/".into(), " M \"a b\\tc.rs\"".into(), "…".into()] },
+        ] {
+            let (h, t, d, p) = git_cols(Some(&git));
+            assert_eq!(p.is_some(), !git.dirty_paths.is_empty(), "NULL where there are none");
+            assert_eq!(git_from_cols(h.map(str::to_owned), t.map(str::to_owned), d, p), Some(git));
+        }
+        // A column that does not read as a list reads as none.
+        assert_eq!(git_from_cols(None, None, Some(1), Some("not json".into())), Some(PackGit { dirty: true, ..PackGit::default() }));
+        let mut out = json!({});
+        attach_git(&mut out, Some(&PackGit { dirty: true, dirty_paths: vec!["?? verify-src/".into()], ..PackGit::default() }));
+        assert_eq!(out, json!({ "git_dirty": true, "git_dirty_paths": ["?? verify-src/"] }));
+        let mut out = json!({ "end": 0 });
+        attach_git(&mut out, None);
+        assert_eq!(out, json!({ "end": 0 }));
+    }
+
+    /// Reads cut on character boundaries and say what was dropped.
+    #[test]
+    fn slices_cut_on_characters_and_say_what_was_dropped() {
+        let chunks = [(10u64, JobStream::Stdout, "aé"), (13, JobStream::Stderr, "z")];
+        assert_eq!(slice_chunks(chunks, 14, 0), json!({ "chunks": [{ "stream": "stdout", "text": "aé" }, { "stream": "stderr", "text": "z" }], "next": 14, "end": 14, "dropped": true }));
+        assert_eq!(slice_chunks(chunks, 14, 10)["dropped"], false);
+        // Inside the two bytes of "é": from its start.
+        assert_eq!(slice_chunks(chunks, 14, 12)["chunks"][0]["text"], "é");
+        assert_eq!(slice_chunks(chunks, 14, 14), json!({ "chunks": [], "next": 14, "end": 14, "dropped": false }));
+        assert_eq!(slice_chunks(std::iter::empty(), 0, 0), json!({ "chunks": [], "next": 0, "end": 0, "dropped": false }));
+    }
+
+    fn chunk(seq: u64, at: u64, stream: JobStream, text: &str) -> StoredChunk {
+        StoredChunk { seq, at, stream, text: text.to_owned() }
+    }
+
+    /// An ended job's snapshot of `chunks`, laid end to end from byte 0.
+    fn ended_chunks(job: &str, ended_at: i64, chunks: &[(JobStream, &str)]) -> Snapshot {
+        let mut at = 0u64;
+        let chunks: Vec<StoredChunk> = chunks
+            .iter()
+            .enumerate()
+            .map(|(seq, (stream, text))| {
+                let c = chunk(seq as u64, at, *stream, text);
+                at += text.len() as u64;
+                c
+            })
+            .collect();
+        Snapshot { job: job.to_owned(), version: 1, total_end: at, first_at: 0, kept_bytes: at, ended: true, ended_at_ms: Some(ended_at), min_seq: Some(0), chunks, git: None }
+    }
+
+    /// `first_at` and `kept_bytes` as the store's meta row has them.
+    fn meta(store: &JobOutputStore, job: &str) -> (u64, u64) {
+        store.conn().query_row("SELECT first_at, kept_bytes FROM job_output_meta WHERE job_id = ?1", [job], |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))).unwrap()
+    }
+
+    /// A loose retention, to be tightened field by field: nothing is cut or
+    /// let go until a test says so.
+    fn loose() -> Retention {
+        Retention {
+            keep_jobs: 1_000,
+            min_retain_ms: i64::MAX,
+            hard_max_jobs: 1_000,
+            hard_max_bytes: u64::MAX,
+            compact_tail_bytes: 16,
+            full_keep_jobs: 1_000,
+            full_min_retain_ms: i64::MAX,
+            full_max_bytes: u64::MAX,
+        }
+    }
+
+    /// The defaults: output is cut to its tail long before any job is let
+    /// go whole, and a job is let go only after days.
+    #[test]
+    fn the_default_retention_cuts_before_it_lets_go() {
+        let r = Retention::default();
+        assert_eq!((r.compact_tail_bytes, r.full_keep_jobs, r.full_min_retain_ms, r.full_max_bytes), (16 * 1024, 1024, 24 * 60 * 60 * 1000, 512 * 1024 * 1024));
+        assert_eq!((r.keep_jobs, r.min_retain_ms, r.hard_max_jobs, r.hard_max_bytes), (4096, 7 * 24 * 60 * 60 * 1000, 32_768, 1024 * 1024 * 1024));
+        assert!(r.full_max_bytes < r.hard_max_bytes && r.full_keep_jobs < r.keep_jobs && r.full_min_retain_ms < r.min_retain_ms);
+        assert!(r.compact_tail_bytes < KEEP_BYTES as u64);
+        // The budget split: full-size output up to its ceiling, and every
+        // other job kept as a tail, fit under the hard byte ceiling.
+        const { assert!(DISK_FULL_MAX_BYTES + DISK_HARD_MAX_JOBS * COMPACT_TAIL_BYTES <= DISK_HARD_MAX_BYTES) };
+        assert_eq!((ceil_char("aé", 0), ceil_char("aé", 2), ceil_char("aé", 3), ceil_char("aé", 9)), (0, 3, 3, 3));
+    }
+
+    /// Past the bytes kept whole, the oldest ended jobs are cut to their
+    /// tail before any is let go: each still reads, from any byte, with
+    /// what it printed in all, saying its front was dropped.
+    #[test]
+    fn compaction_keeps_the_tail_before_any_job_goes() {
+        let dir = Dir::new("compact");
+        let retention = Retention { full_max_bytes: 150, hard_max_bytes: 250, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let now = 1_000_000;
+        let line = |n: u64| format!("line {n:04} of forty bytes, give or take.\n");
+        assert_eq!(line(1).len(), 40);
+        for (job, at) in [("job_1", now - 300), ("job_2", now - 200), ("job_3", now - 100)] {
+            let lines: Vec<String> = (0..2).map(line).collect();
+            let text = format!("{}{}{}", lines[0], lines[1], &line(2)[..20]);
+            store.write(&ended_chunks(job, at, &[(JobStream::Stdout, &lines[0]), (JobStream::Stderr, &lines[1]), (JobStream::Stdout, &text[80..])])).unwrap();
+        }
+        let before = store.load("job_3").unwrap().unwrap();
+        // 300 bytes: the two oldest are cut (to 16 bytes each), and none go.
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned { compacted: 2, deleted: 0 });
+        for job in ["job_1", "job_2"] {
+            let read = store.read(job, &OutputQuery::from_after(0)).unwrap().expect("still read, never gone");
+            assert_eq!(read, json!({ "chunks": [{ "stream": "stdout", "text": " 0002 of forty b" }], "next": 100, "end": 100, "dropped": true }), "{job}");
+            assert_eq!(meta(&store, job), (84, 16));
+            let stands = store.stands(job).unwrap().unwrap();
+            assert_eq!((stands.ended, stands.ended_at_ms, stands.version, stands.total_end), (true, Some(if job == "job_1" { now - 300 } else { now - 200 }), 1, 100));
+            assert_eq!(store.tail(job, 4).unwrap(), Some((100, "ty b".to_owned())));
+            assert_eq!(store.tail(job, 1_000).unwrap(), Some((100, " 0002 of forty b".to_owned())));
+            assert_eq!(store.read(job, &OutputQuery::from_after(90)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stdout", "text": "of forty b" }], "next": 100, "end": 100, "dropped": false }));
+            assert_eq!(store.read(job, &OutputQuery::from_after(100)).unwrap().unwrap()["chunks"], json!([]));
+        }
+        assert_eq!(store.load("job_3").unwrap().unwrap(), before, "the newest is kept whole");
+        // Within bounds now: a second prune does nothing.
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned::default());
+        assert_eq!(store.prune(now).unwrap(), 0);
+    }
+
+    /// A cut inside a character moves past it; streams, numbers and where
+    /// each byte starts stay as they were, and reads from the store answer
+    /// as they would have of what is left.
+    #[test]
+    fn compaction_cuts_on_characters_and_keeps_offsets_and_streams() {
+        let dir = Dir::new("compact-utf8");
+        // Past `full_keep_jobs` and old enough: cut, at any byte count.
+        let retention = Retention { compact_tail_bytes: 8, full_keep_jobs: 0, full_min_retain_ms: 1_000, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let now = 1_000_000;
+        // "ééé" is six bytes, at 4..10; eight bytes back from 13 is inside
+        // its first "é" (4..6), so it keeps "éé" from 6.
+        store.write(&ended_chunks("job_u", now - 5_000, &[(JobStream::Stdout, "aaaa"), (JobStream::Stderr, "ééé"), (JobStream::Stdout, "xyz")])).unwrap();
+        // Ended too lately: kept whole.
+        store.write(&ended_chunks("job_new", now - 10, &[(JobStream::Stdout, "a long line, longer than eight")])).unwrap();
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned { compacted: 1, deleted: 0 });
+        let loaded = store.load("job_u").unwrap().unwrap();
+        assert_eq!(loaded.chunks, vec![chunk(1, 6, JobStream::Stderr, "éé"), chunk(2, 10, JobStream::Stdout, "xyz")]);
+        assert_eq!((loaded.total_end, loaded.version), (13, 1));
+        assert_eq!(meta(&store, "job_u"), (6, 7));
+        assert_eq!(store.read("job_u", &OutputQuery::from_after(0)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stderr", "text": "éé" }, { "stream": "stdout", "text": "xyz" }], "next": 13, "end": 13, "dropped": true }));
+        // From inside the second "é" (8..10): from its start, as before.
+        assert_eq!(store.read("job_u", &OutputQuery::from_after(9)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stderr", "text": "é" }, { "stream": "stdout", "text": "xyz" }], "next": 13, "end": 13, "dropped": false }));
+        assert_eq!(store.read("job_u", &OutputQuery::from_after(11)).unwrap().unwrap()["chunks"], json!([{ "stream": "stdout", "text": "yz" }]));
+        let memory = slice_chunks(loaded.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), 13, 8);
+        assert_eq!(store.read("job_u", &OutputQuery::from_after(8)).unwrap().unwrap(), memory);
+        assert_eq!(store.tail("job_u", 5).unwrap(), Some((13, "éxyz".to_owned())));
+        assert_eq!(store.tail("job_u", 4).unwrap(), Some((13, "xyz".to_owned())));
+        assert_eq!(meta(&store, "job_new").1, 30, "a young one is kept whole");
+
+        // Room for less than a character of the straddling chunk: it goes whole.
+        let dir = Dir::new("compact-utf8-drop");
+        let store = JobOutputStore::open_with(&dir.db(), Retention { compact_tail_bytes: 4, ..retention }).unwrap();
+        store.write(&ended_chunks("job_d", now - 5_000, &[(JobStream::Stdout, "aaaa"), (JobStream::Stderr, "ééé"), (JobStream::Stdout, "xyz")])).unwrap();
+        assert_eq!(store.prune_with_stats(now).unwrap().compacted, 1);
+        assert_eq!(store.load("job_d").unwrap().unwrap().chunks, vec![chunk(2, 10, JobStream::Stdout, "xyz")]);
+        assert_eq!(meta(&store, "job_d"), (10, 3));
+        assert_eq!(store.read("job_d", &OutputQuery::from_after(0)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stdout", "text": "xyz" }], "next": 13, "end": 13, "dropped": true }));
+        // One chunk alone, bigger than the tail: its back is kept.
+        store.write(&ended_chunks("job_one", now - 5_000, &[(JobStream::Stderr, "0123456789")])).unwrap();
+        store.prune(now).unwrap();
+        assert_eq!(store.load("job_one").unwrap().unwrap().chunks, vec![chunk(0, 6, JobStream::Stderr, "6789")]);
+        assert_eq!(meta(&store, "job_one"), (6, 4));
+    }
+
+    /// P0-B.1: a job cut to its tail keeps where in Git its folder was
+    /// packed from, said as before beside what was dropped.
+    #[test]
+    fn compaction_keeps_git_provenance() {
+        let dir = Dir::new("compact-git");
+        let retention = Retention { full_keep_jobs: 0, full_min_retain_ms: 0, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let git = PackGit { head: Some("a".repeat(40)), tree: Some("b".repeat(40)), dirty: true, dirty_paths: vec!["?? verify-src/".into(), " M src/lib.rs".into()] };
+        store.write(&Snapshot { git: Some(git.clone()), ..ended_chunks("job_g", 1, &[(JobStream::Stdout, &"x".repeat(100))]) }).unwrap();
+        assert_eq!(store.prune_with_stats(1_000_000).unwrap(), Pruned { compacted: 1, deleted: 0 });
+        assert_eq!(meta(&store, "job_g"), (84, 16));
+        assert_eq!(store.load("job_g").unwrap().unwrap().git, Some(git));
+        let read = store.read("job_g", &OutputQuery::from_after(0)).unwrap().unwrap();
+        assert_eq!(read["dropped"], true);
+        assert_eq!((read["git_head"].as_str(), read["git_tree"].as_str(), read["git_dirty"].as_bool()), (Some("a".repeat(40).as_str()), Some("b".repeat(40).as_str()), Some(true)));
+        assert_eq!(read["git_dirty_paths"], json!(["?? verify-src/", " M src/lib.rs"]), "why it read dirty survives compaction");
+    }
+
+    /// A job that runs is never cut nor let go, however big and old.
+    #[test]
+    fn compaction_never_touches_a_job_that_runs() {
+        let dir = Dir::new("compact-running");
+        let retention = Retention { full_max_bytes: 0, hard_max_bytes: 0, hard_max_jobs: 0, keep_jobs: 0, min_retain_ms: 0, full_keep_jobs: 0, full_min_retain_ms: 0, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let mut running = ended_chunks("job_running", 0, &[(JobStream::Stdout, &"r".repeat(100)), (JobStream::Stderr, &"s".repeat(100))]);
+        running.ended = false;
+        running.ended_at_ms = None;
+        store.write(&running).unwrap();
+        let before = store.load("job_running").unwrap().unwrap();
+        store.write(&ended_chunks("job_ended", 1, &[(JobStream::Stdout, &"e".repeat(100))])).unwrap();
+        // The ended one is cut, then let go (past every ceiling); the one
+        // that runs stays as it was.
+        assert_eq!(store.prune_with_stats(1_000_000).unwrap(), Pruned { compacted: 1, deleted: 1 });
+        assert_eq!(store.load("job_running").unwrap().unwrap(), before);
+        assert_eq!(meta(&store, "job_running"), (0, 200));
+        assert!(!store.stands("job_running").unwrap().unwrap().ended);
+        assert_eq!(store.stands("job_ended").unwrap(), None);
+        assert_eq!(store.prune_with_stats(2_000_000).unwrap(), Pruned::default());
+        assert_eq!(store.load("job_running").unwrap().unwrap(), before);
+    }
+
+    /// Jobs are let go whole only once old enough past `keep_jobs`, or past
+    /// the hard ceilings once cutting every one left them still past.
+    #[test]
+    fn jobs_go_whole_only_after_the_retention_or_past_the_hard_ceilings() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let dir = Dir::new("compact-archive");
+        let retention = Retention { keep_jobs: 1, min_retain_ms: 7 * DAY, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let now = 100 * DAY;
+        store.write(&ended_chunks("job_a", now - DAY, &[(JobStream::Stdout, "a")])).unwrap();
+        store.write(&ended_chunks("job_b", now - DAY + 1, &[(JobStream::Stdout, "b")])).unwrap();
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned::default(), "a day old: kept");
+        assert_eq!(store.prune_with_stats(now + 6 * DAY - 1).unwrap(), Pruned::default(), "just short of seven days: kept");
+        assert_eq!(store.prune_with_stats(now + 6 * DAY).unwrap(), Pruned { compacted: 0, deleted: 1 }, "seven days: the oldest goes, down to `keep_jobs`");
+        assert_eq!(store.stands("job_a").unwrap(), None);
+        assert!(store.stands("job_b").unwrap().is_some());
+
+        // Past the hard byte ceiling: every job is cut first, and only what
+        // is still past it goes, oldest first.
+        let dir = Dir::new("compact-hard");
+        let store = JobOutputStore::open_with(&dir.db(), Retention { hard_max_bytes: 40, ..loose() }).unwrap();
+        for (n, job) in ["job_1", "job_2", "job_3"].into_iter().enumerate() {
+            store.write(&ended_chunks(job, now - 100 + n as i64, &[(JobStream::Stdout, &"x".repeat(100))])).unwrap();
+        }
+        // 300 bytes: cut to 16 each (48), then the oldest goes (32).
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned { compacted: 3, deleted: 1 });
+        assert_eq!(store.stands("job_1").unwrap(), None);
+        for job in ["job_2", "job_3"] {
+            assert_eq!(meta(&store, job), (84, 16));
+            assert_eq!(store.read(job, &OutputQuery::from_after(0)).unwrap().unwrap()["end"], 100);
+        }
+        // Past the hard ceiling on jobs: the oldest goes, however young.
+        let dir = Dir::new("compact-hard-jobs");
+        let store = JobOutputStore::open_with(&dir.db(), Retention { hard_max_jobs: 1, ..loose() }).unwrap();
+        store.write(&ended_chunks("job_x", now - 2, &[(JobStream::Stdout, "x")])).unwrap();
+        store.write(&ended_chunks("job_y", now - 1, &[(JobStream::Stdout, "y")])).unwrap();
+        assert_eq!(store.prune(now).unwrap(), 1);
+        assert_eq!(store.stands("job_x").unwrap(), None);
+    }
+
+    /// Past the soft bounds alone, one prune cuts at most
+    /// `COMPACT_BATCH_MOST` jobs, the oldest; the next cuts the rest.
+    #[test]
+    fn compaction_past_soft_bounds_is_batched() {
+        let dir = Dir::new("compact-batch");
+        let retention = Retention { full_keep_jobs: 0, full_min_retain_ms: 0, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let many = COMPACT_BATCH_MOST + 6;
+        for n in 0..many {
+            store.write(&ended_chunks(&format!("job_{n:03}"), n as i64, &[(JobStream::Stdout, &"z".repeat(20))])).unwrap();
+        }
+        assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned { compacted: COMPACT_BATCH_MOST, deleted: 0 });
+        assert_eq!(meta(&store, "job_000").1, 16);
+        assert_eq!(meta(&store, &format!("job_{:03}", COMPACT_BATCH_MOST - 1)).1, 16);
+        assert_eq!(meta(&store, &format!("job_{:03}", COMPACT_BATCH_MOST)).1, 20, "past the batch: next time");
+        assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned { compacted: 6, deleted: 0 });
+        assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned::default());
+
+        // No tail to cut to, or one as big as all that is kept: never cut.
+        for tail in [0, KEEP_BYTES as u64] {
+            let dir = Dir::new(&format!("compact-off-{tail}"));
+            let store = JobOutputStore::open_with(&dir.db(), Retention { compact_tail_bytes: tail, ..retention }).unwrap();
+            store.write(&ended_chunks("job_off", 0, &[(JobStream::Stdout, &"z".repeat(20))])).unwrap();
+            assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned::default());
+            assert_eq!(meta(&store, "job_off").1, 20);
+        }
+    }
+
+    /// The full-size byte ceiling counts only jobs kept whole: many tails
+    /// already cut never push young full-size jobs to be cut; past the
+    /// hard ceiling they are cut, before any job goes.
+    #[test]
+    fn the_full_byte_ceiling_counts_only_jobs_kept_whole() {
+        let dir = Dir::new("compact-full-bytes");
+        let retention = Retention { full_max_bytes: 250, hard_max_bytes: 500, ..loose() };
+        let store = JobOutputStore::open_with(&dir.db(), retention).unwrap();
+        let now = 1_000_000;
+        // Twenty small ended jobs, each within the tail: 320 bytes.
+        for n in 0..20 {
+            store.write(&ended_chunks(&format!("job_small_{n:02}"), now - 1_000 + n, &[(JobStream::Stdout, &"s".repeat(16))])).unwrap();
+        }
+        // Two young full-size ones: 120 bytes kept whole, under
+        // `full_max_bytes`, though all ended bytes (440) are past it.
+        store.write(&ended_chunks("job_full_1", now - 20, &[(JobStream::Stdout, &"f".repeat(60))])).unwrap();
+        store.write(&ended_chunks("job_full_2", now - 10, &[(JobStream::Stdout, &"g".repeat(60))])).unwrap();
+        // 440 bytes ended (under the hard ceiling), 120 kept whole: none cut.
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned::default(), "tails never count against the full-size ceiling");
+        assert_eq!((meta(&store, "job_full_1").1, meta(&store, "job_full_2").1), (60, 60));
+        // Past the hard ceiling (560 > 500): the oldest full-size job is
+        // cut (to 16, 516 bytes left), then the next (472); none goes.
+        store.write(&ended_chunks("job_full_3", now - 5, &[(JobStream::Stdout, &"h".repeat(120))])).unwrap();
+        assert_eq!(store.prune_with_stats(now).unwrap(), Pruned { compacted: 2, deleted: 0 });
+        assert_eq!((meta(&store, "job_full_1").1, meta(&store, "job_full_2").1, meta(&store, "job_full_3").1), (16, 16, 120));
+        assert_eq!(store.read("job_full_1", &OutputQuery::from_after(0)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stdout", "text": "f".repeat(16) }], "next": 60, "end": 60, "dropped": true }));
+        assert!((0..20).all(|n| meta(&store, &format!("job_small_{n:02}")).1 == 16), "every small job stays");
+    }
+
+    /// `chunks` laid end to end from byte `from`, and where they end.
+    fn laid<'a>(from: u64, chunks: &[(JobStream, &'a str)]) -> (Vec<(u64, JobStream, &'a str)>, u64) {
+        let mut at = from;
+        let laid = chunks
+            .iter()
+            .map(|(stream, text)| {
+                let c = (at, *stream, *text);
+                at += text.len() as u64;
+                c
+            })
+            .collect();
+        (laid, at)
+    }
+
+    /// The query `args` ask for (a `job` added), or why it is refused.
+    fn ask(mut args: Value) -> Result<OutputQuery, String> {
+        args["job"] = json!("job_01M9D1C1B0AAH8K71QE6PTNPP8");
+        OutputQuery::from_args(&serde_json::from_value(args).expect("arguments"))
+    }
+
+    fn read(chunks: &[(u64, JobStream, &str)], end: u64, args: Value) -> Value {
+        read_chunks(chunks.iter().copied(), end, &ask(args).expect("a query"))
+    }
+
+    /// The texts a read gave, as (stream, text).
+    fn said(read: &Value) -> Vec<(String, String)> {
+        read["chunks"].as_array().unwrap().iter().map(|c| (c["stream"].as_str().unwrap().to_owned(), c["text"].as_str().unwrap().to_owned())).collect()
+    }
+
+    fn out(text: &str) -> (String, String) {
+        ("stdout".to_owned(), text.to_owned())
+    }
+
+    fn err(text: &str) -> (String, String) {
+        ("stderr".to_owned(), text.to_owned())
+    }
+
+    /// `max_bytes` caps a read from the head, cut on characters; reading
+    /// on from `next` gives the rest, byte for byte; more than `READ_MOST`
+    /// is read as `READ_MOST`.
+    #[test]
+    fn max_bytes_caps_a_read_and_reading_on_gives_the_rest() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "hello\n"), (JobStream::Stderr, "world\n")]);
+        assert_eq!(read(&chunks, end, json!({ "max_bytes": 4 })), json!({ "chunks": [{ "stream": "stdout", "text": "hell" }], "next": 4, "end": 12, "dropped": false }));
+        assert_eq!(said(&read(&chunks, end, json!({ "after": 4, "max_bytes": 4 }))), [out("o\n"), err("wo")]);
+        assert_eq!(read(&chunks, end, json!({ "after": 4, "max_bytes": 4 }))["next"], 8);
+        let mut after = 0u64;
+        let mut whole = String::new();
+        for _ in 0..10 {
+            let page = read(&chunks, end, json!({ "after": after, "max_bytes": 5 }));
+            whole.extend(said(&page).into_iter().map(|(_, text)| text));
+            after = page["next"].as_u64().unwrap();
+            if after == end {
+                break;
+            }
+        }
+        assert_eq!((whole.as_str(), after), ("hello\nworld\n", end));
+        assert_eq!(ask(json!({ "max_bytes": 1_000_000 })).unwrap().max_bytes, READ_MOST);
+        assert_eq!(ask(json!({ "max_bytes": u32::MAX })).unwrap().max_bytes, READ_MOST);
+        assert_eq!(ask(json!({})).unwrap().max_bytes, READ_MOST);
+        // Left out, the read is the one it always was.
+        assert_eq!(read(&chunks, end, json!({ "after": 3 })), slice_chunks(chunks.iter().copied(), end, 3));
+    }
+
+    /// A cap that lands inside a character stops before it; one smaller
+    /// than the character at the start gives that character, so reading
+    /// on always gets somewhere; past the first piece it never goes over.
+    #[test]
+    fn max_bytes_cuts_on_characters_and_always_reads_on() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aéb")]);
+        assert_eq!(read(&chunks, end, json!({ "max_bytes": 2 })), json!({ "chunks": [{ "stream": "stdout", "text": "a" }], "next": 1, "end": 4, "dropped": false }));
+        assert_eq!(read(&chunks, end, json!({ "after": 1, "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 3, "end": 4, "dropped": false }));
+        assert_eq!(read(&chunks, end, json!({ "after": 3, "max_bytes": 1 }))["chunks"][0]["text"], "b");
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "a"), (JobStream::Stderr, "é")]);
+        assert_eq!(read(&chunks, end, json!({ "max_bytes": 2 })), json!({ "chunks": [{ "stream": "stdout", "text": "a" }], "next": 1, "end": 3, "dropped": false }));
+        // A character wider than the cap, given whole, then a chunk after
+        // it: no room is left (never less than none), and that is all.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "é"), (JobStream::Stdout, "x")]);
+        assert_eq!(read(&chunks, end, json!({ "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 2, "end": 3, "dropped": false }));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "Done ✓"), (JobStream::Stdout, "\nnext step\n")]);
+        assert_eq!(read(&chunks, end, json!({ "after": 5, "max_bytes": 2 })), json!({ "chunks": [{ "stream": "stdout", "text": "✓" }], "next": 8, "end": 19, "dropped": false }));
+    }
+
+    /// `from: "tail"` gives the newest `max_bytes` kept, each chunk's
+    /// stream as it was, starting on a character, never over the cap;
+    /// `dropped` says part of what was asked for is no longer kept.
+    #[test]
+    fn the_tail_reads_the_newest_bytes_by_stream() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "one\n"), (JobStream::Stderr, "two\n"), (JobStream::Stdout, "three\n")]);
+        assert_eq!(read(&chunks, end, json!({ "from": "tail", "max_bytes": 6 })), json!({ "chunks": [{ "stream": "stdout", "text": "three\n" }], "next": 14, "end": 14, "dropped": false }));
+        assert_eq!(said(&read(&chunks, end, json!({ "from": "tail", "max_bytes": 8 }))), [err("o\n"), out("three\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "from": "tail", "max_bytes": 100 }))), [out("one\n"), err("two\n"), out("three\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "from": "tail", "after": 0 }))).len(), 3, "`after: 0` is no `after`");
+        // Its front let go: dropped only when the tail asked reaches past it.
+        let (kept, end) = laid(4, &[(JobStream::Stderr, "two\n"), (JobStream::Stdout, "three\n")]);
+        assert_eq!(read(&kept, end, json!({ "from": "tail", "max_bytes": 100 }))["dropped"], true);
+        assert_eq!(read(&kept, end, json!({ "from": "tail", "max_bytes": 10 })), json!({ "chunks": [{ "stream": "stderr", "text": "two\n" }, { "stream": "stdout", "text": "three\n" }], "next": 14, "end": 14, "dropped": false }));
+        // On a character, never over the cap.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aéb")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "from": "tail", "max_bytes": 2 }))), [out("b")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "from": "tail", "max_bytes": 3 }))), [out("éb")]);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aé")]);
+        assert_eq!(read(&chunks, end, json!({ "from": "tail", "max_bytes": 1 })), json!({ "chunks": [], "next": 3, "end": 3, "dropped": false }));
+        assert_eq!(read(&[], 0, json!({ "from": "tail" })), json!({ "chunks": [], "next": 0, "end": 0, "dropped": false }));
+    }
+
+    /// A job's log, its lines printed across chunks and both streams.
+    fn log() -> (Vec<(u64, JobStream, &'static str)>, u64) {
+        laid(0, &[(JobStream::Stdout, "compiling foo\nwarn"), (JobStream::Stdout, "ing: unused\nERROR one\n"), (JobStream::Stderr, "error: two\r\n"), (JobStream::Stdout, "done\n")])
+    }
+
+    /// `grep` keeps the lines holding its text, a line printed across
+    /// chunks of one stream read as one; case counts only when `grep`
+    /// holds an uppercase letter, or as `case_sensitive` says.
+    #[test]
+    fn grep_keeps_matching_lines_with_smart_case() {
+        let (chunks, end) = log();
+        assert_eq!(read(&chunks, end, json!({ "grep": "warning" })), json!({ "chunks": [{ "stream": "stdout", "text": "warning: unused\n" }], "next": end, "end": end, "dropped": false, "truncated": false }));
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "error" }))), [out("ERROR one\n"), err("error: two\r\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "ERROR" }))), [out("ERROR one\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "error", "case_sensitive": true }))), [err("error: two\r\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "ERROR", "case_sensitive": false }))), [out("ERROR one\n"), err("error: two\r\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "nowhere" }))), Vec::<(String, String)>::new());
+        // A pattern's own characters are text, not a regular expression.
+        assert!(said(&read(&chunks, end, json!({ "grep": "e.r" }))).is_empty());
+        // Case beyond ASCII.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "Straße ÉCOLE\nother\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "école" }))), [out("Straße ÉCOLE\n")]);
+        assert!(said(&read(&chunks, end, json!({ "grep": "école", "case_sensitive": true }))).is_empty());
+    }
+
+    /// With `regex`, `grep` is a regular expression, its `$` at a line's
+    /// end before LF or CRLF alike.
+    #[test]
+    fn grep_as_a_regular_expression() {
+        let (chunks, end) = log();
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "two$", "regex": true }))), [err("error: two\r\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "^(compiling|done)$|unused$", "regex": true }))).concat_texts(), "warning: unused\ndone\n");
+        // Lines of one stream in a row are one chunk.
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "one$|^done", "regex": true }))), [out("ERROR one\ndone\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "e.r", "regex": true }))), [out("ERROR one\n"), err("error: two\r\n")]);
+    }
+
+    trait Texts {
+        fn concat_texts(&self) -> String;
+    }
+
+    impl Texts for Vec<(String, String)> {
+        fn concat_texts(&self) -> String {
+            self.iter().map(|(_, text)| text.as_str()).collect()
+        }
+    }
+
+    /// Streams are never joined into one line, nor bytes of one stream
+    /// that do not follow each other; a piece with no line end is never
+    /// glued to the next.
+    #[test]
+    fn grep_lines_keep_to_their_stream() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "ab"), (JobStream::Stderr, "cd\n"), (JobStream::Stdout, "ef\n")]);
+        assert!(said(&read(&chunks, end, json!({ "grep": "bcd" }))).is_empty());
+        assert!(said(&read(&chunks, end, json!({ "grep": "abef" }))).is_empty());
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "ab" }))), [out("ab")]);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "x1"), (JobStream::Stderr, "y\n"), (JobStream::Stdout, "x2\n")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "x" }))), [out("x1"), out("x2\n")]);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "x1\nx2")]);
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "x" }))), [out("x1\nx2")]);
+    }
+
+    /// From the head, matching lines up to `max_bytes`: `truncated` says
+    /// more were left, `next` where the first left out starts; a line
+    /// alone over the cap gives its front, and reading on its rest.
+    #[test]
+    fn grep_from_the_head_pages_on_from_next() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "m1\nx\nm2\nm3\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "max_bytes": 6 })), json!({ "chunks": [{ "stream": "stdout", "text": "m1\nm2\n" }], "next": 8, "end": 11, "dropped": false, "truncated": true }));
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "max_bytes": 6, "after": 8 })), json!({ "chunks": [{ "stream": "stdout", "text": "m3\n" }], "next": 11, "end": 11, "dropped": false, "truncated": false }));
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "after": 20 })), json!({ "chunks": [], "next": 20, "end": 11, "dropped": false, "truncated": false }));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "long-match-line\nm\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "match", "max_bytes": 5 })), json!({ "chunks": [{ "stream": "stdout", "text": "long-" }], "next": 5, "end": 18, "dropped": false, "truncated": true }));
+        assert_eq!(read(&chunks, end, json!({ "grep": "match", "max_bytes": 5, "after": 5 })), json!({ "chunks": [{ "stream": "stdout", "text": "match" }], "next": 10, "end": 18, "dropped": false, "truncated": true }));
+        // The rest of a matching line is still that line's, the match left
+        // behind on the page before.
+        assert_eq!(read(&chunks, end, json!({ "grep": "match", "max_bytes": 5, "after": 10 })), json!({ "chunks": [{ "stream": "stdout", "text": "-line" }], "next": 15, "end": 18, "dropped": false, "truncated": true }));
+        assert_eq!(read(&chunks, end, json!({ "grep": "match", "max_bytes": 5, "after": 15 })), json!({ "chunks": [{ "stream": "stdout", "text": "\n" }], "next": 18, "end": 18, "dropped": false, "truncated": false }));
+        let mut after = 0u64;
+        let mut whole = String::new();
+        loop {
+            let page = read(&chunks, end, json!({ "grep": "match", "max_bytes": 5, "after": after }));
+            whole.extend(said(&page).into_iter().map(|(_, text)| text));
+            after = page["next"].as_u64().unwrap();
+            if page["truncated"] == false {
+                break;
+            }
+        }
+        assert_eq!(whole, "long-match-line\n", "paged, the line comes back whole");
+        // From inside a line that does not match: none of it.
+        assert!(said(&read(&chunks, end, json!({ "grep": "match", "after": 17 }))).is_empty());
+        // Less than a character of room: that character all the same.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "ééé\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "é", "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 2, "end": 7, "dropped": false, "truncated": true }));
+        // That character the whole line: more only if a later line matches.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "é")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "é", "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 2, "end": 2, "dropped": false, "truncated": false }));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "é\n"), (JobStream::Stdout, "é\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "é", "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 2, "end": 6, "dropped": false, "truncated": true }));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "é"), (JobStream::Stderr, "x\n"), (JobStream::Stdout, "é")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "é", "max_bytes": 1 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 4, "end": 6, "dropped": false, "truncated": true }));
+        assert_eq!(read(&chunks, end, json!({ "grep": "é", "max_bytes": 1, "after": 4 })), json!({ "chunks": [{ "stream": "stdout", "text": "é" }], "next": 6, "end": 6, "dropped": false, "truncated": false }));
+        // Its front let go.
+        let (chunks, end) = laid(5, &[(JobStream::Stdout, "m9\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m" }))["dropped"], true);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "after": 5 }))["dropped"], false);
+    }
+
+    /// From the tail, the newest matching lines that fit, oldest first;
+    /// a newest line alone over the cap gives its end.
+    #[test]
+    fn grep_from_the_tail_takes_the_newest_lines() {
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "m1\nx\n"), (JobStream::Stderr, "m2\n"), (JobStream::Stdout, "m3\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "from": "tail", "max_bytes": 6 })), json!({ "chunks": [{ "stream": "stderr", "text": "m2\n" }, { "stream": "stdout", "text": "m3\n" }], "next": 11, "end": 11, "dropped": false, "truncated": true }));
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "m", "from": "tail" }))), [out("m1\n"), err("m2\n"), out("m3\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "from": "tail" }))["truncated"], false);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, "aaaa-match\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "match", "from": "tail", "max_bytes": 6 })), json!({ "chunks": [{ "stream": "stdout", "text": "match\n" }], "next": 11, "end": 11, "dropped": false, "truncated": true }));
+        let (chunks, end) = laid(5, &[(JobStream::Stdout, "m9\n")]);
+        assert_eq!(read(&chunks, end, json!({ "grep": "m", "from": "tail" })), json!({ "chunks": [{ "stream": "stdout", "text": "m9\n" }], "next": 8, "end": 8, "dropped": true, "truncated": false }));
+        assert_eq!(read(&[], 0, json!({ "grep": "m", "from": "tail" })), json!({ "chunks": [], "next": 0, "end": 0, "dropped": false, "truncated": false }));
+    }
+
+    /// Arguments that cannot be read together are refused, saying why.
+    #[test]
+    fn a_query_asked_wrong_is_refused() {
+        let refused = |args: Value| ask(args).unwrap_err();
+        assert_eq!(refused(json!({ "max_bytes": 0 })), "`max_bytes` must be at least 1");
+        assert_eq!(refused(json!({ "from": "tail", "after": 3 })), "`from: \"tail\"` cannot be combined with `after`");
+        assert_eq!(refused(json!({ "grep": "" })), "`grep` must not be empty");
+        assert_eq!(refused(json!({ "grep": "a".repeat(1_025) })), "`grep` is too long (at most 1024 characters)");
+        assert!(ask(json!({ "grep": "é".repeat(1_024) })).is_ok(), "characters, not bytes");
+        // The longest text, matched without case, still compiles.
+        assert!(ask(json!({ "grep": "ſk".repeat(512) })).is_ok());
+        assert!(ask(json!({ "grep": "[a-z]{0,4000}[^a-z]" })).is_ok(), "as text, nothing repeats");
+        assert_eq!(refused(json!({ "regex": true })), "`regex` requires `grep`");
+        assert_eq!(refused(json!({ "case_sensitive": false })), "`case_sensitive` requires `grep`");
+        assert!(refused(json!({ "grep": "(unclosed", "regex": true })).starts_with("invalid `grep` regex: "));
+        // A counted repetition too big to match in time: refused as it is
+        // compiled, never run over a job's output.
+        assert!(refused(json!({ "grep": "[a-z]{0,4000}[^a-z]", "regex": true })).starts_with("invalid `grep` regex: "));
+        assert!(ask(json!({ "grep": "^test .* (ok|FAILED)$|error\\[E[0-9]{4}\\]", "regex": true })).is_ok(), "an everyday pattern compiles");
+        assert!(ask(json!({ "grep": "(unclosed" })).is_ok(), "as text it is no regular expression");
+        assert!(ask(json!({ "from": "head", "after": 3 })).is_ok());
+    }
+
+    /// The store reads a query as memory does.
+    #[test]
+    fn the_store_reads_a_query_as_memory_does() {
+        let dir = Dir::new("query");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let parts = [(JobStream::Stdout, "compiling foo\nwarn"), (JobStream::Stdout, "ing: unused\nERROR one\n"), (JobStream::Stderr, "error: two\r\n"), (JobStream::Stdout, "done\n")];
+        store.write(&ended_chunks("job_q", now_ms(), &parts)).unwrap();
+        let (chunks, end) = laid(0, &parts);
+        for args in [json!({ "max_bytes": 7, "after": 3 }), json!({ "from": "tail", "max_bytes": 9 }), json!({ "grep": "error" }), json!({ "grep": "one$|^done", "regex": true, "from": "tail", "max_bytes": 12 })] {
+            let query = ask(args.clone()).unwrap();
+            assert_eq!(store.read("job_q", &query).unwrap().unwrap(), read_chunks(chunks.iter().copied(), end, &query), "{args}");
+        }
+    }
+}

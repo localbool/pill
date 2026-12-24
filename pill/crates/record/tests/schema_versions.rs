@@ -1,0 +1,1115 @@
+//! Stories about the record's schema version, the steps that bring an older
+//! record up to date, and what the record lets go of as it ages.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::*;
+use pill_record::{
+    migrate_to, user_version, verify_schema, MigrateError, Migration, RecordStore,
+    Retention, SqliteStore, StoreError, CURRENT_SCHEMA_VERSION, MIGRATIONS,
+};
+use rusqlite::Connection;
+
+/// A folder of its own for one test, emptied first.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pill-schema-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn raw(path: &Path) -> Connection {
+    Connection::open(path).unwrap()
+}
+
+/// Every table in the file with how many rows it holds.
+fn counts(conn: &Connection) -> Vec<(String, i64)> {
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    names
+        .into_iter()
+        .map(|name| {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (name, n)
+        })
+        .collect()
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .any(|name| name.unwrap() == column)
+}
+
+/// A record made on an empty file carries the version of the tables this
+/// build writes, and opening it again leaves it there.
+#[test]
+fn a_new_record_is_at_the_current_schema_version() {
+    let dir = folder("fresh");
+    let path = dir.join("record.db");
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(store);
+    assert_eq!(user_version(&raw(&path)).unwrap(), CURRENT_SCHEMA_VERSION);
+    let again = SqliteStore::open(&path).unwrap();
+    assert_eq!(again.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(again);
+    let reader = SqliteStore::open_reader(&path).unwrap();
+    assert_eq!(reader.revision(), Revision::ZERO);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record a newer pill-hub wrote is not opened, for writing or reading,
+/// and is left exactly as it was: this build never writes over a shape it
+/// does not know.
+#[test]
+fn a_record_from_a_newer_hub_is_refused() {
+    let dir = folder("newer");
+    let path = dir.join("record.db");
+    let w = World::with(SqliteStore::open(&path).unwrap());
+    let rev = w.store.revision();
+    drop(w);
+    raw(&path)
+        .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+        .unwrap();
+    let before = counts(&raw(&path));
+
+    let err = SqliteStore::open(&path)
+        .err()
+        .expect("a newer record is refused");
+    assert!(
+        matches!(&err, StoreError::Migrate(MigrateError::Newer { found, supported })
+            if *found == CURRENT_SCHEMA_VERSION + 1 && *supported == CURRENT_SCHEMA_VERSION),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("newer pill-hub"), "{err}");
+    let err = SqliteStore::open_reader(&path)
+        .err()
+        .expect("a reader refuses it too");
+    assert!(
+        matches!(err, StoreError::Migrate(MigrateError::Newer { .. })),
+        "{err:?}"
+    );
+
+    let conn = raw(&path);
+    assert_eq!(user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION + 1);
+    assert_eq!(counts(&conn), before);
+    assert!(rev > Revision::ZERO);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a later release's first step will look like: a project gains a
+/// column of its own, filled from its JSON, with an index on it.
+fn project_names(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE r_project ADD COLUMN name TEXT;\
+         UPDATE r_project SET name = json_extract(body, '$.name');\
+         CREATE INDEX r_project_name ON r_project(name);",
+    )
+}
+
+/// A step that fails halfway: its column is added, then a statement fails.
+fn half_done(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE r_project ADD COLUMN later TEXT;\
+         UPDATE r_project SET later = 'x';\
+         INSERT INTO no_such_table VALUES (1);",
+    )
+}
+
+/// A record written at the current version is brought up to a (test-only)
+/// next version in place: every row is still there, the new column is
+/// filled from each row's JSON and the new index is used. A step that then
+/// fails is rolled back whole, and the record stays at the version before.
+#[test]
+fn an_older_record_is_brought_up_in_place_and_a_failed_step_rolls_back() {
+    let dir = folder("migrate");
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let spring = w.project("Spring launch");
+    let autumn = w.project("Autumn launch");
+    let outcome = w.outcome(&spring, "Figures collected");
+    let rev = w.store.revision();
+    drop(w);
+
+    // At this build's version (one step ahead under `next-schema`), each
+    // test step one past it.
+    let now = CURRENT_SCHEMA_VERSION;
+    let mut conn = raw(&path);
+    assert_eq!(user_version(&conn).unwrap(), now);
+    let before = counts(&conn);
+
+    let mut steps: Vec<Migration> = MIGRATIONS.to_vec();
+    steps.push(Migration {
+        to: now + 1,
+        name: "projects keep their name beside their JSON",
+        up: project_names,
+    });
+    assert_eq!(migrate_to(&mut conn, now + 1, &steps).unwrap(), now + 1);
+    assert_eq!(user_version(&conn).unwrap(), now + 1);
+
+    // Every row of every table is still there.
+    assert_eq!(counts(&conn), before);
+    let named: Vec<(String, String)> = conn
+        .prepare("SELECT id, name FROM r_project WHERE gone = 0 ORDER BY name")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        named,
+        vec![
+            (autumn.to_string(), "Autumn launch".to_owned()),
+            (spring.to_string(), "Spring launch".to_owned()),
+        ]
+    );
+    let plan: String = conn
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM r_project WHERE name = 'Spring launch'",
+            [],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("r_project_name"), "{plan}");
+
+    // A step that fails leaves nothing of itself.
+    steps.push(Migration {
+        to: now + 2,
+        name: "a step that fails halfway",
+        up: half_done,
+    });
+    let err = migrate_to(&mut conn, now + 2, &steps).unwrap_err();
+    assert!(matches!(err, MigrateError::Failed { to, .. } if to == now + 2), "{err}");
+    assert_eq!(user_version(&conn).unwrap(), now + 1);
+    assert!(!has_column(&conn, "r_project", "later"));
+    assert!(has_column(&conn, "r_project", "name"));
+    assert_eq!(counts(&conn), before);
+    drop(conn);
+
+    // This build stops at its own version, so it refuses the record it
+    // cannot write without losing the new column.
+    assert!(matches!(
+        SqliteStore::open(&path).err(),
+        Some(StoreError::Migrate(MigrateError::Newer { found, .. })) if found == now + 1
+    ));
+
+    // Put back at this build's version, it reads the record as it was.
+    let conn = raw(&path);
+    conn.pragma_update(None, "user_version", now).unwrap();
+    conn.execute_batch("DROP INDEX r_project_name; ALTER TABLE r_project DROP COLUMN name;")
+        .unwrap();
+    drop(conn);
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.revision(), rev);
+    assert!(store
+        .row(&RowRef::new(RowKind::Outcome, outcome.as_str()))
+        .unwrap()
+        .is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every table's columns (name, type, not null, default, key) and every
+/// index's table and columns: the shape of a file, without its rows.
+fn shape(conn: &Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    let objects: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT type, name, tbl_name FROM sqlite_master \
+             WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (kind, name, table) in objects {
+        let pragma = if kind == "table" { "table_info" } else { "index_xinfo" };
+        let cols: Vec<String> = conn
+            .prepare(&format!("PRAGMA {pragma}(\"{name}\")"))
+            .unwrap()
+            .query_map([], |row| {
+                Ok((0..6)
+                    .map(|n| match row.get_ref(n) {
+                        Ok(value) => format!("{value:?}"),
+                        Err(_) => String::new(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|"))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        out.push(format!("{kind} {name} on {table}: {}", cols.join("; ")));
+    }
+    out
+}
+
+/// Whether the file has any table or index whose name holds `like`.
+fn has_any(conn: &Connection, like: &str) -> bool {
+    conn.prepare("SELECT name FROM sqlite_master WHERE name LIKE ?1")
+        .unwrap()
+        .exists([format!("%{like}%")])
+        .unwrap()
+}
+
+/// A record made new at version 17, one written at version 1 (before the
+/// wiki), one at version 2 (before the Assistant), one at version 3
+/// (before the wiki's pictures), one at version 4 (before Memory's curated
+/// tier), one at version 5 (before outward actions), one at version 6
+/// (before the hub's skills and MCP servers), one at version 7 (before
+/// sidebar pages), one at version 8 (before integrations' profiles),
+/// one at version 9 (before deliverables), one at version 10 (before a
+/// row may name a view), one at version 11 (before contact wikis), one at
+/// version 12 (before the decision ledger), one at version 13 (before
+/// retention provenance) and one at version 15 (before shared assistant
+/// notes), each brought up,
+/// end in one shape. The new one is made whole by `schema::create` and runs
+/// no step; each old one runs the steps it lacks. Each keeps every row it
+/// had and takes new rows after, and the curated tier is filled from the
+/// rows it had.
+#[test]
+fn a_record_made_new_and_one_brought_up_have_one_shape() {
+    let dir = folder("parity");
+
+    // New at this build's version (17; 18 under `next-schema`).
+    let fresh_path = dir.join("fresh.db");
+    drop(SqliteStore::open(&fresh_path).unwrap());
+    let fresh = raw(&fresh_path);
+    assert_eq!(user_version(&fresh).unwrap(), CURRENT_SCHEMA_VERSION);
+
+    // Written at version 1, as a build before the wiki wrote it, at
+    // version 2, as a build before the Assistant wrote it, at version 3,
+    // before the wiki kept pictures, at version 4, before the curated
+    // tier, at version 5, before outward actions, at version 6, before
+    // the hub's skills and MCP servers, at version 7, before sidebar
+    // pages, at version 8, before integrations' profiles, at version 9,
+    // before deliverables, at version 10, before a row may name a view,
+    // at version 11, before contact wikis, at version 12, before the
+    // decision ledger, and at version 13, before retention provenance:
+    // each with a row.
+    let mut olds = Vec::new();
+    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15] {
+        let path = dir.join(format!("v{at}.db"));
+        let mut old = raw(&path);
+        assert_eq!(migrate_to(&mut old, at, MIGRATIONS).unwrap(), at);
+        assert_eq!(has_any(&old, "wiki"), at >= 2, "v{at}");
+        assert_eq!(has_any(&old, "assistant"), at >= 3, "v{at}");
+        for table in ["r_assistant_request", "r_preapproval", "r_audit_entry", "r_a2a_message", "r_subscription"] {
+            assert_eq!(has_any(&old, table), at >= 3, "v{at} {table}");
+        }
+        assert_eq!(has_any(&old, "r_wiki_asset"), at >= 4, "v{at}");
+        assert_eq!(has_any(&old, "curated"), at >= 5, "v{at}");
+        assert_eq!(has_any(&old, "r_outward_action"), at >= 6, "v{at}");
+        assert_eq!(has_any(&old, "r_skill") || has_any(&old, "r_mcp_server"), at >= 7, "v{at}");
+        assert_eq!(has_any(&old, "sidebar_page"), at >= 8, "v{at}");
+        assert_eq!(has_any(&old, "r_integration_"), at >= 9, "v{at}");
+        assert_eq!(has_any(&old, "r_deliverable"), at >= 10, "v{at}");
+        // Contact wikis are schema 12's: no `contact` column before it.
+        if at >= 2 {
+            assert_eq!(has_column(&old, "r_wiki_page", "contact"), at >= 12, "v{at}");
+            assert_eq!(has_column(&old, "wiki_fts", "contact"), at >= 12, "v{at}");
+        }
+        if at >= 4 {
+            assert_eq!(has_column(&old, "r_wiki_asset", "contact"), at >= 12, "v{at}");
+        }
+        assert_eq!(has_any(&old, "r_decision"), at >= 13, "v{at}");
+        assert_eq!(has_any(&old, "retention_prov"), at >= 14, "v{at}");
+        assert_eq!(has_any(&old, "r_integration_session"), at >= 15, "v{at}");
+        assert!(!has_any(&old, "r_assistant_note"), "v{at}: shared assistant notes are schema 16's");
+        old.execute(
+            "INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')",
+            [],
+        )
+        .unwrap();
+        let before = counts(&old);
+        drop(old);
+
+        // Opened by this build: brought up by the steps it lacks.
+        let mut w = World::with(SqliteStore::open(&path).unwrap());
+        let project = w.project("Spring launch");
+        let member = w.member();
+        w.ok(member, Command::WikiWrite(WikiWrite {
+            project: Some(project.clone()),
+            slug: "architecture".into(),
+            title: Some("Architecture".into()),
+            summary: Some("How the parts fit".into()),
+            body: "# Parts".into(),
+            ..Default::default()
+        }));
+        drop(w);
+        let old = raw(&path);
+        assert_eq!(user_version(&old).unwrap(), CURRENT_SCHEMA_VERSION);
+        assert!(has_column(&old, "r_wiki_page", "contact") && has_column(&old, "r_wiki_asset", "contact") && has_column(&old, "wiki_fts", "contact"), "v{at}");
+        // The page written once brought up is in the curated tier.
+        let pages: i64 = old
+            .query_row("SELECT COUNT(*) FROM curated_doc WHERE kind = 'wiki' AND path = 'architecture'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(pages, 1, "v{at}");
+        let kept: i64 = old
+            .query_row("SELECT COUNT(*) FROM r_thing WHERE id = 'kept'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1, "v{at} {before:?}");
+        // The Assistant's Memory takes rows once brought up.
+        old.execute(
+            "INSERT INTO assistant_memory (thread_id, contact_id, contact_name, contact_tier, line, at, speaker, text) \
+             VALUES ('th_1', 'ct_1', 'Maya', 'trusted', 'imessage', 1, 'contact', 'see you at 9')",
+            [],
+        )
+        .unwrap();
+        olds.push(old);
+    }
+
+    verify_schema(&fresh).unwrap();
+    let fresh_shape = shape(&fresh);
+    for line in [
+        "table r_wiki_page on r_wiki_page",
+        "index r_wiki_page_slug on r_wiki_page",
+        "table r_assistant_request on r_assistant_request",
+        "table r_subscription on r_subscription",
+        "table assistant_memory on assistant_memory",
+        "index idx_amem_contact_at on assistant_memory",
+        "table r_wiki_asset on r_wiki_asset",
+        "index r_wiki_asset_i0 on r_wiki_asset",
+        "table curated_doc on curated_doc",
+        "index curated_doc_scope on curated_doc",
+        "table curated_fts on curated_fts",
+        "table r_outward_action on r_outward_action",
+        "index r_outward_action_i0 on r_outward_action",
+        "index r_outward_action_i1 on r_outward_action",
+        "index r_outward_action_rev on r_outward_action",
+        "table r_skill on r_skill",
+        "index r_skill_slug on r_skill",
+        "table r_mcp_server on r_mcp_server",
+        "index r_mcp_server_name on r_mcp_server",
+        "index r_mcp_server_i0 on r_mcp_server",
+        "table r_sidebar_page on r_sidebar_page",
+        "index r_sidebar_page_i0 on r_sidebar_page",
+        "index r_sidebar_page_i1 on r_sidebar_page",
+        "index r_sidebar_page_rev on r_sidebar_page",
+        "index r_sidebar_page_slug on r_sidebar_page",
+        "table r_sidebar_page_entry on r_sidebar_page_entry",
+        "index r_sidebar_page_entry_i0 on r_sidebar_page_entry",
+        "index r_sidebar_page_entry_key on r_sidebar_page_entry",
+        "table r_integration_connection on r_integration_connection",
+        "index r_integration_connection_one on r_integration_connection",
+        "table r_integration_profile on r_integration_profile",
+        "index r_integration_profile_slug on r_integration_profile",
+        "table r_integration_access on r_integration_access",
+        "table r_integration_thread_grant on r_integration_thread_grant",
+        "index r_integration_thread_grant_i1 on r_integration_thread_grant",
+        "table r_integration_access_request on r_integration_access_request",
+        "table r_deliverable on r_deliverable",
+        "index r_deliverable_i0 on r_deliverable",
+        "index r_deliverable_i1 on r_deliverable",
+        "table r_deliverable_revision on r_deliverable_revision",
+        "index r_deliverable_revision_seq on r_deliverable_revision",
+        "index idx_deliverable_source_key on r_deliverable",
+        "table r_deliverable_note on r_deliverable_note",
+        "index r_deliverable_note_i2 on r_deliverable_note",
+        "table r_deliverable_pin on r_deliverable_pin",
+        "index r_wiki_page_contact on r_wiki_page",
+        "index r_wiki_page_contact_slug on r_wiki_page",
+        "index r_wiki_asset_contact on r_wiki_asset",
+        "index r_wiki_asset_project_live on r_wiki_asset",
+        "index r_wiki_asset_contact_live on r_wiki_asset",
+        "index wiki_fts_contact on wiki_fts",
+        "table r_decision on r_decision",
+        "index r_decision_i0 on r_decision",
+        "index r_decision_i1 on r_decision",
+        "index r_decision_rev on r_decision",
+        "table retention_provenance on retention_provenance",
+        "index retention_prov_lookup on retention_provenance",
+        "index retention_prov_at on retention_provenance",
+        "table r_integration_session on r_integration_session",
+        "table r_assistant_note on r_assistant_note",
+        "index r_assistant_note_i0 on r_assistant_note",
+        "index r_assistant_note_i1 on r_assistant_note",
+        "index r_assistant_note_i2 on r_assistant_note",
+        "index r_assistant_note_rev on r_assistant_note",
+    ] {
+        assert!(fresh_shape.iter().any(|have| have.starts_with(line)), "{line}");
+    }
+    for old in &olds {
+        verify_schema(old).unwrap();
+        assert_eq!(fresh_shape, shape(old));
+    }
+    drop((fresh, olds));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record whose tables differ from what this build declares is refused
+/// when it is opened, not when a query fails later.
+#[test]
+fn a_record_whose_tables_drifted_is_refused_on_open() {
+    let dir = folder("drift");
+    let path = dir.join("record.db");
+    drop(SqliteStore::open(&path).unwrap());
+    // An index this build declares, on other columns.
+    raw(&path)
+        .execute_batch("DROP INDEX r_item_i0; CREATE INDEX r_item_i0 ON r_item(state);")
+        .unwrap();
+    let err = SqliteStore::open(&path).err().expect("drift is refused");
+    assert!(matches!(err, StoreError::Schema(_)), "{err:?}");
+    assert!(err.to_string().contains("r_item_i0"), "{err}");
+
+    // A column this build declares, gone.
+    let dir = folder("drift-col");
+    let path = dir.join("record.db");
+    drop(SqliteStore::open(&path).unwrap());
+    raw(&path)
+        .execute_batch("DROP INDEX r_hold_i1; ALTER TABLE r_hold DROP COLUMN release_at;")
+        .unwrap();
+    let err = SqliteStore::open(&path).err().expect("drift is refused");
+    assert!(err.to_string().contains("release_at"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An index this build added without a schema step (a thread's jobs by
+/// thread and time, `r_job_j0`; the recalls by whether gone and time,
+/// `r_recall_i1`) is made on a record that lacks it when the record opens,
+/// and the record stays at its version: a live record from before them is
+/// brought up in place, with no migration.
+#[test]
+fn an_index_a_record_lacks_is_made_when_it_opens() {
+    let dir = folder("index-backfill");
+    let path = dir.join("record.db");
+    drop(SqliteStore::open(&path).unwrap());
+    let index = |conn: &Connection, name: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+            [name],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    {
+        // A record as a hub from before these indexes left it.
+        let conn = raw(&path);
+        conn.execute_batch("DROP INDEX r_job_j0; DROP INDEX r_recall_i1;").unwrap();
+        assert_eq!(index(&conn, "r_job_j0"), None);
+        assert!(verify_schema(&conn).is_err(), "a record without r_job_j0 is short of this build");
+        assert_eq!(user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(store);
+    let conn = raw(&path);
+    let job = index(&conn, "r_job_j0").expect("r_job_j0 is made on open");
+    assert!(
+        job.contains("json_extract(body, '$.thread'), json_extract(body, '$.at')"),
+        "{job}"
+    );
+    let recall = index(&conn, "r_recall_i1").expect("r_recall_i1 is made on open");
+    assert!(recall.contains("(\"gone\", \"at\")"), "{recall}");
+    verify_schema(&conn).unwrap();
+    assert_eq!(user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(conn);
+    // Opened again, nothing more is made and nothing moves.
+    let again = SqliteStore::open(&path).unwrap();
+    assert_eq!(again.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn place_add(name: &str) -> Command {
+    Command::PlaceAdd(PlaceAdd { region: None, reach: None, 
+        kind: PlaceKind::Node,
+        id: None,
+        keeps_idle: None,
+        updates: None,
+        provider: String::new(),
+        name: name.into(),
+        location: Where::Here,
+        at_once: 1,
+        when_full: WhenFull::Queue,
+    })
+}
+
+/// Command results older than the cutoff are let go of, oldest first and
+/// no more than asked, while recent ones still answer a retry and the
+/// rows, the revision and the history are untouched. Then the history of
+/// a row removed long ago goes, and the history of rows still there stays.
+#[test]
+fn old_command_results_and_the_history_of_removed_rows_are_let_go_of() {
+    let mut w = World::new();
+    let member = w.member();
+
+    // Day 0: a place is added and removed again; another is added and
+    // stays.
+    let first = w.envelope(member.clone(), place_add("Old box"));
+    let applied = w.store.apply(&first, w.now).unwrap();
+    let old: PlaceId = made(&applied);
+    w.pass(MINUTE);
+    let second = w.envelope(
+        member.clone(),
+        Command::PlaceRemove(OnPlace { place: old.clone() }),
+    );
+    w.store.apply(&second, w.now).unwrap();
+    w.pass(MINUTE);
+    let third = w.envelope(member.clone(), place_add("Kept box"));
+    let applied = w.store.apply(&third, w.now).unwrap();
+    let kept: PlaceId = made(&applied);
+
+    // Forty days later, a project.
+    w.pass(40 * DAY);
+    let fourth = w.envelope(member.clone(), place_add("New box"));
+    w.store.apply(&fourth, w.now).unwrap();
+
+    let rev = w.store.revision();
+    let history = w.store.events_since(Revision::ZERO).unwrap();
+    let places = w.store.rows(RowKind::Place).unwrap();
+
+    // At most one per call: the oldest goes first.
+    let cutoff = w.now - 30 * DAY;
+    assert_eq!(w.store.prune_commands_before(cutoff, 1).unwrap(), 1);
+    assert_eq!(w.store.prune_commands_before(cutoff, 100).unwrap(), 1);
+    // Nothing older is left. The newest command before the cutoff is kept:
+    // its revision is the floor every later command is at or above.
+    assert_eq!(w.store.prune_commands_before(cutoff, 100).unwrap(), 0);
+
+    // The rows, the revision and the history are as they were.
+    assert_eq!(w.store.revision(), rev);
+    assert_eq!(w.store.rows(RowKind::Place).unwrap(), places);
+    assert_eq!(w.store.events_since(Revision::ZERO).unwrap(), history);
+
+    // A recent command sent again is still answered from its first time.
+    let again = w.store.apply(&fourth, w.now).unwrap();
+    assert!(again.replayed);
+    let again = w.store.apply(&third, w.now).unwrap();
+    assert!(again.replayed);
+    assert_eq!(w.store.revision(), rev);
+
+    // The history of the removed place goes; the kept place's, the
+    // workspace's and the latest revision's stay.
+    let removed = w
+        .store
+        .prune(
+            &Retention {
+                commands_for: Some(30 * DAY),
+                events_for: Some(30 * DAY),
+                history_for: None,
+                ..Retention::default()
+            },
+            w.now,
+        )
+        .unwrap();
+    assert_eq!(removed.commands, 0);
+    assert!(removed.events >= 2, "{removed:?}");
+    let old_ref = RowRef::new(RowKind::Place, old.as_str());
+    let kept_ref = RowRef::new(RowKind::Place, kept.as_str());
+    assert!(w
+        .store
+        .events_of(&old_ref, EventKind::PlaceAdded)
+        .unwrap()
+        .is_empty());
+    assert!(w
+        .store
+        .events_of(&old_ref, EventKind::PlaceRemoved)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        w.store
+            .events_of(&kept_ref, EventKind::PlaceAdded)
+            .unwrap()
+            .len(),
+        1
+    );
+    let left = w.store.events_since(Revision::ZERO).unwrap();
+    assert_eq!(left.len() as u64, history.len() as u64 - removed.events);
+    assert!(left.iter().all(|event| event.row != old_ref));
+    assert_eq!(left.last(), history.last());
+    assert_eq!(w.store.revision(), rev);
+    assert_eq!(w.store.rows(RowKind::Place).unwrap(), places);
+
+    // The record carries on from where it was.
+    let next = w.ok(member, place_add("Another box"));
+    assert_eq!(next.revision, rev.next());
+}
+
+/// A backlog of expired command results larger than one call removes is
+/// worked through in bounded chunks, oldest first, until only what the
+/// floor keeps is left; the rows and the revision are untouched.
+#[test]
+fn a_backlog_larger_than_one_chunk_is_pruned_across_calls() {
+    let mut w = World::new();
+    let member = w.member();
+    for n in 0..2_500 {
+        let command = w.envelope(member.clone(), place_add(&format!("Box {n}")));
+        w.store.apply(&command, w.now).unwrap();
+        w.pass(MINUTE);
+    }
+    // Forty days later, one more: it and the newest old one are kept.
+    w.pass(40 * DAY);
+    let newest = w.envelope(member.clone(), place_add("New box"));
+    w.store.apply(&newest, w.now).unwrap();
+    let rev = w.store.revision();
+    let places = w.store.rows(RowKind::Place).unwrap();
+
+    let retention = Retention {
+        commands_for: Some(30 * DAY),
+        events_for: None,
+        history_for: None,
+        at_most: 1_000,
+        ..Retention::default()
+    };
+    let mut chunks = Vec::new();
+    loop {
+        let pruned = w.store.prune(&retention, w.now).unwrap();
+        chunks.push(pruned.commands);
+        if pruned.commands < retention.at_most as u64 {
+            break;
+        }
+    }
+    assert!(chunks.len() >= 3, "{chunks:?}");
+    assert!(chunks[..chunks.len() - 1].iter().all(|n| *n == 1_000), "{chunks:?}");
+    assert!(chunks.iter().sum::<u64>() >= 2_499, "{chunks:?}");
+    assert_eq!(w.store.prune(&retention, w.now).unwrap().commands, 0);
+    assert_eq!(w.store.revision(), rev);
+    assert_eq!(w.store.rows(RowKind::Place).unwrap(), places);
+    assert!(w.store.apply(&newest, w.now).unwrap().replayed);
+}
+
+/// A row changed many times keeps its newest history and everything recent;
+/// its older churn is compacted away. The rows, the removal markers, the
+/// revision and every catch-up (from nothing, as a cold boot reads, and from
+/// any revision in the middle) are exactly what they were, and a retried
+/// command is still answered from its first time.
+#[test]
+fn a_long_history_is_compacted_and_every_catch_up_stays_lossless() {
+    let mut w = World::new();
+    let member = w.member();
+    let busy: PlaceId = made(&w.ok(member.clone(), place_add("Busy box")));
+    let gone: PlaceId = made(&w.ok(member.clone(), place_add("Gone box")));
+    let rename = |place: &PlaceId, n: usize| -> Command {
+        serde_json::from_value(serde_json::json!({ "name": "place.update", "args": { "place": place, "name": format!("Busy box {n}") } })).unwrap()
+    };
+    // Three hundred changes to one row, a month ago.
+    let mut middle = Revision::ZERO;
+    for n in 0..300 {
+        let c = w.envelope(member.clone(), rename(&busy, n));
+        w.store.apply(&c, w.now).unwrap();
+        if n == 150 {
+            middle = w.store.revision();
+        }
+        w.pass(MINUTE);
+    }
+    w.ok(member.clone(), Command::PlaceRemove(OnPlace { place: gone.clone() }));
+    // Recently, a few more, and one whose result a retry may still ask for.
+    w.pass(30 * DAY);
+    let recent = w.envelope(member.clone(), rename(&busy, 1_000));
+    w.store.apply(&recent, w.now).unwrap();
+    for n in 1_001..1_005 {
+        let c = w.envelope(member.clone(), rename(&busy, n));
+        w.store.apply(&c, w.now).unwrap();
+    }
+
+    let busy_ref = RowRef::new(RowKind::Place, busy.as_str());
+    let rev = w.store.revision();
+    let before_history = w.store.events_of(&busy_ref, EventKind::PlaceUpdated).unwrap();
+    assert!(before_history.len() >= 300, "{}", before_history.len());
+    let whole: Vec<Vec<Change>> = SyncCollection::ALL.iter().map(|c| w.store.changes_since(*c, Revision::ZERO).unwrap()).collect();
+    let from_middle: Vec<Vec<Change>> = SyncCollection::ALL.iter().map(|c| w.store.changes_since(*c, middle).unwrap()).collect();
+    let places = w.store.rows(RowKind::Place).unwrap();
+
+    let retention = Retention { history_for: Some(14 * DAY), history_per_row: 64, at_most: 100, ..Retention::default() };
+    // Worked through in chunks of at most `at_most`.
+    let mut compacted = 0;
+    loop {
+        let pruned = w.store.prune(&retention, w.now).unwrap();
+        assert!(pruned.compacted <= 100);
+        compacted += pruned.compacted;
+        if !pruned.full(retention.at_most) {
+            break;
+        }
+    }
+    assert!(compacted >= 200, "{compacted}");
+    assert_eq!(w.store.prune(&retention, w.now).unwrap().compacted, 0, "nothing left to compact");
+
+    // The newest of the row's history, and everything recent, are kept.
+    let after_history = w.store.events_of(&busy_ref, EventKind::PlaceUpdated).unwrap();
+    assert!(after_history.len() >= 64 && after_history.len() < before_history.len(), "{}", after_history.len());
+    assert_eq!(after_history.last(), before_history.last());
+    let tail = &before_history[before_history.len() - 64..];
+    assert!(tail.iter().all(|e| after_history.contains(e)), "the newest 64 are kept");
+    assert!(before_history.iter().filter(|e| e.at >= w.now - 14 * DAY).all(|e| after_history.contains(e)), "everything recent is kept");
+
+    // Nothing a client is sent changed: a cold boot and a catch-up from the middle read the same.
+    assert_eq!(w.store.revision(), rev);
+    assert_eq!(w.store.rows(RowKind::Place).unwrap(), places);
+    let whole_after: Vec<Vec<Change>> = SyncCollection::ALL.iter().map(|c| w.store.changes_since(*c, Revision::ZERO).unwrap()).collect();
+    let middle_after: Vec<Vec<Change>> = SyncCollection::ALL.iter().map(|c| w.store.changes_since(*c, middle).unwrap()).collect();
+    assert_eq!(whole_after, whole, "a cold boot reads the same rows");
+    assert_eq!(middle_after, from_middle, "a catch-up from an old revision reads the same rows and markers");
+
+    // A recent command sent again is answered from its first time; the record carries on.
+    assert!(w.store.apply(&recent, w.now).unwrap().replayed);
+    assert_eq!(w.store.revision(), rev);
+    let next = w.ok(member, place_add("Another box"));
+    assert_eq!(next.revision, rev.next());
+}
+
+/// History a screen reads whole (messages sent on a line) is never compacted.
+#[test]
+fn history_kept_whole_is_never_compacted() {
+    assert!(pill_record::HISTORY_KEPT.contains(&EventKind::ChannelSent));
+    assert!(pill_record::HISTORY_KEPT.contains(&EventKind::AccountResetSpent));
+}
+
+/// A record of schema 6 whose nodes carry their own skills and MCP servers
+/// in their JSON (`r_node`, as `node.set_skills` and `node.set_mcp_servers`
+/// wrote them, with fields of shapes older and newer than this build's) is
+/// brought to schema 7 in place: every node opens and reads as it was, the
+/// hub's own skills and MCP servers start empty beside them, and nothing of
+/// a node's is moved into them.
+#[test]
+fn a_schema_6_record_with_nodes_own_skills_and_mcp_servers_opens_at_7_and_after() {
+    let dir = folder("legacy-node-tools");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    assert_eq!(migrate_to(&mut old, 6, MIGRATIONS).unwrap(), 6);
+    let node = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    let body = serde_json::json!({
+        "id": node, "name": "Studio", "public_key": format!("sha256:{}", "ab".repeat(32)),
+        "skills": [
+            { "name": "notes", "from": "~/skills/notes", "on": true, "projects": [] },
+            { "name": "older", "from": "~/skills/older", "on": false }
+        ],
+        "mcp_servers": [
+            { "name": "tracker", "target": "tracker-mcp --stdio", "on": true },
+            { "name": "docs", "target": "https://docs.example/mcp", "on": true, "projects": ["prj_01ARZ3NDEKTSV4RRFFQ69G5F02"] }
+        ],
+        "a_field_no_build_has_yet": { "kind": "later" },
+        "rev": 1, "created_rev": 1
+    });
+    old.execute(
+        "INSERT INTO r_node (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)",
+        rusqlite::params![node, body.to_string()],
+    )
+    .unwrap();
+    drop(old);
+
+    let store = SqliteStore::open(&path).unwrap();
+    // At 7, or one step ahead (`next-schema`, as CI runs it): no step
+    // touches a node's own JSON.
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let row = store.find::<Node>(node).unwrap().expect("the node reads as it was");
+    assert_eq!(row.name, "Studio");
+    assert_eq!(row.skills.iter().map(|s| (s.name.as_str(), s.on)).collect::<Vec<_>>(), [("notes", true), ("older", false)]);
+    assert_eq!(row.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["tracker", "docs"]);
+    assert_eq!(store.all::<Node>().unwrap().len(), 1);
+    assert!(store.all::<SkillRow>().unwrap().is_empty(), "nothing of a node's is moved");
+    assert!(store.all::<McpServerRow>().unwrap().is_empty(), "nothing of a node's is moved");
+    drop(store);
+    let conn = raw(&path);
+    verify_schema(&conn).unwrap();
+    drop(conn);
+
+    // The same node, with its own skills and MCP servers taken out of its
+    // JSON (as once they are retired): it reads, with none.
+    let conn = raw(&path);
+    let bare = serde_json::json!({ "id": node, "name": "Studio", "public_key": format!("sha256:{}", "ab".repeat(32)), "rev": 1, "created_rev": 1 });
+    conn.execute("UPDATE r_node SET body = ?1 WHERE id = ?2", rusqlite::params![bare.to_string(), node]).unwrap();
+    drop(conn);
+    let store = SqliteStore::open(&path).unwrap();
+    let row = store.find::<Node>(node).unwrap().unwrap();
+    assert!(row.skills.is_empty() && row.mcp_servers.is_empty());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record of schema 13, full of a project and its board, is brought to
+/// schema 17 in place (or one step ahead): every row kept, retention
+/// provenance made empty, and a message then tagged, found by its
+/// provenance and purged as a new record's is.
+#[test]
+fn a_schema_13_record_takes_retention_provenance_once_brought_up() {
+    let dir = folder("provenance-from-13");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    assert_eq!(migrate_to(&mut old, 13, MIGRATIONS).unwrap(), 13);
+    assert!(!has_any(&old, "retention_prov"));
+    old.execute("INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')", []).unwrap();
+    let before = counts(&old);
+    drop(old);
+
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    assert_eq!(w.store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let project = w.project("Spring launch");
+    let worker = w.thread(Some(&project), "Read the drive");
+    let source = RetentionSource { integration_id: "dev.pill.google-workspace".into(), profile_id: None, at: w.now };
+    let tagged = Command::BoardPost(BoardPostArgs { channel: Some("research".into()), body: "Figures from the drive.".into(), retention_sources: vec![source], ..BoardPostArgs::default() });
+    w.ok(World::agent(&worker), tagged);
+    let conn = raw(&path);
+    verify_schema(&conn).unwrap();
+    let kept: i64 = conn.query_row("SELECT COUNT(*) FROM r_thing WHERE id = 'kept'", [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1, "{before:?}");
+    let lines: i64 = conn.query_row("SELECT COUNT(*) FROM retention_provenance WHERE row_kind = 'board_post'", [], |row| row.get(0)).unwrap();
+    assert_eq!(lines, 1);
+    let plan: String = conn
+        .query_row("EXPLAIN QUERY PLAN SELECT row_id FROM retention_provenance WHERE integration_id = 'x' AND at <= 5", [], |row| row.get(3))
+        .unwrap();
+    assert!(plan.contains("retention_prov"), "found by its index, never a scan: {plan}");
+    drop(conn);
+    let purged = w.hub(Command::HubRetentionPurge(RetentionPurge { integration_id: "dev.pill.google-workspace".into(), ..RetentionPurge::default() })).unwrap();
+    assert!(matches!(purged.output, Output::Done), "{:?}", purged.output);
+    drop(w);
+    let conn = raw(&path);
+    let lines: i64 = conn.query_row("SELECT COUNT(*) FROM retention_provenance", [], |row| row.get(0)).unwrap();
+    assert_eq!(lines, 0, "its lines go with it");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record of schema 12, full of a project, its Discussion and curated
+/// rows, is brought to schema 17 in place (or one step ahead): every row
+/// kept, the decision ledger made empty, and a decision then recorded,
+/// superseded and indexed by Memory's curated tier as a new record's is.
+#[test]
+fn a_schema_12_record_takes_decisions_once_brought_up() {
+    let dir = folder("decisions-from-12");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    assert_eq!(migrate_to(&mut old, 12, MIGRATIONS).unwrap(), 12);
+    assert!(!has_any(&old, "r_decision"));
+    drop(old);
+    // Rows written at 12 (the table of decisions is not there yet).
+    let conn = raw(&path);
+    conn.execute("INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')", []).unwrap();
+    let before = counts(&conn);
+    drop(conn);
+
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    assert_eq!(w.store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let project = w.project("Spring launch");
+    let talk = w.discussion(&project, "Database choice");
+    let record = |args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "decision.record", "args": args })).unwrap() };
+    let first = w.ok(w.member(), record(serde_json::json!({ "project": project, "title": "Main database", "statement": "Use Postgres", "thread": talk })));
+    let Output::Decision { id: pg, .. } = first.output else { panic!("{:?}", first.output) };
+    w.ok(w.member(), record(serde_json::json!({ "project": project, "title": "Main database", "statement": "Use MySQL", "supersedes": pg })));
+    drop(w);
+
+    let conn = raw(&path);
+    verify_schema(&conn).unwrap();
+    let kept: i64 = conn.query_row("SELECT COUNT(*) FROM r_thing WHERE id = 'kept'", [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1, "{before:?}");
+    let decisions: i64 = conn.query_row("SELECT COUNT(*) FROM r_decision WHERE gone = 0", [], |row| row.get(0)).unwrap();
+    assert_eq!(decisions, 2);
+    let docs: Vec<(String, Option<String>)> = conn
+        .prepare("SELECT title, superseded_by FROM curated_doc WHERE kind = 'decision' ORDER BY superseded_by IS NULL")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(docs.len(), 2, "both indexed: {docs:?}");
+    assert!(docs[0].1.is_some() && docs[1].1.is_none(), "the superseded one names its successor: {docs:?}");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// LAT-C: a live record from the build before the indexes on a thread's
+/// parent, on whether it is a hidden worker, and on how many items an item
+/// names as overlapping (none of them on its file, its rows already
+/// written) opens as it was: each index is made over the rows it holds, at
+/// the same schema version and revision, and the reads through them search
+/// rather than read every row. Opened again, nothing changes.
+#[test]
+fn a_record_from_before_gains_the_lat_c_indexes_over_its_rows() {
+    let dir = folder("lat-c-indexes");
+    let path = dir.join("record.db");
+    let added = ["r_thread_j3", "r_thread_j4", "r_item_j0"];
+    let rev = {
+        let store = SqliteStore::open(&path).unwrap();
+        store.revision()
+    };
+    let conn = raw(&path);
+    let version = user_version(&conn).unwrap();
+    for index in added {
+        conn.execute_batch(&format!("DROP INDEX {index};")).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO r_thread (id, rev, created_rev, body, state) VALUES \
+           ('thr_helper', 1, 1, json_object('parent', json_object('thread', 'thr_parent', 'as', 'helper')), 'warm'), \
+           ('thr_hidden', 1, 1, json_object('origin', json_object('kind', 'hub', 'hidden', json('true'))), 'asleep'); \
+         INSERT INTO r_thread (id, rev, created_rev, gone, body, state) VALUES \
+           ('thr_hidden_removed', 1, 1, 1, json_object('origin', json_object('kind', 'hub', 'hidden', json('true'))), 'asleep'); \
+         INSERT INTO r_item (id, rev, created_rev, body, state) VALUES \
+           ('itm_a', 1, 1, json_object('overlaps', json_array(json_object('other', 'itm_b'))), 'open');",
+    )
+    .unwrap();
+    assert!(verify_schema(&conn).is_err(), "a record without the indexes has drifted");
+    drop(conn);
+    for _ in 0..2 {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.revision(), rev);
+        drop(store);
+        let conn = raw(&path);
+        verify_schema(&conn).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), version);
+        for index in added {
+            assert!(has_any(&conn, index), "{index} is made on open");
+        }
+        let reads = [
+            (
+                "SELECT id FROM r_thread WHERE gone = 0 AND (json_extract(body, '$.parent.thread') = 'thr_parent' \
+                 AND json_extract(body, '$.parent.as') = 'helper' AND state != 'archived')",
+                "r_thread_j3",
+                "thr_helper",
+            ),
+            (
+                "SELECT id FROM r_thread WHERE gone = 0 AND (json_extract(body, '$.origin.hidden') = 1 AND state IN ('warm', 'asleep'))",
+                "r_thread_j4 (<expr>=? AND gone=? AND state=?)",
+                "thr_hidden",
+            ),
+            (
+                "SELECT id FROM r_item WHERE gone = 0 AND (json_array_length(body, '$.overlaps') > 0 AND id != 'itm_b' \
+                 AND EXISTS (SELECT 1 FROM json_each(body, '$.overlaps') o WHERE json_extract(o.value, '$.other') = 'itm_b'))",
+                "r_item_j0",
+                "itm_a",
+            ),
+        ];
+        for (sql, index, id) in reads {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let plan = plan.join("; ");
+            // `USING INDEX`, or `USING COVERING INDEX` once all a read
+            // wants is in the index (`id` and `gone` in `r_thread_j4`).
+            assert!(plan.contains(&format!("INDEX {index}")), "{sql}: {plan}");
+            assert!(!plan.split("; ").any(|step| step.starts_with("SCAN ") && !step.contains("VIRTUAL TABLE")), "{sql}: {plan}");
+            let found: Vec<String> = conn
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(found, [id], "{sql}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// LAT-C2: a live record from the build before the indexes on a thread's
+/// queue, on an item's waits and on a board task's reservation (none of
+/// them on its file, its rows already written) opens as it was: each index
+/// is made over the rows it holds, at the same schema version and
+/// revision, LAT-C's left as they were, and the reads through them search
+/// rather than read every row, finding what they found before. Opened
+/// again, nothing changes.
+#[test]
+fn a_record_from_before_gains_the_lat_c2_indexes_over_its_rows() {
+    let dir = folder("lat-c2-indexes");
+    let path = dir.join("record.db");
+    let added = ["r_thread_j5", "r_item_j1", "r_board_post_j0"];
+    let lat_c = ["r_thread_j3", "r_thread_j4", "r_item_j0"];
+    let index_sql = |conn: &Connection, name: &str| -> Option<String> {
+        conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [name], |row| row.get(0)).ok()
+    };
+    let rev = {
+        let store = SqliteStore::open(&path).unwrap();
+        store.revision()
+    };
+    let conn = raw(&path);
+    let version = user_version(&conn).unwrap();
+    let lat_c_sql: Vec<Option<String>> = lat_c.iter().map(|i| index_sql(&conn, i)).collect();
+    assert!(lat_c_sql.iter().all(Option::is_some), "{lat_c_sql:?}");
+    for index in added {
+        conn.execute_batch(&format!("DROP INDEX {index};")).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO r_thread (id, rev, created_rev, body, state) VALUES \
+           ('thr_queued', 1, 1, json_object('queued', json_array(json_object('id', 'board:wake:7:01ABC', 'text', 'a wake'))), 'warm'), \
+           ('thr_idle', 1, 1, json_object('title', 'board:wake:7:', 'queued', json_array()), 'warm'); \
+         INSERT INTO r_thread (id, rev, created_rev, gone, body, state) VALUES \
+           ('thr_01ARZ3NDEKTSV4RRFFQ69G5FAV', 1, 1, 1, json_object('origin', json_object('kind', 'hub', 'hidden', json('true')), 'queued', json_array()), 'archived'), \
+           ('thr_01ARZ3NDEKTSV4RRFFQ69G5FAW', 1, 1, 1, json_object('origin', json_object('kind', 'hub', 'hidden', json('1')), 'queued', json_array()), 'archived'); \
+         INSERT INTO r_item (id, rev, created_rev, body, state) VALUES \
+           ('itm_waits', 1, 1, json_object('waits_on', json_array(json_object('on', json_object('kind', 'hold', 'hold', 'hld_1')))), 'open'), \
+           ('itm_none', 1, 1, json_object('title', '\"hold\"', 'waits_on', json_array()), 'open'); \
+         INSERT INTO r_board_post (id, rev, created_rev, body, project, seq, task_state) VALUES \
+           ('bpo_for', 1, 1, json_object('task', json_object('for_thread', 'thr_t')), 'prj_a', 1, 'ready'), \
+           ('bpo_done', 1, 1, json_object('task', json_object('for_thread', 'thr_d')), 'prj_a', 2, 'done');",
+    )
+    .unwrap();
+    assert!(verify_schema(&conn).is_err(), "a record without the indexes has drifted");
+    drop(conn);
+    for _ in 0..2 {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.revision(), rev);
+        let removed: Vec<String> = store.removed_hidden_workers().unwrap().iter().map(ToString::to_string).collect();
+        assert_eq!(removed, ["thr_01ARZ3NDEKTSV4RRFFQ69G5FAV"], "only a removed worker of the hub that says `\"hidden\":true`");
+        assert_eq!(store.hold_waiters().unwrap(), [("hld_1".to_owned(), "itm_waits".to_owned())]);
+        drop(store);
+        let conn = raw(&path);
+        verify_schema(&conn).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), version);
+        for index in added {
+            assert!(has_any(&conn, index), "{index} is made on open");
+        }
+        let now: Vec<Option<String>> = lat_c.iter().map(|i| index_sql(&conn, i)).collect();
+        assert_eq!(now, lat_c_sql, "LAT-C's indexes are left as they were");
+        let reads = [
+            (
+                "SELECT id FROM r_thread WHERE gone = 0 AND (json_array_length(body, '$.queued') > 0 AND state != 'archived' \
+                 AND EXISTS (SELECT 1 FROM json_each(body, '$.queued') q \
+                             WHERE instr(json_extract(q.value, '$.text'), 'never said') > 0 OR instr(json_extract(q.value, '$.id'), 'board:wake:7:') > 0))",
+                "SEARCH r_thread USING INDEX r_thread_j5 (<expr>>?)",
+                "thr_queued",
+            ),
+            (
+                "SELECT id FROM r_item WHERE gone = 0 AND (json_array_length(body, '$.waits_on') > 0)",
+                "SEARCH r_item USING INDEX r_item_j1 (<expr>>?)",
+                "itm_waits",
+            ),
+            (
+                "SELECT json_extract(body, '$.task.for_thread') FROM r_board_post WHERE gone = 0 \
+                 AND (json_extract(body, '$.task.for_thread') >= '' AND task_state IN ('waiting', 'ready', 'claimed', 'blocked'))",
+                "SEARCH r_board_post USING INDEX r_board_post_j0 (<expr>>?)",
+                "thr_t",
+            ),
+        ];
+        for (sql, step, id) in reads {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            // Each needs the table (`gone`, `state`, the body): `USING
+            // INDEX`, never `USING COVERING INDEX`.
+            assert!(plan.iter().any(|s| s == step), "{sql}: {plan:?}");
+            assert!(!plan.iter().any(|s| s.starts_with("SCAN ") && !s.contains("VIRTUAL TABLE")), "{sql}: {plan:?}");
+            let found: Vec<String> = conn
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(found, [id], "{sql}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

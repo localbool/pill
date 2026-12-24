@@ -1,0 +1,127 @@
+{
+  "spec": 1,
+  "id": "dev.pill.readwise",
+  "name": "Readwise",
+  "aliases": [
+    "Readwise Reader",
+    "Reader",
+    "highlights",
+    "read later",
+    "Kindle highlights",
+    "daily review"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Highlights, daily review and the Reader reading queue",
+  "about": "Searches highlights and Reader documents by meaning; Standard also saves, tags and moves them and deletes highlights.",
+  "tags": [
+    "highlights",
+    "reading",
+    "read-later",
+    "notes",
+    "kindle",
+    "articles",
+    "knowledge",
+    "books",
+    "tags"
+  ],
+  "setup_url": "https://docs.readwise.io/tools/mcp",
+  "setup_note": "Sign in with your Readwise account. A Read-only profile asks Readwise for read access only.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, sign in to Readwise in the browser and authorize access."
+    },
+    {
+      "text": "Read-only asks only for reading. Standard also asks to write, so agents can save documents, add tags, move items, and edit or delete highlights."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Readwise runs this server itself. Your highlights and saved documents pass through Readwise, as they would in its own apps."
+    },
+    {
+      "title": "Your plan decides the tools",
+      "text": "Highlight tools need Readwise, and Reader tools need Reader. Full Readwise covers both."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp2.readwise.io/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "openid",
+          "read"
+        ],
+        "standard": [
+          "openid",
+          "read",
+          "write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Readwise (hosted): search highlights, daily review, Reader documents and tags; edits need Standard",
+    "recommend_when": "Use for the member's reading library: search highlights and saved Reader documents by meaning, read a document's full text and highlights, or get the daily review. Saving, tagging, moving and editing need Standard. Not for Notion pages or Obsidian vaults.",
+    "capability_tags": [
+      "highlights",
+      "reading",
+      "read-later",
+      "search",
+      "documents",
+      "tags",
+      "books",
+      "daily-review"
+    ],
+    "quick_examples": [
+      "readwise_search_highlights: vector_search_term \"habits and compounding\"",
+      "reader_search_documents: \"agent memory\"",
+      "reader_list_documents: location later, newest first",
+      "reader_get_document_details then reader_get_document_highlights: one document",
+      "readwise_get_daily_review"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: highlights and saved documents pass through Readwise.",
+      "Read-only grants ask Readwise for read access only, and Pill's remote-MCP engine also refuses tools Readwise does not mark read-only.",
+      "Moving, bulk-editing and deleting change the member's library: say what will change and confirm before bulk edits or deletions. Readwise limits moves and bulk edits to about 20 calls a minute, so batch up to 50 documents a call."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp2.readwise.io",
+      "readwise.io"
+    ]
+  }
+}

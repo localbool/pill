@@ -1,0 +1,41 @@
+{
+  "name": "pill-office-bench",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Pill Office PO-0: OOXML qualification corpus, edited round-trip validator and multi-engine browser bench. Isolated from client/app.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "corpus": "node generate-corpus.mjs",
+    "corpus:check": "node generate-corpus.mjs --check",
+    "test": "node --test test/*.test.mjs",
+    "bench": "node run-bench.mjs",
+    "report": "node report.mjs"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.8",
+    "fast-xml-parser": "^5.2.0",
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@p10node/office-engine": "0.22.0",
+    "p10node-020": "npm:@p10node/office-engine@0.20.0",
+    "@ironcalc/wasm-xlsx": "0.9.1",
+    "@univerjs/presets": "1.6.3",
+    "@univerjs/preset-sheets-core": "1.6.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "rxjs": "^7.8.1",
+    "@f-office/core": "0.9.1",
+    "@oxidocs/wasm": "0.10.1",
+    "@betteroffice/xlsx": "0.7.0",
+    "@betteroffice/docx": "0.7.0",
+    "@betteroffice/pptx": "0.7.0",
+    "@betteroffice/fonts": "^0",
+    "esbuild": "^0.25.0",
+    "playwright": "^1.55.0"
+  }
+}

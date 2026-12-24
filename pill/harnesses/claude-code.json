@@ -1,0 +1,194 @@
+{
+  "harness": "claude-code",
+  "env": {
+    "ANTHROPIC_BASE_URL": "{address}",
+    "ANTHROPIC_AUTH_TOKEN": "{token}",
+    "ANTHROPIC_MODEL": "{model}",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "{model}",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "{model}",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "{model}",
+    "ANTHROPIC_SMALL_FAST_MODEL": "{model}",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DO_NOT_TRACK": "1",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP": "1"
+  },
+  "home": {
+    "env": {
+      "CLAUDE_CONFIG_DIR": "{home}/.claude"
+    },
+    "dirs": [
+      ".claude",
+      ".claude/projects",
+      ".claude/skills"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/.claude/settings.json",
+      "body": "{\"permissions\":{\"allow\":[\"mcp__pill\",\"mcp__pill_cua\"]},\"autoMemoryEnabled\":false,\"enableArtifact\":false,\"disableClaudeAiConnectors\":true,\"syncClaudeAiPlugins\":false,\"syncClaudeAiSkills\":false}\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "ANTHROPIC_BASE_URL",
+      "ANTHROPIC_AUTH_TOKEN"
+    ]
+  },
+  "tools": {
+    "skills": "{home}/.claude/skills",
+    "project_skills": ".claude/skills",
+    "mcp": {
+      "path": "{home}/.claude/.claude.json",
+      "format": "json",
+      "at": "mcpServers",
+      "stdio": {
+        "type": "stdio",
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "type": "http",
+        "url": "{url}"
+      }
+    }
+  },
+  "sessions": {
+    "folder": "~/.claude/projects",
+    "place_in": "{home}/.claude/projects",
+    "files": "*/{id}.jsonl",
+    "at": "/timestamp",
+    "folder_at": [
+      {
+        "when": {
+          "/type": "user"
+        },
+        "at": "/cwd"
+      },
+      {
+        "when": {
+          "/type": "assistant"
+        },
+        "at": "/cwd"
+      }
+    ],
+    "title_at": [
+      {
+        "when": {
+          "/type": "ai-title"
+        },
+        "at": "/aiTitle"
+      }
+    ],
+    "lines": [
+      {
+        "when": {
+          "/type": "user",
+          "/isSidechain": true
+        }
+      },
+      {
+        "when": {
+          "/type": "assistant",
+          "/isSidechain": true
+        }
+      },
+      {
+        "when": {
+          "/type": "user",
+          "/isMeta": true
+        }
+      },
+      {
+        "when": {
+          "/type": "user",
+          "/isCompactSummary": true
+        },
+        "entry": {
+          "note": "Compacted",
+          "text": "/message/content"
+        }
+      },
+      {
+        "when": {
+          "/type": "user"
+        },
+        "each": "/message/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "person",
+              "text": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool_result"
+            },
+            "entry": {
+              "output_of": "/tool_use_id",
+              "output": "/content",
+              "failed": "/is_error"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "assistant"
+        },
+        "each": "/message/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "agent",
+              "text": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "thinking"
+            },
+            "entry": {
+              "from": "agent",
+              "thinking": "/thinking"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool_use"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/name",
+              "input": "/input",
+              "call": "/id"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "setup": {
+    "command": "claude",
+    "places": [
+      "~/.local/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness claude-code",
+      "run_version": "\"${PILL_NODE:-pill-node}\" install-harness claude-code --version {version}",
+      "timeout_s": 900
+    }
+  }
+}

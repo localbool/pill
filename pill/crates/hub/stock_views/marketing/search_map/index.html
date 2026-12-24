@@ -1,0 +1,794 @@
+<main class="u-page sm" id="sm" data-layout="full"><header class="sm-top"><div class="sm-kpis" id="sm-kpis" role="group" aria-label="Filter by summary"></div><div class="sm-src"><span id="sm-src-w"></span><span id="sm-cmp"></span><button type="button" class="u-btn quiet" id="sm-csv">Export CSV</button></div></header><div class="sm-attn" id="sm-attn" role="status"></div><div class="sm-split" id="sm-split"><section class="u-split-list sm-list" id="sm-list" aria-label="Search map"><div class="sm-tool"><div id="sm-filter"></div><div class="sm-opts" id="sm-opts"></div></div><div class="sm-paste" id="sm-paste" hidden></div><ul class="sm-rows" id="sm-rows" role="listbox" aria-label="Intent groups"></ul></section><aside class="u-split-detail u-insp sm-insp" id="sm-insp" aria-label="Selected group"></aside></div></main><style>
+/* Page: summary strip, the competing pages waiting, then the map and its inspector filling the frame. */
+.u-page.sm { gap: 12px; padding-bottom: 0; }
+/* Every figure is tabular: said on each element, since a `font` shorthand sets it back to normal. */
+.u-page.sm, .u-page.sm * { font-variant-numeric: tabular-nums; }
+.sm-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
+.sm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.sm-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.sm-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.sm-kpi:hover { color: var(--u-text); }
+.sm-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.sm-kpi:focus-visible { background: var(--u-step); }
+.sm-src { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sm-src .u-seg > button { min-height: 28px; padding: 0 10px; }
+
+.sm-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 4px 0 10px; border-bottom: 1px solid var(--u-rule); }
+.sm-attn[hidden] { display: none; }
+.sm-attn-k { flex: none; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.sm-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
+.sm-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
+.sm-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
+.sm-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+
+/* The map: a toolbar, an optional paste box, then two-line rows; numbers align digit for digit. */
+.sm-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.sm-tool { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 300px) auto minmax(0, 1fr); align-items: center; gap: 12px 8px; padding-bottom: 14px; background: var(--u-ground); }
+.sm-tool #sm-filter { display: contents; }
+.sm-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.sm-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.sm-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.sm-tool .u-filterbar-q > .u-input { padding-inline: 36px 32px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.sm-tool .u-filterbar-q > .u-input:hover, .sm-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.sm-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border-color: transparent; }
+.sm-tool .u-filterbar-count { display: none; }
+.sm-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; color: var(--u-text-2); }
+.sm-opts { grid-column: 3; grid-row: 2; justify-self: end; display: flex; align-items: center; gap: 12px; }
+.sm-opts .u-seg > button { min-height: 28px; padding: 0 12px; }
+.sm-opts > .u-btn.quiet { color: var(--u-text-2); }
+.sm-opts > .u-btn.quiet:hover { color: var(--u-text); }
+.sm-paste { display: flex; flex-direction: column; gap: 10px; margin: 0 0 16px; padding: 14px 16px 12px; border-radius: 16px; background: var(--u-panel); }
+.sm-paste[hidden] { display: none; }
+.sm-paste textarea { min-height: 96px; padding: 0; border: 0; border-radius: 0; background: transparent; resize: none; font-family: var(--u-mono); line-height: 1.5; }
+.sm-paste-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sm-paste-h > b { color: var(--u-text); font-weight: 600; }
+.sm-paste-a { display: flex; flex-wrap: wrap; gap: 8px; }
+.sm-paste-a > .u-btn.soft { background: var(--u-step); }
+.sm-paste-a > .u-btn.quiet { color: var(--u-text-2); }
+.sm-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 20px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
+.sm-row:hover, .sm-row:focus-visible { background: var(--u-step); }
+.sm-row[aria-selected="true"] { background: var(--u-panel); }
+.sm-row[aria-selected="true"]:focus-visible { background: var(--u-step); }
+.sm-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sm-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: anywhere; }
+.sm-rt.u-mono { font: 500 13px/1.35 var(--u-mono); }
+.sm-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sm-rs .u-mono { font-size: 11.5px; overflow-wrap: anywhere; }
+/* One set of columns for the head and every row: clicks, their change, and what leaves the intended page. */
+.sm-rc, .sm-head > span:last-child { display: grid; grid-template-columns: 52px 58px 88px; align-items: center; justify-items: end; column-gap: 14px; }
+.sm-num { font: 500 13px/18px var(--u-mono); color: var(--u-text); }
+/* A change is said by weight: steady in grey, falling in ink. The fault colour waits for a quarter lost. */
+.sm-d { font: 400 12px/18px var(--u-mono); color: var(--u-text-2); }
+.sm-d[data-dir="down"] { color: var(--u-text); font-weight: 500; }
+.sm-d[data-dir="drop"] { color: var(--u-fault); font-weight: 500; }
+.sm-tok { position: relative; display: inline-flex; align-items: center; gap: 8px; color: var(--u-text-2); font: 500 12px/18px var(--u-sans); white-space: nowrap; }
+.sm-tok[data-tok="Competing"] { color: var(--u-text); }
+.sm-tok[data-tok="Unmapped"] { color: var(--u-fault); font-weight: 600; }
+.sm-row:hover .sm-tok[data-tok="Unmapped"], .sm-row:hover .sm-d[data-dir="drop"] { color: color-mix(in srgb, var(--u-fault) 88%, var(--u-text)); }
+.sm-tok > b { min-width: 4ch; font: 500 12px/18px var(--u-mono); text-align: end; }
+/* The clicks of a group on one track: the intended page's share recedes, what goes elsewhere is ink. */
+.sm-track { display: flex; justify-content: flex-end; width: 48px; height: 4px; border-radius: var(--u-r-pill); background: var(--u-step); overflow: hidden; }
+.sm-track > i { height: 4px; background: var(--u-text); }
+.sm-row:hover .sm-track, .sm-row:focus-visible .sm-track, .sm-row[aria-selected="true"] .sm-track { background: color-mix(in srgb, var(--u-text) 16%, var(--u-step)); }
+.sm-else { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sm-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.sm-none { color: var(--u-text-2); padding: 24px 14px; }
+.sm-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; padding: 0 14px 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+
+/* Inspector: its header and actions stay; the rest reads down in hairline sections. */
+.sm-insp { padding: 0 12px 24px 24px; }
+.sm-insp .sm-none { padding: 0; }
+.sm-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.sm-ih .u-insp-meta { min-height: var(--u-tap); }
+.sm-ih .sm-more { margin-inline-start: auto; }
+.sm-page { color: var(--u-text-2); font: 400 12.5px/18px var(--u-mono); overflow-wrap: anywhere; }
+/* What waits on this group: said in its heading, its pages as one ledger, two quiet answers under it. */
+.sm-call { display: flex; flex-direction: column; gap: 6px; }
+.sm-call-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--u-text); font-weight: 600; }
+.sm-call-h[data-fault] > span:first-child { color: var(--u-fault); }
+.sm-call-h > span:last-child { color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.sm-urls { display: flex; flex-direction: column; margin: 0; }
+.sm-urls > div { display: grid; grid-template-columns: minmax(0, 1fr) 52px 40px; align-items: baseline; gap: 6px 12px; padding: 8px 0; }
+.sm-urls dt { min-width: 0; font: 400 12px/18px var(--u-mono); color: var(--u-text-2); overflow-wrap: anywhere; }
+.sm-urls dt[data-intended] { color: var(--u-text); font-weight: 500; }
+.sm-urls dd { margin: 0; text-align: end; font: 400 12px/18px var(--u-mono); color: var(--u-text-2); }
+.sm-urls dd:nth-of-type(1) { color: var(--u-text); }
+.sm-urls .sm-track { grid-column: 1 / -1; justify-content: flex-start; width: 100%; background: var(--u-panel); }
+.sm-urls dt[data-intended] ~ .sm-track > i { background: color-mix(in srgb, var(--u-text) 42%, var(--u-panel)); }
+.sm-call-a { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-inline-start: -15px; }
+.sm-call-a > .u-btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; line-height: calc(var(--u-tap) - 2px); }
+.sm-call-a > .u-btn.quiet { color: var(--u-text-2); }
+.sm-call-a > .u-btn.quiet:first-child { color: var(--u-text); }
+.sm-call-a > .u-btn.quiet:hover { color: var(--u-text); }
+.sm-kept { color: var(--u-text-2); font-size: 12px; line-height: 16px; padding-inline: 15px 10px; }
+.sm-q { display: grid; grid-template-columns: minmax(0, 1fr) 48px 48px 48px; align-items: baseline; gap: 10px 12px; margin: 0; }
+.sm-q > span { color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; }
+.sm-q > span:first-child { text-align: start; }
+.sm-q > b { min-width: 0; font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }
+.sm-q > i { font: 400 12px/18px var(--u-mono); font-style: normal; text-align: end; color: var(--u-text); }
+.sm-q > i[data-blank], .sm-q > i[data-was], .sm-q > i[data-dir] { color: var(--u-text-2); }
+.sm-q > i[data-dir="down"] { color: var(--u-text); }
+.sm-q > i[data-dir="drop"] { color: var(--u-fault); }
+
+.sm-pbar, .sm-pfoot { display: none; }
+.sm[data-narrow] .sm-top { padding: 0 0 10px; row-gap: 8px; }
+.sm[data-narrow] .sm-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.sm[data-narrow] .sm-kpi { justify-content: flex-start; align-items: center; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+.sm[data-narrow] .sm-kpi > .u-num { font-size: 18px; line-height: 24px; }
+.sm[data-narrow] .sm-kpi[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.sm[data-narrow] .sm-src { margin-inline-start: 0; white-space: normal; width: 100%; }
+.sm[data-narrow] .sm-src .u-btn { display: none; }
+.sm[data-narrow] .sm-src .u-seg { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+.sm[data-narrow] .sm-src .u-seg > button { min-height: var(--u-tap); }
+.sm[data-narrow] .sm-attn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 4px 0 10px; }
+.sm[data-narrow] .sm-attn-w { grid-column: 1 / -1; white-space: normal; }
+.sm[data-narrow] .sm-attn-a { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; margin: 0; }
+.sm[data-narrow] .sm-attn-a > .u-btn { width: 100%; justify-content: center; }
+.sm[data-narrow] .sm-tool { grid-template-columns: minmax(0, 1fr) auto; column-gap: 0; }
+.sm[data-narrow] .sm-opts { grid-column: 1 / -1; grid-row: 3; justify-self: stretch; }
+.sm[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.sm[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.sm[data-narrow] .sm-opts .u-seg { flex: 1 1 auto; display: grid; grid-template-columns: 1fr 1fr; }
+.sm[data-narrow] .sm-opts .u-seg > button { min-height: var(--u-tap); }
+.sm[data-narrow] .sm-head { display: none; }
+.sm[data-narrow] .sm-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.sm[data-narrow] .sm-list { padding-inline-end: 0; }
+.sm[data-narrow] .sm-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 12px 8px; }
+.sm[data-narrow] .sm-rc { grid-template-columns: auto auto; column-gap: 10px; row-gap: 2px; }
+.sm[data-narrow] .sm-rc > .sm-tok { grid-column: 1 / -1; gap: 0; }
+.sm[data-narrow] .sm-rc .sm-track { display: none; }
+.sm[data-narrow] .sm-tok > b { min-width: 0; }
+.sm[data-narrow] .sm-else { position: static; width: auto; height: auto; clip: auto; }
+.sm[data-narrow] .sm-chev { display: inline; }
+.sm[data-narrow] .sm-insp { padding: 0 0 8px; }
+.sm[data-narrow] .sm-ih { position: static; padding-top: 18px; }
+.sm[data-narrow] .sm-ih .u-insp-meta, .sm[data-narrow] .sm-ih .u-insp-acts { display: none; }
+.sm[data-narrow] .sm-q { grid-template-columns: minmax(0, 1fr) 44px 44px 50px; column-gap: 10px; }
+.sm[data-narrow] .sm-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.sm[data-narrow] .sm-pbar > .sm-pid { font: 600 13px/1 var(--u-mono); }
+.sm[data-narrow] .sm-pbar > :last-child { justify-self: end; }
+.sm[data-narrow] .sm-pbar > :first-child { justify-self: start; }
+.sm[data-narrow] .sm-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
+.sm[data-narrow] .sm-pfoot > .u-btn { flex: 0 0 auto; }
+.sm[data-narrow] .sm-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.sm[data-narrow][data-detail] .sm-top, .sm[data-narrow][data-detail] .sm-attn { display: none; }
+@media (prefers-reduced-motion: no-preference) { .sm-row, .sm-tool .u-input { transition: background-color 150ms ease-out; } }
+</style><script>(function () {
+"use strict";
+/* The sample it shows until a source fills its `observations` slot (storage.table@1): sample.json, word for word. */
+var SAMPLE = /*sample:begin*/{"site":"Notes site","source":"Search export","period":"2026-11","periods":[{"id":"2026-11","label":"Nov 2026"},{"id":"2026-10","label":"Oct 2026"},{"id":"2025-11","label":"Nov 2025"}],"groups":[{"id":"SM-01","intent":"Offline notes","kind":"Product","locale":"en","page":"/features/offline","queries":[{"query":"offline notes app","clicks":{"2026-11":1240,"2026-10":1310,"2025-11":640},"urls":{"/features/offline":1050,"/blog/offline-first":190}},{"query":"notes app without internet","clicks":{"2026-11":410,"2026-10":380,"2025-11":null},"urls":{"/features/offline":330,"/blog/offline-first":80}},{"query":"offline sync notes","clicks":{"2026-11":220,"2026-10":250,"2025-11":90},"urls":{"/features/offline":200,"/blog/offline-first":20}}]},{"id":"SM-02","intent":"Pricing","kind":"Commercial","locale":"en","page":"/pricing","queries":[{"query":"notes app pricing","clicks":{"2026-11":860,"2026-10":820,"2025-11":700},"urls":{"/pricing":860}},{"query":"team notes price","clicks":{"2026-11":140,"2026-10":150,"2025-11":null},"urls":{"/pricing":140}}]},{"id":"SM-03","intent":"Tarifs","kind":"Commercial","locale":"fr","page":"/fr/tarifs","queries":[{"query":"prix application notes","clicks":{"2026-11":120,"2026-10":130,"2025-11":80},"urls":{"/fr/tarifs":80,"/pricing":40}},{"query":"tarif notes équipe","clicks":{"2026-11":40,"2026-10":null,"2025-11":null},"urls":{"/fr/tarifs":30,"/pricing":10}}]},{"id":"SM-04","intent":"Notizen offline","kind":"Product","locale":"de","page":"/de/funktionen/offline","queries":[{"query":"notizen app offline","clicks":{"2026-11":310,"2026-10":290,"2025-11":150},"urls":{"/de/funktionen/offline":255,"/features/offline":55}},{"query":"notizen ohne internet","clicks":{"2026-11":95,"2026-10":110,"2025-11":null},"urls":{"/de/funktionen/offline":75,"/features/offline":20}}]},{"id":"SM-05","intent":"Switch from another app","kind":"Comparison","locale":"en","page":"/switch","queries":[{"query":"evernote alternative","clicks":{"2026-11":1980,"2026-10":2210,"2025-11":1650},"urls":{"/switch":1360,"/blog/evernote-alternatives":620}},{"query":"import evernote notes","clicks":{"2026-11":520,"2026-10":610,"2025-11":480},"urls":{"/switch":440,"/blog/evernote-alternatives":80}}]},{"id":"SM-06","intent":"Team wiki","kind":"Product","locale":"en","page":"/teams","queries":[{"query":"team wiki app","clicks":{"2026-11":330,"2026-10":300,"2025-11":210},"urls":{"/teams":330}},{"query":"shared notes for teams","clicks":{"2026-11":180,"2026-10":160,"2025-11":120},"urls":{"/teams":180}}]},{"id":"SM-07","intent":"Markdown notes","kind":"Product","locale":"en","page":null,"queries":[{"query":"markdown notes app","clicks":{"2026-11":260,"2026-10":240,"2025-11":200},"urls":{"/features/editor":150,"/blog/markdown-guide":110}},{"query":"markdown editor sync","clicks":{"2026-11":90,"2026-10":100,"2025-11":null},"urls":{"/features/editor":60,"/blog/markdown-guide":30}}]},{"id":"SM-08","intent":"Encrypted notes","kind":"Product","locale":"en","page":"/security","queries":[{"query":"end to end encrypted notes","clicks":{"2026-11":410,"2026-10":350,"2025-11":180},"urls":{"/security":410}}]},{"id":"SM-09","intent":"Notes hors ligne","kind":"Product","locale":"fr","page":"/fr/fonctionnalites/hors-ligne","queries":[{"query":"application notes hors ligne","clicks":{"2026-11":140,"2026-10":150,"2025-11":60},"urls":{"/fr/fonctionnalites/hors-ligne":140}}]},{"id":"SM-10","intent":"Notes API","kind":"Developer","locale":"en","page":"/developers","queries":[{"query":"notes app api","clicks":{"2026-11":75,"2026-10":null,"2025-11":null},"urls":{"/developers":75}}]}],"history":{"SM-05":[{"id":"h1","at":"Sep 30 14:10","title":"Mapped to /switch","detail":"Comparison intent"},{"id":"h2","at":"Nov 04 09:20","title":"October export added","detail":"2 queries · 2 pages"},{"id":"h3","at":"Dec 02 11:45","title":"November export added","detail":"Blog page gained 700 clicks"}]},"links":{"discussion":"Search remap · November","outcome":"Spring release live"}}/*sample:end*/;
+var GROUPS = SAMPLE.groups.map(function (g) { return Object.assign({}, g, { queries: g.queries.map(function (q) { return { query: q.query, clicks: Object.assign({}, q.clicks), urls: Object.assign({}, q.urls) }; }) }); });
+var PERIODS = SAMPLE.periods;
+var NOW = SAMPLE.period;
+var HISTORY = SAMPLE.history || {};
+var SOURCE = SAMPLE.source;
+var STORE_KEY = "search_map_v1";
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var TABS = [["all", "All"], ["competing", "Competing"], ["unmapped", "Unmapped"], ["falling", "Falling"]];
+var state = { seen: {}, q: "", tab: "all", pivot: "intents", vs: PERIODS[1].id, sel: { kind: "group", id: "SM-05" }, log: {}, pasting: false };
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var fmt = function (n) { return n === null || n === undefined ? "\u2014" : Number(n).toLocaleString("en-US"); };
+var periodLabel = function (id) { var p = PERIODS.filter(function (x) { return x.id === id; })[0]; return p ? p.label : id; };
+var group = function (id) { return GROUPS.filter(function (g) { return g.id === id; })[0] || null; };
+var esc = function (v) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"); };
+var clip = function (v, most) { v = String(v == null ? "" : v).replace(/\s+/g, " ").trim(); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var clipBlock = function (v, most) { v = String(v == null ? "" : v); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var clipFacts = function (facts) { return facts.filter(function (f) { return clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; }); };
+var live = false, partial = false;
+/* What was done here is kept with its real time (ISO) and shown as "Dec 21 19:52": twenty an item, newest kept. */
+var MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+var shortAt = function (at) { var t = Date.parse(at); if (isNaN(t)) return String(at || ""); var d = new Date(t); return MON3[d.getMonth()] + " " + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var LOG_EACH = 20, STORE_MOST = 48 * 1024;
+var logTo = function (id, title, detail) {
+  var list = (state.log[id] = state.log[id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(16).slice(2, 6), at: new Date().toISOString(), title: String(title).slice(0, 160), detail: String(detail || "").slice(0, 160) });
+  if (list.length > LOG_EACH) list.splice(0, list.length - LOG_EACH);
+};
+var logged = function (id) { return (state.log[id] || []).map(function (e) { return { id: e.id, at: shortAt(e.at), title: e.title, detail: e.detail }; }); };
+var trimStore = function (v) { while (JSON.stringify(v).length > STORE_MOST) { var k = Object.keys(state.log).filter(function (x) { return state.log[x].length; })[0]; if (!k) break; state.log[k].shift(); } return v; };
+/* Each write its own idempotency key: the bridge answers a repeated key with its first answer. */
+var writeKey = function () { var b = new Uint8Array(12); crypto.getRandomValues(b); return "w" + Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join(""); };
+/* Refusals said in words, never raw codes. */
+var CODE_WORDS = { denied: "No access", invalid: "Not accepted", unsupported: "Not supported", unavailable: "Source unavailable", confirmation_required: "Needs confirmation", rate_limited: "Source busy", timeout: "No answer" };
+var say = function (t) { try { Promise.resolve(pill.toast(clip(t, 200))).catch(function () {}); } catch (e) {} };
+var sleepMs = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+/* A row id made from what the row is (a retried create lands on the same row, never a second one). */
+var hashId = function (s) { var a = 2166136261, b = 5381; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619) >>> 0; b = (Math.imul(b, 33) + c) >>> 0; } return ("0000000" + a.toString(16)).slice(-8) + ("0000000" + b.toString(16)).slice(-8); };
+/* Writes to one slot go one at a time (the bridge takes one write a slot at once). A busy answer waits and sends the
+   same write again (its key unchanged), three times at most; any other refusal stops the run there. */
+var writeSeq = function (slot, writes) {
+  var taken = [];
+  var next = function (i) {
+    if (i >= writes.length) return Promise.resolve({ ok: true, taken: taken });
+    var w = writes[i]; w.key = w.key || writeKey();
+    var send = function (tries) {
+      return Promise.resolve(pill.contract.call(slot, "patch", w.input, { key: w.key, expectedRev: w.rev || "0" })).catch(function () { return { ok: false, code: "unavailable" }; }).then(function (res) {
+        if (res && res.ok) { taken.push(res); return next(i + 1); }
+        if (res && res.code === "rate_limited" && tries < 3) return sleepMs(Math.max(50, Number(res.retryAfterMs) || 250)).then(function () { return send(tries + 1); });
+        return { ok: false, taken: taken, code: (res && res.code) || "unavailable" };
+      });
+    };
+    return send(0);
+  };
+  return next(0);
+};
+/* A run of writes, said: all taken runs `done`; else how many landed and why it stopped, then a fresh read. */
+var landed = function (r, n, done) {
+  if (r.ok) { done(r.taken); return; }
+  var part = n > 1 && r.taken.length ? r.taken.length + " of " + n + " saved · " : "";
+  if (r.code === "unknown_outcome") say(part + "May have saved · reloading");
+  else if (r.code === "conflict") say(part + "Changed elsewhere · reloading");
+  else say((part || "Not saved · ") + (CODE_WORDS[r.code] || "Not saved"));
+  reload();
+};
+/* Live once the source answers with rows, and live from then on: a failed, slow or throttled read keeps what it shows
+   (never the sample) and is tried again after 0.5, 1, 2, 4 and 8 s, honouring the source's own wait. One read at a
+   time; asked again meanwhile, one more runs after. */
+var reading = false, again = false, fails = 0, retryTimer = null, readTurn = 0;
+var BACKOFF = [500, 1000, 2000, 4000, 8000], READ_MS = 15000;
+var failOf = function (res) { return { failed: true, wait: res && res.code === "rate_limited" ? Number(res.retryAfterMs) || 0 : 0 }; };
+var reload = function () {
+  if (!pill.contract || !pill.contract.call) return;
+  if (reading) { again = true; return; }
+  reading = true;
+  var finish = function (r) {
+    reading = false;
+    if (r && r.failed) { if (fails < BACKOFF.length) { var ms = Math.max(BACKOFF[fails], Number(r.wait) || 0); fails++; clearTimeout(retryTimer); retryTimer = setTimeout(reload, ms); } }
+    else fails = 0;
+    if (again) { again = false; reload(); }
+  };
+  new Promise(function (res) {
+    var t = setTimeout(function () { res({ failed: true }); }, READ_MS);
+    // Its turn: a read that times out and answers late, after a newer one began, is dropped (newest wins).
+    var mine = ++readTurn;
+    Promise.resolve(readSource(mine)).then(function (v) { clearTimeout(t); res(v || {}); }, function () { clearTimeout(t); res({ failed: true }); });
+  }).then(finish);
+};
+var monthAdd = function (m, n) { var y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1 + n; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; return y + "-" + pad2(mo + 1); };
+/* A sample group says its code (SM-05); a connected one is its intent and nothing more. */
+var codeOf = function (g) { return live ? "" : g.id; };
+var nameOf = function (g) { return codeOf(g) || g.intent; };
+var monthLabel = function (id) { var m = /^(\d{4})-(\d{2})$/.exec(String(id)); return m ? MON3[+m[2] - 1] + " " + m[1] : String(id); };
+
+/* ---- the numbers: like for like, a missing observation never counted as zero ---- */
+var clicks = function (q, p) { var v = q.clicks[p]; return typeof v === "number" ? v : null; };
+var totals = function (g) {
+  var cur = 0, both = 0, prior = 0, compared = 0;
+  g.queries.forEach(function (q) { var c = clicks(q, NOW), p = clicks(q, state.vs); if (c !== null) cur += c; if (c !== null && p !== null) { both += c; prior += p; compared++; } });
+  return { cur: cur, prior: compared ? prior : null, both: both, compared: compared, of: g.queries.length };
+};
+var delta = function (now, before) { if (before === null || before === undefined || !before || now === null) return null; return Math.round(((now - before) / before) * 100); };
+var deltaText = function (d) { return d === null ? "\u2014" : (d > 0 ? "+" : d < 0 ? "\u2212" : "") + Math.abs(d) + "%"; };
+var pagesOf = function (g) { var out = {}; g.queries.forEach(function (q) { Object.keys(q.urls || {}).forEach(function (u) { out[u] = (out[u] || 0) + q.urls[u]; }); }); return Object.keys(out).map(function (u) { return { url: u, clicks: out[u] }; }).sort(function (a, b) { return b.clicks - a.clicks; }); };
+var competing = function (g) { return pagesOf(g).length > 1; };
+var unmapped = function (g) { return !g.page; };
+/* What a change is worth saying: falling from 5%, a drop (the fault colour) only from a quarter lost. */
+var dirOf = function (d) { return d <= -25 ? "drop" : d <= -5 ? "down" : "level"; };
+/* The share of a group's clicks that land on another page than the one intended for it. */
+var elsewhere = function (g) { var ps = pagesOf(g), all = 0, off = 0; ps.forEach(function (p) { all += p.clicks; if (p.url !== g.page) off += p.clicks; }); return all ? Math.round((off / all) * 100) : null; };
+var track = function (share) { var t = el("span", "sm-track"); t.setAttribute("aria-hidden", "true"); if (share > 0) { var i = el("i"); i.style.width = Math.max(4, Math.min(100, share)) + "%"; t.append(i); } return t; };
+var falling = function (g) { var t = totals(g); var d = delta(t.both, t.prior); return d !== null && d <= -5; };
+var inTab = function (g, t) { return t === "all" || (t === "competing" && competing(g)) || (t === "unmapped" && unmapped(g)) || (t === "falling" && falling(g)); };
+var count = function (t) { return GROUPS.filter(function (g) { return inTab(g, t); }).length; };
+var rank = function (g) { return (unmapped(g) ? 0 : competing(g) ? 1 : 2) * 1e7 - totals(g).cur; };
+var shownGroups = function () {
+  var q = state.q.trim().toLowerCase();
+  return GROUPS.filter(function (g) { return inTab(g, state.tab) && (!q || (g.id + " " + g.intent + " " + g.locale + " " + (g.page || "") + " " + g.queries.map(function (x) { return x.query; }).join(" ")).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return rank(a) - rank(b); });
+};
+var allPages = function () {
+  var by = {};
+  GROUPS.forEach(function (g) {
+    pagesOf(g).forEach(function (p) { var e = by[p.url] = by[p.url] || { url: p.url, clicks: 0, groups: [], intended: [] }; e.clicks += p.clicks; e.groups.push({ id: g.id, clicks: p.clicks }); });
+    if (g.page) { var e = by[g.page] = by[g.page] || { url: g.page, clicks: 0, groups: [], intended: [] }; e.intended.push(g.id); }
+  });
+  return Object.keys(by).map(function (u) { return by[u]; });
+};
+var shownPages = function () {
+  var q = state.q.trim().toLowerCase();
+  return allPages().filter(function (p) {
+    var gs = p.groups.map(function (x) { return group(x.id); });
+    var tabOk = state.tab === "all" || (state.tab === "competing" && p.groups.length > 1) || (state.tab === "unmapped" && !p.intended.length) || (state.tab === "falling" && gs.some(falling));
+    return tabOk && (!q || p.url.toLowerCase().indexOf(q) >= 0);
+  }).sort(function (a, b) { return b.clicks - a.clicks; });
+};
+var historyOf = function (g) { return (live ? [] : (HISTORY[g.id] || [])).concat(logged(g.id)); };
+var log = function (g, title, detail) { logTo(g.id, title, detail); };
+
+/* The sample's own edits stay in the View's store; connected observations are kept at their source and never overwritten from here. */
+var save = function () { if (live) return; try { Promise.resolve(pill.store.set(STORE_KEY, trimStore({ pages: GROUPS.map(function (g) { return [g.id, g.page]; }), added: GROUPS.filter(function (g) { return g.added; }), seen: state.seen, log: state.log }), { scope: "member" })).catch(function () {}); } catch (e) {} };
+/* Several rows written together (each at the revision it was read at, a new one at "0"): only once all are taken is it shown. */
+var commitRows = function (writes, done) {
+  if (!live || !writes.length) { done([]); return; }
+  writeSeq("observations", writes.map(function (w) { return { input: w.input, rev: w.rev || "0" }; })).then(function (r) {
+    landed(r, writes.length, function (taken) { taken.forEach(function (t, i) { if (writes[i].row && t.rev) writes[i].row.rev = t.rev; }); done(taken); });
+  });
+};
+/* ---- summary strip, the comparison and the competing pages waiting ---- */
+var kpis = document.getElementById("sm-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", GROUPS.length, "Intent groups"], ["competing", count("competing"), "Competing"], ["unmapped", count("unmapped"), "Unmapped"], ["falling", count("falling"), "Falling"]].forEach(function (k) {
+    var b = el("button", "sm-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+var cmp = document.getElementById("sm-cmp");
+/* A period in a column head: its month, and its year too when that month is the current one's. */
+var headOf = function (id) { var l = monthLabel(id); return id !== NOW && id.slice(5) === NOW.slice(5) ? l.split(" ")[0] + " \u2019" + id.slice(2, 4) : l.split(" ")[0]; };
+var drawCmp = function () {
+  cmp.textContent = "";
+  var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Compare " + periodLabel(NOW) + " with");
+  var want = [monthAdd(NOW, -1), monthAdd(NOW, -12)];
+  var older = PERIODS.filter(function (p) { return p.id < NOW; });
+  var offer = older.filter(function (p) { return want.indexOf(p.id) >= 0; });
+  if (!offer.length && older.length) offer = [older[0]];
+  if (offer.length && !offer.some(function (p) { return p.id === state.vs; })) state.vs = offer[0].id;
+  offer.forEach(function (p) {
+    var b = el("button", null, "vs " + p.label); b.type = "button"; b.setAttribute("aria-pressed", String(state.vs === p.id));
+    b.addEventListener("click", function () { state.vs = p.id; redraw(); });
+    seg.append(b);
+  });
+  cmp.append(seg);
+};
+var attn = document.getElementById("sm-attn");
+var drawAttn = function () {
+  attn.textContent = "";
+  var g = GROUPS.filter(function (x) { return competing(x) && x.page; }).sort(function (a, b) { return (pagesOf(b)[1] || { clicks: 0 }).clicks - (pagesOf(a)[1] || { clicks: 0 }).clicks; })[0];
+  if (!g) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var ps = pagesOf(g);
+  var acts = el("span", "sm-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select({ kind: "group", id: g.id }, true); }), button("Discuss", "soft", function () { discuss(g); }, "message"));
+  attn.append(el("span", "sm-attn-k", "Competing pages"), el("span", "sm-attn-id", g.id), el("span", "sm-attn-w", g.intent + " · " + ps.slice(0, 2).map(function (p) { return p.url + " " + fmt(p.clicks); }).join(" · ")), acts);
+};
+
+/* ---- the map ---- */
+var list = document.getElementById("sm-rows");
+var groupRow = function (g) {
+  var t = totals(g), d = delta(t.both, t.prior);
+  var on = state.sel.kind === "group" && state.sel.id === g.id;
+  var li = el("li", "sm-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", g.id); li.setAttribute("aria-selected", String(on)); li.tabIndex = on ? 0 : -1;
+  var meta = el("span", "sm-rs");
+  if (codeOf(g)) meta.append(el("span", "u-mono", codeOf(g)));
+  meta.append(el("span", null, g.locale.toUpperCase()), el("span", null, g.kind), el("span", null, word(g.queries.length, "query", "queries")), el("span", "u-mono", g.page || "No intended page"));
+  var main = el("div", "sm-rm"); main.append(el("span", "sm-rt", g.intent), meta);
+  var side = el("div", "sm-rc");
+  var dd = el("span", "sm-d", deltaText(d)); if (d !== null) dd.setAttribute("data-dir", dirOf(d));
+  var off = elsewhere(g), lost = unmapped(g);
+  var tok = el("span", "sm-tok", lost ? "Unmapped" : undefined);
+  var others = pagesOf(g).filter(function (p) { return p.url !== g.page; });
+  tok.title = lost ? word(others.length, "page gets", "pages get") + " its clicks, none intended" : others.length ? fmt(others.reduce(function (n, p) { return n + p.clicks; }, 0)) + " clicks on " + word(others.length, "other page", "other pages") : "All its clicks on " + g.page;
+  if (!lost && off) tok.append(track(off));
+  if (!lost) tok.append(el("b", null, off === null ? "\u2014" : off + "%"), el("span", "sm-else", "\u00a0elsewhere"));
+  tok.setAttribute("data-tok", lost ? "Unmapped" : off ? "Competing" : "One");
+  side.append(el("span", "sm-num", fmt(t.cur)), dd, tok);
+  li.append(main, side, el("span", "sm-chev", "\u203a"));
+  li.addEventListener("click", function () { select({ kind: "group", id: g.id }, true); });
+  return li;
+};
+var pageRow = function (p) {
+  var on = state.sel.kind === "page" && state.sel.id === p.url;
+  var li = el("li", "sm-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", p.url); li.setAttribute("aria-selected", String(on)); li.tabIndex = on ? 0 : -1;
+  var meta = el("span", "sm-rs");
+  meta.append(el("span", null, p.intended.length ? "Intended for " + p.intended.map(function (id) { var g = group(id); return g ? nameOf(g) : id; }).join(" · ") : "Not intended for a group"));
+  var main = el("div", "sm-rm"); main.append(el("span", "sm-rt u-mono", p.url), meta);
+  var side = el("div", "sm-rc");
+  var tok = el("span", "sm-tok", word(p.groups.length, "group", "groups")); tok.setAttribute("data-tok", p.groups.length > 1 ? "Competing" : "One");
+  side.append(el("span", "sm-num", fmt(p.clicks)), el("span", "sm-d", ""), tok);
+  li.append(main, side, el("span", "sm-chev", "\u203a"));
+  li.addEventListener("click", function () { select({ kind: "page", id: p.url }, true); });
+  return li;
+};
+var headEl = null;
+var drawList = function () {
+  list.textContent = "";
+  if (headEl) headEl.remove();
+  headEl = el("div", "sm-head"); headEl.setAttribute("aria-hidden", "true");
+  var cols = el("span"); cols.append(el("span", null, periodLabel(NOW)), el("span", null, state.pivot === "intents" ? "vs " + headOf(state.vs) : ""), el("span", null, state.pivot === "intents" ? "Elsewhere" : "Groups"));
+  headEl.append(el("span", null, state.pivot === "intents" ? "Intent group" : "Landing page"), cols);
+  list.parentNode.insertBefore(headEl, list);
+  list.setAttribute("aria-label", state.pivot === "intents" ? "Intent groups" : "Landing pages");
+  var rows = state.pivot === "intents" ? shownGroups().map(groupRow) : shownPages().map(pageRow);
+  if (!rows.length) { list.append(el("li", "sm-none", state.pivot === "intents" ? "No groups match" : "No pages match")); return; }
+  rows.forEach(function (r) { list.append(r); });
+};
+var opts = document.getElementById("sm-opts");
+var drawOpts = function () {
+  opts.textContent = "";
+  var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Pivot");
+  [["intents", "Intents"], ["pages", "Pages"]].forEach(function (o) {
+    var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.pivot === o[0]));
+    b.addEventListener("click", function () { state.pivot = o[0]; drawOpts(); drawList(); });
+    seg.append(b);
+  });
+  opts.append(seg, button("Add rows", "quiet", function () { state.pasting = !state.pasting; drawPaste(); }, "file-text"));
+};
+
+/* ---- rows pasted from an export: query, locale, period, page, clicks ---- */
+var pasteEl = document.getElementById("sm-paste");
+var drawPaste = function () {
+  pasteEl.textContent = "";
+  if (!state.pasting) { pasteEl.setAttribute("hidden", ""); return; }
+  pasteEl.removeAttribute("hidden");
+  var h = el("div", "sm-paste-h"); h.append(el("b", null, "Add observations"), el("span", null, "query · locale · period · page · clicks"), el("span", null, "tab or comma between, one a line"));
+  var ta = el("textarea", "u-input"); ta.setAttribute("aria-label", "Observations to add"); ta.setAttribute("spellcheck", "false"); ta.setAttribute("placeholder", "offline notes app, en, " + NOW + ", /features/offline, 1240");
+  var a = el("div", "sm-paste-a");
+  a.append(button("Add", "soft", function () { addRows(ta.value); }), button("Cancel", "quiet", function () { state.pasting = false; drawPaste(); }));
+  pasteEl.append(h, ta, a);
+  ta.focus();
+};
+var addRows = function (text) {
+  var obs = [], skipped = 0, why = "";
+  var idOf = function (o) { return "obs-" + hashId([o.query.toLowerCase(), o.locale, o.period, o.page].join("|")); };
+  text.split(/\r?\n/).forEach(function (line, at) {
+    if (!line.trim()) return;
+    var f = line.split(line.indexOf("\t") >= 0 ? "\t" : ",").map(function (x) { return x.trim(); });
+    var n = f[4] === "" || f[4] === undefined ? null : Number(f[4]);
+    var page = String(f[3] || "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "") || (f[3] ? "/" : "");
+    var bad = f.length < 5 || !f[0] ? "needs query, locale, period, page, clicks"
+      : !/^[a-z]{2}(-[a-z]{2,4})?$/i.test(f[1]) ? "locale reads like en or pt-BR"
+      : !/^\d{4}-\d{2}$/.test(f[2]) ? "period reads like 2026-11"
+      : page.charAt(0) !== "/" ? "page is a path or a whole address"
+      : n !== null && !(n >= 0) ? "clicks are a number" : "";
+    if (bad) { skipped++; if (!why) why = "line " + (at + 1) + ": " + bad; return; }
+    obs.push({ query: f[0], locale: f[1].toLowerCase(), period: f[2], page: page, clicks: n });
+  });
+  var last = {};
+  obs.forEach(function (o, i) { last[idOf(o)] = i; });
+  obs = obs.filter(function (o, i) { return last[idOf(o)] === i; });
+  var home = function (o) { return GROUPS.filter(function (x) { return x.locale === o.locale && x.queries.some(function (q) { return q.query.toLowerCase() === o.query.toLowerCase(); }); })[0] || null; };
+  /* Here alone (the sample): the same row pasted again replaces its number, never adds to it. */
+  var apply = function (o) {
+    if (!PERIODS.some(function (p) { return p.id === o.period; })) PERIODS.push({ id: o.period, label: monthLabel(o.period) });
+    var g = home(o);
+    var q = g && g.queries.filter(function (x) { return x.query.toLowerCase() === o.query.toLowerCase(); })[0];
+    if (!g) {
+      g = GROUPS.filter(function (x) { return x.added && x.locale === o.locale; })[0];
+      if (!g) { g = { id: "SM-" + String(GROUPS.length + 1).padStart(2, "0"), intent: "Unsorted " + o.locale.toUpperCase(), kind: "Unsorted", locale: o.locale, page: null, queries: [], rows: [], added: true }; GROUPS.push(g); }
+      q = { query: o.query, clicks: {}, urls: {} }; g.queries.push(q);
+    }
+    var was = state.seen[idOf(o)];
+    var before = typeof was === "number" ? was : 0;
+    if (o.clicks === null) { if (!(o.period in q.clicks)) q.clicks[o.period] = null; }
+    else {
+      q.clicks[o.period] = (q.clicks[o.period] || 0) - before + o.clicks;
+      if (o.period === NOW) q.urls[o.page] = (q.urls[o.page] || 0) - before + o.clicks;
+    }
+    state.seen[idOf(o)] = o.clicks;
+    log(g, "Observation added", o.query + " · " + o.period + " · " + fmt(o.clicks));
+  };
+  var tail = skipped ? " · " + skipped + " skipped (" + why + ")" : "";
+  if (!obs.length) { say("0 rows added" + tail); return; }
+  /* From a source: written one at a time, each to the row its own words name (a new one at "0", one already there
+     at its revision), then read again. */
+  var existing = {};
+  GROUPS.forEach(function (g) { (g.rows || []).forEach(function (r) { existing[r.id] = r; }); });
+  var writes = obs.map(function (o) {
+    var g = home(o), id = idOf(o), row = existing[id];
+    return { row: row || null, rev: row ? row.rev || "0" : "0", input: { id: id, cells: row ? { clicks: o.clicks } : { query: o.query, locale: o.locale, period: o.period, page: o.page, clicks: o.clicks, intent: g ? g.intent : "Unsorted " + o.locale.toUpperCase(), group: g ? g.key || g.id : "unsorted-" + o.locale, intended: g ? g.page : null } } };
+  });
+  commitRows(writes, function () {
+    if (live) { state.pasting = false; drawPaste(); reload(); }
+    else { obs.forEach(apply); state.pasting = false; save(); redraw(); }
+    say(word(obs.length, "row", "rows") + " added" + tail);
+  });
+};
+/* ---- the inspector ---- */
+var insp = document.getElementById("sm-insp");
+var section = function (label, extra) {
+  var sec = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(extra);
+  sec.append(h); return sec;
+};
+var discuss = function (g) {
+  var t = totals(g), ps = pagesOf(g);
+  var facts = [["Intent", g.intent + " · " + g.kind], ["Locale", g.locale.toUpperCase()], ["Intended page", g.page || "None"], [periodLabel(NOW), fmt(t.cur) + " clicks"], ["Compared", "vs " + periodLabel(state.vs) + " · " + t.compared + " of " + t.of + " queries · " + deltaText(delta(t.both, t.prior))]];
+  ps.slice(0, 4).forEach(function (p) { facts.push([p.url === g.page ? "Intended" : "Also gets clicks", p.url + " · " + fmt(p.clicks)]); });
+  // Its queries, as many as a brief's twelve facts leave room for; the rest are counted, never left out unsaid.
+  var room = 12 - facts.length, more = g.queries.length > room ? g.queries.length - room + 1 : 0;
+  g.queries.slice(0, more ? room - 1 : room).forEach(function (q) { facts.push([q.query, periodLabel(NOW) + " " + fmt(clicks(q, NOW)) + " · " + periodLabel(state.vs) + " " + fmt(clicks(q, state.vs)) + " · " + deltaText(delta(clicks(q, NOW), clicks(q, state.vs)))]); });
+  if (more) facts.push(["More queries", more + " in the Search Map"]);
+  var brief = {
+    title: clip((codeOf(g) ? codeOf(g) + " " : "") + g.intent, 120), subject: clip((codeOf(g) ? codeOf(g) + " · " : "") + g.intent + " · " + g.locale.toUpperCase(), 120), kind: "Search intent", facts: clipFacts(facts),
+    instruction: unmapped(g) ? "Help me choose the intended page for " + g.intent + " (" + g.locale.toUpperCase() + "). Compare the pages that get its clicks and say which should own it. Propose no redirect."
+      : competing(g) ? "Help me investigate why " + ps.filter(function (p) { return p.url !== g.page; }).map(function (p) { return p.url; }).join(", ") + " also get clicks for " + g.intent + " when " + g.page + " is intended. Look at both pages and the queries, and suggest content or link changes. Propose no redirect."
+      : "Help me check " + g.intent + ": is " + g.page + " still the right page, and why did clicks change vs " + periodLabel(state.vs) + "?",
+    prompt: clip("Anything to add about " + nameOf(g) + "?", 200),
+  };
+  brief.instruction = clipBlock(brief.instruction, 1000);
+  try { Promise.resolve(pill.discuss(brief)).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var setPage = function (g) {
+  var urls = pagesOf(g).map(function (p) { return p.url; });
+  if (g.page && urls.indexOf(g.page) < 0) urls.unshift(g.page);
+  var opts2 = urls.slice(0, 199).map(function (u, i) { var p = pagesOf(g).filter(function (x) { return x.url === u; })[0]; return { id: "p" + i, label: clip(u + " · " + (p ? fmt(p.clicks) : "no clicks"), 200) }; });
+  if (g.page) opts2.push({ id: "none", label: "No intended page" });
+  Promise.resolve(pill.select({ title: clip("Intended page for " + g.intent, 120), options: opts2 })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    if (!id) return;
+    var to = id === "none" ? null : urls[+String(id).slice(1)];
+    if (to === undefined || to === (g.page || null)) return;
+    var from = g.page;
+    writeIntent(g, { intended: to }, function () {
+      g.page = to;
+      log(g, to ? "Intended page set to " + to : "Intended page cleared", from ? "Was " + from : "");
+      save(); redraw(); say(nameOf(g) + " · " + (to || "no intended page"));
+    });
+  }).catch(function () {});
+};
+/* The group's decision goes to each of its rows, one at a time. */
+var writeIntent = function (g, cells, done) { commitRows((g.rows || []).map(function (r) { return { row: r, rev: r.rev, input: { id: r.id, cells: cells } }; }), done); };
+var keep = function (g) {
+  writeIntent(g, { intended: g.page, kept: true }, function () {
+    g.kept = true;
+    log(g, "Kept " + g.page + " as intended", word(pagesOf(g).length - 1, "other page", "other pages") + " to investigate");
+    save(); drawInsp(); say(nameOf(g) + " · " + g.page + " kept");
+  });
+};
+var exportCsv = function () {
+  var head = ["Group", "Intent", "Locale", "Intended page", "Query", periodLabel(NOW), periodLabel(state.vs), "Pages"];
+  var rows = [];
+  GROUPS.forEach(function (g) { g.queries.forEach(function (q) { rows.push([g.id, g.intent, g.locale, g.page || "", q.query, clicks(q, NOW) === null ? "" : clicks(q, NOW), clicks(q, state.vs) === null ? "" : clicks(q, state.vs), Object.keys(q.urls || {}).map(function (u) { return u + " " + q.urls[u]; }).join("; ")]); }); });
+  Promise.resolve(pill.export.csv({ filename: "search-map.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (g) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export map CSV" }])).then(function (id) {
+    if (id === "copy") { var t = totals(g); Promise.resolve(pill.clipboard.write((codeOf(g) ? codeOf(g) + " · " : "") + g.intent + " · " + g.locale.toUpperCase() + " · intended " + (g.page || "none") + " · " + fmt(t.cur) + " clicks " + periodLabel(NOW) + " · " + pagesOf(g).map(function (p) { return p.url + " " + fmt(p.clicks); }).join(", "))).then(function (ok) { say(ok ? "Summary copied" : "Copy did not work"); }); }
+    else if (id === "csv") exportCsv();
+  }).catch(function () {});
+};
+var drawGroup = function (g) {
+  var t = totals(g), ps = pagesOf(g);
+  var bar = el("div", "sm-pbar");
+  bar.append(button("\u2039 All groups", "quiet", function () { back(); }), el("span", "sm-pid", codeOf(g) || g.locale.toUpperCase()), button("\u22ef", "quiet sm-more", function () { moreMenu(g); }));
+  bar.lastChild.setAttribute("aria-label", "More for " + nameOf(g));
+  var head = el("header", "u-insp-head sm-ih");
+  var meta = el("div", "u-insp-meta");
+  if (codeOf(g)) meta.append(el("span", null, codeOf(g)));
+  meta.append(el("span", null, g.locale.toUpperCase()), el("span", null, g.kind));
+  var more = button("\u22ef", "quiet sm-more", function () { moreMenu(g); }); more.setAttribute("aria-label", "More for " + nameOf(g)); meta.append(more);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(g); }, "message"));
+  if (!competing(g) && !unmapped(g)) acts.append(button("Set page", "quiet", function () { setPage(g); }, "compass"));
+  head.append(meta, el("h2", "u-insp-title", g.intent), el("p", "sm-page", g.page || "No intended page"), acts);
+  insp.append(bar, head);
+  if (competing(g) || unmapped(g)) {
+    var cs = el("section", "u-insp-sec");
+    var box = el("div", "sm-call");
+    var ch = el("div", "sm-call-h"); if (unmapped(g)) ch.setAttribute("data-fault", ""); ch.append(el("span", null, unmapped(g) ? "No intended page" : "Competing pages"), el("span", null, "Investigate · no redirect"));
+    var dl = el("dl", "sm-urls");
+    ps.forEach(function (p) { var w = el("div"); var dt = el("dt", null, p.url); if (p.url === g.page) dt.setAttribute("data-intended", ""); var share = Math.round((p.clicks / Math.max(1, t.cur)) * 100); w.append(dt, el("dd", null, fmt(p.clicks)), el("dd", null, share + "%"), track(share)); dl.append(w); });
+    var ca = el("div", "sm-call-a");
+    if (g.page) ca.append(g.kept ? el("span", "sm-kept", "Kept · investigating") : button("Keep " + g.page, "quiet", function () { keep(g); }), button("Set page", "quiet", function () { setPage(g); }));
+    else ca.append(button("Set page", "quiet", function () { setPage(g); }));
+    box.append(ch, dl, ca); cs.append(box); insp.append(cs);
+  }
+  var qs = section("Queries", el("span", "u-insp-lab", t.compared + " of " + t.of + " compared"));
+  var grid = el("div", "sm-q"); grid.setAttribute("role", "table"); grid.setAttribute("aria-label", "Queries for " + g.intent);
+  [["Query"], [headOf(NOW)], [headOf(state.vs)], ["Change"]].forEach(function (h) { grid.append(el("span", null, h[0])); });
+  g.queries.forEach(function (q) {
+    var c = clicks(q, NOW), p = clicks(q, state.vs), d = delta(c, p);
+    var ci = el("i", null, fmt(c)); if (c === null) ci.setAttribute("data-blank", "");
+    var pi = el("i", null, fmt(p)); pi.setAttribute(p === null ? "data-blank" : "data-was", "");
+    var di = el("i", null, deltaText(d)); if (d === null) di.setAttribute("data-blank", ""); else di.setAttribute("data-dir", dirOf(d));
+    grid.append(el("b", null, q.query), ci, pi, di);
+  });
+  qs.append(grid); insp.append(qs);
+  var linked = [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].filter(function (l) { return l[3]; });
+  if (linked.length) {
+    var ls = section("Linked in Pill");
+    var lr = el("div", "u-insp-links");
+    linked.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a")); b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); }); lr.append(b); });
+    ls.append(lr); insp.append(ls);
+  }
+  var fs = section("Details");
+  var kv = el("dl", "u-insp-kv");
+  [["Clicks", fmt(t.cur)], ["Change", deltaText(delta(t.both, t.prior)) + " vs " + periodLabel(state.vs)], ["Period", periodLabel(NOW)], ["Compared", fmt(t.both) + " / " + fmt(t.prior)], ["Pages", String(ps.length)], ["Source", SOURCE]].forEach(function (r) { var w = el("div"); w.append(el("dt", null, r[0]), el("dd", null, r[1])); kv.append(w); });
+  fs.append(kv); insp.append(fs);
+  var hs = section("History");
+  var events = historyOf(g);
+  if (events.length) { var tl = el("div"); hs.append(tl); pill.ui.timeline(tl, { label: "History of " + g.id, events: events }); }
+  else hs.append(el("p", "sm-none", "No changes yet"));
+  insp.append(hs);
+  var foot = el("div", "u-actionbar sm-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(g); }, "message"));
+  if (!competing(g) && !unmapped(g)) foot.append(button("Set page", "quiet", function () { setPage(g); }));
+  insp.append(foot);
+};
+var drawPage = function (url) {
+  var p = allPages().filter(function (x) { return x.url === url; })[0];
+  if (!p) { insp.append(el("p", "sm-none", "Pick a page")); return; }
+  var bar = el("div", "sm-pbar");
+  bar.append(button("\u2039 All pages", "quiet", function () { back(); }), el("span", "sm-pid", "Page"), el("span"));
+  var head = el("header", "u-insp-head sm-ih");
+  var meta = el("div", "u-insp-meta"); meta.append(el("span", null, "Landing page"), el("span", null, word(p.groups.length, "group", "groups")));
+  head.append(meta, el("h2", "u-insp-title u-mono", p.url));
+  insp.append(bar, head);
+  var gs = section("Clicks by intent group", el("span", "u-insp-lab", fmt(p.clicks)));
+  var l = el("div", "u-insp-links");
+  p.groups.sort(function (a, b) { return b.clicks - a.clicks; }).forEach(function (x) {
+    var g = group(x.id);
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", "u-mono", fmt(x.clicks)), el("span", null, g.intent + (g.page === p.url ? " · intended" : "")), el("span", null, "\u203a"));
+    b.addEventListener("click", function () { state.pivot = "intents"; drawOpts(); drawList(); select({ kind: "group", id: g.id }, true); });
+    l.append(b);
+  });
+  gs.append(l); insp.append(gs);
+  var fs = section("Details");
+  var kv = el("dl", "u-insp-kv");
+  [["Intended for", p.intended.length ? p.intended.map(function (id) { var g = group(id); return g ? nameOf(g) : id; }).join(" · ") : "\u2014"], ["Clicks", fmt(p.clicks) + " · " + periodLabel(NOW)]].forEach(function (r) { var w = el("div"); w.append(el("dt", null, r[0]), el("dd", null, r[1])); kv.append(w); });
+  fs.append(kv); insp.append(fs);
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  if (state.sel.kind === "page") return drawPage(state.sel.id);
+  var g = group(state.sel.id);
+  if (!g) { insp.append(el("p", "sm-none", "Pick an intent group")); return; }
+  drawGroup(g);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("sm");
+var splitEl = document.getElementById("sm-split");
+var split = pill.ui.splitPane(splitEl, { label: "Search map", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+addEventListener("resize", markNarrow);
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var r = list.querySelector('.sm-row[aria-selected="true"]'); if (r) r.focus(); };
+var select = function (s, openIt) {
+  state.sel = s;
+  list.querySelectorAll(".sm-row").forEach(function (x) { var on = x.getAttribute("data-id") === s.id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (openIt && narrow()) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var step = function (by) {
+  var rows = Array.prototype.slice.call(list.querySelectorAll(".sm-row")); if (!rows.length) return;
+  var i = rows.findIndex(function (x) { return x.getAttribute("aria-selected") === "true"; });
+  var to = rows[Math.max(0, Math.min(rows.length - 1, i + by))];
+  select({ kind: state.pivot === "intents" ? "group" : "page", id: to.getAttribute("data-id") }, false); to.focus(); to.scrollIntoView({ block: "nearest" });
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+var bar = pill.ui.filterBar(document.getElementById("sm-filter"), {
+  label: "Intent groups", placeholder: narrow() ? "Search queries" : "Search query, intent, page\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawList(); }
+});
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawList(); };
+document.getElementById("sm-csv").addEventListener("click", exportCsv);
+var src = document.getElementById("sm-src-w");
+var drawSource = function () { var all = GROUPS.reduce(function (n, g) { return n + totals(g).cur; }, 0); src.textContent = (live ? "Connected source" : SAMPLE.site + " · " + SOURCE) + " · " + periodLabel(NOW) + " · " + fmt(all) + " clicks" + (partial ? " · Partial" : ""); };
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawSource(); drawKpis(); drawCmp(); drawAttn(); drawOpts(); drawPaste(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d" && state.sel.kind === "group") { var g = group(state.sel.id); if (g) { e.preventDefault(); discuss(g); } }
+});
+
+/* ---- where its observations come from: a source in its slot, else the sample ---- */
+/* Read page by page (100 rows a page, the bridge's most), at most ten pages; more than that is said as Partial. */
+var PAGES_MOST = 10;
+var listAll = function (slot) {
+  var out = [];
+  var page = function (cursor, left) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: out };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      out = out.concat(items);
+      var next = res.data && res.data.next;
+      return next && left > 1 ? page(next, left - 1) : { ok: true, items: out, partial: !!next };
+    });
+  };
+  return page(null, PAGES_MOST).catch(function () { return { ok: false, code: "unavailable", items: out }; });
+};
+var cellsOf = function (it) { return it && it.cells && typeof it.cells === "object" ? it.cells : {}; };
+var wordsOf = function (v) { return (Array.isArray(v) ? v.map(String) : String(v || "").split(/[ ,]+/)).filter(Boolean); };
+var follow = function (slots) {
+  // Its source moved on (`invalidate`, `reset`): read again; gone (`unavailable`): keep what it shows.
+  slots.forEach(function (slot) { try { if (pill.contract && pill.contract.subscribe) pill.contract.subscribe(slot, function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) reload(); }); } catch (e) {} });
+};
+/* ---- the discussion and outcome it belongs to, found by title in its own project ---- */
+/* Read as `record.rows` with only each row's id and title, page by page (a View's read comes in pages of a few
+   kilobytes). A lookup started for the sample never lands once the View is live. */
+var titled = function (r) { return String(r.title || r.name || ""); };
+var rowsIn = function (a) { var inner = a && a.read === true && "answer" in a ? a.answer : a; return { rows: Array.isArray(inner) ? inner : (inner && (inner.rows || inner.items)) || [], next: inner && inner.next_cursor }; };
+var linkTurn = 0;
+var findLinks = function (want) {
+  var turn = ++linkTurn;
+  var pick = function (collection, title) {
+    if (!title || !pill.call) return Promise.resolve(null);
+    var t = String(title).toLowerCase();
+    var page = function (cursor, left) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (a) {
+        var got = rowsIn(a);
+        var hit = got.rows.filter(function (r) { return r && titled(r).toLowerCase() === t; })[0];
+        if (hit) return hit;
+        return got.next && left > 0 ? page(got.next, left - 1) : null;
+      });
+    };
+    return page(null, 20).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (turn !== linkTurn) return;
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+var goLive = function (firstCells) {
+  live = true; state.log = {};
+  LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+  var c0 = (firstCells || []).filter(function (c) { return c.discussion || c.outcome; })[0];
+  findLinks(c0 ? { discussion: c0.discussion, outcome: c0.outcome } : {});
+};
+/* Each observation is one row (query, locale, period, page, clicks, and the intent group and intended page it belongs to).
+   Rows are grouped by intent and locale; each group keeps its rows to write its intended page back to. */
+var readSource = function (mine) {
+  var stale = function () { return mine !== undefined && mine !== readTurn; };
+  return listAll("observations").then(function (res) {
+    if (!res.ok) return failOf(res);
+    if (!res.items.length && !live) return {};
+    if (stale()) return {};
+    var rows = res.items.filter(function (it) { var c = cellsOf(it); return c.query && c.locale && /^\d{4}-\d{2}$/.test(String(c.period)); });
+    var ids = rows.map(function (it) { return String(cellsOf(it).period); }).filter(function (p, i, a) { return a.indexOf(p) === i; }).sort().reverse();
+    if (!live) goLive(res.items.map(cellsOf));
+    SOURCE = "Connected source";
+    if (!ids.length) { GROUPS = []; partial = !!res.partial; state.sel = { kind: "group", id: null }; redraw(); return {}; }
+    var now = ids[0], by = {}, order = [];
+    rows.forEach(function (it) {
+      var c = cellsOf(it);
+      var loc = String(c.locale).toLowerCase(), key = String(c.group || c.intent || c.query), gk = key + "|" + loc;
+      var g = by[gk];
+      if (!g) { g = by[gk] = { id: gk, key: key, intent: String(c.intent || c.group || c.query), kind: String(c.kind || "Unsorted"), locale: loc, page: c.intended ? String(c.intended) : null, queries: [], rows: [] }; order.push(gk); }
+      if (!g.page && c.intended) g.page = String(c.intended);
+      g.rows.push({ id: String(it.id), rev: it.rev || null });
+      if (c.kept === true && g.page && String(c.intended) === g.page) g.kept = true;
+      var q = g.queries.filter(function (x) { return x.query === String(c.query); })[0];
+      if (!q) { q = { query: String(c.query), clicks: {}, urls: {} }; g.queries.push(q); }
+      var n = typeof c.clicks === "number" ? c.clicks : null, p = String(c.period);
+      if (n !== null) q.clicks[p] = (q.clicks[p] || 0) + n; else if (!(p in q.clicks)) q.clicks[p] = null;
+      // Pages count the current period only: their shares are of its clicks.
+      if (c.page && n !== null && p === now) q.urls[String(c.page)] = (q.urls[String(c.page)] || 0) + n;
+    });
+    GROUPS = order.map(function (k) { return by[k]; });
+    var nowWas = NOW;
+    NOW = now; PERIODS = ids.map(function (id) { return { id: id, label: monthLabel(id) }; });
+    if (nowWas !== NOW || !PERIODS.some(function (p) { return p.id === state.vs; }) || state.vs === NOW) state.vs = ids[1] || ids[0];
+    HISTORY = {};
+    partial = !!res.partial;
+    if (state.sel.kind === "group" ? !group(state.sel.id) : !allPages().some(function (p) { return p.url === state.sel.id; })) state.sel = { kind: "group", id: GROUPS[0] ? GROUPS[0].id : null };
+    redraw();
+    return {};
+  });
+};
+var connect = function () { reload(); follow(["observations"]); };
+redraw();
+pill.ready();
+connect();
+findLinks(SAMPLE.links || {});
+Promise.resolve(pill.store.get(STORE_KEY, { scope: "member" })).then(function (got) {
+  var v = got && got.value; if (!v || live) return;
+  (v.added || []).forEach(function (g) { if (!group(g.id)) GROUPS.push(g); });
+  (v.pages || []).forEach(function (p) { var g = group(p[0]); if (g) g.page = p[1]; });
+  state.seen = v.seen || {};
+  state.log = v.log || {};
+  redraw();
+}).catch(function () {});
+})();
+</script>

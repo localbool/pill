@@ -1,0 +1,15 @@
+{
+  "name": "@pill/bench-file-transfer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multi-transport file transfer benchmark: LAN (/e2e), Tailscale (direct HTTP/WS) and pill.link (workerd HubRelay + live calibration), through the real client and hub code paths.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "bench": "node run.mjs"
+  }
+}

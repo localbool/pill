@@ -1,0 +1,193 @@
+{
+  "as_of": "2026-12-21",
+  "criteria": [
+    "System design",
+    "Code quality",
+    "Debugging",
+    "Data modelling",
+    "Collaboration",
+    "Ownership"
+  ],
+  "observations": [
+    {
+      "id": "obs-1",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "System design",
+        "anchor": "Splits a service into parts and names its failure modes and how each is handled",
+        "interviewer": "R. Ortiz",
+        "level": "at",
+        "excerpt": "Split the order service into intake, pricing and fulfilment. Named the retry storm risk on pricing and proposed a token bucket.",
+        "question": "Design the order service for a flash sale.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-2",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "System design",
+        "anchor": "Splits a service into parts and names its failure modes and how each is handled",
+        "interviewer": "T. Mansour",
+        "level": "below",
+        "excerpt": "Did not cover a payment provider timeout until prompted. Then proposed idempotency keys without saying where they are stored.",
+        "question": "Walk through a failed payment on the same design.",
+        "submitted": "2026-12-19"
+      }
+    },
+    {
+      "id": "obs-3",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Code quality",
+        "anchor": "Writes readable, tested code and explains the trade-offs made",
+        "interviewer": "K. Osei",
+        "level": "at",
+        "excerpt": "Wrote tests for the parser first and kept the function pure. Named one shortcut taken for time and how to undo it.",
+        "question": "Parse and validate a shipping manifest.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-4",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Debugging",
+        "anchor": "Forms a hypothesis from evidence and narrows it step by step",
+        "interviewer": "K. Osei",
+        "level": "above",
+        "excerpt": "Reproduced the flaky test, found the shared clock and replaced it with an injected clock within twelve minutes.",
+        "question": "Fix the flaky checkout test.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-5",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Debugging",
+        "anchor": "Forms a hypothesis from evidence and narrows it step by step",
+        "interviewer": "L. Fischer",
+        "level": "at",
+        "excerpt": "Read the log timeline before touching code and narrowed the fault to the cache layer in two steps.",
+        "question": "Find why one region serves stale prices.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-6",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Data modelling",
+        "anchor": "Chooses a schema that fits the access patterns and how they will change",
+        "interviewer": "R. Ortiz",
+        "level": "near",
+        "excerpt": "Started with one wide table. Moved to an events table after a question about audit history.",
+        "question": "Model refunds that can be partial.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-7",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Collaboration",
+        "anchor": "Builds on others' ideas and states disagreement with reasons",
+        "interviewer": "L. Fischer",
+        "level": "above",
+        "excerpt": "Asked to pair on the second half, adopted the interviewer's naming and explained one disagreement with a concrete case.",
+        "question": "Pairing exercise on the cache fix.",
+        "submitted": "2026-12-18"
+      }
+    },
+    {
+      "id": "obs-8",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Collaboration",
+        "anchor": "Builds on others' ideas and states disagreement with reasons",
+        "interviewer": "T. Mansour",
+        "level": "below",
+        "excerpt": "Talked over the interviewer twice while constraints were being explained. Returned to them later without being asked.",
+        "question": "Plan a migration with a skeptical peer.",
+        "submitted": "2026-12-19"
+      }
+    },
+    {
+      "id": "obs-9",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "2026-12-19",
+        "criterion": "Ownership",
+        "anchor": "Describes past work end to end, including what went wrong",
+        "interviewer": "T. Mansour",
+        "level": "not_observed",
+        "excerpt": "The project deep dive did not happen. The panel ran out of time.",
+        "question": "Tell me about a launch that went wrong.",
+        "submitted": "2026-12-19"
+      }
+    },
+    {
+      "id": "obs-10",
+      "rev": "1",
+      "cells": {
+        "application": "A-114",
+        "role": "Senior Backend Engineer",
+        "rubric": "R3",
+        "panel": "2026-12-18",
+        "released": "",
+        "criterion": "Ownership",
+        "anchor": "Describes past work end to end, including what went wrong",
+        "interviewer": "L. Fischer",
+        "level": "at",
+        "excerpt": "Held until release.",
+        "question": "Walk me through your last migration.",
+        "submitted": "2026-12-20"
+      }
+    }
+  ]
+}

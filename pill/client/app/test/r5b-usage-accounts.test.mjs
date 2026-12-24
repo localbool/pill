@@ -1,0 +1,954 @@
+// R5B-2: Settings, Usage model prices (R4A) and Settings, Harnesses' API
+// providers and System (R4B, R4C). The pure parts first, with no page: a
+// price draft read from either rates shape and written back in R4A's
+// snake_case, its checks, refusals in plain words; a sign-in's way, a
+// refused API provider on the field it is about, a model catalog's tags, a
+// harness's versions and the naming model's auto choice. Then the screens
+// against a real hub: the price editor's tiers and peak windows saved and
+// reset, an API provider added by preset and refused on its base URL, its
+// model catalog, the harness version dropdown and the naming model's auto
+// words. No mid-dots, no em or en dashes, no plan.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { load } from "./ts.mjs";
+
+const P = await load("usage/pricing");
+const A = await load("settings/authModel");
+
+// ------------------------------------------------------------ pricing
+
+const RULES = {
+  contextTiers: [{ aboveTokens: 200000, usdIn: 6, usdOut: 22.5, usdCacheRead: 0.6, usdWriteShort: 7.5, usdWriteLong: 12 }],
+  peakWindows: [],
+};
+
+test("price rows read the five-rate tuple and its rules, an older three-rate tuple, and own prices the list lacks", () => {
+  const rows = P.priceRows({
+    models: [
+      ["claude-sonnet-4-5", "Claude Sonnet 4.5", "anthropic", [3, 15, 0.3, 3.75, 6], RULES],
+      ["old-1", "Old One", "acme", [1, 2, 0.1]],
+      ["nil-1", "No Price", "acme", null, { contextTiers: [], peakWindows: [] }],
+    ],
+    prices: [
+      { model: "acme-1", tier: 0, from: "2026-01-01", tierOver: null, usdIn: 3, usdOut: 15, usdCacheRead: 0.3, usdWriteShort: 3.75, usdWriteLong: 6, contextTiers: [], peakWindows: [] },
+      { model: "old-1", tier: 0, from: "2025-01-01", tierOver: null, usdIn: 1, usdOut: 2, usdCacheRead: null, usdWriteShort: null, usdWriteLong: null, contextTiers: [], peakWindows: [] },
+    ],
+  });
+  const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.deepEqual(by["claude-sonnet-4-5"].rates, [3, 15, 0.3, 3.75, 6]);
+  assert.equal(by["claude-sonnet-4-5"].rules.contextTiers.length, 1);
+  assert.deepEqual(by["old-1"].rates, [1, 2, 0.1, null, null]);
+  assert.deepEqual(by["old-1"].rules, { contextTiers: [], peakWindows: [] });
+  assert.equal(by["old-1"].own.from, "2025-01-01");
+  assert.equal(by["nil-1"].rates, null);
+  assert.equal(by["acme-1"].own.usdIn, 3, "an own price the model list lacks is listed");
+  // Own prices first, then by name.
+  assert.deepEqual(rows.slice(0, 2).map((r) => r.id).sort(), ["acme-1", "old-1"]);
+  assert.equal(P.rowSummary(by["claude-sonnet-4-5"]), "$3 in, $15 out");
+  assert.equal(P.rowSummary(by["nil-1"]), "No price");
+  assert.deepEqual(P.searchRows(rows, "sonnet anthropic").map((r) => r.id), ["claude-sonnet-4-5"]);
+});
+
+test("a draft opens on bundled rates and rules and writes R4A's snake_case price, tiers sorted, empty rules left out", () => {
+  const row = P.priceRows({ models: [["claude-sonnet-4-5", "Claude Sonnet 4.5", "anthropic", [3, 15, 0.3, 3.75, 6], RULES]], prices: [] })[0];
+  const d = P.draftOf("claude-sonnet-4-5", row);
+  assert.equal(d.from, P.SINCE);
+  assert.equal(d.split, true, "5-minute and 1-hour writes differ: split");
+  assert.equal(d.tiers[0].above, "200K");
+  assert.equal(d.own, null);
+  d.tiers.push({ ...P.newTier("100K"), rates: { in: 4, out: 18, read: null, write5m: null, write1h: null } });
+  const c = P.changeOf(d);
+  assert.equal(c.op, "price");
+  assert.equal(c.tier, 0);
+  assert.equal(c.usd_write_short, 3.75);
+  assert.equal(c.usd_write_long, 6);
+  assert.deepEqual(c.context_tiers.map((t) => t.above_tokens), [100000, 200000]);
+  assert.deepEqual(c.context_tiers[0], { above_tokens: 100000, usd_in: 4, usd_out: 18 });
+  assert.equal("peak_windows" in c, false);
+  // One cache write rate (not split) goes as both lifetimes.
+  const one = P.changeOf({ ...P.draftOf("x", null), base: { in: 1, out: 2, read: 0.1, write5m: 1.25, write1h: 9 }, split: false });
+  assert.equal(one.usd_write_short, 1.25);
+  assert.equal(one.usd_write_long, 1.25);
+  assert.equal("context_tiers" in one, false);
+});
+
+test("peak windows: days Monday first, an overnight window, a multiplier or own rates, never both", () => {
+  const d = { ...P.draftOf("m", null), base: { in: 1, out: 2, read: null, write5m: null, write1h: null } };
+  const w = { ...P.newWindow("Asia/Dubai"), days: ["fri", "mon"], start: "22:00", end: "06:00", label: "Night" };
+  const r = { ...P.newWindow("UTC"), days: [], start: "00:00", end: "00:00", mode: "rates", multiplier: 2, rates: { in: 0.5, out: null, read: null, write5m: null, write1h: null } };
+  const c = P.changeOf({ ...d, windows: [w, r] });
+  assert.deepEqual(c.peak_windows[0], { label: "Night", days: ["mon", "fri"], start_minute: 1320, end_minute: 360, tz: "Asia/Dubai", multiplier: 1.5 });
+  assert.deepEqual(c.peak_windows[1], { days: [], start_minute: 0, end_minute: 1440, tz: "UTC", usd_in: 0.5 });
+  assert.equal(P.minuteOf("00:00", true), 1440);
+  assert.equal(P.timeOf(1440), "00:00");
+  assert.equal(P.daysWords(["mon", "tue", "wed", "thu", "fri"]), "Weekdays");
+  assert.equal(P.daysWords([]), "Every day");
+  assert.equal(P.daysWords(["sat", "sun"]), "Weekends");
+  assert.equal(P.daysWords(["wed", "mon"]), "Mon, Wed");
+});
+
+test("a draft is checked as the hub checks it: rates, thresholds, at most 7 tiers and 3 windows, start not end, a rate or multiplier", () => {
+  const base = { ...P.draftOf("m", null), base: { in: 1, out: 2, read: null, write5m: null, write1h: null } };
+  assert.equal(P.checkDraft(base), null);
+  assert.match(P.checkDraft({ ...base, base: { ...base.base, out: null } }).words, /input and an output/);
+  assert.match(P.checkDraft({ ...base, base: { ...base.base, in: 100001 } }).words, /\$0 to \$100,000/);
+  assert.match(P.checkDraft({ ...base, from: "2026-13-40" }).words, /day it starts/);
+  // A start moved, or a new price put, onto another own price's day is refused: saving would replace that price.
+  const dated = { ...base, own: { from: "2026-01-01" }, owns: ["2026-01-01", "2026-06-01"] };
+  assert.equal(P.checkDraft(dated), null, "its own day");
+  assert.deepEqual(P.checkDraft({ ...dated, from: "2026-06-01" }), { at: "from", words: "Another price starts that day" });
+  assert.equal(P.checkDraft({ ...dated, from: "2026-03-01" }), null, "a free day");
+  assert.equal(P.checkDraft({ ...dated, own: null, from: "2026-01-01" }).at, "from", "a new price on a taken day");
+  assert.equal(P.checkDraft({ ...dated, from: "2026-06-01" }, ["2026-01-01"]), null, "the live list wins: that price was removed");
+  const tier = (above) => ({ ...P.newTier(above), rates: { in: 1, out: 2, read: null, write5m: null, write1h: null } });
+  assert.equal(P.checkDraft({ ...base, tiers: Array.from({ length: 8 }, (_, i) => tier(`${i + 1}K`)) }).at, "tiers");
+  assert.match(P.checkDraft({ ...base, tiers: [tier("200K"), tier("200,000")] }).words, /Each threshold once/);
+  assert.match(P.checkDraft({ ...base, tiers: [tier("lots")] }).words, /like 200K/);
+  const win = P.newWindow("UTC");
+  assert.equal(P.checkDraft({ ...base, windows: [win, win, win, win] }).at, "windows");
+  assert.match(P.checkDraft({ ...base, windows: [{ ...win, start: "09:00", end: "09:00" }] }).words, /different times/);
+  assert.match(P.checkDraft({ ...base, windows: [{ ...win, multiplier: 101 }] }).words, /0 to 100/);
+  assert.match(P.checkDraft({ ...base, windows: [{ ...win, mode: "rates" }] }).words, /at least one rate/);
+  assert.equal(P.parseTokens("1.5M"), 1500000);
+  assert.equal(P.parseTokens("200k"), 200000);
+  assert.equal(P.tokensWords(1000000), "1M");
+});
+
+test("an own price's draft resets to the bundled one with drop_price on its own day", () => {
+  const rows = P.priceRows({ models: [], prices: [{ model: "acme-1", tier: 0, from: "2026-02-01", tierOver: null, usdIn: 3, usdOut: 15, usdCacheRead: null, usdWriteShort: null, usdWriteLong: null, contextTiers: [], peakWindows: [{ label: null, days: ["sat"], startMinute: 0, endMinute: 1440, tz: "UTC", multiplier: 0.5, usdIn: null, usdOut: null, usdCacheRead: null, usdWriteShort: null, usdWriteLong: null }] }] });
+  const d = P.draftOf("acme-1", rows[0]);
+  assert.equal(d.windows[0].mode, "multiplier");
+  assert.equal(d.windows[0].end, "00:00");
+  assert.deepEqual(P.dropOf(d), { op: "drop_price", model: "acme-1", tier: 0, from: "2026-02-01" });
+  assert.equal(P.dropOf(P.draftOf("x", null)), null);
+});
+
+test("a 1-hour-only cache write opens apart and is saved as it was", () => {
+  const own = { model: "m1h", tier: 0, from: "2026-01-01", tierOver: null, usdIn: 1, usdOut: 2, usdCacheRead: null, usdWriteShort: null, usdWriteLong: 4, contextTiers: [], peakWindows: [] };
+  const row = P.priceRows({ models: [], prices: [own] })[0];
+  const d = P.draftOf("m1h", row);
+  assert.equal(d.split, true, "one lifetime alone: apart");
+  assert.equal(d.base.write1h, 4);
+  const c = P.changeOf(d);
+  assert.equal(c.usd_write_long, 4, "the 1-hour rate is kept");
+  assert.equal("usd_write_short" in c, false, "no 5-minute rate made up");
+  // The 5-minute rate alone likewise.
+  const short = P.changeOf(P.draftOf("m5", P.priceRows({ models: [], prices: [{ ...own, model: "m5", usdWriteShort: 3, usdWriteLong: null }] })[0]));
+  assert.equal(short.usd_write_short, 3);
+  assert.equal("usd_write_long" in short, false);
+  assert.equal(P.splitOf({ in: 1, out: 2, read: null, write5m: 2, write1h: 2 }), false, "one rate for both: together");
+  assert.equal(P.splitOf({ in: 1, out: 2, read: null, write5m: null, write1h: null }), false);
+});
+
+test("own prices: every dated row is listed, a future one is scheduled and can be opened, Reset drops them all, a moved start drops the old row", () => {
+  const at = (from, usdIn) => ({ model: "acme-1", tier: 0, from, tierOver: null, usdIn, usdOut: usdIn * 4, usdCacheRead: null, usdWriteShort: null, usdWriteLong: null, contextTiers: [], peakWindows: [] });
+  const prices = [at("2099-01-01", 9), at("2020-01-01", 1), at("2026-06-01", 2), { ...at("2026-06-01", 7), tier: 1 }];
+  const row = P.priceRows({ models: [["acme-1", "Acme 1", "acme", [2, 8, null, null, null]]], prices })[0];
+  assert.deepEqual(row.owns.map((p) => p.from), ["2020-01-01", "2026-06-01", "2099-01-01"], "standard tier only, earliest first");
+  assert.equal(row.own.from, "2026-06-01", "the one in force today");
+  assert.equal(P.scheduled(row, "2026-12-01"), true);
+  assert.equal(P.scheduled({ owns: row.owns.slice(0, 2) }, "2026-12-01"), false);
+  // The editor opens on the one in force; the future one opens by its day.
+  const now = P.draftOf("acme-1", row);
+  assert.equal(now.own.from, "2026-06-01");
+  assert.deepEqual(now.owns, ["2020-01-01", "2026-06-01", "2099-01-01"]);
+  const later = P.draftOf("acme-1", row, "2099-01-01");
+  assert.equal(later.from, "2099-01-01");
+  assert.equal(later.base.in, 9);
+  // Another dated price: from today, on the rates in force, a new row (nothing dropped when saved).
+  const added = P.draftOf("acme-1", row, "new");
+  assert.equal(added.own, null);
+  assert.equal(added.base.in, 2);
+  assert.equal(added.from, P.todayOf());
+  assert.equal(P.movedOf(added), null);
+  // Reset drops every own standard row, not only the one open.
+  assert.deepEqual(P.resetOf(now), [
+    { op: "drop_price", model: "acme-1", tier: 0, from: "2020-01-01" },
+    { op: "drop_price", model: "acme-1", tier: 0, from: "2026-06-01" },
+    { op: "drop_price", model: "acme-1", tier: 0, from: "2099-01-01" },
+  ]);
+  assert.deepEqual(P.resetOf(P.draftOf("x", null)), []);
+  // Its start moved: the old row goes once the new one is kept; unmoved, nothing goes.
+  assert.deepEqual(P.movedOf({ ...now, from: "2026-07-01" }), { op: "drop_price", model: "acme-1", tier: 0, from: "2026-06-01" });
+  assert.equal(P.movedOf(now), null);
+  assert.deepEqual(P.dropAt("acme-1", "2099-01-01"), { op: "drop_price", model: "acme-1", tier: 0, from: "2099-01-01" });
+});
+
+test("a peak window's long name is refused in few words", () => {
+  const d = { ...P.draftOf("m", null), base: { in: 1, out: 2, read: null, write5m: null, write1h: null }, windows: [{ ...P.newWindow("UTC"), label: "x".repeat(65) }] };
+  assert.equal(P.checkDraft(d).words, "64 characters at most");
+});
+
+test("a refused price names fields in words, never snake_case or backticks", () => {
+  assert.equal(P.priceRefusal("context tier 2: usd_out must be zero or more"), "Context tier 2: output must be zero or more");
+  assert.equal(P.priceRefusal("peak window 1: `Mars/Base` is not a time zone the time zone database knows"), "Peak window 1: Mars/Base is not a time zone the time zone database knows");
+  assert.equal(P.priceRefusal("a price needs a model, a tier from 0 to 3 and a day written YYYY-MM-DD"), "Pick the day it starts");
+});
+
+test("a rate is typed as a plain decimal: empty is not given, anything else not a number is NaN, never dropped", () => {
+  const ok = { "0": 0, "0.5": 0.5, "0.05": 0.05, "0.005": 0.005, ".5": 0.5, "2.": 2, "1.50": 1.5, " 2.5 ": 2.5, "-1": -1, "0.": 0 };
+  for (const [raw, n] of Object.entries(ok)) assert.equal(P.parseDecimal(raw), n, raw);
+  assert.equal(P.parseDecimal(""), null);
+  assert.equal(P.parseDecimal("   "), null);
+  for (const raw of [".", "-", "-.", "1.2.3", "abc", "1e5", "0x10", "+1", "Infinity", "2.5$"]) assert.ok(Number.isNaN(P.parseDecimal(raw)), raw);
+  // Shown back: empty for none or NaN, never exponent form, and read back to the same number.
+  assert.equal(P.decimalText(null), "");
+  assert.equal(P.decimalText(Number.NaN), "");
+  for (const [n, text] of [[0.05, "0.05"], [2.5, "2.5"], [1e-7, "0.0000001"], [1.5e-7, "0.00000015"], [1e21, "1000000000000000000000"], [1.25e21, "1250000000000000000000"]]) {
+    assert.equal(P.decimalText(n), text);
+    assert.equal(P.parseDecimal(text), n, text);
+  }
+  assert.ok(P.sameDecimal(null, null) && P.sameDecimal(Number.NaN, Number.NaN) && P.sameDecimal(2.5, 2.5));
+  assert.ok(!P.sameDecimal(null, Number.NaN) && !P.sameDecimal(0, null) && !P.sameDecimal(2, 2.5));
+});
+
+test("the decimal separator is the locale's: a comma only where it is one, full-width and Arabic-Indic digits as digits", () => {
+  assert.equal(P.localeDecimal("en-US"), ".");
+  assert.equal(P.localeDecimal("de-DE"), ",");
+  assert.equal(P.localeDecimal("fr-FR"), ",");
+  assert.equal(P.localeDecimal("not a locale!"), ".", "a bad locale falls back to a dot");
+  assert.ok([".", ","].includes(P.deviceDecimal()) || P.deviceDecimal().length === 1);
+  // A dot locale: a comma groups thousands there, so it is never read as a decimal.
+  for (const raw of ["1,000", "0,05", ",5", "1,5"]) assert.ok(Number.isNaN(P.parseDecimal(raw, ".")), `${raw} in a dot locale`);
+  assert.equal(P.parseDecimal("0.05", "."), 0.05);
+  // A comma locale: the comma is the decimal separator, and a dot still works (the fields show rates with one).
+  const comma = { "0,05": 0.05, ",5": 0.5, "2,": 2, "1,000": 1, "1,50": 1.5, "2.5": 2.5, "0.25": 0.25, " 0,005 ": 0.005, "-1,5": -1.5 };
+  for (const [raw, n] of Object.entries(comma)) assert.equal(P.parseDecimal(raw, ","), n, `${raw} in a comma locale`);
+  for (const raw of [",", "1,2,3", "1.000,5", "1,000.5", "1 000,5"]) assert.ok(Number.isNaN(P.parseDecimal(raw, ",")), `${raw} in a comma locale`);
+  assert.equal(P.parseDecimal("", ","), null);
+  // NFKC: full-width digits, point and comma (a CJK IME's), each read as its plain form.
+  assert.equal(P.parseDecimal("０．５", "."), 0.5);
+  assert.equal(P.parseDecimal("１２．２５", "."), 12.25);
+  assert.equal(P.parseDecimal("２，５", ","), 2.5);
+  assert.ok(Number.isNaN(P.parseDecimal("２，５", ".")), "a full-width comma is still a comma");
+  // Arabic-Indic digits, with the Arabic decimal separator where it is the locale's.
+  assert.equal(P.parseDecimal("١٫٥", "٫"), 1.5);
+  assert.equal(P.parseDecimal("۱۲.۵", "."), 12.5);
+  // Too many digits for a number: Infinity, refused as out of range rather than as not a number.
+  const huge = "1" + "0".repeat(400);
+  assert.equal(P.parseDecimal(huge, "."), Number.POSITIVE_INFINITY);
+  assert.equal(P.parseDecimal(`-${huge}`, "."), Number.NEGATIVE_INFINITY);
+  const d = { ...P.draftOf("m", null), base: { in: 1, out: 2, read: null, write5m: null, write1h: null } };
+  assert.match(P.checkDraft({ ...d, base: { ...d.base, read: P.parseDecimal(huge, ".") } }).words, /\$0 to \$100,000/);
+  assert.match(P.checkDraft({ ...d, windows: [{ ...P.newWindow("UTC"), multiplier: P.parseDecimal(huge, ".") }] }).words, /Pick a multiplier from 0 to 100/);
+  assert.equal(P.decimalText(Number.POSITIVE_INFINITY), "");
+});
+
+test("a window switched between a multiplier and its own rates clears what is not a number, and keeps the rest", () => {
+  const w = { ...P.newWindow("UTC"), multiplier: Number.NaN, rates: { in: 0.5, out: Number.NaN, read: Number.POSITIVE_INFINITY, write5m: null, write1h: 2 } };
+  const rates = P.windowMode(w, "rates");
+  assert.equal(rates.mode, "rates");
+  assert.equal(rates.multiplier, null, "a hidden NaN multiplier is not kept");
+  assert.deepEqual(rates.rates, { in: 0.5, out: null, read: null, write5m: null, write1h: 2 });
+  const back = P.windowMode({ ...rates, multiplier: 1.25 }, "multiplier");
+  assert.equal(back.mode, "multiplier");
+  assert.equal(back.multiplier, 1.25);
+  // The empty multiplier is then asked for, not called "not a number".
+  const d = { ...P.draftOf("m", null), base: { in: 1, out: 2, read: null, write5m: null, write1h: null } };
+  assert.match(P.checkDraft({ ...d, windows: [P.windowMode(P.windowMode(w, "rates"), "multiplier")] }).words, /Pick a multiplier from 0 to 100/);
+  assert.equal(P.splitDraft({ ...d, base: { ...d.base, write1h: Number.POSITIVE_INFINITY } }, true).base.write1h, null);
+});
+
+test("a draft with decimals is kept to the cent and below; text that is not a number is refused in every rate, given or optional", () => {
+  const R = (r = {}) => ({ in: null, out: null, read: null, write5m: null, write1h: null, ...r });
+  const base = { ...P.draftOf("m", null), base: R({ in: P.parseDecimal("0.05"), out: P.parseDecimal("2.5"), read: P.parseDecimal(".25"), write5m: P.parseDecimal("0.005"), write1h: P.parseDecimal("0.005") }) };
+  assert.equal(P.checkDraft(base), null);
+  const c = P.changeOf(base);
+  assert.deepEqual([c.usd_in, c.usd_out, c.usd_cache_read, c.usd_write_short, c.usd_write_long], [0.05, 2.5, 0.25, 0.005, 0.005]);
+  const NUM = "Write each rate as a number, like 2.5";
+  const NaN_ = P.parseDecimal("abc");
+  for (const k of ["in", "out", "read", "write5m"]) assert.deepEqual(P.checkDraft({ ...base, base: { ...base.base, [k]: NaN_ } }), { at: "base", words: NUM }, k);
+  // The 1-hour write is its own field only when split: then a bad one is refused, joined it is not sent at all.
+  assert.deepEqual(P.checkDraft({ ...base, split: true, base: { ...base.base, write1h: NaN_ } }), { at: "base", words: NUM });
+  assert.equal(P.checkDraft({ ...base, split: false, base: { ...base.base, write1h: NaN_ } }), null);
+  // Out of range stays its own words; a negative is out of range.
+  assert.match(P.checkDraft({ ...base, base: { ...base.base, in: P.parseDecimal("-1") } }).words, /\$0 to \$100,000/);
+  // A tier's rates, given and optional.
+  const tier = { ...P.newTier("200K"), rates: R({ in: 1, out: 2 }) };
+  assert.equal(P.checkDraft({ ...base, tiers: [tier] }), null);
+  for (const k of ["in", "out", "read", "write5m"]) assert.deepEqual(P.checkDraft({ ...base, tiers: [{ ...tier, rates: { ...tier.rates, [k]: NaN_ } }] }), { at: tier.key, words: NUM }, `tier ${k}`);
+  // A window's own rates (all optional) and its multiplier.
+  const own = { ...P.newWindow("UTC"), mode: "rates", rates: R({ in: 0.5 }) };
+  assert.equal(P.checkDraft({ ...base, windows: [own] }), null);
+  for (const k of ["in", "out", "read", "write5m"]) assert.deepEqual(P.checkDraft({ ...base, windows: [{ ...own, rates: R({ in: 0.5, [k]: NaN_ }) }] }), { at: own.key, words: NUM }, `window ${k}`);
+  assert.deepEqual(P.checkDraft({ ...base, split: true, windows: [{ ...own, rates: R({ write1h: NaN_ }) }] }), { at: own.key, words: NUM }, "window write1h");
+  assert.deepEqual(P.checkDraft({ ...base, windows: [{ ...own, rates: R({ read: NaN_ }) }] }), { at: own.key, words: NUM }, "a bad rate alone is not 'no rate'");
+  const mul = P.newWindow("UTC");
+  assert.equal(P.checkDraft({ ...base, windows: [{ ...mul, multiplier: P.parseDecimal("1.25") }] }), null);
+  assert.equal(P.changeOf({ ...base, windows: [{ ...mul, multiplier: P.parseDecimal("1.25") }] }).peak_windows[0].multiplier, 1.25);
+  assert.deepEqual(P.checkDraft({ ...base, windows: [{ ...mul, multiplier: P.parseDecimal("1.2.5") }] }), { at: mul.key, words: "Write the multiplier as a number, like 1.5" });
+  assert.match(P.checkDraft({ ...base, windows: [{ ...mul, multiplier: null }] }).words, /Pick a multiplier/);
+  for (const d of [NUM, "Write the multiplier as a number, like 1.5"]) assert.ok(!/[·—–]/.test(d), d);
+});
+
+test("cache writes split on: a 1-hour rate that is not a number is cleared, a real one kept; split off keeps the rates", () => {
+  const R = (r = {}) => ({ in: 1, out: 2, read: null, write5m: null, write1h: null, ...r });
+  const d = { ...P.draftOf("m", null), base: R({ write5m: Number.NaN, write1h: Number.NaN }), tiers: [{ ...P.newTier("200K"), rates: R({ write5m: 3, write1h: 3 }) }], windows: [{ ...P.newWindow("UTC"), mode: "rates", rates: R({ write1h: Number.NaN }) }] };
+  const on = P.splitDraft(d, true);
+  assert.equal(on.split, true);
+  assert.equal(on.base.write1h, null);
+  assert.ok(Number.isNaN(on.base.write5m), "the shown field keeps what is wrong with it");
+  assert.equal(on.tiers[0].rates.write1h, 3);
+  assert.equal(on.windows[0].rates.write1h, null);
+  assert.equal(P.checkDraft(on).words, "Write each rate as a number, like 2.5");
+  const off = P.splitDraft(on, false);
+  assert.equal(off.split, false);
+  assert.equal(off.tiers[0].rates.write1h, 3);
+});
+
+// ------------------------------------------------------------ accounts
+
+test("a sign-in finishes the way the hub runs it: device code, code page, landed address, or a token", () => {
+  assert.equal(A.signInMode({ ways: ["browser", "paste"], landsOn: "code_page", shape: "paste" }), "browser_code");
+  assert.equal(A.signInMode({ ways: ["browser", "paste"], landsOn: "loopback", shape: "paste" }), "browser_address");
+  assert.equal(A.signInMode({ ways: ["browser", "device", "paste"], landsOn: "loopback", shape: "device_code" }), "device");
+  assert.equal(A.signInMode({ ways: ["browser", "paste"], landsOn: "loopback", code: "WXYZ-0001" }), "device", "a code in the answer is a device sign-in");
+  assert.equal(A.signInMode({ ways: ["paste"] }), "paste");
+  assert.equal(A.signInMode({ oauth: true }), "browser_address", "an older hub's oauth lands on an address");
+  assert.equal(A.signInMode({}), "paste");
+  assert.equal(A.deviceWords("waiting"), "Waiting for you to enter the code");
+  assert.equal(A.deviceWords("failed", "the sign-in was turned down at the provider"), "The sign-in was turned down at the provider");
+});
+
+test("a refused API provider is said on the field it is about", () => {
+  assert.deepEqual(A.providerRefusal({ rejected: { why: "key_refused", field: "key" } }), { field: "key", words: "The provider turned this key down" });
+  assert.deepEqual(A.providerRefusal({ rejected: { why: "key_refused", field: "address", retry_later: false } }), { field: "address", words: "Nothing answered at that address" });
+  assert.equal(A.providerRefusal({ rejected: { why: "key_refused", field: "address", retry_later: true } }).words, "Couldn't reach it. Try again in a moment.");
+  assert.equal(A.providerRefusal({ rejected: { why: "exists" } }).field, "name");
+  assert.equal(A.providerRefusal({ rejected: { why: "invalid" }, reason: "`http://x.example` is not a provider's base URL: http only to this machine" }).field, "address");
+  assert.equal(A.providerRefusal({ rejected: { why: "invalid" }, reason: "`a b` is not a model id" }).words, "Model IDs have no spaces");
+  assert.equal(A.providerRefusal({ rejected: { why: "invalid" }, reason: "Anthropic API does not speak the `openai_compatible` wire" }).field, "form");
+});
+
+test("a custom base URL is https anywhere, or http only to this machine or a .tail name", () => {
+  assert.equal(A.baseUrlProblem("https://api.example.com/v1"), "");
+  assert.equal(A.baseUrlProblem("http://localhost:11434"), "");
+  assert.equal(A.baseUrlProblem("http://127.0.0.1:8080"), "");
+  assert.equal(A.baseUrlProblem("http://router.tail"), "");
+  assert.match(A.baseUrlProblem("http://api.example.com"), /https:\/\//);
+  assert.match(A.baseUrlProblem("https://u:p@api.example.com"), /user and password/);
+  assert.match(A.baseUrlProblem("https://api.example.com/?k=1"), /query/);
+  assert.match(A.baseUrlProblem("ftp://x"), /https/);
+  assert.match(A.baseUrlProblem(""), /base URL/);
+  assert.deepEqual(A.idsOf("a, b c,,a"), ["a", "b", "c"]);
+});
+
+test("an API provider's models: a router's vendor ids are served under the workspace's names, which fallback looks up", () => {
+  assert.equal(A.workspaceModelOf("anthropic/claude-opus-5.5"), "claude-opus-5-5");
+  assert.equal(A.workspaceModelOf("anthropic/claude-sonnet-5.5:thinking"), "claude-sonnet-5-5");
+  assert.equal(A.workspaceModelOf("openai/gpt-6-sol"), "gpt-6-sol");
+  assert.equal(A.workspaceModelOf("openai/gpt-6.1-terra"), "gpt-6.1-terra", "GPT keeps its dots");
+  assert.equal(A.workspaceModelOf("openrouter/moonshotai/kimi-k2"), "kimi-k2");
+  assert.equal(A.workspaceModelOf("Lab-Model-7"), "Lab-Model-7", "a plain id is its own name");
+  // OpenRouter's defaults, as the Add sheet sends them: the names the workspace's models (and the gateway's lookup by
+  // model name, pick.rs `models.contains_key`) use, each mapped to OpenRouter's id.
+  const or = A.API_PRESETS.find((p) => p.preset === "openrouter");
+  const served = A.modelsMapOf(A.idsOf(or.models.map((m) => m.id).join(", ")));
+  assert.deepEqual(served, { "claude-opus-5-6": "anthropic/claude-opus-5.6", "claude-sonnet-5-6": "anthropic/claude-sonnet-5.6", "gpt-6-sol": "openai/gpt-6-sol" });
+  const workspace = new Set([...A.API_PRESETS.find((p) => p.preset === "anthropic").models, ...A.API_PRESETS.find((p) => p.preset === "openai").models].map((m) => m.id));
+  for (const name of Object.keys(served)) assert.ok(workspace.has(name), `${name} is not a workspace model name`);
+  // Plain ids stay as they are; `name=id` names one outright; the same twice is once.
+  assert.deepEqual(A.modelsMapOf(["claude-sonnet-5-5", "gpt-6-sol"]), { "claude-sonnet-5-5": "", "gpt-6-sol": "" });
+  assert.deepEqual(A.modelsMapOf(["opus=anthropic/claude-opus-5.5", "lab=lab", "anthropic/claude-opus-5.5", "claude-opus-5-5"]), { opus: "anthropic/claude-opus-5.5", lab: "", "claude-opus-5-5": "" });
+});
+
+test("naming threads back to Auto empties the harness and effort; the default model reads as an object or a name", () => {
+  assert.deepEqual(A.autoOf("role_1"), { role: "role_1", model: "auto", clear: ["harness", "effort"] });
+  assert.equal(A.modelOf({ model: "claude-sonnet-5-5", harness: "claude-code", effort: "high" }), "claude-sonnet-5-5");
+  assert.equal(A.modelOf("claude-sonnet-5-5"), "claude-sonnet-5-5");
+  assert.equal(A.modelOf(null), null);
+  assert.equal(A.modelOf({ model: "" }), null);
+  const naming = { set: "auto", is_auto: true, auto: { model: "claude-sonnet-5-5", effort: "low" } };
+  assert.equal(A.autoWords(naming, A.modelOf({ model: "claude-sonnet-5-5", harness: null, effort: null })), "Auto (Default model, low)");
+});
+
+test("a catalog lists models on first with where they came from and what they can do; an old account reads as its models", () => {
+  const cat = A.catalogOf({
+    kind: "sign_in",
+    catalog: {
+      models: {
+        "claude-opus-5-5": { id: "claude-opus-5-5", source: "discovered", enabled: false, caps: { supports_tools: true, supports_reasoning: true, supports_vision: true, context_window: 200000, is_small_fast: false }, tier: "large" },
+        "claude-haiku-5-5": { id: "claude-haiku-5-5", source: "discovered", enabled: true, caps: { supports_tools: true, supports_reasoning: true, supports_vision: true, context_window: 200000, is_small_fast: true }, tier: "small" },
+      },
+      discovery: { at: 1000, ok: true, found: 2 },
+    },
+  });
+  assert.deepEqual(cat.models.map((m) => m.name), ["claude-haiku-5-5", "claude-opus-5-5"]);
+  assert.deepEqual(A.capsTags(cat.models[0]), ["Tools", "Reasoning", "Vision", "200K context", "Small"]);
+  assert.equal(A.sourceWords(cat.models[0], "Claude Code", false), "From Claude Code");
+  assert.equal(A.sourceWords({ source: "discovered" }, "", true), "Listed by provider");
+  assert.equal(A.sourceWords({ source: "custom" }, "Claude Code", false), "Custom");
+  assert.deepEqual(A.discoveryWords(cat.discovery, 1000 + 2 * 60_000), { words: "2 models found 2 min ago", bad: false });
+  assert.equal(A.discoveryWords({ at: 0, ok: false, cause: "it is not signed in yet", found: 0 }, 0).words, "It is not signed in yet");
+  const old = A.catalogOf({ kind: "key", models: { "Lab Model 7": "lab-7" } });
+  assert.deepEqual(old.models.map((m) => [m.name, m.id, m.source, m.enabled]), [["Lab Model 7", "lab-7", "custom", true]]);
+  assert.equal(A.parseContext("1M"), 1000000);
+  assert.equal(A.parseContext(""), 0);
+  assert.equal(A.parseContext("lots"), null);
+  assert.deepEqual(A.testedWords({ at: 0, ok: true, missing: ["x"] }, 0), { words: "Works, but it doesn't list x", bad: true });
+});
+
+test("a model its provider refused says why beside its switch while it is off, and nothing once it is on", () => {
+  const why = "Refused on this account's plan. Turn it on to try again, or sign in again.";
+  const cat = A.catalogOf({
+    kind: "sign_in",
+    catalog: {
+      models: {
+        "gpt-6.1-terra": { id: "gpt-6.1-terra", source: "discovered", enabled: false, refused: why },
+        "gpt-6-sol": { id: "gpt-6-sol", source: "discovered", enabled: true },
+        "gpt-6-luna": { id: "gpt-6-luna", source: "discovered", enabled: false },
+      },
+    },
+  });
+  assert.deepEqual(cat.models.map((m) => [m.name, A.refusedWords(m)]), [["gpt-6-sol", ""], ["gpt-6-luna", ""], ["gpt-6.1-terra", why]]);
+  assert.equal(A.refusedWords({ enabled: false, refused: "  Refused by this provider. Turn it on to try again.  " }), "Refused by this provider. Turn it on to try again.");
+  // On again (a stale row still carrying why), nothing is said.
+  assert.equal(A.refusedWords({ enabled: true, refused: why }), "");
+  assert.equal(A.refusedWords({ enabled: false, refused: null }), "");
+});
+
+test("a hidden model kept only for its refusal is tagged Hidden, not Custom, and cannot be removed as one a member added", () => {
+  const why = "Refused on this account's plan. Turn it on to try again, or sign in again.";
+  const cat = A.catalogOf({
+    kind: "sign_in",
+    catalog: {
+      models: {
+        "gpt-6.1-terra": { id: "codex-terra", source: "custom", enabled: false, refused: why, learned_hidden: true },
+        "by-hand": { id: "by-hand", source: "custom", enabled: true },
+      },
+    },
+  });
+  const learned = cat.models.find((m) => m.name === "gpt-6.1-terra");
+  const byHand = cat.models.find((m) => m.name === "by-hand");
+  assert.equal(A.sourceWords(learned, "Codex", false), "Hidden");
+  assert.equal(A.addedByHand(learned), false, "no Custom tag, no Remove button");
+  assert.equal(A.refusedWords(learned), why, "why is still said beside its switch");
+  assert.equal(A.sourceWords(byHand, "Codex", false), "Custom");
+  assert.equal(A.addedByHand(byHand), true);
+  // Turned on by a member, the hub clears the mark: a model added by hand like any other.
+  assert.equal(A.addedByHand({ source: "custom", learned_hidden: false }), true);
+  assert.equal(A.addedByHand({ source: "discovered" }), false);
+});
+
+test("a harness's versions: Latest first, real versions newest first with their nodes, only Latest and the set one when it can't pin", () => {
+  const h = { harness: "claude-code", set: "2.1.0", pinnable: true, versions: [{ version: "latest", label: "Latest", nodes: [], current: false }, { version: "2.1.3", label: "2.1.3", nodes: ["mac"], current: false }, { version: "2.1.0", label: "2.1.0", nodes: ["linux", "mac"], current: true }] };
+  assert.deepEqual(A.versionOptions(h, "2.1.0"), [
+    { value: "latest", name: "Latest" },
+    { value: "2.1.3", name: "2.1.3 on mac" },
+    { value: "2.1.0", name: "2.1.0 on linux, mac" },
+  ]);
+  assert.deepEqual(A.versionOptions({ ...h, pinnable: false }, "2.1.0").map((o) => o.value), ["latest", "2.1.0"]);
+  assert.deepEqual(A.versionOptions(undefined, "1.0.0").map((o) => o.value), ["latest", "1.0.0"]);
+});
+
+test("the naming model's auto words: the mapped small model at low, or Default model", () => {
+  assert.equal(A.autoWords({ set: "auto", is_auto: true, auto: { model: "claude-haiku-5-5", harness: "claude-code", effort: "low" } }, "claude-sonnet-5-5"), "Auto (claude-haiku-5-5, low)");
+  assert.equal(A.autoWords({ set: "auto", is_auto: true, auto: { model: "claude-sonnet-5-5", effort: "low" } }, "claude-sonnet-5-5"), "Auto (Default model, low)");
+  assert.equal(A.autoWords(null, null), "Auto");
+  assert.ok(A.isAuto("auto") && A.isAuto("") && A.isAuto(null) && A.isAuto({ model: "Auto" }) && !A.isAuto("claude-haiku-5-5"));
+});
+
+test("no mid-dot, em dash or en dash in the new words", () => {
+  const words = [...A.WIRES.map((w) => w.name), A.discoveryWords({ at: 0, ok: true, found: 3 }, 0).words, P.daysWords(["mon"])];
+  for (const w of words) assert.ok(!/[·—–]/.test(w), w);
+});
+
+// ------------------------------------------------------------ against a real hub
+
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
+const live = existsSync(HUB) && !!process.env.CHROME;
+const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub]).toString());
+const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const settle = async (ok) => {
+  for (let i = 0; i < 100 && !ok(); i++) await sleep(100);
+  return ok();
+};
+const BAD = /[·—–]/;
+const typeIn = (input, words) => `(() => { const e = ${input}; if (!e) return false; e.focus(); e.value = ${J(words)}; e.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
+// Settings is a place (UNIFIED_SPEC 7.12): no window and no tabs. Each page has an address, and its bar holds its name
+// (`#us-t`): the prices are Models' page "Model prices", the harnesses and providers are Models', System is General.
+const PAGE = `document.querySelector('.us-page')`;
+const AT = { prices: ["#/settings/models/prices", "Model prices"], models: ["#/settings/models", "Models"], general: ["#/settings/general", "General"] };
+const openPage = async (app, at) => {
+  const [hash, title] = AT[at];
+  await app.run(`(location.hash = ${J(hash)}, true)`);
+  await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(title)}`, 20_000);
+};
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`Usage at ${width}px: a model's price, simple first, then tiers and peak windows, saved in R4A's shape and reset`, { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+    const { openApp } = await import("./browser.mjs");
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await openPage(app, "prices");
+      const list = `document.querySelector('.us-page .r5p')`;
+      await app.until(`(${list}?.querySelectorAll('.r5p-pick').length ?? 0) > 0`, 20_000);
+      // No plan anywhere, and the list is searchable.
+      assert.ok(!/plan/i.test(await app.run(`${PAGE}.textContent`)), "a plan in Settings, Model prices");
+      const first = await app.run(`${list}.querySelector('.r5p-pick .r5p-name .one').textContent`);
+      assert.ok(await app.run(typeIn(`${list}.querySelector('.r5p-q input')`, first)));
+      await app.until(`[...${list}.querySelectorAll('.r5p-pick .r5p-name .one')].every((n) => n.textContent.toLowerCase().includes(${J(first.toLowerCase())}))`);
+      // Opened: four base rates and the day; the tiers and windows closed.
+      await app.run(`${list}.querySelector('.r5p-pick').click()`);
+      const ed = `${list}.querySelector('form.r5p-ed')`;
+      await app.until(`!!${ed}`);
+      const labels = await app.run(`[...${ed}.querySelector('.r5p-grid').querySelectorAll('.kl')].map((k) => k.textContent.trim())`);
+      assert.deepEqual(labels.slice(0, 3), ["Input", "Output", "Cache read"]);
+      assert.ok(labels.includes("Cache write") || labels.includes("Write 5 min"), JSON.stringify(labels));
+      const model = await app.run(`${ed}.querySelector('h3').textContent`);
+      // Rates, then a tier and a window.
+      const rate = (label, v) => app.run(typeIn(`[...${ed}.querySelector('.r5p-grid').querySelectorAll('.r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === ${J(label)}).querySelector('input')`, v));
+      await rate("Input", "2.5");
+      await rate("Output", "12");
+      await app.run(`[...${ed}.querySelectorAll('details.r5p-more')].forEach((d) => (d.open = true))`);
+      const tiersBefore = await app.run(`[...${ed}.querySelectorAll('details.r5p-more')][0].querySelectorAll('.r5p-rule').length`);
+      await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add tier').click()`);
+      await app.until(`[...${ed}.querySelectorAll('details.r5p-more')][0].querySelectorAll('.r5p-rule').length === ${tiersBefore + 1}`);
+      const lastTier = `[...${ed}.querySelectorAll('details.r5p-more')][0].querySelector('.r5p-rule:last-child')`;
+      assert.ok(await app.run(typeIn(`${lastTier}.querySelector('.r5p-above input')`, "300K")));
+      for (const [i, v] of [[0, "5"], [1, "20"]]) await app.run(typeIn(`${lastTier}.querySelectorAll('.r5p-grid input')[${i}]`, v));
+      await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add window').click()`);
+      const win = `[...${ed}.querySelectorAll('details.r5p-more')][1].querySelector('.r5p-rule:last-child')`;
+      await app.until(`!!${win}`);
+      // Weekdays by default; Saturday added.
+      await app.run(`${win}.querySelector('.r5p-day[aria-label="Saturday"]').click()`);
+      assert.equal(await app.run(`${win}.querySelector('.r5p-day[aria-label="Saturday"]').getAttribute('aria-pressed')`), "true");
+      // Saved: the hub keeps the tier and the window, and the row says Custom.
+      await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+      await app.until(`!${ed}`, 20_000);
+      const got = await app.run(`__pill.the().usageSettings().then((s) => s.prices.find((p) => p.model === ${J(model)} || p.model === [...(s.models ?? [])].find((m) => m[1] === ${J(model)})?.[0]))`);
+      assert.ok(got, "the own price is kept");
+      assert.equal(got.usdIn, 2.5);
+      assert.ok(got.contextTiers.some((t) => t.aboveTokens === 300000 && t.usdIn === 5 && t.usdOut === 20), J(got.contextTiers));
+      assert.equal(got.peakWindows.length, 1);
+      assert.deepEqual(got.peakWindows[0].days, ["mon", "tue", "wed", "thu", "fri", "sat"]);
+      assert.equal(got.peakWindows[0].multiplier, 1.5);
+      await app.until(`[...${list}.querySelectorAll('.r5p-row')].some((r) => r.querySelector('.r5p-own') && r.textContent.includes(${J(model)}))`, 15_000);
+      // A refusal stays in the editor, in words: two windows starting and ending alike are refused before sending.
+      await app.run(`[...${list}.querySelectorAll('.r5p-pick')].find((b) => b.textContent.includes(${J(model)})).click()`);
+      await app.until(`!!${ed}`);
+      assert.ok(await app.run(`[...${ed}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Reset to default')`));
+      assert.ok(!BAD.test(await app.run(`${ed}.textContent`)), "a mid-dot or em dash in the price editor");
+      assert.ok(await app.run(`document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth + 1`), "the page scrolls sideways");
+      // Reset: the own price is dropped.
+      await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reset to default').click()`);
+      await app.until(`!${ed}`, 20_000);
+      const left = await app.run(`__pill.the().usageSettings().then((s) => s.prices.filter((p) => p.usdIn === 2.5).length)`);
+      assert.equal(left, 0, "the own price is still kept after Reset to default");
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("Usage: a model's dated own prices are listed, a later one says Scheduled, and Reset to default drops every one", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await openPage(app, "prices");
+    const list = `document.querySelector('.us-page .r5p')`;
+    await app.until(`(${list}?.querySelectorAll('.r5p-pick').length ?? 0) > 0`, 20_000);
+    const model = await app.run(`__pill.the().usageSettings().then((s) => s.models.find((m) => Array.isArray(m) && m[0])[0])`);
+    const price = (from, usd_in) => ({ op: "price", model, tier: 0, from, usd_in, usd_out: usd_in * 4 });
+    for (const c of [price("2020-01-01", 1.11), price("2026-06-01", 2.22), price("2099-01-01", 3.33)]) await app.run(`__pill.the().usageSettings(${J(c)}).then(() => true)`);
+    const owns = () => app.run(`__pill.the().usageSettings().then((s) => s.prices.filter((p) => p.model === ${J(model)} && (p.tier ?? 0) === 0).map((p) => p.from).sort())`);
+    assert.deepEqual(await owns(), ["2020-01-01", "2026-06-01", "2099-01-01"]);
+    // The row says Scheduled once the list is read again.
+    const pick = `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-pick') && [...r.querySelectorAll('.tag')].some((t) => t.textContent === 'Scheduled'))`;
+    await openPage(app, "models");
+    await openPage(app, "prices");
+    await app.until(`(${list}?.querySelectorAll('.r5p-pick').length ?? 0) > 0`, 20_000);
+    await app.run(typeIn(`${list}.querySelector('.r5p-q input')`, model));
+    await app.until(`!!${pick}`, 15_000);
+    await app.run(`${pick}.querySelector('.r5p-pick').click()`);
+    const ed = `${list}.querySelector('form.r5p-ed')`;
+    await app.until(`!!${ed}`);
+    // Every dated price, the one in force marked, the later one openable.
+    const dated = await app.run(`[...${ed}.querySelectorAll('.r5p-dated li')].map((li) => [li.querySelector('.r5p-dd').textContent, li.getAttribute('aria-current')])`);
+    assert.deepEqual(dated, [["2020-01-01", null], ["2026-06-01", "true"], ["2099-01-01", null]]);
+    await app.run(`[...${ed}.querySelectorAll('.r5p-dated li')].at(-1).querySelector('.r5p-open').click()`);
+    await app.until(`${ed}?.querySelector('input[type=date]')?.value === '2099-01-01'`);
+    assert.ok(!BAD.test(await app.run(`${ed}.textContent`)), "a mid-dot or em dash in the price editor");
+    // Reset to default: none of the model's own prices is left.
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reset to default').click()`);
+    await app.until(`!${ed}`, 20_000);
+    assert.deepEqual(await owns(), [], "an own price outlived Reset to default");
+  } finally {
+    await app.close();
+  }
+});
+
+/** Keys pressed one at a time through the browser (`Input.dispatchKeyEvent`), as a person types: Backspace by name. */
+const press = async (app, key) => {
+  if (key === "Backspace") {
+    const k = { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 };
+    await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
+    return;
+  }
+  await app.send("Input.dispatchKeyEvent", { type: "keyDown", key, text: key, unmodifiedText: key });
+  await app.send("Input.dispatchKeyEvent", { type: "keyUp", key });
+};
+
+/** The page in `locale` (its `Intl` default, so its decimal separator), reloaded so the app reads it from the start. */
+const inLocale = async (app, locale) => {
+  await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await app.send("Emulation.setLocaleOverride", { locale });
+  await app.run(`window.__stale = true`);
+  await app.send("Page.reload", {});
+  await app.until(`!window.__stale && typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+  assert.equal(await app.run(`new Intl.NumberFormat().formatToParts(1.5).find((p) => p.type === 'decimal').value`), locale.startsWith("de") ? "," : ".");
+};
+
+test("Usage: decimals typed key by key into an unpriced model's rates and a window's multiplier stay as typed and save exactly", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await inLocale(app, "en-US");
+    // A caller that still asks for the retired Usage tab lands on Models' "Model prices" (route.ts settingsOfTab).
+    await app.run(`window.__pill.openSystem('Usage')`);
+    await app.until(`location.hash === '#/settings/models/prices'`);
+    const part = `document.querySelector('.us-page .uzp')`;
+    await app.until(`[...(${part}?.querySelectorAll('li .u-row-n') ?? [])].some((b) => b.textContent === 'kimi-k3')`, 20_000);
+    await app.run(`[...${part}.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Set a price for kimi-k3').click()`);
+    const ed = `${part}.querySelector('form.r5p-ed')`;
+    await app.until(`!!${ed}`);
+    const field = (label) => `[...${ed}.querySelector('.r5p-grid').querySelectorAll('.r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === ${J(label)}).querySelector('input')`;
+    /** Focuses the input with its text selected (so the first key replaces it), then types each step's last key, checking what stays on screen. */
+    const typeKeys = async (input, steps, { clear = true } = {}) => {
+      await app.run(`(() => { const e = ${input}; e.focus(); ${clear ? "e.select();" : "e.setSelectionRange(e.value.length, e.value.length);"} return true; })()`);
+      if (clear && (await app.run(`${input}.value`))) {
+        await press(app, "Backspace");
+        await sleep(40);
+        assert.equal(await app.run(`${input}.value`), "", "cleared");
+      }
+      let was = clear ? "" : await app.run(`${input}.value`);
+      for (const want of steps) {
+        const key = want.length < was.length ? "Backspace" : want.slice(was.length);
+        assert.ok(key === "Backspace" || (key.length === 1 && want.startsWith(was)), `a step is one key: ${J(was)} to ${J(want)}`);
+        await press(app, key);
+        await sleep(40);
+        const [value, caret] = await app.run(`[${input}.value, ${input}.selectionStart]`);
+        assert.equal(value, want, `typed ${J(was)} then ${key}`);
+        assert.equal(caret, want.length, `the caret stays at the end of ${J(want)}`);
+        was = want;
+      }
+    };
+    assert.equal(await app.run(`${field("Input")}.type`), "text");
+    assert.equal(await app.run(`${field("Input")}.inputMode`), "decimal");
+    await typeKeys(field("Input"), ["0", "0.", "0.0", "0.05"]);
+    await typeKeys(field("Output"), ["2", "2.", "2.5", "2.50", "2.5", "2.", "2", "", "2", "2.", "2.5"]);
+    await typeKeys(field("Cache read"), [".", ".2", ".25"]);
+    // A comma groups thousands in en: not a number, refused on Save in words, the field marked, the editor still open.
+    await typeKeys(field("Cache write"), ["1", "1,", "1,0", "1,00", "1,000"]);
+    assert.equal(await app.run(`${field("Cache write")}.getAttribute('aria-invalid')`), null, "not marked before Save is tried");
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+    await app.until(`${ed}?.querySelector('.why')?.textContent.trim() === 'Write each rate as a number, like 2.5'`);
+    assert.equal(await app.run(`${field("Cache write")}.getAttribute('aria-invalid')`), "true");
+    assert.equal(await app.run(`${field("Input")}.getAttribute('aria-invalid')`), null);
+    // A trailing zero that the number drops: it stays, and stays through the split below (the field is not remade).
+    await typeKeys(field("Cache write"), ["0", "0.", "0.0", "0.00", "0.005", "0.0050"]);
+    assert.equal(await app.run(`${field("Cache write")}.getAttribute('aria-invalid')`), null, "unmarked once it is a number");
+    // A peak window's multiplier, from its 1.5 to 1.25.
+    await app.run(`[...${ed}.querySelectorAll('details.r5p-more')].forEach((d) => (d.open = true))`);
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add window').click()`);
+    const win2 = `[...${ed}.querySelectorAll('details.r5p-more')].at(-1).querySelector('.r5p-rule:last-child')`;
+    const mul = `${ed}.querySelector('.r5p-mul input')`;
+    await app.until(`${mul}?.value === '1.5'`);
+    // Not a number, then Own rates and back: the multiplier comes back empty and asked for, never a hidden NaN.
+    const winWhy = `${win2}.querySelector('.why')?.textContent.trim()`;
+    await typeKeys(mul, ["1", "1,"]);
+    await app.until(`${winWhy} === 'Write the multiplier as a number, like 1.5'`);
+    assert.equal(await app.run(`${mul}.getAttribute('aria-invalid')`), "true");
+    const mode = (name) => app.run(`[...${win2}.querySelectorAll('[data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === ${J(name)}).click()`);
+    await mode("Own rates");
+    await app.until(`${winWhy} === 'Give at least one rate'`);
+    await mode("Multiplier");
+    await app.until(`${mul}?.value === '' && ${winWhy} === 'Pick a multiplier from 0 to 100'`);
+    await typeKeys(mul, ["1", "1.", "1.2", "1.25"]);
+    await app.until(`!${win2}.querySelector('.why')`);
+    // Split on: the write field keeps its text under its new label; the 1-hour field opens on the same rate.
+    await app.run(`${ed}.querySelector('.r5p-split [role=switch]').click()`);
+    await app.until(`!!${field("Write 1 hour")}`);
+    assert.equal(await app.run(`${field("Write 5 min")}.value`), "0.0050", "the write field kept its text: not remade");
+    assert.equal(await app.run(`${field("Write 1 hour")}.value`), "0.005");
+    await typeKeys(field("Write 1 hour"), ["0.0051"], { clear: false });
+    // Earlier fields kept what was typed through every change since.
+    assert.deepEqual(await app.run(`[${field("Input")}.value, ${field("Output")}.value, ${field("Cache read")}.value]`), ["0.05", "2.5", ".25"]);
+    assert.ok(!BAD.test(await app.run(`${ed}.textContent`)), "a mid-dot or em dash in the price editor");
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+    await app.until(`!${part} || ![...${part}.querySelectorAll('li .u-row-n')].some((b) => b.textContent === 'kimi-k3')`, 20_000);
+    const got = await app.run(`__pill.the().usageSettings().then((s) => s.prices.find((p) => p.model === 'kimi-k3' || p.model === [...(s.models ?? [])].find((m) => m[1] === 'kimi-k3')?.[0]))`);
+    assert.ok(got, "the own price is kept");
+    assert.deepEqual([got.usdIn, got.usdOut, got.usdCacheRead, got.usdWriteShort, got.usdWriteLong], [0.05, 2.5, 0.25, 0.005, 0.0051]);
+    assert.equal(got.peakWindows.length, 1);
+    assert.equal(got.peakWindows[0].multiplier, 1.25);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Usage in a comma locale (de-DE): a comma is the decimal separator, full-width digits type too, and the price saves exactly", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await inLocale(app, "de-DE");
+    // On a phone Settings opens on its list of areas: Models, then its row "Model prices".
+    await app.run(`window.__pill.openSystem()`);
+    const areaRow = `[...document.querySelectorAll('.us-main button, .us-main a')].find((b) => b.querySelector('.u-row-n, .us-row-n')?.textContent.trim() === 'Models')`;
+    await app.until(`location.hash === '#/settings' && !!${areaRow}`, 20_000);
+    await app.run(`${areaRow}.click()`);
+    await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 20_000);
+    const pricesRow = `[...document.querySelectorAll('.us-page button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Model prices')`;
+    await app.until(`!!${pricesRow}`);
+    await app.run(`${pricesRow}.click()`);
+    await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === 'Model prices'`);
+    const part = `document.querySelector('.us-page .uzp')`;
+    await app.until(`[...(${part}?.querySelectorAll('li .u-row-n') ?? [])].some((b) => b.textContent === 'kimi-k3')`, 20_000);
+    await app.run(`[...${part}.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Set a price for kimi-k3').click()`);
+    const ed = `${part}.querySelector('form.r5p-ed')`;
+    await app.until(`!!${ed}`);
+    const field = (label) => `[...${ed}.querySelector('.r5p-grid').querySelectorAll('.r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === ${J(label)}).querySelector('input')`;
+    const typeKeys = async (input, steps) => {
+      await app.run(`(() => { const e = ${input}; e.focus(); e.select(); return true; })()`);
+      if (await app.run(`${input}.value`)) await press(app, "Backspace");
+      let was = "";
+      for (const want of steps) {
+        const key = want.slice(was.length);
+        await press(app, key);
+        await sleep(40);
+        assert.equal(await app.run(`${input}.value`), want, `typed ${J(was)} then ${key}`);
+        was = want;
+      }
+    };
+    await typeKeys(field("Input"), ["0", "0,", "0,0", "0,05"]);
+    // Full-width, as a CJK IME types them: read as 2,5.
+    await typeKeys(field("Output"), ["２", "２，", "２，５"]);
+    // A dot still works where the comma is the separator.
+    await typeKeys(field("Cache read"), ["0", "0.", "0.2", "0.25"]);
+    // Two separators are refused, in words.
+    await typeKeys(field("Cache write"), ["1", "1.", "1.0", "1.00", "1.000", "1.000,", "1.000,5"]);
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+    await app.until(`${ed}?.querySelector('.why')?.textContent.trim() === 'Write each rate as a number, like 2.5'`);
+    assert.equal(await app.run(`${field("Cache write")}.getAttribute('aria-invalid')`), "true");
+    await typeKeys(field("Cache write"), ["0", "0,", "0,0", "0,00", "0,005"]);
+    await app.run(`[...${ed}.querySelectorAll('details.r5p-more')].forEach((d) => (d.open = true))`);
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add window').click()`);
+    const mul = `${ed}.querySelector('.r5p-mul input')`;
+    await app.until(`${mul}?.value === '1.5'`);
+    await typeKeys(mul, ["1", "1,", "1,2", "1,25"]);
+    assert.deepEqual(await app.run(`[${field("Input")}.value, ${field("Output")}.value, ${field("Cache read")}.value, ${field("Cache write")}.value]`), ["0,05", "２，５", "0.25", "0,005"]);
+    await app.run(`[...${ed}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Save').click()`);
+    await app.until(`!${part} || ![...${part}.querySelectorAll('li .u-row-n')].some((b) => b.textContent === 'kimi-k3')`, 20_000);
+    const got = await app.run(`__pill.the().usageSettings().then((s) => s.prices.find((p) => p.model === 'kimi-k3' || p.model === [...(s.models ?? [])].find((m) => m[1] === 'kimi-k3')?.[0]))`);
+    assert.ok(got, "the own price is kept");
+    assert.deepEqual([got.usdIn, got.usdOut, got.usdCacheRead, got.usdWriteShort, got.usdWriteLong], [0.05, 2.5, 0.25, 0.005, 0.005]);
+    assert.equal(got.peakWindows[0].multiplier, 1.25);
+  } finally {
+    await app.close();
+  }
+});
+
+/** Every command the page sends, kept in `window.__sent` and passed on to the hub as it is. */
+const RECORD = `(() => {
+  if (window.__sent) return true;
+  const p = __pill.the();
+  window.__sent = [];
+  const send = p.send.bind(p);
+  p.send = (name, args, opts) => (window.__sent.push({ name, args }), send(name, args, opts));
+  return true;
+})()`;
+const REMOVED = ["account.prioritize_unlock", "workspace.set_routing", "workspace.set_api_routing", "account.set_order", "account.set_cap"];
+
+test("Models: an API provider by preset (fixed base URL, wire, key link), a custom one refused on its base URL, its models, and Claude Code put on it", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.run(RECORD);
+    // Harnesses and the API providers are Models' page now (UNIFIED_SPEC 7.12, Models); "Add provider" is its page.
+    await openPage(app, "models");
+    const addButton = `[...document.querySelectorAll('.us-page .u-set-head-act button')].find((b) => b.textContent.trim() === 'Add provider')`;
+    const title = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
+    const pick = async (name) => {
+      await app.until(`!!${addButton}`, 15_000);
+      await app.run(`${addButton}.click()`);
+      await app.until(`[...document.querySelectorAll('.us-page .acx-add li.acx-preset .u-row-n')].some((b) => b.textContent.trim() === ${J(name)})`);
+      await app.run(`[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((o) => o.querySelector('.u-row-n').textContent.trim() === ${J(name)}).click()`);
+    };
+    // The presets as the hub lists them, and no subscription among them: a sign-in is a harness's own.
+    await app.until(`!!${addButton}`, 15_000);
+    await app.run(`${addButton}.click()`);
+    await app.until(`location.hash === '#/settings/models/provider/add'`);
+    await app.until(`[...document.querySelectorAll('.us-page .acx-add [aria-label="API providers"] li.acx-preset .u-row-n')].length >= 5`);
+    const presets = await app.run(`[...document.querySelectorAll('.us-page .acx-add [aria-label="API providers"] li.acx-preset .u-row-n')].map((b) => b.textContent.trim())`);
+    assert.deepEqual(presets, ["Anthropic API", "OpenAI API", "OpenRouter", "OpenCode Zen", "Meta API", "Custom"]);
+    assert.equal(await app.run(`document.querySelector('.us-page .acx-add [aria-label="Subscriptions"]')`), null);
+    assert.equal(await app.run(title), "Add provider");
+    await app.run(`[...document.querySelectorAll('.us-page .acx-add button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
+    await app.until(`location.hash === '#/settings/models'`);
+
+    // OpenRouter: its base URL is fixed (no field), it speaks two wires, its keys page is linked, its models prefilled.
+    await pick("OpenRouter");
+    const or = `document.querySelector('.us-page form[aria-label="Add OpenRouter"]')`;
+    await app.until(`!!${or}`);
+    const row = (label) => `[...${or}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)})`;
+    assert.equal(await app.run(`${row("Base URL")}.querySelector('input')`), null);
+    assert.equal(await app.run(`${row("Base URL")}.textContent.trim().endsWith('https://openrouter.ai/api')`), true);
+    assert.deepEqual(await app.run(`[...${row("Format")}.querySelectorAll('option')].map((o) => o.textContent)`), ["Anthropic Messages", "OpenAI Responses"]);
+    assert.equal(await app.run(`${row("API key")}.querySelector('a').href.startsWith('https://openrouter.ai')`), true);
+    assert.equal(await app.run(`${row("API key")}.querySelector('input').type`), "password");
+    assert.ok((await app.run(`${row("Models")}.querySelector('input').value`)).includes("anthropic/"));
+    assert.ok(!BAD.test(await app.run(`${or}.textContent`)));
+    await app.run(`[...${or}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
+    await app.until(`location.hash === '#/settings/models'`);
+
+    // Custom (a self-hosted router or cliproxyapi): an http base URL to another host is refused on that field, before anything is sent.
+    await pick("Custom");
+    const cu = `document.querySelector('.us-page form[aria-label="Add Custom"]')`;
+    await app.until(`!!${cu}`);
+    const crow = (label) => `[...${cu}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)})`;
+    assert.ok(await app.run(typeIn(`${crow("Name")}.querySelector('input')`, "Router")));
+    assert.ok(await app.run(typeIn(`${crow("Base URL")}.querySelector('input')`, "http://api.example.com")));
+    assert.ok(await app.run(typeIn(`${crow("API key")}.querySelector('input')`, "sk-test")));
+    await app.run(`${cu}.requestSubmit()`);
+    await app.until(`${crow("Base URL")}?.nextElementSibling?.classList.contains('why')`);
+    assert.match(await app.run(`${crow("Base URL")}.nextElementSibling.textContent`), /https:\/\//);
+    assert.ok(!rows(app.hub, "account").some((a) => a.name === "Router"), "a refused provider was added");
+    await app.run(`[...${cu}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
+    await app.until(`location.hash === '#/settings/models'`);
+
+    // A provider the hub has (added without a trial): its row opens its own page (never in place) to its wire and the
+    // harnesses on it, tests and lists its models.
+    cmd(app.hub, "api_provider.add", { name: "Zen", preset: "opencode", wire: "anthropic", models: { "claude-sonnet-5-5": "" }, harnesses: ["opencode"], verify: false, key: "sk-zen-test" });
+    const zenRow = `document.querySelector('.us-page ul[aria-label=Providers] li[data-provider="Zen"] .u-row')`;
+    await app.until(`!!${zenRow}`, 15_000);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page ul[aria-label=Providers] [aria-expanded]').length`), 0, "a provider row unfolds in place");
+    assert.equal(await app.run(`${zenRow}.lastElementChild.classList.contains('u-row-e') && ${zenRow}.lastElementChild.lastElementChild.classList.contains('u-row-c')`), true, "the chevron ends the row");
+    await app.run(`${zenRow}.click()`);
+    await app.until(`${title} === 'Zen' && location.hash === '#/settings/models/provider/Zen'`);
+    // The provider's page is a ledger (Wave C, #13007): its column, a row a fact.
+    const zen = `document.querySelector('.us-page .u-set-models.acx')`;
+    await app.until(`!!${zen}`);
+    const kv = await app.run(`Object.fromEntries([...${zen}.querySelectorAll('.acx-prov .acx-rows > li')].map((k) => [k.querySelector('.u-row-n')?.textContent.trim(), k.querySelector('.u-row-e')?.textContent.trim() ?? '']))`);
+    assert.equal(kv["Format"], "Anthropic Messages", J(kv));
+    assert.equal(kv["Harnesses"], "None", "no harness runs on it yet");
+    assert.ok(await app.run(`[...${zen}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Test connection')`));
+    assert.ok(await app.run(`[...${zen}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Change key')`));
+    // Its model, on, custom, with a toggle; one added by hand with its capabilities.
+    await app.until(`[...${zen}.querySelectorAll('.acx-m .u-row-n')].some((n) => n.textContent === 'claude-sonnet-5-5')`);
+    assert.equal(await app.run(`${zen}.querySelector('.acx-m .acx-src').textContent`), "Custom");
+    await app.run(typeIn(`${zen}.querySelector('.acx-addm .acx-ar input')`, "zen-mini"));
+    await app.until(`!!${zen}.querySelector('.acx-addm details')`);
+    await app.run(`${zen}.querySelector('.acx-addm details').open = true`);
+    await app.run(`${zen}.querySelector('.acx-addm .acx-cap [role=switch]')?.click()`);
+    await app.run(`${zen}.querySelector('.acx-addm').requestSubmit()`);
+    assert.ok(await settle(() => !!rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]), "the hand-added model is in the catalog");
+    await app.until(`[...${zen}.querySelectorAll('.acx-m .u-row-n')].some((n) => n.textContent === 'zen-mini')`);
+    await app.run(`[...${zen}.querySelectorAll('.acx-m')].find((m) => m.querySelector('.u-row-n').textContent === 'zen-mini').querySelector('[role=switch]').click()`);
+    assert.ok(await settle(() => rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]?.enabled === false));
+    // Changing its capabilities in place is a part this hub does not offer (`multimodal_input_controls`, Hidden): no button
+    // for it on any model. On a hub that does: multimodal-live.test.mjs.
+    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), false);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page [aria-label^="Capabilities of"], .us-page .acx-edit').length`), 0);
+
+    // Claude Code on Zen: its page, API Provider, Zen picked. The hub is told with harness.set_auth and keeps it.
+    // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
+    const back = `(document.querySelector('.us-page .u-bar .u-bar-back[aria-label="Back to Models"]') ?? document.querySelector('.app.r27 > .sh > .sh-back[aria-label="Back to Models"]'))`;
+    await app.until(`!!${back}`);
+    await app.run(`${back}.click()`);
+    await app.until(`${title} === 'Models'`);
+    const ccRow = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude Code')`;
+    await app.until(`!!${ccRow}`);
+    await app.run(`${ccRow}.click()`);
+    await app.until(`${title} === 'Claude Code'`);
+    const seg = `document.querySelector('.us-page .hx-seg')`;
+    await app.until(`!!${seg}`);
+    assert.deepEqual(await app.run(`[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].map((b) => b.textContent.trim())`), ["Account", "API Provider"]);
+    await app.run(`[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'API Provider').click()`);
+    const select = `document.querySelector('.us-page .hx-api select')`;
+    await app.until(`!!${select}`);
+    // Claude Code's providers speak Anthropic: Zen is offered, the seeded OpenRouter (OpenAI's Responses) is not.
+    const offered = await app.run(`[...${select}.options].filter((o) => o.value).map((o) => o.value)`);
+    assert.ok(offered.includes("Zen") && !offered.includes("OpenRouter"), J(offered));
+    await app.run(`(() => { const s = ${select}; s.value = 'Zen'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await app.until(`window.__sent.some((c) => c.name === 'harness.set_auth')`);
+    assert.deepEqual(await app.run(`window.__sent.find((c) => c.name === 'harness.set_auth').args`), { harness: "claude-code", mode: "api", provider: "Zen" });
+    assert.ok(await settle(() => rows(app.hub, "workspace")[0]?.routing?.harnesses?.["claude-code"]?.provider === "Zen"), J(rows(app.hub, "workspace")[0]?.routing));
+    await app.run(`${back}.click()`);
+    await app.until(`${title} === 'Models'`);
+    // The harness's row ends in its source.
+    await app.until(`['API: OpenCode Zen', 'API: Zen'].includes(${ccRow}?.querySelector('.u-row-e .u-set-v')?.textContent)`, 15_000);
+
+    const sent = await app.run(`window.__sent.map((c) => c.name)`);
+    assert.deepEqual(sent.filter((n) => REMOVED.includes(n)), [], "a removed command was sent");
+    assert.ok(!BAD.test(await app.run(`${PAGE}.textContent`)), "a mid-dot or a dash on Models");
+    assert.ok(!JSON.stringify(rows(app.hub, "account")).includes("sk-zen-test"), "the key's value is in the record");
+  } finally {
+    await app.close();
+  }
+});
+
+
+test("General and Models: naming threads auto-selects in words, the system's own work is naming alone, versions are a dropdown with Latest first", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    // System's rows are General's now, and the system's own work is Models' section "Defaults" (UNIFIED_SPEC 7.12).
+    await openPage(app, "models");
+    const defaults = `[...document.querySelectorAll('.us-page section.u-sec')].find((s) => s.querySelector('h2')?.textContent.trim() === 'Defaults')`;
+    await app.until(`!!${defaults} && ${defaults}.querySelectorAll('.u-row-n').length === 2`, 15_000);
+    assert.deepEqual(await app.run(`[...${defaults}.querySelectorAll('.u-row-n')].map((n) => n.textContent.trim())`), ["Default model", "Naming threads"], "the system's own work");
+    const naming = `[...${defaults}.querySelectorAll('.u-row')].find((r) => r.querySelector('.u-row-n')?.textContent.trim() === 'Naming threads')`;
+    const modelsText = await app.run(`${PAGE}.textContent`);
+    for (const gone of ["Judging actions", "Decisions", "Cleaning up", "Voice transcription"]) assert.ok(!modelsText.includes(gone), `${gone} still on Models`);
+    // Back to Auto empties the effort and harness set before, so the job picks its own again.
+    const titles = rows(app.hub, "role").find((r) => r.built_in === "titles");
+    if (titles) {
+      cmd(app.hub, "role.update", { role: titles.id, effort: "high" });
+      assert.ok(await settle(() => rows(app.hub, "role").find((r) => r.id === titles.id)?.effort === "high"));
+      cmd(app.hub, "role.update", { role: titles.id, model: "auto", clear: ["harness", "effort"] });
+      assert.ok(await settle(() => {
+        const r = rows(app.hub, "role").find((x) => x.id === titles.id);
+        return r?.model === "auto" && !r?.effort && !r?.harness;
+      }), J(rows(app.hub, "role").find((r) => r.id === titles.id)));
+      const read = await app.run(`__pill.the().read("settings.defaults", {}).then((d) => d.naming_model)`);
+      assert.equal(read.effort_set ?? null, null, J(read));
+      assert.equal(read.is_auto, true, J(read));
+      // The row says so in a word.
+      await app.until(`${naming}?.querySelector('.u-row-e .u-set-v')?.textContent === 'Auto'`, 15_000);
+    }
+    // General: the time zone offers Auto-detect (System) first, and no job of the system's own is listed there.
+    await openPage(app, "general");
+    const generalText = await app.run(`${PAGE}.textContent`);
+    for (const gone of ["Judging actions", "Decisions", "Cleaning up", "Voice transcription"]) assert.ok(!generalText.includes(gone), `${gone} on General`);
+    const tz = `[...document.querySelectorAll('.us-page button.us-row')].find((b) => b.querySelector('.us-row-n')?.textContent.trim() === 'Time zone')`;
+    await app.until(`!!${tz} && !${tz}.disabled`, 15_000);
+    await app.run(`${tz}.click()`);
+    const zones = `document.querySelector('[role=dialog] [role=radiogroup][aria-label="Time zone"]')`;
+    await app.until(`!!${zones}?.querySelector('[role=radio]')`);
+    assert.equal(await app.run(`${zones}.querySelector('[role=radio] .us-row-n')?.textContent.trim()`), "Auto-detect (System)", "Auto-detect first");
+    await app.run(`document.querySelector('[role=dialog] button[aria-label=Close]').click()`);
+    await app.until(`!${zones}`);
+    // Models: the list holds rows alone; an installed harness's page says each machine's version, with no select (#25848).
+    await openPage(app, "models");
+    const harnessRows = `document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')`;
+    await app.until(`${harnessRows}.length > 0`, 15_000);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page ul[aria-label=Harnesses] select').length`), 0, "a version select on the list");
+    await app.run(`${harnessRows}[0].click()`);
+    await app.until(`!!document.querySelector('.us-page .hx-ver')`, 15_000);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page .hx-ver select').length`), 0, "a version select");
+    assert.equal(await app.run(`document.querySelectorAll('.us-page .hx-ver input').length`), 0, "a typed version field");
+    const harnText = await app.run(`${PAGE}.textContent`);
+    assert.ok(!BAD.test(harnText), harnText);
+  } finally {
+    await app.close();
+  }
+});

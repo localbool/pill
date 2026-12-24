@@ -1,0 +1,1147 @@
+// Long-thread ergonomics (Wave N13, waves/active #38323), with no page: the Turn Scrubber's landmarks, its active
+// landmark and its ⌘↑ / ⌘↓ hop (turnScrubberModel.ts), the thread's Deliverables and files (threadAssetsModel.ts), and
+// the one side region's rules (sidePanel.ts). The wiring that needs a page is read from its source: the drawer in the
+// one side region, the rail's measure, More's Turn outline, and the craft rules (no mid-dot, no raw id, tokens only,
+// logical properties, a finger's 44px). The same in a real browser is thread-ergonomics-e2e.test.mjs.
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { load } from "./ts.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+// The rules (comments stripped) that fade the Turn Scrubber's capsule at rest: one whose subject is the capsule itself
+// (its opacity multiplies into all it holds), or one that reaches any of its parts. A selector's state is read outside
+// its :not(), so `.te-trg:not(.on)` rests; an opacity is read in every declaration (spaced or not, a number, a
+// percentage, a variable: what it comes to cannot be read here, so it is a fade). A step with nowhere to go is dimmed as
+// every control that cannot be pressed is (#44531 M1).
+function restingFades(rules) {
+  const out = [];
+  const flat = (sel) => { let s = sel, t; while ((t = s.replace(/\([^()]*\)/g, "")) !== s) s = t; return s; };
+  const topLevel = (sel) => { const parts = []; let depth = 0, at = 0; for (let i = 0; i < sel.length; i++) { const c = sel[i]; if (c === "(") depth++; else if (c === ")") depth--; else if (c === "," && !depth) { parts.push(sel.slice(at, i)); at = i + 1; } } parts.push(sel.slice(at)); return parts.map((p) => p.trim()).filter(Boolean); };
+  const state = (sel) => /:hover|:focus|:active|\.on\b|\[data-(?:open|scrub)\]|\[aria-disabled="true"\]/.test(sel.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, ""));
+  for (const [, prelude, body] of rules.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const values = [...body.matchAll(/(?:^|;)\s*opacity\s*:\s*(?:([\d.]+)(%?)|var\()/g)].map(([, n, pct]) => (n === undefined ? 0 : Number(n) / (pct ? 100 : 1)));
+    if (!values.length || Math.min(...values) >= 1) continue;
+    for (const sel of topLevel(prelude)) {
+      if (state(sel)) continue;
+      const subject = flat(sel).split(/\s*[\s>+~]\s*/).pop();
+      if (/\.te-(?:trg|step|at|of|plus)(?![\w-])/.test(sel) || /\.te-rail(?![\w-])/.test(subject)) out.push(`${sel} fades the capsule to ${Math.min(...values)}`);
+    }
+  }
+  return out;
+}
+const SRC = resolve(here, "../src");
+const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+
+const S = await load("thread/turnScrubberModel");
+const A = await load("thread/threadAssetsModel");
+const P = await load("thread/sidePanel");
+
+const ID = (p, n = 0) => `${p}_01MAAEFXZT42CSWQW13V7MKC${String(n).padStart(2, "0").replace(/[ILOU]/g, "0")}`;
+const me = (key, text, files = 0) => ({ kind: "me", key, text, files });
+const ag = (key, asks = [], deliverables = []) => ({ kind: "ag", key, asks, deliverables });
+const del = (id, name, revision_count = 1) => ({ id, name, revision_count });
+const asks = { [ID("ask", 1)]: { title: "Which venue?", state: "open" }, [ID("ask", 2)]: { title: "Approve the budget", state: "answered" }, [ID("ask", 3)]: { title: "", state: "dismissed" } };
+const askOf = (id) => asks[id] ?? null;
+
+describe("the Turn Scrubber's landmarks", () => {
+  const turns = [
+    me("m1", "# Plan the launch\n\nWe ship Friday."),
+    ag("a1", [ID("ask", 1)], [del(ID("del", 1), "Launch note.md")]),
+    me("m2", ""),
+    me("m3", "", 2),
+    ag("a2", [], [del(ID("del", 2), "Budget plan.md", 3)]),
+    { kind: "sys", key: "s1" },
+    me("m4", `   \n- Check ${ID("thr", 4)} and the ${ID("del", 9)} file please`),
+  ];
+  const all = S.buildLandmarks({ turns, attachedAsk: ID("ask", 2), looseAsks: [ID("ask", 3)], looseDeliverables: [del(ID("del", 3), "Loose.pdf")], ask: askOf });
+
+  test("in the thread's order: the top's ask, then turn by turn, then what stands after the last turn", () => {
+    assert.deepEqual(
+      all.map((l) => [l.kind, l.place, l.turnIndex]),
+      [
+        ["ask", "top", null],
+        ["prompt", "turn", 0],
+        ["ask", "turn", 1],
+        ["deliverable", "turn", 1],
+        ["prompt", "turn", 3],
+        ["deliverable", "turn", 4],
+        ["prompt", "turn", 6],
+        ["deliverable", "bottom", null],
+        ["ask", "bottom", null],
+      ],
+    );
+    assert.equal(new Set(all.map((l) => l.id)).size, all.length, "each once");
+  });
+
+  test("labels: a prompt's first words without Markdown, Sent files for files alone, an ask's title, a file's name", () => {
+    assert.equal(all[1].label, "Plan the launch");
+    assert.equal(all[4].label, "Sent files");
+    assert.equal(all[2].label, "Which venue?");
+    assert.equal(all[3].label, "Launch note.md");
+    assert.equal(all[8].label, "Question", "an ask with no title");
+  });
+
+  test("tokens, never sentences: an ask's state word, a file's revision", () => {
+    assert.equal(all[0].meta, "Answered");
+    assert.equal(all[2].meta, "Waiting");
+    assert.equal(all[8].meta, "Dismissed");
+    assert.equal(all[3].meta, "Deliverable");
+    assert.equal(all[5].meta, "Rev 3");
+    assert.equal(S.deliverableToken({ revision_count: 1, proposed: true }), "Proposed");
+  });
+
+  test("no raw entity id ever reaches a label", () => {
+    for (const l of all) assert.doesNotMatch(l.label, /\b(del|ask|att|thr|itm)_[0-9A-Z]{26}\b/, l.label);
+    assert.equal(all[6].label, "Check and the file please");
+    assert.equal(S.withoutIds(`${ID("att", 1)}`), "");
+  });
+
+  test("a long first line is cut with an ellipsis at 72 characters", () => {
+    const long = S.firstWords("x".repeat(200));
+    assert.equal([...long].length, 72);
+    assert.ok(long.endsWith("…"));
+    assert.equal(S.firstWords("```js\nconst a = 1\n```"), "const a = 1", "a fence's own line is no label");
+  });
+
+  test("an empty message and one with nothing are no landmark", () => {
+    assert.ok(!all.some((l) => l.id === "p:m2"));
+  });
+
+  test("filters and their pills: All, then only the kinds the thread has", () => {
+    assert.deepEqual(S.outlineFilters(all).map((p) => [p.id, p.label, p.count]), [["all", "All", 9], ["prompt", "Prompts", 3], ["ask", "Asks", 3], ["deliverable", "Deliverables", 3]]);
+    const onlyPrompts = S.buildLandmarks({ turns: [me("m1", "a"), me("m2", "b")], ask: askOf });
+    assert.deepEqual(S.outlineFilters(onlyPrompts).map((p) => p.id), ["all", "prompt"]);
+    assert.deepEqual(S.filterLandmarks(all, "deliverable").map((l) => l.label), ["Launch note.md", "Budget plan.md", "Loose.pdf"]);
+  });
+
+  test("the same landmarks compare the same, a changed label does not", () => {
+    const again = S.buildLandmarks({ turns, attachedAsk: ID("ask", 2), looseAsks: [ID("ask", 3)], looseDeliverables: [del(ID("del", 3), "Loose.pdf")], ask: askOf });
+    assert.equal(S.sameLandmarks(all, again), true);
+    const renamed = again.map((l, i) => (i === 3 ? { ...l, label: "Other.md" } : l));
+    assert.equal(S.sameLandmarks(all, renamed), false);
+  });
+});
+
+describe("⌘↑ / ⌘↓", () => {
+  const all = S.buildLandmarks({ turns: [me("m1", "one"), ag("a1", [ID("ask", 1)]), me("m2", "two"), ag("a2", [], [del(ID("del", 1), "Note.md")]), me("m3", "three")], ask: askOf });
+  const ids = all.map((l) => l.id);
+
+  test("the keys: ⌘ on a Mac or an iPad, Ctrl elsewhere; nothing else held, nothing composing", () => {
+    const k = (key, more = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, defaultPrevented: false, ...more });
+    assert.equal(S.scrubberHopDirection(k("ArrowUp", { metaKey: true }), true), -1);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true }), true), 1);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { ctrlKey: true }), true), 0, "Ctrl on a Mac is the system's");
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { ctrlKey: true }), false), 1);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true }), false), 0);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true, shiftKey: true }), true), 0, "⇧⌘↓ selects");
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true, altKey: true }), true), 0);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true, isComposing: true }), true), 0);
+    assert.equal(S.scrubberHopDirection(k("ArrowDown", { metaKey: true, defaultPrevented: true }), true), 0);
+    assert.equal(S.scrubberHopDirection(k("ArrowLeft", { metaKey: true }), true), 0);
+  });
+
+  test("never in a field, a list, a menu or the title being renamed; an empty composer and the pane hop", () => {
+    assert.equal(S.hopBlockedAt({ tag: "input", editable: false, empty: true }), true);
+    assert.equal(S.hopBlockedAt({ tag: "TEXTAREA", editable: false, empty: true }), true);
+    assert.equal(S.hopBlockedAt({ tag: "SELECT", editable: false, empty: true }), true);
+    assert.equal(S.hopBlockedAt({ tag: "DIV", editable: true, empty: false }), true, "a composer with words");
+    assert.equal(S.hopBlockedAt({ tag: "DIV", editable: true, empty: true }), false, "an empty composer");
+    assert.equal(S.hopBlockedAt({ tag: "BUTTON", editable: false, empty: true, role: "menuitem" }), true);
+    assert.equal(S.hopBlockedAt({ tag: "LI", editable: false, empty: true, role: "option" }), true);
+    assert.equal(S.hopBlockedAt({ tag: "SPAN", editable: false, empty: true, renaming: true }), true);
+    assert.equal(S.hopBlockedAt({ tag: "BODY", editable: false, empty: true }), false);
+    assert.equal(S.hopBlockedAt({ tag: "BUTTON", editable: false, empty: true, role: null }), false);
+  });
+
+  test("steps one landmark in the filter, clamped at either end (no wrap)", () => {
+    assert.equal(S.hopTarget(all, "all", ids[0], 1)?.id, ids[1]);
+    assert.equal(S.hopTarget(all, "all", ids[2], -1)?.id, ids[1]);
+    assert.equal(S.hopTarget(all, "all", ids[ids.length - 1], 1), null, "at the end it stays");
+    assert.equal(S.hopTarget(all, "all", ids[0], -1), null, "at the start it stays");
+    assert.equal(S.hopTarget(all, "prompt", ids[1], 1)?.id, "p:m2", "from an ask to the next prompt");
+    assert.equal(S.hopTarget(all, "deliverable", ids[0], 1)?.id, ids[3]);
+    assert.equal(S.hopTarget(all, "ask", null, -1)?.id, ids[1], "nowhere yet: ⌘↑ to the last in the filter");
+    assert.equal(S.hopTarget(all, "all", null, 1)?.id, ids[0]);
+  });
+
+  test("read below a landmark's top, ⌘↑ goes to its own top first", () => {
+    assert.equal(S.hopTarget(all, "all", ids[2], -1, false)?.id, ids[2]);
+    assert.equal(S.hopTarget(all, "all", ids[2], -1, true)?.id, ids[1]);
+  });
+
+  test("the active landmark: the last at or above the band; one above the screen not drawn; by the first turn drawn", () => {
+    const tops = new Map([[ids[2], -40], [ids[3], 90], [ids[4], 400]]);
+    assert.equal(S.pickActive(all, tops, 120, 2), ids[3]);
+    assert.equal(S.pickActive(all, new Map([[ids[3], 300], [ids[4], 600]]), 120, 3), ids[2], "the one before the first drawn");
+    assert.equal(S.pickActive(all, new Map(), 120, 2), ids[2], "nothing drawn: by the turn index");
+    assert.equal(S.pickActive([], new Map(), 120, 0), null);
+  });
+
+  test("P2-1: what stands after the last turn, drawn below the band, never stands for where the reader is", () => {
+    const far = S.buildLandmarks({ turns: Array.from({ length: 31 }, (_, i) => (i % 10 === 0 ? me(`m${i}`, `prompt ${i}`) : { kind: "sys", key: `s${i}` })), looseAsks: [ID("ask", 1)], ask: askOf });
+    assert.deepEqual(far.map((l) => l.id), ["p:m0", "p:m10", "p:m20", "p:m30", `a:${ID("ask", 1)}`]);
+    // Mid-thread (turn 12 the first drawn), no prompt drawn, the loose ask drawn far below the band: by the turn index.
+    assert.equal(S.pickActive(far, new Map([[`a:${ID("ask", 1)}`, 2400]]), 120, 12), "p:m10");
+    // The same ask in the band is where the reader is.
+    assert.equal(S.pickActive(far, new Map([[`a:${ID("ask", 1)}`, 60]]), 120, 30), `a:${ID("ask", 1)}`);
+    // A drawn turn landmark below the band: the turn landmark before it, never the loose ask.
+    assert.equal(S.pickActive(far, new Map([["p:m20", 500], [`a:${ID("ask", 1)}`, 2400]]), 120, 15), "p:m10");
+  });
+
+  test("M-a: a discussion's ask above the first turn, not drawn (the list starts past turn 0), is where the reader is", () => {
+    const disc = S.buildLandmarks({ turns: Array.from({ length: 12 }, (_, i) => (i === 8 ? me("m8", "first prompt") : { kind: "sys", key: `s${i}` })), attachedAsk: ID("ask", 1), ask: askOf });
+    assert.deepEqual(disc.map((l) => [l.id, l.place]), [[`a:${ID("ask", 1)}`, "top"], ["p:m8", "turn"]]);
+    // The window from turn 3; the first prompt drawn below the band: the ask above, so ⌘↓ goes on to that prompt.
+    assert.equal(S.pickActive(disc, new Map([["p:m8", 600]]), 120, 3), `a:${ID("ask", 1)}`);
+    assert.equal(S.hopTarget(disc, "all", S.pickActive(disc, new Map([["p:m8", 600]]), 120, 3), 1, false)?.id, "p:m8");
+  });
+});
+
+describe("the Turn Scrubber", () => {
+  const all = S.buildLandmarks({ turns: [me("m1", "a"), ag("a1", [ID("ask", 1)], [del(ID("del", 1), "N.md")]), me("m2", "b"), me("m3", "c")], ask: askOf });
+
+  test("says where the reader is, counted from 1, of how many; 0 before it is known", () => {
+    assert.deepEqual(S.placeOf(all, all[0].id), { at: 1, of: 5 });
+    assert.deepEqual(S.placeOf(all, all[4].id), { at: 5, of: 5 });
+    assert.deepEqual(S.placeOf(all, null), { at: 0, of: 5 });
+    assert.deepEqual(S.placeOf(all, "p:gone"), { at: 0, of: 5 });
+  });
+
+  test("a drag goes row by row, clamped at either end: 18px each in a short thread, a long one within 240px", () => {
+    assert.equal(S.scrubStep(3), 18);
+    assert.equal(S.scrubStep(41), 6);
+    assert.equal(S.scrubStep(1000), 3, "never finer than 3px");
+    assert.equal(S.scrubTo(2, 0, 12), 2);
+    assert.equal(S.scrubTo(2, 17, 12), 3);
+    assert.equal(S.scrubTo(2, -18, 12), 1);
+    assert.equal(S.scrubTo(2, -400, 12), 0, "never past the first");
+    assert.equal(S.scrubTo(2, 4000, 12), 11, "nor the last");
+    assert.equal(S.scrubTo(0, 240, 41), 40, "the whole of a 41 landmark thread in 240px");
+    assert.equal(S.scrubTo(0, 10, 0), -1);
+  });
+
+  test("P2-2: a finger wanders further than a mouse before its press is a drag, as far as the kit's own tap", async () => {
+    const { TAP_SLOP } = await load("kit/sheetDrag");
+    assert.equal(S.scrubSlop("mouse"), 5);
+    assert.equal(S.scrubSlop("touch"), TAP_SLOP);
+    assert.equal(S.scrubSlop("pen"), TAP_SLOP);
+    // The drag is counted from where it became one, so past either slop it is still on the row it set out from.
+    const scrub = read("thread/TurnScrubber.tsx");
+    assert.match(scrub, /const dy = e\.clientY - d\.y;\s*if \(!d\.moved\) \{\s*if \(Math\.abs\(dy\) < d\.slop\) return;\s*d\.moved = true;/);
+    assert.match(scrub, /const at = scrubTo\(d\.from, scrubPull\(dy, d\.slop\), d\.rows\.length\);/);
+    assert.doesNotMatch(scrub, /d\.y [-+]?=/, "where it was pressed never moves");
+  });
+
+  test("a finger that turns back to where it pressed is on its own row again, however long the thread", () => {
+    assert.equal(S.scrubPull(28, 10), 18);
+    assert.equal(S.scrubPull(-28, 10), -18);
+    for (const count of [3, 12, 41, 200]) {
+      const from = Math.floor(count / 2);
+      for (const slop of [S.SCRUB_SLOP.mouse, S.SCRUB_SLOP.touch]) {
+        for (let dy = -slop; dy <= slop; dy++) assert.equal(S.scrubTo(from, S.scrubPull(dy, slop), count), from, `${dy}px of ${count}`);
+        // On from the slop it goes as it did, the same each way.
+        const row = Math.ceil(S.scrubStep(count) / 2) + slop + 1;
+        assert.equal(S.scrubTo(from, S.scrubPull(row, slop), count), from + 1);
+        assert.equal(S.scrubTo(from, S.scrubPull(-row, slop), count), from - 1);
+      }
+    }
+  });
+
+  test("the click a drag ends in is spent however late it comes, once; the keys' own never", () => {
+    const src = code(read("thread/TurnScrubber.tsx"));
+    assert.match(src, /const clicked = \(e: MouseEvent\) => \{\s*if \(e\.detail === 0\) return toggle\(\);\s*const spent = dropped;\s*dropped = false;\s*if \(!spent\) toggle\(\);\s*\};/);
+    assert.match(src, /onClick=\{clicked\}/);
+    assert.doesNotMatch(src, /setTimeout\(\(\) => \(?dropped/, "no window of time to miss");
+    assert.match(src, /const press = \(e: PointerEvent\) => \{\s*dropped = false;/, "the next press is its own");
+  });
+
+  test("Up, Down, Home and End walk Show earlier with the rows", () => {
+    assert.match(read("thread/TurnScrubber.tsx"), /const rows = \[\.\.\.outline\.querySelectorAll<HTMLElement>\("\.te-earlier, \.te-row"\)\];/);
+  });
+
+  test("P2-2: let go, a drag goes to another row; on its own it is the press it was meant as, or given up", () => {
+    assert.equal(S.dragEnd({ from: 4, at: 2, strayed: true }, true), "jump");
+    assert.equal(S.dragEnd({ from: 4, at: 4, strayed: false }, true), "press", "a tap whose finger wandered");
+    assert.equal(S.dragEnd({ from: 4, at: 4, strayed: true }, true), "stay", "come back to where it set out: given up");
+    for (const d of [{ from: 4, at: 2, strayed: true }, { from: 4, at: 4, strayed: false }]) assert.equal(S.dragEnd(d, false), "stay", "taken away by the system (pointercancel): never a jump, never a press");
+    assert.equal(S.dragEnd({ from: 4, at: -1, strayed: false }, true), "stay");
+  });
+
+  test("the figure rolls the way the thread went, and never as earlier turns only count it anew", () => {
+    const at = (list, id) => ({ id, at: S.placeOf(list, id).at });
+    const [a, b, , d] = all.map((l) => l.id);
+    assert.equal(S.rollOf(all, at(all, b), at(all, d)), 1);
+    assert.equal(S.rollOf(all, at(all, d), at(all, a)), -1);
+    assert.equal(S.rollOf(all, undefined, at(all, a)), 0, "as it is first drawn");
+    assert.equal(S.rollOf(all, { id: null, at: 0 }, at(all, a)), 0, "from nowhere");
+    // Two earlier turns read in: the same landmark two higher, and one read on to in the same moment.
+    const grown = S.buildLandmarks({ turns: [me("e1", "x"), me("e2", "y"), me("m1", "a"), ag("a1", [ID("ask", 1)], [del(ID("del", 1), "N.md")]), me("m2", "b"), me("m3", "c")], ask: askOf });
+    assert.equal(S.placeOf(grown, b).at, S.placeOf(all, b).at + 2);
+    assert.equal(S.rollOf(grown, at(all, b), at(grown, b)), 0, "the same landmark, counted anew");
+    assert.equal(S.rollOf(grown, at(all, b), at(grown, a)), 0, "read back by one as they came in: 2 to 3 is no way on");
+    // A prompt sent at the end numbers nothing before it anew: a step on to it rolls.
+    const sent = [...all, ...S.buildLandmarks({ turns: [me("m4", "d")], ask: askOf })];
+    assert.equal(S.rollOf(sent, at(all, all[4].id), at(sent, "p:m4")), 1);
+  });
+
+  test("a drag starts from the reader's row; in a filter that leaves it out, from the last one before it", () => {
+    assert.equal(S.scrubFrom(all, all, all[3].id), 3);
+    const prompts = S.filterLandmarks(all, "prompt");
+    assert.equal(S.scrubFrom(all, prompts, all[2].id), 0, "from a deliverable: the prompt it came of");
+    assert.equal(S.scrubFrom(all, prompts, all[4].id), 2);
+    assert.equal(S.scrubFrom(all, S.filterLandmarks(all, "ask"), all[0].id), 0, "none before it: the first");
+    assert.equal(S.scrubFrom(all, all, null), 4, "nowhere yet: the end, where a thread opens");
+  });
+
+  test("by the pane's end edge: 16px in, the gutter's middle where it is narrow, 8px clear of the column at least", () => {
+    const [mouse, finger] = [S.RAIL_SIZE.fine.w, S.RAIL_SIZE.coarse.w];
+    assert.equal(S.railEnd(1440, mouse), 16);
+    assert.equal(S.railEnd(S.RAIL_LEAST, mouse), 14);
+    assert.equal(S.railEnd(S.RAIL_LEAST_COARSE, finger), 10);
+    for (const [w, size] of [[S.RAIL_LEAST, mouse], [S.RAIL_LEAST_COARSE, finger], [1100, mouse], [1194, finger]]) {
+      const end = S.railEnd(w, size);
+      assert.ok(end >= 8 && S.gutterOf(w) - size - end >= 8, `${w}: ${end}px from the edge, ${S.gutterOf(w) - size - end}px from the column`);
+    }
+  });
+
+  test("a count is drawn in four characters at most: whole to 999, then in thousands, never rounded up", () => {
+    for (const [n, more, want] of [[1, false, "1"], [40, false, "40"], [999, false, "999"], [999, true, "999"], [1000, false, "1k"], [1000, true, "1k"], [1099, false, "1k"], [1234, false, "1.2k"], [1999, false, "1.9k"], [1999, true, "1k"], [12345, false, "12k"]]) assert.equal(S.shortCount(n, more), want, `${n}${more ? " and more" : ""}`);
+    const scrub = read("thread/TurnScrubber.tsx");
+    // The figure and the count drop their tenths together, so it never reads as past it (1240 of 1240+: 1k over 1k+).
+    const said = (t) => Number.parseFloat(t) * (t.endsWith("k") ? 1000 : 1);
+    for (const [at, of] of [[1240, 1240], [1999, 1999], [999, 1000], [9999, 10400], [12345, 12345]]) for (const more of [true, false]) assert.ok(said(S.shortCount(at, more)) <= said(S.shortCount(of, more)), `${at} of ${of}${more ? "+" : ""}: ${S.shortCount(at, more)} over ${S.shortCount(of, more)}`);
+    assert.deepEqual([S.shortCount(1240, true), S.shortCount(1240)], ["1k", "1.2k"]);
+    assert.match(scrub, /shortCount\(f\.at, props\.more\(\)\)/);
+    assert.match(scrub, /\{shortCount\(place\(\)\.of, props\.more\(\)\)\}\s*(?:\{\/\*[^*]*\*\/\}\s*)?<Show when=\{props\.more\(\)\}>\s*<span class="te-plus">\+<\/span>\s*<\/Show>/);
+    assert.match(scrub, /`Turn outline, \$\{place\(\)\.at\} of \$\{total\(\)\}`/, "read aloud in full");
+    assert.match(scrub, /data-two=\{place\(\)\.of >= 10 \? "" : undefined\}\s*data-long=\{place\(\)\.of >= LONG_COUNT \? "" : undefined\}/);
+    // The line by the count's digits, one to three, a finger's too; the longer after, so it is the one that holds.
+    const rules = read("thread/thread-ergonomics.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const bar = (sel) => { const at = rules.indexOf(`\n.th>.te-rail${sel}{`); assert.ok(at >= 0, sel); return { at, w: Number(rules.slice(at, rules.indexOf("}", at)).match(/--_bar:(\d+)px/)?.[1]) }; };
+    for (const [finger, want] of [["", [10, 14, 18]], ["[data-coarse]", [11, 16, 20]]]) {
+      const [one, two, long] = ["", "[data-two]", "[data-long]"].map((s) => bar(`${finger}${s}`));
+      assert.deepEqual([one.w, two.w, long.w], want);
+      assert.ok(one.at < two.at && two.at < long.at, "in that order");
+    }
+    // Each number stands alone on its middle: the font's own figures, never a column's.
+    assert.match(rules, /\n\.te-trg>\.te-at,\.te-trg>\.te-of\{font-variant-numeric:proportional-nums\}/);
+    assert.doesNotMatch(rules, /\n\.te-(?:at|of)\{[^}]*tabular-nums/);
+    // Owner, round 2: "Numbers don't look centered against each other with double digits like 11/14+". The plus has no width,
+    // so it never shoves the digits off the middle; and the digits stand where the font puts them, on no nearest pixel.
+    assert.match(rules, /\n\.te-plus\{display:inline-block;width:0;[^}]*line-height:0;/);
+    assert.match(rules, /\n\.te-rail>\.te-trg\{[^}]*text-rendering:geometricPrecision\}/);
+  });
+
+  test("the capsule stands still as Jump to latest's band comes and goes", () => {
+    const desk = read("design/r5d-pals-desk.css");
+    const [plain, up] = [/\n\.desk-band\{[^}]*min-height:(\d+)px/, /\n\.desk-band\.up\{min-height:(\d+)px/].map((re) => Number(desk.match(re)?.[1]));
+    assert.equal(S.JUMP_BAND, Math.max(plain, up), "the band at its tallest");
+    // The band takes its height from the messages: the same height with none, with it, and with it taller for an ask that
+    // waits, so the same middle.
+    for (const band of [0, plain, up]) assert.equal(S.steadyHeight(713 - band, band), 713 - S.JUMP_BAND, `a ${band}px band`);
+    assert.equal(S.steadyHeight(30, 0), 0);
+  });
+
+  test("never where the messages are too short to hold it whole", () => {
+    const at = (o) => S.railShown({ phone: false, covered: false, width: 1100, coarse: false, landmarks: 4, ...o });
+    assert.equal(at({ height: 120 }), true);
+    assert.equal(at({ height: 119 }), false, "the Outline at its least, with its filter, is 120px");
+    assert.equal(S.outlineMost(0, false, true), 120);
+    assert.equal(at({ height: 163, coarse: true }), false);
+    assert.equal(at({ height: 164, coarse: true }), true);
+    assert.equal(at({ height: 0 }), false, "not before it is measured");
+  });
+
+  test("shown in a pane of 880px and up (896 under a finger: the 768 column and its gutters), never on a phone, a covered pane, or with one landmark", () => {
+    const at = (o) => S.railShown({ phone: false, covered: false, width: 1100, coarse: false, landmarks: 4, ...o });
+    assert.equal(at({}), true);
+    assert.equal(S.THREAD_COL, 768);
+    assert.equal(S.RAIL_LEAST, 880);
+    assert.equal(S.RAIL_LEAST_COARSE, 896);
+    assert.equal(at({ width: 879 }), false);
+    assert.equal(at({ width: 880 }), true);
+    assert.equal(at({ width: 888, coarse: true }), false);
+    assert.equal(at({ width: 896, coarse: true }), true);
+    assert.equal(at({ phone: true }), false);
+    assert.equal(at({ covered: true }), false);
+    assert.equal(at({ landmarks: 1 }), false);
+    assert.equal(at({ tile: true }), false, "P1-1: a preview's Tile holds the gutter");
+    assert.equal(at({ tile: false }), true);
+    assert.equal(S.gutterOf(880), 56);
+    assert.equal(S.gutterOf(1100), 166);
+    assert.equal(S.gutterOf(780), 16);
+    assert.deepEqual([S.outlineMode({ phone: false, rail: true }), S.outlineMode({ phone: false, rail: false }), S.outlineMode({ phone: true, rail: false })], ["pop", "over", "sheet"]);
+  });
+});
+
+describe("the thread's Deliverables and files", () => {
+  const chart = (title, kind) => "```chart\n" + JSON.stringify({ kind, title, labels: ["a"], series: [{ name: "s", values: [1] }] }) + "\n```";
+  const table = (title, rows) => "```table\n" + JSON.stringify({ title, columns: [{ key: "a", label: "A" }], rows: Array.from({ length: rows }, (_, i) => ({ a: i })) }) + "\n```";
+  const view = (title) => "```html-view\n" + JSON.stringify({ id: "v", title, html: "<p>hi</p>" }) + "\n```";
+  const attached = (block) => `Here you go\n\n\`\`\`pill-attached\n${JSON.stringify(block)}\n\`\`\``;
+  const T0 = 1_800_000_000_000;
+  const turns = [
+    { kind: "me", key: "m1", at: T0, text: "Make the deck", files: [{ id: ID("att", 1), name: "brief.pdf", mime: "application/pdf" }] },
+    { kind: "ag", key: "a1", at: T0 + 10, texts: [`Here.\n\n${chart("Orders by day", "bar")}\n\n${table("Slowest routes", 3)}\n\n![Mock](/work/mock.png)\n\n[The report](/work/report.pdf) and [a page](https://example.com/x.pdf)`] },
+    { kind: "me", key: "m2", at: T0 + 20, text: "And this photo", files: [{ id: ID("att", 2), name: "IMG_1.jpg", mime: "image/jpeg" }, { id: ID("att", 3), name: "notes.txt", mime: "text/plain" }] },
+    { kind: "ag", key: "a2", at: T0 + 30, texts: [view("Pick a tier"), chart("Latency", "line")] },
+    { kind: "me", key: "m3", at: T0 + 40, text: "Sending the deck again", files: [{ id: ID("att", 9), name: "deck.pdf", mime: "application/pdf" }] },
+  ];
+  const deliverables = [{ id: ID("del", 1), name: "Deck.pdf", media_type: "application/pdf", revision_count: 2, updated_at: T0 + 35, attachment: ID("att", 9), turnKey: "a2", beside: true }, { id: ID("del", 2), name: "Launch build", media_type: "application/vnd.pill.app-build", revision_count: 1, updated_at: T0 + 5, release: true, turnKey: "a1" }];
+  const list = A.buildAssets({ deliverables, turns });
+
+  test("every kind, newest first, each once (a deliverable's own file sent again is not listed twice)", () => {
+    assert.deepEqual(
+      list.map((a) => [a.category, a.name]),
+      [
+        ["deliverable", "Deck.pdf"],
+        ["chart", "Latency"],
+        ["chart", "Pick a tier"],
+        ["image", "IMG_1.jpg"],
+        ["file", "notes.txt"],
+        ["pdf", "The report"],
+        ["image", "mock.png"],
+        ["chart", "Slowest routes"],
+        ["chart", "Orders by day"],
+        ["deliverable", "Launch build"],
+        ["pdf", "brief.pdf"],
+      ],
+    );
+    assert.ok(!list.some((a) => a.name === "deck.pdf"), "the deliverable's attachment is the deliverable");
+    assert.ok(!list.some((a) => /example\.com|x\.pdf/.test(a.name)), "a page on the web is no file of the thread");
+  });
+
+  test("tokens: what it is, Beside, its revision, a chart's kind, a table's rows; never a sentence or an id", () => {
+    const by = (n) => list.find((a) => a.name === n);
+    assert.equal(by("Deck.pdf").type, "PDF");
+    assert.deepEqual(by("Deck.pdf").tokens, ["Beside", "Rev 2"]);
+    assert.equal(by("Launch build").type, "App build");
+    assert.deepEqual(by("Orders by day").tokens, ["Bar"]);
+    assert.deepEqual(by("Slowest routes").tokens, ["3 rows"]);
+    assert.equal(by("Pick a tier").type, "View");
+    assert.equal(by("IMG_1.jpg").type, "Image");
+    for (const a of list) {
+      for (const w of [a.name, a.type, ...a.tokens]) {
+        assert.doesNotMatch(w, /\b(del|ask|att|thr)_[0-9A-Z]{26}\b/);
+        assert.doesNotMatch(w, /·/);
+      }
+    }
+  });
+
+  test("how each opens: a deliverable by its id, a kept file, a machine's file, a chart by its place in its turn", () => {
+    const by = (n) => list.find((a) => a.name === n).open;
+    assert.deepEqual(by("Deck.pdf"), { kind: "deliverable", id: ID("del", 1) });
+    assert.deepEqual(by("IMG_1.jpg"), { kind: "kept", id: ID("att", 2), name: "IMG_1.jpg" });
+    assert.deepEqual(by("The report"), { kind: "node", path: "/work/report.pdf", node: null });
+    assert.deepEqual(by("Latency"), { kind: "viz", viz: "chart", nth: 0, title: "Latency" });
+    assert.deepEqual(by("Orders by day"), { kind: "viz", viz: "chart", nth: 0, title: "Orders by day" });
+    assert.deepEqual(by("Slowest routes"), { kind: "viz", viz: "table", nth: 0, title: "Slowest routes" });
+  });
+
+  test("a message's attached block: its uploads and its files on a machine", () => {
+    const block = { v: 1, attachments: [{ id: ID("att", 5), name: "scan.pdf", mime: "application/pdf" }], files: [{ node: "nod_1", path: "/home/me/plan.md" }] };
+    const text = `Have a look\n\nAttached:\n- scan.pdf\n- plan.md\n\n\`\`\`pill-attached\n${JSON.stringify(block)}\n\`\`\``;
+    const got = A.buildAssets({ deliverables: [], turns: [{ kind: "me", key: "m1", at: T0, text }] });
+    assert.deepEqual(got.map((a) => [a.category, a.name, a.open.kind]).sort(), [["file", "plan.md", "node"], ["pdf", "scan.pdf", "kept"]]);
+    assert.deepEqual(got.find((a) => a.name === "plan.md").open, { kind: "node", path: "/home/me/plan.md", node: "nod_1" });
+  });
+
+  test("M9: the same path on two machines is two files; a deliverable's own file met again on its machine is not", () => {
+    const block = (node) => ({ v: 1, attachments: [], files: [{ node, path: "/srv/report.pdf" }] });
+    const msg = (key, at, node) => ({ kind: "me", key, at, text: `See\n\nAttached:\n- report.pdf\n\n\`\`\`pill-attached\n${JSON.stringify(block(node))}\n\`\`\`` });
+    const two = A.buildAssets({ deliverables: [], turns: [msg("m1", T0, "nod_a"), msg("m2", T0 + 1, "nod_b")] });
+    assert.equal(two.length, 2, JSON.stringify(two.map((a) => a.key)));
+    const own = A.buildAssets({ deliverables: [{ id: ID("del", 7), name: "Report.pdf", revision_count: 1, updated_at: T0 + 5, node: "nod_a", path: "/srv/report.pdf" }], turns: [msg("m1", T0, "nod_a")] });
+    assert.deepEqual(own.map((a) => a.category), ["deliverable"]);
+  });
+
+  test("M-b: on the thread's own machine, a file attached from it and the agent's link to its path are one row", () => {
+    const block = (node) => ({ v: 1, attachments: [], files: [{ node, path: "/srv/report.pdf" }] });
+    const sent = (key, at, node) => ({ kind: "me", key, at, text: `See\n\nAttached:\n- report.pdf\n\n\`\`\`pill-attached\n${JSON.stringify(block(node))}\n\`\`\`` });
+    const linked = (key, at) => ({ kind: "ag", key, at, texts: ["[The report](/srv/report.pdf)"] });
+    const keys = (l) => JSON.stringify(l.map((a) => a.key));
+    // Either order: attached then linked, linked then attached. The newest turn's row stands, as its own.
+    const orders = [
+      { turns: [sent("m1", T0, "nod_a"), linked("a1", T0 + 1)], key: "n::/srv/report.pdf", turnKey: "a1", node: null },
+      { turns: [linked("a1", T0), sent("m1", T0 + 1, "nod_a")], key: "n:nod_a:/srv/report.pdf", turnKey: "m1", node: "nod_a" },
+    ];
+    for (const { turns, key, turnKey, node } of orders) {
+      const one = A.buildAssets({ deliverables: [], turns, node: "nod_a" });
+      assert.equal(one.length, 1, keys(one));
+      assert.equal(one[0].key, key, keys(one));
+      assert.equal(one[0].turnKey, turnKey);
+      assert.deepEqual(one[0].open, { kind: "node", path: "/srv/report.pdf", node });
+      // With no machine said, nothing is taken for the same (as before).
+      assert.equal(A.buildAssets({ deliverables: [], turns }).length, 2);
+      assert.equal(A.buildAssets({ deliverables: [], turns, node: null }).length, 2);
+    }
+    // A file attached from another machine and a link that names none: two files.
+    const remote = A.buildAssets({ deliverables: [], turns: [sent("m1", T0, "nod_b"), linked("a1", T0 + 1)], node: "nod_a" });
+    assert.equal(remote.length, 2, keys(remote));
+    // M9 stands: the same path on two machines is two rows, the thread's machine said or not.
+    const two = A.buildAssets({ deliverables: [], turns: [sent("m1", T0, "nod_a"), sent("m2", T0 + 1, "nod_b")], node: "nod_a" });
+    assert.equal(two.length, 2, keys(two));
+    // A deliverable on another machine never swallows the thread's own file at the same path.
+    const d = (node) => ({ id: ID("del", 8), name: "Report.pdf", revision_count: 1, updated_at: T0 + 5, node, path: "/srv/report.pdf" });
+    const apart = A.buildAssets({ deliverables: [d("nod_b")], turns: [sent("m1", T0, "nod_a")], node: "nod_a" });
+    assert.deepEqual(apart.map((a) => a.category).sort(), ["deliverable", "pdf"]);
+    const apartLink = A.buildAssets({ deliverables: [d("nod_b")], turns: [linked("a1", T0)], node: "nod_a" });
+    assert.equal(apartLink.length, 2, keys(apartLink));
+    // On the thread's machine, or with no machine said, it is the same file met again.
+    assert.deepEqual(A.buildAssets({ deliverables: [d("nod_a")], turns: [sent("m1", T0, "nod_a"), linked("a2", T0 + 1)], node: "nod_a" }).map((a) => a.category), ["deliverable"]);
+    assert.deepEqual(A.buildAssets({ deliverables: [d(null)], turns: [linked("a1", T0)], node: "nod_a" }).map((a) => a.category), ["deliverable"]);
+    assert.deepEqual(A.buildAssets({ deliverables: [d("nod_b")], turns: [linked("a1", T0)] }).map((a) => a.category), ["deliverable"]);
+  });
+
+  test("M-b: one AssetCache across the thread's machine said, then not: each turn's read holds no machine", () => {
+    const block = { v: 1, attachments: [], files: [{ node: "nod_a", path: "/srv/report.pdf" }] };
+    const turns = [
+      { kind: "me", key: "m1", at: T0, text: `See\n\nAttached:\n- report.pdf\n\n\`\`\`pill-attached\n${JSON.stringify(block)}\n\`\`\`` },
+      { kind: "ag", key: "a1", at: T0 + 1, texts: ["[The report](/srv/report.pdf)"] },
+    ];
+    const cache = new Map();
+    const reads = () => ["m1", "a1"].map((k) => cache.get(k).list);
+    const plain = (node) => A.buildAssets({ deliverables: [], turns, node });
+    const seq = [null, "nod_a", null];
+    let held = null;
+    for (const node of seq) {
+      const got = A.buildAssets({ deliverables: [], turns, cache, node });
+      assert.deepEqual(got, plain(node), `as read afresh, node ${node}`);
+      assert.equal(got.length, node ? 1 : 2, JSON.stringify(got.map((a) => a.key)));
+      if (held) reads().forEach((l, n) => assert.equal(l, held[n], "the same read: no machine in its signature"));
+      held ??= reads();
+      // The reads stay as the turns hold them: the link names no machine, the attachment its own.
+      assert.deepEqual(reads().map((l) => l.map((a) => [a.key, a.open.node])), [[["n:nod_a:/srv/report.pdf", "nod_a"]], [["n::/srv/report.pdf", null]]]);
+    }
+  });
+
+  test("filters: All, then only the categories the thread has; the field matches a name or a type", () => {
+    assert.deepEqual(A.assetFilters(list).map((p) => [p.id, p.label, p.count]), [["all", "All", 11], ["deliverable", "Deliverables", 2], ["chart", "Charts", 4], ["pdf", "PDFs", 2], ["image", "Images", 2], ["file", "Files", 1]]);
+    assert.deepEqual(A.filterAssets(list, "pdf").map((a) => a.name), ["The report", "brief.pdf"]);
+    assert.deepEqual(A.filterAssets(list, "all", "TABLE").map((a) => a.name), ["Slowest routes"]);
+    assert.equal(A.FILTER_FIELD_FROM, 8);
+    assert.equal(A.assetsLabel(4), "Deliverables and files, 4");
+  });
+
+  test("each turn read once while its words stay the same; a turn gone from the window is let go", () => {
+    const cache = new Map();
+    const first = A.buildAssets({ deliverables, turns, cache });
+    const held = cache.get("a1").list;
+    const again = A.buildAssets({ deliverables, turns, cache });
+    assert.equal(cache.get("a1").list, held, "the same read");
+    assert.equal(A.sameAssets(first, again), true);
+    const grown = turns.map((t) => (t.key === "a2" ? { ...t, texts: [...t.texts, table("More", 1)] } : t));
+    const after = A.buildAssets({ deliverables, turns: grown, cache });
+    assert.equal(cache.get("a1").list, held, "an untouched turn is not read again");
+    assert.equal(A.sameAssets(first, after), false);
+    A.buildAssets({ deliverables, turns: turns.slice(2), cache });
+    assert.equal(cache.has("a1"), false);
+  });
+
+  test("kinds by type or by name", () => {
+    assert.equal(A.keptCategory({ name: "x", mime: "application/pdf" }), "pdf");
+    assert.equal(A.keptCategory({ name: "x.PNG", mime: "" }), "image");
+    assert.equal(A.keptCategory({ name: "logo.svg", mime: "image/svg+xml" }), "image");
+    assert.equal(A.keptCategory({ name: "a.zip", mime: "application/zip" }), "file");
+    // A DXF or DWG is typed as a picture no browser draws: a file, as the Deliverables list has it, named with its ending or not.
+    for (const mime of ["image/vnd.dxf", "image/vnd.dwg", "image/x-dxf", "image/x-dwg", "image/dxf", "image/dwg", "Image/Vnd.DXF; charset=utf-8"])
+      for (const name of ["Floor plan", "Floor plan.dxf"]) {
+        assert.equal(A.keptCategory({ name, mime }), "file", `${name}, ${mime}`);
+        assert.equal(A.typeWord(mime, name), "Deliverable", `${name}, ${mime}`);
+      }
+    const [cad] = A.turnAssets({ kind: "me", key: "m1", at: 1, text: "", files: [{ id: "att_1", name: "Floor plan", mime: "image/vnd.dwg" }] });
+    assert.deepEqual([cad.category, cad.type], ["file", "File"]);
+    assert.equal(A.keptCategory({ name: "Scan", mime: "image/tiff" }), "image");
+    assert.equal(A.typeWord("image/png", "Scan"), "Image");
+    assert.equal(A.typeWord("text/markdown", "a.md"), "Doc");
+    assert.equal(A.typeWord("", "budget.xlsx"), "Sheet");
+    assert.equal(A.typeWord("application/octet-stream", "blob"), "Deliverable");
+  });
+});
+
+describe("the one side region", () => {
+  test("the drawer stands where Find's linked results stand", () => {
+    assert.equal(P.assetsMode(1200, false), "beside");
+    assert.equal(P.assetsMode(899, false), "over");
+    assert.equal(P.assetsMode(1200, true), "sheet");
+    // Find's results first, a file before both (the drawer steps the lineage aside in `useThreadLayout`).
+    assert.equal(P.sideShows({ fileOpen: true, search: true, lineage: "beside" }), "file");
+    assert.equal(P.sideShows({ fileOpen: false, search: true, lineage: "beside" }), "search");
+  });
+
+  // Follow-up 3 N1: whether the side region covers the pane (⌘↑ / ⌘↓ not the pane's then), for each of its five
+  // occupants (a file, Find's linked results, a session's screenshots, Deliverables and files, the lineage) at each
+  // place it stands: beside (1200px of host), over (899px), a phone's sheet (1200px, phone), Expanded, closed.
+  test("sideCovers: every occupant at every place; a file before a panel before the lineage", () => {
+    const at = { beside: { host: 1200, phone: false }, over: { host: 899, phone: false }, sheet: { host: 1200, phone: true } };
+    const none = { lineage: "closed", fileOpen: false, fileExpanded: false, panelOpen: false };
+    const want = { beside: false, over: true, sheet: true };
+    // A file: beside from 900px of host; over under it and on a phone; Expanded or in Compare covers it anywhere.
+    for (const [place, h] of Object.entries(at)) {
+      assert.equal(P.sideCovers({ ...h, ...none, fileOpen: true }), want[place], `a file, ${place}`);
+      assert.equal(P.sideCovers({ ...h, ...none, fileOpen: true, fileExpanded: true }), true, `a file Expanded, ${place}`);
+    }
+    // Find's linked results, a session's screenshots, Deliverables and files: one 320px panel, where Find's results stand
+    // (the drawer's `assetsMode` and the strip's `stripMode` are `searchMode` itself, asserted below and in the wiring).
+    for (const [place, h] of Object.entries(at)) {
+      assert.equal(P.sideCovers({ ...h, ...none, panelOpen: true }), want[place], `a panel, ${place}`);
+      assert.equal(P.searchMode(h.host, h.phone) !== "beside", want[place], `a panel stands where searchMode says, ${place}`);
+    }
+    assert.equal(P.assetsMode, P.searchMode, "the drawer stands where Find's results stand");
+    assert.match(read("thread/SessionScreenshotStrip.tsx"), /^export const stripMode = searchMode;$/m, "the screenshots stand where Find's results stand");
+    // The lineage: over covers, beside and closed do not (on a phone its sheet is its own, not this region's mode).
+    for (const h of Object.values(at)) {
+      assert.equal(P.sideCovers({ ...h, ...none, lineage: "over" }), true, "the lineage over");
+      assert.equal(P.sideCovers({ ...h, ...none, lineage: "beside" }), false, "the lineage beside");
+      assert.equal(P.sideCovers({ ...h, ...none }), false, "nothing open");
+    }
+    // Closed: an Expanded flag without a file open, or nothing at all, covers nothing.
+    assert.equal(P.sideCovers({ ...at.over, ...none, fileExpanded: true }), false, "Expanded with no file");
+    // Precedence: the file first, then a panel, then the lineage.
+    assert.equal(P.sideCovers({ ...at.beside, lineage: "over", fileOpen: true, fileExpanded: false, panelOpen: true }), false, "a file beside wins over a panel and the lineage over");
+    assert.equal(P.sideCovers({ ...at.beside, lineage: "over", fileOpen: false, panelOpen: true }), false, "a panel beside wins over the lineage over");
+    assert.equal(P.sideCovers({ ...at.over, lineage: "closed", fileOpen: true, panelOpen: false }), true, "a file over covers");
+    assert.equal(P.sideCovers({ ...at.over, lineage: "beside", fileOpen: false, panelOpen: true }), true, "a panel over covers though the lineage is beside");
+    assert.equal(P.sideCovers({ ...at.sheet, lineage: "closed", fileOpen: true, fileExpanded: false, panelOpen: true }), true, "a phone's file covers");
+  });
+});
+
+describe("the wiring, read from its source", () => {
+  const thread = code(read("thread/Thread.tsx"));
+  const layout = code(read("thread/ThreadLayout.tsx"));
+  const drawer = read("thread/ThreadAssetsDrawer.tsx");
+  const scrub = read("thread/TurnScrubber.tsx");
+  const css = read("thread/thread-ergonomics.css");
+
+  test("the drawer holds the one side region: the lineage steps aside, Find's results and screenshots give way, a file steps out first", () => {
+    assert.match(thread, /assetsOpen: \(\) => assetsOpen\(\) && !beside\(\),/);
+    assert.match(layout, /const mode = \(\): PanelMode => \(i\.assetsOpen\?\.\(\) \? "closed" : sideShows\(/);
+    assert.match(thread, /const openAssets = \(\) => \{\s*setFindLinked\(false\);\s*setShotsOf\(null\);/);
+    assert.match(thread, /void Promise\.resolve\(leaveBeside\(props\.id\)\)\.then\(\(ok\) => ok !== false && showAssets\(\)\);/);
+    assert.match(thread, /onLinked: \(on\) => \{\s*if \(!on\) return setFindLinked\(false\);\s*setAssetsOpen\(false\);/);
+    // One side-region measure for the pane, its drawing and the rail (main's `linBeside`/`sideWidth`), the drawer in it.
+    assert.match(thread, /const linBeside = \(\) => layout\.mode\(\) === "beside" \|\| \(\(findPanel\(\) \|\| stripPanel\(\) \|\| assetsPanel\(\)\) && searchMode/);
+    assert.match(thread, /data-lin=\{linBeside\(\) \? "beside" : undefined\}/);
+    assert.match(thread, /const railWidth = \(\) => Math\.max\(0, layout\.host\(\) - sideWidth\(\)\);/);
+    assert.match(thread, /onClick=\{\(e\) => pressLineage\(e\)\}/);
+    assert.match(layout, /export function AssetsFrame\(/);
+    assert.match(layout, /under: rawMode/);
+  });
+
+  test("measurePane counts the drawer's 320px beside the pane; the rail stands beside the messages alone", () => {
+    assert.match(thread, /const width = Math\.max\(0, sectionEl\.clientWidth - sideWidth\(\)\);/);
+    assert.match(thread, /const height = steadyHeight\(scroller\.offsetHeight, sectionEl\.querySelector<HTMLElement>\(":scope > \.desk > \.desk-band"\)\?\.offsetHeight \?\? 0\);/);
+    assert.match(thread, /setMsgsBox\(\{ top: scroller\.offsetTop, height \}\)/);
+    assert.match(thread, /createEffect\(assetsShown, \(\) => scheduleMeasurePane\(\)\);/);
+    // The rail's reads of where each landmark stands are the layout's own: the end is never let go of for them.
+    assert.match(thread, /const readMarks = \(\) => \{\s*if \(!scroller\) return null;\s*follow\.noteMeasure\(scroller\.scrollHeight\);/);
+  });
+
+  test("Step 4: the rail gives way to a Tile; the end is let go of only once the pane moved; the keys and Lineage respect the side region", () => {
+    // P1-1
+    // M-c: by the previews' own measures, so the rail and the Tile never disagree.
+    assert.match(thread, /const tileShown = \(\) =>\s*\(slotShown\(\) \|\| liveShown\(\)\) && formFor\(\{ pane: paneRoom\(\)\.width, coarse: coarse\(\), phone: phone\(\), gutter: paneRoom\(\)\.gutter \}\) === "tile";/);
+    assert.match(thread, /railShown\(\{[^}]*tile: tileShown\(\) \}\)/);
+    // P2-2: written first; let go of only when it moved.
+    const land = thread.slice(thread.indexOf("const landOn = async"), thread.indexOf("const goTo = async"));
+    assert.ok(land.indexOf("scroller.scrollTop = before + off;") < land.indexOf("follow.stuck = false;"), "the scroll is written before the end is let go of");
+    // R1: let go of only when it moved up; a move down (a streaming thread's held pane brought to its end) stays held.
+    assert.match(land, /if \(Math\.abs\(scroller\.scrollTop - before\) < 1\) break;[\s\S]*?if \(!letGo && scroller\.scrollTop < before - 1\) \{\s*letGo = true;\s*follow\.stuck = false;/);
+    // R2-1: any landing that moved the pane, up or down, is held still while the turns around it measure, unless it
+    // rests held at the live end (as `toReading`).
+    assert.match(land, /if \(Math\.abs\(scroller\.scrollTop - before\) < 1\) break;\s*moved = true;/);
+    assert.match(land, /while \(moved && !follow\.stuck && live\(\) && scroller && !own\(\)/);
+    assert.doesNotMatch(land, /while \(letGo/);
+    // P2-3 + M4 + M3
+    const hop = thread.slice(thread.indexOf("const onHopKey = "), thread.indexOf('document.addEventListener("keydown", onHopKey)'));
+    // A file Expanded or in Compare: one of the side region's covers (Follow-up 3, `sideCovers`).
+    assert.match(hop, /if \(untrack\(sideCovering\)\) return;/);
+    assert.equal(P.sideCovers({ host: 1440, phone: false, lineage: "closed", fileOpen: true, fileExpanded: true, panelOpen: false }), true);
+    assert.match(hop, /if \(at\?\.closest\("\.dlp, \.dlv, \.lnp"\)\) return;/);
+    assert.ok(hop.indexOf("e.preventDefault();") < hop.indexOf("hopTarget("), "the keys are the hop's at either end too");
+    assert.match(hop, /const active = pendingMark \?\? r\?\.active \?\? null;/);
+    assert.match(thread, /pendingMark = mark;[\s\S]*finally \{\s*if \(gen === jumpGen\) pendingMark = null;/);
+    // P2-4
+    assert.match(thread, /const pressLineage = \(e: Event\) => \{\s*if \(assetsOpen\(\)\) \{\s*setAssetsOpen\(false\);\s*if \(!beside\(\) && layout\.under\(\) !== "closed"\) return;\s*\}\s*layout\.press\(e\);/);
+    // M6
+    assert.match(thread, /if \(!on\) return void setOutlineFilter\("all"\);/);
+  });
+
+  test("Wave N13 follow-up: a chosen pill keeps its fill focused; the thread's machine reaches the assets; the Outline over the pane has the keys", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    // Fix 1: the faint fill (hover, keyboard focus) comes before the chosen one, so a chosen pill focused keeps 9%.
+    const faint = rules.indexOf('.te-pill:hover,.te-pill:focus-visible{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}');
+    const chosen = rules.indexOf('.te-pill[aria-pressed="true"]{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent)}');
+    assert.ok(faint >= 0 && chosen >= 0 && faint < chosen, "hover and focus-visible before aria-pressed");
+    assert.equal(rules.match(/(?<!\.te-seg>)\.te-pill:focus-visible/g)?.length, 1, "the shared rule's focus-visible said once");
+    assert.doesNotMatch(rules, /\.te-pill[^{]*:focus(-visible)?[^{]*\{[^}]*outline/, "no ring on a pill");
+    // Fix 2 (M-b): the thread's own machine reaches buildAssets, memoized apart (Follow-up 2 Fix 3): a row's other
+    // changes never read every turn again.
+    assert.match(thread, /const ownNode = createMemo\(\(\) => threadNode\(props\.id, row\(\)\)\);/);
+    assert.match(thread, /buildAssets\(\{ deliverables: ds, turns: ts, cache: assetCache, node: ownNode\(\) \}\)/);
+    assert.ok(thread.indexOf("const ownNode = createMemo(") < thread.indexOf("const assets = createMemo<Asset[]>("), "defined before the assets memo");
+    // Fix 3 (M-d): the Outline over the pane or as a sheet has the keys; beside the rail (pop) the hop goes on.
+    const hop = thread.slice(thread.indexOf("const onHopKey = "), thread.indexOf('document.addEventListener("keydown", onHopKey)'));
+    assert.match(hop, /if \(untrack\(outlineOpen\) && untrack\(olMode\) !== "pop"\) return;/);
+    assert.ok(hop.indexOf('untrack(olMode) !== "pop"') < hop.indexOf("e.preventDefault();"), "blocked before the keys are taken");
+  });
+
+  test("Wave N13 follow-ups 2 and 3: the side region over the pane or as a sheet has the keys, the focus on the page too; an idle split pane never hops", () => {
+    const hop = thread.slice(thread.indexOf("const onHopKey = "), thread.indexOf('document.addEventListener("keydown", onHopKey)'));
+    // Follow-up 3 N1: one guard for every occupant of the one side region, from the pure `sideCovers`.
+    assert.match(thread, /import \{ sideCovers \} from "\.\/sidePanel";/);
+    assert.match(
+      thread,
+      /const sideCovering = \(\) =>\s*sideCovers\(\{\s*host: layout\.host\(\),\s*phone: phone\(\),\s*lineage: layout\.mode\(\),\s*fileOpen: !!beside\(\),\s*fileExpanded: !!beside\(\)\?\.view,\s*panelOpen: !!\(findPanel\(\) \|\| stripPanel\(\) \|\| assetsPanel\(\)\),\s*\}\);/,
+    );
+    assert.match(hop, /if \(untrack\(sideCovering\)\) return;/);
+    // The old per-occupant guards are one now; `assetsOver` stays for the drawer's own rows.
+    assert.doesNotMatch(hop, /untrack\(assetsPanel\) && untrack\(assetsOver\)/);
+    assert.doesNotMatch(hop, /untrack\(beside\)\?\.view/);
+    assert.match(thread, /const assetsOver = \(\) => assetsMode\(layout\.host\(\), phone\(\)\) !== "beside";/);
+    assert.match(thread, /if \(assetsOver\(\)\) setAssetsOpen\(false\);/);
+    // A session's screenshot enlarged covers the pane though its strip stands beside it (`aria-modal="false"`).
+    assert.match(hop, /if \(untrack\(stripPanel\) && sectionEl\?\.querySelector\("\.ssp-big"\)\) return;/);
+    // Follow-up 3 N2: of two panes side by side, only the active one hops, the focus on the page too.
+    assert.match(hop, /if \(!dir \|\| covered\(\) \|\| untrack\(paneIdle\) \|\| !scroller\?\.isConnected \|\| untrack\(landmarks\)\.length === 0\) return;/);
+    // Ahead of the focus checks, so a focus on <body> (a tap on iPad that focuses nothing) never reaches the hop.
+    const at = hop.indexOf("const at = ");
+    const keys = hop.indexOf("e.preventDefault();");
+    assert.ok(at > 0 && keys > at, "the focus is read before the keys are taken");
+    for (const guard of ["untrack(paneIdle)", "if (untrack(sideCovering)) return;", 'sectionEl?.querySelector(".ssp-big")']) {
+      const i = hop.indexOf(guard);
+      assert.ok(i >= 0, `${guard} is in the hop`);
+      assert.ok(i < at, `${guard} before the focus is read`);
+      assert.ok(i < keys, `${guard} before the keys are taken`);
+    }
+  });
+
+  test("More offers Turn outline only where the rail has no room; the walk reuses walkTo and the follow", () => {
+    assert.match(thread, /<Show when=\{!railOn\(\) && !covered\(\) && landmarks\(\)\.length >= 2\}>\s*<MenuItem class="mi" value="outline">/);
+    assert.match(thread, /if \(v === "outline"\) requestAnimationFrame\(\(\) => setOutlineOpen\(true, true\)\);/);
+    assert.match(thread, /if \(!\(await walkTo\(i, key, live\)\)\)|i < 0 \|\| !\(await walkTo\(i, key, live\)\)/);
+    assert.match(thread, /follow\.noteTop\(scroller\.scrollTop\);\s*list\.scrolled\(\);/);
+    assert.match(thread, /follow\.stuck = false;\s*follow\.upAt = performance\.now\(\);\s*if \(!away\(\)\) setAway\(true\);\s*follow\.watchEnd\(\);/);
+    assert.match(thread, /announce\(said\)/);
+    // The sent bubble's brief stays as it was (#38280's lane).
+    assert.match(thread, /<Show when=\{t\(\)\.key === briefTurn\(\) && splitBrief\(meText\(\)\)\}/);
+  });
+
+  test("Solid 2.0: string attributes, no cleanup in a ref", () => {
+    for (const src of [drawer, scrub]) {
+      assert.doesNotMatch(src, /spellcheck=\{false\}|draggable=\{false\}/);
+      assert.doesNotMatch(src, /ref=\{[^}]*onCleanup/);
+    }
+    assert.match(drawer, /spellcheck="false" autocorrect="off"/);
+  });
+
+  test("craft: no mid-dot, no raw id, tokens only, no hue, logical properties, a finger's sizes", () => {
+    for (const [name, src] of [["drawer", drawer], ["scrubber", scrub], ["css", css]]) {
+      assert.doesNotMatch(src, /·/, `${name}: a mid-dot`);
+      assert.doesNotMatch(src, /:dir\(/, `${name}: :dir()`);
+    }
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const hues = rules.replace(/rgba\(0,0,0,\.4\)/g, "").match(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|orange/gi) ?? [];
+    assert.deepEqual(hues, [], "only tokens (a scrim's fallback aside)");
+    assert.doesNotMatch(rules, /(^|[;{\s])(left|right|margin-left|margin-right|padding-left|padding-right)\s*:/m, "logical properties only");
+    assert.match(rules, /@media \(pointer:coarse\)\{[\s\S]*\.te-row\{min-height:44px\}[\s\S]*\.te-pill\{height:38px;/);
+    // Owner: "Make this much smaller". What is drawn is half what it was (36 by 92, 44 by 116); what is pressed is not: each
+    // part 24px at least each way, 44 under a finger. The model's figures and the stylesheet's are the same ones.
+    assert.deepEqual(S.RAIL_SIZE, { fine: { w: 28, h: 76, side: 0, cap: 6 }, coarse: { w: 44, h: 132, side: 6, cap: 30 } });
+    for (const [size, sel, drawn, was, least] of [[S.RAIL_SIZE.fine, "", [28, 64], 36 * 92, 24], [S.RAIL_SIZE.coarse, "[data-coarse]", [32, 72], 44 * 116, 44]]) {
+      const at = rules.indexOf(`\n.th>.te-rail${sel}{`);
+      const own = rules.slice(at, rules.indexOf("}", at));
+      const v = (name) => Number(own.match(new RegExp(`--_${name}:([\\d.]+)px(?:;|$)`))?.[1]);
+      assert.deepEqual([v("side"), v("cap")], [size.side, size.cap], sel);
+      assert.deepEqual([size.w - 2 * size.side, size.h - 2 * size.cap], drawn, sel);
+      assert.ok(drawn[0] * drawn[1] <= was * 0.55, `${sel}: ${drawn[0] * drawn[1]} of ${was}px²`);
+      const figures = size.h - 2 * v("step");
+      assert.ok(size.w >= least && v("step") >= least && figures >= least, `${sel}: ${v("step")} and ${figures}px to press`);
+      // A step's disc stands 2px in from the capsule's end, its mark on its middle, and ends where the figures' fill begins.
+      assert.ok(size.cap + 2 + v("disc") <= v("step") + v("trgb"), `${sel}: a step's fill over the figures'`);
+      assert.equal((v("step") + v("edge")) / 2, size.cap + 2 + v("disc") / 2, `${sel}: the mark on its disc's middle`);
+    }
+    assert.match(rules, /\n\.te-rail::before\{inset:var\(--_cap\) var\(--_side\);/);
+    assert.match(rules, /\n\.te-rail>button::before\{inset:var\(--_trgb\) calc\(var\(--_side\) \+ 2px\);/);
+    assert.match(rules, /\n\.te-rail>\.te-step\{flex:none;align-content:center;height:var\(--_step\)\}/);
+    // Polish #60964: the line as far under the figure as over the count; the margins cancel, so nothing else moves.
+    assert.match(rules, /\n\.te-at\{[^}]*margin-block:1px -1px;/);
+    // The Outline stands off the capsule as drawn, not a finger's wider box.
+    assert.match(scrub, /"inset-inline-end": `\$\{b\.end \+ s\.w - s\.side \+ 8\}px`/);
+    assert.match(rules, /@media \(pointer:coarse\)\{\.th \.thh \.te-ab\{min-width:44px;height:44px\}\}/);
+    assert.match(rules, /\.th>\.te-ol\[data-mode="sheet"\]\{[^}]*padding-bottom:var\(--u-safe-b,0px\)/);
+    assert.match(rules, /@media \(prefers-reduced-motion:reduce\)\{\s*\.th \.msgs \[data-te-landed\]\{animation:none;/);
+    assert.match(drawer, /aria-label=\{assetsLabel\(props\.count\)\}/);
+    // M1: the capsule's box is the whole control, at its own size: nothing of it stands over the rest of the gutter, so a
+    // scroll there reaches the messages.
+    assert.match(scrub, /width: `\$\{s\.w\}px`, height: `\$\{s\.h\}px`/);
+    // Visual Minor 1: every kind's pill in one row. itm_01MAE6DC: 352px beside the rail and over the pane (384px under a
+    // finger) holds two 3-digit counts (All 150, Prompts 120, Asks 15, Deliverables 15), and the drawer's end fade never
+    // dims the Outline's last count (its sideways scroll kept as a net).
+    assert.match(rules, /\.th>\.te-ol\{[^}]*width:352px;/);
+    assert.match(rules, /\.th>\.te-ol\[data-mode="over"\]\{[^}]*width:min\(100%,352px\);/);
+    assert.match(rules, /@media \(pointer:coarse\)\{[^@]*\.th>\.te-ol\[data-mode="pop"\]\{width:384px\}\s*\.th>\.te-ol\[data-mode="over"\]\{width:min\(100%,384px\)\}/);
+    assert.match(rules, /\n\.th>\.te-ol \.te-fl\{padding:0 8px;mask-image:none\}/, "ahead of the drawer's fade right to left too");
+    assert.match(rules, /\n\.te-fl\{[^}]*overflow-x:auto;overflow-y:hidden;[^}]*mask-image:linear-gradient/, "the drawer's strip keeps its scroll and fade");
+    assert.doesNotMatch(rules, /\.te-assets[^{]*\.te-fl\{[^}]*mask-image:none/, "never the drawer's fade");
+    // #49627: Close is round and at 3:1; the reader's row kept off the list's foot.
+    assert.match(rules, /\.th \.te-x\{[^}]*border-radius:var\(--u-r-pill,999px\);opacity:\.72;/);
+    assert.match(rules, /\.te-ol-list\{[^}]*scroll-padding-block:min\(25%,var\(--u-tap,32px\) \+ 12px\)/);
+    // R2 (owner: "way more minimal and beautiful"): lineless and quiet. No rule under a head or over a foot, no box
+    // round the field, no ring round a chosen pill, no count beside Close, no key-cap bar.
+    assert.doesNotMatch(rules, /border-(bottom|top):1px/);
+    // #49480 (owner: "terribly designed and so confusing"): figures, never marks a reader has to decode.
+    assert.doesNotMatch(rules + scrub, /te-tick|te-track/);
+    // Pill geometry, flat tone: every part of the scrubber and every row a capsule, what floats lifted by its shade
+    // alone, no ring round anything.
+    const own = rules.slice(rules.indexOf(".th>.te-rail{"), rules.indexOf("\n.te-hd{"));
+    assert.doesNotMatch(own, /inset 0 0 0 1px|border:1px/);
+    assert.doesNotMatch(own, /border-radius:[4-8]px/);
+    for (const sel of ["\\.te-rail::before,\\.te-rail>button::before", "\\.te-seg::before,\\.te-seg>\\.te-pill::before", "\\.te-row,\\.te-earlier", "\\.te-row::before,\\.te-earlier::before", "\\.te-here"]) assert.match(own, new RegExp(`(^|\\n)${sel}\\{[^}]*border-radius:var\\(--u-r-pill,999px\\)`), sel);
+    assert.doesNotMatch(own.match(/\.th>\.te-rail\{[^}]*\}/)[0], /box-shadow/, "no shadow at rest");
+    // Hover fills only where a pointer hovers: a tap leaves none behind (the row, the capsule's parts).
+    const gate = /@media \(hover:hover\) and \(pointer:fine\),\(any-hover:hover\) and \(any-pointer:fine\)\{(?:[^{}]*\{[^}]*\})*\s*\}/g;
+    assert.equal(own.match(gate)?.length, 3, "the capsule's hover, the filter's and the rows'");
+    assert.doesNotMatch(own.replace(gate, ""), /:hover/, "no hover outside the gate");
+    assert.match(rules, /\.te-in \.lnp-hd\.te-hd\{border-bottom:0;/);
+    assert.match(rules, /\.te-q\{[^}]*border:0;/);
+    assert.doesNotMatch(rules, /\.te-pill\[aria-pressed="true"\]\{[^}]*box-shadow/);
+    assert.doesNotMatch(scrub + drawer, /class="te-n[ "]|class="te-keys|<kbd/);
+    assert.match(scrub, /<Show when=\{l\(\)\.kind !== "prompt"\}>/, "a prompt row is its words alone");
+    // Less motion: nothing rolls, glides or slides in.
+    const less = rules.slice(rules.indexOf("@media (prefers-reduced-motion:reduce)"));
+    assert.match(less, /\.te-at>\*\{animation:none!important\}/);
+    assert.match(less, /\.te-here,[^{]*\{transition:none\}/);
+    for (const drawn of [".te-row::before", ".te-earlier::before", ".te-seg>.te-pill::before", ".te-rail>button::before"]) assert.ok(less.includes(drawn), `${drawn} still under reduced motion`);
+    // Jump to turn comes with the row's hover under a fine pointer, drawn all the while (never display:none).
+    assert.match(rules, /@media \(hover:hover\) and \(pointer:fine\)\{\s*\.th \.te-rj\{opacity:0;/);
+    assert.doesNotMatch(rules, /\.te-rj\{[^}]*display:none/);
+    // M7: no drawer-only copies of the side region's shared mode rules. A drawer rule by its mode (itm_01MAES0Y: Dark's
+    // lifted tone, the edge it drops) sets only `background` and `border-inline-start`, never place, size or layer.
+    assert.doesNotMatch(rules, /\.lnp\.te-assets\[data-mode=/);
+    const byMode = [...rules.matchAll(/([^{}]*\.lnp\.te-assets[^{}]*data-mode[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(byMode.length >= 2, "the drawer's tone rules by mode stand");
+    for (const [, sel, body] of byMode) {
+      const props = body.split(";").filter(Boolean).map((d) => d.split(":")[0].trim());
+      assert.deepEqual(props.filter((p) => p !== "background" && p !== "border-inline-start"), [], `${sel.trim()} sets ${props.join(", ")}`);
+    }
+    // M8: no modal claim the Outline does not keep (no trap, nothing inert), as the side region's panels: no
+    // `aria-modal` attribute, bound or literal (the `[aria-modal="true"]` in a selector is no attribute).
+    for (const src of [scrub, drawer]) assert.doesNotMatch(src, /\saria-modal=/);
+    assert.match(scrub, /\[aria-modal="true"\]/, "the selector stands, and passes");
+    assert.match(drawer, /data-scroll-x=""/);
+  });
+
+  // itm_01MACDS9 (layout-lint on main): what the capsule draws at rest is read in Dark and Light on its own fill: its
+  // figures and its marks are the second ink whole, never faded, so 4.5:1 for the words and 3:1 for the marks (WCAG 2.1
+  // SC 1.4.3, 1.4.11). A step with nowhere to go is dimmed as every control that cannot be pressed is (K21).
+  test("the capsule at rest holds 4.5:1 in Dark and Light, and the Outline's quiet words with it", () => {
+    const uni = read("design/unified.css");
+    const hex = (name) => {
+      const m = uni.match(new RegExp(`--u-${name}:\\s*(#[0-9a-f]{6})\\b`, "i"));
+      assert.ok(m, `--u-${name} is a hex in unified.css`);
+      return [1, 3, 5].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+    };
+    const paper = uni.match(/html\[data-mode="paper"\],\s*\.pd\[data-mode="paper"\]\s*\{([^}]*)\}/);
+    assert.ok(paper, "Light's roles in unified.css");
+    const role = (block, name) => block.match(new RegExp(`--u-${name}:\\s*var\\(--u-([a-z0-9-]+)\\)`))?.[1];
+    const modes = { Dark: uni.slice(0, paper.index), Light: paper[1] };
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const over = (fg, f, bg) => fg.map((v, i) => v * f + bg[i] * (1 - f));
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    // Its fill is `--control`, as Jump to latest's just under it: Dark's from the boards, Light's from app.css, which sets
+    // it a step down from the ground (`--u-control` is the ground itself there).
+    const hexIn = (text, re) => { const m = text.match(re); assert.ok(m, String(re)); return [1, 3, 5].map((i) => parseInt(m[1].slice(i, i + 2), 16)); };
+    assert.match(read("design/board9c.css"), /\.pd,\.pd\[data-mode="ink"\]\{\s*[^}]*--control:var\(--pd-ink-3\)/);
+    const fills = { Dark: hexIn(read("design/board9c.css"), /--pd-ink-3:(#[0-9a-f]{6})/i), Light: hexIn(read("design/app.css"), /\.bd \.scr\.pd\[data-mode=paper\]\{--control:(#[0-9a-f]{6})\}/i) };
+    assert.match(rules, /\n\.te-rail::before\{[^}]*background:var\(--control\)\}/);
+    assert.match(read("design/r5d-pals-desk.css"), /\.desk-band>\.desk-dn\{[^}]*background:var\(--control\)/, "Jump to latest's own");
+    assert.match(rules, /\.te-rail>button\{[^}]*color:var\(--u-text-2,/);
+    for (const [mode, block] of Object.entries(modes)) {
+      const quiet = hex(role(block, "text-2"));
+      const ink = hex(role(block, "text"));
+      const fill = fills[mode];
+      assert.ok(ratio(fill, hex(role(block, "ground"))) >= 1.2, `${mode}: the capsule off the ground ${ratio(fill, hex(role(block, "ground"))).toFixed(2)}:1`);
+      assert.ok(ratio(quiet, fill) >= 4.5, `${mode}: the capsule's second ink ${ratio(quiet, fill).toFixed(2)}:1`);
+      // Hovered (8%) and pressed, open or dragged (12%), the count's 80% of the first ink.
+      for (const f of [0.08, 0.12]) {
+        const under = over(ink, f, fill);
+        assert.ok(ratio(over(ink, 0.8, under), under) >= 4.5, `${mode}: the count on the ${f * 100}% fill`);
+      }
+      // The Outline's floating card, the reader's row (9%) under its number and its token.
+      const card = hex(role(block, "control"));
+      const row = over(ink, 0.09, card);
+      assert.ok(ratio(quiet, card) >= 4.5, `${mode}: the Outline's second ink ${ratio(quiet, card).toFixed(2)}:1`);
+      assert.ok(ratio(ink, row) >= 4.5, `${mode}: the reader's row`);
+      // The filter's track (5%), a kind not chosen (78% of the first ink) and its count (the second).
+      const track = over(ink, 0.05, card);
+      assert.ok(ratio(over(ink, 0.78, track), track) >= 4.5, `${mode}: a kind not chosen`);
+      assert.ok(ratio(quiet, track) >= 4.5, `${mode}: its count ${ratio(quiet, track).toFixed(2)}:1`);
+      // What is said of the reader's row, of the row a step goes to (12%) and of the chosen kind: 72% of the first ink.
+      // And of a row the keys are on (7%, over the reader's 9% too), and of a kind not chosen hovered or focused (5% on the track).
+      const filled = [["the reader's row", row], ["the row lit", over(ink, 0.12, card)], ["the chosen kind", over(ink, 0.09, track)], ["the reader's row hovered", over(ink, 0.05, row)], ["a focused row", over(ink, 0.07, card)], ["the reader's row focused", over(ink, 0.07, row)], ["a kind hovered or focused", over(ink, 0.05, track)]];
+      for (const [what, under] of filled) assert.ok(ratio(over(ink, 0.72, under), under) >= 4.5, `${mode}: a mark or a count on ${what} ${ratio(over(ink, 0.72, under), under).toFixed(2)}:1`);
+      assert.ok(ratio(quiet, over(ink, 0.05, card)) >= 4.5, `${mode}: a number or a mark on a hovered row`);
+    }
+    const more = "\\{color:color-mix\\(in srgb,var\\(--u-text,var\\(--text\\)\\) 72%,transparent\\)\\}";
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const said = esc('.te-row:is([data-lit],[aria-current="location"])>.te-mk,.te-row:focus-visible>:is(.te-no,.te-mk),.te-ol .te-seg>.te-pill:is(:focus-visible,[aria-pressed="true"])>.te-pill-n') + more;
+    // The reader's own number, and the lit one's, stay the first ink whole with the keys on their row: said after.
+    assert.match(rules, new RegExp(said + "\\s*" + esc('.te-earlier:focus-visible,.te-row:is([data-lit],[aria-current="location"])>.te-no{color:var(--u-text,var(--text))}')));
+    // The hovered kind's only where a pointer hovers, never what a tap leaves behind.
+    const hovers = rules.match(/@media \(hover:hover\) and \(pointer:fine\),\(any-hover:hover\) and \(any-pointer:fine\)\{\s*\.te-seg>[\s\S]*?\n\}/)?.[0] ?? "";
+    const kind = new RegExp(esc(".te-ol .te-seg>.te-pill:hover>.te-pill-n") + more);
+    assert.match(hovers, kind);
+    assert.doesNotMatch(rules.replace(hovers, ""), kind);
+    const lifted = "color:color-mix\\(in srgb,var\\(--u-text,var\\(--text\\)\\) 80%,transparent\\)\\}";
+    assert.match(rules, new RegExp(`\\.te-rail>\\.te-trg:hover>\\.te-of\\{${lifted}`));
+    assert.match(rules, new RegExp(`\\.te-trg:is\\(:focus-visible,:active,\\.on\\)>\\.te-of,\\.te-rail\\[data-scrub\\]>\\.te-trg>\\.te-of\\{${lifted}`));
+    // Nothing of the capsule's is faded but a step that goes nowhere, nor the capsule it all stands in.
+    assert.deepEqual(restingFades(rules), []);
+    assert.match(rules, /\.te-step\[aria-disabled="true"\]>\.ic\{opacity:var\(--u-dim,\.45\)\}/);
+  });
+
+  // #44531 M1: the guard above catches what a later edit could fade the capsule with at rest.
+  test("the resting guard catches the capsule's own fade, :not() states, spacing, repeats, percentages and variables", () => {
+    const fades = [
+      ".te-rail{opacity:.5}",
+      ".th>.te-rail{opacity:.6}",
+      ".th>.te-rail{display:flex;opacity:50%}",
+      ".te-rail:not([data-open]){opacity:.6}",
+      ".te-rail[data-coarse]{opacity:.9}",
+      ".te-rail>.te-trg:not(.on){opacity:.4}",
+      ".te-rail>.te-trg:not(:hover){opacity:.4}",
+      ".te-rail>.te-step:not([aria-disabled=\"true\"]){opacity:.4}",
+      ".te-rail>.te-trg{ opacity : .4 }",
+      ".te-trg{color:red;\n  opacity:.4}",
+      ".te-at{opacity:1;opacity:.4}",
+      ".te-of{opacity:40%}",
+      ".te-plus{opacity:.6}",
+      ".te-of{opacity:var(--u-dim,.45)}",
+      ".te-step>.ic{opacity:.7}",
+      ".te-x,.te-rail .te-of{opacity:.5}",
+      "@media (pointer:coarse){\n  .te-rail .te-trg{opacity:.5}\n}",
+    ];
+    for (const rule of fades) assert.equal(restingFades(rule).length, 1, rule);
+    const holds = [
+      ".te-rail{opacity:1}",
+      ".te-rail .te-trg{opacity:100%}",
+      ".te-rail:hover .te-trg{opacity:.5}",
+      ".te-trg:focus-visible{opacity:.5}",
+      ".te-trg.on>.te-of{opacity:.5}",
+      ".te-rail[data-open]{opacity:.5}",
+      ".te-rail[data-scrub]>.te-step{opacity:.5}",
+      ".te-step[aria-disabled=\"true\"]>.ic{opacity:var(--u-dim,.45)}",
+      ".te-rail+.te-x{opacity:.55}",
+      ".te-trg{transition:opacity 140ms ease}",
+      "@keyframes te-roll-on{from{opacity:0}}",
+    ];
+    for (const rule of holds) assert.deepEqual(restingFades(rule), [], rule);
+  });
+
+  test("Step 4 polish: back and on open nothing; the row a step goes to is the one lit; Show earlier heads the rows", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = code(scrub);
+    // Only the figures open the peek: the capsule round them calls a closing off, and a step ends it.
+    const rail = src.slice(src.indexOf('class="te-rail"'), src.indexOf("{step(-1)}"));
+    assert.doesNotMatch(rail, /hoverIn/);
+    assert.match(rail, /onPointerEnter=\{\(e\) => void \(e\.pointerType !== "touch" && props\.open\(\) && clearPeek\(\)\)\}/);
+    assert.match(src.slice(src.indexOf('"te-trg on"'), src.indexOf("{step(1)}")), /onPointerEnter=\{hoverIn\}/);
+    const step = src.slice(src.indexOf("const step = "), src.indexOf("return (\n    <>"));
+    assert.doesNotMatch(step, /hoverIn/);
+    assert.match(step, /props\.onStep\(dir\);\s*if \(!props\.open\(\) \|\| props\.pinned\(\) \|\| props\.filter\(\) !== "all"\) return;\s*clearPeek\(\);\s*props\.setOpen\(false\);/);
+    assert.match(step, /<Ic i="i-down" class="ic" \/>/, "a mark as large as Jump to latest's");
+    // The lit row and the reader's own are never the same weight.
+    assert.match(rules, /\.te-ol:not\(\[data-scrub\]\) \.te-row\[data-lit\]::before\{background-color:color-mix\(in srgb,var\(--u-text,var\(--text\)\) 12%,transparent\)\}/);
+    assert.match(rules, /\.te-ol:not\(\[data-scrub\]\) \.te-list:has\(\.te-row\[data-lit\]\) \.te-here\{background:color-mix\(in srgb,var\(--u-text,var\(--text\)\) 4%,transparent\)\}/);
+    // Show earlier: the thread's own, first in the list, never one of its rows (their keys and their checks).
+    const list = src.slice(src.indexOf("te-ol-list"), src.indexOf("<For each={shown()}"));
+    assert.match(list, /<Show when=\{props\.more\(\)\}>\s*<li class="te-li">\s*<button\s*type="button"\s*class="te-earlier"/);
+    assert.match(list, /props\.busy\(\) \? "Loading earlier…" : "Show earlier"/);
+    assert.match(thread, /more=\{\(\) => !!window\(\)\?\.more\}\s*busy=\{busy\}\s*onEarlier=\{showEarlier\}/);
+    assert.match(rules, /\.te-ol \.te-ol-list\{[^}]*overflow-anchor:none/, "kept in place by its own sum, never twice");
+    // What is pressed is a part's own box, what is drawn a pill or a disc inside it: no fill squeezed by its padding.
+    assert.doesNotMatch(rules.slice(rules.indexOf(".th>.te-rail{"), rules.indexOf(".th>.te-ol{")), /background-clip|border-radius:(?!var\(--u-r-pill)/);
+    // Minor 1: beside the capsule a Close a screen reader finds, which Tab never stops on unseen.
+    assert.match(src, /fallback=\{\s*<button type="button" class="sr" tabindex="-1" onClick=\{close\}>\s*Close turn outline\s*<\/button>\s*\}/);
+  });
+
+  test("the Outline holds fifteen whole rows; an end of its list with more past it fades deeper", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = code(scrub);
+    // The head, the filter's track, then the list's 8px at each end and its rows.
+    const px = (re) => Number(rules.match(re)?.[1]);
+    const head = px(/\n\.te-ol \.te-hd\{min-height:(\d+)px/);
+    const filter = px(/\n\.te-ol \.te-seg>\.te-pill\{[^}]*;height:(\d+)px/);
+    const row = px(/\n\.te-row,\.te-earlier\{[^}]*min-height:(\d+)px/);
+    assert.match(rules, /\.te-ol \.te-ol-list\{[^}]*gap:0;min-height:0;padding-block:8px;/);
+    assert.deepEqual(S.OUTLINE_PARTS.fine, { head, filter, pad: 16, row });
+    assert.equal(S.OUTLINE_MOST, head + filter + 16 + 15 * row);
+    assert.match(src, /"max-height": `\$\{outlineMost\(b\.height, props\.coarse\(\), pills\(\)\.length > 2\)\}px`/);
+    // Under a finger its rows and its filter are 44px, its list's room 4 over and 8 under.
+    const under = rules.slice(rules.indexOf("@media (pointer:coarse){\n"));
+    const touch = (re) => Number(under.match(re)?.[1]);
+    assert.match(under, /\.te-ol \.te-ol-list\{--_ri:4px;padding-block:4px 8px\}/);
+    assert.deepEqual(S.OUTLINE_PARTS.coarse, { head, filter: touch(/\.te-ol \.te-seg>\.te-pill\{height:(\d+)px/), pad: 12, row: touch(/\.te-row\{min-height:(\d+)px\}/) });
+    // A whole number of rows in any pane, by a mouse and a finger, with the filter and without; never past the pane.
+    for (const coarse of [false, true]) for (const kinds of [false, true]) {
+      const p = S.OUTLINE_PARTS[coarse ? "coarse" : "fine"];
+      const rest = p.head + (kinds ? p.filter : 0) + p.pad;
+      for (let h = rest + p.row; h <= 900; h++) {
+        const most = S.outlineMost(h, coarse, kinds);
+        assert.equal((most - rest) % p.row, 0, `${h}px`);
+        assert.ok(most <= Math.min(h, S.OUTLINE_MOST) && most > Math.min(h, S.OUTLINE_MOST) - p.row, `${most} of ${h}px`);
+      }
+    }
+    assert.equal(S.outlineMost(900, false, true), 568);
+    assert.equal(S.outlineMost(900, true, true), 540, "ten rows under a finger");
+    assert.equal(S.outlineMost(60, true, true), 144, "one row at the least");
+    assert.match(rules, /\.te-ol \.te-ol-list\{[^}]*--_up:8px;--_dn:8px;[^}]*mask-image:linear-gradient\(to bottom,transparent,black var\(--_up\),black calc\(100% - var\(--_dn\)\),transparent\)\}/);
+    assert.match(rules, /\.te-ol \.te-ol-list\[data-above\]\{--_up:16px\}\s*\.te-ol \.te-ol-list\[data-below\]\{--_dn:16px\}/);
+    // Read on a scroll, and wherever the rows or the list's place change without one.
+    assert.match(src, /onScroll=\{edges\}/);
+    for (const fn of ["const keepFirst = ", "const reveal = "]) assert.match(src.slice(src.indexOf(fn), src.indexOf("\n  };", src.indexOf(fn))), /edges\(\);$/, fn);
+    assert.match(src, /queueMicrotask\(edges\)/);
+    // A row kept in sight stands clear of the fade.
+    assert.ok(row + 8 > 16);
+  });
+
+  test("round 2: one grid, three sizes, two inks; the fraction in the capsule, no word stood on end", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = code(scrub);
+    const rail = src.slice(src.indexOf('class="te-rail"'), src.indexOf("{step(1)}"));
+    assert.doesNotMatch(rail, /<br|>\s*of\s*</, "no \"of\" between the figures");
+    assert.match(rail, /class="te-at"[\s\S]*class="te-bar"[\s\S]*class="te-of"/);
+    // What is read starts 20px in: the head, the filter's track (8), its padding (2) and a kind's (10), a row's 8 and 12.
+    assert.match(rules, /\n\.te-ol \.te-hd\{min-height:44px;padding-block:4px 0;padding-inline:20px\}/);
+    assert.match(rules, /\n\.te-seg\{[^}]*justify-content:space-between;[^}]*padding-inline:2px\}/);
+    assert.match(rules, /\n\.te-ol \.te-seg>\.te-pill\{[^}]*padding:6px 10px;/);
+    assert.match(rules, /\n\.te-ol \.te-ol-list\{[^}]*padding-inline:8px var\(--_end\);/);
+    const row = rules.match(/\n\.te-row,\.te-earlier\{([^}]*)\}/)[1];
+    assert.match(row, /grid-template-columns:max\(16px,calc\(var\(--_dg,2\)\*1ch\)\) minmax\(0,1fr\) auto;column-gap:10px;/, "Show earlier on the rows' own columns");
+    assert.match(row, /padding-inline:12px;/);
+    // A prompt has no mark: its words run on over that column to the grid's end.
+    assert.match(rules, /\n\.te-ol \.te-row\[data-kind="prompt"\]>\.te-rn\{grid-column:2\/-1\}/);
+    assert.match(rules, /\n\.te-ol \.te-kh\{padding-block-start:2px;/, "the keys on the title's baseline");
+    // Three sizes: a row's 13px, its number's too; the filter's words 12, the shared pill's; a caption's 11, the one size
+    // the Outline's own rules set. Two inks.
+    assert.match(row, /font:var\(--u-t-ui,500 13px\/20px var\(--u-sans\)\)/);
+    assert.match(rules, /\n\.te-pill\{[^}]*font:var\(--u-t-small,500 12px\/16px var\(--u-sans\)\)/);
+    assert.doesNotMatch(rules, /\.te-no\{[^}]*font/);
+    const list = rules.slice(rules.indexOf("\n.te-ol .te-hd{"), rules.indexOf('.te-assets[data-mode="sheet"] .te-in::before'));
+    assert.deepEqual([...new Set([...list.matchAll(/font(?:-size)?:(?:\d+ )?(\d+)px/g)].map((m) => m[1]))], ["11"]);
+    // The list's end inset gives back what its scroll bar takes.
+    assert.match(rules, /--_end:max\(0px,8px - var\(--_sb,0px\)\);/);
+    // Read as it scrolls, written only when it changes: a scroll restyles nothing.
+    assert.match(src, /const bar = `\$\{b\.offsetWidth - b\.clientWidth\}px`;\s*if \(b\.style\.getPropertyValue\("--_sb"\) !== bar\) b\.style\.setProperty\("--_sb", bar\);/);
+    assert.equal(src.split('setProperty("--_sb"').length, 2);
+    // Under a finger 44px to press, 36 of a row and 32 of the filter drawn.
+    const finger = rules.slice(rules.indexOf("@media (pointer:coarse){\n"));
+    assert.match(finger, /\.te-ol \.te-ol-list\{--_ri:4px;/);
+    assert.match(finger, /\.te-seg\{--_tr:6px\}\s*\.te-ol \.te-seg>\.te-pill\{height:44px;/);
+    assert.doesNotMatch(rules, /\.phn \.te-row/, "a phone's rows are a finger's");
+    // A phone's frame in a narrow window has a mouse and Close's 44px alike: its glyph is on the grid there too.
+    assert.match(rules, /\n\.phn \.te-ol\[data-mode="sheet"\] \.te-hd\{padding-inline-end:5px\}/);
+    // Forced colours: the fraction keeps its line, in the ink of the button's own words.
+    assert.match(rules, /@media \(forced-colors:active\)\{\.te-bar\{background:ButtonText\}\}/);
+  });
+
+  test("P2-1: the capsule gone mid-drag ends the drag, the hover and a peek; at the thread's end the last landmark is the reader's", () => {
+    const src = code(scrub);
+    const off = src.slice(src.indexOf("(drawn) => {"), src.indexOf("const [here, setHere]"));
+    assert.match(off, /if \(drawn\) return;\s*drag = null;\s*dropped = false;\s*setScrubbed\(null\);\s*setToward\(0\);\s*clearPeek\(\);\s*if \(props\.open\(\) && !props\.pinned\(\)\) props\.setOpen\(false\);/);
+    const active = thread.slice(thread.indexOf("const readActive = "), thread.indexOf("const scheduleActive = "));
+    assert.match(active, /const atEnd = !untrack\(detached\) && scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop < 8;/);
+    assert.ok(active.indexOf("markHold = null;") < active.indexOf("const atEnd = "), "a landmark jumped to is held to first");
+  });
+
+  test("#49480: the capsule's presses are the keys' own hop; where it goes is said at once, and held to until it lands", () => {
+    assert.match(thread, /onStep=\{stepMark\}/);
+    assert.match(thread, /e\.preventDefault\(\);\s*stepMark\(dir\);/);
+    assert.match(thread, /more=\{\(\) => !!window\(\)\?\.more\}/);
+    assert.match(thread, /if \(pendingMark !== null\) return at\(pendingMark, true\);/);
+    assert.match(thread, /pendingMark = mark;\s*if \(mark\) \{\s*setActiveMark\(mark\);/);
+    // A drag never moves the thread before it is let go, and the click it ends in opens nothing.
+    const slide = scrub.slice(scrub.indexOf("const slide = "), scrub.indexOf("const letGo = "));
+    assert.doesNotMatch(slide, /onJump/);
+    assert.match(scrub, /if \(!d\.moved\) return;\s*dropped = true;/);
+    assert.match(scrub, /if \(!spent\) toggle\(\);/);
+    // The phone's sheet is pulled down to close, as every sheet of the kit's.
+    assert.match(scrub, /<Show when=\{props\.mode\(\) === "sheet"\}>\s*<SheetGrab onDismiss=\{close\}/);
+  });
+
+  // itm_01MAES0Y (Opus 5.6 polish #49627, shared by the Outline and the drawer): small text at 4.5:1 (WCAG 1.4.3) at
+  // rest, Dark on the ground and on a panel, Light on its ground (Light lays the Outline and the drawer on the ground in
+  // every mode); Dark's `over` and `sheet` one tone off the dimmed page; every control round; the kit's sheet corners.
+  test("shared polish: 4.5:1 small text, Dark's lifted over and sheet, round controls, the kit's sheet corners", () => {
+    const uni = read("design/unified.css");
+    const hex = (name) => {
+      const m = uni.match(new RegExp(`--u-${name}:\\s*(#[0-9a-f]{6})\\b`, "i"));
+      assert.ok(m, `--u-${name} is a hex in unified.css`);
+      return [1, 3, 5].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+    };
+    const paper = uni.match(/html\[data-mode="paper"\],\s*\.pd\[data-mode="paper"\]\s*\{([^}]*)\}/);
+    const role = (block, name) => block.match(new RegExp(`--u-${name}:\\s*var\\(--u-([a-z0-9-]+)\\)`))?.[1];
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const over = (fg, f, bg) => fg.map((v, i) => v * f + bg[i] * (1 - f));
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const opacityOf = (sel) => {
+      const m = rules.match(new RegExp(`(?:^|[}\\s])${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{([^}]*)\\}`, "m"));
+      assert.ok(m, `${sel} has a rule`);
+      const o = m[1].match(/(?:^|;)opacity:([\d.]+)/);
+      return o ? Number(o[1]) : 1;
+    };
+    // Each small text at rest: --u-text-2 faded by its own opacity and its parent's.
+    const small = {
+      "the head's count (.te-ab-n)": opacityOf(".th .thh .te-ab .te-ab-n"),
+      "a filter pill's count (.te-pill-n)": opacityOf(".te-pill-n"),
+      "the hop's keys (.te-kh)": opacityOf(".te-kh"),
+      "an Outline row's state (.te-ol .te-tk)": opacityOf(".te-ol .te-tk"),
+      "a drawer row's meta (.te-rm .te-tk)": opacityOf(".te-rm") * opacityOf(".te-tk"),
+    };
+    const where = { Dark: [uni.slice(0, paper.index), ["ground", "panel"]], Light: [paper[1], ["ground"]] };
+    for (const [mode, [block, grounds]] of Object.entries(where)) {
+      const ink = hex(role(block, "text-2"));
+      for (const g of grounds) {
+        const bg = hex(role(block, g));
+        for (const [what, f] of Object.entries(small)) {
+          const got = ratio(over(ink, f, bg), bg);
+          assert.ok(got >= 4.5, `${mode} ${g}: ${what} at ${f} is ${got.toFixed(2)}:1 (needs 4.5:1)`);
+        }
+      }
+    }
+    // Dark lifts the Outline and the drawer over the pane and from the foot to --u-panel; Light keeps the ground.
+    assert.match(rules, /\.th>\.te-ol:is\(\[data-mode="over"\],\[data-mode="sheet"\]\),\.th>\.lnp\.te-assets:is\(\[data-mode="over"\],\[data-mode="sheet"\]\)\{background:var\(--u-panel,var\(--panel\)\);border-inline-start:0\}/);
+    // Opus 5.6 polish (#52092): the drawer's field round, Jump to turn at .72 ink under the row's hover and under a finger.
+    assert.match(rules, /\.te-q\{[^}]*border-radius:var\(--u-r-pill,999px\);/);
+    assert.doesNotMatch(rules, /\.te-q\{[^}]*border-radius:8px/);
+    assert.match(rules, /\.th \.te-r:hover \.te-rj,\.th \.te-r:focus-within \.te-rj\{opacity:\.72\}/);
+    assert.match(rules, /@media \(pointer:coarse\)\{[^@]*\.th \.te-rj\{opacity:\.72\}/);
+    assert.doesNotMatch(rules, /\.te-rj\{opacity:\.(45|65)\}/);
+    assert.match(rules, /html\[data-mode="paper"\] \.th>\.te-ol:is\(\[data-mode="over"\],\[data-mode="sheet"\]\),html\[data-mode="paper"\] \.th>\.lnp\.te-assets:is\(\[data-mode="over"\],\[data-mode="sheet"\]\)\{background:var\(--u-ground,var\(--ground\)\)\}/);
+    const dark = uni.slice(0, paper.index);
+    assert.ok(ratio(hex(role(dark, "panel")), hex(role(dark, "ground"))) > 1.1, "Dark's panel stands a tone off its ground");
+    // Pill geometry: the head's control and Jump to turn are round, never 8px.
+    assert.match(rules, /\.th \.thh \.te-ab\{[^}]*border-radius:var\(--u-r-pill,999px\)\}/);
+    assert.match(rules, /\.th \.te-rj\{[^}]*border-radius:var\(--u-r-pill,999px\);/);
+    assert.doesNotMatch(rules, /\.(te-ab|te-rj)\{[^}]*border-radius:8px/);
+    // A sheet from the foot takes the kit's corners: the Outline's here, every side-region panel's in search.css.
+    assert.match(rules, /\.th>\.te-ol\[data-mode="sheet"\]\{[^}]*border-radius:var\(--_sheet-r,20px\) var\(--_sheet-r,20px\) 0 0;/);
+    assert.match(read("thread/search/search.css"), /\.th>\.lnp\[data-mode="sheet"\]\{[^}]*border-radius:var\(--_sheet-r,20px\) var\(--_sheet-r,20px\) 0 0;/);
+    assert.doesNotMatch(rules + read("thread/search/search.css"), /\[data-mode="sheet"\]\{[^}]*border-radius:var\(--u-r-window/);
+  });
+});

@@ -1,0 +1,89 @@
+The fonts Pages (PaginatedDocView.tsx, foffice.worker.ts) lays .docx files out with. Each is OFL-1.1; its licence is
+beside it. Built into content-hashed assets/ by `?url` imports in foffice.worker.ts; SHA256SUMS lists these files.
+
+Carlito-Regular.woff2         from Carlito-Regular.ttf          sha256 f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595
+                              https://github.com/google/fonts/tree/main/ofl/carlito                            (OFL-Carlito.txt)
+Caladea-Regular.woff2         from Caladea-Regular.ttf          sha256 f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd
+Caladea-Bold.woff2            from Caladea-Bold.ttf             sha256 ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742
+                              https://github.com/google/fonts/tree/main/ofl/caladea                            (OFL-Caladea.txt)
+LiberationMono-Regular.woff2  from LiberationMono-Regular.ttf   sha256 f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1
+                              https://github.com/liberationfonts/liberation-fonts release 2.1.5                (OFL-Liberation.txt)
+ArimoCF-Regular.ttf           as published                      sha256 09c491cd3ed9b637a4509045a899c4f39cf3c195e00c84a16016d27d1c89c4e6
+                              https://github.com/compatifont/compatifont fonts/arimo-cf/files                 (OFL-ArimoCF.txt)
+TinosCF-Regular.ttf           as published                      sha256 414bf33f4d7ba97910b238640e6e1b9269f46a3041d2cb79b94d8489e6729fbf
+                              https://github.com/compatifont/compatifont fonts/tinos-cf/files                 (OFL-TinosCF.txt)
+IntosCF-Regular.ttf           as published                      sha256 dbf46881a176be9b05b747da4e8567feab1d9f4ce5f9fad305ea2a09fa3417aa
+IntosCF-Bold.ttf              as published                      sha256 8f98ca7086c6535d7ceb79ae9aea3047dcb445be34a02742889271b3ca5751d1
+                              https://github.com/compatifont/compatifont fonts/intos-cf/files                 (OFL-IntosCF.txt)
+IntosDisplayCF-Regular.ttf    as published                      sha256 e61ea3feb16b943008ab5487e3d060493b608556729d27b5730c200616108b81
+                              https://github.com/compatifont/compatifont fonts/intos-display-cf/files         (OFL-IntosDisplayCF.txt)
+                              (both at commit 2694e8d106c7baee975e99317ab77151ca0cd057, Intos CF 2.01.1 and Intos
+                              Display CF 2.01.1, the builds F-Office 0.9.1 names)
+CelebornCF-Regular.ttf        as published                      sha256 31ea577e816abe33ac68a931c974bba166d1d9e6fe8ae4daf5429bd921b1fd16
+CelebornCF-Bold.ttf           as published                      sha256 f92c62235d82751bb60c60fc36c3c31e1c9af1a3eee588283859be68bee6bb8c
+                              https://github.com/compatifont/compatifont fonts/celeborn-cf/files              (OFL-CelebornCF.txt)
+                              (at commit 2694e8d106c7baee975e99317ab77151ca0cd057, Celeborn CF 6.27.1, the build
+                              F-Office 0.9.1 names; OFL-CelebornCF.txt is that folder's OFL.txt)
+
+The .woff2 files are lossless repackagings of the TTFs above (no font data changed, names and outlines untouched):
+WOFF2 1.0, every table of the TTF kept byte for byte with the null transform (glyf and loca transform version 3, all
+other tables version 0), in the TTF's table-directory order, as one Brotli stream (quality 11, font mode, window 24).
+Decompressing that stream gives back each table exactly. F-Office (@f-office/core 0.9.1) draws them pixel for pixel as
+the TTFs.
+
+Arimo CF and Tinos CF stay TTF on purpose: F-Office 0.9.1 knows these exact files by their sha256 (above) as the twins
+"which have the layout" of Arial and Times New Roman and sets Word's advances with them. A WOFF2 decodes to a file with
+another table order, is not recognised, and an Arabic line drifts by about 0.2 pt.
+
+Intos CF and Intos Display CF stay TTF for the same reason. F-Office 0.9.1's registry (in f_office_wasm_bg.wasm) lists
+Intos CF 2.01.1 as compatible with Aptos 2.01 and Intos Display CF 2.01.1 with Aptos Display, each face by the sha256
+above; laid out by @f-office/core 0.9.1 itself, Aptos is "drawn with Intos CF 2.01.1, which matches its metrics" from
+the TTF, but only "drawn with Intos CF" (a plain face, not Aptos's advances) from a lossless WOFF2 of it (181 KB). Bold
+Aptos runs get the Bold face (no synthetic bold); bold Aptos Display is drawn synthetic. Each is fetched only when a
+document's text is set in Aptos or Aptos Display. The registry also lists Intos CF Italic and Bold Italic and Intos
+Display CF Bold and Italic (each by its sha256); they are left out of the pack for size, so italic
+Aptos and bold or italic Aptos Display are slanted or emboldened from the faces above (a run's advances may drift from
+Word's), as with Calibri's italics and Cambria's.
+
+Celeborn CF stays TTF for the same reason. F-Office 0.9.1's registry lists Celeborn CF 6.27.1 as compatible with Calibri
+6.27 (hmtx.advanceWidth equal; Regular, Bold, Italic and Bold Italic, each face by its sha256); laid out by
+@f-office/core 0.9.1, Calibri is "drawn with Celeborn CF 6.27.1, which matches its metrics", where Carlito draws it as a
+plain face at other advances. Bold Calibri runs get the Bold face (no synthetic bold); the Italic and Bold Italic faces
+(1.2 MB each) are not in the pack, and italics are slanted from the upright faces, as with every family here. At 2.8 MB a
+face (about 0.9 MB gzipped, as the hub serves font/ttf), Celeborn CF is fetched only for text set in Calibri, which
+F-Office says as "text in font Calibri is not drawn". A document that only names Calibri (Word's default font behind the
+paragraph marks of a document written in Aptos or Arial) is told apart by "font Calibri is not found" and gets Carlito
+alone, whose line heights are Calibri's. Nothing is fetched before a document opens, and each document is laid out by an
+empty renderer of its own, given from the bytes the worker has fetched (each file once) only what its layout misses: a
+face kept from an earlier document (Carlito, Tinos CF, Caladea) would draw the next one's Calibri text as a fallback,
+and F-Office would ask for nothing, so Celeborn CF would never be fetched.
+
+Celeborn CF maps no character it has no drawing for: unlike Arimo CF and Tinos CF (below), it has no empty placeholder
+glyph besides its spaces. Its Arabic (from Mirza) is drawn; characters of Calibri it lacks, such as U+066A, are not
+mapped, and F-Office says those itself ("font Celeborn CF is missing 1 glyph in Arabic"), which Pages shows as a font
+gap. The on-disk test locks that empty set for both files.
+
+Not in the pack, because F-Office 0.9.1 has no twin for them (checked in its registry and by laying documents out):
+- Calibri Light: its registry pairs Celeborn CF 6.27.1 with Calibri 6.27 only. With Celeborn CF added, Calibri is
+  "drawn with Celeborn CF 6.27.1, which matches its metrics" but Calibri Light text is still not drawn by it; it walks
+  its tried list (Cambria, Times New Roman) to Caladea, as before.
+- Consolas: the registry names Consolas only in its list of Word's font names, with no compatible font; with every
+  file of this pack added (Liberation Mono too), Consolas is "drawn with Caladea 1.001 as a fallback".
+
+Rechecked with F-Office 0.12.0 (2026-12-19): the same for Calibri Light (Caladea, with Celeborn CF added) and Consolas
+(Caladea); Compatifont publishes no monospace twin.
+
+Known gap (upstream, both CF fonts): Arimo CF and Tinos CF keep Arial's and Times New Roman's cmap by mapping characters
+they have no drawing for to glyphs with no outline (0 bytes in glyf, an advance kept), so F-Office finds a face, lays
+them out and draws an empty space; it reports nothing (0.9.1 and 0.12.0). E.g. U+066A ARABIC PERCENT SIGN (Arimo CF
+glyph 4419, Tinos CF glyph 4349): "١٨٪" draws its digits and an empty space. Upstream: compatifont/compatifont#98 (open;
+no fixed build as of v0.3.0 / main 1f0a0e5; it names U+066A only).
+- Said by Pages as a font gap (officeFonts.ts, OFFICE_BLANK_GLYPHS), in both files: U+066A, U+06D4 (Urdu full stop),
+  U+0609, U+060A, U+060D, U+061E, U+FDFA, U+FDFB, U+20BF. Nine searches per open at most, only when either face drew.
+- Not said (each would cost one search per open; left until one pass can find them all): the rest of each file's
+  empty glyphs that no GSUB lookup takes as input, 247 visible code points in Arimo CF and 199 in Tinos CF, among them
+  all of Armenian (U+0531-U+058F, U+FB13-U+FB17), U+061D, U+06E5, U+20C0-U+20C1, U+FB00, U+FB05-U+FB06, Arimo CF's
+  Latin Extended-D/F/G, and Tinos CF's Number Forms (U+2150-U+218B).
+The on-disk test (office-foffice.test.mjs) derives each file's whole set from cmap, glyf and GSUB and checks it equals
+the said and unsaid lists exactly. A fixed build changes the file's sha256, which F-Office knows the twins by: it is
+pinned only once an F-Office release recognises it, and the test then fails until every entry it fixed goes.

@@ -1,0 +1,90 @@
+{
+  "spec": 1,
+  "id": "dev.pill.clickup",
+  "name": "ClickUp",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Tasks, docs, chat and time tracking",
+  "about": "Finds and updates work in Spaces and Lists, writes docs, posts in chat and logs time.",
+  "tags": ["project-management", "spaces", "docs", "time-tracking", "team-chat", "clickup"],
+  "setup_url": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+  "setup_note": "Sign in with ClickUp and approve the Workspaces Pill may reach.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with ClickUp in the browser."
+    },
+    {
+      "text": "Choose the Workspaces Pill may reach, then approve."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "ClickUp runs this server itself. What an agent reads or changes through it is sent to ClickUp, as it would be from ClickUp's own apps."
+    },
+    {
+      "title": "Daily call limits",
+      "text": "ClickUp counts calls per person over 24 hours, shared by every AI tool you connect. Free Forever allows 100, and higher plans allow more."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only signs in with ClickUp's read permission alone. Standard can also create, change, merge and delete work, and post comments and chat messages."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.clickup.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": ["read"],
+        "standard": ["read", "write"]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "ClickUp (hosted): search and update tasks, Lists, docs, comments, chat, reminders and time entries.",
+    "recommend_when": "Use when the team plans its work in ClickUp: search the Workspace, update work in a List, read or write ClickUp docs, comment, post in ClickUp chat, or log time. Not for Jira, Linear or monday.com.",
+    "exclude_terms": ["outage", "incident", "status page"],
+    "capability_tags": ["project-management", "docs", "time-tracking", "comments", "chat"],
+    "quick_examples": [
+      "clickup_search: work and docs that mention \"Q1 launch\"",
+      "clickup_get_workspace_hierarchy: Spaces, Folders and Lists, before creating anything",
+      "clickup_get_time_entries: time logged last week, with totals"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for ClickUp.",
+      "Deleting or merging work changes it for the whole Workspace: name exactly what goes and confirm each time.",
+      "Comments and chat messages are posted as the member and notify people: show the words and confirm first.",
+      "clickup_execute_operator runs bulk changes and archiving: say how many things will change and confirm. After a timeout, check what changed before trying again.",
+      "Calls count toward a daily limit per person, 100 on the free plan: search once and narrow, never poll.",
+      "Where the member has several Workspaces, say which one before changing anything.",
+      "A Read-only grant reads only; never try to write on it."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.clickup.com"]
+  }
+}

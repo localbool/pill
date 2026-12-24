@@ -1,0 +1,352 @@
+/* Wave N9d, the app's small motion: how a press, a highlight, a menu and a switch move. The half a stylesheet cannot do
+   (a choice's fill gliding, a fold opening in step, a sheet leaving) is kit/motion.ts, which reads its curves from here.
+
+   The language, the same everywhere:
+   - A press answers at once and lets go softly: down in --u-press, back in --u-release on the spring.
+   - A highlight is there the moment the pointer or the key is, and fades behind it (never the other way round: a list
+     walked by the arrows never lags).
+   - What floats comes from what opened it (`--transform-origin`, the library's) and leaves faster than it came.
+   - `translate`, `scale`, `opacity` only (each apart from an element's own `transform`, which is never overwritten); a
+     colour may fade. No size, no margin, no place is ever animated here. Nothing runs at rest.
+
+   Everything sits under `prefers-reduced-motion: no-preference`, and under `:root:not([data-u-still])` (a test's page
+   that asked for no motion, kit/motion.ts), so with either there is no rule here at all and every change is at once.
+   Imported right before no-focus-outline.css (main.tsx). */
+
+:root {
+  /* A spring with a hundredth of overshoot (damping 0.8): weight, never a bounce. Where `linear()` is not known, the
+     toast's curve. */
+  --u-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --u-ease-tactile: cubic-bezier(0.3, 0.7, 0.4, 1); /* a finger's press going down */
+  --u-ease-settle: cubic-bezier(0.22, 1, 0.36, 1); /* to rest and never past it: a chevron, a choice's fill */
+  --u-press: 70ms; /* down */
+  --u-release: 240ms; /* and back */
+  --u-turn-t: 200ms; /* a chevron's quarter turn */
+  --u-pop-in: 160ms; /* a menu, a list, a panel that floats: to its size and place */
+  --u-pop-seen: 80ms; /* and to be read: well before it has settled */
+  --u-pop-out: 90ms; /* and its way out */
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --u-ease-spring: linear(0, 0.0756, 0.2384, 0.4225, 0.5921, 0.7316, 0.8372, 0.9118, 0.9607, 0.9903, 1.0064, 1.0135, 1.0152, 1.014, 1.0115, 1.0087, 1.0061, 1.004, 1.0024, 1.0013, 1);
+  }
+}
+
+/* The layer a picked choice's fill (or line) glides on (kit/motion.ts `glide`): there only while it moves, the size of
+   the track (a line's, 2px more: it is drawn on the track's edge), under the choices' words, cut to the fill's shape.
+   The choice's own fill steps aside for it. */
+[data-u-glide] {
+  isolation: isolate;
+}
+[data-u-glide-at] {
+  position: relative;
+}
+[data-u-glide]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--_glide);
+  pointer-events: none;
+}
+[data-u-glide="line"]::before {
+  inset: -2px;
+}
+[data-u-glide="fill"] :is([aria-checked="true"], [aria-selected="true"], input:checked + span) {
+  background-color: transparent !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+[data-u-glide="line"] [aria-selected="true"]::after {
+  opacity: 0 !important;
+}
+
+/* The picture of what just closed (kit/motion.ts `leave`): over the page, never in its way. */
+[data-u-leave] {
+  pointer-events: none !important;
+}
+[data-u-leave]::backdrop {
+  display: none;
+}
+/* A copy begins its animations again (a scrim's way in, a skeleton's): in a picture everything stands as it was. */
+[data-u-leave] * {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* ── A press ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* The kit's button and the dock's own press (their `transform`, unified.css and dock.css) let go on the spring. */
+  :root:not([data-u-still]) .bd .u-btn.u-btn {
+    transition:
+      transform var(--u-release) var(--u-ease-spring),
+      opacity 80ms linear,
+      translate 0.16s var(--u-ease),
+      background-color var(--u-fast) linear;
+  }
+  :root:not([data-u-still]) .bd .u-btn.u-btn:active:not(:disabled, [aria-disabled="true"]) {
+    transition-duration: var(--u-press), 80ms, 0.16s, 0s;
+    transition-timing-function: var(--u-ease-tactile), linear, var(--u-ease), linear;
+  }
+  :root:not([data-u-still]) .bd :is(.u-dock-b > .u-ic, .u-dock-new > i) {
+    transition-duration: var(--u-release);
+    transition-timing-function: var(--u-ease-spring);
+  }
+  :root:not([data-u-still]) .bd .u-dock-b:active > :is(.u-ic, i) {
+    transition-duration: var(--u-press);
+    transition-timing-function: var(--u-ease-tactile);
+  }
+
+  /* Where a finger is the first pointer (a mouse's press is pointer-hover.css's): the icon buttons, the older buttons
+     and the chips give a little, as a key does, and spring back. A fill is there at once and fades after. An iPad with a
+     trackpad is here too, and hovers: the lift under its pointer (pointer-hover.css) keeps its own ease, and a Copy that
+     comes as its row is reached (copy-id.css) its fade. */
+  @media (hover: none) and (pointer: coarse) {
+    :root:not([data-u-still]) .bd :is(.u-ib, .ib, .btn, .chip, .scp-b, .rail > button):not(.u-btn, .hgr, [draggable="true"]) {
+      transition:
+        scale var(--u-release) var(--u-ease-spring),
+        translate 0.16s var(--u-ease),
+        box-shadow 0.16s var(--u-ease),
+        opacity var(--u-fast) linear,
+        background-color var(--u-fast) linear,
+        color var(--u-fast) linear;
+    }
+    :root:not([data-u-still]) .bd :is(.u-ib, .ib, .btn, .chip, .scp-b, .rail > button):not(.u-btn, .hgr, [draggable="true"]):active:not(:disabled, [aria-disabled="true"]) {
+      transition-duration: var(--u-press), 0.16s, 0.16s, var(--u-fast), 0s, 0s;
+      transition-timing-function: var(--u-ease-tactile), var(--u-ease), var(--u-ease), linear, linear, linear;
+    }
+    /* Held for its menu (kit/ContextMenuHost.tsx): the slower give of a hold beside the press's own. */
+    :root:not([data-u-still]) .bd :is(.u-ib, .ib, .btn, .chip, .scp-b, .rail > button):not(.u-btn, .hgr, [draggable="true"])[data-ctx-pressing] {
+      transition:
+        scale var(--u-release) var(--u-ease-spring),
+        transform 260ms var(--u-ease);
+    }
+    :root:not([data-u-still]) .bd :is(.btn, .chip):not(.u-btn, [draggable="true"]):active:not(:disabled, [aria-disabled="true"]) {
+      scale: 0.97;
+    }
+    /* Nothing but a glyph, most of them: a deeper give, or it would not be seen past the finger. */
+    :root:not([data-u-still]) .bd :is(.u-ib, .ib, .scp-b, .rail > button):not(.u-btn, .hgr, [draggable="true"]):active:not(:disabled, [aria-disabled="true"]) {
+      scale: 0.9;
+    }
+  }
+
+  /* ── A switch ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* The knob crosses on the spring as the track fills. Held down it stretches 3px toward where it would go: a second
+     disc under it steps out, so the two read as one capsule and nothing changes size. A switch is off at its start and on
+     at its end, by the page's own direction (unified.css places its knob by `inset-inline-start`, so a `dir` and the
+     page's CSS `direction` both turn it), and the stretch goes with it: inward from either end, right to left too. The
+     one thing here moved by its place and not by the compositor: a transform has no start or end, and the knob is a small
+     dot of its own that nothing is laid out by. */
+  :root:not([data-u-still]) .u-switch,
+  :root:not([data-u-still]) .u-toggle > .u-switch::after {
+    transition: background-color var(--u-fast) linear;
+  }
+  /* Track and knob trade light for dark as it turns, in both modes: faded together they would meet at one grey half way,
+     and the knob be gone for a moment. The knob keeps its ink until the track is as far from it as from its next one, and
+     takes that at once: 12% of the track's way there turning on, 88% turning off, the best of both on every surface it
+     sits on, Dark and Light, hovered or not (n9d-subtle-motion.test.mjs works it out from unified.css's own colours). */
+  :root:not([data-u-still]) .u-switch > i {
+    transition:
+      inset-inline-start 260ms var(--u-ease-spring),
+      background-color 1ms linear 106ms;
+  }
+  :root:not([data-u-still]) .u-switch[aria-checked="true"] > i {
+    transition-delay: 0s, 14ms;
+  }
+  :root:not([data-u-still]) .u-switch > i::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 100%;
+    border-radius: inherit;
+    background: inherit;
+    transition: inset-inline-start var(--u-release) var(--u-ease-spring);
+  }
+  :root:not([data-u-still]) .u-switch:active:not(:disabled, [aria-disabled="true"]) > i::after,
+  :root:not([data-u-still]) .u-toggle:active:not([data-disabled]) > .u-switch:not(:disabled, [aria-disabled="true"]) > i::after {
+    inset-inline-start: 3px;
+    transition: inset-inline-start var(--u-press) var(--u-ease-tactile);
+  }
+  :root:not([data-u-still]) .u-switch[aria-checked="true"]:active:not(:disabled, [aria-disabled="true"]) > i::after,
+  :root:not([data-u-still]) .u-toggle:active:not([data-disabled]) > .u-switch[aria-checked="true"]:not(:disabled, [aria-disabled="true"]) > i::after {
+    inset-inline-start: -3px;
+  }
+
+  /* ── A choice ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* The words take their colour as the fill reaches them. */
+  :root:not([data-u-still]) :is(.u-seg, .aseg, .seg) > :is(button, [data-slot="segmented-control-item"]),
+  :root:not([data-u-still]) .seg input + span,
+  :root:not([data-u-still]) .bd .mbi .mbi-tab {
+    transition: color 140ms linear;
+  }
+  /* An ask's choice: its mark fills, its row's ground with it. */
+  :root:not([data-u-still]) .aop .aop-o {
+    transition: background-color var(--u-fast) linear;
+  }
+  :root:not([data-u-still]) .aop .aop-m :is(circle, rect) {
+    transition: fill var(--u-fast) linear;
+  }
+
+  /* ── A highlight: there at once, gone softly ─────────────────────────────────────────────────────────────────── */
+
+  :root:not([data-u-still]) .bd :is(.mi, .u-menu-i, .rr, .u-mp-row, .fh, .row) {
+    transition: background-color 140ms linear;
+  }
+  :root:not([data-u-still]) .bd :is(.mi, .u-menu-i, .rr, .u-mp-row, .fh, .row):is(:hover, :active, [data-highlighted], [aria-current]) {
+    transition-duration: 0s;
+  }
+
+  /* A row and its actions are one surface (settle-touch.css): lit from either end of it, the row's face is there at once. */
+  :root:not([data-u-still]) .bd li.trw:not([data-sw]):is(:hover, :focus-within) > .row,
+  :root:not([data-u-still]) .bd li.trw:not([data-sw]):is(:hover, :focus-within) > .row::before {
+    transition-duration: 0s;
+  }
+
+  /* A row a finger let go of, opening or closing on its actions: its own way there (settle-touch.css: its face makes room;
+     swipe-row.css: it moves aside), the highlight's fade beside it. */
+  :root:not([data-u-still]) .bd li:is([data-sw="open"], [data-sw="close"]) > .row {
+    transition:
+      max-width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+      translate 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 140ms linear;
+  }
+
+  /* The context menu's, on the body (context-menu.css). */
+  :root:not([data-u-still]) .cxm-i {
+    transition: background-color 140ms linear;
+  }
+  :root:not([data-u-still]) .cxm-i:is([data-hl], [aria-expanded="true"]) {
+    transition-duration: 0s;
+  }
+  /* The sidebar's rows draw theirs on a layer of their own (screens.css). */
+  :root:not([data-u-still]) .bd .row::before {
+    transition: opacity 140ms linear;
+  }
+  :root:not([data-u-still]) .bd .row:is(:hover, :active, [aria-current])::before {
+    transition-duration: 0s;
+  }
+
+  /* ── A fold's chevron ────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* One quarter turn, at one pace, whichever line it stands on; its body and what is under it move in step
+     (kit/motion.ts `playFold`). */
+  :root:not([data-u-still]) .bd :is([aria-expanded], summary) > :is(.chv, .cv, .u-ic, .wk-chv, .wn-cv, .wnx-cv, .pfn-cv, .rlyv, .mmhv, .scp-chev),
+  :root:not([data-u-still]) .bd :is(.fw, .fold, .cf, .cfx, .psx > summary)[aria-expanded] > .ic,
+  :root:not([data-u-still]) .bd :is(.cl-h .hf, .scg-t, .lnr-x, .tray-h, .th-qnext-h, .hseam-btn) .chv {
+    transition: transform var(--u-turn-t) var(--u-ease-settle);
+  }
+
+  /* ── What floats ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* Every menu, list and panel beside its button: from the button, and back toward it. The phone's sheets rise and go
+     by their own rules; the mention list and the entity card have their own (mentions.css, entity-hover.css). */
+  :root:not([data-u-still]) .bd :is(.upop:not(.pksh, .mnp, .ehc), .u-menu:not(.u-menu-sheet, [data-presentation="sheet"]), .u-mp:not(.u-mp-sheet, [data-presentation="sheet"])) {
+    --_from: -4px;
+    transform-origin: var(--transform-origin, 50% 0);
+    transition:
+      opacity var(--u-pop-seen) linear,
+      scale var(--u-pop-in) var(--u-ease),
+      translate var(--u-pop-in) var(--u-ease);
+  }
+  :root:not([data-u-still]) .bd :is(.upop, .u-menu, .u-mp)[data-side="top"] {
+    --_from: 4px;
+  }
+  :root:not([data-u-still]) .bd :is(.upop, .u-menu, .u-mp):is([data-side="left"], [data-side="right"]) {
+    --_from: 0px;
+  }
+  :root:not([data-u-still]) .bd :is(.upop:not(.pksh, .mnp, .ehc), .u-menu:not(.u-menu-sheet, [data-presentation="sheet"]), .u-mp:not(.u-mp-sheet, [data-presentation="sheet"]))[data-starting-style]:not([data-driver="scroll-snap"]) {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 var(--_from);
+  }
+  :root:not([data-u-still]) .bd :is(.upop:not(.pksh, .mnp, .ehc), .u-menu:not(.u-menu-sheet, [data-presentation="sheet"]))[data-ending-style] {
+    opacity: 0;
+    scale: 0.985;
+    transition-duration: var(--u-pop-out);
+    transition-timing-function: linear, var(--u-ease-out), var(--u-ease-out);
+  }
+  /* The model picker's rows go as it closes: its picture is what is seen leaving (kit/leaving.ts), never its empty box. */
+  :root:not([data-u-still]) .bd .u-mp:not(.u-mp-sheet, [data-presentation="sheet"])[data-ending-style] {
+    display: none;
+  }
+  /* An editor's menu bar and a right click's menu are there at once, as the system's are, and fade as they go. */
+  :root:not([data-u-still]) .bd .upop:is(.dlv-mb-pop, .dlv-docs-pop, .dlv-sp-menu, .dlv-ctx-pop)[data-starting-style] {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+
+  /* A phone's list from the foot goes back down it. The scrim under it, and under the kit's sheets, comes and clears in
+     step with what stands on it, as it does under a finger's pull, never behind it. */
+  :root:not([data-u-still]) .bd .upop.pksh::backdrop {
+    transition: opacity var(--_sheet-t, 320ms) var(--u-ease-nav, cubic-bezier(0.32, 0.72, 0, 1));
+  }
+  html[data-u-at="phone"]:not([data-u-still]) .u-scrim {
+    animation-timing-function: var(--u-ease-nav);
+  }
+  :root:not([data-u-still]) .bd .upop.pksh[data-starting-style]::backdrop,
+  :root:not([data-u-still]) .bd .upop.pksh[data-ending-style]::backdrop {
+    opacity: 0;
+  }
+  :root:not([data-u-still]) .bd .upop.pksh[data-ending-style]::backdrop {
+    transition-duration: 240ms;
+  }
+  :root:not([data-u-still]) .bd .upop.pksh[data-ending-style]:not([data-settled]) {
+    animation: u-down 240ms var(--u-ease-nav) both;
+  }
+
+  /* ── The command palette, and Search on the phone ────────────────────────────────────────────────────────────── */
+
+  :root:not([data-u-still]) .srw > .veil,
+  :root:not([data-u-still]) .srw .srp {
+    transition: opacity var(--u-pop-in) linear;
+  }
+  :root:not([data-u-still]) .srw .pal {
+    transform-origin: 50% 0;
+    transition:
+      opacity var(--u-pop-seen) linear,
+      scale 180ms var(--u-ease),
+      translate 180ms var(--u-ease);
+  }
+  :root:not([data-u-still]) .bd .srw :is(.veil, .srp, .pal):is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+  }
+  :root:not([data-u-still]) .bd .srw .pal[data-starting-style] {
+    scale: 0.98;
+    translate: 0 -8px;
+  }
+  :root:not([data-u-still]) .bd .srw .pal[data-ending-style] {
+    scale: 0.99;
+  }
+  :root:not([data-u-still]) .bd .srw :is(.veil, .srp, .pal)[data-ending-style] {
+    transition-duration: var(--u-pop-out);
+  }
+
+  /* ── The composer ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+  /* Send lights as the first word is typed, and dims as the last goes. */
+  :root:not([data-u-still]) .scr :is(.comp, .cmp) .snd {
+    transition:
+      background-color 140ms linear,
+      color 140ms linear,
+      scale var(--u-release) var(--u-ease-spring);
+  }
+  /* A file or a reference put on it, and a note's marker put on a page: each comes up in its place. */
+  :root:not([data-u-still]) .bd :is(.comp, .cmp) .acs:not(.sent) > .ach,
+  :root:not([data-u-still]) .dlv .dlv-marker.is-draft {
+    transition:
+      opacity var(--u-fast) linear,
+      scale var(--u-release) var(--u-ease-spring);
+  }
+  @starting-style {
+    :root:not([data-u-still]) .bd :is(.comp, .cmp) .acs:not(.sent) > .ach,
+    :root:not([data-u-still]) .dlv .dlv-marker.is-draft {
+      opacity: 0;
+      scale: 0.88;
+    }
+  }
+}

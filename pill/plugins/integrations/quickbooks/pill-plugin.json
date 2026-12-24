@@ -1,0 +1,623 @@
+{
+  "spec": 1,
+  "id": "dev.pill.quickbooks",
+  "name": "QuickBooks",
+  "aliases": [
+    "QuickBooks Online",
+    "QBO",
+    "Intuit",
+    "Bookkeeping",
+    "Accounting",
+    "Invoicing"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Invoices, bills, payments and reports in your books",
+  "about": "Works in the QuickBooks Online company you choose as you sign in with Intuit; at Read-only, Pill refuses every change.",
+  "tags": [
+    "accounting",
+    "bookkeeping",
+    "invoices",
+    "bills",
+    "payments",
+    "expenses",
+    "customers",
+    "vendors",
+    "ledger",
+    "reports"
+  ],
+  "setup_url": "https://quickbooks.intuit.com/",
+  "setup_note": "Sign in with Intuit and choose the company to connect. No developer account or keys are needed.",
+  "setup_steps": [
+    {
+      "text": "Press Continue and sign in to Intuit as someone who may connect apps to the company."
+    },
+    {
+      "text": "Choose the company, then press Connect. Pill keeps the sign-in encrypted and renews it; the machine only ever holds a short-lived token."
+    }
+  ],
+  "tips": [
+    {
+      "title": "One company each",
+      "text": "A profile is the one company chosen at sign-in. Add a profile for each other company."
+    },
+    {
+      "title": "Read-only is held by Pill",
+      "text": "Intuit gives an app one accounting permission, to read and write. At Read-only, Pill itself refuses every command that changes the books."
+    },
+    {
+      "title": "See a change first",
+      "text": "Creates, updates, voids and deletes can be shown before they are sent. Voids and deletes need Admin."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill",
+  "binary_name": "pill-quickbooks",
+  "install": {
+    "strategy": "system_binary",
+    "package_spec": "pill-quickbooks",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-quickbooks",
+    "blocked_subcommands": [
+      [
+        "help"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "check"
+        ],
+        [
+          "company",
+          "info"
+        ],
+        [
+          "company",
+          "preferences"
+        ],
+        [
+          "query"
+        ],
+        [
+          "accounts",
+          "list"
+        ],
+        [
+          "accounts",
+          "get"
+        ],
+        [
+          "customers",
+          "list"
+        ],
+        [
+          "customers",
+          "get"
+        ],
+        [
+          "vendors",
+          "list"
+        ],
+        [
+          "vendors",
+          "get"
+        ],
+        [
+          "invoices",
+          "list"
+        ],
+        [
+          "invoices",
+          "get"
+        ],
+        [
+          "estimates",
+          "list"
+        ],
+        [
+          "estimates",
+          "get"
+        ],
+        [
+          "bills",
+          "list"
+        ],
+        [
+          "bills",
+          "get"
+        ],
+        [
+          "payments",
+          "list"
+        ],
+        [
+          "payments",
+          "get"
+        ],
+        [
+          "salesreceipts",
+          "list"
+        ],
+        [
+          "salesreceipts",
+          "get"
+        ],
+        [
+          "purchases",
+          "list"
+        ],
+        [
+          "purchases",
+          "get"
+        ],
+        [
+          "items",
+          "list"
+        ],
+        [
+          "items",
+          "get"
+        ],
+        [
+          "reports"
+        ]
+      ],
+      "standard": [
+        [
+          "check"
+        ],
+        [
+          "company",
+          "info"
+        ],
+        [
+          "company",
+          "preferences"
+        ],
+        [
+          "query"
+        ],
+        [
+          "accounts",
+          "list"
+        ],
+        [
+          "accounts",
+          "get"
+        ],
+        [
+          "customers",
+          "list"
+        ],
+        [
+          "customers",
+          "get"
+        ],
+        [
+          "vendors",
+          "list"
+        ],
+        [
+          "vendors",
+          "get"
+        ],
+        [
+          "invoices",
+          "list"
+        ],
+        [
+          "invoices",
+          "get"
+        ],
+        [
+          "estimates",
+          "list"
+        ],
+        [
+          "estimates",
+          "get"
+        ],
+        [
+          "bills",
+          "list"
+        ],
+        [
+          "bills",
+          "get"
+        ],
+        [
+          "payments",
+          "list"
+        ],
+        [
+          "payments",
+          "get"
+        ],
+        [
+          "salesreceipts",
+          "list"
+        ],
+        [
+          "salesreceipts",
+          "get"
+        ],
+        [
+          "purchases",
+          "list"
+        ],
+        [
+          "purchases",
+          "get"
+        ],
+        [
+          "items",
+          "list"
+        ],
+        [
+          "items",
+          "get"
+        ],
+        [
+          "reports"
+        ],
+        [
+          "customers",
+          "create"
+        ],
+        [
+          "customers",
+          "update"
+        ],
+        [
+          "vendors",
+          "create"
+        ],
+        [
+          "vendors",
+          "update"
+        ],
+        [
+          "invoices",
+          "create"
+        ],
+        [
+          "invoices",
+          "update"
+        ],
+        [
+          "invoices",
+          "send"
+        ],
+        [
+          "estimates",
+          "create"
+        ],
+        [
+          "estimates",
+          "update"
+        ],
+        [
+          "bills",
+          "create"
+        ],
+        [
+          "bills",
+          "update"
+        ],
+        [
+          "payments",
+          "create"
+        ],
+        [
+          "purchases",
+          "create"
+        ],
+        [
+          "items",
+          "create"
+        ]
+      ],
+      "admin": [
+        [
+          "check"
+        ],
+        [
+          "company",
+          "info"
+        ],
+        [
+          "company",
+          "preferences"
+        ],
+        [
+          "query"
+        ],
+        [
+          "accounts",
+          "list"
+        ],
+        [
+          "accounts",
+          "get"
+        ],
+        [
+          "customers",
+          "list"
+        ],
+        [
+          "customers",
+          "get"
+        ],
+        [
+          "vendors",
+          "list"
+        ],
+        [
+          "vendors",
+          "get"
+        ],
+        [
+          "invoices",
+          "list"
+        ],
+        [
+          "invoices",
+          "get"
+        ],
+        [
+          "estimates",
+          "list"
+        ],
+        [
+          "estimates",
+          "get"
+        ],
+        [
+          "bills",
+          "list"
+        ],
+        [
+          "bills",
+          "get"
+        ],
+        [
+          "payments",
+          "list"
+        ],
+        [
+          "payments",
+          "get"
+        ],
+        [
+          "salesreceipts",
+          "list"
+        ],
+        [
+          "salesreceipts",
+          "get"
+        ],
+        [
+          "purchases",
+          "list"
+        ],
+        [
+          "purchases",
+          "get"
+        ],
+        [
+          "items",
+          "list"
+        ],
+        [
+          "items",
+          "get"
+        ],
+        [
+          "reports"
+        ],
+        [
+          "customers",
+          "create"
+        ],
+        [
+          "customers",
+          "update"
+        ],
+        [
+          "vendors",
+          "create"
+        ],
+        [
+          "vendors",
+          "update"
+        ],
+        [
+          "invoices",
+          "create"
+        ],
+        [
+          "invoices",
+          "update"
+        ],
+        [
+          "invoices",
+          "send"
+        ],
+        [
+          "estimates",
+          "create"
+        ],
+        [
+          "estimates",
+          "update"
+        ],
+        [
+          "bills",
+          "create"
+        ],
+        [
+          "bills",
+          "update"
+        ],
+        [
+          "payments",
+          "create"
+        ],
+        [
+          "purchases",
+          "create"
+        ],
+        [
+          "items",
+          "create"
+        ],
+        [
+          "invoices",
+          "void"
+        ],
+        [
+          "invoices",
+          "delete"
+        ],
+        [
+          "bills",
+          "delete"
+        ],
+        [
+          "payments",
+          "void"
+        ],
+        [
+          "payments",
+          "delete"
+        ],
+        [
+          "purchases",
+          "delete"
+        ],
+        [
+          "estimates",
+          "delete"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "oauth_pkce",
+    "fields": [
+      {
+        "name": "environment",
+        "label": "Company type",
+        "type": "select",
+        "default": "production",
+        "env": "QBO_ENV",
+        "hint": "A sandbox is a test company from an Intuit developer account.",
+        "options": [
+          {
+            "value": "production",
+            "label": "Your company",
+            "vars": {
+              "discovery": "openid_configuration"
+            }
+          },
+          {
+            "value": "sandbox",
+            "label": "Sandbox (test)",
+            "vars": {
+              "discovery": "openid_sandbox_configuration"
+            }
+          }
+        ]
+      }
+    ],
+    "oauth": {
+      "authorize_url": "https://appcenter.intuit.com/connect/oauth2",
+      "token_url": "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+      "revoke_url": "https://developer.api.intuit.com/v2/oauth2/tokens/revoke",
+      "discovery_url": "https://developer.api.intuit.com/.well-known/{environment.discovery}",
+      "broker_url": "https://oauth.pill.dev/intuit",
+      "broker_env": "{environment}",
+      "redirect_uri": "https://oauth.pill.dev/intuit/callback",
+      "use_pkce": false,
+      "scopes": [
+        "com.intuit.quickbooks.accounting"
+      ],
+      "token_env": "QBO_ACCESS_TOKEN",
+      "return_params": {
+        "realmId": {
+          "env": "QBO_REALM_ID",
+          "pattern": "[0-9]{1,32}"
+        }
+      }
+    },
+    "test_args": [
+      "check"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "QuickBooks Online: customers, vendors, invoices, bills, payments, expenses and reports in one company's books.",
+    "recommend_when": "Use when the member keeps their books in QuickBooks Online: look up or change customers, vendors, invoices, estimates, bills, payments and expenses, or read a Profit and Loss, Balance Sheet or other report. Not for Xero, QuickBooks Desktop or Stripe payments.",
+    "capability_tags": [
+      "accounting",
+      "invoices",
+      "bills",
+      "payments",
+      "customers",
+      "vendors",
+      "reports",
+      "query"
+    ],
+    "quick_examples": [
+      "pill-quickbooks reports ProfitAndLoss --start-date 2026-01-01 --end-date 2026-12-31",
+      "pill-quickbooks invoices list --where \"Balance > '0'\" --order-by \"DueDate ASC\" --limit 50",
+      "pill-quickbooks query \"SELECT * FROM Customer WHERE Active = true MAXRESULTS 20\"",
+      "pill-quickbooks invoices create --customer-id <ID> --amount 120.50 --item-id <ID> --due-date 2026-12-31 --dry-run",
+      "pill-quickbooks bills update <ID> --due-date 2026-12-31 --dry-run"
+    ],
+    "safety_notes": [
+      "These are the member's real books unless the profile is a sandbox one. Run a write with --dry-run first, show the member what it says, and send it only once they agree.",
+      "Every write's answer or error has a request_id. If a write may have been made (the line broke, a 5xx), run the same command with the options its error names (--request-id, --sync-token): QuickBooks then makes it once. invoices send has none: look before sending again.",
+      "invoices send emails the customer. Confirm the address first.",
+      "Voiding keeps the record at zero; deleting removes it for good. Prefer void. Both need Admin.",
+      "In an update, a field that holds others takes the place of all it held: Line loses the lines left out, and on a bill or vendor so does an address (BillAddr). Get the record, change that field, and send it whole.",
+      "Setting \"Active\": false on a customer or vendor hides it, as deleting does in QuickBooks.",
+      "A list gives up to 1000 records: when next_start is not null, ask again with --start.",
+      "When Intuit's support is needed, give the member the intuit_tid of the call that failed."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "quickbooks.api.intuit.com",
+      "sandbox-quickbooks.api.intuit.com",
+      "developer.api.intuit.com",
+      "oauth.platform.intuit.com",
+      "appcenter.intuit.com",
+      "oauth.pill.dev"
+    ]
+  }
+}

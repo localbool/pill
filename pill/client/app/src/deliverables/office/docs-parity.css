@@ -1,0 +1,307 @@
+/* The document editor drawn the way Google Docs and Word are (DocumentEditor.tsx, `data-docs=paper`): a head that stays
+   on top (the menu bar, the formatting toolbar, Find), a sheet of paper on the workspace with a ruler over it, and a
+   status bar under it all. A card (`data-compact`) never takes any of it. Rules here are scoped under
+   `.dlv-office-docwrap[data-docs]`, so they outrank `document.css`' own without reordering the sheets. */
+
+/* --------------------------------------------------------------------------------------------- the head */
+
+.dlv-office-docwrap[data-docs] .dlv-docs-head{position:sticky;top:0;z-index:3;flex:none;background:var(--u-panel)}
+.dlv-docs-head:empty{display:none}
+/* The toolbar sits in the head, which sticks; its own rule is the head's. */
+.dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{position:static;border-bottom:0;padding:4px 8px;min-height:calc(var(--u-tap) + 8px)}
+/* Menus: the menu bar folded into one button where the surface is narrow (beside a thread, a phone); its menus drill in
+   place one column at a time, the way back at the top. */
+.dlv-office-tools .dlv-docs-menus{display:none}
+.dlv-docs-drill{max-inline-size:calc(100vw - 16px)}
+.dlv-docs-back{color:var(--u-text-2);font:var(--u-t-name)}
+/* A head that holds nothing (a phone: its strip is at the foot) draws no band and no rule. */
+.dlv-docs-head:not(:has(>*)){display:none}
+.dlv [data-strip] .dlv-view-only+.dlv-office-viewswitch{margin-inline-start:4px}
+
+/* The menu bar: words, no chrome until a pointer rests or a menu is open; a slim 28px row over the strip. It is the
+   suite's one bar: Sheets and Slides write the same rules to the letter (office-menu-bars.test.mjs holds the three
+   together), and it tints from the panel it stands on, as the strip under it does. */
+.dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+.dlv-docs-menubar{display:flex;align-items:center;gap:0;min-width:0;padding:2px 8px 0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-user-select:none;user-select:none}
+.dlv-docs-menubar::-webkit-scrollbar{display:none}
+/* At 1024px of surface or less, and under a finger at any width (an iPad across at 1180 or 1366px too), the menu bar
+   folds into the strip's one Menus button (Iter 1.6): a single Office strip, the canvas taller by the bar's row. A fine
+   pointer over a wider surface keeps the slim bar. After the bar's own rule, which it outweighs only by coming later. */
+@container (max-width: 1024px){
+  .dlv-docs-menubar{display:none}
+  .dlv-office-tools .dlv-docs-menus{display:inline-flex}
+}
+@media (pointer:coarse){
+  .dlv-docs-menubar{display:none}
+  .dlv-office-tools .dlv-docs-menus{display:inline-flex}
+}
+/* A pointer resting on a word, or the keyboard on it, tints it; a menu open is pressed, as a tool in the strip is. */
+.dlv-docs-menu{flex:none;display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+@media (hover:hover){.dlv-docs-menu:hover:not([aria-expanded=true]){background-color:var(--dlv-over)}}
+.dlv-docs-menu:focus-visible{background-color:var(--dlv-over)}
+.dlv-docs-menu[aria-expanded=true]{background-color:var(--dlv-on)}
+
+/* The menus' items: a column for the tick, the words, then the keys or a value at the end. */
+.dlv-docs-pop{min-width:232px;padding:4px}
+.dlv-docs-pop .mi{gap:8px}
+.dlv-docs-pop .mi[data-disabled]{opacity:.45;cursor:default}
+/* A menu's groups part on a hairline, as Sheets' and Slides' do: the separators were in every menu and drew nothing. */
+.dlv-docs-pop .sep{height:1px;margin:4px 8px;background:var(--u-rule)}
+.dlv-docs-pop .mi>.ic{flex:none;color:var(--u-text-2)}
+.dlv-docs-pop :is([data-slot="menu-shortcut"],ui-menu-shortcut),.dlv-docs-hint{margin-inline-start:auto;padding-inline-start:16px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-docs-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--u-text)}
+.dlv-docs-check:not([data-checked]) .ic{visibility:hidden}
+.dlv-docs-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-start:12px;border:solid var(--u-text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+[dir=rtl] .dlv-docs-sub::after{transform:rotate(-135deg)}
+.dlv-docs-sub .dlv-docs-hint{padding-inline-start:12px}
+/* The style menu shows each style as it looks. */
+.dlv-docs-style-item.is-title{font-size:20px;line-height:1.3}
+.dlv-docs-style-item.is-subtitle{color:var(--u-text-2);font-size:15px}
+.dlv-docs-style-item.is-h1{font-size:17px;font-weight:600}
+.dlv-docs-style-item.is-h2{font-size:15px;font-weight:600}
+.dlv-docs-style-item.is-h3{font-weight:600}
+.dlv-docs-style-item:is(.is-title,.is-h1,.is-h2){height:auto;min-height:36px}
+
+.dlv-docs-num{font-variant-numeric:tabular-nums}
+
+/* The toolbar's own parts. The view switch (Edit | Pages, Docs' mode) stands at the row's end. */
+.dlv-office-docwrap[data-docs] .dlv-office-viewswitch{margin-inline-start:auto}
+.dlv-office-docwrap[data-docs] .dlv-office-pagechip{margin-inline:auto 8px}
+.dlv-office-docwrap[data-docs] .dlv-office-pagechip+.dlv-office-viewswitch{margin-inline-start:0}
+.dlv-office-tools .dlv-docs-zoom{gap:2px;min-width:64px;padding-inline:10px 6px}
+.dlv-office-tools .dlv-docs-zoom>.ic,.dlv-office-tools .dlv-office-style>.ic{color:var(--u-text-2)}
+.dlv-office-docwrap[data-docs] .dlv-office-style{min-width:132px}
+.dlv-docs-size{align-items:center}
+.dlv-office-tools .dlv-docs-sizebox{min-width:40px;padding:0 6px;justify-content:center;font-variant-numeric:tabular-nums}
+/* The sizes, up to 360 and never past the room their placement leaves (`--u-pop-room`, app.css). */
+.dlv-docs-sizes{min-width:88px;max-height:min(360px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.dlv-docs-sizes .mi{min-width:0;justify-content:center}
+.dlv-docs-sizes .mi[aria-current]{font:var(--u-t-name)}
+/* Text colour: the letter, and under it a bar of the colour in force. */
+.dlv-docs-color{position:relative;flex-direction:column;gap:0}
+.dlv-docs-color>.ic{margin-top:-3px}
+/* A well at rest: it outweighs the strip's rule that a word is clear there (deliverables.css), never its hover. */
+.dlv [data-strip] .dlv-tool.dlv-docs-sizebox:not([aria-expanded=true]){background-color:var(--dlv-well)}
+.dlv-docs-colorbar{position:absolute;left:50%;bottom:5px;width:16px;height:3px;margin-left:-8px;border-radius:1px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 18%,transparent)}
+/* A 32px cell round a 20px dot: the plate of the swatch aimed at stands 6px clear of the dot, a halo, not a rim. */
+.dlv-docs-palette{display:grid;grid-template-columns:repeat(6,32px);gap:2px;min-width:0;padding:8px}
+.dlv-docs-swatch{position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;cursor:pointer}
+.dlv-docs-swatch::before{content:"";width:20px;height:20px;border-radius:50%;background:var(--dlv-docs-sw);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 22%,transparent)}
+.dlv-docs-swatch[aria-current]::before{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px var(--u-text)}
+/* The swatch aimed at: the ink over the menu's own ground (a menu is --control; --u-step is its own colour there and
+   showed nothing), so it steps alike in Dark and in Light. */
+.dlv-docs-swatch[data-highlighted]{background:color-mix(in srgb,var(--u-text) 14%,transparent)}
+@media (hover:hover){.dlv-docs-swatch:hover{background:color-mix(in srgb,var(--u-text) 14%,transparent)}}
+
+/* --------------------------------------------------------------------------------------------- the paper */
+
+/* The page's margins, one pair of numbers the paper and the ruler's shaded ends both take (narrower surfaces below). */
+.dlv-office-docwrap[data-docs]{--dlv-docs-pad:96px;--dlv-docs-pad-b:96px;--dlv-docs-page:min(816px, calc(100% - 32px))}
+.dlv-office-docwrap[data-docs] .dlv-office-docbody{padding:0 16px}
+.dlv-office-docwrap[data-docs] .dlv-docs-sheet{flex:1 1 auto;display:flex;flex-direction:column;align-items:center;align-items:safe center;min-width:0;padding:0 0 48px}
+/* The sheet floats on the ground with room on both sides (beside the outline and the scroller's bar too). Zoomed, it
+   keeps to the room there is and its words are drawn larger, wrapping in the column it has. */
+.dlv-office-docwrap[data-docs] .dlv-office-doc{flex:none;box-sizing:border-box;width:var(--dlv-docs-page);max-width:none;min-height:1056px;margin:16px 0 0;padding:var(--dlv-docs-pad-b) var(--dlv-docs-pad);border-radius:0;box-shadow:0 1px 3px rgba(0,0,0,.16),0 0 0 1px rgba(0,0,0,.05);zoom:var(--dlv-docs-zoom,1)}
+.dlv-office-docwrap[data-docs][data-ruler=on] .dlv-office-doc{margin-top:0}
+
+/* The ruler: under the head while the page scrolls. Its track is the page's own width, margins and zoom, so its
+   inches and shaded ends sit over the page at every size; the ticks keep their eighth of an inch and are cut, never
+   stretched, where the page is narrower than a letter's. Only the track is zoomed: the sticky band stays put. */
+.dlv-docs-ruler{position:sticky;top:var(--dlv-docs-head,0px);z-index:2;display:flex;justify-content:center;justify-content:safe center;align-self:stretch;box-sizing:border-box;padding:8px 0 6px;background:var(--u-ground)}
+.dlv-docs-ruler-track{position:relative;flex:none;box-sizing:border-box;width:var(--dlv-docs-page);height:16px;overflow:hidden;border-radius:2px;background:var(--u-panel);zoom:var(--dlv-docs-zoom,1)}
+.dlv-docs-ruler-margin{position:absolute;top:0;bottom:0;width:var(--dlv-docs-pad);background:var(--u-step)}
+.dlv-docs-ruler-margin.is-start{inset-inline-start:0}
+.dlv-docs-ruler-margin.is-end{inset-inline-end:0}
+.dlv-docs-ruler-ticks{position:absolute;top:0;inset-inline-start:0;width:816px;height:16px;fill:none;stroke:color-mix(in srgb,var(--u-text) 34%,transparent);stroke-width:1}
+.dlv-docs-ruler-n{position:absolute;top:1px;transform:translateX(-50%);color:var(--u-text-2);font:9px/1 var(--u-sans);font-variant-numeric:tabular-nums}
+
+/* Show outline unchecked: gone beside the page too. Beside the page it sticks under the head. */
+.dlv-office-docwrap[data-outline=off] .dlv-office-outline{display:none}
+.dlv-office-docwrap[data-docs] .dlv-office-outline{top:calc(var(--dlv-docs-head,64px) + 8px);max-height:calc(100dvh - var(--dlv-docs-head,64px) - 96px)}
+
+/* Pages: the printed pages take the zoom too (a printed page's width, times it), and are painted again at it. */
+.dlv-office-docwrap[data-docs] .dlv-pages-page{width:min(100%, calc(var(--dlv-page-w, 816px) * var(--dlv-docs-zoom, 1)))}
+
+/* --------------------------------------------------------------------------------------------- the status bar */
+
+/* A slim 26px foot (28px under a finger, its counts' press reaching 44px past it), Iter 1.6. */
+.dlv-docs-status{position:sticky;bottom:0;z-index:3;display:flex;flex:none;align-items:center;gap:8px;min-height:26px;box-sizing:border-box;padding:0 12px;background:var(--u-panel);-webkit-user-select:none;user-select:none}
+.dlv-docs-status-counts{position:relative;display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:22px;padding:0 8px;margin-inline-start:-8px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap;overflow:hidden;cursor:pointer}
+/* The counts themselves: one line, cut with an ellipsis where the foot is narrow (the zoom readout keeps its place). */
+.dlv-docs-status-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-docs-status-text>.dlv-docs-dot{margin-inline:6px}
+.dlv-docs-status-counts[aria-expanded=true]{background:var(--dlv-on);color:var(--u-text)}
+@media (hover:hover){.dlv-docs-status-counts:hover:not([aria-expanded=true]){background:var(--dlv-over);color:var(--u-text)}}
+.dlv-docs-dot{color:var(--u-text-2);opacity:.6}
+.dlv-docs-status-zoom{margin-inline-start:auto;color:var(--u-text-2);font:var(--u-t-small)}
+
+/* Tools › Word count: rows of a label and its count, the counts aligned at the end. */
+.dlv-docs-wc{min-width:260px;padding:12px 16px}
+.dlv-docs-wc-title{margin:0 0 8px;font:var(--u-t-name);color:var(--u-text)}
+.dlv-docs-wc-rows{display:grid;grid-template-columns:1fr auto;gap:6px 24px;margin:0}
+.dlv-docs-wc-rows dt{color:var(--u-text-2);font:var(--u-t-ui)}
+.dlv-docs-wc-rows dd{margin:0;text-align:end;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+
+/* --------------------------------------------------------------------------------------------- narrower surfaces */
+
+/* Beside a thread or on a tablet: the outline is behind its button (document.css), so the page has the width; less margin
+   on a narrower sheet (the ruler's shaded ends follow). */
+@container (max-width: 899px){
+  .dlv-office-docwrap[data-docs]{--dlv-docs-pad:64px;--dlv-docs-pad-b:72px}
+}
+@container (max-width: 719px){
+  .dlv-office-docwrap[data-docs]{--dlv-docs-pad:40px;--dlv-docs-pad-b:56px}
+}
+
+/* A narrow surface: Docs' own phone layout. The toolbar is one row that scrolls sideways (every tool still a press away,
+   the four alignments too), its ends faded while there is more past them (deliverables.css `[data-strip]`); the menu bar
+   is folded into Menus (at 1,024px or less, above); the paper fills the width; no ruler. */
+@container (max-width: 599px){
+  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 4px 4px}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools::-webkit-scrollbar{display:none}
+  .dlv-office-docwrap[data-docs] .dlv-office-docbody{padding:0}
+  .dlv-office-docwrap[data-docs] .dlv-docs-sheet{padding:0 0 16px}
+  .dlv-office-docwrap[data-docs] .dlv-office-doc{width:auto;align-self:stretch;min-height:0;margin:8px;padding:24px 20px;font-size:16px;box-shadow:0 1px 2px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.05)}
+  .dlv-docs-ruler{display:none}
+  .dlv-docs-status{padding:0 8px}
+}
+
+@media (pointer:coarse){
+  .dlv-docs-pop .mi{min-height:44px}
+  .dlv-office-tools .dlv-docs-sizebox{min-width:44px}
+  .dlv-docs-palette{grid-template-columns:repeat(6,44px);gap:0}
+  .dlv-docs-swatch{width:44px;height:44px}
+  /* A finger's 44px cell, a 28px dot: Slides' own (slides-parity.css). */
+  .dlv-docs-swatch::before{width:28px;height:28px}
+  .dlv-docs-swatch.is-none::after{width:28px;margin:-1px 0 0 -14px}
+  .dlv-docs-status{min-height:28px}
+  .dlv-docs-status-counts{min-height:24px;overflow:visible}
+  /* The counts' face stays 24px in the 28px foot; a finger's press on it is 44px tall, reaching over the page above. */
+  .dlv-docs-status-counts::after{content:"";position:absolute;inset:-12px 0 -8px}
+}
+
+/* --------------------------------------------------------------------------------------------- Docs 1E (Iter 2C) */
+
+/* The font: its name, drawn in it in the menu; a word in the muted ink while the words are set in several (or none is
+   named). */
+.dlv-office-tools .dlv-docs-font{justify-content:space-between;gap:4px;min-width:112px;max-width:148px;padding-inline:10px 6px}
+.dlv-docs-font-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-docs-font[data-unset] .dlv-docs-font-word{color:var(--u-text-2)}
+.dlv-office-tools .dlv-docs-font>.ic{flex:none;color:var(--u-text-2)}
+.dlv-docs-fonts{min-width:200px}
+.dlv-docs-fonts .mi[aria-current]{font-weight:600}
+/* Highlight: the text colour's own face (a glyph over a bar), the bar a hairline while there is none. */
+.dlv-docs-highlight[data-unset] .dlv-docs-colorbar{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 30%,transparent)}
+/* None: the panel's own face struck through once, as Slides draws it. */
+.dlv-docs-swatch.is-none::before{background:var(--u-panel)}
+.dlv-docs-swatch.is-none::after{content:"";position:absolute;left:50%;top:50%;width:20px;height:2px;margin:-1px 0 0 -10px;border-radius:1px;background:#C0392B;transform:rotate(-45deg);pointer-events:none}
+/* Line spacing and indent: a paragraph's tools, glyphs a press each. */
+.dlv-docs-spacings{min-width:168px}
+
+/* Insert › Table: a grid of 32px-faced plates under a finger (18px with a pointer), every size up to the one aimed at
+   shaded, its rows × columns said under it. Small squares, as a table's cells are, with no line round them. The shades
+   are the ink over the menu's own ground, so they step alike in Dark and in Light: 10% for a size, 30% for the sizes
+   picked, 52% for the one aimed at by a pointer or the keys (a fill: the app draws no ring where the keyboard is).
+   Never `--dlv-on`: it is mixed for a panel, and on a Light menu stood 5 levels from the ground. */
+.dlv-docs-tablepick{min-width:0;padding:8px}
+.dlv-docs-tablegrid{display:grid;grid-template-columns:repeat(var(--dlv-docs-pick-cols,8),22px);gap:0}
+.dlv-docs-tcell{display:grid;place-items:center;width:22px;height:22px;padding:0;border-radius:3px;cursor:pointer}
+.dlv-docs-tcell::before{content:"";width:18px;height:18px;border-radius:3px;background:color-mix(in srgb,var(--u-text) 10%,transparent)}
+.dlv-docs-tcell[data-on]::before{background:color-mix(in srgb,var(--u-text) 30%,transparent)}
+.dlv-docs-tcell[data-highlighted]::before{background:color-mix(in srgb,var(--u-text) 52%,transparent)}
+.dlv-docs-tablesize{display:block;margin-top:6px;color:var(--u-text-2);font:var(--u-t-small);text-align:center}
+
+@media (pointer:coarse){
+  .dlv-office-tools .dlv-docs-font{min-width:120px}
+  .dlv-docs-hlpalette{grid-template-columns:repeat(6,44px);gap:0}
+  .dlv-docs-tablegrid{grid-template-columns:repeat(var(--dlv-docs-pick-cols,8),44px)}
+  .dlv-docs-tcell{width:44px;height:44px}
+  .dlv-docs-tcell::before{width:32px;height:32px}
+}
+
+/* Track 5A: a paragraph's pictures in Edit and Text, at their size on the page (the paragraph's alignment theirs),
+   never wider than the page; and, where the file may only be read, a link a tap away. */
+.dlv-office-doc .dlv-doc-pics{display:block;line-height:0}
+.dlv-office-doc .dlv-doc-pic{display:inline-block;max-width:100%;height:auto;vertical-align:bottom;image-orientation:none;user-select:none;-webkit-user-select:none}
+.dlv-office-doc[data-follow=true] .dlv-doc-link[data-link]{cursor:pointer}
+
+/* --------------------------------------------------------------------------------------------- pictures (Layer 2) */
+
+/* A picture in Edit is a frame to pick: never wider than the page, the picture filling it. Picked, a ring hugs it in the
+   paper's own blue (a paragraph's box, a slide's shape; a shadow, as the app draws no outline on what has the focus) and
+   it is the one mark there: its paragraph's bar stands down. It stands over the lines round it, so its corner takes its
+   own presses, and under the ruler (2) and the head (3) as the page scrolls. */
+.dlv-office-doc .dlv-doc-picwrap{position:relative;display:inline-block;max-width:100%;vertical-align:bottom;line-height:0}
+.dlv-office-doc .dlv-doc-picwrap.is-selected{z-index:1}
+.dlv-office-doc .dlv-doc-picframe{display:inline-block;max-width:100%;line-height:0;scroll-margin:12px;-webkit-tap-highlight-color:transparent}
+.dlv-office-doc[data-editable=true] .dlv-doc-picframe[role=button]{cursor:pointer}
+.dlv-office-doc .dlv-doc-picwrap.is-selected .dlv-doc-picframe{box-shadow:0 0 0 2px var(--doc-cell-at)}
+.dlv-office-doc .dlv-doc-picwrap.is-selected .dlv-doc-pic{cursor:default}
+/* Its corner: white with the ring's blue round it, as a slide's shape has, so it shows on the paper and on any picture.
+   On the side the picture is free to grow to (`dragCorner`), so it stays under the pointer in every alignment. */
+.dlv-doc-pichandle{position:absolute;z-index:1;bottom:-8px;right:-8px;width:14px;height:14px;box-sizing:border-box;border:2px solid var(--doc-cell-at);border-radius:var(--u-r-pill);background:#FFFFFF;cursor:nwse-resize;touch-action:none}
+.dlv-doc-pichandle::before{content:"";position:absolute;inset:-10px;border-radius:var(--u-r-pill)}
+.dlv-doc-picwrap[data-corner=left] .dlv-doc-pichandle{right:auto;left:-8px;cursor:nesw-resize}
+/* Its tools, on the picture and never on the words round it (`pictureToolsPlace`): inside its top corner, held in sight
+   under the head while a tall one scrolls; beside it, for one too small. One pill of ink in Dark and in Light, for the
+   paper is white in both and a picture may be any colour: the paper's own white on it, a hover one flat step. While the
+   corner is dragged the size stands in the bar's place, in the same ink. */
+.dlv-doc-pictools{position:absolute;z-index:2;inset:0;display:flex;align-items:flex-start;line-height:normal;pointer-events:none;--_over:calc(var(--dlv-docs-head,0px) + 8px)}
+.dlv-office-docwrap[data-ruler=on] .dlv-doc-pictools{--_over:calc(var(--dlv-docs-head,0px) + 22px + 16px*var(--dlv-docs-zoom,1))}
+/* The page's zoom is the paper's, never its tools': they keep their size, and a finger its 44px, at every zoom. */
+.dlv-doc-pichandle,.dlv-doc-pictools>*{zoom:calc(1/var(--dlv-docs-zoom,1))}
+.dlv-doc-pictools>*{position:sticky;inset-block-start:var(--_over);flex:none;box-sizing:border-box;margin:8px;border-radius:var(--u-r-pill);color:var(--u-paper);white-space:nowrap}
+.dlv-doc-picwrap:is([data-tools=after],[data-tools=before],[data-tools=over]) .dlv-doc-pictools{align-items:center}
+.dlv-doc-picwrap[data-tools=after] .dlv-doc-pictools{inset-inline:100% auto}
+.dlv-doc-picwrap[data-tools=before] .dlv-doc-pictools{inset-inline:auto 100%}
+.dlv-doc-picwrap:is([data-tools=after],[data-tools=before]) .dlv-doc-pictools>*{position:relative;inset-block-start:auto;margin:0 16px}
+.dlv-doc-picwrap[data-tools=over] .dlv-doc-pictools>*{position:relative;inset-block-start:auto;margin:0;translate:var(--dlv-pictools-shift,0px) 0}
+.dlv-doc-picbar{--_ink:color-mix(in srgb,var(--u-ink) 90%,transparent);--u-text:var(--u-paper);--u-text-2:var(--u-paper);--u-step:transparent;--dlv-over:color-mix(in srgb,var(--u-paper) 16%,transparent);display:flex;align-items:center;padding:2px;background:var(--_ink);font:var(--u-t-ui);pointer-events:auto}
+.dlv-doc-picbar .dlv-tool{min-height:32px;padding:0 14px;border-radius:var(--u-r-pill)}
+.dlv-doc-picbar .dlv-tool.is-icon{width:32px;min-width:32px;padding:0}
+.dlv-doc-picdims{padding:6px 12px;background:color-mix(in srgb,var(--u-ink) 90%,transparent);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+
+/* Alt text: one borderless box, its label over the words and its two actions inside it, on one flat tone. By the picture
+   it describes, over the page and under the ruler and the head; a phone's stands in the bar at the surface's foot, over
+   the keys, the page above it. */
+.dlv-office-docwrap[data-docs]{position:relative}
+.dlv-docalt{--dlv-over:color-mix(in srgb,var(--u-text) 8%,transparent);position:absolute;z-index:2;display:grid;gap:8px;box-sizing:border-box;padding:8px;border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);scroll-margin-block:8px 34px}
+.dlv-docalt-field{display:grid;gap:4px;min-width:0;padding:4px 8px 0;cursor:text}
+.dlv-docalt-label{color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-docalt-input{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:40px;max-height:160px;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;color:inherit;font:var(--u-t-ui);resize:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.dlv-docalt-input::placeholder{color:var(--u-text-2);opacity:1}
+.dlv-docalt-actions{display:flex;justify-content:flex-end;gap:4px}
+.dlv-docalt-actions .dlv-tool{min-height:32px;padding:0 14px;border-radius:var(--u-r-pill)}
+.dlv-docalt-actions .dlv-docalt-cancel{background-color:transparent}
+@media (hover:hover){.dlv-docalt-actions .dlv-docalt-cancel:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-over)}}
+.dlv-bottom.dlv-bottom-find .dlv-docalt.is-foot{position:static;display:grid;flex:1 1 auto;min-width:0;margin:8px}
+.dlv-docalt.is-foot .dlv-docalt-input{min-height:24px;max-height:120px}
+@media (pointer:coarse){
+  .dlv-doc-pichandle{width:20px;height:20px;bottom:-11px;right:-11px}
+  .dlv-doc-picwrap[data-corner=left] .dlv-doc-pichandle{left:-11px}
+  .dlv-doc-pichandle::before{inset:-14px}
+  /* A finger's 44px, the pill's own face 36px within it: less of the picture under it. */
+  .dlv-doc-pictools>.dlv-doc-picbar{isolation:isolate;margin-block:4px;padding:0 2px;background:none}
+  .dlv-doc-picbar::before{content:"";position:absolute;z-index:-1;inset:4px 0;border-radius:var(--u-r-pill);background:var(--_ink)}
+  .dlv-doc-picbar .dlv-tool{min-height:44px;padding:0 16px;border-block:6px solid transparent;background-clip:padding-box}
+  .dlv-doc-picbar .dlv-tool.is-icon{width:44px;min-width:44px}
+  .dlv-doc-picwrap:is([data-tools=after],[data-tools=before]) .dlv-doc-pictools>*{margin:0 24px}
+  .dlv-docalt-input{min-height:48px;line-height:24px}
+  .dlv-docalt-actions .dlv-tool{min-height:44px;padding:0 16px}
+}
+
+/* No ruler over a narrow page: nothing but the head for a tall picture's tools to keep under. */
+@container (max-width: 599px){
+  .dlv-office-docwrap[data-ruler=on] .dlv-doc-pictools{--_over:calc(var(--dlv-docs-head,0px) + 8px)}
+}
+
+/* Read-only said once (Layer 2): over 560px of surface the bar says Read-only (or Proposed) itself, so the strip draws
+   no View only token beside it, and Edit | Pages goes back to the strip's end. The strip is Docs' wherever it stands:
+   in the head, or at a phone's foot (`StripHome`), outside the document, where a phone on its side (844px) said it
+   twice. At 560px and under the bar's word is only read out (deliverables.css), so the strip's token stays: the one
+   place it is seen. */
+@container dlv (min-width:561px){
+  .dlv:has(.dlv-save:is(.is-readonly,.is-proposed)):has(.dlv-office-docwrap[data-docs]) [data-strip] .dlv-view-only{display:none}
+  .dlv:has(.dlv-save:is(.is-readonly,.is-proposed)):has(.dlv-office-docwrap[data-docs]) [data-strip] .dlv-view-only+.dlv-office-viewswitch{margin-inline-start:auto}
+}

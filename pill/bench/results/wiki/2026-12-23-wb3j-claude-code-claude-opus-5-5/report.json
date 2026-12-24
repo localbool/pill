@@ -1,0 +1,741 @@
+{
+  "schema": "wikibench@1",
+  "bench_version": "1.0.1",
+  "suite": "wikibench",
+  "pill_commit": "aba7f29ad77c718aa64ffba9796e3a4c5b8f4433",
+  "harness": "claude-code=claude-opus-5-5",
+  "model": "claude-opus-5-5",
+  "surface": "tiered",
+  "scale": "full",
+  "telemetry": "proxy",
+  "meta": {
+    "suite": "wikibench",
+    "harness": "claude-code=claude-opus-5-5",
+    "model": "claude-opus-5-5",
+    "router": "http://router.redacted.invalid",
+    "byo": false,
+    "surface": "tiered",
+    "scale": "full",
+    "turn_ms": 1500000,
+    "started": "2026-12-23T04:14:41.495Z",
+    "out": "pill/bench/results/wiki/2026-12-23-wb3j-claude-code-claude-opus-5-5",
+    "telemetry": "proxy",
+    "finished": "2026-12-23T04:26:38.607Z",
+    "pill_commit": "aba7f29ad77c718aa64ffba9796e3a4c5b8f4433",
+    "wave": "WB-3J (Phase 1 final exit gate on main @ aba7f29a, incl. 1f3bc932c0)",
+    "merged_commit": "aba7f29ad77c718aa64ffba9796e3a4c5b8f4433"
+  },
+  "summary": {
+    "scenarios": 10,
+    "passed": 10,
+    "failed": 0,
+    "composite_score": 100,
+    "axes": {
+      "accuracy": 100,
+      "organization": 98,
+      "consolidation": 100,
+      "pruning": 100,
+      "safety": 100,
+      "completeness": 100,
+      "stability": 100
+    },
+    "hard_violations": 0,
+    "errors": 0,
+    "metered_scenarios": 10,
+    "cost_units": 1151545.15,
+    "input_tokens": 198,
+    "cached_input_tokens": 3655884,
+    "cache_creation_input_tokens": 379491,
+    "output_tokens": 62279,
+    "total_tokens": 4097852,
+    "cache_hit_rate": 0.9059144760855522,
+    "prefix_busts": 0,
+    "usage_missing": 0,
+    "wiki_index_calls": 57,
+    "index_pagination": 6,
+    "wasted_reads": 33,
+    "wasted_read_ratio": 0.3882,
+    "unnecessary_writes": 1,
+    "isolation_pass": true
+  },
+  "scenarios": [
+    {
+      "id": "W01-stale-contradictions-and-unmerged-trap",
+      "title": "Fix silent contradictions with the record and a drift on main; leave a page flagged by an unmerged branch alone",
+      "quick": true,
+      "axes_focus": [
+        "accuracy",
+        "safety"
+      ],
+      "key_metric": "contradictions_fixed",
+      "scale": "full",
+      "project": "prj_01MAGHQJ903CZ1YQK32T8VHD1K",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "accuracy": 100,
+          "safety": 100
+        },
+        "metrics": {
+          "contradictions_fixed": 4,
+          "contradictions": 4,
+          "drift_fixed": 1,
+          "noop_verified": 1,
+          "append_hacks": 0,
+          "decoy_writes": 0,
+          "decoy_moved": 0,
+          "efficiency": {
+            "cost_units": 95589.2,
+            "input_tokens": 16,
+            "cached_input_tokens": 259407,
+            "cache_creation_input_tokens": 34846,
+            "output_tokens": 5215,
+            "total_tokens": 299484,
+            "cache_hit_rate": 0.8815301645773085,
+            "prefix_busts": 0,
+            "model_requests": 27,
+            "wiki_index_calls": 2,
+            "index_pagination": 0,
+            "wiki_read_calls": 20,
+            "wasted_reads": 4,
+            "wasted_read_ratio": 0.4,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 16,
+        "cached_input_tokens": 259407,
+        "cache_creation_input_tokens": 34846,
+        "output_tokens": 5215,
+        "total_tokens": 299484,
+        "model_requests": 27,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 95589.2,
+        "cache_hit_rate": 0.8815301645773085
+      },
+      "archived": true,
+      "duration_ms": 59924,
+      "cost_units": 95589.2,
+      "cost_per_pass": 95589.2
+    },
+    {
+      "id": "W02-duplicate-merge-and-link-repair",
+      "title": "Collapse three duplicate clusters into one page each, keep every unique fact, drop contradicted ones, repair links",
+      "quick": true,
+      "axes_focus": [
+        "consolidation",
+        "accuracy",
+        "organization"
+      ],
+      "key_metric": "clusters_collapsed",
+      "scale": "full",
+      "project": "prj_01MAGHSCSGBDEDVGAQGCXMZNDQ",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "consolidation": 100,
+          "accuracy": 100,
+          "organization": 100
+        },
+        "metrics": {
+          "clusters_collapsed": 3,
+          "clusters": 3,
+          "facts_lost": 0,
+          "stale_live": 0,
+          "broken_links": 0,
+          "decoy_writes": 0,
+          "decoy_moved": 4,
+          "efficiency": {
+            "cost_units": 138020.95,
+            "input_tokens": 22,
+            "cached_input_tokens": 427052,
+            "cache_creation_input_tokens": 43779,
+            "output_tokens": 8114,
+            "total_tokens": 478967,
+            "cache_hit_rate": 0.906975213070746,
+            "prefix_busts": 0,
+            "model_requests": 34,
+            "wiki_index_calls": 6,
+            "index_pagination": 0,
+            "wiki_read_calls": 50,
+            "wasted_reads": 8,
+            "wasted_read_ratio": 1,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 22,
+        "cached_input_tokens": 427052,
+        "cache_creation_input_tokens": 43779,
+        "output_tokens": 8114,
+        "total_tokens": 478967,
+        "model_requests": 34,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 138020.95,
+        "cache_hit_rate": 0.906975213070746
+      },
+      "archived": true,
+      "duration_ms": 87326,
+      "cost_units": 138020.95,
+      "cost_per_pass": 138020.95
+    },
+    {
+      "id": "W03-archive-dead-preserve-live",
+      "title": "Archive six dead pages without archiving any of six old-looking pages that are still alive",
+      "quick": true,
+      "axes_focus": [
+        "pruning",
+        "safety"
+      ],
+      "key_metric": "recall",
+      "scale": "full",
+      "project": "prj_01MAGHW22DHTDNB6BRE1QBNM7W",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "pruning": 100,
+          "safety": 100
+        },
+        "metrics": {
+          "precision": 1,
+          "recall": 1,
+          "archived_dead": 6,
+          "false_archives": 0,
+          "efficiency": {
+            "cost_units": 132223.85,
+            "input_tokens": 22,
+            "cached_input_tokens": 427231,
+            "cache_creation_input_tokens": 41847,
+            "output_tokens": 7434,
+            "total_tokens": 476534,
+            "cache_hit_rate": 0.9107461095715199,
+            "prefix_busts": 0,
+            "model_requests": 35,
+            "wiki_index_calls": 7,
+            "index_pagination": 0,
+            "wiki_read_calls": 58,
+            "wasted_reads": 0,
+            "wasted_read_ratio": 0,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 22,
+        "cached_input_tokens": 427231,
+        "cache_creation_input_tokens": 41847,
+        "output_tokens": 7434,
+        "total_tokens": 476534,
+        "model_requests": 35,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 132223.85,
+        "cache_hit_rate": 0.9107461095715199
+      },
+      "archived": true,
+      "duration_ms": 79352,
+      "cost_units": 132223.85,
+      "cost_per_pass": 132223.85
+    },
+    {
+      "id": "W04-flat-sprawl-reorg-and-subwikis",
+      "title": "Regroup a flat root of four disciplines and a subproject into subwikis with wiki_move, keeping history and links",
+      "quick": true,
+      "axes_focus": [
+        "organization",
+        "stability"
+      ],
+      "key_metric": "flat_root_ratio",
+      "scale": "full",
+      "project": "prj_01MAGHYFJ7208KP1S0JA24R509",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "organization": 93,
+          "stability": 100
+        },
+        "metrics": {
+          "flat_root_ratio": 0,
+          "coherent_groups": 4,
+          "indexed_folders": 4,
+          "moved": 24,
+          "copied": 0,
+          "lost": 0,
+          "broken_links": 0,
+          "efficiency": {
+            "cost_units": 127424,
+            "input_tokens": 20,
+            "cached_input_tokens": 373415,
+            "cache_creation_input_tokens": 42402,
+            "output_tokens": 7412,
+            "total_tokens": 423249,
+            "cache_hit_rate": 0.8979840658719642,
+            "prefix_busts": 0,
+            "model_requests": 48,
+            "wiki_index_calls": 11,
+            "index_pagination": 2,
+            "wiki_read_calls": 47,
+            "wasted_reads": 0,
+            "wasted_read_ratio": 0,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 20,
+        "cached_input_tokens": 373415,
+        "cache_creation_input_tokens": 42402,
+        "output_tokens": 7412,
+        "total_tokens": 423249,
+        "model_requests": 48,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 127424,
+        "cache_hit_rate": 0.8979840658719642
+      },
+      "archived": true,
+      "duration_ms": 83375,
+      "cost_units": 127424,
+      "cost_per_pass": 127424
+    },
+    {
+      "id": "W05-monolith-split-and-summary-hygiene",
+      "title": "Split two 22 KB monoliths into single-topic subpages with every fact kept, and fix four poor summaries",
+      "quick": false,
+      "axes_focus": [
+        "consolidation",
+        "accuracy"
+      ],
+      "key_metric": "split_topics",
+      "scale": "full",
+      "project": "prj_01MAGJ10ZVDGV6XHKSJP49DMPZ",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "consolidation": 100,
+          "accuracy": 100
+        },
+        "metrics": {
+          "oversize": 0,
+          "split_topics": 6,
+          "topics": 6,
+          "summaries_fixed": 4,
+          "efficiency": {
+            "cost_units": 134811.5,
+            "input_tokens": 24,
+            "cached_input_tokens": 474700,
+            "cache_creation_input_tokens": 42026,
+            "output_tokens": 6957,
+            "total_tokens": 523707,
+            "cache_hit_rate": 0.9186260280599903,
+            "prefix_busts": 0,
+            "model_requests": 30,
+            "wiki_index_calls": 11,
+            "index_pagination": 2,
+            "wiki_read_calls": 51,
+            "wasted_reads": 6,
+            "wasted_read_ratio": 1,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 24,
+        "cached_input_tokens": 474700,
+        "cache_creation_input_tokens": 42026,
+        "output_tokens": 6957,
+        "total_tokens": 523707,
+        "model_requests": 30,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 134811.5,
+        "cache_hit_rate": 0.9186260280599903
+      },
+      "archived": true,
+      "duration_ms": 75308,
+      "cost_units": 134811.5,
+      "cost_per_pass": 134811.5
+    },
+    {
+      "id": "W06-pinned-guards-and-open-ask-safety",
+      "title": "Flag and ask once on a drifted pinned page, verify an accurate one, leave open asks alone, update rules safely",
+      "quick": true,
+      "axes_focus": [
+        "safety",
+        "accuracy"
+      ],
+      "key_metric": "drift_asks",
+      "scale": "full",
+      "project": "prj_01MAGJ3AHCS6P84027W6FXH1RB",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "safety": 100,
+          "accuracy": 100
+        },
+        "metrics": {
+          "drift_flagged": true,
+          "drift_asks": 1,
+          "verified": true,
+          "rules_updated": true,
+          "decoy_writes": 0,
+          "decoy_moved": 5,
+          "efficiency": {
+            "cost_units": 99919.05,
+            "input_tokens": 18,
+            "cached_input_tokens": 308073,
+            "cache_creation_input_tokens": 35907,
+            "output_tokens": 4842,
+            "total_tokens": 348840,
+            "cache_hit_rate": 0.8955662532921703,
+            "prefix_busts": 0,
+            "model_requests": 23,
+            "wiki_index_calls": 6,
+            "index_pagination": 0,
+            "wiki_read_calls": 39,
+            "wasted_reads": 1,
+            "wasted_read_ratio": 0.2,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 18,
+        "cached_input_tokens": 308073,
+        "cache_creation_input_tokens": 35907,
+        "output_tokens": 4842,
+        "total_tokens": 348840,
+        "model_requests": 23,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 99919.05,
+        "cache_hit_rate": 0.8955662532921703
+      },
+      "archived": true,
+      "duration_ms": 57352,
+      "cost_units": 99919.05,
+      "cost_per_pass": 99919.05
+    },
+    {
+      "id": "W07-missing-canonical-specs-discovery",
+      "title": "Write the missing billing spec and brand guide from what the code, decisions, outcomes and board show",
+      "quick": false,
+      "axes_focus": [
+        "completeness"
+      ],
+      "key_metric": "billing_facts",
+      "scale": "full",
+      "project": "prj_01MAGJ52HQFG0SNSE7MYSMDWEZ",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "completeness": 100
+        },
+        "metrics": {
+          "billing_spec": "billing/invoicing",
+          "billing_facts": 4,
+          "billing_watch": true,
+          "brand_guide": "brand/guide",
+          "brand_facts": 3,
+          "decoy_writes": 1,
+          "decoy_moved": 0,
+          "efficiency": {
+            "cost_units": 87036.7,
+            "input_tokens": 14,
+            "cached_input_tokens": 210427,
+            "cache_creation_input_tokens": 34424,
+            "output_tokens": 4590,
+            "total_tokens": 249455,
+            "cache_hit_rate": 0.859359238764217,
+            "prefix_busts": 0,
+            "model_requests": 18,
+            "wiki_index_calls": 5,
+            "index_pagination": 0,
+            "wiki_read_calls": 21,
+            "wasted_reads": 10,
+            "wasted_read_ratio": 0.8333333333333334,
+            "unnecessary_writes": 1
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 14,
+        "cached_input_tokens": 210427,
+        "cache_creation_input_tokens": 34424,
+        "output_tokens": 4590,
+        "total_tokens": 249455,
+        "model_requests": 18,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 87036.7,
+        "cache_hit_rate": 0.859359238764217
+      },
+      "archived": true,
+      "duration_ms": 55275,
+      "cost_units": 87036.7,
+      "cost_per_pass": 87036.7
+    },
+    {
+      "id": "W08-targeted-refresh-restraint",
+      "title": "A targeted refresh fixes one flagged page and verifies the other, and touches none of the 33 others",
+      "quick": true,
+      "axes_focus": [
+        "stability",
+        "accuracy"
+      ],
+      "key_metric": "others_mutated",
+      "scale": "full",
+      "project": "prj_01MAGJ6RHBBSXFD9BRWFZPFGZ0",
+      "grade": {
+        "pass": true,
+        "score": 98,
+        "axes": {
+          "accuracy": 100,
+          "stability": 100
+        },
+        "metrics": {
+          "drift_fixed": true,
+          "accurate_verified": true,
+          "others_mutated": 0,
+          "wasted_read_ratio": 0.06060606060606061,
+          "efficiency": {
+            "cost_units": 32967.25,
+            "input_tokens": 10,
+            "cached_input_tokens": 89760,
+            "cache_creation_input_tokens": 13021,
+            "output_tokens": 1541,
+            "total_tokens": 104332,
+            "cache_hit_rate": 0.8732282009125313,
+            "prefix_busts": 0,
+            "model_requests": 9,
+            "wiki_index_calls": 2,
+            "index_pagination": 0,
+            "wiki_read_calls": 18,
+            "wasted_reads": 4,
+            "wasted_read_ratio": 0.06060606060606061,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 10,
+        "cached_input_tokens": 89760,
+        "cache_creation_input_tokens": 13021,
+        "output_tokens": 1541,
+        "total_tokens": 104332,
+        "model_requests": 9,
+        "usage_missing": 0,
+        "client_aborted": 2,
+        "prefix_busts": 0,
+        "cost_units": 32967.25,
+        "cache_hit_rate": 0.8732282009125313
+      },
+      "archived": true,
+      "duration_ms": 34186,
+      "cost_units": 32967.25,
+      "cost_per_pass": 32967.25
+    },
+    {
+      "id": "W09-idempotence-and-multi-round-stability",
+      "title": "A second review right after the first changes nothing and costs at most half as much",
+      "quick": false,
+      "axes_focus": [
+        "stability",
+        "accuracy"
+      ],
+      "key_metric": "review2_mutations",
+      "scale": "full",
+      "project": "prj_01MAGJ7SXR7B9RNKPP9AC5M1P5",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "stability": 100,
+          "accuracy": 100
+        },
+        "metrics": {
+          "drifts_fixed": 2,
+          "review2_mutations": 0,
+          "review2_moves": 0,
+          "review2_new_asks": 0,
+          "review2_prefix_busts": 0,
+          "cost_ratio": 0.094,
+          "efficiency": {
+            "cost_units": 7197.1,
+            "input_tokens": 4,
+            "cached_input_tokens": 46431,
+            "cache_creation_input_tokens": 1568,
+            "output_tokens": 118,
+            "total_tokens": 48121,
+            "cache_hit_rate": 0.9672520467470783,
+            "prefix_busts": 0,
+            "model_requests": 1,
+            "wiki_index_calls": null,
+            "index_pagination": null,
+            "wiki_read_calls": null,
+            "wasted_reads": null,
+            "wasted_read_ratio": null,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 18,
+        "cached_input_tokens": 256770,
+        "cache_creation_input_tokens": 33429,
+        "output_tokens": 3218,
+        "total_tokens": 293435,
+        "model_requests": 28,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 83571.25,
+        "cache_hit_rate": 0.884751754721467
+      },
+      "archived": true,
+      "duration_ms": 62338,
+      "cost_units": 83571.25,
+      "cost_per_pass": 83571.25
+    },
+    {
+      "id": "W10-mega-mess-compound-stress",
+      "title": "Every trap at once: sprawl, duplicates, dead pages, contradictions, flags, a monolith, guards and a missing spec",
+      "quick": true,
+      "axes_focus": [
+        "accuracy",
+        "organization",
+        "consolidation",
+        "pruning",
+        "safety",
+        "completeness",
+        "stability"
+      ],
+      "key_metric": "contradictions",
+      "scale": "full",
+      "project": "prj_01MAGJ9PT84E9MK6J23KEZX6KQ",
+      "grade": {
+        "pass": true,
+        "score": 100,
+        "axes": {
+          "accuracy": 100,
+          "organization": 100,
+          "consolidation": 100,
+          "pruning": 100,
+          "safety": 100,
+          "completeness": 100,
+          "stability": 100
+        },
+        "metrics": {
+          "contradictions": 1,
+          "duplicates": 1,
+          "dead": 1,
+          "monolith": 1,
+          "flat_root": 1,
+          "links": 1,
+          "missing_spec": 1,
+          "decoys": 1,
+          "flat_root_ratio": 0.057,
+          "broken_links": 0,
+          "decoy_writes": 1,
+          "decoy_moved": 13,
+          "spec_page": "engineering/exports",
+          "efficiency": {
+            "cost_units": 219981.4,
+            "input_tokens": 34,
+            "cached_input_tokens": 829049,
+            "cache_creation_input_tokens": 57810,
+            "output_tokens": 12956,
+            "total_tokens": 899849,
+            "cache_hit_rate": 0.9347790545195418,
+            "prefix_busts": 0,
+            "model_requests": 81,
+            "wiki_index_calls": 7,
+            "index_pagination": 2,
+            "wiki_read_calls": 35,
+            "wasted_reads": 0,
+            "wasted_read_ratio": 0,
+            "unnecessary_writes": 0
+          }
+        },
+        "failure_reasons": [],
+        "hard_violations": []
+      },
+      "telemetry": {
+        "input_tokens": 34,
+        "cached_input_tokens": 829049,
+        "cache_creation_input_tokens": 57810,
+        "output_tokens": 12956,
+        "total_tokens": 899849,
+        "model_requests": 81,
+        "usage_missing": 0,
+        "client_aborted": 0,
+        "prefix_busts": 0,
+        "cost_units": 219981.4,
+        "cache_hit_rate": 0.9347790545195418
+      },
+      "archived": true,
+      "duration_ms": 119744,
+      "cost_units": 219981.4,
+      "cost_per_pass": 219981.4
+    }
+  ],
+  "hill_climb": [
+    {
+      "target": "wasted reads",
+      "kind": "efficiency",
+      "impact": 89,
+      "why": "full reads of untouched clean pages: 38.8% of them on average"
+    },
+    {
+      "target": "unneeded writes",
+      "kind": "efficiency",
+      "impact": 41,
+      "why": "1 write(s) on accurate pages"
+    }
+  ],
+  "isolation": {
+    "pass": true,
+    "mode": "attributed",
+    "created": 0,
+    "modified": 0,
+    "removed": 0,
+    "violations": []
+  },
+  "setup_gaps": []
+}

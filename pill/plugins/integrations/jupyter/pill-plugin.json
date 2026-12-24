@@ -1,0 +1,260 @@
+{
+  "spec": 1,
+  "id": "dev.pill.jupyter",
+  "name": "Jupyter",
+  "aliases": [
+    "nbconvert",
+    "ipynb",
+    "notebook export"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Runs notebooks and exports them as reports",
+  "about": "Re-runs notebooks top to bottom and turns them into web pages, scripts, slides or clean copies without outputs.",
+  "tags": [
+    "notebooks",
+    "ipynb",
+    "jupyter",
+    "export",
+    "reproducible",
+    "data-analysis",
+    "python",
+    "html-report",
+    "slides"
+  ],
+  "setup_url": "https://nbconvert.readthedocs.io/en/latest/usage.html",
+  "setup_note": "Nothing to sign in to. Every run can run Python from the folder it works in: convert only notebooks and folders you trust.",
+  "tips": [
+    {
+      "title": "Trusted notebooks and folders only",
+      "text": "Converting is not just reading: nbconvert imports Python modules and renders templates from the folder it works in, and a notebook's own settings can name what it imports. Treat every run like running the notebook."
+    },
+    {
+      "title": "Running cells needs a kernel",
+      "text": "To re-run a notebook, the machine needs the kernel it names. On Linux set it up for all users (for example in /usr/local/share/jupyter/kernels); on macOS a kernel in ~/Library/Application Support/jupyter also works."
+    }
+  ],
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "BSD-3-Clause",
+  "upstream_repo": "https://github.com/jupyter/nbconvert",
+  "binary_name": "jupyter-nbconvert",
+  "install": {
+    "strategy": "uv",
+    "version": "7.18.0",
+    "package_spec": "nbconvert",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "jupyter-nbconvert",
+    "env_overrides": {
+      "JUPYTER_NO_CONFIG": "1",
+      "JUPYTER_PLATFORM_DIRS": "1"
+    },
+    "blocked_flags": [
+      {
+        "flag": "--config"
+      },
+      {
+        "flag": "--generate-config"
+      },
+      {
+        "flag": "--post"
+      },
+      {
+        "flag": "--writer"
+      },
+      {
+        "flag": "--allow-chromium-download"
+      },
+      {
+        "flag": "--disable-chromium-sandbox"
+      },
+      {
+        "flag": "--debug"
+      },
+      {
+        "flag": "--show-config"
+      },
+      {
+        "flag": "--show-config-json"
+      },
+      {
+        "flag": "--generate-"
+      },
+      {
+        "flag": "--generate-c"
+      },
+      {
+        "flag": "--generate-co"
+      },
+      {
+        "flag": "--generate-con"
+      },
+      {
+        "flag": "--generate-conf"
+      },
+      {
+        "flag": "--generate-confi"
+      },
+      {
+        "flag": "--allow-c"
+      },
+      {
+        "flag": "--allow-ch"
+      },
+      {
+        "flag": "--allow-chr"
+      },
+      {
+        "flag": "--allow-chro"
+      },
+      {
+        "flag": "--allow-chrom"
+      },
+      {
+        "flag": "--allow-chromi"
+      },
+      {
+        "flag": "--allow-chromiu"
+      },
+      {
+        "flag": "--allow-chromium"
+      },
+      {
+        "flag": "--allow-chromium-"
+      },
+      {
+        "flag": "--allow-chromium-d"
+      },
+      {
+        "flag": "--allow-chromium-do"
+      },
+      {
+        "flag": "--allow-chromium-dow"
+      },
+      {
+        "flag": "--allow-chromium-down"
+      },
+      {
+        "flag": "--allow-chromium-downl"
+      },
+      {
+        "flag": "--allow-chromium-downlo"
+      },
+      {
+        "flag": "--allow-chromium-downloa"
+      },
+      {
+        "flag": "--disable-"
+      },
+      {
+        "flag": "--disable-c"
+      },
+      {
+        "flag": "--disable-ch"
+      },
+      {
+        "flag": "--disable-chr"
+      },
+      {
+        "flag": "--disable-chro"
+      },
+      {
+        "flag": "--disable-chrom"
+      },
+      {
+        "flag": "--disable-chromi"
+      },
+      {
+        "flag": "--disable-chromiu"
+      },
+      {
+        "flag": "--disable-chromium"
+      },
+      {
+        "flag": "--disable-chromium-"
+      },
+      {
+        "flag": "--disable-chromium-s"
+      },
+      {
+        "flag": "--disable-chromium-sa"
+      },
+      {
+        "flag": "--disable-chromium-san"
+      },
+      {
+        "flag": "--disable-chromium-sand"
+      },
+      {
+        "flag": "--disable-chromium-sandb"
+      },
+      {
+        "flag": "--disable-chromium-sandbo"
+      },
+      {
+        "flag": "--show-config-"
+      },
+      {
+        "flag": "--show-config-j"
+      },
+      {
+        "flag": "--show-config-js"
+      },
+      {
+        "flag": "--show-config-jso"
+      }
+    ],
+    "block_dotted_flags": true,
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Jupyter nbconvert: export .ipynb to HTML, Markdown, scripts or slides; strip outputs; re-run notebooks.",
+    "recommend_when": "Use for Jupyter .ipynb notebooks: export to HTML, Markdown, a Python script or reveal.js slides, strip outputs, or re-run every cell top to bottom to check it reproduces. Not for marimo notebooks (marimo) or Quarto documents (Quarto).",
+    "capability_tags": [
+      "notebooks",
+      "ipynb",
+      "export",
+      "reproducible",
+      "html-report"
+    ],
+    "quick_examples": [
+      "jupyter-nbconvert --to html analysis.ipynb",
+      "jupyter-nbconvert --to script --output-dir out analysis.ipynb",
+      "jupyter-nbconvert --clear-output --to notebook --output clean.ipynb analysis.ipynb",
+      "jupyter-nbconvert --to notebook --execute --allow-errors --output ran.ipynb analysis.ipynb"
+    ],
+    "safety_notes": [
+      "Every run can run code: nbconvert puts the working folder first on Python's path, imports exporters and highlighters by name (from --to, or from the notebook's own metadata), and renders Jinja templates unsandboxed (--template, --template-file, or a template folder in the working folder). Convert only notebooks and folders the member trusts.",
+      "--execute runs the notebook's cells with the member's file and network access.",
+      "--inplace, --clear-output without --output, and --to notebook with --output naming the source all overwrite the notebook: write to a new name unless the member asked to overwrite.",
+      "Exported HTML can hold scripts from the notebook's own outputs: open it only if the notebook is trusted.",
+      "Config files, --config, dotted --Class.option settings, postprocessors that serve pages (--post serve), --writer and the Chromium download for webpdf are refused, with every abbreviation the parser takes. LaTeX and PDF export need Pandoc and TeX on the machine."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

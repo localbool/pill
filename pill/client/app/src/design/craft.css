@@ -1,0 +1,127 @@
+/* The capsule (src/craft) and the moments it is in: the first sync, a new project and the discussion it opens on, one an
+   agent proposes, an outcome shipped. In passing: at rest there is only a project's icon. On where the page says so
+   (`html[data-capsule]`, craft/which.ts). Small motion is design/motion.css's, never this file's. */
+:root{
+  --cft-move:618ms linear(0,0.01682,0.06007,0.1207,0.1918,0.268,0.3455,0.4214,0.4937,0.5612,0.6231,0.6791,0.7292,0.7733,0.8119,0.8453,0.874,0.8983,0.9189,0.9361,0.9503,0.962,0.9716,0.9792,0.9854,0.9902,0.9939,0.9967,0.9989,1,1.001,1.002,1.003,1.003,1.003,1.003,1.003,1.003,1.002,1.002,1);
+  --cft-soft:1080ms linear(0,0.01954,0.06813,0.134,0.2086,0.2864,0.3633,0.4369,0.5057,0.5687,0.6256,0.6766,0.7218,0.7615,0.7961,0.8263,0.8524,0.8748,0.8941,0.9105,0.9246,0.9365,0.9467,0.9552,0.9625,0.9686,0.9737,0.9781,0.9817,0.9847,0.9873,0.9894,0.9912,0.9927,0.9939,0.995,0.9958,0.9965,0.9971,0.9976,1);
+}
+
+/* Two lines: what is so, in the second colour; what it is about, in the first. */
+.cft-2{display:grid;margin:0;font:600 15px/20px var(--u-sans);letter-spacing:-.01em;text-wrap:balance}
+.cft-2>span{color:var(--u-text-2)}
+.cft-2>b{font-weight:600;color:var(--u-text)}
+/* ---------- an outcome ships ---------- */
+.cft-pass{position:fixed;z-index:72;top:calc(68px + var(--u-safe-t,0px));inset-inline-end:20px;width:min(340px,calc(100vw - 24px));border-radius:20px;background:var(--u-panel);box-shadow:var(--u-shadow-float);animation:cft-pass var(--cft-move)}
+.cft-pass>button{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:center;width:100%;min-height:92px;padding:0 20px 0 4px;border:0;border-radius:inherit;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.cft-pass canvas{pointer-events:none}
+.cft-pass .pic.cap{justify-self:center;width:74px;height:74px}
+.cft-pass .cft-2{padding-block:14px}
+.cft-pass .cft-2>b{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.cft-pass .cft-2>*{animation:cft-say .5s cubic-bezier(.22,1,.36,1) .16s backwards}
+.cft-pass .cft-2>b{animation-delay:.22s}
+.cft-pass[data-beat=out]{opacity:0;transform:scale(.97);transition:opacity .28s ease-out .06s,transform .34s cubic-bezier(.32,.72,0,1) .06s;pointer-events:none}
+@keyframes cft-pass{from{opacity:0;transform:translateY(-14px) scale(.96)}}
+@keyframes cft-say{from{opacity:0;transform:translateY(8px)}}
+.phn~.cft-top .cft-pass{top:calc(10px + var(--u-safe-t,0px));inset-inline:12px;width:auto}
+
+/* ---------- on its way ---------- */
+/* what closed at once, on its way out (letgo.ts): a picture, still but for its leaving */
+.cft-gone{position:fixed!important;z-index:59!important;margin:0!important;max-width:none!important;max-height:none!important;pointer-events:none!important}
+.cft-gone.isg{background:none!important}
+.cft-gone,.cft-gone *{animation:none!important;transition:none!important}
+.cft-flight{position:fixed;inset:0 auto auto 0;z-index:90;margin:0;padding:0;border:0;overflow:visible;background:none;pointer-events:none;will-change:transform}
+
+/* ---------- a project's capsules, to choose from ---------- */
+.cft-ring{display:block;width:calc(100% + 40px);height:272px;margin:-20px -20px -20px;cursor:grab;touch-action:pan-y;-webkit-user-select:none;user-select:none;outline:0;-webkit-tap-highlight-color:transparent}
+.cft-ring:active{cursor:grabbing}
+/* what lies on the floor goes out before the stage's own edge */
+.cft-ring:not(.in-card){-webkit-mask-image:linear-gradient(to top,transparent,#000 26px);mask-image:linear-gradient(to top,transparent,#000 26px)}
+.phn .cft-ring{width:calc(100% + 32px);margin-inline:-16px}
+/* With a phone's keyboard up it is as tall as leaves it whole over the name being typed onto it: the actions stand on one
+   row meanwhile, and the name close under it. 283 is the rest of the sheet, and the 48 it keeps from the top. */
+@media (orientation:portrait){
+  html[data-capsule][data-u-at=phone][data-u-kb] .np-sh:has(.cft-ring) .cft-ring{height:clamp(96px,calc(var(--app-h,443px) - 283px),160px);margin-block:-14px -12px}
+  html[data-capsule][data-u-at=phone][data-u-kb] .np-sh:has(.cft-ring) .np-form{gap:12px}
+  html[data-capsule][data-u-at=phone][data-u-kb] .np-sh:has(.cft-ring) .u-sheet-f{flex-direction:row;flex-wrap:nowrap}
+  html[data-capsule][data-u-at=phone][data-u-kb] .np-sh:has(.cft-ring) .u-sheet-f>.u-btn{flex:1 1 auto;width:auto;min-width:0}
+}
+.cft-ring[data-off]{cursor:default}
+/* Named already, at the head of a proposal: lower, and as wide as the card, the ones beside it going out at its edges. */
+.cft-ring.in-card{width:100%;height:176px;margin:-26px 0 -16px;-webkit-mask-image:linear-gradient(to right,transparent,#000 15%,#000 85%,transparent),linear-gradient(to top,transparent,#000 26px);-webkit-mask-composite:source-in;mask-image:linear-gradient(to right,transparent,#000 15%,#000 85%,transparent),linear-gradient(to top,transparent,#000 26px);mask-composite:intersect}
+.phn .cft-ring.in-card{width:100%;height:148px;margin-inline:0}
+
+/* ---------- a project's icon ---------- */
+.pic.cap{border-radius:0;overflow:visible;background:var(--cap-dark) center/contain no-repeat}
+[data-mode=paper] .pic.cap{background-image:var(--cap-light)}
+.rail .cft-rc>.pic.cap{width:30px;height:30px}
+/* where an icon is chosen, it fills its tile as a picture does: always square, so no part of it is ever cut */
+:is(.np-tile,.aki-icon)>.pic.cap{width:86%;height:auto;aspect-ratio:1}
+:is(.np-ik,.ikg) .ikc>.pic.cap{width:26px;height:26px}
+.cft-rc{display:grid;place-items:center;transition:scale var(--cft-move),opacity .2s ease-out}
+.cft-rc[data-away]{opacity:0;scale:.4;transition:none}
+
+/* ---------- the head of a new project's setup discussion ---------- */
+.cft-setup{flex:none;height:128px;margin-block:4px 8px}
+/* its rounded end on the messages' own edge */
+.cft-setup>canvas{display:block;margin-inline-start:-22px;pointer-events:none}
+.cft-setup[data-away]>canvas{visibility:hidden}
+
+/* ---------- the first sync ---------- */
+.cft-launch{position:fixed;z-index:60;left:calc(50% - 160px);top:calc(50% - 250px);width:320px;height:320px;pointer-events:none}
+/* its words make room for the capsule as it comes, and only then */
+html[data-capsule] .isg .isgc{transition:translate .6s cubic-bezier(.22,1,.36,1)}
+html[data-launch]:not([data-u-at=phone]) .isg .isgc{translate:0 112px}
+html[data-launch=last] .scr.app{visibility:hidden}
+html[data-launch=last] .scr.app .wmk{visibility:visible}
+/* its capsule lifts out of the lockup: the one that lands there is the last of the wait's */
+html[data-launch]:not([data-launch=wait]) .scr.app .wmk svg>g:first-of-type{animation:cft-lift .32s ease-out both}
+@keyframes cft-lift{to{opacity:0}}
+html[data-launch]:not([data-launch=wait]) .cft-bar{opacity:0}
+
+/* ---------- no Pill Pals: an agent is its harness's own mark, in the place the pal had ---------- */
+.cft-mark{display:inline-grid;place-items:center;width:32px;height:32px;color:var(--u-text-2)}
+.cft-mark>:is(.pg,svg,img){width:18px;height:18px}
+.mnv.cft-mark{width:24px;height:24px}
+.hd-pal>.cft-mark{width:auto;height:auto}
+html[data-capsule]{
+  .desk-intro,.pal-perch,.desk-own,.desk-side,.desk-rest{display:none}
+  .desk-perched{margin-top:0}
+  .desk-own~.desk-st{padding-left:0!important}
+  .np-pal{display:none}
+  .np-role{grid-template-columns:minmax(0,1fr)}
+  .np-form{gap:20px}
+}
+/* Roles names what runs each in its Model column already: the pal's place is given back to the words. */
+html[data-capsule] .rlp .rlc>.rls{display:none}
+html[data-capsule] .rlp .rlg>.rlc{--rl-pal:0px}
+@container rlpl (width < 601px){html[data-capsule] .rlp .rlc>.rlb :is(.rlh){margin-inline-start:-12px}}
+@container rlpl (width >= 980px){
+  html[data-capsule] .rlp .rl-led{--rl-cols:0px minmax(200px,1.4fr) minmax(244px,1.2fr) minmax(168px,1fr) minmax(160px,.9fr) var(--rl-act)}
+  html[data-capsule] .rlp .rlc>.rlb{margin-inline-start:calc(-1 * var(--rl-gap))}
+}
+html[data-capsule]:not([data-u-at=phone]){
+  .np-role-b{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px}
+  .np-role-n{grid-area:1/1}
+  .np-role-h{grid-area:2/1}
+  .np-role-c{grid-area:1/2/3/3;padding-top:0}
+}
+@media (prefers-reduced-motion:reduce){
+  .cft-pass,.cft-pass .cft-2>*{animation:none}
+  .cft-rc{transition:none}
+}
+
+/* ---------- the review bar (never shipped) ---------- */
+.cft-top{display:contents;color:var(--u-text)}
+.cft-bar{position:fixed;z-index:75;top:calc(8px + var(--u-safe-t,0px));left:50%;translate:-50% 0;display:grid;justify-items:center;gap:8px;font:500 13px/20px var(--u-sans)}
+.cft-bar button{border:0;color:inherit;font:inherit;cursor:pointer}
+.cft-bar-b{height:32px;padding:0 14px;border-radius:999px;background:var(--u-text);color:var(--u-ground)!important}
+.cft-bar-m{display:grid;gap:2px;width:296px;padding:8px;border-radius:16px;background:var(--u-control);box-shadow:var(--u-shadow-float)}
+[data-mode=paper] .cft-bar-m{background:var(--u-paper)}
+.cft-bar-c{display:grid;justify-items:start;padding:8px 12px;border-radius:10px;background:transparent;text-align:start}
+.cft-bar-c>b{font-weight:600}
+.cft-bar-c>span{color:var(--u-text-2)}
+.cft-bar-c[aria-pressed=true]{background:color-mix(in srgb,var(--u-text) 9%,transparent)}
+.cft-bar-p{display:flex;flex-wrap:wrap;gap:6px;padding:8px 4px 4px}
+.cft-bar-p>button{height:32px;padding:0 14px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 9%,transparent)}
+.phn~.cft-top .cft-bar{top:auto;bottom:calc(84px + var(--u-safe-b,0px));justify-items:center}
+.phn~.cft-top .cft-bar-m{order:-1}

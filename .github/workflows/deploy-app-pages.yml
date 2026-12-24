@@ -1,0 +1,258 @@
+# Publishes a published release's web app to Cloudflare Pages, project
+# pill-app, served at https://app.pill.link: where pill.link's pairing links
+# land (`/pair/<hub>` answers 303 to `app.pill.link/?relay=…&hub=…#k=…&t=…`).
+#
+# Two jobs, so nothing the tag's build runs ever sees the Pages token:
+# - build: no environment, no secrets. Builds pill/client/app from the tag
+#   (its code and every build dependency run here) and hands dist/ on as an
+#   artifact.
+# - publish: the `app-pages` environment. As mirror.yml, its tooling and the
+#   maintainer keys come from the default branch: the tag's signature is
+#   checked against them (a tag GitHub made on publishing a release started by
+#   hand has none: the release's manifest, signed on the YubiKey and checked
+#   by the default branch's pill-release, must then name the tag's commit),
+#   the release must be the newest stable one (a
+#   prerelease, or an older line's patch, never replaces app.pill.link), and
+#   dist/ must say it was built, clean, from the tag's commit. Then the
+#   default branch's pill/scripts/deploy-app-pages.py checks dist/ and
+#   publishes it.
+#
+# Both run on GitHub's hosted ubuntu-24.04 once the repository is public
+# (free; each job is light), on Boat CI VMs (build on boat, publish on
+# boat-small) while it is private, so they spend no Actions minutes.
+# publish's git, gh, jq and python3 are checked, and installed if missing,
+# from the default branch's pill/scripts/ci/apt-install.sh.
+#
+# Built with no PILL_APP_VERSION: one static app serves hubs of every
+# version, so it takes the version its hub's first welcome names, as a dev
+# build does. Built as one version, it would offer an update to every hub on
+# another, and reloading would bring back the same bundle.
+#
+# The Cloudflare token lives in the `app-pages` environment
+# (CLOUDFLARE_API_TOKEN, a token with Pages Edit on the account; the account
+# id as the variable CLOUDFLARE_ACCOUNT_ID). Keep its deployment rule at
+# "Selected tags: v*.*.*" with required reviewers. A run by hand is
+# `gh workflow run deploy-app-pages.yml --ref vX.Y.Z -f tag=vX.Y.Z`, and is
+# refused unless the ref is that tag. Rollback to an older stable release:
+# the same with `-f rollback=true`, or the Pages dashboard (Deployments,
+# Rollback). A published prerelease, a Redpill build (`-redpill.N`) among
+# them, skips both jobs cleanly, as mirror.yml skips it.
+
+name: deploy-app-pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The published release whose app to publish (vX.Y.Z)"
+        required: true
+      rollback:
+        description: "Publish it though a newer stable release exists (a rollback)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-app-pages
+  cancel-in-progress: false
+
+env:
+  # GitHub's hosted Linux runners run in C.UTF-8 (Boat CI VMs set
+  # en_US.UTF-8): one collation (sort, ls, Node's default locale) wherever
+  # this runs.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  NODE_VERSION: "24.22.3"
+
+jobs:
+  build:
+    name: Build the tag's app
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    # A Redpill build (`-redpill.N`, published to R2 alone) or any other
+    # prerelease never replaces app.pill.link: its `release` event is
+    # skipped, not failed. A run by hand still refuses a non-vX.Y.Z tag.
+    if: >-
+      ${{ github.event_name != 'release' || (
+        !contains(github.event.release.tag_name, '-redpill.') &&
+        !github.event.release.prerelease ) }}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Tag
+        id: tag
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$tag is not a stable release tag (vX.Y.Z)"; exit 1; }
+          [ "$GITHUB_REF" = "refs/tags/$tag" ] || { echo "::error::run this for $tag from its tag (--ref $tag), not $GITHUB_REF"; exit 1; }
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          unset PILL_APP_VERSION
+          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app run build
+          cat pill/client/app/dist/pill-build.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-pages-dist
+          path: pill/client/app/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Check, publish to app.pill.link
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    # Room to build pill-release, for a tag that is not signed.
+    timeout-minutes: 30
+    needs: build
+    # The Pages token lives in this environment's secrets, with its own
+    # reviewers, and it is restricted to v*.*.* tags (see the header).
+    environment: app-pages
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_TERM_COLOR: never
+    steps:
+      # The default branch: the maintainer keys and the deploy script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tools
+        run: bash trusted/pill/scripts/ci/apt-install.sh git gh jq python3
+
+      - name: The tag is on the default branch, and signed by a maintainer if signed at all
+        id: signed
+        working-directory: trusted
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          signers="$RUNNER_TEMP/maintainers_allowed_signers"
+          cp pill/scripts/maintainers_allowed_signers "$signers"
+          grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on the default branch"; exit 1; }
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" HEAD || { echo "::error::$TAG is not on the default branch"; exit 1; }
+          tag_sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$TAG is no commit"; exit 1; }
+          # An unsigned tag is one GitHub made on publishing a release started
+          # by hand (release.yml, mode release): it is taken only for a
+          # manifest the YubiKey signed that names this very commit, checked
+          # below. A tag that is signed, but not by a maintainer, never is.
+          signed=false
+          if [ "$(git cat-file -t "refs/tags/$TAG")" = tag ]; then
+            git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
+              || { echo "::error::$TAG's signature does not verify against the default branch's maintainer keys"; exit 1; }
+            signed=true
+          fi
+          echo "TAG_SHA=$tag_sha" >>"$GITHUB_ENV"
+          echo "signed=$signed" >>"$GITHUB_OUTPUT"
+
+      - name: Toolchain
+        if: steps.signed.outputs.signed != 'true'
+        working-directory: trusted
+        run: bash pill/scripts/ci/setup-rust.sh
+
+      - name: "An unsigned tag: the release's YubiKey-signed manifest names its commit"
+        if: steps.signed.outputs.signed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd trusted/pill && cargo build --release --locked -p pill-release)
+          pr=trusted/pill/target/release/pill-release
+          root=trusted/pill/crates/release/keys/root.json
+          { "$pr" root no-test-keys && "$pr" root no-test-keys --root "$root"; } \
+            || { echo "::error::the default branch's release root names a published test key"; exit 1; }
+          got="$RUNNER_TEMP/signed-release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --pattern manifest.json.sig --dir "$got"
+          # As of when it was published: the manifest here says which commit
+          # the release is of, which does not expire, and a rollback is to a
+          # release that may have. The signature is over that date too.
+          published="$(jq -r .published_at "$got/manifest.json")"
+          [[ "$published" =~ ^[0-9]+$ ]] || { echo "::error::$TAG's manifest does not say when it was published"; exit 1; }
+          "$pr" verify --now "$published" --channel stable --root "$root" --manifest "$got/manifest.json" --sig "$got/manifest.json.sig" \
+            || { echo "::error::$TAG is not signed, and its manifest does not verify"; exit 1; }
+          channel="$(jq -r .channel "$got/manifest.json")"
+          version="$(jq -r .version "$got/manifest.json")"
+          commit="$(jq -r .commit "$got/manifest.json")"
+          [ "$channel" = stable ] || { echo "::error::$TAG is not signed, and its manifest is of $channel, not stable"; exit 1; }
+          [ "v$version" = "$TAG" ] || { echo "::error::the manifest is v$version, the release $TAG"; exit 1; }
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && [ "$commit" = "$TAG_SHA" ] \
+            || { echo "::error::$TAG is not signed, and its signed manifest names the commit '$commit', not the tag's $TAG_SHA"; exit 1; }
+          echo "$TAG is not signed; its YubiKey-signed manifest names its commit $TAG_SHA"
+
+      # Only the newest stable release replaces app.pill.link for every relay
+      # client. A prerelease, a release on another channel, or an older
+      # line's patch published after a newer release is refused; a rollback
+      # to an older stable release is asked for by hand (`rollback`).
+      - name: The newest stable release, or a rollback asked for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK: ${{ inputs.rollback }}
+        run: |
+          set -euo pipefail
+          read -r draft pre < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          [ "$draft" = false ] || { echo "::error::$TAG is still a draft"; exit 1; }
+          [ "$pre" = false ] || { echo "::error::$TAG is a prerelease: app.pill.link takes stable releases only"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir "$RUNNER_TEMP/release"
+          channel="$(jq -r .channel "$RUNNER_TEMP/release/manifest.json")"
+          version="$(jq -r .version "$RUNNER_TEMP/release/manifest.json")"
+          [ "v$version" = "$TAG" ] || { echo "::error::the manifest is v$version, the release $TAG"; exit 1; }
+          [ "$channel" = stable ] || { echo "::error::$TAG is on the $channel channel: app.pill.link takes stable releases only"; exit 1; }
+          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$newest" != "$TAG" ]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$ROLLBACK" = true ]; then
+              echo "::warning::$newest is newer; publishing $TAG as a rollback"
+            else
+              echo "::error::$newest is the newest stable release, not $TAG: nothing published (a rollback is -f rollback=true)"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-pages-dist
+          path: dist
+
+      - name: dist/ is a clean build of the tag
+        run: |
+          set -euo pipefail
+          built="$(jq -r .commit dist/pill-build.json)"
+          dirty="$(jq -r .dirty dist/pill-build.json)"
+          [ "$built" = "$TAG_SHA" ] || { echo "::error::dist/ says it was built from $built, not $TAG ($TAG_SHA)"; exit 1; }
+          [ "$dirty" = false ] || { echo "::error::dist/ says it was built with changes on top of $TAG"; exit 1; }
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --dist dist --check
+
+      - name: Publish
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::CLOUDFLARE_API_TOKEN (secret) and CLOUDFLARE_ACCOUNT_ID (variable) are needed in the app-pages environment"; exit 1; }
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --dist dist --project pill-app --branch main | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "published $TAG's app to https://app.pill.link" >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,483 @@
+// Dismiss an ask (Needs you, `notes/spec/needs.md`): a member ends an open ask with no answer. A quiet action of the
+// second rank, in "More" on the open ask, on its card in a thread and on a Settled row; never in the answer bar. It
+// asks first, in a window (a sheet from the foot on a phone): what dismissing does for this ask, an optional note kept
+// with it, "Keep ask" with the focus and "Dismiss ask" in the fault colour. It sends `ask.withdraw { ask, note }` and
+// nothing else: no answer is recorded. With a note, the hub sends it to the asking thread and wakes it; with none,
+// nothing is written into the thread and no turn starts. Done, a toast says so with
+// no Undo: it is final. Someone else answered or withdrew it meanwhile: a fault toast says which. No line to send it
+// on: the window stays, the note kept, and says so under the field.
+//
+// The window is mounted once, in the app's frame (`DismissHost`): the copy lets a dismissed ask go at once
+// (`predict.ts`), which takes its card, and the "More" that opened it, off the page while the answer is on its way.
+// Nothing waits for the hub: with the line open, "Dismiss ask" closes the window, says "Ask dismissed" and moves the
+// screen on in the same press, and a card kept in a thread repaints as dismissed. The hub refusing it (answered or
+// withdrawn meanwhile, or not taken) brings the ask back (the copy drops what it drew) and a fault toast says why with
+// View and Open thread; a note typed for a dismissal that did not go through is kept, and Dismiss on that ask opens
+// with it again. With no line to the hub it sends nothing and says so at once: a command made offline waits for the
+// line, and the window would wait with it.
+
+import { Show, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { Row } from "@pill/sync";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/solid/dialog";
+import { phone } from "../route";
+import { status, the, useRow } from "../sync";
+import { Ic, cap, now, str } from "../ui";
+import { agoWords } from "../attach/entityMeta";
+import { restore } from "../shell/settle";
+import { askPopoutTarget, offersPopout, openInNewWindow, popoutShortcutLabel } from "../shell/popout";
+import { isHiveWorker } from "../thread/hive-activity";
+import { settled as letGo } from "./held";
+import { showToast } from "./focusQueue";
+import { sayFault } from "./UndoToast";
+import type { About } from "./askToast";
+import { ALREADY_ANSWERED, ALREADY_WITHDRAWN, NOT_DISMISSED, dismissRefusal, faultKindOf } from "./refusal";
+import { noteToSend, sendWithdraw } from "./withdrawAsk";
+import "./dismiss.css";
+
+export { ALREADY_ANSWERED, ALREADY_WITHDRAWN, dismissRefusal };
+export const NOT_SENT = NOT_DISMISSED;
+export const DONE = "Ask dismissed";
+/** The note the hub keeps on an ask withdrawn because its thread was archived (`thread.archive`). */
+const ARCHIVED = "its thread was archived";
+
+/**
+ * Who asked, as the ask shows it: its role's name, Hive in a project, else the assistant. An ask a View raised while the
+ * member viewed it (`raised.by.kind == "page"`, Sidebar Pages S4) is the View's: no thread, no role.
+ */
+export function askerName(thread: Row | null | undefined, role: Row | null | undefined, ask?: Row | null): string {
+  if (str((((ask?.raised ?? {}) as Row).by as Row | null | undefined)?.kind) === "page") return "The view";
+  return cap(str(role?.name)) || (str(thread?.project) ? "Hive" : "The assistant");
+}
+
+/**
+ * Raised for a running agent in the middle of its turn (a harness's permission or question): the hub raised it, in a
+ * turn of the asking thread, and that thread is not settled. Dismissed, the agent is told at once that it closed with
+ * no answer, and carries on.
+ */
+export function inTurn(ask: Row | null | undefined, thread: Row | null | undefined): boolean {
+  const by = (((ask?.raised ?? {}) as Row).by ?? {}) as Row;
+  return str(by.kind) === "hub" && !!str(ask?.turn) && !!str(ask?.thread) && str(thread?.state) !== "archived";
+}
+
+/**
+ * Whether the asking thread is settled for Dismiss: archived (or shown on a Settled row, `settledRow`), and not a hidden
+ * Hive worker. A worker archived since it asked keeps its asks, and a note dismissing one still reaches its scope's
+ * check-in (`ask.withdraw`), so it is never settled, even on a Settled row.
+ */
+export function isSettledAskThread(thread: Row | null | undefined, settledRow = false): boolean {
+  return (settledRow || str(thread?.state) === "archived") && !isHiveWorker(thread);
+}
+
+type DismissFacts = { asker: string; blocking: boolean; settled: boolean; midTurn?: boolean };
+
+/** What dismissing does for this ask, said before it is done, then that it cannot be undone. What a note does is
+ * the hint's to say (`dismissHint`), never this line's too. */
+export function dismissLine(f: DismissFacts): string {
+  const asker = f.asker || "The assistant";
+  if (f.settled) return "Its thread was settled. If the thread is restored, this ask does not come back. This cannot be undone.";
+  if (f.midTurn) return `${asker} is working and waiting on this. Dismissing lets it carry on with no answer: a permission counts as not given. This cannot be undone.`;
+  if (f.blocking) return `${asker} is waiting on this. Dismissing ends the wait with no answer. This cannot be undone.`;
+  return "It leaves your Inbox with no answer. This cannot be undone.";
+}
+
+/** The hint under the note: what a note does, or that it stays with the ask. */
+export function dismissHint(f: DismissFacts): string {
+  const asker = f.asker || "The assistant";
+  // Inside a sentence the assistant is not a name.
+  const inLine = asker === "The assistant" || asker === "The view" ? asker.toLowerCase() : asker;
+  if (f.settled) return "Kept with the ask.";
+  if (f.midTurn) return "Add a note to steer the running turn, or leave blank to dismiss quietly.";
+  if (f.blocking) return "Add a note to wake the thread with instructions, or leave blank to dismiss quietly.";
+  return `Add a note to wake ${inLine}, or leave blank to dismiss quietly.`;
+}
+
+/**
+ * Whether a withdrawal is a member's dismissal: by its own command (`explicit`, set by `ask.withdraw`), from a member,
+ * with no rule. One the record made as a side effect (its thread settled or removed, an edit, a rule, a lapse), or the
+ * asker's own, is not.
+ */
+export function isDismissal(withdrawn: Row | null | undefined): boolean {
+  const w = (withdrawn ?? {}) as Row;
+  return w.explicit === true && str(((w.by ?? {}) as Row).kind) === "member" && !w.rule;
+}
+
+/** The word for a closed ask's state: one state on the wire (`withdrawn`), two words on screen. */
+export function stateWord(ask: Row | null | undefined): string {
+  const s = str(ask?.state);
+  if (s === "answered") return "Answered";
+  if (s === "withdrawn") return isDismissal(ask?.withdrawn as Row | undefined) ? "Dismissed" : "Withdrawn";
+  return "";
+}
+
+/**
+ * How a closed ask's withdrawal reads: who dismissed it and when ("You dismissed this ask 2 min ago"), the note kept
+ * with it, and the note's label ("Your note", "Sam’s note"). A withdrawal that is not a dismissal names nobody and
+ * labels nothing.
+ */
+export function withdrawnWords(
+  withdrawn: Row | null | undefined,
+  me: string | null | undefined,
+  name: (member: string) => string,
+  now: number = Date.now(),
+): { who: string; note: string; label: string } {
+  const w = (withdrawn ?? {}) as Row;
+  const by = (w.by ?? {}) as Row;
+  const note = str(w.note).trim();
+  // Withdrawn with its thread, whoever settled it: said in the app's words.
+  if (w.explicit !== true && note === ARCHIVED) return { who: "", note: "Its thread was settled, so this ask was withdrawn.", label: "" };
+  if (!isDismissal(w)) return { who: "", note, label: "" };
+  const member = str(by.member);
+  const mine = !!member && member === me;
+  const named = mine ? "You" : name(member) || "A member";
+  // "2 min ago", "just now"; past a week a bare date, said "on 9 Dec".
+  const when = agoWords(Number(w.at) || null, now);
+  const said = !when ? "" : when === "just now" || when.endsWith(" ago") ? ` ${when}` : ` on ${when}`;
+  return { who: `${named} dismissed this ask${said}`, note, label: mine ? "Your note" : `${named}\u2019s note` };
+}
+
+// ---- The window, mounted once ----
+
+export interface Dismissing {
+  ask: string;
+  asker: string;
+  blocking: boolean;
+  settled: boolean;
+  /** Raised for a running agent in the middle of its turn. */
+  midTurn?: boolean;
+  /** The control the focus returns to when the ask is kept. */
+  from: HTMLElement | null;
+  /**
+   * Where the focus lands when the window closes and `from` has gone with the dismissal (a card that repaints in place
+   * as dismissed: its block that says so; a card whose ask was answered or withdrawn elsewhere meanwhile: the card
+   * itself). Left out, or nothing there, the window sends it back as it would.
+   */
+  landing?: () => HTMLElement | null;
+  /** Run once the ask is dismissed, on the screen it was dismissed from: where the screen goes next. */
+  onDone?: () => void;
+  /**
+   * `onDone` places the focus itself (the next ask, a neighbouring row): the window leaves it alone. Otherwise the
+   * focus goes back as the window would send it.
+   */
+  focuses?: () => boolean;
+  /** The ask's title and where it lives: the toast says `Dismissed “<Title>”` with Open thread and View (`askToast.ts`). */
+  about?: About;
+}
+
+/** What a dismissal's toast says about the ask, from its row and its thread's. */
+export function dismissAbout(a: Row, thread: Row | null | undefined): About {
+  // The ask's project, else its thread's (as the copy holds it), so Open thread never lands at Home by mistake.
+  const threadId = str(a.thread) || null;
+  const t = thread ?? (threadId ? the().row("thread", threadId) : null);
+  const project = str(a.project) || str(t?.project) || null;
+  return {
+    title: str(a.title) || "Ask",
+    approve: false,
+    ask: str(a.id) || undefined,
+    thread: threadId,
+    threadTitle: str(t?.title) || undefined,
+    project,
+    projectName: project ? str(the().row("project", project)?.name) || undefined : "Home",
+  };
+}
+
+const [dismissing, setDismissing] = createSignal<Dismissing | null>(null, { ownedWrite: true });
+// What the window last showed: drawn while it animates closed, so it never empties on its way out.
+const [last, setLast] = createSignal<Dismissing | null>(null, { ownedWrite: true });
+const [note, setNote] = createSignal("", { ownedWrite: true });
+const [why, setWhy] = createSignal("", { ownedWrite: true });
+// Closed by a dismissal, on a screen that places the focus itself (the next ask, the next row): the focus is the
+// screen's to place, not sent back to a "More" that has gone.
+const [done, setDone] = createSignal(false, { ownedWrite: true });
+
+/**
+ * The asks this device is dismissing, or has dismissed, with the note sent and when. Written before the send, in a
+ * plain map, so a card kept by id reads it as the copy lets the ask go: it shows the ask as dismissed at once, until
+ * its record is read (`AskCard.tsx`). A refusal takes it out.
+ */
+const here = new Map<string, { note: string; at: number; done: boolean }>();
+const [hereRev, setHereRev] = createSignal(0, { ownedWrite: true });
+/** The dismissals on their way to the hub, by ask. */
+const flying = new Set<string>();
+/** A note typed for a dismissal the hub did not take while the ask stayed open: Dismiss on that ask starts with it. */
+const unsent = new Map<string, string>();
+
+/** This device's dismissal of `id`, on its way (`done: false`) or taken (`done: true`); null when there is none. */
+export function dismissedHere(id: string): { note: string; at: number; done: boolean } | null {
+  hereRev();
+  return here.get(id) ?? null;
+}
+
+/** The line to the hub is open: a command sent now is answered, not kept for later. */
+const lineOpen = () => status()?.line === "open";
+
+/** The ask whose dismissal is on its way, if any: its screen says so instead of "Sending your answer". */
+export function isDismissingAsk(id: string): boolean {
+  hereRev();
+  return flying.has(id);
+}
+
+/**
+ * Whether the question is open now, asked from a control inside `el` (a card's own Dismiss or More): the card holds its
+ * ask while it is asked, so what opened it, or the card, is still there for the focus when it closes.
+ */
+export function dismissOpenIn(el: Element | null | undefined): boolean {
+  const from = dismissing()?.from;
+  return !!el && !!from && el.contains(from);
+}
+
+/** Asks before dismissing `ask`: a note typed for it before, not sent, is in the field again. */
+export function openDismiss(d: Dismissing): void {
+  setNote(unsent.get(d.ask) ?? "");
+  setWhy("");
+  setDone(false);
+  setLast(d);
+  setDismissing(d);
+}
+
+/** Keeps the ask: the window closes, the focus back on what opened it. */
+function keep(): void {
+  setDismissing(null);
+}
+
+/**
+ * The toast a dismissal leaves: `Dismissed “<Title>”` with Open thread and View, never a fake Undo. Refused, a fault,
+ * which comes after the screen moved on: it waits for a toast with a live Undo to go, never takes it away (`sayFault`).
+ */
+function said(text: string, about: About[]): void {
+  if (text === DONE) showToast({ text, taken: [], asks: [], reopen: null, ticks: false, dismissed: true }, about);
+  else sayFault({ text, taken: [], asks: [], reopen: null, ticks: false, tone: "fault", fault: faultKindOf(text) }, about);
+}
+
+/**
+ * Dismisses the ask asked about, at once: the dismissal goes, the window closes, the toast says so and the screen moves
+ * on, all in this press; the hub's answer only undoes it. Refused because the ask ended meanwhile (answered, withdrawn),
+ * or not taken: the ask is back (the copy drops what it drew), and a fault toast says why (#19748, items 8 and 13),
+ * with View and Open thread. Not taken while the ask is still open: the note is kept for the next Dismiss of it.
+ */
+function dismiss(): void {
+  const d = dismissing();
+  if (!d) return;
+  setWhy("");
+  // No line: sent now it would wait, unanswered, for the line to come back. Nothing is sent; the note stays.
+  if (!lineOpen()) {
+    setWhy(NOT_SENT);
+    return;
+  }
+  const typed = note();
+  // Written before the send: a card kept by id reads it as the copy lets the ask go, and repaints as dismissed.
+  here.set(d.ask, { note: noteToSend(typed), at: Date.now(), done: true });
+  flying.add(d.ask);
+  unsent.delete(d.ask);
+  setHereRev((n) => n + 1);
+  const pending = sendWithdraw(d.ask, typed);
+  const about = d.about ? [d.about] : [];
+  const places = !!d.onDone && !!d.focuses?.();
+  setDone(places);
+  // The screen places the focus itself (the next ask's title): the window, still open in this same press, lets go of
+  // it first, as a window long closed would have, so what opens next finds it free.
+  const at = typeof document !== "undefined" ? document.activeElement : null;
+  if (places && at instanceof HTMLElement && at.closest(".akd")) at.blur();
+  setDismissing(null);
+  said(DONE, about);
+  d.onDone?.();
+  void pending.then((res) => {
+    flying.delete(d.ask);
+    if (res.ok) {
+      letGo(d.ask, { state: "withdrawn" });
+      setHereRev((n) => n + 1);
+      return;
+    }
+    here.delete(d.ask);
+    // Still open (not sent, not taken): what was typed waits for the next Dismiss of it.
+    if (!res.closed && typed.trim()) unsent.set(d.ask, typed);
+    setHereRev((n) => n + 1);
+    said(res.words, about);
+  });
+}
+
+/**
+ * The question Dismiss asks: mounted once, in the app's frame. What it leaves is said in the Inbox's one toast
+ * (`UndoToast`), wherever it was asked.
+ */
+export function DismissHost(): JSX.Element {
+  const back = () => {
+    const d = dismissing() ?? last();
+    const from = d?.from;
+    if (from?.isConnected) return from;
+    // Its control went with the dismissal: where the screen that stays says the focus lands (`landing`). With none
+    // given, or nothing there, null: the window sends it back as it would (`Dismissing.landing`).
+    const landing = d?.landing?.();
+    return landing?.isConnected ? landing : null;
+  };
+  return (
+    <>
+      <Dialog open={!!dismissing()} onOpenChange={(o: boolean) => !o && keep()}>
+        <DialogBackdrop class="akd-veil" />
+        <DialogContent class={{ akd: true, "akd-ph": phone() }} initialFocus=".akd-keep" finalFocus={done() ? "none" : back}>
+          <Show when={dismissing() ?? last()}>
+            {(d) => (
+              <div class="akd-in">
+                <DialogTitle class="akd-t">Dismiss this ask?</DialogTitle>
+                <DialogDescription class="q akd-q">{dismissLine(d())}</DialogDescription>
+                <label class="akd-f">
+                  <span class="akd-l">Note (optional)</span>
+                  <textarea
+                    class="akd-n"
+                    rows={2}
+                    value={note()}
+                    aria-describedby="akd-h"
+                    onInput={(e) => setNote(e.currentTarget.value)}
+                  />
+                </label>
+                <p class="q akd-h" id="akd-h">
+                  {dismissHint(d())}
+                </p>
+                <Show when={why()}>
+                  <p class="akd-er" role="alert">
+                    {why()}
+                  </p>
+                </Show>
+                <div class="akd-b">
+                  <button type="button" class="btn akd-keep" onClick={() => keep()}>
+                    Keep ask
+                  </button>
+                  <button type="button" class="btn pri dng akd-go" onClick={() => dismiss()}>
+                    Dismiss ask
+                  </button>
+                </div>
+              </div>
+            )}
+          </Show>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+// ---- "More" ----
+
+/** What "More" on an open ask tells the window, as `AskMoreMenu` asks it; `from` is its trigger. */
+export type MoreArgs = {
+  ask: Row;
+  thread?: Row | null;
+  role?: Row | null;
+  /** Its thread was settled (a Settled row, or its thread archived). */
+  settled?: boolean;
+  onDone?: () => void;
+  /** `onDone` places the focus itself: see `Dismissing.focuses`. */
+  focuses?: () => boolean;
+  /** Where the focus lands if More has gone when the window closes: see `Dismissing.landing`. */
+  landing?: () => HTMLElement | null;
+};
+
+/**
+ * The question "More" asks, from its props: a Settled row's thread is settled for Dismiss unless it is a hidden Hive
+ * worker's (`isSettledAskThread`), whose note still reaches its scope's check-in.
+ */
+export function dismissMenuArgs(p: MoreArgs, from: HTMLElement | null): Dismissing {
+  const a = p.ask;
+  return {
+    ask: str(a.id),
+    asker: askerName(p.thread, p.role, a),
+    blocking: !!a.blocking,
+    settled: isSettledAskThread(p.thread, !!p.settled),
+    midTurn: inTurn(a, p.thread),
+    from,
+    landing: p.landing,
+    onDone: p.onDone,
+    focuses: p.focuses,
+    about: dismissAbout(a, p.thread),
+  };
+}
+
+/**
+ * "More" on an open ask: its menu holds "Dismiss ask", drawn as an ordinary item (the fault colour is kept for the
+ * button that really does it). On a Settled row "Restore thread" comes first, then a rule (`restore`). Shown only
+ * while the ask is open.
+ */
+export function AskMoreMenu(props: MoreArgs & {
+  /** The settled thread "Restore thread" brings back: a Settled row's menu only. */
+  restore?: string;
+  /** Its accessible name: "More" by default. */
+  label?: string;
+  class?: string;
+  /** Called as the question opens, or Restore thread is pressed, before anything is sent (a list notes the rows around it). */
+  onOpen?: () => void;
+  /** Restore thread was sent: its answer, for a list to place the keyboard once the row has gone. */
+  onRestore?: (answer: Promise<unknown>) => void;
+}): JSX.Element {
+  let trigger: HTMLElement | undefined;
+  const open = () => {
+    props.onOpen?.();
+    openDismiss(dismissMenuArgs(props, trigger ?? null));
+  };
+  return (
+    <Show when={str(props.ask.state) === "open"}>
+      <Menu
+        onAction={(v) => {
+          if (v === "dismiss") requestAnimationFrame(open);
+          else if (v === "popout") void openInNewWindow(askPopoutTarget(str(props.ask.id), str(props.ask.project) || str(props.thread?.project) || null, str(props.ask.title)));
+          else if (v === "restore" && props.restore) {
+            props.onOpen?.();
+            // Restored whether or not anyone listens for the answer: an optional call would skip its argument.
+            const sent = restore(props.restore);
+            props.onRestore?.(sent.answer);
+          }
+        }}
+      >
+        <MenuTrigger class={`ib akd-more ${props.class ?? ""}`.trim()} aria-label={props.label ?? "More"} title="More" ref={(el: HTMLElement) => (trigger = el)}>
+          <Ic i="i-more" class="ic s" />
+        </MenuTrigger>
+        <MenuContent class="pop upop akd-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+          <Show when={props.restore}>
+            <MenuItem class="mi" value="restore">
+              <span>Restore thread</span>
+            </MenuItem>
+          </Show>
+          {/* Its own window (Wave N3): never on a phone, nor in its own pop-out. */}
+          <Show when={offersPopout(`ask:${str(props.ask.id)}`)}>
+            <MenuItem class="mi" value="popout">
+              <span>Open in new window</span>
+              <span class="mt num">{popoutShortcutLabel()}</span>
+            </MenuItem>
+          </Show>
+          <MenuItem class={props.restore ? "mi sep" : "mi"} value="dismiss">
+            <span>Dismiss ask</span>
+          </MenuItem>
+        </MenuContent>
+      </Menu>
+    </Show>
+  );
+}
+
+/**
+ * Who dismissed a closed ask and when, and the note kept with it under its label, as a block under its head; nothing
+ * when there is neither. A note named "Dismissed" that a script can focus (after a dismissal), drawn with no ring.
+ */
+export function Dismissed(props: { ask: Row | null | undefined; id?: string; class?: string; ref?: (el: HTMLElement) => void; children?: (note: string) => JSX.Element }): JSX.Element {
+  const withdrawn = () => (props.ask?.withdrawn ?? undefined) as Row | undefined;
+  const by = () => ((withdrawn() ?? {}).by ?? {}) as Row;
+  const member = useRow("member", () => (str(by().kind) === "member" ? str(by().member) || null : null));
+  // Read against the app's clock, so "just now" moves on.
+  const words = () => withdrawnWords(withdrawn(), status()?.member, () => str(member()?.name), now());
+  return (
+    <Show when={str(props.ask?.state) === "withdrawn" && (words().who || words().note)}>
+      <div id={props.id} ref={(el: HTMLElement) => props.ref?.(el)} class={`${props.class ?? "akd-wd"} akd-blk`} role="note" aria-label={words().who ? "Dismissed" : undefined} tabindex="-1">
+        <Show when={words().who}>
+          <p class="akd-by">{words().who}</p>
+        </Show>
+        <Show when={words().label && words().note}>
+          <p class="q akd-nl">{words().label}</p>
+        </Show>
+        <Show when={words().note}>{props.children ? props.children(words().note) : <p class="akd-nt">{words().note}</p>}</Show>
+      </div>
+    </Show>
+  );
+}
+
+// For the tests only.
+if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
+  (globalThis as { __pillDismiss?: unknown }).__pillDismiss = { askerName, dismissLine, dismissHint, isSettledAskThread, dismissMenuArgs, dismissRefusal, withdrawnWords, stateWord, isDismissal, inTurn, noteToSend, dismissedHere, openDismiss, dismissing, isDismissingAsk, done };
+}

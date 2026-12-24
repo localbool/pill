@@ -1,0 +1,174 @@
+{
+  "spec": 1,
+  "id": "dev.pill.firebase",
+  "name": "Firebase",
+  "aliases": ["Firestore", "Crashlytics", "Google Firebase"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "App hosting, sign-in and databases from Google",
+  "about": "Deploys hosting, functions and security rules, edits Firestore data and reads Crashlytics crash reports.",
+  "setup_url": "https://console.firebase.google.com/",
+  "setup_note": "Sign in with your Google account in your browser.",
+  "tags": ["firebase", "google", "firestore", "realtime-database", "hosting", "cloud-functions", "database", "crashlytics", "security-rules"],
+  "category": "software_cloud",
+  "subcategory": "databases",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/firebase/firebase-tools",
+  "binary_name": "firebase",
+  "install": {
+    "strategy": "npm",
+    "version": "15.39.0",
+    "package_spec": "firebase-tools",
+    "allow_scripts": false,
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "firebase",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "NO_UPDATE_NOTIFIER": "1",
+      "CI": "true",
+      "METADATA_SERVER_DETECTION": "none"
+    },
+    "blocked_subcommands": [
+      ["emulators:start"],
+      ["emulators:exec"],
+      ["serve"],
+      ["functions:shell"],
+      ["login"],
+      ["login:add"],
+      ["login:ci"],
+      ["login:list"],
+      ["login:use"],
+      ["logout"],
+      ["experiments:enable"],
+      ["setup:emulators:database"],
+      ["setup:emulators:firestore"],
+      ["setup:emulators:pubsub"],
+      ["setup:emulators:storage"],
+      ["setup:emulators:ui"],
+      ["setup:emulators:dataconnect"],
+      ["crashlytics:symbols:upload"],
+      ["crashlytics:mappingfile:upload"],
+      ["crashlytics:mappingfile:generateid"],
+      ["dataconnect:sdk:generate"],
+      ["dataconnect:compile"],
+      ["init"],
+      ["studio:export"],
+      ["mcp"],
+      ["experimental:mcp"]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--token"
+      },
+      {
+        "flag": "--account"
+      },
+      {
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--out",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--open",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["projects:list"],
+        ["apps:list"],
+        ["apps:sdkconfig"],
+        ["apps:android:sha:list"],
+        ["functions:list"],
+        ["functions:log"],
+        ["functions:kits:list"],
+        ["firestore:databases:list"],
+        ["firestore:databases:get"],
+        ["firestore:indexes"],
+        ["firestore:locations"],
+        ["firestore:operations:list"],
+        ["firestore:operations:describe"],
+        ["firestore:backups:list"],
+        ["firestore:backups:get"],
+        ["firestore:backups:schedules:list"],
+        ["database:instances:list"],
+        ["database:get"],
+        ["database:settings:get"],
+        ["remoteconfig:get"],
+        ["remoteconfig:versions:list"],
+        ["crashlytics:issues:get"],
+        ["crashlytics:events:list"],
+        ["crashlytics:events:get"],
+        ["crashlytics:reports:list"],
+        ["crashlytics:reports:get"],
+        ["crashlytics:heapdumps:status"],
+        ["ailogic:config:get"],
+        ["ailogic:providers:list"],
+        ["ailogic:templates:list"],
+        ["ailogic:templates:get"],
+        ["ext:dev:list"],
+        ["ext:dev:usage"],
+        ["target"],
+        ["experiments:list"],
+        ["experiments:describe"],
+        ["help"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "config_dir_env": "CLOUDSDK_CONFIG"
+  },
+  "auth": {
+    "flow": "oauth_pkce",
+    "login_args": ["login", "--no-localhost"],
+    "login_complete_args": ["login", "{code}"],
+    "logout_args": ["logout"],
+    "test_args": ["projects:list", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Firebase: projects, apps, deploys (hosting, functions, rules), Firestore, Realtime Database, Remote Config, Crashlytics.",
+    "recommend_when": "Use for Firebase projects: deploy Hosting, Cloud Functions and security rules, read or edit Firestore and Realtime Database data, manage Remote Config, and read Crashlytics crash reports. Not for Supabase or Google Cloud (GCP).",
+    "capability_tags": ["projects", "deploy", "hosting", "functions", "firestore", "realtime-database", "remote-config", "crashlytics"],
+    "quick_examples": [
+      "firebase projects:list --json",
+      "firebase apps:list --project <project-id> --json",
+      "firebase firestore:databases:list --project <project-id> --json",
+      "firebase functions:list --project <project-id> --json",
+      "firebase deploy --only hosting --project <project-id>"
+    ],
+    "safety_notes": [
+      "deploy and hosting:channel:deploy publish to production hosting, functions and rules: confirm the project and --only targets first.",
+      "firestore:delete, firestore:bulkdelete, firestore:databases:delete and database:remove delete data; database:set, database:update and database:push overwrite it.",
+      "functions:delete, hosting:disable, hosting:sites:delete, apphosting:backends:delete and functions:secrets:destroy remove live resources.",
+      "auth:export writes every user's account data (including password hashes) to a local file.",
+      "remoteconfig:rollback changes the live Remote Config template.",
+      "Emulators, serve and functions:shell are blocked: they start local servers.",
+      "login, logout, mcp, --token and --account are blocked: the owner signs in and out in Settings, and a call always runs as the profile's own account.",
+      "init, studio:export, crashlytics symbol/mapping uploads and dataconnect:sdk:generate/compile are blocked: they download and run tools or write other agents' config."
+    ]
+  },
+  "permissions": {
+    "network": ["*.googleapis.com", "accounts.google.com", "auth.firebase.tools", "*.firebaseio.com", "*.firebasedatabase.app", "metadata-dot-firebase-prod.appspot.com"]
+  }
+}

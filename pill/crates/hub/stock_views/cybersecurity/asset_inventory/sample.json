@@ -1,0 +1,457 @@
+{
+ "review": {
+  "name": "Quarterly asset review",
+  "previous": "2026-12-06",
+  "current": "2026-12-20",
+  "source": "CMDB export",
+  "partial": "Frankfurt not exported"
+ },
+ "links": {
+  "discussion": "Gateway release triage",
+  "outcome": "Signed artifacts live"
+ },
+ "owners": [
+  "M. Chen",
+  "P. Nair",
+  "D. Park",
+  "E. Novak",
+  "L. Fischer",
+  "A. Rivera",
+  "J. Reyes",
+  "T. Mansour"
+ ],
+ "findings": [
+  {
+   "id": "FND-014",
+   "title": "OpenSSL X.509 name-constraint bypass",
+   "severity": "Critical",
+   "state": "Disputed"
+  },
+  {
+   "id": "FND-012",
+   "title": "Go net/http header smuggling",
+   "severity": "High",
+   "state": "Open"
+  },
+  {
+   "id": "FND-013",
+   "title": "SQL built from a request parameter",
+   "severity": "High",
+   "state": "Open"
+  },
+  {
+   "id": "FND-007",
+   "title": "Path traversal in archive extract",
+   "severity": "Medium",
+   "state": "Open"
+  },
+  {
+   "id": "FND-002",
+   "title": "Legacy TLS cipher suite enabled",
+   "severity": "Medium",
+   "state": "Open"
+  }
+ ],
+ "rows": [
+  {
+   "id": "AST-101",
+   "cells": {
+    "key": "api-gateway",
+    "name": "API gateway",
+    "kind": "Service",
+    "cohort": "Edge",
+    "site": "Dublin",
+    "owner": "M. Chen",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-EDGE-3",
+    "last_seen": "2026-12-20",
+    "before_alias": "api-gateway",
+    "before_version": "2.13.4",
+    "before_owner": "M. Chen",
+    "after_alias": "api-gateway",
+    "after_version": "2.14.0-rc2",
+    "after_owner": "M. Chen",
+    "finding_ids": "FND-014 FND-012"
+   }
+  },
+  {
+   "id": "AST-102",
+   "cells": {
+    "key": "edge-gw-01",
+    "name": "Edge gateway node 1",
+    "kind": "Host",
+    "cohort": "Edge",
+    "site": "Dublin",
+    "owner": "M. Chen",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-EDGE-3",
+    "last_seen": "2026-12-20",
+    "before_alias": "edge-gw-01",
+    "before_version": "nginx 1.27.2",
+    "before_owner": "M. Chen",
+    "after_alias": "edge-gw-01",
+    "after_version": "nginx 1.27.3",
+    "after_owner": "M. Chen",
+    "finding_ids": "FND-002"
+   }
+  },
+  {
+   "id": "AST-103",
+   "cells": {
+    "key": "edge-gw-02",
+    "name": "Edge gateway node 2",
+    "kind": "Host",
+    "cohort": "Edge",
+    "site": "Austin",
+    "owner": "M. Chen",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-EDGE-3",
+    "last_seen": "2026-12-20",
+    "before_alias": "edge-gw-02",
+    "before_version": "nginx 1.27.2",
+    "before_owner": "M. Chen",
+    "after_alias": "edge-gw-02",
+    "after_version": "nginx 1.27.3",
+    "after_owner": "M. Chen",
+    "finding_ids": "FND-002"
+   }
+  },
+  {
+   "id": "AST-104",
+   "cells": {
+    "key": "edge-gw-03",
+    "name": "Edge gateway node 3",
+    "kind": "Host",
+    "cohort": "Edge",
+    "site": "Austin",
+    "owner": "M. Chen",
+    "change": "New",
+    "reviewed": false,
+    "scope": "SR-EDGE-3",
+    "last_seen": "2026-12-20",
+    "before_alias": null,
+    "before_version": null,
+    "before_owner": null,
+    "after_alias": "edge-gw-03",
+    "after_version": "nginx 1.27.3",
+    "after_owner": "M. Chen",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-111",
+   "cells": {
+    "key": "payments-worker-3",
+    "name": "Payments worker",
+    "kind": "Service",
+    "cohort": "Payments",
+    "site": "Dublin",
+    "owner": "P. Nair",
+    "change": "Unmatched",
+    "reviewed": false,
+    "scope": "SR-PAY-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "pay-worker-legacy",
+    "before_version": "4.2.1",
+    "before_owner": "P. Nair",
+    "after_alias": "payments-worker-3",
+    "after_version": "4.3.0",
+    "after_owner": "P. Nair",
+    "match_reason": "Alias changed with the version",
+    "match_evidence": "Same host and port in both exports",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-112",
+   "cells": {
+    "key": "orders-svc",
+    "name": "Orders service",
+    "kind": "Service",
+    "cohort": "Payments",
+    "site": "Dublin",
+    "owner": "P. Nair",
+    "change": "Unchanged",
+    "reviewed": false,
+    "scope": "SR-PAY-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "orders-svc",
+    "before_version": "3.8.0",
+    "before_owner": "P. Nair",
+    "after_alias": "orders-svc",
+    "after_version": "3.8.0",
+    "after_owner": "P. Nair",
+    "finding_ids": "FND-013"
+   }
+  },
+  {
+   "id": "AST-113",
+   "cells": {
+    "key": "billing-xml",
+    "name": "Billing XML library",
+    "kind": "Package",
+    "cohort": "Payments",
+    "site": "Dublin",
+    "owner": "P. Nair",
+    "change": "Unchanged",
+    "reviewed": false,
+    "scope": "SR-PAY-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "billing-xml",
+    "before_version": "1.9.2",
+    "before_owner": "P. Nair",
+    "after_alias": "billing-xml",
+    "after_version": "1.9.2",
+    "after_owner": "P. Nair",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-114",
+   "cells": {
+    "key": "ledger-db",
+    "name": "Ledger database",
+    "kind": "Host",
+    "cohort": "Payments",
+    "site": "Frankfurt",
+    "owner": "P. Nair",
+    "change": "Unobserved",
+    "reviewed": false,
+    "scope": "SR-PAY-1",
+    "last_seen": "2026-12-06",
+    "before_alias": "ledger-db",
+    "before_version": "PostgreSQL 16.4",
+    "before_owner": "P. Nair",
+    "after_alias": null,
+    "after_version": null,
+    "after_owner": null,
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-121",
+   "cells": {
+    "key": "ci-runner-07",
+    "name": "CI runner 7",
+    "kind": "Host",
+    "cohort": "Build",
+    "site": "Austin",
+    "owner": "D. Park",
+    "change": "New",
+    "reviewed": false,
+    "scope": "SR-BLD-2",
+    "last_seen": "2026-12-20",
+    "before_alias": null,
+    "before_version": null,
+    "before_owner": null,
+    "after_alias": "ci-runner-07",
+    "after_version": "runner 17.6",
+    "after_owner": "D. Park",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-122",
+   "cells": {
+    "key": "build-cache",
+    "name": "Build cache",
+    "kind": "Service",
+    "cohort": "Build",
+    "site": "Austin",
+    "owner": "D. Park",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-BLD-2",
+    "last_seen": "2026-12-20",
+    "before_alias": "build-cache",
+    "before_version": "2.4.0",
+    "before_owner": "J. Reyes",
+    "after_alias": "build-cache",
+    "after_version": "2.4.0",
+    "after_owner": "D. Park",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-123",
+   "cells": {
+    "key": "artifact-store",
+    "name": "Artifact store",
+    "kind": "Service",
+    "cohort": "Build",
+    "site": "Austin",
+    "owner": "D. Park",
+    "change": "Unchanged",
+    "reviewed": false,
+    "scope": "SR-BLD-2",
+    "last_seen": "2026-12-20",
+    "before_alias": "artifact-store",
+    "before_version": "3.1.5",
+    "before_owner": "D. Park",
+    "after_alias": "artifact-store",
+    "after_version": "3.1.5",
+    "after_owner": "D. Park",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-131",
+   "cells": {
+    "key": "ingest-worker",
+    "name": "Ingest worker",
+    "kind": "Service",
+    "cohort": "Ingest",
+    "site": "Dublin",
+    "owner": "E. Novak",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-ING-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "ingest-worker",
+    "before_version": "5.1.0",
+    "before_owner": "E. Novak",
+    "after_alias": "ingest-worker",
+    "after_version": "5.1.1",
+    "after_owner": "E. Novak",
+    "finding_ids": "FND-007"
+   }
+  },
+  {
+   "id": "AST-132",
+   "cells": {
+    "key": "ingest-queue",
+    "name": "Ingest queue",
+    "kind": "Service",
+    "cohort": "Ingest",
+    "site": "Dublin",
+    "owner": "E. Novak",
+    "change": "Unchanged",
+    "reviewed": false,
+    "scope": "SR-ING-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "ingest-queue",
+    "before_version": "RabbitMQ 3.13.7",
+    "before_owner": "E. Novak",
+    "after_alias": "ingest-queue",
+    "after_version": "RabbitMQ 3.13.7",
+    "after_owner": "E. Novak",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-133",
+   "cells": {
+    "key": "scan-mirror-a",
+    "name": "Scan mirror",
+    "kind": "Host",
+    "cohort": "Ingest",
+    "site": "Austin",
+    "owner": "E. Novak",
+    "change": "Unmatched",
+    "reviewed": false,
+    "scope": "SR-ING-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "mirror-01",
+    "before_version": "1.2.0",
+    "before_owner": "E. Novak",
+    "after_alias": "scan-mirror-a",
+    "after_version": "1.2.0",
+    "after_owner": "E. Novak",
+    "match_reason": "New alias, same version",
+    "match_evidence": "Serial differs between exports",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-141",
+   "cells": {
+    "key": "web-console",
+    "name": "Web console",
+    "kind": "Service",
+    "cohort": "Front office",
+    "site": "Dublin",
+    "owner": "L. Fischer",
+    "change": "Unchanged",
+    "reviewed": false,
+    "scope": "SR-FO-1",
+    "last_seen": "2026-12-20",
+    "before_alias": "web-console",
+    "before_version": "8.2.0",
+    "before_owner": "L. Fischer",
+    "after_alias": "web-console",
+    "after_version": "8.2.0",
+    "after_owner": "L. Fischer",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-142",
+   "cells": {
+    "key": "kiosk-tab-14",
+    "name": "Front desk tablet 14",
+    "kind": "Device",
+    "cohort": "Front office",
+    "site": "Frankfurt",
+    "owner": "L. Fischer",
+    "change": "Unobserved",
+    "reviewed": false,
+    "scope": "SR-FO-1",
+    "last_seen": "2026-12-06",
+    "before_alias": "kiosk-tab-14",
+    "before_version": "iPadOS 18.6",
+    "before_owner": "L. Fischer",
+    "after_alias": null,
+    "after_version": null,
+    "after_owner": null,
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-151",
+   "cells": {
+    "key": "vpn-concentrator",
+    "name": "VPN concentrator",
+    "kind": "Device",
+    "cohort": "Edge",
+    "site": "Dublin",
+    "owner": "A. Rivera",
+    "change": "Changed",
+    "reviewed": false,
+    "scope": "SR-EDGE-3",
+    "last_seen": "2026-12-20",
+    "before_alias": "vpn-concentrator",
+    "before_version": "firmware 9.18.4",
+    "before_owner": "A. Rivera",
+    "after_alias": "vpn-concentrator",
+    "after_version": "firmware 9.20.1",
+    "after_owner": "A. Rivera",
+    "finding_ids": ""
+   }
+  },
+  {
+   "id": "AST-161",
+   "cells": {
+    "key": "lab-hsm-02",
+    "name": "Lab HSM 2",
+    "kind": "Device",
+    "cohort": "Lab",
+    "site": "Austin",
+    "owner": null,
+    "change": "New",
+    "reviewed": false,
+    "scope": "SR-LAB-1",
+    "last_seen": "2026-12-20",
+    "before_alias": null,
+    "before_version": null,
+    "before_owner": null,
+    "after_alias": "lab-hsm-02",
+    "after_version": "firmware 7.3.1",
+    "after_owner": null,
+    "finding_ids": ""
+   }
+  }
+ ]
+}

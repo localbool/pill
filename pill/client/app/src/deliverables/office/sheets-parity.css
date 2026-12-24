@@ -1,0 +1,177 @@
+/* Sheets parity (Track 1B), on top of sheet.css and sheet-po2b.css: the menu bar over the toolbar, the toolbar's glyph
+   and drop tools, the menus' lines (a check column, the words, the shortcut at the end), the heads' selection and their
+   resize edges, gridlines off, the cut or copy mark, and the status bar's five figures. Under 600px of surface (the
+   surface's `dlv` container) the menu bar folds into the toolbar's Menus button, and the tools whose every command is
+   also in a menu (number formats, vertical align, wrapping, sorting, `∑`, rows and columns) are left to it: the row
+   still wraps (every tool in reach, never scrolled off), and a phone keeps the grid's height. The grid is paper in both
+   modes: its colours are the grid's own. */
+
+.dlv-sheet-chrome{flex:none;display:flex;flex-direction:column;min-width:0}
+
+/* The paper grid's own colours (it is paper in both modes), named once (Review 1 M1): the rule where frozen panes meet
+   the rest (Iter 2C, a step darker than the gridlines), the selection's accent, the heads of the selection, and the
+   heads of a whole row or column selected. */
+.dlv-office-sheet{--sheet-freeze:#A9AFA6;--sheet-accent:#3A6DB8;--sheet-head-on:#E1E8F4;--sheet-head-on-ink:#1E3A68;--sheet-head-line:#C6D5EE;--sheet-head-line-ink:#132B52}
+/* Past the last column and row the scroller is the surface's quiet panel, not a field of paper (Step 3 V4): the paper is
+   the table's own, ending on its last cell's edge. */
+.dlv-office-sheet .dlv-grid-wrap.dlv-paper{background:var(--u-panel)}
+.dlv-office-sheet .dlv-grid{background:var(--dlv-paper);box-shadow:1px 0 0 color-mix(in srgb,var(--u-text) 14%,transparent),0 1px 0 color-mix(in srgb,var(--u-text) 14%,transparent)}
+
+/* The menu bar: words, as every spreadsheet's are, and the suite's one bar: Docs and Slides write these rules to the
+   letter (office-menu-bars.test.mjs holds the three together). A pointer resting on a word, or the keyboard on it,
+   tints it; a menu open is pressed, as a tool in the strip under it is. */
+.dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+.dlv-sheet-menubar{display:flex;align-items:center;gap:0;min-width:0;padding:2px 8px 0;background:var(--u-panel)}
+.dlv-mb-t{flex:none;display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+@media (hover:hover){.dlv-mb-t:hover:not([aria-expanded=true]){background-color:var(--dlv-over)}}
+.dlv-mb-t:focus-visible{background-color:var(--dlv-over)}
+.dlv-mb-t[aria-expanded=true]{background-color:var(--dlv-on)}
+.dlv-sheet-chrome>.dlv-sheet-tools{padding-top:4px}
+.dlv-sheet-tools>.dlv-mb-compact,.dlv-sheet-tools>.dlv-mb-compact-sep{display:none}
+
+/* `$` and `%`: the figures are the glyph, set as the sprite's strokes are weighted. */
+.dlv-tool-glyph>span{font:600 15px/1 var(--u-sans);font-variant-numeric:tabular-nums}
+/* A tool that opens a list (vertical align, functions): its glyph and a small chevron. */
+.dlv-sheet-tools .dlv-tool.is-icon.dlv-tool-drop{width:auto;gap:0;padding:0 4px 0 7px}
+.dlv-tool-drop>.dlv-drop-i{width:12px;height:12px;color:var(--u-text-2)}
+
+/* The menus: a check column, the words, then the shortcut or a sample in the second colour, its digits one width. As wide
+   and as far in as Docs' (docs-parity.css `.dlv-docs-pop`): at least 232px, the tick 12px in and the words 36px. */
+/* Every sheet menu stays on screen (Step 3 V2): as tall as the room ui-sdk measures beside its trigger (or the pointer),
+   scrolling inside itself past that, never the page behind it. */
+.dlv-mb-pop{min-width:232px;max-block-size:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain}
+/* The Menus button's menu, one column at a time (Step 3 V1): never wider than the screen. */
+.dlv-mb-drill{max-inline-size:calc(100vw - 16px)}
+.dlv-mi-back{color:var(--u-text-2);font:var(--u-t-name)}
+.dlv-mi-back .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-mb-pop .dlv-mi{display:flex;align-items:center;gap:8px;padding-inline:12px}
+.dlv-mi-ck{flex:none;display:inline-grid;place-items:center;inline-size:16px;block-size:16px;color:var(--u-text)}
+.dlv-mi-ck .ic,.dlv-mi-chev,.dlv-sheet-stat-pick>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-mi-glyph{color:var(--u-text-2)}
+.dlv-mi-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dlv-mi-keys{flex:none;margin-inline-start:24px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-mi-num{color:var(--u-text)}
+.dlv-mi-chev{flex:none;margin-inline-start:16px;color:var(--u-text-2)}
+.dlv-mi-fn .dlv-mi-t{font:500 13px/18px var(--u-mono)}
+.dlv-mi-group+.dlv-mi-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--u-rule)}
+.dlv-mi-label{padding:6px 12px 2px 36px;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-mb-pop .dlv-mi:is([aria-disabled=true],[data-disabled]){opacity:.45;cursor:default}
+
+/* Heads: those of the selection tinted, a whole row or column stronger; an edge drags its size (a column's
+   double-clicks to fit). */
+.dlv-grid thead th[data-col],.dlv-grid tbody th[data-row]{-webkit-user-select:none;user-select:none}
+.dlv-grid th.is-on{background:var(--sheet-head-on);color:var(--sheet-head-on-ink)}
+.dlv-grid th.is-line{background:var(--sheet-head-line);color:var(--sheet-head-line-ink)}
+.dlv-grid .dlv-corner{cursor:pointer}
+.dlv-col-rs,.dlv-row-rs{position:absolute;z-index:2;touch-action:none}
+.dlv-col-rs{inset-block:0;inset-inline-end:0;inline-size:7px;cursor:col-resize}
+.dlv-row-rs{inset-inline:0;inset-block-end:0;block-size:6px;cursor:row-resize}
+.dlv-col-rs::after,.dlv-row-rs::after{content:"";position:absolute;border-radius:1px;background:transparent}
+.dlv-col-rs::after{inset-block:3px;inset-inline-end:0;inline-size:3px}
+.dlv-row-rs::after{inset-inline:3px;inset-block-end:0;block-size:3px}
+@media (hover:hover){.dlv-col-rs:hover::after,.dlv-row-rs:hover::after{background:var(--sheet-accent)}}
+.dlv-col-rs.is-dragging::after,.dlv-row-rs.is-dragging::after{background:var(--sheet-accent)}
+/* A pointer: the filter button stands clear of the column's resize edge. A finger: the button keeps its 44px area
+   whole, so a filtered column's edge is offered to a pointer only. */
+@media not (pointer:coarse){.dlv-grid th.has-filter .dlv-filter-btn{inset-inline-end:8px}}
+
+/* View › Gridlines off: the cells' own borders go; the heads keep theirs. */
+.dlv-grid.is-nogrid td{border-color:transparent}
+
+/* A cut or copy: one dashed border round the range, until it is pasted or Escape is pressed. */
+.dlv-grid td[data-clip]::after{content:"";position:absolute;inset:0;z-index:1;border:0 dashed var(--sheet-accent);pointer-events:none}
+.dlv-grid td[data-clip~=t]::after{border-top-width:2px}
+.dlv-grid td[data-clip~=r]::after{border-right-width:2px}
+.dlv-grid td[data-clip~=b]::after{border-bottom-width:2px}
+.dlv-grid td[data-clip~=l]::after{border-left-width:2px}
+
+/* The status bar: Sum, Avg, Count, Min and Max in columns, the lead figure in the text's weight; its menu is a chevron
+   beside them. On a narrow foot the lead figure alone is drawn, as its menu's button (Sheets' foot). */
+.dlv-sheet-statbar{display:inline-flex;flex:none;align-items:center;gap:2px;margin-inline-start:auto}
+.dlv-sheet-stats>.dlv-sheet-stat{padding:2px 6px;border-radius:var(--u-r-pill);cursor:pointer}
+@media (hover:hover){.dlv-sheet-stats>.dlv-sheet-stat:hover{background:var(--dlv-over)}}
+.dlv-sheet-stat[data-lead]>.dlv-sheet-stat-k{color:var(--u-text)}
+.dlv-sheet-stat[data-lead]>.dlv-sheet-stat-v{font-weight:600}
+.dlv-sheet-stat-pick{display:inline-flex;align-items:center;gap:5px;min-height:var(--u-tap);min-width:var(--u-tap);justify-content:center;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+@media (hover:hover){.dlv-sheet-stat-pick:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-sheet-stat-pick[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
+.dlv-sheet-stat-pick>.dlv-sheet-stat-v{color:var(--u-text);font-weight:600}
+.dlv-sheet-stat-pick>:is(.dlv-sheet-stat-k,.dlv-sheet-stat-v){display:none}
+
+@container dlv (max-width:719px){
+  .dlv-sheet-stats>.dlv-sheet-stat{display:none}
+  .dlv-sheet-stat-pick>:is(.dlv-sheet-stat-k,.dlv-sheet-stat-v){display:inline}
+  .dlv-sheet-stat-pick{padding:0 8px 0 10px}
+}
+/* At 1024px of surface or less, and under a finger at any width (an iPad across too), the menu bar folds into the
+   toolbar's Menus button (Iter 1.6): one strip, the grid taller by the bar's row. Under 600px the tools every menu also
+   holds give way too. */
+@container dlv (max-width:1024px){
+  .dlv-sheet-menubar{display:none}
+  .dlv-sheet-tools>.dlv-mb-compact{display:inline-flex}
+}
+@media (pointer:coarse){
+  .dlv-sheet-menubar{display:none}
+  .dlv-sheet-tools>.dlv-mb-compact{display:inline-flex}
+}
+@container dlv (max-width:599px){
+  .dlv-sheet-tools .dlv-wide-only{display:none}
+}
+@media (pointer:coarse){
+  .dlv-col-rs{inline-size:14px}
+  .dlv-grid th.has-filter .dlv-col-rs{display:none}
+  .dlv-row-rs{block-size:12px}
+  .dlv-sheet-stat-pick{min-height:44px;min-width:44px}
+}
+
+/* ------------------------------------------------------------------- Iter 1.6 · canvas first */
+
+/* Edge to edge: the grid draws as many columns and rows as fill its scroller (sheetModel `gridExtent`), so the paper
+   meets both edges; nothing past it but the scroller's own room to scroll. */
+.dlv-office-sheet .dlv-grid-wrap.dlv-paper{background:var(--dlv-paper,var(--u-panel))}
+/* A slimmer foot: 34px (sheet tabs 28px) on a desktop; under a finger 44px, each tab a 32px plate in its 44px target. */
+.dlv-sheet-foot{min-height:34px;padding:2px 8px;row-gap:0}
+.dlv-sheet-foot .dlv-tabs{min-height:0}
+.dlv-sheet-foot .dlv-tab,.dlv-sheet-foot .dlv-tab-add,.dlv-sheet-foot .dlv-sheet-stat-pick{min-height:28px}
+.dlv-sheet-foot .dlv-tab{padding-inline:10px}
+.dlv-sheet-foot .dlv-tab-add{min-width:28px}
+@media (pointer:coarse){
+  .dlv-sheet-foot{min-height:44px;padding-block:0}
+  .dlv-sheet-foot .dlv-tab,.dlv-sheet-foot .dlv-tab-add,.dlv-sheet-foot .dlv-sheet-stat-pick{min-height:44px}
+  .dlv-sheet-foot .dlv-tab-add{min-width:44px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+}
+
+/* ------------------------------------------------------------------- Iter 2C · the file's own look, sizes and panes */
+
+/* The font in force: its name in a fixed width (ellipsis past it), its size a figure, both words in the strip. */
+.dlv-sheet-tools .dlv-tool.dlv-sheet-font{gap:4px;inline-size:124px;justify-content:space-between;padding:0 6px 0 10px}
+.dlv-sheet-tools .dlv-tool.dlv-sheet-size{gap:2px;min-inline-size:48px;justify-content:space-between;padding:0 4px 0 8px;font-variant-numeric:tabular-nums}
+.dlv-sheet-font-w{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.dlv-sheet-font>.ic,.dlv-sheet-size>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+.dlv-sheet-size-pop{min-width:120px}
+/* Borders: the tool's glyph in the text's ink when the active cell has an edge of its own. */
+.dlv-sheet-tools .dlv-sheet-borders{color:var(--u-text-2)}
+.dlv-sheet-tools .dlv-sheet-borders[data-on]{color:var(--u-text)}
+.dlv-mi-glyph.is-none{opacity:.52}
+.dlv-border-sample{flex:none;inline-size:28px;block-size:0;margin-inline-start:16px;border-top:1px solid var(--u-text)}
+.dlv-border-sample.is-medium{border-top-width:2px}
+/* A cell's own borders (the file's), drawn over the gridlines on its edges: never lost to the gridline of the cell
+   above or before it, as collapsed table borders would be. */
+/* A bordered cell lets its edges out of its box (Review 1 P1-1): every grid cell clips (`overflow:hidden`), which would
+   cut the edges drawn just past its padding; its text stays clipped by its own box (`.dlv-cell-v`). */
+.dlv-office-sheet .dlv-grid td[style*="--cb-"]{overflow:visible}
+.dlv-office-sheet .dlv-grid td[style*="--cb-"]::before{content:"";position:absolute;inset:-1px;z-index:1;box-sizing:border-box;border-top:var(--cb-t,0 none);border-right:var(--cb-r,0 none);border-bottom:var(--cb-b,0 none);border-left:var(--cb-l,0 none);pointer-events:none}
+/* A cell's own font larger than the grid's: its line grows with it (the grid's 18px stays the least), so its text is never
+   clipped by the cell's box. */
+.dlv-office-sheet .dlv-grid td{line-height:max(18px,1.3em)}
+/* A merged cell's text sits at the foot of its whole span, as Excel draws it, unless its format says otherwise. */
+.dlv-grid td[data-merged]{vertical-align:bottom}
+.dlv-sheet-foot .dlv-tab-more{color:var(--u-text-2)}
+@media (pointer:coarse){
+  .dlv-sheet-tools .dlv-tool.dlv-sheet-font,.dlv-sheet-tools .dlv-tool.dlv-sheet-size{min-height:44px}
+  .dlv-sheet-tools .dlv-tool.dlv-sheet-font{inline-size:132px}
+}
+@container dlv (max-width:599px){
+  .dlv-sheet-tools .dlv-tool.dlv-sheet-font{inline-size:104px}
+}

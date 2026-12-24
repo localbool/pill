@@ -1,0 +1,106 @@
+/* Hover lift under a trackpad or a mouse (Wave N8, waves/active #38467): what is pressed rises 1px as the pointer comes
+   over it (the quiet ones with a hairline of shade, the fill-less ones with a step of surface too), and sinks back under
+   the press, so a pointer reads the frame as a native app's does.
+   Two ways in, one rule set: a mouse or trackpad as the primary pointer (a desktop, a laptop), or any fine pointer
+   that hovers beside a finger (`any-*`): an iPad with a Magic Keyboard or a trackpad, whose primary pointer stays
+   coarse, so its 44px finger sizes (tablet-touch.css) stay as they are. A finger alone (an iPhone, an iPad with no
+   trackpad) matches neither, so a tap never leaves a stuck hover behind.
+   Only the compositor moves: `translate` and `scale` (each apart from an element's own `transform`, which they never
+   overwrite), a shadow and a colour. Nothing grows or shifts its neighbours; no new colour (the step is the frame's own
+   surface, read on the element itself so a panel's own step is the one it takes), no orange, no dot.
+   What already has a hover fill of its own (the kit's icon buttons, a head's icon buttons, the session pill: each the
+   step of the surface it sits on, a Settings panel's included) keeps it; only the rail's tiles and the dock's tabs,
+   which have none, take one here, and an open task's Find, a kit icon button whose own fill waits for a primary pointer
+   that hovers (unified.css), which an iPad's trackpad is not.
+   A drag under way (`:root[data-dragging]`: a project along the rail, a reference on the pointer) lifts nothing, and
+   leaves its drop marks their own.
+   Reduced motion: the movement and its transition are never applied (they sit under `no-preference`), so the transform
+   stays none and nothing transitions; the surface step alone still answers the pointer.
+   Imported right after tablet-touch.css (main.tsx). */
+
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
+  .bd {
+    --_lift-shade: rgb(0 0 0 / 0.32);
+  }
+  :is(html[data-mode="paper"] .bd, .pd[data-mode="paper"]) {
+    --_lift-shade: rgb(18 19 17 / 0.12);
+  }
+
+  /* The fill-less ones (the rail's tiles, the dock's tabs) take the surface's step, read where they are. Never on the
+     current one, a pressed or open one: those keep their own mark. */
+  :root:not([data-dragging]) .bd :is(.rail > button, .u-dock-b:not(.u-dock-new)):hover:not(:disabled, [aria-disabled="true"], [aria-current], [aria-pressed="true"], [aria-expanded="true"], .drg, [data-dragging]) {
+    background-color: var(--u-step, var(--step, var(--control-g)));
+  }
+  /* An open task's Find, beside its Copy ID: the same fill. The colour alone, never the `background` shorthand, which
+     would undo the clip that keeps it to the 32px circle on an iPad (tablet-touch.css). */
+  :root:not([data-dragging]) .bd .tkd > .ih > .tf-open:hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: var(--u-step, var(--step, var(--control-g)));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* What lifts: the rail's project tiles, the heads' icon buttons, the dock's tabs and its New pill (the pill, not its
+       tab), the kit's buttons and icon buttons, the older buttons and chips, and the session chrome's pill. */
+    .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-dock-b:not(.u-dock-new), .u-ib, .btn, .chip, .scp-b) {
+      transition:
+        translate 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+        scale 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+        box-shadow 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+        background-color 0.12s linear,
+        color 0.12s linear;
+    }
+    /* The kit's button keeps its own press and fade (unified.css) beside the lift. */
+    .bd .u-btn.u-btn {
+      transition:
+        transform 80ms var(--u-ease-out),
+        opacity 80ms linear,
+        translate 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    /* The New pill's own press (dock.css) moves its `transform`: kept in its transition. */
+    .bd .u-dock-b.u-dock-new > i {
+      transition:
+        transform var(--u-fast, 120ms) var(--u-ease-out, ease-out),
+        translate 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+        box-shadow 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* Over it: up a pixel. Not the Inbox's buttons whose 32px circle sits in a 44px box: Dismiss (`.akno-x`) and the
+       tick (`.apr`), the kit icon buttons that lifted, whose circle asks-focus.css places against the row's top edge and
+       the hairline above it (a mouse's 32 stands 4 under a notice's top, 2 on a wide row with a preview, inside an ask's
+       row); a pixel's lift put it at 3, 1 and -1 (inbox-notice-hover-shots.mjs). More (`.akd-more`) and Snooze (`.ra`'s
+       button) are not kit icon buttons and never lifted: named too, as the shade below names them. Their fill alone
+       answers the pointer. The exclusion weighs nothing (`:where`), so this rule weighs what the press's below does and
+       the press, later, still sets every lifted control back down. */
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-dock-b:not(.u-dock-new), .u-btn, .u-ib, .btn, .chip, .scp-b):hover:not(:disabled, [aria-disabled="true"], .drg, [data-dragging]):not(:where(.akno-x, .apr, .akd-more, .akr .ra :is(button, [role="button"]))) {
+      translate: 0 -1px;
+    }
+    /* The quiet ones gain a hairline of shade under it too; a filled button or chip keeps its own box shadow (some draw
+       their edge with one: `.btn.dng`, a release card's buttons). The clear-edge ones, whose painted circle sits inside
+       a 44px box (its border or padding clear, its fill clipped to the middle), take none, so no shade is drawn past
+       the circle they paint: the Inbox's 32px Dismiss, Snooze, Tick and More; a code block's 32px Wrap and Copy, in a
+       markdown code header (a reply, a Wiki doc) and on Play's command block (`.cbhd`); a Settings count's 36px −
+       and + (`.us-step`); an integration session ID's Copy (`.um-int-session`); and an outcome head's Back, Copy ID and More (`.mh.omh`) and an open task's Find
+       (`.tkd`), 32px circles in a finger's 44px box on an iPad (tablet-touch.css; More's is its `::after`). They still rise a pixel and take their hover fill. */
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):hover:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done) {
+      box-shadow: 0 1px 2px var(--_lift-shade);
+    }
+    /* The dock's New pill rises with its tab under the pointer. */
+    :root:not([data-dragging]) .bd .u-dock-new:hover:not(:disabled, [aria-disabled="true"]) > i {
+      translate: 0 -1px;
+      box-shadow: 0 2px 6px -2px var(--_lift-shade);
+    }
+
+    /* The press: back down, the shade it gained gone. Those with no press of their own also shrink a touch (a key's detent); the
+       kit's button and the dock (their own `transform: scale` under the press) only come back down. */
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-dock-b:not(.u-dock-new), .u-btn, .u-ib, .btn, .chip, .scp-b):active:not(:disabled, [aria-disabled="true"], .drg, [data-dragging]),
+    :root:not([data-dragging]) .bd .u-dock-new:active:not(:disabled, [aria-disabled="true"]) > i {
+      translate: 0 0;
+    }
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):active:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done),
+    :root:not([data-dragging]) .bd .u-dock-new:active:not(:disabled, [aria-disabled="true"]) > i {
+      box-shadow: none;
+    }
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .btn, .chip, .scp-b):active:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .u-btn) {
+      scale: 0.98;
+    }
+  }
+}

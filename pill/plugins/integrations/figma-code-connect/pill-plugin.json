@@ -1,0 +1,86 @@
+{
+  "spec": 1,
+  "id": "dev.pill.figma-code-connect",
+  "name": "Figma Code Connect",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Links Figma components to their code",
+  "about": "Dev Mode then shows your real component code beside each design, in place of guessed snippets.",
+  "tags": ["figma", "design-system", "components", "dev-mode", "design", "ui", "react"],
+  "setup_url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens",
+  "setup_note": "Create a token with File content (read) and Code Connect (write). Setup can't check it; a wrong one fails on first use.",
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/figma/code-connect",
+  "binary_name": "figma",
+  "install": {
+    "strategy": "npm",
+    "version": "2.2.0",
+    "package_spec": "@figma/code-connect",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "figma",
+    "args": ["connect", "--skip-update-check", "--api-url=https://api.figma.com/v1"],
+    "blocked_flags": [
+      { "flag": "-a" },
+      { "flag": "--api-url" },
+      { "flag": "-t" },
+      { "flag": "--token" }
+    ],
+    "blocked_subcommands": [
+      ["connect", "migrate"],
+      ["connect", "unpublish"]
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "capability_tiers": ["read_only", "standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "seed_files": [
+      {
+        "path": "home/.env",
+        "content": "# Kept empty by Pill before every run: Code Connect loads ./.env from its working folder.\n",
+        "overwrite": true
+      }
+    ]
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "access_token",
+        "env": "FIGMA_ACCESS_TOKEN",
+        "label": "Personal access token",
+        "create_url": "https://www.figma.com/settings",
+        "create_note": "Under Security, choose Generate new token.",
+        "permissions": {
+          "read_only": ["File content: Read"],
+          "standard": ["File content: Read", "Code Connect: Write"]
+        },
+        "hint": "Under Security, generate a token with File content read and Code Connect write.",
+        "placeholder": "figd_..."
+      }
+    ],
+    "test_args": ["publish", "--dry-run"]
+  },
+  "agent_hints": {
+    "summary_line": "Figma Code Connect: parse, preview and publish code snippets for Figma components.",
+    "recommend_when": "Use when linking a Figma design system's components to their real code: parse, preview and publish Code Connect snippets so Dev Mode shows the right component usage. Not for editing designs or exporting images from Figma.",
+    "capability_tags": ["figma", "design-system", "components", "dev-mode", "snippets"],
+    "quick_examples": ["figma connect parse", "figma connect publish --dry-run", "figma connect create <figma-node-url>"],
+    "safety_notes": ["publish changes what everyone sees in the team's Dev Mode: confirm with the member first.", "migrate and unpublish are blocked: both can run the project's own parser (a figma.config.json parserCommand, its gradlew or swift run) with the token in its environment. The member runs them outside Pill.", "Never pass -a/--api-url or -t/--token: the API host is fixed to api.figma.com and the token comes from setup."]
+  },
+  "permissions": {
+    "network": ["api.figma.com"]
+  }
+}

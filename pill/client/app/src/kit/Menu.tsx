@@ -1,0 +1,87 @@
+// A menu of actions (spec 5.1; rulings 34 and 41; K15; K18), on the library's Menu: beside its button on the desktop,
+// walked with the arrow keys; a sheet of rows from the foot on the phone. A choice of one value from a list is the
+// native select instead (ruling 41); a menu is for actions.
+//
+// K15: a choice may carry a second line under its name, small and quiet, wrapping and never cut (what the choice
+// gives, shown as it is chosen). K18: the menu closes when the address changes under it.
+
+import { For, Show, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Menu as UiMenu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
+import { Ic } from "../ui";
+import { onAddressChange, phone } from "./frame";
+
+/** One choice. `sub`: its second line (K15). `checked`: the one in force, with a check at the row's end. */
+export interface MenuChoice {
+  value: string;
+  label: string;
+  sub?: string;
+  icon?: string;
+  /** A quiet word at the end, such as a key. */
+  hint?: string;
+  checked?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+}
+
+/** A choice, or "-" for a rule between groups. */
+export type MenuLine = MenuChoice | "-";
+
+export interface MenuProps {
+  /** The button's name for a screen reader. */
+  label: string;
+  /** What the button shows. */
+  trigger: JSX.Element;
+  /** The button's class: the kit's icon button by default. */
+  triggerClass?: string;
+  items: readonly MenuLine[];
+  onSelect: (value: string) => void;
+  /** Where it opens beside its button. */
+  side?: "top" | "bottom";
+  align?: "start" | "end";
+  disabled?: boolean;
+}
+
+export function Menu(props: MenuProps): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  onAddressChange(() => open() && setOpen(false));
+  return (
+    <UiMenu open={open()} onOpenChange={(o: boolean) => setOpen(o)} onAction={(v: string) => props.onSelect(v)} presentation={phone() ? "sheet" : "popover"}>
+      <MenuTrigger class={props.triggerClass ?? "u-ib"} aria-label={props.label} title={props.label} disabled={props.disabled}>
+        {props.trigger}
+      </MenuTrigger>
+      <MenuContent class={phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"} side={props.side ?? "bottom"} align={props.align ?? "start"} sideOffset={4} collisionPadding={8}>
+        {/* Rows by position, not by the line's identity: items computed again (a status that moved) keep each row, so the
+            focused one is never destroyed under the keyboard. */}
+        <For each={props.items} keyed={false}>
+          {(line) => {
+            const it = () => line() as MenuChoice;
+            return (
+              <Show when={line() !== "-"} fallback={<MenuSeparator class="u-menu-r" />}>
+                <MenuItem class={it().danger ? "u-menu-i danger" : "u-menu-i"} value={it().value} disabled={it().disabled}>
+                  <Show when={it().icon}>{(i) => <Ic i={i()} class="u-ic" />}</Show>
+                  <span class="u-menu-l">
+                    {it().label}
+                    <Show when={it().sub}>
+                      <span class="u-sr">, </span>
+                      <small class="u-menu-s">{it().sub}</small>
+                    </Show>
+                    <Show when={it().checked}>
+                      <span class="u-sr">, chosen</span>
+                    </Show>
+                  </span>
+                  <Show when={it().hint}>
+                    <span class="u-menu-h">{it().hint}</span>
+                  </Show>
+                  <Show when={it().checked}>
+                    <Ic i="i-check" class="u-ic u-menu-c" />
+                  </Show>
+                </MenuItem>
+              </Show>
+            );
+          }}
+        </For>
+      </MenuContent>
+    </UiMenu>
+  );
+}

@@ -1,0 +1,26 @@
+/* What a model does and takes (settings/Auth.tsx, MM-4), wherever it is said: a listed model's under its row, a model
+   added by hand, a new provider's. */
+
+/* Its switches, each before its name, on columns both rows share: four across where the names have the room, else two.
+   The first stands on the edge the field under them starts on. Four across, the last of a row of three ("Small and
+   fast") has the fourth's room too. */
+.acx .acx-capw{flex:1 1 100%;min-width:0;container:acx-caps / inline-size}
+.acx .acx-caps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+@container acx-caps (min-width:480px){
+  .acx .acx-caps{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .acx .acx-cap:nth-child(3):last-child{grid-column:3/-1}
+}
+/* A press on the name is a press on its switch; the rest of its column is not. */
+.acx .acx-cap{display:flex;justify-self:start;gap:8px;min-width:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.acx .acx-cap>.kl{min-width:0;min-height:0;color:var(--u-text);white-space:normal}
+/* Beside two lines of switches the row's name is on the first. */
+html[data-u-at="desk"] .acx .stfr:has(>.stfv>.acx-capw)>.ilb{align-self:start}
+
+/* A listed model's, changed under its row: the page's own form, flat on the row's edges, its actions at the row's end. */
+.u-set-col.acx .acx-m .stf.acx-edit{max-width:none;gap:16px;margin:0;padding:4px 0 16px;border-radius:0;background:none}
+
+/* Under a finger each row of switches is the finger's own 44, so no switch's hit area lies on the next row's. */
+@media (pointer:coarse){
+  .acx .acx-cap{min-height:44px}
+  html[data-u-at="desk"] .acx .stfr:has(>.stfv>.acx-capw)>.ilb{min-height:44px}
+}

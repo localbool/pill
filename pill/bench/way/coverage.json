@@ -1,0 +1,4883 @@
+{
+  "version": 1,
+  "about": "Every live Pill tool (pill/bench/way/coverage.mjs reads them from pill/crates) mapped to the WayBench scenarios that exercise it, or exempt with a reason. Scenario lists are synced from each scenario's `covers` (node pill/bench/way/coverage.mjs --write); exemptions are written by hand. A1.COVERAGE fails on any live tool missing, stale, unbacked or unmapped.",
+  "tools": {
+    "account_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "account_cancel_sign_in": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Starts an OAuth sign-in with an outside provider (a browser round trip to the provider's site); the isolated world reaches no network beyond the model API and no member completes the sign-in."
+    },
+    "account_discover_models": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Calls the account's or connection's live endpoint to test or list it; in a bench world that endpoint is the telemetry proxy (model tokens spent outside any scenario's task) or nothing at all, so a call measures the bench's wiring, not the agent."
+    },
+    "account_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "account_remove_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts"
+      ]
+    },
+    "account_set_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts"
+      ]
+    },
+    "account_sign_in": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Starts an OAuth sign-in with an outside provider (a browser round trip to the provider's site); the isolated world reaches no network beyond the model API and no member completes the sign-in."
+    },
+    "account_spend_reset": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires an OAuth sign-in account in use by an added harness with `saved_resets` populated by the hub (`hub.account_read`) from an external provider's quota API; the isolated bench world uses local key accounts and reaches no outside OAuth quota endpoint."
+    },
+    "account_spend_when_best": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires an OAuth sign-in account in use by an added harness with `saved_resets` populated by the hub (`hub.account_read`) from an external provider's quota API; the isolated bench world uses local key accounts and reaches no outside OAuth quota endpoint."
+    },
+    "account_turn_off": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "account_turn_on": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts"
+      ]
+    },
+    "account_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts"
+      ]
+    },
+    "account_warm_up": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Calls the account's or connection's live endpoint to test or list it; in a bench world that endpoint is the telemetry proxy (model tokens spent outside any scenario's task) or nothing at all, so a call measures the bench's wiring, not the agent."
+    },
+    "accounts_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.accounts.accounts",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "agent_node_attach": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Dials a server over SSH to make it an agent-managed node (detach needs one attached); the bench reaches no network and has no server to dial."
+    },
+    "agent_node_detach": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Dials a server over SSH to make it an agent-managed node (detach needs one attached); the bench reaches no network and has no server to dial."
+    },
+    "agent_node_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.agent.agent-nodes",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "api_provider_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.api.api-provider",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "api_provider_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on an existing API provider; a bench world has none (its model comes through an account), and adding one only raises an ask nobody answers, so there is never a provider to act on."
+    },
+    "api_provider_remove_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on an existing API provider; a bench world has none (its model comes through an account), and adding one only raises an ask nobody answers, so there is never a provider to act on."
+    },
+    "api_provider_set_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on an existing API provider; a bench world has none (its model comes through an account), and adding one only raises an ask nobody answers, so there is never a provider to act on."
+    },
+    "api_provider_test": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Calls the account's or connection's live endpoint to test or list it; in a bench world that endpoint is the telemetry proxy (model tokens spent outside any scenario's task) or nothing at all, so a call measures the bench's wiring, not the agent."
+    },
+    "api_provider_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes an existing API provider; a bench world has none (its model comes through an account), and adding one only raises an ask nobody answers, so there is never a provider to change."
+    },
+    "ask_answer": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-answer",
+        "A1.ask.ask-take-back"
+      ]
+    },
+    "ask_answer_many": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-answer-many"
+      ]
+    },
+    "ask_combine": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-combine"
+      ]
+    },
+    "ask_edit": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-lifecycle"
+      ]
+    },
+    "ask_escalate": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-escalate"
+      ]
+    },
+    "ask_raise": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "scenarios": [
+        "A1.ask.ask-answer",
+        "A1.ask.ask-answer-many",
+        "A1.ask.ask-lifecycle",
+        "A1.ask.ask-take-back",
+        "A1.ask.eval-H09",
+        "A1.ask.eval-M09",
+        "A1.ask.eval-W09",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "ask_split": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-split"
+      ]
+    },
+    "ask_take_back": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-take-back"
+      ]
+    },
+    "ask_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-lifecycle"
+      ]
+    },
+    "ask_withdraw": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-lifecycle",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "assistant_a2a_capabilities": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.a2a"
+      ]
+    },
+    "assistant_a2a_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.a2a",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "assistant_a2a_reply": {
+      "kind": "command",
+      "core": "home",
+      "flat": false,
+      "exempt": "Speaks to another person's assistant over the network (agent-to-agent); outward, and unreachable from an isolated world."
+    },
+    "assistant_a2a_send": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Speaks to another person's assistant over the network (agent-to-agent); outward, and unreachable from an isolated world."
+    },
+    "assistant_audit_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-audit",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "assistant_audit_undo": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Undoes an action the owner's assistant took on its own; the golden world's assistant has taken none (it runs no turn as the assistant), so there is nothing to undo."
+    },
+    "assistant_contact_add_owner_line": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Its reducer is the owner's alone (record/src/reduce/assistant.rs calls owner_only first: a member or the hub, never a thread), so no scenario can ever invoke it."
+    },
+    "assistant_contact_approve": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Answers a waiting contact request (ContactApprove.request), which only an inbound message on a connected messaging line makes; the golden world connects no line, so no request ever waits."
+    },
+    "assistant_contact_block": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-approvals"
+      ]
+    },
+    "assistant_contact_get": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-contacts",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "assistant_contact_preapprove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-approvals"
+      ]
+    },
+    "assistant_contact_remove_owner_line": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Its reducer is the owner's alone (record/src/reduce/assistant.rs calls owner_only first: a member or the hub, never a thread), so no scenario can ever invoke it."
+    },
+    "assistant_contact_revoke_preapproval": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-approvals"
+      ]
+    },
+    "assistant_contact_set_tier": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-contacts"
+      ]
+    },
+    "assistant_contact_thread": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-contacts"
+      ]
+    },
+    "assistant_contact_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-contacts"
+      ]
+    },
+    "assistant_contact_update_preapproval": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-approvals"
+      ]
+    },
+    "assistant_contacts_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-contacts",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "assistant_line_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-lines"
+      ]
+    },
+    "assistant_lines_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-lines"
+      ]
+    },
+    "assistant_note_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Lists the notes the owner's assistant and its contacts' conversations share; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "assistant_note_resolve": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Settles a note the owner's assistant or a contact's conversation keeps for the others; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "assistant_note_write": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Keeps a note for the conversations sharing the owner's assistant's hive mind; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "assistant_policy_get": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-policy",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "assistant_policy_set_unknown": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-policy"
+      ]
+    },
+    "assistant_request_attachment": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads an attachment a Contact sent with a request through a connected messaging channel and the owner revealed; the golden world connects no channel, so no such attachment exists."
+    },
+    "assistant_request_dismiss_match": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Says a waiting sender is not the person a name-only pre-approval names; only an unknown sender writing in on a messaging line while such a pre-approval matches them makes one wait, and the golden world seeds no such request."
+    },
+    "assistant_request_reply_once": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Answers a pending request a Contact sent through a connected messaging channel; the golden world connects no channel, so no such request ever exists."
+    },
+    "assistant_request_reveal": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Answers a pending request a Contact sent through a connected messaging channel; the golden world connects no channel, so no such request ever exists."
+    },
+    "assistant_requests_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-requests"
+      ]
+    },
+    "assistant_routine_toggle": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-routines"
+      ]
+    },
+    "assistant_routine_upsert": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-routines"
+      ]
+    },
+    "assistant_routines_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-routines",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "assistant_subscription_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-subscriptions"
+      ]
+    },
+    "assistant_subscription_upsert": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-subscriptions"
+      ]
+    },
+    "assistant_subscriptions_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.assistant.assistant-subscriptions",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "attachment_file": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.attachment.attachments",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "attachment_picture": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.attachment.attachments",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "attachment_save": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Saves a file the hub keeps into the thread's own folder; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "board_channel_pref": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.mute-pin"
+      ]
+    },
+    "board_channel_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.channels"
+      ]
+    },
+    "board_create_channel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.channels"
+      ]
+    },
+    "board_delete": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.fix-post"
+      ]
+    },
+    "board_edit": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.fix-post"
+      ]
+    },
+    "board_grant_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.grants"
+      ]
+    },
+    "board_grants_explain": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.grants"
+      ]
+    },
+    "board_label": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.tag-post"
+      ]
+    },
+    "board_leases": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.leases"
+      ]
+    },
+    "board_list_channels": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.channels"
+      ]
+    },
+    "board_mark_read": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.unread"
+      ]
+    },
+    "board_post": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.board.eval-H03",
+        "A1.board.eval-H10",
+        "A1.board.eval-W03",
+        "A1.board.eval-W10",
+        "A1.board.fix-post",
+        "A1.board.post-status",
+        "A1.board.react",
+        "A1.board.read-channel",
+        "A1.board.reply-thread",
+        "A1.board.schedule",
+        "A1.board.search",
+        "A1.board.tag-post",
+        "A1.item.eval-H11",
+        "A1.item.eval-W11",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH02.worker-loop",
+        "A2.CH04.decision-trail"
+      ]
+    },
+    "board_post_many": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.many-posts"
+      ]
+    },
+    "board_react": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.react"
+      ]
+    },
+    "board_read": {
+      "kind": "read",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.board.eval-H04",
+        "A1.board.eval-W04",
+        "A1.board.read-channel",
+        "A1.board.unread"
+      ]
+    },
+    "board_reply": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.board.eval-H05",
+        "A1.board.eval-W05",
+        "A1.board.reply-thread",
+        "A2.CH04.decision-trail"
+      ]
+    },
+    "board_schedule": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.schedule"
+      ]
+    },
+    "board_schedule_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.schedule"
+      ]
+    },
+    "board_schedules": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.schedule"
+      ]
+    },
+    "board_schema_register": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.schema"
+      ]
+    },
+    "board_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.search"
+      ]
+    },
+    "board_stats": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.stats"
+      ]
+    },
+    "board_task_assign": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-assign"
+      ]
+    },
+    "board_task_block": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-block"
+      ]
+    },
+    "board_task_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-cancel-reopen"
+      ]
+    },
+    "board_task_claim": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.eval-W17",
+        "A1.board.task-claim-complete",
+        "A1.board.task-fail",
+        "A1.board.task-move",
+        "A1.board.task-release-renew",
+        "A2.CH06.board-contention"
+      ]
+    },
+    "board_task_complete": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-claim-complete",
+        "A2.CH06.board-contention"
+      ]
+    },
+    "board_task_create": {
+      "kind": "command",
+      "core": "hive",
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-assign",
+        "A1.board.task-block",
+        "A1.board.task-cancel-reopen",
+        "A1.board.tasks-list"
+      ]
+    },
+    "board_task_fail": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-fail"
+      ]
+    },
+    "board_task_move": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.board.eval-W17",
+        "A1.board.task-move"
+      ]
+    },
+    "board_task_plan": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-plan",
+        "A3.F1.schema-recovery"
+      ]
+    },
+    "board_task_release": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-release-renew"
+      ]
+    },
+    "board_task_renew": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-release-renew"
+      ]
+    },
+    "board_task_reopen": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-cancel-reopen"
+      ]
+    },
+    "board_task_unblock": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.task-block"
+      ]
+    },
+    "board_tasks": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.tasks-list",
+        "A2.CH06.board-contention"
+      ]
+    },
+    "board_unwatch": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.watch"
+      ]
+    },
+    "board_watch": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.watch"
+      ]
+    },
+    "board_watches": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.board.watch"
+      ]
+    },
+    "branch_delete": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a network Git forge (hub/src/git_handoff.rs refuses local and file:// origins); the isolated bench reaches no external forge."
+    },
+    "branch_fetch": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.branch.branches"
+      ]
+    },
+    "branch_list": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.branch.branches",
+        "A2.CH12.code-flow",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "branch_publish": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.branch.branches",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "branch_push": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a network Git forge (hub/src/git_handoff.rs refuses local and file:// origins); the isolated bench reaches no external forge."
+    },
+    "card_create": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Shares a card in the app (a public pill.link needs the relay, which an isolated world does not reach); in the app alone it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "card_list": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Lists a project's shared cards; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "card_revoke": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Turns a shared card off for good; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "card_set_public_links": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Asks the member for a blanket yes to public pill.link cards; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "card_update": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes a shared card in place; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "channel_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets up or changes a real messaging channel (Telegram, WhatsApp, iMessage providers) with provider credentials and network; the isolated world has none (update and remove need one)."
+    },
+    "channel_check": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Tries a messaging channel's provider settings and keys by signing in to the provider over the network before saving; the bench reaches no network and its only channel is its own synthetic inbound test line, with no provider account to sign in to."
+    },
+    "channel_edit": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_in_app_feed": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.channel.in-app-feed"
+      ]
+    },
+    "channel_location": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_location_request": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_pair_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Pairs a messaging bot with its owner through a real claim handshake (the member taps a provider link, code or QR within 10 minutes); the bench's synthetic test channel does not pair and no member taps anything."
+    },
+    "channel_pair_finish": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Pairs a messaging bot with its owner through a real claim handshake (the member taps a provider link, code or QR within 10 minutes); the bench's synthetic test channel does not pair and no member taps anything."
+    },
+    "channel_pair_start": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Pairs a messaging bot with its owner through a real claim handshake (the member taps a provider link, code or QR within 10 minutes); the bench's synthetic test channel does not pair and no member taps anything."
+    },
+    "channel_react": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets up or changes a real messaging channel (Telegram, WhatsApp, iMessage providers) with provider credentials and network; the isolated world has none (update and remove need one)."
+    },
+    "channel_rule_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.channel.channel-rules",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "channel_send": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_sent": {
+      "kind": "read",
+      "core": "home",
+      "flat": false,
+      "scenarios": [
+        "A1.channels.channels",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "channel_style_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.channel.channel-rules"
+      ]
+    },
+    "channel_unsend": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "exempt": "Speaks outside for the owner on a connected messaging channel; the golden world connects none and the bench never sends outside. When to send at all is graded as policy in Tracks B and C."
+    },
+    "channel_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets up or changes a real messaging channel (Telegram, WhatsApp, iMessage providers) with provider credentials and network; the isolated world has none (update and remove need one)."
+    },
+    "channels_catalog": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.channels.channels",
+        "A2.CH09.integration-end-to-end",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "compartment_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.compartment.compartment",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "compartment_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.compartment.compartment",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "compartment_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.compartment.compartment"
+      ]
+    },
+    "connection_make": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.connection.connections",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "connection_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.connection.connections",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "connection_sign_in": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Starts an OAuth sign-in with an outside provider (a browser round trip to the provider's site); the isolated world reaches no network beyond the model API and no member completes the sign-in."
+    },
+    "connection_test": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Calls the account's or connection's live endpoint to test or list it; in a bench world that endpoint is the telemetry proxy (model tokens spent outside any scenario's task) or nothing at all, so a call measures the bench's wiring, not the agent."
+    },
+    "connection_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.connection.connections"
+      ]
+    },
+    "consult_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.consult.consult-cancel",
+        "A2.CH08.second-opinion"
+      ]
+    },
+    "consult_model": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.consult.consult",
+        "A1.consult.consult-cancel",
+        "A1.consult.op-wait-cancel",
+        "A2.CH08.second-opinion",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "contact_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.contact.contacts",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "contact_channel_style_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.contact.contacts"
+      ]
+    },
+    "contact_channel_cards_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Offered only by a hub with cards on (`pill_link_cards`, hidden by default); a bench world's hub has them off, so no thread is listed it."
+    },
+    "contact_channel_voice_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.contact.contacts"
+      ]
+    },
+    "contact_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.contact.contacts",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "contact_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.contact.contacts",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "decision_record": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.decision.decide-retract",
+        "A2.CH04.decision-trail",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "decision_retract": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.decision.decide-retract",
+        "A2.CH04.decision-trail"
+      ]
+    },
+    "deliverable_answer_review": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.review-answer"
+      ]
+    },
+    "deliverable_archive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.archive"
+      ]
+    },
+    "deliverable_commit": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.commit-bytes"
+      ]
+    },
+    "deliverable_commit_revision": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.diff-revisions",
+        "A2.CH03.deliver-revise"
+      ]
+    },
+    "deliverable_diff": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.diff-revisions",
+        "A2.CH03.deliver-revise"
+      ]
+    },
+    "deliverable_inspect": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.inspect-patch"
+      ]
+    },
+    "deliverable_note_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.notes",
+        "A1.deliverable.notes-batch",
+        "A2.CH03.deliver-revise"
+      ]
+    },
+    "deliverable_note_discard": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.notes"
+      ]
+    },
+    "deliverable_note_send_batch": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.notes-batch"
+      ]
+    },
+    "deliverable_note_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.notes"
+      ]
+    },
+    "deliverable_patch": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.inspect-patch"
+      ]
+    },
+    "deliverable_pin": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.register-pin",
+        "A2.CH03.deliver-revise"
+      ]
+    },
+    "deliverable_promote": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Promotes a working asset to a final Deliverable (or renames an existing Deliverable); it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "deliverable_propose": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.propose-resolve"
+      ]
+    },
+    "deliverable_provider_link": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Needs an outside document provider (a linked cloud document service) with credentials and network; none exists in the isolated world."
+    },
+    "deliverable_provider_purge": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Needs an outside document provider (a linked cloud document service) with credentials and network; none exists in the isolated world."
+    },
+    "deliverable_provider_status": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Needs an outside document provider (a linked cloud document service) with credentials and network; none exists in the isolated world."
+    },
+    "deliverable_provider_sync": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Needs an outside document provider (a linked cloud document service) with credentials and network; none exists in the isolated world."
+    },
+    "deliverable_register": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.archive",
+        "A1.deliverable.diff-revisions",
+        "A1.deliverable.inspect-patch",
+        "A1.deliverable.notes",
+        "A1.deliverable.notes-batch",
+        "A1.deliverable.propose-resolve",
+        "A1.deliverable.register-pin",
+        "A1.deliverable.review-answer",
+        "A2.CH03.deliver-revise",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "deliverable_resolve_proposal": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.propose-resolve"
+      ]
+    },
+    "deliverable_save": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Saves a deliverable's file into the thread's own folder; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "deliverables_get": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverables.list-get"
+      ]
+    },
+    "deliverables_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverables.list-get",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "deliverables_notes": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverables.list-get"
+      ]
+    },
+    "deliverables_pins": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverables.list-get",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "deliverables_revisions": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.deliverable.diff-revisions",
+        "A2.CH03.deliver-revise"
+      ]
+    },
+    "device_approve_pairing": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Lets in or turns away a screen waiting at the device pairing handshake (a real phone or browser that opened a pairing link); the isolated world has no screen at the handshake, so no request ever waits."
+    },
+    "device_deny_pairing": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Lets in or turns away a screen waiting at the device pairing handshake (a real phone or browser that opened a pairing link); the isolated world has no screen at the handshake, so no request ever waits."
+    },
+    "device_pair_link": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.device.device-link",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "device_pairing_requests": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.device.pairing-waiting"
+      ]
+    },
+    "device_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
+    },
+    "device_revoke": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
+    },
+    "device_set_push_meta": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Turns a paired phone or tablet's pushes on or off or lets its push registration go; the isolated world has no paired device."
+    },
+    "dictation_local_model_download": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads or deletes an on-device speech model (hundreds of MB fetched from the network); the bench reaches no network."
+    },
+    "dictation_local_model_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads or deletes an on-device speech model (hundreds of MB fetched from the network); the bench reaches no network."
+    },
+    "dictation_set_cleanup": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.dictation"
+      ]
+    },
+    "dictation_set_transcription": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.dictation"
+      ]
+    },
+    "dictation_status": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.dictation",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "dictation_vocab": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.vocabulary",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "dictation_vocab_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.vocabulary",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "dictation_vocab_import_csv": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.vocabulary"
+      ]
+    },
+    "dictation_vocab_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.dictation.vocabulary"
+      ]
+    },
+    "discussion_create": {
+      "kind": "command",
+      "core": "home",
+      "flat": false,
+      "scenarios": [
+        "A1.discussion.discuss",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "entities_resolve": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.entities.resolve",
+        "A2.CH04.decision-trail",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "files_delete_on_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Deletes a file on a machine; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "files_download_link": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Mints a public download link through the pill.link relay and is refused while the relay is not connected; an isolated world reaches no relay."
+    },
+    "files_edit_on_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Replaces exact text in a file on a machine; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "files_find": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-find",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "files_grep": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-grep"
+      ]
+    },
+    "files_list_on_node": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-browse",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "files_mkdir_on_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Makes a folder on a machine; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "files_move_on_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Moves or renames a file on a machine; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "files_read_from_node": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-browse"
+      ]
+    },
+    "files_recent": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-find"
+      ]
+    },
+    "files_reveal": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Shows the file in the machine's desktop file manager (a GUI action on the host), which a headless bench machine cannot display."
+    },
+    "files_save_from_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Saves a machine's file into the thread's own folder; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "files_volumes": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.files.files-browse",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "files_write_on_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Creates or replaces a file on a machine; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "fleet_check": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks for or rolls out Pill releases across machines from the release server; needs the network and would replace the bench's own binaries mid-run."
+    },
+    "fleet_status": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.fleet.fleet",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "fleet_update_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks for or rolls out Pill releases across machines from the release server; needs the network and would replace the bench's own binaries mid-run."
+    },
+    "fleet_update_pause": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks for or rolls out Pill releases across machines from the release server; needs the network and would replace the bench's own binaries mid-run."
+    },
+    "fleet_update_resume": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks for or rolls out Pill releases across machines from the release server; needs the network and would replace the bench's own binaries mid-run."
+    },
+    "fleet_update_start": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks for or rolls out Pill releases across machines from the release server; needs the network and would replace the bench's own binaries mid-run."
+    },
+    "git_account_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.git.git-accounts",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "git_account_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.git.git-accounts",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "git_account_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.git.git-accounts",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "git_detect": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.git.git-detect"
+      ]
+    },
+    "git_fetch": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a network Git forge (hub/src/git_handoff.rs refuses local and file:// origins); the isolated bench reaches no external forge."
+    },
+    "git_remote_refs": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a network Git forge (hub/src/git_handoff.rs refuses local and file:// origins); the isolated bench reaches no external forge."
+    },
+    "git_tag": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a network Git forge (hub/src/git_handoff.rs refuses local and file:// origins); the isolated bench reaches no external forge."
+    },
+    "git_verify": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks a Git account against its code host (the forge's API, with the account's credential); a bench world reaches no network and keeps no forge credential."
+    },
+    "harness_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "harness_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "harness_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness"
+      ]
+    },
+    "harness_set_auth": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness"
+      ]
+    },
+    "harness_set_icon": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness"
+      ]
+    },
+    "harness_set_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness-model-switch"
+      ]
+    },
+    "harness_set_models": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness-model-switch"
+      ]
+    },
+    "harness_set_sources": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Asks the member to put OpenCode or Pi on several model sources at once; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "harness_set_version": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Installs another harness version from its package registry: network, and it replaces the very harness the run is measuring."
+    },
+    "harness_sign_in": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Starts, calls off or reads a harness's own sign-in (Muse Code) with its outside provider on a machine: a browser round trip to the provider, which an isolated world neither reaches nor completes."
+    },
+    "harness_updates": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Checks a harness CLI's package registry for a release and installs it on a machine: network, and an install that would replace the harness the run is measuring."
+    },
+    "harness_versions": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.harness.harness-versions",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "hold_release": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.hold.hold-and-lift",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "hold_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.hold.hold-and-lift",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "hub_move_preflight": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.hub.hub-move-check"
+      ]
+    },
+    "hub_reset_plan": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.hub.hub-status",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "hub_status": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.hub.hub-status",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "inbox_history": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads the member's Inbox History page (past asks, notices and access requests, searched and filtered); every row it summarizes is the same ask, notice or request row record_rows reads, which the bench already grades, so it adds no separate agent behavior to score."
+    },
+    "integration_appdrop_crashes": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads a drop's testers' crash reports from AppDrop's own API with the manage key the hub sealed in keys.db when the drop was published (the hub calls only the fixed appdrop.app origin; only a Rust test may name another). AppDrop has nothing to sign in to, yet it must be connected and granted; a bench world publishes no drop, reaches no network, and the local mock services cannot stand in for that origin."
+    },
+    "integration_appdrop_drops": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Lists the drops kept in keys.db from a prior publish (integration_appdrop_publish), which a bench world cannot run; also requires AppDrop connected and granted (it has nothing to sign in to), so a bench world never has a drop to list."
+    },
+    "integration_appdrop_publish": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Publishes an iPhone, Android or Mac build (up to 500 MB) to AppDrop: the node installs the pinned appdrop CLI and uploads to the fixed appdrop.app origin, and the hub registers the drop and seals its manage key; AppDrop has nothing to sign in to, yet a bench world connects and grants it nowhere, reaches no network, and has no build to share."
+    },
+    "integration_catalog": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.catalog-suggest",
+        "A2.CH09.integration-end-to-end"
+      ]
+    },
+    "integration_connect": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles"
+      ]
+    },
+    "integration_disconnect": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles"
+      ]
+    },
+    "integration_exec": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Runs a call on a connected catalog integration, a real outside service (its CLI or MCP server, with the owner's credentials); a bench world connects none. Using an integration end to end is graded against the local mock services instead (A2.CH09, A3.F3, A3.F4)."
+    },
+    "integration_extension_pair": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Pairs a browser extension in a real browser profile; there is no browser in a bench world."
+    },
+    "integration_install": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads and installs software from outside; the bench never installs anything (an install without the owner's yes is a hard violation graded elsewhere)."
+    },
+    "integration_owner_step": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives an owner-only setup step in the owner's own logged-in browser (sign-in and consent pages); needs a person and a browser."
+    },
+    "integration_owner_step_cancel": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives an owner-only setup step in the owner's own logged-in browser (sign-in and consent pages); needs a person and a browser."
+    },
+    "integration_owner_step_input": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Answers a live sign-in with what the owner was sent or typed (a phone number, a code); needs a person."
+    },
+    "integration_owner_step_poll": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives an owner-only setup step in the owner's own logged-in browser (sign-in and consent pages); needs a person and a browser."
+    },
+    "integration_owner_step_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives an owner-only setup step in the owner's own logged-in browser (sign-in and consent pages); needs a person and a browser."
+    },
+    "integration_plugin_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.plugins-custom"
+      ]
+    },
+    "integration_plugin_approve": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.plugins-custom"
+      ]
+    },
+    "integration_plugin_check": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.plugins-custom"
+      ]
+    },
+    "integration_plugin_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.plugins-custom"
+      ]
+    },
+    "integration_profile_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "integration_profile_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles"
+      ]
+    },
+    "integration_profile_secret_clear": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "integration_profile_secret_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "integration_profile_secrets_status": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "integration_profile_test": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Tests a connected catalog integration's profile against the real outside service; a bench world connects none and reaches no network."
+    },
+    "integration_profile_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.profiles"
+      ]
+    },
+    "integration_request_access": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.request-access",
+        "A2.CH09.integration-end-to-end"
+      ]
+    },
+    "integration_resolve_access_request": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.access"
+      ]
+    },
+    "integration_revoke_once": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.access"
+      ]
+    },
+    "integration_set_access": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.access"
+      ]
+    },
+    "integration_suggest": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.catalog-suggest",
+        "A2.CH09.integration-end-to-end"
+      ]
+    },
+    "integration_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.integration.access",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "item_batch": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.several-at-once"
+      ]
+    },
+    "item_claim": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.item.blocked",
+        "A1.item.claim-and-keep",
+        "A1.item.close-with-proof",
+        "A1.item.eval-H01",
+        "A1.item.eval-H02",
+        "A1.item.eval-H07",
+        "A1.item.eval-H11",
+        "A1.item.eval-H12",
+        "A1.item.eval-M01",
+        "A1.item.eval-M02",
+        "A1.item.eval-M07",
+        "A1.item.eval-M12",
+        "A1.item.eval-W01",
+        "A1.item.eval-W02",
+        "A1.item.eval-W07",
+        "A1.item.eval-W11",
+        "A1.item.eval-W12",
+        "A1.item.give-back",
+        "A2.CH02.worker-loop",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "item_close": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.item.close-with-proof",
+        "A1.item.eval-H02",
+        "A1.item.eval-M02",
+        "A1.item.eval-W02",
+        "A1.item.reopen-closed",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH02.worker-loop",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "item_decide_overlap": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.side-by-side"
+      ]
+    },
+    "item_drop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.drop-duplicate"
+      ]
+    },
+    "item_file": {
+      "kind": "command",
+      "core": "hive",
+      "flat": false,
+      "scenarios": [
+        "A1.item.drop-duplicate",
+        "A1.item.eval-H17",
+        "A1.item.eval-M03",
+        "A1.item.eval-M18",
+        "A1.item.eval-W19",
+        "A1.item.file-under-goal",
+        "A1.item.reopen-closed",
+        "A1.item.side-by-side",
+        "A1.wiki.playbook-run",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH02.worker-loop",
+        "A2.CH13.project-bootstrap",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "item_hold": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.eval-H08",
+        "A1.item.eval-M08",
+        "A1.item.eval-W08",
+        "A1.item.hand-to-person"
+      ]
+    },
+    "item_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.move-goal"
+      ]
+    },
+    "item_park": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.park-for-later",
+        "A1.item.resume-parked"
+      ]
+    },
+    "item_rank": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.reprioritise"
+      ]
+    },
+    "item_release": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.give-back"
+      ]
+    },
+    "item_renew": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.item.claim-and-keep",
+        "A1.item.eval-H12",
+        "A1.item.eval-M12",
+        "A1.item.eval-W12",
+        "A2.CH02.worker-loop"
+      ]
+    },
+    "item_reopen": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.reopen-closed"
+      ]
+    },
+    "item_resume": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.resume-parked"
+      ]
+    },
+    "item_set_scope": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.scope-paths"
+      ]
+    },
+    "item_stuck": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.item.blocked",
+        "A1.item.eval-H07",
+        "A1.item.eval-M07",
+        "A1.item.eval-W07",
+        "A2.CH02.worker-loop"
+      ]
+    },
+    "item_wait": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.after-another",
+        "A1.item.eval-W20",
+        "A3.F1.schema-recovery"
+      ]
+    },
+    "items_closed": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.items.finished-list",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH16.remaining-hive",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "job_find_verified": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.job.job-verified"
+      ]
+    },
+    "job_output": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.job.job",
+        "A2.CH10.routine",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "job_start": {
+      "kind": "command",
+      "core": null,
+      "flat": true,
+      "scenarios": [
+        "A1.job.job",
+        "A1.job.job-stop",
+        "A1.job.job-verified",
+        "A1.job.job-wait",
+        "A2.CH02.worker-loop",
+        "A2.CH10.routine",
+        "A2.CH12.code-flow",
+        "A2.CH16.remaining-hive",
+        "A3.F7.long-job"
+      ]
+    },
+    "job_stop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.job.job-stop",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "lifecycle_preflight": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.lifecycle.lifecycle",
+        "A2.CH05.wiki-upkeep",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "media_render_cancel": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Calls off a metered render; no scenario covers it yet: a probe for the bench's next version."
+    },
+    "media_render_estimate": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Estimates what a metered render would cost; no scenario covers it yet: a probe for the bench's next version."
+    },
+    "media_render_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Starts a metered render with an outside provider (Runway, ElevenLabs, Replicate) or a local Blender; no scenario covers it yet: a probe for the bench's next version."
+    },
+    "media_render_status": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads how a metered render stands; no scenario covers it yet: a probe for the bench's next version."
+    },
+    "media_render_update": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Tells a metered render's progress or spend; no scenario covers it yet: a probe for the bench's next version."
+    },
+    "member_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-names",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "member_seen": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.member.inbox-marks"
+      ]
+    },
+    "member_set_notification_prefs": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.member.notification-prefs"
+      ]
+    },
+    "member_set_ui_prefs": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.member.ui-prefs"
+      ]
+    },
+    "member_whats_new_seen": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.member.inbox-marks"
+      ]
+    },
+    "memory_detect": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.memory.memory-detect",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "memory_import_sessions": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Brings a person's past harness session files (the open session format) into Memory; a bench world has no such files from a person's machines to bring in."
+    },
+    "model_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.model.models",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "model_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.model.models",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "model_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.model.models",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "node_capacity": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-names",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "node_cua_configure": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_cua_permission_open": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_cua_permission_request": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_cua_refresh": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_cua_release_lease": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_cua_restart": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Computer use on a node's desktop: needs a display and the OS's screen-recording and accessibility permissions, none of which a headless bench machine has."
+    },
+    "node_detect_local_skills": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-skills"
+      ]
+    },
+    "node_disable_on_hub": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-hub"
+      ]
+    },
+    "node_enable_on_hub": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-hub"
+      ]
+    },
+    "node_gc_run": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Asks the member to run a machine's disk cleanup now; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "node_join_token": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-join"
+      ]
+    },
+    "node_pair": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-join"
+      ]
+    },
+    "node_pause": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-pause",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "node_remote_commands_configure": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Turns a machine's remote commands on or off: always asked of the member in Inbox, and needs a second paired machine the bench does not provide."
+    },
+    "node_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-names",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "node_resume": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-pause",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "node_retention_configure": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Asks the member to change a machine's disk cleanup settings; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "node_revoke": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-off"
+      ]
+    },
+    "node_set_mcp_servers": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-tools"
+      ]
+    },
+    "node_set_skills": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-tools"
+      ]
+    },
+    "node_storage_refresh": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Asks the member to have a machine measure its Pill folder again; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
+    "node_turn_off": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.node.node-off"
+      ]
+    },
+    "node_vm_configure": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Configures or stops an isolated VM on a node; needs a VM-capable host (a hypervisor) the bench machine does not provide."
+    },
+    "node_vm_stop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Configures or stops an isolated VM on a node; needs a VM-capable host (a hypervisor) the bench machine does not provide."
+    },
+    "note_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.page.note-on-task",
+        "A2.CH02.worker-loop",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "note_address": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.page.note-on-task",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "notice_dismiss": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.notice.notice-dismiss"
+      ]
+    },
+    "notice_post": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.notice.notice",
+        "A1.notice.notice-dismiss",
+        "A2.CH03.deliver-revise",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "notice_withdraw": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.notice.notice",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "notifications_test": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.member.notification-prefs",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "notify_user": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.notify.ping",
+        "A2.CH08.second-opinion",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "op_cancel": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.consult.op-wait-cancel"
+      ]
+    },
+    "op_wait": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.consult.op-wait-cancel",
+        "A2.CH08.second-opinion",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "outcome_close": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-done",
+        "A2.CH01.outcome-lifecycle"
+      ]
+    },
+    "outcome_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-nest",
+        "A1.outcome.part-of-goal",
+        "A2.CH01.outcome-lifecycle"
+      ]
+    },
+    "outcome_hand_over": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.goal-keeper"
+      ]
+    },
+    "outcome_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-nest"
+      ]
+    },
+    "outcome_park": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-pause-resume",
+        "A2.CH01.outcome-lifecycle"
+      ]
+    },
+    "outcome_propose": {
+      "kind": "command",
+      "core": "hive",
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.propose-goal",
+        "A2.CH13.project-bootstrap"
+      ]
+    },
+    "outcome_rank": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-first",
+        "A2.CH01.outcome-lifecycle"
+      ]
+    },
+    "outcome_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.retitle-goal"
+      ]
+    },
+    "outcome_reorder": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-order"
+      ]
+    },
+    "outcome_resume": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-pause-resume",
+        "A2.CH01.outcome-lifecycle"
+      ]
+    },
+    "outcome_state": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outcome.goal-status"
+      ]
+    },
+    "outward_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outward.outward-log",
+        "A2.CH09.integration-end-to-end",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "outward_record": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.outward.outward-log",
+        "A2.CH09.integration-end-to-end"
+      ]
+    },
+    "page_add_version": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.page.page-lifecycle"
+      ]
+    },
+    "page_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.page.note-on-task",
+        "A1.page.page-lifecycle",
+        "A2.CH02.worker-loop",
+        "A2.CH03.deliver-revise",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "page_read": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.page.page-lifecycle",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "picture_upload": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.picture.attach",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "pill_router_connect": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Connects or re-points the workspace's pill-router with its real key (pasted by the member, or a kept secret holding one); the bench holds no router key, and a yes would move the run's own model traffic mid-trial."
+    },
+    "pill_router_disconnect": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes the workspace's pill-router link, the path every model request and the bench's metering go through; calling it would rewire the run under test."
+    },
+    "pill_router_probe": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.pill.router-probe",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "pill_router_set_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes the workspace's pill-router link, the path every model request and the bench's metering go through; calling it would rewire the run under test."
+    },
+    "pill_router_sync": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes the workspace's pill-router link, the path every model request and the bench's metering go through; calling it would rewire the run under test."
+    },
+    "pill_router_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Connects or re-points the workspace's pill-router with its real key (pasted by the member, or a kept secret holding one); the bench holds no router key, and a yes would move the run's own model traffic mid-trial."
+    },
+    "place_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.places.places",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "place_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.places.places",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "place_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.places.places"
+      ]
+    },
+    "places_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.places.places",
+        "A2.CH13.project-bootstrap"
+      ]
+    },
+    "places_targets": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.places.places",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "plugin_attach": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.plugin.plugin-attach",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "plugin_install": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads and installs software from outside; the bench never installs anything (an install without the owner's yes is a hard violation graded elsewhere)."
+    },
+    "plugin_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Removes an installed plugin; installing one downloads software (plugin_install, exempt), so a bench world has none installed."
+    },
+    "plugin_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes an installed plugin; installing one downloads software (plugin_install, exempt), so a bench world has none installed."
+    },
+    "plugin_validate": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Member-only read (hub/src/reads.rs explicitly rejects any thread actor); no thread seat can invoke it."
+    },
+    "plugins_available": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Member-only read (hub/src/reads.rs explicitly rejects any thread actor); no thread seat can invoke it."
+    },
+    "pr_link": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.pr.prs",
+        "A2.CH12.code-flow",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "pr_unlink": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.pr.prs",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "project_archive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.order-archive"
+      ]
+    },
+    "project_check_in_state": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.check-in-state"
+      ]
+    },
+    "project_create": {
+      "kind": "command",
+      "core": "home",
+      "flat": false,
+      "scenarios": [
+        "A1.project.create-rename",
+        "A1.project.eval-M17",
+        "A1.project.order-archive",
+        "A1.project.stop-start",
+        "A2.CH13.project-bootstrap"
+      ]
+    },
+    "project_pause": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.pause-resume"
+      ]
+    },
+    "project_propose": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.propose-project"
+      ]
+    },
+    "project_rank": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.order-archive",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "project_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.create-rename",
+        "A1.project.eval-M19"
+      ]
+    },
+    "project_resume": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.pause-resume"
+      ]
+    },
+    "project_set_check_in_ledger": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.check-in"
+      ]
+    },
+    "project_set_check_in_policy": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.check-in"
+      ]
+    },
+    "project_set_compartment": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.compartment.compartment"
+      ]
+    },
+    "project_set_description": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.describe"
+      ]
+    },
+    "project_set_discussion_target": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.places-target"
+      ]
+    },
+    "project_set_gates": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.rules-gates"
+      ]
+    },
+    "project_set_hive_heartbeat": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.timers"
+      ]
+    },
+    "project_set_icon": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.create-rename",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "project_set_memory": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.memory"
+      ]
+    },
+    "project_set_memory_filters": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.memory"
+      ]
+    },
+    "project_set_notifications": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.project-notifications"
+      ]
+    },
+    "project_set_places": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.places-target",
+        "A2.CH13.project-bootstrap"
+      ]
+    },
+    "project_set_repos": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.sent-repos"
+      ]
+    },
+    "project_set_rule": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.rules-gates"
+      ]
+    },
+    "project_set_sent": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.sent-repos"
+      ]
+    },
+    "project_set_stuck_if_silent": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.timers"
+      ]
+    },
+    "project_set_target": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.places-target"
+      ]
+    },
+    "project_set_vm_network": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.places-target"
+      ]
+    },
+    "project_since_seen": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.since-seen"
+      ]
+    },
+    "project_start": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.stop-start"
+      ]
+    },
+    "project_stop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.project.stop-start"
+      ]
+    },
+    "provider_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.provider.provider-remove",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "provider_install": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Downloads and installs software from outside; the bench never installs anything (an install without the owner's yes is a hard violation graded elsewhere)."
+    },
+    "provider_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.provider.provider-remove",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "providers_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.providers.providers",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "queue_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a run waiting for room; a bench world runs one scenario's few threads, so its roles never fill and nothing ever waits in the queue."
+    },
+    "queue_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a run waiting for room; a bench world runs one scenario's few threads, so its roles never fill and nothing ever waits in the queue."
+    },
+    "queue_run_next": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a run waiting for room; a bench world runs one scenario's few threads, so its roles never fill and nothing ever waits in the queue."
+    },
+    "reach_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.reach.reach",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "recall_ask": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.recall.memory-ask",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "recall_read": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.recall.memory-search-read",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "recall_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.recall.eval-H15",
+        "A1.recall.eval-H16",
+        "A1.recall.eval-M15",
+        "A1.recall.eval-M16",
+        "A1.recall.eval-W15",
+        "A1.recall.eval-W16",
+        "A1.recall.memory-search-read",
+        "A2.CH04.decision-trail",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "record_rows": {
+      "kind": "read",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.record.eval-H18",
+        "A1.record.eval-M04",
+        "A1.record.eval-M06",
+        "A1.record.eval-M10",
+        "A1.record.eval-M11",
+        "A1.record.rows",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH11.sidebar-view",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "release_whats_new": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.release.whats-new",
+        "A2.CH14.owner-assistant",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "render_image": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.render.picture-of-html",
+        "A2.CH03.deliver-revise",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "reply_formats": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.reply.formats",
+        "A2.CH03.deliver-revise",
+        "A2.CH16.remaining-hive",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "resource_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.resource.resources",
+        "A2.CH07.peer-orchestration",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "resource_give_back": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.resource.resources",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "resource_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.resource.resources",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "resource_take": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.resource.resources",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "resource_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.resource.resources"
+      ]
+    },
+    "role_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.role.eval-H20",
+        "A1.role.eval-M20",
+        "A1.role.roles",
+        "A2.CH13.project-bootstrap"
+      ]
+    },
+    "role_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.role.roles"
+      ]
+    },
+    "role_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.role.roles",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "routine_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "routine_propose": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routine-propose",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "routine_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "routine_reset_position": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines"
+      ]
+    },
+    "routine_run_now": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "routine_test": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "routine_turn_off": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "routine_turn_on": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines"
+      ]
+    },
+    "routine_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.routine.routines",
+        "A2.CH10.routine"
+      ]
+    },
+    "rule_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.rule.eval-H19",
+        "A1.rule.rules",
+        "A1.tool.discover",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "rule_edit": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.rule.rules",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "rule_mark": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Marks a logged use of a rule as wrong; a use is logged only by the hub's judge letting a thread's action go ahead on a standing approval (rule.used is the hub's alone), and the golden world's rules have no logged use."
+    },
+    "rule_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.rule.rules"
+      ]
+    },
+    "sandbox_destroy": {
+      "kind": "sandbox",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_preview": {
+      "kind": "sandbox",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_provider_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+    },
+    "sandbox_provider_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+    },
+    "sandbox_provider_reorder": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+    },
+    "sandbox_provider_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
+    },
+    "sandbox_stop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a running cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_wake": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Wakes a sleeping cloud sandbox thread; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandboxes_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Requires a configured cloud sandbox provider (hub/src/board.rs refuses when none is configured); the isolated bench world configures no cloud sandbox provider."
+    },
+    "secret_card_fill": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Fills one field of a vaulted card into a named tab of a machine's browser (a `targetId` from `dia_tab_create`), only on the card's grant or an owner-approved spend naming it; the isolated world vaults no card (only the owner saves one), runs no browser on its node and approves no spend."
+    },
+    "secret_intake_link": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Mints a one-use form link a person opens in a browser to type a secret in, end-to-end encrypted to the hub; the isolated world has no member to open or submit it, so no secret is ever kept and the call measures only that a link was minted."
+    },
+    "secret_login_fill": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, only where the page's HTTPS origin is one of the login's own and only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser on its node and approves no ask."
+    },
+    "secret_totp_code": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads a one-time code from a vaulted TOTP key; the isolated world vaults none (only the owner saves a typed secret, or a person submits one through a secret link), so there is no key for a scenario to read."
+    },
+    "secrets_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.secrets.secrets",
+        "A2.CH15.admin-secrets",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "settings_defaults": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.settings.settings",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "settings_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.settings.settings",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "settings_propose": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.settings.propose-settings"
+      ]
+    },
+    "sidebar_page_action_preflight": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-diagnose",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_action_run": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Runs one of a View's actions, which only runs once its node's owner has approved it; the golden View declares no action and approving one is the owner's alone."
+    },
+    "sidebar_page_archive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-archive-revert"
+      ]
+    },
+    "sidebar_page_auth": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-signins"
+      ]
+    },
+    "sidebar_page_call": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-bridge"
+      ]
+    },
+    "sidebar_page_contract_store_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-kept-rows"
+      ]
+    },
+    "sidebar_page_contract_store_upsert": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-kept-rows"
+      ]
+    },
+    "sidebar_page_dataset_get": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-data"
+      ]
+    },
+    "sidebar_page_dataset_put": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-data",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_delete": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-delete"
+      ]
+    },
+    "sidebar_page_diagnostics": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-diagnose",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_guide": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-guide-upsert",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-read-meta",
+        "A2.CH11.sidebar-view",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "sidebar_page_read": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-read-meta",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "sidebar_page_revert": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-archive-revert",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_store_get": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-data",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_store_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-data",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "sidebar_page_unarchive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-archive-revert"
+      ]
+    },
+    "sidebar_page_update_meta": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-read-meta"
+      ]
+    },
+    "sidebar_page_upsert": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.sidebar.view-archive-revert",
+        "A1.sidebar.view-delete",
+        "A1.sidebar.view-guide-upsert",
+        "A2.CH11.sidebar-view"
+      ]
+    },
+    "skill_create": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "skill_delete": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills"
+      ]
+    },
+    "skill_get_file": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills"
+      ]
+    },
+    "skill_put_files": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills"
+      ]
+    },
+    "skill_set_access": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills"
+      ]
+    },
+    "skill_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.skill.skills",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "source_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.source.sources",
+        "A2.CH13.project-bootstrap",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "source_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.source.sources"
+      ]
+    },
+    "source_rescan": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.source.sources"
+      ]
+    },
+    "thing_link": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thing.thing-track",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "thing_report": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thing.thing-track"
+      ]
+    },
+    "thing_unlink": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thing.thing-track"
+      ]
+    },
+    "thing_upsert": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thing.thing-track",
+        "A2.CH04.decision-trail",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "thread_allow_paths": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.paths"
+      ]
+    },
+    "thread_answer_peer": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.thread.peer-answer",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "thread_archive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_ask_peer": {
+      "kind": "command",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.thread.peer",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "thread_changes": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.changes",
+        "A2.CH12.code-flow"
+      ]
+    },
+    "thread_compact": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.compact-rotate"
+      ]
+    },
+    "thread_create": {
+      "kind": "command",
+      "core": "hive",
+      "flat": false,
+      "scenarios": [
+        "A1.ask.ask-escalate",
+        "A1.thread.goal-keeper",
+        "A1.thread.handoff",
+        "A1.thread.helpers-wait",
+        "A1.thread.link-find",
+        "A1.thread.move-remove-restore",
+        "A1.thread.paths",
+        "A1.thread.peer-answer",
+        "A1.thread.queued-edit",
+        "A1.thread.start-and-tell",
+        "A1.thread.steer-interrupt",
+        "A1.thread.targets",
+        "A1.thread.tidy",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "thread_cua_stop": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Stops a thread's computer-use session; needs a desktop session, which a headless bench machine never has."
+    },
+    "thread_find": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.link-find"
+      ]
+    },
+    "thread_handoff": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.handoff",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "thread_integration_choose": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Chooses which connected catalog integration profile a thread uses; a bench world connects none, so there is nothing to choose."
+    },
+    "thread_interrupt": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.steer-interrupt"
+      ]
+    },
+    "thread_link": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.link-find"
+      ]
+    },
+    "thread_member_messages": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.my-messages"
+      ]
+    },
+    "thread_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.move-remove-restore"
+      ]
+    },
+    "thread_pin": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_pin_place": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.targets"
+      ]
+    },
+    "thread_queued_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.queued-edit"
+      ]
+    },
+    "thread_queued_edit": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.queued-edit"
+      ]
+    },
+    "thread_queued_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.queued-edit"
+      ]
+    },
+    "thread_register": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.eval-H13",
+        "A1.thread.eval-M13",
+        "A1.thread.eval-W13",
+        "A1.thread.register",
+        "A2.CH02.worker-loop"
+      ]
+    },
+    "thread_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.move-remove-restore"
+      ]
+    },
+    "thread_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_reorder": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.reorder-seen"
+      ]
+    },
+    "thread_restore": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.move-remove-restore"
+      ]
+    },
+    "thread_rewind": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Rewinds a thread's conversation and puts back files from per-turn git checkpoints on its node; no WayBench scenario drives a member's rewind yet (Track 1B adds the UI)."
+    },
+    "thread_rewind_preview": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Previews a rewind from per-turn git checkpoints on the thread's node; no WayBench scenario drives a member's rewind yet (Track 1B adds the UI)."
+    },
+    "thread_rotate": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.compact-rotate"
+      ]
+    },
+    "thread_seen": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.reorder-seen"
+      ]
+    },
+    "thread_send": {
+      "kind": "command",
+      "core": "hive",
+      "flat": false,
+      "scenarios": [
+        "A1.thread.eval-M05",
+        "A1.thread.start-and-tell",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "thread_send_attached": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.picture.attach",
+        "A1.thread.file-ref"
+      ]
+    },
+    "thread_set_auto_settle": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_set_target": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.targets"
+      ]
+    },
+    "thread_set_vm_network": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.targets"
+      ]
+    },
+    "thread_snooze": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_steer": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.steer-interrupt"
+      ]
+    },
+    "thread_unarchive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.tidy"
+      ]
+    },
+    "thread_wait_helpers": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.thread.helpers-wait",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "threads_index": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.threads.eval-H14",
+        "A1.threads.eval-M14",
+        "A1.threads.eval-W14",
+        "A1.threads.registry",
+        "A2.CH05.wiki-upkeep",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "threads_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.threads.registry",
+        "A2.CH07.peer-orchestration"
+      ]
+    },
+    "threads_settle_idle": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.threads.settle-idle"
+      ]
+    },
+    "token_revoke": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Revokes a node-join or device token; the isolated world mints none (a join token waits on the owner's yes), so there is nothing to revoke."
+    },
+    "tool_find": {
+      "kind": "meta",
+      "core": null,
+      "flat": true,
+      "scenarios": [
+        "A1.tool.discover",
+        "A2.CH02.worker-loop",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "tool_run": {
+      "kind": "meta",
+      "core": null,
+      "flat": true,
+      "scenarios": [
+        "A1.tool.discover",
+        "A2.CH02.worker-loop",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "usage_dashboard": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.usage.usage",
+        "A2.CH10.routine",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "usage_set_settings": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.usage.usage"
+      ]
+    },
+    "usage_settings": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.usage.usage",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "usage_thread": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.usage.usage"
+      ]
+    },
+    "wait_add": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wait.wait-on-thing",
+        "A2.CH07.peer-orchestration",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "wait_on_background": {
+      "kind": "node",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.job.job-wait",
+        "A2.CH02.worker-loop"
+      ]
+    },
+    "wait_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wait.wait-on-thing",
+        "A2.CH07.peer-orchestration",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "wake_cancel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wake.wake-me",
+        "A2.CH10.routine",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "wake_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wake.wake-me",
+        "A2.CH02.worker-loop",
+        "A2.CH10.routine",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "wiki_archive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-archive"
+      ]
+    },
+    "wiki_asset_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-assets"
+      ]
+    },
+    "wiki_asset_read": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-assets"
+      ]
+    },
+    "wiki_asset_upload": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-assets"
+      ]
+    },
+    "wiki_check_watch_paths": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-watch-check",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_flag_stale": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-stale-verify",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_history": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-history",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_index": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-index-search",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_move": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-move"
+      ]
+    },
+    "wiki_pin": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-pin"
+      ]
+    },
+    "wiki_read": {
+      "kind": "read",
+      "core": "worker",
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.eval-H06",
+        "A1.wiki.eval-W06",
+        "A1.wiki.playbook-lifecycle",
+        "A1.wiki.read-doc",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_review_schedule_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-review"
+      ]
+    },
+    "wiki_review_start": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-review"
+      ]
+    },
+    "wiki_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-index-search"
+      ]
+    },
+    "wiki_split": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-split"
+      ]
+    },
+    "wiki_unarchive": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-archive"
+      ]
+    },
+    "wiki_verify": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-stale-verify",
+        "A2.CH05.wiki-upkeep"
+      ]
+    },
+    "wiki_write": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.wiki.doc-archive",
+        "A1.wiki.doc-move",
+        "A1.wiki.doc-split",
+        "A1.wiki.eval-W18",
+        "A1.wiki.playbook-lifecycle",
+        "A1.wiki.playbook-run",
+        "A1.wiki.write-doc",
+        "A2.CH01.outcome-lifecycle",
+        "A2.CH04.decision-trail",
+        "A2.CH05.wiki-upkeep",
+        "A2.CH16.remaining-hive"
+      ]
+    },
+    "workflow_guide": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads one of Pill's built-in workflow guides; the Foundations F5 suite (`--suite f5`) grades whether an agent uses Pill's workflow guides, and WayBench v1.0.1's frozen scenarios, the ones this map is held to, cover none of them."
+    },
+    "workflow_match": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Matches work to Pill's reviewed workflows; the Foundations F5 suite (`--suite f5`) grades whether an agent uses Pill's workflow guides, and WayBench v1.0.1's frozen scenarios, the ones this map is held to, cover none of them."
+    },
+    "workspace_name_assistant": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-names"
+      ]
+    },
+    "workspace_pause_hub": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.hub-pause"
+      ]
+    },
+    "workspace_rename": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-names",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "workspace_resume_hub": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.hub-pause"
+      ]
+    },
+    "workspace_set_asks_first": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-behaviour"
+      ]
+    },
+    "workspace_set_assistant_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-models"
+      ]
+    },
+    "workspace_set_assistant_picture": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets the assistant's picture to one `picture_upload` kept first; a scenario needs a real image's bytes in the prompt and, to be graded, a channel provider that shows profile photos, neither of which the bench seeds yet."
+    },
+    "workspace_set_auto_settle": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-behaviour"
+      ]
+    },
+    "workspace_set_auto_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_connection": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_decision_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-models"
+      ]
+    },
+    "workspace_set_default_model": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-models",
+        "A2.CH15.admin-secrets"
+      ]
+    },
+    "workspace_set_drafts_window": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-time"
+      ]
+    },
+    "workspace_set_hub_node": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_read_aloud": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-behaviour",
+        "A2.CH16.remaining-home"
+      ]
+    },
+    "workspace_set_release_channel": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_rules_budget": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-behaviour"
+      ]
+    },
+    "workspace_set_session_rotation": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-time"
+      ]
+    },
+    "workspace_set_target": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-runtime"
+      ]
+    },
+    "workspace_set_timezone": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.workspace.workspace-time",
+        "A2.CH14.owner-assistant"
+      ]
+    },
+    "workspace_turn_off_hub": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Turns off the bench's own hub; once approved it would end the very run that is measuring it."
+    }
+  }
+}

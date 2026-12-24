@@ -1,0 +1,6 @@
+# The libkrun pill-vm-krun links, pinned. libkrun.sh fetches this tarball,
+# checks its sum and builds it. Change all four together.
+LIBKRUN_VERSION=1.19.8
+LIBKRUN_COMMIT=c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+LIBKRUN_URL=https://github.com/libkrun/libkrun/archive/refs/tags/v1.19.8.tar.gz
+LIBKRUN_SHA256=8896c71117462f868f41d26efd157c3270091814eaab3af27ca70c6857a85eb2

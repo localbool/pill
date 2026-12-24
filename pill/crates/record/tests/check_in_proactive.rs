@@ -1,0 +1,876 @@
+//! Proactive Hive check-in: the schedule is never starved by a busy
+//! project, a quiet one with open outcomes or commitments is woken once a
+//! day for a Horizon check, an active one carries one every four hours
+//! (kept when its turn fails), and the digest names the discussions a
+//! member wrote in since the last check-in. Each costs nothing (no line, no
+//! write) when it has nothing to say.
+//!
+//! Run with `cargo test -p pill-record --test check_in_proactive`.
+
+mod common;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::*;
+use pill_record::{CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, TOLD};
+
+/// What a trailing edge's check-in is told (`hub::PENDING_LINE`).
+const PENDING: &str = "Work came while a check-in ran or just after one";
+/// How the digest's Horizon check line starts.
+const HORIZON: &str = "  Horizon check: due (";
+/// How the digest's member discussions line starts.
+const MEMBERS: &str = "  Member discussions since last check-in: ";
+const SECOND: Millis = 1_000;
+
+fn project_row(w: &World, id: &ProjectId) -> Project {
+    w.store.find::<Project>(id.as_str()).unwrap().unwrap()
+}
+
+fn thread_row(w: &World, id: &ThreadId) -> Thread {
+    w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
+}
+
+fn checked_in(events: &[Event]) -> Vec<&Event> {
+    events_of(events, EventKind::ProjectHiveCheckedIn)
+}
+
+/// Every check-in the hub opened in a project, oldest first.
+fn check_ins(w: &World, project: &ProjectId) -> Vec<Thread> {
+    let mut all: Vec<Thread> = w
+        .store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.project.as_ref() == Some(project) && matches!(&t.origin, ThreadOrigin::Hub { why, .. } if why == CHECK_IN))
+        .collect();
+    all.sort_by_key(|t| t.created_rev);
+    all
+}
+
+/// Everything the hub told a thread that no turn has taken yet.
+fn told_text(thread: &Thread) -> String {
+    thread.queued.iter().filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).map(|m| m.text.clone()).collect::<Vec<_>>().join("\n")
+}
+
+/// The `- ` lines the hub told a thread.
+fn told_lines(thread: &Thread) -> Vec<String> {
+    told_text(thread).lines().filter_map(|l| l.strip_prefix("- ")).map(str::to_owned).collect()
+}
+
+fn wants(thread: &ThreadId) -> Command {
+    Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })
+}
+
+/// A thread's turn runs: what waits in it is handed over.
+fn run(w: &mut World, thread: &ThreadId) {
+    let started = w.hub(wants(thread)).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for message in thread_row(w, thread).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn end(w: &mut World, thread: &ThreadId, how: HowEnded) {
+    let turn = thread_row(w, thread).turn;
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how, reason: (how != HowEnded::Completed).then(|| "it went wrong".to_owned()) })).unwrap();
+}
+
+/// Every message waiting in the project's threads taken, as a turn would.
+fn drain(w: &mut World, project: &ProjectId) {
+    let threads: Vec<Thread> = w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.project.as_ref() == Some(project)).collect();
+    for thread in threads {
+        for message in &thread.queued {
+            w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: thread.id.clone(), message: message.id.clone() }));
+        }
+    }
+}
+
+fn held_for(outcome: &OutcomeId, title: &str, role: &RoleId) -> ItemFile {
+    let mut file = item_under(outcome, title);
+    file.holder = Some(Holder::Agent { role: Some(role.clone()) });
+    file.auto_dispatch = Some(false);
+    file
+}
+
+fn set_heartbeat(project: &ProjectId, minutes: Option<u32>) -> Command {
+    Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: project.clone(), minutes, skip_when_inactive: None })
+}
+
+fn set_at_once(role: &RoleId, at_once: u32) -> Command {
+    Command::RoleUpdate(RoleUpdate {
+        role: role.clone(),
+        name: None,
+        model: None,
+        harness: None,
+        effort: None,
+        fallbacks: None,
+        picks_up: None,
+        may_decide: None,
+        may_use: None,
+        drafts_outward: None,
+        asks_first: None,
+        at_once: Some(at_once),
+        compact: None,
+        text: None,
+        stuck_if_silent: None,
+        clear: Vec::new(),
+        auto_dispatch: None,
+        reads_only: None,
+        target: None,
+        context_window: None,
+        auto_compact_cold_over: None,
+        speed: None,
+        source: None,
+    })
+}
+
+/// A project with an outcome and one item held for its workhorse, filed by
+/// its Hive, nothing waiting to be told: active at every beat.
+fn busy(w: &mut World, name: &str) -> (ProjectId, RoleId) {
+    let project = w.project(name);
+    let outcome = w.outcome(&project, "The press kit");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    let hive = w.hive(&project);
+    w.file(World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
+    w.ok(w.member(), set_at_once(&workhorse, 1));
+    drain(w, &project);
+    (project, workhorse)
+}
+
+/// The check-in this tick's beat opened (one, and opened), with its text.
+fn beat_opens(w: &mut World, project: &ProjectId) -> (ThreadId, String) {
+    let events = w.tick();
+    let beat = checked_in(&events);
+    assert_eq!(beat.len(), 1, "{events:?}");
+    assert_eq!(beat[0].detail["opened"], true, "{:?}", beat[0].detail);
+    let id: ThreadId = serde_json::from_value(beat[0].detail["thread"].clone()).unwrap();
+    let thread = thread_row(w, &id);
+    assert_eq!(thread.project.as_ref(), Some(project));
+    let text = told_text(&thread);
+    assert!(text.contains(DIGEST_HEAD) && told_lines(&thread).last().map(String::as_str) == Some(CHECK_IN_LINE), "a periodic check-in: {text}");
+    (id, text)
+}
+
+/// [`beat_opens`], then its turn runs and completes.
+fn beat_settles(w: &mut World, project: &ProjectId) -> String {
+    let (id, text) = beat_opens(w, project);
+    run(w, &id);
+    end(w, &id, HowEnded::Completed);
+    drain(w, project);
+    text
+}
+
+/// Nothing opened or written for the project at each of these offsets
+/// from now, in turn.
+fn quiet_at(w: &mut World, project: &ProjectId, offsets: &[Millis]) {
+    let before = project_row(w, project);
+    let opened = check_ins(w, project).len();
+    let from = w.now;
+    for at in offsets {
+        w.now = from + at;
+        let events = w.tick();
+        assert!(checked_in(&events).is_empty(), "at +{at}: {events:?}");
+    }
+    assert_eq!(check_ins(w, project).len(), opened, "no check-in opened");
+    assert_eq!(project_row(w, project).rev, before.rev, "nothing written for it");
+}
+
+// ------------------------------------------------------- reliable scheduling
+
+/// Work marked for a trailing edge and the schedule due on the same tick:
+/// the periodic check-in opens first and takes it in (the mark cleared),
+/// and no trailing edge follows it.
+#[test]
+fn a_due_beat_opens_before_a_trailing_edge_on_the_same_tick() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    let first = beat_opens(&mut w, &launch).0;
+    run(&mut w, &first);
+    // More room while it runs: the project is marked.
+    w.ok(w.member(), set_at_once(&workhorse, 4));
+    assert!(project_row(&w, &launch).dispatch_pending);
+    end(&mut w, &first, HowEnded::Completed);
+
+    // Ten minutes on: cooldown past and the beat due together.
+    w.pass(10 * MINUTE);
+    let (periodic, text) = beat_opens(&mut w, &launch);
+    assert!(!text.contains(PENDING), "no trailing edge's line: {text}");
+    let row = project_row(&w, &launch);
+    assert!(!row.dispatch_pending, "the periodic check-in took the work in");
+    assert_eq!(row.check_in.as_ref(), Some(&periodic));
+    assert_eq!(row.hive_beat_at, Some(w.now));
+    // Nothing more past the cooldown: one check-in, not two.
+    w.pass(DISPATCH_COOLDOWN_MS);
+    assert!(events_of(&w.tick(), EventKind::ThreadCreated).is_empty());
+}
+
+/// A check-in an event opened (a dispatch, then a trailing edge) when the
+/// beat comes due defers it: nothing counted, the beat's time unmoved, and
+/// the periodic check-in opens on the first tick after that one ends.
+#[test]
+fn an_event_check_in_under_way_defers_the_beat_never_drops_it() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    let beat = project_row(&w, &launch).hive_beat_at;
+
+    // More room with nothing under way: an event's check-in, at once.
+    w.pass(MINUTE);
+    w.ok(w.member(), set_at_once(&workhorse, 4));
+    let event = project_row(&w, &launch).check_in.expect("an event's check-in");
+    assert!(told_lines(&thread_row(&w, &event)).contains(&DISPATCH_LINE.to_owned()), "{:?}", told_lines(&thread_row(&w, &event)));
+
+    // The beat comes due while it waits: deferred, nothing written.
+    w.pass(9 * MINUTE);
+    let events = w.tick();
+    assert!(checked_in(&events).is_empty(), "{events:?}");
+    assert!(events_of(&events, EventKind::ThreadCreated).is_empty());
+    assert_eq!(project_row(&w, &launch).hive_beat_at, beat, "the beat's time unmoved");
+    // Still deferred while it runs.
+    run(&mut w, &event);
+    w.pass(5 * MINUTE);
+    assert!(checked_in(&w.tick()).is_empty());
+    end(&mut w, &event, HowEnded::Completed);
+    // The first tick after: the periodic check-in, at once.
+    let (periodic, _) = beat_opens(&mut w, &launch);
+    assert_ne!(periodic, event);
+    assert_eq!(project_row(&w, &launch).hive_beat_at, Some(w.now));
+
+    // A trailing edge under way defers it alike.
+    run(&mut w, &periodic);
+    w.ok(w.member(), set_at_once(&workhorse, 6));
+    assert!(project_row(&w, &launch).dispatch_pending);
+    end(&mut w, &periodic, HowEnded::Completed);
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let tick = w.tick();
+    assert!(checked_in(&tick).is_empty(), "the beat is not due yet");
+    let trailing = project_row(&w, &launch).check_in.unwrap();
+    assert_ne!(trailing, periodic);
+    assert!(told_lines(&thread_row(&w, &trailing)).contains(&PENDING.to_owned()));
+    let beat = project_row(&w, &launch).hive_beat_at;
+    w.pass(10 * MINUTE);
+    assert!(checked_in(&w.tick()).is_empty(), "deferred behind the trailing edge");
+    assert_eq!(project_row(&w, &launch).hive_beat_at, beat);
+    run(&mut w, &trailing);
+    end(&mut w, &trailing, HowEnded::Completed);
+    beat_opens(&mut w, &launch);
+}
+
+/// A micro check-in (repeated sandbox failures) under way defers the beat
+/// alike: nothing counted, its time unmoved, and the periodic check-in
+/// opens on the first tick after it ends.
+#[test]
+fn a_micro_check_in_under_way_defers_the_beat() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    let beat = project_row(&w, &launch).hive_beat_at;
+    w.pass(MINUTE);
+    for n in 0..3 {
+        let failed = serde_json::json!({ "name": "hub.sandbox_job_failed", "args": { "project": launch, "job": format!("job_01JD000000000000000000000{n}"), "queue": "Sandbox queue: total 4/4 (6 queued)" } });
+        w.hub(serde_json::from_value(failed).unwrap()).unwrap();
+    }
+    let micro = project_row(&w, &launch).check_in.expect("a micro check-in");
+    assert!(told_lines(&thread_row(&w, &micro)).contains(&MICRO_CHECK_IN_LINE.to_owned()), "{:?}", told_lines(&thread_row(&w, &micro)));
+
+    w.pass(9 * MINUTE);
+    let events = w.tick();
+    assert!(checked_in(&events).is_empty(), "{events:?}");
+    assert!(events_of(&events, EventKind::ThreadCreated).is_empty());
+    assert_eq!(project_row(&w, &launch).hive_beat_at, beat, "the beat's time unmoved");
+    run(&mut w, &micro);
+    w.pass(5 * MINUTE);
+    assert!(checked_in(&w.tick()).is_empty(), "still deferred while it runs");
+    end(&mut w, &micro, HowEnded::Completed);
+    let (periodic, _) = beat_opens(&mut w, &launch);
+    assert_ne!(periodic, micro);
+    assert_eq!(project_row(&w, &launch).hive_beat_at, Some(w.now));
+}
+
+/// A periodic check-in still under way takes the next beat in, as before:
+/// counted (`told`), nothing opened, the beat's time moved on.
+#[test]
+fn a_periodic_check_in_under_way_still_coalesces_the_next_beat() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    let (first, _) = beat_opens(&mut w, &launch);
+    w.pass(10 * MINUTE);
+    let events = w.tick();
+    let beat = checked_in(&events);
+    assert_eq!(beat.len(), 1, "{events:?}");
+    assert_eq!(beat[0].detail["coalesced"], "told");
+    assert_eq!(beat[0].detail["thread"], serde_json::Value::Null);
+    assert!(events_of(&events, EventKind::ThreadCreated).is_empty());
+    assert_eq!(project_row(&w, &launch).hive_beat_at, Some(w.now));
+    assert_eq!(project_row(&w, &launch).check_in, Some(first));
+}
+
+/// With the schedule off, work that came while a check-in ran still gets
+/// its trailing edge.
+#[test]
+fn with_the_schedule_off_a_trailing_edge_still_opens() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    w.ok(w.member(), set_heartbeat(&launch, Some(0)));
+    w.pass(MINUTE);
+    w.ok(w.member(), set_at_once(&workhorse, 2));
+    let event = project_row(&w, &launch).check_in.expect("an event's check-in");
+    run(&mut w, &event);
+    w.ok(w.member(), set_at_once(&workhorse, 4));
+    assert!(project_row(&w, &launch).dispatch_pending);
+    end(&mut w, &event, HowEnded::Completed);
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let tick = w.tick();
+    assert!(checked_in(&tick).is_empty(), "no schedule");
+    let trailing = project_row(&w, &launch).check_in.unwrap();
+    assert_ne!(trailing, event);
+    assert!(told_lines(&thread_row(&w, &trailing)).contains(&PENDING.to_owned()));
+    assert!(!project_row(&w, &launch).dispatch_pending);
+}
+
+// ------------------------------------------------------------ horizon checks
+
+/// How far past a day a quiet project's Horizon wake may be put off
+/// (`check_in::HORIZON_SPREAD_MS`), by an offset its id picks.
+const SPREAD: Millis = 2 * HOUR;
+/// The tick step [`wakes`] looks for a wake with.
+const STEP: Millis = 10 * SECOND;
+/// Stepping by [`STEP`] lands on `+ SPREAD` itself, past the largest offset.
+const _: () = assert!(SPREAD % STEP == 0);
+
+/// The project's next quiet wake: ticks every [`STEP`] from `from` until a
+/// beat opens a check-in for it (through `from + SPREAD`), nothing opened
+/// for it before; leaves the clock there. Its id and when it opened.
+fn wakes(w: &mut World, project: &ProjectId, from: Millis) -> (ThreadId, Millis) {
+    w.now = from;
+    while w.now <= from + SPREAD {
+        let events = w.tick();
+        let beat: Vec<&Event> = checked_in(&events).into_iter().filter(|e| e.row.id == project.as_str()).collect();
+        if let Some(beat) = beat.first() {
+            assert_eq!(beat.detail["opened"], true, "{:?}", beat.detail);
+            return (serde_json::from_value(beat.detail["thread"].clone()).unwrap(), w.now);
+        }
+        w.now += STEP;
+    }
+    panic!("no wake within {SPREAD} ms of {from}");
+}
+
+/// The check-in a quiet wake opened, its turn run and completed: its text.
+fn settles(w: &mut World, project: &ProjectId, thread: &ThreadId) -> String {
+    let text = told_text(&thread_row(w, thread));
+    assert!(text.contains(DIGEST_HEAD), "{text}");
+    run(w, thread);
+    end(w, thread, HowEnded::Completed);
+    drain(w, project);
+    text
+}
+
+/// A quiet project with an open outcome sleeps through the day at no cost,
+/// is woken once a day on (put off by its own offset of up to two hours)
+/// for a Horizon check, stamped, then sleeps another day.
+#[test]
+fn a_quiet_project_with_an_open_outcome_is_woken_once_a_day_for_a_horizon_check() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    w.outcome(&quiet, "Someday");
+    assert_eq!(project_row(&w, &quiet).hive_beat_at, Some(START));
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 30 * MINUTE, 12 * HOUR, 23 * HOUR, DAY - SECOND]);
+
+    let (first, woke) = wakes(&mut w, &quiet, START + DAY);
+    let text = settles(&mut w, &quiet, &first);
+    assert!(text.contains(&format!("{HORIZON}1d")) && text.contains("since last) — sweep open outcomes, rules, wiki, recent member discussions and Memory"), "{text}");
+    let row = project_row(&w, &quiet);
+    assert_eq!(row.last_horizon_check_at, Some(woke));
+    assert_eq!(row.periodic_pending, None, "completed");
+
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 12 * HOUR, 23 * HOUR, DAY - SECOND]);
+    let (second, again) = wakes(&mut w, &quiet, woke + DAY);
+    // The same offset every day: as far past the day as the first.
+    assert_eq!(again - woke, woke - START, "its own offset each day");
+    assert!(settles(&mut w, &quiet, &second).contains(&format!("{HORIZON}1d")));
+    assert_eq!(project_row(&w, &quiet).last_horizon_check_at, Some(again));
+}
+
+/// A commitment in the ledger alone (no outcome) wakes it alike.
+#[test]
+fn a_quiet_project_with_only_a_commitment_is_woken_for_a_horizon_check() {
+    let mut w = World::new();
+    let books = w.project("Books");
+    w.ok(
+        w.member(),
+        Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
+            project: Some(books.clone()),
+            upsert_holds: None,
+            remove_holds: None,
+            commitments: Some(vec!["Close the month's books by the 5th".into()]),
+            pending_asks: None,
+            efficiency_marks: None,
+        }),
+    );
+    quiet_at(&mut w, &books, &[10 * MINUTE, 12 * HOUR, 23 * HOUR]);
+    let (thread, _) = wakes(&mut w, &books, START + DAY);
+    let text = settles(&mut w, &books, &thread);
+    assert!(text.contains(HORIZON), "{text}");
+    assert!(text.contains("Close the month's books by the 5th"), "{text}");
+}
+
+/// A project with nothing open and nothing committed sleeps on.
+#[test]
+fn an_empty_quiet_project_stays_asleep() {
+    let mut w = World::new();
+    let done = w.project("Done");
+    quiet_at(&mut w, &done, &[10 * MINUTE, DAY, DAY + SPREAD, 2 * DAY, 2 * DAY + SPREAD]);
+}
+
+/// Every quiet wake of these projects, in order, ticking each [`STEP`] from
+/// a day on. One tick weighs four projects at most (`hub::SWEEP_MOST`), the
+/// rest first on the next, so with five one is left out of each tick: a
+/// wake due on the last step may open one step past [`SPREAD`].
+fn quiet_wakes(w: &mut World, quiet: &[ProjectId]) -> Vec<(ProjectId, Millis)> {
+    for project in quiet {
+        w.outcome(project, "Someday");
+    }
+    let mut woke = Vec::new();
+    w.now = START + DAY;
+    while w.now <= START + DAY + SPREAD + STEP {
+        let events = w.tick();
+        for beat in checked_in(&events) {
+            assert_eq!(beat.detail["opened"], true, "{:?}", beat.detail);
+            woke.push((ProjectId::parse(&beat.row.id).unwrap(), w.now));
+        }
+        w.now += STEP;
+    }
+    let mut once: Vec<&ProjectId> = woke.iter().map(|(project, _)| project).collect();
+    once.sort_unstable();
+    let mut all: Vec<&ProjectId> = quiet.iter().collect();
+    all.sort_unstable();
+    assert_eq!(once, all, "each once: {woke:?}");
+    woke
+}
+
+/// Quiet projects made on one tick wake once each, never all together:
+/// each its own offset within two hours past the day. Not spread, all five
+/// would wake on two ticks (four, then the one left out of the first); two
+/// may share a 10 s step by chance, but never so many.
+#[test]
+fn quiet_projects_made_together_wake_apart() {
+    let mut w = World::new();
+    let quiet: Vec<ProjectId> = ["North", "South", "East", "West", "Center"].iter().map(|name| w.project(name)).collect();
+    let mut ticks: Vec<Millis> = quiet_wakes(&mut w, &quiet).into_iter().map(|(_, at)| at).collect();
+    ticks.dedup();
+    assert!(ticks.len() >= 3, "never all together: {ticks:?}");
+}
+
+/// A quiet wake that comes due on a tick with no room left for its project
+/// is not lost: it opens on the next. The ids are picked so that the last
+/// project's offset (7,195,416 ms) is first due on the very tick that
+/// leaves it out.
+#[test]
+fn a_quiet_wake_due_on_a_tick_that_leaves_it_out_opens_on_the_next() {
+    let mut w = World::new();
+    let quiet: Vec<ProjectId> = ["8B", "9P", "TK", "XJ", "ZE"]
+        .iter()
+        .map(|end| {
+            let id = ProjectId::parse(&format!("prj_01JD00000000000000000000{end}")).unwrap();
+            let create = ProjectCreate {
+                id: Some(id.clone()),
+                name: format!("Quiet {end}"),
+                icon: None,
+                description: None,
+                metadata: None,
+                setup_thread: None,
+                rank: None,
+                hive: None,
+                workhorse: None,
+            };
+            w.ok(w.member(), Command::ProjectCreate(create));
+            w.without_setup(&id);
+            id
+        })
+        .collect();
+    let woke = quiet_wakes(&mut w, &quiet);
+    assert_eq!(woke.last(), Some(&(quiet[4].clone(), START + DAY + SPREAD + STEP)), "{woke:?}");
+}
+
+/// A quiet project's Horizon check whose turn failed is retried on the
+/// next beat, its cue kept and never stamped twice, not a day later.
+#[test]
+fn a_failed_quiet_horizon_check_is_retried_on_the_next_beat() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    w.outcome(&quiet, "Someday");
+    let (failing, woke) = wakes(&mut w, &quiet, START + DAY);
+    run(&mut w, &failing);
+    end(&mut w, &failing, HowEnded::Failed);
+    let pending = project_row(&w, &quiet).periodic_pending.unwrap();
+    assert!(pending.failed && pending.horizon_due && pending.horizon_since == Some(START), "{pending:?}");
+
+    w.now = woke + 10 * MINUTE;
+    let (retry, text) = beat_opens(&mut w, &quiet);
+    assert_ne!(retry, failing);
+    assert!(text.contains(&format!("{HORIZON}1d")), "said again: {text}");
+    assert_eq!(project_row(&w, &quiet).last_horizon_check_at, Some(woke), "never stamped twice");
+    run(&mut w, &retry);
+    end(&mut w, &retry, HowEnded::Completed);
+    drain(&mut w, &quiet);
+    // Done: quiet again for the day.
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 12 * HOUR, 23 * HOUR]);
+}
+
+/// A quiet project whose periodic check-in is still waiting to be taken up
+/// is not woken again, nor written, however long it waits: that one
+/// carries the Horizon check.
+#[test]
+fn a_waiting_quiet_check_in_keeps_the_project_silent() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    w.outcome(&quiet, "Someday");
+    let (waiting, _) = wakes(&mut w, &quiet, START + DAY);
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 12 * HOUR, DAY + SPREAD, 2 * DAY + SPREAD]);
+    assert_eq!(project_row(&w, &quiet).check_in, Some(waiting));
+}
+
+/// `project.check_in_state` says a Horizon check is due only when a
+/// periodic check-in would open to carry it: never with the schedule off,
+/// nor for a quiet project between checks; an active one, or a quiet one
+/// whose daily wake has come, it does.
+#[test]
+fn the_state_says_a_horizon_check_is_due_only_when_one_would_open() {
+    let mut w = World::new();
+    let (off, _) = busy(&mut w, "No schedule");
+    w.ok(w.member(), set_heartbeat(&off, Some(0)));
+    let state = |w: &World, project: &ProjectId| w.store.check_in_digest(project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap().0.horizon_check;
+    let quiet = w.project("Quiet");
+    w.outcome(&quiet, "Someday");
+    let (thread, woke) = wakes(&mut w, &quiet, START + DAY);
+    settles(&mut w, &quiet, &thread);
+    assert_eq!(state(&w, &off), None, "the schedule is off, though a day has passed");
+
+    // A quiet project five hours on: due by the four hours, but no
+    // check-in would open for it.
+    w.now = woke + 5 * HOUR;
+    assert_eq!(state(&w, &quiet), None, "quiet between checks");
+    assert_eq!(state(&w, &off), None);
+    // Its daily wake come: due.
+    w.now = woke + DAY + SPREAD;
+    assert_eq!(state(&w, &quiet), Some(DAY + SPREAD));
+    // Paused: no check-in opens, so none is said due.
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: quiet.clone(), reason: "On hold".into(), keep: Keep::default() }));
+    assert_eq!(state(&w, &quiet), None, "paused");
+}
+
+/// An active project's first check-in seeds the Horizon check (no line);
+/// four hours on, the check-in carries one. Its turn failing, the retry
+/// says it again from where it counted, unstamped; once completed, the
+/// next check-in carries none.
+#[test]
+fn an_active_project_carries_a_horizon_check_every_four_hours_kept_on_retry() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    let seeded = w.now;
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(HORIZON), "none on the first: {text}");
+    assert_eq!(project_row(&w, &launch).last_horizon_check_at, Some(seeded));
+    let state = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap().0;
+    assert_eq!(state.horizon_check, None);
+
+    w.now = seeded + 4 * HOUR;
+    let state = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap().0;
+    assert_eq!(state.horizon_check, Some(4 * HOUR), "the state says it is due");
+    let (failing, text) = beat_opens(&mut w, &launch);
+    assert!(text.contains(&format!("{HORIZON}4h00m since last)")), "{text}");
+    let stamped = w.now;
+    let row = project_row(&w, &launch);
+    assert_eq!(row.last_horizon_check_at, Some(stamped));
+    let pending = row.periodic_pending.unwrap();
+    assert!(pending.horizon_due && pending.horizon_since == Some(seeded), "{pending:?}");
+    run(&mut w, &failing);
+    end(&mut w, &failing, HowEnded::Failed);
+    assert!(project_row(&w, &launch).periodic_pending.unwrap().failed);
+
+    w.pass(10 * MINUTE);
+    let (retry, text) = beat_opens(&mut w, &launch);
+    assert_ne!(retry, failing);
+    assert!(text.contains(&format!("{HORIZON}4h10m since last)")), "said again: {text}");
+    assert_eq!(project_row(&w, &launch).last_horizon_check_at, Some(stamped), "never stamped twice");
+    run(&mut w, &retry);
+    end(&mut w, &retry, HowEnded::Completed);
+    drain(&mut w, &launch);
+
+    w.pass(10 * MINUTE);
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(HORIZON), "{text}");
+}
+
+// ------------------------------------------------------- member discussions
+
+fn send(w: &mut World, thread: &ThreadId, text: &str) {
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+}
+
+/// Discussions a member wrote in (a message, a steer) since the last
+/// check-in are named newest first, at most six; the next check-in, with
+/// nothing new, says no word of them.
+#[test]
+fn the_digest_names_discussions_a_member_wrote_in_since_the_last_check_in() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let topics: Vec<ThreadId> = (1..=7).map(|n| w.discussion(&launch, &format!("Topic {n}"))).collect();
+    w.pass(10 * MINUTE);
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(MEMBERS), "none before any member wrote: {text}");
+
+    for topic in &topics[..6] {
+        w.pass(SECOND);
+        send(&mut w, topic, "What's the plan?");
+    }
+    // A steer counts as the member's latest word.
+    w.pass(SECOND);
+    send(&mut w, &topics[6], "Book the venue");
+    if thread_row(&w, &topics[6]).state != ThreadState::Running {
+        w.hub(wants(&topics[6])).unwrap();
+    }
+    assert_eq!(thread_row(&w, &topics[6]).state, ThreadState::Running, "the premise: it runs, so a steer reaches it");
+    w.pass(SECOND);
+    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: topics[6].clone(), text: "the bigger one".into(), mentions: Vec::new(), execution_target: None }));
+    assert_eq!(thread_row(&w, &topics[6]).last_member_at, Some(w.now));
+    end(&mut w, &topics[6], HowEnded::Completed);
+    // Topic 1 again: newest now.
+    w.pass(SECOND);
+    send(&mut w, &topics[0], "One more thing");
+    let one = thread_row(&w, &topics[0]);
+    assert_eq!(one.last_member_at, Some(w.now));
+    assert!(one.joined_at.is_some_and(|at| at < w.now), "joined once");
+    // Each member turn taken up (none left waiting to run).
+    drain(&mut w, &launch);
+
+    w.now = START + 20 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    let named = |n: usize| format!("Topic {} `{}`", n, topics[n - 1]);
+    let expected = format!("{MEMBERS}{}; {}; {}; {}; {}; {}; +1 more", named(1), named(7), named(6), named(5), named(4), named(3));
+    assert!(text.lines().any(|l| l == expected), "{expected}\n{text}");
+
+    w.pass(10 * MINUTE);
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(MEMBERS), "nothing new: {text}");
+}
+
+/// A member writing in a hidden check-in or in a Wiki review is no member
+/// discussion of the digest's: only the discussion is named.
+#[test]
+fn hidden_check_ins_and_wiki_reviews_are_no_member_discussions() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+
+    w.pass(MINUTE);
+    let review = match w.ok(w.member(), Command::WikiReviewStart(WikiReviewStart { project: Some(launch.clone()), note: None })).output {
+        Output::WikiReview { thread, .. } => thread,
+        other => panic!("{other:?}"),
+    };
+    run(&mut w, &review);
+    end(&mut w, &review, HowEnded::Completed);
+    w.pass(SECOND);
+    send(&mut w, &review, "Also check the ports page");
+    assert!(thread_row(&w, &review).last_member_at.is_some(), "the premise: a member wrote in it");
+    // An event's hidden check-in, the member writing in it.
+    w.ok(w.member(), set_at_once(&workhorse, 4));
+    let hidden = project_row(&w, &launch).check_in.unwrap();
+    assert!(thread_row(&w, &hidden).origin.is_hidden_hub(), "the premise: a hidden check-in");
+    w.pass(SECOND);
+    send(&mut w, &hidden, "Place the release notes first");
+    assert!(thread_row(&w, &hidden).last_member_at.is_some(), "the premise: a member wrote in it");
+    let venue = w.discussion(&launch, "Venue");
+    w.pass(SECOND);
+    send(&mut w, &venue, "Which venue?");
+    drain(&mut w, &launch);
+
+    let (state, _) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!(state.member_discussions, [format!("Venue `{venue}`")]);
+    assert_eq!(state.member_discussions_count, 1);
+    w.now = START + 20 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(text.lines().any(|l| l == format!("{MEMBERS}Venue `{venue}`")), "{text}");
+}
+
+/// A helper of `root`, started by the member, in `project`.
+fn helper_of(w: &mut World, root: &ThreadId, project: &ProjectId, title: &str) -> ThreadId {
+    let mut create = new_thread(Some(project), title);
+    create.parent = Some(ThreadParent { thread: root.clone(), parent_as: ParentAs::Helper });
+    made(&w.ok(w.member(), Command::ThreadCreate(create)))
+}
+
+fn seal(w: &mut World, project: &ProjectId, name: &str) {
+    let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: name.into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: project.clone(), compartment: Some(vault) }));
+}
+
+/// Member discussions never cross a sealed wall: one moved behind it, or a
+/// sealed project's own, is named only in that project's digest; read for
+/// a caller, only the discussions the caller sees are named.
+#[test]
+fn member_discussions_never_cross_a_sealed_wall() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let vault = w.project("Client A");
+    seal(&mut w, &vault, "Client A's");
+    w.outcome(&vault, "The backlog");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+
+    let brief = w.discussion(&launch, "Client brief");
+    let notes = w.discussion(&vault, "Vault notes");
+    let venue = w.discussion(&launch, "Venue");
+    // The launch's own thread under a sealed root straddles the wall: the
+    // launch's work does not see it, though it is the launch's.
+    let straddler = helper_of(&mut w, &notes, &launch, "Launch, from Client A");
+    assert_eq!(thread_row(&w, &straddler).project.as_ref(), Some(&launch), "the premise: in the launch");
+    for thread in [&brief, &notes, &venue, &straddler] {
+        w.pass(SECOND);
+        send(&mut w, thread, "What's next?");
+    }
+    drain(&mut w, &launch);
+    drain(&mut w, &vault);
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: brief.clone(), project: Some(vault.clone()) }));
+    assert_eq!(thread_row(&w, &brief).project.as_ref(), Some(&vault), "the premise: moved behind the wall");
+
+    let (state, text) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!(state.member_discussions, [format!("Venue `{venue}`")], "{text}");
+    assert!(thread_row(&w, &straddler).last_member_at.is_some(), "the premise: a member wrote in it");
+    for id in [&brief, &notes, &straddler] {
+        assert!(!text.contains(id.as_str()) && !serde_json::to_string(&state).unwrap().contains(id.as_str()), "{id}: {text}");
+    }
+    // Read for a caller that does not see it: not named either.
+    let blind = |t: &ThreadId| t != &venue;
+    let (state, text) = w.store.check_in_digest(&launch, w.now, Some(&blind), Some(&pill_record::ReadGate::open())).unwrap();
+    assert!(state.member_discussions.is_empty() && state.member_discussions_count == 0 && !text.contains(MEMBERS), "{text}");
+}
+
+/// A discussion whose member turn is still running is left out (its own
+/// Hive turn is on it), named at the first check-in after that turn ends,
+/// then not again.
+#[test]
+fn a_member_turn_under_way_is_named_once_it_ends() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    let topic = w.discussion(&launch, "Topic");
+    w.pass(MINUTE);
+    send(&mut w, &topic, "Draft the plan");
+    if thread_row(&w, &topic).state != ThreadState::Running {
+        w.hub(wants(&topic)).unwrap();
+    }
+    for message in thread_row(&w, &topic).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: topic.clone(), message: message.id })).unwrap();
+    }
+    let row = thread_row(&w, &topic);
+    assert!(row.state == ThreadState::Running && matches!(row.turn_by, Some(Actor::Member { .. })), "the premise: the member's turn runs: {row:?}");
+
+    w.now = START + 20 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(MEMBERS), "under way: {text}");
+    assert_eq!(thread_row(&w, &topic).state, ThreadState::Running);
+    w.now = START + 25 * MINUTE;
+    end(&mut w, &topic, HowEnded::Completed);
+    assert_eq!(thread_row(&w, &topic).last_member_at, Some(w.now), "the member's turn ending is their latest word");
+    // An agent's turn after it takes the thread's turn: the member's still counts.
+    let hive = w.hive(&launch);
+    w.now = START + 27 * MINUTE;
+    w.ok(World::agent(&hive), Command::ThreadSend(ThreadText { thread: topic.clone(), text: "Here is the plan".into(), mentions: Vec::new(), execution_target: None }));
+    run(&mut w, &topic);
+    end(&mut w, &topic, HowEnded::Completed);
+    assert!(!matches!(thread_row(&w, &topic).turn_by, Some(Actor::Member { .. })), "the premise: an agent's turn last");
+
+    w.now = START + 30 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(text.lines().any(|l| l == format!("{MEMBERS}Topic `{topic}`")), "named once it ended: {text}");
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(MEMBERS), "not again: {text}");
+}
+
+// ------------------------------------------------------------- byte budgets
+
+/// The standing line stays one bounded line; a digest with no Horizon
+/// check and no member discussions is not a byte longer for them, as
+/// text or as the state's JSON.
+#[test]
+fn a_check_in_with_nothing_new_to_say_costs_no_more() {
+    assert!(!CHECK_IN_LINE.contains('\n') && CHECK_IN_LINE.chars().count() <= 2650, "{}", CHECK_IN_LINE.chars().count());
+    assert!(CHECK_IN_LINE.contains("(9) on a Horizon check"), "{CHECK_IN_LINE}");
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    let text = beat_settles(&mut w, &launch);
+    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS), "{text}");
+    w.pass(10 * MINUTE);
+    let (digest, text) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS), "{text}");
+    let json = serde_json::to_value(&digest).unwrap();
+    for key in ["horizon_check", "member_discussions", "member_discussions_count"] {
+        assert!(json.get(key).is_none(), "{key}: {json}");
+    }
+}
+
+// ------------------------------------------------------- the board's gate
+
+/// What the periodic check-in tells its Hive of the board is what the Hive
+/// seat may read: a channel its role, or every thread, is granted no read
+/// of is never named, nor counted among threads marked ready; a grant to
+/// one other thread changes nothing for it.
+#[test]
+fn a_periodic_check_in_says_only_the_board_its_hive_may_read() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    let hive_role = w.project_role(&launch, ProjectRole::Hive);
+    let writer = w.thread_in(&launch, &workhorse, "Writer");
+    let post = |w: &mut World, channel: &str, body: &str| {
+        let labels = [("status".to_owned(), "ready".to_owned())].into_iter().collect();
+        w.ok(World::agent(&writer), Command::BoardPost(BoardPostArgs { channel: Some(channel.into()), body: body.into(), labels, ..BoardPostArgs::default() }));
+    };
+    post(&mut w, "private/notes", "Kept from the Hive");
+    post(&mut w, "ops/rota", "Kept from every thread");
+    post(&mut w, "dev/plan", "Next steps");
+    let grant = |w: &mut World, principal: GrantPrincipal, pattern: &str| {
+        w.ok(w.member(), Command::BoardGrantSet(BoardGrantSet { project: launch.clone(), principal, pattern: pattern.into(), perms: Vec::new(), remove: false }));
+    };
+    grant(&mut w, GrantPrincipal::Role { role: hive_role }, "private/");
+    grant(&mut w, GrantPrincipal::Threads, "ops/");
+    // One thread's own grant narrows that thread alone.
+    grant(&mut w, GrantPrincipal::Thread { thread: writer.clone() }, "dev/");
+    drain(&mut w, &launch);
+
+    w.pass(10 * MINUTE);
+    let (_, text) = beat_opens(&mut w, &launch);
+    let posts = text.lines().find_map(|l| l.strip_prefix("  Recent board posts: ")).expect("named");
+    assert!(posts.starts_with("`dev/plan` 1 post"), "{text}");
+    for kept in ["private/", "Kept from", "ops/"] {
+        assert!(!text.contains(kept), "{kept}: {text}");
+    }
+}
+
+/// A project's first check-in names the member discussions of the last
+/// day, as its recent board posts do: never none for want of a last one.
+#[test]
+fn a_first_check_in_names_the_last_days_member_discussions() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let topic = w.discussion(&launch, "Topic");
+    w.pass(MINUTE);
+    send(&mut w, &topic, "What's the plan?");
+    drain(&mut w, &launch);
+    assert!(project_row(&w, &launch).last_check_in_at.is_none(), "the premise: never checked in");
+    let (state, text) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!(state.member_discussions, [format!("Topic `{topic}`")], "{text}");
+    // A day on, nothing new: none.
+    w.pass(DAY + MINUTE);
+    let (state, _) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert!(state.member_discussions.is_empty(), "{:?}", state.member_discussions);
+}

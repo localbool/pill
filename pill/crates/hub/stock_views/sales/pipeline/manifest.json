@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "sales.pipeline",
+  "template_version": "1.0.0",
+  "niche": "sales",
+  "title": "Pipeline",
+  "icon": "kanban",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "pipeline",
+      "contract": "crm.pipeline@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "sales.forecast_retention",
+  "summary": "Deals by stage with per-currency totals, stale and undated deals, confirmed moves and edit conflicts kept side by side."
+}

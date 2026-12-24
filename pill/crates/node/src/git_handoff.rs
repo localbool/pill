@@ -1,0 +1,1875 @@
+//! Branch handoffs on this node, for the hub (`branch_publish`,
+//! `branch_fetch`, `git_fetch`): a thread's committed branch bundled and
+//! read back in pieces, whether its repository holds a handoff's base, and
+//! a verified handoff (with the hub's bridge pack, for a shallow checkout)
+//! fetched into it. The same on a machine and in a cloud sandbox: the
+//! sandbox server is this node.
+//!
+//! A fetch from origin (`git_fetch`) comes as a handoff does, bundled on
+//! the hub from its cache of origin, and lands where the hub asks
+//! ([`pill_proto::wire::check_handoff_target_ref`]): with
+//! [`pill_proto::wire::GIT_FETCH_REFS_FEATURE`], which this node says, on
+//! `refs/remotes/origin/<branch>` (moved as origin moves it) or
+//! `refs/tags/<tag>` (never moved once held). A thread that only reads has
+//! it fetched, never checked out.
+//!
+//! A thread names only folders inside its own. What moves between the hub
+//! and here are bundles and packs, never a key: the hub keeps those.
+//! For a cloud sandbox's checkpoint the hub asks which branches and
+//! detached worktrees hold commits origin lacks
+//! ([`pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE`]), and has each
+//! bundled as a publish is: nothing in the repository is written for it.
+//!
+//! Bundles and pieces wait in `<data>/git-handoffs/` (this user's alone),
+//! each removed once used, and any left behind (a hub that went away
+//! mid-way) after [`STAGED_TTL`].
+
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use base64::Engine as _;
+use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, ExportRequest, Git};
+use pill_proto::wire::{
+    GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
+    check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST,
+};
+use pill_proto::ThreadId;
+
+use crate::node::Node;
+use crate::sessions::expand;
+
+/// How many local `origin`s are followed, clone to clone, to the network
+/// remote the first was cloned from ([`resolve_local_origin_within`]).
+pub const MAX_LOCAL_ORIGIN_HOPS: usize = 4;
+
+/// How long a staged bundle or piece is kept unused.
+pub const STAGED_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Whether a frame is a handoff's: taken by [`take`].
+pub fn is_order(frame: &HubFrame) -> bool {
+    matches!(frame, HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_))
+}
+
+/// Does a handoff's order off the line, answered by its own frame.
+pub fn take(node: &Arc<Node>, frame: HubFrame) {
+    let node = node.clone();
+    tokio::spawn(async move {
+        let answer = answer(&node, frame).await;
+        if let Some(answer) = answer {
+            node.link.send(answer);
+        }
+    });
+}
+
+/// The answer to a handoff's order, worked out off the runtime.
+pub async fn answer(node: &Arc<Node>, frame: HubFrame) -> Option<NodeFrame> {
+    let dir = staging_dir(node);
+    let id = order_id(&frame)?;
+    let node = node.clone();
+    let worked = tokio::task::spawn_blocking(move || {
+        sweep(&dir, STAGED_TTL);
+        match frame {
+            HubFrame::GitBundleExport(order) => NodeFrame::GitBundleExported(export(&node, &dir, &order)),
+            HubFrame::GitBundleReadPiece(order) => NodeFrame::GitBundlePiece(read_piece(&dir, &order)),
+            HubFrame::GitBundleCheckBase(order) => NodeFrame::GitBundleBaseChecked(check_base(&node, &order)),
+            HubFrame::GitBundleStagePiece(order) => NodeFrame::GitBundleStaged(stage(&node, &dir, &order)),
+            HubFrame::GitBundleApply(order) => NodeFrame::GitBundleApplied(apply(&node, &dir, &order)),
+            HubFrame::GitCheckpointBranches(order) => NodeFrame::GitCheckpointBranchesResult(checkpoint_branches(&node, &order)),
+            _ => unreachable!("only handoff orders are taken"),
+        }
+    })
+    .await;
+    Some(worked.unwrap_or_else(|err| failed(&id, &format!("the handoff's work did not finish: {err}"))))
+}
+
+fn order_id(frame: &HubFrame) -> Option<String> {
+    Some(match frame {
+        HubFrame::GitBundleExport(o) => o.id.clone(),
+        HubFrame::GitBundleReadPiece(o) => o.id.clone(),
+        HubFrame::GitBundleCheckBase(o) => o.id.clone(),
+        HubFrame::GitBundleStagePiece(o) => o.id.clone(),
+        HubFrame::GitBundleApply(o) => o.id.clone(),
+        HubFrame::GitCheckpointBranches(o) => o.id.clone(),
+        _ => return None,
+    })
+}
+
+/// A failure answered as an export's (the hub reads the error under its id
+/// whatever frame it waits for).
+fn failed(id: &str, why: &str) -> NodeFrame {
+    NodeFrame::GitBundleExported(GitBundleExported { id: id.to_owned(), error: Some(why.to_owned()), ..Default::default() })
+}
+
+/// Where bundles and pieces wait: this user's alone.
+fn staging_dir(node: &Node) -> PathBuf {
+    node.shared.config.data.join("git-handoffs")
+}
+
+/// Removes what waited longer than `ttl`.
+pub fn sweep(dir: &Path, ttl: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > ttl);
+        if old {
+            // A detached commit's scratch repository, left by a node that
+            // stopped midway: a folder of this node's own making.
+            if entry.file_name().to_string_lossy().starts_with(pill_git_handoff::DETACHED_SCRATCH_PREFIX) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            } else {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// A staged file by its token: refused unless the token is one this node
+/// makes (no path in it).
+fn staged(dir: &Path, token: &str, kind: &str) -> Result<PathBuf, String> {
+    let ok = token.len() == 27 && token.starts_with("gh-") && token[3..].bytes().all(|b| b.is_ascii_hexdigit());
+    if !ok {
+        return Err("no staged handoff goes by that token".into());
+    }
+    Ok(dir.join(format!("{kind}-{token}")))
+}
+
+/// `asked` (absolute, or under `own`) inside `own` once every link is
+/// followed; `own` itself when none is asked.
+pub fn within(own: &Path, asked: Option<&str>) -> Result<PathBuf, String> {
+    let Some(asked) = asked.map(str::trim).filter(|a| !a.is_empty()) else { return Ok(own.to_path_buf()) };
+    if asked.chars().any(char::is_control) {
+        return Err("a folder's name holds no control character".into());
+    }
+    let path = expand(asked);
+    let path = if path.is_absolute() { path } else { own.join(path) };
+    let real = path.canonicalize().map_err(|e| format!("{asked}: {e} (this thread's folder is {}: name a folder inside it, or leave `folder` out for it)", own.display()))?;
+    if real.starts_with(own) {
+        Ok(real)
+    } else {
+        // Both paths said: what was asked (and where it led, once links
+        // were followed) and the thread's own folder a handoff stays in.
+        let led = if real.as_path() == Path::new(asked) { String::new() } else { format!(" (it is {})", real.display()) };
+        Err(format!(
+            "`folder` {asked}{led} is outside this thread's folder {}: a handoff is made and taken only in the thread's own. Name a folder inside it, or leave `folder` out for it",
+            own.display()
+        ))
+    }
+}
+
+fn git() -> Git {
+    Git::default()
+}
+
+/// Where a handoff is fetched to (`branch_fetch`): a repository there
+/// already, or a folder with none yet that one is made in when it lands.
+/// Publishing still needs a repository ([`within`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchTarget {
+    /// A folder in a Git working tree.
+    ExistingRepo(PathBuf),
+    /// An empty folder in no repository: `git init`ed when a handoff lands.
+    EmptyDir(PathBuf),
+    /// A folder not there yet, under one in no repository: made (from
+    /// `create_root`, the first folder of it missing) and `git init`ed when
+    /// a handoff lands.
+    NewDir { path: PathBuf, create_root: PathBuf },
+}
+
+impl FetchTarget {
+    /// The folder the handoff lands in.
+    pub fn path(&self) -> &Path {
+        match self {
+            FetchTarget::ExistingRepo(path) | FetchTarget::EmptyDir(path) | FetchTarget::NewDir { path, .. } => path,
+        }
+    }
+}
+
+/// The thread's own folder, every link followed.
+fn own_of(node: &Node, thread: &ThreadId) -> Result<PathBuf, String> {
+    let row = node.store().thread(thread).map_err(|e| e.to_string())?.ok_or_else(|| format!("thread {thread} is not on this node"))?;
+    expand(&row.folder).canonicalize().map_err(|e| format!("this thread's folder {}: {e}", row.folder))
+}
+
+/// Why a folder in a repository is not made one of its own: `asked`, the
+/// name it was given, when that is not `at` itself.
+fn nested(asked: Option<&str>, at: &Path) -> String {
+    let said = format!("{} is inside a Git repository already; fetch into it, or name a new folder outside it", at.display());
+    match asked {
+        Some(asked) => format!("{asked}: {said}"),
+        None => said,
+    }
+}
+
+/// Whether `dir` is in a repository, as [`nested`] refuses.
+fn in_repository(dir: &Path) -> Result<bool, String> {
+    let git = git();
+    Ok(git.toplevel(dir)?.is_some() || git.in_repository(dir)?)
+}
+
+/// What `asked` (absolute, or under `own`; `own` itself when none is
+/// asked) is for a fetch, never anywhere a link or `..` takes outside
+/// `own`: a repository's folder; an empty folder in none; or, when named,
+/// a folder not there yet under one in none (never one inside a
+/// repository, so a mistyped name never makes a repository within one).
+pub fn within_for_fetch(own: &Path, asked: Option<&str>) -> Result<FetchTarget, String> {
+    let named = asked.map(str::trim).filter(|a| !a.is_empty());
+    if named.is_some_and(|a| a.chars().any(char::is_control)) {
+        return Err("a folder's name holds no control character".into());
+    }
+    let label = named.unwrap_or(".");
+    let path = match named {
+        Some(asked) => {
+            let path = expand(asked);
+            if path.is_absolute() {
+                path
+            } else {
+                own.join(path)
+            }
+        }
+        None => own.to_path_buf(),
+    };
+    if named.is_none() && path.symlink_metadata().is_err() {
+        return Err(format!("this thread's folder {} is gone", own.display()));
+    }
+    classify(own, label, &path)
+}
+
+/// What `path` (named `label`) is for a fetch, as [`within_for_fetch`]
+/// says.
+fn classify(own: &Path, label: &str, path: &Path) -> Result<FetchTarget, String> {
+    // As [`within`] says it: what was asked (and where it led, once links
+    // were followed) and the thread's own folder a handoff stays in.
+    let outside = |led: &Path| {
+        let led = if led == Path::new(label) { String::new() } else { format!(" (it is {})", led.display()) };
+        format!(
+            "`folder` {label}{led} is outside this thread's folder {}: a handoff is made and taken only in the thread's own. Name a folder inside it, or leave `folder` out for it",
+            own.display()
+        )
+    };
+    if path.symlink_metadata().is_ok() {
+        let real = path.canonicalize().map_err(|e| format!("{label}: {e}"))?;
+        if !real.starts_with(own) {
+            return Err(outside(&real));
+        }
+        if !real.is_dir() {
+            return Err(format!("{} is not a folder", real.display()));
+        }
+        if git().toplevel(&real)?.is_some() {
+            return Ok(FetchTarget::ExistingRepo(real));
+        }
+        if git().in_repository(&real)? {
+            return Err(nested(Some(label), &real));
+        }
+        let mut entries = std::fs::read_dir(&real).map_err(|e| format!("{}: {e}", real.display()))?;
+        if entries.next().is_none() {
+            return Ok(FetchTarget::EmptyDir(real));
+        }
+        return Err(format!("{} is in no Git working tree", real.display()));
+    }
+    // Not there: up to the nearest folder that is, every missing name a
+    // plain one (no `..`, no root).
+    let mut anc = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while anc.symlink_metadata().is_err() {
+        match anc.components().next_back() {
+            Some(Component::Normal(name)) => tail.push(name.to_owned()),
+            _ => return Err(format!("{label}: a new folder's names are plain ones (no `..`)")),
+        }
+        if !anc.pop() {
+            return Err(format!("{label}: no folder of it is there"));
+        }
+    }
+    tail.reverse();
+    // A link (a broken one too) is followed, and must stay inside.
+    let real_anc = anc.canonicalize().map_err(|e| format!("{label}: {e}"))?;
+    if !real_anc.starts_with(own) {
+        return Err(outside(&tail.iter().fold(real_anc, |at, name| at.join(name))));
+    }
+    if !real_anc.is_dir() {
+        return Err(format!("{} is not a folder", real_anc.display()));
+    }
+    if in_repository(&real_anc)? {
+        return Err(nested(Some(label), &real_anc));
+    }
+    let Some(first) = tail.first() else { return Err(format!("{label}: no folder of it is there")) };
+    let create_root = real_anc.join(first);
+    let path = tail.iter().fold(real_anc, |at, name| at.join(name));
+    Ok(FetchTarget::NewDir { path, create_root })
+}
+
+/// What is undone when a fetch into a repository made for it fails.
+enum Undo {
+    /// A folder that was empty, put back: the `.git` made in it; and, when
+    /// a checkout was asked (one cut short leaves files beside it),
+    /// everything in it. The folder itself stays.
+    Emptied { dir: PathBuf, id: Option<FolderId>, checkout: bool },
+    /// The folders made, from the first.
+    Folders { root: PathBuf, id: Option<FolderId> },
+}
+
+/// A folder's identity where the system gives one (its device and inode):
+/// what an undo checks it is still the folder it made or found.
+type FolderId = (u64, u64);
+
+fn folder_id(path: &Path) -> Option<FolderId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether `dir` is still the folder an undo is for: a real folder, never
+/// a link put in its place, at its own real path, the same one (`id`).
+fn still_the_folder(dir: &Path, id: Option<FolderId>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
+    !meta.file_type().is_symlink() && meta.is_dir() && dir.canonicalize().ok().as_deref() == Some(dir) && folder_id(dir) == id
+}
+
+impl Undo {
+    fn run(self) {
+        match self {
+            Undo::Emptied { dir, id, checkout } => {
+                if !still_the_folder(&dir, id) {
+                    return;
+                }
+                // By the folder's own handle, checked to be it: a folder
+                // (or one above it) swapped for a link meanwhile never
+                // turns this elsewhere.
+                #[cfg(unix)]
+                {
+                    let Some(held) = id.and_then(|id| at::open_folder(&dir, id)) else { return };
+                    if checkout {
+                        at::empty(&held, 0);
+                    } else {
+                        at::remove_folder(&held, c".git", 0);
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    if !checkout {
+                        let git_dir = dir.join(".git");
+                        if std::fs::symlink_metadata(&git_dir).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir()) {
+                            let _ = std::fs::remove_dir_all(git_dir);
+                        }
+                        return;
+                    }
+                    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+                    for entry in entries.flatten() {
+                        // Checked again before each: no handle to go by here.
+                        if !still_the_folder(&dir, id) {
+                            return;
+                        }
+                        // A link is removed itself, never followed.
+                        let _ = if entry.file_type().is_ok_and(|kind| kind.is_dir()) { std::fs::remove_dir_all(entry.path()) } else { std::fs::remove_file(entry.path()) };
+                    }
+                }
+            }
+            Undo::Folders { root, id } => {
+                if !still_the_folder(&root, id) {
+                    return;
+                }
+                #[cfg(unix)]
+                {
+                    // Emptied by its own handle, then the folder itself
+                    // taken out (only ever an empty folder, never a link).
+                    let Some(held) = id.and_then(|id| at::open_folder(&root, id)) else { return };
+                    at::empty(&held, 0);
+                    drop(held);
+                    if still_the_folder(&root, id) {
+                        let _ = std::fs::remove_dir(root);
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = std::fs::remove_dir_all(root);
+                }
+            }
+        }
+    }
+}
+
+/// An undo's removals by a folder's handle (`openat`, `unlinkat`): the
+/// folder opened once, never through a link, and checked to be the one
+/// made or found (its device and inode); everything in it removed
+/// relative to that handle, each folder in it opened the same way, a link
+/// removed itself and never followed.
+#[cfg(unix)]
+mod at {
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use super::FolderId;
+
+    /// How deep folders in folders are emptied: one handle is open for
+    /// each level, so a tree deeper than this is left where it goes on.
+    const DEPTH_MOST: usize = 256;
+
+    /// How a folder is opened: read, never through a link (at its last
+    /// name), only a folder, never blocking (a FIFO is no folder), never
+    /// handed to a child process.
+    const FOLDER_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+
+    /// What the system says of an open handle.
+    fn stat(fd: &OwnedFd) -> Option<libc::stat> {
+        // SAFETY: `stat` is plain data, written whole by `fstat` on success.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a handle this owns, and a `stat` to write into.
+        (unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } == 0).then_some(stat)
+    }
+
+    /// Owns a handle `open`/`openat` gave, when it gave one.
+    fn owned(raw: libc::c_int) -> Option<OwnedFd> {
+        // SAFETY: a handle just opened, owned by nothing else.
+        (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) })
+    }
+
+    /// `dir` opened as the folder `id` names: none when it is a link, no
+    /// folder, or another folder now.
+    pub(super) fn open_folder(dir: &Path, id: FolderId) -> Option<OwnedFd> {
+        let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a NUL-ended path that outlives the call.
+        let held = owned(unsafe { libc::open(path.as_ptr(), FOLDER_FLAGS) })?;
+        let stat = stat(&held)?;
+        let is_dir = stat.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        // As `MetadataExt::{dev, ino}` read them, to compare with `id`.
+        #[allow(clippy::unnecessary_cast)]
+        let found = (stat.st_dev as u64, stat.st_ino as u64);
+        (is_dir && found == id).then_some(held)
+    }
+
+    /// The names in a folder, but `.` and `..`, read from its handle.
+    fn names(dir: &OwnedFd) -> Vec<CString> {
+        // Read from a handle of its own, which `closedir` closes.
+        // SAFETY: a handle this owns; the copy is owned by `fdopendir` once
+        // it succeeds, and closed here when it does not.
+        let copy = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 {
+            return Vec::new();
+        }
+        // SAFETY: a handle this owns, a folder's.
+        let stream = unsafe { libc::fdopendir(copy) };
+        if stream.is_null() {
+            // SAFETY: still this one's, as `fdopendir` failed.
+            unsafe { libc::close(copy) };
+            return Vec::new();
+        }
+        // The copy shares the handle's place in the folder: from the start.
+        // SAFETY: an open stream.
+        unsafe { libc::rewinddir(stream) };
+        let mut found = Vec::new();
+        loop {
+            // SAFETY: an open stream, read by this alone.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: `readdir` gave an entry, NUL-ended in `d_name`, good
+            // until the stream is read again; copied out before it is.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name != c"." && name != c".." {
+                found.push(name.to_owned());
+            }
+        }
+        // SAFETY: an open stream, closed once.
+        unsafe { libc::closedir(stream) };
+        found
+    }
+
+    /// Removes everything in the folder `dir` holds.
+    pub(super) fn empty(dir: &OwnedFd, depth: usize) {
+        for name in names(dir) {
+            if !remove_folder(dir, &name, depth) {
+                // No folder (or a link): removed itself.
+                // SAFETY: a handle this owns, a NUL-ended name.
+                unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+            }
+        }
+    }
+
+    /// Removes `name` in `parent` with everything in it when it is a
+    /// folder there (never a link): whether it was one.
+    pub(super) fn remove_folder(parent: &OwnedFd, name: &CStr, depth: usize) -> bool {
+        // SAFETY: a handle this owns, a NUL-ended name.
+        let Some(child) = owned(unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), FOLDER_FLAGS) }) else { return false };
+        if depth < DEPTH_MOST {
+            empty(&child, depth + 1);
+        }
+        drop(child);
+        // SAFETY: a handle this owns, a NUL-ended name.
+        unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+        true
+    }
+}
+
+/// The folders fetches are landing in on this node now. A fetch waits for
+/// any other in the same folder, or one above or below it, so one that
+/// fails never undoes a repository or folder another made or landed in.
+static BUSY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Woken whenever a folder is free again.
+static FREED: Condvar = Condvar::new();
+
+/// A folder held for one fetch ([`BUSY`]), freed when dropped.
+struct Busy(PathBuf);
+
+impl Busy {
+    /// Waits until no fetch holds `path`, a folder above it or one below
+    /// it, then holds it.
+    fn hold(path: PathBuf) -> Busy {
+        let mut held = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        while held.iter().any(|other| other.starts_with(&path) || path.starts_with(other)) {
+            held = FREED.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        held.push(path.clone());
+        Busy(path)
+    }
+
+    /// Whether `path` is this hold's folder or inside it.
+    fn covers(&self, path: &Path) -> bool {
+        path.starts_with(&self.0)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut held = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = held.iter().position(|other| *other == self.0) {
+            held.swap_remove(at);
+        }
+        FREED.notify_all();
+    }
+}
+
+/// The folder a fetch to `target` holds: the first it would make; for a
+/// repository there already, the Git folder its working trees share
+/// (`--git-common-dir`), so fetches into two of its subfolders, or into
+/// two linked worktrees of it, which all share its `shallow` (and
+/// `shallow.lock`), wait for each other (its top when git cannot say
+/// that); else its own.
+fn busy_path(target: &FetchTarget) -> PathBuf {
+    match target {
+        FetchTarget::NewDir { create_root, .. } => create_root.clone(),
+        FetchTarget::ExistingRepo(path) => {
+            let git = git();
+            let real = |dir: Option<PathBuf>| dir.and_then(|dir| dir.canonicalize().ok());
+            real(git.common_dir(path).ok().flatten()).or_else(|| real(git.toplevel(path).ok().flatten())).unwrap_or_else(|| path.clone())
+        }
+        FetchTarget::EmptyDir(path) => path.clone(),
+    }
+}
+
+/// What `target` is now, after a wait: another fetch may have made a
+/// repository there (or the first folder it would make) meanwhile. A
+/// folder no longer empty, or made, is left for [`make_repo`] to refuse.
+fn refresh(own: &Path, target: &FetchTarget) -> Result<FetchTarget, String> {
+    let label = target.path().display().to_string();
+    match target {
+        FetchTarget::ExistingRepo(_) => Ok(target.clone()),
+        FetchTarget::EmptyDir(path) if path.is_dir() && git().toplevel(path)?.is_some() => classify(own, &label, path),
+        FetchTarget::NewDir { path, create_root } if create_root.symlink_metadata().is_ok() => classify(own, &label, path),
+        _ => Ok(target.clone()),
+    }
+}
+
+/// Where a fetch lands, what undoes it if the fetch fails, and the folder
+/// it holds until then.
+struct Landing {
+    folder: PathBuf,
+    undo: Option<Undo>,
+    _busy: Option<Busy>,
+}
+
+/// Holds `target`'s folder ([`Busy`]), takes it as it is once held
+/// ([`refresh`]), and makes it a repository when it is none yet (to be
+/// checked out in when `checkout`).
+fn land(own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, String> {
+    let mut target = target.clone();
+    // A folder that changes while this waits is held again as it is now
+    // (another fetch's undo took away the folder it would have made in).
+    for _ in 0..3 {
+        let busy = Busy::hold(busy_path(&target));
+        let now = refresh(own, &target)?;
+        if busy.covers(&busy_path(&now)) {
+            let (folder, undo) = make_repo(own, &now, checkout)?;
+            return Ok(Landing { folder, undo, _busy: Some(busy) });
+        }
+        target = now;
+    }
+    Err(format!("{} kept changing while this fetch waited for it: fetch again", target.path().display()))
+}
+
+/// Makes a fetch's target a repository, checked again as it is made: the
+/// folder to fetch into, and what undoes it (a checkout, when `checkout`,
+/// included).
+fn make_repo(own: &Path, target: &FetchTarget, checkout: bool) -> Result<(PathBuf, Option<Undo>), String> {
+    let inside = |real: &Path| -> Result<(), String> {
+        if real.starts_with(own) {
+            Ok(())
+        } else {
+            Err(format!("{} is outside this thread's folder", real.display()))
+        }
+    };
+    match target {
+        FetchTarget::ExistingRepo(path) => Ok((path.clone(), None)),
+        FetchTarget::EmptyDir(path) => {
+            let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+            inside(&real)?;
+            if !real.is_dir() {
+                return Err(format!("{} is not a folder", real.display()));
+            }
+            if in_repository(&real)? {
+                return Err(nested(None, &real));
+            }
+            if std::fs::read_dir(&real).map_err(|e| format!("{}: {e}", real.display()))?.next().is_some() {
+                return Err(format!("{} is no longer empty: name it again", real.display()));
+            }
+            let id = folder_id(&real);
+            if let Err(why) = git().init(&real) {
+                // Only a `.git` was being made.
+                Undo::Emptied { dir: real.clone(), id, checkout: false }.run();
+                return Err(why);
+            }
+            Ok((real.clone(), Some(Undo::Emptied { dir: real, id, checkout })))
+        }
+        FetchTarget::NewDir { path, create_root } => {
+            if create_root.symlink_metadata().is_ok() {
+                return Err(format!("{} is there now: name it again", create_root.display()));
+            }
+            let parent = create_root.parent().ok_or_else(|| format!("{} has no parent folder", create_root.display()))?;
+            let real_parent = parent.canonicalize().map_err(|e| format!("{}: {e}", parent.display()))?;
+            inside(&real_parent)?;
+            if in_repository(&real_parent)? {
+                return Err(nested(Some(&path.to_string_lossy()), &real_parent));
+            }
+            let create_root = real_parent.join(create_root.file_name().ok_or("a new folder has a name")?);
+            // Made here, not found: only what this made is ever removed.
+            std::fs::create_dir(&create_root).map_err(|e| format!("{}: {e}", create_root.display()))?;
+            let undo = Undo::Folders { id: folder_id(&create_root), root: create_root };
+            let made = (|| -> Result<PathBuf, String> {
+                std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+                inside(&real)?;
+                git().init(&real)?;
+                Ok(real)
+            })();
+            match made {
+                Ok(real) => Ok((real, Some(undo))),
+                Err(why) => {
+                    undo.run();
+                    Err(why)
+                }
+            }
+        }
+    }
+}
+
+/// Puts the network remote a local `origin` was cloned from in its place,
+/// when [`resolve_local_origin_within`] finds one; leaves it as it is
+/// otherwise.
+fn resolve_origin(git: &Git, own: &Path, folder: &Path, origin_url: &mut Option<String>) {
+    let Some(local) = origin_url.as_deref().filter(|url| is_local_origin_url(url)) else { return };
+    if let Some(resolved) = resolve_local_origin_within(git, own, folder, local) {
+        *origin_url = Some(resolved);
+    }
+}
+
+/// The network remote behind a local `origin` (a thread's `git clone
+/// /own/repo /own/wt`): each local `origin` followed, clone to clone, at
+/// most [`MAX_LOCAL_ORIGIN_HOPS`], to the first that is a network remote.
+/// Only repositories inside `own` (every link followed, their Git and
+/// common Git folders too; their own config file alone, no `[include]`)
+/// are ever read: one outside it, a cycle, one not there, or one with
+/// no `origin` of its own ends the walk with none, and the local `origin`
+/// is kept.
+pub fn resolve_local_origin_within(git: &Git, own: &Path, folder: &Path, origin_url: &str) -> Option<String> {
+    if !is_local_origin_url(origin_url) {
+        return None;
+    }
+    let own = own.canonicalize().ok()?;
+    let start = git.toplevel(folder).ok().flatten().unwrap_or_else(|| folder.to_path_buf());
+    let mut root = start.canonicalize().ok()?;
+    if !root.starts_with(&own) {
+        return None;
+    }
+    let mut seen = HashSet::from([root.clone()]);
+    let mut url = origin_url.trim().to_owned();
+    for _ in 0..MAX_LOCAL_ORIGIN_HOPS {
+        let real = local_origin_path(&url, &root)?.canonicalize().ok()?;
+        if !real.starts_with(&own) || !real.is_dir() || !seen.insert(real.clone()) {
+            return None;
+        }
+        // A `.git` file, a `commondir` file (or a folder in another's
+        // working tree) may lead outside `own`: its config is never read
+        // then; nor any file an `[include]` in it names.
+        let git_dir = git.absolute_git_dir(&real)?.canonicalize().ok()?;
+        let common_dir = git.git_common_dir(&real)?.canonicalize().ok()?;
+        if !git_dir.starts_with(&own) || !common_dir.starts_with(&own) {
+            return None;
+        }
+        let next = git.origin_url_no_includes(&real)?;
+        if !is_local_origin_url(&next) {
+            return Some(next);
+        }
+        root = real;
+        url = next;
+    }
+    None
+}
+
+fn export(node: &Node, dir: &Path, order: &GitBundleExport) -> GitBundleExported {
+    let base = GitBundleExported { id: order.id.clone(), ..Default::default() };
+    let done = (|| -> Result<GitBundleExported, String> {
+        let own = own_of(node, &order.thread)?;
+        let folder = within(&own, order.folder.as_deref())?;
+        pill_git_handoff::private_dir(dir)?;
+        let token = unique_name("gh-");
+        let out = staged(dir, &token, "out")?;
+        let max = order.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
+        let git = git();
+        let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, out: &out })?;
+        resolve_origin(&git, &own, &folder, &mut info.origin_url);
+        if info.bundle_bytes <= GIT_HANDOFF_INLINE_MOST {
+            let bytes = std::fs::read(&out).map_err(|e| format!("the bundle: {e}"));
+            let _ = std::fs::remove_file(&out);
+            return Ok(GitBundleExported { info: Some(info), base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes?)), ..base.clone() });
+        }
+        Ok(GitBundleExported { info: Some(info), token: Some(token), ..base.clone() })
+    })();
+    done.unwrap_or_else(|why| GitBundleExported { error: Some(why), ..base })
+}
+
+/// What a checkpoint of the thread's repository keeps
+/// ([`Git::list_checkpoint_candidates`]): nothing outside the thread's own
+/// folder is looked in.
+fn checkpoint_branches(node: &Node, order: &GitCheckpointBranches) -> GitCheckpointBranchesResult {
+    let base = GitCheckpointBranchesResult { id: order.id.clone(), ..Default::default() };
+    let listed = own_of(node, &order.thread).and_then(|own| {
+        let folder = within(&own, order.folder.as_deref())?;
+        let git = git();
+        let mut listed = git.list_checkpoint_candidates(&folder, &own)?;
+        resolve_origin(&git, &own, &folder, &mut listed.origin_url);
+        Ok(listed)
+    });
+    match listed {
+        Ok(l) => GitCheckpointBranchesResult { branches: l.branches, omitted: l.omitted, partial: l.partial, origin_url: l.origin_url, ..base },
+        Err(why) => GitCheckpointBranchesResult { error: Some(why), ..base },
+    }
+}
+
+fn read_piece(dir: &Path, order: &GitBundleReadPiece) -> GitBundlePiece {
+    let base = GitBundlePiece { id: order.id.clone(), offset: order.offset, ..Default::default() };
+    let path = match staged(dir, &order.token, "out") {
+        Ok(path) => path,
+        Err(why) => return GitBundlePiece { error: Some(why), ..base },
+    };
+    let read = (|| -> Result<GitBundlePiece, String> {
+        let mut file = std::fs::File::open(&path).map_err(|_| "the staged bundle is gone (it waited too long): publish again".to_owned())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let length = order.length.min(ATTACHMENT_PIECE_MOST).min(size.saturating_sub(order.offset));
+        let mut buf = vec![0u8; length as usize];
+        file.seek(SeekFrom::Start(order.offset)).map_err(|e| e.to_string())?;
+        file.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        Ok(GitBundlePiece { size, base64: Some(base64::engine::general_purpose::STANDARD.encode(&buf)), ..base.clone() })
+    })();
+    if order.release {
+        let _ = std::fs::remove_file(&path);
+    }
+    read.unwrap_or_else(|why| GitBundlePiece { error: Some(why), ..base })
+}
+
+fn check_base(node: &Node, order: &GitBundleCheckBase) -> GitBundleBaseChecked {
+    let base = GitBundleBaseChecked { id: order.id.clone(), ..Default::default() };
+    // Every prerequisite the bundle names is checked, not its base alone:
+    // the hub bridges whichever of them this repository lacks.
+    let checked = own_of(node, &order.thread).and_then(|own| {
+        let target = within_for_fetch(&own, order.folder.as_deref())?;
+        let mut c = check_target(&target, &order.base_commit, &order.prerequisites)?;
+        if let FetchTarget::ExistingRepo(path) = &target {
+            resolve_origin(&git(), &own, path, &mut c.origin_url);
+        }
+        Ok(c)
+    });
+    match checked {
+        Ok(c) => GitBundleBaseChecked {
+            has_base: c.has_base,
+            head_commit: c.head_commit,
+            is_shallow: c.is_shallow,
+            shallow_roots: c.shallow_roots,
+            known_commits: c.known_commits,
+            missing_prerequisites: c.missing_prerequisites,
+            prerequisites_checked: true,
+            origin_url: c.origin_url,
+            root_dir: c.root_dir,
+            ..base
+        },
+        Err(why) => GitBundleBaseChecked { error: Some(why), ..base },
+    }
+}
+
+/// What a fetch's target holds of a bundle's base and prerequisites. A
+/// folder with no repository yet holds none of them and is bridged from
+/// nothing, as a shallow one; nothing is made on disk for the asking.
+pub fn check_target(target: &FetchTarget, base_commit: &str, prerequisites: &[String]) -> Result<pill_git_handoff::BaseCheck, String> {
+    let path = match target {
+        FetchTarget::ExistingRepo(path) => return git().check_prerequisites(path, base_commit, prerequisites),
+        FetchTarget::EmptyDir(path) | FetchTarget::NewDir { path, .. } => path,
+    };
+    check_commit_sha(base_commit)?;
+    let wanted = checked_prerequisites(prerequisites)?;
+    Ok(pill_git_handoff::BaseCheck { has_base: false, head_commit: None, is_shallow: true, shallow_roots: Vec::new(), known_commits: Vec::new(), missing_prerequisites: wanted, origin_url: None, root_dir: path.to_string_lossy().into_owned() })
+}
+
+/// The most a staged file of `kind` may hold.
+fn stage_most(kind: GitStageKind) -> u64 {
+    match kind {
+        GitStageKind::Bundle => GIT_HANDOFF_BUNDLE_MOST,
+        GitStageKind::BridgePack => GIT_HANDOFF_BRIDGE_MOST,
+    }
+}
+
+/// Appends one piece to a staged file, at the offset it left off.
+pub fn stage_in(dir: &Path, order: &GitBundleStagePiece) -> Result<GitBundleStaged, String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(order.base64.trim()).map_err(|_| "a piece's bytes are base64".to_owned())?;
+    if bytes.len() as u64 > ATTACHMENT_PIECE_MOST {
+        return Err(format!("a piece holds at most {} bytes", ATTACHMENT_PIECE_MOST));
+    }
+    pill_git_handoff::private_dir(dir)?;
+    let (token, path) = match &order.token {
+        Some(token) => (token.clone(), staged(dir, token, "in")?),
+        None => {
+            let token = unique_name("gh-");
+            let path = staged(dir, &token, "in")?;
+            (token, path)
+        }
+    };
+    let have = match std::fs::metadata(&path) {
+        Ok(meta) => meta.len(),
+        Err(_) if order.token.is_none() => 0,
+        Err(_) => return Err("the staged file is gone (it waited too long): fetch again".into()),
+    };
+    if order.offset != have {
+        return Err(format!("a piece at {} does not follow the {have} bytes staged", order.offset));
+    }
+    if have + bytes.len() as u64 > stage_most(order.kind) {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("a staged file holds at most {} MiB", stage_most(order.kind) >> 20));
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.append(true).create(order.token.is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let mut file = open.open(&path).map_err(|e| format!("the staged file: {e}"))?;
+    file.write_all(&bytes).map_err(|e| format!("the staged file: {e}"))?;
+    Ok(GitBundleStaged { id: order.id.clone(), token: Some(token), received: have + bytes.len() as u64, error: None })
+}
+
+fn stage(node: &Node, dir: &Path, order: &GitBundleStagePiece) -> GitBundleStaged {
+    // Only for a thread this node holds.
+    let held = node.store().thread(&order.thread).ok().flatten().is_some();
+    let staged = if held { stage_in(dir, order) } else { Err(format!("thread {} is not on this node", order.thread)) };
+    staged.unwrap_or_else(|why| GitBundleStaged { id: order.id.clone(), error: Some(why), ..Default::default() })
+}
+
+/// A payload made a file: written from its bytes, or the one staged.
+fn payload_file(dir: &Path, payload: &GitPayload, made: &mut Vec<PathBuf>) -> Result<PathBuf, String> {
+    match (&payload.base64, &payload.token) {
+        (Some(text), None) => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text.trim()).map_err(|_| "a handoff's bytes are base64".to_owned())?;
+            if bytes.len() as u64 > GIT_HANDOFF_INLINE_MOST {
+                return Err("an inline handoff is small: stage a larger one in pieces".into());
+            }
+            pill_git_handoff::private_dir(dir)?;
+            let path = dir.join(unique_name("inline-"));
+            made.push(path.clone());
+            pill_git_handoff::write_private(&path, &bytes, 0o600)?;
+            Ok(path)
+        }
+        (None, Some(token)) => {
+            let path = staged(dir, token, "in")?;
+            made.push(path.clone());
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Err("the staged file is gone (it waited too long): fetch again".into())
+            }
+        }
+        _ => Err("a handoff's file comes inline or staged, one of the two".into()),
+    }
+}
+
+/// Fetches a handoff into the thread's repository; whatever was staged or
+/// written for it is removed however it ends.
+pub fn apply_in(dir: &Path, folder: &Path, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
+    apply_with(dir, reads_only, order, || Ok(Landing { folder: folder.to_path_buf(), undo: None, _busy: None }))
+}
+
+/// [`apply_in`] for a fetch's target: a folder with no repository yet is
+/// made one once the handoff's files are in hand and pass every check that
+/// needs no repository, and put back as it was (no `.git`, nothing checked
+/// out, no folder made) if the fetch fails. One fetch at a time lands in a
+/// folder ([`Busy`]), and finds it as the one before left it.
+pub fn apply_to(dir: &Path, own: &Path, target: &FetchTarget, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
+    apply_with(dir, reads_only, order, || land(own, target, order.checkout))
+}
+
+/// The apply request for `order`, into `folder`.
+fn request<'a>(order: &'a GitBundleApply, folder: &'a Path, bundle: &'a Path, bridge: Option<BridgeFiles<'a>>, reads_only: bool) -> ApplyRequest<'a> {
+    ApplyRequest { folder, branch: &order.branch, bundle, bundle_sha256: &order.bundle.sha256, bridge, target_ref: &order.target_ref, expected_commit: &order.expected_commit, checkout: order.checkout, reads_only }
+}
+
+fn apply_with(dir: &Path, reads_only: bool, order: &GitBundleApply, landing: impl FnOnce() -> Result<Landing, String>) -> Result<GitBundleApplied, String> {
+    let mut made: Vec<PathBuf> = Vec::new();
+    let mut landed: Option<Landing> = None;
+    let done = (|| -> Result<GitBundleApplied, String> {
+        let bundle = payload_file(dir, &order.bundle, &mut made)?;
+        let pack = match &order.bridge {
+            Some(bridge) => Some(payload_file(dir, &bridge.pack, &mut made)?),
+            None => None,
+        };
+        let bridge = match (&order.bridge, &pack) {
+            (Some(bridge), Some(pack)) => Some(BridgeFiles { pack, sha256: &bridge.pack.sha256, new_shallow_roots: &bridge.new_shallow_roots, drop_shallow_roots: &bridge.drop_shallow_roots }),
+            _ => None,
+        };
+        // A refusal sure to come (a reader asking to check out, a name or
+        // digest that is wrong) comes before any folder or repository is
+        // made for it.
+        let checked = request(order, dir, &bundle, bridge.clone(), reads_only).precheck()?;
+        let folder = landed.insert(landing()?).folder.clone();
+        let applied = git().apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
+        Ok(GitBundleApplied { id: order.id.clone(), target_ref: applied.target_ref, commit: applied.commit, checked_out: applied.checked_out, bridged: applied.bridged, root_dir: applied.root_dir, error: None })
+    })();
+    for path in made {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(Landing { undo, _busy, .. }) = landed {
+        if let (Err(_), Some(undo)) = (&done, undo) {
+            undo.run();
+        }
+        // The folder is freed only once it is undone.
+        drop(_busy);
+    }
+    done
+}
+
+fn apply(node: &Node, dir: &Path, order: &GitBundleApply) -> GitBundleApplied {
+    let done = own_of(node, &order.thread).and_then(|own| {
+        let target = within_for_fetch(&own, order.folder.as_deref())?;
+        let reads_only = node.store().reads_only(&order.thread).map_err(|e| e.to_string())?;
+        apply_to(dir, &own, &target, reads_only, order)
+    });
+    if done.is_err() {
+        // Nothing staged for it is kept, whether or not it got that far.
+        for token in [order.bundle.token.as_deref(), order.bridge.as_ref().and_then(|b| b.pack.token.as_deref())].into_iter().flatten() {
+            if let Ok(path) = staged(dir, token, "in") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    done.unwrap_or_else(|why| GitBundleApplied { id: order.id.clone(), error: Some(why), ..Default::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::wire::{GitBridge, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX};
+
+    fn tmp(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(unique_name(&format!("pill-node-gho-{what}-")));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn thread() -> ThreadId {
+        ThreadId::parse("thr_01JD0000000000000000000009").unwrap()
+    }
+
+    #[test]
+    fn a_folder_outside_the_threads_own_is_refused() {
+        let root = tmp("within");
+        let own = root.join("own");
+        std::fs::create_dir_all(own.join("repo/sub")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        assert_eq!(within(&own, None).unwrap(), own);
+        assert_eq!(within(&own, Some("repo/sub")).unwrap(), own.join("repo/sub"));
+        assert_eq!(within(&own, Some(own.join("repo").to_str().unwrap())).unwrap(), own.join("repo"));
+        for bad in ["..", "../other", "repo/../../other", root.join("other").to_str().unwrap(), "/etc", "repo/\u{1}x"] {
+            assert!(within(&own, Some(bad)).is_err(), "{bad}");
+        }
+        // Hill-Climb 13A-2: the refusal names the path asked, where it led,
+        // and the thread's own folder.
+        let other = root.join("other").canonicalize().unwrap();
+        let said = within(&own, Some("../other")).unwrap_err();
+        assert!(said.contains("`folder` ../other") && said.contains(&format!("(it is {})", other.display())), "{said}");
+        assert!(said.contains(&format!("outside this thread's folder {}", own.display())) && said.contains("leave `folder` out"), "{said}");
+        let said = within(&own, Some(other.to_str().unwrap())).unwrap_err();
+        assert!(!said.contains("(it is "), "an absolute path already real is said once: {said}");
+        let said = within(&own, Some("nowhere/at/all")).unwrap_err();
+        assert!(said.contains("nowhere/at/all") && said.contains(&format!("this thread's folder is {}", own.display())), "{said}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("other"), own.join("escape")).unwrap();
+            assert!(within(&own, Some("escape")).is_err(), "a link out is refused");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_tokens_name_no_path() {
+        let dir = tmp("tokens");
+        assert!(staged(&dir, &unique_name("gh-"), "in").is_ok());
+        for bad in ["../../etc/passwd", "gh-", "gh-zzzzzzzzzzzzzzzzzzzzzzzzz", "x", "gh-00000000000000000000000/"] {
+            assert!(staged(&dir, bad, "in").is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn more_than_a_mebibyte_is_staged_in_pieces_in_order() {
+        let dir = tmp("stage");
+        let body: Vec<u8> = (0..(ATTACHMENT_PIECE_MOST as usize * 2 + 12345)).map(|i| (i * 31 % 251) as u8).collect();
+        let mut token: Option<String> = None;
+        let mut offset = 0u64;
+        for piece in body.chunks(ATTACHMENT_PIECE_MOST as usize) {
+            let order = GitBundleStagePiece { id: "s".into(), thread: thread(), kind: GitStageKind::Bundle, token: token.clone(), offset, base64: base64::engine::general_purpose::STANDARD.encode(piece) };
+            let staged = stage_in(&dir, &order).unwrap();
+            offset = staged.received;
+            token = staged.token;
+        }
+        assert_eq!(offset, body.len() as u64);
+        let path = staged(&dir, token.as_deref().unwrap(), "in").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        // A piece out of order, one too large, and one past the limit.
+        let wrong = GitBundleStagePiece { id: "s".into(), thread: thread(), kind: GitStageKind::Bundle, token: token.clone(), offset: 3, base64: "YQ==".into() };
+        assert!(stage_in(&dir, &wrong).unwrap_err().contains("does not follow"));
+        let huge = GitBundleStagePiece { id: "s".into(), thread: thread(), kind: GitStageKind::Bundle, token: None, offset: 0, base64: base64::engine::general_purpose::STANDARD.encode(vec![0u8; ATTACHMENT_PIECE_MOST as usize + 1]) };
+        assert!(stage_in(&dir, &huge).unwrap_err().contains("at most"));
+        // Read back in pieces as the hub reads an export.
+        let out = staged(&dir, token.as_deref().unwrap(), "out").unwrap();
+        std::fs::copy(&path, &out).unwrap();
+        let mut got = Vec::new();
+        loop {
+            let piece = read_piece(&dir, &GitBundleReadPiece { id: "r".into(), token: token.clone().unwrap(), offset: got.len() as u64, length: ATTACHMENT_PIECE_MOST, release: false });
+            assert!(piece.error.is_none(), "{:?}", piece.error);
+            let bytes = base64::engine::general_purpose::STANDARD.decode(piece.base64.unwrap()).unwrap();
+            assert!(bytes.len() as u64 <= ATTACHMENT_PIECE_MOST);
+            got.extend(bytes);
+            if got.len() as u64 >= piece.size {
+                break;
+            }
+        }
+        assert_eq!(got, body);
+        let released = read_piece(&dir, &GitBundleReadPiece { id: "r".into(), token: token.clone().unwrap(), offset: 0, length: 0, release: true });
+        assert!(released.error.is_none());
+        assert!(!out.exists(), "released");
+        // What waited too long is swept.
+        std::thread::sleep(Duration::from_millis(20));
+        sweep(&dir, Duration::from_millis(1));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A repository at `dir` (made) whose `origin` is `origin`, when one.
+    fn repo_with_origin(dir: &Path, origin: Option<&str>) {
+        std::fs::create_dir_all(dir).unwrap();
+        sh(dir, &["init", "-q"]);
+        if let Some(origin) = origin {
+            sh(dir, &["remote", "add", "origin", origin]);
+        }
+    }
+
+    #[test]
+    fn a_local_origin_is_followed_to_its_network_remote_within_the_threads_own_alone() {
+        let root = tmp("local-origin");
+        let own = root.join("own");
+        let outside = root.join("outside");
+        let net = "https://github.com/org/repo.git";
+        let git = git();
+        let resolve = |folder: &Path| {
+            let url = git.origin_url(folder).unwrap();
+            resolve_local_origin_within(&git, &own, folder, &url)
+        };
+        // A clone of a clone of a repository whose origin is on the network.
+        repo_with_origin(&own.join("repo"), Some(net));
+        std::fs::write(own.join("repo/a"), "a\n").unwrap();
+        sh(&own.join("repo"), &["add", "a"]);
+        sh(&own.join("repo"), &["commit", "-q", "-m", "base"]);
+        sh(&own, &["clone", "-q", own.join("repo").to_str().unwrap(), "wt1"]);
+        assert_eq!(git.origin_url(&own.join("wt1")).as_deref(), own.join("repo").to_str());
+        assert_eq!(resolve(&own.join("wt1")).as_deref(), Some(net), "one hop");
+        repo_with_origin(&own.join("wt2"), Some("../wt1"));
+        assert_eq!(resolve(&own.join("wt2")).as_deref(), Some(net), "two hops, the second relative");
+        std::fs::create_dir_all(own.join("wt2/sub")).unwrap();
+        assert_eq!(resolve(&own.join("wt2/sub")).as_deref(), Some(net), "from a folder inside the working tree");
+        repo_with_origin(&own.join("wt3"), Some(&format!("file://{}", own.join("wt2").display())));
+        assert_eq!(resolve(&own.join("wt3")).as_deref(), Some(net), "a file:// origin");
+        // An `@` in a local path is part of it, not the end of a key.
+        sh(&own, &["clone", "-q", own.join("repo").to_str().unwrap(), "job@2"]);
+        let at = format!("file://{}", own.join("job@2").display());
+        sh(&own, &["clone", "-q", &at, "wt-at"]);
+        assert_eq!(git.origin_url(&own.join("wt-at")).as_deref(), Some(at.as_str()));
+        assert_eq!(resolve(&own.join("wt-at")).as_deref(), Some(net), "a file:// clone of a folder with an `@` in its name");
+        // Followed so far and no further.
+        repo_with_origin(&own.join("wt4"), Some(own.join("wt3").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("wt4")).as_deref(), Some(net), "four hops");
+        repo_with_origin(&own.join("wt5"), Some(own.join("wt4").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("wt5")), None, "past the most hops");
+        // A network origin needs no walk.
+        assert_eq!(resolve_local_origin_within(&git, &own, &own.join("repo"), net), None);
+        // A cycle ends.
+        repo_with_origin(&own.join("a"), Some(own.join("b").to_str().unwrap()));
+        repo_with_origin(&own.join("b"), Some(own.join("a").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("a")), None, "a cycle ends with none");
+        repo_with_origin(&own.join("self"), Some("."));
+        assert_eq!(resolve(&own.join("self")), None, "a repository its own origin");
+        // A bare repository with no origin of its own ends the walk; one
+        // with an origin is followed.
+        sh(&own, &["init", "-q", "--bare", "bare.git"]);
+        repo_with_origin(&own.join("from-bare"), Some(own.join("bare.git").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("from-bare")), None);
+        sh(&own.join("bare.git"), &["remote", "add", "origin", net]);
+        assert_eq!(resolve(&own.join("from-bare")).as_deref(), Some(net));
+        // A missing folder ends it.
+        repo_with_origin(&own.join("gone"), Some(own.join("nowhere").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("gone")), None);
+
+        // Never read outside `own`: a repository outside it...
+        let secret = "https://github.com/secret/outside.git";
+        repo_with_origin(&outside, Some(secret));
+        repo_with_origin(&own.join("leak"), Some(outside.to_str().unwrap()));
+        assert_eq!(resolve(&own.join("leak")), None, "a repository outside the thread's own is never read");
+        repo_with_origin(&own.join("leak-rel"), Some("../../outside"));
+        assert_eq!(resolve(&own.join("leak-rel")), None);
+        // ...a link inside `own` to it...
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, own.join("link")).unwrap();
+            repo_with_origin(&own.join("leak-link"), Some(own.join("link").to_str().unwrap()));
+            assert_eq!(resolve(&own.join("leak-link")), None, "a link out is followed and refused");
+        }
+        // ...or a `.git` file inside `own` naming its Git folder.
+        std::fs::create_dir_all(own.join("evil")).unwrap();
+        std::fs::write(own.join("evil/.git"), format!("gitdir: {}\n", outside.join(".git").display())).unwrap();
+        assert_eq!(sh(&own.join("evil"), &["config", "--get", "remote.origin.url"]), secret, "git itself would read it");
+        assert_eq!(git.origin_url(&own.join("evil")), None);
+        repo_with_origin(&own.join("leak-gitfile"), Some(own.join("evil").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("leak-gitfile")), None, "a `.git` file leading out is never read through");
+        // ...nor an `[include]` in a config inside `own` naming one outside...
+        repo_with_origin(&own.join("inc"), None);
+        sh(&own.join("inc"), &["config", "--add", "include.path", outside.join(".git/config").to_str().unwrap()]);
+        assert_eq!(sh(&own.join("inc"), &["config", "--get", "remote.origin.url"]), secret, "git itself would read it");
+        assert_eq!(git.origin_url(&own.join("inc")), None);
+        repo_with_origin(&own.join("leak-include"), Some(own.join("inc").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("leak-include")), None, "an `[include]` leading out is never followed");
+        // ...nor a `commondir` file inside `own` naming a common Git folder
+        // outside it.
+        std::fs::create_dir_all(own.join("x/.git")).unwrap();
+        std::fs::write(own.join("x/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(own.join("x/.git/commondir"), format!("{}\n", outside.join(".git").display())).unwrap();
+        assert_eq!(sh(&own.join("x"), &["config", "--get", "remote.origin.url"]), secret, "git itself would read it");
+        assert_eq!(git.origin_url(&own.join("x")), None);
+        repo_with_origin(&own.join("leak-commondir"), Some(own.join("x").to_str().unwrap()));
+        assert_eq!(resolve(&own.join("leak-commondir")), None, "a `commondir` leading out is never read through");
+        // A folder in no repository of its own, inside one outside `own`.
+        let nested = root.join("outside-own");
+        repo_with_origin(&nested, Some(secret));
+        let own_in_outer = nested.join("own");
+        std::fs::create_dir_all(own_in_outer.join("plain")).unwrap();
+        repo_with_origin(&own_in_outer.join("wt"), Some(own_in_outer.join("plain").to_str().unwrap()));
+        let url = git.origin_url(&own_in_outer.join("wt")).unwrap();
+        assert_eq!(resolve_local_origin_within(&git, &own_in_outer, &own_in_outer.join("wt"), &url), None, "a plain folder's enclosing repository outside `own` is never read");
+        // A start outside `own` is never walked.
+        assert_eq!(resolve_local_origin_within(&git, &own.join("repo"), &own.join("wt1"), own.join("repo").to_str().unwrap()), None);
+
+        // Put in place, or kept.
+        let mut origin = git.origin_url(&own.join("wt2"));
+        resolve_origin(&git, &own, &own.join("wt2"), &mut origin);
+        assert_eq!(origin.as_deref(), Some(net));
+        let mut origin = git.origin_url(&own.join("leak"));
+        resolve_origin(&git, &own, &own.join("leak"), &mut origin);
+        assert_eq!(origin.as_deref(), outside.to_str(), "kept when it leads nowhere it may");
+        let mut origin = None;
+        resolve_origin(&git, &own, &own.join("wt2"), &mut origin);
+        assert_eq!(origin, None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_inline_handoff_lands_and_its_files_are_cleaned_up_even_when_refused() {
+        let root = tmp("apply");
+        let dir = root.join("staging");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        for repo in [&src, &dst] {
+            std::fs::create_dir_all(repo).unwrap();
+            sh(repo, &["init", "-q"]);
+            std::fs::write(repo.join("a"), "a\n").unwrap();
+            sh(repo, &["add", "a"]);
+            sh(repo, &["commit", "-q", "-m", "base", "--date=2000-01-01T00:00:00Z"]);
+        }
+        // Same base commit in both: same tree, author, dates.
+        let env_commit = |repo: &Path| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--amend", "-m", "base", "--date=2000-01-01T00:00:00Z"])
+                .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        env_commit(&src);
+        env_commit(&dst);
+        let b0 = sh(&src, &["rev-parse", "HEAD"]);
+        assert_eq!(b0, sh(&dst, &["rev-parse", "HEAD"]));
+        sh(&src, &["checkout", "-q", "-b", "feat/n"]);
+        std::fs::write(src.join("b"), "b\n").unwrap();
+        sh(&src, &["add", "b"]);
+        sh(&src, &["commit", "-q", "-m", "C1"]);
+        let c1 = sh(&src, &["rev-parse", "HEAD"]);
+        let out = root.join("n.bundle");
+        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let order = |sha: String| GitBundleApply {
+            id: "a".into(),
+            thread: thread(),
+            folder: None,
+            branch: "feat/n".into(),
+            bundle: GitPayload { base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)), token: None, sha256: sha },
+            bridge: None,
+            target_ref: format!("{GIT_HANDOFF_REF_PREFIX}feat/n"),
+            expected_commit: c1.clone(),
+            checkout: false,
+        };
+        let refused = apply_in(&dir, &dst, true, &order("0".repeat(64))).unwrap_err();
+        assert!(refused.contains("digest"), "{refused}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing kept after a refusal");
+        let applied = apply_in(&dir, &dst, true, &order(info.bundle_sha256.clone())).unwrap();
+        assert_eq!(applied.commit, c1);
+        assert_eq!(sh(&dst, &["rev-parse", "refs/pill/handoffs/feat/n"]), c1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing kept after it landed");
+        // A staged bridge pack named by a token that is gone is refused.
+        let mut with_bridge = order(info.bundle_sha256.clone());
+        with_bridge.bridge = Some(GitBridge { pack: GitPayload { base64: None, token: Some(unique_name("gh-")), sha256: "0".repeat(64) }, new_shallow_roots: vec![], drop_shallow_roots: vec![] });
+        assert!(apply_in(&dir, &dst, true, &with_bridge).unwrap_err().contains("gone"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `git_fetch`'s landing: origin's tracking ref, moved as origin
+    /// moves; a tag, never moved once held; never checked out for a reader;
+    /// never a ref outside those a fetch lands on.
+    #[test]
+    fn an_origin_fetch_lands_on_a_tracking_ref_or_a_tag_and_a_held_tag_never_moves() {
+        use sha2::Digest as _;
+        let root = tmp("origin-refs");
+        let dir = root.join("staging");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        sh(&src, &["init", "-q"]);
+        std::fs::write(src.join("a"), "a\n").unwrap();
+        sh(&src, &["add", "a"]);
+        sh(&src, &["commit", "-q", "-m", "base"]);
+        let b0 = sh(&src, &["rev-parse", "HEAD"]);
+        sh(&root, &["clone", "-q", src.to_str().unwrap(), dst.to_str().unwrap()]);
+        let bundle_of = |commit: &str, name: &str| -> Vec<u8> {
+            let out = root.join(unique_name("o-"));
+            sh(&src, &["update-ref", &format!("refs/heads/{name}"), commit]);
+            sh(&src, &["bundle", "create", "-q", out.to_str().unwrap(), &format!("refs/heads/{name}"), &format!("^{commit}^")]);
+            std::fs::read(&out).unwrap()
+        };
+        let order = |bytes: &[u8], branch: &str, commit: &str, target: &str, checkout: bool| {
+            let sha = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            GitBundleApply {
+                id: "o".into(),
+                thread: thread(),
+                folder: None,
+                branch: branch.into(),
+                bundle: GitPayload { base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)), token: None, sha256: sha },
+                bridge: None,
+                target_ref: target.into(),
+                expected_commit: commit.into(),
+                checkout,
+            }
+        };
+        std::fs::write(src.join("b"), "b\n").unwrap();
+        sh(&src, &["add", "b"]);
+        sh(&src, &["commit", "-q", "-m", "C1"]);
+        let c1 = sh(&src, &["rev-parse", "HEAD"]);
+        let one = bundle_of(&c1, "pill-fetch/one");
+        // A reader: fetched onto origin's tracking ref, never checked out.
+        assert!(apply_in(&dir, &dst, true, &order(&one, "pill-fetch/one", &c1, "refs/remotes/origin/feat/x", true)).unwrap_err().contains("only reads"));
+        let landed = apply_in(&dir, &dst, true, &order(&one, "pill-fetch/one", &c1, "refs/remotes/origin/feat/x", false)).unwrap();
+        assert!(!landed.checked_out);
+        assert_eq!(sh(&dst, &["rev-parse", "refs/remotes/origin/feat/x"]), c1);
+        assert_eq!(sh(&dst, &["rev-parse", "HEAD"]), b0);
+        // Origin rewrote it: the tracking ref follows, as `git fetch` moves one.
+        sh(&src, &["commit", "-q", "--amend", "-m", "C1 rewritten"]);
+        let c2 = sh(&src, &["rev-parse", "HEAD"]);
+        let two = bundle_of(&c2, "pill-fetch/two");
+        apply_in(&dir, &dst, true, &order(&two, "pill-fetch/two", &c2, "refs/remotes/origin/feat/x", false)).unwrap();
+        assert_eq!(sh(&dst, &["rev-parse", "refs/remotes/origin/feat/x"]), c2);
+        // A tag lands; held at another commit, it is never moved.
+        apply_in(&dir, &dst, true, &order(&one, "pill-fetch/one", &c1, "refs/tags/v1", false)).unwrap();
+        assert_eq!(sh(&dst, &["rev-parse", "refs/tags/v1"]), c1);
+        assert!(apply_in(&dir, &dst, true, &order(&two, "pill-fetch/two", &c2, "refs/tags/v1", false)).is_err());
+        assert_eq!(sh(&dst, &["rev-parse", "refs/tags/v1"]), c1);
+        // Never another remote's refs, nor notes or pull refs.
+        for target in ["refs/remotes/upstream/feat/x", "refs/notes/x", "refs/pull/1/head", "refs/tags/"] {
+            assert!(apply_in(&dir, &dst, false, &order(&one, "pill-fetch/one", &c1, target, false)).is_err(), "{target}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing kept");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_fetch_names_a_repository_an_empty_folder_or_a_new_one_inside_the_threads_own() {
+        let root = tmp("fetch-within");
+        let own = root.join("own");
+        std::fs::create_dir_all(own.join("repo/sub")).unwrap();
+        sh(&own.join("repo"), &["init", "-q"]);
+        std::fs::create_dir_all(own.join("empty")).unwrap();
+        std::fs::create_dir_all(own.join("stuff/one")).unwrap();
+        std::fs::write(own.join("file.txt"), "f").unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let new = |path: &str, first: &str| FetchTarget::NewDir { path: own.join(path), create_root: own.join(first) };
+        assert_eq!(within_for_fetch(&own, Some("repo")).unwrap(), FetchTarget::ExistingRepo(own.join("repo")));
+        assert_eq!(within_for_fetch(&own, Some("repo/sub")).unwrap(), FetchTarget::ExistingRepo(own.join("repo/sub")));
+        assert_eq!(within_for_fetch(&own, Some(own.join("repo").to_str().unwrap())).unwrap(), FetchTarget::ExistingRepo(own.join("repo")));
+        assert_eq!(within_for_fetch(&own, Some("empty")).unwrap(), FetchTarget::EmptyDir(own.join("empty")));
+        assert_eq!(within_for_fetch(&own, Some("pill-review")).unwrap(), new("pill-review", "pill-review"));
+        assert_eq!(within_for_fetch(&own, Some("a/b/c")).unwrap(), new("a/b/c", "a"));
+        assert_eq!(within_for_fetch(&own, Some("empty/x/y")).unwrap(), new("empty/x/y", "empty/x"));
+        assert_eq!(within_for_fetch(&own, Some("stuff/new")).unwrap(), new("stuff/new", "stuff/new"));
+        assert!(within_for_fetch(&own, Some("stuff")).unwrap_err().contains("no Git working tree"), "a folder of other things is never made a repository");
+        assert!(within_for_fetch(&own, None).unwrap_err().contains("no Git working tree"));
+        assert!(within_for_fetch(&own, Some("file.txt")).unwrap_err().contains("not a folder"));
+        assert!(within_for_fetch(&own, Some("file.txt/x")).is_err(), "nothing is made under a file");
+        for typo in ["repo/nonexistent", "repo/sub/a/b", "repo/.git/x"] {
+            assert!(within_for_fetch(&own, Some(typo)).unwrap_err().contains("inside a Git repository"), "{typo}");
+        }
+        assert!(within_for_fetch(&own, Some("repo/.git")).is_err(), "a repository's own Git folder is not fetched into");
+        for bad in ["..", "../other", "../escape", "../other/new", "new/../../other", "nope/../x", root.join("other/new").to_str().unwrap(), "/etc", "/nonexistent-pill/x", "new\u{1}x"] {
+            assert!(within_for_fetch(&own, Some(bad)).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("other"), own.join("escape")).unwrap();
+            std::os::unix::fs::symlink(root.join("nowhere"), own.join("broken")).unwrap();
+            for bad in ["escape", "escape/new", "broken", "broken/new"] {
+                assert!(within_for_fetch(&own, Some(bad)).is_err(), "{bad}");
+            }
+        }
+        // Hill-Climb 13A-2 residual: a folder outside is refused as `within`
+        // refuses it, naming the path asked, where it led, and the thread's
+        // own folder.
+        let other = root.join("other").canonicalize().unwrap();
+        let said = within_for_fetch(&own, Some("../other")).unwrap_err();
+        assert!(said.contains("`folder` ../other") && said.contains(&format!("(it is {})", other.display())), "{said}");
+        assert!(said.contains(&format!("outside this thread's folder {}", own.display())) && said.contains("leave `folder` out"), "{said}");
+        let said = within_for_fetch(&own, Some("../other/new")).unwrap_err();
+        assert!(said.contains("`folder` ../other/new") && said.contains(&format!("(it is {})", other.join("new").display())), "a folder not there yet says where it would be: {said}");
+        let said = within_for_fetch(&own, Some(other.to_str().unwrap())).unwrap_err();
+        assert!(!said.contains("(it is ") && said.contains(&format!("outside this thread's folder {}", own.display())), "an absolute path already real is said once: {said}");
+        #[cfg(unix)]
+        {
+            let said = within_for_fetch(&own, Some("escape/new")).unwrap_err();
+            assert!(said.contains("`folder` escape/new") && said.contains(&format!("(it is {})", other.join("new").display())), "a link out says where it led: {said}");
+        }
+        // `within` is as it was: a repository's folder, or nothing.
+        assert!(within(&own, Some("pill-review")).is_err());
+        assert!(!own.join("pill-review").exists() && !own.join("a").exists(), "naming made nothing");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_folder_with_no_repository_is_checked_as_holding_nothing_and_nothing_is_made() {
+        let root = tmp("fetch-check");
+        let own = root.join("own");
+        std::fs::create_dir_all(own.join("empty")).unwrap();
+        let base = "a".repeat(40);
+        let other = "b".repeat(40);
+        let prerequisites = vec![base.clone(), other.clone(), base.clone()];
+        for asked in ["empty", "new/deeper"] {
+            let target = within_for_fetch(&own, Some(asked)).unwrap();
+            let checked = check_target(&target, &base, &prerequisites).unwrap();
+            assert!(checked.is_shallow && !checked.has_base, "{checked:?}");
+            assert!(checked.head_commit.is_none() && checked.shallow_roots.is_empty() && checked.known_commits.is_empty() && checked.origin_url.is_none());
+            assert_eq!(checked.missing_prerequisites, vec![base.clone(), other.clone()]);
+            assert_eq!(checked.root_dir, target.path().to_string_lossy());
+            assert!(check_target(&target, "nope", &[]).is_err());
+            assert!(check_target(&target, &base, &["x".into()]).is_err());
+            let many: Vec<String> = (0..=GIT_HANDOFF_PREREQUISITES_MOST).map(|i| format!("{i:040x}")).collect();
+            assert!(check_target(&target, &base, &many).unwrap_err().contains("past"));
+        }
+        assert!(!own.join("empty/.git").exists() && std::fs::read_dir(own.join("empty")).unwrap().count() == 0);
+        assert!(!own.join("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_handoff_lands_in_an_empty_or_new_folder_and_a_refusal_leaves_nothing_behind() {
+        let root = tmp("fetch-apply");
+        let dir = root.join("staging");
+        let own = root.join("own");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(own.join("empty")).unwrap();
+        sh(&src, &["init", "-q"]);
+        std::fs::write(src.join("r"), "r\n").unwrap();
+        sh(&src, &["add", "r"]);
+        sh(&src, &["commit", "-q", "-m", "root"]);
+        std::fs::write(src.join("a"), "a\n").unwrap();
+        sh(&src, &["add", "a"]);
+        sh(&src, &["commit", "-q", "-m", "base"]);
+        let b0 = sh(&src, &["rev-parse", "HEAD"]);
+        sh(&src, &["checkout", "-q", "-b", "feat/n"]);
+        std::fs::write(src.join("b"), "b\n").unwrap();
+        sh(&src, &["add", "b"]);
+        sh(&src, &["commit", "-q", "-m", "C1"]);
+        let c1 = sh(&src, &["rev-parse", "HEAD"]);
+        let out = root.join("n.bundle");
+        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+        assert_eq!(info.base_commit, b0);
+        let bytes = std::fs::read(&out).unwrap();
+        // The bridge the hub builds for a folder with nothing: B0 whole.
+        let nothing = check_target(&FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
+        let pack = root.join("bridge.pack");
+        let plan = git().build_bridge_for(&src, std::slice::from_ref(&b0), Some(&b0), &nothing, 1000, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
+        assert_eq!(plan.new_shallow_roots, std::slice::from_ref(&b0));
+        let pack_bytes = std::fs::read(&pack).unwrap();
+        let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let order = |sha: &str, checkout: bool| GitBundleApply {
+            id: "a".into(),
+            thread: thread(),
+            folder: None,
+            branch: "feat/n".into(),
+            bundle: GitPayload { base64: Some(encode(&bytes)), token: None, sha256: sha.to_owned() },
+            bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&pack_bytes)), token: None, sha256: plan.sha256.clone() }, new_shallow_roots: plan.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
+            target_ref: format!("{GIT_HANDOFF_REF_PREFIX}feat/n"),
+            expected_commit: c1.clone(),
+            checkout,
+        };
+        let good = info.bundle_sha256.clone();
+        let bad = "0".repeat(64);
+        let left = |path: &Path| path.exists() && std::fs::read_dir(path).map(|d| d.count()).unwrap_or(0) > 0;
+
+        // Refused: a changed bundle, or a reader asking to check out. Nothing kept.
+        for (sha, checkout, reads_only) in [(&bad, false, true), (&good, true, true), (&bad, false, false)] {
+            let empty = within_for_fetch(&own, Some("empty")).unwrap();
+            assert!(apply_to(&dir, &own, &empty, reads_only, &order(sha, checkout)).is_err());
+            assert!(!left(&own.join("empty")), "the empty folder is empty again");
+            let fresh = within_for_fetch(&own, Some("pill-review/deep")).unwrap();
+            assert!(apply_to(&dir, &own, &fresh, reads_only, &order(sha, checkout)).is_err());
+            assert!(!own.join("pill-review").exists(), "no folder made is left");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing staged is kept");
+        }
+
+        // Landed: in the empty folder, and a new one, for a reader.
+        for asked in ["empty", "pill-review/deep"] {
+            let target = within_for_fetch(&own, Some(asked)).unwrap();
+            let applied = apply_to(&dir, &own, &target, true, &order(&good, false)).unwrap();
+            let repo = own.join(asked);
+            assert!(applied.bridged);
+            assert_eq!(applied.commit, c1);
+            assert_eq!(applied.root_dir, repo.to_string_lossy());
+            assert_eq!(sh(&repo, &["rev-parse", "refs/pill/handoffs/feat/n"]), c1);
+            assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{b0}..{c1}")]), "b");
+            assert_eq!(std::fs::read_to_string(repo.join(".git/shallow")).unwrap().trim(), b0);
+            assert_eq!(within_for_fetch(&own, Some(asked)).unwrap(), FetchTarget::ExistingRepo(repo.clone()), "a repository now");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        // Not empty any more between naming and landing: refused, left alone.
+        std::fs::create_dir_all(own.join("later")).unwrap();
+        let later = within_for_fetch(&own, Some("later")).unwrap();
+        std::fs::write(own.join("later/x"), "x").unwrap();
+        assert!(apply_to(&dir, &own, &later, true, &order(&good, false)).unwrap_err().contains("no longer empty"));
+        assert!(own.join("later/x").exists() && !own.join("later/.git").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A handoff (feat/n at C1 on B0) published from a repository of the
+    /// test's own, its bundle and the bridge the hub builds for a folder
+    /// with nothing; and the folders a thread fetches in.
+    struct Fixture {
+        root: PathBuf,
+        dir: PathBuf,
+        own: PathBuf,
+        b0: String,
+        c1: String,
+        bundle: Vec<u8>,
+        bundle_sha256: String,
+        pack: Vec<u8>,
+        pack_sha256: String,
+        new_shallow_roots: Vec<String>,
+    }
+
+    impl Fixture {
+        fn new(what: &str) -> Fixture {
+            let root = tmp(what);
+            let (dir, own, src) = (root.join("staging"), root.join("own"), root.join("src"));
+            std::fs::create_dir_all(own.join("empty")).unwrap();
+            std::fs::create_dir_all(&src).unwrap();
+            sh(&src, &["init", "-q"]);
+            std::fs::write(src.join("a"), "a\n").unwrap();
+            sh(&src, &["add", "a"]);
+            sh(&src, &["commit", "-q", "-m", "base"]);
+            let b0 = sh(&src, &["rev-parse", "HEAD"]);
+            sh(&src, &["checkout", "-q", "-b", "feat/n"]);
+            std::fs::write(src.join("b"), "b\n").unwrap();
+            sh(&src, &["add", "b"]);
+            sh(&src, &["commit", "-q", "-m", "C1"]);
+            let c1 = sh(&src, &["rev-parse", "HEAD"]);
+            let out = root.join("n.bundle");
+            let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+            let nothing = check_target(&FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
+            let pack = root.join("bridge.pack");
+            let plan = git().build_bridge_for(&src, std::slice::from_ref(&b0), Some(&b0), &nothing, 1000, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
+            Fixture { dir, own, b0, c1, bundle: std::fs::read(&out).unwrap(), bundle_sha256: info.bundle_sha256, pack: std::fs::read(&pack).unwrap(), pack_sha256: plan.sha256, new_shallow_roots: plan.new_shallow_roots, root }
+        }
+
+        fn order(&self, bundle_sha256: &str, checkout: bool, expected: &str, target_ref: &str) -> GitBundleApply {
+            let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+            GitBundleApply {
+                id: "a".into(),
+                thread: thread(),
+                folder: None,
+                branch: "feat/n".into(),
+                bundle: GitPayload { base64: Some(encode(&self.bundle)), token: None, sha256: bundle_sha256.to_owned() },
+                bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&self.pack)), token: None, sha256: self.pack_sha256.clone() }, new_shallow_roots: self.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
+                target_ref: target_ref.to_owned(),
+                expected_commit: expected.to_owned(),
+                checkout,
+            }
+        }
+
+        fn good(&self) -> GitBundleApply {
+            self.order(&self.bundle_sha256, false, &self.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// M2: a request sure to be refused (a changed bundle, a reader asking
+    /// to check out) is refused before any folder or repository is made:
+    /// the folders it would have made in are not even touched (their times
+    /// stay as they were).
+    #[test]
+    fn a_refusal_sure_to_come_makes_no_folder_or_repository() {
+        let f = Fixture::new("precheck");
+        let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for path in [&f.own, &f.own.join("empty")] {
+            crate::test_files::set_dir_modified(path, long_ago);
+        }
+        let bad = "0".repeat(64);
+        for (sha, checkout, reads_only, said) in [(bad.as_str(), false, true, "digest"), (f.bundle_sha256.as_str(), true, true, "only reads")] {
+            let order = f.order(sha, checkout, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            for asked in ["empty", "fresh/deep"] {
+                let target = within_for_fetch(&f.own, Some(asked)).unwrap();
+                let why = apply_to(&f.dir, &f.own, &target, reads_only, &order).unwrap_err();
+                assert!(why.contains(said), "{why}");
+            }
+        }
+        assert_eq!(modified(&f.own), long_ago, "nothing was made in the thread's folder, nor taken out");
+        assert_eq!(modified(&f.own.join("empty")), long_ago, "no `.git` was made in the empty folder, nor taken out");
+        assert!(!f.own.join("fresh").exists());
+        assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "nothing staged is kept");
+    }
+
+    /// M1: a fetch into a folder another fetch holds waits for it, then
+    /// takes the folder as it was left: a repository that other fetch made
+    /// is fetched into, and a failure then undoes nothing of it.
+    #[test]
+    fn a_fetch_waits_for_another_in_the_same_folder_and_takes_it_as_left() {
+        let f = Fixture::new("busy");
+        let empty = f.own.join("empty");
+        // Both named while the folder was empty.
+        let first = within_for_fetch(&f.own, Some("empty")).unwrap();
+        let later = first.clone();
+        let other = within_for_fetch(&f.own, Some("empty")).unwrap();
+        assert_eq!(first, FetchTarget::EmptyDir(empty.clone()));
+        let held = Busy::hold(empty.clone());
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| apply_to(&f.dir, &f.own, &first, true, &f.good()));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!waiting.is_finished(), "it waits while the folder is held");
+            assert!(!empty.join(".git").exists(), "and makes nothing meanwhile");
+            drop(held);
+            let applied = waiting.join().unwrap().unwrap();
+            assert_eq!(applied.commit, f.c1);
+        });
+        assert_eq!(sh(&empty, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1);
+        // Named as empty before the first landed: fetched into the
+        // repository it made, not refused as no longer empty.
+        let again = f.order(&f.bundle_sha256, false, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}again"));
+        assert_eq!(apply_to(&f.dir, &f.own, &later, true, &again).unwrap().root_dir, empty.to_string_lossy());
+        // And one that fails there undoes nothing of what landed.
+        let wrong = f.order(&f.bundle_sha256, false, &f.b0, &format!("{GIT_HANDOFF_REF_PREFIX}wrong"));
+        assert!(apply_to(&f.dir, &f.own, &other, true, &wrong).unwrap_err().contains("carries"));
+        assert_eq!(sh(&empty, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1, "the landed repository stays");
+        assert_eq!(sh(&empty, &["rev-parse", "refs/pill/handoffs/again"]), f.c1);
+    }
+
+    /// A held folder holds every fetch in it, above it or below it, and
+    /// no other; each waiting gets its hold once it is freed.
+    #[test]
+    fn a_held_folder_holds_those_above_and_below_it_alone() {
+        const LONG: Duration = Duration::from_secs(5);
+        let root = tmp("busy-paths");
+        let held = Busy::hold(root.join("a/b"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holders: Vec<_> = ["a", "a/b", "a/b/c", "a/bc", "x"]
+            .into_iter()
+            .map(|name| {
+                let (tx, path) = (tx.clone(), root.join(name));
+                std::thread::spawn(move || {
+                    let busy = Busy::hold(path);
+                    tx.send(name).unwrap();
+                    drop(busy);
+                })
+            })
+            .collect();
+        drop(tx);
+        // The two beside the held folder go on, however slow the machine.
+        let mut free: Vec<&str> = (0..2).map(|_| rx.recv_timeout(LONG).expect("a folder beside the held one goes on")).collect();
+        free.sort_unstable();
+        assert_eq!(free, ["a/bc", "x"], "only folders beside the one held go on");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "none above or below it goes on while it is held");
+        drop(held);
+        let mut waited: Vec<&str> = (0..3).map(|_| rx.recv_timeout(LONG).expect("each goes on once it is freed")).collect();
+        waited.sort_unstable();
+        assert_eq!(waited, ["a", "a/b", "a/b/c"], "each goes on once it is freed");
+        for holder in holders {
+            holder.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Fetches into two folders of one repository hold its top: they wait
+    /// for each other, as they share its `.git/shallow`.
+    #[test]
+    fn fetches_into_two_folders_of_one_repository_hold_its_top() {
+        let root = tmp("busy-repo");
+        std::fs::create_dir_all(root.join("repo/a")).unwrap();
+        std::fs::create_dir_all(root.join("repo/b")).unwrap();
+        sh(&root.join("repo"), &["init", "-q"]);
+        let (a, b) = (within_for_fetch(&root, Some("repo/a")).unwrap(), within_for_fetch(&root, Some("repo/b")).unwrap());
+        assert_eq!(a, FetchTarget::ExistingRepo(root.join("repo/a")));
+        assert_eq!(busy_path(&a), root.join("repo/.git"));
+        assert_eq!(busy_path(&b), root.join("repo/.git"));
+        assert_eq!(busy_path(&FetchTarget::EmptyDir(root.join("e"))), root.join("e"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #30190 R2: fetches into two linked worktrees of one repository (and
+    /// into the repository itself) hold the Git folder they share, as they
+    /// share its `shallow` and `shallow.lock`: they wait for each other.
+    #[test]
+    fn fetches_into_linked_worktrees_of_one_repository_hold_its_common_git_folder() {
+        let root = tmp("busy-worktrees");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        sh(&repo, &["worktree", "add", "-q", "-b", "one", root.join("wt-one").to_str().unwrap()]);
+        sh(&repo, &["worktree", "add", "-q", "-b", "two", root.join("wt-two").to_str().unwrap()]);
+        std::fs::create_dir_all(root.join("wt-two/sub")).unwrap();
+        let common = repo.join(".git");
+        for asked in ["repo", "wt-one", "wt-two", "wt-two/sub"] {
+            let target = within_for_fetch(&root, Some(asked)).unwrap();
+            assert_eq!(target, FetchTarget::ExistingRepo(root.join(asked)), "{asked}");
+            assert_eq!(busy_path(&target), common, "{asked}: held by the Git folder its worktrees share");
+        }
+        // Held so: one worktree's fetch waits while another's holds.
+        let held = Busy::hold(busy_path(&FetchTarget::ExistingRepo(root.join("wt-one"))));
+        let other = busy_path(&FetchTarget::ExistingRepo(root.join("wt-two")));
+        assert!(held.covers(&other), "the second worktree's fetch waits for the first");
+        drop(held);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// M7: a folder that was empty is emptied again on a failed fetch:
+    /// its `.git`, and whatever a checkout cut short left, never what a
+    /// link in it points to; the folder itself stays.
+    #[test]
+    fn an_emptied_folders_rollback_takes_out_what_a_checkout_left() {
+        let root = tmp("emptied");
+        let real = root.join("real");
+        let half_done = |real: &Path| {
+            std::fs::create_dir_all(real.join("src/deep")).unwrap();
+            sh(real, &["init", "-q"]);
+            std::fs::write(real.join("README.md"), "half\n").unwrap();
+            std::fs::write(real.join("src/deep/lib.rs"), "half\n").unwrap();
+        };
+        half_done(&real);
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "keep\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, real.join("link")).unwrap();
+        Undo::Emptied { dir: real.clone(), id: folder_id(&real), checkout: true }.run();
+        assert!(real.is_dir(), "the folder stays");
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "emptied");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n", "a link's target is never touched");
+
+        // No checkout asked: the `.git` alone goes; what else is there stays.
+        half_done(&real);
+        Undo::Emptied { dir: real.clone(), id: folder_id(&real), checkout: false }.run();
+        assert!(!real.join(".git").exists(), "the .git made is taken out");
+        assert!(real.join("README.md").is_file() && real.join("src/deep/lib.rs").is_file(), "nothing else is touched");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// P2-1: a folder swapped for a link (to a folder elsewhere) between
+    /// landing and undoing is never undone: whatever the link points to is
+    /// left whole, for an emptied folder and for folders made alike.
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_never_reaches_through_a_link_put_in_its_folders_place() {
+        let root = tmp("swapped");
+        let elsewhere = root.join("elsewhere");
+        let filled = |dir: &Path| {
+            std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "precious\n").unwrap();
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        };
+        filled(&elsewhere);
+        let count = |dir: &Path| walk(dir).len();
+        let before = count(&elsewhere);
+        for checkout in [true, false] {
+            let real = root.join(format!("real-{checkout}"));
+            std::fs::create_dir_all(&real).unwrap();
+            let id = folder_id(&real);
+            // Moved aside, never removed: its inode is never handed to
+            // what takes its place.
+            std::fs::rename(&real, root.join(format!("moved-{checkout}"))).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &real).unwrap();
+            Undo::Emptied { dir: real.clone(), id, checkout }.run();
+            assert_eq!(count(&elsewhere), before, "checkout {checkout}: nothing elsewhere was touched");
+            // A folder in its place, but another one: left alone too.
+            std::fs::remove_file(&real).unwrap();
+            filled(&real);
+            Undo::Emptied { dir: real.clone(), id, checkout }.run();
+            assert!(real.join(".git/HEAD").is_file() && real.join("src/lib.rs").is_file(), "checkout {checkout}: another folder is not undone");
+        }
+        let made = root.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        let id = folder_id(&made);
+        std::fs::rename(&made, root.join("made-aside")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &made).unwrap();
+        Undo::Folders { root: made.clone(), id }.run();
+        assert_eq!(count(&elsewhere), before, "folders made: nothing elsewhere was touched");
+        assert!(made.symlink_metadata().is_ok(), "and the link is left as found");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #30190 R2: an undo works by the folder's own handle once it has
+    /// it: the folder (or one above it) swapped for a link mid-undo never
+    /// turns a removal elsewhere; what it empties is the folder it opened,
+    /// wherever that is moved to.
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_by_handle_empties_the_folder_it_opened_never_a_link_put_in_its_place() {
+        let root = tmp("by-handle");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("src")).unwrap();
+        std::fs::write(elsewhere.join("src/lib.rs"), "precious\n").unwrap();
+        let before = walk(&elsewhere).len();
+        let real = root.join("real");
+        std::fs::create_dir_all(real.join(".git/objects/ab")).unwrap();
+        std::fs::create_dir_all(real.join("src/deep/deeper")).unwrap();
+        std::fs::write(real.join("src/deep/deeper/lib.rs"), "half\n").unwrap();
+        std::fs::write(real.join("README.md"), "half\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, real.join("link-to-folder")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("src/lib.rs"), real.join("src/link-to-file")).unwrap();
+        // A FIFO a checkout left: removed, never opened (or waited on).
+        let fifo = std::ffi::CString::new(real.join("src/pipe").as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-ended path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let id = folder_id(&real).unwrap();
+
+        // Never opened through a link, nor as another folder.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(at::open_folder(&link, id).is_none(), "a link is never opened");
+        assert!(at::open_folder(&elsewhere, id).is_none(), "another folder is never taken for it");
+        assert!(at::open_folder(&real.join("README.md"), id).is_none(), "nor a file");
+
+        let held = at::open_folder(&real, id).expect("the folder itself");
+        // Swapped once held: moved aside, a link to elsewhere in its place.
+        let aside = root.join("aside");
+        std::fs::rename(&real, &aside).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &real).unwrap();
+        at::empty(&held, 0);
+        drop(held);
+        assert_eq!(walk(&elsewhere).len(), before, "nothing elsewhere was touched");
+        assert_eq!(std::fs::read_to_string(elsewhere.join("src/lib.rs")).unwrap(), "precious\n");
+        assert!(aside.is_dir(), "the folder itself stays");
+        assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0, "the folder opened is the one emptied");
+
+        // `.git` alone: a real folder, never a link or a file by that name.
+        std::fs::create_dir_all(aside.join(".git/refs")).unwrap();
+        std::fs::write(aside.join("kept.txt"), "kept\n").unwrap();
+        let held = at::open_folder(&aside, folder_id(&aside).unwrap()).unwrap();
+        assert!(at::remove_folder(&held, c".git", 0), "its .git goes");
+        assert!(!aside.join(".git").exists() && aside.join("kept.txt").is_file(), "nothing else is touched");
+        std::os::unix::fs::symlink(&elsewhere, aside.join(".git")).unwrap();
+        assert!(!at::remove_folder(&held, c".git", 0), "a link named .git is no folder of it");
+        assert_eq!(walk(&elsewhere).len(), before, "nor followed");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Folders made are taken out whole on a failed fetch: emptied by their
+    /// handle, then the first of them removed.
+    #[test]
+    fn folders_made_are_taken_out_whole() {
+        let root = tmp("folders-made");
+        let made = root.join("made");
+        std::fs::create_dir_all(made.join("a/b/.git/objects")).unwrap();
+        std::fs::write(made.join("a/b/file"), "x\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("gone"), made.join("a/dangling")).unwrap();
+        Undo::Folders { root: made.clone(), id: folder_id(&made) }.run();
+        assert!(made.symlink_metadata().is_err(), "the folders made are gone");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "and nothing beside them");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Every path under `dir`.
+    #[cfg(unix)]
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(walk(&path));
+            }
+            found.push(path);
+        }
+        found
+    }
+}

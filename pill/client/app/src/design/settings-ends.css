@@ -1,0 +1,43 @@
+/* Settings, one way for a row to end. General, Places, Memory and Updates draw a row's chevron 14px in the second colour
+   on the column a choice's pill keeps its own (settings2.css); Models, Voice and Devices drew it 16 and 11px further out,
+   a project's page 18 and in the text's own colour. All of them are the first kind now. A long choice (Time zone, Days
+   begin in) is the pill every other choice is, and the first section starts at one height on every page.
+   Loaded after every other Settings sheet but settings-surfaces.css, by Settings.tsx and ProjectParts.tsx. */
+html:not([data-u-at="phone"]) :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline: -1px 11px;
+  color: var(--u-text-2);
+}
+html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
+  box-sizing: border-box;
+  height: var(--u-tap);
+  gap: 5px;
+  padding-inline-start: 12px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-control-g);
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  html:not([data-u-at="phone"]) .us-row.us-long:not(:disabled, [aria-disabled="true"]):hover > .us-row-e {
+    background: var(--u-control);
+  }
+}
+/* A page's first section head has no action's height over it: its name starts where every page's does. */
+html[data-u-at="desk"] .us-page .u-set-col {
+  padding-top: 0;
+}
+html[data-u-at="desk"] .us-page .us-col > .us-sec:first-child > .us-sec-h:has(> .us-sec-a) {
+  margin-top: calc((16px - var(--u-tap)) / 2);
+}
+html[data-u-at="desk"] .us-page .u-set-col > .u-set-sec:first-child > h2 {
+  margin-top: calc((8px - var(--u-tap)) / 2);
+}
+/* The action or the note at that head's end goes up with its name, or it would stand over the first row. */
+html[data-u-at="desk"] .us-page .u-set-col > .u-set-sec:first-child > .u-set-head-act {
+  top: calc(8px - var(--u-tap) / 2);
+}
+html[data-u-at="desk"] .us-page .u-set-col > .u-set-sec:first-child > .u-set-note {
+  top: 0;
+}

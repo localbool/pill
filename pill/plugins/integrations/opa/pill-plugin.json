@@ -1,0 +1,105 @@
+{
+  "spec": 1,
+  "id": "dev.pill.opa",
+  "name": "Open Policy Agent",
+  "aliases": [
+    "Rego"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks settings and requests against your rules",
+  "about": "Checks Kubernetes manifests, infrastructure plans or API calls against policy rules you write, with tests for the rules.",
+  "tags": [
+    "policy",
+    "rego",
+    "compliance",
+    "authorization",
+    "policy-checker",
+    "rules",
+    "policy-as-code",
+    "kubernetes",
+    "guardrails"
+  ],
+  "setup_url": "https://www.openpolicyagent.org/docs/latest/",
+  "setup_note": "No account needed: policies and data are files on the node.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/open-policy-agent/opa",
+  "binary_name": "opa",
+  "install": {
+    "strategy": "github_release",
+    "version": "v1.23.2",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_darwin_arm64",
+      "darwin_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_darwin_amd64",
+      "linux_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static",
+      "linux_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_arm64_static"
+    },
+    "sha256": {
+      "darwin_arm64": "be2c309fcc165ff6a8b265ff04b5e96be8b7898c9e3f655542d3a40999479088",
+      "darwin_x86_64": "69ba51f90105339b3803f57a855d01f8db1480616cd2a35d5630c3063aac1358",
+      "linux_x86_64": "287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b",
+      "linux_arm64": "180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "opa",
+    "blocked_subcommands": [
+      [
+        "run"
+      ]
+    ],
+    "blocked_flags": [
+      { "subcommand": ["version"], "flag": "--check" },
+      { "subcommand": ["version"], "flag": "-c" },
+      { "subcommand": ["bench"], "flag": "--e2e" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Open Policy Agent: evaluate Rego policies over JSON, run policy tests, format, lint-check and build bundles.",
+    "recommend_when": "Use to check configs or requests against written policy rules: evaluate Rego over JSON (Kubernetes manifests, Terraform plans, API calls), run policy tests, format and build bundles. Not for vulnerability scanning (Trivy).",
+    "capability_tags": [
+      "policy",
+      "rego",
+      "compliance",
+      "testing",
+      "authorization"
+    ],
+    "quick_examples": [
+      "opa eval -d policy.rego -i input.json 'data.authz.allow' --format json",
+      "opa test ./policies -v",
+      "opa check ./policies",
+      "opa fmt -d ./policies"
+    ],
+    "safety_notes": [
+      "`opa run` starts a server or REPL and is blocked; use `opa eval`.",
+      "`opa fmt -w` rewrites policy files: show the diff first.",
+      "Never pass `opa version --check`: it calls OPA's version service.",
+      "Never pass `opa bench --e2e`: it starts a local OPA server."
+    ]
+  }
+}

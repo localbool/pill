@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.comps",
+  "template_version": "1.0.0",
+  "niche": "real_estate",
+  "title": "Comps",
+  "icon": "bar-chart",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "comps",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "real_estate.source_and_compare",
+  "summary": "Comparable sales and rents for a subject with inclusions, adjustments and the resulting range against saved scenarios."
+}

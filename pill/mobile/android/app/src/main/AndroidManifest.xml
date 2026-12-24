@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        tools:targetApi="31">
+
+        <!-- The keyboard over the WebView, never resizing it (Android 11+; MainActivity keeps adjustResize before): the
+             page is told the keys' height and animation length (PillNativePlugin keyboardInset) and slides with them,
+             and Capacitor's SystemBars neither pads the window's foot for the keys nor hands the WebView their insets. -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:name=".MainActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustNothing"
+            android:exported="true">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- pill:// links (asks, threads, tasks, pairing); the web client reads each one strictly. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pill" />
+            </intent-filter>
+
+            <!-- pill.link pairing links open the app directly (needs pill.link/.well-known/assetlinks.json). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="pill.link" />
+                <data android:pathPrefix="/pair" />
+            </intent-filter>
+        </activity>
+
+        <!-- "Share to Pill" from other apps (Wave N6): a bottom sheet over the app shared from, never Pill's own task
+             (no affinity, out of Recents). Text, pictures, PDFs and audio, one or several; it stages them and opens
+             Pill on pill://share. Turning or folding keeps the sheet (and what was typed) in place. -->
+        <activity
+            android:name=".share.ShareTargetActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:taskAffinity=""
+            android:theme="@style/PillShareSheet"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Turning or folding resizes the camera view in place instead of restarting the scanner. -->
+        <activity
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.QrScan" />
+
+        <!-- Before Android 12 only: unlocks the device before a lock-screen answer is sent. -->
+        <activity
+            android:name=".QuickApproveUnlockActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name=".QuickApproveReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".QuickReplyReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".ShareChosenReceiver"
+            android:exported="false" />
+
+        <!-- Home screen widgets (Wave N7b): Inbox, Running threads and Quick capture, drawn by Glance; their settings
+             screen; the minute tick that redraws Running threads while one runs (an inexact alarm, no permission); and
+             the DEBUG-only gallery (finishes at once in a release build). -->
+        <receiver
+            android:name=".widgets.InboxWidgetReceiver"
+            android:label="@string/widget_inbox_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_inbox_info" />
+        </receiver>
+        <receiver
+            android:name=".widgets.RunningThreadsWidgetReceiver"
+            android:label="@string/widget_running_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_running_info" />
+        </receiver>
+        <receiver
+            android:name=".widgets.QuickCaptureWidgetReceiver"
+            android:label="@string/widget_capture_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_capture_info" />
+        </receiver>
+        <receiver
+            android:name=".widgets.WidgetRefreshReceiver"
+            android:exported="false" />
+        <activity
+            android:name=".widgets.WidgetConfigActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@style/AppTheme.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".widgets.WidgetDebugPreviewActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar" />
+        <!-- Quick capture's Dictate: keeps a trusted native handoff (share.intent) and opens the app; never exported. -->
+        <activity
+            android:name=".widgets.WidgetDictateActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".PillFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Zero telemetry: FCM does nothing until the user registers for push (pushRegister turns it on), and
+             Analytics and delivery-metrics export stay off even if a dependency brings them in. -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_analytics_collection_deactivated"
+            android:value="true" />
+        <meta-data
+            android:name="delivery_metrics_exported_to_big_query_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="notices" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_pill" />
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            tools:node="remove" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"></meta-data>
+        </provider>
+    </application>
+
+    <!-- Permissions -->
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Zero advertising: Pill never reads the advertising id, so the AD_ID permission a Play services dependency
+         (firebase-messaging) merges in is stripped, and the Play Console's advertising-id declaration stays "no". -->
+    <uses-permission
+        android:name="com.google.android.gms.permission.AD_ID"
+        tools:node="remove" />
+    <!-- WorkManager's own foreground service and its permission: SyncWorker never runs in the foreground, so neither
+         is merged in. -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE"
+        tools:node="remove" />
+
+    <!-- CAMERA and RECORD_AUDIO would otherwise imply these as required, hiding Pill on Play from devices without
+         them (Chromebooks, some tablets). The camera only scans pairing codes and the microphone only dictates, so
+         devices without either can still install Pill. -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+</manifest>

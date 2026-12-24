@@ -1,0 +1,828 @@
+{
+ "entity": "Halden & Rowe Inc",
+ "period": {
+  "label": "Nov 2026",
+  "from": "2026-11-01",
+  "to": "2026-11-30"
+ },
+ "basis": "Accrual",
+ "functional_currency": "USD",
+ "as_of": "2026-11-30",
+ "links": {
+  "discussion": "November close",
+  "outcome": "Close November books"
+ },
+ "accounts": [
+  {
+   "code": "1000",
+   "name": "Operating account",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1010",
+   "name": "Stripe clearing",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1100",
+   "name": "Accounts receivable",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1200",
+   "name": "Prepaid software",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1500",
+   "name": "Equipment",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1510",
+   "name": "Accumulated depreciation",
+   "type": "asset",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "2000",
+   "name": "Accounts payable",
+   "type": "liability",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "2100",
+   "name": "Card payable",
+   "type": "liability",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "2200",
+   "name": "Accrued payroll",
+   "type": "liability",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "2300",
+   "name": "Sales tax payable",
+   "type": "liability",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "3000",
+   "name": "Owner capital",
+   "type": "equity",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "3100",
+   "name": "Retained earnings",
+   "type": "equity",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "4000",
+   "name": "Design services",
+   "type": "income",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "4100",
+   "name": "Licensing",
+   "type": "income",
+   "currency": "USD",
+   "normal": "credit"
+  },
+  {
+   "code": "5000",
+   "name": "Contractors",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "5100",
+   "name": "Software",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "5200",
+   "name": "Rent",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "5300",
+   "name": "Payroll",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "5400",
+   "name": "Bank and processor fees",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "5500",
+   "name": "Depreciation",
+   "type": "expense",
+   "currency": "USD",
+   "normal": "debit"
+  },
+  {
+   "code": "1020",
+   "name": "EUR account",
+   "type": "asset",
+   "currency": "EUR",
+   "normal": "debit"
+  },
+  {
+   "code": "1110",
+   "name": "Receivables EUR",
+   "type": "asset",
+   "currency": "EUR",
+   "normal": "debit"
+  },
+  {
+   "code": "2010",
+   "name": "Payables EUR",
+   "type": "liability",
+   "currency": "EUR",
+   "normal": "credit"
+  },
+  {
+   "code": "3010",
+   "name": "Opening equity EUR",
+   "type": "equity",
+   "currency": "EUR",
+   "normal": "credit"
+  },
+  {
+   "code": "4010",
+   "name": "Design services EUR",
+   "type": "income",
+   "currency": "EUR",
+   "normal": "credit"
+  },
+  {
+   "code": "5010",
+   "name": "Contractors EUR",
+   "type": "expense",
+   "currency": "EUR",
+   "normal": "debit"
+  },
+  {
+   "code": "5410",
+   "name": "Bank fees EUR",
+   "type": "expense",
+   "currency": "EUR",
+   "normal": "debit"
+  }
+ ],
+ "journal": [
+  {
+   "id": "JE-1101",
+   "date": "2026-11-01",
+   "memo": "Opening balances",
+   "source": "Oct close packet r4",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1000",
+     "debit": "48210.55",
+     "credit": "0.00"
+    },
+    {
+     "account": "1100",
+     "debit": "18400.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1200",
+     "debit": "2400.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1500",
+     "debit": "14800.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1510",
+     "debit": "0.00",
+     "credit": "3700.00"
+    },
+    {
+     "account": "2000",
+     "debit": "0.00",
+     "credit": "6120.40"
+    },
+    {
+     "account": "2100",
+     "debit": "0.00",
+     "credit": "2318.75"
+    },
+    {
+     "account": "3000",
+     "debit": "0.00",
+     "credit": "40000.00"
+    },
+    {
+     "account": "3100",
+     "debit": "0.00",
+     "credit": "31671.40"
+    }
+   ]
+  },
+  {
+   "id": "JE-1102",
+   "date": "2026-11-03",
+   "memo": "Invoice INV-2041 · Larkspur Health design sprint",
+   "source": "INV-2041",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1100",
+     "debit": "12500.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "4000",
+     "debit": "0.00",
+     "credit": "12500.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1103",
+   "date": "2026-11-04",
+   "memo": "November rent · Calder Works",
+   "source": "Bill B-3310",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5200",
+     "debit": "4200.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1000",
+     "debit": "0.00",
+     "credit": "4200.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1104",
+   "date": "2026-11-05",
+   "memo": "Card payments INV-2038 and INV-2039",
+   "source": "Stripe charges batch",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1010",
+     "debit": "1000.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1100",
+     "debit": "0.00",
+     "credit": "1000.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1105",
+   "date": "2026-11-06",
+   "memo": "Refund · INV-2039 partial",
+   "source": "Stripe refund",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "4000",
+     "debit": "40.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1010",
+     "debit": "0.00",
+     "credit": "40.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1106",
+   "date": "2026-11-07",
+   "memo": "Stripe payout to Operating",
+   "source": "Payout PO-7731",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1000",
+     "debit": "930.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1010",
+     "debit": "0.00",
+     "credit": "930.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1107",
+   "date": "2026-11-10",
+   "memo": "Moreno & Ash pays INV-2036",
+   "source": "Remittance MA-5521",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1000",
+     "debit": "6000.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1100",
+     "debit": "0.00",
+     "credit": "6000.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1118",
+   "date": "2026-11-10",
+   "memo": "Moreno & Ash pays INV-2037",
+   "source": "Remittance MA-5521",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1000",
+     "debit": "2400.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1100",
+     "debit": "0.00",
+     "credit": "2400.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1108",
+   "date": "2026-11-12",
+   "memo": "Illustration · Ines Varga",
+   "source": "Bill B-3318",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5000",
+     "debit": "3150.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "2000",
+     "debit": "0.00",
+     "credit": "3150.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1109",
+   "date": "2026-11-14",
+   "memo": "Design tools annual",
+   "source": "Card statement Nov",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5100",
+     "debit": "1284.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "2100",
+     "debit": "0.00",
+     "credit": "1284.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1110",
+   "date": "2026-11-15",
+   "memo": "Payroll Nov 1–15",
+   "source": "Payroll register P-22",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5300",
+     "debit": "9600.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1000",
+     "debit": "0.00",
+     "credit": "9600.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1111",
+   "date": "2026-11-18",
+   "memo": "Pay Studio Supply Co",
+   "source": "Bill B-3297",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "2000",
+     "debit": "2870.40",
+     "credit": "0.00"
+    },
+    {
+     "account": "1000",
+     "debit": "0.00",
+     "credit": "2870.40"
+    }
+   ]
+  },
+  {
+   "id": "JE-1112",
+   "date": "2026-11-20",
+   "memo": "Invoice INV-2042 · Pellam Books licence",
+   "source": "INV-2042",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "1100",
+     "debit": "4800.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "4100",
+     "debit": "0.00",
+     "credit": "4500.00"
+    },
+    {
+     "account": "2300",
+     "debit": "0.00",
+     "credit": "300.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1113",
+   "date": "2026-11-24",
+   "memo": "Card statement payment",
+   "source": "Bank line 1124",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "2100",
+     "debit": "2318.75",
+     "credit": "0.00"
+    },
+    {
+     "account": "1000",
+     "debit": "0.00",
+     "credit": "2318.75"
+    }
+   ]
+  },
+  {
+   "id": "JE-1114",
+   "date": "2026-11-28",
+   "memo": "Prepaid software · November share",
+   "source": "Schedule PS-1",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5100",
+     "debit": "200.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1200",
+     "debit": "0.00",
+     "credit": "200.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1115",
+   "date": "2026-11-30",
+   "memo": "Depreciation · November",
+   "source": "Asset schedule FA-3",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5500",
+     "debit": "411.11",
+     "credit": "0.00"
+    },
+    {
+     "account": "1510",
+     "debit": "0.00",
+     "credit": "411.11"
+    }
+   ]
+  },
+  {
+   "id": "JE-1116",
+   "date": "2026-11-30",
+   "memo": "Accrued payroll Nov 16–30",
+   "source": "Payroll register P-23",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5300",
+     "debit": "9600.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "2200",
+     "debit": "0.00",
+     "credit": "9600.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1117",
+   "date": "2026-11-30",
+   "memo": "Outgoing wire fee",
+   "source": "Bank line 1130",
+   "currency": "USD",
+   "lines": [
+    {
+     "account": "5400",
+     "debit": "25.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1000",
+     "debit": "0.00",
+     "credit": "25.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1151",
+   "date": "2026-11-01",
+   "memo": "Opening balances EUR",
+   "source": "Oct close packet r4",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "1020",
+     "debit": "6200.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1110",
+     "debit": "3600.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "2010",
+     "debit": "0.00",
+     "credit": "940.00"
+    },
+    {
+     "account": "3010",
+     "debit": "0.00",
+     "credit": "8860.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1152",
+   "date": "2026-11-09",
+   "memo": "Invoice INV-E-117 · Vossberg Verlag",
+   "source": "INV-E-117",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "1110",
+     "debit": "5250.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "4010",
+     "debit": "0.00",
+     "credit": "5250.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1153",
+   "date": "2026-11-16",
+   "memo": "Vossberg Verlag pays INV-E-112",
+   "source": "Bank line E-1116",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "1020",
+     "debit": "3600.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1110",
+     "debit": "0.00",
+     "credit": "3600.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1154",
+   "date": "2026-11-21",
+   "memo": "Type design · Jonas Ebert",
+   "source": "Bill B-E-204",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "5010",
+     "debit": "1780.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "2010",
+     "debit": "0.00",
+     "credit": "1780.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1155",
+   "date": "2026-11-27",
+   "memo": "Pay Jonas Ebert",
+   "source": "Bank line E-1127",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "2010",
+     "debit": "1780.00",
+     "credit": "0.00"
+    },
+    {
+     "account": "1020",
+     "debit": "0.00",
+     "credit": "1780.00"
+    }
+   ]
+  },
+  {
+   "id": "JE-1156",
+   "date": "2026-11-30",
+   "memo": "Transfer fee",
+   "source": "Bank line E-1130",
+   "currency": "EUR",
+   "lines": [
+    {
+     "account": "5410",
+     "debit": "4.10",
+     "credit": "0.00"
+    },
+    {
+     "account": "1020",
+     "debit": "0.00",
+     "credit": "4.10"
+    }
+   ]
+  }
+ ],
+ "parity": {
+  "source": "hledger 1.40 export",
+  "as_of": "2026-11-30",
+  "balances": [
+   {
+    "account": "1000",
+    "balance": "38526.40"
+   },
+   {
+    "account": "1010",
+    "balance": "0.00"
+   },
+   {
+    "account": "1100",
+    "balance": "26300.00"
+   },
+   {
+    "account": "1200",
+    "balance": "2200.00"
+   },
+   {
+    "account": "1500",
+    "balance": "14800.00"
+   },
+   {
+    "account": "1510",
+    "balance": "-4111.11"
+   },
+   {
+    "account": "2000",
+    "balance": "-6400.00"
+   },
+   {
+    "account": "2100",
+    "balance": "-1284.00"
+   },
+   {
+    "account": "2200",
+    "balance": "-9600.00"
+   },
+   {
+    "account": "2300",
+    "balance": "-300.00"
+   },
+   {
+    "account": "3000",
+    "balance": "-40000.00"
+   },
+   {
+    "account": "3100",
+    "balance": "-31671.40"
+   },
+   {
+    "account": "4000",
+    "balance": "-12460.00"
+   },
+   {
+    "account": "4100",
+    "balance": "-4500.00"
+   },
+   {
+    "account": "5000",
+    "balance": "3150.00"
+   },
+   {
+    "account": "5100",
+    "balance": "1484.00"
+   },
+   {
+    "account": "5200",
+    "balance": "4200.00"
+   },
+   {
+    "account": "5300",
+    "balance": "19200.00"
+   },
+   {
+    "account": "5400",
+    "balance": "55.00"
+   },
+   {
+    "account": "5500",
+    "balance": "411.11"
+   },
+   {
+    "account": "1020",
+    "balance": "8015.90"
+   },
+   {
+    "account": "1110",
+    "balance": "5250.00"
+   },
+   {
+    "account": "2010",
+    "balance": "-940.00"
+   },
+   {
+    "account": "3010",
+    "balance": "-8860.00"
+   },
+   {
+    "account": "4010",
+    "balance": "-5250.00"
+   },
+   {
+    "account": "5010",
+    "balance": "1780.00"
+   },
+   {
+    "account": "5410",
+    "balance": "4.10"
+   }
+  ]
+ }
+}

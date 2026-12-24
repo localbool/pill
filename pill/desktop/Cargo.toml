@@ -1,0 +1,85 @@
+# The desktop app: a Tauri v2 shell around the hub on this machine. Its own
+# workspace (like crates/node), not a member of pill/Cargo.toml: a CLI build
+# never pulls in a WebView.
+[workspace]
+
+[package]
+name = "pill-desktop"
+description = "Pill for the desktop: starts the hub and its node on loopback and shows the app the hub serves."
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "pill-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# `tray-icon`: the Menu Bar companion (`tray`), off until turned on; its
+# crate is already in Cargo.lock as tauri's.
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Shell updates are checked as every install is: signature, channel, expiry,
+# sequence, no downgrade, SHA-256.
+pill-release = { path = "../crates/release" }
+# Plain blocking HTTP: /healthz on loopback, and the release mirror over TLS.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# Waits on the OS's answers (a permission, a notification shown, a D-Bus
+# reply) with a time limit, and serves the loopback media proxy
+# (`media_proxy`) and the sign-in catcher (`oauth_capture`): TCP on loopback
+# alone.
+tokio = { version = "1", features = ["sync", "time", "net", "io-util", "rt"] }
+# The media proxy's per-launch token and the sign-in captures' ids, from the OS.
+getrandom = "0.3"
+# A sign-in's `state` compared in constant time (`oauth_capture`); already in
+# Cargo.lock through pill-release.
+subtle = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows: owner-only files and folders, atomic replace and link refusal
+# (pill-platform's storage seam, no ACL code of our own), and the console
+# and process calls the hub's lifecycle needs (hub.rs). windows-sys 0.61 is
+# already in Cargo.lock through tauri.
+[target.'cfg(windows)'.dependencies]
+pill-platform = { path = "../crates/platform", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
+# The Windows tests' job objects: what a test's child started ends with it.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects"] }
+
+# Native notifications, used directly rather than through
+# tauri-plugin-notification, which cannot tell the app a notification was
+# clicked on the desktop. macOS: UNUserNotificationCenter with a delegate of
+# the app's own, and the screen's lock and sleep from NSWorkspace and the
+# distributed notification center.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSSet", "NSString", "NSURL"] }
+# NSWorkspace, and (Finder interop, `files_native`) a file dragged out of the
+# web view: the drag session, its items and their icons, the current event.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+
+# Linux: the freedesktop notification service over one session-bus
+# connection, and logind and the screensaver for the screen's lock and sleep
+# (zbus, pure Rust, with its own runtime).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6.6", default-features = false, features = ["default-rt"] }
+futures-util = { version = "0.3", default-features = false }
+# A file dragged out of the web view (`files_native`): the same GTK the web view
+# is (already in Cargo.lock); `gdk` and `glib` come through it.
+gtk = "0.19"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

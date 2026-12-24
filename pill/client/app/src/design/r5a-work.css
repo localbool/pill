@@ -1,0 +1,323 @@
+/* Slice R5A (owner preview feedback): work. */
+
+/* How priority works: each sample outcome says what it has working and waiting, and how many of the freed agents
+   it takes. Two lines a row; the count of what it takes sits on the right. */
+.pri-demo{--rh:60px}
+.pri-st>li[data-id]{grid-template-columns:28px minmax(0,1fr) auto auto;grid-template-areas:"n t s mv" "n c s mv";align-content:center;row-gap:2px}
+.pri-n{grid-area:n}
+.pri-t{grid-area:t}
+.pri-c{grid-area:c;min-width:0;overflow:hidden;font:500 12px/16px var(--pd-sans);font-variant-numeric:tabular-nums;color:var(--text-2);text-overflow:ellipsis;white-space:nowrap}
+.pri-s{grid-area:s;font-variant-numeric:tabular-nums}
+.pri-mv{grid-area:mv}
+.pri-said{min-height:40px;margin:12px 4px 0;font:var(--t-ui);color:var(--text);text-wrap:pretty}
+@container (max-width:400px){
+  .pri-demo{--rh:72px}
+  .pri-st>li[data-id]{grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"n t mv" "n c mv" "n s mv"}
+  .pri-t{white-space:normal;text-wrap:balance}
+}
+
+/* An outcome's tasks, its parts' too, in one list: a task in a part carries the part's name as a quiet tag under
+   its title, and a filter above the list narrows it to one part. */
+.s10e .ar .ptg{grid-column:1;justify-self:start;max-width:100%;margin-top:4px;padding:0 8px;overflow:hidden;border-radius:999px;background:var(--control);font:500 12px/20px var(--pd-sans);color:var(--text-2);text-overflow:ellipsis;white-space:nowrap}
+.s10e .pfl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 8px}
+.s10e .pfl .pfb{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,360px);padding-inline:12px 10px}
+.s10e .pfl .pfb .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s10e .pfl .pfb .ic{flex:none;color:var(--text-2)}
+.s10e .pfl .pfo{font:var(--t-ui)}
+.pfm{max-width:min(360px,calc(100vw - 32px))}
+.pfm .pfi{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:8px;padding-inline:10px 12px}
+.pfm .pfi .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pfm .pfi .q{color:var(--text-2);font-variant-numeric:tabular-nums}
+.pfm .pfi[data-checked]{font:var(--t-name)}
+.pfm .pfx{display:inline-grid;place-items:center;width:16px;height:16px}
+.pfm .pfx:not([data-checked]) .ic{visibility:hidden}
+.pfm .sep{height:1px;margin:4px 8px;background:var(--line)} /* taste-skill-ignore: a menu's own separator between its groups */
+.phn .pfl .pfb,.phn .pfm .pfi{min-height:44px}
+
+/* Groups in an outcome sit centred in their band on the ground, open or folded: the same space above and below each
+   group's hairline, and a folded heading carries no space for a list it is not showing. */
+.s10e .ng .gp:last-child{padding-bottom:6px}
+.s10e .ng .gp>:is(h2,h3):last-child{margin-bottom:0}
+.s10e .ng .gp:only-child{padding-block:6px}
+/* Closed's next page: under its last row, lined up with the rows' titles. */
+.s10e .lk.smr{display:inline-flex;align-items:baseline;gap:8px;margin:4px 0 2px 36px}
+.s10e .lk.smr .q{color:var(--text-2)}
+
+/* No outcome yet: what to do, and the way to do it. */
+/* It keeps its own height: a grid item in the page's stretching row would otherwise spread its lines over the
+   viewport. Starting a discussion is the header's button (desktop) or the composer under it (both). */
+.s10e .pj-none{display:grid;align-self:start;align-content:start;justify-items:start;gap:6px;padding:20px 0}
+.s10e .pj-none>.nil{margin:0}
+.s10e .pj-none>.q{max-width:56ch;margin:0;font:var(--t-read);color:var(--text-2);text-wrap:pretty}
+
+/* Queue: a place's or a wait's tasks sit indented under its heading (Running, then Mac, then its tasks). The first
+   column gives up the indent, so the columns after it still line up with the heading's. */
+.s10h .qes{position:relative;padding-left:28px;--qc:calc(min(45cqi,340px) - 28px) minmax(0,1fr) 88px}
+.s10h .qrn .qhd>span:first-child{padding-left:0}
+@container q (max-width:519px){
+  .s10h .qgs .qes{padding-left:24px;--qc:minmax(0,1fr) auto}
+}
+.phn .s10h .qgs .qes,.s10h.phn .qgs .qes{padding-left:24px;--qc:minmax(0,1fr) auto}
+
+/* Queue as a flat Unified UX ledger (Wave G): Running and Queued are open sections on the ground, never filled
+   rounded cards. Each has one h2 (desktop and phone alike) in the second colour over the one hairline, its count
+   beside it in tabular figures; its groups and rows sit flush on .main's content edge, the page title's start edge
+   (.mh's h1 is flush there, screens.css), and on a phone under the Back glyph of the header pulled out over it.
+   Divided by hairlines only, with the kit's section spacing between the two (.main's 12px gap and 16px: 28px, as
+   .u-sec). Held to .q-sec, so no other .s10h screen's .sec changes. */
+.s10h .q-sec{min-width:0;padding:0;border:0;border-radius:0;background:none}
+.s10h .q-sec+.q-sec{margin-top:16px}
+.s10h .q-sec>.q-sh{display:flex;align-items:center;gap:6px;min-height:32px;margin:0 0 2px;padding:0;border-bottom:1px solid var(--u-rule,var(--line));font:var(--u-t-head,var(--t-name));color:var(--u-text-2,var(--text-2));white-space:nowrap}
+.s10h .q-sec>.q-sh>.ct{margin:0;font:var(--u-t-small,var(--t-time));font-variant-numeric:tabular-nums;color:var(--u-text-2,var(--text-2))}
+.s10h .q-sec .qg+.qg{border-top:1px solid var(--u-rule,var(--line))}
+.s10h .q-sec .qes>li+li{border-top:1px solid var(--u-rule,var(--line))}
+/* A finger's target on a coarse pointer at any width: the queue takes a phone's --tap (44px), so its group heads,
+   rows, All and the open entry's buttons are 44px at least, while a two-line head or row keeps its own 52px and a
+   narrow pane's running title stays the 20px line whose ::after covers the row. */
+@media (any-hover:none),(pointer:coarse){
+  .s10h .q-sec{--tap:44px}
+}
+/* All projects' switch ends where the ledger under it does, never a gutter short of it. (screens.css is pulled from the
+   boards: what the Queue changes of it stands here.) */
+.s10h>.mh>.mhs{margin-inline-end:0}
+/* A narrow pane's second line starts under its name: past the fold's mark (16px here) and its 2px gap. */
+@container q (max-width:519px){.scr.app .main.s10h>.q-sec .qgs .qh>.qf,.scr.app .main.s10h>.q-sec .qgs .qeb>.qw{padding-inline-start:18px}}
+.scr.app.phn .main.s10h>.q-sec .qgs .qh>.qf,.scr.app.phn .main.s10h>.q-sec .qgs .qeb>.qw{padding-inline-start:18px}
+
+/* Long and many-lined outcomes and tasks (B70): a title written over two lines keeps them (Long.tsx's `lines`), any
+   word too long for its line breaks inside it, and no title, statement or brief ever widens the page. */
+.s10e :is(.mh.omh>h1.tt,.pgh.wrh>h1.tt.who,.pgh.wrh>.who.wr>h1,.ar.ot>.l1,.ar.ot>.l2,.itt,.itm .why,.itm .v2,.ltx){min-width:0;overflow-wrap:anywhere}
+
+/* The outcome's header, wide: its title in a column of its own beside its controls, wrapping there, the controls on
+   its first line (32 high, the title's first line too: 26 and 3 above and below). The task's own header is the same. */
+/* Its tracks: Back, the title, the sessions' pill, Find, Copy ID, More, the sync's words (sync.css): each declared, so
+   a row across the header (Find on a narrow pane, the counts) spans to the words' end too, never stops short of it. */
+.s10e .mh.omh{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto auto auto;align-items:start;gap:8px 0}
+.s10e .mh.omh>*{grid-row:1}
+.s10e .mh.omh>.bk{grid-column:1;margin-right:4px}
+.s10e .mh.omh>h1.tt{grid-column:2;display:block;padding:3px 0;white-space:pre-line;text-wrap:pretty}
+/* The sessions' pill (the sidebar put away, SessionChromePill.tsx): a column of its own on the first line, between the
+   title and the controls, 8px before Find (its mount draws no box: the capsule is the grid's own item). A cap in px:
+   a percentage would be of its own column, shrinking the capsule inside the room its content asked for. */
+.s10e .mh.omh>.scp-at>.scp{grid-row:1;grid-column:3;align-self:start;max-width:320px;margin:0 0 0 12px}
+.s10e .mh.omh:has(>.scp-at>.scp)>.srch{margin-left:8px}
+/* With the pill the title keeps a floor (140px, or the whole header if narrower): when the first row runs short, the
+   pill gives up its name's room (ellipsized; its own minimum is 0) rather than the title breaking inside a word. */
+.s10e .mh.omh:has(>.scp-at>.scp){grid-template-columns:auto minmax(min(140px,100%),1fr) auto auto auto auto auto}
+.s10e .mh.omh>.srch{grid-column:4;width:clamp(160px,32cqi,240px);margin:0 0 0 12px}
+.s10e .mh.omh>.omc{grid-column:5;margin-left:4px}
+.s10e .mh.omh>.omb{grid-column:6;margin-left:4px}
+.s10e .mh.omh>:is(.pto,.cnt){grid-row:auto;grid-column:1/-1}
+/* Beside a task (no Find): the pill 8px from Copy ID (its 4 and the button's 4), as everywhere else. */
+.s10e .mh.lh.omh>.scp-at>.scp{margin-inline-end:4px}
+@container mn (width < 480px){
+  .s10e .mh.omh>.srch{grid-row:2;grid-column:1/-1;width:auto;margin:0}
+}
+/* With the pill, a pane under 720px puts Find on a row of its own, edge to edge, so the title keeps its room (the
+   pill's track and Find's 160-240px would starve it); the pill 8px from Copy ID. Without it, nothing changes. */
+@container mn (width < 720px){
+  .s10e .mh.omh:has(>.scp-at>.scp)>.srch{grid-row:2;grid-column:1/-1;width:auto;margin:0}
+  .s10e .mh.omh:has(>.scp-at>.scp)>.scp-at>.scp{margin-inline-end:4px}
+}
+/* A finger's controls are 44 wide: the first row runs short sooner, so with the pill Find takes its own row from 800px
+   of pane down (an iPad in portrait among them), never the pill's name squeezed to nothing. */
+@media (pointer:coarse){
+  @container mn (width < 800px){
+    .s10e .mh.omh:has(>.scp-at>.scp)>.srch{grid-row:2;grid-column:1/-1;width:auto;margin:0}
+    .s10e .mh.omh:has(>.scp-at>.scp)>.scp-at>.scp{margin-inline-end:4px}
+  }
+}
+/* A narrow pane (under 480px; a finger's, with its 44px controls, under 600px) has no room on the first row for the
+   pill's name beside the title: the pill takes the second row, at its start, the sync's words (while they show) at its
+   end, and Find the row after. Spanning the title's track, they size no column of the first row. */
+@container mn (width < 480px){
+  .s10e .mh.omh>.scp-at>.scp{grid-row:2;grid-column:1/-1;justify-self:start;margin:0}
+  .s10e .mh.omh:has(>.scp-at>.scp)>.sy-st:not([hidden]){grid-row:2;grid-column:1/-1;justify-self:end;margin-inline-start:0}
+  .s10e .mh.omh:has(>.scp-at>.scp)>.srch{grid-row:3}
+}
+@media (pointer:coarse){
+  @container mn (width < 600px){
+    .s10e .mh.omh>.scp-at>.scp{grid-row:2;grid-column:1/-1;justify-self:start;margin:0}
+    .s10e .mh.omh:has(>.scp-at>.scp)>.sy-st:not([hidden]){grid-row:2;grid-column:1/-1;justify-self:end;margin-inline-start:0}
+    .s10e .mh.omh:has(>.scp-at>.scp)>.srch{grid-row:3}
+    /* tablet-touch.css grows row 1's buttons and row 2's pill 6px past their boxes (margin-block:-6px): a 12px row gap
+       keeps their 44px hit boxes edge to edge (no overlap), the pill's capsule still centred on the sync's words. */
+    .s10e .mh.omh:has(>.scp-at>.scp){row-gap:12px}
+  }
+}
+.s10e .ih>.itt{white-space:pre-line;text-wrap:pretty}
+
+/* A phone's page header with a title that wraps: the controls stay on its first line (44 high, as the title's first
+   line is: 26 and 9 above and below), never in the middle of a tall title. */
+.s10e .pgh.wrh{align-items:flex-start}
+.s10e .pgh.wrh>h1.tt.who{display:block;flex:1 1 0}
+.s10e .pgh.wrh>h1.tt.who,.s10e .pgh.wrh>.who.wr>h1{padding:9px 0;white-space:pre-line;text-wrap:pretty}
+.s10e .pgh.wrh>:is(.ib,.mw,.omb){flex:none}
+
+/* An outcome's statement and a task's brief: Markdown in the interface's type (as the plain statement was), its
+   headings the name's, folded to seven lines under a fade when long (Long.tsx's FOLD). */
+.s10e .ltx{display:grid;justify-items:start;gap:4px;min-width:0;max-width:64ch}
+.s10e .ltxb{justify-self:stretch;min-width:0}
+.s10e .ltx[data-long]:not([data-open])>.ltxb{max-height:140px;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)} /* taste-skill-ignore: an alpha mask that fades the folded text, no colour fill (as .ask>.alead.fade) */
+.s10e .ltx .pz-w{gap:8px;font:var(--t-ui);color:var(--text)}
+.s10e .ltx .pz-w>p{max-width:none}
+.s10e .ltx .pz-w :is([data-markdown=h1],[data-markdown=h2],[data-markdown=h3],[data-markdown=h4],[data-markdown=h5],[data-markdown=h6]){margin:4px 0 -4px!important;font:var(--t-name);font-size:inherit;letter-spacing:0}
+.s10e .ltx .pz-w :is(p,li,a,[data-markdown=code]){overflow-wrap:anywhere}
+.s10e .ltx .pz-w [data-markdown=table]{display:block;width:max-content;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;overflow-wrap:normal}
+.s10e .ltx .pz-w [data-markdown=code-block]{min-width:0;max-width:100%;overflow:hidden}
+.s10e .ltx .pz-w pre{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;overflow-wrap:normal}
+.s10e .ltx>.ltxm{min-height:32px}
+.phn .s10e .ltx>.ltxm,.s10e.phn .ltx>.ltxm{min-height:44px}
+@media (pointer:coarse){.s10e .ltx>.ltxm{min-height:44px}}
+
+/* An outcome's task (`.ar.ot`): its title, then who has it or what it waits on, then its repo, part and where it
+   runs side by side; how many wait behind it at the end of its first line. Wide, who or what it waits on is the
+   middle column and the count the last, beside the title and what is under it. */
+.s10e .ar.ot{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t b" "w w" "x x";gap:0}
+.s10e .ar.ot>.l1{grid-area:t;white-space:pre-line;-webkit-line-clamp:3}
+.s10e .ar.ot>.l2{grid-area:w;text-align:start}
+.s10e .ar.ot>.l2:not(:has(>.ho)){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow:hidden}
+.s10e .ar.ot>.l2:has(>.ho){display:flex;justify-content:flex-start;overflow:hidden}
+.s10e .ar.ot>.l2 .st{white-space:normal}
+.s10e .ar.ot>.bn{grid-area:b;margin-left:0;padding-left:12px}
+.s10e .ar.ot>.ax{grid-area:x;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;margin-top:4px}
+.s10e .ar.ot>.ax:not(:has(>*)){display:none}
+.s10e .ar.ot>.ax>*{min-width:0;max-width:100%;margin:0}
+.s10e .ar.ot .xpj{display:flex;max-width:100%}
+@container (min-width:600px){
+  .s10e .ar.ot{grid-template-columns:minmax(0,3fr) minmax(0,2fr) 96px;grid-template-areas:"t w b" "x w b";column-gap:12px}
+  .s10e .ar.ot>.l1{-webkit-line-clamp:2}
+  .s10e .ar.ot>.l2:not(:has(>.ho)){-webkit-line-clamp:3}
+  .s10e .ar.ot>.bn{padding-left:0}
+}
+
+/* Renaming an outcome: two lines to start (a title can run to more), growing with what is written up to six. */
+.s10e .omf:has(>.omt){align-items:flex-start}
+.s10e .adff>textarea.fdi.omt{display:block;height:auto;min-height:56px;max-height:136px;padding:8px 12px;border-radius:12px;resize:none;field-sizing:content;line-height:20px;overflow-wrap:anywhere}
+
+/* ── Unified UX 7.10 (Task 1, 3, 4, 5): the outcome's list and the open task, each its own measure ─────────────────
+   From 600px of pane the list and the task sit side by side, each scrolling on its own: the task takes seven twelfths
+   of the pane until its words reach the 760px reading measure (its own 24px, the gutter and its rule make up the rest);
+   in a wider pane the room goes to the list. Under 600px of pane the open task takes the pane alone (screens.css). The
+   list alone fills the pane from gutter to gutter (ruling 25). */
+/* The list beside a task (`.tko`) gives its pane's gutter to its panes, so its head (`.mh.lh`) keeps the same 16px end
+   gutter itself: the sync's words and More end where the list's alone do, never on the pane's edge, and More never
+   moves when a task opens. */
+.s10e.ocl,.s10e.tko>.mh.lh{padding-inline-end:16px}
+@container mn (min-width:600px){
+  .s10e .sp{grid-template-columns:minmax(0,1fr) minmax(0,min(100% * 7 / 12,760px + 41px));column-gap:0}
+  .s10e .sp>.pn.ls{padding-inline-end:16px}
+  .s10e .sp>.pn.it{padding-inline-start:24px;border-inline-start:1px solid var(--line)}
+  .s10e .sp .tkbar{display:flex}
+}
+/* Each side scrolls on its own (7.10): the bar holds still, and the list and the task scroll apart, so a task picked
+   low in the list opens at its top, in view. The list's rows hang 8px past its start edge (`.al`), inside its own
+   scroller; the task's side keeps the gutter at its end, so its bar's "Close task" stays inside the pane. */
+.app.r27>.main.s10e.tko{display:flex;flex-direction:column;gap:12px;overflow:hidden;padding-bottom:0}
+.s10e.tko>.sp{flex:1 1 auto;min-height:0;grid-template-rows:minmax(0,1fr);align-items:stretch}
+.s10e.tko>.sp>.pn{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:24px}
+.s10e.tko>.sp>.pn.ls{margin-inline-start:-8px;padding-inline-start:8px}
+.s10e.tko>.sp>.pn.it{padding-inline-end:16px}
+@container mn (max-width:599.98px){.s10e.tko>.sp>.pn.it{margin-inline-start:-8px;padding-inline-start:8px}}
+/* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the pane's foot padding is 0 here, so
+   the list and the open task each end their scroll clear of it. The wide frame only: a phone's dock holds it. */
+.app.r27:not(.phn)>.main.s10e.tko>.sp>.pn{padding-bottom:calc(24px + var(--u-safe-b,0px))}
+.s10e .itm.tkd{max-width:760px;gap:0;min-width:0;padding:0;border:0;border-radius:0;background:none}
+/* The task side's own row: "Task" and "Close task", 44px. */
+.s10e .tkbar{display:none;align-items:center;justify-content:space-between;min-height:44px;margin-inline-end:-8px;color:var(--text-2);font:var(--t-ui)}
+.s10e .tkbar>.xb{display:grid}
+.s10e .tkd>.ih{margin:0;padding:0}
+.s10e .tkd .itt{padding:0;font:var(--u-t-title,var(--t-name));text-wrap:balance}
+.s10e :is(.tkd .itt,.mh>h1.tt[tabindex]):focus{outline:none}
+.s10e :is(.tkd .itt,.mh>h1.tt[tabindex]):focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+/* The state chip and the round chip, then the repo and what waits behind it, quietly. */
+.s10e .tkd>.tkc{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px;margin:12px 0 0}
+.s10e .tkd>.tkc>.u-chip.st.bad{color:var(--u-fault,var(--bad))}
+.s10e .tkd>.tkc>.q{color:var(--text-2);font:var(--t-ui)}
+.s10e .tkd>.why{margin:12px 0 0}
+.s10e .tkd>.ibd{margin-top:16px}
+/* The facts: the kit's 148px label column, each drawn only when it has a value. */
+.s10e .tkd>.tkf{margin-top:20px}
+.s10e .tkd>.tkf:not(:has(>*)){display:none}
+.s10e .tkf>.tkfd{display:grid;grid-template-columns:var(--u-facts-k,148px) minmax(0,1fr);column-gap:16px;align-items:start;min-height:32px}
+.s10e .tkf>.tkfd>dt{padding-top:6px;color:var(--u-text-2,var(--text-2));font:var(--u-t-ui,var(--t-ui))}
+.s10e .tkf>.tkfd>dd{min-width:0;margin:0;font:var(--u-t-ui,var(--t-ui))}
+/* "Working on it" and "Past threads": the kit's sections, 28px apart, rows on the sections' edge. */
+.s10e .tkd>.u-sec{margin-top:28px}
+.s10e .tkd>.u-sec>.u-list .u-row{padding-inline-start:8px}
+.s10e .tkd .tknone{margin:0;color:var(--text-2);font:var(--t-ui)}
+.s10e .tkd>:is(.acts,.nf){margin-top:20px}
+/* A second line whose end is never cut (the time, the count): the words before it give way first. */
+.s10e .tks{display:flex;min-width:0}
+.s10e .tkcut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s10e .tkkeep{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
+.s10e .tkcut+.tkkeep::before{content:" "}
+.s10e .tks>.tkkeep:first-child::first-letter{text-transform:uppercase}
+.s10e .tkcut>.exl{display:inline-flex;vertical-align:-3px;max-width:100%}
+.s10e .tkw{white-space:nowrap}
+.s10e .tkbad{color:var(--u-fault,var(--bad))}
+.s10e .u-more.tkm{justify-self:start}
+
+/* Task 4, under a pointer: "3 past threads" stands in the title's line and is never cut; the title gives way. */
+.s10e .ar.ot>.l1.tkl1{display:flex;align-items:flex-start;gap:8px;min-width:0;white-space:normal}
+.s10e .ar.ot>.l1.tkl1>.tkt{flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line;overflow-wrap:anywhere}
+@container (min-width:600px){.s10e .ar.ot>.l1.tkl1>.tkt{-webkit-line-clamp:2}}
+.s10e .ar.ot>.l1.tkl1>.tkpc{flex:none;margin-block:-2px}
+.s10e .ar.ot:is(:hover,[aria-current])>.l1.tkl1>.tkpc{background:var(--u-control,var(--control))}
+.s10e .ar.ot>.l2.tks:not(:has(>.ho)){display:flex;min-width:0;white-space:nowrap}
+.s10e .ar.ot>.bn.tkb{display:grid;justify-items:end;align-content:start;white-space:nowrap}
+
+/* Task 5: the check-ins fold, its rows on the groups' edge, not under its word. Under an outcome's groups the Wave I
+   rule at the end of this file sets its spacing (a hairline, 12px either side); these hold only where no group is
+   drawn above it. */
+.s10e .u-fold.tkci{margin-top:8px}
+.s10e .u-fold.tkci .u-fold-b{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:0 0 8px}
+
+/* The phone: the list's row is the kit's two-line row (56px), 76px when the title takes its second line before it is
+   cut (A20); the count ends the second line, whole; the row ends in one thing, its chevron. Each fact of the task is a
+   sentence under its name; rows of the task have no icon, so the screen keeps one start edge. */
+html[data-u-at="phone"] .s10e .ar.ot{grid-template-columns:minmax(0,1fr) auto 16px;grid-template-areas:"t t v" "w b v" "x x v";min-height:56px;align-content:center}
+html[data-u-at="phone"] .s10e .ar.ot>.l1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+html[data-u-at="phone"] .s10e .ar.ot>.tkv{grid-area:v;align-self:center;justify-self:end;color:var(--text-2)}
+html[data-u-at="phone"] .s10e .tkf>.tkfd{--vp:0px;grid-template-columns:minmax(0,1fr);row-gap:4px;padding-block:0;min-height:0}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dt{padding-top:0}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dd{grid-column:1;min-height:0;text-align:start;color:var(--u-text,var(--text))}
+html[data-u-at="phone"] .s10e .tkd>.tkf{display:grid;gap:28px;margin-top:28px}
+html[data-u-at="phone"] .s10e .tkd .u-more.tkm.wide{justify-self:stretch;min-width:0}
+html[data-u-at="phone"] .s10e .u-fold.tkci{margin-top:0}
+/* On the phone the fold's line reads as a row of 44px: its words on the gutter, in the first colour, its chevron last. */
+html[data-u-at="phone"] .s10e .u-fold.tkci>.u-fold-t{justify-content:space-between;min-height:44px;color:var(--u-text,var(--text))}
+html[data-u-at="phone"] .s10e .u-fold.tkci>.u-fold-t>.u-ic{order:1;width:16px;height:16px;color:var(--u-text-2)}
+
+/* Outcome, task and project as flat Unified UX ledgers (Wave I): an outcome's task groups (`.oc-ng`), the open task
+   (`.itm.tkd`, above) and a project's outcomes (glance/glance.css) sit open on the ground, never the old filled rounded .sec
+   cards, so their controls take the ground's own --step and --surf. Each starts on the page title's start edge, with
+   no card inset; hairlines alone divide them, 12px either side as between two groups (`.gp+.gp`): Closed under the
+   open groups and the check-ins fold under them both pull up by half the column's 12px gap. */
+.s10e .oc-ng{min-width:0;padding:0;border:0;border-radius:0;background:none}
+.s10e .oc-ng .gp+.gp{border-top:1px solid var(--u-rule,var(--line))}
+.s10e .oc-ng+.oc-ng{margin-top:-6px;border-top:1px solid var(--u-rule,var(--line))}
+.s10e .oc-ng+.oc-ng>.gp:first-child{padding-top:12px}
+/* (0,4,1), tied with html[data-u-at="phone"] .s10e .u-fold.tkci above: it wins by coming after it, so keep it here. */
+html .s10e .oc-ng+.u-fold.tkci{margin-top:-6px;padding-top:12px;border-top:1px solid var(--u-rule,var(--line))}
+/* Beside the column (a tablet's pane under 752px), the page keeps a 16px gutter at its end as at its start (screens.css
+   gives it 0). */
+.app.r27:not(.phn)>.main.nar.dk.s10e{padding-inline:max(16px,calc((100% - 752px)/2))}
+/* A finger's target on a coarse pointer at any width (a tablet as well as a phone): group heads, a wait's fold, Show
+   more and a task row are 44px at least. */
+@media (any-hover:none),(pointer:coarse){
+  .s10e .oc-ng :is(.fw,.wg>.fold,.lk.sa,.ar){min-height:44px}
+  /* A project's head: New discussion a 44 tall button, as Home's New thread. */
+  .s10e>.mh>.btn.pj-nd{height:44px}
+}
+/* The list beside an open task in a narrow pane (a tablet with the column folded: under 380px of list): the task's
+   title takes the row's whole first line, its past-threads chip under it, and what waits behind it ends the second
+   line beside who has it; a check-in's name gets two lines before it is cut. The phone's list has no task beside it
+   (.tko), so it keeps its own rows. */
+@container (max-width:380px){
+  .s10e.tko .pn.ls .ar.ot{grid-template-areas:"t t" "w b" "x x"}
+  .s10e.tko .pn.ls .ar.ot>.l1.tkl1{flex-direction:column;gap:4px}
+  .s10e.tko .pn.ls .ar.ot>.l1.tkl1>.tkpc{margin-block:0;align-self:flex-start}
+  .s10e.tko .pn.ls .u-fold.tkci .u-row-n{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+}
+/* end Wave I */

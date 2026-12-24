@@ -1,0 +1,121 @@
+{
+  "spec": 1,
+  "id": "dev.pill.slack",
+  "name": "Slack",
+  "aliases": ["DMs"],
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Channels, threads and direct messages",
+  "about": "Catches you up on a discussion or finds a decision; replies go out only after you approve them.",
+  "tags": ["slack", "chat", "channels", "dms", "threads", "work", "messaging", "team-chat", "search"],
+  "setup_url": "https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/",
+  "setup_note": "Slack asks for your own private app in your workspace: create it from Pill's pre-filled manifest, copy its Client ID and Client Secret, then sign in.",
+  "setup_steps": [
+    { "text": "Open this pre-filled Slack app, pick your workspace, and click Create." },
+    { "text": "On the Basic Information page that opens, copy the Client ID and Client secret into the fields below." },
+    { "text": "Click Continue to Slack and approve the app (a workspace admin may need to approve it first)." }
+  ],
+  "tips": [
+    {
+      "title": "Your own private app",
+      "text": "There is no shared Pill app: the app lives in your workspace, and your hub signs in to Slack directly. Nothing goes through pill.dev."
+    },
+    {
+      "title": "Closed-source hosted server",
+      "text": "Slack runs this server itself at mcp.slack.com. What an agent reads or sends through it goes to Slack, as it would from Slack's own apps."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only asks for read and search scopes alone. Slack adds scopes up and never takes them back, so Read-only only holds on an app never granted write scopes: use a separate app for it, or revoke the app in Slack before switching from Standard. Standard can also send and schedule messages, react, pin, upload files and edit canvases, lists and to-dos, after you approve each one."
+    },
+    {
+      "title": "Connected before this version",
+      "text": "If you added a Slack profile before this version, remove it and add it again with your app. That clears anything Pill kept for the old browser sign-in."
+    },
+    {
+      "title": "One profile per workspace",
+      "text": "Add a profile for each workspace you use, each with that workspace's app. A project only sees the workspaces it is granted."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "messaging",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.slack.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "pattern": "^[0-9]+\\.[0-9]+$",
+        "create_url": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Pill%22%7D%2C%22oauth_config%22%3A%7B%22redirect_urls%22%3A%5B%22http%3A%2F%2Flocalhost%3A51125%2Fcallback%22%5D%2C%22scopes%22%3A%7B%22user%22%3A%5B%22canvases%3Aread%22%2C%22canvases%3Awrite%22%2C%22channels%3Ahistory%22%2C%22channels%3Aread%22%2C%22channels%3Awrite%22%2C%22chat%3Awrite%22%2C%22emoji%3Aread%22%2C%22files%3Aread%22%2C%22files%3Awrite%22%2C%22groups%3Ahistory%22%2C%22groups%3Aread%22%2C%22groups%3Awrite%22%2C%22im%3Ahistory%22%2C%22im%3Aread%22%2C%22im%3Awrite%22%2C%22lists%3Aread%22%2C%22lists%3Awrite%22%2C%22mpim%3Ahistory%22%2C%22mpim%3Aread%22%2C%22mpim%3Awrite%22%2C%22pins%3Aread%22%2C%22pins%3Awrite%22%2C%22reactions%3Aread%22%2C%22reactions%3Awrite%22%2C%22search%3Aread.files%22%2C%22search%3Aread.im%22%2C%22search%3Aread.mpim%22%2C%22search%3Aread.private%22%2C%22search%3Aread.public%22%2C%22search%3Aread.users%22%2C%22todos%3Aread%22%2C%22todos%3Awrite%22%2C%22users%3Aread%22%2C%22users%3Aread.email%22%5D%7D%7D%2C%22settings%22%3A%7B%22is_mcp_enabled%22%3Atrue%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%7D%7D",
+        "create_label": "Create private Slack app (pre-filled)",
+        "create_note": "Opens Slack with a pre-filled internal app manifest (MCP enabled, all user scopes, and Pill's redirect URL). Pick your workspace, create the app, then copy Client ID from Basic Information."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "SLACK_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://api.slack.com/apps",
+        "create_label": "Copy Client Secret from Basic Information",
+        "create_note": "Open your app's Basic Information page and copy Client Secret under App Credentials."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51125/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "scopes": {
+        "read_only": ["canvases:read", "channels:history", "channels:read", "emoji:read", "files:read", "groups:history", "groups:read", "im:history", "im:read", "lists:read", "mpim:history", "mpim:read", "pins:read", "reactions:read", "search:read.files", "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users", "todos:read", "users:read", "users:read.email"],
+        "standard": ["canvases:read", "canvases:write", "channels:history", "channels:read", "channels:write", "chat:write", "emoji:read", "files:read", "files:write", "groups:history", "groups:read", "groups:write", "im:history", "im:read", "im:write", "lists:read", "lists:write", "mpim:history", "mpim:read", "mpim:write", "pins:read", "pins:write", "reactions:read", "reactions:write", "search:read.files", "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users", "todos:read", "todos:write", "users:read", "users:read.email"]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Slack (hosted): search and read the member's channels, DMs, threads, canvases and lists; send as them after approval.",
+    "recommend_when": "Use to search or read the member's Slack: channels, DMs, threads, files, canvases, lists and to-dos, such as catching up on a discussion or finding a decision; at Standard, to send or schedule replies as them once they approve. Not for iMessage, WhatsApp or Zoho Cliq.",
+    "capability_tags": ["slack", "chat", "channels", "dms", "threads", "search", "canvases", "read", "send"],
+    "quick_examples": [
+      "Search messages and files: in:#launch after:2026-12-01 \"release\"",
+      "Read a channel's history, then a thread's replies",
+      "Find a user, then read their profile",
+      "Draft a reply for the member to approve before it is sent"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or sent through it leaves this workspace for Slack.",
+      "Send and reply as the member only after they approve each send: never send or schedule a message, create a channel or DM, add a reaction, pin or unpin, upload a file, or create or edit a canvas, list or to-do without their explicit approval in this conversation. Show the channel or person and the exact text first; when unsure, draft it for them.",
+      "Read-only asks Slack for read and search scopes alone, but never treat it as a guarantee that a send would fail: an app once granted write scopes keeps them. At Read-only, never try to send, react, pin, upload or edit; draft it for the member to send themselves, or ask them to switch the grant to Standard.",
+      "The sign-in is the member's own Slack account: it reaches what they can, posts appear as them, and workspace admins can see and remove the app.",
+      "Each profile reaches one workspace. Say which one before sending anything."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.slack.com", "slack.com"]
+  }
+}

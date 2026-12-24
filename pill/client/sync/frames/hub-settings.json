@@ -1,0 +1,1 @@
+{"t":"settings","req":12,"settings":[{"commands":[{"args":{"properties":{"on":{"type":"boolean"},"project":{"type":"string"}},"type":"object"},"description":"Turn memory on or off for a project.","member_only":false,"name":"project.set_memory"}],"name":"Memory","scope":"project"}],"not_commands":[]}

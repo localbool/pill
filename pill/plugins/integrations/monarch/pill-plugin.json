@@ -1,0 +1,124 @@
+{
+  "spec": 1,
+  "id": "dev.pill.monarch",
+  "name": "Monarch",
+  "aliases": [
+    "Monarch Money",
+    "personal finance",
+    "budgeting",
+    "net worth",
+    "spending"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Accounts, transactions, budgets and net worth",
+  "about": "Answers from your accounts, transactions, budgets, investments and net worth; changes need write access.",
+  "tags": [
+    "personal-finance",
+    "budget",
+    "transactions",
+    "accounts",
+    "net-worth",
+    "spending",
+    "investments",
+    "cash-flow"
+  ],
+  "setup_url": "https://www.monarch.com/blog/monarch-mcp",
+  "setup_note": "Sign in with your Monarch account. A Read-only profile asks Monarch for view access only.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Monarch in the browser."
+    },
+    {
+      "text": "Read-only asks Monarch only for \"Can view\". Standard also asks for \"Can view and make changes\", which Monarch can't undo for you."
+    },
+    {
+      "text": "Review or remove the connection anytime in Monarch under Settings, MCP Connector."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Monarch runs this server itself. Your financial data passes through Monarch, as it would in its own app."
+    },
+    {
+      "title": "View vs write access",
+      "text": "Monarch grants view access unless write access is asked for. Changes made with write access, like recategorized transactions, aren't undone automatically."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.monarch.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "mcp:read"
+        ],
+        "standard": [
+          "mcp:read",
+          "mcp:write"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Monarch (hosted): personal accounts, transactions, budgets, cash flow, investments, net worth",
+    "recommend_when": "Use for the member's personal finances in Monarch: balances, spending by category or merchant, budgets, cash flow, investments and net worth history. Recategorizing, tagging and rules need Standard. Not for business bookkeeping (QuickBooks, Xero) or YNAB budgets.",
+    "capability_tags": [
+      "personal-finance",
+      "accounts",
+      "transactions",
+      "budgets",
+      "cash-flow",
+      "investments",
+      "net-worth"
+    ],
+    "quick_examples": [
+      "List the tools first: names follow Monarch's server, and a Read-only grant shows only reading tools",
+      "Spending by category this month against budget",
+      "Transactions that still need review",
+      "Net worth change over the last 12 months"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: the member's financial data passes through Monarch.",
+      "Read-only grants ask Monarch for its view scope only, which Monarch enforces on its side.",
+      "On Standard, say exactly which transactions, tags or rules will change and confirm first: Monarch can't undo them automatically.",
+      "Never paste account numbers or balances into other tools or channels unless the member asks."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.monarch.com"
+    ]
+  }
+}

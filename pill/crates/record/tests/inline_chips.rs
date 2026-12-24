@@ -1,0 +1,377 @@
+//! Inline chips in a message (`thread.send_attached`): entities, files the
+//! hub keeps and node files named where they stand in the words, each
+//! shown there as a link the agent and a screen read; references of every
+//! kind resolved to what the receiving thread may see, never across a
+//! sealed compartment; and the files the hub keeps carried with the
+//! message, sent or steered, for the turn to be given natively.
+//!
+//! Run with `cargo test -p pill-record --test inline_chips`.
+
+mod common;
+
+use common::*;
+use pill_proto::attach::{RefKind, Reference, SendAttached};
+use pill_proto::command::*;
+use pill_proto::*;
+
+fn thread(w: &World, id: &ThreadId) -> Thread {
+    w.store.find::<Thread>(id.as_str()).unwrap().unwrap()
+}
+
+fn last(w: &World, id: &ThreadId) -> QueuedMessage {
+    thread(w, id).queued.last().cloned().expect("a message waits")
+}
+
+fn attached(to: &ThreadId, text: &str) -> SendAttached {
+    SendAttached {
+        thread: to.clone(),
+        text: text.into(),
+        notes: Vec::new(),
+        refs: Vec::new(),
+        events: Vec::new(),
+        steer: false,
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        files: Vec::new(),
+        stored: Vec::new(),
+        promoted_files: Vec::new(),
+        execution_target: None,
+    }
+}
+
+fn block(text: &str) -> serde_json::Value {
+    let body = text.split("```pill-attached\n").nth(1).expect("the block").trim_end().trim_end_matches("```");
+    serde_json::from_str(body).unwrap()
+}
+
+fn kept(id: &str, name: &str, mime: &str, class: AttachmentClass) -> AttachmentMeta {
+    AttachmentMeta { pages: None, encrypted: false,
+        id: AttachmentId::parse(id).unwrap(),
+        sha256: "ab".repeat(32),
+        size: 1_234,
+        mime: mime.into(),
+        declared_mime: None,
+        name: name.into(),
+        class,
+        dims: (class == AttachmentClass::Image).then_some((800, 600)),
+        runs_at: None,
+        path: format!("/hub/uploads/ab/{name}"),
+        derivatives: Vec::new(),
+    }
+}
+
+const SHOT: &str = "att_01JD0000000000000000000011";
+const NOTES: &str = "att_01JD0000000000000000000012";
+
+fn wiki(w: &mut World, project: &ProjectId, slug: &str, title: &str) -> WikiPageId {
+    w.ok(
+        w.member(),
+        Command::WikiWrite(WikiWrite { project: Some(project.clone()), slug: slug.into(), title: Some(title.into()), summary: Some("What it is".into()), body: "# Body".into(), ..Default::default() }),
+    );
+    w.store.all::<WikiPage>().unwrap().into_iter().find(|p| p.project.as_ref() == Some(project) && p.slug == slug).unwrap().id
+}
+
+fn page(w: &mut World, project: &ProjectId, title: &str) -> PageId {
+    made(&w.ok(
+        w.member(),
+        Command::PageCreate(PageCreate {
+            retention_sources: Default::default(),
+            id: None,
+            project: Some(project.clone()),
+            thread: None,
+            title: title.into(),
+            kind: "markdown".into(),
+            content: None,
+            blob: format!("sha256:{}", "cd".repeat(32)),
+            inline: false,
+        }),
+    ))
+}
+
+#[test]
+fn inline_chips_stand_where_they_were_put_and_listed_ones_stay_listed() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "Daily-Driver UX");
+    let (task, _) = w.file(w.member(), item_under(&outcome, "Write the (release) notes"));
+    let plans = w.discussion(&launch, "Launch plans");
+    let to = w.discussion(&launch, "");
+    let mut a = attached(&to, &format!("Ship [[pill:ref:outcome:{outcome}]] after [[pill:ref:item:{task}]], see [[pill:ref:outcome:{outcome}]] again"));
+    // Listed, and inline too: once, inline. Listed only: in the plain list.
+    a.refs = vec![Reference { kind: RefKind::Thread, id: plans.to_string() }, Reference { kind: RefKind::Outcome, id: outcome.to_string() }];
+    w.ok(w.member(), Command::ThreadSendAttached(a));
+    let text = last(&w, &to).text;
+    let shown_outcome = format!("[outcome: \"Daily-Driver UX\" ({outcome})](pill-ref://outcome/{outcome})");
+    let shown_task = format!("[item: \"Write the \\(release\\) notes\" ({task})](pill-ref://item/{task})");
+    let words = format!("Ship {shown_outcome} after {shown_task}, see {shown_outcome} again\n\nAttached:\n");
+    assert!(text.starts_with(&words), "{text}");
+    assert!(text.contains("- Reference to the discussion \u{201C}Launch plans\u{201D}"), "{text}");
+    assert!(!text.contains("Reference to the outcome"), "an inline one is not listed again: {text}");
+    let json = block(&text);
+    let refs = json["refs"].as_array().unwrap();
+    assert_eq!(refs.len(), 3, "each once: {refs:?}");
+    assert_eq!((refs[0]["kind"].as_str(), refs[0].get("inline")), (Some("discussion"), None));
+    assert_eq!((refs[1]["kind"].as_str(), &refs[1]["inline"]), (Some("outcome"), &serde_json::json!(true)));
+    assert_eq!((refs[2]["kind"].as_str(), &refs[2]["inline"]), (Some("task"), &serde_json::json!(true)));
+    assert_eq!(refs[1]["project_name"], "Spring launch");
+    // Named from its words as they read, never from the links.
+    let title = thread(&w, &to).title;
+    assert!(title.starts_with("Ship Daily-Driver UX after Write the (release) notes"), "{title}");
+    assert!(!title.contains("pill-ref") && !title.contains("]("), "{title}");
+}
+
+#[test]
+fn every_new_kind_resolves_inline_and_never_across_a_sealed_compartment() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let theirs = w.project("Other client");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Other client".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: theirs.clone(), compartment: Some(sealed) }));
+    let here = w.discussion(&ours, "Plans");
+    let our_wiki = wiki(&mut w, &ours, "conventions", "Conventions");
+    let their_wiki = wiki(&mut w, &theirs, "secrets", "Their rules");
+    let our_page = page(&mut w, &ours, "Launch plan");
+    let their_page = page(&mut w, &theirs, "Their plan");
+    let their_outcome = w.outcome(&theirs, "Their launch");
+    // Ours, inline: each where it stands, with the tool that reads it.
+    let a = attached(&here, &format!("Read [[pill:wiki:x]] [[pill:ref:wiki:{our_wiki}]] then [[pill:ref:page:{our_page}]]"));
+    w.ok(w.member(), Command::ThreadSendAttached(a));
+    let text = last(&w, &here).text;
+    assert!(text.starts_with(&format!("Read [[pill:wiki:x]] [wiki: \"Conventions \\(conventions\\)\" ({our_wiki})](pill-ref://wiki/{our_wiki}) then [page: \"Launch plan\" ({our_page})](pill-ref://page/{our_page})")), "{text}");
+    let json = block(&text);
+    assert_eq!(json["refs"][0]["read_with"][0], "wiki_read");
+    assert_eq!(json["refs"][1]["read_with"][0], "page_read");
+    // Theirs, inline, into ours: as if it were not there, every kind.
+    for (kind, id) in [("wiki", their_wiki.to_string()), ("page", their_page.to_string()), ("outcome", their_outcome.to_string()), ("project", theirs.to_string())] {
+        let a = attached(&here, &format!("Look at [[pill:ref:{kind}:{id}]]"));
+        let refused = w.refused(w.member(), Command::ThreadSendAttached(a));
+        assert!(matches!(refused, Rejected::NotFound { .. }), "{kind}: {refused:?}");
+    }
+    // And one that is not there at all is refused the same way.
+    let a = attached(&here, "Look at [[pill:ref:page:pag_01JZZZZZZZZZZZZZZZZZZZZZZZ]]");
+    assert!(matches!(w.refused(w.member(), Command::ThreadSendAttached(a)), Rejected::NotFound { .. }));
+}
+
+#[test]
+fn a_board_message_is_named_only_where_the_receiver_reads_that_board() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let here = w.discussion(&ours, "Plans");
+    // Agents post on the board; members steer them in their threads.
+    w.ok(World::agent(&here), Command::BoardPost(BoardPostArgs { channel: Some("dev/hub".into()), body: "# Ship the beta\nDetails".into(), ..BoardPostArgs::default() }));
+    let post = w.store.all::<BoardPost>().unwrap().into_iter().find(|p| p.project == ours).unwrap();
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:board_post:{}]]", post.id))));
+    let text = last(&w, &here).text;
+    assert!(text.starts_with(&format!("See [board_post: \"#{} Ship the beta\" ({})](pill-ref://board_post/{})", post.seq, post.id, post.id)), "{text}");
+    // A thread of no project reads no project's board.
+    let home = w.thread(None, "Notes");
+    let refused = w.refused(w.member(), Command::ThreadSendAttached(attached(&home, &format!("See [[pill:ref:board_post:{}]]", post.id))));
+    assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+}
+
+#[test]
+fn files_the_hub_keeps_go_with_the_message_and_stand_where_they_were_put() {
+    let mut w = World::new();
+    let to = w.thread(None, "Review");
+    let mut a = attached(&to, &format!("This [[pill:att:{SHOT}:shot.heic]] is off, and [[pill:file::/src/app.ts]] too"));
+    a.attachments = vec![AttachmentId::parse(NOTES).unwrap()];
+    // What the hub keeps of each, in the order first named (filled by the hub).
+    a.stored = vec![kept(NOTES, "notes.pdf", "application/pdf", AttachmentClass::Pdf), kept(SHOT, "shot.heic", "image/heic", AttachmentClass::Image)];
+    w.ok(w.member(), Command::ThreadSendAttached(a.clone()));
+    let message = last(&w, &to);
+    assert!(message.text.starts_with(&format!("This ![shot.heic ({SHOT})](pill-att://{SHOT}) is off, and [file: app.ts (/src/app.ts)](pill-file:////src/app.ts) too\n\nAttached:\n- The file \u{201C}notes.pdf\u{201D} ({NOTES}), application/pdf, goes with this message.\n\n```pill-attached\n")), "{}", message.text);
+    let ids: Vec<String> = message.attachments.iter().map(|m| m.id.to_string()).collect();
+    assert_eq!(ids, [NOTES, SHOT], "listed first, then as the words name them");
+    let json = block(&message.text);
+    assert_eq!(json["attachments"][1]["width"], 800);
+    assert_eq!(json["attachments"][1]["inline"], true);
+    assert!(json["attachments"][0].get("path").is_none());
+    assert_eq!(json["files"][0]["path"], "/src/app.ts");
+    // One the hub did not describe is refused: nothing it does not keep goes.
+    let mut missing = a.clone();
+    missing.stored.pop();
+    assert!(matches!(w.refused(w.member(), Command::ThreadSendAttached(missing)), Rejected::Invalid { .. }));
+    // Nor anything more than was named.
+    let mut extra = a.clone();
+    extra.stored.push(kept("att_01JD0000000000000000000013", "other.png", "image/png", AttachmentClass::Image));
+    assert!(matches!(w.refused(w.member(), Command::ThreadSendAttached(extra)), Rejected::Invalid { .. }));
+    // A node that is not there is refused.
+    let mut far = attached(&to, "[[pill:file:nod_01JZZZZZZZZZZZZZZZZZZZZZZZ:/etc/hosts]]");
+    far.text.push_str(" here");
+    assert!(matches!(w.refused(w.member(), Command::ThreadSendAttached(far)), Rejected::NotFound { .. }));
+}
+
+#[test]
+fn files_go_into_a_running_turn_with_a_steer() {
+    let mut w = World::new();
+    let to = w.thread(None, "Running");
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: to.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started);
+    let mut a = attached(&to, &format!("And this [[pill:att:{SHOT}:shot.png]]"));
+    a.steer = true;
+    a.stored = vec![kept(SHOT, "shot.png", "image/png", AttachmentClass::Image)];
+    let sent = w.ok(w.member(), Command::ThreadSendAttached(a));
+    let steered = events_of(&sent.events, EventKind::ThreadSteered);
+    assert_eq!(steered.len(), 1);
+    let detail = &steered[0].detail;
+    assert!(detail["text"].as_str().unwrap().starts_with(&format!("And this ![shot.png ({SHOT})](pill-att://{SHOT})")), "{detail}");
+    let files: Vec<AttachmentMeta> = serde_json::from_value(detail["attachments"].clone()).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "/hub/uploads/ab/shot.png", "the hub routes it as a turn's message's");
+}
+
+#[test]
+fn an_upload_is_what_the_hub_kept() {
+    let mut w = World::new();
+    let meta = kept(SHOT, "shot.png", "image/png", AttachmentClass::Image);
+    let done = w.ok(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: None, data: None, name: Some("shot.png".into()), mime: None, kept: Some(meta.clone()), digest: String::new(), upload_id: None, offset: None, done: None }));
+    assert_eq!(done.output, Output::Attachment { id: meta.id.clone(), name: "shot.png".into(), mime: "image/png".into(), size: 1_234, class: AttachmentClass::Image, width: Some(800), height: Some(600) });
+    assert_eq!(events_of(&done.events, EventKind::AttachmentKept).len(), 1);
+    // Bytes never reach the record, and nothing kept is nothing.
+    let refused = w.refused(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: None, data: Some("aGk=".into()), name: None, mime: None, kept: Some(meta.clone()), digest: String::new(), upload_id: None, offset: None, done: None }));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+    let refused = w.refused(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: Some(pill_proto::client::RawBytes(b"hi".to_vec())), data: None, name: None, mime: None, kept: Some(meta.clone()), digest: String::new(), upload_id: None, offset: None, done: None }));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+    let refused = w.refused(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: None, data: None, name: None, mime: None, kept: None, digest: String::new(), upload_id: None, offset: None, done: None }));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+    // Of any size: one past 25 MiB came in pieces, and is kept the same.
+    let mut huge = meta.clone();
+    huge.id = AttachmentId::parse("att_01JD0000000000000000000HGE").unwrap();
+    huge.size = 500 << 20;
+    let done = w.ok(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: None, data: None, name: None, mime: None, kept: Some(huge.clone()), digest: String::new(), upload_id: Some("up-1".into()), offset: Some(0), done: Some(true) }));
+    assert!(matches!(done.output, Output::Attachment { size, .. } if size == 500 << 20), "{:?}", done.output);
+    assert!(pill_proto::attach::UPLOAD_MOST < huge.size, "past what one piece holds");
+    // Empty, never.
+    let mut empty = meta;
+    empty.size = 0;
+    let refused = w.refused(w.member(), Command::AttachmentUpload(AttachmentUpload { raw: None, data: None, name: None, mime: None, kept: Some(empty), digest: String::new(), upload_id: None, offset: None, done: None }));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+}
+
+fn page_of(w: &mut World, thread: Option<&ThreadId>, project: Option<&ProjectId>, title: &str) -> PageId {
+    made(&w.ok(
+        w.member(),
+        Command::PageCreate(PageCreate {
+            retention_sources: Default::default(),
+            id: None,
+            project: project.cloned(),
+            thread: thread.cloned(),
+            title: title.into(),
+            kind: "markdown".into(),
+            content: None,
+            blob: format!("sha256:{}", "ef".repeat(32)),
+            inline: false,
+        }),
+    ))
+}
+
+fn approval(title: &str) -> AskRaise {
+    AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        kept_media: Vec::new(),
+        project: None,
+        id: None,
+        item: None,
+        thread: None,
+        to: None,
+        title: title.into(),
+        attachments: Vec::new(),
+        blocking: false,
+        gate: None,
+        parts: vec![serde_json::from_value(PartKind::Approve.example()).expect("an example is a part")],
+        together: false,
+        brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+        blocks: Vec::new(),
+    }
+}
+
+fn raised(applied: &Applied) -> AskId {
+    match &applied.output {
+        Output::Raised { ask } => ask.id.clone(),
+        other => panic!("raising gave {other:?}"),
+    }
+}
+
+/// A page is seen only where both its thread and its project are: one the
+/// member filed on an open thread but in a sealed project is never named
+/// on the open side (nor its project's name), and the sealed side never
+/// sees the open thread's either; by a member or by a thread alike.
+#[test]
+fn a_page_is_seen_only_where_its_thread_and_its_project_both_are() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let theirs = w.project("Other client");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Other client".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: theirs.clone(), compartment: Some(sealed) }));
+    let desk = w.thread(None, "Desk");
+    let here = w.discussion(&ours, "Plans");
+    let peer = w.discussion(&ours, "Copy");
+    let there = w.discussion(&theirs, "Their plans");
+    let open_page = page_of(&mut w, Some(&desk), Some(&ours), "Open plan");
+    let split = page_of(&mut w, Some(&desk), Some(&theirs), "Their numbers");
+    // Its thread and its project both open: named, by the member and by a thread.
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:page:{open_page}]]"))));
+    w.ok(World::agent(&peer), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:page:{open_page}]]"))));
+    // An open thread's page in a sealed project: nothing on the open side...
+    for sender in [w.member(), World::agent(&peer)] {
+        let refused = w.refused(sender, Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:page:{split}]]"))));
+        assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+    }
+    assert!(!last(&w, &here).text.contains("Other client"), "the sealed project's name never reaches the open side");
+    // ...nor on the sealed side, where its open thread is not seen.
+    let refused = w.refused(w.member(), Command::ThreadSendAttached(attached(&there, &format!("See [[pill:ref:page:{split}]]"))));
+    assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+    let refused = w.refused(World::agent(&there), Command::ThreadSendAttached(attached(&there, &format!("Again [[pill:ref:page:{split}]]"))));
+    assert!(matches!(refused, Rejected::NotFound { .. } | Rejected::Invalid { .. }), "{refused:?}");
+}
+
+/// An ask is seen as the thread that raised it is, and once that thread is
+/// removed, by nobody's message: its sealed project is never fallen back
+/// from to the workspace's reach.
+#[test]
+fn an_ask_of_a_removed_thread_is_named_nowhere() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let theirs = w.project("Other client");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Other client".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: theirs.clone(), compartment: Some(sealed) }));
+    let here = w.discussion(&ours, "Plans");
+    let peer = w.discussion(&ours, "Copy");
+    let desk = w.thread(None, "Desk");
+    let notes = w.thread(None, "Notes");
+    let there = w.discussion(&theirs, "Their plans");
+    let open_ask = raised(&w.ok(World::agent(&desk), Command::AskRaise(approval("Send the summary"))));
+    let sealed_ask = raised(&w.ok(World::agent(&there), Command::AskRaise(approval("Send their numbers"))));
+    // While its thread is there: named where that thread is seen.
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&notes, &format!("About [[pill:ref:ask:{open_ask}]]"))));
+    assert!(last(&w, &notes).text.contains("[ask: \"Send the summary\""), "{}", last(&w, &notes).text);
+    for sender in [w.member(), World::agent(&peer)] {
+        let refused = w.refused(sender, Command::ThreadSendAttached(attached(&here, &format!("About [[pill:ref:ask:{sealed_ask}]]"))));
+        assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+    }
+    // Once its thread is removed: nowhere, open or sealed, member or thread.
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: there.clone() }.into()));
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: desk.clone() }.into()));
+    for (sender, to, ask) in [(w.member(), &here, &sealed_ask), (World::agent(&peer), &here, &sealed_ask), (w.member(), &notes, &open_ask), (World::agent(&peer), &here, &open_ask)] {
+        let refused = w.refused(sender, Command::ThreadSendAttached(attached(to, &format!("About [[pill:ref:ask:{ask}]]"))));
+        assert!(matches!(refused, Rejected::NotFound { .. }), "{ask}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_message_of_inline_chips_or_files_alone_keeps_its_list_line() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "Daily-Driver UX");
+    let to = w.discussion(&launch, "Plans");
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&to, &format!("Ship [[pill:ref:outcome:{outcome}]]"))));
+    let text = last(&w, &to).text;
+    assert!(text.contains(")\n\nAttached:\n\n```pill-attached\n"), "{text}");
+    let mut only = attached(&to, "");
+    only.attachments = vec![AttachmentId::parse(NOTES).unwrap()];
+    only.stored = vec![kept(NOTES, "notes.pdf", "application/pdf", AttachmentClass::Pdf)];
+    w.ok(w.member(), Command::ThreadSendAttached(only));
+    let text = last(&w, &to).text;
+    assert!(text.starts_with(&format!("Attached:\n- The file \u{201C}notes.pdf\u{201D} ({NOTES}), application/pdf, goes with this message.\n\n```pill-attached\n")), "{text}");
+}

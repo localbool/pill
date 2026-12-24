@@ -1,0 +1,2038 @@
+//! Delegated work, watched by the hub without a token spent (HC-O1).
+//!
+//! - The orphaned-claim watchdog: an open item claimed by a thread at rest
+//!   with nothing that will run it (the record's one rule: no message
+//!   queued, no turn, no wait on helpers or a peer, no background work, not
+//!   snoozed, and no open ask, pending wake, live job, board watch or board
+//!   schedule) whose thread never ran is started: it is sent a kickoff,
+//!   once per claim. Idle time counts from its claim, the claim's own last
+//!   word (a renewal) and the hub's start, whichever is latest: a hub that
+//!   starts again never kicks everything at once. A claim whose thread
+//!   already ran is never let go by the watchdog while its lease is live:
+//!   a worker resting between turns (or across a session rotation) keeps
+//!   it until it closes or releases it, its lease lapses (the record's to
+//!   let go) or a check-in reclaims it.
+//! - The settlement probe: when the turn of a thread its parent (or the
+//!   thread that started it) may wait on ends, what it verifiably left
+//!   behind is kept on its row (`hub.delegation` `settled`) before the
+//!   turn's end is told, so a report says it, now or when the parent joins
+//!   it later: the files its turn edited (from the tool and structured
+//!   input of its transcript's file-editing actions, and any `changes`
+//!   entry), and, only for a thread that ran on the hub's own machine
+//!   outside any Isolated VM or sandbox, its working folder's Git state,
+//!   read by one hardened `git status` that runs no hook, filter or file
+//!   watcher of the repository's. No Git repository is never an error:
+//!   `git` is simply none. The probe runs off the runner's loop, within a
+//!   hard deadline ([`PROBE_DEADLINE`]): that thread's marks wait behind
+//!   it, in order, and are always let go.
+//! - Blocked threads and timed-out waits: an ask raised by a thread a
+//!   parent waits on to be woken on a block, and a wait's `timeout_ms`
+//!   running out, are told to the record (`hub.delegation`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::process::Stdio;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use pill_proto::command::{Delegation, DelegationNote, ThreadText};
+use pill_proto::targets::{ExecTarget, TargetKind};
+use pill_proto::transcript::{ActionState, EntryBody};
+use pill_proto::waited_parent_of;
+use pill_proto::wire::{EntryFrame, TurnMark};
+use pill_proto::{
+    Ask, AskState, Command, Event, EventKind, GitSettlementFacts, Item, Millis, NodeId, Output, Place, Project, ProjectRole, Role, RowKind, SettlementFacts, Thread, ThreadId, ThreadState, Where, Workspace,
+    SETTLEMENT_FILES_MOST, WORKSPACE_KEY,
+};
+use pill_record::SqliteStore;
+use serde_json::Value;
+
+use super::{Msg, Runner};
+
+/// How often claimed items are looked over for orphans, unless
+/// `PILL_ORPHAN_CLAIM_SWEEP_MS` says otherwise.
+pub const ORPHAN_CLAIM_SWEEP_EVERY: Duration = Duration::from_secs(15);
+/// How long a claim's thread that never ran may sit at rest before it is
+/// started (`PILL_ORPHAN_CLAIM_GRACE_MS`): long enough for the thread that
+/// made it to start it itself.
+pub const ORPHAN_CLAIM_GRACE: Duration = Duration::from_secs(120);
+/// The longest a claim's thread that never ran is held back from its
+/// kickoff while its starter still runs the turn that made the claim
+/// (`PILL_ORPHAN_CLAIM_RELEASE_MS`): a starter whose turn never ends never
+/// keeps it from starting. No claim is ever released by the watchdog.
+pub const ORPHAN_CLAIM_RELEASE_GRACE: Duration = Duration::from_secs(300);
+/// The longest each Git call of the probe may take before it is given up.
+pub const GIT_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// The longest a turn-end probe may take, whatever it waits on (the
+/// transcript's read, Git, a task that hangs, panics or is cancelled):
+/// past it the turn's end is handled with no facts.
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+/// The most pieces of a turn read back for the files it changed.
+const TURN_PIECES_MOST: usize = 2_000;
+
+/// A command id prefix of the watchdog's kickoffs: one per claim epoch.
+pub const ORPHAN_KICK: &str = "orphan-kick:";
+
+/// What the delegation watch is due to do ([`Msg::Delegation`]).
+pub enum Due {
+    /// Look over claimed items (and, the first time, waits that time out).
+    Sweep { first: bool },
+    /// A parent's wait on its threads may have timed out.
+    WaitTimeout { thread: ThreadId },
+    /// A turn's settlement probe is done: its facts kept, its end mark is
+    /// handled, then whatever marks of that thread waited behind it.
+    Probed(Box<Probed>),
+}
+
+/// A turn's settlement probe, done ([`Due::Probed`]).
+pub struct Probed {
+    thread: ThreadId,
+    seq: u64,
+    mark: TurnMark,
+    facts: Option<(pill_proto::TurnId, SettlementFacts)>,
+}
+
+/// The watch's timings, as the hub's environment sets them.
+#[derive(Clone, Copy, Debug)]
+pub struct Knobs {
+    pub sweep_every: Duration,
+    pub grace: Duration,
+    /// The cap on holding a kickoff back while its starter runs the turn
+    /// that made the claim ([`ORPHAN_CLAIM_RELEASE_GRACE`]).
+    pub release_grace: Duration,
+}
+
+fn ms_from_env(name: &str, default: Duration) -> Duration {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(default, Duration::from_millis)
+}
+
+/// The watch's timings: the defaults, or what `PILL_ORPHAN_CLAIM_*_MS` say.
+pub fn knobs() -> Knobs {
+    static KNOBS: OnceLock<Knobs> = OnceLock::new();
+    *KNOBS.get_or_init(|| Knobs {
+        sweep_every: ms_from_env("PILL_ORPHAN_CLAIM_SWEEP_MS", ORPHAN_CLAIM_SWEEP_EVERY).max(Duration::from_millis(50)),
+        grace: ms_from_env("PILL_ORPHAN_CLAIM_GRACE_MS", ORPHAN_CLAIM_GRACE),
+        release_grace: ms_from_env("PILL_ORPHAN_CLAIM_RELEASE_MS", ORPHAN_CLAIM_RELEASE_GRACE),
+    })
+}
+
+/// A runner's own state of the watch, kept beside it (the runner's fields
+/// are made where the hub starts): when it started, and the threads whose
+/// turn-end probe runs now, each with the marks that came behind it.
+#[derive(Default)]
+struct Watch {
+    started_at: Millis,
+    held: HashMap<ThreadId, Vec<(u64, TurnMark)>>,
+}
+
+fn watches() -> &'static Mutex<HashMap<usize, Watch>> {
+    static WATCHES: OnceLock<Mutex<HashMap<usize, Watch>>> = OnceLock::new();
+    WATCHES.get_or_init(Default::default)
+}
+
+/// What the watchdog does with a claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Orphan {
+    /// Its thread never ran: start it.
+    Kick,
+}
+
+/// What the watchdog does with `item`'s claim held by `thread` at `now`,
+/// before the other rows that may wake the thread are read (an open ask, a
+/// wake, a job, a board watch or schedule: `SqliteStore::thread_live_wait`).
+/// A thread that already ran (`last_turn`) keeps its live claim
+/// (`lease_until` ahead of `now`) however long it rests: between turns,
+/// across a session rotation, or after its background work ends. Only its
+/// lease lapsing (the record's to let go), its own release or close, or a
+/// check-in's reclaim ends it, never the watchdog. A thread that never ran
+/// is kicked once idle `grace`, idle time counting from the latest of its
+/// claim, the claim's own last word (a renewal) and `started_at`, the
+/// hub's start, its fresh window aside, though not while `starter` (the
+/// thread that made it, [`waited_parent_of`]) still runs the turn it was
+/// claimed in (that turn may yet start it itself), and that for no longer
+/// than `release_grace`: a starter whose turn never ends never keeps it
+/// from starting. None: leave it be.
+pub fn orphan_of(item: &Item, thread: &Thread, starter: Option<&Thread>, now: Millis, started_at: Millis, knobs: &Knobs) -> Option<Orphan> {
+    if item.state != pill_proto::ItemState::Open || item.open_waits().next().is_some() {
+        return None;
+    }
+    let claim = item.claim.as_ref().filter(|claim| claim.thread == thread.id && claim.lease_until > now)?;
+    if !thread.rests(now) {
+        return None;
+    }
+    // It ran: its live claim is its own until its lease lapses.
+    if thread.last_turn.is_some() {
+        return None;
+    }
+    let claimed_at = claim.claimed_at?;
+    let quiet_since = [Some(claimed_at), claim.active_at, Some(started_at)].into_iter().flatten().max().unwrap_or(claimed_at);
+    let quiet = now - quiet_since;
+    if quiet < knobs.release_grace.as_millis() as Millis && starter.is_some_and(|starter| in_creating_turn(starter, claimed_at)) {
+        return None;
+    }
+    (quiet >= knobs.grace.as_millis() as Millis).then_some(Orphan::Kick)
+}
+
+/// Whether `starter` still runs the turn a claim made at `claimed_at` came
+/// in: a turn runs, and none of its turns ended since the claim. Once that
+/// turn ends, a later one of its own never holds the kickoff back.
+pub fn in_creating_turn(starter: &Thread, claimed_at: Millis) -> bool {
+    starter.state == ThreadState::Running && starter.turn.is_some() && starter.last_turn.as_ref().is_none_or(|last| last.at <= claimed_at)
+}
+
+/// Where a thread runs now: its own target, else its role's, else its
+/// project's, else the workspace's (the record's `targets::effective_target`
+/// as rows read).
+pub fn effective_target(thread: &Thread, role: Option<&Role>, project: Option<&Project>, workspace: Option<&Workspace>) -> Option<ExecTarget> {
+    pill_proto::targets::effective_for_role(thread.target.as_ref(), role.and_then(|r| r.target.as_ref()), project.and_then(|p| p.target.as_ref()), workspace.and_then(|w| w.default_target.as_ref()))
+}
+
+/// Whether the hub may read a thread's working folder itself: the thread
+/// runs outside any Isolated VM or sandbox (its effective target), and its
+/// turn ran on the hub's own machine (`ran_on` one of `local`, or its place
+/// is here). Anything else is never probed: a confined thread's folder is
+/// its, and a folder of another machine is not this one's.
+pub fn may_probe_folder(effective: Option<&ExecTarget>, ran_on: Option<&NodeId>, place_here: bool, local: &[NodeId]) -> bool {
+    if effective.is_some_and(|t| matches!(t.kind(), TargetKind::Vm | TargetKind::Sandbox)) {
+        return false;
+    }
+    if let Some(ExecTarget::Node { node }) = effective {
+        if !local.contains(node) {
+            return false;
+        }
+    }
+    ran_on.is_some_and(|node| local.contains(node)) || (ran_on.is_none() && place_here)
+}
+
+/// The tools that change files, by the canonical id a node gives an
+/// action (`tool_id`): the engine's own (`write_file`, `edit_file`,
+/// `apply_patch`, whatever harness called them), and the names harnesses
+/// call theirs by when the engine passes them on as they are (Claude
+/// Code's `MultiEdit` and `NotebookEdit`, Antigravity's
+/// `replace_file_content`, an editor tool's `str_replace_editor`). Never
+/// an MCP tool (`mcp:<server>:<tool>`): one called `delete_file` or
+/// `write_file` may change a file elsewhere (a GitHub repository), not in
+/// the thread's folder. Nothing else: a Pill action narrated as an edit
+/// (`Updated deliverable`, `Updated dependencies`) is no file's.
+const FILE_TOOLS: &[&str] = &[
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "multi_edit",
+    "create_file",
+    "delete_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "str_replace_editor",
+    "str_replace_based_edit_tool",
+    "search_replace",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+];
+
+/// The engine's kinds of call that change files, as the call an action's
+/// detail keeps says them (`kind`), for a node that gave no `tool_id`.
+const FILE_KINDS: &[&str] = &["writeFile", "editFile", "applyPatch"];
+
+/// The keys a tool's input names the file it changes by.
+const PATH_KEYS: &[&str] = &["path", "file_path", "filePath", "filepath", "target_file", "TargetFile", "targetFile", "notebook_path", "absolute_path", "AbsolutePath"];
+
+/// The keys a tool's input names several files by.
+const PATHS_KEYS: &[&str] = &["paths", "files", "file_paths", "filePaths"];
+
+/// The keys a patch tool's input carries its patch in (`zeron_proto`'s
+/// `patch_input_files` reads the same).
+const PATCH_KEYS: &[&str] = &["patch", "patchText", "patch_text", "input", "diff"];
+
+/// Whether an action's tool changes files: by its `tool_id`, else by the
+/// kind of call its detail keeps.
+fn edits_files(tool_id: Option<&str>, kind: Option<&str>) -> bool {
+    match tool_id {
+        Some(id) => !id.starts_with("mcp:") && FILE_TOOLS.contains(&id),
+        None => kind.is_some_and(|kind| FILE_KINDS.contains(&kind)),
+    }
+}
+
+/// The files a file-changing call names, as it was called (an action's
+/// detail `input`: the engine's call, its tool's own input under `input`
+/// for a tool it passes on): its path, its paths, or the files a patch it
+/// carries adds, updates, deletes or moves to. An editor tool's call that
+/// only views a file names none.
+fn files_of_call(call: &Value) -> Vec<String> {
+    if only_views(call) {
+        return Vec::new();
+    }
+    let inner = call.get("input").filter(|input| input.is_object());
+    let mut files: Vec<String> = Vec::new();
+    for input in [Some(call), inner].into_iter().flatten() {
+        for key in PATH_KEYS {
+            if let Some(path) = input.get(*key).and_then(Value::as_str) {
+                files.push(path.to_owned());
+            }
+        }
+        for key in PATHS_KEYS {
+            if let Some(paths) = input.get(*key).and_then(Value::as_array) {
+                files.extend(paths.iter().filter_map(|path| path.as_str().or_else(|| path.get("path").and_then(Value::as_str))).map(str::to_owned));
+            }
+        }
+        for key in PATCH_KEYS {
+            if let Some(patch) = input.get(*key).and_then(Value::as_str) {
+                files.extend(patch_files(patch));
+            }
+        }
+    }
+    files
+}
+
+/// Whether a call only views a file (an editor tool's `view`), itself or
+/// in the input it passes on.
+fn only_views(call: &Value) -> bool {
+    let inner = call.get("input").filter(|input| input.is_object());
+    [Some(call), inner].into_iter().flatten().any(|input| input.get("command").and_then(Value::as_str) == Some("view"))
+}
+
+/// The files a patch's text changes, each once in the order it names them:
+/// the same reading, rules and fixtures as `crates/proto/src/agent.rs`
+/// `patch_files` (the node's) and `pill/client/app/src/thread/actionFile.ts`
+/// `patchFiles` (the app's), kept apart so this workspace takes no
+/// dependency on `zeron-proto`; change all three together.
+///
+/// A patch in the `apply_patch` form names them on its `*** Add File:`,
+/// `*** Update File:`, `*** Delete File:` and `*** Move to:` lines, and only
+/// those (a `+++` line inside it is its text, a header with no file names
+/// none); one with none of those is read as a unified diff: each `+++` line's
+/// file (its `b/` dropped, cut at a tab), or for a file it deletes
+/// (`+++ /dev/null`) the `---` line's before it (its `a/` dropped).
+///
+/// A hunk's body is counted by its header (`@@ -1,3 +1,4 @@`), so a line it
+/// removes or adds that starts `-- ` or `++ ` is never read as a file. A blank
+/// line in a body is a context line whose space was trimmed. A body ends
+/// early, its header overcounting, at any other line, at a `-` or `+` line it
+/// has no room left for, and at a `---`, `+++`, `@@ -` run of lines unless that
+/// run is exactly the one removed and one added line it still owes before its
+/// next hunk and its two lines name different files (neither `/dev/null`). A
+/// `---`, `+++` pair naming one file (or one side `/dev/null`) with `a/` and
+/// `b/` prefixes ends a body even with no hunk header after it (a bare `@@`, or
+/// a truncated patch); one without those prefixes (`--- x ` / `+++ x`) stays its
+/// text.
+pub fn patch_files(patch: &str) -> Vec<String> {
+    const HEADS: [&str; 4] = ["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"];
+    const NULL: &str = "/dev/null";
+    let mut files: Vec<String> = Vec::new();
+    let mut keep = |file: &str| {
+        let file = file.trim();
+        if !file.is_empty() && file != NULL && !files.iter().any(|kept| kept == file) {
+            files.push(file.to_owned());
+        }
+    };
+    let heads: Vec<&str> = patch.lines().filter_map(|line| HEADS.iter().find_map(|head| line.trim_end().strip_prefix(head))).collect();
+    if !heads.is_empty() {
+        heads.into_iter().for_each(&mut keep);
+        return files;
+    }
+    // A unified diff's file name ends at a tab (a timestamp may follow).
+    let head = |rest: &str| rest.split('\t').next().unwrap_or_default().trim().to_owned();
+    let name = |rest: &str, prefix: &str| {
+        let rest = head(rest);
+        rest.strip_prefix(prefix).map(str::to_owned).unwrap_or(rest)
+    };
+    let lines: Vec<&str> = patch.lines().collect();
+    let mut before: Option<String> = None;
+    // The lines of before (`old`) and after (`new`) the open hunk still owes.
+    let (mut old, mut new) = (0usize, 0usize);
+    for (at, line) in lines.iter().copied().enumerate() {
+        if old > 0 || new > 0 {
+            let next_file = line.strip_prefix("--- ").zip(lines.get(at + 1).and_then(|l| l.strip_prefix("+++ "))).is_some_and(|(a_rest, b_rest)| {
+                let (a_head, b_head) = (head(a_rest), head(b_rest));
+                let (a, b) = (name(a_rest, "a/"), name(b_rest, "b/"));
+                // Both name one file, or one side is the file added or deleted.
+                let same_or_null = !a.is_empty() && !b.is_empty() && (a != NULL || b != NULL) && (a == b || a == NULL || b == NULL);
+                let ab_prefixed = (a_head.starts_with("a/") || a == NULL) && (b_head.starts_with("b/") || b == NULL);
+                let has_hunk = lines.get(at + 2).is_some_and(|l| hunk_counts(l).is_some());
+                (has_hunk && ((old, new) != (1, 1) || same_or_null)) || (same_or_null && ab_prefixed)
+            });
+            match line.as_bytes().first() {
+                _ if next_file => {}
+                None | Some(b' ') => {
+                    old = old.saturating_sub(1);
+                    new = new.saturating_sub(1);
+                    continue;
+                }
+                Some(b'-') if old > 0 => {
+                    old -= 1;
+                    continue;
+                }
+                Some(b'+') if new > 0 => {
+                    new -= 1;
+                    continue;
+                }
+                Some(b'\\') => continue,
+                _ => {}
+            }
+            // The hunk ends early: read this line as a header.
+            (old, new) = (0, 0);
+        }
+        if let Some(counts) = hunk_counts(line) {
+            (old, new) = counts;
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            before = Some(name(rest, "a/"));
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            let after = name(rest, "b/");
+            match before.take() {
+                Some(deleted) if after == NULL => keep(&deleted),
+                _ => keep(&after),
+            }
+        }
+    }
+    files
+}
+
+/// A unified diff hunk header's (`@@ -1,3 +1,4 @@`) counts of before and
+/// after lines its body holds, an unsaid count being one; `None` for any
+/// other line. The same as `crates/proto/src/agent.rs` `hunk_counts`.
+fn hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let count = |range: &str| {
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(start) && digits(count)).then(|| count.parse().ok()).flatten()
+    };
+    let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    Some((count(old)?, count(new)?))
+}
+
+/// The files one finished action changed, by its tool (`tool_id`) and
+/// every input its call was given in its block (`inputs`, oldest first):
+/// the newest says what the call is ([`FILE_TOOLS`], else its kind), and
+/// the paths of every one count. None for a call that only views a file,
+/// nor for any other tool (a shell command's are [`exec_written_paths`]).
+/// As given, unsorted and possibly repeated.
+pub fn action_changed_files(tool_id: Option<&str>, inputs: &[&Value]) -> Vec<String> {
+    let calls: Vec<CallSummary> = inputs.iter().map(|input| CallSummary::of(input)).collect();
+    summary_changed_files(tool_id, &calls)
+}
+
+/// [`action_changed_files`], of the calls as [`CallSummary::of`] keeps
+/// them: what is read of a call to know the files it changed, without the
+/// call itself (a file's whole content, an edit's old and new text).
+pub fn summary_changed_files(tool_id: Option<&str>, calls: &[CallSummary]) -> Vec<String> {
+    let newest = calls.last();
+    if !edits_files(tool_id, newest.and_then(|call| call.kind.as_deref())) || newest.is_some_and(|call| call.only_views) {
+        return Vec::new();
+    }
+    calls.iter().flat_map(|call| call.files.iter().cloned()).collect()
+}
+
+/// The longest kind of call a [`CallSummary`] keeps; a longer one is no
+/// kind the hub knows.
+const CALL_KIND_MOST: usize = 64;
+
+/// What is read of one call an action was given ([`action_changed_files`],
+/// [`exec_written_paths`]), kept in place of the call: its kind, whether it
+/// only views a file, the files it names ([`files_of_call`]) and, for a
+/// shell command, the command. A file's content or an edit's text is never
+/// kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallSummary {
+    pub kind: Option<String>,
+    pub only_views: bool,
+    pub files: Vec<String>,
+    /// Its `command` (or the `command` of the input it passes on), as one
+    /// line, or as words each quoted so it reads back as it was split.
+    pub command: Option<String>,
+}
+
+impl CallSummary {
+    pub fn of(call: &Value) -> CallSummary {
+        CallSummary {
+            kind: call.get("kind").and_then(Value::as_str).filter(|kind| kind.len() <= CALL_KIND_MOST).map(str::to_owned),
+            only_views: only_views(call),
+            files: files_of_call(call),
+            command: command_of(call),
+        }
+    }
+
+    /// Kept as a node's reader keeps it while its action runs: at most
+    /// `files_most` files of at most [`PATH_MOST`] bytes each, and a command
+    /// only when `wants_command` and it is no longer than
+    /// [`EXEC_COMMAND_MOST`] (a longer one names nothing).
+    pub fn of_bounded(call: &Value, files_most: usize, wants_command: bool) -> CallSummary {
+        let mut kept = CallSummary {
+            kind: call.get("kind").and_then(Value::as_str).filter(|kind| kind.len() <= CALL_KIND_MOST).map(str::to_owned),
+            only_views: only_views(call),
+            files: Vec::new(),
+            command: None,
+        };
+        for file in files_of_call(call) {
+            if kept.files.len() >= files_most {
+                break;
+            }
+            if file.len() <= PATH_MOST {
+                kept.files.push(file);
+            }
+        }
+        if wants_command {
+            kept.command = command_of(call).filter(|command| command.len() <= EXEC_COMMAND_MOST);
+        }
+        kept
+    }
+
+    /// About how many bytes it holds.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<CallSummary>() + self.kind.as_ref().map_or(0, String::len) + self.files.iter().map(|file| file.len() + std::mem::size_of::<String>()).sum::<usize>() + self.command.as_ref().map_or(0, String::len)
+    }
+}
+
+/// The longest path a [`CallSummary`] kept by a node's reader holds.
+pub const PATH_MOST: usize = 4_096;
+
+/// The shell command a call was given: its `command` (or the `command` of
+/// the input it passes on), as one line or as words (each quoted, so it
+/// reads back as it was split).
+fn command_of(call: &Value) -> Option<String> {
+    let inner = call.get("input").filter(|inner| inner.is_object());
+    let command = [Some(call), inner].into_iter().flatten().find_map(|input| input.get("command"))?;
+    match command {
+        Value::String(line) => Some(line.clone()),
+        Value::Array(words) => {
+            let words: Vec<String> = words.iter().map(|word| word.as_str().map(|word| format!("'{}'", word.replace('\'', "'\\''")))).collect::<Option<_>>()?;
+            (!words.is_empty()).then(|| words.join(" "))
+        }
+        _ => None,
+    }
+}
+
+/// A path as a report says it: relative to the thread's working folder
+/// when it lies in it, else as it was given.
+fn said_path(path: &str, folder: Option<&Path>) -> Option<String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let relative = folder.and_then(|folder| Path::new(path).strip_prefix(folder).ok()).map(|rest| rest.to_string_lossy().into_owned()).filter(|rest| !rest.is_empty());
+    Some(relative.unwrap_or_else(|| path.to_owned()))
+}
+
+/// The files a turn changed, from its transcript's pieces up to its end
+/// (`pieces`, lowest first, each action with the detail kept beside it):
+/// every finished action after its start mark whose tool changes files
+/// ([`FILE_TOOLS`]), by the paths its call named, and every `changes`
+/// entry; each path
+/// once, in order, relative to `folder` when it lies in it. Never read
+/// from the action's label: a label shortens paths and says Pill's own
+/// actions with edit verbs. Past [`SETTLEMENT_FILES_MOST`] counted.
+pub fn changed_files(pieces: &[EntryFrame], folder: Option<&Path>) -> (Vec<String>, usize) {
+    let mut turn: Vec<&EntryFrame> = Vec::new();
+    for piece in pieces.iter().rev() {
+        if matches!(piece.turn, Some(TurnMark::Started { .. })) {
+            break;
+        }
+        turn.push(piece);
+    }
+    turn.reverse();
+    // What each action was given, by its block, oldest first: a call said
+    // again (a harness that types it anew as it learns more, as an ACP
+    // agent's placeholder edit becomes an edit of a named file) carries
+    // what it is given each time. The newest says what the call is; the
+    // paths of every one count.
+    let mut calls: HashMap<u64, Vec<&Value>> = HashMap::new();
+    for piece in &turn {
+        if let Some(input) = piece.detail.as_ref().and_then(|detail| detail.input.as_ref()) {
+            calls.entry(piece.block).or_default().push(input);
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut add = |path: &str| {
+        if let Some(path) = said_path(path, folder) {
+            if seen.insert(path.clone()) {
+                files.push(path);
+            }
+        }
+    };
+    for piece in turn {
+        match &piece.entry {
+            Some(EntryBody::Changes { files: changed, .. }) => changed.iter().for_each(|file| add(&file.path)),
+            Some(EntryBody::Action { state: ActionState::Done, tool_id, .. }) => {
+                let given = calls.get(&piece.block).map(Vec::as_slice).unwrap_or_default();
+                action_changed_files(tool_id.as_deref(), given).iter().for_each(|path| add(path));
+            }
+            _ => {}
+        }
+    }
+    let more = files.len().saturating_sub(SETTLEMENT_FILES_MOST);
+    files.truncate(SETTLEMENT_FILES_MOST);
+    (files, more)
+}
+
+// ------------------------------------------- what a shell command wrote
+
+/// The most paths [`exec_written_paths`] gives for one command.
+const EXEC_PATHS_MOST: usize = 64;
+
+/// The longest command [`exec_written_paths`] reads (64 KiB): a longer one
+/// names nothing, so reading it stays quick on a node's reader.
+pub const EXEC_COMMAND_MOST: usize = 64 * 1024;
+
+/// The longest inline script [`exec_written_paths`] reads (64 KiB).
+const SCRIPT_MOST: usize = 64 * 1024;
+
+/// How deep [`exec_written_paths`] reads shells' `-c` scripts inside a
+/// command (`bash -lc '…'`).
+const EXEC_NESTING_MOST: usize = 4;
+
+/// How many calls of one head (`open(`) a script is read for, how far into
+/// each, and how many of its arguments: only short literals are ever used,
+/// so a script full of unclosed calls is read in linear time.
+const CALLS_MOST: usize = 64;
+const CALL_READ_MOST: usize = 4_096;
+const CALL_ARGS_MOST: usize = 8;
+
+/// What a call in an inline script that writes is written with: a write
+/// call, or a mode that opens a file to write.
+const SCRIPT_WRITES: &[&str] = &[
+    "write_text",
+    "write_bytes",
+    "writeFile",
+    "writeFileSync",
+    "appendFile",
+    "appendFileSync",
+    "createWriteStream",
+    "json.dump(",
+    ".write(",
+    "File.write",
+    "os.replace",
+    "os.rename",
+    "fs.rename",
+    "fs.renameSync",
+    "shutil.move",
+];
+
+/// The modes that open a file to write, quoted as a script says them.
+const WRITE_MODES: &[&str] = &["w", "w+", "wb", "wb+", "a", "a+", "ab", "r+", "rb+", "x", "xb"];
+
+/// The files a shell command (an `exec` action's `command`) writes, as far
+/// as the command itself says: an output redirect's target (`>`, `>>`,
+/// `>|`, `1>`, `1>>`, `&>`, `&>>`, never a device nor another stream, nor
+/// a comparison in `[[ … ]]`), `tee`'s files, the files `sed -i` and
+/// `perl -i` edit in place, where `cp` and `mv` copy or move to, the files
+/// a patch given to `apply_patch` names, and, for an inline `python`,
+/// `node`, `ruby` or `perl` script (`-c`/`-e`, or a here-document), the
+/// files it plainly writes, only when it says it writes (a write call or a
+/// write mode). A shell's `-c` script is read as a command of its own. A
+/// relative path after `cd <absolute folder>` (through `&&`, `;` or a new
+/// line, within its subshell) is given under that folder only; with no
+/// folder known, as it was written. A word the shell would expand (`$`, a
+/// backquote, `*`, `?`) names nothing. A command that only reads (`cat`,
+/// `grep`, `jq . a.json`, `git diff`) gives none, and so does one longer
+/// than [`EXEC_COMMAND_MOST`]. Each path once, in order, at most
+/// [`EXEC_PATHS_MOST`].
+pub fn exec_written_paths(command: &str) -> Vec<String> {
+    if command.len() > EXEC_COMMAND_MOST {
+        return Vec::new();
+    }
+    let mut out = ExecWrites::default();
+    written_by(command, None, 0, &mut out);
+    out.paths
+}
+
+#[derive(Default)]
+struct ExecWrites {
+    paths: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl ExecWrites {
+    fn push(&mut self, path: String) {
+        if self.paths.len() < EXEC_PATHS_MOST && self.seen.insert(path.clone()) {
+            self.paths.push(path);
+        }
+    }
+
+    /// A target as the command named it: under `cwd` when it is relative
+    /// and the folder is known, else as written. None past [`PATH_MOST`]
+    /// bytes, nor one under a home folder (`~`) the hub cannot know.
+    fn target(&mut self, target: &str, cwd: Option<&str>) {
+        let target = target.trim();
+        if target.is_empty() || target == "-" || target.len() > PATH_MOST || target.starts_with("/dev/") || target.starts_with(['&', '~']) || target.contains(['$', '`', '*', '?']) {
+            return;
+        }
+        if target.starts_with('/') {
+            self.push(target.to_owned());
+            return;
+        }
+        let relative = target.strip_prefix("./").unwrap_or(target);
+        if relative.is_empty() {
+            return;
+        }
+        match cwd {
+            Some(dir) => {
+                let dir = dir.trim_end_matches('/');
+                if dir.len() + 1 + relative.len() <= PATH_MOST {
+                    self.push(format!("{dir}/{relative}"));
+                }
+            }
+            None => self.push(relative.to_owned()),
+        }
+    }
+}
+
+/// One shell token.
+#[derive(Debug)]
+enum Tok {
+    Word(String),
+    /// Between commands: whether a `cd` before it holds after it (`&&`,
+    /// `;`, a new line) or not (`|`, `||`, `&`).
+    Sep(bool),
+    /// A subshell's `(` and `)`: a `cd` inside holds only until it closes.
+    Open,
+    Close,
+    /// An output redirect to a file: the next word is its target.
+    Out,
+    /// Another redirect taking a word (`<`, `2>`, `<<<`): skipped.
+    Skip,
+    /// A here-document's body, for the command it feeds.
+    Here(String),
+}
+
+/// Splits a command into words (quotes taken off), separators, subshells
+/// and redirects, roughly as a POSIX shell does; `$(…)` and backquotes
+/// stay in their word, unread. In one pass.
+struct Lexer {
+    chars: Vec<char>,
+    at: usize,
+    toks: Vec<Tok>,
+    word: String,
+    quoted: bool,
+    heredocs: Vec<(String, bool)>,
+    want_delimiter: Option<bool>,
+    /// Inside `[[ … ]]`, where `<` and `>` compare.
+    in_test: bool,
+}
+
+impl Lexer {
+    fn flush(&mut self) {
+        if self.word.is_empty() && !self.quoted {
+            return;
+        }
+        let word = std::mem::take(&mut self.word);
+        let quoted = std::mem::take(&mut self.quoted);
+        if let Some(strip) = self.want_delimiter.take() {
+            self.heredocs.push((word, strip));
+            return;
+        }
+        if !quoted {
+            match word.as_str() {
+                "[[" => self.in_test = true,
+                "]]" => self.in_test = false,
+                _ => {}
+            }
+        }
+        self.toks.push(Tok::Word(word));
+    }
+
+    fn sep(&mut self, tok: Tok) {
+        self.flush();
+        self.in_test = false;
+        self.toks.push(tok);
+    }
+
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    /// Each here-document waiting, from the line after the one that named
+    /// it.
+    fn bodies(&mut self) {
+        for (delimiter, strip) in std::mem::take(&mut self.heredocs) {
+            let mut body = String::new();
+            while self.at < self.chars.len() {
+                let end = self.chars[self.at..].iter().position(|&c| c == '\n').map_or(self.chars.len(), |n| self.at + n);
+                let line: String = self.chars[self.at..end].iter().collect();
+                self.at = end + 1;
+                let said = if strip { line.trim_start_matches('\t') } else { line.as_str() };
+                if said == delimiter {
+                    break;
+                }
+                body.push_str(&line);
+                body.push('\n');
+            }
+            self.toks.push(Tok::Here(body));
+        }
+    }
+
+    fn lex(command: &str) -> Vec<Tok> {
+        let mut lx = Lexer { chars: command.chars().collect(), at: 0, toks: Vec::new(), word: String::new(), quoted: false, heredocs: Vec::new(), want_delimiter: None, in_test: false };
+        while lx.at < lx.chars.len() {
+            let c = lx.chars[lx.at];
+            match c {
+                ' ' | '\t' | '\r' => {
+                    lx.flush();
+                    lx.at += 1;
+                }
+                '\n' => {
+                    lx.flush();
+                    lx.at += 1;
+                    lx.bodies();
+                    lx.sep(Tok::Sep(true));
+                }
+                ';' => {
+                    lx.sep(Tok::Sep(true));
+                    lx.at += 1;
+                }
+                '(' => {
+                    lx.sep(Tok::Open);
+                    lx.at += 1;
+                }
+                ')' => {
+                    lx.sep(Tok::Close);
+                    lx.at += 1;
+                }
+                '&' => match lx.peek(1) {
+                    Some('&') => {
+                        lx.sep(Tok::Sep(true));
+                        lx.at += 2;
+                    }
+                    Some('>') => {
+                        lx.flush();
+                        lx.toks.push(Tok::Out);
+                        lx.at += if lx.peek(2) == Some('>') { 3 } else { 2 };
+                    }
+                    _ => {
+                        lx.sep(Tok::Sep(false));
+                        lx.at += 1;
+                    }
+                },
+                '|' => {
+                    lx.sep(Tok::Sep(false));
+                    lx.at += if matches!(lx.peek(1), Some('|' | '&')) { 2 } else { 1 };
+                }
+                '>' | '<' if lx.in_test => {
+                    // A comparison in `[[ … ]]`: no file.
+                    lx.flush();
+                    lx.toks.push(Tok::Word(c.to_string()));
+                    lx.at += 1;
+                }
+                '>' => {
+                    // A stream's number right before it (`2>`) is no word.
+                    let stream = (!lx.quoted && !lx.word.is_empty() && lx.word.chars().all(|c| c.is_ascii_digit())).then(|| std::mem::take(&mut lx.word));
+                    lx.flush();
+                    lx.at += 1;
+                    if matches!(lx.peek(0), Some('>' | '|')) {
+                        lx.at += 1;
+                    }
+                    if lx.peek(0) == Some('&') {
+                        // A stream copied onto another (`2>&1`, `>&2`): no file.
+                        lx.at += 1;
+                        let rest = lx.chars[lx.at..].iter().take_while(|c| c.is_ascii_digit() || **c == '-').count();
+                        if rest > 0 {
+                            lx.at += rest;
+                            continue;
+                        }
+                    }
+                    lx.toks.push(if stream.as_deref().is_none_or(|n| n == "1") { Tok::Out } else { Tok::Skip });
+                }
+                '<' => {
+                    lx.flush();
+                    if lx.peek(1) == Some('<') {
+                        if lx.peek(2) == Some('<') {
+                            lx.toks.push(Tok::Skip);
+                            lx.at += 3;
+                        } else {
+                            let strip = lx.peek(2) == Some('-');
+                            lx.want_delimiter = Some(strip);
+                            lx.at += if strip { 3 } else { 2 };
+                        }
+                    } else if lx.peek(1) == Some('(') {
+                        // A process substitution reads; its words are its own.
+                        lx.at = closing(&lx.chars, lx.at + 1);
+                    } else {
+                        lx.toks.push(Tok::Skip);
+                        lx.at += 1;
+                        if lx.peek(0) == Some('&') {
+                            lx.at += 1;
+                        }
+                    }
+                }
+                '#' if lx.word.is_empty() && !lx.quoted => {
+                    while lx.at < lx.chars.len() && lx.chars[lx.at] != '\n' {
+                        lx.at += 1;
+                    }
+                }
+                '\'' => {
+                    lx.quoted = true;
+                    lx.at += 1;
+                    while lx.at < lx.chars.len() && lx.chars[lx.at] != '\'' {
+                        lx.word.push(lx.chars[lx.at]);
+                        lx.at += 1;
+                    }
+                    lx.at += 1;
+                }
+                '"' => {
+                    lx.quoted = true;
+                    lx.at += 1;
+                    while lx.at < lx.chars.len() && lx.chars[lx.at] != '"' {
+                        if lx.chars[lx.at] == '\\' && matches!(lx.peek(1), Some('"' | '\\' | '$' | '`' | '\n')) {
+                            if lx.chars[lx.at + 1] != '\n' {
+                                lx.word.push(lx.chars[lx.at + 1]);
+                            }
+                            lx.at += 2;
+                            continue;
+                        }
+                        lx.word.push(lx.chars[lx.at]);
+                        lx.at += 1;
+                    }
+                    lx.at += 1;
+                }
+                '\\' => {
+                    if let Some(next) = lx.peek(1).filter(|next| *next != '\n') {
+                        lx.word.push(next);
+                    }
+                    lx.at += 2;
+                }
+                '$' if lx.peek(1) == Some('(') => {
+                    let end = closing(&lx.chars, lx.at + 1);
+                    let taken: String = lx.chars[lx.at..end].iter().collect();
+                    lx.word.push_str(&taken);
+                    lx.at = end;
+                }
+                '$' if lx.peek(1) == Some('\'') => {
+                    lx.quoted = true;
+                    lx.at += 2;
+                    while lx.at < lx.chars.len() && lx.chars[lx.at] != '\'' {
+                        if lx.chars[lx.at] == '\\' && lx.at + 1 < lx.chars.len() {
+                            lx.word.push(match lx.chars[lx.at + 1] {
+                                'n' => '\n',
+                                't' => '\t',
+                                other => other,
+                            });
+                            lx.at += 2;
+                            continue;
+                        }
+                        lx.word.push(lx.chars[lx.at]);
+                        lx.at += 1;
+                    }
+                    lx.at += 1;
+                }
+                '`' => {
+                    let end = lx.chars[lx.at + 1..].iter().position(|&c| c == '`').map_or(lx.chars.len(), |n| lx.at + 2 + n).min(lx.chars.len());
+                    let taken: String = lx.chars[lx.at..end].iter().collect();
+                    lx.word.push_str(&taken);
+                    lx.at = end;
+                }
+                other => {
+                    lx.word.push(other);
+                    lx.at += 1;
+                }
+            }
+        }
+        lx.flush();
+        lx.toks
+    }
+}
+
+/// Past the parenthesis that closes the one at `open`, quotes aside.
+fn closing(chars: &[char], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (i, &c) in chars.iter().enumerate().skip(open) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    chars.len()
+}
+
+/// One simple command: its words, the files its redirects write, the
+/// here-documents it is fed, and whether a `cd` in it holds after it.
+#[derive(Default)]
+struct Simple {
+    words: Vec<String>,
+    outs: Vec<String>,
+    here: Vec<String>,
+    carries: bool,
+}
+
+/// A command's simple commands, and where its subshells open and close.
+enum Part {
+    Simple(Simple),
+    Open,
+    Close,
+}
+
+fn parts(toks: Vec<Tok>) -> Vec<Part> {
+    let mut all: Vec<Part> = Vec::new();
+    let mut now = Simple::default();
+    let mut toks = toks.into_iter();
+    let end = |all: &mut Vec<Part>, now: &mut Simple, carries: bool| {
+        let mut done = std::mem::take(now);
+        done.carries = carries;
+        all.push(Part::Simple(done));
+    };
+    while let Some(tok) = toks.next() {
+        match tok {
+            Tok::Word(word) => now.words.push(word),
+            Tok::Out => {
+                if let Some(Tok::Word(target)) = toks.next() {
+                    now.outs.push(target);
+                }
+            }
+            Tok::Skip => {
+                toks.next();
+            }
+            Tok::Here(body) => now.here.push(body),
+            Tok::Sep(carries) => end(&mut all, &mut now, carries),
+            Tok::Open => {
+                end(&mut all, &mut now, true);
+                all.push(Part::Open);
+            }
+            Tok::Close => {
+                end(&mut all, &mut now, true);
+                all.push(Part::Close);
+            }
+        }
+    }
+    end(&mut all, &mut now, false);
+    all
+}
+
+/// The command a simple command runs: past variables it sets, the shell's
+/// own words (`then`, `do`, `!`, `{`) and the commands that only run
+/// another (`sudo`, `env`, `nohup`, `time`, `timeout`, `nice`).
+fn command_words(words: &[String]) -> &[String] {
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].as_str();
+        let assigns = word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit()));
+        match word {
+            "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "nohup" | "command" | "builtin" | "exec" => at += 1,
+            "sudo" | "env" | "nice" | "stdbuf" => {
+                at += 1;
+                while at < words.len() && (words[at].starts_with('-') || (word == "env" && words[at].contains('='))) {
+                    // A flag whose value follows it.
+                    let takes = matches!(words[at].as_str(), "-u" | "-g" | "-n" | "-C" | "-o" | "-e" | "-i");
+                    at += if takes && word != "env" { 2 } else { 1 };
+                }
+            }
+            "timeout" => {
+                at += 1;
+                while at < words.len() && words[at].starts_with('-') {
+                    at += if matches!(words[at].as_str(), "-s" | "-k") { 2 } else { 1 };
+                }
+                // Its time.
+                at += 1;
+            }
+            _ if assigns => at += 1,
+            _ => break,
+        }
+    }
+    &words[at.min(words.len())..]
+}
+
+/// A program's name without its folder.
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// The working folder after `cd <words>` from `cwd`: known only while it is
+/// absolute and no longer than [`PATH_MOST`] bytes.
+fn cd_to(args: &[String], cwd: Option<&str>) -> Option<String> {
+    let dir = args.iter().find(|arg| !arg.starts_with('-') || arg.as_str() == "-")?;
+    if dir == "-" || dir.starts_with('~') || dir.contains(['$', '`', '*', '?']) {
+        return None;
+    }
+    if dir.starts_with('/') {
+        let dir = dir.trim_end_matches('/');
+        if dir.len() > PATH_MOST {
+            return None;
+        }
+        return Some(if dir.is_empty() { "/".to_owned() } else { dir.to_owned() });
+    }
+    let dir = dir.trim_end_matches('/');
+    let dir = dir.strip_prefix("./").unwrap_or(dir);
+    let cwd = cwd?.trim_end_matches('/');
+    (cwd.len() + 1 + dir.len() <= PATH_MOST).then(|| format!("{cwd}/{dir}"))
+}
+
+/// How many subshells deep [`written_by`] keeps the folder each was
+/// entered in; deeper, the folder is unknown until they close.
+const SUBSHELLS_MOST: usize = 64;
+
+fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
+    // Shared, so entering a subshell copies no folder.
+    let mut cwd: Option<Rc<str>> = start.map(Rc::from);
+    // The folder each open subshell was entered in, at most
+    // [`SUBSHELLS_MOST`]; those opened past it are only counted.
+    let mut outer: Vec<Option<Rc<str>>> = Vec::new();
+    let mut past: usize = 0;
+    for part in parts(Lexer::lex(command)) {
+        let simple = match part {
+            Part::Open => {
+                if outer.len() < SUBSHELLS_MOST {
+                    outer.push(cwd.clone());
+                } else {
+                    past += 1;
+                    cwd = None;
+                }
+                continue;
+            }
+            Part::Close => {
+                if past > 0 {
+                    // Still past the cap: the folder stays unknown, so a `cd`
+                    // in a deeper subshell never leaks out of it.
+                    past -= 1;
+                    cwd = None;
+                } else if let Some(entered) = outer.pop() {
+                    cwd = entered;
+                }
+                continue;
+            }
+            Part::Simple(simple) => simple,
+        };
+        for target in &simple.outs {
+            out.target(target, cwd.as_deref());
+        }
+        let words = command_words(&simple.words);
+        let Some((first, args)) = words.split_first() else { continue };
+        let name = program(first);
+        match name {
+            "cd" | "pushd" => {
+                if simple.carries {
+                    cwd = cd_to(args, cwd.as_deref()).map(Rc::from);
+                }
+            }
+            "tee" => args.iter().filter(|arg| !arg.starts_with('-')).for_each(|file| out.target(file, cwd.as_deref())),
+            "sed" | "gsed" => sed_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
+            "cp" | "mv" => copy_destination(args).into_iter().for_each(|file| out.target(&file, cwd.as_deref())),
+            "apply_patch" | "applypatch" => {
+                for patch in args.iter().chain(simple.here.iter()) {
+                    patch_files(patch).iter().for_each(|file| out.target(file, cwd.as_deref()));
+                }
+            }
+            "bash" | "sh" | "zsh" | "dash" | "ksh" => {
+                if depth < EXEC_NESTING_MOST {
+                    if let Some(script) = shell_script(args) {
+                        written_by(script, cwd.as_deref(), depth + 1, out);
+                    } else if shell_flags_only(args) {
+                        for body in &simple.here {
+                            written_by(body, cwd.as_deref(), depth + 1, out);
+                        }
+                    }
+                }
+            }
+            "perl" if perl_in_place(args) => perl_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
+            _ => {
+                if let Some(scripts) = inline_scripts(name, args, &simple.here) {
+                    for script in scripts {
+                        script_writes(script).iter().for_each(|file| out.target(file, cwd.as_deref()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a shell's words are only its options (`-e`, `-o pipefail`,
+/// `+o posix`): it reads its script from what it is fed.
+fn shell_flags_only(args: &[String]) -> bool {
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "-o" || arg == "+o" {
+            at += 2;
+        } else if arg.starts_with('-') || arg.starts_with('+') {
+            at += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// The script a shell runs with `-c` (`-c`, `-lc`, `-ec`…): the first word
+/// after its options (`-o pipefail` and `+o …` taking the word after them).
+fn shell_script(args: &[String]) -> Option<&str> {
+    let mut with_c = false;
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "-o" || arg == "+o" {
+            at += 2;
+            continue;
+        }
+        if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 1 {
+            with_c |= arg[1..].contains('c');
+            at += 1;
+            continue;
+        }
+        if arg.starts_with("--") || (arg.starts_with('+') && arg.len() > 1) {
+            at += 1;
+            continue;
+        }
+        return with_c.then_some(arg);
+    }
+    None
+}
+
+/// The files `sed` edits in place (`-i`, `-i.bak`, `-Ei`, `--in-place`; a
+/// BSD `-i ''`): its operands past its script. None without `-i`.
+fn sed_files(args: &[String]) -> Vec<&str> {
+    let mut in_place = false;
+    let mut script_given = false;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "--" {
+            positional.extend(args[at + 1..].iter().map(String::as_str));
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if long.starts_with("in-place") {
+                in_place = true;
+            } else if long == "expression" || long == "file" {
+                script_given = true;
+                at += 1;
+            } else if long.starts_with("expression=") || long.starts_with("file=") {
+                script_given = true;
+            }
+        } else if let Some(flags) = arg.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+            for (n, flag) in flags.char_indices() {
+                match flag {
+                    'i' => {
+                        in_place = true;
+                        // A BSD suffix given apart, empty.
+                        if n + 1 == flags.len() && args.get(at + 1).is_some_and(String::is_empty) {
+                            at += 1;
+                        }
+                        break;
+                    }
+                    'e' | 'f' => {
+                        script_given = true;
+                        if n + 1 == flags.len() {
+                            at += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            positional.push(arg);
+        }
+        at += 1;
+    }
+    if !in_place {
+        return Vec::new();
+    }
+    if !script_given && !positional.is_empty() {
+        positional.remove(0);
+    }
+    positional
+}
+
+/// What one of `perl`'s flag clusters says: whether it edits in place
+/// (`i`), and whether code follows (`e`/`E`), in it (`-e's/a/b/'`) or as the
+/// next word. A flag whose value is the rest of the cluster (`-Mstrict`,
+/// `-I/lib`, `-i.bak`'s suffix) ends it.
+fn perl_cluster(flags: &str) -> (bool, Option<bool>) {
+    for (n, flag) in flags.char_indices() {
+        match flag {
+            'i' => return (true, None),
+            'e' | 'E' => return (false, Some(n + 1 == flags.len())),
+            'M' | 'm' | 'I' | 'x' | 'd' | 'D' | 'C' | 'l' | '0' | 'F' => return (false, None),
+            _ => {}
+        }
+    }
+    (false, None)
+}
+
+/// Whether `perl` edits in place: a flag cluster with `i` (`-i`, `-pi`,
+/// `-i.bak`) before any flag whose value the rest of it is.
+fn perl_in_place(args: &[String]) -> bool {
+    args.iter().take_while(|arg| arg.as_str() != "--").filter_map(|arg| arg.strip_prefix('-')).any(|flags| !flags.starts_with('-') && perl_cluster(flags).0)
+}
+
+/// The files `perl -i` edits: its operands past its code (`-e`, apart or
+/// attached) or past its script file.
+fn perl_files(args: &[String]) -> Vec<&str> {
+    let mut code_given = false;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "--" {
+            positional.extend(args[at + 1..].iter().map(String::as_str));
+            break;
+        }
+        match arg.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+            Some(flags) => {
+                if let (_, Some(apart)) = perl_cluster(flags) {
+                    code_given = true;
+                    if apart {
+                        at += 1;
+                    }
+                }
+            }
+            None => positional.push(arg),
+        }
+        at += 1;
+    }
+    if !code_given && !positional.is_empty() {
+        positional.remove(0);
+    }
+    positional
+}
+
+/// Where `cp` or `mv` copies or moves to: its last operand of two; into a
+/// folder (`-t`, a trailing `/`, or three operands and more), each source's
+/// name in it, never the folder itself (every page watching anything in it
+/// would be flagged).
+fn copy_destination(args: &[String]) -> Vec<String> {
+    let mut target_dir: Option<&str> = None;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "--" {
+            positional.extend(args[at + 1..].iter().map(String::as_str));
+            break;
+        }
+        if let Some(dir) = arg.strip_prefix("--target-directory=") {
+            target_dir = Some(dir);
+        } else if arg == "--target-directory" || arg == "-t" {
+            target_dir = args.get(at + 1).map(String::as_str);
+            at += 1;
+        } else if arg == "-S" || arg == "--suffix" {
+            at += 1;
+        } else if !arg.starts_with('-') || arg == "-" {
+            positional.push(arg);
+        }
+        at += 1;
+    }
+    let name = |source: &str| source.trim_end_matches('/').rsplit('/').next().unwrap_or(source).to_owned();
+    // At most [`EXEC_PATHS_MOST`] of them, none past [`PATH_MOST`] bytes.
+    let into = |dir: &str, sources: &[&str]| -> Vec<String> {
+        let dir = dir.trim_end_matches('/');
+        sources
+            .iter()
+            .map(|source| name(source))
+            .filter(|name| !name.is_empty() && name != "." && name != ".." && dir.len() + 1 + name.len() <= PATH_MOST)
+            .take(EXEC_PATHS_MOST)
+            .map(|name| format!("{dir}/{name}"))
+            .collect()
+    };
+    if let Some(dir) = target_dir {
+        return into(dir, &positional);
+    }
+    let Some((dest, sources)) = positional.split_last().filter(|(_, sources)| !sources.is_empty()) else { return Vec::new() };
+    if dest.ends_with('/') || sources.len() > 1 {
+        return into(dest, sources);
+    }
+    vec![(*dest).to_owned()]
+}
+
+/// The inline scripts an interpreter (`python…`, `node`, `ruby`, `perl`)
+/// is given: its `-c`/`-e` code, else a here-document it reads (no script
+/// file, or `-`). None for another program.
+fn inline_scripts<'a>(name: &str, args: &'a [String], here: &'a [String]) -> Option<Vec<&'a str>> {
+    let flags: &[&str] = if name.starts_with("python") {
+        &["-c"]
+    } else {
+        match name {
+            "node" | "nodejs" => &["-e", "--eval", "-p", "--print"],
+            "ruby" => &["-e"],
+            "perl" => &["-e", "-E"],
+            _ => return None,
+        }
+    };
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut file_given = false;
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if flags.contains(&arg) {
+            if let Some(code) = args.get(at + 1) {
+                scripts.push(code);
+            }
+            at += 2;
+            continue;
+        }
+        if let Some(code) = arg.strip_prefix("--eval=").or_else(|| arg.strip_prefix("--print=")) {
+            scripts.push(code);
+        } else if name == "perl" && arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
+            // A cluster with `e` (`-ne`, `-lE`, `-e'…'`): its code follows,
+            // or is the rest of it.
+            match perl_cluster(&arg[1..]) {
+                (_, Some(true)) => {
+                    if let Some(code) = args.get(at + 1) {
+                        scripts.push(code);
+                    }
+                    at += 2;
+                    continue;
+                }
+                (_, Some(false)) => {
+                    let code = arg[1..].find(['e', 'E']).map_or("", |n| &arg[n + 2..]);
+                    scripts.push(code);
+                }
+                _ => {}
+            }
+        } else if !arg.starts_with('-') {
+            file_given = true;
+            break;
+        } else if arg == "-" {
+            break;
+        }
+        at += 1;
+    }
+    if scripts.is_empty() && !file_given {
+        scripts.extend(here.iter().map(String::as_str));
+    }
+    Some(scripts)
+}
+
+/// The files an inline script plainly writes, only when it says it writes
+/// ([`SCRIPT_WRITES`], [`WRITE_MODES`]): the path an `open` with a write
+/// mode, a `Path(…).write_text`, a `writeFile`, `createWriteStream` or
+/// `File.write` names, and where a rename or move goes. When it writes yet
+/// names none of these plainly, the one path it names, if it names exactly
+/// one and only reads it nowhere. None for a script longer than
+/// [`SCRIPT_MOST`]. Linear in the script's length.
+fn script_writes(script: &str) -> Vec<String> {
+    if script.len() > SCRIPT_MOST {
+        return Vec::new();
+    }
+    let mode_writes = |text: &str| {
+        let text = text.trim();
+        let text = text.strip_prefix("mode=").or_else(|| text.strip_prefix("flags:")).map_or(text, str::trim);
+        literal(text).is_some_and(|mode| WRITE_MODES.contains(&mode.as_str()))
+    };
+    let opens = calls(script, "open(");
+    let opens_to_write = opens.iter().any(|args| args.iter().skip(1).any(|arg| mode_writes(arg)));
+    // Writing to its own output or errors is no file's.
+    let unstreamed = script.replace("stdout.write(", "").replace("stderr.write(", "");
+    if !opens_to_write && !SCRIPT_WRITES.iter().any(|marker| unstreamed.contains(marker)) {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = Vec::new();
+    let mut read: Vec<String> = Vec::new();
+    for args in &opens {
+        let path = args.first().and_then(|arg| literal(arg));
+        if args.iter().skip(1).any(|arg| mode_writes(arg)) {
+            files.extend(path);
+        } else {
+            read.extend(path);
+        }
+    }
+    for head in ["writeFile(", "writeFileSync(", "appendFile(", "appendFileSync(", "createWriteStream(", "File.write("] {
+        for args in calls(script, head) {
+            files.extend(args.first().and_then(|arg| literal(arg)));
+        }
+    }
+    for head in ["os.replace(", "os.rename(", "shutil.move(", "fs.rename(", "fs.renameSync(", "File.rename("] {
+        for args in calls(script, head) {
+            files.extend(args.get(1).and_then(|arg| literal(arg)));
+        }
+    }
+    for head in ["readFile(", "readFileSync(", "File.read(", "createReadStream("] {
+        for args in calls(script, head) {
+            read.extend(args.first().and_then(|arg| literal(arg)));
+        }
+    }
+    // `Path('/a').write_text(…)`: the literal just before the call.
+    files.extend(literals_before(script, &[").write_text(", ").write_bytes("]));
+    read.extend(literals_before(script, &[").read_text(", ").read_bytes("]));
+    files.retain(|file| looks_like_path(file));
+    if files.is_empty() {
+        let mut named: Vec<String> = literals(script).into_iter().filter(|text| looks_like_path(text)).collect();
+        named.sort();
+        named.dedup();
+        if let [only] = named.as_slice() {
+            if !read.contains(only) {
+                files.push(only.clone());
+            }
+        }
+    }
+    files
+}
+
+/// The quoted string right before each call of `methods` (`Path('/a').write_text(`),
+/// at most [`CALLS_MOST`] of each, each read back at most [`CALL_READ_MOST`]
+/// bytes.
+fn literals_before(script: &str, methods: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for method in methods {
+        for (end, _) in script.match_indices(method).take(CALLS_MOST) {
+            let mut from = end.saturating_sub(CALL_READ_MOST);
+            while !script.is_char_boundary(from) {
+                from += 1;
+            }
+            found.extend(literal_ending_at(&script[from..end]));
+        }
+    }
+    found
+}
+
+/// The top-level arguments of each call of `head` (`open(`) in a script,
+/// as written: at most [`CALLS_MOST`] calls, each read at most
+/// [`CALL_READ_MOST`] characters on and to at most [`CALL_ARGS_MOST`]
+/// arguments. A head that is the tail of a longer name (`reopen(`) is no
+/// call of it; one after a `.` (`io.open(`, `File.open(`) is.
+fn calls(script: &str, head: &str) -> Vec<Vec<String>> {
+    let starts_name = head.chars().next().is_some_and(|c| c.is_alphanumeric());
+    let mut found = Vec::new();
+    for (start, _) in script.match_indices(head) {
+        if found.len() >= CALLS_MOST {
+            break;
+        }
+        let before = script[..start].chars().next_back();
+        if starts_name && before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let mut args: Vec<String> = Vec::new();
+        let mut arg = String::new();
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        for c in script[start + head.len()..].chars().take(CALL_READ_MOST) {
+            if let Some(q) = quote {
+                arg.push(c);
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '\'' | '"' | '`' => {
+                    quote = Some(c);
+                    arg.push(c);
+                }
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    arg.push(c);
+                }
+                ')' | ']' | '}' if depth > 0 => {
+                    depth -= 1;
+                    arg.push(c);
+                }
+                ')' => break,
+                ',' if depth == 0 => {
+                    args.push(std::mem::take(&mut arg));
+                    if args.len() >= CALL_ARGS_MOST {
+                        break;
+                    }
+                }
+                _ => arg.push(c),
+            }
+        }
+        if args.len() < CALL_ARGS_MOST {
+            args.push(arg);
+        }
+        found.push(args.into_iter().map(|arg| arg.trim().to_owned()).collect());
+    }
+    found
+}
+
+/// A whole argument that is one quoted string, without its quotes (a
+/// Python prefix such as `r'…'` or `f"…"` too).
+fn literal(arg: &str) -> Option<String> {
+    let arg = arg.trim();
+    let arg = arg.strip_prefix(['r', 'b', 'f', 'u', 'R', 'B', 'F', 'U']).filter(|rest| rest.starts_with(['\'', '"'])).unwrap_or(arg);
+    let quote = arg.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'))?;
+    let inner = arg.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains(quote)).then(|| inner.to_owned())
+}
+
+/// The quoted string `text` ends with, if it ends with one (`Path('/a'`).
+fn literal_ending_at(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    let quote = text.chars().next_back().filter(|c| matches!(c, '\'' | '"'))?;
+    let inner = &text[..text.len() - 1];
+    let open = inner.rfind(quote)?;
+    Some(inner[open + 1..].to_owned())
+}
+
+/// Every quoted string in a script.
+fn literals(script: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut chars = script.chars();
+    while let Some(c) = chars.next() {
+        if matches!(c, '\'' | '"' | '`') {
+            let mut text = String::new();
+            let mut escaped = false;
+            for d in chars.by_ref() {
+                if escaped {
+                    text.push(d);
+                    escaped = false;
+                } else if d == '\\' {
+                    escaped = true;
+                } else if d == c {
+                    break;
+                } else {
+                    text.push(d);
+                }
+            }
+            found.push(text);
+        }
+    }
+    found
+}
+
+/// Whether a string a script names looks like a file's path: no spaces, no
+/// address, no template, and a folder or an extension.
+fn looks_like_path(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || text.len() > PATH_MOST || text.chars().any(char::is_whitespace) || text.contains("://") || text.contains(['{', '}', '%', '$']) || text.starts_with('-') {
+        return false;
+    }
+    if text.contains('/') {
+        return text.chars().any(|c| c.is_alphanumeric());
+    }
+    text.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+/// A working folder's Git state, read by one `git status` bounded by
+/// [`GIT_PROBE_TIMEOUT`]: None when it is not a folder here, not in a Git
+/// work tree, or Git cannot say in time. Strictly additive: a folder
+/// outside Git is never an error.
+///
+/// Hardened, as the node's and the hub's other Git calls are: no
+/// environment but `PATH`; no system or global config, nor a global
+/// attributes file (`core.attributesfile`); no prompt, no optional locks; it
+/// never looks above the home folder for a repository; only the folder
+/// itself is looked at (`-- .`); and it is killed if it outlives its time.
+/// The repository's own config is not read ([`pill_git_confine`]), so no
+/// file watcher, hook, filter or fetch it names is run; nor is a
+/// submodule's, as none is looked into.
+pub async fn git_facts(dir: &Path) -> Option<GitSettlementFacts> {
+    if !tokio::fs::metadata(dir).await.is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let at = dir.to_path_buf();
+    let holding = tokio::task::spawn_blocking(move || {
+        let repo = pill_git_confine::find_repo(&at).ok()??;
+        // One found at the home folder or above it is not this folder's own.
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).and_then(|home| Path::new(&home).canonicalize().ok());
+        let at_home = at.canonicalize().ok() == home;
+        if !at_home && home.is_some_and(|home| home.starts_with(repo.work_tree.as_deref().unwrap_or(&repo.git_dir))) {
+            return None;
+        }
+        let args = ["-c", "core.attributesfile=/dev/null", "-c", "core.untrackedCache=false", "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=all", "--", "."];
+        pill_git_confine::hold(Path::new("git"), &at, &args).ok()
+    });
+    let held = tokio::time::timeout(GIT_PROBE_TIMEOUT, holding).await.ok()?.ok()??;
+    let mut command = tokio::process::Command::new("git");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_OPTIONAL_LOCKS", "0");
+    held.apply(command.as_std_mut());
+    command.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(GIT_PROBE_TIMEOUT, command.output()).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_status(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `git status --porcelain=v2 --branch`, read: its branch (none when
+/// detached), its head (none before a first commit), and whether anything
+/// is changed or untracked.
+pub fn parse_status(out: &str) -> GitSettlementFacts {
+    let mut facts = GitSettlementFacts::default();
+    for line in out.lines() {
+        if let Some(oid) = line.strip_prefix("# branch.oid ") {
+            let oid = oid.trim();
+            if oid != "(initial)" {
+                facts.head_sha = Some(oid.chars().take(12).collect());
+            }
+        } else if let Some(head) = line.strip_prefix("# branch.head ") {
+            let head = head.trim();
+            if head != "(detached)" {
+                facts.branch = Some(head.to_owned());
+            }
+        } else if line.starts_with("? ") {
+            facts.untracked_count += 1;
+            facts.dirty = true;
+        } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
+            facts.dirty = true;
+        }
+    }
+    facts
+}
+
+impl Runner {
+    fn watch_key(&self) -> usize {
+        Arc::as_ptr(&self.config) as usize
+    }
+
+    /// Arms the watch: its first sweep, soon after the hub starts, and when
+    /// it started (idle time never counts from before that).
+    pub(super) fn arm_delegation(&self) {
+        let now = self.clock.now();
+        self.with_watch(|watch| watch.started_at = now);
+        self.later(knobs().sweep_every, Msg::Delegation(Due::Sweep { first: true }));
+    }
+
+    fn started_at(&self) -> Millis {
+        self.with_watch(|watch| watch.started_at)
+    }
+
+    /// This runner's watch, under its lock. A lock poisoned by a panic
+    /// elsewhere is said (once) and taken back as it stands: the watch holds
+    /// only marks and a time, so no mark is ever dropped for it, and every
+    /// one still reaches [`Runner::on_mark`].
+    fn with_watch<T>(&self, f: impl FnOnce(&mut Watch) -> T) -> T {
+        let mut all = watches().lock().unwrap_or_else(|poisoned| {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("pill-hub: the delegation watch's lock was poisoned by a panic; it is taken back as it stands and its marks go on");
+            }
+            watches().clear_poison();
+            poisoned.into_inner()
+        });
+        f(all.entry(self.watch_key()).or_default())
+    }
+
+    /// Whether a thread's turn-end probe runs now: an answer to `Settle`
+    /// waits until none does, so what was told before it is all handled.
+    /// Every probe ends within [`PROBE_DEADLINE`], so it never waits long.
+    pub(super) fn delegation_busy(&self) -> bool {
+        self.with_watch(|watch| !watch.held.is_empty())
+    }
+
+    /// Whether `thread`'s turn-end probe runs now: its end (and any mark
+    /// behind it) is on its way to [`Runner::on_mark`] within
+    /// [`PROBE_DEADLINE`], so nothing else settles, watches or ends its turn
+    /// meanwhile (#26999).
+    pub(super) fn delegation_probing(&self, thread: &ThreadId) -> bool {
+        self.with_watch(|watch| watch.held.contains_key(thread))
+    }
+
+    /// A turn's start or end is written. An end of a thread its parent may
+    /// wait on is probed off the loop first ([`Due::Probed`]); a mark of a
+    /// thread whose probe runs waits behind it; anything else is handled now.
+    pub(super) async fn delegation_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
+        let held = self.with_watch(|watch| match watch.held.get_mut(&thread) {
+            Some(held) => {
+                held.push((seq, mark.clone()));
+                true
+            }
+            None => false,
+        });
+        if held {
+            return;
+        }
+        // A compaction turn of the hub's own is no turn of the record's:
+        // nothing it left behind is probed or told. One a restart or a lost
+        // connection forgot is held again first.
+        Box::pin(self.adopt_compaction_for_mark(&thread, seq)).await;
+        if self.compacting.contains_key(&thread) && Box::pin(self.compaction_mark(&thread, seq, &mark)).await {
+            return;
+        }
+        if !matches!(mark, TurnMark::Ended { .. }) {
+            return Box::pin(self.on_mark(thread, seq, mark)).await;
+        }
+        let Some((turn, folder, git_folder)) = Box::pin(self.probe_of(&thread)).await else {
+            return Box::pin(self.on_mark(thread, seq, mark)).await;
+        };
+        self.with_watch(|watch| watch.held.insert(thread.clone(), Vec::new()));
+        let transcripts = self.transcripts.clone();
+        let tx = self.tx.clone();
+        // The probe, and over it a guard that tells its end exactly once:
+        // with its facts, or with none once it hangs past its deadline,
+        // panics or is cancelled. Its thread's marks never wait for ever.
+        let id = thread.clone();
+        let probe = tokio::spawn(async move {
+            // Tests only: the probe held while a file is there (#26999), so
+            // a test can look at the thread while its end is being probed.
+            #[cfg(debug_assertions)]
+            super::lifecycle::paused_for_test("PILL_HUB_TEST_PAUSE_PROBE").await;
+            let pieces = tokio::task::spawn_blocking(move || turn_pieces(&transcripts, &id, seq)).await.unwrap_or_default();
+            let (changed_files, more_files) = changed_files(&pieces, folder.as_deref().map(Path::new));
+            let git = match git_folder {
+                Some(folder) => git_facts(Path::new(&folder)).await,
+                None => None,
+            };
+            SettlementFacts { turn: None, changed_files, more_files, closed_items: Vec::new(), deliverables: Vec::new(), git }
+        });
+        tokio::spawn(async move {
+            let abort = probe.abort_handle();
+            let facts = match tokio::time::timeout(PROBE_DEADLINE, probe).await {
+                Ok(Ok(facts)) => Some((turn, facts)),
+                Ok(Err(why)) => {
+                    eprintln!("pill-hub: the settlement probe of {thread}'s turn ended early ({why}); its end is told with no facts");
+                    None
+                }
+                Err(_) => {
+                    abort.abort();
+                    eprintln!("pill-hub: the settlement probe of {thread}'s turn ran past {PROBE_DEADLINE:?}; its end is told with no facts");
+                    None
+                }
+            };
+            let _ = tx.send(Msg::Delegation(Due::Probed(Box::new(Probed { thread, seq, mark, facts }))));
+        });
+    }
+
+    /// Whether `thread`'s ending turn is probed: its turn, its working
+    /// folder (the files it changed are said relative to it), and the
+    /// folder its Git state may be read in. Probed when its parent (or
+    /// starter) is there, whether or not it waits on it yet (a parent that
+    /// joins it later is told the same); Git only as [`may_probe_folder`]
+    /// allows. Nothing here touches the disk: whether the folder is there
+    /// is the probe's to see, off the loop.
+    async fn probe_of(&self, thread: &ThreadId) -> Option<(pill_proto::TurnId, Option<String>, Option<String>)> {
+        let row = self.thread(thread).await?;
+        let turn = row.turn.clone().filter(|_| row.state == ThreadState::Running)?;
+        let (parent, _) = waited_parent_of(&row)?;
+        let parent = self.thread(parent).await?;
+        if parent.state == ThreadState::Archived {
+            return None;
+        }
+        let folder = match row.folder.clone() {
+            Some(folder) if !folder.trim().is_empty() => {
+                let (role, project) = (row.role.clone(), row.project.clone());
+                let read = self
+                    .record
+                    .read(move |store| {
+                        let role = match &role {
+                            Some(role) => store.find::<Role>(role.as_str())?,
+                            None => None,
+                        };
+                        let project = match &project {
+                            Some(project) => store.find::<Project>(project.as_str())?,
+                            None => None,
+                        };
+                        Ok((role, project, store.find::<Workspace>(WORKSPACE_KEY)?, store.all::<Place>()?))
+                    })
+                    .await
+                    .ok();
+                read.and_then(|(role, project, workspace, places)| {
+                    let effective = effective_target(&row, role.as_ref(), project.as_ref(), workspace.as_ref());
+                    let mut local: Vec<NodeId> = places.iter().filter(|p| p.location == Where::Here).filter_map(|p| p.node.clone()).collect();
+                    local.extend(workspace.as_ref().and_then(|w| w.local_node.clone()));
+                    let place_here = row.place.as_ref().is_some_and(|id| places.iter().any(|p| &p.id == id && p.location == Where::Here));
+                    let ran_on = self.transcripts.view(thread).and_then(|view| view.runner());
+                    may_probe_folder(effective.as_ref(), ran_on.as_ref(), place_here, &local).then_some(folder)
+                })
+            }
+            _ => None,
+        };
+        Some((turn, row.folder.clone(), folder))
+    }
+
+    /// A turn's probe is done: its facts are kept, its end handled, then the
+    /// marks of the thread that waited behind it, in order.
+    async fn on_probed(&mut self, thread: ThreadId, seq: u64, mark: TurnMark, facts: Option<(pill_proto::TurnId, SettlementFacts)>) {
+        if let Some((turn, facts)) = facts.filter(|(_, facts)| !facts.is_empty()) {
+            let note = DelegationNote::Settled { thread: thread.clone(), turn: turn.clone(), facts };
+            let _ = self.record.hub(format!("settled:{thread}:{turn}"), Command::HubDelegation(Delegation { note })).await;
+        }
+        Box::pin(self.on_mark(thread.clone(), seq, mark)).await;
+        let behind = self.with_watch(|watch| watch.held.remove(&thread)).unwrap_or_default();
+        for (seq, mark) in behind {
+            Box::pin(self.delegation_mark(thread.clone(), seq, mark)).await;
+        }
+    }
+
+    /// What the watch is due to do now.
+    pub(super) async fn on_delegation(&mut self, due: Due) {
+        match due {
+            Due::Sweep { first } => {
+                if first {
+                    Box::pin(self.arm_wait_timeouts()).await;
+                }
+                Box::pin(self.sweep_orphan_claims()).await;
+                self.later(knobs().sweep_every, Msg::Delegation(Due::Sweep { first: false }));
+            }
+            Due::WaitTimeout { thread } => Box::pin(self.on_wait_timeout(thread)).await,
+            Due::Probed(probed) => {
+                let Probed { thread, seq, mark, facts } = *probed;
+                Box::pin(self.on_probed(thread, seq, mark, facts)).await
+            }
+        }
+    }
+
+    /// A wait may have timed out: the record says, and a wait still there
+    /// (its time not come by the record's clock, or the command refused)
+    /// is armed again, never lost until a restart.
+    async fn on_wait_timeout(&mut self, thread: ThreadId) {
+        let now = self.clock.now();
+        let id = format!("wait-timeout:{thread}:{now}");
+        let sent = self.record.hub(id, Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: thread.clone() } })).await;
+        let failed = !matches!(&sent, Ok(applied) if matches!(applied.output, Output::Done | Output::Skipped { .. }));
+        let Some(row) = self.thread(&thread).await else { return };
+        if let Some(until) = row.helper_wait_until.filter(|_| row.state != ThreadState::Archived) {
+            let floor = if failed { 1_000 } else { 50 };
+            let after = Duration::from_millis(until.saturating_sub(self.clock.now()).max(floor) as u64);
+            self.later(after, Msg::Delegation(Due::WaitTimeout { thread }));
+        }
+    }
+
+    /// Waits set before the hub started that time out: each is armed again.
+    async fn arm_wait_timeouts(&mut self) {
+        let Ok(rows) = self.record.read(|store| store.all::<Thread>()).await else { return };
+        let now = self.clock.now();
+        for row in rows.into_iter().filter(|row| row.state != ThreadState::Archived) {
+            if let Some(until) = row.helper_wait_until {
+                let after = Duration::from_millis(until.saturating_sub(now).max(0) as u64);
+                self.later(after, Msg::Delegation(Due::WaitTimeout { thread: row.id }));
+            }
+        }
+    }
+
+    /// The events bear on delegated work: a wait set with a time out is
+    /// armed; an ask raised by a thread a parent waits on to be woken on a
+    /// block is told to the record.
+    pub(super) async fn delegation_events(&mut self, events: &[Event]) {
+        for event in events {
+            match event.kind {
+                EventKind::ThreadHelperWaitSet if event.row.kind == RowKind::Thread => {
+                    let (Ok(thread), Some(until)) = (ThreadId::parse(&event.row.id), event.detail["until"].as_i64()) else { continue };
+                    let after = Duration::from_millis(until.saturating_sub(self.clock.now()).max(0) as u64);
+                    self.later(after, Msg::Delegation(Due::WaitTimeout { thread }));
+                }
+                EventKind::AskRaised if event.row.kind == RowKind::Ask => {
+                    let id = event.row.id.clone();
+                    // By its key alone, on the point look-up readers: a
+                    // raised ask never waits behind the shared queue's long
+                    // reads before the runner takes its next batch.
+                    let Ok(Some(ask)) = self.record.read_fast(move |store| store.find::<Ask>(&id)).await else { continue };
+                    if ask.state != AskState::Open {
+                        continue;
+                    }
+                    let Some(child) = ask.thread.clone() else { continue };
+                    let Some(row) = self.thread(&child).await else { continue };
+                    let Some((parent, _)) = waited_parent_of(&row) else { continue };
+                    let Some(parent) = self.thread(parent).await else { continue };
+                    if !parent.helper_wake_on_blocked || !parent.waits_on_helpers.contains(&child) {
+                        continue;
+                    }
+                    let why = format!("it raised an ask (\u{201c}{}\u{201d}, {})", ask.title.trim(), ask.id);
+                    let note = DelegationNote::Blocked { thread: child, why };
+                    let _ = self.record.hub(format!("blocked:{}", ask.id), Command::HubDelegation(Delegation { note })).await;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The zero-token orphaned-claim watchdog ([`orphan_of`], then the
+    /// record's `thread_live_wait`). Each read goes through an index.
+    pub(super) async fn sweep_orphan_claims(&mut self) {
+        let knobs = knobs();
+        let now = self.clock.now();
+        let started_at = self.started_at();
+        let claimed = match self.record.read_fast(|store| store.claimed_open_items()).await {
+            Ok(claimed) => claimed,
+            Err(why) => {
+                eprintln!("pill-hub: the orphaned-claim sweep could not read the claimed items: {why}");
+                return;
+            }
+        };
+        self.keep_held_claims_alive(&claimed, now, &knobs);
+        for item in claimed.into_iter().filter(|item| item.open_waits().next().is_none()) {
+            let Some(holder) = item.claim.as_ref().map(|claim| claim.thread.clone()) else { continue };
+            let Some(thread) = self.thread(&holder).await else { continue };
+            let starter = match waited_parent_of(&thread) {
+                Some((starter, _)) if thread.last_turn.is_none() => self.thread(starter).await,
+                _ => None,
+            };
+            let Some(orphan) = orphan_of(&item, &thread, starter.as_ref(), now, started_at, &knobs) else { continue };
+            // A project's Hive coordinates with its claims between turns.
+            if self.is_hive(&thread).await {
+                continue;
+            }
+            let (id, of) = (thread.id.clone(), item.id.clone());
+            let waits = self.record.read(move |store| store.thread_live_wait(&id, Some(&of))).await;
+            if !matches!(waits, Ok(None)) {
+                continue;
+            }
+            let epoch = item.claim.as_ref().map_or(0, |claim| claim.epoch);
+            match orphan {
+                Orphan::Kick => {
+                    // As a claim's own kickoff says it: its title and brief.
+                    let text = SqliteStore::orphan_kickoff(&item);
+                    let send = Command::ThreadSend(ThreadText { thread: thread.id.clone(), text, mentions: Vec::new(), execution_target: None });
+                    let _ = self.record.hub(format!("{ORPHAN_KICK}{}:{epoch}", item.id), send).await;
+                }
+            }
+        }
+    }
+
+    /// The keepalive of claims held by threads whose turn waits to run
+    /// again, by the sweep's own read of the claimed items (`claimed`, no
+    /// read more): a turn held after a passing overload (529, 503, other
+    /// 5xx: in `retrying`, held, its claims as they were) or waiting on a
+    /// lease or a sign-in, that its usage-limit watch does not hold (that
+    /// watch's periodic look keeps those). Each live claim whose lease ends
+    /// within the margin (at least twice the sweep's period) is renewed by
+    /// the hub ([`Runner::queue_parked_claim_renewals`]) for
+    /// [`super::limits::parked_renewal_lease`].
+    fn keep_held_claims_alive(&self, claimed: &[Item], now: Millis, knobs: &Knobs) {
+        let sweep_every_ms = Millis::try_from(knobs.sweep_every.as_millis()).unwrap_or(super::limits::LIMIT_LEASE_RENEW_MARGIN_MS);
+        let margin = super::limits::LIMIT_LEASE_RENEW_MARGIN_MS.max(sweep_every_ms.saturating_mul(2));
+        let lease = super::limits::parked_renewal_lease(margin, sweep_every_ms);
+        let watched = |thread: &ThreadId| self.limit_watch.harnesses.values().any(|watch| watch.held.contains(thread));
+        for (thread, held) in &self.retrying {
+            if held.held && !watched(thread) {
+                self.queue_parked_claim_renewals(claimed, thread, Some(held.claims.as_slice()), now, margin, lease);
+            }
+        }
+        let waiting: HashSet<&ThreadId> = self.lease_held.keys().chain(self.signin_held.keys()).collect();
+        for thread in waiting {
+            if !self.retrying.get(thread).is_some_and(|held| held.held) && !watched(thread) {
+                self.queue_parked_claim_renewals(claimed, thread, None, now, margin, lease);
+            }
+        }
+    }
+
+    /// Whether `thread` is its project's Hive.
+    async fn is_hive(&self, thread: &Thread) -> bool {
+        let Some(role) = thread.role.clone() else { return false };
+        self.record.read_fast(move |store| store.find::<Role>(role.as_str())).await.ok().flatten().is_some_and(|role| role.project_role == Some(ProjectRole::Hive))
+    }
+}
+
+/// The pieces of the turn whose end is piece `seq`, lowest first, each
+/// action with what it was given: the newest pieces up to its end are read
+/// for its start mark, then the turn's own pieces with their detail. This
+/// reads the disk: call it off the async threads.
+fn turn_pieces(transcripts: &crate::transcripts::Transcripts, thread: &ThreadId, seq: u64) -> Vec<EntryFrame> {
+    let tail = transcripts.read_before(thread, seq.saturating_add(1), TURN_PIECES_MOST).unwrap_or_default();
+    let Some(start) = tail.iter().rev().find(|piece| matches!(piece.turn, Some(TurnMark::Started { .. }))).map(|piece| piece.seq) else {
+        // Its start is past what is read: what is read stands, read again
+        // with its detail.
+        let Some(first) = tail.first().map(|piece| piece.seq) else { return tail };
+        return match transcripts.read(thread, first.saturating_sub(1), tail.len(), true) {
+            Ok(pieces) => pieces.into_iter().filter(|piece| piece.seq <= seq).collect(),
+            Err(_) => tail,
+        };
+    };
+    let count = usize::try_from(seq.saturating_sub(start).saturating_add(1)).unwrap_or(TURN_PIECES_MOST).min(TURN_PIECES_MOST);
+    match transcripts.read(thread, start.saturating_sub(1), count, true) {
+        Ok(pieces) => pieces.into_iter().filter(|piece| piece.seq <= seq).collect(),
+        Err(_) => tail,
+    }
+}

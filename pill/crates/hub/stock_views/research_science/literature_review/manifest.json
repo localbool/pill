@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "research_science.literature_review",
+  "template_version": "1.0.0",
+  "niche": "research_science",
+  "title": "Literature Review",
+  "icon": "book-open",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "records",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "tasks",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "research_science.lit_review",
+  "summary": "Screen and extract in one queue: folded duplicates, reviewer conflicts, revised sources and the passage behind each value."
+}

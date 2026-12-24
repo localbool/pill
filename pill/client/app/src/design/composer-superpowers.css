@@ -1,0 +1,119 @@
+/* Composer superpowers (waves/active #45451): the `/` list over the composer, Smart Paste's chips in the words and their editor, and the
+   snippets' modal. Pill controls (999px), flat tone steps (ground → panel → control) and no box outlines at rest; the
+   editors are one borderless container each, their actions inside it. Under a finger every control is 44px. */
+
+/* The `/` list: the @ list's popover (`.mnp`, mentions.css), a little wider, each row its icon, its name and, at its
+   end, its tokens: a meta (`Pinned`, `6 lines`) and the slug typed to reach it. The list scrolls inside the popover's
+   rounded box, a soft fade at its foot (Opus 5.6 polish M5). */
+.mnp.slp{--slp-h:min(400px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));
+  width:min(380px,calc(100vw - 16px));max-height:var(--slp-h);padding:0;overflow:hidden}
+/* A pointer's list shows a peek of the row past the fold (Opus final polish F2). */
+@media (pointer:fine){.mnp.slp{--slp-h:min(416px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)))}}
+.slp .mnli{box-sizing:border-box;max-height:calc(var(--slp-h) - 2px);padding:4px 4px 12px;overflow-y:auto;overscroll-behavior:contain;
+  scroll-padding-block:4px 12px;scrollbar-width:thin;
+  -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
+.sli-ic{flex:none;color:var(--text-2)}
+.sli-t{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.slp .sli-e{display:inline-flex;flex:none;align-items:center;gap:10px;margin-inline-start:auto}
+.sli-s{font-family:var(--pd-mono);font-size:12px;line-height:20px;color:var(--text-2);white-space:nowrap}
+.sli-m{color:var(--text-2);font:var(--t-ui);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mni[data-highlighted] .sli-ic{color:var(--text)}
+
+/* A long paste's chip in the words (owner round 1): a pill like every control, its kind's mark, `Log · 84 lines` (the
+   kind the noun, the count quieter), its ×; one flat step over the field, no line round it, on the words' baseline.
+   Under a finger the × is a 44px target (inline-composer.css). */
+.rte .ich[data-type="paste"]{gap:6px;max-width:min(24ch,100%);padding:0 3px 0 8px;border:0;border-radius:var(--u-r-pill,999px);
+  background:var(--u-control,var(--control));font-variant-numeric:tabular-nums}
+.rte .ich[data-type="paste"] .icht{align-self:baseline}
+.rte .ich[data-type="paste"] .icht-m{color:var(--text-2)}
+.rte .ich[data-type="paste"]:is(:hover,[data-selected]) .icht-m{color:inherit}
+.rte .ich[data-type="paste"][data-opens]:not([data-selected]):hover{background:color-mix(in srgb,var(--text) 8%,var(--u-control,var(--control)))}
+.rte .ich[data-type="paste"][data-selected]{background:color-mix(in srgb,var(--text) 22%,var(--u-control,var(--control)))}
+.rte .ich[data-type="paste"] .icx{border-radius:var(--u-r-pill,999px)}
+@media (pointer:coarse){.rte .ich[data-type="paste"] .icx{margin-inline-start:-4px}}
+/* A phone's words with a paste chip: a line pitch that keeps one line 44px and stacked chips' × apart. */
+.bd .phn .comp .rte:has(.ich[data-type="paste"]){line-height:30px;padding-block:7px}
+
+/* A paste open (`PasteModal`, `kit/Sheet`): its kind and facts in the title, its words in one borderless container on
+   the control step in the code face, wrapped, only they scroll; the sheet has the height (M1, M2). */
+.pm-sheet.u-sheet-in{height:min(660px,calc(100% - 64px))}
+html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
+.pm-sheet .u-sheet-b{display:flex;flex-direction:column;overflow:hidden}
+.pm-h{display:inline-flex;align-items:center;gap:8px;min-width:0}
+/* The kind and its counts on one baseline, the pair centred on the sheet's close (Opus final polish F1). */
+.pm-n{display:inline-flex;align-items:baseline;gap:8px;min-width:0}
+.pm-h .pm-ic{flex:none;align-self:center;color:var(--text-2)}
+.pm-h .pm-k{flex:none}
+.pm-h .pm-m{flex:none;color:var(--text-2);font:var(--t-ui);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pm-h .pm-cp{align-self:center;margin-inline-start:2px}
+.pm-comp{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;padding:0 8px 8px;overflow:hidden;border:0;
+  border-radius:var(--u-r-window,16px);background:var(--u-control,var(--step))}
+.u-sheet .pm-t{display:block;flex:1 1 auto;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:16px 12px 20px;border:0;outline:0;
+  background:transparent;color:var(--text);font:13px/1.55 var(--pd-mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden auto;
+  overscroll-behavior:contain;resize:none;tab-size:2;
+  -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent)}
+.pm-a{display:flex;flex:none;align-items:center;gap:6px;min-width:0;padding-top:4px}
+.pm-sp{flex:1 1 auto}
+@media (pointer:coarse){
+  .pm-a .u-btn{min-height:44px;min-width:44px}
+  .u-sheet .pm-t{font:16px/1.5 var(--pd-mono)}
+}
+.phn .pm-a .u-btn{min-height:44px;min-width:44px}
+.phn .u-sheet .pm-t{padding-inline:8px;font:16px/1.5 var(--pd-mono)}
+/* A phone's actions on one row: Remove (its icon), Expand inline, Save. Close, the scrim and a pull down cancel. */
+.phn .pm-a{gap:8px}
+.phn .pm-a>:is(.pm-sp,.pm-no){display:none}
+.phn .pm-a>.pm-rm{position:relative;width:44px;padding:0}
+.phn .pm-a>.pm-rm>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.phn .pm-a>:is(.pm-inl,.pm-save){flex:1 1 0}
+
+/* The snippets' modal (`kit/Sheet`: a soft modal, a sheet from the bottom on a phone). */
+.snp-list-v,.snp-form{display:flex;flex-direction:column;gap:12px;min-width:0}
+.snp-meta{display:flex;align-items:center;gap:8px;min-width:0}
+.snp-count{color:var(--text-2);font:var(--t-ui);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.snp-sp{flex:1 1 auto}
+.snp-list{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none;margin-inline:-12px -8px}
+.snp-row{display:flex;align-items:center;gap:2px;min-width:0}
+.snp-ins{all:unset;box-sizing:border-box;display:grid;flex:1 1 auto;grid-template-columns:16px minmax(0,1fr) auto auto;align-items:center;
+  gap:8px;min-width:0;min-height:40px;padding:0 12px;border-radius:var(--u-r-pill,999px);color:var(--text);font:var(--t-ui);cursor:pointer}
+.snp-ins:hover{background:var(--u-control,var(--step))}
+.snp-ins:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.snp-ic{color:var(--text-2)}
+.snp-t{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* A slug in plain code face, as in the `/` list. */
+.snp-slug{display:inline-flex;align-items:center;height:20px;padding:0;background:none;color:var(--text-2);font-family:var(--pd-mono);font-size:12px;white-space:nowrap}
+.snp-will{align-self:flex-start}
+.snp-l{color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.snp-x{flex:none}
+.snp-row .snp-l{min-width:56px;text-align:end}
+.snp-row .snp-x{color:var(--u-text-2)}
+.snp-row .snp-x:is(:hover,:focus-visible){color:var(--u-text)}
+.snp-empty{display:flex;align-items:center;justify-content:center;gap:8px;min-height:96px;margin:0;color:var(--text-2);font:var(--t-ui)}
+.snp-slugf{display:flex;flex-direction:column;gap:6px;min-width:0}
+/* The snippet's words: one borderless container on the control step, its actions inside it. */
+.snp-comp{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 8px 8px;border-radius:var(--u-r-window,16px);
+  background:var(--u-control,var(--step))}
+.snp-comp[data-state="error"] .snp-why{color:var(--u-fault,var(--text))}
+.snp-b{display:block;box-sizing:border-box;width:100%;min-height:140px;max-height:min(320px,40vh);margin:0;border:0;outline:0;
+  padding:0 4px;background:transparent;color:var(--text);font:var(--t-read,var(--t-ui));line-height:1.5;white-space:pre-wrap;
+  overflow-wrap:break-word;overflow-y:auto;resize:none;field-sizing:content}
+.snp-b::placeholder{color:var(--text-2)}
+.snp-a{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;padding-inline-start:4px}
+.snp-why{font:var(--t-ui);font-size:12px}
+@media (pointer:coarse){
+  .snp-ins{min-height:44px}
+  .snp-x{min-width:44px;min-height:44px}
+  .snp-a .u-btn,.snp-meta .u-btn{min-height:44px;min-width:44px}
+  .snp-b{font-size:16px}
+}
+.phn .snp-ins{min-height:44px}
+.phn .snp-x{min-width:44px;min-height:44px}
+.phn :is(.snp-a,.snp-meta) .u-btn{min-height:44px;min-width:44px}
+.phn .snp-b{font-size:16px;max-height:min(240px,32vh)}
+.phn .snp-list{margin-inline:-8px}
+.phn .snp-ins{padding-inline:8px}
+.phn .snp-b{padding-inline:8px}
+.phn .snp-a{padding-inline-start:8px}
+/* A finger's Prompt label stands as far off its composer as Title's and Slug's from theirs (Opus final polish F3). */
+@media (pointer:coarse){.u-field.snp-pf{gap:10px}}
+.phn .u-field.snp-pf{gap:10px}

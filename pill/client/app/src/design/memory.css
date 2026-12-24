@@ -1,0 +1,70 @@
+/* Memory (its search, uploads checked here) and Git's add wizard. */
+
+.mmy{min-width:0}
+
+/* Memory's search and upload pages are ledger sections (LSection): their parts stand under the head's hairline, flush
+   with the column's start edge, with no card's fill or inset of their own. */
+.us-sec.mmq,.us-sec.mmul{display:grid;gap:12px;min-width:0}
+.mmq>.mmqm{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.mmq .mmqf>.u-btn{flex:none}
+/* Search or Ask, and When: the kit's segmented control (u-seg), across the column on the phone. */
+html[data-u-at="phone"] .mmq :is(.mmqm,.mmqw)>.u-seg{flex:1 1 100%}
+
+/* Upload: two pickers, then what was found in them, before anything is sent. */
+.mmul .us-acts .u-btn>.ic,.mmcp .u-btn>.ic{flex:none}
+.mmck,.mmdone{display:grid;gap:10px;min-width:0}
+.mmsum{margin:0;font:var(--t-name);font-variant-numeric:tabular-nums}
+
+.mmbad{display:grid;gap:8px;max-height:min(320px,40dvh);margin:0;padding:10px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mmbad>li{display:grid;gap:4px;min-width:0}
+.mmbad>li+li{padding-top:8px}
+.mmbad b{font:var(--t-name);overflow-wrap:anywhere;white-space:normal}
+.mmpr{display:grid;gap:2px;margin:0;padding:0 0 0 14px;color:var(--text-2);list-style:disc}
+.mmpr>li{overflow-wrap:anywhere}
+.mmpr code,.mmbad code{padding:0 3px;border-radius:4px;background:var(--panel);color:var(--text);font:var(--t-code)}
+
+.mmcp{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding-top:12px;border-top:1px solid var(--u-rule,var(--line))}
+.mmcp>.q{color:var(--u-text-2,var(--text-2))}
+.mmcp .u-btn[data-copied]{background:var(--u-text);color:var(--u-ground)}
+.mmpt{flex-basis:100%;display:block}
+.mmpt textarea{width:100%;min-height:120px;padding:10px 12px;border:0;border-radius:10px;background:var(--ctl,var(--control));color:var(--text);font:var(--t-code);resize:vertical}
+.mmpt textarea:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+/* The Git wizard (`#/settings/integrations/git/add/<step>`): ledger sections on the column, its steps a flat strip of
+   words over them, its choices flat rows with the radio on the start edge, what the check says one unboxed line. */
+.gwz{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
+.gwz>*+.us-sec{margin-top:32px}
+.gwz>.why{margin:16px 0 0}
+.gw-steps{display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-ui)}
+.gw-steps>li{display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:24px}
+.gw-steps>li.cur{color:var(--u-text);font:var(--u-t-name)}
+.gw-steps>li.done{color:var(--u-text)}
+.gw-steps>li>.ic{flex:none;width:var(--u-ic-s);height:var(--u-ic-s)}
+.gw-opts{min-width:0;margin:0;padding:0;border:0}
+.gw-opt{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.gw-opt>input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--u-text);cursor:pointer}
+.gw-opt.on .us-row-n{font:var(--u-t-name)}
+.gwz .gwwhy{margin:8px 0 0;color:var(--u-fault);font:var(--u-t-small)}
+.gw-status{display:flex;align-items:flex-start;gap:8px;min-height:var(--u-row-2);margin:0;padding:12px 0;border-bottom:1px solid var(--u-rule);box-sizing:border-box;color:var(--u-text);font:var(--u-t-ui);overflow-wrap:anywhere}
+.gw-status>.ic{flex:none;width:var(--u-ic-s);height:var(--u-ic-s);margin-top:2px}
+.gw-status.bad>.ic{color:var(--u-fault)}
+.gw-status>.gw-wait{color:var(--u-text-2)}
+.gwun{display:inline-flex;align-items:center;justify-self:start;gap:10px;min-height:var(--u-tap,32px);margin-top:12px;cursor:pointer;font:var(--u-t-ui)}
+.gwun>input{width:16px;height:16px;margin:0;accent-color:var(--u-text)}
+.gwz .us-sec>.gwun+.us-acts{margin-top:12px}
+
+html[data-u-at="phone"] .gwz>*+.us-sec{margin-top:28px}
+@media (max-width:480px){
+  .mmcp .u-btn{flex:1 1 100%}
+}
+/* "On your machines" while it looks (UX-25): Look again keeps its place and the focus (K21), its busy word drawn as a
+   quiet status in the second ink: no pill, no fill, never the dimmed button. */
+.mmdt>.us-sec-h>.us-sec-a[aria-busy="true"],
+.mmdt>.us-row.us-add[aria-busy="true"]{opacity:1;background:none;box-shadow:none;border-color:transparent;color:var(--u-text-2);cursor:progress}
+.mmdt>.us-sec-h>.us-sec-a[aria-busy="true"]:is(:hover,:active),
+.mmdt>.us-row.us-add[aria-busy="true"]:is(:hover,:active){background:none;transform:none}
+/* On a phone too, where it ends on the panel's own edge: a pill's room at its sides would hold bare words off it. */
+html[data-u-at="phone"] .mmdt>.us-sec-h>.us-sec-a[aria-busy="true"]{min-width:0;padding-inline:0}
+/* Index spaces its parts by a gap: its name keeps the room under it every other name has (the phone's:
+   settings-surfaces.css). */
+html:not([data-u-at="phone"]) .us-page .us-sec.mmix>.us-sec-h{margin-bottom:-12px}

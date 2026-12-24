@@ -1,0 +1,1209 @@
+//! The node's own process: its open-file limit, and the processes a crash
+//! or a restart left behind.
+//!
+//! The engine runs inside the node, so a crash of either ends both and leaves
+//! the agent processes of every running turn alive with no parent. Nothing in
+//! the engine stops them. The node marks its own environment at start
+//! ([`MARK`]), every process the engine starts inherits the mark, and at its
+//! next start the node stops what still carries it ([`stop_orphans`]).
+//!
+//! Not all of it: what a thread started also carries the thread's mark
+//! ([`THREAD`]), and a server a thread left running on its own (a dev server,
+//! a `nohup` command whose shell has gone) outlives the node's restart, clean
+//! or a crash. Of what a thread started, the node stops only a harness agent
+//! the engine recorded, what descends from anything stopped, and what shares
+//! a recorded agent's process group ([`find_orphans`]). Ending the thread is
+//! what ends the rest (`stop::sweep`, by [`of_thread`]).
+
+use std::path::Path;
+use std::time::Duration;
+
+use pill_platform::process::os::{self, Signal};
+pub use pill_platform::process::{AsyncProcessTree, ExitStatus, LaunchSpec, ProcessSupervisor, ProcessTree, StdioSpec};
+
+/// The variable every process started under this node inherits. Its value
+/// names the node's folder, so two nodes on one machine never touch each
+/// other's processes.
+pub const MARK: &str = "PILL_NODE_RUN";
+
+/// The mark for a node whose folder is `data`.
+pub fn mark_for(data: &Path) -> String {
+    let path = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf());
+    path.to_string_lossy().into_owned()
+}
+
+/// The user this process runs as.
+#[cfg(unix)]
+pub fn user() -> u32 {
+    // SAFETY: takes nothing and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The node's hold on its folder, for as long as the node runs.
+pub struct Held {
+    _file: std::fs::File,
+}
+
+/// Take the node's folder for this process. `Err` when another node holds
+/// it, with that node's process id when it can be read. A node that is
+/// started twice on one folder must find this out before it touches
+/// anything: the processes of the node that is running carry the folder's
+/// mark, and to a second node they would look like what a crash left.
+pub fn hold_folder(data: &std::path::Path) -> Result<Held, String> {
+    use std::io::{Read, Seek, Write};
+    let path = data.join("node.lock");
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    // The system's own lock on a file this process has open (`flock` on
+    // Unix, `LockFileEx` on Windows): it goes when the process does,
+    // however it ends. On Windows it is mandatory, so the holder's pid
+    // cannot be read past it: the message says only that one runs.
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let mut holder = String::new();
+            let _ = file.read_to_string(&mut holder);
+            let holder = holder.trim();
+            return Err(match holder.is_empty() {
+                true => format!("another node already runs on {}", data.display()),
+                false => format!("another node (process {holder}) already runs on {}", data.display()),
+            });
+        }
+        Err(std::fs::TryLockError::Error(err)) => return Err(format!("{}: {err}", path.display())),
+    }
+    let _ = file.set_len(0);
+    let _ = file.rewind();
+    let _ = write!(file, "{}", std::process::id());
+    let _ = file.flush();
+    Ok(Held { _file: file })
+}
+
+/// Put the mark in this process's environment.
+pub fn mark_self(mark: &str) {
+    // SAFETY: called first thing in `main`, before any other thread exists.
+    unsafe { std::env::set_var(MARK, mark) };
+}
+
+/// Raise the limit on open files as far as the system allows. Each live
+/// thread costs the engine about six, and each agent process more. `(0, 0)`
+/// where there is no such limit (Windows) or it cannot be read.
+pub fn raise_open_files() -> (u64, u64) {
+    os::raise_open_files().unwrap_or((0, 0))
+}
+
+/// A process left by an earlier run of this node.
+#[derive(Debug, Clone)]
+pub struct Orphan {
+    pub pid: i32,
+    pub name: String,
+}
+
+/// Whether a process runs one of the node's own helpers: the node's own
+/// executable (its tool and MCP servers, its coalition worker, its sandbox
+/// exec), the computer-use driver, or a sandbox VM's. Each is the node's
+/// whatever thread it was started for, and never outlives it.
+fn is_node_helper(name: &str, exe: Option<&Path>, own: Option<&Path>) -> bool {
+    let file = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
+    // A replaced executable reads as `<path> (deleted)` on Linux.
+    let exe_name = exe.and_then(file).map(|name| name.trim_end_matches(" (deleted)").to_owned());
+    let own_name = own.and_then(file);
+    let names = [Some(name.to_owned()), exe_name];
+    names.iter().flatten().any(|name| {
+        name == "pill-node" || name == "cua-driver" || name.starts_with("pill-vm-") || own_name.as_deref() == Some(name.as_str())
+    }) || (exe.is_some() && exe == own)
+}
+
+/// One marked process, as the sweep sees it.
+struct Marked {
+    pid: u32,
+    name: String,
+    /// It carries a thread's mark ([`THREAD`]): a thread started it.
+    of_thread: bool,
+    helper: bool,
+    /// Its parent, its parent's parent, and on up (marked or not).
+    ancestors: Vec<u32>,
+    /// Its process group (Unix); none on Windows, or once it is gone.
+    pgid: Option<u32>,
+}
+
+/// The processes carrying `mark` that an earlier run of this node left
+/// behind and the node is to stop, never this one nor what it runs under.
+///
+/// Everything marked that no thread started (the node's workers, jobs,
+/// routines) and every node helper ([`is_node_helper`]). Of what a thread
+/// started, only a harness agent the engine recorded in `engine_dir`
+/// (`zeron_harness::process::registry::recorded_orphans`), what descends
+/// from anything stopped, and what shares a recorded agent's process group:
+/// a server a thread started and left running on its own (a dev server,
+/// `nohup`) is the thread's, and outlives the node's restart. Ending the
+/// thread ends it (`stop::sweep`). Without `engine_dir`, what a thread
+/// started is stopped only when it descends from something stopped.
+pub fn find_orphans(mark: &str, engine_dir: Option<&Path>) -> Vec<Orphan> {
+    let recorded = engine_dir.map(zeron_harness::process::registry::recorded_orphans).unwrap_or_default();
+    select_orphans(mark, &recorded, &[])
+}
+
+/// [`find_orphans`] with the ledger already read, and `stopped`: what an
+/// earlier look stopped, so whatever still descends from it goes too.
+fn select_orphans(mark: &str, recorded: &zeron_harness::process::registry::RecordedOrphans, stopped: &[i32]) -> Vec<Orphan> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let wanted = format!("{MARK}={mark}");
+    let thread_var = format!("{THREAD}=");
+    // A node started from inside a thread (an agent running one) carries
+    // that thread's mark, and so does all it starts: not a thread of its.
+    let inherited = std::env::var(THREAD).ok().map(|thread| format!("{THREAD}={thread}"));
+    let me = std::process::id();
+    let own = std::env::current_exe().ok();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_environ(UpdateKind::Always).with_exe(UpdateKind::Always),
+    );
+    // Never this process, nor anything it descends from: a node started from
+    // inside a marked process must not stop what started it.
+    let mut spared = vec![me];
+    let mut at = sysinfo::Pid::from_u32(me);
+    while let Some(parent) = system.process(at).and_then(|process| process.parent()) {
+        if spared.contains(&parent.as_u32()) {
+            break;
+        }
+        spared.push(parent.as_u32());
+        at = parent;
+    }
+    let our_group = os::own_group();
+    let mut marked = Vec::new();
+    for (pid, process) in system.processes() {
+        if spared.contains(&pid.as_u32()) {
+            continue;
+        }
+        // Where the system lists a process's threads beside it, one entry
+        // for the process is enough: a signal to it reaches them all.
+        if process.thread_kind().is_some() {
+            continue;
+        }
+        let environ = process.environ();
+        if !environ.iter().any(|var| var.to_string_lossy() == wanted) {
+            continue;
+        }
+        let name = process.name().to_string_lossy().into_owned();
+        let mut ancestors = Vec::new();
+        let mut at = *pid;
+        while let Some(parent) = system.process(at).and_then(|process| process.parent()) {
+            if parent.as_u32() == pid.as_u32() || ancestors.contains(&parent.as_u32()) || ancestors.len() >= 256 {
+                break;
+            }
+            ancestors.push(parent.as_u32());
+            at = parent;
+        }
+        marked.push(Marked {
+            pid: pid.as_u32(),
+            of_thread: environ.iter().any(|var| {
+                let var = var.to_string_lossy();
+                var.starts_with(&thread_var) && inherited.as_deref() != Some(&*var)
+            }),
+            helper: is_node_helper(&name, process.exe(), own.as_deref()),
+            name,
+            ancestors,
+            pgid: os::group_of(pid.as_u32()),
+        });
+    }
+    let groups: Vec<u32> = recorded.pgids.iter().filter_map(|group| u32::try_from(*group).ok()).filter(|group| *group > 1 && Some(*group) != our_group).collect();
+    let mut chosen: std::collections::HashSet<u32> = stopped.iter().map(|pid| *pid as u32).collect();
+    chosen.extend(marked.iter().filter(|process| !process.of_thread || process.helper || recorded.pids.contains(&(process.pid as i32))).map(|process| process.pid));
+    // Then what descends from any of them, or shares a recorded agent's group.
+    loop {
+        let more: Vec<u32> = marked
+            .iter()
+            .filter(|process| !chosen.contains(&process.pid))
+            .filter(|process| process.pgid.is_some_and(|pgid| groups.contains(&pgid)) || process.ancestors.iter().any(|ancestor| chosen.contains(ancestor)))
+            .map(|process| process.pid)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        chosen.extend(more);
+    }
+    let mut found: Vec<Orphan> = marked
+        .into_iter()
+        .filter(|process| chosen.contains(&process.pid))
+        .map(|process| Orphan { pid: process.pid as i32, name: process.name })
+        .collect();
+    found.sort_by_key(|orphan| orphan.pid);
+    found
+}
+
+pub fn alive(pid: i32) -> bool {
+    // One that has ended and only waits for its parent to take note of it is
+    // gone: no signal reaches it, and it holds nothing.
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The state is the first field after the name, which is in brackets.
+        return stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z') && !rest.starts_with('X'));
+    }
+    let exists = u32::try_from(pid).is_ok_and(os::exists);
+    // Elsewhere the system's own process table says whether it has ended.
+    #[cfg(not(target_os = "linux"))]
+    if exists && ended_unreaped(pid) {
+        return false;
+    }
+    exists
+}
+
+/// Whether a process has ended and only waits to be reaped, as the system's
+/// process table tells it (macOS and the other systems without `/proc`).
+#[cfg(not(target_os = "linux"))]
+fn ended_unreaped(pid: i32) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    let pids = [sysinfo::Pid::from_u32(pid as u32)];
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), ProcessRefreshKind::new());
+    system.process(pids[0]).is_some_and(|process| process.status() == ProcessStatus::Zombie)
+}
+
+/// Signal a process, and with it the group it leads. The engine starts each
+/// agent as the leader of a group of its own, so the commands an agent
+/// started go with it even when they no longer carry the mark. (Windows has
+/// no groups: the process alone, which its own Job takes down with it.)
+fn signal(pid: i32, signal: Signal) {
+    let Ok(pid) = u32::try_from(pid) else { return };
+    // A group is only signalled when the process leads it and it is not this
+    // node's own.
+    let leads_a_group = os::group_of(pid) == Some(pid) && os::own_group() != Some(pid);
+    if leads_a_group {
+        let _ = os::signal_group(pid, signal);
+    }
+    let _ = os::signal(pid, signal);
+}
+
+/// Stop the processes an earlier run left behind ([`find_orphans`]): ask
+/// first, then insist. Returns the ones found. Called before the engine
+/// starts, so nothing the node itself starts can be among them; `engine_dir`
+/// is the engine's data dir, whose agent ledgers tell its agents apart from
+/// what a thread left running on purpose.
+///
+/// While a Claude login refresh is in flight in a recorded agent's config
+/// dir (its own, or one a Claude left in its group took), nothing is
+/// signalled: Claude waits only about two seconds on a SIGTERM before it
+/// exits, and a SIGKILL mid-refresh loses the rotated token and logs the
+/// user out. One wait of at most [`SETTLE_MAX`] covers both signals.
+///
+/// [`SETTLE_MAX`]: zeron_harness::claude::refresh_lock::SETTLE_MAX
+pub fn stop_orphans(mark: &str, engine_dir: Option<&Path>) -> Vec<Orphan> {
+    let recorded = engine_dir.map(zeron_harness::process::registry::recorded_orphans).unwrap_or_default();
+    let orphans = select_orphans(mark, &recorded, &[]);
+    if orphans.is_empty() {
+        return orphans;
+    }
+    let refresh_deadline = std::time::Instant::now() + zeron_harness::claude::refresh_lock::SETTLE_MAX;
+    let refresh_settles = || {
+        while std::time::Instant::now() < refresh_deadline && recorded.login_refreshing() && orphans.iter().any(|orphan| alive(orphan.pid)) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    refresh_settles();
+    for orphan in &orphans {
+        signal(orphan.pid, Signal::Terminate);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline && orphans.iter().any(|orphan| alive(orphan.pid)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A refresh begun since (or still held), with what is left of the wait.
+    refresh_settles();
+    for orphan in orphans.iter().filter(|orphan| alive(orphan.pid)) {
+        signal(orphan.pid, Signal::Kill);
+    }
+    // A second look, by the same rules and with what was stopped as seeds:
+    // whatever it finds that the first did not (started meanwhile, or so
+    // early in its start that it showed no environment yet) is made to end
+    // at once. One whose parent was stopped and that init has taken over
+    // since is found only by the rules themselves: no thread's mark, a
+    // node helper, or a recorded agent's group.
+    let stopped: Vec<i32> = orphans.iter().map(|orphan| orphan.pid).collect();
+    for late in select_orphans(mark, &recorded, &stopped) {
+        if !stopped.contains(&late.pid) {
+            signal(late.pid, Signal::Kill);
+        }
+    }
+    orphans
+}
+
+/// The variable every process started under one thread inherits: the
+/// thread's id. The node puts it in the environment of each run, so what a
+/// thread's harness starts can be found whatever became of its parent.
+pub const THREAD: &str = "PILL_THREAD";
+
+/// A process started under a thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Started {
+    pub pid: i32,
+    pub parent: Option<i32>,
+    /// When it started, in seconds since 1970.
+    pub started_s: u64,
+    /// Its command line.
+    pub command: String,
+    pub exe: Option<std::path::PathBuf>,
+}
+
+/// Every process that carries a thread's mark.
+pub fn of_thread(thread: &str) -> Vec<Started> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let wanted = format!("{THREAD}={thread}");
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_environ(UpdateKind::Always).with_cmd(UpdateKind::Always).with_exe(UpdateKind::Always),
+    );
+    let mut found = Vec::new();
+    for (pid, process) in system.processes() {
+        if process.thread_kind().is_some() || !process.environ().iter().any(|var| var.to_string_lossy() == wanted) {
+            continue;
+        }
+        let words: Vec<String> = process.cmd().iter().map(|word| word.to_string_lossy().into_owned()).collect();
+        let command = if words.is_empty() { process.name().to_string_lossy().into_owned() } else { words.join(" ") };
+        found.push(Started {
+            pid: pid.as_u32() as i32,
+            parent: process.parent().map(|parent| parent.as_u32() as i32),
+            started_s: process.start_time(),
+            command,
+            exe: process.exe().map(std::path::Path::to_path_buf),
+        });
+    }
+    found.sort_by_key(|started| started.pid);
+    found
+}
+
+/// What a turn started, among a thread's processes, as far as the node can
+/// tell it from the harness itself.
+///
+/// The harness is what the engine started (a child of this node) and the
+/// tool servers the harness started for the node (children of the harness
+/// that run the node's own executable, or a command the node carries as a
+/// tool server). Whatever else carries the thread's mark and began no
+/// earlier than the turn was started in the turn. A harness already warm
+/// when the turn began is older than the turn, and so is all it had running.
+pub fn left_by_turn(all: &[Started], node: i32, turn_started_s: u64, own_exe: Option<&std::path::Path>, servers: &[String]) -> Vec<Started> {
+    let harnesses: Vec<i32> = all.iter().filter(|process| process.parent == Some(node)).map(|process| process.pid).collect();
+    let serves_tools = |process: &Started| {
+        process.parent.is_some_and(|parent| harnesses.contains(&parent))
+            && (own_exe.is_some_and(|own| process.exe.as_deref() == Some(own))
+                || servers.iter().any(|server| !server.is_empty() && process.command.starts_with(server.as_str())))
+    };
+    all.iter()
+        .filter(|process| process.started_s >= turn_started_s && !harnesses.contains(&process.pid) && !serves_tools(process))
+        .cloned()
+        .collect()
+}
+
+/// Whether a turn's error says its harness's process ended under it
+/// unplanned (HC-R2 C4): it exited unexpectedly, was killed by a signal, or
+/// ran out of memory. What it left running is reaped before the thread is
+/// taken up again ([`crash_orphans`]).
+pub fn is_crash(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let first = error.lines().next().unwrap_or_default();
+    ["exited unexpectedly", "killed by signal", "stream ended without done"].iter().any(|said| error.contains(said))
+        || ["exit code 137", "exit status 137", "sigkill", "sigsegv", "sigabrt", "sigbus", "out of memory", "process exited"].iter().any(|said| first.contains(said))
+        || kill_of(first).is_some()
+}
+
+/// How a crashed harness ([`is_crash`]) was killed, when its error says it
+/// was killed outright: idle warm sessions are let go before the thread is
+/// taken up again either way, since a plain `SIGKILL` may well be the
+/// kernel's out-of-memory killer; only words that say so blame memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kill {
+    /// Out of memory, said in words: `out of memory`, `oom-kill`, `oom`.
+    OutOfMemory,
+    /// A plain `SIGKILL` (signal 9, exit 137), with nothing saying why.
+    Sigkill,
+}
+
+/// How a crash ([`is_crash`]) was killed ([`Kill`]), if its error says.
+pub fn kill_of(error: &str) -> Option<Kill> {
+    let error = error.to_lowercase();
+    if is_oom(&error) {
+        return Some(Kill::OutOfMemory);
+    }
+    ["signal 9", "exit code 137", "exit status 137", "sigkill"].iter().any(|said| error.contains(said)).then_some(Kill::Sigkill)
+}
+
+/// Whether an error says, in words, that the machine ran out of memory:
+/// `out of memory`, `oom-kill`, `oomkill`, or `oom` as a word of its own
+/// (never in `room`). A bare `SIGKILL` or exit 137 is no such word.
+pub fn is_oom(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let oom = error.match_indices("oom").any(|(at, _)| !error[..at].chars().next_back().is_some_and(word) && !error[at + 3..].chars().next().is_some_and(word));
+    oom || ["out of memory", "oom-kill", "oomkill"].iter().any(|said| error.contains(said))
+}
+
+/// What a crashed harness left running among a thread's processes (`all`,
+/// [`of_thread`]): every one whose parent is gone (ended, or it was taken
+/// over by the system or another reaper, none of the thread's own and not
+/// the node), with all it started. Never the node (`node`) or what it runs
+/// under (`spared`), never a process the node itself started (its parent
+/// is the node, alive: a harness or a job), and only one started from
+/// `since_s` (the crashed turn's start, as [`left_by_turn`] reads it: a
+/// command an earlier turn left running on purpose stays) to `cutoff_s`
+/// (never a fresh harness the thread was taken up again on).
+pub fn crash_orphans(all: &[Started], node: i32, spared: &[i32], since_s: u64, cutoff_s: u64, alive: impl Fn(i32) -> bool) -> Vec<Started> {
+    let ours: std::collections::HashSet<i32> = all.iter().map(|process| process.pid).collect();
+    let kept = |process: &Started| process.pid != node && !spared.contains(&process.pid) && process.started_s >= since_s && process.started_s <= cutoff_s;
+    let mut orphans: std::collections::HashSet<i32> = all
+        .iter()
+        .filter(|process| kept(process))
+        .filter(|process| match process.parent {
+            None => true,
+            Some(parent) if parent == node => !alive(parent),
+            Some(parent) => !ours.contains(&parent) || !alive(parent),
+        })
+        .map(|process| process.pid)
+        .collect();
+    // With all they started, however deep.
+    loop {
+        let more: Vec<i32> = all
+            .iter()
+            .filter(|process| kept(process) && !orphans.contains(&process.pid) && process.parent.is_some_and(|parent| orphans.contains(&parent)))
+            .map(|process| process.pid)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        orphans.extend(more);
+    }
+    let mut found: Vec<Started> = all.iter().filter(|process| orphans.contains(&process.pid)).cloned().collect();
+    found.sort_by_key(|process| process.pid);
+    found
+}
+
+/// This process and every process it runs under, up to the first.
+pub fn lineage() -> Vec<i32> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let mut chain = vec![std::process::id() as i32];
+    let mut at = sysinfo::Pid::from_u32(std::process::id());
+    while let Some(parent) = system.process(at).and_then(|process| process.parent()) {
+        if chain.contains(&(parent.as_u32() as i32)) {
+            break;
+        }
+        chain.push(parent.as_u32() as i32);
+        at = parent;
+    }
+    chain
+}
+
+/// Reaps what a crashed harness of `thread` left running
+/// ([`crash_orphans`]), started from `since_s` to `cutoff_s`: asked to end,
+/// given `grace`, then made to. Blocking; returns the ones that were alive.
+pub fn reap_crash_orphans(thread: &str, since_s: u64, cutoff_s: u64, grace: Duration) -> Vec<i32> {
+    let chain = lineage();
+    let node = chain[0];
+    let orphans = crash_orphans(&of_thread(thread), node, &chain[1..], since_s, cutoff_s, alive);
+    let pids: Vec<i32> = orphans.iter().map(|process| process.pid).collect();
+    end(&pids, grace)
+}
+
+/// End processes: ask each, give them `grace`, then insist. Returns the ones
+/// that were alive when asked.
+pub fn end(pids: &[i32], grace: Duration) -> Vec<i32> {
+    let found: Vec<i32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
+    for pid in &found {
+        signal(*pid, Signal::Terminate);
+    }
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline && found.iter().any(|pid| alive(*pid)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for pid in found.iter().filter(|pid| alive(**pid)) {
+        signal(*pid, Signal::Kill);
+    }
+    found
+}
+
+// ------------------------------------------------------------ process trees
+
+/// This OS's process trees (`pill_platform::process`): a program and all it
+/// starts, cancelled and reaped as one. Unix: the platform's process-group
+/// tree. Windows: [`windows_tree::WindowsTree`], the harness's Job-owned
+/// child.
+#[cfg(unix)]
+pub type Supervisor = pill_platform::process::UnixSupervisor;
+#[cfg(unix)]
+pub type Tree = pill_platform::process::UnixTree;
+#[cfg(windows)]
+pub type Supervisor = windows_tree::WindowsSupervisor;
+#[cfg(windows)]
+pub type Tree = windows_tree::WindowsTree;
+
+/// The process-wide Windows spawn lock (`pill_platform::process`): held
+/// from a child's first inheritable handle to its last one closed, so no
+/// spawn on another thread inherits another child's streams. A no-op off
+/// Windows. `appcontainer`'s confined spawns and the terminal's pipe spawns
+/// take it in the platform.
+///
+/// `windows_tree::WindowsSupervisor` does not need it: the harness's
+/// Windows `Command` keeps every handle of this process non-inheritable,
+/// copies the child's streams into an escrow process started with
+/// `bInheritHandles = 0`, and starts the child from that escrow
+/// (`PARENT_PROCESS` + `HANDLE_LIST`), so it neither leaks nor inherits
+/// another child's streams; holding the lock through its retry backoff
+/// would only stall confined and terminal spawns.
+///
+/// Phase 3B: before `appcontainer::spawn` is turned on for integration
+/// runs, every remaining Windows spawn of the node through
+/// `std::process::Command` or `tokio::process::Command` (both inherit every
+/// inheritable handle of this process) must go through [`spawn_std`] or
+/// [`with_spawn_lock`], or a confined child's stream may leak into it.
+pub use pill_platform::process::{spawn_lock, spawn_std, with_spawn_lock, SpawnLockGuard};
+
+/// Starts `spec` as the leader of a tree of its own ([`Supervisor`]).
+#[cfg(any(unix, windows))]
+pub fn spawn_tree(spec: LaunchSpec) -> std::io::Result<Tree> {
+    Supervisor::default().spawn(spec)
+}
+
+/// The Windows backend of `pill_platform::process`: the harness's own
+/// `process::{Command, Child}` (a Job Object with kill-on-close, joined at
+/// creation, so nothing the leader starts escapes it), reused as it is.
+/// Here, not in `pill-platform`, because the harness is this workspace's.
+///
+/// Windows has no gentler ask than termination for a child that is not on
+/// a console of the node's, and the harness ends the whole Job the moment
+/// its leader ends: so `cancel` terminates the Job, a teardown's grace is
+/// never waited out, and what a leader leaves never outlives it (an
+/// [`AsyncProcessTree::exited`] is already the teardown).
+#[cfg(windows)]
+pub mod windows_tree {
+    use std::io;
+    use std::time::Duration;
+
+    use pill_platform::process::{AsyncProcessTree, ExitStatus, LaunchSpec, ProcessSupervisor, ProcessTree, StdioSpec};
+    use pill_platform::PlatformCapability;
+    use zeron_harness::process::{Child, ChildStdin, Command, Stdio};
+
+    /// Starts [`WindowsTree`]s.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct WindowsSupervisor;
+
+    fn stdio(spec: StdioSpec) -> Stdio {
+        match spec {
+            StdioSpec::Null => Stdio::null(),
+            StdioSpec::Inherit => Stdio::inherit(),
+            StdioSpec::Piped => Stdio::piped(),
+        }
+    }
+
+    impl ProcessSupervisor for WindowsSupervisor {
+        type Tree = WindowsTree;
+
+        fn capability(&self) -> PlatformCapability {
+            pill_platform::process::capability()
+        }
+
+        fn spawn(&self, spec: LaunchSpec) -> io::Result<WindowsTree> {
+            // No child setup exists on Windows; were one ever added, this
+            // backend could not run it, and refuses rather than drop it.
+            spec.refuse_child_setup("the Windows process supervisor")?;
+            let mut command = Command::new(&spec.program);
+            command.args(&spec.args);
+            if spec.clear_env {
+                command.env_clear();
+            }
+            // The harness's command compares names as Windows does.
+            for (name, value) in &spec.env {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            if let Some(cwd) = &spec.cwd {
+                command.current_dir(cwd);
+            }
+            command.stdin(stdio(spec.stdin)).stdout(stdio(spec.stdout)).stderr(stdio(spec.stderr));
+            // Not under the spawn lock: the harness spawns through an
+            // escrow process started with `bInheritHandles = 0` (see
+            // `spawn_lock`'s note above).
+            let child = command.spawn()?;
+            let pid = child.id().unwrap_or_default();
+            Ok(WindowsTree { child, pid, finished: None })
+        }
+    }
+
+    /// A Job-owned child and all it starts. Dropping it closes the Job,
+    /// which kills the lot.
+    #[derive(Debug)]
+    pub struct WindowsTree {
+        child: Child,
+        pid: u32,
+        /// How the leader ended; the Job ended with it.
+        finished: Option<ExitStatus>,
+    }
+
+    impl WindowsTree {
+        fn ended(&mut self, status: std::process::ExitStatus) -> ExitStatus {
+            let status = ExitStatus::from(status);
+            self.finished = Some(status);
+            status
+        }
+    }
+
+    impl ProcessTree for WindowsTree {
+        /// The harness's own stdin (async): it tells the child's monitor
+        /// when it closes.
+        type Stdin = ChildStdin;
+        /// Plain files, read synchronously ([`AsyncProcessTree`] has the
+        /// async forms).
+        type Stdout = std::fs::File;
+        type Stderr = std::fs::File;
+
+        fn id(&self) -> u32 {
+            self.pid
+        }
+
+        fn take_stdin(&mut self) -> Option<Self::Stdin> {
+            self.child.stdin.take()
+        }
+
+        // Never read through Tokio yet, so nothing is in flight and the
+        // file is handed back whole.
+        fn take_stdout(&mut self) -> Option<Self::Stdout> {
+            self.child.stdout.take().and_then(|pipe| pipe.try_into_std().ok())
+        }
+
+        fn take_stderr(&mut self) -> Option<Self::Stderr> {
+            self.child.stderr.take().and_then(|pipe| pipe.try_into_std().ok())
+        }
+
+        fn cancel(&mut self) -> io::Result<()> {
+            if self.finished.is_some() {
+                return Ok(());
+            }
+            self.child.start_kill()
+        }
+
+        fn terminate_after(&mut self, _grace: Duration) -> io::Result<ExitStatus> {
+            self.cancel()?;
+            self.wait()
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            loop {
+                if let Some(status) = self.try_exit_status()? {
+                    return Ok(status);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn try_exit_status(&mut self) -> io::Result<Option<ExitStatus>> {
+            if let Some(status) = self.finished {
+                return Ok(Some(status));
+            }
+            Ok(self.child.try_wait()?.map(|status| self.ended(status)))
+        }
+    }
+
+    impl AsyncProcessTree for WindowsTree {
+        type AsyncStdin = ChildStdin;
+        type AsyncStdout = tokio::fs::File;
+        type AsyncStderr = tokio::fs::File;
+
+        fn take_async_stdin(&mut self) -> io::Result<Option<Self::AsyncStdin>> {
+            Ok(self.child.stdin.take())
+        }
+
+        fn take_async_stdout(&mut self) -> io::Result<Option<Self::AsyncStdout>> {
+            Ok(self.child.stdout.take())
+        }
+
+        fn take_async_stderr(&mut self) -> io::Result<Option<Self::AsyncStderr>> {
+            Ok(self.child.stderr.take())
+        }
+
+        async fn exited(&mut self) -> io::Result<ExitStatus> {
+            if let Some(status) = self.finished {
+                return Ok(status);
+            }
+            let status = self.child.wait().await?;
+            Ok(self.ended(status))
+        }
+
+        async fn finish(&mut self, _grace: Duration) -> io::Result<ExitStatus> {
+            self.exited().await
+        }
+
+        async fn terminate_within(&mut self, _grace: Duration, reap: Duration) -> io::Result<ExitStatus> {
+            if let Some(status) = self.finished {
+                return Ok(status);
+            }
+            self.child.start_kill()?;
+            match tokio::time::timeout(reap, self.child.wait()).await {
+                Ok(status) => Ok(self.ended(status?)),
+                Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("process {} did not end within {} ms of its Job's end", self.pid, reap.as_millis()))),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started(pid: i32, parent: i32, started_s: u64, command: &str, exe: &str) -> Started {
+        Started { pid, parent: Some(parent), started_s, command: command.to_owned(), exe: Some(exe.into()) }
+    }
+
+    /// HC-R2: what a crashed harness left running is told by its parent
+    /// being gone; the node, what it runs under, what the node runs (a live
+    /// child of it) and anything started after the crash are spared.
+    #[test]
+    fn a_crashed_harness_leaves_orphans_reaped_and_spares_the_rest() {
+        let all = [
+            // The node's own job for the thread: its parent, the node, lives.
+            started(20, 1000, 50, "job", "/bin/job"),
+            // Left by the dead harness (pid 30): taken over by init.
+            started(31, 1, 60, "sh -c build", "/bin/sh"),
+            started(32, 31, 60, "cargo build", "/bin/cargo"),
+            // Its parent, the harness, is gone without being reaped yet.
+            started(33, 30, 61, "rg needle", "/bin/rg"),
+            // Taken over by a subreaper that is not the thread's.
+            started(34, 777, 62, "tail -f log", "/bin/tail"),
+            // A fresh harness the thread was taken up again on, after the crash.
+            started(40, 1, 200, "harness --serve", "/opt/harness"),
+            // The node itself, and what it runs under, never.
+            started(1000, 900, 10, "pill-node", "/opt/node"),
+            started(900, 1, 5, "supervisor", "/bin/supervisor"),
+        ];
+        let alive = |pid: i32| pid != 30;
+        let reaped: Vec<i32> = crash_orphans(&all, 1000, &[900, 1], 55, 100, alive).iter().map(|process| process.pid).collect();
+        assert_eq!(reaped, [31, 32, 33, 34]);
+        // A command an earlier turn left running on purpose (`nohup`, a dev
+        // server), its parent long gone: spared, as begun before the turn.
+        let earlier = [started(70, 1, 20, "nohup dev-server", "/bin/dev-server"), started(71, 1, 60, "sh -c build", "/bin/sh")];
+        let reaped: Vec<i32> = crash_orphans(&earlier, 1000, &[900, 1], 55, 100, alive).iter().map(|process| process.pid).collect();
+        assert_eq!(reaped, [71], "only what the crashed turn started");
+        // A node that is the first process: its children are its own, not orphans.
+        let under_init = [started(50, 1, 60, "job", "/bin/job"), started(51, 50, 60, "child", "/bin/child")];
+        assert!(crash_orphans(&under_init, 1, &[], 0, 100, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_crash_and_an_out_of_memory_kill_are_told_from_other_failures() {
+        for crash in ["Claude exited unexpectedly (killed by signal 9)", "Codex exited unexpectedly (exit code 137): out of memory", "harness stream ended without Done", "OOM-killed"] {
+            assert!(is_crash(crash), "{crash}");
+        }
+        for other in ["429 Too Many Requests", "the model said no", "Interrupted by user", "a room is booked"] {
+            assert!(!is_crash(other), "{other}");
+        }
+        assert!(is_crash("process killed: signal 9") && is_crash("Exit status 137"), "a bare SIGKILL is still a crash");
+        for oom in ["Codex exited unexpectedly (exit code 137): out of memory", "oom-kill", "OOMKilled", "OOM-killed", "killed (oom)"] {
+            assert!(is_oom(oom), "{oom}");
+            assert_eq!(kill_of(oom), Some(Kill::OutOfMemory), "{oom}");
+        }
+        for sigkill in ["Claude exited unexpectedly (killed by signal 9)", "exit code 137", "exit status 137", "killed by SIGKILL"] {
+            assert!(!is_oom(sigkill), "a bare SIGKILL never blames memory: {sigkill}");
+            assert_eq!(kill_of(sigkill), Some(Kill::Sigkill), "{sigkill}");
+        }
+        for other in ["Claude exited unexpectedly (exit code 1): boom", "zoom room", "harness stream ended without Done"] {
+            assert!(!is_oom(other) && kill_of(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn what_a_turn_started_is_told_from_the_harness_and_its_tool_servers() {
+        let own = std::path::Path::new("/opt/node");
+        let servers = ["/opt/carried-server --stdio".to_owned()];
+        // A harness that started with the turn: all of it is as new as the turn.
+        let cold = [
+            started(10, 1, 100, "harness --serve", "/opt/harness"),
+            started(11, 10, 100, "/opt/node relay", "/opt/node"),
+            started(12, 10, 100, "/opt/carried-server --stdio", "/opt/carried-server"),
+            started(13, 10, 105, "sh -c long", "/bin/sh"),
+            started(14, 13, 105, "long", "/bin/long"),
+            // Left with no parent of its own, by a command that has gone.
+            started(15, 999, 106, "left-behind", "/bin/left-behind"),
+        ];
+        let left: Vec<i32> = left_by_turn(&cold, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
+        assert_eq!(left, [13, 14, 15]);
+
+        // A harness warm from before: only what began with this turn.
+        let warm = [
+            started(10, 1, 50, "harness --serve", "/opt/harness"),
+            started(11, 10, 50, "/opt/node relay", "/opt/node"),
+            started(20, 10, 60, "kept-from-an-earlier-turn", "/bin/kept"),
+            started(21, 10, 100, "sh -c long", "/bin/sh"),
+        ];
+        let left: Vec<i32> = left_by_turn(&warm, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
+        assert_eq!(left, [21]);
+
+        // The node's own executable run by a command is not a tool server.
+        let nested = [started(10, 1, 100, "harness", "/opt/harness"), started(30, 10, 101, "sh", "/bin/sh"), started(31, 30, 101, "/opt/node x", "/opt/node")];
+        let left: Vec<i32> = left_by_turn(&nested, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
+        assert_eq!(left, [30, 31]);
+    }
+
+    /// HC-R2 C4: a harness killed mid-turn leaves a command it started
+    /// running, its parent gone: reaped by the thread's mark, while a
+    /// process the node itself runs for the thread (its live child) and
+    /// another thread's are left alone.
+    #[test]
+    fn what_a_killed_harness_left_running_is_reaped() {
+        let thread = format!("a-thread-{}", uuid::Uuid::new_v4());
+        // The harness: starts a long command in the background and dies.
+        // The command keeps none of its output open, so the harness's end
+        // is read at once.
+        let mut harness = std::process::Command::new("sh").arg("-c").arg("sleep 120 >/dev/null 2>&1 & echo $!").env(THREAD, &thread).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut said = String::new();
+        std::io::Read::read_to_string(harness.stdout.as_mut().unwrap(), &mut said).unwrap();
+        let _ = harness.wait();
+        let left: i32 = said.trim().parse().unwrap();
+        let mut kept = std::process::Command::new("sleep").arg("120").env(THREAD, &thread).spawn().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("120").env(THREAD, "another-thread").spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut found = Vec::new();
+        while found.len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            found = of_thread(&thread);
+        }
+        assert!(found.iter().any(|process| process.pid == left), "what the harness left carries the thread's mark: {found:?}");
+        let chain = lineage();
+        // As the node reads it, with a second's margin on start times.
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 1;
+        let orphans: Vec<i32> = crash_orphans(&found, chain[0], &chain[1..], 0, now_s, alive).iter().map(|process| process.pid).collect();
+        assert_eq!(orphans, [left], "found {found:?} under {chain:?}");
+        let reaped = reap_crash_orphans(&thread, 0, now_s, Duration::from_secs(2));
+        assert_eq!(reaped, [left], "only what the dead harness left running");
+        assert!(!alive(left));
+        assert!(alive(kept.id() as i32), "the node's own live child of the thread is left alone");
+        assert!(alive(other.id() as i32), "another thread's is left alone");
+        // Nothing started after the crash is reaped either.
+        assert!(reap_crash_orphans(&thread, 0, 0, Duration::from_millis(100)).is_empty());
+        assert!(reap_crash_orphans(&thread, now_s + 5, now_s + 10, Duration::from_millis(100)).is_empty(), "nothing begun before the turn");
+        let _ = kept.kill();
+        let _ = other.kill();
+        let _ = kept.wait();
+        let _ = other.wait();
+    }
+
+    #[test]
+    fn a_threads_processes_are_found_by_its_mark_and_ended() {
+        let thread = format!("a-thread-{}", uuid::Uuid::new_v4());
+        let mut marked = std::process::Command::new("sleep").arg("120").env(THREAD, &thread).spawn().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("120").env(THREAD, "another-thread").spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut found = Vec::new();
+        while found.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            found = of_thread(&thread);
+        }
+        assert_eq!(found.iter().map(|process| process.pid).collect::<Vec<_>>(), [marked.id() as i32]);
+        assert_eq!(found[0].parent, Some(std::process::id() as i32));
+        assert!(found[0].command.contains("sleep") && found[0].started_s > 0, "{found:?}");
+
+        assert_eq!(end(&[marked.id() as i32], Duration::from_secs(2)), [marked.id() as i32]);
+        // It has ended and its parent has not yet taken note of it. It
+        // counts as gone, and is not said to be ended a second time.
+        if cfg!(target_os = "linux") {
+            assert!(!alive(marked.id() as i32));
+            assert!(end(&[marked.id() as i32], Duration::from_millis(100)).is_empty());
+        }
+        // Reaped, so it is gone from the system's list as well.
+        let _ = marked.wait();
+        assert!(of_thread(&thread).is_empty());
+        assert!(alive(other.id() as i32), "a process of another thread was left alone");
+        let _ = other.kill();
+        let _ = other.wait();
+    }
+
+    /// A folder of a test's own, removed after.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("pill-node-process-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The pids among `pids` that show `mark` yet: a process shows no
+    /// environment until its program has taken over.
+    fn shown(mark: &str, pids: &[i32]) -> bool {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let wanted = format!("{MARK}={mark}");
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new().with_environ(UpdateKind::Always));
+        pids.iter().all(|pid| system.process(sysinfo::Pid::from_u32(*pid as u32)).is_some_and(|process| process.environ().iter().any(|var| var.to_string_lossy() == wanted)))
+    }
+
+    fn wait_shown(mark: &str, pids: &[i32]) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !shown(mark, pids) {
+            assert!(std::time::Instant::now() < deadline, "{pids:?} never showed the mark");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_pid(path: &Path) -> i32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(path).ok().and_then(|said| said.trim().parse().ok()) {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no pid in {}", path.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A server a thread started and left running on its own (both marks,
+    /// in a group of its own, no agent's) outlives the node's restart; what
+    /// no thread started is stopped as ever, and with no ledger at all the
+    /// thread's server is spared just the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_threads_detached_server_survives_and_unthreaded_processes_do_not() {
+        use std::os::unix::process::CommandExt;
+        let mark = format!("a-mark-detached-{}", uuid::Uuid::new_v4());
+        let thread = format!("thr-detached-{}", uuid::Uuid::new_v4());
+        let engine = Scratch::new();
+        let mut server = std::process::Command::new("sleep").arg("120").env(MARK, &mark).env(THREAD, &thread).process_group(0).spawn().unwrap();
+        let mut worker = std::process::Command::new("sleep").arg("120").env(MARK, &mark).env_remove(THREAD).spawn().unwrap();
+        let (server_pid, worker_pid) = (server.id() as i32, worker.id() as i32);
+        wait_shown(&mark, &[server_pid, worker_pid]);
+        for ledger in [Some(engine.path()), None] {
+            let found: Vec<i32> = find_orphans(&mark, ledger).iter().map(|orphan| orphan.pid).collect();
+            assert_eq!(found, [worker_pid], "only what no thread started");
+        }
+        let stopped: Vec<i32> = stop_orphans(&mark, Some(engine.path())).iter().map(|orphan| orphan.pid).collect();
+        assert_eq!(stopped, [worker_pid]);
+        let _ = worker.wait();
+        assert!(alive(server_pid), "the thread's detached server was stopped");
+        // A second restart spares it again.
+        assert!(stop_orphans(&mark, Some(engine.path())).is_empty());
+        assert!(alive(server_pid));
+        // Ending the thread ends it: its mark is what that goes by.
+        assert_eq!(of_thread(&thread).iter().map(|process| process.pid).collect::<Vec<_>>(), [server_pid]);
+        assert_eq!(end(&[server_pid], Duration::from_secs(2)), [server_pid]);
+        let _ = server.wait();
+    }
+
+    /// A harness agent its engine recorded (in this very process's ledger,
+    /// as an `execve` in place leaves it), what it started under it, and
+    /// what was left in its process group are all stopped; a stale record
+    /// whose pid another process has since taken (another start time)
+    /// spares that process, and so does its group.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recorded_agent_and_what_it_started_are_stopped_and_a_stale_record_spares() {
+        use std::os::unix::process::CommandExt;
+        let mark = format!("a-mark-recorded-{}", uuid::Uuid::new_v4());
+        let thread = format!("thr-recorded-{}", uuid::Uuid::new_v4());
+        let engine = Scratch::new();
+        let pids = Scratch::new();
+        let (grouped_file, child_file) = (pids.path().join("grouped"), pids.path().join("child"));
+        let attached = zeron_harness::process::registry::attach(engine.path());
+        // The agent: leaves one process in its group whose parent is gone,
+        // and keeps another running under it.
+        let script = format!(
+            "(sleep 120 & echo $! > {grouped}); sleep 120 & echo $! > {child}; wait; :",
+            grouped = grouped_file.display(),
+            child = child_file.display(),
+        );
+        let mut command = zeron_harness::process::Command::new("sh");
+        command.arg("-c").arg(&script).env(MARK, &mark).env(THREAD, &thread).process_group(0).kill_on_drop(false);
+        let agent = zeron_harness::process::registry::spawn(&mut command).unwrap();
+        let agent_pid = agent.id().unwrap() as i32;
+        let (grouped, child) = (read_pid(&grouped_file), read_pid(&child_file));
+        // A server the thread left running on its own, with a stale record
+        // naming its pid as an agent that started at another time.
+        let mut server = std::process::Command::new("sleep").arg("120").env(MARK, &mark).env(THREAD, &thread).process_group(0).spawn().unwrap();
+        let server_pid = server.id() as i32;
+        wait_shown(&mark, &[agent_pid, grouped, child, server_pid]);
+        let stale = engine.path().join(zeron_harness::process::registry::LEDGER_DIR).join("2147483647-1.json");
+        let exe = std::fs::read_link(format!("/proc/{server_pid}/exe")).unwrap();
+        std::fs::write(
+            &stale,
+            serde_json::json!({
+                "engine": {"pid": i32::MAX, "start": 1},
+                "agents": [{"pid": server_pid, "start": 1, "exe": exe, "program": "sleep", "pgid": server_pid, "claude_config": engine.path()}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let recorded = zeron_harness::process::registry::recorded_orphans(engine.path());
+        // (The ledger is the whole process's: other tests' agents may be in it.)
+        assert!(recorded.pids.contains(&agent_pid) && !recorded.pids.contains(&server_pid), "{recorded:?}");
+        assert!(recorded.pgids.contains(&agent_pid) && !recorded.pgids.contains(&server_pid), "{recorded:?}");
+
+        let mut expected = vec![agent_pid, grouped, child];
+        expected.sort_unstable();
+        let found: Vec<i32> = find_orphans(&mark, Some(engine.path())).iter().map(|orphan| orphan.pid).collect();
+        assert_eq!(found, expected, "the agent, its child, and what was left in its group");
+        let stopped: Vec<i32> = stop_orphans(&mark, Some(engine.path())).iter().map(|orphan| orphan.pid).collect();
+        assert_eq!(stopped, expected);
+        for pid in &expected {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while alive(*pid) {
+                assert!(std::time::Instant::now() < deadline, "{pid} outlived the sweep");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert!(alive(server_pid), "a stale record stopped another process");
+        drop(attached);
+        drop(agent);
+        let _ = server.kill();
+        let _ = server.wait();
+    }
+
+    /// A Claude login refresh in flight in a recorded agent's config dir
+    /// holds every signal, SIGTERM included, even for what is left in the
+    /// agent's group once the agent itself is gone; once it settles, what
+    /// was held is stopped at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_refresh_in_flight_holds_the_stop_of_a_recorded_group_until_it_settles() {
+        use std::os::unix::process::CommandExt;
+        let mark = format!("a-mark-refresh-{}", uuid::Uuid::new_v4());
+        let thread = format!("thr-refresh-{}", uuid::Uuid::new_v4());
+        let engine = Scratch::new();
+        let config = Scratch::new();
+        // The agent: leads a group of its own, leaves a command in it and
+        // exits (reaped here, so its pid, the group's, is free).
+        let said = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 120 >/dev/null 2>&1 </dev/null & echo $!")
+            .env(MARK, &mark)
+            .env(THREAD, &thread)
+            .process_group(0)
+            .output()
+            .unwrap();
+        let left: i32 = String::from_utf8_lossy(&said.stdout).trim().parse().unwrap();
+        // SAFETY: a read-only syscall.
+        let group = unsafe { libc::getpgid(left) };
+        assert!(group > 1 && group != left, "left in the agent's group: {group}");
+        wait_shown(&mark, &[left]);
+        let ledgers = engine.path().join(zeron_harness::process::registry::LEDGER_DIR);
+        std::fs::create_dir_all(&ledgers).unwrap();
+        std::fs::write(
+            ledgers.join("2147483647-1.json"),
+            serde_json::json!({
+                "engine": {"pid": i32::MAX, "start": 1},
+                "agents": [{"pid": group, "start": 1, "exe": "/bin/sh", "program": "sh", "pgid": group, "claude_config": config.path()}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lock = config.path().join(".oauth_refresh.lock");
+        std::fs::write(&lock, b"").unwrap();
+        let recorded = zeron_harness::process::registry::recorded_orphans(engine.path());
+        assert!(recorded.pgids.contains(&group) && recorded.login_refreshing(), "{recorded:?}");
+
+        let dir = engine.path().to_path_buf();
+        let stop = {
+            let mark = mark.clone();
+            std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let stopped: Vec<i32> = stop_orphans(&mark, Some(&dir)).iter().map(|orphan| orphan.pid).collect();
+                (stopped, began.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(alive(left), "signalled while a login refresh was in flight");
+        assert!(!stop.is_finished());
+        std::fs::remove_file(&lock).unwrap();
+        let (stopped, took) = stop.join().unwrap();
+        assert_eq!(stopped, [left]);
+        assert!(took < Duration::from_secs(10), "not stopped promptly once the refresh settled: {took:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(left) {
+            assert!(std::time::Instant::now() < deadline, "{left} outlived the stop");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// One of the node's own helpers (its own executable here) is stopped
+    /// even when it carries a thread's mark.
+    #[test]
+    fn a_node_helper_with_a_threads_mark_is_stopped() {
+        let mark = format!("a-mark-helper-{}", uuid::Uuid::new_v4());
+        let mut helper = std::process::Command::new(std::env::current_exe().expect("this test's own program"))
+            .args(["--ignored", "--exact", "process::tests::hold_a_few_threads_open", "--test-threads=1"])
+            .env(MARK, &mark)
+            .env(THREAD, format!("thr-helper-{}", uuid::Uuid::new_v4()))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("a process of this test's own");
+        let pid = helper.id() as i32;
+        wait_shown(&mark, &[pid]);
+        let engine = Scratch::new();
+        let stopped: Vec<i32> = stop_orphans(&mark, Some(engine.path())).iter().map(|orphan| orphan.pid).collect();
+        assert_eq!(stopped, [pid]);
+        let _ = helper.wait();
+        assert!(is_node_helper("pill-node", None, None) && is_node_helper("cua-driver", None, None) && is_node_helper("pill-vm-agent", None, None));
+        assert!(is_node_helper("x", Some(Path::new("/opt/pill/bin/pill-node (deleted)")), None));
+        assert!(!is_node_helper("sleep", Some(Path::new("/usr/bin/sleep")), Some(Path::new("/opt/pill/bin/pill-node"))));
+    }
+
+    /// What the process started by the test below does: it holds a few
+    /// threads open until it is stopped. It tests nothing by itself.
+    #[test]
+    #[ignore = "run by the test below, as a process of its own"]
+    fn hold_a_few_threads_open() {
+        if std::env::var_os(MARK).is_none() {
+            return;
+        }
+        for _ in 0..4 {
+            std::thread::spawn(|| std::thread::sleep(Duration::from_secs(120)));
+        }
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_process_with_many_threads_is_found_once() {
+        let mark = format!("a-mark-for-this-test-{}", std::process::id());
+        let mut child = std::process::Command::new(std::env::current_exe().expect("this test's own program"))
+            .args(["--ignored", "--exact", "process::tests::hold_a_few_threads_open", "--test-threads=1"])
+            .env(MARK, &mark)
+            .env_remove(THREAD)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("a process of this test's own");
+        // A process shows no environment until its program has taken over,
+        // and its threads a moment after that.
+        let tasks = format!("/proc/{}/task", child.id());
+        let threads = || std::fs::read_dir(&tasks).map(|dir| dir.count()).unwrap_or(0);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let ready = if std::path::Path::new("/proc/self/task").exists() { threads() >= 5 } else { !find_orphans(&mark, None).is_empty() };
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let had = threads();
+        let found: Vec<i32> = find_orphans(&mark, None).iter().map(|orphan| orphan.pid).collect();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(found, [child.id() as i32], "one entry for the process and none for its {had} threads");
+    }
+}

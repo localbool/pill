@@ -1,0 +1,13 @@
+{
+  "id": "ses_8f0a1b2c3d4eAbCdEfGhIjKlMn",
+  "slug": "brave-river",
+  "projectID": "global",
+  "directory": "/home/someone/work",
+  "path": "",
+  "title": "Why does the build fail on the new runner?",
+  "version": "1.19.6",
+  "time": {
+    "created": 1763500000000,
+    "updated": 1763500042000
+  }
+}

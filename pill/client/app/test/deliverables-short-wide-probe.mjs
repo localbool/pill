@@ -1,0 +1,237 @@
+// What the short, wide surface's suites share (deliverables-short-wide-browser.test.mjs, deliverables-short-wide-shots.mjs):
+// the app on the demo hub with the File Format Showcase seeded, a screen's size and pointer, a file opened, Find in file
+// asked for as a person does, a note left waiting to send, and what a surface measures (`MEASURE`).
+
+import { createHash } from "node:crypto";
+import { cmd, hubRead, registerKept, uploadKept } from "./deliverables-seed.mjs";
+
+const J = JSON.stringify;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const MAIN = "section.dlv:not([data-placement=inline])";
+export const DEVICES = {
+  side: { name: "932×430", width: 932, height: 430, touch: true, mobile: true },
+  low: { name: "667×375", width: 667, height: 375, touch: true, mobile: true },
+  phone: { name: "390×844", width: 390, height: 844, touch: true, mobile: true },
+  tablet: { name: "1194×834", width: 1194, height: 834, touch: true, mobile: false },
+  split: { name: "1280×380", width: 1280, height: 380, touch: false, mobile: false },
+};
+/** What each file is drawn with, once it can be worked in. */
+export const READY = {
+  pptx: ".dlv-office-deck .dlv-od-pick img",
+  docx: ".dlv-office-docwrap [data-block]",
+  xlsx: ".dlv-grid td",
+  md: ".dla-md-body",
+  ts: ".dla-code-a",
+  pdf: ".dla-pdf-page canvas",
+  mp4: ".dla-media",
+};
+/** The decks `seedDecks` makes are drawn, and measured, as the showcase's own is. */
+READY.deck = READY.deckProposed = READY.pptx;
+/** The file itself, what no Find may lie over: a slide's stage, a document's paper, a grid, a text, a page. */
+export const PAPER = { pptx: ".dlv-od-stage", docx: ".dlv-office-doc", xlsx: ".dlv-grid-wrap", md: ".dla-md-body", ts: ".dla-code-a", pdf: ".dla-pdf-view" };
+PAPER.deck = PAPER.deckProposed = PAPER.pptx;
+/** Words each file holds. */
+export const QUERY = { pptx: "launch", docx: "region", xlsx: "Gulf", md: "launch", ts: "seats", pdf: "launch" };
+/** Any Find's field: an editor's own (each names its own), or the surface's. */
+export const FIELD = ".dlv-docfind-input, .dlv-ss-find-q, .dlv-sp-find-input[aria-label=Find], .dlv-find-input";
+const COUNT = "[role=status], .dlv-docfind-count, .dlv-ss-find-n, .dlv-sp-find-n";
+
+/** In the page: the surface's bars, its file and its Find, in whole and tenths of a pixel; `paper` the file's own part. */
+export const MEASURE = (paper) => `(() => {
+  const R = (v) => Math.round(v * 10) / 10;
+  const shown = (e) => !!e && e.getClientRects().length > 0;
+  const box = (e) => { if (!shown(e)) return null; const b = e.getBoundingClientRect(); return { l: R(b.left), t: R(b.top), r: R(b.right), b: R(b.bottom), w: R(b.width), h: R(b.height) }; };
+  const s = document.querySelector(${J(MAIN)});
+  const q = (x) => s.querySelector(x);
+  const bar = q(":scope > .dlv-bar"), center = q(".dlv-bar-slot[data-slot=center]");
+  const field = [...document.querySelectorAll(${J(FIELD)})].find((e) => shown(e) && e.getAttribute("aria-label") !== "Replace with");
+  const find = field?.closest(".dlv-mfind, .dlv-find, .dlv-docfind, .dlv-ss-find, .dlv-sp-find") ?? null;
+  const file = q(${J(paper)});
+  // The file as it is seen: a page scrolled up runs on under the bar, clipped by the surface's body.
+  const seen = (e) => { const a = box(e), b = box(q(":scope > .dlv-body")); return a && b ? { ...a, l: Math.max(a.l, b.l), t: Math.max(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b) } : a; };
+  const over = (a, b) => (a && b ? R(Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t)) * (Math.min(a.r, b.r) > Math.max(a.l, b.l) ? 1 : 0)) : 0);
+  // The presses in the bar that can be seen whole (a strip scrolled past its end cuts one): each at least a finger's.
+  const presses = [...bar.querySelectorAll("button, label")].filter((e) => { if (!shown(e)) return false; const b = e.getBoundingClientRect(), c = e.closest("[data-strip], [data-slot]")?.getBoundingClientRect(); return !c || (b.left >= c.left - 1 && b.right <= c.right + 1); });
+  const tools = [...(center?.querySelectorAll("button") ?? [])].filter(shown);
+  return {
+    placement: s.dataset.placement, shortWide: s.dataset.shortWide ?? null, narrow: "narrow" in s.dataset, coarse: matchMedia("(pointer: coarse)").matches,
+    surface: box(s), bar: box(bar), row: box(q(":scope > .dlv-row > *")), body: box(q(":scope > .dlv-body")), foot: box(q(":scope > .dlv-foot")), send: box(q(".dlv-tray-foot .is-primary")),
+    bottom: box([...s.querySelectorAll(":scope > .dlv-bottom")].find(shown)), center: box(center), tools: tools.length, first: box(tools[0]), title: box(q(".dlv-title")), cut: (q(".dlv-title-stem")?.scrollWidth ?? 0) > (q(".dlv-title-stem")?.clientWidth ?? 0),
+    over: center ? center.scrollWidth - center.clientWidth : 0,
+    slide: box(q(".dlv-od-slide")), film: shown(q(".dlv-od-film")) ? { ...box(q(".dlv-od-film")), as: getComputedStyle(q(".dlv-od-film")).display } : null, deckTools: box(q(".dlv-office-deck .dlv-office-tools")),
+    file: box(file),
+    find: box(find), findInBar: !!find && bar.contains(find), field: box(field), onFile: over(box(find), seen(file)), count: find?.querySelector(${J(COUNT)})?.textContent.trim() ?? null,
+    replace: box(find?.querySelector(".dlv-mfind-by")), acts: [...(find?.querySelectorAll(".dlv-mfind-act") ?? [])].map(box).filter(Boolean), more: box(find?.querySelector(".dlv-mfind-more")),
+    pdfBar: box(q(".pdfe-bar")), pdfRows: [...s.querySelectorAll(".pdfe-bar > *")].map(box).filter(Boolean),
+    footReplace: box(q(".dlv-bottom-find .dlv-mfind-foot")),
+    finds: [...document.querySelectorAll(".dlv-mfind-top, .dlv-find, .dlv-docfind:not(.dlv-mfind):not(.dlv-doclink), .dlv-ss-find:not(.dlv-mfind), .dlv-sp-find:not(.dlv-mfind)")].filter(shown).length,
+    small: presses.filter((e) => Math.min(e.getBoundingClientRect().width, e.getBoundingClientRect().height) < 43.9).map((e) => e.getAttribute("aria-label") ?? e.className),
+    past: [...bar.querySelectorAll("button, input, h2")].filter((e) => shown(e) && !e.closest("[data-slot=center]")).filter((e) => { const b = e.getBoundingClientRect(), a = bar.getBoundingClientRect(); return b.right > a.right + 0.5 || b.left < a.left - 0.5 || b.bottom > a.bottom + 0.5 || b.top < a.top - 0.5; }).map((e) => e.getAttribute("aria-label") ?? e.className),
+    overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, s.scrollWidth - s.clientWidth, bar.scrollWidth - bar.clientWidth),
+    focus: !document.activeElement || document.activeElement === document.body ? "body" : document.activeElement.getAttribute("aria-label") ?? String(document.activeElement.className),
+  };
+})()`;
+
+/**
+ * In the page: each line of chrome over and under the file (`h`, its rule left out), how tall each face drawn at rest in
+ * it is, and how far the last of them ends from the surface's edge. A face is what is painted: a finger's clear edge
+ * round it is not. (A track's chosen half is seated 2px inside its track: the track is the face.)
+ */
+export const LINES = `(() => {
+  const s = document.querySelector(${J(MAIN)}), edge = s.getBoundingClientRect().right, R = (v) => Math.round(v * 10) / 10;
+  const alpha = (c) => { const n = c.match(/[\\d.]+/g) ?? []; return n.length < 4 ? 1 : +n[3]; };
+  const face = (e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), in_ = (v) => (c.backgroundClip === "padding-box" ? parseFloat(v) || 0 : 0); return { h: R(b.height - in_(c.borderTopWidth) - in_(c.borderBottomWidth)), r: R(b.right - in_(c.borderRightWidth)) }; };
+  const lines = { bar: ":scope > .dlv-bar", deck: ".dlv-office-deck .dlv-office-tools", formula: ".dlv-formula", view: ".dla-tools", foot: ":scope > .dlv-foot", strip: ".dlv-od-film .dlv-sp-new-li" };
+  return Object.fromEntries(Object.entries(lines).map(([k, sel]) => [k, s.querySelector(sel)]).filter(([, e]) => e?.getClientRects().length).map(([k, e]) => {
+    const c = getComputedStyle(e), faces = [...e.querySelectorAll("button, input, label, .dlv-formula-at, .dlv-sp-new")]
+      .filter((x) => x.checkVisibility({ checkOpacity: true }) && x.getBoundingClientRect().width > 14 && !x.matches(".dlv-office-viewswitch > *, .dla-seg > *") && alpha(getComputedStyle(x).backgroundColor) > 0).map(face);
+    return [k, { h: R(e.getBoundingClientRect().height - parseFloat(c.borderTopWidth) - parseFloat(c.borderBottomWidth)), faces: faces.map((f) => f.h), end: faces.length ? R(edge - Math.max(...faces.map((f) => f.r))) : null }];
+  }));
+})()`;
+
+/** `bytes` (a zip) with `words` as its own comment: the same file, other bytes. */
+const commented = (bytes, words) => {
+  const b = Buffer.concat([bytes, Buffer.from(words, "utf8")]);
+  b.writeUInt16LE(Buffer.byteLength(words), bytes.length - 2);
+  return b;
+};
+/**
+ * Two more of the showcase's deck, which has one revision there: `deck` with an older one, `deckProposed` with an older
+ * one and a proposal waiting. Put beside the showcase's own files in `w.files`, as they are.
+ */
+async function seedDecks(hub, w) {
+  const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+  const { name, mime, revisions } = (await showcaseFiles()).find((f) => f.key === "pptx");
+  const bytes = revisions[0].bytes;
+  for (const [key, proposed] of [["deck", false], ["deckProposed", true]]) {
+    const deliverable = registerKept(hub, { project: w.project, thread: w.thread, name, mime, bytes: commented(bytes, key) });
+    const read = () => hubRead(hub, "deliverables.get", { deliverable });
+    const revs = [read().head.id];
+    for (const state of proposed ? ["committed", "proposed"] : ["committed"]) {
+      const next = commented(bytes, `${key} ${state}`);
+      const content_ref = { kind: "attachment", attachment: uploadKept(hub, name, mime, next) };
+      cmd(hub, "deliverable.commit_revision", { deliverable, state, content_ref, sha256: createHash("sha256").update(next).digest("hex"), byte_size: next.length, summary: `The deck, ${state}`, expect_head: read().head.id }, w.thread);
+      revs.push(state === "proposed" ? read().proposed[0].id : read().head.id);
+    }
+    w.files[key] = { deliverable, name, revs, head: revs[1], proposal: proposed ? revs[2] : null };
+  }
+}
+
+/** The app on the demo hub with the showcase seeded, and what a person does with it. `dist`: another build of the app. */
+export async function openShowcase({ dist = "", signal = null } = {}) {
+  const { openApp } = await import("./browser.mjs");
+  const { seedShowcase } = await import("../demo/deliverables-showcase.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, ...(dist ? { dist } : {}), signal });
+  const w = await seedShowcase(app.hub, { log: () => {} });
+  let d = null;
+  const key = (k, code, vk, modifiers = 0) => app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers }).then(() => app.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers }));
+  const drawn = () => app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+  /** The screen's size and pointer, the page as it is: a phone turned, a window drawn in. */
+  const turn = async (to) => {
+    d = to;
+    const media = (hover, pointer) => [["hover", hover], ["any-hover", hover], ["pointer", pointer], ["any-pointer", pointer]].map(([name, value]) => ({ name, value }));
+    await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: d.mobile, screenWidth: d.width, screenHeight: d.height });
+    await app.send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+    await app.send("Emulation.setEmulatedMedia", { features: d.touch ? media("none", "coarse") : media("hover", "fine") });
+    await sleep(400);
+    await drawn();
+  };
+  /** The same, the app loaded afresh there, in Dark or in Light. */
+  const device = async (to, mode = "dark") => {
+    await turn(to);
+    await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), window.__leaving = true, true)`);
+    await app.send("Page.reload", {});
+    await app.until("typeof __pill !== 'undefined' && !window.__leaving && !!document.querySelector('.col, .main')", 30_000);
+    await sleep(300);
+  };
+  const open = async (kind) => {
+    await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+    await app.until(`!document.querySelector(${J(MAIN)})`, 15_000).catch(() => {});
+    await sleep(650);
+    await app.run(`(__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[kind].deliverable)} } }), true)`);
+    await app.until(`!!document.querySelector(${J(`${MAIN} :is(${READY[kind]})`)})`, 45_000);
+    await sleep(1200);
+    await drawn();
+  };
+  const press = async (find) => {
+    const at = await app.run(`(() => { const e = ${find}; if (!e) return null; const r = e.getBoundingClientRect(); return r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null; })()`);
+    if (!at) throw new Error(`not drawn: ${find}`);
+    if (d.touch) {
+      await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
+      await sleep(50);
+      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } else {
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 });
+    }
+    await sleep(250);
+  };
+  const menuOpen = `[...document.querySelectorAll("[role=menu]")].some((m) => m.getClientRects().length > 0)`;
+  const item = `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((x) => x.getClientRects().length > 0 && x.textContent.trim() === "Find in file")`;
+  const field = `[...document.querySelectorAll(${J(FIELD)})].find((e) => e.getClientRects().length > 0 && e.getAttribute("aria-label") !== "Replace with")`;
+  /** More › Find in file, and `words` typed in its field. */
+  const find = async (words = "") => {
+    const more = `document.querySelector(${J(`${MAIN} [aria-label="More"]`)})`;
+    await press(more);
+    await app.until(menuOpen, 5_000).catch(() => app.run(`(${more}.click(), true)`));
+    await app.until(`!!(${item})`, 5_000);
+    await sleep(300);
+    await press(item);
+    await app.until(`!(${menuOpen})`, 5_000).catch(() => app.run(`((${item})?.click(), true)`));
+    await app.until(`!!(${field}) && document.activeElement === (${field})`, 8_000);
+    if (words) {
+      await app.send("Input.insertText", { text: words });
+      await key("Enter", "Enter", 13);
+      await app.until(`/\\d/.test((${field})?.closest("form, [role=search], .dlv-docfind, .dlv-ss-find, .dlv-sp-find")?.querySelector(${J(COUNT)})?.textContent ?? "")`, 15_000);
+    }
+    await sleep(500);
+    await drawn();
+  };
+  /** A PDF's editor on, with a tool that has settings of its own. */
+  const editPdf = async () => {
+    await press(`document.querySelector(${J(`${MAIN} .pdfe-toggle`)})`);
+    await app.until(`!!document.querySelector(${J(`${MAIN} .pdfe-bar`)})`, 20_000);
+    await app.run(`([...document.querySelectorAll(${J(`${MAIN} .pdfe-groups button`)})].find((b) => /draw|shape|text/i.test(b.getAttribute("aria-label") ?? "") && !b.disabled)?.click(), true)`);
+    await sleep(600);
+    await drawn();
+  };
+  /** Every strip in the bar pulled to its far end, whichever way the page reads. */
+  const pull = async () => {
+    await app.run(`(document.querySelectorAll(${J(`${MAIN} > .dlv-bar :is([data-strip], .pdfe-groups, .pdfe-sub)`)}).forEach((e) => { e.scrollLeft = (getComputedStyle(e).direction === "rtl" ? -1 : 1) * e.scrollWidth; }), true)`);
+    await sleep(200);
+    await drawn();
+  };
+  const closeFind = async () => {
+    await app.run(`((${field})?.focus(), true)`);
+    await key("Escape", "Escape", 27);
+    await app.until(`!(${field})`, 8_000);
+    await sleep(300);
+    await drawn();
+  };
+  /** A note of the member's own on `kind`'s head, not sent: the tray says it waits. Gives back what takes it away. */
+  const waiting = async (kind, body = "Lead with the Gulf numbers.") => {
+    const f = w.files[kind];
+    const made = cmd(app.hub, "deliverable.note_add", { deliverable: f.deliverable, revision: f.head, selector: { kind: "whole" }, body });
+    const note = J(made).match(/"(dnt_[0-9A-HJKMNP-TV-Z]{26})"/)?.[1];
+    await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-tray-foot`)})`, 15_000);
+    await sleep(400);
+    return async () => {
+      cmd(app.hub, "deliverable.note_discard", { note });
+      await app.until(`!document.querySelector(${J(`${MAIN} .dlv-tray-foot`)})`, 15_000);
+    };
+  };
+  const measure = async (kind) => {
+    await drawn();
+    return app.run(MEASURE(PAPER[kind] ?? ".dlv-canvas"));
+  };
+  const lines = async () => {
+    await drawn();
+    return app.run(LINES);
+  };
+  const close = async () => {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    await app.close();
+  };
+  /** `w.files.deck` and `w.files.deckProposed` (`seedDecks`), once. */
+  const decks = async () => void (w.files.deck || (await seedDecks(app.hub, w)));
+  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, waiting, measure, lines, drawn, close };
+}

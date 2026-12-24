@@ -1,0 +1,147 @@
+{
+  "spec": 1,
+  "id": "dev.pill.mixpanel",
+  "name": "Mixpanel",
+  "aliases": [
+    "product analytics"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Product analytics: events, funnels and retention",
+  "about": "Answers questions about how people use your product from events, funnels, flows and retention reports.",
+  "tags": [
+    "mixpanel",
+    "analytics",
+    "product-analytics",
+    "events",
+    "funnels",
+    "retention",
+    "flows",
+    "cohorts",
+    "dashboards",
+    "experiments"
+  ],
+  "setup_url": "https://docs.mixpanel.com/docs/mcp",
+  "setup_note": "Pick the region your Mixpanel project's data is kept in, then sign in with Mixpanel and approve access.",
+  "setup_steps": [
+    {
+      "text": "Pick your data region: US, EU or India, as set on your Mixpanel project."
+    },
+    {
+      "text": "Press Connect and sign in to Mixpanel in the browser."
+    },
+    {
+      "text": "Approve the access Mixpanel asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Mixpanel runs this server itself. What an agent reads or changes through it goes to Mixpanel, as it would from Mixpanel's own apps."
+    },
+    {
+      "title": "One region per profile",
+      "text": "Each profile reaches the one data region you pick. A project kept in another region needs a profile of its own."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.mcp}/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Data region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Mixpanel project's data is kept.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States",
+            "vars": {
+              "mcp": "mcp.mixpanel.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe",
+            "vars": {
+              "mcp": "mcp-eu.mixpanel.com"
+            }
+          },
+          {
+            "value": "in",
+            "label": "India",
+            "vars": {
+              "mcp": "mcp-in.mixpanel.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Mixpanel (hosted): query events, funnels, flows, retention, cohorts, dashboards and experiments.",
+    "recommend_when": "Use when the member's product analytics live in Mixpanel: event trends, funnels, flows, retention, cohorts, dashboards or experiment results. Not for Amplitude, PostHog or Pendo, or for server logs and errors.",
+    "capability_tags": [
+      "analytics",
+      "product-analytics",
+      "events",
+      "funnels",
+      "retention",
+      "cohorts",
+      "dashboards"
+    ],
+    "quick_examples": [
+      "Daily signups over the last 30 days, by country",
+      "Where people drop off between onboarding steps 1 and 3",
+      "Week-4 retention for users who used search in their first week"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Mixpanel.",
+      "Read-only grants may query and read only: Pill lists and calls only tools Mixpanel marks read-only.",
+      "Creating or changing dashboards, reports, cohorts, annotations or alerts changes what the member's team sees: say what will change and confirm first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.mixpanel.com",
+      "mcp-eu.mixpanel.com",
+      "mcp-in.mixpanel.com",
+      "auth.mixpanel.com",
+      "mixpanel.com"
+    ]
+  }
+}

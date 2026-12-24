@@ -1,0 +1,1 @@
+{"t":"hello","token":"a-token","have":{"core":1,"open":2,"threads":3},"project":"prj_01JD0000000000000000000002","tails":{"thr_01JD0000000000000000000001":812},"parts":true,"version":1,"min_version":1,"max_version":1,"features":["catch_up_parts","app_version","page_window"]}

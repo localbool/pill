@@ -1,0 +1,521 @@
+{
+  "today": "2026-12-21",
+  "product": "TH-200 Tidal hub",
+  "links": {
+    "discussion": "TH-200 rev C build check",
+    "outcome": "TH-200 rev C pilot build"
+  },
+  "configs": [
+    {
+      "id": "eu",
+      "name": "TH-200 EU",
+      "rev": "C",
+      "file": "bom/th200-eu-revC.csv",
+      "imported": "2026-12-18"
+    },
+    {
+      "id": "us",
+      "name": "TH-200 US",
+      "rev": "C",
+      "file": "bom/th200-us-revC.csv",
+      "imported": "2026-12-18"
+    }
+  ],
+  "rows": [
+    {
+      "path": "A100",
+      "desc": "Enclosure assembly",
+      "unit": "ea",
+      "eu": {
+        "part": "ASM-A100",
+        "rev": "D",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "ASM-A100",
+        "rev": "D",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/EN-TOP",
+      "desc": "Top shell",
+      "unit": "ea",
+      "eu": {
+        "part": "EN-TOP-02",
+        "rev": "D",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "EN-TOP-02",
+        "rev": "D",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/EN-BOT",
+      "desc": "Bottom shell",
+      "unit": "ea",
+      "eu": {
+        "part": "EN-BOT-02",
+        "rev": "C",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "EN-BOT-02",
+        "rev": "C",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/SCR",
+      "desc": "Screw M2×6 pan head",
+      "unit": "ea",
+      "eu": {
+        "part": "SC-M2-6",
+        "rev": "A",
+        "qty": 8,
+        "fit": true
+      },
+      "us": {
+        "part": "SC-M2-6",
+        "rev": "A",
+        "qty": 8,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/LP",
+      "desc": "Light pipe",
+      "unit": "ea",
+      "eu": {
+        "part": "LP-01",
+        "rev": "A",
+        "qty": 2,
+        "fit": true
+      },
+      "us": {
+        "part": "LP-01",
+        "rev": "A",
+        "qty": 2,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/FOOT",
+      "desc": "Rubber foot",
+      "unit": "ea",
+      "eu": {
+        "part": "RF-10",
+        "rev": "A",
+        "qty": 4,
+        "fit": true
+      },
+      "us": {
+        "part": "RF-10",
+        "rev": "A",
+        "qty": 4,
+        "fit": true
+      }
+    },
+    {
+      "path": "A100/LBL",
+      "desc": "Rating label",
+      "unit": "ea",
+      "eu": {
+        "part": "LBL-CE-01",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "LBL-FCC-01",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "note": "Regional"
+    },
+    {
+      "path": "A200",
+      "desc": "Main board",
+      "unit": "ea",
+      "eu": {
+        "part": "PCBA-200",
+        "rev": "F",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "PCBA-200",
+        "rev": "F",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/U1",
+      "desc": "MCU",
+      "unit": "ea",
+      "eu": {
+        "part": "IC-NRF5340",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "IC-NRF5340",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/U7",
+      "desc": "Radio front end",
+      "unit": "ea",
+      "eu": {
+        "part": "IC-FEM-2401",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": null
+    },
+    {
+      "path": "A200/J3",
+      "desc": "USB-C receptacle",
+      "unit": "ea",
+      "eu": {
+        "part": "CN-USBC-0418",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "CN-USBC-0418",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/J4",
+      "desc": "DC barrel jack",
+      "unit": "ea",
+      "eu": {
+        "part": "CN-DC-21",
+        "rev": "A",
+        "qty": 1,
+        "fit": false
+      },
+      "us": {
+        "part": "CN-DC-21",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/Y1",
+      "desc": "Crystal 32 MHz",
+      "unit": "ea",
+      "eu": {
+        "part": "XT-32M",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "XT-32M",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/R1-R12",
+      "desc": "Resistor 10k 0402",
+      "unit": "ea",
+      "eu": {
+        "part": "R-10K-0402",
+        "rev": "A",
+        "qty": 12,
+        "fit": true
+      },
+      "us": {
+        "part": "R-10K-0402",
+        "rev": "A",
+        "qty": 12,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/C1-C18",
+      "desc": "Capacitor 100n 0402",
+      "unit": "ea",
+      "eu": {
+        "part": "C-100N-0402",
+        "rev": "A",
+        "qty": 18,
+        "fit": true
+      },
+      "us": {
+        "part": "C-100N-0402",
+        "rev": "A",
+        "qty": 16,
+        "fit": true
+      }
+    },
+    {
+      "path": "A200/D2",
+      "desc": "Status LED",
+      "unit": "ea",
+      "eu": {
+        "part": "LED-W-0603",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "LED-W-0603",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A300",
+      "desc": "Dock board",
+      "unit": "ea",
+      "eu": {
+        "part": "PCBA-310",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "PCBA-310",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A300/J1",
+      "desc": "USB-C receptacle",
+      "unit": "ea",
+      "eu": {
+        "part": "CN-USBC-0418",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "CN-USBC-0412",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A300/J2",
+      "desc": "Pogo pin block",
+      "unit": "ea",
+      "eu": {
+        "part": "PG-4P",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "PG-4P",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A300/U2",
+      "desc": "Charger IC",
+      "unit": "ea",
+      "eu": {
+        "part": "IC-CHG-25",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "IC-CHG-25",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A400",
+      "desc": "Power kit",
+      "unit": "ea",
+      "eu": {
+        "part": "KIT-A400",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "KIT-A400",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A400/PSU",
+      "desc": "Wall adapter 12 V",
+      "unit": "ea",
+      "eu": {
+        "part": "PSU-EU-12",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "PSU-US-12",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "note": "Regional"
+    },
+    {
+      "path": "A400/CBL",
+      "desc": "USB-C cable 1 m",
+      "unit": "ea",
+      "eu": {
+        "part": "CB-C-1M",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "CB-C-1M",
+        "rev": "A",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A500",
+      "desc": "Packaging",
+      "unit": "ea",
+      "eu": {
+        "part": "PKG-A500",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "PKG-A500",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A500/BOX",
+      "desc": "Retail box",
+      "unit": "ea",
+      "eu": {
+        "part": "BOX-200",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "BOX-200",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A500/QSG-EN",
+      "desc": "Quick start, English",
+      "unit": "ea",
+      "eu": {
+        "part": "QSG-EN",
+        "rev": "C",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "QSG-EN",
+        "rev": "C",
+        "qty": 1,
+        "fit": true
+      }
+    },
+    {
+      "path": "A500/QSG-FR",
+      "desc": "Quick start, French",
+      "unit": "ea",
+      "eu": {
+        "part": "QSG-FR",
+        "rev": "C",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "QSG-FR",
+        "rev": "C",
+        "qty": 1,
+        "fit": false
+      }
+    },
+    {
+      "path": "A500/INS",
+      "desc": "Foam insert",
+      "unit": "ea",
+      "eu": {
+        "part": "INS-200",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      },
+      "us": {
+        "part": "INS-200",
+        "rev": "B",
+        "qty": 1,
+        "fit": true
+      }
+    }
+  ],
+  "history": {
+    "A300/J1": [
+      {
+        "id": "h1",
+        "at": "Nov 20",
+        "title": "ECO-118 replaces CN-USBC-0412",
+        "detail": "CN-USBC-0418 rev A"
+      },
+      {
+        "id": "h2",
+        "at": "Dec 02",
+        "title": "A200/J3 updated in both lists",
+        "detail": "EU · US"
+      },
+      {
+        "id": "h3",
+        "at": "Dec 18",
+        "title": "Rev C lists imported",
+        "detail": "EU · US"
+      }
+    ]
+  }
+}

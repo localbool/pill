@@ -1,0 +1,3709 @@
+//! Past sessions: folders of them on this machine, indexed where they lie.
+//!
+//! The hub names a folder and what its sessions are written in (a
+//! [`SourceOrder`]). The node keeps its own index of the folder in a file of
+//! its own, `sessions.sqlite3`: for each session file its name, size and
+//! time and the few things read from it, and for each session the file that
+//! counts (of two files with one id, the one changed last). A file is read
+//! again only when its size or time changed (a session kept as a SQLite file
+//! also when its stamp did, or it has none), and the folder is watched, so a
+//! change costs the reading of the one file it touched.
+//!
+//! Each change to a source's index gives the session it changes the next
+//! version of that source. The rows go to the hub as they change, each with
+//! the session's entries, so the hub holds every session whole; after a
+//! reconnect the hub says the last version it holds whole and gets what is
+//! newer.
+//! Nothing here writes to a source's folder: the person's own sessions,
+//! under their own home (`~/`, [`expand`]), are only read. Where a thread is
+//! continued from a session, the copy is placed where the thread's harness
+//! finds it: in the harness's own folder inside the node's
+//! (`<data>/homes/<harness>/…`, its shape's `place_in`), or for the open
+//! format in the thread's work folder (`.pill/`, with one line in its
+//! repository's `.git/info/exclude`). A harness that keeps its sessions in
+//! a store of its own takes the copy into its own store in its folder inside
+//! the node's. Copies are taken away when the thread is archived or removed.
+//! The index leaves out the copies it placed.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use pill_proto::wire::{
+    NodeFrame, PastEntry, SessionBody, SessionPage, SessionRow, SessionShape, SessionsFrame, SourceFormat, SourceOrder, SourceState, SourceStateFrame,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::node::{Node, now_ms};
+use crate::past::{self, Head, Kind};
+use crate::watch::{self, Change};
+
+mod listed;
+mod stored;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sources (
+    source TEXT PRIMARY KEY,
+    format TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS files (
+    source TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    born INTEGER NOT NULL,
+    id TEXT,
+    skipped TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    first TEXT NOT NULL DEFAULT '',
+    began INTEGER,
+    ended INTEGER,
+    folder TEXT,
+    parent TEXT,
+    grp TEXT,
+    tool TEXT,
+    model TEXT,
+    PRIMARY KEY (source, path)
+);
+CREATE INDEX IF NOT EXISTS files_by_id ON files (source, id);
+-- The few files skipped, so counting them does not read every file's row.
+CREATE INDEX IF NOT EXISTS files_skipped ON files (source, path) WHERE skipped IS NOT NULL;
+CREATE TABLE IF NOT EXISTS rows (
+    source TEXT NOT NULL,
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    path TEXT,
+    PRIMARY KEY (source, id)
+);
+CREATE INDEX IF NOT EXISTS rows_by_version ON rows (source, version);
+CREATE TABLE IF NOT EXISTS continued (
+    thread TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    session TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    resume TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    copy TEXT NOT NULL,
+    placed TEXT NOT NULL
+);
+-- The git exclude files the node added `.pill/` to, so it takes out only
+-- the line it put in.
+CREATE TABLE IF NOT EXISTS excluded (
+    file TEXT PRIMARY KEY
+);
+";
+
+/// The line that keeps the node's `.pill` folders out of a repository.
+const EXCLUDE_LINE: &str = ".pill/";
+
+/// Added to `continued` after it was first made: the message whose turn
+/// opened with a session of the open format.
+const OPENED_BY: &str = "ALTER TABLE continued ADD COLUMN opened_by TEXT";
+
+/// Added to `files` after it was first made: a session kept as a SQLite
+/// file, its stamp when last read (`usage::sqlite_stamp_hash`). None for
+/// every other file, and for one whose stamp could not be taken safely.
+const FILES_STAMP: &str = "ALTER TABLE files ADD COLUMN stamp INTEGER";
+
+/// How much of an open-format session's end goes in the first message of the
+/// thread that goes on from it: a screenful.
+const SCREEN_LINES: usize = 40;
+const SCREEN_CHARS: usize = 4_000;
+const ENTRY_CHARS: usize = 600;
+
+/// How many rows go in one frame.
+const ROWS_AT_ONCE: usize = 500;
+/// About how many bytes of sessions' entries go in one frame.
+const BODY_BYTES: usize = 2 << 20;
+/// The longest a part of an entry (what was said, thought, sent or got
+/// back) goes to the hub, a name (an action, a tool, who), how many files,
+/// and whatever else a line held; and the most one entry may be.
+const ENTRY_PART_MOST: usize = 256 << 10;
+const NAME_MOST: usize = 4 << 10;
+const FILES_MOST: usize = 100;
+const REST_MOST: usize = 64 << 10;
+const ENTRY_MOST: usize = 1 << 20;
+/// A session being written to goes to the hub at most this often.
+const RESEND_GAP: Duration = Duration::from_secs(3);
+/// A session that could not be read is read again after this, doubled for
+/// each try, up to `RETRY_MOST`.
+const RETRY_FIRST: Duration = Duration::from_secs(30);
+const RETRY_MOST: Duration = Duration::from_secs(60 * 60);
+/// How often what waits to go to the hub is looked at again.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// A page of a session, when the hub names no size, and at most.
+const PAGE: u32 = 200;
+const PAGE_MOST: u32 = 2_000;
+/// Changes that come this close together are taken as one: a harness
+/// appending to a transcript line by line has the burst read once, not once
+/// a line.
+const GATHER: Duration = Duration::from_millis(250);
+/// A look at a whole source that found no session file changed reads the
+/// usage of its whole folder again only this long after the last such
+/// reading: a folder's usage is read whole when it starts and whenever a
+/// look at it finds a change, and this is the floor for usage in files the
+/// index does not list.
+const FULL_USAGE_EVERY: Duration = Duration::from_secs(10 * 60);
+/// How often a folder that is not there is looked for.
+const LOOK_FOR_FOLDER: Duration = Duration::from_secs(5);
+/// How often a folder that cannot be read is tried again.
+const LOOK_AGAIN_UNREADABLE: Duration = Duration::from_secs(60);
+/// How often the stores of a source read for its usage alone, kept at
+/// known places, are looked at: a size and time of each, and of its log.
+const LOOK_AT_STORES: Duration = Duration::from_secs(2);
+/// How many files are read at once when a folder is indexed.
+const READERS: usize = 4;
+
+/// A file under a source's folder, as found on disk.
+#[derive(Clone, Debug)]
+struct Found {
+    path: String,
+    size: u64,
+    mtime: i64,
+    born: i64,
+    id: Option<String>,
+    /// A session kept as a SQLite file: its stamp ([`stamp_of`]).
+    stamp: Option<i64>,
+}
+
+/// A file as the index has it.
+#[derive(Clone, Debug)]
+struct Known {
+    size: u64,
+    mtime: i64,
+    stamp: Option<i64>,
+    head: Head,
+}
+
+/// A thread made from a past session.
+#[derive(Clone, Debug)]
+pub struct Continued {
+    pub harness: String,
+    /// The id the copy goes by: what the harness resumes. Empty for a
+    /// session of the open format, which no harness resumes.
+    pub resume: String,
+    /// The folder the session worked in.
+    pub folder: String,
+    /// The copy, in the node's folder.
+    pub copy: PathBuf,
+    /// Where the harness finds it: in the harness's folder of sessions, or
+    /// for the open format in the thread's folder.
+    pub placed: PathBuf,
+}
+
+impl Continued {
+    pub fn open_format(&self) -> bool {
+        self.resume.is_empty()
+    }
+
+    /// The copy was taken in by the harness's own command, and placed
+    /// nowhere by the node.
+    pub fn by_command(&self) -> bool {
+        self.placed.as_os_str().is_empty()
+    }
+}
+
+pub struct Sessions {
+    db: Mutex<Connection>,
+    /// The node's folder: copies of continued sessions go under it.
+    data: PathBuf,
+    /// Each harness's shape of sessions, from its settings.
+    shapes: RwLock<HashMap<String, SessionShape>>,
+    /// Each source's last version, for the link.
+    versions: Mutex<HashMap<String, u64>>,
+    states: Mutex<HashMap<String, SourceStateFrame>>,
+    running: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    /// The session read last, kept for its next page.
+    read_last: Mutex<Option<ReadLast>>,
+    /// Where the node placed copies: the index leaves them out.
+    placed: RwLock<HashSet<PathBuf>>,
+    /// Each harness's setup, from its settings: where its commands are.
+    setups: RwLock<HashMap<String, pill_proto::wire::HarnessSetup>>,
+    /// Each harness's home, from its settings: where a copy of a session is
+    /// taken in by the harness's own command. Kept as the harness's row with
+    /// only its `home` and `tools`: preparing the home needs both (its skills
+    /// folder decides which of its folders stay writable).
+    homes: RwLock<HashMap<String, pill_proto::wire::HarnessSettings>>,
+    /// Where the node writes and where it only reads.
+    paths: crate::harness_tools::Paths,
+    /// The index changed: there may be rows for the hub.
+    pub changed: tokio::sync::Notify,
+    /// Each session last sent to the hub whole, by source and id: a newer
+    /// version that only adds entries goes on from it.
+    sent_whole: Mutex<HashMap<(String, String), Whole>>,
+    /// Sessions that could not be read whole, by source and id: read again
+    /// later, less often each time.
+    retry: Mutex<HashMap<(String, String), Retry>>,
+    /// How the import of usage from transcripts stands.
+    pub usage_progress: crate::usage::Progress,
+    /// What the hub last said it holds of the usage queue.
+    pub usage_sender: crate::usage::Sender,
+    /// Each source's folders that could not be opened when it was last
+    /// walked, and why the first could not.
+    unreadable: Mutex<HashMap<String, (u64, Option<String>)>>,
+}
+
+/// A session as last sent to the hub whole.
+#[derive(Clone, Copy, Debug)]
+struct Whole {
+    version: u64,
+    count: usize,
+    /// Of all its entries, and of all but the last.
+    all: u64,
+    but_last: u64,
+    at: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    tries: u32,
+    at: std::time::Instant,
+}
+
+/// A session's entries as they go to the hub, each cut to fit, with its size
+/// and a hash of it.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    entries: Vec<PastEntry>,
+    sizes: Vec<usize>,
+    hashes: Vec<u64>,
+}
+
+impl Prepared {
+    fn of(entries: &[PastEntry]) -> Self {
+        let mut prepared = Prepared::default();
+        for entry in entries {
+            let entry = fit(entry.clone());
+            let bytes = serde_json::to_vec(&entry).unwrap_or_default();
+            prepared.sizes.push(bytes.len());
+            prepared.hashes.push(hash_of(&bytes));
+            prepared.entries.push(entry);
+        }
+        prepared
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// A hash of the first `count` entries.
+    fn prefix(&self, count: usize) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        hasher.write_usize(count);
+        for hash in &self.hashes[..count.min(self.hashes.len())] {
+            hasher.write_u64(*hash);
+        }
+        hasher.finish()
+    }
+}
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+/// `~/` at the start of a folder is the person's own home folder
+/// ([`crate::harness_tools::real_home`]), which is only read.
+pub fn expand(folder: &str) -> PathBuf {
+    match folder.strip_prefix("~/") {
+        Some(rest) => crate::harness_tools::real_home().join(rest),
+        None if folder == "~" => crate::harness_tools::real_home(),
+        None => PathBuf::from(folder),
+    }
+}
+
+/// A harness's row cut down to what preparing its home reads: its name,
+/// `home` and `tools` (where its skills go).
+fn home_row(table: &pill_proto::wire::HarnessSettings) -> pill_proto::wire::HarnessSettings {
+    pill_proto::wire::HarnessSettings { harness: table.harness.clone(), home: table.home.clone(), tools: table.tools.clone(), ..Default::default() }
+}
+
+fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
+fn born_of(meta: &std::fs::Metadata) -> i64 {
+    meta.created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as i64)
+        .unwrap_or_else(|| mtime_of(meta) / 1_000_000)
+}
+
+impl Sessions {
+    pub fn open(data: &Path) -> anyhow::Result<Self> {
+        let path = data.join("sessions.sqlite3");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let db = Connection::open(&path)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.execute_batch(SCHEMA)?;
+        let usage_epoch = crate::usage::migrate(&db)?;
+        reread_empty_heads(&db)?;
+        let has_opened_by: bool = db.prepare("SELECT 1 FROM pragma_table_info('continued') WHERE name = 'opened_by'")?.exists([])?;
+        if !has_opened_by {
+            db.execute_batch(OPENED_BY)?;
+        }
+        let has_stamp: bool = db.prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?.exists([])?;
+        if !has_stamp {
+            db.execute_batch(FILES_STAMP)?;
+        }
+        let placed = {
+            let mut statement = db.prepare("SELECT placed FROM continued")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.map(|row| row.map(PathBuf::from)).collect::<Result<HashSet<_>, _>>()?
+        };
+        let versions = {
+            let mut statement = db.prepare("SELECT source, version FROM sources")?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)))?;
+            rows.collect::<Result<HashMap<_, _>, _>>()?
+        };
+        Ok(Self {
+            db: Mutex::new(db),
+            data: data.to_owned(),
+            shapes: RwLock::new(HashMap::new()),
+            versions: Mutex::new(versions),
+            states: Mutex::new(HashMap::new()),
+            running: Mutex::new(HashMap::new()),
+            read_last: Mutex::new(None),
+            placed: RwLock::new(placed),
+            setups: RwLock::new(HashMap::new()),
+            homes: RwLock::new(HashMap::new()),
+            paths: crate::harness_tools::Paths::new(data),
+            changed: tokio::sync::Notify::new(),
+            sent_whole: Mutex::new(HashMap::new()),
+            retry: Mutex::new(HashMap::new()),
+            usage_progress: crate::usage::Progress::default(),
+            usage_sender: crate::usage::Sender::new(usage_epoch),
+            unreadable: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Every place a copy of a past session is put for a thread to go on
+    /// from: never taken by the retention sweep.
+    pub(crate) fn placed(&self) -> HashSet<PathBuf> {
+        self.placed.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The index's file, for the usage importer beside it.
+    pub(crate) fn db_mutex(&self) -> &Mutex<Connection> {
+        &self.db
+    }
+
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The harnesses' shapes of sessions, from their settings. Whether any
+    /// changed: then sources of those harnesses are read again.
+    pub fn set_shapes(&self, harnesses: &[pill_proto::wire::HarnessSettings]) -> Vec<String> {
+        let fresh: HashMap<String, SessionShape> = harnesses.iter().filter_map(|table| Some((table.harness.clone(), table.sessions.clone()?))).collect();
+        *self.setups.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            harnesses.iter().filter_map(|table| Some((table.harness.clone(), table.setup.clone()?))).collect();
+        *self.homes.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            harnesses.iter().map(|table| (table.harness.clone(), home_row(table))).collect();
+        let mut shapes = self.shapes.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed: Vec<String> = fresh.iter().filter(|(name, shape)| shapes.get(*name) != Some(shape)).map(|(name, _)| name.clone()).collect();
+        changed.extend(shapes.keys().filter(|name| !fresh.contains_key(*name)).cloned());
+        *shapes = fresh;
+        changed
+    }
+
+    pub fn shape(&self, harness: &str) -> Option<SessionShape> {
+        self.shapes.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(harness).cloned()
+    }
+
+    /// The sources the node reads, with their formats.
+    pub fn sources(&self) -> anyhow::Result<Vec<(String, SourceFormat)>> {
+        let db = self.db();
+        let mut statement = db.prepare("SELECT source, format FROM sources ORDER BY source")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut sources = Vec::new();
+        for row in rows {
+            let (source, format) = row?;
+            sources.push((source, serde_json::from_str(&format)?));
+        }
+        Ok(sources)
+    }
+
+    fn format_of(&self, source: &str) -> anyhow::Result<Option<SourceFormat>> {
+        let format: Option<String> = self.db().query_row("SELECT format FROM sources WHERE source = ?1", [source], |row| row.get(0)).optional()?;
+        Ok(format.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    /// Each source's last version.
+    pub fn versions(&self) -> Vec<(String, u64)> {
+        self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(source, version)| (source.clone(), *version)).collect()
+    }
+
+    /// How every source stands, to be said again after a reconnect.
+    pub fn states(&self) -> Vec<SourceStateFrame> {
+        self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect()
+    }
+
+    fn say(&self, node: &Node, frame: SourceStateFrame) {
+        let mut states = self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let same = states.get(&frame.source).is_some_and(|before| SourceStateFrame { at: frame.at, ..before.clone() } == frame);
+        states.insert(frame.source.clone(), frame.clone());
+        drop(states);
+        if !same {
+            node.link.send(NodeFrame::SourceState(frame));
+        }
+    }
+
+    fn counts(&self, source: &str) -> anyhow::Result<(u64, u64, u64, Option<String>, u64)> {
+        let db = self.db();
+        let found: i64 = db.query_row("SELECT COUNT(*) FROM files WHERE source = ?1", [source], |row| row.get(0))?;
+        let sessions: i64 = db.query_row("SELECT COUNT(*) FROM rows WHERE source = ?1 AND path IS NOT NULL", [source], |row| row.get(0))?;
+        // A file that holds only usage is no session, and not one skipped.
+        let skipped: i64 =
+            db.query_row("SELECT COUNT(*) FROM files WHERE source = ?1 AND skipped IS NOT NULL AND skipped != ?2", params![source, past::NOTHING_SAID], |row| row.get(0))?;
+        let why: Option<String> = db
+            .query_row(
+                "SELECT path || ': ' || skipped FROM files WHERE source = ?1 AND skipped IS NOT NULL AND skipped != ?2 ORDER BY path LIMIT 1",
+                params![source, past::NOTHING_SAID],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let version: i64 = db.query_row("SELECT COALESCE((SELECT version FROM sources WHERE source = ?1), 0)", [source], |row| row.get(0))?;
+        Ok((found as u64, sessions as u64, skipped as u64, why, version as u64))
+    }
+
+    fn state_now(&self, node: &Node, source: &str, state: SourceState, reason: Option<String>) {
+        let (found, sessions, skipped, skipped_why, version) = self.counts(source).unwrap_or_default();
+        let (unreadable, unreadable_why) = self.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(source).cloned().unwrap_or_default();
+        self.say(node, SourceStateFrame { source: source.to_owned(), state, reason, found, sessions, skipped, skipped_why, unreadable, unreadable_why, version, at: now_ms() });
+    }
+
+    /// The folders of a source that could not be opened when it was walked.
+    fn set_unreadable(&self, source: &str, folders: &[(String, String)]) {
+        let mut all = self.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if folders.is_empty() {
+            all.remove(source);
+            return;
+        }
+        let first = folders.first().map(|(path, why)| format!("{path}: {why}"));
+        all.insert(source.to_owned(), (folders.len() as u64, first));
+    }
+
+    // --- the index -----------------------------------------------------------
+
+    /// Every file of a source as the index has it.
+    fn known(&self, source: &str) -> anyhow::Result<HashMap<String, Known>> {
+        let db = self.db();
+        let mut statement = db.prepare(&format!("{KNOWN} WHERE source = ?1"))?;
+        let rows = statement.query_map([source], known_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The files of a source named, as the index has them: what a change
+    /// costs does not grow with the folder.
+    fn known_of(&self, source: &str, paths: &[String]) -> anyhow::Result<HashMap<String, Known>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached(&format!("{KNOWN} WHERE source = ?1 AND path = ?2"))?;
+        let mut known = HashMap::new();
+        for path in paths {
+            if let Some((path, file)) = statement.query_row(params![source, path], known_row).optional()? {
+                known.insert(path, file);
+            }
+        }
+        Ok(known)
+    }
+
+    /// The files of a source the index has under a folder (`folder/...`, at
+    /// any depth), by their path: a folder renamed or moved away is named
+    /// alone, not its files.
+    fn known_under(&self, source: &str, folder: &str) -> anyhow::Result<Vec<String>> {
+        // `folder/` up to `folder0`: '0' follows '/', so the range is the
+        // paths under it alone, read off the index on (source, path).
+        let (from, until) = (format!("{folder}/"), format!("{folder}0"));
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT path FROM files WHERE source = ?1 AND path >= ?2 AND path < ?3")?;
+        let rows = statement.query_map(params![source, from, until], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Read the files that changed and put what was read in the index, in one
+    /// step. `gone` are files that are no longer there.
+    fn apply(&self, source: &str, read: Vec<(Found, Result<Head, String>)>, gone: Vec<String>) -> anyhow::Result<usize> {
+        if read.is_empty() && gone.is_empty() {
+            return Ok(0);
+        }
+        let mut db = self.db();
+        let step = db.transaction()?;
+        let mut touched: HashSet<String> = HashSet::new();
+        for path in &gone {
+            if let Some(id) = step.query_row("SELECT id FROM files WHERE source = ?1 AND path = ?2", params![source, path], |row| row.get::<_, Option<String>>(0)).optional()?.flatten() {
+                touched.insert(id);
+            }
+            step.execute("DELETE FROM files WHERE source = ?1 AND path = ?2", params![source, path])?;
+        }
+        for (found, head) in &read {
+            if let Some(id) = step.query_row("SELECT id FROM files WHERE source = ?1 AND path = ?2", params![source, found.path], |row| row.get::<_, Option<String>>(0)).optional()?.flatten() {
+                touched.insert(id);
+            }
+            let (id, skipped, head) = match head {
+                Ok(head) => (Some(head.id.clone()), None, head.clone()),
+                Err(why) => (None, Some(why.clone()), Head::default()),
+            };
+            if let Some(id) = &id {
+                touched.insert(id.clone());
+            }
+            step.execute(
+                "INSERT INTO files (source, path, size, mtime, born, id, skipped, title, first, began, ended, folder, parent, grp, tool, model, stamp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                 ON CONFLICT (source, path) DO UPDATE SET size = ?3, mtime = ?4, born = ?5, id = ?6, skipped = ?7, title = ?8, first = ?9,
+                    began = ?10, ended = ?11, folder = ?12, parent = ?13, grp = ?14, tool = ?15, model = ?16, stamp = ?17",
+                params![
+                    source,
+                    found.path,
+                    found.size as i64,
+                    found.mtime,
+                    found.born,
+                    id,
+                    skipped,
+                    head.title,
+                    head.first,
+                    head.began,
+                    head.ended,
+                    head.folder,
+                    head.parent,
+                    head.group,
+                    head.tool,
+                    head.model,
+                    found.stamp
+                ],
+            )?;
+        }
+        let mut version: i64 = step.query_row("SELECT COALESCE((SELECT version FROM sources WHERE source = ?1), 0)", [source], |row| row.get(0))?;
+        let mut ids: Vec<&String> = touched.iter().collect();
+        ids.sort();
+        for id in ids {
+            // Of two files with one id, the one changed last counts.
+            let winner: Option<String> = step
+                .query_row(
+                    "SELECT path FROM files WHERE source = ?1 AND id = ?2 AND skipped IS NULL ORDER BY mtime DESC, path DESC LIMIT 1",
+                    params![source, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let had = step.query_row("SELECT 1 FROM rows WHERE source = ?1 AND id = ?2", params![source, id], |_| Ok(())).optional()?.is_some();
+            if winner.is_none() && !had {
+                continue;
+            }
+            version += 1;
+            step.execute(
+                "INSERT INTO rows (source, id, version, path) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (source, id) DO UPDATE SET version = ?3, path = ?4",
+                params![source, id, version, winner],
+            )?;
+        }
+        step.execute("UPDATE sources SET version = ?2 WHERE source = ?1", params![source, version])?;
+        step.commit()?;
+        drop(db);
+        self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(source.to_owned(), version as u64);
+        self.changed.notify_one();
+        Ok(read.len() + gone.len())
+    }
+
+    /// Rows of a source newer than `after`, in the order of their versions.
+    pub fn rows_after(&self, source: &str, after: u64, limit: usize) -> anyhow::Result<Vec<SessionRow>> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT r.id, r.version, r.path, f.title, f.first, f.began, f.ended, f.mtime, f.born, f.folder, f.size, f.parent, f.grp, f.tool, f.model
+             FROM rows r LEFT JOIN files f ON f.source = r.source AND f.path = r.path
+             WHERE r.source = ?1 AND r.version > ?2 ORDER BY r.version LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![source, after as i64, limit as i64], |row| {
+            let path: Option<String> = row.get(2)?;
+            let id: String = row.get(0)?;
+            let version = row.get::<_, i64>(1)? as u64;
+            let Some(path) = path else {
+                return Ok(SessionRow { id, version, removed: true, ..SessionRow::default() });
+            };
+            let mtime: Option<i64> = row.get(7)?;
+            let ended: Option<i64> = row.get(6)?;
+            let born: Option<i64> = row.get(8)?;
+            let began: Option<i64> = row.get(5)?;
+            Ok(SessionRow {
+                id,
+                version,
+                removed: false,
+                path,
+                title: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                first: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                began: began.or(born),
+                changed: ended.or(mtime.map(|ns| ns / 1_000_000)).unwrap_or(0),
+                folder: row.get(9)?,
+                size: row.get::<_, Option<i64>>(10)?.unwrap_or(0).max(0) as u64,
+                parent: row.get(11)?,
+                group: row.get(12)?,
+                tool: row.get(13)?,
+                model: row.get(14)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The file that counts for a session, and the kind it is read as.
+    fn session_file(&self, source: &str, session: &str) -> anyhow::Result<(PathBuf, String, SourceFormat)> {
+        let format = self.format_of(source)?.ok_or_else(|| anyhow::anyhow!("this node reads no source {source}"))?;
+        let path: Option<String> = self
+            .db()
+            .query_row("SELECT path FROM rows WHERE source = ?1 AND id = ?2", params![source, session], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let path = path.ok_or_else(|| anyhow::anyhow!("the source {source} has no session {session}"))?;
+        Ok((expand(source).join(&path), path, format))
+    }
+
+    fn kind_for(&self, format: &SourceFormat) -> Result<KindOwned, String> {
+        match format {
+            SourceFormat::Open => Ok(KindOwned::Open),
+            SourceFormat::Harness { harness } => self
+                .shape(harness)
+                .map(KindOwned::Shape)
+                .ok_or_else(|| format!("the settings of {harness} say nothing of where its sessions are or how to read them")),
+        }
+    }
+
+    // --- reading a session ---------------------------------------------------
+
+    /// One page of a session.
+    pub fn read(&self, source: &str, session: &str, from: u64, limit: Option<u32>) -> Result<(Vec<PastEntry>, Option<u64>), String> {
+        let entries = self.entries_of(source, session)?;
+        let limit = limit.unwrap_or(PAGE).clamp(1, PAGE_MOST) as usize;
+        let from = (from as usize).min(entries.len());
+        let to = (from + limit).min(entries.len());
+        let page = entries[from..to].to_vec();
+        Ok((page, (to < entries.len()).then_some(to as u64)))
+    }
+
+    /// Every entry of a session, read once for the pages that follow.
+    fn entries_of(&self, source: &str, session: &str) -> Result<Arc<Vec<PastEntry>>, String> {
+        let (path, relative, format) = self.session_file(source, session).map_err(|err| format!("{err:#}"))?;
+        let kind = self.kind_for(&format)?;
+        // A session read through its harness's command: as the index last saw it.
+        let listed = match (&kind, &format) {
+            (KindOwned::Shape(shape), SourceFormat::Harness { harness }) => shape.commands.clone().map(|commands| (harness.clone(), shape.clone(), commands)),
+            _ => None,
+        };
+        let (size, mtime) = match &listed {
+            Some(_) => (0, self.changed_of(source, &relative)),
+            None => {
+                let meta = std::fs::metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                size_and_time(kind.kind(), &path, &meta)
+            }
+        };
+        // Taken before its entries are read, so a commit after it is seen
+        // next time; as in the index ([`unchanged`]), a session kept as a
+        // SQLite file is the one read last only with a stamp, and the same.
+        let stamp = if listed.is_some() { None } else { stamp_of(kind.kind(), &path) };
+        let rows = listed.is_none() && sqlite_rows(kind.kind());
+        let cached = self
+            .read_last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|(at, s, m, st, _)| *at == path && *s == size && *m == mtime && (!rows || (stamp.is_some() && *st == stamp)))
+            .map(|(_, _, _, _, entries)| entries.clone());
+        let entries = match cached {
+            Some(entries) => entries,
+            None => {
+                let entries = Arc::new(match &listed {
+                    Some((harness, shape, commands)) => self.listed_entries(harness, shape, commands, &relative)?,
+                    None => past::entries(kind.kind(), &path)?,
+                });
+                *self.read_last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path, size, mtime, stamp, entries.clone()));
+                entries
+            }
+        };
+        Ok(entries)
+    }
+
+    // --- continuing a session -----------------------------------------------
+
+    pub fn continued(&self, thread: &str) -> anyhow::Result<Option<Continued>> {
+        Ok(self
+            .db()
+            .query_row("SELECT harness, resume, folder, copy, placed FROM continued WHERE thread = ?1", [thread], |row| {
+                Ok(Continued {
+                    harness: row.get(0)?,
+                    resume: row.get(1)?,
+                    folder: row.get(2)?,
+                    copy: PathBuf::from(row.get::<_, String>(3)?),
+                    placed: PathBuf::from(row.get::<_, String>(4)?),
+                })
+            })
+            .optional()?)
+    }
+
+    /// Copy a session into the node's folder and place the copy where the
+    /// thread finds it. A harness's own session is copied under a new id and
+    /// placed in the harness's folder of sessions, for the harness to resume.
+    /// A session of the open format is copied as written and placed in the
+    /// thread's folder as `.pill/<file name>`, for the agent to read. The
+    /// session's own file is only read.
+    pub fn copy_for(&self, thread: &str, source: &str, session: &str, harness: Option<&str>, folder: Option<&str>) -> anyhow::Result<Continued> {
+        if let Some(done) = self.continued(thread)? {
+            return Ok(done);
+        }
+        let (path, relative, format) = self.session_file(source, session)?;
+        // A session kept as a SQLite file is not copied as bytes: its
+        // commits may sit in its log, and opening and closing it raw here
+        // would let go of the locks of any connection this node holds on it
+        // (`past::with_unopened_rows_db`). Refused before anything else is
+        // looked up, the folder it is to work in included: that is the
+        // reason, whatever else is missing.
+        if let SourceFormat::Harness { harness: own } = &format
+            && let Some(shape) = self.shape(own)
+        {
+            anyhow::ensure!(
+                shape.commands.is_some() || shape.rows.is_none(),
+                "a session of {own} is kept in a SQLite file, which is not copied to go on from: its settings name no commands to take a copy in (sessions.commands)"
+            );
+        }
+        let worked_in: Option<String> = self
+            .db()
+            .query_row("SELECT folder FROM files WHERE source = ?1 AND path = ?2", params![source, relative], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let folder = match folder.map(str::trim).filter(|folder| !folder.is_empty()) {
+            Some(folder) => expand(folder).to_string_lossy().into_owned(),
+            None => worked_in.ok_or_else(|| anyhow::anyhow!("the session does not say what folder it worked in, and none was named"))?,
+        };
+        anyhow::ensure!(Path::new(&folder).is_dir(), "the folder the thread is to work in, {folder}, is not on this machine");
+        let name = |relative: &str| Path::new(relative).file_name().unwrap_or_default().to_owned();
+        let body = || std::fs::read(&path).map_err(|err| anyhow::anyhow!("{}: {err}", path.display()));
+        let done = match format {
+            SourceFormat::Harness { harness: own } => {
+                if let Some(asked) = harness.filter(|asked| *asked != own) {
+                    anyhow::bail!("a session of {own} goes on in {own}, not in {asked}");
+                }
+                let shape = self.shape(&own).ok_or_else(|| anyhow::anyhow!("the settings of {own} say nothing of where its sessions are"))?;
+                if let Some(commands) = &shape.commands {
+                    let done = self.copy_listed(thread, &own, commands, &relative, folder)?;
+                    self.remember(thread, source, session, &done)?;
+                    return Ok(done);
+                }
+                // Refused above, before the folder; checked again on the
+                // shape read here, in case the settings changed since.
+                anyhow::ensure!(
+                    shape.rows.is_none(),
+                    "a session of {own} is kept in a SQLite file, which is not copied to go on from: its settings name no commands to take a copy in (sessions.commands)"
+                );
+                let body = body()?;
+                anyhow::ensure!(relative.contains(session), "the session's id is not in its file's name");
+                // A new id of the same kind as the old: a harness may check it.
+                let fresh = new_id_like(session);
+                let renamed = relative.replace(session, &fresh);
+                let copy = self.data.join("sessions").join(thread).join(name(&renamed));
+                std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
+                std::fs::write(&copy, replace_all(&body, session.as_bytes(), fresh.as_bytes()))?;
+                let placed = self.placed_at(&own, &shape, &renamed)?;
+                Continued { harness: own, resume: fresh, folder, copy, placed }
+            }
+            SourceFormat::Open => {
+                let harness = harness
+                    .map(str::trim)
+                    .filter(|harness| !harness.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("a session of the open format goes on in a harness the order names"))?;
+                let copy = self.data.join("sessions").join(thread).join(name(&relative));
+                std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
+                std::fs::write(&copy, body()?)?;
+                let placed = Path::new(&folder).join(".pill").join(name(&relative));
+                anyhow::ensure!(!placed.exists(), "{} is there already", placed.display());
+                // Kept out of the repository the folder is in, before it is there.
+                exclude(&self.db(), Path::new(&folder))?;
+                Continued { harness: harness.to_owned(), resume: String::new(), folder, copy, placed }
+            }
+        };
+        place(&done.copy, &done.placed)?;
+        self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(done.placed.clone());
+        self.remember(thread, source, session, &done)?;
+        Ok(done)
+    }
+
+    /// Where a copy of a harness's session is placed for the harness to
+    /// resume: in its own folder inside the node's (`place_in`). A shape
+    /// that names none places it beside the session, and only where that is
+    /// inside the node's folder too: the node writes nowhere else.
+    fn placed_at(&self, harness: &str, shape: &SessionShape, relative: &str) -> anyhow::Result<PathBuf> {
+        let plain = Path::new(relative).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        anyhow::ensure!(plain && !relative.is_empty(), "the session's file {relative} is not a plain path in its folder");
+        let placed = match &shape.place_in {
+            Some(place_in) => self.paths.write_target(harness, place_in).map_err(|why| anyhow::anyhow!(why))?.join(relative),
+            None => expand(&folder_here(shape)).join(relative),
+        };
+        self.paths.inside(&placed).map_err(|why| {
+            match &shape.place_in {
+                Some(_) => anyhow::anyhow!(why),
+                None => anyhow::anyhow!(
+                    "the settings of {harness} name no place in its own folder for a copy (sessions.place_in), and the node writes nothing outside its own folder: {why}"
+                ),
+            }
+        })?;
+        Ok(placed)
+    }
+
+    /// The variables a harness's own command runs with, on top of the
+    /// node's own (which are the person's: the node never changes its own).
+    /// The person's own store is read as theirs: their variables as they set
+    /// them (an `XDG_DATA_HOME` of their own, say), and their own home. A
+    /// copy is taken in, and taken out, in the harness's own folder inside
+    /// the node's: its home's variables.
+    pub(crate) fn command_env(&self, harness: &str, at_home: bool) -> anyhow::Result<Vec<(String, Option<String>)>> {
+        let mut env: Vec<(String, Option<String>)> = Vec::new();
+        if !self.paths.real_home.as_os_str().is_empty() {
+            env.push(("HOME".to_owned(), Some(self.paths.real_home.to_string_lossy().into_owned())));
+        }
+        if at_home {
+            let row = self.homes.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(harness).cloned();
+            let table = row.unwrap_or_else(|| pill_proto::wire::HarnessSettings { harness: harness.to_owned(), ..Default::default() });
+            // A harness whose settings name no home keeps its store where
+            // it does by itself (and is warned of when it runs).
+            crate::settings::prepare_home(&table, &self.paths).map_err(|why| anyhow::anyhow!(why))?;
+            for (variable, value) in crate::settings::home_env(harness, table.home.as_ref(), &self.paths).map_err(|why| anyhow::anyhow!(why))? {
+                env.push((variable, Some(value)));
+            }
+        }
+        Ok(env)
+    }
+
+    /// Index a source now, all of it, as following it does at first: for
+    /// tests that drive the node in process.
+    #[doc(hidden)]
+    pub fn index_now(&self, source: &str, format: &SourceFormat) -> anyhow::Result<usize> {
+        self.add_source(source, format)?;
+        let kind = self.kind_for(format).map_err(|why| anyhow::anyhow!(why))?;
+        let root = expand(source);
+        if let (KindOwned::Shape(shape), SourceFormat::Harness { harness }) = (&kind, format)
+            && let Some(commands) = &shape.commands
+        {
+            return listed::index_now(self, source, harness, shape, commands, &root);
+        }
+        index_all(self, source, kind.kind(), &root).map(|indexed| indexed.changed)
+    }
+
+    /// That a thread goes on from a copy.
+    fn remember(&self, thread: &str, source: &str, session: &str, done: &Continued) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT OR IGNORE INTO continued (thread, source, session, harness, resume, folder, copy, placed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                thread,
+                source,
+                session,
+                done.harness,
+                done.resume,
+                done.folder,
+                done.copy.to_string_lossy(),
+                done.placed.to_string_lossy()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A harness's own folder of sessions, counted by file names and not
+    /// read: what setup offers. The copies the node placed are left out.
+    pub fn count(&self, harness: &str, shape: &SessionShape) -> pill_proto::wire::FolderFound {
+        if let Some(commands) = &shape.commands {
+            return self.count_listed(harness, shape, commands);
+        }
+        let folder = folder_here(shape);
+        let root = expand(&folder);
+        let mut found = pill_proto::wire::FolderFound { folder, exists: root.is_dir(), ..Default::default() };
+        if !found.exists {
+            return found;
+        }
+        if let Err(why) = opens_within(&root, OPEN_WAIT) {
+            found.unreadable = Some(why);
+            return found;
+        }
+        let walked = match walk(Kind::Shape(shape), &root, &self.placed()) {
+            Ok(walked) => walked,
+            Err(why) => {
+                found.unreadable = Some(format!("{why:#}"));
+                return found;
+            }
+        };
+        for file in walked.found {
+            found.count += 1;
+            found.bytes += file.size;
+            let at = file.mtime / 1_000_000;
+            found.newest = Some(found.newest.map_or(at, |newest| newest.max(at)));
+        }
+        found
+    }
+
+    /// Put a continued thread's copy back where it was placed, if it was taken
+    /// away (the thread was archived and is given a turn again).
+    ///
+    /// A harness's copy is placed only inside the node's folder: a row that
+    /// names a place anywhere else is refused, and nothing is written.
+    pub fn place_again(&self, thread: &str) -> anyhow::Result<()> {
+        let Some(continued) = self.continued(thread)?.filter(|continued| !continued.by_command()) else {
+            return Ok(());
+        };
+        if !continued.open_format() {
+            self.paths.inside(&continued.placed).map_err(|why| anyhow::anyhow!(why))?;
+        }
+        if continued.placed.symlink_metadata().is_err() && continued.copy.is_file() {
+            if continued.open_format() {
+                exclude(&self.db(), Path::new(&continued.folder))?;
+            }
+            place(&continued.copy, &continued.placed)?;
+        }
+        Ok(())
+    }
+
+    /// Take away what was placed for a thread outside the node's folder. With
+    /// `forget`, the copy in the node's folder goes too, and the thread is no
+    /// longer one that was continued.
+    pub fn unplace(&self, thread: &str, forget: bool) -> anyhow::Result<bool> {
+        let Some(continued) = self.continued(thread)? else {
+            return Ok(false);
+        };
+        let taken = if continued.by_command() {
+            // In the harness's own store: taken out by the harness, and
+            // only when the thread is removed.
+            forget && self.remove_listed(&continued)?
+        } else {
+            unplace(&continued.copy, &continued.placed)?
+        };
+        if forget {
+            if let Some(dir) = continued.copy.parent().filter(|dir| dir.starts_with(self.data.join("sessions"))) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            self.db().execute("DELETE FROM continued WHERE thread = ?1", [thread])?;
+            self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&continued.placed);
+        }
+        if continued.open_format() {
+            release_exclude(&self.db(), Path::new(&continued.folder))?;
+        }
+        Ok(taken)
+    }
+
+    /// For a thread that goes on from a session of the open format, what its
+    /// first turn's message opens with: where the session's file is, and the
+    /// end of the session as entries. Given once, to the first message the
+    /// thread is sent, and again only to that message.
+    pub fn opening(&self, thread: &str, message: &str) -> anyhow::Result<Option<String>> {
+        let Some(continued) = self.continued(thread)?.filter(Continued::open_format) else {
+            return Ok(None);
+        };
+        let opened_by: Option<String> =
+            self.db().query_row("SELECT opened_by FROM continued WHERE thread = ?1", [thread], |row| row.get(0))?;
+        match opened_by {
+            Some(by) if by != message => return Ok(None),
+            Some(_) => {}
+            None => {
+                self.db().execute("UPDATE continued SET opened_by = ?2 WHERE thread = ?1", params![thread, message])?;
+            }
+        }
+        let entries = past::entries(Kind::Open, &continued.copy).map_err(|err| anyhow::anyhow!(err))?;
+        let shown = screenful(&entries);
+        let file = continued.placed.strip_prefix(&continued.folder).unwrap_or(&continued.placed).to_string_lossy().into_owned();
+        let mut text = format!(
+            "This thread goes on from an earlier session. The whole session, as it was written, is in the file {file} in this folder: \
+             one JSON object per line, the first line says what the session is, each line after it is one entry. \
+             Read it for anything you need from before.\n\n"
+        );
+        if shown.skipped > 0 {
+            text.push_str(&format!("The session's last {} of {} entries:\n\n", shown.lines.len(), entries.len()));
+        } else {
+            text.push_str("The session's entries:\n\n");
+        }
+        for line in &shown.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text.push_str("\n---\n\n");
+        Ok(Some(text))
+    }
+
+    fn add_source(&self, source: &str, format: &SourceFormat) -> anyhow::Result<bool> {
+        let text = serde_json::to_string(format)?;
+        let before = self.format_of(source)?;
+        if before.as_ref() == Some(format) {
+            return Ok(false);
+        }
+        let db = self.db();
+        db.execute(
+            "INSERT INTO sources (source, format) VALUES (?1, ?2) ON CONFLICT (source) DO UPDATE SET format = ?2",
+            params![source, text],
+        )?;
+        if before.is_some() {
+            // Read as another kind now: every file is read again.
+            db.execute("DELETE FROM files WHERE source = ?1", [source])?;
+        }
+        Ok(true)
+    }
+
+    fn remove_source(&self, source: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let step = db.transaction()?;
+        for table in ["files", "rows", "sources"] {
+            step.execute(&format!("DELETE FROM {table} WHERE source = ?1"), [source])?;
+        }
+        step.commit()?;
+        drop(db);
+        self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        Ok(())
+    }
+}
+
+/// What the index's files table holds of one file.
+const KNOWN: &str = "SELECT path, size, mtime, id, title, first, began, ended, folder, parent, grp, tool, model, stamp FROM files";
+
+fn known_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Known)> {
+    Ok((
+        row.get::<_, String>(0)?,
+        Known {
+            size: row.get::<_, i64>(1)? as u64,
+            mtime: row.get(2)?,
+            stamp: row.get(13)?,
+            head: Head {
+                id: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                title: row.get(4)?,
+                first: row.get(5)?,
+                began: row.get(6)?,
+                ended: row.get(7)?,
+                folder: row.get(8)?,
+                parent: row.get(9)?,
+                group: row.get(10)?,
+                tool: row.get(11)?,
+                model: row.get(12)?,
+            },
+        },
+    ))
+}
+
+/// A session read whole: its file, size and time when read, its stamp (a
+/// session kept as a SQLite file, [`stamp_of`]), and its entries.
+type ReadLast = (PathBuf, u64, i64, Option<i64>, Arc<Vec<PastEntry>>);
+
+/// A harness's shape, owned, so a read does not hold the settings.
+#[allow(clippy::large_enum_variant)] // One short-lived value per read, never kept in bulk: boxing buys nothing.
+enum KindOwned {
+    Open,
+    Shape(SessionShape),
+}
+
+impl KindOwned {
+    fn kind(&self) -> Kind<'_> {
+        match self {
+            KindOwned::Open => Kind::Open,
+            KindOwned::Shape(shape) => Kind::Shape(shape),
+        }
+    }
+}
+
+/// The copy under a second name where it is placed: the same file, so what
+/// a harness adds is in the node's copy. Across two disks that cannot be:
+/// then a link to it.
+fn place(copy: &Path, placed: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = placed.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::hard_link(copy, placed).is_err() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(copy, placed).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
+        #[cfg(not(unix))]
+        std::fs::copy(copy, placed).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
+    }
+    Ok(())
+}
+
+/// Take away what [`place`] put, if it is still the node's copy: the same
+/// file, or a link to it. Anything else at that name is left alone.
+fn unplace(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
+    let Ok(meta) = placed.symlink_metadata() else {
+        return Ok(false);
+    };
+    let ours = if meta.file_type().is_symlink() {
+        std::fs::read_link(placed).is_ok_and(|target| target == copy)
+    } else {
+        same_file(copy, &meta)
+    };
+    if !ours {
+        tracing::warn!(placed = %placed.display(), "what is there is not the node's copy: left alone");
+        return Ok(false);
+    }
+    std::fs::remove_file(placed).map_err(|err| anyhow::anyhow!("{}: {err}", placed.display()))?;
+    // The `.pill` folder the node made in a thread's folder goes when empty.
+    if let Some(dir) = placed.parent().filter(|dir| dir.file_name().is_some_and(|name| name == ".pill")) {
+        let _ = std::fs::remove_dir(dir);
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn same_file(copy: &Path, placed: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(copy).is_ok_and(|meta| meta.dev() == placed.dev() && meta.ino() == placed.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(copy: &Path, placed: &std::fs::Metadata) -> bool {
+    std::fs::metadata(copy).is_ok_and(|meta| meta.len() == placed.len())
+}
+
+/// On a clean uninstall, before the node's folder is removed: take away
+/// every copy placed outside it. Says how many were taken away.
+pub fn unplace_all(data: &Path) -> anyhow::Result<usize> {
+    let path = data.join("sessions.sqlite3");
+    if !path.exists() {
+        return Ok(0);
+    }
+    let db = Connection::open(&path)?;
+    let has_table: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'continued'")?.exists([])?;
+    if !has_table {
+        return Ok(0);
+    }
+    let mut statement = db.prepare("SELECT copy, placed FROM continued")?;
+    let rows = statement.query_map([], |row| Ok((PathBuf::from(row.get::<_, String>(0)?), PathBuf::from(row.get::<_, String>(1)?))))?;
+    let mut taken = 0;
+    for row in rows {
+        let (copy, placed) = row?;
+        if unplace(&copy, &placed)? {
+            taken += 1;
+        }
+    }
+    drop(statement);
+    let has_excluded: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'excluded'")?.exists([])?;
+    if has_excluded {
+        let files: Vec<String> = db.prepare("SELECT file FROM excluded")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        for file in files {
+            take_line_out(Path::new(&file))?;
+        }
+    }
+    Ok(taken)
+}
+
+/// The exclude file of the git repository a folder is in: `info/exclude` in
+/// its own `.git` folder, or for a worktree in the folder its `.git` file
+/// names (in the repository it shares, where that is said). `None` outside
+/// a repository.
+fn exclude_file(folder: &Path) -> Option<PathBuf> {
+    let mut at = Some(folder);
+    while let Some(dir) = at {
+        let dot = dir.join(".git");
+        if let Ok(meta) = dot.symlink_metadata() {
+            let git = if meta.is_dir() {
+                dot
+            } else {
+                let text = std::fs::read_to_string(&dot).ok()?;
+                let named = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
+                dir.join(named)
+            };
+            let common = match std::fs::read_to_string(git.join("commondir")) {
+                Ok(text) => git.join(text.trim()),
+                Err(_) => git,
+            };
+            return Some(common.join("info").join("exclude"));
+        }
+        at = dir.parent();
+    }
+    None
+}
+
+/// Keep `.pill/` out of the repository `folder` is in, in that repository's
+/// own exclude file (never a tracked file). A line already there was put
+/// there by someone else, and is left to them.
+fn exclude(db: &Connection, folder: &Path) -> anyhow::Result<()> {
+    let Some(file) = exclude_file(folder) else {
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    if text.lines().any(|line| line.trim() == EXCLUDE_LINE) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut out = text;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(EXCLUDE_LINE);
+    out.push('\n');
+    std::fs::write(&file, out).map_err(|err| anyhow::anyhow!("{}: {err}", file.display()))?;
+    db.execute("INSERT OR IGNORE INTO excluded (file) VALUES (?1)", [file.to_string_lossy()])?;
+    Ok(())
+}
+
+/// Take the node's line out of the exclude file of `folder`'s repository
+/// when no copy the node placed is left in that repository.
+fn release_exclude(db: &Connection, folder: &Path) -> anyhow::Result<()> {
+    let Some(file) = exclude_file(folder) else {
+        return Ok(());
+    };
+    let key = file.to_string_lossy().into_owned();
+    let ours: bool = db.prepare("SELECT 1 FROM excluded WHERE file = ?1")?.exists([&key])?;
+    if !ours {
+        return Ok(());
+    }
+    let mut statement = db.prepare("SELECT folder, placed FROM continued WHERE resume = ''")?;
+    let others: Vec<(String, String)> = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+    let still = others
+        .iter()
+        .any(|(other, placed)| Path::new(placed).symlink_metadata().is_ok() && exclude_file(Path::new(other)).as_ref() == Some(&file));
+    if still {
+        return Ok(());
+    }
+    take_line_out(&file)?;
+    db.execute("DELETE FROM excluded WHERE file = ?1", [&key])?;
+    Ok(())
+}
+
+/// The node's line out of an exclude file, and nothing else changed.
+fn take_line_out(file: &Path) -> anyhow::Result<()> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(());
+    };
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(at) = lines.iter().rposition(|line| line.trim() == EXCLUDE_LINE) else {
+        return Ok(());
+    };
+    lines.remove(at);
+    std::fs::write(file, lines.concat()).map_err(|err| anyhow::anyhow!("{}: {err}", file.display()))?;
+    Ok(())
+}
+
+/// The end of a session, one line an entry, as much as fits a screen.
+struct Screen {
+    lines: Vec<String>,
+    skipped: usize,
+}
+
+fn screenful(entries: &[PastEntry]) -> Screen {
+    let mut lines = Vec::new();
+    let mut chars = 0;
+    for entry in entries.iter().rev() {
+        let Some(line) = line_of(entry) else {
+            continue;
+        };
+        if lines.len() == SCREEN_LINES || chars + line.len() > SCREEN_CHARS {
+            break;
+        }
+        chars += line.len();
+        lines.push(line);
+    }
+    lines.reverse();
+    let shown = lines.len();
+    let all = entries.iter().filter(|entry| line_of(entry).is_some()).count();
+    Screen { lines, skipped: all - shown }
+}
+
+fn line_of(entry: &PastEntry) -> Option<String> {
+    use pill_proto::wire::PastFrom;
+    let who = match (entry.from, entry.name.as_deref()) {
+        (Some(PastFrom::Person), _) => "person".to_owned(),
+        (Some(PastFrom::Agent), _) => "agent".to_owned(),
+        (Some(PastFrom::Other), Some(name)) => name.to_owned(),
+        _ => "session".to_owned(),
+    };
+    let one = |text: &str| -> String {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.chars().count() > ENTRY_CHARS {
+            let cut: String = flat.chars().take(ENTRY_CHARS).collect();
+            format!("{cut}...")
+        } else {
+            flat
+        }
+    };
+    if let Some(note) = &entry.note {
+        return Some(format!("[{}] {}", one(note), entry.text.as_deref().map(one).unwrap_or_default()).trim_end().to_owned());
+    }
+    if let Some(text) = entry.text.as_deref().filter(|text| !text.trim().is_empty()) {
+        return Some(format!("{who}: {}", one(text)));
+    }
+    if entry.action.is_some() || entry.tool.is_some() {
+        let what = entry.action.as_deref().or(entry.tool.as_deref()).unwrap_or_default();
+        let input = entry.input.as_deref().map(|input| format!(" ({})", one(input))).unwrap_or_default();
+        let failed = if entry.failed { ", failed" } else { "" };
+        return Some(format!("{who} did: {}{input}{failed}", one(what)));
+    }
+    None
+}
+
+/// A new id shaped like `old`: a UUID of the same version where `old` is a
+/// UUID, otherwise a new UUID.
+fn new_id_like(old: &str) -> String {
+    match uuid::Uuid::parse_str(old) {
+        Ok(id) if id.get_version_num() == 7 => uuid::Uuid::now_v7().to_string(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    }
+}
+
+fn replace_all(body: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut at = 0;
+    while at < body.len() {
+        if body[at..].starts_with(old) {
+            out.extend_from_slice(new);
+            at += old.len();
+        } else {
+            out.push(body[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+// --- finding and reading files ---------------------------------------------
+
+fn relative_of(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn found_at(kind: Kind, root: &Path, path: &Path) -> Option<Found> {
+    let relative = relative_of(root, path)?;
+    let id = past::file_id(kind, &relative)?;
+    let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    let (size, mtime) = size_and_time(kind, path, &meta);
+    Some(Found { path: relative, size, mtime, born: born_of(&meta), id, stamp: stamp_of(kind, path) })
+}
+
+/// Whether a source's sessions are kept as SQLite files.
+fn sqlite_rows(kind: Kind) -> bool {
+    matches!(kind, Kind::Shape(SessionShape { rows: Some(_), .. }))
+}
+
+/// A session kept as a SQLite file: its stamp, which a commit changes even
+/// where the file's size and time do not (an `UPDATE` in place within one
+/// tick of the clock). Taken before its head is read, so a commit after it
+/// is seen next time. None for any other file, and where it cannot be taken
+/// safely (one of this node's own connections holds the file, a commit is
+/// under way): see [`unchanged`].
+fn stamp_of(kind: Kind, path: &Path) -> Option<i64> {
+    if !sqlite_rows(kind) {
+        return None;
+    }
+    crate::usage::sqlite_stamp_hash(path).map(|hash| hash as i64)
+}
+
+/// Whether a file the index has is as it was read: its size and time, and,
+/// for a session kept as a SQLite file, its stamp too. No stamp never
+/// matches: such a file is read again until one is taken.
+fn unchanged(kind: Kind, had: &Known, found: &Found) -> bool {
+    had.size == found.size && had.mtime == found.mtime && (!sqlite_rows(kind) || (found.stamp.is_some() && found.stamp == had.stamp))
+}
+
+/// A session file's size and time. A session kept as a SQLite file is
+/// written to its write-ahead log (`<file>-wal`) first, and to the file
+/// only later: the two together.
+fn size_and_time(kind: Kind, path: &Path, meta: &std::fs::Metadata) -> (u64, i64) {
+    let (size, mtime) = (meta.len(), mtime_of(meta));
+    if !matches!(kind, Kind::Shape(SessionShape { rows: Some(_), .. })) {
+        return (size, mtime);
+    }
+    // Beside the store's target, where SQLite keeps it.
+    match std::fs::metadata(crate::past::sidecars(path)("-wal")) {
+        Ok(log) => (size + log.len(), mtime.max(mtime_of(&log))),
+        Err(_) => (size, mtime),
+    }
+}
+
+/// The session file a changed file is part of: a SQLite file's own, for its
+/// write-ahead log or journal.
+fn session_path(kind: Kind, path: PathBuf) -> PathBuf {
+    if !matches!(kind, Kind::Shape(SessionShape { rows: Some(_), .. })) {
+        return path;
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    match name.strip_suffix("-wal").or_else(|| name.strip_suffix("-journal")) {
+        Some(file) if !file.is_empty() => path.with_file_name(file),
+        _ => path,
+    }
+}
+
+/// What walking a folder found: the session files under it, and the
+/// folders and entries under it that could not be read (by their path under
+/// it, and why).
+struct Walked {
+    found: Vec<Found>,
+    unreadable: Vec<(String, String)>,
+}
+
+/// Every session file under a folder, by name, but the copies the node
+/// placed there ([`crate::folders::walk`]). The folder itself not read is an
+/// error (it is not taken as empty: what was indexed of it stays); a folder
+/// or entry under it not read is counted, and what was indexed under it
+/// stays too.
+fn walk(kind: Kind, root: &Path, placed: &HashSet<PathBuf>) -> anyhow::Result<Walked> {
+    walk_with(kind, root, placed, &crate::folders::system)
+}
+
+fn walk_with(kind: Kind, root: &Path, placed: &HashSet<PathBuf>, lister: crate::folders::Lister) -> anyhow::Result<Walked> {
+    let walked = crate::folders::walk(root, lister).map_err(|err| anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos"))))?;
+    let mut unreadable: Vec<(String, String)> = walked.unreadable.into_iter().map(|(dir, why)| (relative_of(root, &dir).unwrap_or_else(|| ".".to_owned()), why)).collect();
+    let mut found = Vec::new();
+    for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path)) {
+        match found_at(kind, root, &entry.path) {
+            Some(file) => found.push(file),
+            // A session file listed whose own look is refused (`EACCES`/
+            // `EPERM`: a symlink into a protected folder, say) is not seen,
+            // not gone: counted, as a folder that does not open is, and its
+            // row kept, as [`index_files`] keeps it.
+            None => {
+                let Some(relative) = relative_of(root, &entry.path).filter(|relative| past::file_id(kind, relative).is_some()) else { continue };
+                if let Err(err) = std::fs::metadata(&entry.path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    unreadable.push((relative, err.to_string()));
+                }
+            }
+        }
+    }
+    Ok(Walked { found, unreadable })
+}
+
+pub(crate) use crate::folders::unreadable_reason;
+use crate::folders::macos_hint;
+
+/// Whether a folder opens within `wait`, off the caller's thread: a read
+/// macOS holds (its privacy prompt unanswered) is not waited out.
+/// One read held is waited on, never started again ([`crate::fs_probe`]).
+pub(crate) fn opens_within(root: &Path, wait: Duration) -> Result<(), String> {
+    let probe = root.to_owned();
+    match crate::fs_probe::probe_bounded(root, wait, move || crate::folders::list(&probe, &crate::folders::system).map(drop)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(unreadable_reason(root, &err, cfg!(target_os = "macos"))),
+        Err(_) => Err(waiting_reason(root, cfg!(target_os = "macos"))),
+    }
+}
+
+/// Whether a source's folder is there, looked at off Tokio. One whose look
+/// macOS holds is taken as there: [`can_open`] then says it waits.
+async fn folder_there(root: &Path) -> bool {
+    let look = root.to_owned();
+    crate::fs_probe::probe_bounded_async(root, OPEN_WAIT, move || look.is_dir()).await.unwrap_or(true)
+}
+
+/// Why a source's folder is not read yet: a read of it is held.
+fn waiting_reason(root: &Path, macos: bool) -> String {
+    let mut why = format!("reading the folder {} waits on this machine", root.display());
+    if macos {
+        why.push_str(&format!(": a privacy prompt may be open, asking whether pill-node may read it. Allow it there. {}", macos_hint(root)));
+    }
+    why
+}
+
+/// How long a folder is waited on before its source says it waits: macOS
+/// holds a read of a protected folder until its privacy prompt is answered.
+const OPEN_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether a source's folder opens, read off Tokio and waited on at most
+/// [`OPEN_WAIT`] ([`crate::fs_probe`]). One macOS holds (its privacy prompt
+/// unanswered) is said to wait, the owner is asked through the hub, and it
+/// returns at once, never waiting the hold out: its caller looks again once
+/// the held read returns (the person allowed it, [`Unopened::pending`]) or
+/// after its own wait. One that opens takes back an ask said before for it.
+async fn can_open(node: &Arc<Node>, source: &str, root: &Path) -> Result<(), Unopened> {
+    let probe = root.to_owned();
+    let opened = crate::fs_probe::probe_bounded_async(root, OPEN_WAIT, move || crate::folders::list(&probe, &crate::folders::system).map(drop)).await;
+    match opened {
+        Ok(Ok(())) => {
+            let key = crate::os_alerts::folder_key_of(root);
+            if node.link.alerts.active(&key) {
+                node.link.permission_resolved(&key);
+            }
+            Ok(())
+        }
+        Ok(Err(err)) => Err(Unopened { why: unreadable_reason(root, &err, cfg!(target_os = "macos")), pending: None }),
+        Err(held) => {
+            let why = waiting_reason(root, cfg!(target_os = "macos"));
+            tracing::warn!(source = %source, error = %held, "a source's folder does not open: macOS may be asking whether pill-node may read it");
+            node.sessions.state_now(node, source, SourceState::Failed, Some(why.clone()));
+            if held.is_held() {
+                node.link.permission_blocked(crate::os_alerts::folder_alert(root, true, why.clone(), crate::node::now_ms()));
+            }
+            Err(Unopened { why, pending: held.pending })
+        }
+    }
+}
+
+/// Why a source's folder did not open ([`can_open`]), and the read macOS
+/// still holds for it, if that is why.
+struct Unopened {
+    why: String,
+    pending: Option<crate::fs_probe::Pending>,
+}
+
+/// Waits `wait`, or less: until a read macOS held for the folder returns
+/// (the person allowed it), so the folder is read again at once.
+async fn look_again(wait: Duration, pending: Option<crate::fs_probe::Pending>) {
+    match pending {
+        Some(pending) => {
+            let _ = tokio::time::timeout(wait, pending.finished()).await;
+        }
+        None => tokio::time::sleep(wait).await,
+    }
+}
+
+/// Read the heads of `files`, a few at once.
+fn read_heads(kind: Kind, root: &Path, files: Vec<(Found, Option<Head>)>) -> Vec<(Found, Result<Head, String>)> {
+    if files.len() < 16 {
+        return files
+            .into_iter()
+            .map(|(found, before)| {
+                let head = past::head(kind, &root.join(&found.path), found.id.clone(), before.as_ref());
+                (found, head)
+            })
+            .collect();
+    }
+    let chunk = files.len().div_ceil(READERS);
+    let mut parts: Vec<Vec<(Found, Option<Head>)>> = Vec::new();
+    let mut files = files;
+    while !files.is_empty() {
+        let rest = files.split_off(chunk.min(files.len()));
+        parts.push(files);
+        files = rest;
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = parts
+            .into_iter()
+            .map(|part| {
+                scope.spawn(move || {
+                    part.into_iter()
+                        .map(|(found, before)| {
+                            let head = past::head(kind, &root.join(&found.path), found.id.clone(), before.as_ref());
+                            (found, head)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap_or_default()).collect()
+    })
+}
+
+/// Bring a source's index up to date with its folder. Only files whose size
+/// or time changed are read, and sessions kept as SQLite files whose stamp
+/// changed or could not be taken ([`unchanged`]).
+/// What indexing a whole source did: the session files found in it, how
+/// many of them were read (new or changed) or gone, and the folders and
+/// entries under it that could not be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Indexed {
+    found: usize,
+    changed: usize,
+    unreadable: usize,
+}
+
+fn index_all(sessions: &Sessions, source: &str, kind: Kind, root: &Path) -> anyhow::Result<Indexed> {
+    let known = sessions.known(source)?;
+    let Walked { found: on_disk, unreadable } = walk(kind, root, &sessions.placed())?;
+    if !unreadable.is_empty() {
+        let first = unreadable.first().map(|(path, why)| format!("{path}: {why}")).unwrap_or_default();
+        tracing::warn!(source = %source, unreadable = unreadable.len(), first = %first, "folders or entries under a source could not be read: the sessions in them are not read");
+    }
+    sessions.set_unreadable(source, &unreadable);
+    let present: HashSet<&str> = on_disk.iter().map(|found| found.path.as_str()).collect();
+    // A file under a folder that did not open, or one whose own look was
+    // refused, is not gone: it is not seen.
+    let unseen = |path: &str| unreadable.iter().any(|(entry, _)| path == entry.as_str() || path.strip_prefix(entry.as_str()).is_some_and(|rest| rest.starts_with('/')));
+    let gone: Vec<String> = known.keys().filter(|path| !present.contains(path.as_str()) && !unseen(path)).cloned().collect();
+    let found = on_disk.len();
+    let changed: Vec<(Found, Option<Head>)> = on_disk
+        .into_iter()
+        .filter_map(|found| match known.get(&found.path) {
+            Some(had) if unchanged(kind, had, &found) => None,
+            // A file that only grew keeps what was read of its start.
+            Some(had) if found.size >= had.size => Some((found, Some(had.head.clone()))),
+            _ => Some((found, None)),
+        })
+        .collect();
+    // Put in the index a few thousand at a time, so the hub sees the first
+    // rows of a large folder early.
+    let mut done = 0;
+    for part in changed.chunks(2_000) {
+        let read = read_heads(kind, root, part.to_vec());
+        done += sessions.apply(source, read, Vec::new())?;
+    }
+    done += sessions.apply(source, Vec::new(), gone)?;
+    Ok(Indexed { found, changed: done, unreadable: unreadable.len() })
+}
+
+/// Bring the index up to date for files the folder's watch named.
+fn index_files(sessions: &Sessions, source: &str, kind: Kind, root: &Path, paths: HashSet<PathBuf>) -> anyhow::Result<usize> {
+    let paths: HashSet<PathBuf> = paths.into_iter().map(|path| session_path(kind, path)).collect();
+    let named: Vec<String> = paths.iter().filter_map(|path| relative_of(root, path)).collect();
+    let known = sessions.known_of(source, &named)?;
+    let placed = sessions.placed();
+    let mut changed = Vec::new();
+    let mut gone = Vec::new();
+    for path in paths {
+        let Some(relative) = relative_of(root, &path) else {
+            continue;
+        };
+        let found = if placed.contains(&path) { None } else { found_at(kind, root, &path) };
+        match found {
+            Some(found) => match known.get(&found.path) {
+                Some(had) if unchanged(kind, had, &found) => {}
+                Some(had) if found.size >= had.size => changed.push((found, Some(had.head.clone()))),
+                _ => changed.push((found, None)),
+            },
+            // A file the index has, found no longer: gone, unless the look
+            // was refused (`EACCES`/`EPERM`, a privacy refusal), which says
+            // nothing of whether it is there, so its row stays, as a
+            // folder's rows do below. One the node placed there, or that is
+            // there but no file now, is gone.
+            None if known.contains_key(&relative) => {
+                if placed.contains(&path) || known_file_gone(&path, std::fs::metadata(&path)) {
+                    gone.push(relative);
+                }
+            }
+            // Nothing there, and no file the index has: a folder renamed or
+            // moved away (FSEvents and Windows name the folder alone, not
+            // its files). What the index has under it is gone.
+            None if is_gone(&path, std::fs::symlink_metadata(&path)) => gone.extend(sessions.known_under(source, &relative)?),
+            None => {}
+        }
+    }
+    gone.sort();
+    gone.dedup();
+    let read = read_heads(kind, root, changed);
+    sessions.apply(source, read, gone)
+}
+
+/// Whether a named path's lookup says it is no longer there. Only "not
+/// found" does: a folder that could not be looked at (permission denied, a
+/// passing `EACCES`/`EPERM`) is not gone, and taking it as gone would drop
+/// every file the index has under it. A dangling symlink is still there.
+fn is_gone(path: &Path, lookup: std::io::Result<std::fs::Metadata>) -> bool {
+    match lookup {
+        Ok(_) => false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(err) => {
+            tracing::debug!(path = %path.display(), error = %err, "a named path could not be looked at: it is kept");
+            false
+        }
+    }
+}
+
+/// Whether a session file the index has, which [`found_at`] no longer
+/// finds, is gone: anything there now is not it (a folder, say), and
+/// nothing there is gone; a look that was refused keeps it ([`is_gone`]).
+fn known_file_gone(path: &Path, lookup: std::io::Result<std::fs::Metadata>) -> bool {
+    lookup.is_ok() || is_gone(path, lookup)
+}
+
+/// Reads the usage in a source's transcripts, for the harnesses whose
+/// transcripts say it: the whole folder, or the files a watch named.
+fn import_usage(sessions: &Sessions, source: &str, root: &Path, paths: Option<&[PathBuf]>) {
+    let Ok(Some(SourceFormat::Harness { harness })) = sessions.format_of(source) else { return };
+    let placed = sessions.placed();
+    let result = match paths {
+        None => crate::usage::import_root(&sessions.db, &sessions.usage_progress, &harness, root),
+        Some(paths) => {
+            let paths: Vec<PathBuf> = paths.iter().filter(|path| !placed.contains(*path)).cloned().collect();
+            crate::usage::import_paths(&sessions.db, &sessions.usage_progress, &harness, &paths)
+        }
+    };
+    if let Err(err) = result {
+        tracing::warn!(source = %source, error = %err, "usage could not be read from a source");
+    }
+}
+
+/// Where a harness keeps its sessions on this machine: its folder, else the
+/// first of its other folders that is here, else its folder.
+fn folder_here(shape: &SessionShape) -> String {
+    std::iter::once(&shape.folder).chain(&shape.folder_else).find(|folder| expand(folder).is_dir()).unwrap_or(&shape.folder).clone()
+}
+
+/// Whether a look at a whole source reads the usage in its whole folder too:
+/// when the look found session files changed, or the last such reading was
+/// [`FULL_USAGE_EVERY`] ago. A look that found nothing changed walks the
+/// folder once, for the index, not twice (the usage walk of a large history
+/// takes seconds).
+fn full_usage_due(changed: usize, last_full: std::time::Instant, now: std::time::Instant) -> bool {
+    changed > 0 || now.saturating_duration_since(last_full) >= FULL_USAGE_EVERY
+}
+
+/// The usage a batch of changes reads once its look at the whole folder is
+/// done.
+#[derive(Debug, PartialEq)]
+enum UsageAfter {
+    /// The whole folder's.
+    Whole,
+    /// The files the batch named alone.
+    Named(Vec<PathBuf>),
+    Nothing,
+}
+
+/// What a batch that looked at the whole folder reads of its usage: the
+/// whole folder's when due ([`full_usage_due`]; `changed` is `None` when the
+/// look failed), else still that of the files the batch named. A subagent's
+/// transcript is in no session row, so the index finding nothing changed
+/// says nothing of it: its last write, landing in the same batch as a
+/// folder's removal or a rescan, would otherwise not be read until the
+/// next whole reading.
+fn usage_after_whole_look(changed: Option<usize>, named: Vec<PathBuf>, last_full: std::time::Instant, now: std::time::Instant) -> UsageAfter {
+    match changed {
+        Some(changed) if full_usage_due(changed, last_full, now) => UsageAfter::Whole,
+        _ if !named.is_empty() => UsageAfter::Named(named),
+        _ => UsageAfter::Nothing,
+    }
+}
+
+/// The same off the source's own reading: the index is never held up by it.
+fn usage_in_background(node: &Arc<Node>, source: &str, root: &Path, paths: Option<Vec<PathBuf>>) {
+    let (node, source, root) = (node.clone(), source.to_owned(), root.to_owned());
+    tokio::task::spawn_blocking(move || import_usage(&node.sessions, &source, &root, paths.as_deref()));
+}
+
+/// Files indexed before a file that holds only usage was left out (a Codex
+/// rollout of `token_count` events alone, listed as an empty session with
+/// no title) are read again, once: their size is forgotten, so the next
+/// reading of their source reads them, and one that holds no message
+/// leaves the index (its row goes to the hub as removed).
+fn reread_empty_heads(db: &Connection) -> rusqlite::Result<()> {
+    const DONE: &str = "empty_heads_reread";
+    let done = db.query_row("SELECT 1 FROM usage_meta WHERE key = ?1", [DONE], |_| Ok(())).optional()?.is_some();
+    if done {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute("UPDATE files SET size = -1 WHERE skipped IS NULL AND id IS NOT NULL AND title = '' AND first = ''", [])?;
+    tx.execute("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?1, '1')", [DONE])?;
+    tx.commit()
+}
+
+// --- a source as it runs -----------------------------------------------------
+
+/// Read every source the node had when it last stopped.
+pub fn run(node: &Arc<Node>) {
+    tokio::spawn(crate::usage::poll_opencode(node.clone()));
+    match node.sessions.sources() {
+        Ok(sources) => {
+            for (source, _) in sources {
+                start(node, &source);
+            }
+        }
+        Err(err) => tracing::warn!(error = %err, "could not read the node's list of sources"),
+    }
+}
+
+/// The hub's order: read a folder from now on, or no longer.
+pub fn order(node: &Arc<Node>, order: SourceOrder) -> anyhow::Result<()> {
+    let source = order.folder.trim().to_owned();
+    anyhow::ensure!(!source.is_empty(), "a source names a folder");
+    if order.remove {
+        stop(node, &source);
+        node.sessions.remove_source(&source)?;
+        return Ok(());
+    }
+    if let SourceFormat::Harness { harness } = &order.format {
+        anyhow::ensure!(!harness.trim().is_empty(), "a harness's source names the harness");
+    }
+    let added = node.sessions.add_source(&source, &order.format)?;
+    if let Some(full) = order.again {
+        // Read again, as asked: walked as it is now, and with `full` every
+        // file read again.
+        stop(node, &source);
+        if full {
+            node.sessions.db().execute("DELETE FROM files WHERE source = ?1", [&source])?;
+        }
+        tracing::info!(source = %source, full, "a source is read again");
+        start(node, &source);
+    } else if added || !node.sessions.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&source) {
+        start(node, &source);
+    }
+    Ok(())
+}
+
+/// Harnesses' shapes changed: their sources are read again.
+pub fn shapes_changed(node: &Arc<Node>, harnesses: &[String]) {
+    let Ok(sources) = node.sessions.sources() else {
+        return;
+    };
+    for (source, format) in sources {
+        if matches!(&format, SourceFormat::Harness { harness } if harnesses.contains(harness)) {
+            // Read by another shape: every file is read again.
+            let _ = node.sessions.db().execute("DELETE FROM files WHERE source = ?1", [&source]);
+            start(node, &source);
+        }
+    }
+}
+
+fn stop(node: &Node, source: &str) {
+    if let Some(task) = node.sessions.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source) {
+        task.abort();
+    }
+}
+
+/// Start reading a source, or start again.
+fn start(node: &Arc<Node>, source: &str) {
+    stop(node, source);
+    let task = tokio::spawn(follow(node.clone(), source.to_owned()));
+    node.sessions.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(source.to_owned(), task);
+}
+
+/// One batch of a watched source's changes, gathered over [`GATHER`].
+#[derive(Debug, Default, PartialEq)]
+struct Batch {
+    /// The files named.
+    paths: HashSet<PathBuf>,
+    /// The whole folder is to be looked at again.
+    everything: bool,
+    /// The safety look ([`watch::SAFETY_LOOK`]) began it, and the watch
+    /// sent nothing at all since the folder was last looked at whole, nor
+    /// while the batch gathered: what this look finds changed, the watch
+    /// missed. A safety look after any watch traffic is not one: its whole
+    /// look also counts writes the watch did send, and ones made during the
+    /// look itself.
+    safety: bool,
+}
+
+impl Batch {
+    fn take(&mut self, change: Change) {
+        match change {
+            Change::File(path) => {
+                self.paths.insert(path);
+            }
+            Change::All => self.everything = true,
+        }
+    }
+}
+
+/// What a watched source does next.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Read a batch of changes.
+    Batch(Batch),
+    /// The usage queue had room again: read what waited.
+    UsageResumed,
+    /// The watch is gone.
+    Closed,
+}
+
+/// The watching half of [`follow`]: when the whole folder's usage was last
+/// read, and when the safety look ([`watch::SAFETY_LOOK`]) is due.
+struct Watching {
+    last_full_usage: std::time::Instant,
+    safety_every: Duration,
+    safety_due: tokio::time::Instant,
+    /// The watch sent something since the folder was last looked at whole.
+    heard: bool,
+}
+
+impl Watching {
+    /// Just after a look at the whole folder (with its usage).
+    fn new(safety_every: Duration) -> Self {
+        Self { last_full_usage: std::time::Instant::now(), safety_every, safety_due: tokio::time::Instant::now() + safety_every, heard: false }
+    }
+
+    /// Wait for the next batch: the changes the watch sends, gathered, or a
+    /// look at the whole folder once nothing has looked at all of it for
+    /// [`Watching::safety_every`]. A timer, not a poll: nothing wakes in
+    /// between.
+    async fn next(&mut self, changes: &mut tokio::sync::mpsc::UnboundedReceiver<Change>, resume: &tokio::sync::Notify) -> Next {
+        let (first, timer) = tokio::select! {
+            change = changes.recv() => match change {
+                Some(change) => {
+                    self.heard = true;
+                    (change, false)
+                }
+                None => return Next::Closed,
+            },
+            _ = resume.notified() => return Next::UsageResumed,
+            _ = tokio::time::sleep_until(self.safety_due) => {
+                tracing::debug!("nothing looked at a watched folder whole for a while: it is looked at whole now");
+                (Change::All, true)
+            }
+        };
+        let mut batch = Batch::default();
+        batch.take(first);
+        let until = tokio::time::Instant::now() + GATHER;
+        while let Ok(Some(change)) = tokio::time::timeout_at(until, changes.recv()).await {
+            self.heard = true;
+            batch.take(change);
+        }
+        // Only a watch silent the whole while makes the look a safety look.
+        batch.safety = timer && !self.heard;
+        if batch.everything {
+            self.looked_whole();
+        }
+        Next::Batch(batch)
+    }
+
+    /// The whole folder was just looked at: the safety look is a full
+    /// [`Watching::safety_every`] off again, and the watch has said nothing
+    /// since.
+    fn looked_whole(&mut self) {
+        self.safety_due = tokio::time::Instant::now() + self.safety_every;
+        self.heard = false;
+    }
+}
+
+/// Read one batch: bring the index up to date (the whole folder looked at
+/// again, or the files named alone), and read the usage beside it through
+/// `read_usage` (`None`: the whole folder's; else those files'). Moves
+/// `last_full_usage` when it reads the whole folder's.
+fn read_batch(sessions: &Sessions, source: &str, kind: Kind, root: &Path, batch: Batch, last_full_usage: &mut std::time::Instant, read_usage: &dyn Fn(Option<Vec<PathBuf>>)) -> anyhow::Result<usize> {
+    let Batch { paths, everything, .. } = batch;
+    let named: Vec<PathBuf> = paths.iter().cloned().collect();
+    if !everything {
+        // The files named: their usage is read beside the index.
+        read_usage(Some(named));
+        return index_files(sessions, source, kind, root, paths);
+    }
+    // A look at the whole folder reads its usage once the index says
+    // whether anything changed.
+    let result = index_all(sessions, source, kind, root).map(|indexed| indexed.changed);
+    match usage_after_whole_look(result.as_ref().ok().copied(), named, *last_full_usage, std::time::Instant::now()) {
+        UsageAfter::Whole => {
+            read_usage(None);
+            *last_full_usage = std::time::Instant::now();
+        }
+        UsageAfter::Named(named) => read_usage(Some(named)),
+        UsageAfter::Nothing => {}
+    }
+    result
+}
+
+/// Index a source, then keep its index up to date for as long as it is read.
+async fn follow(node: Arc<Node>, source: String) {
+    let sessions = &node.sessions;
+    let root = expand(&source);
+    loop {
+        let format = match sessions.format_of(&source) {
+            Ok(Some(format)) => format,
+            _ => return,
+        };
+        let kind = match sessions.kind_for(&format) {
+            Ok(kind) => Arc::new(kind),
+            // A harness whose sessions are not read but whose usage is
+            // (Muse, Hermes): only its usage.
+            Err(_) if usage_only(&format) => {
+                follow_usage_only(&node, &source, &root).await;
+                return;
+            }
+            Err(why) => {
+                sessions.state_now(&node, &source, SourceState::Failed, Some(why));
+                return;
+            }
+        };
+        if !folder_there(&root).await {
+            sessions.state_now(&node, &source, SourceState::Offline, Some(format!("the folder {} is not on this machine now", root.display())));
+            tokio::time::sleep(LOOK_FOR_FOLDER).await;
+            continue;
+        }
+        // A folder there that cannot be read is said so, with what lets it
+        // be read, and looked at again until it can.
+        if let Err(Unopened { why, pending }) = can_open(&node, &source, &root).await {
+            tracing::warn!(source = %source, why = %why, "a source's folder cannot be read");
+            sessions.state_now(&node, &source, SourceState::Failed, Some(why));
+            look_again(LOOK_AGAIN_UNREADABLE, pending).await;
+            continue;
+        }
+        if let (KindOwned::Shape(shape), SourceFormat::Harness { harness }) = (&*kind, &format)
+            && let Some(commands) = shape.commands.clone()
+        {
+            listed::follow_listed(node.clone(), source.clone(), harness.clone(), shape.clone(), commands, root.clone()).await;
+            return;
+        }
+        // Watched before it is read, so nothing that changes while it is
+        // read is missed.
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let _watch = watch::watch(&root, send);
+        sessions.state_now(&node, &source, SourceState::Indexing, None);
+        let all = {
+            let (node, source, root, kind) = (node.clone(), source.clone(), root.clone(), kind.clone());
+            tokio::task::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                let result = index_all(&node.sessions, &source, kind.kind(), &root);
+                // `found`: the session files in it; `changed`: those read
+                // (new or changed) or gone; `unreadable`: folders and entries
+                // under it that could not be read.
+                let indexed = result.as_ref().ok();
+                tracing::info!(
+                    source = %source,
+                    ms = started.elapsed().as_millis() as u64,
+                    found = indexed.map(|i| i.found),
+                    changed = indexed.map(|i| i.changed),
+                    unreadable = indexed.map(|i| i.unreadable),
+                    "a source is indexed"
+                );
+                result
+            })
+            .await
+        };
+        // When the usage of the whole folder was last read (with this first
+        // reading of it, just below), and the safety look's timer.
+        let mut watching = Watching::new(watch::safety_look_every());
+        match all {
+            Ok(Ok(_)) => {
+                sessions.state_now(&node, &source, SourceState::Ready, None);
+                node.link.wake();
+                // The usage in its history is read beside it: the source is
+                // ready without waiting for that.
+                usage_in_background(&node, &source, &root, None);
+            }
+            // Failed, with why, and read again from the start a minute on,
+            // as a folder that cannot be read is: a failure is not for good.
+            Ok(Err(err)) => {
+                tracing::warn!(source = %source, error = %format!("{err:#}"), "a source could not be indexed: it is tried again");
+                sessions.state_now(&node, &source, SourceState::Failed, Some(format!("{err:#}")));
+                tokio::time::sleep(LOOK_AGAIN_UNREADABLE).await;
+                continue;
+            }
+            Err(_) => return,
+        }
+        // From here, only what changes.
+        loop {
+            let batch = match watching.next(&mut changes, &sessions.usage_progress.resume).await {
+                Next::Batch(batch) => batch,
+                Next::UsageResumed => {
+                    usage_in_background(&node, &source, &root, None);
+                    watching.last_full_usage = std::time::Instant::now();
+                    continue;
+                }
+                Next::Closed => break,
+            };
+            let (everything, safety) = (batch.everything, batch.safety);
+            if everything && !root.is_dir() {
+                break;
+            }
+            let (node2, source2, root2, kind2) = (node.clone(), source.clone(), root.clone(), kind.clone());
+            let mut last_full_usage = watching.last_full_usage;
+            let joined = tokio::task::spawn_blocking(move || {
+                let read_usage = |paths: Option<Vec<PathBuf>>| usage_in_background(&node2, &source2, &root2, paths);
+                let result = read_batch(&node2.sessions, &source2, kind2.kind(), &root2, batch, &mut last_full_usage, &read_usage);
+                (result, last_full_usage)
+            })
+            .await;
+            let result = joined.map(|(result, last)| {
+                watching.last_full_usage = last;
+                result
+            });
+            match result {
+                Ok(Ok(0)) => {}
+                Ok(Ok(changed)) => {
+                    // What a safety look after a silent watch finds, the
+                    // watch missed: said, so that a watch gone silent shows.
+                    if safety {
+                        tracing::info!(source = %source, changed, "the safety look found changes after a silent watch");
+                    }
+                    sessions.state_now(&node, &source, SourceState::Ready, None);
+                    node.link.wake();
+                }
+                // The whole folder no longer read: failed, with why, and
+                // looked at again from the start.
+                Ok(Err(err)) if everything => {
+                    tracing::warn!(source = %source, error = %err, "a source could not be read again");
+                    sessions.state_now(&node, &source, SourceState::Failed, Some(format!("{err:#}")));
+                    break;
+                }
+                Ok(Err(err)) => tracing::warn!(source = %source, error = %err, "a change to a source could not be indexed"),
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// Whether a source is read for its usage alone: Muse and Hermes, whose
+/// sessions are not read but whose usage is. Any other harness whose
+/// settings say nothing of its sessions fails, and says why.
+fn usage_only(format: &SourceFormat) -> bool {
+    matches!(format, SourceFormat::Harness { harness } if matches!(harness.as_str(), "muse" | "hermes"))
+}
+
+/// A source read for its usage alone: it lists no session, and is ready
+/// once its folder is there; its usage is read then, and again for what
+/// changes in it. One reading at a time: the changes that come while one
+/// runs are gathered for the next. A harness that keeps its usage in a few
+/// stores at known places (Hermes, [`crate::usage::stores_of`]) has only
+/// those looked at ([`follow_stores`]), its folder never watched.
+async fn follow_usage_only(node: &Arc<Node>, source: &str, root: &Path) {
+    let sessions = &node.sessions;
+    let harness = match sessions.format_of(source) {
+        Ok(Some(SourceFormat::Harness { harness })) => harness,
+        _ => return,
+    };
+    let extract = crate::usage::Extract::of(&harness);
+    loop {
+        if !folder_there(root).await {
+            sessions.state_now(node, source, SourceState::Offline, Some(format!("the folder {} is not on this machine now", root.display())));
+            tokio::time::sleep(LOOK_FOR_FOLDER).await;
+            continue;
+        }
+        if let Err(Unopened { why, pending }) = can_open(node, source, root).await {
+            sessions.state_now(node, source, SourceState::Failed, Some(why));
+            look_again(LOOK_AGAIN_UNREADABLE, pending).await;
+            continue;
+        }
+        if let Some(extract) = extract.filter(|extract| crate::usage::stores_of(*extract, root).is_some()) {
+            follow_stores(node, source, root, extract).await;
+            continue;
+        }
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let _watch = watch::watch(root, send);
+        sessions.state_now(node, source, SourceState::Ready, None);
+        usage_now(node, source, root, None).await;
+        // The same hourly safety look as a source whose sessions are read:
+        // a silent watch still has the whole folder's usage read.
+        let mut watching = Watching::new(watch::safety_look_every());
+        loop {
+            let Batch { paths, everything, .. } = match watching.next(&mut changes, &sessions.usage_progress.resume).await {
+                Next::Batch(batch) => batch,
+                Next::UsageResumed => {
+                    // A whole reading: it puts the safety look off.
+                    usage_now(node, source, root, None).await;
+                    watching.looked_whole();
+                    continue;
+                }
+                Next::Closed => break,
+            };
+            if everything && !root.is_dir() {
+                break;
+            }
+            usage_now(node, source, root, (!everything).then(|| paths.into_iter().collect())).await;
+        }
+    }
+}
+
+/// A source read for its usage alone whose usage is in a few stores at
+/// known places: those (and their logs) are looked at every
+/// [`LOOK_AT_STORES`], a size and time each and a few bytes of each store's
+/// header, log and WAL index (`crate::usage::stores_stamp`), and read when
+/// one changed.
+/// Its folder is never watched: Hermes's holds its own code too, tens of
+/// thousands of folders, each an inotify watch on Linux. Returns once the
+/// folder is gone.
+async fn follow_stores(node: &Arc<Node>, source: &str, root: &Path, extract: crate::usage::Extract) {
+    let sessions = &node.sessions;
+    sessions.state_now(node, source, SourceState::Ready, None);
+    look_at_stores(root, LOOK_AT_STORES, &sessions.usage_progress.resume, || crate::usage::stores_stamp(extract, root), || usage_now(node, source, root, None)).await;
+}
+
+/// [`follow_stores`]'s loop: `read` once, then again each time `stamp`
+/// differs from the last one taken, looked at every `every`, or when
+/// `resume` is told; returns once `root` is gone.
+async fn look_at_stores<S: PartialEq, R: std::future::Future<Output = ()>>(root: &Path, every: Duration, resume: &tokio::sync::Notify, stamp: impl Fn() -> S, read: impl Fn() -> R) {
+    let mut seen = stamp();
+    read().await;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(every) => {}
+            _ = resume.notified() => {
+                read().await;
+                continue;
+            }
+        }
+        if !root.is_dir() {
+            return;
+        }
+        let now = stamp();
+        if now != seen {
+            seen = now;
+            read().await;
+        }
+    }
+}
+
+/// Reads a source's usage, and waits for it.
+async fn usage_now(node: &Arc<Node>, source: &str, root: &Path, paths: Option<Vec<PathBuf>>) {
+    let (node, source, root) = (node.clone(), source.to_owned(), root.to_owned());
+    if let Err(err) = tokio::task::spawn_blocking(move || import_usage(&node.sessions, &source, &root, paths.as_deref())).await {
+        tracing::warn!(error = %err, "usage could not be read from a source");
+    }
+}
+
+/// The hub asks for a page of a session. Read off the line of orders, since
+/// a long session takes a while; the page goes back under the order's id.
+pub fn read_page(node: &Arc<Node>, order: pill_proto::wire::ReadSession) {
+    let node = node.clone();
+    tokio::spawn(async move {
+        let (source, session, from, limit) = (order.source.clone(), order.session.clone(), order.from, order.limit);
+        let reader = node.clone();
+        let read = tokio::task::spawn_blocking(move || reader.sessions.read(&source, &session, from, limit))
+            .await
+            .unwrap_or_else(|err| Err(format!("the read stopped: {err}")));
+        let page = match read {
+            Ok((entries, next)) => SessionPage { id: order.id, source: order.source, session: order.session, from: order.from, entries, next, error: None },
+            Err(why) => SessionPage { id: order.id, source: order.source, session: order.session, from: order.from, error: Some(why), ..SessionPage::default() },
+        };
+        node.link.send(NodeFrame::SessionPage(page));
+    });
+}
+
+/// What the link has sent the hub of each source on this connection.
+#[derive(Debug, Default)]
+pub struct Sent {
+    /// The version of each source's last row sent.
+    rows: HashMap<String, u64>,
+    /// A session whose entries are partly sent, for each source.
+    parts: HashMap<String, Part>,
+}
+
+/// A session partly sent: the rest goes from `next`, of the entries read
+/// when it was started, so its parts agree with each other.
+#[derive(Debug)]
+struct Part {
+    id: String,
+    version: u64,
+    next: usize,
+    prepared: Arc<Prepared>,
+}
+
+impl Sent {
+    /// From the versions the hub said in its welcome it holds whole.
+    pub fn held(held: impl IntoIterator<Item = (String, u64)>) -> Self {
+        Self { rows: held.into_iter().collect(), parts: HashMap::new() }
+    }
+
+    /// Whether anything is still to be sent.
+    pub fn wants(&self, sessions: &Sessions) -> bool {
+        !self.parts.is_empty()
+            || sessions.versions().into_iter().any(|(source, latest)| latest > self.rows.get(&source).copied().unwrap_or(0))
+            || sessions.retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|retry| retry.at <= std::time::Instant::now())
+    }
+}
+
+impl Sessions {
+    /// A session's entries, read and cut to fit, for the hub.
+    fn prepare(&self, source: &str, id: &str) -> Result<Arc<Prepared>, String> {
+        Ok(Arc::new(Prepared::of(&self.entries_of(source, id)?)))
+    }
+
+    /// Where a session's entries start going to the hub: on from those of
+    /// the version last sent whole when the new ones begin with them (all of
+    /// them, or all but the last, which may have been written to since), or
+    /// else from the start.
+    fn goes_on_from(&self, source: &str, id: &str, version: u64, prepared: &Prepared) -> (usize, Option<u64>) {
+        let sent = self.sent_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(source.to_owned(), id.to_owned())).copied();
+        let Some(sent) = sent.filter(|sent| sent.version < version && sent.count <= prepared.len()) else {
+            return (0, None);
+        };
+        if sent.count > 0 && prepared.prefix(sent.count) == sent.all {
+            return (sent.count, Some(sent.version));
+        }
+        if sent.count > 1 && prepared.prefix(sent.count - 1) == sent.but_last {
+            return (sent.count - 1, Some(sent.version));
+        }
+        (0, None)
+    }
+
+    /// What the hub says it holds whole: a session last sent whole at a
+    /// version above it may never have reached the hub (the frame lost with
+    /// the connection), so a newer version does not go on from it.
+    pub fn welcomed(&self, held: &[pill_proto::wire::SourceHave]) {
+        self.sent_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(source, _), sent| {
+            held.iter().find(|have| &have.source == source).is_some_and(|have| sent.version <= have.version)
+        });
+    }
+
+    /// A version of a session starts going to the hub: the hub's entries are
+    /// no longer those of the version last sent whole, until it is all sent.
+    fn sending(&self, source: &str, id: &str) {
+        self.sent_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(source.to_owned(), id.to_owned()));
+    }
+
+    fn sent_whole(&self, source: &str, id: &str, version: u64, prepared: &Prepared) {
+        let count = prepared.len();
+        let whole = Whole { version, count, all: prepared.prefix(count), but_last: prepared.prefix(count.saturating_sub(1)), at: std::time::Instant::now() };
+        self.sent_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((source.to_owned(), id.to_owned()), whole);
+        self.retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(source.to_owned(), id.to_owned()));
+    }
+
+    /// Whether a session was sent whole a moment ago: one being written to
+    /// goes again at most every `RESEND_GAP`.
+    fn sent_lately(&self, source: &str, id: &str) -> bool {
+        self.sent_whole
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(source.to_owned(), id.to_owned()))
+            .is_some_and(|sent| sent.at.elapsed() < RESEND_GAP)
+    }
+
+    fn forget_sent(&self, source: &str, id: &str) {
+        let key = (source.to_owned(), id.to_owned());
+        self.sent_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+        self.retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+    }
+
+    /// A session could not be read whole: tried again after a while, twice
+    /// as long each time.
+    fn failed(&self, source: &str, id: &str) {
+        // The hub drops what it held of it: nothing to go on from.
+        self.sending(source, id);
+        let mut retry = self.retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tries = retry.get(&(source.to_owned(), id.to_owned())).map_or(0, |retry| retry.tries) + 1;
+        let wait = RETRY_FIRST.saturating_mul(1 << (tries - 1).min(16)).min(RETRY_MOST);
+        retry.insert((source.to_owned(), id.to_owned()), Retry { tries, at: std::time::Instant::now() + wait });
+    }
+
+    /// The hub asks again for sessions its node could not read whole before.
+    pub fn retry_now(&self, retries: &[pill_proto::wire::SourceRetry]) {
+        let mut retry = self.retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for source in retries {
+            for id in &source.sessions {
+                let tries = retry.get(&(source.source.clone(), id.clone())).map_or(0, |retry| retry.tries);
+                retry.insert((source.source.clone(), id.clone()), Retry { tries, at: std::time::Instant::now() });
+            }
+        }
+        drop(retry);
+        self.changed.notify_one();
+    }
+
+    /// Sessions of a source due to be read again.
+    fn due(&self, source: &str) -> Vec<String> {
+        let now = std::time::Instant::now();
+        let mut due: Vec<String> = self
+            .retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|((at, _), retry)| at == source && retry.at <= now)
+            .map(|((_, id), _)| id.clone())
+            .collect();
+        due.sort();
+        due
+    }
+
+    /// A session's version, while it is there.
+    fn version_of(&self, source: &str, id: &str) -> Option<u64> {
+        self.db()
+            .query_row("SELECT version FROM rows WHERE source = ?1 AND id = ?2 AND path IS NOT NULL", params![source, id], |row| row.get::<_, i64>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .map(|version| version as u64)
+    }
+}
+
+/// Cut a part of a string to at most `most` bytes, saying it was cut.
+fn cut_to(part: &mut String, most: usize) {
+    if part.len() > most {
+        let mut cut = most;
+        while !part.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        part.truncate(cut);
+        part.push_str("\n[cut]");
+    }
+}
+
+/// Cut an entry to fit, so one entry never makes a frame too big: each long
+/// part to `ENTRY_PART_MOST`, names to `NAME_MOST`, the files it names and
+/// whatever else the line held to a little. One still over `ENTRY_MOST` goes
+/// as a note that says so; the node still has it whole.
+pub fn fit(mut entry: PastEntry) -> PastEntry {
+    for part in [&mut entry.text, &mut entry.thinking, &mut entry.input, &mut entry.output, &mut entry.note].into_iter().flatten() {
+        cut_to(part, ENTRY_PART_MOST);
+    }
+    for part in [&mut entry.action, &mut entry.tool, &mut entry.name].into_iter().flatten() {
+        cut_to(part, NAME_MOST);
+    }
+    if entry.files.len() > FILES_MOST {
+        entry.files.truncate(FILES_MOST);
+    }
+    for file in &mut entry.files {
+        cut_to(file, NAME_MOST);
+    }
+    let rest = serde_json::to_vec(&entry.rest).map(|bytes| bytes.len()).unwrap_or(0);
+    if rest > REST_MOST {
+        entry.rest.clear();
+        entry.rest.insert("pill_cut".into(), serde_json::Value::from(format!("[{rest} bytes of other fields left out]")));
+    }
+    let size = serde_json::to_vec(&entry).map(|bytes| bytes.len()).unwrap_or(0);
+    if size > ENTRY_MOST {
+        return PastEntry {
+            from: entry.from,
+            at: entry.at,
+            note: Some(format!("[an entry of {size} bytes, too large to keep on the hub; it is whole in the session's file]")),
+            ..PastEntry::default()
+        };
+    }
+    entry
+}
+
+/// The entries of a prepared session from `from`, as many as `room` (in
+/// bytes) takes and always one at least; and where the next part starts.
+fn part_of(prepared: &Prepared, id: &str, version: u64, from: usize, base: Option<u64>, room: &mut usize) -> (SessionBody, usize) {
+    let mut body = SessionBody { id: id.to_owned(), version, from: from as u64, base, ..SessionBody::default() };
+    let mut at = from;
+    while at < prepared.len() {
+        let size = prepared.sizes[at];
+        if !body.entries.is_empty() && size > *room {
+            break;
+        }
+        *room = room.saturating_sub(size);
+        body.entries.push(prepared.entries[at].clone());
+        at += 1;
+    }
+    body.done = at >= prepared.len();
+    (body, at)
+}
+
+/// What could not be read: the hub reads the session from the node when it
+/// is opened, and it is tried again later.
+fn unreadable(id: &str, version: u64, why: String) -> SessionBody {
+    SessionBody { id: id.to_owned(), version, done: true, error: Some(why), ..SessionBody::default() }
+}
+
+/// For the link: the frames a hub that holds what `sent` says has not got,
+/// for every source. Each row that is there goes with its session's
+/// entries: a long session's in parts, in the frames after it, before any
+/// later row of its source; a newer version that only adds entries with
+/// those added. A session being written to goes at most every
+/// `RESEND_GAP`, and one that could not be read is tried again later.
+pub fn rows_for(sessions: &Sessions, sent: &mut Sent) -> anyhow::Result<Vec<SessionsFrame>> {
+    let mut frames = Vec::new();
+    let versions = sessions.versions();
+    // A source no longer read: its part-sent session is not sent on.
+    sent.parts.retain(|source, _| versions.iter().any(|(read, _)| read == source));
+    for (source, latest) in versions {
+        let mut rows = Vec::new();
+        let mut bodies = Vec::new();
+        let mut room = BODY_BYTES;
+        // Sends a session's entries from `from`, keeping what is left for
+        // the frames after. Whether it is all sent.
+        let send = |sent: &mut Sent, bodies: &mut Vec<SessionBody>, room: &mut usize, id: &str, version: u64, prepared: Arc<Prepared>, from: usize, base: Option<u64>| {
+            sessions.sending(&source, id);
+            let (body, next) = part_of(&prepared, id, version, from, base, room);
+            bodies.push(body);
+            if next < prepared.len() {
+                sent.parts.insert(source.clone(), Part { id: id.to_owned(), version, next, prepared });
+                false
+            } else {
+                sessions.sent_whole(&source, id, version, &prepared);
+                true
+            }
+        };
+        if let Some(part) = sent.parts.remove(&source) {
+            send(sent, &mut bodies, &mut room, &part.id, part.version, part.prepared.clone(), part.next, None);
+        }
+        let had = sent.rows.get(&source).copied().unwrap_or(0);
+        if !sent.parts.contains_key(&source) && room > 0 && latest > had {
+            let after = sessions.rows_after(&source, had, ROWS_AT_ONCE)?;
+            if after.is_empty() {
+                sent.rows.insert(source.clone(), latest);
+            }
+            for row in after {
+                if room == 0 || (!row.removed && sessions.sent_lately(&source, &row.id)) {
+                    break;
+                }
+                sent.rows.insert(source.clone(), row.version);
+                room = room.saturating_sub(row.title.len() + row.first.len() + row.path.len() + 256);
+                if row.removed {
+                    sessions.forget_sent(&source, &row.id);
+                    rows.push(row);
+                    continue;
+                }
+                let (id, version) = (row.id.clone(), row.version);
+                rows.push(row);
+                match sessions.prepare(&source, &id) {
+                    Ok(prepared) => {
+                        let (from, base) = sessions.goes_on_from(&source, &id, version, &prepared);
+                        if !send(sent, &mut bodies, &mut room, &id, version, prepared, from, base) {
+                            break;
+                        }
+                    }
+                    Err(why) => {
+                        sessions.failed(&source, &id);
+                        bodies.push(unreadable(&id, version, why));
+                    }
+                }
+            }
+        }
+        // Sessions that could not be read before, once they are due.
+        if !sent.parts.contains_key(&source) && room > 0 {
+            for id in sessions.due(&source) {
+                if room == 0 {
+                    break;
+                }
+                let Some(version) = sessions.version_of(&source, &id) else {
+                    sessions.forget_sent(&source, &id);
+                    continue;
+                };
+                match sessions.prepare(&source, &id) {
+                    Ok(prepared) => {
+                        if !send(sent, &mut bodies, &mut room, &id, version, prepared, 0, None) {
+                            break;
+                        }
+                    }
+                    Err(why) => {
+                        sessions.failed(&source, &id);
+                        bodies.push(unreadable(&id, version, why));
+                    }
+                }
+            }
+        }
+        if !rows.is_empty() || !bodies.is_empty() {
+            frames.push(SessionsFrame { source, rows, bodies: Some(bodies) });
+        }
+    }
+    Ok(frames)
+}
+
+/// For the link: sends the hub the rows of past sessions it has not got, off
+/// the line the rest goes on, so a long read never holds up a heartbeat or
+/// a turn's pieces. Reads again when the index changes, and every moment
+/// for what waits (a session being written to, one to try again).
+pub async fn send_rows(node: Arc<Node>, mut sent: Sent, out: tokio::sync::mpsc::Sender<NodeFrame>) {
+    loop {
+        if sent.wants(&node.sessions) {
+            let reader = node.clone();
+            let mut taken = std::mem::take(&mut sent);
+            let Ok((frames, back)) = tokio::task::spawn_blocking(move || {
+                let frames = rows_for(&reader.sessions, &mut taken);
+                (frames, taken)
+            })
+            .await
+            else {
+                return;
+            };
+            sent = back;
+            match frames {
+                Ok(frames) if !frames.is_empty() => {
+                    for frame in frames {
+                        if out.send(NodeFrame::Sessions(frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(error = %err, "rows of past sessions could not be read for the hub"),
+            }
+        }
+        tokio::select! {
+            _ = node.sessions.changed.notified() => {}
+            _ = tokio::time::sleep(LOOK_AGAIN) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source's folder macOS held is looked at again as soon as the held
+    /// read returns (the person allowed it), not only after its whole wait;
+    /// with nothing held, the whole wait.
+    #[tokio::test]
+    async fn a_held_folder_is_looked_at_again_once_its_read_returns() {
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let g = gate.clone();
+        let held = crate::fs_probe::probe_bounded_async("/Volumes/Held-for-look-again", Duration::from_millis(10), move || {
+            g.wait();
+        })
+        .await
+        .unwrap_err();
+        let pending = held.pending.clone();
+        let opener = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            gate.wait();
+        });
+        let began = std::time::Instant::now();
+        look_again(Duration::from_secs(30), pending).await;
+        assert!(began.elapsed() < Duration::from_secs(10), "looked at again once the read returned");
+        opener.join().unwrap();
+        let began = tokio::time::Instant::now();
+        look_again(Duration::from_millis(30), None).await;
+        assert!(began.elapsed() >= Duration::from_millis(30));
+    }
+
+    /// A source's stores looked at, not watched: read at the start, again
+    /// when a store's stamp changes or a resume is told, not while nothing
+    /// changes, and the loop ends once the folder is gone.
+    #[tokio::test(start_paused = true)]
+    async fn stores_are_read_when_they_change_and_left_when_the_folder_goes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = std::env::temp_dir().join(format!("pill-look-at-stores-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("profiles/work")).unwrap();
+        std::fs::write(root.join("state.db"), b"one").unwrap();
+        std::fs::write(root.join("profiles/work/state.db"), b"two").unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let every = Duration::from_secs(2);
+        let looking = {
+            let (root, reads, resume) = (root.clone(), reads.clone(), resume.clone());
+            tokio::spawn(async move {
+                let stamp = || crate::usage::stores_stamp(crate::usage::Extract::Hermes, &root);
+                let read = || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(())
+                };
+                look_at_stores(&root, every, &resume, stamp, read).await;
+            })
+        };
+        let after = |n: u32| tokio::time::sleep(every * n + Duration::from_millis(10));
+        after(3).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "read at the start, then quiet while nothing changes");
+        std::fs::write(root.join("profiles/work/state.db-wal"), b"x").unwrap();
+        after(1).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "a profile's log written");
+        after(3).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        std::fs::write(root.join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("hermes-agent")).unwrap();
+        std::fs::write(root.join("hermes-agent/state.db"), b"x").unwrap();
+        after(2).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "nothing but its stores");
+        resume.notify_one();
+        tokio::task::yield_now().await;
+        after(0).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 3, "told to resume");
+        std::fs::remove_dir_all(&root).unwrap();
+        after(1).await;
+        assert!(looking.is_finished(), "the folder gone, the loop ends");
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+    }
+    use serde_json::Value;
+
+    /// A look at a whole source that found nothing changed (the fallback
+    /// poll, a watch that dropped events) walks the folder once, for the
+    /// index: the usage walk of the whole history is not run again beside it
+    /// (on macOS it ran every 2 s over 80,000 files). A look that found a
+    /// change reads it, and the floor reads it at most every
+    /// `FULL_USAGE_EVERY` whatever the index says.
+    #[test]
+    fn a_look_that_finds_nothing_changed_does_not_read_all_the_usage_again() {
+        let read = std::time::Instant::now();
+        for later in [Duration::ZERO, Duration::from_secs(2), Duration::from_secs(60), FULL_USAGE_EVERY - Duration::from_secs(1)] {
+            assert!(!full_usage_due(0, read, read + later), "{later:?} on");
+        }
+        assert!(full_usage_due(1, read, read), "a change is read at once");
+        assert!(full_usage_due(0, read, read + FULL_USAGE_EVERY), "the floor");
+        assert!(!full_usage_due(0, read + Duration::from_secs(5), read), "a clock read out of order is no panic, and not due");
+        assert!(GATHER >= Duration::from_millis(200) && GATHER <= Duration::from_millis(500), "a burst of appends is read once, and soon");
+    }
+
+    /// A batch that looked at the whole folder (a rescan, a folder removed,
+    /// a watch error) still reads the usage of the files it named when the
+    /// whole folder's is not due: a subagent's transcript is in no session
+    /// row, so an index that found nothing changed says nothing of it.
+    #[test]
+    fn a_whole_look_still_reads_the_usage_of_the_files_its_batch_named() {
+        let read = std::time::Instant::now();
+        let soon = read + Duration::from_secs(2);
+        let subagent = PathBuf::from("/s/-w/abc/subagents/agent-1.jsonl");
+        assert_eq!(usage_after_whole_look(Some(0), vec![subagent.clone()], read, soon), UsageAfter::Named(vec![subagent.clone()]));
+        assert_eq!(usage_after_whole_look(Some(0), Vec::new(), read, soon), UsageAfter::Nothing);
+        assert_eq!(usage_after_whole_look(None, vec![subagent.clone()], read, soon), UsageAfter::Named(vec![subagent.clone()]), "a failed look still reads what was named");
+        assert_eq!(usage_after_whole_look(Some(3), vec![subagent.clone()], read, soon), UsageAfter::Whole, "the whole reading covers the named files");
+        assert_eq!(usage_after_whole_look(Some(0), vec![subagent], read, read + FULL_USAGE_EVERY), UsageAfter::Whole);
+    }
+
+    /// A folder renamed or moved out of a source is named alone by FSEvents
+    /// and Windows, not its files: the files the index has under it leave
+    /// the index, and nothing else does (not a folder whose name only starts
+    /// the same, nor anything for a name that was never there).
+    #[test]
+    fn a_folder_moved_away_takes_its_files_out_of_the_index() {
+        let dir = scratch("moved-away");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = dir.join("sessions");
+        for (folder, name) in [("proj", "a"), ("proj/deep", "b"), ("proj-other", "c"), ("kept", "d")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(format!("{name}.session.jsonl")), "{}\n").unwrap();
+        }
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        let indexed = |sessions: &Sessions| {
+            let mut paths: Vec<String> = sessions.known(&source).unwrap().into_keys().collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(indexed(&sessions), ["kept/d.session.jsonl", "proj-other/c.session.jsonl", "proj/a.session.jsonl", "proj/deep/b.session.jsonl"]);
+
+        std::fs::rename(root.join("proj"), dir.join("elsewhere")).unwrap();
+        index_files(&sessions, &source, Kind::Open, &root, HashSet::from([root.join("proj")])).unwrap();
+        assert_eq!(indexed(&sessions), ["kept/d.session.jsonl", "proj-other/c.session.jsonl"], "the moved folder's files are gone, its neighbour's kept");
+
+        // Names that were never there (an editor's temporary file renamed
+        // away) take nothing out.
+        index_files(&sessions, &source, Kind::Open, &root, HashSet::from([root.join("kept.tmp"), root.join("kep"), root.join("proj-other/c.session.jsonl.swp")])).unwrap();
+        assert_eq!(indexed(&sessions), ["kept/d.session.jsonl", "proj-other/c.session.jsonl"]);
+
+        // A file renamed away is still taken out alone.
+        std::fs::remove_file(root.join("kept/d.session.jsonl")).unwrap();
+        index_files(&sessions, &source, Kind::Open, &root, HashSet::from([root.join("kept/d.session.jsonl")])).unwrap();
+        assert_eq!(indexed(&sessions), ["proj-other/c.session.jsonl"]);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `known_under` reads `[folder/, folder0)` off the index: siblings whose
+    /// names only start the same (`proj0/`, `proj_x/`, `proj-other/`, a file
+    /// `proj0.session.jsonl`) sort outside it, so they never go with it.
+    #[test]
+    fn known_under_takes_the_folder_alone_not_its_siblings() {
+        let dir = scratch("known-under");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = dir.join("sessions");
+        for (folder, name) in [("proj", "a"), ("proj/deep", "b"), ("proj0", "c"), ("proj_x", "d"), ("proj-other", "e"), ("", "proj0")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(format!("{name}.session.jsonl")), "{}\n").unwrap();
+        }
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        let under = |folder: &str| {
+            let mut paths = sessions.known_under(&source, folder).unwrap();
+            paths.sort();
+            paths
+        };
+        assert_eq!(under("proj"), ["proj/a.session.jsonl", "proj/deep/b.session.jsonl"]);
+        assert_eq!(under("proj0"), ["proj0/c.session.jsonl"]);
+        assert_eq!(under("proj_x"), ["proj_x/d.session.jsonl"]);
+        assert_eq!(under("proj/deep"), ["proj/deep/b.session.jsonl"]);
+        assert!(under("pro").is_empty(), "a name's start is no folder");
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only "not found" makes a named path gone: a lookup that was refused
+    /// (`EACCES`/`EPERM`, or anything else) keeps what the index has under it.
+    #[test]
+    fn only_not_found_makes_a_named_path_gone() {
+        use std::io::{Error, ErrorKind};
+        let dir = scratch("is-gone");
+        assert!(!is_gone(&dir, std::fs::symlink_metadata(&dir)), "a folder that is there");
+        assert!(is_gone(&dir.join("never"), std::fs::symlink_metadata(dir.join("never"))), "a name that is not there");
+        assert!(is_gone(&dir, Err(Error::from(ErrorKind::NotFound))));
+        assert!(!is_gone(&dir, Err(Error::from(ErrorKind::PermissionDenied))), "a refused look is not gone");
+        assert!(!is_gone(&dir, Err(Error::from_raw_os_error(1))), "EPERM");
+        assert!(!is_gone(&dir, Err(Error::from_raw_os_error(13))), "EACCES");
+        assert!(!is_gone(&dir, Err(Error::from(ErrorKind::Interrupted))));
+        #[cfg(unix)]
+        {
+            let link = dir.join("dangling");
+            std::os::unix::fs::symlink(dir.join("nowhere"), &link).unwrap();
+            assert!(!is_gone(&link, std::fs::symlink_metadata(&link)), "a dangling link is still there");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session file the index has and the scan no longer finds is gone
+    /// when nothing is there or something else is (a folder), and kept when
+    /// the look at it was refused (`EACCES`/`EPERM`, a macOS privacy
+    /// refusal): its row stays, as the rows under a refused folder do.
+    #[test]
+    fn a_known_file_whose_look_is_refused_is_kept() {
+        use std::io::{Error, ErrorKind};
+        let dir = scratch("known-file-gone");
+        let gone = dir.join("gone.session.jsonl");
+        assert!(known_file_gone(&gone, std::fs::metadata(&gone)), "nothing there");
+        let folder = dir.join("now-a-folder.session.jsonl");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(known_file_gone(&folder, std::fs::metadata(&folder)), "a folder where the file was");
+        assert!(known_file_gone(&gone, Err(Error::from(ErrorKind::NotFound))));
+        assert!(!known_file_gone(&gone, Err(Error::from_raw_os_error(1))), "EPERM keeps it");
+        assert!(!known_file_gone(&gone, Err(Error::from_raw_os_error(13))), "EACCES keeps it");
+        assert!(!known_file_gone(&gone, Err(Error::from(ErrorKind::PermissionDenied))));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The whole look keeps what [`index_files`] keeps: a session file the
+    /// folder lists whose own look is refused (a symlink into a folder that
+    /// does not open) is counted unreadable by its path, and its row stays.
+    /// Once its target is gone for good (a dangling link), so is its row.
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_look_keeps_a_known_file_whose_look_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("refused-file");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let locked = dir.join("elsewhere/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("a.session.jsonl"), "{}\n").unwrap();
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(root.join("p")).unwrap();
+        std::os::unix::fs::symlink(locked.join("a.session.jsonl"), root.join("p/a.session.jsonl")).unwrap();
+        std::fs::write(root.join("p/b.session.jsonl"), "{}\n").unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        assert_eq!(index_all(&sessions, &source, Kind::Open, &root).unwrap().found, 2);
+        let shut = |mode: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        shut(0o000);
+        if std::fs::metadata(root.join("p/a.session.jsonl")).is_ok() {
+            // Run as root, nothing is refused: there is nothing to see here.
+            shut(0o755);
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let walked = walk(Kind::Open, &root, &HashSet::new()).unwrap();
+        assert_eq!(walked.found.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["p/b.session.jsonl"]);
+        assert_eq!(walked.unreadable.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["p/a.session.jsonl"]);
+        let indexed = index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        assert_eq!((indexed.found, indexed.changed, indexed.unreadable), (1, 0, 1));
+        assert!(sessions.known(&source).unwrap().contains_key("p/a.session.jsonl"), "refused, not gone: its row stays");
+        let (count, _) = sessions.unreadable.lock().unwrap().get(&source).cloned().unwrap();
+        assert_eq!(count, 1);
+        // Its target gone for good: the link dangles (`NotFound`), and the
+        // row goes.
+        shut(0o755);
+        std::fs::remove_file(locked.join("a.session.jsonl")).unwrap();
+        let indexed = index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        assert_eq!((indexed.found, indexed.changed, indexed.unreadable), (1, 1, 0));
+        assert!(!sessions.known(&source).unwrap().contains_key("p/a.session.jsonl"));
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What `follow` does with each batch, on its real path: a batch of
+    /// files reads their usage and indexes them alone; a whole look reads
+    /// the whole folder's usage when due (a change, or the floor) and moves
+    /// the floor, else still the files the batch named, else none.
+    #[test]
+    fn a_batch_reads_the_usage_its_look_calls_for() {
+        let dir = scratch("read-batch");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(root.join("p")).unwrap();
+        std::fs::write(root.join("p/a.session.jsonl"), "{}\n").unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        let read = std::cell::RefCell::new(Vec::new());
+        let record = |paths: Option<Vec<PathBuf>>| read.borrow_mut().push(paths);
+        let subagent = root.join("p/a/subagents/agent-1.jsonl");
+        let batch = |paths: &[&PathBuf], everything: bool| Batch { paths: paths.iter().map(|path| (*path).clone()).collect(), everything, safety: false };
+
+        // Files named: their usage, and the index for them alone.
+        let mut last_full = std::time::Instant::now();
+        let fresh = last_full;
+        let new_file = root.join("p/b.session.jsonl");
+        std::fs::write(&new_file, "{}\n").unwrap();
+        assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch(&[&new_file], false), &mut last_full, &record).unwrap(), 1);
+        assert_eq!(read.take(), [Some(vec![new_file.clone()])]);
+        assert_eq!(last_full, fresh);
+
+        // A whole look that finds nothing changed, the floor not due: still
+        // the usage of the subagent file the batch named.
+        assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch(&[&subagent], true), &mut last_full, &record).unwrap(), 0);
+        assert_eq!(read.take(), [Some(vec![subagent.clone()])]);
+        assert_eq!(last_full, fresh, "no whole reading, so the floor stays");
+
+        // Nothing named, nothing changed: no usage read.
+        assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch(&[], true), &mut last_full, &record).unwrap(), 0);
+        assert!(read.take().is_empty());
+
+        // A whole look that finds a change reads the whole folder's.
+        std::fs::write(root.join("p/c.session.jsonl"), "{}\n").unwrap();
+        assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch(&[&subagent], true), &mut last_full, &record).unwrap(), 1);
+        assert_eq!(read.take(), [None::<Vec<PathBuf>>]);
+        assert!(last_full > fresh, "the whole reading moves the floor");
+
+        // So does one past the floor, changed or not (where the clock goes
+        // back that far: a machine up for less than the floor has no such
+        // instant).
+        if let Some(mut long_ago) = std::time::Instant::now().checked_sub(FULL_USAGE_EVERY) {
+            let was = long_ago;
+            assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch(&[], true), &mut long_ago, &record).unwrap(), 0);
+            assert_eq!(read.take(), [None::<Vec<PathBuf>>]);
+            assert!(long_ago > was);
+        }
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M8: if the watch goes silent (an FSEvents stream that stops
+    /// delivering), the folder is still looked at whole every
+    /// `watch::SAFETY_LOOK`, and what changed in it is indexed. Any whole
+    /// look puts the next safety look off by a full interval; a file's
+    /// change does not. Only a look after a watch silent since the last
+    /// whole look, and while it gathers, is a safety look (`Batch::safety`,
+    /// said at info): one after ordinary watch traffic is not. Paused time:
+    /// the hour passes at once, and nothing wakes before it.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_watch_still_has_the_folder_looked_at_whole_every_hour() {
+        let dir = scratch("safety-look");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(root.join("p")).unwrap();
+        std::fs::write(root.join("p/a.session.jsonl"), "{}\n").unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        index_all(&sessions, &source, Kind::Open, &root).unwrap();
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let resume = tokio::sync::Notify::new();
+        let mut watching = Watching::new(watch::SAFETY_LOOK);
+
+        // A session written while the watch says nothing.
+        std::fs::write(root.join("p/missed.session.jsonl"), "{}\n").unwrap();
+        let started = tokio::time::Instant::now();
+        let next = watching.next(&mut changes, &resume).await;
+        let waited = started.elapsed();
+        assert!(waited >= watch::SAFETY_LOOK && waited < watch::SAFETY_LOOK + Duration::from_secs(1), "{waited:?}");
+        assert_eq!(next, Next::Batch(Batch { paths: HashSet::new(), everything: true, safety: true }), "the safety look's own batch");
+        let Next::Batch(batch) = next else { unreachable!() };
+        let read = std::cell::RefCell::new(Vec::new());
+        let record = |paths: Option<Vec<PathBuf>>| read.borrow_mut().push(paths);
+        let mut last_full = watching.last_full_usage;
+        assert_eq!(read_batch(&sessions, &source, Kind::Open, &root, batch, &mut last_full, &record).unwrap(), 1);
+        assert!(sessions.known(&source).unwrap().contains_key("p/missed.session.jsonl"), "the safety look indexed what the watch missed");
+        assert_eq!(read.take(), [None::<Vec<PathBuf>>], "and read the whole folder's usage");
+
+        // A file's change half an hour on does not put the next one off...
+        tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+        send.send(Change::File(root.join("p/a.session.jsonl"))).unwrap();
+        let next = watching.next(&mut changes, &resume).await;
+        assert!(matches!(&next, Next::Batch(batch) if !batch.everything && !batch.safety));
+        let started = tokio::time::Instant::now();
+        let next = watching.next(&mut changes, &resume).await;
+        assert!(matches!(&next, Next::Batch(batch) if batch.everything && !batch.safety), "the watch was heard this hour: no safety look, {next:?}");
+        let waited = started.elapsed();
+        assert!(waited <= Duration::from_secs(30 * 60), "due an hour after the last whole look: {waited:?}");
+
+        // ...but a whole look (a rescan) does, by a full hour.
+        send.send(Change::All).unwrap();
+        assert!(matches!(watching.next(&mut changes, &resume).await, Next::Batch(batch) if batch.everything && !batch.safety), "a rescan is no safety look");
+        let started = tokio::time::Instant::now();
+        assert!(matches!(watching.next(&mut changes, &resume).await, Next::Batch(batch) if batch.everything && batch.safety), "silent since the rescan: a safety look");
+        assert!(started.elapsed() >= watch::SAFETY_LOOK);
+
+        // A whole usage reading outside a batch (a usage-only source's
+        // resume) puts it off by a full hour too.
+        tokio::time::sleep(Duration::from_secs(50 * 60)).await;
+        send.send(Change::File(root.join("p/a.session.jsonl"))).unwrap();
+        assert!(matches!(watching.next(&mut changes, &resume).await, Next::Batch(batch) if !batch.everything));
+        watching.looked_whole();
+        let started = tokio::time::Instant::now();
+        assert!(matches!(watching.next(&mut changes, &resume).await, Next::Batch(batch) if batch.everything && batch.safety), "heard before the whole reading only: a safety look");
+        assert!(started.elapsed() >= watch::SAFETY_LOOK, "{:?}", started.elapsed());
+
+        // A change the watch sends while the safety look gathers is taken
+        // in, and the look is no safety look: the watch is not silent.
+        let late = send.clone();
+        let file = root.join("p/a.session.jsonl");
+        let during = tokio::spawn(async move {
+            tokio::time::sleep(watch::SAFETY_LOOK + GATHER / 2).await;
+            late.send(Change::File(file)).unwrap();
+        });
+        let next = watching.next(&mut changes, &resume).await;
+        during.await.unwrap();
+        assert!(
+            matches!(&next, Next::Batch(batch) if batch.everything && !batch.safety && batch.paths.contains(&root.join("p/a.session.jsonl"))),
+            "a change while it gathers: {next:?}"
+        );
+
+        // The watch gone: the loop ends, timer or not.
+        drop(send);
+        assert_eq!(watching.next(&mut changes, &resume).await, Next::Closed);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-exclude-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn shape_placing(folder: &Path, place_in: Option<&str>) -> SessionShape {
+        serde_json::from_value(serde_json::json!({ "folder": folder, "files": "*/{id}.jsonl", "place_in": place_in })).unwrap()
+    }
+
+    /// Reading the person's own store adds none of the variables a
+    /// harness's home sets, so their own (`XDG_DATA_HOME`, say) reach the
+    /// command as they set them; taking a copy in sets the home's.
+    #[test]
+    fn the_persons_own_store_is_read_with_their_own_variables() {
+        let dir = scratch("command-env");
+        let sessions = Sessions::open(&dir).unwrap();
+        let home = pill_proto::wire::HarnessHome {
+            env: std::collections::BTreeMap::from([
+                ("XDG_DATA_HOME".to_owned(), "{home}/xdg/data".to_owned()),
+                ("XDG_CONFIG_HOME".to_owned(), "{home}/xdg/config".to_owned()),
+            ]),
+            dirs: vec![],
+            replace_home: false,
+        };
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "opencode".into(), home: Some(home), ..Default::default() }]);
+        let reading = sessions.command_env("opencode", false).unwrap();
+        assert!(reading.iter().all(|(name, _)| name == "HOME"), "{reading:?}");
+        let taking = sessions.command_env("opencode", true).unwrap();
+        let data = taking.iter().find(|(name, _)| name == "XDG_DATA_HOME").and_then(|(_, value)| value.clone()).unwrap();
+        assert!(Path::new(&data).starts_with(sessions.paths.data.join("homes/opencode")), "{data}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Taking a copy in prepares the harness's home from its whole row: an
+    /// Antigravity whose skills are written in its default command folder
+    /// keeps that folder writable, and one whose skills go elsewhere gets it
+    /// read-only, as every other preparation of that home does.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_taken_in_prepares_the_home_with_the_harness_s_skills_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("command-env-skills");
+        let sessions = Sessions::open(&dir).unwrap();
+        let row = |skills: &str| pill_proto::wire::HarnessSettings {
+            harness: "antigravity".into(),
+            home: Some(pill_proto::wire::HarnessHome {
+                env: std::collections::BTreeMap::from([("GEMINI_HOME".to_owned(), "{home}/.gemini".to_owned())]),
+                dirs: vec![".gemini/antigravity-cli/skills".to_owned()],
+                replace_home: false,
+            }),
+            tools: Some(pill_proto::wire::HarnessTools { skills: Some(skills.to_owned()), ..Default::default() }),
+            ..Default::default()
+        };
+        let folder = sessions.paths.harness_home("antigravity").unwrap().join(".gemini/antigravity-cli/skills");
+        let mode = || std::fs::symlink_metadata(&folder).unwrap().permissions().mode() & 0o777;
+        sessions.set_shapes(&[row("{home}/.gemini/antigravity-cli/skills")]);
+        sessions.command_env("antigravity", true).unwrap();
+        assert_eq!(mode(), 0o700, "its skills are written there");
+        sessions.set_shapes(&[row("{home}/.gemini/config/skills")]);
+        sessions.command_env("antigravity", true).unwrap();
+        assert_eq!(mode(), 0o500, "its skills go elsewhere");
+        crate::settings::unseal_homes(&sessions.paths.data).unwrap();
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Codex rollout of `token_count` events alone (no message) is no
+    /// session: it is not listed, and not counted as skipped; one indexed
+    /// before that, as an empty session with no title, is read again once
+    /// and leaves the hub's list. One that says something is listed.
+    #[test]
+    fn a_rollout_of_usage_alone_is_no_session() {
+        let dir = scratch("usage-alone");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = dir.join("codex/sessions");
+        let day = root.join("2026/11/17");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = |id: &str| format!("{{\"timestamp\":\"2026-11-17T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/w/demo\"}}}}\n");
+        let usage = "{\"timestamp\":\"2026-11-17T10:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":60},\"last_token_usage\":{\"input_tokens\":50,\"output_tokens\":10}}}}\n";
+        let said = "{\"timestamp\":\"2026-11-17T10:00:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Tidy the readme\"}}\n";
+        let alone = "0199aaaa-0000-7000-8000-000000000001";
+        let talks = "0199aaaa-0000-7000-8000-000000000002";
+        std::fs::write(day.join(format!("rollout-2026-11-17T10-00-00-{alone}.jsonl")), format!("{}{usage}{usage}", meta(alone))).unwrap();
+        std::fs::write(day.join(format!("rollout-2026-11-17T10-00-00-{talks}.jsonl")), format!("{}{said}{usage}", meta(talks))).unwrap();
+        let manifest: Value = serde_json::from_str(include_str!("../../../harnesses/codex.json")).unwrap();
+        let shape: SessionShape = serde_json::from_value(manifest["sessions"].clone()).unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "codex".into(), sessions: Some(shape), ..Default::default() }]);
+        let name = root.to_string_lossy().into_owned();
+        let codex = SourceFormat::Harness { harness: "codex".into() };
+        sessions.index_now(&name, &codex).unwrap();
+        let (found, listed, skipped, why, _) = sessions.counts(&name).unwrap();
+        assert_eq!((found, listed, skipped, why), (2, 1, 0, None), "found both, listed the one that talks, skipped none");
+        let rows = sessions.rows_after(&name, 0, 10).unwrap();
+        assert_eq!(rows.iter().map(|row| (row.id.as_str(), row.title.as_str())).collect::<Vec<_>>(), [(talks, "Tidy the readme")]);
+
+        // As an index from before held it: the usage-only file as an
+        // empty session.
+        {
+            let db = sessions.db();
+            db.execute("UPDATE files SET id = ?2, skipped = NULL WHERE source = ?1 AND path LIKE '%' || ?2 || '%'", params![name, alone]).unwrap();
+            db.execute("INSERT INTO rows (source, id, version, path) SELECT source, id, 99, path FROM files WHERE source = ?1 AND id = ?2", params![name, alone]).unwrap();
+            db.execute("UPDATE sources SET version = 99 WHERE source = ?1", [&name]).unwrap();
+            db.execute("DELETE FROM usage_meta WHERE key = 'empty_heads_reread'", []).unwrap();
+            reread_empty_heads(&db).unwrap();
+            let forgotten: i64 = db.query_row("SELECT COUNT(*) FROM files WHERE source = ?1 AND size = -1", [&name], |row| row.get(0)).unwrap();
+            assert_eq!(forgotten, 1, "only the empty one is read again");
+            // Once only.
+            db.execute("UPDATE files SET size = 0 WHERE source = ?1 AND size = -1", [&name]).unwrap();
+            reread_empty_heads(&db).unwrap();
+            let again: i64 = db.query_row("SELECT COUNT(*) FROM files WHERE source = ?1 AND size = -1", [&name], |row| row.get(0)).unwrap();
+            assert_eq!(again, 0);
+        }
+        sessions.index_now(&name, &codex).unwrap();
+        let rows = sessions.rows_after(&name, 99, 10).unwrap();
+        assert_eq!(rows.iter().map(|row| (row.id.as_str(), row.removed)).collect::<Vec<_>>(), [(alone, true)], "the hub is told it is gone");
+        assert_eq!(sessions.counts(&name).unwrap().1, 1);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A harness's sessions are looked for in its folder, else the first of
+    /// its other folders that is on the machine: Antigravity's CLI 1.5
+    /// folder first, its ACP server's after.
+    #[test]
+    fn a_harness_folder_else_is_where_it_keeps_its_sessions_here() {
+        let dir = scratch("folder-else");
+        let (newer, older) = (dir.join("cli/conversations"), dir.join("acp/conversations"));
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({ "folder": newer, "folder_else": [dir.join("gone"), older], "files": "{id}.db" })).unwrap();
+        assert_eq!(folder_here(&shape), newer.to_string_lossy(), "none here: its own folder");
+        std::fs::create_dir_all(&older).unwrap();
+        assert_eq!(folder_here(&shape), older.to_string_lossy());
+        std::fs::create_dir_all(&newer).unwrap();
+        assert_eq!(folder_here(&shape), newer.to_string_lossy(), "its own folder first");
+        let manifest: Value = serde_json::from_str(include_str!("../../../harnesses/antigravity.json")).unwrap();
+        let shipped: SessionShape = serde_json::from_value(manifest["sessions"].clone()).unwrap();
+        assert_eq!((shipped.folder.as_str(), shipped.folder_else.as_slice()), ("~/.gemini/antigravity-cli/conversations", &["~/.gemini/antigravity-acp/conversations".to_owned()][..]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A harness whose sessions are not read but whose usage is (Muse,
+    /// Hermes) is read for its usage alone; one with neither is not.
+    #[test]
+    fn a_harness_read_only_for_its_usage() {
+        assert!(usage_only(&SourceFormat::Harness { harness: "muse".into() }));
+        assert!(usage_only(&SourceFormat::Harness { harness: "hermes".into() }));
+        assert!(!usage_only(&SourceFormat::Harness { harness: "pi".into() }));
+        // A harness whose sessions are read, its settings gone, fails: it is
+        // not read for its usage alone.
+        for harness in ["codex", "claude-code", "opencode", "antigravity"] {
+            assert!(!usage_only(&SourceFormat::Harness { harness: harness.into() }), "{harness}");
+        }
+        assert!(!usage_only(&SourceFormat::Open));
+    }
+
+    /// A copy is placed only in the node's folder: under `place_in`, or
+    /// beside the session where that is in the node's folder, wherever the
+    /// node's folder is (under the home folder, too). Anywhere else, the
+    /// home folder or not, is refused.
+    #[test]
+    fn a_copy_is_placed_only_inside_the_nodes_folder() {
+        let dir = scratch("placed");
+        let data = dir.join("home/.local/share/pill");
+        std::fs::create_dir_all(&data).unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        let data = sessions.paths.data.clone();
+        let placed = sessions.placed_at("mock", &shape_placing(&dir.join("kept"), Some("{home}/sessions")), "-work/fresh.jsonl").unwrap();
+        assert_eq!(placed, data.join("homes/mock/sessions/-work/fresh.jsonl"));
+        let beside = data.join("store");
+        assert_eq!(sessions.placed_at("mock", &shape_placing(&beside, None), "-work/fresh.jsonl").unwrap(), beside.join("-work/fresh.jsonl"));
+        for outside in [dir.join("kept"), dir.join("home/.a-harness/sessions"), PathBuf::from("/tmp/pill-elsewhere"), PathBuf::from("/etc")] {
+            let refused = sessions.placed_at("mock", &shape_placing(&outside, None), "-work/fresh.jsonl").unwrap_err().to_string();
+            assert!(refused.contains("sessions.place_in") && refused.contains("outside"), "{}: {refused}", outside.display());
+        }
+        for place_in in ["~/sessions", "{home}/../../elsewhere", "/tmp/pill-elsewhere"] {
+            assert!(sessions.placed_at("mock", &shape_placing(&dir.join("kept"), Some(place_in)), "a.jsonl").is_err(), "{place_in}");
+        }
+        assert!(sessions.placed_at("mock", &shape_placing(&beside, None), "../a.jsonl").is_err());
+        assert!(sessions.placed_at("mock", &shape_placing(&beside, None), "/etc/a.jsonl").is_err());
+        assert!(!dir.join("kept").exists() && !std::path::Path::new("/tmp/pill-elsewhere").exists(), "nothing is written by asking");
+        drop(sessions);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A source's walk reads through what the shared folder reader does: a
+    /// root interrupted twice (EINTR, macOS's tccd not answering) fails it
+    /// with why; a folder under it interrupted twice is counted by its path
+    /// under the source, and the rest is found.
+    #[test]
+    fn an_interrupted_source_fails_and_an_interrupted_folder_under_it_is_counted() {
+        use crate::folders::{Entry, EntryKind};
+        let dir = scratch("interrupted");
+        let root = dir.join("sessions");
+        for (folder, id) in [("a", "s-1"), ("b", "s-2")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(format!("{id}.session.jsonl")), "{}\n").unwrap();
+        }
+        let interrupt = |which: &'static [&'static str]| {
+            let root = root.clone();
+            let tries = std::cell::RefCell::new(std::collections::HashMap::<PathBuf, usize>::new());
+            move |path: &Path| -> std::io::Result<Vec<std::io::Result<Entry>>> {
+                let name = path.strip_prefix(&root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                *tries.borrow_mut().entry(path.to_owned()).or_default() += 1;
+                if which.contains(&name.as_str()) {
+                    return Err(std::io::Error::from_raw_os_error(4));
+                }
+                crate::folders::system(path)
+            }
+        };
+        let fails = interrupt(&[""]);
+        let failed = walk_with(Kind::Open, &root, &HashSet::new(), &fails).err().unwrap().to_string();
+        assert!(failed.contains("could not be read") && failed.contains("EINTR"), "{failed}");
+        let folder = interrupt(&["a"]);
+        let walked = walk_with(Kind::Open, &root, &HashSet::new(), &folder).unwrap();
+        assert_eq!(walked.found.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b/s-2.session.jsonl"]);
+        assert_eq!(walked.unreadable.len(), 1);
+        assert_eq!(walked.unreadable[0].0, "a");
+        let _ = EntryKind::File;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder under a source that does not open is counted and passed
+    /// over, and what was indexed in it stays: it is not seen, not gone.
+    /// The source's own folder not opening fails its reading, and keeps its
+    /// index as it was, rather than reading as empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_does_not_open_is_counted_and_its_sessions_are_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unreadable");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let source = dir.join("sessions");
+        let session = |id: &str| format!("{{\"pill_session\":1,\"id\":\"{id}\",\"started_at\":\"2026-03-04T09:12:00Z\"}}\n{{\"from\":\"person\",\"text\":\"hello\"}}\n");
+        for (folder, id) in [("open", "s-1"), ("shut", "s-2")] {
+            std::fs::create_dir_all(source.join(folder)).unwrap();
+            std::fs::write(source.join(folder).join(format!("{id}.session.jsonl")), session(id)).unwrap();
+        }
+        let sessions = Sessions::open(&data).unwrap();
+        let name = source.to_string_lossy().into_owned();
+        sessions.index_now(&name, &SourceFormat::Open).unwrap();
+        assert_eq!(sessions.counts(&name).unwrap().0, 2);
+        let shut = |mode: u32, path: &Path| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        shut(0o000, &source.join("shut"));
+        if std::fs::read_dir(source.join("shut")).is_ok() {
+            // Run as root, nothing is refused: there is nothing to see here.
+            shut(0o755, &source.join("shut"));
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        sessions.index_now(&name, &SourceFormat::Open).unwrap();
+        assert_eq!(sessions.counts(&name).unwrap().0, 2, "the session in the folder that did not open stays");
+        let (count, why) = sessions.unreadable.lock().unwrap().get(&name).cloned().unwrap();
+        assert_eq!(count, 1);
+        assert!(why.unwrap().starts_with("shut: "));
+        shut(0o755, &source.join("shut"));
+        sessions.index_now(&name, &SourceFormat::Open).unwrap();
+        assert!(sessions.unreadable.lock().unwrap().get(&name).is_none(), "opened again: none counted");
+        // The source's own folder.
+        shut(0o000, &source);
+        let failed = sessions.index_now(&name, &SourceFormat::Open).unwrap_err().to_string();
+        assert!(failed.contains("could not be read"), "{failed}");
+        assert!(opens_within(&source, Duration::from_secs(5)).is_err());
+        assert_eq!(sessions.counts(&name).unwrap().0, 2, "not read as empty");
+        shut(0o755, &source);
+        assert!(opens_within(&source, Duration::from_secs(5)).is_ok());
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_exclude_file_is_the_repositorys_own_for_a_folder_a_worktree_and_a_subfolder() {
+        let dir = scratch("where");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+        std::fs::create_dir_all(repo.join("sub/deeper")).unwrap();
+        assert_eq!(exclude_file(&repo), Some(repo.join(".git/info/exclude")));
+        assert_eq!(exclude_file(&repo.join("sub/deeper")), Some(repo.join(".git/info/exclude")));
+        // A worktree: its `.git` is a file naming its own folder in the
+        // repository's, which says where the shared one is.
+        let tree = dir.join("tree");
+        let own = repo.join(".git/worktrees/tree");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        assert_eq!(exclude_file(&tree), Some(own.join("../..").join("info/exclude")));
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        // Unless the machine's temp folder is itself in a repository.
+        if exclude_file(&std::env::temp_dir()).is_none() {
+            assert_eq!(exclude_file(&outside), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every harness's default settings, as shipped: each is a harness's
+    /// settings, and where a sample session is shipped beside it, its layout
+    /// reads it as the sample says. Nothing here names a harness.
+    #[test]
+    fn the_shipped_harness_settings_read_their_sample_sessions() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let check = |name: &str, head: &past::Head, entries: &[pill_proto::wire::PastEntry], expect: &Value| {
+            assert_eq!(head.id, expect["id"].as_str().unwrap(), "{}", name);
+            assert_eq!(head.title, expect["title"].as_str().unwrap(), "{}", name);
+            assert_eq!(head.first, expect["first"].as_str().unwrap(), "{}", name);
+            assert_eq!(head.folder.as_deref(), expect["folder"].as_str(), "{}", name);
+            // Only the session's own line names its parent: a message's
+            // `parentID` (the message it answers) is no session.
+            assert_eq!(head.parent.as_deref(), expect["parent"].as_str(), "{}", name);
+            let kinds: Vec<String> = entries
+                .iter()
+                .map(|entry| {
+                    let from = match entry.from {
+                        Some(pill_proto::wire::PastFrom::Person) => "person",
+                        Some(pill_proto::wire::PastFrom::Agent) => "agent",
+                        _ => "other",
+                    };
+                    let what = if entry.thinking.is_some() {
+                        "thinking".to_owned()
+                    } else if let Some(tool) = &entry.tool {
+                        format!("action {tool}")
+                    } else {
+                        "text".to_owned()
+                    };
+                    format!("{from} {what}")
+                })
+                .collect();
+            let wanted: Vec<String> = serde_json::from_value(expect["entries"].clone()).unwrap();
+            assert_eq!(kinds, wanted, "{}: {entries:#?}", name);
+            let action = entries.iter().find(|entry| entry.tool.is_some()).unwrap();
+            assert!(action.output.as_deref().is_some_and(|output| !output.is_empty()), "{}: an action has its output: {action:?}", name);
+        };
+        let mut read = 0;
+        for entry in std::fs::read_dir(&shipped).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            // A file that names its body by where it is (`body_from`) is
+            // given it, as the hub gives it before a node sees the table.
+            let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            for file in value.get_mut("files").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(from) = file.as_object_mut().and_then(|file| file.remove("body_from")) {
+                    let body = std::fs::read_to_string(shipped.join(from.as_str().unwrap())).unwrap();
+                    file["body"] = Value::String(body);
+                }
+            }
+            let table: pill_proto::wire::HarnessSettings = serde_json::from_value(value).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            let file_name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            assert_eq!(table.harness, file_name, "{}", path.display());
+            // A harness with no setup is the engine's to find and install.
+            if let Some(setup) = table.setup.as_ref() {
+                assert!(!setup.command.is_empty() && setup.install.as_ref().is_some_and(|install| !install.run.is_empty()), "{}", path.display());
+            }
+            let Some(shape) = table.sessions.as_ref() else {
+                continue;
+            };
+            let samples = shipped.join("samples").join(&table.harness);
+            let expect: Value = serde_json::from_str(&std::fs::read_to_string(shipped.join("samples").join(format!("{}.expect.json", table.harness))).unwrap()).unwrap();
+            // A harness read through its own commands: a session as its
+            // command prints it, in `<id>.json`.
+            let (head, entries) = match &shape.commands {
+                Some(commands) => {
+                    let file = std::fs::read_dir(&samples).unwrap().next().unwrap().unwrap().path();
+                    let id = file.file_stem().unwrap().to_string_lossy().into_owned();
+                    let document: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+                    // The same session started from another: its parent is
+                    // what its own info names.
+                    if shape.parent_at.iter().any(|pick| pick.at == "/info/parentID") {
+                        let mut child = document.clone();
+                        child["info"]["parentID"] = Value::from("ses_theparent");
+                        let lines = past::document_lines(&commands.lines_at, child);
+                        assert_eq!(past::head_of_lines(shape, &lines, id.clone()).unwrap().parent.as_deref(), Some("ses_theparent"), "{}", table.harness);
+                    }
+                    let lines = past::document_lines(&commands.lines_at, document);
+                    (past::head_of_lines(shape, &lines, id).unwrap(), past::entries_of_lines(shape, lines))
+                }
+                None => {
+                    let found = walk(Kind::Shape(shape), &samples, &HashSet::new()).unwrap().found;
+                    assert_eq!(found.len(), 1, "{}: {found:?}", table.harness);
+                    let file = samples.join(&found[0].path);
+                    (past::head(Kind::Shape(shape), &file, found[0].id.clone(), None).unwrap(), past::entries(Kind::Shape(shape), &file).unwrap())
+                }
+            };
+            check(&table.harness, &head, &entries, &expect);
+            // Sessions an earlier version kept in files: a sample of them in
+            // `<harness>-storage`, read as one document each.
+            if let Some(kept) = shape.commands.as_ref().and_then(|commands| commands.stored.as_ref().map(|kept| (commands, kept))) {
+                let (commands, kept) = kept;
+                let folder = shipped.join("samples").join(format!("{}-storage", table.harness));
+                let kept = pill_proto::wire::StoredSessions { folder: folder.to_string_lossy().into_owned(), ..kept.clone() };
+                let files = stored::session_files(&kept);
+                assert_eq!(files.len(), 1, "{}: {files:?}", table.harness);
+                let (id, path) = &files[0];
+                let document = stored::document(&kept, id, path).unwrap();
+                // The sample's answer names the message it answers: no
+                // parent of the session's.
+                assert!(document["messages"].as_array().unwrap().iter().any(|message| message["info"]["parentID"].is_string()), "{}", table.harness);
+                let lines = past::document_lines(&commands.lines_at, document);
+                let expect: Value = serde_json::from_str(&std::fs::read_to_string(shipped.join("samples").join(format!("{}-storage.expect.json", table.harness))).unwrap()).unwrap();
+                check(&format!("{} (stored)", table.harness), &past::head_of_lines(shape, &lines, id.clone()).unwrap(), &past::entries_of_lines(shape, lines), &expect);
+            }
+            read += 1;
+        }
+        assert!(read >= 4, "the shipped harnesses read {read} sample sessions");
+    }
+
+    /// However large an entry, what goes to the hub is small enough for a
+    /// frame: each part cut, and an entry still too big a note that says so.
+    #[test]
+    fn an_entry_of_any_size_fits_in_a_frame() {
+        let size = |entry: &PastEntry| serde_json::to_vec(entry).unwrap().len();
+        // A 20 MB field the open format does not name.
+        let mut extra: PastEntry = serde_json::from_value(serde_json::json!({ "from": "agent", "text": "kept as it is" })).unwrap();
+        extra.rest.insert("blob".into(), Value::from("y".repeat(20 << 20)));
+        let fitted = fit(extra);
+        assert!(size(&fitted) < 1 << 20, "{}", size(&fitted));
+        assert_eq!(fitted.text.as_deref(), Some("kept as it is"));
+        assert!(fitted.rest["pill_cut"].as_str().unwrap().contains("bytes of other fields left out"));
+        // Each part cut, the cut said.
+        let long = "z".repeat(20 << 20);
+        let parts = PastEntry {
+            text: Some(long.clone()),
+            action: Some(long.clone()),
+            tool: Some(long.clone()),
+            name: Some(long.clone()),
+            files: vec!["f".repeat(8 << 10); 1_000],
+            ..PastEntry::default()
+        };
+        let fitted = fit(parts);
+        assert!(size(&fitted) < 1 << 20, "{}", size(&fitted));
+        assert!(fitted.text.as_deref().unwrap().ends_with("[cut]"));
+        assert!(fitted.tool.as_deref().unwrap().len() <= NAME_MOST + 6);
+        assert_eq!(fitted.files.len(), FILES_MOST);
+        // Every long part at its most: over a megabyte, so a note goes.
+        let all = PastEntry {
+            from: Some(pill_proto::wire::PastFrom::Agent),
+            at: Some(7),
+            text: Some(long.clone()),
+            thinking: Some(long.clone()),
+            input: Some(long.clone()),
+            output: Some(long.clone()),
+            note: Some(long),
+            ..PastEntry::default()
+        };
+        let fitted = fit(all);
+        assert!(size(&fitted) < 1 << 20);
+        assert_eq!((fitted.from, fitted.at, fitted.text.is_none()), (Some(pill_proto::wire::PastFrom::Agent), Some(7), true));
+        assert!(fitted.note.as_deref().unwrap().contains("too large to keep on the hub"));
+        // A cut in the middle of a character keeps the text whole.
+        let mut wide = PastEntry { text: Some("é".repeat(ENTRY_PART_MOST)), ..PastEntry::default() };
+        wide = fit(wide);
+        assert!(wide.text.as_deref().unwrap().ends_with("[cut]"));
+    }
+
+    /// A newer version goes on from the entries last sent whole when it
+    /// begins with them, or with all of them but the last.
+    #[test]
+    fn a_session_that_only_grew_goes_on_from_what_was_sent() {
+        let dir = scratch("grew");
+        let sessions = Sessions::open(&dir).unwrap();
+        let said = |texts: &[&str]| -> Vec<PastEntry> { texts.iter().map(|text| PastEntry { text: Some((*text).into()), ..PastEntry::default() }).collect() };
+        let first = Prepared::of(&said(&["one", "two", "thr"]));
+        assert_eq!(sessions.goes_on_from("s", "a", 1, &first), (0, None), "never sent: from the start");
+        sessions.sent_whole("s", "a", 1, &first);
+        assert!(sessions.sent_lately("s", "a"));
+        assert_eq!(sessions.goes_on_from("s", "a", 2, &Prepared::of(&said(&["one", "two", "thr", "four"]))), (3, Some(1)));
+        assert_eq!(sessions.goes_on_from("s", "a", 2, &Prepared::of(&said(&["one", "two", "three", "four"]))), (2, Some(1)), "the last was written to");
+        assert_eq!(sessions.goes_on_from("s", "a", 2, &Prepared::of(&said(&["ONE", "two", "thr", "four"]))), (0, None), "changed before its end");
+        assert_eq!(sessions.goes_on_from("s", "a", 2, &Prepared::of(&said(&["one"]))), (0, None), "shorter");
+        assert_eq!(sessions.goes_on_from("s", "a", 1, &first), (0, None), "the same version again: whole");
+        sessions.forget_sent("s", "a");
+        assert_eq!(sessions.goes_on_from("s", "a", 2, &Prepared::of(&said(&["one", "two", "thr", "four"]))), (0, None));
+        let grown = Prepared::of(&said(&["one", "two", "thr", "four"]));
+        // A version that could not be read: the hub drops what it held, so
+        // the next one that only grew goes from the start.
+        sessions.sent_whole("s", "a", 1, &first);
+        sessions.failed("s", "a");
+        assert_eq!(sessions.goes_on_from("s", "a", 3, &grown), (0, None), "nothing to go on from after a failed read");
+        sessions.retry.lock().unwrap().clear();
+        // A reconnect: what was sent whole above what the hub says it holds
+        // may have been lost with the line, so it is not gone on from.
+        let have = |version: u64| vec![pill_proto::wire::SourceHave { source: "s".into(), version }];
+        sessions.sent_whole("s", "a", 5, &first);
+        sessions.welcomed(&have(4));
+        assert_eq!(sessions.goes_on_from("s", "a", 6, &grown), (0, None), "lost with the line");
+        sessions.sent_whole("s", "a", 5, &first);
+        sessions.welcomed(&have(5));
+        assert_eq!(sessions.goes_on_from("s", "a", 6, &grown), (3, Some(5)), "the hub holds it: gone on from");
+        sessions.welcomed(&[]);
+        assert_eq!(sessions.goes_on_from("s", "a", 6, &grown), (0, None), "a source the hub holds nothing of");
+        // A version starting to go: until it is all sent, nothing to go on from.
+        sessions.sent_whole("s", "a", 5, &first);
+        sessions.sending("s", "a");
+        assert_eq!(sessions.goes_on_from("s", "a", 6, &grown), (0, None));
+        // One that could not be read is due later, less often each time.
+        sessions.failed("s", "b");
+        assert!(sessions.due("s").is_empty());
+        sessions.retry_now(&[pill_proto::wire::SourceRetry { source: "s".into(), sessions: vec!["b".into()] }]);
+        assert_eq!(sessions.due("s"), ["b"]);
+        sessions.failed("s", "b");
+        assert_eq!(sessions.retry.lock().unwrap()[&("s".to_owned(), "b".to_owned())].tries, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_line_goes_in_once_and_only_the_nodes_own_comes_out() {
+        let dir = scratch("line");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+        let file = repo.join(".git/info/exclude");
+        let before = "# the person's own\n*.log\n";
+        std::fs::write(&file, before).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(OPENED_BY).unwrap();
+        exclude(&db, &repo).unwrap();
+        exclude(&db, &repo).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{before}.pill/\n"));
+        release_exclude(&db, &repo).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "back as it was");
+        // A line the person had is theirs: never taken out.
+        std::fs::write(&file, format!("{before}.pill/\n")).unwrap();
+        exclude(&db, &repo).unwrap();
+        release_exclude(&db, &repo).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{before}.pill/\n"));
+        // A repository with no exclude file yet gets one.
+        let fresh = dir.join("fresh");
+        std::fs::create_dir_all(fresh.join(".git")).unwrap();
+        exclude(&db, &fresh).unwrap();
+        assert_eq!(std::fs::read_to_string(fresh.join(".git/info/exclude")).unwrap(), ".pill/\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const AGY_ID: &str = "3f2b9c1e-5d7a-4e8b-9c0d-1a2b3c4d5e6f";
+
+    /// A scratch folder holding Antigravity's sample session (a SQLite file
+    /// in rollback-journal mode), and an index that reads it by the shape
+    /// Antigravity ships: the folder, the index, the session's file and the
+    /// source's name.
+    fn agy_sessions(name: &str) -> (PathBuf, Sessions, PathBuf, String) {
+        let dir = scratch(name);
+        let (data, root) = (dir.join("data"), dir.join("conversations"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("{AGY_ID}.db"));
+        std::fs::write(&path, include_bytes!("../../../harnesses/samples/antigravity/3f2b9c1e-5d7a-4e8b-9c0d-1a2b3c4d5e6f.db")).unwrap();
+        let manifest: Value = serde_json::from_str(include_str!("../../../harnesses/antigravity.json")).unwrap();
+        let shape: SessionShape = serde_json::from_value(manifest["sessions"].clone()).unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "antigravity".into(), sessions: Some(shape), ..Default::default() }]);
+        (dir, sessions, path, root.to_string_lossy().into_owned())
+    }
+
+    /// A commit in place to a session kept as a SQLite file that leaves its
+    /// size and time as they were (an `UPDATE` within one tick of a coarse
+    /// clock) is read again, by its watch, by a walk of its folder and for
+    /// its entries (never the ones read before the commit, kept for the next
+    /// page); one stamped and not changed since is not. While this node
+    /// holds it open no stamp is taken, and it is read each time until one
+    /// is.
+    #[test]
+    fn a_sqlite_session_committed_in_place_at_the_same_time_is_read_again() {
+        let (dir, sessions, path, name) = agy_sessions("agy-same-time");
+        let root = PathBuf::from(&name);
+        let agy = SourceFormat::Harness { harness: "antigravity".into() };
+        assert_eq!(sessions.index_now(&name, &agy).unwrap(), 1);
+        let shape = sessions.shape("antigravity").unwrap();
+        let kind = Kind::Shape(&shape);
+        let walked = || index_all(&sessions, &name, kind, &root).unwrap().changed;
+        let watched = || index_files(&sessions, &name, kind, &root, HashSet::from([path.clone()])).unwrap();
+        let folder = || sessions.known(&name).unwrap().into_values().next().unwrap().head.folder;
+        assert_eq!(folder().as_deref(), Some("/home/someone/work"));
+        assert_eq!(walked(), 0, "stamped: not read again");
+        assert_eq!(watched(), 0);
+
+        let commit_in_place = |sql: &str| {
+            let before = std::fs::metadata(&path).unwrap();
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(), "delete");
+            db.execute_batch(sql).unwrap();
+            drop(db);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+            let after = std::fs::metadata(&path).unwrap();
+            assert_eq!((after.len(), mtime_of(&after)), (before.len(), mtime_of(&before)), "its size and time as they were");
+        };
+        commit_in_place("DELETE FROM trajectory_metadata_blob");
+        assert_eq!(watched(), 1, "its watch reads it again");
+        assert_eq!(folder(), None, "its head as committed");
+        assert_eq!(watched(), 0);
+        assert_eq!(walked(), 0);
+        let read = || sessions.entries_of(&name, AGY_ID).unwrap();
+        let on_disk = || past::entries(kind, &path).unwrap();
+        let warm = read();
+        assert!(Arc::ptr_eq(&warm, &read()), "stamped and not changed: the entries read last");
+        commit_in_place("DELETE FROM steps WHERE step_type = 14");
+        let after = read();
+        assert!(!Arc::ptr_eq(&warm, &after), "never the entries read before the commit");
+        assert!(after.len() < warm.len(), "the person's step gone");
+        assert_eq!(*after, on_disk(), "its entries as committed");
+        assert!(Arc::ptr_eq(&after, &read()), "stamped again: the entries read last");
+        assert_eq!(walked(), 1, "a walk reads it again");
+        assert_eq!(walked(), 0);
+
+        let held = past::open_rows_db(&path, std::time::Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(walked(), 1, "held: no stamp");
+        let warm = read();
+        assert!(!Arc::ptr_eq(&warm, &read()), "held: its entries read each time");
+        commit_in_place("DELETE FROM steps WHERE step_type = 15");
+        let after = read();
+        assert!(after.len() < warm.len(), "held: the agent's steps gone");
+        assert_eq!(*after, on_disk(), "held: its entries as committed");
+        assert_eq!(walked(), 1, "never skipped while held");
+        drop(held);
+        assert_eq!(walked(), 1, "let go of: stamped");
+        assert_eq!(walked(), 0);
+        let warm = read();
+        assert!(Arc::ptr_eq(&warm, &read()), "let go of: the entries read last");
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session kept as a SQLite file is refused a copy before its file is
+    /// opened: its bytes alone are not the session, and opening and closing
+    /// it raw would let go of the locks of this node's own connections to
+    /// it. (A FIFO in its place would block any open.) Refused for that
+    /// reason even where no folder is named and it says none it worked in.
+    #[cfg(unix)]
+    #[test]
+    fn a_sqlite_session_is_refused_a_copy_before_its_file_is_opened() {
+        use std::os::unix::ffi::OsStrExt;
+        let (dir, sessions, path, name) = agy_sessions("agy-copy");
+        let agy = SourceFormat::Harness { harness: "antigravity".into() };
+        assert_eq!(sessions.index_now(&name, &agy).unwrap(), 1);
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let sessions = Arc::new(sessions);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let copying = sessions.clone();
+        let folder = work.to_string_lossy().into_owned();
+        let source = name.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(copying.copy_for("thr_copy", &source, AGY_ID, Some("antigravity"), Some(&folder)).map_err(|err| format!("{err:#}")));
+            copying.db().execute("UPDATE files SET folder = NULL", []).unwrap();
+            let _ = tx.send(copying.copy_for("thr_copy", &source, AGY_ID, None, None).map_err(|err| format!("{err:#}")));
+        });
+        for _ in 0..2 {
+            let copied = rx.recv_timeout(Duration::from_secs(10)).expect("the session's file was opened");
+            let err = copied.unwrap_err();
+            assert!(err.contains("kept in a SQLite file"), "{err}");
+        }
+        assert!(!sessions.data.join("sessions").join("thr_copy").exists(), "nothing copied");
+        assert!(sessions.continued("thr_copy").unwrap().is_none(), "nothing remembered");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session kept as a SQLite file and reached through a symlink is
+    /// sized with the log beside its target, where SQLite keeps it, never
+    /// with one beside the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sqlite_session_is_sized_with_its_targets_log() {
+        let (dir, sessions, path, _) = agy_sessions("agy-linked");
+        let shape = sessions.shape("antigravity").unwrap();
+        let kind = Kind::Shape(&shape);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let link = elsewhere.join(path.file_name().unwrap());
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let sized = |at: &Path| size_and_time(kind, at, &std::fs::metadata(at).unwrap());
+        let store = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(sized(&link), sized(&path));
+        assert_eq!(sized(&link).0, store, "no log yet");
+        let mut log = path.clone().into_os_string();
+        log.push("-wal");
+        std::fs::write(&log, [1u8; 4096]).unwrap();
+        assert_eq!(sized(&link), sized(&path), "sized as its target");
+        assert_eq!(sized(&link).0, store + 4096, "with the log beside its target");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(elsewhere.join(format!("{}-wal", path.file_name().unwrap().to_string_lossy())), [1u8; 4096]).unwrap();
+        assert_eq!(sized(&link).0, store, "a log beside the link is none of SQLite's");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

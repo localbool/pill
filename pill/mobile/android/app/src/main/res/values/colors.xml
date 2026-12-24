@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window, splash and WebView background matching Pill's default Dark ground (#121311) so system bars never frame a dark screen in white. -->
+    <color name="pill_background">#121311</color>
+    <!-- Light (paper) ground, set at runtime by PillNative.setAppearance once the page resolves its theme. -->
+    <color name="pill_background_light">#F4F4F1</color>
+</resources>

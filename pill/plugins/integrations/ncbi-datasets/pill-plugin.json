@@ -1,0 +1,118 @@
+{
+  "spec": 1,
+  "id": "dev.pill.ncbi-datasets",
+  "name": "NCBI Datasets",
+  "aliases": [
+    "NCBI",
+    "GenBank",
+    "RefSeq"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Genomes, genes and taxonomy from NCBI databases",
+  "about": "Downloads reference genomes, gene sequences and virus data as ready-made packages, or just a quick summary.",
+  "tags": [
+    "genomes",
+    "genes",
+    "taxonomy",
+    "viruses",
+    "sequences",
+    "assemblies",
+    "bioinformatics",
+    "ncbi",
+    "dna",
+    "genbank",
+    "refseq"
+  ],
+  "setup_url": "https://www.ncbi.nlm.nih.gov/datasets/docs/v2/command-line-tools/download-and-install/",
+  "setup_note": "Nothing to sign in to: NCBI Datasets reads NCBI's public databases without an account.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "NCBI-PD",
+  "upstream_repo": "https://github.com/ncbi/datasets",
+  "binary_name": "datasets",
+  "install": {
+    "strategy": "github_release",
+    "version": "18.42.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/ncbi/datasets/releases/download/v18.42.0/darwin-arm64.cli.package.zip",
+      "darwin_x86_64": "https://github.com/ncbi/datasets/releases/download/v18.42.0/darwin-amd64.cli.package.zip",
+      "linux_x86_64": "https://github.com/ncbi/datasets/releases/download/v18.42.0/linux-amd64.cli.package.zip",
+      "linux_arm64": "https://github.com/ncbi/datasets/releases/download/v18.42.0/linux-arm64.cli.package.zip",
+      "windows_x86_64": "https://github.com/ncbi/datasets/releases/download/v18.42.0/windows-amd64.cli.package.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "26d79a5927d104df8ffcc792394a1c5edc080d520fdabe9287b40bfa50a13152",
+      "darwin_x86_64": "20690bb9099bae7e1450009bbb79b776d3661fccf90515fe62e9124902c2baa9",
+      "linux_x86_64": "3f8ca3d1ec9b5b8ebdd5dc89e927745526ddfb536586033ed33fdf28e1af1b32",
+      "linux_arm64": "9729e330cb69ad4c363d5af49284aeaf3e98ef830886393eb9aafcc99f81fb90",
+      "windows_x86_64": "cae1232784be72b90de91bf15d6a85d36d851d21108ff4aed8028c1322ee0d59"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "datasets",
+    "blocked_flags": [
+      {
+        "flag": "--api-key"
+      },
+      {
+        "flag": "--gateway-url"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "NCBI Datasets: summarise and download genome, gene, taxonomy and virus data packages from NCBI.",
+    "recommend_when": "Use to fetch reference biology data from NCBI: genome assemblies, gene records and sequences, taxonomy and virus genomes, as summaries or download packages. Not for papers (BioMCP) or BAM alignments (Samtools).",
+    "capability_tags": [
+      "genomes",
+      "genes",
+      "taxonomy",
+      "viruses",
+      "sequences",
+      "assemblies"
+    ],
+    "quick_examples": [
+      "datasets summary gene symbol BRCA1 --taxon human --as-json-lines",
+      "datasets summary genome taxon \"mus musculus\" --reference --as-json-lines",
+      "datasets download genome accession GCF_000005845.2 --include genome,gff3 --filename /absolute/path/ecoli.zip",
+      "datasets download genome taxon human --reference --dehydrated --filename /absolute/path/human.zip"
+    ],
+    "safety_notes": [
+      "Genome packages can be many gigabytes: check the size with `summary` or `download ... --preview` first, and use --dehydrated then `rehydrate` for large sets.",
+      "`download` writes a zip into the working folder (ncbi_dataset.zip unless --filename is given) and replaces a file of that name: pick a new name. Every Pill run starts in a fresh, empty working folder that is deleted when the run ends, so on the member's own machine always pass an absolute --filename, and pick a path with nothing sensitive in it: the command line, paths included, is sent to NCBI (see below).",
+      "Never pass --api-key or --gateway-url: a key on the command line would land in the transcript, and --gateway-url sends every request to another server. Both are on this integration's blocked-flag list; until that list is enforced live (Wave A3b), this note is the guard. Without a key, NCBI allows about 5 requests a second.",
+      "Every request carries the whole command line to NCBI (the X-Datasets-Client-Cmd header, with the OS, version and a per-run id), and it cannot be turned off: never put private paths, names or other sensitive text in the arguments.",
+      "Run `rehydrate` only on a package that `datasets download` made here: it fetches whatever addresses and writes whatever relative paths the package's fetch.txt lists."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.ncbi.nlm.nih.gov"
+    ]
+  }
+}

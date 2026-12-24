@@ -1,0 +1,81 @@
+{
+  "spec": 1,
+  "id": "dev.pill.run-cloud",
+  "name": "Run Cloud",
+  "aliases": ["runcloud", "iOS simulator", "Android emulator", "mobile testing"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud iOS simulators and Android emulators",
+  "about": "Installs your build, taps and types through its screens and takes screenshots, with no device of your own.",
+  "tags": ["ios", "android", "simulator", "emulator", "mobile", "testing", "xcode", "iphone", "apps", "qa"],
+  "setup_url": "https://docs.run.cloud/integrations/mcp",
+  "setup_note": "Sign in with your Run Cloud account and choose the organization to bill; Pill keeps the tokens.",
+  "setup_steps": [
+    { "text": "Press Connect and sign in with Run Cloud in the browser." },
+    { "text": "Choose the organization simulators are billed to, then approve." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Run Cloud runs this MCP server itself. Apps, Xcode project source sent for cloud builds, screenshots and anything typed into a simulator are sent to Run Cloud."
+    },
+    {
+      "title": "Billing guard",
+      "text": "Pill keeps track of every simulator an agent starts, which thread owns it, and when it was last used. An idle one gets a reminder every 15 minutes until it is stopped, and archive or oversized uploads are stopped before they are sent."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.run.cloud/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": ["simulators.read", "apps.read", "builds.read", "offline_access"],
+        "standard": ["simulators.read", "simulators.write", "apps.read", "apps.write", "builds.read", "builds.write", "offline_access"]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Run Cloud: start iOS simulators and Android emulators, install apps, tap, type, screenshot and build Xcode projects.",
+    "recommend_when": "Use for mobile app testing in the cloud: start iOS simulators or Android emulators, install builds, tap, type and screenshot screens, and build Xcode projects remotely. Not for testing web pages (Playwright).",
+    "capability_tags": ["ios", "android", "simulator", "emulator", "mobile-testing", "screenshots", "xcode", "qa"],
+    "quick_examples": [
+      "start_simulator, then install_app and launch_app with an uploaded appId",
+      "create_app_upload with the zipped simulator .app (never an .xcarchive or DerivedData), then PUT the file yourself to the returned signed URL, then finish_app_upload",
+      "set_simulator_tags with pill-handoff=<thread id> to hand a simulator to another thread",
+      "stop_simulator when the test is done"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: apps, Xcode project source sent for cloud builds, screenshots and anything typed into a simulator leave this workspace for Run Cloud.",
+      "Simulators are billed per active minute to the member's organization: stop every one you start with stop_simulator as soon as you are done, and touch it at least every 15 minutes while you still need it. Pill reminds the owning thread of an idle one every 15 minutes.",
+      "A simulator belongs to the thread that started it: Pill warns when another thread drives it. To hand it off, the owner calls set_simulator_tags with pill-handoff=<thread id>; it becomes that thread's on its next call.",
+      "Upload only the zipped simulator .app: Pill refuses an .xcarchive, anything from DerivedData or an upload past its size limit (1024 MiB by default) before it is sent, and warns past 256 MiB.",
+      "On a Read-only grant, only list and look at simulators, apps and builds: never start, drive, install on or stop a simulator. A Read-only sign-in also asks for Run Cloud's read scopes alone, and Pill's remote-MCP engine also refuses tools not marked read-only."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.run.cloud", "api.run.cloud"]
+  }
+}

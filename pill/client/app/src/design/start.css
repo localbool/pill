@@ -1,0 +1,82 @@
+/* Board 10i, the first minutes: Getting started on Home, and the sign-in page shown when the hub's address does not
+   answer. The board's rules, unchanged but for the frame (here the page is the window). */
+
+/* ---------- Getting started: a short list on Home. A line still to do is its action, with the way in at its end.
+   Done, it is the fact, quiet. A line that cannot be done yet is quiet and has no way in ---------- */
+/* UX-06: flat on the ground as every UUX list (no panel): the heading and the rows' words share one edge, each row's
+   hover box hanging 8px past it. */
+.gs{padding-block:8px}
+.gsh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;font:var(--u-t-name,var(--t-name))}
+.gsh h2{margin:0;font:inherit;color:var(--u-text,var(--text))}
+/* The steps share one label column (subgrid): every done step's value starts on the same edge, 12 past the longest
+   name ("Harnesses", "Ready"); a step still to do spans both columns with its own. */
+.gs .gs-steps{grid-template-columns:minmax(64px,max-content) minmax(0,1fr);gap:2px 12px;margin-inline:-8px}
+.gs .gs-steps>li{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.gs .gs-steps>li>.gr{grid-column:1/-1}
+.gr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:var(--u-r-panel,12px);background:none;color:var(--u-text,var(--text));text-align:start;font:var(--u-t-ui,var(--t-ui));box-sizing:border-box}
+button.gr{cursor:pointer}
+button.gr:hover{background:var(--u-hover,var(--control-g))}
+.gr>.ic{color:var(--u-text-2,var(--text-2))}
+.gr.dn,.gr.nx{color:var(--u-text-2,var(--text-2))}
+/* A done step: its name in the shared label column, its value 12 past it. `.bd .gs .gs-steps .gr.dn` outweighs board9c's
+   scoped drawer `.dn` (gap 2px, padding, a scroller), which reaches the phone's frame where the steps sit. */
+.bd .gs .gs-steps .gr.dn{grid-template-columns:subgrid;column-gap:12px;row-gap:0;align-content:center;padding:0 8px;overflow:visible}
+.gv{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gr .one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.home-msgs>.gs{width:100%;max-width:680px;margin:0 auto 16px;box-sizing:border-box}
+.phn .gr{min-height:44px}
+/* UX-27: the phone's Home with no thread yet. The phone's frame is a flex column (board9c's `.phn`), so the steps take
+   the frame's whole width (stretch, past its 12 of padding to the screen's edges, their words on the list's 16) under
+   Home's list, a hairline over them, and scroll on their own when the phone is short. */
+.bd .app.r27.phn>.gs-phn{box-sizing:border-box;flex:0 1 auto;min-height:0;align-self:stretch;max-height:calc(100% - 12px);margin:12px -12px 0;padding:12px 16px 8px;border-top:1px solid var(--u-rule);overflow-y:auto;overscroll-behavior:contain}
+.gs-phn .gsh{min-height:44px}
+.gs-phn .gs-guide{display:inline-flex;align-items:center;min-height:44px}
+
+/* ---------- the sign-in page: the lockup in its corner, the form in the middle ---------- */
+.gate{position:relative;display:grid;align-items:center;min-width:0;min-height:var(--app-h,min(100%,100dvh));max-height:var(--app-h,min(100%,100dvh));padding:var(--u-safe-t,env(safe-area-inset-top,0px)) env(safe-area-inset-right,0px) var(--u-safe-b,env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;background:var(--ground);color:var(--text)}
+.gth{position:absolute;top:var(--u-safe-t,env(safe-area-inset-top,0px));left:env(safe-area-inset-left,0px);display:flex;align-items:center;padding:12px 16px 8px 8px}
+.gth .wmk{margin-right:0}
+/* a phone: the frame's flex column (`.phn`, scoped in 9c/9a, which outranks the unscoped `.gate`) put the form at the top,
+   under the absolute lockup. Here the lockup takes its own row, so its 8px clear space is the form's top edge */
+.gate.phn{display:grid;grid-template-rows:auto minmax(0,1fr) auto;align-items:start;max-width:none;margin:0}
+.gate.phn>.gth{position:static;justify-self:start}
+/* the foot: pill.dev's privacy policy, terms and support, quiet, centred on the bottom edge: a row of the frame's own
+   on every layout, under the form, never over it (a phone held sideways is short: the frame scrolls instead) */
+.gate:has(>.gft):not(.phn){grid-template-rows:1fr auto}
+.gft{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 8px;padding:8px 16px 12px}
+.gft>a{display:inline-flex;align-items:center;min-height:32px;padding:0 8px;border-radius:8px;color:var(--text-2);text-decoration:none;font:var(--t-ui)}
+.gft>a:hover{color:var(--text);background:var(--control-g)}
+.gft>a:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.gate.phn>.gft{padding-bottom:8px}
+@media (pointer:coarse){.gft>a{min-height:44px}}
+.gc{display:grid;gap:20px;align-content:start;justify-items:center;justify-self:center;width:100%;max-width:328px;min-height:306px;padding:0 16px;text-align:center;box-sizing:border-box}
+.gc h1{margin:0;font:var(--t-title);letter-spacing:-.01em}
+.gc .gkv{justify-self:stretch;width:100%;text-align:start}
+.gkv{display:grid;--lw:72px;--fx:12px}
+.gkr{display:grid;grid-template-columns:var(--lw) minmax(0,1fr);column-gap:16px;align-items:center;min-height:32px}
+.gkk{color:var(--text-2);white-space:nowrap;font:var(--t-ui)}
+.gkw{display:flex;min-width:0}
+.gkw>.fld{flex:1}
+.gkr.ger{grid-template-columns:minmax(0,320px);row-gap:4px;align-items:start;padding:4px 0 8px}
+.gkr.ger>.gkk{line-height:20px}
+.gkr.ger>.gkw{flex-direction:column;align-items:stretch;gap:4px}
+.gkr.ger>.gkw>.fld{flex:none;margin-inline:0;padding:0 var(--fx)}
+.frf{color:var(--text);white-space:normal;text-wrap:pretty;font:var(--t-ui)}
+.gkw>.gph{color:var(--text-2);white-space:normal;text-wrap:pretty;font:var(--t-ui)}
+/* the phone app: Scan QR code first, the address under it */
+.gsc{display:grid;gap:8px;justify-items:stretch;justify-self:stretch;width:100%}
+.gsc>.btn{min-height:44px}
+/* opened from a pairing link: what the hub said, and the wait for a signed-in device */
+.gpr{min-height:0}
+.gpw{display:flex;align-items:center;gap:10px;margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+/* a pairing link through a relay other than pill.link: where it goes, confirmed before it pairs */
+.grc{display:grid;gap:20px;justify-items:center;justify-self:stretch;width:100%}
+.grc:focus{outline:none}
+.grv{min-width:0;color:var(--text);overflow-wrap:anywhere;user-select:all}
+.gra{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.phn .gra{flex-direction:column;align-self:stretch;justify-self:stretch}
+.phn .gkr.ger{grid-template-columns:minmax(0,1fr);padding-top:8px}
+.phn .gkr{min-height:44px}
+.phn .gc:has(.gkr.ger .fld){padding-inline:20px}
+/* A finger: Getting started's steps and its guide link are 44px targets on every width (the phone's sheet had them). */
+@media (pointer:coarse){.gs .gs-steps button.gr{min-height:44px}.gs .gs-guide{display:inline-flex;align-items:center;min-height:44px}}

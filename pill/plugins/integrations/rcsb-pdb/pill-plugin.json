@@ -1,0 +1,124 @@
+{
+  "spec": 1,
+  "id": "dev.pill.rcsb-pdb",
+  "name": "RCSB PDB & AlphaFold",
+  "aliases": [
+    "PDB",
+    "AlphaFold",
+    "UniProt",
+    "InterPro",
+    "Foldseek",
+    "protein structure"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Protein structures, AlphaFold models and UniProt data",
+  "about": "Finds experimental and predicted structures, their ligands and similar folds, read-only.",
+  "tags": [
+    "protein",
+    "structures",
+    "pdb",
+    "alphafold",
+    "uniprot",
+    "ligands",
+    "structural-biology",
+    "bioinformatics",
+    "proteins",
+    "folding",
+    "drug-discovery"
+  ],
+  "setup_url": "https://github.com/cyanheads/protein-mcp-server#readme",
+  "setup_note": "Nothing to sign in to: reads public RCSB, PDBe, AlphaFold, UniProt, InterPro and Foldseek services. Needs Node.js 24 or newer.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_mcp",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/cyanheads/protein-mcp-server",
+  "binary_name": "protein-mcp-server",
+  "install": {
+    "strategy": "npm",
+    "version": "0.9.1",
+    "package_spec": "@cyanheads/protein-mcp-server",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "protein-mcp-server",
+    "env_overrides": {
+      "MCP_TRANSPORT_TYPE": "",
+      "STORAGE_PROVIDER_TYPE": "",
+      "OTEL_ENABLED": "false",
+      "LOG_LLM_INTERACTIONS": "false",
+      "LOG_TOOL_FAILURE_PAYLOADS": "false",
+      "RCSB_SEARCH_BASE_URL": "",
+      "RCSB_DATA_BASE_URL": "",
+      "RCSB_FILES_BASE_URL": "",
+      "RCSB_MODELS_BASE_URL": "",
+      "RCSB_ALIGNMENT_BASE_URL": "",
+      "BEACONS_BASE_URL": "",
+      "PDBE_API_BASE_URL": "",
+      "ALPHAFOLD_BASE_URL": "",
+      "MODELARCHIVE_BASE_URL": "",
+      "FOLDSEEK_BASE_URL": "",
+      "UNIPROT_BASE_URL": "",
+      "INTERPRO_BASE_URL": ""
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "config_dir_env": "LOGS_DIR"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Protein structures (read-only MCP): search PDB, fetch PDB/AlphaFold entries, ligands, annotations, similar folds.",
+    "recommend_when": "Use for protein structure research: search the PDB, fetch experimental or AlphaFold predicted structures, UniProt annotations and ligands, and find similar folds (Foldseek). Read-only. Not for gene or genome data (NCBI Datasets).",
+    "capability_tags": [
+      "protein",
+      "structures",
+      "alphafold",
+      "ligands",
+      "uniprot",
+      "folds"
+    ],
+    "quick_examples": [
+      "protein_get_structure: ids [\"4HHB\", \"AF-P04637-F1\"]",
+      "protein_search_structures: kinase structures with a bound inhibitor under 2 Å",
+      "protein_find_similar: folds like 1TUP via Foldseek",
+      "protein_get_annotations: UniProt and InterPro features for P04637"
+    ],
+    "safety_notes": [
+      "Public data, read-only. protein_find_similar and protein_compare_structures send the query structure to Foldseek and RCSB's alignment service.",
+      "The server writes its log files (tool calls and errors) into this profile's own folder, through LOGS_DIR; nothing is written into its install folder."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "alignment.rcsb.org",
+      "alphafold.ebi.ac.uk",
+      "data.rcsb.org",
+      "files.rcsb.org",
+      "modelarchive.org",
+      "models.rcsb.org",
+      "rest.uniprot.org",
+      "search.foldseek.com",
+      "search.rcsb.org",
+      "www.ebi.ac.uk"
+    ]
+  }
+}

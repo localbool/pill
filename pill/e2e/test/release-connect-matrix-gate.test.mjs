@@ -1,0 +1,955 @@
+// The release connect-matrix gate: which changes run it (lib/integration-matrix/gate-paths.mjs) and the
+// entrypoint's calls that run nothing (skip, dry run, bad calls, missing builds, an unsafe environment).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, parseArgs, parseFileList } from "../lib/integration-matrix/gate-paths.mjs";
+import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
+import { UNWAIVABLE, gateReport, isUnwaivable, judgeTier, parseWaivers, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
+import { STUB, UNANSWERED, blockedSince, gateBlocking, leftoverRecords, machineBlocked, markSent, markdown, secretEcho, secretsTyped, syntheticSecret } from "../integration-connect-ui-matrix.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
+const HELPER = resolve(here, "../lib/integration-matrix/gate-paths.mjs");
+const VERDICT = resolve(here, "../lib/integration-matrix/gate-verdict.mjs");
+const TIER1 = resolve(here, "../integration-connect-matrix.mjs");
+const MACOS = resolve(here, "../scripts/integration-matrix-macos.sh");
+const PILL = resolve(here, "../..");
+
+/** Shell programs in `dir` that anyone may run: each only fails, or is `body`. */
+const putBins = (dir, names, body = "exit 1") => {
+  mkdirSync(dir, { recursive: true });
+  for (const name of names) {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+};
+
+/** A changed file under each trigger, as git names it from the repository's root. */
+const TRIGGERED = [
+  "pill/plugins/integrations/github/manifest.json",
+  "pill/crates/hub/src/integrations.rs",
+  "pill/crates/hub/src/integrations/catalog.rs",
+  "pill/crates/hub/src/way_in.rs",
+  "pill/crates/node/src/integrations.rs",
+  "pill/crates/node/src/integrations/runner.rs",
+  "pill/crates/plugin/src/integration.rs",
+  "pill/crates/plugin/src/installer.rs",
+  "pill/crates/plugin/src/bin/pill-quickbooks.rs",
+  "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
+  "pill/crates/record/src/reduce/integrations.rs",
+  "pill/client/app/src/settings/integrations/ConnectSheet.tsx",
+  "pill/client/app/src/settings/Integrations.tsx",
+  "pill/crates/proto/src/integrations.rs",
+  "pill/crates/proto/src/integrations_exec.rs",
+  "pill/crates/hub/src/remote_mcp_oauth.rs",
+  "pill/client/app/src/design/integrations.css",
+  "pill/e2e/integration-connect-matrix.mjs",
+  "pill/e2e/integration-connect-ui-matrix.mjs",
+  "pill/e2e/lib/integration-matrix/verdict.mjs",
+  "pill/e2e/lib/integration-matrix/known-waivers.txt",
+  "pill/e2e/scripts/release-connect-matrix-gate.sh",
+  "pill/client/app/test/integrations-live-node.mjs",
+];
+
+/** The channels' programs, beside the built-in helpers' sources: they ship with the hub, and no tier runs one. */
+const CHANNEL_SOURCES = ["pill-linq", "pill-photon", "pill-sendblue", "pill-telegram", "pill-whatsapp"].map((name) => `pill/crates/plugin/src/bin/${name}.rs`);
+
+const UNRELATED = [
+  ...CHANNEL_SOURCES,
+  "README.md",
+  "pill/docs/integrations.md",
+  "pill/client/app/src/styles/theme.css",
+  "pill/client/app/src/settings/General.tsx",
+  "pill/crates/hub/src/runner.rs",
+  "pill/crates/hub/src/way_out.rs",
+  "pill/crates/node/src/integration_egress.rs",
+  "pill/crates/record/src/reduce/integration_sessions.rs",
+  "pill/crates/plugin/src/manifest.rs",
+  "pill/crates/plugin/src/bin/pill.rs",
+  "pill/crates/plugin/src/bin/other.rs",
+  "pill/crates/plugin/src/bin/pill-quickbooks.md",
+  "pill/crates/plugin/src/bin/pill-quickbooks_rs",
+  "pill/crates/plugin/src/bin/pill-x/notes.rs",
+  "pill/crates/plugin/src/pill-quickbooks.rs",
+  "pill/crates/shim/src/bin/pill-quickbooks.rs",
+  "pill/plugins/harnesses/codex/manifest.json",
+  "pill/crates/proto/src/lib.rs",
+  "pill/crates/hub/src/remote_mcp.rs",
+  "pill/client/app/src/design/base.css",
+  "pill/e2e/hive-bench.mjs",
+  "pill/e2e/lib/hub.mjs",
+  "pill/e2e/scripts/integration-matrix-boat.sh",
+  "crates/plugin-guard/src/lib.rs",
+  "pill/plugins/integrationsx/readme.md",
+];
+
+test("every trigger path, and a file under or named for it, runs the gate", () => {
+  for (const t of TRIGGER_PATHS) assert.equal(matchTrigger(t), t, t);
+  for (const p of TRIGGERED) assert.ok(matchTrigger(p), `${p} should trigger`);
+  // Each trigger is hit by at least one realistic change above.
+  for (const t of TRIGGER_PATHS) assert.ok(TRIGGERED.some((p) => matchTrigger(p) === t), `no case for ${t}`);
+});
+
+test("every built-in helper's source runs the gate", () => {
+  const helpers = [...builtInHelpers()];
+  for (const helper of helpers) {
+    const source = `crates/plugin/src/bin/${helper}.rs`;
+    const trigger = `pill/${source}`;
+    assert.ok(existsSync(join(PILL, source)), `${source} moved: the gate no longer sees ${helper} change`);
+    assert.deepEqual(decide({ files: [`pill/${source}`] }).matched, [{ path: `pill/${source}`, trigger }]);
+    assert.equal(matchTrigger(source), trigger, "from the inner pill/ folder");
+  }
+  // No other program there is one: a helper the node drops leaves no trigger behind.
+  const bin = "pill/crates/plugin/src/bin/";
+  assert.deepEqual(TRIGGER_PATHS.filter((t) => t.startsWith(bin)).sort(), helpers.map((h) => `${bin}${h}.rs`).sort());
+});
+
+test("a channel's program, or any other beside the helpers, skips", () => {
+  const helpers = builtInHelpers();
+  const others = readdirSync(join(PILL, "crates/plugin/src/bin")).filter((f) => !helpers.has(f.replace(/\.rs$/, ""))).map((f) => `pill/crates/plugin/src/bin/${f}`);
+  for (const source of CHANNEL_SOURCES) assert.ok(others.includes(source), `${source} moved, or is a built-in helper now`);
+  for (const source of others) assert.equal(matchTrigger(source), null, `${source} should not trigger`);
+  assert.equal(decide({ files: others }).run, false);
+});
+
+test("docs, styles and other code skip cleanly", () => {
+  for (const p of UNRELATED) assert.equal(matchTrigger(p), null, `${p} should not trigger`);
+  const d = decide({ files: UNRELATED });
+  assert.equal(d.run, false);
+  assert.equal(d.reason, SKIP_MESSAGE);
+  assert.equal(d.reason, "skip: no integration/auth/setup-sheet/node-runner changes");
+  assert.deepEqual(d.matched, []);
+  assert.deepEqual(decide({ files: [] }).run, false);
+});
+
+test("--force runs whatever changed", () => {
+  assert.equal(decide({ files: UNRELATED, force: true }).run, true);
+  assert.equal(decide({ files: [], force: true }).reason, "forced");
+  const mixed = decide({ files: [...UNRELATED, TRIGGERED[0]] });
+  assert.equal(mixed.run, true);
+  assert.deepEqual(mixed.matched, [{ path: TRIGGERED[0], trigger: "pill/plugins/integrations" }]);
+});
+
+test("paths are read from the repository's root, inner-folder and ./ paths too", () => {
+  assert.equal(normalizePath("./crates/hub/src/way_in.rs"), "pill/crates/hub/src/way_in.rs");
+  assert.equal(normalizePath("pill\\plugins\\integrations\\x.json"), "pill/plugins/integrations/x.json");
+  assert.equal(normalizePath('"pill/crates/hub/src/way_in.rs"'), "pill/crates/hub/src/way_in.rs");
+  assert.equal(normalizePath("  "), "");
+  assert.equal(matchTrigger("plugins/integrations/linear/manifest.json"), "pill/plugins/integrations");
+  assert.equal(matchTrigger("PILL/CRATES/HUB/SRC/WAY_IN.RS"), "pill/crates/hub/src/way_in.rs");
+  assert.deepEqual(parseFileList("a\n# note\n\nb,c\0d\r\n"), ["a", "b", "c", "d"]);
+});
+
+test("git diff --name-status lines count by their paths, both of a rename", () => {
+  assert.equal(normalizePath("M\tpill/crates/hub/src/integrations.rs"), "pill/crates/hub/src/integrations.rs");
+  assert.equal(normalizePath("R100\tpill/a.rs\tpill/b.rs"), "pill/b.rs");
+  assert.deepEqual(parseFileList("M\tpill/a.rs\nR087\tpill/crates/hub/src/way_in.rs\tpill/crates/hub/src/way_out.rs\nD\tpill/c.rs\n"), ["pill/a.rs", "pill/crates/hub/src/way_in.rs", "pill/crates/hub/src/way_out.rs", "pill/c.rs"]);
+  assert.equal(main(["--stdin"], { stdinText: "M\tpill/crates/hub/src/integrations.rs\n" }).run, true);
+  // Moved off a trigger path: still a change to it.
+  assert.equal(main(["--stdin"], { stdinText: "R100\tpill/crates/hub/src/way_in.rs\tpill/crates/hub/src/entry.rs\n" }).run, true);
+  assert.equal(main(["--stdin"], { stdinText: "M\tREADME.md\nA\tpill/docs/x.md\n" }).run, false);
+  assert.equal(decide({ files: ["a", "./a", "pill/a"] }).files, 1);
+});
+
+test("helper flags", () => {
+  assert.throws(() => parseArgs([]), /give --changed-paths/);
+  assert.throws(() => parseArgs(["--nope"]), /unknown flag/);
+  assert.throws(() => parseArgs(["--files"]), /needs a value/);
+  assert.deepEqual(parseArgs(["--files=a,b", "--files", "c"]).files, ["a", "b", "c"]);
+  assert.equal(parseArgs(["--force"]).force, true);
+  assert.equal(main(["--stdin"], { stdinText: "pill/crates/hub/src/way_in.rs\n" }).run, true);
+  assert.equal(main(["--stdin"], { stdinText: "README.md\n" }).run, false);
+  assert.throws(() => changedPaths("--output=/tmp/x"), /BASE\.\.HEAD/);
+  assert.throws(() => changedPaths("main"), /BASE\.\.HEAD/);
+});
+
+const hasGit = spawnSync("git", ["--version"]).status === 0;
+
+test("--changed-paths reads git's diff for the range", { skip: !hasGit && "no git" }, () => {
+  const repo = mkdtempSync(join(tmpdir(), "gate-git-"));
+  try {
+    const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { stdio: "pipe" }).toString().trim();
+    git("init", "-q");
+    writeFileSync(join(repo, "README.md"), "x\n");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    mkdirSync(join(repo, "pill/crates/hub/src"), { recursive: true });
+    writeFileSync(join(repo, "pill/crates/hub/src/way_in.rs"), "// x\n");
+    git("add", "-A");
+    git("commit", "-qm", "way in");
+    assert.deepEqual(changedPaths(`${base}..HEAD`, repo), ["pill/crates/hub/src/way_in.rs"]);
+    const out = JSON.parse(execFileSync(process.execPath, [HELPER, "--changed-paths", `${base}..HEAD`, "--repo", repo]).toString());
+    assert.equal(out.run, true);
+    const docs = JSON.parse(execFileSync(process.execPath, [HELPER, "--changed-paths", `${base}~0..${base}`, "--repo", repo]).toString());
+    assert.equal(docs.run, false);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ the entrypoint
+
+const gate = (args, { input, env } = {}) => {
+  const r = spawnSync("bash", [GATE, ...args], { input, encoding: "utf8", env: { ...process.env, ...env }, timeout: 60_000 });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+};
+
+test("gate: unrelated changes skip with exit 0 and a passing gate.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-out-"));
+  try {
+    const r = gate(["--files", "README.md,pill/client/app/src/styles/theme.css", "--out", dir]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^skip: no integration\/auth\/setup-sheet\/node-runner changes$/m);
+    const j = JSON.parse(readFileSync(join(dir, "gate.json"), "utf8"));
+    assert.equal(j.pass, true);
+    assert.equal(j.decision.run, false);
+    const s = gate(["--stdin"], { input: "pill/docs/a.md\npill/README.md\n" });
+    assert.equal(s.code, 0, s.err);
+    assert.match(s.out, /^skip: /m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gate: a trigger path (or --force) plans both tiers against the isolated harnesses", () => {
+  const r = gate(["--files", "pill/crates/hub/src/way_in.rs", "--dry-run", "--only", "github,linear", "--os", "linux"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^tier1: node \S+integration-connect-matrix\.mjs --gate --tier 1 .*--os linux --only github,linear$/m);
+  assert.match(r.out, /^tier2: node \S+integration-connect-ui-matrix\.mjs --gate .*--only github,linear$/m);
+  assert.doesNotMatch(r.out, /pill\.tail/);
+  const f = gate(["--files", "README.md", "--force", "--dry-run", "--tier1-only"]);
+  assert.equal(f.code, 0, f.err);
+  assert.match(f.out, /"reason":"forced"/);
+  assert.match(f.out, /^tier1: /m);
+  assert.doesNotMatch(f.out, /^tier2: /m);
+  const t2 = gate(["--stdin", "--dry-run", "--tier2-only"], { input: "pill/plugins/integrations/exa/manifest.json\n" });
+  assert.equal(t2.code, 0, t2.err);
+  assert.doesNotMatch(t2.out, /^tier1: /m);
+  assert.match(t2.out, /^tier2: /m);
+});
+
+test("gate: bad calls exit 2", () => {
+  assert.equal(gate([]).code, 2);
+  assert.equal(gate(["--force", "--tier1-only", "--tier2-only"]).code, 2);
+  assert.equal(gate(["--force", "--os", "windows"]).code, 2);
+  assert.equal(gate(["--nope"]).code, 2);
+  assert.equal(gate(["--changed-paths", "not-a-range"]).code, 2);
+  const h = gate(["--help"]);
+  assert.equal(h.code, 0);
+  assert.match(h.out, /--changed-paths BASE\.\.HEAD/);
+});
+
+test("gate: a triggered run with nothing built fails closed (exit 3), never a pass", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-out-"));
+  try {
+    const r = gate(["--force", "--tier1-only", "--bin-dir", join(dir, "no-bins"), "--out", join(dir, "out")]);
+    assert.equal(r.code, 3, r.err);
+    assert.match(r.err, /missing .*\n.*tier1: .*pill-hub/);
+    assert.equal(JSON.parse(readFileSync(join(dir, "out", "gate.json"), "utf8")).pass, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gate: without --build, a built-in helper missing beside pill-node is exit 3 and named, never a run", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gate-helpers-")));
+  try {
+    const bins = join(dir, "bin");
+    const helpers = [...builtInHelpers()];
+    const run = () => {
+      const r = gate(["--force", "--tier1-only", "--only", "github", "--bin-dir", bins, "--out", join(dir, "out")]);
+      return { ...r, missing: [...r.err.matchAll(/^ {2}tier1: (.*)$/gm)].map((m) => m[1]) };
+    };
+    putBins(bins, ["pill-hub", "pill-node", ...helpers]);
+    assert.equal(run().code, 1, "nothing missing: tier 1 runs (and its stub hub fails it)");
+    for (const helper of helpers) {
+      rmSync(join(bins, helper));
+      const gone = run();
+      assert.deepEqual([gone.code, gone.missing], [3, [join(bins, helper)]], gone.err);
+      assert.match(JSON.parse(readFileSync(join(dir, "out", "gate.json"), "utf8")).error, new RegExp(`missing build outputs: .*${helper}`));
+      assert.equal(existsSync(join(dir, "out", "tier1.log")), false);
+      writeFileSync(join(bins, helper), "", { mode: 0o644 });
+      assert.deepEqual(run().missing, [join(bins, helper)], "a file nobody may run");
+      // A folder has execute bits, yet is no program.
+      rmSync(join(bins, helper));
+      mkdirSync(join(bins, helper), { mode: 0o755 });
+      const folder = run();
+      assert.deepEqual([folder.code, folder.missing], [3, [join(bins, helper)]], "a folder of its name");
+      rmSync(join(bins, helper), { recursive: true });
+      putBins(bins, [helper]);
+    }
+    // A linked pill-node: the node looks beside the real one.
+    const real = join(dir, "real");
+    mkdirSync(real);
+    renameSync(join(bins, "pill-node"), join(real, "pill-node"));
+    symlinkSync(join(real, "pill-node"), join(bins, "pill-node"));
+    assert.deepEqual(run().missing, helpers.map((h) => join(real, h)));
+    putBins(real, helpers);
+    assert.equal(run().code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gate: hub settings are dropped and anything still naming pill.tail is refused before a run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-env-"));
+  try {
+    const bins = join(dir, "bin");
+    mkdirSync(bins);
+    for (const b of ["pill-hub", "pill-node"]) {
+      writeFileSync(join(bins, b), "#!/bin/sh\necho ran >>\"$0.ran\"\nexit 0\n");
+      chmodSync(join(bins, b), 0o755);
+    }
+    const r = gate(["--force", "--tier1-only", "--bin-dir", bins, "--out", join(dir, "out")], { env: { PILL_HUB_URL: "https://pill.tail", PILL_DEMO_HUB_ENV: "{}", SOME_REMOTE: "https://pill.tail/x" } });
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, /dropping PILL_HUB_URL/);
+    assert.match(r.err, /dropping PILL_DEMO_HUB_ENV/);
+    assert.match(r.err, /refusing: the environment still names pill\.tail \(SOME_REMOTE \)/);
+    assert.throws(() => readFileSync(join(bins, "pill-hub.ran")), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ waivers and the verdict
+
+const t1Report = (breaches) => ({ gate: { breaches } });
+const t2Report = (records, cells = [{ cell: "desktop-dark" }]) => ({ cells, records });
+
+test("waiver files: id:kind lines, # comments, a bad line refused", () => {
+  assert.deepEqual([...parseWaivers("# known before 0.9\ngithub:install_asset_404  # vendor 404\n\nnotion:phantom-row-end\nlinear:stuck-disabled\n")], ["github:install_asset_404", "notion:phantom-row-end", "linear:stuck-disabled"]);
+  assert.throws(() => parseWaivers("ok:kind\n*:phantom-row-end\n"), /line 2: .*\* in its id/);
+  assert.equal(parseWaivers("").size, 0);
+  assert.throws(() => parseWaivers("github install_asset_404\n"), /line 1/);
+  assert.throws(() => parseWaivers("ok:kind\n-x:y\n"), /line 2/);
+});
+
+test("a tier's breaches: Tier 1 from its gate, Tier 2 every P1 plus harness and raw-error; a failed cell is unwaivable", () => {
+  assert.deepEqual(tierBreaches("tier1", t1Report([{ id: "a", kind: "install_asset_404", severity: "P1" }])).breaches, [{ id: "a", kind: "install_asset_404", severity: "P1" }]);
+  assert.match(tierBreaches("tier1", {}).unwaivable[0], /no gate section/);
+  assert.match(tierBreaches("tier2", null).unwaivable[0], /could not be read/);
+  const recs = [{ id: "x", cell: "phone-light", findings: [{ sev: "P1", code: "stuck-disabled" }, { sev: "P2", code: "raw-error" }, { sev: "P2", code: "harness" }, { sev: "P2", code: "error-silent" }] }];
+  assert.deepEqual(gateBlocking(recs).map((b) => b.code), ["stuck-disabled", "raw-error", "harness"]);
+  const t2 = tierBreaches("tier2", t2Report(recs, [{ cell: "phone-light" }, { cell: "ipad-dark", error: "the worker exited 137" }]));
+  assert.equal(t2.breaches.length, 3);
+  assert.match(t2.unwaivable[0], /ipad-dark could not run: the worker exited 137/);
+});
+
+test("judging a tier: waived breaches pass (exit 0 at the gate), a new one or a crash fails", () => {
+  const w = new Set(["a:install_asset_404", "x:raw-error"]);
+  const waived = judgeTier("tier1", 1, t1Report([{ id: "a", kind: "install_asset_404" }, { id: "a", kind: "install_asset_404" }]), w);
+  assert.equal(waived.pass, true);
+  assert.deepEqual(waived.waived.map((g) => [g.key, g.count]), [["a:install_asset_404", 2]]);
+  const fresh = judgeTier("tier1", 1, t1Report([{ id: "a", kind: "install_asset_404" }, { id: "b", kind: "phantom_connected_test" }]), w);
+  assert.equal(fresh.pass, false);
+  assert.deepEqual(fresh.new_breaches.map((g) => g.key), ["b:phantom_connected_test"]);
+  assert.equal(judgeTier("tier1", 2, null, w).pass, false);
+  assert.equal(judgeTier("tier1", 1, t1Report([]), w).pass, false, "exit 1 with nothing named is not a pass");
+  assert.equal(judgeTier("tier1", 0, null, w).pass, true);
+  const cellDied = judgeTier("tier2", 1, t2Report([{ id: "x", cell: "c", findings: [{ sev: "P2", code: "raw-error" }] }], [{ cell: "c", error: "exited 1" }]), w);
+  assert.equal(cellDied.pass, false, "a failed cell is never waived");
+  const g = gateReport({ decision: { run: true }, out: "/o", tier1: 1, reports: { tier1: t1Report([{ id: "a", kind: "install_asset_404" }]) }, waivers: new Set(["a:install_asset_404", "z:unused"]) });
+  assert.equal(g.pass, true);
+  assert.deepEqual(g.unused_waivers, ["z:unused"]);
+  assert.equal(gateReport({ decision: { run: true }, out: "/o" }).pass, false, "a run with no tier is no pass");
+  assert.equal(gateReport({ decision: { run: false }, out: "/o" }).pass, true);
+  assert.equal(gateReport({ decision: { run: true }, out: "/o", error: "build failed (exit 101)" }).pass, false);
+});
+
+test("gate-verdict CLI: waived → exit 0, new → exit 1, gate.json escaped and complete", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate "out" '));
+  try {
+    writeFileSync(join(dir, "tier1.json"), JSON.stringify(t1Report([{ id: "a", kind: "install_asset_404", severity: "P1" }])));
+    writeFileSync(join(dir, "tier2.json"), JSON.stringify(t2Report([{ id: "x", cell: "desktop-dark", findings: [{ sev: "P1", code: "stuck-disabled" }] }])));
+    const waivers = join(dir, "waivers.txt");
+    writeFileSync(waivers, "a:install_asset_404\nx:stuck-disabled\n");
+    const run = (...extra) => spawnSync(process.execPath, [VERDICT, "--out", dir, "--decision", JSON.stringify({ run: true, reason: "forced" }), "--tier1", "1", "--tier2", "1", ...extra], { encoding: "utf8" });
+    const ok = run("--known-waivers", waivers);
+    assert.equal(ok.status, 0, ok.stderr);
+    let j = JSON.parse(readFileSync(join(dir, "gate.json"), "utf8"));
+    assert.equal(j.pass, true);
+    assert.equal(j.out, dir);
+    assert.deepEqual(j.waived.map((w) => `${w.tier} ${w.key}`), ["tier1 a:install_asset_404", "tier2 x:stuck-disabled"]);
+    assert.deepEqual(j.new_breaches, []);
+    const none = run();
+    assert.equal(none.status, 1);
+    j = JSON.parse(readFileSync(join(dir, "gate.json"), "utf8"));
+    assert.equal(j.pass, false);
+    assert.equal(j.new_breaches.length, 2);
+    assert.match(none.stderr, /new: tier1 a:install_asset_404/);
+    writeFileSync(waivers, "a:install_asset_404\n");
+    const partly = run("--known-waivers", waivers);
+    assert.equal(partly.status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "gate.json"), "utf8")).new_breaches.map((b) => b.key), ["x:stuck-disabled"]);
+    assert.equal(spawnSync(process.execPath, [VERDICT, "--check-waivers", join(dir, "nope.txt")]).status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a check that did not run is never waived: the file is refused (exit 2) and judgeTier never subtracts it", () => {
+  assert.deepEqual([...UNWAIVABLE].sort(), ["harness", "harness_crash", "profile_row_unreadable", "rows-unreadable"]);
+  for (const k of UNWAIVABLE) {
+    assert.equal(isUnwaivable(k), true);
+    assert.throws(() => parseWaivers(`# known\nok:install_asset_404\nx:${k}\n`), new RegExp(`line 3: "${k}" says a check did not run`));
+    assert.throws(() => parseWaivers(`*:${k}\n`), /line 1/);
+  }
+  assert.equal(isUnwaivable("harness-ish"), false);
+  assert.equal(parseWaivers("x:harness-ish\n").size, 1, "only the exact code is unwaivable");
+  const dir = mkdtempSync(join(tmpdir(), "gate-unw-"));
+  try {
+    for (const k of UNWAIVABLE) {
+      const f = join(dir, `${k}.txt`);
+      writeFileSync(f, `a:install_asset_404\nx:${k}\n`);
+      const r = spawnSync(process.execPath, [VERDICT, "--check-waivers", f], { encoding: "utf8" });
+      assert.equal(r.status, 2, `${k}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /never waived/);
+      assert.equal(gate(["--force", "--dry-run", "--known-waivers", f]).code, 2, `${k}: the gate refuses the file too`);
+    }
+    const good = join(dir, "good.txt");
+    writeFileSync(good, "# literal ids only\nnotion:phantom-row-end\na:install_asset_404\n");
+    assert.equal(spawnSync(process.execPath, [VERDICT, "--check-waivers", good]).status, 0);
+    // `*` in an id waives nothing (no glob; only rows-unreadable, never waived, is recorded under `*`): refused.
+    const star = join(dir, "star.txt");
+    writeFileSync(star, "a:install_asset_404\n*:phantom-row-end\n");
+    const r = spawnSync(process.execPath, [VERDICT, "--check-waivers", star], { encoding: "utf8" });
+    assert.equal(r.status, 2, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /line 2: .*\* in its id/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Even a set of keys built by hand never subtracts them.
+  const all = new Set(["a:harness_crash", "a:profile_row_unreadable", "x:harness", "*:rows-unreadable", "a:install_asset_404"]);
+  const t1 = judgeTier("tier1", 1, t1Report([{ id: "a", kind: "harness_crash" }, { id: "a", kind: "profile_row_unreadable" }, { id: "a", kind: "install_asset_404" }]), all);
+  assert.equal(t1.pass, false);
+  assert.deepEqual(t1.waived.map((g) => g.key), ["a:install_asset_404"]);
+  assert.deepEqual(t1.new_breaches.map((g) => g.key), ["a:harness_crash", "a:profile_row_unreadable"]);
+  const t2 = judgeTier("tier2", 1, t2Report([{ id: "x", cell: "c", findings: [{ sev: "P2", code: "harness" }] }, { id: "*", cell: "c", findings: [{ sev: "P1", code: "rows-unreadable" }] }]), all);
+  assert.equal(t2.pass, false);
+  assert.deepEqual(t2.waived, []);
+  assert.deepEqual(t2.new_breaches.map((g) => g.key), ["*:rows-unreadable", "x:harness"]);
+});
+
+test("Tier 2: phantom-row-end is one breach per leftover id, waived per id, never by a `*` line", () => {
+  const recs = ["notion", "linear"].map((id) => ({ id, cell: "desktop-dark", phase: "end", findings: [{ sev: "P1", code: "phantom-row-end" }] }));
+  assert.deepEqual(gateBlocking(recs).map((b) => `${b.id}:${b.code}`), ["notion:phantom-row-end", "linear:phantom-row-end"]);
+  const one = judgeTier("tier2", 1, t2Report(recs), new Set(["notion:phantom-row-end"]));
+  assert.equal(one.pass, false);
+  assert.deepEqual(one.new_breaches.map((g) => g.key), ["linear:phantom-row-end"]);
+  for (const line of ["*:phantom-row-end", "no*tion:phantom-row-end", "notion*:phantom-row-end", "*.x:install_asset_404"]) assert.throws(() => parseWaivers(`${line}\n`), /line 1: .*\* in its id/, line);
+  // A `*` in the kind is no id: the generic shape check refuses it.
+  assert.throws(() => parseWaivers("notion:*\n"), /line 1: .* is not id:kind/);
+  // Even a set built by hand with a `*` key never subtracts every id.
+  const star = judgeTier("tier2", 1, t2Report(recs), new Set(["*:phantom-row-end"]));
+  assert.equal(star.pass, false, "`*` is never a glob");
+  assert.equal(star.new_breaches.length, 2);
+  assert.equal(judgeTier("tier2", 1, t2Report(recs), parseWaivers("notion:phantom-row-end\nlinear:phantom-row-end\n")).pass, true);
+});
+
+test("Tier 2: an instant add is excused only with no machine call held, refused or unanswered since its press-through began", () => {
+  const sent = [
+    { name: "integration.install", step: "", held: true },
+    { name: "integration.profile_secrets_status", step: "" },
+    { name: "integration.connect", step: "" },
+  ];
+  const read = (list, gen = "g1") => ({ gen, sent: list });
+  const at = (n, gen = "g1") => ({ gen, n });
+  assert.deepEqual(blockedSince(read(sent), at(0)), ["install(held)"]);
+  assert.deepEqual(blockedSince(read(sent), at(1)), [], "calls before the press-through began are not its own");
+  assert.deepEqual(blockedSince(read([...sent, { name: "integration.owner_step", step: "probe", refused: "no such host" }]), at(1)), ["owner_step:probe(refused)"]);
+  // A keyless hosted server (coingecko, kiwi) makes no machine call at all.
+  assert.deepEqual(blockedSince(read([{ name: "integration.connect" }, { name: "integration.profile_add" }]), at(0)), []);
+  // Fails closed: no `__um` (null), a read that is not one, or a list that is not one.
+  assert.deepEqual(blockedSince(undefined, at(3)), ["__um.sent unreadable"]);
+  assert.deepEqual(blockedSince(null, at(0)), ["__um.sent unreadable"], "a page with no __um is never a clean empty list");
+  assert.deepEqual(blockedSince(sent, at(0)), ["__um.sent unreadable"], "a bare list carries no install: unreadable");
+  assert.deepEqual(blockedSince({ gen: "g1", sent: null }, at(0)), ["__um.sent unreadable"]);
+  // A mark past its end, or one taken on another install (the page reloaded, the STUB began a new list), is a reset.
+  assert.deepEqual(blockedSince(read([]), at(3)), ["__um.sent was reset"]);
+  assert.deepEqual(blockedSince(read(sent), at(4)), ["__um.sent was reset"]);
+  assert.deepEqual(blockedSince(read(sent, "g2"), at(1)), ["__um.sent was reset"], "a reloaded list grown back past the mark");
+  assert.deepEqual(blockedSince(read(sent, "g2"), at(0)), ["__um.sent was reset"], "even from 0");
+  assert.deepEqual(blockedSince(read(sent, ""), at(1)), ["__um.sent was reset"], "an install with no gen is not the mark's");
+  assert.deepEqual(blockedSince(read(sent), at(3)), [], "a mark at the end is a pass with no call yet");
+  // A mark with no install (it could not be read): from its n on any list, over-reporting rather than hiding.
+  assert.deepEqual(blockedSince(read(sent, "g2"), { gen: "", n: 0 }), ["install(held)"]);
+  assert.deepEqual(blockedSince(read(sent)), ["install(held)"], "no mark reads from 0");
+});
+
+test("Tier 2 --real: a machine call counts until the real node answers it ok; refused or unanswered ones block", () => {
+  const real = [
+    { name: "integration.connect", refused: "" },
+    { name: "integration.profile_add", refused: "" },
+    { name: "integration.install", step: "", refused: "" },
+    { name: "integration.profile_test", step: "probe", refused: "e2e-secret is not a valid key" },
+    { name: "integration.owner_step", step: "probe", refused: UNANSWERED },
+  ];
+  const read = { gen: "g", sent: real };
+  assert.deepEqual(blockedSince(read, { gen: "g", n: 0 }), ["profile_test:probe(refused)", "owner_step:probe(unanswered)"]);
+  assert.deepEqual(blockedSince({ gen: "g", sent: real.slice(0, 3) }, { gen: "g", n: 0 }), [], "a real install answered ok, and a keyless hosted add, block nothing");
+});
+
+/** The STUB in a fake page: its Worker wrapper, a worker that answers only what it is told to. */
+function stubPage() {
+  const sent = [];
+  class FakeWorker {
+    constructor() { this.ls = []; }
+    addEventListener(type, fn) { if (type === "message") this.ls.push(fn); }
+    set onmessage(fn) { this.ls.push(fn); }
+    get onmessage() { return null; }
+    dispatchEvent(ev) { for (const fn of this.ls) fn(ev); return true; }
+    postMessage(m) { sent.push(m); }
+  }
+  class MessageEvent { constructor(type, init) { this.type = type; this.data = init?.data; } }
+  const g = { Worker: FakeWorker, location: { origin: "http://127.0.0.1" }, window: {}, MessageEvent };
+  g.globalThis = g;
+  new Function("globalThis", "window", "location", "MessageEvent", "setTimeout", `with (globalThis) { ${STUB({})} }`)(g, g.window, g.location, MessageEvent, (fn) => fn());
+  const w = new g.Worker("x");
+  const got = [];
+  w.addEventListener("message", (ev) => got.push(ev.data));
+  const answer = (id, ok, reason = "") => w.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: ok ? { id, ok: true, rev: 1 } : { id, ok: false, reason } } }));
+  const raw = (data) => w.dispatchEvent(new MessageEvent("message", { data }));
+  return { g, w, sent, got, answer, raw, um: g.__um };
+}
+
+test("Tier 2 STUB: a new gen every install; in real mode each machine call is matched to its answer by id", () => {
+  const a = stubPage();
+  const b = stubPage();
+  assert.match(a.um.gen, /^[0-9a-z]+-[0-9a-z]+$/);
+  assert.notEqual(a.um.gen, b.um.gen, "a reload (a new install) is a new gen");
+  const { um, w, sent, answer } = a;
+  um.mode = "real";
+  w.postMessage({ op: "cmd", id: 1, name: "integration.install", args: {} });
+  w.postMessage({ op: "cmd", id: 2, name: "integration.profile_test", args: { step: "probe" } });
+  w.postMessage({ op: "cmd", id: 3, name: "integration.owner_step", args: { step: "probe" } });
+  w.postMessage({ op: "cmd", id: 4, name: "integration.owner_step_cancel", args: {} });
+  w.postMessage({ op: "cmd", id: 5, name: "integration.connect", args: {} });
+  assert.equal(sent.length, 5, "real mode lets every call through to the worker");
+  answer(1, true);
+  answer(2, false, "its test failed: 401 Unauthorized, the key e2e-secret-0-abc is not valid for this account");
+  answer(4, false, "no such session");
+  answer(5, true);
+  answer(99, false, "someone else's answer");
+  const blocked = blockedSince({ gen: um.gen, sent: um.sent }, { gen: um.gen, n: 0 });
+  assert.deepEqual(blocked, ["profile_test:probe(refused)", "owner_step:probe(unanswered)"]);
+  assert.equal(um.sent[1].refused.length, 40, "a refusal's reason is kept short");
+  assert.equal(um.sent[3].refused, undefined, "a cancel is never counted, refused or not");
+  // Stubbed modes answer in the page and never wait on the worker.
+  um.mode = "fail";
+  um.reason = "nope";
+  w.postMessage({ op: "cmd", id: 6, name: "integration.install", args: {} });
+  assert.equal(sent.length, 5);
+  assert.equal(um.sent.at(-1).refused, "nope");
+});
+
+test("Tier 2 STUB --real: a command the hub took whose machine said no (output.ok false) is refused, not settled", () => {
+  const { um, w, raw } = stubPage();
+  um.mode = "real";
+  const ids = ["integration.profile_test", "integration.install", "integration.owner_step", "integration.profile_test", "integration.install", "integration.profile_test"];
+  ids.forEach((name, i) => w.postMessage({ op: "cmd", id: i + 1, name, args: { step: "probe" } }));
+  // Taken by the hub, failed on the machine: each blocks, with the machine's own words.
+  raw({ op: "answer", answer: { id: 1, ok: true, rev: 2, output: { kind: "integration_tested", ok: false, error: "401 Unauthorized: invalid key" } } });
+  raw({ op: "answer", answer: { id: 2, ok: true, rev: 2, output: { kind: "integration_installed", ok: false, installed: false, error: { code: "asset_404" } } } });
+  raw({ op: "answer", answer: { id: 3, ok: true, rev: 2, output: { kind: "integration_owner_step", ok: false, stdout: "", stderr: "", exit_code: 1 } } });
+  // Taken and ok (or no `ok` in its output): settled.
+  raw({ op: "answer", answer: { id: 4, ok: true, rev: 2, output: { kind: "integration_tested", ok: true } } });
+  raw({ op: "answer", answer: { id: 5, ok: true, rev: 2, output: { kind: "integration_installed", installed: true } } });
+  // A patch that throws (the Studio server read as Linux, a field that cannot be read) never skips the settling.
+  um.studio = "nod_studio";
+  um.studioOs = "linux";
+  raw({ op: "answer", answer: { id: 6, ok: true, rev: 2, output: { kind: "integration_tested", ok: true } }, get boom() { throw new Error("unreadable"); } });
+  assert.equal(um.sent[0].refused, "401 Unauthorized: invalid key");
+  assert.equal(um.sent[1].refused, '{"code":"asset_404"}');
+  assert.equal(um.sent[2].refused, "refused", "no reason given: still refused");
+  assert.equal(um.sent[3].refused, undefined);
+  assert.equal(um.sent[4].refused, undefined);
+  assert.equal(um.sent[5].refused, undefined, "settled though the patch threw");
+  assert.deepEqual(blockedSince({ gen: um.gen, sent: um.sent }, { gen: um.gen, n: 0 }), ["profile_test:probe(refused)", "install:probe(refused)", "owner_step:probe(refused)"]);
+});
+
+test("Tier 2 markSent/machineBlocked: a failed or missing read counts as blocked, a failed mark reads from 0", async () => {
+  const appOf = (...answers) => {
+    let n = 0;
+    return {
+      calls: () => n,
+      run: async () => {
+        const a = answers[Math.min(n++, answers.length - 1)];
+        if (a instanceof Error) throw a;
+        return a;
+      },
+    };
+  };
+  const held = { name: "integration.install", step: "", held: true, refused: "" };
+  const ok = { name: "integration.connect", step: "", held: false, refused: "" };
+  // A good mark: only the calls after it are the pass's own.
+  const rec = {};
+  const app = appOf({ gen: "g", n: 1 }, { gen: "g", sent: [held, ok] });
+  await markSent(app, rec);
+  assert.deepEqual(await machineBlocked(app, rec), []);
+  // (a) the read throws, or the page has no __um (null): blocked.
+  const unread = {};
+  const down = appOf({ gen: "g", n: 0 }, new Error("Runtime.evaluate: Target closed"));
+  await markSent(down, unread);
+  assert.deepEqual(await machineBlocked(down, unread), ["__um.sent unreadable"]);
+  const gone = {};
+  const bare = appOf({ gen: "g", n: 0 }, null);
+  await markSent(bare, gone);
+  assert.deepEqual(await machineBlocked(bare, gone), ["__um.sent unreadable"]);
+  // (b) the mark throws, or there was no __um to mark: read from 0, so a held call before the real mark still counts
+  // (over-reports, never hides).
+  const unmarked = {};
+  const flaky = appOf(new Error("Runtime.evaluate: Execution context was destroyed"), { gen: "g", sent: [held, ok] });
+  await markSent(flaky, unmarked);
+  assert.deepEqual(await machineBlocked(flaky, unmarked), ["install(held)"]);
+  assert.equal(flaky.calls(), 2);
+  const early = {};
+  await markSent(appOf(null), early);
+  assert.deepEqual(await machineBlocked(appOf({ gen: "g", sent: [held] }), early), ["install(held)"]);
+  // A record never marked reads from 0 too.
+  assert.deepEqual(await machineBlocked(appOf({ gen: "g", sent: [held] }), {}), ["install(held)"]);
+  // The list reset under the mark (a reload in the pass): blocked, shorter or grown back past the mark.
+  const reset = {};
+  const reloaded = appOf({ gen: "g", n: 5 }, { gen: "g", sent: [] });
+  await markSent(reloaded, reset);
+  assert.deepEqual(await machineBlocked(reloaded, reset), ["__um.sent was reset"]);
+  const regrown = {};
+  const again = appOf({ gen: "g1", n: 1 }, { gen: "g2", sent: [held, ok, ok] });
+  await markSent(again, regrown);
+  assert.deepEqual(await machineBlocked(again, regrown), ["__um.sent was reset"]);
+});
+
+test("Tier 2: leftover rows are one phantom-row-end a leftover integration, and the end-of-sweep records are no coverage", () => {
+  const recs = leftoverRecords(["notion", "linear", "notion"], "desktop-dark");
+  assert.deepEqual(recs.map((r) => r.id), ["notion", "linear"]);
+  assert.deepEqual(gateBlocking(recs).map((b) => `${b.id}:${b.code}`), ["notion:phantom-row-end", "linear:phantom-row-end"]);
+  assert.match(recs[0].findings[0].what, /^2 connections left on the hub after the sweep \(2 integrations left in all\)$/);
+  assert.match(recs[1].findings[0].what, /^a connection left on the hub after the sweep \(2 integrations left in all\)$/);
+  assert.equal(leftoverRecords(["notion"], "c")[0].findings[0].what, "a connection left on the hub after the sweep");
+  assert.deepEqual(leftoverRecords([], "c"), []);
+  // Coverage counts the sweep's own records only: 1 manifest swept in the cell, and it was clean.
+  const all = [{ id: "notion", kind: "oauth" }, { id: "linear", kind: "oauth" }];
+  const records = [
+    { id: "notion", kind: "oauth", cell: "desktop-dark", phase: "linux", findings: [], ux: [] },
+    ...recs,
+    { id: "linear", cell: "desktop-dark", phase: "end", findings: [], ux: [{ code: "added-tool-stays", what: "x" }] },
+  ];
+  const md = markdown({ cells: [{ cell: "desktop-dark", records: records.length, ms: 1000, notes: [] }], records, all });
+  assert.match(md, /\| oauth \| 2 \| 1\/1 \|/);
+  assert.match(md, /- \*\*phantom-row-end\*\* \(2 manifests\)/, "the findings still list every leftover");
+
+  // A macOS-only manifest swept in both phases is one manifest: clean only when both its records are.
+  const mac = [{ id: "imessage", kind: "local_permission" }, { id: "apple-notes", kind: "local_permission" }];
+  const both = [
+    { id: "imessage", cell: "phone-dark", phase: "linux", findings: [], ux: [] },
+    { id: "imessage", cell: "phone-dark", phase: "macos", findings: [], ux: [] },
+    { id: "apple-notes", cell: "phone-dark", phase: "linux", findings: [], ux: [] },
+    { id: "apple-notes", cell: "phone-dark", phase: "macos", findings: [{ sev: "P1", code: "stuck-disabled", what: "x" }], ux: [] },
+  ];
+  const md2 = markdown({ cells: [{ cell: "phone-dark", records: both.length, ms: 1000, notes: [] }], records: both, all: mac });
+  assert.match(md2, /\| local_permission \| 2 \| 1\/2 \|/, "swept never exceeds n");
+});
+
+test("Tier 2: secret fields get values of their own; one also typed into a plain field is not a secret", () => {
+  const a = syntheticSecret(0);
+  const b = syntheticSecret(1);
+  assert.match(a, /^e2e-secret-0-[a-z0-9]+$/);
+  assert.notEqual(a, b);
+  assert.notEqual(syntheticSecret(0), a, "never the same twice");
+  assert.deepEqual(secretsTyped([a, b, "shared-value-0123456789"], ["https://e2e.example.invalid", "shared-value-0123456789"]), [a, b]);
+  // nextcloud-files: a user name shown on the sheet is no echo of the app password.
+  const kept = secretsTyped([a], ["e2e-test-value-0123456789"]);
+  assert.deepEqual(secretEcho(kept, "Signed in as e2e-test-value-0123456789"), []);
+  assert.deepEqual(secretEcho(kept, `Refused: ${a}`), [a]);
+});
+
+test("Tier 2: a secret typed into a sheet must not come back as words", () => {
+  assert.deepEqual(secretEcho(["lin_api_abcdefghij0123"], ["Couldn't sign in with lin_api_abcdefghij0123", ""]), ["lin_api_abcdefghij0123"]);
+  assert.deepEqual(secretEcho(["lin_api_abcdefghij0123"], "Couldn't sign in: the key was refused"), []);
+  assert.deepEqual(secretEcho(["short", "1234567890123"], "short 1234567890123"), [], "short or digit-only values are a coincidence");
+  assert.deepEqual(secretEcho(undefined, "x"), []);
+});
+
+test("Tier 1: an unknown --only id is refused, never an empty plan that passes", () => {
+  const r = spawnSync(process.execPath, [TIER1, "--static-only", "--only", "github,no-such-built-in"], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /no such built-in: no-such-built-in/);
+});
+
+test("gate: a waiver file that is missing or malformed is a bad call; a dry run names it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-w-"));
+  try {
+    assert.equal(gate(["--force", "--dry-run", "--known-waivers", join(dir, "nope.txt")]).code, 2);
+    writeFileSync(join(dir, "bad.txt"), "not a waiver\n");
+    assert.equal(gate(["--force", "--dry-run", "--known-waivers", join(dir, "bad.txt")]).code, 2);
+    writeFileSync(join(dir, "ok.txt"), "# none yet\ngithub:install_asset_404\n");
+    const r = gate(["--force", "--dry-run", "--known-waivers", join(dir, "ok.txt")]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^waivers: \S+ok\.txt$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gate: a tier that crashes fails the gate (exit 1, gate.json pass:false), and stale reports are never read", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-crash-"));
+  try {
+    const bins = join(dir, "bin");
+    mkdirSync(bins);
+    // A pill-hub that refuses everything: Tier 1 cannot start its hub and exits 2.
+    putBins(bins, ["pill-hub", "pill-node", ...builtInHelpers()], 'echo \'{"ok":false,"error":"stub refuses"}\'\nexit 1');
+    const out = join(dir, "out");
+    mkdirSync(out);
+    // A passing report left from an earlier run must not decide this one.
+    writeFileSync(join(out, "tier1.json"), JSON.stringify({ gate: { breaches: [] } }));
+    const r = gate(["--force", "--tier1-only", "--only", "github", "--bin-dir", bins, "--out", out]);
+    assert.equal(r.code, 1, r.err + r.out);
+    const j = JSON.parse(readFileSync(join(out, "gate.json"), "utf8"));
+    assert.equal(j.pass, false);
+    assert.equal(j.tiers.tier1.exit, 2);
+    assert.match(j.tiers.tier1.unwaivable[0], /crashed \(exit 2\)/);
+    assert.match(readFileSync(join(out, "tier1.log"), "utf8"), /pill-hub init/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gate: pill.tail is refused before --build runs anything", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-b-"));
+  try {
+    const r = gate(["--force", "--build", "--tier1-only", "--out", join(dir, "out")], { env: { SOME_REMOTE: "https://pill.tail" } });
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, /refusing: the environment still names pill\.tail/);
+    assert.doesNotMatch(r.err, /cargo|Compiling|boat-rust/);
+    const j = JSON.parse(readFileSync(join(dir, "out", "gate.json"), "utf8"));
+    assert.equal(j.pass, false);
+    assert.match(j.error, /pill\.tail/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- the scripts' cargo builds
+
+/**
+ * A cargo that writes its call to `calls`, then fails if it is call `failCall` (from 1), else puts each program the
+ * call names in its target folder (`-p pill-hub` with no `--bin` is the hub's own).
+ */
+const cargoStub = (calls, failCall) => `echo "\${CARGO_TARGET_DIR:-}|$PWD|$*" >>"${calls}"
+[ "$(wc -l <"${calls}" | tr -d ' ')" = "${failCall}" ] && exit 101
+target="\${CARGO_TARGET_DIR:-$PWD/target}" bins="" all="$*"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bin) bins="$bins $2"; shift ;;
+    --bin=*) bins="$bins \${1#--bin=}" ;;
+    --target-dir) target="$2"; shift ;;
+  esac
+  shift
+done
+case "$all" in *"-p pill-hub"*) [ -n "$bins" ] || bins=pill-hub ;; esac
+mkdir -p "$target/release"
+for b in $bins; do printf '#!/bin/sh\\nexit 1\\n' >"$target/release/$b"; chmod 755 "$target/release/$b"; done
+exit 0`;
+
+/** `script`'s own build with that cargo, in a pill/ of its own: the real one's entries linked, but its target folder and its scripts/ stubs. */
+function buildRun(script, args, { failCall = 0 } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "matrix-build-")));
+  try {
+    const pill = join(dir, "pill");
+    const home = join(dir, "home");
+    const bin = join(home, ".cargo", "bin");
+    const calls = join(dir, "cargo.calls");
+    mkdirSync(pill);
+    for (const name of readdirSync(PILL)) if (!["scripts", "target"].includes(name)) symlinkSync(join(PILL, name), join(pill, name));
+    putBins(join(pill, "scripts"), ["boat-rust-tools.sh", "boat-rust-env.sh"], ":");
+    putBins(bin, ["cargo"], cargoStub(calls, failCall));
+    putBins(bin, ["rustup", "uv", "brew", "npm", "sw_vers", "python3", "xcode-select"], "echo stub");
+    const mac = script.includes("macos");
+    if (mac) putBins(bin, ["uname"], "echo Darwin");
+    // The gate needs the real node for its verdict; the other two only start the matrix with it.
+    const gated = script.includes("gate");
+    if (!gated) putBins(bin, ["node"], `case "$1" in -e|--version) exit 0 ;; esac\necho "$*" >>"${dir}/node.calls"`);
+    const out = join(dir, "out");
+    mkdirSync(out);
+    const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, PILL_MATRIX_OUT: out, ...(gated ? { NODE_OPTIONS: "--preserve-symlinks --preserve-symlinks-main" } : {}) };
+    const r = spawnSync("bash", [join(pill, "e2e", "scripts", script), ...args, ...(gated ? ["--out", out] : [])], { cwd: dir, encoding: "utf8", timeout: 60_000, env });
+    const read = (path) => (existsSync(path) ? readFileSync(path, "utf8").trim() : null);
+    const target = gated ? join(pill, "target") : join(home, "icm-target");
+    return {
+      code: r.status,
+      err: r.stderr,
+      builds: (read(calls) ?? "").split("\n").filter((line) => line.split("|")[2]?.startsWith("build ")),
+      bins: existsSync(join(target, "release")) ? readdirSync(join(target, "release")).sort() : [],
+      ran: existsSync(join(out, "tier1.log")) || existsSync(join(dir, "node.calls")),
+      result: read(join(out, "matrix-exit-code")),
+      verdict: JSON.parse(read(join(out, "gate.json")) ?? "null"),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [script, args] of [
+  ["release-connect-matrix-gate.sh", ["--force", "--build", "--tier1-only", "--only", "github"]],
+  ["integration-matrix-boat.sh", []],
+  ["integration-matrix-macos.sh", ["--gate"]],
+]) {
+  test(`${script}: its build puts the hub, the node and every built-in helper side by side; any one cargo call that fails stops it`, () => {
+    const built = buildRun(script, args);
+    assert.deepEqual(built.bins, ["pill-hub", "pill-node", ...builtInHelpers()].sort(), built.err);
+    assert.equal(built.ran, true, built.err);
+    assert.ok(built.builds.some((call) => call.includes("-p pill-plugin")));
+    // Each call failing alone, those before it having passed: the helpers' and the node's, not only the first.
+    for (let n = 1; n <= built.builds.length; n++) {
+      const r = buildRun(script, args, { failCall: n });
+      const why = `call ${n} failed: ${built.builds[n - 1]}\n${r.err}`;
+      assert.deepEqual([r.builds.length, r.ran], [n, false], why);
+      if (script.includes("macos")) assert.deepEqual([r.code, r.result], [0, "setup_failed"], why);
+      else assert.equal(r.code, script.includes("gate") ? 3 : 101, why);
+      if (script.includes("gate")) {
+        assert.equal(r.verdict.pass, false);
+        assert.match(r.verdict.error, /^build failed \(exit 101\)$/);
+      }
+    }
+  });
+}
+
+// ---- the Mac leg's Seatbelt smoke
+
+/** What cargo prints when the smoke ran held in the OS's sandbox. */
+const SMOKE_RAN = [
+  "running 1 test",
+  "a_confined_imagemagick_run: confinable() = true",
+  "a_confined_imagemagick_run: ran confined, exit Some(0)",
+  "test integrations::tests::a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it ... ok",
+  "",
+  "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 900 filtered out",
+];
+
+/** integration-matrix-macos.sh itself, on a stand-in Mac: every tool it calls is a stub first on its PATH. */
+function macLeg({ smoke = SMOKE_RAN, smokeExit = 0, matrixExit = 0, args = ["--gate"], env = {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "mac-leg-"));
+  try {
+    // $HOME/.cargo/bin: the first folder the script puts on its PATH, and first on the one it starts with.
+    const bin = join(dir, "home", ".cargo", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "smoke.txt"), smoke.join("\n") + "\n");
+    const stub = (name, body) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    stub("uname", 'if [ "$1" = -sm ]; then echo "Darwin arm64"; else echo Darwin; fi');
+    for (const name of ["xcode-select", "rustup", "uv", "brew", "npm", "sw_vers", "python3"]) stub(name, "echo stub");
+    stub("cargo", `echo "$CARGO_TARGET_DIR|$PWD|$*" >>"${dir}/cargo.calls"\ncat "${dir}/smoke.txt"\nexit ${smokeExit}`);
+    stub("node", `case "$1" in -e|--version) exit 0 ;; esac\necho "$*" >>"${dir}/node.calls"\nexit ${matrixExit}`);
+    const out = join(dir, "out");
+    mkdirSync(out);
+    // Left from an earlier run: never this one's result.
+    writeFileSync(join(out, "matrix-exit-code"), "0\n");
+    writeFileSync(join(out, "seatbelt-smoke-status"), "pass\n");
+    const r = spawnSync("bash", [MACOS, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: join(dir, "home"), PILL_MATRIX_OUT: out, PILL_MATRIX_SKIP_BUILD: "1", ...env },
+    });
+    const read = (path) => {
+      try {
+        return readFileSync(path, "utf8").trim();
+      } catch {
+        return null;
+      }
+    };
+    return {
+      code: r.status,
+      err: r.stderr,
+      result: read(join(out, "matrix-exit-code")),
+      status: read(join(out, "seatbelt-smoke-status")),
+      log: read(join(out, "seatbelt-smoke.log")),
+      cargo: read(join(dir, "cargo.calls")),
+      node: read(join(dir, "node.calls")),
+      target: join(dir, "home", "icm-target"),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("Mac leg: the Seatbelt smoke runs the node's confined ImageMagick test in the release target folder, then the matrix", () => {
+  const r = macLeg();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.status, "pass", r.err);
+  assert.equal(r.result, "0");
+  assert.match(r.log, /ran confined, exit Some\(0\)/);
+  const [target, cwd, words] = r.cargo.split("|");
+  assert.equal(target, r.target, "the build's own target folder");
+  assert.equal(resolve(cwd), resolve(here, "../.."));
+  assert.equal(
+    words,
+    "test --release --locked --manifest-path crates/node/Cargo.toml --lib integrations::tests::a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it -- --exact --nocapture",
+  );
+  assert.match(r.node, /integration-connect-matrix\.mjs --bin-dir \S+icm-target\/release --gate$/);
+  // The test it names, and the words it looks for, are the node's.
+  const node = readFileSync(resolve(here, "../../crates/node/src/integrations.rs"), "utf8");
+  assert.match(node, /async fn a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it\(\)/);
+  assert.ok(node.includes('eprintln!("a_confined_imagemagick_run: confinable() = {confined}")'));
+  assert.ok(node.includes('eprintln!("a_confined_imagemagick_run: ran confined, exit {:?}", out.exit_code)'));
+});
+
+test("Mac leg: the build is the hub with Pill's own helpers, then the node, into one target folder", () => {
+  const r = macLeg({ env: { PILL_MATRIX_SKIP_BUILD: "0" } });
+  assert.equal(r.result, "0", r.err);
+  const calls = r.cargo.split("\n").map((line) => line.split("|"));
+  assert.deepEqual(calls.slice(0, 2).map(([, , words]) => words), [
+    "build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq",
+    "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node",
+  ]);
+  assert.ok(calls.every(([target]) => target === r.target));
+});
+
+test("Mac leg: a smoke that failed, was skipped inside the test, or ran no test fails the gate though the matrix passed", () => {
+  const without = (words) => SMOKE_RAN.filter((line) => !line.includes(words));
+  const cases = {
+    "cargo failed": { smokeExit: 101 },
+    "the machine could not confine: the test passes, having run nothing": {
+      smoke: [...without("confined, exit").map((line) => line.replace("= true", "= false"))],
+    },
+    "never said it ran confined": { smoke: without("ran confined") },
+    "the program failed": { smoke: SMOKE_RAN.map((line) => line.replace("Some(0)", "Some(1)")) },
+    "no test by that name": { smoke: ["running 0 tests", "", "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 901 filtered out"] },
+    "nothing printed": { smoke: [] },
+  };
+  for (const [why, given] of Object.entries(cases)) {
+    const r = macLeg(given);
+    assert.equal(r.code, 0, "the script exits 0 so the reports are pulled");
+    assert.equal(r.status, "fail", why);
+    assert.equal(r.result, "1", why);
+    assert.ok(r.node, `${why}: the matrix still ran, for its report`);
+  }
+  // The matrix's own failure is kept as it is.
+  assert.equal(macLeg({ smokeExit: 101, matrixExit: 2 }).result, "2");
+  assert.equal(macLeg({ matrixExit: 1 }).result, "1");
+});
+
+test("Mac leg: the smoke is left out only by hand, never of a --gate run", () => {
+  const env = { PILL_MATRIX_SKIP_SEATBELT_SMOKE: "1" };
+  const byHand = macLeg({ args: [], env, smokeExit: 101 });
+  assert.equal(byHand.status, "skipped");
+  assert.equal(byHand.cargo, null);
+  assert.equal(byHand.result, "0");
+  // The matrix takes `--gate=1` as the gate too.
+  for (const args of [["--gate"], ["--gate=1"], ["--tier", "all", "--gate=true"]]) {
+    const gated = macLeg({ args, env, smokeExit: 101 });
+    assert.equal(gated.status, "fail", args.join(" "));
+    assert.equal(gated.result, "1", args.join(" "));
+    assert.match(gated.err, /ignored with --gate/);
+  }
+  assert.equal(macLeg({ args: ["--gateway"], env }).status, "skipped", "another flag is not the gate");
+  assert.equal(macLeg({ args: [], env: { PILL_MATRIX_SKIP_SEATBELT_SMOKE: "0" } }).status, "pass");
+});

@@ -1,0 +1,24 @@
+The PDF standard fonts and CMaps the engine compiles in (wasm32 only; native
+builds embed the same files through hayro's own features), and the faces form
+fields' words are drawn in (every build).
+
+standard-fonts.bin  The fourteen Foxit Type 1 fonts (PDFium's substitutes for
+                    the PDF standard 14), packed by scripts/pack-assets.py from
+                    github.com/anomalyco/darkline @ 4f4f23da47df2237f3922386529af3288b98d0f4,
+                    vendor/hayro-font/assets. BSD-3-Clause (PDFium Authors):
+                    LICENSE-standard-fonts.txt.
+cmaps.brotli        Adobe's CMap resources as hayro-cmap bundles them
+                    (github.com/LaurenzV/cmap-resources, branch hayro), from
+                    the same revision, vendor/hayro-cmap/assets.
+                    BSD-3-Clause (Adobe): LICENSE-cmaps.txt.
+LiberationSans-Regular.ttf.z
+                    Liberation Sans 2.1.5 (Latin, Greek, Cyrillic), as
+                    reader-ops bundles it at the same revision,
+                    crates/ops/fonts. SIL OFL 1.1: LICENSE-Liberation.txt.
+Vazirmatn-Regular.ttf.z
+                    Vazirmatn 33.003 (Arabic script and Latin), unmodified
+                    but zlib-compressed: github.com/rastikerdar/vazirmatn,
+                    vazirmatn-v33.003.zip, fonts/ttf. SIL OFL 1.1:
+                    LICENSE-Vazirmatn.txt. (Noto Sans Arabic draws ب ت ث ن ي
+                    as one shape and dots, which copy out of a PDF as the
+                    wrong letters; here each letter is a glyph.)

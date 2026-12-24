@@ -1,0 +1,18 @@
+{
+  "name": "@pill/e2e-sandbox-provider-suite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Wave SP-0c: the isolated ephemeral Pill test-hub, 8-category live E2E suite for sandbox provider plugins, with a mandatory orphan sweep and a zero-cost mock v1.2 self-test. Node built-ins only.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "bin": {
+    "pill-sandbox-provider-suite": "bin/sandbox-provider-suite.mjs"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=1800000 test/*.test.mjs",
+    "self-test": "node bin/sandbox-provider-suite.mjs --self-test"
+  }
+}

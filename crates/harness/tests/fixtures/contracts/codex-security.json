@@ -1,0 +1,43 @@
+{
+  "harness": "codex-security",
+  "version": "0.14.1",
+  "wire": "native",
+  "mode": "live-openrouter",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "native": {
+    "reasoning_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra",
+      "persistent"
+    ],
+    "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "event_kinds": [
+      "sessionStarted",
+      "textDelta",
+      "done"
+    ],
+    "efforts_note": "ultra and persistent are not driven, as for codex: Codex Security's bundled Codex sends them only for models whose catalog lists them; on openai/gpt-5-nano (fallback metadata) it sends medium and disabled for them, which OpenRouter refuses",
+    "wire_effort_path": "/reasoning/effort",
+    "wire_efforts": {
+      "minimal": "low",
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    },
+    "wire_efforts_note": "reasoning.effort each level sends on the Responses API, captured live from the pinned binary through zeron-harness behind the recording proxy on OpenRouter (boat.dev, job_01MA23GQ7C3CVXWAVVH5MV5GYF): Codex sends minimal as low on openai/gpt-5-nano (fallback model metadata)"
+  }
+}

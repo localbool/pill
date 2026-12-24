@@ -1,0 +1,32 @@
+[package]
+name = "pill-sync"
+description = "The feed to clients: rows since a revision, live changes, a thread's pieces."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pill-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The async runtime, the same one the hub uses.
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+# The WebSocket a client dials in on, at the version the hub's link to nodes uses.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+# The two halves of a WebSocket.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# A frame's bytes, shared between every client it goes to.
+bytes = "1"
+# DEFLATE for large frames, in Rust all the way down. A browser inflates it
+# with what it ships.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+# The stand-in node reads files as a node does.
+pill-files = { path = "../files" }
+# The record the tests fill with its own commands.
+pill-record = { path = "../record" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "io-std"] }
+ulid.workspace = true

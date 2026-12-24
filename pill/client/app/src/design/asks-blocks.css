@@ -1,0 +1,225 @@
+/* Asks v2, slice 3: what an ask shows to be reviewed, on the ask, a part or an option. Each block sits on the ground
+   with a hairline at most; titles in the name type, captions quiet. Ink only, never orange (the logo's alone). */
+
+.rbks{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;margin:12px 0 0}
+.rbk{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0}
+.rbk-t{margin:0;min-width:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text)}
+.rbk-c{margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
+.rbk-n{display:block;margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
+.rbk-w{margin:0;padding:12px;border-radius:10px;background:var(--step);font:var(--u-t-ui);color:var(--u-text-2)}
+.rbk-h{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.rbk-h>.rbk-t{flex:1 1 10rem;min-width:0}
+.rbk-a{display:flex;flex-wrap:wrap;gap:12px;margin:0}
+.rbk-a .lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+
+/* A picture: as wide as it may be, opened full size on a tap. */
+.rbk-img{position:relative;display:block;justify-self:start;max-width:100%;padding:0;border:0;border-radius:10px;overflow:hidden;background:var(--step);cursor:zoom-in}
+.rbk-img img{display:block;max-width:100%;max-height:min(520px,70vh);object-fit:contain}
+.rbk-img:focus-visible,.rbk-pdf:focus-visible,.rbk-sum:focus-visible,.lge-pic:focus-visible,.rbk-link:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.rbk-img.thumb{width:100%;aspect-ratio:4/3}
+.rbk-img.thumb :is(img,video){width:100%;height:100%;max-height:none;object-fit:cover}
+.rbk-img.vid>.ic{position:absolute;inset:50% auto auto 50%;width:28px;height:28px;padding:6px;border-radius:var(--u-r-pill);transform:translate(-50%,-50%);background:var(--u-ground);color:var(--u-text)}
+.rbk-v{display:block;width:100%;max-height:min(520px,70vh);border-radius:10px;background:#000}
+.rbk-au{display:block;width:100%;max-width:520px}
+.rbk-pdf{display:inline-flex;align-items:center;gap:8px;justify-self:start;max-width:100%;min-height:40px;padding:0 14px;border:0;border-radius:10px;background:var(--step);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+.rbk-pdf:hover,.rbk-link:hover{background:color-mix(in srgb,var(--u-text) 10%,var(--u-ground))}
+
+/* A gallery: a grid of thumbnails, each opened full size and stepped through. */
+.rbk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin:0;padding:0;list-style:none}
+.rbk-grid li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0}
+.rbk-gc{font:var(--u-t-ui);color:var(--u-text-2)}
+/* A tile still read, or one that cannot be shown: the same 4:3 as the pictures beside it, its few words and Try again
+   centred within it and wrapped there. At a larger text size it grows taller rather than cut Try again off (its
+   aspect-ratio is a least height while what it holds needs more), never wider than its column. */
+.rbk-grid .rbk-w{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;box-sizing:border-box;width:100%;min-width:0;aspect-ratio:4/3;padding:6px 8px;text-align:center;overflow-wrap:anywhere}
+
+/* A small page: its tools take a line of their own before they crowd its name (the bar's own width decides,
+   canvas.css). Full screen is the view's own. Its window (canvas.css) is the one container it has: one of things
+   compared keeps no tinted box of its own round it, at any width (one soft panel, never one nested in another). */
+.rbk-html .viz{margin:0}
+.rbk-ci:has(>.rbk-html){padding:0;background:none}
+.vhv .vh{flex-wrap:wrap}
+/* A name keeps a readable basis: the tools go to a line of their own before the name is squeezed below it. */
+.vhv .vzt{flex:1 1 160px}
+.vhv .vfr{display:block;max-width:100%;margin-inline:auto}
+
+/* A diff, and the line a note is on. */
+.rbk-diff{padding:0}
+.rbk-line{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.rbk-line .fld{display:grid;gap:4px;font:var(--u-t-ui);color:var(--u-text-2)}
+.rbk-line input{width:6rem;min-height:32px;padding:0 10px;border:1px solid var(--u-line);border-radius:var(--u-r-hover);background:var(--u-ground);color:var(--u-text);font:var(--t-data,var(--u-t-ui))}
+.rbk-line input:focus-visible{outline:2px solid var(--u-text);outline-offset:1px}
+
+/* Things compared: side by side in columns, or one at a time. */
+.rbk-cmp{display:grid;grid-template-columns:repeat(var(--cmp-n,2),minmax(0,1fr));gap:12px}
+.rbk-ci{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;min-width:0;padding:10px;border-radius:var(--u-r-panel);background:color-mix(in srgb,var(--u-text) 4%,var(--u-ground))}
+.rbk-cl{margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text)}
+/* In Tabs: bounded by the block, never the page; long labels scroll sideways inside the strip (#37192). */
+.rbk-compare>[data-slot=tabs]{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%}
+.rbk-tabs{min-width:0;max-width:100%;margin:0 0 8px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.rbk-tabs [data-slot=tabs-tab][aria-selected=true]{background:var(--step);color:var(--u-text)}
+.rbk-tabs [data-slot=tabs-tab]:focus-visible{outline:2px solid var(--u-text);outline-offset:1px}
+.rbk-ci .rbk-img img{max-height:360px}
+
+/* A quote: a rule of ink at its side, who said it under it. */
+.rbk-quote .qt{margin:0;padding:2px 0 2px 14px;border-left:2px solid var(--u-text);font:var(--u-t-read);color:var(--u-text)}
+.rbk-by{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
+.rbk-by .lk{color:var(--u-text)}
+
+/* Facts: 96px of labels in every list, so an ask's lists (Project and Team, a role's What and its grants) keep one value
+   edge down the page. It holds the record's own labels (Workhorse, Setup context) on one line; a longer one wraps, and
+   none runs into its value. */
+.rbk-kv{margin:0}
+.kv.rbk-kv>div{grid-template-columns:96px minmax(0,1fr);column-gap:12px}
+.rbk-kv dt{min-width:0;overflow-wrap:anywhere}
+.rbk-kv dd{display:grid;gap:2px}
+
+/* A link: a row to open, its site under its title. */
+.rbk-link{display:flex;align-items:center;gap:10px;max-width:520px;padding:10px 12px;border-radius:var(--u-r-panel);background:var(--step);color:var(--u-text);text-decoration:none}
+.rbk-link>.ic{flex:none;color:var(--u-text-2)}
+.rbk-lt{display:grid;flex:1;min-width:0}
+.rbk-lt b{font:var(--u-t-name,600 13px/20px var(--u-sans))}
+.rbk-lt .q{font:var(--u-t-ui);color:var(--u-text-2)}
+
+.rbk-page .pgr{margin:0}
+
+/* On a card: what the ask shows, in a few words, which opens it to read. */
+.rbk-sum{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:28px;margin:8px 0 0;padding:0 10px;border:0;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text-2);font:var(--u-t-ui);cursor:pointer}
+.rbk-sum:hover{color:var(--u-text)}
+.rbk-sum>.ic{flex:none}
+
+/* B66: what an ask brings, in full (`.lge`): one flat row each, 8px apart, never a subgrid (a subgrid row inside the
+   ledger's baseline grid blew up to ~100px of dead space a row in iOS WebKit, #19707). A row: its kind's glyph on a
+   32px tile, its name (the name type; the code face only for a file's own untitled name; never underlined) and under
+   it, 2px down on the same edge, what it is; Play at its end. The name is the row's control and its ::before spans the
+   whole row, so a press anywhere on it opens it and a finger always has 44px; Play and a player sit above that. */
+.lge{--lge-bg:var(--u-panel);--lge-go:var(--u-control);--lge-hov:color-mix(in srgb,var(--u-text) 5%,var(--lge-bg));display:flex;flex-direction:column;gap:8px;width:100%;max-width:560px;min-width:0;margin:0;padding:0;list-style:none}
+.lge>.lge-item{position:relative;display:grid;grid-template-columns:32px minmax(0,1fr) auto;grid-template-areas:"ic t go" "ic q go" "pl pl pl";column-gap:10px;align-items:center;min-width:0;margin:0;padding:12px;border-radius:var(--u-r-panel);background:var(--lge-bg);color:var(--u-text);font:var(--u-t-ui)}
+.lge-item>.lge-ic{grid-area:ic;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;background:var(--lge-go);color:var(--u-text-2)}
+.lge-item>.lge-ic>.ic{flex:none;color:inherit}
+/* .lge>: above the phone's 44px floor on every `.ln` (board9c.css, ask.css): the row, not the name, is the target. */
+.lge>.lge-item>.lge-t{grid-area:t;align-self:end;justify-self:start;position:static;display:block;max-width:100%;min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;text-decoration:none;overflow-wrap:anywhere}
+.lge>.lge-item>.lge-t.lge-code{font:var(--u-t-code);font-weight:500}
+/* No caption: the name on the tile's centre line, not at the top of an empty caption track. */
+.lge>.lge-item:not(:has(>.q))>.lge-t{grid-row:1/span 2;align-self:center}
+.lge-item>.lge-open{cursor:pointer}
+.lge-item>.lge-open::before{content:"";position:absolute;inset:0;border-radius:var(--u-r-panel)}
+@media (hover:hover){.lge>.lge-item:has(>.lge-open:hover){background:var(--lge-hov)}}
+/* Focus: the row tinted a step past hover, never an outline (no-focus-outline.css). */
+.lge>.lge-item:has(>.lge-open:focus-visible){background:color-mix(in srgb,var(--u-text) 10%,var(--lge-bg))}
+.lge>.lge-item:focus-visible{background:color-mix(in srgb,var(--u-text) 10%,var(--lge-bg))}
+.lge-item>.q{grid-area:q;align-self:start;min-width:0;margin:2px 0 0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere}
+/* What went wrong, in two quiet words; only the row's mark says it in --u-fault (one icon, unified.css). */
+.lge-item:has(>.q.lge-f)>.lge-ic{color:var(--u-fault)}
+
+/* Play, at the row's end; once read, the player under the row, as wide as it is. Both above the row's own press. */
+.lge-item>.lge-go{grid-area:go;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--u-tap,32px);margin:0;padding:0 12px;border:0;border-radius:8px;background:var(--lge-go);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;min-width:96px}
+:is(html,.pd)[data-mode=paper] .lge-item>.lge-go{box-shadow:inset 0 0 0 1px var(--u-line)}
+.lge-item>.lge-go>.ic{flex:none;color:var(--u-text-2)}
+@media (hover:hover){.lge-item>.lge-go:hover{background:color-mix(in srgb,var(--u-text) 8%,var(--lge-go))}}
+.lge-item>.lge-go:disabled{color:var(--u-text-2);cursor:progress}
+.lge-item>.lge-go:focus-visible{background:color-mix(in srgb,var(--u-text) 14%,var(--lge-go))}
+.lge-item>:is(.lge-au,.lge-v){grid-area:pl;position:relative;display:block;width:100%;max-width:100%;margin:10px 0 0}
+.lge-item>:is(.lge-au,.lge-v)[hidden]{display:none}
+.lge-item>.lge-au{height:40px}
+.lge-item>.lge-v{max-height:360px;border-radius:8px;background:var(--u-ground)}
+
+/* A picture, drawn in place: whole, never cropped, as wide as its row lets it be and at most 220px high, its name
+   under it, its note under that; the picture and its name open it full size. */
+.lge>.lge-media{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px}
+.lge-media>.lge-pic{display:flex;flex-direction:column;align-items:flex-start;gap:6px;max-width:100%;min-width:0;min-height:44px;margin:0;padding:0;border:0;border-radius:8px;background:none;color:var(--u-text);text-align:start;text-decoration:none;cursor:zoom-in}
+.lge-pic img{display:block;width:auto;height:auto;min-width:64px;min-height:64px;max-width:100%;max-height:220px;border-radius:8px;object-fit:contain;background:var(--u-ground)}
+.lge-pic>.lge-t{max-width:100%;padding:0 2px;color:var(--u-text);font:var(--u-t-name);text-decoration:none}
+.lge-pic>.lge-t.lge-code{font:var(--u-t-code);font-weight:500}
+.lge-pic>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lge-media>.q{margin:0;padding:0 2px;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere}
+/* Focus: the row tinted as every other row's is (`.lge-open`), never an outline (no-focus-outline.css). */
+.lge>.lge-media:has(>.lge-pic:focus-visible){background:color-mix(in srgb,var(--u-text) 10%,var(--lge-bg))}
+.lge-media>.lge-pic[aria-busy="true"]{cursor:progress}
+.lge-media>.lge-pic[aria-busy="true"]>.lge-t{opacity:.7}
+.lge-media>.lge-pic[aria-busy="true"]>.lge-sk{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 24%,var(--lge-bg))}
+.lge-sk{display:block;flex:none;width:56px;height:42px;border-radius:6px;background:var(--step)}
+.lge-pic>.lge-sk{width:240px;max-width:100%;height:150px;border-radius:8px;background:color-mix(in srgb,var(--u-text) 6%,var(--lge-bg))}
+.lge li[aria-busy=true] .lge-sk{animation:lge-sk 1.2s ease-in-out infinite alternate}
+@keyframes lge-sk{to{opacity:.55}}
+
+/* A sign-off's proofs: a line each, its mark, what it proves, its version at the end. Any other `.lge` line that is not
+   a row (`.lge-item`) takes the same line, never a bare list item. */
+.lge.lge-proofs{gap:0}
+:is(.lge-proofs>li,.lge>li:not(.lge-item)){display:flex;align-items:center;gap:8px;min-width:0;min-height:32px}
+:is(.lge-proofs>li,.lge>li:not(.lge-item))>.ic{flex:none;color:var(--u-text-2)}
+:is(.lge-proofs>li,.lge>li:not(.lge-item))>.ln{display:block;min-width:0;min-height:0;color:var(--u-text);font:var(--u-t-ui);text-decoration:none;overflow-wrap:anywhere}
+:is(.lge-proofs>li,.lge>li:not(.lge-item))>.q{margin-left:auto;color:var(--u-text-2)}
+
+/* B66: what an ask brings, on its card: pictures small, the rest by name, in a strip that wraps. Starts at the card's
+   own text edge. */
+.ask-att{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0;padding:0;list-style:none}
+.ask-att>li{display:flex;min-width:0;max-width:100%}
+.ask-att-pic{display:block;flex:none;width:88px;height:66px;padding:0;border:0;border-radius:8px;background:var(--step);overflow:hidden;cursor:zoom-in}
+.ask-att-pic img{display:block;width:100%;height:100%;object-fit:contain}
+.ask-att-pic .lge-sk{width:100%;height:100%;border-radius:0}
+.ask-att-pic[aria-busy=true] .lge-sk{animation:lge-sk 1.2s ease-in-out infinite alternate}
+.ask-att-c{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:240px;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:var(--step);color:var(--u-text);font:var(--u-t-ui);text-decoration:none;cursor:pointer}
+.ask-att-c>.ic{flex:none;color:var(--u-text-2)}
+.ask-att-c>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask-att-more{justify-content:center;min-width:44px;color:var(--u-text-2)}
+.ask-att-c:hover,.ask-att-more:hover{color:var(--u-text)}
+.ask-att-pic:focus-visible,.ask-att-c:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.lge-sk{animation:none!important}}
+
+/* Review: stepping through a gallery. */
+.rvnav{display:inline-flex;align-items:center;gap:4px}
+
+@media (max-width:700px){
+  .rbk-cmp{grid-template-columns:minmax(0,1fr)}
+  .rbk-tabs [data-slot=tabs-tab],.rbk-h .aseg>[data-slot=segmented-control-item]{min-height:44px}
+  .rbk-a .lk,.rbk-sum,.rbk-line input,.ask-att-c,.lge-item>.lge-go{min-height:44px}
+  /* A small page on a phone: a tall one scrolls inside its own height rather than taking the reading over. No scroll
+     chaining held here: a finger that reaches the page's end goes on scrolling the reading, never trapped. */
+  .rbk-html .vhv:not(.vfull)>.vpw{max-height:min(560px,65dvh);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch}
+}
+
+/* Asks v2, slice 3b: an ask its asker changed while it waited, and a follow-up shown before the answer it hangs on
+   is sent. Quiet, in the card's own type; never orange. */
+.aupd-b{flex:none;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text-2);font:600 11px/20px var(--u-sans)}
+.aupd{margin:8px 0 0;font:var(--u-t-ui);color:var(--u-text-2)}
+.aupd>summary{display:inline-flex;align-items:center;min-height:28px;cursor:pointer;color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
+.aupd>summary:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
+.aupd ol{display:grid;gap:10px;margin:8px 0 0;padding:0;list-style:none}
+.aupd ol>li{display:grid;gap:2px;padding:8px 10px;border-radius:10px;background:var(--step)}
+.aupd-r{margin:0;color:var(--u-text)}
+.aupd ul{margin:0;padding-left:18px}
+.pt.apend{padding-left:10px;border-left:2px dashed var(--u-line);color:var(--u-text-2)}
+@media (max-width:700px){.aupd>summary{min-height:44px}}
+.apchg{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:6px 6px 6px 10px;border-radius:10px;background:var(--step);color:var(--u-text);font:var(--u-t-ui)}
+.apchg>span{flex:1;min-width:0}
+
+/* Asks v2, slice 3c: the record's own asks. A quiet word for what one is about, and code read as it is, scrolling
+   sideways inside its block, never the page. Ink only. */
+.ntc-r{margin:2px 0 0}
+.ntc{display:inline-flex;align-items:center;min-height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text-2);font:600 11px/20px var(--u-sans)}
+.rbk-code .pz-d{max-width:100%;overflow-x:auto;overflow-y:hidden;border-radius:10px}
+.ask .rbks{margin:8px 0 0}
+.ask .rbk-diff .pz-d,.ask .rbk-code .pz-d{max-height:min(420px,60vh);overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+.aop-o+.rbks{margin:-2px 0 6px 30px}
+/* The record's own words, whole, a tap away under its blocks. */
+.ak-raw{margin:8px 0 0;font:var(--u-t-ui);color:var(--u-text-2)}
+/* Its disclosure is quiet: the second colour, no underline, a small chevron that turns as it opens, the first colour
+   under the pointer; it never competes with the blocks above it. */
+.ak-raw>summary{display:inline-flex;align-items:center;gap:6px;min-height:28px;cursor:pointer;color:var(--u-text-2);list-style:none;transition:color var(--u-fast,120ms) ease}
+.ak-raw>summary::-webkit-details-marker{display:none}
+.ak-raw>summary>.ak-raw-c{flex:none;width:14px;height:14px;transition:transform var(--u-fast,120ms) ease}
+.ak-raw[open]>summary>.ak-raw-c{transform:rotate(180deg)}
+@media (hover:hover){.ak-raw>summary:hover{color:var(--u-text)}}
+.ak-raw>summary:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
+.ak-raw .kv{margin:6px 0 0}
+.ak-raw .chg{max-height:min(320px,50vh);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:700px){.ak-raw>summary{min-height:44px}}
+
+/* B66: a coarse pointer takes the card's attachments at full size. */
+@media (pointer:coarse){
+  .ask-att-c,.lge-item>.lge-go{min-height:44px}
+  .rbk-tabs [data-slot=tabs-tab],.rbk-h .aseg>[data-slot=segmented-control-item]{min-height:44px}
+  .ask-att-pic{width:96px;height:72px}
+  .rbk-w .lk{min-height:44px;padding:0 8px}
+}

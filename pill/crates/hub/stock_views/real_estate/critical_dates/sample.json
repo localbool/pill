@@ -1,0 +1,473 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.critical_dates",
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "Lease notices and deadlines",
+    "outcome": "Close 418 Alder St purchase"
+  },
+  "zone": "America/New_York",
+  "currency": "USD",
+  "slots": {
+    "dates": {
+      "contract": "storage.table@1",
+      "items": [
+        {
+          "id": "cd-104",
+          "rev": "1",
+          "cells": {
+            "code": "CD-104",
+            "event": "Renewal option notice",
+            "property": "Linden Row",
+            "unit": "Suite 3",
+            "party": "Fernhill Coffee Co.",
+            "clause": "Lease §4.2",
+            "page": "p. 7",
+            "opens": "2026-10-02",
+            "due": "2026-12-31",
+            "rule": "270 to 180 days before expiry",
+            "method": "Certified mail and email",
+            "serve": "Tenant to landlord",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 3",
+            "state": "open",
+            "verified": false,
+            "task": "wi-204",
+            "abstracted": "2026-11-18",
+            "excerpt": "Tenant may extend the Term for one period of five years by written notice delivered no earlier than 270 and no later than 180 days before the Expiration Date.",
+            "conflict_clause": "Amendment 2 §1",
+            "conflict_due": "2027-02-01",
+            "conflict_note": "Expiry moved to Jul 31, 2027"
+          }
+        },
+        {
+          "id": "cd-106",
+          "rev": "1",
+          "cells": {
+            "code": "CD-106",
+            "event": "Estoppel certificate return",
+            "property": "Linden Row",
+            "unit": "Suite 4",
+            "party": "Northline Fitness",
+            "clause": "Lease §18.1",
+            "page": "p. 22",
+            "opens": "2026-12-14",
+            "due": "2026-12-24",
+            "rule": "10 days after request",
+            "method": "Email to property manager",
+            "serve": "Tenant to landlord",
+            "owner": "J. Ortiz",
+            "source": "Lease rev 2",
+            "state": "open",
+            "verified": false,
+            "task": "wi-206",
+            "abstracted": "2026-12-14",
+            "excerpt": "Within ten days after Landlord's request, Tenant shall deliver an executed estoppel certificate in the form reasonably required by Landlord's lender."
+          }
+        },
+        {
+          "id": "cd-112",
+          "rev": "1",
+          "cells": {
+            "code": "CD-112",
+            "event": "Inspection contingency",
+            "property": "418 Alder St",
+            "unit": "Whole building",
+            "party": "Seller · Rowan Family Trust",
+            "clause": "Purchase contract §9",
+            "page": "p. 4",
+            "opens": "2026-12-14",
+            "due": "2026-12-28",
+            "rule": "14 days after acceptance",
+            "method": "Email to seller's attorney",
+            "serve": "Buyer to seller",
+            "owner": "M. Alvarez",
+            "source": "Contract rev 2",
+            "state": "open",
+            "verified": true,
+            "verified_on": "2026-12-15",
+            "task": "wi-212",
+            "abstracted": "2026-12-14",
+            "excerpt": "Buyer may terminate this Agreement by written notice delivered on or before 5:00 p.m. on the fourteenth day after the Effective Date if Buyer is not satisfied with the inspections."
+          }
+        },
+        {
+          "id": "cd-111",
+          "rev": "1",
+          "cells": {
+            "code": "CD-111",
+            "event": "Insurance certificate renewal",
+            "property": "Linden Row",
+            "unit": "All suites",
+            "party": "Pell Mutual · broker",
+            "clause": "Lease §11.3",
+            "page": "p. 14",
+            "opens": "2026-12-09",
+            "due": "2027-01-08",
+            "rule": "30 days before policy end",
+            "method": "Portal upload",
+            "serve": "Tenants to landlord",
+            "owner": "J. Ortiz",
+            "source": "Lease rev 2",
+            "state": "open",
+            "verified": true,
+            "verified_on": "2026-12-10",
+            "task": "wi-211",
+            "abstracted": "2026-11-02",
+            "excerpt": "Tenant shall deliver certificates evidencing the renewal of each required policy not less than thirty days before its expiration."
+          }
+        },
+        {
+          "id": "cd-113",
+          "rev": "1",
+          "cells": {
+            "code": "CD-113",
+            "event": "Financing contingency",
+            "property": "418 Alder St",
+            "unit": "Whole building",
+            "party": "Seller · Rowan Family Trust",
+            "clause": "Purchase contract §10",
+            "page": "p. 5",
+            "opens": "2026-12-14",
+            "due": "2027-01-11",
+            "rule": "21 business days after acceptance",
+            "method": "Email to seller's attorney",
+            "serve": "Buyer to seller",
+            "owner": "M. Alvarez",
+            "source": "Contract rev 2",
+            "state": "open",
+            "verified": false,
+            "task": "wi-213",
+            "abstracted": "2026-12-14",
+            "excerpt": "If Buyer has not obtained a written loan commitment within twenty-one Business Days after the Effective Date, Buyer may terminate by written notice to Seller."
+          }
+        },
+        {
+          "id": "cd-109",
+          "rev": "1",
+          "cells": {
+            "code": "CD-109",
+            "event": "Early termination notice",
+            "property": "Linden Row",
+            "unit": "Suite 6",
+            "party": "Arden Print Studio",
+            "clause": "Lease §2.4",
+            "page": "p. 3",
+            "opens": "2026-11-16",
+            "due": "2027-01-15",
+            "rule": "60 days before Mar 16 break",
+            "method": "Certified mail",
+            "serve": "Tenant to landlord",
+            "owner": "J. Ortiz",
+            "source": "Lease rev 1",
+            "state": "open",
+            "verified": true,
+            "verified_on": "2026-11-20",
+            "task": "wi-209",
+            "abstracted": "2026-11-16",
+            "excerpt": "Tenant may terminate this Lease effective March 16, 2027 by giving Landlord not less than sixty days' prior written notice together with the termination fee."
+          }
+        },
+        {
+          "id": "cd-108",
+          "rev": "1",
+          "cells": {
+            "code": "CD-108",
+            "event": "Market rent review",
+            "property": "Linden Row",
+            "unit": "Suite 2",
+            "party": "Quill & Thread",
+            "clause": "Lease §5.3",
+            "page": "p. 6",
+            "opens": "2026-12-21",
+            "due": "2027-01-20",
+            "rule": "30-day review window",
+            "method": "Written proposal by email",
+            "serve": "Landlord to tenant",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 2",
+            "state": "open",
+            "verified": false,
+            "task": "wi-208",
+            "abstracted": "2026-11-30",
+            "excerpt": "On the third anniversary Landlord may propose a market rent by written notice; the parties shall confer for thirty days before either may refer the rent to a broker."
+          }
+        },
+        {
+          "id": "cd-114",
+          "rev": "1",
+          "cells": {
+            "code": "CD-114",
+            "event": "Closing date",
+            "property": "418 Alder St",
+            "unit": "Whole building",
+            "party": "Seller · Rowan Family Trust",
+            "clause": "Purchase contract §3",
+            "page": "p. 2",
+            "opens": "2027-01-29",
+            "due": "2027-01-29",
+            "rule": "Fixed date",
+            "method": "Settlement with title agent",
+            "serve": "Both parties",
+            "owner": "M. Alvarez",
+            "source": "Contract rev 2",
+            "state": "upcoming",
+            "verified": true,
+            "verified_on": "2026-12-15",
+            "task": "wi-214",
+            "abstracted": "2026-12-14",
+            "excerpt": "Closing shall take place on January 29, 2027, or such earlier date as the parties agree in writing."
+          }
+        },
+        {
+          "id": "cd-115",
+          "rev": "1",
+          "cells": {
+            "code": "CD-115",
+            "event": "Property tax appeal",
+            "property": "Harbor Court",
+            "unit": "Whole building",
+            "party": "County board of review",
+            "clause": "Assessment notice",
+            "page": "p. 1",
+            "opens": "2027-01-02",
+            "due": "2027-02-01",
+            "rule": "30 days after notice",
+            "method": "County portal filing",
+            "serve": "Owner to county",
+            "owner": "J. Ortiz",
+            "source": "Notice Dec 2026",
+            "state": "upcoming",
+            "verified": false,
+            "task": null,
+            "abstracted": "2026-12-18",
+            "excerpt": "Appeals of the 2027 assessment must be filed with the board of review within thirty days of the date of this notice."
+          }
+        },
+        {
+          "id": "cd-102",
+          "rev": "1",
+          "cells": {
+            "code": "CD-102",
+            "event": "CAM reconciliation statement",
+            "property": "Linden Row",
+            "unit": "All suites",
+            "party": "Tenants · 7 suites",
+            "clause": "Lease §6.4",
+            "page": "p. 9",
+            "opens": "2027-01-01",
+            "due": "2027-03-31",
+            "rule": "90 days after year end",
+            "method": "Statement by email",
+            "serve": "Landlord to tenants",
+            "owner": "J. Ortiz",
+            "source": "Lease rev 2",
+            "state": "upcoming",
+            "verified": true,
+            "verified_on": "2026-11-02",
+            "task": null,
+            "abstracted": "2026-11-02",
+            "excerpt": "Within ninety days after each calendar year Landlord shall deliver a statement of actual Operating Expenses and Tenant's share."
+          }
+        },
+        {
+          "id": "cd-105",
+          "rev": "1",
+          "cells": {
+            "code": "CD-105",
+            "event": "Lease expiry",
+            "property": "Harbor Court",
+            "unit": "1A",
+            "party": "D. Mensah",
+            "clause": "Lease L-2101 §2",
+            "page": "p. 1",
+            "opens": "2027-02-28",
+            "due": "2027-04-30",
+            "rule": "60-day notice before expiry",
+            "method": "Notice by hand and email",
+            "serve": "Either party",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 1",
+            "state": "upcoming",
+            "verified": true,
+            "verified_on": "2026-10-04",
+            "task": null,
+            "abstracted": "2026-10-04",
+            "excerpt": "Either party may end this lease at the end of the Term by giving at least sixty days' written notice."
+          }
+        },
+        {
+          "id": "cd-103",
+          "rev": "1",
+          "cells": {
+            "code": "CD-103",
+            "event": "Non-renewal notice",
+            "property": "Harbor Court",
+            "unit": "2C",
+            "party": "S. Varga",
+            "clause": "Lease L-2140 §2",
+            "page": "p. 1",
+            "opens": "2026-10-03",
+            "due": "2026-12-02",
+            "rule": "60 days before Jan 31 expiry",
+            "method": "Certified mail",
+            "serve": "Landlord to tenant",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 1",
+            "state": "served",
+            "served_on": "2026-11-24",
+            "verified": false,
+            "task": "wi-203",
+            "abstracted": "2026-10-03",
+            "excerpt": "Either party may end this lease at the end of the Term by giving at least sixty days' written notice."
+          }
+        },
+        {
+          "id": "cd-107",
+          "rev": "1",
+          "cells": {
+            "code": "CD-107",
+            "event": "Rent step effective",
+            "property": "Harbor Court",
+            "unit": "4B",
+            "party": "R. Okafor",
+            "clause": "Amendment 2 §1",
+            "page": "p. 1",
+            "opens": "2026-12-01",
+            "due": "2026-12-01",
+            "rule": "Fixed date",
+            "method": "Billing change",
+            "serve": "Landlord",
+            "owner": "J. Ortiz",
+            "source": "Amendment 2",
+            "state": "verified",
+            "served_on": "2026-11-20",
+            "verified": true,
+            "verified_on": "2026-11-21",
+            "task": "wi-207",
+            "abstracted": "2026-11-18",
+            "excerpt": "Commencing December 1, 2026, Base Rent shall be $1,550.00 per month."
+          }
+        },
+        {
+          "id": "cd-100",
+          "rev": "1",
+          "cells": {
+            "code": "CD-100",
+            "event": "Renewal option notice",
+            "property": "Linden Row",
+            "unit": "Suite 5",
+            "party": "Basil & Rye",
+            "clause": "Lease §4.2",
+            "page": "p. 7",
+            "opens": "2026-09-16",
+            "due": "2026-12-15",
+            "rule": "270 to 180 days before expiry",
+            "method": "Certified mail",
+            "serve": "Tenant to landlord",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 1",
+            "state": "open",
+            "verified": true,
+            "verified_on": "2026-09-20",
+            "task": null,
+            "abstracted": "2026-09-16",
+            "excerpt": "Tenant may extend the Term for one period of five years by written notice delivered no earlier than 270 and no later than 180 days before the Expiration Date."
+          }
+        },
+        {
+          "id": "cd-110",
+          "rev": "1",
+          "cells": {
+            "code": "CD-110",
+            "event": "Renewal offer",
+            "property": "Harbor Court",
+            "unit": "3A",
+            "party": "K. Lindqvist",
+            "clause": "Lease L-2133 §2",
+            "page": "p. 1",
+            "opens": "2026-11-01",
+            "due": "2026-12-31",
+            "rule": "60 days before expiry",
+            "method": "Letter by email",
+            "serve": "Landlord to tenant",
+            "owner": "M. Alvarez",
+            "source": "Lease rev 1",
+            "state": "waived",
+            "verified": true,
+            "verified_on": "2026-11-12",
+            "task": null,
+            "abstracted": "2026-11-01",
+            "waived_note": "Tenant gave notice to vacate",
+            "excerpt": "Landlord shall offer renewal terms in writing no later than sixty days before the end of the Term."
+          }
+        }
+      ]
+    },
+    "tasks": {
+      "contract": "work.items@1",
+      "items": [
+        {
+          "id": "wi-204",
+          "rev": "1",
+          "title": "Confirm deadline and prepare renewal acknowledgement · Suite 3",
+          "state": "open"
+        },
+        {
+          "id": "wi-206",
+          "rev": "1",
+          "title": "Chase executed estoppel · Suite 4",
+          "state": "in_progress"
+        },
+        {
+          "id": "wi-212",
+          "rev": "1",
+          "title": "Inspection response to seller · 418 Alder",
+          "state": "in_progress"
+        },
+        {
+          "id": "wi-211",
+          "rev": "1",
+          "title": "Collect renewed certificates · Linden Row",
+          "state": "in_progress"
+        },
+        {
+          "id": "wi-213",
+          "rev": "1",
+          "title": "Obtain loan commitment letter · 418 Alder",
+          "state": "blocked"
+        },
+        {
+          "id": "wi-209",
+          "rev": "1",
+          "title": "Watch for termination notice and fee · Suite 6",
+          "state": "open"
+        },
+        {
+          "id": "wi-208",
+          "rev": "1",
+          "title": "Draft market rent proposal · Suite 2",
+          "state": "open"
+        },
+        {
+          "id": "wi-214",
+          "rev": "1",
+          "title": "Closing checklist · 418 Alder",
+          "state": "open"
+        },
+        {
+          "id": "wi-203",
+          "rev": "1",
+          "title": "File certified mail receipt · 2C",
+          "state": "in_progress"
+        },
+        {
+          "id": "wi-207",
+          "rev": "1",
+          "title": "Bill new rent from Dec 1 · 4B",
+          "state": "done"
+        }
+      ]
+    }
+  }
+}

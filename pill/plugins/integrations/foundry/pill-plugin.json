@@ -1,0 +1,815 @@
+{
+  "spec": 1,
+  "id": "dev.pill.foundry",
+  "name": "Foundry",
+  "aliases": [
+    "forge",
+    "Solidity",
+    "smart contracts",
+    "Ethereum",
+    "EVM"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Builds, tests and audits Ethereum smart contracts",
+  "about": "Compiles Solidity, runs fuzz and invariant tests on a local or forked chain; broadcast and key flags need full access.",
+  "tags": [
+    "solidity",
+    "smart-contracts",
+    "ethereum",
+    "evm",
+    "web3",
+    "fuzzing",
+    "invariant-testing",
+    "security",
+    "audit",
+    "gas",
+    "coverage"
+  ],
+  "setup_url": "https://getfoundry.sh/introduction/getting-started",
+  "setup_note": "Nothing to sign in to. An Etherscan key is optional, for verifying or cloning contracts. The first build downloads the Solidity compiler.",
+  "setup_steps": [
+    {
+      "text": "Connect. Pill installs Foundry 1.11.0 itself; there is nothing else to install."
+    },
+    {
+      "text": "Optional: paste an Etherscan API key to verify contracts or clone verified ones.",
+      "url": "https://etherscan.io/myapikey"
+    }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "(MIT OR Apache-2.0)",
+  "upstream_repo": "https://github.com/foundry-rs/foundry",
+  "binary_name": "forge",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.11.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/foundry-rs/foundry/releases/download/v1.11.0/foundry_v1.11.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/foundry-rs/foundry/releases/download/v1.11.0/foundry_v1.11.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/foundry-rs/foundry/releases/download/v1.11.0/foundry_v1.11.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/foundry-rs/foundry/releases/download/v1.11.0/foundry_v1.11.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "e87056580e00d4d1ba92b86e3f1b5020046fb8c88af9e5259e0f7b2594516b1a",
+      "darwin_x86_64": "1ab00315fddbf31718f5d26b21cc538a9cdcd3f42663a752d7476f0e094c93bb",
+      "linux_x86_64": "efd0d8fedb6d8d07c33a66ce3743fe146b63d5f7f673f3e5b77538a0e9088b99",
+      "linux_arm64": "cd35b56bfe3522b5cf2c60315ae687ae25a271abe0dcfbecd19712a3eb606c9c"
+    },
+    "asset_pattern": "forge",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "forge",
+    "blocked_subcommands": [
+      [
+        "lsp"
+      ],
+      [
+        "exploit"
+      ],
+      [
+        "properties"
+      ],
+      [
+        "soldeer",
+        "login"
+      ],
+      [
+        "soldeer",
+        "push"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "subcommand": [
+          "config"
+        ],
+        "flag": "--fix",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "co"
+        ],
+        "flag": "--fix",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--broadcast",
+        "tier": "standard"
+      },
+      {
+        "flag": "--resume",
+        "tier": "standard"
+      },
+      {
+        "flag": "--unlocked",
+        "tier": "standard"
+      },
+      {
+        "flag": "--private-key",
+        "tier": "standard"
+      },
+      {
+        "flag": "--private-keys",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonic",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonics",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonic-passphrase",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonic-passphrases",
+        "tier": "standard"
+      },
+      {
+        "flag": "--keystore",
+        "tier": "standard"
+      },
+      {
+        "flag": "--keystores",
+        "tier": "standard"
+      },
+      {
+        "flag": "--account",
+        "tier": "standard"
+      },
+      {
+        "flag": "--accounts",
+        "tier": "standard"
+      },
+      {
+        "flag": "--password",
+        "tier": "standard"
+      },
+      {
+        "flag": "--password-file",
+        "tier": "standard"
+      },
+      {
+        "flag": "--ledger",
+        "tier": "standard"
+      },
+      {
+        "flag": "--trezor",
+        "tier": "standard"
+      },
+      {
+        "flag": "--aws",
+        "tier": "standard"
+      },
+      {
+        "flag": "--gcp",
+        "tier": "standard"
+      },
+      {
+        "flag": "--turnkey",
+        "tier": "standard"
+      },
+      {
+        "flag": "--browser",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonic-path",
+        "tier": "standard"
+      },
+      {
+        "flag": "--mnemonic-paths",
+        "tier": "standard"
+      },
+      {
+        "flag": "--interactive",
+        "tier": "standard"
+      },
+      {
+        "flag": "--interactives",
+        "tier": "standard"
+      },
+      {
+        "flag": "--azure",
+        "tier": "standard"
+      },
+      {
+        "flag": "--tempo.access-key",
+        "tier": "standard"
+      },
+      {
+        "flag": "--tempo.root-account",
+        "tier": "standard"
+      },
+      {
+        "flag": "--tempo.sponsor-signer",
+        "tier": "standard"
+      },
+      {
+        "flag": "--tempo.owner",
+        "tier": "standard"
+      },
+      {
+        "flag": "--tempo.session",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-private-key",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-mnemonic",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-mnemonic-passphrase",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-hd-path",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-mnemonic-index",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-keystore",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-account",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-password",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-password-file",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-ledger",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-trezor",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-interactive",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-root",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-expires",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-scope",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-target",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-selector",
+        "tier": "standard"
+      },
+      {
+        "flag": "--session-spend-limit",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "script"
+        ],
+        "flag": "-i",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "script"
+        ],
+        "flag": "-l",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "script"
+        ],
+        "flag": "-t",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "create"
+        ],
+        "flag": "-i",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "create"
+        ],
+        "flag": "-l",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "create"
+        ],
+        "flag": "-t",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "c"
+        ],
+        "flag": "-i",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "c"
+        ],
+        "flag": "-l",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "c"
+        ],
+        "flag": "-t",
+        "tier": "standard"
+      },
+      {
+        "flag": "--ffi",
+        "tier": "standard"
+      },
+      {
+        "flag": "--evm-profile"
+      },
+      {
+        "flag": "--flamegraph"
+      },
+      {
+        "flag": "--flamechart"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": false,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "build"
+        ],
+        [
+          "b"
+        ],
+        [
+          "compile"
+        ],
+        [
+          "test"
+        ],
+        [
+          "t"
+        ],
+        [
+          "coverage"
+        ],
+        [
+          "snapshot"
+        ],
+        [
+          "s"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "in"
+        ],
+        [
+          "config"
+        ],
+        [
+          "co"
+        ],
+        [
+          "tree"
+        ],
+        [
+          "tr"
+        ],
+        [
+          "remappings"
+        ],
+        [
+          "re"
+        ],
+        [
+          "lint"
+        ],
+        [
+          "l"
+        ],
+        [
+          "geiger"
+        ],
+        [
+          "flatten"
+        ],
+        [
+          "f"
+        ],
+        [
+          "equivalence"
+        ],
+        [
+          "eq"
+        ],
+        [
+          "selectors",
+          "list"
+        ],
+        [
+          "selectors",
+          "ls"
+        ],
+        [
+          "selectors",
+          "collision"
+        ],
+        [
+          "selectors",
+          "co"
+        ],
+        [
+          "selectors",
+          "find"
+        ],
+        [
+          "selectors",
+          "f"
+        ],
+        [
+          "se",
+          "list"
+        ],
+        [
+          "se",
+          "ls"
+        ],
+        [
+          "se",
+          "collision"
+        ],
+        [
+          "se",
+          "co"
+        ],
+        [
+          "se",
+          "find"
+        ],
+        [
+          "se",
+          "f"
+        ],
+        [
+          "compiler",
+          "resolve"
+        ],
+        [
+          "cache",
+          "ls"
+        ],
+        [
+          "verify-check"
+        ],
+        [
+          "vc"
+        ],
+        [
+          "verify-bytecode"
+        ],
+        [
+          "vb"
+        ]
+      ],
+      "standard": [
+        [
+          "build"
+        ],
+        [
+          "b"
+        ],
+        [
+          "compile"
+        ],
+        [
+          "test"
+        ],
+        [
+          "t"
+        ],
+        [
+          "coverage"
+        ],
+        [
+          "snapshot"
+        ],
+        [
+          "s"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "in"
+        ],
+        [
+          "config"
+        ],
+        [
+          "co"
+        ],
+        [
+          "tree"
+        ],
+        [
+          "tr"
+        ],
+        [
+          "remappings"
+        ],
+        [
+          "re"
+        ],
+        [
+          "lint"
+        ],
+        [
+          "l"
+        ],
+        [
+          "geiger"
+        ],
+        [
+          "flatten"
+        ],
+        [
+          "f"
+        ],
+        [
+          "equivalence"
+        ],
+        [
+          "eq"
+        ],
+        [
+          "selectors",
+          "list"
+        ],
+        [
+          "selectors",
+          "ls"
+        ],
+        [
+          "selectors",
+          "collision"
+        ],
+        [
+          "selectors",
+          "co"
+        ],
+        [
+          "selectors",
+          "find"
+        ],
+        [
+          "selectors",
+          "f"
+        ],
+        [
+          "se",
+          "list"
+        ],
+        [
+          "se",
+          "ls"
+        ],
+        [
+          "se",
+          "collision"
+        ],
+        [
+          "se",
+          "co"
+        ],
+        [
+          "se",
+          "find"
+        ],
+        [
+          "se",
+          "f"
+        ],
+        [
+          "compiler",
+          "resolve"
+        ],
+        [
+          "cache",
+          "ls"
+        ],
+        [
+          "verify-check"
+        ],
+        [
+          "vc"
+        ],
+        [
+          "verify-bytecode"
+        ],
+        [
+          "vb"
+        ],
+        [
+          "fmt"
+        ],
+        [
+          "doc"
+        ],
+        [
+          "init"
+        ],
+        [
+          "install"
+        ],
+        [
+          "i"
+        ],
+        [
+          "add"
+        ],
+        [
+          "update"
+        ],
+        [
+          "u"
+        ],
+        [
+          "remove"
+        ],
+        [
+          "rm"
+        ],
+        [
+          "reinit"
+        ],
+        [
+          "clone"
+        ],
+        [
+          "bind"
+        ],
+        [
+          "bi"
+        ],
+        [
+          "bind-json"
+        ],
+        [
+          "eip712"
+        ],
+        [
+          "clean"
+        ],
+        [
+          "cl"
+        ],
+        [
+          "cache"
+        ],
+        [
+          "fuzz"
+        ],
+        [
+          "script"
+        ],
+        [
+          "create"
+        ],
+        [
+          "c"
+        ],
+        [
+          "selectors"
+        ],
+        [
+          "se"
+        ],
+        [
+          "soldeer"
+        ],
+        [
+          "compiler"
+        ],
+        [
+          "completions"
+        ],
+        [
+          "com"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "secrets": [
+      {
+        "name": "etherscan_api_key",
+        "env": "ETHERSCAN_API_KEY",
+        "label": "Etherscan API key (optional)",
+        "create_url": "https://etherscan.io/myapikey",
+        "hint": "Only to verify contracts or clone verified ones. One key works across Etherscan's supported chains.",
+        "required": false
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Foundry (forge): build, test, fuzz, cover and inspect Solidity smart contracts, locally or on a forked chain.",
+    "recommend_when": "Use to audit or develop Solidity contracts: compile, run unit, fuzz and invariant tests, prove a bug with a failing test on a mainnet fork, check gas and coverage, read ABIs and storage layouts. Not for container or dependency CVE scans (Trivy).",
+    "capability_tags": [
+      "solidity",
+      "smart-contracts",
+      "ethereum",
+      "evm",
+      "fuzzing",
+      "security",
+      "audit",
+      "testing"
+    ],
+    "quick_examples": [
+      "forge build --sizes",
+      "forge test -vvv --match-contract VaultTest",
+      "forge test --fork-url <rpc-url> --fork-block-number 21000000 --match-test test_exploit",
+      "forge coverage --report summary",
+      "forge inspect src/Vault.sol:Vault storageLayout",
+      "forge lint"
+    ],
+    "safety_notes": [
+      "Read-only runs build, test, lint and inspect: they may write build artifacts, caches and reports inside the project, and pass no key, signer or broadcast flag.",
+      "Broadcasting (--broadcast, --resume), the wallet, key and signer flags Foundry 1.11.0 has (raw keys, mnemonics, keystores, hardware, cloud and Tempo signers, Tempo sessions, interactive key prompts) and --ffi are refused below full access; contract verification on Etherscan is full access only.",
+      "Tests run the project's own Solidity at every level. With ffi = true in foundry.toml they run shell commands; they can also read keys from the project's .env (forge loads it on its own) or the environment, ETHERSCAN_API_KEY included, sign with vm.sign and send a raw transaction through vm.rpc. Before testing an unknown repository, check forge config --json for \"ffi\": true and look at its .env and test code.",
+      "--evm-profile, --flamegraph and --flamechart are blocked: they open a viewer (a local server and speedscope.app, or the desktop's default app). Avoid test --watch and --debug (a terminal debugger): both run until stopped.",
+      "lsp, exploit (sends source to a hosted model), properties (runs agent commands), soldeer login and soldeer push are blocked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "binaries.soliditylang.org",
+      "github.com",
+      "objects.githubusercontent.com",
+      "api.etherscan.io"
+    ]
+  }
+}

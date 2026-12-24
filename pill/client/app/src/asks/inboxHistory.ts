@@ -1,0 +1,395 @@
+// Inbox History (`#/inbox/history`, `#/p/<project>/inbox/history`): the page's pure parts. What its filters hold and
+// offer, the `inbox.history` read they make, the words each entry and count says, and where an entry opens. The page
+// itself is `InboxHistory.tsx`; the hub answers the read (`pill_hub::inbox_history`).
+
+import type { Place } from "../route";
+import { lineDown } from "../sync";
+import { onHubSwitch } from "../shell/hubSwitch";
+import { plainWords } from "../shell/refusals";
+
+/** Which of the Inbox's kinds are listed: asks take integration access requests with them. */
+export type HistoryKind = "all" | "asks" | "notices";
+/** How an entry stands, as a filter: `open` is an open ask or request, and a notice still active. */
+export type HistoryStatus = "all" | "open" | "answered" | "withdrawn" | "dismissed";
+/** How far back the list reaches. */
+export type HistoryRange = "any" | "today" | "7d" | "30d" | "90d";
+
+export interface HistoryFilters {
+  query: string;
+  kind: HistoryKind;
+  status: HistoryStatus;
+  /** Home's list only: `""` every place, `"home"` Home's own, else a project's id. A project's list is its own. */
+  project: string;
+  range: HistoryRange;
+}
+
+export const DEFAULT_FILTERS: Readonly<HistoryFilters> = Object.freeze({ query: "", kind: "all", status: "all", project: "", range: "any" });
+
+/** One entry of `inbox.history`, as the hub says it. */
+export interface HistoryEntry {
+  kind: "ask" | "notice" | "access_request";
+  id: string;
+  status: "open" | "answered" | "withdrawn" | "active" | "dismissed";
+  at: number;
+  raised_at: number;
+  project?: string;
+  project_name?: string;
+  thread?: string;
+  thread_title?: string;
+  who: string;
+  title: string;
+  preview?: string;
+  blocking?: boolean;
+  parts_count?: number;
+  deliverable_name?: string;
+  integration?: string;
+}
+
+/** A page of `inbox.history`. */
+export interface HistoryPage {
+  rev?: number;
+  total: number;
+  has_more: boolean;
+  next_cursor?: string | null;
+  entries: HistoryEntry[];
+}
+
+/** The entries one page reads. */
+export const HISTORY_PAGE = 40;
+/** The most entries one read takes (the hub holds `limit` to 100). */
+export const HISTORY_READ_MOST = 100;
+/** How long typing rests before the list is read again. */
+export const QUERY_REST_MS = 180;
+
+export const KIND_OPTIONS: ReadonlyArray<readonly [HistoryKind, string]> = [
+  ["all", "All"],
+  ["asks", "Asks"],
+  ["notices", "Notices"],
+];
+
+export const RANGE_OPTIONS: ReadonlyArray<{ value: HistoryRange; name: string }> = [
+  { value: "any", name: "Any time" },
+  { value: "today", name: "Today" },
+  { value: "7d", name: "Last 7 days" },
+  { value: "30d", name: "Last 30 days" },
+  { value: "90d", name: "Last 90 days" },
+];
+
+/** The statuses a kind offers, each in its own word: a notice is Active, never Open; an ask is never Dismissed. */
+export function statusOptions(kind: HistoryKind): Array<{ value: HistoryStatus; name: string }> {
+  const all = { value: "all" as const, name: "All statuses" };
+  if (kind === "asks") return [all, { value: "open", name: "Open" }, { value: "answered", name: "Answered" }, { value: "withdrawn", name: "Withdrawn" }];
+  if (kind === "notices") return [all, { value: "open", name: "Active" }, { value: "dismissed", name: "Dismissed" }];
+  return [all, { value: "open", name: "Open" }, { value: "answered", name: "Answered" }, { value: "withdrawn", name: "Withdrawn" }, { value: "dismissed", name: "Dismissed" }];
+}
+
+/** Whether a status is one the kind offers. */
+export const statusFits = (kind: HistoryKind, status: HistoryStatus): boolean => statusOptions(kind).some((o) => o.value === status);
+
+/** The filters with another kind: a status the kind does not offer goes back to every status. */
+export function withKind(f: HistoryFilters, kind: HistoryKind): HistoryFilters {
+  return { ...f, kind, status: statusFits(kind, f.status) ? f.status : "all" };
+}
+
+const DAY = 86_400_000;
+
+/** Where a range starts (epoch ms), by the device's own day for Today; none for any time. */
+export function sinceOf(range: HistoryRange, now: number = Date.now()): number | undefined {
+  if (range === "today") {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  const days = range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 0;
+  return days ? now - days * DAY : undefined;
+}
+
+/** The filters beside the search, in their order. The kind is no filter: it is the page's tabs. */
+export type FilterKey = "status" | "project" | "range";
+export const FILTER_LABELS: Readonly<Record<FilterKey, string>> = { status: "Status", project: "Project", range: "When" };
+
+/** The filters a list has: a project's own list has no project to pick. */
+export const filterKeys = (scoped: boolean): FilterKey[] => (scoped ? ["status", "range"] : ["status", "project", "range"]);
+
+/** Whether a filter is off its default. */
+export const filterOn = (f: HistoryFilters, key: FilterKey): boolean => (key === "status" ? f.status !== "all" : key === "project" ? !!f.project : f.range !== "any");
+
+/** The filters off their defaults, in order (a project's own scope is no filter). */
+export const filtersOn = (f: HistoryFilters, scoped: boolean): FilterKey[] => filterKeys(scoped).filter((k) => filterOn(f, k));
+
+/** Whether two lists are the same one: the tab, the search and every filter alike. */
+export const sameFilters = (a: HistoryFilters, b: HistoryFilters): boolean => filtersKey(a) === filtersKey(b);
+
+/**
+ * Whether an empty list read for `had` is still empty for `f`, without asking: the same list, or its own search typed
+ * further (every word must match, so more letters never find more). Any other tab, filter or search may hold something.
+ */
+export const stillEmpty = (had: HistoryFilters, f: HistoryFilters): boolean => sameFilters(had, f) || (!!had.query.trim() && f.query.trim().startsWith(had.query.trim()) && sameFilters({ ...had, query: "" }, { ...f, query: "" }));
+
+/**
+ * Whether the list read for `had`, `shown` of its entries drawn, stands for `f` until `f` is read: while it draws
+ * something, or is known to be empty for `f` too. One whose every entry is left out for now (a notice held for its Undo,
+ * under Active) draws nothing, so it says nothing of another list.
+ */
+export const listStands = (shown: number, had: HistoryFilters, f: HistoryFilters): boolean => shown > 0 || stillEmpty(had, f);
+
+/** The list with every filter back at its default: its tab and its search stay as they are. */
+export const withoutFilters = (f: HistoryFilters): HistoryFilters => ({ ...f, status: "all", project: "", range: "any" });
+
+/** Whether a search or a filter narrows the tab's list (the tab itself narrows nothing). */
+export const narrowed = (f: HistoryFilters, scoped: boolean): boolean => !!f.query.trim() || filtersOn(f, scoped).length > 0;
+
+/** What an empty list says, and what its button clears, when something narrows it. */
+export function emptyHistory(f: HistoryFilters, scoped: boolean): { title: string; clear: string | null } {
+  if (!narrowed(f, scoped)) return { title: f.kind === "asks" ? "No asks yet" : f.kind === "notices" ? "No notices yet" : "No history yet", clear: null };
+  return { title: "No matches", clear: !f.query.trim() ? "Clear filters" : filtersOn(f, scoped).length > 0 ? "Clear all" : "Clear search" };
+}
+
+/** Where a key moves along `n` tabs from the one at `at`: the arrows (as the page reads), Home and End; -1 for any other. */
+export function tabStep(key: string, at: number, n: number, rtl = false): number {
+  if (key === "Home") return 0;
+  if (key === "End") return n - 1;
+  const by = key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0;
+  return by ? (at + (rtl ? -by : by) + n) % n : -1;
+}
+
+/**
+ * Where a key pressed on a tab list moves (`tabStep`), as its page reads (right to left, the arrows turn): the phone's
+ * Inbox's tabs and History's. A modifier's arrow is the app's or the browser's (Alt+Left is Back), never the tabs'.
+ */
+export function tabKeyStep(e: Pick<KeyboardEvent, "key" | "altKey" | "metaKey" | "ctrlKey" | "currentTarget">, at: number, n: number): number {
+  if (e.altKey || e.metaKey || e.ctrlKey) return -1;
+  return tabStep(e.key, at, n, getComputedStyle(e.currentTarget as Element).direction === "rtl");
+}
+
+/** A list that could not be read, and no reason worth a member's time. */
+const LOAD_FAILED = "Couldn't load Inbox history";
+
+/** The hub's own workings in a refusal: its store's errors as they are (`sqlite: …`, `json: …`), its record, its caller. */
+const HUB_INTERNAL = /\b(?:sqlite|json):|\bthe record\b|\bthis caller\b/i;
+
+/**
+ * What a failed read says: a hub too old to have the read is told as that; a reason in plain words as the hub says it
+ * (`plainWords`); anything else (a line that is down, the store's own errors, code, ids) as `fallback`, what did not
+ * happen. Never in the engine's, the protocol's or the store's words, and never asking for what Retry beside it does.
+ */
+export function failWords(e: unknown, fallback: string = LOAD_FAILED): string {
+  const said = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  if (/inbox\.history.*not one of the reads/i.test(said)) return "Update your hub to view Inbox history";
+  if (lineDown(e) || HUB_INTERNAL.test(said)) return fallback;
+  return plainWords(said, fallback).replace(/\. Try again\.?$/i, "");
+}
+
+/** The count's place while the list on screen could not be read again: what it counted may have changed since. */
+export const STALE_WORDS = "Not updated";
+/** And while it is read once more. */
+export const UPDATING_WORDS = "Updating";
+/** While a list that could not be read at all, or its next page, is read once more. */
+export const LOADING_WORDS = "Loading";
+/** The page's one word for reading again what failed: beside the count, by a list not read at all, and in Load more's place. */
+export const RETRY_WORDS = "Retry";
+/** How long a pressed Retry reads at the least before it says it was refused again: one refused at once is still seen. */
+export const RETRY_SEEN_MS = 400;
+
+/**
+ * Why a list read again stays as it was, when the hub refused the read: Retry stands by it then. None for a line that is
+ * down: the app says Offline itself, and the list is read again as the line comes back. Refused with no reason, it is
+ * the update that failed: the list is there.
+ */
+export const staleReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, "Couldn't update Inbox history"));
+
+/**
+ * Why the next page did not come, when the hub refused it: said under Load more, which is Retry then. None for a line
+ * that is down, as above.
+ */
+export const moreReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, "Couldn't load more"));
+
+/**
+ * The `inbox.history` read the filters make. `scope`: the project whose list it is, or null for Home's, where the
+ * project filter picks one project or Home's own.
+ */
+export function historyArgs(f: HistoryFilters, scope: string | null, opts: { now?: number; cursor?: string | null; limit?: number } = {}): Record<string, unknown> {
+  const args: Record<string, unknown> = { limit: opts.limit ?? HISTORY_PAGE };
+  if (f.kind !== "all") args.kind = f.kind;
+  if (f.status !== "all") args.status = f.status;
+  if (scope) args.project = scope;
+  else if (f.project === "home") args.home_only = true;
+  else if (f.project) args.project = f.project;
+  const q = f.query.trim();
+  if (q) args.query = q;
+  const since = sinceOf(f.range, opts.now);
+  if (since !== undefined) args.since = since;
+  if (opts.cursor) args.cursor = opts.cursor;
+  return args;
+}
+
+/** What an entry is, in one word. */
+export function kindWord(e: Pick<HistoryEntry, "kind">): string {
+  return e.kind === "notice" ? "Notice" : e.kind === "access_request" ? "Access" : "Ask";
+}
+
+/** How an entry stands, in one word. */
+export function statusWord(e: Pick<HistoryEntry, "status">): string {
+  switch (e.status) {
+    case "open":
+      return "Open";
+    case "answered":
+      return "Answered";
+    case "withdrawn":
+      return "Withdrawn";
+    case "active":
+      return "Active";
+    case "dismissed":
+      return "Dismissed";
+  }
+  return "";
+}
+
+/** The count at the end of the tabs: `1 result`, `148 results`. */
+export const countWords = (n: number): string => `${n} ${n === 1 ? "result" : "results"}`;
+
+/** Load more's words: what is left, in parentheses, never a mid-dot. */
+export const moreWords = (left: number): string => (left > 0 ? `Load more (${left})` : "Load more");
+
+/** Where an entry's project is said: its name, else Home's. */
+export const placeWords = (e: Pick<HistoryEntry, "project" | "project_name">): string => (e.project ? e.project_name?.trim() || "Project" : "Home");
+
+/**
+ * Where an entry opens, in the place the list is shown in: an ask, and an access request, on the Inbox's own screen
+ * (Back returns to History); a notice that delivers a file in Notice Focus. A plain notice opens in its sheet over the
+ * list (`"sheet"`).
+ */
+export function entryOpens(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: string | null): Place | "sheet" {
+  if (e.kind === "notice") return e.deliverable_name ? { project: scope, screen: { kind: "needs", notice: e.id } } : "sheet";
+  return { project: scope, screen: { kind: "needs", ask: e.id } };
+}
+
+/** What opening an entry takes: the Inbox's `openAsk`, the router's `go`, and the page's notice sheet. */
+export interface EntryOpeners {
+  ask: (id: string, opts: { fromList: false; project: string | null }) => void;
+  go: (to: Place) => void;
+  sheet: (id: string) => void;
+}
+
+/**
+ * Opens an entry as the page does: a plain notice in its sheet; an ask or an access request through `openAsk`, as one
+ * from anywhere but the Inbox's list (`fromList: false`), so the marker of an ask the Inbox opened before is cleared,
+ * its Back returns here and an answer never steps on into the Inbox's asks or the Quick review; a delivering notice in
+ * Notice Focus.
+ */
+export function openEntry(e: Pick<HistoryEntry, "kind" | "id" | "deliverable_name">, scope: string | null, how: EntryOpeners): void {
+  const to = entryOpens(e, scope);
+  if (to === "sheet") return how.sheet(e.id);
+  if (to.screen.kind === "needs" && to.screen.ask) return how.ask(to.screen.ask, { fromList: false, project: scope });
+  how.go(to);
+}
+
+/** History's own address in a place. */
+export const historyPlace = (scope: string | null): Place => ({ project: scope, screen: { kind: "needs", history: true } });
+
+// The filters of each list (Home's, each project's), kept while the app is open: History, then an entry, then Back
+// finds the list as it was left. A list of another hub starts afresh (`forgetFilters`).
+const kept = new Map<string, HistoryFilters>();
+
+/** What a list showed as it was left: its entries, every page loaded, and how far down it was scrolled. */
+export interface HistorySnapshot {
+  /** The filters it was read with (`filtersKey`): a list come back to with other filters starts afresh. */
+  key: string;
+  /** The history entry it stood on (`entryShown`), where the browser names its entries. */
+  entry: string | null;
+  entries: HistoryEntry[];
+  total: number;
+  cursor: string | null;
+  more: boolean;
+  now: number;
+  scroll: number;
+}
+const shown = new Map<string, HistorySnapshot>();
+
+/** The filters as one key: the list read, and the one kept, compared. */
+export const filtersKey = (f: HistoryFilters): string => JSON.stringify([f.query, f.kind, f.status, f.project, f.range]);
+
+/** How soon after a step through the browser's history (Back, Forward, an edge swipe) a list mounted is one come back to. */
+export const RESTORE_WINDOW_MS = 1500;
+
+/** Whether the list mounts as a step back to it (`stepped`: the router's `lastTraversalAt`), so it shows as it was left. */
+export const steppedBack = (stepped: number, now: number = Date.now()): boolean => stepped > 0 && now - stepped >= 0 && now - stepped < RESTORE_WINDOW_MS;
+
+/**
+ * The browser's own name for the history entry on screen (its Navigation API), where it has one. `ahead`: how many entries
+ * the screen is from the one the browser still stands on, a Back's screen put up before the history lands (`stepAhead`).
+ */
+export const entryShown = (ahead = 0): string | null => {
+  type Entry = { key?: string; index?: number };
+  const nav = (globalThis as { navigation?: { currentEntry?: Entry | null; entries?: () => Entry[] } }).navigation;
+  const at = nav?.currentEntry;
+  if (!ahead) return at?.key ?? null;
+  return nav?.entries?.()[(at?.index ?? NaN) + ahead]?.key ?? null;
+};
+
+/**
+ * Whether a list left on an entry is come back to on `entry`: the very entry it was left on, however soon after or late
+ * (a press on the Inbox's link is a new one, even at once after a Back). Where the browser names no entries, by the clock.
+ */
+export const steppedBackTo = (left: Pick<HistorySnapshot, "entry">, entry: string | null, stepped: number, now: number = Date.now()): boolean => (left.entry && entry ? left.entry === entry : steppedBack(stepped, now));
+
+export function keepSnapshot(scope: string | null, s: HistorySnapshot): void {
+  shown.set(scope ?? "", { ...s, entries: [...s.entries] });
+}
+
+/** The list as it was left, if it was left with these filters; once taken it is gone (a later visit keeps its own). */
+export function takeSnapshot(scope: string | null, key: string): HistorySnapshot | null {
+  const s = shown.get(scope ?? "");
+  shown.delete(scope ?? "");
+  return s && s.key === key ? s : null;
+}
+
+export function keptFilters(scope: string | null): HistoryFilters {
+  return { ...(kept.get(scope ?? "") ?? DEFAULT_FILTERS) };
+}
+
+export function keepFilters(scope: string | null, f: HistoryFilters): void {
+  kept.set(scope ?? "", { ...f });
+}
+
+export function forgetFilters(): void {
+  kept.clear();
+  shown.clear();
+}
+onHubSwitch(forgetFilters);
+
+/** Entries joined from pages read one after another: one already listed (moved between reads) is listed once. */
+export function joinPages(had: readonly HistoryEntry[], next: readonly HistoryEntry[]): HistoryEntry[] {
+  const seen = new Set(had.map((e) => e.id));
+  return [...had, ...next.filter((e) => !seen.has(e.id))];
+}
+
+/**
+ * The reads that list `depth` entries again, from the start: one page, or more where the hub's most a read takes is
+ * fewer (each read's `limit`). A list read again keeps every page it had loaded, never collapsing to the first.
+ */
+export function depthReads(depth: number): number[] {
+  let left = Math.max(HISTORY_PAGE, Math.ceil(depth) || 0);
+  const reads: number[] = [];
+  while (left > 0) {
+    const n = Math.min(left, HISTORY_READ_MOST);
+    reads.push(n);
+    left -= n;
+  }
+  return reads;
+}
+
+/** How an entry stands as shown: a notice dismissed here and held for its Undo already reads Dismissed. */
+export function shownStatus(e: Pick<HistoryEntry, "kind" | "id" | "status">, held: ReadonlySet<string>): HistoryEntry["status"] {
+  return e.kind === "notice" && e.status === "active" && held.has(e.id) ? "dismissed" : e.status;
+}
+
+/**
+ * The entries shown under a status: listing what is open (a notice's Active), a notice dismissed here and held for its
+ * Undo is left out at once, as the Inbox leaves it out, and back with Undo; never shown as Dismissed in a list of the
+ * active ones until the list is read again.
+ */
+export function shownEntries(entries: readonly HistoryEntry[], status: HistoryStatus, held: ReadonlySet<string>): readonly HistoryEntry[] {
+  if (status !== "open" || !held.size) return entries;
+  return entries.filter((e) => shownStatus(e, held) !== "dismissed");
+}

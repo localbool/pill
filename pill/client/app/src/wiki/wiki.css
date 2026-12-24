@@ -1,0 +1,779 @@
+/* A project's wiki (.wk, the main pane) and Hive Review (.wkr, over the frame). Its rules, held to the screen's root.
+   Type: the four roles (--t-ui, --t-name, --t-read, --t-title) and --t-code for slugs and paths. Colour: the role tokens,
+   so the dark and light themes both come from the tokens; monochrome, state said in words. Flat: no shadows but the dialog's own.
+   Controls are full pills, panels 12px; a row is 32px tall on a computer, 44px on a phone. */
+
+.bd .app.r27>.main.wk,.bd .app.r27.phn>.main.wk{display:grid;grid-template-rows:auto minmax(0,1fr);gap:0;align-content:stretch;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;container:wiki/inline-size;font:var(--t-ui);color:var(--text)}
+.wk{--wk-fill:var(--control-g);--wk-hover:color-mix(in srgb,var(--text) 8%,transparent)}
+/* One geometry (ruling 25; UNIFIED_SPEC 7.9, slice Wiki 1; the lab's more/wiki.css:13-39). The list keeps a 264px
+   column; the page is one reading column of --u-read (760px), centred in what the list leaves and filling it when that
+   is narrower. --wk-edge is the distance from the pane's edge to that column, never under the gutter: the bar uses it
+   to end on the column's edge. It is a token stream: 100cqi is read where it is used, against the screen's own
+   container (`wiki`). */
+.wk{--wk-nav:264px;--wk-edge:max(var(--u-gutter),calc((100cqi - var(--wk-nav) - var(--u-read)) / 2))}
+@supports (width:round(down,1px,1px)){
+  .wk{--wk-edge:max(var(--u-gutter),round(down,calc((100cqi - var(--wk-nav) - var(--u-read)) / 2),1px))}
+}
+/* the fault colour follows the theme's colour scheme: the light one, then the dark one */
+.wk,.wkr{--wk-fault:light-dark(#C0182A,#FF5C6C)}
+.wk *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.wk ::selection,.wkr ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
+.wk :is(h1,h2,h3,p,ul,ol){margin:0}
+.wk :is(ul,ol){padding:0;list-style:none}
+.wk .ic,.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.wk .num,.wkr .num{font-variant-numeric:tabular-nums}
+.wk .wk-mono{font-family:var(--pd-mono)} /* taste-skill-ignore: slugs, paths and the Markdown source are literal code */
+.wk .wk-grow{flex:1}
+.wk :is(button,input,textarea):focus-visible,.wkr :is(button,input,[data-slot=listbox]):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+/* ---- the bar (slice Wiki 4): it stands on the body's edges. Its first part is as wide as the list's rows ("Wiki",
+   Hive Review, the "New doc" icon button ending where the rows end); the page's part starts on the reading column's
+   first letter and ends on its last (--wk-edge each side, the lab's more/wiki.css:28-47) ---- */
+.wk .wk-bar{display:grid;grid-template-columns:var(--wk-nav) minmax(0,1fr);align-items:center;min-width:0;min-height:56px;padding:0}
+.wk .wk-barl{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 8px 8px 16px}
+.wk .wk-barl h1{min-width:0;overflow:hidden;font:var(--t-title);letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap}
+/* A contact's wiki: "← You", "← Mara Lind", the way back to the contact's page, before "Wiki"; a long name is cut */
+.wk .wk-cback{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;height:var(--u-tap);margin-inline-start:-8px;padding:0 10px 0 6px;border-radius:999px;color:var(--text-2);font:var(--t-name);text-decoration:none}
+.wk .wk-cback:hover{background:var(--wk-hover);color:var(--text)}
+.wk .wk-cbn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-cback.wk-ib{display:inline-grid;place-items:center;width:var(--u-tap);max-width:none;margin-inline-start:0;padding:0}
+/* A desktop's or an iPad's Back on a wiki doc (the sidebar folded away): its arrow's ink on the
+   bar's edge, as the contact's way back sits (#31374). */
+.wk:not(.wk-ph) .wk-barl>.wk-back:first-child{margin-inline-start:-8px}
+/* the name takes what the bar's first part leaves, never a fixed share of it: "Wiki" beside it stays whole (tablet:
+   "Jordan Lee", not "Jorda…"). The desktop/tablet bar's own "Wiki" only: never the phone's pushed name or the narrow
+   bar's hidden title */
+.wk .wk-barl>.wk-cback+h1:not(.wk-pushn):not(.sr){flex:none}
+.wk .wk-bp{display:flex;align-items:center;gap:8px;min-width:0;padding:8px var(--wk-edge)}
+.wk .wk-bn{flex:0 1 auto;min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-bc{flex:0 1 auto;min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
+/* Hive Review: the grey pill at the end of the list's part; a loop before its words while a schedule is on */
+.wk .wk-hive .wk-loop{width:14px;height:14px}
+
+/* ---- buttons ---- */
+.wk .wk-btn,.wkr .wk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:var(--u-tap);padding:0 14px;border:0;border-radius:999px;font:var(--t-name);white-space:nowrap;cursor:pointer;transition:transform .12s ease-out,opacity .12s ease-out}
+.wk .wk-btn:active,.wkr .wk-btn:active{transform:scale(.97)}
+.wk .wk-btn:disabled,.wk .wk-btn[aria-disabled=true],.wkr .wk-btn:disabled,.wkr .wk-btn[aria-disabled=true],.wkr .ib[aria-disabled=true]{opacity:var(--u-dim);cursor:default;transform:none}
+.wk .wk-btn.pri,.wkr .wk-btn.pri{background:var(--button);color:var(--on-button)}
+.wk .wk-btn.pri:hover:not(:disabled),.wkr .wk-btn.pri:hover:not(:disabled,[aria-disabled=true]){opacity:.88}
+.wk .wk-btn.sec{background:var(--wk-fill);color:var(--text)}
+.wkr .wk-btn.sec{background:var(--control);color:var(--text)}
+.wk .wk-btn.sec:hover:not(:disabled){background:color-mix(in srgb,var(--text) 12%,var(--wk-fill))}
+.wk .wk-btn.sec[aria-expanded=true],.wk .wk-btn.sec[aria-pressed=true]{background:var(--text);color:var(--ground)}
+.wk .wk-btn .ic{width:14px;height:14px}
+.wk .wk-ib{display:inline-grid;place-items:center;flex:none;width:var(--u-tap);height:var(--u-tap);padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.wk .wk-ib:hover,.wk .wk-ib[aria-expanded=true],.wk .wk-ib[data-open]{background:var(--wk-hover);color:var(--text)}
+.wk .wk-lk,.wkr .wk-lk{padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px;cursor:pointer}
+.wk .wk-lk:hover,.wkr .wk-lk:hover{text-decoration-color:var(--text)}
+.wk .wk-acts,.wkr .wk-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.wk .wk-acts.end{justify-content:flex-end}
+
+/* ---- the list and the page, side by side ---- */
+.wk .wk-app{display:grid;grid-template-columns:var(--wk-nav) minmax(0,1fr);min-height:0}
+.wk .wk-nav{display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 16px 16px}
+.wk .wk-tools{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;position:sticky;top:0;z-index:1;padding-bottom:4px;background:var(--ground)}
+.wk .wk-search{position:relative;flex:1 1 auto;min-width:0}
+.wk .wk-search .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.wk .wk-search input{box-sizing:border-box;width:100%;height:var(--u-tap);margin:0;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--wk-fill);color:var(--text);font:var(--t-ui);caret-color:var(--text)}
+.wk .wk-search input::placeholder{color:var(--text-2)}
+.wk .wk-search input::-webkit-search-cancel-button{display:none}
+/* inset, so a sheet that scrolls (the Docs sheet, `.u-sheet-b` with no top padding) never clips its top */
+.wk .wk-search input:focus-visible{outline-offset:-2px}
+/* the search's status: counts both, and keeps no room while nothing is typed */
+.wk .wk-st{padding:0 12px;color:var(--text-2);font:var(--t-ui)}
+.wk .wk-st:empty{display:none}
+/* the list's grids hold their tracks to the nav's width: a long unbroken title is cut with an ellipsis, never widens
+   the track past the nav (and so never cuts the Search field's or a row's rounded ends) */
+.wk .wk-list{display:grid;grid-template-columns:minmax(0,1fr);gap:0;min-width:0}
+.wk .wk-list>li{min-width:0}
+/* A row (UNIFIED_SPEC 7.9): 32px, its title cut with an ellipsis and said in full under the pointer, ending in the pin
+   or the freshness word. Depth is said by one thing only: the name steps in 12px a level for four levels (B9; the
+   lab's more/wiki.css:240-243) while the row's box, ground and focus ring stay on the heading's start edge */
+.wk .wk-row{--wk-step:0;display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-width:0;min-height:var(--u-row);padding-block:0;padding-inline:calc(12px + var(--wk-base, 0px) + var(--wk-step) * 12px) 12px;border:0;border-radius:var(--u-r-hover,8px);background:none;color:var(--text);font:var(--t-ui);text-align:start;text-decoration:none;cursor:pointer}
+.wk .wk-row:hover{background:var(--wk-hover)}
+.wk .wk-row[aria-current=page]{background:var(--wk-fill);font:var(--t-name)}
+.wk .wk-row:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.wk .wk-rt{display:grid;grid-template-columns:minmax(0,1fr);flex:1 1 auto;min-width:0}
+.wk .wk-rn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-pi{width:14px;height:14px;color:var(--text-2)}
+.wk .wk-rk{display:inline-flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+.wk .wk-rs{min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-v{flex:none;color:var(--text-2);font:var(--t-code)}
+.wk .wk-nil{padding:6px 12px;color:var(--text-2)}
+/* a section: a top-level sub-wiki. Its heading row is the link to its screen and, at its end, a chevron of the tap size
+   that opens or closes it in place (as a nested one's). Closed sections sit tight under each other; the docs above
+   them, and an open one's rows, keep 12px and 10px of air before the next */
+.wk .wk-sec{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;margin-top:0}
+.wk .wk-top+.wk-sec{margin-top:12px}
+.wk .wk-sec[data-open]+.wk-sec{margin-top:10px}
+.wk .wk-shr{display:flex;align-items:center;min-width:0;max-width:100%;min-height:var(--u-row);border-radius:var(--u-r-hover,8px);color:var(--text-2)}
+.wk .wk-shr:hover{background:var(--wk-hover)}
+.wk .wk-shr[data-current]{background:var(--wk-fill)}
+.wk .wk-sh{display:flex;flex:1 1 auto;min-width:0;max-width:100%;margin:0;border-radius:inherit;font:inherit}
+/* a section's rows sit 12px in from its heading; nested names step on from there (B9's four levels kept) */
+.wk .wk-sec>.wk-list{--wk-base:12px}
+.wk .wk-shl{display:flex;align-items:center;flex:1 1 auto;gap:6px;min-width:0;min-height:var(--u-row);padding:0 4px 0 12px;border-radius:inherit;color:inherit;font:var(--t-name);text-decoration:none}
+.wk .wk-shr:hover .wk-shl,.wk .wk-shr:is([data-holds],[data-current]) .wk-shl{color:var(--text)}
+.wk .wk-sec>.wk-nil{padding-inline:24px 12px}
+.wk .wk-nt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* a nested sub-wiki: the name, the row itself, then a 32px chevron at its end that only opens or closes it in place */
+.wk .wk-nest{min-width:0;max-width:100%}
+.wk .wk-nr{--wk-step:0;display:flex;align-items:center;min-width:0;min-height:var(--u-row);border-radius:var(--u-r-hover,8px);color:var(--text)}
+.wk .wk-nr:hover{background:var(--wk-hover)}
+.wk .wk-nr[data-current]{background:var(--wk-fill)}
+.wk .wk-nn{display:flex;align-items:center;flex:1 1 auto;min-width:0;min-height:var(--u-row);padding:0 4px 0 calc(12px + var(--wk-base, 0px) + var(--wk-step) * 12px);border-radius:inherit;color:inherit;font:var(--t-ui);text-decoration:none}
+/* a closed one that holds what is on show has its name in the name weight */
+.wk .wk-nr:is([data-holds],[data-current]) .wk-nn{font:var(--t-name)}
+.wk .wk-nn:focus-visible,.wk .wk-shl:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.wk .wk-nc{display:inline-grid;place-items:center;flex:none;width:var(--u-tap);height:var(--u-tap);padding:0;border:0;border-radius:var(--u-r-hover,8px);background:none;color:var(--text-2);cursor:pointer}
+.wk .wk-nc:hover{color:var(--text)}
+/* the ring goes inside: the chevron sits on the list's end edge, which the Docs sheet's list (no padding) clips */
+.wk .wk-nc:focus-visible{outline-offset:-2px}
+.wk .wk-nc .wk-chv{transition:transform .12s ease-out}
+.wk .wk-nc[aria-expanded=true] .wk-chv{transform:rotate(90deg)}
+.wk .wk-arch{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding:12px 12px 0;color:var(--text-2)}
+/* under 720px of pane, Hive Review stands at the foot of "Docs", on the start edge the sheet's name and list start on */
+.wk .wk-foot{display:flex;padding:12px 0 0}
+
+/* freshness, in words: the ones that want a look carry the mark and the full text colour */
+.wk .wk-fr{display:inline-flex;align-items:center;gap:4px;flex:none;height:22px;padding:0 8px;border-radius:999px;background:var(--wk-fill);color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.wk .wk-row[aria-current=page] .wk-fr{background:var(--ground)}
+.wk .wk-fr .ic{width:13px;height:13px}
+.wk .wk-fr:is([data-f=stale],[data-f=needs_review]){background:color-mix(in srgb,var(--text) 14%,transparent);color:var(--text);font:var(--t-name)}
+.wk .wk-tag{display:inline-flex;align-items:center;gap:4px;color:var(--text-2);white-space:nowrap}
+.wk .wk-tag .ic{width:14px;height:14px}
+
+/* ---- the trail (UNIFIED_SPEC 7.9, "Trail"): a link a sub-wiki from the top down, a 16px chevron between them, small
+   and quiet, each part 24px high; it wraps where it must, and a part alone wider than the column is cut ---- */
+.wk .wk-trail ol{display:flex;flex-wrap:wrap;align-items:center;gap:0;min-width:0;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-tp{display:inline-flex;align-items:center;min-width:0;max-width:100%}
+.wk .wk-tp+.wk-tp::before{content:"";flex:none;width:16px;height:16px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
+.wk .wk-tl{display:inline-flex;align-items:center;min-width:0;max-width:100%;height:24px;padding:0 2px;border:0;border-radius:4px;background:none;color:var(--u-text-2);font:var(--u-t-small);text-decoration:none;cursor:pointer}
+.wk .wk-tt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk a.wk-tl:hover,.wk .wk-tf:hover{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
+.wk .wk-tl:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+
+/* ---- the page ---- */
+/* The pane keeps the gutter; the column centres itself in what is left (`margin-inline:auto`), so a scrollbar the
+   pane draws is never taken from the column's 760px, and the column fills the pane when that is narrower */
+.wk .wk-pane{min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:28px var(--u-gutter) 64px}
+/* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the Wiki zeroes the pane's foot padding
+   and its list and page scroll inside themselves, so each ends its scroll clear of the indicator. The wide frame only
+   (a phone's dock holds it); the phone's panes (`.wk-ph`) keep their own. Only the list and page of the screen's own
+   `.wk-app` (`>.wk-app>`): the Docs sheet is drawn in place inside `.main.wk` (the kit's Sheet, no portal), and its
+   list (`.wk-insheet .wk-nav`) scrolls in the sheet's body, which keeps its own foot. */
+.app.r27:not(.phn)>.main.wk:not(.wk-ph)>.wk-app>.wk-nav{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.app.r27:not(.phn)>.main.wk:not(.wk-ph)>.wk-app>.wk-pane{padding-bottom:calc(64px + var(--u-safe-b,0px))}
+/* the reading column centred between two equal margins: "On this doc" takes the end margin from 1520px of pane, and
+   the column does not move when it comes or goes (slice Wiki 5; the lab's more/wiki.css:107-123) */
+.wk .wk-read{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(100%,var(--u-read))) minmax(0,1fr);align-items:start;min-width:0}
+.wk .wk-read>:not(.wk-toc){grid-column:2}
+.wk .wk-toc{display:none}
+@container wiki (min-width:1520px){
+  .wk .wk-toc{display:grid;grid-column:3;align-content:start;gap:4px;position:sticky;top:0;width:200px;margin-inline-start:32px;padding-top:4px}
+}
+.wk .wk-toch{color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-toc ul{display:grid;gap:0}
+.wk .wk-tocl{display:block;width:100%;min-height:var(--u-row);padding:4px 0;border:0;background:none;color:var(--u-text-2);font:var(--u-t-ui);text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.wk .wk-toc li[data-level="3"] .wk-tocl{padding-inline-start:12px}
+.wk .wk-tocl:hover{color:var(--u-text)}
+.wk .wk-tocl:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+/* the reading column, and the editor in the same one, so Read and Edit never move sideways */
+.wk .wk-doc,.wk .wk-ed{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;width:100%;max-width:var(--u-read);min-width:0;margin-inline:auto}
+.wk .wk-dh{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding-top:4px}
+.wk .wk-dh h2{font:var(--t-title);letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
+/* a page's own title: the page size, balanced; its summary 8px under it in the reading size */
+.wk .wk-doc>.wk-dh h2{font:var(--u-t-page);letter-spacing:-.01em}
+.wk .wk-dh h2:focus,.wkm .wkm-st:focus{outline:none}
+.wk .wk-dh h2:focus-visible,.wkm .wkm-st:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.wk .wk-sum{color:var(--u-text-2);font:var(--u-t-read);text-wrap:pretty}
+/* The overview's own state, under the sub-wiki's header (Review 2, M-b): its note a quiet line in the second colour,
+   its history or About under it at the column's edge, apart from the pages below by the section's space. */
+.wk .wk-ovst{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0 0 8px}
+/* Nothing to say about the overview (no note, no flag form): no row of its own under the header. */
+.wk .wk-ovst:not(:has(*)){display:none}
+.wk .wk-ovst>.wk-note{gap:8px;padding:0;border-radius:0;background:none;color:var(--u-text-2);font:var(--u-t-ui)}
+.wk .wk-ovst>.wk-note>.ic{width:var(--u-ic-s);height:var(--u-ic-s);color:var(--u-text-2)}
+.wk .wk-marks{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+.wk .wk-meta{color:var(--text-2)}
+.wk .wk-dh .wk-acts{margin-top:4px}
+.wk .wk-ff{display:flex;gap:8px;min-width:0}
+.wk .wk-ff input{flex:1 1 auto;min-width:0;height:var(--u-tap);margin:0;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--wk-fill);color:var(--text);font:var(--t-ui)}
+.wk .wk-ff input::placeholder{color:var(--text-2)}
+.wk .wk-why,.wkr .wk-why{color:var(--wk-fault);font:var(--t-ui)}
+.wk .wk-note{display:flex;gap:10px;align-items:flex-start;min-width:0;padding:10px 14px;border-radius:12px;background:var(--panel);color:var(--text);font:var(--t-ui);text-wrap:pretty}
+/* on a page, the note under the title is one quiet line: its icon and a sentence, no panel */
+.wk .wk-doc>.wk-note{gap:8px;padding:0;border-radius:0;background:none;color:var(--u-text-2)}
+.wk .wk-doc>.wk-note>.ic{width:var(--u-ic-s);height:var(--u-ic-s)}
+.wk .wk-note>.ic{margin-top:2px;color:var(--text-2)}
+.wk .wk-note>div{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0}
+.wk .wk-paths{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0}
+.wk .wk-paths li{min-width:0;overflow-wrap:anywhere;color:var(--text-2);font:var(--t-code)}
+.wk .wk-md{min-width:0;font:var(--t-read);color:var(--text);overflow-wrap:anywhere}
+
+/* ---- a page's words, drawn (WikiBody): links, headings, pictures, blocks, callouts, what links here ---- */
+.wk{--wk-note:light-dark(#2F5FB3,#7EA6F2);--wk-tip:light-dark(#1F7A45,#5CC98A);--wk-imp:light-dark(#6B44B8,#B39AF0);--wk-warn:light-dark(#8A5A00,#E8B04B);--wk-caut:var(--wk-fault)}
+.wk .wk-body{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+.wk .wk-body>.wk-md+.wk-md{margin-top:-8px}
+.wk .wk-md :is(h1,h2,h3,h4,h5,h6)[data-anchor]{scroll-margin-top:16px;outline:0}
+.wk .wk-md :is(h1,h2,h3,h4,h5,h6)[data-anchor]:focus-visible{outline:2px solid var(--text);outline-offset:4px;border-radius:4px}
+/* a link to another page reads as the app's own; one to a page not made yet is dashed, with a plus after it */
+/* (slice Wiki 1) every link on a page, the text colour over a 1px underline in the second colour, the text colour on hover.
+   A chip made from a link is left out at no weight (`:where`): the rules after this one (a page not written yet, a
+   link in a callout's title) still outrank it */
+.wk .wk-md a.wk-lnk:where(:not(.ech)),.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)){color:var(--u-text);text-decoration:underline 1px;text-decoration-color:var(--u-text-2);text-underline-offset:3px}
+.wk .wk-md a.wk-lnk:where(:not(.ech)):hover,.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)):hover{text-decoration-color:var(--u-text)}
+.wk .wk-md a.wk-lnk[data-missing]{color:var(--text-2);text-decoration-style:dashed;text-decoration-color:var(--text-2)}
+.wk .wk-md a.wk-lnk[data-missing]::after{content:"+";display:inline-block;margin-left:2px;font:var(--t-name);color:var(--text-2)}
+.wk .wk-md a.wk-lnk[data-missing]:hover{color:var(--text)}
+/* where no page can be made (an old version): only words, dashed, with no plus and no tap */
+.wk .wk-md a.wk-lnk[data-missing][aria-disabled=true]{pointer-events:none;cursor:default}
+.wk .wk-md a.wk-lnk[data-missing][aria-disabled=true]::after{content:none}
+.wk .wk-md a:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:2px}
+/* the wiki's own pictures, as a reply's are: a hairline frame, never wider than the page nor taller than 480px */
+.wk .pz-w .limg,.wk .limg-m,.wk .limg-v{display:block;min-width:0;max-width:100%}
+.wk .pz-w .limg{margin:8px 0}
+.wk .limg-b{display:grid;place-items:center;width:fit-content;max-width:100%;min-width:44px;min-height:44px;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;cursor:zoom-in;line-height:0} /* taste-skill-ignore: a 1px hairline frame, as a reply's pictures have */
+.wk .limg-b:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.wk .limg-i{display:block;max-width:100%;max-height:480px;width:auto;height:auto;object-fit:contain;background:var(--pd-paper,#F4F4F1)}
+.wk .limg-c{display:block;margin-top:6px;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.wk .limg-w{display:block;width:min(100%,320px);aspect-ratio:4/3;border:1px solid var(--line);border-radius:10px;background:var(--panel)} /* taste-skill-ignore: the waiting frame matches the picture's */
+.wk .limg-x{color:var(--text-2);font:var(--t-ui)}
+
+/* callouts (slice Wiki 3): one flat panel, no stripe and no tint; an outline icon in the second colour, then the kind's
+   name and the words. All five kinds draw their icon in the second colour (ruling 46): a caution in a document is
+   neither broken nor waiting on the member, so it takes no fault colour; its icon and its word tell it apart */
+.wk .wk-co{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;min-width:0;padding:12px 16px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text)}
+/* a callout is a panel: what rests on it takes the panel's step (as .u-on-panel says), so a chip, a code block, a
+   picture, a diagram or a callout inside one still has its edge */
+.wk .wk-co{--u-surf:var(--u-panel);--u-step:var(--u-control);--u-hover:color-mix(in srgb,var(--u-control) 60%,transparent)}
+.wk .wk-co .wk-md.pz-w [data-markdown=code-block],.wk .wk-co .wk-md .limg-b,.wk .wk-co .wk-mmd-x,.wk .wk-co .wk-md .limg-err{background:var(--u-step)}
+/* a picture's tile rests on the step: its buttons' hover is the surface under it, their hairline the one rule, so
+   neither melts into the step (Dark or Light, a callout in a callout, or one on the page's own step) */
+.wk .wk-co .wk-md .limg-err{--limg-hover:var(--u-surf);--limg-edge:var(--u-rule)}
+/* N3: the diagram's frame takes the step of the callout it rests in, so one in a nested callout keeps its edge */
+.wk .wk-co .wk-mmd{--wk-dia-surf:var(--u-step);--wk-dia-fill:var(--u-surf)}
+.wk .wk-co .wk-co{--u-surf:var(--u-control);--u-step:var(--u-panel);background:var(--u-control)}
+.wk .wk-co>.wk-coi{width:var(--u-ic);height:var(--u-ic);margin-top:1px;color:var(--u-text-2)}
+.wk .wk-coc{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0}
+.wk .wk-cot{display:flex;align-items:center;gap:6px;min-width:0;color:var(--u-text);font:var(--u-t-name)}
+/* a title of its own is a words root too: it keeps the kind's name voice over the reading column's rules */
+.wk .wk-cot .wk-cotw.wk-md.pz-w{min-width:0;gap:0;font:inherit;color:inherit}
+.wk .wk-cot .wk-cotw.wk-md.pz-w :is(p,h1,h2,h3,h4,h5,h6){margin:0!important;font:inherit;color:inherit}
+.wk .wk-cot .wk-cotw a.wk-lnk{color:inherit}
+.wk .wk-cob{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+
+/* a block that reads as nothing: why, then its text as written */
+.wk .wk-blk{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0}
+.wk .wk-blk-x{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.wk .wk-blk-why{color:var(--text-2);font:var(--t-ui)}
+.wk .wk-blk-src{margin:0;padding:10px 14px;border-radius:12px;background:var(--panel);overflow-x:auto;font:var(--t-code);white-space:pre}
+
+/* a Mermaid diagram (slice Wiki 2): the picture in a flat panel frame that scrolls sideways when the diagram is wider
+   than the column; under it the caption row, ending in "Open the diagram larger" */
+.wk .wk-mmd{--wk-dia-surf:var(--u-panel);--wk-dia-fill:var(--u-control);display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.wk .wk-mmd-x{min-width:0;max-width:100%;padding:16px;border-radius:var(--u-r-panel);background:var(--u-panel);overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;line-height:0}
+.wk .wk-mmd-x:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.wk .wk-mmd-i{display:block;max-width:none;height:auto}
+.wk .wk-cap{display:flex;align-items:center;gap:8px;min-width:0;min-height:var(--u-tap);color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-cap-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-zoom{flex:none}
+.wk .wk-mmd-w{display:block;width:100%;height:160px;border-radius:12px;background:var(--panel);animation:wk-wait 1.2s ease-in-out infinite alternate}
+@keyframes wk-wait{from{opacity:.55}to{opacity:1}}
+
+/* a palette: a card a colour, its tile, its values (each copied with a tap) and how text reads on it */
+.wk .wk-pals{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
+.wk .wk-sw{display:grid;grid-template-rows:auto 1fr;min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)} /* taste-skill-ignore: a swatch card's hairline keeps a pale tile seen on Light */
+.wk .wk-swt{position:relative;display:flex;align-items:flex-end;justify-content:space-between;gap:8px;height:88px;padding:10px 12px}
+.wk .wk-swa{font:600 22px/1 var(--pd-sans);letter-spacing:-.01em}
+.wk .wk-swg{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;background:color-mix(in srgb,currentColor 14%,transparent);font:var(--t-ui);white-space:nowrap}
+.wk .wk-swg[data-g=fail]{text-decoration:line-through;text-decoration-thickness:1px}
+.wk .wk-swb{display:grid;align-content:start;gap:6px;min-width:0;padding:10px 12px 12px}
+.wk .wk-swn{font:var(--t-name);overflow-wrap:anywhere}
+.wk .wk-swv{display:flex;flex-wrap:wrap;gap:4px}
+.wk .wk-cp{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:24px;padding:0 8px;border:0;border-radius:999px;background:var(--wk-fill);color:var(--text);font:var(--t-code);cursor:copy}
+.wk .wk-cp:hover{background:color-mix(in srgb,var(--text) 12%,var(--wk-fill))}
+.wk .wk-cpv{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-cpd{color:var(--text-2);font:var(--t-ui)}
+.wk .wk-cpd:empty{display:none}
+.wk .wk-cp[data-failed] .wk-cpd{color:var(--wk-fault)}
+.wk .wk-swk{justify-self:start}
+.wk .wk-swc,.wk .wk-swu{color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+
+/* a type scale: the role and its values beside a live specimen */
+.wk .wk-tys{display:grid;gap:4px}
+.wk .wk-tyr{display:grid;grid-template-columns:minmax(128px,184px) minmax(0,1fr);gap:16px;align-items:baseline;min-width:0;padding:14px 16px;border-radius:12px;background:var(--panel)}
+.wk .wk-tym{display:grid;gap:4px;min-width:0}
+.wk .wk-tyn{font:var(--t-name)}
+.wk .wk-tyv{display:flex;flex-wrap:wrap;gap:2px 10px;color:var(--text-2);font:var(--t-code)}
+.wk .wk-tyu{color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.wk .wk-tyx{min-width:0;margin:0;color:var(--text);overflow-wrap:anywhere;text-wrap:balance}
+
+/* a gallery: two or three columns of the wiki's pictures, Do and Don't said in words */
+.wk .wk-gals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.wk .wk-gals[data-cols="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wk .wk-gf{position:relative;display:grid;align-content:start;gap:6px;min-width:0}
+.wk .wk-gf .limg-b{width:100%}
+.wk .wk-gf .limg-i{width:100%;max-height:320px;object-fit:contain}
+.wk .wk-gf .limg-w{width:100%}
+.wk .wk-gf[data-v=dont] .limg-b{border-color:var(--wk-caut)}
+.wk .wk-gv{position:absolute;top:8px;left:8px;z-index:1;display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--wk-tip);color:var(--ground);font:var(--t-name);pointer-events:none}
+.wk .wk-gv[data-v=dont]{background:var(--wk-caut)}
+
+/* ---- the reading column's blocks (UNIFIED_SPEC 7.9; slices Wiki 1 to 3) ----
+   The words' own root is a grid whose children carry no margin (`.pz-w>*`, pierre.css): the gaps are said here, one
+   class and an attribute above it, so a page reads alike in Dark and Light at every pane width */
+.wk .wk-md.pz-w{gap:16px;font:var(--u-t-read);color:var(--u-text)}
+.wk .wk-md.pz-w>:is([data-markdown=h1],[data-markdown=h2]){margin:20px 0 0!important;font:var(--u-t-title);letter-spacing:0}
+.wk .wk-md.pz-w>:is([data-markdown=h3],[data-markdown=h4],[data-markdown=h5],[data-markdown=h6]){margin:8px 0 0!important;font:var(--u-t-read);font-weight:600}
+.wk .wk-md.pz-w>:is(h1,h2,h3,h4,h5,h6):first-child{margin-top:0!important}
+.wk .wk-md.pz-w [data-markdown=strong]{font-weight:600}
+.wk .wk-md.pz-w :not(pre)>[data-markdown=code]{padding:0;background:none;font:var(--u-t-code)}
+/* lists: markers in the second colour, numbers tabular, 4px between items; a nested list steps to a circle */
+.wk .wk-md.pz-w :is([data-markdown=ul],[data-markdown=ol]){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding-inline-start:24px}
+/* Past six levels a list keeps the sixth's indent, and its items may shrink: a page sent a list hundreds deep keeps
+   every level's words inside its pane, never a sideways scroll (wiki-render's hostile list). */
+.wk .wk-md.pz-w :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]) :is([data-markdown=ul],[data-markdown=ol]){padding-inline-start:0}
+.wk .wk-md.pz-w :is([data-markdown=ul],[data-markdown=ol])>*{min-width:0}
+.wk .wk-md.pz-w [data-markdown=ul]{list-style:disc}
+.wk .wk-md.pz-w [data-markdown=ol]{list-style:decimal}
+.wk .wk-md.pz-w [data-markdown=li] [data-markdown=ul]{list-style:circle;margin-top:4px}
+.wk .wk-md.pz-w [data-markdown=li]::marker{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+/* a to-do item has its box and no marker: the box leads the item, or its first paragraph */
+.wk .wk-md.pz-w [data-markdown=li]:has(>input[type=checkbox]:first-child,>p:first-child>input[type=checkbox]:first-child){list-style:none}
+/* a quote is a pull quote: the words at the title's size, no side stripe and no ground */
+/* a block, never a grid: quotes nest as deep as the words do (a page written to stall the app nests hundreds), and a
+   grid inside a grid is laid out again for each level above it */
+.wk .wk-md.pz-w [data-markdown=blockquote]{display:block;margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-title);font-weight:500;opacity:1}
+.wk .wk-md.pz-w [data-markdown=blockquote]>*+*{margin-top:4px}
+.wk .wk-md.pz-w [data-markdown=blockquote]>:first-child::before{content:"\201C"}
+.wk .wk-md.pz-w [data-markdown=blockquote]>:last-child::after{content:"\201D"}
+
+/* code (K1; rulings 24 and 31): a flat panel, 12px round, no border; a header of the tap height plus 8px with the
+   language in the small size and the kit's Copy at its end; lines scroll sideways inside the frame, never the page */
+.wk .wk-md.pz-w [data-markdown=code-block]{min-width:0;max-width:100%;overflow:hidden;border:0;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.wk .wk-md.pz-w [data-markdown=code-header]{display:flex;align-items:center;justify-content:space-between;min-height:calc(var(--u-tap) + 8px);padding-block:0;padding-inline:16px 4px;border:0;color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-md.pz-w [data-markdown=code-header]>.u-code-ctl{display:inline-flex;align-items:center;gap:2px}
+/* the kit's icon button keeps its own box: the renderer's text button rules (pierre.css, structured-content.css) stop */
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-copy{min-height:0;margin:0;padding:0;width:var(--u-tap);height:var(--u-tap);border-radius:var(--u-r-pill);color:var(--u-text-2)}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-copy:hover{color:var(--u-text)}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-copy:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+/* Wrap beside Copy, the same icon button; on, it stands on the step. Wrapped, every line is read whole in the frame and
+   the line numbers step aside (a wrapped line no longer meets its number). */
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap{min-height:0;margin:0;padding:0;width:var(--u-tap);height:var(--u-tap);border-radius:var(--u-r-pill);background:none;color:var(--u-text-2)}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap:hover{color:var(--u-text)}
+/* the fills are colours alone: a `background` shorthand would put background-clip back to border-box and paint a
+   finger's clear 6px edge. Both rules here outrank a finger's: Wrap on (0,6,1) over the coarse rule (0,5,1) in
+   @media (pointer:coarse) below (an iPad), and the callout's (0,7,1) over the phone's (0,6,1).
+   On, or hovered by a mouse, Wrap and Copy stand on the control step: a page's code block is the panel, and the root's
+   --u-step (--u-control-g) is the panel's own colour in Dark and Light, so a disc of it would not show (#46133). Said
+   here, never by which sheet loads last (structured-content.css). */
+@media (hover:hover){
+  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}
+  .wk .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-surf)}
+  .wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy):hover{background-color:var(--u-control)}
+}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-control);color:var(--u-text)}
+/* a callout's code stands on the step itself: on there, Wrap takes the callout's own surface */
+.wk .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-surf)}
+/* a phone's callout has no panel: its code is the panel again (as a page's), so on there Wrap takes the control step too */
+.wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]{background-color:var(--u-control)}
+.wk .wk-md.pz-w [data-markdown=code-header] button.u-wrap:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+/* under a finger (a phone's frame, a tablet): Wrap and Copy keep their 44px target, their painted disc 32 inside a
+   clear 6px edge */
+.wk.wk-ph .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy){box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+.wk .wk-md.pz-w [data-markdown=code-block][data-wrap] [data-markdown=line-numbers]{display:none}
+.wk .wk-md.pz-w [data-markdown=code-block][data-wrap] pre{overflow-x:hidden}
+.wk .wk-md.pz-w [data-markdown=code-block][data-wrap] pre code{min-width:0;flex:1 1 0%;white-space:pre-wrap;overflow-wrap:anywhere}
+.wk .wk-md.pz-w [data-markdown=code-block] pre{max-width:100%;gap:12px;padding:0 16px 16px;font:var(--u-t-code);tab-size:2;overflow-x:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;overflow-wrap:normal}
+.wk .wk-md.pz-w [data-markdown=code-block] pre:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px;border-radius:var(--u-r-panel)}
+.wk .wk-md.pz-w [data-markdown=line-numbers]{color:var(--u-text-2);opacity:1}
+
+/* a table scrolls inside its own frame: rules under rows, heads small in the second colour; the page never scrolls
+   sideways */
+.wk .wk-md.pz-w .pz-tw{min-width:0;max-width:100%;border:0;border-radius:0;background:none;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.wk .wk-md.pz-w .pz-tw>[data-markdown=table]{font:var(--u-t-ui)}
+.wk .wk-md.pz-w .pz-tw :is([data-markdown=th],[data-markdown=td]){padding:8px 20px 8px 0;border-bottom:1px solid var(--u-rule);background:none}
+.wk .wk-md.pz-w .pz-tw [data-markdown=th]{color:var(--u-text-2);font:var(--u-t-small)}
+.wk .wk-md.pz-w .pz-tw [data-markdown=td]{font:var(--u-t-ui)}
+
+/* a picture: the same flat panel frame, 16px in, the picture never wider than the column */
+.wk .wk-md .limg-b{width:100%;min-height:44px;padding:16px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.wk .wk-md .limg-i{max-width:100%;height:auto}
+.wk .wk-md .limg-c{color:var(--u-text-2);font:var(--u-t-small)}
+
+/* chips for a task, a thread and a person (slice Wiki 3): 24px pills on the control step on both frames, the name cut
+   before the state word, never the word; at the reading size, keeping the line's height. Colours of a state (ruling
+   37: "Waiting on you" and "Stuck" in the text colour) are entity-hover.css's, never restated here. On a phone a chip keeps
+   its 24px and carries a press area of the tap height, the line that holds one as high (the lab's more/wiki.css:1063) */
+.wk .wk-md .ech{--wk-ref-y:-2px;position:relative;min-height:24px;max-width:100%;margin-block:var(--wk-ref-y);padding:0 8px;gap:6px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-read);text-decoration:none;vertical-align:middle}
+.wk .wk-md .ech .ic.s{width:14px;height:14px}
+.wk .wk-md .ech .echt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-md .ech .echs{flex:none;white-space:nowrap}
+.wk .wk-md span.ech[data-person]{cursor:default}
+@media (hover:hover){
+  .wk .wk-md :is(a,button).ech:hover .echt{text-decoration:underline 1px;text-decoration-color:var(--u-text-2);text-underline-offset:3px}
+}
+.wk.wk-ph .wk-md .ech{--wk-ref-y:calc((var(--u-tap) - 24px) / 2)}
+.wk.wk-ph .wk-md :is(a,button).ech::before{content:"";position:absolute;inset:calc(-1 * var(--wk-ref-y)) 0}
+
+/* ---- the reading column's blocks on a phone (the lab's more/wiki.css:996-1072) ---- */
+/* a quote and code keep their own 12px inside a box on the gutter */
+.wk.wk-ph .wk-md.pz-w [data-markdown=blockquote]{padding:12px;border-radius:var(--u-r-panel);background:var(--u-panel);font:var(--u-t-read)}
+.wk.wk-ph .wk-md.pz-w [data-markdown=code-header]{min-height:var(--u-tap);padding-inline:12px calc(12px - (var(--u-tap) - var(--u-ic)) / 2)}
+.wk.wk-ph .wk-md.pz-w [data-markdown=code-block] pre{padding:0 12px 12px}
+.wk.wk-ph .wk-md .limg-b,.wk.wk-ph .wk-mmd-x{padding:12px}
+/* the button under a diagram is a thumb's target that takes its room from the gaps round it */
+.wk.wk-ph .wk-cap>.wk-zoom{margin:calc((var(--u-ic) - var(--u-tap)) / 2);margin-inline-start:0}
+/* a callout has no panel here, so its words stay on the gutter: a rule over and under it, its kind as a head; one
+   that follows another shares its rule */
+.wk.wk-ph .wk-co{align-items:center;gap:4px 8px;padding:12px 0;border-block:1px solid var(--u-rule);border-radius:0;background:none}
+.wk.wk-ph .wk-co+.wk-co{margin-top:-16px;border-top:0}
+/* N4: inside a callout's body the gap is 12px, so the one that follows another there meets it at -12px */
+.wk.wk-ph .wk-cob .wk-co+.wk-co{margin-top:-12px}
+.wk.wk-ph .wk-co>.wk-coi{width:16px;height:16px;margin-top:0}
+.wk.wk-ph .wk-coc{display:contents}
+.wk.wk-ph .wk-cot{color:var(--u-text-2);font:var(--u-t-head)}
+.wk.wk-ph .wk-cob{grid-column:1/-1}
+/* with no panel under them, what rests in a callout is on the page's own step again */
+.wk.wk-ph .wk-co{--u-surf:var(--u-ground);--u-step:var(--u-control-g);--u-hover:color-mix(in srgb,var(--u-control-g) 60%,transparent)}
+.wk.wk-ph .wk-co .wk-md.pz-w [data-markdown=code-block],.wk.wk-ph .wk-co .wk-md .limg-b,.wk.wk-ph .wk-co .wk-mmd-x,.wk.wk-ph .wk-co .wk-md .limg-err{background:var(--u-panel)}
+.wk.wk-ph .wk-co .wk-mmd{--wk-dia-surf:var(--u-panel);--wk-dia-fill:var(--u-control)}
+
+/* what links here: a disclosure under the page, a row a page */
+.wk .wk-bl{min-width:0;margin-top:16px}
+.wk .wk-blh{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:10px;background:none;color:var(--text-2);font:var(--t-name);text-align:start;cursor:pointer}
+.wk .wk-blh:hover{background:var(--wk-hover);color:var(--text)}
+.wk .wk-blh[data-open] .wk-chv,.wk .wk-blh[aria-expanded=true] .wk-chv{transform:rotate(90deg)}
+.wk .wk-blc{color:var(--text-2);font:var(--t-ui)}
+.wk .wk-bls{display:grid;gap:2px;margin-top:4px}
+.wk .wk-blr{display:grid;gap:2px;min-width:0;padding:8px 12px;border-radius:10px;color:var(--text);text-decoration:none}
+.wk .wk-blr:hover{background:var(--wk-hover)}
+.wk .wk-blr:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.wk .wk-bln{font:var(--t-name);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-bls-s{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+@container wiki (max-width:640px){
+  .wk .wk-gals,.wk .wk-gals[data-cols="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wk .wk-tyr{grid-template-columns:minmax(0,1fr);gap:6px}
+}
+@container wiki (max-width:400px){
+  .wk .wk-gals,.wk .wk-gals[data-cols="2"]{grid-template-columns:minmax(0,1fr)}
+}
+
+/* history: one row a version, opened in place */
+.wk .wk-hist{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.wk .wk-hist h3{font:var(--t-name)}
+.wk .wk-revs{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.wk .wk-revs>li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;padding:4px;border-radius:12px;background:var(--panel)}
+.wk .wk-rev{display:grid;grid-template-columns:auto minmax(0,1fr) fit-content(40%) auto;align-items:center;column-gap:12px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.wk .wk-rev:hover{background:var(--wk-hover)}
+.wk .wk-rc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* who and when: the name cut short first, the time always whole */
+.wk .wk-rm{display:flex;gap:.25em;min-width:0;overflow:hidden;color:var(--text-2);white-space:nowrap}
+.wk .wk-rw{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.wk .wk-rm>.num{flex:none}
+.wk .wk-chv{width:14px;height:14px;color:var(--text-2);transition:transform .12s ease-out}
+.wk .wk-rev[aria-expanded=true] .wk-chv{transform:rotate(90deg)}
+.wk .wk-sup{padding:0 8px;color:var(--text-2);text-wrap:pretty}
+.wk .wk-sup b{color:var(--text);font:var(--t-name)}
+.wk .wk-old{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:4px 8px 8px}
+
+/* ---- a sub-wiki's own screen (UNIFIED_SPEC 7.9, "Its own screen"): rows of 48px, the name or title over what it
+   holds or its summary, a chevron or the marks at the end; the overview page's words under a 1px rule ---- */
+.wk .wk-ovs{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0}
+.wk .wk-ovs>h3{color:var(--text-2);font:var(--t-name)}
+.wk .wk-sr{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-width:0;min-height:48px;padding:4px 12px;border-radius:var(--u-r-hover,8px);color:var(--text);text-decoration:none}
+.wk .wk-sr:hover{background:var(--wk-hover)}
+.wk .wk-sr:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.wk .wk-srt{display:grid;grid-template-columns:minmax(0,1fr);flex:1 1 auto;min-width:0}
+.wk .wk-srn{min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-srs{min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
+.wk .wk-ovi{min-width:0;padding-top:16px;border-top:1px solid var(--u-rule)}
+.wk .wk-sempty{padding:24px 0}
+.wk .wk-eh{font:var(--t-ui)}
+/* an old address: one line, and a way back to the pages */
+.wk .wk-gone{display:grid;justify-items:start;gap:12px;padding-top:8px;color:var(--text-2);font:var(--t-read)}
+
+/* ---- the editor ---- */
+.wk .wk-edt{padding-top:4px;font:var(--t-title);letter-spacing:-.01em}
+.wk .wk-fld{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.wk .wk-lb{display:flex;align-items:baseline;gap:8px;font:var(--t-name)}
+.wk .wk-count,.wk .wk-opt{margin-left:auto;color:var(--text-2);font:var(--t-ui)}
+.wk .wk-fld :is(input,textarea){box-sizing:border-box;width:100%;min-width:0;margin:0;border:1px solid var(--line);background:var(--wk-fill);color:var(--text);font:var(--t-read);caret-color:var(--text)}
+.wk .wk-fld input{height:36px;padding:0 14px;border-radius:999px}
+/* The editor's hidden image picker (`input.sr`, WikiEditor.tsx) stays the 1px box a screen-reader utility is: never the
+   field's full width and 36px, laid at the field's start edge over its toolbar and words (itm_01MAD6GRTMFQCXKPPY37XC44KN). `.sr` twice: it
+   outweighs the phone's 44px field (`.wk.wk-ph .wk-fld input`, below) too. */
+.wk .wk-fld input.sr.sr{width:1px;height:1px;min-width:0;padding:0;border:0}
+.wk .wk-fld input.wk-mono{font:var(--t-code)}
+/* a new playbook's slug: its folder said before what is typed, in one field */
+.wk .wk-slug{display:flex;align-items:center;min-width:0;height:36px;padding-left:14px;border:1px solid var(--line);border-radius:999px;background:var(--wk-fill)} /* taste-skill-ignore: a form field's own edge, as every field here has */
+.wk .wk-slug:focus-within{outline:2px solid var(--text);outline-offset:2px}
+.wk .wk-slug:has(input[aria-invalid=true]){border-color:var(--wk-fault)}
+.wk .wk-slug .wk-sp{flex:none;color:var(--text-2);font:var(--t-code);white-space:nowrap}
+.wk .wk-fld .wk-slug input{flex:1 1 auto;height:100%;padding-left:0;border:0;border-radius:0 999px 999px 0;background:none}
+.wk .wk-fld .wk-slug input:focus-visible{outline:0}
+.wk .wk-fld textarea{field-sizing:content;min-height:240px;max-height:70dvh;padding:12px 14px;border-radius:12px;font:var(--t-code);resize:vertical}
+.wk .wk-fld :is(input,textarea)::placeholder{color:var(--text-2)}
+.wk .wk-fld :is(input,textarea)[aria-invalid=true]{border-color:var(--wk-fault)}
+.wk .wk-err{min-height:0;color:var(--wk-fault);font:var(--t-ui)}
+.wk .wk-err:empty{display:none}
+.wk .wk-conf{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border-radius:12px;background:var(--panel);text-wrap:pretty}
+.wk .wk-conf .wk-btn.sec{background:var(--control)}
+
+/* the body: Write, Split or Preview, a few blocks to put in, pictures dropped or pasted in */
+/* Split, Write and Preview all keep the reading column (M2): Edit never moves the page sideways */
+.wk .wk-mdf{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.wk .wk-mdbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.wk .wk-seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:var(--wk-fill)}
+.wk .wk-sg{height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
+.wk .wk-sg:hover{color:var(--text)}
+.wk .wk-sg[aria-pressed=true]{background:var(--ground);color:var(--text);font:var(--t-name)}
+.wk .wk-tbs{display:inline-flex;align-items:center;gap:2px;margin-left:auto}
+.wk .wk-tb{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.wk .wk-tb:hover{background:var(--wk-hover);color:var(--text)}
+.wk .wk-mdp{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.wk .wk-mdf[data-mode=split] .wk-mdp{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch}
+.wk .wk-mdf[data-mode=split] .wk-fld textarea,.wk .wk-mdf[data-mode=split] textarea{min-height:420px}
+.wk .wk-pv{min-width:0;min-height:240px;max-height:70dvh;overflow-y:auto;overscroll-behavior-y:auto;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--ground)} /* taste-skill-ignore: the preview's frame is the field's hairline */
+.wk .wk-mdf[data-mode=split] .wk-pv{min-height:420px}
+.wk .wk-mdf[data-mode=preview] .wk-pv{max-height:none}
+.wk .wk-pv:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.wk .wk-mdf[data-drop] textarea{border-style:dashed;border-color:var(--text)}
+.wk .wk-ups{display:grid;gap:4px}
+.wk .wk-up{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text-2);font:var(--t-ui);overflow-wrap:anywhere}
+.wk .wk-up[data-failed]{color:var(--wk-fault)}
+.wk .wk-up .ic{width:14px;height:14px}
+.wk .wk-up .wk-lk{flex:none;margin-left:auto}
+
+/* ---- no pages yet ---- */
+.wk .wk-empty{display:grid;justify-items:center;align-content:center;gap:12px;padding:32px 16px 80px;text-align:center}
+.wk .wk-empty p{color:var(--text-2);font:var(--t-read)}
+.wk .wk-eic{width:28px;height:28px;color:var(--text-2);stroke-width:1.2}
+.wk .wk-empty .wk-acts{justify-content:center}
+
+/* ---- the pane's own breakpoints (slices Wiki 4 and 5; the lab's more/wiki.css:124-156) ----
+   under 840px of the Wiki's pane the "Changed" line leaves the bar; under 720px the list, tree and all, goes behind a
+   "Docs" icon button (`.wk-narrow`, the same width measured), so the page has the whole pane and the bar's first part
+   is that button alone */
+@container wiki (max-width:839.98px){
+  .wk .wk-bc{display:none}
+}
+@container wiki (max-width:719.98px){
+  .wk>*{--wk-nav:0px}
+  .wk>.wk-bar{grid-template-columns:auto minmax(0,1fr)}
+  .wk>.wk-app{grid-template-columns:minmax(0,1fr)}
+  .wk>.wk-bar>.wk-barl{padding-inline:8px 0}
+}
+.wk.wk-narrow>*{--wk-nav:0px}
+/* "Docs": the list in the kit's sheet, Hive Review at its foot */
+.wk-pagesheet .wk-insheet{display:block;min-width:0;font:var(--t-ui);color:var(--text)}
+/* clip, not hidden: hidden would make the list a scroll container and the sticky search would stick to it, not to the
+   sheet's body (.u-sheet-b), which scrolls */
+.wk-pagesheet .wk-insheet .wk-nav{min-width:0;max-width:100%;padding:0;overflow-x:clip;overflow-y:visible}
+.wk-pagesheet .wk-insheet .wk-tools{background:var(--u-surf)}
+/* the sheet's list has no padding and clips its sides: what stands on its edges, the tools' icon buttons and Hive Review
+   at the foot, takes its ring inside, where the clip cannot cut it should a ring be drawn (no-focus-outline.css takes
+   every focus ring off today) */
+.wk-pagesheet .wk-tools .wk-ib:focus-visible{outline-offset:-2px}
+.wk-pagesheet .wk-foot .wk-btn:focus-visible{outline-offset:-2px}
+
+/* ---- a phone (slice Wiki 6; rulings 9 and 51): the bar is the screen's one name ---- */
+.wk.wk-ph{--wk-nav:0px}
+.wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding:4px 4px 4px var(--u-gutter)}
+/* a root's name starts on the page's edge in the title voice; a pushed screen's sits between Back and its tools in
+   the bar's voice, cut with an ellipsis */
+.wk.wk-ph .wk-rootn{min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap}
+.wk.wk-ph .wk-bar:has(.wk-back){padding-inline-start:4px}
+.wk.wk-ph .wk-pushn{flex:1 1 auto;min-width:0;overflow:hidden;font:var(--u-t-bar);text-overflow:ellipsis;white-space:nowrap}
+.wk.wk-ph .wk-pushn:focus{outline:none}
+.wk.wk-ph .wk-pushn:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.wk.wk-ph .wk-pushn+.wk-grow{display:none}
+/* Hive Review on the phone: a quiet button with no fill, before "New doc" */
+.wk.wk-ph .wk-hive.wk-quiet{background:none;color:var(--text);padding:0 12px}
+/* one pane at a time, held to the screen and scrolling inside itself; the dock stays under a page */
+.wk.wk-ph .wk-app{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(0,1fr);align-content:stretch;overflow:hidden}
+.wk.wk-ph :is(.wk-nav,.wk-pane){min-height:0}
+.wk.wk-ph .wk-nav{overflow-x:hidden;overflow-y:auto;padding:0 var(--u-gutter) 16px}
+.wk.wk-ph .wk-pane{overflow-x:hidden;overflow-y:auto;padding:0 16px 32px}
+.wk.wk-ph :is(.wk-btn,.wk-ib){height:44px;min-width:44px}
+/* the bar's 4px padding and gap leave no room outside a 44px icon button: its ring goes inside, clear of the screen's
+   edges and the name beside it, and the target keeps its size */
+.wk.wk-ph .wk-bar .wk-ib:focus-visible{outline-offset:-2px}
+.wk.wk-ph .wk-search input,.wk.wk-ph .wk-ff input,.wk.wk-ph .wk-fld input{height:44px}
+/* the list's rows: a page 56px, the title over the summary, ending in the freshness word alone; a section heading a
+   44px row, its name the link that pushes its screen and a 44px chevron that opens or closes it in place; a sub-wiki
+   under it a 56px row, the name over what it holds and a chevron, that pushes its screen */
+.wk.wk-ph .wk-row{min-height:56px;padding-block:6px;padding-inline:0 4px;border-radius:0}
+.wk.wk-ph .wk-shl{min-height:44px;padding-inline:0 4px}
+.wk.wk-ph .wk-shr{min-height:44px;border-radius:0}
+.wk.wk-ph .wk-sec>.wk-nil{padding-inline:0}
+.wk.wk-ph .wk-row .wk-chv{flex:none;width:16px;height:16px;color:var(--text-2)}
+.wk.wk-ph .wk-row[aria-current=page]{font:var(--t-ui)}
+.wk.wk-ph .wk-sr{min-height:56px;padding-inline:0}
+.wk.wk-ph .wk-ovi{padding-top:0;border-top:0}
+.wk.wk-ph .wk-rev{min-height:44px}
+.wk.wk-ph .wk-arch{min-height:44px;padding-block:4px 0;padding-inline:0 4px}
+.wk.wk-ph .wk-tb{width:44px;height:44px}
+.wk.wk-ph .wk-sg{height:44px}
+.wk.wk-ph .wk-slug{height:44px}
+.wk.wk-ph .wk-fld .wk-slug input{height:100%}
+/* its switch in a 44 row: 20 high in a narrow pane, 24 on the phone (unified.css) */
+.wk.wk-ph .wk-arch .u-switch{margin-block:12px}
+html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
+.wk.wk-ph .wk-lk{min-width:44px;min-height:44px}
+.wk.wk-ph :is(.wk-blh,.wk-cp){min-height:44px}
+.wk.wk-ph .wk-cp{min-width:44px;justify-content:center}
+.wk.wk-ph .wk-blr{min-height:44px;padding-block:10px}
+.wk.wk-ph .wk-rev{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"v c x" "v m x";row-gap:0}
+.wk.wk-ph .wk-rev>.wk-v{grid-area:v}
+.wk.wk-ph .wk-rev>.wk-rc{grid-area:c}
+.wk.wk-ph .wk-rev>.wk-rm{grid-area:m}
+.wk.wk-ph .wk-rev>.wk-chv{grid-area:x}
+/* a doc's end: "About this doc", what the desktop says round the title */
+.wk .wk-about{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin-top:24px;padding-top:16px;border-top:1px solid var(--u-rule)}
+.wk .wk-about h3{font:var(--u-t-head)}
+.wk .wk-about dl{display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin:0}
+.wk .wk-about dl>div{display:flex;justify-content:space-between;gap:16px;min-height:44px;align-items:center;border-bottom:1px solid var(--u-rule)}
+.wk .wk-about dt{color:var(--u-text-2);font:var(--u-t-ui)}
+.wk .wk-about dd{min-width:0;margin:0;overflow:hidden;font:var(--u-t-ui);text-align:end;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- "Move to" (UNIFIED_SPEC 7.9, "Moving a page"): the kit's sheet; the page's title, one radio group named
+   "Place", "New sub-wiki", "Name in the address", the picker's one line right over Move ---- */
+.wkm .wkm-f,.wkm .wkm-sent{display:grid;gap:12px;min-width:0}
+.wkm .wkm-what{margin:0;font:var(--t-name);overflow-wrap:anywhere}
+.wkm .wkm-d{color:var(--text-2);font:var(--t-read);text-wrap:pretty}
+.wkm .wk-mono{font-family:var(--pd-mono)} /* taste-skill-ignore: an address part is literal code */
+.wkm .wkm-find{position:relative;display:block}
+.wkm .wkm-find .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.wkm .wkm-find input{box-sizing:border-box;width:100%;height:var(--u-tap);margin:0;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui)}
+.wkm .wkm-places{display:grid;gap:0;min-width:0;margin:0;padding:0;border:0}
+/* a place: 32px, its name stepping in as in the list; the chosen one on the step ground with a small check at its end */
+.wkm .wkm-pl{--wk-step:0;position:relative;display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:var(--u-row);padding-block:4px;padding-inline:calc(12px + var(--wk-step) * 12px) 12px;border:0;border-radius:var(--u-r-hover,8px);background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.wkm .wkm-pl:hover{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.wkm .wkm-pl[data-chosen]{background:var(--control)}
+.wkm .wkm-pl:has(.wkm-r:focus-visible),.wkm .wkm-new:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.wkm .wkm-r{position:absolute;opacity:0;pointer-events:none}
+.wkm .wkm-pt{display:grid;flex:1 1 auto;min-width:0}
+.wkm .wkm-pn{min-width:0;overflow-wrap:anywhere}
+.wkm .wkm-ps{color:var(--text-2);font:var(--t-data)}
+.wkm .wkm-ck{flex:none;width:14px;height:14px}
+.wkm .wkm-new{color:var(--text-2)}
+.wkm .wkm-add{padding:4px 0}
+.wkm .wk-fld{display:grid;gap:6px;min-width:0}
+.wkm .wk-lb{display:flex;align-items:baseline;gap:8px;font:var(--t-name)}
+.wkm .wkm-addr{display:flex;gap:8px;min-width:0}
+.wkm .wk-fld input{box-sizing:border-box;width:100%;min-width:0;height:36px;margin:0;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui);caret-color:var(--text)}
+.wkm .wk-fld input.wk-mono{font:var(--t-code)}
+.wkm .wk-fld input:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.wkm .wk-fld input[aria-invalid=true]{border-color:var(--wk-fault)}
+.wkm .wkm-goes{color:var(--text-2);font:var(--t-ui)}
+.wkm .wk-err{color:var(--wk-fault);font:var(--t-ui)}
+.wkm .wk-err:empty{display:none}
+/* the picker's own line keeps no room until it has something to say */
+.wkm .wkm-line{min-height:0;margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.wkm .wkm-line:empty{display:none}
+.wkm .wk-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.wkm .wk-acts.end{justify-content:flex-end}
+.wkm .wk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--u-tap);padding:0 14px;border:0;border-radius:999px;font:var(--t-name);cursor:pointer}
+.wkm .wk-btn.pri{background:var(--button);color:var(--on-button)}
+.wkm .wk-btn.sec{background:var(--control);color:var(--text)}
+.wkm .wk-btn[aria-disabled=true]{opacity:var(--u-dim);cursor:default}
+.wkm .wkm-st{display:flex;align-items:center;gap:8px;font:var(--t-name)}
+.phn .wkm .wkm-pl{min-height:44px;padding-inline-start:12px}
+.phn .wkm .wkm-pl:has(.wkm-ps){min-height:56px}
+.phn .wkm :is(.wkm-pn,.wkm-ps){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phn .wkm :is(.wk-btn,.wk-fld input){height:44px}
+
+/* ---- Hive Review (slice Wiki 9): the kit's sheet, 480px on the desktop and from the foot on the phone, with no foot
+   of its own and no Save. What a review does; Start and the way to the review's thread; the line under them, which
+   keeps its room, 4px under the buttons and 12px over the section; then "Run on schedule" as the Settings ledger ---- */
+.wkr{display:grid;gap:0;min-width:0;color:var(--text);font:var(--t-ui)}
+.wkr :is(h2,p,ul){margin:0}
+.wkr ul{padding:0;list-style:none}
+.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.wkr .wkr-does{display:grid;gap:8px}
+.wkr .wkr-does li{display:flex;gap:10px;align-items:flex-start;font:var(--t-read);text-wrap:pretty}
+.wkr .wkr-does .ic{margin-top:3px;color:var(--text-2)}
+.wkr .wkr-go{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.wkr .wk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--u-tap);padding:0 14px;border:0;border-radius:999px;font:var(--t-name);white-space:nowrap;cursor:pointer}
+.wkr .wk-btn.pri{background:var(--button);color:var(--on-button)}
+.wkr .wk-btn.sec{background:var(--control);color:var(--text)}
+.wkr .wk-btn[aria-disabled=true]{opacity:var(--u-dim);cursor:default}
+.wkr .wk-btn:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.wkr .wkr-said{display:flex;align-items:center;gap:6px;min-height:16px;margin-top:4px;color:var(--text-2);font:var(--u-t-small)}
+.wkr .wkr-said[data-failed]{color:var(--text)}
+.wkr .wkr-fault{width:14px;height:14px;color:var(--wk-fault)}
+.wkr .wkr-sch{display:grid;gap:0;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.wkr .wkr-sch h2{padding-bottom:4px;font:var(--t-name)}
+.wkr .wkr-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;border-bottom:1px solid color-mix(in srgb,var(--text) 10%,transparent)}
+.wkr .wkr-n{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.wkr .wkr-sw{cursor:pointer}
+.phn .wkr .wkr-go{display:grid}
+.phn .wkr .wk-btn{width:100%;height:44px}
+.phn .wkr .wkr-row{min-height:56px}
+
+@media (prefers-reduced-motion:reduce){
+  .wk .wk-btn,.wkr .wk-btn,.wk .wk-chv,.wk .wk-nc .wk-chv{transition:none}
+  .wk .wk-mmd-w{animation:none}
+}
+/* A contact's address with no wiki (none such, blocked, or a group): the reason, under the bar's way back */
+.wk .wk-unav{padding:8px 16px 0}
+
+/* ---- Find in doc (Wave N9a): one field floating at the top of the doc's pane, lifted, never bordered ----
+   The dock is the pane's first child and sticks at its top, taking no room (`height:0`): it is pulled up over the pane's
+   top padding and out over its gutters and given both back (`margin-block`, `margin-inline`), so it stands at the pane's
+   very edge from the first frame and never moves as the doc scrolls. The doc keeps its first lines clear of the bar
+   (`--wk-find-h`, told by WikiFindBar.tsx) while it is up; the pane's own padding rules stay as they are. */
+.wk .wk-find-dock{position:sticky;top:0;z-index:6;height:0;margin-block:-28px 28px;margin-inline:calc(-1 * var(--u-gutter));overflow:visible}
+.wk.wk-ph .wk-find-dock{margin-block:0;margin-inline:-16px}
+.wk .wk-find-float{position:absolute;top:16px;inset-inline-end:16px;width:min(420px,calc(100% - 32px))}
+.wk .wk-pane[data-wk-find-open]>.wk-read{padding-top:calc(var(--wk-find-h,44px) + 12px)}
+.wk.wk-ph .wk-pane[data-wk-find-open]>.wk-read{padding-top:calc(var(--wk-find-h,52px) + 20px)}
+.wk .wk-find{display:flex;align-items:center;gap:2px;width:100%;box-sizing:border-box;padding:4px;border:0;border-radius:var(--u-r-panel,12px);background:var(--u-surf,var(--u-control));box-shadow:var(--u-shadow-float);color:var(--u-text)} /* taste-skill-ignore: it floats over the doc (Pill: what floats is lifted, never bordered) */
+.wk .wk-find .wk-find-ic{flex:none;width:16px;height:16px;margin-inline:8px 2px;color:var(--u-text-2)}
+.wk .wk-find .wk-find-in{flex:1 1 auto;min-width:0;height:var(--u-tap,32px);margin:0;padding:0 4px;border:0;border-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui);outline:0;-webkit-appearance:none;appearance:none}
+.wk .wk-find .wk-find-in:focus-visible{outline:0}
+.wk .wk-find .wk-find-in::placeholder{color:var(--u-text-2);opacity:1}
+.wk .wk-find .wk-find-in::-webkit-search-cancel-button,.wk .wk-find .wk-find-in::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
+.wk .wk-find .wk-find-n{flex:none;min-width:40px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
+.wk .wk-find .wk-find-b .ic{width:16px;height:16px}
+.wk .wk-ib.wk-find-open[aria-pressed=true]{background:var(--wk-hover);color:var(--text)}
+/* a finger: Find's field and buttons are whole 44px targets, the bar 12px in (the file's one coarse block, at its end) */
+/* a phone: the bar runs the screen's width, 8px in from each edge */
+.wk.wk-ph .wk-find-float{top:8px;inset-inline:8px;width:auto}
+.wk.wk-ph .wk-find .wk-find-b{width:44px;height:44px}
+.wk.wk-ph .wk-find .wk-find-in{height:44px}
+
+/* a coarse pointer (a tablet, a phone) gets whole tap targets, wherever the page is drawn. Last in the file: these weigh
+   the same as the parts' own sizes (`.wk .wk-tb`, `.wk .wk-sg`), so written before them they lost, and an iPad's finger
+   met the editor's Insert buttons at 32 and Write and Preview at 28. */
+@media (pointer:coarse){
+  /* a trail part keeps its 24px line and gains a press area of the tap height (Review 1 P2-1), and the tap's width too
+     on a short name ("Ops", the folded "…"): the part at least the tap less the 16px chevron, its press area reaching
+     half a chevron each way, so two parts' areas meet over the chevron and never cross. A wrapped trail's lines sit a
+     tap apart, so one line's press areas never reach into the next's. A part stands over the chevron after it (a mask,
+     its own layer, painted later), so its reach over that chevron is its own. */
+  .wk .wk-trail ol{row-gap:calc(var(--u-tap) - 24px)}
+  .wk .wk-tl{position:relative;z-index:1;min-width:calc(var(--u-tap) - 16px)}
+  .wk .wk-tf{justify-content:center}
+  .wk .wk-tl::before{content:"";position:absolute;inset:calc((24px - var(--u-tap)) / 2) -8px}
+  /* the first part has no chevron before it, and the column's edge clips past it: its own box takes those 8 */
+  .wk .wk-tp:first-child>.wk-tl{min-width:calc(var(--u-tap) - 8px)}
+  .wk .wk-tp:first-child>.wk-tl::before{left:0}
+  .wk :is(.wk-blh,.wk-cp){min-height:44px}
+  .wk .wk-cp{min-width:44px;justify-content:center}
+  .wk .wk-blr{min-height:44px;padding-block:10px}
+  .wk .wk-tb{width:44px;height:44px}
+  .wk .wk-sg{height:44px}
+  /* a version in History: its row the tap height, as a phone's */
+  .wk .wk-rev{min-height:44px}
+  /* Find in doc: the field and each button a whole 44px target, the bar 12px in from the pane's edge (a phone's own
+     rules, `.wk.wk-ph …`, weigh more and still win) */
+  .wk .wk-find-float{top:12px;inset-inline-end:12px;width:min(420px,calc(100% - 24px))}
+  .wk .wk-find .wk-find-b{width:44px;height:44px}
+  .wk .wk-find .wk-find-in{height:44px}
+  /* a code block's Wrap and Copy: their 44px target, the painted disc 32 inside a clear 6px edge (as a phone's) */
+  .wk .wk-md.pz-w [data-markdown=code-header] :is(button.u-wrap,button.u-copy){box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+}

@@ -1,0 +1,97 @@
+{
+  "read": [
+    {
+      "name": "a header found by name, in any order, with every column name",
+      "csv": "Context,Misheard,Word\nthe orchestrator,kube;k8s,Kubernetes\n",
+      "entries": [{ "term": "Kubernetes", "aliases": ["kube", "k8s"], "note": "the orchestrator" }],
+      "skipped": 0
+    },
+    {
+      "name": "spoken and description, header not in the first column",
+      "csv": "note,term,spoken\nmy name,Siobhan,shivawn|shivon\n",
+      "entries": [{ "term": "Siobhan", "aliases": ["shivawn", "shivon"], "note": "my name" }],
+      "skipped": 0
+    },
+    {
+      "name": "sounds_like and meaning",
+      "csv": "phrase,sounds_like,meaning\npill.dev,pill dev,the product\n",
+      "entries": [{ "term": "pill.dev", "aliases": ["pill dev"], "note": "the product" }],
+      "skipped": 0
+    },
+    {
+      "name": "a header with no aliases or note column",
+      "csv": "term,something else\nNoor,nour\n",
+      "entries": [{ "term": "Noor", "aliases": [], "note": "" }],
+      "skipped": 0
+    },
+    {
+      "name": "no header: term, aliases, note",
+      "csv": "Siobhan\r\nNoor,nour\rZed,,a letter",
+      "entries": [
+        { "term": "Siobhan", "aliases": [], "note": "" },
+        { "term": "Noor", "aliases": ["nour"], "note": "" },
+        { "term": "Zed", "aliases": [], "note": "a letter" }
+      ],
+      "skipped": 0
+    },
+    {
+      "name": "the last of a term named twice wins, where the first was",
+      "csv": "term,aliases,note\nKubernetes,kube,first\nNoor,,\nKUBERNETES,k8s,last\n",
+      "entries": [
+        { "term": "KUBERNETES", "aliases": ["k8s"], "note": "last" },
+        { "term": "Noor", "aliases": [], "note": "" }
+      ],
+      "skipped": 0
+    },
+    {
+      "name": "empty lines passed over, a line with no term skipped",
+      "csv": "term,aliases\n\n,orphan\n  ,\nPill,\n",
+      "entries": [{ "term": "Pill", "aliases": [], "note": "" }],
+      "skipped": 1
+    },
+    {
+      "name": "a term too long is skipped",
+      "csv": "term\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nok\n",
+      "entries": [{ "term": "ok", "aliases": [], "note": "" }],
+      "skipped": 1
+    },
+    {
+      "name": "spoken forms trimmed, none twice, none the term",
+      "csv": "Kubernetes, kube ; KUBE|kubernetes|k8s ,\n",
+      "entries": [{ "term": "Kubernetes", "aliases": ["kube", "k8s"], "note": "" }],
+      "skipped": 0
+    },
+    {
+      "name": "quotes, commas and line breaks in a field; a note made one line",
+      "csv": "\"Smith, J.\",\"jay smith\",\"two\nlines\"\n\"Say \"\"hi\"\"\",,\n",
+      "entries": [
+        { "term": "Smith, J.", "aliases": ["jay smith"], "note": "two lines" },
+        { "term": "Say \"hi\"", "aliases": [], "note": "" }
+      ],
+      "skipped": 0
+    },
+    {
+      "name": "a guarded formula read back as it was",
+      "csv": "term,aliases,note\n'=SUM(A1),'-minus,'@at\n",
+      "entries": [{ "term": "=SUM(A1)", "aliases": ["-minus"], "note": "@at" }],
+      "skipped": 0
+    }
+  ],
+  "write": [
+    {
+      "name": "plain, quoted and spaced cells",
+      "entries": [
+        { "term": "Kubernetes", "aliases": ["kube", "k8s"], "note": "with, a comma" },
+        { "term": "Say \"hi\"", "aliases": [], "note": "" }
+      ],
+      "csv": "term,aliases,note\nKubernetes,kube; k8s,\"with, a comma\"\n\"Say \"\"hi\"\"\",,\n"
+    },
+    {
+      "name": "every formula start guarded",
+      "entries": [
+        { "term": "=HYPERLINK(\"x\")", "aliases": ["+1", "-2"], "note": "@me" }
+      ],
+      "csv": "term,aliases,note\n\"'=HYPERLINK(\"\"x\"\")\",'+1; -2,'@me\n"
+    }
+  ]
+}

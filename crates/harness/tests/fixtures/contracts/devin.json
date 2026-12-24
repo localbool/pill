@@ -1,0 +1,274 @@
+{
+  "harness": "devin",
+  "version": "3000.17.20",
+  "wire": "acp",
+  "mode": "handshake-contract",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7), isolated home",
+  "initialize": {
+    "protocolVersion": 1,
+    "agentCapabilities": [
+      "_meta.cognition.ai/chains",
+      "_meta.cognition.ai/commandRevision",
+      "_meta.cognition.ai/documentLifecycle",
+      "_meta.cognition.ai/editableCommands",
+      "_meta.cognition.ai/megaplan",
+      "_meta.cognition.ai/mentionTypes",
+      "_meta.cognition.ai/midTurnPrompts",
+      "_meta.cognition.ai/multiRootWorkspace",
+      "_meta.cognition.ai/persistOnCreate",
+      "_meta.cognition.ai/pickup",
+      "_meta.cognition.ai/pickupWithoutPullRequest",
+      "_meta.cognition.ai/ruleMentions",
+      "_meta.cognition.ai/sessionDefaultConfigOptions",
+      "_meta.cognition.ai/sessionListContentSearch",
+      "_meta.cognition.ai/sessionListOrderBy",
+      "_meta.cognition.ai/sessionListSortDirection",
+      "_meta.cognition.ai/sessionRename",
+      "_meta.cognition.ai/sessionShare",
+      "_meta.cognition.ai/terminalLifecycle",
+      "_meta.cognition.ai/userConfig",
+      "_meta.cognition.ai/userEdits",
+      "_meta.cognition.ai/userShellCommand",
+      "auth",
+      "loadSession",
+      "mcpCapabilities.http",
+      "mcpCapabilities.sse",
+      "promptCapabilities._meta.cognition.ai/cloudSetupOrgId",
+      "promptCapabilities._meta.cognition.ai/untrustedPageContent",
+      "promptCapabilities.embeddedContext",
+      "promptCapabilities.image",
+      "sessionCapabilities.additionalDirectories",
+      "sessionCapabilities.close._meta.cognition.ai/force",
+      "sessionCapabilities.delete",
+      "sessionCapabilities.list"
+    ],
+    "authMethods": [
+      "devin-browser"
+    ]
+  },
+  "initialize_raw": {
+    "_meta": {
+      "mcpConfigPath": "/home/smoke/.config/devin/mcp_config.json"
+    },
+    "agentCapabilities": {
+      "_meta": {
+        "cognition.ai/chains": true,
+        "cognition.ai/commandRevision": true,
+        "cognition.ai/documentLifecycle": true,
+        "cognition.ai/editableCommands": true,
+        "cognition.ai/megaplan": true,
+        "cognition.ai/mentionTypes": [
+          {
+            "type": "file"
+          },
+          {
+            "type": "directory"
+          },
+          {
+            "type": "git"
+          },
+          {
+            "icon": "book",
+            "label": "Rules",
+            "type": "rule"
+          },
+          {
+            "icon": "zap",
+            "label": "Skills",
+            "type": "skill"
+          },
+          {
+            "icon": "file-text",
+            "label": "Plans",
+            "type": "plan"
+          },
+          {
+            "type": "conversation"
+          },
+          {
+            "type": "terminal"
+          },
+          {
+            "icon": "map",
+            "label": "Codemaps",
+            "type": "codemap"
+          }
+        ],
+        "cognition.ai/midTurnPrompts": true,
+        "cognition.ai/multiRootWorkspace": true,
+        "cognition.ai/persistOnCreate": true,
+        "cognition.ai/pickup": true,
+        "cognition.ai/pickupWithoutPullRequest": true,
+        "cognition.ai/ruleMentions": true,
+        "cognition.ai/sessionDefaultConfigOptions": true,
+        "cognition.ai/sessionListContentSearch": true,
+        "cognition.ai/sessionListOrderBy": [
+          "updated_at",
+          "created_at"
+        ],
+        "cognition.ai/sessionListSortDirection": true,
+        "cognition.ai/sessionRename": true,
+        "cognition.ai/sessionShare": true,
+        "cognition.ai/terminalLifecycle": true,
+        "cognition.ai/userConfig": true,
+        "cognition.ai/userEdits": true,
+        "cognition.ai/userShellCommand": true
+      },
+      "auth": {},
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "_meta": {
+          "cognition.ai/cloudSetupOrgId": true,
+          "cognition.ai/untrustedPageContent": true
+        },
+        "audio": false,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {
+          "_meta": {
+            "cognition.ai/force": true
+          }
+        },
+        "delete": {},
+        "list": {}
+      }
+    },
+    "agentInfo": {
+      "name": "affogato",
+      "title": "Devin Agent",
+      "version": "3000.17.20"
+    },
+    "authMethods": [
+      {
+        "description": "Sign in via your browser",
+        "id": "devin-browser",
+        "name": "Log in with browser"
+      }
+    ],
+    "protocolVersion": 1
+  },
+  "session_new": {
+    "models": null,
+    "configOptions": [
+      {
+        "id": "mode",
+        "category": "mode",
+        "type": "select",
+        "values": [
+          "accept-edits",
+          "smart",
+          "ask",
+          "plan",
+          "bypass"
+        ]
+      },
+      {
+        "id": "model",
+        "category": "model",
+        "type": "select",
+        "values": []
+      }
+    ]
+  },
+  "session_new_raw": {
+    "_meta": {
+      "cognition.ai/isLocked": false,
+      "cognition.ai/lockHolderPid": null,
+      "cognition.ai/planFilePath": "/home/smoke/.devin/plans/plan-0000000000000000.md"
+    },
+    "configOptions": [
+      {
+        "category": "mode",
+        "currentValue": "accept-edits",
+        "id": "mode",
+        "name": "Session Mode",
+        "options": [
+          {
+            "_meta": {
+              "cognition.ai/icon": "code"
+            },
+            "description": "Write and edit code",
+            "name": "Code",
+            "value": "accept-edits"
+          },
+          {
+            "_meta": {
+              "cognition.ai/icon": "sparkles"
+            },
+            "description": "Auto-approve actions the model judges safe",
+            "name": "Smart",
+            "value": "smart"
+          },
+          {
+            "_meta": {
+              "cognition.ai/icon": "message-circle"
+            },
+            "description": "Answer questions without code changes",
+            "name": "Ask",
+            "value": "ask"
+          },
+          {
+            "_meta": {
+              "cognition.ai/icon": "file-text"
+            },
+            "description": "Plan changes before implementing",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "_meta": {
+              "cognition.ai/icon": "shield-off"
+            },
+            "description": "Auto-approve all tool calls unless your organization's policy requires approval",
+            "name": "Bypass Permissions",
+            "value": "bypass"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model",
+        "currentValue": "",
+        "description": "AI model to use",
+        "id": "model",
+        "name": "Model",
+        "options": [],
+        "type": "select"
+      }
+    ],
+    "modes": {
+      "availableModes": [
+        {
+          "id": "accept-edits",
+          "name": "Code"
+        },
+        {
+          "id": "smart",
+          "name": "Smart"
+        },
+        {
+          "id": "ask",
+          "name": "Ask"
+        },
+        {
+          "id": "plan",
+          "name": "Plan"
+        },
+        {
+          "id": "bypass",
+          "name": "Bypass Permissions"
+        }
+      ],
+      "currentModeId": "accept-edits"
+    },
+    "sessionId": "smoke-session"
+  },
+  "efforts": null
+}

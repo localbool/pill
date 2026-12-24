@@ -1,0 +1,770 @@
+//! Hosted MCP servers: a `remote_mcp_url` filled only from a select's own
+//! options (Zoho's data centers), `auth.remote_mcp_oauth` (CIMD, the
+//! member's own client, scopes per level and what holds a Read-only
+//! grant), and the shipped manifests that use them.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use pill_plugin::integration::{
+    check_cimd_url, check_remote_mcp_redirect_uri, CapabilityTier, IntegrationManifest, OauthScopes, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthSpec, TokenEndpointAuthMethod,
+};
+use serde_json::{json, Value};
+
+fn remote() -> Value {
+    json!({
+        "spec": 1,
+        "id": "dev.example.hosted",
+        "name": "Hosted",
+        "version": "0.1.0",
+        "kind": "integration",
+        "publisher": "Your name",
+        "icon": "icon.svg",
+        "summary": "A hosted server",
+        "category": "files_documents",
+        "tier": "official_remote_mcp",
+        "license": "LicenseRef-Proprietary-Remote-MCP",
+        "runtime": {
+            "mode": "remote_mcp",
+            "remote_mcp_url": "https://mcp.example.com/mcp",
+            "os_support": ["macos", "linux", "windows"],
+            "execution_locality": "hub_direct",
+            "capability_tiers": ["read_only", "standard"]
+        },
+        "profiles": { "multi_profile": true, "isolation": "oauth_token_set" },
+        "auth": { "flow": "remote_mcp_oauth" },
+        "agent_hints": { "summary_line": "Hosted: read and write things.", "safety_notes": ["Closed-source hosted server."] },
+        "permissions": { "network": ["mcp.example.com"] }
+    })
+}
+
+fn regional() -> Value {
+    let mut manifest = remote();
+    manifest["runtime"]["remote_mcp_url"] = json!("https://books.zohomcp.{region.tld}/mcp/message");
+    manifest["auth"]["fields"] = json!([{
+        "name": "region",
+        "label": "Data center",
+        "type": "select",
+        "default": "us",
+        "options": [
+            { "value": "us", "label": "United States", "vars": { "tld": "com" } },
+            { "value": "eu", "label": "Europe", "vars": { "tld": "eu" } },
+            { "value": "au", "label": "Australia", "vars": { "tld": "com.au" } }
+        ]
+    }]);
+    manifest
+}
+
+fn parse(value: Value) -> IntegrationManifest {
+    IntegrationManifest::from_value(value).expect("reads")
+}
+
+fn passes(value: Value) {
+    let manifest = parse(value);
+    assert_eq!(manifest.check(None, true), Ok(()));
+}
+
+fn refused(value: Value, words: &str) {
+    let wrong = parse(value).check(None, true).expect_err("refused");
+    assert!(wrong.iter().any(|w| w.contains(words)), "expected {words:?} in {wrong:#?}");
+}
+
+fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
+
+fn with_oauth(spec: Value) -> Value {
+    let mut manifest = remote();
+    manifest["auth"]["remote_mcp_oauth"] = spec;
+    manifest
+}
+
+fn shipped(folder: &str) -> IntegrationManifest {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    IntegrationManifest::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+// ------------------------------------------------------- remote_mcp_url
+
+#[test]
+fn a_remote_mcp_url_is_filled_from_a_selects_options_alone() {
+    passes(regional());
+    let manifest = parse(regional());
+    assert_eq!(manifest.remote_mcp_url(None, &BTreeMap::new()).unwrap(), "https://books.zohomcp.com/mcp/message", "the default region");
+    assert_eq!(manifest.remote_mcp_url(None, &fields(&[("region", "eu")])).unwrap(), "https://books.zohomcp.eu/mcp/message");
+    assert_eq!(manifest.remote_mcp_url(None, &fields(&[("region", "au")])).unwrap(), "https://books.zohomcp.com.au/mcp/message");
+    for bad in ["sg", "com", "evil.example.com/x", "", "us\n"] {
+        assert!(manifest.remote_mcp_url(None, &fields(&[("region", bad)])).is_err(), "{bad:?}");
+    }
+    assert!(manifest.remote_mcp_url(None, &fields(&[("other", "x")])).is_err(), "a field it does not ask for");
+    // A static address reads as it always did.
+    assert_eq!(parse(remote()).remote_mcp_url(None, &BTreeMap::new()).unwrap(), "https://mcp.example.com/mcp");
+    // A whole select fills it too.
+    let mut whole = regional();
+    whole["runtime"]["remote_mcp_url"] = json!("https://{region}.mcp.example.com/mcp");
+    passes(whole.clone());
+    assert_eq!(parse(whole).remote_mcp_url(None, &fields(&[("region", "eu")])).unwrap(), "https://eu.mcp.example.com/mcp");
+}
+
+#[test]
+fn a_remote_mcp_url_never_takes_a_typed_value_or_a_secret() {
+    let typed = |kind: &str| {
+        let mut manifest = remote();
+        manifest["runtime"]["remote_mcp_url"] = json!("https://{site}/mcp");
+        manifest["auth"]["fields"] = json!([{ "name": "site", "label": "Site", "type": kind }]);
+        manifest
+    };
+    for kind in ["text", "url", "host", "email"] {
+        refused(typed(kind), "is not a select");
+    }
+    let mut secret = remote();
+    secret["runtime"]["remote_mcp_url"] = json!("https://{token}.example.com/mcp");
+    secret["auth"]["secrets"] = json!([{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }]);
+    refused(secret, "does not ask for as a field");
+    let mut unknown = remote();
+    unknown["runtime"]["remote_mcp_url"] = json!("https://{nowhere}.example.com/mcp");
+    refused(unknown, "does not ask for as a field");
+    let mut stray = regional();
+    stray["runtime"]["remote_mcp_url"] = json!("https://books.zohomcp.{region.tld}/mcp/{x");
+    refused(stray, "brace");
+    let mut missing_var = regional();
+    missing_var["runtime"]["remote_mcp_url"] = json!("https://books.zohomcp.{region.host}/mcp/message");
+    refused(missing_var, "region.host");
+}
+
+#[test]
+fn every_value_a_remote_mcp_url_can_take_is_a_plain_public_host_piece() {
+    for (bad, words) in [
+        ("evil.example.com/x", "plain DNS name piece"),
+        ("a..b", "plain DNS name piece"),
+        (".com", "plain DNS name piece"),
+        ("com.", "plain DNS name piece"),
+        ("com@evil", "plain DNS name piece"),
+        ("com:8443", "plain DNS name piece"),
+        ("", "plain DNS name piece"),
+    ] {
+        let mut manifest = regional();
+        manifest["auth"]["fields"][0]["options"][1]["vars"]["tld"] = json!(bad);
+        refused(manifest, words);
+    }
+    // Each address it can read as is held as the hub holds it when it calls.
+    for (template, tld) in [("https://mcp.{region.tld}/mcp", "local"), ("https://mcp.{region.tld}/mcp", "internal"), ("https://{region.tld}/mcp", "localhost"), ("https://{region.tld}/mcp", "10.0.0.1")] {
+        let mut manifest = regional();
+        manifest["runtime"]["remote_mcp_url"] = json!(template);
+        manifest["auth"]["fields"][0]["options"][1]["vars"]["tld"] = json!(tld);
+        let wrong = parse(manifest).check(None, true).expect_err(tld);
+        assert!(wrong.iter().any(|w| w.contains("runtime.remote_mcp_url")), "{tld}: {wrong:?}");
+    }
+}
+
+// ----------------------------------------------------- remote_mcp_oauth
+
+#[test]
+fn remote_mcp_oauth_is_only_for_its_flow() {
+    let mut none = remote();
+    none["auth"] = json!({ "flow": "none", "remote_mcp_oauth": {} });
+    refused(none, "remote_mcp_oauth is only for flow remote_mcp_oauth");
+    passes(with_oauth(json!({})));
+}
+
+#[test]
+fn each_registration_has_what_it_needs() {
+    passes(with_oauth(json!({ "registration": "byo_client", "client_id": "pill-app" })));
+    passes(with_oauth(json!({ "registration": "cimd", "cimd_url": "https://pill.dev/oauth/client.json" })));
+    passes(with_oauth(json!({ "registration": "cimd", "cimd_url": "https://pill.dev/oauth/client.json", "token_endpoint_auth_method": "none" })));
+    passes(with_oauth(json!({ "registration": "dcr" })));
+    passes(with_oauth(json!({ "cimd_url": "https://pill.dev/oauth/client.json" })));
+    refused(with_oauth(json!({ "registration": "byo_client" })), "byo_client needs client_id");
+    refused(with_oauth(json!({ "registration": "byo_client", "client_id": "a", "cimd_url": "https://pill.dev/c.json" })), "leave cimd_url out");
+    refused(with_oauth(json!({ "registration": "cimd" })), "cimd needs cimd_url");
+    refused(with_oauth(json!({ "registration": "cimd", "cimd_url": "https://pill.dev/c.json", "client_id": "x" })), "leave client_id out");
+    refused(with_oauth(json!({ "registration": "cimd", "cimd_url": "https://pill.dev/c.json", "token_endpoint_auth_method": "client_secret_post" })), "public client");
+    refused(with_oauth(json!({ "registration": "dcr", "client_id": "x" })), "registers a client of its own");
+}
+
+#[test]
+fn a_client_secret_is_only_ever_a_text_secret_of_the_way() {
+    let byo = |secret: &str, kind: &str| {
+        let mut manifest = with_oauth(json!({ "registration": "byo_client", "client_id": "{client_id}", "client_secret": secret }));
+        manifest["auth"]["fields"] = json!([{ "name": "client_id", "label": "Client ID" }]);
+        manifest["auth"]["secrets"] = json!([{ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret", "kind": kind }]);
+        manifest
+    };
+    passes(byo("{client_secret}", "text"));
+    refused(byo("s3cr3t-literal", "text"), "a secret written in the manifest");
+    refused(byo("{client_secret}", "file"), "not a text secret");
+    refused(byo("{client_id}", "text"), "not a text secret");
+    let mut no_id = byo("{client_secret}", "text");
+    no_id["auth"]["remote_mcp_oauth"] = json!({ "client_secret": "{client_secret}" });
+    refused(no_id, "give client_id too");
+    let mut bad_id = byo("{client_secret}", "text");
+    bad_id["auth"]["remote_mcp_oauth"]["client_id"] = json!("{nope}");
+    refused(bad_id, "not a non-secret field");
+    let mut half = byo("{client_secret}", "text");
+    half["auth"]["remote_mcp_oauth"]["client_id"] = json!("app-{client_id}");
+    refused(half, "one field of this way, whole");
+    let mut none_with_secret = byo("{client_secret}", "text");
+    none_with_secret["auth"]["remote_mcp_oauth"]["token_endpoint_auth_method"] = json!("none");
+    refused(none_with_secret, "sends no secret");
+    refused(with_oauth(json!({ "client_id": "a", "token_endpoint_auth_method": "client_secret_basic" })), "client_secret is not given");
+}
+
+#[test]
+fn a_redirect_is_this_machine_or_a_public_https_address() {
+    for ok in ["http://127.0.0.1/", "http://127.0.0.1:51122/", "http://localhost:8080/callback", "http://[::1]:3000/", "http://127.0.0.1", "https://pill.dev/oauth/back"] {
+        assert_eq!(check_remote_mcp_redirect_uri("redirect_uri", ok), Ok(()), "{ok}");
+        passes(with_oauth(json!({ "redirect_uri": ok })));
+    }
+    for bad in [
+        "http://evil.example.com/",
+        "http://127.0.0.2/",
+        "http://127.0.0.1:0/",
+        "http://127.0.0.1:65536/",
+        "http://127.0.0.1:80x/",
+        "http://user@127.0.0.1/",
+        "http://127.0.0.1/?a=1",
+        "http://127.0.0.1/#frag",
+        "https://pill.dev/back#frag",
+        "https://10.0.0.1/back",
+        "https://localhost/back",
+        "ftp://127.0.0.1/",
+        "http://127.0.0.1/a b",
+        "http://[::1]x/",
+    ] {
+        assert!(check_remote_mcp_redirect_uri("redirect_uri", bad).is_err(), "{bad}");
+        refused(with_oauth(json!({ "redirect_uri": bad })), "redirect_uri");
+    }
+}
+
+#[test]
+fn a_cimd_address_is_a_document_of_its_own() {
+    for ok in ["https://pill.dev/oauth/client.json", "https://pill.dev/c", "https://clients.pill.dev/a/b-c_d.json"] {
+        assert_eq!(check_cimd_url("cimd_url", ok), Ok(()), "{ok}");
+    }
+    for bad in ["https://pill.dev", "https://pill.dev/", "https://pill.dev/c?x=1", "https://pill.dev/c#f", "https://pill.dev/a/../c", "https://pill.dev/./c", "https://pill.dev/%2E%2E/c", "https://pill.dev/a%2fb", "https://pill.dev//c", "https://pill.dev/a//c", "https://pill.dev/a%5cb", "https://pill.dev/a%5Cb", "https://pill.dev/%252e%252e/c", "https://pill.dev/a%252fb", "https://pill.dev/a%255cb", "http://pill.dev/c", "https://127.0.0.1/c", "https://pill.local/c", "https://{h}/c"] {
+        assert!(check_cimd_url("cimd_url", bad).is_err(), "{bad}");
+    }
+    refused(with_oauth(json!({ "cimd_url": "https://pill.dev/" })), "cimd_url");
+}
+
+#[test]
+fn read_only_held_by_scopes_needs_read_only_offered_and_its_own_scopes() {
+    let levels = json!({ "read_only": ["files.read"], "standard": ["files.read", "files.write"] });
+    passes(with_oauth(json!({ "scopes": levels, "read_only_enforcement": "both" })));
+    passes(with_oauth(json!({ "scopes": levels, "read_only_enforcement": "oauth_scopes" })));
+    passes(with_oauth(json!({ "scopes": ["a", "b"] })));
+    refused(with_oauth(json!({ "scopes": ["files.read"], "read_only_enforcement": "both" })), "needs scopes per level");
+    refused(with_oauth(json!({ "scopes": { "standard": ["x"] }, "read_only_enforcement": "oauth_scopes" })), "needs scopes per level");
+    let mut standard_only = with_oauth(json!({ "scopes": levels, "read_only_enforcement": "both" }));
+    standard_only["runtime"]["capability_tiers"] = json!(["standard"]);
+    refused(standard_only, "does not offer read_only");
+    refused(with_oauth(json!({ "scopes": { "admin": ["x"] } })), "does not offer");
+    refused(with_oauth(json!({ "scopes": ["two words"] })), "not one OAuth scope");
+    refused(with_oauth(json!({ "scopes": ["a", "a"] })), "scopes");
+    refused(with_oauth(json!({ "scopes": { "read_only": [] } })), "lists nothing at read_only");
+    // Tool annotations need nothing more.
+    passes(with_oauth(json!({ "read_only_enforcement": "tool_annotations" })));
+    // An unknown key is refused when read.
+    assert!(IntegrationManifest::from_value(with_oauth(json!({ "client_secrets": "x" }))).is_err());
+}
+
+#[test]
+fn a_spec_round_trips_and_defaults_to_auto() {
+    let spec: RemoteMcpOauthSpec = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(spec.registration, RemoteMcpClientRegistration::Auto);
+    assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::ToolAnnotations);
+    assert!(!spec.require_granted_scope);
+    assert_eq!(spec.scopes, OauthScopes::default());
+    assert_eq!(serde_json::to_value(&spec).unwrap(), json!({}));
+    let full = json!({
+        "registration": "byo_client",
+        "client_id": "{client_id}",
+        "client_secret": "{client_secret}",
+        "redirect_uri": "http://127.0.0.1:51122/",
+        "token_endpoint_auth_method": "client_secret_basic",
+        "scopes": { "read_only": ["r"], "standard": ["r", "w"] },
+        "read_only_enforcement": "both",
+        "token_audiences": ["https://id.example.com/resources"],
+        "require_granted_scope": true
+    });
+    let spec: RemoteMcpOauthSpec = serde_json::from_value(full.clone()).unwrap();
+    assert_eq!(spec.token_audiences, vec!["https://id.example.com/resources"]);
+    assert!(spec.require_granted_scope);
+    assert_eq!(spec.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::ClientSecretBasic));
+    assert_eq!(serde_json::to_value(&spec).unwrap(), full);
+}
+
+// ------------------------------------------------- resolving one profile
+
+#[test]
+fn one_profiles_client_is_resolved_from_its_fields_and_sealed_secrets() {
+    let mut manifest = with_oauth(json!({ "client_id": "{client_id}", "client_secret": "{client_secret}", "redirect_uri": "{redirect}" }));
+    manifest["auth"]["fields"] = json!([{ "name": "client_id", "label": "Client ID" }, { "name": "redirect", "label": "Redirect", "required": false }]);
+    manifest["auth"]["secrets"] = json!([{ "name": "client_secret", "env": "EXAMPLE_CLIENT_SECRET", "label": "Client secret" }]);
+    passes(manifest.clone());
+    let manifest = parse(manifest);
+    let secrets: BTreeMap<String, String> = [("client_secret".to_owned(), "hunter2".to_owned())].into();
+    let client = manifest.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", "member-app"), ("redirect", "http://localhost:9999/cb")]), &secrets, 51122).unwrap();
+    assert_eq!(client.client_id.as_deref(), Some("member-app"));
+    assert_eq!(client.client_secret.as_deref(), Some("hunter2"));
+    assert_eq!(client.redirect_uri, "http://localhost:9999/cb");
+    assert!(!format!("{client:?}").contains("hunter2"), "the secret never shows");
+    // A redirect a field gives is checked like a written one.
+    assert!(manifest.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", "a"), ("redirect", "http://evil.example.com/")]), &secrets, 1).is_err());
+    // A secret missing from the sealed map is named, never shown.
+    let why = manifest.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", "a"), ("redirect", "http://127.0.0.1:1/")]), &BTreeMap::new(), 1).unwrap_err();
+    assert!(why.contains("client_secret") && !why.contains("hunter2"), "{why}");
+    // A secret is never read from a profile's fields.
+    assert!(manifest.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", "a"), ("client_secret", "x")]), &secrets, 1).is_err());
+    // The default redirect is a loopback on the port given.
+    let plain = parse(remote());
+    let client = plain.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert_eq!((client.redirect_uri.as_str(), client.registration, client.client_id.as_ref()), ("http://127.0.0.1:51122/", RemoteMcpClientRegistration::Auto, None));
+    assert!(plain.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 0).is_err());
+}
+
+// ------------------------------------------------------- shipped entries
+
+const NINE: [(&str, &str, &str); 9] = [
+    ("us", "com", "mcp.zoho.com"),
+    ("eu", "eu", "mcp.zoho.eu"),
+    ("in", "in", "mcp.zoho.in"),
+    ("au", "com.au", "mcp.zoho.com.au"),
+    ("ca", "ca", "mcp.zohocloud.ca"),
+    ("sa", "sa", "mcp.zoho.sa"),
+    ("jp", "jp", "mcp.zoho.jp"),
+    ("ae", "ae", "mcp.zoho.ae"),
+    ("uk", "uk", "mcp.zoho.uk"),
+];
+
+#[test]
+fn every_zoho_app_reaches_each_live_data_center_and_lists_its_hosts() {
+    // Zoho Cliq runs as Pill's own REST helper now, signed in by the hub
+    // (`oauth_pkce`): `integration_manifest.rs` holds its nine data centers.
+    for (app, singapore) in [("books", false), ("crm", true), ("desk", true), ("mail", true), ("projects", false), ("workdrive", false)] {
+        let manifest = shipped(&format!("zoho-{app}"));
+        assert_eq!(manifest.check(None, true), Ok(()), "{app}");
+        assert_eq!(manifest.runtime.capability_tiers, vec![CapabilityTier::Standard], "{app}: no Read-only level without a vendor-held one");
+        assert_eq!(manifest.runtime.remote_mcp_url.as_deref(), Some(format!("https://{app}.zohomcp.{{region.tld}}/mcp/message").as_str()));
+        let network = &manifest.permissions.network;
+        let mut regions: Vec<(&str, &str, &str)> = NINE.to_vec();
+        if singapore {
+            regions.push(("sg", "sg", "mcp.zoho.sg"));
+        }
+        assert_eq!(manifest.auth.fields[0].options.len(), regions.len(), "{app}");
+        assert_eq!(network.len(), regions.len() * 2, "{app}: {network:?}");
+        for (region, tld, sign_in) in &regions {
+            let url = manifest.remote_mcp_url(None, &fields(&[("region", region)])).unwrap();
+            assert_eq!(url, format!("https://{app}.zohomcp.{tld}/mcp/message"));
+            assert!(network.contains(&format!("{app}.zohomcp.{tld}")), "{app} {tld}");
+            assert!(network.contains(&sign_in.to_string()), "{app} {sign_in}");
+        }
+        assert_eq!(manifest.remote_mcp_url(None, &BTreeMap::new()).unwrap(), format!("https://{app}.zohomcp.com/mcp/message"), "{app}: US by default");
+        if !singapore {
+            assert!(manifest.remote_mcp_url(None, &fields(&[("region", "sg")])).is_err(), "{app}: Singapore is not live");
+        }
+        assert!(!network.iter().any(|host| host == "mcp.zoho.ca"), "{app}: Canada signs in on zohocloud.ca");
+        assert_eq!(manifest.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap(), Vec::<String>::new(), "{app}: the server's own scopes");
+        assert!(manifest.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).is_err(), "{app}");
+    }
+}
+
+#[test]
+fn run_cloud_and_courtlistener_hold_read_only_by_scopes_and_annotations() {
+    let run = shipped("run-cloud");
+    assert_eq!(run.check(None, true), Ok(()));
+    assert_eq!(run.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap(), vec!["simulators.read", "apps.read", "builds.read", "offline_access"]);
+    let standard = run.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    for scope in ["simulators.write", "apps.write", "builds.write", "offline_access"] {
+        assert!(standard.iter().any(|s| s == scope), "{scope}");
+    }
+    assert!(run.remote_mcp_oauth_scopes(None, CapabilityTier::Admin).is_err(), "no admin level");
+    let court = shipped("courtlistener");
+    assert_eq!(court.check(None, true), Ok(()));
+    let read_only = court.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    assert!(!read_only.iter().any(|s| s == "wiki"), "Read-only never asks for the wiki scope");
+    assert!(court.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap().iter().any(|s| s == "wiki"));
+    for manifest in [&run, &court] {
+        let spec = manifest.auth.remote_mcp_oauth.as_ref().unwrap();
+        assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::Both);
+        let client = manifest.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+        assert_eq!((client.registration, client.redirect_uri.as_str()), (RemoteMcpClientRegistration::Auto, "http://127.0.0.1:51122/"));
+    }
+}
+
+/// Gusto: dynamic registration on each environment's own host, Read-only
+/// held by its 20 read scopes, and no scope at any level that moves money,
+/// changes where it goes, or that the server never advertised.
+#[test]
+fn gusto_holds_read_only_by_scopes_and_never_asks_to_move_money() {
+    let gusto = shipped("gusto");
+    assert_eq!(gusto.id, "dev.pill.gusto");
+    assert_eq!(gusto.check(None, true), Ok(()));
+    let spec = gusto.auth.remote_mcp_oauth.as_ref().unwrap();
+    assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::OauthScopes);
+    let client = gusto.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert_eq!((client.registration, client.client_id), (RemoteMcpClientRegistration::Auto, None));
+
+    let read_only = gusto.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    assert_eq!(read_only.len(), 20);
+    assert!(read_only.iter().all(|scope| scope.ends_with(":read")), "{read_only:?}");
+    let standard = gusto.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert_eq!(standard[..20], read_only[..], "Standard keeps every read");
+    assert_eq!(
+        standard[20..],
+        ["companies:write", "company_reports:write", "compensations:write", "contractors:write", "employees:write", "payrolls:write", "salary_estimates:write", "time_sheet:write"]
+    );
+    assert!(gusto.remote_mcp_oauth_scopes(None, CapabilityTier::Admin).is_err(), "no admin level");
+    for never in [
+        "payrolls:run",
+        "contractor_payments:write",
+        "company_bank_accounts:write",
+        "company_federal_taxes:write",
+        "signatories:manage",
+        "business_formations:manage",
+        "webhook_subscriptions:read",
+        "webhook_subscriptions:write",
+        "secure_gusto_session:create",
+        "offline_access",
+    ] {
+        assert!(!standard.iter().any(|scope| scope == never), "{never}");
+    }
+
+    for (given, url) in [(None, "https://mcp.api.gusto.com/"), (Some("production"), "https://mcp.api.gusto.com/"), (Some("sandbox"), "https://mcp.api.gusto-demo.com/")] {
+        let set = given.map(|value| fields(&[("environment", value)])).unwrap_or_default();
+        assert_eq!(gusto.remote_mcp_url(None, &set).unwrap(), url, "{given:?}");
+    }
+}
+
+/// Rippling: one address, a public client by dynamic registration, both
+/// scopes named (its metadata names none to a sign-in), and no Read-only
+/// level, since every action runs through one general tool.
+#[test]
+fn rippling_names_its_scopes_and_offers_standard_alone() {
+    let rippling = shipped("rippling");
+    assert_eq!(rippling.id, "dev.pill.rippling");
+    assert_eq!(rippling.check(None, true), Ok(()));
+    assert_eq!(rippling.runtime.capability_tiers, vec![CapabilityTier::Standard]);
+    assert_eq!(rippling.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap(), vec!["mcp", "offline_access"]);
+    assert!(rippling.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).is_err(), "no Read-only level");
+    let client = rippling.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert_eq!((client.registration, client.client_id), (RemoteMcpClientRegistration::Auto, None));
+    assert_eq!(rippling.remote_mcp_url(None, &BTreeMap::new()).unwrap(), "https://mcpgateway.rippling.com/api/v2/unified/mcp");
+}
+
+#[test]
+fn pagerduty_signs_in_with_the_members_own_app_and_holds_read_only_by_scopes() {
+    let pagerduty = shipped("pagerduty");
+    assert_eq!(pagerduty.check(None, true), Ok(()));
+    // One server per service region, each pinned by the select's own options.
+    for (region, host) in [("us", "mcp.pagerduty.com"), ("eu", "mcp.eu.pagerduty.com")] {
+        assert_eq!(pagerduty.remote_mcp_url(None, &fields(&[("region", region)])).unwrap(), format!("https://{host}/mcp"));
+    }
+    assert!(pagerduty.remote_mcp_url(None, &fields(&[("region", "evil.example.com")])).is_err());
+    // Read-only never asks for a write; Standard asks for all Read-only
+    // does and the writes beside it.
+    let read_only = pagerduty.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    assert!(!read_only.is_empty() && read_only.iter().all(|s| s.ends_with(".read")), "{read_only:?}");
+    let standard = pagerduty.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert!(read_only.iter().all(|s| standard.contains(s)), "{standard:?}");
+    for scope in ["incidents.write", "schedules.write", "services.write", "incident_workflows:instances.write"] {
+        assert!(standard.iter().any(|s| s == scope), "{scope}");
+        assert!(!read_only.iter().any(|s| s == scope), "Read-only never asks for {scope}");
+    }
+    assert!(pagerduty.remote_mcp_oauth_scopes(None, CapabilityTier::Admin).is_err(), "no admin level");
+    assert_eq!(pagerduty.permissions.network, vec!["mcp.pagerduty.com", "mcp.eu.pagerduty.com", "app.pagerduty.com"]);
+    // The member's own client ID and sealed client secret, sent in the
+    // form, with the fixed redirect registered on their app.
+    let spec = pagerduty.auth.remote_mcp_oauth.as_ref().unwrap();
+    assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::OauthScopes);
+    let id = "1a2b3c4d-0000-4000-8000-0123456789ab";
+    let secrets: BTreeMap<String, String> = [("client_secret".to_owned(), "hunter2".to_owned())].into();
+    let client = pagerduty.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu"), ("client_id", id)]), &secrets, 51122).unwrap();
+    assert_eq!(client.registration, RemoteMcpClientRegistration::ByoClient);
+    assert_eq!(client.client_id.as_deref(), Some(id));
+    assert_eq!(client.client_secret.as_deref(), Some("hunter2"));
+    assert_eq!(client.redirect_uri, "http://localhost:51130/callback");
+    assert!(pagerduty.setup_steps[1].text.contains(&client.redirect_uri), "the setup step prints the redirect the member registers");
+    assert_eq!(client.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::ClientSecretPost));
+    assert!(!format!("{client:?}").contains("hunter2"), "the secret never shows");
+    // No client ID, one its pattern refuses, or no client secret, and the sign-in does not start.
+    assert!(pagerduty.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu"), ("client_id", "not an id")]), &secrets, 51122).is_err());
+    assert!(pagerduty.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu")]), &secrets, 51122).is_err());
+    assert!(pagerduty.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu"), ("client_id", id)]), &BTreeMap::new(), 51122).is_err());
+}
+
+#[test]
+fn pandadoc_reaches_its_two_regions_and_holds_read_only_by_scopes_and_annotations() {
+    let pandadoc = shipped("pandadoc");
+    assert_eq!(pandadoc.check(None, true), Ok(()));
+    // One server per region, each pinned by the select's own options.
+    for (region, host) in [("us", "mcp.pandadoc.com"), ("eu", "mcp.pandadoc.eu")] {
+        assert_eq!(pandadoc.remote_mcp_url(None, &fields(&[("region", region)])).unwrap(), format!("https://{host}/v1/mcp"));
+    }
+    for region in ["uk", "evil.example.com"] {
+        assert!(pandadoc.remote_mcp_url(None, &fields(&[("region", region)])).is_err(), "{region}");
+    }
+    assert_eq!(pandadoc.permissions.network, vec!["mcp.pandadoc.com", "app.pandadoc.com", "mcp.pandadoc.eu", "app.pandadoc.eu"]);
+    // Read-only never asks to write, edit or send.
+    assert_eq!(pandadoc.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap(), vec!["read", "documents:read"]);
+    assert_eq!(pandadoc.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap(), vec!["read", "write", "documents:read", "documents:edit", "documents:send"]);
+    assert!(pandadoc.remote_mcp_oauth_scopes(None, CapabilityTier::Admin).is_err(), "no admin level");
+    let spec = pandadoc.auth.remote_mcp_oauth.as_ref().unwrap();
+    assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::Both);
+    // Nothing to type: the hub registers its own public client.
+    let client = pandadoc.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu")]), &BTreeMap::new(), 51122).unwrap();
+    assert_eq!((client.registration, client.redirect_uri.as_str()), (RemoteMcpClientRegistration::Auto, "http://127.0.0.1:51122/"));
+    assert_eq!((client.client_id, client.client_secret), (None, None));
+}
+
+#[test]
+fn xero_signs_in_with_the_members_pkce_app_and_holds_read_only_by_scopes() {
+    let xero = shipped("xero");
+    assert_eq!(xero.check(None, true), Ok(()));
+    assert_eq!(xero.remote_mcp_url(None, &BTreeMap::new()).unwrap(), "https://api.xero.com/mcp/v1");
+    // The member's own PKCE app: a public client, at the one redirect
+    // address they register with Xero. Xero matches redirects exactly and
+    // refuses http://127.0.0.1, so it is localhost.
+    let id = "91E5715B1199038080D6D0296EBC1648";
+    let client = xero.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", id)]), &BTreeMap::new(), 9).unwrap();
+    assert_eq!(client.registration, RemoteMcpClientRegistration::ByoClient);
+    assert_eq!(client.client_id.as_deref(), Some(id));
+    assert_eq!(client.client_secret, None);
+    assert_eq!(client.redirect_uri, "http://localhost:51122/", "fixed, whatever port the hub offers");
+    assert_eq!(check_remote_mcp_redirect_uri("redirect_uri", &client.redirect_uri), Ok(()));
+    assert_eq!(client.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::None));
+    assert_eq!(client.read_only_enforcement, ReadOnlyEnforcement::OauthScopes);
+    // Xero mints every access token for its identity server's audience.
+    assert_eq!(client.token_audiences, vec!["https://identity.xero.com/resources"]);
+    assert!(xero.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 9).is_err(), "no client id, no sign-in");
+    // Every setup line that names the redirect lets it stand on its own:
+    // never followed by a full stop that a copy would take with it.
+    let redirect = "http://localhost:51122/";
+    let note = xero.auth.fields.iter().find(|f| f.name == "client_id").and_then(|f| f.create_note.clone()).unwrap();
+    for text in xero.setup_steps.iter().map(|step| step.text.clone()).chain([note]) {
+        if let Some(at) = text.find(redirect) {
+            assert!(!text[at + redirect.len()..].starts_with('.'), "{text}");
+        }
+    }
+    assert!(xero.setup_steps[0].text.contains("\"Just my organisation\"") && xero.setup_steps[0].text.contains("\"Multiple organisations\""));
+    assert!(xero.setup_steps[0].text.contains(redirect));
+    // Read-only is held by scopes: the hub reads the JWT `scope` claim
+    // Xero's token answer leaves out, so an app once granted writes is
+    // refused, and setup says to use one never granted them.
+    assert_eq!(xero.runtime.capability_tiers, vec![CapabilityTier::ReadOnly, CapabilityTier::Standard]);
+    let spec = xero.auth.remote_mcp_oauth.as_ref().expect("remote_mcp_oauth");
+    assert_eq!(spec.read_only_enforcement, Some(ReadOnlyEnforcement::OauthScopes));
+    assert_eq!(spec.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::None));
+    assert_eq!(spec.token_audiences, vec!["https://identity.xero.com/resources"]);
+    assert_eq!(spec.redirect_uri.as_deref(), Some(redirect));
+    assert!(matches!(spec.scopes, OauthScopes::Levels(_)), "a list per level");
+    let read_only = xero.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    assert_eq!(
+        read_only,
+        vec![
+            "offline_access",
+            "accounting.invoices.read",
+            "accounting.contacts.read",
+            "accounting.banktransactions.read",
+            "accounting.payments.read",
+            "accounting.manualjournals.read",
+            "accounting.settings.read",
+            "accounting.reports.profitandloss.read",
+            "accounting.reports.balancesheet.read",
+            "accounting.reports.trialbalance.read",
+            "accounting.reports.aged.read",
+        ]
+    );
+    assert!(read_only.iter().all(|s| s == "offline_access" || s.ends_with(".read")), "Read-only asks for no write scope");
+    assert!(xero.remote_mcp_oauth_scopes(None, CapabilityTier::Admin).is_err(), "no admin level");
+    let standard = xero.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    for scope in ["offline_access", "accounting.invoices", "accounting.contacts", "accounting.banktransactions", "accounting.payments", "accounting.manualjournals", "accounting.settings"] {
+        assert!(standard.iter().any(|s| s == scope), "{scope}");
+    }
+    let reports: Vec<&String> = standard.iter().filter(|s| s.starts_with("accounting.reports.")).collect();
+    assert_eq!(reports.len(), 4);
+    assert!(reports.iter().all(|s| s.ends_with(".read")), "reports have no write scope");
+    let caveat = |text: &str| text.contains("never granted write access") || text.contains("ever granted write access");
+    assert!(xero.setup_steps.iter().any(|step| caveat(&step.text)), "setup says a Read-only profile needs an app never granted writes");
+    assert!(xero.tips.iter().any(|tip| caveat(&tip.text)));
+    assert!(xero.tips.iter().any(|tip| tip.title == "Paid developer plan" && tip.text.contains("per app") && tip.text.contains("its own paid plan")));
+}
+
+// ------------------------------------------------------- token_audiences
+
+#[test]
+fn a_token_audience_is_written_out_whole_on_a_declared_host() {
+    use pill_plugin::integration::check_token_audience;
+    assert_eq!(check_token_audience("token_audiences", "https://identity.xero.com/resources"), Ok("identity.xero.com".to_owned()));
+    assert_eq!(check_token_audience("token_audiences", "https://Auth.Example.com:8443/aud"), Ok("auth.example.com".to_owned()));
+    passes(with_oauth(json!({ "token_audiences": ["https://mcp.example.com/resources"] })));
+    let mut wild_network = with_oauth(json!({ "token_audiences": ["https://id.example.com/resources"] }));
+    wild_network["permissions"]["network"] = json!(["mcp.example.com", "*.example.com"]);
+    passes(wild_network);
+    for (bad, words) in [
+        ("", "is empty"),
+        ("   ", "is empty"),
+        ("*", "pattern"),
+        ("https://*.example.com/resources", "pattern"),
+        ("https://mcp.example.com/*", "pattern"),
+        ("http://mcp.example.com/resources", "not an https://"),
+        ("mcp.example.com/resources", "not an https://"),
+        ("https://user@mcp.example.com/resources", "carries a user name"),
+        ("https://mcp.example.com/resources#f", "fragment"),
+        ("https://mcp.example.com/resources?x=1", "query"),
+        ("https://{host}/resources", "placeholder"),
+        ("https://localhost/resources", "this machine"),
+        ("https://mcp.example.com/a b", "whitespace"),
+        ("https://identity.xero.com/resources", "permissions.network does not name"),
+    ] {
+        refused(with_oauth(json!({ "token_audiences": [bad] })), words);
+    }
+    refused(with_oauth(json!({ "token_audiences": ["https://mcp.example.com/r", "https://mcp.example.com/r"] })), "lists an entry twice");
+    // A string, not a list, is not read.
+    assert!(IntegrationManifest::from_value(with_oauth(json!({ "token_audiences": "https://mcp.example.com/r" }))).is_err());
+}
+
+// -------------------------------------------------- require_granted_scope
+
+#[test]
+fn require_granted_scope_holds_only_a_read_only_grant_held_by_scopes() {
+    let levels = json!({ "read_only": ["files.read"], "standard": ["files.read", "files.write"] });
+    for enforcement in ["oauth_scopes", "both"] {
+        passes(with_oauth(json!({ "scopes": levels, "read_only_enforcement": enforcement, "require_granted_scope": true })));
+        passes(with_oauth(json!({ "scopes": levels, "read_only_enforcement": enforcement, "require_granted_scope": false })));
+    }
+    passes(with_oauth(json!({ "require_granted_scope": false })));
+    refused(with_oauth(json!({ "require_granted_scope": true })), "require_granted_scope is for a Read-only grant held by scopes: read_only_enforcement tool_annotations");
+    refused(with_oauth(json!({ "scopes": levels, "read_only_enforcement": "tool_annotations", "require_granted_scope": true })), "use oauth_scopes or both");
+    // Not a bool: not read.
+    assert!(IntegrationManifest::from_value(with_oauth(json!({ "require_granted_scope": "true" }))).is_err());
+    // `false` is left out when written back; `true` is kept.
+    let spec: RemoteMcpOauthSpec = serde_json::from_value(json!({ "require_granted_scope": false })).unwrap();
+    assert_eq!(serde_json::to_value(&spec).unwrap(), json!({}));
+    // Each profile's client carries it to the hub.
+    let manifest = parse(with_oauth(json!({ "scopes": levels, "read_only_enforcement": "both", "require_granted_scope": true })));
+    let client = manifest.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert!(client.require_granted_scope);
+    assert_eq!(client.read_only_enforcement, ReadOnlyEnforcement::Both);
+    assert!(format!("{client:?}").contains("require_granted_scope: true"));
+    let plain = parse(remote()).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert!(!plain.require_granted_scope);
+}
+
+// ----------------------------------------------------------- extra_params
+
+/// `extra_params` are held to the one rule `auth.oauth.extra_params` is:
+/// plain names and values, at most eight, never one the sign-in sets.
+#[test]
+fn extra_params_are_plain_few_and_never_the_sign_ins_own() {
+    use pill_plugin::integration::{check_oauth_extra_params, OAUTH_EXTRA_PARAMS_MOST, OAUTH_OWN_PARAMS};
+    let with = |params: Value| with_oauth(json!({ "extra_params": params }));
+    passes(with(json!({ "token_access_type": "offline" })));
+    passes(with(json!({})));
+    passes(with(json!({ "a": "x", "a_1": "A.b_c~d-9" })));
+    let longest = ("k".repeat(32), "v".repeat(64));
+    passes(with(json!({ longest.0.as_str(): longest.1 })));
+    let some = |n: usize| -> Value { (0..n).map(|i| (format!("p{i}"), json!("x"))).collect::<serde_json::Map<_, _>>().into() };
+    passes(with(some(OAUTH_EXTRA_PARAMS_MOST)));
+    refused(with(some(OAUTH_EXTRA_PARAMS_MOST + 1)), "auth.remote_mcp_oauth.extra_params names 9: at most 8");
+    for key in ["", "Token", "1a", "_a", "a-b", "a b", "a&b", "a=b", "é", &"k".repeat(33)] {
+        refused(with(json!({ key: "x" })), "is not a lower-case parameter name");
+    }
+    assert_eq!(OAUTH_OWN_PARAMS.len(), 9);
+    for own in OAUTH_OWN_PARAMS {
+        refused(with(json!({ *own: "x" })), &format!("auth.remote_mcp_oauth.extra_params {own} is set by the sign-in itself"));
+    }
+    for value in ["", "a b", "a&state=x", "a=b", "%20", "a+b", "a/b", "a#b", "a\nb", "a\u{0}b", "é", &"v".repeat(65)] {
+        refused(with(json!({ "prompt": value })), "auth.remote_mcp_oauth.extra_params prompt's value is not a plain value");
+    }
+    // Each value is text.
+    assert!(IntegrationManifest::from_value(with(json!({ "prompt": true }))).is_err());
+    // The helper says the same of either sign-in, one line for each.
+    let bad: BTreeMap<String, String> = [("Prompt".to_owned(), "x".to_owned()), ("state".to_owned(), "a b".to_owned())].into();
+    assert_eq!(
+        check_oauth_extra_params("auth.oauth.extra_params", &bad),
+        ["auth.oauth.extra_params \"Prompt\" is not a lower-case parameter name", "auth.oauth.extra_params state is set by the sign-in itself", "auth.oauth.extra_params state's value is not a plain value (letters, digits, . _ ~ -)"]
+    );
+}
+
+#[test]
+fn extra_params_round_trip_and_reach_each_profiles_client() {
+    let spec: RemoteMcpOauthSpec = serde_json::from_value(json!({ "extra_params": { "token_access_type": "offline" } })).unwrap();
+    assert_eq!(serde_json::to_value(&spec).unwrap(), json!({ "extra_params": { "token_access_type": "offline" } }));
+    // None is left out when written back.
+    let none: RemoteMcpOauthSpec = serde_json::from_value(json!({ "extra_params": {} })).unwrap();
+    assert_eq!(serde_json::to_value(&none).unwrap(), json!({}));
+    let client = parse(with_oauth(json!({ "extra_params": { "token_access_type": "offline" } }))).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert_eq!(client.extra_params, fields(&[("token_access_type", "offline")]));
+    assert!(format!("{client:?}").contains(r#"extra_params: {"token_access_type": "offline"}"#), "{client:?}");
+    let plain = parse(remote()).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    assert!(plain.extra_params.is_empty());
+}
+
+/// Dropbox: its pinned loopback `/callback` (the one kind of address it
+/// takes) on a port no other built-in pins, a sign-in that renews itself,
+/// and a Read-only grant that asks for no scope that writes, needs Dropbox
+/// to say what it granted, and is held to read-only tools too (the server
+/// has signature request tools no scope names).
+#[test]
+fn dropbox_signs_in_offline_on_its_own_port_and_reads_alone_on_read_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    let read = |folder: &Path| -> Option<IntegrationManifest> { std::fs::read_to_string(folder.join("pill-plugin.json")).ok().map(|text| parse(serde_json::from_str(&text).unwrap())) };
+    let dropbox = read(&root.join("dropbox")).expect("dropbox is shipped");
+    let client = dropbox.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 9).unwrap();
+    assert_eq!(client.registration, RemoteMcpClientRegistration::Dcr);
+    assert_eq!(client.redirect_uri, "http://127.0.0.1:51136/callback");
+    assert_eq!(client.extra_params, fields(&[("token_access_type", "offline")]));
+    assert_eq!(client.read_only_enforcement, ReadOnlyEnforcement::Both);
+    assert!(client.require_granted_scope);
+    let read_only = dropbox.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    let standard = dropbox.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert_eq!(read_only, ["account_info.read", "file_requests.read", "files.content.read", "files.metadata.read", "sharing.read"]);
+    assert!(read_only.iter().all(|scope| scope.ends_with(".read") && standard.contains(scope)));
+    let writes: Vec<&String> = standard.iter().filter(|scope| !read_only.contains(scope)).collect();
+    assert_eq!(writes, ["file_requests.write", "files.content.write", "files.metadata.write", "sharing.write"]);
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let folder = entry.unwrap().path();
+        if folder.ends_with("dropbox") {
+            continue;
+        }
+        let pinned = read(&folder).and_then(|m| m.auth.remote_mcp_oauth).and_then(|spec| spec.redirect_uri);
+        assert!(pinned.is_none_or(|uri| !uri.contains(":51136")), "{} also pins port 51136", folder.display());
+    }
+}
+
+// ------------------------------------------------ one network host rule
+
+#[test]
+fn an_integrations_network_is_read_by_the_plugin_hosts_own_rule() {
+    use pill_plugin::integration::IntegrationPermissions;
+    use pill_plugin::manifest::Permissions;
+    let network = vec!["api.example.com".to_owned(), "*.cdn.example.com".to_owned(), "MIXED.Example.org".to_owned()];
+    let plugin = Permissions { network: network.clone(), ..Permissions::default() };
+    let integration = IntegrationPermissions { network, ..IntegrationPermissions::default() };
+    for host in [
+        "api.example.com",
+        "API.example.com.",
+        "a.cdn.example.com",
+        "a.b.cdn.example.com",
+        "cdn.example.com",
+        "example.com",
+        "api.example.com.evil.test",
+        "evilapi.example.com",
+        "mixed.example.org",
+        "x.mixed.example.org",
+        "",
+        ".",
+    ] {
+        assert_eq!(plugin.allows(host), integration.allows(host), "{host:?}");
+    }
+    assert!(integration.allows("API.example.com.") && integration.allows("a.cdn.example.com") && integration.allows("mixed.example.org"));
+    assert!(!integration.allows("cdn.example.com") && !integration.allows("evilapi.example.com"));
+    // The manifest's `token_audiences` check reads the same rule.
+    let mut wild = with_oauth(json!({ "token_audiences": ["https://a.cdn.example.com/aud"] }));
+    wild["permissions"]["network"] = json!(["mcp.example.com", "*.cdn.example.com"]);
+    passes(wild);
+    let mut bare = with_oauth(json!({ "token_audiences": ["https://cdn.example.com/aud"] }));
+    bare["permissions"]["network"] = json!(["mcp.example.com", "*.cdn.example.com"]);
+    refused(bare, "permissions.network does not name");
+}

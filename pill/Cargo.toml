@@ -1,0 +1,86 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto", "crates/record", "crates/gateway", "crates/hub", "crates/sync", "crates/files", "crates/plugin", "crates/release", "crates/release-sign", "crates/shim", "crates/coalition", "crates/watchdog", "crates/sandbox-sdk", "crates/sandbox-boat", "crates/sandbox-instabox", "crates/sandbox-daytona", "crates/sandbox-e2b", "crates/sandbox-boxd", "crates/sandbox-sprites", "crates/sandbox-blaxel", "crates/sandbox-modal", "crates/sandbox-morph", "crates/office", "crates/office-wasm", "crates/git-confine", "crates/git-handoff", "crates/macpkg", "crates/platform", "crates/vault-sync",
+    # The pill.link relay's crates, vendored at a pinned commit
+    # (vendor/pill-link/README.md). The hub links the client; the server is
+    # for the hub's end-to-end tests alone.
+    "vendor/pill-link/crates/protocol", "vendor/pill-link/crates/crypto", "vendor/pill-link/crates/client", "vendor/pill-link/crates/server",
+]
+# Darkline's PDF engine for the browser: a workspace of its own (its patched
+# hayro crates stay out of this lock). crates/pdf-wasm/Cargo.toml.
+exclude = ["crates/pdf-wasm"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+pill-proto = { path = "crates/proto" }
+pill-link-protocol = { path = "vendor/pill-link/crates/protocol" }
+pill-link-client = { path = "vendor/pill-link/crates/client" }
+pill-link-server = { path = "vendor/pill-link/crates/server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+ulid = "1"
+thiserror = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false }
+chrono-tz = { version = "0.10", default-features = false }
+proptest = "1"
+sha2 = "0.10"
+getrandom = "0.3"
+unicode-normalization = "0.1"
+
+# Debug info: line tables for our own crates, so panics and backtraces keep
+# file:line, and none for dependencies. Full debug info made every one of the
+# many test binaries slow to link and large on disk. For locals in a
+# debugger, `--profile dev-debug` (one test at a time: there everything is
+# unoptimised, dependencies too, so the large-record tests are slow).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# `--profile dev-debug`: dev with full debug info everywhere, for a debugger.
+# Builds into target/dev-debug.
+[profile.dev-debug]
+inherits = "dev"
+debug = true
+
+[profile.dev-debug.package."*"]
+debug = true
+
+# Tests: dependencies optimised (SQLite, tokio, serde and the rest run fast),
+# our own crates not, the hub included. Every file in a crate's tests/ is a
+# crate of its own, and optimising one is slow (a hub test file: 148 s at
+# opt-level 2, 6 s at 0) while the tests take as long to run.
+#
+# The hub's usage tests time the dashboard and the write path against
+# budgets for optimised code. In a test build (debug assertions on) they
+# print the times and check every result, but hold no budget: budgets_held()
+# in crates/hub/src/usage/tests.rs. The lane that holds them is
+# `cargo test --release -p pill-hub --lib usage::tests::`. PILL_PERF_TESTS=1
+# holds them in a test build too, and at opt-level 0 fails them by design.
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+opt-level = 2
+debug = false
+
+# Pill Office's WebAssembly engine (crates/office-wasm), for Web Workers:
+# `cargo build -p pill-office-wasm --target wasm32-unknown-unknown
+# --profile wasm-release`. Small over fast; single-threaded, so no atomics
+# and no SharedArrayBuffer.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+

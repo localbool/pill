@@ -1,0 +1,7 @@
+/* Slice R5A (owner preview feedback): pal. */
+
+/* Every pal is the whole bot with no tile behind it (pillPal/cut.ts, r5d-pals-desk.css). */
+
+/* The Assistant's welcome: the pal stands in the open, no panel around it. */
+.adp:has(>.as-welcome){background:none}
+.as-welcome{display:grid;place-items:center;min-height:100%;padding:56px 16px 32px}

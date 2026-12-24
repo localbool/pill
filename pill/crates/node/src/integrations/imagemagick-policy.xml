@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policymap [
+  <!ELEMENT policymap (policy)*>
+  <!ATTLIST policymap xmlns CDATA #FIXED "">
+  <!ELEMENT policy EMPTY>
+  <!ATTLIST policy xmlns CDATA #FIXED "" domain NMTOKEN #REQUIRED
+    name NMTOKEN #IMPLIED pattern CDATA #IMPLIED rights NMTOKEN #IMPLIED
+    stealth NMTOKEN #IMPLIED value CDATA #IMPLIED>
+]>
+<!--
+  Pill's strict ImageMagick policy for a call from another machine or a
+  sandbox (a proxied run of `dev.pill.imagemagick`). The node writes it
+  read-only to its own folder and points MAGICK_CONFIGURE_PATH there; a
+  manifest may never set that variable. Built-in raster coders (PNG, JPEG,
+  WebP, HEIC, GIF, TIFF, BMP, AVIF, INFO, LABEL, CAPTION, XC) still work.
+  The limits below hold against a caller's `-limit`, which only lowers them.
+-->
+<policymap>
+  <!-- `@file` reads a file's text as an argument or a label (`label:@/etc/passwd`). -->
+  <policy domain="path" rights="none" pattern="@*"/>
+  <!-- Coders that read or render any file, run a script, delete what they read, or reach the network. -->
+  <policy domain="coder" rights="none" pattern="TEXT"/>
+  <policy domain="coder" rights="none" pattern="MSL"/>
+  <policy domain="coder" rights="none" pattern="EPHEMERAL"/>
+  <policy domain="coder" rights="none" pattern="8BIM*"/>
+  <policy domain="coder" rights="none" pattern="URL"/>
+  <policy domain="coder" rights="none" pattern="HTTP"/>
+  <policy domain="coder" rights="none" pattern="HTTPS"/>
+  <policy domain="coder" rights="none" pattern="FTP"/>
+  <policy domain="coder" rights="none" pattern="MVG"/>
+  <policy domain="coder" rights="none" pattern="MSVG"/>
+  <policy domain="coder" rights="none" pattern="VID"/>
+  <policy domain="coder" rights="none" pattern="SHOW"/>
+  <policy domain="coder" rights="none" pattern="WIN"/>
+  <policy domain="coder" rights="none" pattern="X"/>
+  <!-- Every external delegate: gs, libreoffice, curl, lpr, ffmpeg, rsvg-convert. -->
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <!--
+    What one run may take, so a small file or a word (`-size 200000x200000`)
+    never fills the disk with pixels. Its temporary files are kept in the run's
+    own folder, which the node removes however the run ends. A pixel is 4 bytes
+    a channel here (Q16-HDRI). An image past `width`, `height` or `list-length`
+    is refused; one past `area`, or that `memory` has no room for, is kept in a
+    temporary file, up to `disk` in all, and refused past that. Room is left for
+    8K, 50 MP and 200 MP photos and wide panoramas.
+  -->
+  <policy domain="resource" name="width" value="32KP"/>
+  <policy domain="resource" name="height" value="32KP"/>
+  <policy domain="resource" name="list-length" value="1024"/>
+  <policy domain="resource" name="area" value="128MP"/>
+  <policy domain="resource" name="memory" value="2GiB"/>
+  <policy domain="resource" name="map" value="4GiB"/>
+  <policy domain="resource" name="disk" value="4GiB"/>
+  <!--
+    Seconds for each image, counted from when it is made, not for the whole run:
+    a run of many images may take longer. What ends a run is the node's own
+    time limit for the call (EXEC_TIMEOUT_MOST_MS at the longest).
+  -->
+  <policy domain="resource" name="time" value="570"/>
+  <!-- The most one allocation takes beside the pixels, which `memory` does not count (a `-morphology` kernel's size is the caller's word). -->
+  <policy domain="system" name="max-memory-request" value="2GiB"/>
+</policymap>

@@ -1,0 +1,102 @@
+/* The phone's shell foot, the rail's Home tip, an ask's references window, the composer's Attach and @ list, the composer at rest
+   when it has the focus, and how much of each thread is read. Imported last (main.tsx): every rule leads with `.bd`,
+   so it outweighs the boards' scoped rules by specificity, never by `!important`. */
+
+/* ---------- the phone's root list
+   No foot on the phone (the member and the health are More's). Whatever room the rows leave (a frame where the
+   column's 1fr comes out at its content's height, the hosts of Review and a file sheet taking an implicit row after
+   the column) goes under them: the head and the projects' row keep their own height and stay together at the top. */
+.bd .app.r27.phn.side{align-content:start}
+
+/* ---------- the rail's Home tip
+   Drawn only where it has words and a pointer can hover. Without words it was an empty pill; on a phone the rail runs
+   across, so the tip stood on the first project's icon, and iOS keeps a tapped button's :hover: a dark dot left on the
+   project's icon after switching to it and back. */
+.bd .rail .hmi:not([data-tip])::after,.bd .app.phn .rail .hmi::after{content:none}
+@media (any-hover:none){.bd .rail .hmi:not(:focus-visible)::after{content:none}}
+
+/* ---------- every composer with the focus (a thread's, an ask's note, a task's note): no ring round its box (or its
+   wrapper) for a pointer, a finger or a keyboard; the caret says where the words go. Its own buttons and chips keep
+   their `:focus-visible` rings. Loaded after app.css, ask.css and screens.css, and weighed over their box rings
+   (`.ask .nt .comp:has(…:focus-visible)` the heaviest). */
+.bd form.comp:focus-within,.bd .cmp:focus-within,.bd .comp:is(:focus-within,:has(:is(input,textarea,.rte):focus-visible)),.bd .ask .nt .comp:has(:is(input,textarea):focus-visible){outline:0}
+.bd form.comp textarea{caret-color:var(--text)}
+
+/* ---------- the composer's tools at every width: one Attach, the system file chooser itself (references are dragged in)
+   The boards fold `.tools` away under 640px of column for a single button that is gone (`.tl1`), which left a phone, and
+   an iPad with the sidebar open, with no way to attach. They stay on the words' row, sized as the row's other buttons
+   (`.phn .ib` on a phone); where the row runs out of room, Queue, Stop and Send (or Start) drop under the words, never
+   past the window's edge. */
+.bd form.comp .comp-t{flex-wrap:wrap;row-gap:4px}
+.bd form.comp .comp-t>.tools{display:inline-flex;align-items:center;gap:2px;flex:none}
+/* Attach's `FileInput` wrapper adds no width or gap of its own: its button (`.ib`) keeps the row's size, 32px for a
+   pointer and 44px for a finger, and the hidden file input is placed within it. */
+.bd form.comp .comp-t>.tools>.atf{display:inline-flex;align-items:center;flex:none;position:relative}
+.bd form.comp .comp-t>.rte-w{flex:1 1 120px;min-width:120px}
+
+/* ---------- Attach, opened from an ask's note (attach/Chips.tsx `RefPicker`, asks/NoteAttach.tsx)
+   Its window is placed on the window itself, never where the composer happens to be: a centred window, on a phone a
+   sheet at the foot, above the keyboard when it is up (`--kb`). One size while it is open (`height`, not only a
+   most): results coming in or a narrower search never move its edges, they scroll inside it. */
+.bd .rfw .veil{position:fixed;inset:0;z-index:4}
+.bd .rfw .pal.rfp{position:fixed;inset:auto;top:calc(var(--vv-top,0px) + max(56px,12dvh,calc(var(--u-safe-t,0px) + 16px)));left:50%;z-index:5;box-sizing:border-box;display:flex;flex-direction:column;width:min(640px,calc(100vw - 2 * max(16px,calc(max(var(--u-safe-l,0px),var(--u-safe-r,0px)) + 16px))));height:min(480px,calc(var(--app-h,100dvh) - max(56px,12dvh,calc(var(--u-safe-t,0px) + 16px)) - max(16px,calc(var(--u-safe-b,0px) + 12px))));margin:0;padding:0;overflow:hidden;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);transform:translateX(-50%);box-shadow:0 1px 2px var(--shade),0 12px 32px -12px var(--shade)} /* taste-skill-ignore: a dialog over the page, its ring and lift as the shell's Search window has them */
+.bd .rfw .pal.rfp>.pcm>.pf{flex:none}
+.bd .rfw .pal.rfp>.pcm>.res{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+/* On a phone, the sheet every sheet from the foot is (unified.css `--_sheet-*`, waves/active #26622): its top clear of
+   the status bar and the Dynamic Island (`--_sheet-gap`), one steady medium-high detent (62% of the window, 520px at
+   most, never more than the keyboard leaves), its grab, the hairline on its top edge in Dark, and its rise. */
+.bd .rfw .srp.rfs{position:fixed;inset:auto 0 var(--kb,0px) 0;z-index:5;box-sizing:border-box;display:flex;flex-direction:column;width:auto;max-width:none;height:min(62dvh,520px,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));min-height:min(260px,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));margin:0;padding:0 var(--u-safe-r,0px) max(8px,var(--u-safe-b,0px)) var(--u-safe-l,0px);overflow:hidden;border:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;background:var(--panel);box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
+.bd .rfw .srp.rfs>.u-grab{display:block;flex:none;width:36px;height:4px;margin:8px auto 8px;border-radius:2px;background:var(--_sheet-grab)}
+/* The keyboard up (`--kb` > 0 in the iOS and Android 11+ apps, 0 over a window resized for it): the sheet stands on the keys, no safe area under it. */
+html[data-u-kb] .bd .rfw .srp.rfs{padding-bottom:8px}
+/* Its rise and its scrim's fade, as the kit's sheet (unified.css): 320ms on the way screens are pushed. A finger
+   pulling it down (kit/sheetDrag.ts) holds it where it is and clears the scrim as it goes. */
+.bd .rfw:has(.srp.rfs) .veil{background:var(--u-scrim,rgba(0,0,0,.42));opacity:calc(1 - var(--u-pull,0))}
+@media (prefers-reduced-motion:no-preference){
+  .bd .rfw .srp.rfs:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}
+  .bd .rfw:has(.srp.rfs) .veil{animation:u-fade var(--_sheet-t,320ms) linear both}
+}
+.bd .rfw .srp.rfs>.pcm>.pf{display:flex;flex:none;align-items:center;gap:8px;height:44px;margin:0 12px 8px;padding:0 12px;border-radius:999px;background:var(--control)}
+.bd .rfw .srp.rfs>.pcm>.pf>.ic{flex:none;color:var(--text-2)}
+.bd .rfw .srp.rfs>.pcm>.pf input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);caret-color:var(--text);font:var(--t-ui)}
+/* The rows scroll under a soft edge and end with room under the last one, never flush on the sheet's foot or the keys. */
+.bd .rfw .srp.rfs>.pcm>.res{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 12px 16px;scroll-padding-bottom:16px;mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
+/* Upload files: one row above the results, as a result row reads, never among them (the list's keys and highlight
+   are the references'). */
+.bd .rfw :is(.pal.rfp,.srp.rfs)>.pcm>.rfa{flex:none;padding:4px 8px 8px}
+.bd .rfw .srp.rfs>.pcm>.rfa{padding:0 12px 8px}
+.bd .rfw .rfa>.rfu{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:center;box-sizing:border-box;width:100%;min-height:var(--tap,32px);margin:0;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.bd .rfw .rfa>.rfu>.ic{color:var(--text-2)}
+.bd .rfw .rfa>.rfu:hover{background:var(--ctl,var(--control))}
+.bd .rfw .rfa>.rfu:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.bd .rfw .srp.rfs>.pcm>.rfa>.rfu{min-height:44px}
+
+/* ---------- the @ list (thread/Composer.tsx)
+   Each suggestion a row of its own: the mark in a slot of its own (a role's Pill Pal, a model's harness mark), 12px
+   clear of the name, the hint at the row's end. */
+.bd .mnp .mnli{display:block}
+.bd .mnp .mni:not([hidden]){display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px 0 8px}
+.bd .mnp .mni>.mnm{display:grid;flex:none;place-items:center;width:24px;height:28px;line-height:0}
+.bd .mnp .mni>.mnm>.pg{width:16px;height:16px}
+.bd .mnp .mni>.pkn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .mnp .mni>.pka{flex:1 1 auto;min-width:0;text-align:end}
+.bd .phn .mnp .mni:not([hidden]){min-height:44px}
+@media (pointer:coarse){.bd .mnp .mni:not([hidden]){min-height:44px}}
+/* the tags above a phone's field: clear of the screen's edge, not pulled out to it as a phone's other chips are
+   (`.phn :is(.chip,…)`'s negative margin) */
+.bd .phn .mns .chip.mnc{margin:0;border:0;height:32px}
+/* its groups (Roles or Models, then Projects): a block each, the heading on the mark's edge */
+.bd .mnp .mng:not([hidden]){display:block}
+.bd .mnp .mng-lbl{padding:0 12px 0 8px}
+.bd .mnp .mni>.mnm>.mnp-ic{width:20px;height:20px}
+
+/* ---------- how much of each thread is read (seen.ts `Reading`): the name's weight, never a dot
+   Read, or the one on screen: the lightest. Running, every line read: a step up. Running with lines not read yet:
+   heavier, in full ink. A turn ended since it was last read: the heaviest. */
+.bd .app .col li.trw:is([data-reading=read],:not([data-reading]))>.row>.one{font-weight:400;color:var(--text-2)}
+.bd .app .col li.trw[data-reading=running]>.row>.one{font-weight:500;color:var(--text-2)}
+.bd .app .col li.trw[data-reading=running-new]>.row>.one{font-weight:600;color:var(--text)}
+.bd .app .col li.trw[data-reading=new]>.row>.one{font-weight:700;color:var(--text)}
+.bd .app .col li.trw>.row[aria-current]>.one{color:var(--text)}
+/* Show N more never takes an unread thread's weight: how many folded behind it are unread is said on its end edge
+   ("2 unread", sidebar-ux.css `.sb-unread`). */

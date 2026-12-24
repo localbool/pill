@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "product_management.feedback_themes",
+  "template_version": "1.0.0",
+  "niche": "product_management",
+  "title": "Feedback Themes",
+  "icon": "tag",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "feedback", "contract": "storage.table@1", "mode": "read_only", "optional": false, "fallback": "project_store" },
+    { "slot": "work", "contract": "work.items@1", "mode": "read_only", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "product_management.feedback_triage",
+  "summary": "Group imported feedback into themes, separate items from distinct accounts, and keep merges and splits."
+}

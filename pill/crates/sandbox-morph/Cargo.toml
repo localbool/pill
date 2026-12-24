@@ -1,0 +1,27 @@
+[package]
+name = "pill-sandbox-morph"
+description = "Morph Cloud as a pill sandbox provider: the Pill Sandbox Plugin API with v1.2 sizes (docs/pill-sandbox-plugin-spec.md), snapshot-first, over Morph Cloud's REST API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_morph"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-morph"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking and the
+# HTTP client (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# `sync` and stdin: the sandbox's work and a command's input cross as base64.
+base64 = "0.22"
+
+[dev-dependencies]
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

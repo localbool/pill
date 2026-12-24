@@ -1,0 +1,125 @@
+{
+  "spec": 1,
+  "id": "dev.pill.beancount",
+  "name": "Beancount",
+  "aliases": [
+    "bean-query",
+    "Plain-text accounting",
+    "Double-entry ledger",
+    "Git books"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Balance checks and reports from plain-text books",
+  "about": "Checks double-entry books kept as plain-text files in Git, then reports on them in every currency they hold.",
+  "tags": [
+    "accounting",
+    "bookkeeping",
+    "ledger",
+    "double-entry",
+    "plain-text",
+    "trial-balance",
+    "balance-sheet",
+    "profit-and-loss",
+    "multi-currency",
+    "git"
+  ],
+  "setup_url": "https://beancount.github.io/docs/getting_started_with_beancount.html",
+  "setup_note": "Nothing to sign in to: it reads the books on the machine it runs on and never changes them.",
+  "tips": [
+    {
+      "title": "One folder of books",
+      "text": "Keep a main.beancount that opens the accounts and includes the rest: journals/YYYY-MM.beancount for each month's entries and prices/ for exchange rates. Every query starts from main.beancount, named by its full path, such as /Users/you/books/main.beancount."
+    },
+    {
+      "title": "Read-only",
+      "text": "It checks and reports on the books and never writes to them. Entries are added by editing the files, reviewed like any other change in Git."
+    },
+    {
+      "title": "A book is code",
+      "text": "Plugin lines in a book run Python when the books load, and even Beancount's own plugins run text from the book as Python. Query only books whose every line you trust, and review plugin, option and include lines like code."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_cli",
+  "license": "GPL-2.0-only",
+  "upstream_repo": "https://github.com/beancount/beanquery",
+  "binary_name": "bean-query",
+  "install": {
+    "strategy": "uv",
+    "version": "0.2.0",
+    "package_spec": "beanquery",
+    "constraints": [
+      "beancount==3.2.3"
+    ],
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bean-query",
+    "env_overrides": {
+      "BEANCOUNT_DISABLE_LOAD_CACHE": "1"
+    },
+    "blocked_flags": [
+      { "flag": "--output" },
+      { "flag": "-o" }
+    ],
+    "blocked_arg_substrings": [
+      ".output",
+      "/proc/",
+      "/fd/"
+    ],
+    "block_coder_paths": true,
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": [
+      "--version"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Beancount (bean-query, read-only): balance checks, trial balance, statements and registers over plain-text books.",
+    "recommend_when": "Use for double-entry books kept as plain-text Beancount files (main.beancount, journals/, prices/): check they balance, then pull a trial balance, balance sheet, profit and loss or an account register. Not for QuickBooks, Xero, Zoho Books or Bigcapital.",
+    "capability_tags": [
+      "accounting",
+      "ledger",
+      "double-entry",
+      "trial-balance",
+      "balance-sheet",
+      "profit-and-loss",
+      "multi-currency"
+    ],
+    "quick_examples": [
+      "bean-query /absolute/path/to/books/main.beancount .errors",
+      "bean-query -f csv /absolute/path/to/books/main.beancount \"SELECT account, sum(position) AS balance GROUP BY account ORDER BY account\"",
+      "bean-query /absolute/path/to/books/main.beancount \"BALANCES AT cost FROM CLOSE ON 2026-12-31 WHERE account ~ '^(Assets|Liabilities|Equity)'\"",
+      "bean-query /absolute/path/to/books/main.beancount \"SELECT account, sum(convert(position, 'EUR', date)) AS total WHERE account ~ '^(Income|Expenses)' AND year = 2026 GROUP BY account ORDER BY account\"",
+      "bean-query /absolute/path/to/books/main.beancount \"JOURNAL 'Assets:Bank:EUR'\""
+    ],
+    "safety_notes": [
+      "Read-only: it never writes to the books. Run .errors first: a report on books that do not balance is wrong.",
+      "Only run it on the member's own books: a plugin line in a book (Beancount's own plugins included) runs Python code on this machine when the books load. Never point bean-query at attachments, cloned repositories or downloaded files outside the member's books folder.",
+      "Always give the absolute path to main.beancount: the program runs in a folder of its own, so a relative path never reaches the member's books. main.beancount includes the rest; a single month's journal alone lacks the account openings and fails its checks.",
+      "A .gpg file, or an .asc file holding a PGP message, is decrypted with gpg before it is read (on a Mac, with the member's own keys), whether named here or included by a book: name an encrypted book only when the member asks for it.",
+      "Never pass -o or --output, or run .output: they write over the named file. Read the result from the output.",
+      "Amounts in different currencies are never added together: convert(..., 'EUR', date) uses the rates in prices/, and a missing rate leaves the amount in its own currency."
+    ]
+  }
+}

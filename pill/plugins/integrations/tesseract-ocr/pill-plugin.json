@@ -1,0 +1,92 @@
+{
+  "spec": 1,
+  "id": "dev.pill.tesseract-ocr",
+  "name": "Tesseract",
+  "display_name": "Text from Images",
+  "aliases": [
+    "OCR",
+    "Tesseract OCR",
+    "receipt scanner"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Reads text from photos of receipts and statements",
+  "about": "Pulls words, lines and per-word confidence out of photos and image scans, in over 100 languages.",
+  "tags": [
+    "text-recognition",
+    "receipts",
+    "statements",
+    "photos",
+    "images",
+    "confidence",
+    "hocr",
+    "tsv",
+    "extract-text"
+  ],
+  "setup_url": "https://tesseract-ocr.github.io/tessdoc/Installation.html",
+  "setup_note": "Nothing to sign in to. Pill installs Homebrew's tesseract 5.5.5 build, so Linux machines need Homebrew.",
+  "category": "files_documents",
+  "subcategory": "pdfs_conversion",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/tesseract-ocr/tesseract",
+  "binary_name": "tesseract",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "5.5.5",
+    "package_spec": "tesseract",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "tesseract",
+    "blocked_arg_substrings": [
+      "://"
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Tesseract: read text from images, with per-word confidence (TSV, hOCR, ALTO) for receipts and statements.",
+    "recommend_when": "Use to read text out of an image (a receipt photo, a statement screenshot, a scanned page as PNG, JPEG or TIFF) when you need the words with their positions and confidence scores. Not for making a PDF searchable (OCRmyPDF).",
+    "capability_tags": [
+      "text-recognition",
+      "receipts",
+      "confidence",
+      "images",
+      "extract-text"
+    ],
+    "quick_examples": [
+      "tesseract receipt.png stdout",
+      "tesseract receipt.png stdout --psm 6 tsv",
+      "tesseract statement.tiff out -l eng+deu hocr",
+      "tesseract --list-langs"
+    ],
+    "safety_notes": [
+      "Read the conf column of tsv output: treat words below about 60 as unsure, and never post amounts read from an image without the member checking them.",
+      "An output base other than stdout writes, and overwrites, files next to it (out.txt, out.tsv) at every level: pick a new name, or use stdout.",
+      "Pass local image files only: any word holding :// is refused, since Tesseract hands such a name to its download library."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

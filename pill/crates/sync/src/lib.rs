@@ -1,0 +1,50 @@
+//! The feed to clients.
+//!
+//! A client draws only from its own copy; the network only keeps that copy
+//! current. This crate is the hub's side of that: one WebSocket for each
+//! client, on which the hub sends the rows the client always holds (the
+//! changes since the revision it has, then every later change in batches),
+//! the last pieces of the threads it has on screen or is likely to open,
+//! and the answers to the commands it sends. `docs/sync.md` is the
+//! protocol, written so a client can be made from it alone.
+//!
+//! The crate opens neither the record nor the transcripts. It names what it
+//! needs as four traits ([`Rows`], [`Pieces`], [`Devices`], [`Commands`])
+//! which the hub implements, and gives the hub one object to start
+//! ([`Feed::start`]) and one function to call for each connection a client
+//! makes ([`Feed::serve`]).
+//!
+//! How it is built:
+//!
+//! - [`mirror`]: the feed's own copy of the rows clients hold, read once
+//!   and then kept current by one read each time the record moves. Every
+//!   client is served from it.
+//! - [`conn`]: one client's line, a queue with a bound. A client that does
+//!   not keep up has what waits for it dropped and is caught up again when
+//!   it reads; nobody else waits for it.
+//! - [`tails`]: the last screenful of each thread some client holds, read
+//!   once and kept current from the pieces as they arrive.
+//! - [`warm`]: which threads are kept warm for a client without its asking.
+//! - [`feed`]: the feed itself: the pump that follows the record, a
+//!   client's hello and catch-up, its commands.
+//! - [`codec`]: a frame as bytes.
+//! - [`raw`]: a read's file bytes, sent as they are to a line that takes them.
+//!
+//! Nothing here is specific to one person, one kind of work or one tool.
+
+pub mod codec;
+mod conn;
+mod feed;
+mod mirror;
+pub mod needs;
+pub mod raw;
+mod tails;
+mod warm;
+
+pub use codec::Packing;
+pub use conn::{TERMINAL_BYTES_MOST, TERMINAL_FRAMES_MOST};
+pub use feed::{Config, Feed, LinePush, Stats, BOARD_FRAME_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
+pub use mirror::notice_listed;
+pub use needs::{BoardChangedRead, Commands, DeviceNotice, Devices, Fut, Listening, Needs, PageText, PairWaits, PictureData, Pieces, Read, Rows, Since, Who, Whole};
+pub use warm::Warmth;
+pub use mirror::search_kind_of;

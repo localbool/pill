@@ -1,0 +1,2899 @@
+//! docs/plugins/pill-plugin.schema.json, checked as a JSON Schema and used:
+//! it is Draft 2020-12 with all four kinds, the integration taxonomy is the
+//! locked one, triggers are outbound only, the legacy webhook fields are
+//! marked deprecated, every package under plugins/ and every manifest
+//! example in the guides validates against it, each thing it forbids is
+//! refused by exactly the rule meant to refuse it, the guides' relative
+//! links resolve, and the template's icon is a small, plain SVG. The channel
+//! brief's slice of it (`pill_plugin::brief::channel_schema`) is a small
+//! schema of its own that every outbound channel validates against and that
+//! refuses webhooks and the other kinds.
+//!
+//! The workspace has no JSON Schema crate, so this file carries a small
+//! validator for the subset of Draft 2020-12 the schema uses. It refuses
+//! any keyword it does not know and any keyword value of the wrong shape,
+//! so the schema cannot quietly outgrow what is checked here. Its patterns
+//! run on Rust's regex engine, not ECMA-262's: an ajv or python-jsonschema
+//! check of the same schema stays the cross-check.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use pill_plugin::integration::{IntegrationManifest, SANDBOX_CREATE};
+use regex::Regex;
+use serde_json::{json, Value};
+
+fn pill_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read_json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+}
+
+fn schema() -> Value {
+    read_json(&pill_dir().join("docs/plugins/pill-plugin.schema.json"))
+}
+
+const GUIDES: [&str; 3] = ["docs/plugins/integration.md", "docs/plugins/place.md", "docs/plugins/channel.md"];
+const TYPES: [&str; 7] = ["object", "array", "string", "boolean", "null", "number", "integer"];
+
+/// One thing wrong with an instance: where (a JSON pointer, `""` for the
+/// whole), the keyword that refused it, and why.
+#[derive(Clone, Debug)]
+struct Wrong {
+    at: String,
+    keyword: String,
+    why: String,
+}
+
+impl fmt::Display for Wrong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} {}: {}", self.at, self.keyword, self.why)
+    }
+}
+
+struct Validator<'a> {
+    root: &'a Value,
+}
+
+fn is_schema(value: &Value) -> bool {
+    value.is_object() || value.is_boolean()
+}
+
+impl<'a> Validator<'a> {
+    fn new(root: &'a Value) -> Self {
+        Self { root }
+    }
+
+    fn resolve(&self, reference: &str) -> &'a Value {
+        let pointer = reference.strip_prefix('#').unwrap_or_else(|| panic!("only local references are used: {reference}"));
+        self.root.pointer(pointer).unwrap_or_else(|| panic!("{reference} names nothing"))
+    }
+
+    /// Every keyword anywhere in the schema is one this file applies or an
+    /// annotation, its value has the shape Draft 2020-12 gives it, and every
+    /// `$ref` resolves.
+    fn audit(&self, schema: &Value, at: &str) {
+        let object = match schema {
+            Value::Bool(_) => return,
+            Value::Object(object) => object,
+            other => panic!("{at}: a schema is an object or a boolean, not {other}"),
+        };
+        let schemas = |value: &Value, here: &str| {
+            let map = value.as_object().unwrap_or_else(|| panic!("{here}: not an object of schemas"));
+            for (name, inner) in map {
+                assert!(is_schema(inner), "{here}/{name}: not a schema");
+                self.audit(inner, &format!("{here}/{name}"));
+            }
+        };
+        let count = |value: &Value, here: &str| assert!(value.is_u64(), "{here}: not a non-negative integer: {value}");
+        let text = |value: &Value, here: &str| assert!(value.is_string(), "{here}: not a string: {value}");
+        for (key, value) in object {
+            let here = format!("{at}/{key}");
+            match key.as_str() {
+                "$ref" => {
+                    let target = value.as_str().unwrap_or_else(|| panic!("{here}: not a string"));
+                    assert!(target.starts_with("#/"), "{here}: not a local reference");
+                    assert!(is_schema(self.resolve(target)), "{here}: names no schema");
+                }
+                "type" => {
+                    let kinds: Vec<&Value> = match value {
+                        Value::Array(many) => many.iter().collect(),
+                        one => vec![one],
+                    };
+                    assert!(!kinds.is_empty(), "{here}: no type");
+                    let names: Vec<&str> = kinds.iter().map(|kind| kind.as_str().filter(|kind| TYPES.contains(kind)).unwrap_or_else(|| panic!("{here}: {kind} is not a JSON type"))).collect();
+                    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len(), "{here}: a type twice");
+                }
+                "enum" => assert!(value.as_array().is_some_and(|all| !all.is_empty()), "{here}: not a non-empty list"),
+                "required" => {
+                    let names = value.as_array().unwrap_or_else(|| panic!("{here}: not a list"));
+                    let names: Vec<&str> = names.iter().map(|name| name.as_str().unwrap_or_else(|| panic!("{here}: {name} is not a name"))).collect();
+                    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len(), "{here}: a name twice");
+                }
+                "properties" | "$defs" => schemas(value, &here),
+                "patternProperties" => {
+                    schemas(value, &here);
+                    for pattern in value.as_object().unwrap().keys() {
+                        Regex::new(pattern).unwrap_or_else(|err| panic!("{here}: {err}"));
+                    }
+                }
+                "items" | "additionalProperties" | "propertyNames" | "contains" | "not" | "if" | "then" | "else" => {
+                    assert!(is_schema(value), "{here}: not a schema");
+                    self.audit(value, &here);
+                }
+                "allOf" | "anyOf" | "oneOf" => {
+                    let all = value.as_array().unwrap_or_else(|| panic!("{here}: not a list"));
+                    assert!(!all.is_empty(), "{here}: empty");
+                    for (n, inner) in all.iter().enumerate() {
+                        assert!(is_schema(inner), "{here}/{n}: not a schema");
+                        self.audit(inner, &format!("{here}/{n}"));
+                    }
+                }
+                "minProperties" | "maxProperties" | "minItems" | "maxItems" | "minContains" | "maxContains" | "minLength" | "maxLength" => count(value, &here),
+                "minimum" | "maximum" => assert!(value.is_number(), "{here}: not a number"),
+                "uniqueItems" | "deprecated" => assert!(value.is_boolean(), "{here}: not true or false"),
+                "pattern" => {
+                    let pattern = value.as_str().unwrap_or_else(|| panic!("{here}: not a string"));
+                    Regex::new(pattern).unwrap_or_else(|err| panic!("{here}: {err}"));
+                }
+                "$schema" | "$id" | "$comment" | "title" | "description" => text(value, &here),
+                "examples" => assert!(value.is_array(), "{here}: not a list"),
+                "const" | "default" => {}
+                key => panic!("{here}: `{key}` is not a keyword this validator applies"),
+            }
+        }
+        if object.contains_key("then") || object.contains_key("else") {
+            assert!(object.contains_key("if"), "{at}: then or else with no if");
+        }
+    }
+
+    fn validate(&self, instance: &Value) -> Vec<Wrong> {
+        let mut wrong = Vec::new();
+        self.check(self.root, instance, "", &mut wrong);
+        wrong
+    }
+
+    fn passes(&self, schema: &Value, instance: &Value, at: &str) -> bool {
+        let mut wrong = Vec::new();
+        self.check(schema, instance, at, &mut wrong);
+        wrong.is_empty()
+    }
+
+    fn check(&self, schema: &Value, instance: &Value, at: &str, wrong: &mut Vec<Wrong>) {
+        let mut say = |keyword: &str, why: String| wrong.push(Wrong { at: at.to_owned(), keyword: keyword.to_owned(), why });
+        let object = match schema {
+            Value::Bool(true) => return,
+            Value::Bool(false) => return say("false", "not allowed here".into()),
+            Value::Object(object) => object,
+            other => panic!("{at}: a schema is an object or a boolean, not {other}"),
+        };
+        if let Some(kind) = object.get("type") {
+            let kinds: Vec<&str> = match kind {
+                Value::Array(many) => many.iter().map(|k| k.as_str().unwrap()).collect(),
+                one => vec![one.as_str().unwrap()],
+            };
+            if !kinds.iter().any(|kind| is_type(instance, kind)) {
+                say("type", format!("{instance} is not {kinds:?}"));
+            }
+        }
+        if let Some(options) = object.get("enum").and_then(Value::as_array) {
+            if !options.contains(instance) {
+                say("enum", format!("{instance} is not one of {}", Value::Array(options.clone())));
+            }
+        }
+        if let Some(only) = object.get("const") {
+            if only != instance {
+                say("const", format!("{instance} is not {only}"));
+            }
+        }
+        if let Value::Object(fields) = instance {
+            if let Some(required) = object.get("required").and_then(Value::as_array) {
+                for name in required.iter().filter_map(Value::as_str) {
+                    if !fields.contains_key(name) {
+                        say("required", format!("`{name}` is required"));
+                    }
+                }
+            }
+            if let Some(least) = object.get("minProperties").and_then(Value::as_u64) {
+                if (fields.len() as u64) < least {
+                    say("minProperties", format!("fewer than {least} fields"));
+                }
+            }
+            if let Some(most) = object.get("maxProperties").and_then(Value::as_u64) {
+                if fields.len() as u64 > most {
+                    say("maxProperties", format!("more than {most} fields"));
+                }
+            }
+        }
+        if let Value::Array(items) = instance {
+            if let Some(least) = object.get("minItems").and_then(Value::as_u64) {
+                if (items.len() as u64) < least {
+                    say("minItems", format!("fewer than {least} items"));
+                }
+            }
+            if let Some(most) = object.get("maxItems").and_then(Value::as_u64) {
+                if items.len() as u64 > most {
+                    say("maxItems", format!("more than {most} items"));
+                }
+            }
+            if object.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (n, item) in items.iter().enumerate() {
+                    if items[..n].contains(item) {
+                        say("uniqueItems", format!("{item} is listed twice"));
+                    }
+                }
+            }
+        }
+        if let Value::String(text) = instance {
+            let chars = text.chars().count() as u64;
+            if object.get("minLength").and_then(Value::as_u64).is_some_and(|least| chars < least) {
+                say("minLength", format!("{text:?} is too short"));
+            }
+            if object.get("maxLength").and_then(Value::as_u64).is_some_and(|most| chars > most) {
+                say("maxLength", format!("{text:?} is longer than {}", object["maxLength"]));
+            }
+            if let Some(pattern) = object.get("pattern").and_then(Value::as_str) {
+                if !Regex::new(pattern).unwrap().is_match(text) {
+                    say("pattern", format!("{text:?} does not match {pattern}"));
+                }
+            }
+        }
+        if let Some(number) = instance.as_f64() {
+            if object.get("minimum").and_then(Value::as_f64).is_some_and(|least| number < least) {
+                say("minimum", format!("{number} is below {}", object["minimum"]));
+            }
+            if object.get("maximum").and_then(Value::as_f64).is_some_and(|most| number > most) {
+                say("maximum", format!("{number} is above {}", object["maximum"]));
+            }
+        }
+        if let Some(any) = object.get("anyOf").and_then(Value::as_array) {
+            if !any.iter().any(|inner| self.passes(inner, instance, at)) {
+                say("anyOf", "matches none of anyOf".into());
+            }
+        }
+        if let Some(one) = object.get("oneOf").and_then(Value::as_array) {
+            let matched = one.iter().filter(|inner| self.passes(inner, instance, at)).count();
+            if matched != 1 {
+                say("oneOf", format!("matches {matched} of oneOf, not exactly one"));
+            }
+        }
+        if let Some(not) = object.get("not") {
+            if self.passes(not, instance, at) {
+                say("not", format!("{instance} matches what `not` forbids"));
+            }
+        }
+        if let (Value::Array(items), Some(wanted)) = (instance, object.get("contains")) {
+            let held = items.iter().filter(|item| self.passes(wanted, item, at)).count() as u64;
+            let least = object.get("minContains").and_then(Value::as_u64).unwrap_or(1);
+            if held < least {
+                say("contains", format!("{held} items match {wanted}, fewer than {least}"));
+            }
+            if let Some(most) = object.get("maxContains").and_then(Value::as_u64) {
+                if held > most {
+                    say("maxContains", format!("{held} items match {wanted}, more than {most}"));
+                }
+            }
+        }
+        // The keywords that look inside, below: each reports at its own place.
+        if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+            self.check(self.resolve(reference), instance, at, wrong);
+        }
+        if let Value::Object(fields) = instance {
+            let declared = object.get("properties").and_then(Value::as_object);
+            let patterns: Vec<(Regex, &Value)> =
+                object.get("patternProperties").and_then(Value::as_object).map(|all| all.iter().map(|(p, s)| (Regex::new(p).unwrap(), s)).collect()).unwrap_or_default();
+            for (name, value) in fields {
+                let here = format!("{at}/{name}");
+                if let Some(names) = object.get("propertyNames") {
+                    if !self.passes(names, &Value::String(name.clone()), &here) {
+                        wrong.push(Wrong { at: here.clone(), keyword: "propertyNames".into(), why: format!("{name:?} is not a field this takes") });
+                    }
+                }
+                let mut matched = false;
+                if let Some(inner) = declared.and_then(|declared| declared.get(name)) {
+                    matched = true;
+                    self.check(inner, value, &here, wrong);
+                }
+                for (pattern, inner) in &patterns {
+                    if pattern.is_match(name) {
+                        matched = true;
+                        self.check(inner, value, &here, wrong);
+                    }
+                }
+                if !matched {
+                    if let Some(extra) = object.get("additionalProperties") {
+                        self.check(extra, value, &here, wrong);
+                    }
+                }
+            }
+        }
+        if let (Value::Array(items), Some(each)) = (instance, object.get("items")) {
+            for (n, item) in items.iter().enumerate() {
+                self.check(each, item, &format!("{at}/{n}"), wrong);
+            }
+        }
+        if let Some(all) = object.get("allOf").and_then(Value::as_array) {
+            for inner in all {
+                self.check(inner, instance, at, wrong);
+            }
+        }
+        if let Some(condition) = object.get("if") {
+            let branch = if self.passes(condition, instance, at) { object.get("then") } else { object.get("else") };
+            if let Some(branch) = branch {
+                self.check(branch, instance, at, wrong);
+            }
+        }
+    }
+}
+
+fn is_type(instance: &Value, kind: &str) -> bool {
+    match kind {
+        "object" => instance.is_object(),
+        "array" => instance.is_array(),
+        "string" => instance.is_string(),
+        "boolean" => instance.is_boolean(),
+        "null" => instance.is_null(),
+        "number" => instance.is_number(),
+        "integer" => instance.is_i64() || instance.is_u64() || instance.as_f64().is_some_and(|f| f.fract() == 0.0),
+        other => panic!("type {other} is not a JSON type"),
+    }
+}
+
+fn strings(value: &Value) -> BTreeSet<String> {
+    value.as_array().unwrap_or_else(|| panic!("{value} is not a list")).iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+fn keys(value: &Value) -> BTreeSet<String> {
+    value.as_object().unwrap().keys().cloned().collect()
+}
+
+/// Every key and every string anywhere under a schema.
+fn all_words(value: &Value, into: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => {
+            for (key, inner) in object {
+                into.push(key.clone());
+                all_words(inner, into);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| all_words(item, into)),
+        Value::String(text) => into.push(text.clone()),
+        _ => {}
+    }
+}
+
+/// The folders under `dir` that hold a package, sorted.
+fn package_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).filter(|dir| dir.join("pill-plugin.json").is_file()).collect();
+    dirs.sort();
+    dirs
+}
+
+/// Every package's manifest under plugins/ and plugins/integrations/, by
+/// folder: the top-level ones first, then the built-in integrations.
+fn packages() -> Vec<(PathBuf, Value)> {
+    let mut dirs = package_dirs(&pill_dir().join("plugins"));
+    let integrations = pill_dir().join("plugins/integrations");
+    if integrations.is_dir() {
+        dirs.extend(package_dirs(&integrations));
+    }
+    dirs.into_iter().map(|dir| (dir.clone(), read_json(&dir.join("pill-plugin.json")))).collect()
+}
+
+/// A guide's text with its fenced code blocks taken out.
+fn prose(text: &str) -> String {
+    let mut out = String::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if !fenced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The ```json blocks of a guide that are whole manifests. A ```json block
+/// that names a `"kind"` and does not parse is a mistake in the guide.
+fn manifest_examples(guide: &str, text: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    let mut block: Option<String> = None;
+    for line in text.lines() {
+        let fence = line.trim_start().starts_with("```");
+        if let Some(body) = block.as_mut() {
+            if !fence {
+                body.push_str(line);
+                body.push('\n');
+                continue;
+            }
+            let body = block.take().unwrap();
+            match serde_json::from_str::<Value>(&body) {
+                Ok(value) if value.get("kind").is_some() && value.get("id").is_some() => found.push(value),
+                Ok(_) => {}
+                Err(err) => assert!(!body.contains("\"kind\""), "{guide}: a ```json block names a kind and does not parse: {err}"),
+            }
+        } else if fence && line.trim() == "```json" {
+            block = Some(String::new());
+        }
+    }
+    found
+}
+
+fn template() -> Value {
+    read_json(&pill_dir().join("plugins/template-integration/pill-plugin.json"))
+}
+
+fn remote() -> Value {
+    json!({
+        "spec": 1, "id": "dev.example.remote", "name": "Remote", "version": "1.0.0", "kind": "integration", "publisher": "Example", "icon": "icon.svg",
+        "category": "files_documents", "tier": "official_remote_mcp", "license": "LicenseRef-Proprietary-Remote-MCP",
+        "runtime": { "mode": "remote_mcp", "remote_mcp_url": "https://mcp.example.com/mcp", "os_support": ["macos", "linux", "windows"], "execution_locality": "hub_direct" },
+        "auth": { "flow": "remote_mcp_oauth" },
+        "agent_hints": { "summary_line": "Example's hosted MCP server." }
+    })
+}
+
+fn place() -> Value {
+    json!({
+        "spec": 1, "id": "dev.example.sandbox", "name": "Example Sandbox", "version": "0.1.0", "kind": "place", "place_kind": "sandbox_provider",
+        "publisher": "Example", "icon": "icon.svg", "run": { "command": "./pill-sandbox-example" }, "secrets": ["EXAMPLE_TOKEN"],
+        "capabilities": { "fields": { "live_sandboxes": true }, "create": ["project", "ttl"] }, "permissions": { "network": ["api.example.com"] }
+    })
+}
+
+fn sandbox() -> Value {
+    json!({ "id": "dev.example.sandbox", "name": "Example Sandbox", "version": "0.1.0", "kind": "sandbox", "run": { "command": "./bin/provider" }, "secrets": ["EXAMPLE_TOKEN"] })
+}
+
+fn channel() -> Value {
+    read_json(&pill_dir().join("plugins/sendblue/pill-plugin.json"))
+}
+
+fn stream_trigger() -> Value {
+    json!({ "kind": "stream", "id": "deploys.events", "name": "Deploy events", "command_args": ["deploys", "watch", "--json"] })
+}
+
+/// Checks manifests against the schema, one change at a time.
+struct Cases<'a> {
+    validator: Validator<'a>,
+}
+
+impl Cases<'_> {
+    /// `base` with `change` made validates, and the Rust validator agrees.
+    fn valid(&self, what: &str, base: Value, change: impl Fn(&mut Value)) {
+        let mut manifest = base;
+        change(&mut manifest);
+        let wrong = self.validator.validate(&manifest);
+        assert!(wrong.is_empty(), "{what} is valid, yet: {}", list(&wrong));
+        if let Some(Err(why)) = rust_verdict(&manifest) {
+            panic!("{what}: the schema takes it and IntegrationManifest::check refuses it: {why}");
+        }
+    }
+
+    /// `base` with `change` made is refused, and only by `keyword` at `at`:
+    /// no other rule fires, so the rule meant is the one that refuses it.
+    /// The Rust validator refuses it too.
+    fn refused(&self, what: &str, base: Value, change: impl Fn(&mut Value), at: &str, keyword: &str) {
+        let mut manifest = base;
+        change(&mut manifest);
+        let wrong = self.validator.validate(&manifest);
+        assert!(!wrong.is_empty(), "{what} is refused");
+        assert!(wrong.iter().all(|w| w.at == at && w.keyword == keyword), "{what} is refused by {keyword} at {at:?} alone, not: {}", list(&wrong));
+        if let Some(Ok(())) = rust_verdict(&manifest) {
+            panic!("{what}: the schema refuses it ({keyword} at {at:?}) and IntegrationManifest::check takes it");
+        }
+    }
+}
+
+/// What `IntegrationManifest` makes of an integration manifest: read, then
+/// checked as a package pill ships when it says it is built in or wears a
+/// badge (a tier other than `custom`), which only such a package may: the
+/// schema cannot tell who ships a manifest, so that rule is Rust's alone.
+/// `None` for the other kinds. The schema and the Rust validator must agree on every
+/// case this file tries (`Cases`), each refusing what the other refuses.
+fn rust_verdict(manifest: &Value) -> Option<Result<(), String>> {
+    if manifest["kind"] != "integration" {
+        return None;
+    }
+    let built_in = manifest["built_in"] == true || manifest["tier"].as_str().is_some_and(|tier| tier != "custom");
+    Some(match IntegrationManifest::from_value(manifest.clone()) {
+        Err(why) => Err(why),
+        Ok(parsed) => parsed.check(None, built_in).map_err(|wrong| wrong.join("; ")),
+    })
+}
+
+fn list(wrong: &[Wrong]) -> String {
+    wrong.iter().map(Wrong::to_string).collect::<Vec<_>>().join("; ")
+}
+
+fn set_at(manifest: &mut Value, pointer: &str, value: Value) {
+    let (parent, field) = pointer.rsplit_once('/').unwrap();
+    let parent = if parent.is_empty() { manifest } else { manifest.pointer_mut(parent).unwrap_or_else(|| panic!("{parent} is not in the manifest")) };
+    match parent {
+        Value::Object(object) => {
+            object.insert(field.to_owned(), value);
+        }
+        Value::Array(items) => items[field.parse::<usize>().unwrap()] = value,
+        other => panic!("{pointer}: {other} holds no fields"),
+    }
+}
+
+fn remove_at(manifest: &mut Value, pointer: &str) {
+    let (parent, field) = pointer.rsplit_once('/').unwrap();
+    let parent = if parent.is_empty() { manifest } else { manifest.pointer_mut(parent).unwrap() };
+    assert!(parent.as_object_mut().unwrap().remove(field).is_some(), "{pointer} was there to remove");
+}
+
+#[test]
+fn the_schema_is_draft_2020_12_with_all_its_kinds() {
+    let schema = schema();
+    assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(schema["$id"], "https://pill.dev/schemas/pill-plugin.schema.json");
+    assert_eq!(schema["type"], "object");
+    assert!(schema["$defs"].is_object() && schema["properties"].is_object());
+    for key in ["id", "name", "version", "kind"] {
+        assert!(strings(&schema["required"]).contains(key), "{key} is required of every kind");
+    }
+    Validator::new(&schema).audit(&schema, "#");
+
+    // `sandbox` is how hubs load a sandbox provider today
+    // (crates/proto's SandboxPluginManifest); `place` is the same contract
+    // with room for the other place kinds.
+    assert_eq!(strings(&schema["properties"]["kind"]["enum"]), set(&["channel", "integration", "place", "sandbox"]));
+    let branches = schema["allOf"].as_array().unwrap();
+    for kind in ["channel", "integration", "place", "sandbox"] {
+        let branch = branches.iter().find(|branch| branch["if"]["properties"]["kind"]["const"] == kind).unwrap_or_else(|| panic!("no rules for kind {kind}"));
+        assert_eq!(strings(&branch["if"]["required"]), set(&["kind"]), "{kind}: its rules apply only when kind is given");
+        assert_eq!(branch["then"]["$ref"], format!("#/$defs/{kind}"));
+        assert!(schema["$defs"][kind].is_object(), "$defs/{kind}");
+    }
+    for kind in ["channel", "integration", "place"] {
+        let required = strings(&schema["$defs"][kind]["required"]);
+        for key in ["spec", "publisher", "icon"] {
+            // An integration's icon is a built-in's to give; a custom
+            // plugin's is optional (the default icon shows).
+            if kind == "integration" && key == "icon" {
+                assert!(!required.contains(key), "a custom integration plugin may leave out its icon");
+                continue;
+            }
+            assert!(required.contains(key), "{kind} requires {key}");
+        }
+    }
+    let built_in_needs_icon = schema["$defs"]["integration"]["allOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|rule| rule["if"]["properties"]["built_in"]["const"] == true && rule["if"]["properties"].as_object().is_some_and(|p| p.len() == 1) && strings(&rule["then"]["required"]).contains("icon"));
+    assert!(built_in_needs_icon, "a built-in integration names its icon");
+    // The new kinds take no field they do not list.
+    for kind in ["integration", "place", "sandbox"] {
+        let allowed = strings(&schema["$defs"][kind]["propertyNames"]["enum"]);
+        assert!(allowed.contains("$schema") && allowed.contains("id") && allowed.contains("kind"), "{kind}: {allowed:?}");
+        if kind != "sandbox" {
+            for channel_only in ["min_version", "max_version", "features", "pairing", "capabilities"] {
+                if !(kind == "place" && channel_only == "capabilities") {
+                    assert!(!allowed.contains(channel_only), "{kind} takes no {channel_only}");
+                }
+            }
+            assert_eq!(schema["$defs"][kind]["properties"]["spec"]["const"], 1, "{kind} is spec 1");
+        }
+    }
+    assert_eq!(strings(&schema["$defs"]["place"]["properties"]["place_kind"]["enum"]), set(&["folder", "repo_host", "sandbox_provider", "cloud_storage"]));
+}
+
+#[test]
+fn the_integration_taxonomy_is_the_locked_one() {
+    let schema = schema();
+    let defs = &schema["$defs"];
+    assert_eq!(
+        strings(&defs["category"]["enum"]),
+        set(&["everyday_personal", "files_documents", "web_media_design", "projects_tasks", "business_finance", "security_privacy", "research_data", "software_cloud"])
+    );
+    // Each category's shelves, as the catalog names them, and none for
+    // Projects & Tasks.
+    let shelves: Vec<(&str, &[&str])> = vec![
+        ("everyday_personal", &["mail_calendar", "messaging", "health_rides"]),
+        ("files_documents", &["docs_knowledge", "pdfs_conversion"]),
+        ("web_media_design", &["web", "video_audio_images", "design_3d"]),
+        ("projects_tasks", &[]),
+        ("business_finance", &["payments_shops", "accounting_finance", "marketing_web_customers", "people_hiring"]),
+        ("security_privacy", &["vaults_network", "compliance_audits"]),
+        ("research_data", &["papers_reports", "notebooks_data"]),
+        ("software_cloud", &["code", "cloud_servers", "app_hosting", "databases", "monitoring_testing"]),
+    ];
+    let rules = defs["integration"]["allOf"].as_array().unwrap();
+    for (category, subs) in shelves {
+        let rule = rules.iter().find(|rule| rule["if"]["properties"]["category"]["const"] == category).unwrap_or_else(|| panic!("no shelves for {category}"));
+        let sub = &rule["then"]["properties"]["subcategory"];
+        if subs.is_empty() {
+            assert_eq!(*sub, json!(false), "{category} has no shelves");
+        } else {
+            assert_eq!(strings(&sub["enum"]), set(subs), "{category}'s shelves");
+        }
+    }
+    assert_eq!(defs["integration"]["properties"]["display_name"]["allOf"][1]["maxLength"], 26);
+    assert_eq!(defs["integration"]["properties"]["aliases"]["maxItems"], 12);
+    assert_eq!(defs["integration"]["properties"]["aliases"]["items"]["maxLength"], 32);
+    assert_eq!(strings(&defs["tier"]["enum"]), set(&["open_source_cli", "open_source_mcp", "official_remote_mcp", "custom"]));
+    let flows = strings(&defs["integration_auth"]["properties"]["flow"]["enum"]);
+    let nine = set(&["oauth_pkce", "device_code", "qr_code", "api_key_guided", "local_permission", "session_vault", "browser_session", "remote_mcp_oauth", "extension_pair"]);
+    assert!(flows.is_superset(&nine), "all nine setup flows: {flows:?}");
+    assert_eq!(flows.difference(&nine).cloned().collect::<Vec<_>>(), vec!["none".to_owned()]);
+    assert_eq!(defs["auth_provider"]["properties"]["flow"], defs["integration_auth"]["properties"]["flow"], "a provider signs in with the same flows");
+    assert_eq!(strings(&defs["integration_field"]["properties"]["type"]["enum"]), set(&["text", "email", "url", "host", "select"]));
+    assert_eq!(strings(&defs["integration_secret"]["properties"]["kind"]["enum"]), set(&["text", "file"]));
+    assert_eq!(strings(&defs["levels"]["propertyNames"]["enum"]), set(&["read_only", "standard", "admin"]));
+    assert_eq!(defs["runtime"]["properties"]["per_machine"]["type"], "boolean");
+    let install = &defs["install"]["properties"];
+    assert_eq!(strings(&install["strategy"]["enum"]), set(&["github_release", "npm", "uv", "cargo", "brew_fallback", "system_binary", "remote_mcp"]));
+    let platforms = set(&["darwin_arm64", "darwin_x86_64", "linux_x86_64", "linux_arm64", "windows_x86_64"]);
+    assert_eq!(strings(&install["sha256"]["propertyNames"]["enum"]), platforms);
+    assert_eq!(strings(&install["download_urls"]["propertyNames"]["enum"]), platforms);
+    assert_eq!(install["no_auto_update"]["const"], true, "upstream binaries never update themselves");
+    let runtime = &defs["runtime"]["properties"];
+    assert_eq!(strings(&runtime["mode"]["enum"]), set(&["cli", "stdio_mcp", "remote_mcp"]));
+    assert_eq!(strings(&runtime["execution_locality"]["enum"]), set(&["any_node", "macos_node_only", "local_host_only", "hub_direct"]));
+    assert_eq!(strings(&runtime["os_support"]["items"]["enum"]), set(&["macos", "linux", "windows"]));
+    assert_eq!(strings(&runtime["capability_tiers"]["items"]["enum"]), set(&["read_only", "standard", "admin"]));
+    assert_eq!(runtime["proxy_allowed"]["type"], "boolean");
+    assert_eq!(strings(&runtime["proxy_max_tier"]["enum"]), set(&["read_only", "standard", "admin"]));
+    assert!(defs["integration"]["properties"]["tags"]["uniqueItems"] == true);
+    assert_eq!(defs["profiles"]["properties"]["default_profile"]["type"], "string");
+    assert_eq!(strings(&defs["profiles"]["properties"]["isolation"]["enum"]), set(&["xdg_env", "config_dir_flag", "profile_flag", "keychain_namespace", "oauth_token_set"]));
+    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "files", "os_permissions", "public_webhook"]));
+    assert_eq!(defs["agent_hints"]["properties"]["summary_line"]["maxLength"], 120);
+    assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["maxLength"], 280);
+    assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["minLength"], 1);
+    let exclude = &defs["agent_hints"]["properties"]["exclude_terms"];
+    assert_eq!(exclude["maxItems"], 48);
+    assert_eq!(exclude["uniqueItems"], true);
+    assert_eq!(exclude["items"]["minLength"], 2);
+    assert_eq!(exclude["items"]["maxLength"], 32);
+    // The integration's own objects take no field they do not declare.
+    for def in [
+        "install",
+        "runtime",
+        "profiles",
+        "integration_auth",
+        "integration_secret",
+        "integration_trigger",
+        "agent_hints",
+        "agent_managed_node",
+        "place_capabilities",
+        "integration_field",
+        "integration_field_option",
+        "integration_oauth",
+        "integration_vault",
+        "extension_pair",
+        "auth_provider",
+        "mcp_test_tool",
+        "levels",
+    ] {
+        assert!(defs[def]["propertyNames"]["enum"].is_array(), "$defs/{def} is closed");
+    }
+}
+
+/// Whether the outbound-only scan lets `word` through in `$defs/{def}`:
+/// `public_webhook` anywhere (the permission every manifest must leave
+/// false), and `ssh_tunnel` only in `agent_managed_node`, where it is the
+/// transport in which the hub dials out to the server over SSH (wiki
+/// `architecture/agent-managed-cloud-nodes` 3.1): no port on the hub and
+/// no listener a manifest declares. Anywhere else it is still refused.
+fn outbound_word(def: &str, word: &str) -> bool {
+    word == "public_webhook" || (def == "agent_managed_node" && word == "ssh_tunnel")
+}
+
+#[test]
+fn triggers_are_outbound_only() {
+    let schema = schema();
+    let trigger = &schema["$defs"]["integration_trigger"];
+    assert_eq!(strings(&trigger["properties"]["kind"]["enum"]), set(&["stream", "poll"]));
+    assert_eq!(trigger["properties"]["poll_interval_secs"]["minimum"], 5);
+    // Nothing an integration, place or sandbox declares names a webhook or
+    // a listener, but the shared permission they must leave false.
+    for def in [
+        "integration",
+        "install",
+        "runtime",
+        "profiles",
+        "integration_auth",
+        "integration_secret",
+        "integration_trigger",
+        "agent_hints",
+        "agent_managed_node",
+        "place",
+        "place_capabilities",
+        "sandbox",
+        "integration_field",
+        "integration_field_option",
+        "integration_oauth",
+        "extension_pair",
+        "auth_provider",
+    ] {
+        let mut words = Vec::new();
+        all_words(&schema["$defs"][def]["propertyNames"], &mut words);
+        all_words(&schema["$defs"][def]["properties"], &mut words);
+        let hooks: Vec<&String> =
+            words.iter().filter(|word| !word.contains(' ') && ["webhook", "listen", "tunnel", "callback"].iter().any(|bad| word.to_lowercase().contains(bad)) && !outbound_word(def, word)).collect();
+        assert!(hooks.is_empty(), "$defs/{def} names {hooks:?}");
+    }
+    // The one tunnel word let through is an agent-managed node's own two
+    // transports: the list can't grow without this test changing.
+    let transports = &schema["$defs"]["agent_managed_node"]["properties"]["transports"];
+    assert_eq!(transports["items"]["enum"], json!(["ssh_tunnel", "outbound_join"]));
+    assert_eq!(transports["default"], json!(["ssh_tunnel", "outbound_join"]));
+    assert!(outbound_word("agent_managed_node", "ssh_tunnel") && !["runtime", "place", "sandbox", "integration_trigger", "agent_hints"].iter().any(|def| outbound_word(def, "ssh_tunnel")));
+    assert_eq!(schema["$defs"]["integration"]["properties"]["permissions"]["properties"]["public_webhook"]["const"], false);
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    let with_trigger = |trigger: Value| {
+        let mut manifest = template();
+        manifest["triggers"] = json!([trigger]);
+        manifest
+    };
+    cases.valid("the template's poll", template(), |_| {});
+    cases.valid("a stream", with_trigger(stream_trigger()), |_| {});
+    // A stream has no interval, so the kind alone is what refuses this.
+    cases.refused("a webhook trigger", with_trigger(stream_trigger()), |m| m["triggers"][0]["kind"] = json!("webhook"), "/triggers/0/kind", "enum");
+    for field in ["webhook_url", "listen_port", "callback_url"] {
+        cases.refused(&format!("a trigger with {field}"), with_trigger(stream_trigger()), |m| m["triggers"][0][field] = json!("https://hooks.example.com/in"), &format!("/triggers/0/{field}"), "propertyNames");
+    }
+    cases.refused("a poll more often than every 5 seconds", template(), |m| m["triggers"][0]["poll_interval_secs"] = json!(1), "/triggers/0/poll_interval_secs", "minimum");
+    cases.refused("a poll with no cursor", template(), |m| remove_at(m, "/triggers/0/cursor_field"), "/triggers/0", "required");
+    cases.refused("a stream with an interval", with_trigger(stream_trigger()), |m| m["triggers"][0]["poll_interval_secs"] = json!(30), "/triggers/0/poll_interval_secs", "false");
+    // A poll's page as one JSON object, listed newest first.
+    cases.valid("a poll of an envelope, newest first", template(), |m| {
+        m["triggers"][0]["items_path"] = json!("data");
+        m["triggers"][0]["order"] = json!("newest_first");
+    });
+    cases.valid("a poll's nested items_path", template(), |m| m["triggers"][0]["items_path"] = json!("result.items"));
+    cases.valid("a poll said oldest first", template(), |m| m["triggers"][0]["order"] = json!("oldest_first"));
+    cases.valid("a stream said oldest first", with_trigger(stream_trigger()), |m| m["triggers"][0]["order"] = json!("oldest_first"));
+    for bad in ["", "data.", ".data", "a..b", "$.data", "data[0]", "da ta"] {
+        cases.refused(&format!("items_path {bad:?}"), template(), |m| m["triggers"][0]["items_path"] = json!(bad), "/triggers/0/items_path", "pattern");
+    }
+    cases.refused("a deeper items_path than 16 parts", template(), |m| m["triggers"][0]["items_path"] = json!(vec!["a"; 17].join(".")), "/triggers/0/items_path", "pattern");
+    cases.refused("an order of another word", template(), |m| m["triggers"][0]["order"] = json!("newest"), "/triggers/0/order", "enum");
+    cases.refused("a stream with an items_path", with_trigger(stream_trigger()), |m| m["triggers"][0]["items_path"] = json!("data"), "/triggers/0/items_path", "false");
+    cases.refused("a stream newest first", with_trigger(stream_trigger()), |m| m["triggers"][0]["order"] = json!("newest_first"), "/triggers/0/order", "const");
+    // A poll's quiet ending: its code and the words it says, never a stream's.
+    cases.valid("a poll's quiet ending", template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": "No result found" }));
+    for code in [0, 256, -1] {
+        cases.refused(&format!("empty_exit code {code}"), template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": code, "stderr_contains": "No result found" }), "/triggers/0/empty_exit/code", if code > 255 { "maximum" } else { "minimum" });
+    }
+    for bad in ["   ", "two\nlines", "tab\there", "c1\u{85}control"] {
+        cases.refused(&format!("empty_exit words {bad:?}"), template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": bad }), "/triggers/0/empty_exit/stderr_contains", "pattern");
+    }
+    cases.refused("empty_exit words over 128", template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": "x".repeat(129) }), "/triggers/0/empty_exit/stderr_contains", "maxLength");
+    cases.refused("empty_exit with no words", template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1 }), "/triggers/0/empty_exit", "required");
+    cases.refused("empty_exit with another key", template(), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": "x", "stdout": "" }), "/triggers/0/empty_exit/stdout", "false");
+    cases.refused("a stream with a quiet ending", with_trigger(stream_trigger()), |m| m["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": "x" }), "/triggers/0/empty_exit", "false");
+}
+
+#[test]
+fn the_legacy_webhook_fields_are_marked_deprecated() {
+    let schema = schema();
+    let props = &schema["properties"];
+    let inbound = &props["capabilities"]["properties"]["inbound"];
+    assert_eq!(inbound["if"]["const"], "webhook");
+    assert_eq!(inbound["then"]["deprecated"], true);
+    let auth_kind = &props["auth"]["items"]["properties"]["kind"];
+    assert_eq!(auth_kind["if"]["const"], "webhook_secret");
+    assert_eq!(auth_kind["then"]["deprecated"], true);
+    assert_eq!(props["permissions"]["properties"]["public_webhook"]["deprecated"], true);
+    for text in [&inbound["description"], &auth_kind["description"], &props["permissions"]["properties"]["public_webhook"]["description"]] {
+        let text = text.as_str().unwrap();
+        assert!(text.contains("eprecated") && text.contains("egacy"), "{text}");
+    }
+    // Still accepted on a channel, so the manifests that use them keep loading.
+    let validator = Validator::new(&schema);
+    let legacy = webhook_fixture();
+    assert_eq!(legacy["capabilities"]["inbound"], "webhook");
+    assert!(validator.validate(&legacy).is_empty());
+}
+
+#[test]
+fn every_package_and_fixture_validates() {
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let mut seen = BTreeSet::new();
+    let fixtures: Vec<PathBuf> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")).unwrap().flatten().map(|entry| entry.path()).filter(|dir| dir.join("pill-plugin.json").is_file()).collect();
+    let mut all = packages();
+    all.extend(fixtures.into_iter().map(|dir| (dir.clone(), read_json(&dir.join("pill-plugin.json")))));
+    let integrations = pill_dir().join("plugins/integrations");
+    let mut built_in_integrations = 0;
+    for (dir, manifest) in &all {
+        let wrong = validator.validate(manifest);
+        assert!(wrong.is_empty(), "{}: {}", dir.display(), list(&wrong));
+        let icon = manifest["icon"].as_str().unwrap_or_else(|| panic!("{}: no icon", dir.display()));
+        if dir.starts_with(&integrations) {
+            // The built-in integrations name their icon, and their icon.svg
+            // files come with the catalog icon pass
+            // (itm_01M9QGEQP5P0TT8NQ9RTFZW91Q): until then one named need not
+            // be there yet, but one that is there is a plain file.
+            built_in_integrations += 1;
+            assert!(!icon.is_empty(), "{}: its icon is named by nothing", dir.display());
+            if dir.join(icon).exists() {
+                assert!(dir.join(icon).is_file(), "{}: its icon {icon} is not a file", dir.display());
+            }
+        } else {
+            assert!(dir.join(icon).is_file(), "{}: its icon {icon} is not in the package", dir.display());
+        }
+        seen.insert(manifest["kind"].as_str().unwrap().to_owned());
+    }
+    let names: BTreeSet<String> = packages().iter().map(|(dir, _)| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    for name in ["sendblue", "linq", "photon", "telegram", "whatsapp", "template-channel", "template-integration", "your-browser", "blender"] {
+        assert!(names.contains(name), "plugins/{name} is checked");
+    }
+    // The walk into plugins/integrations/ is live: each built-in
+    // integration's manifest was validated above.
+    assert!(built_in_integrations >= 65, "every package under plugins/integrations/ was validated, found {built_in_integrations}");
+    for dropped in ["actual-budget", "papis"] {
+        assert!(!names.contains(dropped), "plugins/integrations/{dropped} was taken out of the catalog");
+    }
+    assert_eq!(seen, set(&["channel", "integration"]));
+    let template = template();
+    assert_eq!(template["kind"], "integration");
+    assert_ne!(template["built_in"], true, "a template is never built in");
+    assert_eq!(template["auth"]["flow"], "api_key_guided");
+    assert_eq!(template["triggers"][0]["kind"], "poll");
+    assert_eq!(template["install"]["strategy"], "github_release");
+    assert_eq!(keys(&template["install"]["sha256"]), keys(&template["install"]["download_urls"]));
+    assert!(template["agent_hints"]["summary_line"].is_string());
+}
+
+#[test]
+fn every_manifest_example_in_the_guides_validates() {
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let mut kinds = BTreeSet::new();
+    let mut tiers = BTreeSet::new();
+    for guide in GUIDES {
+        let text = std::fs::read_to_string(pill_dir().join(guide)).unwrap();
+        let examples = manifest_examples(guide, &text);
+        assert!(!examples.is_empty(), "{guide} shows a whole manifest");
+        for example in examples {
+            let wrong = validator.validate(&example);
+            assert!(wrong.is_empty(), "{guide}, {}: {}", example["id"], list(&wrong));
+            kinds.insert(example["kind"].as_str().unwrap().to_owned());
+            if let Some(tier) = example["tier"].as_str() {
+                tiers.insert(tier.to_owned());
+            }
+            // The guides teach the outbound rule: no example uses a webhook.
+            assert_ne!(example["capabilities"]["inbound"], "webhook", "{guide}: {}", example["id"]);
+            assert_ne!(example["permissions"]["public_webhook"], true, "{guide}: {}", example["id"]);
+        }
+    }
+    assert!(kinds.is_superset(&set(&["channel", "integration", "place", "sandbox"])), "{kinds:?}");
+    assert!(tiers.contains("official_remote_mcp") && tiers.contains("open_source_cli"), "both starters: {tiers:?}");
+    // A guide block that names a kind and does not parse is caught.
+    let broken = "```json\n{ \"kind\": \"integration\", }\n```\n";
+    assert!(std::panic::catch_unwind(|| manifest_examples("broken.md", broken)).is_err());
+}
+
+#[test]
+fn installs_are_pinned() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for version in ["1.2.3", "v2.0.1", "7.1.1-41", "1.40", "1.2.3+build.5"] {
+        cases.valid(&format!("version {version}"), template(), |m| m["install"]["version"] = json!(version));
+    }
+    for version in ["latest", "stable", "*", "^1.2.3", "~1.2", ">=1", "<2", "=1.2.3", "1.2|1.3", "1.2.3 ", "1.x", "1"] {
+        cases.refused(&format!("version {version:?}"), template(), |m| m["install"]["version"] = json!(version), "/install/version", "pattern");
+    }
+    cases.refused("a remote_mcp install for a program", template(), |m| m["install"] = json!({ "strategy": "remote_mcp" }), "/install/strategy", "not");
+    cases.refused("a program with nothing to install", template(), |m| remove_at(m, "/install"), "", "required");
+    cases.refused("a release with no checksums", template(), |m| remove_at(m, "/install/sha256"), "/install", "required");
+    cases.refused("a checksum that is not SHA-256", template(), |m| m["install"]["sha256"]["darwin_arm64"] = json!("abc"), "/install/sha256/darwin_arm64", "pattern");
+    cases.refused("a platform not listed", template(), |m| m["install"]["sha256"]["plan9_mips"] = json!("0".repeat(64)), "/install/sha256/plan9_mips", "propertyNames");
+    cases.refused("a checksum with no download", template(), |m| m["install"]["sha256"]["darwin_x86_64"] = json!("a".repeat(64)), "/install/download_urls", "required");
+    cases.refused("a download with no checksum", template(), |m| m["install"]["download_urls"]["darwin_x86_64"] = json!("https://example.com/a.tar.gz"), "/install/sha256", "required");
+    cases.refused("a plain-HTTP download", template(), |m| m["install"]["download_urls"]["darwin_arm64"] = json!("http://example.com/a.tar.gz"), "/install/download_urls/darwin_arm64", "pattern");
+    cases.refused("an archive path that climbs out", template(), |m| m["install"]["asset_pattern"] = json!("../bin/example"), "/install/asset_pattern", "not");
+    cases.refused("an absolute archive path", template(), |m| m["install"]["asset_pattern"] = json!("/bin/example"), "/install/asset_pattern", "pattern");
+    cases.refused("an install that updates itself", template(), |m| m["install"]["no_auto_update"] = json!(false), "/install/no_auto_update", "const");
+    cases.refused("a package with no version", template(), |m| m["install"] = json!({ "strategy": "npm", "package_spec": "example-cli" }), "/install", "required");
+    for (strategy, spec) in [("npm", "example-cli@latest"), ("npm", "example-cli@^1"), ("uv", "tool>=1"), ("uv", "tool==1.0.0"), ("cargo", "tool@1.0.0"), ("brew_fallback", "--HEAD"), ("brew_fallback", "tool@1 --force")] {
+        cases.refused(&format!("{strategy} package_spec {spec:?}"), template(), |m| m["install"] = json!({ "strategy": strategy, "version": "1.0.0", "package_spec": spec }), "/install/package_spec", "pattern");
+    }
+    for (strategy, spec) in [("npm", "@scope/cli"), ("uv", "tool"), ("cargo", "tool"), ("brew_fallback", "owner/tap/tool")] {
+        cases.valid(&format!("{strategy} {spec}"), template(), |m| m["install"] = json!({ "strategy": strategy, "version": "1.0.0", "package_spec": spec }));
+    }
+    cases.refused("Homebrew with no version", template(), |m| m["install"] = json!({ "strategy": "brew_fallback", "package_spec": "tool" }), "/install", "required");
+    cases.valid("a program already on the node", template(), |m| m["install"] = json!({ "strategy": "system_binary", "package_spec": "tool" }));
+    cases.refused("install scripts outside npm and uv", template(), |m| m["install"] = json!({ "strategy": "cargo", "version": "1.0.0", "package_spec": "tool", "allow_scripts": true }), "/install/allow_scripts", "false");
+    cases.refused("a package install for a remote MCP", remote(), |m| m["install"] = json!({ "strategy": "npm", "version": "1.0.0", "package_spec": "tool" }), "/install/strategy", "const");
+    cases.valid("a remote MCP's empty install", remote(), |m| m["install"] = json!({ "strategy": "remote_mcp" }));
+    cases.refused("a version on a remote MCP's install", remote(), |m| m["install"] = json!({ "strategy": "remote_mcp", "version": "1.0.0" }), "/install/version", "propertyNames");
+}
+
+/// A release's own caps (`install.max_download_bytes`,
+/// `install.max_unpacked_bytes`): an audited built-in's alone (built in,
+/// not `custom`), `github_release` only, 1 byte up to 2 GiB and 4 GiB. The
+/// schema and the Rust validator agree on each.
+#[test]
+fn a_releases_own_caps_are_an_audited_built_ins_alone() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    // A built-in's line is held to its own rules (at most 56 characters,
+    // no stop): the template's custom one is not.
+    let audited = |m: &mut Value| {
+        m["built_in"] = json!(true);
+        m["tier"] = json!("open_source_cli");
+        m["summary"] = json!("Deploys and their status");
+    };
+    cases.valid("an audited built-in's own caps", template(), |m| {
+        audited(m);
+        m["install"]["max_download_bytes"] = json!(768 * 1024 * 1024);
+        m["install"]["max_unpacked_bytes"] = json!(3 * GIB);
+    });
+    cases.valid("an audited built-in's caps at the ceilings", template(), |m| {
+        audited(m);
+        m["install"]["max_download_bytes"] = json!(2 * GIB);
+        m["install"]["max_unpacked_bytes"] = json!(4 * GIB);
+    });
+    cases.refused("a custom manifest's own download cap", template(), |m| m["install"]["max_download_bytes"] = json!(768 * 1024 * 1024), "/install/max_download_bytes", "false");
+    cases.refused("a custom manifest's own unpacked cap", template(), |m| m["install"]["max_unpacked_bytes"] = json!(2 * GIB), "/install/max_unpacked_bytes", "false");
+    cases.refused("a custom-tier manifest that says it is built in", template(), |m| {
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Deploys and their status");
+        m["install"]["max_unpacked_bytes"] = json!(2 * GIB);
+    }, "/install/max_unpacked_bytes", "false");
+    cases.refused("a badge on a manifest not built in", template(), |m| {
+        m["tier"] = json!("open_source_cli");
+        m["install"]["max_download_bytes"] = json!(768 * 1024 * 1024);
+    }, "/install/max_download_bytes", "false");
+    cases.refused("a download cap past 2 GiB", template(), |m| {
+        audited(m);
+        m["install"]["max_download_bytes"] = json!(2 * GIB + 1);
+    }, "/install/max_download_bytes", "maximum");
+    cases.refused("an unpacked cap past 4 GiB", template(), |m| {
+        audited(m);
+        m["install"]["max_unpacked_bytes"] = json!(4 * GIB + 1);
+    }, "/install/max_unpacked_bytes", "maximum");
+    cases.refused("a cap of nothing", template(), |m| {
+        audited(m);
+        m["install"]["max_download_bytes"] = json!(0);
+    }, "/install/max_download_bytes", "minimum");
+    cases.refused("a cap on a package install", template(), |m| {
+        audited(m);
+        m["install"] = json!({ "strategy": "cargo", "version": "1.0.0", "package_spec": "tool", "max_unpacked_bytes": 2 * GIB });
+    }, "/install/max_unpacked_bytes", "false");
+}
+
+#[test]
+fn the_new_kinds_are_closed() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.valid("a remote MCP", remote(), |_| {});
+    cases.valid("a place", place(), |_| {});
+    cases.valid("a sandbox", sandbox(), |_| {});
+    cases.valid("a $schema line", template(), |m| m["$schema"] = json!("https://pill.dev/schemas/pill-plugin.schema.json"));
+    let unknown = [
+        ("webhook_url", json!("https://hooks.example.com/in")),
+        ("inbound", json!("webhook")),
+        ("listen_port", json!(8080)),
+        ("trigger", json!([])),
+        ("min_version", json!(1)),
+        ("max_version", json!(1)),
+        ("features", json!([])),
+    ];
+    for (base, kind) in [(template(), "integration"), (place(), "place"), (sandbox(), "sandbox")] {
+        for (field, value) in &unknown {
+            cases.refused(&format!("{kind} with {field}"), base.clone(), |m| m[*field] = value.clone(), &format!("/{field}"), "propertyNames");
+        }
+        cases.refused(&format!("{kind} with a tunnel permission"), base.clone(), |m| set_at(m, "/permissions", json!({ "tunnel": true })), "/permissions/tunnel", "propertyNames");
+        cases.refused(&format!("{kind} with a public webhook"), base.clone(), |m| set_at(m, "/permissions", json!({ "public_webhook": true })), "/permissions/public_webhook", "const");
+    }
+    cases.refused("an integration with settings", template(), |m| m["settings"] = json!([]), "/settings", "propertyNames");
+    cases.refused("an integration with a program", template(), |m| m["run"] = json!({ "command": "example" }), "/run", "propertyNames");
+    cases.refused("an integration with channel capabilities", template(), |m| m["capabilities"] = json!({}), "/capabilities", "propertyNames");
+    cases.valid("an integration's OS permissions", template(), |m| m["permissions"]["os_permissions"] = json!(["contacts"]));
+    cases.refused("a place with a webhook secret", place(), |m| m["auth"] = json!([{ "name": "hook", "kind": "webhook_secret" }]), "/auth/0/kind", "enum");
+    cases.refused("a place checking a signature", place(), |m| m["auth"] = json!([{ "name": "key", "kind": "secret", "verify": { "header": "x-sig", "scheme": "equals" } }]), "/auth/0/verify", "false");
+    cases.valid("a place with a key", place(), |m| m["auth"] = json!([{ "name": "key", "kind": "secret" }]));
+    cases.refused("a sandbox with auth", sandbox(), |m| m["auth"] = json!({ "webhook": { "path": "/in" } }), "/auth", "false");
+    cases.refused("a sandbox with settings", sandbox(), |m| m["settings"] = json!([]), "/settings", "false");
+    cases.refused("a sandbox with run.args, which hubs drop", sandbox(), |m| m["run"]["args"] = json!(["--x"]), "/run/args", "propertyNames");
+    cases.refused("a sandbox with a blank name", sandbox(), |m| m["name"] = json!("   "), "/name", "pattern");
+    cases.refused("a sandbox with a blank program", sandbox(), |m| m["run"]["command"] = json!("  "), "/run/command", "pattern");
+    cases.refused("a sandbox with no program", sandbox(), |m| remove_at(m, "/run"), "", "required");
+    cases.refused("a place with a blank program", place(), |m| m["run"]["command"] = json!("  "), "/run/command", "pattern");
+    cases.refused("an integration at spec 2", template(), |m| m["spec"] = json!(2), "/spec", "const");
+    cases.refused("a place at spec 2", place(), |m| m["spec"] = json!(2), "/spec", "const");
+    cases.refused("an unknown kind", template(), |m| m["kind"] = json!("widget"), "/kind", "enum");
+    // A sandbox provider place says what it reports, in describe's words.
+    cases.refused("a sandbox provider that reports nothing", place(), |m| m["capabilities"] = json!({ "create": ["ttl"] }), "/capabilities", "required");
+    cases.refused("a field describe does not know", place(), |m| m["capabilities"]["fields"]["gpu"] = json!(true), "/capabilities/fields/gpu", "propertyNames");
+    cases.refused("a closed inbound mode create cannot take", place(), |m| m["capabilities"]["closed_inbound"] = json!("private-only"), "/capabilities/create", "contains");
+    cases.valid("a closed inbound mode", place(), |m| {
+        m["capabilities"]["closed_inbound"] = json!("private-only");
+        m["capabilities"]["create"] = json!(["inbound"]);
+    });
+}
+
+/// The hub's `CREATE_OPTIONS`, read from its source: this crate does not
+/// depend on the hub. Only a declaration that starts its line counts, never
+/// one commented out. Panics if the const has moved or changed shape.
+fn hub_create_options() -> Vec<String> {
+    let path = pill_dir().join("crates/hub/src/sandboxes.rs");
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let declared = Regex::new(r"(?m)^pub const CREATE_OPTIONS: \[&str; (\d+)\] = \[([^\]]*)\];").unwrap();
+    let found: Vec<_> = declared.captures_iter(&source).collect();
+    assert_eq!(found.len(), 1, "{} declares `pub const CREATE_OPTIONS: [&str; N] = [...];` once", path.display());
+    let options: Vec<String> = Regex::new(r#""([^"]*)""#).unwrap().captures_iter(&found[0][2]).map(|option| option[1].to_owned()).collect();
+    assert_eq!(options.len(), found[0][1].parse::<usize>().unwrap(), "every one of CREATE_OPTIONS is read: {options:?}");
+    options
+}
+
+/// The options place.md says `create` takes, read from its one list of them.
+/// Panics if that sentence has moved or changed shape.
+fn documented_create_options() -> Vec<String> {
+    let path = pill_dir().join("docs/plugins/place.md");
+    let guide = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let sentence = Regex::new(r"`create`\s+lists\s+the\s+options\s+`create`\s+takes\s+\(((?:`[a-z_]+`,\s+)*`[a-z_]+`)\)").unwrap();
+    let found: Vec<_> = sentence.captures_iter(&guide).collect();
+    assert_eq!(found.len(), 1, "{} says \"`create` lists the options `create` takes (`a`, `b`, ...)\" once", path.display());
+    found[0][1].split(',').map(|option| option.trim().trim_matches('`').to_owned()).collect()
+}
+
+#[test]
+fn a_places_create_options_are_the_hubs_own() {
+    let schema = schema();
+    let options = set(SANDBOX_CREATE);
+    assert_eq!(options.len(), SANDBOX_CREATE.len(), "SANDBOX_CREATE names an option twice: {SANDBOX_CREATE:?}");
+    let listed = &schema["$defs"]["place_capabilities"]["properties"]["create"]["items"]["enum"];
+    assert_eq!(strings(listed), options, "the schema's create options are SANDBOX_CREATE");
+    assert_eq!(listed.as_array().unwrap().len(), SANDBOX_CREATE.len(), "the schema names a create option twice: {listed}");
+    let hub = hub_create_options();
+    assert_eq!(hub.iter().cloned().collect::<BTreeSet<_>>(), options, "SANDBOX_CREATE is the hub's CREATE_OPTIONS");
+    assert_eq!(hub.len(), SANDBOX_CREATE.len(), "CREATE_OPTIONS names an option twice: {hub:?}");
+    let documented = documented_create_options();
+    assert_eq!(documented.iter().cloned().collect::<BTreeSet<_>>(), options, "place.md's create options are SANDBOX_CREATE");
+    assert_eq!(documented.len(), SANDBOX_CREATE.len(), "place.md names a create option twice: {documented:?}");
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.valid("a place whose create takes every option", place(), |m| m["capabilities"]["create"] = json!(SANDBOX_CREATE));
+    cases.refused("a create option the hub does not know", place(), |m| m["capabilities"]["create"] = json!(["project", "disk_gb"]), "/capabilities/create/1", "enum");
+}
+
+#[test]
+fn a_token_audience_is_an_https_address_written_out_whole() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let with = |audiences: Value| {
+        move |m: &mut Value| {
+            m["auth"]["remote_mcp_oauth"] = json!({ "token_audiences": audiences.clone() });
+            m["permissions"] = json!({ "network": ["mcp.example.com", "id.example.com"] });
+        }
+    };
+    cases.valid("an audience on a declared host", remote(), with(json!(["https://id.example.com/resources"])));
+    cases.valid("no audiences", remote(), with(json!([])));
+    for (what, audience) in [
+        ("a wildcard host", "https://*.example.com/resources"),
+        ("a wildcard path", "https://id.example.com/*"),
+        ("plain HTTP", "http://id.example.com/resources"),
+        ("an empty audience", ""),
+        ("a user", "https://u@id.example.com/resources"),
+        ("a query", "https://id.example.com/resources?x=1"),
+        ("a fragment", "https://id.example.com/resources#f"),
+        ("a placeholder", "https://{host}/resources"),
+    ] {
+        cases.refused(what, remote(), with(json!([audience])), "/auth/remote_mcp_oauth/token_audiences/0", "pattern");
+    }
+    cases.refused("an audience listed twice", remote(), with(json!(["https://id.example.com/r", "https://id.example.com/r"])), "/auth/remote_mcp_oauth/token_audiences", "uniqueItems");
+    cases.refused("one audience, not a list", remote(), with(json!("https://id.example.com/r")), "/auth/remote_mcp_oauth/token_audiences", "type");
+}
+
+#[test]
+fn require_granted_scope_is_only_for_read_only_held_by_scopes() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let with = |spec: Value| {
+        move |m: &mut Value| {
+            m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+            m["auth"]["remote_mcp_oauth"] = spec.clone();
+        }
+    };
+    let levels = json!({ "read_only": ["files.read"], "standard": ["files.read", "files.write"] });
+    for enforcement in ["oauth_scopes", "both"] {
+        cases.valid(&format!("required under {enforcement}"), remote(), with(json!({ "scopes": levels, "read_only_enforcement": enforcement, "require_granted_scope": true })));
+        cases.valid(&format!("not required under {enforcement}"), remote(), with(json!({ "scopes": levels, "read_only_enforcement": enforcement, "require_granted_scope": false })));
+    }
+    cases.valid("false, with tool annotations", remote(), with(json!({ "require_granted_scope": false })));
+    cases.refused("required with tool annotations", remote(), with(json!({ "read_only_enforcement": "tool_annotations", "require_granted_scope": true })), "/auth/remote_mcp_oauth/read_only_enforcement", "enum");
+    cases.refused("required with no enforcement named", remote(), with(json!({ "scopes": levels, "require_granted_scope": true })), "/auth/remote_mcp_oauth", "required");
+    cases.refused("required as text", remote(), with(json!({ "scopes": levels, "read_only_enforcement": "both", "require_granted_scope": "true" })), "/auth/remote_mcp_oauth/require_granted_scope", "type");
+}
+
+#[test]
+fn a_hosted_sign_ins_extra_params_are_plain_and_never_its_own() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let with = |params: Value| move |m: &mut Value| m["auth"]["remote_mcp_oauth"] = json!({ "extra_params": params.clone() });
+    let at = "/auth/remote_mcp_oauth/extra_params";
+    let some = |n: usize| -> Value { (0..n).map(|i| (format!("p{i}"), json!("x"))).collect::<serde_json::Map<_, _>>().into() };
+    cases.valid("an offline sign-in", remote(), with(json!({ "token_access_type": "offline" })));
+    cases.valid("eight", remote(), with(some(8)));
+    cases.refused("nine", remote(), with(some(9)), at, "maxProperties");
+    cases.refused("a name in capitals", remote(), with(json!({ "Prompt": "x" })), &format!("{at}/Prompt"), "propertyNames");
+    for own in pill_plugin::integration::OAUTH_OWN_PARAMS {
+        cases.refused(own, remote(), with(json!({ *own: "x" })), &format!("{at}/{own}"), "propertyNames");
+    }
+    cases.refused("a value that adds a parameter", remote(), with(json!({ "prompt": "a&state=x" })), &format!("{at}/prompt"), "pattern");
+    cases.refused("a value that is not text", remote(), with(json!({ "prompt": true })), &format!("{at}/prompt"), "type");
+}
+
+#[test]
+fn remote_mcps_run_no_program() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.refused("a program called by the hub itself", template(), |m| m["runtime"]["execution_locality"] = json!("hub_direct"), "/runtime/execution_locality", "not");
+    cases.refused("a remote MCP run on a node", remote(), |m| m["runtime"]["execution_locality"] = json!("any_node"), "/runtime/execution_locality", "const");
+    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
+        cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
+    }
+    cases.refused("a remote MCP over plain HTTP", remote(), |m| m["runtime"]["remote_mcp_url"] = json!("http://mcp.example.com/mcp"), "/runtime/remote_mcp_url", "pattern");
+    cases.refused("a program signed in by a remote MCP's OAuth", template(), |m| m["auth"]["flow"] = json!("remote_mcp_oauth"), "/runtime/mode", "const");
+    // A hosted server's API key is proved by the hub's own tool call, never a
+    // program's arguments.
+    cases.refused(
+        "a remote MCP's key proved by a program",
+        remote(),
+        |m| m["auth"] = json!({ "flow": "api_key_guided", "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }], "test_args": ["whoami"] }),
+        "/auth/test_args",
+        "false",
+    );
+    let keyed = |m: &mut Value| {
+        m["auth"] = json!({
+            "flow": "api_key_guided",
+            "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }],
+            "test_mcp_tool": { "name": "list_things", "arguments": {} },
+            "remote_mcp_api_key": { "read_only_enforcement": "tool_allowlist", "read_only_tools": ["list_things"] }
+        });
+    };
+    cases.valid("a remote MCP with a pasted key", remote(), keyed);
+    cases.valid("a remote MCP's key in an allowlisted header", remote(), |m| {
+        keyed(m);
+        m["auth"]["remote_mcp_api_key"] = json!({ "header": "x-api-key" });
+    });
+    cases.refused(
+        "a remote MCP's key in a cookie",
+        remote(),
+        |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"]["header"] = json!("cookie");
+        },
+        "/auth/remote_mcp_api_key/header",
+        "enum",
+    );
+    cases.refused(
+        "an allowlist that names no tools",
+        remote(),
+        |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"].as_object_mut().unwrap().remove("read_only_tools");
+        },
+        "/auth/remote_mcp_api_key",
+        "required",
+    );
+    cases.refused(
+        "read-only tools held by annotations",
+        remote(),
+        |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"]["read_only_enforcement"] = json!("tool_annotations");
+        },
+        "/auth/remote_mcp_api_key/read_only_tools",
+        "false",
+    );
+    cases.refused(
+        "a key's header in another case",
+        remote(),
+        |m| {
+            keyed(m);
+            m["auth"]["remote_mcp_api_key"] = json!({ "header": "X-API-Key" });
+        },
+        "/auth/remote_mcp_api_key/header",
+        "enum",
+    );
+    cases.refused(
+        "a hosted OAuth sign-in proved by a tool call",
+        remote(),
+        |m| m["auth"]["test_mcp_tool"] = json!({ "name": "list_things" }),
+        "/auth/flow",
+        "const",
+    );
+    cases.refused(
+        "a key's header on an OAuth sign-in",
+        remote(),
+        |m| m["auth"]["remote_mcp_api_key"] = json!({}),
+        "/auth/flow",
+        "const",
+    );
+    cases.refused("a remote MCP with triggers", remote(), |m| m["triggers"] = json!([stream_trigger()]), "/triggers", "maxItems");
+    cases.refused("an official remote MCP run as a CLI", template(), |m| m["tier"] = json!("official_remote_mcp"), "/runtime/mode", "const");
+    cases.refused(
+        "an open-source CLI run as an MCP server",
+        template(),
+        |m| {
+            m["tier"] = json!("open_source_cli");
+            m["runtime"]["mode"] = json!("stdio_mcp");
+        },
+        "/runtime/mode",
+        "const",
+    );
+    cases.refused(
+        "a macOS-only program on Linux",
+        template(),
+        |m| {
+            m["runtime"]["execution_locality"] = json!("macos_node_only");
+            m["runtime"]["os_support"] = json!(["linux"]);
+        },
+        "/runtime/os_support",
+        "contains",
+    );
+    cases.valid("a macOS-only program", template(), |m| {
+        m["runtime"]["execution_locality"] = json!("macos_node_only");
+        m["runtime"]["os_support"] = json!(["macos"]);
+    });
+    cases.refused(
+        "a keychain namespace no variable names",
+        template(),
+        |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "keychain_namespace" }),
+        "",
+        "anyOf",
+    );
+    cases.valid("a remote MCP's token sets", remote(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "oauth_token_set" }));
+}
+
+/// `runtime.block_dotted_flags` (`itm_01M9SP7G86TJJTMJSEVA6TVFNJ`): a
+/// boolean for a local program, never a remote MCP's (above).
+#[test]
+fn dotted_flags_are_blocked_by_a_boolean() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("block_dotted_flags {on}"), template(), |m| m["runtime"]["block_dotted_flags"] = json!(on));
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("block_dotted_flags {value}"), template(), |m| m["runtime"]["block_dotted_flags"] = value.clone(), "/runtime/block_dotted_flags", "type");
+    }
+}
+
+/// `runtime.normalize_blocked_flags` (`itm_01MA5RBKF4PTHMCHHGBJH7RFMG`): a
+/// boolean for a local program, never a remote MCP's (above).
+#[test]
+fn flag_spellings_are_normalized_by_a_boolean() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("normalize_blocked_flags {on}"), template(), |m| m["runtime"]["normalize_blocked_flags"] = json!(on));
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("normalize_blocked_flags {value}"), template(), |m| m["runtime"]["normalize_blocked_flags"] = value.clone(), "/runtime/normalize_blocked_flags", "type");
+    }
+}
+
+/// `runtime.block_bare_env_vars` (`#19298` Review 2 m2) and
+/// `runtime.block_coder_paths` (`#25091` Step 4): booleans for a local
+/// program, never a remote MCP's (above).
+#[test]
+fn bare_variables_and_coder_paths_are_blocked_by_a_boolean() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for field in ["block_bare_env_vars", "block_coder_paths"] {
+        for on in [true, false] {
+            // The template's trigger left out: coder paths never go with one (below).
+            cases.valid(&format!("{field} {on}"), template(), |m| {
+                m["runtime"][field] = json!(on);
+                m["triggers"] = json!([]);
+            });
+        }
+        for value in [json!("true"), json!(1), json!([true])] {
+            cases.refused(&format!("{field} {value}"), template(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "type");
+        }
+    }
+}
+
+/// `#51068` N1: `runtime.block_coder_paths: true` and `triggers` are never
+/// combined (a trigger runs its program unattended on words a service
+/// sends back); the schema and `IntegrationManifest::check` refuse it
+/// alike. Off, or with no trigger, either is fine.
+#[test]
+fn coder_paths_are_never_combined_with_triggers() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    assert!(!template()["triggers"].as_array().unwrap().is_empty(), "the template has a trigger");
+    cases.refused("block_coder_paths with a trigger", template(), |m| m["runtime"]["block_coder_paths"] = json!(true), "/triggers", "maxItems");
+    cases.valid("block_coder_paths off with a trigger", template(), |m| m["runtime"]["block_coder_paths"] = json!(false));
+    cases.valid("block_coder_paths with no trigger", template(), |m| {
+        m["runtime"]["block_coder_paths"] = json!(true);
+        m.as_object_mut().unwrap().remove("triggers");
+    });
+    cases.valid("block_bare_env_vars with a trigger", template(), |m| m["runtime"]["block_bare_env_vars"] = json!(true));
+}
+
+/// INT-10 N1: `runtime.allow_read_only_stdin` is a boolean for a CLI
+/// alone, never an MCP server's either way, and `true` only where the
+/// levels it names offer `read_only` (or it names none); the schema and
+/// `IntegrationManifest::check` refuse it alike.
+#[test]
+fn read_only_stdin_is_a_clis_boolean_at_a_level_it_offers() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("allow_read_only_stdin {on}"), template(), |m| m["runtime"]["allow_read_only_stdin"] = json!(on));
+        cases.refused(&format!("a remote MCP with allow_read_only_stdin {on}"), remote(), |m| m["runtime"]["allow_read_only_stdin"] = json!(on), "/runtime/allow_read_only_stdin", "false");
+        cases.refused(
+            &format!("a stdio MCP server with allow_read_only_stdin {on}"),
+            template(),
+            |m| {
+                m["runtime"]["mode"] = json!("stdio_mcp");
+                m.as_object_mut().unwrap().remove("triggers");
+                m["runtime"]["allow_read_only_stdin"] = json!(on);
+            },
+            "/runtime/allow_read_only_stdin",
+            "false",
+        );
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("allow_read_only_stdin {value}"), template(), |m| m["runtime"]["allow_read_only_stdin"] = value.clone(), "/runtime/allow_read_only_stdin", "type");
+    }
+    cases.valid("an opt-in naming no levels", template(), |m| {
+        m["runtime"].as_object_mut().unwrap().remove("capability_tiers");
+        m["runtime"]["allow_read_only_stdin"] = json!(true);
+    });
+    cases.valid("no opt-in where read_only is not offered", template(), |m| {
+        m["runtime"]["capability_tiers"] = json!(["standard", "admin"]);
+        m["runtime"]["allow_read_only_stdin"] = json!(false);
+    });
+    cases.refused(
+        "an opt-in where read_only is not offered",
+        template(),
+        |m| {
+            m["runtime"]["capability_tiers"] = json!(["standard", "admin"]);
+            m["runtime"]["allow_read_only_stdin"] = json!(true);
+        },
+        "/runtime/capability_tiers",
+        "contains",
+    );
+    // Betterleaks' own, as shipped.
+    let betterleaks = read_json(&pill_dir().join("plugins/integrations/betterleaks/pill-plugin.json"));
+    assert_eq!(betterleaks["runtime"]["allow_read_only_stdin"], json!(true));
+    cases.valid("Betterleaks", betterleaks, |_| {});
+}
+
+/// `#20329`: `runtime.proxy_max_tier` is a level, only on a cli with a
+/// `tier_subcommands` list (`#26009`: whatever `proxy_allowed` says); the
+/// schema and `IntegrationManifest::check` refuse it alike. (That the
+/// level is offered and every offered level up to it is listed is the Rust
+/// check's alone: `integration_manifest.rs`.)
+#[test]
+fn a_proxy_max_tier_comes_only_with_an_allowlist() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let held = |m: &mut Value| {
+        m["runtime"]["proxy_allowed"] = json!(true);
+        m["runtime"]["proxy_max_tier"] = json!("read_only");
+        m["runtime"]["tier_subcommands"] = json!({ "read_only": [["list"]] });
+    };
+    cases.valid("a read-only hold", template(), held);
+    cases.valid("a standard hold", template(), |m| {
+        held(m);
+        m["runtime"]["proxy_max_tier"] = json!("standard");
+        m["runtime"]["tier_subcommands"] = json!({ "read_only": [["list"]], "standard": [["list"], ["add"]] });
+    });
+    cases.valid("a hold with no opt-in", template(), |m| {
+        held(m);
+        m["runtime"].as_object_mut().unwrap().remove("proxy_allowed");
+    });
+    cases.valid("a hold its manifest says off", template(), |m| {
+        held(m);
+        m["runtime"]["proxy_allowed"] = json!(false);
+    });
+    cases.refused(
+        "a hold with no allowlist",
+        template(),
+        |m| {
+            held(m);
+            m["runtime"].as_object_mut().unwrap().remove("tier_subcommands");
+        },
+        "/runtime",
+        "required",
+    );
+    cases.refused(
+        "a hold at no level",
+        template(),
+        |m| {
+            held(m);
+            m["runtime"]["proxy_max_tier"] = json!("owner");
+        },
+        "/runtime/proxy_max_tier",
+        "enum",
+    );
+}
+
+#[test]
+fn the_environment_cannot_be_hijacked() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for name in ["PATH", "IFS", "BASH_ENV", "ENV", "HOME", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "do_not_track"] {
+        cases.refused(&format!("an override of {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("x"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+    }
+    cases.refused("a pager that runs something", template(), |m| m["runtime"]["env_overrides"]["AWS_PAGER"] = json!("less"), "/runtime/env_overrides/AWS_PAGER", "const");
+    cases.valid("a pager turned off", template(), |m| m["runtime"]["env_overrides"]["AWS_PAGER"] = json!(""));
+    // What pill-node keeps as the person's own (`env_reserved`) is refused
+    // even emptied: the node would refuse the manifest at every run.
+    for name in ["EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME", "GEM_HOME", "GEM_PATH", "CLASSPATH", "GIT_CONFIG", "GIT_CONFIG_NOSYSTEM", "BUN_INSPECTOR_HOME", "PILL_THREAD_ID"] {
+        cases.refused(&format!("an emptied {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!(""), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+    }
+    cases.refused("a secret in PILL_THREAD_ID", template(), |m| m["auth"]["secrets"][0]["env"] = json!("PILL_THREAD_ID"), "/auth/secrets/0/env", "not");
+    cases.refused("a secret in USER", template(), |m| m["auth"]["secrets"][0]["env"] = json!("USER"), "/auth/secrets/0/env", "not");
+    cases.valid("a tool's own editor turned off", template(), |m| m["runtime"]["env_overrides"]["TOOL_EDITOR"] = json!(""));
+    cases.refused("a secret in LD_PRELOAD", template(), |m| m["auth"]["secrets"][0]["env"] = json!("LD_PRELOAD"), "/auth/secrets/0/env", "not");
+    cases.refused("a config folder in XDG_CONFIG_HOME", template(), |m| m["profiles"]["config_dir_env"] = json!("XDG_CONFIG_HOME"), "/profiles/config_dir_env", "not");
+    cases.refused("a blocked subcommand written as a flag", template(), |m| m["runtime"]["blocked_subcommands"] = json!([["--update"]]), "/runtime/blocked_subcommands/0/0", "pattern");
+    cases.refused("a program that is a shell line", template(), |m| m["runtime"]["command"] = json!("sh -c example"), "/runtime/command", "pattern");
+}
+
+#[test]
+fn setup_flows_say_what_they_need() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let oauth = |flow: &str, oauth: Value| json!({ "flow": flow, "oauth": oauth });
+    cases.refused("a guided key with no key", template(), |m| m["auth"]["secrets"] = json!([]), "/auth/secrets", "minItems");
+    cases.refused("a guided key with no test call", template(), |m| remove_at(m, "/auth/test_args"), "/auth", "anyOf");
+    cases.refused("an unknown setup flow", template(), |m| m["auth"]["flow"] = json!("magic_link"), "/auth/flow", "enum");
+    cases.refused("a field the setup flow does not take", template(), |m| m["auth"]["webhook_secret"] = json!("x"), "/auth/webhook_secret", "propertyNames");
+    let pkce = json!({ "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill" });
+    cases.valid("OAuth with PKCE", template(), |m| m["auth"] = oauth("oauth_pkce", pkce.clone()));
+    cases.refused("PKCE with no client id", template(), |m| m["auth"] = oauth("oauth_pkce", json!({ "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token" })), "/auth/oauth", "required");
+    // Its client kept by a broker, its addresses in a discovery document.
+    let brokered = json!({ "discovery_url": "https://example.com/.well-known/openid_configuration", "token_url": "https://example.com/token", "broker_url": "https://broker.example.com/x", "redirect_uri": "https://broker.example.com/x/back", "use_pkce": false, "token_env": "EXAMPLE_ACCESS_TOKEN", "return_params": { "realmId": { "env": "EXAMPLE_REALM", "pattern": "[0-9]+" } } });
+    let without = |key: &str| {
+        let mut oauth = brokered.clone();
+        oauth.as_object_mut().unwrap().remove(key);
+        oauth
+    };
+    cases.valid("a client kept by a broker", template(), |m| m["auth"] = oauth("oauth_pkce", brokered.clone()));
+    cases.refused("a broker with no redirect of its own", template(), |m| m["auth"] = oauth("oauth_pkce", without("redirect_uri")), "/auth/oauth", "required");
+    cases.refused("a broker with nowhere to send the browser", template(), |m| m["auth"] = oauth("oauth_pkce", without("discovery_url")), "/auth/oauth", "required");
+    cases.refused("OAuth with no token address", template(), |m| m["auth"] = oauth("oauth_pkce", json!({ "authorize_url": "https://example.com/authorize", "client_id": "pill" })), "/auth/oauth", "required");
+    cases.refused("a device code with no device address", template(), |m| m["auth"] = oauth("device_code", json!({ "token_url": "https://example.com/token" })), "/auth/oauth", "required");
+    cases.valid("a device code by OAuth", template(), |m| m["auth"] = oauth("device_code", json!({ "token_url": "https://example.com/token", "device_url": "https://example.com/device" })));
+    cases.valid("a device code by the tool", template(), |m| m["auth"] = json!({ "flow": "device_code", "login_args": ["auth", "login"] }));
+    let pasted = |more: Value| {
+        let mut auth = json!({ "flow": "oauth_pkce", "login_args": ["login"] });
+        auth.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        auth
+    };
+    cases.valid("a code pasted to the waiting tool", template(), |m| m["auth"] = pasted(json!({ "login_stdin_code": true })));
+    cases.valid("a code pasted to the tool's second step", template(), |m| m["auth"] = pasted(json!({ "login_complete_args": ["login", "{code}"] })));
+    cases.refused("PKCE by the tool with nowhere for its code", template(), |m| m["auth"] = pasted(json!({ "login_stdin_code": false })), "/auth", "required");
+    cases.refused("a pasted code taken both ways", template(), |m| m["auth"] = pasted(json!({ "login_stdin_code": true, "login_complete_args": ["login", "{code}"] })), "/auth", "not");
+    cases.refused("a second step with no code in it", template(), |m| m["auth"] = pasted(json!({ "login_complete_args": ["login"] })), "/auth/login_complete_args", "contains");
+    cases.refused("a second step with its code twice", template(), |m| m["auth"] = pasted(json!({ "login_complete_args": ["login", "{code}", "{code}"] })), "/auth/login_complete_args", "maxContains");
+    let way = |args: Value| json!({ "providers": [{ "id": "browser", "name": "Google account", "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": args, "test_args": ["me"] }, { "id": "waits", "name": "Waits", "flow": "oauth_pkce", "login_args": ["login"], "login_stdin_code": true, "test_args": ["me"] }] });
+    cases.valid("a way in with a second step", template(), |m| m["auth"] = way(json!(["login", "{code}"])));
+    cases.refused("a way in with its code twice", template(), |m| m["auth"] = way(json!(["login", "{code}", "{code}"])), "/auth/providers/0/login_complete_args", "maxContains");
+    cases.refused("a pasted code with no sign-in to start", template(), |m| m["auth"] = json!({ "flow": "oauth_pkce", "login_stdin_code": true }), "/auth", "required");
+    cases.refused("a pasted code of a device code flow", template(), |m| m["auth"] = json!({ "flow": "device_code", "login_args": ["login"], "login_stdin_code": true }), "/auth/flow", "const");
+    cases.refused("a device code with no way to get one", template(), |m| m["auth"] = json!({ "flow": "device_code" }), "/auth", "anyOf");
+    cases.refused("a vault with no unlock", template(), |m| m["auth"] = json!({ "flow": "session_vault" }), "/auth", "required");
+    cases.refused("a vault session with no variable", template(), |m| m["auth"] = json!({ "flow": "session_vault", "vault": { "unlock_args": ["unlock", "--raw"] } }), "/auth/vault", "required");
+    cases.refused("a browser session with no browser", template(), |m| m["auth"] = json!({ "flow": "browser_session" }), "/auth", "required");
+    cases.refused("a profile flag that is not named", template(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "profile_flag" }), "/profiles", "required");
+    cases.refused("a summary line past 120 characters", template(), |m| m["agent_hints"]["summary_line"] = json!("x".repeat(121)), "/agent_hints/summary_line", "maxLength");
+    cases.valid("a note on when to recommend it", template(), |m| m["agent_hints"]["recommend_when"] = json!("Suggest it when the owner wants deploy logs or a rollback; not for DNS."));
+    cases.valid("a recommend-when note of exactly 280 characters", template(), |m| m["agent_hints"]["recommend_when"] = json!("x".repeat(280)));
+    cases.refused("a recommend-when note past 280 characters", template(), |m| m["agent_hints"]["recommend_when"] = json!("x".repeat(281)), "/agent_hints/recommend_when", "maxLength");
+    cases.refused("an empty recommend-when note", template(), |m| m["agent_hints"]["recommend_when"] = json!(""), "/agent_hints/recommend_when", "minLength");
+    cases.refused("a recommend-when note of two lines", template(), |m| m["agent_hints"]["recommend_when"] = json!("Deploys.\nLogs."), "/agent_hints/recommend_when", "pattern");
+    for (name, note) in [("a C1 control", "Deploys.\u{85}Logs."), ("a line separator", "Deploys.\u{2028}Logs."), ("a paragraph separator", "Deploys.\u{2029}Logs.")] {
+        cases.refused(&format!("a recommend-when note broken by {name}"), template(), |m| m["agent_hints"]["recommend_when"] = json!(note), "/agent_hints/recommend_when", "pattern");
+    }
+    cases.refused("a recommend-when note that is only spaces", template(), |m| m["agent_hints"]["recommend_when"] = json!("   "), "/agent_hints/recommend_when", "pattern");
+    cases.refused("an unknown category", template(), |m| m["category"] = json!("games"), "/category", "enum");
+    cases.refused("an unknown tier", template(), |m| m["tier"] = json!("audited_oss"), "/tier", "enum");
+    cases.valid("an SPDX expression", template(), |m| m["license"] = json!("(MIT OR Apache-2.0) AND BSD-3-Clause"));
+    cases.refused("a license that is not SPDX", template(), |m| m["license"] = json!("MIT; see LICENSE"), "/license", "pattern");
+    cases.refused(
+        "an open-source CLI under a proprietary license",
+        template(),
+        |m| {
+            m["tier"] = json!("open_source_cli");
+            m["license"] = json!("LicenseRef-Proprietary-Remote-MCP");
+        },
+        "/license",
+        "not",
+    );
+}
+
+#[test]
+fn channels_keep_their_rules() {
+    // The whole schema and the channel brief's slice of it alike.
+    for schema in [schema(), channel_slice()] {
+        let cases = Cases { validator: Validator::new(&schema) };
+        cases.valid("Sendblue", channel(), |_| {});
+        cases.refused("a channel without a program", channel(), |m| remove_at(m, "/run"), "", "required");
+        cases.refused("a channel without addresses", channel(), |m| remove_at(m, "/capabilities/addresses"), "/capabilities", "required");
+        cases.refused("a channel whose auth is one object", channel(), |m| m["auth"] = json!({ "flow": "none" }), "/auth", "type");
+    }
+}
+
+#[test]
+fn the_guides_links_resolve_and_cross_link() {
+    let link = Regex::new(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap();
+    for guide in GUIDES {
+        let path = pill_dir().join(guide);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let dir = path.parent().unwrap();
+        let mut targets = BTreeSet::new();
+        for found in link.captures_iter(&prose(&text)) {
+            let target = &found[1];
+            if target.starts_with('#') || target.contains("://") || target.starts_with("mailto:") {
+                continue;
+            }
+            let file = target.split('#').next().unwrap();
+            assert!(dir.join(file).exists(), "{guide}: the link {target} names nothing");
+            targets.insert(dir.join(file).canonicalize().unwrap());
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        for other in ["integration.md", "place.md", "channel.md", "pill-plugin.schema.json"] {
+            if other != name {
+                assert!(targets.contains(&dir.join(other).canonicalize().unwrap()), "{guide} links {other}");
+            }
+        }
+    }
+    let place = std::fs::read_to_string(pill_dir().join("docs/plugins/place.md")).unwrap();
+    let spec = "../pill-sandbox-plugin-spec.md";
+    assert!(place.contains(&format!("]({spec}")), "place.md links {spec}");
+}
+
+#[test]
+fn the_template_icon_is_a_small_plain_svg() {
+    let path = pill_dir().join("plugins/template-integration/icon.svg");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() < 2048, "{} bytes: well under the 8 KiB a catalog carries", bytes.len());
+    let svg = String::from_utf8(bytes).unwrap();
+    let svg = svg.trim();
+    assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"), "one <svg> element");
+    assert!(svg.contains(r#"xmlns="http://www.w3.org/2000/svg""#));
+    assert!(svg.contains("viewBox="));
+    let lower = svg.to_lowercase();
+    for banned in ["<script", "javascript:", "href=", "<foreignobject", "<image", "<style"] {
+        assert!(!lower.contains(banned), "the icon holds {banned:?}");
+    }
+    assert!(!Regex::new(r"\son[a-z]+\s*=").unwrap().is_match(&lower), "no event handlers");
+    assert!(lower.contains("currentcolor"), "monochrome: drawn in the text's colour");
+    // Every element that opens is closed: tags are opening, closing or
+    // self-closing, and as many open as close.
+    let tags = svg.matches('<').count();
+    let closing = svg.matches("</").count();
+    let self_closing = svg.matches("/>").count();
+    assert_eq!(tags - closing - self_closing, closing, "every tag is closed");
+}
+
+/// The channel brief's slice of the schema (`pill_plugin::brief::channel_schema`).
+fn channel_slice() -> Value {
+    serde_json::from_str(pill_plugin::brief::channel_schema()).expect("the channel slice is JSON")
+}
+
+/// The shipped template, as is: what a channel built from the brief looks
+/// like. It polls, backfills and takes no webhooks.
+fn outbound_template() -> Value {
+    let manifest = read_json(&pill_dir().join("plugins/template-channel/pill-plugin.json"));
+    assert_eq!(manifest["capabilities"]["inbound"], "poll");
+    assert_eq!(manifest["capabilities"]["backfill"], true);
+    assert!(manifest["auth"].as_array().unwrap().iter().all(|field| field["kind"] != "webhook_secret"), "the template has no webhook secret");
+    assert!(manifest["permissions"].get("public_webhook").is_none(), "the template asks for no public webhook");
+    manifest
+}
+
+/// The legacy webhook channel, kept for the tests only.
+fn webhook_fixture() -> Value {
+    read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/webhook-channel/pill-plugin.json"))
+}
+
+#[test]
+fn the_channel_slice_is_a_small_draft_2020_12_schema() {
+    let slice = channel_slice();
+    let text = pill_plugin::brief::channel_schema();
+    let whole = std::fs::read_to_string(pill_dir().join("docs/plugins/pill-plugin.schema.json")).unwrap();
+    assert!(text.len() < 25 * 1024, "{} bytes", text.len());
+    assert!(text.len() * 4 < whole.len(), "{} of {} bytes", text.len(), whole.len());
+    assert_eq!(slice["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    // Every keyword is one Draft 2020-12 gives, of the right shape, and every
+    // `$ref` resolves inside the slice itself.
+    let validator = Validator::new(&slice);
+    validator.audit(&slice, "");
+    let defs = keys(&slice["$defs"]);
+    assert!(defs.contains("channel"), "{defs:?}");
+    for other in ["integration", "place", "sandbox", "install", "runtime", "profiles", "integration_auth", "integration_trigger", "place_capabilities", "agent_hints"] {
+        assert!(!defs.contains(other), "{other} is not a channel's: {defs:?}");
+    }
+    // Nothing in it speaks of another kind.
+    let mut words = Vec::new();
+    all_words(&slice, &mut words);
+    for word in &words {
+        for other in ["integration", "place_", "sandbox", "webhook_secret", "deprecated"] {
+            assert!(!word.contains(other), "{other} in {word:?}");
+        }
+    }
+}
+
+#[test]
+fn every_channel_validates_against_the_channel_slice() {
+    let slice = channel_slice();
+    let validator = Validator::new(&slice);
+    let mut channels = BTreeSet::new();
+    for (dir, manifest) in packages() {
+        if manifest["kind"] != "channel" {
+            continue;
+        }
+        // No channel Pill ships takes webhooks: the legacy path lives only
+        // in a test fixture.
+        assert_ne!(manifest["capabilities"]["inbound"], "webhook", "{}", dir.display());
+        let wrong = validator.validate(&manifest);
+        assert!(wrong.is_empty(), "{}: {}", dir.display(), list(&wrong));
+        channels.insert(dir.file_name().unwrap().to_string_lossy().into_owned());
+    }
+    assert!(channels.is_superset(&set(&["sendblue", "linq", "photon", "telegram", "whatsapp", "template-channel"])), "{channels:?}");
+    // A channel made from the template.
+    let wrong = validator.validate(&outbound_template());
+    assert!(wrong.is_empty(), "the outbound template: {}", list(&wrong));
+    // And the channel examples the guide shows.
+    let guide = std::fs::read_to_string(pill_dir().join("docs/plugins/channel.md")).unwrap();
+    let examples: Vec<Value> = manifest_examples("docs/plugins/channel.md", &guide).into_iter().filter(|example| example["kind"] == "channel").collect();
+    assert!(!examples.is_empty(), "channel.md shows a channel manifest");
+    for example in examples {
+        let wrong = validator.validate(&example);
+        assert!(wrong.is_empty(), "channel.md, {}: {}", example["id"], list(&wrong));
+    }
+}
+
+#[test]
+fn the_channel_slice_refuses_webhooks_and_other_kinds() {
+    let slice = channel_slice();
+    let cases = Cases { validator: Validator::new(&slice) };
+    cases.valid("Sendblue", channel(), |_| {});
+    cases.valid("Template channel", outbound_template(), |_| {});
+    cases.refused("a public webhook", outbound_template(), |m| m["permissions"]["public_webhook"] = json!(true), "/permissions/public_webhook", "false");
+    cases.refused("a public webhook said false", outbound_template(), |m| m["permissions"]["public_webhook"] = json!(false), "/permissions/public_webhook", "false");
+    cases.refused(
+        "a webhook secret",
+        outbound_template(),
+        |m| m["auth"].as_array_mut().unwrap().push(json!({ "name": "webhook", "kind": "webhook_secret", "label": "Webhook secret" })),
+        "/auth/1/kind",
+        "enum",
+    );
+    cases.refused("inbound by webhook", outbound_template(), |m| m["capabilities"]["inbound"] = json!("webhook"), "/capabilities/inbound", "enum");
+    cases.refused("another kind", channel(), |m| m["kind"] = json!("integration"), "/kind", "const");
+    cases.refused("a channel without addresses", channel(), |m| remove_at(m, "/capabilities/addresses"), "/capabilities", "required");
+    cases.refused("a channel whose auth is one object", channel(), |m| m["auth"] = json!({ "flow": "none" }), "/auth", "type");
+    cases.refused(
+        "a webhook check on a sign-in",
+        outbound_template(),
+        |m| m["auth"][0]["verify"] = json!({ "header": "x-example-signature", "scheme": "hmac_sha256" }),
+        "/auth/0/verify",
+        "false",
+    );
+    // The legacy webhook fixture (the path the tests still cover) is
+    // refused by exactly its webhook fields.
+    let legacy = webhook_fixture();
+    let wrong = cases.validator.validate(&legacy);
+    let mut refused: Vec<(String, String)> = wrong.iter().map(|w| (w.at.clone(), w.keyword.clone())).collect();
+    refused.sort();
+    assert_eq!(
+        refused,
+        [("/auth/1/kind", "enum"), ("/auth/1/verify", "false"), ("/capabilities/inbound", "enum"), ("/permissions/public_webhook", "false")].map(|(at, keyword)| (at.to_owned(), keyword.to_owned())),
+        "{}",
+        list(&wrong)
+    );
+}
+
+/// The slice keeps the whole schema's top-level `allOf` only in part: of
+/// its `kind` branches, the channel's. A rule added there for every kind
+/// would not reach the slice, so it must be carried into both slicers
+/// (`brief.rs` `channel_slice`, `briefs.ts` `channelSchema`) first.
+#[test]
+fn the_top_level_all_of_holds_only_the_kind_branches() {
+    let schema = schema();
+    let branches = schema["allOf"].as_array().expect("a top-level allOf");
+    let kinds: Vec<Value> = branches
+        .iter()
+        .map(|branch| {
+            assert_eq!(keys(branch), set(&["if", "then"]), "only kind branches, so the channel slice misses no rule: {branch}");
+            let kind = &branch["if"]["properties"]["kind"]["const"];
+            assert_eq!(branch["if"], json!({ "type": "object", "properties": { "kind": { "const": kind } }, "required": ["kind"] }));
+            assert_eq!(branch["then"], json!({ "$ref": format!("#/$defs/{}", kind.as_str().unwrap()) }));
+            kind.clone()
+        })
+        .collect();
+    assert_eq!(kinds, [json!("channel"), json!("integration"), json!("place"), json!("sandbox")]);
+    assert_eq!(channel_slice()["allOf"], json!([{ "$ref": "#/$defs/channel" }]));
+}
+
+/// The pointers under `at` where `whole` and `slice` differ, as paths.
+fn differences(whole: &Value, slice: &Value, at: &mut Vec<String>, into: &mut Vec<Vec<String>>) {
+    if whole == slice {
+        return;
+    }
+    match (whole, slice) {
+        (Value::Object(a), Value::Object(b)) => {
+            let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            for name in names {
+                at.push(name.clone());
+                differences(a.get(name).unwrap_or(&Value::Null), b.get(name).unwrap_or(&Value::Null), at, into);
+                at.pop();
+            }
+        }
+        _ => into.push(at.clone()),
+    }
+}
+
+/// A value as `briefs.ts` writes it: each piece of it that the source holds
+/// word for word (a string or `false` whole; an object's fields one by one).
+fn ts_pieces(value: &Value) -> Vec<String> {
+    fn literal(value: &Value) -> String {
+        match value {
+            Value::Array(items) => format!("[{}]", items.iter().map(literal).collect::<Vec<_>>().join(", ")),
+            other => other.to_string(),
+        }
+    }
+    match value {
+        Value::Object(fields) => fields.iter().map(|(name, inner)| format!("{name}: {}", literal(inner))).collect(),
+        other => vec![literal(other)],
+    }
+}
+
+/// The Settings brief (`briefs.ts`, `channelSchema`) slices the schema as
+/// `brief.rs` does: it changes the same fields, each to the same words, and
+/// keeps the rest of the slice the same.
+#[test]
+fn the_settings_brief_slices_alike() {
+    let source = std::fs::read_to_string(pill_dir().join("client/app/src/settings/briefs.ts")).unwrap();
+    let body = source.split("export function channelSchema(").nth(1).expect("briefs.ts has channelSchema");
+    let body = &body[..body.find("\n}\n").expect("channelSchema ends")];
+    let whole = schema();
+    let slice = channel_slice();
+
+    // Each field briefs.ts sets, in order, and where its setting ends.
+    let call = Regex::new(r#"\bset\(\[((?:"[a-z_]+"(?:, )?)+)\], "#).unwrap();
+    let calls: Vec<(Vec<String>, usize, usize)> = call
+        .captures_iter(body)
+        .map(|found| {
+            let path = found[1].split(", ").map(|name| name.trim_matches('"').to_owned()).collect();
+            let all = found.get(0).unwrap();
+            (path, all.start(), all.end())
+        })
+        .collect();
+    assert!(calls.len() >= 10, "{calls:?}");
+    let rest_at = body.find("const slice").expect("the slice is put together");
+    for (n, (path, _, end)) in calls.iter().enumerate() {
+        let until = calls.get(n + 1).map_or(rest_at, |next| next.1);
+        let written = &body[*end..until];
+        let pointer = format!("/{}", path.join("/"));
+        let value = slice["properties"].pointer(&pointer).unwrap_or_else(|| panic!("brief.rs's slice has no {pointer}"));
+        for piece in ts_pieces(value) {
+            assert!(written.contains(&piece), "briefs.ts sets {pointer} to what brief.rs does: {piece} is not in {written:?}");
+        }
+    }
+
+    // brief.rs changes no field briefs.ts leaves as it is.
+    let mut changed = Vec::new();
+    differences(&whole["properties"], &slice["properties"], &mut Vec::new(), &mut changed);
+    assert!(!changed.is_empty());
+    for path in changed {
+        assert!(calls.iter().any(|(set, _, _)| path.starts_with(set)), "brief.rs changes /{} and briefs.ts does not", path.join("/"));
+    }
+
+    // The rest: the same title and description, `$id`, `allOf`, and the
+    // whole schema's own `$schema`, `type`, `required` and `$defs`.
+    let rest = &body[rest_at..];
+    for field in ["title", "description"] {
+        let piece = format!("{field}: {}", slice[field]);
+        assert!(rest.contains(&piece), "briefs.ts's {field}: {piece}");
+    }
+    assert!(rest.contains(r#".replace(".schema.json", ".channel.schema.json")"#));
+    assert_eq!(slice["$id"].as_str().unwrap(), whole["$id"].as_str().unwrap().replace(".schema.json", ".channel.schema.json"));
+    assert!(rest.contains(r##"allOf: [{ $ref: "#/$defs/channel" }]"##));
+    assert_eq!(keys(&slice), set(&["$schema", "$id", "title", "description", "type", "required", "properties", "allOf", "$defs"]));
+    for same in ["$schema", "type", "required"] {
+        assert_eq!(slice[same], whole[same], "{same}");
+        assert!(rest.contains(&format!("{same}: whole.{same}")), "briefs.ts keeps {same}");
+    }
+    for (name, def) in slice["$defs"].as_object().unwrap() {
+        assert_eq!(def, &whole["$defs"][name], "$defs/{name} is the whole schema's");
+    }
+}
+
+#[test]
+fn blocked_flags_are_one_flag_each_and_only_for_a_program() {
+    let schema = schema();
+    let runtime = &schema["$defs"]["runtime"]["properties"];
+    let entry = &runtime["blocked_flags"]["items"];
+    // One rule in the schema and in `IntegrationManifest::check`, and the
+    // subcommand words are the blocked subcommands' own.
+    assert_eq!(entry["properties"]["flag"]["pattern"], pill_plugin::integration::BLOCKED_FLAG_PATTERN);
+    assert_eq!(entry["properties"]["subcommand"]["items"], runtime["blocked_subcommands"]["items"]["items"]);
+    assert_eq!(entry["additionalProperties"], false);
+    assert_eq!(entry["properties"]["subcommand"]["minItems"], 1);
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    for (what, flags) in [
+        ("a global long flag", json!([{ "flag": "--rc" }])),
+        ("a short flag", json!([{ "flag": "-L" }])),
+        ("a single-dash long flag", json!([{ "flag": "-rc" }])),
+        ("a flag under one subcommand", json!([{ "subcommand": ["sync"], "flag": "--webhook" }])),
+        ("a flag under two subcommand words", json!([{ "subcommand": ["alias", "set"], "flag": "-s" }])),
+        ("a flag named like a webhook secret", json!([{ "subcommand": ["sync"], "flag": "--webhook-secret" }])),
+    ] {
+        cases.valid(what, template(), |m| m["runtime"]["blocked_flags"] = flags.clone());
+    }
+    cases.refused("blocked flags on a remote MCP", remote(), |m| m["runtime"]["blocked_flags"] = json!([{ "flag": "--rc" }]), "/runtime/blocked_flags", "false");
+    // A level's own block (`tier`): below a level that may pass it, never admin.
+    for tier in ["read_only", "standard"] {
+        cases.valid(&format!("a flag blocked at {tier}"), template(), |m| m["runtime"]["blocked_flags"] = json!([{ "subcommand": ["sync"], "flag": "--include", "tier": tier }]));
+    }
+    cases.refused("a flag blocked at admin alone", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "flag": "--include", "tier": "admin" }]), "/runtime/blocked_flags/0/tier", "enum");
+    cases.refused("an entry with no flag", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "subcommand": ["sync"] }]), "/runtime/blocked_flags/0", "required");
+    cases.refused("an entry with an unknown field", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "flag": "--rc", "why": "x" }]), "/runtime/blocked_flags/0/why", "false");
+    for flag in ["rc", "-", "--", "---bad", "--flag=val", "--flag val", "-=", "", " --rc", "--rc\t", "--rc\n"] {
+        cases.refused(&format!("the flag {flag:?}"), template(), |m| m["runtime"]["blocked_flags"] = json!([{ "flag": flag }]), "/runtime/blocked_flags/0/flag", "pattern");
+    }
+    cases.refused("an empty subcommand", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "subcommand": [], "flag": "--rc" }]), "/runtime/blocked_flags/0/subcommand", "minItems");
+    cases.refused("a subcommand written as a flag", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "subcommand": ["--flag"], "flag": "--rc" }]), "/runtime/blocked_flags/0/subcommand/0", "pattern");
+    cases.refused("a subcommand of two words in one", template(), |m| m["runtime"]["blocked_flags"] = json!([{ "subcommand": ["alias set"], "flag": "-s" }]), "/runtime/blocked_flags/0/subcommand/0", "pattern");
+    cases.refused("blocked flags as one object", template(), |m| m["runtime"]["blocked_flags"] = json!({ "flag": "--rc" }), "/runtime/blocked_flags", "type");
+}
+
+#[test]
+fn a_non_path_flag_allows_a_leading_slash_or_several_values_under_a_subcommand_alone() {
+    let schema = schema();
+    let entry = &schema["$defs"]["runtime"]["properties"]["non_path_flags"]["items"];
+    assert_eq!(entry["properties"]["flag"]["pattern"], pill_plugin::integration::NON_PATH_FLAG_PATTERN);
+    assert_eq!(entry["properties"]["allow_leading_slash"]["default"], false);
+    assert_eq!(entry["properties"]["multiple"]["default"], false);
+    let cases = Cases { validator: Validator::new(&schema) };
+    for (what, rules) in [
+        ("a filter everywhere", json!([{ "flag": "--jq" }])),
+        ("a key under an operation", json!([{ "subcommand": ["ssm", "get-parameter"], "flag": "--name", "allow_leading_slash": true }])),
+        ("keys under an operation", json!([{ "subcommand": ["ssm", "get-parameters"], "flag": "--names", "allow_leading_slash": true, "multiple": true }])),
+        ("several values, no leading slash", json!([{ "subcommand": ["ssm", "describe-parameters"], "flag": "--parameter-filters", "multiple": true }])),
+        ("both off everywhere", json!([{ "flag": "--jq", "allow_leading_slash": false, "multiple": false }])),
+    ] {
+        cases.valid(what, template(), |m| m["runtime"]["non_path_flags"] = rules.clone());
+    }
+    cases.refused("a leading slash everywhere", template(), |m| m["runtime"]["non_path_flags"] = json!([{ "flag": "--name", "allow_leading_slash": true }]), "/runtime/non_path_flags/0", "required");
+    cases.refused("several values everywhere", template(), |m| m["runtime"]["non_path_flags"] = json!([{ "flag": "--names", "multiple": true }]), "/runtime/non_path_flags/0", "required");
+    cases.refused("a leading slash as a word", template(), |m| m["runtime"]["non_path_flags"] = json!([{ "subcommand": ["ssm", "get-parameter"], "flag": "--name", "allow_leading_slash": "yes" }]), "/runtime/non_path_flags/0/allow_leading_slash", "type");
+}
+
+#[test]
+fn blocked_arg_prefixes_are_short_words_and_only_for_a_program() {
+    let schema = schema();
+    let runtime = &schema["$defs"]["runtime"]["properties"];
+    let entry = &runtime["blocked_arg_prefixes"]["items"];
+    // One rule in the schema and in `IntegrationManifest::check`: a word as
+    // a blocked subcommand's is, at most `BLOCKED_ARG_PREFIX_MAX` long.
+    assert_eq!(entry["pattern"], runtime["blocked_subcommands"]["items"]["items"]["pattern"]);
+    assert_eq!(entry["maxLength"], pill_plugin::integration::BLOCKED_ARG_PREFIX_MAX);
+    assert_eq!(runtime["blocked_arg_prefixes"]["uniqueItems"], true);
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    for (what, prefixes) in [("a pipe", json!(["|"])), ("addresses", json!(["|", "http://", "https://"])), ("none", json!([]))] {
+        cases.valid(what, template(), |m| m["runtime"]["blocked_arg_prefixes"] = prefixes.clone());
+    }
+    cases.refused("value prefixes on a remote MCP", remote(), |m| m["runtime"]["blocked_arg_prefixes"] = json!(["|"]), "/runtime/blocked_arg_prefixes", "false");
+    for prefix in ["", "-x", " |", "a b", "|\t"] {
+        cases.refused(&format!("the prefix {prefix:?}"), template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!([prefix]), "/runtime/blocked_arg_prefixes/0", "pattern");
+    }
+    cases.refused("a prefix too long", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!(["x".repeat(33)]), "/runtime/blocked_arg_prefixes/0", "maxLength");
+    cases.refused("a prefix twice", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!(["|", "|"]), "/runtime/blocked_arg_prefixes", "uniqueItems");
+    cases.refused("value prefixes as one string", template(), |m| m["runtime"]["blocked_arg_prefixes"] = json!("|"), "/runtime/blocked_arg_prefixes", "type");
+}
+
+#[test]
+fn blocked_flag_value_suffixes_are_one_flag_a_short_suffix_and_only_for_a_cli() {
+    let schema = schema();
+    let runtime = &schema["$defs"]["runtime"]["properties"];
+    let entry = &runtime["blocked_flag_value_suffixes"]["items"];
+    // One rule in the schema and in `IntegrationManifest::check`.
+    assert_eq!(entry["properties"]["flag"]["pattern"], pill_plugin::integration::NON_PATH_FLAG_PATTERN);
+    assert_eq!(entry["properties"]["suffix"]["maxLength"], pill_plugin::integration::BLOCKED_FLAG_VALUE_SUFFIX_MAX);
+    assert_eq!(entry["properties"]["strip_after"]["items"]["maxLength"], pill_plugin::integration::BLOCKED_FLAG_VALUE_STRIP_AFTER_MAX);
+    let cases = Cases { validator: Validator::new(&schema) };
+    let rule = json!({ "flag": "-t", "suffix": "lua", "strip_after": ["+", "-"] });
+    for (what, rules) in [("a short flag", json!([rule.clone()])), ("a long flag, no strip_after", json!([{ "flag": "--to", "suffix": "lua" }])), ("none", json!([]))] {
+        cases.valid(what, template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = rules.clone());
+    }
+    cases.refused("value suffixes on a remote MCP", remote(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([rule.clone()]), "/runtime/blocked_flag_value_suffixes", "false");
+    for flag in ["-st", "--to=x", "-", "--", "t", "--t o"] {
+        cases.refused(&format!("the flag {flag:?}"), template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": flag, "suffix": "lua" }]), "/runtime/blocked_flag_value_suffixes/0/flag", "pattern");
+    }
+    cases.refused("a suffix with whitespace", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "l ua" }]), "/runtime/blocked_flag_value_suffixes/0/suffix", "pattern");
+    cases.refused("a suffix too long", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "x".repeat(65) }]), "/runtime/blocked_flag_value_suffixes/0/suffix", "maxLength");
+    cases.refused("a delimiter twice", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip_after": ["+", "+"] }]), "/runtime/blocked_flag_value_suffixes/0/strip_after", "uniqueItems");
+    cases.refused("a delimiter too long", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip_after": ["123456789"] }]), "/runtime/blocked_flag_value_suffixes/0/strip_after/0", "maxLength");
+    cases.refused("no suffix", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t" }]), "/runtime/blocked_flag_value_suffixes/0", "required");
+    cases.refused("an unknown field", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip": ["+"] }]), "/runtime/blocked_flag_value_suffixes/0/strip", "false");
+}
+
+/// A whole `extension_pair`, as Your Browser declares it.
+fn extension_pair() -> Value {
+    json!({
+        "extension_name": "Example",
+        "stores": [{ "browser": "chrome", "name": "Chrome", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/abc" }],
+        "enable_instructions": "Add the extension to {browser}.",
+        "pair_args": ["daemon", "pair"],
+        "pair_link_regex": "ws://127\\.0\\.0\\.1:[0-9]+/#pair\\.[A-Za-z0-9]+",
+        "pair_instructions": "Paste the link into the extension.",
+        "pair_note": "So nothing else on this machine can pose as Pill",
+        "verify_args": ["doctor", "--json"],
+        "smoke_test_args": ["session", "start", "--json"],
+        "smoke_cleanup_args": ["session", "stop", "{session_id}"],
+        "test_note": "A window opens and closes in the background",
+        "revoke_one_args": ["daemon", "revoke", "{browser_id}"],
+        "trust_disclosure": ["Agents work in your own {browser}.", "They work in a window of their own."]
+    })
+}
+
+/// Two ways in: a browser sign-in and a token, both on a server typed first.
+fn two_ways() -> Value {
+    let host = json!({ "name": "host", "label": "Server", "type": "host", "env": "EXAMPLE_HOST", "default": "example.com" });
+    json!({
+        "providers_label": "How to connect",
+        "providers": [
+            { "id": "browser", "name": "Browser sign-in", "flow": "oauth_pkce", "fields": [host],
+              "oauth": { "authorize_url": "https://{host}/oauth/authorize", "token_url": "https://{host}/oauth/token", "client_id": "pill",
+                         "scopes": { "read_only": ["read"], "standard": ["read", "write"] } } },
+            { "id": "token", "name": "Access token", "flow": "api_key_guided", "fields": [host],
+              "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token", "create_url": "https://{host}/-/tokens",
+                            "permissions": { "read_only": ["read_api"], "standard": ["api"] } }],
+              "test_args": ["auth", "status"] }
+        ]
+    })
+}
+
+/// Sections 6.6 and 6.7 of the integrations spec, and `extension_pair`:
+/// each rule refuses exactly what it is meant to, alone.
+#[test]
+fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let built_in = |m: &mut Value| m["built_in"] = json!(true);
+
+    // Names and shelves.
+    cases.valid("a job's name with other names", template(), |m| {
+        m["display_name"] = json!("Deploy Status");
+        m["aliases"] = json!(["Example", "CI"]);
+    });
+    cases.refused("a shelf of another category", template(), |m| m["subcategory"] = json!("web"), "/subcategory", "enum");
+    cases.refused("a shelf where there are none", template(), |m| m["category"] = json!("projects_tasks"), "/subcategory", "false");
+    cases.valid("no shelf where there are none", template(), |m| {
+        m["category"] = json!("projects_tasks");
+        remove_at(m, "/subcategory");
+    });
+    cases.refused("a display name past 26 characters", template(), |m| m["display_name"] = json!("A Name Far Too Long To Read"), "/display_name", "maxLength");
+    cases.refused("more than 12 other names", template(), |m| m["aliases"] = json!((0..13).map(|n| format!("alias {n}")).collect::<Vec<_>>()), "/aliases", "maxItems");
+    cases.refused("another name past 32 characters", template(), |m| m["aliases"] = json!(["x".repeat(33)]), "/aliases/0", "maxLength");
+
+    // A built-in's line: at most 56 characters, no stop, no jargon.
+    cases.valid("a custom plugin keeps 90 characters", template(), |m| m["summary"] = json!("x".repeat(90)));
+    cases.refused("a built-in line past 56 characters", template(), |m| {
+        built_in(m);
+        m["summary"] = json!("x".repeat(57));
+    }, "/summary", "maxLength");
+    cases.refused("a built-in line with a full stop", template(), |m| {
+        built_in(m);
+        m["summary"] = json!("Deploys and their status.");
+    }, "/summary", "pattern");
+    for jargon in ["Runs the CLI for you", "Syncs CalDAV calendars", "Runs sql over files", "A headless renderer"] {
+        cases.refused(&format!("a built-in line that says {jargon:?}"), template(), |m| {
+            built_in(m);
+            m["summary"] = json!(jargon);
+        }, "/summary", "not");
+    }
+    cases.valid("a banned word inside another word is not one", template(), |m| {
+        built_in(m);
+        m["summary"] = json!("Clicks through markdowns of client sites");
+    });
+    cases.refused("a built-in with no line", template(), |m| {
+        built_in(m);
+        remove_at(m, "/summary");
+    }, "", "required");
+
+    // One way in, or several, never both.
+    cases.valid("two ways in", template(), |m| m["auth"] = two_ways());
+    cases.refused("a flow and providers", template(), |m| {
+        m["auth"] = two_ways();
+        m["auth"]["flow"] = json!("none");
+    }, "/auth/flow", "propertyNames");
+    cases.refused("one provider", template(), |m| {
+        let mut ways = two_ways();
+        ways["providers"].as_array_mut().unwrap().truncate(1);
+        m["auth"] = ways;
+    }, "/auth/providers", "minItems");
+    cases.refused("neither a flow nor providers", template(), |m| m["auth"] = json!({}), "/auth", "required");
+    cases.refused("a providers label with no providers", template(), |m| m["auth"]["providers_label"] = json!("Provider"), "/auth/providers_label", "false");
+    cases.refused("a provider that cannot sign in", template(), |m| {
+        let mut ways = two_ways();
+        remove_at(&mut ways, "/providers/1/secrets");
+        m["auth"] = ways;
+    }, "/auth/providers/1", "required");
+    // One of several ways may leave its proof to the hub's own probe.
+    cases.valid("a provider proved by the hub's own probe", template(), |m| {
+        let mut ways = two_ways();
+        remove_at(&mut ways, "/providers/1/test_args");
+        m["auth"] = ways;
+    });
+    cases.refused("a remote MCP with several ways in", remote(), |m| m["auth"] = two_ways(), "/auth", "required");
+
+    // Inputs.
+    let field = |m: &mut Value, field: Value| m["auth"]["fields"] = json!([field]);
+    cases.valid("a select that moves a port", template(), |m| {
+        m["auth"]["fields"] = json!([
+            { "name": "imap_host", "label": "IMAP server", "type": "host", "port": { "name": "imap_port", "default": 993 } },
+            { "name": "imap_security", "label": "IMAP security", "type": "select", "default": "tls",
+              "options": [{ "value": "tls", "label": "TLS", "set": { "imap_port": 993 } }, { "value": "starttls", "label": "STARTTLS", "set": { "imap_port": 143 } }] }
+        ]);
+    });
+    cases.refused("a select with no options", template(), |m| field(m, json!({ "name": "region", "label": "Region", "type": "select" })), "/auth/fields/0", "required");
+    cases.refused("options on a text field", template(), |m| field(m, json!({ "name": "org", "label": "Organization", "options": [{ "value": "a", "label": "A" }] })), "/auth/fields/0/options", "false");
+    cases.refused("a port on a text field", template(), |m| field(m, json!({ "name": "org", "label": "Organization", "port": { "name": "p", "default": 1 } })), "/auth/fields/0/port", "false");
+    cases.refused("a field of an unknown type", template(), |m| field(m, json!({ "name": "org", "label": "Organization", "type": "password" })), "/auth/fields/0/type", "enum");
+    cases.refused("a key page over plain http", template(), |m| m["auth"]["secrets"][0]["create_url"] = json!("http://example.com/tokens"), "/auth/secrets/0/create_url", "pattern");
+    cases.valid("a key page that follows a choice", template(), |m| {
+        m["auth"]["fields"] = json!([{ "name": "site", "label": "Site", "type": "select", "options": [{ "value": "us", "label": "US", "vars": { "app": "app.example.com" } }, { "value": "eu", "label": "EU", "vars": { "app": "app.example.eu" } }] }]);
+        m["auth"]["secrets"][0]["create_url"] = json!("https://{site.app}/settings/api-keys");
+    });
+    cases.refused("a file secret with a pattern", template(), |m| {
+        m["auth"]["secrets"][0]["kind"] = json!("file");
+        m["auth"]["secrets"][0]["pattern"] = json!("^.+$");
+    }, "/auth/secrets/0/pattern", "false");
+    cases.refused("permissions at a level that is not one", template(), |m| m["auth"]["secrets"][0]["permissions"] = json!({ "owner": ["Everything"] }), "/auth/secrets/0/permissions/owner", "propertyNames");
+    cases.refused("scopes at a level that is not one", template(), |m| {
+        m["auth"] = json!({ "flow": "oauth_pkce", "oauth": { "authorize_url": "https://example.com/a", "token_url": "https://example.com/t", "client_id": "pill", "scopes": { "owner": ["all"] } } });
+    }, "/auth/oauth/scopes", "anyOf");
+
+    // Browser extensions: on the browser's own machine, as a local program.
+    let paired = |m: &mut Value| {
+        m["auth"] = json!({ "flow": "extension_pair", "extension_pair": extension_pair() });
+        m["runtime"]["execution_locality"] = json!("local_host_only");
+    };
+    cases.valid("a paired browser extension", template(), paired);
+    cases.refused("an extension pair on any machine", template(), |m| {
+        paired(m);
+        m["runtime"]["execution_locality"] = json!("any_node");
+    }, "/runtime/execution_locality", "const");
+    cases.refused("extension_pair with nothing to pair", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair");
+    }, "/auth", "required");
+    cases.refused("an extension pair under another flow", template(), |m| m["auth"]["extension_pair"] = extension_pair(), "/auth/flow", "const");
+    cases.refused("a smoke cleanup with no smoke test", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/smoke_test_args");
+    }, "/auth/extension_pair", "required");
+    cases.refused("a pairing link that lasts a day", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["pair_ttl_secs"] = json!(86400);
+    }, "/auth/extension_pair/pair_ttl_secs", "maximum");
+    cases.refused("a store that is not a browser", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["stores"][0]["browser"] = json!("netscape");
+    }, "/auth/extension_pair/stores/0/browser", "enum");
+    cases.refused("an extension pair that discloses nothing", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/trust_disclosure");
+    }, "/auth/extension_pair", "required");
+    cases.refused("a disclosure that is one string, not paragraphs", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["trust_disclosure"] = json!("Agents act in your own browser.");
+    }, "/auth/extension_pair/trust_disclosure", "type");
+    cases.refused("a pairing row with a full stop", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["pair_note"] = json!("So nothing else can pose as Pill.");
+    }, "/auth/extension_pair/pair_note", "pattern");
+    cases.refused("a test row past 56 characters", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["test_note"] = json!("x".repeat(57));
+    }, "/auth/extension_pair/test_note", "maxLength");
+    cases.refused("a store with no name for the choice", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/stores/0/name");
+    }, "/auth/extension_pair/stores/0", "required");
+    cases.refused("an extension pair with nothing to say while it waits", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/enable_instructions");
+    }, "/auth/extension_pair", "required");
+
+    // About and instead (6.7, B0.6b).
+    cases.valid("a page sentence and the entry it is taken for", template(), |m| {
+        m["about"] = json!("It starts with none of your sign-ins.");
+        m["instead"] = json!({ "id": "dev.example.other", "says": "To use your own instead, use" });
+    });
+    cases.refused("an about with no stop", template(), |m| m["about"] = json!("It starts with none of your sign-ins"), "/about", "pattern");
+    cases.refused("an about past 120 characters", template(), |m| m["about"] = json!(format!("{}.", "x".repeat(120))), "/about", "maxLength");
+    cases.refused("an instead with no id", template(), |m| m["instead"] = json!({ "says": "Use" }), "/instead", "required");
+    cases.refused("an instead that ends in a stop", template(), |m| m["instead"] = json!({ "id": "dev.example.other", "says": "Use this." }), "/instead/says", "pattern");
+    cases.refused("an instead with a space at its end", template(), |m| m["instead"] = json!({ "id": "dev.example.other", "says": "Use " }), "/instead/says", "pattern");
+    cases.refused("an about with a space at its start", template(), |m| m["about"] = json!(" It starts with none of your sign-ins."), "/about", "pattern");
+    cases.refused("a built-in line with a space at its end", template(), |m| {
+        built_in(m);
+        m["summary"] = json!("Deploys and their status ");
+    }, "/summary", "pattern");
+    cases.refused("a level that lists nothing", template(), |m| m["auth"]["secrets"][0]["permissions"] = json!({ "read_only": ["Read"], "admin": [] }), "/auth/secrets/0/permissions/admin", "minItems");
+
+    // B0.7 Step 4: the browser's machine, setup-only cleanups and levels.
+    // `#26009`: other machines reach it by default; its manifest's word is read, never refused.
+    cases.valid("an extension pair whose manifest says other machines may reach it", template(), |m| {
+        paired(m);
+        m["runtime"]["proxy_allowed"] = json!(true);
+    });
+    cases.refused("an extension pair no machine keeps", template(), |m| {
+        paired(m);
+        m["runtime"]["per_machine"] = json!(false);
+    }, "/runtime/per_machine", "const");
+    cases.refused("a provider that pairs a browser on any machine", template(), |m| {
+        m["auth"] = json!({ "providers": [
+            { "id": "browser", "name": "Browser", "flow": "extension_pair", "extension_pair": extension_pair() },
+            { "id": "none", "name": "Nothing", "flow": "none" }
+        ] });
+    }, "/runtime/execution_locality", "const");
+    cases.refused("a provider signing in to a hosted server from a program", template(), |m| {
+        m["auth"] = json!({ "providers": [
+            { "id": "remote", "name": "Hosted", "flow": "remote_mcp_oauth" },
+            { "id": "none", "name": "Nothing", "flow": "none" }
+        ] });
+    }, "/runtime/mode", "const");
+    cases.refused("a smoke test with no cleanup", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/smoke_cleanup_args");
+    }, "/auth/extension_pair", "required");
+    cases.valid("no smoke test, and no test row", template(), |m| {
+        paired(m);
+        for key in ["smoke_test_args", "smoke_cleanup_args", "test_note"] {
+            remove_at(m, &format!("/auth/extension_pair/{key}"));
+        }
+    });
+    cases.refused("a test row with no test", template(), |m| {
+        paired(m);
+        remove_at(m, "/auth/extension_pair/smoke_test_args");
+        remove_at(m, "/auth/extension_pair/smoke_cleanup_args");
+    }, "/auth/extension_pair", "required");
+    cases.refused("a Chrome store that is not the Chrome Web Store", template(), |m| {
+        paired(m);
+        m["auth"]["extension_pair"]["stores"][0]["url"] = json!("https://extensions.example.com/chrome/abc");
+    }, "/auth/extension_pair/stores/0/url", "pattern");
+    cases.refused("a test cleanup with no test", template(), |m| {
+        m["auth"] = json!({ "flow": "none", "test_cleanup_args": ["session", "stop"] });
+    }, "/auth", "required");
+    cases.valid("a test and its cleanup", template(), |m| m["auth"]["test_cleanup_args"] = json!(["session", "stop"]));
+    cases.valid("Read-only runs only what it lists", template(), |m| m["runtime"]["tier_subcommands"] = json!({ "read_only": [["status"], ["deploys", "list"]] }));
+    cases.refused("a level that is not one", template(), |m| m["runtime"]["tier_subcommands"] = json!({ "owner": [["status"]] }), "/runtime/tier_subcommands/owner", "propertyNames");
+    cases.refused("a level that allows nothing", template(), |m| m["runtime"]["tier_subcommands"] = json!({ "read_only": [] }), "/runtime/tier_subcommands/read_only", "minItems");
+    cases.refused("a level that allows a flag", template(), |m| m["runtime"]["tier_subcommands"] = json!({ "read_only": [["--all"]] }), "/runtime/tier_subcommands/read_only/0/0", "pattern");
+    cases.valid("one config folder per machine", template(), |m| {
+        m["runtime"]["execution_locality"] = json!("local_host_only");
+        m["profiles"]["config_dir_scope"] = json!("per_machine");
+    });
+    cases.refused("a config folder per something else", template(), |m| m["profiles"]["config_dir_scope"] = json!("per_user"), "/profiles/config_dir_scope", "enum");
+}
+
+/// A `uv` `package_spec` may carry PEP 508 extras, and the schema and the
+/// Rust validator agree on every form.
+#[test]
+fn uv_package_specs_may_carry_extras() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let uv = |spec: &str| json!({ "strategy": "uv", "version": "6.6.0", "package_spec": spec });
+    for spec in ["edgartools", "edgartools[ai]", "pkg[a,b-c]", "Pkg.Name[x_y,z.w]"] {
+        cases.valid(&format!("uv {spec}"), template(), |m| m["install"] = uv(spec));
+    }
+    for spec in ["pkg[]", "pkg[a, b]", "pkg [a]", "pkg[a,]", "pkg[,a]", "pkg[-a]", "pkg[[a]]", "pkg[a][b]", "pkg[a", "pkg[a]@https://evil.example/x.whl", "pkg@https://evil.example/x.whl", "pkg;python_version>'3'", "pkg[a];sys_platform=='linux'", "pkg[a]==1.0", "pkg>=1", "./pkg", "-pkg"] {
+        cases.refused(&format!("uv package_spec {spec:?}"), template(), |m| m["install"] = uv(spec), "/install/package_spec", "pattern");
+    }
+    // Extras are uv's alone.
+    for strategy in ["npm", "cargo", "brew_fallback"] {
+        cases.refused(&format!("{strategy} with extras"), template(), |m| m["install"] = json!({ "strategy": strategy, "version": "1.0.0", "package_spec": "tool[ai]" }), "/install/package_spec", "pattern");
+    }
+}
+
+/// `auth.oauth.token_env` is a secret's variable: named like one, never one
+/// that hijacks the program or one pill forces.
+#[test]
+fn an_oauth_token_variable_is_a_secret_variable() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let device = |token_env: &str| json!({ "flow": "device_code", "oauth": { "token_url": "https://example.com/token", "device_url": "https://example.com/device", "token_env": token_env } });
+    cases.valid("an OAuth token variable", template(), |m| m["auth"] = device("EXAMPLE_ACCESS_TOKEN"));
+    cases.valid("PKCE with a token variable", template(), |m| m["auth"] = json!({ "flow": "oauth_pkce", "oauth": { "authorize_url": "https://example.com/authorize", "token_url": "https://example.com/token", "client_id": "pill", "token_env": "SF_ACCESS_TOKEN" } }));
+    for name in ["PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_TLS_REJECT_UNAUTHORIZED", "HTTPS_PROXY", "DO_NOT_TRACK"] {
+        cases.refused(&format!("an OAuth token in {name}"), template(), |m| m["auth"] = device(name), "/auth/oauth/token_env", "not");
+    }
+    cases.refused("an OAuth key not in the list", template(), |m| m["auth"] = json!({ "flow": "device_code", "oauth": { "token_url": "https://example.com/token", "device_url": "https://example.com/device", "token_file": "x" } }), "/auth/oauth/token_file", "propertyNames");
+}
+
+/// `asset_pattern`'s placeholders are documented as filled in, `{goarch}`
+/// among them, and a pattern using them validates.
+#[test]
+fn asset_pattern_placeholders_are_live() {
+    let schema = schema();
+    let description = schema["$defs"]["install"]["properties"]["asset_pattern"]["description"].as_str().expect("asset_pattern is described");
+    for placeholder in ["{version}", "{os}", "{arch}", "{goarch}", "{platform}"] {
+        assert!(description.contains(placeholder), "{placeholder} is documented: {description}");
+    }
+    assert!(!description.contains("do not use them yet"), "{description}");
+    let cases = Cases { validator: Validator::new(&schema) };
+    for pattern in ["{os}-{arch}/example", "{os}-{goarch}/example", "example-{version}/{platform}/example"] {
+        cases.valid(&format!("asset_pattern {pattern}"), template(), |m| m["install"]["asset_pattern"] = json!(pattern));
+    }
+}
+
+// ------------------------------- Plugin Validator & Installer Hardening
+// `waves/active` #13283: the schema and the Rust validator agree on Bun's
+// escape hatches, a uv install's dependency bounds, and optional secrets
+// under `flow: none`. (A bound repeated under another spelling of one name,
+// or one on the package itself, is a cross-field rule the schema cannot
+// say: `uv_verify.rs` holds those for the Rust validator.)
+
+#[test]
+fn buns_escape_hatches_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let names = [
+        "BUN_BE_BUN", "BUN_OPTIONS", "bun_be_bun", "bun_options",
+        // Review 1 P2-1 (#13527): the debugger, and code loaded before the program.
+        "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY", "bun_inspect", "bun_inspect_preload", "bun_inspect_connect_to", "bun_inspect_notify",
+    ];
+    for name in names {
+        for value in ["1", "0", ""] {
+            cases.refused(&format!("an override {name}={value:?}"), template(), |m| m["runtime"]["env_overrides"][name] = json!(value), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        }
+    }
+    for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY"] {
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+        cases.refused(&format!("a config folder in {name}"), template(), |m| m["profiles"]["config_dir_env"] = json!(name), "/profiles/config_dir_env", "not");
+    }
+    cases.valid("Bun's telemetry turned off", template(), |m| m["runtime"]["env_overrides"]["BUN_DISABLE_TELEMETRY"] = json!("1"));
+    // Not Bun's debugger, but pill-node's backstop (`env_reserved`) refuses
+    // every `BUN_INSPECT*` at every run, so the schema does too.
+    cases.refused("a variable that only starts like Bun's debugger", template(), |m| m["auth"]["secrets"][0]["env"] = json!("BUN_INSPECTOR_TOKEN"), "/auth/secrets/0/env", "not");
+}
+
+/// Platform Enabler E2 Review 1 P2-1 / M4: a JVM's escape hatches (its
+/// class path, IBM's and OpenJ9's options, the `java` macOS's stub runs and
+/// its native library path) are never set, nor named by a secret or a
+/// profile's config variable, whatever their case: the schema refuses what
+/// `DANGEROUS_ENV` refuses.
+#[test]
+fn jvm_escape_hatches_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let names = ["CLASSPATH", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "JAVA_HOME", "JAVA_LIBRARY_PATH"];
+    for name in names.iter().flat_map(|name| [name.to_string(), name.to_ascii_lowercase()]) {
+        for value in ["1", "0", ""] {
+            cases.refused(&format!("an override {name}={value:?}"), template(), |m| m["runtime"]["env_overrides"][name.as_str()] = json!(value), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        }
+    }
+    for name in names {
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+        cases.refused(&format!("a config folder in {name}"), template(), |m| m["profiles"]["config_dir_env"] = json!(name), "/profiles/config_dir_env", "not");
+    }
+    cases.valid("a variable that only starts like a JVM's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("JAVA_HOME_TOKEN"));
+}
+
+/// `#51068` (Review 1 N1, Step 4 P2-2): ImageMagick's configuration and
+/// coder module folders, and its install folder (`MAGICK_HOME`), are never
+/// set, nor named by a secret or a profile's config
+/// variable, whatever their case: the node points `MAGICK_CONFIGURE_PATH` at
+/// its own strict `policy.xml` on a proxied run.
+#[test]
+fn imagemagicks_policy_and_coder_folders_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let names = ["MAGICK_CONFIGURE_PATH", "MAGICK_CODER_MODULE_PATH", "MAGICK_CODER_FILTER_PATH", "MAGICK_HOME"];
+    for name in names.iter().flat_map(|name| [name.to_string(), name.to_ascii_lowercase()]) {
+        cases.refused(&format!("an override {name}"), template(), |m| m["runtime"]["env_overrides"][name.as_str()] = json!("1"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+    }
+    for name in names {
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+        cases.refused(&format!("a config folder in {name}"), template(), |m| m["profiles"]["config_dir_env"] = json!(name), "/profiles/config_dir_env", "not");
+    }
+    cases.valid("a variable that only starts like ImageMagick's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("MAGICK_THREAD_LIMIT"));
+}
+
+#[test]
+fn uv_constraints_are_bounded_and_uv_only() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let uv = |constraints: Value| json!({ "strategy": "uv", "version": "0.1.0", "package_spec": "inbody-api-mcp", "constraints": constraints });
+    for constraints in [json!(["mcp<2"]), json!(["mcp>=1.0,<2", "pydantic~=2.9.0", "httpx!=0.28.0"]), json!(["anyio>=4.0.0rc1,<5.dev0", "Foo.Bar==1.0.post2"]), json!([])] {
+        cases.valid(&format!("uv constraints {constraints}"), template(), |m| m["install"] = uv(constraints.clone()));
+    }
+    for bad in [
+        "mcp",
+        "-r",
+        "--index-url=https://evil.example.com",
+        "mcp @ https://evil.example.com/mcp.whl",
+        "mcp@https://evil.example.com/mcp.whl",
+        "./mcp",
+        "/tmp/mcp<2",
+        "mcp<2;python_version<'3.12'",
+        "mcp < 2",
+        "mcp[cli]<2",
+        "mcp==1.*",
+        "mcp<2,",
+        "mcp=2",
+    ] {
+        cases.refused(&format!("uv constraint {bad:?}"), template(), |m| m["install"] = uv(json!([bad])), "/install/constraints/0", "pattern");
+    }
+    // Review 1 M1 (#13527): `~=` takes two release segments at least.
+    for good in ["pydantic~=2.9", "pydantic~=2.9.0", "mcp~=1.2a1"] {
+        cases.valid(&format!("uv constraint {good}"), template(), |m| m["install"] = uv(json!([good])));
+    }
+    for bad in ["mcp~=1", "mcp~=1a1", "mcp>=1.0,~=2"] {
+        cases.refused(&format!("uv constraint {bad:?}"), template(), |m| m["install"] = uv(json!([bad])), "/install/constraints/0", "pattern");
+    }
+    let long = format!("{}<2", "a".repeat(127));
+    cases.refused("a uv constraint past 128 characters", template(), |m| m["install"] = uv(json!([long])), "/install/constraints/0", "maxLength");
+    let seventeen: Vec<String> = (0..17).map(|n| format!("p{n}<2")).collect();
+    cases.refused("17 uv constraints", template(), |m| m["install"] = uv(json!(seventeen)), "/install/constraints", "maxItems");
+    for (strategy, spec) in [("npm", "tool"), ("cargo", "tool"), ("brew_fallback", "tool")] {
+        cases.refused(&format!("constraints on {strategy}"), template(), |m| m["install"] = json!({ "strategy": strategy, "version": "1.0.0", "package_spec": spec, "constraints": ["mcp<2"] }), "/install/constraints", "false");
+    }
+    cases.refused("constraints on a program already on the node", template(), |m| m["install"] = json!({ "strategy": "system_binary", "package_spec": "tool", "constraints": ["mcp<2"] }), "/install/constraints", "false");
+    cases.refused("constraints on a release download", template(), |m| m["install"]["constraints"] = json!(["mcp<2"]), "/install/constraints", "false");
+}
+
+/// `install.with` (packages installed beside a uv package, for one it
+/// imports but does not declare): an audited built-in's alone (built in,
+/// not `custom`), uv only, 1 to 8 exact `name==version` pins of at most
+/// 128 characters. The schema and the Rust validator agree on each.
+#[test]
+fn packages_installed_beside_a_uv_package_are_exact_pins_of_an_audited_built_in_alone() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let audited = |m: &mut Value| {
+        m["built_in"] = json!(true);
+        m["tier"] = json!("open_source_cli");
+        m["summary"] = json!("Deploys and their status");
+    };
+    let uv = |with: Value| json!({ "strategy": "uv", "version": "12.0.4", "package_spec": "citeurl", "no_auto_update": true, "with": with });
+    for with in [json!(["markdown==3.11.4"]), json!(["a==1", "Foo_Bar.baz==1.0.post2", "pkg==2.0rc1", "dev==1.0a3.dev4"])] {
+        cases.valid(&format!("an audited built-in's install.with {with}"), template(), |m| {
+            audited(m);
+            m["install"] = uv(with.clone());
+        });
+    }
+    for bad in [
+        "markdown",
+        "markdown>=3.11",
+        "markdown<4",
+        "markdown~=3.11",
+        "markdown!=3.11.4",
+        "markdown===3.11.4",
+        "markdown==3.*",
+        "markdown==3.11.4+local",
+        "markdown[extra]==3.11.4",
+        "markdown==3.11.4;python_version<'3.13'",
+        "markdown @ https://example.com/m.whl",
+        "markdown@https://example.com/m.whl",
+        "./markdown-3.11.4-py3-none-any.whl",
+        "-e markdown==3.11.4",
+        "--index-url=https://evil.example==1",
+        " markdown==3.11.4",
+        "markdown ==3.11.4",
+        "markdown==3.11.4\n",
+        "markdown==v3.11.4",
+        "-markdown==3.11.4",
+    ] {
+        cases.refused(&format!("install.with {bad:?}"), template(), |m| {
+            audited(m);
+            m["install"] = uv(json!([bad]));
+        }, "/install/with/0", "pattern");
+    }
+    let long = format!("{}==1", "a".repeat(126));
+    cases.refused("an install.with pin past 128 characters", template(), |m| {
+        audited(m);
+        m["install"] = uv(json!([long]));
+    }, "/install/with/0", "maxLength");
+    let nine: Vec<String> = (0..9).map(|n| format!("p{n}==1")).collect();
+    cases.refused("9 install.with pins", template(), |m| {
+        audited(m);
+        m["install"] = uv(json!(nine));
+    }, "/install/with", "maxItems");
+    cases.refused("an empty install.with", template(), |m| {
+        audited(m);
+        m["install"] = uv(json!([]));
+    }, "/install/with", "minItems");
+    // uv only, even for a built-in.
+    for (strategy, spec) in [("npm", "tool"), ("cargo", "tool"), ("brew_fallback", "tool")] {
+        cases.refused(&format!("install.with on {strategy}"), template(), |m| {
+            audited(m);
+            m["install"] = json!({ "strategy": strategy, "version": "1.0.0", "package_spec": spec, "with": ["markdown==3.11.4"] });
+        }, "/install/with", "false");
+    }
+    cases.refused("install.with on a program already on the node", template(), |m| {
+        audited(m);
+        m["install"] = json!({ "strategy": "system_binary", "package_spec": "tool", "with": ["markdown==3.11.4"] });
+    }, "/install/with", "false");
+    cases.refused("install.with on a release download", template(), |m| {
+        audited(m);
+        m["install"]["with"] = json!(["markdown==3.11.4"]);
+    }, "/install/with", "false");
+    // An audited built-in's alone.
+    cases.refused("a custom manifest's install.with", template(), |m| m["install"] = uv(json!(["markdown==3.11.4"])), "/install/with", "false");
+    cases.refused("a custom-tier manifest that says it is built in", template(), |m| {
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Deploys and their status");
+        m["install"] = uv(json!(["markdown==3.11.4"]));
+    }, "/install/with", "false");
+    cases.refused("a badge on a manifest not built in", template(), |m| {
+        m["tier"] = json!("open_source_cli");
+        m["install"] = uv(json!(["markdown==3.11.4"]));
+    }, "/install/with", "false");
+}
+
+#[test]
+fn a_no_sign_in_way_takes_only_optional_secrets() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let none = |secret: Value| json!({ "flow": "none", "secrets": [secret], "test_args": ["--help"] });
+    let token = json!({ "name": "rpc_token", "env": "EXAMPLE_RPC_TOKEN", "label": "RPC auth token (optional)", "hint": "Only if you set one in the app." });
+    let mut optional = token.clone();
+    optional["required"] = json!(false);
+    cases.valid("an optional secret with no sign-in", template(), |m| m["auth"] = none(optional.clone()));
+    cases.valid("no sign-in and no secrets", template(), |m| m["auth"] = json!({ "flow": "none" }));
+    let mut required = token.clone();
+    required["required"] = json!(true);
+    cases.refused("a required secret with no sign-in", template(), |m| m["auth"] = none(required.clone()), "/auth/secrets/0/required", "const");
+    cases.refused("a secret required by default with no sign-in", template(), |m| m["auth"] = none(token.clone()), "/auth/secrets/0", "required");
+    // A guided key still takes a required one.
+    cases.valid("a required key, guided", template(), |m| m["auth"]["secrets"][0]["required"] = json!(true));
+}
+
+/// A stdio MCP server's `test_mcp_tool`: the schema and the Rust validator
+/// agree on it (itm_01M9STCSF89DRC9NP2EB6X5D9S).
+#[test]
+fn a_stdio_mcp_servers_test_tool_is_checked_alike() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let perplexity = read_json(&pill_dir().join("plugins/integrations/perplexity/pill-plugin.json"));
+    assert_eq!(perplexity["auth"]["test_mcp_tool"]["name"], "perplexity_search");
+    cases.valid("Perplexity as shipped", perplexity.clone(), |_| {});
+    cases.valid("a stdio MCP server with a CLI self-check instead", perplexity.clone(), |m| {
+        m["auth"].as_object_mut().unwrap().remove("test_mcp_tool");
+        m["auth"]["test_args"] = json!(["--self-check"]);
+    });
+    cases.refused("both proofs on one way", perplexity.clone(), |m| m["auth"]["test_args"] = json!(["--help"]), "/auth/test_args", "false");
+    // A test tool's answer may be held to a JSON check (`#20512`): a server
+    // that returns its own error as an ordinary answer then fails.
+    cases.valid("a test tool whose answer is checked", perplexity.clone(), |m| m["auth"]["test_json_match"] = json!({ "status": "success" }));
+    cases.refused("a JSON check of a test tool, expecting an object", perplexity.clone(), |m| m["auth"]["test_json_match"] = json!({ "status": { "ok": true } }), "/auth/test_json_match/status", "anyOf");
+    cases.refused("an api_key_guided server with no proof", perplexity.clone(), |m| {
+        m["auth"].as_object_mut().unwrap().remove("test_mcp_tool");
+    }, "/auth", "anyOf");
+    cases.refused("a tool name MCP does not spell", perplexity.clone(), |m| m["auth"]["test_mcp_tool"]["name"] = json!("a b"), "/auth/test_mcp_tool/name", "pattern");
+    cases.refused("a key the test tool does not take", perplexity, |m| m["auth"]["test_mcp_tool"]["argumnets"] = json!({}), "/auth/test_mcp_tool/argumnets", "propertyNames");
+    cases.refused("a CLI's test tool", template(), |m| {
+        m["auth"].as_object_mut().unwrap().remove("test_args");
+        m["auth"]["test_mcp_tool"] = json!({ "name": "search" });
+    }, "/runtime/mode", "enum");
+}
+
+/// `auth.local_secret_import` and a way's own `os_support`
+/// (`itm_01MA50PFGAF2FQVRDQZ6010EBE`, Flighty's one-click sign-in): the
+/// schema and `IntegrationManifest::check` take and refuse the same ways.
+/// That only a built-in may name an importer is Rust's alone: the schema
+/// cannot tell who ships a manifest.
+#[test]
+fn a_local_secret_import_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let flighty = read_json(&pill_dir().join("plugins/integrations/flighty/pill-plugin.json"));
+    assert_eq!(flighty["auth"]["providers"][0]["local_secret_import"], "flighty_macos_app");
+    cases.valid("Flighty as shipped", flighty.clone(), |_| {});
+    cases.valid("a pasted token on Linux alone", flighty.clone(), |m| m["auth"]["providers"][1]["os_support"] = json!(["linux"]));
+    cases.valid("a pasted token on every system", flighty.clone(), |m| {
+        m["auth"]["providers"][1].as_object_mut().unwrap().remove("os_support");
+    });
+    cases.refused("an importer pill does not carry", flighty.clone(), |m| m["auth"]["providers"][0]["local_secret_import"] = json!("chrome_cookies"), "/auth/providers/0/local_secret_import", "enum");
+    cases.refused("an importer on Linux too", flighty.clone(), |m| m["auth"]["providers"][0]["os_support"] = json!(["macos", "linux"]), "/auth/providers/0/os_support", "const");
+    cases.refused("an importer on any system", flighty.clone(), |m| {
+        m["auth"]["providers"][0].as_object_mut().unwrap().remove("os_support");
+    }, "/auth/providers/0", "required");
+    cases.refused("an importer reading two secrets", flighty.clone(), |m| m["auth"]["providers"][0]["secrets"].as_array_mut().unwrap().push(json!({ "name": "other", "label": "Other", "env": "FLIGHTY_OTHER" })), "/auth/providers/0/secrets", "maxItems");
+    cases.refused("a system pill does not know", flighty.clone(), |m| m["auth"]["providers"][1]["os_support"] = json!(["beos"]), "/auth/providers/1/os_support/0", "enum");
+    cases.refused("a system twice", flighty.clone(), |m| m["auth"]["providers"][1]["os_support"] = json!(["linux", "linux"]), "/auth/providers/1/os_support", "uniqueItems");
+    cases.refused("a way's systems as text", flighty, |m| m["auth"]["providers"][1]["os_support"] = json!("linux"), "/auth/providers/1/os_support", "type");
+}
+
+/// `auth.test_metered` (IH-2b): a test that costs money is the manifest's
+/// to say, a boolean of the integration's, beside one way in or several;
+/// the schema and the Rust validator agree on it, and the built-ins whose
+/// test calls a metered API say it.
+#[test]
+fn a_metered_test_is_said_by_its_manifest() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for id in ["exa", "perplexity", "google-places"] {
+        let shipped = read_json(&pill_dir().join(format!("plugins/integrations/{id}/pill-plugin.json")));
+        assert_eq!(shipped["auth"]["test_metered"], json!(true), "{id} says its test is metered");
+        cases.valid(&format!("{id} as shipped"), shipped, |_| {});
+    }
+    cases.valid("a metered test", template(), |m| m["auth"]["test_metered"] = json!(true));
+    cases.valid("a test said not metered", template(), |m| m["auth"]["test_metered"] = json!(false));
+    cases.valid("a metered test beside two ways in", template(), |m| {
+        m["auth"] = two_ways();
+        m["auth"]["test_metered"] = json!(true);
+    });
+    cases.refused("metered as text", template(), |m| m["auth"]["test_metered"] = json!("true"), "/auth/test_metered", "type");
+    cases.refused("metered on one way in", template(), |m| {
+        m["auth"] = two_ways();
+        m["auth"]["providers"][1]["test_metered"] = json!(true);
+    }, "/auth/providers/1/test_metered", "propertyNames");
+    let read: pill_plugin::integration::IntegrationAuth = serde_json::from_value(json!({ "flow": "none" })).unwrap();
+    assert!(!read.test_metered, "left out, not metered");
+    assert!(serde_json::to_value(&read).unwrap().get("test_metered").is_none(), "false is left out as written");
+}
+
+/// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: a probe's JSON check, the owner's
+/// sign-out, a profile's file variables and an integration's own output
+/// redaction, as the schema and `IntegrationManifest::check` both read them.
+#[test]
+fn the_third_runtime_waves_fields_read_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    cases.valid("a test whose JSON is checked", template(), |m| m["auth"]["test_json_match"] = json!({ "authenticated": true, "data.user.ok": 1, "state": "active", "error": null }));
+    cases.refused("a JSON check with no test", template(), |m| m["auth"] = json!({ "flow": "none", "test_json_match": { "authenticated": true } }), "/auth", "required");
+    cases.refused("a JSON check expecting an object", template(), |m| m["auth"]["test_json_match"] = json!({ "data": { "ok": true } }), "/auth/test_json_match/data", "anyOf");
+    cases.refused("a JSON check with a path that is no dot path", template(), |m| m["auth"]["test_json_match"] = json!({ "a..b": true }), "/auth/test_json_match/a..b", "propertyNames");
+    cases.valid("the owner's sign-out", template(), |m| m["auth"]["logout_args"] = json!(["auth", "logout"]));
+    cases.refused("a sign-out with an empty word", template(), |m| m["auth"]["logout_args"] = json!(["auth", ""]), "/auth/logout_args/1", "minLength");
+    cases.valid("a file of the profile's own", template(), |m| m["profiles"]["file_envs"] = json!({ "EXAMPLE_AUTH_FILE": "example/session.json" }));
+    cases.refused("a file out of the profile", template(), |m| m["profiles"]["file_envs"] = json!({ "EXAMPLE_AUTH_FILE": "../session.json" }), "/profiles/file_envs/EXAMPLE_AUTH_FILE", "pattern");
+    cases.refused("a file named as the profile's secrets", template(), |m| m["profiles"]["file_envs"] = json!({ "EXAMPLE_AUTH_FILE": "example/secrets.json" }), "/profiles/file_envs/EXAMPLE_AUTH_FILE", "not");
+    cases.refused("a file variable pill sets", template(), |m| m["profiles"]["file_envs"] = json!({ "HOME": "example/session.json" }), "/profiles/file_envs/HOME", "propertyNames");
+    cases.valid("card numbers scrubbed", template(), |m| m["runtime"]["output_redaction"] = json!({ "presets": ["payment_card"] }));
+    cases.valid("a pattern of its own scrubbed", template(), |m| m["runtime"]["output_redaction"] = json!({ "patterns": ["tok_[A-Za-z0-9]+"] }));
+    cases.refused("an output redaction that scrubs nothing", template(), |m| m["runtime"]["output_redaction"] = json!({}), "/runtime/output_redaction", "anyOf");
+    cases.refused("a preset pill does not know", template(), |m| m["runtime"]["output_redaction"] = json!({ "presets": ["ssn"] }), "/runtime/output_redaction/presets/0", "enum");
+    cases.refused("an output redaction on a remote MCP", remote(), |m| m["runtime"]["output_redaction"] = json!({ "presets": ["payment_card"] }), "/runtime/output_redaction", "false");
+    // Review 1: a stdio MCP server's tool calls are not scrubbed by it, so it is refused there too.
+    cases.refused("an output redaction on a stdio MCP server", template(), |m| {
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m["runtime"]["output_redaction"] = json!({ "presets": ["payment_card"] });
+    }, "/runtime/output_redaction", "false");
+    cases.refused("a JSON check of more than 8 paths", template(), |m| m["auth"]["test_json_match"] = json!({ "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1, "h": 1, "i": 1 }), "/auth/test_json_match", "maxProperties");
+    cases.refused("a pattern of only spaces", template(), |m| m["runtime"]["output_redaction"] = json!({ "patterns": ["  "] }), "/runtime/output_redaction/patterns/0", "pattern");
+    cases.refused("a file named as one of the profile's own folders, any case", template(), |m| m["profiles"]["file_envs"] = json!({ "EXAMPLE_AUTH_FILE": "Config" }), "/profiles/file_envs/EXAMPLE_AUTH_FILE", "not");
+}
+
+/// Wave AMN-1b: `profiles.secret_config_file` (Contabo's `cntb --config`),
+/// as the schema and `IntegrationManifest::check` both read it.
+#[test]
+fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let contabo = read_json(&pill_dir().join("plugins/integrations/contabo/pill-plugin.json"));
+    assert_eq!(contabo["profiles"]["secret_config_file"]["flag"], "--config");
+    cases.valid("Contabo as shipped", contabo.clone(), |_| {});
+    cases.valid("a joined flag and the format left out", contabo.clone(), |m| {
+        m["profiles"]["secret_config_file"]["flag"] = json!("--config=");
+        m["profiles"]["secret_config_file"].as_object_mut().unwrap().remove("format");
+    });
+    cases.valid("a TOML file of one secret", contabo.clone(), |m| {
+        m["profiles"]["secret_config_file"]["format"] = json!("toml");
+        m["profiles"]["secret_config_file"]["entries"] = json!({ "password": { "secret": "api_password" } });
+    });
+    let at = "/profiles/secret_config_file";
+    cases.refused("a key the file does not take", contabo.clone(), |m| m["profiles"]["secret_config_file"]["path"] = json!("x.yaml"), &format!("{at}/path"), "propertyNames");
+    cases.refused("a flag that is no flag", contabo.clone(), |m| m["profiles"]["secret_config_file"]["flag"] = json!("config"), &format!("{at}/flag"), "pattern");
+    cases.refused("a flag with a value", contabo.clone(), |m| m["profiles"]["secret_config_file"]["flag"] = json!("--config=/tmp/x"), &format!("{at}/flag"), "pattern");
+    cases.refused("a format pill cannot write", contabo.clone(), |m| m["profiles"]["secret_config_file"]["format"] = json!("ini"), &format!("{at}/format"), "enum");
+    cases.refused("no entries", contabo.clone(), |m| m["profiles"]["secret_config_file"]["entries"] = json!({}), &format!("{at}/entries"), "minProperties");
+    cases.refused("a dotted key", contabo.clone(), |m| m["profiles"]["secret_config_file"]["entries"]["oauth2.password"] = json!({ "secret": "api_password" }), &format!("{at}/entries/oauth2.password"), "propertyNames");
+    cases.refused("a secret and a field at once", contabo.clone(), |m| m["profiles"]["secret_config_file"]["entries"]["oauth2-password"] = json!({ "secret": "api_password", "field": "api_user" }), &format!("{at}/entries/oauth2-password"), "oneOf");
+    cases.refused("a source pill does not know", contabo.clone(), |m| m["profiles"]["secret_config_file"]["entries"]["oauth2-password"] = json!({ "env": "CNTB_OAUTH2_PASSWORD" }), &format!("{at}/entries/oauth2-password"), "oneOf");
+    cases.refused("a secret that is no name", contabo.clone(), |m| m["profiles"]["secret_config_file"]["entries"]["oauth2-password"] = json!({ "secret": "API_PASSWORD" }), &format!("{at}/entries/oauth2-password"), "oneOf");
+    cases.refused("no flag", contabo, |m| {
+        m["profiles"]["secret_config_file"].as_object_mut().unwrap().remove("flag");
+    }, at, "required");
+}
+
+/// `agent_hints.agent_managed_node` (Wave AMN-1, wiki
+/// `architecture/agent-managed-cloud-nodes` 4): the schema and
+/// `IntegrationManifest::check` take and refuse the same blocks.
+#[test]
+fn an_agent_managed_node_hint_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let node = || {
+        json!({
+            "supported": true,
+            "transports": ["ssh_tunnel", "outbound_join"],
+            "cloud_init_flag": "--user-data",
+            "provisioning_steps": [
+                "Create the server: example server create --name <label> --ssh-key pill-<project> --user-data '<cloud-init text>'",
+                "Attach it with agent_node_attach: integration_id example, transport ssh_tunnel, ssh.host <ipv4>, ssh.user root, and no key or key path."
+            ],
+            "ssh_key_setup": "The project's hub_ssh_public_key from agent_node_list, registered once per project; no key or key path to agent_node_attach.",
+            "firewall_guidance": "SSH from the hub only, then the workload's own ports.",
+            "session_guidance": "A dedicated session for a long-lived server; a cloud sandbox for builds.",
+            "teardown_command": "example server delete <label>"
+        })
+    };
+    let with = |change: fn(&mut Value)| {
+        let mut block = node();
+        change(&mut block);
+        block
+    };
+    const AT: &str = "/agent_hints/agent_managed_node";
+    cases.valid("a whole agent-managed node hint", template(), |m| m["agent_hints"]["agent_managed_node"] = node());
+    cases.valid("the least hint: supported and its steps", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": ["example server create --name <label>"] }));
+    cases.valid("one transport", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!(["outbound_join"])));
+    cases.valid("a short cloud-init flag", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["cloud_init_flag"] = json!("-u")));
+    cases.valid("a dotted cloud-init flag (argparse)", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["cloud_init_flag"] = json!("--metadata.user_data")));
+    cases.valid("16 steps", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": (0..16).map(|i| format!("step {i}")).collect::<Vec<_>>() }));
+    cases.valid("a step of exactly 400 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": ["x".repeat(400)] }));
+    cases.valid("guidance of exactly 800 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["session_guidance"] = json!("x".repeat(800))));
+    cases.refused("a hint that says it is not supported", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["supported"] = json!(false)), &format!("{AT}/supported"), "const");
+    cases.refused("a hint with no steps", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true }), AT, "required");
+    cases.refused("a hint with no supported", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "provisioning_steps": ["x"] }), AT, "required");
+    cases.refused("an empty list of steps", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!([])), &format!("{AT}/provisioning_steps"), "minItems");
+    cases.refused("17 steps", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": (0..17).map(|i| format!("step {i}")).collect::<Vec<_>>() }), &format!("{AT}/provisioning_steps"), "maxItems");
+    cases.refused("a step listed twice", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["same", "same"])), &format!("{AT}/provisioning_steps"), "uniqueItems");
+    cases.refused("a step past 400 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": ["x".repeat(401)] }), &format!("{AT}/provisioning_steps/0"), "maxLength");
+    cases.refused("a step of two lines", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["create\nattach"])), &format!("{AT}/provisioning_steps/0"), "pattern");
+    cases.refused("a step that ends in a space", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["create "])), &format!("{AT}/provisioning_steps/0"), "pattern");
+    cases.refused("a step that starts with a byte order mark", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!(["\u{feff}create"])), &format!("{AT}/provisioning_steps/0"), "pattern");
+    cases.refused("an empty step", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["provisioning_steps"] = json!([""])), &format!("{AT}/provisioning_steps/0"), "minLength");
+    cases.refused("no transport", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!([])), &format!("{AT}/transports"), "minItems");
+    cases.refused("a transport named twice", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!(["ssh_tunnel", "ssh_tunnel"])), &format!("{AT}/transports"), "uniqueItems");
+    cases.refused("a transport pill does not know", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["transports"] = json!(["webhook"])), &format!("{AT}/transports/0"), "enum");
+    cases.refused("a cloud-init flag that is a word", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["cloud_init_flag"] = json!("user-data")), &format!("{AT}/cloud_init_flag"), "pattern");
+    cases.refused("a cloud-init flag with a value", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["cloud_init_flag"] = json!("--user-data=cloud-init.yaml")), &format!("{AT}/cloud_init_flag"), "pattern");
+    cases.refused("a cloud-init flag past 64 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["cloud_init_flag"] = json!(format!("--{}", "x".repeat(63)))), &format!("{AT}/cloud_init_flag"), "maxLength");
+    cases.refused("guidance past 800 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["firewall_guidance"] = json!("x".repeat(801))), &format!("{AT}/firewall_guidance"), "maxLength");
+    cases.refused("guidance of two lines", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["ssh_key_setup"] = json!("one\u{2028}two")), &format!("{AT}/ssh_key_setup"), "pattern");
+    cases.refused("a teardown of only spaces", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["teardown_command"] = json!("   ")), &format!("{AT}/teardown_command"), "pattern");
+    cases.refused("a teardown past 400 characters", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["teardown_command"] = json!("x".repeat(401))), &format!("{AT}/teardown_command"), "maxLength");
+    cases.refused("a field the hint does not take", template(), |m| m["agent_hints"]["agent_managed_node"] = with(|b| b["listen_port"] = json!(8080)), &format!("{AT}/listen_port"), "propertyNames");
+    cases.refused("a hint that is not an object", template(), |m| m["agent_hints"]["agent_managed_node"] = json!(true), AT, "type");
+}
+
+/// `#21275` Minor 4: the schema's `runtime.exec_helpers` item refuses
+/// every name the node's own list does (`EXEC_HELPERS_REFUSED`, checked by
+/// `exec_helper_check`), in any case, with a version suffix and with
+/// `.exe` after one, so a name added to one is never missed by the other.
+#[test]
+fn exec_helpers_refused_in_the_schema_match_the_nodes_own_list() {
+    use pill_proto::integrations_exec::{exec_helper_check, EXEC_HELPERS_REFUSED};
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let item = schema.pointer("/$defs/runtime/properties/exec_helpers/items").expect("runtime.exec_helpers has an item schema");
+    let schema_takes = |name: &str| validator.passes(item, &json!(name), "/runtime/exec_helpers/0");
+    let mut missed = Vec::new();
+    for refused in EXEC_HELPERS_REFUSED {
+        let upper = refused.to_ascii_uppercase();
+        for name in [refused.to_string(), upper.clone(), format!("{refused}5"), format!("{refused}-5.2"), format!("{upper}.EXE"), format!("{upper}5.EXE")] {
+            assert!(exec_helper_check(&name).is_err(), "{name}: the node refuses it");
+            if schema_takes(&name) {
+                missed.push(name);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "the schema's exec_helpers takes what EXEC_HELPERS_REFUSED refuses (add them to its `not` pattern): {missed:?}");
+    assert!(!schema_takes("a..b") && exec_helper_check("a..b").is_err(), "`..` is refused by both");
+    for name in ["node", "python3", "jq", "Node.exe"] {
+        assert!(schema_takes(name) && exec_helper_check(name).is_ok(), "{name}: taken by both");
+    }
+}
+
+/// A sound contract adapter (Foundations F3) on the CLI template: `list`
+/// and `set_state` of `work.items@1`, refreshed by the template's poll.
+fn with_adapter(mut manifest: Value) -> Value {
+    manifest["provides"] = json!(["work.items@1"]);
+    manifest["adapters"] = json!({ "work.items@1": {
+        "version": "1.0.0",
+        "mode": "read_write",
+        "refresh": { "poll": "deploys.failed" },
+        "ops": {
+            "list": { "kind": "cli", "argv": ["deploys", "list", { "arg": "/limit", "as": "int", "prefix": "--limit=" }, "--json"],
+                "result": { "items": "/pages/*/items/*", "next": "/next", "id": "/id", "rev": "/updated_at",
+                    "fields": { "title": "/name", "state": { "pointer": "/status", "value_map": { "failed": "blocked", "ok": "done" }, "default": "open" } } } },
+            "set_state": { "kind": "cli", "argv": ["deploys", "set", { "arg": "/id", "as": "id" }, { "arg": "/state", "as": "enum", "prefix": "--state=", "map": { "done": "finished" } }],
+                "result": { "id": "/id", "fields": { "state": "/state" } }, "requires_ask": true }
+        }
+    } });
+    manifest
+}
+
+/// Foundations F3: `provides` and `adapters` say what the types and the
+/// starter catalog say, and the schema and `IntegrationManifest::check`
+/// agree on a sound adapter and on what its closed objects refuse.
+#[test]
+fn contract_adapters_are_the_types_and_the_catalog() {
+    use pill_plugin::integration::ContractAdapterSpec;
+    use pill_proto::view_contracts::STARTER_CONTRACTS;
+    let schema = schema();
+    let defs = &schema["$defs"];
+    assert_eq!(strings(&defs["contract_name"]["enum"]), STARTER_CONTRACTS.iter().map(|spec| spec.contract.to_owned()).collect::<BTreeSet<_>>());
+    assert_eq!(strings(&defs["contract_adapter"]["properties"]["ops"]["propertyNames"]["enum"]), STARTER_CONTRACTS.iter().flat_map(|spec| spec.ops.iter().map(|op| op.name.to_owned())).collect::<BTreeSet<_>>());
+    assert_eq!(strings(&defs["contract_adapter"]["properties"]["mode"]["enum"]), set(&["read_only", "read_write"]));
+    assert_eq!(strings(&defs["adapter_effect"]["enum"]), set(&["destructive", "external", "sensitive", "costly"]));
+    assert_eq!(strings(&defs["arg_ref"]["properties"]["as"]["enum"]), set(&["id", "int", "enum", "cursor", "bool", "text", "json"]));
+    // An adapter with every field filled, as the types write it.
+    let full: ContractAdapterSpec = serde_json::from_value(json!({
+        "version": "1.0.0", "mode": "read_write", "refresh": { "stream": "a", "poll": "b" },
+        "ops": {
+            "list": { "kind": "cli", "argv": ["x", { "arg": "/state", "as": "enum", "prefix": "s=", "map": { "done": "d" } }],
+                "result": { "items": "", "next": "/n", "id": "/id", "rev": "/r", "fields": { "state": { "pointer": "/s", "value_map": { "a": "done" }, "default": "open" } } },
+                "effect_override": "costly", "requires_ask": true,
+                "conflict": { "exit_codes": [4], "text_contains": ["stale"], "json_pointer": "/e", "json_values": ["STALE"] } },
+            "set_state": { "kind": "mcp", "server": "default", "tool": "t", "args": { "a": 1 }, "tool_schema_sha256": format!("sha256:{}", "0".repeat(64)), "result": {}, "effect_override": "external", "requires_ask": true,
+                "conflict": { "error_codes": [-32009], "text_contains": ["stale"], "json_pointer": "/e", "json_values": ["STALE"] } }
+        }
+    }))
+    .unwrap();
+    let written = serde_json::to_value(&full).unwrap();
+    assert_eq!(keys(&written), keys(&defs["contract_adapter"]["properties"]));
+    assert_eq!(keys(&written["refresh"]), keys(&defs["adapter_refresh"]["properties"]));
+    assert_eq!(keys(&written["ops"]["list"]), keys(&defs["adapter_cli_op"]["properties"]));
+    assert_eq!(keys(&written["ops"]["set_state"]), keys(&defs["adapter_mcp_op"]["properties"]));
+    // F3 follow-up: a write's `conflict`, each runtime's own matchers.
+    assert_eq!(keys(&written["ops"]["list"]["conflict"]), keys(&defs["adapter_cli_conflict"]["properties"]));
+    assert_eq!(keys(&written["ops"]["set_state"]["conflict"]), keys(&defs["adapter_mcp_conflict"]["properties"]));
+    assert_eq!(keys(&written["ops"]["list"]["argv"][1]), keys(&defs["arg_ref"]["properties"]));
+    assert_eq!(keys(&written["ops"]["list"]["result"]), keys(&defs["result_projection"]["properties"]));
+    assert_eq!(keys(&written["ops"]["list"]["result"]["fields"]["state"]), keys(&defs["field_projection"]["oneOf"][1]["properties"]));
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    const AT: &str = "/adapters/work.items@1";
+    cases.valid("a sound adapter", with_adapter(template()), |_| {});
+    cases.valid("a read_only adapter", with_adapter(template()), |m| {
+        m["adapters"]["work.items@1"]["mode"] = json!("read_only");
+        m["adapters"]["work.items@1"]["ops"].as_object_mut().unwrap().remove("set_state");
+    });
+    cases.refused("provides twice", with_adapter(template()), |m| m["provides"] = json!(["work.items@1", "work.items@1"]), "/provides", "uniqueItems");
+    cases.refused("a `transform` in an adapter", with_adapter(template()), |m| m["adapters"]["work.items@1"]["transform"] = json!("jq ."), &format!("{AT}/transform"), "false");
+    cases.refused("a `transform` in an op", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["transform"] = json!("jq ."), &format!("{AT}/ops/list/transform"), "false");
+    cases.refused("an op of no kind", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["kind"] = json!("shell"), &format!("{AT}/ops/list/kind"), "enum");
+    cases.refused("a two-part version", with_adapter(template()), |m| m["adapters"]["work.items@1"]["version"] = json!("1.0"), &format!("{AT}/version"), "pattern");
+    cases.refused("a refresh naming nothing", with_adapter(template()), |m| m["adapters"]["work.items@1"]["refresh"] = json!({}), &format!("{AT}/refresh"), "minProperties");
+    // F3 follow-up: a CAS write's `conflict`, closed and per runtime.
+    let cas = |m: &mut Value, conflict: Value| {
+        let set_state = &mut m["adapters"]["work.items@1"]["ops"]["set_state"];
+        set_state["argv"].as_array_mut().unwrap().push(json!({ "arg": "/expected_rev", "as": "cursor", "prefix": "rev=" }));
+        set_state["conflict"] = conflict;
+    };
+    cases.valid("a CAS write saying its lost compare-and-set", with_adapter(template()), |m| cas(m, json!({ "exit_codes": [4], "text_contains": ["stale"], "json_pointer": "/error/code", "json_values": ["412"] })));
+    cases.refused("an unknown conflict matcher", with_adapter(template()), |m| cas(m, json!({ "regex": ".*" })), &format!("{AT}/ops/set_state/conflict/regex"), "false");
+    cases.refused("an MCP error code on a CLI write", with_adapter(template()), |m| cas(m, json!({ "error_codes": [-32009] })), &format!("{AT}/ops/set_state/conflict/error_codes"), "false");
+    cases.refused("an empty list of exit codes", with_adapter(template()), |m| cas(m, json!({ "exit_codes": [] })), &format!("{AT}/ops/set_state/conflict/exit_codes"), "minItems");
+    cases.refused("a pointer with an empty list of values", with_adapter(template()), |m| cas(m, json!({ "json_pointer": "/e", "json_values": [] })), &format!("{AT}/ops/set_state/conflict/json_values"), "minItems");
+    cases.refused("a `*` in an id pointer", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["result"]["id"] = json!("/items/*/id"), &format!("{AT}/ops/list/result/id"), "pattern");
+    // Review M6: every adapter limit counts characters, as `maxLength`
+    // does: non-ASCII text at each limit passes the schema and Rust alike.
+    let e = |n: usize| "\u{e9}".repeat(n);
+    cases.valid("a literal word of 4096 non-ASCII characters", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["argv"].as_array_mut().unwrap().push(json!(e(4096))));
+    cases.valid("a map value of 128 non-ASCII characters", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["set_state"]["argv"][3]["map"]["done"] = json!(e(128)));
+    cases.valid("a value_map key of 128 non-ASCII characters", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["result"]["fields"]["state"]["value_map"][e(128)] = json!("done"));
+    cases.valid("a pointer of 256 non-ASCII characters", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["result"]["rev"] = json!(format!("/{}", e(255))));
+    cases.refused("a pointer of 257 non-ASCII characters", with_adapter(template()), |m| m["adapters"]["work.items@1"]["ops"]["list"]["result"]["rev"] = json!(format!("/{}", e(256))), &format!("{AT}/ops/list/result/rev"), "maxLength");
+}
+
+/// Review M6: scripts/audit-integrations.mjs keeps its own copy of the
+/// starter contract catalog (`STARTER_CONTRACTS`), which it checks every
+/// built-in's adapters against: it is pinned here, field for field, to
+/// `pill_proto::view_contracts::STARTER_CONTRACTS` (contracts in order, each
+/// field's name, kind with its enum words or text `most`, and nullable;
+/// each op's name, whether it reads, and its params). Fails where `node`
+/// is not on PATH, unless `PILL_ALLOW_MISSING_NODE=1` opts out (then
+/// skipped, saying so): a missing `node` never passes the parity silently.
+#[test]
+fn the_audits_contract_catalog_is_rusts() {
+    use pill_proto::view_contracts::STARTER_CONTRACTS;
+    let script = pill_dir().join("scripts/audit-integrations.mjs");
+    let output = match std::process::Command::new("node").arg(&script).arg("--print-contracts").output() {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if std::env::var("PILL_ALLOW_MISSING_NODE").is_ok_and(|v| v == "1") {
+                eprintln!("SKIPPED the_audits_contract_catalog_is_rusts: `node` is not on PATH (PILL_ALLOW_MISSING_NODE=1), so audit-integrations.mjs's STARTER_CONTRACTS went unchecked");
+                return;
+            }
+            panic!("`node` is not on PATH, so audit-integrations.mjs's STARTER_CONTRACTS cannot be checked against Rust's: install node, or set PILL_ALLOW_MISSING_NODE=1 to skip this parity check knowingly");
+        }
+        Err(err) => panic!("running node {}: {err}", script.display()),
+    };
+    assert!(output.status.success(), "node {} --print-contracts failed: {}", script.display(), String::from_utf8_lossy(&output.stderr));
+    let audit: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("--print-contracts printed no JSON: {err}"));
+    let audit = audit.as_array().expect("--print-contracts prints an array");
+    // Rust's catalog, in the audit's shape. A kind is said as the contract
+    // describes it (`{type, most}`, `{type: "enum", of}`, `{type}`).
+    let rust: Vec<Value> = STARTER_CONTRACTS
+        .iter()
+        .map(|spec| {
+            let described = spec.described();
+            json!({
+                "contract": spec.contract,
+                "fields": described["row"]["fields"].clone(),
+                "ops": spec.ops.iter().zip(described["ops"].as_array().unwrap()).map(|(op, said)| json!({ "name": op.name, "reads": op.reads(), "params": said["params"].clone() })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let names = |list: &[Value]| list.iter().map(|c| c["contract"].as_str().unwrap_or("?").to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(audit.as_slice()), names(rust.as_slice()), "the audit's contracts, in order");
+    for (theirs, ours) in audit.iter().zip(&rust) {
+        let contract = &ours["contract"];
+        assert_eq!(theirs.as_object().map(|o| o.keys().cloned().collect::<BTreeSet<_>>()), Some(set(&["contract", "fields", "ops"])), "{contract}: the audit's keys");
+        assert_eq!(theirs["fields"], ours["fields"], "{contract}: fields (name, kind, nullable)");
+        assert_eq!(theirs["ops"], ours["ops"], "{contract}: ops (name, reads, params)");
+    }
+    // The shape compared is the one the audit reads: no kind went unsaid.
+    for f in rust.iter().flat_map(|c| c["fields"].as_array().unwrap().iter().chain(c["ops"].as_array().unwrap().iter().flat_map(|op| op["params"].as_array().unwrap()))) {
+        assert!(f["kind"]["type"].is_string() && f["nullable"].is_boolean() && f["name"].is_string(), "{f}");
+    }
+}
+
+/// An integration's icon: a built-in's always, a custom plugin's only when
+/// it has one (without, screens show the default icon).
+#[test]
+fn an_icon_is_a_built_ins_always_and_a_custom_plugins_when_it_has_one() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let audited = |m: &mut Value| {
+        m["built_in"] = json!(true);
+        m["tier"] = json!("open_source_cli");
+        m["summary"] = json!("Deploys and their status");
+    };
+    cases.valid("a custom plugin with no icon", template(), |m| remove_at(m, "/icon"));
+    cases.valid("a built-in with its icon", template(), audited);
+    cases.refused("a built-in with no icon", template(), |m| {
+        audited(m);
+        remove_at(m, "/icon");
+    }, "", "required");
+    cases.refused("a custom plugin's icon that is not an SVG", template(), |m| m["icon"] = json!("icon.png"), "/icon", "pattern");
+}
+
+/// A seed file's ways in and variable, as the schema and the Rust validator
+/// both hold them (which ways the manifest has is Rust's alone to say).
+#[test]
+fn a_seed_file_names_each_way_in_once_and_a_safe_variable() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let seed = |extra: Value| {
+        move |m: &mut Value| {
+            let mut file = json!({ "path": "config/example/config.ini", "mode": "template", "content": "dir = {{data_dir}}" });
+            file.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            m["profiles"]["seed_files"] = json!([file]);
+        }
+    };
+    cases.valid("a seed file its variable points at", template(), seed(json!({ "env": "EXAMPLE_SETTINGS" })));
+    cases.valid("a seed file for every way in", template(), seed(json!({ "providers": [] })));
+    cases.refused("a way in named twice", template(), seed(json!({ "providers": ["cloud", "cloud"] })), "/profiles/seed_files/0/providers", "uniqueItems");
+    cases.refused("a way in that is no id", template(), seed(json!({ "providers": ["Cloud"] })), "/profiles/seed_files/0/providers/0", "pattern");
+    for name in ["PATH", "HOME", "lower"] {
+        let mut manifest = template();
+        seed(json!({ "env": name }))(&mut manifest);
+        assert!(!cases.validator.validate(&manifest).is_empty(), "{name}: the schema");
+        assert!(matches!(rust_verdict(&manifest), Some(Err(_))), "{name}: the Rust validator");
+    }
+}

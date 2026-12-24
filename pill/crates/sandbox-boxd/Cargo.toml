@@ -1,0 +1,43 @@
+[package]
+name = "pill-sandbox-boxd"
+description = "boxd (boxd.sh, hosted or self-hosted) as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over boxd's gRPC API as gRPC-Web, with no protoc and no OpenSSL."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_boxd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-boxd"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking, the JSON
+# client and its TLS (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# A synced work tree arrives base64.
+base64 = "0.22"
+# gRPC-Web frames, read as they arrive, over the SDK's TLS (rustls with
+# `ring`) and HTTP/1.1: the same hyper stack the SDK's client is built on.
+# Protobuf is encoded by hand (src/proto.rs): no prost, no protoc.
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+# The exchanged JWT's cache file is named by a SHA-256 of the console and key.
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The cache file is read only when this user owns it (`geteuid`), never
+# through a symlink (`O_NOFOLLOW`).
+libc = "0.2"
+
+[dev-dependencies]
+# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

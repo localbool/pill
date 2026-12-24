@@ -1,0 +1,674 @@
+Pill patch 0007 for libkrun v2.0.0 (Windows only; build-windows.sh): an inode
+the guest still has, whose entry the host has since deleted or replaced, is
+ESTALE to the guest, not ENOENT.
+
+pill-vm-krun lets the guest keep names and attributes for a second
+(GUEST_KEEPS_MS). A file deleted on the machine and written by the guest
+within it failed, "No such file or directory": the guest opened the inode it
+remembered, was told ENOENT, and Linux does not ask for a name again on
+ENOENT. On ESTALE it does, once, and then makes the file, or finds it missing.
+
+- open_inode, which every use of an inode goes through, tells a gone entry
+  (`entry_gone`: no open by its file ID, and nothing or another entry at its
+  path) from any other failure. Only that is ESTALE; the root never is.
+- A replaced file is gone too. What follows no link (O_NOFOLLOW, chmod,
+  truncate, utimes) was EACCES, as another entry is at the path. An open that
+  follows links gave the new file by the old inode, and the guest read it only
+  as far as the old one's size.
+- A deleted directory is ESTALE once, then ENOENT: a use by its name has the
+  name asked for again, and who is in it, with no name to ask for, never sees
+  "Stale file handle" (`rm -f` in it takes ENOENT alone for gone).
+- A file deleted while some handle is open on it still opens by its ID, and what
+  was written to it was lost. An open of it is ESTALE once, before anything is
+  done to it; an open again of a descriptor (/proc/self/fd), which has no name
+  to ask for, gets the deleted file on Linux's retry, as on Linux.
+- A name that is not there (lookup, unlink, rename) stays ENOENT, and so does
+  all work in a directory that is gone, as Linux answers in a deleted one.
+- Nothing may be opened that was not before (patch 0003), and one that leads
+  out of the share by a link it follows stays EACCES. An open makes no file.
+
+diff --git a/src/devices/src/virtio/fs/windows/fs_utils.rs b/src/devices/src/virtio/fs/windows/fs_utils.rs
+index 5541cb3..6d12e02 100644
+--- a/src/devices/src/virtio/fs/windows/fs_utils.rs
++++ b/src/devices/src/virtio/fs/windows/fs_utils.rs
+@@ -1,6 +1,6 @@
+ use std::io;
+ 
+-use super::super::super::linux_errno::linux_errno_raw;
++use super::super::super::linux_errno::{LINUX_ESTALE, linux_errno_raw};
+ 
+ // Linux/POSIX constants not provided by the Windows libc crate. These are
+ // guest-facing values used by the virtiofs FUSE protocol and must match
+@@ -23,8 +23,17 @@ pub fn enosys() -> io::Error {
+     io::Error::from_raw_os_error(linux_errno_raw(libc::ENOSYS))
+ }
+ 
++/// The entry an inode was looked up as is gone from the host (`PassthroughFs::entry_gone`): what
++/// the guest is given as ESTALE. Bit 29 marks a code as an application's own, so no Windows call
++/// fails with it and nothing else becomes ESTALE.
++pub const ERROR_ENTRY_GONE: i32 = 0x2000_0074;
++
+ pub fn win_err_to_linux(e: io::Error) -> io::Error {
+     log::trace!("win_err_to_linux: {:?}", e.raw_os_error());
++    // The Windows libc crate has no ESTALE for linux_errno_raw to map.
++    if e.raw_os_error() == Some(ERROR_ENTRY_GONE) {
++        return io::Error::from_raw_os_error(LINUX_ESTALE);
++    }
+     // Try to map highly specific Windows raw error codes first
+     let linux_errno = if let Some(code) = e.raw_os_error() {
+         match code as u32 {
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index d8cbdca..b7c068c 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -27,7 +27,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
+     FILE_DISPOSITION_INFORMATION, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
+     FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
+     FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
+-    FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation, FileAllInformation, FileLinkInformation, FileRenameInformation,
++    FILE_STANDARD_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation,
++    FileAllInformation, FileStandardInformation, FileLinkInformation, FileRenameInformation,
+     FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
+     FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+     LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+@@ -68,7 +69,7 @@ use super::super::super::linux_errno::{linux_errno_raw, linux_error};
+ use super::super::filesystem::*;
+ use super::super::fuse;
+ use super::super::multikey::MultikeyBTreeMap;
+-use super::fs_utils::{ebadf, einval, enosys, win_err_to_linux};
++use super::fs_utils::{ERROR_ENTRY_GONE, ebadf, einval, enosys, win_err_to_linux};
+ 
+ // Every Linux xattr except `security.capability`, packed as `[name_len: u8]
+ // [value_len: u16 LE][name][value]` entries. One EA holds them all because NTFS
+@@ -208,6 +209,12 @@ struct InodeData {
+     volume_serial: u32,
+     // Children of a junction or volume mount point may live on another volume.
+     is_mount_point: bool,
++    // A directory to the guest (`build_stat64`), so no symlink to one.
++    is_directory: bool,
++    // Set once the guest was told that this directory, deleted on the host, is stale
++    // (`PassthroughFs::is_stale`), or this file, deleted while a handle is open on it
++    // (`PassthroughFs::do_open`).
++    told_gone: AtomicBool,
+     path: RwLock<Arc<PathBuf>>,
+     wide_path: RwLock<Arc<Vec<u16>>>,
+     refcount: AtomicU64,
+@@ -258,6 +265,17 @@ impl InodeData {
+     }
+ }
+ 
++/// Whether the entry an inode was looked up as is still on the host (`PassthroughFs::entry_gone`).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Gone {
++    /// It is, or it cannot be told.
++    No,
++    /// Deleted: nothing is at its path.
++    Deleted,
++    /// Another entry is at its path.
++    Replaced,
++}
++
+ struct CachedDirEntry {
+     ino: u64,
+     name: Vec<u8>,
+@@ -1137,6 +1155,14 @@ fn get_file_info_by_handle_compat(handle: HANDLE) -> io::Result<FileInfo> {
+     })
+ }
+ 
++/// Whether the file open as `handle` was deleted, and is there only until its last handle is
++/// closed: Windows opens it by its ID until then. Not when it cannot be told.
++fn is_deleted(handle: HANDLE) -> bool {
++    let mut info: FILE_STANDARD_INFORMATION = unsafe { mem::zeroed() };
++    query_information(handle, &mut info, FileStandardInformation) >= 0
++        && (info.NumberOfLinks == 0 || info.DeletePending as u8 != 0)
++}
++
+ fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
+     let mut serial = 0u32;
+     let res = unsafe {
+@@ -2403,11 +2429,69 @@ impl PassthroughFs {
+     /// Whether `handle` is open on the entry `file_id` of the volume `volume_serial`. Fails
+     /// closed.
+     fn is_entry(&self, handle: HANDLE, volume_serial: u32, file_id: u128) -> bool {
+-        matches!(
+-            (get_volume_serial_by_handle(handle), get_file_info_by_handle(handle)),
+-            (Ok(serial), Ok(info)) if serial == volume_serial
+-                && self.file_id(handle, serial, &info).is_ok_and(|id| id == file_id)
+-        )
++        self.try_is_entry(handle, volume_serial, file_id)
++            .unwrap_or(false)
++    }
++
++    /// `is_entry`, with an error where it cannot be told.
++    fn try_is_entry(&self, handle: HANDLE, volume_serial: u32, file_id: u128) -> io::Result<bool> {
++        let serial = get_volume_serial_by_handle(handle)?;
++        let info = get_file_info_by_handle(handle)?;
++        Ok(serial == volume_serial && self.file_id(handle, serial, &info)? == file_id)
++    }
++
++    /// Whether the entry `data` was looked up as is gone from the host: no open by its ID finds
++    /// it, and nothing, or another entry, is at its path. Never the root; and not when it cannot
++    /// be told (an open of the path that is denied). Opens for attributes only, which no other
++    /// program's sharing refuses, and follows no link at the last component: a link that names
++    /// nothing is itself still there. Only tells: neither handle is given to anyone.
++    fn entry_gone(&self, data: &InodeData) -> Gone {
++        if data.inode == fuse::ROOT_ID {
++            return Gone::No;
++        }
++        let itself = OpenFlags {
++            desired_access: FILE_READ_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
++            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
++        };
++        if data.volume_serial == self.root_volume_serial {
++            let root = *self.root_handle.read().unwrap();
++            if let Ok(handle) = open_by_id(root, data.file_id, self.wide_ids, &itself) {
++                drop(HandleGuard(handle));
++                return Gone::No;
++            }
++        }
++        match open_handle(&data.get_path(), &itself).map(HandleGuard) {
++            Ok(there) => {
++                match self.try_is_entry(there.as_raw(), data.volume_serial, data.file_id) {
++                    Ok(false) => Gone::Replaced,
++                    _ => Gone::No,
++                }
++            }
++            Err(e) if is_missing(&e) => Gone::Deleted,
++            Err(_) => Gone::No,
++        }
++    }
++
++    /// Whether an open of `data` with `flags` that failed, or found another entry, is to be
++    /// ESTALE: the entry is gone (`entry_gone`). On ESTALE, not on ENOENT, Linux asks for the
++    /// names of the path again, once, and then makes, opens or misses what is there now.
++    ///
++    /// A deleted directory is stale once, then missing: whoever came by its name has asked for it
++    /// again after the first (`rm -rf`, which on ENOENT takes the name it kept for a file's and
++    /// fails), and whoever is in it (a shell's folder, an open descriptor), with no name to ask
++    /// for, gets on Linux's one retry the ENOENT of a directory deleted there, which `rm -f` and
++    /// readdir(3) take for gone. An open to work in a directory (FILE_DIRECTORY_FILE: list it, or
++    /// look up, make or take away an entry) is never stale, for the same reason.
++    fn is_stale(&self, data: &InodeData, flags: &OpenFlags) -> bool {
++        if flags.create_options & FILE_DIRECTORY_FILE != 0 {
++            return false;
++        }
++        match self.entry_gone(data) {
++            Gone::No => false,
++            Gone::Deleted if data.is_directory => !data.told_gone.swap(true, Ordering::Relaxed),
++            Gone::Deleted | Gone::Replaced => true,
++        }
+     }
+ 
+     /// Open an inode by file ID when it lives on the root's volume, by path
+@@ -2419,6 +2503,12 @@ impl PassthroughFs {
+     /// with another hard link outside the share (pnpm's store) open: NTFS may name an entry
+     /// opened by ID by any of its links. An open by path that follows no link is refused
+     /// unless it landed on the inode's own entry.
++    ///
++    /// One that fails, or finds another entry, because the host deleted or replaced the inode's
++    /// since the lookup fails with ERROR_ENTRY_GONE, the guest's ESTALE (`is_stale`): the guest
++    /// keeps names for a while (`entry_timeout`). One that follows links too, though what the
++    /// path names now may be opened: by the old inode the guest would read it at the old size.
++    /// What leads out of the share is refused as before, gone or not.
+     fn open_inode(&self, data: &InodeData, flags: &OpenFlags) -> io::Result<HANDLE> {
+         let by_id = (data.volume_serial == self.root_volume_serial)
+             .then(|| {
+@@ -2427,9 +2517,11 @@ impl PassthroughFs {
+             })
+             .flatten();
+         let by_path = by_id.is_none();
++        let gone = || io::Error::from_raw_os_error(ERROR_ENTRY_GONE);
++        let or_gone = |e: io::Error| if self.is_stale(data, flags) { gone() } else { e };
+         let handle = match by_id {
+             Some(handle) => handle,
+-            None => open_handle(&data.get_path(), flags)?,
++            None => open_handle(&data.get_path(), flags).map_err(or_gone)?,
+         };
+         let follows = flags.create_options & FILE_OPEN_REPARSE_POINT == 0;
+         let itself = self.is_entry(handle, data.volume_serial, data.file_id);
+@@ -2437,9 +2529,19 @@ impl PassthroughFs {
+         // must land on the inode's own entry: the path may go through a directory link a rename
+         // has since made lead elsewhere, to another entry of that name. One that follows may
+         // land on the target of the inode's own link, held to the share.
+-        if (follows && !itself && !self.handle_within(handle)) || (by_path && !follows && !itself) {
++        let denied = || io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
++        if follows && !itself && !self.handle_within(handle) {
+             unsafe { CloseHandle(handle) };
+-            return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
++            return Err(denied());
++        }
++        if by_path && !follows && !itself {
++            unsafe { CloseHandle(handle) };
++            return Err(or_gone(denied()));
++        }
++        // It followed the inode's own link inside the share, or found what replaced the inode.
++        if by_path && !itself && self.is_stale(data, flags) {
++            unsafe { CloseHandle(handle) };
++            return Err(gone());
+         }
+         Ok(handle)
+     }
+@@ -3032,6 +3134,7 @@ impl PassthroughFs {
+             let handle_existing = |existing: &Arc<InodeData>| {
+                 existing.refcount.fetch_add(1, Ordering::Acquire);
+                 existing.update_path_if_changed(child_path);
++                existing.told_gone.store(false, Ordering::Relaxed);
+                 Arc::clone(existing)
+             };
+ 
+@@ -3058,6 +3161,10 @@ impl PassthroughFs {
+                         is_mount_point: file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
+                             != 0
+                             && file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT,
++                        is_directory: file_info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
++                            && (file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
++                                || file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT),
++                        told_gone: AtomicBool::new(false),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
+                         wide_path: RwLock::new(Arc::new(path_to_wide(child_path))),
+                         refcount: AtomicU64::new(1),
+@@ -3168,7 +3275,8 @@ impl PassthroughFs {
+         linux_flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+         let wb = self.writeback.load(Ordering::Relaxed);
+-        let oflags = parse_linux_open_flags(linux_flags as i32, wb);
++        // An open makes nothing: Linux sends no O_CREAT with it.
++        let oflags = parse_linux_open_flags(linux_flags as i32 & !LINUX_O_CREAT, wb);
+ 
+         let is_dir = oflags.create_options & FILE_DIRECTORY_FILE != 0;
+ 
+@@ -3185,6 +3293,15 @@ impl PassthroughFs {
+ 
+         let data = self.inode_data(inode)?;
+         let h = self.open_inode(&data, &oflags).map_err(win_err_to_linux)?;
++        // A file deleted while some handle is open on it opens by its ID, and what the guest
++        // writes to it is lost. Stale once, before anything is done to it: whoever came by its
++        // name asks for that again, and makes or finds what is there now. Whoever opens a
++        // descriptor of it anew (/proc/self/fd) has no name, and gets it on Linux's one retry, as
++        // Linux gives a deleted file.
++        if is_deleted(h) && !data.told_gone.swap(true, Ordering::Relaxed) {
++            unsafe { CloseHandle(h) };
++            return Err(win_err_to_linux(io::Error::from_raw_os_error(ERROR_ENTRY_GONE)));
++        }
+         if (linux_flags as i32 & LINUX_O_TRUNC) != 0
+             && let Err(e) = set_file_size_by_handle(h, 0)
+         {
+@@ -3373,6 +3490,8 @@ impl FileSystem for PassthroughFs {
+                 volume_serial: self.root_volume_serial,
+                 // openat() refuses a reparse point as the shared root.
+                 is_mount_point: false,
++                is_directory: true,
++                told_gone: AtomicBool::new(false),
+                 path: RwLock::new(Arc::new(root_path.clone())),
+                 wide_path: RwLock::new(Arc::new(path_to_wide(&root_path))),
+                 refcount: AtomicU64::new(2),
+@@ -7306,6 +7425,368 @@ mod tests {
+         );
+     }
+ 
++    fn estale() -> io::Error {
++        io::Error::from_raw_os_error(crate::virtio::linux_errno::LINUX_ESTALE)
++    }
++
++    fn enoent() -> io::Error {
++        errno(libc::ENOENT)
++    }
++
++    /// What a `setattr` of a file is given: `mode`, and all else zero.
++    fn file_mode(mode: u32) -> stat64 {
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        attr.st_mode = S_IFREG as u32 | mode;
++        attr
++    }
++
++    /// Every operation on the inode itself that a guest may ask for by a name it kept.
++    fn every_use_is_stale(fs: &PassthroughFs, inode: Inode, what: &str) {
++        for flags in [
++            libc::O_RDONLY,
++            libc::O_WRONLY,
++            libc::O_RDWR | LINUX_O_TRUNC,
++            libc::O_RDONLY | LINUX_O_NOFOLLOW,
++            libc::O_RDWR | LINUX_O_TRUNC | LINUX_O_NOFOLLOW,
++        ] {
++            refused(
++                fs.open(CTX, inode, false, flags as u32),
++                estale(),
++                &format!("{what}: open {flags:#x}"),
++            );
++        }
++        refused(fs.getattr(CTX, inode, None), estale(), &format!("{what}: getattr"));
++        refused(fs.access(CTX, inode, 0), estale(), &format!("{what}: access"));
++        for valid in [SetattrValid::MODE, SetattrValid::SIZE, SetattrValid::MTIME_NOW] {
++            let setattr = format!("{what}: setattr {:#x}", valid.bits());
++            refused(fs.setattr(CTX, inode, file_mode(0o600), None, valid), estale(), &setattr);
++        }
++        refused(fs.readlink(CTX, inode), estale(), &format!("{what}: readlink"));
++        refused(
++            fs.link(CTX, inode, fuse::ROOT_ID, c"linked"),
++            estale(),
++            &format!("{what}: link"),
++        );
++    }
++
++    /// A file the host deleted since the guest looked it up is ESTALE to the inode the guest
++    /// still has, so Linux asks for its name again; the name itself is ENOENT, and is made anew.
++    #[test]
++    fn a_file_the_host_deleted_is_stale_and_its_name_is_missing() {
++        for semantics in [
++            PermissionSemantics::LinuxComplete,
++            PermissionSemantics::LinuxSimplifiedFixedOwner,
++        ] {
++            let share = Share::new("gone");
++            let path = share.root.join("f");
++            fs::write(&path, b"old").unwrap();
++            let fs = share.served_as(semantics);
++            let old = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            fs::remove_file(&path).unwrap();
++
++            every_use_is_stale(&fs, old, "deleted");
++            refused(fs.lookup(CTX, fuse::ROOT_ID, c"f"), enoent(), "the name is looked up");
++            refused(fs.unlink(CTX, fuse::ROOT_ID, c"f"), enoent(), "the name is taken away");
++            refused(
++                fs.rename(CTX, fuse::ROOT_ID, c"f", fuse::ROOT_ID, c"g", 0),
++                enoent(),
++                "the name is renamed",
++            );
++
++            // What Linux does next: the name again, then the create.
++            let flags = (libc::O_WRONLY | LINUX_O_CREAT) as u32;
++            let (made, handle, _) = fs
++                .create(CTX, fuse::ROOT_ID, c"f", 0o644, false, flags, 0o022, Extensions::default())
++                .unwrap();
++            assert_ne!(made.inode, old, "a new file, a new inode");
++            fs.release(CTX, made.inode, flags, handle.unwrap(), false, false, None)
++                .unwrap();
++            assert!(path.exists());
++            assert!(!share.root.join("linked").exists());
++        }
++    }
++
++    /// Another file the host put at the name (an editor's save) is not the inode the guest has:
++    /// every use of that is ESTALE, an open that follows links too (the guest would read the new
++    /// file at the old one's size), and leaves the new file alone. Looked up again, it opens.
++    #[test]
++    fn a_file_the_host_replaced_is_stale_and_the_new_one_is_untouched() {
++        for semantics in [
++            PermissionSemantics::LinuxComplete,
++            PermissionSemantics::LinuxSimplifiedFixedOwner,
++        ] {
++            let share = Share::new("replaced");
++            let path = share.root.join("f");
++            fs::write(&path, b"old").unwrap();
++            let fs = share.served_as(semantics);
++            let old = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            // Made before the old one goes, so it cannot be given its file ID.
++            fs::write(share.root.join("new"), b"new one").unwrap();
++            fs::rename(share.root.join("new"), &path).unwrap();
++
++            every_use_is_stale(&fs, old, "replaced");
++            if matches!(semantics, PermissionSemantics::LinuxComplete) {
++                refused(fs.setxattr(CTX, old, c"user.k", b"v", 0), estale(), "setxattr");
++            }
++            assert_eq!(fs::read(&path).unwrap(), b"new one");
++            assert!(stored_lx(&path).is_none() && !holds_guest_xattrs(&path));
++            assert!(!share.root.join("linked").exists());
++
++            let new = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            assert_ne!(new, old);
++            for flags in [0, (libc::O_RDONLY | LINUX_O_NOFOLLOW) as u32] {
++                let (handle, _) = fs.open(CTX, new, false, flags).unwrap();
++                let (stat, _) = fs.getattr(CTX, new, handle).unwrap();
++                assert_eq!(stat.st_size, 7, "the new file is opened");
++                fs.release(CTX, new, flags, handle.unwrap(), false, false, None)
++                    .unwrap();
++            }
++        }
++    }
++
++    /// An entry the host moved is still there by its ID: neither stale nor missing.
++    #[test]
++    fn a_file_the_host_moved_is_not_stale() {
++        let share = Share::new("moved-by-host");
++        fs::write(share.root.join("f"), b"kept").unwrap();
++        let fs = share.served();
++        if fs.wide_ids {
++            eprintln!("skipped: this volume's files have 128-bit IDs");
++            return;
++        }
++        let f = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        fs::rename(share.root.join("f"), share.root.join("sub").join("g")).unwrap();
++        assert_eq!(fs.entry_gone(&fs.inode_data(f).unwrap()), Gone::No);
++        assert_eq!(fs.getattr(CTX, f, None).unwrap().0.st_size, 4);
++        refused(fs.lookup(CTX, fuse::ROOT_ID, c"f"), enoent(), "its old name");
++    }
++
++    /// A file deleted while a handle is open on it still opens by its ID on Windows, where what is
++    /// written would be lost: the inode is stale to the first open, untouched by it, and only then
++    /// (one with no name to ask for again) the file it was. The host's delete and its replacing
++    /// the file alike. Once the last handle is closed it is stale.
++    #[test]
++    fn a_file_deleted_while_open_is_stale_to_the_next_open() {
++        for how in ["deleted", "replaced"] {
++            let share = Share::new("gone-open");
++            let path = share.root.join("f");
++            fs::write(&path, b"held").unwrap();
++            let fs = share.served();
++            let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
++            assert!(!is_deleted(held.unwrap() as HANDLE), "{how}: not yet");
++            // Not by a rename over it, which Windows refuses while it is open.
++            fs::remove_file(&path).unwrap();
++            if how == "replaced" {
++                fs::write(&path, b"new one").unwrap();
++            }
++            assert!(is_deleted(held.unwrap() as HANDLE), "{how}: Windows says so");
++
++            let truncate = (libc::O_RDWR | LINUX_O_TRUNC) as u32;
++            refused(fs.open(CTX, inode, false, truncate), estale(), how);
++            assert_eq!(fs.getattr(CTX, inode, held).unwrap().0.st_size, 4, "{how}: untouched");
++            let (again, _) = fs.open(CTX, inode, false, 0).unwrap();
++            for handle in [held, again] {
++                assert_eq!(fs.getattr(CTX, inode, handle).unwrap().0.st_size, 4, "{how}");
++            }
++            // By its name there is what the host put there, or nothing.
++            if how == "replaced" {
++                let new = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap();
++                assert!(new.inode != inode && new.attr.st_size == 7);
++                assert_eq!(fs::read(&path).unwrap(), b"new one");
++            } else {
++                refused(fs.lookup(CTX, fuse::ROOT_ID, c"f"), enoent(), how);
++            }
++            for handle in [held, again] {
++                fs.release(CTX, inode, 0, handle.unwrap(), false, false, None)
++                    .unwrap();
++            }
++            for _ in 0..2 {
++                refused(fs.open(CTX, inode, false, 0), estale(), &format!("{how}, and closed"));
++            }
++        }
++    }
++
++    /// A file with another name is not deleted with one of them.
++    #[test]
++    fn a_file_with_another_name_is_not_stale_when_one_is_deleted() {
++        let share = Share::new("gone-one-name");
++        fs::write(share.root.join("f"), b"kept").unwrap();
++        fs::hard_link(share.root.join("f"), share.root.join("g")).unwrap();
++        let fs = share.served();
++        let inode = fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode;
++        assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode, inode);
++        let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
++        fs::remove_file(share.root.join("f")).unwrap();
++        let (again, _) = fs.open(CTX, inode, false, 0).unwrap();
++        for handle in [held, again] {
++            fs.release(CTX, inode, 0, handle.unwrap(), false, false, None)
++                .unwrap();
++        }
++    }
++
++    /// An open that says O_CREAT (Linux sends none) makes nothing.
++    #[test]
++    fn an_open_never_makes_a_file() {
++        let share = Share::new("open-creat");
++        let path = share.root.join("f");
++        fs::write(&path, b"x").unwrap();
++        let fs = share.served();
++        let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        fs::remove_file(&path).unwrap();
++        let flags = (libc::O_RDWR | LINUX_O_CREAT) as u32;
++        refused(fs.open(CTX, inode, false, flags), estale(), "O_CREAT");
++        assert!(!path.exists());
++    }
++
++    /// In a directory the host deleted every operation is ENOENT, as in one Linux deleted:
++    /// readdir(3) ends there, and `rm -rf` goes on. The directory itself is stale once, so that
++    /// Linux asks for its name again, and then ENOENT to who is in it and has no name to ask for.
++    #[test]
++    fn work_in_a_directory_the_host_deleted_is_enoent() {
++        let share = Share::new("gone-dir");
++        let dir = share.root.join("d");
++        fs::create_dir(&dir).unwrap();
++        fs::write(dir.join("f"), b"x").unwrap();
++        let fs = share.served();
++        let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
++        let f = fs.lookup(CTX, d, c"f").unwrap().inode;
++        fs::remove_dir_all(&dir).unwrap();
++
++        refused(fs.lookup(CTX, d, c"f"), enoent(), "a lookup in it tells nothing of itself");
++        refused(fs.getattr(CTX, d, None), estale(), "the directory itself");
++        for _ in 0..2 {
++            refused(fs.getattr(CTX, d, None), enoent(), "the directory itself, again");
++            refused(fs.access(CTX, d, 0), enoent(), "access to it, again");
++            refused(fs.getattr(CTX, f, None), estale(), "a file that was in it");
++        }
++        refused(fs.lookup(CTX, d, c"f"), enoent(), "lookup");
++        refused(fs.unlink(CTX, d, c"f"), enoent(), "unlink");
++        refused(fs.rmdir(CTX, d, c"s"), enoent(), "rmdir");
++        refused(fs.rename(CTX, d, c"f", fuse::ROOT_ID, c"g", 0), enoent(), "rename");
++        refused(fs.mkdir(CTX, d, c"n", 0o755, 0, Extensions::default()), enoent(), "mkdir");
++        let flags = (libc::O_WRONLY | LINUX_O_CREAT) as u32;
++        refused(
++            fs.create(CTX, d, c"n", 0o644, false, flags, 0, Extensions::default()),
++            enoent(),
++            "create",
++        );
++        let (handle, _) = fs.opendir(CTX, d, 0).unwrap();
++        refused(
++            fs.readdir(CTX, d, handle.unwrap(), 4096, 0, |_| Ok(1)),
++            enoent(),
++            "readdir",
++        );
++        fs.releasedir(CTX, d, 0, handle.unwrap()).unwrap();
++        assert!(!dir.exists(), "nothing was made");
++
++        // Another directory at its name: never the old one, and worked in by the path.
++        fs::create_dir(&dir).unwrap();
++        fs::write(dir.join("f"), b"new").unwrap();
++        for _ in 0..2 {
++            refused(fs.getattr(CTX, d, None), estale(), "a directory made anew");
++        }
++        assert_eq!(fs.lookup(CTX, d, c"f").unwrap().attr.st_size, 3);
++    }
++
++    /// Whichever use of a deleted directory comes first is the one that is stale.
++    #[test]
++    fn a_directory_the_host_deleted_is_stale_to_its_first_use_alone() {
++        let share = Share::new("gone-dir-first");
++        let fs = share.served();
++        type Use = fn(&PassthroughFs, Inode) -> io::Result<()>;
++        let uses: [(&str, Use); 3] = [
++            ("open", |fs, d| fs.open(CTX, d, false, 0).map(drop)),
++            ("chmod", |fs, d| {
++                fs.setattr(CTX, d, file_mode(0o700), None, SetattrValid::MODE).map(drop)
++            }),
++            ("access", |fs, d| fs.access(CTX, d, 0)),
++        ];
++        for (what, first) in uses {
++            let dir = share.root.join(what);
++            fs::create_dir(&dir).unwrap();
++            let d = fs.lookup(CTX, fuse::ROOT_ID, &name_of(Path::new(what))).unwrap().inode;
++            fs::remove_dir(&dir).unwrap();
++            refused(first(&fs, d), estale(), what);
++            refused(first(&fs, d), enoent(), &format!("{what}, again"));
++            refused(fs.getattr(CTX, d, None), enoent(), &format!("getattr after {what}"));
++        }
++    }
++
++    /// The share's own root is never stale: a guest has no name to look it up by again.
++    #[test]
++    fn the_root_is_never_stale() {
++        let share = Share::new("gone-root");
++        let fs = share.served();
++        fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap();
++        fs.inode_data(fuse::ROOT_ID)
++            .unwrap()
++            .update_path_if_changed(&share.base.join("nowhere"));
++        assert_eq!(fs.entry_gone(&fs.inode_data(fuse::ROOT_ID).unwrap()), Gone::No);
++        fs.getattr(CTX, fuse::ROOT_ID, None).unwrap();
++    }
++
++    /// A link that names nothing is there: following it is ENOENT, not ESTALE, and the link
++    /// itself is read. One the host took away is stale.
++    #[test]
++    fn a_dangling_symlink_is_not_stale_until_it_is_deleted() {
++        let share = Share::new("dangling-gone");
++        let link = share.root.join("l");
++        if host_symlink(Path::new("nothing"), &link).is_none() {
++            return;
++        }
++        let fs = share.served();
++        let l = fs.lookup(CTX, fuse::ROOT_ID, c"l").unwrap().inode;
++        refused(fs.open(CTX, l, false, 0), enoent(), "followed to nothing");
++        assert_eq!(fs.readlink(CTX, l).unwrap(), b"nothing");
++        fs::remove_file(&link).unwrap();
++        refused(fs.readlink(CTX, l), estale(), "the link is gone");
++    }
++
++    /// Gone or not, a path that now leads out of the share is refused as before and never
++    /// opened: an inode whose file is deleted while its folder's path is made a junction out of
++    /// the share, to a folder with a file of the same name.
++    #[test]
++    fn a_deleted_file_whose_path_leads_out_of_the_share_opens_nothing_outside() {
++        let share = Share::new("gone-outside");
++        let dir = share.root.join("d");
++        fs::create_dir(&dir).unwrap();
++        fs::write(dir.join("f"), b"in").unwrap();
++        let decoy = share.base.join("decoy");
++        fs::create_dir(&decoy).unwrap();
++        fs::write(decoy.join("f"), b"decoy!").unwrap();
++        let fs = share.served();
++        let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
++        let f = fs.lookup(CTX, d, c"f").unwrap().inode;
++        fs::remove_dir_all(&dir).unwrap();
++        junction(&dir, &decoy);
++
++        // Windows 11 does not follow a junction a standard user made in every process
++        // (ERROR_UNTRUSTED_MOUNT_POINT): then no open gets to what is outside at all.
++        if let Err(e) = fs::metadata(dir.join("f")) {
++            eprintln!("Windows does not follow the junction here ({e})");
++            assert!(fs.open(CTX, f, false, 0).is_err() && fs.getattr(CTX, f, None).is_err());
++            assert_eq!(fs::read(decoy.join("f")).unwrap(), b"decoy!");
++            fs::remove_dir(&dir).unwrap();
++            return;
++        }
++        for flags in [libc::O_RDONLY, libc::O_RDWR | LINUX_O_TRUNC] {
++            refused(fs.open(CTX, f, false, flags as u32), eacces(), "followed out of the share");
++        }
++        let nofollow = (libc::O_RDWR | LINUX_O_TRUNC | LINUX_O_NOFOLLOW) as u32;
++        refused(fs.open(CTX, f, false, nofollow), estale(), "another file at the path");
++        refused(fs.getattr(CTX, f, None), estale(), "its attributes are not given");
++        for valid in [SetattrValid::MODE, SetattrValid::SIZE] {
++            refused(fs.setattr(CTX, f, file_mode(0o600), None, valid), estale(), "setattr");
++        }
++        // The name, looked up again, leads out and is refused.
++        refused(fs.lookup(CTX, fuse::ROOT_ID, c"d"), eacces(), "the junction");
++        assert_eq!(fs::read(decoy.join("f")).unwrap(), b"decoy!");
++        assert!(stored_lx(&decoy.join("f")).is_none(), "nothing written beside the share");
++        // Taken away as a link, before the share is.
++        fs::remove_dir(&dir).unwrap();
++    }
++
+     #[test]
+     fn a_symlink_lookup_reports_the_link_itself() {
+         let share = Share::new("by-name-symlink");

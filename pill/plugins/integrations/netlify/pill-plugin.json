@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.netlify",
+  "name": "Netlify",
+  "version": "0.2.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Sites, deploys, forms and env vars",
+  "about": "Deploys or rolls back a site, lists sites and deploys, and manages environment variables.",
+  "tags": ["netlify", "deploy", "hosting", "jamstack", "functions", "env-vars", "sites", "websites", "forms", "rollback"],
+  "setup_url": "https://app.netlify.com/user/applications#personal-access-tokens",
+  "setup_note": "Create a personal access token for Pill under Applications, then paste it below.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/netlify/cli",
+  "binary_name": "netlify",
+  "install": {
+    "strategy": "npm",
+    "version": "27.29.0",
+    "package_spec": "netlify-cli",
+    "allow_scripts": false,
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "netlify",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "NO_UPDATE_NOTIFIER": "1",
+      "NETLIFY_TELEMETRY_DISABLED": "1",
+      "NETLIFY_USE_LEGACY_AUTH_STORAGE": "1",
+      "NETLIFY_SKILLS_AUTO_UPDATE": "false"
+    },
+    "blocked_subcommands": [
+      ["dev"],
+      ["develop"],
+      ["dev:exec"],
+      ["serve"],
+      ["functions:serve"],
+      ["function:serve"],
+      ["functions", "serve"],
+      ["function", "serve"],
+      ["completion:install"],
+      ["completion:generate"],
+      ["completion", "install"],
+      ["init"],
+      ["agents:resume"],
+      ["curl"],
+      ["functions:create"],
+      ["function:create"],
+      ["build"],
+      ["clone"],
+      ["database", "init"],
+      ["db", "init"],
+      ["login"],
+      ["logout"],
+      ["switch"],
+      ["git-credential"]
+    ],
+    "blocked_flags": [
+      { "flag": "--telemetry-enable" },
+      { "flag": "--auth" },
+      { "flag": "--http-proxy" },
+      { "flag": "--http-proxy-certificate-filename" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "auth_token",
+        "env": "NETLIFY_AUTH_TOKEN",
+        "label": "Personal access token",
+        "create_url": "https://app.netlify.com/user/applications#personal-access-tokens",
+        "hint": "A personal access token acts as your Netlify user on every team you belong to; set an expiry."
+      }
+    ],
+    "test_args": ["api", "getCurrentUser"]
+  },
+  "agent_hints": {
+    "summary_line": "Netlify CLI: list sites and deploys, deploy, roll back, manage env vars.",
+    "recommend_when": "Use for sites on Netlify: deploy or roll back builds, list deploys, manage env vars, forms and Blobs. Not for Vercel, Fly.io or Railway hosting.",
+    "capability_tags": ["deploys", "sites", "env-vars", "functions", "blobs"],
+    "quick_examples": [
+      "netlify sites:list --json",
+      "netlify api listSiteDeploys --data '{\"site_id\":\"<site-id>\",\"state\":\"error\"}'",
+      "netlify env:list --site <site-id> --json"
+    ],
+    "safety_notes": [
+      "netlify deploy --prod (and netlify api restoreSiteDeploy / rollbackSiteDeploy) changes the live production site: confirm with the member first.",
+      "netlify sites:delete deletes a site and its deploys for good.",
+      "netlify env:unset, env:set, env:import and env:clone overwrite or remove environment variables.",
+      "netlify blobs:delete deletes stored blobs for good.",
+      "netlify api runs any Netlify API method, including deleteSite, deleteDeploy and other write operations.",
+      "netlify link and netlify unlink (.netlify/state.json), netlify status and netlify logs rely on a linked project folder, and do not work in Pill: every run starts in a fresh, empty working folder removed when the call ends, so no link carries over to the next call. Pass --site <id-or-name> explicitly on site commands (and --dir /absolute/path/to/build for deploy).",
+      "On macOS every profile shares ~/Library/Preferences/netlify/config.json: rely on the profile's token, and never run commands that write global config (login, logout, switch)."
+    ]
+  },
+  "permissions": {
+    "network": ["api.netlify.com", "app.netlify.com"]
+  }
+}

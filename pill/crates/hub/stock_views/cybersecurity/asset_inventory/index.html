@@ -1,0 +1,684 @@
+<main class="u-page ai" id="ai" data-layout="full">
+<header class="ai-top">
+<div class="ai-kpis" id="ai-kpis" role="group" aria-label="Filter by summary"></div>
+<div class="ai-src"><span class="ai-mode" id="ai-mode"></span><span id="ai-snap"></span><button type="button" class="u-btn quiet" id="ai-csv">Export CSV</button></div>
+</header>
+<div class="ai-attn" id="ai-attn"></div>
+<div class="ai-split" id="ai-split">
+<section class="u-split-list ai-list" id="ai-list" aria-label="Asset inventory"><div class="ai-tool"><div id="ai-filter"></div></div><div class="ai-body" id="ai-body"></div></section>
+<aside class="u-split-detail u-insp ai-insp" id="ai-insp" aria-label="Selected asset"></aside>
+</div>
+<style>
+/* Asset Inventory: two dated snapshots compared by stable key, grouped by owner, with the one identity question waiting.
+   Findings' own grammar: words carry the change, tone steps the selection; no fill says a state. */
+.u-page.ai { gap: 12px; padding-bottom: 0; }
+.ai-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
+.ai-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.ai-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
+.ai-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.ai-kpi:hover { color: var(--u-text); }
+.ai-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.ai-kpi:focus-visible { background: var(--u-step); }
+.ai-src { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.ai-src > .u-btn { font-family: var(--u-sans); }
+.ai-said { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.ai-mode { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text-2); font: 500 12px/1 var(--u-sans); white-space: nowrap; }
+.ai-mode:empty { display: none; }
+
+/* The one identity question waiting: what to decide, the two names, two calm actions. */
+.ai-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--u-rule); }
+.ai-attn[hidden] { display: none; }
+.ai-attn-say { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ai-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
+.ai-attn-id { flex: none; color: var(--u-text); font: 500 12px/16px var(--u-mono); }
+.ai-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.ai-attn-w > span { margin-inline-start: 4px; }
+.ai-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
+.ai-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+.ai-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The toolbar: state tabs on a hairline, then a search that is a tone step, never an outline. */
+.ai-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.ai-tool { position: sticky; top: 0; z-index: 4; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; background: var(--u-ground); }
+.ai-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 0; }
+.ai-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.ai-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.ai-tool .u-filterbar-q > .u-input { border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); padding-inline: 34px 36px; }
+.ai-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
+.ai-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.ai-tool .u-filterbar-q > .u-filterbar-kbd { border: 0; background: var(--u-step); }
+.ai-tool .u-filterbar-count { display: none; }
+.ai-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 8px; }
+
+/* The sheet: one group per owner; each row its asset, what moved since the last snapshot, and the change in a word. */
+.ai-body { container-type: inline-size; container-name: ai-body; }
+.ai-groups { display: flex; flex-direction: column; gap: 18px; padding: 8px 0 24px; }
+.ai-g-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 14px 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.ai-g-n { font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.ai-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.ai-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 272px) 88px; align-items: center; column-gap: 16px; min-height: 56px; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
+.ai-row:hover, .ai-row:focus-visible { background: var(--u-step); }
+.ai-row[aria-selected="true"] { background: var(--u-panel); }
+.ai-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ai-rt { color: var(--u-text); font: 600 13.5px/1.35 var(--u-sans); overflow-wrap: break-word; }
+.ai-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.ai-ver { min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 18px; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+.ai-to { font-family: var(--u-sans); }
+.ai-ver > b { color: var(--u-text); font-weight: 500; white-space: nowrap; }
+.ai-tok { display: inline-flex; align-items: center; justify-self: end; gap: 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.ai-tok > pill-icon { width: 12px; height: 12px; }
+.ai-tok[data-change="Unmatched"] { color: var(--u-text); font-weight: 600; }
+.ai-tok[data-change="Unobserved"] { color: var(--u-text); }
+.ai-row[data-quiet] .ai-rt { color: var(--u-text-2); font-weight: 500; }
+.ai-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.ai-none { color: var(--u-text-2); padding: 24px 14px; }
+@container ai-body (max-width: 580px) {
+  .ai-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+  .ai-rm { grid-column: 1; grid-row: 1; }
+  .ai-ver { grid-column: 1; grid-row: 2; }
+  .ai-tok { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+/* Inspector: its header and actions stay; the rest reads down. A 2px edge marks the one thing to decide. */
+.ai-insp { min-width: 0; padding: 0 12px 24px 24px; }
+.ai-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.ai-insp .u-insp-meta > .ai-more { margin-inline-start: auto; }
+.ai-lab { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; }
+.ai-call { display: flex; flex-direction: column; gap: 12px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
+.ai-call[data-change="Unmatched"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.ai-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--u-text); font-weight: 600; }
+/* The two snapshots' names, side by side: its date, its alias, its version. */
+.ai-kv { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); align-items: baseline; gap: 6px 14px; margin: 0; }
+.ai-kv > div { display: contents; }
+.ai-kv dt { color: var(--u-text-2); line-height: 20px; }
+.ai-kv dd { margin: 0; min-width: 0; line-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ai-kv dd.u-mono, .ai-insp .u-insp-kv dd.u-mono { font-size: 12px; }
+.ai-kv dd:last-child { color: var(--u-text-2); }
+.ai-call-a { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-cmp { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.ai-cmp th { padding: 0 12px 6px 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; text-align: start; }
+.ai-cmp th:first-child { width: 68px; }
+.ai-cmp td { padding: 5px 12px 5px 0; color: var(--u-text-2); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; vertical-align: baseline; }
+.ai-cmp td:first-child { font-size: 12px; }
+.ai-cmp td.u-mono { font-size: 12px; }
+.ai-cmp td:last-child { padding-inline-end: 0; }
+.ai-cmp tr[data-changed] td:last-child { color: var(--u-text); font-weight: 600; }
+/* A row that opens nothing says its whole title: it wraps, never cut. */
+.ai-insp div.u-insp-link { padding-block: 6px; cursor: default; }
+.ai-insp div.u-insp-link > :nth-child(2) { white-space: normal; overflow-wrap: break-word; line-height: 20px; }
+.ai-insp div.u-insp-link:hover { background: none; }
+.ai-insp div.u-insp-link > :first-child { font-family: var(--u-mono); }
+.ai-insp .u-insp-link > [data-sev="Critical"] { color: var(--u-fault); font-weight: 600; }
+.ai-insp .u-insp-link > [data-sev] { font-size: 12px; }
+
+/* Narrow: the sheet alone; an asset opens on its own screen with a bar at the top and its actions at the foot. */
+.ai-pbar, .ai-pfoot { display: none; }
+.ai[data-narrow] .ai-top { padding: 0 0 10px; row-gap: 8px; }
+.ai[data-narrow] .ai-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.ai[data-narrow] .ai-kpi { justify-content: flex-start; align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+.ai[data-narrow] .ai-kpi > .u-num { font-size: 18px; line-height: 24px; }
+.ai[data-narrow] .ai-kpi[aria-pressed="true"] { background: var(--u-step); }
+.ai[data-narrow] .ai-src { flex-wrap: nowrap; margin-inline-start: 0; }
+.ai[data-narrow] .ai-src > .u-btn { display: none; }
+.ai[data-narrow] .ai-attn { flex-wrap: wrap; gap: 6px 12px; padding: 4px 0 10px; }
+.ai[data-narrow] .ai-attn-say { flex-wrap: wrap; flex-basis: 100%; gap: 4px 10px; }
+.ai[data-narrow] .ai-attn-w { flex-basis: 100%; white-space: normal; }
+.ai[data-narrow] .ai-attn-w > span { display: inline-block; max-width: 100%; margin: 0; }
+.ai[data-narrow] .ai-attn-a { margin: 0; flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+.ai[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.ai[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.ai[data-narrow] .ai-list { padding-inline-end: 0; }
+.ai[data-narrow] .ai-row[aria-selected="true"]:not(:active) { background: transparent; }
+.ai[data-narrow] .ai-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.u-page.ai[data-narrow][data-detail] { padding-top: 0; }
+.ai[data-narrow][data-detail] .ai-top, .ai[data-narrow][data-detail] .ai-attn { display: none; }
+.ai[data-narrow] .ai-insp { padding: 0 0 8px; }
+.ai[data-narrow] .ai-insp > .u-insp-head { position: static; padding-top: 16px; }
+.ai[data-narrow] .ai-insp .u-insp-meta, .ai[data-narrow] .ai-insp .u-insp-acts { display: none; }
+.ai[data-narrow] .ai-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.ai[data-narrow] .ai-pbar > .ai-pid { font: 600 13px/1 var(--u-mono); }
+.ai[data-narrow] .ai-pbar > :first-child { justify-self: start; }
+.ai[data-narrow] .ai-pbar > :last-child { justify-self: end; }
+.ai[data-narrow] .ai-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
+.ai[data-narrow] .ai-pfoot > .u-btn { flex: 0 0 auto; }
+.ai[data-narrow] .ai-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.ai[data-narrow] .ai-g-h { padding-inline: 12px; }
+.ai[data-narrow] .ai-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 10px 12px; column-gap: 12px; }
+.ai[data-narrow] .ai-chev { display: inline; grid-column: 3; grid-row: 1 / span 2; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"review":{"name":"Quarterly asset review","previous":"2026-12-06","current":"2026-12-20","source":"CMDB export","partial":"Frankfurt not exported"},"links":{"discussion":"Gateway release triage","outcome":"Signed artifacts live"},"owners":["M. Chen","P. Nair","D. Park","E. Novak","L. Fischer","A. Rivera","J. Reyes","T. Mansour"],"findings":[{"id":"FND-014","title":"OpenSSL X.509 name-constraint bypass","severity":"Critical","state":"Disputed"},{"id":"FND-012","title":"Go net/http header smuggling","severity":"High","state":"Open"},{"id":"FND-013","title":"SQL built from a request parameter","severity":"High","state":"Open"},{"id":"FND-007","title":"Path traversal in archive extract","severity":"Medium","state":"Open"},{"id":"FND-002","title":"Legacy TLS cipher suite enabled","severity":"Medium","state":"Open"}],"rows":[{"id":"AST-101","cells":{"key":"api-gateway","name":"API gateway","kind":"Service","cohort":"Edge","site":"Dublin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"api-gateway","before_version":"2.13.4","before_owner":"M. Chen","after_alias":"api-gateway","after_version":"2.14.0-rc2","after_owner":"M. Chen","finding_ids":"FND-014 FND-012"}},{"id":"AST-102","cells":{"key":"edge-gw-01","name":"Edge gateway node 1","kind":"Host","cohort":"Edge","site":"Dublin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"edge-gw-01","before_version":"nginx 1.27.2","before_owner":"M. Chen","after_alias":"edge-gw-01","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":"FND-002"}},{"id":"AST-103","cells":{"key":"edge-gw-02","name":"Edge gateway node 2","kind":"Host","cohort":"Edge","site":"Austin","owner":"M. Chen","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"edge-gw-02","before_version":"nginx 1.27.2","before_owner":"M. Chen","after_alias":"edge-gw-02","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":"FND-002"}},{"id":"AST-104","cells":{"key":"edge-gw-03","name":"Edge gateway node 3","kind":"Host","cohort":"Edge","site":"Austin","owner":"M. Chen","change":"New","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"edge-gw-03","after_version":"nginx 1.27.3","after_owner":"M. Chen","finding_ids":""}},{"id":"AST-111","cells":{"key":"payments-worker-3","name":"Payments worker","kind":"Service","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unmatched","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"pay-worker-legacy","before_version":"4.2.1","before_owner":"P. Nair","after_alias":"payments-worker-3","after_version":"4.3.0","after_owner":"P. Nair","match_reason":"Alias changed with the version","match_evidence":"Same host and port in both exports","finding_ids":""}},{"id":"AST-112","cells":{"key":"orders-svc","name":"Orders service","kind":"Service","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unchanged","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"orders-svc","before_version":"3.8.0","before_owner":"P. Nair","after_alias":"orders-svc","after_version":"3.8.0","after_owner":"P. Nair","finding_ids":"FND-013"}},{"id":"AST-113","cells":{"key":"billing-xml","name":"Billing XML library","kind":"Package","cohort":"Payments","site":"Dublin","owner":"P. Nair","change":"Unchanged","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-20","before_alias":"billing-xml","before_version":"1.9.2","before_owner":"P. Nair","after_alias":"billing-xml","after_version":"1.9.2","after_owner":"P. Nair","finding_ids":""}},{"id":"AST-114","cells":{"key":"ledger-db","name":"Ledger database","kind":"Host","cohort":"Payments","site":"Frankfurt","owner":"P. Nair","change":"Unobserved","reviewed":false,"scope":"SR-PAY-1","last_seen":"2026-12-06","before_alias":"ledger-db","before_version":"PostgreSQL 16.4","before_owner":"P. Nair","after_alias":null,"after_version":null,"after_owner":null,"finding_ids":""}},{"id":"AST-121","cells":{"key":"ci-runner-07","name":"CI runner 7","kind":"Host","cohort":"Build","site":"Austin","owner":"D. Park","change":"New","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"ci-runner-07","after_version":"runner 17.6","after_owner":"D. Park","finding_ids":""}},{"id":"AST-122","cells":{"key":"build-cache","name":"Build cache","kind":"Service","cohort":"Build","site":"Austin","owner":"D. Park","change":"Changed","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":"build-cache","before_version":"2.4.0","before_owner":"J. Reyes","after_alias":"build-cache","after_version":"2.4.0","after_owner":"D. Park","finding_ids":""}},{"id":"AST-123","cells":{"key":"artifact-store","name":"Artifact store","kind":"Service","cohort":"Build","site":"Austin","owner":"D. Park","change":"Unchanged","reviewed":false,"scope":"SR-BLD-2","last_seen":"2026-12-20","before_alias":"artifact-store","before_version":"3.1.5","before_owner":"D. Park","after_alias":"artifact-store","after_version":"3.1.5","after_owner":"D. Park","finding_ids":""}},{"id":"AST-131","cells":{"key":"ingest-worker","name":"Ingest worker","kind":"Service","cohort":"Ingest","site":"Dublin","owner":"E. Novak","change":"Changed","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"ingest-worker","before_version":"5.1.0","before_owner":"E. Novak","after_alias":"ingest-worker","after_version":"5.1.1","after_owner":"E. Novak","finding_ids":"FND-007"}},{"id":"AST-132","cells":{"key":"ingest-queue","name":"Ingest queue","kind":"Service","cohort":"Ingest","site":"Dublin","owner":"E. Novak","change":"Unchanged","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"ingest-queue","before_version":"RabbitMQ 3.13.7","before_owner":"E. Novak","after_alias":"ingest-queue","after_version":"RabbitMQ 3.13.7","after_owner":"E. Novak","finding_ids":""}},{"id":"AST-133","cells":{"key":"scan-mirror-a","name":"Scan mirror","kind":"Host","cohort":"Ingest","site":"Austin","owner":"E. Novak","change":"Unmatched","reviewed":false,"scope":"SR-ING-1","last_seen":"2026-12-20","before_alias":"mirror-01","before_version":"1.2.0","before_owner":"E. Novak","after_alias":"scan-mirror-a","after_version":"1.2.0","after_owner":"E. Novak","match_reason":"New alias, same version","match_evidence":"Serial differs between exports","finding_ids":""}},{"id":"AST-141","cells":{"key":"web-console","name":"Web console","kind":"Service","cohort":"Front office","site":"Dublin","owner":"L. Fischer","change":"Unchanged","reviewed":false,"scope":"SR-FO-1","last_seen":"2026-12-20","before_alias":"web-console","before_version":"8.2.0","before_owner":"L. Fischer","after_alias":"web-console","after_version":"8.2.0","after_owner":"L. Fischer","finding_ids":""}},{"id":"AST-142","cells":{"key":"kiosk-tab-14","name":"Front desk tablet 14","kind":"Device","cohort":"Front office","site":"Frankfurt","owner":"L. Fischer","change":"Unobserved","reviewed":false,"scope":"SR-FO-1","last_seen":"2026-12-06","before_alias":"kiosk-tab-14","before_version":"iPadOS 18.6","before_owner":"L. Fischer","after_alias":null,"after_version":null,"after_owner":null,"finding_ids":""}},{"id":"AST-151","cells":{"key":"vpn-concentrator","name":"VPN concentrator","kind":"Device","cohort":"Edge","site":"Dublin","owner":"A. Rivera","change":"Changed","reviewed":false,"scope":"SR-EDGE-3","last_seen":"2026-12-20","before_alias":"vpn-concentrator","before_version":"firmware 9.18.4","before_owner":"A. Rivera","after_alias":"vpn-concentrator","after_version":"firmware 9.20.1","after_owner":"A. Rivera","finding_ids":""}},{"id":"AST-161","cells":{"key":"lab-hsm-02","name":"Lab HSM 2","kind":"Device","cohort":"Lab","site":"Austin","owner":null,"change":"New","reviewed":false,"scope":"SR-LAB-1","last_seen":"2026-12-20","before_alias":null,"before_version":null,"before_owner":null,"after_alias":"lab-hsm-02","after_version":"firmware 7.3.1","after_owner":null,"finding_ids":""}}]}/*sample:end*/;
+// What the member did to the sample (never to bound rows), kept for them alone.
+var STORE_KEY = "asset_inventory_sample_v2";
+var MEMBER = { scope: "member" };
+var PAGE_MOST = 100, PAGES_MOST = 10, LOG_MOST = 20;
+var DISCUSS = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+/** Words side by side, each its own span; a space between them for whoever reads them aloud. */
+var parts = function (cls, words) { var w = el("span", cls); words.filter(Boolean).forEach(function (t, i) { if (i) w.append(document.createTextNode(" ")); w.append(el("span", null, t)); }); return w; };
+var clone = function (v) { return JSON.parse(JSON.stringify(v)); };
+var clip = function (s, n) { s = s === undefined || s === null ? "" : String(s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var clipText = function (s, n) { s = s === undefined || s === null ? "" : String(s).trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var freshKey = function () { var b = new Uint8Array(16); crypto.getRandomValues(b); return Array.prototype.map.call(b, function (x) { return (x < 16 ? "0" : "") + x.toString(16); }).join(""); };
+var nowIso = function () { return new Date().toISOString(); };
+/* Days and times as Pill says them ("Dec 12", "Dec 19 14:02"), the year only when it is not this one; an ISO day, or
+   its midnight, is that day anywhere. Anything else is shown as it came. */
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+var inYear = function (y) { return D && String(y) !== String(D.review.current || nowIso()).slice(0, 4) ? ", " + y : ""; };
+var day = function (s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || "")); return m && MONTHS[m[2] - 1] ? MONTHS[m[2] - 1] + " " + Number(m[3]) + inYear(m[1]) : String(s || ""); };
+var when = function (at) {
+  var s = String(at || "").replace(/T00:00(:00(\.0+)?)?Z$/, "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return day(s);
+  var t = Date.parse(s); if (isNaN(t)) return s;
+  var d = new Date(t), y = inYear(d.getFullYear());
+  return MONTHS[d.getMonth()] + " " + d.getDate() + (y || " " + pad(d.getHours()) + ":" + pad(d.getMinutes()));
+};
+var esc = function (s) { return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"); };
+
+/* ---- data: flat scalar cells, read as each snapshot's side; the bound slot's rows once it holds any, else the sample ---- */
+var CELL_KEYS = ["key", "name", "kind", "cohort", "site", "owner", "change", "reviewed", "retired", "scope", "last_seen", "before_alias", "before_version", "before_owner", "after_alias", "after_version", "after_owner", "match_reason", "match_evidence", "finding_ids", "split_from", "previous_date", "current_date", "discussion_title", "outcome_title"];
+var CHANGES = ["New", "Changed", "Unobserved", "Unmatched", "Unchanged"];
+var OPEN = { New: 1, Changed: 1, Unobserved: 1, Unmatched: 1 };
+var live = false, partial = false;
+var D = null;
+var state = { q: "", tab: "since", sel: null, log: {} };
+var sampleData = function () {
+  return { review: clone(SAMPLE.review), links: clone(SAMPLE.links || {}), owners: clone(SAMPLE.owners), findings: clone(SAMPLE.findings),
+    assets: SAMPLE.rows.map(function (r) { var a = clone(r.cells); a.id = r.id; a.rev = null; return a; }) };
+};
+var fromItems = function (items) {
+  var assets = items.map(function (it) {
+    var src = it && it.cells && typeof it.cells === "object" ? it.cells : {};
+    var a = { id: String(it.id), rev: it.rev === undefined || it.rev === null ? null : String(it.rev) };
+    CELL_KEYS.forEach(function (k) { a[k] = src[k] === undefined ? null : src[k]; });
+    return a;
+  }).filter(function (a) { return a.id && a.key && CHANGES.indexOf(a.change) >= 0; });
+  var owners = [], first = assets.filter(function (a) { return a.previous_date || a.current_date; })[0] || {};
+  assets.forEach(function (a) { if (a.owner && owners.indexOf(a.owner) < 0) owners.push(a.owner); });
+  var withLink = assets.filter(function (a) { return a.discussion_title || a.outcome_title; })[0] || {};
+  return { review: { name: "", previous: first.previous_date || "", current: first.current_date || "", source: "", partial: "" }, links: { discussion: withLink.discussion_title || "", outcome: withLink.outcome_title || "" }, owners: owners.sort(), findings: [], assets: assets };
+};
+D = sampleData();
+state.sel = (D.assets.filter(function (a) { return a.change === "Unmatched"; })[0] || D.assets[0]).id;
+
+/* A cell may be a number (storage.table@1): each side is read as text; a write keeps the cell as its source typed it. */
+var text = function (v) { return v === undefined || v === null ? "" : String(v); };
+var side = function (a, s) { var alias = text(a[s + "_alias"]), version = text(a[s + "_version"]); return alias || version ? { alias: alias, version: version, owner: text(a[s + "_owner"]) } : null; };
+var before = function (a) { return side(a, "before"); };
+var after = function (a) { return side(a, "after"); };
+var findingIds = function (a) { return String(a.finding_ids || "").split(/\s+/).filter(Boolean); };
+var asset = function (id) { return D.assets.filter(function (a) { return a.id === id; })[0] || null; };
+var finding = function (id) { return (D.findings || []).filter(function (f) { return f.id === id; })[0] || null; };
+var openNow = function (a) { return !!OPEN[a.change] && !a.reviewed && !a.retired; };
+var word = function (a) { return a.retired ? "Retired" : a.reviewed ? "Reviewed" : a.change === "Unchanged" ? "No change" : a.change; };
+var prevLabel = function () { return D.review.previous || "Before"; };
+var curLabel = function () { return D.review.current || "After"; };
+// As shown: the briefs, the export and the rows keep the ISO day.
+var prevDay = function () { return day(D.review.previous) || "Before"; };
+var curDay = function () { return day(D.review.current) || "After"; };
+var TABS = [["all", "All"], ["since", "Since review"], ["unobserved", "Unobserved"], ["unmatched", "Unmatched"]];
+var inTab = function (a, t) { return t === "all" || (t === "since" && openNow(a)) || (t === "unobserved" && openNow(a) && a.change === "Unobserved") || (t === "unmatched" && openNow(a) && a.change === "Unmatched"); };
+var count = function (t) { return D.assets.filter(function (a) { return inTab(a, t); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return D.assets.filter(function (a) {
+    var b = before(a) || {}, n = after(a) || {};
+    var words = [a.id, a.key, a.name, a.kind, a.cohort, a.site, a.owner || "Unassigned", a.scope, b.alias, n.alias, b.version, n.version, a.finding_ids].join(" ").toLowerCase();
+    return inTab(a, state.tab) && (!q || words.indexOf(q) >= 0);
+  });
+};
+var versionOf = function (a) {
+  var b = before(a), n = after(a);
+  if (b && n && b.version && n.version && b.version !== n.version) return [b.version, n.version];
+  return [(n && n.version) || (b && b.version) || "\u2014"];
+};
+/** What moved on a row, as [before, after]: the names in question, else its version, owner or alias; else the version it holds. */
+var movedOf = function (a) {
+  var b = before(a), n = after(a);
+  if (b && n) {
+    if (a.change === "Unmatched" && b.alias !== n.alias) return { was: b.alias, now: n.alias };
+    if (b.version && n.version && b.version !== n.version) {
+      // "nginx 1.27.2 → 1.27.3": what both versions start with is said once.
+      var at = b.version.lastIndexOf(" ") + 1;
+      return { was: b.version, now: at && n.version.slice(0, at) === b.version.slice(0, at) ? n.version.slice(at) : n.version };
+    }
+    if (b.owner !== n.owner) return { was: b.owner || "Unassigned", now: n.owner || "Unassigned", words: true };
+    if (b.alias !== n.alias) return { was: b.alias, now: n.alias };
+  }
+  return { was: versionOf(a)[0] };
+};
+
+/* ---- the bound slots: paged reads, sticky live mode, one reload in flight and one queued ---- */
+var hasContract = function () { return !!(window.pill && pill.contract && typeof pill.contract.call === "function"); };
+var call = function (slot, op, input, opts) {
+  if (!hasContract()) return Promise.resolve({ ok: false, code: "unsupported" });
+  return Promise.resolve(opts ? pill.contract.call(slot, op, input, opts) : pill.contract.call(slot, op, input)).catch(function () { return { ok: false, code: "unavailable" }; });
+};
+var listAll = function (slot) {
+  var items = [], pages = 0;
+  var step = function (cursor) {
+    return call(slot, "list", cursor ? { limit: PAGE_MOST, cursor: cursor } : { limit: PAGE_MOST }).then(function (r) {
+      if (!r || !r.ok) return { ok: false, code: r && r.code, retryAfterMs: r && r.retryAfterMs };
+      var d = r.data || {};
+      items = items.concat(Array.isArray(d.items) ? d.items : []); pages++;
+      if (d.next && pages < PAGES_MOST) return step(d.next);
+      return { ok: true, items: items, partial: !!d.next };
+    });
+  };
+  return step(null);
+};
+var SEV = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
+var loading = false, again = false, seq = 0;
+var reload = function () {
+  if (loading) { again = true; return Promise.resolve(); }
+  loading = true;
+  var mine = ++seq;
+  var done = function () { loading = false; if (again) { again = false; reload(); } };
+  return Promise.all([listAll("inventory"), listAll("findings")]).then(function (got) {
+    if (mine !== seq) return;
+    var inv = got[0], fnd = got[1];
+    if (inv.ok && (inv.items.length || live)) {
+      var keep = state.sel;
+      D = fromItems(inv.items); live = true; partial = inv.partial;
+      state.sel = asset(keep) ? keep : (shown()[0] || D.assets[0] || {}).id || null;
+    } else if (!inv.ok && inv.retryAfterMs) setTimeout(reload, Math.min(inv.retryAfterMs, 60000));
+    if (live && fnd.ok) D.findings = fnd.items.map(function (f) { return { id: String(f.id), title: String(f.title || f.id), severity: SEV[f.severity] || "", state: String(f.state || "") }; });
+    redraw(); findLinks();
+  }).then(done, done);
+};
+var follow = function (slot) { try { if (pill.contract && typeof pill.contract.subscribe === "function") pill.contract.subscribe(slot, function () { reload(); }); } catch (e) {} };
+
+/* ---- writes: a bound row through its contract, keyed fresh per intent; the sample in the member's own store ---- */
+var log = function (a, title, detail) {
+  var l = state.log[a.id] = (state.log[a.id] || []).concat([{ id: "l" + freshKey().slice(0, 8), at: nowIso(), title: title, detail: detail || "" }]);
+  if (l.length > LOG_MOST) state.log[a.id] = l.slice(-LOG_MOST);
+};
+var cellsOf = function (a) { var o = {}; CELL_KEYS.forEach(function (k) { if (a[k] !== undefined && a[k] !== null) o[k] = a[k]; }); return o; };
+var saveSample = function () {
+  if (live) return;
+  var rows = D.assets.map(function (a) { return { id: a.id, cells: cellsOf(a) }; });
+  var ids = Object.keys(state.log).slice(-50), logs = {};
+  ids.forEach(function (id) { logs[id] = state.log[id]; });
+  try { Promise.resolve(pill.store.set(STORE_KEY, { rows: rows, log: logs }, MEMBER)).catch(function () {}); } catch (e) {}
+};
+var pendingKey = {};
+var WHY = { denied: "Not changed", invalid: "Not saved: refused as invalid", rate_limited: "Busy: try again shortly", unavailable: "Not saved: source unavailable", unsupported: "Not saved: source is read only", confirmation_required: "Not saved: needs confirming" };
+/** One patch of one row: `rev` null makes it (`expectedRev: "0"`). Says true once the source took it. */
+var put = function (id, rev, cells) {
+  var intent = JSON.stringify(cells);
+  var p = pendingKey[id];
+  var key = p && p.intent === intent ? p.key : freshKey();
+  pendingKey[id] = { intent: intent, key: key };
+  return call("inventory", "patch", { id: id, cells: cells }, { key: key, expectedRev: rev === null ? "0" : rev }).then(function (r) {
+    if (r && r.ok) { delete pendingKey[id]; return { ok: true, rev: r.rev === null || r.rev === undefined ? null : String(r.rev) }; }
+    var code = r && r.code;
+    if (code !== "unknown_outcome") delete pendingKey[id];
+    if (code === "unknown_outcome") pill.toast("May have saved \u00b7 reloading");
+    else if (code === "conflict") pill.toast("Changed elsewhere \u00b7 reloaded");
+    else pill.toast(WHY[code] || "Not saved");
+    if (code === "unknown_outcome" || code === "conflict") reload();
+    return { ok: false };
+  });
+};
+var apply = function (a, change) { Object.keys(change).forEach(function (k) { a[k] = change[k]; }); };
+var commit = function (a, change, title, detail) {
+  if (!live) { apply(a, change); log(a, title, detail); saveSample(); redraw(); pill.toast(a.key + " \u00b7 " + title); return Promise.resolve(true); }
+  // A patch merges: a cleared cell is sent as null (left out, it would stay).
+  var next = cellsOf(a); Object.keys(change).forEach(function (k) { next[k] = change[k]; });
+  return put(a.id, a.rev, next).then(function (r) {
+    if (!r.ok) return false;
+    apply(a, change); if (r.rev) a.rev = r.rev;
+    log(a, title, detail); redraw(); pill.toast(a.key + " \u00b7 " + title);
+    return true;
+  });
+};
+
+/* ---- summary strip and the identity question waiting ---- */
+var kpis = document.getElementById("ai-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", count("all"), "Assets"], ["since", count("since"), "Since review"], ["unobserved", count("unobserved"), "Unobserved"], ["unmatched", count("unmatched"), "Unmatched"]].forEach(function (k) {
+    var b = el("button", "ai-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+  var r = D.review;
+  var snap = document.getElementById("ai-snap"); snap.textContent = ""; snap.append(parts("ai-said", [r.current && r.previous ? curDay() + " vs " + prevDay() : "", r.source, r.partial]));
+  document.getElementById("ai-mode").textContent = !live ? "Sample" : partial ? "Partial \u00b7 first " + PAGE_MOST * PAGES_MOST : "";
+};
+var attn = document.getElementById("ai-attn");
+var drawAttn = function () {
+  var a = D.assets.filter(function (x) { return x.change === "Unmatched" && openNow(x) && before(x) && after(x); })[0];
+  attn.textContent = "";
+  if (!a) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var say = el("span", "ai-attn-say"); say.setAttribute("role", "status");
+  var q = el("span", "ai-attn-w", "Same asset? "); q.append(el("span", null, before(a).alias + " \u2192 " + after(a).alias));
+  say.append(el("span", "ai-attn-k", "Decide"), el("span", "ai-attn-id", a.id), q);
+  var acts = el("span", "ai-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "soft", function () { discuss(a); }, "message"));
+  attn.append(say, acts);
+};
+
+/* ---- the sheet, grouped by owner ---- */
+var body = document.getElementById("ai-body");
+var changeOf = function (a) { return a.retired ? "Retired" : a.reviewed ? "Reviewed" : a.change; };
+var tok = function (a) { var t = el("span", "ai-tok"), ch = changeOf(a); t.setAttribute("data-change", ch); if (ch === "Unmatched") t.append(icon("tag")); t.append(document.createTextNode(word(a))); return t; };
+var drawBody = function () {
+  var was = state.sel;
+  var rows = shown();
+  body.textContent = "";
+  if (!rows.length) { body.append(el("p", "ai-none", D.assets.length ? "No assets match" : live ? "No assets in this inventory yet" : "No assets")); if (state.sel !== was) drawInsp(); return; }
+  if (!rows.some(function (a) { return a.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var owners = [];
+  rows.forEach(function (a) { var o = a.owner || "Unassigned"; if (owners.indexOf(o) < 0) owners.push(o); });
+  owners.sort(function (x, y) { return (x === "Unassigned" ? 0 : 1) - (y === "Unassigned" ? 0 : 1); });
+  var roving = rows.some(function (a) { return a.id === state.sel; }) ? state.sel : rows[0].id;
+  var groups = el("div", "ai-groups");
+  owners.forEach(function (o) {
+    var mine = rows.filter(function (a) { return (a.owner || "Unassigned") === o; });
+    var all = D.assets.filter(function (a) { return (a.owner || "Unassigned") === o; }).length;
+    var g = el("section", "ai-g");
+    var h = el("div", "ai-g-h"); h.append(el("span", "ai-g-o", o), el("span", "ai-g-n", mine.length === all ? String(all) : mine.length + " of " + all));
+    var ul = el("ul", "ai-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Assets owned by " + o);
+    mine.forEach(function (a) {
+      var li = el("li", "ai-row");
+      li.setAttribute("role", "option"); li.setAttribute("data-id", a.id); li.setAttribute("aria-selected", String(a.id === state.sel)); li.tabIndex = a.id === roving ? 0 : -1;
+      if (!openNow(a)) li.setAttribute("data-quiet", "");
+      var m = el("div", "ai-rm");
+      var meta = el("span", "ai-rs");
+      var mv = movedOf(a), ver = el("span", "ai-ver" + (mv.words ? "" : " u-mono"));
+      if (mv.now) ver.append(document.createTextNode(mv.was + " "), el("span", "ai-to", "\u2192"), document.createTextNode(" "), el("b", null, mv.now)); else ver.textContent = mv.was;
+      meta.append(el("span", "u-mono", a.key));
+      if (a.cohort) meta.append(el("span", null, a.cohort));
+      var n = findingIds(a).length;
+      if (n) meta.append(el("span", null, n + (n === 1 ? " finding" : " findings")));
+      m.append(el("span", "ai-rt", a.name || a.key), meta);
+      li.append(m, ver, tok(a), el("span", "ai-chev", "\u203a"));
+      li.addEventListener("click", function () { select(a.id, true); });
+      ul.append(li);
+    });
+    g.append(h, ul); groups.append(g);
+  });
+  body.append(groups);
+  if (state.sel !== was) drawInsp();
+};
+var items = function () { return Array.prototype.slice.call(body.querySelectorAll(".ai-row")); };
+var step = function (by) {
+  var all = items(); if (!all.length) return;
+  var i = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, i + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = body.querySelector('.ai-row[data-id="' + esc(state.sel) + '"]'); if (now) { now.focus(); if (now.scrollIntoView) now.scrollIntoView({ block: "nearest" }); }
+};
+body.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("ai-insp");
+var factsOf = function (a) { return [["Kind", a.kind], ["Cohort", a.cohort], ["Site", a.site], ["Owner", a.owner || "Unassigned"], ["Scope", a.scope], ["Last seen", a.last_seen]]; };
+/** Only the branch for its change is built, each side guarded; every field held to the bridge's caps, no empty fact. */
+var briefOf = function (a) {
+  var r = D.review, b = before(a), n = after(a), why;
+  if (a.change === "Unmatched" && b && n) why = prevLabel() + " calls it " + b.alias + " and " + curLabel() + " calls it " + n.alias + ". Help me decide whether they are one asset" + (a.match_evidence ? " (" + String(a.match_evidence).toLowerCase() + ")" : "") + " without assuming a match.";
+  else if (a.change === "Unobserved") why = "It was in the " + prevLabel() + " snapshot but not in " + curLabel() + (r.partial ? " (" + r.partial + ")" : "") + ". Help me decide what proof would confirm it is retired, and who should check.";
+  else if (a.change === "New") why = "It first appears in the " + curLabel() + " snapshot" + (a.owner ? "" : " with no owner") + ". Help me confirm it belongs in " + (a.scope ? "scope " + a.scope : "scope") + " and who owns it.";
+  else if (a.change === "Changed") why = "Help me review what changed since " + prevLabel() + " and whether its open findings still apply.";
+  else why = "Help me review this asset against the last snapshot.";
+  var v = versionOf(a);
+  var facts = [["Change", word(a)], ["Version", v.join(" \u2192 ")]].concat(factsOf(a));
+  if (b && n && b.alias !== n.alias) facts.push(["Aliases", b.alias + " \u2192 " + n.alias]);
+  if (findingIds(a).length) facts.push(["Findings", findingIds(a).join(", ")]);
+  facts = facts.filter(function (f) { return f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; });
+  return {
+    title: clip((a.name || a.key) + " \u00b7 " + a.key, DISCUSS.title),
+    subject: clip(a.id + " \u00b7 " + a.key, DISCUSS.subject),
+    kind: clip("Inventory asset", DISCUSS.kind),
+    facts: facts.slice(0, DISCUSS.facts).map(function (f) { return [clip(f[0], DISCUSS.fact), clip(f[1], DISCUSS.fact)]; }),
+    instruction: clipText(why, DISCUSS.instruction),
+    prompt: clip("Anything to add about " + a.key + "?", DISCUSS.prompt),
+  };
+};
+var discuss = function (a) {
+  try { Promise.resolve(pill.discuss(briefOf(a))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) { pill.toast("A discussion could not open from here"); }
+};
+var assign = function (a) {
+  var list = (D.owners || []).slice();
+  if (!list.length) { pill.toast("No owners known yet"); return; }
+  Promise.resolve(pill.select({ title: clip("Owner of " + a.key, 80), options: list.map(function (o) { return { id: o, label: o }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    if (!who || who === a.owner) return;
+    commit(a, { owner: who }, "Owner set to " + who, a.owner ? "From " + a.owner : "");
+  }).catch(function () {});
+};
+var reviewed = function (a) { if (a.change === "New" || a.change === "Changed") commit(a, { reviewed: true }, "Marked reviewed", a.change); };
+var matchSame = function (a) { var b = before(a), n = after(a); if (b && n) commit(a, { change: "Changed" }, "Confirmed as one asset", b.alias + " = " + n.alias); };
+/* Kept apart: the earlier alias becomes its own unconfirmed row (made at the source), and this one is new. */
+var matchSplit = function (a) {
+  var b = before(a); if (!b) return;
+  // One split row per asset, under an id made from its own: a retry after a half-done split never makes a second.
+  var oldId = String(a.id).slice(0, 60) + "-p";
+  var made = D.assets.filter(function (x) { return x.id === oldId || x.split_from === a.id; })[0] || null;
+  var kept = function (k) { return text(a[k]) === "" ? null : a[k]; };
+  var old = { id: oldId, rev: null, key: b.alias, name: (a.name || a.key) + " (" + prevLabel() + ")", kind: a.kind, cohort: a.cohort, site: a.site, owner: a.owner, change: "Unobserved", reviewed: false, retired: false, scope: a.scope,
+    last_seen: D.review.previous || a.last_seen, before_alias: kept("before_alias"), before_version: kept("before_version"), before_owner: kept("before_owner"), after_alias: null, after_version: null, after_owner: null, finding_ids: "", split_from: a.id };
+  var change = { change: "New", before_alias: null, before_version: null, before_owner: null, match_reason: null, match_evidence: null };
+  var title = "Kept apart from " + b.alias;
+  if (!live) { if (!made) { D.assets.push(old); log(old, "Split from " + a.key, a.id); } apply(a, change); log(a, title, b.alias + " stays unconfirmed"); saveSample(); redraw(); pill.toast(a.key + " \u00b7 " + title); return Promise.resolve(true); }
+  var first = made ? Promise.resolve({ ok: true }) : put(oldId, null, cellsOf(old)).then(function (r) {
+    if (r.ok) { old.rev = r.rev; D.assets.push(old); log(old, "Split from " + a.key, a.id); }
+    return r;
+  });
+  return first.then(function (r) { return r.ok ? commit(a, change, title, b.alias + " stays unconfirmed") : false; });
+};
+var retire = function (a) {
+  if (a.change !== "Unobserved") return;
+  Promise.resolve(pill.confirm({ title: clip("Confirm " + a.key + " retired?", 80), body: "It leaves the review and keeps its history. Coverage scope does not change.", confirm: "Confirm retired" })).then(function (ok) { if (ok) commit(a, { retired: true, reviewed: true }, "Confirmed retired"); }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  var head = ["ID", "Key", "Name", "Kind", "Cohort", "Site", "Owner", "Change", prevLabel(), curLabel(), "Last seen", "Scope", "Findings"];
+  var body1 = rows.map(function (a) { var b = before(a) || {}, n = after(a) || {}; return [a.id, a.key, a.name || "", a.kind || "", a.cohort || "", a.site || "", a.owner || "", word(a), b.version || "", n.version || "", a.last_seen || "", a.scope || "", findingIds(a).join(" ")]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body1) })).catch(function () {});
+};
+var moreMenu = function (a) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export this asset" }, { id: "retire", label: "Confirm retired", disabled: !(a.change === "Unobserved" && openNow(a)) }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write([a.id, a.key, a.name || "", word(a), versionOf(a).join(" \u2192 "), a.owner || "Unassigned", a.scope || ""].filter(Boolean).join(" \u00b7 "))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([a], a.key + ".csv");
+    else if (id === "retire") retire(a);
+  }).catch(function () {});
+};
+var historyOf = function (a) {
+  var b = before(a), n = after(a), out = [];
+  if (b) out.push({ id: "b", at: D.review.previous || "", title: "In the " + prevDay() + " snapshot", detail: [b.alias, b.version].filter(Boolean).join(" \u00b7 ") });
+  if (n) out.push({ id: "a", at: D.review.current || "", title: "In the " + curDay() + " snapshot", detail: [n.alias, n.version].filter(Boolean).join(" \u00b7 ") });
+  else if (b) out.push({ id: "m", at: D.review.current || "", title: "Missing from the " + curDay() + " snapshot", detail: D.review.partial || "" });
+  return out.concat(state.log[a.id] || []).map(function (h) { return { id: h.id, at: when(h.at), title: h.title, detail: h.detail }; });
+};
+/* The one thing to decide on an asset: what is in question, on what evidence, its calm actions. */
+var callout = function (a) {
+  if (!openNow(a)) return null;
+  var box = el("div", "ai-call"), kv = null, act = el("div", "ai-call-a"), head = "", lab = "";
+  var b = before(a), n = after(a);
+  if (a.change === "Unmatched" && b && n) {
+    head = "Alias not matched"; lab = a.match_evidence || "";
+    kv = el("dl", "ai-kv");
+    [[prevDay(), b], [curDay(), n]].forEach(function (x) { var w = el("div"); w.append(el("dt", null, x[0]), el("dd", "u-mono", x[1].alias || "\u2014"), el("dd", "u-mono", x[1].version || "\u2014")); kv.append(w); });
+    act.append(button("Confirm same asset", "soft", function () { matchSame(a); }), button("Keep separate", "soft", function () { matchSplit(a); }));
+  } else if (a.change === "Unobserved") {
+    head = "Missing from " + curDay();
+    // The export's own gap is the evidence when it names this asset's site.
+    lab = D.review.partial && a.site && D.review.partial.indexOf(a.site) >= 0 ? D.review.partial : "Unconfirmed";
+    act.append(button("Confirm retired", "soft", function () { retire(a); }));
+  } else if (!a.owner) {
+    head = "No owner"; lab = a.last_seen ? "First seen " + day(a.last_seen) : "";
+    act.append(button("Set owner", "soft", function () { assign(a); }));
+  } else return null;
+  box.setAttribute("data-change", a.change);
+  var h = el("div", "ai-call-h"); h.append(el("span", null, head)); if (lab) h.append(el("span", "ai-lab", lab));
+  box.append(h); if (kv) box.append(kv); box.append(act);
+  var sec = el("section", "u-insp-sec"); sec.append(box);
+  return sec;
+};
+var compare = function (a) {
+  var b = before(a), n = after(a);
+  // An alias in question is compared in its callout, unless its owner moved too.
+  if (openNow(a) && a.change === "Unmatched" && b && n && b.owner === n.owner) return null;
+  var s = el("section", "u-insp-sec"), sh = el("div", "u-insp-sec-h");
+  sh.append(el("span", "u-insp-lab", "Since " + prevDay())); s.append(sh);
+  var t = el("table", "ai-cmp"); t.setAttribute("aria-label", "Changes since " + prevDay());
+  var hr = el("tr"); hr.append(el("th", null, ""), el("th", null, prevDay()), el("th", null, curDay())); var th = el("thead"); th.append(hr);
+  var tb = el("tbody");
+  [["Alias", "alias", true], ["Version", "version", true], ["Owner", "owner"]].forEach(function (f) {
+    var x = b ? b[f[1]] : "", y = n ? n[f[1]] : "";
+    var tr = el("tr"); if (n && x !== y) tr.setAttribute("data-changed", "");
+    tr.append(el("td", null, f[0]), el("td", f[2] && x ? "u-mono" : null, x || "\u2014"), el("td", f[2] && y ? "u-mono" : null, y || "\u2014"));
+    tb.append(tr);
+  });
+  t.append(th, tb); s.append(t);
+  return s;
+};
+/* ---- Linked in Pill: the discussion and outcome found by title (no id baked in) ---- */
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+/* Read as `record.rows`, each row's id and title alone, page by page (a View's read is answered in pages of a few
+   kilobytes: whole rows would cut a long list short before the one it looks for). */
+var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+var rowsIn = function (a) { var inner = a && a.read === true && "answer" in a ? a.answer : a; return { rows: Array.isArray(inner) ? inner : (inner && (inner.rows || inner.items)) || [], next: inner && inner.next_cursor }; };
+var findByTitle = function (collection, title) {
+  if (!title || !window.pill || typeof pill.call !== "function") return Promise.resolve(null);
+  var t = String(title).toLowerCase();
+  var page = function (cursor, left) {
+    var args = { collection: collection, fields: ["id", "title"], limit: PAGE_MOST }; if (cursor) args.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", args)).then(function (a) {
+      var got = rowsIn(a);
+      var hit = got.rows.filter(function (r) { return r && titled(r).toLowerCase() === t; })[0];
+      if (hit) return hit;
+      return got.next && left > 0 ? page(got.next, left - 1) : null;
+    });
+  };
+  return page(null, 20).catch(function () { return null; });
+};
+var linkSeq = 0, linkKey = null;
+var findLinks = function () {
+  var want = D.links || {}, key = (want.discussion || "") + "\n" + (want.outcome || "");
+  if (key === linkKey) return;
+  linkKey = key;
+  var mine = ++linkSeq;
+  Promise.all([findByTitle("threads", want.discussion), findByTitle("outcomes", want.outcome)]).then(function (got) {
+    if (mine !== linkSeq) return;
+    LINKS = { thread: got[0] ? String(got[0].id) : null, threadTitle: got[0] ? titled(got[0]) : "", outcome: got[1] ? String(got[1].id) : null, outcomeTitle: got[1] ? titled(got[1]) : "" };
+    drawInsp();
+  });
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var a = asset(state.sel);
+  if (!a) { insp.append(el("p", "ai-none", "Pick an asset")); return; }
+  var bar = el("div", "ai-pbar");
+  var more1 = button("\u22ef", "quiet", function () { moreMenu(a); }); more1.setAttribute("aria-label", "More for " + a.key);
+  bar.append(button("\u2039 All assets", "quiet", function () { back(); }), el("span", "ai-pid", a.id), more1);
+  var head = el("header", "u-insp-head");
+  var meta = el("div", "u-insp-meta");
+  [a.id, a.scope].filter(Boolean).forEach(function (t) { meta.append(el("span", null, t)); });
+  var more = button("\u22ef", "quiet ai-more", function () { moreMenu(a); }); more.setAttribute("aria-label", "More for " + a.key);
+  meta.append(more);
+  var h = el("h2", "u-insp-title", a.name || a.key);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(a); }, "message"), button("Owner", "quiet", function () { assign(a); }, "users"));
+  var reviewable = openNow(a) && (a.change === "New" || a.change === "Changed");
+  if (reviewable) acts.append(button("Mark reviewed", "quiet", function () { reviewed(a); }));
+  head.append(meta, h, acts);
+  insp.append(bar, head);
+  var c = callout(a); if (c) insp.append(c);
+  var cmp = compare(a); if (cmp) insp.append(cmp);
+  var ks = el("section", "u-insp-sec"); var kh = el("div", "u-insp-sec-h"); kh.append(el("span", "u-insp-lab", "Details")); ks.append(kh);
+  var facts = el("dl", "u-insp-kv");
+  [["Key", a.key]].concat(factsOf(a)).forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", f[0] === "Scope" || f[0] === "Key" ? "u-mono" : null, (f[0] === "Last seen" ? day(f[1]) : f[1]) || "\u2014")); facts.append(w); });
+  ks.append(facts); insp.append(ks);
+  var ids = findingIds(a);
+  if (ids.length) {
+    var fs = el("section", "u-insp-sec"); var fh = el("div", "u-insp-sec-h"); fh.append(el("span", "u-insp-lab", "Open findings"), el("span", "ai-g-n u-muted", String(ids.length))); fs.append(fh);
+    var rows = el("div", "u-insp-links");
+    ids.forEach(function (id) { var f = finding(id) || { id: id, title: id, severity: "" }; var r = el("div", "u-insp-link"), sv = el("span", null, f.severity); sv.setAttribute("data-sev", f.severity); r.append(el("span", null, f.id), el("span", null, f.title), sv); rows.append(r); });
+    fs.append(rows); insp.append(fs);
+  }
+  if (LINKS.thread || LINKS.outcome) {
+    var ls = el("section", "u-insp-sec"); var lh = el("div", "u-insp-sec-h"); lh.append(el("span", "u-insp-lab", "Linked in Pill")); ls.append(lh);
+    var lrows = el("div", "u-insp-links");
+    [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].forEach(function (l) {
+      if (!l[3]) return;
+      var r = el("button", "u-insp-link ai-go"); r.type = "button";
+      r.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+      r.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+      lrows.append(r);
+    });
+    ls.append(lrows); insp.append(ls);
+  }
+  var hs = el("section", "u-insp-sec"); var hh = el("div", "u-insp-sec-h"); hh.append(el("span", "u-insp-lab", "History")); hs.append(hh);
+  var tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History of " + a.key, events: historyOf(a) });
+  var foot = el("div", "u-actionbar ai-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(a); }, "message"), button("Owner", "quiet", function () { assign(a); }));
+  if (reviewable) foot.append(button("Mark reviewed", "quiet", function () { reviewed(a); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("ai");
+var split = pill.ui.splitPane(document.getElementById("ai-split"), { label: "Asset inventory", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 820, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("ai-split").hasAttribute("data-stack"); };
+// A stacked detail is never shorter than its frame: its actions sit at the foot of the screen, not under a short asset.
+var FOOT_PAD = 8;
+var markNarrow = function () { var on = narrow(); if (on) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); insp.style.minHeight = on ? innerHeight - FOOT_PAD + "px" : ""; };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = body.querySelector('.ai-row[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); if (s.scrollIntoView) s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.filterBar(document.getElementById("ai-filter"), {
+  label: "Assets", placeholder: "Search key, alias, owner, version", shortcut: "/", tabs: tabs(), active: state.tab,
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); }
+});
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); };
+document.getElementById("ai-csv").addEventListener("click", function () { exportCsv(shown(), "asset-inventory.csv"); });
+var redraw = function () { bar.update({ tabs: tabs() }); markNarrow(); drawKpis(); drawAttn(); drawBody(); drawInsp(); split.update({}); };
+addEventListener("resize", markNarrow);
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var a = asset(state.sel); if (a) { e.preventDefault(); discuss(a); } }
+});
+var restore = function () {
+  return Promise.resolve(pill.store.get(STORE_KEY, MEMBER)).then(function (got) {
+    var v = got && got.value; if (!v || live || !Array.isArray(v.rows)) return;
+    var keep = state.sel;
+    D.assets = v.rows.filter(function (r) { return r && r.id && r.cells; }).map(function (r) { var a = {}; CELL_KEYS.forEach(function (k) { a[k] = r.cells[k] === undefined ? null : r.cells[k]; }); a.id = String(r.id); a.rev = null; return a; });
+    if (!D.assets.length) D = sampleData();
+    state.log = v.log || {};
+    if (!asset(keep)) state.sel = (D.assets[0] || {}).id || null;
+    redraw();
+  }).catch(function () {});
+};
+// The sample is drawn at once and said ready; a bound slot's rows replace it whenever they come, and stay.
+redraw(); pill.ready();
+restore();
+findLinks();
+follow("inventory"); follow("findings");
+reload();
+})();
+</script>
+</main>

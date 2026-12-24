@@ -1,0 +1,374 @@
+/* Stripe Link, first class (waves/active #21325): the wallet, card routing, the sign-in's scope switches and a spend
+   approved in Link. Direction C: a wide flat ledger (1040 at most), no cards, one hairline between rows, the kit's
+   tokens alone (unified.css). No status dot, no mid-dot, no orange: a state is a chip's word, a fault that word's
+   colour. Targets are 32px with a fine pointer and 44px with a finger. Every gap is one of 4, 8, 12, 16, 24. */
+
+/* ── the page's column: the ledger's wide measure where a wallet is drawn ─────────────────────────────────────── */
+.us-col:has(> .slink) {
+  max-width: 1040px;
+}
+
+.slink-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.slink-fault {
+  color: var(--u-fault);
+}
+.slink-default {
+  border: 1px solid var(--u-rule);
+  background: transparent;
+  color: var(--u-text);
+}
+.slink-counts {
+  column-gap: 12px;
+}
+.slink-count {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.slink .num,
+.spa .num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── the head's two actions ──────────────────────────────────────────────────────────────────────────────────── */
+.slink-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--u-rule);
+}
+.slink-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 0;
+  color: var(--u-text-2);
+}
+.slink-why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text-2);
+}
+.slink-none {
+  color: var(--u-text-2);
+}
+
+/* ── one Link account ────────────────────────────────────────────────────────────────────────────────────────── */
+.slink-accts {
+  display: grid;
+}
+.slink-acct {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--u-rule);
+}
+.slink-acct:last-child {
+  border-bottom: 0;
+}
+.slink-acct-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.slink-acct-t {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.slink-acct-t > h3 {
+  margin: 0;
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+.slink-acct-e {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.slink-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 8px 0 0;
+}
+.slink-kv > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.slink-kv dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.slink-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── its payment methods: one row each, the columns lining up across rows ──────────────────────────────────────── */
+.slink-pm {
+  container-type: inline-size;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.slink-pm-r {
+  display: grid;
+  /* The actions' column is as wide on every row (Rename, Set default), so the columns line up across rows. */
+  grid-template-columns: minmax(150px, 1.3fr) 88px minmax(96px, 0.8fr) minmax(120px, 1fr) 184px;
+  grid-template-areas: "name mask detail nick acts" "why why why why why";
+  align-items: center;
+  column-gap: 16px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-top: 1px solid var(--u-rule);
+}
+.slink-pm-n {
+  grid-area: name;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.slink-pm-n > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.slink-pm-name {
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+.slink-pm-mask {
+  grid-area: mask;
+  font: var(--u-t-code);
+  white-space: nowrap;
+}
+.slink-pm-d {
+  grid-area: detail;
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.slink-pm-nick {
+  grid-area: nick;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.slink-nick-in {
+  width: 100%;
+  min-width: 0;
+}
+.slink-pm-acts {
+  grid-area: acts;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.slink-pm-why {
+  grid-area: why;
+  margin: 4px 0 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+}
+
+/* Narrow (a tablet's column, a phone): the name and the actions on the first line, the facts under them. */
+@container (max-width: 720px) {
+  .slink-pm-r {
+    /* The masked number's own width, its expiry (or account kind, or balance) right after it. */
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "name name acts" "mask detail detail" "nick nick nick" "why why why";
+    row-gap: 4px;
+    padding: 10px 0;
+  }
+  .slink-pm-mask,
+  .slink-pm-d {
+    justify-self: start;
+  }
+  .slink-pm-nick:empty {
+    display: none;
+  }
+}
+@container (max-width: 420px) {
+  /* A phone: the masked number and its expiry (or account kind, or balance) still share a line. */
+  .slink-pm-r {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "name name" "mask detail" "nick nick" "acts acts" "why why";
+  }
+  .slink-pm-acts {
+    justify-content: flex-start;
+  }
+}
+
+/* ── the sign-in's scope switches ────────────────────────────────────────────────────────────────────────────── */
+.slink-scopes {
+  display: grid;
+  gap: 0;
+  /* The field lays its parts out from the start edge: the switches' rows take its whole width, so every switch ends
+     on the same trailing edge. */
+  justify-self: stretch;
+  width: 100%;
+}
+/* Each scope a row of its own, its switch on the rows' shared trailing edge. */
+.slink-scopes > .u-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  width: 100%;
+}
+.slink-scopes > .u-toggle > .u-toggle-t {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.slink-scopes > .u-toggle > .u-switch {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* ── a spend approved in Link (Inbox, an ask's page, a thread's card) ────────────────────────────────────────── */
+.spa {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.spa-h {
+  margin: 0;
+  font: var(--u-t-name);
+}
+.spa-amount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+}
+.spa-amount > strong {
+  font: 600 26px/32px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+}
+.spa-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 24px;
+  margin: 0;
+}
+/* One row a fact: its rule runs the ledger's whole width, across the gap between label and value. */
+.spa-kv > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  border-top: 1px solid var(--u-rule);
+}
+.spa-kv dt,
+.spa-kv dd {
+  min-height: 32px;
+  padding: 6px 0;
+}
+.spa-kv dt {
+  color: var(--u-text-2);
+}
+.spa-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.spa-step {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--u-rule);
+  border-bottom: 1px solid var(--u-rule);
+}
+.spa-step-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.spa-step-h > .ic {
+  color: var(--u-text-2);
+}
+.spa-step-m {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.spa-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole, never
+   one of them stranded at the far end while the next wraps. */
+.spa-acts > .ask-trail {
+  flex: none;
+  flex-wrap: nowrap;
+  margin-inline-start: auto;
+}
+@container (max-width: 640px) {
+  .spa-acts > .ask-trail {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: 0;
+  }
+}
+.spa-why {
+  margin: 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+}
+.spa-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+@media (pointer: coarse) {
+  .slink-bar > .u-btn,
+  .slink-acct-e > .u-btn,
+  .slink-pm-acts > .u-btn,
+  .slink-state > .u-btn,
+  .spa-acts > .u-btn,
+  .spa-step .u-btn,
+  .slink-nick-in {
+    min-height: 44px;
+  }
+  /* Discuss, Open thread and Dismiss beside a spend: each a 44px target of its own, kept apart. */
+  .spa-acts > .ask-trail > *,
+  .spa-acts > .lk,
+  .spa-acts > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .spa-acts > .ask-trail {
+    gap: 4px 20px;
+  }
+  /* Drawn bare in a thread's card: kept as far apart as in the group. */
+  .spa-acts > .lk + .lk {
+    margin-inline-start: 12px;
+  }
+  .slink-pm-r {
+    min-height: 56px;
+  }
+}
+

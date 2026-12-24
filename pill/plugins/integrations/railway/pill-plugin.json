@@ -1,0 +1,134 @@
+{
+  "spec": 1,
+  "id": "dev.pill.railway",
+  "name": "Railway",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Services, deploys and their logs",
+  "about": "Deploys services, reads build and runtime logs, and manages variables, domains and attached databases.",
+  "tags": ["railway", "deploy", "hosting", "paas", "databases", "logs", "services", "env-vars"],
+  "setup_url": "https://railway.com/account/tokens",
+  "setup_note": "Create an account token for Pill on the Tokens page (no workspace), then paste it below.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/railwayapp/cli",
+  "binary_name": "railway",
+  "install": {
+    "strategy": "github_release",
+    "version": "5.81.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/railwayapp/cli/releases/download/v5.81.1/railway-v5.81.1-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/railwayapp/cli/releases/download/v5.81.1/railway-v5.81.1-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/railwayapp/cli/releases/download/v5.81.1/railway-v5.81.1-x86_64-unknown-linux-musl.tar.gz",
+      "linux_arm64": "https://github.com/railwayapp/cli/releases/download/v5.81.1/railway-v5.81.1-aarch64-unknown-linux-musl.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "07be463dcb94ba3baff9397601f10059a67787327806dea0fa3d5c81b59a7ca4",
+      "darwin_x86_64": "b1a8f2e7e8598ce0ec2a66f92fd82ea95f8b0774e335dec48db1b6d4fd014a43",
+      "linux_x86_64": "0112cf0f845829b2dd2ae6d6177f412aefc3b26a83ef5d10ce3952702b944411",
+      "linux_arm64": "0843bfbd84114883f3dcc0b137d7c7680f259f18467adf3865f0b7b019fd7705"
+    },
+    "asset_pattern": "railway",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "railway",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "RAILWAY_NO_TELEMETRY": "1",
+      "RAILWAY_NO_AUTO_UPDATE": "1"
+    },
+    "blocked_subcommands": [
+      ["upgrade"],
+      ["autoupdate"],
+      ["check_updates"],
+      ["check-updates"],
+      ["telemetry", "enable"],
+      ["telemetry", "on"],
+      ["telemetry_cmd", "enable"],
+      ["telemetry_cmd", "on"],
+      ["dev"],
+      ["develop"],
+      ["connect"],
+      ["ssh"],
+      ["sandbox", "forward"],
+      ["sandbox", "port-forward"],
+      ["sandbox", "fwd"],
+      ["sandbox", "ssh"],
+      ["sandbox", "connect"],
+      ["sandboxes", "forward"],
+      ["sandboxes", "port-forward"],
+      ["sandboxes", "fwd"],
+      ["sandboxes", "ssh"],
+      ["sandboxes", "connect"],
+      ["sbx", "forward"],
+      ["sbx", "port-forward"],
+      ["sbx", "fwd"],
+      ["sbx", "ssh"],
+      ["sbx", "connect"],
+      ["ca"],
+      ["code"],
+      ["run"],
+      ["local"],
+      ["shell"],
+      ["setup"],
+      ["skills"],
+      ["mcp", "install"],
+      ["login"],
+      ["logout"]
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "RAILWAY_API_TOKEN",
+        "label": "Account token",
+        "create_url": "https://railway.com/account/tokens",
+        "create_note": "Leave the workspace empty, so it is an account token.",
+        "hint": "Leave the workspace empty for an account token; it acts as your Railway account on every workspace."
+      }
+    ],
+    "test_args": ["whoami", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Railway CLI: list projects and services, deploy, read build and runtime logs, manage variables and domains.",
+    "recommend_when": "Use for apps on Railway: list projects and services, deploy, read build and runtime logs, manage environment variables, domains and attached databases. Not for Vercel, Netlify or Fly.io hosting.",
+    "capability_tags": ["deploys", "logs", "variables", "services", "projects", "databases", "domains"],
+    "quick_examples": [
+      "railway whoami --json",
+      "railway list --json",
+      "railway status --json",
+      "railway deployment list --json --limit 20",
+      "railway logs --build <deployment-id>",
+      "railway variable list --json"
+    ],
+    "safety_notes": [
+      "railway up, railway deploy, railway redeploy and railway restart replace or restart running services: confirm with the member first.",
+      "railway down removes the latest deployment of a service.",
+      "railway delete deletes a whole project; railway service delete, environment delete, volume delete and bucket delete remove resources and their data for good.",
+      "railway variable delete/set changes service configuration and can trigger redeploys.",
+      "railway scale and railway domain change capacity, cost and public exposure.",
+      "railway api runs any GraphQL query or mutation against the account."
+    ]
+  },
+  "permissions": {
+    "network": ["backboard.railway.com", "railway.com"]
+  }
+}

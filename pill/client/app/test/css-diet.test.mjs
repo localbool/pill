@@ -1,0 +1,211 @@
+// HC-1C, the stylesheet diet and the boot chunk, read from the files themselves.
+//
+// The five large sheets (the boards' screens.css, board9c.css, ask.css, board9a.css and the app's app.css) once held
+// whole boards the app no longer draws (9b's Runs and 10f's Files, each held to a screen root no element carries) and
+// rules for classes long gone: ~390 KB the browser matched on every style recalculation. Every selector left can match:
+// none asks for a class that nothing in the app names. A thread's turns are contained. The screens off the first
+// screen's path load as chunks of their own.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = join(APP, "src");
+const SHEETS = ["screens.css", "board9c.css", "ask.css", "board9a.css", "app.css"];
+const sheet = (name) => readFileSync(join(SRC, "design", name), "utf8");
+
+/** Every file under `dir` the app's code, markup or data may name a class in (CSS aside, tests aside). */
+function names(dir, out = []) {
+  for (const n of readdirSync(dir)) {
+    if (n === "node_modules" || n === "dist" || n.startsWith(".")) continue;
+    const p = join(dir, n);
+    // The pal's engine and its vendored three.js draw on a canvas and set no class: their identifiers (`tp`, `pb`…)
+    // are not class names.
+    if (/[\\/]pillPal[\\/](vendor|[^\\/]+\.js$)/.test(p)) continue;
+    if (statSync(p).isDirectory()) names(p, out);
+    else if ([".ts", ".tsx", ".js", ".mjs", ".jsx", ".html", ".svg", ".json", ".md"].includes(extname(n)) && !/\.test\.m?[jt]s$/.test(n)) out.push(readFileSync(p, "utf8"));
+  }
+  return out;
+}
+const corpus = [...names(SRC), ...names(join(APP, "public")), ...names(join(APP, "../sync/src")), readFileSync(join(APP, "index.html"), "utf8")].join("\n");
+const tokens = new Set(corpus.match(/[A-Za-z0-9_-]+/g));
+// A class built from a prefix (`ic-${kind}`, "st-" + state) or ending in a suffix (`${name}-on`): any class with it is
+// taken as named.
+const prefixes = new Set([...corpus.matchAll(/([A-Za-z_][A-Za-z0-9_-]*-)\$\{/g), ...corpus.matchAll(/["'`]([A-Za-z_][A-Za-z0-9_-]*-)["'`]\s*\+/g)].map((m) => m[1]));
+const suffixes = new Set([...corpus.matchAll(/\}(-[A-Za-z0-9_-]*[A-Za-z0-9_])/g), ...corpus.matchAll(/\+\s*["'`](-[A-Za-z0-9_-]*[A-Za-z0-9_])["'`]/g)].map((m) => m[1]));
+const named = (c) => c.includes("\\") || tokens.has(c) || [...prefixes].some((p) => p.length >= 2 && c.length > p.length && c.startsWith(p)) || [...suffixes].some((s) => s.length >= 3 && c.length > s.length && c.endsWith(s));
+
+/** A selector list's parts, split on the commas outside brackets and strings. */
+function split(s) {
+  const out = [];
+  let d = 0, cur = "", q = null;
+  for (let k = 0; k < s.length; k++) {
+    const c = s[k];
+    if (q) { cur += c; if (c === "\\") cur += s[++k] ?? ""; else if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") { q = c; cur += c; continue; }
+    if (c === "\\") { cur += c + (s[++k] ?? ""); continue; }
+    if (c === "(" || c === "[") d++;
+    if (c === ")" || c === "]") d--;
+    if (c === "," && d === 0) { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
+/** The class a selector requires that nothing names, if any: outside `:not()` and other functions, or in an `:is()`,
+ *  `:where()` or `:has()` whose every alternative requires one. Such a selector never matches. */
+function unmatched(sel) {
+  let k = 0;
+  while (k < sel.length) {
+    const c = sel[k];
+    if (c === "\\") { k += 2; continue; }
+    if (c === "[") { let d = 1; k++; while (k < sel.length && d) { if (sel[k] === "[") d++; else if (sel[k] === "]") d--; k++; } continue; }
+    if (c === ".") {
+      const m = sel.slice(k + 1).match(/^(?:[A-Za-z0-9_-]|\\.)+/);
+      if (m) { if (!named(m[0])) return m[0]; k += 1 + m[0].length; continue; }
+    }
+    if (c === ":") {
+      const m = sel.slice(k).match(/^::?([A-Za-z-]+)\(/);
+      if (m) {
+        let d = 1, j = k + m[0].length;
+        const from = j;
+        while (j < sel.length && d) { if (sel[j] === "\\") { j += 2; continue; } if (sel[j] === "(") d++; else if (sel[j] === ")") d--; j++; }
+        if (["is", "where", "has"].includes(m[1].toLowerCase())) {
+          const alts = split(sel.slice(from, j - 1)).map(unmatched);
+          if (alts.length && alts.every(Boolean)) return alts[0];
+        }
+        k = j;
+        continue;
+      }
+    }
+    k++;
+  }
+  return null;
+}
+
+// The app's frame (.bd > .scr.pd.app.r27, a phone's .phn, the gate's .gate) stands outside every screen root, so a
+// selector held to one (`:where(.s10h, .s10h *)`, a card in a thread `:where(.th .ask, .th .ask *)`) whose subject is
+// a frame never matches: the boards' own frame rules, copied in with each screen.
+const FRAME = /^\.(scr|pd|app|r27|phn|bd|gate|isg)$/;
+const HELD = /:where\((\.s10[a-z]|\.th \.ask), \1 \*\)\s*$/;
+function frameHeld(sel) {
+  if (!HELD.test(sel)) return null;
+  const body = sel.replace(HELD, "");
+  let d = 0, cut = 0;
+  for (let k = 0; k < body.length; k++) { const c = body[k]; if (c === "(" || c === "[") d++; else if (c === ")" || c === "]") d--; else if (!d && /[\s>+~]/.test(c)) cut = k + 1; }
+  let dd = 0, top = "";
+  for (const c of body.slice(cut)) { if (c === "(" || c === "[") dd++; if (!dd) top += c; if (c === ")" || c === "]") dd--; }
+  return (top.match(/\.[\w-]+/g) ?? []).find((c) => FRAME.test(c)) ?? null;
+}
+
+/** Every style rule's selector list in a sheet (comments and strings skipped; at-rules' bodies walked, their preludes not). */
+function preludes(css) {
+  const out = [];
+  const body = css.replace(/\/\*[\s\S]*?\*\//g, (m) => " ".repeat(m.length));
+  let start = 0;
+  const stack = [];
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '"' || c === "'") { i++; while (i < body.length && body[i] !== c) { if (body[i] === "\\") i++; i++; } continue; }
+    if (c === "{") {
+      const pre = body.slice(start, i).trim();
+      const rule = !pre.startsWith("@") && !stack.includes("rule");
+      if (rule) out.push(pre);
+      stack.push(pre.startsWith("@") ? "at" : "rule");
+      start = i + 1;
+    } else if (c === "}") { stack.pop(); start = i + 1; }
+    else if (c === ";") start = i + 1;
+  }
+  return out;
+}
+
+test("the boards no longer drawn are gone: no rule held to 9b's or 10f's screen root, which no element carries", () => {
+  for (const root of ["s9b", "s10f"]) assert.ok(!named(root), `.${root} is named in the app again: then its board's rules are live`);
+  for (const name of SHEETS) {
+    const css = sheet(name).replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.doesNotMatch(css, /\.s(9b|10f)(?![\w-])/, `${name} holds a rule for a screen the app never draws`);
+  }
+  // The screens still drawn by their own board keep theirs.
+  for (const root of ["s10h", "s10e", "s10g"]) assert.ok(named(root) && sheet("screens.css").includes(`:where(.${root}, .${root} *)`), root);
+  assert.ok(sheet("screens.css").length < 200_000 && sheet("screens.css").length > 120_000, `screens.css is ${sheet("screens.css").length} bytes`);
+});
+
+test("every selector in the five large sheets can match: none requires a class nothing in the app names", () => {
+  const dead = [];
+  let selectors = 0;
+  for (const name of SHEETS) {
+    for (const pre of preludes(sheet(name))) {
+      for (const sel of split(pre)) {
+        selectors++;
+        const c = unmatched(sel);
+        if (c) dead.push(`${name}: .${c} in ${sel.slice(0, 120)}`);
+        const f = frameHeld(sel);
+        if (f) dead.push(`${name}: the frame ${f} held to a screen root in ${sel.slice(0, 120)}`);
+      }
+    }
+  }
+  assert.ok(selectors > 4000, `the scan reads the sheets: ${selectors} selectors`);
+  assert.deepEqual(dead.slice(0, 40), [], `${dead.length} selectors that can never match: delete their rules (or the selector from its list)`);
+});
+
+test("the scan itself: a selector is dead only for a class required outside :not(), or one every alternative requires", () => {
+  assert.equal(unmatched(".th .msgs > [data-k]"), null);
+  assert.equal(unmatched(".th .zz-never-named-zz"), "zz-never-named-zz");
+  assert.equal(unmatched(".th:not(.zz-never-named-zz)"), null, "a class the selector refuses is no requirement");
+  assert.equal(unmatched(".comp:where(.s9b, .s9b *)"), "s9b");
+  assert.equal(unmatched(".comp:is(.th, .zz-never-named-zz)"), null, "one live alternative keeps it");
+  assert.equal(unmatched(".ilb:has(.zz-never-named-zz)>.tip"), "zz-never-named-zz");
+  assert.deepEqual(split(".a:is(.b,.c), .d[data-x='1,2']"), [".a:is(.b,.c)", ".d[data-x='1,2']"]);
+  assert.equal(frameHeld(".scr:has(.pgh):where(.s10h, .s10h *)"), ".scr", "the frame as subject, held to a screen");
+  assert.equal(frameHeld(".pd[data-mode=\"paper\"]:where(.th .ask, .th .ask *)"), ".pd");
+  assert.equal(frameHeld(".scr *:where(.s10h, .s10h *)"), null, "the frame as an ancestor is fine");
+  assert.equal(frameHeld(".phn .sft:where(.s10e, .s10e *)"), null);
+  assert.equal(frameHeld(".scr:has(.pgh)"), null, "unheld (9c's own) rules are the frame's");
+});
+
+test("a thread's turns are contained, and let go while they hold what covers the window", () => {
+  const css = sheet("app.css");
+  assert.match(css, /\n\.th \.msgs>\[data-k\]\{contain:layout style\}/);
+  assert.match(css, /\n\.th \.msgs>\[data-k\]:has\(\.dlv\[data-placement=mobile\]\)\{contain:none\}/);
+  assert.doesNotMatch(css, /\.msgs>\[data-k\]\{[^}]*content-visibility/, "no content-visibility: the virtual list measures every drawn turn");
+  // What it lets go for is what the app draws fixed over the window from inside a reply. A view's full screen is not
+  // one: it goes through a portal, out of the turn, so no turn has to let go of anything for it.
+  const view = readFileSync(join(SRC, "viz/HtmlView.tsx"), "utf8");
+  assert.match(view, /<Portal mount=\{overMount\(\)\}>[\s\S]*?\{view\(true\)\}/, "full screen is drawn through a portal");
+  assert.doesNotMatch(css, /\.msgs>\[data-k\]:has\([^)]*\.vhv/, "no rule waits for a full screen that is never in a turn");
+});
+
+test("the screens off the first screen's path are chunks of their own, preloaded once the app is idle", () => {
+  const app = readFileSync(join(SRC, "App.tsx"), "utf8");
+  const LAZY = { NeedsYou: "asks/NeedsYou", AskView: "asks/AskView", Outcome: "outcome/Outcome", Board: "board/Board", Usage: "usage/Usage", Assistant: "assistant/Assistant", Files: "files/Files", Queue: "queue/Queue", AgentDiscussions: "agents/AgentDiscussions", ChannelChat: "chat/ChannelChat" };
+  for (const [name, path] of Object.entries(LAZY)) {
+    assert.match(app, new RegExp(`const ${name} = later\\(\\(\\) => import\\("\\./${path}"\\), "${name}"\\);`), name);
+    assert.doesNotMatch(app, new RegExp(`^import [^;]*from "\\./${path}";`, "m"), `${name} is not imported at the top as well`);
+  }
+  assert.match(app, /const LATER = \[[^\]]*\];/);
+  for (const name of Object.keys(LAZY)) assert.match(app.match(/const LATER = \[([^\]]*)\]/)[1], new RegExp(`\\b${name}\\b`), `${name} preloaded`);
+  // No boundary round the main pane: nothing async between a screen and its rows, a loaded screen drawn at once and
+  // the empty pane standing in only while its chunk comes.
+  assert.doesNotMatch(app, /<Loading\b|\blazy\(/);
+  const later = app.slice(app.indexOf("function later<"), app.indexOf("function preloadScreens()"));
+  assert.match(later, /<Show when=\{ready\(\)\} fallback=\{<div class="main" \/>\}>/);
+  assert.match(later, /if \(!got\) void preload\(\)\.catch\(\(\) => undefined\);/);
+  assert.match(later, /loading = undefined;\s*throw e;/, "a chunk that failed is asked for again");
+  // Under the tests the chunks are asked for as the app starts, so a module's test hooks are there with it.
+  assert.match(app, /if \(\(globalThis as \{ __PILL_TEST__\?: boolean \}\)\.__PILL_TEST__\) loadScreens\(\);/);
+  assert.match(app, /onSettled\(\(\) => \{\s*if \(frame\) watchPane\(frame\);\s*preloadScreens\(\);/);
+  // A chunk that fails while preloading is met as any other: no listener of its own swallows main.tsx's
+  // `vite:preloadError` (it would hide a failure the person's own screen met meanwhile).
+  assert.doesNotMatch(app, /addEventListener\(\s*["'`]vite:preloadError/);
+  // The one immediate stop in App.tsx is ⌘⇧\'s keydown (split pane, ahead of the sidebar's ⌘\), never an event of a load.
+  assert.deepEqual(app.match(/[^\n]*stopImmediatePropagation[^\n]*/g)?.map((l) => l.trim()) ?? [], ["if (toggleSplitPane()) (e.preventDefault(), e.stopImmediatePropagation());"]);
+  // Built: each is a chunk of its own (Rolldown names a chunk for the module it starts from), not part of the entry.
+  const dist = join(APP, "dist/assets");
+  let built = [];
+  try { built = readdirSync(dist); } catch { return; }
+  for (const name of Object.keys(LAZY)) assert.ok(built.some((f) => new RegExp(`^${name}-[\\w-]+\\.js$`).test(f)), `a ${name} chunk in dist/assets`);
+});

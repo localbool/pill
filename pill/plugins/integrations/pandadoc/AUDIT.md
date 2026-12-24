@@ -1,0 +1,67 @@
+# Audit: PandaDoc (`dev.pill.pandadoc`)
+
+Audited 2026-12-23. The checks below are unauthenticated: no PandaDoc account was used.
+
+## Upstream and provenance
+
+| | |
+|---|---|
+| Server | PandaDoc MCP, PandaDoc's own hosted MCP server |
+| Address | `https://{region.mcp}/v1/mcp` (Streamable HTTP): `mcp.pandadoc.com` (Global) or `mcp.pandadoc.eu` (Europe) |
+| Publisher | PandaDoc, Inc. |
+| Documentation | https://www.pandadoc.com/mcp/, https://github.com/PandaDoc/mcp-server-guide and https://developers.pandadoc.com/docs/how-to-use-the-pandadoc-mcp-server (each HTTP 200) |
+| Plans | Every PandaDoc plan, including Free, within the plan's document limits. Sending needs a verified email address. |
+| Tier | `official_remote_mcp`, badged "Official Remote MCP: closed-source hosted server" |
+| License | `LicenseRef-Proprietary-Remote-MCP`: closed source, run by PandaDoc |
+| Install | `remote_mcp`. Nothing is downloaded, so there is no version or checksum to pin. |
+| Icon | PandaDoc's own mark and green, from the logo on pandadoc.com, on a rounded tile, the letters drawn larger to read at small sizes |
+
+## Live checks (2026-12-23 UTC)
+
+For both regions:
+
+- `POST /v1/mcp` (an MCP `initialize`) with no token returns **HTTP 401**, `WWW-Authenticate: Bearer resource_metadata="https://mcp.pandadoc.com/.well-known/oauth-protected-resource/v1/mcp"`. The metadata is on the server's own origin.
+- **RFC 9728** `GET /.well-known/oauth-protected-resource/v1/mcp` returns **HTTP 200**: `resource` `https://mcp.pandadoc.com/v1/mcp` (the server's address exactly), `authorization_servers` `["https://app.pandadoc.com/"]`, `scopes_supported` `["read", "write", "documents:read", "documents:edit", "documents:send"]`, `bearer_methods_supported` `["header"]`.
+- **RFC 8414** `GET https://app.pandadoc.com/.well-known/oauth-authorization-server` returns **HTTP 200**: `issuer` `https://app.pandadoc.com/` (the one asked for, exactly), `authorization_endpoint` `/oauth2/authorize`, `token_endpoint` `/oauth2/access_token`, `registration_endpoint` `/oauth2/register/`, `grant_types_supported` `["authorization_code", "refresh_token"]`, `code_challenge_methods_supported` `["S256"]`, `token_endpoint_auth_methods_supported` `["client_secret_basic", "client_secret_post", "none"]`, `client_id_metadata_document_supported` `true`, and the same five scopes.
+- **RFC 7591** `POST /oauth2/register/` with a loopback redirect and `token_endpoint_auth_method: "none"` returns **HTTP 201**.
+
+| Region option | MCP server | Issuer and sign-in endpoints |
+|---|---|---|
+| `us` (default) | `mcp.pandadoc.com`: 401 + RFC 9728 (HTTP 200) | `https://app.pandadoc.com/`: RFC 8414 (HTTP 200), registration (HTTP 201) |
+| `eu` | `mcp.pandadoc.eu`: 401 + RFC 9728 (HTTP 200), `resource` `https://mcp.pandadoc.eu/v1/mcp` | `https://app.pandadoc.eu/`: RFC 8414 (HTTP 200), registration (HTTP 201) |
+
+`permissions.network` lists all four hosts. The `region` select fills `runtime.remote_mcp_url` only from its own options' `vars`, so no other host can be reached. PandaDoc keeps the regions apart: an account signs in, and its documents are returned, only in its own region.
+
+## Sign-in
+
+`remote_mcp_oauth` with `registration` left at `auto`: the server offers dynamic client registration, so the hub registers a public PKCE client with a loopback redirect. No client ID, secret or API key is asked of the member. The hub keeps each profile's tokens (`oauth_token_set`). PandaDoc ties each sign-in to one user and the one workspace open in the browser when access is allowed, within that user's own role; the Region hint and the setup steps say so. A workspace admin can turn the connection off in PandaDoc.
+
+## Access levels
+
+PandaDoc documents what each scope allows: `read` and `documents:read` view the account, documents and templates; `write` and `documents:edit` create and edit them; `documents:send` sends for signature and sends reminders. So each level asks for its own scopes:
+
+- **Read-only** asks for `["read", "documents:read"]` with `read_only_enforcement: "both"`: the hub asks for those alone, refuses a token answer that names a wider grant, and also lists and calls only tools PandaDoc marks `readOnlyHint: true` (never `destructiveHint: true`). `require_granted_scope` is left off, so a token answer that leaves `scope` out is taken as granting what was asked for; the tool-annotation check applies either way. That PandaDoc's server refuses a write with a Read-only token follows from its scope documentation and has not been tried signed in.
+- **Standard** asks for `["read", "write", "documents:read", "documents:edit", "documents:send"]`. It can send legally binding signature requests to people outside the workspace, so the safety notes tell agents to show the document, recipients and message and get the member's explicit approval before sending, and to confirm reminders, status changes, recipient changes, archiving, deletions, a changed approval workflow, and replaced quote lines or template roles (`agent_hints.safety_notes`). Standard itself asks for no approval: by default nothing in Pill holds a call until the member says yes. A workspace or role whose Approvals is anything but "Accept everything" can ask before a call.
+- No `admin` level.
+
+## Runtime review
+
+- **Where it runs.** `hub_direct`: the hub calls PandaDoc itself. No program runs on any node, and nothing listens.
+- **Data.** Documents, recipients and messages go through PandaDoc's servers, as they would from PandaDoc's own apps. A `tips` entry and the first safety note say so. PandaDoc says some tools (those that need its AI features turned on) use OpenAI's models under a zero data retention agreement; a workspace admin turns those features on in PandaDoc.
+- **Tools.** PandaDoc publishes the full list, with what each one reads or changes, at https://developers.pandadoc.com/docs/mcp-tools. Which ones an account sees depends on its plan, role and workspace settings.
+- **Webhooks.** None: a remote MCP has no `triggers`, and nothing public listens.
+- **Telemetry.** None of Pill's. The hub only calls the hosts above.
+- **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Open-source alternatives considered
+
+Pill prefers an audited open-source tool over a hosted server. Each one found signs in with a PandaDoc API key, which has no read-only scope to ask for:
+
+- **PandaDoc's own MCP bundle** (`PandaDoc/pandadoc-mcpb`, MIT) is a wrapper that sends an API key to another PandaDoc hosted server, so it is no more open.
+- **Servosity's PandaDoc CLI** (`servosity/msp-skills`, Go) and **Mindstone's PandaDoc MCP server** (`@mindstone/mcp-server-pandadoc`, FSL-1.1-MIT, which is source-available) are community wrappers of the REST API.
+
+PandaDoc's hosted server signs in with one click, keeps no long-lived key, and splits reading, editing and sending into separate scopes. It is the safer choice.
+
+## Re-audit
+
+Re-check both regions' RFC 9728/8414 metadata and scopes when PandaDoc changes its MCP documentation, and confirm `readOnlyHint` annotations in a signed-in `tools/list`. With a Read-only sign-in, also send a write call straight to the server and confirm PandaDoc refuses it.

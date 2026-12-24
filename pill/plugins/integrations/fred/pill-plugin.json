@@ -1,0 +1,122 @@
+{
+  "spec": 1,
+  "id": "dev.pill.fred",
+  "name": "FRED",
+  "aliases": [
+    "Federal Reserve Economic Data",
+    "St. Louis Fed",
+    "economic data",
+    "macro data",
+    "inflation",
+    "unemployment rate",
+    "interest rates"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "US and international economic data, graphs and downloads",
+  "about": "Finds economic series from the St. Louis Fed, reads their observations and makes FRED graphs and CSV downloads.",
+  "tags": [
+    "economics",
+    "macro",
+    "inflation",
+    "interest-rates",
+    "employment",
+    "gdp",
+    "time-series",
+    "federal-reserve",
+    "research",
+    "investing"
+  ],
+  "setup_url": "https://fred.stlouisfed.org/help/data/connecting-fred-to-ai-services/FRED-MCP-Connector",
+  "setup_note": "Sign in with a free FRED connector account. No FRED API key is needed.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, then sign in to the FRED connector or create its free account in the browser."
+    },
+    {
+      "text": "Allow read access. FRED only offers reading, so the grant is Read-only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "The Federal Reserve Bank of St. Louis runs this server itself. Searches and series requests go to the St. Louis Fed, as they would from the FRED website."
+    },
+    {
+      "title": "Free and read-only",
+      "text": "FRED data is public and free. The connector can only search, read, graph and make download links."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.stlouisfed.org/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "mcp:read",
+          "offline_access"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "FRED (hosted): search economic series, read metadata and observations, FRED graphs and CSV/JSON download links",
+    "recommend_when": "Use for US and international economic data from FRED: inflation, unemployment, GDP, interest rates, housing and other time series, with transformations, graphs and downloads. Not for stock quotes (Alpha Vantage) or company filings (EdgarTools).",
+    "capability_tags": [
+      "economics",
+      "macro",
+      "time-series",
+      "inflation",
+      "employment",
+      "interest-rates",
+      "graphs",
+      "downloads"
+    ],
+    "quick_examples": [
+      "fred-search-series: \"prime-age labor force participation\"",
+      "fred-get-series-metadata: series UNRATE (units, frequency, seasonal adjustment, notes)",
+      "fred-get-series-observations: CPIAUCSL since 2015 as percent change from a year ago",
+      "fred-graph-series: UNRATE and CIVPART since 2000",
+      "fred-download-series-observations-link: GDPC1 as CSV"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server run by the Federal Reserve Bank of St. Louis: search terms and series requests go to it.",
+      "Read-only: the server offers no tool that changes anything.",
+      "Quote the series id, units and last observation date with every figure; FRED revises data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.stlouisfed.org"
+    ]
+  }
+}

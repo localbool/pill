@@ -1,0 +1,112 @@
+{
+  "spec": 1,
+  "id": "dev.pill.descript",
+  "name": "Descript",
+  "aliases": [
+    "Underlord",
+    "Studio Sound"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Edits video and podcasts by editing the transcript",
+  "about": "Removes filler words, cuts social clips with captions and exports a timeline for Premiere, Resolve or Final Cut.",
+  "tags": [
+    "video",
+    "podcast",
+    "transcript",
+    "transcription",
+    "captions",
+    "filler-words",
+    "studio-sound",
+    "timeline",
+    "audio"
+  ],
+  "setup_url": "https://help.descript.com/developers/mcp/overview",
+  "setup_note": "Sign in with Descript. Each connection reaches the one Drive you are signed in to in the browser.",
+  "setup_steps": [
+    {
+      "text": "In the browser, sign in to the Descript Drive this profile should use."
+    },
+    {
+      "text": "Press Connect, then choose Allow. Add a profile for each other Drive."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Descript runs this server itself. Media, transcripts and edits sent through it go to Descript, as they would from Descript's own app."
+    },
+    {
+      "title": "Uses your media minutes and AI credits",
+      "text": "Imports count against your Descript media minutes, and AI edits use AI credits, as they do in the app."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.descript.com/v2/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Descript (hosted): transcribe, edit by transcript, captioned clips, publish, export transcripts and timelines.",
+    "recommend_when": "Use when the member edits in Descript: transcribe, cut by what was said, remove filler words, make captioned vertical clips, export SRT or a Premiere, Resolve or Final Cut timeline. Not for frame-exact local edits (FFmpeg) or offline transcripts (whisper.cpp).",
+    "capability_tags": [
+      "video-editing",
+      "podcast-editing",
+      "transcription",
+      "captions",
+      "social-clips",
+      "timeline-export",
+      "publishing"
+    ],
+    "quick_examples": [
+      "search_drive: \"interview\", then get_project on the match",
+      "export_transcript as srt for a project",
+      "prompt_project_agent: \"remove the ums and long pauses\", then wait_for_job"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: media and transcripts sent through it leave this workspace for Descript.",
+      "On a Read-only grant, only search, list and read; Pill refuses tools Descript does not mark read-only.",
+      "Imports use media minutes and AI edits use AI credits: for long files or many clips, say the rough cost and confirm first.",
+      "publish_project makes a shareable link: confirm who should see it before publishing.",
+      "Never call send_feedback unless the member asks: it sends feedback to Descript."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.descript.com",
+      "auth.descript.com",
+      "web.descript.com"
+    ]
+  }
+}

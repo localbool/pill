@@ -1,0 +1,958 @@
+<main class="u-page eo" id="eo" data-layout="full">
+<header class="eo-top"><div class="eo-kpis" id="eo-kpis" role="group" aria-label="Filter by summary"></div><div class="eo-src" id="eo-src"></div></header>
+<div class="eo-attn" id="eo-attn" role="status" hidden></div>
+<div class="eo-split" id="eo-split">
+<section class="u-split-list eo-list" aria-label="Receiving ledger"><div class="eo-tool"><div id="eo-filter"></div><div class="eo-h" id="eo-h" aria-hidden="true"></div></div><ul class="eo-rows" id="eo-rows" role="listbox" aria-label="Purchase order lines"></ul></section>
+<aside class="u-split-detail u-insp eo-insp" id="eo-insp" aria-label="Selected line"></aside>
+</div>
+<style>
+/* Inbound Shipments: a receiving ledger; every purchase order line split into its shipments and receipts, reconciled once. */
+/* One grammar for the three E-Commerce Views: words and figures in columns on one left edge (--eo-in), and one flat,
+   segmented track for what a row is short of (proof, days of stock, units). Ink is done or covered, the middle tone is on
+   its way, the track is what is left; the fault ink is one word or one hairline. Hairlines part the bands, a tone step
+   says only what is selected or under the pointer, every control is a capsule. */
+.u-page.eo {
+  --eo-in: 12px;
+  --eo-mid: color-mix(in srgb, var(--u-text) 46%, var(--u-ground));
+  --eo-trk: color-mix(in srgb, var(--u-text) 14%, var(--u-ground));
+  gap: 0; padding-top: 4px; padding-bottom: 0; font-variant-numeric: tabular-nums;
+}
+.eo .u-num { font-family: var(--u-sans); }
+.eo .u-btn { padding: 0 12px; }
+.eo .u-btn.quiet { color: var(--u-text-2); }
+.eo .u-btn.quiet:hover, .eo .u-btn.quiet:focus-visible, .eo .u-btn.quiet[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.eo .u-btn.pri { padding: 0 16px; }
+.eo .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); }
+.eo .u-btn > pill-icon { width: 15px; height: 15px; }
+/* A chevron drawn, not typed: a menu's caret, a row's way in, the way back. */
+.eo-car::after, .eo-back::before, .eo-chev::after, .eo .u-insp-link > :last-child::after { content: ""; flex: none; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; }
+.eo-car::after { margin: -3px 1px 0 2px; transform: rotate(45deg); }
+.eo-back::before { margin-inline-end: 2px; transform: rotate(135deg); }
+.eo-chev::after, .eo .u-insp-link > :last-child::after { display: block; margin-inline-end: 2px; transform: rotate(-45deg); }
+.eo-next::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+/* The middot between facts on one line, with room either side of it. */
+.eo-sep { margin-inline: 2px; }
+
+/* The summary on one line: figures (they filter where they can be pressed), then where the rows come from. */
+.eo-top { display: flex; align-items: center; gap: 24px; min-width: 0; padding-inline-start: var(--eo-in); border-bottom: 1px solid var(--u-rule); }
+.eo-kpis { display: flex; flex: none; gap: 24px; }
+.eo-kpi { position: relative; display: inline-flex; align-items: baseline; gap: 6px; min-height: 48px; padding: 12px 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font: 500 13px/24px var(--u-sans); text-align: start; white-space: nowrap; cursor: pointer; }
+.eo-kpi > .eo-n { color: var(--u-text); font-size: 18px; line-height: 24px; }
+.eo-kpi:hover, .eo-kpi[aria-pressed="true"], .eo-kpi:focus-visible { color: var(--u-text); }
+.eo-kpi[data-static] { cursor: default; }
+.eo-kpi[data-static]:hover { color: var(--u-text-2); }
+/* The chosen figure or tab is underlined in ink on its band's own hairline. */
+.eo-kpi::after, .eo-tool .u-filterbar-tab::after { content: ""; position: absolute; inset-inline: 0; bottom: -1px; height: 2px; background: transparent; }
+.eo-kpi[aria-pressed="true"]::after, .eo-tool .u-filterbar-tab[aria-selected="true"]::after { background: var(--u-text); }
+.eo-kpi:focus-visible::after, .eo-tool .u-filterbar-tab:focus-visible::after { background: var(--u-text-2); }
+.eo-src { display: flex; align-items: center; gap: 16px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.eo-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.eo-src b { color: var(--u-text); font-weight: 600; }
+.eo-src > .u-btn { flex: none; margin-inline-start: -8px; }
+
+/* The one thing waiting: a line of its own, no box. */
+.eo-attn { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 44px; padding: 6px 0 6px var(--eo-in); border-bottom: 1px solid var(--u-rule); line-height: 20px; }
+.eo-attn[hidden] { display: none; }
+.eo-attn-k { flex: none; color: var(--u-text); font-weight: 600; }
+.eo-attn-k[data-tone="fault"] { color: var(--u-fault); }
+.eo-attn-id { flex: none; color: var(--u-text); font: 500 12px/20px var(--u-mono); }
+.eo-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.eo-attn-a { display: flex; flex: none; margin-block: -6px; margin-inline-start: auto; }
+
+/* The register: one line of tabs, search and sort, the columns' names, then the rows. */
+/* A pane keeps its scrollbar's room: its columns hold still when a filter shortens it. */
+.eo-list, .eo-insp { scrollbar-gutter: stable; }
+.eo-list { container: eo-list / inline-size; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.eo-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.eo-tool .u-filterbar { flex-wrap: nowrap; gap: 0 4px; border-bottom: 1px solid var(--u-rule); }
+.eo-tool .u-filterbar-tabs { order: -1; flex: none; align-self: stretch; gap: 18px; margin-inline-end: 16px; padding-inline-start: var(--eo-in); overflow: visible; }
+.eo-tool .u-filterbar-tab { position: relative; min-height: 44px; padding: 0; border: 0; border-radius: var(--u-r-pill); }
+.eo-tool .u-filterbar-tab:focus-visible { background: none; color: var(--u-text); }
+.eo-tool .u-filterbar-count { display: none; }
+/* Search: a flat, borderless capsule one tone step up; its focus is the next step and the caret. */
+.eo-tool .u-filterbar-q { flex: 1 1 120px; max-width: 220px; margin: 6px 0 6px auto; }
+.eo-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; width: 14px; height: 14px; }
+.eo-tool .u-filterbar-q > .u-input { padding-inline: 34px 26px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); text-overflow: ellipsis; }
+.eo-tool .u-filterbar-q > .u-input:hover, .eo-tool .u-filterbar-q > .u-input:focus { border-color: transparent; background: var(--u-step); }
+.eo-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; min-width: 0; padding: 0; border: 0; }
+.eo-tool .u-filterbar-q:focus-within > .u-filterbar-kbd, .eo-tool .u-filterbar-q > .u-input:not(:placeholder-shown) ~ .u-filterbar-kbd { display: none; }
+.eo-sort { flex: none; }
+.eo-h, .eo-row, .eo-group { display: grid; grid-template-columns: var(--eo-cols); column-gap: 16px; padding-inline: var(--eo-in); }
+.eo-h { align-items: end; padding-block: 12px 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-h[hidden] { display: none; }
+.eo-h > .eo-r, .eo-group > .eo-r { text-align: end; }
+.eo-rows { list-style: none; margin: 0; padding: 0 0 24px; }
+.eo-row { align-items: start; padding-block: 9px; border-radius: 12px; cursor: pointer; }
+.eo-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); }
+.eo-row[aria-selected="true"] { background: var(--u-panel); }
+.eo-row:focus-visible { background: var(--u-step); }
+.eo-row[data-done] .eo-rt, .eo-row[data-done] .eo-amt { color: var(--u-text-2); font-weight: 500; }
+.eo-rm { display: flex; flex-direction: column; min-width: 0; }
+.eo-rt { color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.eo-rs { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-rs > span { white-space: nowrap; }
+.eo-rs > .u-mono { font-size: 11.5px; }
+.eo-rs > [data-tone="ink"] { color: var(--u-text); }
+.eo-rc { display: contents; }
+.eo-amt { color: var(--u-text); font-weight: 500; line-height: 20px; text-align: end; white-space: nowrap; }
+.eo-chev { display: none; color: var(--u-text-2); }
+.eo-group { align-items: baseline; padding-block: 18px 4px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-group:first-child { padding-top: 8px; }
+.eo-group b { margin-inline-end: 8px; color: var(--u-text); font-weight: 600; }
+.eo-none { padding: 24px var(--eo-in); color: var(--u-text-2); }
+/* `eo-w` is what a wide register says under its columns' names, `eo-s` the same said whole where there are none. */
+.eo-s { display: none; }
+
+/* A state said in its ink: never a dot, never a box, never a fill. */
+.eo-tok { color: var(--u-text-2); font: 400 12.5px/20px var(--u-sans); word-spacing: 0.08em; text-align: end; white-space: nowrap; }
+.eo-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+.eo-tok[data-tone="ink"] { color: var(--u-text); font-weight: 600; }
+
+/* The track: a flat band; what is on it is placed in per cent, its edges cut straight where a figure ends. */
+.eo-trk { position: relative; display: block; min-width: 0; height: 6px; }
+.eo-trk i { position: absolute; inset-block: 0; background: var(--eo-trk); }
+.eo-trk > i[data-k="all"] { inset-inline: 0; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-trk i[data-k="ink"] { background: var(--u-text); }
+.eo-trk i[data-k="mid"] { background: var(--eo-mid); }
+.eo-trk i[data-k="late"] { height: 2px; margin-block: auto; background: var(--u-fault); }
+.eo-trk > i[data-k="mark"] { inset-block: -4px; width: 1px; background: var(--u-text-2); }
+.eo-trk > i[data-k="cut"] { inset-block: -4px; width: 2px; background: var(--u-fault); }
+.eo-segs { display: flex; gap: 2px; height: 6px; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-segs > i { flex: 1 1 0; min-width: 0; background: var(--eo-trk); }
+.eo-segs > i[data-on] { background: var(--u-text); }
+
+/* Inspector: the kit's open panel (.u-insp-*); its header and the one strong action stay while the sections read down. */
+.eo-insp { padding: 0 12px 24px 24px; }
+.eo-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 4px; padding: 7px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
+.eo-insp .u-insp-kv { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+.eo-insp .u-insp-meta { flex-wrap: nowrap; min-height: 28px; font-family: var(--u-sans); }
+.eo-insp .u-insp-meta > .u-mono { flex: none; font-size: 12px; }
+.eo-insp .u-insp-meta > .eo-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eo-insp .u-insp-meta .eo-more { flex: none; min-height: 28px; margin-inline: auto -12px; }
+.eo-insp .u-insp-acts { gap: 2px; margin-top: 10px; }
+.eo-insp .u-insp-acts > .pri { margin-inline-end: 6px; }
+.eo-insp > .u-insp-sec:last-of-type { padding-bottom: 16px; }
+.eo-insp .u-insp-sec-h > .u-insp-lab:first-child { color: var(--u-text); font-weight: 600; }
+.eo-insp .u-insp-link:focus-visible { background: var(--u-step); }
+.eo-sub { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+/* The figures a row is about: named, large, one qualifying word after. */
+.eo-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px 16px; margin: 0; }
+.eo-figs > div { display: flex; flex-direction: column; min-width: 0; }
+.eo-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-figs dd { margin: 0; color: var(--u-text); font-size: 22px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.eo-figs dd[data-zero] { color: var(--u-text-2); }
+.eo-figs .eo-tok { letter-spacing: 0; text-align: start; }
+.eo-ends { display: flex; justify-content: space-between; gap: 12px; margin-top: -4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* A short ledger: a name, its value, hairlines between. */
+.eo-led { list-style: none; margin: 0; padding: 0; }
+.eo-led > li { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.eo-led > li + li { border-top: 1px solid var(--u-rule); }
+.eo-led > li > :first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.eo-led > li[data-quiet] { color: var(--u-text-2); }
+
+/* A register with no room for its columns: the figure over its state, the track under both. */
+@container eo-list (max-width: 599px) {
+  .eo-w, .eo-h { display: none; }
+  .eo-s { display: inline; }
+  .eo-tool .u-filterbar { flex-wrap: wrap; border-bottom: 0; }
+  .eo-tool .u-filterbar-tabs { flex: 1 1 100%; margin: 0 0 8px; border-bottom: 1px solid var(--u-rule); }
+  .eo-tool .u-filterbar-q { max-width: none; margin: 0; }
+  .eo-tool { padding-bottom: 6px; }
+  .eo-row, .eo-group { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  .eo-rc { display: flex; flex-direction: column; align-items: flex-end; }
+  .eo-row > .eo-under { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
+  .eo-row > .eo-under:empty { display: none; }
+}
+
+/* The register alone, a row opening on its own screen: a bar at the top, its actions at the foot. */
+.eo-pbar, .eo-pfoot { display: none; }
+.u-page.eo[data-narrow][data-detail] { padding-top: 0; }
+.eo[data-narrow][data-detail] .eo-top, .eo[data-narrow][data-detail] .eo-attn { display: none; }
+.eo[data-narrow] .eo-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.eo[data-narrow] .eo-list { padding-inline-end: 0; }
+.eo[data-narrow] .eo-row { padding-block: 12px; }
+.eo[data-narrow] .eo-row[aria-selected="true"]:not(:hover, :focus-visible) { background: none; }
+.eo[data-narrow] .eo-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.eo[data-narrow] .eo-insp > .u-insp-head { position: static; padding-top: 14px; }
+.eo[data-narrow] .eo-insp .u-insp-meta > .u-mono, .eo[data-narrow] .eo-insp .u-insp-meta > .eo-more, .eo[data-narrow] .eo-insp .u-insp-acts { display: none; }
+.eo[data-narrow] .eo-insp .u-insp-meta { min-height: 0; }
+.eo[data-narrow] .eo-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 52px; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 4px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo[data-narrow] .eo-pbar > .u-btn { min-height: 44px; }
+.eo[data-narrow] .eo-pbar > :first-child { justify-self: start; }
+.eo[data-narrow] .eo-pbar > :last-child { justify-self: end; min-width: 44px; }
+.eo[data-narrow] .eo-pbar > .eo-back::before { width: 7px; height: 7px; }
+.eo[data-narrow] .eo-pid { font: 600 13px/1 var(--u-mono); }
+.eo[data-narrow] .u-insp-link, .eo[data-narrow] .eo-led > li { min-height: 44px; }
+/* The foot sits at the foot, however short the detail: the open detail is at least the frame's height. */
+html:has(.eo[data-narrow][data-detail]) { height: 100%; }
+body:has(.eo[data-narrow][data-detail]) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.eo[data-narrow][data-detail] .eo-split { flex: 1 1 auto; }
+.eo[data-narrow] .eo-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
+.eo[data-narrow] .eo-pfoot > .u-btn { flex: 0 0 auto; min-height: 44px; }
+.eo[data-narrow] .eo-pfoot > .u-btn.pri { flex: 1 1 auto; }
+
+/* A narrower page: the summary is one row of figures over their names; then the thing waiting takes the lines it needs. */
+@container u-page (max-width: 900px) {
+  .eo-top { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 0 10px var(--eo-in); }
+  .eo-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0 10px; }
+  .eo-kpi { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; padding: 4px 0 8px; font-size: 12px; line-height: 16px; white-space: normal; }
+  .eo-kpi > .eo-n { font-size: 20px; line-height: 27px; white-space: nowrap; }
+  .eo-kpi::after { bottom: 0; }
+  .eo-src { margin: 0; padding-top: 6px; }
+  .eo-src > .u-btn { margin: -6px 0 -6px auto; }
+}
+@container u-page (max-width: 720px) {
+  .eo-src > .eo-csv { display: none; }
+  .eo-attn { flex-wrap: wrap; gap: 0 10px; padding: 10px 0 2px var(--eo-in); }
+  /* Wrapped, the facts part by room: no middot is left at a line's end. */
+  .eo-attn-w { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 0 12px; white-space: normal; }
+  .eo-attn-w > .eo-sep { display: none; }
+  .eo-attn-a { margin: 0 0 0 -12px; }
+}
+/* A phone: no side inset, larger words, a thumb's targets and no zoom into a field. */
+html[data-frame="phone"] .u-page.eo { --eo-in: 0px; }
+.eo[data-narrow] .u-filterbar-q .u-input { min-height: 44px; font-size: 16px; }
+.eo[data-narrow] .eo-sort, .eo[data-narrow] .u-filterbar-clear, .eo[data-narrow] .eo-attn-a > .u-btn { min-height: 44px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tabs { justify-content: space-between; gap: 8px; font-size: 14px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tab { gap: 4px; }
+/* A short tab takes a thumb a little past its word, its underline only the word. */
+.eo[data-narrow] .eo-tool .u-filterbar-tab::before { content: ""; position: absolute; inset: 0 -8px; }
+html[data-frame="phone"] .eo-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+html[data-frame="phone"] .eo-chev { display: block; padding-top: 7px; }
+html[data-frame="phone"] .eo-rt { font-size: 15px; line-height: 21px; }
+html[data-frame="phone"] .eo-rs, html[data-frame="phone"] .eo-group, html[data-frame="phone"] .eo-sub, html[data-frame="phone"] .eo-insp .u-insp-lab { font-size: 13px; line-height: 19px; }
+html[data-frame="phone"] .eo-tok { font-size: 13.5px; }
+html[data-frame="phone"] .eo-figs .eo-tok { font-size: 12.5px; }
+
+/* Inbound Shipments: ordered, shipped and received on one scale; a shipment as its legs from dispatch to the dock. */
+.eo { --eo-cols: minmax(0, 1fr) minmax(88px, 16%) 94px 84px; }
+.in-bar { padding-top: 7px; }
+@container eo-list (max-width: 599px) {
+  .in-bar { display: flex; align-items: center; gap: 10px; min-height: 20px; padding: 0; color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+  .in-bar > .eo-trk { flex: 1 1 auto; }
+  .eo-row > .in-bar { margin-top: 2px; }
+}
+html[data-frame="phone"] .in-bar { font-size: 13px; }
+@container u-page (min-width: 901px) and (max-width: 1040px) { .eo-src > .in-n { display: none; } }
+/* The match: one scale for the four quantities, each bar named and counted on its own line. */
+.in-match { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 6px 16px; margin: 0; line-height: 22px; }
+.in-match > div { display: contents; }
+.in-match dt { color: var(--u-text-2); }
+.in-match dd { margin: 0; }
+.in-match dd:last-child { min-width: 4ch; font-weight: 500; text-align: end; }
+.in-match .eo-trk { height: 8px; }
+.in-match .eo-trk > i:not([data-k="late"]) { border-radius: var(--u-r-pill); }
+.in-match [data-open] dt, .in-match [data-open] dd:last-child { color: var(--u-text); font-weight: 600; }
+.in-match dd[data-zero] { color: var(--u-text-2); font-weight: 400; }
+/* What does not add up: a quiet hairline at its side, the flag in ink, its figures after. */
+.in-flags { list-style: none; margin: 0; padding: 0 0 0 14px; border-inline-start: 2px solid var(--u-rule); display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; }
+.in-flags[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.in-flags > li { display: contents; line-height: 20px; }
+.in-flags b { font-weight: 600; }
+.in-flags span { color: var(--u-text-2); }
+.in-flags > li > span { text-wrap: pretty; }
+@container u-page (max-width: 720px) {
+  .in-flags > li > span { display: flex; flex-wrap: wrap; gap: 0 12px; }
+  .in-flags .eo-sep { display: none; }
+}
+.in-shp { list-style: none; margin: 0; padding: 0; }
+.in-shp > li { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 18px; }
+.in-shp > li + li { padding-top: 16px; border-top: 1px solid var(--u-rule); }
+.in-shp > li:last-child { padding-bottom: 0; }
+.in-shp-h { display: flex; align-items: baseline; gap: 10px; min-width: 0; line-height: 20px; }
+.in-shp-h > .u-mono { flex: none; font-size: 12px; }
+.in-shp-h > .eo-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.in-shp-h > .eo-tok { flex: none; margin-inline-start: auto; }
+.in-legs { list-style: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; margin: 0; padding: 0; }
+.in-legs > li { display: flex; flex-direction: column; min-width: 0; color: var(--u-text); font-size: 12.5px; line-height: 18px; }
+.in-legs .eo-trk { height: 4px; margin-bottom: 8px; }
+.in-legs > li > span { padding-inline-end: 6px; overflow-wrap: break-word; }
+.in-legs > li > .in-leg { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.in-legs > li[data-next] > span, .in-legs > li > .in-on { color: var(--u-text-2); }
+.in-legs > li > [data-tone="ink"] { color: var(--u-text); font-weight: 600; }
+.in-rc { list-style: none; margin: 0; padding: 0; color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+/* A receipt under its shipment's legs, in their columns (--in-n of them). */
+.in-rc > li { display: grid; grid-template-columns: repeat(var(--in-n, 4), minmax(0, 1fr)); gap: 0 3px; }
+.in-rc > li > :last-child { grid-column: 3 / -1; display: flex; flex-wrap: wrap; gap: 0 10px; justify-content: space-between; }
+.in-rc .u-mono { font-size: 11.5px; }
+.in-rc b { color: var(--u-text); font-weight: 500; }
+.in-rc > li[data-ignored] > :nth-child(-n + 2) { text-decoration: line-through; }
+.in-fu > li > .u-btn { flex: none; margin-inline-end: -12px; }
+.eo[data-narrow] .in-fu > li > .u-btn { min-height: 44px; }
+</style>
+<script>
+(function () {
+"use strict";
+/* sample.json, inlined: what the View shows until a bound slot gives rows. */
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21T09:00:00Z","links":{"discussion":"Supplier receiving check-in","outcome":"Inbound reconciled weekly"},"slots":{"lines":[{"id":"po-1042-1","rev":"r1","cells":{"row":"po_line","line":"PO-1042/1","po":"PO-1042","supplier":"Kiln & Co","sku":"PO-MATTE","name":"Ceramic pour-over, matte","unit":"ea","ordered":100,"site":"Leeds","eta":"2026-12-18","buyer":"N. Haddad"}},{"id":"po-1042-2","rev":"r1","cells":{"row":"po_line","line":"PO-1042/2","po":"PO-1042","supplier":"Kiln & Co","sku":"FP-100","name":"Filter papers, 100 pack","unit":"pack","ordered":240,"site":"Leeds","eta":"2026-12-15","buyer":"N. Haddad"}},{"id":"po-1048-1","rev":"r1","cells":{"row":"po_line","line":"PO-1048/1","po":"PO-1048","supplier":"Ferro Tools","sku":"GR-HAND","name":"Hand burr grinder","unit":"ea","ordered":60,"site":"Leeds","eta":"2026-12-12","buyer":"T. Brandt"}},{"id":"po-1049-1","rev":"r1","cells":{"row":"po_line","line":"PO-1049/1","po":"PO-1049","supplier":"Tidewater Goods","sku":"TT-350","name":"Travel tumbler 350 ml","unit":"ea","ordered":200,"site":"Reno","eta":"2026-12-23","buyer":"T. Brandt"}},{"id":"po-1051-1","rev":"r1","cells":{"row":"po_line","line":"PO-1051/1","po":"PO-1051","supplier":"Northlight Glass","sku":"CF-600","name":"Glass carafe 600 ml","unit":"ea","ordered":144,"site":"Reno","eta":"2026-12-27","buyer":"N. Haddad"}},{"id":"po-1051-2","rev":"r1","cells":{"row":"po_line","line":"PO-1051/2","po":"PO-1051","supplier":"Northlight Glass","sku":"CF-1000","name":"Glass carafe 1 l","unit":"ea","ordered":96,"site":"Reno","eta":"2026-12-20","buyer":"N. Haddad"}},{"id":"po-1053-1","rev":"r1","cells":{"row":"po_line","line":"PO-1053/1","po":"PO-1053","supplier":"Ferro Tools","sku":"SC-01","name":"Brew scale 0.1 g","unit":"ea","ordered":50,"site":"Reno","eta":"2026-12-19","buyer":"T. Brandt"}},{"id":"po-1055-1","rev":"r1","cells":{"row":"po_line","line":"PO-1055/1","po":"PO-1055","supplier":"Kiln & Co","sku":"KT-090","name":"Gooseneck kettle 0.9 l","unit":"ea","ordered":80,"site":"Leeds","eta":"2027-01-06","buyer":"N. Haddad"}},{"id":"sh-881","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-881","line":"PO-1042/1","qty":60,"site":"Leeds","eta":"2026-12-16","carrier":"DHL Freight","shipped_on":"2026-12-09","customs":"cleared","customs_on":"2026-12-14"}},{"id":"sh-889","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-889","line":"PO-1042/1","qty":40,"site":"Leeds","eta":"2026-12-19","carrier":"DHL Freight","shipped_on":"2026-12-12","customs":"held","customs_on":"2026-12-18"}},{"id":"sh-882","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-882","line":"PO-1042/2","qty":240,"site":"Leeds","eta":"2026-12-15","carrier":"DHL Freight","shipped_on":"2026-12-08","customs":"cleared","customs_on":"2026-12-12"}},{"id":"sh-871","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-871","line":"PO-1048/1","qty":60,"site":"Leeds","eta":"2026-12-12","carrier":"Maersk LCL","shipped_on":"2026-11-10","customs":"cleared","customs_on":"2026-12-10"}},{"id":"sh-895","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-895","line":"PO-1049/1","qty":120,"site":"Reno","eta":"2026-12-18","carrier":"Estes","shipped_on":"2026-12-14"}},{"id":"sh-896","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-896","line":"PO-1049/1","qty":80,"site":"Reno","eta":"2026-12-23","carrier":"Estes","shipped_on":"2026-12-19"}},{"id":"sh-902","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-902","line":"PO-1051/1","qty":144,"site":"Reno","eta":"2026-12-27","carrier":"Old Dominion","shipped_on":"2026-12-20"}},{"id":"sh-903","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-903","line":"PO-1051/2","qty":48,"site":"Reno","eta":"2026-12-17","carrier":"Old Dominion","shipped_on":"2026-12-13"}},{"id":"sh-904","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-904","line":"PO-1051/2","qty":48,"site":"Leeds","eta":"2026-12-29","carrier":"DHL Freight","shipped_on":"2026-12-18","customs":"pending"}},{"id":"sh-898","rev":"r1","cells":{"row":"po_shipment","shipment":"SH-898","line":"PO-1053/1","qty":50,"site":"Reno","eta":"2026-12-19","carrier":"Estes","shipped_on":"2026-12-15"}},{"id":"gr-5521-1","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5521","shipment":"SH-881","line":"PO-1042/1","qty":60,"unit":"ea","site":"Leeds","at":"2026-12-17T10:12:00Z","sku":null}},{"id":"gr-5522-2","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5522","shipment":"SH-882","line":"PO-1042/2","qty":120,"unit":"pack","site":"Leeds","at":"2026-12-15T14:30:00Z","sku":null}},{"id":"gr-5530-3","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5530","shipment":"SH-882","line":"PO-1042/2","qty":120,"unit":"pack","site":"Leeds","at":"2026-12-16T09:05:00Z","sku":null}},{"id":"gr-5501-4","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5501","shipment":"SH-871","line":"PO-1048/1","qty":44,"unit":"ea","site":"Leeds","at":"2026-12-13T11:48:00Z","sku":null}},{"id":"gr-5501-5","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5501","shipment":"SH-871","line":"PO-1048/1","qty":44,"unit":"ea","site":"Leeds","at":"2026-12-13T11:48:00Z","sku":null}},{"id":"gr-5533-6","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5533","shipment":"SH-895","line":"PO-1049/1","qty":120,"unit":"ea","site":"Reno","at":"2026-12-18T16:20:00Z","sku":null}},{"id":"gr-5540-7","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5540","shipment":"SH-903","line":"PO-1051/2","qty":50,"unit":"ea","site":"Reno","at":"2026-12-18T08:55:00Z","sku":null}},{"id":"gr-5544-8","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5544","shipment":"SH-898","line":"PO-1053/1","qty":5,"unit":"case of 10","site":"Reno","at":"2026-12-19T13:10:00Z","sku":null}},{"id":"gr-5550-9","rev":"r1","cells":{"row":"po_receipt","receipt":"GR-5550","shipment":null,"line":null,"qty":24,"unit":"ea","site":"Leeds","at":"2026-12-20T15:40:00Z","sku":"MUG-350"}},{"id":"l-fu-1042-1","rev":"r1","cells":{"row":"po_followup","followup":"FU-1042-1","ref":"PO-1042/1"}},{"id":"l-fu-1048-1","rev":"r1","cells":{"row":"po_followup","followup":"FU-1048-1","ref":"PO-1048/1"}},{"id":"l-fu-1053-1","rev":"r1","cells":{"row":"po_followup","followup":"FU-1053-1","ref":"PO-1053/1"}},{"id":"l-fu-5550","rev":"r1","cells":{"row":"po_followup","followup":"FU-5550","ref":"GR-5550"}}],"followups":[{"id":"FU-1042-1","rev":"r1","title":"Chase 40 open units on SH-889","state":"in_progress"},{"id":"FU-1048-1","rev":"r1","title":"Ask Ferro Tools about 16 short","state":"open"},{"id":"FU-1053-1","rev":"r1","title":"Confirm case pack for SC-01","state":"blocked"},{"id":"FU-5550","rev":"r1","title":"Match 24 mugs received without a PO","state":"open"}]}}/*sample:end*/;
+var STORE_KEY = "ecommerce_ops_inbound_shipments_v2";
+var SLOTS = [{ slot: "lines", primary: true }, { slot: "followups", primary: false, optional: true }];
+var DAY = 86400000;
+var STATES = { open: "Open", in_progress: "Working", blocked: "Blocked", done: "Done" };
+var TABS = [["all", "All"], ["open", "Open"], ["overdue", "Overdue"], ["flags", "Flags"], ["complete", "Complete"]];
+var SORTS = [["attention", "Needs attention"], ["eta", "Arrival"], ["po", "Purchase order"]];
+var state = { q: "", tab: "all", sort: "attention", sel: null, asOf: SAMPLE.as_of, etas: {} };
+var ROWS = [];
+var WORK = [];
+var FOLLOW = {};
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tok = function (text, tone) { var t = el("span", "eo-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* Facts on one line, a middot between them; each an element of its own, so a narrow line parts them by room instead. */
+var facted = function (e, text) { String(text).split(" \u00b7 ").forEach(function (p, i) { if (i) e.append(el("span", "eo-sep", " \u00b7 ")); e.append(el("span", null, p)); }); return e; };
+/* An inspector section: its name, and a quiet word at the line's end. */
+var section = function (label, end) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (end) h.append(el("span", "eo-sub", end)); s.append(h); return s; };
+/* The track: `fill` is a length of it from `a` to `b` of `of`, `pin` a hairline at one place on it. */
+var pct = function (v, of) { return (of > 0 ? Math.max(0, Math.min(100, v / of * 100)) : 0).toFixed(2) + "%"; };
+var fill = function (kind, a, b, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(a, of) + ";width:" + pct(Math.max(0, Math.min(b, of) - Math.max(0, a)), of)); return i; };
+var pin = function (kind, at, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(at, of)); return i; };
+var track = function (label, fills, pins) {
+  var t = el("span", "eo-trk"), all = el("i");
+  if (label) { t.setAttribute("role", "img"); t.setAttribute("aria-label", clip(label, 200)); } else t.setAttribute("aria-hidden", "true");
+  all.setAttribute("data-k", "all");
+  (fills || []).forEach(function (f) { all.append(f); });
+  t.append(all);
+  (pins || []).forEach(function (p) { t.append(p); });
+  return t;
+};
+/* A name with its value set large, and one qualifying word under it. */
+var figure = function (name, value, word) { var w = el("div"); var dd = el("dd", null, value); if (value === "0" || value === "\u2013") dd.setAttribute("data-zero", ""); w.append(el("dt", null, name), dd); if (word) w.append(word); return w; };
+/* Text held to a length the host takes, never cut inside a pair of UTF-16 units; one line unless `block`. Empty is "–". */
+var clip = function (v, n, block) {
+  var s = v === null || v === undefined ? "" : String(v);
+  s = block ? s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "") : s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/ {2,}/g, " ");
+  s = s.trim();
+  if (!s) return "\u2013";
+  if (s.length <= n) return s;
+  var cut = s.slice(0, n - 1);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut + "\u2026";
+};
+/* What a brief says past its ask goes in the instruction itself, where the member reads it before Start: whole lines under
+   their name, as many as fit in what the bridge takes. */
+var withLines = function (ask, name, list) {
+  var out = clip(ask, 1000, true), more = "";
+  (list || []).some(function (l) { var next = more + "\n" + clip(l, 160); if (out.length + name.length + 2 + next.length > 1000) return true; more = next; return false; });
+  return more ? out + "\n\n" + name + more : out;
+};
+/* A `pill.discuss` brief within the bridge's caps (DISCUSS_MOST): the bridge refuses, never trims, a part out of bounds. */
+var brief = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject !== undefined) out.subject = clip(b.subject, 120);
+  if (b.kind !== undefined) out.kind = clip(b.kind, 40);
+  if (b.facts) out.facts = b.facts.filter(function (f) { return f && f[0] && f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction !== undefined) out.instruction = clip(b.instruction, 1000, true);
+  if (b.prompt !== undefined) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var say = function (msg) { try { Promise.resolve(pill.toast(clip(msg, 200))).catch(function () {}); } catch (e) {} };
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var isoDay = function (iso) { return typeof iso === "string" && /^\d{4}-\d{2}-\d{2}/.test(iso); };
+var day0 = function (iso) { var d = new Date(iso); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+var dateOf = function (iso) { if (!isoDay(iso)) return "\u2013"; var d = new Date(iso.length === 10 ? iso + "T00:00:00Z" : iso); return isFinite(d) ? MONTHS[d.getUTCMonth()] + " " + d.getUTCDate() : "\u2013"; };
+var timeOf = function (iso) { var d = new Date(iso); if (!isFinite(d)) return ""; var h = d.getUTCHours(), m = d.getUTCMinutes(); return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m; };
+var offsetOf = function (iso) { if (!isoDay(iso)) return null; var n = Math.round((day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) - day0(state.asOf)) / DAY); return isFinite(n) ? n : null; };
+var addDays = function (n) { var d = new Date(day0(state.asOf) + n * DAY); return d.toISOString().slice(0, 10); };
+var plusDays = function (iso, n) { var d = new Date(day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) + n * DAY); return d.toISOString().slice(0, 10); };
+/* A cell as a number: numeric text counts, anything else is missing (null), never NaN. */
+var numOf = function (v) { if (v === null || v === undefined || v === "" || typeof v === "boolean") return null; var n = Number(v); return isFinite(n) ? n : null; };
+var num = function (v, unit) { var n = numOf(v); if (n === null) return "\u2013"; var s = n.toLocaleString("en-US", { maximumFractionDigits: 1 }).replace(/^-/, "\u2212"); return unit ? s + " " + unit : s; };
+/* Money in a currency's own minor units (ISO 4217 exponent, as the runtime knows it); an unknown code is shown as is. */
+var CUR = {};
+var curOf = function (code) {
+  var c = typeof code === "string" && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : null;
+  if (!c) return null;
+  if (!CUR[c]) { try { var f = new Intl.NumberFormat("en-US", { style: "currency", currency: c }); CUR[c] = { f: f, exp: f.resolvedOptions().maximumFractionDigits }; } catch (e) { CUR[c] = { f: null, exp: 2 }; } }
+  return CUR[c];
+};
+var money = function (minor, code) {
+  var n = numOf(minor); if (n === null) return "\u2013";
+  var c = curOf(code);
+  if (!c || !c.f) return num(n) + (code ? " " + String(code).slice(0, 8) : "");
+  return c.f.format(n / Math.pow(10, c.exp)).replace(/^-/, "\u2212");
+};
+/* Totals kept per currency, never summed across them: "$1,341.50 · ¥5,000". */
+var moneyTotals = function (rows) {
+  var by = {}, order = [];
+  rows.forEach(function (r) { var n = numOf(r.amount_minor); if (n === null) return; var k = r.currency || ""; if (!(k in by)) { by[k] = 0; order.push(k); } by[k] += n; });
+  return order.length ? order.map(function (k) { return money(by[k], k); }).join(" \u00b7 ") : "\u2013";
+};
+var cellsOf = function (r) { var f = r && (r.data || r.fields) || r || {}; return f.cells || f; };
+var HAS = function () { return typeof pill !== "undefined" && !!pill.contract && typeof pill.contract.call === "function"; };
+/* One slot read whole: every page (100 a page, the most one `list` gives), or a failure; a later page failing fails it. */
+var MAX_PAGES = 20;
+var listSlot = function (slot) {
+  var got = [];
+  var fail = function (res) { return { ok: false, code: res && res.code || "unavailable", retry: res && numOf(res.retryAfterMs) || 0 }; };
+  var page = function (cursor, n) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      var d = res && res.ok && res.data;
+      var items = d && (Array.isArray(d.items) ? d.items : Array.isArray(d.rows) ? d.rows : null);
+      if (!items) return fail(res);
+      got = got.concat(items);
+      var next = d.next || d.cursor || null;
+      if (next && n + 1 >= MAX_PAGES) return { ok: true, items: got, partial: true };
+      return next ? page(next, n + 1) : { ok: true, items: got, partial: false };
+    }, function () { return fail(null); });
+  };
+  try { return page(null, 0); } catch (e) { return Promise.resolve(fail(null)); }
+};
+/* Every slot, one after another (a mount has only a few reads in flight): each slot's own answer, a failed one kept apart. */
+var readSlots = function () {
+  var out = { rows: {}, failed: {}, partial: false, retry: 0 };
+  return SLOTS.reduce(function (p, s) {
+    return p.then(function () {
+      return listSlot(s.slot).then(function (r) {
+        if (r.ok) { out.rows[s.slot] = r.items; if (r.partial) out.partial = true; }
+        else if (s.optional && r.code === "unavailable" && MODE !== "live") out.rows[s.slot] = [];
+        else { out.failed[s.slot] = r.code; if (r.retry > out.retry) out.retry = r.retry; }
+      });
+    });
+  }, Promise.resolve()).then(function () { return out; });
+};
+/* Sample until the View's own slot (`primary`, never a project's shared one) first gives rows; live from then on, never
+   back to the sample. Each slot keeps its last live rows when a read of it fails; only the slots that answered change.
+   One reload runs, one waits; a failed slot is read again with a bounded backoff. */
+var MODE = "sample", PARTIAL = false, LAST = {};
+var R = { busy: false, again: false, wait: 0, timer: null, seq: 0, tries: 0 };
+var editing = function () { var a = document.activeElement; return !!(a && a.closest && a.closest("#eo-insp") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+var refresh = function (delay) {
+  if (!HAS()) return;
+  if (R.busy) { R.again = true; if (delay > R.wait) R.wait = delay; return; }
+  if (R.timer) return;
+  R.timer = setTimeout(run, Math.max(0, delay || 0));
+};
+var run = function () {
+  R.timer = null; R.busy = true;
+  var my = ++R.seq;
+  readSlots().then(function (res) {
+    if (my !== R.seq) return res;
+    var own = SLOTS.filter(function (s) { return s.primary; })[0];
+    if (MODE === "live" || (own && (res.rows[own.slot] || []).length)) {
+      var changed = false;
+      SLOTS.forEach(function (s) { if (res.rows[s.slot]) { LAST[s.slot] = res.rows[s.slot]; changed = true; } else if (!LAST[s.slot]) LAST[s.slot] = []; });
+      if (changed || MODE !== "live") {
+        MODE = "live"; PARTIAL = res.partial; state.asOf = new Date().toISOString();
+        applyLive(LAST);
+        redraw(editing());
+      }
+    }
+    return res;
+  }).catch(function () { return null; }).then(function (res) {
+    R.busy = false;
+    var failed = !!res && Object.keys(res.failed).length > 0;
+    // A failed slot is read again (rate_limited and unavailable alike), with a bounded backoff; a clean read resets it.
+    if (failed && MODE === "live") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400 * Math.pow(2, R.tries - 1)); }
+    } else if (failed && res.failed[(SLOTS.filter(function (s) { return s.primary; })[0] || {}).slot] === "rate_limited") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400); }
+    } else if (!failed) R.tries = 0;
+    if (R.again) { R.again = false; var w = R.wait || 250; R.wait = 0; refresh(w); }
+  });
+};
+var follow = function () {
+  if (!HAS() || typeof pill.contract.subscribe !== "function") return;
+  SLOTS.forEach(function (s) { try { pill.contract.subscribe(s.slot, function () { refresh(150); }); } catch (e) {} });
+};
+/* Where the rows come from: made-up ones say so in ink. */
+var sourceLabel = function () { var s = el("span"); s.append(el("b", null, MODE === "live" ? "Live" + (PARTIAL ? " \u00b7 Partial" : "") : "Sample"), el("span", "eo-sep", " \u00b7 "), document.createTextNode(dateOf(state.asOf) + " " + timeOf(state.asOf) + " UTC")); return s; };
+var freshKey = function (op) { return op + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); };
+/* A write to a bound slot: `done` runs only when it took; a conflict or an unknown outcome lists again. Sample rows change here alone. */
+var write = function (slot, op, input, rev, done) {
+  if (MODE !== "live") { done({ ok: true, sample: true }); return; }
+  Promise.resolve(pill.contract.call(slot, op, input, { key: freshKey(op), expectedRev: rev || "0" })).then(function (res) {
+    if (res && res.ok) { done(res); return; }
+    var code = res && res.code;
+    if (code === "conflict") { say("Changed elsewhere \u00b7 reloading"); refresh(0); }
+    else if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); refresh(0); }
+    else if (code === "denied") say("Not yours to change here");
+    else if (code === "confirmation_required") say("Needs confirming in Pill first");
+    else if (code === "rate_limited") say("Busy \u00b7 try again in a moment");
+    else say("Not saved");
+  }, function () { say("May have saved \u00b7 reloading"); refresh(0); });
+};
+/* The discussion and outcome this View belongs to, found by title in its own project (no record id is baked in). */
+var LINKS = [];
+var titled = function (r) { var x = r && (r.row || r); return String(x && (x.title || x.name) || ""); };
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var t = title.toLowerCase();
+  var hit = function (rows) { return rows.map(function (r) { return r && (r.row || r); }).filter(function (r) { return r && titled(r).toLowerCase() === t; })[0] || null; };
+  if (typeof pill.call === "function") {
+    var page = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (v) {
+        var a = v && v.answer !== undefined ? v.answer : v;
+        var rows = Array.isArray(a) ? a : a && Array.isArray(a.rows) ? a.rows : [];
+        var found = hit(rows);
+        if (found) return found;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 4 ? page(next, n + 1) : null;
+      });
+    };
+    return page(null, 0).catch(function () { return null; });
+  }
+  if (!pill.data || !pill.data.list) return Promise.resolve(null);
+  return Promise.resolve(pill.data.list(collection, { limit: 500 })).then(function (rows) { return hit(Array.isArray(rows) ? rows : rows && Array.isArray(rows.rows) ? rows.rows : []); }).catch(function () { return null; });
+};
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS = [];
+    if (got[0] && got[0].id) LINKS.push(["Discussion", titled(got[0]), "thread", String(got[0].id)]);
+    if (got[1] && got[1].id) LINKS.push(["Outcome", titled(got[1]), "outcome", String(got[1].id)]);
+    if (LINKS.length) then();
+  });
+};
+var linksSection = function () {
+  if (!LINKS.length) return null;
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  LINKS.forEach(function (l) {
+    var c = el("button", "u-insp-link"); c.type = "button";
+    c.append(el("span", null, l[0]), el("span", null, l[1]), el("span"));
+    c.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+    box.append(c);
+  });
+  s.append(box);
+  return s;
+};
+/* The row of a list by its id, without building a selector from free text. */
+var rowEl = function (list, id) { return Array.prototype.slice.call(list.querySelectorAll(".eo-row")).filter(function (x) { return x.getAttribute("data-id") === id; })[0] || null; };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+var qty = function (n, unit) { return num(n) + (unit ? " " + unit : ""); };
+
+/* ---- data: lines, their shipments and receipts reconciled once; receipt ids counted once ---- */
+var text = function (v) { return v === null || v === undefined || v === "" ? null : String(v); };
+/* A shipment's customs, where its source says: optional, as its dispatch day is. */
+var CUSTOMS = { pending: "Pending", held: "Held", cleared: "Cleared" };
+var build = function (rows, work) {
+  var lines = {}, ships = [], recs = [], links = [];
+  (rows || []).forEach(function (x) {
+    var c = cellsOf(x);
+    var id = String(x.id);
+    if (c.row === "po_line") { var lid = text(c.line) || id; lines[lid] = { id: lid, kind: "line", rowId: id, po: text(c.po) || lid, supplier: text(c.supplier) || "\u2013", sku: text(c.sku) || "\u2013", name: text(c.name) || text(c.sku) || lid, unit: text(c.unit), ordered: numOf(c.ordered) || 0, site: text(c.site) || "\u2013", eta: isoDay(c.eta) ? String(c.eta).slice(0, 10) : null, buyer: text(c.buyer) || "\u2013" }; }
+    else if (c.row === "po_shipment") ships.push({ id: text(c.shipment) || id, line: text(c.line), qty: numOf(c.qty) || 0, site: text(c.site) || "\u2013", eta: isoDay(c.eta) ? String(c.eta).slice(0, 10) : null, carrier: text(c.carrier) || "\u2013", shipped_on: isoDay(c.shipped_on) ? String(c.shipped_on).slice(0, 10) : null, customs: Object.keys(CUSTOMS).indexOf(c.customs) >= 0 ? c.customs : null, customs_on: isoDay(c.customs_on) ? String(c.customs_on).slice(0, 10) : null });
+    else if (c.row === "po_receipt") recs.push({ id: text(c.receipt) || id, shipment: text(c.shipment), line: text(c.line), qty: numOf(c.qty) || 0, unit: text(c.unit), site: text(c.site) || "\u2013", at: text(c.at), sku: text(c.sku) });
+    else if (c.row === "po_followup" && c.followup && c.ref) links.push({ work: String(c.followup), ref: String(c.ref) });
+  });
+  WORK = (work || []).filter(function (w) { return w && w.id; }).map(function (w) { var t = cellsOf(w); return { id: String(w.id), rev: w.rev || null, title: text(t.title || w.title) || String(w.id), state: STATES[t.state || w.state] ? (t.state || w.state) : "open" }; });
+  FOLLOW = {};
+  links.forEach(function (l) { var w = WORK.filter(function (x) { return x.id === l.work; })[0]; if (w) (FOLLOW[l.ref] = FOLLOW[l.ref] || []).push(w); });
+  var seen = {};
+  var out = [];
+  Object.keys(lines).forEach(function (k) {
+    var L = lines[k];
+    L.shipments = ships.filter(function (s) { return s.line === k; }).sort(function (a, b) { return (a.eta || "9999") < (b.eta || "9999") ? -1 : 1; });
+    var own = {}; L.shipments.forEach(function (s) { own[s.id] = true; });
+    L.receipts = recs.filter(function (r) { return r.line === k; }).sort(function (a, b) { return (a.at || "") < (b.at || "") ? -1 : 1; }).map(function (r) {
+      var dup = !!seen[r.id]; seen[r.id] = true;
+      // A receipt naming no shipment of its line is the line's own: allocated to its open shipments by arrival.
+      return { id: r.id, shipment: r.shipment && own[r.shipment] ? r.shipment : null, qty: r.qty, unit: r.unit, site: r.site, at: r.at, dup: dup, badUnit: !!(r.unit && L.unit && r.unit !== L.unit) };
+    });
+    out.push(L);
+  });
+  recs.filter(function (r) { return !r.line || !lines[r.line]; }).forEach(function (r) {
+    if (seen[r.id]) return; seen[r.id] = true;
+    out.push({ id: r.id, kind: "unmatched", sku: r.sku || "\u2013", name: "Receipt without a PO line", unit: r.unit, qty: r.qty, site: r.site, at: r.at });
+  });
+  ROWS = out.map(reconcile);
+};
+var applyLive = function (rows) { build(rows.lines, rows.followups); };
+
+/* ---- reconciliation: ordered, shipped, received and open; overdue and flags said in words ---- */
+/* An ETA draft is the member's note on a shipment's open remainder: it never hides the source's risk, and goes stale when the source ETA moves. */
+var draftOf = function (s) { var d = state.etas[s.id]; if (!d || !isoDay(d.eta)) return null; return { eta: d.eta, from: d.from, stale: d.from !== s.eta }; };
+var reconcile = function (L) {
+  if (L.kind === "unmatched") { L.flags = [{ k: "Unmatched", w: qty(L.qty, L.unit) + " at " + L.site + " \u00b7 no PO line" }]; L.status = "flag"; L.overdueDays = 0; return L; }
+  var counted = L.receipts.filter(function (r) { return !r.dup && !r.badUnit; });
+  L.received = counted.reduce(function (s, r) { return s + r.qty; }, 0);
+  L.shipped = L.shipments.reduce(function (s, x) { return s + x.qty; }, 0);
+  L.open = Math.max(0, L.ordered - L.received);
+  L.excess = Math.max(0, L.received - L.ordered);
+  L.unshipped = Math.max(0, L.ordered - L.shipped);
+  L.loose = counted.filter(function (r) { return !r.shipment; });
+  var pool = L.loose.reduce(function (s, r) { return s + r.qty; }, 0);
+  L.overdueDays = 0;
+  L.shipments.forEach(function (s) {
+    s.direct = counted.filter(function (r) { return r.shipment === s.id; }).reduce(function (a, r) { return a + r.qty; }, 0);
+    s.allocated = Math.min(pool, Math.max(0, s.qty - s.direct));
+    pool -= s.allocated;
+    s.received = s.direct + s.allocated;
+    s.open = Math.max(0, s.qty - s.received);
+    var n = offsetOf(s.eta);
+    s.late = s.open > 0 && n !== null && n < 0 ? -n : 0;
+    if (s.late > L.overdueDays) L.overdueDays = s.late;
+  });
+  var ln = offsetOf(L.eta);
+  if (L.unshipped > 0 && L.open > 0 && ln !== null && ln < 0 && -ln > L.overdueDays) L.overdueDays = -ln;
+  L.flags = [];
+  L.shipments.forEach(function (s) { if (s.late) L.flags.push({ k: "Overdue", w: s.id + " \u00b7 " + qty(s.open, L.unit) + " open \u00b7 ETA " + dateOf(s.eta) + " \u00b7 " + s.late + " d late" }); });
+  if (L.unshipped > 0 && L.open > 0 && ln !== null && ln < 0) L.flags.push({ k: "Not shipped", w: qty(Math.min(L.unshipped, L.open), L.unit) + " \u00b7 due " + dateOf(L.eta) });
+  L.receipts.forEach(function (r) {
+    if (r.dup) L.flags.push({ k: "Duplicate", w: r.id + " counted once" });
+    else if (r.badUnit) L.flags.push({ k: "Unit mismatch", w: r.id + " \u00b7 " + qty(r.qty, r.unit) + " against " + (L.unit || "\u2013") });
+  });
+  if (L.excess) L.flags.push({ k: "Excess", w: qty(L.excess, L.unit) + " over ordered" });
+  L.shipments.forEach(function (s) { var g = s.direct - s.qty; if (g > 0 && !L.excess) L.flags.push({ k: "Excess", w: s.id + " \u00b7 " + qty(g, L.unit) + " over shipped" }); });
+  L.shipments.forEach(function (s) { var d = draftOf(s); if (d && d.stale && s.open > 0) L.flags.push({ k: "Stale draft", w: s.id + " \u00b7 source ETA now " + dateOf(s.eta) }); });
+  L.status = L.overdueDays ? "overdue" : L.flags.length ? "flag" : L.open > 0 ? "open" : "complete";
+  return L;
+};
+var statusTok = function (r) {
+  if (r.kind === "unmatched") return { text: "Unmatched", tone: "ink" };
+  if (r.status === "overdue") return { text: r.overdueDays + " d late", tone: "fault" };
+  if (r.status === "flag") return { text: r.flags[0].k, tone: "ink" };
+  if (r.status === "open") return { text: r.shipped ? qty(r.open, null) + " open" : "Not shipped", tone: null };
+  return { text: "Complete", tone: "quiet" };
+};
+
+/* ---- filters ---- */
+var inTab = function (r, t) {
+  if (t === "all") return true;
+  if (t === "open") return r.kind === "line" && r.open > 0;
+  if (t === "overdue") return r.status === "overdue";
+  if (t === "flags") return r.flags.length > 0 && r.flags.some(function (f) { return f.k !== "Overdue"; });
+  if (t === "complete") return r.kind === "line" && r.open === 0;
+  return true;
+};
+var count = function (t) { return ROWS.filter(function (r) { return inTab(r, t); }).length; };
+var ORDER = { overdue: 0, flag: 1, open: 2, complete: 3 };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var rows = ROWS.filter(function (r) { return inTab(r, state.tab) && (!q || [r.id, r.po, r.name, r.sku, r.supplier, r.site].join(" ").toLowerCase().indexOf(q) >= 0); });
+  var nextEta = function (r) { if (r.kind !== "line") return "0"; var o = r.shipments.filter(function (s) { return s.open > 0 && s.eta; }).map(function (s) { return s.eta; }).sort()[0]; return o || r.eta || "9999"; };
+  var cmp = function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
+  var by = { attention: function (a, b) { return ORDER[a.status] - ORDER[b.status] || (b.overdueDays || 0) - (a.overdueDays || 0) || cmp(nextEta(a), nextEta(b)) || cmp(a.id, b.id); }, eta: function (a, b) { return cmp(nextEta(a), nextEta(b)) || cmp(a.id, b.id); }, po: function (a, b) { return cmp(a.id, b.id); } }[state.sort];
+  return rows.slice().sort(by);
+};
+
+/* ---- summary strip and the decision waiting ---- */
+var kpis = document.getElementById("eo-kpis");
+var openUnits = function () {
+  var by = {}, order = [];
+  ROWS.forEach(function (r) { if (r.kind !== "line" || !r.open) return; var u = r.unit || "units"; if (!(u in by)) { by[u] = 0; order.push(u); } by[u] += r.open; });
+  return order.length ? order.map(function (u) { return num(by[u]) + " " + u; }).join(" \u00b7 ") : "0";
+};
+var drawKpis = function () {
+  kpis.textContent = "";
+  var late = ROWS.reduce(function (m, r) { return Math.max(m, r.overdueDays || 0); }, 0);
+  var next = ROWS.reduce(function (m, r) { if (r.kind !== "line") return m; r.shipments.forEach(function (s) { var n = offsetOf(s.eta); if (s.open > 0 && n !== null && n >= 0 && (!m || s.eta < m)) m = s.eta; }); return m; }, null);
+  [[openUnits(), "Open units"], [late ? late + " d" : "0", "Longest late"], [String(ROWS.filter(function (r) { return r.kind === "unmatched"; }).length), "Unmatched receipts"], [next ? dateOf(next) : "\u2013", "Next arrival"]].forEach(function (k) {
+    var b = el("div", "eo-kpi"); b.setAttribute("data-static", "");
+    b.append(el("span", "eo-n", k[0]), el("span", null, k[1]));
+    kpis.append(b);
+  });
+};
+var src = document.getElementById("eo-src");
+var drawSrc = function () {
+  src.textContent = "";
+  var lines = ROWS.filter(function (r) { return r.kind === "line"; });
+  var ships = lines.reduce(function (s, r) { return s + r.shipments.length; }, 0);
+  src.append(facted(el("span", "in-n"), lines.length + " lines \u00b7 " + ships + " shipments"), sourceLabel());
+  src.append(button("Export CSV", "quiet eo-csv", function () { exportCsv(shown(), "inbound-shipments.csv"); }));
+};
+var attn = document.getElementById("eo-attn");
+var drawAttn = function () {
+  var late = ROWS.filter(function (r) { return r.status === "overdue"; }).sort(function (a, b) { return b.overdueDays - a.overdueDays; });
+  var r = late[0];
+  attn.textContent = "";
+  if (!r) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var acts = el("span", "eo-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select(r.id, true); }), button("Discuss", "quiet", function () { discuss(r); }, "message"));
+  var ak = el("span", "eo-attn-k", r.overdueDays + " d late"); ak.setAttribute("data-tone", "fault");
+  attn.append(ak, el("span", "eo-attn-id", r.id), facted(el("span", "eo-attn-w"), [r.name, r.supplier, qty(r.open, r.unit) + " open"].join(" \u00b7 ")), acts);
+};
+
+/* ---- the ledger: received of ordered on one bar, the units under way in the middle tone ---- */
+var rowsEl = document.getElementById("eo-rows");
+var headEl = document.getElementById("eo-h");
+[["Order line"], ["Received"], ["Of ordered", "eo-r"], ["Status", "eo-r"]].forEach(function (h) { headEl.append(el("span", h[1] || null, h[0])); });
+/* The day a line is next due: its open shipments' first ETA, or its own. */
+var etaOf = function (r) { if (r.kind !== "line" || !r.open) return null; return r.shipments.filter(function (s) { return s.open > 0 && s.eta; }).map(function (s) { return s.eta; }).sort()[0] || r.eta; };
+var underWay = function (r) { return Math.min(r.open, r.shipments.reduce(function (s, x) { return s + x.open; }, 0)); };
+var drawList = function () {
+  var rows = shown();
+  rowsEl.textContent = "";
+  if (rows.length) headEl.removeAttribute("hidden"); else headEl.setAttribute("hidden", "");
+  if (!rows.length) { rowsEl.append(el("li", "eo-none", "No lines match")); return; }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  rows.forEach(function (r) {
+    var li = el("li", "eo-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    if (r.kind === "line" && r.status === "complete") li.setAttribute("data-done", "");
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    li.tabIndex = r.id === state.sel ? 0 : -1;
+    var main = el("div", "eo-rm");
+    var meta = el("span", "eo-rs");
+    var eta = etaOf(r);
+    [[r.id, "u-mono"], r.kind === "line" ? [r.supplier] : [r.sku, "u-mono"], [r.site], [eta ? "ETA " + dateOf(eta) : null, "eo-w"]].forEach(function (p) { if (p[0]) meta.append(el("span", p[1] || null, p[0])); });
+    main.append(el("span", "eo-rt", r.name), meta);
+    var bar = el("div", "in-bar eo-under");
+    if (r.kind === "line") bar.append(track(null, [fill("ink", 0, r.received, r.ordered), fill("mid", r.received, r.received + underWay(r), r.ordered)]));
+    if (eta) bar.append(el("span", "eo-s", "ETA " + dateOf(eta)));
+    var side = el("div", "eo-rc");
+    var t = statusTok(r);
+    side.append(el("span", "eo-amt", r.kind === "line" ? num(r.received) + " / " + qty(r.ordered, r.unit) : qty(r.qty, r.unit)), tok(t.text, t.tone));
+    li.append(main, bar, side, el("span", "eo-chev"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    rowsEl.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".eo-row")); };
+var step = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = rowEl(rowsEl, state.sel); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+rowsEl.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- actions: ETA revisions are drafts in the View's store; follow-ups move through their bound work items ---- */
+/* ETA drafts are the member's own notes (member scope), on a hub that keeps one; else the View's. */
+var save = function () { try { Promise.resolve(pill.store.set(STORE_KEY, { etas: state.etas }, { scope: "member" })).catch(function () { return pill.store.set(STORE_KEY, { etas: state.etas }); }).catch(function () {}); } catch (e) {} };
+var rebuild = function () { ROWS = ROWS.map(reconcile); redraw(); };
+var reviseEta = function (r) {
+  var open = r.shipments.filter(function (s) { return s.open > 0; });
+  if (!open.length) { say("No open shipment on " + r.id); return; }
+  var pick = open.length === 1 ? Promise.resolve(open[0].id) : Promise.resolve(pill.select({ title: "Which shipment?", options: open.map(function (s) { return { id: s.id, label: clip(s.id + " \u00b7 " + qty(s.open, r.unit) + " open", 120) }; }) })).then(function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; });
+  pick.then(function (sid) {
+    var s = open.filter(function (x) { return x.id === sid; })[0]; if (!s) return;
+    var from = Math.max(0, offsetOf(s.eta) === null ? 0 : offsetOf(s.eta));
+    var opts = [1, 3, 7, 14].map(function (n) { var d = addDays(from + n); return { id: d, label: dateOf(d) + " \u00b7 +" + n + " d" }; });
+    if (state.etas[s.id]) opts.push({ id: "clear", label: "Clear draft \u00b7 source " + dateOf(s.eta) });
+    return Promise.resolve(pill.select({ title: clip("Revised ETA for " + s.id + " (" + qty(s.open, r.unit) + " open)", 120), options: opts })).then(function (v) {
+      var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+      if (!id) return;
+      if (id === "clear") delete state.etas[s.id]; else if (isoDay(id)) state.etas[s.id] = { eta: id, from: s.eta };
+      save(); rebuild(); say(id === "clear" ? s.id + " \u00b7 draft cleared" : s.id + " \u00b7 draft ETA " + dateOf(id));
+    });
+  }).catch(function () {});
+};
+var setFollow = function (w, to) {
+  write("followups", "set_state", { id: w.id, state: to }, w.rev, function (ok) { w.state = to; if (ok.rev) w.rev = ok.rev; redraw(); say(w.title + " \u00b7 " + STATES[to]); });
+};
+var followMenu = function (w) {
+  Promise.resolve(pill.menu(Object.keys(STATES).map(function (k) { return { id: k, label: STATES[k], disabled: w.state === k }; }))).then(function (id) { if (id && STATES[id]) setFollow(w, id); }).catch(function () {});
+};
+var factsOf = function (r) {
+  if (r.kind === "unmatched") return [["Receipt", r.id], ["SKU", r.sku], ["Received", qty(r.qty, r.unit)], ["Site", r.site], ["At", r.at ? dateOf(r.at) + " " + timeOf(r.at) + " UTC" : "\u2013"]];
+  return [["Line", r.id], ["Supplier", r.supplier], ["SKU", r.sku], ["Site", r.site], ["Ordered", qty(r.ordered, r.unit)], ["Shipped", qty(r.shipped, r.unit)], ["Received", qty(r.received, r.unit)], ["Open", qty(r.open, r.unit)], ["Line ETA", dateOf(r.eta)], ["Buyer", r.buyer]];
+};
+var discuss = function (r) {
+  var facts = factsOf(r);
+  if (r.flags.length) facts.push(["Flags", r.flags.length + " \u00b7 " + r.flags.map(function (f) { return f.k; }).join(", ")]);
+  // What does not add up first, then the shipments, then the receipts: under the ask, as far as they fit.
+  var more = r.kind !== "line" ? [] : [
+    ["Flags", r.flags.map(function (f) { return f.k + ": " + f.w; })],
+    ["Shipments", r.shipments.map(function (s) { var d = draftOf(s); return s.id + " \u00b7 " + qty(s.qty, r.unit) + " \u00b7 " + s.carrier + (s.shipped_on ? " \u00b7 shipped " + dateOf(s.shipped_on) : "") + (s.customs ? " \u00b7 customs " + CUSTOMS[s.customs].toLowerCase() + (s.customs_on ? " " + dateOf(s.customs_on) : "") : "") + " \u00b7 ETA " + dateOf(s.eta) + (d && !d.stale ? " \u00b7 draft " + dateOf(d.eta) : "") + " \u00b7 received " + num(s.received); })],
+    ["Receipts", r.receipts.map(function (x) { return x.id + " \u00b7 " + qty(x.qty, x.unit) + " \u00b7 " + dateOf(x.at) + (x.dup ? " \u00b7 duplicate, not counted" : x.badUnit ? " \u00b7 unit mismatch, not counted" : !x.shipment ? " \u00b7 no shipment named" : ""); })]];
+  var b = brief({
+    title: r.kind === "unmatched" ? r.id + " receipt without a PO line" : r.id + " " + r.name,
+    subject: r.id + " \u00b7 " + r.name,
+    kind: (r.kind === "unmatched" ? "Receipt" : "PO line") + (MODE === "live" ? "" : " (sample)"),
+    facts: facts,
+    instruction: more.reduce(function (out, m) { return withLines(out, m[0], m[1]); }, r.kind === "unmatched"
+      ? "Help me match " + r.id + " (" + qty(r.qty, r.unit) + " of " + r.sku + " at " + r.site + ") to the purchase order it belongs to, or say who to ask. Nothing is written to the warehouse system."
+      : "Help me reconcile " + r.id + " with " + r.supplier + ": what is still open, what the supplier last promised, and a draft message asking for a firm date on the remaining " + qty(r.open, r.unit) + ". I send it myself; no buying or warehouse changes."),
+    prompt: "Anything to add about " + r.id + "?"
+  });
+  try { Promise.resolve(pill.discuss(b)).catch(function () { say("Discussion did not open"); }); } catch (e) {}
+};
+var moreMenu = function (r) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy line summary" }, { id: "csv", label: "Export this line" }, { id: "eta", label: "Revise ETA", disabled: r.kind !== "line" || r.open === 0 }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(factsOf(r).map(function (f) { return f[0] + ": " + f[1]; }).join("\n"))).then(function (ok) { say(ok ? "Copied" : "Copy failed"); });
+    else if (id === "csv") exportCsv([r], r.id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv");
+    else if (id === "eta") reviseEta(r);
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  var head = ["Line", "Supplier", "SKU", "Name", "Site", "Unit", "Ordered", "Shipped", "Received", "Open", "Days late", "Flags"];
+  var body = rows.map(function (r) { return r.kind === "line" ? [r.id, r.supplier, r.sku, r.name, r.site, r.unit, r.ordered, r.shipped, r.received, r.open, r.overdueDays, r.flags.map(function (f) { return f.k; }).join("; ")] : [r.id, "", r.sku, r.name, r.site, r.unit, "", "", r.qty, "", "", "Unmatched"]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("eo-insp");
+/* One quantity's bar, placed on the scale all four share; the open one starts where the received one ends. */
+var gauge = function (kind, a, b, of) {
+  var t = el("span", "eo-trk"), i = fill(kind === "late" ? "all" : kind, a, b, of);
+  i.setAttribute("style", i.getAttribute("style") + ";inset-inline-end:auto"); t.append(i);
+  if (kind === "late") t.append(fill("late", a, b, of));
+  return t;
+};
+/* A shipment's legs, dispatch to dock, each the days its source gave: past in ink, the one under way in the middle tone,
+   an ETA gone by in the fault ink. A source that says neither dispatch nor customs has its ETA and what arrived. */
+var legs = function (s) {
+  var list = [], came = s.received > 0 || s.open === 0, d = draftOf(s), gone = offsetOf(s.shipped_on);
+  if (s.shipped_on) list.push({ name: "Shipped", say: dateOf(s.shipped_on), done: came || (gone !== null && gone <= 0) });
+  if (s.customs) list.push({ name: "Customs", say: CUSTOMS[s.customs], on: s.customs_on ? dateOf(s.customs_on) : null, done: came || s.customs === "cleared", tone: s.customs === "held" && !came ? "ink" : null });
+  list.push({ name: "ETA", say: dateOf(s.eta), more: d && s.open > 0 ? "draft " + dateOf(d.eta) + (d.stale ? " stale" : "") : null, done: came, late: !came && s.late > 0 });
+  list.push({ name: "Received", say: num(s.received) + " of " + num(s.qty), part: s.qty ? s.received / s.qty : 0, done: s.open === 0 });
+  var ol = el("ol", "in-legs"), way = true;
+  list.forEach(function (g) {
+    var li = el("li"), fills = [];
+    if (g.done) fills.push(fill("ink", 0, 1, 1)); else if (g.part) fills.push(fill("ink", 0, g.part, 1)); else if (g.late) fills.push(fill("late", 0, 1, 1)); else if (way && g.name !== "Received") fills.push(fill("mid", 0, 1, 1));
+    if (!g.done) { way = false; if (!g.part && !g.tone && !g.late) li.setAttribute("data-next", ""); }
+    var v = el("span", null, g.say); if (g.tone) v.setAttribute("data-tone", g.tone);
+    li.append(track(null, fills), el("span", "in-leg", g.name), v);
+    if (g.on) li.append(el("span", "in-on", g.on));
+    if (g.more) { var m = el("span", null, g.more); m.setAttribute("data-tone", "ink"); li.append(m); }
+    ol.append(li);
+  });
+  return ol;
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "eo-none", "Pick a line")); return; }
+  var bar = el("div", "eo-pbar");
+  var more2 = button("\u22ef", "quiet", function () { moreMenu(r); }); more2.setAttribute("aria-label", "More for " + r.id);
+  bar.append(button("All lines", "quiet eo-back", function () { back(); }), el("span", "eo-pid", r.id), more2);
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta");
+  line.append(el("span", "u-mono", r.id), facted(el("span", "eo-clip"), r.kind === "line" ? r.supplier + " \u00b7 " + r.site : r.sku + " \u00b7 " + r.site));
+  var more = button("\u22ef", "quiet eo-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + r.id);
+  line.append(more);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (r.kind === "line" && r.open > 0) acts.append(button("Revise ETA", "quiet", function () { reviseEta(r); }, "calendar"));
+  head.append(line, el("h2", "u-insp-title", r.name), acts);
+  insp.append(bar, head);
+
+  // Ordered, shipped and received on one scale; what is open is the gap between them.
+  if (r.kind === "line") {
+    var s1 = section("Quantities", r.unit);
+    var top = Math.max(r.ordered, r.shipped, r.received, 1);
+    var q = el("dl", "in-match");
+    [["Ordered", r.ordered, 0, "all"], ["Shipped", r.shipped, 0, "mid"], ["Received", r.received, 0, "ink"], ["Open", r.open, r.received, r.overdueDays ? "late" : "all"]].forEach(function (p) {
+      var w = el("div"), b = el("dd"), n = el("dd", null, num(p[1]));
+      b.setAttribute("aria-hidden", "true");
+      if (!p[1]) n.setAttribute("data-zero", ""); else if (p[0] === "Open") w.setAttribute("data-open", "");
+      b.append(gauge(p[3], p[2], p[2] + p[1], top)); w.append(el("dt", null, p[0]), b, n); q.append(w);
+    });
+    s1.append(q); insp.append(s1);
+  }
+
+  if (r.flags.length) {
+    var s2 = section("Flags", String(r.flags.length));
+    var ul = el("ul", "in-flags"); if (r.status === "overdue") ul.setAttribute("data-tone", "fault");
+    r.flags.forEach(function (f) { var li = el("li"); li.append(el("b", null, f.k), facted(el("span"), f.w)); ul.append(li); });
+    s2.append(ul); insp.append(s2);
+  }
+
+  if (r.kind === "line") {
+    var s3 = section("Shipments", String(r.shipments.length));
+    var receipts = function (list, cols) {
+      var rl = el("ul", "in-rc"); if (cols === 3) rl.setAttribute("style", "--in-n:3");
+      list.forEach(function (x) { var li = el("li"), when = el("span"); when.append(el("span", null, x.at ? dateOf(x.at) + " " + timeOf(x.at) : "\u2013")); if (x.dup || x.badUnit) li.setAttribute("data-ignored", ""); li.append(el("span", "u-mono", x.id), el("span", null, qty(x.qty, x.unit)), when); if (x.dup) when.append(el("b", null, "Duplicate")); else if (x.badUnit) when.append(el("b", null, "Not counted")); rl.append(li); });
+      return rl;
+    };
+    if (!r.shipments.length) s3.append(el("span", "eo-sub", "None shipped"));
+    else {
+      var sl = el("ul", "in-shp");
+      r.shipments.forEach(function (s) {
+        var li = el("li"), h = el("div", "in-shp-h");
+        h.append(el("span", "u-mono", s.id), el("span", null, qty(s.qty, r.unit)), el("span", "eo-sub", s.carrier + (s.site === r.site ? "" : " to " + s.site)), s.open === 0 ? tok("Received", "quiet") : s.late ? tok(s.late + " d late", "fault") : tok(qty(s.open, null) + " open", null));
+        var lg = legs(s);
+        li.append(h, lg);
+        if (s.allocated) li.append(el("span", "eo-sub", num(s.allocated) + " from line receipts"));
+        var rs = r.receipts.filter(function (x) { return x.shipment === s.id; });
+        if (rs.length) li.append(receipts(rs, lg.children.length));
+        sl.append(li);
+      });
+      s3.append(sl);
+    }
+    insp.append(s3);
+    var loose = r.receipts.filter(function (x) { return !x.shipment; });
+    if (loose.length) { var s3b = el("section", "u-insp-sec"); s3b.append(el("span", "u-insp-lab", "Receipts without a shipment \u00b7 " + loose.length), receipts(loose)); insp.append(s3b); }
+  }
+
+  var fus = FOLLOW[r.id] || [];
+  if (fus.length) {
+    var s4 = section("Follow-ups");
+    var fl = el("ul", "eo-led in-fu");
+    fus.forEach(function (w) { var li = el("li"); var b = button(STATES[w.state], "quiet eo-car", function () { followMenu(w); }); b.setAttribute("aria-label", "State of " + w.title + ": " + STATES[w.state]); li.append(el("span", null, w.title), b); fl.append(li); });
+    s4.append(fl); insp.append(s4);
+  }
+
+  var ls = linksSection(); if (ls) insp.append(ls);
+
+  // Each fact once: its line, supplier and site are the header's, its quantities the match's.
+  var s6 = section("Details");
+  var facts = el("dl", "u-insp-kv");
+  (r.kind === "line" ? [["SKU", r.sku], ["Line ETA", dateOf(r.eta)], ["Buyer", r.buyer]].concat(r.id.indexOf(r.po) === 0 ? [] : [["Purchase order", r.po]]) : [["Received", qty(r.qty, r.unit)], ["Arrived", r.at ? dateOf(r.at) + " " + timeOf(r.at) + " UTC" : "\u2013"]]).forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); facts.append(w); });
+  s6.append(facts); insp.append(s6);
+
+  var foot = el("div", "u-actionbar eo-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (r.kind === "line" && r.open > 0) foot.append(button("Revise ETA", "quiet", function () { reviseEta(r); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var pageEl = document.getElementById("eo");
+var splitEl = document.getElementById("eo-split");
+var split = pill.ui.splitPane(splitEl, { label: "Receiving ledger", detail: innerWidth < 1200 ? 400 : 460, min: 340, max: 580, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) pageEl.setAttribute("data-narrow", ""); else pageEl.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); });
+var back = function () { pageEl.removeAttribute("data-detail"); split.show("list"); var s = rowEl(rowsEl, state.sel); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { pageEl.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.filterBar(document.getElementById("eo-filter"), {
+  label: "Lines", placeholder: "Search", shortcut: "/",
+  tabs: tabs(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawList(); }
+});
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawList(); };
+var sortBtn = button("Needs attention", "quiet eo-sort eo-car", function () {
+  Promise.resolve(pill.select({ title: "Sort lines", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortBtn.lastChild.textContent = s[1]; sortBtn.setAttribute("aria-label", "Sort: " + s[1]); drawList();
+  }).catch(function () {});
+});
+sortBtn.setAttribute("aria-label", "Sort: Needs attention");
+document.getElementById("eo-filter").append(sortBtn);
+/* `keepInsp`: a reload while the member works in the inspector leaves it as it is. */
+var redraw = function (keepInsp) { bar.update({ tabs: tabs() }); drawKpis(); drawSrc(); drawAttn(); drawList(); if (!keepInsp || !row(state.sel)) drawInsp(); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+build(SAMPLE.slots.lines, SAMPLE.slots.followups);
+redraw();
+pill.ready();
+findLinks(function () { drawInsp(); });
+Promise.resolve(pill.store.get(STORE_KEY, { scope: "member" })).catch(function () { return pill.store.get(STORE_KEY); }).then(function (got) {
+  var v = got && got.value; if (v && v.etas && typeof v.etas === "object") { state.etas = v.etas; rebuild(); }
+}).catch(function () {});
+follow();
+refresh(0);
+})();
+</script>
+</main>

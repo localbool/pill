@@ -1,0 +1,124 @@
+{
+  "info": {
+    "id": "ses_9a1b2c3d4e5fAbCdEfGhIjKlMn",
+    "projectID": "global",
+    "title": "Why does the build fail on the new runner?",
+    "agent": "build",
+    "model": {
+      "id": "claude-haiku-5-5",
+      "providerID": "pill",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 10,
+      "output": 20,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1763500000000,
+      "updated": 1763500042000,
+      "idle": 1763500042000
+    },
+    "location": {
+      "directory": "/home/someone/work"
+    }
+  },
+  "messages": [
+    {
+      "type": "system",
+      "id": "msg_9a1b2c3d4e60AbCdEfGhIjKlMn",
+      "time": {
+        "created": 1763500000000
+      },
+      "text": "Instructions from AGENTS.md",
+      "description": "instructions"
+    },
+    {
+      "type": "user",
+      "id": "msg_9a1b2c3d4e61AbCdEfGhIjKlMn",
+      "time": {
+        "created": 1763500000000
+      },
+      "text": "Why does the build fail on the new runner?"
+    },
+    {
+      "type": "assistant",
+      "id": "msg_9a1b2c3d4e62AbCdEfGhIjKlMn",
+      "time": {
+        "created": 1763500001000,
+        "streamed": 1763500001500,
+        "completed": 1763500040000
+      },
+      "agent": "build",
+      "model": {
+        "id": "claude-haiku-5-5",
+        "providerID": "pill",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The runner image changed; look at the log first.",
+          "time": {
+            "created": 1763500001000,
+            "completed": 1763500002000
+          }
+        },
+        {
+          "type": "tool",
+          "id": "toolu_01A",
+          "name": "bash",
+          "executed": true,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "tail -n 3 build.log",
+              "description": "Show the end of the build log"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "error: linker `cc` not found\n"
+              }
+            ],
+            "metadata": {}
+          },
+          "time": {
+            "created": 1763500003000,
+            "ran": 1763500003100,
+            "completed": 1763500004000
+          }
+        },
+        {
+          "type": "text",
+          "text": "The new runner has no C linker: install build-essential in the image."
+        }
+      ],
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 10,
+        "output": 20,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "type": "idle",
+      "id": "msg_9a1b2c3d4e63AbCdEfGhIjKlMn",
+      "time": {
+        "created": 1763500042000
+      },
+      "outcome": "succeeded"
+    }
+  ]
+}

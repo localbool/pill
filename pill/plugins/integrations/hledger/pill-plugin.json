@@ -1,0 +1,539 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hledger",
+  "name": "hledger",
+  "aliases": [
+    "plain text accounting",
+    "ledger",
+    "double-entry bookkeeping"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Balances and reports from plain-text account books",
+  "about": "Reads double-entry journals and bank CSVs into balance sheets, income statements, registers and checks.",
+  "tags": [
+    "hledger",
+    "bookkeeping",
+    "journal",
+    "balance",
+    "balance-sheet",
+    "income-statement",
+    "cash-flow",
+    "register",
+    "double-entry",
+    "budget"
+  ],
+  "setup_url": "https://hledger.org/install.html",
+  "setup_note": "Nothing to sign in to. Give every call its journal with -f and the file's absolute path.",
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0-or-later",
+  "upstream_repo": "https://github.com/hledgerorg/hledger",
+  "binary_name": "hledger",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/hledgerorg/hledger/releases/download/2.0/hledger-mac-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/hledgerorg/hledger/releases/download/2.0/hledger-mac-x64.tar.gz",
+      "linux_x86_64": "https://github.com/hledgerorg/hledger/releases/download/2.0/hledger-linux-x64.tar.gz",
+      "windows_x86_64": "https://github.com/hledgerorg/hledger/releases/download/2.0/hledger-windows-x64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "0316f54817cef7a608bed8ef6a548930ccea0be5102339958c62e2f69d9b6bd2",
+      "darwin_x86_64": "a6cf8c3915baaf400e9c82b7abd5899640c4f2467b3f46e6d7a41c81be305981",
+      "linux_x86_64": "59863ba8f20c9db697b152472a4f962322b62f368751a7ef9ba305ef77cffc70",
+      "windows_x86_64": "6f75d41cc6ac560cb4661906d8af12f0c431ab30a122fb66bb482d369f0b4008"
+    },
+    "asset_pattern": "hledger",
+    "asset_patterns": {
+      "windows_x86_64": "hledger.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "hledger",
+    "args": [
+      "--RTS"
+    ],
+    "env_overrides": {
+      "NO_COLOR": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "repl"
+      ],
+      [
+        "run"
+      ],
+      [
+        "ui"
+      ],
+      [
+        "web"
+      ],
+      [
+        "get"
+      ],
+      [
+        "add"
+      ],
+      [
+        "setup"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--v"
+      },
+      {
+        "flag": "--vi"
+      },
+      {
+        "flag": "--vie"
+      },
+      {
+        "flag": "--view"
+      },
+      {
+        "flag": "--we"
+      },
+      {
+        "flag": "--web"
+      },
+      {
+        "flag": "--webm"
+      },
+      {
+        "flag": "--webma"
+      },
+      {
+        "flag": "--webman"
+      },
+      {
+        "flag": "--m"
+      },
+      {
+        "flag": "--ma"
+      },
+      {
+        "flag": "--man"
+      },
+      {
+        "flag": "--info"
+      },
+      {
+        "flag": "--wr"
+      },
+      {
+        "flag": "--wri"
+      },
+      {
+        "flag": "--writ"
+      },
+      {
+        "flag": "--write"
+      },
+      {
+        "flag": "--write-"
+      },
+      {
+        "flag": "--write-l"
+      },
+      {
+        "flag": "--write-la"
+      },
+      {
+        "flag": "--write-lan"
+      },
+      {
+        "flag": "--write-lang"
+      },
+      {
+        "flag": "-o"
+      },
+      {
+        "flag": "--ou"
+      },
+      {
+        "flag": "--out"
+      },
+      {
+        "flag": "--outp"
+      },
+      {
+        "flag": "--outpu"
+      },
+      {
+        "flag": "--output"
+      },
+      {
+        "flag": "--output-"
+      },
+      {
+        "flag": "--output-f"
+      },
+      {
+        "flag": "--output-fi"
+      },
+      {
+        "flag": "--output-fil"
+      },
+      {
+        "flag": "--output-file"
+      },
+      {
+        "flag": "--con"
+      },
+      {
+        "flag": "--conf"
+      },
+      {
+        "subcommand": [
+          "import"
+        ],
+        "flag": "-g"
+      },
+      {
+        "subcommand": [
+          "import"
+        ],
+        "flag": "--g"
+      },
+      {
+        "subcommand": [
+          "import"
+        ],
+        "flag": "--ge"
+      },
+      {
+        "subcommand": [
+          "import"
+        ],
+        "flag": "--get"
+      },
+      {
+        "flag": "--n",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--ne",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--new",
+        "tier": "read_only"
+      }
+    ],
+    "blocked_arg_prefixes": [
+      "@",
+      "rules:"
+    ],
+    "blocked_arg_substrings": [
+      ".rules"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "accounts"
+        ],
+        [
+          "acc"
+        ],
+        [
+          "activity"
+        ],
+        [
+          "aregister"
+        ],
+        [
+          "areg"
+        ],
+        [
+          "balance"
+        ],
+        [
+          "bal"
+        ],
+        [
+          "balancesheet"
+        ],
+        [
+          "bs"
+        ],
+        [
+          "balancesheetequity"
+        ],
+        [
+          "bse"
+        ],
+        [
+          "cashflow"
+        ],
+        [
+          "cf"
+        ],
+        [
+          "check"
+        ],
+        [
+          "close"
+        ],
+        [
+          "codes"
+        ],
+        [
+          "commodities"
+        ],
+        [
+          "comm"
+        ],
+        [
+          "descriptions"
+        ],
+        [
+          "desc"
+        ],
+        [
+          "diff"
+        ],
+        [
+          "files"
+        ],
+        [
+          "holdings"
+        ],
+        [
+          "incomestatement"
+        ],
+        [
+          "is"
+        ],
+        [
+          "notes"
+        ],
+        [
+          "payees"
+        ],
+        [
+          "prices"
+        ],
+        [
+          "print"
+        ],
+        [
+          "register"
+        ],
+        [
+          "reg"
+        ],
+        [
+          "rewrite"
+        ],
+        [
+          "roi"
+        ],
+        [
+          "stats"
+        ],
+        [
+          "tags"
+        ],
+        [
+          "transactions"
+        ],
+        [
+          "tx"
+        ]
+      ],
+      "standard": [
+        [
+          "accounts"
+        ],
+        [
+          "acc"
+        ],
+        [
+          "activity"
+        ],
+        [
+          "aregister"
+        ],
+        [
+          "areg"
+        ],
+        [
+          "balance"
+        ],
+        [
+          "bal"
+        ],
+        [
+          "balancesheet"
+        ],
+        [
+          "bs"
+        ],
+        [
+          "balancesheetequity"
+        ],
+        [
+          "bse"
+        ],
+        [
+          "cashflow"
+        ],
+        [
+          "cf"
+        ],
+        [
+          "check"
+        ],
+        [
+          "close"
+        ],
+        [
+          "codes"
+        ],
+        [
+          "commodities"
+        ],
+        [
+          "comm"
+        ],
+        [
+          "descriptions"
+        ],
+        [
+          "desc"
+        ],
+        [
+          "diff"
+        ],
+        [
+          "files"
+        ],
+        [
+          "holdings"
+        ],
+        [
+          "incomestatement"
+        ],
+        [
+          "is"
+        ],
+        [
+          "notes"
+        ],
+        [
+          "payees"
+        ],
+        [
+          "prices"
+        ],
+        [
+          "print"
+        ],
+        [
+          "register"
+        ],
+        [
+          "reg"
+        ],
+        [
+          "rewrite"
+        ],
+        [
+          "roi"
+        ],
+        [
+          "stats"
+        ],
+        [
+          "tags"
+        ],
+        [
+          "transactions"
+        ],
+        [
+          "tx"
+        ],
+        [
+          "import"
+        ],
+        [
+          "init"
+        ]
+      ]
+    },
+    "tier_runtime": {
+      "read_only": {
+        "args": [
+          "--no-conf"
+        ]
+      }
+    },
+    "block_coder_paths": true,
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "hledger: balances, balance sheets, income statements, registers and checks from plain-text journals and bank CSVs.",
+    "recommend_when": "Use when the member keeps books as plain-text journals (hledger, Ledger or timeclock files) or wants reports from bank CSV exports: balances, balance sheet, income statement, cash flow, registers, budgets and journal checks. Not for hosted books (Xero, QuickBooks).",
+    "capability_tags": [
+      "bookkeeping",
+      "balance-sheet",
+      "income-statement",
+      "register",
+      "journal-checks"
+    ],
+    "quick_examples": [
+      "hledger bs -f /books/main.journal",
+      "hledger is -f /books/main.journal -p 2026 -M",
+      "hledger reg -f /books/main.journal expenses:food -b 2026-11 -O json",
+      "hledger check -f /books/main.journal -s"
+    ],
+    "safety_notes": [
+      "Put the command first and its flags after it (hledger bal -f /books/main.journal, never hledger -f /books/main.journal bal): the command must be the first word.",
+      "Always pass -f with the journal's absolute path: LEDGER_FILE isn't passed, and on Linux ~ is Pill's own folder.",
+      "Reports print to the screen: never write files with -o, update .latest files with print --new, or name a .rules file.",
+      "A journal that includes a CSV rules file runs that file's source command when read, and import with no data files runs the source commands of every rules/*.rules beside the journal, even with --dry-run: check a journal's include lines and rules folder before reading or importing into one you didn't write.",
+      "An include line reads any file the run may, in a journal piped in with -f - too, and an error quotes the line it stopped at: read a journal you didn't write before you pass it on.",
+      "import adds transactions to the journal itself: run it with --dry-run first and show what will be added (--dry-run still runs rules files' source commands)."
+    ]
+  },
+  "permissions": {
+    "network": []
+  },
+  "tips": [
+    {
+      "title": "Name the journal on every call",
+      "text": "Pill runs hledger with an environment of its own: LEDGER_FILE isn't passed, and on Linux ~ is Pill's own folder (on macOS and Windows a call without -f still reads the member's ~/.hledger.journal). Give each call the journal's absolute path with -f."
+    },
+    {
+      "title": "Rules files can run commands",
+      "text": "Since 1.50, a CSV rules file's source line can run a shell command when hledger reads it. Pill refuses naming a .rules file, but a journal that includes one still runs its source command, and at Standard import with no data files reads every rules/*.rules beside the journal and runs theirs, even with --dry-run: keep journals you hand to agents free of such includes and rules folders."
+    }
+  ]
+}

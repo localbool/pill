@@ -1,0 +1,753 @@
+// A View on its own screen (Sidebar Pages S4, Surface 3), at `#/view/<slug>` or `#/p/<project>/view/<slug>`: the
+// app's slim bar (44px on the desktop with no Back, 52px pushed with Back on a phone, the dock away) over the View's
+// sandboxed frame. The bar holds its icon and title (no "Updated … ago": a View's edit time is not its data's), Refresh
+// for a View with datasets, and its actions (Edit with agent, History, About this view, Rename, Move to…, Copy link,
+// Hide from / Pin to sidebar, Delete view).
+//
+// The frame is the S3 runtime's (`mountPage`): the live Dark/Light and frame/pointer tokens pushed in, the member's own
+// store synced across devices, its route kept in the address, the app's overlays for its menus, confirms, selects and
+// toasts, and its approval prompt for an action its machine's owner has not approved. A new version reloads it in
+// place, or waits as "New version ready" while something typed in it is unsaved. A crash, or no `pill.ready()` in
+// 5 s, is told against the version that failed; then the last good version is shown in its place, under a bar that
+// names both (`v3 failed to load · showing v2`, Retry, Fix with agent). The full fallback (Roll back to the last good
+// version, or Fix with agent: an unsent brief) is shown only with no other version to show, or when that one fails too.
+//
+// The View is never handed the member's sidebar (#19528 Note 4): its host (`viewHost.ts`) knows this View alone.
+
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import type { Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Page } from "../kit/Page";
+import { Btn, IconBtn } from "../kit/Button";
+import { Menu, type MenuLine } from "../kit/Menu";
+import { Confirm } from "../kit/Sheet";
+import { Empty, Fail, Skeleton } from "../kit/States";
+import { toast } from "../kit/Toast";
+import { copyText } from "../clipboard";
+import { useModel } from "../model";
+import { back, discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
+import { shownScreen } from "../shell/shownPlace";
+import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
+import { paneBack, wideBack } from "../shell/wideBack";
+import { read, status, the, useRows } from "../sync";
+import { hasFeature } from "../features";
+import { mode } from "../theme";
+import { Ic, str } from "../ui";
+import { holdReload } from "../shell/unsaved";
+import { kitCss, mountPage, BundleCache, idbStore, createHostAuth } from "../sidebar-pages";
+import type { AuthClient } from "../sidebar-pages/auth-sheet";
+import type { Fault, PageMount, ThemeState } from "../sidebar-pages";
+import type { OpenTarget } from "../sidebar-pages/types";
+import { KIT_VERSION } from "../sidebar-pages/types";
+import { viewDiscussion } from "./discuss";
+import { ICON_NAMES } from "../sidebar-pages/icons";
+import { ViewIcon } from "./SidebarSlot";
+import { makeHost, notApproved } from "./viewHost";
+import { makeOverlays } from "./HostOverlays";
+import { HistorySheet } from "./HistorySheet";
+import { AboutSheet } from "./AboutSheet";
+import { RenameSheet } from "./RenameSheet";
+import { MoveSheet } from "./MoveSheet";
+import { DataSourcesSheet } from "./DataSourcesSheet";
+import { SetupHost } from "../settings/integrations/SetupSheet";
+import type { Contracts } from "./contracts";
+import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
+import { approveAction, deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
+import { viewPlace, viewsPlace } from "./data";
+import { iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
+import { frameFonts } from "./fonts";
+
+/** Bundles kept on this device by their hash, so a View opens without a round trip once seen (S3 cache). */
+let cache: BundleCache | null = null;
+function bundles(): BundleCache | null {
+  if (cache) return cache;
+  try {
+    cache = typeof indexedDB === "undefined" ? null : new BundleCache(idbStore());
+  } catch {
+    cache = null;
+  }
+  return cache;
+}
+
+/** A View's live HTML: from this device's cache by its hash, else the hub's (`sidebar_page.read` with `html`). */
+export async function bundleOf(v: Pick<ViewRow, "id" | "bundle">): Promise<string> {
+  const fetch = async () => str((await read<{ html?: unknown }>("sidebar_page.read", { page: v.id, html: true })).html);
+  const sha = v.bundle.replace(/^sha256:/, "");
+  const c = bundles();
+  if (!sha || !c?.enabled) return fetch();
+  try {
+    return await c.load(sha, fetch);
+  } catch {
+    return fetch();
+  }
+}
+
+/**
+ * A kept version's HTML (`sidebar_page.read` with `version`): the last good one, shown when the live one fails. And
+ * whether that version declared Data Contract slots (the hub leases slots for the live version alone).
+ */
+export async function bundleAt(page: string, version: number): Promise<{ html: string; slots: boolean }> {
+  const got = await read<{ html?: unknown; versions?: unknown }>("sidebar_page.read", { page, version, html: true });
+  const html = str(got.html);
+  if (!html) throw new Error(`version ${version} has no page`);
+  const kept = Array.isArray(got.versions) ? (got.versions as Array<{ version?: unknown; contracts?: unknown }>).find((x) => x?.version === version) : undefined;
+  return { html, slots: Array.isArray(kept?.contracts) && kept.contracts.length > 0 };
+}
+
+/** A View's own localStorage as the member left it, from any device (`__ls__:` keys of their own store). */
+async function localStorageOf(page: string): Promise<Record<string, string>> {
+  try {
+    const got = await read<{ keys?: Array<{ key?: unknown; value?: unknown }> }>("sidebar_page.store_get", { page, scope: "member", prefix: "__ls__:", max_bytes: 256 * 1024 });
+    const out: Record<string, string> = {};
+    for (const e of got.keys ?? []) if (typeof e.key === "string" && typeof e.value === "string") out[e.key.replace(/^__ls__:/, "")] = e.value;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const COARSE = typeof window !== "undefined" ? window.matchMedia("(pointer: coarse)") : null;
+const [coarse, setCoarse] = createSignal(!!COARSE?.matches);
+COARSE?.addEventListener("change", () => setCoarse(!!COARSE?.matches));
+
+/** How the app is drawn around a View now: pushed into its frame live. */
+function themeNow(): ThemeState {
+  const safe = typeof document !== "undefined" ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--u-safe-b")) || 0 : 0;
+  return { mode: mode() === "paper" ? "light" : "dark", frame: phone() ? "phone" : "desk", pointer: coarse() ? "coarse" : "fine", safeB: safe, kb: 0 };
+}
+
+export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
+  const m = useModel();
+  const v = props.view;
+  const nodes = useRows("node", () => ({ kind: "node" }));
+  const projectName = () => (v().project ? str(m.projects().find((p) => p.id === v().project)?.name) || null : null);
+  const [state, setState] = createSignal<"loading" | "ready" | "fault" | "failed" | "newer">("loading");
+  const [fault, setFault] = createSignal<Fault | null>(null);
+  // The live version failed to start and the last good one is shown in its place: which failed, which shows, why, and
+  // the HTML shown (mounted again as it is when the measure changes).
+  const [fellBack, setFellBack] = createSignal<{ failed: number; good: number; fault: Fault; html?: string } | null>(null);
+  // A new version waiting while something typed in the View is unsaved: its HTML and its number, mounted on a press.
+  const [fresh, setFresh] = createSignal<{ html: string; version: number } | null>(null);
+  const [picking, setPicking] = createSignal(false);
+  const [sheet, setSheet] = createSignal<null | "history" | "about" | "rename" | "move" | "sources" | "delete">(null);
+  const [asked, setAsked] = createSignal<string | null>(null);
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [deleting, setDeleting] = createSignal(false);
+  const overlays = makeOverlays();
+  const stops: Array<() => void> = [];
+  let canvas: HTMLDivElement | undefined;
+  let mount: PageMount | null = null;
+  // The version and the measure the frame shows now (a fault is told against this version, never a newer one waiting).
+  let mounted = 0;
+  let mountedLayout: ViewLayout | null = null;
+  let acked = 0;
+  let unhold: (() => void) | null = null;
+  // Left: a read still under way when the member went elsewhere mounts nothing, hears nothing and reports nothing.
+  let gone = false;
+  // The View's Data Contract slots under the lease for the mounted version (F2).
+  let contracts: Contracts | null = null;
+  // Data sources, and everything the View's slots do (`contracts.ts`): only on a hub that offers them.
+  const dataSources = createMemo(() => hasFeature("view_data_contracts"));
+  const prime = () => {
+    if (untrack(dataSources) && untrack(v).contracts.length) contracts?.prime();
+  };
+  // Moved on by every start the member, a new version or a fallback asks for: a read answered after a newer one began
+  // mounts nothing.
+  let boot = 0;
+  // Whether the mounted frame said `pill.ready()`: only a failure before it falls back (a mount torn down for a
+  // navigation no longer knows).
+  let readied = false;
+
+  // The View's own route, kept as the query after its slug: a change of the address reaches the View, and the View's
+  // own `route.set` writes the address over (no new entry: a View's filters are not screens).
+  const routeNow = (): Record<string, string> => {
+    const s = shownScreen();
+    return s.kind === "view" ? { ...(s.params ?? {}) } : {};
+  };
+  /** Whether the live address is still this View's (its params aside): what `route.set` may write over. */
+  const onThisView = (): boolean => {
+    const here = untrack(place);
+    const view = untrack(v);
+    return here.screen.kind === "view" && here.screen.slug === view.slug && here.project === (view.project ?? null);
+  };
+  const routeHeard = new Set<(p: Record<string, string>) => void>();
+  createEffect(
+    () => JSON.stringify(routeNow()),
+    () => {
+      const p = routeNow();
+      for (const fn of [...routeHeard]) fn(p);
+    },
+  );
+
+  const openTarget = (t: OpenTarget) => {
+    const row = (kind: string) => the().row(kind, t.id) as Record<string, unknown> | null | undefined;
+    if (t.kind === "thread") return openThread(t.id, str(row("thread")?.project) || null);
+    if (t.kind === "outcome") return go({ project: str(row("outcome")?.project) || v().project, screen: { kind: "outcome", id: t.id } });
+    if (t.kind === "item") {
+      const it = row("item");
+      // On its outcome's page, or its project's "Other" when it is in none.
+      const to = it ? taskPlace(str(it.project) || v().project, t.id, str(it.outcome) || null) : null;
+      if (to) return go(to);
+    }
+    if (t.kind === "wiki" && v().project) return go({ project: v().project, screen: { kind: "wiki", slug: t.id } });
+    if (t.kind === "deliverable") return go({ project: v().project, screen: { kind: "deliverable", id: t.id } });
+    toast("That can't be opened from here.");
+  };
+
+  // The member's sign-ins for this View (S5b `pill.auth`): the host's own sheet, closed with the screen. A View in a
+  // sealed project never asks for a sign-in shared by all the member's Views.
+  const authGone = new AbortController();
+  const sealed = () => {
+    const project = untrack(v).project;
+    const row = project ? (the().row("project", project) as Record<string, unknown> | null | undefined) : null;
+    const compartment = str(row?.compartment);
+    const c = compartment ? (the().row("compartment", compartment) as Record<string, unknown> | null | undefined) : null;
+    return c?.sealed === true;
+  };
+  // The device's sign-in calls, typed against the host's: a change of either side's signature fails the build.
+  const authClient: AuthClient = {
+    pageAuthStatus: (provider, opts) => the().pageAuthStatus(provider, opts),
+    pageAuthConnect: (provider, bundle, opts) => the().pageAuthConnect(provider, bundle, opts),
+    pageAuthDisconnect: (provider, opts) => the().pageAuthDisconnect(provider, opts),
+    onSidebarPageAuthChanged: (fn) => the().onSidebarPageAuthChanged(fn),
+  };
+  const auth = createHostAuth({ client: authClient, page: untrack(v).id, view: titleOf(untrack(v)), sealed: sealed(), signal: authGone.signal });
+  const host = makeHost({
+    // The version the frame shows (a dirty mount keeps its own while a newer one waits), never relabelled with the
+    // live row's: every call, and the contract lease, is told against what is mounted.
+    view: () => ({ id: v().id, version: mounted || v().version }),
+    route: {
+      get: routeNow,
+      set: (p) => {
+        // Only over this View's own address: a View still drawn while a move away waits on its thread (`useShown`), or
+        // one already gone, never writes over the move under way.
+        if (gone || !onThisView()) return;
+        replacePlace(viewPlace(v(), p));
+      },
+      subscribe: (emit) => {
+        routeHeard.add(emit);
+        return () => void routeHeard.delete(emit);
+      },
+    },
+    menu: overlays.menu,
+    confirm: overlays.confirm,
+    select: overlays.select,
+    // A write to a slot: the host's own sheet, never the frame's confirm (F3).
+    mutation: overlays.mutation,
+    open: openTarget,
+    discuss: (b) => discussBrief(viewDiscussion(untrack(v), b)),
+    needsApproval: (a) => setAsked(a),
+    onStop: (s) => stops.push(s),
+    onContracts: (c) => (contracts = c),
+    contractsEnabled: () => untrack(dataSources),
+    auth,
+  });
+
+  /** Lets the frame go, with what it held: a held reload (something typed) and an open menu, confirm or select. */
+  const drop = () => {
+    mount?.destroy();
+    mount = null;
+    readied = false;
+    unhold?.();
+    unhold = null;
+    // A version that waited on what was typed in it goes with it (the next start mounts what is live).
+    setFresh(null);
+    overlays.close();
+  };
+
+  /**
+   * The live version failed before `pill.ready()` and `good` worked: its HTML read and mounted in the frame's place,
+   * under the bar. Not read, or the View left or started again meanwhile: the full fallback, or nothing.
+   */
+  const fallBack = async (failed: number, good: number, f: Fault) => {
+    const at = ++boot;
+    setFellBack({ failed, good, fault: f });
+    setState("loading");
+    // The broken frame goes at once: nothing of it runs, holds a reload or keeps an overlay open while v{good} is read.
+    drop();
+    let kept: { html: string; slots: boolean } | null = null;
+    try {
+      kept = await bundleAt(untrack(v).id, good);
+    } catch {
+      kept = null;
+    }
+    if (gone || at !== boot) return;
+    // A new version arrived while nothing was mounted: that one, never the old good one.
+    if (untrack(v).version !== failed) {
+      setFellBack(null);
+      return void start();
+    }
+    // Not read, or a version with Data Contract slots (leased for the live version alone): the full fallback.
+    if (!kept || kept.slots) {
+      setFellBack(null);
+      setFault(f);
+      return void setState("fault");
+    }
+    setFellBack({ failed, good, fault: f, html: kept.html });
+    void start({ html: kept.html, version: good });
+  };
+
+  const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" ? "navigation" : "crash");
+  /** Mounts the View's frame; `html` when it is in hand already (a version that waited), else read. */
+  const start = async (ready?: { html: string; version: number }) => {
+    if (gone) return;
+    const began = boot;
+    const view = untrack(v);
+    setFault(null);
+    // Made for a newer kit than this app has (its helpers would be missing): say so, never mount it to break.
+    if (view.kit_version > KIT_VERSION) {
+      setFellBack(null);
+      return void setState("newer");
+    }
+    setState("loading");
+    let html = "";
+    let ls: Record<string, string> = {};
+    let fonts = "";
+    const member = the().hasFeature("sidebar_page_member_store");
+    try {
+      [html, ls, fonts] = await Promise.all([ready ? ready.html : bundleOf(view), member ? localStorageOf(view.id) : Promise.resolve({}), frameFonts()]);
+    } catch {
+      if (!gone && began === boot) (setFellBack(null), setState("failed"));
+      return;
+    }
+    if (gone || began !== boot || !canvas || mount) return;
+    const at = untrack(v);
+    mounted = ready ? ready.version : view.version;
+    mountedLayout = at.layout;
+    readied = false;
+    mount = mountPage(
+      {
+        parent: canvas,
+        html,
+        kitCss: kitCss + layoutCss(at.layout),
+        fontCss: fonts,
+        host,
+        theme: themeNow(),
+        title: titleOf(view),
+        localStorage: ls,
+        memberStore: member,
+        pageAuth: the().hasFeature("sidebar_page_auth"),
+        pageId: view.id,
+        readyMs: VIEW_READY_MS,
+        onReady: () => {
+          if (gone) return;
+          readied = true;
+          setState("ready");
+          const at = untrack(v);
+          if (acked !== mounted && at.last_good_version !== mounted) {
+            acked = mounted;
+            void readyAck(at.id, mounted);
+          }
+        },
+        onFault: (f) => {
+          if (gone) return;
+          // The app's own sandbox host page never started: a load failure (Try again), never told against the View.
+          if (f.kind === "host") {
+            console.warn("[view] sandbox host fault:", f.detail);
+            setFellBack(null);
+            return void setState("failed");
+          }
+          const failed = mounted;
+          const booted = readied;
+          setFault(f);
+          const errs = f.kind === "navigation" ? [] : f.errors;
+          const last = errs[errs.length - 1];
+          // Told against the version that failed, whatever is shown next.
+          void reportError(untrack(v).id, failed, {
+            source: f.kind === "timeout" ? "ready_timeout" : "runtime",
+            message: f.kind === "navigation" ? f.detail : last?.message || (f.kind === "timeout" ? "pill.ready() was not called within 5 s" : "the view stopped"),
+            ...(last?.stack ? { stack: last.stack } : {}),
+            console: errs.map((e) => e.message),
+          });
+          // Failed before `pill.ready()` with a version that worked to show instead: never the one shown already, never
+          // again from a fallback, and never for a View with Data Contract slots (the hub leases them for the live
+          // version alone: Roll back brings the good one back whole).
+          const now = untrack(v);
+          const good = now.last_good_version;
+          if (!booted && !untrack(fellBack) && good && good !== failed && !now.contracts.length) return void fallBack(failed, good, f);
+          setFellBack(null);
+          setState("fault");
+        },
+        onDirty: (d) => {
+          if (d && !unhold) unhold = holdReload();
+          if (!d && unhold) (unhold(), (unhold = null));
+        },
+        onPicked: (p) => {
+          setPicking(false);
+          mount?.pick(false);
+          if (p) discussBrief(editViewBrief(untrack(v), projectName(), p));
+        },
+      },
+      { doc: document, win: window },
+    );
+    // A View with Data Contract slots: its lease opened now, for the version just mounted.
+    prime();
+    // A newer version published while nothing was mounted (its change heard with no frame to show it in): taken now as
+    // any new version is, never left behind the one just mounted. The version that failed, its good one shown in its
+    // place, waits for Retry.
+    const live = untrack(v).version;
+    if (live !== mounted && live !== untrack(fellBack)?.failed) follow();
+  };
+  onSettled(() => void start());
+
+  /** Shows a version: in the frame as it is, or a new frame when the measure changed or the frame is gone. */
+  const show = (next: { html: string; version: number }) => {
+    if (!mount) return;
+    boot++;
+    // The last good version again, in a new measure (it waited while something typed in it was unsaved): still in the
+    // failed one's place, under its bar.
+    const fb = untrack(fellBack);
+    if (!(fb && next.version === fb.good && untrack(v).version === fb.failed)) setFellBack(null);
+    setFresh(null);
+    setFault(null);
+    setState("loading");
+    if (!mount.alive || untrack(v).layout !== mountedLayout) {
+      drop();
+      return void start(next);
+    }
+    mounted = next.version;
+    readied = false;
+    mount.reload({ html: next.html, force: true });
+    // The lease moves on with the version shown.
+    prime();
+  };
+
+  // A new version: in place at once, or waiting as "New version ready" while something typed in it is unsaved (the
+  // frame's own version stays the one it shows, so a fault of it is told against that one). Also run once a frame
+  // mounts, for a version published while there was none.
+  function follow() {
+    const { version, layout } = untrack(v);
+    const fb = untrack(fellBack);
+    // A frame let go on a failure (its fallback not read, or the full fallback after it): a new version starts anew.
+    if (!mount) {
+      if (!fb && untrack(state) === "fault" && version !== mounted) tryAgain();
+      return;
+    }
+    // Shown as it is now: nothing waits any more (its measure changed while something typed in it was unsaved, then
+    // changed back).
+    if (version === mounted && layout === mountedLayout) return void setFresh(null);
+    // The version that failed, its last good one shown in its place: never mounted again unasked (only Retry does).
+    // A new measure mounts the good one again under it, or waits as "New version ready" while something typed in it is
+    // unsaved, as a new version does; back in the measure it shows, nothing waits.
+    if (fb && version === fb.failed) {
+      if (layout === mountedLayout) return void setFresh(null);
+      if (fb.html) {
+        const next = { html: fb.html, version: fb.good };
+        if (mount.dirty) return void setFresh(next);
+        show(next);
+      }
+      return;
+    }
+    const view = untrack(v);
+    bundleOf(view).then(
+      (html) => {
+        if (gone || !mount || untrack(v).version !== version) return;
+        // Shown already, by another read of the same version (its measure changed while this one was read): neither
+        // loaded again nor said to be waiting.
+        if (version === mounted && untrack(v).layout === mountedLayout) return;
+        // Failed meanwhile, mounted by another read of it, and its last good version shown in its place: only Retry
+        // mounts it again.
+        if (untrack(fellBack)?.failed === version) return;
+        if (mount.dirty) return void setFresh({ html, version });
+        show({ html, version });
+      },
+      () => {
+        // Not read now: the frame keeps the version it shows, and the next change or Try again reads it again.
+      },
+    );
+  }
+  // Keyed by the two alone, as a string: any other change of the row (its freshness, a reported error) runs nothing.
+  createEffect(() => `${v().version}|${v().layout}`, follow);
+  // Dark and Light, the frame and the pointer: pushed in, never by reloading.
+  createEffect(themeNow, (t) => mount?.theme(t));
+  // Mounted (its HTML kept on this device) before the hub's welcome said it offers them: opened now. A welcome of a hub
+  // that does not: the lease held is let go, with any sheet open under it.
+  createEffect(dataSources, (on) => {
+    if (!on) contracts?.drop();
+    else if (mount) prime();
+  });
+
+  onCleanup(() => {
+    gone = true;
+    authGone.abort();
+    mount?.destroy();
+    mount = null;
+    for (const s of stops.splice(0)) s();
+    overlays.close();
+    unhold?.();
+  });
+
+  const tryAgain = () => {
+    boot++;
+    setFellBack(null);
+    drop();
+    void start();
+  };
+  const loadFresh = () => {
+    const next = fresh();
+    if (next) show(next);
+  };
+  const rollBack = async () => {
+    const done = await revertView(v().id);
+    toast(done.ok ? "Rolled back to the last version that worked" : done.why);
+  };
+  const fixWithAgent = () => {
+    // Under the bar, the fault of the version that failed (the one shown is fine).
+    const f = fault() ?? fellBack()?.fault ?? null;
+    discussBrief(fixViewBrief(v(), projectName(), faultKind(f), f && f.kind !== "navigation" && f.kind !== "host" ? f.errors : []));
+  };
+  const editWithAgent = () => {
+    if (mount?.ready) {
+      setPicking(true);
+      mount.pick(true);
+    } else discussBrief(editViewBrief(v(), projectName(), null));
+  };
+  const stopPicking = (brief: boolean) => {
+    setPicking(false);
+    mount?.pick(false);
+    if (brief) discussBrief(editViewBrief(v(), projectName(), null));
+  };
+  const refresh = async () => {
+    setRefreshing(true);
+    const page = v().id;
+    // "Refreshed" only when every action ran: one waiting for its machine says so, one waiting for approval shows the
+    // bar's Needs approval banner alone.
+    const said = await runRefresh(refreshable(v()), {
+      run: (action) => read("sidebar_page.action_run", { page, action }),
+      notApproved,
+      asked: (action) => setAsked(action),
+    });
+    setRefreshing(false);
+    if (said) toast(said);
+  };
+  const copyLink = async () => {
+    const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v()))}`;
+    toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
+  };
+  const togglePin = async () => {
+    const pinned = v().status === "pinned";
+    const done = pinned ? await hideView(v().id) : await pinView(v().id);
+    toast(done.ok ? (pinned ? "Hidden from sidebar" : "Pinned to sidebar") : done.why);
+  };
+  const remove = async () => {
+    setDeleting(true);
+    const project = v().project;
+    const done = await deleteView(v().id);
+    setDeleting(false);
+    setSheet(null);
+    if (!done.ok) return void toast(done.why);
+    toast("View deleted");
+    go(viewsPlace(project), { replace: true });
+  };
+
+  const items = (): MenuLine[] => [
+    { value: "edit", label: "Edit with agent", icon: "i-edit" },
+    { value: "history", label: "History", icon: "i-clock" },
+    { value: "about", label: "About this view", icon: "i-tip" },
+    ...(dataSources() && v().contracts.length ? [{ value: "sources", label: "Data sources", icon: "i-plug" }] : []),
+    { value: "rename", label: "Rename", icon: "i-words" },
+    { value: "move", label: "Move to…", icon: "i-swap" },
+    { value: "copy", label: "Copy link", icon: "i-link" },
+    v().status === "pinned" ? { value: "pin", label: "Hide from sidebar", icon: "i-minus" } : { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
+    "-",
+    { value: "delete", label: "Delete view", danger: true },
+  ];
+  const onItem = (value: string) => {
+    if (value === "edit") editWithAgent();
+    else if (value === "history" || value === "about" || value === "rename" || value === "move" || value === "sources" || value === "delete") setSheet(value);
+    else if (value === "copy") void copyLink();
+    else if (value === "pin") void togglePin();
+  };
+
+  // Roll back: to a last good version other than the live one (a revert brings back its actions and slots too, so it
+  // is offered even when that version failed to show here).
+  const rollable = () => {
+    const good = v().last_good_version;
+    return !!good && good !== v().version;
+  };
+
+  const pending = createMemo(() => pendingActions(v()));
+  const machine = (id: string | null) => (id ? str(nodes().find((n) => n.id === id)?.name) || "Its machine" : "Its machine");
+  // Only the machine's owner approves what runs on it (the record refuses anyone else): the member who paired it, or a
+  // workspace owner for a machine paired before that was kept. Anyone else sees who it waits for, never an Approve.
+  const members = useRows("member", () => ({ kind: "member" }));
+  const mayApprove = (node: string | null) => {
+    const me = status()?.member;
+    const n = node ? nodes().find((x) => x.id === node) : null;
+    if (!me || !n) return false;
+    const by = str(n.paired_by);
+    return by ? by === me : members().some((x) => x.id === me && x.role === "owner");
+  };
+  const approve = async (action: string) => {
+    const done = await approveAction(v().id, action);
+    if (done.ok) setAsked(null);
+    toast(done.ok ? "Approved" : done.why);
+  };
+
+  return (
+    <div class="main vw-host">
+    <Page
+      class="vw-screen"
+      layout="full"
+      title={titleOf(v())}
+      back={() => back()}
+      // A pushed screen: Back on a desktop or an iPad too whenever there is somewhere to go, named for where it lands.
+      deskBack={wideBack()}
+      backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}
+      titleEnd={
+        <span class="vw-bar-ic" aria-hidden="true">
+          <ViewIcon name={iconOf(v(), ICON_NAMES)} />
+        </span>
+      }
+      tools={
+        <>
+          <Show when={refreshable(v()).length}>
+            <IconBtn icon="i-loop" label={refreshing() ? "Refreshing" : "Refresh"} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
+          </Show>
+          <Menu label="View actions" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
+        </>
+      }
+    >
+      <div class="vw-stage" data-layout={v().layout} data-state={state()}>
+        <Show when={pending().length}>
+          <div class="vw-approve" role="status">
+            <span class="vw-approve-t">Needs approval</span>
+            <ul class="vw-approve-l">
+              <For each={pending()}>
+                {(a) => (
+                  <li data-asked={asked() === a.name ? "" : undefined}>
+                    <span class="vw-approve-n">{a.name}</span>
+                    <span class="vw-approve-m">{machine(a.target_node)}</span>
+                    <Show when={mayApprove(a.target_node)} fallback={<span class="vw-tag">Owner approves</span>}>
+                      <Btn kind="quiet" onClick={() => void approve(a.name)}>
+                        Approve
+                      </Btn>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </Show>
+        <Show when={picking()}>
+          <div class="vw-pickbar" role="status">
+            <span>Pick the part to change</span>
+            <span class="vw-pickbar-a">
+              <Btn kind="quiet" onClick={() => stopPicking(true)}>
+                Skip
+              </Btn>
+              <Btn onClick={() => stopPicking(false)}>Cancel</Btn>
+            </span>
+          </div>
+        </Show>
+        <Show when={fellBack()}>
+          <div class="vw-fellback">
+            <span class="vw-fellback-t" role="status">
+              <Ic i="i-fault" class="u-ic" />
+              <span>
+                v{fellBack()?.failed} failed to load · showing v{fellBack()?.good}
+              </span>
+            </span>
+            <span class="vw-pickbar-a">
+              <Btn kind="quiet" onClick={tryAgain}>
+                Retry
+              </Btn>
+              <Btn onClick={fixWithAgent}>Fix with agent</Btn>
+            </span>
+          </div>
+        </Show>
+        <Show when={fresh()}>
+          <button type="button" class="vw-fresh" onClick={loadFresh}>
+            New version ready
+          </button>
+        </Show>
+        <div class="vw-canvas" ref={(el: HTMLDivElement) => (canvas = el)}>
+          <Show when={state() === "loading"}>
+            <div class="vw-sk">
+              <Skeleton lines={6} />
+            </div>
+          </Show>
+          <Show when={state() === "newer"}>
+            <div class="vw-over" role="status">
+              <Empty
+                icon="i-fault"
+                title="This view needs a newer Pill"
+                text="Update Pill to open it."
+                actions={
+                  <Btn kind="pri" onClick={() => location.reload()}>
+                    Reload
+                  </Btn>
+                }
+              />
+            </div>
+          </Show>
+          <Show when={state() === "failed"}>
+            <div class="vw-over">
+              <Fail text="This view could not be loaded." onRetry={tryAgain} />
+            </div>
+          </Show>
+          <Show when={state() === "fault"}>
+            <div class="vw-over vw-fault" role="alert">
+              <Empty
+                icon="i-fault"
+                title={fault()?.kind === "timeout" ? "This view did not finish loading" : "This view stopped working"}
+                text={rollable() ? `Roll back to v${v().last_good_version}, the last version that worked, or ask an agent to fix it.` : "Ask an agent to fix it, or try again."}
+                actions={
+                  <>
+                    <Show when={rollable()}>
+                      <Btn onClick={() => void rollBack()}>Roll back</Btn>
+                    </Show>
+                    <Btn kind="pri" onClick={fixWithAgent}>
+                      Fix with agent
+                    </Btn>
+                    <Btn kind="quiet" onClick={tryAgain}>
+                      Try again
+                    </Btn>
+                  </>
+                }
+              />
+            </div>
+          </Show>
+        </div>
+        {/* A phone's edge swipe reaches Back over the frame, which would otherwise take every touch at its edge. */}
+        <Show when={phone()}>
+          <div class="vw-edge" aria-hidden="true" />
+        </Show>
+      </div>
+      <HistorySheet open={sheet() === "history"} view={v()} onClose={() => setSheet(null)} />
+      <AboutSheet open={sheet() === "about"} view={v()} onClose={() => setSheet(null)} />
+      <Show when={sheet() === "sources" && dataSources()}>
+        <DataSourcesSheet open view={v()} onClose={() => setSheet(null)} />
+      </Show>
+      <Show when={sheet() === "rename"}>
+        <RenameSheet open view={v()} onClose={() => setSheet(null)} />
+      </Show>
+      <MoveSheet open={sheet() === "move"} view={v()} onClose={() => setSheet(null)} follow />
+      <Confirm
+        open={sheet() === "delete"}
+        title="Delete this view?"
+        lead="It leaves the sidebar for everyone who sees it, with its history and saved data."
+        ok="Delete view"
+        danger
+        busy={deleting()}
+        onOk={() => void remove()}
+        onCancel={() => setSheet(null)}
+      />
+      {overlays.view()}
+      {/* The sign-in sheet Data sources' Connect and Allow writes open over the View (F3). */}
+      <SetupHost />
+    </Page>
+    </div>
+  );
+}
+
+/** A View or pin address that names nothing here (gone, moved, or never seen by this member). */
+export function ViewMissing(props: { project: string | null }): JSX.Element {
+  return (
+    <div class="main vw-host">
+    <Page class="vw-screen" layout="reading" title="View not found" back={() => back()} deskBack={wideBack()} backLabel={placeLabel(backTarget() ?? viewsPlace(props.project), liveNames)}>
+      <Empty icon="i-layers" title="This view is not here" text="It may have been deleted or moved to another sidebar." actions={<Btn onClick={() => go(viewsPlace(props.project))}>All views</Btn>} />
+    </Page>
+    </div>
+  );
+}

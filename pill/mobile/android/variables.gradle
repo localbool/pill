@@ -1,0 +1,29 @@
+ext {
+    minSdkVersion = 26
+    // Capacitor 9 compiles against API 37.
+    compileSdkVersion = 37
+    // 36, not 35: Google Play requires API 36 for new apps from August 2026.
+    targetSdkVersion = 36
+    androidxActivityVersion = '1.13.0'
+    androidxAppCompatVersion = '1.8.0'
+    androidxCoordinatorLayoutVersion = '1.3.0'
+    androidxCoreVersion = '1.19.1'
+    androidxFragmentVersion = '1.9.1'
+    coreSplashScreenVersion = '1.2.0'
+    androidxWebkitVersion = '1.17.1'
+    junitVersion = '4.13.2'
+    androidxJunitVersion = '1.3.0'
+    androidxEspressoCoreVersion = '3.7.0'
+    cordovaAndroidVersion = '15.1.0'
+
+    // Pill's own native dependencies, pinned exactly.
+    firebaseBomVersion = '35.3.0'
+    androidxBiometricVersion = '1.4.0'
+    cameraxVersion = '1.7.0'
+    zxingCoreVersion = '3.5.4'
+    tinkAndroidVersion = '1.24.0'
+    kotlinxCoroutinesVersion = '1.11.0'
+    orgJsonVersion = '20261213'
+    // Home screen widgets (Wave N7b): Jetpack Glance, pinned exactly.
+    glanceVersion = '1.2.0'
+}

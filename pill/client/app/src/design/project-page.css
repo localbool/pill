@@ -1,0 +1,290 @@
+/* A project's settings page (UNIFIED_SPEC 7.12, Projects and "A page is a ledger"; Settings 13): one column of
+   sections, each a name over a hairline and flat rows with hairlines between them. A row's name (its help mark at the
+   name's end) and its second line wrap and are never cut; its one control ends on the column's end edge and takes at
+   most 48 of each 100 of the row (A21). Nothing is boxed. Read from the kit's tokens only (`design/unified.css`).
+   Hairlines are the kit's one hairline (`--u-rule`); row heights are the kit's (`--u-row-2` for a ledger row on the
+   desktop, `--u-row` and `--u-row-2` on the phone). Also the project places rows' A21 layout where they stand on the
+   old page (`.ppr[data-a21]`). */
+
+.pjp .pjc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pjs2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 32px;
+}
+.pjc > .pjs2:first-child {
+  margin-top: 0;
+}
+/* The kit's section on this page (a project's Integrations, `LSection`): the column's rhythm too, never butting the
+   section above it (Wave F; `.us-col` gives it its 32 elsewhere, this page's column is `.pjc`). */
+.pjc > .us-sec {
+  margin-top: 32px;
+}
+.pjs2 > h2,
+.pjc .ppl > h2 {
+  min-height: 41px;
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.pjnote {
+  margin: 8px 0 4px;
+  max-width: 64ch;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+/* A row (A21): `minmax(0, 1fr) fit-content(48%)`. */
+.pjr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+  align-items: center;
+  column-gap: 16px;
+  width: 100%;
+  min-height: var(--u-row-2);
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--u-rule);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+button.pjr {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.pjr:hover {
+    background: var(--u-hover);
+  }
+}
+.pjr-t {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.pjr-n {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  overflow-wrap: anywhere;
+}
+.pjr-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+}
+.pjr-e {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.pjv {
+  overflow: hidden;
+  color: var(--u-text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Memory asked first, in the section's last row. */
+.pjask {
+  display: grid;
+  gap: 4px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--u-rule);
+}
+.pjask p {
+  margin: 0;
+  color: var(--u-text-2);
+}
+.pjacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* Some of a list, ticked in its sheet. */
+.pjpick {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pjpick label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--u-row-2);
+  border-bottom: 1px solid var(--u-rule);
+}
+
+/* A project's description in its sheet (HM-10): the field grows with what is typed, where the engine sizes a field to
+   its content, up to about eight lines, so a long one is read whole and never cut mid-line at the field's edge. */
+.pjdesc-f textarea.u-input {
+  field-sizing: content;
+  min-height: 88px;
+  max-height: 200px;
+}
+
+/* Pause, Stop and Archive: the page's last things, on the column's start edge. */
+.pjlife .acts {
+  justify-content: flex-start;
+  margin-top: 12px;
+}
+
+/* ---- Wave F: a project's places, flat on the ledger (begin) ----
+   The project places rows (A21): the name wraps, the controls end on the row's end edge. On this page each row is a
+   ledger row as `.pjr` is: on the column's start edge, no inset and no box, the kit's hairline under it and the kit's
+   row height, its name in the row's type and what it is and its state in the second line's (over the older list's own
+   `.ppu > .ppr` look in settings2.css). Kit tokens only. */
+.ppu > .ppr[data-a21] {
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+}
+.pjc .ppu > .ppr[data-a21] {
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+  column-gap: 16px;
+  /* One row of the grid at any width: the older list's phone rule (settings2.css, under 600) adds a row gap and lays
+     the controls over two rows, which made each row 3px taller than the page's own. */
+  row-gap: 0;
+  min-height: var(--u-row-2);
+  padding: 8px 0;
+  border-top: 0;
+  border-bottom: 1px solid var(--u-rule);
+  border-radius: 0;
+  background: none;
+}
+.ppr[data-a21] .ppn b {
+  overflow-wrap: anywhere;
+}
+.pjc .ppr[data-a21] .ppn b {
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-weight: 500;
+}
+.pjc .ppr[data-a21].off .ppn b {
+  color: var(--u-text-2);
+}
+.pjc .ppr[data-a21] .ppst {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+}
+.pjc .ppr[data-a21] .ppst.bad {
+  color: var(--u-fault);
+}
+.ppr[data-a21] .pmv {
+  justify-self: end;
+}
+.pjc .ppr[data-a21] .pmv {
+  display: inline-flex;
+  grid-row: auto;
+  align-items: center;
+  gap: 4px;
+}
+/* Providers tried in order: the first and how many stand behind it, the count beside the name's last line. */
+.ppr[data-a21] .ppch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ppr[data-a21] .ppch > b {
+  min-width: 0;
+}
+/* Off, its name steps back to the second colour: the count never stands firmer than the name. */
+.pjc .ppr[data-a21].off .ppch > .u-mp-place-b {
+  color: var(--u-text-2);
+}
+/* What the place is, a word of its second line: no pill of its own there. */
+.ppr[data-a21] .ppst .ppb {
+  display: inline;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+/* No places yet: its words and Open Places on the column's start edge, a ledger row of their own. */
+.pjc .pp-nil {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--u-rule);
+}
+.pjc .pp-nil > .nil {
+  /* The words alone: the row gives the room, not the shared empty line's own padding and height (.nil). */
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* Under a finger (a tablet's coarse pointer, or the phone): each row at least the 48 a switch row takes on this page
+   (`.pjr:has(.u-switch)`), so two switches in a row never lay one's tap over the other's; Try sooner and Try later
+   each a 44 press; Open Places a 44 press. */
+@media (any-hover: none), (pointer: coarse) {
+  .pjc .ppu > .ppr[data-a21] {
+    min-height: max(48px, var(--u-row-2));
+  }
+  .pjc .ppr[data-a21] .pmv .ib {
+    min-width: var(--u-tap);
+    min-height: var(--u-tap);
+  }
+  .pjc .pp-nil .u-btn {
+    min-height: var(--u-tap);
+  }
+}
+html[data-u-at="phone"] {
+  .pjc .ppu > .ppr[data-a21] {
+    min-height: max(48px, var(--u-row-2));
+  }
+  .pjc .ppr[data-a21] .pmv .ib {
+    min-width: var(--u-tap);
+    min-height: var(--u-tap);
+  }
+  .pjc .pp-nil .u-btn {
+    min-height: var(--u-tap);
+  }
+}
+/* ---- Wave F: a project's places, flat on the ledger (end) ---- */
+
+html[data-u-at="phone"] {
+  .pjr {
+    min-height: var(--u-row);
+  }
+  /* A switch's 44 tap (the kit's 10 above and below its 24px track) with room to spare, so two switch rows in a row
+     (Memory, then Filter out by default) never lay one's tap over the other's. */
+  .pjr:has(.u-switch) {
+    min-height: 48px;
+  }
+  .pjr:has(.pjr-s) {
+    min-height: var(--u-row-2);
+  }
+  .pjpick label {
+    min-height: var(--u-row);
+  }
+}
+
+/* Folders sent with the work (RF-2): each row its path in the code face, wrapping anywhere and never cut, and its
+   machine at the row's end (the fault colour when that machine is gone, `.us-row-v.fault`). The sheet's two fields
+   one under the other, the kit's field rhythm between them. */
+.pjfo-p {
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+}
+.pjfo-f {
+  display: grid;
+  gap: 16px;
+}

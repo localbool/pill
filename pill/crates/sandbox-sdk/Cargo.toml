@@ -1,0 +1,33 @@
+[package]
+name = "pill-sandbox-sdk"
+description = "What every pill sandbox provider plugin shares: the Pill Sandbox Plugin API's errors, arguments, secret scrubbing, time budgets, safe unpacking, HTTP client and Protocol v1.2 types (docs/pill-sandbox-plugin-spec.md)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_sdk"
+path = "src/lib.rs"
+
+[features]
+# `pill_sandbox_sdk::testing`: a stand-in HTTP API with faults on demand
+# and the conformance checks every provider's tests run. Dev-dependencies
+# only: `pill-sandbox-sdk = { workspace path, features = ["testing"] }`.
+testing = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# The same HTTP client the gateway and the hub use to reach a provider.
+tokio = { version = "1", features = ["rt", "time"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+# TLS: rustls with `ring`, never the system's OpenSSL (src/http.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+# A sandbox's work arrives as a gzipped tar (src/untar.rs).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

@@ -1,0 +1,78 @@
+{
+  "spec": 1,
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "id": "dev.pill.squawk",
+  "name": "Squawk",
+  "aliases": ["Postgres migration linter", "PostgreSQL"],
+  "summary": "Catches database migrations that would lock tables",
+  "about": "Reads a Postgres migration before it runs and flags locks, rewrites and steps that break a running app.",
+  "tags": ["postgres", "postgresql", "migrations", "schema", "locks", "lint", "downtime", "database", "sql-lint"],
+  "setup_url": "https://squawkhq.com/docs/",
+  "setup_note": "No account needed: it reads migration files on this machine.",
+  "category": "software_cloud",
+  "subcategory": "databases",
+  "tier": "open_source_cli",
+  "license": "(Apache-2.0 OR MIT)",
+  "upstream_repo": "https://github.com/sbdchd/squawk",
+  "binary_name": "squawk",
+  "install": {
+    "strategy": "github_release",
+    "version": "v2.75.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-darwin-arm64",
+      "darwin_x86_64": "https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-darwin-x64",
+      "linux_x86_64": "https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-x64",
+      "linux_arm64": "https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "7bf59e81ba20e523cf31bfad4cb2664fec300456bf9014b35cba6d49e5d5c5aa",
+      "darwin_x86_64": "d688d4940b29f08a138ffe5a133e781593d790c2b5f8f301865ddbcc4c90fc2f",
+      "linux_x86_64": "def514307e277cb4cd3a9de2c5c7b8eb1b600d02466afe45266b55737a2d6cc0",
+      "linux_arm64": "75deab7c0b2982f6806fdde1ba03d7505d06d5c906e34793d985177351d48b77"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "squawk",
+    "blocked_subcommands": [
+      ["upload-to-github"],
+      ["server"]
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"],
+    "tier_subcommands": {
+      "read_only": [
+        ["check"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Squawk: lint Postgres migration files for locks, table rewrites and unsafe schema changes.",
+    "recommend_when": "Use before running a Postgres schema migration: Squawk flags statements that take long locks, rewrite tables or break running code, and says the safe form. Not for running migrations (Supabase, Neon) or querying data (DuckDB).",
+    "capability_tags": ["postgres", "migrations", "lint", "locks", "schema"],
+    "quick_examples": [
+      "squawk check migrations/0042_add_status.sql",
+      "squawk check --reporter json migrations/*.sql",
+      "squawk check --pg-version=16 --exclude=prefer-robust-stmts migrations/"
+    ],
+    "safety_notes": [
+      "Offline: it reads the files it is given and never connects to a database.",
+      "Read-only runs squawk check alone; squawk format rewrites SQL files in place and needs Standard.",
+      "upload-to-github (which comments on a pull request) and the language server are blocked."
+    ]
+  }
+}

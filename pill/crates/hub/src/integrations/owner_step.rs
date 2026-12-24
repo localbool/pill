@@ -1,0 +1,550 @@
+//! A live sign-in session (`architecture/integrations` §15.3): the owner's
+//! `login` step started on the profile's machine and read while it runs,
+//! so the sheet shows a device code or a QR that refreshes before the step
+//! ends, and a "Stop waiting" ends the program's whole process group there.
+//!
+//! - `integration.owner_step_start`: the owner's alone; the manifest's
+//!   own words planned as the one-shot step plans them
+//!   ([`super::plan_owner_step_for`], [`super::plan_owner_step`]), under a
+//!   session id the hub mints (`ostep_<ulid>`); only to a node that says
+//!   [`pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_STREAM_FEATURE`].
+//! - `integration.owner_step_poll`: the owner who started it alone (any
+//!   other member, or an id not known, is refused); what the machine read
+//!   since `after_seq`, scrubbed there and checked again here
+//!   ([`rescrub`]); a machine away ends it as `failed`.
+//! - `integration.owner_step_input`: the owner who started it alone; what
+//!   the session asks for now (a phone number, a code, a password), checked
+//!   ([`owner_step_input_check`]), handed to its machine and dropped: never
+//!   kept, logged or said back, in an error or otherwise. A thread's tool
+//!   never carries a password: what it is given stays in its transcript. A
+//!   program that waits for the code its page showed him
+//!   (`auth.login_stdin_code`) is given that one, as `code`, once
+//!   ([`pasted_code`]): never through a thread either.
+//! - `integration.owner_step_cancel`: the owner who started it alone; the
+//!   session forgotten here, and its group ended there, best-effort.
+//!
+//! The hub keeps only which member started which session on which machine,
+//! in memory ([`OwnerStepRegistry`], at most [`OWNER_STEP_REGISTRY_MOST`]):
+//! never the record, never an event, never a log line, never what the step
+//! printed. Every answer is `Applied` with no event.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use pill_proto::integrations_exec::{
+    owner_step_code_check, owner_step_error_text, owner_step_input_check, owner_step_session_id_check, redact_output, strip_ansi, IntegrationOp, IntegrationResult, IntegrationRunSpec, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, RedactionPreset, SecretString,
+    TelegramAuthMode, DEFAULT_PROFILE, OWNER_STEP_CANCEL_COMMAND, OWNER_STEP_INPUT_COMMAND, OWNER_STEP_POLL_COMMAND, OWNER_STEP_POLL_WAIT_MOST_MS, OWNER_STEP_RETAINED_MOST, OWNER_STEP_SESSION_MAX_MS, OWNER_STEP_START_COMMAND, PAIR_STEP_MS,
+};
+use pill_proto::{Actor, Applied, IntegrationProfileId, MemberId, NodeId, Output, Rejected, ThreadId};
+use serde_json::Value;
+
+use super::{kind, opt_text, owner_only, plan_owner_step, plan_owner_step_for, signing_way, target_of, Entry, OwnerStep, ANSWER_GRACE};
+use crate::way_in::WayIn;
+
+/// The most live sign-in sessions the hub keeps track of at once.
+pub const OWNER_STEP_REGISTRY_MOST: usize = 32;
+/// How long a poll waits on its machine when the screen says nothing.
+pub const OWNER_STEP_POLL_WAIT_DEFAULT_MS: u64 = 4_000;
+/// How long a session no screen polls is kept track of: its machine ends
+/// it after [`pill_proto::integrations_exec::OWNER_STEP_IDLE_EXPIRE_MS`], or, once a code is shown, as long
+/// as the code works, never past a session's end; a minute more here.
+const UNPOLLED_KEPT: Duration = Duration::from_millis(OWNER_STEP_SESSION_MAX_MS + 60_000);
+/// How long a session is kept track of at most: its machine ends it after
+/// [`OWNER_STEP_SESSION_MAX_MS`].
+const SESSION_KEPT: Duration = Duration::from_millis(OWNER_STEP_SESSION_MAX_MS + 60_000);
+/// How long a cancel waits for its machine to end the session's group.
+const CANCEL_WAIT: Duration = Duration::from_secs(4);
+/// How long an answer waits for its machine to take it: what comes of it is
+/// the next poll's.
+const INPUT_WAIT: Duration = Duration::from_secs(4);
+/// How long the owner's pasted code may take to reach its session's program.
+const CODE_WAIT: Duration = Duration::from_secs(10);
+/// What a thread that would type a password is told.
+const NO_PASSWORD_BY_A_THREAD: &str = "a password is never given through a thread, which keeps what it is given: call this sign-in off and ask the owner to sign in from Settings, Integrations";
+/// The unknown or another's session, said the same way.
+const NO_SESSION: &str = "that sign-in session is not running: start it again";
+
+/// One live session the hub started: whose, where, and what of its output
+/// the hub scrubs again. Nothing it printed.
+#[derive(Clone, Debug)]
+struct Kept {
+    member: MemberId,
+    /// The thread that started it for the owner (MCP tool parity Wave 1),
+    /// or none for his own screen's: only that one polls or calls it off.
+    by: Option<ThreadId>,
+    node: NodeId,
+    /// The profile it signs in, by id: none for a connection's own sign-in
+    /// (no profile named). A background check leaves a profile alone while
+    /// one runs for it.
+    profile: Option<String>,
+    /// The integration and profile whose running MCP server holds the
+    /// sign-in this one replaces: its sessions end once this one is done
+    /// (Telegram's, whose session string its server reads as it starts).
+    restarts: Option<(String, IntegrationProfileId)>,
+    presets: Vec<RedactionPreset>,
+    /// Its program waits for the owner's code (`auth.login_stdin_code`).
+    accepts_stdin: bool,
+    created: Instant,
+    seen: Instant,
+}
+
+/// The live sign-in sessions the hub started, by id: in memory alone,
+/// bounded, never written.
+#[derive(Debug, Default)]
+pub struct OwnerStepRegistry {
+    sessions: Mutex<HashMap<String, Kept>>,
+}
+
+impl OwnerStepRegistry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of every session its machine has ended by now for want of a
+    /// poll or of time.
+    fn sweep(&self) {
+        self.sweep_at(Instant::now());
+    }
+
+    /// [`OwnerStepRegistry::sweep`] as it stands at `now`.
+    fn sweep_at(&self, now: Instant) {
+        self.lock().retain(|_, kept| now.saturating_duration_since(kept.seen) < UNPOLLED_KEPT && now.saturating_duration_since(kept.created) < SESSION_KEPT);
+    }
+
+    /// Keeps track of a new session: refused when too many are.
+    fn add(&self, id: &str, kept: Kept) -> Result<(), Rejected> {
+        self.sweep();
+        let mut sessions = self.lock();
+        if sessions.len() >= OWNER_STEP_REGISTRY_MOST {
+            return Err(Rejected::Failed { error: format!("{OWNER_STEP_REGISTRY_MOST} sign-ins are waiting already: finish or stop one, then retry") });
+        }
+        sessions.insert(id.to_owned(), kept);
+        Ok(())
+    }
+
+    /// The session `id`, where `member` started it: seen now. Any other
+    /// member's, or one not known, is refused alike.
+    fn bound(&self, id: &str, member: &MemberId, by: Option<&ThreadId>) -> Result<Kept, Rejected> {
+        let mut sessions = self.lock();
+        match sessions.get_mut(id) {
+            Some(kept) if &kept.member == member && kept.by.as_ref() == by => {
+                kept.seen = Instant::now();
+                Ok(kept.clone())
+            }
+            _ => Err(Rejected::invalid(NO_SESSION)),
+        }
+    }
+
+    fn remove(&self, id: &str) {
+        self.lock().remove(id);
+    }
+
+    /// Whether a live sign-in runs now for profile `id` (its sheet waits on
+    /// a code or a QR): its background check waits for it to end.
+    pub(crate) fn live_for(&self, id: &str) -> bool {
+        self.sweep();
+        self.lock().values().any(|kept| kept.profile.as_deref() == Some(id))
+    }
+
+    /// How many sessions it keeps track of: for tests.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().len()
+    }
+}
+
+/// A count argument (`after_seq`, `wait_ms`), or none.
+fn opt_count(args: &Value, key: &str) -> Result<Option<u64>, Rejected> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| Rejected::invalid(format!("`{key}` is a whole number"))),
+    }
+}
+
+/// How a sign-in begins (`mode`), set on a run whose way in takes one: one
+/// of the way's own, else its first. Refused for any other way in.
+fn begin_with(entry: &Entry, provider: Option<&str>, mode: Option<&str>, run: &mut IntegrationRunSpec) -> Result<(), String> {
+    let Some(mode) = mode else { return Ok(()) };
+    let way = entry.manifest.way(provider).ok();
+    let (Some(telegram), Some(auth)) = (way.and_then(|way| way.telegram_auth), run.telegram_auth.as_mut()) else {
+        return Err(format!("{} signs in one way: leave `mode` out", entry.name()));
+    };
+    auth.mode = match mode {
+        "qr" => TelegramAuthMode::Qr,
+        "phone" => TelegramAuthMode::Phone,
+        _ => return Err("`mode` is `qr` or `phone`".into()),
+    };
+    if !telegram.modes.contains(&auth.mode) {
+        return Err(format!("{} does not sign in by `{mode}`", entry.name()));
+    }
+    Ok(())
+}
+
+/// The prompt an answer is for.
+fn prompt_arg(args: &Value) -> Result<OwnerStepPromptKind, Rejected> {
+    match args.get("kind").and_then(Value::as_str) {
+        Some("phone") => Ok(OwnerStepPromptKind::Phone),
+        Some("code") => Ok(OwnerStepPromptKind::Code),
+        Some("password") => Ok(OwnerStepPromptKind::Password),
+        _ => Err(Rejected::invalid("`kind` is `phone`, `code` or `password`")),
+    }
+}
+
+/// The session a poll or a cancel names, checked.
+fn session_arg(args: &Value) -> Result<String, Rejected> {
+    let id = opt_text(args, "session_id")?.ok_or_else(|| Rejected::invalid("name the `session_id`"))?;
+    owner_step_session_id_check(&id).map_err(Rejected::invalid)?;
+    Ok(id)
+}
+
+/// What a machine read, checked again here before the screen gets it: its
+/// escapes stripped, the integration's own output redaction run over it
+/// (a card number never reaches a screen, whatever the machine did), held
+/// to [`OWNER_STEP_RETAINED_MOST`] in all; and what was found in it checked
+/// ([`OwnerStepParsed::checked`]: an address that is not `https` dropped).
+/// Why it ended is held to one plain line ([`owner_step_error_text`]), with
+/// the same redaction.
+fn rescrub(chunks: Vec<OwnerStepChunk>, parsed: OwnerStepParsed, error: Option<String>, presets: &[RedactionPreset]) -> (Vec<OwnerStepChunk>, OwnerStepParsed, Option<String>) {
+    let mut room = OWNER_STEP_RETAINED_MOST;
+    let mut kept = Vec::with_capacity(chunks.len());
+    // The newest are kept where there are too many.
+    for mut chunk in chunks.into_iter().rev() {
+        let clean = strip_ansi(&chunk.text);
+        chunk.text = if presets.is_empty() { clean } else { redact_output(&clean, presets, false, false) };
+        if chunk.text.len() > room {
+            break;
+        }
+        room -= chunk.text.len();
+        kept.push(chunk);
+    }
+    kept.reverse();
+    let mut parsed = parsed.checked();
+    if !presets.is_empty() {
+        parsed.device_code = parsed.device_code.filter(|code| redact_output(code, presets, false, false) == *code);
+    }
+    let error = error.as_deref().and_then(owner_step_error_text).map(|why| if presets.is_empty() { why } else { redact_output(&why, presets, false, false) });
+    (kept, parsed, error)
+}
+
+/// A prompt as a thread's poll hears it: with no hint. A cloud password's
+/// hint is the owner's own and would stay in the thread's transcript, and a
+/// thread never answers that prompt.
+fn told_to_a_thread(prompt: OwnerStepPrompt) -> OwnerStepPrompt {
+    OwnerStepPrompt { hint: None, ..prompt }
+}
+
+/// The code an owner pasted (`code`), checked: one plain word, at most
+/// [`pill_proto::integrations_exec::OWNER_STEP_PASTED_CODE_MOST`] bytes and
+/// never a flag. Never from a thread, which keeps what it is given; why not
+/// never holds it.
+fn pasted_code_arg(by: Option<&ThreadId>, args: &Value) -> Result<String, Rejected> {
+    if by.is_some() {
+        return Err(Rejected::invalid(super::PASTED_CODE_IS_THE_OWNERS));
+    }
+    let code = opt_text(args, "code")?.unwrap_or_default();
+    owner_step_code_check(&code, true).map_err(Rejected::invalid)?;
+    Ok(code)
+}
+
+/// `integration.owner_step_input` for a session whose program waits for the
+/// code its sign-in page showed the owner ([`Kept::accepts_stdin`]): one
+/// plain word, from his own screen alone, handed to its machine once and
+/// dropped. Never kept, logged or said back.
+async fn pasted_code(way: &WayIn, files: &crate::files::Files, kept: &Kept, by: Option<&ThreadId>, session_id: String, args: &Value) -> Result<Applied, Rejected> {
+    let failed = |error: String| Rejected::Failed { error };
+    let code = pasted_code_arg(by, args)?;
+    let op = IntegrationOp::OwnerStepCode { session_id: session_id.clone(), code: SecretString::new(code.clone()) };
+    let output = match files.integration(&kept.node, op, CODE_WAIT + ANSWER_GRACE).await {
+        Ok(IntegrationResult::OwnerStepInputAccepted { session_id: taken }) if taken == session_id => Output::IntegrationOwnerStepInputAccepted { session_id },
+        Ok(IntegrationResult::Refused { reason }) if !reason.contains(&code) => return Err(failed(reason)),
+        Ok(IntegrationResult::Refused { .. }) => return Err(failed("the machine did not take that code: try again".into())),
+        Ok(other) => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+        Err(why) => return Err(failed(why)),
+    };
+    Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
+}
+
+/// `integration.owner_step_start`, `.owner_step_poll`, `.owner_step_input`
+/// and `.owner_step_cancel`: the owner's alone, never written.
+pub(super) async fn command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<Applied, Rejected> {
+    command_by(way, actor, None, name, args).await
+}
+
+/// [`command`] for a session a thread runs for the owner (`by`), or his
+/// own screen's (none): each polls and calls off only its own.
+pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, name: &str, args: &Value) -> Result<Applied, Rejected> {
+    owner_only(way, actor, name).await?;
+    let Actor::Member { member } = actor else { return Err(Rejected::MembersOnly { command: name.to_owned() }) };
+    let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
+    let failed = |error: String| Rejected::Failed { error };
+    let output = match name {
+        OWNER_STEP_START_COMMAND => {
+            match opt_text(args, "step")?.as_deref() {
+                None | Some("login") => {}
+                _ => return Err(Rejected::invalid("a live sign-in runs `step: login` alone: a check or a sign-out runs as `integration.owner_step`")),
+            }
+            let target = target_of(way, args, false).await?;
+            if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
+                let own = target.entry.provider_of(target.row.as_ref());
+                if own != Some(given.as_str()) {
+                    return Err(Rejected::invalid(format!(
+                        "that profile signs in {}: it signs in again under the profile's own way in",
+                        own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`"))
+                    )));
+                }
+            }
+            // The way in it signs in with, as the plan below reads it: whether
+            // its page gives a code to paste back, and how the program takes
+            // it. A machine that takes none is said to be out of date now,
+            // before anything runs, never once the owner is back with one.
+            let named = opt_text(args, "provider")?;
+            let auth_way = signing_way(&target.entry, target.row.as_ref(), named.as_deref());
+            let accepts_stdin = auth_way.as_ref().is_some_and(|auth_way| auth_way.login_stdin_code);
+            if auth_way.as_ref().is_some_and(|auth_way| auth_way.pastes_code()) {
+                if let Some(why) = files.owner_step_input_missing(&target.node) {
+                    return Err(failed(why));
+                }
+            }
+            let mut run = match &target.row {
+                Some(row) => plan_owner_step_for(&target.entry, Some(row), OwnerStep::Login),
+                None => plan_owner_step(&target.entry, DEFAULT_PROFILE, named.as_deref(), OwnerStep::Login),
+            }
+            .map_err(Rejected::invalid)?;
+            let provider = if target.row.is_some() { target.entry.provider_of(target.row.as_ref()) } else { named.as_deref() };
+            super::way_offered(way.offers_feature(super::IN_APP_LOGIN), &target.entry, provider).map_err(Rejected::invalid)?;
+            begin_with(&target.entry, provider, opt_text(args, "mode")?.as_deref(), &mut run).map_err(Rejected::invalid)?;
+            let restarts = target.row.as_ref().filter(|_| run.telegram_auth.is_some()).map(|row| (target.entry.id.clone(), row.id.clone()));
+            let presets = run.output_redaction.as_ref().map(|rule| rule.presets.clone()).unwrap_or_default();
+            let session_id = format!("ostep_{}", way.fresh_ulid()).to_lowercase();
+            let now = Instant::now();
+            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), restarts, presets, accepts_stdin, created: now, seen: now })?;
+            let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
+            match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
+                Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
+                Ok(IntegrationResult::Refused { reason }) => {
+                    way.owner_steps.remove(&session_id);
+                    return Err(failed(reason));
+                }
+                Ok(other) => {
+                    way.owner_steps.remove(&session_id);
+                    return Err(failed(format!("the machine answered something else: {}", kind(&other))));
+                }
+                Err(why) => {
+                    way.owner_steps.remove(&session_id);
+                    return Err(failed(why));
+                }
+            }
+        }
+        OWNER_STEP_POLL_COMMAND => {
+            let session_id = session_arg(args)?;
+            let after_seq = opt_count(args, "after_seq")?.unwrap_or(0);
+            let wait_ms = opt_count(args, "wait_ms")?.unwrap_or(OWNER_STEP_POLL_WAIT_DEFAULT_MS).min(OWNER_STEP_POLL_WAIT_MOST_MS);
+            let kept = way.owner_steps.bound(&session_id, member, by)?;
+            let op = IntegrationOp::OwnerStepPoll { session_id: session_id.clone(), after_seq, wait_ms };
+            let ended = |error: String| Output::IntegrationOwnerStepEvents { session_id: session_id.clone(), state: OwnerStepSessionState::Failed, seq: after_seq, chunks: Vec::new(), parsed: Box::default(), exit_code: None, error: Some(error) };
+            match files.integration(&kept.node, op, Duration::from_millis(wait_ms) + ANSWER_GRACE).await {
+                Ok(IntegrationResult::OwnerStepEvents { session_id: polled, state, seq, chunks, parsed, exit_code, error }) if polled == session_id => {
+                    if state.is_terminal() {
+                        way.owner_steps.remove(&session_id);
+                    }
+                    if let (OwnerStepSessionState::Done, Some((integration, profile)), Some(mcp)) = (state, &kept.restarts, way.mcp.get()) {
+                        mcp.profile_signed_in_again(integration, profile);
+                    }
+                    let (chunks, mut parsed, error) = rescrub(chunks, parsed, error, &kept.presets);
+                    if by.is_some() {
+                        parsed.prompt = parsed.prompt.map(told_to_a_thread);
+                    }
+                    Output::IntegrationOwnerStepEvents { session_id, state, seq, chunks, parsed: Box::new(parsed), exit_code, error }
+                }
+                // Its machine does not run it any more (it restarted), or is
+                // away, or answered otherwise: it ended, as failed.
+                Ok(IntegrationResult::Refused { reason }) => {
+                    way.owner_steps.remove(&session_id);
+                    ended(reason)
+                }
+                Ok(other) => {
+                    way.owner_steps.remove(&session_id);
+                    ended(format!("the machine answered something else: {}", kind(&other)))
+                }
+                Err(why) => {
+                    way.owner_steps.remove(&session_id);
+                    ended(why)
+                }
+            }
+        }
+        OWNER_STEP_INPUT_COMMAND => {
+            let session_id = session_arg(args)?;
+            let kept = way.owner_steps.bound(&session_id, member, by)?;
+            // The session says which it waits for: a program's own sign-in
+            // takes the one code its page showed, any other what it asked.
+            if kept.accepts_stdin {
+                return pasted_code(way, files, &kept, by, session_id, args).await;
+            }
+            if args.get("code").is_some_and(|code| !code.is_null()) {
+                return Err(Rejected::invalid("that sign-in takes no code from its page: give what it asks for as `kind` and `value`"));
+            }
+            let asked = prompt_arg(args)?;
+            // As it was typed: a password's own spaces are kept.
+            let value = args.get("value").and_then(Value::as_str).ok_or_else(|| Rejected::invalid("`value` is text"))?;
+            if by.is_some() && asked == OwnerStepPromptKind::Password {
+                return Err(Rejected::invalid(NO_PASSWORD_BY_A_THREAD));
+            }
+            owner_step_input_check(asked, value).map_err(Rejected::invalid)?;
+            let op = IntegrationOp::OwnerStepInput { session_id: session_id.clone(), kind: asked, value: SecretString::new(value) };
+            match files.integration(&kept.node, op, INPUT_WAIT + ANSWER_GRACE).await {
+                Ok(IntegrationResult::OwnerStepInputAccepted { session_id: taken }) if taken == session_id => Output::IntegrationOwnerStepInputAccepted { session_id },
+                // The session goes on, or its next poll says how it ended:
+                // it is never let go here. No machine's words hold what was
+                // typed.
+                Ok(IntegrationResult::Refused { reason }) if !reason.contains(value) => return Err(failed(reason)),
+                Ok(IntegrationResult::Refused { .. }) => return Err(failed("the machine did not take that answer: try again".into())),
+                Ok(other) => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+                Err(why) => return Err(failed(why)),
+            }
+        }
+        OWNER_STEP_CANCEL_COMMAND => {
+            let session_id = session_arg(args)?;
+            let kept = way.owner_steps.bound(&session_id, member, by)?;
+            way.owner_steps.remove(&session_id);
+            let op = IntegrationOp::OwnerStepCancel { session_id: session_id.clone() };
+            let cancelled = matches!(files.integration(&kept.node, op, CANCEL_WAIT + ANSWER_GRACE).await, Ok(IntegrationResult::OwnerStepCancelled { cancelled: true, .. }));
+            Output::IntegrationOwnerStepCancelled { session_id, cancelled }
+        }
+        other => return Err(Rejected::invalid(format!("`{other}` is not a live sign-in's command"))),
+    };
+    Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::integrations_exec::{OwnerStepStream, CARD_REDACTED};
+    use serde_json::json;
+
+    const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F02";
+
+    fn kept(member: &str) -> Kept {
+        let now = Instant::now();
+        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), profile: None, restarts: None, presets: Vec::new(), accepts_stdin: false, created: now, seen: now }
+    }
+
+    #[test]
+    fn a_pasted_code_is_checked_and_never_taken_from_a_thread() {
+        const CODE: &str = "4/0AbCd-EfGh_zz9PluralZAlpha";
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        assert_eq!(pasted_code_arg(None, &json!({ "code": CODE })).unwrap(), CODE);
+        let refused = pasted_code_arg(Some(&thread), &json!({ "code": CODE })).unwrap_err().to_string();
+        assert!(refused.contains(super::super::PASTED_CODE_IS_THE_OWNERS) && !refused.contains(CODE), "{refused}");
+        for bad in [json!({}), json!({ "code": "" }), json!({ "code": "two words" }), json!({ "code": "-flag" }), json!({ "code": "x".repeat(4097) }), json!({ "kind": "code", "value": CODE })] {
+            let why = pasted_code_arg(None, &bad).unwrap_err().to_string();
+            assert!(!why.contains("two words") && !why.contains("-flag") && !why.contains(CODE), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_session_is_its_starters_alone_and_the_registry_is_bounded() {
+        let registry = OwnerStepRegistry::default();
+        registry.add("ostep_a", kept(OWNER)).unwrap();
+        assert!(registry.bound("ostep_a", &OWNER.parse::<MemberId>().unwrap(), None).is_ok());
+        // A thread never polls the owner's own screen's session.
+        let thread: ThreadId = "thr_01M9MYSZ810B9B9QGWMNZF7PY7".parse().unwrap();
+        assert!(registry.bound("ostep_a", &OWNER.parse::<MemberId>().unwrap(), Some(&thread)).is_err());
+        let other = registry.bound("ostep_a", &OTHER.parse::<MemberId>().unwrap(), None).unwrap_err().to_string();
+        let unknown = registry.bound("ostep_b", &OWNER.parse::<MemberId>().unwrap(), None).unwrap_err().to_string();
+        assert_eq!(other, unknown, "another's session reads as one not known");
+        registry.remove("ostep_a");
+        for n in 0..OWNER_STEP_REGISTRY_MOST {
+            registry.add(&format!("ostep_{n}"), kept(OWNER)).unwrap();
+        }
+        assert!(registry.add("ostep_more", kept(OWNER)).is_err());
+        assert_eq!(registry.len(), OWNER_STEP_REGISTRY_MOST);
+        // Ones their machine has ended for want of a poll are let go: kept
+        // just under the time, never past it.
+        let fresh = Instant::now();
+        registry.sweep_at(fresh + UNPOLLED_KEPT - Duration::from_secs(5));
+        assert_eq!(registry.len(), OWNER_STEP_REGISTRY_MOST, "polled within the time: kept");
+        registry.sweep_at(fresh + UNPOLLED_KEPT + Duration::from_secs(1));
+        assert_eq!(registry.len(), 0, "unpolled past it: let go");
+        registry.add("ostep_more", kept(OWNER)).unwrap();
+        assert!(registry.bound("ostep_0", &OWNER.parse::<MemberId>().unwrap(), None).is_err());
+    }
+
+    /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (P2-2): a background check leaves a
+    /// profile alone while a live sign-in runs for it, and only that one.
+    #[test]
+    fn a_live_sign_in_is_known_by_the_profile_it_signs_in() {
+        let registry = OwnerStepRegistry::default();
+        assert!(!registry.live_for("ipf_a"));
+        registry.add("ostep_a", Kept { profile: Some("ipf_a".into()), ..kept(OWNER) }).unwrap();
+        registry.add("ostep_none", kept(OWNER)).unwrap();
+        assert!(registry.live_for("ipf_a"));
+        assert!(!registry.live_for("ipf_b"), "another profile's check is not held up");
+        registry.remove("ostep_a");
+        assert!(!registry.live_for("ipf_a"), "ended: checked again");
+    }
+
+    /// `mode` is a Telegram way's own, one of its manifest's, and refused
+    /// for a pasted session string and for any other integration.
+    #[test]
+    fn a_sign_in_begins_only_as_its_way_in_offers() {
+        let catalog = super::super::tests::bundled();
+        let telegram = catalog.get("telegram").unwrap();
+        let planned = |provider: &str| plan_owner_step(telegram, DEFAULT_PROFILE, Some(provider), OwnerStep::Login);
+        let mut run = planned("telegram_login").unwrap();
+        assert_eq!(run.telegram_auth.unwrap().mode, TelegramAuthMode::Qr, "a QR unless told");
+        begin_with(telegram, Some("telegram_login"), None, &mut run).unwrap();
+        assert_eq!(run.telegram_auth.unwrap().mode, TelegramAuthMode::Qr);
+        begin_with(telegram, Some("telegram_login"), Some("phone"), &mut run).unwrap();
+        assert_eq!(run.telegram_auth.unwrap().mode, TelegramAuthMode::Phone);
+        assert!(begin_with(telegram, Some("telegram_login"), Some("sms"), &mut run).unwrap_err().contains("`qr` or `phone`"));
+        assert!(planned("session_string").is_err(), "a pasted session string has no sign-in to run");
+        let github = catalog.get("github").unwrap();
+        let mut run = plan_owner_step(github, DEFAULT_PROFILE, None, OwnerStep::Login).unwrap();
+        assert!(begin_with(github, None, Some("qr"), &mut run).unwrap_err().contains("leave `mode` out"));
+        assert!(run.telegram_auth.is_none());
+        let mut one = telegram.clone();
+        one.manifest.auth.providers[0].telegram_auth.as_mut().unwrap().modes = vec![TelegramAuthMode::Phone];
+        let mut run = plan_owner_step(&one, DEFAULT_PROFILE, Some("telegram_login"), OwnerStep::Login).unwrap();
+        assert_eq!(run.telegram_auth.unwrap().mode, TelegramAuthMode::Phone, "the way's first");
+        assert!(begin_with(&one, Some("telegram_login"), Some("qr"), &mut run).unwrap_err().contains("does not sign in by `qr`"));
+    }
+
+    #[test]
+    fn a_prompt_reaches_the_screen_cleaned() {
+        use pill_proto::integrations_exec::OwnerStepPrompt;
+        let prompt = OwnerStepPrompt { kind: OwnerStepPromptKind::Password, seq: 3, hint: Some("\u{1b}[1mmy dog\u{202e}\r\n".into()), delivery: None, error: Some("x".repeat(9_000)) };
+        let (_, parsed, _) = rescrub(Vec::new(), OwnerStepParsed { qr_data: Some("tg://login?token=AQIDBAUGBwg".into()), prompt: Some(prompt), ..OwnerStepParsed::default() }, None, &[]);
+        assert_eq!(parsed.qr_data, None);
+        let prompt = parsed.prompt.unwrap();
+        assert_eq!((prompt.seq, prompt.hint.as_deref()), (3, Some("my dog")));
+        let to_a_thread = told_to_a_thread(prompt.clone());
+        assert_eq!((to_a_thread.hint.as_deref(), &to_a_thread.error, to_a_thread.seq), (None, &prompt.error, 3), "a thread is never told the hint");
+        assert!(prompt.error.unwrap().chars().count() <= pill_proto::integrations_exec::OWNER_STEP_PROMPT_TEXT_MOST);
+        assert!(prompt_arg(&serde_json::json!({ "kind": "code" })).is_ok() && prompt_arg(&serde_json::json!({ "kind": "session" })).is_err() && prompt_arg(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn what_a_machine_read_is_checked_again_on_the_hub() {
+        let chunks = vec![
+            OwnerStepChunk { seq: 1, stream: OwnerStepStream::Stdout, text: "\u{1b}[1mcard 4242 4242 4242 4242\u{1b}[0m\n".into() },
+            OwnerStepChunk { seq: 2, stream: OwnerStepStream::Stderr, text: "ok\n".into() },
+        ];
+        let parsed = OwnerStepParsed { device_code: Some("WXYZ-1234".into()), verification_uri: Some("javascript:alert(1)".into()), ..OwnerStepParsed::default() };
+        let why = Some("\u{1b}[31mno:\u{202e} card\r\n4242 4242 4242 4242\u{1b}[0m\u{0}".to_owned());
+        let (chunks, parsed, why) = rescrub(chunks, parsed, why, &[RedactionPreset::PaymentCard]);
+        let why = why.unwrap();
+        assert!(why.starts_with("no: card") && why.contains(CARD_REDACTED) && !why.contains("4242") && !why.contains(|c: char| c.is_control() || c == '\u{202e}'), "why it ended is cleaned too: {why:?}");
+        assert_eq!(rescrub(Vec::new(), OwnerStepParsed::default(), Some("\u{1b}[0m \n".into()), &[]).2, None);
+        assert_eq!(rescrub(Vec::new(), OwnerStepParsed::default(), Some("x".repeat(9_000)), &[]).2.unwrap().len(), pill_proto::integrations_exec::OWNER_STEP_ERROR_TEXT_MOST);
+        assert_eq!(chunks[0].text, format!("card {CARD_REDACTED}\n"));
+        assert_eq!(chunks[1].text, "ok\n");
+        assert_eq!(parsed.device_code.as_deref(), Some("WXYZ-1234"));
+        assert_eq!(parsed.verification_uri, None, "never an address that is not https");
+        let many: Vec<OwnerStepChunk> = (1..=40).map(|seq| OwnerStepChunk { seq, stream: OwnerStepStream::Stdout, text: "x".repeat(4096) }).collect();
+        let (kept, ..) = rescrub(many, OwnerStepParsed::default(), None, &[]);
+        assert!(kept.iter().map(|c| c.text.len()).sum::<usize>() <= OWNER_STEP_RETAINED_MOST);
+        assert_eq!(kept.last().unwrap().seq, 40, "the newest are kept");
+    }
+}

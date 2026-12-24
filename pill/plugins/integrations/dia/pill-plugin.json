@@ -1,0 +1,91 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dia",
+  "name": "Dia Browser",
+  "aliases": ["Dia", "The Browser Company", "Dia profiles", "logged-in browser"],
+  "version": "0.1.10",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Lets agents use your Dia profiles, signed in as you",
+  "about": "Agents work in a background Dia window of their own per profile, so your own windows and tabs stay untouched.",
+  "instead": {
+    "id": "dev.pill.agent-browser",
+    "says": "For a fresh anonymous browser with none of your sign-ins, use"
+  },
+  "tags": ["browser", "dia", "logged-in", "profiles", "tabs", "automation", "forms", "screenshots", "accounts", "macos"],
+  "setup_url": "https://github.com/pill-tech/pill-dia-mcp#setup",
+  "setup_note": "Requires Dia Browser (/Applications/Dia.app) and Node.js 20.10+ on this Mac. Connect runs a read-only profile check that never restarts Dia, and macOS asks for Automation access.",
+  "setup_steps": [
+    { "text": "Install Dia in Applications on this Mac, and Node.js 20.10 or newer where Pill finds it (Homebrew or the nodejs.org installer; a version manager alone may not be on its path).", "url": "https://www.diabrowser.com" },
+    { "text": "Open Dia, then Connect: it lists your Dia profiles once. When macOS asks whether Pill may control Dia, allow it. If Connect times out while macOS is asking, allow it and Connect again." }
+  ],
+  "tips": [
+    { "title": "Agent windows", "text": "Agents are instructed to open a Dia window of their own behind yours, per profile, and to close it when done, leaving your windows, tabs and selected profile alone unless you ask. Only closing your windows is refused outright." },
+    { "title": "Debug mode", "text": "Page control needs Dia's local debugging port, which Dia loses whenever it is opened normally (Dock, login, reboot). The next Standard action then quits and reopens Dia in debug mode, waiting up to 30 seconds for a pause in your typing, and your tabs come back. While it is on, any program on this Mac can reach your signed-in profiles through that port." },
+    { "title": "What each level can do", "text": "Read-only lists profiles, windows and tabs, and reads or screenshots pages; it never opens, quits or restarts Dia. Standard also opens and closes agent windows and tabs, navigates, fills forms, runs scripts and uploads files, and may restart Dia in debug mode." }
+  ],
+  "category": "web_media_design",
+  "subcategory": "web",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill-dia-mcp",
+  "binary_name": "pill-dia-mcp",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.1.10",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.10/pill-dia-mcp-v0.1.10.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.10/pill-dia-mcp-v0.1.10.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "92ba27f734789539d021d818e67505acd34df723920475e4e1e773cdfc506e75",
+      "darwin_x86_64": "92ba27f734789539d021d818e67505acd34df723920475e4e1e773cdfc506e75"
+    },
+    "asset_pattern": "pill-dia-mcp/bin/pill-dia-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "pill-dia-mcp",
+    "os_support": ["macos"],
+    "execution_locality": "local_host_only",
+    "per_machine": true,
+    "proxy_allowed": false,
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "local_permission",
+    "os_permissions": ["automation"],
+    "test_mcp_tool": { "name": "dia_profiles", "arguments": {} }
+  },
+  "agent_hints": {
+    "summary_line": "Dia Browser (MCP): the member's logged-in Dia profiles and tabs, driven in background agent windows on their Mac.",
+    "recommend_when": "Use when you need the member's logged-in Dia: sites behind their sign-ins in a chosen Dia profile, read or filled in a background agent window. Not for anonymous browsing (Agent Browser) or Chrome and Edge (Your Browser).",
+    "capability_tags": ["browser", "logged-in", "dia", "profiles", "tabs", "forms", "screenshots"],
+    "quick_examples": [
+      "dia_profiles: one row per Dia profile (window and tab counts); detail \"full\" pages every tab",
+      "dia_windows owner \"user\": the member's own windows, one row each (never open tabs there)",
+      "dia_window_create: an agent window for profile Work at a URL; keep its tabId",
+      "dia_page_state: URL, title and readiness of that tab; on a browser error page, the address it tried to load (isErrorPage)",
+      "dia_window_close: close the agent window when finished"
+    ],
+    "safety_notes": [
+      "Always work in your own background agent window (dia_window_create); never open tabs in or change the member's own windows unless they ask.",
+      "Call dia_tab_focus only for steps that need the member (OAuth approval, 2FA, payment confirmation); it brings Dia forward. Send desktop keystrokes or clicks only when it returns focused: true.",
+      "Read a page's URL, including a browser error page's, with dia_page_state in the background, never with desktop hotkeys.",
+      "These are the member's real sign-ins: never buy, send, post, delete or change settings without asking first.",
+      "Close every agent window you open with dia_window_close when finished."
+    ]
+  },
+  "permissions": {
+    "network": [],
+    "os_permissions": ["automation"]
+  }
+}

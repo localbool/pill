@@ -1,0 +1,2686 @@
+//! What a thread's tool list costs: the schemas compacted with nothing a
+//! caller sends lost and each description its first paragraph under a cap,
+//! every tool within its own budget, and a project's threads offered the
+//! tools of their tier (`tools::AssistantCaller`). Each test prints what it
+//! measured, with `-- --nocapture`.
+
+use std::collections::HashSet;
+
+use pill_hub::tools::{
+    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, CHECK_IN_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
+    CARDS_SET_OMITTED, FIND_INDEX_BYTES, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
+    TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
+};
+use pill_hub::ToolSurface;
+use pill_proto::command::{Command, Core, DiscussionCreate, ProjectCreate, RoleCreate, ThreadCreate};
+use pill_proto::wire::ToolSpec;
+use pill_proto::{Actor, Envelope, Output, ProjectId, Role, RoleId, ThreadId};
+use pill_record::{RecordStore, SqliteStore};
+use serde_json::{json, Value};
+
+/// Every tool the hub offers threads, compacted as it is sent: the record's
+/// commands and reads ([`record_tools`]), and the tools the hub does itself
+/// (`consult_model`, written compact).
+fn every_tool() -> Vec<ToolSpec> {
+    record_tools().into_iter().chain(hub_tools(None)).collect()
+}
+
+/// The tools made from the record's commands and reads, compacted as sent.
+fn record_tools() -> Vec<ToolSpec> {
+    offered(None).into_iter().map(|(tool, _)| tool).chain(read_tools(None).into_iter().map(|(tool, _)| tool)).collect()
+}
+
+/// The same list with each input as schemars wrote it, before compaction,
+/// and each description whole: `$schema` and `title` off the top, and the
+/// fields the hub fills taken out, as the hub did before.
+fn every_tool_uncompacted() -> Vec<ToolSpec> {
+    let raw: Vec<(String, String, Value)> = pill_proto::registry()
+        .into_iter()
+        .filter(|spec| pill_proto::offered_to_threads(spec.name, spec.caller))
+        .map(|spec| {
+            let mut input = spec.args.clone();
+            match input.as_object_mut() {
+                Some(schema) if schema.get("type").and_then(Value::as_str) == Some("object") => {
+                    schema.remove("$schema");
+                    schema.remove("title");
+                }
+                _ => input = json!({ "type": "object", "properties": {} }),
+            }
+            let filled = pill_proto::hub_filled(spec.name);
+            if let Some(Value::Object(properties)) = input.get_mut("properties") {
+                properties.retain(|name, _| !filled.contains(&name.as_str()));
+            }
+            if let Some(Value::Array(required)) = input.get_mut("required") {
+                required.retain(|name| !name.as_str().is_some_and(|name| filled.contains(&name)));
+            }
+            // Nor an `id` the record refuses a thread for choosing (#7648 m7).
+            pill_hub::tools::without_chosen_id(&mut input, spec.name);
+            // The outward sends say the optional `idempotency_key` beside
+            // their own fields, as the hub does before it compacts them.
+            pill_hub::tools::with_idempotency_key(&mut input, &pill_hub::tools::tool_name(spec.name));
+            // And `job_start` its optional `wait_ms`, the hub's own.
+            pill_hub::tools::with_job_wait(&mut input, &pill_hub::tools::tool_name(spec.name));
+            // And its optional `secret_leases` (NI-W4), the hub's own too.
+            pill_hub::integrations::vault_lease::with_job_leases(&mut input, &pill_hub::tools::tool_name(spec.name));
+            let description = match spec.member_only_when {
+                Some(when) => format!("{} For a member alone when {when}.", spec.description),
+                None => spec.description.to_owned(),
+            };
+            (pill_hub::tools::tool_name(spec.name), description, input)
+        })
+        // A cloud sandbox's reads are offered beside a tier's list alone.
+        // A read served by the hub's own tool of its name is that tool.
+        .chain(pill_proto::reads().into_iter().filter(|spec| !pill_proto::reads::MEMBER_ONLY_READS.contains(&spec.name) && !pill_proto::reads::SANDBOX_ONLY_READS.contains(&spec.name) && !pill_hub::tools::READS_SERVED_BY_HUB_TOOLS.contains(&spec.name)).map(|spec| {
+            let mut input = spec.args.clone();
+            if let Some(schema) = input.as_object_mut() {
+                schema.remove("$schema");
+                schema.remove("title");
+            }
+            (pill_hub::tools::tool_name(spec.name), spec.description.to_owned(), input)
+        }))
+        .collect();
+    let compacted = record_tools();
+    raw.into_iter()
+        .map(|(name, description, input)| {
+            let mut tool = compacted.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("{name} is not offered")).clone();
+            tool.description = description;
+            tool.input = input;
+            tool
+        })
+        .collect()
+}
+
+fn worker_names_of(list: &[ToolSpec]) -> HashSet<String> {
+    list.iter().map(|tool| tool.name.clone()).collect()
+}
+
+fn bytes<T: serde::Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).unwrap().len()
+}
+
+fn inputs(tools: &[ToolSpec]) -> usize {
+    tools.iter().map(|tool| bytes(&tool.input)).sum()
+}
+
+/// What the model is sent of one tool: its name, description and input.
+fn sent(tool: &ToolSpec) -> usize {
+    bytes(&json!({ "name": tool.name, "description": tool.description, "input": tool.input }))
+}
+
+/// What the model is sent of a list of tools.
+fn as_sent(tools: &[ToolSpec]) -> usize {
+    tools.iter().map(sent).sum()
+}
+
+/// Bytes and the tokens they are about (a token is about four bytes).
+fn told(bytes: usize) -> String {
+    format!("{bytes} B (~{} tok)", bytes / 4)
+}
+
+/// What a raw input says that its model reads, gathered through every
+/// `$ref` it uses and never into a definition nothing reachable uses: each
+/// description (with whether it is a type's, said after its place's own,
+/// which the cap may cut), and every property name, `required` list,
+/// pattern and word. The input's own description is left out (the tool's
+/// says what it is for). In `ask_raise`, so are the options of a `change`
+/// part's `of` that its tool no longer offers
+/// (`tools::CHANGES_RAISED_ELSEWHERE`); in `threads_index`, what each word
+/// of a field shown as its words alone says (`THREADS_INDEX_FLATTENED`,
+/// the field's own description and every word kept). The fields a thread's
+/// tool does not show are taken out of the raw input first
+/// ([`as_advertised`]): nothing else, in any tool.
+#[derive(Default)]
+struct Said {
+    descriptions: Vec<(String, bool)>,
+    properties: HashSet<String>,
+    required: HashSet<Vec<String>>,
+    patterns: HashSet<String>,
+    words: HashSet<String>,
+}
+
+fn said_in(tool: &str, input: &Value) -> Said {
+    struct Walk<'a> {
+        defs: &'a Value,
+        tool: &'a str,
+        seen: HashSet<String>,
+        out: Said,
+        /// Inside a field shown as its words alone: no description said.
+        quiet: bool,
+    }
+    impl Walk<'_> {
+        fn value(&mut self, value: &Value, top: bool, site_said: bool, in_change_of: bool) {
+            match value {
+                Value::Object(map) => self.schema(map, top, site_said, in_change_of),
+                Value::Array(items) => items.iter().for_each(|inner| self.value(inner, false, site_said, in_change_of)),
+                _ => {}
+            }
+        }
+        fn schema(&mut self, map: &serde_json::Map<String, Value>, top: bool, site_said: bool, in_change_of: bool) {
+            let kind = map.get("properties").and_then(|p| p.get("kind")).and_then(|k| k.get("const")).and_then(Value::as_str);
+            if in_change_of && kind.is_some_and(|kind| CHANGES_RAISED_ELSEWHERE.contains(&kind)) {
+                return;
+            }
+            let own = map.get("description").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+            if let (Some(text), false, false) = (own, top, self.quiet) {
+                self.out.descriptions.push((text.to_owned(), site_said));
+            }
+            for (key, out) in [("pattern", 0), ("const", 1), ("enum", 1)] {
+                let set = if out == 0 { &mut self.out.patterns } else { &mut self.out.words };
+                match map.get(key) {
+                    Some(Value::String(text)) => {
+                        set.insert(text.clone());
+                    }
+                    Some(Value::Array(items)) => set.extend(items.iter().filter_map(Value::as_str).map(str::to_owned)),
+                    _ => {}
+                }
+            }
+            if let Some(Value::Array(required)) = map.get("required") {
+                let mut names: Vec<String> = required.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                names.sort();
+                self.out.required.insert(names);
+            }
+            let said_here = site_said || (own.is_some() && !top);
+            if let Some(name) = map.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/")) {
+                if self.seen.insert(name.to_owned()) {
+                    let def = self.defs[name].clone();
+                    self.value(&def, false, said_here, in_change_of);
+                }
+            }
+            let change = self.tool == "ask_raise" && kind == Some("change");
+            for (key, inner) in map {
+                match key.as_str() {
+                    "$defs" if top => {}
+                    "description" | "default" | "examples" | "pattern" | "const" | "enum" | "required" | "$ref" => {}
+                    "properties" => {
+                        if let Value::Object(properties) = inner {
+                            for (name, property) in properties {
+                                self.out.properties.insert(name.clone());
+                                if top && self.tool == "threads_index" && THREADS_INDEX_FLATTENED.contains(&name.as_str()) {
+                                    // Its own description, then its words alone.
+                                    if let Some(text) = property.get("description").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+                                        self.out.descriptions.push((text.to_owned(), false));
+                                    }
+                                    self.quiet = true;
+                                    self.value(property, false, false, false);
+                                    self.quiet = false;
+                                    continue;
+                                }
+                                self.value(property, false, false, change && name == "of");
+                            }
+                        }
+                    }
+                    // An option of this place is still this place.
+                    "anyOf" | "oneOf" | "allOf" => self.value(inner, false, said_here, in_change_of),
+                    _ => self.value(inner, false, false, false),
+                }
+            }
+        }
+    }
+    let mut walk = Walk { defs: &input["$defs"], tool, seen: HashSet::new(), out: Said::default(), quiet: false };
+    walk.value(input, true, false, false);
+    walk.out
+}
+
+/// A raw input as a thread's tool shows it, before compaction: without the
+/// fields that tool leaves out (`THREAD_CREATE_OMITTED`,
+/// `ITEM_FILE_OMITTED`, `CARDS_SET_OMITTED`, every field of `threads_index` but
+/// `THREADS_INDEX_ADVERTISED`, the skills' fields their `skill_set_access`
+/// tool takes, `SKILLS_OMITTED`) and with nothing inside
+/// `item_file`'s `waits_on` (said in one line, `ITEM_FILE_OPAQUE_WAITS`).
+/// Every other tool, and every field kept, as it is.
+fn as_advertised(tool: &str, raw: &Value) -> Value {
+    let mut input = raw.clone();
+    // No speed, at any depth (`tools::without_speed`): the member's alone.
+    pill_hub::tools::without_speed(&mut input);
+    // A bundle's changes and a setup's sections, each said in a line
+    // (`tools::said_in_a_line`).
+    if matches!(tool, "settings_propose" | "project_propose" | "ask_edit") {
+        pill_hub::tools::said_in_a_line(tool, &mut input);
+        return input;
+    }
+    if let Some((_, omitted)) = SKILLS_OMITTED.iter().find(|(command, _)| pill_hub::tools::tool_name(command) == tool) {
+        if let Some(Value::Object(properties)) = input.get_mut("properties") {
+            properties.retain(|name, _| !omitted.contains(&name.as_str()));
+        }
+        if let Some(Value::Array(required)) = input.get_mut("required") {
+            required.retain(|name| name.as_str().is_some_and(|name| !omitted.contains(&name)));
+        }
+        return input;
+    }
+    let keep: fn(&str) -> bool = match tool {
+        "thread_create" => |name| !THREAD_CREATE_OMITTED.contains(&name),
+        "item_file" => |name| !ITEM_FILE_OMITTED.contains(&name),
+        "contact_channel_cards_set" => |name| !CARDS_SET_OMITTED.contains(&name),
+        "threads_index" => |name| THREADS_INDEX_ADVERTISED.contains(&name),
+        _ => return input,
+    };
+    if let Some(Value::Object(properties)) = input.get_mut("properties") {
+        properties.retain(|name, _| keep(name.as_str()));
+    }
+    if let Some(Value::Array(required)) = input.get_mut("required") {
+        required.retain(|name| name.as_str().is_some_and(keep));
+    }
+    if tool == "item_file" {
+        if let Some(Value::Object(waits)) = input.pointer_mut("/properties/waits_on") {
+            waits.remove("items");
+        }
+    }
+    input
+}
+
+/// Every description anywhere in a compacted input, its kept definitions'
+/// too.
+fn all_descriptions(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                match (key.as_str(), inner) {
+                    ("description", Value::String(text)) => out.push(text.clone()),
+                    _ => all_descriptions(inner, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|inner| all_descriptions(inner, out)),
+        _ => {}
+    }
+}
+
+/// Field descriptions whose first paragraph is over the cap on purpose,
+/// by how they open: none. A first paragraph is what the model reads, so
+/// it is written to fit (`tools::FIELD_DESCRIPTION_CHARS`); one over it
+/// would be cut, a default or a rule at its end lost unseen.
+const OVER_CAP: &[&str] = &[];
+
+/// A type's words said after its field's own that the cap cut, at most:
+/// 9 measured 2026-12-09 (after merging main), each saying again what its
+/// field said already: `targets::Target` after a `target` (`thread_create`,
+/// `routine_*`), `rows::PicksUp` after `role_create`'s `picks_up`, an
+/// account's `serves`, a place's purpose, a connection's `declares` and a
+/// usage settings change.
+const TYPES_CUT_AFTER_THEIR_FIELD: usize = 9;
+
+#[test]
+fn compaction_keeps_what_a_caller_needs_and_cuts_the_catalog() {
+    let before = every_tool_uncompacted();
+    let after = record_tools();
+    assert_eq!(before.len(), after.len());
+    let (input_before, input_after) = (inputs(&before), inputs(&after));
+    let (sent_before, sent_after) = (as_sent(&before), as_sent(&after));
+    let cut = |before: usize, after: usize| 100.0 * (before - after) as f64 / before as f64;
+    eprintln!(
+        "{} tools. inputs: {input_before} -> {input_after} bytes ({:.1}% cut). as sent (name, description, input), schemars' raw output with every description whole -> as sent now: {} -> {} ({:.1}%)",
+        after.len(),
+        cut(input_before, input_after),
+        told(sent_before),
+        told(sent_after),
+        cut(sent_before, sent_after),
+    );
+    assert!(cut(sent_before, sent_after) >= 25.0, "as sent cut by {:.1}%", cut(sent_before, sent_after));
+    let mut checked = 0;
+    let mut over_cap = Vec::new();
+    let mut cut_after_place = Vec::new();
+    for (raw, tool) in before.iter().zip(&after) {
+        assert_eq!(raw.name, tool.name);
+        // What a model reads of the tool: its whole first paragraph, at most
+        // 400 characters, never cut (a member's case is said after it).
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !tool.description.contains('\n'), "{}: {}", tool.name, tool.description);
+        let own = raw.description.split(" For a member alone when ").next().unwrap_or_default();
+        if tool.name == "threads_index" {
+            // Said as its shown filters alone (`tools::THREADS_INDEX_SAYS`).
+            assert_eq!(tool.description, THREADS_INDEX_SAYS);
+        } else if !tool.description.starts_with(&first_paragraph(own)) {
+            over_cap.push(format!("{} (its description, over {TOOL_DESCRIPTION_CHARS}): {}", tool.name, first_paragraph(own)));
+        }
+        let mut kept = Vec::new();
+        all_descriptions(&tool.input, &mut kept);
+        for text in &kept {
+            assert!(text.chars().count() <= FIELD_DESCRIPTION_CHARS && !text.contains('\n'), "{}: {text:?}", tool.name);
+        }
+        assert!(tool.input.get("description").is_none(), "{}: the input says again what the tool is for", tool.name);
+        let joined = kept.join("\n");
+        let raw_input = as_advertised(&tool.name, &raw.input);
+        let (raw_said, said) = (said_in(&tool.name, &raw_input), said_in(&tool.name, &tool.input));
+        // Every description its model read is there whole: its first
+        // paragraph, within the cap, an option's too (glossed after its
+        // field, or its option kept).
+        for (text, after_its_place) in &raw_said.descriptions {
+            let first = first_paragraph(text);
+            if first.chars().count() > FIELD_DESCRIPTION_CHARS && !OVER_CAP.iter().any(|opens| first.starts_with(opens)) {
+                over_cap.push(format!("{}: {first}", tool.name));
+                continue;
+            }
+            if joined.contains(&first) {
+                checked += 1;
+            } else if *after_its_place {
+                cut_after_place.push(format!("{}: {first}", tool.name));
+            } else {
+                panic!("{} lost the description {first:?}", tool.name);
+            }
+        }
+        // Nothing a caller must send or may send is lost, however deep: the
+        // same fields, the same required ones, the same id patterns, the
+        // same words.
+        // Through what the input still reaches: a definition only a field
+        // the tool no longer shows used names nothing.
+        assert_eq!(names_integrations(&compact_schema(raw_input.clone())), names_integrations(&tool.input), "{}", tool.name);
+        assert_eq!(raw_input["required"], tool.input["required"], "{}", tool.name);
+        assert_eq!(raw_said.properties, said.properties, "{}: fields", tool.name);
+        assert_eq!(raw_said.required, said.required, "{}: required", tool.name);
+        assert_eq!(raw_said.patterns, said.patterns, "{}: patterns", tool.name);
+        assert_eq!(raw_said.words, said.words, "{}: words", tool.name);
+        let text = tool.input.to_string();
+        for noise in ["\"$schema\"", "\"default\":null", "\"default\":\"\"", "\"default\":false", "\"default\":[]", "\"format\":\"int64\"", "\"format\":\"uint32\"", "\"description\":\"\""] {
+            assert!(!text.contains(noise), "{} still has {noise}", tool.name);
+        }
+        // Every definition left is one something refers to.
+        if let Some(defs) = tool.input.get("$defs").and_then(Value::as_object) {
+            assert!(!defs.is_empty(), "{}: an empty $defs", tool.name);
+            for name in defs.keys() {
+                assert!(text.contains(&format!("\"#/$defs/{name}\"")), "{}: `{name}` is defined and never used", tool.name);
+            }
+        }
+        // Each `$ref` names a definition that is there.
+        for (at, _) in text.match_indices("\"$ref\":\"#/$defs/") {
+            let name: String = text[at + 16..].chars().take_while(|c| *c != '"').collect();
+            assert!(tool.input["$defs"].get(&name).is_some(), "{}: `{name}` is referred to and not defined", tool.name);
+        }
+        // Compacting again changes nothing.
+        assert_eq!(compact_schema(tool.input.clone()), tool.input, "{}", tool.name);
+    }
+    assert!(over_cap.is_empty(), "first paragraphs over {FIELD_DESCRIPTION_CHARS} characters, cut unseen:\n{}", over_cap.join("\n"));
+    for cut in &cut_after_place {
+        eprintln!("a type's words after its field's, cut by the cap: {cut}");
+    }
+    assert!(cut_after_place.len() <= TYPES_CUT_AFTER_THEIR_FIELD, "{} types' words cut after their fields'", cut_after_place.len());
+    assert!(after.iter().filter(|tool| names_integrations(&tool.input)).count() >= 5);
+    eprintln!("{checked} descriptions kept whole; {} of a type, after its field's own, cut by the cap", cut_after_place.len());
+    assert!(checked > 1_000, "{checked}");
+}
+
+/// Every tool fits 2 KB as sent; five named ones 4 KB; the tools still
+/// over (`OVER_BUDGET`, each with its ceiling) may not grow, and leave the
+/// list once they fit.
+mod budget {
+    /// What any tool may take, as sent (name, description, input).
+    pub const TOOL: usize = 2_048;
+    /// What the five named exceptions may take.
+    pub const LARGE: usize = 4_096;
+    /// The named exceptions: what asks a person, files work, runs a job, a
+    /// routine (the largest of its tools) and a role (the largest of its).
+    pub const LARGE_TOOLS: &[&str] = &["ask_raise", "item_file", "job_start", "routine_propose", "role_create"];
+    /// Each ceiling is the smallest multiple of 64 B at or over the tool's
+    /// measured size (a size that is a multiple of 64 B is its own
+    /// ceiling): a tool may grow by less than 64 B and still pass; past
+    /// that it fails.
+    ///
+    /// The tools still over their budget after Phase 1 (first paragraphs,
+    /// caps, words as enums, `ask_raise` without the changes other commands
+    /// raise), each with a ceiling just over what it measured on Boat
+    /// (2026-12-09): a ratchet, never a target. What is left in each is the
+    /// shape of what a thread may send (tagged unions the record takes from
+    /// a thread: `WaitOn`, an item's `holder`/`source`, `RoutineCreate`, a
+    /// connection's reach and backend, a thread's `origin`...), not words.
+    /// Fitting them is Phase 2's (Hive, board #2965): smaller tools, or
+    /// options hidden by decision. Lower a ceiling, or take a tool off the
+    /// list, as it shrinks; never raise one without a new measurement here.
+    ///
+    /// Measured again on Home Sandbox (2026-12-10, `80a81bf3d` + #3302
+    /// residuals): exact multiples of 64 B are their own ceilings now
+    /// (`assistant_contact_approve`, `place_update`), and the tools that
+    /// shrank since Phase 2 are lowered to theirs (`thread_create`,
+    /// `assistant_routine_upsert`).
+    ///
+    /// Measured again on boat.dev (2026-12-14, #7648 m7): a thread's tools
+    /// no longer show the `id` it would choose for a new row
+    /// (`tools::CHOSEN_ID_COMMANDS`), so the tools that lost it are lowered
+    /// to theirs (`item_file`, the routines', `connection_make`,
+    /// `thread_create`, `rule_add`, `role_create`, `place_add`,
+    /// `assistant_contact_preapprove`, `playbook_create`, `resource_add`,
+    /// `assistant_a2a_send`, `git_account_add`), and the reads that had
+    /// shrunk since too (`recall_read`, `board_read`); `project_create` and
+    /// `board_post_many` fit 2 KB and are off the list.
+    pub const OVER_BUDGET: &[(&str, usize)] = &[
+        // NI-W4 (2026-12-23, boat.dev): `secret_leases`, the approved Inbox
+        // leases a job is given: one line and a bare list (134 B; each
+        // lease's own fields are checked by the hub, not spelled out here).
+        // It measured 4_094 B before, 2 B under its 4 KB.
+        ("job_start", 4288), // 4228
+        // HM-3 (2026-12-10, Boat): `auto_dispatch`, the hub-direct
+        // dispatch opt-out on an item and a playbook step. Was 9920 (9861);
+        // playbook_create 2816 (2790); playbook_update 2368 (2365).
+        // Shown without `source` and with each wait in a line
+        // (`tools::ITEM_FILE_OMITTED`, `ITEM_FILE_OPAQUE_WAITS`), plus
+        // `lanes` and `touches` (Hive Check-In v2 Slice 3): was 10208 (10189).
+        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
+        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): `target`, where the thread that
+        // takes it runs for this task alone, with `ExecTarget`'s words whole
+        // after the field's. Was 5376 (5344).
+        ("item_file", 5568), // ~5555
+        // TP-3 (2026-12-17, boat.dev): tools now, measured as first
+        // offered. `api_provider_add` carries a model's caps
+        // (`ModelCapsPatch`) per model; the member's UI and notification
+        // preferences their whole patch shapes.
+        // MM-1 (itm_01MA9HHDQ93VRQ78DQP4VSQRE9, 2026-12-21, boat.dev): a
+        // model's caps say whether it reads PDFs, hears audio or watches
+        // video (`ModelCapsPatch::supports_pdf/audio/video`, deny by
+        // default): three `{"type":["boolean","null"]}` fields with no
+        // words, +133 B. Was 3712 (3689).
+        ("api_provider_add", 3840), // 3822
+        // In-App Messaging Mode IM-1 (2026-12-20, boat.dev,
+        // itm_01MA9G3J631DHJ2QWB6DRDW2MB): the `in_app_assistant` category,
+        // `badge_source`, `preview_privacy`, `sound` and `category_sounds`
+        // for the member and each device (`OverrideChoices`), a project's
+        // switches apart (`ProjectOverrideChoices`) and quiet hours'
+        // `allow_in_app_assistant`; each choice's values said once on its
+        // type, never one by one. Was 2496 (2445).
+        ("member_set_notification_prefs", 4672), // 4608
+        // The member's UI preferences, TP-3's too: since Sidebar sections
+        // SB-WAIT-1 (itm_01MA56PJ8ARAPMMF56PP94C7D1) also
+        // `show_waiting_section`, `hide_working_section` and
+        // `hide_snoozed_threads`. Was 2436.
+        ("member_set_ui_prefs", 3072), // 3043
+        // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
+        // a gate, a script action, where each runs and an event's filter)
+        // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
+        // Was 6592 / 6464 / 6080 (6585 / 6438 / 6065).
+        // Secret Ask Track 3 (2026-12-14, boat.dev): `env_secrets` on a
+        // watcher, a gate and a script (a kept secret under a variable of
+        // another name). Was 9536 / 9344 / 9024 (9477 / 9330 / 9008).
+        ("routine_propose", 9728), // 9667
+        ("routine_create", 9536), // 9476
+        ("routine_update", 9280), // 9227
+        ("thread_send_attached", 7808), // 7752
+        // Measured again on Boat (2026-12-13, Integrations S2 reader
+        // residuals): 6395, after reader runs (was 6368).
+        ("connection_make", 6336), // 6322
+        // Shown without `origin` and `anywhere`
+        // (`tools::THREAD_CREATE_OMITTED`): was 4864 (4854).
+        // HC-O1 (2026-12-16, boat.dev): `first_message`, the atomic opening
+        // of a delegated thread (`claim => run`). Was 3328 (3296); measured
+        // 3466 with a longer field text, trimmed to about 3435.
+        // Hive opening headroom (2026-12-23, boat.dev,
+        // itm_01MAGDX89RNJQG16B75N5JDPPB): its fields' words shortened. Was
+        // 3520 (3486). `threads_index` (was 2112) and `board_read` (was
+        // 2176) fit 2 KB since, and are off the list. No shorter: under
+        // `PI_EAGER_PER_TOOL_MAX` it takes `board_post`'s room on Pi
+        // (`pi_eager_tools_keep_the_board_and_channels_bare`).
+        ("thread_create", 3136), // 3101
+        ("wait_add", 4544), // 4509
+        ("rule_add", 4352), // 4333
+        // HM-3 Step 4 (2026-12-10, Boat): a role's `auto_dispatch`. Was
+        // 4416 (4367) and 4032 (4010).
+        // Role.target (2026-12-15, boat.dev, waves/active #15651 Step 4):
+        // where a role's threads run, with `ExecTarget`'s words whole after
+        // the field's. Was 4416 (4397) and 4160 (4122).
+        // Token Efficiency Fix 3 (2026-12-19, boat.dev, waves/active
+        // #18434 Step 1): a role's `context_window` (`ContextWindow`) and
+        // `auto_compact_cold_over`. Was 4672 (4613).
+        ("role_create", 4928), // 4870
+        ("place_add", 4224), // 4205
+        ("wait_remove", 4224), // 4208
+        // Phase 3.2 (2026-12-18, boat.dev, waves/active #24220 Step 4): a
+        // wait on an item takes `when` (`WaitCondition`) and `on_skip`
+        // (`OnSkip`), the shape of a conditional step. Was 4224 (4207).
+        ("item_wait", 4928), // 4865
+        ("usage_set_settings", 4096), // 4080
+        // Token Efficiency Fix 3 (2026-12-19, boat.dev, #18434 Step 1): the
+        // same two fields, and `clear` naming them. Was 4480 (4474).
+        ("role_update", 4800), // 4738 (multi-source `source`, +45)
+        // A reader's text may be sent as `reader` (Integrations S2 follow-up,
+        // reader runs). Measured again on Boat (2026-12-13, reader
+        // residuals): 3963, lowered to its ceiling. Was 4000 (3993).
+        ("connection_update", 3968), // 3963
+        // `#7648` P2-3 (2026-12-14, Boat): a resource is a reach's target
+        // too. Was 3776 (3744).
+        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
+        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): a machine's Isolated VM and a
+        // sandbox provider are a reach's targets too (`node_vm`,
+        // `sandbox_provider`), and `inherit` resets either. Was 4032 (3971).
+        ("reach_set", 4736), // 4693
+        ("assistant_routine_upsert", 3136), // 3136
+        ("render_image", 3392), // 3374
+        // Contact Wikis S1a (2026-12-14, boat.dev): a contact's `wiki`
+        // mode in `Capabilities`. Was 3328.
+        // Assistant Hive Mind S1 (2026-12-21, boat.dev): `hive_mind` and
+        // `private_from_contacts` in `Capabilities`. Was 3520 (3482).
+        ("assistant_contact_approve", 3712), // 3675
+        ("rule_edit", 3200), // 3178
+        ("recall_read", 3008), // 2947
+        ("plugin_install", 3072), // 3015
+        // Contact Wikis S1a (2026-12-14, boat.dev): a contact's `wiki`
+        // mode in `Capabilities`. Was 2880 (2834).
+        // Assistant Hive Mind S1: `hive_mind`, `private_from_contacts`. Was 3008.
+        ("assistant_contact_preapprove", 3200), // 3181
+        // Phase 3.2 (2026-12-18, boat.dev, #24220 Step 4): a step's
+        // `wait_rules` (`PlaybookWaitRule`: a step, `when`, `on_skip`).
+        // Was 2816 (2803).
+        ("playbook_create", 3584), // 3544
+        ("channel_add", 2752), // 2714: `setting_up` (Channels wizard)
+        // `#7648` P2-3 (2026-12-14, Boat): who a new resource reaches
+        // (`reach`), so a thread's is kept to its own work.
+        ("resource_add", 2688), // 2674
+        // `idempotency_key` on the outward sends (2026-12-12,
+        // itm_01M9MXY2BZ0TRYSZB7WNE294EH): a strict client must see the
+        // key a late send's retry passes. Was 2688 (2667). Measured 2806
+        // on `5a2ce6679` (Home Sandbox), after #8510's longer description.
+        ("assistant_a2a_send", 2752), // 2733
+        // Contact Wikis S1a (2026-12-14, boat.dev): a contact's `wiki`
+        // mode in `Capabilities`. Was 2624 (2592).
+        // Assistant Hive Mind S1: `hive_mind`, `private_from_contacts`. Was 2752.
+        ("assistant_contact_update_preapproval", 2944), // 2939
+        ("recall_ask", 2496), // 2470
+        ("recall_search", 2496), // 2466
+        // Interactive Asks S1 (`AnswerValue::Model`) + Ask comment attachments
+        // (`note_files`, `note_refs`): combined ceiling over 3024/2656 (+568 B).
+        ("ask_answer", 3648), // ~3592
+        ("ask_answer_many", 3264), // ~3224
+        // Phase 3.2 (2026-12-18, boat.dev, #24220 Step 4): a step's
+        // `wait_rules`, as `playbook_create`. Was 2496 (2445).
+        ("playbook_update", 3200), // 3186
+        // Contact Wikis S1a (2026-12-14, boat.dev): a contact's `wiki`
+        // mode in `Capabilities`. Was 2368.
+        // Assistant Hive Mind S1: `hive_mind`, `private_from_contacts`. Was 2560.
+        ("assistant_contact_set_tier", 2752), // 2711
+        ("account_add", 2304), // 2262
+        // Contact Wikis S1a (2026-12-14, boat.dev): `contact`, a contact's
+        // wiki instead of a project's (its id's pattern alone, no words).
+        ("wiki_write", 2176), // 2113
+        ("node_vm_configure", 2176), // 2174
+        ("git_account_add", 2112), // 2088
+        ("place_update", 2112), // 2112
+        ("queue_move", 2112), // 2094
+        // MCP tool parity Wave 1 (2026-12-17, boat.dev): an integration's
+        // profiles and a place's access, offered to the owner's assistant
+        // and Home alone and never core (found with `tool_find`), each as
+        // its member command's schema (`IntegrationProfileAdd` and
+        // `IntegrationProfileUpdate` carry a forge's Git settings and a
+        // way in's values). Slimming them is a residual.
+        ("integration_profile_add", 6528), // 6444
+        // Wave AMN-2 adds `allow_agent_managed_nodes`: measured 6761 B on boat.dev.
+        ("integration_profile_update", 6848), // 6761
+        ("integration_set_access", 3072), // 3038
+        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
+        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): `target` and `clear_target`, where
+        // the thread that takes it next runs for this task alone. Was under
+        // 2 KB.
+        ("item_hold", 2304), // 2303
+        // Foundations F1-B (#27706, 2026-12-19, boat.dev): `contracts` slots
+        // (lazy tool, never core; `Option<Vec<Value>>` schema like `actions`).
+        // Was under 2 KB. Sidebar-pinned wiki docs (#30646, 2026-12-19,
+        // boat.dev job_01MA7C60XDH8VJS3MCSXYHWPRK): `wiki_page`, its id's
+        // pattern and one line, measured 2350 B.
+        ("sidebar_page_upsert", 2368), // 2350
+        // Deliverable outcome linking (#44641, 2026-12-21, boat.dev
+        // job_01MACNQ96NNCC4JR5HEPM2TJAC): `outcome`'s one line (link, or
+        // move with `deliverable`), measured 2125 B. Was under 2 KB. Step 4
+        // (boat.dev job_01MACTQQRKE9B5YYJWG07GYCC2): `deliverable` says
+        // other fields are ignored, measured 2148 B.
+        ("deliverable_register", 2176), // 2148
+    ];
+}
+
+#[test]
+fn every_tool_fits_its_budget() {
+    let all = every_tool();
+    let mut sizes: Vec<(usize, &str)> = all.iter().map(|tool| (sent(tool), tool.name.as_str())).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    eprintln!("largest as sent: {:?}", &sizes[..10]);
+    for (size, name) in &sizes {
+        if *size > budget::TOOL {
+            eprintln!("over 2 KB: {name} {size}");
+        }
+    }
+    for name in budget::LARGE_TOOLS {
+        assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
+    }
+    let mut seen = HashSet::new();
+    for (name, ceiling) in budget::OVER_BUDGET {
+        assert!(seen.insert(*name), "`{name}` is listed twice");
+        let tool = all.iter().find(|tool| tool.name == *name).unwrap_or_else(|| panic!("`{name}` is no tool"));
+        let own = if budget::LARGE_TOOLS.contains(name) { budget::LARGE } else { budget::TOOL };
+        assert!(sent(tool) > own, "`{name}` fits its budget now ({} B of {own}): take it off OVER_BUDGET", sent(tool));
+        assert!(*ceiling > own, "`{name}`'s ceiling {ceiling} is under its budget {own}");
+    }
+    let mut over_ceiling = Vec::new();
+    for tool in &all {
+        let size = sent(tool);
+        let ceiling = match budget::OVER_BUDGET.iter().find(|(name, _)| *name == tool.name) {
+            Some((_, ceiling)) => *ceiling,
+            None if budget::LARGE_TOOLS.contains(&tool.name.as_str()) => budget::LARGE,
+            None => budget::TOOL,
+        };
+        if size > ceiling {
+            over_ceiling.push(format!("`{}` is {size} B as sent, over its {ceiling} B", tool.name));
+        }
+    }
+    assert!(over_ceiling.is_empty(), "{}", over_ceiling.join("\n"));
+    let over = sizes.iter().filter(|(size, _)| *size > budget::TOOL).count();
+    eprintln!("{} tools; {over} over 2 KB ({} on the ratchet, {} named for 4 KB)", all.len(), budget::OVER_BUDGET.len(), budget::LARGE_TOOLS.len());
+}
+
+#[test]
+fn a_worker_is_offered_its_tier_within_its_budget() {
+    let all = every_tool();
+    let worker = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: false });
+    let hive = held_to(all.clone(), &AssistantCaller::Hive);
+    let home = held_to(all.clone(), &AssistantCaller::Work);
+    let owner = held_to(all.clone(), &AssistantCaller::Owner);
+    for (kind, list) in [("worker", &worker), ("hive", &hive), ("home", &home), ("owner", &owner)] {
+        eprintln!("{kind}: {} tools, {} bytes as sent, {} bytes as a ToolSpec list", list.len(), as_sent(list), bytes(list));
+    }
+    assert_eq!(worker.len(), WORKER_TOOLS.len(), "every tool named for a worker is offered");
+    // 79 since `entities_resolve` (ids named in a message, read at once,
+    // as compartment-safe as `record_rows`) became a worker's tool.
+    // 80 since `ask_update` (an open ask changed by its asker, which names
+    // `ask_raise`'s parts and brief rather than repeating them, about
+    // 1.5 KB) became one too.
+    // 82 since `consult_model` (Slice 1B, +1) and `wiki_asset_upload` +
+    // `wiki_asset_list` (Spec Wiki S2, +2) became a worker's tools.
+    // 86 since `board_task_move` (+1, MCP Surface Phase 3) and Quick Go-To's
+    // reads (`files_volumes`, `files_find`, `files_recent`, +3) sit in every tier.
+    // 88 since `outward_record` and `outward_list` (an outward action a
+    // reply may follow, with its correlation ids; Assistant Cross-Project
+    // Context Slice 2, +2) became every tier's.
+    // 98 since a worker manages its own helper threads (+12:
+    // `thread_create`, `thread_send`, … `thread_queued_edit`;
+    // itm_01M9FBT71B51DMVZ7Q2BDF7PQ3), all deferred, none in its core.
+    // Wakes, renames, links and queue moves stayed the Hive's until the
+    // record guarded them (#6799 P1-2; back at 108 below).
+    // 100 with both (+12 helper-thread tools, +2 outward).
+    // 101 since `thread_wait_helpers` (how a worker is woken by its own
+    // helpers: as each ends or once all have, or parked with no end;
+    // itm_01M98045TV9FYK56RZMQFP1FAQ) became a worker's tool, deferred,
+    // not in its core.
+    // 102 since `threads_search` (Search over thread text, beside
+    // `threads_index`; deferred, not core) became every tier's.
+    // 108 once `#5942` guards renames, links, queue moves and wakes and
+    // they are a worker's again (+6, itm_01M9J10QD35VJF4EHBX9MZXRN1).
+    // 120 since Sidebar Pages S1's twelve (`sidebar_page_guide`, `_list`,
+    // `_read`, `_upsert`, `_update_meta`, `_archive`, `_unarchive`,
+    // `_revert`, `_diagnostics`, `_store_get`, `_store_set`,
+    // `_dataset_put`) are every tier's, none core.
+    // 124 since the Layer-2 integration tools (`integration_catalog`,
+    // `integration_exec`, `integration_suggest`,
+    // `integration_request_access`; Wave A3) are every tier's, none core.
+    // 130 since DL-3A's hub tools (`deliverable_inspect`,
+    // `deliverable_patch`, `deliverable_propose`, `deliverable_diff`) and a
+    // deliverable's notes, read and answered by the thread its wake tells
+    // (`deliverables_notes`, `deliverable_note_update`), are a worker's
+    // (+6), deferred, none in a core list; 131 since S2's
+    // `sidebar_page_action_preflight` is every tier's too, not core.
+    // 137 since DL-3P's deliverable lifecycle (`deliverable_register`,
+    // `deliverable_pin`, `deliverables_list`, `deliverables_get`,
+    // `deliverables_revisions`, `deliverables_pins`) is a worker's (+6),
+    // deferred, none in a core list.
+    // 138 since `consult_cancel` (a consult running cancelled by its id or
+    // its thread's; deferred, not core) sits beside `consult_model`.
+    // 139 since `notify_user` (Mobile M3 device push ping; deferred, not core)
+    // sits in `WORKER_TOOLS`.
+    // 142 since branch handoffs (`branch_publish`, `branch_fetch`,
+    // `branch_list`; deferred, not core) sit in `WORKER_TOOLS`; 146 since
+    // DL-4's four cloud provider deliverable tools (`72460c73a6`) sit there;
+    // 147 since `branch_push` does too (a worker's to `wip/<slug>` alone).
+    // 149 since Detachable Ops Phase 1's `op_wait` and `op_cancel` (waiting
+    // on or stopping a consult gone on in the background) are every tier's
+    // through `WORKER_TOOLS` (+2), deferred, none in a core list.
+    // 151 since `decision_record` and `decision_retract` (Wave HM-5, the
+    // decision ledger; deferred, never core) became every tier's.
+    // 152 since `discussion_create` is a worker's (HM-10: another project's
+    // Hive told what bears on it; deferred, not core, held from a reader).
+    // 153 since `thread_find` (Wave B1, Find inside a thread and those
+    // linked to it, beside `threads_search`; deferred, not core).
+    // 155 since `integration_routing_get` and `integration_routing_set`
+    // (First-Class Stripe Link UX: read and set a thread's own default
+    // integration profile/card; deferred, not core) sit in `WORKER_TOOLS`.
+    // 156 since `thread_rotate` (a session rotated or its context cleared
+    // in place, `include_recent: false`; deferred, not core) is a worker's.
+    // 159 since Wave AMN-2's `agent_node_attach`, `agent_node_list` and
+    // `agent_node_detach` (Agent-Managed nodes; deferred, never core) did.
+    // Interactive Asks S1 adds no worker tool.
+    // 160 since `files_grep` (RF-1: a folder on a machine searched as
+    // ripgrep does, beside `files_read_from_node`; deferred, not core,
+    // listed outright only to a thread in a cloud sandbox) did.
+    // 161 since `deliverable_commit` (a revision from its bytes, from a
+    // cloud sandbox too; deferred, not core) sits beside the DL-3A four.
+    // 162 since P0-B's `job_find_verified` (verification receipts by job
+    // or tree; deferred, never core) sits in `WORKER_TOOLS`.
+    // 163 since Foundations F1-A's `workflow_guide` (Pill's built-in
+    // workflow guides, read on demand; deferred, never core) is a worker's.
+    // 165 since Foundations F2's `sidebar_page_contract_store_list` and
+    // `_upsert` (its project's Kept-in-Pill contract rows; deferred, never
+    // core) sit in `WORKER_TOOLS`.
+    // 168 since AppDrop Slice 1's `integration_appdrop_publish`, `_drops`
+    // and `_crashes` (deferred, not core) sit in `WORKER_TOOLS` too.
+    // 169 since `branch_delete` (a `wip/<slug>` deleted on origin: a
+    // worker's own, the Hive's any; deferred, not core) sits beside
+    // `branch_push`.
+    // 172 since origin itself is reached through the hub (`git_remote_refs`,
+    // `git_fetch`, `git_tag`; #27605, deferred, never core) beside them.
+    // 174 since usage and its prices are read (`usage_dashboard`,
+    // `usage_settings`; ask_01MAA0Z0XNARZZETKACVMH992Y, deferred, never
+    // core); changing them (`usage_set_settings`) is still no worker's.
+    // 185 since Wave PB-4D offers a worker what the record already lets it
+    // do (+11, deferred, never core): its resources taken and given back,
+    // a board task's leases and its own channel pin or mute, a kept file
+    // or picture read, and the record's deliverable revision, proposal,
+    // note and archive commands (the eight that write held from a thread
+    // that only reads, `READS_ONLY_HELD`).
+    // 186 since RC-1's `node_remote_commands_configure` (the ask a remote
+    // command's refusal names while a machine's are off; deferred, never
+    // core, held from a reader) does.
+    // 190 since VC-1's vault tools (`secret_intake_link`,
+    // `secret_totp_code`, `secret_card_fill`, and `secrets_list` moved
+    // from the Hive's; deferred, never core) are a worker's.
+    // 191 since what threads spent is read too (`usage_thread`, beside
+    // `usage_dashboard`; ask_01MAA0Z0XNARZZETKACVMH992Y, deferred, never
+    // core), held to the threads the worker sees.
+    // 192 since VS-1's `secret_login_fill` (a vaulted login's field filled,
+    // origin-pinned; deferred, never core) is a worker's.
+    // 196 since PC-2's pill.link cards (`card_create`, `card_update`,
+    // `card_revoke`, `card_list`; deferred, never core) are a worker's
+    // too (195 before VS-1).
+    // 199 since save-to-folder's `deliverable_save`, `attachment_save` and
+    // `files_save_from_node` (#41852; deferred, never core, held from a
+    // reader) are a worker's.
+    // 200 since Foundations F4-A's `workflow_match` (the reviewed workflows
+    // matched to some work, beside `workflow_guide`; deferred, never core,
+    // never a contact's) is a worker's too.
+    // 201 since `project_check_in_state` (its project's check-in state,
+    // read only, for a diagnostic thread; deferred, never core) is a
+    // worker's; the ledger and policy writers stay the Hive's.
+    // 202 since `files_download_link` (a temporary pill.link download
+    // link to a file of its own or a kept one; deferred, never core, held
+    // from a reader) is a worker's.
+    // 207 since the five writes of the owner's files on his machines
+    // (`files_write_on_node`, `_edit_`, `_move_`, `_delete_`, `_mkdir_`;
+    // hub-owned, deferred, never core) are a worker's.
+    // 213 since NI-W7's metered renders (`media_render_estimate`,
+    // `_start`, `_update`, `_status`, `_cancel`) and `deliverable_promote`
+    // (+6; deferred, never core) sit there too.
+    // 214 since Track 1A's `thread_rewind_preview` (what rewinding a thread
+    // would do, changing nothing, beside `thread_changes`; deferred, never
+    // core) is a worker's too.
+    assert!(worker.len() <= 214, "{} worker tools", worker.len());
+    assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
+    for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
+        assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
+        for write in ["project_set_check_in_ledger", "project_set_check_in_policy"] {
+            assert!(!allowed(write, &caller) && HIVE_ONLY_TOOLS.contains(&write), "{write} for {caller:?}");
+        }
+    }
+    // What its model is sent: each tool's name, description and input
+    // (a ToolSpec's `label` and `reads` are for the app's list, not the
+    // model).
+    // 118 KB since `render_image` (its table, cards, brief and chart
+    // schema, about 6 KB) became a worker's tool.
+    // 119.5 KB since `entities_resolve` (about 1.1 KB) became one too.
+    // 121.5 KB since an ask's review `blocks` (`ReviewBlock`'s compact
+    // schema, about 560 B, in `ask_raise`) and main's `command.rs` notes:
+    // 119_681 B measured 2026-12-09; with `ask_update` and parts' `when`,
+    // 121_218 B the same day, under it still.
+    // 123 KB once main's `sandboxes_list` notes and an answer's
+    // `expect_rev` came too: 121_421 B measured 2026-12-09, 79 B under the
+    // old ceiling.
+    // MCP Surface Phase 1 + Slice 1B (`consult_model`): `ceilings::WORKER_BYTES`.
+    assert!(as_sent(&worker) <= ceilings::WORKER_BYTES, "the worker's list is {} bytes as sent", as_sent(&worker));
+    // About a third of the catalog: 34% since DL-3P's deliverable
+    // lifecycle (six tools, about 7 KB as sent) is a worker's too; 35%
+    // since branch handoffs, `branch_push` with them, are (measured
+    // 149_135 of 437_672 B, 34.07%). 36% since Wave HM-5's decision tools,
+    // HM-10's `discussion_create`, Wave B1's `thread_find`, Wave AMN-2's
+    // three Agent-Managed node tools, and `deliverable_commit` are every tier's.
+    // 37% since save-to-folder (+3), F4-A `workflow_match` (+1) and seamless
+    // node file writes (`files_*_on_node`, +5, deferred, never core) are every
+    // tier's (measured 213_195 of 588_982 B, 36.20%).
+    // Still 37% with NI-W7's five metered render tools and
+    // `deliverable_promote` (+6, deferred, never core) every tier's too
+    // (measured 221_608 of 599_355 B, 36.97%, `-r27`): the next tool that is
+    // every tier's likely takes it over.
+    eprintln!("worker share: {} of {} bytes as sent", as_sent(&worker), as_sent(&all));
+    assert!(as_sent(&worker) * 100 <= as_sent(&all) * 37, "the worker's list is {} of {} bytes", as_sent(&worker), as_sent(&all));
+    let names = |list: &[ToolSpec]| list.iter().map(|tool| tool.name.clone()).collect::<HashSet<_>>();
+    let (worker_names, hive_names, home_names) = (names(&worker), names(&hive), names(&home));
+    // The Hive's own (`HIVE_ONLY_TOOLS`, refused outside a project) apart,
+    // each tier's list holds the one below it.
+    let hive_only: HashSet<String> = HIVE_ONLY_TOOLS.iter().map(|name| name.to_string()).collect();
+    assert!(worker_names.is_subset(&hive_names) && hive_names.difference(&hive_only).all(|name| home_names.contains(name)) && home.len() < all.len());
+    assert!(hive_only.is_subset(&hive_names) && hive_only.is_disjoint(&home_names));
+    for wanted in ["item_claim", "item_close", "item_file", "item_stuck", "board_post", "board_reply", "board_task_claim", "board_watch", "board_unwatch", "board_watches", "board_schedule", "board_schedule_cancel", "board_schedules", "wiki_write", "wiki_asset_upload", "wiki_asset_list", "recall_ask", "thread_register", "thread_ask_peer", "ask_raise", "job_start", "page_create", "assistant_a2a_send", "entities_resolve"] {
+        assert!(worker_names.contains(wanted), "a worker is offered {wanted}");
+    }
+    // Usage, what threads spent and its prices, read by a worker (and a
+    // writer, a tier above), deferred: in no tier's core list. Changing
+    // them stays the owner's.
+    for read in ["usage_dashboard", "usage_settings", "usage_thread"] {
+        assert!(WORKER_TOOLS.contains(&read) && worker_names.contains(read), "a worker is offered {read}");
+        for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work] {
+            assert!(allowed(read, &caller) && !listed(read, &caller), "`{read}` is deferred for {caller:?}");
+        }
+    }
+    assert!(!WORKER_TOOLS.contains(&"usage_set_settings") && !worker_names.contains("usage_set_settings") && HIVE_EXCLUDED.contains(&"usage_set_settings"));
+    // A worker manages its own helper threads and their wakes
+    // (itm_01M9FBT71B51DMVZ7Q2BDF7PQ3; renames, links, queue moves and
+    // wakes once `#5942` guards them, itm_01M9J10QD35VJF4EHBX9MZXRN1):
+    // deferred, never in its core.
+    for wanted in ["thread_create", "thread_send", "thread_steer", "thread_interrupt", "thread_archive", "thread_handoff", "thread_move", "thread_rename", "thread_link", "thread_queued_move", "thread_queued_cancel", "wake_set", "wake_cancel"] {
+        assert!(worker_names.contains(wanted), "a worker is offered {wanted}");
+    }
+    assert!(worker_names.contains("discussion_create"), "a worker opens a discussion in another project (HM-10)");
+    for never in ["project_set_description", "outcome_propose", "playbook_create", "rule_add", "role_create", "routine_propose", "item_rank", "item_move", "board_task_assign", "project_create", "node_pair", "source_rescan", "channel_send", "channel_sent", "wiki_move"] {
+        assert!(!worker_names.contains(never), "a worker is offered {never}");
+    }
+    // A worker whose role writes outside: a channel's tools too, no more.
+    let writer = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: true });
+    eprintln!("worker that drafts outward: {} tools, {} bytes as sent", writer.len(), as_sent(&writer));
+    let writer_names = names(&writer);
+    assert_eq!(writer_names.difference(&worker_names).map(String::as_str).collect::<HashSet<_>>(), OUTWARD_TOOLS.iter().copied().collect::<HashSet<_>>());
+    assert!(worker_names.is_subset(&writer_names) && writer_names.contains("thread_create") && writer_names.contains("discussion_create"));
+}
+
+/// CI ceilings on each tier's list. Tool counts are exact, so a tool
+/// added to any tier fails here; bytes as sent (name, description, input)
+/// have ~2% headroom over what was measured, so a schema or description
+/// that grows past it fails too (`-- --nocapture` prints today's
+/// numbers). Raise one only on purpose, with the new measurement beside
+/// it. A thread's list is its tier's, held to its channels, and never
+/// names the integrations it is offered: the list a thread is sent (the
+/// socket's `tools` for a thread) is no larger than its tier's.
+mod ceilings {
+    // Measured 2026-12-08 on Boat (de81b3f7a + W8b), as sent: worker 78
+    // tools / 117_853 B, writer 83 / 124_442, Hive 211 / 278_338, home
+    // 331 / 378_243, owner (the catalog) 360 / 410_617.
+    // Again 2026-12-09, once `entities_resolve` was every tier's (one tool
+    // more each): worker 79 / 118_712, writer 84 / 125_301, Hive 212 /
+    // 281_335, home 332 / 381_240, owner 361 / 413_614.
+    // Again 2026-12-09, with an ask's review `blocks` (`ReviewBlock`, about
+    // 560 B in `ask_raise`) and main's `command.rs` notes: worker 79 /
+    // 119_681, writer 84 / 126_270, Hive 212 / 282_392, home 332 /
+    // 382_297, owner 361 / 414_671. Only the worker's ceiling moved.
+    // Again 2026-12-09, once `ask_update` was every tier's (one tool more
+    // each) and a part could carry `when`: worker 80 / 121_218, writer 85
+    // / 127_807, Hive 213 / 284_103, home 333 / 384_008, owner 362 /
+    // 416_382. Only the tool counts moved.
+    // Again 2026-12-09, with main's `sandboxes_list` notes and an answer's
+    // `expect_rev`: worker 80 / 121_421, writer 85 / 128_010, Hive 213 /
+    // 284_693, home 333 / 384_598, owner 362 / 416_972. Only the worker's
+    // ceiling moved (above, to 123_000).
+    // Again 2026-12-09, merged on main @ a9ff758e4 (with B89 approve schema,
+    // B95 id aliases, Wave M1 recall and Redpill S1): worker 79 / 122_277,
+    // writer 84 / 129_032, Hive 213 / 288_039, home 333 / 388_417, owner
+    // 362 / 420_791. Writer (131_000) and Hive (291_000) ceilings moved.
+    // Again 2026-12-09 on Boat (Batch 33: pill-router S1 +3 home/owner
+    // tools, Spec Wiki S1 `wiki_move` +1 Hive/home/owner & `prefix` on wiki
+    // reads): worker 79 / 122_623, writer 84 / 129_494, Hive 214 / 290_027,
+    // home 337 / 391_760, owner 366 / 424_134.
+    // MCP Surface Phase 1, on main as merged (562d96f37), as sent. Before
+    // (that main, Boat 2026-12-09): worker 79 / 122_623, writer 84 /
+    // 129_494, Hive 214 / 290_027, home 337 / 392_022, owner 366 /
+    // 424_396; at run time `narrow()` then added each thread's offered
+    // integrations to its list. After (first paragraphs within 400/160,
+    // words as enums with their options' words glossed or kept, no empty
+    // defaults or input descriptions, `ask_raise` without the changes other
+    // commands raise, no integrations listed), Boat 2026-12-09: worker 79 /
+    // 97_705, writer 84 / 102_006, Hive 214 / 248_800, home 337 /
+    // 339_422, owner 366 / 369_538. Ceilings ~2% over, to the next 500 B.
+    // Batch 39 adds `picture_upload` to HIVE_TOOLS (+1 Hive tool -> 215)
+    // and Wave A (`3e575c323`) adds `sandbox_provider_reorder` (+1 home/owner
+    // tool -> 338/367). Slice 1B (`consult_model`, +1) and Spec Wiki S2
+    // (`wiki_asset_upload` + `wiki_asset_list`, +2) add +3 to every tier:
+    // worker 82, writer 87, Hive 218, home 341, owner 370.
+    // Routines S1 (2026-12-09, Boat, merged on main @ 467c6baed): the three
+    // routine tools carry a routine's programs (about 2.9 KB each, said
+    // flat; `assistant_routine_upsert` leaves the watcher out and stays
+    // within its own): worker 79 / 98_029, writer 84 / 102_330, Hive 215 /
+    // 258_445, home 338 / 349_143, owner 367 / 379_007. Hive, home and owner
+    // ceilings ~2% over, to the next 500 B, as above.
+    // Batch 41 merged on Boat 2026-12-10 (`consult_model` + Spec Wiki S2
+    // `wiki_asset_upload`/`wiki_asset_list` + Routines S1): worker 82 /
+    // 100_768 B, writer 87 / 105_069 B, Hive 218 / 261_184 B, home 341 /
+    // 352_999 B, owner 370 / 382_863 B. Worker and writer ceilings ~2% over,
+    // to the next 500 B.
+    // First-party computer use adds `node_cua_configure`, `node_cua_restart`,
+    // `node_cua_release_lease` and `thread_cua_stop` (+4 home/owner tools ->
+    // 345/374; `thread_cua_stop` +1 Hive tool -> 219). Approved by Hive
+    // (#4273); byte ceilings unchanged.
+    // Batch 46b combined: MCP Surface Phase 3 (+1 all), Quick Go-To (+3 all),
+    // CUA Slice 3 (+3 home/owner), Agent-Mediated Channel Asks S2 (+5 owner),
+    // Auto-settle (`workspace_set_auto_settle`, +1 home/owner):
+    // worker 86, writer 91, Hive 223, home 353, owner 387.
+    // MCP Surface pre-Phase 4 (`feat/mcp-surface-slim-ask-raise`): `ask_raise`
+    // says a part flat, 3_959 B as sent, full and tiered alike (was 8_889 /
+    // 9_266; each kind whole in `reply_formats`' `ask_parts`). Byte ceilings
+    // unchanged: the ~5 KB freed gives headroom for Batch 47 waves.
+    // Workers manage their own helper threads and wakes (+18 worker and
+    // writer tools), 2026-12-11
+    // on main @ 1b66c0956 (slim `ask_raise` in): worker 104 / 125_000 B,
+    // writer 109 / 129_301 B, Hive 223 / 262_990, home 353 / 357_875, owner
+    // 387 / 391_875. Worker and writer ceilings ~2% over, to the next
+    // 500 B; the others unchanged.
+    // Fix round (#6799 P1-2: wake_set, wake_cancel, thread_rename,
+    // thread_link, thread_queued_move and thread_queued_cancel are not a
+    // worker's yet, -6 each), boat.dev 2026-12-11 on main @ 7ab714cbb:
+    // worker 98 / 122_971 B, writer 103 / 127_730 B, Hive 223 / 263_680,
+    // home 353 / 358_565, owner 387 / 392_565. Worker and writer ceilings
+    // ~2% over, to the next 500 B; the others unchanged.
+    // Assistant Cross-Project Context Slice 2 adds `outward_record` and
+    // `outward_list` to every tier (+2 each: worker 88, writer 93, Hive 225,
+    // home 355, owner 389), neither core, so the tiered quotas are as they
+    // were. Measured 2026-12-11 on Home Sandbox, as sent: worker 88 /
+    // 102_736 B, writer 93 / 107_037, Hive 225 / 264_937, home 355 /
+    // 359_822, owner 389 / 393_822; tiered worker 15 / 19_410, writer 19 /
+    // 23_142, Hive 26 / 44_504, home 29 / 49_274, owner 30 / 50_252, as
+    // before. Byte ceilings unchanged.
+    // B52 follow-up adds `ask_escalate` (an ask raised to Hive passed on to
+    // the member's Needs you; deferred, not in `COMMAND_CORE`): +1 Hive/home/
+    // owner tool -> 226/356/390. Byte ceilings unchanged.
+    // `fleet_check` (2026-12-11, Redpill update polling): a look for a
+    // release now, beside `fleet_status` (+1 Hive/home/owner tool -> 227 /
+    // 357 / 391); byte ceilings unchanged.
+    // Helper-thread tools (`#7818`): worker 100 / 125_086 B, writer 105 /
+    // 129_845 B; worker and writer ceilings ~2% over to the next 500 B.
+    // Hive Check-In v2 Slice 2 adds `project_check_in_state` to the Hive,
+    // home and owner tiers and `project_set_check_in_ledger` to the Hive's
+    // alone (`HIVE_ONLY_TOOLS`: the record refuses it outside a project):
+    // Hive +2 -> 229, home +1 -> 358, owner +1 -> 392. Neither is core, so
+    // the tiered quotas (`quotas::HIVE` 40 / 49 KiB among them) are as they
+    // were. Byte ceilings unchanged.
+    // Hive Check-In v2 Slice 3 adds `item_batch`, `item_set_scope` and
+    // `project_set_check_in_policy`, the Hive's alone (`HIVE_ONLY_TOOLS`:
+    // the record refuses them to every other thread): Hive +3 -> 232; home
+    // and owner unchanged in count. `item_file` gains `lanes` and
+    // `touches`. None is core, so the tiered quotas are as they were.
+    // Measured on Boat over main @ `fcddf27d8` (helper-thread tools in),
+    // as sent: worker 100 / 125_324, writer 105 / 130_083, Hive 232 /
+    // 273_289 (its byte ceiling 272_500 -> 276_500), home 358 / 364_059,
+    // owner 392 / 398_069.
+    // Helper wake as each ends / indefinite wait adds `thread_wait_helpers`
+    // to every tier (+1 each, itm_01M98045TV9FYK56RZMQFP1FAQ; the Hive has
+    // it by its `thread_` tools): worker 101, writer 106, Hive 233, home
+    // 359, owner 393. Not core, so the tiered quotas are as they were. Byte
+    // ceilings unchanged (measured below them).
+    // Search & Sidebar prefs adds `threads_search` (full-text search over
+    // what was said in the threads a caller may see; deferred, not core)
+    // to every tier: +1 each -> worker 102, writer 107, Hive 234, home 360,
+    // owner 394.
+    // Files Reveal Wave 3a adds `files_reveal` (a path shown in a machine's
+    // file manager; the owner's and Home's alone, never a worker's, a
+    // writer's or the Hive's): home +1 -> 361, owner +1 -> 395. Not core,
+    // so the tiered quotas are as they were.
+    // Measured 2026-12-12 on boat.dev over Batch 59 merged tree (`a4ad01083`),
+    // as sent: worker 102 / 128_330 B, writer 107 / 133_089 B, Hive 234 /
+    // 276_297 B, home 361 / 368_041 B, owner 395 / 402_051 B; tiered worker
+    // 15 / 19_047, writer 19 / 22_770, Hive 26 / 44_584, home 29 / 49_805,
+    // owner 30 / 50_783. Worker and writer ceilings ~2% over to the next
+    // 500 B (`131_000`, `136_000`); Hive/home/owner ceilings unchanged.
+    // Renames, links, queue moves and wakes are a worker's again once
+    // `#5942` guards them (+6 worker and writer tools, all deferred, none
+    // in `Core::Worker`; itm_01M9J10QD35VJF4EHBX9MZXRN1). Sendblue live
+    // location (#10371) adds `channel_location` (a read) and
+    // `channel_location_request` (not core, lazy: found with `tool_find`)
+    // to the writer's (`OUTWARD_TOOLS`), the Hive's (`HIVE_TOOLS`), home's
+    // and the owner's lists: +2 each -> writer 115, Hive 236, home 363,
+    // owner 397; the worker's unchanged at 108.
+    // Sidebar Pages S1 adds twelve tools to every tier (`sidebar_page_*`:
+    // the guide, list, read, upsert, update_meta, archive, unarchive,
+    // revert, diagnostics, store_get, store_set, dataset_put), none core,
+    // so the tiered quotas are as they were; the app's own (its bridge,
+    // a dataset's bytes, ready, errors, delete) are no thread's. Measured
+    // on Home Sandbox over Batch 69 merged tree (`14b96d504` + S1), as
+    // sent: worker 120 / 128_966 B, writer 127 / 135_830 B, Hive 248 /
+    // 276_938 B, home 375 / 368_682 B, owner 409 / 402_944 B. Ceilings
+    // ~2% over, to the next 500 B.
+    // Wave A3 adds the four Layer-2 integration tools (`integration_catalog`,
+    // `integration_exec`, `integration_suggest`, `integration_request_access`,
+    // ~1_900 B) to every tier, none core (found with `tool_find`): +4 each ->
+    // worker 124, writer 131, Hive 252, home 394, owner 428.
+    // DL-3A (itm_01M9QCG8033DX0QPHPMN00T0F8) adds the hub's own deliverable
+    // tools (`deliverable_inspect`, `deliverable_patch`,
+    // `deliverable_propose`, `deliverable_diff`: 682, 1_711, 1_537 and
+    // 737 B as sent) to every tier through `WORKER_TOOLS`, and the note
+    // tools a wake names (`deliverables_notes`, `deliverable_note_update`,
+    // about 2_215 B) to the worker, writer and Hive (home and owner had
+    // them): worker +6 -> 130, writer +6 -> 137, Hive +6 -> 258, home +4 ->
+    // 398, owner +4 -> 432. Sidebar Pages S2 adds `sidebar_page_action_preflight`
+    // (+1 to every tier): worker 131, writer 138, Hive 259, home 399, owner 433.
+    // None is core, so the tiered quotas are as they were. Byte ceilings ~2%
+    // over the combined totals, to the next 500 B.
+    // DL-3P adds a deliverable's lifecycle (`deliverable_register`,
+    // `deliverable_pin`, `deliverables_list`, `deliverables_get`,
+    // `deliverables_revisions`, `deliverables_pins`) to the worker, writer
+    // and Hive through `WORKER_TOOLS` (home and owner had them): +6 each ->
+    // worker 137, writer 144, Hive 265. None is core, so the tiered quotas
+    // are as they were. Measured on boat.dev (rustc 1.100.1), as sent:
+    // worker 137 / 144_112 B, writer 144 / 150_976 B, Hive 265 / 292_412 B,
+    // home 399 / 389_814 B, owner 433 / 424_549 B; tiered worker 15 /
+    // 19_438, writer 19 / 23_729, Hive 26 / 39_101, home 29 / 44_343, owner
+    // 30 / 45_447. Worker, writer and Hive byte ceilings ~2% over, to the
+    // next 500 B; home and owner unchanged.
+    // `consult_cancel` (`consult.cancel`: a consult running cancelled by its
+    // id or every one of a thread's; deferred, not in `COMMAND_CORE`) sits
+    // beside `consult_model` in every tier through `WORKER_TOOLS`: +1 each
+    // -> worker 138, writer 145, Hive 266, home 400, owner 434. Not core,
+    // so the tiered quotas are as they were; about 750 B as sent, within
+    // every byte ceiling's headroom.
+    // `notify_user` (Mobile M3: ping the member's devices, deferred, not in
+    // `COMMAND_CORE`) sits in `WORKER_TOOLS`: +1 each -> worker 139, writer
+    // 146, Hive 267, home 401, owner 435. Measured on boat.dev as sent:
+    // worker 145_490 B, writer 152_354 B, Hive 293_015 B, home 392_604 B,
+    // owner 427_266 B — all within existing byte ceilings.
+    // Branch handoffs (`git_handoff.rs`): `branch_publish`, `branch_fetch`
+    // and `branch_list` sit in `WORKER_TOOLS` (+3 to every tier) and
+    // `branch_push` is the Hive's alone (`HIVE_TOOLS`, `HIVE_ONLY_TOOLS`):
+    // worker 142, writer 149, Hive 271, home 404, owner 438. None is core,
+    // so the tiered quotas are as they were. Measured on boat.dev as sent:
+    // worker 147_573 B, writer 154_437 B, Hive 295_979 B, home 394_954 B,
+    // owner 429_616 B. Worker and writer byte ceilings ~2% over, to the
+    // next 500 B; Hive, home and owner within theirs, unchanged.
+    // DL-4 (`72460c73a6`, 4 cloud provider deliverable tools in `WORKER_TOOLS`)
+    // + `branch_push` moving into `WORKER_TOOLS` (a worker's to `wip/<slug>`
+    // alone, `git_handoff::PushPolicy`): worker 147, writer 154, Hive 275,
+    // home 409, owner 443. None is core.
+    // Measured on boat.dev as sent over `30c7f87d6a`:
+    // worker 151_534 B, writer 158_398 B, Hive 300_536 B, home 400_352 B,
+    // owner 435_630 B. Byte ceilings ~2% over measured, to the next 500 B.
+    // Detachable Ops Phase 1 adds `op_wait` and `op_cancel` (about 1.2 KB
+    // together as sent) to every tier through `WORKER_TOOLS`: +2 each ->
+    // worker 149, writer 156, Hive 277, home 411, owner 445. None is core,
+    // so the tiered quotas are as they were; within every byte ceiling's
+    // headroom, and every tier's `tool_find` index well under
+    // `FIND_INDEX_BYTES`.
+    // Wave HM-5 adds `decision_record` and `decision_retract` to every tier
+    // through `WORKER_TOOLS` (+2 each), neither core, so the tiered quotas
+    // are as they were: worker 151, writer 158, Hive 279, home 413, owner
+    // 447. Measured on boat.dev as sent over `33f18c847d`: worker 155_554 B,
+    // writer 162_418 B, Hive 305_260 B, home 405_617 B, owner 441_338 B.
+    // Worker and writer byte ceilings ~2% over measured, to the next 500 B;
+    // Hive, home and owner within theirs, unchanged.
+    // HM-10: `discussion_create` is a worker's (`WORKER_TOOLS`; deferred,
+    // core Home only) and `project_set_description` the Hive's alone
+    // (`HIVE_ONLY_TOOLS`; deferred): worker 152, writer 159, Hive 280, home
+    // and owner unchanged; tiered lists unchanged. Measured on boat.dev over
+    // `e1c264fa13`, as sent: worker 158_034 B, writer 164_898 B, Hive 306_215
+    // B, home 406_100 B, owner 441_821 B: every byte ceiling unchanged.
+    // `notice_withdraw` (Proactive Stale-Notice Withdrawal, itm_01M9ZFB7QKD607NFCF6ERRE4M9):
+    // a Hive's tool (`HIVE_TOOLS`), Home's and the owner's as every
+    // other, never a worker's nor a contact's, and never core: Hive 281,
+    // home 419, owner 453 over HM-10 + Skills S4a; HIVE_BYTES -> 308_500.
+    // In-thread Find (`thread_find`, Wave B1; a read every tier is offered,
+    // not core, ~2 KB as sent): +1 each -> worker 153, writer 160, Hive 282,
+    // home 420, owner 454; worker/writer/Hive byte ceilings +2_500 B to the
+    // next 500 B (home/owner unchanged).
+    // Channel session rotation adds `thread_rotate` (+1 Hive/home/owner, by
+    // the `thread_` prefix; a project worker's allowlist is unchanged) and
+    // `workspace_set_session_rotation` (+1 home/owner): Hive 283, home 422,
+    // owner 456. Neither is core, so the tiered quotas are as they were.
+    // First-Class Stripe Link UX adds `integration_routing_get` and
+    // `integration_routing_set` to every tier through `WORKER_TOOLS` (+2
+    // each; deferred, not core, ~1.4 KB together as sent): worker 155,
+    // writer 162, Hive 285, home 446, owner 481. Measured on boat.dev as
+    // sent over `22cdd7ffc7` (`job_01MA3R5P0BY0B2C989VTVK6X47`): worker
+    // 160_088 B, writer 166_952 B, Hive 310_269 B, home 444_809 B, owner
+    // 481_420 B — all within existing byte ceilings (`HIVE_BYTES` given
+    // ~1.5% headroom at `315_000`).
+    // Agent context clear (itm_01M9X07B3SYJ06AE4HW397FEVK) puts
+    // `thread_rotate` in `WORKER_TOOLS` (+1 worker and writer; Hive, home
+    // and owner had it): worker 156, writer 163. Not core: every core
+    // prompt and tiered quota is as it was.
+    // Wave AMN-2 adds `agent_node_attach`, `agent_node_list` and
+    // `agent_node_detach` to every tier through `WORKER_TOOLS` (+3 each),
+    // none core: worker 159, writer 166, Hive 288, home 449, owner 484.
+    // Interactive Asks S1 (`itm_01M9XRQH6D7AYD7V1Y1R8WYVWX`, merged with
+    // `origin/main` `0a4b3838`) adds `project_propose` (`project_` prefix)
+    // and `settings_propose` (`HIVE_TOOLS`) to Hive, home and owner (+2
+    // each; +0 worker/writer) and the `model` part to `ask_raise`/`ask_answer`:
+    // worker 159, writer 166, Hive 290, home 451, owner 486.
+    // Every byte ceiling ~2% over measured, to the next 500 B.
+    // RF-1 adds `files_grep` to every tier through `WORKER_TOOLS` (+1 each,
+    // deferred, not core; about 1.4 KB as sent): worker 160, writer 167,
+    // Hive 291, home 473, owner 509. Byte ceilings as merged.
+    // `deliverable_commit` (+1 to every tier through `WORKER_TOOLS`, none
+    // core, ~1.56 KB as sent) + `deliverable_pin` hint -> worker 161,
+    // writer 168, Hive 292, home 474, owner 510 (+2_000 B per tier).
+    // P0-B adds `job_find_verified` to every tier through `WORKER_TOOLS`
+    // (+1 each, never core) and `job_start`'s sandbox gains
+    // `reuse_verified` and `force`: worker 162, writer 169, Hive 293, home
+    // 475, owner 511 (over TP-3: home 495, owner 535). Measured on
+    // boat.dev as sent over `e946f5fb5b` (`job_01MA6JBPF3D9XVJCMSGFZVP9GG`):
+    // worker 171_692 B, writer 178_556 B, Hive 327_020 B, home 497_352 B,
+    // owner 537_205 B (worker share 31.6%): every byte ceiling holds, none
+    // raised.
+    // Unify Playbooks onto Wiki `playbooks/` retires the five playbook
+    // tools (`tools::RETIRED_TOOLS`) from every caller (-5): Hive 288,
+    // home 490, owner 530.
+    // Foundations F1-A (2026-12-19, itm_01MA5JM4FFME8ZC5T66ZFYAJMS) adds
+    // `workflow_guide` (Pill's built-in workflow guides, read on demand) to
+    // every tier through `WORKER_TOOLS` (+1 each; a hub tool, never core,
+    // never a contact's, about 0.7 KB as sent): worker 163, writer 170, Hive
+    // 289, home 491, owner 531. Byte ceilings unchanged: every tier measured
+    // under its own on boat.dev (F1-A's rebase receipt on `waves/active`).
+    // Foundations F2 adds `sidebar_page_contract_store_list` and
+    // `sidebar_page_contract_store_upsert` to every tier through
+    // `WORKER_TOOLS` (+2 each, deferred, never core: every core prompt,
+    // tiered quota and `FIND_INDEX_BYTES` as they were): worker 165, writer
+    // 172, Hive 291, home 493, owner 533.
+    // Remote GitHub access (#34188, 9e65b6974) adds `stdin` (~140 B) to
+    // `integration_exec` (deferred in `WORKER_TOOLS`): measured 174_587 B.
+    // DL-2C follow-up (#31502) adds `path` on `deliverables_list` and `after`
+    // cursor on `deliverables_notes` (+519 B): measured 175_106 B worker /
+    // 181_970 B writer (ceilings 176_000 / 182_500).
+    // AppDrop Slice 1 (#32221) then adds `integration_appdrop_publish`,
+    // `_drops` and `_crashes` to every tier through `WORKER_TOOLS` (+3
+    // each, none core): worker 168, writer 175, Hive 294, home 497, owner
+    // 537. Measured on boat.dev as sent over F2 (`job_01MA8PR3SH8MRV6NWQXZ1DFAZV`):
+    // worker 176_516 B, writer 183_380 B, Hive 324_099 B, home 495_846 B,
+    // owner 535_699 B (plus ~659 B from #34188 & #31502). Worker and writer
+    // byte ceilings raised to 180_500 / 187_500; Hive, home and owner
+    // unchanged.
+    // `branch_delete` (+1 to every tier through `WORKER_TOOLS`, beside
+    // `branch_push`; not core, under 1 KB as sent) and `branch_push`'s
+    // `force_with_lease`: worker 169, writer 176, Hive 295, home 498, owner
+    // 538; byte ceilings as they were.
+    // Expanded hub-mediated Git (#27605): `git_remote_refs`, `git_fetch` and
+    // `git_tag` (+3 to every tier through `WORKER_TOOLS`, never core, each
+    // within 1.5 KB as sent), `branch_delete`'s batch and `branch_push`'s
+    // wider branches: worker 172, writer 179, Hive 298, home 501, owner 541;
+    // with `branch_delete`, about +3_500 B to worker and writer as sent
+    // (178_598 B and 185_462 B over 175_106 B and 181_970 B at DL-2C on
+    // boat.dev), worker and writer ceilings +500 to the next 500 B over
+    // AppDrop's; the Hive's unchanged.
+    // CB-3A (itm_01MA82YTFZCDC0BF530SF1DB90) gives the Hive
+    // `thread_member_messages` (off `HIVE_EXCLUDED`; a lazy read, never
+    // core): Hive 299 (+1; worker, writer, home and owner unchanged). Byte
+    // ceilings unchanged.
+    // `item_resume` (`item_` prefix: Hive, home and owner, never a
+    // worker's or a writer's; +1 each): Hive 300, home 502, owner 542.
+    // Worker usage reads (ask_01MAA0Z0XNARZZETKACVMH992Y): `usage_dashboard`
+    // and `usage_settings` (+2 to worker and writer through `WORKER_TOOLS`;
+    // deferred, never core; the Hive, home and owner had them already):
+    // worker 174, writer 181. Measured on boat.dev as sent over main
+    // `d392062685` (`job_01MAA5EVNWRG0FEKXT9CCVNEX1`): worker 183_036 B,
+    // writer 189_900 B (+~4.4 KB each), Hive 330_291 B, home 501_295 B,
+    // owner 541_161 B (worker share 32.9%). Worker and writer byte ceilings
+    // raised to the next 500 B (183_500 / 190_000); Hive, home and owner
+    // unchanged.
+    // Wave PB-4D: the eleven record commands a worker may already send
+    // (`resource_take`, `resource_give_back`, `board_leases`,
+    // `board_channel_pref`, `attachment_file`, `attachment_picture`,
+    // `deliverable_commit_revision`, `_resolve_proposal`, `_note_add`,
+    // `_note_discard`, `_archive`) join `WORKER_TOOLS` (+11 to worker and
+    // writer, none core), and the Hive gains them with the `resource_`
+    // prefix (`resource_add`, `_update`, `_remove`) and
+    // `deliverable_answer_review` (+13): worker 185, writer 192, Hive 313;
+    // home and owner had every one already (502, 542). `deliverable_register`,
+    // `notice_post` and `ask_raise` carry a short hint each (`ask_raise`
+    // still within its 4 KB). Measured on boat.dev as sent, rebased onto
+    // `61cb92d` (CB-3A, `item_resume` and the worker usage reads in):
+    // worker 192_516 B, writer 199_380 B, Hive 343_762 B, home 502_136 B,
+    // owner 542_178 B. Worker, writer and Hive byte ceilings ~2% over
+    // measured, to the next 500 B; home and owner unchanged.
+    // `usage_thread` (a parity read, `usage_` prefix: +1 Hive, home and
+    // owner; +0 worker/writer): Hive 314, home 503, owner 543. With it,
+    // `usage_dashboard`'s thread and outcome filters and splits (longer
+    // description, `group_by` and filter schema) reach the worker and the
+    // writer too now that they read it.
+    // RC-1 Step 4 puts `node_remote_commands_configure` in `WORKER_TOOLS`
+    // (+1 worker, writer and Hive; home and owner had it since RC-1), deferred,
+    // never core: worker 186, writer 193, Hive 315. Byte ceilings unchanged.
+    // VC-1 vault (itm_01MA80A5RA3E4WFZ8FZYAAR0G2): `secret_intake_link`,
+    // `secret_totp_code` and `secret_card_fill` join every tier through
+    // `WORKER_TOOLS`, and `secrets_list` moves there from `HIVE_TOOLS`
+    // (deferred, never core): worker +4, writer +4, Hive +3, home +3,
+    // owner +3: worker 190, writer 197, Hive 318, home 508, owner 548.
+    // Rebased onto main `6164b07d84` (VC-1 r13) with RC-1 and fleet
+    // auto-update, measured on boat.dev as sent
+    // (`job_01MABAKQ9GMBHQBKBB35R6RPX8`): worker 197_590 B, writer 204_454 B,
+    // Hive 349_815 B, home 509_020 B, owner 549_062 B. Every byte ceiling
+    // ~1% over measured, to the next 500 B.
+    // Wave #38733: `usage_thread` is a worker's read too (deferred, never
+    // core; +1 worker and writer): worker 191, writer 198. With the shared
+    // schemas grown since VC-1, measured on boat.dev as sent: worker
+    // 199_698 B (35.4% of all 563_788 B), writer 206_562 B, Hive 350_888 B,
+    // home 508_683 B, owner 548_725 B. Worker and writer byte ceilings ~2%
+    // over measured, to the next 500 B; the others unchanged, each within it.
+    // #36396 (Deliverable V2 + threaded notes): `deliverables_notes` takes
+    // `note` and `include_replies`, and `deliverable_note_update` says when to
+    // resolve and when to reply alone (+~0.5 KB to every tier), within the
+    // ceilings above (re-measured on the rebased head).
+    // `item_decide_overlap` (itm_01MAC5SD6TDGZH4MNACA5M0MGP: an undecided
+    // overlap settled `parallel`, `queue` or `yield`), the Hive's alone
+    // (`HIVE_ONLY_TOOLS`), deferred, never core: Hive +1; worker, writer,
+    // home and owner unchanged. Byte ceilings unchanged.
+    // VS-1 (itm_01MACYYJ4JERQW738PTZHKDRHR): `secret_login_fill` joins
+    // every tier through `WORKER_TOOLS` (deferred, never core; +1 each):
+    // worker 192, writer 199, Hive 319. Measured on boat.dev as sent with
+    // VS-1 Step 4's `secret_totp_code` `ask`
+    // (`job_01MAD6K71ZME88KWYHCKTMMTM2`): worker 202_415 B, writer
+    // 209_279 B, Hive 353_604 B, home 512_537 B, owner 552_579 B. The
+    // Hive's byte ceiling ~1% over measured, to the next 500 B; the others
+    // within theirs.
+    // PC-2 pill.link cards: `card_create`, `card_update`, `card_revoke` and
+    // `card_list` join every tier through `WORKER_TOOLS` (deferred, never
+    // core), and `card_set_public_links` is the owner's and Home's: worker
+    // 195, writer 202, Hive 322, home 514, owner 554. Rebased onto main
+    // `e2c9883d`, measured on boat.dev as sent
+    // (`job_01MACYW525Q4S18P1HZBKTZB8N`): worker 203_569 B, writer
+    // 210_433 B, Hive 354_758 B, home 514_229 B, owner 554_271 B. Every
+    // byte ceiling ~1% over measured, to the next 500 B.
+    // PC-2 rebased onto main `f5aba129` with VS-1 (`-r8`): worker 196,
+    // writer 203; byte ceilings ~1.5 KB over measured as sent (r8 job).
+    // Save-to-folder (#41852, itm_01MABNDFH12PZDCDT0B652SK36):
+    // `deliverable_save`, `attachment_save` and `files_save_from_node`
+    // join every tier through `WORKER_TOOLS` (+3 each, ~2_115 B).
+    // Foundations F4-A (#40235) adds `workflow_match` to every tier through
+    // `WORKER_TOOLS` (+1 each, <1 KB) and `workflow_guide`'s optional
+    // `section` (~120 B): worker 200, writer 207, Hive 330, home 521,
+    // owner 564. Ceilings +1_500 B over save-to-folder's measured values.
+    // `project_check_in_state` joins the worker and writer through
+    // `WORKER_TOOLS` (deferred, never core; the Hive, home and owner had
+    // it): worker 201, writer 208.
+    // `files_download_link` (pill.link download links,
+    // itm_01MAFBS5CRC3TAT8EXXZZ6SC8Y) joins every tier through
+    // `WORKER_TOOLS` (deferred, never core; +1 each): worker 202, writer
+    // 209, Hive 331, home 524, owner 567 (with `inbox_history` and
+    // `harness_set_sources` on main).
+    // Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): the five hub-owned
+    // `files_*_on_node` writes (`file_write::AGENT_WRITE_TOOLS`, each under
+    // 1.1 KB as sent, deferred, never core) join every tier through
+    // `WORKER_TOOLS`: worker 207, writer 214, Hive 336, home 529, owner 572.
+    // NI-W7 (2026-12-19, itm_01MA7PE24M1J2W6G53YDEVE4NP) adds the five
+    // metered render tools (`integrations::media_render`) and
+    // `deliverable_promote` to every tier through `WORKER_TOOLS` (+6 each;
+    // hub tools and a command, never core): worker 213, writer 220, Hive
+    // 342, home 536, owner 579. Every byte ceiling ~2% over what is measured
+    // as sent on boat.dev (`-r27`), to the next 500 B.
+    // Built-in Integration Routing removed (ask_01MAEVZ66A72XBWT3GDZJCTFD4):
+    // `integration_routing_get` and `integration_routing_set` leave every
+    // tier through `WORKER_TOOLS` (-2 each): worker 211, writer 218, Hive
+    // 340, home 534, owner 577. Byte ceilings unchanged (each list only shrinks).
+    // Track 1A adds `thread_rewind_preview` to every tier through
+    // `WORKER_TOOLS` and `thread_rewind` to the Hive, home and owner
+    // (deferred, never core): worker 212, writer 219, Hive 342, home 541,
+    // owner 584. No byte ceiling is raised for them.
+    pub const WORKER_BYTES: usize = 226_500;
+    pub const WRITER_TOOLS: usize = 219;
+    pub const WRITER_BYTES: usize = 233_500;
+    // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
+    // a worker's or a writer's; deferred, never core, under 1 KB as sent).
+    // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
+    // +1 Hive, home and owner: Hive 320. Measured on boat.dev as sent over
+    // main `ceaa816` (`job_01MADB34B7T9VKA3RBRMHE0S63`): worker 200_070 B,
+    // writer 206_934 B, Hive 353_879 B, home 512_801 B, owner 552_843 B.
+    // The Hive's ceiling rises to the next 500 B (353_500 -> 354_000); the
+    // rest are unchanged, each within it.
+    // Again over main `d1cc2ff` with #36396's notes (+~0.5 KB to every tier),
+    // as sent (`job_01MADFA3EMWKY97FK5N20XS5JX`): worker 200_333 B, writer
+    // 207_197 B, Hive 354_142 B, home 515_137 B, owner 555_179 B. Hive, home
+    // and owner rise to the next 500 B (354_500, 515_500, 555_500); worker
+    // and writer are within theirs.
+    // With `item_decide_overlap` (Hive-only, above): Hive 321, measured
+    // over main `0a5aace` as sent (`job_01MADM96NWWY1215MB9NMA83FA`): Hive
+    // 355_625 B; its ceiling rises to the next 500 B (354_500 -> 356_000).
+    // With VS-1's `secret_login_fill` (+1, every tier through
+    // `WORKER_TOOLS`): Hive 322. Its byte ceiling ~1% over main's 355_625 B
+    // with VS-1's share (about 2 KB, `job_01MADM93M3CM5RPFZSRBPGXT1J`), to
+    // the next 500 B.
+    // +1 Hive, home and owner. Measured on boat.dev as sent over main
+    // `ceaa816` (`job_01MADB34B7T9VKA3RBRMHE0S63`, before PC-2): worker
+    // 200_070 B, writer 206_934 B, Hive 353_879 B, home 512_801 B, owner
+    // 552_843 B; again over main `d1cc2ff` with #36396's notes (+~0.5 KB to
+    // every tier, `job_01MADFA3EMWKY97FK5N20XS5JX`): worker 200_333 B,
+    // writer 207_197 B, Hive 354_142 B, home 515_137 B, owner 555_179 B.
+    // PC-2 rebased onto main `0a5aace9` with both (`-r6`): Hive 324, home
+    // 516, owner 556; measured on boat.dev as sent
+    // (`job_01MADM703Q6XD4605SJJTZHTBZ`): worker 204_152 B, writer
+    // 211_016 B, Hive 357_961 B, home 519_494 B, owner 559_536 B. Worker and
+    // writer are within theirs; Hive, home and owner ~1 KB over measured, to
+    // the next 500 B (359_000, 520_500, 560_500).
+    // `-r7` over main `d0a6ee9` with `item_decide_overlap`: Hive 325,
+    // measured 359_176 B (`job_01MAE7VPQGJ1VHMCVPG9Z3C4G0`).
+    // `-r8` over main `f5aba129` with VS-1's `secret_login_fill`: Hive 326;
+    // its ceiling ~1.5 KB over measured as sent (r8 job).
+    // With save-to-folder's three (+3), F4-A `workflow_match` (+1),
+    // `files_download_link` (+1), seamless writes (+5, see the
+    // worker's note), NI-W7's six (+6), and built-in Integration Routing
+    // removed (-2): Hive 340 (byte ceiling from NI-W7).
+    // With Track 1A's two (see the worker's note): Hive 342.
+    pub const HIVE_TOOLS: usize = 342;
+    pub const HIVE_BYTES: usize = 383_500;
+    // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
+    // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
+    // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
+    // handoffs (+4), Detachable Ops Phase 1 (+2) and Wave HM-5's two
+    // decision tools (+2): home 413, owner 447. Skills & MCP S4: the hub's
+    // five skill setting tools (`tools::SKILLS_TOOLS`, deferred, none core)
+    // are the owner's and Home's (+5): home 418, owner 452. The MCP
+    // servers' are no thread's (Integrations manages them, `unify_clean`).
+    // Before them under ceilings of 408_500 B and 444_500 B; each skill tool
+    // is within 2 KB, so at most 10_240 B more: 419_000 B and 455_000 B.
+    // `notice_withdraw` (+1): home 419, owner 453; Wave B1 `thread_find`
+    // (+1): home 420, owner 454, within those ceilings. Channel session
+    // rotation (+2 home and owner): home 422, owner 456.
+    // MCP tool parity Wave 1: an integration's connection, profiles, access
+    // and Allow once grants and the owner's setup steps (14 settings), a
+    // profile's kept secrets read and the hub's seven setup tools, none
+    // core and none a project's: home +22, owner +23 (the access request's
+    // answer, `OWNER_ONLY_TOOLS`): home 444, owner 479. The Hive's list is
+    // untouched (`HIVE_EXCLUDED`). First-Class Stripe Link UX (+2 to every
+    // tier via `WORKER_TOOLS`): home 446, owner 481.
+    // Wave AMN-2 (+3): home 449, owner 484.
+    // TP-2: a harness's sign-in and updates on the member's machines and
+    // his sign-ins for Views (`harness_sign_in`, `harness_updates`,
+    // `sidebar_page_auth`: `sign_in_tools.rs`) are the owner's and Home's
+    // (+3 each), deferred, none core, so the tiered quotas are as they
+    // were. Each is under 1 KB as sent: at most 3_000 B more.
+    // TP-2 too: the 17 reads once the member's or his app's alone are lazy
+    // read tools, none core (Home +16, all but the held file the owner's
+    // assistant reads; the owner +17; the Hive none until TP-4): home 468,
+    // owner 504.
+    // TP-2 rebased onto `5558acee23` (r7), measured on boat.dev as sent
+    // before `record_rows`' `project` and `id` lost their doc comments
+    // (about 120 B each list): home 468 / 465_461 B, owner 504 / 502_710 B.
+    // Interactive Asks S1 (+2): home 470, owner 506.
+    // Per-harness model toggles add `harness_set_model` and
+    // `harness_set_models` (Settings → Harnesses, beside `harness_set_auth`;
+    // not core, and not the Hive's): home and owner +2 -> 472 / 508. Byte
+    // ceilings unchanged (they add about 1.5 KB as sent to each tier).
+    // RF-1 (`files_grep`, +1): home 473, owner 509.
+    // `deliverable_commit` (+1): home 474, owner 510 (+2_000 B).
+    // TP-3 (`architecture/mcp-tool-parity` Wave 3): the member commands
+    // that were his alone are tools now, every one deferred, none core
+    // (found with `tool_find`): the key setups (`api_provider_add`,
+    // `_update`, `pill_router_connect`, `_update`), `channel_check`,
+    // `channel_pair_*`, `sandbox_wake`, `sidebar_page_delete`, the
+    // member's marks, order, screens and notifications, `rule_mark` (+20
+    // home and owner), and the owner's assistant's three admin tools with
+    // `device_pairing_requests` (+4 owner alone). None is the Hive's
+    // (`HIVE_EXCLUDED`: Wave 4 decides its lazy tools), so the Hive's
+    // ceilings are as they were. Over `deliverable_commit`: home 494, owner 534. Byte
+    // ceilings ~1.5% over measured as sent on boat.dev, to the next 500 B
+    // (TP-3 r7, rebased onto `2b03c9588a`).
+    // P0-B's `job_find_verified` (+1): home 495, owner 535.
+    // Unify Playbooks onto Wiki `playbooks/` (`tools::RETIRED_TOOLS`, -5): home 490, owner 530.
+    // Foundations F1-A (`workflow_guide`, +1): home 491, owner 531.
+    // The In-app chat's feed (`channel_in_app_feed`, a parity read, lazy and
+    // never core, +1): home 492, owner 532; byte ceilings unchanged (it
+    // adds well under 1 KB as sent).
+    // Foundations F2 (+2): home 494, owner 534.
+    // AppDrop Slice 1 (+3): home 497, owner 537.
+    // `branch_delete` (+1): home 498, owner 538; byte ceilings unchanged.
+    // `git_remote_refs`, `git_fetch`, `git_tag` (+3, #27605): home 501,
+    // owner 541; byte ceilings unchanged.
+    // `item_resume` (+1): home 502, owner 542.
+    // `usage_thread` (+1): home 503, owner 543. Measured on boat.dev as
+    // sent over main `a408a3b6` with PB-4D (`job_01MAAC47KCJ1EHFBJCS4JHGSYG`):
+    // worker 192_697 B, writer 199_561 B, Hive 345_133 B, home 503_507 B,
+    // owner 543_549 B. Home and owner byte ceilings raised to the next
+    // 500 B (504_000 / 544_000); worker, writer and Hive unchanged.
+    // RC-1's `node_remote_commands_configure` (+1 home and owner; every
+    // tier's since RC-1 Step 4 through `WORKER_TOOLS`): home 504, owner 544.
+    // RC-1's tool adds 680-854 B as sent to every tier, so over main's
+    // home 503_507 B and owner 543_549 B it crosses 504_000 / 544_000:
+    // both raised to the next 500 B, as main's own home and owner raises
+    // (rebase onto `099aa53270`); worker, writer and Hive within theirs.
+    // Short-dictation skip (#37672) adds `skip_short` & `short_max_words`
+    // to `dictation_set_cleanup` (home 504_726 B, owner 544_768 B as sent),
+    // and `workspace_set_auto_update` (+1 home and owner, #36971 fleet
+    // auto-update) adds ~611 B as sent (~505_337 B / ~545_379 B):
+    // both raised to the next 500 B (505_500 / 545_500).
+    // VC-1 vault (`secret_*`, +3): home 508, owner 548.
+    // Wave N10's `threads_settle_idle` (+1, a member's setting, deferred):
+    // home 509, owner 549.
+    // `thread_set_auto_settle` (+1, a thread's `Don't auto settle`; under
+    // 1 KB as sent): home 510, owner 550, within their byte ceilings.
+    // WB-3F `wiki_split` (+1): home 511, owner 551.
+    // VS-1's `secret_login_fill` (+1, deferred): home 512, owner 552. Byte
+    // ceilings as VS-1 measured them over main `67ce86da7c`
+    // (`job_01MADGWW90DKSZ2PJQG278QFVN`: home 515_778 B, owner 555_820 B),
+    // ~1% over measured, to the next 500 B.
+    // Assistant Hive Mind S1's `assistant_note_write`, `_resolve` and
+    // `_list` (+3, the owner's assistant's alone, as every `assistant_*`
+    // tool): owner 555. S1 adds 3_976 B to the owner's list alone (three
+    // tools and the two `Capabilities` fields in the owner's contact tools),
+    // measured on boat.dev over main `67ce86da7c` (main alone 553_430 B,
+    // `job_01MADJQ18H6N4FKG6VX1QHBSPB`; with S1 557_406 B,
+    // `job_01MADGVC97YVESCMQ3E82YDE6Q`). Owner byte ceiling raised by that
+    // alone over main's: 561_500 + 3_976, to the next 500 B (565_500); home
+    // unchanged (S1 adds it nothing).
+    // PC-2 pill.link cards (+5; see the note above the worker's ceilings)
+    // with S1 (`-r9`): home 517, owner 560; byte ceilings ~1.5 KB over
+    // measured as sent (r9 job).
+    // Save-to-folder (#41852, +3) + Foundations F4-A (#40235, `workflow_match` +1):
+    // home 521, owner 564 (+1_500 B over save-to-folder's ceilings).
+    // Inbox History's `inbox_history` (+1, a parity read, lazy and never
+    // core; neither a worker's nor the Hive's): home 522, owner 565
+    // (+2_000 B over the ceilings above for `inbox_history`'s schema).
+    // `harness_set_sources` (+1 home and owner, multi-source OpenCode and
+    // Pi) and a `source` on thread and role choices (~950 B as sent):
+    // home 523, owner 566; byte ceilings raised by 1_500 B each over
+    // Inbox History's.
+    // + `files_download_link` (+1 through `WORKER_TOOLS`): home 524, owner 567.
+    // Assistant picture Wave 1's `workspace_set_assistant_picture` (+1, a
+    // member's setting beside `workspace_name_assistant`, deferred, ~700 B
+    // as sent): home 525, owner 568; byte ceilings each raised 1_000 B over
+    // main's to keep their headroom.
+    // Seamless writes (+5, see the worker's note): home 530, owner 573.
+    // NI-W7 (`media_render_*`, `deliverable_promote`, +6): home 536, owner
+    // 579; byte ceilings with the worker's note above.
+    // Telegram sign-in's `integration_owner_step_input` (+1, one of
+    // `SETUP_TOOLS`, deferred, never core; neither a worker's nor the
+    // Hive's): home 537, owner 580; byte ceilings unchanged.
+    // GC-2 node disk retention (`node_retention_configure`,
+    // `node_storage_refresh`, `node_gc_run`, +3 home/owner, member
+    // settings, ~2.5 KB as sent): home 540, owner 583; byte ceilings
+    // +3_000 B over the ones above.
+    // Built-in Integration Routing removed (ask_01MAEVZ66A72XBWT3GDZJCTFD4, -2):
+    // home 538, owner 581.
+    // PC-4's `contact_channel_cards_set` (+1, a member's setting, how cards
+    // reach a contact; deferred, never core): home 539, owner 582. Offered
+    // by a hub with cards on alone; counted here as the most there is.
+    // + Track 1A's `thread_rewind_preview` and `thread_rewind` (+2): home
+    // 541, owner 584, within the byte ceilings above.
+    pub const HOME_TOOLS: usize = 541;
+    pub const HOME_BYTES: usize = 553_000;
+    pub const OWNER_TOOLS: usize = 584;
+    pub const OWNER_BYTES: usize = 598_000;
+}
+
+/// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
+/// description and fields within their caps, compact already; the two
+/// that read offered as reads, the two that write never.
+#[test]
+fn the_deliverable_tools_fit_their_budget_and_say_whether_they_read() {
+    let hub = hub_tools(None);
+    for (name, reads) in [("deliverable_inspect", true), ("deliverable_patch", false), ("deliverable_propose", false), ("deliverable_diff", true), ("deliverable_commit", false)] {
+        let tool = hub.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is no tool"));
+        eprintln!("{name}: {} B as sent", sent(tool));
+        assert!(sent(tool) <= budget::TOOL, "`{name}` is {} B as sent", sent(tool));
+        assert_eq!(tool.reads, reads, "{name}");
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !tool.description.contains('\n'), "{name}");
+        let mut said = Vec::new();
+        all_descriptions(&tool.input, &mut said);
+        for text in &said {
+            assert!(text.chars().count() <= FIELD_DESCRIPTION_CHARS && !text.contains('\n'), "{name}: {text:?}");
+        }
+        assert!(tool.input.get("description").is_none(), "{name}");
+        assert_eq!(compact_schema(tool.input.clone()), tool.input, "{name}");
+        assert!(WORKER_TOOLS.contains(&name), "`{name}` is a worker's");
+    }
+    for name in ["deliverable_patch", "deliverable_propose"] {
+        let tool = hub.iter().find(|tool| tool.name == name).unwrap();
+        let required: Vec<&str> = tool.input["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(required.contains(&"base_revision"), "`{name}` names its base");
+    }
+}
+
+/// The hub's operation tools (Detachable Ops Phase 1): each within its
+/// budget as sent, together under 1.5 KB, its description and fields
+/// within their caps, compact already; the wait offered as a read, the
+/// cancel never; every tier's (a worker's), none core, never a contact's.
+#[test]
+fn the_op_tools_fit_their_budget_and_say_whether_they_read() {
+    let hub = hub_tools(None);
+    let mut together = 0;
+    for (name, reads) in [("op_wait", true), ("op_cancel", false)] {
+        let tool = hub.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is no tool"));
+        eprintln!("{name}: {} B as sent", sent(tool));
+        together += sent(tool);
+        assert!(sent(tool) <= budget::TOOL, "`{name}` is {} B as sent", sent(tool));
+        assert_eq!(tool.reads, reads, "{name}");
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !tool.description.contains('\n'), "{name}");
+        let mut said = Vec::new();
+        all_descriptions(&tool.input, &mut said);
+        for text in &said {
+            assert!(text.chars().count() <= FIELD_DESCRIPTION_CHARS && !text.contains('\n'), "{name}: {text:?}");
+        }
+        assert!(tool.input.get("description").is_none(), "{name}");
+        assert_eq!(compact_schema(tool.input.clone()), tool.input, "{name}");
+        assert!(WORKER_TOOLS.contains(&name), "`{name}` is a worker's");
+        for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            assert!(!listed(name, &caller), "`{name}` is deferred, in no core list: {caller:?}");
+        }
+    }
+    assert!(together <= 1_536, "the op tools are {together} B as sent together");
+}
+
+#[test]
+fn every_tier_stays_under_its_ceiling_and_each_costs_more_than_the_last() {
+    let all = every_tool();
+    let worker = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: false });
+    let writer = held_to(all.clone(), &AssistantCaller::Worker { drafts_outward: true });
+    let hive = held_to(all.clone(), &AssistantCaller::Hive);
+    let home = held_to(all.clone(), &AssistantCaller::Work);
+    let owner = held_to(all.clone(), &AssistantCaller::Owner);
+    let tiers = [("worker", &worker), ("writer", &writer), ("hive", &hive), ("home", &home), ("owner", &owner)];
+    for (kind, list) in tiers {
+        eprintln!("budget {kind}: {} tools, {} bytes as sent", list.len(), as_sent(list));
+    }
+    for (kind, list, tools, bytes) in [
+        ("a writer", &writer, ceilings::WRITER_TOOLS, ceilings::WRITER_BYTES),
+        ("the Hive", &hive, ceilings::HIVE_TOOLS, ceilings::HIVE_BYTES),
+        ("a home thread", &home, ceilings::HOME_TOOLS, ceilings::HOME_BYTES),
+        ("the owner", &owner, ceilings::OWNER_TOOLS, ceilings::OWNER_BYTES),
+    ] {
+        assert!(list.len() <= tools, "{kind} is offered {} tools, ceiling {tools}", list.len());
+        assert!(as_sent(list) <= bytes, "{kind}'s list is {} bytes as sent, ceiling {bytes}", as_sent(list));
+    }
+    // Each tier is offered strictly more than the one below it: more tools,
+    // and more bytes.
+    for pair in tiers.windows(2) {
+        let ((below, low), (above, high)) = (pair[0], pair[1]);
+        assert!(low.len() < high.len(), "{below} ({} tools) is not under {above} ({} tools)", low.len(), high.len());
+        assert!(as_sent(low) < as_sent(high), "{below} ({} bytes) is not under {above} ({} bytes)", as_sent(low), as_sent(high));
+    }
+}
+
+#[test]
+fn the_hive_has_every_orchestration_tool_and_no_workspace_setup() {
+    let all = every_tool();
+    let hive: HashSet<String> = held_to(all.clone(), &AssistantCaller::Hive).into_iter().map(|tool| tool.name).collect();
+    let prefixes = [
+        "outcome_", "thread_", "rule_", "role_", "routine_", "ask_", "hold_", "wait_", "wake_", "thing_", "project_", "queue_", "usage_", "board_", "wiki_", "item_", "resource_",
+    ];
+    for tool in &all {
+        let named = prefixes.iter().any(|prefix| tool.name.starts_with(prefix)) || HIVE_TOOLS.contains(&tool.name.as_str()) || WORKER_TOOLS.contains(&tool.name.as_str());
+        if named && !HIVE_EXCLUDED.contains(&tool.name.as_str()) && !OWNER_ONLY_TOOLS.contains(&tool.name.as_str()) && !RETIRED_TOOLS.contains(&tool.name.as_str()) {
+            assert!(hive.contains(&tool.name), "the Hive is not offered {}", tool.name);
+        }
+    }
+    for wanted in ["resource_add", "resource_update", "resource_remove", "resource_take", "resource_give_back", "deliverable_answer_review", "wiki_move", "wiki_archive", "thread_create", "discussion_create", "picture_upload", "project_set_icon", "notice_post", "channel_sent", "accounts_list", "hub_status", "node_capacity", "fleet_status", "fleet_check", "lifecycle_preflight", "channels_catalog", "providers_list", "settings_defaults", "plugins_available", "harness_versions", "secrets_list", "settings_list"] {
+        assert!(hive.contains(wanted), "the Hive is not offered {wanted}");
+    }
+    for name in HIVE_EXCLUDED.iter().chain(&["project_set_compartment", "usage_set_settings"]) {
+        assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
+        assert!(!hive.contains(*name), "the Hive is offered {name}, the owner's");
+    }
+    let setup = ["workspace_", "node_pair", "node_rename", "node_revoke", "node_join_token", "node_vm_", "account_", "api_provider_", "pill_router_", "dictation_", "device_", "provider_add", "provider_install", "provider_remove", "plugin_install", "plugin_remove", "plugin_update", "plugin_attach", "compartment_", "git_account_", "connection_", "contact_", "harness_set", "harness_add", "model_", "sandbox_provider_", "fleet_update_", "assistant_contact"];
+    // The Hive registers, updates and tests its project's connections (a
+    // CLI or an MCP server already on a node): an update or a test only on
+    // the connections offered to it (`refused_integration`, and the record refuses one
+    // that serves other work). Signing in and removing stay the member's.
+    let project_connections = ["connection_make", "connection_update", "connection_test"];
+    for wanted in project_connections {
+        assert!(hive.contains(wanted), "the Hive is not offered {wanted}");
+    }
+    for never in ["connection_sign_in", "connection_remove"] {
+        assert!(all.iter().any(|tool| tool.name == never), "`{never}` is no tool");
+        assert!(!hive.contains(never), "the Hive is offered {never}, the member's");
+    }
+    for tool in &hive {
+        if project_connections.contains(&tool.as_str()) {
+            continue;
+        }
+        assert!(!setup.iter().any(|prefix| tool.starts_with(prefix)), "the Hive is offered {tool}, the workspace's setup");
+        // A project Hive's own (its check-in ledger) is refused to every
+        // thread outside a project: the owner's assistant is not offered it.
+        assert!(allowed(tool, &AssistantCaller::Owner) != HIVE_ONLY_TOOLS.contains(&tool.as_str()), "{tool}");
+    }
+}
+
+/// The owner's own say on asks and notices (`OWNER_ONLY_TOOLS`) is his
+/// assistant's alone: allowed and listed (or reached through `tool_run`)
+/// for it, and for no other caller under either surface, though `ask_` is
+/// one of the Hive's prefixes and Home has every other tool.
+#[test]
+fn the_owners_ask_and_notice_tools_are_his_assistants_alone() {
+    let all = every_tool();
+    let contact = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+    let others = [
+        ("home", AssistantCaller::Work),
+        ("hive", AssistantCaller::Hive),
+        ("worker", AssistantCaller::Worker { drafts_outward: false }),
+        ("writer", AssistantCaller::Worker { drafts_outward: true }),
+        ("contact", AssistantCaller::Contact((contact).into())),
+    ];
+    // MCP tool parity Wave 1: an integration access request's answer (+1),
+    // and TP-3's three admin tools (a waiting screen let in or turned away,
+    // a stranger said not to be who a name-only pre-approval names) with
+    // the read that finds the screens (+4).
+    assert_eq!(OWNER_ONLY_TOOLS.len(), 10);
+    for name in OWNER_ONLY_TOOLS {
+        assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
+        assert!(allowed(name, &AssistantCaller::Owner), "{name} is the owner's");
+        assert!(held_to(all.clone(), &AssistantCaller::Owner).iter().any(|tool| tool.name == *name), "the owner is not offered {name}");
+        for (kind, caller) in &others {
+            assert!(!allowed(name, caller) && !listed(name, caller), "{kind} is offered {name}");
+            assert!(!held_to(all.clone(), caller).iter().any(|tool| tool.name == *name), "{kind} holds {name}");
+            for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+                let list = listed_for(held_to(all.clone(), caller), caller, surface);
+                assert!(!list.iter().any(|tool| tool.name == *name), "{kind} is listed {name} under {surface:?}");
+                if let Some(find) = list.iter().find(|tool| tool.name == TOOL_FIND) {
+                    assert!(!find.description.contains(name), "{kind}'s `tool_find` names {name}");
+                }
+            }
+        }
+    }
+    // Under the tiered surface the owner reaches them through `tool_run`:
+    // none is in a core list, so Home's core and quotas stay as they were.
+    for name in OWNER_ONLY_TOOLS {
+        assert!(!listed(name, &AssistantCaller::Owner), "{name} is in a core list");
+        assert!(pill_proto::command::command_core(&name.replacen('_', ".", 1)).is_none(), "{name} is declared core");
+    }
+}
+
+/// `notice_withdraw` (a stale notice withdrawn) is the Hive's, Home's and
+/// the owner's assistant's, never a worker's, a writer's or a contact's,
+/// under either surface; never core, so it is found with `tool_find` by
+/// the words a thread would use, and `notice_post` names `supersedes`,
+/// opens on a sentence a tiered blurb holds whole, and says "documents"
+/// as `deliverable_pin` does.
+#[test]
+fn notice_withdraw_is_the_hive_homes_and_owners_and_found_never_core() {
+    let all = every_tool();
+    let name = "notice_withdraw";
+    let tool = all.iter().find(|tool| tool.name == name).expect("`notice_withdraw` is a tool");
+    assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", tool.description);
+    assert!(HIVE_TOOLS.contains(&name) && !WORKER_TOOLS.contains(&name) && !OWNER_ONLY_TOOLS.contains(&name));
+    assert!(pill_proto::command::command_core("notice.withdraw").is_none(), "declared core");
+    let contact = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+    for (kind, caller, offered) in [
+        ("hive", AssistantCaller::Hive, true),
+        ("home", AssistantCaller::Work, true),
+        ("owner", AssistantCaller::Owner, true),
+        ("worker", AssistantCaller::Worker { drafts_outward: false }, false),
+        ("writer", AssistantCaller::Worker { drafts_outward: true }, false),
+        ("contact", AssistantCaller::Contact(contact.into()), false),
+    ] {
+        assert_eq!(allowed(name, &caller), offered, "{kind}");
+        assert_eq!(held_to(all.clone(), &caller).iter().any(|tool| tool.name == name), offered, "{kind}");
+        assert!(!listed(name, &caller), "{kind}: core");
+        let tiered = tiered(&caller);
+        assert!(!tiered.iter().any(|tool| tool.name == name), "{kind}: listed under the tiered surface");
+        if offered {
+            let unlisted: Vec<ToolSpec> = held_to(all.clone(), &caller).into_iter().filter(|tool| !tiered.iter().any(|listed| listed.name == tool.name)).collect();
+            for query in ["withdraw notice", "withdraw a stale notice", "stale notice"] {
+                let found = pill_hub::tools::find(&unlisted, &tiered, query, None);
+                let names: Vec<&str> = found["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
+                assert!(names.contains(&name), "{kind}: `{query}` finds {names:?}");
+            }
+        }
+    }
+    let post = all.iter().find(|tool| tool.name == "notice_post").unwrap();
+    assert!(post.input["properties"].get("supersedes").is_some(), "{}", post.input);
+    assert!(post.description.contains("`supersedes`"), "{}", post.description);
+    // Its first sentence fits a tiered `tool_find` blurb whole, so neither
+    // the `BLURB_MOST` blurb nor the `SENTENCE_MOST` call line cuts a word.
+    let blurb = pill_hub::tools::blurb(post);
+    assert!(!blurb.ends_with('…'), "{blurb}");
+    // "documents", never "docs", which reads as a Wiki doc.
+    let pin = all.iter().find(|tool| tool.name == "deliverable_pin").unwrap();
+    for tool in [post, pin] {
+        assert!(tool.description.contains("documents") && !tool.description.contains("docs"), "{}: {}", tool.name, tool.description);
+    }
+}
+
+/// `job_start` tells its model, whole, that a `pull` runs unasked only
+/// into the thread's own or working folder (`pull_lands_unasked`), its
+/// `pull.to` that landing elsewhere is asked first, and its whole
+/// description that a read-only `paths` folder is never such a folder.
+#[test]
+fn job_start_says_where_a_pull_lands_unasked() {
+    let all = every_tool();
+    let job = all.iter().find(|tool| tool.name == "job_start").expect("`job_start` is a tool");
+    assert!(job.description.contains("`pull` to own/working folder; else asked."), "{}", job.description);
+    assert!(job.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !job.description.ends_with('…'), "{}", job.description);
+    let input = job.input.to_string();
+    assert!(input.contains("Outside own/working folder: asked."), "{input}");
+    let whole = every_tool_uncompacted().into_iter().find(|tool| tool.name == "job_start").unwrap();
+    assert!(whole.description.contains("its cloud sandbox's workspace, never a read-only `paths` folder"), "{}", whole.description);
+}
+
+/// `branch_delete` (a `wip/<slug>` deleted on origin: a worker's own, the
+/// Hive's any) sits beside `branch_push`: a hub tool every tier that is
+/// offered `branch_push` is offered too, deferred, never core, a write,
+/// and compact; `branch_push` says `force_with_lease`.
+#[test]
+fn branch_delete_sits_beside_branch_push_deferred_and_compact() {
+    let all = every_tool();
+    let name = "branch_delete";
+    let tool = all.iter().find(|tool| tool.name == name).expect("`branch_delete` is a tool");
+    eprintln!("{name}: {} B as sent", sent(tool));
+    assert!(sent(tool) <= 1_024, "`{name}` is {} B as sent", sent(tool));
+    assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", tool.description);
+    assert!(!tool.reads, "a deletion is no read");
+    assert_eq!(compact_schema(tool.input.clone()), tool.input);
+    // One branch, or a batch of up to 50: neither field required alone.
+    assert!(tool.input.get("required").is_none_or(|r| r.as_array().is_some_and(Vec::is_empty)), "{}", tool.input);
+    for field in ["remote_branch", "remote_branches", "repo", "expected_sha", "expected_shas"] {
+        assert!(tool.input["properties"].get(field).is_some(), "{field}: {}", tool.input);
+    }
+    let push = all.iter().find(|tool| tool.name == "branch_push").unwrap();
+    assert!(push.input["properties"].get("force_with_lease").is_some(), "{}", push.input);
+    assert!(sent(push) <= 2_048, "`branch_push` is {} B as sent", sent(push));
+    assert!(WORKER_TOOLS.contains(&name) && pill_proto::tool_run::HUB_OWN_TOOLS.contains(&name));
+    assert!(!HIVE_ONLY_TOOLS.contains(&name) && !OWNER_ONLY_TOOLS.contains(&name));
+    let contact = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+    for (kind, caller) in [
+        ("worker", AssistantCaller::Worker { drafts_outward: false }),
+        ("writer", AssistantCaller::Worker { drafts_outward: true }),
+        ("hive", AssistantCaller::Hive),
+        ("home", AssistantCaller::Work),
+        ("owner", AssistantCaller::Owner),
+        ("contact", AssistantCaller::Contact(contact.into())),
+    ] {
+        assert_eq!(allowed(name, &caller), allowed("branch_push", &caller), "{kind}: offered as branch_push is");
+        assert_eq!(held_to(all.clone(), &caller).iter().any(|tool| tool.name == name), allowed("branch_push", &caller), "{kind}");
+        assert!(!listed(name, &caller), "{kind}: core");
+    }
+    assert!(allowed(name, &AssistantCaller::Worker { drafts_outward: false }), "a worker deletes its own wip branch");
+}
+
+/// Origin reached through the hub (#27605): `git_remote_refs` and
+/// `git_fetch` read (a reader is offered them), `git_tag` writes (held
+/// from a reader); each a hub tool every tier offered `branch_push` is
+/// offered too, deferred, never core, and compact.
+#[test]
+fn the_origin_tools_sit_beside_the_branch_tools_deferred_and_compact() {
+    let all = every_tool();
+    for (name, reads, fields) in [
+        ("git_remote_refs", true, &["kind", "prefix", "repo", "limit"][..]),
+        ("git_fetch", true, &["branch", "tag", "repo", "folder", "target_ref", "checkout", "unshallow"][..]),
+        ("git_tag", false, &["action", "tag", "handoff_id", "commit", "message", "expected_sha", "prefix", "repo", "limit"][..]),
+    ] {
+        let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is a tool"));
+        eprintln!("{name}: {} B as sent", sent(tool));
+        assert!(sent(tool) <= 1_536, "`{name}` is {} B as sent", sent(tool));
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", tool.description);
+        assert_eq!(tool.reads, reads, "{name}");
+        assert_eq!(compact_schema(tool.input.clone()), tool.input);
+        for field in fields {
+            assert!(tool.input["properties"].get(*field).is_some(), "{name} {field}: {}", tool.input);
+        }
+        assert!(WORKER_TOOLS.contains(&name) && pill_proto::tool_run::HUB_OWN_TOOLS.contains(&name), "{name}");
+        assert!(!HIVE_ONLY_TOOLS.contains(&name) && !OWNER_ONLY_TOOLS.contains(&name), "{name}");
+        let contact = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+        for (kind, caller) in [
+            ("worker", AssistantCaller::Worker { drafts_outward: false }),
+            ("writer", AssistantCaller::Worker { drafts_outward: true }),
+            ("hive", AssistantCaller::Hive),
+            ("home", AssistantCaller::Work),
+            ("owner", AssistantCaller::Owner),
+            ("contact", AssistantCaller::Contact(contact.into())),
+        ] {
+            assert_eq!(allowed(name, &caller), allowed("branch_push", &caller), "{name} {kind}: offered as branch_push is");
+            assert!(!listed(name, &caller), "{name} {kind}: core");
+        }
+    }
+}
+
+/// A worker whose `ask_raise` timed out checks whether it was kept with
+/// `record_rows`, listed to it (core): `tool_find` points it there first
+/// (`core: true`) by the words it would use ("list open asks", "open
+/// items", "list wakes", "list jobs"); `record_rows`' first paragraph names
+/// the collections it reads; "withdraw ask" leads with `ask_withdraw`,
+/// unlisted and found; and "list files" or "list accounts" never promote
+/// `record_rows`. Within the description cap, with no budget raised for it.
+#[test]
+fn a_worker_finds_record_rows_and_ask_withdraw() {
+    let caller = AssistantCaller::Worker { drafts_outward: false };
+    let all = every_tool();
+    let rows = all.iter().find(|tool| tool.name == "record_rows").expect("`record_rows` is a tool");
+    assert!(!rows.description.contains('\n'), "one paragraph: {}", rows.description);
+    assert!(rows.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", rows.description);
+    for collection in ["asks", "items", "outcomes", "notices", "wakes", "jobs", "threads", "projects", "roles", "rules", "routines", "channels"] {
+        assert!(rows.description.contains(&format!("`{collection}`")), "names `{collection}`: {}", rows.description);
+    }
+    assert!(!budget::OVER_BUDGET.iter().any(|(name, _)| *name == "record_rows"), "`record_rows` fits the plain budget");
+    let tiered = tiered(&caller);
+    let unlisted: Vec<ToolSpec> = held_to(all.clone(), &caller).into_iter().filter(|tool| !tiered.iter().any(|listed| listed.name == tool.name)).collect();
+    assert!(tiered.iter().any(|tool| tool.name == "record_rows"), "`record_rows` is listed to a worker (core)");
+    assert!(unlisted.iter().any(|tool| tool.name == "ask_withdraw"), "`ask_withdraw` is the worker's, unlisted");
+    let found_core = |query: &str| -> Vec<(String, bool)> {
+        let found = pill_hub::tools::find(&unlisted, &tiered, query, None);
+        found["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str().map(|name| (name.to_owned(), one["core"] == serde_json::json!(true)))).collect()
+    };
+    let found = |query: &str| -> Vec<String> { found_core(query).into_iter().map(|(name, _)| name).collect() };
+    for query in ["list open asks", "open items", "list wakes", "list jobs", "record rows", "read record rows", "record_rows"] {
+        let names = found_core(query);
+        assert_eq!(names.first(), Some(&("record_rows".to_owned(), true)), "`{query}` finds {names:?}");
+    }
+    for query in ["withdraw ask", "withdraw my ask"] {
+        let names = found(query);
+        assert_eq!(names.first().map(String::as_str), Some("ask_withdraw"), "`{query}` finds {names:?}");
+    }
+    for query in ["list files", "list accounts"] {
+        let names = found(query);
+        assert!(!names.iter().any(|name| name == "record_rows"), "`{query}` finds {names:?}");
+    }
+    // `tool_find` leads with `threads_index` for a read of threads, however
+    // it is said; a search of them keeps its own tool.
+    for query in ["list threads", "open threads", "show threads", "get threads", "read threads", "fetch threads", "threads list", "list my threads", "list active threads", "list running threads", "list all threads", "list project threads", "show project threads"] {
+        let names = found(query);
+        assert_eq!(names.first().map(String::as_str), Some("threads_index"), "`{query}` finds {names:?}");
+    }
+    for (query, tool) in [("find threads", "thread_find"), ("search threads", "threads_search")] {
+        let names = found(query);
+        assert_eq!(names.first().map(String::as_str), Some(tool), "`{query}` finds {names:?}");
+    }
+    // A word saying which rows (`updated`, `raised`) is no write.
+    let names = found("list updated items");
+    assert_eq!(names.first().map(String::as_str), Some("record_rows"), "{names:?}");
+    let names = found("list asks raised today");
+    assert!(names.iter().any(|name| name == "record_rows"), "{names:?}");
+    // A verb of another tool's (`open an item`, `change item status`) never
+    // leads with `record_rows`.
+    for query in ["open an item", "open an ask", "change item status", "change the job status", "add item description"] {
+        let names = found(query);
+        assert_ne!(names.first().map(String::as_str), Some("record_rows"), "`{query}` finds {names:?}");
+    }
+}
+
+/// `caller_in` reads a project's Hive, its workers and readers, and a
+/// thread outside every project from the record.
+#[test]
+fn caller_in_tells_a_projects_hive_from_its_workers() {
+    let mut store = SqliteStore::in_memory().unwrap();
+    let now = 1_800_000_000_000;
+    let member = store.init("A workspace", "The owner", now).unwrap();
+    let me = Actor::Member { member };
+    let mut n = 0;
+    let mut made = |store: &mut SqliteStore, by: Actor, command: Command| -> String {
+        n += 1;
+        match store.apply(&Envelope::new(format!("c{n}"), by, command), now).unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        }
+    };
+    let project: ProjectId = made(&mut store, me.clone(), Command::ProjectCreate(ProjectCreate { id: None, name: "Engineering".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })).parse().unwrap();
+    let workhorse = store
+        .all::<Role>()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project: of } if *of == project))
+        .unwrap()
+        .id;
+    let reader: RoleCreate = serde_json::from_value(json!({ "scope": { "kind": "project", "project": project }, "name": "Auditor", "text": "When code needs a careful read.", "reads_only": true })).unwrap();
+    let reader: RoleId = made(&mut store, me.clone(), Command::RoleCreate(reader)).parse().unwrap();
+    let talk: ThreadId = made(&mut store, me.clone(), Command::DiscussionCreate(DiscussionCreate { project: project.clone(), title: "Launch".into(), first_message: "Plan it".into(), mentions: vec![], from_thread: None })).parse().unwrap();
+    let hive = Actor::Thread { thread: talk.clone() };
+    let thread = |project: Option<&ProjectId>, role: Option<&RoleId>| -> ThreadCreate { serde_json::from_value(json!({ "project": project, "title": "A thread", "role": role })).unwrap() };
+    let writer: RoleCreate = serde_json::from_value(json!({ "scope": { "kind": "project", "project": project }, "name": "Writer", "text": "When text goes outside.", "drafts_outward": true })).unwrap();
+    let writer: RoleId = made(&mut store, me.clone(), Command::RoleCreate(writer)).parse().unwrap();
+    let task: ThreadId = made(&mut store, hive.clone(), Command::ThreadCreate(thread(Some(&project), Some(&workhorse)))).parse().unwrap();
+    let drafts: ThreadId = made(&mut store, hive.clone(), Command::ThreadCreate(thread(Some(&project), Some(&writer)))).parse().unwrap();
+    let audit: ThreadId = made(&mut store, hive, Command::ThreadCreate(thread(Some(&project), Some(&reader)))).parse().unwrap();
+    let plain: ThreadId = made(&mut store, me.clone(), Command::ThreadCreate(thread(Some(&project), None))).parse().unwrap();
+    let home: ThreadId = made(&mut store, me, Command::ThreadCreate(thread(None, None))).parse().unwrap();
+    assert_eq!(caller_in(&store, &talk).unwrap(), AssistantCaller::Hive);
+    assert_eq!(caller_in(&store, &task).unwrap(), AssistantCaller::Worker { drafts_outward: false });
+    assert_eq!(caller_in(&store, &audit).unwrap(), AssistantCaller::Worker { drafts_outward: false });
+    // Its role writes outside: a worker that may send on a channel.
+    let drafting = caller_in(&store, &drafts).unwrap();
+    assert_eq!(drafting, AssistantCaller::Worker { drafts_outward: true });
+    assert!(allowed("channel_send", &drafting) && allowed("channel_sent", &drafting) && allowed("thread_create", &drafting) && allowed("discussion_create", &drafting));
+    let plain_worker = caller_in(&store, &task).unwrap();
+    assert!(!allowed("channel_send", &plain_worker) && !allowed("channel_sent", &plain_worker));
+    // A member's own thread in a project, made without a role, is given
+    // the project's Hive role by the record: its Hive, as the runner seats
+    // it.
+    let hive_role = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Hive) && matches!(&r.scope, pill_proto::Scope::Project { project: of } if *of == project)).unwrap().id;
+    let plain_row = store.find::<pill_proto::Thread>(plain.as_str()).unwrap().unwrap();
+    assert_eq!(plain_row.role.as_ref(), Some(&hive_role));
+    assert_eq!(caller_in(&store, &plain).unwrap(), AssistantCaller::Hive);
+    // A helper of the Hive in the workhorse role is a worker.
+    let helper: ThreadCreate = serde_json::from_value(json!({ "project": project, "title": "Helper", "role": workhorse, "parent": { "thread": talk, "as": "helper" } })).unwrap();
+    let helper: ThreadId = made(&mut store, Actor::Thread { thread: talk.clone() }, Command::ThreadCreate(helper)).parse().unwrap();
+    assert_eq!(caller_in(&store, &helper).unwrap(), AssistantCaller::Worker { drafts_outward: false });
+    // Helpers of the Hive in its own role, one under the next: the Hive's
+    // seat as far as the helper walk sees to the chain's end, and past it
+    // read-only (fail closed), as the runner seats them (`seat_of`).
+    let limit = pill_proto::rows::HELPER_WALK_LIMIT;
+    let mut chain = vec![talk.clone()];
+    for _ in 0..limit {
+        let up = chain.last().unwrap().clone();
+        let below: ThreadCreate = serde_json::from_value(json!({ "project": project, "title": "Helper", "role": hive_role, "parent": { "thread": up, "as": "helper" } })).unwrap();
+        chain.push(made(&mut store, Actor::Thread { thread: up }, Command::ThreadCreate(below)).parse().unwrap());
+    }
+    assert_eq!(caller_in(&store, &chain[1]).unwrap(), AssistantCaller::Hive);
+    assert_eq!(caller_in(&store, &chain[limit - 1]).unwrap(), AssistantCaller::Hive, "the walk sees this chain to its end");
+    assert_eq!(caller_in(&store, &chain[limit]).unwrap(), AssistantCaller::Worker { drafts_outward: false }, "a chain too deep to walk is no Hive");
+    // A reader starts no Hive-role helper at all (`may::start`: the
+    // project's Hive role is the Hive's, and a reader starts none that
+    // writes; itm_01M9FBT71B51DMVZ7Q2BDF7PQ3).
+    let under_reader: ThreadCreate = serde_json::from_value(json!({ "project": project, "title": "Helper", "role": hive_role, "parent": { "thread": audit, "as": "helper" } })).unwrap();
+    let refused = store.apply(&Envelope::new("c-under-reader".to_owned(), Actor::Thread { thread: audit.clone() }, Command::ThreadCreate(under_reader)), now).unwrap_err();
+    assert!(matches!(&refused, pill_proto::Rejected::RoleMayNot { .. }), "{refused:?}");
+    assert_eq!(caller_in(&store, &home).unwrap(), AssistantCaller::Work);
+    // A thread the record does not have: a thread of work, as before.
+    assert_eq!(caller_in(&store, &ThreadId::parse("thr_01JD0000000000000000000009").unwrap()).unwrap(), AssistantCaller::Work);
+}
+
+// ------------------------------------------------------------ the tiered surface
+
+/// What each caller is listed under the tiered surface: its tier's core
+/// list, every flat-only tool it may call, and `tool_find` and `tool_run`,
+/// from its full list as the hub holds it (every tool, held to the caller;
+/// channels that do everything, so every channel tool it may call is in).
+fn tiered(caller: &AssistantCaller) -> Vec<ToolSpec> {
+    listed_for(held_to(every_tool(), caller), caller, ToolSurface::Tiered)
+}
+
+/// Each caller under the tiered surface, by name, with its quotas: at most
+/// so many tools and so many bytes as sent (`tool_find` and `tool_run` in
+/// both). A contact's conversation is listed its few tools whole.
+mod quotas {
+    pub const WORKER: (usize, usize) = (24, 24_576);
+    pub const WRITER: (usize, usize) = (28, 28_672);
+    pub const HIVE: (usize, usize) = (40, 49_152);
+    pub const HOME: (usize, usize) = (45, 57_344);
+    /// A Hive Review of the wiki, in a cloud sandbox or not (WB-4A).
+    pub const WIKI_REVIEW: (usize, usize) = (26, 28_672);
+}
+
+/// A caller by name, with its quotas (none: listed whole).
+type Named = (&'static str, AssistantCaller, Option<(usize, usize)>);
+
+fn callers() -> Vec<Named> {
+    let contact = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+    vec![
+        ("worker", AssistantCaller::Worker { drafts_outward: false }, Some(quotas::WORKER)),
+        ("writer", AssistantCaller::Worker { drafts_outward: true }, Some(quotas::WRITER)),
+        ("hive", AssistantCaller::Hive, Some(quotas::HIVE)),
+        ("home", AssistantCaller::Work, Some(quotas::HOME)),
+        ("owner", AssistantCaller::Owner, Some(quotas::HOME)),
+        ("contact", AssistantCaller::Contact((contact).into()), None),
+    ]
+}
+
+/// The tools named as allowed to keep a `oneOf` in a core list: each one a
+/// shape the record takes as it is (an item's holder, a row's filter), kept
+/// as small as it can be.
+const CORE_ONE_OF: &[&str] = &[
+    // How an item is closed: done with its proof, or dropped with why.
+    "item_close",
+    // The Hive's and Home's: what an item is filed for and who holds it, a
+    // message's target, and a project's or a discussion's first settings.
+    // (`thread_create` keeps none since its tool shows no `origin`.)
+    "item_file",
+    "thread_send",
+    "project_create",
+    "discussion_create",
+    // The owner's answer to an agent-to-agent message: handled, replied or
+    // escalated, each with what it needs.
+    "assistant_a2a_reply",
+];
+
+/// Workspace setup, never in any core list: what a thread finds with
+/// `tool_find` when it needs it, and the record asks the owner of anyway.
+const WORKSPACE_ADMIN: &[&str] = &[
+    "harness_", "dictation_", "fleet_", "api_provider_", "account_", "accounts_", "node_", "device_", "token_", "member_", "compartment_", "git_account_", "plugin_", "plugins_", "settings_", "usage_",
+    "workspace_", "secret_", "secrets_", "sandbox_provider_", "provider_", "providers_", "pill_router_", "model_", "contact_", "reach_", "hub_",
+];
+
+/// CB-4: a project's Hive check-in is listed the Hive's core and its own
+/// compact management tools (`CHECK_IN_LISTED`), still within the Hive's
+/// tiered quotas: at most 40 tools and 48 KiB as sent. Every promoted tool
+/// is in the list, and it is the Hive's core list and those alone.
+#[test]
+fn a_check_in_is_listed_within_the_hives_quotas() {
+    let hive = AssistantCaller::Hive;
+    let (most_tools, most_bytes) = quotas::HIVE;
+    let plain = tiered(&hive);
+    let list = listed_for_with(held_to(every_tool(), &hive), &hive, ToolSurface::Tiered, CHECK_IN_LISTED);
+    let names: Vec<&str> = list.iter().map(|tool| tool.name.as_str()).collect();
+    eprintln!("TIERED hive: {} tools, {} bytes as sent", plain.len(), as_sent(&plain));
+    eprintln!("TIERED check-in: {} tools, {} bytes as sent (+{} B): {}", list.len(), as_sent(&list), as_sent(&list) - as_sent(&plain), names.join(", "));
+    for name in CHECK_IN_LISTED {
+        assert!(names.contains(name), "{name} is listed to a check-in");
+    }
+    assert_eq!(list.len(), plain.len() + CHECK_IN_LISTED.len(), "the Hive's core and the check-in's own: {names:?}");
+    assert!(list.len() <= most_tools, "a check-in is listed {} tools, at most {most_tools}", list.len());
+    assert!(as_sent(&list) <= most_bytes, "a check-in is listed {} bytes as sent, at most {most_bytes}", as_sent(&list));
+}
+
+/// WB-4A: a Hive Review of the wiki is listed its own core
+/// (`WIKI_REVIEW_CORE`), not the Hive's: at most 26 tools and 28 KiB as
+/// sent, a cloud sandbox's file reads among them, and leaner than the Hive's
+/// core with the review's tools beside it, as it was listed before. The rest of the Hive's tools are in `tool_find`'s
+/// index, and nothing it is held from is listed or found.
+#[test]
+fn a_wiki_review_is_listed_its_lean_core_within_its_quotas() {
+    let hive = AssistantCaller::Hive;
+    let (most_tools, most_bytes) = quotas::WIKI_REVIEW;
+    let mut held = held_to(every_tool(), &hive);
+    held.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
+    let beside = listed_for_with(held.clone(), &hive, ToolSurface::Tiered, WIKI_REVIEW_CORE);
+    for in_sandbox in [false, true] {
+        let list = listed_for_as(held.clone(), &hive, ToolSurface::Tiered, &Listing::wiki_review(in_sandbox));
+        let names: Vec<&str> = list.iter().map(|tool| tool.name.as_str()).collect();
+        eprintln!("TIERED wiki review (sandbox: {in_sandbox}): {} tools, {} bytes as sent (beside the Hive's core: {} tools, {} bytes): {}", list.len(), as_sent(&list), beside.len(), as_sent(&beside), names.join(", "));
+        let mut sizes: Vec<(usize, &str)> = list.iter().map(|tool| (sent(tool), tool.name.as_str())).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        eprintln!("TIERED wiki review, by size: {sizes:?}");
+        assert!(list.len() <= most_tools && list.len() < beside.len(), "a wiki review is listed {} tools, at most {most_tools}", list.len());
+        assert!(as_sent(&list) <= most_bytes && as_sent(&list) < as_sent(&beside), "a wiki review is listed {} bytes as sent, at most {most_bytes}", as_sent(&list));
+        assert!(list.len() < quotas::HIVE.0 && as_sent(&list) < quotas::HIVE.1);
+        assert_eq!(&names[..2], &[TOOL_FIND, TOOL_RUN]);
+        for name in WIKI_REVIEW_CORE {
+            assert!(names.contains(name), "{name} is listed to a wiki review");
+        }
+        for name in WIKI_REVIEW_HELD.iter().chain(&["sandbox_preview", "channel_send", "item_claim", "board_post", "thread_send", "job_start", "wiki_check_watch_paths"]) {
+            assert!(!names.contains(name), "{name} is listed to a wiki review");
+        }
+        let find = &list[0];
+        assert!(find.description.len() <= FIND_INDEX_BYTES, "`tool_find` says {} bytes", find.description.len());
+        for tool in held.iter().filter(|tool| !names.contains(&tool.name.as_str())) {
+            assert!(find.description.contains(&format!("\n{} (", family_of(&tool.name))), "the family of `{}` is not in the index", tool.name);
+        }
+    }
+}
+
+#[test]
+fn every_caller_is_listed_its_core_within_its_quotas() {
+    // Each tool named to keep a `oneOf` keeps one in some core list as
+    // served (inlined and cleaned): a name that no longer does leaves.
+    let mut kept_one_of = HashSet::new();
+    for (kind, caller, quota) in callers() {
+        let held = held_to(every_tool(), &caller);
+        let list = tiered(&caller);
+        let names: Vec<&str> = list.iter().map(|tool| tool.name.as_str()).collect();
+        eprintln!("TIERED {kind}: {} tools, {} bytes as sent: {}", list.len(), as_sent(&list), names.join(", "));
+        let Some((most_tools, most_bytes)) = quota else {
+            // A contact's conversation: its few tools whole, never the two.
+            assert_eq!(list, held, "{kind}");
+            assert!(!names.contains(&TOOL_FIND) && !names.contains(&TOOL_RUN), "{kind}");
+            continue;
+        };
+        assert!(list.len() <= most_tools, "{kind} is listed {} tools, at most {most_tools}", list.len());
+        assert!(as_sent(&list) <= most_bytes, "{kind} is listed {} bytes as sent, at most {most_bytes}", as_sent(&list));
+        // `tool_find` and `tool_run` first, the rest by name.
+        assert_eq!(&names[..2], &[TOOL_FIND, TOOL_RUN], "{kind}");
+        let rest: Vec<&str> = names[2..].to_vec();
+        let mut sorted = rest.clone();
+        sorted.sort_unstable();
+        assert_eq!(rest, sorted, "{kind}: the core list is by name");
+        // The same caller is always listed the same, byte for byte.
+        assert_eq!(serde_json::to_vec(&list).unwrap(), serde_json::to_vec(&tiered(&caller)).unwrap(), "{kind}");
+        // Listed is never more than allowed, and every listed tool but the
+        // two is one the caller holds.
+        for name in &rest {
+            assert!(allowed(name, &caller) && listed(name, &caller), "{kind}: {name}");
+            assert!(held.iter().any(|tool| tool.name == *name), "{kind}: {name}");
+        }
+        // Every flat-only tool it may call is listed.
+        for tool in &held {
+            if flat_only(&tool.name) {
+                assert!(names.contains(&tool.name.as_str()), "{kind}: flat-only `{}` is not listed", tool.name);
+            }
+        }
+        // No workspace setup in any core list.
+        for name in &rest {
+            assert!(!WORKSPACE_ADMIN.iter().any(|prefix| name.starts_with(prefix)), "{kind} is listed `{name}`, the workspace's setup");
+        }
+        // Schemas whole: no `$ref` or `$defs`, and a `oneOf` only where named.
+        for tool in &list {
+            let text = tool.input.to_string();
+            assert!(!text.contains("\"$ref\"") && !text.contains("\"$defs\""), "{kind}: `{}` keeps a reference", tool.name);
+            if text.contains("\"oneOf\"") {
+                assert!(CORE_ONE_OF.contains(&tool.name.as_str()), "{kind}: `{}` keeps a oneOf", tool.name);
+                kept_one_of.insert(tool.name.clone());
+            }
+        }
+        // `tool_find`'s index of the rest fits its 1.5 KB.
+        let find = &list[0];
+        assert!(find.description.len() <= FIND_INDEX_BYTES, "{kind}: `tool_find` says {} bytes", find.description.len());
+        eprintln!("TIERED {kind}: tool_find's description {} bytes", find.description.len());
+        assert!(find.reads && !list[1].reads, "{kind}");
+        // Every family of the rest is in its index.
+        let unlisted: Vec<&ToolSpec> = held.iter().filter(|tool| !listed(&tool.name, &caller)).collect();
+        assert!(!unlisted.is_empty(), "{kind}");
+        for tool in &unlisted {
+            assert!(find.description.contains(&format!("\n{} (", family_of(&tool.name))), "{kind}: the family of `{}` is not in the index", tool.name);
+        }
+    }
+    let named: HashSet<String> = CORE_ONE_OF.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(kept_one_of, named, "CORE_ONE_OF is the core tools that keep a oneOf, no more");
+    // The quotas the brief sets, for reference.
+    assert_eq!(quotas::WORKER, (24, 24 * 1024));
+    assert_eq!(quotas::WRITER, (28, 28 * 1024));
+    assert_eq!(quotas::HIVE, (40, 48 * 1024));
+    assert_eq!(quotas::HOME, (45, 56 * 1024));
+}
+
+/// Each tier's core list holds the one below it, and a writer's is a
+/// worker's with the channel's outward tools.
+#[test]
+fn each_tiers_core_holds_the_one_below_it() {
+    let names = |caller: &AssistantCaller| tiered(caller).into_iter().map(|tool| tool.name).collect::<HashSet<String>>();
+    let (worker, writer, hive, home, owner) =
+        (names(&AssistantCaller::Worker { drafts_outward: false }), names(&AssistantCaller::Worker { drafts_outward: true }), names(&AssistantCaller::Hive), names(&AssistantCaller::Work), names(&AssistantCaller::Owner));
+    assert!(worker.is_subset(&writer) && worker.is_subset(&hive) && hive.is_subset(&home), "worker {worker:?}\nhive {hive:?}\nhome {home:?}");
+    // The owner's own assistant: Home's core and its answer to every
+    // agent-to-agent message, which only the owner is allowed.
+    assert_eq!(owner.difference(&home).map(String::as_str).collect::<Vec<_>>(), ["assistant_a2a_reply"], "{owner:?}");
+    assert!(home.is_subset(&owner));
+    let outward: HashSet<String> = writer.difference(&worker).cloned().collect();
+    assert!(outward.iter().all(|name| OUTWARD_TOOLS.contains(&name.as_str())), "{outward:?}");
+    for wanted in ["channel_send", "channel_react", "channel_edit", "channel_unsend"] {
+        assert!(writer.contains(wanted), "a writer is listed {wanted}");
+    }
+    for wanted in ["item_claim", "item_renew", "item_close", "item_stuck", "board_post", "board_reply", "board_read", "board_task_move", "wiki_read", "ask_raise", "job_start", "tool_find", "tool_run", "record_rows"] {
+        assert!(worker.contains(wanted), "a worker is listed {wanted}");
+    }
+    // A worker reads the full body of the item it claimed (and its asks,
+    // wakes and jobs) with `record_rows` directly, as every tier above it.
+    for (kind, list) in [("writer", &writer), ("hive", &hive), ("home", &home), ("owner", &owner)] {
+        assert!(list.contains("record_rows"), "{kind} is not listed record_rows");
+    }
+    // MCP Surface Phase 3: a board task's moves are one core tool; each
+    // single-transition tool it runs stays a worker's, deferred (found with
+    // `tool_find`, run by name), and costs no core bytes.
+    let held: HashSet<String> = held_to(every_tool(), &AssistantCaller::Worker { drafts_outward: false }).into_iter().map(|tool| tool.name).collect();
+    for deferred in ["board_task_renew", "board_task_complete", "board_task_fail", "board_task_block", "board_task_release", "board_task_unblock", "board_task_reopen", "board_task_cancel"] {
+        assert!(held.contains(deferred) && !worker.contains(deferred), "`{deferred}` is a worker's, deferred");
+    }
+    for wanted in ["item_file", "thread_create", "outcome_propose", "board_task_create", "record_rows"] {
+        assert!(hive.contains(wanted), "the Hive is listed {wanted}");
+    }
+    // Every tier is listed `thread_answer_peer`: a peer question is said in
+    // a turn's note and wakes a thread (`runner`) for every thread that may
+    // answer it, and an answer should never be a `tool_find` away.
+    for (kind, list) in [("worker", &worker), ("writer", &writer), ("hive", &hive), ("home", &home), ("owner", &owner)] {
+        assert!(list.contains("thread_answer_peer"), "{kind} is not listed thread_answer_peer");
+    }
+    for wanted in ["project_create", "discussion_create", "channel_send"] {
+        assert!(home.contains(wanted), "Home is listed {wanted}");
+    }
+}
+
+/// A worker under the tiered surface is listed `record_rows`, so it reads
+/// the full body of the item it claimed (`id` + `view: "full"`) with no
+/// `tool_find` or `tool_run`; one that looks with `tool_find` anyway, in a
+/// family of the record's rows or none, is told it first (`core: true`)
+/// for a read of items, asks, wakes or jobs, and never for a write or a
+/// read of closed items (`items_closed`'s). No quota grows for it.
+#[test]
+fn a_tiered_worker_is_listed_record_rows_and_tool_find_points_reads_of_rows_at_it() {
+    let worker = AssistantCaller::Worker { drafts_outward: false };
+    assert_eq!(pill_proto::reads::read_core("record.rows"), Some(Core::Worker));
+    assert!(listed("record_rows", &worker) && allowed("record_rows", &worker));
+    let core = tiered(&worker);
+    assert!(core.iter().any(|tool| tool.name == "record_rows"), "a tiered worker is listed record_rows");
+    let rows = core.iter().find(|tool| tool.name == "record_rows").unwrap();
+    let first = first_paragraph(&rows.description);
+    for said in ["`items`", "full item body", "`id`", "`view: \"full\"`", "`asks`", "`outcomes`", "`notices`", "`wakes`", "`jobs`", "`threads`", "`projects`", "`roles`", "`rules`", "`routines`", "`channels`"] {
+        assert!(first.contains(said), "{said:?}: {first}");
+    }
+    assert!(first.chars().count() <= TOOL_DESCRIPTION_CHARS && !first.contains('\n'), "{first}");
+    let unlisted: Vec<ToolSpec> = held_to(every_tool(), &worker).into_iter().filter(|tool| !core.iter().any(|listed| listed.name == tool.name)).collect();
+    let names = |found: &Value| -> Vec<(String, bool)> { found["matches"].as_array().unwrap().iter().map(|one| (one["name"].as_str().unwrap().to_owned(), one["core"] == json!(true))).collect() };
+    for (query, family) in [
+        ("read item body", None),
+        ("item body", None),
+        ("get item", None),
+        ("open items", None),
+        ("list open asks", None),
+        ("list wakes", None),
+        ("list jobs", None),
+        ("read item body", Some("item")),
+        ("read item body", Some("items")),
+        ("list open asks", Some("asks")),
+        ("list wakes", Some("wakes")),
+        ("list jobs", Some("jobs")),
+        // The family says the collection: a read alone reads it.
+        ("read body", Some("item")),
+        ("full body", Some("item")),
+        ("show", Some("jobs")),
+        ("check jobs", None),
+        ("job status", None),
+        ("find item", None),
+        ("item description", None),
+    ] {
+        let found = pill_hub::tools::find(&unlisted, &core, query, family);
+        let said = names(&found);
+        assert_eq!(said.first(), Some(&("record_rows".to_owned(), true)), "`{query}` ({family:?}): {found}");
+        assert!(found["note"].as_str().unwrap().contains("`core: true`"), "{found}");
+    }
+    // A write, or closed items: never `record_rows`, and closed items
+    // are `items_closed`'s first.
+    for query in [
+        "close item",
+        "file item",
+        "withdraw ask",
+        "schedule wake",
+        "closed items",
+        "read closed items",
+        "list done tasks",
+        "open a new thread",
+        "open new item",
+        "write the item spec",
+        "start a full job",
+        "file a task with the full spec",
+        "read job log",
+        "show job logs",
+        "read thread transcript",
+    ] {
+        for family in [None, Some("item"), Some("asks"), Some("wakes"), Some("jobs")] {
+            let found = pill_hub::tools::find(&unlisted, &core, query, family);
+            assert!(!names(&found).iter().any(|(name, _)| name == "record_rows"), "`{query}` ({family:?}) finds record_rows: {found}");
+        }
+    }
+    for query in ["closed items", "read closed items"] {
+        let found = pill_hub::tools::find(&unlisted, &core, query, None);
+        assert_eq!(names(&found).first().map(|(name, _)| name.as_str()), Some("items_closed"), "`{query}`: {found}");
+    }
+    // A family alone lists its own tools, never `record_rows`.
+    for family in ["item", "asks", "wakes", "jobs"] {
+        let found = pill_hub::tools::find(&unlisted, &core, "", Some(family));
+        assert!(!names(&found).iter().any(|(name, _)| name == "record_rows"), "{family}: {found}");
+    }
+}
+
+/// Under the full surface every caller is listed exactly what it was in
+/// Phase 1, and never `tool_find` or `tool_run`.
+#[test]
+fn the_full_surface_lists_every_allowed_tool_as_before() {
+    for (kind, caller, _) in callers() {
+        let held = held_to(every_tool(), &caller);
+        let list = listed_for(held.clone(), &caller, ToolSurface::Full);
+        assert_eq!(list, held, "{kind}");
+        assert!(!list.iter().any(|tool| META_TOOLS.contains(&tool.name.as_str())), "{kind}");
+    }
+}
+
+/// Every name a core tier or `FLAT_ONLY` declares is a command or a read
+/// threads are offered: none stale, none twice.
+#[test]
+fn every_declared_core_tool_is_one_threads_are_offered() {
+    let all: HashSet<String> = every_tool().into_iter().map(|tool| tool.name).collect();
+    let mut seen = HashSet::new();
+    for (name, _) in pill_proto::command::COMMAND_CORE.iter().chain(pill_proto::reads::READ_CORE) {
+        assert!(seen.insert(*name), "`{name}` is declared twice");
+        assert!(all.contains(&pill_hub::tools::tool_name(name)), "`{name}` is declared core and is no tool");
+    }
+    // The tools a lazy harness is told first, in order, for each tier:
+    // each a tool, once.
+    for tier in [Core::Worker, Core::Hive, Core::Home] {
+        let mut first = HashSet::new();
+        for name in pill_proto::command::first_reached(tier) {
+            assert!(first.insert(*name), "`{name}` is first reached twice ({tier:?})");
+            assert!(all.contains(&pill_hub::tools::tool_name(name)), "`{name}` is first reached ({tier:?}) and is no tool");
+        }
+    }
+    // The tool that marks a project's thread as its Hive for a lazy
+    // opening: Hive core, the Hive's under both surfaces, never a worker's
+    // (who is offered `thread_create` for its own helpers).
+    let marker = pill_proto::command::HIVE_TIER_MARKER;
+    let marker_tool = pill_hub::tools::tool_name(marker);
+    assert!(all.contains(&marker_tool), "`{marker}` is no tool");
+    assert_eq!(pill_proto::command::command_core(marker), Some(Core::Hive), "`{marker}` is Hive core");
+    assert!(allowed(&marker_tool, &AssistantCaller::Hive) && listed(&marker_tool, &AssistantCaller::Hive), "the Hive is listed `{marker_tool}`");
+    for worker in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
+        assert!(!allowed(&marker_tool, &worker), "a worker is offered `{marker_tool}`");
+    }
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let hive = listed_for(held_to(every_tool(), &AssistantCaller::Hive), &AssistantCaller::Hive, surface);
+        assert!(hive.iter().any(|tool| tool.name == marker_tool), "{surface:?}: the Hive's list lacks `{marker_tool}`");
+        let worker = AssistantCaller::Worker { drafts_outward: true };
+        let list = listed_for(held_to(every_tool(), &worker), &worker, surface);
+        assert!(!list.iter().any(|tool| tool.name == marker_tool), "{surface:?}: a worker's list holds `{marker_tool}`");
+    }
+    for name in pill_proto::command::FLAT_ONLY {
+        assert!(all.contains(&pill_hub::tools::tool_name(name)), "`{name}` is declared flat only and is no tool");
+        assert!(pill_proto::command::command_core(name).is_none(), "`{name}` is flat only and core both");
+    }
+}
+
+// ------------------------------------------------------------ a lazy opening
+
+/// What a lazy harness's opening may take of schemas, and the most one may
+/// take (`node::lazy_tools::BUDGET` and `PER_TOOL_MAX`: the node is not a
+/// dependency of the hub, so said again here; its own tests hold the two).
+const LAZY_BUDGET: usize = 16 * 1024;
+const LAZY_PER_TOOL_MAX: usize = 6 * 1024;
+
+/// The bytes of a tool's input schema as a lazy opening says it.
+fn lazy_input(tool: &ToolSpec) -> usize {
+    if tool.input.is_object() { bytes(&tool.input) } else { bytes(&json!({ "type": "object" })) }
+}
+
+/// How early `node::lazy_tools::rank` says a tool's schema to a thread of
+/// `tier` (said again here: the node is not a dependency of the hub):
+/// `tool_find` and `tool_run` first, then the tier's first reached in
+/// order, then the core lists and flat-only tools; Home never a project's
+/// core. None: it stays lazy.
+fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
+    use pill_proto::command::{first_reached, COMMAND_CORE, FLAT_ONLY};
+    use pill_proto::reads::READ_CORE;
+    if let Some(at) = [TOOL_FIND, TOOL_RUN].iter().position(|meta| *meta == name) {
+        return Some((0, at));
+    }
+    let named = |declared: &str| declared.replace('.', "_") == name;
+    if let Some(at) = first_reached(tier).iter().position(|declared| named(declared)) {
+        return Some((1, at));
+    }
+    let core = COMMAND_CORE.iter().chain(READ_CORE).find(|(declared, _)| named(declared)).map(|(_, core)| *core);
+    let flat = FLAT_ONLY.iter().any(|declared| named(declared));
+    let rank = match (tier, core) {
+        (Core::Home, Some(Core::Home)) => 3,
+        (Core::Home, _) if flat => 2,
+        (Core::Home, _) => return None,
+        (_, Some(Core::Worker)) => 2,
+        _ if flat => 3,
+        (_, Some(Core::Hive)) => 4,
+        (_, Some(Core::Home)) => 5,
+        (_, None) => return None,
+    };
+    Some((rank, 0))
+}
+
+/// The tier `node::lazy_tools::tier` reads from a project thread's list:
+/// the Hive's when it is offered `HIVE_TIER_MARKER`, else a worker's.
+fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
+    let marker = pill_hub::tools::tool_name(pill_proto::command::HIVE_TIER_MARKER);
+    if !in_project {
+        Core::Home
+    } else if list.iter().any(|tool| tool.name == marker) {
+        Core::Hive
+    } else {
+        Core::Worker
+    }
+}
+
+/// What `node::lazy_tools::note` says of a list: each ranked schema under
+/// the per-tool cap, by rank, then size, then place in the list, each taken
+/// while it fits the budget and passed over when it does not (the next
+/// still tried). The names said, in that order, and the bytes they take.
+fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
+    let mut ranked: Vec<((u8, usize), usize, usize, &str)> = Vec::new();
+    for (at, tool) in list.iter().enumerate() {
+        let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
+        let size = lazy_input(tool);
+        if size <= LAZY_PER_TOOL_MAX {
+            ranked.push((rank, size, at, tool.name.as_str()));
+        }
+    }
+    ranked.sort();
+    let (mut used, mut said) = (0usize, Vec::new());
+    for (_, size, _, name) in ranked {
+        if used + size > LAZY_BUDGET {
+            continue;
+        }
+        used += size;
+        said.push(name.to_owned());
+    }
+    (said, used)
+}
+
+/// The Hive's first reached tools through `board_post`, in order: what a
+/// lazy opening tells it at least on the full surface.
+const HIVE_FULL: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
+
+/// With the hub's own schemas, under the full surface and the tiered one
+/// alike, every tool a tier reaches for first is small enough to be said
+/// (under the per-tool cap), and the opening a lazy harness is told (as
+/// `node::lazy_tools::note` packs it) holds each tier's everyday tools: a
+/// thread outside every project how to start, tell and find a helper and
+/// ask a second opinion, and never a project's items, board or wiki; a
+/// project's Hive its helpers beside the board and items it coordinates
+/// with, `item_file` (trimmed) too where the tiered list leaves room; a
+/// worker its everyday tools, as before.
+#[test]
+fn lazy_first_reached_fit_the_opening() {
+    type Case = (&'static str, Core, AssistantCaller, ToolSurface, &'static [&'static str]);
+    const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
+    const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
+    // `item_file` (trimmed, 4.9 KB) is under the per-tool cap, but after
+    // the everyday board and item tools ranked before it, it does not fit
+    // the tiered Hive's budget: passed over, still found and read lazily.
+    const HIVE_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+    const WORKER_FULL: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "item_claim", "item_close", "board_post", "board_reply"];
+    // Listed its core alone: `thread_register` and `recall_ask` are run
+    // through `tool_run`, so never said; `record_rows` (core, to read the
+    // full body of the item it claimed) is said third, as it is reached.
+    const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "wiki_read", "record_rows", "board_read", "item_claim", "item_close", "board_post", "board_reply", "item_renew"];
+    let worker = AssistantCaller::Worker { drafts_outward: false };
+    let cases: Vec<Case> = vec![
+        ("home", Core::Home, AssistantCaller::Work, ToolSurface::Full, HOME_FULL),
+        ("home", Core::Home, AssistantCaller::Work, ToolSurface::Tiered, HOME_TIERED),
+        ("owner", Core::Home, AssistantCaller::Owner, ToolSurface::Full, HOME_FULL),
+        ("owner", Core::Home, AssistantCaller::Owner, ToolSurface::Tiered, HOME_TIERED),
+        ("hive", Core::Hive, AssistantCaller::Hive, ToolSurface::Full, HIVE_FULL),
+        ("hive", Core::Hive, AssistantCaller::Hive, ToolSurface::Tiered, HIVE_TIERED),
+        ("worker", Core::Worker, worker.clone(), ToolSurface::Full, WORKER_FULL),
+        ("worker", Core::Worker, worker, ToolSurface::Tiered, WORKER_TIERED),
+    ];
+    for (kind, tier, caller, surface, wanted) in cases {
+        let list = listed_for(held_to(every_tool(), &caller), &caller, surface);
+        // The tier the node reads from the turn and this list.
+        assert_eq!(lazy_tier(tier != Core::Home, &list), tier, "{kind} {surface:?}");
+        // Every first reached one listed is under the per-tool cap.
+        for name in pill_proto::command::first_reached(tier) {
+            let name = pill_hub::tools::tool_name(name);
+            let Some(tool) = list.iter().find(|tool| tool.name == name) else { continue };
+            let size = lazy_input(tool);
+            eprintln!("LAZY {kind} {surface:?}: {name} {size} B");
+            assert!(size <= LAZY_PER_TOOL_MAX, "{kind} {surface:?}: `{name}` is {size} B, over the {LAZY_PER_TOOL_MAX} B one schema may take");
+        }
+        for tool in list.iter().filter(|tool| lazy_rank(&tool.name, tier).is_some()) {
+            eprintln!("LAZY-SIZE {kind} {surface:?}: {} {}", tool.name, lazy_input(tool));
+        }
+        let (said, used) = lazy_opening(&list, tier);
+        eprintln!("LAZY {kind} {surface:?}: {used} B of {LAZY_BUDGET}: {}", said.join(", "));
+        assert!(used <= LAZY_BUDGET, "{kind} {surface:?}: {used}");
+        for name in wanted {
+            assert!(said.iter().any(|said| said == name), "{kind} {surface:?}: `{name}` is not said in {used} B: {}", said.join(", "));
+        }
+        // Outside every project, never a project's items, board or wiki.
+        if tier == Core::Home {
+            for name in &said {
+                assert!(!["item_", "board_", "wiki_"].iter().any(|prefix| name.starts_with(prefix)), "{kind} {surface:?} is told `{name}`");
+            }
+        }
+    }
+}
+
+/// The tools a Hive coordinates by: its handoffs, merge posts and
+/// decisions (`board_post`, `board_reply`), the tasks it files
+/// (`item_file`) and the owner's decisions it asks for (`ask_raise`).
+const HIVE_ALWAYS_FIRST_REACHED: &[&str] = &["board.post", "board.reply", "item.file", "ask.raise"];
+
+/// What the Hive's first reached tools through `board_post` leave of
+/// [`LAZY_BUDGET`] on the full surface, at least: without it, a few more
+/// words in any of them would drop `board_post` from the opening.
+const HIVE_PREFIX_SPARE: usize = 1_024;
+
+/// A ratchet on the Hive's first reached tools: whatever else grows or is
+/// demoted, the tools it coordinates by stay in `HIVE_FIRST_REACHED`, each
+/// listed to the Hive under both surfaces and under the per-tool cap (so a
+/// lazy harness may be told it), and `board_post` is said in both of its
+/// openings, ranked ahead of the large `item_file` and `ask_raise`,
+/// with [`HIVE_PREFIX_SPARE`] left after it on the full one.
+#[test]
+fn a_hive_always_reaches_its_board_items_and_asks_first() {
+    let first = pill_proto::command::first_reached(Core::Hive);
+    for name in HIVE_ALWAYS_FIRST_REACHED {
+        assert!(first.contains(name), "`{name}` is not in the Hive's first reached: {first:?}");
+    }
+    let at = |name: &str| first.iter().position(|declared| *declared == name).unwrap();
+    for large in ["item.file", "ask.raise"] {
+        assert!(at("board.post") < at(large), "`board.post` is ranked after `{large}`");
+    }
+    let caller = AssistantCaller::Hive;
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let list = listed_for(held_to(every_tool(), &caller), &caller, surface);
+        for name in HIVE_ALWAYS_FIRST_REACHED {
+            let name = pill_hub::tools::tool_name(name);
+            let tool = list.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("{surface:?}: the Hive is not listed `{name}`"));
+            let size = lazy_input(tool);
+            assert!(size <= LAZY_PER_TOOL_MAX, "{surface:?}: `{name}` is {size} B, over the {LAZY_PER_TOOL_MAX} B one schema may take");
+        }
+        let (said, used) = lazy_opening(&list, Core::Hive);
+        assert!(said.iter().any(|said| said == "board_post"), "{surface:?}: `board_post` is not said in {used} B: {}", said.join(", "));
+        // The full surface, where `board_post` is the last of thirteen: the
+        // schemas said up to it and with it leave room to grow.
+        if matches!(surface, ToolSurface::Full) {
+            let prefix: Vec<String> = first[..=at("board.post")].iter().map(|name| pill_hub::tools::tool_name(name)).collect();
+            assert_eq!(prefix, HIVE_FULL, "the tools measured are the thirteen, so one moved after `board_post` is no room gained");
+            let used: usize = prefix
+                .iter()
+                .map(|name| lazy_input(list.iter().find(|tool| tool.name == *name).unwrap_or_else(|| panic!("the Hive is not listed `{name}`"))))
+                .sum();
+            let spare = LAZY_BUDGET.saturating_sub(used);
+            eprintln!("LAZY hive Full prefix through board_post: {used} B of {LAZY_BUDGET} ({spare} B spare)");
+            assert!(
+                spare >= HIVE_PREFIX_SPARE,
+                "the Hive's first {} tools, through `board_post`, take {used} B of {LAZY_BUDGET}: {spare} B spare, under {HIVE_PREFIX_SPARE} B. Shorten a field's words in one of them",
+                prefix.len(),
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------ Pi's bare tools
+
+/// What Pi registers by their bare names (`node::lazy_tools`'s
+/// `PI_EAGER_BUDGET`, `PI_EAGER_PER_TOOL_MAX`, `PI_EAGER_MAX_TOOLS` and
+/// `PI_HUB_META`: said again here, as [`LAZY_BUDGET`] is).
+const PI_EAGER_BUDGET: usize = 12 * 1024;
+const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
+const PI_EAGER_MAX_TOOLS: usize = 16;
+const PI_HUB_META: [&str; 2] = [TOOL_FIND, TOOL_RUN];
+
+/// A tool's bytes as Pi registers it: name, description and input schema.
+fn pi_registered(tool: &ToolSpec) -> usize {
+    let input = if tool.input.is_object() { tool.input.clone() } else { json!({ "type": "object" }) };
+    bytes(&json!({ "name": tool.name, "description": tool.description, "inputSchema": input }))
+}
+
+/// What `node::lazy_tools::pi_eager_tools` picks of a list: by rank, then
+/// size, each under the per-tool cap taken while it fits the budget and
+/// passed over when it does not, up to the most tools. The names, in that
+/// order, and the bytes they take.
+fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
+    let mut ranked: Vec<((u8, usize), usize, &str)> = Vec::new();
+    for tool in list {
+        if PI_HUB_META.contains(&tool.name.as_str()) {
+            continue;
+        }
+        let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
+        let size = pi_registered(tool);
+        if size <= PI_EAGER_PER_TOOL_MAX {
+            ranked.push((rank, size, tool.name.as_str()));
+        }
+    }
+    ranked.sort();
+    let (mut used, mut out) = (0usize, Vec::new());
+    for (_, size, name) in ranked {
+        if out.len() >= PI_EAGER_MAX_TOOLS {
+            break;
+        }
+        if used + size > PI_EAGER_BUDGET {
+            continue;
+        }
+        used += size;
+        out.push(name.to_owned());
+    }
+    (out, used)
+}
+
+/// With the hub's own schemas on the tiered surface, Pi keeps bare the
+/// tools a Hive coordinates by and the ones a thread outside every project
+/// talks with. `thread_create` ranks ahead of them and is passed over only
+/// for being over the per-tool cap: a few words shorter and it would take
+/// their room, so it is held over the cap here.
+#[test]
+fn pi_eager_tools_keep_the_board_and_channels_bare() {
+    const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+    const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
+    for (kind, tier, caller, wanted) in [("hive", Core::Hive, AssistantCaller::Hive, HIVE), ("home", Core::Home, AssistantCaller::Work, HOME)] {
+        let list = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);
+        let create = list.iter().find(|tool| tool.name == "thread_create").unwrap_or_else(|| panic!("{kind} is not listed `thread_create`"));
+        let size = pi_registered(create);
+        let (eager, used) = pi_eager(&list, tier);
+        eprintln!("PI {kind} Tiered: thread_create {size} B, over the {PI_EAGER_PER_TOOL_MAX} B cap by {}", size.saturating_sub(PI_EAGER_PER_TOOL_MAX));
+        eprintln!("PI {kind} Tiered: {used} B of {PI_EAGER_BUDGET}: {}", eager.join(", "));
+        assert!(
+            size > PI_EAGER_PER_TOOL_MAX,
+            "{kind}: `thread_create` is {size} B as Pi registers it, within its {PI_EAGER_PER_TOOL_MAX} B cap: Pi would take it before the tools below. Keep its fields' words, or make room for both",
+        );
+        for name in wanted {
+            assert!(eager.iter().any(|eager| eager == name), "{kind}: Pi does not register `{name}` in {used} B: {}", eager.join(", "));
+        }
+    }
+}
+
+/// `thread_rotate` (a session rotated, or its context cleared in place with
+/// `include_recent: false`) is every owner tier's, a project worker's and a
+/// writer's included, and a contact's on itself alone; in no tier's core
+/// list, so it is found with `tool_find` and no core prompt grows.
+#[test]
+fn thread_rotate_is_every_tiers_and_in_no_core_list() {
+    assert!(WORKER_TOOLS.contains(&"thread_rotate"));
+    for caller in [
+        AssistantCaller::Worker { drafts_outward: false },
+        AssistantCaller::Worker { drafts_outward: true },
+        AssistantCaller::Hive,
+        AssistantCaller::Work,
+        AssistantCaller::Owner,
+    ] {
+        assert!(allowed("thread_rotate", &caller), "{caller:?}");
+        assert!(!listed("thread_rotate", &caller), "deferred, in no core list: {caller:?}");
+    }
+    let rotate = every_tool().into_iter().find(|tool| tool.name == "thread_rotate").expect("`thread_rotate` is a tool");
+    let said = rotate.input.to_string();
+    assert!(said.contains("include_recent"), "{said}");
+    assert!(rotate.description.contains("include_recent: false"), "{}", rotate.description);
+}
+
+/// A project's playbooks are its wiki's pages in `playbooks/`, written with
+/// `wiki_write`: no thread (a worker, a writer, the Hive, Home, the owner's
+/// assistant or a contact) is offered a playbook tool, under the full
+/// surface or the tiered one, listed, in `tool_find`'s index or found by it,
+/// nor allowed one through `tool_run`. The commands stay the record's and
+/// their tools stay in the catalog (a member's, and events replay); the
+/// rows stay readable through `record_rows`.
+#[test]
+fn no_thread_is_offered_a_playbook_tool() {
+    let retired = ["playbook_create", "playbook_update", "playbook_copy", "playbook_remove", "playbook_file"];
+    assert_eq!(RETIRED_TOOLS.iter().copied().collect::<HashSet<_>>(), retired.iter().copied().collect::<HashSet<_>>());
+    let all = every_tool();
+    for name in retired {
+        assert!(all.iter().any(|tool| tool.name == name), "`{name}` stays a tool of the catalog");
+        assert!(pill_proto::command::command_core(&name.replace('_', ".")).is_none(), "`{name}` is in no core list");
+    }
+    for tier in [Core::Worker, Core::Hive, Core::Home] {
+        assert!(!pill_proto::command::first_reached(tier).iter().any(|name| name.starts_with("playbook.")), "{tier:?}");
+    }
+    for (kind, caller, _) in callers() {
+        for name in retired {
+            assert!(!allowed(name, &caller) && !listed(name, &caller), "{kind} is offered `{name}`");
+        }
+        let held = held_to(all.clone(), &caller);
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            let list = listed_for(held.clone(), &caller, surface);
+            for tool in &list {
+                assert!(!tool.name.starts_with("playbook_"), "{kind} ({surface:?}) is listed `{}`", tool.name);
+                if tool.name == TOOL_FIND {
+                    assert!(!tool.description.contains("\nplaybook ("), "{kind}: `tool_find`'s index names playbooks: {}", tool.description);
+                }
+            }
+        }
+        let unlisted: Vec<ToolSpec> = held.iter().filter(|tool| !listed(&tool.name, &caller)).cloned().collect();
+        let core: Vec<ToolSpec> = held.iter().filter(|tool| listed(&tool.name, &caller)).cloned().collect();
+        for query in ["playbook", "create playbook", "playbook_file", "start an outcome from a playbook", "copy a playbook"] {
+            let found = pill_hub::tools::find(&unlisted, &core, query, None).to_string();
+            assert!(!found.contains("\"playbook_"), "{kind}: `tool_find` {query:?} finds a playbook tool: {found}");
+        }
+    }
+    // The rows stay readable.
+    for (kind, caller, _) in callers().into_iter().filter(|(kind, _, _)| *kind != "contact") {
+        assert!(allowed("record_rows", &caller), "{kind}");
+    }
+}
+
+/// `project_create` shows what an agent hands a new project's setup
+/// discussion (`metadata`), never the setup discussion's id a thread may
+/// not choose (`setup_thread`), and still fits 2 KB as sent.
+#[test]
+fn project_create_hands_its_metadata_over_within_2_kb() {
+    let all = every_tool();
+    let tool = all.iter().find(|tool| tool.name == "project_create").expect("`project_create` is a tool");
+    eprintln!("project_create: {} B as sent", sent(tool));
+    assert!(sent(tool) <= budget::TOOL, "`project_create` is {} B as sent", sent(tool));
+    assert!(tool.input["properties"].get("metadata").is_some(), "{}", tool.input);
+    assert!(tool.input["properties"].get("setup_thread").is_none(), "{}", tool.input);
+    assert!(tool.description.contains("setup_thread"), "{}", tool.description);
+}

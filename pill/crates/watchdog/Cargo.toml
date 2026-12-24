@@ -1,0 +1,27 @@
+[package]
+name = "pill-watchdog"
+description = "Runs the hub, swaps it for a new release with a snapshot of its databases first, holds its clients' address while no hub answers, and puts the old one back when the new one does not come up."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-watchdog"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Pipes, descriptors kept across exec, and signals to the hub.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The status pipe, console control events, the parent's and the gateway's
+# process handles, and file identities (src/windows.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }

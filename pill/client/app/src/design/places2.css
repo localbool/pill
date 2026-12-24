@@ -1,0 +1,496 @@
+/* R2: Places, Integrations and the Assistant tab of the settings window. What is new since places.css: the hub's
+   Updates folded in its card, local VMs as their own list, cloud sandboxes and who uses them,
+   integrations with their health, the channel wizard, contact rules, and the Tailscale line folded under words.
+   Held to .plc (a part) and its drawers (.pdr), as places.css is. Monochrome: state in words, never a dot. */
+
+/* ---------- the hub's Updates, inside its card ---------- */
+.plc .phx .cv{transition:transform .15s ease}
+.plc .phx[aria-expanded=true] .cv{transform:rotate(90deg)}
+.plc .phud{display:grid;gap:4px;min-width:0;padding:4px 0 0 12px;border-left:2px solid var(--ctl)}
+.plc .phud[hidden]{display:none}
+.plc .phu,.plc .phub{display:grid;gap:4px;min-width:0}
+.plc .phu>.why{margin:4px 0 0}
+#upd-h:focus{outline:none}
+#upd-h:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+/* ---------- lists of places, channels and plugins ---------- */
+.plc .pls>.tl{min-width:0}
+.plc .pls>.q{margin:0}
+.plc .n.pbad{color:var(--fault)}
+
+/* ---------- cloud sandboxes' drawer: building a plugin first, one already on the hub under it ---------- */
+.pdr .pbwa{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+
+/* ---------- the channel wizard ---------- */
+.pdr .cwz{display:grid;gap:12px;align-content:start}
+.pdr .cwz>.q{margin:0}
+
+/* ---------- contact rules ---------- */
+.plc .crl{align-items:center}
+.plc .crv{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.plc .crl>.why{grid-column:1/-1;margin:0}
+
+/* ---------- Tailscale not sharing the hub: words first, the line folded ---------- */
+:is(.pdr,.plc) details.ptsu>summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;list-style:none;cursor:pointer;min-height:32px}
+:is(.pdr,.plc) details.ptsu>summary::-webkit-details-marker{display:none}
+:is(.pdr,.plc) details.ptsu>summary>.lk{min-height:0}
+:is(.pdr,.plc) details.ptsu:not([open])>summary{margin:0}
+
+/* ---------- the larger window: Places, Integrations and the Assistant use the room, and fold on a phone ---------- */
+:is(.phn,.phw) .plc .crv .seg{width:100%}
+:is(.phn,.phw) .plc .crv .seg>*{flex:1 1 0;min-height:44px}
+:is(.phn,.phw) .plc details.ptsu>summary{min-height:44px}
+:is(.phn,.phw) .plc .phud{padding-left:8px}
+
+/* ==========================================================================================================
+   Wave U5-C (UNIFIED_SPEC 7.12; Settings 9-10, Deltas 2, 3, 5, 6): Places, Updates, Cloud sandboxes and
+   Integrations restyled in place on the unified tokens. One hierarchy of text on every page: a section's head
+   in the second colour (--u-t-head), the thing a row is about in the name face, what a row ends with in the
+   value face, paths and commands in the code face, counts small. Controls start on the edge of the label above
+   them, nothing hangs out to the start side. Sizes (32px, 44px to a finger) are the shipped ones, unchanged.
+   ========================================================================================================== */
+.plc2{color:var(--u-text,var(--text))}
+.plc2 .plh>h2,.plc2 .plh>.ilb h2,.plc2 .psfh>h3{margin:0;color:var(--u-text-2,var(--text-2));font:var(--u-t-head,var(--t-name))}
+.plc2 .plh{margin-inline-start:0;padding-inline-start:0}
+.plc2 .q{color:var(--u-text-2,var(--text-2))}
+.plc2 .phr>.q,.plc2 .ptb td.q,.plc2 .pftd{font:var(--u-t-val,var(--t-ui))}
+.plc2 .ptb th{color:var(--u-text-2,var(--text-2));font:var(--u-t-small,var(--t-ui))}
+.plc2 .ptb .pnm .an,.plc2 .phh>b,.plc2 .phr>b,.plc2 .pfrh>b{font:var(--u-t-name,var(--t-name))}
+.plc2 .phh>b{font:var(--u-t-title,var(--t-title))}
+.plc2 .num{font-variant-numeric:tabular-nums}
+.plc2 :is(.cd,code){font:var(--u-t-code,var(--t-code))}
+/* Rows on the panel, rounded as a panel; one hairline where rows stack inside a card. */
+.plc2 :is(.phr,.pfn,.pfr,.ptb td){background:var(--u-panel,var(--ctl))}
+.plc2 :is(.phr,.pfn,.pfr){border-radius:var(--u-r-panel,10px)}
+.plc2 .ptb td:first-child{border-start-start-radius:var(--u-r-panel,10px);border-end-start-radius:var(--u-r-panel,10px)}
+.plc2 .ptb td:last-child{border-start-end-radius:var(--u-r-panel,10px);border-end-end-radius:var(--u-r-panel,10px)}
+.plc2 :is(.phr,.ptb) .btn.ton{background:var(--u-control,var(--panel))}
+.plc2 .phud{border-inline-start-color:var(--u-rule,var(--ctl))}
+.plc2 .n.pbad,.plc2 .pfs.bad,.plc2 .why{color:var(--u-fault,var(--fault))}
+
+/* ---------- Updates (Delta 5): the version, then the track, then the release; each line once ---------- */
+.plc2 .phu .phr[data-row=running]>span:first-child,.plc2 .pftr>span:first-child{color:var(--u-text-2,var(--text-2));font:var(--u-t-ui,var(--t-ui))}
+.plc2 .pftr{display:grid;grid-template-columns:minmax(0,auto) 1fr auto;align-items:center;column-gap:12px;row-gap:2px}
+.plc2 .pftr>.sp{display:block}
+.plc2 .pftr>.sel{grid-column:3;justify-self:end;min-width:140px}
+.plc2 .pftr>.pftd{grid-column:1/-1;margin:0;font:var(--u-t-small,var(--t-ui))}
+.plc2 .phu [data-row=ended]>span:first-child{font:var(--u-t-name,var(--t-name))}
+
+/* ---------- Cloud sandboxes (Delta 6): jobs line and the most at once, start-aligned under the head ---------- */
+
+/* ---------- Screen and files (Settings 9): computer use and file access on the one permission row ---------- */
+.plc2 .psf{display:grid;gap:16px}
+.plc2 .psfg{display:grid;gap:4px;min-width:0}
+.plc2 .psfh{display:flex;align-items:baseline;gap:8px 12px;flex-wrap:wrap;min-height:32px}
+.plc2 .psfh>.q{font:var(--u-t-val,var(--t-ui))}
+.plc2 .pfa{min-width:0;border-radius:var(--u-r-panel,10px);background:var(--u-panel,var(--ctl))}
+.plc2 .pfa>.u-fold-t{width:100%;padding-inline:12px}
+.plc2 .pfas{display:flex;align-items:center;gap:12px;min-width:0;width:100%}
+.plc2 .pfas>.one{flex:1 1 auto;font:var(--u-t-name,var(--t-name))}
+.plc2 .pfa>.u-fold-b{padding:0 12px 12px}
+.plc2 .pfab{display:grid;gap:8px;min-width:0;outline:none}
+.plc2 .pfab>.q{margin:0}
+.plc2 .pcu{display:grid;gap:8px;min-width:0}
+.plc2 .pcuh{display:flex;align-items:center;gap:8px 12px;min-height:32px}
+.plc2 .pcun{font:var(--u-t-name,var(--t-name))}
+.plc2 .pcue{margin:0;font:var(--u-t-val,var(--t-ui))}
+.plc2 .pcua{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-inline-start:0}
+.plc2 .pcu .kv,.plc2 .pcul{display:grid;min-width:0}
+.plc2 .pcu .kv{grid-template-columns:var(--slc,160px) minmax(0,1fr);align-items:center;column-gap:16px;min-height:32px}
+.plc2 .pcu .kv>.kl{color:var(--u-text-2,var(--text-2));font:var(--u-t-ui,var(--t-ui))}
+.plc2 .pcu .kv>.sel{justify-self:start}
+.plc2 .pcut{display:flex;align-items:center;gap:8px 12px;min-width:0}
+.plc2 .pcut>.one{flex:0 1 auto}
+.plc2 .pcul{gap:0}
+@container sdb (max-width:579.98px){.plc2 .pcu .kv{grid-template-columns:minmax(0,1fr) auto}}
+:is(.phn,.phw) .plc2 .pcu .kv{grid-template-columns:minmax(0,1fr) auto;min-height:44px}
+
+/* Updates (Settings 15) on its own: the notes, the rollout's bar and its rows, held to its pages, never to `.plc`. */
+:is(.upa,.upr,.upw) .pfn{min-width:0;padding:0 12px;border-radius:10px;background:var(--ctl)}
+:is(.upa,.upr,.upw) .pfn>summary{display:flex;align-items:center;gap:6px;min-height:40px;color:var(--text-2);font:var(--t-ui);cursor:pointer;list-style:none}
+:is(.upa,.upr,.upw) .pfn>summary::-webkit-details-marker{display:none}
+:is(.upa,.upr,.upw) .pfn>summary .ic{transition:transform .2s cubic-bezier(.16,1,.3,1)}
+:is(.upa,.upr,.upw) .pfn[open]>summary .ic{transform:rotate(90deg)}
+:is(.upa,.upr,.upw) .pfn>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+:is(.upa,.upr,.upw) .pfn>p{margin:0;padding:0 0 12px 20px;max-width:70ch;color:var(--text);font:var(--t-ui);white-space:pre-line;text-wrap:pretty}
+:is(.upa,.upr,.upw) .pfrh{display:flex;align-items:center;flex-wrap:wrap;gap:8px 8px;min-width:0}
+:is(.upa,.upr,.upw) .pfrh>b{min-width:0;font:var(--t-name)}
+:is(.upa,.upr,.upw) .pfp{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;min-width:0;font:var(--t-ui)}
+:is(.upa,.upr,.upw) .pfm{position:relative;flex:1 1 160px;max-width:320px;height:4px;overflow:hidden;border-radius:999px;background:var(--panel)}
+/* The fill ends square, clipped round by its track: a few percent done reads as a bar's start, never as a dot. */
+:is(.upa,.upr,.upw) .pfm>span{position:absolute;inset-block:0;inset-inline:0 auto;border-radius:0;background:var(--text);transition:width .4s cubic-bezier(.16,1,.3,1)}
+:is(.upa,.upr,.upw) .pfm.ind>span{width:30%;background:var(--text-2);animation:pfm-sweep 1.6s cubic-bezier(.65,0,.35,1) infinite}
+/* Right to left the bar fills from the right, and sweeps the same way: only where motion is wanted, so it never
+   outweighs the reduced-motion rule that stills the bar. */
+@media (prefers-reduced-motion:no-preference){:is(.upa,.upr,.upw) .pfm.ind>span:is([dir=rtl],[dir=rtl] *){animation-name:pfm-sweep-rtl}}
+@keyframes pfm-sweep-rtl{from{transform:translateX(100%)}to{transform:translateX(-340%)}}
+:is(.upa,.upr,.upw) .pfr .pfh{margin:0;color:var(--fault)}
+:is(.upa,.upr,.upw) .pfl{display:grid;gap:8px;min-width:0}
+:is(.upa,.upr,.upw) .pflh{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+:is(.upa,.upr,.upw) .pflh .sel select{min-width:200px}
+:is(.upa,.upr,.upw) .pfls{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;max-height:480px;overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+:is(.upa,.upr,.upw) .pfls>li{flex:none;display:grid;grid-template-columns:minmax(0,1fr) 5.5rem minmax(0,13rem);align-items:center;column-gap:16px;row-gap:2px;min-height:44px;padding:6px 12px;border-radius:10px;background:var(--ctl);font:var(--t-ui)}
+:is(.upa,.upr,.upw) .pfls>li>.one{font:var(--t-name)}
+:is(.upa,.upr,.upw) .pfls>li>.num{text-align:end}
+:is(.upa,.upr,.upw) .pfls>li>.pfs{white-space:nowrap}
+:is(.upa,.upr,.upw) .pfls>li>.pfs.bad{color:var(--fault)}
+:is(.upa,.upr,.upw) .pfls>li>.pfe{grid-column:1/-1;min-width:0;overflow-wrap:anywhere}
+:is(.upa,.upr,.upw) .pfv{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:is(.upa,.upr,.upw) .pfls>li{grid-template-columns:minmax(0,1fr) auto}
+:is(.upa,.upr,.upw) .pfls>li>.pfs{grid-column:1/-1}
+:is(.upa,.upr,.upw) .pfrh>b{flex:1 1 100%}
+:is(.upa,.upr,.upw) .pfrh>.sp{display:none}
+:is(.upa,.upr,.upw) .pflh .sel{flex:1 1 100%}
+:is(.upa,.upr,.upw) .pflh .sel select{width:100%}
+@media (prefers-reduced-motion:reduce){:is(.upa,.upr,.upw) .pfm>span,:is(.upa,.upr,.upw) .pfn>summary .ic{transition:none}:is(.upa,.upr,.upw) .pfm.ind>span{width:100%;opacity:.4;animation:none}}
+/* The update under way (Updates): one bar for the whole of it with its percent, then its steps (Machines, Hub, Done),
+   between the section's head and its rows, ruled off as a row is (on the phone; the desktop draws no lines). The bar is the block's own, never a row's end, so the
+   count's row keeps its value whole ("0 of 1 machine", never "0 o…"). A step's mark is a number, a check, a pause or
+   a warning in a ring: never a status dot. */
+.upu .upg{display:grid;gap:10px;min-width:0;padding:14px 0 16px;border-bottom:1px solid var(--u-rule)}
+.upu .upg-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0;color:var(--u-text);font:var(--u-t-name)}
+.upu .upg-n{min-width:0;overflow-wrap:anywhere}
+.upu .upg-p{flex:none;color:var(--u-text-2);font:var(--u-t-val);font-variant-numeric:tabular-nums}
+.upu .upg .pfm{display:block;flex:none;width:100%;max-width:none;height:6px}
+.upu .upst{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;margin:2px 0 0;padding:0;list-style:none}
+.upu .upst>li{position:relative;display:flex;align-items:flex-start;gap:8px;min-width:0}
+/* On the phone each step is as wide as its words, spread across the column: thirds broke "Downloading 34%" in two. */
+html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-between}
+.upu .upst-m{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border:1px solid color-mix(in srgb,var(--u-text-2) 55%,transparent);border-radius:999px;box-sizing:border-box;color:var(--u-text-2);font:var(--u-t-ui);font-size:12px;line-height:1}
+.upu .upst-m .ic{width:14px;height:14px}
+.upu .upst>li[data-state=active]>.upst-m{border-color:var(--u-text);color:var(--u-text)}
+.upu .upst>li[data-state=stopped]>.upst-m{border-color:var(--u-text-2);color:var(--u-text)}
+.upu .upst>li[data-state=done]>.upst-m{border-color:var(--u-text);background:var(--u-text);color:var(--ground)}
+.upu .upst>li[data-state=fault]>.upst-m{border-color:var(--u-fault);color:var(--u-fault)}
+.upu .upst-w{display:grid;gap:1px;min-width:0;padding-top:1px}
+.upu .upst-n{color:var(--u-text-2);font:var(--u-t-ui)}
+.upu .upst>li:is([data-state=active],[data-state=stopped])>.upst-w>.upst-n{color:var(--u-text);font:var(--u-t-name)}
+.upu .upst-d{color:var(--u-text-2);font:var(--u-t-ui);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.upu .upst>li[data-state=fault]>.upst-w>.upst-d{color:var(--u-fault)}
+.upu .upu-n>.us-row>.us-row-e{max-width:none}
+.upu .upu-n>.us-row>.us-row-e>.us-row-v{flex:none;overflow:visible}
+.upu [data-heard][data-quiet]{color:var(--u-text)}
+/* Paused or stopped with no share to give, the bar stands still: it sweeps only while the update rolls. */
+.upu .upg:not([data-state=rolling]) .pfm.ind>span{width:100%;opacity:.4;animation:none}
+/* The machines table where its column is narrow (a tablet beside the sidebar): Reason and State wrap rather than
+   starve the machine's name to "Buil…"; wide, every cell stays on one line. */
+.upn{container-type:inline-size;min-width:0}
+@container (max-width:639.98px){.upn .us-table :is(th,td):not(:first-child){white-space:normal;overflow-wrap:break-word}.upn .us-table :is(th,td):first-child{min-width:7rem}}
+@media (prefers-reduced-motion:reduce){.upu .upg .pfm>span{transition:none}}
+:is(.phn,.phw) :is(.upa,.upr,.upw) .pfn>summary{min-height:44px}
+:is(.upa,.upr,.upw) .pftr .seg{display:inline-flex;flex:none;max-width:100%;gap:2px;padding:2px;border-radius:999px;background:var(--panel)}
+:is(.upa,.upr,.upw) .pftr .seg>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+:is(.upa,.upr,.upw) .pftr .seg>[data-slot=segmented-control-item]:hover:not([aria-disabled=true]){color:var(--text)}
+:is(.upa,.upr,.upw) .pftr .seg>[data-slot=segmented-control-item]:is([data-checked],[aria-checked=true]){background:var(--ground);color:var(--text);font:var(--t-name)}
+:is(.upa,.upr,.upw) .pftr .seg>[data-slot=segmented-control-item][aria-disabled=true]{cursor:default;opacity:.6}
+:is(.upa,.upr,.upw) .pftr .seg>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+:is(.upa,.upr,.upw) .pftr .seg [data-slot=segmented-control-indicator]{display:none}
+:is(.phn,.phw) :is(.upa,.upr,.upw) .pftr .seg{width:100%}
+:is(.phn,.phw) :is(.upa,.upr,.upw) .pftr .seg>*{flex:1 1 0;min-height:44px}
+:is(.upa,.upr,.upw) .pfn>.pfnb{display:grid;gap:12px;min-width:0;padding:0 0 16px 20px}
+:is(.upa,.upr,.upw) .pfnb :is(h3,h4,p,ul){margin:0}
+:is(.upa,.upr,.upw) .pfnb ul{padding:0;list-style:none}
+:is(.upa,.upr,.upw) .pfn-t{color:var(--u-text,var(--text));font:var(--upn-title);letter-spacing:-.015em;word-spacing:.04em;text-wrap:balance;overflow-wrap:anywhere}
+:is(.upa,.upr,.upw) .pfn-p{max-width:70ch;color:var(--u-text,var(--text));font:var(--u-t-ui,var(--t-ui));text-wrap:pretty}
+:is(.upa,.upr,.upw) .pfnb .pfn-h{color:var(--u-text-2,var(--text-2));font:var(--u-t-name,var(--t-name))}
+/* Its room stands between it and what it follows: a heading that comes first has none over it. */
+:is(.upa,.upr,.upw) .pfnb *+.pfn-h{margin-top:8px}
+:is(.upa,.upr,.upw) .pfn-l{display:grid;gap:12px;max-width:70ch}
+:is(.upa,.upr,.upw) .pfn-l>li{display:grid;gap:2px;min-width:0}
+:is(.upa,.upr,.upw) .pfn-l b{color:var(--u-text,var(--text));font:var(--u-t-name,var(--t-name));overflow-wrap:anywhere}
+:is(.upa,.upr,.upw) .pfn-l span{color:var(--u-text-2,var(--text-2));font:var(--u-t-ui,var(--t-ui));text-wrap:pretty;overflow-wrap:anywhere}
+:is(.upa,.upr,.upw) .pfn-l b+span{max-width:62ch}
+/* A folded part is a row of its page that opens in place, never a box: its words on the column's edge, open or closed,
+   its count and chevron at the row's end. The desktop draws no lines; on the phone each is a soft panel of its own, as
+   every list there is (settings-surfaces.css). */
+:is(.upa,.upr,.upw) .pfn-g{min-width:0}
+:is(.upa,.upr,.upw) .pfn-g>summary{display:flex;align-items:center;gap:10px;min-height:40px;padding:0;border-radius:10px;color:var(--text);font:var(--t-name);cursor:pointer;list-style:none}
+:is(.upa,.upr,.upw) .pfn-g>summary::-webkit-details-marker{display:none}
+:is(.upa,.upr,.upw) .pfn-g>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+:is(.upa,.upr,.upw) .pfn-gt{flex:1;min-width:0;overflow-wrap:anywhere}
+:is(.upa,.upr,.upw) .pfn-n{display:inline-grid;place-items:center;box-sizing:border-box;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);font:var(--t-time);font-variant-numeric:tabular-nums}
+:is(.upa,.upr,.upw) .pfn-cv{flex:none;color:var(--text-2);transition:transform .2s cubic-bezier(.16,1,.3,1)}
+:is(.upa,.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}
+/* On the phone its ink ends on the column's edge, as a row's own chevron does. */
+html[data-u-at="phone"] :is(.upr,.upw) .pfn-cv{margin-inline-end:-4px}
+/* On the desktop and the tablet it stands where a row's own does (settings2.css: 14, its box 11 in from the edge, 7 after
+   what it follows): the count ends where the values of Earlier updates end, and the marks read down one column. */
+html:not([data-u-at="phone"]) :is(.upr,.upw) .pfn-cv{width:14px;height:14px;margin-inline:-3px 11px}
+:is(.upa,.upr,.upw) .pfn-g>summary:hover .pfn-cv{color:var(--text)}
+:is(.upa,.upr,.upw) .pfn-g[open]>summary .pfn-cv{transform:rotate(90deg)}
+:is(.upa,.upr,.upw) .pfn-gb{display:grid;gap:12px;min-width:0;padding:4px 0 16px}
+:is(.phn,.phw) :is(.upa,.upr,.upw) .pfn>.pfnb{padding-left:0}
+:is(.phn,.phw) :is(.upa,.upr,.upw) .pfn-g>summary{min-height:44px}
+@media (pointer:coarse){:is(.upa,.upr,.upw) .pfn-g>summary{min-height:44px}}
+.upb{display:inline-flex;flex-wrap:wrap;gap:8px}
+.upf{display:flex;align-items:center;gap:8px 12px;min-height:40px}
+.upn{width:100%}
+/* A release's notes read as one piece wherever they are told: the page What's new (`.upw-head`), the notes of the
+   release on offer (`.upr`) and the sheet What's new (`.wnx`, shell/sync.css). Three voices, each a clear step from the
+   next: the release's own headline, its summary as the lead in the reading type and the primary ink, then the highlights
+   in the interface's 13. The headline stands over the bar's title (18), never level with it, or the page reads as titled
+   twice: 22 on a page, 20 where the measure is narrow (the phone's page, the sheet). Its letters are set a little tight
+   and its word spaces given back what that takes, or on a 1x screen the words run together. Its two sizes stand by the
+   other type tokens (`--upn-title`, `--upn-title-s`, unified.css), so the sheet has its own whenever this sheet of rules
+   loads. waves/active #52217. */
+/* Its lines stand on the reader's start side: the screen's `.scr{text-align:left}` (board9c.css) held them left, right
+   to left too. */
+:is(.us-sec.upw,.upr){text-align:start}
+/* Highlights carry no bullet (board9a's list reset): flush with the headline and its summary, in either direction. 16
+   apart under the headline, 12 in a part opened under Changes; both classes, so whats-new.css's `.wn-is` (loaded later)
+   never decides the gap. */
+.wn-is.upw-is{gap:16px;margin:0;padding:0}
+.upw-c .wn-is.upw-is{gap:12px}
+/* What's new: the release's headline heads its section in its own case, with no rule under it on any frame: never the
+   desktop's eyebrow (settings-lineless.css, 0,5,2) nor the phone's 13px name over a hairline (settings2.css).
+   `.us-page .us-col>` weighs it over both. Changes, Release and Earlier updates keep their eyebrows. */
+html[data-u-at] .us-page .us-col>.us-sec.upw-head>.us-sec-h{min-height:0;padding-bottom:0;border-bottom:0}
+html[data-u-at] .us-page .us-col>.us-sec.upw-head>.us-sec-h>h2{color:var(--u-text);font:var(--upn-title);letter-spacing:-.015em;word-spacing:.04em;text-transform:none;text-wrap:balance;overflow-wrap:anywhere}
+/* The lead 8 under the headline, the highlights 24 under the lead (16 under a headline with none). */
+html[data-u-at] .us-page .us-col>.us-sec.upw-head>.us-lead{margin:8px 0 0;color:var(--u-text);font:var(--u-t-read);text-wrap:pretty}
+html[data-u-at] .us-page .us-col>.us-sec.upw-head>.upw-is{margin-top:24px}
+html[data-u-at] .us-page .us-col>.us-sec.upw-head>.us-sec-h+.upw-is{margin-top:16px}
+/* The release on offer's notes keep the same steps: 8 to the lead, 24 to what follows it (16 to highlights straight
+   under the headline), 16 between highlights. A heading of theirs is the page's eyebrow on the desktop
+   (settings-lineless.css), 12 over its list. They stand under the release's facts as one section under another: 36 on
+   the desktop, and on the phone the 32 its sections keep, over them and under. */
+.us-col>.us-sec+.upr{margin-top:36px}
+html[data-u-at="phone"] .us-page .us-col>:is(.us-sec+.upr,.upr+.us-sec){margin-top:32px}
+.upr .upnb{display:grid}
+.upr .pfnb.upnb>*+*{margin-top:12px}
+.upr .pfnb.upnb>.pfn-t+.pfn-p{max-width:64ch;margin-top:8px;font:var(--u-t-read)}
+.upr .pfnb.upnb>:is(*+.pfn-h,.pfn-p+.pfn-l,:not(.pfn-g,.pfn-h)+.pfn-g){margin-top:24px}
+.upr .pfnb.upnb>.pfn-t+.pfn-l{margin-top:16px}
+.upr .pfnb.upnb>.pfn-g+.pfn-g{margin-top:8px}
+.upr .pfnb.upnb>.pfn-l{gap:16px}
+/* What's new, Changes: no rule under its head, 10 below it, 8 between its parts. */
+.us-sec.upw-changes>.us-sec-h{border-bottom:0;padding-bottom:0}
+/* The desktop's head holds Expand all (a 32px button): its height, so the words sit level with it and 10px over the cards. */
+html:not([data-u-at="phone"]) .us-sec.upw-changes>.us-sec-h{min-height:32px}
+.upw-cs{display:grid;gap:8px;margin:10px 0 0;padding:0;list-style:none}
+/* The window's tab hosting the areas until Settings 1 (areaPage.tsx): another area's root has the way back. */
+.uap-host{display:grid;gap:8px;min-width:0}
+.uap-home{justify-self:start;display:inline-flex;align-items:center;gap:6px}
+/* Cloud sandboxes (Settings 14) on its own: its pages' wrappers, the list's bar, a thread's name. */
+.sbxl{display:grid;gap:8px;min-width:0}
+.sbxf{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+/* Under its section's hairline (Active, Warm bases): 12 clear of it, and 12 between the bar, the table and its pages. */
+.us-sec>.sbxl{margin-top:12px;gap:12px}
+/* The bar's search and project filter: one height, the control's (32 with a mouse, 44 with a finger and on the phone).
+   The search as wide as Settings' own (`Search settings`) and a place's (places.css), never stretched across the bar;
+   the whole row on the phone. Its magnifier the kit's 16, in the second ink (#26945). */
+.sbxf>.fld.srch{flex:0 1 260px;max-width:280px;height:var(--u-tap);min-height:var(--u-tap);box-sizing:border-box;gap:8px;padding-inline:12px;background:var(--u-step)}
+.sbxf>.fld.srch>.ic{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.sbxf>.fld.srch input{min-width:0;height:100%;flex:1 1 auto}
+/* Under a finger: the 36px pill painted inside the 44 that takes the tap (#19458), the field itself the whole 44. */
+@media (pointer:coarse){
+  .sbxf>.fld.srch.srch{height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  .sbxf>.fld.srch.srch input{height:44px;margin-block:-4px}
+}
+html[data-u-at="phone"] .sbxf>.fld.srch.srch{height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] .sbxf>.fld.srch.srch input{height:44px;margin-block:-4px}
+.sbxf>.sel{flex:0 1 220px;min-width:0}
+html:not([data-u-at="phone"]) .sbxf>.sel select{height:var(--u-tap);min-height:var(--u-tap)}
+html[data-u-at="phone"] .sbxf>:is(.fld.srch,.sel){flex:1 1 100%;max-width:none}
+/* The Active table: its name takes the room the others leave (cut with an ellipsis, never into the next cell); Type,
+   State, CPU and RAM keep their words whole on one line. */
+.us-table.sbxa :is(th,td):not(:first-child):not(.end){width:1%;white-space:nowrap}
+.us-table.sbxa :is(th,td):first-child{min-width:0}
+.sbxt{min-width:0;max-width:100%;overflow:hidden;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+/* A thread's name at a sandbox page's row end: one line, cut with an ellipsis, never wrapped (the coarse rule's
+   inline-flex would let it wrap, no ellipsis). Its press is the control's height (44 under a finger) by padding the
+   same negative margin takes back: in the row it stands one line tall, so the row is as tall as any row of words. Its
+   row end clips nothing (the link cuts its own words), so the whole 44 takes the press. */
+.us-page .us-row-e:has(> .sbxt){flex:0 1 auto}
+.us-page .us-row-e > .sbxt{display:block;min-height:0;padding-block:calc((var(--u-tap) - 1lh) / 2);margin-block:calc((1lh - var(--u-tap)) / 2)}
+/* The sandbox list's rows on the phone: a name on one line, cut with an ellipsis (a command's flags never break a word
+   onto three lines); what it is and its size under it. */
+.sbxl .us-rows .us-row-n{overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}
+/* Skills (Settings 16): a file's path cut in the middle in its cell (A22), its size the width it needs; the forms. */
+.us-table.skf{width:100%}
+.us-table.skf th.skp{min-width:0;max-width:0;overflow:hidden}
+.us-table.skf .skp-b{display:block;min-width:0;max-width:100%;overflow:hidden;text-align:start}
+/* Its chevron stands where a row's does: level with the words, 11 in from the column's edge (settings2.css). The end
+   margin holds the cell at 16: the path's 100% would else squeeze it to what is in it. */
+.us-table.skf td.end>.ic{display:block;margin-inline:-9px 11px}
+.skr .us-row-n{min-width:0;max-width:100%}
+.us-form{display:grid;gap:12px;min-width:0}
+/* A form under a section stands apart from its last row. */
+.us-page .us-sec + .us-form{margin-top:24px}
+/* Places (Settings 9): the buttons a machine's State row ends with, and its Isolated VM's caps when they ask more
+   than the machine gives (said in the fault colour, as a row's fault is). */
+.us-sec>.us-none.fault{color:var(--u-fault)}
+.plc2 .phr-a{display:inline-flex;flex-wrap:wrap;gap:8px}
+.plc2 .pfab{display:grid;gap:8px;min-width:0;outline:none}
+
+/* Wave E (Settings 9, Places' page): Where new runs start and Machines are flat ledger sections (`.us-sec`) like the
+   rest of the page: a head over one hairline, the picker on the ground, the machines' rows on the ground with no
+   fill and no rounding. Narrow and on a phone its rows stack, one hairline between each, never a card in a card.
+   Held to `.plc2`; places.css stays as it is. */
+.plc2 .pls-nodes>.us-sec-h h2{margin:0;color:var(--u-text);font:var(--u-t-name);letter-spacing:normal}
+.plc2 .pdef>.pdefr{min-height:var(--u-row-2);padding:10px 0;background:transparent}
+.plc2 .pdef .pdefs{flex:0 1 360px;max-width:100%}
+.plc2 .pdef>.why,.plc2 .pls-nodes>.why{margin:8px 0 0}
+.plc2 .pls-nodes>.us-none{margin:0}
+/* UX-06: the machines are a list of rows, not a table. Each row's facts say their own names (Threads, Heartbeat,
+   State) over their values, the columns lining up across the rows (each row a subgrid of the list), and the name
+   wraps whole rather than being cut at a tablet's or a small laptop's width. Hairlines part the rows except on the
+   desktop, which is lineless as the rest of Settings is. */
+.plc2 .pls-nodes .nds{display:grid;grid-template-columns:minmax(12ch,1fr) repeat(3,max-content) max-content;column-gap:24px;margin:0;padding:0;list-style:none}
+.plc2 .pls-nodes .nds>li.ndr{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-width:0;padding:10px 0}
+.plc2 .pls-nodes .nds>li.ndr+li.ndr{border-top:1px solid var(--u-rule)}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds>li.ndr+li.ndr{border-top:0}
+.plc2 .pls-nodes .nds .pnm{min-width:0}
+.plc2 .pls-nodes .nds .pnm .an{border:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;cursor:pointer}
+.plc2 .pls-nodes .nds .pnm .an .cv{color:var(--u-text-2)}
+.plc2 .pls-nodes .ptag{background:var(--u-step);color:var(--u-text-2);border-radius:var(--u-r-pill)}
+.plc2 .pls-nodes .pmeta{color:var(--u-text-2);font:var(--u-t-small)}
+.plc2 .pls-nodes .nds .pver{max-width:16ch;font-variant-numeric:tabular-nums}
+/* A machine's identity is one button (#31766): its system's mark 10px before its name (and Hub) over its system, its
+   version and its access, 2px apart as the phone's row is. A finger's 44 (below) grows the block round both lines and
+   centres them, never a gap between the name and its system. No padding: it starts on the Machine head's edge. */
+.plc2 .pls-nodes .nds .pnm .an.pnm-in{display:inline-flex;align-items:center;gap:10px;min-width:0;max-width:100%;padding:0}
+.plc2 .pls-nodes .nds .pnm-in>.ic{flex:none;color:var(--u-text-2)}
+.plc2 .pls-nodes .nds .pnm-in>.pnm-t{display:grid;row-gap:2px;min-width:0}
+.plc2 .pls-nodes .nds .pnm-in .pnm-h{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+/* The name is never cut: it wraps, a long word anywhere (places.css's `.plc .one` cuts with an ellipsis). */
+.plc2 .pls-nodes .nds .pnm-in .pnm-h>.one{display:block;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.plc2 .pls-nodes .nds .pnm-in .pnm-h>:is(.ptag,.cv){flex:none}
+.plc2 .pls-nodes .nds .pnm-in .pnm-h>.ptag{margin-inline-start:4px}
+.plc2 .pls-nodes .nds .pnm-in .pmeta{display:flex;flex-wrap:wrap;gap:2px 10px;min-width:0}
+.plc2 .pls-nodes .nds .pnm-in .pmeta:empty{display:none}
+/* A fact: its name over its value, both starting on the column's edge; the figures tabular. */
+.plc2 .pls-nodes .nds .ndf{display:grid;row-gap:2px;align-content:center;min-width:0}
+.plc2 .pls-nodes .nds .ndf-k{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.plc2 .pls-nodes .nds .ndf-v{color:var(--u-text);font:var(--u-t-val,var(--u-t-ui));white-space:nowrap}
+.plc2 .pls-nodes .nds .ndf-v.num{font-variant-numeric:tabular-nums}
+.plc2 .pls-nodes .nds>li.ndr.is-off :is(.pnm .an,.ndf-v){color:var(--u-text-2)}
+.plc2 .pls-nodes .nds .pac{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;white-space:nowrap}
+/* Narrow (the settings column under 580): each machine one flat row, its facts under its name, each fact's name before
+   its value, its actions on a line of their own. */
+@container sdb (max-width:579.98px){
+  .plc2 .pls-nodes .nds{grid-template-columns:minmax(0,1fr)}
+  .plc2 .pls-nodes .nds>li.ndr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;padding:12px 0}
+  .plc2 .pls-nodes .nds .pnm{flex:1 1 100%}
+  .plc2 .pls-nodes .nds .ndf{display:inline-flex;align-items:baseline;gap:6px}
+  .plc2 .pls-nodes .nds .ndf:empty{display:none}
+  .plc2 .pls-nodes .nds .pac{display:flex;flex:1 1 100%;flex-wrap:wrap;justify-content:flex-start;gap:8px;padding-top:4px;white-space:normal}
+  .plc2 .pls-nodes .nds .pac:empty{display:none}
+  .plc2 .pdef .pdefs{flex:1 1 100%;width:100%}
+  /* Remote commands' list (RC-2): the name and the chevron on the first line, the facts on the second under the name
+     (past the mark), their values alone, the approvals counted in words. Said at `.plc2.plc2`: these come before the
+     list's own rules below, which they must win over. */
+  .plc2.plc2 .prl>li>.us-row.prl-r{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;padding-block:10px}
+  .plc2.plc2 .prl-id{flex:1 1 calc(100% - 40px)}
+  .plc2.plc2 .prl-r>.cv{order:1;margin-inline-start:auto}
+  .plc2.plc2 .prl-f{order:2;display:inline-flex}
+  .plc2.plc2 .prl-f[data-f="remote"]{margin-inline-start:28px}
+  .plc2.plc2 .prl-k,.plc2.plc2 .prl-w{display:none}
+  .plc2.plc2 .prl-p{display:inline}
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds{grid-template-columns:minmax(0,1fr)}
+html[data-u-at="phone"] .plc2 .pdef .pdefs{flex:1 1 100%;width:100%}
+/* A finger (a tablet's or a phone's): the machine's name and Add machine are a full 44 to press (the rows' buttons
+   and the picker already are, from unified.css and r5c-polish.css). The help mark's 44 reaches over the first row's
+   top edge, so it is drawn over that row, where a press finds it. */
+@media (pointer:coarse){
+  .plc2 .pls-nodes .nds .pnm .an{min-height:var(--u-tap)}
+  .plc2 :is(.pls-nodes>.us-row.us-add,.pls-nodes .us-sec-a){min-height:44px}
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds .pnm .an{min-height:var(--u-tap)}
+html[data-u-at="phone"] .plc2 .pls-nodes>.us-row.us-add{min-height:44px}
+html[data-u-at="phone"] .plc2 .pdef .pdefs .ptk select{height:44px}
+.plc2 .pls-nodes>.us-sec-h .inf.us-help{z-index:1}
+
+/* Mobile selectors (waves/active #19458, Part B): on the phone Where new runs start is one ledger row, as a Settings
+   choice is (LChoice's `.us-pick`): the choice in the interface's words on the ground at the row's start, its chevron at
+   the row's end, the native select the whole row under the finger (its 16px words unpainted, r5c-polish.css). Why a
+   target can't take a run stays under the row. The desktop keeps its pill. */
+html[data-u-at="phone"] .plc2 .pdef>.pdefr{min-height:var(--u-row);padding:0}
+html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>select{height:44px;border-block-width:0;border-radius:0;background:transparent;padding-inline:0 28px}
+html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>.sel-v{padding-inline:0 28px}
+/* Its chevron at the row's end by the words' own direction (`inset-inline`), so right to left it sits in the 28px the
+   select and `.sel-v` leave at their start-side end, never over the words: whether a `dir` attribute or the page's CSS
+   `direction` turns it (a `[dir=rtl]` rule sees only the first). Above r5c-polish.css's shared chevron, `dir` flip included. */
+html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>.ic{inset-inline:auto 0}
+html[data-u-at="phone"] .plc2 .pdef .pdefs>.ptkn{padding-bottom:10px}
+
+/* Machines on the phone (#19458, Part D; the owner's "detail page and a menu"): each machine one aligned row that opens
+   its page. Its system's mark (20) | its name (and Hub) over what it runs, its version, its threads and its heartbeat,
+   every fact starting on the name's start edge and parted by room, never a dot | its state | a More (…) for Pause,
+   Resume or Turn on, and Turn off, or a chevron while it has none (offline, or the hub paused). The quick actions no
+   longer stand as buttons under the row. The tablet and the desktop keep the labeled rows. */
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr.ndr-p{display:block;padding:0}
+/* The phone row's one block is both the name cell (.pnm) and its own grid (.pnm-p): the grid stands, its More beside the press. */
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr.ndr-p>div.pnm{width:auto;padding:0}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4px;min-width:0}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.an{display:grid;grid-template-columns:20px minmax(0,1fr) auto;grid-auto-columns:auto;align-items:start;align-content:center;column-gap:12px;box-sizing:border-box;width:100%;min-width:0;max-width:none;min-height:56px;margin:0;padding:10px 0;border:0;border-radius:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.pnm-ic{width:20px;height:20px;color:var(--u-text-2)}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.pnm-t{display:grid;row-gap:2px;min-width:0}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-h{display:flex;align-items:center;gap:8px;min-width:0;min-height:20px}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-h>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-h>.ptag{flex:none}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pmeta{display:flex;flex-wrap:wrap;gap:2px 10px;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pmeta:empty{display:none}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.pst-w{min-height:20px;color:var(--u-text-2);font:var(--u-t-val,var(--u-t-ui));line-height:20px;white-space:nowrap;text-align:end}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv{grid-column:4;align-self:center;width:16px;height:16px;overflow:visible;color:var(--u-text-2)}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv>use{translate:4px}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4px}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.us-more{align-self:center}
+
+/* Thread Mobility S3: a machine's access tokens in its row's facts (its own reach, its Isolated VM's), only where they
+   narrow it: an outline mark and the reach's few words, quiet as the facts beside them, never wrapping inside. */
+.plc2 .pls-nodes .pmeta .pacc{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:28ch;white-space:nowrap}
+/* The words in a span of their own: an ellipsis applies to a box's text, never to bare text in a flex row. */
+.plc2 .pls-nodes .pmeta .pacc-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.plc2 .pls-nodes .pmeta .pacc .ic{flex:none;width:13px;height:13px;color:var(--u-text-2)}
+/* Remote commands (RC-2). Facts said apart by space alone, never a mid-dot: two or more values in one cell or row
+   end (On and 2 approvals; 3 runs and 3 s ago) stand 12px apart, on one line while they fit. */
+.plc2 .rcf{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:0 12px;min-width:0}
+/* The list: each machine one row that opens its page. Its mark and name, then three facts each under its own name,
+   in columns that line up down the list (one template, so every row's cells start on the same edges), then the
+   chevron. The kit's row press and the desktop's lineless hover fill (settings-lineless.css) are the row's own. */
+.plc2 .prl>li>.us-row.prl-r{display:grid;grid-template-columns:minmax(0,1fr) 9.5rem 6rem 6rem 16px;align-items:center;column-gap:24px;width:100%;min-height:var(--u-row-2);padding-block:8px;text-align:start}
+.plc2 .prl-id{display:inline-flex;align-items:center;gap:10px;min-width:0}
+.plc2 .prl-id>.ic{flex:none;width:18px;height:18px;color:var(--u-text-2)}
+.plc2 .prl-n{min-width:0;color:var(--u-text);font:var(--u-t-name);overflow-wrap:anywhere}
+.plc2 .prl-f{display:grid;row-gap:2px;min-width:0}
+.plc2 .prl-k{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.plc2 .prl-v{color:var(--u-text);font:var(--u-t-val,var(--u-t-ui));white-space:nowrap}
+.plc2 .prl-v.num{font-variant-numeric:tabular-nums}
+.plc2 .prl-v[data-quiet]{color:var(--u-text-2)}
+.plc2 .prl-p{display:none}
+.plc2 .prl-r>.cv{justify-self:end;color:var(--u-text-2)}
+html[data-u-at="phone"] .plc2 .prl>li>.us-row.prl-r{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;padding-block:10px}
+html[data-u-at="phone"] .plc2 .prl-id{flex:1 1 calc(100% - 40px)}
+html[data-u-at="phone"] .plc2 .prl-r>.cv{order:1;margin-inline-start:auto}
+html[data-u-at="phone"] .plc2 .prl-f{order:2;display:inline-flex}
+html[data-u-at="phone"] .plc2 .prl-f[data-f="remote"]{margin-inline-start:28px}
+html[data-u-at="phone"] .plc2 :is(.prl-k,.prl-w){display:none}
+html[data-u-at="phone"] .plc2 .prl-p{display:inline}
+/* A machine's page: the machine it is about first, its mark beside its name over whether it is online, as its row on
+   Places shows it; the page's sections follow at the column's own rhythm (.us-col > * + .us-sec). */
+.plc2 .prc-id{display:flex;align-items:center;gap:10px;min-width:0}
+.plc2 .prc-id>.ic{flex:none;width:20px;height:20px;color:var(--u-text-2)}
+.plc2 .prc-id-t{display:grid;row-gap:2px;min-width:0}
+.plc2 .prc-id-n{color:var(--u-text);font:var(--u-t-name);overflow-wrap:anywhere}
+.plc2 .prc-id-c{color:var(--u-text-2);font:var(--u-t-small)}
+/* An approval's use: its runs and when it last ran, in the value's quiet colour. */
+.plc2 .prc-use{color:var(--u-text-2)}
+/* Revoke is the quiet one: words in the second colour on no fill, the fault colour under the pointer or the keys. */
+.plc2 .u-btn.quiet.prc-rv{color:var(--u-text-2)}
+@media (hover:hover){.plc2 .u-btn.quiet.prc-rv:hover:not(:disabled){background:color-mix(in srgb,var(--u-fault) 10%,transparent);color:var(--u-fault)}}
+.plc2 .u-btn.quiet.prc-rv:focus-visible{background:color-mix(in srgb,var(--u-fault) 10%,transparent);color:var(--u-fault)}
+/* Add approval: a row of its own under the approvals, apart from them by space on the desktop and by a hairline on the
+   phone; its picker, then Allow, the section's one primary action, quiet until a place is picked. */
+.plc2 .prc-add{margin-top:16px}
+/* The phone's Settings rows are parted by the kit's hairline (settings2.css); this carries that same line across the
+   gap between the approvals and the add row, so the last approval is parted as the rest. */
+html[data-u-at="phone"] .plc2 .prc-add{margin-top:0;border-top:1px solid var(--u-rule)} /* taste-skill-ignore */
+.plc2 .prc-add .us-row-e{max-width:70%}
+.plc2 .prc-add .us-row-e>.sel{min-width:0;flex:0 1 auto}
+.plc2 .prc-add .us-row-e>.u-btn{flex:none}
+.plc2 .prc-add .u-btn.pri:disabled{opacity:1;background:var(--u-step);color:var(--u-text-2)}
+html[data-u-at="phone"] .plc2 .prc-add .us-row{flex-wrap:wrap;row-gap:8px}
+html[data-u-at="phone"] .plc2 .prc-add .us-row-e{flex:1 1 100%;max-width:100%;justify-content:stretch}
+html[data-u-at="phone"] .plc2 .prc-add .us-row-e>.sel{flex:1 1 auto}

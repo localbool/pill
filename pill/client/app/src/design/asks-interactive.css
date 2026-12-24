@@ -1,0 +1,685 @@
+/* Interactive asks (slice 2): a `model` part's picker, a proposal edited in place, and a whole new project's setup.
+   Drawn inside an ask wherever it is answered (Inbox's ask page, a thread's card), on the board's type roles, in
+   both modes. No status dot, no mid-dot, nothing orange: a change the member made is said in
+   words ("Edited"), quietly. Controls keep 44px on a finger; nothing passes its column. */
+
+/* ── A `model` part ─────────────────────────────────────────────────────────────────────────────────────────────── */
+.aki-model {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-block: 4px 8px;
+}
+.aki-model-c {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* It stands in one column with the buttons under it: its words start 12 in, as theirs do, on the phone too. */
+.aki-model-c > .u-btn.u-mp-chip {
+  padding-inline: 12px 8px;
+}
+/* The model's chip is the kit's button, filled with the kit's `--u-step`: the ground's control colour, the very colour
+   of a thread's card. It takes the step of the surface it sits on (the boards' --step), so it shows
+   as a pill on an ask's page and a thread's card alike. */
+.aki-model-c > .u-mp-chip,
+.aki-f-model > .u-mp-chip {
+  --u-step: var(--step, var(--u-control-g));
+  min-width: 0;
+  max-width: 100%;
+}
+.aki-model-c > .u-mp-chip > .u-mp-chip-n,
+.aki-f-model > .u-mp-chip > .u-mp-chip-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aki-why {
+  margin: 0;
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-ui, var(--u-t-ui));
+  overflow-wrap: anywhere;
+}
+.aki-alt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+/* A quiet word beside what it is about: "Suggested", "Edited". */
+.aki-tag {
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-time, var(--u-t-small));
+  white-space: nowrap;
+}
+.aki-ed {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+.aki-reset {
+  font: var(--t-ui, var(--u-t-ui));
+}
+
+/* ── Fields ───────────────────────────────────────────────────────────────────────────────────────────────────── */
+.aki-f {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.aki-l {
+  margin: 0;
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-ui, var(--u-t-ui));
+}
+.aki-h {
+  margin: 0;
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-name, var(--u-t-head));
+}
+/* A field is a flat step off the surface it sits on (--step, as the model's chip): no line round it, at
+   rest or in use. Its shape says how much it takes, as the kit's fields do (.u-input): several lines in a panel's
+   corners, one line a pill. Their words start on one edge. */
+.aki-in {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--step, var(--u-control-g));
+  color: var(--text, var(--u-text));
+  font: var(--t-read, var(--u-t-read));
+  overflow-wrap: anywhere;
+}
+input.aki-in {
+  border-radius: var(--u-r-pill);
+}
+.aki-in:disabled {
+  opacity: 0.6;
+}
+.aki-area {
+  resize: none;
+  overflow-y: hidden;
+  min-height: 60px;
+}
+.aki-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* A model and how many at once, side by side while there is room, on the words' own start edge. */
+.aki-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+  min-width: 0;
+}
+.aki-kv {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+.aki-kv > div {
+  display: grid;
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: 12px;
+}
+.aki-kv dt {
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-ui, var(--u-t-ui));
+}
+.aki-kv dd {
+  margin: 0;
+  min-width: 0;
+  font: var(--t-ui, var(--u-t-ui));
+  overflow-wrap: anywhere;
+}
+
+/* ── A proposal edited in place ───────────────────────────────────────────────────────────────────────────────── */
+.aki-prop,
+.aki-ed-box {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-block: 4px 12px;
+}
+.aki-prop-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.aki-prop-t {
+  min-height: 88px;
+}
+.aki-id {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* The project's icon: a tile a step off its surface and as tall as the name beside it, so the two read as one line; its
+   letter or glyph centred. */
+.aki-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--step, var(--u-control-g));
+  color: var(--text, var(--u-text));
+  cursor: pointer;
+}
+.aki-icon:disabled {
+  cursor: default;
+}
+.aki-icon .aki-gl {
+  width: 24px;
+  height: 24px;
+}
+.aki-icon img.aki-gl {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--u-r-panel);
+  object-fit: cover;
+}
+.aki-ltr {
+  font: var(--t-title, var(--u-t-title));
+}
+
+/* ── A whole new project ──────────────────────────────────────────────────────────────────────────────────────── */
+.aki-ps {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+  margin-block: 4px 12px;
+}
+.aki-sec {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+/* A section's head keeps its own line's height whatever stands at its end: Edited and Reset come and go as the member
+   types, and Reset's finger-tall target reaches over the line, never pushing what is under it. */
+.aki-sec-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  height: 20px;
+}
+/* The icon stands in the pals' own column (.aki-pal), so the name and the team's names start on one edge; the two are one
+   line, 44 tall under a mouse and a finger alike, and the name in a name's weight: it is what the ask is about. */
+.aki-ps-h {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.aki-ps-h > .aki-icon {
+  width: 44px;
+  height: 44px;
+}
+.aki-ps-h input.aki-in {
+  min-height: 44px;
+  font-weight: 600;
+}
+.aki-ps-h input.aki-in::placeholder {
+  color: var(--text-2, var(--u-text-2));
+  font-weight: 500;
+  opacity: 1;
+}
+/* Said once, in the second colour, under the name it is about and on the words' edge: never a banner's fill, nor a line
+   beside it. */
+.aki-note {
+  margin: 0;
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-ui, var(--u-t-ui));
+  text-wrap: pretty;
+}
+.aki-ps-h > .aki-note {
+  grid-column: 2;
+}
+
+/* The team, one under the other at every width, as New project's: a pal beside its name and what it is for, and under
+   those, on the words' edge, its two controls. */
+.aki-roles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.aki-role {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  column-gap: 12px;
+  min-width: 0;
+}
+/* Its pal is as tall as the two lines it introduces (20 + 4 + 20) and as the project's icon over it: hat by the name,
+   feet by the help's line, wherever the controls under them wrap to. No tile behind it. */
+.aki-pal {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: start;
+  width: 44px;
+  height: 44px;
+  line-height: 0;
+  color: var(--text-2, var(--u-text-2));
+}
+.aki-pal :is(.ab-cap, .pps-cap) path {
+  fill: currentColor;
+}
+.aki-role-b {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.aki-role-n {
+  font: var(--t-name, var(--u-t-name));
+}
+.aki-role-h {
+  margin: 0;
+  color: var(--text-2, var(--u-text-2));
+  font: var(--t-ui, var(--u-t-ui));
+  overflow-wrap: anywhere;
+}
+/* One pair, close together: 12 under the words, as painted, under a mouse and a finger (whose chip and stepper hold a
+   clear 4px of their own). */
+.aki-role-b > .aki-ctl {
+  column-gap: 8px;
+  padding-top: 8px;
+}
+
+/* ── A proposed rule or role (ProposalCard.tsx) ───────────────────────────────────────────────────────────────── */
+/* Read or edited, the same column on a thread's card and Inbox's page: its head's one line, what it is, then one
+   list. Spaced by the surface it is on, never by a margin that comes with Edit. */
+.aki-card.aki-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  margin-block: 0;
+}
+/* Edit, or Edited and Reset, at the end of a head's line. The line keeps its own height whatever stands there, and a
+   finger's 44px reaches over it (below). */
+.aki-act {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: auto;
+}
+/* The two read as one pair: a word and its way back, in one size. */
+.aki-act .aki-tag {
+  font: var(--t-ui, var(--u-t-ui));
+}
+/* On Inbox's page the question is the head: they stand on its line (a title's 26px), at the words' end edge. That is its
+   last column, of the two a wide page has or the one of a narrow page (asks-focus.css): never a column of their own,
+   which would take its width from the card under them. */
+.bd .akq:has(> .akq-act) > .akq-h {
+  grid-row: 1;
+}
+.bd .akq > .akq-act {
+  grid-row: 1;
+  grid-column: -2 / -1;
+  justify-self: end;
+  height: 26px;
+}
+/* What is said yes to, in the page's reading face: a rule's words, when a role is used. */
+.aki-words {
+  margin: 0;
+  color: var(--text, var(--u-text));
+  font: var(--t-read, var(--u-t-read));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.aki-card .aki-role-b {
+  gap: 12px;
+}
+.aki-role-id {
+  display: grid;
+  min-width: 0;
+}
+/* A role's name in the reading face's size, as it is in its field: its words under it are never the larger. */
+.aki-card .aki-role-n {
+  min-width: 0;
+  font: var(--t-read, var(--u-t-read));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.aki-f-name > input.aki-in {
+  min-height: 44px;
+  font-weight: 600;
+}
+.aki-card .aki-role-b > .aki-ctl {
+  padding-top: 0;
+}
+/* Two lines of words at rest, as tall as they are and no more: the same room under the last as over the first. */
+.aki-card .aki-area {
+  min-height: 0;
+}
+/* What it runs on, read: the model and how many at once where their controls stand, smaller and quieter than a control. */
+.aki-toks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.aki-tok,
+.aki-m {
+  /* Its harness's name, said to a screen reader alone, stays within it. */
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-width: 0;
+  max-width: 100%;
+  font: var(--t-ui, var(--u-t-ui));
+  overflow-wrap: anywhere;
+}
+.aki-tok {
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: var(--u-r-pill);
+  background: var(--step, var(--u-control-g));
+}
+.aki-m-n {
+  min-width: 0;
+}
+.aki-m-q,
+.aki-was {
+  color: var(--text-2, var(--u-text-2));
+}
+.aki-was {
+  margin: 0;
+  font: var(--t-ui, var(--u-t-ui));
+  overflow-wrap: anywhere;
+}
+/* What it would be in one tone, what it was in the other: a model's effort is part of the first, never the second's
+   first word. A line each (fallbacks), the two never touch, and each model reads as every other does. */
+.aki-facts dd:not([data-lines]):has(> .aki-was) > .aki-m .aki-m-q {
+  color: inherit;
+}
+/* What else it sets, and why: one value edge, as far in as its longest label takes, never past every ask's 96px
+   (.rbk-kv), where a longer one wraps. With Why alone, its reason stands right beside it. What a field was stands beside
+   what it would be while there is room; words, and what is a list, a line each. */
+.aki-facts {
+  display: grid;
+  grid-template-columns: fit-content(96px) minmax(0, 1fr);
+  gap: 6px 12px;
+  min-width: 0;
+  margin: 0;
+  font: var(--t-ui, var(--u-t-ui));
+}
+.aki-facts > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  min-width: 0;
+}
+.aki-facts dt {
+  min-width: 0;
+  color: var(--text-2, var(--u-text-2));
+  overflow-wrap: anywhere;
+}
+.aki-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  /* By their first lines, 20px each: a harness's mark would move a baseline. */
+  align-items: flex-start;
+  gap: 0 12px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text, var(--u-text));
+  overflow-wrap: anywhere;
+}
+.aki-facts dd > * {
+  min-width: 0;
+}
+.aki-facts dd[data-lines] {
+  flex-direction: column;
+  align-items: flex-start;
+}
+/* What each open field was, by its field's name: two columns of their own, one value edge. */
+.aki-facts dd[data-was] {
+  display: grid;
+  grid-template-columns: fit-content(96px) minmax(0, 1fr);
+  gap: 2px 12px;
+}
+.aki-facts dd[data-was] > bdi:only-child {
+  grid-column: 1 / -1;
+}
+/* What it runs on is who it is; what it may do starts a step under it. */
+.aki-toks + .aki-facts {
+  margin-top: 4px;
+}
+/* A bundle's changes stand apart by space, never by a line: 40px between two, against the 12 inside each, so
+   what belongs to one is never read as the next one's. On a thread's card, under the last one's buttons. */
+.bd article.ask.ask > .pt > .aki-card {
+  margin-top: 12px;
+}
+.bd article.ask.ask > .pt:has(> .aki-card) + .pt:has(> .aki-card) {
+  margin-top: 28px;
+  padding-top: 0;
+  border-top: 0;
+}
+/* On Inbox's page an answer given stands off the last of the facts it answers. */
+.akq-b > .aki-card + .akv-dec {
+  margin-top: 8px;
+}
+/* A narrow card (a phone's): its pal stands beside its name alone, and everything under them takes the card's whole
+   width, so the model and how many at once keep one line and a grant's name has room. */
+.aki-card[data-kind="role"] {
+  container-type: inline-size;
+}
+@container (max-width: 379.98px) {
+  .aki-card .aki-role {
+    row-gap: 12px;
+  }
+  .aki-card .aki-role-b {
+    display: contents;
+  }
+  .aki-card .aki-role-b > * {
+    grid-column: 1 / -1;
+  }
+  .aki-card .aki-role-b > :first-child {
+    grid-column: 2;
+    align-self: center;
+  }
+  /* Its model and how many at once fill the fields' width, side by side while both fit and one under the other where a
+     longer model's name takes the line: their edges are the fields' own either way, never two short pills in a corner. */
+  .aki-card .aki-ctl > .aki-f {
+    flex: 1 1 auto;
+  }
+  /* `.u-btn` too: over the phone's own room for every model chip (model-picker.css). */
+  .aki-card .aki-f-model > .u-btn.u-mp-chip {
+    width: 100%;
+    /* Its words start where the fields' do. */
+    padding-inline: 16px 12px;
+  }
+  .aki-card .aki-f-model > .u-mp-chip > :last-child {
+    margin-inline-start: auto;
+  }
+  .aki-card .aki-f-n > .nst {
+    display: flex;
+  }
+  .aki-card .aki-f-n .nst-g {
+    flex: 1 1 auto;
+  }
+  .aki-card .aki-f-n .nst-g > input {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+}
+
+/* An answered setup's way on: into the project's setup discussion, a pill as every ask's main button is. */
+.aki-go.aki-go {
+  display: flex;
+  margin: 16px 0 0;
+}
+.aki-go > a.btn,
+.aki-go > a.btn:is(:hover, :focus, :visited) {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--u-r-pill);
+  text-decoration: none;
+}
+
+/* ── A finger: every control at least 44px, every press its whole row ───────────────────────────────────────── */
+@media (pointer: coarse) {
+  .aki-in {
+    min-height: 44px;
+    font-size: max(16px, 1em);
+  }
+  .aki-area {
+    min-height: 72px;
+    padding-block: 10px;
+  }
+  .aki-icon {
+    width: 44px;
+    height: 44px;
+  }
+  /* Over the board's scoped `.lk` (32px), which wins a tie by its scope: these are a finger's whole target. */
+  :is(.aki-ps, .aki-ed-box, .aki-prop, .aki-alt) .lk.aki-reset,
+  .aki-alt > .lk.lk {
+    min-height: 44px;
+  }
+  :is(.aki-ps, .aki-ed-box, .aki-prop, .aki-alt) .lk.aki-reset,
+  .aki-alt > .lk.lk {
+    display: inline-flex;
+    align-items: center;
+  }
+  .aki-model-c > .u-mp-chip,
+  .aki-go > a.btn {
+    min-height: 44px;
+  }
+  .aki-act .lk.lk {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  /* Beside the stepper the chip paints its 36 inside the same 44 that takes the tap, as New project's does
+     (new-project.css): a clear 4px above and below, its fill kept off it. Wrapped, 12 between the two as painted. */
+  .aki-ctl {
+    row-gap: 4px;
+  }
+  .aki-role-b > .aki-ctl {
+    padding-top: 4px;
+  }
+  .aki-card .aki-role-b > .aki-ctl {
+    margin-block: -4px;
+    padding-top: 0;
+  }
+  .aki-f-model {
+    gap: 0;
+  }
+  .aki-f-model > .u-btn.u-mp-chip {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] {
+  /* Over the kit's own for the phone (14 and 10). */
+  .aki-model-c > .u-btn.u-mp-chip {
+    padding-inline: 12px 8px;
+  }
+  .aki-icon {
+    width: 44px;
+    height: 44px;
+  }
+  /* A field stands a finger tall, under a mouse too. */
+  input.aki-in {
+    min-height: 44px;
+  }
+  .aki-area {
+    padding-block: 10px;
+  }
+  /* The phone's frame under a mouse draws the stepper as a finger's (stepper.css): the chip beside it, too. */
+  .aki-ctl {
+    row-gap: 4px;
+  }
+  .aki-role-b > .aki-ctl {
+    padding-top: 4px;
+  }
+  .aki-card .aki-role-b > .aki-ctl {
+    margin-block: -4px;
+    padding-top: 0;
+  }
+  .aki-f-model {
+    gap: 0;
+  }
+  .aki-f-model > .u-btn.u-mp-chip {
+    box-sizing: border-box;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .aki-kv > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* A text proposal that is its own field: the bar holds its button alone, at its end, with no empty field beside it. */
+.bd .akv .akb .akb-row[data-alone] {
+  justify-content: flex-end;
+}
+
+/* Windows' High Contrast paints every fill one colour, so the step a field and the icon stand on is gone: there each keeps
+   an edge, inside its fill (never an outline: no-focus-outline.css takes those off the focus), in the system's colours. */
+@media (forced-colors: active) {
+  /* `--text-2`: the project's name says its placeholder in it. */
+  .aki-in {
+    --text-2: GrayText;
+    forced-color-adjust: none;
+    background: Field;
+    color: FieldText;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aki-in::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  /* Twice, to outweigh the board's `.scr button` (board9c.css), which gives a button the ink of what it is in. */
+  .aki-icon.aki-icon {
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aki-in:disabled,
+  .aki-icon:disabled {
+    color: GrayText;
+    box-shadow: inset 0 0 0 1px GrayText;
+    opacity: 1;
+  }
+}

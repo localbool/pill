@@ -1,0 +1,151 @@
+// Remote commands, as Places draws them (RC-2): whether threads at other places may run commands on a machine
+// (`Node.remote_commands`, `node.remote_commands_configure`), and the standing approvals that let them run there
+// unasked: a rule whose gate is `job.remote:<node>:<project id | ->` (`-`: threads outside a project). A key a sealed
+// thread made (`sealed`) is never one a member keeps or adds here. Pure: no page, no sync.
+
+import type { Row } from "@pill/sync";
+
+const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** What a remote command's standing approval names as its gate, before its machine and where it holds. */
+export const REMOTE_GATE = "job.remote";
+/** Where an approval holds for threads outside a project. */
+export const OUTSIDE = "-";
+/** The key of a thread behind a sealed wall: no approval is ever kept for it. */
+export const SEALED = "sealed";
+
+/** A remote command's key, `job.remote:<node>:<place>`, as its machine and where it holds; null for any other gate. */
+export function parseRemoteGate(gate: unknown): { node: string; place: string } | null {
+  const g = str(gate).trim();
+  if (!g.startsWith(`${REMOTE_GATE}:`)) return null;
+  const parts = g.slice(REMOTE_GATE.length + 1).split(":");
+  if (parts.length !== 2) return null;
+  const [node, place] = parts as [string, string];
+  return node && place ? { node, place } : null;
+}
+
+/** The key an approval for `place` on machine `node` names. */
+export const remoteKey = (node: string, place: string): string => `${REMOTE_GATE}:${node}:${place}`;
+
+/** One active standing approval for remote commands, as Places lists it. */
+export interface RemoteRule {
+  id: string;
+  node: string;
+  /** A project's id, or `-` for threads outside a project. */
+  place: string;
+  uses: number;
+  /** When it last let a command run, if it has. */
+  lastUsed: number | null;
+}
+
+/** A rule as a remote command's standing approval: only an active, standing one with a remote command's key, never a sealed one. */
+export function parseRemoteRule(rule: Row | null | undefined): RemoteRule | null {
+  if (!rule || str(rule.state) !== "active") return null;
+  const kind = (rule.kind ?? {}) as Row;
+  if (str(kind.kind) !== "standing") return null;
+  const key = parseRemoteGate(((kind.standing ?? {}) as Row).gate);
+  if (!key || key.place === SEALED) return null;
+  const last = Number(rule.last_used ?? 0);
+  return { id: str(rule.id), node: key.node, place: key.place, uses: Math.max(0, Number(rule.uses ?? 0) || 0), lastUsed: last > 0 ? last : null };
+}
+
+/**
+ * Whether a rule is one about remote commands, whatever its state: its gate is a remote command's key, or its words
+ * carry one (an Always the record made names its key in its text). Such a rule is never shown by its own words.
+ */
+export function isRemoteRule(rule: Row | null | undefined): boolean {
+  const kind = (rule?.kind ?? {}) as Row;
+  const gate = str(((kind.standing ?? {}) as Row).gate).trim();
+  return gate.startsWith(`${REMOTE_GATE}:`) || str(rule?.text).includes(`${REMOTE_GATE}:`);
+}
+
+/**
+ * A remote command's standing approval as Find lists it, in plain words: its machine by name, and under it where it
+ * holds (`second`), never a key or an id; and the machine whose page it opens. `machines`: the machines Places draws a page for (`isMachine`),
+ * so a hit never opens a machine page that is not there. Null for one not active, a sealed thread's, one whose
+ * machine is not among them (gone, or not a machine), or any other rule.
+ */
+export function remoteRuleHit(rule: Row, machines: readonly Row[], projects: readonly Row[]): { name: string; second: string; node: string; outside: boolean } | null {
+  const r = parseRemoteRule(rule);
+  if (!r) return null;
+  const machine = machines.find((n) => str(n.id) === r.node);
+  if (!machine) return null;
+  return { name: `Remote commands on ${str(machine.name) || "Remote machine"}`, second: remotePlaceName(r.place, projects), node: r.node, outside: r.place === OUTSIDE };
+}
+
+/** The active standing approvals for remote commands, every machine's or one's (`node`), oldest first as the rules come. */
+export function remoteRules(rules: readonly Row[], node?: string): RemoteRule[] {
+  const out: RemoteRule[] = [];
+  for (const r of rules) {
+    const x = parseRemoteRule(r);
+    if (x && (node === undefined || x.node === node)) out.push(x);
+  }
+  return out;
+}
+
+/** Whether a machine takes remote commands: off unless the member turned them on (a row from before reads as off). */
+export const remoteCommandsOn = (n: Row | null | undefined): boolean => n?.remote_commands === true;
+
+/** A machine's remote commands as separate facts, each drawn in a column or on a line of its own (never joined into one string). */
+export interface RemoteFacts {
+  on: boolean;
+  /** Whether threads at other places may run commands there: On or Off. */
+  remote: "On" | "Off";
+  /** How many standing approvals it keeps (approvals outlive Off, so they stay countable and revocable). */
+  approvals: number;
+  /** The same count in words, for a line with no column name: "2 approvals", "No approvals". */
+  approvalWords: string;
+  online: boolean;
+  connection: "Online" | "Offline";
+}
+
+/** A machine's remote commands, fact by fact, as the list's columns and a machine's page say them. */
+export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number): RemoteFacts {
+  const on = remoteCommandsOn(n);
+  const approvals = Math.max(0, ruleCount);
+  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : "Offline" };
+}
+
+/** The row "Remote commands" on Places: on how many machines they are on, or Off. */
+export function remoteCommandsSummary(nodes: readonly Row[]): string {
+  const on = nodes.filter(remoteCommandsOn).length;
+  return on ? `On ${plural(on, "machine")}` : "Off";
+}
+
+/** Where an approval holds, by name: a project's, "Outside projects" for `-`, never an id. */
+export function remotePlaceName(place: string, projects: readonly Row[]): string {
+  if (place === OUTSIDE) return "Outside projects";
+  return str(projects.find((p) => str(p.id) === place)?.name) || "Removed project";
+}
+
+/**
+ * How much an approval was used, as two facts drawn apart: its runs ("3 runs", or "Unused"), and when it last ran
+ * (`ago`, already said: "2 h ago"), null when it never has.
+ */
+export function ruleUse(uses: number, ago?: string | null): { runs: string; ago: string | null } {
+  if (!(uses > 0)) return { runs: "Unused", ago: null };
+  return { runs: plural(uses, "run"), ago: ago || null };
+}
+
+/**
+ * Where an approval could still be added on a machine: each live project with none there yet, by name, then threads
+ * outside a project when that has none.
+ */
+export function approvalOptions(projects: readonly Row[], kept: readonly RemoteRule[]): Array<{ value: string; name: string }> {
+  const have = new Set(kept.map((r) => r.place));
+  const live = projects.filter((p) => str(p.state) !== "archived" && str(p.id) && !have.has(str(p.id)));
+  const out = live.map((p) => ({ value: str(p.id), name: str(p.name) || "Untitled project" }));
+  if (!have.has(OUTSIDE)) out.push({ value: OUTSIDE, name: "Outside projects" });
+  return out;
+}
+
+/** `rule.add`'s arguments for an approval of remote commands on a machine (`node`, named `name`), where `place` says. */
+export function approvalRule(node: string, name: string, place: string): Record<string, unknown> {
+  const outside = place === OUTSIDE;
+  return {
+    scope: outside ? { kind: "workspace" } : { kind: "project", project: place },
+    text: outside ? `Run remote commands on ${name} from threads outside a project without asking` : `Run remote commands on ${name} without asking`,
+    kind: { kind: "standing", standing: { gate: remoteKey(node, place) } },
+  };
+}

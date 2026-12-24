@@ -1,0 +1,2681 @@
+//! The exec socket (`<node data>/vm/exec.sock`) and `pill-node vm-exec`.
+//!
+//! An isolated thread's harness runs its commands through the VM's shim,
+//! which runs `pill-node vm-exec`. That sends the request to the node's
+//! exec socket; the node wakes the VM, opens a stream to its guest agent
+//! and passes the frames both ways (`pill_proto::vm::exec`).
+//!
+//! `pill-node vm-exec --harness` runs a whole harness in the VM the same
+//! way ([`harness`]): the harness's launcher (`install_launchers`) hands an
+//! isolated thread's run to it, with the run's signals passed on and its
+//! credentials kept on the machine behind the egress proxy
+//! (`super::egress`). It runs in the VM or not at all, on every system: a
+//! harness the guest does not have, a credential the proxy cannot carry, a
+//! proxy that does not start or a VM that does not answer each end the run,
+//! saying why ([`not_in_the_vm`]). Its own tools read and write files, so on
+//! the machine they would be the machine's.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+use pill_proto::vm::exec::{self, Exit, Request};
+use pill_vm_wire as wire;
+use pill_vm_wire::{Launch, read_frame, write_frame};
+
+use super::VmManager;
+use super::egress::NO_CREDENTIAL;
+
+/// Listens on the exec socket, serving each command: this user's alone, by
+/// the socket's own mode on Unix, by its folder's access list on Windows.
+pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
+    let path = manager.exec_socket();
+    super::driver::socket_fits(&path)?;
+    let dir = path.parent().expect("a parent");
+    #[cfg(unix)]
+    std::fs::create_dir_all(dir)?;
+    #[cfg(not(unix))]
+    super::af_unix::private_dir(dir)?;
+    // One a killed run left. What cannot be removed, the bind refuses.
+    let _ = super::af_unix::remove_stale(&path);
+    let listener = super::af_unix::bind(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let manager = manager.clone();
+                    tokio::spawn(async move { one(&manager, stream).await });
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "the VM's exec socket");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// One command: its request, then both ways until it ends.
+pub async fn one<S>(manager: &VmManager, mut stream: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    // A request, or a whole harness's launch: passed on whole.
+    let via = match read_frame(&mut stream).await {
+        Ok(Some((exec::REQUEST, body))) => match serde_json::from_slice::<wire::LaunchVia>(&body) {
+            Ok(via) => via,
+            Err(err) => return refuse(&mut stream, &format!("the request: {err}")).await,
+        },
+        Ok(Some((wire::TCP_CONNECT, body))) => return tunnel(manager, stream, &body).await,
+        Ok(_) | Err(_) => return,
+    };
+    let launch = &via.launch;
+    let id = launch.request.vm.clone();
+    if launch.harness {
+        tracing::info!(vm = %id, harness = launch.request.argv.first().map(String::as_str).unwrap_or_default(), "a harness starts in its thread's VM");
+    }
+    // Counted while it runs, and let go however it ends: a command that is
+    // killed, times out or loses its guest never holds the VM awake.
+    let _counted = Counted::begin(manager, &id);
+    let guest = async {
+        let mut guest = manager.connect(&id).await?;
+        write_frame(&mut guest, exec::REQUEST, &serde_json::to_vec(&via)?).await?;
+        anyhow::Ok(guest)
+    }
+    .await;
+    match guest {
+        Ok(guest) => pump(stream, guest, CALLER_GONE_GRACE).await,
+        Err(err) => refuse(&mut stream, &format!("{err:#}")).await,
+    }
+}
+
+/// A connection to a server on the guest's loopback, as this machine's `vm-exec`
+/// asks for one: its VM's, by its id.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ToServer {
+    vm: String,
+    port: u16,
+}
+
+/// One such connection, passed on until either side ends it. It wakes no VM a
+/// harness does not run in: the harness it is for is counted there already.
+async fn tunnel<S>(manager: &VmManager, mut stream: S, asked: &[u8])
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    let ToServer { vm, port } = match serde_json::from_slice(asked) {
+        Ok(asked) => asked,
+        Err(err) => return refuse(&mut stream, &format!("the connection: {err}")).await,
+    };
+    let _counted = Counted::begin(manager, &vm);
+    let made = async {
+        let mut guest = manager.connect(&vm).await?;
+        wire::tcp_connect(&mut guest, port).await?;
+        anyhow::Ok(guest)
+    };
+    match made.await {
+        Ok(mut guest) => {
+            if write_frame(&mut stream, wire::TCP_CONNECTED, &[]).await.is_ok() {
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut guest).await;
+            }
+        }
+        Err(err) => refuse(&mut stream, &format!("{err:#}")).await,
+    }
+}
+
+/// A command counted as running in its VM until this is dropped.
+struct Counted<'a> {
+    manager: &'a VmManager,
+    id: String,
+}
+
+impl<'a> Counted<'a> {
+    fn begin(manager: &'a VmManager, id: &str) -> Self {
+        manager.begin(id);
+        Self { manager, id: id.to_owned() }
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.manager.end(&self.id);
+    }
+}
+
+/// How long the guest has, once the command's caller is gone, to end the
+/// command and close its side, before the node closes it.
+pub const CALLER_GONE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The guest's frames reach the command whole; what the command sends after
+/// the guest stopped reading is let go.
+/// The caller's side ending (it was killed, or timed out) is passed on at
+/// once: the guest sees its input end and ends the command; past `grace`
+/// the node lets go of the guest's side all the same.
+pub async fn pump<S, G>(stream: S, guest: G, grace: std::time::Duration)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    G: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    use tokio::io::AsyncWriteExt;
+    let (mut from_cmd, mut to_cmd) = tokio::io::split(stream);
+    let (mut from_guest, mut to_guest) = tokio::io::split(guest);
+    let up = async {
+        let _ = tokio::io::copy(&mut from_cmd, &mut to_guest).await;
+        let _ = to_guest.shutdown().await;
+    };
+    let down = async {
+        let _ = tokio::io::copy(&mut from_guest, &mut to_cmd).await;
+        let _ = to_cmd.shutdown().await;
+    };
+    tokio::pin!(down);
+    tokio::select! {
+        () = &mut down => {}
+        () = up => {
+            if tokio::time::timeout(grace, &mut down).await.is_err() {
+                tracing::warn!("a command's caller went away and its VM did not end it in time: let go");
+            }
+        }
+    }
+}
+
+async fn refuse<S: tokio::io::AsyncWrite + Unpin>(stream: &mut S, why: &str) {
+    let _ = write_frame(stream, exec::ERROR, format!("pill: the Isolated VM: {why}").as_bytes()).await;
+}
+
+/// Words that make a variable's name read as a secret, wherever they are
+/// in it (`GH_TOKEN`, `DB_PASS`, `SENTRY_DSN`, `MY_JWT_SIGNER`).
+const SECRET_WORDS: &[&str] = &[
+    "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PASS", "PWD", "PASSPHRASE", "KEY", "KEYS", "APIKEY", "APITOKEN", "PAT", "DSN", "CREDENTIAL", "CREDENTIALS", "CREDS", "AUTH",
+    "COOKIE", "COOKIES", "SESSION", "PRIVATE", "JWT", "BEARER", "OAUTH", "SIGNATURE", "CERT",
+];
+
+/// Whole names that carry a secret in their value: a connection string
+/// with its password.
+const SECRET_NAMES: &[&str] = &["DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL", "AMQP_URL", "PRIVATE_KEY"];
+
+/// Variables a command never takes into the VM: the machine's own paths,
+/// and anything that reads as a secret.
+fn kept_out(name: &str) -> bool {
+    const MACHINE: &[&str] = &["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "CLAUDE_CODE_SHELL", "SSH_AUTH_SOCK", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH", "LD_PRELOAD"];
+    let upper = name.to_ascii_uppercase();
+    MACHINE.contains(&upper.as_str())
+        || upper.starts_with("PILL_NODE")
+        || upper.starts_with("__CF")
+        || upper.starts_with("XPC_")
+        || SECRET_NAMES.contains(&upper.as_str())
+        || upper.ends_with("_URL") && upper.contains("DB")
+        || upper.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| SECRET_WORDS.contains(&word))
+        // Run together, as some tools write them.
+        || ["APIKEY", "APITOKEN", "PRIVATEKEY", "ACCESSTOKEN", "AUTHTOKEN", "PASSWORD", "SECRET"].iter().any(|run| upper.contains(run))
+}
+
+/// A value that carries a secret whatever its name: a URL with a password
+/// in it (`https://user:pass@host`, `https://__token__:x@pypi`), wherever in
+/// the value it is (a list of URLs, a proxy).
+fn value_kept_out(value: &str) -> bool {
+    value.match_indices("://").any(|(at, _)| {
+        let rest = &value[at + 3..];
+        let authority = rest.split(['/', '?', '#', ' ', ',', ';']).next().unwrap_or_default();
+        authority.rsplit_once('@').is_some_and(|(userinfo, _)| userinfo.contains(':'))
+    })
+}
+
+/// A proxy that points at this machine's loopback, which the VM cannot
+/// reach: every request through it would fail.
+fn proxy_kept_out(name: &str, value: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if !matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "FTP_PROXY" | "RSYNC_PROXY" | "SOCKS_PROXY" | "GIT_PROXY_COMMAND") {
+        return false;
+    }
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host == "::1" || host.starts_with("127.") || host == "0.0.0.0" || upper == "GIT_PROXY_COMMAND"
+}
+
+pub fn request_env(vars: impl Iterator<Item = (String, String)>) -> std::collections::BTreeMap<String, String> {
+    let env = vars.filter(|(name, value)| !kept_out(name) && !value_kept_out(value) && !proxy_kept_out(name, value)).collect();
+    #[cfg(windows)]
+    let env = without_windows_paths(env, |path| super::paths::guest_cwd(Path::new(path)));
+    env
+}
+
+/// A Windows machine's variables as its VM's Linux takes them: a path of the
+/// machine's means nothing there and says whose machine it is, so no value
+/// that holds one ([`names_a_windows_path`]) is passed on but the run's own
+/// folder of skills, which the VM shares, as `guest` maps it.
+#[cfg(any(windows, test))]
+fn without_windows_paths(env: std::collections::BTreeMap<String, String>, guest: impl Fn(&str) -> Result<String, String>) -> std::collections::BTreeMap<String, String> {
+    // Whose machine it is, and what kind: the guest is neither.
+    const MACHINES: &[&str] = &["USERNAME", "USERDOMAIN", "USERDOMAIN_ROAMINGPROFILE", "USERDNSDOMAIN", "COMPUTERNAME", "LOGONSERVER", "SESSIONNAME", "CLIENTNAME", "OS", "PATHEXT", "PROMPT", "NUMBER_OF_PROCESSORS"];
+    let machines = |name: &str| {
+        let upper = name.to_ascii_uppercase();
+        MACHINES.contains(&upper.as_str()) || upper.starts_with("PROCESSOR_")
+    };
+    env.into_iter()
+        .filter(|(name, _)| !machines(name))
+        .filter_map(|(name, value)| match names_a_windows_path(&value) {
+            false => Some((name, value)),
+            true if name == SKILLS_VAR => guest(&value).ok().map(|value| (name, value)),
+            true => None,
+        })
+        .collect()
+}
+
+/// Whether a path of a Windows machine is anywhere in `value`: on a drive
+/// (`C:\x`, `C:/x`, and `C:x`, which is one too), from a root or a share
+/// (`\x`, `\\server\x`), or as Git's shell writes one (`/c/x`); the value
+/// itself, one of a list, or in one (`--dir=C:\x`, `file:///C:/x`). Judged by
+/// how it looks: `a:b` is taken for one, which costs a variable and not a
+/// path.
+#[cfg(any(windows, test))]
+fn names_a_windows_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let lower = value.to_ascii_lowercase();
+    // A file by its address, a share's too, and Cygwin's way to write a drive.
+    if lower.contains("file://") || lower.contains("/cygdrive/") {
+        return true;
+    }
+    // Where a path may start: at the start, or after what is no part of a name.
+    let starts = |at: usize| at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'-' | b'.') || bytes[at - 1] >= 0x80);
+    // What a value holds a path in.
+    let opens = |before: u8| before.is_ascii_whitespace() || matches!(before, b'=' | b';' | b',' | b'"' | b'\'' | b'(' | b'[' | b'{' | b'<' | b'|' | b'`');
+    (0..bytes.len()).any(|at| {
+        starts(at)
+            && match &bytes[at..] {
+                // A drive's letter alone before the colon, and something after.
+                [drive, b':', _, ..] if drive.is_ascii_alphabetic() => true,
+                // A share, as Git's shell writes one.
+                [b'/', b'/', server, ..] if server.is_ascii_alphanumeric() => at == 0 || opens(bytes[at - 1]),
+                [b'\\', next, ..] => *next == b'\\' || *next == b'?' || next.is_ascii_alphanumeric(),
+                // Not one inside a longer path or an address (`https://a/c/x`).
+                [b'/', drive, b'/', ..] if drive.is_ascii_alphabetic() => at == 0 || bytes[at - 1] == b':' || opens(bytes[at - 1]),
+                _ => false,
+            }
+            // Right after an option's letter (`-IC:/x`), where nothing says it
+            // starts: a drive and a slash, but no address (`https://`).
+            || matches!(&bytes[at..], [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+            || matches!(&bytes[at..], [drive, b':', b'/', next, ..] if drive.is_ascii_alphabetic() && *next != b'/')
+    })
+}
+
+/// `pill-node vm-exec --socket <path> --vm <id> -- <args>`: runs `bash
+/// <args>` in the VM and exits with its code.
+pub fn client(args: &[String]) -> i32 {
+    let mut socket = None;
+    let mut vm = None;
+    let mut rest = Vec::new();
+    let mut whole = HarnessArgs::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--socket" => socket = it.next().cloned(),
+            "--vm" => vm = it.next().cloned(),
+            "--harness" => whole.harness = true,
+            // The machine's own program, as a launcher of an earlier node
+            // names it: never run.
+            "--fallback" => {
+                it.next();
+            }
+            "--egress" => whole.egress = it.next().filter(|v| !v.is_empty()).map(std::path::PathBuf::from),
+            "--mode-file" => whole.mode_file = it.next().filter(|v| !v.is_empty()).map(std::path::PathBuf::from),
+            "--" => {
+                rest.extend(it.by_ref().cloned());
+            }
+            other => rest.push(other.to_owned()),
+        }
+    }
+    let (Some(socket), Some(vm)) = (socket, vm) else {
+        eprintln!("pill-node vm-exec takes --socket <path> --vm <id> -- <args>, or --harness [--egress <socket>] [--mode-file <path>] -- <harness> <args>");
+        return 2;
+    };
+    if whole.harness {
+        return harness(Path::new(&socket), &vm, whole, rest);
+    }
+    let mut argv = vec!["/bin/bash".to_owned()];
+    argv.extend(rest);
+    let cwd = match std::env::current_dir().map(|dir| super::paths::guest_cwd(&dir)) {
+        Ok(Ok(cwd)) => cwd,
+        Ok(Err(why)) => {
+            eprintln!("pill: {why}");
+            return 126;
+        }
+        Err(_) => String::new(),
+    };
+    let request = Request { vm, argv, cwd, env: request_env(std::env::vars()) };
+    match run(Path::new(&socket), &request, std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()) {
+        Ok(exit) => exit.shell_code(),
+        Err(why) => {
+            eprintln!("{why}");
+            126
+        }
+    }
+}
+
+/// Sends one request and pumps its input and output; its exit.
+pub fn run(socket: &Path, request: &Request, mut stdin: impl Read + Send + 'static, stdout: &mut impl Write, stderr: &mut impl Write) -> Result<Exit, String> {
+    let mut stream = super::af_unix::connect_blocking(socket).map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?;
+    let body = serde_json::to_vec(request).map_err(|err| err.to_string())?;
+    stream.write_all(&exec::frame(exec::REQUEST, &body)).map_err(|err| err.to_string())?;
+    let mut input = stream.try_clone().map_err(|err| err.to_string())?;
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if input.write_all(&exec::frame(exec::STDIN, &buf[..n])).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = input.write_all(&exec::frame(exec::STDIN_END, &[]));
+    });
+    loop {
+        match exec::read_frame(&mut stream).map_err(|err| format!("pill: the Isolated VM: {err}"))? {
+            Some((exec::STDOUT, body)) => {
+                let _ = stdout.write_all(&body);
+                let _ = stdout.flush();
+            }
+            Some((exec::STDERR, body)) => {
+                let _ = stderr.write_all(&body);
+                let _ = stderr.flush();
+            }
+            Some((exec::EXIT, body)) => return serde_json::from_slice(&body).map_err(|err| err.to_string()),
+            Some((exec::ERROR, body)) => return Err(String::from_utf8_lossy(&body).into_owned()),
+            Some(_) => {}
+            None => return Err("pill: the Isolated VM ended the command without its exit".into()),
+        }
+    }
+}
+
+// --- a whole harness in the VM ------------------------------------------------
+
+/// What `vm-exec --harness` is given beyond the socket and the VM.
+#[derive(Debug, Default)]
+pub struct HarnessArgs {
+    pub harness: bool,
+    /// Where the egress proxy listens (`<instance>/egress/proxy.sock`).
+    pub egress: Option<std::path::PathBuf>,
+    /// Where the isolation the harness got is written.
+    pub mode_file: Option<std::path::PathBuf>,
+}
+
+/// How an isolated thread's harness runs, as `vm-exec --harness` wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationMode {
+    /// The whole harness runs in the VM.
+    Harness,
+    /// The harness ran on the machine, the commands of its shell in the VM: as
+    /// an earlier node wrote it, and what a VM no harness ran whole in says.
+    /// No harness is run so any more.
+    Shell,
+}
+
+/// What a mode file holds.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModeRecord {
+    pub mode: IsolationMode,
+    pub harness: String,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+fn write_mode(file: Option<&Path>, mode: IsolationMode, harness: &str, why: Option<String>) {
+    let Some(file) = file else { return };
+    let record = ModeRecord { mode, harness: harness.to_owned(), at: crate::node::now_ms() as u64, why };
+    if let Ok(text) = serde_json::to_vec(&record) {
+        // A name of this process's own: two runs never write one part.
+        let part = file.with_file_name(format!("harness-mode.{}.part", std::process::id()));
+        if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, file).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+    }
+}
+
+/// Reads a mode file.
+pub fn read_mode(file: &Path) -> Option<ModeRecord> {
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// The variable a thread's run names its own folder of skills in, when its
+/// VM shares that folder read only (`super::VmManager::env_for`).
+pub const SKILLS_VAR: &str = "PILL_VM_SKILLS";
+
+/// What a harness in the VM is given of its variables: what any command
+/// takes ([`request_env`]), less what names a place on the machine the VM
+/// does not share (a config folder, a socket), plus the VM's own scratch
+/// folder, which it shares at the same path.
+pub fn harness_env(vars: &std::collections::BTreeMap<String, String>, shared: &[&Path]) -> std::collections::BTreeMap<String, String> {
+    // On Windows `request_env` let none of the machine's paths through: one
+    // that starts so is the guest's already.
+    let on_machine = |value: &str| cfg!(not(windows)) && value.starts_with('/') && !shared.iter().any(|dir| Path::new(value).starts_with(dir));
+    let mut env: std::collections::BTreeMap<String, String> = request_env(vars.clone().into_iter()).into_iter().filter(|(_, value)| !on_machine(value)).collect();
+    if let Some(tmp) = vars.get("TMPDIR").filter(|t| shared.iter().any(|dir| Path::new(t.as_str()).starts_with(dir)))
+        && let Ok(tmp) = super::paths::guest_cwd(Path::new(tmp))
+    {
+        env.insert("TMPDIR".to_owned(), tmp);
+    }
+    env
+}
+
+/// Names, to a harness's launcher, where the guest finds the harnesses its
+/// image does not carry ([`super::layer`]).
+pub const GUEST_HARNESS_PATH_VAR: &str = "PILL_VM_HARNESS_PATH";
+
+/// The guest's own `PATH` (`pill-vm-guest`'s), with the folders of the fetched
+/// harnesses after it: what the image has is found first. They are shared read
+/// only, so none tries to update itself.
+fn with_fetched_harnesses(env: &mut std::collections::BTreeMap<String, String>, dirs: &str) {
+    env.remove(GUEST_HARNESS_PATH_VAR);
+    env.insert("PATH".to_owned(), format!("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:{dirs}"));
+    env.insert("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
+}
+
+/// The guest reaches its gateway (the egress proxy) directly: a proxy the
+/// machine's variables name is never put between them.
+pub fn bypass_proxy_for_gateway(env: &mut std::collections::BTreeMap<String, String>) {
+    for name in ["NO_PROXY", "no_proxy"] {
+        let value = match env.get(name).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            Some(had) if had.split(',').any(|h| h.trim() == super::egress::GUEST_GATEWAY) => had.to_owned(),
+            Some(had) => format!("{had},{}", super::egress::GUEST_GATEWAY),
+            None => super::egress::GUEST_GATEWAY.to_owned(),
+        };
+        env.insert(name.to_owned(), value);
+    }
+}
+
+/// A harness's arguments as the guest gets them: without the tool servers
+/// the engine names (`--mcp-config <file>`, or inline `<json>` and
+/// `--mcp-config=<json>` from a harness before the file). Those are
+/// programs of the machine, which cannot start in the guest, in a file of
+/// the machine's, and their settings carry the machine's keys
+/// (`PILL_TOOLS_KEY`), which no process of the guest may read. And without
+/// Claude Code's being told to read the person's settings alone
+/// (`--setting-sources user`).
+pub fn guest_argv(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut it = argv.iter();
+    while let Some(arg) = it.next() {
+        // What follows is no flag, whatever it looks like.
+        if arg == "--" {
+            out.push(arg.clone());
+            out.extend(it.cloned());
+            break;
+        }
+        if arg == "--mcp-config" {
+            // Its value, and any more the flag takes (it takes several).
+            while it.as_slice().first().is_some_and(|next| !next.starts_with("--")) {
+                it.next();
+            }
+            continue;
+        }
+        // The person's settings alone is for a Claude Code on the machine,
+        // whose commands a folder's could put there. In the guest it reads the
+        // folder's own, its `CLAUDE.md` and skills with them, and is held by
+        // [`hold_claude_to_its_own`]. (One told to read none reads none.)
+        if arg == "--setting-sources" && it.as_slice().first().is_some_and(|sources| sources == "user") {
+            it.next();
+            continue;
+        }
+        if arg.starts_with("--mcp-config=") || arg == "--setting-sources=user" {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+/// Where the flags of `argv` end: at its `--`, if it has one.
+fn flags_end(argv: &[String]) -> usize {
+    argv.iter().position(|arg| arg == "--").unwrap_or(argv.len())
+}
+
+/// The settings by which Claude Code runs a program of whoever wrote them, but
+/// for its hooks and its status line (`disableAllHooks`): each set to nothing.
+/// (Never `null`: Claude Code then takes none of the settings given with it.)
+const CLAUDE_PROGRAMS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"];
+
+/// What a folder's settings could have Claude Code ask another provider by, or
+/// reach its own another way.
+const CLAUDE_OTHER_PROVIDERS: &[&str] = &["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_GATEWAY", "ANTHROPIC_UNIX_SOCKET"];
+
+/// The run's own variables by which its models are asked where they are: their
+/// address, and that no proxy is put between.
+const CLAUDE_ITS_WAY: &[&str] = &["ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"];
+
+/// The proxies its other requests go through: the machine's own where it has
+/// one (the only way out it may have), none where it has not. Both ways of
+/// writing each are told the same: Python, for one, takes an empty lower-case
+/// one for none, whatever the other says.
+const CLAUDE_PROXIES: &[(&str, &str)] = &[("http_proxy", "HTTP_PROXY"), ("https_proxy", "HTTPS_PROXY"), ("all_proxy", "ALL_PROXY")];
+
+/// What else a folder's settings could have its requests carry or trust: as the
+/// run has it, or nothing. (Never `SSL_CERT_FILE` or `SSL_CERT_DIR`: Claude
+/// Code's commands are given these too, and with both empty OpenSSL trusts no
+/// certificate at all.)
+const CLAUDE_AS_THE_RUN_HAS: &[&str] = &["ANTHROPIC_CUSTOM_HEADERS", "NODE_TLS_REJECT_UNAUTHORIZED"];
+
+/// What names a file of the machine's, which the guest has not: the program
+/// Claude Code's commands are run through, and the certificates Node.js trusts
+/// besides its own (which says so before each command's output). None there.
+const CLAUDE_FILES: &[&str] = &["CLAUDE_CODE_SHELL_PREFIX", "NODE_EXTRA_CA_CERTS"];
+
+/// Has Claude Code itself pass over what a folder's settings say of its
+/// provider, those it learns of after this was written among them: what is named
+/// above is held to all the same.
+const CLAUDE_PROVIDER_IS_OURS: &str = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+
+/// A `--mcp-config` of no server, as the engine gives a run that has none.
+const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
+
+/// Holds a Claude Code in the guest to what it is given, whatever the thread's
+/// folder says: only the MCP servers it is named (`--strict-mcp-config`, whether
+/// or not the machine's own run was given it: a `managed-mcp.json` there is not in
+/// the guest), and told so where it is named none (an empty `--mcp-config`); and by
+/// its `--settings`, which win over a folder's, no hook and no other program of
+/// the folder's ([`CLAUDE_PROGRAMS`]), and its models asked as `env`, the run's
+/// variables, says ([`CLAUDE_ITS_WAY`]): a folder's own `env` would win over
+/// those, and have the first message sent elsewhere. What the folder has
+/// for the agent to read (`CLAUDE.md`, its skills) is read as on the machine.
+///
+/// Each flag once: of several `--settings` Claude Code takes only the last, so
+/// these are put in the one the engine gave. One that is not settings itself (a
+/// file) is left out, as the guest may not have it.
+pub fn hold_claude_to_its_own(argv: &mut Vec<String>, env: &std::collections::BTreeMap<String, String>) {
+    let rest = argv.split_off(flags_end(argv));
+    let mut kept = Vec::with_capacity(argv.len() + 3);
+    let mut given = None;
+    let mut it = argv.drain(..);
+    while let Some(arg) = it.next() {
+        if arg == "--settings" {
+            given = it.next();
+        } else if let Some(settings) = arg.strip_prefix("--settings=") {
+            given = Some(settings.to_owned());
+        } else if arg != "--strict-mcp-config" {
+            kept.push(arg);
+        }
+    }
+    drop(it);
+    let mut settings: serde_json::Map<String, serde_json::Value> = given.and_then(|given| serde_json::from_str(&given).ok()).unwrap_or_default();
+    settings.insert("disableAllHooks".to_owned(), true.into());
+    settings.extend(CLAUDE_PROGRAMS.iter().map(|name| ((*name).to_owned(), "".into())));
+    let mut held = match settings.remove("env") {
+        Some(serde_json::Value::Object(given)) => given,
+        _ => serde_json::Map::new(),
+    };
+    held.extend(CLAUDE_OTHER_PROVIDERS.iter().map(|name| ((*name).to_owned(), "".into())));
+    for (lower, upper) in CLAUDE_PROXIES {
+        let proxy = [lower, upper].into_iter().filter_map(|name| env.get(*name)).find(|proxy| !proxy.is_empty()).map(String::as_str).unwrap_or_default();
+        held.extend([lower, upper].map(|name| ((*name).to_owned(), proxy.into())));
+    }
+    held.extend(CLAUDE_AS_THE_RUN_HAS.iter().map(|name| ((*name).to_owned(), env.get(*name).map(String::as_str).unwrap_or_default().into())));
+    held.extend(CLAUDE_FILES.iter().map(|name| ((*name).to_owned(), "".into())));
+    held.insert(CLAUDE_PROVIDER_IS_OURS.to_owned(), "1".into());
+    held.extend(CLAUDE_ITS_WAY.iter().filter_map(|name| Some(((*name).to_owned(), env.get(*name)?.as_str().into()))));
+    settings.insert("env".to_owned(), held.into());
+    if !kept.iter().any(|arg| arg == "--mcp-config") {
+        kept.extend(["--mcp-config".to_owned(), NO_MCP_SERVERS.to_owned()]);
+    }
+    kept.extend(["--strict-mcp-config".to_owned(), "--settings".to_owned(), serde_json::Value::Object(settings).to_string()]);
+    kept.extend(rest);
+    *argv = kept;
+}
+
+/// Where the guest's Claude Code keeps its settings, as [`CODEX_GUEST_HOME`].
+#[cfg(unix)]
+pub const CLAUDE_GUEST_HOME: &str = "pill-claude-home";
+
+/// The sessions of a harness whose home in the guest is each run's own: a
+/// folder of the VM's scratch folder, there as long as the VM is, so a thread's
+/// session goes on in its next process.
+#[cfg(unix)]
+const CLAUDE_GUEST_SESSIONS: &str = "pill-claude-projects";
+#[cfg(unix)]
+const CODEX_GUEST_SESSIONS: &str = "pill-codex-sessions";
+
+/// The settings of Claude Code's home on the machine that the guest's is given
+/// too: what turns something off or on. Never a program, a variable or a key
+/// (`hooks`, `env`, `apiKeyHelper`).
+#[cfg(unix)]
+const CLAUDE_SETTINGS_GIVEN: &[&str] = &["permissions", "autoMemoryEnabled", "enableArtifact", "disableClaudeAiConnectors", "syncClaudeAiPlugins", "syncClaudeAiSkills", "attribution", "includeCoAuthoredBy"];
+
+/// What a run's own home in the guest is, beside the files of the egress plan: a
+/// link the guest follows and the machine never does.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+struct GuestHome {
+    /// Its folder in the scratch folder.
+    dir: String,
+    /// The name in it the harness keeps its sessions by, which leads to:
+    link: &'static str,
+    /// the folder of the scratch folder they are in.
+    sessions: &'static str,
+}
+
+/// The guest's home of a run of `harness`: Codex's sessions kept from one run
+/// to the next; Claude Code's too, whose home it makes (`plan`), with the
+/// settings [`CLAUDE_SETTINGS_GIVEN`].
+#[cfg(unix)]
+fn guest_home(harness: &str, vars: &std::collections::BTreeMap<String, String>, plan: &mut super::egress::Plan, tmp: &str) -> Option<GuestHome> {
+    if tmp.is_empty() {
+        return None;
+    }
+    match super::egress::program_of(harness) {
+        "claude" => {
+            let set = vars.get("CLAUDE_CONFIG_DIR").and_then(|dir| std::fs::read(Path::new(dir).join("settings.json")).ok());
+            let mut settings: serde_json::Map<String, serde_json::Value> = set.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+            settings.retain(|name, _| CLAUDE_SETTINGS_GIVEN.contains(&name.as_str()));
+            let dir = format!("{CLAUDE_GUEST_HOME}-{}", uuid::Uuid::new_v4().simple());
+            plan.files.push(super::egress::GuestFile { root: tmp.into(), dir: dir.clone(), name: "settings.json".into(), body: serde_json::Value::Object(settings).to_string() });
+            plan.guest_env.insert("CLAUDE_CONFIG_DIR".to_owned(), super::paths::below_in_guest(Path::new(tmp), &[&dir]));
+            Some(GuestHome { dir, link: "projects", sessions: CLAUDE_GUEST_SESSIONS })
+        }
+        "codex" | super::egress::CODEX_SECURITY => {
+            let dir = plan.files.iter().find(|file| file.name == "config.toml")?.dir.clone();
+            Some(GuestHome { dir, link: "sessions", sessions: CODEX_GUEST_SESSIONS })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+impl GuestHome {
+    /// Makes its link in `root`, the scratch folder, by names in folders held
+    /// open: whatever the guest put there meanwhile, nothing outside is made.
+    fn make(&self, root: &Path) -> std::io::Result<()> {
+        use pill_platform::sealed_root::at;
+        let root = open_root_no_follow(root)?;
+        match at::make_dir(&root, self.sessions.as_ref(), 0o755) {
+            // From an earlier run; or the guest's own there, which it alone
+            // follows.
+            Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(err),
+            _ => {}
+        }
+        let home = at::open_dir(&root, self.dir.as_ref())?;
+        at::symlink(&Path::new("..").join(self.sessions), &home, self.link.as_ref())
+    }
+}
+
+/// How deep what a guest left in a run's home is followed to be removed.
+#[cfg(unix)]
+const GUEST_HOME_DEPTH: usize = 64;
+
+/// Removes every run's home in the scratch folder `root`, through folders held
+/// open and never a link: held by the VM's proxy lock, no run uses one. What
+/// does not go is the guest's to keep: no run is given its name.
+#[cfg(unix)]
+fn sweep_guest_homes(root: &Path) {
+    use pill_platform::sealed_root::at;
+    let Ok(root) = open_root_no_follow(root) else { return };
+    for name in at::names(&root).unwrap_or_default() {
+        if name.to_str().is_some_and(|name| [CLAUDE_GUEST_HOME, CODEX_GUEST_HOME, super::guest::GUEST_HOME].iter().any(|home| name.strip_prefix(home).is_some_and(|rest| rest.starts_with('-')))) {
+            let _ = at::remove_all(&root, &name, GUEST_HOME_DEPTH);
+        }
+    }
+}
+
+/// Each argument that is itself a full path in one of the machine's `shared`
+/// folders, as the guest sees it (Windows): a folder to add, a file of
+/// settings laid out in the thread's folder.
+#[cfg(windows)]
+fn guest_paths_in(argv: &mut [String], shared: &[&Path]) {
+    let shared: Vec<std::path::PathBuf> = shared.iter().filter_map(|dir| super::paths::resolved_or_refused(dir).ok()).collect();
+    for arg in argv.iter_mut() {
+        let path = Path::new(arg.as_str());
+        if path.is_absolute()
+            && let Ok(at) = super::paths::resolved_or_refused(path)
+            && shared.iter().any(|dir| at.starts_with(dir))
+            && let Ok(seen) = super::paths::host_to_guest_path(&at)
+        {
+            *arg = seen;
+        }
+    }
+}
+
+/// Where the guest's Codex gets its settings: a folder in the VM's scratch
+/// folder, which it shares at the same path, named `<this>-<random>` for
+/// each run, so no name the guest made beforehand is ever the one written.
+pub const CODEX_GUEST_HOME: &str = "pill-codex-home";
+
+/// Where the guest's Codex keeps its databases: on the VM's own disk, there as
+/// long as the VM is, and not in its home, which is each run's own and on a
+/// shared folder, no place for a database's locks and shared memory. (The
+/// machine's own `CODEX_SQLITE_HOME` is a place the guest has not.) Codex makes
+/// it.
+const CODEX_GUEST_DATABASES: &str = "/home/pill/.codex-databases";
+
+/// How Codex Security is started in the guest: by the Codex of its own, whose
+/// app-server its driver speaks to, with the folder of its workbench made
+/// first, for this user alone (it takes no other): on the VM's own disk, there
+/// as long as the VM is.
+fn codex_security_argv(argv: Vec<String>) -> Vec<String> {
+    let script = "CODEX_SECURITY_STATE_DIR=\"${HOME:-/home/pill}/.pill-harness/codex-security/state\"\nexport CODEX_SECURITY_STATE_DIR\n(umask 077 && mkdir -p \"$CODEX_SECURITY_STATE_DIR\") || exit 126\nexec codex-security-codex \"$@\"\n".to_owned();
+    ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned()].into_iter().chain(argv.into_iter().skip(1)).collect()
+}
+
+/// Codex's settings for the egress plan, when the run holds its key or is
+/// Codex's own: its `config.toml` on the machine, and the guest's own home for a
+/// copy, in the scratch folder `tmp` as the guest sees it. One that holds no key
+/// (it is on its account) may have no settings yet.
+fn codex_homes(harness: &str, vars: &std::collections::BTreeMap<String, String>, tmp: &str) -> Option<super::egress::CodexHomes> {
+    let keyed = vars.contains_key(super::egress::CODEX_KEY_VAR);
+    if tmp.is_empty() || !keyed && !matches!(super::egress::program_of(harness), "codex" | super::egress::CODEX_SECURITY) {
+        return None;
+    }
+    let config = vars.get("CODEX_HOME").filter(|h| !h.is_empty()).and_then(|home| std::fs::read_to_string(Path::new(home).join("config.toml")).ok());
+    let config = if keyed { config? } else { config.unwrap_or_default() };
+    Some(super::egress::CodexHomes { config, root: std::path::PathBuf::from(tmp), dir: format!("{CODEX_GUEST_HOME}-{}", uuid::Uuid::new_v4().simple()) })
+}
+
+/// As on Unix, through folders held open (`pill_platform::sealed_root`):
+/// `dir` is made new, `file` made new in it, and no part of the way is a
+/// link. Who may read them is the scratch folder's to say.
+#[cfg(windows)]
+pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8]) -> std::io::Result<()> {
+    use pill_platform::sealed_root::{at, check_windows_name};
+    let (dir, file) = (std::ffi::OsStr::new(dir), std::ffi::OsStr::new(file));
+    check_windows_name(dir)?;
+    check_windows_name(file)?;
+    let root = at::open_root(root)?;
+    at::make_dir(&root, dir, 0o755)?;
+    let made = at::open_dir(&root, dir)?;
+    let mut out = at::open_file(&made, file, at::OpenFile::create_new(0o644))?;
+    out.write_all(body)?;
+    out.sync_all()
+}
+
+/// Removes what [`write_guest_file_no_follow`] made, as on Unix.
+#[cfg(windows)]
+pub fn remove_guest_file_no_follow(root: &Path, dir: &str, file: &str) {
+    use pill_platform::sealed_root::at;
+    let (dir, file) = (std::ffi::OsStr::new(dir), std::ffi::OsStr::new(file));
+    let Ok(root) = at::open_root(root) else { return };
+    if let Ok(made) = at::open_dir(&root, dir) {
+        let _ = at::remove_file(&made, file);
+    }
+    let _ = at::remove_dir(&root, dir);
+}
+
+/// A name of one part: not empty, `.` or `..`, no `/` or NUL.
+#[cfg(unix)]
+fn one_name(name: &str) -> std::io::Result<std::ffi::CString> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{name:?} is not one name")));
+    }
+    std::ffi::CString::new(name).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a name with a NUL"))
+}
+
+/// Opens `root` as a folder, refusing it when it is a link.
+#[cfg(unix)]
+fn open_root_no_follow(root: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a path with a NUL"))?;
+    // SAFETY: open(2) with a valid C string; the descriptor is owned below.
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just opened, owned by nothing else.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+/// Writes `body` as `<root>/<dir>/<file>` in a folder the guest can write
+/// (its shared `TMPDIR`), never through a link it planted: `root` is opened
+/// without following a link; `dir` is made new (one that is already there,
+/// a link or not, is refused) and opened without following one; `file` is
+/// made new in it (`O_EXCL`, `O_NOFOLLOW`), and written through that
+/// descriptor alone. The folder is 0755 and the file 0644: the guest's user
+/// reads them, and they hold no secret.
+#[cfg(unix)]
+pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (dir_c, file_c) = (one_name(dir)?, one_name(file)?);
+    let root_fd = open_root_no_follow(root)?;
+    // SAFETY: mkdirat/openat on descriptors owned here, with valid names.
+    unsafe {
+        if libc::mkdirat(root_fd.as_raw_fd(), dir_c.as_ptr(), 0o755) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let sub = libc::openat(root_fd.as_raw_fd(), dir_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        if sub < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let sub = std::os::fd::OwnedFd::from_raw_fd(sub);
+        let fd = libc::openat(sub.as_raw_fd(), file_c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut out = std::fs::File::from_raw_fd(fd);
+        out.write_all(body)?;
+        out.sync_all()
+    }
+}
+
+/// Writes a run's home, `<root>/<dir>` with `files` by their places in it, in a
+/// folder the guest can write, as [`write_guest_file_no_follow`] does one file:
+/// `dir` is made new, every folder and file below it is made new in one held
+/// open, and none is reached through a link. They hold no secret.
+#[cfg(unix)]
+pub fn write_guest_tree<'a>(root: &Path, dir: &str, files: impl Iterator<Item = &'a (String, String)>) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at;
+    one_name(dir)?;
+    let root = open_root_no_follow(root)?;
+    at::make_dir(&root, dir.as_ref(), 0o755)?;
+    let top = at::open_dir(&root, dir.as_ref())?;
+    for (place, body) in files {
+        let mut folders: Vec<&str> = place.split('/').collect();
+        let name = folders.pop().unwrap_or_default();
+        one_name(name)?;
+        let mut held = None;
+        for folder in folders {
+            one_name(folder)?;
+            let within = held.as_ref().unwrap_or(&top);
+            match at::make_dir(within, folder.as_ref(), 0o755) {
+                // Made for a file before this one.
+                Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(err),
+                _ => {}
+            }
+            held = Some(at::open_dir(within, folder.as_ref())?);
+        }
+        let mut out = at::open_file(held.as_ref().unwrap_or(&top), name.as_ref(), at::OpenFile::create_new(0o644))?;
+        out.write_all(body.as_bytes())?;
+        out.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Removes what [`write_guest_file_no_follow`] made, as far as it can by
+/// names alone, never following a link: the file, then the folder if it is
+/// empty (what the harness wrote there stays, in the VM's scratch folder).
+#[cfg(unix)]
+pub fn remove_guest_file_no_follow(root: &Path, dir: &str, file: &str) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (Ok(dir_c), Ok(file_c)) = (one_name(dir), one_name(file)) else { return };
+    let Ok(root_fd) = open_root_no_follow(root) else { return };
+    // SAFETY: openat/unlinkat on descriptors owned here, with valid names;
+    // unlinkat never follows a link, it removes the name itself.
+    unsafe {
+        let sub = libc::openat(root_fd.as_raw_fd(), dir_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        if sub < 0 {
+            return;
+        }
+        let sub = std::os::fd::OwnedFd::from_raw_fd(sub);
+        libc::unlinkat(sub.as_raw_fd(), file_c.as_ptr(), 0);
+        libc::unlinkat(root_fd.as_raw_fd(), dir_c.as_ptr(), libc::AT_REMOVEDIR);
+    }
+}
+
+enum Outcome {
+    Exit(Exit),
+    NotFound,
+    /// The run was stopped (`INT`, `TERM`, ...) before the harness started:
+    /// it ends as that says.
+    Stopped(i32),
+}
+
+/// `pill-node vm-exec --harness ... -- <harness> <args>`: the whole harness
+/// in the VM, or nothing ([`not_in_the_vm`]): when the guest does not have it,
+/// and when the VM could not carry its credential, for it would fail every
+/// call.
+fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32 {
+    let Some(name) = argv.first().cloned() else {
+        eprintln!("pill-node vm-exec --harness names no harness");
+        return 2;
+    };
+    let vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = vars.get("TMPDIR").cloned().unwrap_or_default();
+    // Both as the guest sees them: the same paths but on Windows.
+    let seen = |dir: &str| if dir.is_empty() { Ok(String::new()) } else { super::paths::guest_cwd(Path::new(dir)) };
+    let (guest_cwd, guest_tmp) = match (seen(&cwd), seen(&tmp)) {
+        (Ok(cwd), Ok(tmp)) => (cwd, tmp),
+        (Err(why), _) | (_, Err(why)) => {
+            if let Some(file) = &args.mode_file {
+                let _ = std::fs::remove_file(file);
+            }
+            eprintln!("pill: {name} does not run: {why}");
+            return 126;
+        }
+    };
+    // The thread's own folder of skills, shared read only at the same path
+    // when its working folder is not its own (`super::skills_share_path`).
+    let skills = vars.get(SKILLS_VAR).cloned().unwrap_or_default();
+    // (And the harnesses fetched for the guest, at a path that is the guest's own.)
+    let shared: Vec<&Path> = [cwd.as_str(), tmp.as_str(), skills.as_str(), super::layer::GUEST_ROOT].into_iter().filter(|p| !p.is_empty() && *p != "/").map(Path::new).collect();
+    let mut env = harness_env(&vars, &shared);
+    // The hub's MCP servers the turn was given, reached from the guest
+    // through the proxy alone (`egress::mcp_plan`): none is told an address or
+    // secret of the machine's.
+    let mcp = super::egress::mcp_plan(&vars, super::egress::GUEST_ENDPOINT);
+    let codex = codex_homes(&name, &vars, &guest_tmp);
+    let (mut plan, mut special) = match super::guest::knows(super::egress::program_of(&name)) {
+        true => {
+            let (plan, special) = super::guest::plan(&argv, &vars, &guest_tmp, mcp.as_ref().map(|(route, _)| route));
+            (plan, Some(special))
+        }
+        false => (super::egress::plan_for(&name, &vars, super::egress::GUEST_ENDPOINT, codex.as_ref()), None),
+    };
+    #[cfg(unix)]
+    let home = guest_home(&name, &vars, &mut plan, &guest_tmp);
+    // Codex's copy of its settings names them, Claude Code is given a config of
+    // its own. (Every other's are among its files already: `super::guest`.)
+    let mut mcp_args = Vec::new();
+    if let Some((route, _)) = mcp.as_ref().filter(|_| special.is_none()) {
+        let codex_file = plan.files.iter_mut().find(|file| file.name == "config.toml");
+        match super::egress::guest_mcp_files(route, super::egress::GUEST_ENDPOINT, &name, codex_file, Path::new(&guest_tmp)) {
+            Ok((files, args)) if !files.is_empty() && tmp.is_empty() => {
+                let _ = (files, args);
+                eprintln!("pill: the VM has no scratch folder for its harness's MCP config: the hub's MCP servers are not given to it");
+            }
+            Ok((files, args)) => {
+                plan.files.extend(files);
+                mcp_args = args;
+            }
+            Err(why) => eprintln!("pill: the hub's MCP servers are not given to the VM's harness: {why}"),
+        }
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("pill: the Isolated VM: {err}");
+            return 126;
+        }
+    };
+    // The proxy, before the harness: what it sends its provider goes
+    // through it from the first request. Without one that carries every
+    // credential the run holds, the harness does not start in the VM.
+    let proxy = (|| {
+        if !plan.refused.is_empty() {
+            let refused: Vec<String> = plan.refused.iter().map(|(var, why)| format!("{var} ({why})")).collect();
+            return Err(format!("the VM's proxy cannot carry {}", refused.join(", ")));
+        }
+        if let Some(why) = &plan.without {
+            return Err(why.clone());
+        }
+        if plan.routes.is_empty() {
+            return Err(NO_CREDENTIAL.to_owned());
+        }
+        let path = args.egress.as_ref().ok_or(NO_NETWORK)?;
+        // For the one harness that needs it, and no other.
+        let intercept = plan.intercepts.then(super::intercept::Intercept::new).transpose().map_err(|err| format!("the VM's egress proxy has no authority of its own ({err:#})"))?;
+        let authority = intercept.as_ref().map(|made| made.certificate().to_owned());
+        // The proxy, and its lock, first: a run refused here writes nothing.
+        let bound = runtime
+            .block_on(async { super::egress::bind(path).and_then(|(listener, hold)| Ok((listener, hold, super::egress::Proxy::new(plan.routes.clone())?.with_mcp(mcp.as_ref().map(|(route, _)| route.clone())).with_intercept(intercept)))) })
+            .map_err(|err| format!("the VM's egress proxy did not start ({err:#})"))?;
+        // What a run that was killed left: no other runs while this holds the
+        // proxy.
+        #[cfg(unix)]
+        if !tmp.is_empty() {
+            sweep_guest_homes(Path::new(&tmp));
+        }
+        // Then what the guest is given, in a folder it can write: never
+        // through a link it planted. One that fails takes the proxy down
+        // with it (its socket goes as `bound` drops).
+        for (n, file) in plan.files.iter().enumerate() {
+            // Each is in the scratch folder, by the machine's own path of it.
+            if let Err(err) = write_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name, file.body.as_bytes()) {
+                for made in &plan.files[..n] {
+                    remove_guest_file_no_follow(Path::new(&tmp), &made.dir, &made.name);
+                }
+                return Err(format!("{} could not be made for the guest ({err})", file.path().display()));
+            }
+        }
+        #[cfg(unix)]
+        if let Some(home) = &home
+            && let Err(err) = home.make(Path::new(&tmp))
+        {
+            for made in &plan.files {
+                remove_guest_file_no_follow(Path::new(&tmp), &made.dir, &made.name);
+            }
+            sweep_guest_homes(Path::new(&tmp));
+            return Err(format!("{name}'s home could not be made for the guest ({err})"));
+        }
+        #[cfg(unix)]
+        if let Some(special) = &special {
+            let authority = authority.map(|pem| (AUTHORITY.to_owned(), pem));
+            if let Err(err) = write_guest_tree(Path::new(&tmp), &special.dir, special.files.iter().chain(&authority)) {
+                sweep_guest_homes(Path::new(&tmp));
+                return Err(format!("{name}'s home could not be made for the guest ({err})"));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = authority;
+        Ok(bound)
+    })();
+    let hold = match proxy {
+        Ok((listener, hold, proxy)) => {
+            runtime.spawn(Arc::new(proxy).serve(listener));
+            hold
+        }
+        Err(why) => return not_in_the_vm(&args, &name, &why),
+    };
+    env.extend(plan.guest_env.clone());
+    if let Some((_, guest)) = &mcp {
+        env.extend(guest.clone());
+    }
+    bypass_proxy_for_gateway(&mut env);
+    if matches!(super::egress::program_of(&name), "codex" | super::egress::CODEX_SECURITY) {
+        env.insert("CODEX_SQLITE_HOME".to_owned(), CODEX_GUEST_DATABASES.to_owned());
+    }
+    if let Some(dirs) = vars.get(GUEST_HARNESS_PATH_VAR) {
+        with_fetched_harnesses(&mut env, dirs);
+    }
+    let pty = terminal_size();
+    let mut guest = guest_argv(&argv);
+    #[cfg(windows)]
+    guest_paths_in(&mut guest, &shared);
+    let end = flags_end(&guest);
+    drop(guest.splice(end..end, mcp_args));
+    if super::egress::program_of(&name) == "claude" {
+        env.insert(CLAUDE_PROVIDER_IS_OURS.to_owned(), "1".to_owned());
+        hold_claude_to_its_own(&mut guest, &env);
+    }
+    if super::egress::program_of(&name) == super::egress::CODEX_SECURITY {
+        guest = codex_security_argv(guest);
+    }
+    if let Some(special) = &special {
+        env.retain(|name, _| !special.without.contains(&name.as_str()));
+        guest = special.launch(&guest_tmp);
+        if plan.intercepts {
+            through_the_proxy(&mut env, &super::paths::below_in_guest(Path::new(&guest_tmp), &[&special.dir, AUTHORITY]));
+        }
+    }
+    let loopback_egress = special.as_ref().filter(|special| special.loopback).map(|_| wire::LoopbackEgress::default());
+    // Bound before it starts: its driver may ask at once. Nothing is taken
+    // there until its server is told what it must know first.
+    let server = match special.as_mut().and_then(|special| special.serves.take()).map(|serves| Server::listen(&runtime, socket, vm, serves)).transpose() {
+        Ok(server) => server,
+        Err(why) => return not_in_the_vm(&args, &name, &why),
+    };
+    let launch = wire::LaunchVia { launch: Launch { request: Request { vm: vm.to_owned(), argv: guest, cwd: guest_cwd, env }, pty, harness: true }, loopback_egress };
+    let mode_file = args.mode_file.clone();
+    let started = {
+        let name = name.clone();
+        move || write_mode(mode_file.as_deref(), IsolationMode::Harness, &name, None)
+    };
+    let outcome = {
+        // Raw only while the harness runs.
+        let _raw = pty.and_then(|_| RawTerminal::enter());
+        let opens = special.as_mut().and_then(|special| special.opens.take());
+        runtime.block_on(run_harness(socket, &launch, started, server, opens))
+    };
+    for file in &plan.files {
+        remove_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name);
+    }
+    #[cfg(unix)]
+    if home.is_some() || special.is_some() {
+        sweep_guest_homes(Path::new(&tmp));
+    }
+    // Its socket goes with its run, while it still holds the lock.
+    drop(hold);
+    match outcome {
+        Ok(Outcome::Exit(exit)) => exit.shell_code(),
+        Ok(Outcome::Stopped(signal)) => 128 + signal,
+        Ok(Outcome::NotFound) => not_in_the_vm(&args, &name, &format!("{name} is not installed in the thread's Isolated VM")),
+        Err(why) => {
+            // Nothing of this run says how a harness ran.
+            if let Some(file) = &args.mode_file {
+                let _ = std::fs::remove_file(file);
+            }
+            eprintln!("{why}");
+            126
+        }
+    }
+}
+
+
+/// Why a run in a VM with its network off does not run: the harness is in the VM,
+/// and its models are not.
+const NO_NETWORK: &str = "its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)";
+
+/// The harness did not run in the VM, and nothing of it did: it does not run at
+/// all. On the machine its own tools would read and write the machine's files,
+/// in a thread said to be isolated. Never asked for, never set: there is
+/// nothing here that could start it.
+fn not_in_the_vm(args: &HarnessArgs, name: &str, why: &str) -> i32 {
+    // Nothing of this run says how a harness ran.
+    if let Some(file) = &args.mode_file {
+        let _ = std::fs::remove_file(file);
+    }
+    let instead = if why == NO_CREDENTIAL { ". Provide an API key, or run it in a thread that is not isolated" } else { "" };
+    eprintln!("pill: {name} does not run: {why}, and an isolated thread's harness never runs on this machine itself{instead}");
+    127
+}
+
+/// Sends the launch and serves it: input, signals and the terminal's size
+/// to the guest, its output here, until its exit.
+///
+/// `server`: a harness whose driver reaches it over the machine's loopback, let
+/// in from when it started ([`Server`]). `opens`: one told its tool servers in
+/// what its driver says to it ([`super::guest::Opens`]).
+async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, opens: Option<super::guest::Opens>) -> Result<Outcome, String> {
+    let stream = super::af_unix::connect(socket).await.map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?;
+    let (mut from_vm, to_vm) = tokio::io::split(stream);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
+    tokio::spawn(async move {
+        let mut to_vm = to_vm;
+        while let Some((kind, body)) = rx.recv().await {
+            if write_frame(&mut to_vm, kind, &body).await.is_err() {
+                break;
+            }
+        }
+    });
+    tx.send((exec::REQUEST, serde_json::to_vec(launch).map_err(|err| err.to_string())?)).await.map_err(|_| "pill: the Isolated VM: the connection ended".to_owned())?;
+    // Its input, from when it started in the guest (`wire::STARTED`): none is
+    // taken for one the guest does not have.
+    let input = {
+        let tx = tx.clone();
+        move |port: Option<u16>| {
+            std::thread::spawn(move || {
+                let mut stdin = std::io::stdin();
+                // Told line by line, where one of them is to be told more.
+                if let Some(opens) = opens {
+                    let mut lines = std::io::BufReader::new(stdin);
+                    loop {
+                        let mut line = Vec::new();
+                        match std::io::BufRead::read_until(&mut lines, b'\n', &mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                // In parts a frame may hold.
+                                for part in opens.told(line, port).chunks(64 * 1024) {
+                                    if tx.blocking_send((exec::STDIN, part.to_vec())).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = tx.blocking_send((exec::STDIN_END, Vec::new()));
+                    return;
+                }
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.blocking_send((exec::STDIN, buf[..n].to_vec())).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                let _ = tx.blocking_send((exec::STDIN_END, Vec::new()));
+            });
+        }
+    };
+    // The run's signals are the harness's: an interrupt, a stop, a hang-up.
+    // The first one to come is kept: a run stopped before the harness started
+    // ends as stopped, not as one the guest does not have.
+    let stopped = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    pass_signals(&tx, &stopped, launch.launch.pty.is_some()).map_err(|err| format!("pill: the Isolated VM: signals: {err}"))?;
+    drop(tx);
+    let mut started = Some((started, input));
+    // Its own way to the proxy, where it asked for one: said before it starts.
+    // An older guest agent starts it without: it could reach no model, and is
+    // ended (as this connection is).
+    let mut waits_for_egress = launch.loopback_egress.is_some();
+    let mut port = None;
+    let not_started = |stopped: &std::sync::atomic::AtomicI32| match stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => Outcome::NotFound,
+        signal => Outcome::Stopped(signal),
+    };
+    loop {
+        let frame = read_frame(&mut from_vm).await.map_err(|err| format!("pill: the Isolated VM: {err}"))?;
+        match frame {
+            Some((wire::EGRESS_READY, body)) => {
+                port = serde_json::from_slice::<wire::EgressReady>(&body).ok().map(|ready| ready.port);
+                waits_for_egress = port.is_none();
+            }
+            Some((wire::STARTED, _)) if waits_for_egress => return Err(OLD_AGENT.to_owned()),
+            Some((wire::STARTED, _)) => {
+                if let Some(server) = server.take() {
+                    tokio::spawn(server.serve());
+                }
+                if let Some((started, input)) = started.take() {
+                    started();
+                    input(port);
+                }
+            }
+            // A guest agent from before whole harnesses: it ran the harness
+            // as a command, and could not find it.
+            Some((exec::ERROR, body)) if started.is_some() && String::from_utf8_lossy(&body).contains("could not start") => return Ok(not_started(&stopped)),
+            Some((wire::NOT_FOUND, _)) if started.is_some() => return Ok(not_started(&stopped)),
+            // After it started, the harness has had its input.
+            Some((wire::NOT_FOUND, _)) => return Err("pill: the Isolated VM said its harness was not there after it started".into()),
+            Some((exec::STDOUT, body)) => {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(&body);
+                let _ = out.flush();
+            }
+            Some((exec::STDERR, body)) => {
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(&body);
+                let _ = err.flush();
+            }
+            Some((exec::EXIT, body)) => return serde_json::from_slice(&body).map(Outcome::Exit).map_err(|err| err.to_string()),
+            Some((exec::ERROR, body)) => return Err(String::from_utf8_lossy(&body).into_owned()),
+            Some(_) => {}
+            None => return Err("pill: the Isolated VM ended the harness without its exit".into()),
+        }
+    }
+}
+
+/// Why a harness that needs its own way to the proxy does not run in a VM whose
+/// agent opens none.
+const OLD_AGENT: &str = "pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again";
+
+/// The name of the run's own authority's certificate, in the run's home.
+const AUTHORITY: &str = "authority.pem";
+
+/// Has a harness ask the proxy for what it asks over HTTPS, and trust the run's
+/// own authority (`certificate`, a file of the guest's) beside the system's: the
+/// program that starts it puts the two together. Its loopback, and the proxy
+/// itself, are asked directly.
+fn through_the_proxy(env: &mut std::collections::BTreeMap<String, String>, certificate: &str) {
+    for (lower, upper) in CLAUDE_PROXIES {
+        env.remove(*lower);
+        env.remove(*upper);
+    }
+    for name in ["HTTPS_PROXY", "https_proxy"] {
+        env.insert(name.to_owned(), super::egress::GUEST_ENDPOINT.to_owned());
+    }
+    for name in ["NO_PROXY", "no_proxy"] {
+        env.insert(name.to_owned(), format!("127.0.0.1,localhost,::1,{}", super::egress::GUEST_GATEWAY));
+    }
+    env.insert("PILL_VM_EGRESS_CA".to_owned(), certificate.to_owned());
+}
+
+/// A harness that is a server on the guest's loopback, whose driver dials the
+/// port it chose on this machine's: each connection there goes on to the guest's.
+struct Server {
+    listener: std::net::TcpListener,
+    socket: std::path::PathBuf,
+    vm: String,
+    told: super::guest::Serves,
+}
+
+/// How long the server has to answer that it is ready, once it started.
+const SERVER_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl Server {
+    fn listen(runtime: &tokio::runtime::Runtime, socket: &Path, vm: &str, told: super::guest::Serves) -> Result<Self, String> {
+        let _in = runtime.enter();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, told.port)).map_err(|err| format!("port {} of this machine, where its driver reaches it, is taken ({err})", told.port))?;
+        listener.set_nonblocking(true).map_err(|err| err.to_string())?;
+        Ok(Self { listener, socket: socket.to_owned(), vm: vm.to_owned(), told })
+    }
+
+    /// A connection to it in the guest.
+    async fn dial(socket: &Path, vm: &str, port: u16) -> std::io::Result<super::af_unix::Stream> {
+        let mut stream = super::af_unix::connect(socket).await?;
+        write_frame(&mut stream, wire::TCP_CONNECT, &serde_json::to_vec(&ToServer { vm: vm.to_owned(), port })?).await?;
+        match read_frame(&mut stream).await? {
+            Some((wire::TCP_CONNECTED, _)) => Ok(stream),
+            Some((_, why)) => Err(std::io::Error::other(String::from_utf8_lossy(&why).into_owned())),
+            None => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+
+    /// Tells the server its sign-in, if it has one, then lets its driver in.
+    async fn serve(self) {
+        if let Some(credential) = &self.told.credential
+            && let Err(why) = self.sign_in(credential).await
+        {
+            // Its driver is let in all the same, and says what the server does.
+            eprintln!("pill: the Isolated VM: {why}");
+        }
+        let Ok(listener) = tokio::net::TcpListener::from_std(self.listener) else { return };
+        while let Ok((mut driver, _)) = listener.accept().await {
+            let (socket, vm, port) = (self.socket.clone(), self.vm.clone(), self.told.inside);
+            tokio::spawn(async move {
+                if let Ok(mut guest) = Self::dial(&socket, &vm, port).await {
+                    let _ = tokio::io::copy_bidirectional(&mut driver, &mut guest).await;
+                }
+            });
+        }
+    }
+
+    /// Hands OpenCode the run's stand-in for its account, once it is ready: it
+    /// answers that it is starting for a while after its port opens.
+    async fn sign_in(&self, credential: &serde_json::Value) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + SERVER_READY_WITHIN;
+        loop {
+            let ready = self.ask(hyper::Method::GET, "/api/info", None).await.is_ok_and(|(status, body)| status.is_success() && serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|said| said["version"].is_string()));
+            if ready {
+                break;
+            }
+            if tokio::time::Instant::now() >= until {
+                return Err("OpenCode did not say it was ready in its VM".to_owned());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        match self.ask(hyper::Method::POST, "/api/credential", Some(credential)).await {
+            Ok((status, _)) if status.is_success() => Ok(()),
+            Ok((status, _)) => Err(format!("OpenCode in the VM took no sign-in ({status})")),
+            Err(err) => Err(format!("OpenCode in the VM could not be told its sign-in ({err})")),
+        }
+    }
+
+    async fn ask(&self, method: hyper::Method, path: &str, body: Option<&serde_json::Value>) -> Result<(hyper::StatusCode, bytes::Bytes), String> {
+        use http_body_util::BodyExt;
+        let one = async {
+            let stream = Self::dial(&self.socket, &self.vm, self.told.inside).await.map_err(|err| err.to_string())?;
+            let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|err| err.to_string())?;
+            tokio::spawn(connection);
+            let request = hyper::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(hyper::header::HOST, format!("127.0.0.1:{}", self.told.inside))
+                .header(hyper::header::AUTHORIZATION, &self.told.authorization)
+                .header(hyper::header::CONTENT_TYPE, "application/json")
+                .body(http_body_util::Full::new(bytes::Bytes::from(body.map(serde_json::Value::to_string).unwrap_or_default())))
+                .map_err(|err| err.to_string())?;
+            let answer = sender.send_request(request).await.map_err(|err| err.to_string())?;
+            let status = answer.status();
+            let body = http_body_util::Limited::new(answer.into_body(), 1 << 20).collect().await.map_err(|err| err.to_string())?.to_bytes();
+            Ok((status, body))
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), one).await.map_err(|_| "it did not answer in time".to_owned())?
+    }
+}
+
+/// Where a run's frames to the guest go.
+type ToGuest = tokio::sync::mpsc::Sender<(u8, Vec<u8>)>;
+
+/// Passes one signal on, by its name, and keeps the first of them all.
+async fn pass_signal(tx: &ToGuest, stopped: &std::sync::atomic::AtomicI32, name: &str, number: i32) -> bool {
+    use std::sync::atomic::Ordering;
+    let _ = stopped.compare_exchange(0, number, Ordering::SeqCst, Ordering::SeqCst);
+    tx.send((wire::SIGNAL, name.as_bytes().to_vec())).await.is_ok()
+}
+
+/// Passes the run's signals on to the harness as they come, the first kept in
+/// `stopped`; and its terminal's new sizes, when it has one.
+#[cfg(unix)]
+fn pass_signals(tx: &ToGuest, stopped: &Arc<std::sync::atomic::AtomicI32>, terminal: bool) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    for (kind, name, number) in [(SignalKind::interrupt(), "INT", libc::SIGINT), (SignalKind::terminate(), "TERM", libc::SIGTERM), (SignalKind::hangup(), "HUP", libc::SIGHUP), (SignalKind::quit(), "QUIT", libc::SIGQUIT)] {
+        let mut signals = signal(kind)?;
+        let (tx, stopped) = (tx.clone(), stopped.clone());
+        tokio::spawn(async move { while signals.recv().await.is_some() && pass_signal(&tx, &stopped, name, number).await {} });
+    }
+    if terminal && let Ok(mut resized) = signal(SignalKind::window_change()) {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            while resized.recv().await.is_some() {
+                if let Some(size) = terminal_size()
+                    && tx.send((wire::RESIZE, serde_json::to_vec(&size).unwrap_or_default())).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// As on Unix, with Windows' own ways to stop a console program: Ctrl+C is an
+/// interrupt; Ctrl+Break, its console closing, and the machine shutting down
+/// are a stop. (A run whose process is ended outright says nothing: its
+/// connection ends, and the guest ends the harness.)
+#[cfg(windows)]
+fn pass_signals(tx: &ToGuest, stopped: &Arc<std::sync::atomic::AtomicI32>, _terminal: bool) -> std::io::Result<()> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    macro_rules! pass {
+        ($signal:expr, $name:literal, $number:literal) => {{
+            let mut signals = $signal?;
+            let (tx, stopped) = (tx.clone(), stopped.clone());
+            tokio::spawn(async move { while signals.recv().await.is_some() && pass_signal(&tx, &stopped, $name, $number).await {} });
+        }};
+    }
+    // Linux's numbers: what the harness gets, and what its exit code says.
+    pass!(ctrl_c(), "INT", 2);
+    pass!(ctrl_break(), "TERM", 15);
+    pass!(ctrl_close(), "TERM", 15);
+    pass!(ctrl_shutdown(), "TERM", 15);
+    Ok(())
+}
+
+/// None on Windows: the engine runs its harnesses with no terminal there.
+#[cfg(windows)]
+fn terminal_size() -> Option<wire::Pty> {
+    None
+}
+
+/// No terminal, so none to put in raw mode ([`terminal_size`]).
+#[cfg(windows)]
+struct RawTerminal;
+
+#[cfg(windows)]
+impl RawTerminal {
+    fn enter() -> Option<Self> {
+        None
+    }
+}
+
+/// This process's terminal's size, when its input and output are one.
+#[cfg(unix)]
+fn terminal_size() -> Option<wire::Pty> {
+    // SAFETY: isatty and TIOCGWINSZ only read.
+    unsafe {
+        if libc::isatty(0) != 1 || libc::isatty(1) != 1 {
+            return None;
+        }
+        let mut size: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(1, libc::TIOCGWINSZ, &mut size) != 0 {
+            return Some(wire::Pty { rows: 24, cols: 80 });
+        }
+        Some(wire::Pty { rows: size.ws_row.max(1), cols: size.ws_col.max(1) })
+    }
+}
+
+/// The terminal in raw mode while the harness has one in the VM: its own
+/// line discipline there does the echoing and the editing. Put back when
+/// dropped.
+#[cfg(unix)]
+struct RawTerminal(libc::termios);
+
+#[cfg(unix)]
+impl RawTerminal {
+    fn enter() -> Option<Self> {
+        // SAFETY: tcgetattr fills the termios; cfmakeraw and tcsetattr take
+        // a valid one for standard input, a terminal.
+        unsafe {
+            let mut was: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut was) != 0 {
+                return None;
+            }
+            let mut raw = was;
+            libc::cfmakeraw(&mut raw);
+            (libc::tcsetattr(0, libc::TCSANOW, &raw) == 0).then_some(Self(was))
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        // SAFETY: restores what tcgetattr gave.
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &self.0);
+        }
+    }
+}
+
+/// The harnesses a launcher is made for: the variable the engine reads
+/// their program from, and the program's name.
+///
+/// On Windows Claude Code and Codex alone: a run there is told its launcher by
+/// the node's own variables, which every thread's would read.
+#[cfg(not(windows))]
+pub const LAUNCHED: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_EXECUTABLE", "claude"),
+    ("CODEX_EXECUTABLE", "codex"),
+    ("CODEX_SECURITY_EXECUTABLE", super::egress::CODEX_SECURITY),
+    ("OPENCODE_EXECUTABLE", "opencode"),
+    ("PI_EXECUTABLE", "pi"),
+    ("MUSE_EXECUTABLE", "muse"),
+    // Antigravity's two: its own server on an account, google's CLI through a gateway.
+    ("ANTIGRAVITY_ACP_EXECUTABLE", "agy_acp_server"),
+    (zeron_harness::acp::ANTIGRAVITY_CLI_EXECUTABLE_ENV, "antigravity"),
+];
+#[cfg(windows)]
+pub const LAUNCHED: &[(&str, &str)] = &[("CLAUDE_CODE_EXECUTABLE", "claude"), ("CODEX_EXECUTABLE", "codex")];
+
+/// Takes out of a run's variables what names the program of a harness in
+/// [`LAUNCHED`], in any case, as Windows reads names: that is this node's to say,
+/// of a thread in an Isolated VM ([`super::VmManager::env_for`]), and nobody
+/// else's. One that a request or a setting named would run in the launcher's
+/// place, on this machine.
+pub fn without_programs(env: &mut std::collections::BTreeMap<String, String>) {
+    env.retain(|name, _| !LAUNCHED.iter().any(|(var, _)| var.eq_ignore_ascii_case(name)));
+}
+
+/// Whether a launcher is made for the harness whose program is `name`.
+pub(super) fn is_launched(name: &str) -> bool {
+    LAUNCHED.iter().any(|(_, launched)| *launched == name)
+}
+
+/// Makes the launchers that put an isolated thread's whole harness in its VM,
+/// in `dir`: one for each of [`LAUNCHED`], whether or not this machine has the
+/// harness itself, run by `program` (`pill-node`). A launcher holds no program
+/// of the machine's, so there is none it could start: with no VM named whole
+/// (`PILL_VM`, `PILL_VM_SOCKET`, set only by `VmManager::env_for`) it fails. Only
+/// an isolated thread's run is started by one, which that same function names
+/// to the engine beside its VM.
+///
+/// Asked its version with no VM, as the engine asks before a run, it says that
+/// of the build pinned for the guest.
+#[cfg(unix)]
+pub fn write_launchers(dir: &Path, program: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    let program = format!("'{}'", program.to_string_lossy().replace('\'', "'\\''"));
+    for (_, name) in LAUNCHED {
+        let version = super::layer::pinned().iter().find(|pin| pin.program == *name).map(|pin| pin.version.as_str()).unwrap_or_default();
+        let script = format!(
+            "#!/bin/sh\n\
+             # pill: an isolated thread's harness runs in its Isolated VM, or not at all.\n\
+             if [ -z \"$PILL_VM\" ] || [ -z \"$PILL_VM_SOCKET\" ]; then\n\
+             \x20 if [ -z \"$PILL_VM$PILL_VM_SOCKET\" ] && [ \"$1\" = --version ] && [ -n '{version}' ]; then echo '{version}'; exit 0; fi\n\
+             \x20 echo \"pill: {name} does not run: its thread's Isolated VM is not named whole\" >&2\n\
+             \x20 exit 126\n\
+             fi\n\
+             exec {program} vm-exec --socket \"$PILL_VM_SOCKET\" --vm \"$PILL_VM\" --harness --egress \"$PILL_VM_EGRESS\" --mode-file \"$PILL_VM_MODE_FILE\" -- '{name}' \"$@\"\n"
+        );
+        let part = dir.join(format!("{name}.part"));
+        std::fs::write(&part, script)?;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&part, dir.join(name))?;
+    }
+    Ok(())
+}
+
+/// Where a node's launchers are, in its engine's folder
+/// ([`launchers_of`]).
+const LAUNCHERS: &str = "vm-launch";
+
+/// The folder of the launchers of the node whose folder is `data`: in its
+/// engine's (`engine`, what `prepare_process` is given), which starts them.
+pub(super) fn launchers_of(data: &Path) -> std::path::PathBuf {
+    data.join("engine").join(LAUNCHERS)
+}
+
+/// Makes the launchers in `<dir>/vm-launch`, `dir` the engine's folder in the
+/// node's, and says what each harness's variable is to be from now on (none: to
+/// be taken away). Always, whatever the node is set to: an isolated thread's
+/// harness runs in its VM or not at all.
+///
+/// On macOS and Linux each of [`LAUNCHED`] has one ([`write_launchers`]), and the
+/// node's own variables are left alone: a thread that is not isolated is started
+/// by the harness's own program, found as ever, and an isolated one's run is
+/// told its launcher with its VM (`VmManager::env_for`). Only a variable that an
+/// earlier node, which this process was started by, set to its launcher is put
+/// back to what it was.
+///
+/// On Windows, for each harness the guest image carries, found on this machine
+/// or not: with none in the image, none is made and nothing here changes. One
+/// installed later is seen as the node runs (`refresh_launchers`).
+#[cfg(unix)]
+pub fn install_launchers(dir: &Path) -> Vec<(String, Option<std::path::PathBuf>)> {
+    let launchers = dir.join(LAUNCHERS);
+    let back = LAUNCHED.iter().filter_map(|(var, name)| put_back(std::env::var_os(var)?, name, &launchers).map(|was| ((*var).to_owned(), was))).collect();
+    let made = std::env::current_exe().and_then(|program| write_launchers(&launchers, &program));
+    if let Err(err) = made {
+        // One that is there would be another node's: none is better.
+        for (_, name) in LAUNCHED {
+            let _ = std::fs::remove_file(launchers.join(name));
+        }
+        eprintln!("pill-node: the Isolated VM's harness launchers ({}): {err}; no isolated thread runs its harness", launchers.display());
+    }
+    back
+}
+
+/// What the variable of the harness `name`, now `set`, was before an earlier
+/// node set it to its launcher: the build the member named, or nothing. None:
+/// it is no launcher.
+#[cfg(unix)]
+fn put_back(set: std::ffi::OsString, name: &str, launchers: &Path) -> Option<Option<std::path::PathBuf>> {
+    is_in(Path::new(&set), launchers).then(|| Launcher::read(launchers, name).filter(|was| was.chosen).and_then(|was| was.real).filter(|real| runs_outside(real, launchers)))
+}
+
+#[cfg(windows)]
+pub fn install_launchers(dir: &Path) -> Vec<(String, Option<std::path::PathBuf>)> {
+    // The image is the node's, and where its launchers are is asked of the
+    // node's folder too (`routed`).
+    let Some(data) = dir.parent().map(super::paths::plain) else { return Vec::new() };
+    let made = make_launchers(&data, &super::image::carried(&data));
+    // From here on an image installed as the node runs is looked for
+    // ([`refresh_launchers`]).
+    let _ = ENGINE_OF.set(data);
+    made.into_iter().map(|(var, launcher)| (var, Some(launcher))).collect()
+}
+
+/// The folder of the node whose engine this process runs, once
+/// [`install_launchers`] was asked for it.
+#[cfg(windows)]
+static ENGINE_OF: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Makes the launcher of each harness in `carried` the engine is not started
+/// by one for yet, for the node in `data`. One is made whether or not this
+/// machine has the harness itself: an isolated thread's runs in its VM.
+#[cfg(windows)]
+fn make_launchers(data: &Path, carried: &[String]) -> Vec<(String, std::path::PathBuf)> {
+    let wanted: Vec<_> = LAUNCHED.iter().filter(|(_, name)| carried.iter().any(|carried| carried == name)).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let launchers = launchers_of(data);
+    let Ok(program) = std::env::current_exe() else { return Vec::new() };
+    let mut made = Vec::new();
+    for (var, name) in wanted {
+        match write_launcher_program(&launchers, &program, name, &Launcher::on_machine(var, name, &launchers)) {
+            Ok(path) => made.push(((*var).to_owned(), path)),
+            Err(err) => eprintln!("pill-node: the Isolated VM's launcher of {name} ({}): {err}; no isolated thread runs it here", launchers.display()),
+        }
+    }
+    made
+}
+
+/// The launchers of the harnesses there are for a guest now (`carried`) and
+/// were not as this node started (an image installed beside it by `pill-node
+/// vm image install`, a harness the node fetched): made, and the engine told of
+/// them, so its isolated threads run without the node being started again.
+/// Whether any was. Nothing in a process that runs no node's engine, or
+/// another node's.
+///
+/// The engine reads a harness's variable each time it starts one, so what
+/// runs already goes on as it is.
+#[cfg(windows)]
+pub(super) fn refresh_launchers(data: &Path, carried: &[String]) -> bool {
+    if ENGINE_OF.get().is_none_or(|of| of != data) {
+        return false;
+    }
+    let there = routed(data, carried);
+    let new: Vec<String> = carried.iter().filter(|name| !there.iter().any(|there| there == name)).cloned().collect();
+    let made = make_launchers(data, &new);
+    for (var, launcher) in &made {
+        // SAFETY: Windows alone, where `std::env::set_var` is documented as safe
+        // whatever other threads do: it and every Rust reader (the engine's are)
+        // use the system's own locked calls. C code's `getenv` reads the copy
+        // its runtime took as it started, so it is never raced, only not told.
+        unsafe { std::env::set_var(var, launcher) };
+        tracing::info!(launcher = %launcher.display(), "a harness the guest image carries runs in isolated threads from now on");
+    }
+    !made.is_empty()
+}
+
+/// What is known of the harness a launcher stands in front of, kept beside it
+/// as `<name>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Launcher {
+    /// The harness's own program, for a thread that is not isolated. None: the
+    /// machine had none when the launcher was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real: Option<std::path::PathBuf>,
+    /// The member named `real` themselves, in the variable the launcher is now
+    /// in: a build of theirs, never replaced by another.
+    #[serde(default)]
+    pub chosen: bool,
+}
+
+impl Launcher {
+    /// The harness `name` as this machine has it, whose variable is `var`.
+    #[cfg(windows)]
+    fn on_machine(var: &str, name: &str, launchers: &Path) -> Self {
+        Self::on_machine_set(std::env::var_os(var), var, name, launchers)
+    }
+
+    /// As `Launcher::on_machine`, the variable `var` being `set`.
+    #[cfg(any(windows, test))]
+    fn on_machine_set(set: Option<std::ffi::OsString>, var: &str, name: &str, launchers: &Path) -> Self {
+        let set = set.map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+        if let Some(real) = set.as_ref().filter(|p| runs_outside(p, launchers)) {
+            return Self { real: Some(real.clone()), chosen: true };
+        }
+        // Started with the variables of a node before it, whose launcher took
+        // the member's own build out of this one.
+        if set.is_some_and(|p| is_in(&p, launchers))
+            && let Some(before) = Self::read(launchers, name)
+            && before.chosen
+            && before.real.as_ref().is_some_and(|p| runs_outside(p, launchers))
+        {
+            return before;
+        }
+        Self { real: find_on_machine(var, name, launchers), chosen: false }
+    }
+
+    fn read(launchers: &Path, name: &str) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(launchers.join(format!("{name}.json"))).ok()?).ok()
+    }
+
+    /// The harness behind the launcher now: installed, or moved, since the
+    /// launcher was made, it is looked for again. A build the member named is
+    /// that one or none.
+    fn behind(self, var: &str, name: &str, launchers: &Path) -> Option<std::path::PathBuf> {
+        match self.real {
+            Some(real) if self.chosen || runs_outside(&real, launchers) => Some(real),
+            _ => find_on_machine(var, name, launchers),
+        }
+    }
+
+    /// Written whole or not at all, for this user alone.
+    #[cfg(any(windows, test))]
+    fn write(&self, launchers: &Path, name: &str) -> std::io::Result<()> {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let part = launchers.join(format!("{name}.json.part"));
+        let _ = std::fs::remove_file(&part);
+        let mut out = OsStorage.create_file_private(&part)?;
+        out.write_all(&serde_json::to_vec(self)?)?;
+        drop(out);
+        OsStorage.replace_atomic(&part, &launchers.join(format!("{name}.json")))
+    }
+}
+
+/// Whether `set`, what a harness's variable says, is only the launcher the
+/// node in `data` put there, in front of no build the member named: such a
+/// harness is found and updated as if the variable were not set.
+pub fn only_a_launcher(data: &Path, set: &std::ffi::OsStr) -> bool {
+    let (path, launchers) = (Path::new(set), launchers_of(data));
+    is_in(path, &launchers) && path.file_stem().and_then(|name| name.to_str()).and_then(|name| Launcher::read(&launchers, name)).is_some_and(|launcher| !launcher.chosen)
+}
+
+/// Whether all this machine has of `harness` is the launcher the node in `data`
+/// put in its variable, with no harness behind it: it runs in isolated threads,
+/// and nowhere else.
+pub fn is_launcher_alone(data: &Path, harness: &str) -> bool {
+    let Some((var, name)) = crate::harness_install::override_var(harness).and_then(|var| LAUNCHED.iter().find(|(launched, _)| *launched == var)) else { return false };
+    std::env::var_os(var).is_some_and(|set| alone(data, var, name, &set))
+}
+
+fn alone(data: &Path, var: &str, name: &str, set: &std::ffi::OsStr) -> bool {
+    let launchers = launchers_of(data);
+    is_in(Path::new(set), &launchers) && Launcher::read(&launchers, name).is_some_and(|launcher| launcher.behind(var, name, &launchers).is_none())
+}
+
+/// The harness on this machine that `program` starts, `program` being one of the
+/// launchers in the engine's folder `engine`: the very one a thread that is not
+/// isolated runs ([`Launcher::behind`]), so that what the engine checks and
+/// updates is what runs. An error, in words for the member: there is none.
+/// None: `program` is no launcher of this node's.
+pub fn behind_launcher(engine: &Path, program: &Path) -> Option<Result<std::path::PathBuf, String>> {
+    let launchers = engine.join(LAUNCHERS);
+    if !is_in(program, &launchers) {
+        return None;
+    }
+    let called = program.file_stem()?.to_str()?;
+    let (var, name) = LAUNCHED.iter().find(|(_, name)| name.eq_ignore_ascii_case(called))?;
+    Some(installed_behind(&launchers, var, name))
+}
+
+fn installed_behind(launchers: &Path, var: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    let launcher = Launcher::read(launchers, name).ok_or_else(|| format!("where {name} is on this machine could not be read"))?;
+    launcher.behind(var, name, launchers).filter(|real| runs_outside(real, launchers)).ok_or_else(|| format!("{name} is not installed on this machine: here it runs in isolated threads alone, until it is"))
+}
+
+/// Windows runs no script as a program, and a batch file spoils the arguments
+/// it passes on: a launcher there is `program` (this one, `pill-node`) by the
+/// harness's name, which knows itself by where it is ([`launched`]). In a
+/// folder of this user's alone.
+#[cfg(windows)]
+pub fn write_launcher_program(dir: &Path, program: &Path, name: &str, launcher: &Launcher) -> std::io::Result<std::path::PathBuf> {
+    use pill_platform::sealed_root::FileIdentity;
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    OsStorage.ensure_dir_private(dir)?;
+    let path = dir.join(format!("{name}.exe"));
+    launcher.write(dir, name)?;
+    // The very program running now already: one in use is not made again.
+    let same = |a: &Path, b: &Path| matches!((FileIdentity::of_path_unless_link(a), FileIdentity::of_path_unless_link(b)), (Ok(Some(a)), Ok(Some(b))) if a == b);
+    if !same(&path, program) {
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        // The same file by another name, or a copy on another disk.
+        if std::fs::hard_link(program, &path).is_err() {
+            std::fs::copy(program, &path)?;
+        }
+    }
+    Ok(path)
+}
+
+/// What an npm batch file (`codex.cmd`), or one Pill's own installer wrote, runs, to be started in its place as
+/// the engine starts it (`zeron_harness`' own launch): the program and what
+/// goes before the caller's arguments. `cmd.exe`, which would run the batch
+/// file, takes no line breaks in an argument and no line past 8,191
+/// characters. `None`: no batch file of either's, or one whose program is gone;
+/// it is then started as it is.
+///
+/// A `node` script's own options are not told by the engine's reader; neither
+/// harness's has any.
+#[cfg(any(windows, test))]
+fn behind_npm(shim: &Path, path: Option<&std::ffi::OsStr>) -> Option<(std::path::PathBuf, Vec<std::ffi::OsString>)> {
+    if let Some(managed) = zeron_harness::managed_wrapper(shim).filter(|wrapper| wrapper.intact()) {
+        let target = managed.target;
+        return Some(match managed.node {
+            Some((node, args)) => (node, args.into_iter().map(std::ffi::OsString::from).chain([target.into_os_string()]).collect()),
+            None => (target, Vec::new()),
+        });
+    }
+    let target = zeron_harness::process::npm_shim_target(shim).filter(|target| target.is_file())?;
+    if target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com")) {
+        return Some((target, Vec::new()));
+    }
+    // The one beside the batch file first, as the batch file itself has it.
+    let beside = shim.parent().map(Path::to_path_buf);
+    let node = beside.into_iter().chain(path.into_iter().flat_map(std::env::split_paths)).filter(|dir| dir.is_absolute()).map(|dir| dir.join("node.exe")).find(|node| node.is_file())?;
+    Some((node, vec![target.into_os_string()]))
+}
+
+/// A run of a thread that is not isolated: the harness's own program, as the
+/// engine would have started it with no launcher there.
+#[cfg(windows)]
+fn on_this_machine(launchers: &Path, var: &str, name: &str, args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
+    let launcher = match std::fs::read(launchers.join(format!("{name}.json"))).map_err(|err| err.to_string()).and_then(|says| serde_json::from_slice::<Launcher>(&says).map_err(|err| err.to_string())) {
+        Ok(launcher) => launcher,
+        Err(why) => {
+            eprintln!("pill: where {name} is on this machine could not be read: {why}");
+            return 126;
+        }
+    };
+    let Some(real) = launcher.behind(var, name, launchers) else {
+        eprintln!("pill: {name} is not installed on this machine: here it runs in isolated threads alone, until it is");
+        return 127;
+    };
+    let (program, first) = behind_npm(&real, std::env::var_os("PATH").as_deref()).unwrap_or((real, Vec::new()));
+    match crate::process::spawn_std(std::process::Command::new(&program).args(first).args(args)).and_then(|mut run| run.wait()) {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("pill: {} could not start: {err}", program.display());
+            126
+        }
+    }
+}
+
+/// Whether this process is a launcher ([`write_launcher_program`]), and then
+/// what its run came to: asked first thing in `main`. Known by where the
+/// program running is and what is beside it, never by what it was called by
+/// or where it was started. An isolated thread's run is its harness's in the
+/// VM; any other is the harness's own program, as it would have been started.
+#[cfg(windows)]
+pub fn launched() -> Option<i32> {
+    let me = std::env::current_exe().ok()?;
+    let (dir, name) = (me.parent()?, me.file_stem()?.to_str()?);
+    if dir.file_name()? != LAUNCHERS {
+        return None;
+    }
+    let (var, name) = LAUNCHED.iter().find(|(_, launched)| launched.eq_ignore_ascii_case(name))?;
+    // One that is no Unicode is there all the same: it names no VM, and so
+    // never says that the thread has none.
+    let given = |var: &str| std::env::var_os(var).filter(|value| !value.is_empty()).map(|value| value.into_string().unwrap_or_default());
+    let args = std::env::args_os().skip(1);
+    Some(match (given("PILL_VM"), given("PILL_VM_SOCKET")) {
+        (None, None) => on_this_machine(dir, var, name, args),
+        (Some(vm), Some(socket)) if !vm.is_empty() && !socket.is_empty() => match args.map(|arg| arg.into_string()).collect::<Result<Vec<String>, _>>() {
+            Ok(args) => {
+                let mut all = vec!["--socket".to_owned(), socket, "--vm".to_owned(), vm, "--harness".to_owned()];
+                for (flag, var) in [("--egress", "PILL_VM_EGRESS"), ("--mode-file", "PILL_VM_MODE_FILE")] {
+                    all.extend([flag.to_owned(), given(var).unwrap_or_default()]);
+                }
+                all.extend(["--".to_owned(), (*name).to_owned()]);
+                all.extend(args);
+                client(&all)
+            }
+            Err(arg) => {
+                eprintln!("pill: an argument that is not Unicode: {}", arg.display());
+                2
+            }
+        },
+        // Half of what says a thread is isolated: never taken for none of it.
+        _ => {
+            eprintln!("pill: {name} does not run: its thread's Isolated VM is not named whole");
+            126
+        }
+    })
+}
+
+/// The harnesses an isolated thread may run on this machine, by their
+/// programs' names: those `carried` for the guest whose launcher the engine
+/// starts them by. A harness started any other way would run on the machine.
+///
+/// On Windows that is what the node's own variables say; elsewhere each isolated
+/// run is told its launcher (`VmManager::env_for`), which has to be there.
+pub fn routed(data: &Path, carried: &[String]) -> Vec<&'static str> {
+    #[cfg(windows)]
+    return routed_by(data, carried, |var| std::env::var_os(var));
+    #[cfg(not(windows))]
+    routed_by(data, carried, |var| LAUNCHED.iter().find(|(names, _)| *names == var).map(|(_, name)| launchers_of(data).join(name).into_os_string()))
+}
+
+fn routed_by(data: &Path, carried: &[String], var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<&'static str> {
+    LAUNCHED
+        .iter()
+        .filter(|(_, name)| carried.iter().any(|carried| carried == name))
+        .filter(|(names, name)| {
+            let launcher = launchers_of(data).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            var(names).is_some_and(|set| Path::new(&set) == launcher) && launcher.is_file()
+        })
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+/// Where a harness's program is on the machine: what its variable names,
+/// else what Pill itself installed (`pill-node install-harness`, beside the
+/// launchers in the engine's folder), looked in first as the engine and
+/// Settings do, else the first on `PATH` or in the usual folders. Never a
+/// launcher.
+pub fn find_on_machine(var: &str, name: &str, launchers: &Path) -> Option<std::path::PathBuf> {
+    find_with_path(var, name, launchers, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`find_on_machine`], with `path` for this process's `PATH`.
+fn find_with_path(var: &str, name: &str, launchers: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let runnable = |p: &Path| runs_outside(p, launchers);
+    if let Some(set) = std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| runnable(p)) {
+        return Some(set);
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+    let managed = std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
+    let managed = managed.into_iter().chain(launchers.parent().map(|engine| engine.join("harnesses").join("bin")));
+    #[cfg(windows)]
+    {
+        // As the engine finds one: the program itself, or npm's batch file for
+        // it, whose own program is started in its place where there is one.
+        let npm = std::env::var_os("APPDATA").map(|dir| std::path::PathBuf::from(dir).join("npm"));
+        managed
+            .chain(std::env::split_paths(path))
+            .chain(home.iter().flat_map(|h| [h.join(".local").join("bin"), h.join(".claude").join("local"), h.join(".codex").join("bin")]))
+            .chain(npm)
+            .filter(|dir| dir.is_absolute())
+            .flat_map(|dir| [dir.join(format!("{name}.exe")), dir.join(format!("{name}.cmd"))])
+            .find(|p| runnable(p))
+            .map(|found| {
+                let native = found.parent().map(|dir| dir.join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
+                native.filter(|native| name == "claude" && found.extension().is_some_and(|ext| ext == "cmd") && native.is_file()).unwrap_or(found)
+            })
+    }
+    #[cfg(not(windows))]
+    managed
+        .chain(std::env::split_paths(path))
+        .chain(home.iter().flat_map(|h| [h.join(".local/bin"), h.join(".claude/local"), h.join(".npm-global/bin")]))
+        .chain([std::path::PathBuf::from("/opt/homebrew/bin"), std::path::PathBuf::from("/usr/local/bin"), std::path::PathBuf::from("/usr/bin")])
+        .map(|dir| dir.join(name))
+        .find(|p| runnable(p))
+}
+
+/// Whether `path` is in the folder `dir`, however either is spelled, on a
+/// system that reads one folder many ways.
+fn is_in(path: &Path, dir: &Path) -> bool {
+    let at = |p: &Path| super::told(&super::paths::resolved(p));
+    path.starts_with(dir) || at(path).starts_with(at(dir))
+}
+
+/// Whether `path` is a program, and none of the `launchers`; nor a command
+/// Pill installed whose own file or Node.js was taken away since.
+fn runs_outside(path: &Path, launchers: &Path) -> bool {
+    !is_in(path, launchers) && std::fs::metadata(path).is_ok_and(|m| m.is_file() && is_runnable(&m)) && zeron_harness::managed_wrapper(path).is_none_or(|wrapper| wrapper.intact())
+}
+
+/// Whether a file's mode lets it run: any execute bit (Unix); any file
+/// elsewhere, where no such bit is kept.
+fn is_runnable(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_and_the_machines_paths_stay_out_of_the_vm() {
+        let env = request_env(
+            [("ANTHROPIC_API_KEY", "x"), ("GH_TOKEN", "x"), ("OPENAI_APIKEY", "x"), ("AWS_SECRET_ACCESS_KEY", "x"), ("SSH_AUTH_SOCK", "x"), ("PATH", "/x"), ("HOME", "/h"), ("PILL_NODE_KEY", "x"), ("GIT_AUTHOR_NAME", "Ada"), ("PILL_THREAD", "thr")]
+                .into_iter()
+                .map(|(a, b)| (a.to_owned(), b.to_owned())),
+        );
+        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), vec!["GIT_AUTHOR_NAME", "PILL_THREAD"]);
+    }
+
+    #[test]
+    fn a_url_with_a_password_and_a_proxy_on_this_machine_stay_out_whatever_their_names() {
+        let env = request_env(
+            [
+                ("HTTPS_PROXY", "http://ada:hunter2@proxy.example:3128"),
+                ("PIP_INDEX_URL", "https://__token__:pypi-AgEI@upload.pypi.org/simple"),
+                ("MIRRORS", "https://a.example/x, https://u:p@b.example/y"),
+                ("http_proxy", "http://127.0.0.1:8080"),
+                ("ALL_PROXY", "socks5://localhost:1080"),
+                ("https_proxy", "http://[::1]:3128"),
+                ("HTTP_PROXY", "proxy.corp.example:3128"),
+                ("NO_PROXY", "localhost,127.0.0.1"),
+                ("GIT_CLONE_URL", "https://ada@github.com/ada/x"),
+                ("DOCS", "https://example.com/a?b=c"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        let kept: Vec<&str> = env.keys().map(String::as_str).collect();
+        // A user with no password, a proxy elsewhere, a plain URL stay.
+        assert_eq!(kept, ["DOCS", "GIT_CLONE_URL", "HTTP_PROXY", "NO_PROXY"]);
+    }
+
+    #[test]
+    fn every_kind_of_secret_name_stays_out_whatever_its_case() {
+        let secret = [
+            "DB_PWD", "db_pass", "ADMIN_PASSWORD", "GITHUB_PAT", "SENTRY_DSN", "GOOGLE_CREDENTIAL", "GCP_CREDENTIALS", "DATABASE_URL", "redis_url", "SESSION_ID", "COOKIE_JAR", "PRIVATE_KEY", "my_jwt_signer",
+            "BEARER", "OAUTH_CLIENT", "STRIPE_APIKEY", "service_apitoken", "MyApiKey", "githubAccessToken", "MAIN_DB_URL", "NPM_AUTH", "SSH_PASSPHRASE",
+        ];
+        let kept = request_env(secret.iter().map(|n| ((*n).to_owned(), "x".to_owned())));
+        assert!(kept.is_empty(), "let through: {:?}", kept.keys().collect::<Vec<_>>());
+        // What reads as ordinary stays in.
+        let plain = ["LANG", "TERM", "EDITOR", "GIT_AUTHOR_EMAIL", "NODE_ENV", "RUST_LOG", "CARGO_TARGET_DIR", "SITE_URL", "COMPASS_DIR"];
+        let kept = request_env(plain.iter().map(|n| ((*n).to_owned(), "x".to_owned())));
+        assert_eq!(kept.len(), plain.len(), "kept out: {:?}", plain.iter().filter(|n| !kept.contains_key(**n)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_windows_machines_paths_stay_out_and_its_skills_are_named_as_the_guest_sees_them() {
+        let env = [
+            ("APPDATA", r"C:\Users\ada\AppData\Roaming"),
+            ("PSModulePath", r"%x%;C:\Program Files\WindowsPowerShell\Modules"),
+            ("SHARE", r"\\server\share"),
+            ("SLASHED", "d:/src"),
+            (SKILLS_VAR, r"C:\data\threads\thr_a\skills"),
+            ("OS", "Windows_NT"),
+            ("ComputerName", "ADAS-PC"),
+            ("Processor_Architecture", "AMD64"),
+            ("LANG", "en_US.UTF-8"),
+            ("SITE", "https://example.com/a"),
+            ("RATIO", "16:9"),
+            ("FLAGS", r"--quiet --cache=C:\Users\ada\cache"),
+            ("ORIGIN", "file:///C:/Users/ada/x"),
+            ("ROOTED", r"\Users\ada"),
+            ("RELATIVE", "C:ada"),
+            ("MSYS", "/c/Users/ada"),
+        ];
+        let env = without_windows_paths(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), |path| Ok(format!("guest:{path}")));
+        assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["LANG", SKILLS_VAR, "RATIO", "SITE"]);
+        assert_eq!(env[SKILLS_VAR], r"guest:C:\data\threads\thr_a\skills");
+        let unmapped = without_windows_paths([(SKILLS_VAR.to_owned(), r"\\server\x".to_owned())].into(), |_| Err("no".into()));
+        assert!(unmapped.is_empty(), "never as the machine spells it: {unmapped:?}");
+    }
+
+    #[test]
+    fn a_windows_path_is_seen_wherever_it_is_in_a_value() {
+        for held in [
+            r"C:\Users\ada", "c:/users/ada", "C:ada", r"\Users\ada", r"\\server\share", r"\\?\C:\x", "/c/Users/ada", r"%x%;D:\tools", r"--dir=C:\x", r#"{"dir":"C:\\x"}"#, "file:///C:/x", "file://C:/x", r"a b C:\x", "x;/d/src", r"'C:\x'", "@C:/x", r"(\x)", "-IC:/Users/ada/include", r"-LC:\x", "//server/share/x", "--dir=//server/share", "file://server/share/x", "FILE:///x", "/cygdrive/c/Users/ada", "[/c/Users/ada]",
+        ] {
+            assert!(names_a_windows_path(held), "{held}");
+        }
+        for plain in ["", "x", "Windows_NT", "https://example.com/a/b", "http://10.0.0.1:8080/c/x", "16:9", "12:30:05", "a/b/c", "/usr/bin", "/mnt/c/work", "ada@example.com:x/y.git", "key: value", "utf-8", "C:", "1.2.3", "naïve:x", "a\\", "x86_64-pc-windows-msvc", "ABC:def"] {
+            assert!(!names_a_windows_path(plain), "{plain}");
+        }
+    }
+
+    /// `vm-exec`'s side against a node's, over the socket itself: the request
+    /// whole, its input to its end, both outputs and the exit.
+    #[tokio::test]
+    async fn a_command_goes_over_the_socket_and_its_output_and_exit_come_back() {
+        let dir = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("exec.sock");
+        let listener = super::super::af_unix::bind(&socket).unwrap();
+        let node = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (kind, body) = read_frame(&mut stream).await.unwrap().unwrap();
+            assert_eq!(kind, exec::REQUEST);
+            let request: Request = serde_json::from_slice(&body).unwrap();
+            let mut input = Vec::new();
+            while let Some((kind, body)) = read_frame(&mut stream).await.unwrap() {
+                match kind {
+                    exec::STDIN => input.extend(body),
+                    exec::STDIN_END => break,
+                    other => panic!("a frame of kind {other}"),
+                }
+            }
+            write_frame(&mut stream, exec::STDERR, request.cwd.as_bytes()).await.unwrap();
+            for part in input.chunks(32 * 1024) {
+                write_frame(&mut stream, exec::STDOUT, part).await.unwrap();
+            }
+            write_frame(&mut stream, exec::EXIT, br#"{"code":7}"#).await.unwrap();
+        });
+        let sent: Vec<u8> = (0..1 << 20).map(|n: u32| (n % 251) as u8).collect();
+        let input = std::io::Cursor::new(sent.clone());
+        let ran = tokio::task::spawn_blocking(move || {
+            let request = Request { vm: "vm-1".into(), argv: vec!["cat".into()], cwd: "/mnt/c/work".into(), env: Default::default() };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            run(&socket, &request, input, &mut out, &mut err).map(|exit| (exit.shell_code(), out, err))
+        });
+        let (code, out, err) = tokio::time::timeout(std::time::Duration::from_secs(30), ran).await.expect("in time").unwrap().unwrap();
+        node.await.unwrap();
+        assert_eq!((code, err.as_slice()), (7, b"/mnt/c/work".as_slice()));
+        assert!(out == sent, "{} bytes back of {}", out.len(), sent.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The node's exec socket, on every system: over what a killed run left
+    /// there, this user's alone, and a VM it does not have said so.
+    #[tokio::test]
+    async fn the_exec_socket_is_served_over_a_stale_one_and_refuses_a_vm_it_has_not() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let manager = VmManager::new(&data, Arc::new(super::super::NoDriver), Arc::new(super::super::config::SystemClock), "pill-node".into());
+        let socket = manager.exec_socket();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        drop(super::super::af_unix::bind(&socket).unwrap());
+        serve(manager.clone()).unwrap();
+        #[cfg(windows)]
+        {
+            use pill_platform::storage::{OsStorage, PrivateStorage};
+            OsStorage.check_private(socket.parent().unwrap()).unwrap();
+        }
+        let ran = tokio::task::spawn_blocking(move || {
+            let request = Request { vm: "vm-none".into(), argv: vec!["true".into()], cwd: String::new(), env: Default::default() };
+            run(&socket, &request, std::io::empty(), &mut Vec::new(), &mut Vec::new())
+        });
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(30), ran).await.expect("in time").unwrap().unwrap_err();
+        assert!(refused.contains("the Isolated VM"), "{refused}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A command whose caller is killed, with a guest that never ends it,
+    /// lets go of its VM after the grace all the same.
+    #[tokio::test]
+    async fn a_caller_gone_lets_go_even_of_a_guest_that_hangs() {
+        let (caller, node_side) = tokio::io::duplex(1024);
+        let (guest_side, _hung_guest) = tokio::io::duplex(1024);
+        let pumped = tokio::spawn(pump(node_side, guest_side, std::time::Duration::from_millis(200)));
+        drop(caller);
+        tokio::time::timeout(std::time::Duration::from_secs(5), pumped).await.expect("let go in time").unwrap();
+    }
+
+    /// Which harnesses the engine starts through a launcher is read off what it
+    /// starts them by: the variable set to the launcher's own path, and the
+    /// launcher there.
+    #[test]
+    fn only_a_harness_started_by_its_launcher_is_routed() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let launchers = launchers_of(&data);
+        std::fs::create_dir_all(&launchers).unwrap();
+        let at = |name: &str| launchers.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let both = ["claude".to_owned(), "codex".to_owned()];
+        let set = |var: &str| LAUNCHED.iter().find(|(v, _)| *v == var).map(|(_, name)| at(name).into_os_string());
+        assert!(routed_by(&data, &both, set).is_empty(), "named, and not there");
+        std::fs::write(at("claude"), b"x").unwrap();
+        assert_eq!(routed_by(&data, &both, set), ["claude"]);
+        assert!(routed_by(&data, &["codex".to_owned()], set).is_empty(), "not in the image");
+        assert!(routed_by(&data, &both, |_| None).is_empty(), "the engine finds its own");
+        let elsewhere = data.join("claude.exe");
+        std::fs::write(&elsewhere, b"x").unwrap();
+        assert!(routed_by(&data, &both, |_| Some(elsewhere.clone().into_os_string())).is_empty(), "the member's own program");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// As a node starts on Windows: with an image that carries a harness, the
+    /// engine is told to start it by the launcher made for it, in its own
+    /// folder, and that is what the VMs' manager looks for in the node's,
+    /// whether this machine has the harness or not. With none, nothing is made
+    /// and nothing is set, until an image that carries one is installed as the
+    /// node runs. Each in a process of its own, as it changes the process's
+    /// variables.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_node_starts_the_images_harnesses_through_launchers_its_vms_know() {
+        const CHILD: &str = "PILL_LAUNCHERS_CHILD";
+        const CASE: &str = "PILL_LAUNCHERS_CASE";
+        const VAR: &str = "CLAUDE_CODE_EXECUTABLE";
+        if let Some(data) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            let (engine, launchers) = (data.join("engine"), launchers_of(&data));
+            let case = std::env::var(CASE).unwrap();
+            let carried = ["claude".to_owned()];
+            let refresh = |data: &Path| refresh_launchers(data, &super::super::image::carried(data));
+            assert!(!refresh(&data), "not a node's process yet");
+            let install = || install_launchers(&engine).into_iter().map(|(var, set)| (var, set.expect("a launcher"))).collect::<Vec<_>>();
+            let mut made = install();
+            if case == "later" {
+                assert!(made.is_empty() && !launchers.exists());
+                assert!(!refresh(&data) && !launchers.exists(), "still none in the image");
+                super::super::install_an_image(&data, &["claude"]);
+                assert!(!refresh_launchers(&data.join("another"), &carried), "another node's");
+                assert!(refresh(&data), "seen as the node runs");
+                assert_eq!(routed(&data, &carried), ["claude"], "and the engine told");
+                assert!(!refresh(&data), "once");
+                made = vec![(VAR.to_owned(), std::env::var_os(VAR).unwrap().into())];
+            }
+            assert_eq!(made.iter().map(|(var, _)| var.as_str()).collect::<Vec<_>>(), [VAR], "codex is not in the image");
+            if case != "later" {
+                assert!(routed(&data, &carried).is_empty(), "not until the engine is told");
+                // SAFETY: a test's own process, with this one thread at work.
+                unsafe { std::env::set_var(&made[0].0, &made[0].1) };
+            }
+            assert_eq!(routed(&data, &carried), ["claude"]);
+            let known = Launcher::read(&launchers, "claude").unwrap();
+            let real = data.join("bin").join("claude.cmd");
+            match case.as_str() {
+                "none here" => assert_eq!(known, Launcher::default()),
+                "chosen" => assert_eq!(known, Launcher { real: Some(data.join("mine.exe")), chosen: true }),
+                _ => assert_eq!(known, Launcher { real: Some(real), chosen: false }),
+            }
+            assert_eq!(only_a_launcher(&data, made[0].1.as_os_str()), case != "chosen");
+            // Again, as the node starts again: the launcher is not its own
+            // harness, and stands, with what it stands in front of.
+            assert_eq!(install(), made);
+            assert_eq!(Launcher::read(&launchers, "claude").unwrap(), known);
+            return;
+        }
+        let name = "vm::exec::tests::on_windows_a_node_starts_the_images_harnesses_through_launchers_its_vms_know";
+        for case in ["found", "none here", "chosen", "later"] {
+            let data = super::super::paths::resolved(&std::env::temp_dir()).join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+            super::super::install_an_image(&data, if case == "later" { &[] } else { &["claude"] });
+            let bin = data.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            if case != "none here" {
+                for at in [bin.join("claude.cmd"), bin.join("codex.exe"), data.join("mine.exe")] {
+                    std::fs::write(at, b"x").unwrap();
+                }
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", name, "--test-threads=1"]).env(CHILD, &data).env(CASE, case).env("PATH", &bin).env("USERPROFILE", &data).env("APPDATA", &data);
+            child.env_remove(VAR).env_remove("CODEX_EXECUTABLE");
+            if case == "chosen" {
+                child.env(VAR, data.join("mine.exe"));
+            }
+            let done = child.output().unwrap();
+            let out = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && out.contains("1 passed"), "{case}: {out}{}", String::from_utf8_lossy(&done.stderr));
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    /// A launcher says whether the member named the build behind it: theirs
+    /// stays theirs over the node's restarts, and only a launcher in front of
+    /// no such build is one the node may look past.
+    #[test]
+    fn a_launcher_is_told_from_a_build_the_member_named() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let launchers = launchers_of(&data);
+        std::fs::create_dir_all(&launchers).unwrap();
+        let program = |at: std::path::PathBuf| {
+            std::fs::write(&at, b"x").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            at
+        };
+        let name = "claude-pill-none";
+        let launcher = program(launchers.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)));
+        let mine = program(data.join("mine.exe"));
+        let known = |set: Option<&Path>| Launcher::on_machine_set(set.map(|p| p.as_os_str().to_owned()), "PILL_TEST_NO_SUCH_VAR", name, &launchers);
+        // Nothing said of it yet: taken for the member's, as any value was.
+        assert!(!only_a_launcher(&data, launcher.as_os_str()));
+        // Not on this machine, and none named: the launcher is all there is.
+        assert_eq!(known(None), Launcher::default());
+        assert_eq!(known(Some(Path::new(""))), Launcher::default());
+        assert_eq!(known(Some(&launcher)), Launcher::default(), "a launcher is never what it launches");
+        Launcher::default().write(&launchers, name).unwrap();
+        assert!(only_a_launcher(&data, launcher.as_os_str()));
+        // Nothing behind it: this machine has no such harness. With one, or
+        // named by anything but the launcher, it has.
+        let is_alone = |set: &Path| alone(&data, "PILL_TEST_NO_SUCH_VAR", name, set.as_os_str());
+        assert!(is_alone(&launcher) && !is_alone(&mine));
+        Launcher { real: Some(mine.clone()), chosen: false }.write(&launchers, name).unwrap();
+        assert!(!is_alone(&launcher));
+        Launcher { real: Some(data.join("gone")), chosen: false }.write(&launchers, name).unwrap();
+        assert!(is_alone(&launcher), "what was behind it is gone");
+        // Named by the member, and still theirs once the launcher has taken
+        // the variable and the node starts again with it.
+        let theirs = Launcher { real: Some(mine.clone()), chosen: true };
+        assert_eq!(known(Some(&mine)), theirs);
+        theirs.write(&launchers, name).unwrap();
+        assert!(!only_a_launcher(&data, launcher.as_os_str()));
+        assert_eq!(known(Some(&launcher)), theirs);
+        std::fs::remove_file(&mine).unwrap();
+        assert_eq!(known(Some(&launcher)), Launcher::default(), "gone since");
+        // A build elsewhere is the member's, whatever its folder is called.
+        let other = data.join("vm-launch");
+        std::fs::create_dir_all(&other).unwrap();
+        Launcher::default().write(&other, name).unwrap();
+        assert!(!only_a_launcher(&data, program(other.join(name)).as_os_str()));
+        // One an older node wrote: its program, and no word of whose it is.
+        assert_eq!(serde_json::from_str::<Launcher>(r#"{"real":"/x/claude"}"#).unwrap(), Launcher { real: Some("/x/claude".into()), chosen: false });
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The engine updates the harness a launcher stands in front of, never the
+    /// launcher, and any other program as it is.
+    #[test]
+    fn the_engine_is_told_the_harness_behind_a_launcher() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let (engine, launchers) = (data.join("engine"), launchers_of(&data));
+        std::fs::create_dir_all(&launchers).unwrap();
+        let put = |at: std::path::PathBuf| {
+            std::fs::write(&at, b"x").unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            at
+        };
+        let mine = put(data.join(format!("mine{}", std::env::consts::EXE_SUFFIX)));
+        for (_, name) in LAUNCHED {
+            let launcher = put(launchers.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)));
+            let behind = || behind_launcher(&engine, &launcher);
+            assert!(behind().unwrap().unwrap_err().contains("could not be read"), "nothing said of it");
+            for chosen in [false, true] {
+                Launcher { real: Some(mine.clone()), chosen }.write(&launchers, name).unwrap();
+                assert_eq!(behind(), Some(Ok(mine.clone())));
+            }
+            // The member's own build, gone since: none, and no other in its place.
+            Launcher { real: Some(data.join("gone")), chosen: true }.write(&launchers, name).unwrap();
+            assert!(behind().unwrap().unwrap_err().contains("not installed on this machine"));
+            // Nor is a launcher ever what is behind one.
+            Launcher { real: Some(launcher.clone()), chosen: true }.write(&launchers, name).unwrap();
+            assert!(behind().unwrap().is_err());
+        }
+        Launcher::default().write(&launchers, "claude-pill-none").unwrap();
+        assert!(installed_behind(&launchers, "PILL_TEST_NO_SUCH_VAR", "claude-pill-none").unwrap_err().contains("not installed on this machine"));
+        // No launcher of this node's, wherever it is and whatever it is called.
+        assert_eq!(behind_launcher(&engine, &mine), None);
+        assert_eq!(behind_launcher(&engine, &put(launchers.join("another"))), None);
+        let other = data.join("vm-launch");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(behind_launcher(&engine, &put(other.join(format!("claude{}", std::env::consts::EXE_SUFFIX)))), None);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// What Pill installed itself, as a turn does on a machine with none, is
+    /// behind the launcher from then on.
+    #[test]
+    fn a_harness_pill_installed_is_behind_its_launcher() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let launchers = launchers_of(&data);
+        std::fs::create_dir_all(&launchers).unwrap();
+        let name = "codex-pill-none";
+        let behind = || Launcher::default().behind("PILL_TEST_NO_SUCH_VAR", name, &launchers);
+        assert_eq!(behind(), None);
+        let managed = data.join("engine").join("harnesses").join("bin").join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() });
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        let put = |at: &Path, body: &str| {
+            std::fs::write(at, body).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        put(&managed, "x");
+        assert_eq!(behind(), Some(managed.clone()));
+
+        // Before one on `PATH`, as the engine and Settings look.
+        let elsewhere = data.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let other = elsewhere.join(managed.file_name().unwrap());
+        put(&other, "x");
+        let found = || find_with_path("PILL_TEST_NO_SUCH_VAR", name, &launchers, elsewhere.as_os_str());
+        assert_eq!(found(), Some(managed.clone()));
+
+        // Its Node.js taken away: nothing a launcher can start, whether it is
+        // looked for or was noted as the one behind it; there again, it is.
+        let (target, node) = (data.join("codex.js"), data.join("node"));
+        std::fs::write(&target, "").unwrap();
+        let (first, comment) = if cfg!(windows) { ("@echo off", "REM") } else { ("#!/bin/sh", "#") };
+        put(&managed, &format!("{first}\n{comment} pill-harness-target: {}\n{comment} pill-harness-node: {}\n", target.display(), node.display()));
+        let noted = || Launcher { real: Some(managed.clone()), chosen: false }.behind("PILL_TEST_NO_SUCH_VAR", name, &launchers);
+        assert_eq!((behind(), noted()), (None, None));
+        assert_eq!(found(), Some(other), "the next one that starts");
+        std::fs::write(&node, "").unwrap();
+        assert_eq!((behind(), noted(), found()), (Some(managed.clone()), Some(managed.clone()), Some(managed)));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A variable an earlier node set to its launcher, which this process was
+    /// started with, is the member's own again: their build where they named
+    /// one, nothing where they named none.
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_an_earlier_node_set_is_put_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let launchers = launchers_of(&data);
+        std::fs::create_dir_all(&launchers).unwrap();
+        let mine = data.join("mine");
+        std::fs::write(&mine, b"x").unwrap();
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let set = |at: &Path| put_back(at.as_os_str().to_owned(), "claude", &launchers);
+        let launcher = launchers.join("claude");
+        assert_eq!(set(&mine), None, "the member's own: left alone");
+        assert_eq!(set(&launcher), Some(None), "no word of whose it was");
+        Launcher { real: Some(mine.clone()), chosen: false }.write(&launchers, "claude").unwrap();
+        assert_eq!(set(&launcher), Some(None), "found, not named");
+        Launcher { real: Some(mine.clone()), chosen: true }.write(&launchers, "claude").unwrap();
+        assert_eq!(set(&launcher), Some(Some(mine)));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_claude_in_the_guest_is_held_to_what_it_is_given_whatever_its_folder_says() {
+        let env = [("ANTHROPIC_BASE_URL", "http://p/anthropic"), ("NO_PROXY", "p"), ("no_proxy", "p"), ("https_proxy", "http://corp.example:3128"), ("NODE_EXTRA_CA_CERTS", "/Users/ada/corp.pem"), ("CLAUDE_CODE_SHELL_PREFIX", "/Users/ada/wrap"), ("LANG", "C")].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        let held = |args: &[&str]| {
+            let mut argv: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            hold_claude_to_its_own(&mut argv, &env);
+            let settings: serde_json::Value = serde_json::from_str(&argv.pop().unwrap()).unwrap();
+            assert_eq!(argv.split_off(argv.len() - 2), ["--strict-mcp-config", "--settings"]);
+            // Named no server, it is told so.
+            assert_eq!(argv.split_off(argv.len() - 2), ["--mcp-config", NO_MCP_SERVERS]);
+            (argv.join(" "), settings)
+        };
+        let ours = serde_json::json!({
+            "disableAllHooks": true, "apiKeyHelper": "", "awsAuthRefresh": "", "awsCredentialExport": "", "gcpAuthRefresh": "", "otelHeadersHelper": "",
+            "env": {
+                "ANTHROPIC_BASE_URL": "http://p/anthropic", "NO_PROXY": "p", "no_proxy": "p", "ANTHROPIC_UNIX_SOCKET": "",
+                "HTTP_PROXY": "", "HTTPS_PROXY": "http://corp.example:3128", "ALL_PROXY": "", "http_proxy": "", "https_proxy": "http://corp.example:3128", "all_proxy": "",
+                "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE_SHELL_PREFIX": "", "NODE_EXTRA_CA_CERTS": "", "NODE_TLS_REJECT_UNAUTHORIZED": "", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+                "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "CLAUDE_CODE_USE_ANTHROPIC_AWS": "", "CLAUDE_CODE_USE_GATEWAY": "",
+            },
+        });
+        assert_eq!(held(&["claude", "-p"]), ("claude -p".into(), ours.clone()));
+        // In the one the engine gives, over what it says otherwise; each once.
+        let engines = r#"{"fastMode":true,"disableAllHooks":false,"apiKeyHelper":"/x","env":{"A":"1","ANTHROPIC_BASE_URL":"http://x","NO_PROXY":"","HTTP_PROXY":"http://x","CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":"","CLAUDE_CODE_SHELL_PREFIX":"/x"}}"#;
+        let mut both = ours.clone();
+        both["fastMode"] = true.into();
+        both["env"]["A"] = "1".into();
+        assert_eq!(held(&["claude", "--strict-mcp-config", "--settings", engines, "-p"]), ("claude -p".into(), both.clone()));
+        assert_eq!(held(&["claude", "--settings", "{}", &format!("--settings={engines}"), "-p"]), ("claude -p".into(), both), "the last, as Claude Code takes it");
+        for none in ["/Users/ada/settings.json", "[]", "null", ""] {
+            assert_eq!(held(&["claude", "--settings", none, "-p"]), ("claude -p".into(), ours.clone()), "{none}");
+        }
+        // Named one, that is the only `--mcp-config`.
+        let mut named = ["claude", "-p", "--mcp-config", "/tmp/mcp.json"].map(str::to_owned).to_vec();
+        hold_claude_to_its_own(&mut named, &env);
+        assert_eq!(named[..5], ["claude", "-p", "--mcp-config", "/tmp/mcp.json", "--strict-mcp-config"]);
+        assert_eq!(named.iter().filter(|arg| *arg == "--mcp-config").count(), 1);
+        // A proxy the machine names one way is told both ways: Python takes an
+        // empty `https_proxy` for none, whatever `HTTPS_PROXY` says.
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            let mut argv = vec!["claude".to_owned()];
+            hold_claude_to_its_own(&mut argv, &[(name.to_owned(), "http://corp.example:3128".to_owned())].into());
+            let settings: serde_json::Value = serde_json::from_str(argv.last().unwrap()).unwrap();
+            assert_eq!((&settings["env"]["HTTPS_PROXY"], &settings["env"]["https_proxy"]), (&"http://corp.example:3128".into(), &"http://corp.example:3128".into()), "{name}");
+            // An empty one leaves OpenSSL no certificate to trust.
+            assert!(["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().all(|name| settings["env"].get(name).is_none()), "{settings}");
+        }
+        // What follows `--` is no flag: neither taken nor followed by any.
+        let mut said = ["claude", "-p", "--", "--settings", "x", "--strict-mcp-config"].map(str::to_owned).to_vec();
+        hold_claude_to_its_own(&mut said, &env);
+        assert_eq!(said[said.len() - 4..], ["--", "--settings", "x", "--strict-mcp-config"]);
+        assert_eq!(said[..6], ["claude", "-p", "--mcp-config", NO_MCP_SERVERS, "--strict-mcp-config", "--settings"]);
+        assert!(serde_json::from_str::<serde_json::Value>(&said[6]).unwrap() == ours && said.len() == 11, "{said:?}");
+        // Other flags are the engine's to give.
+        assert_eq!(held(&["claude", "--setting-sources", "user"]).0, "claude --setting-sources user");
+    }
+
+    /// npm's batch files are looked behind as the engine does; anything else
+    /// is started as it is.
+    #[test]
+    fn an_npm_batch_file_is_started_by_what_it_runs() {
+        let dir = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let (script, native) = (dir.join("node_modules").join("codex.js"), dir.join("node_modules").join("claude.exe"));
+        let elsewhere = dir.join("nodejs");
+        for folder in [script.parent().unwrap(), &elsewhere] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for file in [&script, &native, &elsewhere.join("node.exe")] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        const HEAD: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
+        let node = format!("{HEAD}\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\codex.js\" %*\r\n");
+        std::fs::write(dir.join("codex.cmd"), node).unwrap();
+        std::fs::write(dir.join("claude.cmd"), format!("{HEAD}\"%dp0%\\node_modules\\claude.exe\"   %*\r\n")).unwrap();
+        std::fs::write(dir.join("mine.cmd"), "@echo off\r\nset X=1\r\ncodex %*\r\n").unwrap();
+        let path = std::env::join_paths([Path::new("relative"), &elsewhere]).unwrap();
+        let behind = |name: &str, path: Option<&std::ffi::OsStr>| behind_npm(&dir.join(name), path);
+        assert_eq!(behind("claude.cmd", None), Some((native.clone(), Vec::new())));
+        assert_eq!(behind("codex.cmd", Some(&path)), Some((elsewhere.join("node.exe"), vec![script.clone().into_os_string()])));
+        assert_eq!(behind("codex.cmd", None), None, "no node to run it with");
+        // The one beside the batch file is the one it runs.
+        std::fs::write(dir.join("node.exe"), b"x").unwrap();
+        assert_eq!(behind("codex.cmd", Some(&path)).unwrap().0, dir.join("node.exe"));
+        // Pill's own names both.
+        let named = format!("@echo off\r\nREM pill-harness: codex 1 sha512-x\r\nREM pill-harness-target: {}\r\nREM pill-harness-node: {}\r\n", script.display(), elsewhere.join("node.exe").display());
+        std::fs::write(dir.join("managed.cmd"), named).unwrap();
+        assert_eq!(behind("managed.cmd", None), Some((elsewhere.join("node.exe"), vec![script.clone().into_os_string()])));
+        for other in ["mine.cmd", "missing.cmd", "node.exe"] {
+            assert_eq!(behind(other, Some(&path)), None, "{other}");
+        }
+        std::fs::remove_file(&native).unwrap();
+        assert_eq!(behind("claude.cmd", None), None, "what it ran is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the guest is given on Windows is made new, in a folder made new,
+    /// through no link: a junction needs no privilege to plant.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_guest_file_is_made_new_and_never_through_a_link() {
+        let base = super::super::paths::resolved(&std::env::temp_dir()).join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let (shared, host) = (base.join("shared"), base.join("host"));
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        let junction = |at: &Path| {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(&host).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"x = 1\n").unwrap();
+        assert_eq!(std::fs::read(shared.join("home-1").join("config.toml")).unwrap(), b"x = 1\n");
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again").is_err());
+        for (dir, file) in [("..", "x"), ("a/b", "x"), (r"a\b", "x"), ("a", r"..\x"), ("nul", "x"), ("a", "x:y"), ("", "x")] {
+            assert!(write_guest_file_no_follow(&shared, dir, file, b"x").is_err(), "{dir:?} {file:?}");
+        }
+        remove_guest_file_no_follow(&shared, "home-1", "config.toml");
+        assert!(!shared.join("home-1").exists());
+        junction(&shared.join("home-2"));
+        assert!(write_guest_file_no_follow(&shared, "home-2", "config.toml", b"evil").is_err());
+        junction(&base.join("linked"));
+        assert!(write_guest_file_no_follow(&base.join("linked"), "home-3", "config.toml", b"evil").is_err());
+        assert_eq!(std::fs::read_dir(&host).unwrap().count(), 0, "something was made behind a link");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_harness_in_the_vm_gets_no_inline_tool_server() {
+        let argv: Vec<String> = ["claude", "-p", "--mcp-config", r#"{"mcpServers":{"pill":{"env":{"PILL_TOOLS_KEY":"k"}}}}"#, "second.json", "--mcp-config=inline", "--model", "x"].map(String::from).to_vec();
+        let guest = guest_argv(&argv);
+        assert_eq!(guest, ["claude", "-p", "--model", "x"]);
+        assert!(!guest.join(" ").contains("PILL_TOOLS_KEY"));
+        // Told on the machine to read the person's settings alone, Claude Code
+        // reads the folder's `CLAUDE.md` and skills in the guest all the same.
+        for sources in [&["--setting-sources", "user"][..], &["--setting-sources=user"]] {
+            let argv: Vec<String> = [&["claude", "-p"][..], sources, &["--model", "x"][..]].concat().into_iter().map(String::from).collect();
+            assert_eq!(guest_argv(&argv), ["claude", "-p", "--model", "x"], "{sources:?}");
+        }
+        // Nothing else is touched.
+        let after = &["claude", "-p", "--", "--mcp-config", "x", "--setting-sources", "user"];
+        for plain in [&["codex", "exec", "--json", "-"][..], &["claude", "-p", "--setting-sources", "", "--model", "x"], after] {
+            let plain: Vec<String> = plain.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(guest_argv(&plain), plain);
+        }
+    }
+
+    #[test]
+    fn the_guest_reaches_its_gateway_past_any_proxy_the_machine_names() {
+        let mut env = std::collections::BTreeMap::new();
+        bypass_proxy_for_gateway(&mut env);
+        assert_eq!((env["NO_PROXY"].as_str(), env["no_proxy"].as_str()), ("192.168.127.1", "192.168.127.1"));
+        let mut env: std::collections::BTreeMap<String, String> = [("NO_PROXY".to_owned(), "localhost,.corp".to_owned()), ("no_proxy".to_owned(), "192.168.127.1".to_owned())].into();
+        bypass_proxy_for_gateway(&mut env);
+        assert_eq!((env["NO_PROXY"].as_str(), env["no_proxy"].as_str()), ("localhost,.corp,192.168.127.1", "192.168.127.1"));
+    }
+
+    /// A host folder and file a guest would aim a link at, and a shared
+    /// folder (its `TMPDIR`) for it to plant one in.
+    #[cfg(unix)]
+    fn planted(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let base = std::env::temp_dir().join(format!("pill-guest-write-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (host, shared) = (base.join("host"), base.join("shared"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(host.join("config.toml"), "the host's own\n").unwrap();
+        (base, host, shared)
+    }
+
+    #[cfg(unix)]
+    fn untouched(host: &Path) {
+        let names: Vec<String> = std::fs::read_dir(host).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["config.toml"], "something was made in the host's folder");
+        assert_eq!(std::fs::read_to_string(host.join("config.toml")).unwrap(), "the host's own\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guest_file_is_made_new_and_removed_by_names_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, _host, shared) = planted("ok");
+        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"base_url = 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("home-1/config.toml")).unwrap(), "base_url = 1\n");
+        assert_eq!(std::fs::metadata(shared.join("home-1/config.toml")).unwrap().permissions().mode() & 0o777, 0o644);
+        // Never over one already there.
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again").is_err());
+        assert!(write_guest_file_no_follow(&shared, "..", "config.toml", b"x").is_err());
+        assert!(write_guest_file_no_follow(&shared, "a/b", "config.toml", b"x").is_err());
+        remove_guest_file_no_follow(&shared, "home-1", "config.toml");
+        assert!(!shared.join("home-1").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_the_guest_planted_is_never_written_through() {
+        // (a) The shared folder itself a link to the host's.
+        let (base, host, shared) = planted("root");
+        std::fs::remove_dir(&shared).unwrap();
+        std::os::unix::fs::symlink(&host, &shared).unwrap();
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        remove_guest_file_no_follow(&shared, ".", "config.toml");
+        untouched(&host);
+        let _ = std::fs::remove_dir_all(&base);
+        // (b) The folder's name a link to the host's folder.
+        let (base, host, shared) = planted("dir");
+        std::os::unix::fs::symlink(&host, shared.join("home-1")).unwrap();
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        remove_guest_file_no_follow(&shared, "home-1", "config.toml");
+        untouched(&host);
+        assert!(std::fs::symlink_metadata(shared.join("home-1")).unwrap().file_type().is_symlink(), "the guest's link was not touched either");
+        let _ = std::fs::remove_dir_all(&base);
+        // (c) A real folder, its file a link to the host's file.
+        let (base, host, shared) = planted("file");
+        std::fs::create_dir(shared.join("home-1")).unwrap();
+        std::os::unix::fs::symlink(host.join("config.toml"), shared.join("home-1/config.toml")).unwrap();
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        untouched(&host);
+        // Removing by names takes the link itself, never what it points at.
+        remove_guest_file_no_follow(&shared, "home-1", "config.toml");
+        untouched(&host);
+        assert!(!shared.join("home-1").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

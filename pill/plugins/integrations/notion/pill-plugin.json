@@ -1,0 +1,62 @@
+{
+  "spec": 1,
+  "id": "dev.pill.notion",
+  "name": "Notion",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Pages, databases and comments in your workspace",
+  "about": "Searches the whole workspace, queries task databases, and creates or edits pages and comments.",
+  "tags": ["notion", "docs", "wiki", "notes", "databases", "knowledge", "pages"],
+  "setup_url": "https://developers.notion.com/docs/mcp",
+  "setup_note": "Sign in with Notion and pick the workspace and pages Pill may reach.",
+  "setup_steps": [
+    { "text": "Press Connect and sign in with Notion in the browser." },
+    { "text": "Choose the workspace, then the pages and databases Pill may reach. You can change this later in Notion's Connections settings." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Notion runs this MCP server itself. What an agent reads or writes through it is sent to Notion, as it would be from Notion's own apps."
+    }
+  ],
+  "category": "files_documents",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.notion.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth"
+  },
+  "agent_hints": {
+    "summary_line": "Notion: search, read, create and edit pages, databases and comments.",
+    "recommend_when": "Use when the member's docs, wiki or task databases live in Notion: search, read, create and edit pages, query databases and add comments. Not for Confluence or Obsidian vaults.",
+    "capability_tags": ["docs", "wiki", "notes", "databases", "search", "comments", "pages"],
+    "quick_examples": ["notion-search: \"Q1 roadmap\"", "notion-fetch: the page's URL", "notion-create-pages: a new page under a parent page"],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Notion.",
+      "Edits, moves and page deletions change the member's shared workspace: say what will change and confirm before bulk edits or deletions.",
+      "Read-only grants may search and fetch only; never create, update or move pages on them."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.notion.com"]
+  },
+  "subcategory": "docs_knowledge"
+}

@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Tests of pill/scripts/boat-hub-tests.sh, offline: a copy of it in a
+# temporary pill/ with three fake hub test files, and a fake cargo that
+# "builds" each asked-for test binary (the library's and the pill-hub bin's
+# unit tests, and each file's) beside the pill-hub bin itself, and "runs"
+# them. Checks the batches and shards it plans (the unit tests as
+# `--lib --bins`), that each batch's test binaries are there when nextest
+# runs and deleted after (the bin itself kept), that a failing or unbuildable
+# batch fails the run without stopping the next, that each batch's JUnit is
+# kept, --keep, the args after `--`, that no cargo can eat the plan from
+# stdin, --help (exit 0, also called by a relative path) and usage errors
+# (exit 2), the memory warning, and that its sampler holds no output open.
+# Runs its script under sh, dash and bash. The merge train runs it when
+# pill/scripts/boat-hub-tests.sh changes (its name is the script's).
+#
+#   bash pill/scripts/tests/boat-hub-tests.sh
+set -uo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+# Each step fails closed before the trap is set: bash 3.2's `cd ""` succeeds
+# where it is, so a failed mktemp would make tmp this folder, and the trap
+# remove it.
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/boat-hub-tests-test.XXXXXX")" || exit 1
+[ -n "$tmp" ] || exit 1
+tmp="$(cd "$tmp" && pwd -P)" || exit 1
+[ -n "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0 passed=0
+
+ok() { passed=$((passed + 1)); echo "ok   $1"; }
+bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
+same() { # <name> <got> <want>
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$2', not '$3'"; fi
+}
+says() { # <name> <file> <text>
+  if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1: '$3' not in $(basename "$2"): $(tail -n 8 "$2")"; fi
+}
+
+pill="$tmp/pill"
+mkdir -p "$pill/scripts" "$pill/crates/hub/tests/common" "$tmp/bin"
+cp "$here/boat-hub-tests.sh" "$here/boat-rust-env.sh" "$pill/scripts/"
+for t in alpha beta gamma; do : > "$pill/crates/hub/tests/$t.rs"; done
+: > "$pill/crates/hub/tests/common/mod.rs"
+
+# The fake cargo. `test --no-run`: makes a test binary deps/<name>-<16 hex>
+# for each --test, for --lib (pill_hub-0123…) and for --bins (the bin's unit
+# tests, pill_hub-1111…), and the pill-hub bin itself (pill_hub-fedc…, not a
+# test), and says so as cargo's JSON does; fails (after building the rest)
+# when FAKE_BUILD_FAIL names one of its tests. `nextest run`: logs its args
+# and which of its test binaries are there, writes junit.xml and fails when
+# FAKE_FAIL names one of its tests. With FAKE_DRAIN set, both read all of
+# their stdin first, as a cargo that ate the runner's plan would.
+cat > "$tmp/bin/cargo" <<'EOF'
+#!/bin/sh
+t=${CARGO_TARGET_DIR:?}/debug/deps
+mkdir -p "$t"
+if [ "$1 $2" = "nextest --version" ]; then echo "cargo-nextest 0.9.152"; exit 0; fi
+[ -z "${FAKE_DRAIN:-}" ] || cat > /dev/null
+exes=
+prev=
+for a in "$@"; do
+  case "$prev" in --test) exes="$exes $a-0123456789abcdef" ;; esac
+  [ "$a" = --lib ] && exes="$exes pill_hub-0123456789abcdef"
+  [ "$a" = --bins ] && exes="$exes pill_hub-1111111111111111"
+  prev=$a
+done
+if [ "$1 $2" = "test --no-run" ]; then
+  rc=0
+  for e in $exes; do
+    if [ "${e%-*}" = "${FAKE_BUILD_FAIL:-}" ]; then rc=101; continue; fi
+    : > "$t/$e"
+    echo "{\"reason\":\"compiler-artifact\",\"profile\":{\"opt_level\":\"0\",\"debuginfo\":0,\"test\":true},\"executable\":\"$t/$e\",\"fresh\":false}"
+  done
+  : > "$t/pill_hub-fedcba9876543210"
+  echo "{\"reason\":\"compiler-artifact\",\"profile\":{\"opt_level\":\"0\",\"debuginfo\":0,\"test\":false},\"executable\":\"$t/pill_hub-fedcba9876543210\",\"fresh\":false}"
+  exit $rc
+fi
+if [ "$1 $2" = "nextest run" ]; then
+  shift 2
+  echo "nextest $*" >> "$FAKE_LOG"
+  for e in $exes; do [ -f "$t/$e" ] && echo "there $e" >> "$FAKE_LOG"; done
+  mkdir -p "$CARGO_TARGET_DIR/nextest/boat" && echo "<testsuites/>" > "$CARGO_TARGET_DIR/nextest/boat/junit.xml"
+  for e in $exes; do [ "${e%-*}" = "${FAKE_FAIL:-}" ] && exit 100; done
+  exit 0
+fi
+echo "fake cargo: $*" >&2
+exit 3
+EOF
+chmod +x "$tmp/bin/cargo"
+
+run() { # <shell> <case> [env...] -- [args...]: exit status in $tmp/<case>.rc
+  local shell="$1" name="$2"; shift 2
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  rm -rf "$tmp/target"
+  : > "$tmp/$name.log"
+  env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/$name.log" \
+    PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=1 "${envs[@]}" \
+    "$shell" "$pill/scripts/boat-hub-tests.sh" "$@" > "$tmp/$name.out" 2>&1
+  echo $? > "$tmp/$name.rc"
+}
+deps() { ls "$tmp/target/debug/deps" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
+
+shells=(sh bash)
+command -v dash >/dev/null 2>&1 && shells+=(dash)
+for sh in "${shells[@]}"; do
+  # The plan.
+  run "$sh" list -- --list --batch 2
+  same "$sh: --list exits 0" "$(cat "$tmp/list.rc")" 0
+  same "$sh: --list plans the unit tests (lib and bin), then the files two at a time" "$(grep -v '^boat-hub-tests' "$tmp/list.out")" \
+    "1: --lib --bins
+2: --test alpha --test beta
+3: --test gamma"
+  run "$sh" shard -- --list --shard 2/2
+  same "$sh: shard 2/2 deals out the second file, no lib" "$(grep -v '^boat-hub-tests' "$tmp/shard.out")" "1: --test beta"
+  run "$sh" shard1 -- --list --shard=1/2 --tests
+  same "$sh: shard 1/2 --tests" "$(grep -v '^boat-hub-tests' "$tmp/shard1.out")" "1: --test alpha --test gamma"
+  run "$sh" libonly -- --list --lib
+  same "$sh: --lib alone is the lib and bin unit tests" "$(grep -v '^boat-hub-tests' "$tmp/libonly.out")" "1: --lib --bins"
+  run "$sh" both -- --list --tests --lib --batch=3
+  same "$sh: --tests --lib is both" "$(grep -v '^boat-hub-tests' "$tmp/both.out")" "1: --lib --bins
+2: --test alpha --test beta --test gamma"
+  for bad_args in "--batch 0" "--batch x" "--shard 3/2" "--shard 0/2" "--shard 1/" "--shard 2" "--shard=2" "--shard 1/2/3" "--nope" "--batch"; do
+    # shellcheck disable=SC2086
+    run "$sh" usage -- $bad_args
+    same "$sh: '$bad_args' is a usage error" "$(cat "$tmp/usage.rc")" 2
+  done
+  run "$sh" shardslash -- --shard 2
+  says "$sh: '--shard 2' says it takes I/N" "$tmp/shardslash.out" "--shard takes I/N, not '2'"
+  run "$sh" wrong -- --nope
+  says "$sh: a wrong argument shows the help" "$tmp/wrong.out" "Runs pill-hub's whole test suite"
+
+  # --help: the header, exit 0, also called by a path relative to where it
+  # is called from (it runs from pill/ by then).
+  run "$sh" help -- --help
+  same "$sh: --help exits 0" "$(cat "$tmp/help.rc")" 0
+  says "$sh: --help says what it runs" "$tmp/help.out" "Runs pill-hub's whole test suite"
+  (cd "$tmp" && env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" "$sh" pill/scripts/boat-hub-tests.sh --help > "$tmp/relhelp.out" 2>&1; echo $? > "$tmp/relhelp.rc")
+  same "$sh: --help by a relative path exits 0" "$(cat "$tmp/relhelp.rc")" 0
+  says "$sh: --help by a relative path says what it runs" "$tmp/relhelp.out" "--shard I/N"
+
+  # A full run: every batch's binaries there for nextest and gone after; the
+  # bin kept; a JUnit per batch.
+  run "$sh" pass -- --batch 2 -- -E 'test(x)'
+  same "$sh: a passing run exits 0" "$(cat "$tmp/pass.rc")" 0
+  same "$sh: nextest ran each batch with the args after --" "$(grep '^nextest' "$tmp/pass.log")" \
+    "nextest --locked --profile boat --no-tests=pass -p pill-hub --lib --bins -E test(x)
+nextest --locked --profile boat --no-tests=pass -p pill-hub --test alpha --test beta -E test(x)
+nextest --locked --profile boat --no-tests=pass -p pill-hub --test gamma -E test(x)"
+  same "$sh: each batch's binaries were there when it ran" "$(grep '^there' "$tmp/pass.log" | tr '\n' ' ')" \
+    "there pill_hub-0123456789abcdef there pill_hub-1111111111111111 there alpha-0123456789abcdef there beta-0123456789abcdef there gamma-0123456789abcdef "
+  same "$sh: test binaries deleted (the bin's unit tests too), the bin itself kept" "$(deps)" "pill_hub-fedcba9876543210 "
+  same "$sh: a JUnit per batch" "$(ls "$tmp/target/nextest/boat" | tr '\n' ' ')" "junit-1.xml junit-2.xml junit-3.xml "
+  says "$sh: says the peak disk" "$tmp/pass.out" "peak disk"
+  says "$sh: says the peak memory" "$tmp/pass.out" "peak memory"
+  says "$sh: says the disk before" "$tmp/pass.out" "boat-hub-tests: disk before:"
+  says "$sh: says the disk after each batch" "$tmp/pass.out" "boat-hub-tests: disk after batch 3:"
+  says "$sh: no test debug info" "$tmp/pass.out" "CARGO_PROFILE_TEST_DEBUG=0"
+
+  # A failing batch fails the run, and the next batch still runs.
+  run "$sh" fail FAKE_FAIL=alpha -- --batch 2
+  same "$sh: a failing batch fails the run" "$(cat "$tmp/fail.rc")" 1
+  says "$sh: names the failed batch" "$tmp/fail.out" "failed batches: 2"
+  same "$sh: the batch after a failure runs" "$(grep -c '^nextest' "$tmp/fail.log")" 3
+  same "$sh: a failed batch's binaries are deleted too" "$(deps)" "pill_hub-fedcba9876543210 "
+
+  # One that does not build: not run, what it built deleted, the rest run.
+  run "$sh" nobuild FAKE_BUILD_FAIL=beta -- --batch 2
+  same "$sh: an unbuildable batch fails the run" "$(cat "$tmp/nobuild.rc")" 1
+  says "$sh: says it failed to build" "$tmp/nobuild.out" "batch 2/3 FAILED to build (exit 101)"
+  same "$sh: the unbuildable batch is not run, the rest are" "$(grep -c '^nextest' "$tmp/nobuild.log")" 2
+  same "$sh: what it did build is deleted" "$(deps)" "pill_hub-fedcba9876543210 "
+
+  # --keep keeps them.
+  run "$sh" keep -- --keep --tests
+  same "$sh: --keep exits 0" "$(cat "$tmp/keep.rc")" 0
+  same "$sh: --keep keeps the test binaries" "$(deps)" "alpha-0123456789abcdef beta-0123456789abcdef gamma-0123456789abcdef pill_hub-fedcba9876543210 "
+
+  # A caller's CARGO_PROFILE_TEST_DEBUG is kept.
+  run "$sh" debug CARGO_PROFILE_TEST_DEBUG=line-tables-only -- --lib
+  says "$sh: a caller's test debug setting is kept" "$tmp/debug.out" "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+
+  # Below 12 GiB it says the tests need a large sandbox, the integration
+  # tests too; not with more.
+  printf 'MemTotal:        8125440 kB\n' > "$tmp/mem8"
+  printf 'MemTotal:       16369664 kB\n' > "$tmp/mem16"
+  run "$sh" small PILL_BOAT_MEMINFO="$tmp/mem8" -- --lib
+  says "$sh: 8 GiB says to use a large sandbox" "$tmp/small.out" 'run them on a large sandbox (sandbox: { size: "large" })'
+  same "$sh: and still runs" "$(cat "$tmp/small.rc")" 0
+  run "$sh" big PILL_BOAT_MEMINFO="$tmp/mem16" -- --lib
+  same "$sh: 16 GiB says nothing of it" "$(grep -c 'large sandbox' "$tmp/big.out")" 0
+  run "$sh" smalltests PILL_BOAT_MEMINFO="$tmp/mem8" -- --tests
+  says "$sh: --tests on 8 GiB says to use a large sandbox too" "$tmp/smalltests.out" 'run them on a large sandbox (sandbox: { size: "large" })'
+
+  # No cargo can eat the plan: one that reads all its stdin still leaves
+  # every batch to run.
+  run "$sh" drain FAKE_DRAIN=1 -- --batch 1
+  same "$sh: a cargo reading stdin exits 0" "$(cat "$tmp/drain.rc")" 0
+  same "$sh: and every batch still ran" "$(grep -c '^nextest' "$tmp/drain.log")" 4
+  says "$sh: the last of them too" "$tmp/drain.out" "batch 4: passed"
+
+  # Its sampler holds none of the caller's output open and leaves no sleep
+  # behind: read through a pipe, the output ends when the script does, not
+  # an interval (37 s here) later.
+  for how in pipe file; do
+    rm -rf "$tmp/target"
+    t0=$SECONDS
+    if [ "$how" = pipe ]; then
+      env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/exit.log" \
+        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=37 "$sh" "$pill/scripts/boat-hub-tests.sh" --tests 2>&1 | cat > "$tmp/exit.out"
+    else
+      env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/exit.log" \
+        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=37 "$sh" "$pill/scripts/boat-hub-tests.sh" --tests > "$tmp/exit.out" 2>&1
+    fi
+    took=$((SECONDS - t0))
+    if [ "$took" -lt 10 ]; then ok "$sh: output read through a $how ends with the script (${took} s)"; else bad "$sh: output read through a $how ended ${took} s in"; fi
+    says "$sh: the $how run finished" "$tmp/exit.out" "batch 1: passed"
+    same "$sh: no sampler sleep left behind ($how)" "$(ps -eo args= | grep -c '^sleep 37$')" 0
+  done
+
+  # Called from anywhere, it runs from pill/.
+  (cd / && run "$sh" cwd -- --list)
+  same "$sh: runs from anywhere" "$(cat "$tmp/cwd.rc")" 0
+done
+
+echo "boat-hub-tests tests: $passed passed, $failed failed"
+[ "$failed" = 0 ]

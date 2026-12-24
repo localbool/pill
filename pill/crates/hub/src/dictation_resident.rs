@@ -1,0 +1,947 @@
+//! Local models kept loaded between recordings, with no network exposure.
+//!
+//! A local runner run once a recording loads its model each time (seconds,
+//! for the larger ones). Here the model in use is kept loaded in one
+//! resident child of the hub's, readied as the member starts to speak
+//! ([`ResidentPool::warm`], from [`crate::dictation::Dictation::warm`]):
+//!
+//! - **Parakeet**: `pill-hub dictation-worker --lib <libsherpa-onnx-c-api>`
+//!   ([`crate::dictation_worker`]), spoken to over its anonymous standard
+//!   input and output pipes alone: no port, no socket, no scratch file. The
+//!   recording's samples go down the pipe.
+//! - **Whisper**: `whisper-server --host <path>.sock`, which binds a Unix
+//!   domain socket (never TCP: no `0.0.0.0`, no `127.0.0.1`, so no browser
+//!   page nor any other machine can reach it) in a `0700` folder of the
+//!   hub's own ([`sock_path`]). The recording goes as a WAV in one
+//!   `POST /inference` over that socket.
+//!
+//! One slot across the hub, keyed by everything the loaded model depends on
+//! ([`ResidentKey`]): a warm for another model, a removal, a switch of
+//! model or mode, or a runner swapped reaps it first. A warm while it loads
+//! is the same load; a recording while it loads waits for that load,
+//! never starts a second. One idle for [`RESIDENT_IDLE_TTL`] is reaped. One
+//! that fails to start, crashes or takes too long is reaped and the
+//! recording is written down by the runner run once
+//! ([`crate::dictation::RunnerBackend`]), and the resident runner is not
+//! tried again for that model for [`RESIDENT_RETRY_AFTER`].
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use http_body_util::Full;
+#[cfg(unix)]
+use http_body_util::{BodyExt, Limited};
+use hyper::body::Bytes;
+use pill_proto::dictation::LocalRuntime;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+
+use crate::dictation_runners as runners;
+
+/// `0` keeps no model loaded: every recording runs its runner once.
+pub const RESIDENT_ENV: &str = "PILL_LOCAL_STT_RESIDENT";
+
+/// How long a resident runner may sit unused before it is reaped.
+pub const RESIDENT_IDLE_TTL: Duration = Duration::from_secs(300);
+
+/// How long a resident runner may take to load its model and say so.
+pub const RESIDENT_START_WITHIN: Duration = Duration::from_secs(20);
+
+/// The least a resident runner is given over one recording before it is
+/// taken to hang: a short recording's hang is caught this soon, leaving
+/// the rest of the local model's own time for its runner run once.
+pub const RESIDENT_RUN_LEAST: Duration = Duration::from_secs(30);
+
+/// How many seconds a resident runner is given for each second of a
+/// recording, past [`RESIDENT_RUN_LEAST`] (never past the time left).
+pub const RESIDENT_RUN_PER_SECOND: u32 = 4;
+
+/// How long a resident runner is given over a recording of `seconds`, with
+/// `left` of the local model's own time left: [`RESIDENT_RUN_LEAST`] or
+/// [`RESIDENT_RUN_PER_SECOND`] times its length, whichever is longer, but
+/// never more than is left.
+pub fn run_within(seconds: f64, left: Duration) -> Duration {
+    let scaled = Duration::from_secs_f64((seconds.max(0.0) * f64::from(RESIDENT_RUN_PER_SECOND)).min(86_400.0));
+    scaled.max(RESIDENT_RUN_LEAST).min(left)
+}
+
+/// How long a model whose resident runner failed is run once a recording
+/// before its resident runner is tried again.
+pub const RESIDENT_RETRY_AFTER: Duration = Duration::from_secs(600);
+
+/// The longest socket path, in bytes: within macOS's 104-byte `sun_path`
+/// (Linux's is 108) with room to spare.
+pub const SOCK_PATH_MOST: usize = 96;
+
+/// How often a starting `whisper-server` is asked whether it is ready.
+const READY_EVERY: Duration = Duration::from_millis(50);
+
+/// The most of a resident runner's standard error kept, to say why it ended.
+const STDERR_KEPT: usize = 4096;
+
+/// The most of an answer read from a resident runner.
+const ANSWER_MOST: usize = 4 << 20;
+
+/// Whether models are kept loaded: unless [`RESIDENT_ENV`] is `0`.
+pub fn resident_on() -> bool {
+    resident_on_of(std::env::var(RESIDENT_ENV).ok().as_deref())
+}
+
+/// [`resident_on`] for this setting.
+pub fn resident_on_of(given: Option<&str>) -> bool {
+    given.map(str::trim) != Some("0")
+}
+
+/// Everything a loaded model depends on: another of any of these is
+/// another model, loaded afresh.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResidentKey {
+    pub runtime: LocalRuntime,
+    pub model_id: String,
+    pub model_dir: PathBuf,
+    /// The model's files as installed: their names, sums and sizes.
+    pub files_fingerprint: String,
+    /// The resident runner: the C library, or `whisper-server`.
+    pub runner_path: PathBuf,
+    pub threads: usize,
+}
+
+/// How a resident runner is started.
+#[derive(Clone, Debug)]
+pub enum Launch {
+    Parakeet {
+        /// The hub's own program, run as `dictation-worker`.
+        worker: PathBuf,
+        lib: PathBuf,
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+        tokens: PathBuf,
+    },
+    Whisper {
+        server: PathBuf,
+        model: PathBuf,
+    },
+}
+
+/// A resident runner for one model: its key, and how it starts.
+#[derive(Clone, Debug)]
+pub struct ResidentSpec {
+    pub key: ResidentKey,
+    pub launch: Launch,
+}
+
+/// One recording, as its resident runner takes it.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    /// Parakeet: mono samples in -1..=1.
+    Samples { rate: u32, samples: &'a [f32] },
+    /// Whisper: a 16 kHz mono WAV, its language (empty: the model's own
+    /// choice) and a prompt of spellings (empty: none).
+    Wav { wav: &'a [u8], language: &'a str, prompt: &'a str },
+}
+
+impl Input<'_> {
+    /// How long the recording is, in seconds.
+    pub fn seconds(&self) -> f64 {
+        match self {
+            Input::Samples { rate, samples } => samples.len() as f64 / f64::from((*rate).max(1)),
+            // A 16 kHz mono 16-bit WAV: its bytes past the header.
+            Input::Wav { wav, .. } => wav.len().saturating_sub(44) as f64 / 32_000.0,
+        }
+    }
+}
+
+/// What a resident runner's standard error said last, kept apart.
+type Said = Arc<Mutex<String>>;
+
+fn drain(stderr: Option<tokio::process::ChildStderr>) -> Said {
+    let said: Said = Arc::default();
+    let Some(mut stderr) = stderr else { return said };
+    let kept = said.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            match stderr.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    kept.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if kept.len() > STDERR_KEPT {
+                        let cut = kept.len() - STDERR_KEPT;
+                        let cut = (cut..kept.len()).find(|at| kept.is_char_boundary(*at)).unwrap_or(kept.len());
+                        kept.drain(..cut);
+                    }
+                }
+            }
+        }
+    });
+    said
+}
+
+/// The last line a runner said that is not empty.
+fn last_said(said: &Said) -> String {
+    let said = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("it said nothing").chars().take(300).collect()
+}
+
+/// A running resident runner.
+enum Worker {
+    Parakeet(ParakeetWorker),
+    Whisper(WhisperServer),
+}
+
+impl Worker {
+    async fn start(spec: &ResidentSpec, data: &Path, generation: u64) -> Result<Worker, String> {
+        match &spec.launch {
+            Launch::Parakeet { .. } => ParakeetWorker::start(spec).await.map(Worker::Parakeet),
+            Launch::Whisper { server, model } => WhisperServer::start(server, model, spec.key.threads, data, generation).await.map(Worker::Whisper),
+        }
+    }
+
+    async fn transcribe(&mut self, input: &Input<'_>) -> Result<String, String> {
+        match (self, input) {
+            (Worker::Parakeet(worker), Input::Samples { rate, samples }) => worker.transcribe(*rate, samples).await,
+            (Worker::Whisper(server), Input::Wav { wav, language, prompt }) => server.transcribe(wav, language, prompt).await,
+            _ => Err("a recording of the other kind".into()),
+        }
+    }
+
+    fn pid(&self) -> Option<u32> {
+        match self {
+            Worker::Parakeet(worker) => worker.child.id(),
+            Worker::Whisper(server) => server.child.id(),
+        }
+    }
+
+    fn sock(&self) -> Option<&Path> {
+        match self {
+            Worker::Parakeet(_) => None,
+            Worker::Whisper(server) => Some(&server.sock),
+        }
+    }
+}
+
+/// `pill-hub dictation-worker`, its pipes.
+struct ParakeetWorker {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
+    said: Said,
+    /// The next recording's id: each answer must carry its own, so one
+    /// answer can never be read as another recording's.
+    next_id: u64,
+}
+
+/// How many bytes of samples go down the worker's pipe at a time.
+const SAMPLES_CHUNK: usize = 64 * 1024;
+
+impl ParakeetWorker {
+    async fn start(spec: &ResidentSpec) -> Result<ParakeetWorker, String> {
+        let Launch::Parakeet { worker, lib, encoder, decoder, joiner, tokens } = &spec.launch else { return Err("not Parakeet".into()) };
+        let mut command = tokio::process::Command::new(worker);
+        command.arg(crate::dictation_worker::SUBCOMMAND).arg("--lib").arg(lib);
+        if let Some(dir) = lib.parent() {
+            command.env(runners::LIBRARY_PATH_ENV, runners::library_path(dir));
+        }
+        crate::keys::kek::scrub(command.as_std_mut());
+        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        let mut child = command.spawn().map_err(|err| format!("the dictation worker did not start: {err}"))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the dictation worker has no pipes".into()) };
+        let said = drain(child.stderr.take());
+        let mut me = ParakeetWorker { child, stdin, stdout: tokio::io::BufReader::new(stdout), said, next_id: 1 };
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let init = serde_json::json!({
+            "op": "init",
+            "encoder": text(encoder),
+            "decoder": text(decoder),
+            "joiner": text(joiner),
+            "tokens": text(tokens),
+            "threads": spec.key.threads,
+            "model_type": "nemo_transducer",
+            "provider": "cpu",
+        });
+        let mut line = serde_json::to_vec(&init).map_err(|err| err.to_string())?;
+        line.push(b'\n');
+        me.send(&line).await?;
+        me.answer().await.map(|_| me)
+    }
+
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let sent = async {
+            self.stdin.write_all(bytes).await?;
+            self.stdin.flush().await
+        };
+        sent.await.map_err(|err| format!("the dictation worker stopped listening ({err}): {}", last_said(&self.said)))
+    }
+
+    /// Its next answer: `ok` true, else what it said went wrong.
+    async fn answer(&mut self) -> Result<Value, String> {
+        let mut line = Vec::new();
+        let n = (&mut self.stdout).take(ANSWER_MOST as u64).read_until(b'\n', &mut line).await.map_err(|err| err.to_string())?;
+        if n == 0 {
+            return Err(format!("the dictation worker ended: {}", last_said(&self.said)));
+        }
+        let said: Value = serde_json::from_slice(&line).map_err(|_| format!("the dictation worker answered something other than a JSON line: {}", last_said(&self.said)))?;
+        if said["ok"] != true {
+            return Err(format!("the dictation worker could not: {}", said["error"].as_str().unwrap_or("no reason given")));
+        }
+        Ok(said)
+    }
+
+    /// One recording: its header, its samples streamed down the pipe a
+    /// chunk at a time (never a second copy of them all), then the answer
+    /// carrying its own id. An answer for any other id is a broken stream.
+    async fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let head = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{}}}\n", samples.len());
+        self.send(head.as_bytes()).await?;
+        let mut chunk = Vec::with_capacity(SAMPLES_CHUNK);
+        for part in samples.chunks(SAMPLES_CHUNK / 4) {
+            chunk.clear();
+            for s in part {
+                chunk.extend_from_slice(&s.to_le_bytes());
+            }
+            let sent = self.stdin.write_all(&chunk).await;
+            sent.map_err(|err| format!("the dictation worker stopped listening ({err}): {}", last_said(&self.said)))?;
+        }
+        self.send(&[]).await?;
+        let said = self.answer().await?;
+        if said["id"].as_u64() != Some(id) {
+            return Err(format!("the dictation worker answered recording {} when {id} was asked: its stream is out of step", said["id"]));
+        }
+        Ok(said["text"].as_str().unwrap_or_default().trim().to_owned())
+    }
+}
+
+/// `whisper-server` on its Unix socket: killed, its socket, its pid file
+/// and any folder made for it removed, once dropped.
+struct WhisperServer {
+    child: tokio::process::Child,
+    sock: PathBuf,
+    /// `w-<n>.pid` beside the socket: how a hub killed before it could reap
+    /// it finds it again as it starts ([`crate::dictation_runners::sweep`]).
+    pid_file: PathBuf,
+    /// The folder made for the socket outside the hub's, when its own path
+    /// was too long.
+    own_dir: Option<PathBuf>,
+    said: Said,
+}
+
+impl WhisperServer {
+    async fn start(server: &Path, model: &Path, threads: usize, data: &Path, generation: u64) -> Result<WhisperServer, String> {
+        let (sock, own_dir) = sock_path(data, generation)?;
+        let pid_file = sock.with_extension("pid");
+        let _ = std::fs::remove_file(&sock);
+        let mut command = tokio::process::Command::new(server);
+        command.arg("-m").arg(model).arg("-t").arg(threads.to_string()).arg("--host").arg(&sock).arg("-nt");
+        crate::keys::kek::scrub(command.as_std_mut());
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        die_with_the_hub(&mut command);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                if let Some(dir) = &own_dir {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                return Err(format!("whisper-server did not start: {err}"));
+            }
+        };
+        let said = drain(child.stderr.take());
+        if let Some(pid) = child.id() {
+            let _ = std::fs::write(&pid_file, format!("{pid}\n"));
+        }
+        let mut me = WhisperServer { child, sock, pid_file, own_dir, said };
+        loop {
+            if let Ok(Some(status)) = me.child.try_wait() {
+                return Err(format!("whisper-server ended as it started ({status}): {}", last_said(&me.said)));
+            }
+            if me.sock.exists() {
+                let health = hyper::Request::get("/health").header("host", "localhost").body(Full::new(Bytes::new())).map_err(|err| err.to_string())?;
+                if let Ok((status, _)) = over_socket(&me.sock, health).await {
+                    if status == hyper::StatusCode::OK {
+                        return Ok(me);
+                    }
+                }
+            }
+            tokio::time::sleep(READY_EVERY).await;
+        }
+    }
+
+    async fn transcribe(&mut self, wav: &[u8], language: &str, prompt: &str) -> Result<String, String> {
+        let boundary = format!("pill-{}", crate::keys::random_hex(12)?);
+        let mut body = Vec::with_capacity(wav.len() + 1024);
+        let mut field = |name: &str, value: &str| body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        field("response_format", "json");
+        field("temperature", "0.0");
+        if !language.is_empty() {
+            field("language", language);
+        }
+        if !prompt.is_empty() {
+            field("prompt", prompt);
+        }
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+        body.extend_from_slice(wav);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let request = hyper::Request::post("/inference")
+            .header("host", "localhost")
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|err| err.to_string())?;
+        let (status, answer) = over_socket(&self.sock, request).await.map_err(|why| format!("whisper-server: {why}: {}", last_said(&self.said)))?;
+        if !status.is_success() {
+            return Err(format!("whisper-server answered {status}: {}", String::from_utf8_lossy(&answer).chars().take(300).collect::<String>()));
+        }
+        let said: Value = serde_json::from_slice(&answer).map_err(|_| "whisper-server answered something other than JSON".to_owned())?;
+        if let Some(error) = said["error"].as_str() {
+            return Err(format!("whisper-server could not: {error}"));
+        }
+        let text = said["text"].as_str().ok_or("whisper-server's answer holds no text")?;
+        Ok(crate::dictation::runner_text(text))
+    }
+}
+
+impl Drop for WhisperServer {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_file(&self.sock);
+        let _ = std::fs::remove_file(&self.pid_file);
+        if let Some(dir) = &self.own_dir {
+            // Only once empty: another resident runner of this hub's may
+            // have its socket there.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// On Linux, a child that the kernel ends (`SIGTERM`) once the hub is gone,
+/// however it went (`SIGKILL`, out of memory): never left holding a model.
+/// The hub may be gone already as the child starts; then it never runs.
+/// Elsewhere, its pid file is how the next hub finds it.
+#[cfg(target_os = "linux")]
+fn die_with_the_hub(command: &mut tokio::process::Command) {
+    let parent = std::process::id();
+    // SAFETY: only async-signal-safe calls (prctl, getppid) between fork and
+    // exec. The signal follows the thread that forks it: a runtime worker,
+    // which lives as long as the hub's runtime.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                // The hub ended as it started. No allocation after fork.
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_the_hub(_command: &mut tokio::process::Command) {}
+
+/// Windows has no `whisper-server` socket yet: the resident runner fails
+/// closed there.
+#[cfg(windows)]
+async fn over_socket(sock: &Path, _request: hyper::Request<Full<Bytes>>) -> Result<(hyper::StatusCode, Bytes), String> {
+    Err(format!("{}: {NOT_ON_WINDOWS}", sock.display()))
+}
+
+/// Why the resident runner does not run on Windows.
+#[cfg(windows)]
+const NOT_ON_WINDOWS: &str = "the local dictation resident server is not supported on Windows yet";
+
+/// One HTTP/1.1 exchange over the Unix socket at `sock`.
+#[cfg(unix)]
+async fn over_socket(sock: &Path, request: hyper::Request<Full<Bytes>>) -> Result<(hyper::StatusCode, Bytes), String> {
+    let stream = tokio::net::UnixStream::connect(sock).await.map_err(|err| format!("{}: {err}", sock.display()))?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|err| err.to_string())?;
+    let driving = tokio::spawn(conn);
+    let exchanged = async {
+        let response = sender.send_request(request).await.map_err(|err| err.to_string())?;
+        let status = response.status();
+        let body = Limited::new(response.into_body(), ANSWER_MOST).collect().await.map_err(|err| err.to_string())?.to_bytes();
+        Ok::<_, String>((status, body))
+    }
+    .await;
+    driving.abort();
+    exchanged
+}
+
+/// Where a `whisper-server`'s socket is made, and the folder made for it
+/// when that is not the hub's own: `<data>/dictation/run/w-<n>.sock` when
+/// that path is at most [`SOCK_PATH_MOST`] bytes, else
+/// `<temp>/pill-stt-<uid>-<pid>/w-<n>.sock`. Either folder is made `0700`
+/// and checked to be a folder of this user's (never a link), so no other
+/// user of the machine can reach the socket in it. Windows has none yet.
+#[cfg(windows)]
+pub fn sock_path(_data: &Path, _generation: u64) -> Result<(PathBuf, Option<PathBuf>), String> {
+    Err(NOT_ON_WINDOWS.into())
+}
+
+/// Where a `whisper-server`'s socket is made (Unix).
+#[cfg(unix)]
+pub fn sock_path(data: &Path, generation: u64) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let name = format!("w-{generation}.sock");
+    let run = runners::run_dir(data);
+    let fits = |path: &Path| path.to_str().is_some_and(|text| text.len() <= SOCK_PATH_MOST);
+    if fits(&run.join(&name)) {
+        private_dir(&run)?;
+        return Ok((run.join(name), None));
+    }
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let leaf = format!("pill-stt-{uid}-{}", std::process::id());
+    for base in [std::env::temp_dir(), PathBuf::from("/tmp")] {
+        let dir = base.join(&leaf);
+        if fits(&dir.join(&name)) {
+            private_dir(&dir)?;
+            return Ok((dir.join(name), Some(dir)));
+        }
+    }
+    Err(format!("no folder for whisper-server's socket has a path of at most {SOCK_PATH_MOST} bytes"))
+}
+
+/// A folder only this user may enter: made `0700`, or one already there
+/// that is this user's folder (never a link), made `0700`.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(format!("{}: {err}", dir.display())),
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    if !meta.is_dir() || meta.uid() != uid {
+        return Err(format!("{} is not a folder of this user's", dir.display()));
+    }
+    if meta.permissions().mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------------- pool
+
+type Loaded = Arc<tokio::sync::Mutex<Option<Worker>>>;
+
+/// How a load ended.
+enum LoadOutcome {
+    Loaded,
+    /// Reaped, or another model asked for, while it loaded.
+    Superseded,
+    /// It did not start: counted against the model ([`RESIDENT_RETRY_AFTER`]).
+    Failed(String),
+}
+
+/// What a recording waiting on a load that was reaped meanwhile is told.
+const SUPERSEDED: &str = "reaped while it loaded";
+type Done = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
+
+enum Phase {
+    Empty,
+    Loading(Done),
+    Ready { worker: Loaded, last_used: Instant },
+}
+
+struct Slot {
+    generation: u64,
+    key: Option<ResidentKey>,
+    phase: Phase,
+}
+
+struct Inner {
+    data: PathBuf,
+    worker: Option<PathBuf>,
+    idle_ttl: Duration,
+    start_within: Duration,
+    slot: Mutex<Slot>,
+    generations: AtomicU64,
+    /// Models whose resident runner failed, and when.
+    failed: Mutex<HashMap<ResidentKey, Instant>>,
+}
+
+impl Inner {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// How a resident runner stands, for tests and the hub's log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidentView {
+    pub key: ResidentKey,
+    /// `loading` or `ready`.
+    pub phase: &'static str,
+    pub pid: Option<u32>,
+    pub sock: Option<PathBuf>,
+}
+
+/// The hub's one resident slot.
+pub struct ResidentPool {
+    inner: Arc<Inner>,
+}
+
+impl ResidentPool {
+    /// A pool keeping its sockets under `data`, starting Parakeet's worker
+    /// as `worker` (none: Parakeet is never kept loaded).
+    pub fn new(data: PathBuf, worker: Option<PathBuf>) -> ResidentPool {
+        ResidentPool::with_times(data, worker, RESIDENT_IDLE_TTL, RESIDENT_START_WITHIN)
+    }
+
+    /// [`ResidentPool::new`], reaping after `idle_ttl` and giving a start
+    /// `start_within`.
+    pub fn with_times(data: PathBuf, worker: Option<PathBuf>, idle_ttl: Duration, start_within: Duration) -> ResidentPool {
+        ResidentPool {
+            inner: Arc::new(Inner {
+                data,
+                worker,
+                idle_ttl,
+                start_within,
+                slot: Mutex::new(Slot { generation: 0, key: None, phase: Phase::Empty }),
+                generations: AtomicU64::new(1),
+                failed: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// The program Parakeet's worker is run as, if Parakeet is kept loaded.
+    pub fn worker(&self) -> Option<&Path> {
+        self.inner.worker.as_deref()
+    }
+
+    /// The hub's folder, where sockets are made.
+    pub fn data(&self) -> &Path {
+        &self.inner.data
+    }
+
+    /// Whether this model's resident runner failed a moment ago.
+    pub fn failed_recently(&self, key: &ResidentKey) -> bool {
+        let mut failed = self.inner.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        failed.retain(|_, at| at.elapsed() < RESIDENT_RETRY_AFTER);
+        failed.contains_key(key)
+    }
+
+    fn mark_failed(&self, key: &ResidentKey) {
+        self.inner.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), Instant::now());
+    }
+
+    /// Readies `spec`'s model: one loaded already is kept (its idle time
+    /// begun again), one loading is that same load, anything else is
+    /// reaped and the model loaded in the background. Never waits for the
+    /// load. Whether it is loaded or loading now.
+    pub fn warm(&self, spec: ResidentSpec) -> bool {
+        if self.failed_recently(&spec.key) {
+            return false;
+        }
+        let mut slot = self.inner.slot();
+        if slot.key.as_ref() == Some(&spec.key) {
+            match &mut slot.phase {
+                Phase::Ready { last_used, .. } => {
+                    *last_used = Instant::now();
+                    return true;
+                }
+                Phase::Loading(_) => return true,
+                Phase::Empty => {}
+            }
+        }
+        self.start_locked(&mut slot, spec);
+        true
+    }
+
+    /// Reaps whatever is in the slot and starts loading `spec`'s model in
+    /// the background: what says once it is loaded.
+    fn start_locked(&self, slot: &mut Slot, spec: ResidentSpec) -> Done {
+        let was = std::mem::replace(&mut slot.phase, Phase::Empty);
+        reap_phase(was);
+        let generation = self.inner.generations.fetch_add(1, Ordering::Relaxed);
+        let (said, done) = tokio::sync::watch::channel(None);
+        slot.generation = generation;
+        slot.key = Some(spec.key.clone());
+        slot.phase = Phase::Loading(done.clone());
+        let weak = Arc::downgrade(&self.inner);
+        let (data, start_within) = (self.inner.data.clone(), self.inner.start_within);
+        tokio::spawn(async move {
+            let started = match tokio::time::timeout(start_within, Worker::start(&spec, &data, generation)).await {
+                Ok(started) => started,
+                Err(_) => Err(format!("the resident runner did not load within {} s", start_within.as_secs())),
+            };
+            let Some(inner) = weak.upgrade() else { return };
+            let outcome = {
+                let mut slot = inner.slot();
+                if slot.generation != generation {
+                    // Reaped, or another model asked for, while it loaded:
+                    // dropped quietly, never counted against the model.
+                    drop(started);
+                    LoadOutcome::Superseded
+                } else {
+                    match started {
+                        Ok(worker) => {
+                            slot.phase = Phase::Ready { worker: Arc::new(tokio::sync::Mutex::new(Some(worker))), last_used: Instant::now() };
+                            LoadOutcome::Loaded
+                        }
+                        Err(why) => {
+                            slot.phase = Phase::Empty;
+                            slot.key = None;
+                            LoadOutcome::Failed(why)
+                        }
+                    }
+                }
+            };
+            let said_back = match outcome {
+                LoadOutcome::Loaded => {
+                    reap_when_idle(Arc::downgrade(&inner), generation, inner.idle_ttl);
+                    Ok(())
+                }
+                LoadOutcome::Superseded => Err(SUPERSEDED.to_owned()),
+                LoadOutcome::Failed(why) => {
+                    eprintln!("pill-hub: dictation: the {} resident runner did not load: {why}", spec.key.runtime.key());
+                    inner.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(spec.key.clone(), Instant::now());
+                    Err(why)
+                }
+            };
+            said.send_replace(Some(said_back));
+        });
+        done
+    }
+
+    /// The loaded runner for `spec`, loading it (or waiting for the load
+    /// under way) first: and whether it was loaded already (`warm`).
+    async fn ready(&self, spec: &ResidentSpec) -> Result<(Loaded, u64, bool), String> {
+        let mut done = {
+            let mut slot = self.inner.slot();
+            match (&slot.phase, slot.key.as_ref() == Some(&spec.key)) {
+                (Phase::Ready { worker, .. }, true) => return Ok((worker.clone(), slot.generation, true)),
+                (Phase::Loading(done), true) => done.clone(),
+                _ => self.start_locked(&mut slot, spec.clone()),
+            }
+        };
+        let loaded = match done.wait_for(Option::is_some).await {
+            Ok(said) => said.clone().unwrap_or_else(|| Err("reaped while it loaded".into())),
+            Err(_) => Err("reaped while it loaded".into()),
+        };
+        loaded?;
+        let slot = self.inner.slot();
+        match (&slot.phase, slot.key.as_ref() == Some(&spec.key)) {
+            (Phase::Ready { worker, .. }, true) => Ok((worker.clone(), slot.generation, false)),
+            _ => Err("reaped as it loaded".into()),
+        }
+    }
+
+    /// One recording written down by `spec`'s resident runner, loaded
+    /// first if it is not (or waited for, if it is loading), all by
+    /// `deadline`: the words, and whether it was loaded already. The run
+    /// itself is given [`run_within`] its length. A failure reaps it, and it
+    /// is not tried again for this model for a while, unless all it lacked
+    /// was the time left. A recording given up on by its caller part way
+    /// (its future dropped: the client gone, the local model's own time up)
+    /// reaps it too, never counted against the model: a stream left with
+    /// an answer unread is never used again.
+    pub async fn transcribe(&self, spec: &ResidentSpec, input: Input<'_>, deadline: Instant) -> Result<(String, bool), String> {
+        if self.failed_recently(&spec.key) {
+            return Err("its resident runner failed a moment ago".into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (worker, generation, warm) = match tokio::time::timeout(left, self.ready(spec)).await {
+            Ok(ready) => ready?,
+            Err(_) => return Err(format!("the resident runner did not load within the {} s left", left.as_secs())),
+        };
+        let held = worker.lock().await;
+        // Armed until the exchange ends: dropped part way, it reaps.
+        let mut guard = Exchange { held: Some(held), pool: self, generation };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let within = run_within(input.seconds(), left);
+        let said = {
+            let Some(running) = guard.held.as_mut().and_then(|held| held.as_mut()) else { return Err("reaped before it was used".into()) };
+            match tokio::time::timeout(within, running.transcribe(&input)).await {
+                Ok(said) => said.map_err(|why| (why, true)),
+                // Given all the time left, it was slow rather than hung: not
+                // counted against the model.
+                Err(_) => Err((format!("the resident runner took over {} s", within.as_secs()), within < left)),
+            }
+        };
+        let mut held = guard.held.take().expect("held until here");
+        drop(guard);
+        match said {
+            Ok(text) => {
+                drop(held);
+                let mut slot = self.inner.slot();
+                if slot.generation == generation {
+                    if let Phase::Ready { last_used, .. } = &mut slot.phase {
+                        *last_used = Instant::now();
+                    }
+                }
+                Ok((text, warm))
+            }
+            Err((why, its_fault)) => {
+                held.take();
+                drop(held);
+                self.reap_generation(generation);
+                if its_fault {
+                    self.mark_failed(&spec.key);
+                }
+                Err(why)
+            }
+        }
+    }
+
+    fn reap_generation(&self, generation: u64) {
+        let mut slot = self.inner.slot();
+        if slot.generation == generation {
+            reap_slot(&mut slot);
+        }
+    }
+
+    /// Reaps the resident runner, whatever model it holds.
+    pub fn evict(&self) {
+        reap_slot(&mut self.inner.slot());
+    }
+
+    /// Reaps the resident runner unless it holds `keep`'s model.
+    pub fn evict_unless(&self, keep: Option<&str>) {
+        let mut slot = self.inner.slot();
+        if slot.key.as_ref().is_some_and(|key| Some(key.model_id.as_str()) != keep) {
+            reap_slot(&mut slot);
+        }
+    }
+
+    /// Reaps the resident runner if it holds `id`'s model.
+    pub fn evict_model(&self, id: &str) {
+        let mut slot = self.inner.slot();
+        if slot.key.as_ref().is_some_and(|key| key.model_id == id) {
+            reap_slot(&mut slot);
+        }
+    }
+
+    /// How the slot stands: none when empty.
+    pub fn view(&self) -> Option<ResidentView> {
+        let slot = self.inner.slot();
+        let key = slot.key.clone()?;
+        match &slot.phase {
+            Phase::Empty => None,
+            Phase::Loading(_) => Some(ResidentView { key, phase: "loading", pid: None, sock: None }),
+            Phase::Ready { worker, .. } => {
+                let (pid, sock) = match worker.try_lock() {
+                    Ok(held) => (held.as_ref().and_then(Worker::pid), held.as_ref().and_then(|w| w.sock().map(Path::to_path_buf))),
+                    Err(_) => (None, None),
+                };
+                Some(ResidentView { key, phase: "ready", pid, sock })
+            }
+        }
+    }
+}
+
+/// A recording's exchange with a loaded runner: dropped while still holding
+/// it (its future dropped part way), the runner is killed and its slot
+/// emptied at once.
+struct Exchange<'a> {
+    held: Option<tokio::sync::MutexGuard<'a, Option<Worker>>>,
+    pool: &'a ResidentPool,
+    generation: u64,
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        if let Some(mut held) = self.held.take() {
+            held.take();
+            drop(held);
+            self.pool.reap_generation(self.generation);
+        }
+    }
+}
+
+/// Empties a slot, reaping what it held.
+fn reap_slot(slot: &mut Slot) {
+    slot.key = None;
+    // Any load under way ends as another generation's (they count from 1).
+    slot.generation = 0;
+    reap_phase(std::mem::replace(&mut slot.phase, Phase::Empty));
+}
+
+/// Reaps a loaded runner now where no recording holds it, else as soon as
+/// that recording lets it go (the last hold of it drops it).
+fn reap_phase(phase: Phase) {
+    if let Phase::Ready { worker, .. } = phase {
+        if let Ok(mut held) = worker.try_lock() {
+            held.take();
+        }
+    }
+}
+
+/// Reaps generation `generation` once it has gone unused for `ttl`.
+fn reap_when_idle(inner: Weak<Inner>, generation: u64, ttl: Duration) {
+    tokio::spawn(async move {
+        loop {
+            let wait = {
+                let Some(inner) = inner.upgrade() else { return };
+                let mut slot = inner.slot();
+                if slot.generation != generation {
+                    return;
+                }
+                let Phase::Ready { worker, last_used } = &slot.phase else { return };
+                let idle = last_used.elapsed();
+                if idle >= ttl && worker.try_lock().is_ok() {
+                    eprintln!("pill-hub: dictation: the {} resident runner was idle {} s: reaped", slot.key.as_ref().map(|k| k.runtime.key()).unwrap_or("-"), idle.as_secs());
+                    reap_slot(&mut slot);
+                    return;
+                }
+                ttl.saturating_sub(idle).max(Duration::from_millis(50))
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_are_kept_loaded_unless_told_not_to() {
+        assert!(resident_on_of(None) && resident_on_of(Some("1")) && resident_on_of(Some("")));
+        assert!(!resident_on_of(Some("0")) && !resident_on_of(Some(" 0 ")));
+    }
+
+    #[cfg(unix)]
+    /// A socket's path is the hub's own folder's when short enough, else a
+    /// folder of its own in the temporary folder; either is `0700` and the
+    /// path fits macOS's `sun_path`.
+    #[test]
+    fn a_socket_is_made_in_a_private_folder_its_path_short_enough() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let short = std::env::temp_dir().join(format!("pill-res-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&short);
+        let (sock, own) = sock_path(&short, 7).unwrap();
+        assert_eq!(sock, runners::run_dir(&short).join("w-7.sock"));
+        assert!(own.is_none());
+        assert_eq!(std::fs::metadata(runners::run_dir(&short)).unwrap().permissions().mode() & 0o777, 0o700);
+        // A folder already there, too open: made private.
+        std::fs::set_permissions(runners::run_dir(&short), std::fs::Permissions::from_mode(0o755)).unwrap();
+        sock_path(&short, 8).unwrap();
+        assert_eq!(std::fs::metadata(runners::run_dir(&short)).unwrap().permissions().mode() & 0o777, 0o700);
+        let long = short.join("a".repeat(100));
+        let (sock, own) = sock_path(&long, 9).unwrap();
+        assert!(sock.to_str().unwrap().len() <= SOCK_PATH_MOST, "{}", sock.display());
+        let own = own.unwrap();
+        assert!(sock.starts_with(&own) && sock.ends_with("w-9.sock"));
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir(&own);
+        // A link where the folder should be is refused.
+        let linked = short.join("linked");
+        std::fs::create_dir_all(linked.join("dictation")).unwrap();
+        std::os::unix::fs::symlink("/tmp", linked.join("dictation/run")).unwrap();
+        assert!(sock_path(&linked, 1).unwrap_err().contains("not a folder of this user's"));
+        let _ = std::fs::remove_dir_all(&short);
+    }
+}

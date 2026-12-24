@@ -1,0 +1,3547 @@
+//! The hub: one per workspace.
+//!
+//! It is the one writer of everything shared, and the place every node
+//! dials.
+//!
+//! - [`record`]: opens the record and is the only thing that writes to it.
+//!   Everything is a command; the hub's own parts send the commands only
+//!   the hub may.
+//! - [`nodes`]: one WebSocket per node, speaking `pill_proto::wire`.
+//! - [`transcripts`]: one ordered list of pieces per thread, in a store of
+//!   the hub's own beside the record. A piece is acknowledged only once it
+//!   is safely written.
+//! - [`runner`]: turns. The record says who may run; the runner sends the
+//!   turn to a node and tells the record when it ended.
+//! - [`tokens`]: each thread's token, and the answer to the gateway's
+//!   question of whose a token is.
+//! - [`gateway`]: the gateway for model requests, a program of its own that
+//!   the hub starts, keeps running and answers.
+//! - [`usage`]: the record of every model request, as the gateway reports
+//!   them.
+//! - [`helper`]: a helper a harness starts.
+//! - [`asks`]: what a harness asks in the middle of a turn, put to
+//!   a person.
+//! - [`settings`]: what a node is sent for each harness, from the
+//!   record's rows.
+//! - [`providers`]: the subscription providers the hub knows, as data
+//!   (`providers/*.json`): their clients, addresses, plans and models.
+//! - [`oauth`], [`cloudcode`]: sign-ins the hub runs itself, and finding a
+//!   Google subscription's Cloud Code project.
+//! - [`quota`]: reading the limits of the subscriptions the hub holds.
+//! - [`way_in`]: the one way in for commands, whoever sends them.
+//! - [`socket`]: the local socket commands come in on.
+//! - [`tools`]: the hub's commands, offered to a thread's harness as tools.
+//! - [`clients`]: what the feed to clients is given: rows, a thread's
+//!   pieces as they arrive and by range, who a device is, a member's
+//!   commands.
+//! - [`decisions`]: questions that only need deciding, asked of the
+//!   workspace's decision model, else of a small chat model.
+//! - [`keys`]: what the hub keeps to itself: the paired nodes' key digests,
+//!   the threads' tokens, the local key.
+//!
+//! Nothing here is specific to one person, one kind of work or one tool. A
+//! harness's, a model's and a provider's name are data.
+
+pub mod asker;
+pub mod asks;
+pub mod assistant;
+pub mod attachments;
+pub mod calendar;
+pub mod jobs;
+pub mod job_output;
+pub mod job_receipts;
+pub mod board;
+pub mod channel_check;
+pub mod check_in_turns;
+pub mod channel_profile;
+pub mod channels;
+pub mod in_app;
+pub(crate) mod inbox_history;
+pub mod clients;
+pub mod clock;
+mod collision;
+pub mod cloudcode;
+pub mod codex_security;
+pub mod debounce;
+pub mod config;
+pub mod connections;
+pub mod consult;
+pub mod decision_ledger;
+pub mod decisions;
+// Agents co-editing deliverables, and a person's edits waking their threads.
+pub mod deliverable_providers;
+pub mod deliverables;
+pub mod cards;
+pub mod dictation;
+// Local models kept loaded between recordings: Parakeet's worker over
+// pipes, `whisper-server` on a Unix socket; never a port.
+pub mod dictation_resident;
+pub mod dictation_runners;
+pub mod dictation_worker;
+pub mod discussion_refresh;
+pub mod derived_assets;
+pub mod file_downloads;
+pub mod file_stream;
+pub mod office_accel;
+pub mod file_save;
+pub mod file_write;
+pub mod custom_plugins;
+pub mod files;
+pub mod fleet;
+pub mod follow;
+pub mod e2e;
+pub mod front;
+pub mod forges;
+pub mod gateway;
+pub mod gateway_tunnel;
+pub mod grant_broker;
+pub mod grants;
+pub(crate) mod harness_route;
+pub mod git;
+pub mod git_handoff;
+pub mod handoff;
+pub mod sign_in_tools;
+pub mod helper;
+pub mod integrations;
+pub mod keys;
+pub mod limit;
+pub mod limit_watch;
+pub mod local;
+pub mod mcp_proxy;
+pub mod mcp_servers;
+pub mod mentions;
+pub mod nodes;
+pub mod notifications;
+pub mod os_permission_asks;
+pub mod push_crypto;
+pub mod oauth;
+// Operations a thread waits on or stops (`op_wait`, `op_cancel`).
+pub mod ops;
+pub mod phase;
+pub mod orders;
+pub mod outbox;
+pub mod outward_draft;
+pub mod placement;
+pub mod places;
+pub mod relay;
+pub mod mobility;
+pub mod sandboxes;
+pub mod secret_leases;
+pub mod sandbox_git;
+pub mod sandbox_bin;
+pub mod sandbox_links;
+pub mod sandbox_warm;
+pub mod pages;
+pub mod pictures;
+pub mod health;
+pub mod past;
+pub mod peer_entries;
+pub mod peer_waits;
+pub mod pill_router;
+pub mod router_cache_recent;
+pub mod projection;
+pub mod providers;
+pub mod quota;
+pub mod reach;
+pub mod readers;
+pub mod reads;
+pub mod rewinds;
+pub mod secret_intake;
+pub mod vault;
+pub mod vault_sync;
+pub mod vault_unlock;
+mod entity_detail;
+pub mod setup;
+pub mod memory_import;
+pub mod git_setup;
+pub mod record;
+pub mod recall;
+pub mod recall_backfill;
+pub mod recall_budget;
+pub mod recall_plan;
+pub mod registry;
+pub mod remote_mcp;
+pub mod remote_mcp_elicit;
+pub mod remote_mcp_key;
+pub mod remote_mcp_oauth;
+pub(crate) mod reply_media;
+pub mod retention;
+pub mod tiers;
+pub mod thread_search;
+pub mod release;
+pub mod routines;
+pub mod runner;
+pub mod access_policy;
+pub mod agent_managed_nodes;
+pub mod scope;
+pub mod session_rotation;
+pub mod settings;
+pub mod skill_blobs;
+pub mod skills;
+pub mod sound_mcp;
+pub mod hub_skills;
+pub mod sidebar_page_actions;
+pub mod sidebar_page_bridge;
+pub mod sidebar_pages;
+pub mod sidebar_page_lint;
+pub mod sidebar_page_smoke;
+pub mod since;
+pub mod stale_work;
+pub mod stock_views;
+pub mod signed_in;
+mod socket;
+pub mod targets;
+pub mod terminals;
+pub mod tokens;
+pub(crate) mod tool_args;
+pub(crate) mod tool_aliases;
+pub mod tools;
+pub mod transcripts;
+pub mod upkeep;
+pub mod usage;
+pub mod versions;
+pub mod visual_render;
+pub mod view_contracts;
+pub mod view_offers;
+pub mod way_in;
+/// Windows' share of what Unix gives the hub: its sockets as owner-only
+/// named pipes, its children's processes, a file's identity.
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod win_os;
+pub mod wiki;
+pub mod wiki_assets;
+pub mod workflow_guides;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pill_proto::IdGen;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use config::{Config, ToolSurface, ToolSurfaces};
+
+use keys::Keys;
+use nodes::Nodes;
+use outbox::Outbox;
+use record::Record;
+use runner::{Msg, Runner};
+use settings::{Base, NodeSettings};
+use tokens::Tokens;
+use transcripts::{Grouping, Transcripts};
+
+/// The time now, in milliseconds since the epoch.
+pub fn now_ms() -> pill_proto::Millis {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|at| at.as_millis() as pill_proto::Millis).unwrap_or(0)
+}
+
+/// How a drain ([`Hub::drain_with`]) leaves this machine's node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainMode {
+    /// Stopped, the end of every turn it cut taken in first: the hub stops
+    /// (a Ctrl-C, a SIGTERM, Settings' Turn off, the app quitting, a swap
+    /// that updates the node). Every node is told the hub is stopping.
+    Stop,
+    /// Left running, told the hub is restarting, for the hub that comes
+    /// back on the same folder (a SIGHUP, a swap to a release that is the
+    /// hub's alone: [`fleet::SwapTarget::hub_only`]).
+    Restart,
+}
+
+/// A running hub.
+pub struct Hub {
+    pub config: Arc<Config>,
+    pub record: Record,
+    pub transcripts: Transcripts,
+    pub keys: Arc<Keys>,
+    /// Answers the gateway's question of whose a token is.
+    pub tokens: Arc<Tokens>,
+    pub nodes: Nodes,
+    /// Runs system jobs (Memory, Naming, a dictation's cleanup) through
+    /// the harness the member chose, on a connected node.
+    pub asker: Arc<asker::HarnessAsker>,
+    /// The gateway for model requests, where the hub keeps one.
+    pub gateway: Option<Arc<gateway::Kept>>,
+    /// The usage store and its dashboard.
+    pub usage: Arc<usage::Requests>,
+    /// The one way in for commands.
+    pub way: Arc<way_in::WayIn>,
+    /// The hub's commands, as the tools a thread is offered.
+    pub tools: Arc<tools::Tools>,
+    /// The feed to clients, where clients are let in.
+    pub clients: Option<Arc<clients::Clients>>,
+    /// This machine's node, where the hub starts one.
+    pub local: Option<Arc<local::LocalNode>>,
+    /// The hub's side of places: its machine, tokens, sandboxes, moving.
+    pub places: Arc<places::Places>,
+    /// The channel plugins' host.
+    pub channels: Arc<pill_plugin::host::Host>,
+    /// Where webhooks for channels are taken, where they are.
+    pub hooks_address: Option<SocketAddr>,
+    /// The channels' debounce, where what comes in waits a moment: closed
+    /// by [`Hub::drain`] so what waits is written before the channels stop.
+    debounce: Arc<debounce::Engine>,
+    node_address: SocketAddr,
+    runner: mpsc::UnboundedSender<Msg>,
+    /// Whether the runner's loop still moves ([`runner::health`]): what
+    /// `/healthz` says of it, and what the watch says in the log.
+    runner_health: Arc<runner::health::RunnerHealth>,
+    /// The runner's watch thread: stopped first thing by a stop or a drain,
+    /// and joined when the hub is dropped. None on a shadow.
+    runner_watch: runner::health::RunnerWatch,
+    tasks: Vec<JoinHandle<()>>,
+    /// What the start puts right on tasks of its own, side by side: the
+    /// asks about integrations ([`tools::Tools::settle_integration_asks`])
+    /// and the yeses it was stopped in the middle of
+    /// ([`way_in::WayIn::finish_left`]).
+    sweeps: Sweeps,
+    /// Updates: the rollout, the relay, the hub's own update.
+    pub fleet: Arc<fleet::Fleet>,
+    /// Threads that run in a cloud sandbox of their own, and their links.
+    pub sandbox_links: Arc<sandbox_links::SandboxLinks>,
+    /// Routines' programs on nodes, and the record events that set
+    /// routines off.
+    pub routines: Arc<routines::Routines>,
+    /// Where the runner's stale-work task stops when a test holds it
+    /// ([`runner::StaleWorkPause`]): this hub's own.
+    #[doc(hidden)]
+    pub stale_pause: Arc<runner::StaleWorkPause>,
+}
+
+/// The file the hub writes the address nodes dial to, for a hub started on
+/// any free port.
+pub const NODES_ADDRESS_FILE: &str = "nodes.addr";
+
+/// The file in the hub's folder that holds the address clients dial in on,
+/// where clients are let in.
+pub const CLIENTS_ADDRESS_FILE: &str = "clients.addr";
+
+/// The folder in the hub's folder the derived asset cache is kept in.
+pub const DERIVED_ASSETS_DIR: &str = "derived-assets";
+
+/// The file in the hub's folder that holds the address of the webhook
+/// listener for channels, where there is one.
+pub const HOOKS_ADDRESS_FILE: &str = "hooks.addr";
+
+/// The longest the hub's start waits on what it finds of its machine and of
+/// Tailscale (`places.found`): past it the start goes on, and what is found
+/// lands in the record when the programs answer.
+/// `PILL_HUB_STARTUP_PLACES_TIMEOUT_MS` sets another.
+const STARTUP_PLACES_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest the hub's start waits on its channels' plugins to start: past
+/// it the start goes on, and the rest start in the background, with the
+/// channels kept only once they have.
+/// `PILL_HUB_STARTUP_CHANNELS_TIMEOUT_MS` sets another.
+const STARTUP_CHANNELS_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The longest the hub's start waits on the built-in plugins being installed
+/// or brought to its version ([`channels::install_built_ins`]): past it the
+/// start goes on, and the install finishes in the background.
+/// `PILL_HUB_STARTUP_PLUGINS_INSTALL_TIMEOUT_MS` sets another.
+const STARTUP_PLUGINS_INSTALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A stage of the hub's start that takes longer than this is said in its
+/// log, with how long it took.
+const SLOW_STARTUP_STAGE: Duration = Duration::from_secs(2);
+
+/// The stages of the hub's start, each said on the status pipe as it is
+/// entered (see [`phase`]) and timed: one slower than
+/// [`SLOW_STARTUP_STAGE`] is said in the log as it ends, with its parts'
+/// times where it told them apart ([`StageTimer::part`]), and the whole
+/// start's time once it is healthy.
+///
+/// The first stage begins with the timer and each other as the one before
+/// it ends, at one reading of the clock, so the stages are the whole start:
+/// no work of it is ever between two of them, or before the first.
+struct StageTimer {
+    started: Instant,
+    stage: Stage,
+    /// Each stage ended so far and how long it took, in order.
+    took: Vec<(String, Duration)>,
+}
+
+/// The stage of the start in hand.
+struct Stage {
+    phase: phase::Phase,
+    at: Instant,
+    /// Its parts ended so far, in order, and when the last of them ended.
+    parts: Vec<(&'static str, Duration)>,
+    parted: Instant,
+}
+
+impl Stage {
+    fn new(phase: phase::Phase, at: Instant) -> Stage {
+        Stage { phase, at, parts: Vec::new(), parted: at }
+    }
+}
+
+impl StageTimer {
+    /// The start begins, in `phase`.
+    fn start(phase: phase::Phase) -> StageTimer {
+        let at = Instant::now();
+        phase::say(phase.clone());
+        StageTimer { started: at, stage: Stage::new(phase, at), took: Vec::new() }
+    }
+
+    /// Ends the stage in hand and enters `phase`.
+    fn enter(&mut self, phase: phase::Phase) {
+        let at = Instant::now();
+        self.end(at);
+        phase::say(phase.clone());
+        self.stage = Stage::new(phase, at);
+    }
+
+    /// A part of the stage in hand ended: `name`, begun as the part before
+    /// it ended (or the stage began).
+    fn part(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.stage.parts.push((name, now.duration_since(self.stage.parted)));
+        self.stage.parted = now;
+    }
+
+    /// The part of the stage that ended now, told apart in `steps` by what
+    /// did it.
+    fn parts(&mut self, steps: &[(&'static str, Duration)]) {
+        self.stage.parts.extend_from_slice(steps);
+        self.stage.parted = Instant::now();
+    }
+
+    fn end(&mut self, at: Instant) {
+        let (label, took) = (self.stage.phase.label(), at.duration_since(self.stage.at));
+        if let Some(line) = slow_stage(&label, took, &self.stage.parts) {
+            eprintln!("{line}");
+        }
+        self.took.push((label, took));
+    }
+
+    /// The last stage ended, the start's time said with each stage's share
+    /// ([`startup_line`]), and the hub healthy.
+    fn healthy(mut self) {
+        let at = Instant::now();
+        self.end(at);
+        eprintln!("{}", startup_line(at.duration_since(self.started), &self.took));
+        phase::say(phase::Phase::Healthy);
+    }
+}
+
+/// The log's line for a whole start: how long it took, then each stage's
+/// time in order (`stage=ms`), so a slow start says where it was slow
+/// without a profiler.
+fn startup_line(took: Duration, stages: &[(String, Duration)]) -> String {
+    let mut line = format!("pill-hub: startup took {}ms", took.as_millis());
+    if !stages.is_empty() {
+        let each: Vec<String> = stages.iter().map(|(stage, took)| format!("{stage}={}", took.as_millis())).collect();
+        line.push_str(&format!(" ({})", each.join(" ")));
+    }
+    line
+}
+
+/// The log's line for a stage of the start that took `took`, when that is
+/// slow: with each of its `parts` that took a millisecond or more, in order,
+/// and `other` for what of it none of them holds, so the log says where in
+/// the stage the time went.
+fn slow_stage(stage: &str, took: Duration, parts: &[(&'static str, Duration)]) -> Option<String> {
+    if took <= SLOW_STARTUP_STAGE {
+        return None;
+    }
+    let mut line = format!("pill-hub: startup stage {stage} took {}ms (>{}ms)", took.as_millis(), SLOW_STARTUP_STAGE.as_millis());
+    if !parts.is_empty() {
+        let other = took.saturating_sub(parts.iter().map(|(_, took)| *took).sum());
+        let each: Vec<String> =
+            parts.iter().copied().chain([("other", other)]).filter(|(_, took)| took.as_millis() > 0).map(|(part, took)| format!("{part}={}", took.as_millis())).collect();
+        line.push_str(&format!(": {}", each.join(" ")));
+    }
+    Some(line)
+}
+
+/// A bound of the hub's start, in milliseconds from `var` when it is set
+/// (as `PILL_HUB_FLEET_TICK_MS` is read), else `default`.
+fn startup_bound(var: &str, default: Duration) -> Duration {
+    std::env::var(var).ok().and_then(|ms| ms.trim().parse::<u64>().ok()).map(Duration::from_millis).unwrap_or(default).max(Duration::from_millis(1))
+}
+
+/// A task aborted when this is dropped: what waits on it, aborted, takes it
+/// down too.
+struct StopsOnDrop<T = ()>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for StopsOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Hub {
+    /// What agents' tool calls answered, by tool, against the inline cap
+    /// (`projection::AGENT_READ_BYTE_CAP`).
+    pub fn tool_payloads(&self) -> &Arc<projection::ToolPayloadStats> {
+        &self.way.tool_payloads
+    }
+
+    /// The request each thread's running turn started with, as this hub's
+    /// runner remembers them (HM-15b, [`stale_work::RememberedRequests`]).
+    pub fn remembered_requests(&self) -> &Arc<stale_work::RememberedRequests> {
+        &self.way.remembered
+    }
+
+    /// Starts the hub on a workspace that has been made (see
+    /// [`record::init`]). `clock` gives every command its time and drives
+    /// the record's tick.
+    pub async fn start(mut config: Config, clock: Arc<dyn Clock>) -> Result<Hub, String> {
+        // Before anything else, so all of the start is in a stage of it.
+        let mut stages = StageTimer::start(phase::Phase::Booting { part: "starting" });
+        // A shadow hub (on a copy of a folder) begins nothing beside the
+        // record, keys, transcripts and the way in: what its settings would
+        // start is turned off here, the rest below, each where it starts.
+        let shadow = config.shadow;
+        if shadow {
+            config.gateway = None;
+            config.local_node = None;
+            config.clients = None;
+            config.hooks = None;
+            config.address = None;
+            config.move_token = None;
+            config.sandbox_warm_bases = false;
+            config.antigravity_grant_broker = None;
+            eprintln!("pill-hub: a shadow hub on {}: no channel, routine, relay, listener, sandbox sweep or dispatch runs here", config.data.display());
+        }
+        recall_plan::say_plan_within_override();
+        std::fs::create_dir_all(&config.data).map_err(|err| format!("{}: {err}", config.data.display()))?;
+        // The hub's folder is its user's alone.
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&config.data, std::fs::Permissions::from_mode(0o700));
+        #[cfg(windows)]
+        let _ = pill_platform::storage::PrivateStorage::make_dir_private(&pill_platform::storage::OsStorage, &config.data);
+        // Only a look, before anything is opened or made: the record is
+        // opened, and brought up to this build, once, below.
+        if !record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
+            return Err(format!("{}: no workspace has been made here yet", config.data.display()));
+        }
+        let config = Arc::new(config);
+        // The hub's tools, every schema made and compacted: pure, and the
+        // costliest part of a start's own work (HC-1E: 240-380 ms of a
+        // 250-560 ms start, made on the runtime between the gateway and the
+        // sweeps). Made from here on, off the runtime, beside the record,
+        // keys and gateway that need none of it; taken where the tools are.
+        let catalog = tokio::task::spawn_blocking({
+            let only = config.tools.clone();
+            move || tools::Catalog::build(only.as_deref())
+        });
+        let (tx, rx) = mpsc::unbounded_channel::<Msg>();
+        let outbox = Outbox::with_bound(config.node_queue);
+        let grouping = Grouping {
+            every: Duration::from_millis(config.group_ms),
+            most: config.group_max,
+            backlog: config.backlog,
+        };
+        stages.enter(phase::Phase::Booting { part: "transcripts" });
+        let transcripts = Transcripts::open(&config.transcripts_path(), grouping, outbox.clone(), tx.clone())?;
+        // A restore of its databases by the watchdog, said in every node's
+        // welcome while it is recent, so a node that finds the hub holds
+        // less than it acknowledged knows whether that is why. Its marker
+        // stays on disk until the next restore: said here only within the
+        // window, not on every start after it.
+        if let Some(restore) = transcripts::read_restored(&config.data) {
+            if restore.recent_at(now_ms()).is_some() {
+                eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
+            }
+            transcripts.restored(restore);
+        }
+        // A newer schema's steps run here, each said on the status pipe.
+        stages.enter(phase::Phase::Booting { part: "record" });
+        let record = Record::open(&config.record_path(), transcripts.said()?, clock.clone(), tx.clone(), config.forced, config.registry_nudge_ms, config.lease_sweep_ms)
+            .map_err(|err| err.to_string())?;
+        stages.parts(record.open_steps());
+        // Everything on disk as the record opens is seen; what is written
+        // after is seen once its events reach the runner (`Runner::seen_rev`).
+        let seen_rev = record.revision();
+        // Whether the runner keeps up: each batch the record hands it is
+        // noted as it is handed. Never watched on a shadow, which runs no
+        // runner.
+        let runner_health = runner::health::RunnerHealth::new(runner::health::Thresholds::of(&config), !shadow);
+        if !shadow {
+            runner_health.set_seen(seen_rev);
+            record.watch_runner(runner_health.clone());
+        }
+        // The transcripts of hidden hub workers the record removed while
+        // no hub was there to drop them (it stopped before it heard), or
+        // before hubs dropped them at all. Every one is forgotten, held or
+        // not, so a piece a node still sends of one is acknowledged.
+        match record.read(|store| store.removed_hidden_workers()).await {
+            Ok(removed) => {
+                let total = removed.len();
+                let dropped = transcripts.forget_removed(removed);
+                if dropped > 0 {
+                    eprintln!("pill-hub: dropping the transcripts of {dropped} removed hidden workers ({total} removed)");
+                }
+            }
+            Err(err) => eprintln!("pill-hub: the removed hidden threads could not be read: {err}"),
+        }
+        stages.part("hidden_workers");
+        // A move's export a stop cut short on this machine (TEAR-W8-FU1 F2):
+        // finished by whether this copy was demoted, before anything reads
+        // the folder it goes to. Never on a shadow, whose files are never
+        // changed.
+        if !shadow {
+            let demoted_on_disk = record
+                .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+                .await
+                .map_err(|err| err.to_string())?
+                .is_some_and(|w| w.moved_to.is_some());
+            // Off the start's thread: it may remove a large staged copy.
+            let data = config.data.clone();
+            match tokio::task::spawn_blocking(move || mobility::finish_pending_export(&data, demoted_on_disk)).await {
+                Ok(Ok(Some(said))) => eprintln!("pill-hub: {said}"),
+                Ok(Ok(None)) => {}
+                // Not demoted, yet its snapshot is in place: never two hubs.
+                Ok(Err(mobility::Unfinished::RefuseStart(why))) => return Err(why),
+                Ok(Err(mobility::Unfinished::Said(why))) => eprintln!("pill-hub: a move's export left unfinished: {why}"),
+                Err(err) => eprintln!("pill-hub: a move's export left unfinished was not looked at: {err}"),
+            }
+            // What an older hub kept that nothing reads now: up to hundreds
+            // of MB, so beside the start, which never waits on it. One that
+            // fails is tried again at the next start.
+            let data = config.data.clone();
+            drop(tokio::task::spawn_blocking(move || match mobility::remove_retired(&data) {
+                Ok(true) => eprintln!("pill-hub: removed an older version's downloaded apps, no longer used"),
+                Ok(false) => {}
+                Err(err) => eprintln!("pill-hub: an older version's downloaded apps could not be removed: {err}"),
+            }));
+        }
+        stages.part("pending_export");
+        // Started with a move's token on a new machine: a token the move
+        // would not take (expired, revoked, another move's, or this is the
+        // copy the hub left) stops the start here, before anything is begun
+        // beside the hub (its gateway above all), so it leaves nothing
+        // running. Only read: the move is done (and its one-use token spent)
+        // further on, once nothing else can stop the start.
+        let token = config.move_token.clone().or_else(|| mobility::left_token(&config.data)).filter(|_| !shadow);
+        if let Some(token) = &token {
+            let workspace = record
+                .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+                .await
+                .map_err(|err| err.to_string())?;
+            let at = config.address.clone().unwrap_or_default();
+            if let Some(why) = pill_record::hub_move_refused(workspace.as_ref(), &at, Some(&keys::digest(token)), clock.now()) {
+                return Err(move_not_finished(&why));
+            }
+        }
+
+        stages.part("move_token");
+        if let Some(defaults) = &config.harnesses {
+            seed_harnesses(&record, defaults).await;
+        }
+        stages.part("harnesses");
+        // The providers the hub knows: the built-in ones, with the hub's own
+        // and its operator's over them.
+        providers::install(&config.data)?;
+        stages.part("providers");
+        stages.enter(phase::Phase::Booting { part: "keys" });
+        let keys = Arc::new(Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone())?);
+        keys.unlocks.use_clock(clock.clone());
+        move_pairings(&record, &keys).await;
+        first_mirror(&record, &keys).await?;
+        // A new secret a sealed project asked for before owners were kept
+        // with secrets (B28) is given its owner now, so taking its answer
+        // back never opens it to the workspace (Track 3, R1).
+        reads::own_secrets_asked_before(&record, &keys).await;
+        // A provider key staged for a thread's ask that ended while the hub
+        // was down is let go (TP-3).
+        way_in::sweep_key_staging_in(&record, &keys).await;
+        integrations::drop_ended_staged_secrets_in(&record, &keys).await;
+        // The hub's one id generator: its way in, what keeps files, pairs
+        // screens, seats system jobs, links sandboxes and pairs this
+        // machine's node all make their ids with it, so ids made in one
+        // millisecond are in the order made.
+        let ids: Arc<Mutex<IdGen>> = Arc::new(Mutex::new(IdGen::new()));
+        let tokens = Arc::new(Tokens::load_sharing(keys.clone(), ids.clone())?);
+        let mut tasks = Vec::new();
+        // What the gateway is told of every thread, before it can ask: a
+        // token whose thread is not known here yet would be called ended.
+        let seated = record.read(reach::seats).await.map_err(|err| err.to_string())?;
+        for (row, reach) in &seated {
+            tokens.seat(row, reach.clone());
+        }
+        // And the foreground lease of each thread's slot (NH-3), once every
+        // thread is seated, in one pass: the token a process a draining node
+        // kept going holds is known before the gateway can ask of it, never
+        // answered as no thread's (and cached so) while its node is still on
+        // its way back. Served while its thread's turn is open, closed
+        // between turns. The harness its process runs in (`runs_on`) over a
+        // target not started yet.
+        let runs_in: Vec<(pill_proto::ThreadId, String)> = seated.iter().filter_map(|(row, _)| transcripts.runs_on_harness(&row.id).or_else(|| row.harness.clone()).map(|harness| (row.id.clone(), harness))).collect();
+        tokens.restore_foreground_leases(runs_in.iter().map(|(thread, harness)| (thread, harness.as_str())));
+        let threads: Vec<pill_proto::Thread> = seated.into_iter().map(|(row, _)| row).collect();
+        stages.enter(phase::Phase::Booting { part: "gateway" });
+        // The gateway for model requests: answered from here, and kept
+        // running.
+        // The usage store: the gateway's records and what nodes import from
+        // transcripts, the rollups the dashboard reads. Kept with or
+        // without a gateway.
+        let keep = usage::Keep { rows: config.requests_keep, ms: config.requests_keep_ms };
+        let usage_store = Arc::new(usage::Requests::open(&config.requests_path(), keep)?);
+        let mut dictation_feed = None;
+        let gateway = match &config.gateway {
+            Some(program) => {
+                let (feed, telling) = gateway::Feed::start(tokens.clone(), keys.clone(), clock.clone(), record.clone(), usage_store.clone(), gateway::trusted_of(config.gateway_settings.as_deref()));
+                dictation_feed = Some(feed.clone());
+                tasks.push(telling);
+                feed.reread(&record).await;
+                // The sign-ins it holds: renewed ahead of time, their limits
+                // read, their projects found.
+                tasks.push(upkeep::renewing(feed.clone(), clock.clone(), upkeep::RENEW_EVERY));
+                tasks.push(quota::start(feed.clone(), record.clone(), clock.clone(), quota::Pace::default()));
+                for row in &threads {
+                    feed.seat(row);
+                }
+                let keeping = gateway::Keeping {
+                    program: program.clone(),
+                    data: config.data.clone(),
+                    listen: config.models_listen.clone(),
+                    more: config.gateway_settings.clone(),
+                    drain_most: gateway::DRAIN_MOST,
+                    probation_most: gateway::PROBATION_MOST,
+                };
+                let kept = gateway::Kept::start(keeping, feed)?;
+                // `/healthz` says where its replacement after an update is
+                // (`gateway_upgrade`), for the watchdog's probation.
+                kept.publish();
+                Some(kept)
+            }
+            None => None,
+        };
+        // A start that fails from here on stops the gateway it began.
+        let mut begun = GatewayBegun(gateway.clone());
+        drop(threads);
+        // What every node is sent for each harness, from the record.
+        // The one address for model requests is the gateway's, unless the
+        // nodes reach it by another.
+        let models_address =
+            config.models_address.clone().or_else(|| gateway.as_ref().map(|gateway| format!("http://{}", gateway.address())));
+        let settings = NodeSettings::new(Base {
+            address: models_address,
+            idle_ms: config.idle_ms,
+            quiet_after_ms: config.quiet_after_ms,
+            helper_wait_ms: config.helper_wait_ms,
+            tool_wait_ms: config.tool_wait_ms,
+        });
+        let harnesses = record.read(|store| store.all::<pill_proto::Harness>()).await.map_err(|err| err.to_string())?;
+        settings.harnesses(harnesses);
+        // The format each model is served in, for a harness that speaks more than one.
+        let (accounts, models, workspace) = record
+            .read(|store| {
+                Ok::<_, pill_record::StoreError>((
+                    store.all::<pill_proto::Account>()?,
+                    store.all::<pill_proto::Model>()?,
+                    store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?,
+                ))
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        let (pill_router, routing) = workspace.map(|ws| (ws.pill_router, ws.routing)).unwrap_or_default();
+        settings.formats(settings::formats_of(&accounts, &models, pill_router.as_ref(), &routing));
+        let (places, nodes) = record
+            .read(|store| Ok::<_, pill_record::StoreError>((store.all::<pill_proto::Place>()?, store.all::<pill_proto::Node>()?)))
+            .await
+            .map_err(|err| err.to_string())?;
+        settings.tools(settings::tools_of(&places, &nodes));
+        // The one way in for commands, and the hub's commands as the tools
+        // a thread's harness may call.
+        // The hub's own side of places: its machine, its tokens, sandbox
+        // providers and moving.
+        let places = places::Places::new(config.clone(), record.clone(), keys.clone());
+        // Dictation's cleanup takes sign-ins as the gateway keeps them renewed.
+        let models_feed = dictation_feed.clone();
+        if let Some(feed) = dictation_feed {
+            places.dictation.use_feed(feed);
+        }
+        if !shadow {
+            tasks.push(places.dictation.clone().follow().await);
+        }
+        // The product features this hub offers, worked out once: what its
+        // welcome says and what its tools ask (`WayIn::offers_feature`).
+        let offered = config.resolve_advertised_features();
+        if !offered.unknown.is_empty() {
+            eprintln!("pill-hub: PILL_HUB_FEATURES (or PILL_FEATURES) names what is no feature of this hub's: {}; the rest of it is used", offered.unknown.join(", "));
+        }
+        let offered = vault_unlock::advertised(offered.tokens, &config, &keys);
+        let way = Arc::new(way_in::WayIn {
+            default_harness: config.harness.clone(),
+            data: config.data.clone(),
+            places: places.clone(),
+            clock: clock.clone(),
+            record: record.clone(),
+            transcripts: transcripts.clone(),
+            keys: keys.clone(),
+            tokens: tokens.clone(),
+            outbox: outbox.clone(),
+            runner: tx.clone(),
+            ids: ids.clone(),
+            trusted: gateway::trusted_of(config.gateway_settings.as_deref()),
+            trier: std::sync::OnceLock::new(),
+            lines: clients::Lines::default(),
+            owner_steps: integrations::OwnerStepRegistry::default(),
+            secret_leases: secret_leases::SecretLeaseRegistry::default(),
+            media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
+            advertised_features: offered.clone(),
+            remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
+            pages: pages::Pages::new(config.data.join("pages")),
+            reader_texts: pages::Pages::new(config.data.join(readers::TEXTS_DIR)),
+            pictures: pictures::Pictures::new(config.data.join("pictures")),
+            wiki_assets: wiki_assets::WikiAssets::new(config.data.join("wiki_assets")),
+            skill_blobs: skill_blobs::SkillBlobs::new(config.data.join("skill_blobs")),
+            sidebar_pages: sidebar_pages::SidebarPages::new(config.data.join("sidebar_pages")),
+            page_actions: std::sync::OnceLock::new(),
+            channels: std::sync::OnceLock::new(),
+            stores: std::sync::OnceLock::new(),
+            ask_sweeping: std::sync::atomic::AtomicBool::new(false),
+            ask_sweep_failed_at: Mutex::default(),
+            book: std::sync::OnceLock::new(),
+            sending: Mutex::default(),
+            pairings: Mutex::default(),
+            recipients: Mutex::default(),
+            answering: Mutex::default(),
+            verified: Mutex::default(),
+            google: signed_in::Renewer::new(gateway::trusted_of(config.gateway_settings.as_deref())),
+            holding: tokio::sync::Mutex::new(()),
+            board: board::BoardHub::default(),
+            usage: usage_store.clone(),
+            files: std::sync::OnceLock::new(),
+            custom_plugins: Arc::new(custom_plugins::CustomPlugins::open(&config.data)),
+            streams: file_stream::FileStream::new(),
+            downloads: file_downloads::FileDownloads::new(),
+            derived: std::sync::OnceLock::new(),
+            setup: std::sync::OnceLock::new(),
+            past: std::sync::OnceLock::new(),
+            decider: std::sync::OnceLock::new(),
+            forges: std::sync::OnceLock::new(),
+            since: since::SinceSeen::default(),
+            finishing: Mutex::default(),
+            me: std::sync::OnceLock::new(),
+            staged_sweep: way_in::StagedSweep::default(),
+            feed: std::sync::OnceLock::new(),
+            consults: std::sync::OnceLock::new(),
+            mcp: std::sync::OnceLock::new(),
+            deliverable_providers: std::sync::OnceLock::new(),
+            cards: std::sync::OnceLock::new(),
+            deliverables: std::sync::OnceLock::new(),
+            tool_payloads: Arc::default(),
+            stood_down: stale_work::StoodDownLedger::new(),
+            remembered: stale_work::RememberedRequests::new(),
+            view_contracts: Arc::new(view_contracts::ViewContracts::open(&config.data)),
+            view_offers: Arc::new(view_offers::ViewOffers::open(&config.data)),
+            sessions: std::sync::OnceLock::new(),
+        });
+        let _ = way.me.set(Arc::downgrade(&way));
+        // The record told how the Vault password stands, as `keys.db` has
+        // it, before anyone is served (VP-1): a hub that stopped between
+        // the two never takes a plain yes for a locked item, nor refuses
+        // one for good once the password is off.
+        if !shadow {
+            way.vault_lock_noted().await;
+        }
+        // The owner's own integration plugins added, changed or removed (no
+        // record event says so): Views' leases on one let go at once (m1).
+        {
+            let (contracts, lines) = (way.view_contracts.clone(), way.lines.clone());
+            way.custom_plugins.set_on_change(Arc::new(move |id: &str| {
+                contracts.integration_changed(Some(&lines), id);
+            }));
+        }
+        // The programs' own sign-ins the hub keeps (`oauth_pkce`), renewed
+        // before they run out, for the triggers a machine polls by itself.
+        if !shadow {
+            integrations::oauth_pkce::spawn_refresher(&way);
+        }
+        // Metered integration sessions (NI-P4): kept as they start, their
+        // frames held, stopped by the leader's supervisor below.
+        let supervised = integrations::sessions::Sessions::new(record.clone(), way.lines.clone(), clock.clone(), integrations::sessions::SessionConfig::from_env());
+        supervised.set_teardown(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        supervised.set_live_source(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        supervised.set_pictures(Arc::new(integrations::sessions::HubFiles { way: Arc::downgrade(&way) }));
+        let _ = way.sessions.set(supervised.clone());
+        // The files derived from deliverables' revisions.
+        if !shadow {
+            match derived_assets::DerivedAssetCache::open(config.data.join(DERIVED_ASSETS_DIR), config.derived_cache_bytes, derived_assets::ENTRIES_MOST) {
+                Ok(cache) => {
+                    let _ = way.derived.set(cache);
+                }
+                Err(err) => eprintln!("pill-hub: no derived assets are kept: {err}"),
+            }
+        }
+        // Subscriptions' models are asked for through the gateway's feed.
+        if let Some(feed) = models_feed.clone() {
+            let _ = way.feed.set(feed);
+        }
+        stages.enter(phase::Phase::Booting { part: "sweeps" });
+        // The yeses the hub was stopped in the middle of, read before any
+        // way in (a node's tools, the clients, the socket) listens: a yes
+        // said once the hub is up is finished as it is told, never swept
+        // up here with nobody to give it to.
+        let left = way.left_unfinished().await;
+
+        // Imported past sessions, and what writes Memory's answers: a
+        // thread's tools search and open the one and ask the other.
+        let past = past::Past::open(&config.data.join("sessions.db"))?;
+        let decider = decisions::Decider::new(
+            record.clone(),
+            keys.clone(),
+            gateway::trusted_of(config.gateway_settings.as_deref()),
+            config.decide_chat.clone(),
+        );
+        // Naming and Memory ask subscriptions as well as keys, with the
+        // sign-ins the gateway keeps renewed.
+        if let Some(feed) = models_feed.clone() {
+            decider.use_feed(feed);
+        }
+        let catalog = catalog.await.map_err(|err| format!("the hub's tools could not be made: {err}"))?;
+        // Nothing of the Vault password is said where it is not offered.
+        let catalog = if vault_unlock::offered(&config, &keys) { catalog } else { catalog.without_vault_password() };
+        let tools = tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface);
+        // A peer's answer an `op_wait` took and dropped unanswered goes back
+        // to the runner, which steers it into the asking turn.
+        {
+            let runner = tx.clone();
+            tools.peer_waits().set_fallback(move |fallback| {
+                let _ = runner.send(Msg::PeerFallback(fallback));
+            });
+        }
+        // A read the hub may stop answers why it is late before the node
+        // gives up on it blind.
+        tools.set_read_deadline(crate::tools::read_deadline_for(config.tool_wait_ms));
+        if let Some(ms) = config.peer_call_most_ms {
+            tools.set_peer_call_most(ms);
+        }
+        if let Some(ms) = config.calling_most_ms {
+            tools.set_calling_most(ms);
+        }
+        // What an older hub kept of its asks about integrations, moved into
+        // the record; then the asks a hub raised by itself about which
+        // integration a thread uses, still open, withdrawn. At every start,
+        // a reload's too (SIGHUP: the hub exits and is started again). One
+        // of the hub's sweeps, so a stopped or demoted hub starts none of it
+        // after its stop (a withdrawal already handed to the record is
+        // written before the stop returns); [`Hub::settle`] waits for it.
+        let mut sweeps = Sweeps::default();
+        let integration_asks_settled = sweeps.add();
+        if shadow {
+            let _ = integration_asks_settled.send(true);
+        } else {
+            tasks.push(sweeps.spawn(integration_asks_settled, {
+                let (tools, old) = (tools.clone(), config.data.join("integration-asks.json"));
+                async move { tools.settle_integration_asks(old).await }
+            }));
+        }
+        let shapes = forges::load(config.forges.as_deref())?;
+        let setup = Arc::new(setup::Setup::with_forges(shapes.clone()));
+        let files = files::Files::new(outbox.clone(), keys.clone());
+        let jobs = jobs::Jobs::new(record.clone(), outbox.clone(), transcripts.clone());
+        jobs.use_shared_sandboxes(places.sandboxes.clone(), keys.clone(), &config.data);
+        let _ = places.jobs.set(jobs.clone());
+        if let Err(err) = jobs.use_output_store(&config.job_output_path()) {
+            eprintln!("pill-hub: jobs' output is kept in memory alone, lost at a restart: {err}");
+        }
+        let files_weak: std::sync::Weak<files::Files> = Arc::downgrade(&files);
+        let reads: std::sync::Weak<dyn jobs::NodeReads> = files_weak;
+        jobs.use_reads(reads);
+        files.set_jobs(jobs.clone());
+        let _ = way.files.set(files.clone());
+        // One burst for a file save and a deliverable's committed revision
+        // alike: a patch and its write-back are checked against the wiki's
+        // watched paths once (`stale_work`).
+        files.share_watch_paths(tools.deliverables().watch_paths().clone());
+        let _ = way.setup.set(setup.clone());
+        let _ = way.past.set(past.clone());
+        let _ = way.decider.set(decider.clone());
+        let nodes = Nodes::new(
+            keys.clone(),
+            transcripts.clone(),
+            outbox.clone(),
+            tx.clone(),
+            clock.clone(),
+            Duration::from_millis(config.hello_ms),
+            settings.clone(),
+            tools.clone(),
+            past.clone(),
+            setup.clone(),
+            files.clone(),
+        );
+        nodes.set_usage(usage_store.clone());
+        // A node's word of what its threads run or hold opens or closes
+        // their seats at the gateway as it is read, never behind the record.
+        nodes.set_gateway_seats(tokens.clone(), gateway.clone());
+
+        // Roles from before a role's approvals were optional all wrote
+        // `escalated`, which no member chose: cleared once, before any
+        // node joins or turn starts, so they follow System > Approvals.
+        clear_legacy_asks_first(&record).await;
+        // Discussions from before `joined_at` was kept whose last turn was a
+        // member's: given it once, so a list cut to what it draws reads them
+        // as the hub does, before the member next writes in them.
+        mark_legacy_joined_at(&record).await;
+        // Connected integrations from before they were reachable from other
+        // machines and sandboxes by default: turned on once, the owner told
+        // once (`#26009`).
+        integrations::migrate_proxy_default(&record, &way.custom_plugins.for_agents()).await;
+        // Git accounts from before Wave B move to their forge's profiles
+        // (onto the member's own where it is the same account), and moved
+        // ones' grants follow the Git screen: before any node joins, so a
+        // thread's first seeding and push read the profiles.
+        migrate_legacy_git_accounts(&record, clock.now()).await;
+
+        nodes.let_join(record.clone());
+        let _ = places.nodes.set(nodes.clone());
+
+        stages.enter(phase::Phase::Booting { part: "setup" });
+        // Threads in cloud sandboxes of their own: dialled by the hub, never
+        // nodes. Their model requests reach this hub's gateway, on this
+        // machine, through the sandbox's link: always on loopback, wherever
+        // else the gateway listens.
+        let sandbox_gateway = sandbox_gateway_of(gateway.as_ref().map(|g| (g.address(), g.tunnel_address())), config.models_address.as_deref());
+        let sandbox_links = sandbox_links::SandboxLinks::new(
+            sandbox_links::LinksConfig::of(&config, sandbox_gateway),
+            &config.data,
+            keys.clone(),
+            places.clone(),
+            record.clone(),
+            nodes.clone(),
+            outbox.clone(),
+            transcripts.clone(),
+            tx.clone(),
+            clock.clone(),
+            way.ids.clone(),
+        )?;
+        // The hub's own gateway says where it listens as it starts, and
+        // again each time it is started: a loopback listener it could not
+        // have (another program holds the port) is sent nothing, and one a
+        // gateway started again has is sent requests again, by every link.
+        if let Some(kept) = &gateway {
+            let links = Arc::downgrade(&sandbox_links);
+            kept.on_tunnel_status(move |status| {
+                if let Some(links) = links.upgrade() {
+                    links.set_tunnel(status);
+                }
+            });
+        }
+        // Git accounts, pull requests and the keys a CLI gives for seeding a
+        // sandbox: made before any sandbox is, so none is seeded without.
+        let trusted = gateway::trusted_of(config.gateway_settings.as_deref());
+        let forges = git::Forges::new(files.clone(), setup.clone(), keys.clone(), shapes, trusted.clone());
+        let _ = way.forges.set(forges.clone());
+        sandbox_links.set_forges(forges.clone());
+        // A pull of a job of a thread in a cloud sandbox of its own lands in
+        // that sandbox's recorded workspace when the thread names no folder.
+        jobs.use_sandbox_links(&sandbox_links);
+        let _ = places.sandbox_links.set(sandbox_links.clone());
+        // A file a thread in a cloud sandbox names is read there, never on
+        // a machine of the owner's in its stead.
+        files.set_sandbox_links(sandbox_links.clone());
+        // And a sandbox's folder is asked of through them before it sleeps
+        // or is let go, so its unpublished commits are kept on the hub.
+        sandbox_links.set_files(files.clone());
+        // The jobs a stopped hub left: a sandbox job whose command it
+        // started reattached to in its sandbox and going on, every other one
+        // failed, and the sandboxes they made and no job runs in destroyed.
+        // Once the sandbox links are wired (a reattached job hands what it
+        // brings back to a thread in a cloud sandbox over them), and before
+        // they are reached again or the runner runs: nothing dialled since
+        // starts a job the sweep would take for one the stopped hub left.
+        // Every end said here is written past `seen_rev`, so it reaches the
+        // runner once it runs and wakes whoever waits on it; a reattached
+        // job handing its files on waits for its link as any job does.
+        // Never from a shadow, whose sandboxes are the live hub's.
+        if !shadow {
+            // Those to be reached again are marked before all of it: a job
+            // reattached to may wake a sandbox to hand its files on, making
+            // room, and the reaper looks as it starts; either would put one
+            // idle for long to sleep unreached.
+            let recovery = sandbox_links.prepare_recovering().await;
+            jobs.sweep().await;
+            tasks.push(sandbox_links.start_recovering(recovery));
+            tasks.push(sandbox_links.reaping());
+        }
+
+        // Antigravity's account where the hub is told of pill-router's grant
+        // broker: one row leased from it, serving Antigravity's models, made
+        // now; with none, the row an earlier start made goes.
+        announce_antigravity_broker(&record, config.antigravity_grant_broker.is_some(), clock.now()).await;
+
+        // Steers and stops on their way to a node, kept across a restart.
+        let orders = Arc::new(orders::PendingOrders::open(&config.transcripts_path())?);
+        let kept = orders.load()?;
+        // Every durable steer sent before the hub stopped and never
+        // answered: a late answer that it missed its turn still folds it.
+        let steers = orders::unanswered_steers(&kept);
+        // The turn each thread's last kept stop was for: a turn stopped
+        // stays stopped after a restart too (B47 follow-up 2, #5178 P2-1).
+        let stop_asked = orders::kept_stops(&kept);
+        let grants = {
+            // Antigravity's account leased from pill-router's pool, where
+            // the hub is told of its grant broker.
+            let broker = config.antigravity_grant_broker.clone().map(|settings| {
+                eprintln!("pill-hub: Antigravity on its own account is leased from the grant broker at {}", settings.url);
+                Arc::new(grant_broker::Broker::new(settings, Some(keys.clone())))
+            });
+            let grants = grants::Grants::with_antigravity_broker(broker);
+            // The workspace's pill-router, as the record has it: taken up
+            // now, and again each time it is connected, changed or
+            // disconnected (the runner), with no restart.
+            match record.read(|store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|ws| ws.pill_router))).await {
+                Ok(pill_router) => {
+                    // A key kept for a pill-router the record says holds
+                    // none, or for none connected (a drop that failed, a
+                    // record put back from before): let go, never sent.
+                    drop_orphaned_pill_router_key(&keys, pill_router.as_ref());
+                    grants.reconfigure_pill_router(pill_router.as_ref(), Some(keys.clone()));
+                }
+                Err(err) => eprintln!("pill-hub: the workspace's pill-router was not read: {err}"),
+            }
+            // Kept up while their nodes run turns on them: renewed ahead
+            // and sent again, or taken back, every minute and at once
+            // when the routing, the accounts or pill-router change. Always
+            // run: pill-router may be connected after the hub starts, and
+            // its leases are taken back by this upkeep.
+            {
+                let transcripts = transcripts.clone();
+                let feed = gateway.as_ref().map(|kept| kept.feed().clone());
+                // A lease is leased again only while its node is connected,
+                // however its connection ended.
+                let connections = outbox.clone();
+                grants.set_connected(move |node| connections.connected(node));
+                if !shadow {
+                    let keeping = grants.clone().run(feed, record.clone(), move |node, frame| transcripts.send_after(node, frame), clock.clone());
+                    tasks.push(keeping);
+                }
+            }
+            grants
+        };
+        nodes.set_grants(grants.clone());
+        // The workspace's pill-router, looked at while it is connected and
+        // on: now, each time it is asked (`workspace.pill_router_sync_wanted`,
+        // the runner wakes it), every five minutes, and sooner while it is
+        // unreachable (10 s doubling to a minute); what it routes kept.
+        let pill_router_sync = if shadow {
+            Arc::new(tokio::sync::Notify::new())
+        } else {
+            let (pill_router_sync, syncing) = pill_router::Syncer::start(record.clone(), keys.clone(), clock.clone());
+            tasks.push(syncing);
+            // Its cache readout, asked about the requests harnesses sent it
+            // themselves, every minute while it is connected and on.
+            tasks.push(router_cache_recent::Poller::new(record.clone(), keys.clone(), usage_store.clone(), clock.clone()).start());
+            pill_router_sync
+        };
+        // System jobs (Memory's answer, a thread's name, a dictation's
+        // cleanup) run through the harness the member chose, on a
+        // connected node, signed in as that harness's threads are.
+        let asker = asker::HarnessAsker::new(record.clone(), nodes.clone(), grants.clone(), tokens.clone(), clock.clone(), gateway.clone());
+        decider.use_asker(asker.clone());
+        places.dictation.use_asker(asker.clone());
+        // Memory's fast planner and the enrichment of curated writes, on the
+        // small model Naming runs on: where the hub's setting has them on.
+        let enriching = config
+            .memory_assist
+            .then(|| {
+                decider.use_memory_assist();
+                (!shadow).then(|| {
+                    let enriching = recall_plan::Enricher::start(record.clone(), decider.clone());
+                    let handle = enriching.abort_handle();
+                    tasks.push(enriching);
+                    handle
+                })
+            })
+            .flatten();
+        // A thread's question to another model (`consult_model`) runs as a
+        // system job too, its entry said on the thread's node.
+        tools.consults().wire(asker.clone(), nodes.clone(), record.clone(), transcripts.clone(), clock.clone());
+        // `consult.cancel` and `consult.pause`, from any way in (a thread's
+        // tool, a client's line, the local socket), stop or pause them there.
+        way.set_consults(tools.consults().clone());
+        // A deliverable pinned or noted at its head with no revision yet is
+        // given its first, read through the tools' byte source.
+        way.set_deliverables(tools.deliverables().clone());
+        tools.peer_entries().wire(nodes.clone(), record.clone(), transcripts.clone(), clock.clone());
+        // A turn's read receipt and typing go out on its channel once the
+        // channels' host is made, below.
+        let signals = Arc::new(channels::HostSignals::default());
+        // The files a turn names, granted to the node it is sent to, and
+        // read there through the nodes' line.
+        let staged_grants = attachments::Granted::default();
+        // Granted anew what each steer sent before the hub stopped and not
+        // answered named, to the node its thread runs on: a node copying
+        // one as the hub went down asks again for its pieces, and is
+        // answered before the steer is sent again (which grants it anew).
+        for (thread, files) in orders::unanswered_steer_files(&steers) {
+            let of = thread.clone();
+            let row_node = record.read(move |store| Ok(store.find::<pill_proto::Thread>(of.as_str())?.and_then(|row| row.node))).await.ok().flatten();
+            if let Some(node) = transcripts.view(&thread).and_then(|view| view.runner()).or(row_node) {
+                staged_grants.grant(&node, &thread, files);
+            }
+        }
+        nodes.serve_attachments(Arc::downgrade(&way), staged_grants.clone());
+        // The hub's skills each turn is given, served to the node or link it
+        // was sent to, and only those ([`hub_skills`]).
+        let skill_grants = Arc::new(hub_skills::SkillGrants::default());
+        nodes.serve_skills(Arc::downgrade(&way), skill_grants.clone());
+        // The hub's MCP servers: each host sent what it runs, each turn
+        // what it may use, every proxied call checked ([`mcp_proxy`]).
+        let mcp_hub = mcp_proxy::McpHub::new(record.clone(), keys.clone(), outbox.clone(), transcripts.clone());
+        {
+            // A sandbox's link is its provider's sandbox, as its binding
+            // says (kept across a restart).
+            let links = sandbox_links.clone();
+            mcp_hub.set_link_provider(Box::new(move |link| links.provider_of_link(link)));
+        }
+        // Integrations' MCP servers are bridged from the built-ins and the
+        // owner's approved plugins (Bridge 1).
+        mcp_hub.set_custom_plugins(way.custom_plugins.clone());
+        mcp_hub.set_sessions(&supervised);
+        nodes.serve_mcp(mcp_hub.clone());
+        way.set_mcp(mcp_hub.clone());
+        nodes.set_lines(way.lines.clone());
+        files.terminals().set_lines(way.lines.clone());
+        files.set_way(Arc::downgrade(&way));
+        let stale_pause = Arc::new(runner::StaleWorkPause::default());
+        let runner = Runner {
+            pill_router_sync,
+            staged_grants,
+            skill_grants,
+            mcp_hub,
+            config: config.clone(),
+            clock: clock.clone(),
+            record: record.clone(),
+            transcripts: transcripts.clone(),
+            outbox: outbox.clone(),
+            keys: keys.clone(),
+            tokens: tokens.clone(),
+            tx: tx.clone(),
+            blocked: HashMap::new(),
+            asks: HashMap::new(),
+            told: HashMap::new(),
+            refused: HashMap::new(),
+            placement_refused: HashMap::new(),
+            sandbox_parked: HashMap::new(),
+            again: HashMap::new(),
+            kept,
+            orders,
+            steers,
+            turn_tags: HashMap::new(),
+            turn_via: HashMap::new(),
+            turn_default_reply: HashMap::new(),
+            turn_input: HashMap::new(),
+            waiting: HashMap::new(),
+            wait_why: HashMap::new(),
+            unmade: HashMap::new(),
+            sandbox_said: HashMap::new(),
+            lease_wait_said: HashMap::new(),
+            openings: HashMap::new(),
+            away: HashMap::new(),
+            computer_use: Default::default(),
+            cua_pending: Default::default(),
+            sent_on: HashMap::new(),
+            inline_spent: HashMap::new(),
+            handoffs: HashMap::new(),
+            handoff_refused: Default::default(),
+            handoffs_swept: Default::default(),
+            compacting: Default::default(),
+            compacting_let_go: Default::default(),
+            compact_asked: Default::default(),
+            compacted_in: Default::default(),
+            handoff_briefs: HashMap::new(),
+            handoff_overflow: HashMap::new(),
+            handoff_retried: HashMap::new(),
+            draining_nodes: Default::default(),
+            // Kept beside the transcripts (Review 1 P2-5b): a hub started
+            // again still weighs a native resume of a slot left before.
+            left_slots: transcripts.left_slots().unwrap_or_else(|why| {
+                eprintln!("pill-hub: the slots handoffs left could not be read ({why}): none is resumed natively until left again");
+                HashMap::new()
+            }),
+            resume_refused: Default::default(),
+            pending_lost_drains: Default::default(),
+            drain_cap_refused: Default::default(),
+            refused_begun: HashMap::new(),
+            host_sent: Default::default(),
+            remade: Default::default(),
+            again_steered: HashMap::new(),
+            busy: HashMap::new(),
+            handed: HashMap::new(),
+            back_live: HashMap::new(),
+            up_on: HashMap::new(),
+            closing_nodes: HashMap::new(),
+            cross_pulse_sent: HashMap::new(),
+            project_pulse_sent: HashMap::new(),
+            project_pulses_pending: HashMap::new(),
+            project_pulse_before: HashMap::new(),
+            gathering: HashMap::new(),
+            sweep_rested: Default::default(),
+            swept_idle: HashMap::new(),
+            seen_rev,
+            health: runner_health.clone(),
+            progressed: HashMap::new(),
+            holds_work: HashMap::new(),
+            holds_work_clear_deferred: Default::default(),
+            holds_work_clear_seq: 0,
+            holds_background_nodes: Default::default(),
+            past: past.clone(),
+            ingest_due: Default::default(),
+            settled: HashMap::new(),
+            held: HashMap::new(),
+            settings,
+            gateway: gateway.clone(),
+            seater: None,
+            stale: runner::StaleFlight::new(stale_pause.clone()),
+            grants: grants.clone(),
+            tools: tools.clone(),
+            decider: decider.clone(),
+            deciding: HashMap::new(),
+            held_nudges: HashMap::new(),
+            judging: Default::default(),
+            retrying: HashMap::new(),
+            signed_in_again: Default::default(),
+            signin_runs: Default::default(),
+            context_rejections: Default::default(),
+            cut_from: Default::default(),
+            resume_after: Default::default(),
+            resume_epochs: Default::default(),
+            dead_turns: Default::default(),
+            stop_asked,
+            in_flight: HashMap::new(),
+            carry_on_flight: HashMap::new(),
+            let_in: Vec::new(),
+            requeue_tries: HashMap::new(),
+            handed_over: HashMap::new(),
+            started_turn: HashMap::new(),
+            untold_seen: HashMap::new(),
+            untold_logged: HashMap::new(),
+            fresh_sent: HashMap::new(),
+            purge_fresh: HashMap::new(),
+            node_seq: HashMap::new(),
+            leasing: HashMap::new(),
+            lease_held: HashMap::new(),
+            signin_held: HashMap::new(),
+            want_held: HashMap::new(),
+            want_gen: 0,
+            signals: signals.clone(),
+            signalled: HashMap::new(),
+            signalled_read: HashMap::new(),
+            sandbox_links: Some(sandbox_links.clone()),
+            limit_watch: Default::default(),
+            check_in_turns: Default::default(),
+            stale_work: stale_work::ReactiveStaleWork::with_stood_down(way.stood_down.clone()).with_remembered(way.remembered.clone()),
+            chunked: Default::default(),
+        };
+        if shadow {
+            // Nothing is dispatched from a shadow: what the record and the
+            // transcripts tell the runner is heard and let go.
+            drop(runner);
+            tasks.push(tokio::spawn(async move {
+                let mut rx = rx;
+                while rx.recv().await.is_some() {}
+            }));
+        } else {
+            tasks.push(tokio::spawn(Box::pin(runner.run(rx))));
+            // Hub-run media renders a restart cut short (marked `failed`
+            // when their file was opened): their threads are told now.
+            tasks.push(tokio::spawn({
+                let way = way.clone();
+                async move { integrations::media_render::recover(&way).await }
+            }));
+        }
+        // Its watch, on an OS thread no busy worker can starve: canaries
+        // down its queue, and a stall said in the log and on `/healthz`.
+        // Never a reason not to start: without its thread the hub runs on,
+        // `/healthz` still reading the runner's stages and batches as they
+        // stand, only no canary and nothing said in the log.
+        let runner_watch = runner::health::RunnerWatch::start(runner_health.clone(), tx.downgrade()).unwrap_or_else(|why| {
+            eprintln!("pill-hub: runner watch thread did not start ({why}); continuing without runner stall watch");
+            runner::health::RunnerWatch::none()
+        });
+
+        // Updates: the rollout in waves, the release files relayed to
+        // nodes, the hub's own update.
+        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms);
+        fleet.attach(record.clone(), nodes.clone());
+        nodes.set_fleet(fleet.clone());
+        let _ = places.fleet.set(fleet.clone());
+
+        // Nodes are let in last (see "Ready" below): everything the hub
+        // does before it is healthy runs first, and says which part it is
+        // in, so a supervising watchdog sees progress, and no node dialling
+        // its TCP port or this machine's node on the local socket streams
+        // into, or is acknowledged by, a hub that has not yet said it is
+        // healthy. Not covered here: sandbox links, which the runner and the
+        // links' recovery dial before then, and the watchdog's probation
+        // after `healthy`, in which a hub that fails `/healthz` is still
+        // rolled back; both are dealt with apart from this.
+        //
+        // A nodes' port that cannot be bound (another hub on it, a process
+        // left over) still stops the start here, before a move's one-use
+        // token is spent below: tried, as `Nodes::listen` binds it, and let
+        // go at once, so nothing is let in until binding. A port taken in
+        // the time between this try and the bind in binding (the length of
+        // the start) still fails the start there, after the token is spent;
+        // closing that would mean handing the bound socket to `Nodes`. Port
+        // 0 takes any free port, so it is never tried.
+        let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
+        if !any_port {
+            if let Err(err) = tokio::net::TcpListener::bind(config.nodes.as_str()).await {
+                return Err(format!("{}: {err}", config.nodes));
+            }
+        }
+
+        // Started at the address a move was under way to, or with the
+        // move's token on a new machine: the move is done. A token that is
+        // not taken stops the start (it was checked before the gateway was
+        // begun, so only a change since then lands here): a hub that is not
+        // the hub never runs.
+        // Finished here already (TEAR-W8-FU1 F3): this hub committed
+        // `hub.moved` with this token and stopped before it removed
+        // `move.json`. Nothing is spent again; what `move-in` left goes.
+        let done_here = match &token {
+            Some(token) => {
+                let workspace = record
+                    .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+                    .await
+                    .map_err(|err| err.to_string())?;
+                pill_record::hub_move_already_done(workspace.as_ref(), Some(&keys::digest(token)))
+            }
+            None => false,
+        };
+        if done_here {
+            remove_move_file(&config.data);
+            eprintln!("pill-hub: the move here was finished before this hub last stopped");
+        } else if config.address.is_some() || token.is_some() {
+            let at = config.address.clone().unwrap_or_default();
+            let moved = pill_proto::Command::HubMoved(pill_proto::command::HubMoved { at: at.clone(), digest: token.as_deref().map(keys::digest) });
+            match record.apply(pill_proto::Envelope::new(format!("hub-moved:{at}:{}", clock.now()), pill_proto::Actor::Hub, moved)).await {
+                Ok(done) if matches!(done.output, pill_proto::Output::Done) => {
+                    remove_move_file(&config.data);
+                    eprintln!("pill-hub: the hub moved here");
+                }
+                Ok(done) if token.is_some() => {
+                    let why = match done.output {
+                        pill_proto::Output::Skipped { reason } => reason,
+                        other => format!("{other:?}"),
+                    };
+                    return Err(move_not_finished(&why));
+                }
+                Ok(_) => {}
+                Err(err) if token.is_some() => return Err(format!("the move here was not finished, so this hub does not start: {err}")),
+                Err(err) => eprintln!("pill-hub: the move here was not finished: {err}"),
+            }
+        }
+
+        // A copy the hub left when it moved: nothing is let in or run here.
+        // Known, and told to the nodes' side, before their port is bound:
+        // a node never finds a copy the hub left open to it.
+        let demoted = record
+            .read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY))
+            .await
+            .map_err(|err| err.to_string())?
+            .and_then(|w| w.moved_to);
+        // A shadow copy of a demoted folder is left as it is: its files are
+        // never changed.
+        if let Some(to) = demoted.as_ref().filter(|_| !shadow) {
+            eprintln!("pill-hub: this hub moved to {to}: it takes no more commands, and no node or channel runs here");
+            places.demote();
+            nodes.hub_moved();
+            // The relay key went with the hub that moved: a copy left here
+            // that kept one (a demotion that stopped before letting it go)
+            // lets it go now, so it can never answer screens as that hub.
+            if let Err(err) = keys.clear_relay_identity() {
+                eprintln!("pill-hub: the relay key left on this machine was not removed: {err}");
+            }
+            relay::remove_legacy(&config.data);
+        }
+        // What runs only on the hub itself: never on a copy a move left,
+        // nor on a shadow.
+        let runs_here = demoted.is_none() && !shadow;
+        // A member's no on a Stripe Link spend ask cancels the request at
+        // Link from the answer itself, whether a watch follows it or not.
+        if runs_here {
+            integrations::stripe_link::listen(&way);
+            // A lease a member's yes lent is held live from the answer.
+            secret_leases::listen(&way);
+            // *Keep in-app only* takes a card's live link down from the
+            // answer, whether or not its agent takes it up.
+            cards::listen(&way);
+        }
+
+        // Where nodes are taken, as configured, until they are: a join line
+        // a member asks for over the feed before the port is bound names
+        // the port it will be bound on. A configured port 0 is known only
+        // once bound. A shadow takes no node.
+        if let Ok(at) = config.nodes.parse::<SocketAddr>() {
+            if !shadow && at.port() != 0 {
+                let _ = places.nodes_at.set(at);
+            }
+        }
+
+        // The pill.link relay's end, made before the feed so `/pill.json`
+        // follows whether the owner keeps it on; it runs below. A screen
+        // proving itself has as long, and as few slots, straight to the hub
+        // (`/e2e`) as through the relay.
+        let unauth = config.relay_unauth_ms.map(Duration::from_millis).unwrap_or(relay::UNAUTH_TUNNEL_TIMEOUT).max(Duration::from_millis(1));
+        let unauth_limit = relay::unauth_limit(config.relay_unauth_limit);
+        let relaying = relay::Relay::new(places.relay_identity(), unauth, unauth_limit);
+        // Screens straight to the hub, end to end with its Ed25519 key: never
+        // on a copy a move left.
+        let direct = places.relay_identity().filter(|_| runs_here).map(|identity| e2e::Direct::new(identity, unauth, unauth_limit, places.demoted()));
+
+        // A review hub's reviewer pairing link, or, on any other hub, the
+        // ones a review run left revoked, with the screens they let in.
+        // Before the feed takes a screen, so a reviewer's line is never
+        // open while the link that let it in is still live. Either fails
+        // the start: a hub that cannot end a reviewer link it no longer
+        // serves would keep letting its screens in. Never on a shadow or a
+        // demoted copy a move left: the record there refuses what joins or
+        // runs, and the hub it moved to ends the links itself. The part is
+        // said on every start all the same, so a start says its parts alike.
+        stages.enter(phase::Phase::Booting { part: "review_pairing" });
+        if runs_here {
+            let revoked = review_pairing_at_start(&places).await.map_err(|err| match &config.review {
+                Some(_) => format!("review mode: the reviewer pairing link was not made: {err}"),
+                None => format!("the reviewer pairing links a review run left were not revoked: {err}"),
+            })?;
+            if !revoked.is_empty() {
+                // What is held of the paired devices, read again; any
+                // line one of them has open (none yet) ends.
+                let _ = mirror(&record, &keys).await;
+                for device in &revoked {
+                    way.lines.cut(device, "this device's access was revoked");
+                }
+            }
+        }
+
+        // The feed to clients, where clients are let in: started over what
+        // the hub holds, and handed each connection a client makes.
+        stages.enter(phase::Phase::Booting { part: "clients_feed" });
+        // Whether this machine's node runs under the hub now, for
+        // `/healthz`: set once it is started below, cleared by a demotion
+        // or by that node's revoke (`Places::local_node_on`).
+        let local_node_on = places.local_node_on.clone();
+        let clients = match &config.clients {
+            Some(listen) => {
+                let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
+                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), local_node: local_node_on.clone(), runner_health: Some(runner_health.clone()) };
+                // An app of another release than this hub's (an update that
+                // put the new app where this hub does not read it) is said.
+                front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
+                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone())).await?;
+                let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
+                Some(Arc::new(serving))
+            }
+            None => None,
+        };
+
+        // What the hub finds of its machine and of Tailscale, and its key
+        // at the relay. Programs it runs (`tailscale`, `scutil`) that hang
+        // never hold the start past its bound: what they find lands in the
+        // record when they answer, and the counting below goes on either way.
+        stages.enter(phase::Phase::Booting { part: "places" });
+        {
+            let mut finding = tokio::spawn({
+                let (places, at) = (places.clone(), clients.as_ref().map(|c| c.address()));
+                async move { places.found(at).await }
+            });
+            let bound = startup_bound("PILL_HUB_STARTUP_PLACES_TIMEOUT_MS", STARTUP_PLACES_TIMEOUT);
+            match tokio::time::timeout(bound, &mut finding).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => eprintln!("pill-hub: what the hub finds of its machine was not found: {err}"),
+                Err(_) => {
+                    eprintln!("pill-hub: finding this machine and Tailscale took longer than {bound:?}: the hub starts without waiting for it");
+                    tasks.push(finding);
+                }
+            }
+        }
+
+        // What stops once the hub is demoted: channels kept, pull requests
+        // followed, the clock's tick and the providers counted.
+        let mut stop_on_demotion = Vec::new();
+        // The pill.link relay: connected while the owner keeps it on, and
+        // never otherwise (never from a shadow, which holds the live hub's
+        // key). Screens' streams through it go to the feed.
+        if !shadow {
+            // Its card requests are answered by the hub's cards, opened
+            // here; only on the hub itself, with its relay key.
+            if runs_here && places.relay_identity().is_some() {
+                match way.cards() {
+                    Ok(cards) => relaying.set_cards(cards),
+                    Err(why) => eprintln!("pill-hub: no pill.link cards: {why}"),
+                }
+                // Its download links too (`files.download_link`), held in
+                // memory alone.
+                relaying.set_downloads(way.downloads.clone());
+            }
+            let _ = places.relay.set(relaying.clone());
+            tasks.push(relaying.run(record.clone(), clients.clone(), places.demoted()));
+
+            let counting = places.counting(Duration::from_secs(60));
+            stop_on_demotion.push(counting.abort_handle());
+            tasks.push(counting);
+        }
+        // Curated enrichment writes the record: never on a copy the hub
+        // left behind.
+        stop_on_demotion.extend(enriching);
+
+        // The feed's health row, kept as the mark changes.
+        if let Some(clients) = &clients {
+            tasks.push(usage_ticks(usage_store.clone(), clients.feed.clone(), clock.clone()));
+            tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
+        }
+        // Branch handoffs kept past their 14 days, and what a transfer left
+        // on the way, swept.
+        tasks.push(upkeep::handoffs_sweeping(config.data.clone(), clock.clone()));
+
+        // The channel plugins: their host over the record's channels, and
+        // the one address their webhooks are posted to.
+        stages.enter(phase::Phase::Booting { part: "channels_install" });
+        let book = Arc::new(channels::RecordBook::new(keys.clone(), record.clone(), config.data.clone(), clock.clone(), way.ids.clone()).with_dictation(places.dictation.clone()).with_own_harness(config.harness.is_some()));
+        // What pill.dev ships is installed, or brought to this hub's version.
+        // An install held (a disk that hangs, a busy record) never holds the
+        // start past its bound: it finishes in the background. A channel
+        // started meanwhile on its plugin's older version is started again
+        // on the newer one when that lands once the channels are kept (as
+        // any changed channel is); landed before, at its next change or the
+        // hub's next start.
+        // The In-app channel is the hub's own: installed whatever folder of
+        // packages it is given, or none.
+        if !shadow {
+            if let Err(why) = in_app::install_built_in(&record).await {
+                eprintln!("pill-hub: the built-in plugin {} was not installed: {why}", pill_proto::IN_APP_PLUGIN_ID);
+            }
+        }
+        if let Some(folder) = config.plugins.as_ref().filter(|_| !shadow) {
+            let said = |failed: Vec<(String, String)>| {
+                for (plugin, why) in failed {
+                    eprintln!("pill-hub: the built-in plugin {plugin} was not installed: {why}");
+                }
+            };
+            let mut installing = tokio::spawn({
+                let (record, folder) = (record.clone(), folder.clone());
+                async move {
+                    channels::install_built_ins(&record, &folder, |done, total| {
+                        phase::tick_detail_while(&phase::Phase::Booting { part: "channels_install" }, format!("built-in plugins {done}/{total} checked"));
+                    })
+                    .await
+                }
+            });
+            let bound = startup_bound("PILL_HUB_STARTUP_PLUGINS_INSTALL_TIMEOUT_MS", STARTUP_PLUGINS_INSTALL_TIMEOUT);
+            match tokio::time::timeout(bound, &mut installing).await {
+                Ok(Ok(failed)) => said(failed),
+                Ok(Err(err)) => eprintln!("pill-hub: the built-in plugins were not all installed: {err}"),
+                Err(_) => {
+                    eprintln!("pill-hub: installing the built-in plugins took longer than {bound:?}: the hub starts without waiting for it, and it finishes in the background");
+                    // It writes the record: never on a copy the hub left.
+                    let finishing = tokio::spawn(async move {
+                        let mut installing = StopsOnDrop(installing);
+                        match (&mut installing.0).await {
+                            Ok(failed) => said(failed),
+                            Err(err) => eprintln!("pill-hub: the built-in plugins were not all installed: {err}"),
+                        }
+                    });
+                    stop_on_demotion.push(finishing.abort_handle());
+                    tasks.push(finishing);
+                }
+            }
+        }
+        stages.enter(phase::Phase::Booting { part: "channels_start" });
+        book.set_hooks_base(config.hooks_url.clone());
+        let _ = way.stores.set(book.stores());
+        // Where what pill-router's Sound server makes is kept: a shadow keeps
+        // none, so it renders none.
+        if let Some(mcp) = way.mcp().filter(|_| !shadow) {
+            mcp.set_stores(book.stores());
+        }
+        // Where kept files are: a dropped thread's kept reply pictures go
+        // with it ([`reply_media`]). A shadow lets no file go.
+        if !shadow {
+            transcripts.set_uploads_dir(book.stores().uploads);
+        }
+        // Pieces of uploads left unfinished past their time (a cancelled
+        // upload, a client gone while the hub was down) are let go now,
+        // not left until the next upload in pieces.
+        if !shadow {
+            let stores = book.stores();
+            tokio::task::spawn_blocking(move || attachments::prune_pieces_of(&stores));
+        }
+        // Files kept before origin notes were (an ask's media, a reply's
+        // pictures) are noted as made in the thread that kept them, once:
+        // never on a shadow, whose files are the live hub's.
+        if !shadow {
+            backfill_origins(&record, &transcripts, book.stores().uploads).await;
+        }
+        let _ = way.book.set(book.clone());
+        // Each channel's plugin is started beside the others, within its own
+        // wait (`PILL_HUB_STARTUP_CHANNEL_START_TIMEOUT_MS`, 25 s shipped):
+        // one that hangs holds only its own channel.
+        let host_options = pill_plugin::host::Options {
+            check_every: Some(Duration::from_millis(config.channel_check_ms)),
+            start_wait: startup_bound("PILL_HUB_STARTUP_CHANNEL_START_TIMEOUT_MS", pill_plugin::host::START_WAIT),
+            ..pill_plugin::host::Options::default()
+        };
+        let channel_host = pill_plugin::host::Host::new(book.clone(), host_options);
+        // What a thread or the member sends with `channel.send` goes out
+        // through it; nothing a turn ends with goes out by itself.
+        let _ = way.channels.set(channel_host.clone());
+        // A line that comes up is told what its cards became while it was
+        // away: turned off, above all.
+        let telling = Arc::downgrade(&way);
+        book.on_up(move |channel| {
+            if let Some(way) = telling.upgrade() {
+                cards::channel::line_up(&way, channel);
+            }
+        });
+        signals.bind(channel_host.clone(), book.clone());
+        let hooks_address = match &config.hooks {
+            Some(listen) => {
+                let (listener, address) = pill_plugin::hooks::listen(listen).await?;
+                let _ = std::fs::write(config.data.join(HOOKS_ADDRESS_FILE), address.to_string());
+                tasks.push(tokio::spawn(pill_plugin::hooks::serve(listener, channel_host.clone())));
+                Some(address)
+            }
+            None => None,
+        };
+        // Every channel started, then taught its member's address. A plugin
+        // slow to start never holds the start past its bound: the rest are
+        // started, and taught, in the background (never cut part way, as
+        // `channels::keep` starts again only a channel that changes), and
+        // stop with the hub or a demotion. The channels are kept (below)
+        // only once that is over, never beside it.
+        let mut still_starting = None;
+        // What was started, by its fingerprint, for the keeping to start from.
+        let mut channels_started = None;
+        if runs_here {
+            let mut starting = tokio::spawn({
+                let (record, host, book) = (record.clone(), channel_host.clone(), book.clone());
+                async move {
+                    // The channels as read here are the ones started, and
+                    // what the keeping (below) takes as running.
+                    let specs = match pill_plugin::book::Book::channels(&*book).await {
+                        Ok(specs) => specs,
+                        Err(why) => {
+                            // Nothing started: the keeping starts what it reads.
+                            eprintln!("pill-hub: the channels could not be read, so none started: {why}");
+                            return Some(Default::default());
+                        }
+                    };
+                    let started = book.channel_fingerprints(&specs);
+                    let ended = host.start_these_with(specs, |one| {
+                        if let Err(why) = one.result {
+                            eprintln!("pill-hub: channel {} did not start: {why}", one.channel);
+                        }
+                        phase::tick_detail_while(&phase::Phase::Booting { part: "channels_start" }, format!("channels {}/{} started or given up", one.done, one.total));
+                    })
+                    .await;
+                    for (channel, result) in &ended {
+                        book.start_ended(&host, channel, result).await;
+                    }
+                    let mut refused = HashMap::new();
+                    channels::sync_members(&record, &host, &mut refused).await;
+                    // The assistant's picture, where a channel's plugin sets
+                    // one: in the background, never holding the start. Each
+                    // channel started here is started again: what failed
+                    // before the hub stopped is tried once more (one that
+                    // shows it already is asked nothing).
+                    let names: Vec<String> = started.keys().cloned().collect();
+                    channels::sync_assistant_pictures(&record, &host, &book, &names).await;
+                    Some(started)
+                }
+            });
+            let bound = startup_bound("PILL_HUB_STARTUP_CHANNELS_TIMEOUT_MS", STARTUP_CHANNELS_TIMEOUT);
+            match tokio::time::timeout(bound, &mut starting).await {
+                Ok(Ok(read)) => channels_started = read,
+                Ok(Err(err)) => eprintln!("pill-hub: the channels were not all started: {err}"),
+                Err(_) => {
+                    eprintln!("pill-hub: the channels took longer than {bound:?} to start: the hub starts without waiting for the rest, which start in the background");
+                    still_starting = Some(starting);
+                }
+            }
+        }
+
+        // What the hub runs by itself: routines, channels kept, pull
+        // requests followed, the rollout, the clock's tick and the sweeps.
+        stages.enter(phase::Phase::Booting { part: "services" });
+
+        // Routines' programs on nodes (watchers, gates, scripts) and the
+        // record events that set routines off: never on a copy the hub
+        // left behind.
+        let routines = if runs_here {
+            let every = Duration::from_millis(config.tick_ms.max(1)).min(Duration::from_secs(1));
+            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())));
+            for task in running {
+                stop_on_demotion.push(task.abort_handle());
+                tasks.push(task);
+            }
+            // Notifications to the members' devices, from the record's
+            // events: live to the screens that take them, and as end-to-end
+            // sealed pushes through the relay the owner keeps on.
+            let notifying = notifications::Notifications::new(
+                record.clone(),
+                keys.clone(),
+                way.lines.clone(),
+                clock.clone(),
+                places.relay_identity(),
+                Arc::new(notifications::HttpsRelay::default()),
+            );
+            way.lines.set_notifications(notifying.clone());
+            let watching = notifying.start();
+            stop_on_demotion.push(watching.abort_handle());
+            tasks.push(watching);
+            // Sidebar Pages' actions on nodes, their scheduled refreshes
+            // and the sweep of blobs nothing names.
+            let actions = sidebar_page_actions::Actions::new(
+                record.clone(),
+                way.sidebar_pages.clone(),
+                keys.clone(),
+                clock.clone(),
+                Arc::new(sidebar_page_actions::NodesLink { nodes: nodes.clone() }),
+                sidebar_page_smoke::default_smoke_with_sandboxes(record.clone(), places.sandboxes.clone(), &config.data),
+            );
+            nodes.set_page_actions(&actions);
+            let _ = way.page_actions.set(actions.clone());
+            // Refreshes that waited for their machines when the hub last
+            // stopped wait again (or have their marks cleared).
+            tokio::spawn({
+                let actions = actions.clone();
+                async move { actions.resume().await }
+            });
+            let ticking = actions.start(Duration::from_secs(15));
+            stop_on_demotion.push(ticking.abort_handle());
+            tasks.push(ticking);
+            routines
+        } else {
+            routines::Routines::idle()
+        };
+        // Kept from once every channel has started: at once, or, past the
+        // start's bound, once the start going on in the background is over,
+        // so the channels it starts late are backfilled when they are kept,
+        // and nothing it starts or stops crosses what the keeping does.
+        // Aborted (a stop, a demotion), the waiting takes both down.
+        // Never from a shadow, which starts no channel (so nothing is still
+        // starting) and keeps none.
+        if !shadow {
+            let keeping = match still_starting {
+                None => channels::keep(record.clone(), book.clone(), channel_host.clone(), channels_started),
+                Some(starting) => {
+                    let (record, book, host) = (record.clone(), book.clone(), channel_host.clone());
+                    tokio::spawn(async move {
+                        let mut starting = StopsOnDrop(starting);
+                        let started = match (&mut starting.0).await {
+                            Ok(started) => started,
+                            Err(err) => {
+                                eprintln!("pill-hub: the channels were not all started: {err}");
+                                None
+                            }
+                        };
+                        let mut kept = StopsOnDrop(channels::keep(record, book, host, started));
+                        let _ = (&mut kept.0).await;
+                    })
+                }
+            };
+            stop_on_demotion.push(keeping.abort_handle());
+            tasks.push(keeping);
+
+            // An older hub kept the turns whose answers it sent by itself in
+            // its folder; nothing is sent that way now.
+            let _ = std::fs::remove_file(config.data.join("channel-replies.json"));
+        }
+
+        // Connected built-ins kept at the versions this hub pins: the
+        // leader's alone, held by its follow (the node welcome holds it
+        // weakly), so a demotion ends it with its installs under way.
+        // Off for a hub made in code (`Config::integration_reconcile`).
+        let reconcile = config.integration_reconcile.then(|| Arc::new(integrations::reconcile::IntegrationReconciler::new(way.clone())));
+        if runs_here {
+            if let Some(reconcile) = &reconcile {
+                nodes.set_integration_reconciler(reconcile);
+            }
+        }
+        // What the hub does by itself as the record changes: Git accounts,
+        // pull requests and merged drafts.
+        let follow = follow::Follow {
+            record: record.clone(),
+            keys: keys.clone(),
+            setup: setup.clone(),
+            forges,
+            outbox: outbox.clone(),
+            decider: {
+                let decider = decisions::Decider::new(record.clone(), keys.clone(), trusted, config.decide_chat.clone());
+                if let Some(feed) = models_feed.clone() {
+                    decider.use_feed(feed);
+                }
+                decider
+            },
+            every: Duration::from_millis(config.prs_ms),
+            checks: connections::Checks::new(record.clone(), files.clone(), nodes.clone()),
+            readers: readers::Readers::new(record.clone(), files.clone(), nodes.clone(), keys.clone(), way.reader_texts.clone()),
+            health: integrations::health::IntegrationHealth::new(way.clone(), config.integration_health_ms),
+            reconcile,
+        };
+        if runs_here {
+            let rolling = fleet::run(fleet.clone());
+            stop_on_demotion.push(rolling.abort_handle());
+            tasks.push(rolling);
+        }
+        // The leader alone reaps metered sessions, and its stops end with a
+        // demotion (NI-P4).
+        if runs_here {
+            let reaping = follow::sessions_supervisor(&supervised);
+            stop_on_demotion.push(reaping.abort_handle());
+            tasks.push(reaping);
+        }
+
+        // Never on a shadow, nor on a copy a move left (TEAR-W8-FU1): the hub
+        // that moved follows and ticks its own record.
+        if runs_here {
+            let following = follow.start();
+            stop_on_demotion.push(following.abort_handle());
+            tasks.push(following);
+        }
+
+        // The record's tick and the hub's own sweeps: never on a shadow, nor
+        // on a copy a move left.
+        if runs_here {
+            // Time passing is the record's to act on: one clock, one tick.
+            let ticking = record.clone();
+            let every = Duration::from_millis(config.tick_ms.max(1));
+            let tick = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    ticking.tick();
+                }
+            });
+            stop_on_demotion.push(tick.abort_handle());
+            tasks.push(tick);
+
+            // Bundled and quiet-hours notices of strangers writing reach the
+            // owner's assistant thread once their window ends, with no one
+            // writing again to set them off. The record tells the assistant
+            // thread; nothing is sent on a channel from here.
+            let flushing = record.clone();
+            let flush_clock = clock.clone();
+            let flush_every = Duration::from_millis(config.assistant_flush_ms.max(1));
+            let flush = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(flush_every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    let key = format!("assistant-flush:{}", flush_clock.now() / flush_every.as_millis().max(1) as i64);
+                    if let Err(err) = flushing.hub(key, pill_proto::Command::HubAssistantFlush(pill_proto::AssistantFlush {})).await {
+                        eprintln!("pill-hub: the assistant's waiting notices were not flushed: {err}");
+                    }
+                }
+            });
+            stop_on_demotion.push(flush.abort_handle());
+            tasks.push(flush);
+
+            // The files of skills the hub keeps that no live skill nor open ask
+            // names any more (a skill deleted, a file replaced, a command
+            // refused after its files were kept) are let go once past their
+            // grace: at start, then every few hours.
+            let sweeping = way.clone();
+            let blob_sweep = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(skill_blobs::SKILL_BLOB_SWEEP_EVERY);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    let gone = sweeping.collect_skill_blobs().await;
+                    if gone > 0 {
+                        eprintln!("pill-hub: let go of {gone} skill file(s) no skill names");
+                    }
+                }
+            });
+            stop_on_demotion.push(blob_sweep.abort_handle());
+            tasks.push(blob_sweep);
+
+            // Password manager sync (VS-1): each source due (its pull's time
+            // come, owed since its machines were away and one is back, or
+            // write-backs owed) runs once: every minute, the first a minute
+            // from start.
+            let syncing = way.clone();
+            let vault_sync = tokio::spawn(async move {
+                // What the owner is owed of the Vault password, from a hub
+                // that stopped before it told him.
+                syncing.vault_notices_told().await;
+                let every = vault_sync::VAULT_SYNC_TICK_EVERY;
+                let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    // Every minute, or at once when a machine that syncs
+                    // comes back (its owed pull run then, not a minute on).
+                    tokio::select! {
+                        _ = interval.tick() => {}
+                        () = vault_sync::kicked_wait() => {
+                            // Its welcome is taken in first.
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
+                    }
+                    syncing.vault_unlock_tick().await;
+                    syncing.vault_sync_tick().await;
+                }
+            });
+            stop_on_demotion.push(vault_sync.abort_handle());
+            tasks.push(vault_sync);
+
+            // Assets derived from a cloud provider's synced copies are let
+            // go once their revision is 30 days old (the Workspace AI Tools
+            // Addendum's most), read lately or not: at start, then hourly.
+            let providing = way.clone();
+            let derived_sweep = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(deliverable_providers::SWEEP_EVERY);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    let gone = providing.deliverable_providers().sweep(&providing).await;
+                    if gone > 0 {
+                        eprintln!("pill-hub: let go of {gone} asset(s) derived from cloud documents' copies 30 days old");
+                    }
+                }
+            });
+            stop_on_demotion.push(derived_sweep.abort_handle());
+            tasks.push(derived_sweep);
+
+            // Retention purges kept on disk and not done (a restart, a
+            // stage that failed) run again: at start, then every minute. An
+            // integration's data past its manifest's `derived_max_days`
+            // goes from transcripts, Memory, sessions and the record: at
+            // start, then hourly beside the sweep above. A record with
+            // nothing due is never written.
+            let retaining = way.clone();
+            let retention_sweep = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(retention::REPLAY_EVERY);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut sweep = retention::Sweep::default();
+                loop {
+                    interval.tick().await;
+                    sweep.tick(&retaining).await;
+                }
+            });
+            stop_on_demotion.push(retention_sweep.abort_handle());
+            tasks.push(retention_sweep);
+
+            // Views' writes waiting on an Inbox Ask past their time are let
+            // go and their Asks taken back, though no View prepares,
+            // commits or closes again (m2): every minute. Nothing expired:
+            // nothing written.
+            // Its first tick a period from now, never at start: a fresh hub
+            // opens no `view_contracts.db` until something needs it.
+            let expiring = way.clone();
+            let expire_asks_sweep = tokio::spawn(async move {
+                let every = view_contracts::EXPIRE_ASKS_SWEEP_EVERY;
+                let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    if !expiring.view_contracts.expire_sweep_paused() {
+                        expiring.view_contracts.expire_asks(&expiring.record, expiring.clock.now()).await;
+                    }
+                }
+            });
+            stop_on_demotion.push(expire_asks_sweep.abort_handle());
+            tasks.push(expire_asks_sweep);
+
+            // Secret leases past their time are ended on their parts and
+            // dropped from memory (NI-P3), whether this hub lent them or one
+            // before it did: every minute.
+            let leasing = way.clone();
+            let lease_sweep = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(secret_leases::SWEEP_EVERY);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    secret_leases::sweep_expired(&leasing).await;
+                }
+            });
+            stop_on_demotion.push(lease_sweep.abort_handle());
+            tasks.push(lease_sweep);
+        }
+
+        // Ready: only now are nodes let in, and only now does this machine's
+        // node start. Nothing awaited from here to healthy waits on anything
+        // outside this process but the node's own start.
+        stages.enter(phase::Phase::Binding { part: "nodes" });
+        let node_address = if shadow {
+            SocketAddr::from(([127, 0, 0, 1], 0))
+        } else {
+            let (node_address, listening) = nodes.listen(&config.nodes).await?;
+            tasks.push(listening);
+            let _ = std::fs::write(config.data.join(NODES_ADDRESS_FILE), node_address.to_string());
+            let _ = places.nodes_at.set(node_address);
+            node_address
+        };
+
+        // This machine's node, on the local socket. None while the hub runs
+        // standalone on its machine, when the machine's node is one that
+        // runs on its own (a move to a node's machine), or on a copy the
+        // hub left.
+        stages.enter(phase::Phase::Binding { part: "local_node" });
+        let standalone = shadow || config.data.join(mobility::STANDALONE_FILE).exists() || config.data.join(mobility::EXISTING_NODE_FILE).exists() || demoted.is_some();
+        let local = match config.local_node.as_ref().filter(|_| !standalone) {
+            Some(program) => {
+                tasks.push(nodes.listen_local(&config.local_socket())?);
+                local::LocalNode::start(&config, program, &record, &keys, &way.ids, clock.now(), outbox.clone()).await?.map(Arc::new)
+            }
+            None => None,
+        };
+        local_node_on.store(local.is_some(), std::sync::atomic::Ordering::Relaxed);
+        // A revoke of this node that landed between `local::paired`'s look
+        // and the store above cleared the flag before it was set, so it is
+        // read again now: a revoke in the record by then is seen here, and
+        // one after it clears the flag itself (`NodeRevoke`). A failed read
+        // fails closed, as the revoke's does.
+        if let Some(local) = &local {
+            let id = local.id.clone();
+            let gone = record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.map_or(true, |row| row.is_none_or(|node| node.revoked));
+            if gone {
+                local_node_on.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        // The yeses the hub was stopped in the middle of are finished below,
+        // once everything they may need is up; the socket's `settle` waits
+        // for that too, as [`Hub::settle`] does. Added before the socket
+        // takes its copy of the sweeps, so its copy waits for it.
+        stages.enter(phase::Phase::Binding { part: "socket" });
+        let left_finished = sweeps.add();
+        let socket = socket::Socket {
+            clock: clock.clone(),
+            record: record.clone(),
+            transcripts: transcripts.clone(),
+            keys: keys.clone(),
+            tokens: tokens.clone(),
+            nodes: nodes.clone(),
+            outbox,
+            gateway: gateway.clone(),
+            runner: tx.clone(),
+            node_address,
+            started: stages.started,
+            way: way.clone(),
+            tools: tools.clone(),
+            clients: clients.clone(),
+            local: local.clone(),
+            past: past.clone(),
+            decider: decider.clone(),
+            setup: setup.clone(),
+            usage: usage_store.clone(),
+            sweeps: sweeps.clone(),
+            routines: routines.clone(),
+        };
+        if !shadow {
+            tasks.push(socket.listen(&config.socket)?);
+        }
+
+        // Channel and assistant threads' harness sessions rotate in place
+        // after a while (4 hours by default): idle ones at their next turn,
+        // busy ones nudged hourly until they rotate or drain idle. Nothing
+        // running is ever stopped for it.
+        let rotating = session_rotation::keep(record.clone(), clock.clone(), session_rotation::SWEEP_EVERY);
+        stop_on_demotion.push(rotating.abort_handle());
+        tasks.push(rotating);
+
+        // The yeses the hub was stopped in the middle of, finished now that
+        // everything they may need (nodes, channels, the usage store) is up.
+        // One of the hub's sweeps, so a stop or a drain aborts it and nothing
+        // is written by it after the stop returns. A yes cut part way is
+        // found again, unused, at the next start and finished under the same
+        // id: the record's half is done once, and what of the hub's half is
+        // the same done twice is done again (`WayIn::hub_half_again`). Never
+        // on a copy the hub left, which takes no more commands; ended by a
+        // demotion while it runs, as the other sweep is. [`Hub::settle`]
+        // waits for it, and cannot wait forever: it never waits on a settle
+        // or the runner, and what it waits on outside the record (a plugin's
+        // or sandbox provider's call before a command, the usage settings)
+        // is bounded, 30 to 45 seconds at most (see
+        // [`way_in::WayIn::finish_left`]); with nothing left it is over at
+        // once.
+        if runs_here {
+            tasks.push(sweeps.spawn(left_finished, {
+                let way = way.clone();
+                async move { way.finish_left(left).await }
+            }));
+        } else {
+            let _ = left_finished.send(true);
+        }
+
+        // Demoted by a move while it runs: every node is told the hub moved
+        // and let go, the channels stop, this machine's node stops, and
+        // nothing scheduled runs here again.
+        let mut demotion = places.demoted();
+        let (on_nodes, on_channels, on_local, on_sweeps) = (nodes.clone(), channel_host.clone(), local.clone(), sweeps.clone());
+        let on_local_flag = local_node_on.clone();
+        let on_runner = tx.clone();
+        let on_downloads = way.downloads.clone();
+        tasks.push(tokio::spawn(async move {
+            if demotion.wait_for(|demoted| *demoted).await.is_err() {
+                return;
+            }
+            // No download link outlives the hub that made it here, nor
+            // does a download under way through its relay.
+            on_downloads.clear();
+            // No page is offered this machine's host proof from here on:
+            // cleared before anything below that may take a while (this
+            // machine's node stop and the channels' stop are both awaited),
+            // not after them.
+            on_local_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            on_sweeps.abort_all();
+            for task in &stop_on_demotion {
+                task.abort();
+            }
+            // This machine's node first, while its line is still open: one
+            // a hub before a restart left running (no process of this one's
+            // to signal) hears its stop only over that line.
+            if let Some(local) = &on_local {
+                // Nothing more is handed to it as it closes (Track C), as
+                // on a stop.
+                if !local.detached() {
+                    let _ = on_runner.send(Msg::NodeStopping { node: local.id.clone() });
+                }
+                local.stop(nodes::HUB_MOVED).await;
+            }
+            let told = on_nodes.hub_moved();
+            on_channels.stop_all().await;
+            eprintln!("pill-hub: demoted by a move: {told} node(s) told the hub moved; no channel, node or schedule runs here now");
+        }));
+
+        stages.healthy();
+        tasks.push(phase::beating());
+        begun.0 = None;
+        Ok(Hub { config, record, transcripts, keys, tokens, nodes, asker, gateway, usage: usage_store, way, tools, clients, local, places, channels: channel_host, hooks_address, debounce: book.engine(), node_address, runner: tx, runner_health, runner_watch, tasks, sweeps, fleet, sandbox_links, routines, stale_pause })
+    }
+
+    /// What the feed to clients is given, over what this hub holds.
+    pub fn needs(&self) -> pill_sync::Needs {
+        clients::needs(self.record.clone(), self.transcripts.clone(), self.keys.clone(), self.way.clone(), self.nodes.files(), self.nodes.setup(), self.usage.clone(), self.config.clients_room)
+    }
+
+    /// Whether any secret the hub keeps holds `text`, each opened: for a
+    /// test that a key handed over for one seeding never lands among them.
+    /// Says nothing of what any secret is.
+    #[doc(hidden)]
+    pub fn keeps_secret_holding(&self, text: &str) -> bool {
+        !text.is_empty() && self.keys.secret_names().iter().any(|(name, _)| self.keys.test_secret(name).is_some_and(|(value, _)| value.contains(text)))
+    }
+
+    /// Where nodes dial in.
+    pub fn node_address(&self) -> SocketAddr {
+        self.node_address
+    }
+
+    /// Returns once the hub has dealt with everything it had heard of
+    /// before this, and every piece it had taken is written: what its start
+    /// puts right too (the runner's own start, the asks about
+    /// integrations, [`tools::Tools::settle_integration_asks`], and the
+    /// yeses it was stopped in the middle of, [`way_in::WayIn::finish_left`]).
+    pub async fn settle(&self) {
+        self.sweeps.settled().await;
+        self.transcripts.flush().await;
+        // What routines committed reaches the runner before it settles, and
+        // what the runner committed reaches routines after.
+        self.routines.settle().await;
+        let (done, wait) = oneshot::channel();
+        if self.runner.send(Msg::Settle(done)).is_ok() {
+            let _ = wait.await;
+        }
+        self.routines.settle().await;
+    }
+
+    /// Whether the runner's loop still moves, as `/healthz` and the log say
+    /// it ([`runner::health::RunnerHealth::snapshot`] for the whole of it).
+    pub fn runner_health(&self) -> Arc<runner::health::RunnerHealth> {
+        self.runner_health.clone()
+    }
+
+    /// For tests: holds the runner once it has dealt with everything sent it
+    /// before this, until the returned sender is sent on or dropped. What
+    /// reaches it meanwhile (a timer's check, the record's events) waits in
+    /// order, to be dealt with as a stalled hub would. Never [`Hub::settle`]
+    /// while it is held: that waits for the runner.
+    #[doc(hidden)]
+    pub async fn pause_runner(&self) -> oneshot::Sender<()> {
+        let (entered, reached) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        if self.runner.send(Msg::Pause { entered, release: held }).is_ok() {
+            let _ = reached.await;
+        }
+        release
+    }
+
+    /// Stops gracefully, for a stop or a restart: the messages channels
+    /// brought that the debounce still holds are handed on to the record,
+    /// those whose attachments are still being fetched once fetched, and
+    /// nothing is held from then on (what comes in before the channels stop
+    /// goes straight on); meanwhile this machine's node is stopped while
+    /// the hub still takes in the end of its turns; then every
+    /// node and client is told the hub is restarting and closed, and no new
+    /// one is let in; then the start's sweeps are ended where they are
+    /// (what they have not finished is found again at the next start), so
+    /// a slow one never eats the budget; then everything taken in is
+    /// written (the transcript store, what the runner had heard of, the
+    /// record's writer), for at most `within`; then [`Hub::stop`]. The gateway's process is left
+    /// running, so nodes and clients reconnect to the hub that comes back
+    /// with nothing cut. Returns whether it was all written in time.
+    pub async fn drain(self, within: Duration) -> bool {
+        self.drain_with(within, DrainMode::Stop).await
+    }
+
+    /// [`Hub::drain`] for a restart ([`DrainMode::Restart`]): this machine's
+    /// node is left running, every turn it runs going on, for the hub that
+    /// comes back on the same folder.
+    pub async fn drain_for_restart(self, within: Duration) -> bool {
+        self.drain_with(within, DrainMode::Restart).await
+    }
+
+    /// [`Hub::drain`], this machine's node stopped or left running as
+    /// `mode` says. Left running, it is told the hub is restarting, with
+    /// every other node, before the hub lets go of it
+    /// ([`local::LocalNode::detach`]): it takes the end of its lifeline,
+    /// when this process is gone, as a restart's and dials the hub again.
+    pub async fn drain_with(mut self, within: Duration, mode: DrainMode) -> bool {
+        // A drain holds the runner up on purpose: no stall is said of it.
+        self.runner_watch.stop();
+        if let Some(clients) = &self.clients {
+            clients.stop();
+        }
+        // Everything, this machine's node's stop included, within `within`.
+        let mut told = None;
+        let flushed = tokio::time::timeout(within, async {
+            // The channels' debounce and the nodes, side by side, so a slow
+            // channel never cuts a node's graceful stop short, nor the
+            // reverse. What the debounce held is handed on now: `stop` ends
+            // the task that runs its timer, and it would be lost. A message
+            // whose attachment is still being fetched is waited for, at
+            // most three quarters of the budget, so the rest is left for
+            // what is written below.
+            let channels = async {
+                let closed = self.debounce.close_and_wait(within.saturating_mul(3) / 4).await;
+                if closed.handed_on > 0 {
+                    eprintln!("pill-hub: {} message(s) channels brought, held a moment, handed on to the record before stopping", closed.handed_on);
+                }
+                if closed.still_fetching > 0 {
+                    eprintln!("pill-hub: {} message(s) channels brought were still fetching their attachments; they may not be taken", closed.still_fetching);
+                }
+            };
+            let nodes = async {
+                match mode {
+                    DrainMode::Stop => {
+                        if let Some(local) = &self.local {
+                            self.stopping_local(local);
+                            local.stop(nodes::STOPPING).await;
+                        }
+                        // Told the hub stops, never that it restarts: a
+                        // node of this machine's that a restart left
+                        // running and that missed its stop does not wait
+                        // for a hub to come back.
+                        told = Some(self.nodes.drain_for(nodes::STOPPING));
+                        // Every node's connection has ended: what each sent
+                        // before it heard is taken in.
+                        self.nodes.drained().await;
+                    }
+                    DrainMode::Restart => {
+                        // This machine's node too is told the hub is
+                        // restarting, first: only then is it let go of.
+                        told = Some(self.nodes.drain());
+                        self.nodes.drained().await;
+                        if let Some(local) = &self.local {
+                            local.detach().await;
+                        }
+                    }
+                }
+            };
+            tokio::join!(channels, nodes);
+            self.sweeps.abort_all();
+            self.settle().await;
+            // Through the record's writer: every command before this is committed.
+            self.record.barrier().await;
+        })
+        .await
+        .is_ok();
+        // This machine's node did not stop in time: it is given a SIGTERM
+        // and a grace to exit cleanly, then ended, and the other nodes are
+        // still told.
+        let nodes = match told {
+            Some(nodes) => nodes,
+            None => {
+                if let (Some(local), DrainMode::Stop) = (&self.local, mode) {
+                    local.end_now(Duration::from_millis(self.config.drain_grace_ms)).await;
+                }
+                self.nodes.drain_for(match mode {
+                    DrainMode::Stop => nodes::STOPPING,
+                    DrainMode::Restart => nodes::RESTARTING,
+                })
+            }
+        };
+        // A restart whose time ran out before its node was let go of: it is
+        // let go of now, told already, never stopped below.
+        if let (Some(local), DrainMode::Restart) = (&self.local, mode) {
+            local.detach().await;
+        }
+        if flushed {
+            let said = match mode {
+                DrainMode::Stop => "stopping",
+                DrainMode::Restart => "restarting",
+            };
+            eprintln!("pill-hub: drained: {nodes} node(s) told the hub is {said}, everything taken in written");
+        } else {
+            eprintln!("pill-hub: not everything was written within {} ms; stopping anyway", within.as_millis());
+        }
+        self.stop().await;
+        flushed
+    }
+
+    /// Tells the runner this hub is about to stop its own machine's node
+    /// (Track C): nothing more is handed to it until it is back, or for a
+    /// short while at most ([`Msg::NodeStopping`]). Said before the stop
+    /// goes out, so it is read before any turn the stop cuts ends. A node
+    /// let go of for a restart is never stopped, and nothing is said.
+    fn stopping_local(&self, local: &local::LocalNode) {
+        if !local.detached() {
+            let _ = self.runner.send(Msg::NodeStopping { node: local.id.clone() });
+        }
+    }
+
+    /// Stops listening and stops running turns. What is on disk stays. The
+    /// gateway's process is left as it is: it serves the threads it knows
+    /// until a hub is back, so an answer on its way is not cut. Every
+    /// command the hub's tasks handed the record is committed before this
+    /// returns, and none is handed it after; what a task had already set
+    /// going off the record (a usage setting written on a blocking thread)
+    /// may still end after.
+    pub async fn stop(mut self) {
+        // The runner's watch first: a stop holds the runner up on purpose,
+        // and that is no stall.
+        self.runner_watch.stop();
+        // This machine's node first, while the hub still takes in the end
+        // of every turn the stop cuts; one a restart let go of is left
+        // running ([`local::LocalNode::stop`]).
+        if let Some(local) = &self.local {
+            self.stopping_local(local);
+            local.stop("the hub is stopping").await;
+        }
+        // Every client told the hub is stopping, those through the relay
+        // too: their lines are given a moment to pass it on before the
+        // relay's task, and its connection, end below.
+        if let Some(clients) = &self.clients {
+            clients.stop();
+            if let Some(relay) = self.places.relay.get() {
+                relay.settle().await;
+            }
+        }
+        // Every file stream ticket goes, with no clients' address too: a
+        // ticket never outlives the hub that made it. Nor does a download
+        // link, and a download under way through the relay stops.
+        self.way.streams.clear();
+        self.way.downloads.clear();
+        // The start's sweeps first, so none goes on writing once the
+        // runner below is gone.
+        self.sweeps.abort_all();
+        for task in self.tasks.drain(..) {
+            task.abort();
+            let _ = task.await;
+        }
+        // What an aborted task handed the record's writer is in its queue
+        // all the same: committed before this returns.
+        self.record.barrier().await;
+        if let Some(gateway) = &self.gateway {
+            gateway.stop().await;
+        }
+        self.channels.stop_all().await;
+        self.transcripts.flush().await;
+        let _ = std::fs::remove_file(&self.config.socket);
+        if self.local.is_some() {
+            let _ = std::fs::remove_file(self.config.local_socket());
+        }
+    }
+}
+
+/// The sweeps a hub's start runs on tasks of its own, side by side, each
+/// said over once it ran to its end: [`Hub::settle`] and the socket's
+/// `settle` wait for them all. One that ended any other way (aborted by a
+/// stop, a drain or a demotion, or panicked) dropped its sender, so nothing
+/// more is waited for. A copy waits for the sweeps added before it was
+/// made, and aborts those spawned before it was made.
+#[derive(Clone, Default)]
+pub(crate) struct Sweeps {
+    settled: Vec<tokio::sync::watch::Receiver<bool>>,
+    running: Vec<tokio::task::AbortHandle>,
+}
+
+impl Sweeps {
+    /// One more sweep to wait for: [`Sweeps::spawn`] runs it with what this
+    /// gives, or the start sends `true` on it itself when it does not run.
+    /// Added before any copy is taken that is to wait for it.
+    pub(crate) fn add(&mut self) -> tokio::sync::watch::Sender<bool> {
+        let (over, settled) = tokio::sync::watch::channel(false);
+        self.settled.push(settled);
+        over
+    }
+
+    /// Runs `work` as a sweep, on a task of its own: said over on `over`
+    /// once it ran to its end, ended by [`Sweeps::abort_all`]. The handle
+    /// is for the hub's tasks, which a stop aborts and waits for.
+    pub(crate) fn spawn<F>(&mut self, over: tokio::sync::watch::Sender<bool>, work: F) -> JoinHandle<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let task = tokio::spawn(async move {
+            work.await;
+            let _ = over.send(true);
+        });
+        self.running.push(task.abort_handle());
+        task
+    }
+
+    /// Ends every sweep where it is: what one had not finished is found
+    /// again at the next start.
+    pub(crate) fn abort_all(&self) {
+        for sweep in &self.running {
+            sweep.abort();
+        }
+    }
+
+    /// Returns once every sweep ran to its end, or ended without saying so.
+    pub(crate) async fn settled(&self) {
+        for sweep in &self.settled {
+            let _ = sweep.clone().wait_for(|over| *over).await;
+        }
+    }
+}
+
+/// Removes what `move-in` left (`move.json`) once the move here is done.
+/// A failure is said, never swallowed: left there, the next start finds the
+/// move done (`pill_record::hub_move_already_done`, which keeps the move's
+/// spent token past enrollment pruning) and removes it then (TEAR-W8-FU1
+/// F3).
+fn remove_move_file(data: &std::path::Path) {
+    let path = data.join(mobility::MOVE_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("pill-hub: the move is done, but {} was not removed: {err}", path.display()),
+    }
+}
+
+/// Why a hub started with a move's token does not start.
+fn move_not_finished(why: &str) -> String {
+    format!("the move here was not finished, so this hub does not start: {why}. Check the move's token (it lasts 24 hours) or start the move again on the hub")
+}
+
+/// The gateway a hub's start began, until the start is done: dropped with
+/// one still in it (the start failed), the gateway is let go again
+/// ([`gateway::Kept::abandon`]).
+struct GatewayBegun(Option<Arc<gateway::Kept>>);
+
+impl Drop for GatewayBegun {
+    fn drop(&mut self) {
+        if let Some(gateway) = self.0.take() {
+            gateway.abandon();
+        }
+    }
+}
+
+/// Gives each harness in `defaults` a row where it has none, from its
+/// default file, added as the workspace's first member. A row that is there
+/// keeps what a member changed: only settings it lacks, or that are still
+/// exactly what an earlier hub shipped, are brought up to its defaults now
+/// ([`settings::harness_upgrades`]).
+/// The command id `hub.legacy_asks_first` is always sent under. The record
+/// keeps a mark of its own (`Workspace::roles_asks_first_settled`), so it is
+/// done once even after the command log forgets this id.
+pub(crate) const LEGACY_ASKS_FIRST_ID: &str = "migrate-legacy-asks-first-v1";
+
+/// Clears every role's `asks_first` of `escalated` written before a role's
+/// setting was optional (`hub.legacy_asks_first`): once per record.
+async fn clear_legacy_asks_first(record: &Record) {
+    match record.hub(LEGACY_ASKS_FIRST_ID, pill_proto::Command::HubLegacyAsksFirst(pill_proto::command::NoArgs {})).await {
+        Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
+        Ok(_) => eprintln!("pill-hub: roles' old approvals were cleared: they follow System > Approvals"),
+        Err(err) => eprintln!("pill-hub: roles' old approvals were not cleared: {err}"),
+    }
+}
+
+/// The command id `hub.legacy_joined_at` is always sent under. The record
+/// keeps a mark of its own (`Workspace::threads_joined_at_settled`), so it
+/// is done once even after the command log forgets this id.
+pub(crate) const LEGACY_JOINED_AT_ID: &str = "migrate-legacy-joined-at-v1";
+
+/// Gives each discussion an agent or the hub opened whose last turn a
+/// member's message took, from before `joined_at` was kept, its
+/// `joined_at` (`hub.legacy_joined_at`): once per record.
+async fn mark_legacy_joined_at(record: &Record) {
+    match record.hub(LEGACY_JOINED_AT_ID, pill_proto::Command::HubLegacyJoinedAt(pill_proto::command::NoArgs {})).await {
+        Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
+        Ok(_) => eprintln!("pill-hub: discussions from before `joined_at` was kept that a member wrote in were marked theirs"),
+        Err(err) => eprintln!("pill-hub: discussions from before `joined_at` was kept were not marked: {err}"),
+    }
+}
+
+/// The command id `hub.integration_migrate_git` is sent under at a start,
+/// with the start's time after it: run at every start, as it reconciles
+/// moved accounts' grants too, and changes nothing when nothing is left to
+/// move ([`pill_proto::Output::Skipped`]).
+pub(crate) const MIGRATE_LEGACY_GIT_ACCOUNTS_ID: &str = "migrate-legacy-git-accounts-v1";
+
+/// Moves every Git account not moved yet to a profile of its forge's
+/// integration, and brings moved ones' grants in step
+/// (`hub.integration_migrate_git`). Said only when something changed.
+async fn migrate_legacy_git_accounts(record: &Record, now: pill_proto::Millis) {
+    let command = pill_proto::Command::HubIntegrationMigrateGit(pill_proto::IntegrationMigrateGit {});
+    match record.hub(format!("{MIGRATE_LEGACY_GIT_ACCOUNTS_ID}:{now}"), command).await {
+        Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
+        Ok(_) => eprintln!("pill-hub: Git accounts from Git settings were moved to their forge integrations' profiles"),
+        Err(err) => eprintln!("pill-hub: Git accounts from Git settings were not moved to their forge integrations: {err}"),
+    }
+}
+
+/// Lets go of pill-router's key where the record says the hub holds none
+/// for it: pill-router not connected, or connected with no key. Kept where
+/// it holds one.
+pub(crate) fn drop_orphaned_pill_router_key(keys: &Keys, pill_router: Option<&pill_proto::PillRouter>) -> bool {
+    if pill_router.is_some_and(|pr| pr.has_key) {
+        return false;
+    }
+    match keys.drop_secret(way_in::PILL_ROUTER_KEY_SECRET) {
+        Ok(dropped) => {
+            if dropped {
+                eprintln!("pill-hub: let go of a pill-router key the workspace holds none for");
+            }
+            dropped
+        }
+        Err(err) => {
+            eprintln!("pill-hub: a pill-router key the workspace holds none for was not let go: {err}");
+            false
+        }
+    }
+}
+
+/// Tells the record whether the hub is told of pill-router's grant broker
+/// (`hub.antigravity_broker`), with Antigravity's models as its provider
+/// lists them. Said at each start, so a broker set or unset since the last
+/// one makes or takes away the leased account. Said again by
+/// [`grants::Grants::run`] where the environment names a broker, no account
+/// is leased from it and the workspace's pill-router no longer claims
+/// Antigravity, so the leased account is back with no restart. Told of the
+/// broker while the workspace's pill-router takes its place
+/// ([`pill_proto::api::pill_router_supersedes_leased`]), the record makes
+/// none, and a leased account made before goes.
+pub(crate) async fn announce_antigravity_broker(record: &Record, on: bool, now: pill_proto::Millis) {
+    let command = antigravity_broker_command(on);
+    match record.hub(format!("antigravity-broker:{on}:{now}"), command).await {
+        Ok(applied) if matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
+        Ok(applied) if on => {
+            // A leftover leased row taken away beside the one kept is no
+            // supersede: only none left says pill-router took its place.
+            let leased_left = record.read(|store| Ok(store.all::<pill_proto::Account>()?.iter().filter(|a| a.leased).count())).await.unwrap_or(usize::MAX);
+            if retired_superseded(&applied.events, leased_left) {
+                eprintln!("pill-hub: workspace pill-router supersedes the legacy grant broker: retired leased account");
+            } else {
+                eprintln!("pill-hub: Antigravity's account is leased from the grant broker");
+            }
+        }
+        Ok(_) => eprintln!("pill-hub: the grant broker is no longer set: the account leased from it was removed"),
+        Err(err) => eprintln!("pill-hub: the record was not told of the grant broker: {err}"),
+    }
+}
+
+/// Whether the record, told of the grant broker, took a leased account away,
+/// made none and left none (`leased_left` after it): the workspace's
+/// pill-router takes its place. A leftover taken away beside the one kept
+/// leaves one, and is no supersede.
+fn retired_superseded(events: &[pill_proto::Event], leased_left: usize) -> bool {
+    let has = |kind: pill_proto::EventKind| events.iter().any(|event| event.kind == kind && event.row.kind == pill_proto::RowKind::Account);
+    leased_left == 0 && has(pill_proto::EventKind::AccountRemoved) && !has(pill_proto::EventKind::AccountAdded)
+}
+
+/// What [`announce_antigravity_broker`] sends: Antigravity's own Gemini
+/// models alone. The Claude and GPT models its subscription also lists are
+/// Claude Code's and Codex's: served from the lease too, each would run in
+/// two harnesses, so a thread, role or default naming one would no longer
+/// say which, and pill-router may refuse them.
+///
+/// Each model goes by its base name with its efforts beside it, as Claude's
+/// and Codex's do: the descriptor's slugs (`gemini-4-neon-high`,
+/// `gemini-4-neon-low`, ...) become `gemini-4-neon` at `low` to `xhigh`, and
+/// a turn names the slug for its effort to `agy` (`runner::model_named_for`).
+/// A name that is only another slug's wire id (`gemini-pro-agent`, which
+/// `gemini-3.1-pro-high` runs as) is not a model of its own.
+fn antigravity_broker_command(on: bool) -> pill_proto::Command {
+    let (models, efforts) = match on {
+        true => crate::providers::registry()
+            .find(pill_proto::ANTIGRAVITY_PROVIDER)
+            .map(|d| antigravity_base_models(&d.models))
+            .unwrap_or_default(),
+        false => Default::default(),
+    };
+    pill_proto::Command::HubAntigravityBroker(pill_proto::command::AntigravityBroker { on, models, efforts })
+}
+
+/// A slug's base name and the effort after it (`gemini-4-neon-high` is
+/// `gemini-4-neon` at `high`); a name with no known effort after a dash is
+/// its own base.
+fn split_effort(name: &str) -> (&str, Option<&str>) {
+    pill_proto::catalog::split_effort(name)
+}
+
+/// Antigravity's Gemini models by base name (each its own name there), and
+/// the efforts of those offered in more than one, in
+/// [`pill_proto::catalog::EFFORT_ORDER`].
+fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) -> (std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let gemini: Vec<(&str, &str)> = listed.iter().map(|(name, there)| (name.trim(), there.trim())).filter(|(name, _)| name.starts_with("gemini-")).collect();
+    // A name another slug runs as, with no effort of its own: an alias.
+    let wire_of_another: BTreeSet<&str> = gemini
+        .iter()
+        .filter(|(name, there)| split_effort(name).1.is_some() && name != there)
+        .map(|(_, there)| *there)
+        .collect();
+    let mut models = BTreeMap::new();
+    let mut efforts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (name, _) in &gemini {
+        let (base, effort) = split_effort(name);
+        if effort.is_none() && wire_of_another.contains(name) {
+            continue;
+        }
+        models.insert(base.to_owned(), base.to_owned());
+        if let Some(rank) = effort.and_then(pill_proto::catalog::effort_rank) {
+            efforts.entry(base.to_owned()).or_default().insert(rank);
+        }
+    }
+    let efforts = efforts
+        .into_iter()
+        .map(|(base, ranks)| (base, ranks.into_iter().map(|r| pill_proto::catalog::EFFORT_ORDER[r].to_owned()).collect()))
+        .collect();
+    (models, efforts)
+}
+
+async fn seed_harnesses(record: &Record, defaults: &config::HarnessDefaults) {
+    let files = match defaults.files() {
+        Ok(files) => files,
+        Err(why) => {
+            eprintln!("pill-hub: {why}");
+            return;
+        }
+    };
+    let Ok(harnesses) = record.read(|store| store.all::<pill_proto::Harness>()).await else { return };
+    let Some(member) = first_member(record).await else { return };
+    for (path, text) in files {
+        let file = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let Some((name, version, settings)) = file.as_ref().and_then(settings::harness_defaults) else {
+            eprintln!("pill-hub: {path} is not a harness's defaults");
+            continue;
+        };
+        // Gemini CLI is no longer supported: a table of it left in a folder
+        // of defaults is not taken (and the record drops a row an earlier
+        // hub made of it when the hub starts).
+        if pill_proto::api::harness_retired(&name) {
+            eprintln!("pill-hub: {path}: the harness {name} is no longer supported; left out");
+            continue;
+        }
+        if let Some(row) = harnesses.iter().find(|harness| harness.name == name) {
+            // A row that holds nothing of its own (added bare, never
+            // seeded) is given its shipped settings whole; any other only
+            // what upgrades it. A bare Pi row has no extension of its own to
+            // be told is behind: it is given the shipped one.
+            let bare = settings::bare_row_hydration(&row.settings, &row.from, &settings);
+            if name == "pi" && bare.is_empty() {
+                tell_pi_extension_behind(record, &row.settings, &settings).await;
+            }
+            let changes = if bare.is_empty() { settings::harness_upgrades(&name, &row.settings, &settings) } else { bare };
+            if changes.is_empty() {
+                continue;
+            }
+            let keys: Vec<&str> = changes.keys().map(String::as_str).collect();
+            let said = keys.join(", ");
+            // One id per change: the same change told again is the same
+            // command, and a later one is another.
+            let digest = {
+                use sha2::Digest;
+                let digest = sha2::Sha256::digest(serde_json::to_string(&changes).unwrap_or_default().as_bytes());
+                digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            let set = pill_proto::Command::HarnessSet(pill_proto::command::HarnessSet { harness: name.clone(), settings: changes });
+            let actor = pill_proto::Actor::Member { member: member.clone() };
+            match record.apply(pill_proto::Envelope::new(format!("harness:{name}:upgrade:{digest}"), actor, set)).await {
+                Ok(_) => eprintln!("pill-hub: harness {name}'s shipped defaults refreshed ({said})"),
+                Err(err) => eprintln!("pill-hub: harness {name}'s shipped defaults could not be refreshed: {err}"),
+            }
+            continue;
+        }
+        // Available, not added: setup offers it, and nothing installs or
+        // runs it until a member adds it.
+        let add = pill_proto::Command::HarnessAdd(pill_proto::command::HarnessAdd { name: name.clone(), icon: None, version, from: String::new(), settings, available: true });
+        let actor = pill_proto::Actor::Member { member: member.clone() };
+        match record.apply(pill_proto::Envelope::new(format!("harness:{name}"), actor, add)).await {
+            Ok(_) => eprintln!("pill-hub: harness {name} is available from its defaults"),
+            Err(err) => eprintln!("pill-hub: harness {name} could not be added from its defaults: {err}"),
+        }
+    }
+}
+
+/// A member's own copy of pill's extension for Pi is never replaced, so one
+/// that lacks what this hub's runs need ([`settings::pi_extension_behind`])
+/// is said: in the hub's log at every start, and once to the members as a
+/// notice for each such copy (the same copy told again is dropped; a copy
+/// changed and still behind is told anew).
+async fn tell_pi_extension_behind(record: &Record, have: &std::collections::BTreeMap<String, String>, shipped: &std::collections::BTreeMap<String, String>) {
+    let missing = settings::pi_extension_behind(have, shipped);
+    if missing.is_empty() {
+        return;
+    }
+    let text = settings::pi_extension_behind_notice(&missing, shipped);
+    eprintln!("pill-hub: warning: {text}");
+    let digest = {
+        use sha2::Digest;
+        let copy = settings::pi_extension_of(have).unwrap_or_default();
+        let digest = sha2::Sha256::digest(format!("{copy}\u{0}{}", missing.join("\u{0}")).as_bytes());
+        digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let key = format!("pi-extension-behind:{digest}");
+    let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
+    if let Err(err) = record.hub(format!("notice:{key}"), notice).await {
+        eprintln!("pill-hub: the notice of Pi's extension could not be written: {err}");
+    }
+}
+
+/// The workspace's first member who has not been removed: whom the hub
+/// acts as for what only a member may do at start.
+pub(crate) async fn first_member(record: &Record) -> Option<pill_proto::MemberId> {
+    let members = record.read(|store| store.all::<pill_proto::Member>()).await.ok()?;
+    let mut members: Vec<pill_proto::Member> = members.into_iter().filter(|member| !member.revoked).collect();
+    members.sort_by_key(|member| member.created_rev);
+    members.into_iter().next().map(|member| member.id)
+}
+
+/// Reads the record's nodes and devices into what a hello and a client's
+/// token are checked against. A read that fails keeps what was held but
+/// marks it not current (see [`Keys::current`]), so a token not among it is
+/// never told it is nobody's; the caller may go on, the error is logged.
+///
+/// One read at a time (`Keys::reading`), so a caller that changed a
+/// pairing gets back a read begun after its change, never one begun before
+/// it that landed last.
+pub(crate) async fn mirror(record: &Record, keys: &Keys) -> Result<(), String> {
+    let _reading = keys.reading().await;
+    read_into(record, keys).await
+}
+
+/// Reads the record's nodes and devices again only if what is held is not
+/// current: every hello that finds them stale at once waits on one read,
+/// rather than each making its own.
+pub(crate) async fn mirror_if_stale(record: &Record, keys: &Keys) {
+    if keys.current() {
+        return;
+    }
+    let _reading = keys.reading().await;
+    if keys.current() {
+        return;
+    }
+    let _ = read_into(record, keys).await;
+}
+
+/// Whether a node's hello, or its fetch of a release file, is a paired
+/// node's, checked as a device's token is (`clients::paired_device`).
+/// `Err`: the record could not be read just now, which says nothing of the
+/// node and must never be told to it as though it did.
+///
+/// The node is looked for among the nodes held in memory; while those are
+/// not the record's ([`Keys::current`]) they are read again first, and a
+/// node they still do not let in is an `Err`, not a refusal: it may have
+/// been paired since. One they let in is checked against its `Node` row in
+/// the record, so a node revoked is let in by nobody even while what is
+/// held in memory says otherwise (a refresh after the revoke that failed).
+pub(crate) async fn node_admitted(record: &Record, keys: &Keys, id: &pill_proto::NodeId, key: &str) -> Result<crate::keys::Admit, String> {
+    mirror_if_stale(record, keys).await;
+    // Taken before the node is looked up, as in `paired_device`: a fresh
+    // read landing between the two would make a miss in the stale map read
+    // as a miss in the current one.
+    let current = keys.current();
+    match keys.admits(id, key) {
+        crate::keys::Admit::Yes { .. } => node_in_record(record, id, key).await,
+        _ if !current => Err("the paired nodes could not be read just now".into()),
+        other => Ok(other),
+    }
+}
+
+/// Whether a node is let in as the record's own row of it says, read now:
+/// the row itself, never what is held in memory, so a node revoked is let
+/// in by nobody. Read on the record's point look-up readers
+/// ([`Record::read_fast`]): a hello, and the check on every line that it
+/// is still a paired node's, never wait behind the long reads of the
+/// shared queue, as a node told to wait past its hello's ten seconds
+/// dials again, and again.
+pub(crate) async fn node_in_record(record: &Record, id: &pill_proto::NodeId, key: &str) -> Result<crate::keys::Admit, String> {
+    let at = id.clone();
+    let row = record.read_fast(move |store| store.find::<pill_proto::Node>(at.as_str())).await.map_err(|err| err.to_string())?;
+    Ok(Keys::admits_row(row.as_ref(), key))
+}
+
+/// The read itself, its turn (`Keys::reading`) held by the caller.
+async fn read_into(record: &Record, keys: &Keys) -> Result<(), String> {
+    match record.read(|store| Ok((store.all::<pill_proto::Node>()?, store.all::<pill_proto::Device>()?))).await {
+        Ok((nodes, devices)) => {
+            keys.mirror(&nodes, &devices);
+            Ok(())
+        }
+        Err(err) => {
+            keys.stale();
+            eprintln!("pill-hub: the paired nodes and devices could not be read: {err}");
+            Err(err.to_string())
+        }
+    }
+}
+
+/// The first read of the record's nodes and devices, tried a few times:
+/// with none held, every node and every device would be told to dial
+/// again (`CHECK_AGAIN`) until a read worked, and this machine's node,
+/// looked up in what is held alone, paired again (`local.rs`), so a hub
+/// that cannot read them does not start.
+async fn first_mirror(record: &Record, keys: &Keys) -> Result<(), String> {
+    let mut wait = Duration::from_millis(100);
+    let mut tries = 1;
+    loop {
+        match mirror(record, keys).await {
+            Ok(()) => return Ok(()),
+            Err(err) if tries >= 5 => return Err(format!("the paired nodes and devices could not be read: {err}")),
+            Err(_) => {
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+                tries += 1;
+            }
+        }
+    }
+}
+
+/// The reviewer pairing link said at start (`Places::review_pairing`),
+/// tried a few times as the first read of pairings is: a record busy for a
+/// moment does not stop the start, one that stays so does.
+async fn review_pairing_at_start(places: &places::Places) -> Result<Vec<pill_proto::DeviceId>, String> {
+    let mut wait = Duration::from_millis(100);
+    let mut tries = 1;
+    loop {
+        match places.review_pairing().await {
+            Ok(revoked) => return Ok(revoked),
+            Err(err) if tries >= 5 => return Err(err),
+            Err(err) => {
+                eprintln!("pill-hub: reviewer pairing reconciliation failed ({err}): trying again");
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+                tries += 1;
+            }
+        }
+    }
+}
+
+/// Moves into the record, once, what the hub's own file held of pairings
+/// before the record kept them. One the record has is left as it is.
+async fn move_pairings(record: &Record, keys: &Keys) {
+    let (nodes, devices) = keys.earlier();
+    if nodes.is_empty() && devices.is_empty() {
+        return;
+    }
+    let had = record.read(|store| Ok((store.all::<pill_proto::Node>()?, store.all::<pill_proto::Device>()?))).await;
+    let Ok((have_nodes, have_devices)) = had else { return };
+    let Some(member) = first_member(record).await else { return };
+    let apply = |id: String, actor: pill_proto::Actor, command: pill_proto::Command| async move {
+        if let Err(err) = record.apply(pill_proto::Envelope::new(id.clone(), actor, command)).await {
+            eprintln!("pill-hub: {id} could not be moved into the record: {err}");
+        }
+    };
+    use pill_proto::command::{DevicePair, NodePair, OnDevice, OnNode};
+    for node in nodes.iter().filter(|node| !have_nodes.iter().any(|row| row.id == node.id)) {
+        let actor = pill_proto::Actor::Member { member: member.clone() };
+        let pair = NodePair { id: Some(node.id.clone()), name: node.name.clone(), public_key: node.public_key.clone() };
+        apply(format!("moved:{}", node.id), actor.clone(), pill_proto::Command::NodePair(pair)).await;
+        if node.revoked {
+            apply(format!("moved-revoked:{}", node.id), actor, pill_proto::Command::NodeRevoke(OnNode { node: node.id.clone() })).await;
+        }
+    }
+    for device in devices.iter().filter(|device| !have_devices.iter().any(|row| row.id == device.id)) {
+        let actor = pill_proto::Actor::Member { member: device.member.clone() };
+        let pair = DevicePair { id: Some(device.id.clone()), name: device.name.clone(), public_key: device.public_key.clone() };
+        apply(format!("moved:{}", device.id), actor.clone(), pill_proto::Command::DevicePair(pair)).await;
+        if device.revoked {
+            apply(format!("moved-revoked:{}", device.id), actor, pill_proto::Command::DeviceRevoke(OnDevice { device: device.id.clone() })).await;
+        }
+    }
+}
+
+/// How often what landed in the usage store is told to live dashboards: at
+/// most four times a second.
+const USAGE_TICK_EVERY: Duration = Duration::from_millis(250);
+
+/// Sends each tick of usage to the lines that asked for a live dashboard.
+fn usage_ticks(usage: Arc<usage::Requests>, feed: pill_sync::Feed, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(USAGE_TICK_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            for tick in usage.try_take_tick(clock.now()) {
+                feed.usage_tick(&tick);
+            }
+        }
+    })
+}
+
+/// Notes the origin of files kept before origin notes were
+/// ([`attachments::backfill_made_in`]): an ask's media as made in its
+/// thread, a reply's pictures as made in the thread that replied. Once:
+/// skipped when a pass before marked it done; a pass that cannot read the
+/// record or the transcripts, or write a note, is said and tried again at
+/// the next start.
+async fn backfill_origins(record: &Record, transcripts: &Transcripts, uploads: std::path::PathBuf) {
+    if attachments::made_in_backfilled(&uploads) {
+        return;
+    }
+    let asks = record.read(|store| Ok(store.all::<pill_proto::Ask>()?.into_iter().filter_map(|ask| Some((ask.thread.clone()?, attachments::ask_shown_ids(&ask)))).collect::<Vec<_>>())).await;
+    let asks = match asks {
+        Ok(asks) => asks,
+        Err(err) => {
+            eprintln!("pill-hub: files kept before origin notes were are not noted yet ({err}); tried again at the next start");
+            return;
+        }
+    };
+    let transcripts = transcripts.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        let mut made: Vec<(pill_proto::ThreadId, pill_proto::AttachmentId)> = asks.into_iter().flat_map(|(thread, ids)| ids.into_iter().map(move |id| (thread.clone(), id))).collect();
+        for (thread, id) in transcripts.all_kept_atts()? {
+            if let (Ok(thread), Ok(id)) = (pill_proto::ThreadId::parse(&thread), pill_proto::AttachmentId::parse(&id)) {
+                made.push((thread, id));
+            }
+        }
+        attachments::backfill_made_in(&uploads, &made)
+    })
+    .await;
+    match done {
+        Ok(Ok(0)) => {}
+        Ok(Ok(noted)) => eprintln!("pill-hub: {noted} file(s) kept before origin notes were are noted as made in the thread that kept them"),
+        Ok(Err(why)) => eprintln!("pill-hub: files kept before origin notes were are not all noted ({why}); tried again at the next start"),
+        Err(err) => eprintln!("pill-hub: files kept before origin notes were are not noted yet ({err}); tried again at the next start"),
+    }
+}
+
+/// Where cloud sandboxes' tunnelled model requests go: the hub's own
+/// gateway's loopback address (`managed`: where it listens, and on
+/// loopback), else, where the hub keeps none, the gateway it was told of
+/// (`PILL_HUB_MODELS_ADDRESS`) where that is on loopback or a wildcard
+/// ([`gateway_tunnel::tunnel_base`]). Err says why there is none: the
+/// sandboxes' threads then have no model access, and the hub says so.
+pub(crate) fn sandbox_gateway_of(managed: Option<(std::net::SocketAddr, Option<std::net::SocketAddr>)>, external: Option<&str>) -> Result<String, String> {
+    match (managed, external) {
+        (Some((_, Some(tunnel))), _) => Ok(format!("http://{tunnel}")),
+        (Some((address, None)), _) => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
+        (None, Some(external)) => gateway_tunnel::tunnel_base(external),
+        (None, None) => Err("the hub keeps no gateway for model requests and was told of none (PILL_HUB_MODELS_ADDRESS)".into()),
+    }
+}
+
+#[cfg(test)]
+mod startup_stage_tests {
+    use super::{phase::Phase, slow_stage, startup_line, StageTimer, SLOW_STARTUP_STAGE};
+    use std::time::Duration;
+
+    /// Only a stage past 2 s is said, with its name and how long it took.
+    #[test]
+    fn a_stage_of_the_start_past_two_seconds_is_said_with_its_time() {
+        assert_eq!(SLOW_STARTUP_STAGE, Duration::from_secs(2));
+        assert_eq!(slow_stage("booting:places", Duration::from_millis(1_999), &[]), None);
+        assert_eq!(slow_stage("booting:places", Duration::from_millis(2_000), &[]), None);
+        assert_eq!(slow_stage("booting:channels_start", Duration::from_millis(2_001), &[]).as_deref(), Some("pill-hub: startup stage booting:channels_start took 2001ms (>2000ms)"));
+        assert_eq!(slow_stage("binding:nodes", Duration::from_secs(31), &[]).as_deref(), Some("pill-hub: startup stage binding:nodes took 31000ms (>2000ms)"));
+    }
+
+    /// A slow stage that told its parts apart is said with each one's
+    /// time, and what none of them holds; one under the bound says nothing
+    /// of them.
+    #[test]
+    fn a_slow_stage_is_said_with_its_parts() {
+        let ms = Duration::from_millis;
+        let parts = [("file", ms(120)), ("migrate", Duration::from_micros(7)), ("curated", ms(35_000)), ("readers", ms(30))];
+        assert_eq!(
+            slow_stage("booting:record", ms(35_750), &parts).as_deref(),
+            Some("pill-hub: startup stage booting:record took 35750ms (>2000ms): file=120 curated=35000 readers=30 other=599")
+        );
+        assert_eq!(slow_stage("booting:record", ms(1_900), &parts), None);
+        // Parts measured on another clock reading may add up to more: never a panic.
+        assert_eq!(slow_stage("booting:record", ms(2_001), &[("curated", ms(2_002))]).as_deref(), Some("pill-hub: startup stage booting:record took 2001ms (>2000ms): curated=2002"));
+    }
+
+    /// The stages are the whole start: the first begins with it, and each
+    /// other the instant the one before it ends, so nothing it does is in
+    /// none of them (the 37 s a hub's start once left unsaid).
+    #[test]
+    fn the_stages_of_a_start_are_all_of_it() {
+        let mut stages = StageTimer::start(Phase::Booting { part: "starting" });
+        assert_eq!(stages.started, stages.stage.at, "the first stage begins with the start");
+        std::thread::sleep(Duration::from_millis(20));
+        stages.enter(Phase::Booting { part: "transcripts" });
+        std::thread::sleep(Duration::from_millis(5));
+        stages.enter(Phase::Booting { part: "record" });
+        stages.parts(&[("file", Duration::from_millis(1))]);
+        std::thread::sleep(Duration::from_millis(5));
+        stages.part("harnesses");
+        assert!(stages.stage.parts[1].1 >= Duration::from_millis(5), "a part is timed from the end of the one before it");
+        stages.enter(Phase::Binding { part: "nodes" });
+        let labels: Vec<&str> = stages.took.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["booting:starting", "booting:transcripts", "booting:record"]);
+        assert!(stages.took[0].1 >= Duration::from_millis(20), "what comes before the first part opened is timed too");
+        let all: Duration = stages.took.iter().map(|(_, took)| *took).sum();
+        assert_eq!(all, stages.stage.at - stages.started, "to the nanosecond, with no gap between two stages");
+    }
+
+    /// The whole start is said with each stage's time, in order, so a slow
+    /// start (A1/A2) says where it was slow.
+    #[test]
+    fn the_whole_start_is_said_with_each_stages_time() {
+        assert_eq!(startup_line(Duration::from_millis(340), &[]), "pill-hub: startup took 340ms");
+        let stages = [("booting:record".to_owned(), Duration::from_millis(21)), ("booting:gateway".to_owned(), Duration::from_micros(4_900)), ("binding:nodes".to_owned(), Duration::ZERO)];
+        assert_eq!(startup_line(Duration::from_millis(340), &stages), "pill-hub: startup took 340ms (booting:record=21 booting:gateway=4 binding:nodes=0)");
+    }
+}
+
+#[cfg(test)]
+mod sandbox_gateway_tests {
+    use super::sandbox_gateway_of;
+
+    fn at(text: &str) -> std::net::SocketAddr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn sandboxes_reach_the_managed_gateway_on_its_loopback_address() {
+        // Loopback, a wildcard, and one tailnet IP with its loopback listener.
+        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
+        assert_eq!(sandbox_gateway_of(Some((at("0.0.0.0:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
+        assert_eq!(sandbox_gateway_of(Some((at("[::]:7422"), Some(at("[::1]:7422")))), None).unwrap(), "http://[::1]:7422");
+        assert_eq!(sandbox_gateway_of(Some((at("100.64.0.10:7422"), Some(at("127.0.0.1:7422")))), Some("http://100.64.0.10:7422")).unwrap(), "http://127.0.0.1:7422");
+        // The managed gateway wins over an address the nodes are told.
+        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:1"), Some(at("127.0.0.1:1")))), Some("http://127.0.0.1:2")).unwrap(), "http://127.0.0.1:1");
+        let why = sandbox_gateway_of(Some((at("100.64.0.10:7422"), None)), Some("http://127.0.0.1:2")).unwrap_err();
+        assert!(why.contains("100.64.0.10:7422"), "{why}");
+    }
+
+    #[test]
+    fn an_external_gateway_is_taken_on_loopback_or_a_wildcard_alone() {
+        assert_eq!(sandbox_gateway_of(None, Some("http://127.0.0.1:4100")).unwrap(), "http://127.0.0.1:4100");
+        assert_eq!(sandbox_gateway_of(None, Some("http://[::1]:4100")).unwrap(), "http://[::1]:4100");
+        assert_eq!(sandbox_gateway_of(None, Some("http://0.0.0.0:4100")).unwrap(), "http://127.0.0.1:4100");
+        assert_eq!(sandbox_gateway_of(None, Some("http://[::]:4100")).unwrap(), "http://[::1]:4100");
+        for refused in ["http://100.64.0.10:7422", "http://localhost:4100", "https://127.0.0.1:4100", "http://u@127.0.0.1:4100", "http://127.0.0.1:4100/v1"] {
+            assert!(sandbox_gateway_of(None, Some(refused)).is_err(), "{refused}");
+        }
+        assert!(sandbox_gateway_of(None, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod broker_tests {
+    use super::{antigravity_broker_command, retired_superseded};
+
+    fn account_event(kind: pill_proto::EventKind, name: &str) -> pill_proto::Event {
+        pill_proto::Event {
+            seq: 1,
+            rev: pill_proto::Revision(1),
+            at: 0,
+            actor: pill_proto::Actor::Hub,
+            cause: pill_proto::Cause::Tick,
+            kind,
+            row: pill_proto::RowRef::new(pill_proto::RowKind::Account, name),
+            detail: serde_json::Value::Null,
+        }
+    }
+
+    /// Only a leased account taken away with none made and none left is said
+    /// to be pill-router's place taken: a leftover taken away beside the one
+    /// kept is not, nor is a leased account made.
+    #[test]
+    fn only_a_retire_leaving_no_leased_account_is_said_to_be_superseded() {
+        use pill_proto::EventKind::{AccountAdded, AccountRemoved};
+        let removed = [account_event(AccountRemoved, "pill-router-antigravity")];
+        assert!(retired_superseded(&removed, 0));
+        assert!(!retired_superseded(&removed, 1), "a leftover taken away beside the one kept");
+        assert!(!retired_superseded(&[account_event(AccountAdded, "pill-router-antigravity")], 1));
+        assert!(!retired_superseded(&[account_event(AccountRemoved, "pill-router-antigravity-2"), account_event(AccountAdded, "pill-router-antigravity")], 1));
+        assert!(!retired_superseded(&[], 0));
+    }
+
+    /// M1: the leased account serves Antigravity's own Gemini models alone,
+    /// never the Claude or GPT models its subscription also lists, which
+    /// would then run in two harnesses. Each goes by its base name with its
+    /// efforts beside it, as Claude's and Codex's do.
+    #[test]
+    fn the_broker_serves_antigravitys_gemini_models_alone() {
+        let pill_proto::Command::HubAntigravityBroker(on) = antigravity_broker_command(true) else { panic!("hub.antigravity_broker") };
+        assert!(on.on);
+        let bases = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-3.1-flash-image"];
+        assert_eq!(on.models.keys().map(String::as_str).collect::<Vec<_>>(), {
+            let mut sorted = bases.to_vec();
+            sorted.sort();
+            sorted
+        });
+        for base in bases {
+            assert_eq!(on.models[base], base, "{base} is its own name there");
+        }
+        let four = ["low", "medium", "high", "xhigh"];
+        let three = ["low", "medium", "high"];
+        assert_eq!(on.efforts["gemini-4-neon"], four);
+        assert_eq!(on.efforts["gemini-4-hydrogen"], four);
+        assert_eq!(on.efforts["gemini-helium"], four, "Helium, by its Cloud Code id");
+        for base in ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"] {
+            assert_eq!(on.efforts[base], three, "{base}");
+        }
+        assert_eq!(on.efforts["gemini-3.1-pro"], ["low", "high"]);
+        assert!(!on.efforts.contains_key("gemini-3.1-flash-image"), "no efforts for a model sold in none");
+        // No effort slug, and no alias of one, is a model of its own.
+        for slug in ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-helium-xhigh", "gemini-4-carbon-medium", "gemini-pro-agent", "gemini-3.1-pro-high"] {
+            assert!(!on.models.contains_key(slug), "{slug}: {:?}", on.models.keys());
+        }
+        assert!(on.models.keys().all(|m| m.starts_with("gemini-")), "{:?}", on.models.keys());
+        assert!(!on.models.keys().any(|m| m.starts_with("claude-") || m.starts_with("gpt-")), "{:?}", on.models.keys());
+        let pill_proto::Command::HubAntigravityBroker(off) = antigravity_broker_command(false) else { panic!("hub.antigravity_broker") };
+        assert!(!off.on && off.models.is_empty() && off.efforts.is_empty());
+    }
+
+    #[test]
+    fn slugs_split_into_base_and_effort() {
+        use super::split_effort;
+        assert_eq!(split_effort("gemini-4-neon-xhigh"), ("gemini-4-neon", Some("xhigh")));
+        assert_eq!(split_effort("gemini-3.1-pro-low"), ("gemini-3.1-pro", Some("low")));
+        assert_eq!(split_effort("gemini-3.1-flash-image"), ("gemini-3.1-flash-image", None));
+        assert_eq!(split_effort("gemini-pro-agent"), ("gemini-pro-agent", None));
+        assert_eq!(split_effort("-high"), ("-high", None));
+    }
+}
+
+#[cfg(test)]
+mod sweeps_tests {
+    use super::Sweeps;
+    use std::time::Duration;
+
+    /// Not over while any sweep still runs; over once every one said so.
+    #[tokio::test]
+    async fn settled_waits_for_every_sweep() {
+        let mut sweeps = Sweeps::default();
+        let (first, second) = (sweeps.add(), sweeps.add());
+        let waiting = tokio::spawn({
+            let sweeps = sweeps.clone();
+            async move { sweeps.settled().await }
+        });
+        first.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "settled before the second sweep was over");
+        second.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("settled after both were over").unwrap();
+    }
+
+    /// A sweep's task aborted (a stop, a demotion) or panicked drops its
+    /// sender: nothing more is waited for, so a settle never hangs on it.
+    #[tokio::test]
+    async fn settled_fails_open_when_a_sweep_ends_without_saying_so() {
+        let mut sweeps = Sweeps::default();
+        let aborted = sweeps.add();
+        let panicked = sweeps.add();
+        let hung = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            let _ = aborted.send(true);
+        });
+        let failed = tokio::spawn(async move {
+            if !panicked.is_closed() {
+                panic!("the sweep failed");
+            }
+            let _ = panicked.send(true);
+        });
+        assert!(failed.await.is_err());
+        hung.abort();
+        assert!(hung.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), sweeps.settled()).await.expect("settled once the sweeps ended");
+    }
+
+    /// Aborted where they are (a stop, a drain, a demotion): every sweep
+    /// spawned ends, cancelled, and a settle is over at once.
+    #[tokio::test]
+    async fn abort_all_ends_every_sweep_and_settles() {
+        let mut sweeps = Sweeps::default();
+        let (first, second) = (sweeps.add(), sweeps.add());
+        let a = sweeps.spawn(first, std::future::pending());
+        let b = sweeps.spawn(second, std::future::pending());
+        let copy = sweeps.clone();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!a.is_finished() && !b.is_finished());
+        copy.abort_all();
+        assert!(a.await.unwrap_err().is_cancelled());
+        assert!(b.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), sweeps.settled()).await.expect("settled once aborted");
+    }
+
+    /// A sweep spawned and let run says it is over.
+    #[tokio::test]
+    async fn a_spawned_sweep_says_it_is_over() {
+        let mut sweeps = Sweeps::default();
+        let over = sweeps.add();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let task = sweeps.spawn(over, async move {
+            let _ = wait.await;
+        });
+        let waiting = tokio::spawn({
+            let sweeps = sweeps.clone();
+            async move { sweeps.settled().await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "settled before the sweep ran to its end");
+        go.send(()).unwrap();
+        task.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
+    }
+
+    /// No sweep at all, one whose sender is gone, or one already over:
+    /// over at once.
+    #[tokio::test]
+    async fn settled_with_nothing_to_wait_for_is_over_at_once() {
+        tokio::time::timeout(Duration::from_secs(1), Sweeps::default().settled()).await.unwrap();
+        let mut sweeps = Sweeps::default();
+        drop(sweeps.add());
+        let over = sweeps.add();
+        over.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), sweeps.settled()).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pi_extension_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    async fn record_in(dir: &std::path::Path) -> Record {
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
+    }
+
+    async fn notices(record: &Record) -> Vec<pill_proto::Notice> {
+        record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap()
+    }
+
+    /// M5: the start's move of Git accounts reaches one the record never
+    /// moved (a record from before the move ran at a start), and a second
+    /// start changes nothing.
+    #[tokio::test]
+    async fn a_start_moves_git_accounts_never_moved_and_then_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("pill-git-move-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = record_in(&dir).await;
+        let member = record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().remove(0).id;
+        let add: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": "git_account.add", "args": { "forge": "github", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo" } } })).unwrap();
+        record.apply(pill_proto::Envelope::new("add-octo", pill_proto::Actor::Member { member }, add)).await.unwrap();
+        // As a record from before the start's move: the account, no profile.
+        {
+            let db = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            db.execute("DELETE FROM r_integration_profile", []).unwrap();
+        }
+        let profiles = |record: &Record| {
+            let record = record.clone();
+            async move { record.read(|store| store.all::<pill_proto::IntegrationProfileRow>()).await.unwrap() }
+        };
+        assert!(profiles(&record).await.is_empty());
+        migrate_legacy_git_accounts(&record, 1).await;
+        let moved = profiles(&record).await;
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].account_label, "octo");
+        assert!(moved[0].git_config.as_ref().is_some_and(|g| g.legacy_git_account.is_some()));
+        // The next start: nothing to move.
+        migrate_legacy_git_accounts(&record, 2).await;
+        let applied = record.hub(format!("{MIGRATE_LEGACY_GIT_ACCOUNTS_ID}:3"), pill_proto::Command::HubIntegrationMigrateGit(pill_proto::IntegrationMigrateGit {})).await.unwrap();
+        assert!(matches!(applied.output, pill_proto::Output::Skipped { .. }), "{:?}", applied.output);
+        assert_eq!(profiles(&record).await, moved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B123: a member's own copy of Pi's extension that lacks chat
+    /// completions is said once as a notice, never again for the same copy,
+    /// anew for a changed copy still behind, and never for pill's own copy.
+    #[tokio::test]
+    async fn a_members_own_pi_extension_behind_today_s_is_told_once_per_copy() {
+        let dir = std::env::temp_dir().join(format!("pill-pi-ext-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = record_in(&dir).await;
+        let read = |from: &str| crate::config::SHIPPED_ASSETS.iter().find(|(name, _)| *name == from).map(|(_, body)| (*body).to_owned());
+        let text = crate::config::with_bodies(include_str!("../../../harnesses/pi.json"), &read);
+        let (_, _, shipped) = settings::harness_defaults(&serde_json::from_str(&text).unwrap()).unwrap();
+        let key = "file.{home}/agent/extensions/pill.ts";
+        assert!(shipped[key].contains("openai-completions"));
+
+        // Pill's own copy: nothing said.
+        tell_pi_extension_behind(&record, &shipped, &shipped).await;
+        assert!(notices(&record).await.is_empty());
+
+        // A member's own, from before chat completions: told once.
+        let own = "export default function mine() { return 'anthropic-messages'; }\n".to_owned();
+        let have = BTreeMap::from([(key.to_owned(), own.clone())]);
+        tell_pi_extension_behind(&record, &have, &shipped).await;
+        tell_pi_extension_behind(&record, &have, &shipped).await;
+        let told = notices(&record).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].text.contains("chat completions") && told[0].text.contains("pill-extension: 2"), "{}", told[0].text);
+        assert!(told[0].key.as_deref().is_some_and(|key| key.starts_with("pi-extension-behind:")));
+
+        // Changed and still behind: told again.
+        let have = BTreeMap::from([(key.to_owned(), format!("{own}// mine, again\n"))]);
+        tell_pi_extension_behind(&record, &have, &shipped).await;
+        assert_eq!(notices(&record).await.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod proxy_default_startup_tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn record_in(dir: &std::path::Path) -> (Record, pill_proto::MemberId) {
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        std::mem::forget(transcripts);
+        (record, owner)
+    }
+
+    async fn connect(record: &Record, owner: &pill_proto::MemberId, integration: &str, proxy: Option<bool>) {
+        let connect = pill_proto::IntegrationConnect { integration_id: integration.into(), tier: pill_proto::IntegrationTier::OpenSourceCli, default_node: None, way: None, vault: None, enabled: None, capability_tiers: Vec::new() };
+        let made = record.apply(pill_proto::Envelope::new(format!("connect-{integration}"), pill_proto::Actor::Member { member: owner.clone() }, pill_proto::Command::IntegrationConnect(connect))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        if let Some(say) = proxy {
+            let update = pill_proto::IntegrationUpdate { label: None, connection: row.id.parse().unwrap(), default_node: None, way: None, vault: None, enabled: None, proxy_allowed: Some(say), clear: Vec::new(), reset_unchecked: Vec::new() };
+            record.apply(pill_proto::Envelope::new(format!("proxy-{integration}"), pill_proto::Actor::Member { member: owner.clone() }, pill_proto::Command::IntegrationUpdate(update))).await.unwrap();
+        }
+    }
+
+    /// As a record from before `#26009` holds its workspace: without the mark.
+    fn from_before(dir: &std::path::Path) {
+        let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+        raw.execute("UPDATE r_workspace SET body = json_remove(body, '$.integrations_proxy_default_migrated')", []).unwrap();
+    }
+
+    async fn told(record: &Record) -> usize {
+        record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap().into_iter().filter(|n| n.key.as_deref() == Some(integrations::PROXY_DEFAULT_NOTICE_KEY)).count()
+    }
+
+    fn catalog() -> integrations::Catalog {
+        integrations::Catalog::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+    }
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-proxy-default-{name}-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `#26009` Step 3a P2-6(a): the hub's start tells the owner once, only
+    /// on a record from before whose move opens a connection; never on a
+    /// fresh record, a second start, or a workspace of hosted servers and
+    /// owner offs alone; and an owner's off survives.
+    #[tokio::test]
+    async fn the_hub_start_tells_the_owner_once_only_when_the_move_opens_a_connection() {
+        let catalog = catalog();
+
+        // A fresh record: nothing to move, nothing told.
+        let fresh = dir("fresh");
+        let (record, owner) = record_in(&fresh).await;
+        connect(&record, &owner, "heroku", None).await;
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::AlreadyDone);
+        assert_eq!(told(&record).await, 0, "a new workspace starts on by default");
+
+        // A record from before: Heroku said nothing (opened now), Docker its owner's off (kept).
+        let upgraded = dir("upgraded");
+        let (record, owner) = record_in(&upgraded).await;
+        connect(&record, &owner, "heroku", None).await;
+        connect(&record, &owner, "docker", Some(false)).await;
+        from_before(&upgraded);
+        assert!(matches!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::Told(names) if names.len() == 1));
+        assert_eq!(told(&record).await, 1, "told once");
+        let rows = record.read(|store| store.all::<pill_proto::IntegrationConnectionRow>()).await.unwrap();
+        assert_eq!(rows.iter().find(|c| c.integration_id == "docker").unwrap().proxy_allowed, Some(false), "the owner's off survives");
+        assert_eq!(rows.iter().find(|c| c.integration_id == "heroku").unwrap().proxy_allowed, None, "nothing written");
+        // A second start: nothing more.
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::AlreadyDone);
+        assert_eq!(told(&record).await, 1, "never twice");
+
+        // Hosted servers and owner offs alone: marked done, nothing told.
+        let hosted = dir("hosted");
+        let (record, owner) = record_in(&hosted).await;
+        connect(&record, &owner, "better-stack", None).await;
+        connect(&record, &owner, "docker", Some(false)).await;
+        connect(&record, &owner, "github", None).await;
+        from_before(&hosted);
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::Recorded);
+        assert_eq!(told(&record).await, 0, "nothing it opens: nothing told");
+        let migrated = record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().integrations_proxy_default_migrated;
+        assert!(migrated, "still marked done");
+
+        for d in [fresh, upgraded, hosted] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Review 2b (`#28351`): a notice the record refuses is never said as
+    /// told. The move itself holds, so a later start does nothing.
+    #[tokio::test]
+    async fn a_notice_that_could_not_be_written_is_not_said_as_told() {
+        let catalog = catalog();
+        let upgraded = dir("notice-failed");
+        let (record, owner) = record_in(&upgraded).await;
+        connect(&record, &owner, "heroku", None).await;
+        from_before(&upgraded);
+        // The notice's command id, taken by another command: the notice is refused (`IdReused`).
+        let other = pill_proto::Command::HubIntegrationMigrateGit(pill_proto::IntegrationMigrateGit {});
+        record.hub(format!("notice:{}", integrations::PROXY_DEFAULT_NOTICE_KEY), other).await.unwrap();
+
+        let moved = integrations::migrate_proxy_default(&record, &catalog).await;
+        assert!(matches!(&moved, integrations::ProxyDefaultMove::NoticeFailed(names) if names.len() == 1), "{moved:?}");
+        assert_eq!(told(&record).await, 0, "nothing was told");
+        let migrated = record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().integrations_proxy_default_migrated;
+        assert!(migrated, "the move is recorded all the same");
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::AlreadyDone);
+        let _ = std::fs::remove_dir_all(&upgraded);
+    }
+
+    /// Review 2 P2-A: a first start that opens nothing (`turned_on: []`),
+    /// then a CLI connected, then a second start: a clean no-op, never the
+    /// same command id sent with other connections (`IdReused`). And the id
+    /// sent again with other connections replays the first answer.
+    #[tokio::test]
+    async fn a_later_start_after_new_connections_is_a_clean_no_op() {
+        let catalog = catalog();
+        let upgraded = dir("later");
+        let (record, owner) = record_in(&upgraded).await;
+        connect(&record, &owner, "better-stack", None).await;
+        from_before(&upgraded);
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::Recorded, "first start: nothing opened");
+        connect(&record, &owner, "heroku", None).await;
+        assert_eq!(integrations::migrate_proxy_default(&record, &catalog).await, integrations::ProxyDefaultMove::AlreadyDone, "second start: nothing sent");
+        assert_eq!(told(&record).await, 0);
+
+        // The command id itself, sent again naming the new CLI: the first answer, replayed.
+        let heroku = record.read(|store| store.all::<pill_proto::IntegrationConnectionRow>()).await.unwrap().into_iter().find(|c| c.integration_id == "heroku").unwrap().id;
+        let again = pill_proto::Command::HubIntegrationMigrateProxyDefault(pill_proto::IntegrationMigrateProxyDefault { turned_on: vec![heroku] });
+        let replayed = record.hub(integrations::MIGRATE_PROXY_DEFAULT_ID, again).await.unwrap_or_else(|err| panic!("never IdReused: {err}"));
+        assert!(replayed.replayed, "{replayed:?}");
+        let _ = std::fs::remove_dir_all(&upgraded);
+    }
+}

@@ -1,0 +1,106 @@
+{
+  "spec": 1,
+  "id": "dev.pill.coingecko",
+  "name": "CoinGecko",
+  "aliases": [
+    "crypto prices",
+    "cryptocurrency",
+    "coin prices",
+    "token prices",
+    "market cap"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Crypto prices, market data, exchanges and coin details",
+  "about": "Reads live and historical prices, market caps, trending coins, exchanges and token details, with no sign-in.",
+  "tags": [
+    "crypto",
+    "cryptocurrency",
+    "prices",
+    "market-data",
+    "tokens",
+    "exchanges",
+    "defi",
+    "nft",
+    "investing"
+  ],
+  "setup_url": "https://docs.coingecko.com/ai-integration/mcp-server",
+  "setup_note": "Nothing to sign in to: this is CoinGecko's free public server.",
+  "setup_steps": [
+    {
+      "text": "Press Connect. CoinGecko's public server needs no account or key."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "CoinGecko runs this server itself. Requests, and the short programs the agent writes to fetch data, run on CoinGecko's servers."
+    },
+    {
+      "title": "Shared public limits",
+      "text": "The public server is free and shared, so busy times can slow it or hit its rate limits."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.api.coingecko.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "CoinGecko (hosted, public): crypto prices, history, market caps, exchanges, tokens via search_docs + execute",
+    "recommend_when": "Use for cryptocurrency prices and market data: spot and historical prices, market caps, volumes, trending coins, exchanges, on-chain token prices and NFT floors. Research only: it trades nothing. Not for stock quotes (Alpha Vantage) or raw on-chain queries (Dune).",
+    "capability_tags": [
+      "crypto",
+      "prices",
+      "market-data",
+      "history",
+      "exchanges",
+      "tokens",
+      "nft",
+      "trending"
+    ],
+    "quick_examples": [
+      "search_docs: \"simple price for several coins in usd\"",
+      "execute: a short run(client) that calls client.simple.price.get for bitcoin and ethereum in usd",
+      "execute: market chart for solana over the last 30 days, returning only the daily closes"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: queries and the code passed to execute run at CoinGecko.",
+      "execute runs code on CoinGecko's side against its read-only data client: never put secrets, keys or the member's private data in that code.",
+      "Research and data only: no trading or wallet tools. Never present its output as advice to buy or sell.",
+      "The public server is shared and rate-limited: fetch what is needed in one execute call instead of many small ones."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.api.coingecko.com"
+    ]
+  }
+}

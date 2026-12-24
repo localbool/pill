@@ -1,0 +1,114 @@
+# The Isolated VM's guest image locks (pill/crates/node/vm/image), checked
+# against Debian's archive every week, with no build.
+#
+# debian.lock pins one moment of the archive, on snapshot.debian.org, which
+# keeps every version: a lock does not go stale as the mirrors move on. What
+# can still stop a release is that snapshot not answering, or no longer
+# giving the pinned index or a locked package's source. lock-drift runs
+# pill/scripts/tests/vm-image-sources.sh --live for x86_64 and aarch64: its
+# offline checks, then every locked package's source looked up in the pinned
+# index. A failure (a source gone, a fetch that failed, or a script check)
+# fails the run and keeps one tracking issue (label `vm-image-lock-drift`)
+# open until a run on main passes again. A Debian point release newer than
+# the image's is only a notice: refresh the locks for its security updates.
+#
+# Runners follow the repository's visibility, as integrations-cve-audit.yml:
+# public, ubuntu-24.04; a run by hand while private, Boat CI's boat-small. A
+# scheduled run's event carries no `repository` object, so it always lands
+# on ubuntu-24.04 (about a minute a week of Actions time while private).
+
+name: vm-image-lock-drift
+
+on:
+  schedule:
+    # Mondays, 05:17 UTC.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer run waits for the running one, so two never race on the tracking
+# issue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+
+jobs:
+  lock-drift:
+    name: Debian lock drift
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tools
+        run: bash pill/scripts/ci/apt-install.sh python3 curl openssl
+      - name: Check each lock against Debian's archive
+        id: drift
+        # bash -e (GitHub's default): each lock's result is an if, so both
+        # are checked; the last line fails the step on drift.
+        run: |
+          set -uo pipefail
+          image=pill/crates/node/vm/image
+          report="$RUNNER_TEMP/drift.md"
+          result=clean
+          echo "### Debian lock drift, $(date -u +%Y-%m-%d)" >"$report"
+          echo >>"$report"
+          for arch in x86_64 aarch64; do
+            log="$RUNNER_TEMP/live-$arch.log"
+            echo "::group::$arch"
+            if bash pill/scripts/tests/vm-image-sources.sh --live "$arch" >"$log" 2>&1; then
+              echo "- $arch: every source of packages.lock.$arch is in Debian's index at the pinned snapshot" >>"$report"
+            else
+              result=drift
+              echo "::error::packages.lock.$arch: the lock check failed (a source gone from the pinned index, a fetch, or a script check)"
+              {
+                echo "- **$arch: failed.** If the snapshot itself is at fault, on Linux: \`bash $image/build.sh --arch $arch --refresh-lock --snapshot <time>\` for both architectures, put the lines it prints in debian.lock, review the diff, commit it."
+                echo; echo '```'; { grep -v '^ok ' "$log" || true; } | tail -30; echo '```'
+              } >>"$report"
+            fi
+            cat "$log"
+            echo "::endgroup::"
+          done
+          pinned="$(sed -n 's/^base-files=\([0-9.]*\).*/\1/p' "$image/packages.lock.x86_64")"
+          latest="$(curl -fsSL https://deb.debian.org/debian/dists/trixie/Release | sed -n 's/^Version: *//p')" || latest=""
+          if [ -n "$latest" ] && [ "$latest" != "$pinned" ]; then
+            echo "::notice::the guest image is Debian $pinned; trixie is at $latest"
+            echo "- Debian: the image is $pinned, trixie is at $latest (not a failure: refresh the locks from a newer snapshot)" >>"$report"
+          fi
+          cat "$report" >>"$GITHUB_STEP_SUMMARY"
+          echo "result=$result" >>"$GITHUB_OUTPUT"
+          [ "$result" = clean ]
+      - name: Tracking issue
+        # On main only, and only once the check reached a verdict.
+        if: always() && github.ref == 'refs/heads/main' && steps.drift.outputs.result != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ steps.drift.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          command -v gh >/dev/null 2>&1 || { echo "::warning::no gh on this runner: no tracking issue"; exit 0; }
+          label=vm-image-lock-drift
+          gh label create "$label" --color B60205 --description "Weekly guest image lock check failed (drift, fetch, or script check)" --force >/dev/null
+          open="$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')"
+          report="$RUNNER_TEMP/drift.md"
+          printf '\n%s\n' "$RUN_URL" >>"$report"
+          if [ "$RESULT" = clean ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "The weekly guest image lock check passes again: $RUN_URL"
+          elif [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$report"
+          else
+            gh issue create --title "VM guest image: weekly lock check failed" --label "$label" --body-file "$report"
+          fi

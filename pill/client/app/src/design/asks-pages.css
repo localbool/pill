@@ -1,0 +1,137 @@
+/* Asks v2, slice 2b: a page an ask brings, read where the ask is, with its notes numbered on it and listed under it;
+   and the notes waiting on an ask's part. Notes are ink on the ground, never orange (the logo's alone). */
+
+.pgr{display:grid;gap:10px;min-width:0;margin:12px 0 0}
+/* A page's header, one line wherever it fits: its glyph and its name on the page's own left edge, its version beside
+   the name it is a version of, then what can be done with it at the line's end, on the page's right edge. Too narrow
+   for one line, the actions take the next (a web page's across its whole width, below). */
+.pgr-h{container:pgrh/inline-size;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.pgr .pgr-t{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;min-height:32px;margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text)}
+.pgr .pgr-t>.ic{flex:none;width:16px;height:16px;stroke-width:1.6;color:var(--u-text-2)}
+.pgr-t>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgr-b{flex:none;padding:0 7px;border-radius:var(--u-r-pill,999px);background:var(--step);color:var(--u-text-2);font:600 11px/18px var(--u-sans)}
+.pgr-a{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
+.pgr-a .btn{display:inline-flex;align-items:center;gap:6px}
+/* A web page's tools (PageReview `viewHost`): how it is seen (its two tracks, canvas.css `.vsg`), then Note and Full
+   screen where every other page has Add notes and Expand. A track is the tone of the buttons beside it and its part
+   in force the tone of what the ask stands on (`--step`, `--surf`: the pair every choice in the app is drawn with), on
+   the ground and on a panel alike. Note and Full screen are pressed as the tracks are (44px under a finger) and painted
+   as they are (the app's 32px button; a phone's 44px one), so the line is one height. */
+.pgr-v{display:inline-flex;flex:none;align-items:center;gap:6px;margin-inline-end:2px}
+.pgr-a.is-view{--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-track:var(--step,var(--u-step));--vt-on:var(--surf,var(--u-surf))}
+:where(html[data-u-at="phone"],.phn) .pgr-a.is-view{--vt-h:44px}
+.pgr-a.is-view>.btn{box-sizing:border-box;height:auto;min-height:var(--u-tap,32px);border:solid transparent;border-width:var(--vt-pad) 0;background-clip:padding-box}
+.pgr-a .btn:is(.pgr-note,.pgr-full)>.ic{width:16px;height:16px;stroke-width:1.6}
+/* One line too narrow for the name and the tools: the tools take the next, the page's whole width, the tracks at its
+   start under the name and Note and Full screen at its end; Full screen is then its glyph alone. */
+@container pgrh (max-width:600px){
+  .pgr-a.is-view{flex:1 1 100%;flex-wrap:nowrap;margin-left:0}
+  .pgr-a.is-view>.pgr-v{margin-inline-end:auto}
+  .pgr-a.is-view>.pgr-full{min-width:var(--u-tap,32px);padding-inline:0}
+  .pgr-a.is-view>.pgr-full>.pgr-full-w{display:none}
+}
+/* Add notes / Finish notes (and a web page's Note / Cancel) stays a secondary control in both states (Approve is the
+   ask's one primary): pressed, it keeps its quiet fill (never the filled look `.scr .btn[aria-pressed=true]` gives a
+   pressed button) and takes a ring of the text's colour inside its edge. */
+.pgr-a .btn.ton.is-on{background:var(--step);color:var(--u-text);box-shadow:inset 0 0 0 1px var(--u-text)} /* taste-skill-ignore: a pressed toggle's ring, not a border */
+/* A web page's Note stands among its tracks: pressed, it is a tone step deeper than at rest, flat, with no ring, as
+   the view's own Note is in its own bar (canvas.css). */
+.pgr-a .btn.pgr-note.is-on{background:color-mix(in srgb,var(--u-text) 18%,transparent);box-shadow:none}
+.pgr-a .btn:disabled{opacity:var(--u-dim,.45);cursor:default}
+
+/* Version 1, Version 2: one pressed, the rest flat on the step. */
+.pgr-vs{display:inline-flex;gap:2px;justify-self:start;max-width:100%;padding:2px;overflow-x:auto;border-radius:10px;background:var(--step)}
+.pgr-vs button{appearance:none;min-height:28px;padding:4px 10px;border:0;border-radius:var(--u-r-hover);background:transparent;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+.pgr-vs button:hover{color:var(--u-text)}
+.pgr-vs button.on{background:var(--u-ground);color:var(--u-text)}
+.pgr-vs button:focus-visible{outline:2px solid var(--u-text);outline-offset:1px}
+
+/* The page itself: a soft tray, a tone step from what the ask stands on (a wash of the ink, so it is a step from the
+   ground and from a panel alike) with no edge drawn round it. Its box is the one it had (the 1px that was its hairline
+   is the tray's own tone), so nothing in it moves. On a card it scrolls in its own frame; on the ask's own screen, it runs its
+   length. */
+.pgr-c{position:relative;min-width:0;padding:4px 12px 4px 34px;border:1px solid transparent;border-radius:var(--u-r-panel,12px);background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+.pgr:not(.full) .pgr-c{max-height:min(420px,60vh);overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+.pgr-c:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* Plain text has no marks, so no gutter for them. */
+.pgr-c.is-text{padding:10px 12px}
+.pgr-c .rvpg{max-width:none;padding:4px 0}
+.pgr-c.on .rvpg{cursor:crosshair}
+/* Plain text, as it is written: never read as Markdown. */
+.pgr-txt{margin:0;font:var(--u-t-code,13px/1.55 var(--u-mono));white-space:pre-wrap;overflow-wrap:anywhere;color:var(--u-text)}
+.pgr-sk{display:flex;flex-wrap:wrap;gap:8px}
+.pgr-cb{margin:0}
+
+/* Its notes: number, where, version, how each stands; then what it says, and how it was dealt with. */
+.pgn{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.pgn>li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:8px}
+.pgn>li>.rvln{margin-top:1px}
+.pgn>li.done>.rvln{background:var(--step);color:var(--u-text-2)}
+.pgn-b{min-width:0}
+/* Its line places its screen reader's `Note n,` (`.bd .sr`, held at the start edge, app.css): without a placing box of its
+   own that `.sr` stood at the start of a box outside the card, past its edge. */
+.pgn-w{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin:0;font:var(--u-t-ui);color:var(--u-text)}
+.pgn-x{margin:2px 0 0;font:var(--u-t-ui);color:var(--u-text);overflow-wrap:anywhere;white-space:pre-wrap}
+.pgn>li.done .pgn-x{color:var(--u-text-2)}
+.pgn-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin:4px 0 0;overflow-wrap:anywhere}
+.pgn-s{padding:0 6px;border-radius:6px;background:var(--step);color:var(--u-text-2);font:600 11px/18px var(--u-sans)}
+.pgn-s.fix{color:var(--u-text)}
+
+/* Marks on a page: a number where its element is; a closed note's mark steps back. */
+.rvpw{display:grid;gap:10px;width:100%;max-width:720px;place-self:start center}
+.rvn>span{display:block}
+.rvn.pin>span{rotate:45deg}
+/* An element's number sits in the gutter to its left, level with its first line. */
+.rvn.el{transform:translate(calc(-100% - 8px),-50%)}
+.rvpw .rvpg{padding-left:34px}
+.rvn.done{background:var(--step);color:var(--u-text-2)}
+.rvm.done path{opacity:.45}
+.anl li.done .anx{color:var(--u-text-2)}
+
+/* Notes waiting on an ask's part, made on what it brings: a chip each, removable. */
+.ank{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0;padding:0;list-style:none}
+.ankc{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;padding:2px 2px 2px 4px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text);font:var(--u-t-ui)}
+/* Where the note is: never narrower than its token and a few letters of the name, and the first to give way (its name)
+   before the note's words; nothing ever runs past the chip, its Remove always in reach. */
+.ankw{display:inline-flex;flex:0 3 auto;align-items:baseline;max-width:100%;color:var(--u-text-2)}
+.ankn{flex:0 1 auto;min-width:4ch;max-width:14ch}
+/* Where on the picture (Pin, Box, Whole image): never cut, whatever the name gives way. Its ` · ` is its own words'
+   (kept, not a gap), so it reads the same on screen and copied. */
+.anks{flex:none;white-space:pre}
+.ankc>.anx{flex:0 1 auto;min-width:0;max-width:22ch}
+/* A phone: two rows, so where the note is and the note's own words both read. The number, the place and Remove on the
+   first; the words under the place, across the chip, cut at its end. */
+@media (max-width:600px){
+  .ankc{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"n w x" ". t .";align-items:center;column-gap:6px;row-gap:0;width:100%;padding:4px 2px 6px 6px;border-radius:var(--u-r-panel)}
+  .ankc>.num{grid-area:n}
+  .ankc>.ankw{grid-area:w;min-width:0}
+  .ankc>.ib{grid-area:x}
+  .ankc>.anx{grid-area:t;max-width:none}
+}
+.phn .ankc{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"n w x" ". t .";align-items:center;column-gap:6px;row-gap:0;width:100%;padding:4px 2px 6px 6px;border-radius:var(--u-r-panel)}
+.phn .ankc>.num{grid-area:n}
+.phn .ankc>.ankw{grid-area:w;min-width:0}
+.phn .ankc>.ib{grid-area:x}
+.phn .ankc>.anx{grid-area:t;max-width:none}
+
+@media (pointer:coarse){.pgr-vs button{min-height:44px}}
+.phn .pgr-vs button{min-height:44px}
+@media (max-width:600px){
+  .pgr-a{margin-left:0}
+  .pgr:not(.full) .pgr-c{max-height:55vh}
+}
+/* A web page: drawn in its own frame (`.vhv`, the page alone: its tools are the header's), which has its own tray,
+   height and full screen, so none of the page's gutter, tint or scrolling frame around it (on a card or a phone
+   either). Its tray's tone and corners are a text page's and a Markdown page's (canvas.css `.vbare`), so the three read
+   as one kind of thing. */
+.pgr .pgr-c.is-html{padding:0;border:0;border-radius:0;background:none;max-height:none;overflow:visible}
+.pgr-c.is-html .viz{margin:0}
+/* On a phone, the same frame as wider, the phone's whole width, and a tall page scrolls inside its own height rather
+   than taking the reading over. */
+@media (max-width:700px){
+  .pgr-c.is-html .vhv:not(.vfull)>.vpw{max-height:min(560px,65dvh);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+}
+@media (forced-colors:active){
+  .rvn,.rvln{forced-color-adjust:none;background:CanvasText;color:Canvas}
+  .pgr-vs button.on{outline:1px solid CanvasText}
+}

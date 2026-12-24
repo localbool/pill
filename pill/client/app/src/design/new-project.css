@@ -1,0 +1,460 @@
+/* New project (project/NewProject.tsx; design del_01M9X1WXA8R5A38RW1MJ892EDX, wiki ux/new-project). Read from the
+   kit's tokens only (design/unified.css): no colour, size of type, radius or duration of its own.
+
+   The form stands in the kit's sheet (.np-sh: 620 wide on the desktop and the tablet, from the foot on the phone). It
+   holds .np-id (the project's icon and name) and .np-team (the two roles it starts with, one under the other, each a
+   Pill Pal beside its words); the sheet's foot holds the other way in and the one primary action. Two start edges
+   only: the rail (--np-rail: the icon tile, the pals) and the words beside it (the name, what it covers, each role).
+   The stepper is the Roles page's own (.nst, design/stepper.css); the model is the unified model picker's chip
+   (kit/model-picker.css). */
+
+/* ── The form ─────────────────────────────────────────────────────────────────────────────────────────────── */
+/* UX-41: 20px under the last role (16 on the phone), so the pals (the Hive's mascot, the Workhorse's tilted pill)
+   stand clear of the sheet foot's hairline and never touch it. */
+.np-form {
+  --np-rail: 52px;
+  --np-id: var(--np-rail);
+  --np-gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  min-width: 0;
+  padding-bottom: 20px;
+}
+.np-form[data-busy] {
+  cursor: progress;
+}
+
+/* What it is: the icon, then the name. One height, so the two read as one line; the name in the title's voice. */
+.np-id {
+  display: grid;
+  grid-template-columns: var(--np-rail) minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--np-gap);
+}
+.np-tile {
+  display: grid;
+  place-items: center;
+  width: var(--np-id);
+  height: var(--np-id);
+  padding: 0;
+  border: 0;
+  border-radius: 22.5%; /* the rail's own corner, so the tile is the icon the rail will show */
+  background: var(--u-step);
+  color: var(--u-text);
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 80ms var(--u-ease-out),
+    opacity 80ms linear;
+}
+.np-tile:active:not(:disabled) {
+  transform: scale(0.96);
+}
+@media (hover: hover) {
+  .np-tile:hover:not(:disabled) {
+    opacity: 0.84;
+  }
+}
+.np-tile[aria-expanded="true"] {
+  opacity: 1;
+}
+.np-tile:disabled {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+.np-tile:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.np-tile > .np-gl,
+.np-tile > .ic.np-gl {
+  width: 24px;
+  height: 24px;
+}
+.np-tile > .np-gl-none {
+  color: var(--u-text-2);
+}
+.np-tile > .np-ltr {
+  font: var(--u-t-title);
+}
+.np-tile > img.pic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.np-id > .u-input.np-name {
+  height: var(--np-id);
+  padding: 0 16px;
+  font: var(--u-t-title);
+}
+/* The name not given yet is said in the second colour at the interface's weight: it is a hint, not a title. */
+.np-id > .u-input.np-name::placeholder {
+  color: var(--u-text-2);
+  font-weight: 500;
+}
+
+/* Who starts on it. */
+.np-team {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.np-h {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.np-roles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A role: its pal on the rail, beside it the role's name, what it is for, and its two controls on one line, all on
+   the words' start edge. The two roles stand one under the other at every width, one hairline between them. */
+.np-role {
+  display: grid;
+  grid-template-columns: var(--np-rail) minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--np-gap);
+  min-width: 0;
+  padding-block: 14px;
+  border-bottom: 0;
+}
+.np-role:first-child {
+  padding-top: 10px;
+}
+.np-role:last-child {
+  padding-bottom: 4px;
+}
+.np-role + .np-role {
+  border-top: 1px solid var(--u-rule);
+}
+/* Its place is the rail's width, whether or not it has its halo yet; the pal stands in the row's middle, so its feet
+   keep clear of the hairline under it. */
+.np-pal {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  align-self: center;
+  width: var(--np-rail);
+  line-height: 0;
+}
+/* Until its picture is drawn (or with no WebGL), the pal is a quiet capsule in the text colour. */
+.np-pal :is(.ab-cap, .pps-cap) path {
+  fill: currentColor;
+}
+.np-pal {
+  color: var(--u-text-2);
+}
+.np-role-b {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-bottom: 0;
+}
+.np-role-n {
+  font: var(--u-t-name);
+}
+.np-role-h {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-wrap: balance;
+}
+/* The model and the limit side by side on one line; where they cannot be (the phone), the limit goes under the model. */
+.np-role-c {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+}
+/* On the desktop and the tablet the line never breaks: a flex line wraps a long chip whole before it would shrink it,
+   so there the chip gives way instead (its name's ellipsis) and the limit stays beside it. */
+html:not([data-u-at="phone"]) .np-role-c {
+  flex-wrap: nowrap;
+}
+/* A long model name ends in an ellipsis inside its chip: the chip never passes its column. */
+.np-role-c > .u-mp-chip {
+  min-width: 0;
+  max-width: 100%;
+}
+.np-role-c > .u-mp-chip > .u-mp-chip-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Under a finger (an iPad's, a phone's) the model's chip paints the stepper's 36 inside the same 44 that takes the tap:
+   a clear 4px border above and below, its fill kept off it (stepper.css, #19458). Wrapped, 4 between the two boxes is
+   12 between their paint. The stepper's "at once" sits close to its +, which is a 44 square round a 14px glyph. */
+@media (pointer: coarse) {
+  .np-sh .np-role-c {
+    row-gap: 4px;
+  }
+  .np-sh .np-role-c > .u-btn.u-mp-chip {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+  .np-sh .np-role-c .nst > .q {
+    position: relative;
+    z-index: 1;
+    margin-inline: -6px 0;
+    pointer-events: none;
+  }
+  .np-sh .np-role-c .nst:has(> .q) {
+    padding-inline: 0 12px;
+  }
+}
+
+/* Why the hub refused, in the form's last line. */
+.np-why {
+  margin: 0;
+}
+
+/* ── The icon picker: the shared grid (shell/IconPicker.tsx, .ikg/.ikc) on the kit's float ─────────────── */
+.np-ik {
+  --np-ik: 36px;
+  position: fixed;
+  inset: auto;
+  z-index: 70;
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  box-shadow: var(--u-shadow-pop);
+  overflow: visible;
+}
+/* Floating beside its button (not the phone's sheet): never past the window's width or the room its placement leaves
+   (app.css `--u-pop-room`), its grid scrolling inside it on a short window. */
+.np-ik:not(.np-ik-sheet, [data-presentation="sheet"]) {
+  max-width: calc(100vw - 16px);
+  max-height: var(--u-pop-room, calc(var(--app-h, 100dvh) - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.np-ik-b {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.np-ik .ikg {
+  display: grid;
+  grid-template-columns: repeat(6, var(--np-ik));
+  gap: 2px;
+  padding: 0;
+}
+.np-ik .ikc {
+  display: grid;
+  place-items: center;
+  width: var(--np-ik);
+  height: var(--np-ik);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-hover);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.np-ik .ikc > .ic {
+  width: 20px;
+  height: 20px;
+}
+.np-ik .ikc > .pic.ltr {
+  font: var(--u-t-name);
+  color: inherit;
+  background: none;
+}
+.np-ik .ikc > img.pic {
+  width: 22px;
+  height: 22px;
+  border-radius: 22.5%;
+  object-fit: cover;
+}
+.np-ik .ikc[aria-pressed="true"] {
+  background: var(--u-step);
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .np-ik .ikc:hover {
+    background: var(--u-step);
+    color: var(--u-text);
+  }
+}
+.np-ik :focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 1px;
+}
+.np-ik .q {
+  max-width: calc(6 * var(--np-ik) + 10px);
+  margin: 0;
+  color: var(--u-fault);
+  font: var(--u-t-ui);
+}
+.np-ik .lk {
+  margin: 0 4px 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .np-ik:not([data-presentation="sheet"]) {
+    animation: u-in 140ms var(--u-ease-out) both;
+  }
+}
+/* Under a finger a cell is 44 at least. */
+@media (pointer: coarse) {
+  .np-ik {
+    --np-ik: 44px;
+  }
+}
+/* On the phone it is a sheet from the foot: its grab, "Icon" and Close, then six to a row across its width. The
+   library places it (under the screen in its own scroll-snap viewport, then snapped up): no inset or transform here,
+   which would lift it off the foot, and no ring on the box that takes the focus. */
+.np-ik.np-ik-sheet,
+.np-ik[data-presentation="sheet"] {
+  width: 100%;
+  max-width: none;
+  padding: 0 16px max(12px, var(--u-safe-b));
+  border-radius: var(--u-r-panel) var(--u-r-panel) 0 0;
+  background: var(--u-panel);
+  box-shadow: var(--u-shadow-window);
+  --sheet-backdrop: var(--u-scrim);
+}
+.np-ik.np-ik-sheet:focus-visible,
+.np-ik[data-presentation="sheet"]:focus-visible {
+  outline: 0;
+}
+.np-ik-h {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 52px;
+  padding: 12px 0 0;
+  margin-inline-end: -12px;
+}
+.np-ik-h::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--u-text) 24%, transparent);
+}
+.np-ik-h > h2 {
+  margin: 0;
+  font: var(--u-t-title);
+}
+.np-ik-sheet .np-ik-b {
+  justify-items: stretch;
+  padding-top: 8px;
+}
+.np-ik-sheet .ikg {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+.np-ik-sheet .ikc {
+  width: 100%;
+  height: 48px;
+}
+.np-ik-sheet .lk {
+  justify-self: start;
+  min-height: var(--u-tap);
+}
+
+/* ── As a sheet ────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Two roles one under the other ask for no more than 620 on the desktop and the tablet; the phone's sheet keeps its
+   full width (unified.css). */
+html:not([data-u-at="phone"]) .np-sh.u-sheet[data-wide].u-sheet-in {
+  width: min(620px, calc(100% - 32px));
+}
+/* The roles' floor is the last line of the sheet's body: the action stands under it. The body scrolls, so it clips:
+   4px over the first row keeps the name's focus ring whole, and 4px under the last role holds its pal's feet (their
+   canvas sits a few pixels under its box), so the body never scrolls for them. With the form's own clearance (UX-41)
+   the last role stands 36 over the buttons (28 on the phone). */
+.np-sh .u-sheet-b {
+  position: relative;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.np-sh .u-sheet-f {
+  align-items: center;
+  padding-top: 12px;
+}
+/* The other way in keeps the sheet's start edge; the one primary action its end. */
+.np-sh .u-sheet-f > .np-agent {
+  margin-inline-end: auto;
+}
+
+/* ── The phone ─────────────────────────────────────────────────────────────────────────────────────────────── */
+html[data-u-at="phone"] {
+  .np-form {
+    --np-gap: 12px;
+    gap: 24px;
+    padding-bottom: 16px;
+  }
+  .np-sh .np-role-c {
+    row-gap: 4px;
+  }
+  .np-sh .np-role-c > .u-btn.u-mp-chip {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+  .np-sh .np-role-c .nst > .q {
+    position: relative;
+    z-index: 1;
+    margin-inline: -6px 0;
+    pointer-events: none;
+  }
+  .np-sh .np-role-c .nst:has(> .q) {
+    padding-inline: 0 12px;
+  }
+  /* The kit's phone body has no top and 8 under: 4 over the name keeps its focus ring whole, 4 under the floor holds
+     the last pal's feet; with the form's 16 and the foot's 8, the last role stands 28 over the buttons. */
+  .np-sh .u-sheet-b {
+    padding-block: 4px;
+  }
+  .np-sh .u-sheet-f {
+    padding-top: 8px;
+  }
+  .np-sh .u-sheet-f > .np-agent {
+    margin-inline-end: 0;
+  }
+}
+/* A short window with the keys up: where the kit's foot is a row of its own (unified.css; an upright Android phone
+   whose keys shrink its window), the other way in keeps the start edge again and the one primary action the end, as
+   on the desktop. On a phone really on its side the foot stands at the end of the head's row, as wide as its two
+   actions: the auto margin is 0 there. */
+@media (max-height: 500px) and (orientation: landscape) {
+  html[data-u-at="phone"][data-u-kb] .np-sh .u-sheet-f > .np-agent {
+    margin-inline-end: auto;
+  }
+}

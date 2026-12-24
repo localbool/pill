@@ -1,0 +1,120 @@
+[
+  {
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
+    "body": {
+      "type": "message",
+      "from": "@someone",
+      "text": "Hello from the provider",
+      "id": "m-1",
+      "at": 1794873600000
+    },
+    "expect": {
+      "from": {
+        "kind": "username",
+        "address": "@someone"
+      },
+      "parts": [
+        "text"
+      ]
+    }
+  },
+  {
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
+    "body": {
+      "type": "message",
+      "from": "@someone",
+      "text": "Hello, team",
+      "id": "m-2",
+      "at": 1794873601000,
+      "group": {
+        "id": "team",
+        "name": "The team",
+        "members": [
+          "@someone",
+          "@another"
+        ]
+      }
+    },
+    "expect": {
+      "from": {
+        "kind": "username",
+        "address": "@someone"
+      },
+      "parts": [
+        "text"
+      ]
+    }
+  },
+  {
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
+    "body": {
+      "type": "message",
+      "from": "@someone",
+      "text": "",
+      "id": "m-3",
+      "at": 1794873602000,
+      "file": {
+        "ref": "file-77",
+        "mime": "image/png",
+        "name": "shot.png",
+        "size": 1234
+      }
+    },
+    "expect": {
+      "from": {
+        "kind": "username",
+        "address": "@someone"
+      },
+      "parts": [
+        "image"
+      ]
+    }
+  },
+  {
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
+    "body": {
+      "type": "delivered",
+      "id": "m-0"
+    },
+    "expect": {
+      "parts": []
+    }
+  },
+  {
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
+    "body": {
+      "type": "typing",
+      "from": "@someone",
+      "on": true,
+      "at": 1794873603000
+    },
+    "expect": {
+      "parts": []
+    }
+  }
+]

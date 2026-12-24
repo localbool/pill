@@ -1,0 +1,100 @@
+{
+  "folder": "~/.pi/agent/sessions",
+  "place_in": "{home}/agent/sessions",
+  "files": "*/*_{id}.jsonl",
+  "at": "/timestamp",
+  "folder_at": [
+    {
+      "when": {
+        "/type": "session"
+      },
+      "at": "/cwd"
+    }
+  ],
+  "title_at": [
+    {
+      "when": {
+        "/type": "session_info"
+      },
+      "at": "/name"
+    }
+  ],
+  "lines": [
+    {
+      "when": {
+        "/type": "message",
+        "/message/role": "user"
+      },
+      "each": "/message/content",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "person",
+            "text": "/text"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/type": "message",
+        "/message/role": "assistant"
+      },
+      "each": "/message/content",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "agent",
+            "text": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "thinking"
+          },
+          "entry": {
+            "from": "agent",
+            "thinking": "/thinking"
+          }
+        },
+        {
+          "when": {
+            "/type": "toolCall"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/name",
+            "input": "/arguments",
+            "call": "/id"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/type": "message",
+        "/message/role": "toolResult"
+      },
+      "entry": {
+        "output_of": "/message/toolCallId",
+        "output": "/message/content",
+        "failed": "/message/isError"
+      }
+    },
+    {
+      "when": {
+        "/type": "compaction"
+      },
+      "entry": {
+        "note": "Compacted",
+        "text": "/summary"
+      }
+    }
+  ]
+}

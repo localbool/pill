@@ -1,0 +1,799 @@
+//! `pill-hub dictation-worker`: a Parakeet model kept loaded between
+//! recordings, in a child process of the hub's own, crash-isolated from it.
+//!
+//! The hub starts it as `pill-hub dictation-worker --lib <path>` (its own
+//! program, `std::env::current_exe()`), with anonymous pipes for standard
+//! input and output and nothing else: no port, no socket, no scratch file.
+//! It loads `k2-fsa/sherpa-onnx`'s C library (`libsherpa-onnx-c-api`, the
+//! pinned v2.0.3, and the `libonnxruntime` beside it) with `dlopen`,
+//! refuses any other version ([`ABI_VERSION`]), and then speaks one JSON
+//! line at a time:
+//!
+//! 1. `{"op":"init","encoder":..,"decoder":..,"joiner":..,"tokens":..,
+//!    "threads":N,"model_type":"nemo_transducer","provider":"cpu"}`,
+//!    answered `{"ok":true}` once the recognizer is made (or
+//!    `{"ok":false,"error":..}`, and it exits);
+//! 2. then, until standard input ends, `{"op":"transcribe","id":I,
+//!    "sample_rate":16000,"samples":N}` followed by exactly `N` little-endian
+//!    `f32` samples (`N * 4` bytes), answered `{"ok":true,"id":I,"text":..}`:
+//!    the hub's own id for the recording back with its words, so an answer
+//!    is never taken for another recording's. The same recognizer serves
+//!    every recording.
+//!
+//! Standard input ending (the hub gone, or the pipe closed to reap it) ends
+//! the worker: the recognizer is destroyed and it exits 0.
+//!
+//! Before any library is loaded, the protocol's standard output is moved
+//! to a descriptor of its own and descriptor 1 pointed at standard error,
+//! so nothing a C or C++ library prints can ever be read as an answer.
+//!
+//! `pill-hub dictation-worker --check-lib <path>` loads the library the
+//! same way, checks its version and every symbol, and answers
+//! `{"ok":true,"version":"2.0.3"}`: how the hub checks a library it
+//! installs before it is kept.
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde_json::{json, Value};
+
+/// The hub's hidden subcommand for the worker.
+pub const SUBCOMMAND: &str = "dictation-worker";
+
+/// The only `SherpaOnnxGetVersionStr()` the structures here match.
+pub const ABI_VERSION: &str = "2.0.3";
+
+/// The most samples one recording may hold: ten minutes at 16 kHz
+/// ([`crate::dictation::WAV_SECONDS`]).
+pub const SAMPLES_MOST: u64 = crate::dictation::WAV_SECONDS as u64 * 16_000;
+
+/// The rates a recording may come at.
+pub const RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
+
+/// The longest line read from the hub.
+const LINE_MOST: u64 = 64 * 1024;
+
+/// The ONNX Runtime library loaded first, beside the C library, so the C
+/// library finds it whatever its own search path says.
+#[cfg(target_os = "macos")]
+pub const ORT_NAMES: &[&str] = &["libonnxruntime.dylib"];
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const ORT_NAMES: &[&str] = &["libonnxruntime.so"];
+#[cfg(windows)]
+pub const ORT_NAMES: &[&str] = &["onnxruntime.dll"];
+
+// ------------------------------------------------------------- the ABI
+//
+// `sherpa-onnx/c-api/c-api.h` at v2.0.3, field for field: every structure
+// `SherpaOnnxOfflineRecognizerConfig` holds, in order, with C's own types.
+// It is zeroed whole first (null pointers and zeros are the library's
+// defaults), then the fields a NeMo transducer needs are set.
+
+type CStrPtr = *const c_char;
+
+/// `SherpaOnnxFeatureConfig`.
+#[repr(C)]
+pub struct FeatureConfig {
+    pub sample_rate: i32,
+    pub feature_dim: i32,
+}
+
+/// `SherpaOnnxOfflineTransducerModelConfig`.
+#[repr(C)]
+pub struct TransducerModelConfig {
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+    pub joiner: CStrPtr,
+}
+
+/// Every model configuration of one file alone: `Paraformer`,
+/// `NemoEncDecCtc`, `Tdnn`, `Dolphin`, `ZipformerCtc`, `WenetCtc`,
+/// `OmnilingualAsrCtc`, `MedAsrCtc`, `FireRedAsrCtc` (`const char *model`).
+#[repr(C)]
+pub struct OneFileModelConfig {
+    pub model: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineWhisperModelConfig`.
+#[repr(C)]
+pub struct WhisperModelConfig {
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+    pub language: CStrPtr,
+    pub task: CStrPtr,
+    pub tail_paddings: i32,
+    pub enable_token_timestamps: i32,
+    pub enable_segment_timestamps: i32,
+}
+
+/// `SherpaOnnxOfflineSenseVoiceModelConfig`.
+#[repr(C)]
+pub struct SenseVoiceModelConfig {
+    pub model: CStrPtr,
+    pub language: CStrPtr,
+    pub use_itn: i32,
+}
+
+/// `SherpaOnnxOfflineMoonshineModelConfig`.
+#[repr(C)]
+pub struct MoonshineModelConfig {
+    pub preprocessor: CStrPtr,
+    pub encoder: CStrPtr,
+    pub uncached_decoder: CStrPtr,
+    pub cached_decoder: CStrPtr,
+    pub merged_decoder: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineFireRedAsrModelConfig`.
+#[repr(C)]
+pub struct FireRedAsrModelConfig {
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineCanaryModelConfig`.
+#[repr(C)]
+pub struct CanaryModelConfig {
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+    pub src_lang: CStrPtr,
+    pub tgt_lang: CStrPtr,
+    pub use_pnc: i32,
+}
+
+/// `SherpaOnnxOfflineFunASRNanoModelConfig`.
+#[repr(C)]
+pub struct FunAsrNanoModelConfig {
+    pub encoder_adaptor: CStrPtr,
+    pub llm: CStrPtr,
+    pub embedding: CStrPtr,
+    pub tokenizer: CStrPtr,
+    pub system_prompt: CStrPtr,
+    pub user_prompt: CStrPtr,
+    pub max_new_tokens: i32,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub seed: i32,
+    pub language: CStrPtr,
+    pub itn: i32,
+    pub hotwords: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineQwen3ASRModelConfig`.
+#[repr(C)]
+pub struct Qwen3AsrModelConfig {
+    pub conv_frontend: CStrPtr,
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+    pub tokenizer: CStrPtr,
+    pub max_total_len: i32,
+    pub max_new_tokens: i32,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub seed: i32,
+    pub hotwords: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineCohereTranscribeModelConfig`.
+#[repr(C)]
+pub struct CohereTranscribeModelConfig {
+    pub encoder: CStrPtr,
+    pub decoder: CStrPtr,
+    pub language: CStrPtr,
+    pub use_punct: i32,
+    pub use_itn: i32,
+}
+
+/// `SherpaOnnxOfflineModelConfig`.
+#[repr(C)]
+pub struct ModelConfig {
+    pub transducer: TransducerModelConfig,
+    pub paraformer: OneFileModelConfig,
+    pub nemo_ctc: OneFileModelConfig,
+    pub whisper: WhisperModelConfig,
+    pub tdnn: OneFileModelConfig,
+    pub tokens: CStrPtr,
+    pub num_threads: i32,
+    pub debug: i32,
+    pub provider: CStrPtr,
+    pub model_type: CStrPtr,
+    pub modeling_unit: CStrPtr,
+    pub bpe_vocab: CStrPtr,
+    pub telespeech_ctc: CStrPtr,
+    pub sense_voice: SenseVoiceModelConfig,
+    pub moonshine: MoonshineModelConfig,
+    pub fire_red_asr: FireRedAsrModelConfig,
+    pub dolphin: OneFileModelConfig,
+    pub zipformer_ctc: OneFileModelConfig,
+    pub canary: CanaryModelConfig,
+    pub wenet_ctc: OneFileModelConfig,
+    pub omnilingual: OneFileModelConfig,
+    pub medasr: OneFileModelConfig,
+    pub funasr_nano: FunAsrNanoModelConfig,
+    pub fire_red_asr_ctc: OneFileModelConfig,
+    pub qwen3_asr: Qwen3AsrModelConfig,
+    pub cohere_transcribe: CohereTranscribeModelConfig,
+}
+
+/// `SherpaOnnxOfflineLMConfig`.
+#[repr(C)]
+pub struct LmConfig {
+    pub model: CStrPtr,
+    pub scale: f32,
+}
+
+/// `SherpaOnnxHomophoneReplacerConfig`.
+#[repr(C)]
+pub struct HomophoneReplacerConfig {
+    pub dict_dir: CStrPtr,
+    pub lexicon: CStrPtr,
+    pub rule_fsts: CStrPtr,
+}
+
+/// `SherpaOnnxOfflineCtcFstDecoderConfig`.
+#[repr(C)]
+pub struct CtcFstDecoderConfig {
+    pub graph: CStrPtr,
+    pub max_active: i32,
+}
+
+/// `SherpaOnnxOfflineRecognizerConfig`.
+#[repr(C)]
+pub struct OfflineRecognizerConfig {
+    pub feat_config: FeatureConfig,
+    pub model_config: ModelConfig,
+    pub lm_config: LmConfig,
+    pub decoding_method: CStrPtr,
+    pub max_active_paths: i32,
+    pub hotwords_file: CStrPtr,
+    pub hotwords_score: f32,
+    pub rule_fsts: CStrPtr,
+    pub rule_fars: CStrPtr,
+    pub blank_penalty: f32,
+    pub hr: HomophoneReplacerConfig,
+    pub ctc_fst_decoder_config: CtcFstDecoderConfig,
+}
+
+/// `SherpaOnnxOfflineRecognizerResult`: its first field alone is read
+/// (through the library's own pointer, never made or copied here).
+#[repr(C)]
+pub struct RecognizerResult {
+    pub text: CStrPtr,
+}
+
+type Handle = *const c_void;
+
+/// The C library's functions, resolved by name.
+// Never made on Windows, where the library is not loaded yet.
+#[cfg_attr(windows, allow(dead_code))]
+struct Api {
+    version: unsafe extern "C" fn() -> CStrPtr,
+    create: unsafe extern "C" fn(*const OfflineRecognizerConfig) -> Handle,
+    destroy: unsafe extern "C" fn(Handle),
+    create_stream: unsafe extern "C" fn(Handle) -> Handle,
+    destroy_stream: unsafe extern "C" fn(Handle),
+    accept: unsafe extern "C" fn(Handle, i32, *const f32, i32),
+    decode: unsafe extern "C" fn(Handle, Handle),
+    result: unsafe extern "C" fn(Handle) -> *const RecognizerResult,
+    destroy_result: unsafe extern "C" fn(*const RecognizerResult),
+}
+
+/// The symbols the worker resolves, all of them before any is called.
+pub const SYMBOLS: [&str; 9] = [
+    "SherpaOnnxGetVersionStr",
+    "SherpaOnnxCreateOfflineRecognizer",
+    "SherpaOnnxDestroyOfflineRecognizer",
+    "SherpaOnnxCreateOfflineStream",
+    "SherpaOnnxDestroyOfflineStream",
+    "SherpaOnnxAcceptWaveformOffline",
+    "SherpaOnnxDecodeOfflineStream",
+    "SherpaOnnxGetOfflineStreamResult",
+    "SherpaOnnxDestroyOfflineRecognizerResult",
+];
+
+#[cfg(unix)]
+fn dl_error() -> String {
+    // SAFETY: dlerror returns null or a NUL-terminated string the loader owns.
+    let said = unsafe { libc::dlerror() };
+    if said.is_null() {
+        "unknown loader error".into()
+    } else {
+        // SAFETY: not null, NUL-terminated (above).
+        unsafe { CStr::from_ptr(said) }.to_string_lossy().into_owned()
+    }
+}
+
+/// A library opened with `dlopen`: never closed, as the process ends with it.
+#[cfg(unix)]
+fn dl_open(path: &Path, flags: libc::c_int) -> Result<*mut c_void, String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{}: not a path", path.display()))?;
+    // SAFETY: a NUL-terminated path; the handle is kept for the process's life.
+    let handle = unsafe { libc::dlopen(name.as_ptr(), flags) };
+    if handle.is_null() {
+        return Err(format!("{} could not be loaded: {}", path.display(), dl_error()));
+    }
+    Ok(handle)
+}
+
+/// A symbol as a function pointer of type `F`.
+///
+/// # Safety
+/// `F` must be the symbol's own C signature.
+#[cfg(unix)]
+unsafe fn dl_sym<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, String> {
+    let c = CString::new(name).map_err(|_| format!("`{name}`"))?;
+    // SAFETY: a handle dlopen returned and a NUL-terminated name.
+    let found = unsafe { libc::dlsym(handle, c.as_ptr()) };
+    if found.is_null() {
+        return Err(format!("the library has no `{name}`"));
+    }
+    assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*mut c_void>());
+    // SAFETY: a function pointer is a data pointer's size on every platform
+    // the hub runs on (checked above), and the caller names its signature.
+    Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&found) })
+}
+
+/// The C library at `lib`, its ONNX Runtime beside it loaded first, every
+/// symbol resolved and its version checked: [`ABI_VERSION`] alone. Windows
+/// loads none yet: the worker fails closed there.
+#[cfg(windows)]
+fn load(lib: &Path) -> Result<Api, String> {
+    Err(format!("{}: the local dictation worker is not supported on Windows yet", lib.display()))
+}
+
+/// The C library at `lib`, its ONNX Runtime beside it loaded first, every
+/// symbol resolved and its version checked: [`ABI_VERSION`] alone.
+#[cfg(unix)]
+fn load(lib: &Path) -> Result<Api, String> {
+    if let Some(dir) = lib.parent() {
+        for name in ORT_NAMES {
+            let ort = dir.join(name);
+            if ort.is_file() {
+                dl_open(&ort, libc::RTLD_NOW | libc::RTLD_GLOBAL)?;
+            }
+        }
+    }
+    let handle = dl_open(lib, libc::RTLD_NOW | libc::RTLD_LOCAL)?;
+    // SAFETY: each signature is c-api.h v2.0.3's own; the version is
+    // checked before any but `SherpaOnnxGetVersionStr` is called.
+    let api = unsafe {
+        Api {
+            version: dl_sym(handle, SYMBOLS[0])?,
+            create: dl_sym(handle, SYMBOLS[1])?,
+            destroy: dl_sym(handle, SYMBOLS[2])?,
+            create_stream: dl_sym(handle, SYMBOLS[3])?,
+            destroy_stream: dl_sym(handle, SYMBOLS[4])?,
+            accept: dl_sym(handle, SYMBOLS[5])?,
+            decode: dl_sym(handle, SYMBOLS[6])?,
+            result: dl_sym(handle, SYMBOLS[7])?,
+            destroy_result: dl_sym(handle, SYMBOLS[8])?,
+        }
+    };
+    // SAFETY: resolved above; it takes nothing and returns a static string.
+    let version = unsafe { (api.version)() };
+    let version = if version.is_null() {
+        String::new()
+    } else {
+        // SAFETY: not null; the library's own NUL-terminated string.
+        unsafe { CStr::from_ptr(version) }.to_string_lossy().into_owned()
+    };
+    if version != ABI_VERSION {
+        return Err(format!("the library is sherpa-onnx `{version}`, not {ABI_VERSION}: its structures may differ, so it is never called"));
+    }
+    Ok(api)
+}
+
+// ----------------------------------------------------------- protocol
+
+/// The worker's first line.
+#[derive(Debug, serde::Deserialize)]
+pub struct Init {
+    pub op: String,
+    pub encoder: String,
+    pub decoder: String,
+    pub joiner: String,
+    pub tokens: String,
+    pub threads: i32,
+    #[serde(default = "nemo_transducer")]
+    pub model_type: String,
+    #[serde(default = "cpu")]
+    pub provider: String,
+}
+
+fn nemo_transducer() -> String {
+    "nemo_transducer".into()
+}
+
+fn cpu() -> String {
+    "cpu".into()
+}
+
+/// What writes speech down in the worker: the C library, or a stand-in in
+/// the protocol's own tests.
+pub trait Engine {
+    fn init(&mut self, init: &Init) -> Result<(), String>;
+    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String>;
+}
+
+/// The C library's recognizer: made once, used for every recording.
+struct Sherpa {
+    api: Api,
+    recognizer: Handle,
+}
+
+impl Engine for Sherpa {
+    fn init(&mut self, init: &Init) -> Result<(), String> {
+        let text = |s: &str| CString::new(s).map_err(|_| "a path holds a NUL".to_owned());
+        let (encoder, decoder, joiner, tokens) = (text(&init.encoder)?, text(&init.decoder)?, text(&init.joiner)?, text(&init.tokens)?);
+        let (model_type, provider) = (text(&init.model_type)?, text(&init.provider)?);
+        let greedy = text("greedy_search")?;
+        // SAFETY: every field is a pointer, an integer or a float, for which
+        // all zeros is valid (null, 0): the library's defaults.
+        let mut config: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        config.feat_config = FeatureConfig { sample_rate: 16_000, feature_dim: 80 };
+        config.model_config.transducer = TransducerModelConfig { encoder: encoder.as_ptr(), decoder: decoder.as_ptr(), joiner: joiner.as_ptr() };
+        config.model_config.tokens = tokens.as_ptr();
+        config.model_config.num_threads = init.threads;
+        config.model_config.debug = 0;
+        config.model_config.provider = provider.as_ptr();
+        config.model_config.model_type = model_type.as_ptr();
+        config.decoding_method = greedy.as_ptr();
+        // SAFETY: a whole v2.0.3 config whose strings outlive the call (the
+        // library copies them).
+        let recognizer = unsafe { (self.api.create)(&config) };
+        if recognizer.is_null() {
+            return Err("sherpa-onnx could not make a recognizer of the model (its files, or its type)".into());
+        }
+        self.recognizer = recognizer;
+        Ok(())
+    }
+
+    fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+        if self.recognizer.is_null() {
+            return Err("no recognizer".into());
+        }
+        let n = i32::try_from(samples.len()).map_err(|_| "too many samples".to_owned())?;
+        let rate = i32::try_from(rate).map_err(|_| "a rate out of range".to_owned())?;
+        // SAFETY: the recognizer made above; the stream and result are the
+        // library's, destroyed here before the next.
+        unsafe {
+            let stream = (self.api.create_stream)(self.recognizer);
+            if stream.is_null() {
+                return Err("sherpa-onnx could not make a stream".into());
+            }
+            (self.api.accept)(stream, rate, samples.as_ptr(), n);
+            (self.api.decode)(self.recognizer, stream);
+            let result = (self.api.result)(stream);
+            let text = if result.is_null() || (*result).text.is_null() { String::new() } else { CStr::from_ptr((*result).text).to_string_lossy().into_owned() };
+            if !result.is_null() {
+                (self.api.destroy_result)(result);
+            }
+            (self.api.destroy_stream)(stream);
+            Ok(text)
+        }
+    }
+}
+
+impl Drop for Sherpa {
+    fn drop(&mut self) {
+        if !self.recognizer.is_null() {
+            // SAFETY: made by `create`, destroyed once.
+            unsafe { (self.api.destroy)(self.recognizer) };
+            self.recognizer = std::ptr::null();
+        }
+    }
+}
+
+/// One line from the hub, at most [`LINE_MOST`] bytes: none at the end
+/// of its input.
+fn line(input: &mut impl BufRead) -> Result<Option<Value>, String> {
+    let mut buf = Vec::new();
+    let n = input.by_ref().take(LINE_MOST).read_until(b'\n', &mut buf).map_err(|err| err.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() != Some(&b'\n') {
+        return Err(if n as u64 >= LINE_MOST { "a line over the limit".into() } else { "the input ended within a line".into() });
+    }
+    serde_json::from_slice(&buf).map(Some).map_err(|err| format!("not a JSON line: {err}"))
+}
+
+fn answer(out: &mut impl Write, value: &Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+    line.push(b'\n');
+    out.write_all(&line).and_then(|()| out.flush()).map_err(|err| err.to_string())
+}
+
+/// The worker's protocol over `input` and `out`, with `engine`: the init
+/// line, then recordings until `input` ends. `Ok` once it ends cleanly;
+/// `Err` (said to the hub first, where it still listens) on anything the
+/// stream cannot go on from.
+pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
+    let fail = |out: &mut dyn Write, why: String| -> Result<(), String> {
+        let mut line = serde_json::to_vec(&json!({ "ok": false, "error": why })).unwrap_or_default();
+        line.push(b'\n');
+        let _ = out.write_all(&line).and_then(|()| out.flush());
+        Err(why)
+    };
+    let first = match line(input) {
+        Ok(Some(first)) => first,
+        Ok(None) => return Ok(()),
+        Err(why) => return fail(out, why),
+    };
+    let init: Init = match serde_json::from_value(first) {
+        Ok(init) => init,
+        Err(err) => return fail(out, format!("not an init line: {err}")),
+    };
+    if init.op != "init" {
+        return fail(out, format!("`{}` before `init`", init.op));
+    }
+    if !(1..=64).contains(&init.threads) {
+        return fail(out, format!("{} threads", init.threads));
+    }
+    if let Err(why) = engine.init(&init) {
+        return fail(out, why);
+    }
+    answer(out, &json!({ "ok": true }))?;
+    loop {
+        let head = match line(input) {
+            Ok(Some(head)) => head,
+            Ok(None) => return Ok(()),
+            Err(why) => return fail(out, why),
+        };
+        if head["op"].as_str() != Some("transcribe") {
+            return fail(out, format!("`{}` is not an op the worker takes", head["op"]));
+        }
+        let Some(id) = head["id"].as_u64() else { return fail(out, "a recording with no id".into()) };
+        let rate = head["sample_rate"].as_u64().and_then(|r| u32::try_from(r).ok()).filter(|r| RATES.contains(r));
+        let Some(rate) = rate else { return fail(out, format!("a rate of {} Hz", head["sample_rate"])) };
+        let Some(n) = head["samples"].as_u64().filter(|n| *n <= SAMPLES_MOST) else {
+            return fail(out, format!("{} samples, over the {SAMPLES_MOST} a recording may hold", head["samples"]));
+        };
+        let mut bytes = vec![0u8; n as usize * 4];
+        if let Err(err) = input.read_exact(&mut bytes) {
+            return fail(out, format!("the samples were cut short: {err}"));
+        }
+        let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        drop(bytes);
+        let said = if samples.is_empty() { Ok(String::new()) } else { engine.transcribe(rate, &samples) };
+        match said {
+            Ok(text) => answer(out, &json!({ "ok": true, "id": id, "text": text }))?,
+            Err(why) => return fail(out, why),
+        }
+    }
+}
+
+/// Moves standard output to a descriptor of its own (close-on-exec) and
+/// points descriptor 1 at standard error: the protocol's output, apart
+/// from anything a library prints.
+#[cfg(windows)]
+pub fn protect_stdout() -> std::io::Result<std::fs::File> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the local dictation worker is not supported on Windows yet"))
+}
+
+/// Moves standard output apart (Unix): see the Windows twin.
+#[cfg(unix)]
+pub fn protect_stdout() -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd as _;
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain descriptor calls; the new descriptor is owned by the
+    // File made of it alone.
+    unsafe {
+        let fd = libc::dup(1);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 || libc::dup2(2, 1) < 0 {
+            let err = std::io::Error::last_os_error();
+            libc::close(fd);
+            return Err(err);
+        }
+        Ok(std::fs::File::from_raw_fd(fd))
+    }
+}
+
+/// `pill-hub dictation-worker <args>`: `--lib <path>` serves, `--check-lib
+/// <path>` checks a library.
+pub fn main(args: &[String]) -> ExitCode {
+    let mut proto = match protect_stdout() {
+        Ok(proto) => proto,
+        Err(err) => {
+            eprintln!("pill-hub: dictation-worker: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let (flag, lib) = match args {
+        [flag, lib] if flag == "--lib" || flag == "--check-lib" => (flag.as_str(), PathBuf::from(lib)),
+        _ => {
+            eprintln!("usage: pill-hub dictation-worker --lib <libsherpa-onnx-c-api> | --check-lib <libsherpa-onnx-c-api>");
+            return ExitCode::from(2);
+        }
+    };
+    let api = match load(&lib) {
+        Ok(api) => api,
+        Err(why) => {
+            eprintln!("pill-hub: dictation-worker: {why}");
+            let _ = answer(&mut proto, &json!({ "ok": false, "error": why }));
+            return ExitCode::from(1);
+        }
+    };
+    if flag == "--check-lib" {
+        return match answer(&mut proto, &json!({ "ok": true, "version": ABI_VERSION })) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        };
+    }
+    let mut engine = Sherpa { api, recognizer: std::ptr::null() };
+    let stdin = std::io::stdin();
+    let mut input = std::io::BufReader::with_capacity(1 << 20, stdin.lock());
+    let mut out = std::io::BufWriter::new(proto);
+    let done = serve(&mut engine, &mut input, &mut out);
+    drop(engine);
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("pill-hub: dictation-worker: {why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in engine: says how many samples it heard, at what rate, and
+    /// how many times it was made.
+    #[derive(Default)]
+    struct Counts {
+        inits: usize,
+        heard: Vec<(u32, usize)>,
+        fail_on: Option<usize>,
+    }
+
+    impl Engine for Counts {
+        fn init(&mut self, init: &Init) -> Result<(), String> {
+            if init.encoder.is_empty() {
+                return Err("no encoder".into());
+            }
+            self.inits += 1;
+            Ok(())
+        }
+        fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<String, String> {
+            if self.fail_on == Some(samples.len()) {
+                return Err("it broke".into());
+            }
+            self.heard.push((rate, samples.len()));
+            Ok(format!("{} at {rate}, first {}", samples.len(), samples[0]))
+        }
+    }
+
+    fn init_line() -> Vec<u8> {
+        b"{\"op\":\"init\",\"encoder\":\"e\",\"decoder\":\"d\",\"joiner\":\"j\",\"tokens\":\"t\",\"threads\":2}\n".to_vec()
+    }
+
+    fn recording(rate: u32, samples: &[f32]) -> Vec<u8> {
+        recording_as(samples.len() as u64 + u64::from(rate), rate, samples)
+    }
+
+    fn recording_as(id: u64, rate: u32, samples: &[f32]) -> Vec<u8> {
+        let mut out = format!("{{\"op\":\"transcribe\",\"id\":{id},\"sample_rate\":{rate},\"samples\":{}}}\n", samples.len()).into_bytes();
+        for s in samples {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        out
+    }
+
+    fn answers(out: &[u8]) -> Vec<Value> {
+        out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).unwrap()).collect()
+    }
+
+    /// One init, then every recording through the same engine, each answer
+    /// a line; the input ending is a clean end.
+    #[test]
+    fn one_recognizer_serves_every_recording_until_the_input_ends() {
+        let mut input = init_line();
+        input.extend(recording_as(1, 16_000, &[0.25, 0.5, -0.5]));
+        input.extend(recording_as(2, 16_000, &[]));
+        input.extend(recording_as(3, 48_000, &[1.0; 7]));
+        let mut engine = Counts::default();
+        let mut out = Vec::new();
+        serve(&mut engine, &mut input.as_slice(), &mut out).unwrap();
+        assert_eq!(engine.inits, 1);
+        assert_eq!(engine.heard, [(16_000, 3), (48_000, 7)]);
+        let said = answers(&out);
+        assert_eq!(said[0], json!({ "ok": true }));
+        assert_eq!(said[1], json!({ "ok": true, "id": 1, "text": "3 at 16000, first 0.25" }));
+        assert_eq!(said[2], json!({ "ok": true, "id": 2, "text": "" }));
+        assert_eq!((said[3]["id"].as_u64(), said[3]["text"].as_str()), (Some(3), Some("7 at 48000, first 1")));
+        // No init at all: a clean end, nothing said.
+        let mut out = Vec::new();
+        serve(&mut Counts::default(), &mut b"".as_slice(), &mut out).unwrap();
+        assert!(out.is_empty());
+    }
+
+    /// Anything the stream cannot go on from is said, then ends the worker.
+    #[test]
+    fn a_bad_line_rate_count_or_cut_short_recording_is_said_and_ends_it() {
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            (b"{\"op\":\"transcribe\"}\n".to_vec(), "not an init line"),
+            (b"{\"op\":\"go\",\"encoder\":\"e\",\"decoder\":\"d\",\"joiner\":\"j\",\"tokens\":\"t\",\"threads\":2}\n".to_vec(), "before `init`"),
+            (b"{\"op\":\"init\",\"encoder\":\"\",\"decoder\":\"d\",\"joiner\":\"j\",\"tokens\":\"t\",\"threads\":2}\n".to_vec(), "no encoder"),
+            (b"{\"op\":\"init\",\"encoder\":\"e\",\"decoder\":\"d\",\"joiner\":\"j\",\"tokens\":\"t\",\"threads\":0}\n".to_vec(), "0 threads"),
+            ([init_line(), recording(4_000, &[0.0])].concat(), "a rate of 4000 Hz"),
+            ([init_line(), recording(200_000, &[0.0])].concat(), "a rate of 200000 Hz"),
+            ([init_line(), format!("{{\"op\":\"transcribe\",\"id\":1,\"sample_rate\":16000,\"samples\":{}}}\n", SAMPLES_MOST + 1).into_bytes()].concat(), "over the"),
+            ([init_line(), b"{\"op\":\"transcribe\",\"id\":1,\"sample_rate\":16000,\"samples\":4}\n\x00\x00".to_vec()].concat(), "cut short"),
+            ([init_line(), b"{\"op\":\"transcribe\",\"sample_rate\":16000,\"samples\":0}\n".to_vec()].concat(), "no id"),
+            ([init_line(), b"{\"op\":\"load\"}\n".to_vec()].concat(), "not an op"),
+            ([init_line(), b"not json\n".to_vec()].concat(), "not a JSON line"),
+            ([init_line(), b"{\"op\":\"transcribe\"".to_vec()].concat(), "within a line"),
+            ([init_line(), vec![b'x'; LINE_MOST as usize + 10]].concat(), "over the limit"),
+        ];
+        for (input, says) in cases {
+            let mut out = Vec::new();
+            let why = serve(&mut Counts::default(), &mut input.as_slice(), &mut out).unwrap_err();
+            assert!(why.contains(says), "{says}: {why}");
+            let last = answers(&out).pop().unwrap();
+            assert_eq!(last["ok"], false, "{says}");
+            assert!(last["error"].as_str().unwrap().contains(says), "{says}: {last}");
+        }
+        let mut engine = Counts { fail_on: Some(2), ..Counts::default() };
+        let input = [init_line(), recording(16_000, &[0.1, 0.2])].concat();
+        let mut out = Vec::new();
+        assert_eq!(serve(&mut engine, &mut input.as_slice(), &mut out).unwrap_err(), "it broke");
+    }
+
+    /// Every structure is laid out as c-api.h v2.0.3 lays it out on a
+    /// 64-bit machine: sizes and offsets as `cc` gives them compiling the
+    /// real header (x86_64 Linux, GCC 13), every field the worker sets and
+    /// every nested structure's place.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn the_config_is_sherpa_onnx_v2_0_3_byte_for_byte() {
+        use std::mem::{offset_of, size_of};
+        for (name, rust, c) in [
+            ("SherpaOnnxOfflineRecognizerConfig", size_of::<OfflineRecognizerConfig>(), 624),
+            ("SherpaOnnxOfflineModelConfig", size_of::<ModelConfig>(), 504),
+            ("SherpaOnnxFeatureConfig", size_of::<FeatureConfig>(), 8),
+            ("SherpaOnnxOfflineLMConfig", size_of::<LmConfig>(), 16),
+            ("SherpaOnnxHomophoneReplacerConfig", size_of::<HomophoneReplacerConfig>(), 24),
+            ("SherpaOnnxOfflineCtcFstDecoderConfig", size_of::<CtcFstDecoderConfig>(), 16),
+            ("SherpaOnnxOfflineFunASRNanoModelConfig", size_of::<FunAsrNanoModelConfig>(), 88),
+            ("SherpaOnnxOfflineQwen3ASRModelConfig", size_of::<Qwen3AsrModelConfig>(), 64),
+            ("SherpaOnnxOfflineWhisperModelConfig", size_of::<WhisperModelConfig>(), 48),
+            ("OfflineRecognizerConfig.model_config", offset_of!(OfflineRecognizerConfig, model_config), 8),
+            ("OfflineRecognizerConfig.lm_config", offset_of!(OfflineRecognizerConfig, lm_config), 512),
+            ("OfflineRecognizerConfig.decoding_method", offset_of!(OfflineRecognizerConfig, decoding_method), 528),
+            ("OfflineRecognizerConfig.max_active_paths", offset_of!(OfflineRecognizerConfig, max_active_paths), 536),
+            ("OfflineRecognizerConfig.hotwords_file", offset_of!(OfflineRecognizerConfig, hotwords_file), 544),
+            ("OfflineRecognizerConfig.hotwords_score", offset_of!(OfflineRecognizerConfig, hotwords_score), 552),
+            ("OfflineRecognizerConfig.rule_fsts", offset_of!(OfflineRecognizerConfig, rule_fsts), 560),
+            ("OfflineRecognizerConfig.rule_fars", offset_of!(OfflineRecognizerConfig, rule_fars), 568),
+            ("OfflineRecognizerConfig.blank_penalty", offset_of!(OfflineRecognizerConfig, blank_penalty), 576),
+            ("OfflineRecognizerConfig.hr", offset_of!(OfflineRecognizerConfig, hr), 584),
+            ("OfflineRecognizerConfig.ctc_fst_decoder_config", offset_of!(OfflineRecognizerConfig, ctc_fst_decoder_config), 608),
+            ("ModelConfig.tokens", offset_of!(ModelConfig, tokens), 96),
+            ("ModelConfig.num_threads", offset_of!(ModelConfig, num_threads), 104),
+            ("ModelConfig.debug", offset_of!(ModelConfig, debug), 108),
+            ("ModelConfig.provider", offset_of!(ModelConfig, provider), 112),
+            ("ModelConfig.model_type", offset_of!(ModelConfig, model_type), 120),
+            ("ModelConfig.modeling_unit", offset_of!(ModelConfig, modeling_unit), 128),
+            ("ModelConfig.telespeech_ctc", offset_of!(ModelConfig, telespeech_ctc), 144),
+            ("ModelConfig.sense_voice", offset_of!(ModelConfig, sense_voice), 152),
+            ("ModelConfig.moonshine", offset_of!(ModelConfig, moonshine), 176),
+            ("ModelConfig.canary", offset_of!(ModelConfig, canary), 248),
+            ("ModelConfig.funasr_nano", offset_of!(ModelConfig, funasr_nano), 312),
+            ("ModelConfig.fire_red_asr_ctc", offset_of!(ModelConfig, fire_red_asr_ctc), 400),
+            ("ModelConfig.qwen3_asr", offset_of!(ModelConfig, qwen3_asr), 408),
+            ("ModelConfig.cohere_transcribe", offset_of!(ModelConfig, cohere_transcribe), 472),
+        ] {
+            assert_eq!(rust, c, "{name}");
+        }
+        assert_eq!(offset_of!(ModelConfig, transducer), 0, "the transducer's paths first");
+        assert_eq!(offset_of!(RecognizerResult, text), 0, "a result's text first");
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "01a244b9-3b28-7760-8c57-763511c9925d",
+  "title": "Start a thread titled Look at the logs.",
+  "first": "Start a thread titled Look at the logs.",
+  "folder": "/home/someone/work",
+  "entries": [
+    "person text",
+    "agent action thread_create",
+    "agent text"
+  ]
+}

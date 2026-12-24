@@ -1,0 +1,2176 @@
+#!/usr/bin/env bash
+# Builds pill on a warm Home Sandbox VM and puts it on a Linux hub host, or
+# puts a pill-node build in place on this Mac: the inner loop for a
+# self-hosted install. Run on a developer's machine with SSH to the Home
+# Sandbox's host (pill/scripts/home-rust probe; PILL_HOME_RUST names another
+# home-rust) and to the hub host. Every Linux build runs on the VM, which
+# home-rust makes --isolated: none of the creator's environment or
+# credentials, so none can end up in a saved warm base.
+#
+#   pill/scripts/pill-deploy warm [--ref <git-ref>] [--snapshot <name>] [--type <size>] [--dry-run]
+#       Builds a fresh, cold VM (home-rust new --cold) at <git-ref> (default
+#       origin/main): the tools (home-rust's, pill/scripts/boat-rust-tools.sh),
+#       the release programs (pill-hub,
+#       pill, pill-sendblue, pill-linq, pill-photon, pill-whatsapp,
+#       pill-telegram, and every sandbox provider's program: pill-sandbox-boat,
+#       pill-sandbox-instabox, pill-sandbox-daytona, pill-sandbox-e2b,
+#       pill-sandbox-boxd, pill-sandbox-sprites, pill-sandbox-modal,
+#       pill-sandbox-blaxel, pill-sandbox-morph) and `npm ci` in pill/client/sync and pill/client/app, each
+#       node_modules stamped with the SHA-256 of
+#       its package-lock.json (node_modules/.pill-lock.sha256). Saves it as
+#       the warm base (home-rust save; default pill-deploy-warm, replacing
+#       the old one; the release builder's own base, pill-redpill-builder,
+#       is refused as a name) and deletes the VM, also when anything fails
+#       or it is interrupted.
+#
+#   pill/scripts/pill-deploy web --host <user@host> [--ref <git-ref> | --dir <path>] [--web-dir /opt/pill/web]
+#                                [--keep-backups 5] [--snapshot <name>] [--type <size>] [--version <X.Y.Z[-pre]>]
+#                                [--keep-sandbox] [--dry-run]
+#       Builds the web app and puts it in <web-dir> on the host. The hub is
+#       not signalled: it serves the new files as they are.
+#
+#   pill/scripts/pill-deploy hub --host <user@host> [--ref <git-ref> | --dir <path>]
+#                                [--targets hub,cli,sendblue,linq,photon,whatsapp,telegram,sandbox-boat,sandbox-instabox,
+#                                 sandbox-daytona,sandbox-e2b,sandbox-boxd,sandbox-sprites,sandbox-modal,sandbox-blaxel,
+#                                 sandbox-morph,web]
+#                                [--bin-dir /opt/pill/bin] [--web-dir /opt/pill/web] [--plugins-dir /opt/pill/plugins]
+#                                [--service pill-hub] [--reload hup|hup-main|restart|none]
+#                                [--health-url http://127.0.0.1:7420/healthz | none] [--keep-backups 5]
+#                                [--snapshot <name>] [--type <size>] [--version <X.Y.Z[-pre]>]
+#                                [--allow-dirty] [--keep-sandbox] [--dry-run]
+#       Builds only the targets named (default all seventeen) and installs them:
+#         hub          pill-hub          into <bin-dir>
+#         cli          pill              into <bin-dir>
+#         sendblue     pill-sendblue     into <bin-dir> (the hub runs a built-in
+#                                        plugin's program from beside its own),
+#                                        and plugins/sendblue into
+#                                        <plugins-dir>/sendblue when <plugins-dir>
+#                                        exists (PILL_HUB_PLUGINS)
+#         linq         pill-linq         the same, with plugins/linq
+#         photon       pill-photon       the same, with plugins/photon
+#         whatsapp     pill-whatsapp     the same, with plugins/whatsapp
+#         telegram     pill-telegram     the same, with plugins/telegram
+#         sandbox-boat pill-sandbox-boat into <bin-dir> (the hub runs a sandbox
+#                                        provider's program from beside its own)
+#         sandbox-instabox, sandbox-daytona, sandbox-e2b, sandbox-boxd,
+#         sandbox-sprites, sandbox-modal, sandbox-blaxel, sandbox-morph
+#                      pill-sandbox-<provider> the same
+#         web          the web app       into <web-dir>
+#       Then --reload:
+#         hup       (the default when hub, a channel plugin or a sandbox-* is
+#                   deployed) finds the one pill-hub process in <service>'s
+#                   cgroup and sends it HUP. It drains and exits 75, and
+#                   whatever starts it (pill-watchdog, or systemd) starts the
+#                   new one; the service's main process (pill-watchdog under
+#                   `pill-watchdog -- pill-hub run`) and the gateway are not
+#                   signalled. When the unit is active and no pill-hub runs
+#                   (the watchdog restarting one that fails to start), no
+#                   HUP is sent: the next pill-hub it starts, from the new
+#                   files, is the one checked. When no pill-hub runs because
+#                   the watchdog holds after a reload into a build that did
+#                   not come up (--health-url says phase "rolled_back"), the
+#                   HUP goes to the main process instead: the watchdog starts
+#                   the pill-hub now in place at once.
+#         hup-main  HUP to the service's main process (systemctl kill
+#                   --kill-whom=main): pill-hub itself, or pill-watchdog,
+#                   which (from 96d91c532 on) passes it to pill-hub and keeps
+#                   the unit and its gateway up. An older pill-watchdog dies
+#                   of it and the unit stops: use hup there (the default).
+#         restart   systemctl restart <service>: everything in it restarts,
+#                   the gateway and its streams too.
+#         none      (the default for web and cli alone) nothing is signalled.
+#       After hup, hup-main or restart the hub must answer --health-url with
+#       ok and phase "healthy" (and, for a --ref deploy of hub, a version
+#       ending in the commit's first 12 hex digits), and still so with the
+#       same pill-hub process PILL_DEPLOY_HEALTH_HOLD seconds later (2).
+#       --version (hub and web) stamps the build as that release version
+#       (a Redpill build's 0.1.1-redpill.1; a leading v is dropped, and no
+#       +build: the hub adds its own): PILL_BUILD_VERSION=<version> for
+#       cargo, so pill-hub, pill and the plugins' programs say it, and the
+#       hub's own version is <version>+<sha12> (<version> alone with no
+#       commit, a --dir build), which /healthz says and the check above
+#       still finds the commit in. PILL_APP_VERSION, the version the web app
+#       is built as, is that same <version>+<sha12>: the one the hub's
+#       welcome says, so a fresh bundle is not offered a reload at once. A
+#       web app built so goes with a hub built from the same commit and
+#       --version. Without --version nothing of this changes.
+#
+#   pill/scripts/pill-deploy node [--ref <git-ref> | --dir <path> | --artifact <path>] [--bin <path>]
+#                                 [--launchd-label dev.pill.node] [--sign | --no-sign]
+#                                 [--stage-only | --swap [--use-staged]] [--allow-interrupt]
+#                                 [--allow-adhoc] [--allow-adhoc-downgrade] [--allow-team-change]
+#                                 [--version <X.Y.Z[-pre]>] [--dry-run]
+#       pill-node on this Mac. --stage-only builds it (release, from
+#       pill/crates/node, run in pill/ so pill/.cargo/config.toml applies) or
+#       copies --artifact, signs it with pill/scripts/macos-sign.sh (unless
+#       --no-sign; with a Developer ID, that is the hardened runtime and
+#       pill/crates/node/pill-node.entitlements), and writes <bin>.new and
+#       <bin>.new.sha256, leaving the running program and its LaunchAgent
+#       alone. The identity is PILL_MACOS_SIGN_IDENTITY, else the keychain's
+#       one valid "Developer ID Application" identity (security find-identity
+#       -v -p codesigning, by its SHA-1), else, of several, the one of the
+#       running <bin>'s team; several and none to choose by stops (exit 2)
+#       until PILL_MACOS_SIGN_IDENTITY names one. With none, it would be ad
+#       hoc, which macOS ties its privacy grants (Full Disk Access, Removable
+#       Volumes) to one build of: refused (exit 3) without --allow-adhoc.
+#       --swap (the default) does that, or takes the staged <bin>.new with
+#       --use-staged, keeps <bin> as <bin>.bak-<ts>, moves the new one in and
+#       restarts the LaunchAgent: that interrupts every thread on this Mac,
+#       so it is refused without --allow-interrupt (a --dry-run shows the
+#       plan without it). A swap of an ad hoc or unsigned <bin>.new is
+#       refused without --allow-adhoc (--allow-adhoc-downgrade, its older
+#       name, also allows it), and one team's over another's without
+#       --allow-team-change (the team is codesign -dvv's TeamIdentifier, "not
+#       set" when ad hoc; a self-signed certificate, with an uncommented
+#       designated requirement and no team, is compared by that
+#       requirement). After a swap it prints the new signature (its
+#       Identifier, team and entitlements), and, the first time a Developer
+#       ID one replaces an ad hoc one or another team's, how to grant Full
+#       Disk Access to it once more. <bin> defaults to $HOME/.pill/bin/pill-node.
+#       --version builds it with PILL_BUILD_VERSION set to that version, and
+#       checks that the new pill-node --version says it; not with --artifact
+#       or --use-staged, which build nothing. Without --version, a
+#       PILL_BUILD_VERSION of the shell's is dropped for the build.
+#
+#   pill/scripts/pill-deploy node --app [--app-dir <dir>] [--cua-dir <dir>] [the options above]
+#       The same for a node run as PillNode.app (pill/packaging/macos-node),
+#       the app macOS charges what the node does on screen to ("Pill Node"
+#       in System Settings). Taken by itself when the LaunchAgent
+#       (~/Library/LaunchAgents/<label>.plist) already runs
+#       .../PillNode.app/Contents/MacOS/pill-node, and its folder is then
+#       <dir>; else <dir> is <bin>'s ../share/pill (where install.sh puts
+#       it). The node is built (or --artifact copied) as above, put in an
+#       app by make-macos-node-app.sh beside pill-shim and the VM's programs
+#       found next to <bin> and Cua Driver (--cua-dir, else <dir>/cua, else
+#       fetched as pinned by sync-cua-driver.sh), signed inside out by
+#       macos-sign.sh --node-app (with a Developer ID: the hardened runtime,
+#       the entitlements and PILL_MACOS_SIGN_TIMESTAMP=1; the same ad hoc
+#       refusals as above), checked (codesign --verify --strict --deep,
+#       check-macos-app.sh) and staged as <dir>/PillNode.app.new. --swap
+#       keeps <dir>/PillNode.app as PillNode.app.bak-<ts> and renames the new
+#       one in, whole. A LaunchAgent that still runs a bare pill-node is
+#       moved into the app: its plist kept as <plist>.bak-<ts>, its
+#       ProgramArguments[0] alone set to the app's pill-node (its
+#       EnvironmentVariables, KeepAlive, ThrottleInterval and log paths as
+#       they were), then launchctl bootout, bootstrap and kickstart -k; one
+#       that runs the app already is restarted with kickstart -k. <bin> is
+#       left as it is, for the CLI.
+#
+#   pill/scripts/pill-deploy rollback --host <user@host> --backup <ts> [--bin-dir ...] [--web-dir ...]
+#                                     [--plugins-dir ...] [--service pill-hub] [--reload hup|hup-main|restart|none]
+#                                     [--health-url ...] [--dry-run]
+#       Puts back what a deploy saved as <dir>.bak-<ts>: the programs and
+#       plugins it replaced, as their MANIFESTs list them (a program or
+#       plugin it added is removed; any other is left alone), and the web
+#       folder. What it replaces is kept as <dir>.bak-<now>, so a rollback
+#       can be rolled back. --reload defaults to hup when it puts back or
+#       takes away pill-hub, a channel plugin's program (pill-sendblue,
+#       pill-linq, pill-photon, pill-whatsapp, pill-telegram),
+#       a sandbox provider's program (pill-sandbox-*) or a plugin, else
+#       none (the CLI and the web app need no reload); then the same health
+#       check as a deploy, which waits for the watchdog's next pill-hub when
+#       none runs (a rollback from a build that crashes at start), or wakes a
+#       watchdog holding after one (phase "rolled_back") with a HUP to the
+#       service's main process.
+#
+# --host may also come from PILL_DEPLOY_HOST. Its user needs passwordless
+# sudo for systemctl, for a pill-hub it does not own, and for the folders
+# when it cannot write them itself; that is checked before anything changes.
+#
+# What reaches the VM (pill/scripts/home-rust new, which puts it in place):
+# with --ref, that commit exported clean (git archive, from this checkout,
+# into a temporary folder), and the commit itself said to the build
+# (PILL_GIT_SHA for cargo, PILL_BUILD_COMMIT and PILL_BUILD_DIRTY=false for
+# the web app's pill-build.json), as the VM gets no .git; with --dir, the
+# files git keeps of that checkout, without its history, so the web build's
+# pill-build.json says commit null. Either way home-rust copies it over the
+# VM's source by content (rsync -c): an unchanged file is not touched, so
+# cargo and node_modules keep their builds, and target/ and node_modules/
+# are never moved or copied.
+# Every build names warm's packages (-p pill-hub -p pill-plugin and each
+# -p pill-sandbox-<provider>), so a subset of targets keeps warm's features too.
+# The VM boots from the warm base --snapshot (default pill-deploy-warm), else
+# cold, with the tools put in (home-rust new: only when the base is not
+# there; any other failure stops). A Home Sandbox that is full or paused is
+# asked again for up to PILL_DEPLOY_HOME_WAIT_S seconds (600) before the run
+# stops. --type is home-rust's size (small, default, medium, large or
+# xlarge) and --snapshot a base's name (1 to 63 of a-z, 0-9 and -), checked
+# here, dry runs included.
+#
+# What reaches the host: one archive (web.tar.gz or artifacts.tar.gz) and its
+# SHA256SUMS, fetched with `home-rust get` and checked here, then copied with
+# scp and checked there again: the archive, every file inside it (and no file
+# more), the machine type, pill-build.json's commit, and each program run
+# once in a mode that only answers. Then, still before anything live
+# changes: the folders are not symlinks, sudo works where it is needed, and
+# for hup the service is active with exactly one pill-hub (or none, while
+# its watchdog restarts a hub that fails to start, or holds after one, which
+# never answers --health-url healthy). The host's half runs detached from ssh (a dropped
+# connection does not stop it half way; this end says "connection lost")
+# and holds a lock per service, so two deploys never interleave. A failed
+# run, or one whose ssh dropped, keeps its log as
+# pill-deploy-<service>-<ts>.log in the host's /tmp (or $TMPDIR). A program
+# is installed beside the running one and renamed over it; the previous
+# one is kept as a hard link in <bin-dir>.bak-<ts>/ with a MANIFEST of what
+# was replaced and added. A
+# folder (the web app, a plugin) is renamed into place: one atomic exchange
+# where `mv --exchange` works (GNU coreutils 9.5 or later), else two renames
+# with a moment between them where it is not there. The last --keep-backups
+# (5; 0 keeps all) backups of each folder are kept. Every deploy prints its
+# rollback command before the host is touched. The VM is deleted however
+# the run ends (--keep-sandbox keeps it for a look).
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+home_rust="${PILL_HOME_RUST:-$here/home-rust}"
+repo="${PILL_DEPLOY_REPO:-$(cd "$here/../.." && pwd)}"
+# Where the VM keeps the source: where pill/scripts/home-rust puts it
+# (/workspace/pill-src), so a VM from a warm base is as warm as it can be.
+# PILL_DEPLOY_BOX_HOME is for the tests alone (a folder standing for the
+# VM): home-rust itself always uses /workspace.
+box_home="${PILL_DEPLOY_BOX_HOME:-/workspace}"
+remote="$box_home/pill-src"
+work="$box_home/.pill-deploy"
+reload_wait="${PILL_DEPLOY_RELOAD_WAIT:-120}"
+node_wait="${PILL_DEPLOY_NODE_WAIT:-30}"
+home_wait="${PILL_DEPLOY_HOME_WAIT_S:-600}"
+health_hold="${PILL_DEPLOY_HEALTH_HOLD:-2}"
+all_targets="hub cli sendblue linq photon whatsapp telegram sandbox-boat sandbox-instabox sandbox-daytona sandbox-e2b sandbox-boxd sandbox-sprites sandbox-modal sandbox-blaxel sandbox-morph web"
+# Warm's packages: every build names them all, so cargo resolves the same
+# features as warm did and reuses its build.
+warm_pkgs="pill-hub pill-plugin pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph"
+stamp_re='^[0-9]{8}T[0-9]{6}Z(-[0-9a-f]{4})?$'
+
+die() { echo "pill-deploy: $*" >&2; exit 2; }   # how it was asked
+fail() { echo "pill-deploy: $*" >&2; exit 1; }  # what happened
+say() { echo "pill-deploy: $*" >&2; }
+
+# A run's name for what it keeps: the UTC second and four random hex digits,
+# so two runs in one second keep apart (20261208T101500Z-3f2a).
+stamp() {
+  if [ -n "${PILL_DEPLOY_STAMP:-}" ]; then printf '%s' "$PILL_DEPLOY_STAMP"; return; fi
+  printf '%s-%04x' "$(date -u +%Y%m%dT%H%M%SZ)" "$(( (RANDOM << 1 ^ RANDOM) % 65536 ))"
+}
+
+usage() { sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
+
+# Paths, names and hosts go into commands on the sandbox and the host, so
+# they may hold only characters that need no quoting.
+# A folder's backups are named beside it (<dir>.bak-<ts>), so <dir> must
+# end in a name: no trailing /, and no empty, . or .. part.
+check_path() { # flag value
+  [[ "$2" =~ ^(/[A-Za-z0-9._+-]+)+$ ]] || die "$1 must be an absolute path of letters, digits and ._+-, with no trailing / (not $2)"
+  case "$2/" in */./*|*/../*) die "$1 must not hold . or .. (not $2)" ;; esac
+}
+# One trailing / dropped (as a shell's completion leaves it); check_path
+# refuses any other.
+no_slash() { if [ "$1" = / ]; then printf '/'; else printf '%s' "${1%/}"; fi; }
+check_name() { # flag value
+  [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9@._:-]*$ ]] || die "$1: not a name: $2"
+}
+check_host() {
+  [ -n "$1" ] || die "$cmd needs --host <user@host> (or PILL_DEPLOY_HOST)"
+  [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._@:+-]*$ ]] || die "--host: not a host: $1"
+}
+check_number() { # what value
+  [[ "$2" =~ ^[0-9]+$ ]] || die "$1 must be a whole number of seconds or a count, not '$2'"
+}
+check_health_url() {
+  [ "$1" = none ] || [[ "$1" =~ ^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
+    || die "--health-url: an http(s) address of letters, digits and ._~/- (no query), or none; not $1"
+}
+check_box_home() { [[ "$box_home" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "PILL_DEPLOY_BOX_HOME: not a path of letters, digits and ._/-: $box_home"; }
+# What home-rust takes, checked here first so a dry run refuses it too.
+check_size() { case "$1" in small | default | medium | large | xlarge) ;; *) die "--type: small, default, medium, large or xlarge (home-rust's sizes), not $1" ;; esac; }
+check_base() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--snapshot: a warm base's name, 1 to 63 of a-z, 0-9 and - (not $1)"; }
+# --version: a release version, MAJOR.MINOR.PATCH and an optional -pre of
+# dot-separated [0-9A-Za-z-] parts, a leading v dropped. No +build: the
+# hub's build adds +<sha12> itself.
+check_build_version() {
+  [ "$version_given" = 1 ] || return 0
+  local given="$build_version"
+  build_version="${build_version#v}"
+  [[ "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+    || die "--version: not a release version (MAJOR.MINOR.PATCH, an optional -pre, no +build): '$given'"
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+
+# Checks a folder's SHA256SUMS (`<sum>  <path>` lines, paths inside it) in
+# one pass, and that it names every file there but itself.
+check_sums() { # dir
+  local listed there
+  [ -s "$1/SHA256SUMS" ] || return 1
+  listed="$(awk 'NF' "$1/SHA256SUMS" | wc -l | tr -d ' ')"
+  there="$(cd "$1" && find . -type f ! -path ./SHA256SUMS | wc -l | tr -d ' ')"
+  [ "$listed" -gt 0 ] && [ "$listed" = "$there" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then (cd "$1" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
+  else (cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); fi
+}
+
+# `name=value; ` for each variable named, quoted for the sandbox's bash.
+vars() { local n; for n in "$@"; do printf '%s=%q; ' "$n" "${!n}"; done; }
+
+# Runs a bash script on the VM and prints its output as it comes; exits
+# with its code. home-rust runs it detached on the VM and follows it: a
+# dropped connection does not stop it.
+remote_sh() { # id script
+  "$home_rust" run "$1" bash -c "$2"
+}
+
+# A VM from the warm base --snapshot, else cold (home-rust new falls back
+# only when there is no such base), with <src> as its source. Sets id.
+start_box() { # src [extra home-rust new args...]
+  local src="$1"
+  shift
+  id="$("$home_rust" new "$src" --base "$snapshot" --size "$size" --ttl "$ttl" --name "$label" --wait "$home_wait" "$@" | tail -n 1)" \
+    || { id=""; fail "pill/scripts/home-rust did not make a VM (its reason is above; pill/scripts/home-rust probe checks the host is there); nothing was built or sent"; }
+  [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { id=""; fail "pill/scripts/home-rust new gave no VM id"; }
+  say "VM $id"
+}
+
+# The source home-rust puts on the VM, in src_dir: --dir as it is, or the
+# commit --ref names exported clean (git archive) into $tmp/src, so this
+# checkout gains no ref and its changes stay here.
+make_source() {
+  if [ -n "$dir" ]; then src_dir="$dir"; return 0; fi
+  src_dir="$tmp/src"
+  mkdir -p "$src_dir"
+  git -C "$repo" archive --format=tar "$sha" | tar -xf - -C "$src_dir" || fail "could not export $sha from $repo"
+  say "exported $sha ($(du -sk "$src_dir" | awk '{print $1}') KiB)"
+}
+
+# --- What runs on the VM (literal; vars() puts the values in front). ---
+
+# npm ci in a client package only when its package-lock.json is not the one
+# its node_modules was installed from.
+box_npm() {
+  cat <<'EOF'
+{ command -v node >/dev/null && command -v npm >/dev/null; } || { echo "pill-deploy: node and npm are not on the sandbox" >&2; exit 1; }
+npm_ready() { # package folder
+  local want have
+  want="$(sha256sum "$1/package-lock.json" | cut -d' ' -f1)"
+  have="$(cat "$1/node_modules/.pill-lock.sha256" 2>/dev/null || true)"
+  if [ "$want" = "$have" ]; then
+    echo "pill-deploy: $1: package-lock.json unchanged, npm ci skipped" >&2
+  else
+    echo "pill-deploy: $1: npm ci (package-lock.json ${want:0:12})" >&2
+    (cd "$1" && npm ci --no-audit --no-fund)
+    printf '%s\n' "$want" > "$1/node_modules/.pill-lock.sha256"
+  fi
+}
+EOF
+}
+
+box_warm() {
+  cat <<'EOF'
+set -euo pipefail
+cd "$remote/pill"
+. scripts/boat-rust-env.sh
+EOF
+  box_npm
+  cat <<'EOF'
+echo "pill-deploy: node $(node --version), npm $(npm --version)" >&2
+cargo fetch --locked
+time cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph \
+  --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph
+npm_ready client/sync
+npm_ready client/app
+# A VM booted from a saved base may read file times cut to the second, and
+# cargo compares them to the nanosecond: cut every target file's time to
+# the second here, so it reads the same before and after.
+t="${CARGO_TARGET_DIR:-target}"
+find "$t" -type f -print0 \
+  | perl -0ne 'chomp; my $t = (lstat $_)[9]; utime($t, $t, $_) or die "utime $_: $!\n"'
+du -sh "$t" client/sync/node_modules client/app/node_modules "${CARGO_HOME:-$HOME/.cargo}/registry" 2>/dev/null || true
+rm -rf "$work"
+EOF
+}
+
+# What goes before a build on the VM, which has no .git. With --ref, the
+# commit, read here: PILL_GIT_SHA (its first 12 hex digits) for the hub's
+# build.rs, and PILL_BUILD_COMMIT with PILL_BUILD_DIRTY=false for the web
+# app's pill-build.json. With --dir, none: they say no commit. With
+# --version, PILL_BUILD_VERSION for cargo, and PILL_APP_VERSION for the web
+# build, the version the hub built beside it says: <version>+<sha12>, or
+# <version> alone with no commit.
+build_env() {
+  local sha12=""
+  if [ -z "$dir" ] && [ -n "$sha" ]; then
+    sha12="${sha:0:12}"
+    printf 'export PILL_GIT_SHA=%q PILL_BUILD_COMMIT=%q PILL_BUILD_DIRTY=false; ' "$sha12" "$sha"
+  fi
+  [ -n "$build_version" ] || return 0
+  printf 'export PILL_BUILD_VERSION=%q PILL_APP_VERSION=%q; ' "$build_version" "$build_version${sha12:++$sha12}"
+  # shellcheck disable=SC2016 # expanded on the VM
+  printf 'echo "pill-deploy: PILL_BUILD_VERSION=$PILL_BUILD_VERSION PILL_APP_VERSION=$PILL_APP_VERSION" >&2; '
+}
+
+# Builds what was asked into $work/out/$archive (bin/, plugins/, web/, ARCH
+# and a SHA256SUMS of every file) and $work/out/SHA256SUMS (of the archive).
+box_build() {
+  cat <<'EOF'
+set -euo pipefail
+cd "$remote/pill"
+. scripts/boat-rust-env.sh
+out="$work/out"
+rm -rf "$out"
+mkdir -p "$out/stage"
+if [ -n "$bins" ]; then
+  args=()
+  for p in $pkgs; do args+=(-p "$p"); done
+  for b in $bins; do args+=(--bin "$b"); done
+  echo "pill-deploy: cargo build --release --locked ${args[*]}" >&2
+  time cargo build --release --locked "${args[@]}"
+  mkdir -p "$out/stage/bin"
+  for b in $bins; do install -m 0755 "${CARGO_TARGET_DIR:-target}/release/$b" "$out/stage/bin/$b"; done
+fi
+for p in $plugins; do
+  mkdir -p "$out/stage/plugins"
+  cp -R "plugins/$p" "$out/stage/plugins/$p"
+done
+if [ "$web" = 1 ]; then
+EOF
+  box_npm
+  cat <<'EOF'
+  npm_ready client/sync
+  npm_ready client/app
+  (cd client/sync && npm run build)
+  (cd client/app && npm run build)
+  stamp=client/app/dist/pill-build.json
+  [ -f "$stamp" ] || { echo "pill-deploy: $stamp is missing after the build" >&2; exit 1; }
+  # The stamp must say what was built: the commit, clean, for --ref; for
+  # --dir there is no history and it may say null.
+  node -e '
+    const [file, want] = process.argv.slice(1);
+    let s;
+    try { s = JSON.parse(require("fs").readFileSync(file, "utf8")); } catch (e) { console.error(`pill-deploy: ${file} is not JSON: ${e.message}`); process.exit(1); }
+    if (s === null || typeof s !== "object" || !("commit" in s) || !("dirty" in s)) { console.error(`pill-deploy: ${file} has no commit and dirty`); process.exit(1); }
+    if (want && (s.commit !== want || s.dirty !== false)) { console.error(`pill-deploy: ${file} says ${JSON.stringify(s)}, not commit ${want} clean`); process.exit(1); }
+  ' "$stamp" "$expect_commit"
+  echo "pill-deploy: pill-build.json $(cat "$stamp")" >&2
+  cp -R client/app/dist "$out/stage/web"
+fi
+uname -m > "$out/stage/ARCH"
+(cd "$out/stage" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+tar -czf "$out/$archive" -C "$out/stage" .
+(cd "$out" && sha256sum "$archive" > SHA256SUMS)
+rm -rf "$out/stage"
+EOF
+}
+
+# --- What runs on the host: copied there with the archive, run over ssh. ---
+
+host_script() {
+  cat <<'EOF'
+#!/usr/bin/env bash
+# pill-deploy's half on the host (pill/scripts/pill-deploy wrote it).
+#   start <mode> <staging> <args...>   runs <mode> detached from this ssh
+#                                      session, streams its log, exits with its code
+#   deploy   <staging> <archive> <ts> <bin-dir> <web-dir> <plugins-dir> <service> <reload> <wait> <health-url> <sha12|-> <keep> <hold>
+#   rollback <staging> <ts> <now> <bin-dir> <web-dir> <plugins-dir> <service> <reload|auto> <wait> <health-url> <hold>
+# Everything it was sent is checked, and everything it needs is checked,
+# before anything live is touched.
+set -euo pipefail
+say() { echo "pill-deploy@$(uname -n): $*" >&2 || true; }
+fail() { say "$*"; exit 1; }
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+fs_sudo=0
+fs() { if [ "$fs_sudo" = 1 ]; then as_root "$@"; else "$@"; fi; }
+stamp_re='^[0-9]{8}T[0-9]{6}Z(-[0-9a-f]{4})?$'
+cg_root="${PILL_DEPLOY_CGROUP_ROOT:-/sys/fs/cgroup}"
+proc_root="${PILL_DEPLOY_PROC_ROOT:-/proc}"
+
+mode="$1"
+if [ "$mode" = start ]; then
+  # The worker runs in its own session with its output in a file, so a
+  # dropped ssh connection (a closed laptop) neither stops it half way nor
+  # breaks its output. This side only follows the log; it outlives its
+  # connection too (HUP and PIPE ignored), to clean up after the worker.
+  #   $1 mode, $2 staging, $4 the stamp (deploy's <ts>, rollback's <now>), $8 the service
+  trap '' HUP PIPE
+  shift
+  staging="$2"
+  case "$staging" in */pill-deploy.*) ;; *) fail "not a pill-deploy folder: $staging" ;; esac
+  : > "$staging/host.log"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup bash "$0" "$@" >>"$staging/host.log" 2>&1 </dev/null &
+  else
+    nohup bash "$0" "$@" >>"$staging/host.log" 2>&1 </dev/null &
+  fi
+  i=0
+  until [ -s "$staging/host.pid" ]; do
+    [ "$i" -lt 100 ] || { cat "$staging/host.log" >&2; fail "the deploy did not start"; }
+    sleep 0.1
+    i=$((i + 1))
+  done
+  worker="$(cat "$staging/host.pid")"
+  followed=0
+  tail -n +1 -f --pid="$worker" "$staging/host.log" >&2 || followed=$?
+  # tail ends early when its output goes (a dropped ssh, a closed pipe):
+  # the worker may still be installing from this folder. Only once it has
+  # exited are its code read and the folder removed.
+  while kill -0 "$worker" 2>/dev/null; do sleep 0.2; done
+  rc="$(cat "$staging/host.rc" 2>/dev/null || echo 1)"
+  # A run that failed, or one nobody saw the end of, keeps its log:
+  # pill-deploy-<service>-<stamp>.log (the stamp its backups carry).
+  if [ "$rc" != 0 ] || [ "$followed" != 0 ]; then
+    kept="${PILL_DEPLOY_LOG_DIR:-${TMPDIR:-/tmp}}/pill-deploy-$8-$4.log"
+    if cp "$staging/host.log" "$kept" 2>/dev/null; then say "its log is kept as $kept"; fi
+  fi
+  rm -rf "$staging"
+  exit "$rc"
+fi
+
+staging="$2"
+case "$staging" in */pill-deploy.*) ;; *) fail "not a pill-deploy folder: $staging" ;; esac
+echo "$$" > "$staging/host.pid"
+# Its code for the start half; what it was sent goes with it, so a folder
+# left behind (the start half gone with its ssh) keeps just the log.
+trap 'rc=$?; rm -rf "$staging/x" "$staging"/*.tar.gz; echo "$rc" > "$staging/host.rc"' EXIT
+trap '' HUP PIPE
+shift 2
+
+# Puts folder <new> where <live> is, atomically where mv --exchange works;
+# the old one goes to <old> ("-": deleted).
+swap_in() { # new live old
+  local new="$1" live="$2" old="$3"
+  if [ ! -e "$live" ]; then fs mkdir -p "$(dirname "$live")"; fs mv -T "$new" "$live"; return; fi
+  if fs mv --exchange -T "$new" "$live" 2>/dev/null; then
+    if [ "$old" = - ]; then fs rm -rf "$new"; else fs mv -T "$new" "$old"; fi
+  elif [ "$old" = - ]; then
+    fs mv -T "$live" "$new.old"; fs mv -T "$new" "$live"; fs rm -rf "$new.old"
+  else
+    fs mv -T "$live" "$old"; fs mv -T "$new" "$live"
+  fi
+}
+
+# Installs <file> as <bin-dir>/<name>: beside it, then renamed over it, so a
+# running program keeps the file it started from.
+install_bin() { # file name tag
+  local tmpf="$bin_dir/.$2.new-$3"
+  fs install -m 0755 "$1" "$tmpf"
+  if [ -e "$bin_dir/$2" ]; then fs chown --reference="$bin_dir/$2" "$tmpf" 2>/dev/null || true; fi
+  fs mv -f "$tmpf" "$bin_dir/$2"
+  say "installed $bin_dir/$2"
+}
+
+# <bin-dir>.bak-<tag>/: a hard link to each program named that is there now
+# (installs are renames, so the link keeps the old file), and a MANIFEST:
+# `replaced <name>` for those, `added <name>` for the others.
+backup_bins() { # tag names...
+  local b="$bin_dir.bak-$1" n
+  shift
+  fs mkdir -p "$b"
+  for n in "$@"; do
+    if [ -e "$bin_dir/$n" ]; then
+      fs cp -al "$bin_dir/$n" "$b/$n" 2>/dev/null || fs cp -p "$bin_dir/$n" "$b/$n"
+      echo "replaced $n"
+    else
+      echo "added $n"
+    fi
+  done | fs tee "$b/MANIFEST" >/dev/null
+  say "kept $(grep -c '^replaced ' "$b/MANIFEST" || true) program(s) as $b"
+}
+
+# <plugins-dir>.bak-<tag>/: a copy of each <plugins-dir>/<name> named, if
+# there, and a MANIFEST saying for each whether it replaced or added it.
+backup_plugins() { # tag name...
+  local b="$plugins_dir.bak-$1" n
+  shift
+  fs mkdir -p "$b"
+  for n in "$@"; do
+    if [ -e "$plugins_dir/$n" ]; then
+      fs cp -a "$plugins_dir/$n" "$b/$n"
+      echo "replaced $n"
+    else
+      echo "added $n"
+    fi
+  done | fs tee "$b/MANIFEST" >/dev/null
+}
+
+# A plugin's folder name, as a MANIFEST or an archive gives it: letters,
+# digits and -, so it is one folder inside <plugins-dir> and nothing else.
+plugin_name_ok() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]]; }
+
+# A copy of <from> made beside <live> (never inside <plugins-dir>, where the
+# hub would load it), put in place of <live>; the old one goes to <old>.
+replace_dir() { # from live old tag
+  local new
+  new="$(dirname "$2")/.pill-deploy-$(basename "$2").new-$4"
+  [ "$(dirname "$2")" != "$plugins_dir" ] || new="$(dirname "$plugins_dir")/.pill-deploy-plugin-$(basename "$2").new-$4"
+  fs rm -rf "$new"
+  fs cp -R "$1" "$new"
+  if [ -e "$2" ]; then fs chown -R --reference="$2" "$new" 2>/dev/null || true; fi
+  fs chmod -R a+rX "$new"
+  swap_in "$new" "$2" "$3"
+  say "replaced $2$([ "$3" = - ] || [ ! -e "$3" ] || echo " (the old one is $3)")"
+}
+
+# The pill-hub processes in <service>'s cgroup, one per line.
+hub_pids() { # service
+  local cg dir pid comm
+  cg="$(systemctl show -p ControlGroup --value "$1" 2>/dev/null || true)"
+  [ -n "$cg" ] || return 0
+  for dir in "$cg_root$cg" "$cg_root/systemd$cg" "$cg_root/unified$cg"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -name cgroup.procs -exec cat {} + 2>/dev/null | sort -un | while read -r pid; do
+      comm="$(cat "$proc_root/$pid/comm" 2>/dev/null || true)"
+      [ "$comm" != pill-hub ] || echo "$pid"
+    done
+    return 0
+  done
+}
+
+# The one pill-hub in <service>'s cgroup, or nothing (none, or more than one).
+one_hub() { # service
+  local p
+  p="$(hub_pids "$1")"
+  [ -n "$p" ] && [ "$(printf '%s\n' "$p" | wc -l)" -eq 1 ] && printf '%s' "$p"
+}
+
+# Whether signalling <pid> needs root: not ours, and we are not root.
+hub_owner_root() { # pid
+  [ "$(id -u)" != 0 ] && [ "$(stat -c %u "$proc_root/$1" 2>/dev/null || echo 0)" != "$(id -u)" ]
+}
+
+# Before anything changes: sudo where it is needed, and what the reload
+# needs. Sets hub_pid (the pill-hub running now; empty when none does).
+preflight() { # how service health-url
+  local root=0 st n
+  [ "$fs_sudo" = 0 ] || root=1
+  hub_pid=""
+  case "$1" in
+    none) ;;
+    hup)
+      st="$(systemctl is-active "$2" 2>/dev/null || true)"
+      [ "$st" = active ] || fail "$2 is ${st:-unknown}, not active: there is no pill-hub to HUP. Start it, or use --reload restart (or --reload none to only put the files in place); nothing changed"
+      n="$(hub_pids "$2" | wc -l | tr -d ' ')"
+      [ "$n" -le 1 ] || fail "found $n pill-hub processes in $2's cgroup, not one; use --reload restart (or --reload none to only put the files in place); nothing changed"
+      # Found again (it may have exited since the count): none is as 0.
+      [ "$n" = 0 ] || hub_pid="$(one_hub "$2" || true)"
+      if [ -z "$hub_pid" ]; then
+        # The unit is up and no pill-hub is seen. Either its watchdog is
+        # between restarts of one that fails to start (a bad build: new
+        # files are what it needs, and the next pill-hub it starts is the
+        # one checked), or a hub runs where this cannot see it (/proc
+        # hidepid, another name, another cgroup layout). A crash loop never
+        # answers healthy; a hub that does is one this would never signal.
+        if [ "$3" != none ] && healthy "$3" -; then
+          fail "a hub answers at $3 but none is visible in $2's cgroup (hidepid? another name?); use --reload restart (or --reload none to only put the files in place); nothing changed"
+        fi
+        if held "$3"; then
+          say "$2 is active and its pill-watchdog holds with no pill-hub (phase rolled_back): its main process gets the HUP; the pill-hub it starts must come up healthy"
+          [ "$(id -u)" = 0 ] || root=1
+        else
+          say "$2 is active and no pill-hub runs (its watchdog is restarting it?): no HUP; the next pill-hub must come up healthy"
+        fi
+      else
+        if hub_owner_root "$hub_pid"; then root=1; fi
+      fi
+      ;;
+    hup-main)
+      st="$(systemctl is-active "$2" 2>/dev/null || true)"
+      [ "$st" = active ] || fail "$2 is ${st:-unknown}, not active; nothing changed"
+      [ "$(id -u)" = 0 ] || root=1
+      hub_pid="$(one_hub "$2")" || true
+      ;;
+    restart)
+      [ "$(systemctl show -p LoadState --value "$2" 2>/dev/null || true)" = loaded ] || fail "there is no unit $2; nothing changed"
+      [ "$(id -u)" = 0 ] || root=1
+      hub_pid="$(one_hub "$2")" || true
+      ;;
+  esac
+  if [ "$root" = 1 ] && [ "$(id -u)" != 0 ]; then
+    sudo -n true 2>/dev/null || fail "this needs passwordless sudo (sudo -n) on $(uname -n), which it does not have; nothing changed"
+  fi
+}
+
+# Reads /healthz: ok, phase healthy and (sha12 not -) a version ending in
+# -<sha12> or +<sha12>.
+healthy() { # url sha12
+  local body ok phase version
+  body="$(curl -fsS --max-time 5 "$1" 2>/dev/null)" || { health_said="no answer"; return 1; }
+  if command -v jq >/dev/null 2>&1; then
+    ok="$(jq -r '.ok' <<<"$body" 2>/dev/null || true)"
+    phase="$(jq -r '.phase // empty' <<<"$body" 2>/dev/null || true)"
+    version="$(jq -r '.version // empty' <<<"$body" 2>/dev/null || true)"
+  else
+    ok="$(sed -n 's/.*"ok"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' <<<"$body" | head -n 1)"
+    phase="$(sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$body" | head -n 1)"
+    version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$body" | head -n 1)"
+  fi
+  health_said="$body"
+  [ "$ok" = true ] && [ "$phase" = healthy ] || return 1
+  if [ "$2" != - ]; then
+    case "$version" in *"-$2"|*"+$2") ;; *) health_said="$body (version is not the deployed commit $2)"; return 1 ;; esac
+  fi
+}
+
+# The phase /healthz says, on any status: the watchdog's holding page
+# answers 503. Empty when nothing answers, or none is said.
+phase_of() { # url
+  local body
+  body="$(curl -sS --max-time 5 "$1" 2>/dev/null)" || return 0
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '.phase // empty' <<<"$body" 2>/dev/null || true
+  else
+    sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$body" | head -n 1
+  fi
+}
+
+# Whether the service's pill-watchdog holds with no pill-hub after a reload
+# into a build that did not come up, waiting for the next SIGHUP. Only a
+# pill-watchdog that takes SIGHUP as a reload ever says "rolled_back".
+held() { # url
+  [ "$1" != none ] && [ "$(phase_of "$1")" = rolled_back ]
+}
+
+# HUP to <service>'s main process, whose pill-watchdog holds with no
+# pill-hub: it starts the pill-hub now in place.
+wake_held() { # service
+  local mpid
+  mpid="$(systemctl show -p MainPID --value "$1" 2>/dev/null || true)"
+  as_root systemctl kill --signal=HUP --kill-whom=main "$1" 2>/dev/null \
+    || as_root systemctl kill --signal=HUP --kill-who=main "$1" \
+    || fail "could not HUP $1's main process $mpid, whose pill-watchdog holds with no pill-hub. The new files are in place: HUP it, or restart $1"
+  say "$1's pill-watchdog held with no pill-hub (phase rolled_back): HUP sent to its main process $mpid, which starts the pill-hub now in place"
+}
+
+reload() { # how service wait url sha12 hold
+  local how="$1" svc="$2" wait="$3" url="$4" sha12="$5" hold="$6" i=0 now_pid="" st="" mpid0 woke=0
+  case "$how" in
+    none) say "--reload none: $svc not signalled"; return 0 ;;
+    hup)
+      # Found again now: the one from before the files changed may have
+      # been restarted (or crashed) since, and one started since runs the
+      # new files already.
+      hub_pid="$(one_hub "$svc" || true)"
+      if [ -z "$hub_pid" ] && held "$url"; then
+        # The watchdog holds until a reload: woken now, not left until the
+        # wait runs out.
+        wake_held "$svc"
+        woke=1
+      elif [ -z "$hub_pid" ]; then
+        say "no pill-hub runs in $svc now: no HUP; waiting for the one its watchdog starts"
+      else
+        local err=""
+        if hub_owner_root "$hub_pid"; then
+          if err="$(as_root env kill -HUP "$hub_pid" 2>&1)"; then err=""; else err="${err:-kill failed}"; fi
+        else
+          if err="$(env kill -HUP "$hub_pid" 2>&1)"; then err=""; else err="${err:-kill failed}"; fi
+        fi
+        if [ -z "$err" ]; then
+          say "HUP sent to pill-hub ($hub_pid) in $svc only; it drains and is started again"
+        elif [ "$(cat "$proc_root/$hub_pid/comm" 2>/dev/null || true)" != pill-hub ]; then
+          # It exited between being found and the signal: its watchdog
+          # starts the next one, from the new files.
+          say "pill-hub $hub_pid was gone before the HUP; waiting for the next one"
+        else
+          # Still there, and not signalled (no permission, sudo refused):
+          # waiting would only time out.
+          fail "could not HUP pill-hub $hub_pid: $(printf '%s\n' "$err" | head -n 2 | tr '\n' ' ' | sed 's/ *$//'). The new files are in place: roll back, or HUP it as its owner"
+        fi
+      fi
+      ;;
+    hup-main)
+      mpid0="$(systemctl show -p MainPID --value "$svc" 2>/dev/null || true)"
+      as_root systemctl kill --signal=HUP --kill-whom=main "$svc" 2>/dev/null \
+        || as_root systemctl kill --signal=HUP --kill-who=main "$svc"
+      say "HUP sent to $svc's main process $mpid0"
+      ;;
+    restart)
+      as_root systemctl restart "$svc"
+      say "restarted $svc"
+      ;;
+  esac
+  # A new pill-hub, and nothing else, in the unit.
+  while :; do
+    st="$(systemctl is-active "$svc" 2>/dev/null || true)"
+    now_pid="$(one_hub "$svc" || true)"
+    if [ "$st" = active ] && [ -n "$now_pid" ] && [ "$now_pid" != "$hub_pid" ]; then break; fi
+    if [ "$how" = hup ] && [ "$woke" = 0 ] && [ "$st" = active ] && [ -z "$now_pid" ] && held "$url"; then
+      # It went into the hold since the HUP (the build it then ran did not
+      # come up): woken once, for the pill-hub now in place.
+      wake_held "$svc"
+      woke=1
+    fi
+    if [ "$i" -ge "$wait" ]; then
+      if [ -z "$now_pid" ] && held "$url"; then
+        fail "$svc has no new pill-hub after ${wait}s: its pill-watchdog holds with none (phase rolled_back), as the build it ran did not come up; its databases are put back. Roll back, or put a fixed build in place and HUP $svc's main process"
+      fi
+      fail "$svc has no new pill-hub after ${wait}s (state ${st:-unknown}, pill-hub ${now_pid:-none}, was $hub_pid)"
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  say "pill-hub is $now_pid"
+  if [ "$url" = none ]; then
+    say "--health-url none: health not checked"
+    return 0
+  fi
+  health_said=""
+  i=0
+  until healthy "$url" "$sha12"; do
+    [ "$i" -lt "$wait" ] || fail "pill-hub is not healthy at $url after ${wait}s: $health_said"
+    sleep 1
+    i=$((i + 1))
+  done
+  say "healthy: $health_said"
+  # Still healthy, and the same process, a moment later: a hub that answers
+  # once and then falls over does not pass.
+  sleep "$hold"
+  healthy "$url" "$sha12" || fail "pill-hub was healthy, then not ${hold}s later: $health_said"
+  [ "$(one_hub "$svc" || true)" = "$now_pid" ] || fail "pill-hub $now_pid did not last ${hold}s (now: $(hub_pids "$svc" | tr '\n' ' '))"
+  say "still healthy after ${hold}s, pill-hub $now_pid"
+}
+
+# Runs each staged program once, in a mode that only answers, so one that
+# cannot start here (a library or a glibc it lacks) never goes live.
+smoke() { # dir
+  local f name want out rc
+  for f in "$1"/*; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    if command -v ldd >/dev/null 2>&1 && ldd "$f" 2>&1 | grep -q 'not found'; then
+      fail "$name cannot run here: $(ldd "$f" 2>&1 | grep 'not found' | head -n 3 | tr '\n' ' '); nothing changed"
+    fi
+    case "$name" in
+      pill) want=0; set -- --version ;;
+      # 0 and `pill-hub <version>`. A hub built before it had --version
+      # (f8155570a: a --ref, or a --dir checkout, that old) takes it for an
+      # unknown switch and prints its usage, `pill-hub init ...`: 2.
+      # Either way it ran.
+      pill-hub) want="0 2"; set -- --version ;;
+      pill-sendblue|pill-linq|pill-photon|pill-whatsapp|pill-telegram) want=0; set -- ;;  # stdin at its end: stops
+      pill-sandbox-*) want=0; set -- describe ;;  # JSON, no network: every provider's
+      *) continue ;;
+    esac
+    rc=0
+    out="$(timeout 20 "$f" "$@" </dev/null 2>&1)" || rc=$?
+    case " $want " in
+      *" $rc "*) ;;
+      *) fail "$name does not run here (exit $rc, not ${want// / or }): $(printf '%s' "$out" | head -n 3 | tr '\n' ' '); nothing changed" ;;
+    esac
+    if [ "$name" = pill-hub ]; then
+      case "$rc:$out" in
+        "0:pill-hub "[0-9]*|"2:pill-hub init "*) ;;
+        *) fail "$name --version said something else (exit $rc): $(printf '%s' "$out" | head -n 3 | tr '\n' ' '); nothing changed" ;;
+      esac
+    fi
+  done
+  say "every program runs here"
+}
+
+# Keeps the newest <keep> <dir>.bak-<ts> (0: all); other names are left be.
+prune() { # dir keep
+  local n old
+  [ "$2" -gt 0 ] || return 0
+  old="$(for n in "$1".bak-*; do
+    if [ -d "$n" ] && [[ "${n##*.bak-}" =~ $stamp_re ]]; then echo "$n"; fi
+  done | LC_ALL=C sort -r | tail -n +"$(($2 + 1))")"
+  for n in $old; do
+    fs rm -rf "$n"
+    say "pruned $n"
+  done
+}
+
+no_symlinks() { local d; for d in "$@"; do [ ! -L "$d" ] || fail "$d is a symlink; give the folder it points to; nothing changed"; done; }
+
+need_root_for() { # dir...
+  local d
+  for d in "$@"; do
+    if [ -e "$d" ]; then { [ -w "$d" ] && [ -w "$(dirname "$d")" ]; } || fs_sudo=1
+    else [ -w "$(dirname "$d")" ] || fs_sudo=1; fi
+  done
+}
+
+take_lock() { # service
+  command -v flock >/dev/null 2>&1 || fail "flock is not on this host; nothing changed"
+  local lock="${PILL_DEPLOY_LOCK_DIR:-/tmp}/pill-deploy-$1.lock"
+  exec 9>>"$lock"
+  flock -n 9 || fail "another pill-deploy is deploying $1 on this host ($lock); nothing changed"
+}
+
+case "$mode" in
+  deploy)
+    archive="$1"; ts="$2"; bin_dir="$3"; web_dir="$4"; plugins_dir="$5"; service="$6"; how="$7"; wait="$8"
+    url="$9"; sha12="${10}"; keep="${11}"; hold="${12}"
+    take_lock "$service"
+    cd "$staging"
+    { [ "$(awk 'NF' SHA256SUMS | wc -l)" -eq 1 ] && [ "$(awk '{print $2}' SHA256SUMS)" = "$archive" ]; } \
+      || fail "SHA256SUMS does not name $archive alone; nothing changed"
+    sha256sum -c --quiet SHA256SUMS || fail "$archive does not match its SHA256SUMS; nothing changed"
+    mkdir x
+    tar -xzf "$archive" -C x --no-same-owner
+    [ "$(awk 'NF' x/SHA256SUMS | wc -l)" -eq "$(cd x && find . -type f ! -path ./SHA256SUMS | wc -l)" ] \
+      || fail "$archive holds files its SHA256SUMS does not name; nothing changed"
+    (cd x && sha256sum -c --quiet SHA256SUMS) || fail "the files in $archive do not match their SHA256SUMS; nothing changed"
+    [ "$(cat x/ARCH)" = "$(uname -m)" ] || fail "built for $(cat x/ARCH), this host is $(uname -m); nothing changed"
+    plugins=""
+    if [ -d x/plugins ]; then
+      for p in x/plugins/*; do
+        [ -d "$p" ] || continue
+        plugin_name_ok "$(basename "$p")" || fail "$archive holds a plugin named $(basename "$p"); nothing changed"
+        plugins="$plugins $(basename "$p")"
+      done
+    fi
+    touched=""
+    [ ! -d x/bin ] || touched="$touched $bin_dir"
+    [ -z "$plugins" ] || [ ! -d "$plugins_dir" ] || touched="$touched $plugins_dir"
+    [ ! -d x/web ] || touched="$touched $web_dir"
+    # shellcheck disable=SC2086
+    no_symlinks $touched
+    for d in $touched; do [ ! -e "$d.bak-$ts" ] || fail "$d.bak-$ts is there already; nothing changed"; done
+    [ ! -d x/bin ] || smoke x/bin
+    # shellcheck disable=SC2086
+    need_root_for $touched
+    preflight "$how" "$service" "$url"
+    # Nothing live has been touched above this line.
+    if [ -d x/bin ]; then
+      # shellcheck disable=SC2046
+      backup_bins "$ts" $(cd x/bin && ls -1)
+      for f in x/bin/*; do install_bin "$f" "$(basename "$f")" "$ts"; done
+    fi
+    if [ -n "$plugins" ]; then
+      if [ -d "$plugins_dir" ]; then
+        # shellcheck disable=SC2086
+        backup_plugins "$ts" $plugins
+        for p in $plugins; do replace_dir "x/plugins/$p" "$plugins_dir/$p" - "$ts"; done
+      else
+        for p in $plugins; do say "no $plugins_dir: the $p manifest is not installed (pill-$p is)"; done
+      fi
+    fi
+    if [ -d x/web ]; then replace_dir x/web "$web_dir" "$web_dir.bak-$ts" "$ts"; fi
+    reload "$how" "$service" "$wait" "$url" "$sha12" "$hold"
+    for d in $touched; do prune "$d" "$keep"; done
+    say "deployed $ts"
+    ;;
+  rollback)
+    ts="$1"; now="$2"; bin_dir="$3"; web_dir="$4"; plugins_dir="$5"; service="$6"; how="$7"; wait="$8"; url="$9"; hold="${10}"
+    take_lock "$service"
+    touched=""
+    for d in "$bin_dir" "$plugins_dir" "$web_dir"; do
+      if [ -d "$d.bak-$ts" ]; then touched="$touched $d"; fi
+    done
+    [ -n "$touched" ] || fail "no backup $ts: none of $bin_dir.bak-$ts, $web_dir.bak-$ts, $plugins_dir.bak-$ts"
+    # shellcheck disable=SC2086
+    no_symlinks $touched
+    for d in $touched; do [ ! -e "$d.bak-$now" ] || fail "$d.bak-$now is there already; nothing changed"; done
+    # What the bin backup says to put back and to take away. A backup
+    # without a MANIFEST (an older pill-deploy's whole-folder copy) puts
+    # back its programs and takes nothing away.
+    put_back=""
+    take_away=""
+    if [ -d "$bin_dir.bak-$ts" ]; then
+      if [ -f "$bin_dir.bak-$ts/MANIFEST" ]; then
+        put_back="$(awk '$1 == "replaced" {print $2}' "$bin_dir.bak-$ts/MANIFEST" | tr '\n' ' ')"
+        take_away="$(awk '$1 == "added" {print $2}' "$bin_dir.bak-$ts/MANIFEST" | tr '\n' ' ')"
+      else
+        say "$bin_dir.bak-$ts has no MANIFEST: putting back each program in it"
+        put_back="$(cd "$bin_dir.bak-$ts" && for f in *; do
+          if [ -f "$f" ]; then case "$f" in *.bak-*|.*) ;; *) echo "$f" ;; esac; fi
+        done | tr '\n' ' ')"
+      fi
+      for n in $put_back; do [ -f "$bin_dir.bak-$ts/$n" ] || fail "$bin_dir.bak-$ts/MANIFEST names $n, which is not in it; nothing changed"; done
+    fi
+    # The same for the plugins backup. One without a MANIFEST puts back
+    # each plugin folder in it.
+    plugins_back=""
+    plugins_away=""
+    if [ -d "$plugins_dir.bak-$ts" ]; then
+      if [ -f "$plugins_dir.bak-$ts/MANIFEST" ]; then
+        plugins_back="$(awk '$1 == "replaced" && NF == 2 {print $2}' "$plugins_dir.bak-$ts/MANIFEST" | tr '\n' ' ')"
+        plugins_away="$(awk '$1 == "added" && NF == 2 {print $2}' "$plugins_dir.bak-$ts/MANIFEST" | tr '\n' ' ')"
+      else
+        plugins_back="$(cd "$plugins_dir.bak-$ts" && for f in *; do [ ! -d "$f" ] || echo "$f"; done | tr '\n' ' ')"
+      fi
+      for n in $plugins_back $plugins_away; do plugin_name_ok "$n" || fail "$plugins_dir.bak-$ts names a plugin $n; nothing changed"; done
+      for n in $plugins_back; do [ -d "$plugins_dir.bak-$ts/$n" ] || fail "$plugins_dir.bak-$ts/MANIFEST names $n, which is not in it; nothing changed"; done
+    fi
+    if [ "$how" = auto ]; then
+      # A HUP only when what the hub runs changes: pill-hub itself, a
+      # program it starts, or a plugin. The CLI and the web app need none.
+      how=none
+      [ -z "$plugins_back$plugins_away" ] || how=hup
+      for n in $put_back $take_away; do
+        case "$n" in pill-hub|pill-sendblue|pill-linq|pill-photon|pill-whatsapp|pill-telegram|pill-sandbox-*) how=hup ;; esac
+      done
+      say "--reload $how"
+    fi
+    # shellcheck disable=SC2086
+    need_root_for $touched
+    preflight "$how" "$service" "$url"
+    # Nothing live has been touched above this line.
+    if [ -d "$bin_dir.bak-$ts" ]; then
+      # shellcheck disable=SC2086
+      backup_bins "$now" $put_back $take_away
+      for n in $put_back; do install_bin "$bin_dir.bak-$ts/$n" "$n" "$now"; done
+      for n in $take_away; do fs rm -f "$bin_dir/$n"; say "removed $bin_dir/$n (the deploy added it)"; done
+    fi
+    if [ -n "$plugins_back$plugins_away" ]; then
+      # shellcheck disable=SC2086
+      backup_plugins "$now" $plugins_back $plugins_away
+      for n in $plugins_back; do replace_dir "$plugins_dir.bak-$ts/$n" "$plugins_dir/$n" - "$now"; done
+      for n in $plugins_away; do fs rm -rf "$plugins_dir/$n"; say "removed $plugins_dir/$n (the deploy added it)"; done
+    fi
+    if [ -d "$web_dir.bak-$ts" ]; then replace_dir "$web_dir.bak-$ts" "$web_dir" "$web_dir.bak-$now" "$now"; fi
+    say "rolled back to $ts; what it replaced is kept as .bak-$now"
+    reload "$how" "$service" "$wait" "$url" - "$hold"
+    ;;
+  *) fail "start | deploy | rollback, not $mode" ;;
+esac
+EOF
+}
+
+# A fresh folder on the host for one run, made there with mktemp.
+host_staging() {
+  local s
+  # shellcheck disable=SC2016 # expanded on the host
+  s="$(ssh "$host" 'mktemp -d "${TMPDIR:-/tmp}/pill-deploy.XXXXXX"' | tail -n 1)" || fail "ssh $host failed"
+  [[ "$s" =~ ^/[A-Za-z0-9._/+-]+/pill-deploy\.[A-Za-z0-9]+$ ]] || fail "ssh $host gave no folder (got: $s)"
+  printf '%s' "$s"
+}
+
+# --- Source: --ref or --dir. ---
+
+resolve_source() { # allow-dirty: 1 lets a --dir with changes through
+  if [ -n "$dir" ]; then
+    [ -z "$ref_given" ] || die "--ref or --dir, not both"
+    [ -d "$dir/pill" ] || die "--dir $dir: not a pill checkout (no pill/ in it)"
+    dir="$(cd "$dir" && pwd)"
+    if [ "$1" != 1 ]; then
+      git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || die "--dir $dir is not a git checkout; --allow-dirty to deploy it anyway"
+      [ -z "$(git -C "$dir" status --porcelain 2>/dev/null)" ] || die "--dir $dir has changes; commit them, or --allow-dirty"
+    fi
+    src_desc="$dir"
+  else
+    sha="$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}")" || die "--ref $ref is not a commit in $repo"
+    src_desc="$ref ($sha)"
+  fi
+}
+
+new_tmp() {
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-deploy.XXXXXX")"
+}
+
+cleanup_box() {
+  local rc=$?
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  if [ -n "$id" ]; then
+    if [ "$keep" = 1 ]; then
+      say "VM $id kept (--keep-sandbox): $home_rust delete $id when done"
+    elif "$home_rust" delete "$id" >/dev/null 2>&1; then
+      say "deleted VM $id"
+    else
+      say "could not delete $id: $home_rust delete $id"
+    fi
+  fi
+  return "$rc"
+}
+
+# Builds on the VM, fetches and checks the archive, puts it on the host.
+# Prints what was deployed and how to roll it back.
+deploy_linux() { # archive reload
+  local archive="$1" how="$2" pkgs="" bins="" plugins="" web=0 t expect_commit="" sha12=-
+  # shellcheck disable=SC2034 # plugins, web and expect_commit reach the sandbox by vars()
+  for t in $targets; do
+    case "$t" in
+      hub) bins="$bins pill-hub" ;;
+      cli) bins="$bins pill" ;;
+      sendblue|linq|photon|whatsapp|telegram) bins="$bins pill-$t"; plugins="$plugins $t" ;;
+      sandbox-*) bins="$bins pill-$t" ;;
+      web) web=1 ;;
+    esac
+  done
+  bins="${bins# }"
+  plugins="${plugins# }"
+  # shellcheck disable=SC2034 # pkgs reaches the sandbox by vars()
+  [ -z "$bins" ] || pkgs="$warm_pkgs"
+  if [ -z "$dir" ]; then
+    # shellcheck disable=SC2034
+    expect_commit="$sha"
+    case " $targets " in *" hub "*) sha12="${sha:0:12}" ;; esac
+  fi
+
+  # Antigravity's installed-app OAuth client secret, which pill-hub is built
+  # with (pill/crates/hub/src/providers.rs): handed to this build alone (the
+  # VM is --isolated and never saved; never to warm's, which is), never
+  # printed. A pill-hub build with none fails before any VM is made, unless
+  # PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
+  # Pill's own Telegram app is not handed over: a pill-node built and sent by
+  # hand here holds none, and signs nobody in to Telegram by QR code or phone
+  # (its sheet says an official build is needed) unless PILL_TELEGRAM_API_ID
+  # and PILL_TELEGRAM_API_HASH are set where it runs. A release's has it built
+  # in (pill/scripts/pill-redpill-release).
+  local provider_env=""
+  case " $bins " in
+    *" pill-hub "*)
+      if [ -n "${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET:-}" ]; then
+        provider_env="$(printf 'export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET=%q; ' "$PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET")"
+      elif [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" = 1 ]; then
+        say "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: this pill-hub cannot sign new Antigravity accounts in"
+      else
+        fail "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is needed to build pill-hub (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it); nothing was built or sent"
+      fi
+      ;;
+  esac
+
+  ts="$(stamp)"
+  id=""
+  tmp=""
+  trap cleanup_box EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  new_tmp
+  make_source
+  start_box "$src_dir"
+  remote_sh "$id" "$(vars remote work archive pkgs bins plugins web expect_commit)$(build_env)${provider_env}$(box_build)" >&2 || fail "the build on $id failed"
+
+  # What comes back, in a folder of its own: its SHA256SUMS names all of it.
+  local got="$tmp/got"
+  mkdir "$got"
+  "$home_rust" get "$id" "$work/out/$archive" "$got/$archive" >/dev/null || fail "home-rust get $archive from $id failed"
+  "$home_rust" get "$id" "$work/out/SHA256SUMS" "$got/SHA256SUMS" >/dev/null || fail "home-rust get SHA256SUMS from $id failed"
+  { [ "$(awk 'NF' "$got/SHA256SUMS" | wc -l | tr -d ' ')" = 1 ] && [ "$(awk '{print $2}' "$got/SHA256SUMS")" = "$archive" ] && check_sums "$got"; } \
+    || fail "$archive from $id does not match its SHA256SUMS; nothing was sent to $host"
+  mkdir "$tmp/x"
+  tar -xzf "$got/$archive" -C "$tmp/x"
+  check_sums "$tmp/x" || fail "the files in $archive do not match their SHA256SUMS; nothing was sent to $host"
+  if [ "$web" = 1 ]; then
+    if [ -n "$dir" ]; then
+      jq -e 'has("commit") and has("dirty")' "$tmp/x/web/pill-build.json" >/dev/null 2>&1 \
+        || fail "pill-build.json from $id has no commit and dirty; nothing was sent to $host"
+    else
+      jq -e --arg c "$sha" '.commit == $c and .dirty == false' "$tmp/x/web/pill-build.json" >/dev/null 2>&1 \
+        || fail "pill-build.json from $id is not commit $sha clean: $(cat "$tmp/x/web/pill-build.json"); nothing was sent to $host"
+    fi
+  fi
+  say "$archive checked ($(awk '{print $1}' "$got/SHA256SUMS"))"
+  # The VM is done with: gone before the host is touched.
+  if [ "$keep" != 1 ]; then
+    if "$home_rust" delete "$id" >/dev/null 2>&1; then say "deleted VM $id"; id=""; fi
+  fi
+
+  host_script >"$tmp/pill-deploy-host.sh"
+  local staging
+  staging="$(host_staging)"
+  if ! scp -q "$got/$archive" "$got/SHA256SUMS" "$tmp/pill-deploy-host.sh" "$host:$staging/"; then
+    # shellcheck disable=SC2029 # staging is checked to need no quoting
+    ssh "$host" "rm -rf $staging" || true
+    fail "scp to $host failed; nothing changed"
+  fi
+  local rollback="$0 rollback --host $host --backup $ts --bin-dir $bin_dir --web-dir $web_dir --plugins-dir $plugins_dir --service $service --health-url $health_url"
+  # Said before the host is touched: whatever happens to this terminal.
+  say "deploying to $host as $ts; to undo it: $rollback"
+  local sent=0
+  # shellcheck disable=SC2029 # every value is checked to need no quoting
+  ssh "$host" "bash $staging/pill-deploy-host.sh start deploy $staging $archive $ts $bin_dir $web_dir $plugins_dir $service $how $reload_wait $health_url $sha12 $keep_backups $health_hold" || sent=$?
+  if [ "$sent" = 255 ]; then
+    # ssh's own failure: the connection, not the deploy, which goes on
+    # there on its own and keeps its log.
+    say "connection lost; the deploy continues on $host. Its log: pill-deploy-$service-$ts.log in /tmp (or \$TMPDIR) there."
+    say "If it does not come up, roll back with: $rollback"
+    exit 255
+  elif [ "$sent" != 0 ]; then
+    say "the deploy on $host failed (its log: pill-deploy-$service-$ts.log in /tmp, or \$TMPDIR, there). If it got as far as keeping backups (*.bak-$ts), roll back with:"
+    say "  $rollback"
+    say "(it waits for the next pill-hub when none runs; if $service is stopped, add --reload restart, or --reload none to only put the files back)"
+    exit 1
+  fi
+
+  echo "deployed $src_desc to $host as $ts"
+  echo "SHA256SUMS:"
+  sed 's/^/  /' "$got/SHA256SUMS"
+  grep -E '  \./(bin|plugins)/' "$tmp/x/SHA256SUMS" | sed 's/^/  /' || true
+  if [ -f "$tmp/x/web/pill-build.json" ]; then
+    echo "web: $(grep -c '  \./web/' "$tmp/x/SHA256SUMS") files, pill-build.json $(cat "$tmp/x/web/pill-build.json")"
+  fi
+  echo "rollback: $rollback"
+}
+
+plan_source() {
+  if [ -n "$dir" ]; then echo "  source:   $dir (the files git keeps, by home-rust new)"
+  else echo "  source:   $ref = $sha (git archive of the commit, by home-rust new; PILL_GIT_SHA and PILL_BUILD_COMMIT say it)"; fi
+  echo "  sandbox:  pill/scripts/home-rust new --size $size (waits up to ${home_wait} s for room), from the warm base $snapshot, else cold (only when there is none)"
+}
+
+plan_reload() { # how
+  case "$1" in
+    hup) echo "  reload:   HUP to the one pill-hub in $service's cgroup (not its main process, not the gateway), then a new pill-hub; to its main process instead when its pill-watchdog holds with none (phase rolled_back)" ;;
+    hup-main) echo "  reload:   HUP to $service's main process (systemctl kill --kill-whom=main)" ;;
+    restart) echo "  reload:   systemctl restart $service" ;;
+    none) echo "  reload:   none (the hub is not signalled)" ;;
+    auto) echo "  reload:   hup when programs or a plugin are put back, else none" ;;
+  esac
+  case "$1" in
+    hup|hup-main|restart|auto)
+      if [ "$health_url" = none ]; then echo "  health:   not checked (--health-url none)"
+      else echo "  health:   $health_url ok and healthy, and again ${health_hold}s later with the same pill-hub"; fi
+      ;;
+  esac
+}
+
+# What --version does to a hub or web build, for a dry run.
+plan_version() {
+  [ -n "$build_version" ] || return 0
+  local says="$build_version+<sha12>"
+  [ -z "$sha" ] || says="$build_version+${sha:0:12}"
+  [ -z "$dir" ] || says="$build_version (no commit on the VM with --dir)"
+  echo "  version:  PILL_BUILD_VERSION=$build_version for cargo; the hub says $says"
+  echo "            PILL_APP_VERSION=$says for the web build (what the hub's welcome says)"
+  case " $targets " in
+    *" web "*) case " $targets " in *" hub "*) ;; *) echo "            the web app's version matches a hub built from the same commit and --version alone" ;; esac ;;
+  esac
+}
+
+check_reload() { case "$1" in hup|hup-main|restart|none) ;; *) die "--reload hup, hup-main, restart or none, not $1" ;; esac; }
+
+# --- Commands ---
+
+cmd="${1:-}"
+case "$cmd" in
+  ""|-h|--help|help) usage; [ -n "$cmd" ] || exit 2; exit 0 ;;
+esac
+shift
+
+snapshot=pill-deploy-warm
+size=large
+ttl=7200
+label=pill-deploy
+ref=origin/main
+ref_given=""
+dir=""
+dry=0
+keep=0
+host="${PILL_DEPLOY_HOST:-}"
+bin_dir=/opt/pill/bin
+web_dir=/opt/pill/web
+plugins_dir=/opt/pill/plugins
+service=pill-hub
+reload=""
+health_url=http://127.0.0.1:7420/healthz
+keep_backups=5
+targets="$all_targets"
+allow_dirty=0
+build_version=""
+version_given=0
+sha=""
+src_desc=""
+src_dir=""
+id=""
+tmp=""
+check_box_home
+check_number PILL_DEPLOY_RELOAD_WAIT "$reload_wait"
+check_number PILL_DEPLOY_NODE_WAIT "$node_wait"
+check_number PILL_DEPLOY_HOME_WAIT_S "$home_wait"
+check_number PILL_DEPLOY_HEALTH_HOLD "$health_hold"
+[ -z "${PILL_DEPLOY_STAMP:-}" ] || [[ "$PILL_DEPLOY_STAMP" =~ $stamp_re ]] || die "PILL_DEPLOY_STAMP: not a stamp: $PILL_DEPLOY_STAMP"
+
+case "$cmd" in
+  warm)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --ref) need_value "$1" $#; ref="$2"; shift 2 ;;
+        --snapshot) need_value "$1" $#; snapshot="$2"; shift 2 ;;
+        --type) need_value "$1" $#; size="$2"; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        *) die "warm: unknown argument $1" ;;
+      esac
+    done
+    check_base "$snapshot"
+    [ "$snapshot" != pill-redpill-builder ] || die "--snapshot pill-redpill-builder is the release builder's warm base (pill/scripts/pill-redpill-release); warm makes its own (pill-deploy-warm)"
+    check_size "$size"
+    resolve_source 1
+    if [ "$dry" = 1 ]; then
+      echo "pill-deploy warm (dry run)"
+      echo "  source:   $ref = $sha (git archive of the commit, by home-rust new)"
+      echo "  sandbox:  pill/scripts/home-rust new --cold --size $size (waits up to ${home_wait} s for room)"
+      echo "  build:    home-rust's tools (pill/scripts/boat-rust-tools.sh); cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph"
+      echo "  web:      npm ci in client/sync and client/app, stamped node_modules/.pill-lock.sha256"
+      echo "  saves:    home-rust save --base $snapshot, then deletes the VM"
+      exit 0
+    fi
+    saved=0
+    cleanup_warm() {
+      local rc=$?
+      [ -z "$tmp" ] || rm -rf "$tmp"
+      if [ -n "$id" ]; then
+        [ "$saved" = 1 ] || say "warming did not finish; deleting $id"
+        "$home_rust" delete "$id" >/dev/null 2>&1 || say "could not delete $id: $home_rust delete $id"
+      fi
+      return "$rc"
+    }
+    trap cleanup_warm EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    new_tmp
+    make_source
+    ttl=10800
+    label="$snapshot-build"
+    start_box "$src_dir" --cold
+    say "warming $id from $ref ($sha)"
+    remote_sh "$id" "$(vars remote work)$(build_env)$(box_warm)" >&2 || fail "warming $id failed"
+    "$home_rust" save "$id" --base "$snapshot" --drop "$work" >&2 || fail "home-rust save $id --base $snapshot failed"
+    saved=1
+    say "warm base $snapshot saved"
+    ;;
+
+  web|hub)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --host) need_value "$1" $#; host="$2"; shift 2 ;;
+        --ref) need_value "$1" $#; ref="$2"; ref_given=1; shift 2 ;;
+        --dir) need_value "$1" $#; dir="$2"; shift 2 ;;
+        --web-dir) need_value "$1" $#; web_dir="$(no_slash "$2")"; shift 2 ;;
+        --keep-backups) need_value "$1" $#; keep_backups="$2"; shift 2 ;;
+        --snapshot) need_value "$1" $#; snapshot="$2"; shift 2 ;;
+        --type) need_value "$1" $#; size="$2"; shift 2 ;;
+        --version) need_value "$1" $#; build_version="$2"; version_given=1; shift 2 ;;
+        --keep-sandbox) keep=1; shift ;;
+        --dry-run) dry=1; shift ;;
+        --targets|--bin-dir|--plugins-dir|--service|--reload|--health-url|--allow-dirty)
+          [ "$cmd" = hub ] || die "web: unknown argument $1 (it is hub's)"
+          case "$1" in
+            --targets) need_value "$1" $#; targets="$(tr ',' ' ' <<<"$2")"; shift 2 ;;
+            --bin-dir) need_value "$1" $#; bin_dir="$(no_slash "$2")"; shift 2 ;;
+            --plugins-dir) need_value "$1" $#; plugins_dir="$(no_slash "$2")"; shift 2 ;;
+            --service) need_value "$1" $#; service="$2"; shift 2 ;;
+            --reload) need_value "$1" $#; reload="$2"; shift 2 ;;
+            --health-url) need_value "$1" $#; health_url="$2"; shift 2 ;;
+            --allow-dirty) allow_dirty=1; shift ;;
+          esac
+          ;;
+        *) die "$cmd: unknown argument $1" ;;
+      esac
+    done
+    check_host "$host"
+    check_path --web-dir "$web_dir"
+    check_path --bin-dir "$bin_dir"
+    check_path --plugins-dir "$plugins_dir"
+    check_name --service "$service"
+    check_base "$snapshot"
+    check_size "$size"
+    check_number --keep-backups "$keep_backups"
+    check_health_url "$health_url"
+    [ -z "$reload" ] || check_reload "$reload"
+    check_build_version
+    if [ "$cmd" = web ]; then
+      targets=web
+      reload=none
+      archive=web.tar.gz
+      resolve_source 1
+    else
+      # One word per target, each known, at least one.
+      # shellcheck disable=SC2086
+      targets="$(printf '%s\n' $targets | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')"
+      [ -n "$targets" ] || die "--targets needs at least one of: $all_targets"
+      for t in $targets; do
+        case " $all_targets " in *" $t "*) ;; *) die "--targets: unknown target $t (one of: $all_targets)" ;; esac
+      done
+      if [ -z "$reload" ]; then
+        # Only a new hub, plugin program or sandbox program needs the hub
+        # started again; the web app and the CLI do not.
+        reload=none
+        for t in $targets; do case "$t" in hub|sendblue|linq|photon|whatsapp|telegram|sandbox-*) reload=hup ;; esac; done
+      fi
+      archive=artifacts.tar.gz
+      resolve_source "$allow_dirty"
+    fi
+    if [ "$dry" = 1 ]; then
+      echo "pill-deploy $cmd (dry run)"
+      plan_source
+      echo "  targets:  $targets"
+      for t in $targets; do
+        case "$t" in
+          hub) echo "  build:    pill-hub (cargo build --release --locked -p ${warm_pkgs// / -p } --bin pill-hub) -> $bin_dir/pill-hub" ;;
+          cli) echo "  build:    pill (--bin pill) -> $bin_dir/pill" ;;
+          sendblue|linq|photon|whatsapp|telegram) echo "  build:    pill-$t (--bin pill-$t) -> $bin_dir/pill-$t; plugins/$t -> $plugins_dir/$t" ;;
+          sandbox-*) echo "  build:    pill-$t (--bin pill-$t) -> $bin_dir/pill-$t" ;;
+          web) echo "  build:    npm ci in client/sync, client/app only when package-lock.json changed; npm run build; pill-build.json checked -> $web_dir" ;;
+        esac
+      done
+      plan_version
+      echo "  fetch:    $archive + SHA256SUMS by home-rust get, checked here and on $host before anything live changes"
+      echo "  host:     $host, detached from ssh, one deploy per service at a time; backups as <dir>.bak-<ts>, the newest $keep_backups kept"
+      plan_reload "$reload"
+      exit 0
+    fi
+    if [ -n "$build_version" ]; then
+      case " $targets " in
+        *" web "*) case " $targets " in *" hub "*) ;; *) say "the web app is built as $build_version (+ the commit): it matches a hub built from the same commit and --version alone" ;; esac ;;
+      esac
+    fi
+    deploy_linux "$archive" "$reload"
+    ;;
+
+  node)
+    bin="$HOME/.pill/bin/pill-node"
+    label_ld=dev.pill.node
+    sign=1
+    mode=swap
+    use_staged=0
+    allow_interrupt=0
+    allow_downgrade=0
+    allow_adhoc=0
+    allow_team_change=0
+    artifact=""
+    app=0
+    app_dir=""
+    cua_dir=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --ref) need_value "$1" $#; ref="$2"; ref_given=1; shift 2 ;;
+        --dir) need_value "$1" $#; dir="$2"; shift 2 ;;
+        --artifact) need_value "$1" $#; artifact="$2"; shift 2 ;;
+        --bin) need_value "$1" $#; bin="$2"; shift 2 ;;
+        --app | --node-app) app=1; shift ;;
+        --app-dir) need_value "$1" $#; app_dir="$2"; shift 2 ;;
+        --cua-dir) need_value "$1" $#; cua_dir="$2"; shift 2 ;;
+        --launchd-label) need_value "$1" $#; label_ld="$2"; shift 2 ;;
+        --sign) sign=1; shift ;;
+        --no-sign) sign=0; shift ;;
+        --stage-only) mode=stage; shift ;;
+        --swap) mode=swap; shift ;;
+        --use-staged) use_staged=1; shift ;;
+        --allow-interrupt) allow_interrupt=1; shift ;;
+        --allow-adhoc) allow_adhoc=1; shift ;;
+        --allow-adhoc-downgrade) allow_downgrade=1; shift ;;
+        --allow-team-change) allow_team_change=1; shift ;;
+        --version) need_value "$1" $#; build_version="$2"; version_given=1; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        *) die "node: unknown argument $1" ;;
+      esac
+    done
+    # The arguments a path is built from, before any is: a relative --bin is
+    # named as such (not as the --app-dir made from it), and the label is a
+    # name before it names the LaunchAgent's file.
+    [[ "$bin" = /* ]] || die "--bin must be an absolute path"
+    check_name --launchd-label "$label_ld"
+    # The LaunchAgent's program, when it can be read: one that is already
+    # PillNode.app's pill-node makes this an app deploy, in that app's folder.
+    # Read first (it changes nothing), so every message names what is staged.
+    agent_plist="$HOME/Library/LaunchAgents/$label_ld.plist"
+    agent_program=""
+    agent_program_key=""
+    if [ -f "$agent_plist" ] && command -v plutil >/dev/null 2>&1; then
+      agent_program="$(plutil -extract ProgramArguments.0 raw -o - "$agent_plist" 2>/dev/null || true)"
+      # A `Program` key is what launchd runs, ProgramArguments[0] then only
+      # its argv[0].
+      agent_program_key="$(plutil -extract Program raw -o - "$agent_plist" 2>/dev/null || true)"
+    fi
+    app_exe_suffix=/PillNode.app/Contents/MacOS/pill-node
+    launched="${agent_program_key:-$agent_program}"
+    case "$launched" in
+      /*"$app_exe_suffix")
+        if [ "$app" = 0 ]; then say "the LaunchAgent $agent_plist runs PillNode.app: deploying the app (--app)"; fi
+        app=1
+        [ -n "$app_dir" ] || app_dir="${launched%"$app_exe_suffix"}"
+        ;;
+    esac
+    staged_new="$bin.new"
+    if [ "$app" = 1 ]; then
+      [ -n "$app_dir" ] || app_dir="$(dirname "$(dirname "$bin")")/share/pill"
+      [[ "$app_dir" = /* ]] || die "--app-dir must be an absolute path"
+      [ -z "$cua_dir" ] || [ -d "$cua_dir" ] || die "--cua-dir $cua_dir: no such folder"
+      node_app="$app_dir/PillNode.app"
+      app_program="$node_app/Contents/MacOS/pill-node"
+      staged_new="$node_app.new"
+    elif [ -n "$app_dir" ] || [ -n "$cua_dir" ]; then
+      die "--app-dir and --cua-dir go with --app"
+    fi
+    refuse_interrupt() {
+      echo "pill-deploy: refusing to swap pill-node: restarting it (launchctl kickstart -k) interrupts every running thread on this Mac." >&2
+      echo "pill-deploy: Deploys that interrupt threads are held to one per 4 hours, batched on the board's ops/deploys." >&2
+      echo "pill-deploy: Pass --allow-interrupt once that is agreed, or --stage-only to only stage $staged_new." >&2
+      exit 3
+    }
+    # Refused before anything else but the arguments' own checks, a dry run
+    # aside.
+    if [ "$mode" = swap ] && [ "$allow_interrupt" != 1 ] && [ "$dry" != 1 ]; then refuse_interrupt; fi
+    [ "$use_staged" = 0 ] || [ "$mode" = swap ] || die "--use-staged goes with --swap"
+    n=0
+    [ -z "$artifact" ] || n=$((n + 1))
+    [ -z "$dir" ] || n=$((n + 1))
+    [ -z "$ref_given" ] || n=$((n + 1))
+    [ "$n" -le 1 ] || die "one of --ref, --dir or --artifact"
+    [ "$use_staged" = 0 ] || [ "$n" = 0 ] || die "--use-staged takes the staged $staged_new, not --ref, --dir or --artifact"
+    check_build_version
+    if [ -n "$build_version" ]; then
+      [ -z "$artifact" ] || die "--version stamps a build: not with --artifact, which builds nothing"
+      [ "$use_staged" = 0 ] || die "--version stamps a build: not with --use-staged, which builds nothing"
+    fi
+    if [ -n "$artifact" ]; then
+      [ -f "$artifact" ] || die "--artifact $artifact: no such file"
+      src_desc="$artifact"
+    elif [ "$use_staged" = 1 ]; then
+      src_desc="$bin.new"
+    else
+      resolve_source 1
+    fi
+    target="gui/$(id -u)/$label_ld"
+    if [ "$app" = 1 ]; then
+      src_desc_app="$src_desc"
+      [ "$use_staged" = 0 ] || src_desc_app="$node_app.new"
+    fi
+    # An ad hoc pill-node is allowed by --allow-adhoc, or (as before it) by
+    # --allow-adhoc-downgrade; the flag given is named when it is used.
+    adhoc_ok=0
+    adhoc_flag=""
+    if [ "$allow_adhoc" = 1 ]; then adhoc_ok=1; adhoc_flag=--allow-adhoc
+    elif [ "$allow_downgrade" = 1 ]; then adhoc_ok=1; adhoc_flag=--allow-adhoc-downgrade; fi
+    # Who signed it, or nothing for ad hoc or unsigned. Whether it is signed
+    # by an identity macOS keeps grants by is its designated requirement's
+    # to say (codesign -d -r-), not its team's: an uncommented
+    # `designated => ...` (an ad hoc one's is a commented-out
+    # `# designated => cdhash ...`, and -dvv says Signature=adhoc). Then its
+    # team (codesign -dvv's TeamIdentifier) when it has one; else (a
+    # self-signed certificate, say: TeamIdentifier "not set")
+    # "no-team:<requirement>", the requirement being what macOS holds a
+    # later build to.
+    signed_by() { # file
+      local info team req
+      info="$(codesign -dvv "$1" 2>&1 || true)"
+      if grep -qx 'Signature=adhoc' <<<"$info"; then return 0; fi
+      req="$({ codesign -d -r- "$1" 2>/dev/null || true; } | sed -n 's/^designated => //p' | head -n 1)"
+      team="$(sed -n 's/^TeamIdentifier=//p' <<<"$info" | head -n 1)"
+      if [ -z "$req" ]; then
+        # No requirement read: a Developer ID signature (a team and an
+        # Authority chain at -dvv) is still its team's, never taken for ad
+        # hoc; anything else is ad hoc or unsigned.
+        case "$team" in ""|"not set") return 0 ;; esac
+        grep -q '^Authority=' <<<"$info" || return 0
+        printf '%s' "$team"
+        return 0
+      fi
+      case "$team" in
+        ""|"not set") printf 'no-team:%s' "$req" ;;
+        *) printf '%s' "$team" ;;
+      esac
+    }
+    # A signer signed_by said, for a message: "team <team>", or the
+    # requirement of a certificate of no team.
+    signer_desc() { # signer
+      case "$1" in
+        no-team:*) printf 'a certificate of no team (designated => %s)' "${1#no-team:}" ;;
+        *) printf 'team %s' "$1" ;;
+      esac
+    }
+    # What it is signed with: "a Developer ID (team <team><more>)", or a
+    # certificate of no team.
+    signed_with() { # signer [more]
+      case "$1" in
+        no-team:*) printf 'a certificate of no team (designated => %s%s)' "${1#no-team:}" "${2:-}" ;;
+        *) printf 'a Developer ID (team %s%s)' "$1" "${2:-}" ;;
+      esac
+    }
+    # The keychain's valid "Developer ID Application" identities, one per
+    # line as "<SHA-1> <name>", each SHA-1 once (the same certificate can be
+    # in more than one keychain).
+    developer_ids() {
+      local out
+      out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+      sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]][[:space:]]*\([0-9A-Fa-f]\{40\}\)[[:space:]][[:space:]]*"\(Developer ID Application: [^"]*\)".*$/\1 \2/p' <<<"$out" \
+        | awk '!seen[toupper($1)]++'
+    }
+    # Which identity signs it: PILL_MACOS_SIGN_IDENTITY, else the one
+    # Developer ID Application identity in the keychain (by its SHA-1, so a
+    # second certificate of the same name can never be taken for it), else,
+    # of several, the one of the running pill-node's team. Else ad hoc (-).
+    ident=""
+    ident_desc=""
+    ident_why=""
+    ident_choices=""
+    if [ "$sign" = 1 ] && [ "$use_staged" = 0 ]; then
+      if [ -n "${PILL_MACOS_SIGN_IDENTITY:-}" ]; then
+        ident="$PILL_MACOS_SIGN_IDENTITY"
+        if [ "$ident" = - ]; then ident_why="PILL_MACOS_SIGN_IDENTITY is -"; else ident_why="PILL_MACOS_SIGN_IDENTITY"; fi
+      elif command -v security >/dev/null 2>&1; then
+        found="$(developer_ids)"
+        count="$(printf '%s' "$found" | awk 'NF { n++ } END { print n + 0 }')"
+        if [ "$count" = 0 ]; then
+          ident=-
+          ident_why="no valid Developer ID Application identity in the keychain (security find-identity -v -p codesigning)"
+        elif [ "$count" = 1 ]; then
+          ident="${found%% *}"
+          ident_desc="${found#* } ($ident)"
+          ident_why="the one Developer ID Application identity in the keychain"
+        else
+          pick_team=""
+          pick_from="$bin"
+          if [ "$app" = 1 ] && [ -e "$node_app" ]; then pick_from="$node_app"; fi
+          if [ -e "$pick_from" ] && command -v codesign >/dev/null 2>&1; then pick_team="$(signed_by "$pick_from")"; fi
+          # A certificate of no team is of no Developer ID team to choose by.
+          case "$pick_team" in no-team:*) pick_team="" ;; esac
+          matched=""
+          n_matched=0
+          if [ -n "$pick_team" ]; then
+            while IFS= read -r line; do
+              case "$line" in *"($pick_team)") matched="$line"; n_matched=$((n_matched + 1)) ;; esac
+            done <<<"$found"
+          fi
+          if [ "$n_matched" = 1 ]; then
+            ident="${matched%% *}"
+            ident_desc="${matched#* } ($ident)"
+            ident_why="of $count Developer ID Application identities, the one of team $pick_team, which signed the running $bin"
+          else
+            ident_choices="$found"
+            if [ -n "$pick_team" ]; then
+              ident_why="$count Developer ID Application identities in the keychain, $n_matched of them of team $pick_team (the running $bin's)"
+            else
+              ident_why="$count Developer ID Application identities in the keychain, and no running $bin signed by one of their teams to choose by"
+            fi
+          fi
+        fi
+      else
+        ident=-
+        ident_why="no security command to look in the keychain with (macOS's)"
+      fi
+      if [ "$ident" = - ]; then ident_desc="ad hoc (-): what macOS's privacy settings granted holds for this build only"
+      elif [ -z "$ident_desc" ]; then ident_desc="$ident"; fi
+      # Why the keychain's identity was taken, when one was.
+      if [ "$dry" != 1 ] && [ -z "${PILL_MACOS_SIGN_IDENTITY:-}" ] && [ -n "$ident" ] && [ "$ident" != - ]; then
+        say "signing identity: $ident_why"
+      fi
+    fi
+    refuse_adhoc_stage() {
+      echo "pill-deploy: refusing to sign pill-node ad hoc: $ident_why." >&2
+      echo "pill-deploy: macOS ties an ad hoc signature's privacy grants (Full Disk Access, Removable Volumes) to that one build: every reinstall loses them." >&2
+      echo "pill-deploy: Name a Developer ID with PILL_MACOS_SIGN_IDENTITY=\"Developer ID Application: …\" (or its SHA-1)," >&2
+      echo "pill-deploy: or pass --allow-adhoc for a build that is meant to be ad hoc; nothing changed." >&2
+      exit 3
+    }
+    # Refused before anything is built or changed, a dry run aside.
+    if [ "$dry" != 1 ] && [ -n "$ident_choices" ]; then
+      echo "pill-deploy: refusing to choose a signing identity: $ident_why:" >&2
+      while IFS= read -r line; do echo "pill-deploy:   ${line%% *} \"${line#* }\"" >&2; done <<<"$ident_choices"
+      echo "pill-deploy: Name one with PILL_MACOS_SIGN_IDENTITY=<SHA-1> (or its full name); nothing changed." >&2
+      exit 2
+    fi
+    if [ "$dry" != 1 ] && [ "$sign" = 1 ] && [ "$use_staged" = 0 ] && [ "$ident" = - ] && [ "$adhoc_ok" != 1 ]; then
+      refuse_adhoc_stage
+    fi
+    # The new pill-node at $tmp/pill-node: --artifact copied, or built.
+    node_build() {
+      if [ -n "$artifact" ]; then
+        cp "$artifact" "$tmp/pill-node"
+        # Pill's own helpers for its integrations, where they were put
+        # beside the artifact (the app needs them: check-macos-app.sh).
+        for f in pill-zoho-cliq pill-quickbooks; do
+          [ ! -f "$(dirname "$artifact")/$f" ] || cp -p "$(dirname "$artifact")/$f" "$tmp/$f"
+        done
+      else
+        [ "$(uname -s)" = Darwin ] || fail "pill-node is built on macOS; give --artifact on $(uname -s)"
+        if [ -n "$dir" ]; then
+          src="$dir"
+        else
+          # A source kept from one build to the next and copied over by
+          # content, so cargo rebuilds only what changed.
+          src="${PILL_DEPLOY_CACHE:-$HOME/.cache/pill-deploy}/node-src"
+          mkdir -p "$src" "$tmp/archive"
+          git -C "$repo" archive "$sha" | tar -x -C "$tmp/archive"
+          rsync -rlc --delete --exclude=/target/ --exclude=/pill/target/ --exclude=/pill/crates/node/target/ "$tmp/archive/" "$src/"
+        fi
+        say "building pill-node from $src_desc"
+        # From pill/, so pill/.cargo/config.toml (the SQLite flags) applies.
+        # The copy too, so a relative CARGO_TARGET_DIR means the same to both.
+        (cd "$src/pill" \
+          && { if [ -n "$build_version" ]; then export PILL_BUILD_VERSION="$build_version"; else unset PILL_BUILD_VERSION; fi; } \
+          && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node >&2 \
+          && cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-node" "$tmp/pill-node") \
+          || fail "cargo build of pill-node failed"
+        # Pill's own helpers the node runs for its Zoho Cliq and QuickBooks
+        # integrations, from the main workspace (pill-plugin): PillNode.app
+        # carries them beside the node (a bare node keeps the ones its install
+        # put beside it).
+        if [ "$app" = 1 ]; then
+          (cd "$src/pill" \
+            && cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks >&2 \
+            && cp "${CARGO_TARGET_DIR:-target}/release/pill-zoho-cliq" "${CARGO_TARGET_DIR:-target}/release/pill-quickbooks" "$tmp/") \
+            || fail "cargo build of pill-zoho-cliq and pill-quickbooks failed"
+        fi
+        if [ -n "$build_version" ]; then
+          # `pill-node <version> (engine ...)`: the stamp took.
+          said="$("$tmp/pill-node" --version 2>/dev/null || true)"
+          case "$said " in "pill-node $build_version "*) ;; *) fail "the new pill-node says '$said', not pill-node $build_version; nothing staged" ;; esac
+        fi
+      fi
+      chmod 0755 "$tmp/pill-node"
+    }
+    if [ "$app" = 1 ]; then
+      # Who the new app is put over: the app, else the bare node launchd ran.
+      live_path="$bin"
+      [ ! -e "$node_app" ] || live_path="$node_app"
+      if [ -n "$agent_program_key" ] && [ "$agent_program_key" != "$app_program" ]; then
+        launchd_plan="$agent_plist sets Program ($agent_program_key), which launchd runs: a live swap refuses (exit 1) until it is removed"
+      else case "$launched" in
+        "$app_program") launchd_plan="its LaunchAgent runs the app already: launchctl kickstart -k $target" ;;
+        "") launchd_plan="no LaunchAgent program read at $agent_plist: a live swap refuses (exit 1)" ;;
+        *) launchd_plan="$agent_plist runs $agent_program: kept as $agent_plist.bak-<ts>, its ProgramArguments[0] alone set to $app_program, then launchctl bootout, bootstrap and kickstart -k $target" ;;
+      esac; fi
+      if [ -n "$cua_dir" ]; then cua_from="$cua_dir"
+      elif [ -f "$app_dir/cua/cua-driver" ] && [ -f "$app_dir/cua/cua-cursor-theme" ]; then cua_from="$app_dir/cua"
+      else cua_from=""; fi
+      if [ "$dry" = 1 ]; then
+        echo "pill-deploy node --app (dry run)"
+        echo "  app:      $node_app (launchd runs its Contents/MacOS/pill-node); $bin is left as it is"
+        if [ "$use_staged" = 1 ]; then echo "  stage:    the staged $node_app.new"
+        else
+          if [ -n "$artifact" ]; then echo "  build:    copy $artifact"
+          else echo "  build:    (cd pill && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node), from $src_desc"; fi
+          [ -z "$build_version" ] || echo "  version:  PILL_BUILD_VERSION=$build_version for cargo; pill-node --version must say pill-node $build_version"
+          echo "  make:     pill/scripts/make-macos-node-app.sh: with pill-shim and the VM's programs found beside $bin,"
+          echo "            and Cua Driver from ${cua_from:-sync-cua-driver.sh --fetch (pinned, its SHA-256 checked)}"
+        fi
+        if [ "$sign" != 1 ]; then echo "  sign:     not signed here (--no-sign)"
+        elif [ "$use_staged" = 1 ]; then echo "  sign:     signed when it was staged; codesign --verify --strict --deep"
+        elif [ -n "$ident_choices" ]; then
+          echo "  sign:     no identity chosen: $ident_why"
+          while IFS= read -r line; do echo "            ${line%% *} \"${line#* }\""; done <<<"$ident_choices"
+          echo "            a live run refuses (exit 2) until PILL_MACOS_SIGN_IDENTITY names one"
+        else
+          echo "  sign:     pill/scripts/macos-sign.sh --node-app as $ident_desc, inside out; codesign --verify --strict --deep"
+          if [ "$ident" = - ]; then
+            if [ "$adhoc_ok" = 1 ]; then echo "            ad hoc because $ident_why (allowed: $adhoc_flag)"
+            else echo "            ad hoc because $ident_why: a live run without --allow-adhoc refuses (exit 3)"; fi
+          else
+            [ -n "${PILL_MACOS_SIGN_IDENTITY:-}" ] || echo "            chosen as $ident_why"
+            echo "            with the hardened runtime, pill/crates/node/pill-node.entitlements and a secure timestamp (PILL_MACOS_SIGN_TIMESTAMP=1)"
+          fi
+        fi
+        echo "  check:    pill/scripts/check-macos-app.sh"
+        echo "  writes:   $node_app.new"
+        if [ "$mode" = swap ]; then
+          echo "  swap:     $node_app kept as PillNode.app.bak-<ts>, $node_app.new renamed in, whole; the two newest .bak-<ts> are kept"
+          echo "            refused if it is ad hoc or unsigned$([ "$adhoc_ok" = 1 ] && echo " (allowed: $adhoc_flag)"),"
+          echo "            or of another team than $live_path$([ "$allow_team_change" = 1 ] && echo " (allowed: --allow-team-change)") (codesign -dvv TeamIdentifier; with none, the designated requirement)"
+          echo "  launchd:  $launchd_plan"
+          [ "$allow_interrupt" = 1 ] || echo "            a live run needs --allow-interrupt (it interrupts every thread on this Mac)"
+        else
+          echo "  swap:     none (--stage-only): the running node, its app and its LaunchAgent are left alone"
+        fi
+        exit 0
+      fi
+      [ "$(uname -s)" = Darwin ] || fail "PillNode.app is made, signed and run on macOS"
+      tmp=""
+      trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      new_tmp
+      mkdir -p "$app_dir"
+      if [ "$use_staged" = 0 ]; then
+        node_build
+        mkdir -p "$tmp/bin/cua" "$tmp/app"
+        mv "$tmp/pill-node" "$tmp/bin/pill-node"
+        # The node's helpers, as the bare node has them beside it.
+        for f in pill-shim pill-zoho-cliq pill-quickbooks pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
+          [ ! -f "$(dirname "$bin")/$f" ] || cp -p "$(dirname "$bin")/$f" "$tmp/bin/$f"
+        done
+        # The helpers just built (or found beside --artifact) over the live
+        # ones: they are the node's own release's. Without either, say so here,
+        # before the app is made, not as check-macos-app.sh's refusal.
+        for f in pill-zoho-cliq pill-quickbooks; do
+          if [ -f "$tmp/$f" ]; then mv -f "$tmp/$f" "$tmp/bin/$f"; fi
+          [ -f "$tmp/bin/$f" ] || fail "no $f to put in PillNode.app: build without --artifact, or put it beside the artifact; nothing staged"
+          chmod 0755 "$tmp/bin/$f"
+        done
+        if [ -f "$(dirname "$bin")/lib/libkrun.1.dylib" ]; then
+          mkdir -p "$tmp/bin/lib"
+          for f in libkrun.1.dylib LICENSE-libkrun NOTICE-libkrun; do [ ! -f "$(dirname "$bin")/lib/$f" ] || cp -p "$(dirname "$bin")/lib/$f" "$tmp/bin/lib/$f"; done
+        fi
+        if [ -n "$cua_from" ]; then
+          for f in cua-driver cua-cursor-theme; do
+            [ -f "$cua_from/$f" ] || fail "$cua_from has no $f; nothing staged"
+            cp -p "$cua_from/$f" "$tmp/bin/cua/$f"
+          done
+        else
+          case "$(uname -m)" in arm64 | aarch64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
+          say "fetching Cua Driver for $triple as pinned (pill/packaging/cua-driver.json)"
+          bash "$here/sync-cua-driver.sh" --fetch --target "$triple" --out-dir "$tmp/bin/cua" >&2 || fail "fetching Cua Driver failed; nothing staged"
+        fi
+        app_version="$build_version"
+        if [ -z "$app_version" ]; then
+          said="$("$tmp/bin/pill-node" --version 2>/dev/null || true)"
+          app_version="$(awk '$1 == "pill-node" { print $2; exit }' <<<"$said")"
+          [ -n "$app_version" ] || fail "the new pill-node says '$said', not its version; nothing staged"
+        fi
+        bash "$here/make-macos-node-app.sh" "$tmp/bin" "$tmp/app" --version "$app_version" >&2 || fail "making PillNode.app failed; nothing staged"
+        if [ "$sign" = 1 ]; then
+          # A Developer ID signature with a secure timestamp (notarization
+          # takes nothing less); ad hoc, none.
+          stamp_it=0
+          [ "$ident" = - ] || stamp_it=1
+          say "signing PillNode.app as $ident_desc"
+          PILL_MACOS_SIGN_IDENTITY="$ident" PILL_MACOS_SIGN_TIMESTAMP="$stamp_it" bash "$here/macos-sign.sh" --node-app "$tmp/app/PillNode.app" >&2 || fail "signing PillNode.app failed; nothing staged"
+          codesign --verify --strict --deep "$tmp/app/PillNode.app" || fail "codesign --verify --strict --deep failed for the new PillNode.app; nothing staged"
+        fi
+        bash "$here/check-macos-app.sh" "$tmp/app/PillNode.app" >&2 || fail "the new PillNode.app is not laid out as it should be; nothing staged"
+        # Copied beside, then renamed: never half an app at PillNode.app.new.
+        rm -rf "$app_dir/.PillNode.app.new.$$"
+        cp -Rp "$tmp/app/PillNode.app" "$app_dir/.PillNode.app.new.$$" || fail "could not copy the new app into $app_dir"
+        rm -rf "$node_app.new"
+        mv "$app_dir/.PillNode.app.new.$$" "$node_app.new"
+        say "staged $node_app.new (pill-node $app_version) from $src_desc, $([ "$sign" = 1 ] && echo "signed $ident_desc" || echo "not signed here")"
+      fi
+      if [ "$mode" = stage ]; then
+        hint_flag=""
+        if command -v codesign >/dev/null 2>&1 && [ -z "$(signed_by "$node_app.new")" ]; then hint_flag=" ${adhoc_flag:---allow-adhoc}"; fi
+        echo "staged $node_app.new; swap it in with: $0 node --app --app-dir $app_dir --bin $bin --swap --use-staged --allow-interrupt$hint_flag"
+        exit 0
+      fi
+      [ -d "$node_app.new/Contents" ] || fail "nothing staged at $node_app.new (stage it with --app --stage-only)"
+      if [ "$sign" = 1 ]; then codesign --verify --strict --deep "$node_app.new" || fail "codesign --verify --strict --deep failed for $node_app.new; nothing changed"; fi
+      bash "$here/check-macos-app.sh" "$node_app.new" >/dev/null 2>&1 || fail "$node_app.new is not laid out as PillNode.app should be (check-macos-app.sh); nothing changed"
+      [ -n "$launched" ] || fail "no LaunchAgent program read from $agent_plist (ProgramArguments): nothing for launchd to run the app by; nothing changed"
+      if [ -n "$agent_program_key" ] && [ "$agent_program_key" != "$app_program" ]; then
+        fail "$agent_plist sets Program ($agent_program_key): launchd runs that, not ProgramArguments[0], so moving the job into the app would change nothing. Remove its Program key (ProgramArguments[0] names the program), or set it to $app_program; nothing changed"
+      fi
+      had_live=0
+      live_team=""
+      new_team=""
+      [ ! -e "$live_path" ] || had_live=1
+      [ "$had_live" = 0 ] || live_team="$(signed_by "$live_path")"
+      new_team="$(signed_by "$node_app.new")"
+      if [ -z "$new_team" ]; then
+        if [ "$adhoc_ok" = 1 ]; then
+          say "putting an ad hoc PillNode.app in place$([ -n "$live_team" ] && echo " over $live_path, signed by $(signer_desc "$live_team")") ($adhoc_flag)"
+        else
+          echo "pill-deploy: refusing to swap: $node_app.new is ad hoc (or unsigned)$([ -n "$live_team" ] && echo ", and $live_path is signed by $(signer_desc "$live_team")")." >&2
+          echo "pill-deploy: macOS ties an ad hoc signature's privacy grants (Accessibility, Screen Recording, Full Disk Access) to that one build: every reinstall loses them." >&2
+          echo "pill-deploy: Stage it again with a Developer ID (PILL_MACOS_SIGN_IDENTITY, or the keychain's), or pass --allow-adhoc; nothing changed." >&2
+          exit 3
+        fi
+      elif [ -n "$live_team" ] && [ "$live_team" != "$new_team" ]; then
+        if [ "$allow_team_change" = 1 ]; then
+          say "putting a PillNode.app of $(signer_desc "$new_team") over $live_path of $(signer_desc "$live_team") (--allow-team-change)"
+        else
+          echo "pill-deploy: refusing to swap: $live_path is signed by $(signer_desc "$live_team") and $node_app.new by $(signer_desc "$new_team")." >&2
+          echo "pill-deploy: macOS ties what its privacy settings granted to the team: it would not carry over." >&2
+          echo "pill-deploy: Stage it again with the same team's identity, or pass --allow-team-change; nothing changed." >&2
+          exit 3
+        fi
+      fi
+      ts="$(stamp)"
+      [ ! -e "$node_app.bak-$ts" ] || fail "$node_app.bak-$ts is there already; nothing changed"
+      [ ! -e "$agent_plist.bak-$ts" ] || fail "$agent_plist.bak-$ts is there already; nothing changed"
+      migrate=0
+      [ "$launched" = "$app_program" ] || migrate=1
+      had_app=0
+      if [ -e "$node_app" ] || [ -L "$node_app" ]; then
+        mv "$node_app" "$node_app.bak-$ts" || fail "could not keep $node_app as $node_app.bak-$ts; nothing changed"
+        had_app=1
+        say "kept $node_app as $node_app.bak-$ts"
+      fi
+      if ! mv "$node_app.new" "$node_app"; then
+        [ "$had_app" = 0 ] || mv "$node_app.bak-$ts" "$node_app" || true
+        fail "could not rename $node_app.new to $node_app; nothing changed"
+      fi
+      node_rollback="rm -rf '$node_app'"
+      if [ "$had_app" = 1 ]; then node_rollback="$node_rollback && mv '$node_app.bak-$ts' '$node_app'"; fi
+      node_fail() {
+        echo "pill-deploy: $*" >&2
+        echo "pill-deploy: roll back with: $node_rollback" >&2
+        exit 1
+      }
+      if [ "$migrate" = 1 ]; then
+        # Its plist, kept; then only its program changed: every other key
+        # (EnvironmentVariables, KeepAlive, ThrottleInterval, the log paths)
+        # stays as it was.
+        cp -p "$agent_plist" "$agent_plist.bak-$ts" || node_fail "could not keep $agent_plist as $agent_plist.bak-$ts"
+        say "kept $agent_plist as $agent_plist.bak-$ts"
+        node_rollback="$node_rollback && cp -p '$agent_plist.bak-$ts' '$agent_plist' && launchctl bootout $target; launchctl bootstrap gui/$(id -u) '$agent_plist'"
+        # Changed on a copy, checked, renamed over it. plutil's -replace on
+        # an array's index inserts before it, so the old program is removed
+        # and the new one inserted in its place.
+        args_of() { plutil -extract ProgramArguments xml1 -o - "$1" 2>/dev/null | grep -c '<string>' || true; }
+        cp -p "$agent_plist" "$tmp/agent.plist"
+        { plutil -remove ProgramArguments.0 "$tmp/agent.plist" && plutil -insert ProgramArguments.0 -string "$app_program" "$tmp/agent.plist"; } >/dev/null \
+          || node_fail "could not set $agent_plist's program (nothing changed in it)"
+        plutil -lint "$tmp/agent.plist" >/dev/null || node_fail "$agent_plist would not read as a plist once changed (nothing changed in it)"
+        [ "$(plutil -extract ProgramArguments.0 raw -o - "$tmp/agent.plist" 2>/dev/null || true)" = "$app_program" ] || node_fail "$agent_plist would not name $app_program once changed (nothing changed in it)"
+        [ "$(args_of "$tmp/agent.plist")" = "$(args_of "$agent_plist")" ] || node_fail "$agent_plist's other arguments would change (nothing changed in it)"
+        cp -p "$tmp/agent.plist" "$agent_plist.new.$$" && mv -f "$agent_plist.new.$$" "$agent_plist" || node_fail "could not write $agent_plist"
+        say "$agent_plist now runs $app_program"
+        # launchd reads a job's plist when it is bootstrapped: out, then in.
+        launchctl bootout "$target" 2>/dev/null || true
+        i=0
+        while launchctl print "$target" >/dev/null 2>&1; do
+          [ "$i" -lt "$node_wait" ] || node_fail "$target is still loaded ${node_wait}s after launchctl bootout"
+          sleep 1
+          i=$((i + 1))
+        done
+        i=0
+        until launchctl bootstrap "gui/$(id -u)" "$agent_plist"; do
+          [ "$i" -lt 5 ] || node_fail "launchctl bootstrap gui/$(id -u) $agent_plist failed"
+          sleep 1
+          i=$((i + 1))
+        done
+      else
+        node_rollback="$node_rollback && launchctl kickstart -k $target"
+      fi
+      launchctl kickstart -k "$target" || node_fail "launchctl kickstart -k $target failed; $node_app is the new one"
+      i=0
+      while :; do
+        state="$(launchctl print "$target" 2>/dev/null || true)"
+        if grep -Eq '^[[:space:]]*state = running' <<<"$state"; then break; fi
+        [ "$i" -lt "$node_wait" ] || node_fail "$target is not running after ${node_wait}s (launchctl print $target)"
+        sleep 1
+        i=$((i + 1))
+      done
+      grep -qF -- "$app_program" <<<"$state" || say "WARN: launchctl print $target does not name $app_program"
+      echo "swapped in $node_app from $src_desc_app; $target is running it"
+      info="$(codesign -dvv "$node_app" 2>&1 || true)"
+      got_id="$(sed -n 's/^Identifier=//p' <<<"$info" | head -n 1)"
+      got_team="$(sed -n 's/^TeamIdentifier=//p' <<<"$info" | head -n 1)"
+      got_ents="$(codesign -d --entitlements - --xml "$node_app" 2>/dev/null || codesign -d --entitlements :- "$node_app" 2>/dev/null || true)"
+      got_keys="$({ grep -o '<key>[^<]*</key>' <<<"$got_ents" || true; } | sed 's:</*key>::g' | tr '\n' ' ')"
+      got_keys="${got_keys% }"
+      echo "signature: Identifier=${got_id:-unknown} TeamIdentifier=${got_team:-not set} entitlements: ${got_keys:-none}"
+      if [ "$migrate" = 1 ]; then
+        echo
+        echo "NOTICE (once): launchd now runs this node as PillNode.app (\"Pill Node\" in System Settings), not $agent_program."
+        echo "  macOS asks about Pill Node afresh: in System Settings -> Privacy & Security, grant Pill Node"
+        echo "  Accessibility and Screen Recording (and Full Disk Access, if $agent_program had it), once."
+        echo "  From then on, every Pill Node signed by $([ -n "$new_team" ] && signer_desc "$new_team" || echo "team <none: ad hoc>") keeps them."
+      fi
+      # Old apps kept by earlier swaps: the two newest stay (this swap's
+      # among them), the rest go, oldest first (the names sort by time).
+      n_baks=0
+      for f in "$node_app".bak-*; do [ -d "$f" ] && n_baks=$((n_baks + 1)); done
+      drop=$((n_baks - 2))
+      for f in "$node_app".bak-*; do
+        [ "$drop" -gt 0 ] || break
+        [ -d "$f" ] || continue
+        [ "$f" != "$node_app.bak-$ts" ] || continue
+        if rm -rf "$f"; then say "removed an older app kept by an earlier swap: $f"; else say "WARN: could not remove $f"; fi
+        drop=$((drop - 1))
+      done
+      echo "rollback: $node_rollback"
+      exit 0
+    fi
+    if [ "$dry" = 1 ]; then
+      echo "pill-deploy node (dry run)"
+      if [ "$use_staged" = 1 ]; then echo "  stage:    the staged $bin.new (its sha256 checked)"
+      elif [ -n "$artifact" ]; then echo "  stage:    copy $artifact"
+      else echo "  stage:    (cd pill && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node), from $src_desc"; fi
+      [ -z "$build_version" ] || echo "  version:  PILL_BUILD_VERSION=$build_version for cargo; pill-node --version must say pill-node $build_version"
+      if [ "$sign" != 1 ]; then echo "  sign:     not signed here (--no-sign)"
+      elif [ "$use_staged" = 1 ]; then echo "  sign:     signed when it was staged; codesign --verify --strict"
+      elif [ -n "$ident_choices" ]; then
+        echo "  sign:     no identity chosen: $ident_why"
+        while IFS= read -r line; do echo "            ${line%% *} \"${line#* }\""; done <<<"$ident_choices"
+        echo "            a live run refuses (exit 2) until PILL_MACOS_SIGN_IDENTITY names one"
+      else
+        echo "  sign:     pill/scripts/macos-sign.sh as $ident_desc; codesign --verify --strict"
+        if [ "$ident" = - ]; then
+          if [ "$adhoc_ok" = 1 ]; then echo "            ad hoc because $ident_why (allowed: $adhoc_flag)"
+          else echo "            ad hoc because $ident_why: a live run without --allow-adhoc refuses (exit 3)"; fi
+        else
+          [ -n "${PILL_MACOS_SIGN_IDENTITY:-}" ] || echo "            chosen as $ident_why"
+          echo "            with the hardened runtime and pill/crates/node/pill-node.entitlements (PILL_MACOS_SIGN_ENTITLEMENTS overrides)"
+        fi
+      fi
+      echo "  writes:   $bin.new and $bin.new.sha256"
+      if [ "$mode" = swap ]; then
+        echo "  swap:     $bin kept as $bin.bak-<ts>, $bin.new moved in, launchctl kickstart -k $target"
+        echo "            refused if $bin.new is ad hoc or unsigned$([ "$adhoc_ok" = 1 ] && echo " (allowed: $adhoc_flag)"),"
+        echo "            or one team's over another's$([ "$allow_team_change" = 1 ] && echo " (allowed: --allow-team-change)") (codesign -dvv TeamIdentifier; with none, the designated requirement)"
+        [ "$allow_interrupt" = 1 ] || echo "            a live run needs --allow-interrupt (it interrupts every thread on this Mac)"
+      else
+        echo "  swap:     none (--stage-only): the running pill-node and its LaunchAgent are left alone"
+      fi
+      exit 0
+    fi
+    tmp=""
+    trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    new_tmp
+    mkdir -p "$(dirname "$bin")"
+    if [ "$use_staged" = 0 ]; then
+      node_build
+      if [ "$sign" = 1 ]; then
+        # Signed under its own name: macos-sign.sh takes the identifier from it.
+        say "signing as $ident_desc"
+        PILL_MACOS_SIGN_IDENTITY="$ident" "$here/macos-sign.sh" "$tmp/pill-node" >&2 || fail "signing pill-node failed"
+        codesign --verify --strict "$tmp/pill-node" || fail "codesign --verify failed for the new pill-node"
+      fi
+      cp "$tmp/pill-node" "$bin.new.tmp"
+      mv -f "$bin.new.tmp" "$bin.new"
+      printf '%s  %s\n' "$(sha256_of "$bin.new")" "$(basename "$bin").new" >"$bin.new.sha256"
+      say "staged $bin.new ($(awk '{print $1}' "$bin.new.sha256")) from $src_desc, $([ "$sign" = 1 ] && echo "signed $ident_desc" || echo "not signed here")"
+    fi
+    if [ "$mode" = stage ]; then
+      # An ad hoc or unsigned one is only swapped in with the flag that
+      # allowed it here, so the command said works as it is.
+      hint_flag=""
+      if command -v codesign >/dev/null 2>&1 && [ -z "$(signed_by "$bin.new")" ]; then hint_flag=" ${adhoc_flag:---allow-adhoc}"; fi
+      echo "staged $bin.new; swap it in with: $0 node --bin $bin --swap --use-staged --allow-interrupt$hint_flag"
+      exit 0
+    fi
+    { [ -f "$bin.new" ] && [ -f "$bin.new.sha256" ]; } || fail "nothing staged at $bin.new (stage it with --stage-only)"
+    [ "$(sha256_of "$bin.new")" = "$(awk '{print $1}' "$bin.new.sha256")" ] || fail "$bin.new does not match $bin.new.sha256; nothing changed"
+    if [ "$sign" = 1 ]; then codesign --verify --strict "$bin.new" || fail "codesign --verify failed for $bin.new; nothing changed"; fi
+    # A Developer ID signature carries what macOS's privacy settings granted
+    # from one build to the next; an ad hoc one does not.
+    had_live=0
+    live_team=""
+    new_team=""
+    [ ! -e "$bin" ] || had_live=1
+    if command -v codesign >/dev/null 2>&1; then
+      [ "$had_live" = 0 ] || live_team="$(signed_by "$bin")"
+      new_team="$(signed_by "$bin.new")"
+      if [ -z "$new_team" ]; then
+        if [ -n "$live_team" ]; then
+          if [ "$adhoc_ok" = 1 ]; then
+            say "putting an ad hoc pill-node over one signed by $(signer_desc "$live_team") ($adhoc_flag)"
+          else
+            echo "pill-deploy: refusing to swap: $bin is signed with $(signed_with "$live_team") and $bin.new is ad hoc." >&2
+            echo "pill-deploy: What macOS's privacy settings granted (Full Disk Access, Removable Volumes) would not carry over." >&2
+            echo "pill-deploy: Stage it again with a Developer ID (PILL_MACOS_SIGN_IDENTITY, or the keychain's), or pass --allow-adhoc; nothing changed." >&2
+            exit 3
+          fi
+        elif [ "$adhoc_ok" = 1 ]; then
+          say "putting an ad hoc pill-node in place$([ "$had_live" = 1 ] && echo " over an ad hoc one" || echo " where there was none") ($adhoc_flag)"
+        else
+          if [ "$had_live" = 1 ]; then
+            echo "pill-deploy: refusing to swap: $bin.new is ad hoc (or unsigned), as is $bin." >&2
+          else
+            echo "pill-deploy: refusing to swap: $bin.new is ad hoc (or unsigned), and it would be the first pill-node at $bin." >&2
+          fi
+          echo "pill-deploy: macOS ties an ad hoc signature's privacy grants (Full Disk Access, Removable Volumes) to that one build: every reinstall loses them." >&2
+          echo "pill-deploy: Stage it again with a Developer ID (PILL_MACOS_SIGN_IDENTITY, or the keychain's), or pass --allow-adhoc; nothing changed." >&2
+          exit 3
+        fi
+      elif [ -n "$live_team" ] && [ "$live_team" != "$new_team" ]; then
+        if [ "$allow_team_change" = 1 ]; then
+          say "putting a pill-node of $(signer_desc "$new_team") over one of $(signer_desc "$live_team") (--allow-team-change)"
+        else
+          echo "pill-deploy: refusing to swap: $bin is signed by $(signer_desc "$live_team") and $bin.new by $(signer_desc "$new_team")." >&2
+          echo "pill-deploy: macOS ties what its privacy settings granted to the team: it would not carry over." >&2
+          echo "pill-deploy: Stage it again with the same team's identity, or pass --allow-team-change; nothing changed." >&2
+          exit 3
+        fi
+      fi
+    fi
+    ts="$(stamp)"
+    node_rollback=""
+    if [ -e "$bin" ]; then
+      [ ! -e "$bin.bak-$ts" ] || fail "$bin.bak-$ts is there already; nothing changed"
+      cp -p "$bin" "$bin.bak-$ts"
+      say "kept $bin as $bin.bak-$ts"
+      node_rollback="$0 node --bin $bin --artifact $bin.bak-$ts --no-sign --swap --allow-interrupt --allow-adhoc --allow-adhoc-downgrade --allow-team-change"
+    fi
+    node_fail() {
+      echo "pill-deploy: $*" >&2
+      [ -z "$node_rollback" ] || echo "pill-deploy: roll back with: $node_rollback" >&2
+      exit 1
+    }
+    mv -f "$bin.new" "$bin"
+    rm -f "$bin.new.sha256"
+    launchctl kickstart -k "$target" || node_fail "launchctl kickstart -k $target failed; $bin is the new one"
+    i=0
+    while :; do
+      # Read whole, then matched: no early-closed pipe under pipefail.
+      state="$(launchctl print "$target" 2>/dev/null || true)"
+      if grep -Eq '^[[:space:]]*state = running' <<<"$state"; then break; fi
+      [ "$i" -lt "$node_wait" ] || node_fail "$target is not running after ${node_wait}s (launchctl print $target)"
+      sleep 1
+      i=$((i + 1))
+    done
+    echo "swapped in $bin from $src_desc; $target is running"
+    if command -v codesign >/dev/null 2>&1; then
+      info="$(codesign -dvv "$bin" 2>&1 || true)"
+      got_id="$(sed -n 's/^Identifier=//p' <<<"$info" | head -n 1)"
+      got_team="$(sed -n 's/^TeamIdentifier=//p' <<<"$info" | head -n 1)"
+      # - --xml, else the older :- form; none (or unreadable) is said as none.
+      got_ents="$(codesign -d --entitlements - --xml "$bin" 2>/dev/null || codesign -d --entitlements :- "$bin" 2>/dev/null || true)"
+      # Keys may share a line (codesign prints its XML on one).
+      got_keys="$({ grep -o '<key>[^<]*</key>' <<<"$got_ents" || true; } | sed 's:</*key>::g' | tr '\n' ' ')"
+      got_keys="${got_keys% }"
+      echo "signature: Identifier=${got_id:-unknown} TeamIdentifier=${got_team:-not set} entitlements: ${got_keys:-none}"
+      if [ -n "$new_team" ] && [ -z "$got_keys" ]; then
+        echo "WARN: $bin is signed with $(signed_with "$new_team" ", hardened runtime") and no entitlements:"
+        echo "WARN: macOS denies it Apple Events, Calendars, Contacts and the microphone until it is signed again with pill/crates/node/pill-node.entitlements."
+      fi
+      if [ "$had_live" = 1 ] && [ -n "$new_team" ] && { [ -z "$live_team" ] || [ "$live_team" != "$new_team" ]; }; then
+        echo
+        echo "NOTICE (once): $bin is now signed by $(signer_desc "$new_team"); before, it was $([ -z "$live_team" ] && echo "ad hoc" || signer_desc "$live_team")."
+        echo "  macOS still ties any Full Disk Access grant to the old signature, so it does not apply to this one."
+        echo "  In System Settings -> Privacy & Security -> Full Disk Access, remove $bin (-) and add it again (+), once."
+        echo "  From then on, every reinstall signed by $(signer_desc "$new_team") keeps the grant."
+      fi
+    fi
+    [ -z "$node_rollback" ] || echo "rollback: $node_rollback"
+    ;;
+
+  rollback)
+    backup=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --host) need_value "$1" $#; host="$2"; shift 2 ;;
+        --backup) need_value "$1" $#; backup="$2"; shift 2 ;;
+        --bin-dir) need_value "$1" $#; bin_dir="$(no_slash "$2")"; shift 2 ;;
+        --web-dir) need_value "$1" $#; web_dir="$(no_slash "$2")"; shift 2 ;;
+        --plugins-dir) need_value "$1" $#; plugins_dir="$(no_slash "$2")"; shift 2 ;;
+        --service) need_value "$1" $#; service="$2"; shift 2 ;;
+        --reload) need_value "$1" $#; reload="$2"; shift 2 ;;
+        --health-url) need_value "$1" $#; health_url="$2"; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        *) die "rollback: unknown argument $1" ;;
+      esac
+    done
+    check_host "$host"
+    [[ "$backup" =~ $stamp_re ]] || die "--backup <ts>, as a deploy printed it (like 20261208T101500Z-3f2a)"
+    check_path --bin-dir "$bin_dir"
+    check_path --web-dir "$web_dir"
+    check_path --plugins-dir "$plugins_dir"
+    check_name --service "$service"
+    check_health_url "$health_url"
+    if [ -n "$reload" ]; then check_reload "$reload"; else reload=auto; fi
+    if [ "$dry" = 1 ]; then
+      echo "pill-deploy rollback (dry run)"
+      echo "  host:     $host"
+      echo "  restores: $bin_dir.bak-$backup (as its MANIFEST says), $plugins_dir.bak-$backup, $web_dir.bak-$backup (those there), keeping the current ones as .bak-<now>"
+      plan_reload "$reload"
+      exit 0
+    fi
+    now="$(stamp)"
+    [ "$now" != "$backup" ] || now="$(PILL_DEPLOY_STAMP="" stamp)"
+    tmp=""
+    trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+    new_tmp
+    host_script >"$tmp/pill-deploy-host.sh"
+    staging="$(host_staging)"
+    if ! scp -q "$tmp/pill-deploy-host.sh" "$host:$staging/"; then
+      # shellcheck disable=SC2029 # staging is checked to need no quoting
+      ssh "$host" "rm -rf $staging" || true
+      fail "scp to $host failed; nothing changed"
+    fi
+    undo="$0 rollback --host $host --backup $now --bin-dir $bin_dir --web-dir $web_dir --plugins-dir $plugins_dir --service $service --health-url $health_url"
+    sent=0
+    # shellcheck disable=SC2029 # every value is checked to need no quoting
+    ssh "$host" "bash $staging/pill-deploy-host.sh start rollback $staging $backup $now $bin_dir $web_dir $plugins_dir $service $reload $reload_wait $health_url $health_hold" || sent=$?
+    if [ "$sent" = 255 ]; then
+      say "connection lost; the rollback continues on $host. Its log: pill-deploy-$service-$now.log in /tmp (or \$TMPDIR) there."
+      say "To undo it once it is done: $undo"
+      exit 255
+    elif [ "$sent" != 0 ]; then
+      say "the rollback on $host failed (its log: pill-deploy-$service-$now.log in /tmp, or \$TMPDIR, there). If it got as far as keeping backups (*.bak-$now), undo it with:"
+      say "  $undo"
+      say "(if $service is stopped, add --reload restart, or --reload none to only put the files back)"
+      exit 1
+    fi
+    echo "rolled back $host to $backup"
+    echo "undo: $undo"
+    ;;
+
+  *)
+    die "warm | web | hub | node | rollback (pill/scripts/pill-deploy --help)"
+    ;;
+esac

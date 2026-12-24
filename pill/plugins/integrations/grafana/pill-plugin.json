@@ -1,0 +1,93 @@
+{
+  "spec": 1,
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "id": "dev.pill.grafana",
+  "name": "Grafana",
+  "aliases": ["Prometheus", "Loki", "Tempo", "Grafana Cloud"],
+  "summary": "Dashboards, metrics, logs and alerts in one place",
+  "about": "Queries Prometheus and Loki, reads dashboards, traces and alert rules, and on Standard edits dashboards and silences.",
+  "tags": ["grafana", "dashboards", "prometheus", "loki", "tempo", "metrics", "logs", "alerting", "observability", "promql", "logql"],
+  "setup_url": "https://grafana.com/docs/grafana/latest/administration/service-accounts/",
+  "setup_note": "Make a service account token in Grafana (Viewer is enough for Read-only).",
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "open_source_mcp",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/grafana/mcp-grafana",
+  "binary_name": "mcp-grafana",
+  "install": {
+    "strategy": "github_release",
+    "version": "v2.10.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/grafana/mcp-grafana/releases/download/v2.10.0/mcp-grafana_Darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/grafana/mcp-grafana/releases/download/v2.10.0/mcp-grafana_Darwin_x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/grafana/mcp-grafana/releases/download/v2.10.0/mcp-grafana_Linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/grafana/mcp-grafana/releases/download/v2.10.0/mcp-grafana_Linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "5833a6b68b73edb1b3ce0ef6dc40c0507f160d56547458e025abd6931373d12d",
+      "darwin_x86_64": "a74b3d0d9ea152165048de49bec671ae087333fca85d41610eefe947f8bb2975",
+      "linux_x86_64": "c9ff0e50fa5244639975259cb50ce4d68a5d716dba527f93306b3469aef88a9b",
+      "linux_arm64": "dfeecd4224d9e294ff2b681bd5b5821d07349ef97efcfaa13772b20555aa5435"
+    },
+    "asset_pattern": "mcp-grafana",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "mcp-grafana",
+    "env_overrides": { "GRAFANA_USAGE_STATS": "disabled" },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "url",
+        "label": "Grafana address",
+        "type": "url",
+        "env": "GRAFANA_URL",
+        "placeholder": "https://example.grafana.net",
+        "hint": "Your Grafana's https:// address, Grafana Cloud or your own server."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "service_account_token",
+        "env": "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+        "label": "Service account token",
+        "create_url": "https://grafana.com/docs/grafana/latest/administration/service-accounts/#add-a-token-to-a-service-account-in-grafana",
+        "permissions": {
+          "read_only": ["Role: Viewer"],
+          "standard": ["Role: Editor"]
+        },
+        "placeholder": "glsa_..."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "user_info",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Grafana: query Prometheus, Loki and Tempo, read dashboards and alert rules; edit on Standard.",
+    "recommend_when": "Use when the team's metrics, logs or traces live in Grafana: run PromQL and LogQL, search dashboards and panels, read alert rules, incidents and on-call. Not for Datadog, Better Stack or Sentry.",
+    "capability_tags": ["metrics", "logs", "traces", "dashboards", "alerting", "prometheus"],
+    "quick_examples": ["search_dashboards: \"checkout\"", "query_prometheus: rate(http_requests_total{status=~\"5..\"}[5m])", "query_loki_logs: {app=\"api\"} |= \"error\""],
+    "safety_notes": [
+      "Read-only offers only the tools the server marks read-only; dashboard, alert rule, silence and annotation writes need Standard.",
+      "Changing alert rules or silences changes who gets paged: confirm with the member first."
+    ]
+  }
+}

@@ -1,0 +1,210 @@
+# Live-state upgrade, migration and rollback: the gate every public release
+# passes before anything is checksummed, attested or drafted (release.yml's
+# `upgrade-rollback` job calls this workflow, on a tag and on a dry run).
+#
+# What it runs, all against real SQLite files:
+# - the record's schema steps: a record made new and one brought up from
+#   each earlier version end in one shape; a newer record is refused
+#   untouched; a failed step rolls back whole; a long step says it is
+#   advancing (pill-record schema_versions, migrate_progress, and the
+#   migrate:: unit tests). One step ahead (`--features next-schema`) two
+#   schema_versions tests written for this build's schema 14 alone are
+#   skipped (see that step);
+# - a hub's live state (pill-hub upgrade_rollback_live_state, with and
+#   without the next step): the tables and indexes schema 1-3 made and a
+#   record the schema 3 build wrote, checked in (hub/tests/fixtures), brought
+#   up to 14 (schema 4's wiki pictures, schema 5's curated tier backfilled
+#   from the rows that stay, schema 6's outward actions and schema 7's hub
+#   skills and MCP servers, schema 8's sidebar pages, schema 9's integrations' profiles and schema 10's deliverables, new and empty, schema 11, which changes no table: from it a row may name a view, schema 12's contact wikis (a contact column on wiki rows), schema 13's decision ledger and schema 14's retention provenance, new and empty) with every row and stored JSON field; records of schema 1, 2
+#   and 3 full of a workspace's rows brought up without losing one; the next step
+#   taken and refused by an older build; a step failing half way; and a hub
+#   booting, upgrading (its record and usage.db) and restarting on all five
+#   populated databases (record, keys, transcripts, sessions, usage) and its
+#   key files;
+# - the other databases' own steps from older shapes (usage.db, transcripts,
+#   past sessions, keys.db: the pill-hub unit tests named below);
+# - pill-watchdog's swap and rollback, with stand-in databases (swap), with
+#   five populated SQLite databases in WAL mode (live_state_rollback: a
+#   crash mid-migration, a stall and a failed /healthz each put back to
+#   exactly the databases the old hub left), and its snapshot and restore
+#   (unit tests);
+# - pill-node's own update and rollback (pill/crates/node, a workspace of
+#   its own);
+# - the real pill-hub swapped under the real pill-watchdog, migrated, and a
+#   release that dies after it migrated put back (pill-hub upgrade).
+#
+# Also run on changes to what it covers, and by hand.
+#
+# Runs on a Boat CI VM (boat-large: stock Ubuntu 24.04), as it outgrows a
+# GitHub-hosted runner: pill/scripts/ci/setup-rust.sh puts the pinned
+# toolchain in a rustup home the job can write. Skipped for a fork's pull
+# request and a bot's (Dependabot's come from a branch of this repository),
+# so it does not hold the pull request: Boat CI would refuse them and the
+# run would wait a day on a runner it never gets. That guard is no security
+# boundary (a fork's pull request runs the fork's own copy of this file):
+# Boat CI's publicRepoUsers allowlist (never --anyone) is what keeps
+# untrusted code off Boat VMs. ci.yml's checks cover a fork or a bot; the
+# change is run here once a person has it on a branch of this repository,
+# and always on the release tag (release.yml calls this workflow) and on
+# main.
+#
+# Cargo runs from pill/ (pill-node's step from pill/crates/node), as in
+# ci.yml, so pill/.cargo/config.toml applies: the bundled SQLite is built
+# with the flags pill.dev ships (no shared page cache, no memory counting),
+# and links go through pill/scripts/fast-link, which uses mold (installed
+# under Tools, as in ci.yml). Run from the repository root with
+# --manifest-path, cargo never reads that file; a change to it is run here
+# too.
+
+name: upgrade-rollback
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "rust-toolchain.toml"
+      - "pill/Cargo.toml"
+      - "pill/Cargo.lock"
+      - "pill/.cargo/config.toml"
+      - "pill/crates/record/**"
+      - "pill/crates/hub/**"
+      - "pill/crates/watchdog/**"
+      - "pill/crates/proto/**"
+      - "pill/crates/gateway/**"
+      - "pill/crates/sync/**"
+      - "pill/crates/plugin/**"
+      - "pill/crates/files/**"
+      - "pill/crates/release/**"
+      - "pill/crates/node/**"
+      - "pill/crates/build_version.rs"
+      - ".github/workflows/upgrade-rollback.yml"
+      - ".github/workflows/release.yml"
+  push:
+    branches: [main]
+    paths:
+      - "rust-toolchain.toml"
+      - "pill/Cargo.toml"
+      - "pill/Cargo.lock"
+      - "pill/.cargo/config.toml"
+      - "pill/crates/record/**"
+      - "pill/crates/hub/**"
+      - "pill/crates/watchdog/**"
+      - "pill/crates/proto/**"
+      - "pill/crates/gateway/**"
+      - "pill/crates/sync/**"
+      - "pill/crates/plugin/**"
+      - "pill/crates/files/**"
+      - "pill/crates/release/**"
+      - "pill/crates/node/**"
+      - "pill/crates/build_version.rs"
+      - ".github/workflows/upgrade-rollback.yml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+# A newer push or pull request run of the same ref takes the place of one
+# still going. Called by release.yml, `github.workflow` is the caller's
+# (`release`): its runs have a group of their own and are never cancelled.
+concurrency:
+  group: upgrade-rollback-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'upgrade-rollback' }}
+
+env:
+  # Boat CI VMs set LC_ALL=en_US.UTF-8; GitHub's hosted Linux runners run
+  # in C.UTF-8. One collation (sort, ls, Node's default locale) on both.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  # The toolchain release.yml builds with.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  RUST_BACKTRACE: "1"
+  # Line tables only: backtraces still name the line, at a fraction of the
+  # time and disk of full debug info.
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  live-state:
+    name: Live-state upgrade and rollback
+    # Push, by hand, called by release.yml, and a person's pull request from
+    # a branch of this repository. A fork's pull request (or one whose head
+    # repository is gone: null) and a bot's are false: Boat would refuse
+    # them (see the header).
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: boat-large
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          bash scripts/ci/setup-rust.sh
+          # pill/scripts/fast-link links with mold once it is installed.
+          bash scripts/ci/apt-install.sh mold
+          # The watchdog's stand-in hub reads and writes with Python's sqlite3.
+          python3 -c 'import sqlite3, sys; print("python", sys.version.split()[0], "sqlite", sqlite3.sqlite_version)'
+
+      - name: The record's schema steps
+        run: cargo test --locked -p pill-record --test schema_versions --test migrate_progress
+
+      - name: The record's steps, one by one
+        run: "cargo test --locked -p pill-record --lib -- migrate::"
+
+      # Two of schema_versions' tests are written for this build's schema 14
+      # alone (they name version 14, and one adds a step 15 of its own), so
+      # they cannot pass one step ahead; what they show is shown one step
+      # ahead by the hub's live-state suite below (records of schema 1 to 14
+      # brought up to 15 in one shape, the real fifteenth step).
+      - name: The record's schema steps, one step ahead
+        run: >-
+          cargo test --locked -p pill-record --features next-schema --test schema_versions --
+          --skip a_record_made_new_and_one_brought_up_have_one_shape
+          --skip an_older_record_is_brought_up_in_place_and_a_failed_step_rolls_back
+
+      - name: A hub's live state, upgraded
+        run: cargo test --locked -p pill-hub --test upgrade_rollback_live_state
+
+      - name: A hub's live state, upgraded one step ahead
+        run: cargo test --locked -p pill-hub --features next-schema --test upgrade_rollback_live_state
+
+      # usage.db's steps from each older store, transcripts.db's and
+      # sessions.db's from before their indexes, and a keys.db from before
+      # its tokens were sealed.
+      - name: The other databases' own steps
+        run: cargo test --locked -p pill-hub --lib -- a_store_from_ a_token_table_from_before_sealing
+
+      - name: The watchdog's swap and rollback, on live databases
+        run: cargo test --locked -p pill-watchdog --lib --test swap --test live_state_rollback
+
+      # pill-node is a workspace of its own (ci.yml's rust-node runs it from
+      # there too); pill/.cargo/config.toml still applies from below pill/.
+      - name: The node's update and rollback
+        working-directory: pill/crates/node
+        run: cargo test --locked --test update
+
+      # The real pill-hub swapped under the real pill-watchdog: a signed
+      # release found, rolled out, staged and self-checked; exit 76; the
+      # snapshot; a real 14 -> 15 migration (a hub the test builds with
+      # next-schema); and a release that dies after it migrated put back.
+      # The test signs with the test keys, so every build in it (the hub
+      # under test and the one it builds) is given the test root at compile
+      # time, whatever keys/root.json holds once the YubiKeys are enrolled.
+      # Last, since the root it is given rebuilds what links pill-release.
+      - name: The real hub and watchdog, swapped and rolled back
+        run: |
+          set -euo pipefail
+          cargo build --locked -p pill-release
+          PILL_RELEASE_ROOT_JSON="$(target/debug/pill-release root test)"
+          export PILL_RELEASE_ROOT_JSON
+          cargo test --locked -p pill-hub --test upgrade

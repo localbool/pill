@@ -1,0 +1,122 @@
+{
+  "spec": 1,
+  "id": "dev.pill.personio",
+  "name": "Personio",
+  "aliases": [
+    "Personio HR"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Employees, absences, reviews and applicants",
+  "about": "Reads employees, absences, performance reviews and applicants in Personio, within your own Personio permissions.",
+  "tags": [
+    "personio",
+    "hris",
+    "employee-records",
+    "absences",
+    "time-off",
+    "performance-reviews",
+    "org-structure"
+  ],
+  "setup_url": "https://support.personio.de/hc/en-us/articles/38314656674333-Set-up-the-Personio-MCP-server",
+  "setup_note": "Copy your OAuth client ID from Personal settings → Personio MCP in Personio, then sign in.",
+  "setup_steps": [
+    { "text": "Ask a Personio admin to turn on Personio MCP in company settings, if it is not on yet." },
+    {
+      "text": "In Personio, open Personal settings → Personio MCP → Other clients and copy the OAuth client ID.",
+      "url": "https://www.personio.com/login/"
+    },
+    { "text": "Paste it below, then click Continue to Personio." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Personio runs this server itself. What an agent reads or changes through it goes through Personio, as it would in Personio's own apps."
+    },
+    {
+      "title": "Your own permissions",
+      "text": "Personio answers only what your own Personio account may see, and only what your admin let Personio MCP reach."
+    },
+    {
+      "title": "One write tool",
+      "text": "The one tool that changes anything submits an absence request, and only where your admin turned on write access."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://app.personio.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "OAuth client ID",
+        "code": true,
+        "pattern": "^[A-Za-z0-9_-]{16,64}$"
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "redirect_uri": "http://localhost:5000/callback",
+      "token_endpoint_auth_method": "none",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Personio (hosted): employees, employments, compensation, absences, reviews, feedback and applicants.",
+    "recommend_when": "Use for HR records in Personio: employees and employments, departments, teams and workplaces, absences and balances, performance reviews and feedback, positions and applicants. Not for HiBob, payroll providers (Deel, Remote.com) or recruiting-only tools.",
+    "capability_tags": [
+      "employee-records",
+      "absences",
+      "performance-reviews",
+      "org-structure",
+      "applicants"
+    ],
+    "quick_examples": [
+      "Who in Engineering is absent next week?",
+      "What is my remaining vacation balance?",
+      "List open recruiting positions and their applicants"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Personio's servers, as it would from Personio's own apps.",
+      "Creating an absence request submits it in Personio as the member: show the dates and type and confirm first.",
+      "Compensation and review answers are among the most sensitive: share them only with the member who asked.",
+      "Employee, absence, review and applicant records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Personio permissions: an empty answer can mean no access, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "app.personio.com",
+      "login.personio.com"
+    ]
+  }
+}

@@ -1,0 +1,147 @@
+/* Settings, Devices, Connections: the ways this screen reaches its hub (`settings/DeviceConnections.tsx`), rows as any
+   other Settings list's: what a way is and how it stands, where it points under that, one control at the end, and the
+   rest behind the row's More. One shape at every width: the state sits by the name, so nothing is measured or moved. */
+.u-set-col .dcx-h {
+  column-gap: 12px;
+  min-height: 56px;
+  padding-block: 6px;
+}
+.u-set-col .dcx-h > .u-toggle-t {
+  row-gap: 2px;
+}
+.u-set-col div.dcx-h {
+  cursor: default;
+}
+/* The name, then how it stands: on one line while they fit, the state under the name when they do not. */
+.u-set-col .dcx-w {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+}
+.u-set-col .dcx-st {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+/* The way in use: the one state on the page with a surface of its own. */
+.u-set-col .dcx-r.use .dcx-st {
+  padding-inline: 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.u-set-col .dcx-r.is-bad .dcx-st {
+  color: var(--u-fault);
+}
+.u-set-col .dcx-r.is-off .u-toggle-n {
+  color: var(--u-text-2);
+}
+/* The way this screen is held to: pinned, or used for now. The glyph has its word for a screen reader. */
+.u-set-col .dcx-pin {
+  display: inline-flex;
+  align-self: center;
+  color: var(--u-text-2);
+}
+.u-set-col .dcx-pin > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+/* Where it points: whole at any width, on a second line before it is ever cut. */
+.u-set-col .dcx-h .u-toggle-s.mono {
+  font: 400 12px/18px var(--u-mono);
+}
+/* The paired way is never off: the word stands where another way's switch does. */
+.u-set-col .dcx-p {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* The dots stand in the middle of their own circle. On the desk that circle ends on the column's edge, as Add does; on
+   the phone it goes 12 into the panel's padding, 4 clear of the panel's edge. */
+.u-set-col .dcx-r > .us-more > .u-ic {
+  translate: none;
+}
+html[data-u-at="phone"] .u-set-col .dcx-r > .us-more {
+  margin-inline-end: -12px;
+}
+/* Under a mouse, or the keyboard on its switch or its dots, the row shows as one, end to end, as every other Settings
+   row does (settings-lineless.css). */
+@media (hover: hover) {
+  html[data-u-at="desk"] .u-set-col .dcx-r,
+  html[data-u-at="desk"] .u-set-col .dcx-r > * {
+    position: relative;
+  }
+  html[data-u-at="desk"] .u-set-col .dcx-r::before {
+    content: "";
+    position: absolute;
+    inset: 1px -8px;
+    border-radius: 10px;
+    pointer-events: none;
+    transition: background var(--u-fast) ease;
+  }
+  html[data-u-at="desk"] .u-set-col .dcx-r:is(:hover, :has(:focus-visible))::before {
+    background: color-mix(in srgb, var(--u-control-g) 40%, transparent);
+  }
+}
+/* A way typed in: the field with Add at its end, then what went wrong and Add anyway under it. */
+.u-set-col .dcx-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding-top: 12px;
+}
+.u-set-col > .u-set-sec > h2 + .dcx-add {
+  padding-top: 4px;
+}
+.u-set-col .dcx-add > .u-field {
+  display: contents;
+}
+.u-set-col .dcx-add > .u-field > .u-field-h {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.u-set-col .dcx-add > .dcx-any {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+/* The hint in the interface's words; what is typed stays in the code face. */
+.u-set-col .dcx-add input::placeholder {
+  font: var(--u-t-ui);
+}
+
+/* The hub's new key: the lead in the fault colour's words, never a fill or a border. */
+.u-set-col .dcx-kw > .u-set-lead {
+  color: var(--u-text);
+}
+.u-set-col .dcx-key > h2 {
+  color: var(--u-fault);
+}
+
+/* Testing every way: the icon turns while it runs; under reduced motion it stays still and the words say it. */
+.dcx-spin > .u-ic {
+  animation: dcx-spin 1.2s linear infinite;
+}
+@keyframes dcx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcx-spin > .u-ic {
+    animation: none;
+  }
+}
+
+/* Places, Connection, Local network: Pair phone's note over its link, on the same start edge. The ways in themselves are
+   cards on the panel step, drawn by places.css (`.plc2 .pcn`) alone. */
+.pcnq {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.pcnq > p {
+  margin: 0;
+}

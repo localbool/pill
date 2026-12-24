@@ -1,0 +1,551 @@
+{
+  "today": "2026-12-21",
+  "register": {
+    "file": "rights/asset-register.csv",
+    "rev": "r31",
+    "updated": "2026-12-19"
+  },
+  "links": {
+    "discussion": "Spring campaign rights audit",
+    "outcome": "Spring EMEA launch kit"
+  },
+  "licences": [
+    {
+      "id": "AL-004",
+      "asset": "Harbour at dawn, wide",
+      "kind": "Photo",
+      "licensor": "Northlight Images",
+      "licence": "Rights-managed",
+      "grant": "GR-2291",
+      "territory": [
+        "EU",
+        "UK"
+      ],
+      "media": [
+        "Web",
+        "Social"
+      ],
+      "expires": "2027-03-31",
+      "proof": "grant-2291.pdf",
+      "credit": "Photo: L. Varga / Northlight Images",
+      "uses": [
+        {
+          "deliverable": "Spring hero web",
+          "market": "EU",
+          "medium": "Web"
+        },
+        {
+          "deliverable": "Spring social set",
+          "market": "US",
+          "medium": "Social"
+        },
+        {
+          "deliverable": "Spring social set",
+          "market": "UK",
+          "medium": "Social"
+        }
+      ]
+    },
+    {
+      "id": "AL-011",
+      "asset": "Founder portrait, studio",
+      "kind": "Photo",
+      "licensor": "M. Osei",
+      "licence": "Custom grant",
+      "grant": "GR-2307",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Print",
+        "Social"
+      ],
+      "expires": null,
+      "proof": null,
+      "credit": "Photo: M. Osei",
+      "uses": [
+        {
+          "deliverable": "About page",
+          "market": "Global",
+          "medium": "Web"
+        },
+        {
+          "deliverable": "Press kit",
+          "market": "Global",
+          "medium": "Print"
+        }
+      ]
+    },
+    {
+      "id": "AL-002",
+      "asset": "Tide pattern loop",
+      "kind": "Footage",
+      "licensor": "Framepool",
+      "licence": "Royalty-free",
+      "grant": "GR-2214",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Broadcast"
+      ],
+      "expires": "2026-11-30",
+      "proof": "framepool-inv-88412.pdf",
+      "credit": "Footage: Framepool",
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "Global",
+          "medium": "Broadcast"
+        },
+        {
+          "deliverable": "Spring social set",
+          "market": "EU",
+          "medium": "Social"
+        }
+      ]
+    },
+    {
+      "id": "AL-009",
+      "asset": "Market crowd, evening",
+      "kind": "Photo",
+      "licensor": "Northlight Images",
+      "licence": "Editorial only",
+      "grant": "GR-2296",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web"
+      ],
+      "expires": "2027-06-30",
+      "proof": "grant-2296.pdf",
+      "credit": "Photo: Northlight Images",
+      "uses": [
+        {
+          "deliverable": "Spring retail banner",
+          "market": "EU",
+          "medium": "Print"
+        },
+        {
+          "deliverable": "Journal post",
+          "market": "Global",
+          "medium": "Web"
+        }
+      ]
+    },
+    {
+      "id": "AL-014",
+      "asset": "Ambient score, Shoreline",
+      "kind": "Music",
+      "licensor": "Audio Network",
+      "licence": "Sync licence",
+      "grant": "GR-2318",
+      "territory": [
+        "EU",
+        "UK",
+        "MENA"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Broadcast"
+      ],
+      "expires": "2027-01-15",
+      "proof": "an-sync-2318.pdf",
+      "credit": "Music: Shoreline / Audio Network",
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "EU",
+          "medium": "Broadcast"
+        },
+        {
+          "deliverable": "Spring launch film",
+          "market": "MENA",
+          "medium": "Web"
+        }
+      ]
+    },
+    {
+      "id": "AL-006",
+      "asset": "Grotesk display family",
+      "kind": "Font",
+      "licensor": "Kilotype",
+      "licence": "Desktop + web",
+      "grant": "GR-2240",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Print",
+        "Packaging"
+      ],
+      "expires": null,
+      "proof": "kilotype-eula-2240.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Packaging tin",
+          "market": "Global",
+          "medium": "Packaging"
+        },
+        {
+          "deliverable": "Spring hero web",
+          "market": "Global",
+          "medium": "Web"
+        }
+      ]
+    },
+    {
+      "id": "AL-017",
+      "asset": "Coastline aerial, north",
+      "kind": "Footage",
+      "licensor": "Skyframe",
+      "licence": "Royalty-free",
+      "grant": null,
+      "territory": [],
+      "media": [],
+      "expires": null,
+      "proof": null,
+      "credit": "Footage: Skyframe",
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "Global",
+          "medium": "Broadcast"
+        }
+      ]
+    },
+    {
+      "id": "AL-001",
+      "asset": "Lumen lamp product stills",
+      "kind": "Photo",
+      "licensor": "In-house",
+      "licence": "First-party",
+      "grant": "GR-2201",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Print",
+        "Social",
+        "Packaging"
+      ],
+      "expires": null,
+      "proof": "shoot-brief-2201.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Spring hero web",
+          "market": "Global",
+          "medium": "Web"
+        },
+        {
+          "deliverable": "Packaging tin",
+          "market": "Global",
+          "medium": "Packaging"
+        },
+        {
+          "deliverable": "Spring social set",
+          "market": "Global",
+          "medium": "Social"
+        }
+      ]
+    },
+    {
+      "id": "AL-003",
+      "asset": "Wayfinding icon set",
+      "kind": "Illustration",
+      "licensor": "Studio Halde",
+      "licence": "Work for hire",
+      "grant": "GR-2205",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Print"
+      ],
+      "expires": null,
+      "proof": "halde-sow-2205.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Store signage",
+          "market": "EU",
+          "medium": "Print"
+        }
+      ]
+    },
+    {
+      "id": "AL-005",
+      "asset": "Kitchen table, morning",
+      "kind": "Photo",
+      "licensor": "Stocksy",
+      "licence": "Royalty-free",
+      "grant": "GR-2233",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Print"
+      ],
+      "expires": null,
+      "proof": "stocksy-lic-2233.pdf",
+      "credit": "Photo: Stocksy",
+      "uses": [
+        {
+          "deliverable": "Spring social set",
+          "market": "Global",
+          "medium": "Social"
+        }
+      ]
+    },
+    {
+      "id": "AL-007",
+      "asset": "Hands with lamp, close",
+      "kind": "Photo",
+      "licensor": "Stocksy",
+      "licence": "Royalty-free",
+      "grant": "GR-2234",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Print"
+      ],
+      "expires": null,
+      "proof": "stocksy-lic-2234.pdf",
+      "credit": "Photo: Stocksy",
+      "uses": [
+        {
+          "deliverable": "Spring retail banner",
+          "market": "EU",
+          "medium": "Print"
+        }
+      ]
+    },
+    {
+      "id": "AL-008",
+      "asset": "Serif text family",
+      "kind": "Font",
+      "licensor": "Commercial Type",
+      "licence": "Web only",
+      "grant": "GR-2250",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web"
+      ],
+      "expires": null,
+      "proof": "ct-web-2250.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Journal post",
+          "market": "Global",
+          "medium": "Web"
+        },
+        {
+          "deliverable": "Press kit",
+          "market": "Global",
+          "medium": "Print"
+        }
+      ]
+    },
+    {
+      "id": "AL-010",
+      "asset": "Studio voice-over, EN",
+      "kind": "Voice",
+      "licensor": "R. Hale",
+      "licence": "Buyout",
+      "grant": "GR-2299",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Broadcast"
+      ],
+      "expires": "2027-12-31",
+      "proof": "hale-buyout-2299.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "Global",
+          "medium": "Broadcast"
+        }
+      ]
+    },
+    {
+      "id": "AL-012",
+      "asset": "Studio voice-over, FR",
+      "kind": "Voice",
+      "licensor": "C. Morel",
+      "licence": "Buyout",
+      "grant": "GR-2308",
+      "territory": [
+        "EU"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Broadcast"
+      ],
+      "expires": "2027-12-31",
+      "proof": null,
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "EU",
+          "medium": "Broadcast"
+        }
+      ]
+    },
+    {
+      "id": "AL-013",
+      "asset": "Paper texture scans",
+      "kind": "Illustration",
+      "licensor": "Textures.com",
+      "licence": "Royalty-free",
+      "grant": "GR-2312",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Print",
+        "Packaging"
+      ],
+      "expires": null,
+      "proof": "tx-inv-2312.pdf",
+      "credit": null,
+      "uses": [
+        {
+          "deliverable": "Packaging tin",
+          "market": "Global",
+          "medium": "Packaging"
+        }
+      ]
+    },
+    {
+      "id": "AL-015",
+      "asset": "Ferry crossing, dusk",
+      "kind": "Photo",
+      "licensor": "Northlight Images",
+      "licence": "Rights-managed",
+      "grant": "GR-2320",
+      "territory": [
+        "EU"
+      ],
+      "media": [
+        "Web",
+        "Social"
+      ],
+      "expires": "2027-02-08",
+      "proof": "grant-2320.pdf",
+      "credit": "Photo: Northlight Images",
+      "uses": [
+        {
+          "deliverable": "Spring social set",
+          "market": "EU",
+          "medium": "Social"
+        }
+      ]
+    },
+    {
+      "id": "AL-016",
+      "asset": "City night timelapse",
+      "kind": "Footage",
+      "licensor": "Framepool",
+      "licence": "Royalty-free",
+      "grant": "GR-2321",
+      "territory": [
+        "Global"
+      ],
+      "media": [
+        "Web",
+        "Social",
+        "Broadcast"
+      ],
+      "expires": null,
+      "proof": "framepool-inv-88590.pdf",
+      "credit": "Footage: Framepool",
+      "uses": [
+        {
+          "deliverable": "Spring launch film",
+          "market": "Global",
+          "medium": "Broadcast"
+        }
+      ]
+    },
+    {
+      "id": "AL-018",
+      "asset": "Ceramic glaze close-ups",
+      "kind": "Photo",
+      "licensor": "A. Lindqvist",
+      "licence": "Custom grant",
+      "grant": "GR-2325",
+      "territory": [
+        "EU",
+        "UK",
+        "US"
+      ],
+      "media": [
+        "Web",
+        "Social"
+      ],
+      "expires": "2027-09-30",
+      "proof": "lindqvist-2325.pdf",
+      "credit": "Photo: A. Lindqvist",
+      "uses": [
+        {
+          "deliverable": "Journal post",
+          "market": "EU",
+          "medium": "Web"
+        },
+        {
+          "deliverable": "Spring social set",
+          "market": "US",
+          "medium": "Social"
+        }
+      ]
+    }
+  ],
+  "history": {
+    "AL-004": [
+      {
+        "id": "h1",
+        "at": "Nov 02",
+        "title": "Grant GR-2291 recorded",
+        "detail": "EU · UK · Web, Social"
+      },
+      {
+        "id": "h2",
+        "at": "Dec 12",
+        "title": "Added to Spring social set",
+        "detail": "US · UK cut"
+      },
+      {
+        "id": "h3",
+        "at": "Dec 19",
+        "title": "Register r31",
+        "detail": "Territory unchanged"
+      }
+    ]
+  }
+}

@@ -1,0 +1,484 @@
+/* The PDF editor (`deliverables/pdf`): its bar over the page, the marks and fields it draws on the page, the page
+   organizer beside it and the signature pad. Chrome takes the unified tokens; what is drawn on the page takes paper
+   colours (the page is always true paper). Coarse pointers get 44px targets through `--u-tap`. */
+/* impeccable-disable overused-font -- on the page, Helvetica is the PDF's own base-14 face: the engine bakes text boxes,
+   notes and fields in it, so the live marks drawn here match the saved file to the point. Chrome keeps the unified type. */
+
+.pdfe-ic{width:var(--u-ic,18px);height:var(--u-ic,18px);flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------------------------------------------------------------- Edit, in the surface's tool slot */
+/* Edit, Undo, Redo and Save are the surface's own icon tools (ChromeTools.tsx, deliverables.css `.dlv-tool.is-icon`):
+   at rest, pointed at, pressed and busy as every tool of the surface is, in Dark and in Light. Nothing of theirs is
+   drawn here; `.pdfe-toggle` only names Edit for the tests that press it. */
+
+/* ---------------------------------------------------------------- the bar */
+.pdfe-bar{display:grid;gap:4px;padding:6px 8px;background-color:var(--u-panel)}
+/* Chrome isn't text: a drag or a long press on it never selects its words (typing still does). */
+.pdfe-bar,.pdfe-organizer,.pdfe-dialog-head,.pdfe-dialog-foot{-webkit-user-select:none;user-select:none}
+.pdfe-bar :is(input,textarea),.pdfe-dialog :is(input,textarea){-webkit-user-select:text;user-select:text}
+.pdfe-bar[data-busy]{cursor:progress}
+.pdfe-groups,.pdfe-sub{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.pdfe-groups::-webkit-scrollbar,.pdfe-sub::-webkit-scrollbar{display:none}
+/* A row wider than the bar fades at the edge it continues past, so tools off screen (Pages, on a phone) read as there. */
+.pdfe-groups,.pdfe-sub{-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--pdfe-fade-l,0px),#000 calc(100% - var(--pdfe-fade-r,0px)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--pdfe-fade-l,0px),#000 calc(100% - var(--pdfe-fade-r,0px)),transparent)}
+:is(.pdfe-groups,.pdfe-sub)[data-more]{--pdfe-fade-r:40px}
+:is(.pdfe-groups,.pdfe-sub)[data-scrolled]{--pdfe-fade-l:24px}
+/* Right to left, the row starts at its right edge: the same fades, mirrored (deliverables.css `[data-strip]`; the marks
+   are `watchScrollEnds`', which read either direction). */
+:is(.pdfe-groups,.pdfe-sub):is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--pdfe-fade-l,0px),#000 calc(100% - var(--pdfe-fade-r,0px)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--pdfe-fade-l,0px),#000 calc(100% - var(--pdfe-fade-r,0px)),transparent)}
+.pdfe-sub{gap:12px;padding-top:4px}
+/* While editing, the page and the zoom ride the first bar's end (the view's own row steps aside): two bars at most. */
+.pdfe-view{gap:6px}
+.pdfe-tool,.pdfe-chip,.pdfe-mini{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;min-width:var(--u-tap,32px);height:var(--u-tap,32px);padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;transition:background var(--u-fast,120ms) var(--u-ease-out,ease)}
+/* Pointed at, only where a pointer hovers: a finger's tap leaves no hover stuck on a tool (the surface's own rule,
+   deliverables.css; `deliverables-touch.test.mjs` holds every sheet of the layer to it). */
+@media (hover:hover){.pdfe-tool:hover:not(:disabled,[aria-pressed="true"],[aria-selected="true"],[aria-checked="true"]),.pdfe-chip:hover:not(:disabled,[aria-pressed="true"],[aria-selected="true"],[aria-checked="true"]),.pdfe-mini:hover:not(:disabled){background-color:var(--dlv-over,var(--u-control))}}
+/* Pressed or chosen: a borderless tonal face, never a boxed card (a step stronger on Dark, where a tint reads less).
+   Light's step weighs no more than the face itself (`:where`), so a control's own state (the rail's underline tabs) wins. */
+.pdfe-tool[aria-pressed="true"],.pdfe-chip[aria-pressed="true"],.pdfe-chip[aria-selected="true"],.pdfe-chip[aria-checked="true"]{background-color:var(--dlv-on,var(--u-control))}
+.pdfe-tool:disabled,.pdfe-chip:disabled,.pdfe-mini:disabled{opacity:.52;cursor:default}
+.pdfe-tool:focus-visible,.pdfe-chip:focus-visible,.pdfe-mini:focus-visible,.pdfe-swatch:focus-visible,.pdfe-mark:focus-visible,.pdfe-thumb-page:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* A press answers at once, as a native control does; the browser's grey tap flash never shows. */
+.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-swatch,.pdfe-mark,.pdfe-mark-words,.pdfe-thumb-page,.pdfe-rail-page,.pdfe-menu-item,.pdfe-pop-ink,.pdfe-outline-go{-webkit-tap-highlight-color:transparent}
+.pdfe-tool:active:not(:disabled),.pdfe-chip:active:not(:disabled),.pdfe-mini:active:not(:disabled){background-color:var(--u-step,var(--u-control))}
+.pdfe-sep{flex:none;width:1px;height:14px;margin:0 6px;background:var(--u-line);opacity:.65}
+.pdfe-groups:not([data-more],[data-scrolled])>.pdfe-sep-apart{visibility:hidden}
+/* Acrobat's bar: the tools as glyphs at the start, the page tools at the end; names live in tips and for assistive tech. */
+.pdfe-cluster{display:inline-flex;align-items:center;gap:2px;flex:none}
+.pdfe-cluster-end{margin-inline-start:auto}
+.pdfe-groups .pdfe-tool{position:relative;padding:0;width:var(--u-tap,32px)}
+.pdfe-groups .pdfe-tool-word,.pdfe-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* A tool with more under it (Mark text, Draw) carries Acrobat's corner mark. */
+.pdfe-tool[data-menu]::after{content:"";position:absolute;right:4px;bottom:4px;border:2.5px solid transparent;border-right-color:currentColor;border-bottom-color:currentColor;opacity:.5}
+.pdfe-tool[aria-pressed="true"]{color:var(--u-text)}
+/* Font size: − 12 pt + as one stepper (deliverables.css draws its well, a pill at most 32px tall), a preset
+   list between the steps. The size and its unit always have their room: never cut, never a circle. */
+.pdfe-size{flex:none;gap:0;border-radius:var(--u-r-pill)}
+.pdfe-size>.pdfe-chip{width:var(--u-tap,32px);min-width:var(--u-tap,32px);padding:0}
+.pdfe-size-pick{position:relative;flex:none;display:inline-flex;align-items:center;height:var(--u-tap,32px)}
+:is(.dla,.dlv-bottom) .pdfe-size-pick select{appearance:none;-webkit-appearance:none;box-sizing:border-box;height:100%;width:auto;min-width:64px;margin:0;padding:0 28px 0 10px;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;cursor:pointer}
+:is(.dla,.dlv-bottom) .pdfe-size-pick select:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px;border-radius:var(--u-r-pill)}
+.pdfe-unit{position:absolute;right:10px;color:var(--u-text-2);font:var(--u-t-small);pointer-events:none}
+.pdfe-stroke path{stroke-linecap:round}
+/* Any colour: the wheel's own swatch, the colour field over it (unseen) taking the press. */
+.pdfe-swatch-custom{display:inline-block}
+.pdfe-swatch.pdfe-swatch-custom::after{background:conic-gradient(from 90deg,#e5484d,#f5d90a,#46a758,#0090ff,#8e4ec6,#e5484d)}
+.pdfe-swatch.pdfe-swatch-custom[data-checked]::after{background:var(--pdfe-swatch);box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent),inset 0 0 0 2px #fff}
+.pdfe-swatch-custom[data-checked]::before{content:"";position:absolute;inset:calc(50% - 10px);border-radius:999px;box-shadow:0 0 0 1.5px var(--u-text)}
+.pdfe-color{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
+.pdfe-seg{display:inline-flex;align-items:center;gap:2px;flex:none}
+.pdfe-swatches{display:inline-flex;align-items:center;gap:2px;flex:none}
+.pdfe-swatch{position:relative;flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px);padding:0;border:0;border-radius:999px;background:transparent;cursor:pointer}
+.pdfe-swatch::after{content:"";position:absolute;inset:calc(50% - 7px);border-radius:999px;background:var(--pdfe-swatch);box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent),inset 0 0 0 1px color-mix(in srgb,#000 18%,transparent)}
+.pdfe-swatch::after{transition:transform 80ms var(--u-ease-out,ease)}
+.pdfe-swatch:active::after{transform:scale(.86)}
+.pdfe-thumb-page{transition:transform 80ms var(--u-ease-out,ease)}
+.pdfe-thumb-page:active{transform:scale(.97)}
+.pdfe-swatch[aria-checked="true"]::before{content:"";position:absolute;inset:calc(50% - 10px);border-radius:999px;box-shadow:0 0 0 1.5px var(--u-text)}
+.pdfe-opening{margin:8px 12px;color:var(--u-text-2);font:var(--u-t-small)}
+.pdfe-notice{margin:6px 8px}
+/* The line that can be put away, 36px (a finger's 48): its words, then Revert and the ×, which never drop under them. What
+   wasn't saved takes the fault's colour and why the text's (as `notes/refused.css`), beside it, or under it on a phone. */
+.pdfe-said{flex-wrap:nowrap;gap:4px;padding-block:4px;padding-inline:12px 4px;font:var(--u-t-ui)}
+.pdfe-said-t{display:flex;flex:1 1 auto;flex-wrap:wrap;gap:0 8px;min-width:0;margin:0;overflow-wrap:anywhere}
+.pdfe-what{color:var(--u-fault);font:var(--u-t-name)}
+/* Their buttons, there and in the foot's sheet: 28px, a finger's 44 round a 32px face. */
+.dlv-btn.pdfe-do,.dlv-icon-btn.pdfe-do{box-sizing:border-box;flex:none;height:28px;min-width:28px;min-height:28px;font:var(--u-t-ui)}
+.dlv-icon-btn.pdfe-do{padding:0;color:var(--u-text-2)}
+.dlv-icon-btn.pdfe-do>.pdfe-ic{width:16px;height:16px}
+@media (hover:hover){.dlv-icon-btn.pdfe-do:hover{color:var(--u-text)}}
+@media (pointer:coarse){
+  .pdfe-said{padding-block:2px}
+  .dlv-btn.pdfe-do,.dlv-icon-btn.pdfe-do{height:44px;min-width:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+}
+/* Under 640px of bar, groups and tools show their glyphs alone (their names stay for assistive tech and tooltips). */
+@container pdfe (max-width:640px){.pdfe-tool .pdfe-tool-word,.pdfe-seg .pdfe-tool-word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
+.dla-pdf{position:relative;container:pdfe / inline-size}
+/* A phone's foot (Iter 1.5 P2-4): the editor's two bars dock there, over the keys and the Steer bar, their rule at
+   their top; their tools are glyphs (a phone is under 640px of bar). */
+.dlv-bottom:has(.pdfe-bar){padding:0}
+.dlv-bottom .pdfe-bar{flex:1 1 auto;min-width:0;padding:3px 8px;background-color:transparent}
+.dlv-bottom .pdfe-bar :is(.pdfe-tool,.pdfe-seg) .pdfe-tool-word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ---------------------------------------------------------------- on the page */
+.pdfe-overlay{position:absolute;inset:0;z-index:3;touch-action:auto;--pdfe-redact:#d92d20;--pdfe-focus:#1a56db;--pdfe-fault:#c0182a}
+.pdfe-overlay[data-drawing]{cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none}
+/* Select and the markup tools leave the page's words to the text layer (chosen to mark or copy): only the marks, their
+   handles and their bars take presses. */
+.pdfe-overlay:is([data-tool="select"],[data-tool="highlight"],[data-tool="underline"],[data-tool="strike"]){pointer-events:none}
+.pdfe-overlay:is([data-tool="select"],[data-tool="highlight"],[data-tool="underline"],[data-tool="strike"]) > *{pointer-events:auto}
+.pdfe-overlay:is([data-tool="select"],[data-tool="highlight"],[data-tool="underline"],[data-tool="strike"]) > .pdfe-live{pointer-events:none}
+.pdfe-overlay[data-tool="form"]{pointer-events:none}
+.pdfe-overlay[data-tool="form"] :is(.pdfe-field,.pdfe-check){pointer-events:auto}
+.pdfe-live{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.pdfe-ink{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.pdfe-box{fill:color-mix(in srgb,var(--pdfe-focus) 6%,transparent);stroke:var(--pdfe-focus);stroke-width:1.5;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}
+.pdfe-redact{fill:color-mix(in srgb,var(--pdfe-redact) 10%,transparent);stroke:var(--pdfe-redact);stroke-width:2;vector-effect:non-scaling-stroke;transition:fill var(--u-fast,120ms) var(--u-ease-out,ease),stroke var(--u-fast,120ms) var(--u-ease-out,ease)}
+/* Redact's Preview (Acrobat's): every staged area as Save leaves it, solid black. Pointed at, one area shows the same
+   with the tool in hand (its own box in Select), so what goes is seen before Save. The box being drawn stays red. */
+.pdfe-overlay[data-redact-preview] .pdfe-redact:not([data-draft]){fill:#000;stroke:#000}
+.pdfe-overlay[data-tool="redact"] .pdfe-redact:not([data-draft]){pointer-events:visiblePainted}
+@media (hover:hover){
+  .pdfe-overlay[data-tool="redact"] .pdfe-redact:not([data-draft]):hover{fill:#000;stroke:#000}
+  .pdfe-overlay:not([data-grabbing]) .pdfe-obj[data-kind="redact"]:hover{background-color:#000}
+}
+.pdfe-mark{position:absolute;box-sizing:border-box;min-width:12px;min-height:12px;border:1.5px solid transparent;border-radius:3px;cursor:grab}
+/* A finger on a mark moves the mark (the page pans from anywhere else). */
+.pdfe-overlay[data-tool="select"] .pdfe-mark{touch-action:none}
+@media (hover:hover){.pdfe-mark:hover{border-color:color-mix(in srgb,var(--pdfe-focus) 55%,transparent)}}
+.pdfe-mark[data-selected]{border-color:var(--pdfe-focus);background:color-mix(in srgb,var(--pdfe-focus) 6%,transparent);cursor:move}
+.dla .pdfe-field{position:absolute;height:auto;box-sizing:border-box;margin:0;padding:0 4px;border:1px solid color-mix(in srgb,var(--pdfe-focus) 45%,transparent);border-radius:2px;background:color-mix(in srgb,#e8f0ff 72%,transparent);color:#111;font-family:Helvetica,Arial,sans-serif;line-height:1.1;resize:none}
+.dla .pdfe-field:focus{outline:2px solid var(--pdfe-focus);outline-offset:0;background:#fff}
+.dla .pdfe-field:is([type="checkbox"],[type="radio"]){padding:0;accent-color:var(--pdfe-focus);background:transparent}
+/* Fill form: every field is its document's own box. A finger's 44px floor for controls (adapters.css) never reaches
+   them: a field grown past its box covers the form under it. */
+.dla .pdfe-overlay[data-tool="form"] .pdfe-field{min-width:0;min-height:0}
+/* A checkbox or a radio: the document's box, inside a label that is the target. Under a finger the label reaches 44px
+   around a small box (unseen), so a 10pt box is tapped as easily as a button. */
+.dla .pdfe-check{position:absolute;z-index:0;box-sizing:border-box;display:block;margin:0;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
+/* A text or choice field stands over every box's reach: it always wins its own box, and a reach only takes the page's
+   empty room (a row of boxes under a name field never ticks one for a tap on the name). */
+.dla .pdfe-overlay[data-tool="form"] .pdfe-field:not(.pdfe-check > *){z-index:1}
+.dla .pdfe-check>.pdfe-field{inset:0;width:100%;height:100%;cursor:pointer}
+@media (pointer:coarse){.dla .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}}
+.dla[data-placement="mobile"] .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}
+/* A field too short for a finger's 16px words: its value, as the field shows it, and a tap fills it in the foot's sheet. */
+.dla .pdfe-field-tap{display:block;overflow:hidden;text-align:start;text-overflow:ellipsis;white-space:nowrap;cursor:text}
+.dla .pdfe-field-tap:focus:not(:focus-visible){outline:none;background:color-mix(in srgb,#e8f0ff 72%,transparent)}
+.dla .pdfe-field[data-editing]{outline:2px solid var(--pdfe-focus);outline-offset:0;background:#fff}
+/* A filled field covers the page's own drawing of its value (never words over words); an empty one lets the form's
+   printed guides through. */
+.dla .pdfe-overlay .pdfe-field[data-filled]:not(:focus-visible,[data-editing]){background-color:#edf3ff}
+/* One filled in the foot's sheet is white only while the sheet is up on it, never for the keys it is handed after. */
+.dla .pdfe-overlay .pdfe-field-tap[data-filled]:not([data-editing]){background-color:#edf3ff}
+/* What a field shows wasn't saved (the engine refused it): its words take the fault's colour, as every field of the
+   layer says so (never a fill or an edge); a box or a radio its tick. */
+.dla .pdfe-overlay .pdfe-field[data-refused]{color:var(--pdfe-fault);accent-color:var(--pdfe-fault)}
+.pdfe-typing{position:absolute;box-sizing:border-box;min-width:80px;min-height:24px;margin:0;padding:2px 4px;border:1.5px dashed var(--pdfe-focus);border-radius:2px;background:rgba(255,255,255,.92);font-family:Helvetica,Arial,sans-serif;line-height:1.2;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;outline:none}
+.pdfe-typing[data-kind="note"]{background:#fff8c4}
+.pdfe-overlay > .pdfe-hidden-redactions{pointer-events:none}
+/* On the page's own chrome: a soft panel on the surface's tone, as the floating bars are. */
+.pdfe-hidden-redactions{position:absolute;left:50%;top:12px;transform:translateX(-50%);box-sizing:border-box;max-width:calc(100% - 24px);margin:0;padding:6px 12px;border-radius:var(--u-r-window);background-color:var(--u-panel);color:var(--u-text);font:var(--u-t-small);text-align:center;box-shadow:var(--u-shadow-pop,0 6px 20px rgba(0,0,0,.18));pointer-events:none;-webkit-user-select:none;user-select:none}
+.pdfe-hidden-redactions::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:2px;background:var(--pdfe-redact);vertical-align:1px}
+.pdfe-mark-words{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);min-height:44px;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);box-shadow:var(--u-shadow-pop,0 6px 20px rgba(0,0,0,.18));cursor:pointer}
+@media (hover:hover){.pdfe-mark-words:hover{background-color:var(--dlv-over,var(--u-control))}}
+.pdfe-mark-words:active{background-color:var(--u-step,var(--u-control))}
+.pdfe-mark-words:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+
+/* ---------------------------------------------------------------- live objects (marks placed while editing) */
+/* Drawn as the engine draws them on Save, in page space; never a target themselves (their `.pdfe-obj` is). */
+.pdfe-objs{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.pdfe-overlay > :is(.pdfe-objs,.pdfe-o-text,.pdfe-sel){pointer-events:none}
+.pdfe-objs :is(polyline,line,.pdfe-ink-path){fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pdfe-o-note path:first-child{stroke:rgba(0,0,0,.4);stroke-width:.8;stroke-linejoin:round}
+.pdfe-o-note-lines{fill:none;stroke:rgba(0,0,0,.55);stroke-width:1.2;stroke-linecap:round}
+.pdfe-o-stamp text{font-family:Helvetica,Arial,sans-serif;font-weight:700}
+.pdfe-o-text{position:absolute;box-sizing:border-box;margin:0;overflow:hidden;font-family:Helvetica,Arial,sans-serif;white-space:pre-wrap;overflow-wrap:break-word}
+/* Each placed mark's target in Select: pointed at, it shows its box. A finger taps a mark to choose it and drags only
+   the chosen one: a swipe that starts on any other mark still scrolls the page. */
+.pdfe-obj{position:absolute;box-sizing:border-box;min-width:12px;min-height:12px;border-radius:2px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.pdfe-obj[data-selected]{touch-action:none}
+.pdfe-obj[data-movable]{cursor:move}
+@media (hover:hover){.pdfe-overlay:not([data-grabbing]) .pdfe-obj:not([data-selected]):hover{outline:1px solid color-mix(in srgb,var(--pdfe-focus) 60%,transparent);outline-offset:1px}}
+.pdfe-obj:focus-visible{outline:2px solid var(--pdfe-focus);outline-offset:2px}
+.pdfe-overlay[data-grabbing]{cursor:grabbing}
+/* The chosen object: a frame, eight handles (four that keep a signature's or stamp's shape, an arrow's two ends). */
+.pdfe-sel{position:absolute;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--pdfe-focus) 85%,transparent);border-radius:1px}
+.pdfe-sel[data-kind="arrow"]{border:1px dashed color-mix(in srgb,var(--pdfe-focus) 70%,transparent)}
+/* Handles: small round grips drawn, a wider reach round each (a mouse's 20px, a finger's 44px). */
+.pdfe-handle{position:absolute;z-index:2;box-sizing:border-box;width:8px;height:8px;margin:-4px 0 0 -4px;border:1.5px solid var(--pdfe-focus);border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18);touch-action:none}
+.pdfe-handle::before{content:"";position:absolute;inset:-6px}
+.pdfe-handle:is([data-handle="from"],[data-handle="to"]){border-radius:999px}
+.pdfe-handle:is([data-handle="nw"],[data-handle="se"]){cursor:nwse-resize}
+.pdfe-handle:is([data-handle="ne"],[data-handle="sw"]){cursor:nesw-resize}
+.pdfe-handle:is([data-handle="n"],[data-handle="s"]){cursor:ns-resize}
+.pdfe-handle:is([data-handle="e"],[data-handle="w"]){cursor:ew-resize}
+.pdfe-handle:is([data-handle="from"],[data-handle="to"]){cursor:crosshair}
+/* A finger: bigger handles, each with a 44px reach around it. */
+@media (pointer:coarse){.pdfe-handle{width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:999px;border-width:1.5px}.pdfe-handle::before{content:"";position:absolute;inset:-16px}}
+/* Floating over the page (Iter 2): a chosen mark's quick actions, a file mark's Edit and Delete, and the bar over words
+   chosen in Select. One capsule in the surface's chrome (Dark or Light), flat but for its soft lift; glyph
+   tools as the bar's, 32px plates inside 44px under a finger. */
+.pdfe-sel-actions,.pdfe-pop{--pdfe-act:28px;position:absolute;z-index:4;display:flex;align-items:center;gap:2px;padding:4px;border-radius:calc(var(--pdfe-act)/2 + 4px);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-float);transform:translate(-50%,calc(-100% - 8px));-webkit-user-select:none;user-select:none}
+.pdfe-sel-actions{--pdfe-half:calc((var(--n,3) * var(--pdfe-act) + (var(--n,3) - 1) * 2px + 8px) / 2)}
+.pdfe-pop{flex-wrap:wrap;justify-content:center;width:max-content;max-width:calc(100% - 8px);box-sizing:border-box}
+:is(.pdfe-sel-actions,.pdfe-pop)[data-below]{transform:translate(-50%,8px)}
+/* The app's own controls over the paper: in the app's direction, though the page they float on is left to right
+   (`.dla-pdf-page`). Where they stand is physical (`left`, `top`), so only their order turns. */
+[dir=rtl] .dla-pdf-page :is(.pdfe-sel-actions,.pdfe-pop){direction:rtl}
+.pdfe-act{position:relative;display:grid;place-items:center;flex:none;width:var(--pdfe-act);height:var(--pdfe-act);padding:0;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--u-fast,120ms) var(--u-ease-out,ease)}
+.pdfe-act .pdfe-ic{width:16px;height:16px}
+@media (hover:hover){.pdfe-act:hover{background-color:var(--dlv-over,var(--u-control))}}
+.pdfe-act:active{background-color:var(--u-step,var(--u-control))}
+.pdfe-act:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+/* A markup's ink under its glyph, as a word processor's font colour is. */
+.pdfe-markup .pdfe-act[style*="--pdfe-ink"]::after{content:"";position:absolute;left:30%;right:30%;bottom:3px;height:2px;border-radius:1px;background:var(--pdfe-ink)}
+.pdfe-pop-sep{flex:none;width:1px;height:18px;margin:0 3px;background:var(--u-line)}
+.pdfe-pop-inks{display:flex;align-items:center;gap:0}
+.pdfe-pop-ink{position:relative;flex:none;width:24px;height:var(--pdfe-act);padding:0;border:0;border-radius:var(--u-r-pill);background-color:transparent;cursor:pointer}
+.pdfe-pop-ink::after{content:"";position:absolute;inset:calc(50% - 7px);border-radius:999px;background:var(--pdfe-swatch);box-shadow:0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent)}
+.pdfe-pop-ink[aria-checked="true"]::before{content:"";position:absolute;inset:calc(50% - 10px);border-radius:999px;box-shadow:0 0 0 2px var(--u-text)}
+.pdfe-pop-ink:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+@media (pointer:coarse){
+  :is(.pdfe-sel-actions,.pdfe-pop){--pdfe-act:44px}
+  :is(.pdfe-sel-actions,.pdfe-pop) .pdfe-act,.pdfe-pop-ink{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .pdfe-pop-ink{width:44px}
+  .pdfe-markup .pdfe-act[style*="--pdfe-ink"]::after{bottom:4px}
+}
+
+/* ---------------------------------------------------------------- the view's zoom menu, Find while editing, Thumbnails */
+/* The zoom readout is the menu's button: flat at rest, its value and a caret, in the stepper between − and +. */
+.dla-tool.pdfe-zoom-pick{gap:0;min-width:56px;height:calc(var(--u-tap,32px) - 4px);padding:0 2px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;color:var(--u-text-2)}
+@media (hover:hover){.dla-tool.pdfe-zoom-pick:hover:not([aria-expanded="true"]){background-color:var(--dlv-over,var(--u-control))}}
+.dla-tool.pdfe-zoom-pick[aria-expanded="true"]{background-color:var(--dlv-on,var(--u-control))}
+.dla-tool.pdfe-zoom-pick:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-menu{position:absolute;z-index:40;display:grid;min-width:148px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-pop,0 8px 24px rgba(0,0,0,.2));-webkit-user-select:none;user-select:none}
+.pdfe-menu-item{display:flex;align-items:center;gap:6px;height:28px;padding:0 12px 0 4px;border:0;border-radius:var(--u-r-hover);background:transparent;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:start;white-space:nowrap;cursor:pointer}
+@media (hover:hover){.pdfe-menu-item:hover{background:var(--dlv-over,var(--u-control))}}
+.pdfe-menu-item:focus{outline:none;background:var(--dlv-over,var(--u-control))}
+.pdfe-menu-item:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-menu-tick{display:inline-grid;place-items:center;width:16px;visibility:hidden}
+.pdfe-menu-tick .pdfe-ic{width:14px;height:14px}
+.pdfe-menu-item[aria-checked="true"] .pdfe-menu-tick{visibility:visible}
+.pdfe-menu-sep{height:1px;margin:4px 6px;background:var(--u-line)}
+@media (pointer:coarse){.pdfe-menu-item{height:44px}}
+/* While editing, Find's field floats over the page's top corner (the bar keeps two rows). */
+.pdfe-find{position:absolute;top:8px;inset-inline-end:20px;z-index:7;display:flex;align-items:center;padding-block:4px;padding-inline:8px 4px;border-radius:var(--u-r-pill);background:var(--u-panel);box-shadow:var(--u-shadow-pop,0 6px 20px rgba(0,0,0,.18))}
+.pdfe-find .dla-search{margin:0;padding:0}
+.pdfe-find .dla-search input{width:min(220px,40vw)}
+@container pdfe (min-width:721px){.pdfe-body:has(>.pdfe-organizer)>.pdfe-find{inset-inline-end:220px}}
+/* Under a finger Pages is 232px wide (below): Find stands clear of it too. */
+@media (pointer:coarse){@container pdfe (min-width:721px){.pdfe-body:has(>.pdfe-organizer)>.pdfe-find{inset-inline-end:252px}}}
+/* Thumbnails: a slim rail at the page's left, collapsed until asked for. */
+.pdfe-rail{box-sizing:border-box;display:flex;flex-direction:column;flex:none;width:136px;min-height:0;background:var(--u-panel);-webkit-user-select:none;user-select:none}
+.pdfe-rail-list{min-height:0;display:grid;justify-items:center;align-content:start;gap:12px;margin:0;padding:12px 0 16px;overflow:auto;overscroll-behavior:contain;list-style:none;scrollbar-width:thin}
+.pdfe-rail-item{display:grid;justify-items:center;gap:4px}
+.pdfe-rail-page{display:block;padding:0;border:0;border-radius:4px;background:none;cursor:pointer}
+.pdfe-rail-page canvas{display:block;width:96px;height:auto;aspect-ratio:612 / 792;background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.28)}
+/* The page in view: a ring set off from the paper by a gap of the panel, so it reads on white paper in Dark too. */
+.pdfe-rail-item[data-current] .pdfe-rail-page canvas{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px var(--u-text)}
+.pdfe-rail-page:focus-visible{outline:2px solid var(--u-text);outline-offset:3px}
+.pdfe-rail-n{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.pdfe-rail-item[data-current] .pdfe-rail-n{color:var(--u-text)}
+/* Pages | Outline: Acrobat's two panels as one flat segmented switch at the rail's head, drawn only where the PDF has
+   bookmarks (the rail widens a little for their titles). */
+.pdfe-rail[data-outline]{width:184px}
+.pdfe-rail-tabs{display:flex;flex:none;gap:2px;margin:0;padding:8px 8px 4px;background-color:transparent}
+.pdfe-rail-tabs .pdfe-chip{position:relative;flex:none;min-width:0;height:28px;padding:0 10px;background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.pdfe-rail-tabs .pdfe-chip[aria-selected="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text);box-shadow:none}
+@media (hover:hover){.pdfe-rail-tabs .pdfe-chip:hover:not([aria-selected="true"]){background-color:transparent;color:var(--u-text)}}
+.pdfe-rail-tabs .pdfe-chip:active:not(:disabled){background-color:transparent}
+.pdfe-rail-tabs .pdfe-chip:focus-visible{outline-offset:-2px}
+:is(.pdfe-rail-list,.pdfe-outline)[hidden]{display:none}
+/* The bookmarks: each by its depth, its page at its end, the chapter being read marked as the page shown is. */
+.pdfe-outline{flex:1 1 auto;min-height:0;display:grid;align-content:start;gap:1px;margin:0;padding:8px 6px 16px;overflow:auto;overscroll-behavior:contain;list-style:none;scrollbar-width:thin}
+.pdfe-outline-go{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:28px;padding:5px 6px 5px calc(6px + var(--pdfe-depth,0) * 12px);border:0;border-radius:var(--u-r-hover);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);text-align:start;cursor:pointer;transition:background var(--u-fast,120ms) var(--u-ease-out,ease)}
+.pdfe-outline-go[data-depth="1"]{color:var(--u-text)}
+.pdfe-outline-title{flex:1;min-width:0;display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.pdfe-outline-n{flex:none;color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.pdfe-outline-go[aria-current]{background-color:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text)}
+@media (hover:hover){.pdfe-outline-go:hover:not(:disabled,[aria-current]){background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}}
+.pdfe-outline-go:active:not(:disabled){background-color:var(--u-step,var(--u-control))}
+.pdfe-outline-go:disabled{opacity:.52;cursor:default}
+.pdfe-outline-go:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+/* The page box is typed in, as Acrobat's: no steppers (the arrows beside it step pages; a stepper held by a mouse keeps
+   stepping its number). */
+.dla-pdf .dla-pageno input{appearance:textfield;-moz-appearance:textfield}
+.dla-pdf .dla-pageno input::-webkit-inner-spin-button,.dla-pdf .dla-pageno input::-webkit-outer-spin-button{-webkit-appearance:none;appearance:none;margin:0}
+/* Focused, the box fills inside its own face (no ring: the app draws no focus rings): never cut by the bar (a mouse's
+   28px box) nor past the capsule (a finger's 44px box, its face 32px inside a clear 6px border, as the steps beside it). */
+.dla-pdf .dla-stepper .dla-pageno input:focus{outline:none;background-color:var(--dlv-over,var(--u-control));border-radius:var(--u-r-pill)}
+@media (pointer:coarse){.dla-pdf .dla-stepper .dla-pageno input{box-sizing:border-box;padding:0;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}}
+.dla-pdf[data-placement="mobile"] .dla-stepper .dla-pageno input,.dla-pdf[data-placement="mobile"] .dla-stepper .dla-pageno input:focus{box-sizing:border-box;padding:0;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+
+/* ---------------------------------------------------------------- the stage */
+/* The page on a quiet stage with room round it, raised as paper is: a hairline edge, a near shadow and a far one. */
+.dla-pdf .dla-pdf-view{padding:24px 20px}
+.dla-pdf[data-placement="mobile"] .dla-pdf-view{padding:16px 12px}
+@container pdfe (max-width:520px){.dla-pdf .dla-pdf-view{padding:16px 12px}}
+html[data-mode="paper"] .dla-pdf .dla-pdf-view{background-color:var(--u-ground)}
+.dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(255,255,255,.07),0 8px 28px rgba(0,0,0,.42)}
+html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.05),0 2px 6px rgba(0,0,0,.05),0 12px 32px rgba(0,0,0,.08)}
+/* Annotations: Acrobat's comments list, every mark by page (p. 2 and its count), its kind's glyph and word, its words
+   under them; the chosen one marked as the chapter being read is. Three panels widen the rail; each tab takes its
+   word's room. Delete stands at a row's end while editing (on a mouse, once the row is pointed at or has the keys). */
+.pdfe-rail[data-annots]{width:232px}
+.pdfe-annots{flex:1 1 auto;min-height:0;display:grid;align-content:start;gap:14px;margin:0;padding:12px 8px 20px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.pdfe-annots[hidden]{display:none}
+.pdfe-annots-group{display:grid;gap:1px}
+.pdfe-annots-p{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0;padding:0 6px 2px;color:var(--u-text-2);font:var(--u-t-small);font-size:11px;font-weight:inherit;font-variant-numeric:tabular-nums}
+.pdfe-annots-list{display:grid;gap:1px;margin:0;padding:0;list-style:none}
+.pdfe-annot{display:flex;align-items:stretch;gap:2px;min-width:0}
+.pdfe-annot-go{flex:1;min-width:0;display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;row-gap:2px;align-content:center;box-sizing:border-box;min-height:28px;padding:5px 6px;border:0;border-radius:var(--u-r-hover);background-color:transparent;color:var(--u-text);font:var(--u-t-small);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--u-fast,120ms) var(--u-ease-out,ease)}
+.pdfe-annot-go .pdfe-ic{width:16px;height:16px;color:var(--u-text-2)}
+.pdfe-annot-head{display:flex;align-items:center;gap:6px;min-width:0}
+.pdfe-annot-kind{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The mark's own colour, as data: a small dot beside its kind. */
+.pdfe-annot-dot{flex:none;width:6px;height:6px;border-radius:999px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)}
+.pdfe-annot-words{grid-column:2;min-width:0;display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;color:var(--u-text-2)}
+.pdfe-annot-go[aria-current]{background-color:color-mix(in srgb,var(--u-text) 7%,transparent)}
+.pdfe-annot-go:active{background-color:var(--u-step,var(--u-control))}
+.pdfe-annot-go:focus-visible,.pdfe-annot-del:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.pdfe-annot-del{flex:none;display:grid;place-items:center;box-sizing:border-box;width:28px;min-height:28px;padding:0;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--u-fast,120ms) var(--u-ease-out,ease),opacity var(--u-fast,120ms) var(--u-ease-out,ease)}
+.pdfe-annot-del .pdfe-ic{width:16px;height:16px}
+@media (hover:hover){
+  .pdfe-annot-go:hover:not([aria-current]){background-color:var(--dlv-over,var(--u-control))}
+  .pdfe-annot-del:hover{background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}
+}
+/* One delete in sight at a time: the chosen row's, the row the keys are on (keys alone: a tap's focus never shows it
+   under the finger mid-tap), the row pointed at. */
+.pdfe-annot-del{opacity:0}
+.pdfe-annot:is([data-current],:has(:focus-visible)) .pdfe-annot-del{opacity:1}
+@media (hover:hover){.pdfe-annot:hover .pdfe-annot-del{opacity:1}}
+/* Where nothing hovers (a finger), an unseen delete is no delete at all: the row's whole width chooses it, and only the
+   chosen row (or the one with the keys) offers its 44px delete for a second, deliberate tap. */
+@media (hover:none){.pdfe-annot:not([data-current],:has(:focus-visible)) .pdfe-annot-del{display:none}}
+@media (pointer:coarse){
+  .pdfe-rail-tabs{gap:0;padding:2px 2px 0}
+  .pdfe-rail-tabs .pdfe-chip{min-width:44px;height:44px;border:6px solid transparent;background-clip:padding-box}
+  .pdfe-outline-go,.pdfe-annot-go{min-height:44px}
+  .pdfe-annot-del{width:44px;min-height:44px}
+}
+
+/* ---------------------------------------------------------------- Pages */
+.pdfe-body{position:relative;display:flex;flex:1;min-width:0;min-height:0}
+.pdfe-body > .dla-pdf-view{flex:1;min-width:0}
+.pdfe-organizer{display:flex;flex-direction:column;flex:none;width:200px;min-height:0;background:var(--u-panel)}
+.pdfe-organizer-head{display:flex;align-items:center;gap:8px;padding-block:6px;padding-inline:12px 6px}
+.pdfe-organizer-head h2{margin:0;font:var(--u-t-name)}
+.pdfe-count{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.pdfe-organizer-head .pdfe-tool{margin-inline-start:auto}
+.pdfe-thumbs{display:grid;gap:16px;margin:0;padding:12px;overflow:auto;overscroll-behavior:contain;list-style:none}
+/* A bottom sheet's grab bar (Pill's sheets' own): shown only where Pages or the signature pad is a sheet. */
+.pdfe-grab{display:none}
+/* Its paper and its tools keep to its top: beside a taller page in a sideways strip, a short one's never spread down it. */
+.pdfe-thumb{position:relative;display:grid;justify-items:center;align-content:start;gap:6px;border-radius:var(--u-r-hover)}
+.pdfe-thumb-card{position:relative}
+/* Pages chosen (their box, or Shift- and Cmd/Ctrl-click): a step up behind them, and what they can become in one bar. */
+.pdfe-thumb[data-chosen]{background:var(--dlv-on,var(--u-control));box-shadow:0 0 0 6px var(--dlv-on,var(--u-control))}
+/* A page's box stands on its paper at the foot, on the left: across from its number, and never on its grip's side, so the
+   two stay clear of each other on a page of any shape (the paper never turns, so neither do they). It is light in either
+   theme, as the paper is. */
+.pdfe-thumb-check{position:absolute;left:0;bottom:0;display:grid;place-items:center;width:28px;height:28px;cursor:pointer}
+.pdfe-thumb-check input{width:16px;height:16px;margin:0;color-scheme:light;accent-color:#121311;cursor:pointer}
+.pdfe-thumb-grip{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill);background:#121311;color:#FFFFFF;cursor:grab;touch-action:none}
+.pdfe-thumb-grip .pdfe-ic{width:14px;height:14px}
+@media (hover:hover){
+  .pdfe-thumbs:not(:has(.pdfe-thumb[data-chosen])) .pdfe-thumb:not(:hover):not(:focus-within) .pdfe-thumb-check{opacity:0}
+  .pdfe-thumb:not(:hover) .pdfe-thumb-grip{opacity:0}
+}
+.pdfe-pick-bar{display:flex;align-items:center;gap:2px;padding-block:4px;padding-inline:12px 6px}
+.pdfe-pick-bar .pdfe-count{margin-inline-end:auto;white-space:nowrap}
+.pdfe-pick-bar .pdfe-tool{padding:0;width:var(--u-tap,32px)}
+.pdfe-pick-bar .pdfe-tool-word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* A drag: the pages lifted fade, and a line stands where they would land. */
+.pdfe-thumbs[data-dragging]{cursor:grabbing}
+.pdfe-thumb[data-lifted]{opacity:.45}
+.pdfe-thumb[data-drop]::before{content:"";position:absolute;left:8px;right:8px;top:-9px;height:2px;border-radius:1px;background:var(--u-text)}
+.pdfe-thumb[data-drop="after"]::before{top:auto;bottom:-9px}
+.pdfe-thumb-page{position:relative;display:block;padding:0;border:0;border-radius:4px;background:none;cursor:pointer}
+.pdfe-thumb-page canvas{display:block;width:112px;height:auto;min-height:40px;aspect-ratio:612 / 792;background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.28)}
+.pdfe-thumb[data-current] .pdfe-thumb-page canvas{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px var(--u-text)}
+.pdfe-thumb-n{position:absolute;right:6px;bottom:6px;min-width:20px;padding:0 6px;border-radius:999px;background:#121311;color:#fff;font:var(--u-t-small);font-size:11px;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}
+/* Beside the pages: two even rows, filled by column so each pair stands together (move, turn, repeat and blank, then
+   delete): 3x2 on a one-page file, 4+3 with Delete. */
+.pdfe-thumb-tools{display:grid;grid-template-rows:repeat(2,auto);grid-auto-flow:column;justify-content:center;gap:0}
+.pdfe-mini{padding:0;min-width:var(--u-tap,28px);height:var(--u-tap,28px)}
+.pdfe-mini .pdfe-ic{width:16px;height:16px}
+/* A narrow surface: Pages rises over the page as a sheet instead of standing beside it. */
+@container pdfe (max-width:720px){
+  .pdfe-organizer{position:absolute;box-sizing:border-box;width:auto;inset:auto 0 0 0;z-index:6;max-height:62%;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:var(--u-shadow-window);padding-bottom:max(8px,var(--u-safe-b,0px));overscroll-behavior:contain;transition:transform 200ms var(--u-ease-out,ease)}
+  .pdfe-organizer .pdfe-grab{display:block;flex:none;width:36px;height:4px;margin:8px auto 0;border-radius:2px;background:color-mix(in srgb,var(--u-text) 24%,transparent);touch-action:none}
+  .pdfe-organizer-head{touch-action:none}
+  .pdfe-thumbs{grid-auto-flow:column;grid-auto-columns:max-content;overflow-x:auto;overflow-y:hidden}
+  /* A filmstrip card stays narrow: its tools in two short rows (four, then three), so two pages sit side by side on a phone. */
+  .pdfe-thumb-tools{grid-template-rows:none;grid-template-columns:repeat(4,auto);grid-auto-flow:row}
+  /* The pages run sideways here, so Move earlier and Move later point along the strip: the same arrows, turned. */
+  .pdfe-move .pdfe-ic{transform:rotate(-90deg)}
+  .pdfe-move .pdfe-ic:is([dir=rtl],[dir=rtl] *){transform:rotate(90deg)}
+  .pdfe-thumb[data-drop]::before{top:8px;bottom:8px;inset-inline:-9px auto;width:2px;height:auto}
+  .pdfe-thumb[data-drop="after"]::before{inset-inline:auto -9px}
+}
+
+/* ---------------------------------------------------------------- the signature pad */
+.pdfe-scrim{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:16px;background:var(--u-scrim,rgba(0,0,0,.45))}
+.pdfe-dialog{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;width:min(560px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:16px;border-radius:var(--u-r-panel,12px);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-window)}
+.pdfe-dialog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.pdfe-dialog-head h2{margin:0;font:var(--u-t-title)}
+.pdfe-pad{position:relative;height:180px;border-radius:var(--u-r-panel);background:#fff;touch-action:none;cursor:crosshair}
+.pdfe-pad svg{position:absolute;inset:0;width:100%;height:100%}
+.pdfe-pad :is(polyline,path){fill:none;stroke:#14214f;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.pdfe-pad-line{position:absolute;left:24px;right:24px;bottom:40px;height:1px;background:#c9c9c2;pointer-events:none}
+.pdfe-type{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+/* The name in each face: side by side while they fit, else one under the other, never wider than the sheet. */
+.pdfe-type .pdfe-seg{flex-wrap:wrap}
+.pdfe-type-field input{box-sizing:border-box;width:100%;height:max(40px,var(--u-tap,32px));padding:0 16px;border:0;border-radius:var(--u-r-pill);background:var(--dlv-well,var(--u-ground));color:var(--u-text);font:var(--u-t-ui)}
+.pdfe-face{display:block;height:44px;padding:0 16px;font-size:26px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pdfe-dialog-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pdfe-grow{flex:1}
+.pdfe-dialog{overscroll-behavior:contain}
+/* A phone: the pad rises from the screen's edge as Pill's sheets do (grab bar, no shadow, clear of the home bar), and
+   is pulled down to close (pdfSheet.ts, by the kit's own sheet drag). */
+@media (max-width:480px){
+  .pdfe-scrim{place-items:end stretch;padding:0}
+  .pdfe-dialog{width:100%;padding-top:8px;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:none;padding-bottom:max(16px,var(--u-safe-b,0px));transition:transform 200ms var(--u-ease-out,ease)}
+  .pdfe-dialog .pdfe-grab{display:block;width:36px;height:4px;margin:0 auto;border-radius:2px;background:color-mix(in srgb,var(--u-text) 24%,transparent);touch-action:none}
+  .pdfe-dialog-head{touch-action:none}
+}
+
+/* ---------------------------------------------------------------- a field filled at the foot */
+/* A finger on a field too small for 16px words: the field at the PDF's foot, over the keys, as Pill's sheets rise (grab
+   bar, a pull down closes it): its name and the form's Prev and Next, then the field at 16px and Done. One flat soft
+   square in the surface's chrome, Dark or Light; never over the page's whole width on a tablet. */
+.pdfe-fsheet{position:absolute;z-index:30;left:0;right:0;bottom:0;box-sizing:border-box;display:grid;gap:10px;width:min(560px,100%);margin:0 auto;padding:10px 16px max(14px,var(--u-safe-b,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;background-color:var(--u-panel);color:var(--u-text);box-shadow:0 -8px 28px rgba(0,0,0,.10);overscroll-behavior:contain;-webkit-user-select:none;user-select:none;transition:transform 200ms var(--u-ease-out,ease)}
+.pdfe-fsheet .pdfe-grab{display:block;width:32px;height:3.5px;margin:0 auto;border-radius:2px;background:color-mix(in srgb,var(--u-text) 20%,transparent);touch-action:none}
+.pdfe-fsheet-head{display:flex;align-items:center;gap:8px;min-width:0;touch-action:none}
+.pdfe-fsheet-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+.pdfe-fsheet-count{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.pdfe-fsheet-steps .pdfe-chip{padding:0;width:var(--u-tap,32px)}
+.pdfe-fsheet-pick{display:flex;flex:1;min-width:0}
+.pdfe-fsheet-row{display:flex;align-items:flex-start;gap:8px}
+.dla .pdfe-fsheet-input{flex:1;min-width:0;box-sizing:border-box;height:44px;margin:0;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-ground);color:var(--u-text);font:var(--u-t-ui);font-size:16px;-webkit-user-select:text;user-select:text}
+.dla textarea.pdfe-fsheet-input{height:auto;min-height:88px;padding:10px 12px;resize:none}
+.dla .pdfe-fsheet-input:is(:focus,:focus-visible){outline:none}
+.dla .pdfe-fsheet-input[aria-invalid=true]{color:var(--u-fault)}
+/* Why the value wasn't saved, from the field's own first letter, and Revert under Done, its face ending where Done's does. */
+.pdfe-fsheet-refused{display:flex;align-items:center;gap:8px;min-width:0}
+.pdfe-fsheet-why{flex:1;min-width:0;margin:0;padding-inline-start:16px;font:var(--u-t-ui);overflow-wrap:anywhere}
+@media (pointer:coarse){.pdfe-fsheet-refused{margin-block:-6px}.pdfe-fsheet-refused>.pdfe-do{margin-inline-end:-6px}}
+.dla .pdfe-fsheet-done{flex:none;min-width:72px;height:44px;border-radius:var(--u-r-pill)}
+/* While the sheet is up, the view keeps room under the page for it (its height, measured into `--pdfe-fsheet-h`): the
+   field being filled, even the last one on the page, scrolls clear above the sheet's top. */
+.dla-pdf:has(.pdfe-fsheet) .dla-pdf-view{padding-bottom:calc(16px + var(--pdfe-fsheet-h,0px));scroll-padding-bottom:calc(var(--pdfe-fsheet-h,0px) + 16px)}
+@media (pointer:coarse){.pdfe-fsheet-steps .pdfe-chip{width:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}}
+@keyframes pdfe-rise{from{transform:translateY(24px);opacity:0}}
+@media (prefers-reduced-motion:no-preference){
+  @media (max-width:480px){.pdfe-dialog{animation:pdfe-rise 200ms var(--u-ease-out,ease) backwards}}
+  @container pdfe (max-width:720px){.pdfe-organizer{animation:pdfe-rise 200ms var(--u-ease-out,ease) backwards}}
+  .pdfe-fsheet{animation:pdfe-rise 200ms var(--u-ease-out,ease) backwards}
+}
+/* A finger anywhere (a tablet's desktop frame, a phone, a host that sets no tap size): 44px targets. */
+@media (pointer:coarse){.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-swatch{min-width:44px;height:44px}}
+/* Under a finger the bar's tools keep their 44px and paint a 32px pill inside it, never a 44px blob. */
+@media (pointer:coarse){:is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}.pdfe-bar .pdfe-chip{padding-inline:6px}.pdfe-size>.pdfe-chip{width:44px}}
+@media (pointer:coarse){.pdfe-size-pick{height:44px}}
+/* The signature's sheet under a finger: Draw | Type ends on the field's edge (its clear 6px past it), and a 44px button is
+   wide enough to read as a pill. */
+@media (pointer:coarse){.pdfe-dialog-head .pdfe-seg{margin-inline-end:-6px}.pdfe-dialog-foot .dlv-btn{min-width:72px;padding-inline:16px}}
+/* A finger: Pages beside the page is a little wider, so its 44px tools and the chosen pages' bar keep one line. */
+@media (pointer:coarse){@container pdfe (min-width:721px){.pdfe-organizer{width:232px}}}
+/* A narrow page: the words bar is two short rows (marks, then inks), never a slab across the page. */
+@container pdfe (max-width:520px){.pdfe-markup{display:grid;grid-template-columns:repeat(4,var(--pdfe-act));justify-items:center}.pdfe-markup .pdfe-pop-sep{display:none}.pdfe-markup .pdfe-pop-inks{display:contents}}
+/* A finger: a page's box and its grip are 44px targets (the grip is how a finger drags a page; a swipe elsewhere scrolls),
+   on opposite sides of the page. The box's ends where the tools under the page start, and is drawn level with the
+   page's number. */
+@media (pointer:coarse){.pdfe-thumb-check{left:-8px;bottom:-6px;box-sizing:border-box;width:44px;height:44px;padding-top:4px}.pdfe-thumb-grip{top:-8px;right:-8px;width:44px;height:44px;border:10px solid transparent;background-clip:padding-box}}
+@media (prefers-reduced-motion:reduce){.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-swatch::after,.pdfe-thumb-page,.pdfe-dialog,.pdfe-organizer,.pdfe-act,.pdfe-fsheet,.pdfe-outline-go,.pdfe-annot-go,.pdfe-annot-del,.pdfe-redact{transition:none}}
+
+/* Apply redactions (instant auto-save, #43660): the sub-bar's one emphasised action while staged areas wait, a pill on a
+   flat tone step, its words and count drawn at every width (never folded to its glyph, the phone's foot included). */
+.pdfe-chip.pdfe-apply-redactions{gap:6px;padding:0 12px;border-radius:var(--u-r-pill,999px);background-color:var(--u-control);color:var(--u-text);font-weight:500}
+@media (hover:hover){.pdfe-chip.pdfe-apply-redactions:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}}
+.pdfe-sub .pdfe-seg .pdfe-chip.pdfe-apply-redactions>.pdfe-tool-word,.dlv-bottom .pdfe-bar .pdfe-seg .pdfe-chip.pdfe-apply-redactions>.pdfe-tool-word{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+@media (pointer:coarse){.pdfe-bar .pdfe-chip.pdfe-apply-redactions,.pdfe-sub .pdfe-chip.pdfe-apply-redactions{border-radius:var(--u-r-pill,999px);padding-inline:12px}}

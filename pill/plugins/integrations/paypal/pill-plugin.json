@@ -1,0 +1,136 @@
+{
+  "spec": 1,
+  "id": "dev.pill.paypal",
+  "name": "PayPal",
+  "aliases": [
+    "PayPal Business",
+    "PayPal invoices",
+    "PayPal disputes"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Invoices, orders, disputes and transactions",
+  "about": "Looks up transactions, invoices, orders and disputes in your PayPal business account, and drafts invoices when you ask.",
+  "tags": [
+    "payments",
+    "invoices",
+    "disputes",
+    "transactions",
+    "refunds",
+    "orders",
+    "paypal",
+    "merchant",
+    "chargebacks",
+    "billing"
+  ],
+  "setup_url": "https://developer.paypal.com/ai-tools/mcp-server",
+  "setup_note": "Pick live or sandbox, then sign in to PayPal in the browser and approve access.",
+  "setup_steps": [
+    {
+      "text": "Pick Live for your business account, or Sandbox for a PayPal developer test account."
+    },
+    {
+      "text": "Press Connect, sign in to PayPal in the browser and approve the access it asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Accepting a dispute is final",
+      "text": "Accepting a dispute claim refunds the buyer and closes the case; it can't be undone. A Read-only grant refuses it; on Standard, agents are told to ask you first."
+    },
+    {
+      "title": "Hosted by PayPal",
+      "text": "PayPal runs this server. Its open-source toolkit is published, but Pill can't check the copy that runs there, and what an agent looks up is sent to PayPal."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{environment.host}/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "environment",
+        "label": "Environment",
+        "type": "select",
+        "default": "live",
+        "hint": "Live is your real business account. Sandbox is a PayPal developer test account: no real money moves.",
+        "options": [
+          {
+            "value": "live",
+            "label": "Live",
+            "vars": {
+              "host": "mcp.paypal.com"
+            }
+          },
+          {
+            "value": "sandbox",
+            "label": "Sandbox",
+            "vars": {
+              "host": "mcp.sandbox.paypal.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "PayPal (hosted): look up transactions, invoices, orders and disputes; draft invoices; dispute actions on Standard.",
+    "recommend_when": "Use for the member's own PayPal business account: search transactions, read invoices, orders and disputes, and draft or send invoices when asked. Not for Stripe payments or for paying as a buyer.",
+    "capability_tags": [
+      "payments",
+      "invoices",
+      "disputes",
+      "transactions",
+      "orders",
+      "refunds"
+    ],
+    "quick_examples": [
+      "list_invoices: invoices from the last 30 days",
+      "list_transactions: payments received this week",
+      "list_disputes, then get_dispute: open disputes with their due dates"
+    ],
+    "safety_notes": [
+      "accept_dispute_claim is irreversible: it refunds the buyer and closes the case. It is refused on a Read-only grant; on Standard, show the dispute, amount and deadline and run it only after the member says yes.",
+      "Refunds, sending or cancelling invoices, captures, subscriptions and shipment tracking updates act on a live account with real money: confirm with the member first. Prefer the Sandbox environment for trials.",
+      "Never assemble or submit dispute evidence without the member reviewing it: a submission can't be withdrawn.",
+      "On a Read-only grant only tools PayPal marks read-only can run; Pill's remote engine refuses the rest. Hosted server: what is sent leaves this workspace."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.paypal.com",
+      "mcp.sandbox.paypal.com"
+    ]
+  }
+}

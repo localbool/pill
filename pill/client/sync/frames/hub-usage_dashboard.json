@@ -1,0 +1,1 @@
+{"t":"usage_dashboard","req":19,"view":{"asOf":1795780800000,"priceBook":"2026-11-27.1","range":{"buckets":30,"from":1793188800000,"grain":"day","partialLast":true,"to":1795780800000},"totals":{"events":141378,"usd":6217.72},"tz":"Asia/Dubai","v":1,"watermark":48211993}}

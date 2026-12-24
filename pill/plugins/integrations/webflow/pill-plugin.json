@@ -1,0 +1,102 @@
+{
+  "spec": 1,
+  "id": "dev.pill.webflow",
+  "name": "Webflow",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Sites, pages, CMS collections and publishing",
+  "about": "Reads and edits pages, CMS items and forms on the sites you authorize, and can publish them.",
+  "tags": [
+    "website",
+    "cms",
+    "no-code",
+    "pages",
+    "collections",
+    "forms",
+    "seo",
+    "publishing",
+    "landing-pages"
+  ],
+  "setup_url": "https://developers.webflow.com/mcp/reference/overview",
+  "setup_note": "Sign in with Webflow and pick the sites or Workspace Pill may reach; Pill keeps the tokens.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, sign in to Webflow, and choose the sites or the Workspace Pill may reach. Authorize only sites you work on."
+    },
+    {
+      "text": "Webflow adds its MCP Bridge App to the sites you authorize. Designer tools work while that app is open in the Webflow Designer."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Webflow runs this server itself. What an agent reads or changes goes through Webflow, which records agent changes in each site's activity log."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "web",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.webflow.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Webflow (hosted): sites, pages and SEO fields, CMS collections and items, forms, Designer elements, publishing.",
+    "recommend_when": "Use to work on Webflow sites: audit page titles and SEO fields, read or edit pages, CMS collections and items, forms and Designer elements, and publish when asked. Not for WordPress (WP-CLI) or headless CMSs (Sanity).",
+    "capability_tags": [
+      "website",
+      "cms",
+      "pages",
+      "collections",
+      "forms",
+      "seo",
+      "publishing"
+    ],
+    "quick_examples": [
+      "List the authorized sites, then the pages of one with their titles and meta descriptions",
+      "List a site's CMS collections and the newest items in one",
+      "Read the Webflow guide resource before working in the Designer"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Webflow.",
+      "Publishing a site, page or CMS item makes it live for visitors: publish only when the member asks, say what goes live and confirm first.",
+      "Edits to pages, CMS items, forms and Designer elements change the member's site: confirm before bulk edits or deletions.",
+      "On a Read-only grant, only tools Webflow marks read-only are listed; older combined tools are not read-only and stay hidden.",
+      "Only sites authorized at sign-in are reachable; to add one, the member connects again."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.webflow.com"
+    ]
+  }
+}

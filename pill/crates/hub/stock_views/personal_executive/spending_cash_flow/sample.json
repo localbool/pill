@@ -1,0 +1,977 @@
+{
+  "as_of": "2026-12-21",
+  "source": "Sample",
+  "slots": {
+    "ledger": {
+      "items": [
+        {
+          "id": "p01",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-165000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p02",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-7900",
+          "currency": "EUR"
+        },
+        {
+          "id": "p03",
+          "rev": "1",
+          "posted_on": "2026-11-03",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-1799",
+          "currency": "EUR"
+        },
+        {
+          "id": "p04",
+          "rev": "1",
+          "posted_on": "2026-11-04",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-8640",
+          "currency": "EUR"
+        },
+        {
+          "id": "p05",
+          "rev": "1",
+          "posted_on": "2026-11-06",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-999",
+          "currency": "EUR"
+        },
+        {
+          "id": "p06",
+          "rev": "1",
+          "posted_on": "2026-11-07",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-4280",
+          "currency": "EUR"
+        },
+        {
+          "id": "p07",
+          "rev": "1",
+          "posted_on": "2026-11-09",
+          "account_ref": "acct_travel",
+          "amount_minor": "-1000",
+          "currency": "USD"
+        },
+        {
+          "id": "p08",
+          "rev": "1",
+          "posted_on": "2026-11-10",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-4900",
+          "currency": "EUR"
+        },
+        {
+          "id": "p09",
+          "rev": "1",
+          "posted_on": "2026-11-11",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-11275",
+          "currency": "EUR"
+        },
+        {
+          "id": "p10",
+          "rev": "1",
+          "posted_on": "2026-11-12",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-9214",
+          "currency": "EUR"
+        },
+        {
+          "id": "p11",
+          "rev": "1",
+          "posted_on": "2026-11-14",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-9650",
+          "currency": "EUR"
+        },
+        {
+          "id": "p12",
+          "rev": "1",
+          "posted_on": "2026-11-15",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-40000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p13",
+          "rev": "1",
+          "posted_on": "2026-11-15",
+          "account_ref": "acct_savings",
+          "amount_minor": "40000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p14",
+          "rev": "1",
+          "posted_on": "2026-11-18",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-6410",
+          "currency": "EUR"
+        },
+        {
+          "id": "p15",
+          "rev": "1",
+          "posted_on": "2026-11-20",
+          "account_ref": "acct_travel",
+          "amount_minor": "-25000",
+          "currency": "USD"
+        },
+        {
+          "id": "p16",
+          "rev": "1",
+          "posted_on": "2026-11-21",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-5830",
+          "currency": "EUR"
+        },
+        {
+          "id": "p17",
+          "rev": "1",
+          "posted_on": "2026-11-22",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-2360",
+          "currency": "EUR"
+        },
+        {
+          "id": "p18",
+          "rev": "1",
+          "posted_on": "2026-11-25",
+          "account_ref": "acct_everyday",
+          "amount_minor": "485000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p19",
+          "rev": "1",
+          "posted_on": "2026-11-26",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-9830",
+          "currency": "EUR"
+        },
+        {
+          "id": "p20",
+          "rev": "1",
+          "posted_on": "2026-11-28",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-7400",
+          "currency": "EUR"
+        },
+        {
+          "id": "p21",
+          "rev": "1",
+          "posted_on": "2026-11-29",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-6645",
+          "currency": "EUR"
+        },
+        {
+          "id": "p22",
+          "rev": "1",
+          "posted_on": "2026-11-30",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-899",
+          "currency": "EUR"
+        },
+        {
+          "id": "p23",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-165000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p24",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-7900",
+          "currency": "EUR"
+        },
+        {
+          "id": "p25",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "acct_travel",
+          "amount_minor": "-4500",
+          "currency": "USD"
+        },
+        {
+          "id": "p26",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-1799",
+          "currency": "EUR"
+        },
+        {
+          "id": "p27",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-6420",
+          "currency": "EUR"
+        },
+        {
+          "id": "p28",
+          "rev": "1",
+          "posted_on": "2026-12-05",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-9120",
+          "currency": "EUR"
+        },
+        {
+          "id": "p29",
+          "rev": "1",
+          "posted_on": "2026-12-06",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-999",
+          "currency": "EUR"
+        },
+        {
+          "id": "p30",
+          "rev": "1",
+          "posted_on": "2026-12-06",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-11800",
+          "currency": "EUR"
+        },
+        {
+          "id": "p31",
+          "rev": "1",
+          "posted_on": "2026-12-08",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-4900",
+          "currency": "EUR"
+        },
+        {
+          "id": "p32",
+          "rev": "1",
+          "posted_on": "2026-12-09",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-12845",
+          "currency": "EUR"
+        },
+        {
+          "id": "p33",
+          "rev": "1",
+          "posted_on": "2026-12-09",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-12845",
+          "currency": "EUR"
+        },
+        {
+          "id": "p34",
+          "rev": "1",
+          "posted_on": "2026-12-09",
+          "account_ref": "acct_travel",
+          "amount_minor": "-1000",
+          "currency": "USD"
+        },
+        {
+          "id": "p35",
+          "rev": "1",
+          "posted_on": "2026-12-10",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-5240",
+          "currency": "EUR"
+        },
+        {
+          "id": "p36",
+          "rev": "1",
+          "posted_on": "2026-12-11",
+          "account_ref": "acct_everyday",
+          "amount_minor": "2499",
+          "currency": "EUR"
+        },
+        {
+          "id": "p37",
+          "rev": "1",
+          "posted_on": "2026-12-12",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-10437",
+          "currency": "EUR"
+        },
+        {
+          "id": "p38",
+          "rev": "1",
+          "posted_on": "2026-12-13",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-8960",
+          "currency": "EUR"
+        },
+        {
+          "id": "p39",
+          "rev": "1",
+          "posted_on": "2026-12-14",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-18900",
+          "currency": "EUR"
+        },
+        {
+          "id": "p40",
+          "rev": "1",
+          "posted_on": "2026-12-15",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-50000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p41",
+          "rev": "1",
+          "posted_on": "2026-12-15",
+          "account_ref": "acct_savings",
+          "amount_minor": "50000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p42",
+          "rev": "1",
+          "posted_on": "2026-12-16",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-7360",
+          "currency": "EUR"
+        },
+        {
+          "id": "p43",
+          "rev": "1",
+          "posted_on": "2026-12-17",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-9680",
+          "currency": "EUR"
+        },
+        {
+          "id": "p44",
+          "rev": "1",
+          "posted_on": "2026-12-18",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-3140",
+          "currency": "EUR"
+        },
+        {
+          "id": "p45",
+          "rev": "1",
+          "posted_on": "2026-12-19",
+          "account_ref": "acct_everyday",
+          "amount_minor": "485000",
+          "currency": "EUR"
+        },
+        {
+          "id": "p46",
+          "rev": "1",
+          "posted_on": "2026-12-19",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-6520",
+          "currency": "EUR"
+        },
+        {
+          "id": "p47",
+          "rev": "1",
+          "posted_on": "2026-12-19",
+          "account_ref": "acct_everyday",
+          "amount_minor": "-799",
+          "currency": "EUR"
+        }
+      ]
+    },
+    "entries": {
+      "items": [
+        {
+          "id": "e_p01",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Rent · Rua das Flores",
+            "category": "Home",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p02",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Holmes Place",
+            "category": "Health",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p03",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Spotify",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p04",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Pingo Doce",
+            "category": "Groceries",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p05",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Apple iCloud",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p06",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Taberna da Rua",
+            "category": "Dining",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p07",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "NOTION LABS",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p08",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Navegante pass",
+            "category": "Transport",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p09",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Continente",
+            "category": "Groceries",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p10",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "EDP electricity",
+            "category": "Utilities",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p11",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Cervejaria Ramiro",
+            "category": "Dining",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p12",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "To Savings",
+            "category": "Transfer",
+            "import": "Statement CSV, Nov 30",
+            "transfer_state": "confirmed",
+            "transfer_of": "p13"
+          }
+        },
+        {
+          "id": "e_p13",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "From Everyday",
+            "category": "Transfer",
+            "import": "Statement CSV, Nov 30",
+            "transfer_state": "confirmed",
+            "transfer_of": "p12"
+          }
+        },
+        {
+          "id": "e_p14",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Lidl",
+            "category": "Groceries",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p15",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Midtown hotel deposit",
+            "category": "Travel",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p16",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Time Out Market",
+            "category": "Dining",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p17",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Bolt",
+            "category": "Transport",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p18",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Salary · Northwind Labs",
+            "category": "Income",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p19",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Pingo Doce",
+            "category": "Groceries",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p20",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Prado",
+            "category": "Dining",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p21",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Adobe",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p22",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Disney+",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Nov 30"
+          }
+        },
+        {
+          "id": "e_p23",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Rent · Rua das Flores",
+            "category": "Home",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p24",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Holmes Place",
+            "category": "Health",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p25",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Airport lounge pass",
+            "category": "Travel",
+            "import": "Statement CSV, Dec 14"
+          }
+        },
+        {
+          "id": "e_p26",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Spotify",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p27",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Taberna da Rua",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p28",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Pingo Doce",
+            "category": "Groceries",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p29",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Apple iCloud",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p30",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Cervejaria Ramiro",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p31",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Navegante pass",
+            "category": "Transport",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p32",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Continente",
+            "category": "Groceries",
+            "import": "Statement CSV, Dec 10"
+          }
+        },
+        {
+          "id": "e_p33",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Continente",
+            "category": "Groceries",
+            "import": "Statement CSV, Dec 19",
+            "duplicate_of": "p32"
+          }
+        },
+        {
+          "id": "e_p34",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "NOTION LABS",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Dec 14"
+          }
+        },
+        {
+          "id": "e_p35",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Pastelaria Alcôa",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p36",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Fnac refund",
+            "category": "Shopping",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p37",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "EDP electricity",
+            "category": "Utilities",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p38",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Prado",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p39",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "A Vida Portuguesa",
+            "category": "Shopping",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p40",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "To Savings",
+            "category": "Uncategorised",
+            "import": "Statement CSV, Dec 19",
+            "transfer_of": "p41"
+          }
+        },
+        {
+          "id": "e_p41",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "From Everyday",
+            "category": "Uncategorised",
+            "import": "Statement CSV, Dec 19",
+            "transfer_of": "p40"
+          }
+        },
+        {
+          "id": "e_p42",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Lidl",
+            "category": "Groceries",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p43",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Time Out Market",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p44",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Bolt",
+            "category": "Transport",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p45",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "Salary · Northwind Labs",
+            "category": "Income",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p46",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "O Velho Eurico",
+            "category": "Dining",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_p47",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "entry",
+            "payee": "PARAMOUNT PLUS",
+            "category": "Subscriptions",
+            "import": "Statement CSV, Dec 19"
+          }
+        },
+        {
+          "id": "e_q01",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "pending",
+            "date": "2026-12-20",
+            "account_ref": "acct_everyday",
+            "amount_minor": "-3860",
+            "currency": "EUR",
+            "payee": "Uber Eats",
+            "category": "Dining",
+            "import": "Card feed, Dec 20"
+          }
+        },
+        {
+          "id": "e_q02",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "pending",
+            "date": "2026-12-20",
+            "account_ref": "acct_everyday",
+            "amount_minor": "-21200",
+            "currency": "EUR",
+            "payee": "Hotel hold · Porto",
+            "category": "Travel",
+            "import": "Card feed, Dec 20"
+          }
+        },
+        {
+          "id": "acct_everyday",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "account",
+            "label": "Everyday",
+            "currency": "EUR",
+            "covered_to": "2026-12-19"
+          }
+        },
+        {
+          "id": "acct_savings",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "account",
+            "label": "Savings",
+            "currency": "EUR",
+            "covered_to": "2026-12-19"
+          }
+        },
+        {
+          "id": "acct_travel",
+          "rev": "1",
+          "cells": {
+            "of": "spending",
+            "kind": "account",
+            "label": "Travel card",
+            "currency": "USD",
+            "covered_to": "2026-12-14"
+          }
+        }
+      ]
+    }
+  }
+}

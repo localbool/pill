@@ -1,0 +1,100 @@
+name: vm-test
+
+# The Isolated VM, for real, on a runner with KVM: the guest image, libkrun
+# with pill's patches, pill-vm-krun (and its confinement: Landlock and
+# seccomp), pill-vm-net, then real VMs booted by pill-node's check, with the
+# network on and off (`tests/vm_real.rs`, ignored elsewhere).
+#
+# On a Boat CI VM (boat-large: stock Ubuntu 24.04, /dev/kvm on every one),
+# as the kernel, libkrun and release builds outgrow a GitHub-hosted runner;
+# what the image lacks is installed by pill/scripts/ci/. Skipped for a
+# fork's pull request and a bot's (Dependabot's come from a branch of this
+# repository), so it does not hold the pull request: Boat CI would refuse
+# them and the run would wait a day on a runner it never gets. That guard
+# is no security boundary (a fork's pull request runs the fork's own copy
+# of this file): Boat CI's publicRepoUsers allowlist (never --anyone) is
+# what keeps untrusted code off Boat VMs.
+
+on:
+  pull_request:
+    paths:
+      - "pill/crates/node/**"
+      - "pill/crates/proto/src/vm.rs"
+      # The helpers this job runs (setup-rust, setup-go, apt-install); a PR
+      # that breaks one is caught here, not first on a release tag.
+      - "pill/scripts/ci/**"
+      - ".github/workflows/vm-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request takes the place of a run still going.
+concurrency:
+  group: vm-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Boat CI VMs set LC_ALL=en_US.UTF-8; GitHub's hosted Linux runners run
+  # in C.UTF-8. One collation (sort, ls, Node's default locale) on both.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+
+jobs:
+  kvm:
+    name: Real VMs (KVM, x86_64)
+    # By hand, and a person's pull request from a branch of this
+    # repository. A fork's pull request (or one whose head repository is
+    # gone: null) and a bot's are false: Boat would refuse them (see the
+    # header).
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: boat-large
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tools and KVM
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh flex bison bc libelf-dev libssl-dev e2fsprogs build-essential python3
+          bash pill/scripts/ci/setup-rust.sh --component clippy --target x86_64-unknown-linux-musl
+          bash pill/scripts/ci/setup-go.sh
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # The rule, or straight away where udev has not acted yet.
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+          ls -l /dev/kvm
+          echo "landlock ABI: $(python3 -c 'import ctypes;print(ctypes.CDLL(None).syscall(444,None,0,1))')"
+      - name: Guest image
+        env:
+          SOURCE_DATE_EPOCH: "1764900000"
+        run: bash pill/crates/node/vm/image/build.sh --arch x86_64 --version 0.0.0-ci --out "$RUNNER_TEMP/image"
+      - name: libkrun, pill-vm-krun, pill-vm-net
+        run: |
+          set -euo pipefail
+          krun=pill/crates/node/vm/krun
+          bash "$krun/libkrun.sh" --out "$RUNNER_TEMP/libkrun"
+          bash "$krun/build.sh" --out "$RUNNER_TEMP/bin" --libkrun "$RUNNER_TEMP/libkrun"
+          bash pill/crates/node/vm/net/build.sh --out "$RUNNER_TEMP/bin" --goos linux --goarch amd64
+      - name: The helpers' own tests
+        run: |
+          set -euo pipefail
+          (cd pill/crates/node/vm/krun && LIBKRUN_LIB_DIR="$RUNNER_TEMP/libkrun/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/libkrun/lib" cargo test --locked)
+          (cd pill/crates/node/vm/net && go test ./...)
+          (cd pill/crates/node && cargo test --locked -p pill-vm-guest -p pill-vm-wire)
+      - name: pill-node's VM tests
+        run: "cd pill/crates/node && cargo test --release --locked --lib vm:: && cargo test --release --locked --test vm"
+      - name: Real VMs
+        env:
+          PILL_VM_DRIVER: krun
+          PILL_VM_IMAGE: ${{ runner.temp }}/image
+          PILL_VM_KRUN: ${{ runner.temp }}/bin/pill-vm-krun
+          PILL_VM_NET: ${{ runner.temp }}/bin/pill-vm-net
+        run: cd pill/crates/node && cargo test --release --locked --test vm_real -- --ignored --nocapture --test-threads 1

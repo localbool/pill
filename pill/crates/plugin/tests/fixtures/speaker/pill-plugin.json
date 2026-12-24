@@ -1,0 +1,18 @@
+{
+  "spec": 1,
+  "id": "dev.test.speaker",
+  "name": "A stand-in speaker",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "tests",
+  "icon": "icon.svg",
+  "run": { "command": "node", "args": ["main.mjs"] },
+  "capabilities": {
+    "addresses": [{ "kind": "device", "pattern": "[a-z0-9-]+", "example": "living-room" }],
+    "audience": "self_only",
+    "send": ["speech"],
+    "voices": true,
+    "limits": { "text_length": 500 }
+  },
+  "permissions": {}
+}

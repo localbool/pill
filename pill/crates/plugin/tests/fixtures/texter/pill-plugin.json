@@ -1,0 +1,20 @@
+{
+  "spec": 1,
+  "id": "dev.test.texter",
+  "name": "A stand-in texting channel",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "tests",
+  "icon": "icon.svg",
+  "run": { "command": "node", "args": ["main.mjs"] },
+  "capabilities": {
+    "addresses": [
+      { "kind": "username", "pattern": "@[a-z0-9_]{2,20}", "example": "@someone" },
+      { "kind": "group_id", "pattern": "g-[0-9]+", "example": "g-1" }
+    ],
+    "audience": "contacts",
+    "send": ["text", "typing"],
+    "limits": { "per_minute": 20, "text_length": 40 }
+  },
+  "permissions": {}
+}

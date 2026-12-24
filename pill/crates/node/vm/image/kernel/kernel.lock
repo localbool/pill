@@ -1,0 +1,12 @@
+# The guest kernel, pinned: a Linux longterm release from kernel.org. Its sum
+# is the one in https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
+# (signed by Greg Kroah-Hartman).
+KERNEL_VERSION=6.18.66
+KERNEL_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.66.tar.xz
+KERNEL_SHA256=ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9
+# Where config-<arch> started (make-config.sh): libkrunfw's own configs,
+# which libkrun boots, with pill.fragment over them.
+LIBKRUNFW_VERSION=6.0.0
+LIBKRUNFW_COMMIT=0197bbc420fdeed30831065ee83bc7450e23db03
+LIBKRUNFW_URL=https://github.com/libkrun/libkrunfw/archive/refs/tags/v6.0.0.tar.gz
+LIBKRUNFW_SHA256=1844142c8f79beac0dd47ae700b8a3d756d4d5d2338f9f53967c419d1e7ff4c7

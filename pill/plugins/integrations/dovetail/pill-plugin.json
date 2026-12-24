@@ -1,0 +1,162 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dovetail",
+  "name": "Dovetail",
+  "aliases": [
+    "user research",
+    "research repository",
+    "customer insights",
+    "interview notes"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Customer research, interviews, highlights and docs",
+  "about": "Searches research projects, interview transcripts, highlights and tags, and writes insight docs and comments.",
+  "tags": [
+    "dovetail",
+    "research",
+    "user-research",
+    "interviews",
+    "transcripts",
+    "highlights",
+    "insights",
+    "feedback",
+    "customers",
+    "tags",
+    "channels"
+  ],
+  "setup_url": "https://developers.dovetail.com/docs/mcp",
+  "setup_note": "Sign in to Dovetail and pick the access to give. A workspace admin must first allow apps that connect with CIMD.",
+  "setup_steps": [
+    {
+      "text": "Ask a Dovetail workspace admin to turn on Allow apps that connect with CIMD under Settings, Login methods, if it is not on yet."
+    },
+    {
+      "text": "Press Connect, sign in to Dovetail in the browser and enter your workspace's subdomain."
+    },
+    {
+      "text": "Choose Read only for a Read-only profile, or Full access for a Standard one, and approve. The browser then lands on a local address that does not load: copy that whole address and paste it back into Pill."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Dovetail runs this server itself. What an agent reads or changes through it is sent to Dovetail, as it would be from Dovetail's own apps."
+    },
+    {
+      "title": "Read-only means read only",
+      "text": "A Read-only profile asks for read permissions alone. If Full access is picked on Dovetail's screen anyway, Pill sees the wider grant and refuses every tool until you sign in again with Read only."
+    },
+    {
+      "title": "Workspace admins decide",
+      "text": "If Dovetail says the app is not enabled for your workspace, or that external tools are blocked, a workspace admin has to change that setting. Retrying does not help."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://dovetail.com/api/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "cimd",
+      "cimd_url": "https://pill.dev/oauth/client.json",
+      "redirect_uri": "http://127.0.0.1:51180/",
+      "scopes": {
+        "read_only": [
+          "offline_access",
+          "search:read",
+          "project:read",
+          "folder:read",
+          "note:read",
+          "insight:read",
+          "comment:read",
+          "channel:read",
+          "contact:read",
+          "field:read",
+          "file:read",
+          "user:read",
+          "agent:read"
+        ],
+        "standard": [
+          "offline_access",
+          "search:read",
+          "project:read",
+          "folder:read",
+          "note:read",
+          "insight:read",
+          "comment:read",
+          "channel:read",
+          "contact:read",
+          "field:read",
+          "file:read",
+          "user:read",
+          "agent:read",
+          "project:write",
+          "folder:write",
+          "note:write",
+          "insight:write",
+          "comment:write",
+          "channel:write",
+          "data:file_import",
+          "doc:file_import"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Dovetail (hosted): search research projects, transcripts, highlights and docs; write insight docs, tags and comments.",
+    "recommend_when": "Use when the team's customer research lives in Dovetail: search interviews, highlights, tags, channels and insight docs, or write up findings as docs, tags and comments. Not for roadmap features (Productboard) or feature requests (Canny).",
+    "capability_tags": [
+      "research",
+      "interviews",
+      "highlights",
+      "insights",
+      "feedback"
+    ],
+    "quick_examples": [
+      "search_workspace: what customers said about onboarding in the last quarter",
+      "get_project_highlights: highlights tagged pricing in the Q3 interviews project",
+      "get_doc_content: the latest churn insight doc"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Dovetail.",
+      "Research data holds what real customers said: quote it inside the workspace's own tools and never paste transcripts elsewhere without the member's say-so.",
+      "create_doc, create_data, create_tag, create_transcript_highlight, edit_doc, edit_doc_content, apply_tags and create_comment change shared research at once: say what will change and confirm first.",
+      "update_doc_permissions changes who can see a doc: name the doc and every person it adds or removes, and confirm each call."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "dovetail.com",
+      "auth.dovetail.com"
+    ]
+  }
+}

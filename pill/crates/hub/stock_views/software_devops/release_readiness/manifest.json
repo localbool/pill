@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "software_devops.release_readiness",
+  "template_version": "1.0.0",
+  "niche": "software_devops",
+  "title": "Release Readiness",
+  "icon": "check-square",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "matrix",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "software_devops.release_readiness",
+  "summary": "Services by environment: candidate and observed builds, matching checks and rollback references."
+}

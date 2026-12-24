@@ -1,0 +1,570 @@
+<main class="u-page jm" id="jm" data-layout="full">
+<header class="jm-top">
+<div class="jm-sum"><span class="jm-name" id="jm-name"></span><span class="jm-toks" id="jm-toks"></span></div>
+<div class="u-seg jm-segs" id="jm-segs" role="group" aria-label="Segment"></div>
+</header>
+<div class="jm-split" id="jm-split">
+<section class="u-split-list jm-list" id="jm-list" aria-label="Journey board"><div class="jm-body" id="jm-body"></div></section>
+<aside class="u-split-detail u-insp jm-insp" id="jm-insp" aria-label="Selected observation"></aside>
+</div>
+</main>
+<style>
+/* Journey Map: ordered stages across, lanes down (actions, friction, workarounds); two segments read side by side.
+   Blank cells stay unknown. Direction A, tokens only. A lane parts from the next on one hairline and nothing sits in a
+   box: only the observation picked takes a tone. One filled control on the screen, Discuss. */
+.u-page.jm { gap: 0; padding-bottom: 0; }
+.jm-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 0 10px 4px; border-bottom: 1px solid var(--u-rule); }
+.jm-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; min-width: 0; }
+.jm-name { font: 600 15px/20px var(--u-sans); color: var(--u-text); }
+.jm-toks { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.jm-toks > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.jm-toks b { color: var(--u-text); font-weight: 500; }
+.jm-segs { margin-inline-start: auto; }
+html:not([data-pointer="coarse"]) .jm-segs > button { min-height: 28px; }
+
+.jm-list { min-width: 0; padding-inline-end: 12px; }
+.jm-board { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.jm-board th, .jm-board td { padding: 0; text-align: start; vertical-align: top; }
+.jm-board thead th { position: sticky; top: 0; z-index: 1; padding: 18px 10px 12px; background: var(--u-ground); font-weight: 400; vertical-align: bottom; }
+.jm-lanecol { width: 88px; }
+.jm-st { display: block; color: var(--u-text); font: 600 13.5px/1.3 var(--u-sans); }
+.jm-sc { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 3px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.jm-sc > span { white-space: nowrap; }
+.jm-board tbody tr[data-lane] > * { border-top: 1px solid var(--u-rule); }
+.jm-board tbody th { padding: 14px 8px 14px 4px; color: var(--u-text-2); font-weight: 400; font-size: 12px; line-height: 17.5px; }
+.jm-lane-n { display: block; margin-bottom: 2px; color: var(--u-text); font-weight: 600; font-size: 12.5px; }
+.jm-board td { padding: 6px 0; }
+.jm-cell { display: flex; flex-direction: column; gap: 2px; }
+.jm-ob { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 8px 10px; border: 0; border-radius: 12px; background: none; color: var(--u-text); font: 400 12.5px/1.4 var(--u-sans); text-align: start; cursor: pointer; overflow-wrap: break-word; }
+.jm-ob:hover, .jm-ob:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.jm-ob[aria-current="true"] { background: var(--u-panel); }
+.jm-src { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.jm-nil { display: block; padding: 8px 10px; color: var(--u-text-2); font-weight: 300; font-size: 12.5px; line-height: 17.5px; }
+/* A stage no interview reached: said in words where the words would be, and as open to a question as any other. */
+.jm-gap { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font: 400 12.5px/1.4 var(--u-sans); text-align: start; cursor: pointer; }
+.jm-gap:hover, .jm-gap:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); color: var(--u-text); }
+.jm-gap[aria-current="true"] { background: var(--u-panel); color: var(--u-text); }
+html[data-pointer="coarse"] .jm-gap { min-height: 44px; }
+.jm-key { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 14px 4px 20px; border-top: 1px solid var(--u-rule); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.jm-key > span { white-space: nowrap; }
+
+/* Phone, or more stages than the pane has room for: one stage after another, each parted from the last on a hairline. */
+.jm-stages { display: flex; flex-direction: column; padding-bottom: 12px; }
+.jm-stage { padding: 20px 0 16px; }
+.jm:not([data-narrow]) .jm-stages { padding-inline: 12px; }
+.jm:not([data-narrow]) .jm-chev { display: none; }
+.jm-stage + .jm-stage { border-top: 1px solid var(--u-rule); }
+.jm-stage-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 4px; }
+.jm-stage-h > h2 { margin: 0; font: 600 16px/1.3 var(--u-sans); color: var(--u-text); }
+.jm-counts { display: flex; gap: 12px; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.jm-lab { display: block; margin: 12px 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.jm-obs { list-style: none; margin: 0 -12px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.jm-orow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; min-height: 52px; padding: 8px 12px; border-radius: 12px; font-weight: 400; cursor: pointer; }
+.jm-orow:hover, .jm-orow:focus-visible { background: var(--u-step); }
+.jm-orow[aria-selected="true"] { background: var(--u-panel); }
+.jm-orow > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.jm-side { display: inline-flex; align-items: center; gap: 10px; }
+.jm-chev { margin-top: -4px; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+/* A segment or lane named beside an observation: words, no badge. */
+.jm-tag { flex: none; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); white-space: nowrap; }
+.jm-stage > .jm-gap { width: calc(100% + 24px); min-height: 44px; margin: 8px -12px 0; padding: 0 12px; font-size: 13px; }
+
+/* The inspector: hairline sections, no boxes inside boxes; its title and actions stay as the rest reads down. */
+.jm-insp { padding: 0 16px 24px 24px; }
+.jm-insp .u-insp-meta { font-family: var(--u-sans); }
+.jm-insp .jm-id { font: 400 11.5px/16px var(--u-mono); }
+.jm-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 18px 0 16px; background: var(--u-ground); }
+.jm-insp > .u-insp-head + .u-insp-sec { padding-top: 16px; }
+.jm-rel { list-style: none; margin: -4px -12px; padding: 0; display: flex; flex-direction: column; }
+.jm-rel button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px 16px; width: 100%; min-height: var(--u-tap); padding: 8px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); font: 400 13px/1.4 var(--u-sans); text-align: start; cursor: pointer; }
+.jm-rel button:hover, .jm-rel button:focus-visible { background: var(--u-panel); }
+.jm-rel .jm-src { grid-column: 1 / -1; }
+.jm-insp .u-insp-sec > .jm-gap { width: calc(100% + 24px); min-height: var(--u-tap); margin: -4px -12px; padding: 0 12px; font-size: 13px; }
+.jm-empty { color: var(--u-text-2); }
+
+/* Phone: an observation on its own screen, a bar at the top and the action at the foot. */
+.jm-pbar, .jm-pfoot { display: none; }
+.jm[data-narrow] .jm-top { gap: 10px 16px; padding-inline-start: 0; }
+.jm[data-narrow] .jm-segs { margin-inline-start: 0; width: 100%; }
+.jm[data-narrow] .jm-segs > button { flex: 1 1 0; min-height: 44px; }
+.jm[data-narrow] .jm-list { padding-inline-end: 0; }
+.u-page.jm[data-narrow][data-detail] { padding-top: 0; }
+.jm[data-narrow][data-detail] .jm-top { display: none; }
+.jm[data-narrow] .jm-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+/* As tall as the screen at least (`fit`), so the bar at the foot sits at the foot however little there is to read. */
+.jm[data-narrow] .jm-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.jm[data-narrow] .jm-pfoot { margin-top: auto; }
+.jm[data-narrow] .jm-insp > .u-insp-head { position: static; padding: 18px 0; }
+.jm[data-narrow] .u-insp-acts, .jm[data-narrow] .jm-id { display: none; }
+.jm[data-narrow] .jm-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.jm[data-narrow] .jm-pbar > :first-child { justify-self: start; }
+.jm[data-narrow] .jm-pbar > :last-child { justify-self: end; }
+.jm[data-narrow] .jm-pid { font: 600 13px/1 var(--u-mono); }
+.jm[data-narrow] .jm-pfoot { display: flex; }
+.jm[data-narrow] .jm-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.jm[data-narrow] .jm-pfoot > .u-btn { flex: 0 0 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"journey":{"name":"Joining from an invite","wave":2,"updated":"Dec 18"},"stages":[{"id":"S1","name":"Get the invite"},{"id":"S2","name":"Open the link"},{"id":"S3","name":"Sign in"},{"id":"S4","name":"Land in the workspace"},{"id":"S5","name":"First task"}],"lanes":[{"id":"act","name":"Actions"},{"id":"fri","name":"Friction"},{"id":"wrk","name":"Workarounds"}],"segments":[{"id":"email","name":"Email sign-in","short":"Email"},{"id":"sso","name":"SSO workspace","short":"SSO"}],"interviews":[{"id":"I01","alias":"Rosa","role":"Team admin","segment":"sso","wave":1,"consent":"analysis"},{"id":"I02","alias":"Malik","role":"Invitee","segment":"email","wave":1,"consent":"analysis"},{"id":"I03","alias":"Hana","role":"Invitee","segment":"email","wave":1,"consent":"analysis"},{"id":"I04","alias":"Teo","role":"Team admin","segment":"sso","wave":2,"consent":"analysis"},{"id":"I05","alias":"Priya","role":"Invitee","segment":"email","wave":2,"consent":"analysis"},{"id":"I06","alias":"Jonas","role":"Team admin","segment":"sso","wave":2,"consent":"analysis"},{"id":"I07","alias":"Withdrawn","role":"Invitee","segment":"email","wave":2,"consent":"withdrawn"}],"observations":[{"id":"O01","stage":"S1","lane":"act","segment":"email","text":"Finds the invite in the promotions folder","source":"I02","anchor":"03:15"},{"id":"O02","stage":"S1","lane":"fri","segment":"email","text":"Does not recognise the workspace name","source":"I03","anchor":"05:01"},{"id":"O03","stage":"S2","lane":"act","segment":"email","text":"Opens the link a week later","source":"I03","anchor":"04:12"},{"id":"O04","stage":"S2","lane":"fri","segment":"email","text":"Link has expired and the page offers no next step","source":"I03","anchor":"04:20"},{"id":"O05","stage":"S2","lane":"fri","segment":"email","text":"Phone browser asks to install the app first","source":"I05","anchor":"00:48"},{"id":"O06","stage":"S2","lane":"wrk","segment":"email","text":"Asks the admin in chat to resend the invite","source":"I02","anchor":"06:52"},{"id":"O07","stage":"S3","lane":"act","segment":"email","text":"Creates a password account","source":"I05","anchor":"01:50"},{"id":"O08","stage":"S4","lane":"fri","segment":"email","text":"Lands as a viewer in an empty project","source":"I05","anchor":"02:10"},{"id":"O09","stage":"S4","lane":"wrk","segment":"email","text":"Closes the tab and waits for the admin","source":"I05","anchor":"02:31"},{"id":"O10","stage":"S1","lane":"act","segment":"sso","text":"Hears about the invite from the admin in chat","source":"I06","anchor":"03:02"},{"id":"O11","stage":"S1","lane":"fri","segment":"sso","text":"Invite mentions a password they never set","source":"I04","anchor":"¶ 4"},{"id":"O12","stage":"S2","lane":"act","segment":"sso","text":"Clicks through to the identity provider","source":"I06","anchor":"15:10"},{"id":"O13","stage":"S3","lane":"fri","segment":"sso","text":"Loops back to sign-in when not yet in the directory","source":"I06","anchor":"15:20"},{"id":"O14","stage":"S3","lane":"fri","segment":"sso","text":"Guest is offered email sign-in and is unsure which to use","source":"I01","anchor":"16:02"},{"id":"O15","stage":"S3","lane":"wrk","segment":"sso","text":"Admin adds them to the directory by hand, then resends","source":"I06","anchor":"15:38"},{"id":"O16","stage":"S4","lane":"act","segment":"sso","text":"Arrives with the role set in the directory","source":"I01","anchor":"16:20"},{"id":"O17","stage":"S5","lane":"act","segment":"sso","text":"Starts on the onboarding checklist","source":"I04","anchor":"¶ 11"},{"id":"O18","stage":"S5","lane":"fri","segment":"sso","text":"Checklist steps assume admin permissions","source":"I04","anchor":"¶ 12"}],"links":{"discussion":"Invite recovery research","outcome":"Invite recovery"}}/*sample:end*/;
+var D = JSON.parse(JSON.stringify(SAMPLE));
+var STORE_KEY = "journey_map_v2";
+var KIND_PREFIX = "journey_map.";
+var live = false, truncated = false;
+var MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var PAGE = 100, PAGES = 10;
+var state = { seg: "compare", sel: { kind: "obs", id: "O04" }, moves: {}, undo: [], links: {} };
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var freshKey = function () { return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var clip = function (v, n) { v = String(v == null ? "" : v); return v.length <= n ? v : v.slice(0, n - 1) + "\u2026"; };
+var briefOf = function (b) {
+  var o = { title: clip(b.title || "Untitled", MOST.title) };
+  if (b.subject) o.subject = clip(b.subject, MOST.subject);
+  if (b.kind) o.kind = clip(b.kind, MOST.kind);
+  if (b.facts) o.facts = b.facts.filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, MOST.facts).map(function (f) { return [clip(f[0], MOST.fact), clip(f[1], MOST.fact)]; });
+  if (b.instruction) o.instruction = clip(b.instruction, MOST.instruction);
+  if (b.prompt) o.prompt = clip(b.prompt, MOST.prompt);
+  return o;
+};
+/* A brief's facts with as many of `rows` after them as it holds; past that the last one says how many it left out. */
+var withRows = function (facts, rows) {
+  facts = facts.filter(function (f) { return f[1] != null && String(f[1]) !== ""; });
+  var room = Math.max(1, MOST.facts - facts.length);
+  return rows.length <= room ? facts.concat(rows) : facts.concat(rows.slice(0, room - 1), [["More", rows.length - room + 1 + " not listed"]]);
+};
+/* Every page of a slot, following `next`, up to PAGES: `{ items, truncated }`, or `{ err }` saying why it failed. */
+var readAll = function (slot) {
+  var items = [];
+  var page = function (cursor, n) {
+    return Promise.resolve(pill.contract.call(slot, "list", cursor ? { limit: PAGE, cursor: cursor } : { limit: PAGE })).then(function (res) {
+      // A failed page is a failed read, whichever page it is: never a partial set shown as the whole.
+      if (!(res && res.ok && res.data)) { var err = res || { code: "unavailable" }; return { err: { code: err.code, retryAfterMs: err.retryAfterMs, partial: n > 0 } }; }
+      items = items.concat(res.data.items || []);
+      var next = res.data.next || null;
+      return next && n + 1 < PAGES ? page(next, n + 1) : { items: items, truncated: !!next };
+    });
+  };
+  return page(null, 0).catch(function () { return { err: { code: "unavailable", partial: false } }; });
+};
+/* One read in flight and one queued, the newest winning. A failed read keeps what is shown (the View never falls back
+   to its sample, nor to part of its rows) and tries again with a bounded backoff: when rate-limited as told, and when
+   unavailable or cut off mid-way while there are live rows to keep current. */
+var RETRIES = 5;
+var follow = function (slot, apply, isLive) {
+  var busy = false, again = false, seq = 0, tries = 0;
+  var run = function () {
+    if (busy) { again = true; return; }
+    busy = true; var mine = ++seq;
+    readAll(slot).then(function (got) {
+      if (!got.err) { tries = 0; if (mine === seq) apply(got); return; }
+      var e = got.err;
+      var worth = e.code === "rate_limited" || ((e.code === "unavailable" || e.partial) && (e.partial || (isLive && isLive())));
+      if (worth && tries < RETRIES) { var wait = e.code === "rate_limited" && +e.retryAfterMs ? +e.retryAfterMs : 500 * Math.pow(2, tries); tries++; setTimeout(run, Math.max(250, wait)); }
+    }).catch(function () {}).then(function () { busy = false; if (again) { again = false; run(); } });
+  };
+  try { if (pill.contract.subscribe) pill.contract.subscribe(slot, function () { run(); }); } catch (e) {}
+  return run;
+};
+/* A moment as it happened (ISO), and as it reads. */
+var nowIso = function () { return new Date().toISOString(); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var atOf = function (iso) { var d = new Date(iso); return isNaN(d) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+var UNDO_MOST = 50;
+var pushUndo = function (list, step) { list.push(step); if (list.length > UNDO_MOST) list.shift(); };
+/* A row's cells, then the store's own id and rev (a cell can never stand in for them). */
+var rowOf = function (r) { return Object.assign({}, r && r.cells, { id: r && r.id, rev: r && r.rev }); };
+var LOOKUP_FAILED = { failed: true };
+/* A thread or outcome of this project by its exact title, read a few pages at a time; null when none is. */
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var page = function (cursor, n) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = Array.isArray(a) ? a : (a && (a.rows || a.items)) || [];
+      for (var i = 0; i < rows.length; i++) { var r = rows[i] && rows[i].row ? rows[i].row : rows[i]; if (r && String(r.title || r.name || "") === title) return { id: r.id, title: title }; }
+      var next = a && (a.next_cursor || a.next);
+      return next && n < 20 ? page(next, n + 1) : null;
+    });
+  };
+  return page(null, 0).catch(function () { return LOOKUP_FAILED; });
+};
+var cssq = function (v) { return window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"); };
+var pick = function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; };
+
+/* ---- the observations, as consent and the member's moves leave them ---- */
+var byId = function (list, id) { return list.filter(function (x) { return x.id === id; })[0] || null; };
+var ivOf = function (id) { return byId(D.interviews, id); };
+var withdrawn = function () { return D.interviews.filter(function (i) { return i.consent === "withdrawn"; }); };
+var obs = function () {
+  return D.observations.filter(function (o) { var i = ivOf(o.source); return !!i && i.consent !== "withdrawn"; }).map(function (o) {
+    var m = state.moves[o.id]; return m ? Object.assign({}, o, { stage: m.stage || o.stage, lane: m.lane || o.lane }) : o;
+  });
+};
+var segs = function () { var one = D.segments.filter(function (s) { return s.id === state.seg; }); return state.seg === "compare" || !one.length ? D.segments : one; };
+var cell = function (st, ln, sg) { return obs().filter(function (o) { return o.stage === st && o.lane === ln && o.segment === sg; }); };
+var inStage = function (st, sg) { return obs().filter(function (o) { return o.stage === st && o.segment === sg; }); };
+var gaps = function () { var out = []; D.stages.forEach(function (s) { segs().forEach(function (g) { if (!inStage(s.id, g.id).length) out.push([s.id, g.id]); }); }); return out; };
+var isGap = function (st, sg) { return !inStage(st, sg).length; };
+var segName = function (id) { var s = byId(D.segments, id); return s ? s.name : id; };
+var segShort = function (id) { var s = byId(D.segments, id); return s ? s.short : id; };
+var stName = function (id) { var s = byId(D.stages, id); return s ? s.name : id; };
+var lnName = function (id) { var s = byId(D.lanes, id); return s ? s.name : id; };
+var isSel = function (k, a, b) { return state.sel.kind === k && (k === "obs" ? state.sel.id === a : state.sel.stage === a && state.sel.seg === b); };
+
+/* ---- the summary line and the segment switch ---- */
+var drawTop = function () {
+  var name = document.getElementById("jm-name"); name.textContent = (D.journey && D.journey.name) || ""; name.hidden = !(D.journey && D.journey.name);
+  var toks = document.getElementById("jm-toks"); toks.textContent = "";
+  var add = function (n, label) { var s = el("span"); if (n !== null) s.append(el("b", null, String(n)), document.createTextNode(" ")); s.append(document.createTextNode(label)); toks.append(s); };
+  var shownObs = obs().filter(function (o) { return segs().some(function (g) { return g.id === o.segment; }); });
+  add(D.stages.length, "stages"); add(shownObs.length, "observations");
+  var g = gaps().length; add(g, g === 1 ? "stage without evidence" : "stages without evidence");
+  if (withdrawn().length) add(withdrawn().length, "withdrawn, excluded");
+  if (truncated) add(truncated, "rows shown, more not read");
+  var box = document.getElementById("jm-segs"); box.textContent = "";
+  D.segments.map(function (s) { return [s.id, s.short]; }).concat([["compare", "Compare"]]).forEach(function (o) {
+    var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.seg === o[0]));
+    b.addEventListener("click", function () { state.seg = o[0]; if (state.sel.kind === "gap" && !segs().some(function (g) { return g.id === state.sel.seg; })) state.sel = { kind: "obs", id: firstObs() }; saveSeg(); redraw(); });
+    box.append(b);
+  });
+};
+var firstObs = function () { var o = obs().filter(function (x) { return segs().some(function (g) { return g.id === x.segment; }); })[0]; return o ? o.id : null; };
+
+/* ---- the board (desk) and the stages (narrow) ---- */
+var body = document.getElementById("jm-body");
+var obButton = function (o, cls) {
+  var b = el("button", cls || "jm-ob"); b.type = "button";
+  b.setAttribute("data-id", o.id); b.setAttribute("aria-current", String(isSel("obs", o.id)));
+  var iv = ivOf(o.source);
+  b.append(el("span", null, o.text), el("span", "jm-src", o.source + " " + o.anchor));
+  b.setAttribute("aria-label", o.text + ", " + segName(o.segment) + ", " + (iv ? iv.alias + " " : "") + o.anchor);
+  b.addEventListener("click", function () { select({ kind: "obs", id: o.id }, true); });
+  return b;
+};
+var gapButton = function (st, sg) {
+  var b = el("button", "jm-gap", "No evidence"); b.type = "button"; b.setAttribute("data-gap", st + "/" + sg);
+  b.setAttribute("aria-current", String(isSel("gap", st, sg)));
+  b.setAttribute("aria-label", "No evidence for " + segName(sg) + " at " + stName(st));
+  b.addEventListener("click", function () { select({ kind: "gap", stage: st, seg: sg }, true); });
+  return b;
+};
+var drawBoard = function () {
+  body.textContent = "";
+  var cmp = segs().length > 1;
+  var t = el("table", "jm-board"); t.setAttribute("aria-label", "Journey board");
+  var cg = el("colgroup"); cg.append(el("col", "jm-lanecol")); D.stages.forEach(function () { cg.append(el("col")); }); t.append(cg);
+  var hr = el("tr"); var h0 = el("th"); h0.append(el("span", "u-sr", "Lane")); hr.append(h0);
+  D.stages.forEach(function (s) {
+    var th = el("th"); th.scope = "col"; var sc = el("span", "jm-sc");
+    segs().forEach(function (g) { var n = inStage(s.id, g.id).length; sc.append(el("span", null, (cmp ? g.short + " " : "") + (n ? n : "\u2014"))); });
+    th.append(el("span", "jm-st", s.name), sc); hr.append(th);
+  });
+  var head = el("thead"); head.append(hr); t.append(head);
+  var tb = el("tbody");
+  D.lanes.forEach(function (ln) {
+    segs().forEach(function (g, gi) {
+      var tr = el("tr"); if (gi === 0) tr.setAttribute("data-lane", ln.id);
+      var rh = el("th"); rh.scope = "row";
+      if (gi === 0) rh.append(el("span", "jm-lane-n", ln.name));
+      if (cmp) rh.append(el("span", null, g.short));
+      tr.append(rh);
+      D.stages.forEach(function (s) {
+        var td = el("td"); var box = el("div", "jm-cell");
+        var list = cell(s.id, ln.id, g.id);
+        if (list.length) list.forEach(function (o) { box.append(obButton(o)); });
+        else if (isGap(s.id, g.id)) box.append(gapButton(s.id, g.id));
+        else box.append(el("span", "jm-nil", "\u2014"));
+        td.append(box); tr.append(td);
+      });
+      tb.append(tr);
+    });
+  });
+  t.append(tb); body.append(t);
+  var key = el("p", "jm-key"); key.append(el("span", null, "\u2014 nothing observed in this lane"), el("span", null, "No evidence: no interview reached this stage"));
+  body.append(key);
+};
+var drawStages = function () {
+  body.textContent = "";
+  var cmp = segs().length > 1;
+  var wrap = el("div", "jm-stages");
+  D.stages.forEach(function (s) {
+    var sec = el("section", "jm-stage"); var h = el("div", "jm-stage-h");
+    var counts = el("span", "jm-counts");
+    segs().forEach(function (g) { var n = inStage(s.id, g.id).length; counts.append(el("span", null, (cmp ? g.short + " " : "") + (n || "\u2014"))); });
+    h.append(el("h2", null, s.name), counts); sec.append(h);
+    D.lanes.forEach(function (ln) {
+      var list = obs().filter(function (o) { return o.stage === s.id && o.lane === ln.id && segs().some(function (g) { return g.id === o.segment; }); });
+      if (!list.length) return;
+      sec.append(el("span", "jm-lab", ln.name));
+      var ul = el("ul", "jm-obs"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", s.name + " " + ln.name);
+      list.forEach(function (o) {
+        var li = el("li", "jm-orow"); li.setAttribute("role", "option"); li.setAttribute("data-id", o.id); li.tabIndex = 0;
+        li.setAttribute("aria-selected", String(isSel("obs", o.id)));
+        var d = el("div"); d.append(el("span", null, o.text), el("span", "jm-src", o.source + " " + o.anchor));
+        var side = el("span", "jm-side");
+        if (cmp) side.append(el("span", "jm-tag", segShort(o.segment)));
+        side.append(el("span", "jm-chev", "\u203a"));
+        li.append(d, side);
+        li.addEventListener("click", function () { select({ kind: "obs", id: o.id }, true); });
+        li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select({ kind: "obs", id: o.id }, true); } });
+        ul.append(li);
+      });
+      sec.append(ul);
+    });
+    segs().forEach(function (g) { if (isGap(s.id, g.id)) { var gb = gapButton(s.id, g.id); gb.textContent = cmp ? "No evidence from " + g.short : "No evidence"; sec.append(gb); } });
+    wrap.append(sec);
+  });
+  body.append(wrap);
+};
+/* The board needs 104px a stage beside its lanes, or words break mid-way: with less, the stages read one after another.
+   Measured on the pane's outer width, which its own scrollbar never changes. */
+var shape = function () { return narrow() ? "narrow" : document.getElementById("jm-list").offsetWidth - 24 >= 88 + 104 * D.stages.length ? "board" : "stages"; };
+var drawList = function () { if (shape() === "board") drawBoard(); else drawStages(); };
+
+/* ---- moves, kept and undone ---- */
+/* Sample moves stay in the View's store; live moves are written to the slot. The segment shown is the member's own. */
+var save = function () { if (live) return; try { Promise.resolve(pill.store.set(STORE_KEY + ":sample", { moves: state.moves })).catch(function () {}); } catch (e) {} };
+var saveSeg = function () { try { Promise.resolve(pill.store.set(STORE_KEY + ":seg", { seg: state.seg }, { scope: "member" })).catch(function () {}); } catch (e) {} };
+var inflight = {};
+var move = function (o, to, quiet) {
+  var from = { stage: o.stage, lane: o.lane };
+  if (from.stage === to.stage && from.lane === to.lane) return;
+  if (!quiet) pushUndo(state.undo, { id: o.id, to: from });
+  var base = byId(D.observations, o.id);
+  if (base.stage === to.stage && base.lane === to.lane) delete state.moves[o.id]; else state.moves[o.id] = { stage: to.stage, lane: to.lane };
+  if (live && base.rev) {
+    inflight[o.id] = (inflight[o.id] || 0) + 1;
+    Promise.resolve(pill.contract.call("observations", "patch", { id: o.id, cells: { stage: to.stage, lane: to.lane } }, { key: freshKey(), expectedRev: base.rev })).then(function (r) {
+      inflight[o.id]--;
+      if (r && r.ok) { base.rev = r.rev || base.rev; base.stage = to.stage; base.lane = to.lane; delete state.moves[o.id]; redraw(); if (!quiet) pill.toast(o.id + " · " + stName(to.stage) + " · " + lnName(to.lane)); }
+      // Unknown: the move stays as shown until the reload says how the row stands (it may well have saved).
+      else if (r && r.code === "unknown_outcome") { state.undo = []; pill.toast("May have saved \u00b7 reloading"); reload(); }
+      else if (r && r.code === "conflict") { delete state.moves[o.id]; state.undo = []; pill.toast("Changed elsewhere \u00b7 reloading"); reload(); }
+      else { delete state.moves[o.id]; if (!quiet) state.undo.pop(); redraw(); pill.toast(r && r.code === "denied" ? "Not allowed here" : "Move not saved"); }
+    }, function () {
+      // Refused before it reached the slot: nothing was written.
+      inflight[o.id]--; delete state.moves[o.id]; if (!quiet) state.undo.pop(); redraw(); pill.toast("Move not saved");
+    });
+  }
+  save(); redraw();
+  if (!quiet && !live) pill.toast(o.id + " · " + stName(to.stage) + " · " + lnName(to.lane));
+};
+var undo = function () { var u = state.undo.pop(); if (!u) return; var o = byId(obs(), u.id); if (o) move(o, u.to, true); pill.toast("Undone"); };
+var moveStage = function (o) {
+  Promise.resolve(pill.select({ title: "Move " + o.id + " to stage", options: D.stages.map(function (s) { return { id: s.id, label: s.name }; }) })).then(function (v) { var s = pick(v); if (s) move(o, { stage: s, lane: o.lane }); }).catch(function () {});
+};
+var moveLane = function (o) {
+  Promise.resolve(pill.select({ title: "Move " + o.id + " to lane", options: D.lanes.map(function (l) { return { id: l.id, label: l.name }; }) })).then(function (v) { var l = pick(v); if (l) move(o, { stage: o.stage, lane: l }); }).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("jm-insp");
+var other = function (sg) { var o = D.segments.filter(function (s) { return s.id !== sg; })[0]; return o ? o.id : null; };
+/* An observation as a brief's fact: where it was seen and by whom, then what. */
+var seenAt = function (x) { return [segShort(x.segment) + " · " + lnName(x.lane) + " · " + x.source + " " + x.anchor, x.text]; };
+var discussObs = function (o) {
+  var iv = ivOf(o.source), alt = other(o.segment), there = alt ? inStage(o.stage, alt) : [];
+  var brief = {
+    title: o.id + " " + o.text, subject: o.id + " · " + stName(o.stage), kind: "Journey observation",
+    // What else was seen at this stage, in both segments, as facts: all the brief carries is what the member reads in it.
+    facts: withRows([["Observation", o.text], ["Stage", stName(o.stage)], ["Lane", lnName(o.lane)], ["Segment", segName(o.segment)], ["Source", o.source + (iv ? " " + iv.alias + ", " + iv.role : "") + " · " + o.anchor], ["Other segment here", alt ? segName(alt) + ": " + (there.length ? word(there.length, "observation", "observations") : "no evidence") : "None"]],
+      inStage(o.stage, o.segment).filter(function (x) { return x.id !== o.id; }).concat(there).map(seenAt)),
+    instruction: "Help me understand where " + segName(o.segment) + " and " + (alt ? segName(alt) : "the other group") + " diverge at " + stName(o.stage) + ": what this observation tells us, whether the other segment hits it too, and what to ask next wave.",
+    prompt: "Anything to add about " + o.id + "?"
+  };
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var discussGap = function (st, sg) {
+  var alt = other(sg), there = alt ? inStage(st, alt) : [];
+  var brief = {
+    title: "No evidence: " + segName(sg) + " at " + stName(st), subject: "Journey gap · " + stName(st), kind: "Journey gap",
+    facts: withRows([["Stage", stName(st)], ["Segment", segName(sg)], ["Observations", "None"], ["Other segment here", alt ? segName(alt) + ": " + word(there.length, "observation", "observations") : "None"], ["Interviews", word(D.interviews.filter(function (i) { return i.segment === sg && i.consent !== "withdrawn"; }).length, "interview", "interviews") + " in this segment"]], there.map(seenAt)),
+    instruction: "No " + segName(sg) + " interview reached " + stName(st) + ". Help me plan how to get evidence for it next wave: who to recruit, what to ask, and what the other segment's observations suggest to probe. Keep it unknown until we have evidence.",
+    prompt: "Anything to add about this gap?"
+  };
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var section = function (label, extra) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(el("span", "u-insp-lab", extra)); s.append(h); return s; };
+var relList = function (list) {
+  var ul = el("ul", "jm-rel");
+  list.forEach(function (x) { var li = el("li"); var b = el("button"); b.type = "button"; b.append(el("span", null, x.text), el("span", "jm-tag", lnName(x.lane)), el("span", "jm-src", x.source + " " + x.anchor)); b.addEventListener("click", function () { select({ kind: "obs", id: x.id }, false); }); li.append(b); ul.append(li); });
+  return ul;
+};
+var linksSec = function () {
+  var links = [["Discussion", state.links.thread, "thread"], ["Outcome", state.links.outcome, "outcome"]].filter(function (l) { return l[1]; });
+  if (!links.length) return null;
+  var ls = section("Linked in Pill"); var box = el("div", "u-insp-links");
+  links.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1].title), el("span", null, "\u203a")); b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[1].id })).catch(function () {}); }); box.append(b); });
+  ls.append(box); return ls;
+};
+var kv = function (rows) { var s = el("section", "u-insp-sec"); var dl = el("dl", "u-insp-kv"); rows.forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); dl.append(w); }); s.append(dl); return s; };
+var drawInsp = function () {
+  insp.textContent = "";
+  var bar = el("div", "jm-pbar");
+  var head = el("header", "u-insp-head"), meta = el("div", "u-insp-meta"), acts = el("div", "u-insp-acts");
+  var foot = el("div", "u-actionbar jm-pfoot");
+  var backBtn = button("\u2039 All observations", "quiet", function () { back(); });
+  if (state.sel.kind === "gap") {
+    var st = state.sel.stage, sg = state.sel.seg, alt = other(sg), there = alt ? inStage(st, alt) : [];
+    bar.append(backBtn, el("span", "jm-pid", "Gap"), el("span"));
+    meta.append(el("span", "jm-id", "Gap"), el("span", null, stName(st)), el("span", null, segShort(sg)));
+    acts.append(button("Discuss gap", "pri", function () { discussGap(st, sg); }, "message"));
+    head.append(meta, el("h2", "u-insp-title", "No evidence for " + segName(sg) + " at " + stName(st)), acts);
+    insp.append(bar, head);
+    insp.append(kv([["Observations", "None"], ["Interviews", String(D.interviews.filter(function (i) { return i.segment === sg && i.consent !== "withdrawn"; }).length) + " in this segment"]]));
+    var os = section((alt ? segShort(alt) : "Other") + " at this stage", there.length ? String(there.length) : "");
+    if (there.length) os.append(relList(there)); else os.append(el("p", "jm-empty", "No evidence"));
+    insp.append(os);
+    var l1 = linksSec(); if (l1) insp.append(l1);
+    foot.append(button("Discuss gap", "pri", function () { discussGap(st, sg); }, "message"));
+    insp.append(foot);
+    return;
+  }
+  var o = byId(obs(), state.sel.id);
+  if (!o) { insp.append(el("p", "jm-empty", "Pick an observation")); return; }
+  var iv = ivOf(o.source), alt2 = other(o.segment), elsewhere = alt2 ? inStage(o.stage, alt2) : [];
+  var more = button("\u22ef", "quiet", function () { moreMenu(o); }); more.setAttribute("aria-label", "More for " + o.id);
+  var more2 = button("\u22ef", "quiet", function () { moreMenu(o); }); more2.setAttribute("aria-label", "More for " + o.id);
+  bar.append(backBtn, el("span", "jm-pid", o.id), more2);
+  meta.append(el("span", "jm-id", o.id), el("span", null, stName(o.stage)), el("span", null, lnName(o.lane)));
+  acts.append(button("Discuss", "pri", function () { discussObs(o); }, "message"), button("Stage \u25be", "quiet", function () { moveStage(o); }), button("Lane \u25be", "quiet", function () { moveLane(o); }));
+  acts.append(more);
+  head.append(meta, el("h2", "u-insp-title", o.text), acts);
+  insp.append(bar, head);
+  insp.append(kv([["Segment", segName(o.segment)], ["Source", o.source + (iv ? " " + iv.alias : "")], ["Role", iv ? iv.role : "\u2014"], ["Anchor", o.anchor + (iv ? " · Wave " + iv.wave : "")]]));
+  var same = inStage(o.stage, o.segment).filter(function (x) { return x.id !== o.id; });
+  var ss = section(segShort(o.segment) + " at this stage", same.length ? String(same.length) : "");
+  if (same.length) ss.append(relList(same)); else ss.append(el("p", "jm-empty", "Only this one"));
+  insp.append(ss);
+  if (alt2) {
+    var es = section(segShort(alt2) + " at this stage", elsewhere.length ? String(elsewhere.length) : "");
+    if (elsewhere.length) es.append(relList(elsewhere));
+    else es.append(gapButton(o.stage, alt2));
+    insp.append(es);
+  }
+  var l2 = linksSec(); if (l2) insp.append(l2);
+  foot.append(button("Discuss", "pri", function () { discussObs(o); }, "message"), button("Stage \u25be", "quiet", function () { moveStage(o); }), button("Lane \u25be", "quiet", function () { moveLane(o); }));
+  insp.append(foot);
+};
+var moreMenu = function (o) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy observation" }, { id: "csv", label: "Export journey CSV" }, { id: "undo", label: "Undo last move", disabled: !state.undo.length }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(o.id + " · " + segName(o.segment) + " · " + stName(o.stage) + " · " + lnName(o.lane) + " · " + o.text + " (" + o.source + " " + o.anchor + ")")).then(function (ok) { pill.toast(ok ? "Observation copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv();
+    else if (id === "undo") undo();
+  }).catch(function () {});
+};
+var exportCsv = function () {
+  var head = ["ID", "Stage", "Lane", "Segment", "Observation", "Source", "Anchor"];
+  var rows = obs().map(function (o) { return [o.id, stName(o.stage), lnName(o.lane), segName(o.segment), o.text, o.source, o.anchor]; });
+  gaps().forEach(function (g) { rows.push(["", stName(g[0]), "", segName(g[1]), "No evidence", "", ""]); });
+  Promise.resolve(pill.export.csv({ filename: "journey-map.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+
+/* ---- the frame ---- */
+var page = document.getElementById("jm");
+var splitEl = document.getElementById("jm-split");
+var pane = pill.ui.splitPane(splitEl, { label: "Journey board", detail: 360, min: 320, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var was = null;
+/* On a phone the open detail is at least the screen tall. */
+var fit = function () { insp.style.minHeight = narrow() && page.hasAttribute("data-detail") ? innerHeight + "px" : ""; };
+var markNarrow = function () {
+  if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
+  var now = shape(); if (was !== null && was !== now) drawList();
+  was = now; fit();
+};
+/* The selected observation or gap, focused again after the board is drawn anew. */
+var focusSel = function () {
+  var q = state.sel.kind === "gap" ? '[data-gap="' + cssq(state.sel.stage + "/" + state.sel.seg) + '"]' : '[data-id="' + cssq(state.sel.id || "") + '"]';
+  var n = body.querySelector(q); if (n) { n.focus({ preventScroll: true }); n.scrollIntoView({ block: "nearest" }); }
+};
+var back = function () { page.removeAttribute("data-detail"); pane.show("list"); focusSel(); };
+var select = function (sel, openIt) {
+  var had = body.contains(document.activeElement);
+  state.sel = sel;
+  drawList(); drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); pane.show("detail"); fit(); }
+  else if (had) focusSel();
+};
+var redraw = function () {
+  if (state.sel.kind === "obs" && !byId(obs(), state.sel.id)) state.sel = { kind: "obs", id: firstObs() };
+  drawTop(); drawList(); drawInsp(); pane.update({}); markNarrow();
+};
+addEventListener("resize", markNarrow);
+// The pane resized by its separator, or by the app around it.
+if (window.ResizeObserver) new ResizeObserver(markNarrow).observe(document.getElementById("jm-list"));
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  var all = obs().filter(function (o) { return segs().some(function (g) { return g.id === o.segment; }); });
+  var at = all.findIndex(function (o) { return o.id === state.sel.id; });
+  if (e.key === "j" && all.length) { e.preventDefault(); select({ kind: "obs", id: all[Math.min(all.length - 1, at + 1)].id }, false); }
+  else if (e.key === "k" && all.length) { e.preventDefault(); select({ kind: "obs", id: all[Math.max(0, at - 1)].id }, false); }
+  else if (e.key === "d") { e.preventDefault(); if (state.sel.kind === "gap") discussGap(state.sel.stage, state.sel.seg); else { var o = byId(obs(), state.sel.id); if (o) discussObs(o); } }
+});
+redraw();
+pill.ready();
+
+/* ---- what Pill holds: the member's segment, sample moves, the slot's rows (this View's kinds only), links ---- */
+Promise.resolve(pill.store.get(STORE_KEY + ":seg", { scope: "member" })).then(function (got) {
+  var v = got && got.value; if (v && v.seg) { state.seg = v.seg; redraw(); }
+}).catch(function () {});
+Promise.resolve(pill.store.get(STORE_KEY + ":sample")).then(function (got) {
+  var v = got && got.value; if (!v || live) return;
+  state.moves = v.moves || {}; redraw();
+}).catch(function () {});
+var linkSeq = 0, linkSig = null;
+/* A lookup that failed is tried again next time; only an answer (found or not) is kept. */
+var findLinks = function (titles) {
+  titles = titles || {};
+  var sig = JSON.stringify([titles.discussion || "", titles.outcome || ""]);
+  if (sig === linkSig) return;
+  linkSig = sig;
+  var mine = ++linkSeq;
+  Promise.all([findTitled("threads", titles.discussion), findTitled("outcomes", titles.outcome)]).then(function (got) { if (mine !== linkSeq) return; if (got[0] === LOOKUP_FAILED || got[1] === LOOKUP_FAILED) { linkSig = null; got = got.map(function (x) { return x === LOOKUP_FAILED ? null : x; }); } state.links = { thread: got[0], outcome: got[1] }; drawInsp(); });
+};
+findLinks(SAMPLE.links);
+/* Live rows: stages, lanes, segments and interviews by their row ids, observations naming them. Observations,
+   stages and interviews are all needed (consent is judged against live interviews alone); lanes and segments an
+   observation names without a row of their own are drawn under that name. */
+var applyLive = function (got) {
+  var rows = got.items.map(rowOf);
+  var of = function (k) { return rows.filter(function (r) { return r.kind === KIND_PREFIX + k; }); };
+  var ob = of("observation"), st = of("stage"), iv = of("interview"), jr = of("journey")[0] || null;
+  // Live once observations, stages and interviews are read (consent is judged against live interviews alone); from
+  // then on every read is shown as it is, empty included, never the sample again.
+  if (!live && (!ob.length || !st.length || !iv.length)) return false;
+  var order = function (a, b) { return (+a.order || 0) - (+b.order || 0); };
+  // Only observations that pass consent may name a stage, lane or segment: a hidden one shapes nothing.
+  var okIv = {}; iv.forEach(function (i) { if (i.consent !== "withdrawn") okIv[i.id] = 1; });
+  var seen = ob.filter(function (o) { return okIv[o.source]; });
+  var withNamed = function (list, key) {
+    var have = {}; list.forEach(function (x) { have[x.id] = 1; });
+    seen.forEach(function (o) { var v = o[key]; if (v != null && v !== "" && !have[v]) { have[v] = 1; list.push({ id: v, name: String(v) }); } });
+    return list.map(function (x) { return { id: x.id, name: String(x.name || x.id), short: String(x.short || x.name || x.id), order: x.order }; }).sort(order);
+  };
+  D = { journey: jr ? { name: jr.name } : null, stages: withNamed(st, "stage"), lanes: withNamed(of("lane"), "lane"), segments: withNamed(of("segment"), "segment"), interviews: iv, observations: ob };
+  var first = !live;
+  live = true; truncated = got.truncated ? got.items.length : 0;
+  // The first live read starts afresh; later ones (a write of this View's own among them) keep Undo and any move
+  // still in flight, dropping only what the rows no longer hold.
+  if (first) { state.moves = {}; state.undo = []; }
+  else {
+    Object.keys(state.moves).forEach(function (id) { if (!inflight[id]) delete state.moves[id]; });
+    state.undo = state.undo.filter(function (u) { return !!byId(D.observations, u.id); });
+  }
+  if (!byId(obs(), state.sel.id)) state.sel = { kind: "obs", id: firstObs() };
+  redraw();
+  findLinks(jr ? { discussion: jr.discussion, outcome: jr.outcome } : {});
+  return true;
+};
+var reload = follow("observations", applyLive, function () { return live; });
+reload();
+})();
+</script>

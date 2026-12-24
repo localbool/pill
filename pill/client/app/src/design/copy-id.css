@@ -1,0 +1,79 @@
+/* Copy an ID (CopyId.tsx): a quiet icon button wherever a thread, task or outcome is shown, and one toast. */
+
+/* Copied: the tick, in the text's own colour. */
+.bd .cpi[data-copied]{color:var(--text)}
+
+/* In a header beside the outcome's search and More: after the search, before More. */
+.s10e .mh>.omc{order:2;flex:none}
+/* An outcome with a task open, narrow: the header is the task's (its title), so its copy and its menu are the task's
+   (`tbc`, `tbm`); wide, the outcome's own (`tac`, `tam`). */
+.s10e .lh>:is(.tac,.tam){display:none}
+@container mn (min-width:600px){
+  .s10e .lh>:is(.tbc,.tbm){display:none}
+  .s10e .lh>:is(.tac,.tam){display:grid}
+}
+
+/* A list row's own copy (`li.cpw > .cpr`): beside the row's button, never inside it. With a pointer that hovers, at
+   the row's end on hover or keyboard focus, over its trailing words as the sidebar's row actions are. */
+.cpw{position:relative}
+.bd .cpw>.cpr{position:absolute;top:50%;right:4px;z-index:2;width:28px;height:28px;transform:translateY(-50%);background:var(--control-g);opacity:0;pointer-events:none;transition:opacity .12s cubic-bezier(.16,1,.3,1)}
+.bd .cpw>.cpr:hover{color:var(--text)}
+.bd .cpw:focus-within>.cpr,.bd .cpw>.cpr[data-copied]{opacity:1;pointer-events:auto}
+@media (any-hover:hover){.bd .cpw:hover>.cpr{opacity:1;pointer-events:auto}}
+/* A queued entry opens below its line: its copy stays on the line. */
+.bd .s10h .qe:not(.rn).cpw>.cpr{top:calc(var(--tap) / 2)}
+
+/* An outcome's rows can run to several lines: their copy sits on the first line, never in the middle of a tall row, and
+   in room the row leaves for it, so it never covers a count or a row's last words. A project's outcomes place their own
+   (glance/glance.css). */
+.bd .s10e .al>.cpw>.cpr{transform:none}
+.bd .s10e .al>.cpw>.cpr{top:4px}
+.bd .app:not(.phn) .s10e .al>.cpw>.ar.ot{padding-right:40px}
+
+/* The sidebar's outcome rows (ranked, Later and Settled; sidebar-ux.css places it): with a pointer that hovers (a mouse,
+   or an iPad's trackpad: `any-hover`, as an iPad with a Magic Keyboard is `pointer:coarse` and `hover:none`), a row's
+   copy is there only under the pointer, while it shows its tick, or with keyboard focus in the row (`:focus-visible`,
+   never a mouse's focus, so a row clicked open and left lets its copy go). Over the finger's 44px copy below: it takes
+   no room in the row either way. With no pointer that hovers (a finger alone) and on a phone, none (below). */
+.bd .app:not(.phn)>.col .cpw>.cpr{opacity:0;pointer-events:none}
+.bd .app:not(.phn)>.col .cpw:has(:focus-visible)>.cpr,.bd .app:not(.phn)>.col .cpw>.cpr[data-copied]{opacity:1;pointer-events:auto}
+@media (any-hover:hover){.bd .app:not(.phn)>.col .cpw:hover>.cpr{opacity:1;pointer-events:auto}}
+@media (any-hover:none){.bd .app>.col .cpw>.cpr{display:none}}
+
+/* A phone (`.phn`, a finger or a mouse): no list row has a copy of its own. The screen's header and its More copy the
+   ID of what is open, so a row keeps the room for its words and leaves no room for a copy. */
+.bd .app.phn .cpw>.cpr{display:none}
+
+/* Where a finger is the pointer. Off a phone only (`.app:not(.phn)`), a row's copy is always there, a 44px target, in
+   room every row of the list leaves for it (so the columns stay under their headings, a row with no copy of its own
+   too); the sidebar's outcome rows keep no room for one, theirs hovers or is not there (above). On a phone too, the
+   rest of this block still holds: rows at least 44px tall, the queue's 52px two-line rows and a header copy's 44px
+   target. Scope each copy rule here, never the whole block. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .app:not(.phn) .cpw>.cpr{right:0;width:44px;height:44px;background:none;opacity:1;pointer-events:auto}
+  .bd .cpw>:is(.ar,.qeb),.bd .s10h .qgs .qe>.qeb,.bd .s10h .qgs .qe.rn{min-height:44px}
+  .bd .cpw>.row.row{height:auto;min-height:44px}
+  .bd .app:not(.phn) .cpw>.ar,.bd .app:not(.phn) .s10h .qgs .qe>.qeb,.bd .app:not(.phn) .s10h .qgs .qe.rn,.bd .app:not(.phn) .s10h .qgs :is(.qh,.qhd){padding-right:44px}
+  .bd .s10e .al>.cpw>.cpr{top:0}
+  /* The rule above for an outcome's task rows too. */
+  .bd .app:not(.phn) .s10e .al>.cpw>.ar.ot{padding-right:44px}
+  .bd .s10h .qe:not(.rn).cpw>.cpr{top:22px}
+  /* A queue on a phone or in a narrow pane: its rows are two lines, 52px, as the queue draws them (the 44px floor is
+     for one-line rows), and in a narrow pane a queued row's copy sits in the middle of that. */
+  .bd .phn .s10h .qgs .qe>.qeb,.bd .phn .s10h .qgs .qe.rn{min-height:52px}
+  @container q (max-width:519px){
+    .bd .s10h .qgs .qe>.qeb,.bd .s10h .qgs .qe.rn{min-height:52px}
+    .bd .s10h .qgs .qe:not(.rn).cpw>.cpr{top:26px}
+  }
+  /* In a header: the box its neighbours have, and a 44px target around it; the narrow task header's menu too (`tbm`). */
+  .bd .cpi.ib:not(.cpr,.ra *),.bd .s10e .lh>.tbm .ib{position:relative}
+  .bd .cpi.ib:not(.cpr,.ra *)::before,.bd .s10e .lh>.tbm .ib::before{content:"";position:absolute;top:50%;left:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
+  /* The narrow task header's menu ends the header: its target grows inward from the end edge, never past the pane. */
+  .bd .s10e .lh>.tbm .ib::before{inset-inline:auto 0;transform:translateY(-50%)}
+  /* …and stands 12px off the copy before it, so that target never covers the copy's own. */
+  .bd .s10e .lh>.tbm{margin-inline-start:12px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .bd .cpw>.cpr{transition:none}
+}

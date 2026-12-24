@@ -1,0 +1,346 @@
+//! What the feed needs from the hub, as four traits the hub implements.
+//!
+//! The feed opens neither the record nor the transcripts. It asks for rows,
+//! for a thread's pieces, for who a device is, and for a command to be
+//! applied, and the hub answers from what it holds.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use pill_proto::client::Wanted;
+use pill_proto::wire::{ActionDetail, EntryFrame, FilePiece, FolderPage};
+use pill_proto::{AnyRow, Applied, BoardChannelId, Change, Envelope, MemberId, Note, Page, PageId, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
+use tokio::sync::{mpsc, watch};
+
+/// A boxed future, so the traits can be used as objects.
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Every row of some collections, as of one revision.
+#[derive(Clone, Debug)]
+pub struct Whole {
+    pub rev: Revision,
+    pub rows: Vec<AnyRow>,
+}
+
+/// What changed in some collections after a revision.
+#[derive(Clone, Debug)]
+pub enum Since {
+    /// Each row that changed as it is at `rev`, once, and each row that
+    /// left its collection.
+    Changes { rev: Revision, changes: Vec<Change> },
+    /// The record no longer knows what left a collection that long ago.
+    /// The reader takes the collections whole instead.
+    TooFar,
+}
+
+/// The rows of the record that clients hold.
+///
+/// Each call is one read of one state of the record: every row it returns
+/// is as of the revision it returns. A later call never returns an earlier
+/// revision.
+/// What changed on a board, as [`Rows::board_changed`] reads it.
+#[derive(Clone, Debug, Default)]
+pub struct BoardChangedRead {
+    pub rev: Revision,
+    pub msgs: Vec<pill_proto::BoardPost>,
+    /// More changed than were read.
+    pub more: bool,
+    /// The board's newest seq.
+    pub head: u64,
+}
+
+pub trait Rows: Send + Sync + 'static {
+    /// Every row of the collections named, as of one revision.
+    fn whole(&self, collections: Vec<SyncCollection>) -> Fut<'_, Result<Whole, String>>;
+
+    /// The changes to the collections named after `rev`.
+    fn since(&self, collections: Vec<SyncCollection>, rev: Revision) -> Fut<'_, Result<Since, String>>;
+
+    /// The workspace revision. The receiver changes each time a commit
+    /// moves it.
+    fn follow(&self) -> watch::Receiver<Revision>;
+
+    /// The items of a project that are no longer owed and changed after
+    /// `since`. Asked for on demand; no client always holds them.
+    fn closed_items(&self, project: ProjectId, since: Revision) -> Fut<'_, Result<Whole, String>>;
+
+    /// The channels of these projects' message boards that were made or
+    /// posted in after `since`, each with its project: what the feed tells
+    /// the clients watching those boards. A hub that keeps no board says
+    /// none changed.
+    fn board_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<(ProjectId, BoardChannelId)>, String>> {
+        let _ = (projects, since);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// The projects among these whose board schedules were set, fired or
+    /// ended after `since`: no post or channel moves with them, so
+    /// [`Self::board_touched`] never names them. A hub that keeps no board
+    /// says none changed.
+    fn board_schedules_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<ProjectId>, String>> {
+        let _ = (projects, since);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// The messages of a project's board that changed after `since` (new,
+    /// or whose labels, task, acks or replies moved), at most `most`, with
+    /// the revision they were read at and whether more changed than that.
+    /// What the feed pushes to the clients that have the board on screen.
+    fn board_changed(&self, project: ProjectId, since: Revision, most: usize) -> Fut<'_, Result<BoardChangedRead, String>> {
+        let _ = (project, most);
+        Box::pin(async move { Ok(BoardChangedRead { rev: since, msgs: Vec::new(), more: false, head: 0 }) })
+    }
+
+    /// The messages of a project's board after seq `after`, oldest first,
+    /// at most `most`: a client resuming its board.
+    fn board_after(&self, project: ProjectId, after: u64, most: usize) -> Fut<'_, Result<BoardChangedRead, String>> {
+        let _ = (project, after, most);
+        Box::pin(async { Ok(BoardChangedRead { rev: Revision::ZERO, msgs: Vec::new(), more: false, head: 0 }) })
+    }
+
+    /// A page's row and one version's content (the latest when `version`
+    /// is none), or none when there is no such page or version. A hub that
+    /// keeps no pages says so.
+    /// A picture an icon names, or none when the hub keeps nothing there.
+    /// A hub that keeps no pictures says so.
+    fn picture(&self, at: String) -> Fut<'_, Result<Option<PictureData>, String>> {
+        let _ = at;
+        Box::pin(async { Err("this hub keeps no pictures".to_owned()) })
+    }
+
+    fn page(&self, page: PageId, version: Option<u32>) -> Fut<'_, Result<Option<PageText>, String>> {
+        let _ = (page, version);
+        Box::pin(async { Err("this hub keeps no pages".to_owned()) })
+    }
+
+    /// A folder's page or a file's piece on a place ([`Wanted::Folder`],
+    /// [`Wanted::File`]), read by the place's node. A hub that serves no
+    /// files says so.
+    fn files(&self, wanted: Wanted) -> Fut<'_, Result<Read, String>> {
+        let _ = wanted;
+        Box::pin(async { Err("this hub does not read files".to_owned()) })
+    }
+
+    /// What a member asks of the hub beyond rows, answered as a whole frame
+    /// under `req`: what a node's machine has ([`Wanted::Found`]), what a
+    /// turn changed ([`Wanted::Changes`]), what moved since the member
+    /// looked ([`Wanted::SinceSeen`]), what a thread sent on a channel
+    /// ([`Wanted::ChannelSent`]), the subscription providers it knows
+    /// ([`Wanted::Providers`]). A hub that answers none says so.
+    fn ask(&self, member: MemberId, req: u64, wanted: Wanted) -> Fut<'_, Result<pill_proto::client::FeedFrame, String>> {
+        let _ = (member, req, wanted);
+        Box::pin(async { Err("this hub does not answer that".to_owned()) })
+    }
+
+    /// [`Rows::ask`], asked on the client's line `line`: the feed's own
+    /// number for it, never another line's while the feed runs. What is
+    /// kept for one line alone (a recording streamed in pieces) is kept by
+    /// it, so no other line reaches it. Left as it is, the line is not
+    /// told apart.
+    fn ask_on(&self, line: u64, member: MemberId, req: u64, wanted: Wanted) -> Fut<'_, Result<pill_proto::client::FeedFrame, String>> {
+        let _ = line;
+        self.ask(member, req, wanted)
+    }
+
+    /// What a member asks on line `line` that is answered at once, on the
+    /// line's own task and in the order asked, never waiting its turn among
+    /// the line's reads: a terminal's typing, resize and unsubscribe
+    /// ([`Wanted::TerminalInput`], [`Wanted::TerminalResize`],
+    /// [`Wanted::TerminalUnsubscribe`]). None when it is not one of those
+    /// (or the hub answers none of them): asked as any other.
+    fn ask_now(&self, line: u64, member: &MemberId, req: u64, wanted: &Wanted) -> Option<Result<pill_proto::client::FeedFrame, String>> {
+        let _ = (line, member, req, wanted);
+        None
+    }
+
+    /// What a member asks on line `line`, told as it comes, in the order
+    /// asked, before it waits its turn among the line's reads (or is
+    /// answered at once, [`Rows::ask_now`]): a terminal's subscribe is
+    /// stamped with its place in the line's order, so an unsubscribe asked
+    /// after it is never undone by it. Nothing by default.
+    fn arrived(&self, line: u64, member: &MemberId, req: u64, wanted: &Wanted) {
+        let _ = (line, member, req, wanted);
+    }
+
+    /// The client's line `line` has closed, every read of it ended: what
+    /// was kept for it alone goes.
+    fn line_closed(&self, line: u64) {
+        let _ = line;
+    }
+}
+
+/// What a place's node read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Read {
+    Page(FolderPage),
+    Piece(FilePiece),
+}
+
+/// A picture as it is read: its type and its bytes in base64.
+#[derive(Clone, Debug)]
+pub struct PictureData {
+    pub media_type: String,
+    pub data: String,
+}
+
+/// A page as it is read.
+#[derive(Clone, Debug)]
+pub struct PageText {
+    pub rev: Revision,
+    pub page: Page,
+    pub version: u32,
+    pub content: String,
+    /// Every note on the page, any version, oldest first.
+    pub notes: Vec<Note>,
+    pub open_notes: usize,
+}
+
+/// A thread's pieces.
+///
+/// `after` and `before` return pieces without what an action was given and
+/// returned. They should return every piece the hub has taken, written to
+/// disk or not. Where they return only what is written, the feed asks
+/// again for a short while until a piece it knows of is there.
+pub trait Pieces: Send + Sync + 'static {
+    /// The pieces of a thread numbered above `after`, lowest first,
+    /// `limit` at most.
+    fn after(&self, thread: ThreadId, after: u64, limit: usize) -> Fut<'_, Result<Vec<EntryFrame>, String>>;
+
+    /// The pieces of a thread numbered below `before`: the `limit` with the
+    /// highest numbers, lowest first. `u64::MAX` reads from the end.
+    fn before(&self, thread: ThreadId, before: u64, limit: usize) -> Fut<'_, Result<Vec<EntryFrame>, String>>;
+
+    /// What the action in piece `seq` was given and what it returned.
+    fn detail(&self, thread: ThreadId, seq: u64) -> Fut<'_, Result<Option<ActionDetail>, String>>;
+
+    /// Listens to one thread: every piece from now on as it arrives,
+    /// before it is written, in order. The hub must never wait on the
+    /// receiver. When the channel has no room for a piece the hub drops
+    /// its sender: the feed then listens again and reads what passed in
+    /// between. (A hub that drops only the piece is put up with: the feed
+    /// reads what is missing when the next piece shows the gap, and not
+    /// before.) The feed takes pieces off the channel without waiting on
+    /// any client, and drops the receiver when no client holds the thread
+    /// any longer.
+    fn live(&self, thread: &ThreadId) -> Listening;
+
+    /// The highest `EventKind::ChannelSent` `seq` for `thread` right now:
+    /// `Some(0)` if the thread has never sent on a channel, `None` if it
+    /// cannot be said (a read that failed, or a hub that does not keep it).
+    /// The feed stamps it on a turn's end mark, so a client knows which
+    /// sends the turn made before it has fetched them.
+    fn sent_seq(&self, _thread: &ThreadId) -> Fut<'_, Option<u64>> {
+        Box::pin(async { None })
+    }
+}
+
+/// A thread being listened to.
+pub struct Listening {
+    /// The number of the last piece the hub had taken of the thread when
+    /// the listening began. 0: none yet.
+    pub last: u64,
+    /// Every piece numbered above `last`.
+    pub pieces: mpsc::Receiver<Arc<EntryFrame>>,
+}
+
+/// Who a connecting device is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Who {
+    pub member: MemberId,
+    /// The device, as the hub names it. Used only in what the feed reports
+    /// about itself.
+    pub device: Option<String>,
+}
+
+/// The paired devices.
+pub trait Devices: Send + Sync + 'static {
+    /// The member a token belongs to. `Ok(None)`: it is no paired device's,
+    /// or the device or its member has been revoked. `Err`: the hub could
+    /// not tell just now (its record could not be read), which says nothing
+    /// of the token: the device keeps it and dials again.
+    fn who(&self, token: String) -> Fut<'_, Result<Option<Who>, String>>;
+
+    /// Pairs a device with a pairing link's token: the device, with its own
+    /// token, or why not. A hub that pairs none by link says so. A hub that
+    /// asks a member first says so through `waits` while the screen waits;
+    /// the future is dropped when the screen goes away.
+    fn pair(&self, pair: pill_proto::client::Pair, waits: PairWaits) -> Fut<'_, Result<pill_proto::client::Paired, String>> {
+        let _ = (pair, waits);
+        Box::pin(async { Err("this hub pairs no device by link".to_owned()) })
+    }
+
+    /// A `secrets.pill.link` form's frame (VC-1): its spec, or the secret
+    /// typed in, answered; never a device's line. A hub that takes no
+    /// forms says so.
+    fn secret_intake(&self, frame: pill_proto::vault::SecretIntake) -> Fut<'_, pill_proto::vault::SecretIntakeReply> {
+        let _ = frame;
+        Box::pin(async { pill_proto::vault::SecretIntakeReply::refused("this hub takes no secret forms") })
+    }
+
+    /// What a device's line says of its notifications: whether it is in
+    /// use (`focus`, and an unfocus when the line closes), and its push
+    /// registration (`register_push`, `unregister_push`). `device` is the
+    /// device the line belongs to, as the hub names it, and `line` the line
+    /// itself (a device may have several, each in use or not). Only from a
+    /// line that negotiated `notifications_v1`. A hub that keeps no
+    /// notifications lets it go.
+    fn notifications(&self, member: MemberId, device: Option<String>, line: u64, frame: DeviceNotice) -> Fut<'_, ()> {
+        let _ = (member, device, line, frame);
+        Box::pin(async {})
+    }
+}
+
+/// What a device's line says of its notifications ([`Devices::notifications`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceNotice {
+    /// In use or not; a line that closes is no longer in use.
+    Focus(pill_proto::notifications::Focus),
+    /// It takes pushes: its token and its key, never logged.
+    RegisterPush(pill_proto::notifications::RegisterPush),
+    /// It takes no more pushes.
+    UnregisterPush,
+}
+
+/// What a pairing screen is told while it waits for a member's approval:
+/// each one is sent to it as a `pair_waiting` frame.
+pub struct PairWaits(mpsc::UnboundedSender<pill_proto::client::PairWaiting>);
+
+impl PairWaits {
+    /// Waits told to the returned receiver: for the feed, and for tests.
+    pub fn new() -> (PairWaits, mpsc::UnboundedReceiver<pill_proto::client::PairWaiting>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (PairWaits(tx), rx)
+    }
+
+    /// Tells the screen it waits, until `expires_at`.
+    pub fn say(&self, waiting: pill_proto::client::PairWaiting) {
+        let _ = self.0.send(waiting);
+    }
+}
+
+/// The way in for a member's commands.
+pub trait Commands: Send + Sync + 'static {
+    /// Applies a command. The feed has set its actor to the member the
+    /// connection belongs to. It is checked, applied and committed before
+    /// this returns.
+    fn apply(&self, command: Envelope) -> Fut<'_, Result<Applied, Rejected>>;
+
+    /// A member's command that is no record command and never written
+    /// (the hub's own, such as `integration.extension_pair`): `Some` with
+    /// its answer when this side takes it, `None` to read it as a record
+    /// command. Asked first, before the name is read as one.
+    fn send_unrecorded(&self, member: MemberId, id: String, name: String, args: serde_json::Value, expect: Vec<pill_proto::Expect>) -> Fut<'_, Option<Result<Applied, Rejected>>> {
+        let _ = (member, id, name, args, expect);
+        Box::pin(async { None })
+    }
+}
+
+/// Everything the feed is given when it starts.
+#[derive(Clone)]
+pub struct Needs {
+    pub rows: Arc<dyn Rows>,
+    pub pieces: Arc<dyn Pieces>,
+    pub devices: Arc<dyn Devices>,
+    pub commands: Arc<dyn Commands>,
+}

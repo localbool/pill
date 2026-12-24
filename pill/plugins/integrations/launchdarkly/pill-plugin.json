@@ -1,0 +1,123 @@
+{
+  "spec": 1,
+  "id": "dev.pill.launchdarkly",
+  "name": "LaunchDarkly",
+  "aliases": [
+    "feature toggles"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Feature flags, rollouts and experiments",
+  "about": "Reads flags, targeting and rollouts in every environment, and on Standard toggles flags and changes targeting.",
+  "tags": [
+    "launchdarkly",
+    "feature-flags",
+    "rollouts",
+    "targeting",
+    "experiments",
+    "release-management",
+    "environments",
+    "segments"
+  ],
+  "setup_url": "https://launchdarkly.com/docs/home/getting-started/mcp-hosted",
+  "setup_note": "Sign in with LaunchDarkly. Pill acts with your own LaunchDarkly role.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to LaunchDarkly in the browser."
+    },
+    {
+      "text": "Authorize Pill. LaunchDarkly asks you to authorize it again every 90 days."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "LaunchDarkly runs this server itself. What an agent reads or changes through it goes to LaunchDarkly, as it would from LaunchDarkly's own apps."
+    },
+    {
+      "title": "Read-only never changes a flag",
+      "text": "A Read-only profile signs in with LaunchDarkly's reader permission alone and sees only tools marked read-only, so it can't toggle a flag or change targeting."
+    },
+    {
+      "title": "Commercial instance only",
+      "text": "LaunchDarkly's federal and EU instances don't offer the hosted server."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.launchdarkly.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "reader",
+          "offline_access"
+        ],
+        "standard": [
+          "reader",
+          "writer",
+          "observability",
+          "offline_access"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "LaunchDarkly (hosted): read flags, targeting, segments, rollouts and experiments; change flags on Standard.",
+    "recommend_when": "Use when feature flags live in LaunchDarkly: check a flag's state and targeting per environment, find stale flags, read rollouts and experiments, or change a flag on Standard. Not for Statsig, GrowthBook or PostHog flags.",
+    "capability_tags": [
+      "feature-flags",
+      "rollouts",
+      "targeting",
+      "experiments",
+      "release-management",
+      "segments"
+    ],
+    "quick_examples": [
+      "Is new-checkout on in production, and for whom?",
+      "Flags not evaluated in the last 30 days",
+      "Targeting rules of beta-search in staging against production"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for LaunchDarkly.",
+      "Read-only grants sign in with LaunchDarkly's reader permission alone and list only tools marked read-only: never toggle a flag, change targeting, rollouts or segments, or archive anything on them.",
+      "On Standard, every flag toggle, targeting, rollout or segment change reaches real users at once: name the flag, the environment and the change, and get the member's explicit approval for each one. In production, never batch changes.",
+      "Never delete or archive a flag, segment or environment without the member's explicit approval in this conversation."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.launchdarkly.com",
+      "app.launchdarkly.com"
+    ]
+  }
+}

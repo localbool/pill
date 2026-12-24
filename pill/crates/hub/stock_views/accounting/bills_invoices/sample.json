@@ -1,0 +1,414 @@
+{
+ "entity": "Halden & Rowe Inc",
+ "as_of": "2026-11-30",
+ "links": {
+  "discussion": "Weekly collections review",
+  "outcome": "Close November books"
+ },
+ "control": {
+  "source": "Books Nov 2026",
+  "invoice": {
+   "USD": "26300.00",
+   "EUR": "5250.00"
+  },
+  "bill": {
+   "USD": "6400.00",
+   "EUR": "940.00"
+  }
+ },
+ "items": [
+  {
+   "id": "INV-2033",
+   "side": "invoice",
+   "party": "Quarry Lane Films",
+   "currency": "USD",
+   "gross": "3750.00",
+   "net": "3750.00",
+   "tax": "0.00",
+   "issued": "2026-09-15",
+   "due": "2026-10-15",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Missing",
+   "follow_up": "2026-12-02",
+   "flags": [
+    "No signed delivery note on file"
+   ],
+   "history": [
+    {
+     "at": "2026-11-02",
+     "title": "Reminder 1 drafted",
+     "detail": "Held in Inbox"
+    },
+    {
+     "at": "2026-11-18",
+     "title": "Reminder 2 drafted",
+     "detail": "Held in Inbox"
+    }
+   ]
+  },
+  {
+   "id": "INV-2036",
+   "side": "invoice",
+   "party": "Moreno & Ash",
+   "currency": "USD",
+   "gross": "6000.00",
+   "net": "6000.00",
+   "tax": "0.00",
+   "issued": "2026-10-06",
+   "due": "2026-11-05",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "Wire MA-5521",
+     "date": "2026-11-10",
+     "amount": "6000.00"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-2037",
+   "side": "invoice",
+   "party": "Moreno & Ash",
+   "currency": "USD",
+   "gross": "2400.00",
+   "net": "2400.00",
+   "tax": "0.00",
+   "issued": "2026-10-14",
+   "due": "2026-11-13",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "Wire MA-5521",
+     "date": "2026-11-10",
+     "amount": "2400.00"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-2038",
+   "side": "invoice",
+   "party": "Osric Labs",
+   "currency": "USD",
+   "gross": "600.00",
+   "net": "600.00",
+   "tax": "0.00",
+   "issued": "2026-10-20",
+   "due": "2026-11-19",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "Card CH batch 1105",
+     "date": "2026-11-05",
+     "amount": "600.00"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-2039",
+   "side": "invoice",
+   "party": "Fenwick Audio",
+   "currency": "USD",
+   "gross": "1200.00",
+   "net": "1200.00",
+   "tax": "0.00",
+   "issued": "2026-10-12",
+   "due": "2026-11-11",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "Card CH batch 1105",
+     "date": "2026-11-05",
+     "amount": "400.00"
+    }
+   ],
+   "disputed": {
+    "amount": "160.00",
+    "reason": "Second revision round billed twice",
+    "since": "2026-11-14"
+   },
+   "proof": "Present",
+   "follow_up": "2026-12-04",
+   "flags": [],
+   "history": [
+    {
+     "at": "2026-11-14",
+     "title": "Dispute raised",
+     "detail": "160.00 · revision round"
+    }
+   ]
+  },
+  {
+   "id": "INV-2040",
+   "side": "invoice",
+   "party": "Tessel Studio",
+   "currency": "USD",
+   "gross": "4450.00",
+   "net": "4450.00",
+   "tax": "0.00",
+   "issued": "2026-10-28",
+   "due": "2026-11-27",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": "2026-12-03",
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-2041",
+   "side": "invoice",
+   "party": "Larkspur Health",
+   "currency": "USD",
+   "gross": "12500.00",
+   "net": "12500.00",
+   "tax": "0.00",
+   "issued": "2026-11-03",
+   "due": "2026-12-03",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-2042",
+   "side": "invoice",
+   "party": "Pellam Books",
+   "currency": "USD",
+   "gross": "4800.00",
+   "net": "4500.00",
+   "tax": "300.00",
+   "issued": "2026-11-20",
+   "due": "2026-12-20",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-E-112",
+   "side": "invoice",
+   "party": "Vossberg Verlag",
+   "currency": "EUR",
+   "gross": "3600.00",
+   "net": "3600.00",
+   "tax": "0.00",
+   "issued": "2026-10-02",
+   "due": "2026-11-01",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "SEPA 7741",
+     "date": "2026-11-16",
+     "amount": "3600.00"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "INV-E-117",
+   "side": "invoice",
+   "party": "Vossberg Verlag",
+   "currency": "EUR",
+   "gross": "5250.00",
+   "net": "5250.00",
+   "tax": "0.00",
+   "issued": "2026-11-09",
+   "due": "2026-12-09",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "B-3297",
+   "side": "bill",
+   "party": "Studio Supply Co",
+   "currency": "USD",
+   "gross": "2870.40",
+   "net": "2870.40",
+   "tax": "0.00",
+   "issued": "2026-10-09",
+   "due": "2026-11-08",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "ACH 88702",
+     "date": "2026-11-18",
+     "amount": "2870.40"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "B-3305",
+   "side": "bill",
+   "party": "Halvard Electric",
+   "currency": "USD",
+   "gross": "1610.00",
+   "net": "1610.00",
+   "tax": "0.00",
+   "issued": "2026-10-24",
+   "due": "2026-11-23",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "B-3309",
+   "side": "bill",
+   "party": "Northgate Print",
+   "currency": "USD",
+   "gross": "1640.00",
+   "net": "1640.00",
+   "tax": "0.00",
+   "issued": "2026-10-20",
+   "due": "2026-11-19",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [
+    "Payment details changed 2026-11-27"
+   ],
+   "history": [
+    {
+     "at": "2026-11-27",
+     "title": "Remittance details changed",
+     "detail": "Emailed request"
+    }
+   ],
+   "ref": "NP-0912"
+  },
+  {
+   "id": "B-3311",
+   "side": "bill",
+   "party": "Northgate Print",
+   "currency": "USD",
+   "gross": "1640.00",
+   "net": "1640.00",
+   "tax": "0.00",
+   "issued": "2026-11-26",
+   "due": "2026-12-26",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [
+    "Same supplier, reference and amount as B-3309"
+   ],
+   "history": [],
+   "ref": "NP-0912",
+   "duplicate_of": "B-3309"
+  },
+  {
+   "id": "B-3318",
+   "side": "bill",
+   "party": "Ines Varga",
+   "currency": "USD",
+   "gross": "3150.00",
+   "net": "3150.00",
+   "tax": "0.00",
+   "issued": "2026-11-12",
+   "due": "2026-12-12",
+   "credits": [],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  },
+  {
+   "id": "B-E-198",
+   "side": "bill",
+   "party": "Druckhaus Seidel",
+   "currency": "EUR",
+   "gross": "1060.00",
+   "net": "1060.00",
+   "tax": "0.00",
+   "issued": "2026-11-05",
+   "due": "2026-12-05",
+   "credits": [
+    {
+     "ref": "CN-S-12",
+     "date": "2026-11-19",
+     "amount": "120.00",
+     "reason": "Short delivery"
+    }
+   ],
+   "allocations": [],
+   "disputed": null,
+   "proof": "Missing",
+   "follow_up": null,
+   "flags": [
+    "No goods receipt for 40 of 400 copies"
+   ],
+   "history": []
+  },
+  {
+   "id": "B-E-204",
+   "side": "bill",
+   "party": "Jonas Ebert",
+   "currency": "EUR",
+   "gross": "1780.00",
+   "net": "1780.00",
+   "tax": "0.00",
+   "issued": "2026-11-21",
+   "due": "2026-11-28",
+   "credits": [],
+   "allocations": [
+    {
+     "ref": "SEPA 7802",
+     "date": "2026-11-27",
+     "amount": "1780.00"
+    }
+   ],
+   "disputed": null,
+   "proof": "Present",
+   "follow_up": null,
+   "flags": [],
+   "history": []
+  }
+ ]
+}

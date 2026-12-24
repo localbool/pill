@@ -1,0 +1,120 @@
+{
+  "spec": 1,
+  "id": "dev.pill.women-business-law",
+  "name": "Women, Business and the Law",
+  "aliases": [
+    "WBL",
+    "World Bank WBL",
+    "gender law index",
+    "women's legal rights"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Women's legal equality scores in 190 economies",
+  "about": "Compares how the law treats women at work, in marriage and in business across 190 economies, scored by the World Bank.",
+  "tags": [
+    "legal",
+    "gender",
+    "women",
+    "equality",
+    "world-bank",
+    "indicators",
+    "comparative-law",
+    "economies",
+    "research",
+    "women-rights"
+  ],
+  "setup_url": "https://github.com/pill-tech/pill-legal-cli#readme",
+  "setup_note": "Nothing to sign in to: reads the World Bank's Women, Business and the Law 2026 data without an account.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill-legal-cli",
+  "binary_name": "pill-legal",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.1.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-windows-x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "d639b969cff4f485f2ca943f6e68e83e025378d10f28bc0aa8408c49559128cc",
+      "darwin_x86_64": "2144daa60264361d78e9389e54e468570ae9e05a0a8d593ab7ecc816351598bd",
+      "linux_x86_64": "44a198a31572142dc3e8972793215028677bf03f7809e245466e2d9c64b4d737",
+      "linux_arm64": "dd67895cc4917a90abc11962cf36e13f806129d68e5d4d1ede02e37ba469a423",
+      "windows_x86_64": "27698e621e30d5bdb595290689c0d1c9425d6b49ea62de52f4a981f75cd70e5e"
+    },
+    "asset_pattern": "pill-legal/pill-legal",
+    "asset_patterns": {
+      "windows_x86_64": "pill-legal/pill-legal.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-legal",
+    "args": [
+      "wbl"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "economies"
+        ],
+        [
+          "score"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Women, Business and the Law (read-only): World Bank legal equality scores by economy and topic, in 190 economies.",
+    "recommend_when": "Use to compare how laws treat women across 190 economies: World Bank scores by topic (work, pay, marriage, parenthood, assets, pension and more). Comparative indicators only. Never statutory text or court records (US courts: CourtListener).",
+    "capability_tags": [
+      "comparative-law",
+      "gender-equality",
+      "indicators",
+      "economies"
+    ],
+    "quick_examples": [
+      "pill-legal wbl economies",
+      "pill-legal wbl score KEN --topic parenthood",
+      "pill-legal wbl score \"United Arab Emirates\""
+    ],
+    "safety_notes": [
+      "Read-only. Downloads the World Bank's 2026 workbook once into this profile's cache and reads it there: no formula runs and no macro opens.",
+      "Scores are comparative indicators the World Bank derives from laws, not citations of the laws themselves: label them as WBL scores and never quote one as statutory text.",
+      "Cite the World Bank and the WBL 2026 edition, and say what was changed or summarized."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "wbl.worldbank.org"
+    ]
+  }
+}

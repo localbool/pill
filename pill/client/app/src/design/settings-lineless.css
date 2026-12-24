@@ -1,0 +1,269 @@
+/* Settings on the desktop frame: a pure lineless canvas (Option B; spec board
+   waves/active #19777). Every Settings page, the workspace's (`.us-page`) and a project's (`.pjp`): no hairline under a
+   section's name, none between rows or table rows, no box. Sections are told apart by space (36 between them) and a
+   quiet uppercase eyebrow for their name; a row is followed by the eye through a soft rounded fill under the pointer.
+
+   Every rule here hangs on `html[data-u-at="desk"]` (the kit's frame, kit/frame.ts): the phone's frame
+   (`html[data-u-at="phone"]`, under 600) is the Mobile Settings wave's and is never touched from this file. The older
+   sheets (settings2.css, project-page.css, places2.css, integrations.css, accounts.css, detail-pages.css, memory.css,
+   dictation.css) keep their rules as they are; these win by the frame's attribute in front of the same selector, never
+   by the order the sheets load in. What frames the pane stays: the top bar's rule (`.u-bar`), the Settings list's
+   divider (`.us-side`), a sheet's or a dialog's chrome, and the danger and fault colours. Everything but a project
+   page's own parts (`.pj*`) is held inside a Settings page (`.us-page`), so the kit parts it shares with other screens
+   (an account's rows in Onboarding) keep their lines there. Kit tokens only. No box is kept either: What's new's parts
+   (`.pfn-g`, Updates) lie flat as rows that open in place (Hive, #19777 Review 1 P2-1). */
+
+/* ── no hairlines: under a section's name ───────────────────────────────────────────────────────────────────── */
+html[data-u-at="desk"] :is(.us-page, .pjp) .us-sec-h,
+html[data-u-at="desk"] .pjs2 > h2,
+html[data-u-at="desk"] .pjc .ppl > h2,
+html[data-u-at="desk"] .us-page .sec.dsx > .dsh,
+html[data-u-at="desk"] .us-page .um-int-part-h,
+html[data-u-at="desk"] .us-page .u-set-col > .u-set-sec > h2 {
+  border-bottom: 0;
+}
+
+/* ── no hairlines: between rows, under the last one, over a foot ─────────────────────────────────────────────── */
+html[data-u-at="desk"] :is(.us-page, .pjp) .us-rows > li + li,
+html[data-u-at="desk"] .pjr,
+html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21],
+html[data-u-at="desk"] :is(.us-page, .pjp) .ppu > .ppr + .ppr,
+html[data-u-at="desk"] .pjc .pp-nil,
+html[data-u-at="desk"] .pjask,
+html[data-u-at="desk"] .pjpick label,
+html[data-u-at="desk"] .us-page .acx .acx-rows > li + li,
+html[data-u-at="desk"] .us-page .acx .acx-banked > .kv + .kv,
+html[data-u-at="desk"] .us-page .acx .acx-usage:not(:empty) + .acx-banked > .kv:first-child,
+html[data-u-at="desk"] .us-page .u-set-col .u-list > li + li,
+html[data-u-at="desk"] .us-page .us-table :is(th, td),
+html[data-u-at="desk"] .us-page .upu .upg,
+html[data-u-at="desk"] .us-page .um-int-next,
+html[data-u-at="desk"] .us-page .um-int-part:not(:has(> .um-int-part-h)) > .um-int-grid,
+html[data-u-at="desk"] .us-page .ppg,
+html[data-u-at="desk"] .us-page .mmh + .mmh,
+html[data-u-at="desk"] .us-page .u-set-voice .u-set-vadd,
+html[data-u-at="desk"] .us-page .u-set-voice :is(.u-set-vimp, .u-set-vdone),
+html[data-u-at="desk"] .us-page .gw-status,
+html[data-u-at="desk"] .us-page .mmcp,
+html[data-u-at="desk"] .us-page .sec.dsx .dsv,
+html[data-u-at="desk"] .us-page .us-sec .dsv,
+html[data-u-at="desk"] .us-page .dph .dpm {
+  border-top: 0;
+  border-bottom: 0;
+}
+
+/* ── no boxes: What's new's parts (Updates) lie flat on the ground, each a row that opens in place ────────────── */
+html[data-u-at="desk"] .us-page .pfn-g {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+html[data-u-at="desk"] .us-page .pfn-g > summary {
+  padding-inline: 0;
+}
+html[data-u-at="desk"] .us-page .pfn-g > .pfn-gb {
+  padding-inline: 0;
+}
+
+/* A table on the desk, while it is a table: its cells' borders kept apart (none is drawn here), so every engine
+   paints a hovered row's rounded ends and their reach past the row (collapsed borders ignore both, CSS Backgrounds 3). */
+@container sdb (min-width: 580px) {
+  html[data-u-at="desk"] .us-page .us-table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+}
+
+/* ── section rhythm: 36 of space between sections, none above the first ─────────────────────────────────────── */
+html[data-u-at="desk"] .us-page .us-col > * + .us-sec,
+html[data-u-at="desk"] .us-page .us-col > * + .sec,
+html[data-u-at="desk"] .pjc > * + .pjs2,
+html[data-u-at="desk"] .pjc > * + .us-sec,
+html[data-u-at="desk"] .pjc > * + .sec,
+html[data-u-at="desk"] .us-page .gwz > * + .us-sec {
+  margin-top: 36px;
+}
+/* The page's own first sentence stays close to what it leads into. */
+html[data-u-at="desk"] .us-page .us-col > .us-lead + .us-sec {
+  margin-top: 20px;
+}
+/* A Models or Devices page (accounts.css's column, spaced by its grid's gap): 36 above each section as elsewhere, its
+   first sentence kept close to what it leads into, and every other part its 32 as before. */
+html[data-u-at="desk"] .us-page .u-set-col {
+  gap: 0;
+}
+html[data-u-at="desk"] .us-page .u-set-col > * + * {
+  margin-top: 32px;
+}
+html[data-u-at="desk"] .us-page .u-set-col > * + .u-set-sec {
+  margin-top: 36px;
+}
+html[data-u-at="desk"] .us-page .u-set-col > .u-set-lead + .u-set-sec {
+  margin-top: 20px;
+}
+
+/* ── a section's head: no floor of its own, its name a quiet eyebrow ─────────────────────────────────────────── */
+html[data-u-at="desk"] :is(.us-page, .pjp) .us-sec-h,
+html[data-u-at="desk"] .pjs2 > h2,
+html[data-u-at="desk"] .pjc .ppl > h2,
+html[data-u-at="desk"] .us-page .sec.dsx > .dsh,
+html[data-u-at="desk"] .us-page .um-int-part-h {
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 6px;
+}
+/* The eyebrow's capitals and spacing run wider than the name's own type: on a narrow column (601) a long action at the
+   head's end goes under the name rather than past the column's end. */
+html[data-u-at="desk"] :is(.us-page, .pjp) .us-sec-h {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+/* What's new's Changes keeps its head level with its Expand all and 10 above its parts (places2.css). */
+html[data-u-at="desk"] .us-page .us-sec.upw-changes > .us-sec-h {
+  min-height: 32px;
+  padding-bottom: 0;
+}
+
+/* The name: 11.5 in the second colour, uppercase, a little apart (at least 4.5:1 on the ground in Dark and Light).
+   Every head's own name is listed with its heaviest selector so the eyebrow outweighs each older sheet's type. */
+html[data-u-at="desk"]
+  :is(
+    :is(.us-page, .pjp) .us-sec-h > h2,
+    .us-page .plc2 .pls-nodes > .us-sec-h h2,
+    .pjs2 > h2,
+    .pjc .ppl > h2,
+    .us-page .sec.dsx > .dsh > h3,
+    .us-page .um-int-part-h,
+    .us-page .u-set-col > .u-set-sec > h2,
+    .us-page .upnb > .pfn-h
+  ) {
+  color: var(--u-text-2);
+  font: 600 11.5px/16px var(--u-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+/* What stands beside the name is said in sentence case: a note, a count, the head's action. */
+html[data-u-at="desk"] :is(.us-page, .pjp) :is(.us-sec-note, .us-sec-a) {
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* ── what describes a section sits right under its name, no line between ───────────────────────────────────── */
+html[data-u-at="desk"] .pjnote {
+  margin: 0 0 8px;
+  color: var(--u-text-2);
+}
+html[data-u-at="desk"] .us-page .us-sec > .us-lead {
+  margin: 0 0 8px;
+  color: var(--u-text-2);
+}
+
+/* ── rows: a little tighter with no rules between them (a mouse; a finger keeps the kit's heights) ───────────── */
+@media (pointer: fine) {
+  html[data-u-at="desk"] :is(.us-page, .pjp) .us-row,
+  html[data-u-at="desk"] .pjr,
+  html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21] {
+    min-height: 44px;
+    padding-block: 7px;
+  }
+}
+
+/* ── the pointer's row: a soft rounded fill under it, reaching 8 past the column's edges ────────────────────────
+   Painted by the row's own ::before (never a negative margin or a wider box on the row: its start edge, the column's
+   width and the pane's clearance stay what they were). The row's own parts are lifted over the fill with a relative
+   position and no z-index, so no stacking context is made: a Help tip or a menu opened from a row is never clipped or
+   painted under the next row. A mouse only: a finger has no hover, and its taps keep their hit areas untouched. */
+@media (hover: hover) {
+  html[data-u-at="desk"] :is(.us-page, .pjp) .us-row,
+  html[data-u-at="desk"] .pjr,
+  html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21],
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row,
+  html[data-u-at="desk"] .us-page .pfn-g > summary {
+    position: relative;
+  }
+  html[data-u-at="desk"] :is(.us-page, .pjp) .us-row::before,
+  html[data-u-at="desk"] .pjr::before,
+  html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21]::before,
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row::before,
+  html[data-u-at="desk"] .us-page .pfn-g > summary::before {
+    content: "";
+    position: absolute;
+    inset: 1px -8px;
+    border-radius: 10px;
+    background: transparent;
+    pointer-events: none;
+    transition: background var(--u-fast) ease;
+  }
+  html[data-u-at="desk"] :is(.us-page, .pjp) .us-row > *,
+  html[data-u-at="desk"] .pjr > *,
+  html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21] > *,
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row > *,
+  html[data-u-at="desk"] .us-page .pfn-g > summary > * {
+    position: relative;
+  }
+  /* A row that does something when pressed: the kit's hover tone. What's new's folded parts are such rows (Updates). */
+  html[data-u-at="desk"] :is(.us-page, .pjp) :is(button.us-row:not(:disabled, [aria-disabled="true"]), a.us-row, label.us-row, .us-row.us-press):hover::before,
+  html[data-u-at="desk"] button.pjr:not(:disabled):hover::before,
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row:not(:disabled, [aria-disabled="true"]):hover::before,
+  html[data-u-at="desk"] .us-page .pfn-g > summary:hover::before {
+    background: var(--u-hover);
+  }
+  /* The keyboard's row shows the same fill as the pointer's (the app draws no focus ring, no-focus-outline.css). */
+  html[data-u-at="desk"] :is(.us-page, .pjp) :is(button, a).us-row:focus-visible::before,
+  html[data-u-at="desk"] :is(.us-page, .pjp) :is(label.us-row, .us-row.us-press):has(:focus-visible)::before,
+  html[data-u-at="desk"] button.pjr:focus-visible::before,
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row:focus-visible::before,
+  html[data-u-at="desk"] .us-page .pfn-g > summary:focus-visible::before {
+    background: var(--u-hover);
+  }
+  /* A row that holds its control (a switch, a choice, a value): a whisper, so the eye keeps the line to its end. */
+  html[data-u-at="desk"] :is(.us-page, .pjp) .us-row:not(button, a, label, .us-press):hover::before,
+  html[data-u-at="desk"] .pjr:not(button):hover::before,
+  html[data-u-at="desk"] .pjc .ppu > .ppr[data-a21]:hover::before {
+    background: color-mix(in srgb, var(--u-control-g) 40%, transparent);
+  }
+  /* The project row's and a Models row's own fill (project-page.css, the kit's button.u-row) is the ::before's now, so
+     it reaches past the edges and rounds as the rest. */
+  html[data-u-at="desk"] button.pjr:hover,
+  html[data-u-at="desk"] .us-page .u-set-col .u-list button.u-row:hover {
+    background: none;
+  }
+  @container sdb (min-width: 580px) {
+    /* A table's row (Connected, Machines, a skill's files): the whisper across its cells, rounded at its two ends and
+       reaching 8 past them by each end cell's shadow (an outer shadow paints outside its cell only, so the tone never
+       doubles; it takes no room, so nothing scrolls). The row's name stays its one press (.us-table-b::after). Only
+       while the column is wide enough to be a table (settings2.css's sdb container): under 580 Machines folds each
+       row into a card of flex lines (places2.css), where cell fills would break into tiles. */
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td) {
+      --ll-row: color-mix(in srgb, var(--u-control-g) 40%, transparent);
+      background: var(--ll-row);
+    }
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td):first-child {
+      border-start-start-radius: 10px;
+      border-end-start-radius: 10px;
+      box-shadow: -8px 0 0 var(--ll-row);
+    }
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td):last-child {
+      border-start-end-radius: 10px;
+      border-end-end-radius: 10px;
+      box-shadow: 8px 0 0 var(--ll-row);
+    }
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td):first-child:is([dir=rtl],[dir=rtl] *) {
+      box-shadow: 8px 0 0 var(--ll-row);
+    }
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td):last-child:is([dir=rtl],[dir=rtl] *) {
+      box-shadow: -8px 0 0 var(--ll-row);
+    }
+    html[data-u-at="desk"] .us-page :is(.us-table tbody tr):hover > :is(th, td):first-child:last-child {
+      box-shadow: -8px 0 0 var(--ll-row), 8px 0 0 var(--ll-row);
+    }
+    /* Machines' row (a list's row since UX-06, its facts a subgrid): the same whisper on the row itself, reaching 8
+       past both ends by its shadow (it takes no room, so nothing scrolls). */
+    html[data-u-at="desk"] .us-page .plc2 .pls-nodes .nds > li.ndr:hover {
+      --ll-row: color-mix(in srgb, var(--u-control-g) 40%, transparent);
+      border-radius: 10px;
+      background: var(--ll-row);
+      box-shadow: -8px 0 0 var(--ll-row), 8px 0 0 var(--ll-row);
+    }
+  }
+}

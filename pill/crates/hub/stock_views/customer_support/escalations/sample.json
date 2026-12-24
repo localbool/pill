@@ -1,0 +1,345 @@
+{
+  "as_of": "2026-12-21T10:40Z",
+  "links": {
+    "discussion": "Support rotation, week 51",
+    "outcome": "Support desk handoffs"
+  },
+  "rows": [
+    {
+      "id": "CS-48190",
+      "subject": "Login loop at two hotel sites",
+      "account": "Pinecrest Hotels",
+      "stage": "Awaiting acceptance",
+      "from": "Tier 2 Americas",
+      "to": "Accounts engineering",
+      "owner": "J. Kim",
+      "proposed": "M. Lindqvist",
+      "requested_at": "2026-12-20T17:20Z",
+      "accepted_at": null,
+      "promise_at": "2026-12-21T10:00Z",
+      "deadline_at": "2026-12-21T15:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 20 16:05",
+          "title": "Case opened",
+          "detail": "Chat, 2 sites blocked"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 20 17:20",
+          "title": "Transfer requested",
+          "detail": "J. Kim to M. Lindqvist"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 20 17:22",
+          "title": "Update promised by 10:00",
+          "detail": "Told the customer"
+        }
+      ]
+    },
+    {
+      "id": "CS-48211",
+      "subject": "Payroll export fails for the March cycle",
+      "account": "Fieldstone Logistics",
+      "stage": "Awaiting acceptance",
+      "from": "Tier 1 EMEA",
+      "to": "Billing engineering",
+      "owner": "L. Moreau",
+      "proposed": "K. Adeyemi",
+      "requested_at": "2026-12-21T08:40Z",
+      "accepted_at": null,
+      "promise_at": "2026-12-21T11:30Z",
+      "deadline_at": "2026-12-21T14:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 21 07:58",
+          "title": "Case opened",
+          "detail": "Email, payroll run Friday"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 21 08:40",
+          "title": "Transfer requested",
+          "detail": "L. Moreau to K. Adeyemi"
+        }
+      ]
+    },
+    {
+      "id": "CS-48236",
+      "subject": "Data residency question for EU tenants",
+      "account": "Orchard Health",
+      "stage": "Awaiting acceptance",
+      "from": "Tier 1 EMEA",
+      "to": "Security desk",
+      "owner": "P. Novak",
+      "proposed": "Security desk",
+      "requested_at": "2026-12-21T09:55Z",
+      "accepted_at": null,
+      "promise_at": "2026-12-21T13:00Z",
+      "deadline_at": "2026-12-22T09:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 21 09:30",
+          "title": "Case opened",
+          "detail": "Email from their DPO"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 21 09:55",
+          "title": "Transfer requested",
+          "detail": "P. Novak to Security desk"
+        }
+      ]
+    },
+    {
+      "id": "CS-48240",
+      "subject": "Refund request on a duplicate annual charge",
+      "account": "Copperleaf Retail",
+      "stage": "Awaiting acceptance",
+      "from": "Tier 1 Americas",
+      "to": "Billing",
+      "owner": "T. Brooks",
+      "proposed": "R. Singh",
+      "requested_at": "2026-12-21T10:05Z",
+      "accepted_at": null,
+      "promise_at": "2026-12-21T12:30Z",
+      "deadline_at": "2026-12-21T18:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 21 09:48",
+          "title": "Case opened",
+          "detail": "Chat, charge reference supplied"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 21 10:05",
+          "title": "Transfer requested",
+          "detail": "T. Brooks to R. Singh"
+        }
+      ]
+    },
+    {
+      "id": "CS-48203",
+      "subject": "Export fix not showing in the desktop app",
+      "account": "Harbor Dental Group",
+      "stage": "Accepted",
+      "from": "Tier 1 Americas",
+      "to": "Reports engineering",
+      "owner": "C. Dubois",
+      "proposed": null,
+      "requested_at": "2026-12-21T08:30Z",
+      "accepted_at": "2026-12-21T09:05Z",
+      "promise_at": "2026-12-21T11:00Z",
+      "deadline_at": "2026-12-21T17:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 21 08:30",
+          "title": "Transfer requested",
+          "detail": "Tier 1 to Reports engineering"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 21 09:05",
+          "title": "Accepted by C. Dubois",
+          "detail": "Reproducing on 4.18.2"
+        }
+      ]
+    },
+    {
+      "id": "CS-48177",
+      "subject": "Rate limits hit after a plan change",
+      "account": "Lumen Analytics",
+      "stage": "Accepted",
+      "from": "Tier 1 EMEA",
+      "to": "Platform team",
+      "owner": "A. Haddad",
+      "proposed": null,
+      "requested_at": "2026-12-21T06:50Z",
+      "accepted_at": "2026-12-21T07:15Z",
+      "promise_at": "2026-12-21T14:00Z",
+      "deadline_at": "2026-12-22T12:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 21 06:50",
+          "title": "Transfer requested",
+          "detail": "Tier 1 to Platform team"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 21 07:15",
+          "title": "Accepted by A. Haddad",
+          "detail": "Limits cache suspected"
+        }
+      ]
+    },
+    {
+      "id": "CS-48162",
+      "subject": "Shared room calendars missing events",
+      "account": "Northgate Housing",
+      "stage": "Accepted",
+      "from": "Tier 2 EMEA",
+      "to": "Integrations team",
+      "owner": "R. Okafor",
+      "proposed": null,
+      "requested_at": "2026-12-20T14:40Z",
+      "accepted_at": "2026-12-20T15:30Z",
+      "promise_at": "2026-12-21T16:00Z",
+      "deadline_at": "2026-12-23T09:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 20 14:40",
+          "title": "Transfer requested",
+          "detail": "Tier 2 to Integrations team"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 20 15:30",
+          "title": "Accepted by R. Okafor",
+          "detail": "Linked to ENG-1450 follow-up"
+        }
+      ]
+    },
+    {
+      "id": "CS-48155",
+      "subject": "Bulk user import rejected",
+      "account": "Atlas Freight",
+      "stage": "Accepted",
+      "from": "Tier 1 Americas",
+      "to": "Imports team",
+      "owner": "J. Moreno",
+      "proposed": null,
+      "requested_at": "2026-12-20T10:20Z",
+      "accepted_at": "2026-12-20T11:00Z",
+      "promise_at": "2026-12-22T10:00Z",
+      "deadline_at": "2026-12-22T17:00Z",
+      "clock": "Running",
+      "waiting_on": null,
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 20 10:20",
+          "title": "Transfer requested",
+          "detail": "Tier 1 to Imports team"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 20 11:00",
+          "title": "Accepted by J. Moreno",
+          "detail": "Waiting on a sample file"
+        }
+      ]
+    },
+    {
+      "id": "CS-48098",
+      "subject": "Sign-in codes delayed for travellers in Brazil",
+      "account": "Bluebird Travel",
+      "stage": "Waiting externally",
+      "from": "Tier 2 Americas",
+      "to": "Accounts engineering",
+      "owner": "M. Lindqvist",
+      "proposed": null,
+      "requested_at": "2026-12-18T13:00Z",
+      "accepted_at": "2026-12-18T13:40Z",
+      "promise_at": "2026-12-21T15:00Z",
+      "deadline_at": null,
+      "clock": "Paused",
+      "waiting_on": "Messaging vendor",
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 18 13:40",
+          "title": "Accepted by M. Lindqvist",
+          "detail": "Carrier delay suspected"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 19 10:15",
+          "title": "Vendor ticket opened",
+          "detail": "Clock paused"
+        }
+      ]
+    },
+    {
+      "id": "CS-48120",
+      "subject": "Bank transfer not matched to an invoice",
+      "account": "Sable & Rowe",
+      "stage": "Waiting externally",
+      "from": "Tier 1 EMEA",
+      "to": "Billing",
+      "owner": "R. Singh",
+      "proposed": null,
+      "requested_at": "2026-12-19T09:10Z",
+      "accepted_at": "2026-12-19T09:45Z",
+      "promise_at": "2026-12-22T09:00Z",
+      "deadline_at": null,
+      "clock": "Paused",
+      "waiting_on": "Customer",
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 19 09:45",
+          "title": "Accepted by R. Singh",
+          "detail": "Remittance advice requested"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 19 09:50",
+          "title": "Waiting on the customer",
+          "detail": "Clock paused"
+        }
+      ]
+    },
+    {
+      "id": "CS-48141",
+      "subject": "Custom domain certificate still pending",
+      "account": "Kestrel Legal",
+      "stage": "Waiting externally",
+      "from": "Tier 1 EMEA",
+      "to": "Platform team",
+      "owner": "A. Haddad",
+      "proposed": null,
+      "requested_at": "2026-12-20T08:00Z",
+      "accepted_at": "2026-12-20T08:30Z",
+      "promise_at": "2026-12-23T09:00Z",
+      "deadline_at": null,
+      "clock": "Paused",
+      "waiting_on": "Customer",
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 20 08:30",
+          "title": "Accepted by A. Haddad",
+          "detail": "DNS record missing"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 20 08:45",
+          "title": "Waiting on the customer",
+          "detail": "Clock paused"
+        }
+      ]
+    }
+  ]
+}

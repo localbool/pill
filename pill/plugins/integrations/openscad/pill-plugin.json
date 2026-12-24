@@ -1,0 +1,115 @@
+{
+  "spec": 1,
+  "id": "dev.pill.openscad",
+  "name": "OpenSCAD",
+  "aliases": [
+    "openscad-mcp",
+    "CAD",
+    "STL",
+    "3MF",
+    "3D printing",
+    "BOSL2",
+    "Parametric modeling"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Code-built 3D parts, fit checks and print-ready exports",
+  "about": "Measures what it models, from clearances and hole fits to overhangs, so a part is checked before it is printed.",
+  "tags": [
+    "cad",
+    "modeling",
+    "printing",
+    "stl",
+    "parametric",
+    "assemblies",
+    "printing-3d",
+    "modeling-3d"
+  ],
+  "setup_url": "https://openscad.org/downloads.html",
+  "setup_note": "Install OpenSCAD 2021.01 or newer on this machine. Nothing to sign in to.",
+  "setup_steps": [
+    {
+      "text": "Install OpenSCAD 2021.01 or newer on this machine, so openscad is on its PATH or in /Applications on a Mac.",
+      "url": "https://openscad.org/downloads.html"
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/RobertCoop/openscad-mcp",
+  "binary_name": "openscad-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "0.6.1",
+    "package_spec": "openscad-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "openscad-mcp",
+    "env_overrides": {
+      "PYTHON_DOTENV_DISABLED": "1",
+      "FASTMCP_ENV_FILE": "",
+      "MCP_TRANSPORT": "",
+      "MCP_HOST": "",
+      "MCP_PORT": "",
+      "FASTMCP_CHECK_FOR_UPDATES": "off",
+      "FASTMCP_SHOW_SERVER_BANNER": "false",
+      "FASTMCP_TELEMETRY_MODE": "off"
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ],
+    "proxy_allowed": false
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": [
+      "check",
+      "--help"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "OpenSCAD (MCP): render and export .scad models (STL, 3MF), measure, check clearances and printability, validate.",
+    "recommend_when": "Use for code-built 3D-printable parts: write .scad (BOSL2) models, render and export STL or 3MF, measure clearances, hole fits and overhangs, and check printability before printing. Not for artistic scenes (Blender) or GUI CAD (FreeCAD).",
+    "capability_tags": [
+      "cad",
+      "solid-modeling",
+      "printing",
+      "stl",
+      "assemblies",
+      "parametric",
+      "printing-3d"
+    ],
+    "quick_examples": [
+      "check_openscad: the installed OpenSCAD version and what it can export",
+      "render: PNG views of bracket.scad, views [\"front\", \"isometric\"]",
+      "measure mode=model: bounding box, volume and watertightness of bracket.scad",
+      "check mode=clearance: the gap between the lid and the box parts",
+      "export_model: bracket.scad to STL, output_path beside it (left out, a temp folder)"
+    ],
+    "safety_notes": [
+      "OpenSCAD can read any file the member can (include, use, import, surface), and this server has no path allow-list set: render only .scad files from the member's own projects.",
+      "Three calls change files: export_model writes where output_path points and overwrites a file already there, model with action \"delete\" deletes a .scad file, and validate with autofix true rewrites a .scad file in place. Confirm with the member before deleting, rewriting or replacing a file.",
+      "Renders stop after 300 seconds everywhere. The 4 GB memory cap per OpenSCAD process applies on Linux only (macOS and Windows run without one), so start big models at low quality."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "spec": 2,
+  "template_id": "customer_support.customer_issues",
+  "template_version": "1.0.0",
+  "niche": "customer_support",
+  "title": "Customer Issues",
+  "icon": "bug",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "issues",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "work_items",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "reports",
+      "contract": "comms.inbox@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "customer_support.bug_follow_up",
+  "summary": "Customer reports grouped by the engineering issue behind them, with the customers still owed an update once a fix ships."
+}

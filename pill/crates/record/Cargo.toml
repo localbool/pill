@@ -1,0 +1,32 @@
+[package]
+name = "pill-record"
+description = "The record: validation, reducers, the SQLite store and the change feed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pill-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { workspace = true, features = ["hooks"] }
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+sha2.workspace = true
+# Claim tokens: 256 bits from the OS, never a predictable id.
+getrandom.workspace = true
+# A URL parser for an address of the owner's own (already in the tree, through tungstenite).
+http = "1"
+
+[features]
+# A build one schema step ahead (version 6: every event's kind backfilled
+# into an index of its own). Only for the upgrade tests, which need two
+# hubs whose records differ by a real migration; never in a release.
+next-schema = []
+
+[dev-dependencies]
+proptest.workspace = true
+schemars.workspace = true
+ulid.workspace = true

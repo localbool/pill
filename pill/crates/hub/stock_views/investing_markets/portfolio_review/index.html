@@ -1,0 +1,1051 @@
+<main class="u-page iv" id="iv" data-layout="full"><header class="iv-top"><div class="iv-kpis" id="iv-kpis" role="tablist" aria-label="Filter"></div><div class="iv-src"><span class="iv-src-t" id="iv-src-t"></span><button type="button" class="u-btn quiet" id="iv-csv">Export CSV</button></div></header><div class="iv-split" id="iv-split"><section class="u-split-list iv-list" id="iv-list" aria-label="Portfolio grid"><div class="iv-tool"><div class="iv-bar"><div class="u-seg" id="iv-kseg" role="group" aria-label="Metric"></div><div id="iv-filter"></div></div><div class="iv-ch" id="iv-cols" aria-hidden="true"></div></div><div class="iv-rows" id="iv-rows"></div></section><aside class="u-split-detail iv-insp" id="iv-insp" aria-label="Selected company and month"></aside></div></main>
+<style>
+/* Page: the summary strip is the filter, then the register and its inspector fill the frame. Tone steps, no outlines. */
+.u-page.iv { gap: 0; padding-bottom: 0; }
+/* Every figure keeps its digits in columns, wherever it stands. */
+.u-page.iv * { font-variant-numeric: tabular-nums; }
+.iv-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; border-bottom: 1px solid var(--u-rule); }
+.iv-kpis { display: flex; gap: 28px; min-width: 0; }
+.iv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; margin-bottom: -1px; padding: 4px 1px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); white-space: nowrap; cursor: pointer; }
+.iv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.iv-kpi:hover { color: var(--u-text); }
+.iv-kpi[aria-selected="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.iv-kpi:focus-visible { border-radius: 8px 8px 0 0; background: var(--u-step); }
+.iv-src { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-src > .u-btn { margin-inline-end: -3px; color: var(--u-text-2); }
+.iv-src > .u-btn:hover { color: var(--u-text); }
+.iv-src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv-src-t > :first-child { color: var(--u-text); }
+/* Joined facts keep air around their middots: the face's own space is narrow. */
+.iv-src-t, .iv-sec-a, .iv-call-m, .iv-tbl .s, .iv-check-s, .iv-insp .u-insp-lab, .iv-insp .u-tl-d { word-spacing: 0.12em; }
+.iv-call-r dd, .iv-tbl .t, .iv-insp .u-insp-kv dd { word-spacing: 0.06em; }
+
+/* Register: a sticky toolbar with its column heads, then two-line rows whose figures share one set of columns. */
+.iv-list { container-type: inline-size; container-name: iv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.iv-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.iv-bar { display: flex; align-items: center; gap: 12px; }
+.iv-bar > .u-seg { flex: none; }
+.iv-bar > .u-filterbar { flex: 1 1 180px; flex-wrap: nowrap; gap: 4px; }
+.iv-tool .u-filterbar-tabs, .iv-tool .u-filterbar-count { display: none; }
+.iv-tool .u-filterbar-q { max-width: none; }
+.iv-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.iv-tool .u-filterbar-q > .u-input { padding-inline: 38px 40px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.iv-tool .u-filterbar-q > .u-input:hover, .iv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.iv-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 8px; border: 0; background: var(--u-step); }
+.iv-ch, .iv-row { display: grid; grid-template-columns: var(--iv-cols, minmax(0, 1fr)); column-gap: 16px; }
+.iv-ch { padding: 12px 14px 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: end; }
+.iv-ch > :first-child { text-align: start; }
+.iv-ch:empty { display: none; }
+.iv-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 0 20px; }
+.iv-gh { display: flex; align-items: baseline; gap: 8px; padding: 14px 14px 4px; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.iv-gh > .u-num { color: var(--u-text-2); font-weight: 400; }
+.iv-gh:first-child { padding-top: 4px; }
+.iv-row { align-items: start; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
+.iv-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, transparent); }
+.iv-row[aria-selected="true"] { background: var(--u-panel); }
+.iv-row:focus-visible { background: var(--u-step); }
+.iv-row[data-muted] .iv-rt { color: var(--u-text-2); font-weight: 500; }
+.iv-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv-rt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.iv-toks { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; }
+.iv-rs { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-rs > .u-mono { font-size: 11.5px; }
+/* A cell of the row: its value, then what qualifies it. */
+.iv-c { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; text-align: end; }
+.iv-c1 { color: var(--u-text); font: 500 13px/20px var(--u-sans); }
+.iv-c1.m { font: 400 12.5px/20px var(--u-mono); white-space: nowrap; }
+.iv-c2 { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-c[data-none] > .iv-c1, .iv-row[data-muted] .iv-c1 { color: var(--u-text-2); font-weight: 400; }
+.iv-rest { display: contents; }
+.iv-ld { display: none; }
+.iv-chev { display: none; align-self: center; width: 7px; height: 7px; border: solid var(--u-text-2); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.iv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* State said in words, by weight and tone: no outline, no dot, no fill. The fault colour is one word at most. */
+.iv-tok { display: inline-flex; align-items: center; gap: 0.28em; min-width: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.iv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.iv-tok[data-tone="fault"], .iv-fw { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: a memo page. One strong action and quiet ones, then sections parted by a hairline and room. */
+.iv-insp { padding: 0 12px 24px 24px; }
+.iv-insp .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 6px; padding: 12px 0 18px; background: var(--u-ground); }
+.iv-insp .u-insp-meta { flex-wrap: nowrap; }
+.iv-insp .u-insp-meta > .iv-toks { flex: 1 1 auto; gap: 2px 12px; }
+.iv-insp .u-insp-title { font-size: 18px; }
+.iv-insp .u-insp-acts { padding-top: 8px; }
+.iv-more { flex: none; margin-inline-end: -12px; color: var(--u-text-2); }
+.iv-caret { flex: none; width: 6px; height: 6px; margin: -3px 1px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.iv-p { max-width: 62ch; color: var(--u-text); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
+.iv-sec-a { color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; }
+
+/* A decision waiting: a quiet accent on its edge, aligned rows, its own actions under them. No box. */
+.iv-call { display: flex; flex-direction: column; gap: 10px; margin: 0 0 22px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 55%, var(--u-rule)); }
+.iv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.iv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.iv-call-t { font-weight: 600; color: var(--u-text); }
+.iv-call-m { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-call-r { display: grid; grid-template-columns: minmax(76px, max-content) minmax(0, 1fr); gap: 5px 16px; margin: 0; }
+.iv-call-r dt { color: var(--u-text-2); }
+.iv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.iv-call-a { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.u-insp-link[data-off] { cursor: default; }
+.u-insp-link[data-off]:hover { background: none; }
+.u-insp-link[data-off] > :nth-child(2) { color: var(--u-text-2); }
+
+/* Figures in the inspector: numbers to the end in one mono, rows parted by space, one rule only above a total. */
+.iv-tbl { width: 100%; border-collapse: collapse; }
+.iv-tbl th { padding: 0 0 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: start; white-space: nowrap; }
+.iv-tbl td { padding: 5px 0; vertical-align: baseline; }
+.iv-tbl .n { padding-inline-start: 10px; text-align: end; font-family: var(--u-mono); font-size: 12.5px; white-space: nowrap; }
+.iv-tbl th.n { font-family: var(--u-sans); font-size: 12px; }
+.iv-tbl .n.t { font-family: var(--u-sans); font-size: 13px; }
+.iv-tbl .n.q { color: var(--u-text-2); }
+.iv-tbl .s { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-tbl tr.iv-total td { padding-top: 8px; border-top: 1px solid var(--u-rule); font-weight: 600; }
+.iv-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.iv-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; }
+.iv-check-t { min-width: 0; overflow-wrap: break-word; }
+.iv-check-s { grid-column: 1; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-check > .iv-tok { grid-column: 2; grid-row: 1; }
+
+/* A narrow register: name and figure on the first line, the rest under them; no column heads. */
+.iv[data-narrow] .iv-chev { display: block; }
+.iv[data-narrow] .iv-ch, .iv[data-narrow] .iv-row { grid-template-columns: var(--iv-cols, minmax(0, 1fr)) 8px; }
+@container iv-list (max-width: 559px) {
+  .iv .iv-ch { display: none; }
+  .iv .iv-bar { flex-wrap: wrap; gap: 8px; }
+  .iv .iv-row, .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 11px 12px; }
+  .iv[data-narrow] .iv-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+  .iv .iv-chev { grid-column: 3; grid-row: 1 / span 2; }
+  .iv .iv-rest { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .iv .iv-rest:empty { display: none; }
+  .iv .iv-rest > .iv-c { flex-direction: row; align-items: baseline; gap: 8px; text-align: start; }
+  .iv .iv-rest > .iv-c[data-none] { display: none; }
+  .iv .iv-rest .iv-c1 { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+  .iv .iv-ld { display: inline; }
+  .iv .iv-gh { padding-inline: 12px; }
+  .iv .iv-wide { display: none; }
+  .iv .iv-rs { column-gap: 8px; }
+}
+
+/* Phone: the register alone; an item opens on its own screen, a bar at its top and its actions at its foot. */
+.iv-pbar, .iv-pfoot { display: none; }
+.iv[data-narrow] .iv-top { border-bottom: 0; }
+.iv[data-narrow] .iv-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 8px; width: 100%; border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-kpi { flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; min-height: 56px; padding: 2px 0 8px; font-size: 12.5px; line-height: 16px; }
+.iv[data-narrow] .iv-src { width: 100%; padding-top: 10px; }
+.iv[data-narrow] .iv-src > .u-btn, .iv[data-narrow] .iv-cov { display: none; }
+.iv[data-narrow] .iv-src-t { white-space: normal; }
+.iv[data-narrow] .iv-list { padding-inline-end: 0; }
+.iv[data-narrow] .iv-tool { padding-top: 10px; }
+.u-page.iv[data-narrow][data-detail] { padding-top: 0; }
+.iv[data-narrow][data-detail] .iv-top { display: none; }
+.iv[data-narrow] .iv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.iv[data-narrow] .iv-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.iv[data-narrow] .u-insp-head { position: static; padding: 6px 0 18px; }
+.iv[data-narrow] .iv-more { margin-inline-end: 0; }
+.iv[data-narrow] .u-insp-meta, .iv[data-narrow] .u-insp-acts { display: none; }
+.iv[data-narrow] .iv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)) 8px; padding: 0 4px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.iv[data-narrow] .iv-pbar > .iv-pid { font: 600 13px/1 var(--u-mono); }
+.iv[data-narrow] .iv-pbar > :first-child { justify-self: start; }
+.iv[data-narrow] .iv-pbar > :last-child { justify-self: end; }
+.iv[data-narrow] .iv-pfoot { display: flex; margin-top: auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn { flex: 0 0 auto; }
+.iv[data-narrow] .iv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.iv[data-narrow] .u-insp-link, .iv[data-narrow] .iv-call-a > .u-btn, .iv[data-narrow] .iv-more { min-height: 44px; }
+/* An item with little to say still keeps its actions at the screen's foot. */
+html:has(.iv[data-narrow][data-detail]) { height: 100%; }
+html:has(.iv[data-narrow][data-detail]) body { display: grid; grid-template-columns: minmax(0, 1fr); }
+.iv[data-narrow][data-detail] .iv-split { flex: 1 1 auto; }
+.iv[data-narrow][data-detail] .iv-insp { display: flex; flex-direction: column; }
+
+/* Company by month: figures in one mono on shared right edges; what is off about a figure is a lettered note in its
+   margin, as a statement prints it. The chosen company is one tone, its chosen month the next. */
+.iv-mx { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.iv-mx thead th { padding: 8px 14px 6px 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: end; vertical-align: bottom; }
+.iv-mx thead th.iv-co { width: 33%; padding-inline: 14px 0; text-align: start; }
+.iv-mx tbody th, .iv-mx tbody td { padding: 0; font-weight: 400; text-align: start; }
+.iv-mx tbody tr:hover > * { background: color-mix(in srgb, var(--u-panel) 55%, transparent); }
+.iv-mx tbody tr[data-on] > * { background: var(--u-panel); }
+.iv-mx tbody tr > :first-child { border-start-start-radius: 12px; border-end-start-radius: 12px; }
+.iv-mx tbody tr > :last-child { border-start-end-radius: 12px; border-end-end-radius: 12px; }
+.iv-co-b { display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-height: 50px; padding: 6px 4px 6px 14px; border: 0; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.iv-co-n { font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.iv-co-s { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-co-s > .u-mono { font-size: 11.5px; }
+.iv-cell { position: relative; display: flex; align-items: center; justify-content: flex-end; width: 100%; min-height: 36px; padding: 0 14px 0 4px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text); font: 400 12.5px/1 var(--u-mono); cursor: pointer; }
+.iv-cell:hover { background: var(--u-step); }
+.iv-cell:focus-visible { background: var(--u-step); }
+.iv-cell[data-state="none"] { color: var(--u-text-2); }
+.iv-cell[data-state="late"] { font: 600 12px/1 var(--u-sans); }
+.iv-cell[data-on] { background: var(--u-step); font-weight: 600; }
+.iv-fn { position: absolute; inset-inline-start: calc(100% - 12px); top: 50%; margin-top: -11px; color: var(--u-text); font: 600 10px/10px var(--u-sans); }
+.iv-cell[data-state="disputed"] > .iv-fn { color: var(--u-fault); }
+.iv-cell[data-state="reviewed"] > .iv-fn { color: var(--u-text-2); font-weight: 400; }
+.iv-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 14px 14px 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.iv-legend b { margin-inline-end: 5px; color: var(--u-text); font-weight: 600; }
+
+/* The chosen metric, month by month: the open month is the one toned row. */
+.iv-mt { width: calc(100% + 20px); margin-inline: -10px; border-collapse: separate; border-spacing: 0; }
+.iv-mt tr > :first-child { padding-inline-start: 10px; border-start-start-radius: 8px; border-end-start-radius: 8px; }
+.iv-mt tr > :last-child { padding-inline-end: 10px; border-start-end-radius: 8px; border-end-end-radius: 8px; }
+.iv-mt tr[data-on] > td { background: var(--u-panel); font-weight: 600; }
+.iv-mt .iv-pb { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.iv-mt .iv-pb:hover { text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 3px; }
+.iv-mt .s { font-weight: 400; }
+
+@container iv-list (max-width: 559px) {
+  .iv .iv-bar > .u-seg { flex: 1 1 100%; }
+  .iv .iv-bar > .u-seg > button { flex: 1 1 0; min-width: 0; padding: 0 6px; }
+  .iv .iv-mx [data-old] { display: none; }
+  .iv .iv-mx thead th.iv-co { width: 42%; padding-inline-start: 12px; }
+  .iv .iv-mx tbody tr > td:has(+ [data-old]) { border-start-end-radius: 12px; border-end-end-radius: 12px; }
+  .iv .iv-co-b { padding-inline-start: 12px; }
+}
+.iv[data-narrow] .iv-bar > .u-seg { overflow: visible; }
+.iv[data-narrow] .iv-bar > .u-seg > button { min-height: var(--u-tap); }
+.iv[data-narrow] .iv-cell, .iv[data-narrow] .iv-mt .iv-pb { min-height: 44px; }
+.iv[data-narrow] .iv-mt td { padding-block: 0; vertical-align: middle; }
+.iv[data-narrow] .iv-mt td > .s { margin: -8px 0 8px; }
+</style>
+<script>
+(function () {
+/* The sample this View draws until its slot has rows: its sample.json, made up and deterministic. */
+var SAMPLE = /*sample:begin*/{"source":{"label":"Sample data","revision":"rev 14","coverage":"12 companies · Jul–Dec","as_of":"Dec 21 09:40 UTC","today":"2026-12-21"},"periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"companies":[{"id":"NRV","code":"NRV","name":"Norvik Pay","currency":"USD","fund":"Fund II","lead":"R. Okafor","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[6200,5770,5370,4940,4540,null],"burn":[410,430,400,430,400,null],"arr":[3100,3220,3350,3490,3630,null]},"received":["2026-08-03","2026-09-04","2026-10-05","2026-11-06","2026-12-07",null],"links":[{"kind":"thread","title":"Norvik Q4 board prep"},{"kind":"outcome","title":"Fund II quarterly report"}],"history":[{"id":"h1","at":"Nov 6","title":"October update received","detail":"Cash 5,280"},{"id":"h2","at":"Dec 9","title":"October restated in November update","detail":"Cash −340 · rev 2"},{"id":"h3","at":"Dec 9","title":"Q3 runway review reopened","detail":""}]},{"id":"FRL","code":"FRL","name":"Ferrous Labs","currency":"USD","fund":"Fund II","lead":"R. Okafor","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[3900,3650,3370,3120,2850,null],"burn":[270,250,280,250,270,null],"arr":[1450,1540,1630,1730,1830,null]},"received":["2026-08-06","2026-09-07","2026-10-08","2026-11-09","2026-12-10",null],"links":[],"history":[{"id":"h1","at":"Dec 10","title":"November update received","detail":""}]},{"id":"KST","code":"KST","name":"Kestrel Mesh","currency":"EUR","fund":"Fund II","lead":"S. Varga","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[5400,5050,4730,4390,4060,null],"burn":[320,350,320,340,330,null],"arr":[2700,2780,2860,2950,3040,null]},"received":["2026-08-09","2026-09-10","2026-10-11","2026-11-03","2026-12-04",null],"links":[],"history":[{"id":"h1","at":"Oct 11","title":"September update received","detail":""},{"id":"h2","at":"Nov 6","title":"September ARR restated","detail":"−70 · rev 2"}]},{"id":"ARB","code":"ARB","name":"Arbor Lane","currency":"USD","fund":"Fund II","lead":"S. Varga","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[8800,8290,7750,7230,6690,null],"burn":[550,510,540,520,540,null],"arr":[6900,7070,7250,7430,7620,null]},"received":["2026-08-03","2026-09-04","2026-10-05","2026-11-06","2026-12-07",null],"links":[],"history":[{"id":"h1","at":"Dec 7","title":"November update received","detail":""}]},{"id":"PLC","code":"PLC","name":"Pellucid AI","currency":"USD","fund":"Fund II","lead":"L. Fischer","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[4100,3710,3330,2930,null,null],"burn":[370,390,380,400,null,null],"arr":[900,980,1070,1170,null,null]},"received":["2026-08-06","2026-09-07","2026-10-08","2026-11-09",null,null],"links":[{"kind":"thread","title":"Pellucid follow-up"}],"history":[{"id":"h1","at":"Nov 9","title":"October update received","detail":""},{"id":"h2","at":"Dec 15","title":"November update due","detail":""}]},{"id":"WRN","code":"WRN","name":"Wrenfield Bio","currency":"USD","fund":"Fund II","lead":"L. Fischer","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[11200,10510,9790,9120,8390,null],"burn":[710,690,720,670,730,null],"arr":[400,410,420,420,430,null]},"received":["2026-08-09","2026-09-10","2026-10-11","2026-11-03","2026-12-04",null],"links":[],"history":[{"id":"h1","at":"Dec 4","title":"November update received","detail":""}]},{"id":"MRL","code":"MRL","name":"Marlow Freight","currency":"USD","fund":"Fund II","lead":"R. Okafor","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[3600,3350,3120,2870,2630,null],"burn":[240,250,230,250,240,null],"arr":[2200,2270,2330,2400,2480,null]},"received":["2026-08-03","2026-09-04","2026-10-05","2026-11-06","2026-12-07",null],"links":[{"kind":"thread","title":"Marlow cash reconciliation"}],"history":[{"id":"h1","at":"Dec 7","title":"November update received","detail":""},{"id":"h2","at":"Dec 10","title":"Ledger export compared","detail":"Difference +125"}]},{"id":"CND","code":"CND","name":"Cinder Health","currency":"EUR","fund":"Fund II","lead":"S. Varga","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[2900,2700,2480,2270,null,null],"burn":[220,200,220,210,null,null],"arr":[1300,1370,1430,1500,null,null]},"received":["2026-08-06","2026-09-07","2026-10-08","2026-11-09",null,null],"links":[],"history":[{"id":"h1","at":"Nov 9","title":"October update received","detail":""},{"id":"h2","at":"Dec 15","title":"November update due","detail":""}]},{"id":"OMB","code":"OMB","name":"Ombra Energy","currency":"EUR","fund":"Fund II","lead":"L. Fischer","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[7600,7120,6680,6220,5770,null],"burn":[440,480,440,460,450,null],"arr":[0,0,0,0,0,null]},"received":["2026-08-09","2026-09-10","2026-10-11","2026-11-03","2026-12-04",null],"links":[],"history":[{"id":"h1","at":"Dec 4","title":"November update received","detail":""}]},{"id":"HLY","code":"HLY","name":"Halyard Security","currency":"USD","fund":"Fund II","lead":"R. Okafor","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[5100,4690,4260,3840,3400,null],"burn":[450,410,430,420,440,null],"arr":[3800,3950,4110,4270,4450,null]},"received":["2026-08-03","2026-09-04","2026-10-05","2026-11-06","2026-12-07",null],"links":[],"history":[{"id":"h1","at":"Nov 6","title":"October update received","detail":""},{"id":"h2","at":"Nov 14","title":"Ledger export compared","detail":"Difference −45"}]},{"id":"JNP","code":"JNP","name":"Juniper Ledger","currency":"USD","fund":"Fund II","lead":"S. Varga","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted to Oct, recognized from Nov"},"series":{"cash":[4700,4390,4090,3780,3490,null],"burn":[290,310,300,310,290,null],"arr":[2500,2630,2760,2890,3040,null]},"received":["2026-08-06","2026-09-07","2026-10-08","2026-11-09","2026-12-10",null],"links":[],"history":[{"id":"h1","at":"Dec 10","title":"November update received","detail":"ARR basis changed"}]},{"id":"SLK","code":"SLK","name":"Selkie Robotics","currency":"EUR","fund":"Fund II","lead":"L. Fischer","periods":["2026-07","2026-08","2026-09","2026-10","2026-11","2026-12"],"basis":{"cash":"Bank balance, month end","burn":"Net burn, operating","arr":"Contracted ARR"},"series":{"cash":[9300,8690,8060,13470,12820,null],"burn":[630,610,630,590,650,null],"arr":[1900,2030,2180,2330,2490,null]},"received":["2026-08-09","2026-09-10","2026-10-11","2026-11-03","2026-12-04",null],"links":[],"history":[{"id":"h1","at":"Dec 4","title":"November update received","detail":""}]}],"exceptions":[{"id":"EX-01","company":"NRV","period":"2026-10","kpi":"cash","kind":"restated","from_rev":1,"to_rev":2,"prior":5280,"value":4940,"on":"2026-12-09","reason":"Deferred revenue reclassified out of cash","reopens":"Q3 runway review","source":"November update · p. 2"},{"id":"EX-02","company":"KST","period":"2026-09","kpi":"arr","kind":"restated","from_rev":1,"to_rev":2,"prior":2930,"value":2860,"on":"2026-11-06","reason":"A churned contract backdated to September","reopens":"Q3 retention check","source":"October update · p. 3"},{"id":"EX-03","company":"MRL","period":"2026-11","kpi":"cash","kind":"disputed","value":2630,"ledger":2505,"on":"2026-12-08","source":"November update · p. 1","entries":[["Opening, Oct 31",2870],["Receipts",180],["Payments",-545]]},{"id":"EX-04","company":"HLY","period":"2026-10","kpi":"burn","kind":"disputed","value":420,"ledger":465,"on":"2026-11-10","source":"October update · p. 2","entries":[["Payroll",290],["Vendors",130],["Rent and other",45]]},{"id":"EX-05","company":"JNP","period":"2026-11","kpi":"arr","kind":"basis","value":3040,"basis_prior":"Contracted ARR","basis_now":"Recognized ARR","on":"2026-12-05","source":"November update · p. 4"},{"id":"EX-06","company":"PLC","period":"2026-11","kpi":"all","kind":"late","due":"2026-12-15","last":"2026-10"},{"id":"EX-07","company":"CND","period":"2026-11","kpi":"all","kind":"late","due":"2026-12-15","last":"2026-10"}]}/*sample:end*/;
+"use strict";
+var D = SAMPLE;
+var MINUS = "\u2212";
+var DASH = "\u2013";
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) {
+  var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button";
+  if (iconName) b.append(icon(iconName));
+  var menu = / \u25be$/.test(label);
+  b.append(document.createTextNode(menu ? label.slice(0, -2) : label));
+  if (menu) b.append(el("span", "iv-caret"));
+  b.addEventListener("click", function (e) { e.stopPropagation(); run(); });
+  return b;
+};
+var tok = function (text, tone) { var t = el("span", "iv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* A state whose one alarming word alone wears the fault colour; the rest of the token stays quiet. */
+var tokWord = function (word, rest, before) {
+  var t = el("span", "iv-tok"); t.setAttribute("data-tone", "strong");
+  var w = el("span", "iv-fw", word);
+  /* Separate spans, spaced by the token's gap: a flex box drops a text node's edge spaces. */
+  if (before) t.append(el("span", null, rest), w); else { t.append(w); if (rest) t.append(el("span", null, rest)); }
+  return t;
+};
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+/* Words joined by a middot, the empty ones left out: never a dangling separator. */
+var join = function (parts) { return parts.filter(function (p) { return p !== null && p !== undefined && String(p).trim() !== ""; }).join(" \u00b7 "); };
+/* Facts side by side, parted by space: they wrap whole, with no separator left hanging at a line's end. */
+var toks = function (parts, cls) {
+  var w = el("span", "iv-toks" + (cls ? " " + cls : ""));
+  parts.forEach(function (p) { if (p || p === 0) w.append(typeof p === "object" ? p : el("span", null, String(p))); });
+  return w;
+};
+var num = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var f = Math.abs(n).toFixed(dp || 0).split(".");
+  f[0] = f[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return (n < 0 ? MINUS : "") + f.join(".");
+};
+var signed = function (n, dp) {
+  if (n === null || n === undefined || typeof n !== "number" || !isFinite(n)) return DASH;
+  var r = Number(n.toFixed(dp || 0));
+  return r === 0 ? num(0, dp) : (r > 0 ? "+" : MINUS) + num(Math.abs(r), dp);
+};
+/* Dates are kept as `YYYY-MM-DD` (date-only facts stay date-only). */
+var ymd = function (s) { var p = String(s).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2] || 1); };
+var days = function (a, b) { return Math.round((ymd(b) - ymd(a)) / 864e5); };
+var dayLabel = function (s) { if (!s) return ""; var p = String(s).split("-"); return p.length < 3 || !MON[+p[1] - 1] ? String(s) : MON[+p[1] - 1] + " " + (+p[2]); };
+var dowLabel = function (s) { return DOW[new Date(ymd(s)).getUTCDay()] + " " + dayLabel(s); };
+var monthLabel = function (s) { var p = String(s).split("-"); return MON[+p[1] - 1] + " " + p[0]; };
+var addDays = function (s, n) { var d = new Date(ymd(s) + n * 864e5); return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0"); };
+var TODAY = D.source.today;
+/* A field cut to the bridge's limit on a word, never past it; null and undefined are empty. */
+var clip = function (v, most) {
+  if (v === null || v === undefined) return "";
+  var s = String(v).replace(/\s+/g, " ").trim();
+  if (s.length <= most) return s;
+  var cut = s.slice(0, most - 1); var at = cut.lastIndexOf(" ");
+  return (at > most * 0.6 ? cut.slice(0, at) : cut) + "\u2026";
+};
+/* A write's idempotency key: fresh for every intent, never the row's id. */
+var freshKey = function () {
+  var c = typeof crypto !== "undefined" && crypto.getRandomValues ? crypto.getRandomValues(new Uint32Array(3)) : [Math.random() * 4294967296, Math.random() * 4294967296, Date.now()];
+  return "w-" + Array.prototype.map.call(c, function (n) { return (n >>> 0).toString(36); }).join("-");
+};
+var pad2 = function (n) { return String(n).padStart(2, "0"); };
+var todayIso = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var clock = function () { var d = new Date(); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var whenLabel = function (iso) { var d = new Date(iso); return isNaN(d.getTime()) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var plural = function (n, one, many) { var a = Math.abs(n); return a === 1 ? one : many; };
+/* A row's cell: its value, then what qualifies it (words or a token). `lead` and `tail` are the column's name, said
+   only where a narrow row has no column heads. With neither value nor note it is a quiet dash. */
+var cell = function (value, note, o) {
+  o = o || {};
+  var c = el("div", "iv-c"), v = el("span", "iv-c1" + (o.mono ? " m" : "")), none = value === null || value === undefined || value === "";
+  if (none && !note) c.setAttribute("data-none", "");
+  if (o.lead && !none) v.append(el("span", "iv-ld", o.lead + " "));
+  v.append(document.createTextNode(none ? DASH : value));
+  if (o.tail && !none) v.append(el("span", "iv-ld", " " + o.tail));
+  c.append(v);
+  if (note) c.append(typeof note === "object" ? note : el("span", "iv-c2", String(note)));
+  return c;
+};
+
+
+var CO = D.companies;
+var EX = D.exceptions;
+var P = D.periods;
+var EDIT = { reviewed: {}, accepted: {} };
+var KPI = [["cash", "Cash"], ["burn", "Net burn"], ["runway", "Runway"], ["arr", "ARR"]];
+var KNAME = { cash: "Cash", burn: "Net burn", runway: "Runway", arr: "ARR" };
+var sel = { period: "2026-10", kpi: "cash" };
+var due = function (p) { var y = +p.slice(0, 4), m = +p.slice(5) + 1; if (m > 12) { m = 1; y++; } return y + "-" + String(m).padStart(2, "0") + "-15"; };
+var exAt = function (c, p, k) { return EX.filter(function (x) { return x.company === c.id && x.period === p && (x.kpi === "all" || x.kpi === k || (k === "runway" && (x.kpi === "cash" || x.kpi === "burn"))); })[0] || null; };
+var exOf = function (c) { return EX.filter(function (x) { return x.company === c.id; }); };
+var open = function (x) { return !EDIT.reviewed[x.id]; };
+var raw = function (c, k, i) { var v = c.series[k] ? c.series[k][i] : null; return typeof v === "number" && isFinite(v) ? v : null; };
+/* Runway is cash over net burn; with no burn (cash-positive) it has no runway to count, which is not a missing report. */
+var positive = function (c, i) { var b = raw(c, "burn", i); return raw(c, "cash", i) !== null && b !== null && b <= 0; };
+var val = function (c, k, i) {
+  if (k === "runway") { var cash = raw(c, "cash", i), b = raw(c, "burn", i); return cash === null || b === null || b <= 0 ? null : cash / b; }
+  return raw(c, k, i);
+};
+var shownVal = function (c, k, i) { if (k === "runway" && positive(c, i)) return "No burn"; var v = val(c, k, i); return v === null ? null : k === "runway" ? num(v, 1) : num(v); };
+var LEDGER = null;
+/* The ledger's postings for a company and month: account refs named by the company's code (e.g. NRV:cash), in k. */
+/* Minor units per currency (ISO 4217 exponents): most have 2, these have 0 or 3. */
+var EXP = { JPY: 0, KRW: 0, VND: 0, CLP: 0, ISK: 0, HUF: 2, BHD: 3, KWD: 3, OMR: 3, JOD: 3, TND: 3 };
+/* The ledger's postings for a company and month: only accounts the company's own row names ("ledger_accounts"), by
+   exact id; amounts in thousands of their own currency. */
+var postings = function (c, p) {
+  if (!LEDGER || !c.ledger_accounts.length) return null;
+  return LEDGER.filter(function (e) { return c.ledger_accounts.indexOf(String(e.account_ref || "")) >= 0 && String(e.posted_on || "").slice(0, 7) === p; })
+    .map(function (e) {
+      var n = Number(e.amount_minor), cur = String(e.currency || c.currency || "").toUpperCase(), x = cur in EXP ? EXP[cur] : 2;
+      return [join([dayLabel(String(e.posted_on).slice(0, 10)), e.account_ref, cur && cur !== c.currency ? cur : null]), isFinite(n) ? n / Math.pow(10, x) / 1000 : null, cur || c.currency];
+    });
+};
+/* A figure's note, lettered as a statement prints it; the legend under the grid spells each out. */
+var NOTE = { restated: "r", disputed: "d", basis: "b" };
+/* The three months a narrow grid has room for: the last ones anything is reported or owed in. */
+var win = [0, 0];
+var tight = function () { return listEl.clientWidth > 0 && listEl.clientWidth < 560; };
+var MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+var prevMonth = function (p) { var i = P.indexOf(p); return i > 0 ? monthLabel(P[i - 1]).slice(0, 3) : "prior month"; };
+var unit = function (c, k) { return k === "runway" ? "months" : c.currency + " k"; };
+var kind = function (x) { return x.kind === "late" ? "Late" : x.kind === "restated" ? "Restated" : x.kind === "disputed" ? "Disputed" : "Basis differs"; };
+var worst = function (c) { return exOf(c).filter(open)[0] || null; };
+var cellState = function (c, p, k) {
+  var i = P.indexOf(p), x = exAt(c, p, k);
+  if (x && !open(x)) return "reviewed";
+  if (x) return x.kind;
+  if (k === "runway" && positive(c, i)) return "ok";
+  /* Before a company's first reported month there is nothing owed: not tracked yet, never Late. */
+  if (val(c, k, i) === null && c.months && c.months.length && p < c.months[0]) return "none";
+  if (val(c, k, i) === null) return days(due(p), TODAY) > 0 ? "late" : "none";
+  return "ok";
+};
+var pickCompany = function (c) {
+  var x = worst(c) || exOf(c)[0];
+  if (x) { sel.period = x.period; if (x.kpi !== "all") sel.kpi = x.kpi; }
+  else { var i = P.length - 1; while (i > 0 && val(c, sel.kpi, i) === null) i--; sel.period = P[i]; }
+};
+var mark = function (r, x, on) {
+  EDIT.reviewed[x.id] = on || undefined; if (!on) delete EDIT.reviewed[x.id];
+  log(r, on ? "Marked reviewed" : "Reopened", kind(x) + " \u00b7 " + monthLabel(x.period) + (x.kpi === "all" ? "" : " " + KNAME[x.kpi]));
+  save(); redraw(); pill.toast(r.code + " \u00b7 " + (on ? "reviewed" : "reopened"));
+};
+var accept = function (r, x) {
+  Promise.resolve(pill.confirm({ title: "Accept the restatement?", body: monthLabel(x.period) + " " + KNAME[x.kpi] + " becomes " + num(x.value) + " from " + num(x.prior) + ". The original stays in history.", confirm: "Accept" })).then(function (ok) {
+    if (!ok) return;
+    EDIT.accepted[x.id] = true; EDIT.reviewed[x.id] = true;
+    log(r, "Restatement accepted", monthLabel(x.period) + " " + KNAME[x.kpi] + " " + num(x.prior) + " \u2192 " + num(x.value));
+    save(); redraw(); pill.toast("Restatement accepted");
+  }).catch(function () {});
+};
+
+/* The KPI switch above the grid. */
+var kseg = document.getElementById("iv-kseg");
+var drawSeg = function () {
+  kseg.textContent = "";
+  KPI.forEach(function (k) {
+    var b = el("button", null, k[1]); b.type = "button"; b.setAttribute("aria-pressed", String(sel.kpi === k[0]));
+    b.addEventListener("click", function () { sel.kpi = k[0]; drawSeg(); drawList(); drawInsp(); });
+    kseg.append(b);
+  });
+};
+
+var V = {
+  label: "Portfolio grid", noun: ["company", "companies"], back: "All companies", pick: "Pick a company", none: "No companies match",
+  search: "Search company or code\u2026", searchShort: "Search companies", storeKey: "portfolio_review_v1", csvName: "portfolio.csv",
+  first: "NRV",
+  rows: function () { return CO; },
+  kpis: [["all", "Companies"], ["late", "Late"], ["disputed", "Disputed"], ["restated", "Restated"]],
+  inTab: function (r, t) { return t === "all" || exOf(r).some(function (x) { return x.kind === t && open(x); }); },
+  text: function (r) { return r.code + " " + r.name + " " + r.lead + " " + r.currency; },
+  order: function (a, b) { var ea = worst(a) ? 0 : 1, eb = worst(b) ? 0 : 1; return ea - eb || (a.name < b.name ? -1 : 1); },
+  code: function (r) { return r.code; },
+  drawList: function () {
+    var rows = shown();
+    listEl.textContent = "";
+    if (!rows.length) { listEl.append(el("p", "iv-none", V.none)); return; }
+    if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; pickCompany(rows[0]); }
+    var t = el("table", "iv-mx"); t.setAttribute("aria-label", KNAME[sel.kpi] + " by company and month");
+    win[1] = P.length - 1;
+    while (win[1] > 2 && rows.every(function (r) { return cellState(r, P[win[1]], sel.kpi) === "none"; })) win[1]--;
+    win[0] = Math.max(0, win[1] - 2);
+    var old = function (i) { return i < win[0] || i > win[1]; };
+    /* The stub's head carries the unit, as a statement's does. */
+    var hr = el("tr"); var c0 = el("th", "iv-co", sel.kpi === "runway" ? "In months" : "In thousands"); c0.scope = "col"; hr.append(c0);
+    P.forEach(function (p, i) { var th = el("th", null, MON[+p.slice(5) - 1]); th.scope = "col"; if (old(i)) th.setAttribute("data-old", ""); hr.append(th); });
+    var th = el("thead"); th.append(hr); t.append(th);
+    var tb = el("tbody");
+    rows.forEach(function (r) {
+      var tr = el("tr"); if (r.id === state.sel) tr.setAttribute("data-on", "");
+      var h = el("th"); h.scope = "row";
+      var hb = el("button", "iv-co-b"); hb.type = "button"; hb.setAttribute("data-id", r.id);
+      var sub = el("span", "iv-co-s"); sub.append(el("span", "u-mono", r.code), document.createTextNode(r.currency));
+      var w = worst(r); if (w) sub.append(w.kind === "disputed" ? tokWord("Disputed", w.kpi === "all" ? "" : KNAME[w.kpi]) : tok(kind(w) + (w.kpi === "all" ? "" : " " + KNAME[w.kpi]), "strong"));
+      hb.append(el("span", "iv-co-n", r.name), sub);
+      hb.addEventListener("click", function () { pickCompany(r); select(r.id, true); });
+      h.append(hb); tr.append(h);
+      P.forEach(function (p, i) {
+        var td = el("td"); if (old(i)) td.setAttribute("data-old", "");
+        var st = cellState(r, p, sel.kpi);
+        var v = shownVal(r, sel.kpi, i);
+        var b = el("button", "iv-cell", st === "late" ? "Late" : v === null ? DASH : v); b.type = "button";
+        b.setAttribute("data-state", st);
+        var x = exAt(r, p, sel.kpi);
+        if (x && NOTE[x.kind] && v !== null) { var fn = el("span", "iv-fn", NOTE[x.kind]); fn.setAttribute("aria-hidden", "true"); b.append(fn); }
+        b.setAttribute("aria-label", r.name + ", " + monthLabel(p) + ", " + KNAME[sel.kpi] + ": " + (st === "late" ? "late" : v === null ? "not due" : v) + (st !== "ok" && st !== "late" && st !== "none" ? ", " + st : ""));
+        var on = r.id === state.sel && p === sel.period;
+        if (on) b.setAttribute("data-on", "");
+        b.tabIndex = on ? 0 : -1;
+        b.addEventListener("click", function () { sel.period = p; select(r.id, true); });
+        td.append(b); tr.append(td);
+      });
+      tb.append(tr);
+    });
+    t.append(tb);
+    t.addEventListener("keydown", function (e) {
+      var i = P.indexOf(sel.period), at = rows.findIndex(function (x) { return x.id === state.sel; });
+      if (e.key === "ArrowRight" && i < (tight() ? win[1] : P.length - 1)) sel.period = P[i + 1];
+      else if (e.key === "ArrowLeft" && i > (tight() ? win[0] : 0)) sel.period = P[i - 1];
+      else if (e.key === "ArrowDown" && at < rows.length - 1) state.sel = rows[at + 1].id;
+      else if (e.key === "ArrowUp" && at > 0) state.sel = rows[at - 1].id;
+      else if (e.key === "Enter") { select(state.sel, true); return; }
+      else return;
+      e.preventDefault(); select(state.sel, false);
+      var now = listEl.querySelector(".iv-cell[data-on]"); if (now) now.focus();
+    });
+    listEl.append(t);
+    var lg = el("div", "iv-legend");
+    [["r", "Restated"], ["d", "Disputed"], ["b", "Basis differs"], ["Late", "Report overdue"], [DASH, "Not due"], ["0", "Reported zero"]].forEach(function (k) {
+      var s = el("span"); s.append(el("b", null, k[0]), document.createTextNode(k[1])); lg.append(s);
+    });
+    listEl.append(lg);
+  },
+  step: function (by) {
+    var rows = shown(); var at = rows.findIndex(function (x) { return x.id === state.sel; });
+    var to = rows[Math.max(0, Math.min(rows.length - 1, at + by))]; if (!to) return;
+    pickCompany(to); select(to.id, false);
+  },
+  line: function (r) { return [r.code, monthLabel(sel.period), KNAME[sel.kpi], unit(r, sel.kpi)]; },
+  title: function (r) { return r.name; },
+  acts: function (r) {
+    var x = exAt(r, sel.period, sel.kpi);
+    if (!x) return [];
+    return open(x) ? [["Mark reviewed", function () { mark(r, x, true); }]] : [["Reopen", function () { mark(r, x, false); }]];
+  },
+  more: function (r) {
+    var x = exAt(r, sel.period, sel.kpi);
+    return x && x.kind === "restated" && !EDIT.accepted[x.id] ? [{ id: "acc", label: "Accept restatement", run: function () { accept(r, x); } }] : [];
+  },
+  callout: function (r) {
+    var x = exAt(r, sel.period, sel.kpi);
+    if (!x) return null;
+    var done = !open(x);
+    if (x.kind === "late") {
+      return { title: "Late report", meta: join(["Due " + dayLabel(x.due), word(days(x.due, TODAY), "day", "days") + " late", done ? "Reviewed" : null]),
+        rows: [["Last report", x.last ? monthLabel(x.last) : DASH], ["Missing", "Cash \u00b7 Net burn \u00b7 ARR"], ["Counted as", "Missing, not zero"]],
+        acts: done ? [] : [["Mark reviewed", function () { mark(r, x, true); }]] };
+    }
+    if (x.kind === "restated") {
+      var d = x.value - x.prior;
+      var fr = x.from_rev ? "rev " + x.from_rev : "Reported", tr2 = x.to_rev ? "rev " + x.to_rev : "Restated";
+      return { title: "Restated", meta: join([x.from_rev && x.to_rev ? fr + " \u2192 " + tr2 : null, x.on ? dayLabel(x.on) : null, done ? (EDIT.accepted[x.id] ? "Accepted" : "Reviewed") : null]),
+        rows: [["Reported" + (x.from_rev ? ", " + fr : ""), num(x.prior), true], ["Restated" + (x.to_rev ? ", " + tr2 : ""), num(x.value), true], ["Change", x.prior ? signed(d) + " (" + signed(d / x.prior * 100, 1) + "%)" : signed(d), true], ["Reason", x.reason || DASH], ["Reopens", x.reopens || DASH]],
+        acts: EDIT.accepted[x.id] ? [] : [["Accept restatement", function () { accept(r, x); }]].concat(done ? [] : [["Mark reviewed", function () { mark(r, x, true); }]]) };
+    }
+    if (x.kind === "disputed") {
+      return { title: "Ledger mismatch", tone: done ? null : "fault", meta: join([KNAME[x.kpi], monthLabel(x.period), done ? "Reviewed" : null]),
+        rows: [["Reported", num(x.value), true], ["Ledger", num(x.ledger), true], ["Difference", signed(x.value - x.ledger), true]],
+        acts: done ? [["Reopen", function () { mark(r, x, false); }]] : [["Mark reviewed", function () { mark(r, x, true); }]] };
+    }
+    return { title: "Basis differs", meta: join([monthLabel(x.period), done ? "Reviewed" : null]),
+      rows: [["Before", x.basis_prior || DASH], ["Now", x.basis_now || DASH], ["Change vs " + prevMonth(x.period), "Not compared"]],
+      acts: done ? [] : [["Mark reviewed", function () { mark(r, x, true); }]] };
+  },
+  body: function (r, box) {
+    var k = sel.kpi;
+    var vs = section(KNAME[k] + " \u00b7 " + unit(r, k), monthLabel(P[0]).slice(0, 3) + "\u2013" + monthLabel(P[P.length - 1]).slice(0, 3));
+    var t = el("table", "iv-tbl iv-mt");
+    var hr = el("tr"); hr.append(el("th", null, "Month"), el("th", "n", "Reported"), el("th", "n", "vs prior month"));
+    var th = el("thead"); th.append(hr); t.append(th);
+    var tb = el("tbody");
+    P.forEach(function (p, i) {
+      var tr = el("tr"); if (p === sel.period) tr.setAttribute("data-on", "");
+      var x = exAt(r, p, k), v = val(r, k, i), prev = i > 0 ? val(r, k, i - 1) : null, st = cellState(r, p, k);
+      var mcell = el("td"); var pb = el("button", "iv-pb", monthLabel(p)); pb.type = "button";
+      pb.addEventListener("click", function () { sel.period = p; select(r.id, false); });
+      mcell.append(pb);
+      if (x && x.kind === "restated" && k === x.kpi) mcell.append(el("span", "s", join([x.to_rev ? "rev " + x.to_rev : "Restated", "was " + num(x.prior)])));
+      if (x && x.kind === "basis") mcell.append(el("span", "s", x.basis_now));
+      var sv = shownVal(r, k, i);
+      var vcell = el("td", sv === "No burn" || v === null ? (st === "late" ? "n t" : "n t q") : "n", st === "late" ? "Late" : sv !== null ? sv : r.months && r.months.length && p < r.months[0] ? DASH : "Due " + dayLabel(due(p)));
+      var dp = k === "runway" ? 1 : 0;
+      var cmp = x && x.kind === "basis" ? "Not compared" : v === null || prev === null ? DASH : signed(v - prev, dp);
+      tr.append(mcell, vcell, el("td", cmp === "Not compared" ? "n t q" : "n", cmp));
+      tb.append(tr);
+    });
+    t.append(tb); vs.append(t); box.append(vs);
+    var x = exAt(r, sel.period, sel.kpi);
+    var live = postings(r, sel.period);
+    if (live && live.length) {
+      var mixed = live.some(function (e) { return e[2] !== live[0][2]; });
+      var ps = section("Ledger", join([monthLabel(sel.period), mixed ? "Thousands · mixed currencies" : (live[0][2] || r.currency) + " k"]));
+      var pt = el("table", "iv-tbl"); var pbd = el("tbody");
+      live.forEach(function (e) { var tr = el("tr"); tr.append(el("td", null, e[0]), el("td", "n", e[1] === null ? DASH : num(e[1], 1))); pbd.append(tr); });
+      /* Net postings per currency: amounts in different currencies are never added together. */
+      var sums = {};
+      live.forEach(function (e) { sums[e[2]] = (sums[e[2]] || 0) + (e[1] || 0); });
+      var curs = Object.keys(sums);
+      curs.forEach(function (cur) { var ttr = el("tr"); ttr.className = "iv-total"; ttr.append(el("td", null, curs.length > 1 ? "Net postings · " + cur : "Net postings"), el("td", "n", signed(sums[cur], 1))); pbd.append(ttr); });
+      pt.append(pbd); ps.append(pt); box.append(ps);
+    } else if (x && x.kind === "disputed" && Array.isArray(x.entries)) {
+      var ls = section("Ledger", join([KNAME[x.kpi], monthLabel(x.period), r.currency + " k"]));
+      var lt = el("table", "iv-tbl"); var lb = el("tbody");
+      x.entries.forEach(function (e) { var tr = el("tr"); tr.append(el("td", null, e[0]), el("td", "n", num(e[1]))); lb.append(tr); });
+      var tot = x.entries.reduce(function (n, e) { return n + e[1]; }, 0);
+      [[x.kpi === "cash" ? "Closing, ledger" : "Ledger total", tot], ["Reported", x.value], ["Difference", x.value - tot]].forEach(function (rw, n) {
+        var tr = el("tr"); if (n === 0) tr.className = "iv-total"; tr.append(el("td", null, rw[0]), el("td", "n", n === 2 ? signed(rw[1]) : num(rw[1]))); lb.append(tr);
+      });
+      lt.append(lb); ls.append(lt); box.append(ls);
+    }
+  },
+  facts: function (r) {
+    var i = P.indexOf(sel.period), x = exAt(r, sel.period, sel.kpi);
+    return [["Fund", r.fund], ["Lead", r.lead], ["Currency", r.currency], ["Basis", sel.kpi === "runway" ? "Cash \u00f7 net burn" : r.basis[sel.kpi]], ["Received", r.received[i] ? dayLabel(r.received[i]) : null], ["Source", x && x.source ? x.source : r.received[i] ? monthLabel(sel.period).slice(0, 3) + " update" : null], ["Revision", x && x.kind === "restated" && x.to_rev ? "rev " + x.to_rev : null], ["Review", x ? (open(x) ? "Open" : "Reviewed") : null]];
+  },
+  brief: function (r) {
+    var x = exAt(r, sel.period, sel.kpi);
+    var i = P.indexOf(sel.period);
+    var facts = [["Company", r.name + " (" + r.code + ")"], ["Month", monthLabel(sel.period)], ["Metric", KNAME[sel.kpi] + " \u00b7 " + unit(r, sel.kpi)], ["Reported", shownVal(r, sel.kpi, i) || "Not reported"]];
+    var ask = "Help me review " + r.name + "\u2019s " + monthLabel(sel.period) + " " + KNAME[sel.kpi] + ": check it against the source and say whether anything needs another look. Research only: no money moves.";
+    if (x && x.kind === "restated") { facts.push(["Restated", num(x.prior) + " \u2192 " + num(x.value)], ["Reason", x.reason], ["Reopens", x.reopens]); ask = "Help me decide on " + r.name + "\u2019s restated " + monthLabel(x.period) + " " + KNAME[x.kpi] + " (" + num(x.prior) + " \u2192 " + num(x.value) + "): confirm the reason against the update, list which reviews it reopens, and what to tell the partner. Keep the original thesis unchanged."; }
+    if (x && x.kind === "disputed") { facts.push(["Ledger", num(x.ledger)], ["Difference", signed(x.value - x.ledger)]); ask = "Help me reconcile " + r.name + "\u2019s " + monthLabel(x.period) + " " + KNAME[x.kpi] + ": the update says " + num(x.value) + " and the ledger " + num(x.ledger) + ". Find the likely cause and what to ask the company. No money moves."; }
+    if (x && x.kind === "late") { facts.push(["Due", dayLabel(x.due)], ["Last report", x.last ? monthLabel(x.last) : null]); ask = "Draft a short, friendly request to " + r.name + " for its " + monthLabel(x.period) + " update (due " + dayLabel(x.due) + "), naming the metrics we need: cash, net burn and ARR. Do not send it."; }
+    if (x && x.kind === "basis") { facts.push(["Basis", x.basis_prior + " \u2192 " + x.basis_now]); ask = "Help me handle " + r.name + "\u2019s ARR basis change (" + x.basis_prior + " to " + x.basis_now + "): what to ask so the months compare like for like, and how to show it until then."; }
+    return { title: r.code + " " + monthLabel(sel.period) + " " + KNAME[sel.kpi] + " review", subject: r.name + " \u00b7 " + monthLabel(sel.period) + " \u00b7 " + KNAME[sel.kpi], kind: "Portfolio review", facts: facts.slice(0, 12), instruction: ask, prompt: "Anything to add about " + r.name + "?" };
+  },
+  summary: function (r) { var i = P.indexOf(sel.period); return join([r.name, monthLabel(sel.period), KNAME[sel.kpi] + " " + (shownVal(r, sel.kpi, i) || "not reported") + " " + unit(r, sel.kpi)]); },
+  csvHead: ["Company", "Code", "Currency", "Metric"].concat(P),
+  csvRow: function (r) { return [r.name, r.code, r.currency, KNAME[sel.kpi]].concat(P.map(function (p, i) { var v = val(r, sel.kpi, i); return v === null ? "" : sel.kpi === "runway" ? v.toFixed(1) : String(v); })); },
+  edits: function () { return EDIT; },
+  restore: function (e) { EDIT.reviewed = e.reviewed || {}; EDIT.accepted = e.accepted || {}; },
+  /* Review marks live in the View's store (shared by the project's members; the slot is read-only), live or not. */
+  keepEdits: true,
+  ownKeys: true,
+  /* One company as the View reads it, or false: a name and its series; months it lacks are missing (null), never 0. */
+  valid: function (x) {
+    if (typeof x.name !== "string" || !x.name || !x.series || typeof x.series !== "object") return false;
+    /* Months are the row's own: a "periods" list aligned with array series, or series keyed by month. */
+    var num1 = function (v) { return typeof v === "number" && isFinite(v) ? v : null; };
+    var by = { cash: {}, burn: {}, arr: {} }, recv = {}, seen = {};
+    var periods = Array.isArray(x.periods) ? x.periods : null;
+    ["cash", "burn", "arr"].forEach(function (k) {
+      var s = x.series[k];
+      if (Array.isArray(s) && periods) s.forEach(function (v, i) { var m = periods[i]; if (MONTH.test(m || "")) { seen[m] = true; by[k][m] = num1(v); } });
+      else if (s && typeof s === "object" && !Array.isArray(s)) Object.keys(s).forEach(function (m) { if (MONTH.test(m)) { seen[m] = true; by[k][m] = num1(s[m]); } });
+    });
+    if (Array.isArray(x.received) && periods) x.received.forEach(function (v, i) { if (MONTH.test(periods[i] || "") && typeof v === "string") recv[periods[i]] = v; });
+    else if (x.received && typeof x.received === "object") Object.keys(x.received).forEach(function (m) { if (MONTH.test(m) && typeof x.received[m] === "string") recv[m] = x.received[m]; });
+    x.months = Object.keys(seen).sort();
+    if (!x.months.length) return false;
+    x.byMonth = by; x.recv = recv;
+    x.ledger_accounts = (Array.isArray(x.ledger_accounts) ? x.ledger_accounts : []).filter(function (a) { return typeof a === "string" && a; });
+    x.basis = x.basis && typeof x.basis === "object" ? x.basis : {};
+    x.code = typeof x.code === "string" && x.code ? x.code : String(x.id).toUpperCase().slice(0, 4);
+    x.currency = typeof x.currency === "string" ? x.currency : "";
+    x.links = Array.isArray(x.links) ? x.links : [];
+    x.exceptions = (Array.isArray(x.exceptions) ? x.exceptions : []).filter(function (e) { return e && typeof e.id === "string" && MONTH.test(e.period || "") && ["late", "restated", "disputed", "basis"].indexOf(e.kind) >= 0; })
+      .map(function (e) { e.company = x.id; return e; });
+    return x;
+  },
+  load: function (pages) {
+    if (!pill.contract) return Promise.resolve(null);
+    return pages(function (o) { return pill.contract.call("portfolio", "list", o); }).then(function (main) {
+      /* A failed ledger read leaves the last good postings in place ("undefined", not "null"). */
+      return pages(function (o) { return pill.contract.call("ledger", "list", o); }).then(function (led) { return { main: main, extra: { ledger: led && led.ok ? led.items : undefined } }; });
+    });
+  },
+  watch: function (cb) { if (pill.contract) { pill.contract.subscribe("portfolio", cb); pill.contract.subscribe("ledger", cb); } },
+  /* Live rows bring their own months: the axis is every month they report (the last six), the selection the latest. */
+  take: function (rows, extra, first) {
+    /* Every month a row reports or an exception names, then each calendar month between the first and the last (a gap
+       stays a column, so "vs prior month" never compares across it); the last six shown. */
+    var all = {};
+    rows.forEach(function (r) { r.months.forEach(function (m) { all[m] = true; }); });
+    /* An exception dated before the first reported month, or past both the last one and the current month, has no column
+       to sit in: it is left out and counted as unreadable. */
+    var reported = Object.keys(all).sort(), latest = reported.concat(TODAY.slice(0, 7)).sort().pop();
+    rows.forEach(function (r) {
+      var kept = r.exceptions.filter(function (e) { return e.period >= reported[0] && e.period <= latest; });
+      state.dropped += r.exceptions.length - kept.length; r.exceptions = kept;
+      kept.forEach(function (e) { all[e.period] = true; });
+    });
+    /* Six calendar months, counted back from the last: a stray old date never moves them. */
+    var keys = Object.keys(all).sort(), span = [];
+    if (keys.length) {
+      var y = +keys[keys.length - 1].slice(0, 4), mo = +keys[keys.length - 1].slice(5);
+      while (span.length < 6) {
+        var m = y + "-" + String(mo).padStart(2, "0");
+        if (m < keys[0]) break;
+        span.unshift(m);
+        mo--; if (mo < 1) { mo = 12; y--; }
+      }
+    }
+    P = span;
+    rows.forEach(function (r) {
+      ["cash", "burn", "arr"].forEach(function (k) { r.series[k] = P.map(function (m) { var v = r.byMonth[k][m]; return v === undefined ? null : v; }); });
+      r.received = P.map(function (m) { return r.recv[m] || null; });
+    });
+    CO = rows;
+    EX = rows.reduce(function (a, r) { return a.concat(r.exceptions.filter(function (e) { return P.indexOf(e.period) >= 0; })); }, []);
+    if (extra && Array.isArray(extra.ledger)) LEDGER = extra.ledger.map(function (it) { return it && typeof it === "object" ? it : {}; });
+    if (first || P.indexOf(sel.period) < 0) {
+      var last = P.filter(function (m, i) { return rows.some(function (r) { return r.series.cash[i] !== null || r.series.arr[i] !== null; }); }).pop();
+      sel.period = last || P[P.length - 1];
+    }
+  },
+  onResize: function () { drawList(); },
+};
+drawSeg();
+
+/* ---- the frame of it all: summary strip, register, inspector, phone screens, source, store ---- */
+var page = document.getElementById("iv");
+var listEl = document.getElementById("iv-rows");
+var insp = document.getElementById("iv-insp");
+var kpis = document.getElementById("iv-kpis");
+var srcText = document.getElementById("iv-src-t");
+var colsEl = document.getElementById("iv-cols");
+/* `live` is decided on the first load that brings rows and then sticks: a failed reload keeps the rows it has. */
+var state = { q: "", tab: V.kpis[0][0], sel: V.first || null, log: {}, live: false, partial: false, dropped: 0, at: null };
+/* Linked discussions and outcomes, found in this project by title (no record id is baked into the View). */
+var LINKED = { thread: {}, outcome: {} };
+var LOG_PER_ROW = 20;
+var LOG_BYTES_MOST = 48000;
+var PAGES_MOST = 10;
+
+var utf8 = function (s) { return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : unescape(encodeURIComponent(s)).length; };
+var count = function (t) { return V.rows().filter(function (r) { return V.inTab(r, t); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return V.rows().filter(function (r) { return V.inTab(r, state.tab) && (!q || V.text(r).toLowerCase().indexOf(q) >= 0); }).sort(V.order);
+};
+var find = function (id) { return V.rows().filter(function (r) { return r.id === id; })[0] || null; };
+/* History: real times, at most LOG_PER_ROW a row, and the whole log kept under one store value's size. */
+var log = function (r, title, detail) {
+  var list = (state.log[r.id] = state.log[r.id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), iso: new Date().toISOString(), title: clip(title, 120), detail: clip(detail || "", 160) });
+  if (list.length > LOG_PER_ROW) list.splice(0, list.length - LOG_PER_ROW);
+  var ids = Object.keys(state.log);
+  while (utf8(JSON.stringify(state.log)) > LOG_BYTES_MOST && ids.length) {
+    var oldest = ids.map(function (k) { return [k, state.log[k][0] ? state.log[k][0].iso : ""]; }).sort(function (a, b) { return a[1] < b[1] ? -1 : 1; })[0][0];
+    state.log[oldest].shift();
+    if (!state.log[oldest].length) { delete state.log[oldest]; ids = Object.keys(state.log); }
+  }
+};
+var logged = function (r) { return (state.log[r.id] || []).map(function (e) { return { id: e.id, at: e.iso ? whenLabel(e.iso) : e.at || "", title: e.title, detail: e.detail }; }); };
+/* The View's store (shared by the project's members, last write wins) keeps the history, the sample's edits and any
+   marks a View keeps live (`keepEdits`); live rows themselves are always the source's. */
+var save = function () {
+  try { Promise.resolve(pill.store.set(V.storeKey, { edits: state.live && !V.keepEdits ? {} : V.edits(), log: state.log })).catch(function () {}); } catch (e) {}
+};
+var reloadSoon = function () { reload(); };
+/* A change to a row. Sample rows change here and in the store; a live row is written to its source as one intent
+   (`{ id, cells }`, a fresh key, its revision) and changes here only once the source took it. */
+var persist = function (r, cells, done) {
+  if (!state.live || !V.write) { done(); return; }
+  if (!r.rev) { pill.toast(V.code(r) + " has no revision to write over"); return; }
+  Promise.resolve(V.write(r, cells, freshKey())).then(function (res) {
+    if (res && res.ok) { if (res.rev) r.rev = res.rev; done(); return; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); }
+    else if (code === "conflict") { pill.toast(V.code(r) + " changed at its source \u00b7 reloading"); reloadSoon(); }
+    else if (code === "denied") pill.toast(V.code(r) + " is read-only for you");
+    else pill.toast(V.code(r) + " was not changed at its source");
+  }, function () { pill.toast("May have saved \u00b7 reloading"); reloadSoon(); });
+};
+
+/* The source line, a span a part: a narrow strip leaves out the coverage its counts already say. */
+var drawSrc = function () {
+  var parts = state.live
+    ? [["Live"], [word(V.rows().length, V.noun[0], V.noun[1])], state.partial ? ["Partial"] : null, state.dropped ? [state.dropped + " unreadable"] : null, state.at ? ["as of " + state.at] : null]
+    : [[D.source.label], [D.source.revision], [D.source.coverage, "iv-cov"], [D.source.as_of], state.dropped ? [state.dropped + " live " + plural(state.dropped, "row", "rows") + " unreadable"] : null];
+  srcText.textContent = "";
+  parts.filter(function (p) { return p && p[0]; }).forEach(function (p, i) { srcText.append(el("span", p[1] || null, (i ? " \u00b7 " : "") + p[0])); });
+};
+/* The summary strip is the register's one set of tabs: each count is its filter, arrows move along it. */
+var drawKpis = function () {
+  kpis.textContent = "";
+  V.kpis.forEach(function (k) {
+    var on = state.tab === k[0];
+    var b = el("button", "iv-kpi"); b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("data-tab", k[0]); b.setAttribute("aria-controls", "iv-rows"); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+    b.append(el("span", "u-num", String(count(k[0]))), el("span", null, k[1]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+kpis.addEventListener("keydown", function (e) {
+  var all = Array.prototype.slice.call(kpis.querySelectorAll("[data-tab]"));
+  var at = all.findIndex(function (b) { return b.tabIndex === 0; });
+  var to = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
+  if (!all[to] || to === at) return;
+  e.preventDefault();
+  all.forEach(function (b, i) { b.tabIndex = i === to ? 0 : -1; });
+  all[to].focus();
+});
+
+/* ---- the register: rows, grouped when the view says so ---- */
+var drawRows = function () {
+  var rows = shown();
+  listEl.textContent = ""; colsEl.textContent = "";
+  if (!rows.length) { listEl.append(el("div", "iv-none", V.none)); return; }
+  if (V.cols) V.cols().forEach(function (c) { colsEl.append(c); });
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var group = null;
+  rows.forEach(function (r, i) {
+    if (V.group) {
+      var g = V.group(r);
+      if (g !== group) {
+        group = g;
+        var h = el("div", "iv-gh"); h.setAttribute("role", "presentation");
+        h.append(el("span", null, g), el("span", "u-num", String(rows.filter(function (x) { return V.group(x) === g; }).length)));
+        listEl.append(h);
+      }
+    }
+    var row = el("div", "iv-row");
+    row.setAttribute("role", "option");
+    row.setAttribute("data-id", r.id);
+    row.setAttribute("aria-selected", String(r.id === state.sel));
+    row.tabIndex = r.id === state.sel ? 0 : -1;
+    if (V.say) row.setAttribute("aria-label", V.say(r).filter(Boolean).join(", "));
+    V.drawRow(r, row, rows[i - 1] || null);
+    row.append(el("span", "iv-chev"));
+    row.addEventListener("click", function () { select(r.id, true); });
+    listEl.append(row);
+  });
+  if (!listEl.querySelector('[role="option"][tabindex="0"]')) { var f = listEl.querySelector('[role="option"]'); if (f) f.tabIndex = 0; }
+};
+var drawList = V.drawList || drawRows;
+/* Every option the register draws (rows, or a week's events), in order. */
+var items = function () { return Array.prototype.slice.call(listEl.querySelectorAll('[role="option"][data-id]')); };
+var step = V.step || function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[at < 0 ? 0 : Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = listEl.querySelector('[role="option"][aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+listEl.addEventListener("keydown", function (e) {
+  if (V.ownKeys) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); if (state.sel) select(state.sel, true); }
+});
+
+/* ---- the inspector's parts ---- */
+/* The bridge refuses an over-long or empty field rather than cut it: every field is clipped and empty facts go. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  /* No `context`: the bridge's strict brief takes the facts and the instruction alone. */
+  return out;
+};
+var discuss = function (r) {
+  try { Promise.resolve(pill.discuss(briefOf(V.brief(r)))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+var section = function (label, aside) {
+  var s = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("h3", "u-insp-lab", label));
+  if (aside) h.append(el("span", "iv-sec-a", aside));
+  s.append(h);
+  return s;
+};
+var callout = function (c) {
+  var box = el("section", "iv-call");
+  if (c.tone) box.setAttribute("data-tone", c.tone);
+  box.setAttribute("aria-label", c.title);
+  var h = el("div", "iv-call-h"); h.append(el("span", "iv-call-t", c.title));
+  if (c.meta) h.append(el("span", "iv-call-m", c.meta));
+  box.append(h);
+  if (c.rows && c.rows.length) {
+    var dl = el("dl", "iv-call-r");
+    c.rows.forEach(function (p) {
+      /* Several values take a line each; `p[2]` marks a figure. */
+      var dd = el("dd", p[2] ? "u-mono" : null);
+      if (Array.isArray(p[1])) p[1].forEach(function (v) { dd.append(el("div", null, v)); }); else dd.textContent = p[1];
+      dl.append(el("dt", null, p[0]), dd);
+    });
+    box.append(dl);
+  }
+  if (c.acts && c.acts.length) {
+    var a = el("div", "iv-call-a");
+    c.acts.forEach(function (x) { a.append(button(x[0], "soft", x[1], x[2])); });
+    box.append(a);
+  }
+  return box;
+};
+var facts = function (pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.filter(function (p) { return p && p[1] !== null && p[1] !== undefined && p[1] !== ""; }).forEach(function (p) {
+    var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w);
+  });
+  return dl;
+};
+var checks = function (list) {
+  var ul = el("ul", "iv-checks");
+  list.forEach(function (c) {
+    var li = el("li", "iv-check");
+    if (c.by !== undefined) li.setAttribute("data-by", "");
+    li.append(el("span", "iv-check-t", c.text), tok(c.state, c.tone));
+    if (c.sub || c.by) li.append(el("span", "iv-check-s", c.sub || c.by));
+    ul.append(li);
+  });
+  return ul;
+};
+var linked = function (links) {
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  links.forEach(function (l) {
+    var id = LINKED[l.kind] ? LINKED[l.kind][String(l.title).toLowerCase()] : null;
+    var row = el(id ? "button" : "div", "u-insp-link");
+    if (id) {
+      row.type = "button";
+      row.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l.kind, id: id })).catch(function () {}); });
+    } else row.setAttribute("data-off", "");
+    row.append(el("span", null, l.kind === "outcome" ? "Outcome" : "Discussion"), el("span", null, l.title), el("span", null, id ? "\u203a" : ""));
+    box.append(row);
+  });
+  s.append(box);
+  return s;
+};
+var moreBtn = function (r) {
+  var b = button("\u22ef", "quiet iv-more", function () { more(r); });
+  b.setAttribute("aria-label", "More for " + V.code(r));
+  return b;
+};
+var more = function (r) {
+  var list = V.more(r).concat([{ id: "_copy", label: "Copy summary" }, { id: "_csv", label: "Export CSV" }]);
+  Promise.resolve(pill.menu(list.map(function (m) { return { id: m.id, label: m.label, danger: !!m.danger, disabled: !!m.disabled }; }))).then(function (id) {
+    if (!id) return;
+    if (id === "_copy") Promise.resolve(pill.clipboard.write(V.summary(r))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "_csv") exportCsv([r], V.code(r).toLowerCase() + ".csv");
+    else list.forEach(function (m) { if (m.id === id && m.run) m.run(); });
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  Promise.resolve(pill.export.csv({ filename: name, rows: [V.csvHead].concat(rows.map(V.csvRow)) })).catch(function () {});
+};
+
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = find(state.sel);
+  if (!r) { insp.append(el("p", "iv-none", V.pick)); return; }
+  var c = V.callout(r);
+  /* A callout's own action is never repeated in the header (one place to act on a decision). */
+  var acts = V.acts(r).filter(function (a) { return !(c && c.acts && c.acts.some(function (x) { return x[0] === a[0]; })); });
+  var bar = el("div", "iv-pbar");
+  bar.append(button("\u2039 " + V.back, "quiet", function () { back(); }), el("span", "iv-pid", V.code(r)), moreBtn(r));
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta"); line.append(toks(V.line(r)), moreBtn(r));
+  var strip = el("div", "u-insp-acts");
+  strip.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.forEach(function (a) { strip.append(button(a[0], "quiet", a[1], a[2])); });
+  head.append(line, el("h2", "u-insp-title", V.title(r)), strip);
+  insp.append(bar, head);
+  if (c) insp.append(callout(c));
+  V.body(r, insp);
+  var links = (r.links || []).filter(function (l) { return l && l.title && (l.kind === "thread" || l.kind === "outcome"); });
+  if (links.length) insp.append(linked(links));
+  var ds = section("Details"); ds.append(facts(V.facts(r))); insp.append(ds);
+  var hs = section("History"); var tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History of " + V.code(r), events: (Array.isArray(r.history) ? r.history : []).concat(logged(r)) });
+  var foot = el("div", "u-actionbar iv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  acts.slice(0, 1).forEach(function (a) { foot.append(button(a[0], "quiet", a[1])); });
+  insp.append(foot);
+};
+
+/* ---- the split, the phone and selection ---- */
+var split = pill.ui.splitPane(document.getElementById("iv-split"), { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("iv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); if (V.onResize) V.onResize(); });
+var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).replace(/["\\]/g, "\\$&"); };
+var back = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  var s = state.sel ? listEl.querySelector('[data-id="' + esc(state.sel) + '"]') : null; if (s && s.focus) s.focus();
+};
+var select = function (id, openIt) {
+  state.sel = id;
+  if (V.drawList) drawList();
+  else items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* A filter or a search that moves the selection brings the inspector with it; one that matches nothing empties it. */
+var relist = function () { var was = state.sel; drawKpis(); drawList(); if (!shown().length) state.sel = null; if (state.sel !== was) drawInsp(); };
+pill.ui.filterBar(document.getElementById("iv-filter"), {
+  label: V.label, placeholder: narrow() ? V.searchShort : V.search, shortcut: "/",
+  onChange: function (s) { state.q = s.query; relist(); }
+});
+var setTab = function (t) { state.tab = t; relist(); var b = kpis.querySelector('[data-tab="' + t + '"]'); if (b) b.focus(); };
+document.getElementById("iv-csv").addEventListener("click", function () { exportCsv(shown(), V.csvName); });
+var redraw = function () { drawSrc(); drawKpis(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = find(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+redraw();
+pill.ready();
+
+/* What the member did, kept in the View's store: its history, and its edits while the View shows its sample. */
+Promise.resolve(pill.store.get(V.storeKey)).then(function (got) {
+  var v = got && got.value; if (!v) return;
+  if (!state.live || V.keepEdits) V.restore(v.edits || {});
+  state.log = v.log && typeof v.log === "object" ? v.log : {};
+  redraw();
+}).catch(function () {});
+
+/* ---- the source: every page of a slot, read 100 rows at a time ---- */
+/* `list` is one page; `pages(list)` follows `data.next` up to PAGES_MOST pages and says when it stopped short. */
+var pages = function (list) {
+  var got = [], n = 0;
+  var one = function (cursor) {
+    return Promise.resolve(list(cursor ? { limit: 100, cursor: cursor } : { limit: 100 })).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: got };
+      var d = res.data && typeof res.data === "object" ? res.data : {};
+      got = got.concat(Array.isArray(d.items) ? d.items : []);
+      n++;
+      if (d.next && n < PAGES_MOST) return one(d.next);
+      return { ok: true, items: got, partial: !!d.next };
+    }, function () { return { ok: false, code: "unavailable", items: got }; });
+  };
+  return one(null);
+};
+/* A row as the source gave it (`{id, rev, ...fields}`, a table's under `cells`; a cell holding JSON text read as JSON). */
+var rowOf = function (it) {
+  if (!it || typeof it !== "object" || it.id === undefined || it.id === null) return null;
+  var src = it.cells && typeof it.cells === "object" ? it.cells : it;
+  var out = {};
+  Object.keys(src).forEach(function (k) {
+    if (k === "rev") return;
+    var v = src[k];
+    if (typeof v === "string" && /^\s*[\[{]/.test(v)) { try { v = JSON.parse(v); } catch (e) {} }
+    out[k] = v;
+  });
+  out.id = String(it.id); out.rev = it.rev === undefined || it.rev === null ? null : String(it.rev);
+  return out;
+};
+var loading = false, queued = false, gen = 0, tries = 0, retry = null;
+var RETRIES_MOST = 5;
+/* A source that is busy or briefly away is asked again, 1 s then doubling, at most RETRIES_MOST times in a row. */
+var again = function (res) {
+  if (retry) { clearTimeout(retry); retry = null; }
+  if (tries >= RETRIES_MOST) return;
+  var wait = Math.max(1000 * Math.pow(2, tries), res && res.retryAfterMs ? Math.min(60000, res.retryAfterMs) : 0);
+  tries++;
+  retry = setTimeout(function () { retry = null; reload(); }, wait);
+};
+var reload = function () {
+  if (loading) { queued = true; return; }
+  loading = true;
+  var mine = ++gen;
+  Promise.resolve(V.load(pages)).then(function (got) {
+    if (mine !== gen) return;
+    var main = got && got.main;
+    if (main && main.ok) {
+      var rows = [], bad = 0;
+      main.items.forEach(function (it) { var r = rowOf(it); var ok = r && V.valid(r); if (ok) rows.push(ok === true ? r : ok); else bad++; });
+      tries = 0;
+      if (rows.length || state.live) {
+        var first = !state.live;
+        state.live = true; state.partial = !!main.partial; state.dropped = bad; state.at = clock(); TODAY = todayIso();
+        V.take(rows, got.extra || {}, first);
+        if (state.sel && !find(state.sel)) state.sel = null;
+        redraw();
+        findLinks();
+      } else if (bad) { state.dropped = bad; drawSrc(); }
+    } else if (main && (main.code === "unavailable" || main.code === "rate_limited")) {
+      again(main);
+    }
+  }).catch(function () {}).then(function () {
+    loading = false;
+    if (queued) { queued = false; reload(); }
+  });
+};
+reload();
+if (V.watch) { try { V.watch(function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) { linkFresh = true; reload(); } }); } catch (e) {} }
+
+/* ---- Linked in Pill: this project's discussions and outcomes, by title, a page of id and title at a time ---- */
+var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+var recordRows = function (res) {
+  var a = res && typeof res === "object" ? (res.answer && typeof res.answer === "object" ? res.answer : res) : null;
+  var rows = Array.isArray(res) ? res : a && Array.isArray(a.rows) ? a.rows : a && Array.isArray(a.items) ? a.items : [];
+  return { rows: rows.map(function (x) { return x && x.row && typeof x.row === "object" ? x.row : x; }), next: a && (a.next_cursor || a.next) || null };
+};
+/* Run at boot for the sample and again after a live load, for the titles the current rows name: skipped when those
+   titles are the ones already looked up, unless a slot event since asked for a fresh look. */
+var linkSig = { thread: null, outcome: null }, linkFresh = false;
+var findLinks = function () { var fresh = linkFresh; linkFresh = false; ["thread", "outcome"].forEach(function (kind) {
+  var wanted = {};
+  V.rows().forEach(function (r) { (r.links || []).forEach(function (l) { if (l && l.kind === kind && l.title && !LINKED[kind][String(l.title).toLowerCase()]) wanted[String(l.title).toLowerCase()] = true; }); });
+  var sig = Object.keys(wanted).sort().join("\n");
+  if (!sig || (!fresh && sig === linkSig[kind])) return;
+  linkSig[kind] = sig;
+  var hit = false, n = 0;
+  var one = function (cursor) {
+    var q = { collection: kind === "thread" ? "threads" : "outcomes", fields: ["id", "title"], limit: 100 };
+    if (cursor) q.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", q)).then(function (res) {
+      var got = recordRows(res);
+      got.rows.forEach(function (x) { var t = titled(x).toLowerCase(); if (x && x.id && wanted[t] && !LINKED[kind][t]) { LINKED[kind][t] = x.id; hit = true; } });
+      n++;
+      if (got.next && n < 20 && Object.keys(wanted).some(function (t) { return !LINKED[kind][t]; })) return one(got.next);
+    });
+  };
+  one(null).catch(function () {}).then(function () { if (hit) drawInsp(); });
+}); };
+findLinks();
+
+})();
+</script>

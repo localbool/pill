@@ -1,0 +1,21 @@
+#!/bin/sh
+# The linker rustc calls on Linux (see pill/.cargo/config.toml). It runs `cc`
+# with rustc's arguments, untouched, and adds `-fuse-ld=mold` when mold can
+# be used: an `ld.mold` on PATH, and a `cc` that takes `-fuse-ld=mold` and
+# runs it (GCC 12.1 or later, or clang). gcc and clang take the last
+# `-fuse-ld`, so mold replaces the rust-lld rustc asked for. Anything else is
+# rustc's own link.
+#
+#   PILL_FAST_LINK=0     link as rustc would, without mold
+#   PILL_LINK_CC=<cc>    the compiler driver to run (default: cc)
+#
+# A release build (SOURCE_DATE_EPOCH set, pill/scripts/build-release.sh)
+# always links as rustc would, so the shipped bytes do not depend on whether
+# the build machine has mold.
+cc="${PILL_LINK_CC:-cc}"
+if [ -z "${SOURCE_DATE_EPOCH:-}" ] && [ "${PILL_FAST_LINK:-1}" != 0 ] \
+  && command -v ld.mold >/dev/null 2>&1 \
+  && "$cc" -fuse-ld=mold -Wl,--version 2>/dev/null | grep -q mold; then
+  exec "$cc" "$@" -fuse-ld=mold
+fi
+exec "$cc" "$@"

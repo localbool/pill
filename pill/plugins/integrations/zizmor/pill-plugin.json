@@ -1,0 +1,111 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zizmor",
+  "name": "zizmor",
+  "aliases": ["GitHub Actions security", "CI security", "workflow audit", "Dependabot"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Finds security holes in your build and release workflows",
+  "about": "Flags injection, over-broad permissions, unpinned actions and leaked credentials in GitHub Actions workflows.",
+  "tags": [
+    "security",
+    "github-actions",
+    "ci",
+    "workflows",
+    "supply-chain",
+    "static-analysis",
+    "devops",
+    "dependabot",
+    "audit"
+  ],
+  "setup_url": "https://docs.zizmor.sh/usage/",
+  "setup_note": "Nothing to sign in to for local workflow files. A GitHub token is optional: it enables the online checks and auditing a remote repository at Standard.",
+  "tips": [
+    { "title": "Offline at read-only", "text": "Read-only runs are always offline: they audit local workflow, action, Dependabot and pre-commit files and never call GitHub. Standard with a GitHub token adds the online checks (impostor commits, known-vulnerable actions, ref confusion) and owner/repo inputs." },
+    { "title": "Fixes", "text": "--fix rewrites workflow files and is refused at read-only. At Standard, review the diff before committing." }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/zizmorcore/zizmor",
+  "binary_name": "zizmor",
+  "install": {
+    "strategy": "github_release",
+    "version": "v1.33.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz",
+      "linux_arm64": "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-aarch64-unknown-linux-gnu.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "68516d45723aac36e9c87c47d56e8418009fcb919c6ceb44514d85b9d0c1c011",
+      "darwin_x86_64": "8b609d38243c6dd6ddd29bf93d02d886eb507383fe4735b1cde73e66e4de4f29",
+      "linux_x86_64": "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43",
+      "linux_arm64": "aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35"
+    },
+    "asset_pattern": "zizmor",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "zizmor",
+    "tier_runtime": {
+      "read_only": { "env": { "ZIZMOR_OFFLINE": "true" } }
+    },
+    "blocked_flags": [
+      { "flag": "--fix", "tier": "read_only" },
+      { "flag": "--lsp" },
+      { "flag": "--stdio" },
+      { "flag": "--gh-token" },
+      { "flag": "--github-token" },
+      { "flag": "--zizmor-github-token" },
+      { "flag": "--gh-hostname" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "secrets": [
+      {
+        "name": "github_token",
+        "env": "ZIZMOR_GITHUB_TOKEN",
+        "label": "GitHub token (optional)",
+        "hint": "Only for the online checks and remote repositories at Standard. A fine-grained token with read access to public repositories is enough; read-only runs never use it.",
+        "create_url": "https://github.com/settings/personal-access-tokens/new",
+        "create_label": "Create a fine-grained token",
+        "required": false
+      }
+    ],
+    "test_args": ["--version"]
+  },
+  "agent_hints": {
+    "summary_line": "zizmor: static security audit of GitHub Actions workflows, actions, Dependabot and pre-commit configs; JSON/SARIF.",
+    "recommend_when": "Use to audit CI for supply-chain risk: GitHub Actions workflows and actions for template injection, dangerous triggers, excessive permissions, unpinned uses and credential leaks. Not for application code (Opengrep) or dependency CVEs (OSV-Scanner).",
+    "capability_tags": ["security", "github-actions", "ci", "supply-chain", "workflows", "static-analysis"],
+    "quick_examples": [
+      "zizmor --format=json .",
+      "zizmor --format=sarif .github/workflows/release.yml",
+      "zizmor --min-severity=medium --persona=auditor .",
+      "zizmor --fix=safe .github/workflows/ci.yml"
+    ],
+    "safety_notes": [
+      "Read-only runs are forced offline (ZIZMOR_OFFLINE): local files only, no GitHub calls and no owner/repo inputs.",
+      "--fix rewrites workflow files and is refused at read-only; --lsp is blocked; a GitHub token is never passed on the command line (--gh-token and its aliases are blocked) and --gh-hostname is blocked."
+    ]
+  },
+  "permissions": {
+    "network": ["api.github.com", "github.com"]
+  }
+}

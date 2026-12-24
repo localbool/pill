@@ -1,0 +1,713 @@
+# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2 and v1.3 additions)
+
+A sandbox provider is a CLI plugin. pill runs it as a child process, one
+command per call, and reads one JSON object from its stdout. Exit 0 means
+success. Any other exit code is an error, with
+`{"error": {"code": "...", "message": "..."}}` on stdout.
+
+Name the binary `pill-sandbox-<name>`. Add it in Settings, Places, Sandbox
+providers, Custom plugin, or with
+`pill-hub cmd sandbox_provider.add '{"kind":"custom","name":"<Name>","plugin":"/path/to/pill-sandbox-<name>"}'`.
+
+## How pill runs it
+
+- **Environment.** pill clears the environment. The plugin gets `PATH`,
+  `HOME`, `TMPDIR` and `LANG` from the hub, and its secret (not `describe`),
+  nothing else. The exceptions are `exec`, and a v1.1 call that may take
+  longer than a read (`resume`, `warm save`, `create --from`): pill also
+  passes `PILL_SANDBOX_TIMEOUT_S`, the seconds it gives that call (see
+  "v1.1: thread sandboxes", Time). A plugin answers 3 seconds before that
+  time runs out, so its answer reaches pill before pill gives up on it.
+  `resume` may also get `PILL_SANDBOX_TTL_S`, a keep-alive time (see
+  `resume`).
+- **Secrets.** A provider has one kept secret. It always arrives as
+  `PILL_SANDBOX_CREDENTIAL`. A plugin that declares one name in `secrets`
+  also gets it under that name, whole. A provider set up with more than
+  its key (v1.2, below) keeps one JSON object of its fields
+  (`{"token_id": "...", "token_secret": "..."}`); a plugin that declares
+  several names gets each one's value from it too, by the field read from
+  that variable, or by the variable's own name as a key. Otherwise a
+  plugin that declares several gets `PILL_SANDBOX_CREDENTIAL` only.
+  Never read secrets from disk, and never print them: pill redacts any it
+  sees in stdout, stderr and errors, and drops an answer that holds one.
+  `describe`, given none, is watched for the kept secret all the same.
+- **Sandbox ids.** A sandbox's id always comes after `--`, so it is never
+  read as an option. pill refuses an id that starts with `-` or holds a line
+  break or NUL. The `create` answer's `id` follows the same rule.
+- **Limits.** pill reads at most 4 MiB of stdout and of stderr per call. A
+  longer answer is refused; stderr past it is dropped. A read or a stop has 30 seconds
+  (`describe` 2). The plugin runs in its own process group, and pill kills
+  the whole group when the call ends, so nothing it starts outlives it.
+
+## Capabilities handshake
+
+`pill-sandbox-<name> describe` runs first and must answer within 2 seconds:
+
+```json
+{
+  "api": 1,
+  "name": "Modal",
+  "secrets": ["MODAL_TOKEN"],
+  "fields": {
+    "active_count": true,
+    "live_sandboxes": true,
+    "owning_thread": true,
+    "image": true,
+    "age": true,
+    "resources": false,
+    "stop_action": true,
+    "warm_bases": false
+  }
+}
+```
+
+Declare only what the provider really reports. pill shows nothing for a
+field set to false: no empty columns and no placeholders.
+
+`describe` is not run only once. `pill-hub` runs it again, given no
+secret, at every start, every minute (60 s) while it runs, and after a
+provider is changed (or an integrated one added), and records
+`hub.sandbox_described` only when `fields` or `capabilities` changed; a
+custom provider's is run before it is added or attached. A plugin
+upgraded in place is followed without the provider being added again:
+places, threads' sandboxes and warm bases take its new answer from the
+next run, heavy jobs from the hub's next start. `describe` must therefore
+stay cheap, offline and deterministic: no network call, no account
+lookup, no clock or random value in its answer, the same answer every
+time for the same plugin version and environment. A `describe` that
+fails or times out is skipped quietly and the provider keeps what it had.
+
+`fields` holds exactly the keys in the table below: a hub refuses
+`describe` when `fields` has any other key. What v1.1 adds for threads
+that run in a sandbox is declared under `capabilities` instead (see
+"v1.1: thread sandboxes"), so a plugin that declares it still works with
+a hub that predates it.
+
+`describe` may also say where the provider is set up and the plan the
+account is on, as every pill plugin does:
+
+```jsonc
+{
+  "api": 1,
+  "name": "Modal",
+  "fields": { "live_sandboxes": true },
+  "setup_url": "https://modal.com/settings/tokens",   // an https:// page where its key is made
+  "tier": {                                             // the account's plan, PluginTier
+    "id": "free", "label": "Starter", "source": "config",
+    "available": ["live_sandboxes"],
+    "unavailable": [{ "feature": "warm_bases", "label": "Warm bases", "reason": "Requires the Team plan" }]
+  }
+}
+```
+
+- `setup_url` is linked from setup. A plugin attached as a folder may give
+  it (and `setup_note`, one line beside the link) in its
+  `pill-plugin.json` instead; the manifest's wins. `plugins.available`
+  shows both for a plugin found on disk, and its `resources` (v1.2/v1.3,
+  as `describe` says them: `sizes`, `gpus`, `macos`) when its
+  `pill-plugin.json` declares them, so Attach a plugin badges it `GPUs`
+  and `macOS` before it is attached. The hub reads them from the manifest
+  alone (the plugin is never run to list it), keeps only sane values (as
+  a described catalog), and leaves them out when none are said; once
+  attached, its own `describe` is what counts. Only an `https://` address with a
+  real host is kept: no spaces or control characters, no user name, a
+  numeric port if any, `localhost` or a dotted host name. Built-in providers have their own:
+  boat.dev's is `https://boat.dev/dashboard` (in `places.list` as
+  `integrated_sandbox_providers[].setup_url`).
+- `tier` is the same contract a channel plugin's `health` gives
+  (`docs/plugins/channel.md`, "Plans"): `id`, `label`, `source` (`api`,
+  `webhook`, `config`, `unknown`), `available` feature keys and
+  `unavailable` entries `{feature, label, reason}`. Detect it best effort
+  and never fail `describe` for it. `describe` runs offline with no
+  secret (above): `source` is `config` when its own config gives the
+  plan, else `unknown`.
+  A command that needs a feature the plan lacks fails with an error naming
+  the plan and what it needs (`1005` where the channel protocol applies,
+  including a provider's own 403 for the plan). The provider row keeps it
+  as `tier`, for a custom provider only (an integrated provider's is never
+  taken from a client), and drops it when the provider's key changes.
+- Any other value for either is refused by `describe`'s check.
+
+| Field | pill shows |
+| --- | --- |
+| `active_count` | how many sandboxes are active |
+| `live_sandboxes` | the list of sandboxes, searchable and paged (otherwise a count alone) |
+| `owning_thread` | the thread and project each sandbox runs for |
+| `image` | the base each sandbox started from |
+| `age` | time up |
+| `resources` | CPU and RAM |
+| `stop_action` | Stop and Kill |
+| `warm_bases` | the Warm bases list |
+
+## Required commands
+
+| Command | Output |
+| --- | --- |
+| `describe` | the handshake above |
+| `create --image <base> --thread <id>` | `{"id": "...", "state": "starting"}`; optional `"image"`: the base it actually started from, so a job can say when it is not the one asked for |
+| `status -- <id>` | `{"id": "...", "state": "starting" \| "running" \| "stopped"}` |
+| `exec -- <id> <cmd...>` | stdin, stdout and stderr streamed, the exit code passed through |
+| `sync --to <path> -- <id>` | `{"bytes": 0}` once work is copied back |
+| `destroy -- <id>` | `{"id": "...", "state": "destroyed"}`, idempotent |
+
+## Optional commands, by field
+
+| Field | Command | Output |
+| --- | --- | --- |
+| `active_count` | `count` | `{"active": 0}` |
+| `live_sandboxes` | `list [--cursor <c>]` | `{"sandboxes": [{"id", "name", "thread", "project", "image", "up_s", "cpu", "vcpu", "ram_gb", "mem_gb", "kind", "job"}], "next": "<cursor>" \| null}`, declared fields only |
+| `stop_action` | `stop -- <id>` | syncs work back, then stops: `{"id": "...", "state": "stopped"}` |
+| `stop_action` | `kill -- <id>` | stops now, unsynced work is lost: `{"id": "...", "state": "stopped"}` |
+| `warm_bases` | `warm list [--cursor <c>]` | `{"bases": [{"name", "id", "gb", "saved_at", "state"}], "next": "<cursor>" \| null}` |
+| `warm_bases` | `warm save --name <base> -- <id>` | waits until the base is ready: `{"name", "id", "gb", "saved_at"}` |
+| `warm_bases` | `warm delete --name <base>` or `warm delete --id <id>` | `{"name": "...", "deleted": true}` |
+
+`list` and `warm list` page with `next`: pill asks again with `--cursor`
+until `next` is null. It reads at most 5,000 items and 500 pages, all
+within 60 seconds.
+
+A provider with `live_sandboxes` and no `active_count` is counted by its
+list.
+
+In a `warm list` item, `name` is required and is what `warm save --name`,
+`warm delete --name` and `create --from` take. The rest are optional:
+`id` is the provider's own id for the base (`warm delete --id` and
+`create --from` take it too); `gb` is its size in GB; `saved_at` is when
+it was saved, in milliseconds since 1970; `state` is `ready`, `saving`
+or `failed`, and only a `ready` base can be booted from. `warm save`
+answers once the base is ready, or fails with `save_failed` (the
+provider's reason in `message`) or `timeout` (still saving: it shows in
+`warm list` once ready). `warm delete` of a base that is not there fails
+with `not_found`. Sandboxes made from a base keep running after it is
+deleted.
+
+In a `list` item, `name` (optional) is the sandbox's own name, shown when it
+runs for no thread. Under `resources`, `cpu` is live use in percent and
+`ram_gb` live RAM used; `vcpu` and `mem_gb` are what the sandbox was given.
+Send whichever the provider knows.
+`kind` (optional) is `"job"` for a sandbox made for a heavy job, and left
+out for any other. `job` (optional, under `owning_thread`) is the id
+`create --job` gave, exactly as given: pill keeps it only when it is a
+job's id, and shows it only to whoever may see the sandbox's thread.
+Send neither for a thread's own sandbox.
+
+A command for a field you did not declare exits 3 with
+`{"error": {"code": "unsupported"}}`.
+
+## Jobs in a sandbox
+
+A job a thread starts with `job_start` and `sandbox` runs in a sandbox your
+plugin makes, never on the thread's machine. A provider marked for heavy
+jobs (`use_for_heavy_jobs`) takes every such job that names none. How many
+run at once is the member's to set: a number for the provider and for the
+hub (8 and 16 by default; others wait, queued), or unlimited. Under
+unlimited, your plugin's own answer is the only throttle: when it cannot
+make another sandbox now, fail `create` with `capacity_exhausted` (the hub
+passes over it for a short while and sends jobs elsewhere, or asks again).
+pill uses only the required commands:
+
+1. `create`, then `status` until the sandbox is `running`.
+2. The thread's folder, packed on the thread's machine (what Git keeps, or
+   all but `.git`, `target` and `node_modules`; never folders that hold
+   keys or logins), read by the hub a piece at a time and checked by its
+   size and SHA-256. It is sent as base64 on `exec`'s stdin, in pieces of
+   about 1.33 MiB (1023 KiB of the archive each), every piece in a file of
+   its own (`<file>.p000000`, `<file>.p000001`, ...). Each is written whole
+   beside its file first (`<file>.p000000.tmp.$$`) and then moved over it
+   (`mv -f`), so a piece sent again after a lost answer replaces itself
+   and never adds to what is there.
+3. The command, started on its own with `setsid` (or `nohup`), its output
+   written to files under `/tmp`. It unpacks the folder first, reading the
+   pieces in order into `base64 -d | tar -xozf -`, so unpacking is not
+   held to one `exec`.
+4. Short `exec` calls, every one to five seconds, that read what it printed
+   since the last one, until it wrote its exit code. One whose process is
+   gone without writing it (killed, out of memory) fails at once. A look
+   whose answer comes back cut reads smaller pieces.
+5. `destroy`, however the job ended, unless the job keeps the sandbox or
+   named one already running. A sandbox made for a job that keeps it
+   (`keep: true`) is destroyed too when it breaks (or the job is stopped,
+   runs out of time, or its folder cannot be sent) before the command
+   starts, and the job records it as destroyed. A kept sandbox whose
+   command started, and a running sandbox the job named, are left alive.
+
+So that this works, `exec` must:
+
+- run its command in the sandbox's work folder (the folder `sync` copies
+  back), the same one each time;
+- pass stdin through to the command;
+- let a process the command started with `setsid` outlive the call;
+- have a POSIX `sh` with `base64`, `tar`, `head`, `tail` and `setsid`.
+
+`create` may take optional options, given only to a plugin whose
+`describe` names them in `create` (`"create": ["project", "ttl", "from", "inbound"]`).
+A hub leaves out any option it does not know:
+
+- `--project <id>`: the thread's project, for `owning_thread` lists.
+- `--ttl <seconds>`: how long the sandbox may live: the job's time limit and
+  a margin, so a provider that stops sandboxes by itself never stops one
+  mid-job. A heavy job always passes `--ttl`. A thread's sandbox (on a
+  plugin that declares `capabilities.endpoint: true`) is made without it,
+  because the hub sleeps an idle one itself (`sandbox_idle_ms`). A plugin
+  that takes `--ttl` must default an omitted one to a long time (24 hours,
+  `86400`, on boat.dev, E2B and Modal, moved on by each `resume` where the
+  provider can extend a sandbox; a week on Morph, which makes no thread's
+  sandbox) or ask no fixed stop at all, never a short default such as an
+  hour that would stop a thread's sandbox while it is in use. Where a
+  provider's plan caps the time (boat.dev's free trial: 2 hours), a
+  thread's sandbox asks the cap instead; a job's `--ttl` past it is
+  refused, never cut short.
+- `--from <base>` (v1.1): boot from a warm base, by its `name` or `id` as
+  `warm list` gives them, instead of from `--image`. `--image` is still
+  given; the plugin may use it for the machine's size. A base that is not
+  there fails with `not_found`.
+- `--inbound <mode>` (v1.1): who may connect to the sandbox from outside,
+  in the provider's own modes. For a sandbox that runs for someone who is
+  not the owner, pill passes the mode the plugin names as its most closed
+  (`capabilities.closed_inbound`, below), and only that one. A plugin that
+  names none is given no `--inbound` at all, so its own default holds:
+  pill never passes another provider's mode (boat.dev's `boat-only`) or a
+  made-up one (`closed`). A mode the plugin does not know exits 2 with
+  `invalid_input`.
+- `--isolated` (v1.1, a flag with no value): the sandbox gets none of the
+  provider account's environment: no variables, secret files or
+  credentials, and nothing that lets it act on the account or on other
+  sandboxes. With `--from`, credential files saved in the base are
+  removed too. pill passes it for every sandbox that runs for someone who
+  is not the owner, together with the plugin's most closed `--inbound`
+  when it names one.
+- `--job <id>`: the heavy job the sandbox is made for, never given for a
+  thread's own sandbox. Keep it with the sandbox (a label, a tag) from the
+  request that makes it, and say it back in `list` as `job`, with `kind`
+  `"job"`. A hub that restarts while `create` still runs never learns the
+  new sandbox's id: it finds the sandbox by its `job`, and destroys it. A
+  plugin that does not take it leaves such a sandbox running until its time
+  to live ends it, or someone destroys it. These codes say that nothing was
+  made, and the hub then looks for nothing: `invalid_input`, `unsupported`,
+  `size_refused`, `unauthorized`, `forbidden`, `api_key_action_forbidden`,
+  `quota_exceeded` and `rate_limited`. Give one from `create` only when that
+  is sure. Once an answer to the request that makes the sandbox was lost, or
+  its id is known, a later refusal (a `429`, a key taken back) is about that
+  call alone: delete the sandbox if you know its id, and fail with
+  `create_failed`, naming the id.
+- `--ephemeral` (a flag with no value): the sandbox is destroyed when its
+  job ends, and is never resumed, forked or saved as a warm base, so the
+  provider may turn off background snapshots of it (boat.dev:
+  `"snapshots": false`). It may be given with `--from`. pill passes it for
+  a heavy job's sandbox unless the job keeps it (`sandbox.keep`), and never
+  for a thread's own sandbox or one a warm base is saved from.
+
+A heavy job's sandbox is made hardened wherever the plugin takes it:
+`--isolated`, and the plugin's most closed `--inbound`
+(`capabilities.closed_inbound`; boat.dev's `boat-only`) when it names one,
+so no job's sandbox holds its creator's logins or is open to all. A job
+may also name a warm base (`sandbox.from`, passed as `--from`) and a time
+to live (`sandbox.ttl_s`, 600 to 28800 seconds, passed as `--ttl`; without
+it, `--ttl` is the job's timeout and a margin wherever the plugin takes
+one). A base or a time to live asked of a plugin that cannot keep it is
+refused, never left out: the sandbox would not be the one asked for.
+
+`--isolated` strips the provider account's environment from the sandbox
+(boat.dev: `noEnv`), but not what a base's own file system holds: a
+sandbox booted `--from` a base keeps every file baked into that base when
+it was saved. A base is only as clean as the sandbox it was saved from:
+save bases from isolated sandboxes, and never bake a credential into one.
+
+pill notes each sandbox a job made until it is destroyed. A destroy that
+fails is tried again every few minutes, and one left by a hub restart is
+destroyed when the hub starts again. Before each `create` it notes the job
+and the provider too, so one still being made as the hub stopped, or whose
+`create` never answered, is looked for by its job (`list`, with `--job`
+taken) and destroyed; the thread it was made for, or that project's Hive,
+may destroy such a sandbox by its id as well (`sandbox_destroy`). A sandbox a job keeps
+(`sandbox.keep`) is noted too, as kept, until its job's end is recorded:
+a hub that restarts before then destroys it, and says so. From then it is
+the member's: the member, the thread whose job kept it, or that
+project's Hive (never a contact's conversation) may open a port of it
+(`sandbox_preview`), run in it again (`job_start` with `sandbox.sandbox`)
+or destroy it (`sandbox_destroy`); its time to live ends it otherwise.
+
+## v1.1: thread sandboxes
+
+A thread can run in a sandbox: `pill-node sandbox-server` runs inside it,
+and the hub connects to it. For that, a plugin declares two more
+commands under `capabilities` in `describe` (not under `fields`, which a
+hub checks against the keys it knows). `api` stays `1`; a hub that does
+not know `capabilities` ignores it.
+
+```jsonc
+{
+  "api": 1,
+  "name": "boat.dev",
+  "create": ["project", "ttl", "from", "inbound", "isolated"],
+  "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true },
+  "capabilities": { "endpoint": true, "resume": true }
+}
+```
+
+`capabilities` may also hold `"closed_inbound": "<mode>"`: the plugin's
+most closed inbound mode, in its own words, given as `create --inbound
+<mode>` for a sandbox that runs for someone who is not the owner. It is
+1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`, never starting with
+`-`, and `create` must name `inbound`; `describe` is refused otherwise.
+Left out, nothing is passed and the plugin's default holds: a plugin whose
+default is already closed (say, `private-only`) names none.
+boat.dev's is `boat-only`.
+
+```jsonc
+{
+  "api": 1,
+  "name": "Lab Sandbox",
+  "create": ["project", "ttl", "from", "inbound", "isolated"],
+  "fields": { "live_sandboxes": true, "stop_action": true },
+  "capabilities": { "endpoint": true, "resume": true }   // no closed_inbound: `private-only`, its default, holds
+}
+```
+
+| Capability | Command | Output |
+| --- | --- | --- |
+| `endpoint` | `endpoint -- <id> --port <p> [--public]` | `{"url": "https://...", "port": <p>, "public": false}` |
+| `resume` | `resume -- <id>` | `{"id": "...", "state": "running" \| "starting"}` |
+
+The options of `endpoint` may come before `--` or after the id.
+
+- **`endpoint`** gives an HTTPS URL that reaches port `<p>` in the
+  sandbox (`1` to `65535`; anything else exits 2 with `invalid_input`).
+  By default the URL is private: it only works with a key in the URL
+  (boat.dev's `?_token=`), and it reaches a service that listens only on
+  the sandbox's `127.0.0.1` (every interface, for a provider that says
+  `bind_all_interfaces`, v1.2). The hub uses that URL for the sandbox
+  server's WebSocket (`/ws`) and `/healthz`. `--public` gives a URL with
+  no key, for dev previews only, and only when it is passed explicitly.
+  Without `--public`, the plugin answers only once it knows the URL is
+  private. When the provider does not say so, it fails with
+  `not_private` and prints no URL. `"public"` in the answer says what the
+  URL is, not what was asked. Calling it again for the same port gives
+  the same URL. Other errors: `inbound_closed` (the sandbox takes no
+  connection from outside, and the caller cannot open one), `bad_answer`
+  (no `https://` URL), `not_found`.
+- **The URL is a secret.** It is written to stdout, in the answer's JSON,
+  and nowhere else: never to stderr. Any error message has the key removed
+  (`_token=[redacted]`), in any letter case and percent-encoded too.
+- **`resume`** wakes a stopped sandbox from its snapshot and waits until it
+  runs.
+  - A sandbox that is running already answers `running`.
+  - One that is still being stopped is waited for, then woken. It is never
+    reported `running` until the provider has accepted the wake.
+  - One that is still waking when the call runs out of time answers
+    `starting`, and pill then asks `status`.
+  - **Keep-alive (optional).** pill may pass `PILL_SANDBOX_TTL_S`, a
+    positive number of seconds: the time to live of a job about to run in
+    a kept sandbox (as `create --ttl` would give it). pill passes it only to
+    a plugin that takes `--ttl`, when it wakes such a sandbox or finds it
+    running already, so the provider's own auto-stop never stops the
+    sandbox under the job. A keep-alive `resume` on a running sandbox
+    that answers `starting` is asked once more when `status` reads it
+    running: twice at most, and a failed one never again. A plugin that
+    sets auto-stops moves the
+    sandbox's to at least that many seconds from now once it runs, held
+    within its `--ttl` bounds, and never earlier (a thread's sandbox keeps
+    its longer time). Where a plan caps the time (boat.dev's free trial),
+    it asks the cap instead. Moving it is best-effort: a refusal never fails
+    `resume`. A missing, blank or invalid value is no time asked. A plugin
+    with no auto-stop ignores it. pill reads `resume`'s answer as before.
+  - Errors:
+    - `snapshot_expired`: the provider deleted the snapshot (boat.dev does
+      after 14 days stopped). pill then makes a fresh sandbox.
+    - `resume_failed`: it failed, or went back to stopped while it was
+      waking. The provider's reason is in `message`.
+    - `sandbox_stopping`: a stop outlasted the call.
+    - `not_found`.
+    - The provider's own code otherwise, for example `rate_limited`,
+      `payment_required` or `no_ready_machine`.
+- **Time.** Without `PILL_SANDBOX_TIMEOUT_S`, a v1.1 call keeps to the 30
+  seconds a hub gives a read: `resume` and `warm save` answer within 25
+  seconds, and `create` keeps its own 180 seconds. With it, each answers
+  3 seconds before the time runs out, and waits at most:
+
+  | Call | Most it waits |
+  | --- | --- |
+  | `resume` | 120 seconds |
+  | `warm save` | 600 seconds |
+  | `create`, `--from` included | 180 seconds |
+
+  Every `exec` gets `PILL_SANDBOX_TIMEOUT_S` too (a job's, from v1, and a
+  thread sandbox's): the seconds pill gives that call, longer for a piece
+  of a folder sent than for a look at a running command. An `exec` answers
+  3 seconds before that time runs out as well.
+
+  On time out, `resume` answers `starting`, `create` answers `starting`,
+  and `warm save` fails with `timeout`. In every case the work goes on at
+  the provider.
+
+A command for a capability not declared exits 3 with `unsupported`, as
+for an undeclared field.
+
+### Several providers, tried in order
+
+A thread, a project or the workspace may name several providers for its
+threads' sandboxes: `sandbox:auto` (every provider that runs threads, in
+the order the workspace lists them) or `sandbox:<p1>,<p2>,...` (those, in
+that order). A new thread's sandbox is made at the first that can. When
+`create` fails, the next is tried, unless the failure is the ask's own:
+
+- these error codes, matched trimmed and in any letter case, end the
+  tries: `invalid_input`, `bad_args`, `unsupported`, `not_found`;
+- so does an answer dropped for printing its secret back.
+
+Every other failure passes the thread on: any other code (`capacity_exhausted`,
+`provider_paused`, `unavailable`, `network`, `http_502`, `create_failed`,
+`bad_answer`, `unauthorized`, `no_credential`, a code pill does not know),
+a plugin that cannot be run on the hub's machine, has no key kept, cannot
+say what `create` takes, does not answer in time, crashes with no code or
+answers with no JSON or no sandbox id, and a sandbox made that never
+reaches `running`, which is destroyed first. Heavy jobs keep the same rule.
+For someone who is not the owner, only providers that keep a sandbox
+isolated are tried.
+
+A thread whose sandbox is made stays at that provider: it is woken and
+reached there, never moved while the provider has it, so its files are
+never split across two. Only once that sandbox is gone (`snapshot_expired`,
+`not_found`) is a fresh one made, at that provider first, then the next.
+With every provider refusing, the thread runs nowhere and says why each
+could not: never on a machine of the workspace instead. `sandbox:<p>`
+alone names one provider, and is never passed over.
+
+### boat.dev
+
+`pill-sandbox-boat` maps v1.1 onto boat.dev's API (`https://boat.dev/openapi.yaml`):
+
+| Command | boat.dev |
+| --- | --- |
+| `endpoint` | `POST /sandboxes/{id}/host` `{"port", "localhost": true, "public": false}` (`public: true` with `--public`); answers `url` (`?_token=` unless public), `access`, `isProtected`. All within the call's 25 s. `409 localhost_relay_failed` naming `EADDRINUSE` (the sandbox's address and port are taken: by a service on `0.0.0.0`, or by a relay hosted before) looks the port up in `GET /sandboxes/{id}/ports`: listed with `localhost: true`, its URL is handed on as it is, through the same `https://` and privacy checks (a private relay asked `--public`, or one with no URL yet, gives the `409` back; it is never re-hosted without `localhost`); not listed so (or `404`/`405`/`410`/`501`), `POST /sandboxes/{id}/host` is asked once more with `"localhost": false`. Any other failure of the look, a look answering no `ports` list, a port boat.dev never lists (`6080` VNC, `8190` browser stream: no look at all), a call's time spent before the look or the second ask, and a `localhost_relay_failed` without `EADDRINUSE`, give the `409` back, scrubbed |
+| `resume` | `GET /sandboxes/{id}` first: `ready`/`running`/`idle` is `running`; a waking state is polled; `archiving` is waited out. Then `POST /sandboxes/{id}/resume` `{}` (`202`, `status: resuming`), and `GET` until `ready`, `running` or `idle`. Back to `archived`/`archiving` after the `202`, or `error`/`cancelled`, is `resume_failed` with `Sandbox.error`. `409 sandbox_stopping` is asked again until the call's time is up, then given back; a `POST` with no answer (`network`: it may have been taken) is followed by a look, a poll later, before it is asked again, or after a `sandbox_stopping` is only asked again, since no look is believed until a `202`. When the call's time is up the newest of these errors is given back: a `network` replaces an older `sandbox_stopping`, and a look that answered in between does not clear it (never a bare `timeout`); `409 snapshot_data_expired` is `snapshot_expired`; `404`/`410` is `not_found`. `updating` (boat.dev's own work on a live sandbox: a host or image update) is waited out, never taken for waking: running after is `running`, stopped after is resumed. Any other `409` on `POST /sandboxes/{id}/resume` reads the sandbox: `updating` goes back to waiting, running is `running`, a waking state is waited for, anything else gives the `409` back; but after a `POST` with no answer, and no `202` since, a sandbox still stopped (not failed or deleted) is asked past the same way, and that `409` given back only when the call's time is up. A `503` on it that says only that boat.dev is busy (`service_unavailable`, or no code: `http_503`) is `overloaded`, its message kept, so pill asks again later; one with another code keeps it. Still waking or `updating` when the call's time is up: `starting`, and pill asks `status` after |
+| `status` | `GET /sandboxes/{id}`: `ready`/`running`/`idle` is `running`; every waking state, `updating` among them, is `starting`; `deleted`, `404` and `410` are `not_found`; anything else is `stopped`. `updating` counts as active in `count` and `list` (`state=` filter included) |
+| `stop`, `kill` | `POST /sandboxes/{id}/stop` `{}`. A `400 stop_failed` whose message names `updating`, and a `409` while a look reads `updating`, are asked again a poll apart until the call's time is up, then the last refusal is given back (never a bare `timeout`; a stop asked and not answered in its time is `network`); never said stopped while it is active. Any other `409`: stopped if a look finds it no longer active; asked again if the look reads it active and not `updating` (the update may have just ended), twice in a row at most, at once and then a poll later; given back if it lasts, the look fails or the time is up. `kill` takes `404`/`410` (on the stop or the look) as stopped; `stop` passes the stop's on as `not_found` |
+| `destroy` | `DELETE /sandboxes/{id}` with `X-Ascii-Confirm-Delete: {id}`; a transient failure (network, `502`-`504`) is asked again once, a poll later. An active sandbox (`409`, or a `400 stop_failed` naming `updating`) is stopped first, then the delete asked again 500 ms apart; a stop refused while boat.dev updates it is asked again once the update is done. A stop `409` after which a look reads it active and not `updating` is asked again as `stop` asks it, with no delete between, and given back if it lasts or the look fails: it counts as stopped only once a stop is accepted or a look finds it no longer active. `404`/`410` (on the delete, the stop or the look) is destroyed. A refusal met with too little of the call's time left to stop and ask again is given back; when the call's time runs out before the next ask (spent by a pause, or by a stop slow to answer), the newest refusal of the delete or its stop is given back, recorded on every delete refusal and every stop refusal asked again (a stop `409` counted as stopped, as a look finds it no longer active, is not recorded; never a bare `timeout`, nor an older refusal such as a `503` asked again before a `409`). A stop asked and not answered in its time is `network` |
+| `resume` keep-alive | Once running: `PATCH /sandboxes/{id}` `{"ttlSeconds", "extendOnly": true}`. A thread's sandbox (`pill.lifetime=thread`) always `86400`; any other `PILL_SANDBOX_TTL_S`, held to 600-28800, and nothing when it is not given. `400 trial_auto_stop_required` is asked once more at `7200`; any other refusal leaves the auto-stop as it was |
+| `exec` | `POST /sandboxes/{id}/commands`. `409` while the sandbox is made, woken or updated is asked again; `409 sandbox_running_stop_first`, a `409 sandbox_not_ready` naming a stopped, archived or failed state, and a `409 machine_not_running` that says it is stopped (``Sandbox bx_... is stopped. Run `boat resume bx_...`, then retry.``) or failed are given back at once |
+| `warm list` | `GET /saved-snapshots` (one page, no cursor): `name`, `snapshotId` as `id`, `sizeBytes` as `gb`, `createdAt` as `saved_at`, `status` as `state` |
+| `warm save` | `POST /saved-snapshots` `{"sandboxId", "name"}` (`202`, `saving`), then `GET /saved-snapshots/{name}` until `ready` or `failed`. A name saved before is replaced once the new save is ready, so the plugin reads its `snapshotId` first, and takes `ready` only once it has seen `saving` or a new `snapshotId`. `409 save_in_progress` (a save under the name is running) and `402 credit_required` (the wallet pays $0.0448 a day for each saved snapshot past the plan's and is empty) are passed on by their codes; `failed` is `save_failed` |
+| `warm delete` | `DELETE /saved-snapshots/{name}`; an `--id` is matched to its name with `GET /saved-snapshots` first |
+| `create` | `POST /sandboxes` `{"type": "<size>"}`: `--image` `small`, `default`, `large` or `xlarge` as given, any other image (`pill-rust`, `ubuntu:24.04`) `default`. The answer's optional `image` is that size, `running` or `starting` alike, so a job can say when it fell back to `default` |
+| `create` retries | Each `POST /sandboxes` carries an `Idempotency-Key`; a transient failure (network, `502`-`504`) is asked again under the same key twice at most (E2B's bound), after a poll's pause and then two (2 s, then 4 s), a `409 idempotency_in_progress` between them or not, and `409 idempotency_in_progress` (boat.dev still making the sandbox for that key) a poll apart under it, so boat.dev makes one sandbox for it (`503`, `409`, `502`, `201` is one sandbox, none deleted), and only while the wait leaves that ask's pause and 5 s for its `POST`. A last `503` that says only that boat.dev is busy (`service_unavailable`, or no code: `http_503`) is `overloaded`, its message kept, so pill asks again later; one that names its capacity (`capacity_exhausted`) keeps its code. After a lost answer (or a `409 idempotency_in_progress`) a sandbox may have been made, so a last refusal in a code that says nothing was (`invalid_input`, `unsupported`, `size_refused`, `unauthorized`, `forbidden`, `api_key_action_forbidden`, `quota_exceeded`, `rate_limited`) is given as `create_failed`; any other code (`capacity_exhausted`, `overloaded`, `http_500`) is passed on as it is, so pill can still wait for room, and looks for the sandbox all the same. Only `create`'s first `POST` takes 60 s outright; every other (a same-key re-ask, a fresh one) ends within what is left of the wait, 60 s at most and 5 s at least. Any other refusal (`4xx`, `500`, `501`: the key, the account, the ask, capacity) is never asked again: passed on at once by its own code (after a lost answer, as above), save a thread's `400 trial_auto_stop_required`, asked once more at `ttlSeconds: 7200`. A sandbox that lands in `failed`, `error`, `cancelled`, `deleted`, `stopped` or `archived` while starting, or cannot make `/home/user/work`, is deleted as `destroy` deletes it (a transient failure of its `DELETE` asked again once; a running one stopped first) and a fresh one asked under a new key: 3 sandboxes at most, within `create`'s one wait. So is one still starting 60 s after its `POST` answered (`PILL_SANDBOX_BOAT_BOOT_WAIT_MS`, in milliseconds; `0` for no such limit), unless it starts from a warm base (`--from`), reads `updating`, the latest look at it was not answered, or no attempt or no time for a fresh one's `POST` is left: that one is kept, and said `starting` if the whole wait runs out. One given up so whose delete fails is still there and may yet start: `create` asks no fresh one and says it `starting` at once, so the hub records it (a job's in its destroy ledger), asks `status`, and if it never runs deletes it and tries a fresh one or the next provider. `create`'s one wait is 177 s under the hub's 180 s call (the call's time less the 3 s answer margin; 180 s when pill gives none). Once a sandbox is made, each look, its work folder's `mkdir` and a failed one's delete end within what is left of the wait (1 s at least); one running with less than 5 s left is said `running` without the `mkdir`, which `exec` makes before each command, and so is one whose `mkdir` the wait alone cuts short (never refused or failed: a sandbox still being made past the wait's end, too little of it left to ask, a request let go at its end, or a command timeout the wait shortened), never deleted. A `mkdir` that exits non-zero, is refused for good, or fails with time left still fails the sandbox. A fresh one is asked only once the failed one is deleted (`DELETE` answered, or `404`/`410`) and while the wait leaves a poll's pause and 5 s for its `POST`. Otherwise, for one that failed or could not make `/home/user/work`, `create` fails at once with `create_failed`, naming the sandbox, with `; it could not be deleted (<why>)` when its delete failed (`, so no fresh one was asked` when one would have been), and `(after N attempts)` past the first |
+| `create --from` | `POST /sandboxes` `{"from": "<name>"}`: a name, or a share code (`bsh_...`) as given; an id is matched to its name first. `type` is sent only for an explicit size other than `default` (`small`, `large`, `xlarge`); with `default` or no size in `--image`, the size the base was saved from. The answer leaves `image` out: it started from the base, not a size |
+| `create --inbound` | `POST /sandboxes` `{"network": {"inbound": "open" \| "boat-only"}}`. boat.dev lets only a key with `network.write` (its `admin` preset) set a network policy, a tighter one included; any other key gets `403 api_key_action_forbidden`, passed on by that code (not `unauthorized`) |
+| `create --isolated` | `POST /sandboxes` `{"noEnv": true}`, `keepFiles` never sent: none of the account's environment, secret files or credentials, the sandbox confined to itself; with `from`, the base's per-sandbox env is dropped and its third-party credential files removed |
+| `create --ephemeral` | `POST /sandboxes` `{"snapshots": false}`: no background disk and Docker snapshots, which pause every running container while they are taken (`docker exec` and `docker compose up` fail meanwhile). A stop then erases the sandbox, so `destroy` takes a `404` or `410` after its stop as destroyed. Without the flag `snapshots` is not sent, and boat.dev's default (on) holds |
+
+Base names are boat.dev's: 1 to 63 lowercase letters, digits or dashes,
+starting with a letter or digit, and none of `latest`, `tree`, `pull`,
+`rm`, `save`, `current`, `self`, `new`. With `inbound: boat-only` boat.dev
+drops every connection to the sandbox except its own. SSH and raw ports
+stop working, while commands, files and a private `endpoint` from the hub
+still work. `boat-only` keeps connections out; it does not keep the
+account's secrets out of the sandbox, which only `--isolated` does.
+
+## v1.2: sizes, GPUs, endpoint headers
+
+Every v1.2 key is optional and left out when empty, so a plugin that says
+them stays readable by an older hub, and an older plugin by a newer hub.
+`api` stays `1`. `crates/sandbox-sdk` has them as types.
+
+```jsonc
+{
+  "api": 1,
+  "name": "Modal",
+  "secrets": ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+  "create": ["project", "ttl", "size", "vcpu", "ram_gb", "gpu"],
+  "fields": { "live_sandboxes": true, "stop_action": true },
+  "capabilities": { "endpoint": true, "bind_all_interfaces": true },
+  "resources": {
+    "sizes": [{ "name": "small", "vcpu": 1, "ram_gb": 2 }, { "name": "default", "vcpu": 2, "ram_gb": 4 }],
+    "max_vcpu": 16, "max_ram_gb": 32,
+    "default_vcpu": 2, "default_ram_gb": 4,
+    "gpus": ["T4", "L4", "A10"]
+  }
+}
+```
+
+- **`describe.resources`**: the named sizes its sandboxes come in,
+  smallest first; the most `--vcpu` and `--ram-gb` it takes; what a
+  sandbox asked no size gets; and the GPU types `--gpu` takes, in the
+  order a member's GPU ceiling is read in. A size or GPU name is 1 to 64
+  letters, digits, `-`, `_`, `.` or `:`, never starting with `-`; a hub
+  drops any other.
+- **`create`** takes `--size <name>`, `--vcpu <n>`, `--ram-gb <n>` and
+  `--gpu <type>` when `create` names `size`, `vcpu`, `ram_gb` or `gpu`.
+  They are passed only for a heavy job that asks for them (`job_start`'s
+  `sandbox: { size, vcpu, ram_gb, gpu }`): a thread's sandbox is always
+  made at the provider's base size. A plugin refuses a size or GPU it
+  does not have with `invalid_input` (exit 2).
+- **Max job size.** pill holds every heavy job to a ceiling per provider
+  before `create`: the member's (Settings, Places, a provider's Max job
+  size; Max vCPU and Max RAM where the provider says numbers), else its
+  standard size (the one named `default`, else the one an unsized sandbox
+  gets). An `--image` that names one of its sizes counts as that size. A
+  job past it is refused at that provider and goes to the next in order;
+  a job with no size is made at the ceiling when the provider's default is
+  past it, as is one when the member's Max vCPU or Max RAM is under the
+  provider's default. A provider that says no default is held to its
+  smallest size, or, saying numbers alone, refuses numbers until the
+  member sets them. A GPU is asked only of a provider that lists GPUs and
+  whose member turned on Allow GPUs (up to its Max GPU, in the order the
+  provider lists them, cheapest first): a heavy-job provider so set takes
+  GPU heavy jobs. A Max GPU the provider no longer lists closes GPU jobs
+  there until it is set again. A size or GPU a plugin refuses passes the job
+  to the next provider (`size_refused`), never counted against the one
+  that refused it.
+- **`endpoint.headers`**: a private address may be guarded by headers
+  rather than (or with) a key in the URL:
+  `{"url": "https://...", "port": 8080, "public": false, "headers": {"X-Preview-Token": "..."}}`.
+  pill sends them on every request to the address, its own
+  `X-Pill-Sandbox-Secret` set after them. At most 16, each name letters,
+  digits and `-`, each value at most 4 KiB a header can carry, and never
+  `X-Pill-Sandbox-Secret`, `Host`, `Upgrade`, `Connection`,
+  `Content-Length`, `Transfer-Encoding` or a `Sec-WebSocket-*`: an answer
+  with one is refused. They are secrets, as the URL is: never in an error,
+  never in a log. A value is the address's own token, never the
+  provider's key: an answer that echoes `PILL_SANDBOX_CREDENTIAL` is
+  refused. A plugin with no token of the address's own fails closed
+  (`not_private`, or exit 3 `unsupported`).
+- **`capabilities.bind_all_interfaces`**: the provider's edge reaches a
+  sandbox's server only on every interface (`0.0.0.0`), never on loopback
+  alone (Blaxel, Modal). pill then starts `pill-node sandbox-server
+  --listen 0.0.0.0:<port>` (`127.0.0.1:<port>` otherwise); the server asks
+  its secret on `/ws` either way. A gateway may keep `/healthz` for itself
+  (Blaxel's answers it without its token). `pill-node sandbox-server`
+  serves `/healthz` and `/ws`; `/_pill/healthz` is the path the e2e
+  sandbox-provider suite's own probe server answers, so its checks through
+  an endpoint never read a gateway's answer as the sandbox's.
+- **Codes.** `create` and `resume` may fail with `payment_required` (the
+  account is out of credit) or `rate_limited` (asked too often; try
+  later): pill tries the next provider in order.
+
+## v1.3: macOS sandboxes
+
+A provider with macOS sandboxes says so in `describe.resources.macos`
+and takes `create --os <linux|macos>`. Both are optional and left out by
+a Linux-only plugin, so v1.3 is read by a v1.2 hub (which ignores
+`macos` and never passes `--os`) and a v1.2 plugin by a v1.3 hub (which
+never asks it for macOS). `api` stays `1`.
+
+```jsonc
+{
+  "create": ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"],
+  "resources": {
+    "sizes": [/* its Linux sizes, as v1.2 */],
+    "macos": { "min_lease_hours": 24, "vcpu": 12, "ram_gb": 16, "xcode_preinstalled": false }
+  }
+}
+```
+
+- **`describe.resources.macos`**: what a macOS sandbox is. Every key is
+  optional; `{}` still says it has them. `min_lease_hours` is the least
+  it bills (Apple licenses a Mac to one tenant for 24 hours at least),
+  1 to 720; `vcpu` and `ram_gb` its size where every one is the same,
+  1 to 4096; `xcode_preinstalled` true when full Xcode and the iOS
+  Simulator come with it (else the Command Line Tools alone; left out
+  when false). A hub keeps only values in range.
+- **`create --os macos`** makes a macOS sandbox; `--os linux` (or no
+  `--os`) the plugin's Linux one, exactly as before. An `--os` it does
+  not know is `invalid_input` (exit 2). A macOS sandbox is dedicated
+  Apple Silicon: `--size` and `--gpu` with it are `invalid_input`, and so
+  are `--vcpu` and `--ram-gb` where every Mac is one size (instabox.sh);
+  where a sandbox takes a share of a Mac (Daytona v2), `--vcpu` and
+  `--ram-gb` ask that share (raised to its least, 4 cores and 4 GiB). A
+  plugin accepts the provider's lease itself (the
+  member allowed macOS knowing it bills a whole lease). A plugin whose
+  `resources` say `macos` alone (no Linux sizes, numbers or GPUs) has
+  macOS sandboxes only: it refuses a `create` without `--os macos`
+  (`unsupported`), and pill never sends it a Linux job, fresh or kept.
+- **Heavy jobs only.** pill passes `--os macos` only for a heavy job that
+  asks it (`job_start`'s `sandbox: { os: "macos" }`), and only to a
+  provider whose plugin names `os` in `create`, says `resources.macos`,
+  and whose member turned on Allow macOS (Settings, Places): off by
+  default, turned off by the hub when the plugin stops saying `macos`. A
+  provider that cannot give one is passed over for the job (at placement,
+  or `size_refused` at `create`), never counted against it. A macOS job
+  is never held to the provider's Linux Max job size and never given a
+  GPU. A thread's sandbox is never macOS: `--os` is never passed to it.
+- **Leases.** Inside a lease's minimum a plugin's `stop` and `destroy`
+  act at once (instabox.sh's `now`), so a Mac freed by `destroy` is the
+  next macOS `create`'s under the same lease rather than a new lease;
+  Daytona's reservations outlive their sandboxes, and its plugin makes a
+  Mac under an active reservation with room before it leases a new one
+  (never renewed: `auto_renew: false`). pill tells threads to keep one
+  macOS sandbox (`keep: true`) and run in it again rather than make one
+  per command, and to destroy it when done: with one provider allowing
+  macOS, `sandbox: "<id>"` with `os: "macos"` (or its `provider`) finds
+  it again; with several, `sandbox: "<id>"` with `os: "macos"` and the
+  `provider` it was made on. A job that names its kept Mac and `os:
+  "macos"` but no `provider` goes to the one heavy-job provider allowing
+  macOS; with several, it is refused naming each (name and `sbx_` id),
+  never guessed.
+- **Lines run in it.** Every line pill and its plugins run in a sandbox
+  is POSIX and runs on a Mac's BSD tools as on GNU's: `base64`'s decode
+  flag is tried on a known value (`-d`, else a Mac's older `-D`), sizes
+  read with `wc -c | tr -d ' '`, pieces with `tail -c +N | head -c`,
+  checksums with `sha256sum` or `shasum -a 256`, a job's session made
+  with `setsid`, else Perl's `POSIX::setsid` (every Mac has it), else its
+  own process group (`set -m`), and a Mac's `tar` packs with
+  `COPYFILE_DISABLE=1` (no `._` files).
+- **Codes.** A plan without macOS is `payment_required`; no Mac free is
+  `capacity_exhausted` (the next provider is tried); a lease the provider
+  says was not accepted is `unsupported`.
+
+### Integrated providers
+
+Daytona answers at two APIs: v0 (`https://app.daytona.io/api`, Linux)
+and v2 (`https://api.daytona.com`, Linux and Apple Silicon Macs). Its
+plugin reads which from the credential's `api_version` (`v0`/`v2`, or
+`PILL_SANDBOX_DAYTONA_API_VERSION`), else its `url`'s host
+(`api.daytona.com` or `api.<region>.daytona.com` is v2), else its key (a
+v2 project key is `dtn_` and at most 48 characters). A v0 key refuses
+`--os macos` (`unsupported`, naming the v2 key to make). On v2 `list`
+and `count` read `GET /sandboxes/search` across the regions' own APIs
+(`GET /regions`), each sandbox once.
+
+pill.dev ships nine, each set up in Settings, Places, Add cloud sandboxes
+from the fields it asks for. A key given alone is kept as it is; with more
+fields, as one JSON object of them.
+
+| Provider | Plugin | Fields | Threads | Wakes | GPUs | macOS |
+| --- | --- | --- | --- | --- | --- | --- |
+| boat.dev | `pill-sandbox-boat` | `api_key` | yes | yes | — | — |
+| instabox.sh | `pill-sandbox-instabox` | `api_key` | yes | yes | L4, A100, H100, RTX4090, RTX5090 | 12c/16G · 24h min lease · Xcode CLT |
+| daytona.io | `pill-sandbox-daytona` | `api_key`, `url`?, `target`?, `api_version`? | yes | yes | — | 24h min lease · Xcode + iOS Simulator (v2 keys) |
+| e2b.dev | `pill-sandbox-e2b` | `api_key`, `domain`? | yes | yes | — | — |
+| boxd.sh | `pill-sandbox-boxd` | `api_key`, `url`? | — | yes | — | — |
+| sprites.dev | `pill-sandbox-sprites` | `api_key` | yes | yes | — | — |
+| modal.com | `pill-sandbox-modal` | `token_id`, `token_secret` | yes (`0.0.0.0`) | — | T4 … B300 | — |
+| blaxel.ai | `pill-sandbox-blaxel` | `api_key`, `workspace`, `region`? | yes (`0.0.0.0`) | yes | — | — |
+| morph.so | `pill-sandbox-morph` | `api_key` | — | yes | — | — |
+
+## Conformance: `pill-hub plugin test`
+
+`pill-hub plugin test ./pill-sandbox-<name>` must pass before the plugin is
+added. It checks that:
+
+1. `describe` answers within 2 seconds with `api: 1` and only known fields,
+   given no secret, as the hub runs it.
+2. Every declared read field works: `count`, then `list` (followed through
+   its pages) and `warm list`, each in the shape above.
+3. Every undeclared optional command exits 3 with `unsupported`.
+4. Errors are JSON on stdout, never a bare stack trace.
+5. No secret value appears in stdout or stderr, including from `describe`,
+   even though it is given none.
+
+It gives the plugin its secret as the hub does: `PILL_SANDBOX_CREDENTIAL`
+from the shell when set, else made from the variables the plugin declares
+(one: its value; several, such as Modal's or Blaxel's: one JSON object of
+them), with each declared variable the shell sets passed too.
+
+`--live` also runs `create`, `status`, `exec`, `sync` and `destroy` through a
+full lifecycle against the real account, and checks that `exec` passes stdin,
+stdout, stderr and the exit code through unchanged and that `destroy` is
+idempotent. It runs only once every check above passes, and asks before it
+starts anything that costs money: `--yes` answers for a script
+(`plugin test <program> --live --yes`). Declined at the prompt, or with no
+terminal to ask at and no `--yes`, the lifecycle is not run: it prints
+`FAIL live: not run: ...`, ends with `conforms; live lifecycle not run`
+(if every check above passed) and exits non-zero, since what was asked for
+did not run.

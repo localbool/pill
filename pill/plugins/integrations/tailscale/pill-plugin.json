@@ -1,0 +1,152 @@
+{
+  "spec": 1,
+  "id": "dev.pill.tailscale",
+  "name": "Tailscale",
+  "aliases": [
+    "VPN",
+    "WireGuard",
+    "tailnet"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Your private network and the devices on it",
+  "about": "Read-only: sees which devices are online, their addresses, and whether they can reach each other.",
+  "tags": [
+    "vpn",
+    "network",
+    "tailnet",
+    "wireguard",
+    "devices",
+    "peers",
+    "connectivity",
+    "ip"
+  ],
+  "setup_url": "https://tailscale.com/download",
+  "setup_note": "Install Tailscale on this node and sign it in to your tailnet; pill uses the node's own CLI.",
+  "category": "security_privacy",
+  "tier": "open_source_cli",
+  "license": "BSD-3-Clause",
+  "upstream_repo": "https://github.com/tailscale/tailscale",
+  "binary_name": "tailscale",
+  "install": {
+    "strategy": "system_binary",
+    "package_spec": "tailscale",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "tailscale",
+    "blocked_subcommands": [
+      [
+        "update"
+      ],
+      [
+        "switch"
+      ],
+      [
+        "login"
+      ],
+      [
+        "logout"
+      ],
+      [
+        "up"
+      ],
+      [
+        "down"
+      ],
+      [
+        "set"
+      ],
+      [
+        "configure"
+      ],
+      [
+        "lock"
+      ],
+      [
+        "drive"
+      ],
+      [
+        "id-token"
+      ],
+      [
+        "service"
+      ],
+      [
+        "serve"
+      ],
+      [
+        "funnel"
+      ],
+      [
+        "web"
+      ],
+      [
+        "cert"
+      ],
+      [
+        "ssh"
+      ],
+      [
+        "nc"
+      ],
+      [
+        "file"
+      ],
+      [
+        "debug"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "local_host_only",
+    "requires_socket_gate": true,
+    "capability_tiers": [
+      "read_only"
+    ],
+    "proxy_allowed": false
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "this node"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Tailscale on this node, read-only: status, peers, IPs, ping, netcheck, whois, DNS status and metrics.",
+    "recommend_when": "Use to check the member's tailnet from this machine: which devices are online, their IPs, ping and netcheck connectivity, whois a peer and DNS status; read-only. Not for ACLs or the admin console.",
+    "capability_tags": [
+      "network",
+      "vpn",
+      "peers",
+      "diagnostics",
+      "devices"
+    ],
+    "quick_examples": [
+      "tailscale status --json",
+      "tailscale ip -4",
+      "tailscale ping <peer>",
+      "tailscale netcheck",
+      "tailscale whois <ip>",
+      "tailscale exit-node list"
+    ],
+    "safety_notes": [
+      "Read-only: every command that changes the node (up, down, set, configure, login, logout, switch, lock, service, update) or exposes or reaches out from it (serve, funnel, web, cert, ssh, nc, file, drive, id-token, debug) is blocked. Changes to the node stay with the member in the Tailscale app or CLI."
+    ]
+  },
+  "permissions": {
+    "files": [
+      "/var/run/tailscale/tailscaled.sock",
+      "/var/run/tailscaled.socket"
+    ]
+  },
+  "subcategory": "vaults_network"
+}

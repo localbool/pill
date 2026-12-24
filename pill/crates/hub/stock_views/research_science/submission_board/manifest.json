@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "research_science.submission_board",
+  "template_version": "1.0.0",
+  "niche": "research_science",
+  "title": "Submission Board",
+  "icon": "check-square",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "requirements",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "tasks",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "research_science.manuscript",
+  "summary": "Grant and manuscript packets by required piece: missing, awaiting and superseded files, earlier decisions kept."
+}

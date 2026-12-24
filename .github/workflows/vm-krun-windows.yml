@@ -1,0 +1,138 @@
+name: vm-krun-windows
+
+# The Windows pill-vm-krun (internal pre-release), cross-built from Linux by
+# pill/crates/node/vm/krun/build-windows.sh: krun.dll (libkrun 2.0.0),
+# libkrunfw.dll (pill-krunfw) and pill-vm-krun.exe. Built twice, in two
+# temporary folders, from two working folders, from two checkouts (build b
+# runs a copy of the krun folder outside the repository) and with two homes
+# (build b gets a CARGO_HOME, an xwin cache and a RUSTUP_HOME of its own,
+# holding only the pinned toolchain), and refused
+# unless both builds are byte for byte the same: a path of the build left in
+# a file (a remap missed) fails here, not only in build-windows.sh's own
+# checks (no C runtime DLL imported, krun.dll delay-loaded, libkrunfw's
+# exports, no PDB, no build path), which run on each build.
+#
+# Runner by the repository's visibility (ops/ci-cd-architecture/runner-rule):
+# boat-large while private, GitHub's hosted ubuntu-24.04 once public (two
+# libkrun builds take about a minute each on 16 cores). What the image lacks
+# is installed by pill/scripts/ci/ (Clang 19, lld and LLVM 19) and cargo
+# (cargo-xwin at build-windows.sh's pin, read from the script). Skipped for
+# a fork's pull request and a bot's, as
+# vm-test.yml is (see its header): Boat CI would refuse them, and that guard
+# is no security boundary.
+
+on:
+  pull_request:
+    paths:
+      - "pill/crates/node/vm/krun/**"
+      - "pill/scripts/ci/apt-install.sh"
+      - "pill/scripts/ci/setup-rust.sh"
+      - "pill/scripts/ci/check-windows-msvc.sh"
+      - ".github/workflows/vm-krun-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request takes the place of a run still going.
+concurrency:
+  group: vm-krun-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+
+jobs:
+  reproducible:
+    name: Windows pill-vm-krun, built twice
+    # By hand, and a person's pull request from a branch of this repository
+    # (see vm-test.yml).
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tools
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh clang-19 lld-19 llvm-19
+          bash pill/scripts/ci/setup-rust.sh --target x86_64-pc-windows-msvc
+      # A step of its own: the one above hands the toolchain's PATH and homes
+      # on to the steps after it (release.yml's Tauri CLI step).
+      - name: cargo-xwin
+        run: |
+          set -euo pipefail
+          # build-windows.sh's pin (it refuses any other).
+          v="$(sed -n 's/^CARGO_XWIN_VERSION=//p' pill/crates/node/vm/krun/build-windows.sh)"
+          [ -n "$v" ] || { echo "::error::build-windows.sh sets no CARGO_XWIN_VERSION"; exit 1; }
+          cargo install cargo-xwin --version "=$v" --locked
+      - name: Build twice and compare
+        run: |
+          set -euo pipefail
+          # The pinned toolchain, by name: build b's checkout is outside the
+          # repository, where build-windows.sh finds no rust-toolchain.toml.
+          : "${RUSTUP_TOOLCHAIN:?the workflow pins RUSTUP_TOOLCHAIN}"
+          target=x86_64-pc-windows-msvc
+          # Build b: a checkout of its own (the krun folder copied out of the
+          # repository; it and krunfw/ are workspaces of their own and need
+          # nothing outside it), homes of its own and cargo-xwin kept on PATH
+          # (setup-rust.sh's CARGO_HOME/bin).
+          src_a="$GITHUB_WORKSPACE/pill/crates/node/vm/krun"
+          src_b="$RUNNER_TEMP/checkout-b/krun"
+          mkdir -p "$RUNNER_TEMP/checkout-b"
+          cp -a "$src_a" "$src_b"
+          # Its RUSTUP_HOME holds the pinned toolchain alone (not every one
+          # the runner's image ships) and rustup's settings.
+          b_home="$RUNNER_TEMP/home-b"
+          mkdir -p "$b_home/cargo" "$b_home/rustup/toolchains"
+          toolchains=()
+          for t in "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN"-*; do
+            [ -e "$t" ] && toolchains+=("$t")
+          done
+          if [ "${#toolchains[@]}" -eq 0 ]; then
+            echo "::error::no toolchain $RUSTUP_TOOLCHAIN-* in $RUSTUP_HOME/toolchains"
+            exit 1
+          fi
+          cp -a "${toolchains[@]}" "$b_home/rustup/toolchains/"
+          if [ -f "$RUSTUP_HOME/settings.toml" ]; then cp -a "$RUSTUP_HOME/settings.toml" "$b_home/rustup/"; fi
+          # RUSTUP_AUTO_INSTALL=0: a copy that falls short fails here, not
+          # fetched again behind the check's back. rustup honours it from
+          # 1.28.1 on; on older images the empty-glob and target checks
+          # around it are what bind.
+          # The scratch folders exist before b_env's first use: its TMPDIR
+          # is tmp-b.
+          mkdir -p "$RUNNER_TEMP/tmp-a" "$RUNNER_TEMP/cwd-a" "$RUNNER_TEMP/tmp-b" "$RUNNER_TEMP/cwd-b"
+          b_env=(TMPDIR="$RUNNER_TEMP/tmp-b" CARGO_HOME="$b_home/cargo" RUSTUP_HOME="$b_home/rustup" RUSTUP_AUTO_INSTALL=0 PILL_XWIN_CACHE="$b_home/xwin")
+          env "${b_env[@]}" rustc --version
+          env "${b_env[@]}" cargo --version
+          installed="$(env "${b_env[@]}" rustup target list --installed)"
+          if ! grep -qx "$target" <<<"$installed"; then
+            echo "::error::build b's RUSTUP_HOME lacks $target for $RUSTUP_TOOLCHAIN"
+            exit 1
+          fi
+          (cd "$RUNNER_TEMP/cwd-a" && TMPDIR="$RUNNER_TEMP/tmp-a" bash "$src_a/build-windows.sh" --out "$RUNNER_TEMP/a")
+          (cd "$RUNNER_TEMP/cwd-b" && env "${b_env[@]}" bash "$src_b/build-windows.sh" --out "$RUNNER_TEMP/b")
+          files=(pill-vm-krun.exe krun.dll krun.dll.lib libkrunfw.dll LICENSE-libkrun NOTICE-libkrun)
+          # Every file reported, the fence closed, then the verdict.
+          {
+            echo "### Windows pill-vm-krun"; echo; echo '```'
+            for f in "${files[@]}"; do
+              a="$(sha256sum "$RUNNER_TEMP/a/$f" | cut -d' ' -f1)"; b="$(sha256sum "$RUNNER_TEMP/b/$f" | cut -d' ' -f1)"
+              if [ "$a" = "$b" ]; then echo "$a  $f"; else echo "$a  $f (a)"; echo "$b  $f (b, differs)"; fi
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          differ=()
+          for f in "${files[@]}"; do cmp -s "$RUNNER_TEMP/a/$f" "$RUNNER_TEMP/b/$f" || differ+=("$f"); done
+          if [ "${#differ[@]}" -gt 0 ]; then
+            echo "::error::differ between two builds: ${differ[*]}"
+            exit 1
+          fi

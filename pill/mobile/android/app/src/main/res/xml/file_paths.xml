@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app's FileProvider may hand to another app, and nothing else:
+     - the photo Capacitor's <input type="file" capture> writes to getExternalFilesDir(Pictures) and hands to the camera
+       app (BridgeWebChromeClient.createImageFile);
+     - a file the page saves (`fileSaveFromUrl` / `fileSaveFinish`), shared from cacheDir/pill-downloads/<id>/ where
+       Downloads cannot take it (Android 8-9, or a MediaStore failure). Swept an hour later. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="capture_images" path="Pictures/" />
+    <cache-path name="pill_downloads" path="pill-downloads/" />
+</paths>

@@ -1,0 +1,109 @@
+[package]
+name = "pill-plugin"
+description = "Channel plugins: the manifest, the protocol a plugin speaks over stdio, the host that runs them, and the conformance test."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# `pill plugin test <path>`: the conformance test.
+[[bin]]
+name = "pill"
+path = "src/bin/pill.rs"
+
+# The built-in iMessage channel through Sendblue, a plugin like any other.
+[[bin]]
+name = "pill-sendblue"
+path = "src/bin/pill-sendblue.rs"
+
+[[bin]]
+name = "pill-whatsapp"
+path = "src/bin/pill-whatsapp.rs"
+
+[[bin]]
+name = "pill-telegram"
+path = "src/bin/pill-telegram.rs"
+
+# iMessage through Photon (Beta 2.0 and Stable 1.0), webhook-free.
+[[bin]]
+name = "pill-photon"
+path = "src/bin/pill-photon.rs"
+
+# iMessage through Linq's Partner API, polled: no webhooks.
+[[bin]]
+name = "pill-linq"
+path = "src/bin/pill-linq.rs"
+
+# Zoho Cliq's REST API for the built-in Zoho Cliq integration, in every Zoho
+# data center: read, poll (`new --since`) and send, signed in by the hub.
+[[bin]]
+name = "pill-zoho-cliq"
+path = "src/bin/pill-zoho-cliq.rs"
+
+# QuickBooks Online's Accounting API for the built-in QuickBooks integration:
+# read, reports and writes in a company's books, signed in by the hub.
+[[bin]]
+name = "pill-quickbooks"
+path = "src/bin/pill-quickbooks.rs"
+
+[dependencies]
+# Version negotiation, shared by every line.
+pill-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Processes, their pipes, the proxy and the webhook listener.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "io-std", "process"] }
+# Address patterns a manifest declares.
+regex = "1"
+# HMAC-SHA256 for webhooks signed that way.
+sha2.workspace = true
+# The webhook listener, and the Sendblue plugin's requests.
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# TLS for the Sendblue plugin: rustls with `ring`, never the system's OpenSSL,
+# as the gateway's. The system's certificates, else the built-in Mozilla roots.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+# NFKC, to know a send's copy in Sendblue's history (it stores what Messages shows).
+unicode-normalization.workspace = true
+# The Photon plugin's Socket.IO stream: tungstenite's handshake and framing,
+# driven over the plugin's own proxied TLS connection (the same 0.24 the hub
+# and node lock).
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+# Release archives: gzip (a .tar.gz) and zip, pure Rust (the versions the
+# hub, sync and office crates lock), Store and Deflate only.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# `.tar.xz` and `.tar.zst` releases (Lean, ImageMagick, Typst, Linear,
+# Baku), pure Rust: no liblzma or libzstd for a musl build to link.
+# lzma-rust2 is the node's (its `optimization` feature, and its `unsafe`,
+# left off); ruzstd with `std` alone pulls in no other crate.
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
+# ruzstd: `std` only, no `hash` (the download's SHA-256 is checked first); 0.9.1 is past RUSTSEC-2024-0400.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# A macOS `.pkg`'s payload, read without running its scripts.
+pill-macpkg = { path = "../macpkg" }
+
+# The profile folders' walk: `mkdirat`/`openat(O_NOFOLLOW)`/`fchmod` from
+# each parent's descriptor, never through a link (the workspace's 0.2).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The profile and install folders on Windows: made with the owner-only DACL
+# (`OsStorage::ensure_dir_private`), a link or junction refused.
+[target.'cfg(windows)'.dependencies]
+pill-platform = { path = "../platform" }
+
+[dev-dependencies]
+# Small `.pkg` files built for the archive tests.
+pill-macpkg = { path = "../macpkg", features = ["test-fixtures"] }
+# Small `.tar.xz` releases for the archive tests (`.tar.zst` ones come
+# from ruzstd's own encoder).
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }
+# Paused time, for the gap between a channel's poked backfills.
+tokio = { version = "1", features = ["test-util"] }

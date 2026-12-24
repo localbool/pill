@@ -1,0 +1,69 @@
+/* ---------- health: a harness that is not working says why on a line of its own, under its name ---------- */
+.hl>.hwy{grid-column:1/-1;padding-block:0 6px;padding-inline:24px 0;font:var(--t-ui);color:var(--text-2);white-space:normal;overflow-wrap:anywhere}
+/* ---------- health: a signed-out screen's way back, under the Hub row (a 44 target on a touch screen) ---------- */
+.hl>.hsi{grid-column:1/-1;justify-self:end;margin:0 0 6px}
+.scr .hp.pksh .hl>.hsi,.scr.phn .hp .hl>.hsi{height:44px}
+@media (pointer:coarse){.hl>.hsi{min-height:44px}}
+
+/* ---------- health: one grid for the whole panel, every list a subgrid of it (#30756). The name takes the room it is
+   given (a machine's whole name on one line where it fits), the state ends on the panel's right edge. Board 9c's four
+   tracks (a 144px name, a role column no line draws now) are retired here, not in the board's own file. Its words start
+   on the page's own side (the screen's `.scr{text-align:left}` held a why on the left in a right-to-left page) ---------- */
+:is(.scr,.u-more) .hp:has(>.hs):not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);column-gap:12px;text-align:start}
+:is(.scr,.u-more) .hp .hs>ul>.hl{grid-template-columns:subgrid}
+:is(.scr,.u-more) .hp .hl>.n{grid-column:1;min-width:0;white-space:normal;text-wrap:balance;overflow-wrap:anywhere}
+:is(.scr,.u-more) .hp .hl>.v{grid-column:2;justify-self:end;text-align:end}
+/* The floating panel (desktop and iPad; never the phone's sheet, `.pksh`, which app.css holds to its own height) is held to
+   the room its placement leaves above the foot (`--u-pop-room`, app.css: ui-sdk's room less the status bar past the
+   padding, never past the window), as every floating popover is: with many harnesses that say why it scrolls inside
+   itself, its rows set as they are, never stretched */
+.hp.upop:not(.pksh){max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;align-content:start}
+/* A wrong row with a Fix keeps its state on the row's end too, where every row's is (owner, sign-off of #50620: "move
+   repair icon to left side so can keep everything right aligned"): the wrench stands just before its state, never past
+   it. The panel keeps its two tracks with a Fix or not; this row has three of its own (name, wrench, state), the state
+   in the last, flush with the row's end as a well row's. Under a mouse the 28 wrench (its 16 drawing 6 in) stands 6
+   past the name (12 to its drawing) and on the state (6 to its words); to a finger the 44 wrench (14 in) needs no
+   margin. Its order in the page (name, state, Fix, why) is unchanged, as a screen reader reads it */
+:is(.scr,.u-more) .hp .hs>ul>.hl.hfl{grid-template-columns:minmax(0,1fr) auto minmax(0,max-content);column-gap:0}
+:is(.scr,.u-more) .hp .hl.hfl>.hfx{grid-column:2;justify-self:end;margin-inline:6px 0}
+:is(.scr,.u-more) .hp .hl.hfl>.v{grid-column:3}
+/* All three on the first line: the state comes before the Fix in the page, so placed by itself the Fix (an earlier
+   track) would drop to a line of its own under it */
+:is(.scr,.u-more) .hp .hl.hfl>:is(.n,.hfx,.v){grid-row:1}
+:is(.scr,.u-more) .hp.pksh .hl.hfl>.hfx,.scr.phn .hp .hl.hfl>.hfx,.u-more .hp.u-more-hp .hl.hfl>.hfx{margin-inline:0}
+@media (pointer:coarse){
+  :is(.scr,.u-more) .hp .hl.hfl>.hfx{margin-inline:0}
+}
+/* To a finger the floating panel (iPad; never the phone's sheet) is 16 wider than board 9c's 340: the wrench's track is
+   16 wider (44, not 28), and without them the name's track lost them, so beside a wide state ("Offline since 14:02") a
+   machine's whole name ("Rowan's MacBook Pro") wrapped where it fits under a mouse. Always, not only with a Fix, so
+   the panel never changes width as a fault comes and goes; never past the window */
+@media (pointer:coarse){
+  .scr .hp.upop:not(.pksh){width:356px;max-width:calc(100vw - 16px)}
+}
+/* A harness that says why: its name, wrench and state on the first line, all from its top, so the line's words and the
+   wrench share a centre whatever the why's length (#30756 Review 1, P2-1); why on the second, across the whole row,
+   close under the first (its words under the name's, past the logo). The wrench is on the first line alone, so the why
+   never runs under it. Under a mouse the 28 wrench sits 2 down and the words 6 down (both centred at 16), the line 30
+   tall; to a finger the words are set 12 down beside the 44 wrench from the top (both centred at 22), the line 38: the
+   wrench's box runs 6 past it over the why's top (drawn above it, so the whole 44 still takes a press; its 16 drawing
+   ends 8 above the why), the why 6 under the name as a mouse's is close under its line */
+:is(.scr,.u-more) .hp .hl.bad:has(>.hwy)>:is(.n,.v,.hfx){grid-row:1;align-self:start}
+:is(.scr,.u-more) .hp .hl.bad:has(>.hwy)>:is(.n,.v){padding-top:6px}
+:is(.scr,.u-more) .hp .hl.bad:has(>.hwy)>.v{padding-bottom:0}
+:is(.scr,.u-more) .hp .hl.bad:has(>.hwy)>.hwy{grid-column:1/-1;grid-row:2;padding:0 0 8px}
+:is(.scr,.u-more) .hp .hl.bad:has(>.hwy):has(>.n>.pg)>.hwy{padding-inline-start:24px}
+:is(.scr,.u-more) .hp .hl.bad.hfl:has(>.hwy)>.hfx{margin-top:2px}
+.scr.phn .hp .hl.bad:has(>.hwy)>:is(.n,.v),:is(.scr,.u-more) .hp.pksh .hl.bad:has(>.hwy)>:is(.n,.v),.u-more .hp.u-more-hp .hl.bad:has(>.hwy)>:is(.n,.v){padding-top:12px}
+.scr.phn .hp .hl.bad.hfl:has(>.hwy)>.hfx,:is(.scr,.u-more) .hp.pksh .hl.bad.hfl:has(>.hwy)>.hfx,.u-more .hp.u-more-hp .hl.bad.hfl:has(>.hwy)>.hfx{margin-block:0 -6px;z-index:1}
+@media (pointer:coarse){
+  :is(.scr,.u-more) .hp .hl.bad:has(>.hwy)>:is(.n,.v){padding-top:12px}
+  :is(.scr,.u-more) .hp .hl.bad.hfl:has(>.hwy)>.hfx{margin-block:0 -6px;z-index:1}
+}
+
+/* ---------- the sidebar's foot: Health is one icon inline beside the member, never a row of words above them (its
+   fault's words are its title and label). A fault draws the pulse as the outline it is (`.fi` alone would fill the
+   stroke-drawn path) in the fault's red, and it stays red under a hover and while the panel is open. Under `.scr`:
+   board 9c's own rule is scoped (`@scope (.bd)`), and a scoped rule beats an unscoped one of the same weight ---------- */
+.scr .sft .hm>.ic.fi{fill:none}
+.scr .sft .hm.bad>.fi,.scr .sft .hm.bad:hover>.fi,.scr .sft .hm.bad[aria-expanded=true]>.fi{color:var(--u-fault,var(--fault))}

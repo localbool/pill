@@ -1,0 +1,106 @@
+{
+  "spec": 1,
+  "id": "dev.pill.productboard",
+  "name": "Productboard",
+  "aliases": [
+    "product roadmap"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Product roadmap, features and customer insights",
+  "about": "Reads features, notes and roadmaps, ties customer feedback to features and keeps specs up to date.",
+  "tags": [
+    "productboard",
+    "roadmap",
+    "features",
+    "product-management",
+    "feedback",
+    "insights",
+    "specs",
+    "prioritization",
+    "notes"
+  ],
+  "setup_url": "https://developer.productboard.com/reference/mcp-server",
+  "setup_note": "Sign in with Productboard. A workspace admin must have MCP turned on for the workspace.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Productboard in the browser."
+    },
+    {
+      "text": "Approve access. Pill acts as you, within your role and the workspace's MCP settings."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Productboard runs this server itself. What an agent reads or changes through it goes to Productboard, as it would from Productboard's own apps."
+    },
+    {
+      "title": "US workspaces",
+      "text": "Productboard's MCP server serves workspaces hosted in its US region."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.productboard.com",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Productboard (hosted): search and read features, notes, insights and roadmaps; create and update features and notes.",
+    "recommend_when": "Use when product plans live in Productboard: read features, specs and roadmaps, find customer insights and notes behind a feature, or update features and notes. Not for Jira, Linear or Canny.",
+    "capability_tags": [
+      "roadmap",
+      "features",
+      "product-management",
+      "feedback",
+      "insights",
+      "specs"
+    ],
+    "quick_examples": [
+      "The spec and linked insights for the bulk-export feature",
+      "Customer notes from the last 30 days that mention SSO",
+      "Features planned for next quarter, by status"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Productboard.",
+      "Read-only grants may search and read only: Pill lists and calls only tools Productboard marks read-only.",
+      "Creating, editing, merging or deleting features and notes changes the team's shared roadmap: say what will change and confirm first, and confirm each deletion."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.productboard.com",
+      "app.productboard.com"
+    ]
+  }
+}

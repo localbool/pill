@@ -1,0 +1,82 @@
+{
+  "spec": 1,
+  "id": "dev.pill.duckdb",
+  "name": "DuckDB",
+  "display_name": "Local Data & CSV Queries",
+  "aliases": ["Parquet"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Fast answers from CSV and data files",
+  "about": "Joins, filters and totals large CSV and Parquet files in seconds, with no database server to set up.",
+  "tags": ["sql", "analytics", "parquet", "csv", "spreadsheet", "tables", "database", "data-analysis", "query", "statistics", "data", "json"],
+  "setup_url": "https://duckdb.org/docs/stable/clients/cli/overview",
+  "setup_note": "Nothing to sign in to: DuckDB reads files on the node it runs on.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/duckdb/duckdb",
+  "binary_name": "duckdb",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.0.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-osx-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-osx-amd64.tar.gz",
+      "linux_x86_64": "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "7809dc1ea9215db53f76bdd539e38186c2310b6a3b5800581bf65876048556aa",
+      "darwin_x86_64": "f63131b6e1e69ded1a55e0b96f2f1d77658e4cf5b666346487c927820a4d53c5",
+      "linux_x86_64": "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca",
+      "linux_arm64": "84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7"
+    },
+    "asset_pattern": "duckdb",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "duckdb",
+    "args": ["-no-init"],
+    "blocked_flags": [
+      { "flag": "-serve" },
+      { "flag": "--serve" },
+      { "flag": "-ui" },
+      { "flag": "--ui" },
+      { "flag": "-unsigned" },
+      { "flag": "--unsigned" },
+      { "flag": "-unredacted" },
+      { "flag": "--unredacted" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "DuckDB: run analytical SQL over CSV, Parquet and JSON files, or a .duckdb database.",
+    "recommend_when": "Use to answer questions from data files fast: run SQL over CSV, Parquet or JSON files (even large ones), join, filter and aggregate them, or convert between formats, with no database server. Not for hosted Postgres or MySQL (Neon, Supabase, PlanetScale).",
+    "capability_tags": ["sql", "analytics", "parquet", "csv", "json", "data-analysis", "query"],
+    "quick_examples": ["duckdb -json -c \"SELECT count(*) FROM 'data/*.parquet'\"", "duckdb -csv -c \"DESCRIBE SELECT * FROM 'sales.csv'\""],
+    "safety_notes": [
+      "Never pass -serve or -ui, or run CALL quack_serve(...) or CALL start_ui(): they start a Quack RPC database server (localhost:9494 by default; any host with allow_other_hostname=true) or a local web UI.",
+      "Never run .shell or .system, or pass -unsigned (loads unsigned extensions) or -unredacted (prints secrets in full).",
+      "INSTALL and LOAD fetch extensions from extensions.duckdb.org; prefer core features.",
+      "COPY ... TO and writes to a .duckdb file change files on the node: confirm the path first."
+    ]
+  },
+  "permissions": {
+    "network": ["extensions.duckdb.org"]
+  }
+}

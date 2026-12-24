@@ -1,0 +1,419 @@
+// Pictures of a hosted MCP server's sign-in run by the hub (Bridge 2) for the UI quality gate's Layer 3
+// (engineering/ui-quality-gate), at desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a
+// finger), in Ink (dark) and Paper (light), against the branch's own hub and stand-in node:
+//
+//   a-dcr-idle         Better Stack's sheet: nothing to type, the server found and its client registered by the hub
+//   b-byo-idle         PagerDuty's sheet: the member's own OAuth client (its service region, its client ID and
+//                      secret, each with the link to make it)
+//   b-operator-idle    Frame.io's sheet, whose server Adobe runs: it says where the server runs, and names no operator
+//   c-waiting          the wait, the vendor's page open: "Paste address instead" on the sheet's text edge (measured)
+//   c-waiting-paste    the same, "Paste address instead" pressed: "Finish" the primary, the page
+//                      again a plain press under the field
+//   c-paste-hub        the same, the address asked for by the hub (`callback_mode: "paste"`)
+//   c-paste-empty      "Finish" pressed with nothing pasted
+//   c-paste-refused    an address the hub refused, in its own words (remote_mcp_oauth.rs `pasted_return`)
+//   d-expired          the sign-in ran out
+//   d-error            the hub refused the start
+//   e-lower-confirm    a hosted profile's level lowered from its page: asked first
+//   e-signed-out       once lowered: Signed out, "Level lowered, sign in again", "Sign in again" (the row stood in: a seed
+//                      holds no sign-in to let go, see the stub)
+//
+// The four `integration.remote_mcp_oauth_*` calls are answered in the page, on its line to the sync worker (as
+// integrations-stand-in.mjs answers a machine's calls): the start says `hub` (or `paste` for PagerDuty and Xero, whose
+// vendors send the member back to a fixed address, or for any while `__rmPaste` is set, as on a line that is not straight
+// to the hub), a poll says `pending` (or what `__rmPoll` says), a cancel is done.
+// Nothing reaches a vendor, and no tab opens (`window.open` stood in). The record's own commands go to the real hub, so
+// the lowered level is the hub's own doing. Not a test: it says what it could not reach and goes on.
+//
+//   CHROME=… node test/integrations-remote-mcp-oauth-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/bridge2-shots)
+//   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper  SHOTS_DIST=<built app>
+//   SHOTS_PRINT_ONLY=c-waiting,b-byo  SHOTS_PRINT_JPEG=60   (print only those, as JPEG; every PNG is still written)
+//
+// Each picture is a PNG in the folder, and is printed as base64 between `===SHOT_BEGIN:<file>===` and
+// `===SHOT_END:<file>===` lines, for a sandbox whose files do not come back (SHOTS_PRINT=0 to leave that out).
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openApp } from "./browser.mjs";
+import { signInSeeded } from "./integrations-signed-in.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const HUB = resolve(here, "../../../target/release/pill-hub");
+const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/bridge2-shots");
+mkdirSync(out, { recursive: true });
+const J = JSON.stringify;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const PRINT = process.env.SHOTS_PRINT !== "0";
+/** Only pictures whose name begins with one of these are printed (a job keeps the newest 512 KiB of its output). */
+const PRINT_ONLY = (process.env.SHOTS_PRINT_ONLY ?? "").split(",").filter(Boolean);
+/** Printed as JPEG at this quality (the PNG is still written whole); unset: the PNG itself. */
+const PRINT_JPEG = Number(process.env.SHOTS_PRINT_JPEG ?? 0);
+/** The printed copy's format where a quality is given: `jpeg` (default) or `webp` (smaller, for a job's 512 KiB window). */
+const PRINT_FORMAT = process.env.SHOTS_PRINT_FORMAT === "webp" ? "webp" : "jpeg";
+const printed = [];
+const taken = [];
+const missed = [];
+const notes = [];
+
+const cmd = (hub, name, args) => {
+  try {
+    return JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub]).toString());
+  } catch (e) {
+    try {
+      return JSON.parse(String(e.stdout || "{}") || "{}");
+    } catch {
+      return { ok: false, error: String(e.stderr || e.message).slice(0, 300) };
+    }
+  }
+};
+const idOf = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? "";
+
+/** The page's stand-in for the hub's hosted sign-in calls (see the top). */
+const STUB = `(() => {
+  const PASTE = { pagerduty: "http://localhost:51130/callback", xero: "http://localhost:51122/" };
+  const sent = (globalThis.__rmSent = []);
+  globalThis.__rmFail = {};
+  globalThis.__rmPoll = "pending";
+  globalThis.__rmPaste = false;
+  globalThis.__rmFinishMs = 40;
+  window.open = () => null;
+  const answer = (name, args) => {
+    const fail = globalThis.__rmFail[name];
+    if (fail) return { ok: false, reason: fail };
+    const flow = "rmf_shots";
+    switch (name) {
+      case "integration.remote_mcp_oauth_start": {
+        const pinned = PASTE[args.integration_id] || (globalThis.__rmPaste ? "http://127.0.0.1:51180/" : "");
+        const redirect = pinned || (args.callback_origin || location.origin) + "/oauth/remote-mcp/callback";
+        return { ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: flow, authorize_url: "https://auth.example.com/authorize?client_id=pill&state=shots", redirect_uri: redirect, callback_mode: pinned ? "paste" : "hub", expires_in_secs: 600 } };
+      }
+      case "integration.remote_mcp_oauth_poll":
+      case "integration.remote_mcp_oauth_finish": {
+        const said = globalThis.__rmPoll;
+        if (said && typeof said === "object") return { ok: false, reason: said.reason };
+        return { ok: true, output: { kind: "integration_remote_mcp_oauth", flow_id: flow, state: said } };
+      }
+      case "integration.remote_mcp_oauth_cancel":
+        return { ok: true, output: { kind: "integration_remote_mcp_oauth_cancelled", flow_id: flow, cancelled: true } };
+    }
+    return { ok: false, reason: "unknown" };
+  };
+  // The seeded profile holds no sign-in (the hub alone keeps one, never a seed), so lowering it signs nothing out
+  // (Step 4 P2-1). Once \`__rmSignedOut\` is set, the profile row the worker hands the page is drawn as the hub marks a
+  // lowered sign-in: expired, with its reason. The hub's own path is the e2e test's (remote_mcp_oauth_bridge2.rs).
+  const mark = (v, depth = 0) => {
+    if (!globalThis.__rmSignedOut || !v || typeof v !== "object" || depth > 10) return;
+    if (Array.isArray(v)) return void v.forEach((x) => mark(x, depth + 1));
+    if (v.integration_id === "notion" && v.slug === "work" && "auth_state" in v) {
+      v.auth_state = "expired";
+      v.auth_reason = globalThis.__rmSignedOut;
+    }
+    for (const k in v) if (v[k] && typeof v[k] === "object") mark(v[k], depth + 1);
+  };
+  const wrap = (fn, self) => (ev) => {
+    try {
+      mark(ev.data);
+    } catch {}
+    return fn.call(self, ev);
+  };
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    addEventListener(type, fn, ...rest) {
+      return super.addEventListener(type, type === "message" && typeof fn === "function" ? wrap(fn, this) : fn, ...rest);
+    }
+    set onmessage(fn) {
+      super.onmessage = typeof fn === "function" ? wrap(fn, this) : fn;
+    }
+    get onmessage() {
+      return super.onmessage;
+    }
+    postMessage(m, ...rest) {
+      try {
+        if (m && m.op === "cmd" && typeof m.name === "string" && m.name.startsWith("integration.remote_mcp_oauth_")) {
+          sent.push({ name: m.name, keys: Object.keys(m.args || {}) });
+          const a = answer(m.name, m.args || {});
+          const data = { op: "answer", answer: a.ok ? { id: m.id, ok: true, rev: 0, output: a.output } : { id: m.id, ok: false, reason: a.reason, rejected: { kind: "invalid", why: a.reason } } };
+          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), m.name.endsWith("_finish") ? globalThis.__rmFinishMs : 40);
+          return;
+        }
+      } catch {}
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
+const text = (scope) => `(document.querySelector(${J(scope)})?.innerText ?? '')`;
+const SHEET = `!!document.querySelector('.u-sheet')`;
+/** Where "Paste address instead" starts, the sheet's text edge, and its target's height. */
+const PASTE_EDGE = `(() => {
+  const b = document.querySelector('.u-sheet .um-int-f[data-k="paste"] > button');
+  const line = document.querySelector('.u-sheet .um-int-wait');
+  if (!b || !line) return null;
+  const r = document.createRange();
+  r.selectNodeContents(b);
+  return { words: r.getBoundingClientRect().left, sheet: line.getBoundingClientRect().left, tall: b.getBoundingClientRect().height };
+})()`;
+/** Clicks the last visible, enabled button in `scope` whose words match. */
+const click = (app, scope, re) =>
+  app.run(`(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+
+async function open(app, mode) {
+  await app.send("Page.navigate", { url: "about:blank" });
+  await wait(300);
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+  await wait(400);
+}
+
+/** One picture, as PNG; with what the page must say, and must never, and what `check` (run in the page) finds wrong. */
+async function shot(app, name, tag, { ready, scope = ".u-sheet", must = [], never = [], check = "[]" }) {
+  const file = `${name}-${tag}.png`;
+  try {
+    const late = ready ? await app.until(ready, 15_000).then(() => "", () => "not ready in 15s") : "";
+    await wait(450);
+    const words = String(await app.run(text(scope)));
+    const sideways = await app.run(`document.documentElement.scrollWidth - innerWidth`);
+    const wrong = await app.run(check);
+    const g = await app.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(out, file), Buffer.from(g.data, "base64"));
+    taken.push(file);
+    if (PRINT && (!PRINT_ONLY.length || PRINT_ONLY.some((p) => file.startsWith(p)))) {
+      if (PRINT_JPEG) {
+        const j = await app.send("Page.captureScreenshot", { format: PRINT_FORMAT, quality: PRINT_JPEG });
+        const named = file.replace(/\.png$/, PRINT_FORMAT === "webp" ? ".webp" : ".jpg");
+        printed.push(`===SHOT_BEGIN:${named}===\n${j.data}\n===SHOT_END:${named}===`);
+      } else printed.push(`===SHOT_BEGIN:${file}===\n${g.data}\n===SHOT_END:${file}===`);
+    }
+    const bad = [...(late ? [late] : []), ...must.filter((m) => !words.includes(m)).map((m) => `missing "${m}"`), ...never.filter((n) => words.includes(n)).map((n) => `says "${n}"`), ...(sideways > 0 ? [`sideways ${sideways}px`] : []), ...wrong];
+    notes.push(`${file}: ${bad.length ? `FAIL ${bad.join("; ")}` : "ok"}`);
+    if (bad.length) {
+      notes.push(`  it said: ${words.replace(/\s+/g, " ").slice(0, 900)}`);
+      missed.push(`${file}: ${bad.join("; ")}`);
+    }
+  } catch (e) {
+    missed.push(`${file}: ${String(e.message ?? e).slice(0, 200)}`);
+  }
+}
+
+const closeSheets = async (app) => {
+  await app.run(`(() => { for (const b of document.querySelectorAll('.u-sheet .u-sheet-x')) b.click(); return true; })()`);
+  await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
+  await wait(300);
+};
+const openSheet = async (app, integration, more = {}) => {
+  // The sheet is drawn by the Integrations area's host: open the integration's page first, then its sheet.
+  await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: [integration] })} }), true)`);
+  await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 20_000).catch(() => {});
+  await wait(300);
+  await app.run(`__pill.integrations.openSetup(${J({ integration, ...more })})`);
+  await app.until(SHEET, 10_000).catch(() => {});
+  await wait(400);
+};
+const setStub = (app, poll, fail = {}) => app.run(`(() => { globalThis.__rmPoll = ${J(poll)}; globalThis.__rmFail = ${J(fail)}; return true; })()`);
+/** The sheet's foot, in sight: where its primary is. */
+const toFoot = (app) => app.run(`(() => { document.querySelector('.u-sheet .u-sheet-f')?.scrollIntoView({ block: 'end' }); return true; })()`);
+
+/** What a sheet asking for the address must be: "Finish" its one primary, the page again plain under the field. */
+const PASTE_HINT = "Copy it from the address bar after you approve.";
+const PASTE_MISSED = "Paste the whole address from the address bar.";
+const PASTE_REFUSED = "that address carries no sign-in code: paste the whole address from the address bar";
+const PINNED = /^Starts with 127\.0\.0\.1:51180$/;
+const PASTE_MUST = ["Waiting for you to approve in Better Stack.", "Address you were sent to", "Open the page again", "Stop waiting", "Finish"];
+/** `says`: the one line under the field. `site`: what the empty field says its address starts with. `caret`: in the field. */
+const pasteCheck = ({ says, site, caret }) => `(() => {
+  const words = (el) => (el?.textContent || '').trim();
+  const foot = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn')];
+  const pri = foot.filter((b) => b.matches('.pri')).map(words);
+  const plain = foot.filter((b) => !b.matches('.pri')).map(words);
+  const under = [...document.querySelectorAll('.u-sheet .um-int-group[data-k="paste"] .u-btn')];
+  const out = [];
+  if (pri.join() !== 'Finish') out.push('primary "' + pri.join() + '"');
+  if (plain.join() !== 'Stop waiting') out.push('beside it "' + plain.join() + '"');
+  if (under.map(words).join() !== 'Open the page again') out.push('under the field "' + under.map(words).join() + '"');
+  if (under.some((b) => b.matches('.pri'))) out.push('the page again drawn as a primary');
+  const lines = [...document.querySelectorAll('.u-sheet .um-int-group[data-k="paste"] .u-field-h')].map(words).filter(Boolean);
+  if (lines.join('|').toLowerCase().replace(/\\.$/, '') !== ${J(says.toLowerCase().replace(/\.$/, ""))}) out.push('under the field it says "' + lines.join('|') + '"');
+  const input = document.querySelector('.u-sheet input[type=url]');
+  const hold = input?.placeholder ?? '';
+  if (!${site}.test(hold)) out.push('the empty field says "' + hold + '"');
+  if (input && input.scrollWidth > input.clientWidth) out.push('the field is cut off');
+  if ((document.activeElement === input) !== ${caret}) out.push('the caret is on ' + (words(document.activeElement).slice(0, 40) || document.activeElement?.tagName));
+  return out;
+})()`;
+/** Whether the page is the mouse or the finger this view stands for. */
+const pointerIs = (app, finger) => app.run(`matchMedia('(any-hover: hover)').matches === ${!finger} && matchMedia('(pointer: coarse)').matches === ${finger}`);
+
+const typeAddress = async (app, url) => {
+  await app.run(`(() => { const i = document.querySelector('.u-sheet input[type=url]'); i.focus(); i.select(); return true; })()`);
+  await app.send("Input.insertText", { text: url });
+  await wait(100);
+};
+const pressEnter = async (app) => {
+  for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+};
+
+/**
+ * K21, on the sheet as it stands: an address on its way turns the "Finish" already drawn busy and keeps the focus on
+ * it. Refused, "Finish" is free again with the focus still on it; one refused from the field gives the caret back to
+ * the field. Taken, "Finish" stays busy while the sign-in has not ended.
+ */
+async function busyKeepsFocus(app, tag) {
+  const back = "http://127.0.0.1:51180/?code=c&state=s";
+  const foot = () => app.run(`(() => { const b = document.querySelector('.u-sheet .u-sheet-f .u-btn.pri'); return { same: b === globalThis.__rmFoot, focus: document.activeElement === b, busy: b.getAttribute('aria-busy'), held: b.getAttribute('aria-disabled'), native: b.disabled }; })()`);
+  const press = () => app.run(`(() => { const b = (globalThis.__rmFoot = document.querySelector('.u-sheet .u-sheet-f .u-btn.pri')); b.focus(); b.click(); return true; })()`);
+  const busy = (f) => f.same && f.focus && f.busy === "true" && f.held === "true" && !f.native;
+  const free = (f) => f.same && f.focus && f.busy === null && f.held === null;
+  await app.run(`(() => { globalThis.__rmFinishMs = 1200; return true; })()`);
+  await setStub(app, "pending", { "integration.remote_mcp_oauth_finish": PASTE_REFUSED });
+  await typeAddress(app, back);
+  await press();
+  await wait(300);
+  const during = await foot();
+  await wait(1300);
+  const refused = await foot();
+  await typeAddress(app, back);
+  await pressEnter(app);
+  await wait(1700);
+  const entered = await app.run(`({ caret: document.activeElement === document.querySelector('.u-sheet input[type=url]'), error: !!document.querySelector('.u-sheet .u-field[data-state="error"]') })`);
+  await setStub(app, "pending");
+  await press();
+  await wait(1700);
+  const taken = await foot();
+  await app.run(`(() => { globalThis.__rmFinishMs = 40; return true; })()`);
+  const ok = busy(during) && free(refused) && entered.caret && entered.error && busy(taken);
+  const line = `busy-${tag}: ${ok ? "ok" : "FAIL"} ${J({ during, refused, entered, taken })}`;
+  notes.push(line);
+  if (!ok) missed.push(line);
+}
+
+/** A hosted profile at Standard, for its page: seeded on the hub as a member makes it. */
+function seed(app) {
+  const hub = app.hub;
+  const c = cmd(hub, "integration.connect", { integration_id: "notion" });
+  const p = cmd(hub, "integration.profile_add", { integration_id: "notion", name: "Work", slug: "work", account_label: "sam@northfield.example", capability_tier: "standard" });
+  notes.push(`seed: connect notion ${c?.ok === false ? J(c).slice(0, 200) : "ok"}; profile ${idOf(p) || J(p).slice(0, 200)}`);
+  // Signed in, so lowering its level is what signs it out.
+  notes.push(`seed: signed in ${J(signInSeeded(HUB, hub))}`);
+  return idOf(p);
+}
+
+async function walk(app, tag, mode) {
+  // The field takes the caret as it comes, but on a phone.
+  const caret = !tag.startsWith("phone");
+  // a: nothing to type: Better Stack's server and its client are the hub's to find.
+  await open(app, mode);
+  await openSheet(app, "better-stack");
+  await shot(app, "a-dcr-idle", tag, { ready: `${text(".u-sheet")}.includes('Continue to')`, must: ["Continue to Better Stack", "so Pill cannot inspect its code"], never: ["Runs on"] });
+
+  // b: the member's own client: PagerDuty's service region, client ID and secret, each with its link.
+  await closeSheets(app);
+  await openSheet(app, "pagerduty");
+  await shot(app, "b-byo-idle", tag, { ready: `!!document.querySelector('.u-sheet input')`, must: ["Continue to PagerDuty", "mcp.pagerduty.com"], never: ["{region"] });
+
+  // A server run by another company than the integration is named for.
+  await closeSheets(app);
+  await openSheet(app, "frame-io");
+  await shot(app, "b-operator-idle", tag, { ready: `${text(".u-sheet")}.includes('Continue to')`, must: ["Continue to Frame.io", "This server runs outside Pill at "], never: ["runs this server"] });
+
+  // c: the wait, the vendor's page open; pasting the address one press away.
+  await closeSheets(app);
+  await setStub(app, "pending");
+  await openSheet(app, "better-stack");
+  if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-${tag}: no Continue`);
+  await app.until(`${text(".u-sheet")}.includes('Waiting for you to approve')`, 15_000).catch(() => {});
+  // The paste switch comes with the hub's answer to the start, a moment after the wait shows.
+  await app.until(`${text(".u-sheet")}.includes('Paste address instead')`, 15_000).catch(() => {});
+  await shot(app, "c-waiting", tag, { must: ["Waiting for you to approve in Better Stack.", "Paste address instead"] });
+  const edge = await app.run(PASTE_EDGE);
+  notes.push(`c-waiting-${tag}: paste link ${J(edge)}`);
+  if (!edge || Math.abs(edge.words - edge.sheet) > 1 || (!tag.startsWith("desktop") && edge.tall < 44)) missed.push(`c-waiting-${tag}: "Paste address instead" off the text edge, or under a finger's 44px: ${J(edge)}`);
+  await click(app, ".u-sheet", /^Paste address instead$/);
+  await shot(app, "c-waiting-paste", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_HINT, site: /^Starts with 127\.0\.0\.1:\d+$/, caret }) });
+  await click(app, ".u-sheet", /^Stop waiting$/);
+  await wait(300);
+  // The hub asks for the address itself; then "Finish" pressed with nothing pasted.
+  await app.run(`(() => { globalThis.__rmPaste = true; return true; })()`);
+  if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-paste-hub-${tag}: no Continue`);
+  await shot(app, "c-paste-hub", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_HINT, site: PINNED, caret }) });
+  if (!(await click(app, ".u-sheet .u-sheet-f", /^Finish$/))) missed.push(`c-paste-empty-${tag}: no Finish`);
+  await shot(app, "c-paste-empty", tag, { ready: `${text(".u-sheet")}.includes(${J(PASTE_MISSED)})`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_MISSED, site: PINNED, caret: true }) });
+  await setStub(app, "pending", { "integration.remote_mcp_oauth_finish": PASTE_REFUSED });
+  await typeAddress(app, "http://127.0.0.1:51180/");
+  await pressEnter(app);
+  await shot(app, "c-paste-refused", tag, { ready: `${text(".u-sheet")}.includes('no sign-in code')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_REFUSED, site: PINNED, caret: true }) });
+  await busyKeepsFocus(app, tag);
+  await app.run(`(() => { globalThis.__rmPaste = false; return true; })()`);
+  await click(app, ".u-sheet", /^Stop waiting$/);
+  await wait(300);
+
+  // d: ran out; then refused at the start.
+  await setStub(app, "expired");
+  await click(app, ".u-sheet", /^Continue to /);
+  await toFoot(app);
+  await shot(app, "d-expired", tag, { ready: `${text(".u-sheet")}.includes('The sign-in ran out.')`, must: ["The sign-in ran out.", "Try again"] });
+  // "Try again" starts the sign-in again at once (Step 4 V2): its start is refused this time.
+  // The longest of the start's plain reasons (remoteWords.ts): the vendor's server not reached, here by its name.
+  const unreached = "Your hub could not reach Better Stack's server. Check the hub's internet connection and the server address, then try again.";
+  await setStub(app, "pending", { "integration.remote_mcp_oauth_start": "mcp.betterstack.com does not resolve" });
+  await click(app, ".u-sheet", /^Try again$/);
+  await toFoot(app);
+  await shot(app, "d-error", tag, { ready: `${text(".u-sheet")}.includes(${J(unreached)})`, must: [unreached, "Try again"] });
+  await closeSheets(app);
+
+  // e: a hosted profile's level lowered from its page: asked first, then signed out by the hub.
+  await setStub(app, "pending");
+  await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: ["notion", "work"] })} }), true)`);
+  await app.until(`!!document.querySelector('.us-page #us-t')?.textContent && !!document.querySelector('.us-page .um-int-segrow .u-seg')`, 20_000).catch(() => {});
+  // The level's segmented choice: its "Read-only" item, the innermost element that says it, pressed as a person does.
+  const pressed = await app.run(`(() => { const seg = document.querySelector('.us-page .um-int-segrow .u-seg'); if (!seg) return false; seg.scrollIntoView({ block: 'center' }); const hits = [...seg.querySelectorAll('*')].filter((e) => (e.textContent || '').trim() === 'Read-only'); const item = hits.find((e) => e.matches('button, [role=radio], [role=tab], [role=option]')) ?? hits.at(-1); if (!item) return false; for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) item.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, isPrimary: true, button: 0 })); item.click(); return true; })()`);
+  notes.push(`e-${tag}: Read-only pressed ${pressed}`);
+  await shot(app, "e-lower-confirm", tag, { ready: `!!document.querySelector('.u-confirm')`, scope: ".u-confirm", must: ["Lower Work to Read-only?", "Lower"] });
+  await app.run(`(() => { globalThis.__rmSignedOut = "Level lowered, sign in again"; return true; })()`);
+  await click(app, ".u-confirm", /^Lower$/);
+  await app.until(`!document.querySelector('.u-confirm')`, 10_000).catch(() => {});
+  await app.run(`(() => { document.getElementById('int-sign-in')?.scrollIntoView({ block: 'start' }); return true; })()`);
+  await shot(app, "e-signed-out", tag, { ready: `${text(".us-page")}.includes('Sign in again')`, scope: ".us-page", must: ["Signed out", "Sign in again", "Level lowered, sign in again"] });
+}
+
+const VIEWS = [
+  ["desktop", 1440, 900, false],
+  ["tablet", 834, 1194, true],
+  ["phone", 390, 844, true],
+].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
+const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process.env.SHOTS_MODES.split(",").includes(m));
+
+for (const [view, width, height, finger] of VIEWS) {
+  const app = await openApp({ width, height, hover: !finger, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
+  try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
+    // A finger's page as the PKCE pictures draw it: a phone's viewport, touch, nothing that hovers.
+    await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: finger });
+    if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    if (!(await pointerIs(app, finger))) missed.push(`${view}: not the pointer it stands for`);
+    for (const mode of MODES) {
+      // A fresh Standard profile for each pass: the last pass lowered and signed out its own.
+      seed(app);
+      await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
+      // Put back at Standard for the next pass (the hub signed it out as it was lowered).
+      const rows = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_profile" }), "--data", app.hub]).toString()).result.map((r) => r.row);
+      const work = rows.find((p) => p.integration_id === "notion" && p.slug === "work");
+      if (work) cmd(app.hub, "integration.profile_remove", { profile: work.id });
+      const conns = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_connection" }), "--data", app.hub]).toString()).result.map((r) => r.row);
+      const notion = conns.find((c) => c.integration_id === "notion");
+      if (notion) cmd(app.hub, "integration.disconnect", { connection: notion.id });
+    }
+  } catch (e) {
+    missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
+  } finally {
+    await app.close();
+  }
+}
+
+// The pictures last, so a job's newest output holds them whole; then the notes once more.
+for (const p of printed) console.log(p);
+writeFileSync(join(out, "notes.txt"), `${notes.join("\n")}\n${missed.length ? `\nnot as asked:\n  ${missed.join("\n  ")}\n` : "\nevery picture as asked\n"}`);
+console.log(notes.join("\n"));
+console.log(`shots: ${taken.length} taken in ${out}`);
+console.log(missed.length ? `shots: not as asked:\n  ${missed.join("\n  ")}` : "shots: every picture as asked");

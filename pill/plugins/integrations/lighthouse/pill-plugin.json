@@ -1,0 +1,151 @@
+{
+  "spec": 1,
+  "id": "dev.pill.lighthouse",
+  "name": "Lighthouse",
+  "aliases": [
+    "Core Web Vitals",
+    "PageSpeed",
+    "page speed",
+    "SEO audit",
+    "accessibility audit"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Page speed, SEO and accessibility audits",
+  "about": "Scores a page's performance, accessibility, SEO and best practices in a local Chrome, with a fix per audit.",
+  "tags": [
+    "performance",
+    "seo",
+    "accessibility",
+    "web-vitals",
+    "audits",
+    "page-speed",
+    "best-practices",
+    "chrome"
+  ],
+  "setup_url": "https://developer.chrome.com/docs/lighthouse/overview",
+  "setup_note": "Needs Google Chrome or Chromium on the machine. Nothing to sign in to.",
+  "category": "web_media_design",
+  "subcategory": "web",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/GoogleChrome/lighthouse",
+  "binary_name": "lighthouse",
+  "install": {
+    "strategy": "npm",
+    "version": "13.9.0",
+    "package_spec": "lighthouse",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "lighthouse",
+    "args": [
+      "--chrome-flags=--headless=new",
+      "--no-enable-error-reporting"
+    ],
+    "env_overrides": {
+      "CI": "1"
+    },
+    "blocked_flags": [
+      {
+        "flag": "--enable-error-reporting"
+      },
+      {
+        "flag": "--enableErrorReporting"
+      },
+      {
+        "flag": "--config-path"
+      },
+      {
+        "flag": "--configPath"
+      },
+      {
+        "flag": "--plugins"
+      },
+      {
+        "flag": "--cli-flags-path"
+      },
+      {
+        "flag": "--cliFlagsPath"
+      },
+      {
+        "flag": "--chrome-flags"
+      },
+      {
+        "flag": "--chromeFlags"
+      },
+      {
+        "flag": "--chrome-ignore-default-flags"
+      },
+      {
+        "flag": "--chromeIgnoreDefaultFlags"
+      },
+      {
+        "flag": "--port"
+      },
+      {
+        "flag": "--hostname"
+      },
+      {
+        "flag": "--view"
+      }
+    ],
+    "blocked_arg_substrings": [
+      "--config",
+      "--plugins",
+      "--chrome",
+      "--no-chrome",
+      "--port",
+      "--hostname",
+      "--view",
+      "--enable",
+      "--no-enable",
+      "--cli",
+      "--_",
+      "--no-_"
+    ],
+    "block_dotted_flags": true,
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Lighthouse: local headless Chrome audits of performance, Core Web Vitals, accessibility, SEO and best practices.",
+    "recommend_when": "Use to measure a web page's performance, Core Web Vitals, accessibility, SEO or best practices in a local headless Chrome and list the failing audits with fixes. Not for search rankings (Google Search Console) or traffic (Google Analytics).",
+    "capability_tags": [
+      "performance",
+      "seo",
+      "accessibility",
+      "web-vitals",
+      "audits",
+      "page-speed"
+    ],
+    "quick_examples": [
+      "lighthouse https://example.com --output=json --output-path=./report.json --quiet",
+      "lighthouse https://example.com --only-categories=performance,seo --preset=desktop --output=json --output-path=./desktop.json --quiet",
+      "lighthouse https://example.com --output=html --output-path=./report.html --quiet"
+    ],
+    "safety_notes": [
+      "Each run loads the page in a fresh headless Chrome, as a first-time visitor. For a signed-in page, pass --extra-headers with a cookie the member gives you; never read cookies from their own browser.",
+      "Error reporting to Google is pinned off. Any word naming a config file or plugins (which run code), Chrome's flags, an existing Chrome's debugging port or host, error reporting or the report viewer is refused, whatever its spelling, and so are dotted flags.",
+      "An audit loads every resource of the page: run one at a time against production sites."
+    ]
+  }
+}

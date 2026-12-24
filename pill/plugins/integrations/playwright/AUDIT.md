@@ -1,0 +1,64 @@
+# Playwright: audit
+
+`dev.pill.playwright` · package `0.1.0` · audited 2026-12-13.
+
+| | |
+|---|---|
+| Upstream | https://github.com/microsoft/playwright |
+| License | `Apache-2.0` |
+| Program | `playwright` |
+| Pinned | `1.66.0` via `npm` (`playwright`) |
+| Catalog | `development` / `security` · tier `open_source_cli` |
+| Sign-in | `none` |
+| Runs | `any_node` on macos, linux |
+
+## Provenance
+
+npm `playwright@1.66.0` (gitHead `3c14ce782706e0a5c474a7034e5eafbd4fe0b7a4`), installed with install scripts off.
+
+npm registry integrity `sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg==` re-computed from the downloaded tarball and matched (tarball SHA-256 `b32ea4c01fcedb2ed06dbb1c220834880fd7429f5f34070430fd44f0d1ea4569`).
+
+## Telemetry and updates
+
+No telemetry and no update notifier in `playwright`/`playwright-core` (no such dependencies). Browsers are fetched only by an explicit `playwright install`, at the revisions 1.66.0 pins; Pill does not SHA-pin those browser downloads itself.
+
+`no_auto_update` is `true`; pill's baseline also sets `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1` and `DISABLE_TELEMETRY=1`. No `env_overrides` entry touches TLS, proxies or certificates.
+
+## Blocked subcommands
+
+Servers, each of which serves browser or test-runner control (code execution) on a port:
+
+- `run-server`, `launch-server`, `show-report`, `show-trace`
+- `mcp` (playwright-core `decorateMCPCommand`: `--port`, `--host`)
+- `run-test-mcp-server` and `test-server` (`lib/program.js`)
+- `cli`: the playwright-core passthrough `lib/program.js` registers through `decorateProgram`. Its `open` starts a detached browser-session daemon (`spawn(..., {detached: true})`) that outlives the run, `show` serves a dashboard on `--host`/`--port` (detached and `unref()`'d without `--port`), and `install --skills --global` writes `~/.claude/skills`.
+
+Also `install-deps`, which runs the system package manager with sudo.
+
+## Webhooks and listeners
+
+No triggers. Two paths that `blocked_subcommands` cannot see are now refused by `runtime.blocked_flags`, and `safety_notes` still forbids both:
+
+- `test --ui` (with `--ui-host` / `--ui-port`) starts a UI server.
+- `install --with-deps` runs the system package manager with sudo.
+
+## Profiles
+
+Single profile. Browsers are cached by `computeDefaultCacheDirectory()`: the profile's XDG cache folder on Linux, but `~/Library/Caches/ms-playwright` on **macOS**, shared with the node user's own Playwright.
+
+## Advisories
+
+OSV query for `npm:playwright@1.66.0` on 2026-12-13: no known vulnerabilities.
+
+## Notes
+
+- Package has no preinstall/install/postinstall script, so `allow_scripts` stays off with no loss.
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
+
+- `--ui` under `test`
+- `--ui-host` under `test`
+- `--ui-port` under `test`
+- `--with-deps` under `install`

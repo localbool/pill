@@ -1,0 +1,803 @@
+#!/usr/bin/env bash
+# Builds one platform's release binaries and packs their tarballs, the same
+# way in the release job and in the job that rebuilds them to prove the bytes
+# match (.github/workflows/release.yml).
+#
+#   pill/scripts/build-release.sh [--app-dist <dir>] [--libkrun-cache <dir>] <version> <linux|macos|windows> [<app-dist>] <out-dir>
+#
+#   <app-dist>  the web app's build (client/app/dist), packed into every
+#               tarball. --app-dist <dir> (or PILL_PREBUILT_APP_DIST) gives
+#               a prebuilt one instead, built once for several builds
+#               (pill-redpill-release builds Linux and macOS at once from
+#               one): it must hold index.html and assets/, and the
+#               positional <app-dist> is then left out (or names the same
+#               folder)
+#
+#   linux    this runner's arch (x86_64 or aarch64). The hub's side
+#            (pill/Cargo.toml: pill-hub, pill-gateway, pill, pill-watchdog,
+#            the channel and sandbox plugins) is glibc, <arch>-unknown-linux-gnu:
+#            pill-hub dlopen()s glibc libraries (its resident dictation
+#            worker). The node's (pill/crates/node: pill-node, pill-shim) is
+#            static musl, <arch>-unknown-linux-musl (node_targets), so it runs
+#            on any Linux, a cloud sandbox's or a VPS's: both are checked to
+#            be static ELFs (no program interpreter, no NEEDED library),
+#            their C and C++ compiled by the Zig pinned in
+#            pill/scripts/ci/setup-musl.sh (installed here when it is not
+#            already). Nothing built may link libssl or libcrypto (checked
+#            after the build); the Isolated VM's helpers (libkrun,
+#            pill-vm-krun) stay this runner's glibc
+#   macos    aarch64 and x86_64, and universal (lipo) of the two; or one
+#            Mac's arch alone (PILL_MACOS_ARCHES, Redpill builds alone)
+#   windows  x86_64 (MSVC); not in v1's release
+#
+# Writes <out-dir>/bin/<arch>/ (the binaries, for the desktop app's sidecars)
+# and <out-dir>/dist/pill-v<version>-<os>-<arch>.tar.gz.
+#
+# Cua Driver (cua-driver and cua-cursor-theme, from trycua/cua, MIT) is not
+# built: the release pinned in pill/packaging/cua-driver.json is fetched for
+# each target, checked against its pinned SHA-256 and put in
+# <out-dir>/bin/<arch>/cua/ (pill/scripts/sync-cua-driver.sh --fetch; a warm
+# PILL_CUA_CACHE_DIR needs no network), a folder of Pill's own: the tarball's
+# cua/, installed to share/pill/cua/, never on PATH beside a person's own
+# cua-driver. On macOS each arch gets upstream's thin program for that arch
+# (aarch64-apple-darwin, x86_64-apple-darwin) and universal gets upstream's
+# universal program (universal-apple-darwin, never a lipo of the two), each
+# signed as the other programs are (macos-sign.sh keeps Cua's own Developer
+# ID signature when the build is ad hoc).
+#
+# On macOS each arch's tarball also carries PillNode.app, the node's own
+# app (pill/packaging/macos-node): made from that arch's binaries once
+# everything is built (pill/scripts/make-macos-node-app.sh), signed inside
+# out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh).
+#
+# Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
+# Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
+# checkout, CARGO_HOME and RUSTUP_HOME paths are remapped out of the
+# binaries (rustc's, for the host's proc macros too, and the C and C++
+# compilers'), cargo builds through a link at one fixed path
+# (/tmp/pill-release-src), one codegen unit, no incremental state.
+#
+# Two knobs make an internal Redpill build fast (pill-redpill-release
+# --include-macos sets both; neither is taken for a version that is not
+# X.Y.Z-redpill.N, so a stable release is always built as above):
+#
+#   PILL_RELEASE_MODE  reproducible (the default): one codegen unit; or
+#                      fast: 16 codegen units, built in parallel, the same
+#                      program but not the same bytes from one build to the
+#                      next
+#   PILL_MACOS_ARCHES  all (the default): aarch64, x86_64 and universal; or
+#                      aarch64, or x86_64: that arch alone, and no universal
+#                      (macos alone; refused for any other os)
+#
+# --libkrun-cache <dir> (or PILL_LIBKRUN_CACHE_DIR) lets a fast Redpill build
+# reuse the libkrun it built before (pill/crates/node/vm/krun/libkrun.sh
+# --cache-dir, keyed by its pin, patches, OS, arch and rustc). Any other build
+# (reproducible, and so every stable release) never reads it: libkrun is
+# built clean.
+#
+# PILL_RELEASE_PLAN_ONLY=1 prints what would be built (the mode, codegen
+# units, targets and the node's targets, arches packed, each arch's
+# Isolated VM helpers, the path maps rustc and the C and C++ compilers are
+# given, on Linux the node's musl compilers and rustflags and the programs
+# checked static, the node app, the web app and the libkrun cache) and
+# stops before building anything; it installs nothing.
+set -euo pipefail
+export LC_ALL=C
+
+usage() { echo "usage: build-release.sh [--app-dist <dir>] [--libkrun-cache <dir>] <version> <os> [<app-dist>] <out-dir>" >&2; exit 2; }
+prebuilt="${PILL_PREBUILT_APP_DIST:-}"
+libkrun_cache="${PILL_LIBKRUN_CACHE_DIR:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --app-dist) [ $# -ge 2 ] || usage; prebuilt="$2"; shift 2 ;;
+    --libkrun-cache) [ $# -ge 2 ] || usage; libkrun_cache="$2"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "build-release.sh: unknown option $1" >&2; usage ;;
+    *) break ;;
+  esac
+done
+if [ -n "$prebuilt" ]; then
+  # A prebuilt web app: a folder that holds a built app, never an empty or
+  # half-written one.
+  [ -d "$prebuilt" ] || { echo "build-release.sh: --app-dist $prebuilt: no such folder" >&2; exit 2; }
+  [ -f "$prebuilt/index.html" ] && [ -d "$prebuilt/assets" ] \
+    || { echo "build-release.sh: --app-dist $prebuilt is not a built web app (no index.html and assets/)" >&2; exit 2; }
+  prebuilt="$(cd "$prebuilt" && pwd)"
+  case "$#" in
+    3) version="${1#v}" os="$2" app_dist="$prebuilt" out="$3" ;;
+    4)
+      version="${1#v}" os="$2" out="$4"
+      [ -d "$3" ] && [ "$(cd "$3" && pwd)" = "$prebuilt" ] \
+        || { echo "build-release.sh: --app-dist $prebuilt and <app-dist> $3 are two web apps: give one" >&2; exit 2; }
+      app_dist="$prebuilt" ;;
+    *) usage ;;
+  esac
+else
+  [ "$#" -eq 4 ] || usage
+  version="${1#v}" os="$2" app_dist="$3" out="$4"
+fi
+here="$(cd "$(dirname "$0")" && pwd)"
+pill="$(cd "$here/.." && pwd)"
+repo="$(cd "$pill/.." && pwd)"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+app_dist="$(cd "$app_dist" && pwd)"
+
+# PILL_BUILD_VERSION stamps the binaries with a version of their own (a
+# Redpill build's 0.1.1-redpill.1; pill/crates/build_version.rs), and cargo
+# takes it from the environment. Given, it is the version being packed, so
+# a tarball never holds binaries that say another. Unset, they say
+# Cargo.toml's, as always.
+if [ -n "${PILL_BUILD_VERSION:-}" ]; then
+  [ "${PILL_BUILD_VERSION#v}" = "$version" ] || { echo "build-release.sh: PILL_BUILD_VERSION ${PILL_BUILD_VERSION} is not the version packed, $version" >&2; exit 2; }
+  export PILL_BUILD_VERSION="$version"
+fi
+
+native() { # a path as rustc writes it
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+
+# The fast knobs are a Redpill build's alone, and say exactly what they
+# mean: an unknown value stops the build rather than fall back to one.
+redpill_re='^[0-9]+\.[0-9]+\.[0-9]+-redpill\.[1-9][0-9]*$'
+mode="${PILL_RELEASE_MODE:-reproducible}"
+mac_arches="${PILL_MACOS_ARCHES:-all}"
+case "$mode" in
+  reproducible) codegen_units=1 ;;
+  fast) codegen_units=16 ;;
+  *) echo "build-release.sh: PILL_RELEASE_MODE is reproducible or fast, not $mode" >&2; exit 2 ;;
+esac
+case "$mac_arches" in
+  all | aarch64 | x86_64) ;;
+  *) echo "build-release.sh: PILL_MACOS_ARCHES is all, aarch64 or x86_64, not $mac_arches" >&2; exit 2 ;;
+esac
+[ "$mac_arches" = all ] || [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_ARCHES=$mac_arches is for macos builds alone, not $os" >&2; exit 2; }
+if [ "$mode" != reproducible ] || [ "$mac_arches" != all ]; then
+  [[ "$version" =~ $redpill_re ]] || { echo "build-release.sh: PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches is for a Redpill build alone (X.Y.Z-redpill.N), not $version: every other release is built reproducibly, every arch" >&2; exit 2; }
+fi
+# The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
+# other, it is not read, and the plan says so.
+libkrun_cache_use=""
+libkrun_cache_said="off"
+if [ -n "$libkrun_cache" ]; then
+  if [ "$mode" = fast ] && [[ "$version" =~ $redpill_re ]]; then
+    case "$libkrun_cache" in /*) libkrun_cache_use="$libkrun_cache" ;; *) libkrun_cache_use="$(pwd)/$libkrun_cache" ;; esac
+    libkrun_cache_said="$libkrun_cache_use"
+  else
+    libkrun_cache_said="bypassed ($mode $version: libkrun is built clean)"
+  fi
+fi
+
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --pretty=%ct)}"
+export SOURCE_DATE_EPOCH
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$codegen_units"
+export CARGO_PROFILE_RELEASE_DEBUG=0
+# A path's trailing / would keep a map from matching (/root/.cargo/ is no
+# prefix of /root/.cargo/registry/...): taken off, / alone kept.
+trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done; printf '%s' "$p"; }
+repo="$(trim_slash "$repo")"
+cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
+rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
+# Cargo hashes a path dependency (its -C metadata, so every symbol name it
+# has) by its path relative to the workspace root when the crate is under
+# that root, and by its absolute path when it is not. pill-node's workspace
+# (pill/crates/node) takes pill/crates/* and the Zeron crates in crates/ by
+# path, from outside its root: from another checkout path each of them, and
+# pill-node, came out with other names and another layout. So cargo is run
+# through a link at one fixed path, the same on every machine (src_link,
+# made below), and that path is remapped like the checkout. Not on windows
+# (not in v1), which keeps the checkout's own path.
+src_link=""
+[ "$os" = windows ] || src_link=/tmp/pill-release-src
+RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path-prefix=$src_link=/build }--remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${PILL_EXTRA_RUSTFLAGS:-}"
+export RUSTFLAGS
+
+case "$os" in
+  linux)
+    case "$(uname -m)" in x86_64) linux_arch=x86_64 ;; aarch64 | arm64) linux_arch=aarch64 ;; *) echo "build-release.sh: no linux target for $(uname -m)" >&2; exit 2 ;; esac
+    targets=("$linux_arch-unknown-linux-gnu")
+    ;;
+  macos)
+    case "$mac_arches" in
+      all) targets=(aarch64-apple-darwin x86_64-apple-darwin) ;;
+      *) targets=("$mac_arches-apple-darwin") ;;
+    esac
+    ;;
+  windows) targets=(x86_64-pc-windows-msvc) ;;
+  *) echo "build-release.sh: os is linux, macos or windows" >&2; exit 2 ;;
+esac
+# The node's workspace (pill/crates/node: pill-node, pill-shim) is built for
+# a target of its own: on Linux the static musl twin of the hub's (pill-node
+# goes into every cloud sandbox and VPS, whatever its libc), elsewhere the
+# same. node_targets[i] goes with targets[i].
+node_target_of() { # target
+  case "$1" in *-unknown-linux-gnu) echo "${1%-gnu}-musl" ;; *) echo "$1" ;; esac
+}
+node_targets=()
+for t in "${targets[@]}"; do node_targets+=("$(node_target_of "$t")"); done
+
+# The C and C++ the build scripts compile through cc-rs (ring and
+# libsqlite3-sys in pill-hub; luau0-src, libgit2-sys, libz-sys, blake3 in
+# pill-node) take the same three maps: cc-rs does not carry
+# --remap-path-prefix over from RUSTFLAGS, so __FILE__ and the source paths
+# gcc and clang write would name the checkout and the Cargo home.
+# -ffile-prefix-map is -fmacro-prefix-map and -fdebug-prefix-map together
+# (gcc 8, clang 10). Each map goes in CFLAGS_<target> and CXXFLAGS_<target>,
+# which cc-rs adds after its own defaults (-O3, -fPIC, ...) and after any
+# CFLAGS, TARGET_CFLAGS or CFLAGS_<target> already set, which are kept
+# ahead of it; no Makefile or other compiler sees them. MSVC (windows) has
+# no such flag. (A CFLAGS_<target> set turns off cc-rs's default -Wall
+# -Wextra: warnings alone, the code is the same.)
+c_prefix_maps="-ffile-prefix-map=$repo=/build ${src_link:+-ffile-prefix-map=$src_link=/build }-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$rustup_home=/rustup"
+# On Linux the node's target is musl's, beside the hub's glibc one (which
+# the Isolated VM's helpers, libkrun's C among them, are built for too):
+# both triples are given the maps, the musl one the Zig toolchain's folder
+# too (its headers, as __FILE__ names them).
+c_flag_targets=()
+musl_dir=""
+if [ "$os" = linux ]; then
+  musl_dir="$(bash "$here/ci/setup-musl.sh" --dir)"
+  c_flag_targets=("${node_targets[@]}")
+fi
+if [ "$os" != windows ]; then
+  for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
+    maps="$c_prefix_maps"
+    case "$t" in *-linux-musl) maps="$maps -ffile-prefix-map=$musl_dir=/musl" ;; esac
+    for v in CFLAGS CXXFLAGS; do
+      var="${v}_${t//-/_}"
+      export "$var=${!var:+${!var} }$maps"
+    done
+  done
+fi
+
+# Static musl, for the node's Linux programs alone: +crt-static goes in the
+# musl target's own rustflags, never in RUSTFLAGS, which the hub's programs
+# and the Isolated VM's helpers (vm_helpers: libkrun.so.1, a cdylib, and
+# pill-vm-krun, which links it) build with on this runner's glibc. Cargo
+# takes one source of flags (RUSTFLAGS before CARGO_TARGET_<T>_RUSTFLAGS),
+# so the node's cargo runs without RUSTFLAGS (node_cargo_env) and its
+# target's flags carry the same maps; with --target, RUSTFLAGS never reached
+# the host's proc macros and build scripts anyway (the RUSTC_WRAPPER below
+# remaps those). The C library and start files are the linker's (Zig's
+# musl, setup-musl.sh), not rustc's own copies (-C link-self-contained=no):
+# both define _start.
+node_cargo_env=()
+static_bins=()
+if [ "$os" = linux ]; then
+  target_rustflags="$RUSTFLAGS"
+  while [ "${target_rustflags% }" != "$target_rustflags" ]; do target_rustflags="${target_rustflags% }"; done
+  for nt in "${node_targets[@]}"; do
+    T="$(printf '%s' "${nt//-/_}" | tr '[:lower:]' '[:upper:]')"
+    export "CARGO_TARGET_${T}_RUSTFLAGS=$target_rustflags -C target-feature=+crt-static -C link-self-contained=no"
+  done
+  node_cargo_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS)
+  # What the node's workspace builds, checked static (static_elf).
+  # Pill's own helpers the node runs for an integration too (pill-zoho-cliq,
+  # pill-quickbooks),
+  # built for the node's target from the hub's workspace.
+  static_bins=(pill-node pill-shim pill-zoho-cliq pill-quickbooks)
+fi
+
+arch_of() { case "$1" in x86_64-*) echo x86_64 ;; aarch64-*) echo aarch64 ;; esac; }
+# The arches packed, one tarball each: every target's, and on macOS with
+# both halves built, universal (lipo) of the two.
+arches=()
+for t in "${targets[@]}"; do arches+=("$(arch_of "$t")"); done
+universal=0
+if [ "$os" = macos ] && [ "$mac_arches" = all ]; then universal=1; arches+=(universal); fi
+
+# The Isolated VM's helpers built for a target's
+# arch, joined by +: libkrun runs on Linux and on Apple silicon (its macOS
+# backend is arm64 only), so a Mac's is aarch64's alone; pill-vm-darwin is
+# built for each Mac, and pill-vm-net (each VM's network process, Go,
+# static) for every one. Nothing for windows.
+vm_parts() { # arch
+  case "$os" in
+    linux) echo "libkrun+net" ;;
+    macos) if [ "$1" = aarch64 ]; then echo "libkrun+darwin+net"; else echo "darwin+net"; fi ;;
+    *) echo "" ;;
+  esac
+}
+
+exe=""
+[ "$os" = windows ] && exe=".exe"
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+cua_bins=("cua/cua-driver$exe" "cua/cua-cursor-theme$exe")
+
+# The node's Linux programs (static_bins) each a static ELF: no program
+# interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
+# run on any Linux of their arch, glibc's of any age or musl's (Alpine),
+# whatever is installed there. readelf says; without it the build fails
+# rather than pass unchecked.
+static_elf() { # file...: each a static ELF, or say which is not and fail
+  local f bad=0 hdr dyn
+  command -v readelf >/dev/null 2>&1 || { echo "build-release.sh: readelf is not here to check that the Linux programs are static" >&2; return 1; }
+  for f in "$@"; do
+    if [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" != '177ELF' ]; then
+      echo "build-release.sh: ${f##*/} is not an ELF file" >&2; bad=1; continue
+    fi
+    if ! hdr="$(readelf -lW "$f" 2>&1)" || ! dyn="$(readelf -dW "$f" 2>&1)"; then
+      echo "build-release.sh: readelf cannot read ${f##*/}" >&2; bad=1; continue
+    fi
+    if grep -q '^ *INTERP ' <<<"$hdr"; then
+      echo "build-release.sh: ${f##*/} is not static: it asks for a program interpreter ($(sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p' <<<"$hdr"))" >&2
+      bad=1
+    fi
+    if grep -q '(NEEDED)' <<<"$dyn"; then
+      echo "build-release.sh: ${f##*/} is not static: it needs $(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"$dyn" | tr '\n' ' ')" >&2
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
+# What cargo built for one target, copied out to be packed in
+# $out/bin/<arch>, each of bins found in the first folder that holds it.
+# Both workspaces build pill-shim. On Linux the node's programs
+# (static_bins) come from the musl target's folders alone: the node's
+# first (its static pill-shim wins), then the hub's (pill-zoho-cliq,
+# pill-quickbooks).
+# Never the glibc folder, where the hub's --workspace --bins leaves
+# dynamic twins of pill-shim and those helpers (pill-node is the node's
+# own workspace's alone, pill/crates/node, so it has none there) that
+# static_elf refuses: a dry run whose musl build failed leaves them out,
+# as it says, rather than pack a glibc copy and fail. The rest come from
+# those folders too, then the glibc one.
+# Elsewhere the two are the same target, and the hub's comes first, as
+# always.
+stage_bins() { # target node-target arch
+  local t="$1" nt="$2" a="$3" b dir
+  local -a dirs
+  mkdir -p "$out/bin/$a"
+  for b in "${bins[@]}"; do
+    if [ "$os" != linux ]; then
+      dirs=("$pill/target/$t/release" "$pill/crates/node/target/$nt/release")
+    else
+      case " ${static_bins[*]} " in
+        *" $b "*) dirs=("$pill/crates/node/target/$nt/release" "$pill/target/$nt/release") ;;
+        *) dirs=("$pill/crates/node/target/$nt/release" "$pill/target/$nt/release" "$pill/target/$t/release") ;;
+      esac
+    fi
+    for dir in "${dirs[@]}"; do
+      if [ -f "$dir/$b$exe" ]; then cp "$dir/$b$exe" "$out/bin/$a/$b$exe"; break; fi
+    done
+  done
+}
+
+cua_pin="${PILL_CUA_MANIFEST:-$pill/packaging/cua-driver.json}"
+if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
+  echo "mode: $mode"
+  echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+  echo "targets: ${targets[*]}"
+  echo "node-targets: ${node_targets[*]}"
+  echo "arches: ${arches[*]}"
+  vm=""
+  for t in "${targets[@]}"; do
+    a="$(arch_of "$t")"
+    p="$(vm_parts "$a")"
+    [ -z "$p" ] || vm="$vm${vm:+ }$a=$p"
+  done
+  echo "vm: ${vm:-none}"
+  echo "cua-driver: $(jq -r '.tag // "none"' "$cua_pin" 2>/dev/null || echo none)"
+  echo "RUSTFLAGS=$RUSTFLAGS"
+  if [ "$os" != windows ]; then
+    for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
+      for v in CFLAGS CXXFLAGS; do var="${v}_${t//-/_}"; echo "$var=${!var}"; done
+    done
+    echo "host rustc: the same maps, through RUSTC_WRAPPER (then ${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-rustc itself}})"
+    echo "cargo runs through: $src_link (a link to the checkout)"
+  fi
+  if [ "$os" = linux ]; then
+    for nt in "${node_targets[@]}"; do
+      T="$(printf '%s' "${nt//-/_}" | tr '[:lower:]' '[:upper:]')"
+      var="CARGO_TARGET_${T}_RUSTFLAGS"
+      echo "$var=${!var}"
+      bash "$here/ci/setup-musl.sh" --env-only "$nt"
+    done
+    echo "static: ${static_bins[*]} (readelf: no INTERP, no NEEDED)"
+  fi
+  if [ "$os" = macos ]; then echo "node app: PillNode.app in ${arches[*]}"; else echo "node app: none"; fi
+  if [ -n "$prebuilt" ]; then echo "app-dist: prebuilt $app_dist"; else echo "app-dist: $app_dist"; fi
+  echo "libkrun-cache: $libkrun_cache_said"
+  exit 0
+fi
+
+# Proc macros and build scripts are built for the host, and with --target
+# cargo gives the host's rustc no RUSTFLAGS: they were built with the raw
+# paths in them. A proc macro (serde_derive, thiserror-impl, clap_derive, ...)
+# then hashes differently at each path, its hash goes into the metadata of
+# every crate that uses it, and pill-node (thin LTO) came out laid out
+# differently from one checkout to another. So every rustc that cargo runs,
+# the host's and the targets' alike, is given the three maps by a wrapper,
+# which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
+# set (sccache). Cargo runs RUSTC_WRAPPER as a program; windows (not in v1)
+# keeps RUSTFLAGS alone.
+if [ "$os" != windows ]; then
+  # No folder, no build: never a trap that removes an empty or unknown path.
+  remap_dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-rustc-remap.XXXXXX")" || exit 1
+  [ -n "$remap_dir" ] || exit 1
+  src_lock="$src_link.lock"
+  # --- src_link lock: begin (pill/scripts/tests/build-release.sh runs this
+  # block on its own, against a scratch path)
+  #
+  # One release build at a time on a machine goes through src_link. The lock
+  # beside it is a symlink whose target is the holder's pid, made in one
+  # step (ln -s fails when it is there). A holder that is gone, or that is
+  # this very pid (reused), is stale: that lock is removed if it still names
+  # that holder, and taken again in one step. A lock that names no pid is
+  # never taken: the build stops and says where to look. Two builds taking
+  # over one stale lock at once can both go on (the check and the removal
+  # are two steps), so the build checks again, once cargo is done and
+  # before anything it built is packed, that the lock is still its own and
+  # the link still its checkout's (check_src_link). At the end, a build
+  # takes down the lock and the link it made only while the lock still
+  # names it: a build that lost its lock leaves both to the build that has
+  # them.
+  src_lock_held=0 src_link_made=0
+  take_src_link() {
+    local holder
+    if [ -d "$src_lock" ] && [ ! -L "$src_lock" ]; then
+      echo "build-release.sh: $src_lock is a folder, not a release build's lock; look at it and remove it if no release build is running" >&2
+      return 1
+    fi
+    if ! ln -sn "$$" "$src_lock" 2>/dev/null; then
+      holder="$(readlink "$src_lock" 2>/dev/null || true)"
+      case "$holder" in
+        '' | *[!0-9]*)
+          echo "build-release.sh: $src_lock names no build's pid ('$holder'); look at it and remove it if no release build is running" >&2
+          return 1
+          ;;
+      esac
+      if [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "build-release.sh: another release build (pid $holder, in $src_lock) is building through $src_link; one at a time on a machine (if pid $holder is no release build, remove $src_lock)" >&2
+        return 1
+      fi
+      # Stale: remove that lock if it still names that holder. Another build
+      # taking it over at the same moment can remove the lock this one is
+      # about to make; check_src_link, after cargo, stops the one that lost.
+      if [ "$(readlink "$src_lock" 2>/dev/null || true)" = "$holder" ]; then rm -f "$src_lock"; fi
+      if ! ln -sn "$$" "$src_lock" 2>/dev/null; then
+        echo "build-release.sh: another release build took $src_lock first; one at a time on a machine" >&2
+        return 1
+      fi
+    fi
+    [ "$(readlink "$src_lock" 2>/dev/null || true)" = "$$" ] || { echo "build-release.sh: $src_lock is not this build's" >&2; return 1; }
+    src_lock_held=1
+    if [ -e "$src_link" ] && [ ! -L "$src_link" ]; then
+      echo "build-release.sh: $src_link is there and is not a link; move it away" >&2
+      return 1
+    fi
+    ln -sfn "$repo" "$src_link" || return 1
+    src_link_made=1
+    [ "$(readlink "$src_link" 2>/dev/null || true)" = "$repo" ] || { echo "build-release.sh: $src_link does not point to $repo" >&2; return 1; }
+  }
+  # Still this build's: the lock names its pid and the link its checkout.
+  # A lock taken over while cargo ran means the link may have pointed to
+  # another checkout, so what was built is not packed.
+  check_src_link() {
+    local holder target
+    holder="$(readlink "$src_lock" 2>/dev/null || true)"
+    if [ "$src_lock_held" != 1 ] || [ "$holder" != "$$" ]; then
+      echo "build-release.sh: $src_lock names '$holder', not this build (pid $$): another release build took it over while this one built through $src_link, so what was built may be another checkout's; not packed, build again" >&2
+      return 1
+    fi
+    target="$(readlink "$src_link" 2>/dev/null || true)"
+    if [ "$src_link_made" != 1 ] || [ "$target" != "$repo" ]; then
+      echo "build-release.sh: $src_link points to '$target', not $repo: cargo may have built another checkout; not packed, build again" >&2
+      return 1
+    fi
+  }
+  # The link only while the lock names this build: one that lost its lock
+  # would take down the link another build is building through.
+  release_src_link() {
+    if [ "$src_lock_held" = 1 ] && [ "$(readlink "$src_lock" 2>/dev/null || true)" = "$$" ]; then
+      if [ "$src_link_made" = 1 ] && [ -L "$src_link" ]; then rm -f "$src_link" || true; fi
+      rm -f "$src_lock" || true
+    fi
+    return 0
+  }
+  # Every removal here is guarded: an EXIT trap under set -e must neither
+  # turn a build's exit 0 into a failure nor stop before the lock is gone.
+  cleanup() {
+    rm -rf "$remap_dir" || true
+    release_src_link || true
+  }
+  # --- src_link lock: end
+  trap cleanup EXIT
+  cat >"$remap_dir/rustc-remap" <<'RUSTC_REMAP'
+#!/bin/sh
+# build-release.sh's RUSTC_WRAPPER: "$1" is rustc. Every run that names a
+# crate (--crate-name: each compile, and cargo's --print query) gets the
+# checkout (and the link cargo runs through), Cargo home and rustup home
+# remapped; rustc -vV goes through as it is.
+case " $* " in
+  *" --crate-name "*)
+    set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
+      ${PILL_REMAP_SRC:+"--remap-path-prefix=$PILL_REMAP_SRC=/build"} \
+      "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
+      "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
+    ;;
+esac
+if [ -n "${PILL_REMAP_INNER_WRAPPER:-}" ]; then exec "$PILL_REMAP_INNER_WRAPPER" "$@"; fi
+exec "$@"
+RUSTC_REMAP
+  chmod +x "$remap_dir/rustc-remap"
+  export PILL_REMAP_REPO="$repo" PILL_REMAP_SRC="$src_link" PILL_REMAP_CARGO_HOME="$cargo_home" PILL_REMAP_RUSTUP_HOME="$rustup_home"
+  export PILL_REMAP_INNER_WRAPPER="${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-}}"
+  export RUSTC_WRAPPER="$remap_dir/rustc-remap" CARGO_BUILD_RUSTC_WRAPPER="$remap_dir/rustc-remap"
+  take_src_link || exit 1
+fi
+# Where cargo reads the sources from: the link, given as an absolute
+# --manifest-path (cargo takes it as it is; a cd into the link would be
+# the checkout's own path again).
+src="${src_link:-$repo}"
+
+# No crate of OpenSSL's is built at all: TLS is rustls. The lockfiles say so
+# before anything is compiled; the Linux programs' links are checked once all
+# are built, below.
+for lock in "$pill/Cargo.lock" "$pill/crates/node/Cargo.lock" "$pill/desktop/Cargo.lock"; do
+  [ -f "$lock" ] || continue
+  if grep -Eq '^name = "(openssl-sys|native-tls)"$' "$lock"; then
+    echo "build-release.sh: ${lock#"$repo"/} pulls in OpenSSL; every TLS connection goes through rustls:" >&2
+    grep -E '^name = "(openssl-sys|native-tls)"$' "$lock" >&2
+    exit 1
+  fi
+done
+
+rustc --version
+cargo --version
+# Antigravity's public installed-app OAuth client secret is built into
+# pill-hub from the environment (pill/crates/hub/src/providers.rs), never
+# kept in the repository's files: a pill-hub built without it cannot sign a
+# new Antigravity account in. A release build without it fails, before
+# anything is built; a dry run (PILL_PACKAGE_ALLOW_MISSING=1) or a build
+# that says so (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1, e.g. a third party's
+# rebuild) goes on, saying what it lacks. The value is never printed.
+# provider-secrets-begin
+check_provider_secrets() {
+  [ -z "${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET:-}" ] || return 0
+  if [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" = 1 ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ]; then
+    echo "build-release.sh: warning: PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set; this pill-hub cannot sign new Antigravity accounts in" >&2
+    return 0
+  fi
+  echo "build-release.sh: PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: a release's pill-hub is built with Antigravity's client secret (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it); nothing was built" >&2
+  return 1
+}
+# provider-secrets-end
+check_provider_secrets || exit 1
+# Pill's own Telegram app (`api_id`, `api_hash`) is built into pill-node from
+# the environment, both or neither (pill/docs/reproducible-builds.md): a
+# pill-node without it refuses Telegram's sign-in by QR code or phone (a
+# pasted session string still connects). Held to what Antigravity's secret is:
+# a release build without it, or with one that does not read as Telegram's,
+# fails before anything is built; a dry run or a build that says so goes on,
+# saying what it lacks. The values are never printed.
+# telegram-app-begin
+check_telegram_app() {
+  local missing=""
+  [ -n "${PILL_TELEGRAM_API_ID:-}" ] || missing="PILL_TELEGRAM_API_ID"
+  [ -n "${PILL_TELEGRAM_API_HASH:-}" ] || missing="${missing:+$missing and }PILL_TELEGRAM_API_HASH"
+  if [ -n "$missing" ]; then
+    missing="$missing not set"
+  elif [[ ! "$PILL_TELEGRAM_API_ID" =~ ^[0-9]{3,12}$ || ! "$PILL_TELEGRAM_API_HASH" =~ ^[0-9a-f]{32}$ ]]; then
+    missing="PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH do not read as an api_id and api_hash"
+  fi
+  [ -n "$missing" ] || return 0
+  if [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" = 1 ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ]; then
+    echo "build-release.sh: warning: $missing; this pill-node is built without Pill's own Telegram app and cannot sign in to Telegram by QR code or phone" >&2
+    return 0
+  fi
+  echo "build-release.sh: $missing: a release's pill-node is built with Pill's own Telegram app (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it); nothing was built" >&2
+  return 1
+}
+# telegram-app-end
+check_telegram_app || exit 1
+# The node's musl targets' C and C++ compilers and linker (Zig; see
+# pill/scripts/ci/setup-musl.sh, which installs it once, checked against its
+# pin): CC_<t>, CXX_<t>, AR_<t>, RANLIB_<t>, CXXSTDLIB_<t> and
+# CARGO_TARGET_<T>_LINKER, scoped to the musl target alone (the hub's glibc
+# target keeps the system's cc).
+if [ "$os" = linux ]; then
+  for nt in "${node_targets[@]}"; do
+    musl_env="$(bash "$here/ci/setup-musl.sh" --env "$nt")" || { echo "build-release.sh: no musl C and C++ compiler for $nt (pill/scripts/ci/setup-musl.sh)" >&2; exit 1; }
+    while IFS= read -r kv; do
+      case "$kv" in [A-Z]*=*) export "${kv?}" ;; esac
+    done <<<"$musl_env"
+  done
+fi
+i=0
+for t in "${targets[@]}"; do
+  nt="${node_targets[$i]}"
+  i=$((i + 1))
+  # rustup adds the targets; a toolchain installed without rustup (the Home
+  # Sandbox's pill-rust) must hold them already.
+  for want in "$t" "$nt"; do
+    if command -v rustup >/dev/null 2>&1; then
+      rustup target add "$want" >/dev/null
+    elif [ ! -d "$(rustc --print sysroot)/lib/rustlib/$want" ]; then
+      echo "build-release.sh: no rustup, and this toolchain has no $want" >&2
+      exit 1
+    fi
+  done
+  (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
+  if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
+    # A dry run packs what builds; a release needs every program.
+    [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
+    echo "build-release.sh: warning: pill-node's workspace does not build for $nt; left out (dry run)" >&2
+  fi
+  # The node's helpers from the hub's workspace (pill-zoho-cliq,
+  # pill-quickbooks), built for
+  # the node's own target: static on Linux, as pill-node is.
+  if [ "$nt" != "$t" ]; then
+    if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks --manifest-path "$src/pill/Cargo.toml"); then
+      [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
+      echo "build-release.sh: warning: pill-zoho-cliq and pill-quickbooks do not build for $nt; left out (dry run)" >&2
+    fi
+  fi
+  # Before what cargo built is copied out to be packed.
+  if [ -n "$src_link" ]; then check_src_link || exit 1; fi
+  a="$(arch_of "$t")"
+  stage_bins "$t" "$nt" "$a"
+  # The node's Linux programs static, each one built (a dry run packs what
+  # built).
+  if [ "$os" = linux ]; then
+    built=()
+    for b in "${static_bins[@]}"; do [ ! -f "$out/bin/$a/$b" ] || built+=("$out/bin/$a/$b"); done
+    if [ "${#built[@]}" -gt 0 ]; then
+      static_elf "${built[@]}" || exit 1
+      echo "build-release.sh: ${built[*]##*/} for $nt: static (no INTERP, no NEEDED)"
+    fi
+  fi
+  # Cua Driver, pinned and checked, in Pill's own cua/ folder.
+  if ! PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target "$t" --out-dir "$out/bin/$a/cua" --no-sigstore; then
+    [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || { echo "build-release.sh: could not stage cua-driver for $t (pill/packaging/cua-driver.json)" >&2; exit 1; }
+    echo "build-release.sh: warning: cua-driver is not staged for $t; left out (dry run)" >&2
+  fi
+  # Signed as dev.pill.<name> (scripts/macos-sign.sh), so a privacy grant
+  # (Full Disk Access for pill-node) outlives the build. Ad hoc unless
+  # PILL_MACOS_SIGN_IDENTITY names a Developer ID: the same bytes on every
+  # build, as the job that rebuilds a release needs.
+  if [ "$os" = macos ]; then
+    signed=()
+    for b in "${bins[@]}" "${cua_bins[@]}"; do [ -f "$out/bin/$a/$b" ] && signed+=("$out/bin/$a/$b"); done
+    bash "$here/macos-sign.sh" "${signed[@]}"
+  fi
+done
+
+# The Isolated VM's helpers, as vm_parts says for each target (the plan
+# prints the same). On Linux, libkrun is built on this runner's own arch,
+# the one target.
+goarch() { case "$1" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac; }
+vm_helpers() {
+  local krun="$pill/crates/node/vm/krun" net="$pill/crates/node/vm/net" a t parts goos
+  for t in "${targets[@]}"; do
+    a="$(arch_of "$t")"
+    parts="+$(vm_parts "$a")+"
+    case "$parts" in *+libkrun+*)
+      # Never an inherited cache (--cache-dir alone, and for a fast
+      # Redpill build alone), and never libkrun.sh's test stand-ins for
+      # its pin and patches: a release builds the libkrun.lock and
+      # patches/ of this checkout.
+      if [ -n "$libkrun_cache_use" ]; then
+        env -u PILL_LIBKRUN_CACHE_DIR -u PILL_LIBKRUN_LOCK -u PILL_LIBKRUN_PATCHES PILL_RELEASE_MODE="$mode" \
+          bash "$krun/libkrun.sh" --out "$out/libkrun/$a" --cache-dir "$libkrun_cache_use"
+      else
+        env -u PILL_LIBKRUN_CACHE_DIR -u PILL_LIBKRUN_LOCK -u PILL_LIBKRUN_PATCHES PILL_RELEASE_MODE="$mode" \
+          bash "$krun/libkrun.sh" --out "$out/libkrun/$a"
+      fi
+      if [ "$os" = macos ]; then
+        bash "$krun/build.sh" --out "$out/bin/$a" --libkrun "$out/libkrun/$a" --target "$t"
+      else
+        bash "$krun/build.sh" --out "$out/bin/$a" --libkrun "$out/libkrun/$a"
+      fi ;;
+    esac
+    case "$parts" in *+darwin+*) PILL_VM_DARWIN_ARCH="$a" bash "$pill/crates/node/vm/darwin/build.sh" --out "$out/bin/$a" ;; esac
+    case "$parts" in *+net+*)
+      if [ "$os" = macos ]; then goos=darwin; else goos=linux; fi
+      bash "$net/build.sh" --out "$out/bin/$a" --goos "$goos" --goarch "$(goarch "$a")" ;;
+    esac
+  done
+}
+if ! vm_helpers; then
+  [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
+  echo "build-release.sh: warning: the Isolated VM's helpers did not build; left out (dry run)" >&2
+fi
+# pill-vm-net's notices also go in lib/, beside libkrun's licence: the
+# desktop app's bundle takes its licence files from lib/
+# (pill/desktop/tauri.<os>.conf.json), which the release workflow stages whole.
+for t in "${targets[@]}"; do
+  a="$(arch_of "$t")"
+  if [ -d "$out/bin/$a/lib" ] && [ -f "$out/bin/$a/LICENSES-pill-vm-net.txt" ]; then
+    cp "$out/bin/$a/LICENSES-pill-vm-net.txt" "$out/bin/$a/lib/LICENSES-pill-vm-net.txt"
+  fi
+done
+
+# No Linux program or library links the system's OpenSSL, so a release runs
+# where no libssl is installed: every ELF file built (the programs, static
+# already, and the VM's helpers, libkrun and Cua Driver, which are not),
+# checked by ldd, or by readelf's NEEDED where there is no ldd. With
+# neither, the build fails rather than pass unchecked.
+if [ "$os" = linux ]; then
+  if command -v ldd >/dev/null 2>&1; then links() { ldd "$1" 2>&1 || true; }
+  elif command -v readelf >/dev/null 2>&1; then links() { readelf -d "$1" 2>&1 || true; }
+  else echo "build-release.sh: neither ldd nor readelf is here to check that nothing links OpenSSL" >&2; exit 1
+  fi
+  checked=0
+  for f in "$out/bin/$(arch_of "${targets[0]}")"/* "$out/bin/$(arch_of "${targets[0]}")"/lib/* "$out/bin/$(arch_of "${targets[0]}")"/cua/*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" = '177ELF' ] || continue
+    linked="$(links "$f")"
+    if grep -Eq 'lib(ssl|crypto)\.so' <<<"$linked"; then
+      echo "build-release.sh: ${f#"$out"/} links OpenSSL; every TLS connection goes through rustls:" >&2
+      grep -E 'lib(ssl|crypto)\.so' <<<"$linked" >&2
+      exit 1
+    fi
+    checked=$((checked + 1))
+  done
+  echo "build-release.sh: none of $checked programs and libraries links libssl or libcrypto"
+fi
+
+if [ "$universal" = 1 ]; then
+  mkdir -p "$out/bin/universal"
+  for b in "${bins[@]}"; do
+    if [ -f "$out/bin/aarch64/$b" ] && [ -f "$out/bin/x86_64/$b" ]; then
+      lipo -create -output "$out/bin/universal/$b" "$out/bin/aarch64/$b" "$out/bin/x86_64/$b"
+      bash "$here/macos-sign.sh" "$out/bin/universal/$b"
+    fi
+  done
+  # pill-vm-darwin and pill-vm-net for both; libkrun's helper is Apple
+  # silicon's alone (an Intel Mac's pill-node never asks for it). lipo
+  # drops each half's signature: the universal file is signed again, with
+  # the identity the halves had (PILL_VM_SIGN_IDENTITY; ad hoc without one).
+  identity="${PILL_VM_SIGN_IDENTITY:--}"
+  if [ -f "$out/bin/aarch64/pill-vm-darwin" ] && [ -f "$out/bin/x86_64/pill-vm-darwin" ]; then
+    lipo -create -output "$out/bin/universal/pill-vm-darwin" "$out/bin/aarch64/pill-vm-darwin" "$out/bin/x86_64/pill-vm-darwin"
+    codesign --force --options runtime --sign "$identity" --entitlements "$pill/crates/node/vm/darwin/pill-vm-darwin.entitlements" "$out/bin/universal/pill-vm-darwin"
+  fi
+  if [ -f "$out/bin/aarch64/pill-vm-net" ] && [ -f "$out/bin/x86_64/pill-vm-net" ]; then
+    lipo -create -output "$out/bin/universal/pill-vm-net" "$out/bin/aarch64/pill-vm-net" "$out/bin/x86_64/pill-vm-net"
+    codesign --force --options runtime --sign "$identity" "$out/bin/universal/pill-vm-net"
+    cp "$out/bin/aarch64/LICENSES-pill-vm-net.txt" "$out/bin/universal/LICENSES-pill-vm-net.txt"
+  fi
+  # Cua Driver: each arch's is upstream's thin program for that arch, so the
+  # universal one is upstream's universal program, as pinned (never lipo:
+  # that would drop Cua's own signature, which ad hoc signing keeps).
+  if [ -f "$out/bin/aarch64/cua/cua-driver" ] || [ -f "$out/bin/x86_64/cua/cua-driver" ]; then
+    if PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target universal-apple-darwin --out-dir "$out/bin/universal/cua" --no-sigstore; then
+      bash "$here/macos-sign.sh" "${cua_bins[@]/#/$out/bin/universal/}"
+    else
+      [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || { echo "build-release.sh: could not stage cua-driver for universal-apple-darwin (pill/packaging/cua-driver.json)" >&2; exit 1; }
+      echo "build-release.sh: warning: cua-driver is not staged for universal; left out (dry run)" >&2
+    fi
+  fi
+  if [ -f "$out/bin/aarch64/pill-vm-krun" ]; then
+    cp "$out/bin/aarch64/pill-vm-krun" "$out/bin/universal/pill-vm-krun"
+    cp -R "$out/bin/aarch64/lib" "$out/bin/universal/lib"
+  fi
+fi
+
+# PillNode.app, for each arch packed, from that arch's finished binaries.
+if [ "$os" = macos ]; then
+  for a in "${arches[@]}"; do
+    if [ -f "$out/bin/$a/pill-node" ] && [ -f "$out/bin/$a/cua/cua-driver" ] && [ -f "$out/bin/$a/cua/cua-cursor-theme" ]; then
+      bash "$here/make-macos-node-app.sh" "$out/bin/$a" "$out/bin/$a" --version "$version"
+      bash "$here/macos-sign.sh" --node-app "$out/bin/$a/PillNode.app"
+      # Notarized and stapled before it is packed, when it is signed with a
+      # Developer ID and notary credentials are set (PILL_MACOS_NOTARY_PROFILE,
+      # APPLE_API_KEY); else left as signed (an ad hoc build is never sent).
+      if [ -n "${PILL_MACOS_NOTARY_PROFILE:-}${APPLE_API_KEY:-}" ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ]; then
+        bash "$here/macos-notarize.sh" "$out/bin/$a/PillNode.app"
+      fi
+      bash "$here/check-macos-app.sh" "$out/bin/$a/PillNode.app" >/dev/null || { echo "build-release.sh: $a's PillNode.app is not laid out as it should be" >&2; exit 1; }
+    else
+      [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || { echo "build-release.sh: no PillNode.app for $a: pill-node or Cua Driver was not built" >&2; exit 1; }
+      echo "build-release.sh: warning: no PillNode.app for $a; left out (dry run)" >&2
+    fi
+  done
+fi
+
+for a in "${arches[@]}"; do
+  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+done

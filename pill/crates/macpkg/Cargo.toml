@@ -1,0 +1,19 @@
+[package]
+name = "pill-macpkg"
+description = "Reads a macOS flat installer package (.pkg) without installing it: its one component's payload, entry by entry, for an extractor to write or refuse. Never runs or reads its scripts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The payload's gzip and the table of contents' zlib, pure Rust (the
+# version the plugin crate and the node lock).
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# The table of contents: read-only XML, no unsafe code, DTDs refused.
+roxmltree = "0.21"
+
+[features]
+# `fixtures`: builders of small packages, for tests here and in the
+# installers that read them.
+test-fixtures = []

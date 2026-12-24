@@ -1,0 +1,889 @@
+<main class="u-page sv pl" id="sv" data-layout="full">
+<header class="sv-top"><div class="sv-kpis" id="sv-kpis" role="group" aria-label="Pipeline summary"></div><div class="sv-src"><span id="sv-src-n"></span><button type="button" class="u-btn quiet" id="sv-csv">Export CSV</button></div></header>
+<div class="sv-attn" id="sv-attn" role="status" hidden></div>
+<div class="sv-split" id="sv-split">
+<section class="u-split-list sv-list" aria-label="Deals"><div class="sv-tool"><div id="sv-filter"></div></div><div id="sv-body"></div></section>
+<aside class="u-split-detail u-insp sv-insp" id="sv-insp" aria-label="Selected deal"></aside>
+</div>
+
+<style>
+/* Page: summary strip, the one decision waiting, then the list and its inspector filling the frame. */
+.u-page.sv { gap: 12px; padding-bottom: 0; }
+.sv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
+.sv-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.sv-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
+.sv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; text-align: start; }
+.sv-kpi:hover { color: var(--u-text); }
+.sv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.sv-kpi:focus-visible { background: var(--u-step); }
+.sv-kpi[data-static] { cursor: default; }
+.sv-kpi[data-static]:hover { color: var(--u-text-2); }
+.sv-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* What it reads, in tokens: a middot stands between two on one line, never at a line's start or end. */
+#sv-src-n { min-width: 0; overflow: clip; }
+.sv-line { display: flex; flex-wrap: wrap; margin-inline-start: -1.1em; }
+.sv-line > span { white-space: nowrap; }
+.sv-mid { display: inline-block; width: 1.1em; text-align: center; white-space: pre; }
+/* A quiet action ends its line: its words, not its empty pill, stand on the rule's end. */
+.sv-src .u-btn.quiet { margin-inline-end: -14px; color: var(--u-text-2); }
+.sv-src .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The decision waiting: one line of type, never a box. Its name alone carries the fault tone. */
+.sv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 0 12px 1px; border-bottom: 1px solid var(--u-rule); }
+.sv-attn[hidden] { display: none; }
+.sv-attn-k { flex: none; color: var(--u-fault); font-weight: 600; }
+.sv-attn-id { flex: none; color: var(--u-text); font-variant-numeric: tabular-nums; }
+.sv-attn-id .u-mono { font-size: 12px; }
+.sv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.sv-attn-a { display: flex; gap: 4px; margin-inline-start: auto; flex: none; }
+.sv-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+.sv-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The list: a toolbar, then two-line rows on the bare ground. Titles wrap, never cut mid-word. */
+.sv-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.sv-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; background: var(--u-ground); }
+.sv-tool .u-filterbar { display: flex; flex-wrap: wrap; gap: 10px 8px; }
+.sv-tool .u-filterbar-tabs { flex: 1 0 100%; order: -1; border-bottom: 1px solid var(--u-rule); }
+.sv-tool .u-filterbar-q { flex: 1 1 0; max-width: none; }
+.sv-tool .u-filterbar-count { display: none; }
+.sv-tool-a { flex: none; display: flex; align-items: center; gap: 6px; }
+/* The search field: one flat tone step, no outline; a step up while it holds the caret. */
+.sv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.sv-tool .u-filterbar-q > .u-input:hover, .sv-tool .u-filterbar-q > .u-input:focus { border-color: transparent; background: var(--u-step); }
+.sv-tool .u-filterbar-q > pill-icon { inset-inline-start: 13px; }
+.sv-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border-color: transparent; }
+.sv-rows { display: flex; flex-direction: column; gap: 2px; }
+.sv-grp { display: flex; align-items: baseline; gap: 10px; padding: 22px 14px 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-grp:first-child { padding-top: 6px; }
+.sv-grp-t { color: var(--u-text); font-weight: 600; font-size: 12.5px; }
+.sv-grp-n { margin-inline-start: auto; }
+.sv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
+.sv-row:hover { background: var(--u-step); }
+.sv-row[aria-selected="true"] { background: var(--u-panel); }
+.sv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.sv-row[data-quiet] .sv-rt { color: var(--u-text-2); font-weight: 500; }
+.sv-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sv-rs .u-mono { font-size: 11.5px; }
+.sv-rc { display: flex; align-items: baseline; gap: 14px; justify-content: flex-end; }
+.sv-amt { font: 500 12.5px/16px var(--u-mono); font-variant-numeric: tabular-nums; color: var(--u-text); white-space: nowrap; }
+.sv-when { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.sv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.sv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* State is a plain word at the row's end: muted, in ink when it needs a look, the fault tone when it is wrong. No fill. */
+.sv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.sv-tok[data-tok="ink"] { color: var(--u-text); }
+.sv-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: the kit's minimal side panel; its head stays while the rest reads down. */
+.u-split > .sv-insp { overflow-x: clip; }
+.sv-insp { padding: 0 12px 24px 24px; }
+/* As wide as what scrolls under it (link rows and folds reach past the text), so nothing shows at its sides. */
+.sv-ih { position: sticky; top: 0; z-index: 2; margin-inline: -12px; padding: 2px 12px 20px; background: var(--u-ground); }
+.sv .u-insp-meta { font-family: var(--u-sans); }
+.sv .u-insp-meta .u-mono { font-size: 12px; }
+.u-insp-meta .sv-more { margin-inline: auto -10px; min-height: 28px; padding: 0 10px; font-family: var(--u-sans); }
+html[data-pointer="coarse"] .u-insp-meta .sv-more { min-height: var(--u-tap); min-width: var(--u-tap); }
+.sv-sec-a { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-p { margin: 0; color: var(--u-text); line-height: 1.5; max-width: 62ch; }
+.sv-muted { color: var(--u-text-2); }
+
+/* A decision: a quiet accent on its edge, its rows aligned, only the actions the header does not already hold. */
+.sv-call { display: flex; flex-direction: column; gap: 12px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 45%, var(--u-rule)); }
+.sv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.sv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.sv-call-t { font-weight: 600; color: var(--u-text); }
+.sv-call-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-call-a { display: flex; flex-wrap: wrap; gap: 8px; }
+.sv-cmp { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: 6px 16px; margin: 0; font-variant-numeric: tabular-nums; }
+.sv-cmp > span { min-width: 0; overflow-wrap: anywhere; }
+.sv-cmp > .sv-cmp-k, .sv-cmp > .sv-cmp-c { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.sv-cmp > .u-btn { justify-self: start; margin-top: 6px; }
+.sv-rows-dl { display: grid; grid-template-columns: minmax(10ch, max-content) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.sv-rows-dl dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.sv-rows-dl dd { margin: 0; min-width: 0; line-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+/* Phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
+.sv-pbar, .sv-pfoot { display: none; }
+.u-page.sv[data-narrow][data-detail] { padding-top: 0; }
+.sv[data-narrow] .sv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.sv[data-narrow] .sv-list { padding-inline-end: 0; }
+.sv[data-narrow] .sv-row { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 14px; padding: 12px; }
+.sv[data-narrow] .sv-chev { display: inline; }
+.sv[data-narrow] .sv-grp { padding-inline: 12px; }
+.sv[data-narrow] .sv-insp { padding: 0; }
+.sv[data-narrow] .sv-ih { position: static; margin-inline: 0; padding: 16px 0 20px; }
+.sv[data-narrow] .u-insp-meta .sv-more, .sv[data-narrow] .u-insp-acts { display: none; }
+.sv[data-narrow] .sv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.sv[data-narrow] .sv-pbar > .sv-pid { font: 600 13px/1 var(--u-mono); }
+.sv[data-narrow] .u-insp-meta > .u-mono { display: none; } /* the bar says it */
+.sv[data-narrow] .sv-pbar > :last-child { justify-self: end; }
+.sv[data-narrow] .sv-pbar > :first-child { justify-self: start; }
+.sv[data-narrow] .sv-pbar .u-btn { min-width: var(--u-tap); }
+/* A short record still ends in its actions at the screen's foot, not under its last line. */
+html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail]) > body { height: 100%; }
+.u-page.sv[data-narrow][data-detail] { min-height: 100%; }
+.sv[data-narrow][data-detail] .sv-split { flex: 1 0 auto; }
+.sv[data-narrow] .sv-pfoot { display: flex; flex-wrap: nowrap; margin-block: auto 0; }
+.sv[data-narrow] .sv-pfoot > .u-btn { flex: 0 0 auto; }
+.sv[data-narrow] .sv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.sv[data-narrow][data-detail] .sv-top, .sv[data-narrow][data-detail] .sv-attn { display: none; }
+.sv[data-narrow] .u-insp-links { margin-inline: 0; }
+.sv[data-narrow] .u-insp-link { padding: 0; }
+/* A slim page (a phone, a tablet's column): figures as tiles, the decision on lines of its own, a row's end stacked.
+   A wider one shown without its inspector keeps the desk's single lines. */
+@container u-page (max-width: 640px) {
+  .sv[data-narrow] .sv-top { padding: 0 0 10px; row-gap: 8px; }
+  .sv[data-narrow] .sv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+  .sv[data-narrow] .sv-kpi { justify-content: flex-start; align-items: center; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+  .sv[data-narrow] .sv-kpi > .u-num { font-size: 17px; line-height: 24px; }
+  .sv[data-narrow] .sv-kpi > :last-child { white-space: nowrap; font-size: 13px; }
+  .sv[data-narrow] .sv-kpi[aria-pressed="true"] { background: var(--u-step); }
+  .sv[data-narrow] .sv-src { margin-inline-start: 0; white-space: normal; }
+  .sv[data-narrow] .sv-src .u-btn { display: none; }
+  .sv[data-narrow] .sv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 0 0 10px; }
+  .sv[data-narrow] .sv-attn-w { grid-column: 1 / -1; white-space: normal; }
+  .sv[data-narrow] .sv-attn-a { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 4px 0 0; }
+  .sv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+  .sv[data-narrow] .u-filterbar-tab { gap: 4px; min-width: var(--u-tap); justify-content: center; font-size: 13px; }
+  .sv[data-narrow] .sv-row { align-items: start; }
+  .sv[data-narrow] .sv-rc { flex-direction: column; align-items: flex-end; gap: 3px; padding-top: 1px; }
+  .sv[data-narrow] .sv-chev { align-self: center; }
+}
+/* Pipeline, as a list: a ledger under each stage. The rows share one set of tracks (what needs a look, close date,
+   amount), so each reads straight down and a stage's total stands on the amounts it adds up. */
+.pl .sv-list { scroll-padding: 112px 0 16px; }
+.pl .sv-rows { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, max-content); gap: 2px 20px; padding-bottom: 16px; }
+.pl .sv-rows > * { grid-column: 1 / -1; }
+.pl .sv-row, .pl .sv-grp { display: grid; grid-template-columns: subgrid; column-gap: inherit; }
+.pl .sv-row { padding-block: 9px; }
+/* The one selected stands out; what the pointer is on is a step quieter. */
+.pl .sv-row:hover, .pl-card:hover { background: var(--u-panel); }
+.pl .sv-row[aria-selected="true"], .pl-card[aria-current="true"] { background: var(--u-step); }
+.pl .sv-row > * { grid-row: 1; }
+.pl-sub { overflow: clip; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* A long product wraps under its own start; the middot stays in the margin it is clipped in. */
+.pl-sub .sv-line > span { white-space: normal; overflow-wrap: anywhere; padding-inline-start: 1.1em; }
+.pl-sub .sv-mid { margin-inline-start: -1.1em; }
+.pl .sv-row > .sv-tok { grid-column: 2; }
+.pl .sv-row > .sv-when { grid-column: 3; }
+.pl .sv-row > .sv-amt { grid-column: 4; }
+.pl .sv-row > .sv-chev { grid-column: 5; }
+/* The currency stands at the track's start and its figure at the end, so both line up. */
+.pl .sv-rows .sv-amt { display: flex; justify-content: space-between; gap: 1ch; }
+.pl-cur { color: var(--u-text-2); }
+.pl .sv-grp { margin: 0 14px 4px; padding: 26px 0 9px; border-bottom: 1px solid var(--u-rule); }
+.pl .sv-grp:first-child { padding-top: 8px; }
+.pl-gn { display: flex; align-items: baseline; gap: 8px; }
+.pl .sv-grp-t { font-size: 13px; line-height: 18px; }
+.pl-gt { grid-column: 2 / 4; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 20px; }
+.pl .sv-grp .sv-amt { color: var(--u-text-2); font-weight: 400; }
+.pl .sv-grp > .sv-amt { grid-column: 4; }
+
+/* As a board: whole lanes, as many as fit at 220px or more, in a scroller of their own; its slim bar always shows, so
+   the lanes out of sight are known of. No surfaces: a deal is three lines of type under its lane's hairline. */
+.pl[data-as="board"]:not([data-narrow]) .sv-list { overflow: hidden; padding-inline-end: 0; }
+.pl[data-as="board"]:not([data-narrow]) .sv-tool { padding-inline-end: 12px; }
+.pl[data-as="board"] #sv-body { flex: 1 1 0; min-height: 0; container: pl-body / inline-size; }
+.pl-board { --pl-n: 1; position: relative; grid-auto-columns: calc((100% - 8px * (var(--pl-n) - 1)) / var(--pl-n)); align-items: stretch; gap: 8px; height: calc(100% - 4px); margin-inline-end: 6px; padding: 0; overflow: auto; overscroll-behavior: contain; scroll-snap-type: x proximity; scroll-padding-top: 52px; scrollbar-color: auto; }
+@container pl-body (min-width: 454px) { .pl-board { --pl-n: 2; } }
+@container pl-body (min-width: 682px) { .pl-board { --pl-n: 3; } }
+@container pl-body (min-width: 910px) { .pl-board { --pl-n: 4; } }
+@container pl-body (min-width: 1138px) { .pl-board { --pl-n: 5; } }
+.pl-board::-webkit-scrollbar { width: 6px; height: 6px; }
+.pl-board::-webkit-scrollbar-track, .pl-board::-webkit-scrollbar-corner { background: transparent; }
+.pl-board::-webkit-scrollbar-thumb { border-radius: var(--u-r-pill); background: var(--u-step); }
+.pl-lane { gap: 2px; min-width: 0; min-height: 0; padding: 0 0 12px; border-radius: 12px; background: var(--u-ground); scroll-snap-align: start; }
+.pl-lane > .pl-lh { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; min-height: var(--pl-head, 0); margin-bottom: 4px; padding: 8px 14px 9px; border-radius: 12px 12px 0 0; background: inherit; font-size: 12px; line-height: 18px; }
+.pl-lane > .pl-lh::after { content: ""; position: absolute; inset: auto 14px 0; border-bottom: 1px solid var(--u-rule); }
+.pl-lt { display: flex; align-items: baseline; gap: 8px; color: var(--u-text); font-weight: 600; font-size: 13px; }
+.pl-lt > .u-num, .pl-gn > .u-num { color: var(--u-text-2); font-weight: 500; font-size: 12px; }
+.pl-ls { display: flex; flex-wrap: wrap; gap: 0 10px; margin-inline-start: auto; color: var(--u-text-2); font: 400 11px/18px var(--u-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pl-card { display: flex; flex-direction: column; gap: 2px; padding: 9px 14px; border-radius: 12px; background: none; cursor: pointer; }
+.pl-ct { font: 600 13px/18px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.pl-cl { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.pl-cl > .pl-sub { min-width: 0; }
+.pl-cl > .sv-tok, .pl-cl > .sv-when { margin-inline-start: auto; }
+.pl-cl > .sv-amt { font-size: 12px; }
+.pl-empty { margin: 0; padding: 6px 14px; color: var(--u-text-2); font-size: 12px; }
+.pl-lens > button { font: 500 12.5px/1 var(--u-sans); }
+.sv[data-narrow] .sv-tool-a { display: none; }
+
+/* Without the inspector beside it a row opens a screen of its own, and says so at its end. */
+.sv.pl[data-narrow] .sv-rows { grid-template-columns: minmax(0, 1fr) repeat(4, max-content); }
+.sv.pl[data-narrow] .sv-row { grid-template-columns: subgrid; column-gap: inherit; }
+.sv.pl[data-narrow] .sv-grp { margin-inline: 12px; padding-inline: 0; }
+/* A phone: who and how much on one line, the rest under it. A total too long for half the screen takes a line. */
+@container u-page (max-width: 640px) {
+  .sv.pl[data-narrow] .sv-kpis { display: flex; flex-wrap: wrap; }
+  .sv.pl[data-narrow] .sv-kpi { flex: 1 1 40%; }
+  .sv.pl[data-narrow] .sv-rows { display: flex; flex-direction: column; }
+  .sv.pl[data-narrow] .sv-row { grid-template: "t a a c" auto "s g w c" auto / minmax(0, 1fr) auto auto 6px; align-items: baseline; gap: 3px 10px; }
+  .sv.pl[data-narrow] .sv-row > * { grid-row: auto; }
+  .sv.pl[data-narrow] .sv-rm { display: contents; }
+  .sv.pl[data-narrow] .sv-rt { grid-area: t; }
+  .sv.pl[data-narrow] .sv-row .pl-sub { grid-area: s; }
+  .sv.pl[data-narrow] .sv-row > .sv-tok { grid-area: g; }
+  .sv.pl[data-narrow] .sv-row > .sv-when { grid-area: w; }
+  .sv.pl[data-narrow] .sv-row > .sv-amt { grid-area: a; justify-self: end; }
+  .sv.pl[data-narrow] .sv-row > .sv-chev { grid-area: c; align-self: center; }
+  .sv.pl[data-narrow] .sv-grp { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 14px; padding-inline-end: 16px; }
+  .sv.pl[data-narrow] .pl-gn { margin-inline-end: auto; }
+  .sv.pl[data-narrow] .pl-gt { gap: 0 14px; }
+}
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","owners":["P. Raman","T. Okafor","M. Ruiz","A. Lindqvist","J. Mensah"],"deals":[{"id":"DL-1021","title":"Tidewater Clinics · Scheduling","account":"Tidewater Clinics","owner":"J. Mensah","stage_id":"qualify","amount_minor":"2400000","currency":"USD","close":"2027-03-31","next":{"what":"Discovery call","due":"2026-12-23"},"last_activity":"2026-12-18","signer":null,"stage_since":"2026-12-15","source":"CRM import"},{"id":"DL-1024","title":"Brightline Rail · Depot pilot","account":"Brightline Rail","owner":"A. Lindqvist","stage_id":"qualify","amount_minor":"1850000","currency":"EUR","close":null,"next":null,"last_activity":"2026-11-28","signer":null,"stage_since":"2026-11-20","source":"Manual"},{"id":"DL-1029","title":"Mosaic Learning · District rollout","account":"Mosaic Learning","owner":"T. Okafor","stage_id":"qualify","amount_minor":"3600000","currency":"USD","close":"2027-04-15","next":{"what":"Send ROI sheet","due":"2026-12-22"},"last_activity":"2026-12-17","signer":null,"stage_since":"2026-12-10","source":"CRM import"},{"id":"DL-1047","title":"Kestrel Analytics · Team plan","account":"Kestrel Analytics","owner":"J. Mensah","stage_id":"qualify","amount_minor":"900000","currency":"USD","close":"2027-02-26","next":{"what":"Qualify budget","due":"2026-12-29"},"last_activity":"2026-12-20","signer":null,"stage_since":"2026-12-19","source":"Manual"},{"id":"DL-1050","title":"Ferro Metals · Plant monitoring","account":"Ferro Metals","owner":"A. Lindqvist","stage_id":"qualify","amount_minor":"2750000","currency":"EUR","close":"2027-05-28","next":null,"last_activity":"2026-12-01","signer":null,"stage_since":"2026-11-30","source":"Manual"},{"id":"DL-1019","title":"Orchard Health · Patient intake","account":"Orchard Health","owner":"P. Raman","stage_id":"discovery","amount_minor":"6200000","currency":"USD","close":"2027-02-26","next":{"what":"Workflow demo","due":"2026-12-22"},"last_activity":"2026-12-19","signer":null,"stage_since":"2026-12-04","source":"CRM import"},{"id":"DL-1031","title":"Northwind Logistics · Platform","account":"Northwind Logistics","owner":"M. Ruiz","stage_id":"discovery","amount_minor":"4400000","currency":"USD","close":"2027-03-12","next":{"what":"Map approvers","due":"2027-01-06"},"last_activity":"2026-12-15","signer":null,"stage_since":"2026-12-01","source":"CRM import"},{"id":"DL-1044","title":"Northwind Logistics · Platform","account":"Northwind Logistics","owner":"J. Mensah","stage_id":"discovery","amount_minor":"4400000","currency":"USD","close":null,"next":null,"last_activity":"2026-12-02","signer":null,"stage_since":"2026-12-02","source":"CSV import","duplicate_of":"DL-1031","history":[{"at":"Dec 2","title":"Imported from a CSV","detail":"Same name as DL-1031"}]},{"id":"DL-1035","title":"Ostrava Energie · Grid analytics","account":"Ostrava Energie","owner":"A. Lindqvist","stage_id":"discovery","amount_minor":"5100000","currency":"EUR","close":"2027-03-31","next":{"what":"Data sample review","due":"2026-12-23"},"last_activity":"2026-12-16","signer":null,"stage_since":"2026-12-08","source":"Manual"},{"id":"DL-1052","title":"Lumen Studios · Asset library","account":"Lumen Studios","owner":"T. Okafor","stage_id":"discovery","amount_minor":"1200000","currency":"USD","close":"2027-02-12","next":{"what":"Second discovery call","due":"2026-12-28"},"last_activity":"2026-12-18","signer":null,"stage_since":"2026-12-14","source":"CRM import"},{"id":"DL-1027","title":"Calder Insurance · Claims desk","account":"Calder Insurance","owner":"P. Raman","stage_id":"proposal","amount_minor":"8900000","currency":"USD","close":"2027-01-29","next":{"what":"Pricing review","due":"2026-12-22"},"last_activity":"2026-12-19","signer":null,"stage_since":"2026-12-09","source":"CRM import"},{"id":"DL-1037","title":"Vantage Retail · Store operations","account":"Vantage Retail","owner":"M. Ruiz","stage_id":"proposal","amount_minor":"5200000","currency":"USD","close":"2027-02-12","next":{"what":"Revise quote","due":"2026-12-23"},"last_activity":"2026-12-20","signer":null,"stage_since":"2026-12-11","source":"CRM import","conflict":{"by":"M. Ruiz in the CRM","at":"Dec 20 16:42","fields":[{"field":"amount_minor","label":"Amount","mine":"4850000","theirs":"5200000"},{"field":"close","label":"Close date","mine":"2027-02-26","theirs":"2027-02-12"}],"source":"CRM"},"history":[{"at":"Dec 3","title":"Imported from CRM","detail":"Discovery · USD 45,000"},{"at":"Dec 11","title":"Moved to Proposal","detail":"M. Ruiz"},{"at":"Dec 19","title":"Quote v2 sent for review","detail":"USD 48,500"},{"at":"Dec 20","title":"Edited in CRM","detail":"Amount and close date"}]},{"id":"DL-1039","title":"Hanse Logistik · Yard planning","account":"Hanse Logistik","owner":"A. Lindqvist","stage_id":"proposal","amount_minor":"3900000","currency":"EUR","close":"2027-01-29","next":{"what":"Proposal walkthrough","due":"2027-01-07"},"last_activity":"2026-12-03","signer":null,"stage_since":"2026-11-26","source":"Manual"},{"id":"DL-1041","title":"Seabright Foods · QA suite","account":"Seabright Foods","owner":"J. Mensah","stage_id":"proposal","amount_minor":"2600000","currency":"USD","close":null,"next":{"what":"Confirm decision date","due":"2026-12-22"},"last_activity":"2026-12-14","signer":null,"stage_since":"2026-12-07","source":"CRM import"},{"id":"DL-1048","title":"Pinecrest Credit Union · Member app","account":"Pinecrest Credit Union","owner":"T. Okafor","stage_id":"proposal","amount_minor":"3300000","currency":"USD","close":"2027-02-26","next":{"what":"Send security packet","due":"2027-01-05"},"last_activity":"2026-12-17","signer":null,"stage_since":"2026-12-12","source":"CRM import"},{"id":"DL-1033","title":"Arden Biotech · Lab records","account":"Arden Biotech","owner":"P. Raman","stage_id":"negotiate","amount_minor":"7400000","currency":"USD","close":"2027-01-15","next":{"what":"Redlines back","due":"2026-12-23"},"last_activity":"2026-12-18","signer":null,"stage_since":"2026-12-08","source":"CRM import","note":"Signer not named yet","history":[{"at":"Nov 28","title":"Imported from CRM","detail":"Discovery"},{"at":"Dec 8","title":"Moved to Negotiate","detail":"P. Raman"},{"at":"Dec 18","title":"Redlines sent","detail":"Order form v3"}]},{"id":"DL-1042","title":"Halvorsen Freight · Fleet telematics","account":"Halvorsen Freight","owner":"P. Raman","stage_id":"negotiate","amount_minor":"18600000","currency":"USD","close":"2027-01-29","next":{"what":"Security review call","due":"2026-12-22"},"last_activity":"2026-12-19","signer":"I. Halvorsen","stage_since":"2026-12-09","source":"CRM import","history":[{"at":"Dec 2","title":"Imported from CRM","detail":"Discovery · USD 160,000"},{"at":"Dec 4","title":"Moved to Proposal","detail":"P. Raman"},{"at":"Dec 9","title":"Moved to Negotiate","detail":"Security review booked"},{"at":"Dec 16","title":"Amount changed","detail":"USD 160,000 → USD 186,000"},{"at":"Dec 19","title":"Signer named","detail":"I. Halvorsen, COO"}]},{"id":"DL-1036","title":"Delft Water · Sensor network","account":"Delft Water","owner":"A. Lindqvist","stage_id":"negotiate","amount_minor":"6100000","currency":"EUR","close":"2027-01-22","next":{"what":"Legal call","due":"2026-12-28"},"last_activity":"2026-12-05","signer":"M. de Vries","stage_since":"2026-11-24","source":"Manual"},{"id":"DL-1045","title":"Summit Dental · Practice suite","account":"Summit Dental","owner":"M. Ruiz","stage_id":"negotiate","amount_minor":"2100000","currency":"USD","close":"2027-01-08","next":{"what":"Final pricing","due":"2026-12-22"},"last_activity":"2026-12-18","signer":"R. Patel","stage_since":"2026-12-12","source":"CRM import"},{"id":"DL-1023","title":"Granite Bank · Branch analytics","account":"Granite Bank","owner":"P. Raman","stage_id":"commit","amount_minor":"12500000","currency":"USD","close":"2026-12-30","next":{"what":"Countersign","due":"2026-12-23"},"last_activity":"2026-12-20","signer":"L. Okoro","stage_since":"2026-12-16","source":"CRM import"},{"id":"DL-1030","title":"Rhein Chemie · Safety audits","account":"Rhein Chemie","owner":"A. Lindqvist","stage_id":"commit","amount_minor":"4500000","currency":"EUR","close":"2027-01-12","next":{"what":"PO number","due":"2027-01-05"},"last_activity":"2026-12-18","signer":"K. Weber","stage_since":"2026-12-14","source":"Manual"},{"id":"DL-1046","title":"Bluewater Hotels · Guest operations","account":"Bluewater Hotels","owner":"T. Okafor","stage_id":"commit","amount_minor":"3800000","currency":"USD","close":"2026-12-31","next":{"what":"Signature","due":"2026-12-24"},"last_activity":"2026-12-19","signer":"D. Amari","stage_since":"2026-12-17","source":"CRM import"},{"id":"DL-1012","title":"Coastal Transit · Fare data","account":"Coastal Transit","owner":"T. Okafor","stage_id":"won","amount_minor":"2900000","currency":"USD","close":"2026-12-12","next":null,"last_activity":"2026-12-12","signer":"S. Ito","stage_since":"2026-12-12","source":"CRM import"},{"id":"DL-1015","title":"Nordlys Media · Archive","account":"Nordlys Media","owner":"A. Lindqvist","stage_id":"won","amount_minor":"2200000","currency":"EUR","close":"2026-12-09","next":null,"last_activity":"2026-12-09","signer":"E. Berg","stage_since":"2026-12-09","source":"Manual"},{"id":"DL-1018","title":"Peak Outdoor · Inventory","account":"Peak Outdoor","owner":"J. Mensah","stage_id":"won","amount_minor":"1600000","currency":"USD","close":"2026-12-16","next":null,"last_activity":"2026-12-16","signer":"C. Hale","stage_since":"2026-12-16","source":"CRM import"},{"id":"DL-1014","title":"Ironwood Legal · Matter hub","account":"Ironwood Legal","owner":"M. Ruiz","stage_id":"lost","amount_minor":"3100000","currency":"USD","close":"2026-12-05","next":null,"last_activity":"2026-12-05","signer":null,"stage_since":"2026-12-05","source":"CRM import","reason":"No budget this year"},{"id":"DL-1017","title":"Saar Steel · Maintenance","account":"Saar Steel","owner":"A. Lindqvist","stage_id":"lost","amount_minor":"2400000","currency":"EUR","close":"2026-12-11","next":null,"last_activity":"2026-12-11","signer":null,"stage_since":"2026-12-11","source":"Manual","reason":"Chose the incumbent"}],"links":{"discussion":"Weekly pipeline review","outcome":"Q1 revenue plan"}}/*sample:end*/;
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+/* Live once a bound slot answered rows; sticky after that (a failed reload keeps the rows it has). */
+var LIVE = false;
+var PARTIAL = false;
+var LOG_MOST = 50;
+var LOG_TOTAL_MOST = 300;
+var LIST_MOST = 100;
+/* Slots that have answered at least once, an empty page included (so: bound). Only these are re-read on their own
+   when they go unavailable. */
+var EVER = {};
+var BACKOFF_TRIES = 5;
+var BACKOFF_MOST = 30000;
+var PAGES_MOST = 10;
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tokenEl = function (text, kind) { var t = el("span", "sv-tok", text); if (kind) t.setAttribute("data-tok", kind); return t; };
+var picked = function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var todayIso = function () { var d = new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); };
+var asOf = function () { return LIVE ? todayIso() : SAMPLE.as_of; };
+var dayNum = function (iso) { var p = String(iso).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000; };
+var daysBetween = function (a, b) { return Math.round(dayNum(b) - dayNum(a)); };
+var fmtDate = function (iso) { if (!iso) return null; var p = String(iso).split("-"); if (p.length < 3) return String(iso); var s = MON[+p[1] - 1] + " " + (+p[2]); return p[0] === String(asOf()).slice(0, 4) ? s : s + ", " + p[0]; };
+/* A currency's minor digits (JPY 0, USD 2, KWD 3), from the platform's ISO 4217 table; 2 when it is unknown. */
+var DIGITS = {};
+var digitsOf = function (cur) {
+  if (!cur) return 2;
+  if (DIGITS[cur] === undefined) { try { DIGITS[cur] = new Intl.NumberFormat("en", { style: "currency", currency: cur }).resolvedOptions().maximumFractionDigits; } catch (e) { DIGITS[cur] = 2; } }
+  return DIGITS[cur];
+};
+var major = function (minor, cur) { return Number(minor) / Math.pow(10, digitsOf(cur)); };
+/* Whole amounts without decimals; with a fraction, every minor digit (USD 1,234.50, never 1,234.5). */
+var group = function (n, digits) { var d = digits || 0; var frac = d > 0 && Math.abs(n) % 1 !== 0; var t = new Intl.NumberFormat("en", { minimumFractionDigits: frac ? d : 0, maximumFractionDigits: d }).format(Math.abs(n)); return (n < 0 ? "\u2212" : "") + t; };
+/* Where dates are scanned (rows, cards), one within half a year either way needs no year; any other says its own. */
+var nearDate = function (iso) {
+  var s = fmtDate(iso), far = Math.abs(daysBetween(asOf(), iso || ""));
+  if (!s || isNaN(far)) return s;
+  return far <= 183 ? s.replace(/, \d{4}$/, "") : /, \d{4}$/.test(s) ? s : s + ", " + String(iso).slice(0, 4);
+};
+var money = function (minor, cur) { if (minor === null || minor === undefined || minor === "" || isNaN(Number(minor))) return null; return (cur || "") + (cur ? " " : "") + group(major(minor, cur), digitsOf(cur)); };
+var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
+var toast = function (msg) { safe(function () { return pill.toast(msg); }); };
+var call = function (slot, op, input, opts) { return safe(function () { return pill.contract.call(slot, op, input || {}, opts || {}); }); };
+/**
+ * A slot's rows, every page of them (at most 100 a page, `data.next` followed, at most 10 pages):
+ * `{ ok, items, partial }`, or `{ ok: false, code, retryAfterMs }` when it did not answer.
+ */
+var listSlot = function (slot) {
+  var items = [];
+  var page = function (cursor, n) {
+    var input = cursor ? { limit: LIST_MOST, cursor: cursor } : { limit: LIST_MOST };
+    return call(slot, "list", input).then(function (r) {
+      if (!r || !r.ok || !r.data || !Array.isArray(r.data.items)) return { ok: false, code: (r && r.code) || "unavailable", retryAfterMs: r && r.retryAfterMs };
+      items = items.concat(r.data.items); EVER[slot] = true;
+      if (r.data.next && n + 1 < PAGES_MOST) return page(r.data.next, n + 1);
+      return { ok: true, items: items, partial: !!r.data.next };
+    });
+  };
+  return page(null, 0);
+};
+/* A fresh key for every write: never a row's id or revision (a reused key is refused for a day). */
+var freshKey = function () {
+  var a = "";
+  try { var b = new Uint8Array(12); crypto.getRandomValues(b); for (var i = 0; i < b.length; i++) a += ("0" + b[i].toString(16)).slice(-2); } catch (e) { a = Date.now().toString(36) + Math.random().toString(36).slice(2, 12); }
+  return "k" + a;
+};
+/** A write through a slot: its input names the row (`id`); `expectedRev` is the row's, or "0" to make one. */
+var writeSlot = function (slot, op, input, rev) { return call(slot, op, input, { key: freshKey(), expectedRev: String(rev || "0") }); };
+/* What a failed write says. `unknown_outcome` may have saved: never said as lost, always re-read. */
+var writeSaid = function (r) {
+  var code = r && r.code;
+  return code === "conflict" ? "Changed elsewhere \u00b7 reloading" : code === "unknown_outcome" ? "May have saved \u00b7 reloading" : code === "confirmation_required" ? "Waiting on your approval in Pill" : code === "unsupported" ? "This source is read only" : code === "denied" ? "Not changed" : code === "rate_limited" ? "Busy \u00b7 try again" : "The change did not save";
+};
+var rereads = function (r) { return !!r && (r.code === "conflict" || r.code === "unknown_outcome"); };
+/*
+ * Follows bound slots: the first read and every later one (a slot's change, a re-read after a write) go through
+ * one runner, one read at a time with one more queued, so a newer read is never overtaken by an older one. A read
+ * told to wait (`retryAfterMs`, from any slot) is tried again after it. Subscribed before the first read, so a
+ * change during it is not lost.
+ */
+var follow = function (slots, reload) {
+  var running = false, queued = false, timer = 0, streak = 0;
+  var run = function () {
+    if (running) { queued = true; return; }
+    if (timer) { clearTimeout(timer); timer = 0; }
+    running = true; queued = false;
+    Promise.resolve(reload()).then(function (res) { done(res || {}); }, function () { done({}); });
+  };
+  /*
+   * After a read: one told to wait (`retryAfterMs`) waits; once live, one a slot answered `unavailable` backs off
+   * (1 s, 2 s, 4 s..., at most 30 s, 5 tries a streak) until a clean read starts the count again.
+   */
+  var done = function (res) {
+    running = false;
+    var wait = Number(res.retryAfterMs) || 0;
+    if (res.unavailable) {
+      if (streak < BACKOFF_TRIES) { wait = Math.max(wait, Math.min(1000 * Math.pow(2, streak), BACKOFF_MOST)); streak++; }
+    } else if (!wait) streak = 0;
+    if (queued && !wait) return run();
+    queued = false;
+    if (wait) timer = setTimeout(run, Math.min(Math.max(wait, 50), BACKOFF_MOST));
+  };
+  slots.forEach(function (slot) { safe(function () { return pill.contract.subscribe(slot, function () { run(); }); }); });
+  run();
+  return run;
+};
+/*
+ * What a set of slot reads asks of the runner (`[slot, result, optional]` each): the longest wait any was told,
+ * and whether one is unavailable once live. An optional slot that never answered (not bound) is never chased.
+ */
+var readsOf = function (reads) {
+  var wait = 0, down = false;
+  reads.forEach(function (x) {
+    var r = x[1];
+    if (!r || r.ok) return;
+    if (r.code === "rate_limited") wait = Math.max(wait, Number(r.retryAfterMs) || 250);
+    else if (r.code === "unavailable" && (!x[2] || EVER[x[0]])) down = true;
+  });
+  return { retryAfterMs: wait, unavailable: down && LIVE };
+};
+/* The most each part of a pill.discuss brief holds (the bridge refuses, never cuts): clipped here, empties dropped. */
+var clip = function (v, n) { var t = v === null || v === undefined ? "" : String(v); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] !== null && f[1] !== undefined && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var discussBrief = function (brief) { try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { toast("A discussion could not open from here"); }); } catch (e) { toast("A discussion could not open from here"); } };
+var copyText = function (text, said) { safe(function () { return pill.clipboard.write(text); }).then(function (ok) { toast(ok ? said : "Copy did not work"); }); };
+var exportCsv = function (name, rows) { safe(function () { return pill["export"].csv({ filename: name, rows: rows }); }); };
+/* What a member changed in the preview and the history they made stay theirs (`member` scope), never the page's. */
+var storeGet = function (key) { return safe(function () { return pill.store.get(key, { scope: "member" }); }).then(function (got) { return got && got.value !== undefined ? got.value : null; }); };
+var storeSet = function (key, value) { safe(function () { return pill.store.set(key, value, { scope: "member" }); }); };
+/* History a member made: a real time, kept to the newest LOG_MOST per record. */
+var logTo = function (logs, key, title, detail) {
+  var list = (logs[key] = logs[key] || []);
+  list.push({ id: "l" + freshKey().slice(1, 13), at: new Date().toISOString(), title: title, detail: detail || "" });
+  if (list.length > LOG_MOST) list.splice(0, list.length - LOG_MOST);
+  var all = [];
+  Object.keys(logs).forEach(function (k) { (logs[k] || []).forEach(function (e) { all.push([String(e.at), k, e]); }); });
+  if (all.length > LOG_TOTAL_MOST) {
+    all.sort(function (x, y) { return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0; });
+    all.slice(0, all.length - LOG_TOTAL_MOST).forEach(function (x) { logs[x[1]] = logs[x[1]].filter(function (e) { return e !== x[2]; }); if (!logs[x[1]].length) delete logs[x[1]]; });
+  }
+};
+var fmtStamp = function (iso) { var d = new Date(iso); if (isNaN(d.getTime())) return String(iso || ""); return MON[d.getMonth()] + " " + d.getDate() + " " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); };
+var logEvents = function (logs, key) { return (logs[key] || []).map(function (e) { return { id: e.id, at: /T/.test(String(e.at)) ? fmtStamp(e.at) : String(e.at), title: e.title, detail: e.detail || "" }; }); };
+var esc = function (v) { try { return CSS.escape(String(v)); } catch (e) { return String(v).replace(/["\\]/g, "\\$&"); } };
+/* The discussion and outcome it belongs to, found by title in its own project (no ids baked in). */
+var recOf = function (r) { return r && r.row && typeof r.row === "object" ? r.row : r; };
+var titled = function (r) { var x = recOf(r); return String((x && (x.title || x.name)) || ""); };
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  var pick = function (collection, title) {
+    if (!title) return Promise.resolve(null);
+    var t = title.toLowerCase();
+    var page = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return safe(function () { return pill.call("record.rows", args); }).then(function (res) {
+        var ans = res && res.answer ? res.answer : res;
+        var rows = ans && Array.isArray(ans.rows) ? ans.rows : Array.isArray(ans) ? ans : [];
+        var hit = rows.filter(function (r) { return titled(r).toLowerCase() === t; })[0];
+        if (hit) return recOf(hit);
+        return ans && ans.next_cursor && n < 4 ? page(ans.next_cursor, n + 1) : null;
+      });
+    };
+    return page(null, 0);
+  };
+  return Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if ((got[0] || got[1]) && then) then();
+  });
+};
+/* Rows inside the View itself (another record here): plain rows under their own label, never "Linked in Pill". */
+var innerRows = function (into, label, rows) {
+  if (!rows.length) return;
+  var sec = section(into, label);
+  var list = el("div", "u-insp-links");
+  rows.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a")); b.addEventListener("click", function () { l[2](); }); list.append(b); });
+  sec.append(list);
+};
+var linkRows = function (into, extra) {
+  var rows = (extra || []).slice();
+  if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle, function () { safe(function () { return pill.open({ kind: "thread", id: LINKS.thread }); }); }]);
+  if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle, function () { safe(function () { return pill.open({ kind: "outcome", id: LINKS.outcome }); }); }]);
+  if (!rows.length) return;
+  var sec = section(into, "Linked in Pill");
+  var list = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+    b.addEventListener("click", function () { l[2](); });
+    list.append(b);
+  });
+  sec.append(list);
+};
+var ledger = function (pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.forEach(function (p) { if (!p) return; var w = el("div"); var dd = el("dd", p[2] ? "sv-muted" : null, p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
+  return dl;
+};
+var section = function (into, label, aside) {
+  var sec = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("h3", "u-insp-lab", label)); if (aside) h.append(el("span", "sv-sec-a", aside));
+  sec.append(h); into.append(sec); return sec;
+};
+/* The inspector's head: what it is (meta), its title, then one Discuss and quiet actions beside it. */
+var inspHead = function (meta, title, acts, more) {
+  var head = el("header", "u-insp-head sv-ih");
+  var line = el("div", "u-insp-meta");
+  meta.forEach(function (m, i) { line.append(el("span", i === 0 ? "u-mono" : null, m)); });
+  if (more) { var mb = button("\u22ef", "quiet sv-more", more.run); mb.setAttribute("aria-label", more.label); line.append(mb); }
+  var a = el("div", "u-insp-acts"); acts.forEach(function (b) { a.append(b); });
+  head.append(line, el("h2", "u-insp-title", title), a);
+  return head;
+};
+var phoneBar = function (backLabel, id, more) {
+  var bar = el("div", "sv-pbar");
+  var mb = button("\u22ef", "quiet", more.run); mb.setAttribute("aria-label", more.label);
+  bar.append(button("\u2039 " + backLabel, "quiet", function () { back(); }), el("span", "sv-pid", id), mb);
+  return bar;
+};
+/* A decision waiting, in a section of its own: a quiet accent on its edge (`fault` when something is wrong), its rows
+   aligned, and only the actions the header does not already hold. */
+var callout = function (into, title, sub, tone) {
+  var sec = el("section", "u-insp-sec"); sec.setAttribute("aria-label", title);
+  var c = el("div", "sv-call"); if (tone) c.setAttribute("data-tone", tone);
+  var h = el("div", "sv-call-h"); h.append(el("span", "sv-call-t", title)); if (sub) h.append(el("span", "sv-call-s", sub));
+  c.append(h); sec.append(c); into.append(sec); return c;
+};
+var callActs = function (c, buttons) { var a = el("div", "sv-call-a"); buttons.forEach(function (b) { a.append(b); }); c.append(a); };
+var rowsDl = function (pairs, cls) { var dl = el("dl", "sv-rows-dl" + (cls ? " " + cls : "")); pairs.forEach(function (p) { dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); return dl; };
+/* Tokens on a line, a middot between two: one that opens a wrapped line is clipped with its middot out of sight. */
+var sayLine = function (into, parts) {
+  var line = el("span", "sv-line");
+  parts.filter(Boolean).forEach(function (p, i) { var t = el("span"); t.append(el("span", "sv-mid", i ? " \u00b7 " : ""), p); line.append(t); });
+  into.textContent = ""; into.append(line);
+};
+var STORE_KEY = "pipeline_v1";
+/* The View's own stage vocabulary (a source's other stage ids are drawn as Unmapped lanes, never dropped). */
+var STAGES = [
+  { id: "qualify", label: "Qualify" }, { id: "discovery", label: "Discovery" }, { id: "proposal", label: "Proposal" },
+  { id: "negotiate", label: "Negotiate" }, { id: "commit", label: "Commit", requires: ["signer"] },
+  { id: "won", label: "Won", closed: true }, { id: "lost", label: "Lost", closed: true }
+];
+var STALE_DAYS = 14;
+var DEALS = SAMPLE.deals.map(function (d) { return Object.assign({}, d); });
+var state = { q: "", tab: "open", sel: "DL-1042", lens: "list", log: {} };
+var TABS = [["open", "Open"], ["stale", "Stale"], ["nodate", "No date"], ["closed", "Closed"]];
+/* A live source answers no last activity or close date: those tabs and figures are hidden, never shown as 0. */
+var tabsNow = function () { return LIVE ? TABS.filter(function (t) { return t[0] === "open" || t[0] === "closed"; }) : TABS; };
+var stageOf = function (id) { return STAGES.filter(function (s) { return s.id === id; })[0] || { id: id, label: id, unmapped: true }; };
+var isClosed = function (d) { return !!stageOf(d.stage_id).closed; };
+var quietDays = function (d) { return d.last_activity ? daysBetween(d.last_activity, asOf()) : null; };
+var isStale = function (d) { var q = quietDays(d); return !isClosed(d) && q !== null && q > STALE_DAYS; };
+var noDate = function (d) { return !LIVE && !isClosed(d) && !d.close; };
+var inTab = function (d, t) { return t === "closed" ? isClosed(d) : !isClosed(d) && (t === "open" || (t === "stale" && isStale(d)) || (t === "nodate" && noDate(d))); };
+var count = function (t) { return DEALS.filter(function (d) { return inTab(d, t); }).length; };
+var deal = function (id) { return DEALS.filter(function (d) { return d.id === id; })[0] || null; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return DEALS.filter(function (d) { return inTab(d, state.tab) && (!q || (d.id + " " + d.title + " " + (d.owner || "") + " " + (d.currency || "")).toLowerCase().indexOf(q) >= 0); });
+};
+var lanes = function () { return STAGES.filter(function (s) { return state.tab === "closed" ? s.closed : !s.closed; }).concat(unmappedLanes()); };
+var unmappedLanes = function () {
+  var seen = {};
+  return DEALS.filter(function (d) { return !STAGES.some(function (s) { return s.id === d.stage_id; }) && !seen[d.stage_id] && (seen[d.stage_id] = true); }).map(function (d) { return { id: d.stage_id, label: "Unmapped " + d.stage_id, unmapped: true }; });
+};
+var totals = function (rows) {
+  var by = {};
+  rows.forEach(function (d) { if (d.amount_minor === null || d.amount_minor === undefined || d.amount_minor === "") return; var c = d.currency || "Unknown"; by[c] = (by[c] || 0) + Number(d.amount_minor); });
+  return Object.keys(by).sort().map(function (c) { return [c, by[c]]; });
+};
+var srcOf = function (c) { return (c && c.source) || "CRM"; };
+var amountOf = function (d) { return money(d.amount_minor, d.currency) || "No amount"; };
+var historyOf = function (d) {
+  var base = LIVE ? [] : d.history ? d.history.slice() : [{ id: "h0", at: fmtDate(d.stage_since) || "Earlier", title: "Entered " + stageOf(d.stage_id).label, detail: d.source || "" }];
+  base = base.map(function (e, i) { return { id: e.id || "h" + i, at: e.at, title: e.title, detail: e.detail || "" }; });
+  return base.concat(logEvents(state.log, d.id));
+};
+var log = function (d, title, detail) { logTo(state.log, d.id, title, detail); };
+var save = function () {
+  if (LIVE) return storeSet(STORE_KEY, { log: state.log });
+  var keep = {};
+  DEALS.forEach(function (d) { keep[d.id] = { stage_id: d.stage_id, owner: d.owner, conflict: d.conflict || null, amount_minor: d.amount_minor, close: d.close }; });
+  storeSet(STORE_KEY, { deals: keep, log: state.log });
+};
+
+/* ---- summary strip and the decision waiting ---- */
+var kpis = document.getElementById("sv-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  totals(DEALS.filter(function (d) { return !isClosed(d); })).forEach(function (t) {
+    var s = el("span", "sv-kpi"); s.setAttribute("data-static", "");
+    s.append(el("span", "u-num", group(major(t[1], t[0]), digitsOf(t[0]))), el("span", null, t[0] + " open"));
+    kpis.append(s);
+  });
+  (LIVE ? [] : [["stale", count("stale"), "Stale"], ["nodate", count("nodate"), "No close date"]]).forEach(function (k) {
+    var b = el("button", "sv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(state.tab === k[0] ? "open" : k[0]); });
+    kpis.append(b);
+  });
+  var src = document.getElementById("sv-src-n");
+  sayLine(src, [word(DEALS.length, "deal", "deals")].concat(LIVE ? ["Live", PARTIAL && "Partial"] : ["Sample data"]));
+};
+var attn = document.getElementById("sv-attn");
+var drawAttn = function () {
+  var d = DEALS.filter(function (x) { return x.conflict; })[0];
+  attn.textContent = "";
+  if (!d) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var acts = el("span", "sv-attn-a");
+  acts.append(button("Review", "quiet", function () { select(d.id, true); }), button("Discuss", "soft", function () { discuss(d); }, "message"));
+  var aid = el("span", "sv-attn-id"); aid.append(el("span", "u-mono", d.id));
+  attn.append(el("span", "sv-attn-k", "Edit conflict"), aid, el("span", "sv-attn-w", d.conflict.fields.map(function (f, i) { return i ? f.label.toLowerCase() : f.label; }).join(" and ") + " changed in " + srcOf(d.conflict)), acts);
+};
+
+/* ---- the board and the list ---- */
+var body = document.getElementById("sv-body");
+var board = null;
+/* Who a deal is with and what they buy: the account leads, the product stands under it. */
+var nameOf = function (d) { var a = d.account; return a && d.title.indexOf(a + " \u00b7 ") === 0 ? [a, d.title.slice(a.length + 3)] : [d.title, null]; };
+/* The one word a deal shows in its own place: a conflict is wrong (the one fault word), a quiet spell is said quietly. */
+var quietWord = function (d) { return isStale(d) ? quietDays(d) + "d quiet" : null; };
+var signalOf = function (d) { return d.conflict ? tokenEl("Conflict", "fault") : isStale(d) ? tokenEl(quietWord(d)) : null; };
+/* What else is worth a look goes under the name, with the product. */
+var asides = function (d) { return [d.duplicate_of && "Duplicate?", d.conflict && quietWord(d)]; };
+var subOf = function (parts) { var said = parts.filter(Boolean); if (!said.length) return null; var s = el("span", "pl-sub"); sayLine(s, said); return s; };
+/* Its close date where dates are scanned; a deal that should have one and does not says so in the same place. */
+var closeText = function (d) { return d.close ? nearDate(d.close) : noDate(d) ? "No date" : null; };
+/* An amount, its currency quieter than its figure. */
+var amtEl = function (minor, cur) {
+  var said = money(minor, cur), a = el("span", "sv-amt");
+  if (said && cur) a.append(el("span", "pl-cur", String(cur)), document.createTextNode(said.slice(String(cur).length))); else a.textContent = said || "No amount";
+  return a;
+};
+/* A lane's total in brief (USD 162K, 1.2M); the lane's own name says it in full. */
+var brief = function (t) { return t[0] + " " + new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(major(t[1], t[0])); };
+/* A deal in one breath, for a reader that hears the row or the card. */
+var sayDeal = function (d) { return [d.id].concat(nameOf(d), LIVE ? null : d.owner || "No owner", amountOf(d), closeText(d), d.conflict && "Conflict", d.duplicate_of && "Possible duplicate", quietWord(d)).filter(Boolean).join(", "); };
+/* The deals by stage, as drawn: the board runs left to right to Commit, the list starts from what is closest to
+   closing. In an open stage the next to close comes first, in a closed one the latest; a deal without a date is last. */
+var onBoard = function () { return state.lens === "board" && !narrow(); };
+var byStage = function (rows) {
+  var all = lanes();
+  if (!onBoard() && state.tab !== "closed") all = all.filter(function (s) { return !s.unmapped; }).reverse().concat(all.filter(function (s) { return s.unmapped; }));
+  return all.map(function (s) {
+    var mine = rows.filter(function (d) { return d.stage_id === s.id; });
+    mine.sort(function (a, b) { return a.close === b.close ? 0 : !a.close ? 1 : !b.close ? -1 : (String(a.close) < String(b.close)) === !s.closed ? -1 : 1; });
+    return { stage: s, deals: mine, totals: totals(mine) };
+  });
+};
+var boardOf = null;
+var drawBoard = function (groups) {
+  var of = state.tab + " " + state.q, was = boardOf === of && body.querySelector(".pl-board"), at = was ? [was.scrollLeft, was.scrollTop] : null;
+  boardOf = of;
+  body.textContent = "";
+  var wrap = el("div", "u-kanban pl-board");
+  groups.forEach(function (g) {
+    var s = g.stage;
+    var col = el("section", "u-kcol pl-lane"); col.setAttribute("data-col", s.id); col.setAttribute("data-label", s.label);
+    col.setAttribute("aria-label", [s.label, word(g.deals.length, "deal", "deals")].concat(g.totals.map(function (t) { return money(t[1], t[0]); })).join(", "));
+    var head = el("header", "pl-lh");
+    var top = el("span", "pl-lt"); top.append(el("span", null, s.label), el("span", "u-num", String(g.deals.length)));
+    var sum = el("span", "pl-ls"); g.totals.forEach(function (t) { var one = el("span", null, brief(t)); one.setAttribute("title", money(t[1], t[0])); sum.append(one); });
+    head.append(top, sum); col.append(head);
+    g.deals.forEach(function (d) {
+      var c = el("article", "u-kcard pl-card"); c.setAttribute("data-id", d.id); c.tabIndex = d.id === state.sel ? 0 : -1;
+      if (d.id === state.sel) c.setAttribute("aria-current", "true"); c.setAttribute("aria-label", sayDeal(d));
+      c.draggable = true;
+      var name = nameOf(d), sub = subOf([name[1]].concat(asides(d))), sig = signalOf(d), when = closeText(d);
+      c.append(el("span", "pl-ct", name[0]));
+      if (sub || sig) { var l = el("span", "pl-cl"); if (sub) l.append(sub); if (sig) l.append(sig); c.append(l); }
+      var m = el("span", "pl-cl"); m.append(amtEl(d.amount_minor, d.currency)); if (when) m.append(el("span", "sv-when", when));
+      c.append(m);
+      c.addEventListener("click", function () { select(d.id, true); });
+      col.append(c);
+    });
+    if (!g.deals.length) col.append(el("p", "pl-empty", state.q ? "No match" : "Empty"));
+    wrap.append(col);
+  });
+  body.append(wrap);
+  // Totals that need a second line in one lane give every lane's head that height, so the first deals start level.
+  var tall = Math.max.apply(null, Array.prototype.map.call(wrap.children, function (l) { return l.children[0].offsetHeight; }));
+  if (tall) wrap.style.setProperty("--pl-head", tall + "px");
+  // Drawn again it stays where it was; opened, or on another tab or search, it starts where the selected deal shows.
+  if (at) { wrap.scrollLeft = at[0]; wrap.scrollTop = at[1]; }
+  else {
+    var on = wrap.querySelector('[aria-current="true"]'), lane = on && on.closest(".pl-lane");
+    var from = lane && Array.prototype.filter.call(wrap.children, function (l) { return lane.offsetLeft + lane.offsetWidth - l.offsetLeft <= wrap.clientWidth; })[0];
+    if (from) wrap.scrollLeft = from.offsetLeft;
+    if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  board = pill.ui.kanban(wrap, { onMove: function (id, to) { var d = deal(id); if (d) moveDeal(d, to); } });
+};
+var drawRows = function (groups) {
+  body.textContent = "";
+  var list = el("div", "sv-rows"); list.setAttribute("role", "listbox"); list.setAttribute("aria-label", "Deals");
+  groups.forEach(function (g) {
+    if (!g.deals.length) return;
+    var h = el("div", "sv-grp"); h.setAttribute("role", "presentation");
+    var name = el("span", "pl-gn"); name.append(el("span", "sv-grp-t", g.stage.label), el("span", "u-num", String(g.deals.length))); h.append(name);
+    var sums = g.totals.map(function (t) { return amtEl(t[1], t[0]); }), last = sums.pop();
+    if (sums.length) { var rest = el("span", "pl-gt"); sums.forEach(function (x) { rest.append(x); }); h.append(rest); }
+    if (last) h.append(last);
+    list.append(h);
+    g.deals.forEach(function (d) {
+      var li = el("div", "sv-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", d.id); li.setAttribute("aria-label", sayDeal(d));
+      li.setAttribute("aria-selected", String(d.id === state.sel)); li.tabIndex = d.id === state.sel ? 0 : -1;
+      var who = nameOf(d), sub = subOf([who[1], LIVE ? null : d.owner || "No owner"].concat(asides(d))), sig = signalOf(d), when = closeText(d);
+      var main = el("div", "sv-rm"); main.append(el("span", "sv-rt", who[0])); if (sub) main.append(sub);
+      li.append(main); if (sig) li.append(sig); if (when) li.append(el("span", "sv-when", when));
+      li.append(amtEl(d.amount_minor, d.currency), el("span", "sv-chev", "\u203a"));
+      li.addEventListener("click", function () { select(d.id, true); });
+      list.append(li);
+    });
+  });
+  if (!list.childNodes.length) list.append(el("div", "sv-none", "No deals match"));
+  body.append(list);
+};
+var bare = false;
+var chosen = function () { return bare ? null : deal(state.sel); };
+var drawList = function () {
+  if (board) { board.destroy(); board = null; }
+  var rows = shown(), groups = byStage(rows);
+  if (!rows.some(function (d) { return d.id === state.sel; }) && !narrow() && rows.length) { state.sel = groups.filter(function (g) { return g.deals.length; })[0].deals[0].id; drawInsp(); }
+  // Nothing listed is nothing selected; the deal comes back with the rows.
+  var none = !rows.length && !narrow(); if (none !== bare) { bare = none; drawInsp(); }
+  page.setAttribute("data-as", onBoard() ? "board" : "list");
+  if (onBoard()) drawBoard(groups); else drawRows(groups);
+};
+var items = function () { return Array.prototype.slice.call(body.querySelectorAll(".sv-row, .pl-card")); };
+var itemOf = function (id) { return body.querySelector('[data-id="' + esc(id) + '"]'); };
+var stepSel = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  goTo(to);
+};
+var goTo = function (item) {
+  select(item.getAttribute("data-id"), false);
+  var now = itemOf(state.sel); if (now) now.focus();
+};
+/* On the board, left and right step to the next lane that holds a deal, at the same height or its last. */
+var stepLane = function (by) {
+  var held = Array.prototype.map.call(body.querySelectorAll(".pl-lane"), function (l) { return Array.prototype.slice.call(l.querySelectorAll(".pl-card")); }).filter(function (c) { return c.length; });
+  var on = function (c) { return c.getAttribute("data-id") === state.sel; };
+  var at = held.findIndex(function (c) { return c.some(on); }), to = held[at + by];
+  if (at >= 0 && to) goTo(to[Math.min(held[at].findIndex(on), to.length - 1)]);
+};
+body.addEventListener("keydown", function (e) {
+  var by = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+  if (by) { e.preventDefault(); if (onBoard() && /Left|Right/.test(e.key)) stepLane(by); else stepSel(by); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- moving a deal ---- */
+var applyMove = function (d, to) {
+  var from = stageOf(d.stage_id).label;
+  d.stage_id = to; d.stage_since = asOf(); if (!LIVE) d.last_activity = asOf();
+  log(d, "Moved to " + stageOf(to).label, "From " + from); save(); redraw(); toast(d.id + " \u00b7 " + stageOf(to).label);
+};
+var moveDeal = function (d, to) {
+  if (!d || to === d.stage_id) return;
+  var s = stageOf(to);
+  var missing = LIVE ? [] : (s.requires || []).filter(function (f) { return !d[f]; });
+  if (missing.length) { log(d, "Move to " + s.label + " refused", "No named signer"); save(); redraw(); toast(d.id + " needs a named signer for " + s.label); return; }
+  var go = function () {
+    if (!LIVE) return applyMove(d, to);
+    writeSlot("pipeline", "move", { id: d.id, stage_id: to }, d.rev).then(function (r) {
+      if (r && r.ok) { d.rev = r.rev || d.rev; return applyMove(d, to); }
+      toast(writeSaid(r));
+      if (rereads(r)) resync(); else redraw();
+    });
+  };
+  if (!s.closed || LIVE) return go();
+  Promise.resolve(pill.confirm({ title: "Mark " + d.id + " " + s.label.toLowerCase() + "?", body: amountOf(d) + " leaves the open totals.", confirm: "Mark " + s.label.toLowerCase(), danger: to === "lost" })).then(function (ok) { if (ok) go(); else redraw(); }).catch(function () { redraw(); });
+};
+var moveMenu = function (d) {
+  var opts = STAGES.concat(unmappedLanes()).filter(function (s) { return s.id !== d.stage_id; }).map(function (s) { return { id: s.id, label: s.label + (!LIVE && (s.requires || []).some(function (f) { return !d[f]; }) ? " \u00b7 needs signer" : "") }; });
+  Promise.resolve(pill.select({ title: "Move " + d.id, options: opts })).then(function (v) { var to = picked(v); if (to) moveDeal(d, to); }).catch(function () {});
+};
+var assign = function (d) {
+  Promise.resolve(pill.select({ title: "Owner of " + d.id, options: SAMPLE.owners.map(function (o) { return { id: o, label: o }; }) })).then(function (v) {
+    var who = picked(v); if (!who || who === d.owner) return;
+    d.owner = who; log(d, "Owner set to " + who); save(); redraw(); toast(d.id + " \u00b7 " + who);
+  }).catch(function () {});
+};
+var resolveConflict = function (d, keep) {
+  var c = d.conflict; if (!c) return;
+  c.fields.forEach(function (f) { d[f.field] = keep === "theirs" ? f.theirs : f.mine; });
+  d.conflict = null;
+  log(d, keep === "theirs" ? "Kept the " + srcOf(c) + " edit" : "Kept your edit", c.fields.map(function (f) { return f.label; }).join(" and "));
+  save(); redraw(); toast(d.id + " \u00b7 conflict resolved");
+};
+var discuss = function (d) {
+  var facts = LIVE ? [["Stage", stageOf(d.stage_id).label], ["Amount", amountOf(d)]] : [["Stage", stageOf(d.stage_id).label], ["Amount", amountOf(d)], ["Close", fmtDate(d.close) || "Not set"], ["Owner", d.owner || "None"], ["Next step", d.next ? d.next.what + " \u00b7 " + fmtDate(d.next.due) : "None"], ["Last activity", d.last_activity ? fmtDate(d.last_activity) : "None"], ["Signer", d.signer || "Not named"]];
+  var instruction = d.conflict
+    ? "Help me settle the edit conflict on " + d.id + ": " + d.conflict.fields.map(function (f) { return f.label.toLowerCase() + " is " + (f.field === "close" ? fmtDate(f.mine) : money(f.mine, d.currency)) + " here and " + (f.field === "close" ? fmtDate(f.theirs) : money(f.theirs, d.currency)) + " in " + srcOf(d.conflict); }).join("; ") + ". Check the latest quote and activity, and say which to keep."
+    : d.duplicate_of
+      ? "Check whether " + d.id + " and " + d.duplicate_of + " are the same deal. Compare owners, sources and activity, and propose which record to keep. Merge nothing yet."
+      : "Review " + d.id + " before the pipeline review: check the stage, close date, next step and signer against the latest activity, and propose a minimal update.";
+  discussBrief({ title: d.id + " " + d.title, subject: d.id + " \u00b7 " + d.title, kind: "Deal", facts: facts, instruction: instruction, prompt: "Anything to add about " + d.id + "?" });
+};
+var moreMenu = function (d) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy deal summary" }, { id: "csv", label: "Export deal CSV" }, { id: "won", label: "Mark won", disabled: d.stage_id === "won" }, { id: "lost", label: "Mark lost", danger: true, disabled: d.stage_id === "lost" }])).then(function (id) {
+    if (id === "copy") copyText([d.id, d.title, stageOf(d.stage_id).label, amountOf(d), d.close ? "Close " + fmtDate(d.close) : LIVE ? null : "Close not set", d.owner].filter(Boolean).join(" \u00b7 "), "Summary copied");
+    else if (id === "csv") exportDeals([d], d.id.toLowerCase() + ".csv");
+    else if (id === "won" || id === "lost") moveDeal(d, id);
+  }).catch(function () {});
+};
+var exportDeals = function (rows, name) {
+  exportCsv(name, [["ID", "Deal", "Stage", "Amount", "Currency", "Close", "Owner", "Next step", "Last activity"]].concat(rows.map(function (d) { return [d.id, d.title, stageOf(d.stage_id).label, d.amount_minor === null || d.amount_minor === undefined ? "" : String(major(d.amount_minor, d.currency)), d.currency || "", d.close || "", d.owner || "", d.next ? d.next.what : "", d.last_activity || ""]; })));
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("sv-insp");
+var drawInsp = function () {
+  insp.textContent = "";
+  var d = chosen();
+  if (!d) { insp.append(el("p", "sv-none", "No deal selected")); return; }
+  var s = stageOf(d.stage_id);
+  var more = { run: function () { moreMenu(d); }, label: "More for " + d.id };
+  var inStage = d.stage_since ? daysBetween(d.stage_since, asOf()) : null;
+  var head = inspHead([d.id, s.label + (inStage !== null && !s.closed ? " \u00b7 " + inStage + "d in stage" : "")], d.title, [button("Discuss", "pri", function () { discuss(d); }, "message"), button("Move \u25be", "quiet", function () { moveMenu(d); })].concat(LIVE ? [] : [button("Owner", "quiet", function () { assign(d); }, "users")]), more);
+  var bar = phoneBar("All deals", d.id, more);
+  insp.append(bar, head);
+  if (d.conflict) {
+    var c = callout(insp, "Edit conflict", d.conflict.by + " \u00b7 " + d.conflict.at, "fault");
+    var grid = el("div", "sv-cmp");
+    grid.append(el("span"), el("span", "sv-cmp-c", "Yours"), el("span", "sv-cmp-c", srcOf(d.conflict)));
+    d.conflict.fields.forEach(function (f) {
+      var fmt = function (v) { return f.field === "close" ? fmtDate(v) : money(v, d.currency); };
+      grid.append(el("span", "sv-cmp-k", f.label), el("span", null, fmt(f.mine)), el("span", null, fmt(f.theirs)));
+    });
+    // Each choice stands under the values it keeps.
+    grid.append(el("span"), button("Keep mine", "soft", function () { resolveConflict(d, "mine"); }), button("Keep " + srcOf(d.conflict), "soft", function () { resolveConflict(d, "theirs"); }));
+    c.append(grid);
+  }
+  if (d.duplicate_of) {
+    var dc = callout(insp, "Possible duplicate", "Same name as " + d.duplicate_of);
+    callActs(dc, [button("Open " + d.duplicate_of, "soft", function () { select(d.duplicate_of, true); })]);
+  }
+  // An open deal says its next step; a closed one has none, only why when that is known.
+  if (!LIVE && !isClosed(d)) {
+    var nx = section(insp, "Next step", d.next ? fmtDate(d.next.due) : null);
+    nx.append(d.next ? el("p", "sv-p", d.next.what) : el("p", "sv-p sv-muted", "None set"));
+  } else if (!LIVE && d.reason) section(insp, "Reason").append(el("p", "sv-p", d.reason));
+  linkRows(insp);
+  var m = section(insp, "Details");
+  m.append(ledger(LIVE
+    ? [["Amount", amountOf(d), d.amount_minor === null || d.amount_minor === undefined], ["Stage", s.label, false], ["Source", "Connection", false]]
+    : [["Amount", amountOf(d), d.amount_minor === null || d.amount_minor === undefined], ["Close date", fmtDate(d.close) || "Not set", !d.close], ["Owner", d.owner || "None", !d.owner], ["Signer", d.signer || "Not named", !d.signer], ["Last activity", d.last_activity ? fmtDate(d.last_activity) + " \u00b7 " + quietDays(d) + "d ago" : "None", !d.last_activity], ["Source", d.source || "Sample", false]]));
+  var hs = section(insp, "History");
+  var tl = el("div"); hs.append(tl);
+  pill.ui.timeline(tl, { label: "History of " + d.id, events: historyOf(d) });
+  var foot = el("div", "u-actionbar sv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(d); }, "message"), button("Move", "quiet", function () { moveMenu(d); }));
+  if (!LIVE) foot.append(button("Owner", "quiet", function () { assign(d); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("sv");
+var split = pill.ui.splitPane(document.getElementById("sv-split"), { label: "Pipeline", detail: 360, min: 320, max: 480, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("sv-split").hasAttribute("data-stack"); };
+var wasNarrow = null;
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (wasNarrow !== null && wasNarrow !== n) drawList(); wasNarrow = n; };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = itemOf(state.sel); if (s) s.focus(); };
+var select = function (id, openIt) {
+  if (!deal(id)) return;
+  if (!shown().some(function (d) { return d.id === id; })) { state.tab = isClosed(deal(id)) ? "closed" : "open"; state.q = ""; fbar.update({ active: state.tab, query: "" }); drawKpis(); drawList(); }
+  state.sel = id;
+  items().forEach(function (x) {
+    var on = x.getAttribute("data-id") === id; x.tabIndex = on ? 0 : -1;
+    if (x.classList.contains("pl-card")) { if (on) x.setAttribute("aria-current", "true"); else x.removeAttribute("aria-current"); } else x.setAttribute("aria-selected", String(on));
+    if (on && !narrow()) x.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabsOf = function () { return tabsNow().map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var fbar = pill.ui.filterBar(document.getElementById("sv-filter"), {
+  label: "Deals", placeholder: "Search deals", shortcut: "/", tabs: tabsOf(), active: state.tab,
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "open"; drawKpis(); drawList(); }
+});
+var setTab = function (t) { state.tab = t; fbar.update({ active: t }); drawKpis(); drawList(); };
+var lens = el("div", "u-seg pl-lens"); lens.setAttribute("role", "group"); lens.setAttribute("aria-label", "Show as");
+[["list", "List"], ["board", "Board"]].forEach(function (l) {
+  var b = el("button", null, l[1]); b.type = "button"; b.setAttribute("data-lens", l[0]); b.setAttribute("aria-pressed", String(state.lens === l[0]));
+  b.addEventListener("click", function () { state.lens = l[0]; Array.prototype.forEach.call(lens.children, function (x) { x.setAttribute("aria-pressed", String(x.getAttribute("data-lens") === state.lens)); }); drawList(); });
+  lens.append(b);
+});
+var toolA = el("div", "sv-tool-a"); toolA.append(lens);
+document.getElementById("sv-filter").append(toolA);
+document.getElementById("sv-csv").addEventListener("click", function () { exportDeals(shown(), "pipeline.csv"); });
+var redraw = function () { if (!tabsNow().some(function (t) { return t[0] === state.tab; })) { state.tab = "open"; fbar.update({ active: "open" }); } fbar.update({ tabs: tabsOf() }); drawKpis(); drawAttn(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); stepSel(1); }
+  else if (e.key === "k") { e.preventDefault(); stepSel(-1); }
+  else if (e.key === "d") { var d = chosen(); if (d) { e.preventDefault(); discuss(d); } }
+  else if (e.key === "m") { var m = chosen(); if (m) { e.preventDefault(); moveMenu(m); } }
+});
+addEventListener("resize", markNarrow);
+markNarrow();
+redraw();
+pill.ready();
+/* Live once the slot answers rows (Kept in Pill or a connection), and live after that; the sample until then. */
+var fromRow = function (r) {
+  return { id: String(r.id), rev: r.rev, title: String(r.title || "Untitled deal"), stage_id: String(r.stage_id || ""), amount_minor: r.amount_minor === undefined ? null : r.amount_minor, currency: r.currency || null, owner: null, close: null, next: null, last_activity: null, signer: null, source: "Connection" };
+};
+var load = function () {
+  return listSlot("pipeline").then(function (res) {
+    if (!res.ok) return res;
+    if (!res.items.length && !LIVE) return res;
+    LIVE = true; PARTIAL = res.partial;
+    DEALS = res.items.map(fromRow);
+    if (!deal(state.sel)) state.sel = DEALS[0] ? DEALS[0].id : null;
+    return res;
+  });
+};
+var reload = function () { return load().then(function (res) { redraw(); return readsOf([["pipeline", res, false]]); }); };
+/* Every read, the first and each re-read after a write, goes through one runner (`follow`). */
+var sync = null;
+var resync = function () { if (sync) sync(); };
+findLinks(drawInsp);
+storeGet(STORE_KEY).then(function (v) {
+  if (v && typeof v === "object") {
+    state.log = v.log && typeof v.log === "object" ? v.log : {};
+    if (!LIVE && v.deals) DEALS.forEach(function (d) { var k = v.deals[d.id]; if (k) { d.stage_id = k.stage_id; d.owner = k.owner; d.conflict = k.conflict; d.amount_minor = k.amount_minor; d.close = k.close; } });
+  }
+  redraw();
+  sync = follow(["pipeline"], reload);
+});
+})();
+</script>
+</main>

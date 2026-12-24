@@ -1,0 +1,376 @@
+{
+  "spec": 1,
+  "id": "dev.pill.samtools",
+  "name": "Samtools",
+  "aliases": [
+    "SAM files",
+    "BAM",
+    "CRAM",
+    "htslib"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Inspects, sorts and indexes SAM, BAM and CRAM files",
+  "about": "Merges and filters alignments, and reports depth, coverage and flag statistics for a sequencing run.",
+  "tags": [
+    "bam",
+    "cram",
+    "alignments",
+    "sequencing",
+    "genomics",
+    "bioinformatics",
+    "coverage",
+    "dna",
+    "ngs",
+    "reads"
+  ],
+  "setup_url": "https://www.htslib.org/doc/samtools.html",
+  "setup_note": "Nothing to sign in to. Installed through Homebrew: prebuilt on Apple silicon Macs and Linux (with Homebrew); Intel Macs build from source.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/samtools/samtools",
+  "binary_name": "samtools",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "1.25",
+    "package_spec": "samtools",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "samtools",
+    "blocked_subcommands": [
+      [
+        "tview"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "-U",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-u",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-un",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-uns",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unse",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unsel",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unsele",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unselec",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unselect",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unselecte",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--output-unselected",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--uno",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--unou",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--unout",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--unoutp",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--unoutpu",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--unoutput",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--sav",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-c",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-co",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-cou",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-coun",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-count",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "view"
+        ],
+        "flag": "--save-counts",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "stats"
+        ],
+        "flag": "-S",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "stats"
+        ],
+        "flag": "--split",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "depth"
+        ],
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "coverage"
+        ],
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "coverage"
+        ],
+        "flag": "--output",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "samples"
+        ],
+        "flag": "-o",
+        "tier": "read_only"
+      }
+    ],
+    "block_coder_paths": true,
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "flagstat"
+        ],
+        [
+          "idxstats"
+        ],
+        [
+          "stats"
+        ],
+        [
+          "view"
+        ],
+        [
+          "head"
+        ],
+        [
+          "depth"
+        ],
+        [
+          "coverage"
+        ],
+        [
+          "bedcov"
+        ],
+        [
+          "quickcheck"
+        ],
+        [
+          "samples"
+        ],
+        [
+          "flags"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Samtools: view, sort, index, merge, filter and summarise SAM/BAM/CRAM alignments; depth, coverage and flag stats.",
+    "recommend_when": "Use for sequencing alignment files: view, sort, index, merge and filter SAM, BAM or CRAM, and compute depth, coverage and flag statistics. Not for genome assemblies (NCBI Datasets).",
+    "capability_tags": [
+      "bam",
+      "cram",
+      "alignments",
+      "coverage",
+      "genomics",
+      "sort",
+      "index"
+    ],
+    "quick_examples": [
+      "samtools flagstat -O json sample.bam",
+      "samtools sort -@4 -o sample.sorted.bam sample.bam",
+      "samtools index sample.sorted.bam",
+      "samtools view -c -q 30 sample.sorted.bam chr1:100000-200000",
+      "samtools coverage sample.sorted.bam"
+    ],
+    "safety_notes": [
+      "Write to a new file with -o; `index` writes a .bai/.csi beside the input and `reheader --in-place` rewrites a file: confirm first.",
+      "Reading or writing CRAM needs its reference FASTA (`--reference` / -T): HTSlib 1.25 no longer fetches references from the EBI, and it refuses remote UR: references in a CRAM header.",
+      "Inputs may be https://, ftp://, s3:// or gs:// addresses: htslib then reads them over the network. Use only addresses the member gave."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

@@ -1,0 +1,170 @@
+{
+  "spec": 1,
+  "id": "dev.pill.european-law",
+  "name": "European National Law",
+  "aliases": [
+    "Gesetze im Internet",
+    "German Basic Law",
+    "Spanish Constitution",
+    "Constitución Española",
+    "Journal of Laws",
+    "Dziennik Ustaw",
+    "Irish Statute Book",
+    "Sejm ELI",
+    "RIS",
+    "Retsinformation",
+    "Austrian civil code",
+    "national statutes"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "National statutes of nine European countries",
+  "about": "Reads the official statute books of Austria, Germany, Spain, Sweden, Norway, Denmark, Finland, Poland and Ireland.",
+  "tags": [
+    "law",
+    "legal",
+    "statutes",
+    "europe",
+    "austria",
+    "germany",
+    "spain",
+    "sweden",
+    "norway",
+    "denmark",
+    "finland",
+    "poland",
+    "ireland",
+    "research",
+    "german-law",
+    "austrian-law",
+    "spanish-law",
+    "swedish-law",
+    "norwegian-law",
+    "danish-law",
+    "finnish-law",
+    "polish-law",
+    "irish-law",
+    "acts",
+    "abgb",
+    "grundgesetz",
+    "bgb",
+    "boe",
+    "finlex",
+    "lovdata",
+    "riksdagen",
+    "oireachtas"
+  ],
+  "setup_url": "https://github.com/pill-tech/pill-legal-cli#readme",
+  "setup_note": "Nothing to sign in to: reads nine national official legal services without an account.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill-legal-cli",
+  "binary_name": "pill-legal",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.1.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-windows-x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "d639b969cff4f485f2ca943f6e68e83e025378d10f28bc0aa8408c49559128cc",
+      "darwin_x86_64": "2144daa60264361d78e9389e54e468570ae9e05a0a8d593ab7ecc816351598bd",
+      "linux_x86_64": "44a198a31572142dc3e8972793215028677bf03f7809e245466e2d9c64b4d737",
+      "linux_arm64": "dd67895cc4917a90abc11962cf36e13f806129d68e5d4d1ede02e37ba469a423",
+      "windows_x86_64": "27698e621e30d5bdb595290689c0d1c9425d6b49ea62de52f4a981f75cd70e5e"
+    },
+    "asset_pattern": "pill-legal/pill-legal",
+    "asset_patterns": {
+      "windows_x86_64": "pill-legal/pill-legal.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-legal",
+    "args": [
+      "eu-national"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "search"
+        ],
+        [
+          "get"
+        ],
+        [
+          "list"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "European National Law (read-only): statutes of AT, DE, ES, SE, NO, DK, FI, PL and IE, one country per call.",
+    "recommend_when": "Use for the domestic statutes and constitutions of Austria, Germany, Spain, Sweden, Norway, Denmark, Finland, Poland or Ireland, one country per call (--country). Not EU-level acts (EUR-Lex), the UK (UK Legislation) or US courts (CourtListener).",
+    "capability_tags": [
+      "statutes",
+      "national-law",
+      "europe",
+      "legislation",
+      "citations"
+    ],
+    "quick_examples": [
+      "pill-legal eu-national get --country de gg --section \"Art 1\"",
+      "pill-legal eu-national get --country es BOE-A-1978-31229",
+      "pill-legal eu-national search --country at ABGB",
+      "pill-legal eu-national get --country fi 1999/731 --lang swe",
+      "pill-legal eu-national list --country ie --limit 5"
+    ],
+    "safety_notes": [
+      "Read-only. One country per call: --country picks the one official service it may reach, and no broadcast query runs across countries.",
+      "Coverage differs by country: Norway lists the public gazette archive only, Ireland's text is as enacted (not revised), Spain's consolidation is informational and Germany's federal court list is an index only.",
+      "Where only statutory text is free of copyright (DE, DK, FI, PL), only that text and source pointers come back: editorial notes and translations are left out. Credit each source as its rights_notice says."
+    ],
+    "exclude_terms": [
+      "hong kong"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "data.bka.gv.at",
+      "ogd.ris.bka.gv.at",
+      "www.gesetze-im-internet.de",
+      "www.rechtsprechung-im-internet.de",
+      "www.boe.es",
+      "data.riksdagen.se",
+      "api.lovdata.no",
+      "www.retsinformation.dk",
+      "opendata.finlex.fi",
+      "api.sejm.gov.pl",
+      "www.irishstatutebook.ie",
+      "api.oireachtas.ie"
+    ]
+  }
+}

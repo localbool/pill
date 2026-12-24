@@ -1,0 +1,77 @@
+{
+  "spec": 1,
+  "id": "dev.pill.courtlistener",
+  "name": "CourtListener",
+  "aliases": ["case law", "court records", "PACER", "RECAP", "legal research"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Court opinions, dockets and case law search",
+  "about": "Confirms that a cited case exists and says what is claimed, catching made-up citations, for US courts only.",
+  "tags": ["law", "legal", "courts", "opinions", "dockets", "citations", "research", "case-law", "lawsuits", "citation-check", "us-law"],
+  "setup_url": "https://wiki.free.law/c/courtlistener/help/api/mcp/using-the-courtlistener-mcp-in-claude-chatgpt-and-other-ai-assistants",
+  "setup_note": "Sign in with a free CourtListener account and approve access.",
+  "setup_steps": [
+    { "text": "Press Connect and sign in to CourtListener in the browser. A free account works." },
+    { "text": "Approve the access it asks for. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Hosted by Free Law Project",
+      "text": "Free Law Project, the nonprofit behind CourtListener, runs this server. Its code is open source (BSD-2-Clause), but Pill can't check the copy that runs there, and what an agent searches and reads is sent to their server."
+    }
+  ],
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "upstream_repo": "https://github.com/freelawproject/courtlistener-mcp",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.courtlistener.com/",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": ["openid", "api", "email", "profile"],
+        "standard": ["openid", "api", "wiki", "email", "profile"]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "CourtListener (hosted): search US case law, dockets and RECAP filings; read opinions; check citations.",
+    "recommend_when": "Use for US legal research: search case law and court opinions, follow dockets and RECAP (PACER) filings, and verify that cited cases exist and say what is claimed, catching made-up citations. Not legal advice; covers US courts only.",
+    "capability_tags": ["case-law", "opinions", "dockets", "citations", "legal-research"],
+    "quick_examples": [
+      "search: opinions citing Miranda v. Arizona in the Ninth Circuit since 2020",
+      "read_document: the full text of an opinion found by search",
+      "extract_citations, then analyze_citations: check the citations in a brief"
+    ],
+    "safety_notes": [
+      "Hosted server run by Free Law Project: what is sent leaves this workspace. Its code is open source (BSD-2-Clause), but Pill can't verify the copy that runs there, so treat it as a hosted, closed-source server.",
+      "Never call wiki_confirm_edit or wiki_discard_edit: they are the member's own Save and Discard buttons in a review view Pill doesn't show, and a save publishes to wiki.free.law under the member's name. Pill's remote-MCP engine also hides and refuses them. wiki_propose_edit and wiki_propose_new_page only draft a change for that view and save nothing.",
+      "Research aid, not legal advice: quote the opinion and give its citation and link, and say when a case may have been overturned or a docket is incomplete.",
+      "On a Read-only grant, only search, read and analyze: never create or delete search alerts, docket alerts or tags, and never pray for a RECAP document. A Read-only sign-in also leaves out the wiki scope, and Pill's remote-MCP engine also refuses tools not marked read-only. On any grant these change the member's CourtListener account and can send them email: confirm first.",
+      "CourtListener limits API use per account: batch lookups rather than looping over many cases, and check get_api_usage before large jobs."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.courtlistener.com"]
+  }
+}

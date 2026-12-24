@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "root_version": 1,
+  "threshold": 1,
+  "keys": [
+    {
+      "id": "redpill-release-primary",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDq4NyaOryXQ9i7ygTNV0EJvuT5S+y3CfTsHC/FPhs4g",
+      "require_uv": false
+    }
+  ],
+  "revoked": []
+}

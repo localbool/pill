@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Tests of scripts/ci/setup-rust.sh against a stand-in rustup (and stand-in
+# rustc and cargo): the arguments it hands `rustup toolchain install`
+# (--no-self-update, --profile minimal, each --component and --target); a
+# rustup that lives outside the job's CARGO_HOME, as on a boat.dev job_start
+# sandbox, where a self-update fails with "rustup is not installed at
+# '$CARGO_HOME'"; the fallback to $HOME/.rustup and $HOME/.cargo when the
+# given homes cannot be written; what it hands later steps (GITHUB_ENV,
+# GITHUB_PATH); a second run; and its refusals (no RUSTUP_TOOLCHAIN, bad
+# arguments, no rustup and no curl). Offline; runs under macOS's /bin/bash
+# 3.2 too.
+#
+#   bash pill/scripts/tests/setup-rust.sh
+set -uo pipefail
+# A host's BASH_ENV would be sourced by every bash run here; a CI step's
+# GITHUB_ENV/GITHUB_PATH must never get this test's homes (each case that
+# wants them names its own).
+unset BASH_ENV GITHUB_ENV GITHUB_PATH
+bash_bin="$(command -v "${BASH:-bash}")"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+script="$here/ci/setup-rust.sh"
+# Each step fails closed before the trap is set: bash 3.2's `cd ""` succeeds
+# where it is, so a failed mktemp would make tmp this folder, and the trap
+# remove it.
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-setup-rust-test.XXXXXX")" || exit 1
+[ -n "$tmp" ] || exit 1
+tmp="$(cd "$tmp" && pwd -P)" || exit 1
+[ -n "$tmp" ] || exit 1
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+failed=0 passed=0
+ok() { passed=$((passed + 1)); echo "ok   $1"; }
+bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
+has() { # <name> <file> <fixed string>
+  if grep -qF -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1: '$3' not in $(basename "$2"): $(cat "$2" 2>/dev/null)"; fi
+}
+
+# The stand-ins: a rustup outside any CARGO_HOME the script picks (like the
+# sandbox image's), which logs its arguments and, as the real one does when it
+# looks for itself in $CARGO_HOME/bin to self-update, fails unless told
+# --no-self-update; rustc and cargo answer their version.
+mock="$tmp/mock-bin"
+mkdir -p "$mock"
+cat >"$mock/rustup" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$RUSTUP_LOG"
+printf 'RUSTUP_HOME=%s CARGO_HOME=%s\n' "$RUSTUP_HOME" "$CARGO_HOME" >>"$RUSTUP_LOG.env"
+case " $* " in
+  *" toolchain install "*)
+    case " $* " in
+      *" --no-self-update "*) ;;
+      *) if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+           echo "error: rustup is not installed at '$CARGO_HOME'" >&2; exit 1
+         fi ;;
+    esac ;;
+esac
+exit 0
+EOF
+printf '#!/bin/sh\necho "rustc 1.100.1 (stand-in)"\n' >"$mock/rustc"
+printf '#!/bin/sh\necho "cargo 1.100.1 (stand-in)"\n' >"$mock/cargo"
+chmod +x "$mock/rustup" "$mock/rustc" "$mock/cargo"
+
+run() { # <case> <args...>: runs setup-rust.sh in a fresh-ish home; RUSTUP_HOME/CARGO_HOME from the caller
+  local c="$1"; shift
+  mkdir -p "$tmp/$c/home"
+  : >>"$tmp/$c/env"; : >>"$tmp/$c/path"
+  HOME="$tmp/$c/home" RUSTUP_LOG="$tmp/$c/rustup.log" \
+    GITHUB_ENV="$tmp/$c/env" GITHUB_PATH="$tmp/$c/path" \
+    PATH="$mock:$PATH" "$bash_bin" "$script" "$@" >"$tmp/$c/out" 2>"$tmp/$c/err"
+}
+
+# 1. Arguments, with the sandbox's shape: rustup outside the job's CARGO_HOME.
+c=args
+mkdir -p "$tmp/$c"
+if RUSTUP_TOOLCHAIN=1.100.1 RUSTUP_HOME="$tmp/$c/rh" CARGO_HOME="$tmp/$c/ch" \
+  run "$c" --component rustfmt --component clippy --target x86_64-unknown-linux-musl; then
+  ok "runs with a rustup outside CARGO_HOME (boat.dev job_start sandbox)"
+else
+  bad "fails with a rustup outside CARGO_HOME: $(cat "$tmp/$c/err")"
+fi
+has "toolchain install of the pinned toolchain" "$tmp/$c/rustup.log" "toolchain install 1.100.1 "
+has "--no-self-update" "$tmp/$c/rustup.log" "--no-self-update"
+has "--profile minimal" "$tmp/$c/rustup.log" "--profile minimal"
+has "--component rustfmt" "$tmp/$c/rustup.log" "--component rustfmt"
+has "--component clippy" "$tmp/$c/rustup.log" "--component clippy"
+has "--target x86_64-unknown-linux-musl" "$tmp/$c/rustup.log" "--target x86_64-unknown-linux-musl"
+has "rustup runs with the given RUSTUP_HOME and CARGO_HOME" "$tmp/$c/rustup.log.env" "RUSTUP_HOME=$tmp/$c/rh CARGO_HOME=$tmp/$c/ch"
+has "GITHUB_ENV gets RUSTUP_HOME" "$tmp/$c/env" "RUSTUP_HOME=$tmp/$c/rh"
+has "GITHUB_ENV gets CARGO_HOME" "$tmp/$c/env" "CARGO_HOME=$tmp/$c/ch"
+has "GITHUB_PATH gets CARGO_HOME/bin" "$tmp/$c/path" "$tmp/$c/ch/bin"
+has "prints rustc's version" "$tmp/$c/out" "rustc 1.100.1"
+has "prints cargo's version" "$tmp/$c/out" "cargo 1.100.1"
+if [ -d "$tmp/$c/rh" ] && [ -d "$tmp/$c/ch/bin" ]; then ok "makes the homes"; else bad "the homes were not made"; fi
+
+# The stand-in itself reproduces the bug: without --no-self-update it fails.
+if HOME="$tmp/$c/home" RUSTUP_LOG="$tmp/$c/bare.log" CARGO_HOME="$tmp/$c/ch" \
+  "$mock/rustup" toolchain install 1.100.1 --profile minimal 2>"$tmp/$c/bare.err"; then
+  bad "the stand-in rustup should fail a self-updating install outside CARGO_HOME"
+else
+  has "the stand-in reproduces the sandbox's error" "$tmp/$c/bare.err" "rustup is not installed at '$tmp/$c/ch'"
+fi
+
+# 2. A second run: the same install, still fine.
+if RUSTUP_TOOLCHAIN=1.100.1 RUSTUP_HOME="$tmp/$c/rh" CARGO_HOME="$tmp/$c/ch" \
+  run "$c" --component rustfmt --component clippy --target x86_64-unknown-linux-musl; then
+  ok "a second run succeeds"
+else
+  bad "a second run fails: $(cat "$tmp/$c/err")"
+fi
+n="$(grep -c "toolchain install 1.100.1 " "$tmp/$c/rustup.log")"
+if [ "$n" = 2 ]; then ok "each run installs (rustup makes it a no-op)"; else bad "$n installs over two runs"; fi
+first="$(sed -n 1p "$tmp/$c/rustup.log")"; second="$(sed -n 2p "$tmp/$c/rustup.log")"
+if [ "$first" = "$second" ]; then ok "both runs hand rustup the same arguments"; else bad "runs differ: '$first' vs '$second'"; fi
+
+# 3. Homes the job cannot write fall back to its own. (root writes anything.)
+if [ "$(id -u)" = 0 ]; then
+  echo "skip unwritable homes (running as root)"
+else
+  c=unwritable
+  mkdir -p "$tmp/$c/sys/rustup" "$tmp/$c/sys/cargo/bin"
+  chmod 555 "$tmp/$c/sys/rustup" "$tmp/$c/sys/cargo"
+  if RUSTUP_TOOLCHAIN=1.100.1 RUSTUP_HOME="$tmp/$c/sys/rustup" CARGO_HOME="$tmp/$c/sys/cargo" \
+    run "$c" --component clippy; then
+    ok "runs with homes it cannot write"
+  else
+    bad "fails with homes it cannot write: $(cat "$tmp/$c/err")"
+  fi
+  h="$tmp/$c/home"
+  has "says it falls back from RUSTUP_HOME" "$tmp/$c/out" "using $h/.rustup"
+  has "says it falls back from CARGO_HOME" "$tmp/$c/out" "using $h/.cargo"
+  has "rustup runs with the job's own homes" "$tmp/$c/rustup.log.env" "RUSTUP_HOME=$h/.rustup CARGO_HOME=$h/.cargo"
+  has "GITHUB_ENV gets \$HOME/.rustup" "$tmp/$c/env" "RUSTUP_HOME=$h/.rustup"
+  has "GITHUB_ENV gets \$HOME/.cargo" "$tmp/$c/env" "CARGO_HOME=$h/.cargo"
+  has "GITHUB_PATH gets \$HOME/.cargo/bin" "$tmp/$c/path" "$h/.cargo/bin"
+  if [ -d "$h/.rustup" ] && [ -d "$h/.cargo/bin" ]; then ok "makes the job's own homes"; else bad "the job's own homes were not made"; fi
+fi
+
+# 4. No RUSTUP_HOME/CARGO_HOME at all: $HOME's, and no GITHUB_* needed.
+c=nohomes
+mkdir -p "$tmp/$c/home"
+if (unset RUSTUP_HOME CARGO_HOME GITHUB_ENV GITHUB_PATH
+  RUSTUP_TOOLCHAIN=1.100.1 HOME="$tmp/$c/home" RUSTUP_LOG="$tmp/$c/rustup.log" \
+    PATH="$mock:$PATH" "$bash_bin" "$script" >"$tmp/$c/out" 2>"$tmp/$c/err"); then
+  ok "runs with no homes and no GITHUB_ENV/GITHUB_PATH"
+else
+  bad "fails with no homes set: $(cat "$tmp/$c/err")"
+fi
+has "defaults to \$HOME's homes" "$tmp/$c/rustup.log.env" "RUSTUP_HOME=$tmp/$c/home/.rustup CARGO_HOME=$tmp/$c/home/.cargo"
+
+# 5. Refusals.
+refuses() { # <name> <code> <env/args...>
+  local name="$1" want="$2"; shift 2
+  local got=0
+  (unset RUSTUP_TOOLCHAIN; env "$@" >"$tmp/refuse.out" 2>"$tmp/refuse.err") || got=$?
+  if [ "$got" = "$want" ]; then ok "$name"; else bad "$name: exit $got, not $want: $(cat "$tmp/refuse.err")"; fi
+}
+mkdir -p "$tmp/refuse/home"
+# An array, so a space in PATH or TMPDIR stays inside its word.
+common=(HOME="$tmp/refuse/home" RUSTUP_HOME="$tmp/refuse/rh" CARGO_HOME="$tmp/refuse/ch"
+  RUSTUP_LOG="$tmp/refuse/rustup.log" PATH="$mock:$PATH")
+refuses "no RUSTUP_TOOLCHAIN" 1 "${common[@]}" "$bash_bin" "$script"
+has "says RUSTUP_TOOLCHAIN is not set" "$tmp/refuse.err" "RUSTUP_TOOLCHAIN"
+refuses "--component without a value" 2 "${common[@]}" RUSTUP_TOOLCHAIN=1.100.1 "$bash_bin" "$script" --component
+refuses "--target without a value" 2 "${common[@]}" RUSTUP_TOOLCHAIN=1.100.1 "$bash_bin" "$script" --target
+refuses "an unknown argument" 2 "${common[@]}" RUSTUP_TOOLCHAIN=1.100.1 "$bash_bin" "$script" --bogus
+if [ -e "$tmp/refuse/rustup.log" ]; then bad "a refused run ran rustup"; else ok "a refused run never runs rustup"; fi
+
+# No rustup and no curl: a PATH of just the tools the script needs besides.
+c=norustup
+nb="$tmp/$c/bin"
+mkdir -p "$nb" "$tmp/$c/home"
+for t in dirname mkdir; do ln -s "$(command -v "$t")" "$nb/$t"; done
+got=0
+RUSTUP_TOOLCHAIN=1.100.1 HOME="$tmp/$c/home" RUSTUP_HOME="$tmp/$c/rh" CARGO_HOME="$tmp/$c/ch" \
+  GITHUB_ENV='' GITHUB_PATH='' PATH="$nb" "$bash_bin" "$script" >"$tmp/$c/out" 2>"$tmp/$c/err" || got=$?
+if [ "$got" = 1 ]; then ok "no rustup and no curl exits 1"; else bad "no rustup and no curl: exit $got: $(cat "$tmp/$c/err")"; fi
+has "says curl is not here" "$tmp/$c/err" "curl is not here"
+
+# The script's syntax, under this bash.
+if "$bash_bin" -n "$script"; then ok "setup-rust.sh parses"; else bad "setup-rust.sh does not parse"; fi
+
+echo "$passed passed, $failed failed"
+[ "$failed" = 0 ]

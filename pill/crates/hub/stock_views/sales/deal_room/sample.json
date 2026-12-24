@@ -1,0 +1,431 @@
+{
+ "as_of": "2026-12-21",
+ "deal": {
+  "id": "DL-1042",
+  "title": "Halvorsen Freight · Fleet telematics",
+  "account": "Halvorsen Freight",
+  "stage": "Negotiate",
+  "amount_minor": "18600000",
+  "currency": "USD",
+  "close": "2027-01-29",
+  "owner": "Priya Raman"
+ },
+ "sponsor_change": {
+  "from": "b2",
+  "to": "b1",
+  "at": "2026-12-16",
+  "evidence": "Email · Dec 16 · from I. Halvorsen"
+ },
+ "people": [
+  {
+   "id": "p1",
+   "name": "Priya Raman",
+   "role": "Account executive",
+   "side": "ours"
+  },
+  {
+   "id": "p2",
+   "name": "Tom Okafor",
+   "role": "Solutions engineer",
+   "side": "ours"
+  },
+  {
+   "id": "p3",
+   "name": "Lena Brandt",
+   "role": "Counsel",
+   "side": "ours"
+  },
+  {
+   "id": "p4",
+   "name": "Marco Ruiz",
+   "role": "Deal desk",
+   "side": "ours"
+  },
+  {
+   "id": "b1",
+   "name": "Ingrid Halvorsen",
+   "role": "COO · Sponsor",
+   "side": "buyer"
+  },
+  {
+   "id": "b2",
+   "name": "Sven Aas",
+   "role": "Fleet director",
+   "side": "buyer",
+   "left": "2026-12-15"
+  },
+  {
+   "id": "b3",
+   "name": "Kari Lund",
+   "role": "IT security",
+   "side": "buyer"
+  },
+  {
+   "id": "b4",
+   "name": "Jonas Berg",
+   "role": "Procurement",
+   "side": "buyer"
+  }
+ ],
+ "milestones": [
+  {
+   "id": "m1",
+   "label": "Security review",
+   "due": "2027-01-06"
+  },
+  {
+   "id": "m2",
+   "label": "Pilot sign-off",
+   "due": "2027-01-13"
+  },
+  {
+   "id": "m3",
+   "label": "Commercial terms",
+   "due": "2027-01-20"
+  },
+  {
+   "id": "m4",
+   "label": "Signature",
+   "due": "2027-01-29"
+  },
+  {
+   "id": "m5",
+   "label": "Kickoff",
+   "due": "2027-02-09"
+  }
+ ],
+ "commitments": [
+  {
+   "id": "C-01",
+   "milestone": "m1",
+   "promise": "Send SOC 2 report and pen test summary",
+   "owner": "p2",
+   "side": "ours",
+   "due_proposed": "2026-12-12",
+   "due_confirmed": "2026-12-12",
+   "state": "done",
+   "evidence": [
+    {
+     "kind": "Email",
+     "ref": "Dec 12 · to K. Lund"
+    }
+   ],
+   "task": "T-311"
+  },
+  {
+   "id": "C-02",
+   "milestone": "m1",
+   "promise": "Complete the security questionnaire",
+   "owner": "p2",
+   "side": "ours",
+   "due_proposed": "2026-12-20",
+   "due_confirmed": "2026-12-20",
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 9 · 14:32"
+    },
+    {
+     "kind": "Questionnaire",
+     "ref": "142 of 180 answered"
+    }
+   ],
+   "task": "T-318",
+   "history": [
+    {
+     "at": "Dec 9",
+     "title": "Promised on the call",
+     "detail": "T. Okafor · 14:32"
+    },
+    {
+     "at": "Dec 11",
+     "title": "Task T-318 linked",
+     "detail": ""
+    },
+    {
+     "at": "Dec 19",
+     "title": "142 of 180 answered",
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "id": "C-03",
+   "milestone": "m1",
+   "promise": "Review questionnaire answers",
+   "owner": "b3",
+   "side": "buyer",
+   "due_proposed": "2027-01-05",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 9 · 18:05"
+    }
+   ],
+   "blocked_by": "C-02"
+  },
+  {
+   "id": "C-04",
+   "milestone": "m1",
+   "promise": "Approve data processing terms",
+   "owner": "p3",
+   "side": "ours",
+   "due_proposed": "2027-01-06",
+   "due_confirmed": "2027-01-06",
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Email",
+     "ref": "Dec 14 · from J. Berg"
+    }
+   ]
+  },
+  {
+   "id": "C-05",
+   "milestone": "m2",
+   "promise": "Pick 40 trucks for the pilot",
+   "owner": null,
+   "side": "buyer",
+   "due_proposed": "2026-12-18",
+   "due_confirmed": "2026-12-18",
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 2 · 22:10"
+    },
+    {
+     "kind": "Mutual plan",
+     "ref": "v2 · Dec 5"
+    }
+   ],
+   "was_owner": "b2",
+   "history": [
+    {
+     "at": "Dec 2",
+     "title": "Promised on the call",
+     "detail": "S. Aas · 22:10"
+    },
+    {
+     "at": "Dec 5",
+     "title": "Added to mutual plan v2",
+     "detail": "Due Dec 18, buyer-confirmed"
+    },
+    {
+     "at": "Dec 15",
+     "title": "Owner left Halvorsen Freight",
+     "detail": "S. Aas"
+    },
+    {
+     "at": "Dec 16",
+     "title": "Sponsor changed",
+     "detail": "I. Halvorsen"
+    }
+   ]
+  },
+  {
+   "id": "C-06",
+   "milestone": "m2",
+   "promise": "Share the depot telematics export",
+   "owner": null,
+   "side": "buyer",
+   "due_proposed": "2026-12-22",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Email",
+     "ref": "Dec 3 · from S. Aas"
+    }
+   ],
+   "was_owner": "b2"
+  },
+  {
+   "id": "C-07",
+   "milestone": "m2",
+   "promise": "Agree pilot success criteria",
+   "owner": null,
+   "side": "buyer",
+   "due_proposed": "2027-01-08",
+   "due_confirmed": "2027-01-08",
+   "state": "blocked",
+   "evidence": [
+    {
+     "kind": "Mutual plan",
+     "ref": "v2 · Dec 5"
+    }
+   ],
+   "was_owner": "b2",
+   "blocked_by": "C-05"
+  },
+  {
+   "id": "C-08",
+   "milestone": "m2",
+   "promise": "Install devices on pilot trucks",
+   "owner": "p2",
+   "side": "ours",
+   "due_proposed": "2027-01-09",
+   "due_confirmed": null,
+   "state": "blocked",
+   "evidence": [
+    {
+     "kind": "Mutual plan",
+     "ref": "v2 · Dec 5"
+    }
+   ],
+   "task": "T-320",
+   "blocked_by": "C-05"
+  },
+  {
+   "id": "C-09",
+   "milestone": "m3",
+   "promise": "Send the revised order form",
+   "owner": "p4",
+   "side": "ours",
+   "due_proposed": "2026-12-23",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 16 · 08:40"
+    }
+   ],
+   "task": "T-322"
+  },
+  {
+   "id": "C-10",
+   "milestone": "m3",
+   "promise": "Confirm the 2027 budget line",
+   "owner": "b1",
+   "side": "buyer",
+   "due_proposed": "2027-01-10",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 16 · 08:40"
+    }
+   ]
+  },
+  {
+   "id": "C-11",
+   "milestone": "m3",
+   "promise": "Onboard us as a vendor",
+   "owner": "b4",
+   "side": "buyer",
+   "due_proposed": "2027-01-15",
+   "due_confirmed": "2027-01-15",
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Email",
+     "ref": "Dec 17 · from J. Berg"
+    }
+   ]
+  },
+  {
+   "id": "C-12",
+   "milestone": "m3",
+   "promise": "Approve the discount above 15%",
+   "owner": "p4",
+   "side": "ours",
+   "due_proposed": "2027-01-12",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Deal desk",
+     "ref": "Request · Dec 18"
+    }
+   ],
+   "task": "T-325"
+  },
+  {
+   "id": "C-13",
+   "milestone": "m4",
+   "promise": "Confirm signing authority",
+   "owner": "b1",
+   "side": "buyer",
+   "due_proposed": "2027-01-20",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Email",
+     "ref": "Dec 19 · from I. Halvorsen"
+    }
+   ]
+  },
+  {
+   "id": "C-14",
+   "milestone": "m4",
+   "promise": "Countersign the order form",
+   "owner": "p1",
+   "side": "ours",
+   "due_proposed": "2027-01-29",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [],
+   "blocked_by": "C-13"
+  },
+  {
+   "id": "C-15",
+   "milestone": "m5",
+   "promise": "Set kickoff date and attendees",
+   "owner": "p1",
+   "side": "ours",
+   "due_proposed": "2027-02-09",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": []
+  },
+  {
+   "id": "C-16",
+   "milestone": "m5",
+   "promise": "Name a fleet admin",
+   "owner": "b1",
+   "side": "buyer",
+   "due_proposed": "2027-02-05",
+   "due_confirmed": null,
+   "state": "open",
+   "evidence": [
+    {
+     "kind": "Call notes",
+     "ref": "Dec 16 · 09:02"
+    }
+   ]
+  }
+ ],
+ "tasks": {
+  "T-311": {
+   "title": "SOC 2 packet for Halvorsen",
+   "state": "done"
+  },
+  "T-318": {
+   "title": "Halvorsen security questionnaire",
+   "state": "in_progress"
+  },
+  "T-320": {
+   "title": "Pilot device install plan",
+   "state": "blocked"
+  },
+  "T-322": {
+   "title": "Order form v4",
+   "state": "open"
+  },
+  "T-325": {
+   "title": "Discount approval request",
+   "state": "open"
+  }
+ },
+ "links": {
+  "discussion": "Halvorsen Freight negotiation",
+  "outcome": "Q1 revenue plan"
+ },
+ "plan_since": "2026-12-05"
+}

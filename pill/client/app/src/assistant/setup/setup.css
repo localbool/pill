@@ -1,0 +1,847 @@
+/* The channel setup wizard (UNIFIED_SPEC 7.7; the lab's wizard.css and wz-5-steps.css), on the kit's page and tokens.
+   Desktop: one 760px reading column (the kit's `reading` page, centred in a wider pane, the bar on its two edges).
+   Everything starts on the column's start edge by its outer box. Phone: one step is one screen; everything starts and
+   ends on the gutter; a row is 44px, 56px with a second line; the step's actions sit in the kit's foot bar, which
+   stays above the keyboard by the shell's own measure (`--app-h`) and above the safe area. */
+
+.uw {
+  display: contents;
+}
+.uw [hidden] {
+  display: none !important;
+}
+.uw .u-btn[aria-disabled="true"] {
+  opacity: var(--u-dim, 0.45);
+  cursor: default;
+}
+.uw a.u-btn {
+  text-decoration: none;
+}
+
+/* ── headings and lines ─────────────────────────────────────────────────────────────────────────────────────── */
+.uw-h3 {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.uw-lead {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-read);
+}
+:is(.uw-h3, .uw-lead, .uw-step-t, .uw-done h2)[tabindex]:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.uw-pic {
+  width: var(--u-ic);
+  height: var(--u-ic);
+  flex: none;
+  color: var(--u-text);
+}
+/* A package's own icon: its shapes cut the mark's currentColor, so it follows the theme like the app's own icons. */
+.uw-pic-mask {
+  display: inline-block;
+  background: currentColor;
+  -webkit-mask: var(--uw-pic) center / contain no-repeat;
+  mask: var(--uw-pic) center / contain no-repeat;
+}
+@media (forced-colors: active) {
+  .uw-pic-mask {
+    background: CanvasText;
+  }
+}
+
+/* ── the three steps on the desktop ────────────────────────────────────────────────────────────────────────── */
+.uw-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.uw-step {
+  padding: 12px 0;
+}
+.uw-step + .uw-step,
+.uw-steps + .uw-done {
+  border-top: 1px solid var(--u-rule);
+}
+.uw-step[data-state="open"] {
+  padding: 16px 0 24px;
+}
+.uw-step:first-child {
+  padding-top: 0;
+}
+.uw-step-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--u-tap);
+}
+.uw-step-t {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-title);
+}
+.uw-step[data-state="todo"] .uw-step-t {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.uw-step-n {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.uw-step-b {
+  padding-top: 8px;
+}
+.uw-step-d {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--u-tap);
+}
+.uw-step-c {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.uw-step-r {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+
+/* ── step 1 ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uw-choose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+/* Custom plugins: a section in the kit's rhythm (.u-sec), its head 28px under the services (the column's 12px gap and
+   16 more), its rows 8px under its head, 6px on the phone. */
+.uw-more-plugins {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 16px;
+}
+html[data-u-at="phone"] .uw-more-plugins {
+  gap: 6px;
+}
+/* Its plugins attached by hand that a built-in or newer one replaces: plain rows (the name, its version muted, what
+   replaces it), each with Remove at its end; a long name gives way before the version and the button. */
+.uw-folded .u-row-n {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.uw-folded-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uw-folded-v {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+html[data-u-at="phone"] .uw-folded .u-btn {
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  .uw-folded .u-btn {
+    min-height: 44px;
+  }
+}
+
+/* ── Attach a plugin, in the page's place (settings/AttachPlugin.tsx) ─────────────────────────────────────────── */
+.uw-attach {
+  min-width: 0;
+}
+/* Room under the actions at the end of the scroll, above the safe area: they never kiss the screen's foot. */
+.uw-attach .stf {
+  padding: 0 0 calc(24px + var(--u-safe-b, 0px));
+}
+/* The checks: one column that wraps a long name or detail, never wider than the screen. The page's list reset
+   (.u-page ul) would take the panel's inset away; it is the panel's own again here. */
+.uw-attach .apc {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding: 4px 12px;
+}
+.uw-attach .apcn,
+.uw-attach .apcn > b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.uw-attach .stfb {
+  gap: 12px;
+}
+/* The plugins found in the hub's plugin folders: one flat list of radio rows, never the browser's grooved fieldset. */
+.uw-attach .popts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.uw-attach .popt {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: var(--u-row-2, 48px);
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--u-r-panel, 12px);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+@media (any-hover: hover) {
+  .uw-attach .popt:hover {
+    background: color-mix(in srgb, var(--u-step) 94%, var(--u-text));
+  }
+}
+.uw-attach .popt.on {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.uw-attach .popt:has(> input:focus-visible) {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.uw-attach .popt > input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--u-text);
+  cursor: pointer;
+}
+.uw-attach .popt > input:focus-visible {
+  outline: none;
+}
+.uw-attach .popt > span:nth-child(2) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.uw-attach .popt b {
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+.uw-attach .popt .q {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+/* A found plugin with a setup page: its words on more than one line, the radio on the first. */
+.uw-attach .popt.chx {
+  align-items: start;
+}
+.uw-attach .popt.chx > input {
+  margin-top: 2px;
+}
+.uw-attach .chxb {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.uw-attach .chxt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  cursor: pointer;
+}
+.uw-attach .chxd {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-wrap: pretty;
+}
+.uw-attach .stfa {
+  margin-top: 4px;
+}
+/* A finger's targets: every field, button and plugin row 44px or more, a little more room between the rows. */
+html[data-u-at="phone"] .uw-attach :is(.fld, .btn) {
+  height: 44px;
+  min-height: 44px;
+}
+html[data-u-at="phone"] .uw-attach .fld input {
+  font-size: 16px;
+}
+html[data-u-at="phone"] .uw-attach .btn {
+  padding-inline: 16px;
+}
+html[data-u-at="phone"] .uw-attach .popts {
+  gap: 8px;
+}
+html[data-u-at="phone"] .uw-attach .popt {
+  min-height: 56px;
+}
+@media (pointer: coarse) {
+  .uw-attach :is(.fld, .btn) {
+    height: 44px;
+    min-height: 44px;
+  }
+  .uw-attach .popts {
+    gap: 8px;
+  }
+  .uw-attach .popt {
+    min-height: 56px;
+  }
+}
+
+/* ── step 2's Remove plugin: a plugin attached by hand that nothing uses, apart from Connect's actions ────────── */
+.uw-plugin-rm {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--u-rule);
+}
+html[data-u-at="phone"] .uw-plugin-rm .u-btn {
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  .uw-plugin-rm .u-btn {
+    min-height: 44px;
+  }
+}
+html[data-u-at="phone"] .uw-rows {
+  margin-inline: calc(var(--u-gutter) * -1);
+}
+.uw-cur {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.uw-cur > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.uw-prov-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--u-tap);
+}
+/*
+ * The providers side by side, their parts on one grid so each row of parts lines up across the columns. Three to a
+ * row; four two by two, so none is left alone on a row; five and more in rows of three. A row after the first opens
+ * with a rule across, and the first card of every row has no rule before it.
+ */
+.uw-provs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  row-gap: 12px;
+  padding: 16px 0;
+}
+.uw-provs:is([data-n="2"], [data-n="4"]) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.uw-provs[data-n="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.uw-provs:not([data-n="4"]) > .uw-prov:nth-child(3n + 1),
+.uw-provs[data-n="4"] > .uw-prov:nth-child(2n + 1) {
+  border-inline-start: 0;
+}
+.uw-provs:not([data-n="4"]) > .uw-prov:nth-child(n + 4),
+.uw-provs[data-n="4"] > .uw-prov:nth-child(n + 3) {
+  border-top: 1px solid var(--u-rule);
+  padding-top: 16px;
+}
+.uw-prov {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 5;
+  align-content: start;
+  min-width: 0;
+  padding: 0 16px;
+}
+.uw-prov + .uw-prov {
+  border-inline-start: 1px solid var(--u-rule);
+}
+.uw-prov-n {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.uw-prov-n h4 {
+  margin: 0;
+  font: var(--u-t-title);
+}
+.uw-prov-n .uw-cur {
+  margin-inline-start: auto;
+}
+.uw-prov-s {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.uw-prov-k h5 {
+  margin: 0 0 4px;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.uw-prov-k :is(ul, p) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.uw-stack {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+.uw-stack dt {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.uw-stack dd {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.uw-prov-go {
+  align-self: end;
+  padding-top: 4px;
+}
+
+/* ── step 2: one column on both frames ──────────────────────────────────────────────────────────────────────── */
+.uw-connect,
+.uw-connect-body,
+.uw-how,
+.uw-form,
+.uw-main,
+.uw-more,
+.uw-linep,
+.uw-hello-m,
+.uw-done {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+/* Its own class, never every div under the step: the question asked from step 2 (the kit's Confirm, drawn in place
+   in the top layer) is a div of `.uw-connect` too, and a gap here would open its rows. */
+.uw-connect-body[hidden] {
+  display: none;
+}
+.uw-how-steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-inline-start: 20px;
+  color: var(--u-text);
+  font: var(--u-t-read);
+}
+.uw-how-steps li {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.uw-how-t {
+  margin: 0;
+}
+.uw-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.uw-in {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.uw-in > .u-input {
+  flex: 1;
+  min-width: 0;
+}
+.uw-in-k > .u-input {
+  padding-inline-end: 72px;
+}
+.uw-in-b {
+  position: absolute;
+  inset-inline-end: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-hover);
+  color: var(--u-text);
+  font: var(--u-t-small);
+  cursor: pointer;
+}
+/* Paste and Clear keep their 28px look inside the field, with a press area of the tap floor (section 3.4) on the phone
+   and on a coarse pointer. */
+.uw-in-b::before {
+  content: "";
+  position: absolute;
+  inset: calc((var(--u-tap, 44px) - 28px) / -2) -4px;
+}
+html[data-u-at="phone"] .uw-in-b::before {
+  inset: -8px -4px;
+}
+@media (pointer: coarse) {
+  .uw-in-b::before {
+    inset: -8px -4px;
+  }
+}
+.uw-in-b:disabled {
+  opacity: var(--u-dim, 0.45);
+  cursor: default;
+}
+html[data-u-at="phone"] .uw-field .u-input {
+  min-height: 44px;
+  font-size: 16px;
+}
+.uw-fault,
+.uw-wait,
+.uw-ok {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.uw-fault > .u-ic {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--u-fault);
+}
+.uw-ok > .u-ic {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+.uw-ok > span {
+  flex: 1;
+}
+.uw-wait {
+  color: var(--u-text-2);
+}
+.uw-under:empty {
+  display: none;
+}
+.uw-raw {
+  margin: 0;
+  font: var(--u-t-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--u-text-2);
+}
+.uw-good {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+/* The actions: on the desktop one row on the column's start edge, the primary first. */
+.uw-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* On the phone the kit's foot bar at the frame's foot: the shell sizes the frame to what the keyboard leaves
+   (`--app-h`), so the foot is above the keys with no measure of its own (section 3.5). */
+html[data-u-at="phone"] .uw .u-phone-foot {
+  bottom: 0;
+}
+html[data-u-at="phone"] .uw .u-phone-foot > :is(.u-btn, a.u-btn) {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+
+/* ── the line picker ────────────────────────────────────────────────────────────────────────────────────────── */
+.uw-lines {
+  display: grid;
+}
+.uw-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: var(--u-row-2);
+  padding: 8px 16px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  text-align: start;
+  cursor: pointer;
+}
+.uw-line + .uw-line {
+  border-top: 1px solid var(--u-rule);
+}
+.uw-line[aria-disabled="true"] {
+  cursor: default;
+  color: var(--u-text-2);
+}
+.uw-line-m {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1.5px solid var(--u-line, var(--u-rule));
+  border-radius: 50%;
+}
+.uw-line-m > .u-ic {
+  width: 14px;
+  height: 14px;
+  visibility: hidden;
+}
+.uw-line[aria-checked="true"] .uw-line-m {
+  border-color: var(--u-text);
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.uw-line[aria-checked="true"] .uw-line-m > .u-ic {
+  visibility: visible;
+}
+.uw-line-t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.uw-line-a {
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.uw-line-s,
+.uw-line-w {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uw-line-w {
+  flex: none;
+  text-align: end;
+}
+/* The phone: 56px rows on the gutter, the mark at the row's end. */
+html[data-u-at="phone"] .uw-line {
+  min-height: 56px;
+  padding: 8px var(--u-gutter);
+}
+html[data-u-at="phone"] .uw-line-m {
+  order: 2;
+}
+
+/* ── step 3 ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uw-hello {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+.uw-hello-m {
+  flex: 1;
+}
+.uw-copy {
+  display: grid;
+  gap: 4px;
+}
+.uw-copy-l {
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.uw-box {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: var(--u-tap);
+  padding-inline-start: 12px;
+  border-radius: var(--u-r-hover, 8px);
+  background: var(--u-panel);
+  justify-self: start;
+}
+.uw-mono {
+  min-width: 0;
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+}
+.uw-quiet {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.uw-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.uw-qr {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 0;
+}
+.uw-qr-p,
+.uw-qr-p > svg {
+  width: 168px;
+  height: 168px;
+}
+.uw-qr figcaption {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+html[data-u-at="phone"] .uw-hello {
+  flex-direction: column;
+  align-items: stretch;
+}
+html[data-u-at="phone"] .uw-qr {
+  align-self: center;
+}
+html[data-u-at="phone"] .uw-quiet {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* ── Done ───────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uw-done {
+  padding-top: 16px;
+}
+.uw-done-h {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.uw-done-w {
+  display: grid;
+  gap: 4px;
+}
+.uw-done h2 {
+  margin: 0;
+  font: var(--u-t-title);
+}
+.uw-mark svg {
+  width: 32px;
+  height: 32px;
+  fill: none;
+  stroke: var(--u-text);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.uw-done-s {
+  display: grid;
+  gap: 8px;
+}
+.uw-rule {
+  justify-self: start;
+}
+html[data-u-at="phone"] .uw-rule {
+  justify-self: stretch;
+}
+.uw-rule-s {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+
+/* ── the phone ──────────────────────────────────────────────────────────────────────────────────────────────── */
+html[data-u-at="phone"] .uw-screen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-bottom: 0;
+}
+html[data-u-at="phone"] .uw-fault {
+  font: var(--u-t-read);
+}
+/* Step 2 fills the screen: on a short step (two fields) the foot bar with Connect stands at the screen's foot, not
+   under the last field with the rest of the screen empty below it; on a tall one it stays pinned as the step scrolls.
+   The column's foot room is the dock's, which a step does not show: the bar ends the column itself. */
+html[data-u-at="phone"] .uw-page > .u-body:has(> .u-col > .uw-screen[data-open="connect"]) {
+  display: flex;
+  flex-direction: column;
+}
+html[data-u-at="phone"] .uw-page > .u-body > .u-col:has(> .uw-screen[data-open="connect"]) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+html[data-u-at="phone"] .uw-screen[data-open="connect"],
+html[data-u-at="phone"] .uw-screen[data-open="connect"] > .uw-connect,
+html[data-u-at="phone"] .uw-connect > .uw-connect-body:not([hidden]),
+html[data-u-at="phone"] .uw-connect-body > .uw-form {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 16px;
+}
+html[data-u-at="phone"] .uw-connect-body > .uw-form > .u-phone-foot {
+  margin-top: auto;
+}
+/* Remove plugin above that bar on the phone, apart from the fields by its rule. */
+html[data-u-at="phone"] .uw-form > .uw-plugin-rm {
+  margin-top: 8px;
+}
+html[data-u-at="phone"] .uw-wait {
+  font: var(--u-t-small);
+}
+
+/* A toast that stays (an update, work under way) drops below the bar, over the wizard's first rows: while it is up the
+   column starts under the deck at rest, as tall as it stands now (`--u-toast-persistent-h`, kit/Toast.tsx: the front
+   card plus 10px for each one peeking behind it, never less than the tallest that stays), plus 12px, so the first step,
+   its rows and the providers stay clear and pressable; a toast that goes, raised in front of it, deepens the deck when
+   its card and the peeks stand taller than that, and the column follows until it leaves. Toasts that go, alone, keep
+   the corner and move nothing, save on the phone one with an action ("Removed" and its Undo, seven seconds): it drops
+   below the bar there too (unified.css), and the column clears it the same way while it is up and as it leaves
+   (`data-u-toast-phone-act`). The stack stands at `max(14px, safe-t)` from the window's top, and the column starts
+   under the frame's own `safe-t` (an iPad's status bar, the wide frame's padding since S2b;
+   a phone's notch, the phone frame's): so the rule gives back what the frame already holds, `max(0, 14px - safe-t)`,
+   and the column keeps its 12px under the toast on a desktop (0), an iPad (24px) and a phone (59px) alike.
+   The pane decides, never the window (`uwb`, the page's body): the 760px column is centred in it. Both edges carry the
+   right inset (`--u-safe-r`: a phone on its side's, 0 elsewhere): the 356px toast stands `16px + --u-safe-r` in from
+   the window's right edge, and the frame keeps the pane's right edge `--u-safe-r` in, so the pane's edge never passes
+   the toast's and the inset cancels out. Measured from the pane, the column clears the toast's side by at least
+   pane / 2 - 752: past a 1528px pane that is 12px or more, whatever the sidebar's width (180 to 560), a folded sidebar,
+   or a side panel, and the column keeps its own top. */
+.uw-page > .u-body {
+  container: uwb / inline-size;
+}
+.uw-page > .u-body > .u-col {
+  transition: padding-top var(--u-move) var(--u-ease);
+}
+@container uwb (max-width: 1527.98px) {
+  html[data-u-toast-persistent="1"] .uw-page > .u-body > .u-col {
+    padding-top: calc(max(0px, 14px - var(--u-safe-t)) + 14px + var(--u-toast-persistent-h, 52px) + 12px);
+  }
+}
+html[data-u-at="phone"][data-u-toast-persistent="1"] .uw-page > .u-body > .u-col,
+html[data-u-at="phone"][data-u-toast-phone-act="1"] .uw-page > .u-body > .u-col {
+  padding-top: calc(max(0px, 12px - var(--u-safe-t)) + 8px + var(--u-toast-persistent-h, 52px) + 12px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uw * {
+    transition: none !important;
+  }
+}

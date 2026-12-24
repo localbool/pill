@@ -1,0 +1,54 @@
+# What pill's guest kernel needs over libkrunfw's config (make-config.sh).
+# One kernel per architecture boots under libkrun (virtio over MMIO),
+# Virtualization.framework and cloud-hypervisor (virtio over PCI).
+
+# Virtio over PCI, for Virtualization.framework and cloud-hypervisor (on arm64
+# the generic host bridge too: pill.fragment.aarch64).
+CONFIG_PCI=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
+
+# The disks: the shared read-only root (vda) and the VM's overlay (vdb).
+CONFIG_VIRTIO_BLK=y
+CONFIG_EXT4_FS=y
+CONFIG_OVERLAY_FS=y
+CONFIG_BLK_DEV_INITRD=y
+
+# The shares, the exec port, the console, memory given back.
+CONFIG_FUSE_FS=y
+CONFIG_VIRTIO_FS=y
+CONFIG_VSOCKETS=y
+CONFIG_VIRTIO_VSOCKETS=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_VIRTIO_BALLOON=y
+CONFIG_PAGE_REPORTING=y
+CONFIG_HW_RANDOM_VIRTIO=y
+CONFIG_DEVTMPFS=y
+CONFIG_TMPFS=y
+
+# The network device, when the VM has one (pill.net=1): virtio-net over a
+# per-VM user-mode network process on the machine (pill-vm-net), or VZ's NAT.
+CONFIG_VIRTIO_NET=y
+# libkrunfw builds in the dummy driver, which makes a dummy0 at boot.
+# CONFIG_DUMMY is not set
+# Nothing to show or play.
+# CONFIG_DRM is not set
+# CONFIG_SOUND is not set
+# CONFIG_VIRTIO_INPUT is not set
+# CONFIG_MODULES is not set
+# CONFIG_IKCONFIG is not set
+CONFIG_LOCALVERSION="-pill"
+
+# Hardening. Root in the guest cannot reach the machine's memory (no
+# /dev/mem or /dev/port: IO_STRICT_DEVMEM goes with them) nor change the
+# running kernel (lockdown, confidentiality, from boot), and the vsock has
+# no loopback: only the machine reaches the guest agent.
+# CONFIG_DEVMEM is not set
+CONFIG_SECURITY_LOCKDOWN_LSM=y
+CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y
+CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY=y
+CONFIG_SECURITY_YAMA=y
+CONFIG_LSM="landlock,lockdown,yama"
+# CONFIG_VSOCKETS_LOOPBACK is not set
+# CONFIG_LOCALVERSION_AUTO is not set

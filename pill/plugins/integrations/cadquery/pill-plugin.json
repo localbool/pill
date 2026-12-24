@@ -1,0 +1,72 @@
+{
+  "spec": 1,
+  "id": "dev.pill.cadquery",
+  "name": "CadQuery",
+  "aliases": ["cq-cli", "cadquery-cli", "OpenCascade", "B-rep", "Code CAD"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Python-scripted CAD parts exported as exact STEP solids",
+  "about": "Runs a CadQuery script with the dimensions you give and writes STEP, STL, glTF, SVG or DXF, with no CAD app open.",
+  "tags": ["cad", "step", "solids", "python", "scripted", "brep", "dxf", "mechanical", "parametric"],
+  "setup_url": "https://cadquery.readthedocs.io/en/latest/",
+  "setup_note": "Nothing to sign in to; needs Python 3.11–3.14 on this machine. Pill installs cq-cli with CadQuery and its OpenCascade kernel (about 1 GB).",
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/CadQuery/cq-cli",
+  "binary_name": "cq-cli",
+  "install": {
+    "strategy": "uv",
+    "version": "2.5.0",
+    "package_spec": "cadquery-cli",
+    "git_url": "https://github.com/CadQuery/cq-cli.git",
+    "git_rev": "cd91a1b9d1147ffe306e4744cb3620a9c41e2dad",
+    "allow_scripts": true,
+    "constraints": [
+      "cadquery==2.8.0",
+      "cadquery-ocp>=7.9.3.1,<8",
+      "cadquery-freecad-import-plugin==1.0.0"
+    ],
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "cq-cli",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": ["--help"]
+  },
+  "agent_hints": {
+    "summary_line": "cq-cli: run a CadQuery script; export STEP, STL, GLB, SVG or DXF; read and override its parameters.",
+    "recommend_when": "Use to script mechanical parts in Python with CadQuery and export exact STEP solids (or STL, GLB, SVG, DXF), changing dimensions by parameter, without a CAD app. Not for FEM stress checks or the member's open CAD app (FreeCAD), .scad print parts (OpenSCAD) or scenes (Blender).",
+    "capability_tags": ["cad", "step", "solids", "parametric", "python", "export"],
+    "exclude_terms": ["fem", "finite element", "stress analysis", "openscad", "scad"],
+    "quick_examples": [
+      "cq-cli --codec step --infile part.py --outfile part.step",
+      "cq-cli --getparams params.json --infile part.py",
+      "cq-cli --codec step --infile part.py --outfile part-60.step --params \"length:60;hole:6\"",
+      "cq-cli --codec stl;glb --infile part.py --outfile part.stl;part.glb",
+      "cq-cli --validate true --infile part.py"
+    ],
+    "safety_notes": [
+      "A CadQuery script is Python and runs with this machine's access: run only scripts the member wrote or asked for, and write new scripts in their project folder.",
+      "The script must call show_object(result) on what it exports; --outfile replaces a file already there."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

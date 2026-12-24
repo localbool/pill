@@ -1,0 +1,2 @@
+/* Instrument Sans is declared in index.html, beside its preload: a face from this sheet is not fetched again by a reloaded page, and the preload then goes unused. */
+@font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}

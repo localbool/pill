@@ -1,0 +1,175 @@
+{
+  "spec": 1,
+  "id": "dev.pill.adeu",
+  "name": "Adeu",
+  "display_name": "Word Redlining",
+  "aliases": [
+    "DOCX",
+    "Track Changes",
+    "redline",
+    "CriticMarkup",
+    "contract review"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Reads, edits and cleans Word files as tracked changes",
+  "about": "Edits land as real tracked changes with comments, and a clean pass strips names and hidden metadata before sending.",
+  "tags": [
+    "docx",
+    "word-document",
+    "word-file",
+    "redline",
+    "track-changes",
+    "tracked-changes",
+    "contracts",
+    "legal",
+    "contract-review",
+    "document-metadata",
+    "remove-metadata",
+    "word-comments"
+  ],
+  "setup_url": "https://github.com/dealfluence/adeu#readme",
+  "setup_note": "Nothing to sign in to.",
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/dealfluence/adeu",
+  "binary_name": "adeu",
+  "install": {
+    "strategy": "uv",
+    "version": "4.2.2",
+    "package_spec": "adeu",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "adeu",
+    "env_overrides": {
+      "ADEU_NO_CACHE": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "init"
+      ],
+      [
+        "serve"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--live"
+      },
+      {
+        "flag": "--liv"
+      },
+      {
+        "flag": "--li"
+      },
+      {
+        "flag": "--l"
+      },
+      {
+        "tier": "read_only",
+        "flag": "-o"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--output"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--o"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--ou"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--out"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--outp"
+      },
+      {
+        "tier": "read_only",
+        "flag": "--outpu"
+      }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "extract"
+        ],
+        [
+          "diff"
+        ],
+        [
+          "help"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "ADEU_CACHE_DIR": "cache/adeu"
+    }
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Adeu: read .docx as Markdown with changes inline, apply edits as tracked changes, diff drafts, strip metadata.",
+    "recommend_when": "Use to review or redline a Word contract: read it with tracked changes and comments inline, apply edits found by their text as tracked changes with comments, list changes between drafts, or strip names and metadata before sending. Offline.",
+    "capability_tags": [
+      "docx",
+      "redline",
+      "tracked-changes",
+      "word-comments",
+      "remove-metadata",
+      "contracts"
+    ],
+    "quick_examples": [
+      "adeu extract contract.docx --page all",
+      "adeu diff draft1.docx draft2.docx --json",
+      "adeu apply contract.docx edits.json -o contract-redline.docx --author \"Jane Doe\"",
+      "adeu sanitize contract-redline.docx --keep-markup --author \"Counsel\" -o to-send.docx"
+    ],
+    "safety_notes": [
+      "Always write to a new file with -o (Standard access); never overwrite the member's original. Read-only access may only extract, diff and print help, with no -o.",
+      "edits.json is a JSON list such as [{\"type\": \"modify\", \"target_text\": \"thirty (30) days\", \"new_text\": \"forty-five (45) days\", \"comment\": \"Counter-proposal\"}]; check each edit report before handing the file back.",
+      "Pass --author with the member's name or firm: otherwise changes are signed with the computer's user name, or \"Adeu AI\".",
+      "Before a file leaves the member's hands, run sanitize and read its report: it refuses while tracked changes are unresolved unless --keep-markup or --accept-all is given. accept-all also deletes every comment, so confirm first.",
+      "A drafting aid, not legal advice: say what changed and let the member decide."
+    ],
+    "exclude_terms": [
+      "synonym",
+      "thesaurus",
+      "pull request",
+      "merge request",
+      "code review",
+      "smart contract"
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

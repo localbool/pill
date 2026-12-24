@@ -1,0 +1,434 @@
+/* The setup guide (src/onboarding): the owner-approved prototype's rhythm in the app's own tokens. Every rule is scoped
+   under `.onb` (the guide's frame) or names an `onb-` class, so nothing here reaches the app's own `.btn`, `.seg`,
+   `.rail`, `.sb`, `.ask`, `.sheet` or `.cp`. Surfaces separate by tone step; primary is the inverted pill; the
+   only colour is the logo's and the Pill Pals'; its switch is the kit's (`.u-switch`). Dark and Light are the app's (`data-mode` on `.scr`). */
+
+/* The guide scrolls itself, so the notch's room is a border (outside the scroll box, in its border-box height), never a
+   padding that scrolls away and lets the guide pass under the status bar. */
+.onbw{position:fixed;inset:0;z-index:20;box-sizing:border-box;height:var(--app-h,min(100%,100dvh));border-top:var(--u-safe-t) solid var(--ground);top:var(--vv-top,0px);overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-color:var(--line) var(--ground);background:var(--ground);color:var(--text);-webkit-overflow-scrolling:touch}
+.onb{--onb-sans:var(--pd-sans,"Instrument Sans",ui-sans-serif,system-ui,sans-serif);--onb-mono:var(--pd-mono,"JetBrains Mono",ui-monospace,monospace);--onb-step:var(--control-g);--onb-surf:var(--ground);--onb-ease:cubic-bezier(.16,1,.3,1);
+  position:relative;display:flex;flex-direction:column;min-height:100%;box-sizing:border-box;background:var(--ground);color:var(--text);font:var(--t-ui);-webkit-font-smoothing:antialiased;outline:none}
+.onb *,.onb *::before,.onb *::after{box-sizing:border-box}
+.onb :is(h1,h2,h3,p,ul,ol,dl,dd){margin:0;padding:0}
+.onb :is(ul,ol){list-style:none}
+/* No weight of its own (`:where`): the app's `.btn` and `.ib` inside the guide (its sign-in, provider and pairing panels)
+   keep their own colours and type. */
+:where(.onb :is(button,input,textarea)){font:inherit;color:inherit;margin:0}
+.onb button{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.onb a{color:inherit}
+.onb :focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.onb .onb-h:focus{outline:none}
+.onb .onb-vh{position:absolute;inset-inline-start:0;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.onb .num{font-variant-numeric:tabular-nums}
+.onb .onb-ic{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.onb .onb-ic.s{width:14px;height:14px;stroke-width:2}
+.onb .pg{flex:none;width:16px;height:16px;color:var(--text-2)}
+
+/* ---------- controls ---------- */
+.onb .onb-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--onb-step);color:var(--text);font:var(--t-ui);white-space:nowrap;text-decoration:none}
+.onb .onb-btn:hover{opacity:.84}
+.onb .onb-btn:active{transform:translateY(1px)}
+.onb .onb-btn.pri{background:var(--button);color:var(--on-button)}
+.onb .onb-btn.q{background:none;color:var(--text-2)}
+.onb .onb-btn.q:hover{opacity:1;color:var(--text)}
+.onb .onb-btn.sm{height:28px;padding:0 10px}
+.onb .onb-btn:is([aria-disabled="true"],:disabled){opacity:.5;cursor:default}
+.onb .onb-btn:is([aria-disabled="true"],:disabled):active{transform:none}
+.onb .onb-ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:var(--onb-step);color:var(--text-2)}
+.onb button.onb-ib:hover{color:var(--text)}
+.onb .onb-lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;text-decoration:none}
+.onb .onb-lk:hover{color:var(--text)}
+.onb .onb-lk.u{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px;white-space:normal;text-align:start}
+.onb .onb-chip{display:inline-flex;align-items:center;gap:6px;flex:none;max-width:100%;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--onb-step);color:var(--text);font:var(--t-ui);white-space:nowrap}
+.onb button.onb-chip:hover{opacity:.84}
+.onb .onb-chip[aria-pressed="true"]{background:var(--button);color:var(--on-button)}
+.onb .onb-chip[aria-disabled="true"]{background:none;padding-left:0;color:var(--text-2);cursor:default;opacity:1}
+.onb .onb-chips{display:flex;flex-wrap:wrap;gap:8px}
+
+.onb .onb-seg{display:inline-flex;flex:none;max-width:100%;padding:2px;border-radius:999px;background:var(--onb-step)}
+.onb .onb-seg>[data-slot="segmented-control-item"]{display:grid;place-items:center;min-width:0;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.onb .onb-seg>[data-slot="segmented-control-item"]:hover{color:var(--text)}
+.onb .onb-seg>[data-slot="segmented-control-item"][aria-checked="true"]{background:var(--onb-surf);color:var(--text);font:var(--t-name)}
+.onb .onb-seg>[data-slot="segmented-control-item"]:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+
+
+.onb .onb-in{display:block;width:100%;height:40px;padding:0 16px;border:0;border-radius:999px;background:var(--onb-step);color:var(--text);font:var(--t-read)}
+.onb .onb-in::placeholder{color:var(--text-2);opacity:1}
+.onb .onb-lab{display:block;margin:0 0 8px;font:var(--t-ui);color:var(--text-2)}
+.onb .onb-field{display:grid;max-width:328px}
+.onb .onb-status{min-height:20px;margin-top:6px;font:var(--t-ui);color:var(--text-2)}
+.onb .onb-fault{color:var(--fault)}
+.onb .onb-wait{color:var(--text-2);animation:onb-pulse 1.6s ease-in-out infinite}
+@keyframes onb-pulse{50%{opacity:.4}}
+
+/* ---------- top bar ---------- */
+.onb .onb-bar{display:flex;align-items:center;gap:24px;width:100%;height:56px;max-width:1208px;margin:0 auto;padding:0 24px}
+.onb .onb-logo{display:block;flex:none;padding:8px 8px 8px 0;border:0;border-radius:8px;background:none}
+/* The lockup in the app's own `.wmk`: one drawing for Dark, one for Light, at the brand's 120px. */
+.onb .onb-logo .wmk{display:block;margin:0;padding:0;border-radius:0}
+.onb .onb-logo .wmk>svg{display:block;width:120px;height:auto;pointer-events:none}
+.onb .onb-logo .wmk>svg:last-child,.scr[data-mode="paper"] .onb .onb-logo .wmk>svg:first-child{display:none}
+.scr[data-mode="paper"] .onb .onb-logo .wmk>svg:last-child{display:block}
+.onb .onb-steps{display:flex;align-items:center;gap:4px;min-width:0}
+.onb .onb-st{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;text-decoration:none}
+.onb .onb-st:hover{color:var(--text)}
+.onb .onb-st[aria-current="step"]{background:var(--onb-step);color:var(--text);font:var(--t-name)}
+.onb .onb-bar-r{display:flex;align-items:center;gap:20px;margin-left:auto}
+.onb .onb-menu-b,.onb .onb-prog{display:none}
+
+/* ---------- stage: the step being worked on, and Pill beside it ---------- */
+.onb .onb-stage{display:grid;grid-template-columns:minmax(0,432px) minmax(0,1fr);column-gap:56px;align-items:start;width:100%;max-width:1208px;margin:0 auto;padding:0 24px 40px;
+  --onb-desk-h:112px;--onb-win-h:clamp(432px,calc(var(--app-h,100dvh) - 276px),580px)}
+.onb .onb-pane{display:flex;flex-direction:column;min-width:0}
+.onb .onb-band{display:flex;align-items:flex-end;flex:none;height:var(--onb-desk-h);padding-bottom:24px}
+.onb .onb-body{flex:none;min-height:296px}
+.onb .onb-h{font:600 28px/34px var(--onb-sans);letter-spacing:-.02em;text-wrap:balance}
+.onb .onb-lede{margin-top:12px;max-width:44ch;font:400 16px/26px var(--onb-sans);text-wrap:pretty}
+.onb .onb-note{margin-top:8px;max-width:52ch;font:var(--t-read);color:var(--text-2);text-wrap:pretty}
+.onb .onb-try{margin-top:28px}
+.onb .onb-try+.onb-try{margin-top:20px}
+.onb .onb-try .onb-note{margin-top:12px}
+.onb .onb-try+.onb-note{margin-top:16px}
+.onb .onb-try.g{display:grid;gap:16px;justify-items:start}
+.onb .onb-acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:32px}
+.onb .onb-acts .onb-why{flex-basis:100%;font:var(--t-ui);color:var(--text-2)}
+.onb .onb-after{margin-top:16px}
+.onb .onb-lanes{display:flex;align-items:center;gap:4px;height:32px}
+.onb .onb-lanes i{display:block;width:28px;height:4px;border-radius:999px;background:var(--line)}
+.onb .onb-lanes i.d{background:var(--text-2)}
+.onb .onb-lanes i.c{background:var(--text)}
+.onb .onb-toc{display:grid;max-width:328px}
+.onb .onb-toc a{display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:10px;align-items:center;min-height:36px;border-radius:8px;color:var(--text);font:var(--t-ui);text-decoration:none}
+.onb .onb-toc a:hover span+span{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.onb .onb-toc .num{color:var(--text-2);font:var(--t-time)}
+
+.onb .onb-side{position:sticky;top:0;display:flex;flex-direction:column;min-width:0}
+.onb .onb-desk{display:flex;align-items:flex-end;justify-content:flex-end;gap:12px;flex:none;height:var(--onb-desk-h);padding:0 28px;overflow:visible}
+.onb .onb-wrap{position:relative}
+.onb .onb-foot{display:flex;align-items:center;gap:12px;min-height:32px;margin-top:12px;font:var(--t-time);color:var(--text-2)}
+
+/* ---------- the miniature: the app's Compact frame, small (decoration: nothing in it is the app's own control) ---------- */
+.onb .onb-mini{display:grid;grid-template-columns:44px 172px minmax(0,1fr);height:var(--onb-win-h);border-radius:12px;background:var(--panel);overflow:hidden;--onb-step:var(--control);--onb-surf:var(--panel);font:var(--t-ui)}
+.onb .onb-rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0 10px}
+.onb .onb-rl{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--text-2)}
+.onb button.onb-rl:hover,.onb .onb-rl[aria-current="true"]{color:var(--text)}
+.onb .onb-rail .onb-sp,.onb .onb-cpr .onb-sp,.onb .onb-foot .onb-sp{flex:1}
+.onb .onb-sb{display:flex;flex-direction:column;min-width:0;padding:10px 8px 8px 2px}
+.onb .onb-sbh{display:flex;align-items:center;gap:4px;height:32px;margin-bottom:6px;padding-left:8px;font:600 14px/20px var(--onb-sans)}
+.onb .onb-sbh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit}
+.onb .onb-sbh .onb-ib{width:26px;height:26px;background:none}
+.onb .onb-mr{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--text-2);font:var(--t-ui);text-align:start}
+.onb .onb-mr span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.onb button.onb-mr:hover{color:var(--text)}
+.onb .onb-mr[aria-current="page"]{background:var(--onb-step);color:var(--text)}
+.onb .onb-mr .n{margin-left:auto;color:var(--text);font:var(--t-time)}
+.onb .onb-sbs{display:flex;align-items:center;justify-content:space-between;height:28px;margin-top:12px;padding:0 6px 0 8px;font:var(--t-time);color:var(--text-2)}
+.onb .onb-sbe{padding:2px 8px;font:var(--t-time);color:var(--text-2)}
+.onb .onb-sbf{display:flex;align-items:center;gap:8px;height:32px;margin-top:auto;padding:0 8px;color:var(--text-2)}
+.onb .onb-sbf span:not(.onb-av){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.onb .onb-av{display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;background:var(--onb-step);color:var(--text);font:600 11px/1 var(--onb-sans)}
+
+.onb .onb-mm{display:flex;flex-direction:column;min-width:0;min-height:0;margin:6px 6px 6px 0;border-radius:8px;background:var(--ground);--onb-step:var(--control-g);--onb-surf:var(--ground)}
+.onb .onb-mh{display:flex;align-items:center;gap:8px;flex:none;height:48px;padding:0 12px 0 16px}
+.onb .onb-mh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 15px/20px var(--onb-sans)}
+.onb .onb-mb{flex:1;min-height:0;overflow:auto;padding:4px 16px 12px;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
+.onb .onb-gh{display:flex;align-items:center;gap:8px;margin:14px 0 4px;font:var(--t-time);color:var(--text-2)}
+.onb .onb-gh:first-child{margin-top:2px}
+.onb .onb-li{display:flex;align-items:center;gap:10px;min-height:34px}
+.onb .onb-li b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-ui);color:var(--text)}
+.onb .onb-li small{flex:none;font:var(--t-time);color:var(--text-2)}
+.onb .onb-li .rk{flex:none;width:12px;color:var(--text-2);font:var(--t-time)}
+.onb .onb-empty{padding:24px 0;color:var(--text-2);font:var(--t-read)}
+.onb .onb-empty b{display:block;color:var(--text);font:var(--t-name)}
+
+.onb .onb-cp{flex:none;margin:0 12px 12px;padding:8px 8px 8px 12px;border-radius:12px;background:var(--control-g);--onb-step:var(--control);--onb-surf:var(--control-g)}
+.onb .onb-cpt{display:block;width:100%;min-height:28px;padding:4px 0;border:0;background:none;color:var(--text-2);font:var(--t-read);outline-offset:4px}
+.onb textarea.onb-cpt{min-height:66px;resize:none;color:var(--text)}
+.onb .onb-cpr{display:flex;align-items:center;gap:4px;margin-top:2px}
+.onb .onb-cpr .onb-ib{width:28px;height:28px;background:none}
+.onb .onb-cpr .onb-snd{background:var(--button);color:var(--on-button)}
+.onb .onb-cpr .onb-snd:is([aria-disabled="true"],:disabled){background:var(--onb-step);color:var(--text-2);cursor:default}
+.onb .onb-cpr .onb-chip{height:28px;padding:0 10px}
+.onb .onb-tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;background:var(--onb-step);color:var(--text-2);font:var(--t-time)}
+.onb .onb-menu{display:grid;gap:2px;margin:0 12px 6px;padding:6px;border-radius:12px;background:var(--control-g);--onb-step:var(--control)}
+.onb .onb-menu button{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--text);font:var(--t-ui);text-align:start}
+.onb .onb-menu button:hover{background:var(--onb-step)}
+.onb .onb-menu small{margin-left:auto;font:var(--t-time);color:var(--text-2)}
+
+.onb .onb-ask{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;margin-top:6px;padding:10px 10px 10px 12px;border-radius:12px;background:var(--control-g);--onb-step:var(--control)}
+.onb .onb-ask b{display:block;font:var(--t-name)}
+.onb .onb-ask small{display:block;font:var(--t-time);color:var(--text-2)}
+.onb .onb-ask .ar{display:flex;gap:4px}
+.onb .onb-ask.done{background:none;padding-block:6px}
+.onb .onb-ask.done b{font:var(--t-ui);color:var(--text-2)}
+.onb .onb-msg{margin-top:12px;max-width:92%;font:var(--t-read)}
+.onb .onb-msg b{display:block;font:var(--t-name)}
+.onb .onb-msg.me{margin-left:auto;width:fit-content;padding:8px 12px;border-radius:12px;background:var(--control-g)}
+.onb .onb-msg .onb-wait{font:var(--t-ui)}
+
+.onb .onb-fact{display:flex;align-items:center;gap:10px;min-height:34px;color:var(--text)}
+.onb .onb-fact .onb-ic{color:var(--text-2)}
+.onb .onb-who{display:grid;grid-template-columns:24px 84px minmax(0,1fr) auto;column-gap:10px;align-items:center;min-height:44px}
+.onb .onb-who .trk{display:flex;align-items:center;gap:4px;height:4px;border-radius:999px}
+.onb .onb-who .trk i{display:block;flex:1;max-width:44px;height:4px;border-radius:999px;background:var(--line)}
+.onb .onb-who .trk i.k{background:var(--text)}
+.onb .onb-who small{font:var(--t-time);color:var(--text-2)}
+
+.onb .onb-rr{display:grid;grid-template-columns:30px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:52px}
+.onb .onb-rr b{display:block;font:var(--t-name)}
+.onb .onb-rr small{display:block;font:var(--t-time);color:var(--text-2);text-wrap:pretty}
+.onb .onb-rr .onb-chip{height:28px;padding:0 10px;color:var(--text-2)}
+.onb .onb-rr .onb-tag{gap:6px}
+.onb .onb-rr .onb-tag .pg{width:12px;height:12px}
+
+/* the phone: the same Pill in the Dock frame */
+.onb .onb-mini.ph{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+.onb .onb-mini.ph .onb-rail,.onb .onb-mini.ph .onb-sb{display:none}
+.onb .onb-mini.ph .onb-mm{margin:0;border-radius:0}
+.onb .onb-dock{display:none}
+.onb .onb-mini.ph .onb-dock{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px 8px 10px;background:var(--ground)}
+.onb .onb-dock :is(span,button){display:grid;justify-items:center;gap:2px;padding:4px 0;border:0;background:none;color:var(--text-2);font:500 11px/14px var(--onb-sans)}
+.onb .onb-dock [aria-current="true"]{color:var(--text)}
+/* The phone at 1:2 over the window's right, its top below the assistant's greeting (two lines at the desktop's width);
+   never narrower than its scan frame needs (a short desktop window gives it less height). */
+.onb .onb-phone{position:absolute;right:28px;bottom:-20px;width:auto;min-width:200px;aspect-ratio:1/2;height:min(436px,calc(var(--onb-win-h) - 144px));padding:8px;border-radius:36px;background:var(--line);outline:6px solid var(--ground)}
+.onb .onb-phone .onb-mini{height:100%;border-radius:28px;background:var(--ground)}
+.onb .onb-phone .onb-mh{height:52px;padding-top:8px}
+.onb .onb-pstate{display:grid;align-content:center;justify-items:center;gap:8px;height:100%;padding:0 20px;border-radius:28px;background:var(--ground);text-align:center}
+.onb .onb-pstate b{font:var(--t-title)}
+.onb .onb-pstate p{font:var(--t-read);color:var(--text-2);text-wrap:balance}
+.onb .onb-finder{position:relative;width:132px;height:132px;margin-bottom:8px;color:var(--text-2)}
+.onb .onb-finder i{position:absolute;width:28px;height:28px;border:2px solid currentColor}
+.onb .onb-finder i:nth-child(1){top:0;left:0;border-right:0;border-bottom:0;border-top-left-radius:10px}
+.onb .onb-finder i:nth-child(2){top:0;right:0;border-left:0;border-bottom:0;border-top-right-radius:10px}
+.onb .onb-finder i:nth-child(3){bottom:0;left:0;border-right:0;border-top:0;border-bottom-left-radius:10px}
+.onb .onb-finder i:nth-child(4){bottom:0;right:0;border-left:0;border-top:0;border-bottom-right-radius:10px}
+.onb .onb-solo{display:grid;justify-items:start}
+.onb .onb-solo .onb-phone{position:relative;right:auto;bottom:auto;outline:0;height:472px}
+
+/* ---------- setup pieces in the left pane ---------- */
+.onb .onb-opts{display:grid;gap:2px;max-width:328px;padding:0;background:none;border-radius:0}
+.onb .onb-opts>[data-slot="segmented-control-item"]{display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:10px;align-items:center;justify-items:start;min-height:32px;padding:0 12px 0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);text-align:start;cursor:pointer}
+.onb .onb-opts>[data-slot="segmented-control-item"]:hover{color:var(--text)}
+.onb .onb-opts>[data-slot="segmented-control-item"] .onb-ic{visibility:hidden}
+.onb .onb-opts>[data-slot="segmented-control-item"][aria-checked="true"]{background:var(--onb-step);color:var(--text);font:var(--t-name)}
+.onb .onb-opts>[data-slot="segmented-control-item"][aria-checked="true"] .onb-ic{visibility:visible}
+.onb .onb-opts>[data-slot="segmented-control-item"] small{grid-column:2;font:var(--t-time);color:var(--text-2)}
+.onb .onb-opts.two>[data-slot="segmented-control-item"]{min-height:48px;padding-block:6px;border-radius:12px;row-gap:0}
+.onb .onb-opts.two>[data-slot="segmented-control-item"] .onb-ic{grid-row:1/3}
+
+.onb .onb-grp{margin-top:24px}
+.onb .onb-grp>.onb-lab{margin-bottom:4px}
+.onb .onb-hr{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:48px;padding:8px 12px;border-radius:12px}
+/* Open: a card, the same 12 on every side, so its header stands where it stood closed. */
+.onb .onb-hr.open{background:var(--panel);--onb-step:var(--control);--onb-surf:var(--panel);padding-block:12px}
+.onb .onb-hr+.onb-hr{margin-top:2px}
+.onb .onb-hb{display:block;min-width:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start}
+.onb .onb-hr .nm{display:block;font:var(--t-name)}
+.onb .onb-hr .st2{display:block;font:var(--t-time);color:var(--text-2)}
+/* A row's words in the fault colour where they say what stops it (a provider or sign-in off, pill-router's fault): the
+   row's own grey above outweighs `.onb .onb-fault`. */
+.onb .onb-hr .st2.onb-fault{color:var(--fault)}
+.onb .onb-hr .ok{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 4px;color:var(--text);font:var(--t-ui)}
+.onb .onb-hx{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin-top:16px}
+.onb .onb-hx>p{font:var(--t-ui);color:var(--text-2);text-wrap:pretty}
+.onb .onb-hx .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.onb .onb-hx .onb-seg>[data-slot="segmented-control-item"]{height:24px;padding:0 10px}
+.onb .onb-kv{display:grid;max-width:432px}
+.onb .onb-kv>div{display:grid;grid-template-columns:88px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:36px}
+.onb .onb-kv dt{color:var(--text-2);font:var(--t-ui)}
+.onb .onb-kv dd{min-width:0;font:var(--t-ui);overflow-wrap:anywhere}
+
+.onb .onb-relay{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:48px;margin-top:24px;padding:6px 12px;border-radius:12px;background:var(--panel)}
+.onb .onb-relay b{display:block;font:var(--t-name)}
+.onb .onb-relay small{display:block;font:var(--t-time);color:var(--text-2)}
+.onb .onb-relay.onb-way{margin-top:8px}
+.onb .onb-relay .onb-fault{grid-column:1/-1;margin-top:4px;font:var(--t-time)}
+.onb .onb-pairw{margin-top:8px;padding:12px;border-radius:12px;background:var(--panel);--onb-step:var(--control);--onb-surf:var(--panel)}
+.onb .onb-pairw .pqr{width:132px;height:132px;border-radius:8px;background:#F4F4F1}
+.onb .onb-pairw .ppr{display:grid;grid-template-columns:132px minmax(0,1fr);column-gap:16px;align-items:start}
+.onb .onb-pairw .pplk .pcm{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.onb .onb-pairw .pplk .pcm>code{flex:1;display:block;min-width:0;max-height:54px;overflow:hidden;font:400 12px/18px var(--onb-mono);color:var(--text-2);overflow-wrap:anywhere}
+.onb .onb-pairw .pplk .pcm>.ib{width:32px;height:32px}
+.onb .onb-pairw .pwt{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.onb .onb-dev{display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:10px;align-items:center;min-height:36px;padding:0 12px;color:var(--text)}
+.onb .onb-dev small{font:var(--t-time);color:var(--text-2)}
+.onb .onb-dev .onb-ic{color:var(--text-2)}
+.onb .onb-prompt{position:relative;margin-top:20px;padding:14px 16px;border-radius:12px;background:var(--panel);--onb-step:var(--control)}
+.onb .onb-prompt pre{margin:0;max-height:296px;overflow:auto;padding-right:8px;scrollbar-gutter:stable;scrollbar-color:var(--line) transparent;font:var(--t-code,400 13px/20px var(--onb-mono));white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);user-select:text;-webkit-user-select:text}
+/* Copy prompt's row: the global `.row` (a list row) would give it a row's height, inset and one line, setting Copy
+   prompt in from the prompt's edge, close to the card's foot on a touch screen, and its status past the card's edge on a
+   phone, and a row's hover fill behind it. Its own height, no inset, no fill, and words that wrap here. */
+.onb .onb-prompt .row{display:flex;align-items:center;flex-wrap:wrap;gap:12px;height:auto;margin-top:12px;padding:0;white-space:normal;background:none}
+/* Its status beside Copy prompt, centred on the button's line: the block status's own room above it (`.onb-status`)
+   would set its words below that line. */
+.onb .onb-prompt .row .onb-status{min-height:0;margin-top:0;min-width:0}
+.onb .onb-ck{display:grid;gap:2px;margin-top:8px}
+.onb .onb-ck>li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:10px;align-items:center;min-height:40px;padding:4px 0}
+.onb .onb-ck b{display:block;font:var(--t-ui);color:var(--text)}
+.onb .onb-ck small{display:block;font:var(--t-time);color:var(--text-2)}
+.onb .onb-ck .onb-ic{color:var(--text-2)}
+.onb .onb-ck li.on>.onb-ic,.onb .onb-ck li.on b{color:var(--text)}
+.onb .onb-ck .sub{grid-column:2/-1;margin:4px 0 8px;min-width:0}
+/* A harness's way in under its checklist line: the same card as on the Harnesses step, the whole width of the list, never
+   set in under the line's words. The global `.sub` (a thread's subtitle) makes each child a no-wrap inline row, which set
+   the choice and its panel side by side: here they stand one above another, in the text's ink. */
+.onb .onb-ck .sub.onb-hx{grid-column:1/-1;display:grid;margin:8px 0 12px;padding:12px;border-radius:12px;background:var(--panel);--onb-step:var(--control);--onb-surf:var(--panel);color:inherit}
+.onb .onb-ck .sub.onb-hx>.onb-real{align-items:stretch;white-space:normal}
+
+/* ---------- the app's own setup controls, held inside the guide ---------- */
+.onb .onb-real{min-width:0}
+.onb .onb-real .stk{min-width:0}
+
+/* ---------- the stage and the miniature ease between widths ---------- */
+.onb .onb-stage{transition:grid-template-columns .7s var(--onb-ease),column-gap .7s var(--onb-ease)}
+.onb .onb-mini{transition:height .7s var(--onb-ease),grid-template-columns .7s var(--onb-ease)}
+
+/* ---------- phone menu ---------- */
+.onb .onb-sheet{position:fixed;inset:0;z-index:2;display:grid;align-items:end;background:var(--scrim,rgba(0,0,0,.5))}
+.onb .onb-sheet-in{display:grid;gap:4px;padding:12px 16px calc(16px + var(--u-safe-b,0px));border-radius:16px 16px 0 0;background:var(--panel);box-shadow:0 -6px 20px rgba(0,0,0,.2);--onb-step:var(--control);--onb-surf:var(--panel)}
+.onb .onb-sheet .onb-st{justify-content:flex-start;width:100%;height:44px;padding:0 12px;border-radius:12px}
+.onb .onb-sheet .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:0 0 0 12px}
+.onb .onb-sheet .onb-seg>[data-slot="segmented-control-item"]{height:40px;padding:0 14px}
+.onb .onb-sheet .onb-lk{min-height:44px;padding-left:12px}
+.onb .onb-sheet .row>span{font:var(--t-ui);color:var(--text-2)}
+
+/* ---------- widths ---------- */
+@media (max-width:1099px){
+  .onb .onb-bar{flex-wrap:wrap;height:auto;row-gap:0}
+  .onb .onb-steps{order:3;flex-basis:100%;height:44px;overflow-x:auto;scrollbar-width:none}
+  .onb .onb-stage{grid-template-columns:minmax(0,1fr);row-gap:8px;--onb-win-h:520px;--onb-desk-h:112px}
+  .onb .onb-pane{max-width:640px}
+  .onb .onb-band{height:auto;min-height:48px;padding:8px 0 16px}
+  .onb .onb-band:empty{min-height:24px;padding:0}
+  .onb .onb-body{min-height:0}
+  .onb .onb-side{position:static}
+  .onb .onb-desk{justify-content:flex-start;padding:0 20px}
+  /* The window is shorter and wider here (520px, the greeting on one line): the phone still starts below it. */
+  .onb .onb-phone{height:min(400px,calc(var(--onb-win-h) - 120px))}
+}
+@media (max-width:699px){
+  .onb .onb-bar{flex-wrap:nowrap;height:56px;padding:0 16px}
+  .onb .onb-steps,.onb .onb-bar-r{display:none}
+  .onb .onb-menu-b{display:grid;width:44px;height:44px;margin-left:auto;background:none;color:var(--text)}
+  .onb .onb-prog{display:flex;align-items:center;gap:12px;height:28px;padding:0 16px;color:var(--text-2)}
+  .onb .onb-prog .onb-lanes{height:28px}
+  .onb .onb-stage{padding:0 16px 0;--onb-win-h:540px;--onb-desk-h:104px}
+  /* The pane's parts stand in the stage itself, in one column with the miniature after them. */
+  .onb .onb-pane{display:contents}
+  .onb .onb-band{order:1}
+  .onb .onb-body{order:2}
+  /* The actions follow the step's own words, before Pill's miniature: in the flow, never a bar over the page, so no
+     control of the step ever sits under them (a sticky bar covered the agent step's Copy prompt at 390px). */
+  .onb .onb-acts{order:3;margin-top:24px;padding-bottom:4px}
+  .onb .onb-after{order:4}
+  .onb .onb-side{order:5;margin-top:16px;padding-bottom:calc(24px + var(--u-safe-b,0px))}
+  .onb .onb-acts .onb-btn.pri{flex:1}
+  .onb .onb-h{font:600 24px/30px var(--onb-sans)}
+  .onb .onb-band{min-height:0;padding:12px 0 16px}
+  .onb .onb-band:empty{min-height:12px;padding:0}
+  .onb .onb-pairw .ppr{grid-template-columns:minmax(0,1fr);row-gap:12px}
+  .onb .onb-desk{padding:0 16px;gap:8px}
+  .onb .onb-foot{flex-wrap:wrap}
+  .onb .onb-ask{grid-template-columns:minmax(0,1fr);row-gap:8px}
+}
+/* A finger: every target 44px (a segmented control's part 38px), as the app's own floor. */
+@media (pointer:coarse){
+  .onb :is(.onb-btn,.onb-chip,.onb-in,.onb-st,.onb-lk,.onb-ib,.onb-hb,.onb-logo,.onb-toc a){min-height:44px}
+  .onb .onb-lk{min-width:44px;justify-content:center}
+  .onb .onb-lk.u{justify-content:flex-start}
+  .onb .onb-pairw .pplk .pcm>.ib{width:44px;height:44px}
+  .onb :is(.onb-btn.sm,.onb-cpr .onb-chip,.onb-rr .onb-chip){min-height:44px}
+  .onb .onb-hr .onb-btn.sm{padding-inline:16px}
+  .onb .onb-ib{min-width:44px}
+  .onb .onb-seg>[data-slot="segmented-control-item"],.onb .onb-hx .onb-seg>[data-slot="segmented-control-item"]{height:40px}
+  .onb .onb-opts>[data-slot="segmented-control-item"]{min-height:44px}
+  .onb .onb-hr{min-height:56px}
+  .onb :is(.onb-mini .onb-mr,.onb-mini .onb-rl,.onb-menu button,.onb-dock button){min-height:44px}
+  .onb .onb-ask .onb-btn.sm{min-height:44px}
+  .onb .onb-rl{min-width:44px}
+}
+
+/* The ways back into the guide, outside it (Settings, Home's card): a finger's 44px. */
+@media (pointer:coarse){.onb-open-guide{min-height:44px;min-width:44px}}
+
+@media (prefers-reduced-motion:reduce){
+  .onb *,.onb *::before,.onb *::after{transition:none !important;animation:none !important}
+}
+
+/* ---------- pill-router, under Advanced on Harnesses: its row, and its connect form in place ---------- */
+.onb .onb-pr .pg{color:var(--text-2)}
+/* pill-router's name and how it stands: a plain block, not a button, so never a finger's 44 under a finger (`.onb-hb`
+   above): the row centres the pair on its icon and Connect, where a 44 box would leave its two lines at the box's top. */
+.onb .onb-pr>.onb-hb{min-height:0}
+.onb .onb-prf{display:grid;gap:12px;min-width:0}
+.onb .onb-prf .onb-field{max-width:432px}
+.onb .onb-prf .onb-cd{font:var(--t-code,400 13px/20px var(--onb-mono))}
+.onb .onb-prf .onb-prw{margin-top:6px;font:var(--t-time);overflow-wrap:anywhere}
+/* Connect's row: the global `.row` (a list row) would give it a row's height, inset and one line, setting Connect in
+   from the fields above it, its 44px under a finger past the row's foot, the status past the panel's edge, and a row's
+   hover fill behind Connect. */
+.onb .onb-prf .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;height:auto;padding:0;white-space:normal;background:none}
+.onb .onb-prf .onb-prs{min-width:0;font:var(--t-ui);color:var(--text-2);overflow-wrap:anywhere}
+.onb .onb-prf .onb-prs.onb-fault{color:var(--fault)}
+.onb .onb-hr>.onb-fault.onb-hx{margin-top:6px;font:var(--t-time)}
+.onb .onb-real>.onb-pra{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.onb .onb-real>.onb-prst{font:var(--t-ui);color:var(--text-2);text-wrap:pretty}
+.onb .onb-real>.onb-prst.onb-fault{color:var(--fault)}
+
+/* ---------- a harness's way in, on both steps: the choice, then its panel, one column 16 apart ---------- */
+.onb .onb-hx>.onb-real{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;width:100%;min-width:0}
+.onb .onb-hx>.onb-real>:is(.onb-seg,.onb-btn){justify-self:start}
+.onb .onb-hx>.onb-real>.stk{max-width:none}
+/* The panel's rows: no room of their own over the first or under the last, so the gaps above are what is seen. */
+.onb .onb-hx :is(.hx-api,.acx-acct)>.acx-rows>li:first-child>.u-row{min-height:var(--u-tap);padding-block-start:0}
+.onb .onb-hx :is(.hx-api,.acx-acct)>.acx-rows>li:last-child>.u-row{min-height:var(--u-tap);padding-block-end:0}
+.onb .onb-hx .hx-api>.u-set-none{min-height:0}
+/* Settings' older field and button tones here a panel's step, the card's: their own is a page's, which is this card's
+   very colour, so a field, Cancel and a device code had no fill at all. */
+.onb .onb-hx .acx{--ctl:var(--control);--step:var(--control);--surf:var(--panel)}
+/* A sheet's button with nothing to send yet: no fill of its own, so the page to open is the one primary. */
+.onb .onb-hx .stf>.stfa>.btn.pri:disabled{background-color:var(--control);color:var(--text-2);opacity:1;cursor:default}
+.onb .onb-hx .acx-acct>.acx-dev{padding-block:0}
+/* Settings' forms (the sign-in's, a provider's) in the guide's narrow pane: one column, a field's name over it and the
+   field the whole width, never Settings' label column beside it, which left the field a sliver at 432 and at 390. The
+   weights are over the kit's own field rules (forms.css, accounts.css, app.css), which are Settings' measures. */
+.onb .onb-hx .stf{grid-template-columns:minmax(0,1fr);gap:16px;width:100%;max-width:none}
+.onb .onb-hx .stf .stfb{grid-template-columns:minmax(0,1fr);gap:16px}
+.onb .onb-hx .stf .stfr{grid-template-columns:minmax(0,1fr);row-gap:6px;align-items:start;min-height:0}
+.onb .onb-hx .stf .stfr>.ilb,.onb .onb-hx .stf .stfr .kl{min-height:0}
+.onb .onb-hx .stf .stfr>.ilb{flex-wrap:wrap}
+.onb .onb-hx .stf .stfv{width:100%}
+.onb .onb-hx .stf .stfv>:is(.fld,.sel):is(.fld,.sel){flex:1 1 100%;box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+.onb .onb-hx .stf .stfv>.sel.pd-sel.pd-sel>select{width:100%;max-width:100%;border:0;background-color:var(--control)}
+/* The harnesses a provider serves: the board's own `.chips` (hidden until its container is wide) hid every one of them. */
+.onb .onb-hx .stf .chips.pks{display:flex;flex-wrap:wrap;gap:8px}
+.onb .onb-hx .stf .pks.pks .chip.chip.chip{height:32px;margin:0;padding:0 12px;border:0}
+/* Get a key: its words on the fields' edge. */
+.onb .onb-hx .stf .acx-keys{justify-content:flex-start;padding-inline:0}
+.onb .onb-hx .stf .fld>input{width:100%;min-width:0;height:100%}
+/* As high as the guide's own fields (`.onb-in`): 40, and a finger's 44. */
+.onb .onb-hx .stf .fld.fld.fld,.onb .onb-hx .stf .sel.pd-sel.pd-sel>select{height:40px}
+@media (pointer:coarse){
+  .onb .onb-hx .stf .fld.fld.fld,.onb .onb-hx .stf .sel.pd-sel.pd-sel>select,.onb .onb-hx .stf .pks.pks .chip.chip.chip{height:44px}
+  .onb .onb-hx .stf .pks.pks .chip.chip.chip{padding:0 16px}
+}
+.onb .onb-hx .stf :is(.acx-url,.q,.why,.kl){min-width:0;overflow-wrap:anywhere}
+.onb .onb-hx .stf .psx[open]{gap:12px}
+.onb .onb-hx .stf .psx>.psxb{grid-template-columns:minmax(0,1fr);gap:16px}
+.onb .onb-hx .stf .psx>summary{max-width:100%}
+/* A browser sign-in: the provider's page, then the address it lands on under it, each whole. */
+.onb .onb-hx .acx .acx-open{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.onb .onb-hx .acx .acx-open>.btn.acx-go{justify-self:start;max-width:100%}
+.onb .onb-hx .acx .acx-open>.fld{box-sizing:border-box;width:100%;max-width:100%}
+.onb .onb-hx .acx .acx-code{min-width:0;max-width:100%;overflow-wrap:anywhere}
+@media (max-width:699px){
+  .onb .onb-hx .acx .acx-open>.btn.acx-go{justify-self:stretch}
+}
+/* How a sign-in stands and its button: together at the row's end, on two lines rather than past the card. */
+.onb .onb-hx .acx .acx-rows .acx-state .u-row-e>.u-set-acts{flex-wrap:wrap;justify-content:flex-end}
+
+/* ---------- Advanced: folded, how pill-router stands beside its name once it is connected ---------- */
+.onb .onb-adv{margin-top:4px}
+.onb .onb-adv .onb-lk{max-width:100%}
+.onb .onb-adv .onb-tag{margin-inline-start:4px}

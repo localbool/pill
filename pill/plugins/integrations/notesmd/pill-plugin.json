@@ -1,0 +1,72 @@
+{
+  "spec": 1,
+  "id": "dev.pill.notesmd",
+  "name": "NotesMD",
+  "display_name": "Local Notes",
+  "aliases": ["Obsidian"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "A folder of notes, such as an Obsidian vault",
+  "about": "Works on the plain note files on disk, so your notes stay in the folder and app you already use.",
+  "tags": ["notes", "markdown", "obsidian", "vault", "knowledge", "journal", "second-brain"],
+  "setup_url": "https://github.com/Yakitrak/notesmd-cli#readme",
+  "setup_note": "Nothing to sign in to: register the vault folder with add-vault.",
+  "category": "files_documents",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/Yakitrak/notesmd-cli",
+  "binary_name": "notesmd-cli",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.3.9",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/Yakitrak/notesmd-cli/releases/download/v0.3.9/notesmd-cli_0.3.9_darwin_all.tar.gz",
+      "darwin_x86_64": "https://github.com/Yakitrak/notesmd-cli/releases/download/v0.3.9/notesmd-cli_0.3.9_darwin_all.tar.gz",
+      "linux_x86_64": "https://github.com/Yakitrak/notesmd-cli/releases/download/v0.3.9/notesmd-cli_0.3.9_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/Yakitrak/notesmd-cli/releases/download/v0.3.9/notesmd-cli_0.3.9_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "ff52f51085896b039acccaa6e659cf71d0953240c1a66f0ca585dd18b1542b13",
+      "darwin_x86_64": "ff52f51085896b039acccaa6e659cf71d0953240c1a66f0ca585dd18b1542b13",
+      "linux_x86_64": "e0096bee0d21b3cf5e49d969632d7d4dff73f15764545b43db5ab0785205f053",
+      "linux_arm64": "e108f5bb4d3225ac8b42df3b15449b16a5728d48bfceace9bdfc1e7b8fd80e3f"
+    },
+    "asset_pattern": "notesmd-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "notesmd-cli",
+    "blocked_subcommands": [["open"], ["o"], ["daily"], ["d"]],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "NotesMD: search, print, create and move Markdown notes in Obsidian-style vaults.",
+    "recommend_when": "Use for a folder of Markdown notes such as an Obsidian vault: search, read, create, move or rename notes. Not for Notion or Confluence pages.",
+    "capability_tags": ["notes", "markdown", "obsidian", "vault", "search", "create", "move"],
+    "quick_examples": [
+      "notesmd-cli list-vaults --json",
+      "notesmd-cli search-content \"meeting\" --no-interactive --format json",
+      "notesmd-cli print \"Projects/Plan\""
+    ],
+    "safety_notes": [
+      "create, move and delete change vault files: confirm moves and deletes first.",
+      "On macOS, add-vault and remove-vault edit the Obsidian app's own vault list: confirm first.",
+      "open and daily, with their aliases o and d (both launch Obsidian through an obsidian:// link), are blocked."
+    ]
+  },
+  "subcategory": "docs_knowledge"
+}

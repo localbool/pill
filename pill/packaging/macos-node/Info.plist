@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>pill-node</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.pill.node</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Pill Node</string>
+	<key>CFBundleDisplayName</key>
+	<string>Pill Node</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>pill.dev uses Automation for computer use: agents switch apps and choose menu items faster, on this Mac, only when you let them.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>pill.dev's agents read and add calendar events on this Mac when you ask them to.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>pill.dev's agents read and add calendar events on this Mac when you ask them to.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>pill.dev's agents read and change files in your Desktop folder on this Mac when a thread works there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>pill.dev's agents read and change files in your Documents folder on this Mac when a thread works there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>pill.dev's agents read and change files in your Downloads folder on this Mac when a thread works there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>pill.dev's agents read and change files on external drives connected to this Mac when a thread works there.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>pill.dev's agents read and change files on network drives connected to this Mac when a thread works there.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>pill.dev's agents look up your contacts on this Mac when you ask them to.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>pill.dev uses the microphone on this Mac for dictation and calls you start.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>pill.dev's agents read and add reminders on this Mac when you ask them to.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>pill.dev's agents read and add reminders on this Mac when you ask them to.</string>
+</dict>
+</plist>

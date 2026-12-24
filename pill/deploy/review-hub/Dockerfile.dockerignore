@@ -1,0 +1,17 @@
+# The review hub's build context is pill/: only what the image builds from.
+**/target
+**/node_modules
+**/dist
+**/.DS_Store
+.git
+desktop
+e2e
+mobile/ios
+mobile/android
+mobile/build
+mobile/node_modules
+deploy/review-hub/node_modules
+deploy/review-hub/.wrangler
+# The review hub's local secrets and the reviewer link's QR (it holds the token), as .gitignore names them.
+deploy/review-hub/.dev.vars
+deploy/review-hub/review-link.png

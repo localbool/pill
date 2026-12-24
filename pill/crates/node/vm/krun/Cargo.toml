@@ -1,0 +1,57 @@
+# pill-vm-krun: runs one Linux microVM with libkrun for pill-node
+# (`pill/docs/microvm.md`, "pill-vm-krun"). One process per VM: libkrun's
+# `krun_start_enter` takes the process over, and Hypervisor.framework allows
+# one VM per process.
+#
+# A workspace of its own: it links libkrun (built by `libkrun.sh`, found
+# through `LIBKRUN_LIB_DIR`), which neither the pill workspace nor the node's
+# should need to build.
+
+[workspace]
+
+[package]
+name = "pill-vm-krun"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "pill-vm-krun"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows (internal pre-release): libkrun 2.0 through krun.dll
+# (build-windows.sh), the WHP probe, the network process's job object, the
+# standard streams, and the VMM's confinement (AppContainer profiles, ACEs,
+# the worker's job and attributes, orphaned profiles in the registry, the
+# user's and Windows' own folders; AF_UNIX for `try-confined`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

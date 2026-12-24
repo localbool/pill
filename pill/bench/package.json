@@ -1,0 +1,32 @@
+{
+  "name": "@pill/bench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PillBench: HiveBench (hive mind and token efficiency), WayBench (tool mastery and proactive judgment), WikiBench (Hive Wiki Review quality and cost), CheckInBench (Hive Check-In management quality and token efficiency) and AskBench (structured Inbox asks versus loose text, and restraint) for pill.dev. Node built-ins only, no dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/bench"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"**/*.test.mjs\" ../e2e/test/hive-bench.test.mjs && node way/overfit-lint.mjs && node check-in/overfit-lint.mjs && node ask/overfit-lint.mjs",
+    "hive": "node hive/cli.mjs",
+    "way": "node way/cli.mjs",
+    "way:static": "node way/cli.mjs --static-only",
+    "way:list": "node way/runner.mjs",
+    "wiki": "node wiki/cli.mjs",
+    "wiki:list": "node wiki/cli.mjs --list",
+    "wiki:static": "node wiki/cli.mjs --static-only",
+    "check-in": "node check-in/cli.mjs",
+    "check-in:list": "node check-in/cli.mjs --list",
+    "check-in:static": "node check-in/cli.mjs --static-only",
+    "ask": "node ask/cli.mjs",
+    "ask:list": "node ask/cli.mjs --list",
+    "ask:static": "node ask/cli.mjs --static-only"
+  }
+}

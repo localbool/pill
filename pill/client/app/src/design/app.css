@@ -1,0 +1,1820 @@
+/* The app's own, around the boards' rules: the boards draw each screen in a
+   frame on a page; here a screen is the whole window. Nothing here restyles
+   a part: sizes, tones and type all come from the boards. */
+html,body{margin:0;height:100%;background:#121311;color-scheme:dark}
+/* An app's window, not a page: the document never scrolls, never rubber-bands and never zooms (a double tap, a pinch).
+   Only the regions meant to scroll do, each keeping its scroll to itself. `--app-h` is the visible height
+   (shell/viewport.ts): above the keyboard when it is up, never the taller 100dvh Safari then scrolls the page for. */
+html,body{overflow:hidden;overscroll-behavior:none;touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+/* With the keyboard up, iOS may slide the visual viewport down the layout one (`vv.offsetTop`): the page follows it
+   (`--vv-top`, shell/viewport.ts), so the shell (`--app-h` tall) is exactly what can be seen. Its height is what its
+   insets leave (`auto`): the `100%` above is the root's, and would win over `bottom:0`. */
+body{position:fixed;inset:0;top:var(--vv-top,0px);width:100%;height:auto}
+/* The page, the app's frame and a window's panel never move, by hand or by script: `hidden` still lets script scroll
+   a box (`scrollIntoView`, focus), and the frame scrolled that way slid every window over it, and the screen under
+   it, up and out of place. `clip` cuts the same edge and is no scroll box at all; where it is not known, `hidden`
+   stays. Only the regions meant to scroll (`.col`, `.main`, a window's `.db`) do. */
+body{overflow:clip}
+/* iOS zooms into any field under 16px that takes focus: on a touch screen, every field is 16px. Over the boards'
+   own sizes, which name the field's whole `font`. */
+@media (pointer:coarse){
+  :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),textarea,select,[contenteditable=true]){font-size:16px !important}
+}
+html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme:light}
+.scr[data-mode=ink]{color-scheme:dark}
+.scr[data-mode=paper]{color-scheme:light}
+/* Light's raised controls: the boards set Paper's `--control` to the ground itself, so a control raised by it vanished
+   on the page. Now a step down from the ground (1.23:1 on #F4F4F1, 1.09:1 on the panel), light enough that what is
+   written on a raised surface still reads: the fault colour 4.57:1, the second text colour 5.03:1. Ink is unchanged. */
+.bd .scr.pd[data-mode=paper]{--control:#DEDED9}
+#root{height:100%}
+.bd{display:block;height:100%}
+.scr{border-radius:0}
+/* A head cell takes its table's side. The browser centres a `th` whose parent aligns `start`, though not one whose parent
+   says `left`, as `.scr` did (board9c.css) until it turned with the page's direction: without this, a head with no
+   alignment of its own (a sheet's column letters and row numbers, `.dlv-grid th`) moves off its column's edge. No weight
+   past `th`, so any table's own rule still wins. */
+:where(.scr) th{text-align:inherit}
+/* The window's height at rest is `100dvh`, never more than the page (`100%`): a home-screen app on an iPad come back to,
+   turned or resized can keep a `100dvh` taller than its window, and the sidebar's foot and the composer went under the
+   window's edge. Where the page itself is left too tall, shell/viewport.ts says the height (`--app-h`). */
+.app.r27{height:var(--app-h,min(100%,100dvh));min-width:0;overflow:hidden;overflow:clip;overscroll-behavior:none;grid-template-rows:auto minmax(0,1fr) auto}
+/* 9c's `.app.r27{grid-template-rows:auto 1fr auto}` sits in its `@scope (.bd)`, and a scoped declaration beats an
+   unscoped one of the same specificity (scope proximity comes before order of appearance), so the rows above never
+   took. Its `1fr` is `minmax(auto,1fr)`: the middle row's floor is the rail's height (`min-height:auto`, every project's
+   button), so with enough projects the rows outgrew the window, and the thread spanning them (`grid-row:1/-1`) grew
+   with them: the Home composer and the sidebar's foot drew under the window's edge, clipped by `overflow:clip`. One
+   class more outranks the scope. A phone's rows (`.phn`, below) outrank this in turn.
+   `gap:0`: an ask read in full once gave the frame the class `rd`, which 9c's open rule (`.rd{display:grid;gap:8px}`,
+   the same scope) matched too, lifting the sidebar's foot (`.sft`) 8px off the window's foot. That view is
+   gone; the frame keeps `gap:0` as its own all the same, so no class it takes can give it a gap. A tablet's
+   `column-gap:20px` (below) and a folded sidebar's `column-gap:0` (sidebar-ux.css) still win. */
+.bd .app.r27{grid-template-rows:auto minmax(0,1fr) auto;gap:0}
+/* No scroll anchoring in the column: its long lists opt out of it (`<Windowed>`, window.tsx), so Chromium took the
+   "All N" / "Load more" / "Show N more" button pressed under them (or the fold below) for what to hold in place and
+   scrolled the column down by every row they brought in. A windowed list (60 rows or more, `WINDOW_FROM`) keeps the row
+   read in place itself; anything else growing above the view now moves what is under it, as it always has in WebKit,
+   which never anchors. */
+.app.r27>.col{overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:none;padding-bottom:12px}
+.app.r27>.col::-webkit-scrollbar{display:none}
+.app.r27>.main{overflow-y:auto;overscroll-behavior:contain;padding-bottom:24px}
+/* The wide frame's pane ends above an iPad's home indicator (`--u-safe-b`, 20px; 0 on a desktop, and 0 with the keys
+   up): Home's composer and the last row of any page scrolled to its end clear it. `:where`, so a screen that pads its
+   own pane (a board's 0, the Assistant's, assistant.css) still does, as it did over the 24px. */
+.app.r27:where(:not(.phn))>.main{padding-bottom:calc(24px + var(--u-safe-b,0px))}
+/* Scrolling grids with a definite height (`align-content:start`, overflow auto) size their rows `max-content`. An
+   `auto` row whose item has a definite `min-height` (`.mh`, `.pgh`, `.cnt`: 32/44px) takes that min-height as its base
+   size (CSS Grid §11.5); once the content is taller than the box, free space is negative, the row never grows, and a
+   wrapped two-line title spills over the next row (an open outcome statement drew under its `h1`). Implicit rows
+   only: an explicit `grid-template-rows` still wins for its own tracks. Not the Assistant (`.asx`): its pane never
+   scrolls, its tabs or first-visit walkthrough fill the row left under the header (`flex:1;min-height:0`, written for
+   the flex column assistant.css means, though 9c's scoped grid wins) and scroll inside it, so a `max-content` row would
+   grow them past the pane and cut them off. */
+.bd .app.r27>:is(.main:not(.asx),.col),.dlw .dp>.dn,.bd .dp.wkr,.pdr .pdb{grid-auto-rows:max-content}
+/* the project page's explicit rows, `auto auto minmax(0,1fr)` (screens.css:2598, overridden here), collapse the same way
+   under a long outcome list: the header and list take their content's height, and the composer's row (the composer
+   `align-self:end` in it) is at least the composer's height, so it sits under the list, never over its last rows */
+.bd .app.r27>.main.dk{grid-template-rows:max-content max-content minmax(max-content,1fr)}
+/* The project page's composer is a thread's: one box (the form), its tags and @ list on the box's edge and 6 over it,
+   never board10e's panel round an inset step (screens.css `.cmp`/`.comp` :where(.s10e)), which a task's note input
+   (`.itm .comp`) keeps. The page is not drawn on a phone. (itm_01MA7M89RHVATHK4CCDFE089JT) */
+.bd .app.r27>.main.dk>.cmp{position:relative;display:flex;flex-direction:column;padding:0;border-radius:0;background:none;--step:var(--panel);--surf:var(--ground)}
+.bd .app.r27>.main.dk>.cmp>.comp{display:flex;flex-direction:column;margin-left:0;padding:8px;border-radius:12px;background:var(--panel);--step:var(--control);--surf:var(--panel)}
+.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+@media (pointer:coarse){.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){min-height:44px}}
+/* a screen drawn by its own board (`.s10e`...) sits outside 9c's scope, which is what gives `.main` its grid area */
+.bd .app.r27>.main{grid-area:main;grid-row:1/-1}
+/* the thread takes the main pane's place; its turns scroll, its header and composer stay */
+.app.r27>.th{grid-area:main;grid-row:1/-1;min-height:0;overflow:hidden}
+/* Its height is the frame's, never its content's (size containment), so the composer's words are measured against the
+   room the thread really has, under the status bar, the header and the Desk. It is no query container, on any surface:
+   WebKit restyles a query container's whole subtree each time it resizes (every frame of a drag of the sidebar's edge,
+   ~2,000 elements of a thread under 17k rules: waves/active #30331), and its two-pass container query layout clamps the
+   turns' scroller upward while a turn streams in, unpinning the follow (a phone too: itm_01MADGC702TKDTENNP4TVFYRE7).
+   What read its size reads it from shell/viewport.ts `watchPane` instead: its height as `--th-h`, its width as
+   breakpoint tokens (`data-pw`, flipped only when one is crossed). */
+.bd .app.r27>.th{container:none;contain:size style}
+/* A phone's frame is no query container either: two sheets pulled whole from the boards make it one, board9a's
+   `.th,.phn{container-type:inline-size}` and board9c's `.phn{…;container-type:inline-size}`, each at (0,1,0); this
+   rule, at (0,4,0), beats both. With the pane none, a query in the thread would find the frame instead, and it clamps
+   the turns the same way.
+   Its containment stays, as the head's beside a sidebar (sidebar-ux.css). The sign-in and first-sync gates (`.gate.phn`)
+   keep theirs: no thread streams there. */
+.bd .app.r27.phn{container:none;contain:inline-size style}
+.app.r27>.th>.msgs{position:relative;min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:thin}
+/* Mid-drag of the sidebar's edge (SidebarResize `holdTurns`) the turns keep the width they had when it first moved, in
+   one track from the column's start edge, and are laid out again once, on release: widening the column leaves room at
+   its end, narrowing it slides the turns' far end under the pane's (the scroller clips). Unset (a click, a pull, a
+   pane opened mid-drag) the track is the grid's own. `--th-hold` is the scroller's, not inherited: nothing in a turn
+   restyles when it is written (itm_01MAC668J6VGQGAVWWRTXESM39). */
+@property --th-hold{syntax:"*";inherits:false}
+:root[data-resizing=sidebar] .bd .app.r27:not(.phn)>.th>.msgs{grid-template-columns:var(--th-hold)}
+/* The turns scroll across the whole pane (UX-16): its scrollbar on the pane's right edge, never floating mid-screen
+   beside the 768 column. The column's centring (sidebar-ux.css, the pane's own padding; thread-lineage.css with a
+   panel beside it) moves from the pane to what is in it: the pane keeps only a side panel's room at its end; its
+   strips, Desk and foot stand in from both edges by the same amount (`--th-x`, its `100%` read in each: the pane's
+   width less the panel), the turns' scroller spans the pane, the amount its padding, and the head spans the pane on
+   the 16px gutter (`--th-g`, below). Only the rows that stand in
+   the column, by name: what the pane also holds in place but draws over the window (a sheet and its scrim, the
+   selection's menu, the side panels; all fixed or absolute, where `100%` is the window's) keeps its own box. The
+   Terminal keeps its own 12px inside the column. `html` outranks the lineage's and a Deliverable's rules, loaded after
+   this sheet. */
+html .bd .app.r27:not(.phn)>.th{--th-g:var(--u-gutter,16px);--th-pe:0px;--th-col:768px;--th-x:max(var(--th-g),calc((100% - var(--th-col)) / 2));padding-inline:0 var(--th-pe)}
+html .bd .app.r27:not(.phn)>.th.pane[data-lin="beside"]{--th-pe:var(--u-ctx,320px);padding-inline:0 var(--th-pe)}
+html .bd .app.r27:not(.phn)>.th.pane[data-dl="beside"]{--th-pe:var(--dl-w,440px);padding-inline:0 var(--th-pe)}
+html .bd .app.r27:not(.phn)>.th>:is(.tf-strip,.tf-dock,.sy-off:not(.sy-fix),.hv-chips,.th-slot,.tf-foot,.desk,.th-foot,.cmp){margin-inline:var(--th-x)}
+html .bd .app.r27:not(.phn)>.th>.term{margin-inline:calc(var(--th-x) + 12px)}
+html .bd .app.r27:not(.phn)>.th>:is(.msgs,.home-msgs){padding-inline:var(--th-x)}
+/* The header spans the whole pane (to a side panel's edge beside it, the pane's own end padding), its hairline with it,
+   on the 16px gutter; only what is read below it keeps to the 768 column. */
+html .bd .app.r27:not(.phn)>.th>.thh{margin-inline:0;padding-inline:var(--th-g)}
+html .bd .app.r27:not(.phn)>.th>.th-unl{max-width:min(var(--th-col,768px),calc(100% - 2 * var(--th-x)))}
+/* The column's words: the user's bubble keeps board9a's min(88%, 560px), the right-hand bubble (`ME_MAX`,
+   turnHeight.ts), and the agent's prose runs to the 768 column's edge as its lists, tables and code do (the 760
+   measure Wiki docs and Deliverables read at), never a 68ch cliff beside them. Only the turns' own words, by child: an
+   Ask in the turns (`.th-ask`, or one an agent's turn holds), a Deliverable read in the pane (`.dlp`) and the lineage
+   (`.lnp`) keep their 68ch. */
+html .bd .app.r27:not(.phn)>.th>.msgs>.ag>:is(p,.tnote),html .bd .app.r27:not(.phn)>.th>.msgs>.ag>.txb>.pz-w>p{max-width:none}
+.th .cmp{position:relative}
+/* A long draft grows the words only as far as leaves the turns room to read under the header and the desk's band:
+   240px wherever the thread has room for it, less in a short window (844×390: a phone on its side, a Stage Manager
+   window) or one the keyboard shortens, never under 64px (the box's whole height: about two and a half lines of words,
+   two on a phone). Measured against the thread's own height (`100cqh`: the frame's notch, status bar and dock already
+   outside it, where `--app-h` counted them), less what stands over and around the words: the header, the Desk's band,
+   the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept), a new
+   discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, and the
+   safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
+   discussion, `--app-h - 300px` kept 240px where 190px was left, and the composer's model row and corners went under
+   the thread's edge (waves/active #26622). */
+.bd .app.r27>.th{--_cmp-x:300px}
+.bd .app.r27>.th:has(>.desk[data-desk=new]){--_cmp-desk:72px}
+html[data-u-kb] .bd .app.r27>.th:has(>.desk[data-desk=new]){--_cmp-desk:20px}
+.bd .app.r27>.th:has(>.cmp>:is(.qs,.acs,.mns)){--_cmp-more:48px}
+.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--u-safe-b,0px))))}
+/* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
+   row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
+   share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued
+   strip, the attached chips, the tags) give up height, each kept to a row and scrolling in itself. The box (the words
+   at their cap, the model row, its corners) never does: it stays whole inside the thread, above the keys. */
+.bd .app.r27>.th>.cmp{display:flex;flex-direction:column;max-height:100%}
+.bd .app.r27>.th>.cmp:has(>:is(.qs,.acs,.mns)){flex:0 1 auto;min-height:0}
+.bd .app.r27>.th>.cmp>*{flex:none}
+.bd .app.r27>.th>.cmp>:is(.qs,.acs,.mns){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+/* A strip that scrolls clips what stands past its box, whether it scrolls or not: the phone's 44px Remove on a 32px tag
+   (mentions.css `.phn .mns .mnc .mnx`, 6px over its top and bottom, flush with its end) and a chip's focus ring. The chips'
+   strips keep that room inside their own box (padding), given back by margins: laid out where they were, the whole
+   44px hit and the ring drawn. Over the Desk (`z-index: 1`, its pal's feet on the composer's top edge on a new
+   discussion), or the Remove's top would be the Desk's to a finger. 4px at its start for an attachment's ring
+   (`.acb:focus-visible`); the 10px at its end is for the attachments' strip (`.acs`, its last remove's ring), the tags'
+   x ending flush inside its tag. Squeezed (a short window, the keys up), its floor is still a whole 32px row inside that room
+   (44px with it), as it was before the room. The queued strip keeps its own 4px for its rows' rings.
+   (itm_01MA5VY7PV0YMF07E4EFJAN3RH). Under a mouse the room is 40px, a 28px tag and its 6px either side, so the box sits
+   6 under the tags as it does under a finger's 44 (a 32px tag); a phone and a finger keep the 44px hit.
+   (itm_01MA7M89RHVATHK4CCDFE089JT) */
+.bd .app.r27>.th>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+.bd .app.r27.phn>.th>.cmp>:is(.acs,.mns){min-height:44px}
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.th>.cmp>:is(.acs,.mns){min-height:44px}}
+.bd .app.r27>.th>.cmp>.comp{display:flex;flex-direction:column}
+/* The kit menu's sheet under the library's pointer driver (a mouse or a trackpad at a phone's width: a finger always
+   gets its scroll-snap driver, @ui-sdk/core sheet.js `usesScrollSnap`) stands in its host, as the model picker's
+   does (kit/model-picker.css): at the host's foot, in its flow. Where the library sees the keys on the web
+   (`[data-keyboard]` on the host) the host stands on its own reading and the library slides it, every jump (a second
+   one too); where it sees none (`:not([data-keyboard])`: Safari's keys going down, an iOS home-screen app) or the
+   keys are the native app's (`data-u-kb="native"`, `data-u-kb-bar="native"`: its word over a stale reading of
+   WebKit's) the host reads the shell's (`--kb`) and the shell slides it (shell/viewport.ts `PICKER`). Pinned `fixed`
+   to the keys itself, it was lifted twice while the library slid the host (a translated host holds what is fixed in
+   it): 336px past its rest for the slide. The driver keeps the sheet's own `translate`. Drawn inline (no driver) it
+   still stands on the keys itself (unified.css). (itm_01MA5VY7PV0YMF07E4EFJAN3RH P3-5;
+   itm_01MAC5SK653CAE8Z4Z7T40Q68M) */
+[popover]>.u-menu.u-menu-sheet[data-driver=pointer]{position:relative;inset:auto !important}
+/* Its height from its host as well as the shell's reading: the library stands the host on the keys and measures the
+   sheet for its slide at once, on the viewport's resize, while the shell writes `--app-h` a frame later. Sized from
+   `--app-h` alone, it shrank only then, after the library had slid the host, and the driver's spring for that shrink
+   (it lifts the sheet's top and lets it down, slower than the host's slide) drew it 3px past its rest above the keys
+   (itm_01MAAGFMPQBKMS6NN297VGDZM6). From the host's own height it is at its new size as the library measures it. */
+[popover]>.u-menu.u-menu-sheet[data-driver=pointer]{max-height:min(86dvh,calc(100% - var(--_sheet-gap)),calc(var(--app-h,100dvh) - var(--_sheet-gap)))}
+/* Where the library sees the keys on the web it writes its own readings on the host at once, `--keyboard-inset` and
+   `--visual-viewport-height`, as it measures the sheet for its slide: a second jump of the keys (a prediction bar come
+   or gone) sizes the sheet then, either way, never a frame later from `--app-h`. Its host's own
+   reading is left alone there; the shell's stands in for it only on a host of the shell's (itm_01MAC5SK653CAE8Z4Z7T40Q68M). */
+html:not([data-u-kb=native],[data-u-kb-bar=native]) [popover][data-keyboard]>.u-menu.u-menu-sheet[data-driver=pointer]{max-height:min(86dvh,calc(100% - var(--_sheet-gap)),calc(var(--visual-viewport-height,100dvh) - var(--_sheet-gap)))}
+html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu.u-menu-sheet[data-driver=pointer]),html:is([data-u-kb=native],[data-u-kb-bar=native]) [popover]:has(>.u-menu.u-menu-sheet[data-driver=pointer]){--keyboard-inset:var(--kb,0px) !important}
+.bd .app.r27>.th>.cmp>.comp>*{flex:none}
+.th .bk{display:none}
+/* A desktop's or an iPad's contextual Back (#31374): a thread and a run's own page show the Back the phone always
+   shows only while the sidebar's own is not on screen (wideBack / detailBack, #38479). */
+.th .bk.bk-on{display:inline-grid}
+/* ui-sdk opens every menu, popover and picker in the browser's top layer, placed against its trigger (flipped and
+   shifted to stay in the window). The browser's own [popover] look (CanvasText on Canvas, a solid border, padding,
+   centred by margin) is not the boards': the boards' panel rules draw it, and it takes its words' colour from the frame */
+:where(.bd) :where([popover]){margin:0;padding:0;border:0;color:var(--text);background:none;overflow:visible}
+/* the boards place a floating panel with top/right/bottom inside its frame; here ui-sdk places it */
+.bd .upop{position:fixed;inset:auto}
+.upop[data-slot=menu-content]{outline:0}
+/* Every menu ui-sdk floats (a thread's, a project's, an outcome's More, a role's, the composer's, Snooze, Dismiss, a
+   deliverable's) is held to the room its placement leaves (`--u-pop-room`, above) and scrolls inside itself, under
+   a mouse as under a finger: a thread's More (9 to 12 rows) at the foot of a 720px window ran off it, its last rows
+   out of reach. A submenu is its own popup in the top layer, so the scroll never cuts it. Weightless, so a menu's own
+   cap (a list's 320, the review menu's) still holds; phone sheets (`.pksh`, the kit's) keep theirs. */
+/* The room a floating popover has (`--u-pop-room`, read by every popover ui-sdk floats, the kit's and the app's): what
+   ui-sdk's placement leaves it on the side it chose (`--available-height`: the window's edge less the collision padding,
+   written on the popup itself and never inherited), less what a status bar or a home indicator takes past that padding
+   on that side, and never past the window (`--app-h`: what the keys leave, shell/viewport.ts). Defined only on a placed
+   ui-sdk part (`data-slot` with `data-side`, written with the room; never the app's own `[data-side]` elements): until
+   it is placed a popover is held to the window alone (`var(--u-pop-room, calc(var(--app-h,100dvh) - 16px))` where it
+   is read), so ui-sdk measures it at its full height and flips a low trigger's popover above rather than squeezing it
+   below. Phone sheets never read it. Never inherited, as ui-sdk's own room is not: a popover opened inside another's
+   box measures at its own full height until it is placed, never at the room its parent was left. The padding a
+   status bar or a home indicator is measured past is the popover's own collision padding (`--u-pop-pad`, 8 unless its
+   rule says otherwise: an entity's card keeps 12, entity-hover.css). One opened beside its trigger (a submenu, `left`
+   or `right`) has the window's height for its room, so it is held to what lies between the status bar and the home
+   indicator: never taller than that, wherever ui-sdk then places it along its trigger. */
+@property --u-pop-room{syntax:"*";inherits:false}
+@property --u-pop-edge{syntax:"*";inherits:false}
+@property --u-pop-pad{syntax:"*";inherits:false}
+:where([data-slot][data-side]){--u-pop-edge:0px;--u-pop-room:min(calc(var(--available-height,calc(var(--app-h,100dvh) - 16px)) - var(--u-pop-edge)),calc(var(--app-h,100dvh) - 16px))}
+:where([data-slot][data-side="bottom"]){--u-pop-edge:max(0px,var(--u-safe-b,0px) - var(--u-pop-pad,8px))}
+:where([data-slot][data-side="top"]){--u-pop-edge:max(0px,var(--u-safe-t,0px) - var(--u-pop-pad,8px))}
+:where([data-slot]:is([data-side="left"],[data-side="right"])){--u-pop-edge:calc(max(0px,var(--u-safe-t,0px) - var(--u-pop-pad,8px)) + max(0px,var(--u-safe-b,0px) - var(--u-pop-pad,8px)))}
+:where(.bd .upop[role=menu]:not(.pksh, .u-menu-sheet, [data-presentation="sheet"])){max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mi[data-highlighted]{background:var(--step)}
+.comp-r{position:relative}
+/* the model chip keeps 12 clear of the composer it is drawn on, 8 on a phone (clear76, pill-lint): board 9a's foot
+   painted it 8 and 4 in (the composer's padding) */
+.comp>.comp-r{padding-left:4px}
+/* the picker: wide, a popover over its chip (16a, 680 at most); on a phone one sheet from the bottom (16a "Open on a
+   phone: one sheet"), its body scrolling */
+.bd .pkp.upop:not(.hdp,.dmp,.adf){width:min(680px,calc(100vw - 16px));max-height:min(560px,calc(100dvh - 16px));overflow-y:auto}
+.bd .pkp.upop.pksh{inset:auto 0 var(--kb,0px) 0 !important;width:100%;max-width:none;max-height:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;padding:8px calc(8px + var(--u-safe-r,0px)) calc(8px + var(--u-safe-b,0px)) calc(8px + var(--u-safe-l,0px))}
+.bd .pkp.upop.pksh .pkr{grid-template-columns:minmax(0,1fr)}
+/* ui-sdk draws real buttons where the boards drew its custom elements: start them blank */
+:where(.bd) :where([data-slot=segmented-control-item],[data-slot=listbox-item]){appearance:none;margin:0;border:0;background:none;font:inherit;color:inherit}
+/* an ask's field shows focus on its box (`.comp:has(textarea:focus-visible)`); the boards' `.scr :focus-visible` would ring the bare textarea inside it too */
+.comp textarea:focus-visible{outline:0}
+/* search (board 10h's window): ui-sdk's dialog and command put two boxes between the frame and the window's parts,
+   so the window's own rules that name its parent are said again through them */
+.srw,.pcm{display:contents}
+.app>.srw .pal{position:absolute;z-index:3;top:max(56px,calc(var(--u-safe-t,0px) + 16px));left:50%;width:min(640px,calc(100% - 32px));transform:translateX(-50%);box-shadow:0 1px 2px var(--shade),0 6px 16px -6px var(--shade)}
+.pal>.pcm>.pf{border-bottom:1px solid var(--line)}
+.pal>.pcm>.nil{padding:12px 16px 16px}
+/* the window shows focus on its box (`.pal:focus-within`), not again on the bare field inside it */
+.pf input:focus-visible{outline:0}
+/* phones: the drawer (the column at full width) or the screen, one at a time */
+/* the drawer: the lockup at its top, the projects as a row of icons under it, the column at full width (board 10j) */
+/* No foot on the phone: the member and the health are More's (shell/MoreSheet.tsx), so the column runs to the dock. */
+.bd .app.r27.phn{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"sh" "rail" "col";padding:0 12px}
+/* The projects' row scrolls across and only across: one 44px line, its 12px under it as margin (never padding inside
+   the scroller, which clipped the icons' tops and let the row drag up and down). */
+.bd .app.r27.phn>.rail{display:flex;flex-direction:row;align-items:center;gap:4px;box-sizing:border-box;height:44px;min-height:44px;padding:0;margin:8px 4px 12px;overflow-x:auto;overflow-y:hidden;touch-action:pan-x pinch-zoom;overscroll-behavior-x:contain;overscroll-behavior-y:none;scrollbar-width:none}
+.bd .app.r27.phn>.rail::-webkit-scrollbar{display:none}
+.bd .app.r27.phn>.rail>button{flex:0 0 auto;width:44px;height:44px;min-width:44px;min-height:44px}
+.bd .app.r27.phn>.rail>button:focus-visible{outline-offset:-2px}
+/* The rail's place (UX-17): beside a saturated project icon the tile alone did not say which button is open, Home
+   least of all. The open one keeps its tile in full ink and gains a crisp bar: at the rail's own left edge on a desktop
+   and an iPad (the rail is 52 wide, its button 36, or 44 under a finger), under the icon on a phone's row across. A
+   bar, never a dot. A drag's before-mark (sidebar-reorder.css `.dpb::before`) takes the pseudo-element while it shows. */
+.bd .app.r27>.rail>button[aria-current]{color:var(--text);background:var(--control-g)}
+.bd .app.r27>.rail>button[aria-current]:not(.dpb)::before{content:"";position:absolute;top:50%;left:calc((100% - var(--u-rail,52px)) / 2);width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--text);transform:translateY(-50%);pointer-events:none}
+.bd .app.r27.phn>.rail>button[aria-current]:not(.dpb)::before{top:auto;bottom:1px;left:50%;width:16px;height:3px;border-radius:3px;transform:translateX(-50%)}
+.bd .app.r27.phn>.col{padding-left:0}
+.app.r27.phn>.main,.app.r27.phn>.th{grid-column:1/-1;grid-row:1/-1;padding-left:0}
+/* Over the phone thread's own `display:flex` below (same weight, later): with the drawer open the thread is gone, never
+   drawn under the drawer across every row of its grid. */
+.bd .app.r27.phn.side>:is(.main,.th){display:none}
+.app.r27.phn:not(.side,[data-tx-peek=side],[data-swb-peek=side])>:is(.sh,.rail,.col){display:none}
+.app.r27.phn .th .bk{display:inline-grid}
+.bd .app.r27.phn .col .row{height:44px}
+/* A row with words grows with them (board9c.css: 44 with 12px above and below, a wrapped title 64): held to 44 its second
+   line ran 20px out of the row, over the next one. */
+.bd .app.r27.phn .col li>.row:has(>.one){height:auto}
+/* round 33 on a phone: the composer's box on the transcript's text line (16), its words 12 inside */
+.bd .app.r27.phn .th>.comp{margin:0 16px 12px}
+.bd .app.r27.phn .th>.comp textarea{padding-left:8px}
+
+/* A task on a phone: board 10e draws its title as the header's h2; here it is the page's h1, set the same */
+.s10e .pgh>.who.wr>h1{overflow:hidden;padding:6px 0;font:var(--t-title);letter-spacing:-.01em;white-space:normal;text-wrap:balance}
+
+/* Health: a harness's fault is the hub's own words, which can be longer than board 9c's "GPT-6 Sol down since 14:02":
+   they wrap under the name's line instead of running out of the panel */
+.scr .hp .hl.bad>.v{display:block;min-width:0;padding:6px 0;color:var(--fault);font:var(--t-ui);white-space:normal}
+.scr .hp .hl.bad>.v>.fi{margin-right:6px;vertical-align:-3px}
+/* The panel takes focus when it opens (a dialog): its own box is not a control, so no ring on it */
+.scr .hp:focus-visible{outline:0}
+
+/* Search on a phone is a screen of its own (board 10h, "Search, phone"): the page's ground over the app, the field in
+   the header beside Back, the results below with 10h's phone inset (`.phn>.res`, here under the dialog's wrappers) */
+.app>.srw .srp{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;z-index:5;display:flex;flex-direction:column;overflow-y:auto;background:var(--ground)}
+/* The phone's search covers the window, so it keeps clear of the notch itself, and follows the visible viewport while
+   the keyboard is up (shell/viewport.ts: `--vv-top` the pan, `--app-h` what is seen). It scrolls itself, so the notch's
+   room is a border outside its scroll box: results never scroll up under the status bar. */
+.bd .app.r27.phn>.srw .srp{inset:var(--vv-top,0px) 0 auto;box-sizing:border-box;height:var(--app-h,min(100%,100dvh));border-top:var(--u-safe-t) solid var(--ground)}
+/* Sideways, its Back, field and results clear the phone's notch or camera (physical sides, the hardware's; 0 upright): the ground stays edge to edge. */
+.bd .app.r27.phn>.srw .srp{padding-left:var(--u-safe-l,0px);padding-right:var(--u-safe-r,0px)}
+.srp .res{padding:0 12px 12px}
+.srp:focus-visible{outline:0}
+/* The sidebar's marks end on the counts' edge: a live mark (11) and a dot (8) sit at the right of the
+   16 column, not in its middle, so every mark and every count ends on one x (16a centres them, 2.5 and 4 short) */
+:is(.col,.srl) li>.row>.mk{justify-items:end}
+/* A task's holder list (10e's chip opens a list): the picker's place list alone, as wide as its names */
+.pkp.hdp{width:max-content;min-width:220px;max-width:min(320px,calc(100vw - 32px))}
+.pkp.hdp .pkr{grid-template-columns:minmax(0,1fr)}
+.pkp.hdp .pkn{display:inline-flex;align-items:center;gap:8px}
+.scr .pkp.hdp:focus-visible{outline:0}
+/* Files: a picture fits the panel; the add-folder field is the board's field, its path in the code face */
+
+.adff{display:flex;gap:8px;align-items:center}
+.adff .fdi{flex:1;min-width:0;height:var(--ctl,40px);padding:0 12px;border:0;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-code)}
+.adff .fdi::placeholder{color:var(--text-2);opacity:1}
+.scr .adff .fdi:focus-visible{outline:2px solid var(--focus,var(--text-2));outline-offset:1px}
+
+/* Needs you: an ask raised since the member last looked here (the record's seen mark) carries the unread dot after its words */
+
+/* Settings (14a direction A, 10e's project page): a line's value side holds its words, then what sets it, the switch at the right end */
+
+.db .q.nil{color:var(--text-2)}
+
+/* On a phone the system modal is a sheet (9c's `sht`): one column, the nav first and a part after it, a little inside the phone,
+   its top always below the status bar (the notch's room and a little more, never less than the 56px it always kept) */
+.dlw.phw{padding:max(56px,calc(var(--u-safe-t,env(safe-area-inset-top,0px)) + 12px)) 6px 6px;place-items:stretch}
+/* Its sides clear a sideways phone's notch or camera (physical sides; 6px where there is none). Its foot stays 6px: every
+   sheet in it holds the home indicator itself (`.db`, Priority's `.dp.prd`, What's New's `.wn-f`, Stops' `.dp.stp`). */
+.dlw.phw{padding-right:max(6px,var(--u-safe-r,0px));padding-left:max(6px,var(--u-safe-l,0px))}
+.dlw.phw .dp{grid-template-columns:minmax(0,1fr);width:100%;height:100%;border-radius:16px}
+.dlw.phw .dn{padding:12px 8px}
+.dlw.phw .dn .mi{height:44px;justify-content:space-between}
+
+.dlw.phw .db{padding:4px 12px 16px}
+.lge a.ln{color:inherit}
+/* a project with no icon is marked by its first letter, at the icon's size (round 39's mark, quiet) */
+.s10e :is(.xpj,.xpl)>.pic.ltr{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:22.5%;background:var(--control-g);color:var(--text-2);font:var(--t-name);font-size:10px;line-height:16px;vertical-align:-3px}
+/* a task waiting on another project's: that project's mark, of any kind, 16px and the row's own 6px before the words, so the
+   list's names start on one edge. A picture and a capsule kept the frame's 20px; a glyph was narrower, with a margin of its own. */
+.s10e .ar.ot .xpj>:is(.ic,.pic){width:16px;height:16px;margin:0}
+/* that task opened says it in a line of words, the mark in the line: a picture and a capsule were blocks, on a line of their own */
+.s10e .xpl>.pic{display:inline-block;width:16px;height:16px;margin-inline-end:6px;vertical-align:-3px}
+/* the icon picker is drawn above the page (a column would cut it), in the app's frame, so it carries its own layout */
+.pop.ik.upop{display:grid;gap:8px;max-width:calc(100vw - 16px);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));padding:12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.pop.ik.upop .pt{margin:0;font:var(--t-name);color:var(--text)}
+/* Pierre's words before its renderer has loaded: the text as plain lines */
+.pz-w.plain{display:block;white-space:pre-line}
+/* Files' tree (16a's @part tree) scrolls in itself past the screen's height; its rows are virtual */
+
+/* Pierre's trees set `color-scheme: light dark` on their own host, so its light-dark() colours would follow the
+   system, not the window: the host takes Dark or Light mode's from 16a's @part pierre */
+
+/* A project's settings on a phone: the parts as rows (16a "On a phone: a page, each part a row") */
+
+/* --- Design polish pass --- */
+
+/* Home (board 10j): threads outside projects */
+.home-th>.thh>.btn{margin-left:auto}
+.home-th>.home-msgs{padding:8px 8px 16px}
+.htl{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.htr{display:grid;gap:2px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.htr:hover{background:var(--control-g)}
+.ht-top{display:flex;align-items:center;gap:8px;min-width:0}
+.ht-name{flex:1 1 auto;min-width:0;font:var(--t-name);color:var(--text)}
+.ht-at{flex:none;color:var(--text-2);font:var(--t-ui)}
+.ht-line{color:var(--text-2);font:var(--t-ui)}
+
+/* Thread scroll clearance, header hairline, scrollbar gutter, and composer overflow */
+.app.r27>.th>.thh{padding-bottom:10px;border-bottom:1px solid color-mix(in srgb,var(--text) 10%,transparent)}
+.app.r27>.th>.msgs{padding:10px 8px 20px;scrollbar-gutter:stable}
+.app.r27>.th>.cmp{padding-top:8px;background:var(--ground)}
+.comp textarea{scrollbar-width:none}
+.comp textarea::-webkit-scrollbar{display:none}
+/* Unified phone side gutter and back-chevron inset across screens.css and board9c.css */
+.bd .app.r27.phn{--phx:16px;--pgx:var(--phx)}
+.bd .app.r27.phn:not(.side){padding:0}
+.bd .app.r27.phn>.main{margin-left:0;padding:0 var(--phx) 16px}
+/* With the keyboard up a pane ended by a pinned bar (a flow's actions) keeps no padding of its own under the bar: the
+   bar ends its own 10px above the keys, not 16px more. (An ask's answer bar ends the ask on the phone and takes the
+   pane's 16px back itself, asks-focus.css `.phn .akv .akb`.) */
+html[data-u-kb] .bd .app.r27.phn>.main:has(.u-phone-foot){padding-bottom:0}
+.bd .app.r27.phn>.main>.sec.in{margin-inline:0}
+.bd .app.r27.phn>.main>.mb{padding-inline:0}
+.bd .app.r27.phn>.main>.pgh{--pgx:var(--phx);margin-inline:calc(var(--phx) * -1);padding:6px 6px 0 0}
+.bd .app.r27.phn>.main>.pgh>.ib:first-child,.bd .app.r27.phn>.th>.thh>.ib.bk:first-child,.bd .app.r27.phn .srp .pgh>.ib:first-child{box-sizing:border-box;width:44px;min-width:44px;height:44px;margin:0 calc(var(--phx) - 16px) 0 0;padding:0 0 0 calc(var(--phx) - 5.4px);place-items:center start;justify-content:flex-start}
+.bd .app.r27.phn>.main>.pgh>.ib:first-child>svg,.bd .app.r27.phn>.th>.thh>.ib.bk:first-child>svg,.bd .app.r27.phn .srp .pgh>.ib:first-child>svg{width:18px;height:18px}
+/* The thread fills the frame's box, not the window: the frame's notch and dock padding stay inside --app-h, so the
+   composer ends at the screen's foot rather than a notch's height below it. */
+.bd .app.r27.phn>.th{display:flex;flex-direction:column;height:100%;min-height:0;margin-left:0;padding:0}
+/* The Desk stands over the composer (its pal's feet 8px on the composer's top edge), and stays over it while both
+   slide with the keyboard: a slide makes each a stacking context, where the pal's own z-index would no longer reach. */
+.bd .app.r27>.th>.desk{z-index:1}
+/* the header never gives up height to a long transcript: a flex item with its own min-height loses the automatic
+   one, so it shrank to 50 and its last line (the outcome) slid under the first message */
+.bd .app.r27.phn>.th>.thh{flex:none;align-items:flex-start;gap:4px;min-height:50px;padding:6px 6px 8px 0}
+/* On a phone the transcript scrolls right up under the header (a file's card head, `Rev 1` and all, meets the state
+   word): the header ends on the line drawn between ground and panels, never only the faint hairline, with room above it. */
+.bd .app.r27.phn>.th>.thh{padding-bottom:10px;border-bottom:1px solid var(--u-line,var(--line))}
+/* A thread's and a run's head, on every frame (owner, iPad: Back sat 4px above New discussion): Back, the title's first
+   line and the head's own buttons share one middle line. The head holds its buttons at its top; the title's first line
+   is laid on their middle, not the head's whole stack (a phone centred Back on title, crumbs and quiet line together,
+   8px and more under the title). A mouse's 32px buttons: the 26px line 3px down. A finger's 44px ones (a phone, an iPad):
+   the title's own 44px press lays its first line there (inline-rename.css), so nothing pads it here (tablet-touch.css). */
+.bd .app.r27:not(.phn)>.th>.thh>.who{padding-top:3px}
+.bd .app.r27.phn>.th>.thh>.who{padding-top:0}
+/* New thread and New discussion (their title and the place's pill one row), and Home's Threads with its New thread:
+   the row on the buttons' middle, every frame, a phone's too. */
+.bd .app.r27>.th:is(.home-th,.fresh)>.thh{align-items:center}
+.bd .app.r27>.th:is(.home-th,.fresh)>.thh>.who{padding-top:0}
+.bd .app.r27.phn>.th>.msgs,.bd .app.r27.phn>.th>.home-msgs{flex:1 1 0;min-height:0;padding:8px var(--phx) 16px}
+.bd .app.r27.phn>.th>.cmp{flex:none;padding:8px var(--phx) calc(12px + var(--u-safe-b));background:var(--ground)}
+/* With strips over its box it gives up height inside the thread when it must, the strips alone (above; waves/active
+   #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks (a Terminal beside it in a
+   short window gives up its own room instead). */
+.bd .app.r27.phn>.th>.cmp.cmp:has(>:is(.qs,.acs,.mns)){flex:0 1 auto;min-height:0}
+.bd .app.r27.phn>.th>.cmp>.comp{margin:0}
+.bd .app.r27.phn .th .comp textarea{padding-left:8px}
+
+/* Needs you: section rhythm, card spacing, phone batch header wrap */
+.ng .gp{padding:12px 0}
+.ng .gp:first-child{padding-top:6px}
+.ng .gp>h2,.ng .gp>h3{margin-bottom:4px}
+.ng .al .ar{min-height:38px;padding-block:8px}
+.al>li:has(>.ask){margin:14px 0}
+/* Weighted over 9c's scoped `.al .ask`, which wins an equal match by being nearer its scope. */
+.bd .al .ask{padding:20px 24px}
+.bd :is(.phn,.frag) .al .ask{padding:16px 20px}
+.ask>.wh{margin:4px 0 0}
+.ask h3{align-items:center}
+.ask-tg{flex:1;min-width:0;display:inline-flex;align-items:baseline;text-align:start;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.ask-tg:hover{opacity:.84}
+.ask-end{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
+.ask-end .hx{margin-left:0}
+.ask-min{width:32px;height:32px;min-width:32px;min-height:32px;margin-block:-2px;border-radius:8px;color:var(--text-2)}
+/* The 32px floor on a pointer, 44px under a thumb; the header line keeps its height (the box reaches past it). */
+:is(.phn,.phw) .ask-min{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-8px;margin-right:-6px}
+.ask-min:hover{color:var(--text);background:var(--control-g)}
+.ask-min .ic{transform:rotate(-90deg)}
+.ask>.pt{margin-top:14px}
+.ask>.wh+.pt{margin-top:14px}
+.ask>.pt+.pt{margin-top:18px;padding-top:18px;border-top:1px solid color-mix(in srgb,var(--text) 10%,transparent)}
+.ask .pt>.akm,.ask .pt>.lq{margin:0}
+.ask .pt>.chg{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16lh;overflow-y:auto;overscroll-behavior-y:auto}
+.ask .akm.pz-w>:first-child{margin-top:0}
+.ask .akm.pz-w>:last-child{margin-bottom:0}
+.ask .akm.pz-w pre{margin:10px 0}
+.ask .qt{margin:0 0 10px}
+.ask .pt>.q,.ask>.q:not(.wh){margin:0 0 8px}
+.ask .qt+.q{margin-top:0}
+.ask .acts{margin-top:16px;gap:10px}
+.ask .pt>.nt{display:grid;gap:12px;margin-top:6px}
+.ask .nt .acts{margin-top:0}
+.ask .nt .comp{padding:0;border-radius:10px;background:var(--step)}
+/* Never the boards' caption (`.sl`, board9c.css), whose fade it would take. */
+.ask .nt .comp.sl{opacity:1}
+.ask .nt .comp.ml{border-radius:12px}
+.ask .nt .comp:has(:is(input,textarea):focus-visible){outline:2px solid var(--text);outline-offset:2px}
+.ask .nt .comp input{display:block;width:100%;min-height:40px;padding:9px 14px;border:0;outline:0;background:transparent;color:inherit;font:var(--t-ui)}
+.phn .ask .nt .comp input{min-height:44px;padding-block:11px}
+.ask .nt .comp input::placeholder{color:var(--text-2);opacity:1}
+.ask .nt .comp input:focus-visible{outline:0}
+.ask .nt .comp textarea{display:block;width:100%;min-height:84px;margin:0;padding:10px 14px;border:0;outline:0;resize:none;background:transparent;color:inherit;font:var(--t-ui);line-height:1.45}
+.ask .dsc{margin-top:14px}
+.ask .rdl{margin-top:10px}
+.ask .dsc+.rdl{margin-top:8px}
+.phn .gp[data-batch]{grid-template-columns:minmax(0,1fr);row-gap:6px}
+
+/* Outcome: Find input, More menu, inline forms, phone spacing */
+.s10e .mh>.srch{order:1;flex:0 1 240px;margin-left:auto}
+.s10e .mh>.omb{order:2;flex:none}
+.s10e .mh>.pto,.s10e .mh>.cnt{flex-basis:100%;order:10}
+.s10e .srch input{font:var(--t-ui);background:transparent}
+.s10e .omf{margin:8px 0 12px}
+.s10e .pgh+.pto,.s10e .pgh+.cnt{margin-top:4px}
+.s10e .pto+.cnt{margin-top:6px}
+/* "Part of <parent>": the parent's name sits in the sentence as a text-height link (no 32px inline-flex box), so it
+   keeps the space before it and the label's baseline in every engine; a long name wraps on the link's own lines.
+   The line keeps the height the 32px (44px phone) button gave it, and the link's hit area fills that height. If the
+   line is ever laid out as a flex row (screens.css .lh>.q once did), it still gets a gap and a shared baseline. */
+.s10e .pto{padding-block:6px;column-gap:.25em;align-items:baseline;flex-wrap:wrap}
+.s10e .pto>.ln{position:relative;display:inline-block;max-width:100%;min-height:0;margin-left:.15em;vertical-align:baseline}
+.s10e .pto>.ln::before{content:"";position:absolute;inset:-6px -4px}
+.phn .s10e .pto{padding-block:12px}
+.phn .s10e .pto>.ln::before{inset:-12px -4px}
+.phn .s10e>.srch{margin:8px 0 12px}
+
+/* Project page & Project settings icon chip */
+.s10e .ops{flex:0 0 auto}
+
+/* On a phone the 36px chip takes taps 4px past each edge: 44px. */
+
+/* Popovers, menus, search, pickers, bottom sheets, and focus rings */
+/* A kit popover is held off what it floats over by its own surface (a tone step: --control or --panel over the ground;
+   in Light the frame steps --control down to #DEDED9, app.css head) and the float shadow its surface rule gives it, never
+   by a box edge (rul_01MACWFTBZBF11Q0BDW97AMY11; waves/active #50780). `border:0` stays said: the browser's own [popover]
+   style would draw one. A sheet keeps its top edge from --_sheet-edge (a shadow, Dark only). */
+.bd .upop{border:0;box-sizing:border-box}
+/* The pickers float on the menus' tone (--control), not the panel's: a panel picker over the composer or a panel dialog
+   is the same colour as what it covers (1:1, its lower edge gone in Dark). Its selected and cursor rows take the ground,
+   a step the other way, so the second text colour keeps 6:1 and more (Opus 5.6 polish, waves/active #51473). */
+.bd :is(.pkp,.mnp,.spk-p).upop:not(.pksh){background:var(--control);--step:var(--panel);--surf:var(--control)}
+.bd .pkp.upop:not(.pksh) .pkl :is([data-selected],[aria-selected=true]),
+.bd .mnp.upop .mni[data-highlighted],
+.bd .spk-p.upop .spk-o[data-highlighted]{background:var(--ground)}
+/* Settings' search-pick hangs over a page of --control buttons and fields, some as wide as itself, and its open edge falls
+   wherever its rows end: on --control it ran into whichever it covered part of (1:1 in both modes). A step further from
+   the ground than any of them: 1.15:1 in Dark, 1.10:1 in Light, its second text 4.5:1 and more. */
+.bd .spk-p.upop:not(.pksh){--surf:color-mix(in srgb,var(--text) 5%,var(--control));background:var(--surf)}
+/* Light's menu rows: the cursor on the paper itself (1.23:1 on #DEDED9), not the panel (1.09:1, near lost); Dark keeps
+   the panel, a step down from the menu (Opus 5.6 polish, waves/active #51473, #52813). */
+.bd .scr.pd[data-mode=paper] .pop.upop:not(.pksh){--step:var(--ground)}
+.bd .scr.pd[data-mode=paper] .upop.ab-menu{--ab-raised:var(--ground)}
+/* The board's menu opens with its first row focused: while the pointer is on another, that one leads and the focused row
+   keeps the quieter panel, so two rows never read as picked. */
+.bd .scr.pd[data-mode=paper] .upop.ab-menu:has(.ab-mi:hover) .ab-mi:focus-visible:not(:hover){background:var(--panel)}
+/* Windows' forced colors drop box-shadows and paint every surface Canvas: there a floating surface keeps its frame as a
+   border (as inline-rename.css's field does), a sheet still open at its foot. */
+@media (forced-colors:active){
+  .bd .upop,.mnp,.ntp.ntp-pop{border:1px solid CanvasText !important}
+  .bd .upop.pksh{border-bottom:0 !important}
+}
+/* A group's first row: the rule 4px over its box, so the row keeps its whole 32px and its hover pill clear of the rule. */
+.upop .mi.sep{position:relative;margin-top:7px;padding-top:0}
+.upop .mi.sep::before{content:"";position:absolute;left:8px;right:8px;top:-4px;height:1px;background:color-mix(in srgb,var(--text) 14%,transparent)}
+/* The search window: its panel over the veil (near black in Dark, a blurred grey in Light) is its own step; no box edge.
+   Forced colours, which drop the veil's tint and the shadow, keep a frame. */
+.app>.srw .pal{border:0}
+@media (forced-colors:active){.app>.srw .pal{border:1px solid CanvasText}}
+.pal>.pcm>.pf.nilq{border-bottom:0}
+.pf .clr{display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.pf .clr:hover{background:var(--control-g);color:var(--text)}
+.scr[data-mode=ink] .srw .veil{background:rgba(0,0,0,.58);opacity:1}
+.scr[data-mode=paper] .srw .veil{background:rgba(20,21,18,.28);opacity:1;backdrop-filter:blur(2px)}
+.scr .pal:focus-within,.scr .pgh>.pf:focus-within{outline:0}
+:root[data-kbd] .scr .pal:focus-within{outline:2px solid var(--text);outline-offset:2px}
+:root[data-kbd] .scr .pgh>.pf:focus-within{outline:2px solid var(--text);outline-offset:-2px}
+.bd .app.r27.phn .srp .pgh{--pgx:var(--phx);padding:6px var(--phx) 0 0}
+.bd .app.r27.phn .srp .pf{margin:0;border-radius:999px}
+.bd .app.r27.phn .srp .res,.bd .app.r27.phn .srp .nil{padding-inline:var(--phx)}
+.bd .pkp.upop:not(.hdp,.dmp,.adf){max-width:min(680px,calc(100vw - 24px))}
+.bd .pkp.upop.pksh,.bd .hp.upop.pksh{box-sizing:border-box;inset:auto 0 var(--kb,0px) 0 !important;width:100%;max-width:none;max-height:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));overflow-y:auto;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;border-bottom:0;box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
+.bd .hp.upop.pksh{padding:8px calc(8px + var(--u-safe-r,0px)) calc(16px + var(--u-safe-b,0px)) calc(8px + var(--u-safe-l,0px))}
+/* Every sheet from the foot has its grab (unified.css `--_sheet-grab`), and rises as the kit's sheet does. */
+.bd :is(.pkp,.hp).upop.pksh::before{content:"";display:block;width:36px;height:4px;margin:0 auto 8px;border-radius:2px;background:var(--_sheet-grab)}
+/* Health's sheet is a grid of four tracks (board9c.css): its grab spans them all, centred, never in the first track. */
+.bd .hp.upop.pksh::before{grid-column:1/-1;justify-self:center}
+@media (prefers-reduced-motion:no-preference){.bd :is(.pkp,.hp).upop.pksh:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}}
+/* A bottom sheet stands on the keyboard (`--kb`), clear of the home indicator it hides: no safe area under it. */
+html[data-u-kb] .bd .pkp.upop.pksh{padding-bottom:8px}
+html[data-u-kb] .bd .hp.upop.pksh{padding-bottom:16px}
+.bd .upop.pksh::backdrop{background:var(--u-scrim,rgba(0,0,0,.42))}
+.pkp .pkl [data-selected],.pkp .pkl [aria-selected=true]{background:color-mix(in srgb,var(--text) 9%,transparent)}
+
+/* System settings modal: scrims, borders, focus, card gaps, phone layout, fault colour */
+.dp{border:1px solid color-mix(in srgb,var(--text) 12%,transparent)}
+.dp:focus{outline:0}
+.scr[data-mode=ink] .dlw{background:rgba(0,0,0,.58)}
+.scr[data-mode=paper] .dlw{background:rgba(20,21,18,.28);backdrop-filter:blur(2px)}
+.dlw .db,.dlw .db>section{display:grid;gap:16px;align-content:start;min-width:0}
+.s10h .qh:focus:not(:focus-visible),.s10h .qeb:focus:not(:focus-visible){outline:0}
+.s10h .qhd>span:first-child{padding-left:18px}
+.db .jl{display:grid;gap:8px}
+.db .jl .chip{border-inline-width:0;margin-inline:0;padding-inline:12px 8px}
+.phn .db .jl .chip{border-inline-width:6px;margin-inline:-6px}
+.db .jl li+li{margin-top:0}
+
+.dlw.phw .db{padding:4px 12px calc(24px + var(--u-safe-b,0px))}
+.dlw.phw .db .fld{width:100%}
+.s10g .as.bad .ms{color:var(--fault)}
+
+/* Phone tap targets (>=44px), consistent page headers, and sidebar footer separation */
+.app.r27.phn>.rail button{min-width:44px;min-height:44px}
+.app.r27.phn .bt label{min-height:44px}
+.app.r27.phn .main>.pgh :is(h1,.tt){font:var(--t-title);letter-spacing:-.01em;margin:0}
+.app.r27.phn .main>.pgh .np{margin-left:8px}
+
+.app.r27>.sft{border-top:1px solid color-mix(in srgb,var(--text) 10%,transparent);padding-top:8px}
+@media (max-width:1199px) and (min-width:768px){
+  .bd .app.r27{column-gap:20px}
+}
+
+/* A helper's lineage over its title: the threads it was started from, quiet, each a way back up (the header's own .lk).
+   One line that scrolls sideways, so crumbs never stack; the list's own padding holds each crumb's tall hit area
+   (margins take it back out of the layout), so no two hit areas meet and the scroller does not clip them. */
+/* Over the title it leans on, so the title (which taps to nothing) never takes a crumb's tap. */
+.lin{position:relative;z-index:1}
+.lin>ol{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;margin:-6px 0 -4px;padding:6px 0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;list-style:none;color:var(--text-2);font:var(--t-ui)}
+.lin>ol::-webkit-scrollbar{display:none}
+.lin li{display:inline-flex;flex:none;align-items:center;gap:4px}
+.lin li>.ic{flex:none;opacity:.7}
+.lin .lk{display:inline-flex;align-items:center;gap:4px;max-width:24ch;min-width:0;min-height:0;margin:-6px 0;padding:6px 0;color:inherit}
+.lin .lk>.lt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline 1px transparent;text-underline-offset:3px;transition:text-decoration-color .12s ease-out}
+/* A crumb is a link back up: the first leads with an arrow, and each takes the text colour and an underline under the pointer. */
+
+.lin .lk:hover{color:var(--text)}
+.lin .lk:hover>.lt{text-decoration-color:currentColor}
+/* A phone's 44px: the header leaves 10px over the crumbs, so the rest of the tap area hangs below, over the title. */
+.phn .lin>ol{margin:-10px 0 -12px;padding:10px 0 14px}
+.phn .lin .lk{margin:-10px 0 -14px;padding:10px 0 14px}
+
+/* The composer's row two holds nothing when a project thread has no place to choose. */
+.comp-r:not(:has(*)){display:none}
+/* Place only (a project's threads have no model to pick): one narrow column. */
+.pkp.plp{width:max-content;min-width:220px;max-width:min(320px,calc(100vw - 32px))}
+.bd .pkp.upop.plp:not(.pksh){width:max-content;max-width:min(320px,calc(100vw - 32px))}
+.pkp.plp .pkr{grid-template-columns:minmax(0,1fr)}
+/* Providers tried in order: the first and how many stand behind it, then under it the row's hint and the rest in order
+   (kit/model-picker.css `.u-mp-order`), a step smaller than the names and the groups' labels. Taller than a line, so it
+   rounds as a panel does. A long order wraps rather than widening the list; a sheet's row has the room over and under
+   its words that the 44 rows round it have. */
+.pkp.plp .pkl .pkfr{grid-template-columns:minmax(0,1fr);row-gap:2px;padding-block:6px;border-radius:var(--u-r-panel)}
+.pkp.plp .pkfr>.pkn{display:flex;align-items:center;gap:6px;min-width:0}
+.pkp.plp .pkfn{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.pkp.plp .pkfr>.pka{max-width:384px;font:var(--u-t-small)}
+.pkp.plp.pksh .pkl .pkfr{padding-block:12px}
+/* A locked place's popover says where it runs and why it stays, as a two-row key/value ledger. */
+.pkp-lock .pklk{display:grid;grid-template-columns:max-content minmax(0, 1fr);column-gap:12px;row-gap:2px;margin:0;padding:0 12px 4px}
+.pkp-lock .pklk > div{display:contents}
+.pkp-lock .pklk dt{min-height:28px;display:flex;align-items:center;color:var(--u-text-2)}
+.pkp-lock .pklk dd{min-height:28px;display:flex;align-items:center;gap:6px;min-width:0;margin:0}
+.pkp-lock .pklk dd > .ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+
+/* A draft to send, edited where it is shown: each message its own field, in the draft's own look (.dr on a card,
+   .rp-p.drf on the ask's own screen). Several messages stack with their order between them; the tools sit beside each. */
+.dre{display:grid;gap:8px;min-width:0}
+.drl{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.drm{display:flex;align-items:flex-start;gap:4px;min-width:0}
+textarea.dri{display:block;flex:1;min-width:0;width:100%;margin:0;padding:14px 16px;border:0;border-radius:12px;background:var(--step);color:inherit;font:inherit;line-height:1.55;resize:none;field-sizing:content;overflow-y:hidden;text-wrap:pretty}
+textarea.dri.drf{max-width:62ch;font:var(--t-read)}
+textarea.dri:focus-visible{outline:2px solid var(--text);outline-offset:0}
+textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent)}
+.drp.dri{display:block;flex:1;min-width:0;width:100%;margin:0;padding:14px 16px;border-radius:12px;background:var(--step);color:inherit;font:inherit;line-height:1.55;cursor:text}
+.drp.dri.drf{max-width:62ch;font:var(--t-read)}
+.drp.dri:focus-visible{outline:2px solid var(--text);outline-offset:0}
+.drp .drmd.pz-w>:first-child{margin-top:0}
+.drp .drmd.pz-w>:last-child{margin-bottom:0}
+.drp .drmd.pz-w pre{margin:10px 0}
+.drt{display:flex;flex:none;gap:0}
+.drt .ib[disabled]{opacity:.35;pointer-events:none}
+.drb{display:flex;flex-wrap:wrap;gap:0 16px;margin:0}
+.drb .lk[disabled]{opacity:.45;pointer-events:none}
+.dre .fe{margin:0;color:var(--fault,var(--text))}
+.phn .drt{flex-direction:column}
+
+/* Discuss: the card's quiet way into a discussion with Hive about it */
+.dsc{margin:4px 0 0}
+.btn.dsb{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;width:auto;padding:0 12px}
+/* the ask taken into the composer, as a chip over the field */
+.th-ask{display:flex;flex-direction:column;gap:6px}
+.th-ask-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;font:var(--t-ui);color:var(--text-2)}
+/* What a yes gave once (a join command, a pairing link): kept on screen until Done. */
+.once{display:grid;gap:8px;margin:0 0 12px;min-width:0}
+.once-it{display:grid;gap:6px;min-width:0;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.once-h{display:flex;align-items:center;gap:8px;min-width:0;font:var(--t-ui)}
+.once-h>b{font:var(--t-name);color:var(--text)}
+.once-h>.q{color:var(--text-2)}
+.once-h>.ib{margin-left:auto;color:var(--text-2)}
+.once-it>p.q{margin:0;font:var(--t-ui);color:var(--text-2)}
+.once .pcm{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:6px 4px 6px 10px;border-radius:8px;background:var(--ground)}
+.once .pcm>code{flex:1;display:grid;min-width:0;padding-top:4px;font:var(--t-code);overflow-wrap:anywhere}
+.once .pcm>.ib{color:var(--text-2)}
+
+/* The column's thread rows: snooze and settle on hover (or focus), the wake time where the count would be.
+   A row being dragged fades; Settle, its drop target, holds the column's foot while it is dragged. */
+.col li.trw{position:relative}
+.col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;padding-inline-start:12px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--control-g) 12px)}
+/* Right to left the actions stand at the row's start-side end (`inset-inline-end`, above): their fade comes from the words. */
+.col li.trw>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--control-g) 12px)}
+.col li.trw:is(:hover,:focus-within)>.ra,.col li.trw>.ra:has([aria-expanded=true]){display:flex}
+.col li.trw>.ra .ib{width:28px;height:28px}
+.col li.trw>.wk{position:absolute;top:0;bottom:0;inset-inline-end:12px;display:flex;align-items:center;font:var(--t-ui);line-height:20px;color:var(--text-2);pointer-events:none}
+.col li.trw:has(>.wk)>.row{padding-inline-end:72px}
+.col li.trw:is(:hover,:focus-within)>.wk{visibility:hidden}
+.col li.trw.drg{opacity:.4}
+/* No hover on a touch screen: the actions stay away, swept, opened or not (weighted over each of those). */
+@media (any-hover:none){.col li.trw:is(.trw,:hover)>.ra:is(.ra,:has([aria-expanded=true])){display:none}}
+.tfl .cl{padding-left:0}
+/* The first fold under Discussions/Threads (Working, Snoozed or Settled) sits flush under its section, matching Outcomes' Settled fold. */
+.col>section:not(.tfl)+.tfl{margin-top:-20px}
+/* Folds that follow one another stand 2px apart, with no hairline between them (sidebar-ux.css S1). */
+.col>.tfl+.tfl{margin-top:-18px}
+.fh{display:inline-flex;align-items:center;gap:6px;height:32px;padding-block:0;padding-inline:8px 12px;border:0;border-radius:999px;background:none;color:inherit;font:inherit}
+:is(.phn,.phw) .fh{height:44px}
+.fh:hover{color:var(--text)}
+.fh .rc{margin-inline-start:2px}
+.fh>.chv{transition:transform .12s ease-out}
+.fh[aria-expanded=true]>.chv{transform:rotate(90deg)}
+/* Right to left a closed fold's chevron points the words' way (mirrored), and opening turns it the other way round to
+   point down, so it never flips through flat (one list of functions, mirror last, for the turn to tween). */
+.fh>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(0deg) scaleX(-1)}
+.fh[aria-expanded=true]>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(-90deg) scaleX(-1)}
+.stz{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;justify-content:center;gap:8px;height:48px;margin:12px 8px 0;border:1px dashed var(--line);border-radius:12px;background:var(--surf,var(--step));color:var(--text-2);font:var(--t-ui);transition:background .12s ease-out,color .12s ease-out}
+.stz.on{border-style:solid;background:var(--step);color:var(--text)}
+
+/* Snooze's presets: the time each wakes at the far end; any menu row's trailing meta (Find's key) stands the same way.
+   A thread's file rows (.dlmi, thread-lineage.css) lay out their own icon, cut name and meta. */
+.snz .mi,.mi.snzi,.mi:not(.dlmi):has(>.mt){justify-content:space-between;gap:24px}
+.snz .mt,.snzi .mt,.mi:not(.dlmi)>.mt{flex:none;color:var(--text-2)}
+/* A row's `···` menu (`RowMenu`, settle.tsx): Snooze opens its presets beside it, a chevron at its end (mirrored right
+   to left) after the time it wakes at; Don't auto settle carries a tick at its end while it is on. */
+.upop.rmn .mi.rmn-sub{justify-content:flex-start;gap:12px}
+.upop.rmn .mi.rmn-sub>span:first-child{margin-inline-end:auto}
+.upop.rmn .mi.rmn-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-end:2px;border:solid var(--text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.upop.rmn .mi.rmn-sub:is([dir=rtl],[dir=rtl] *)::after{transform:rotate(-135deg)}
+.upop.rmn .mi.rmn-sub:is([data-highlighted],[aria-expanded=true]){background:var(--step)}
+.upop .mi>.chk-i{display:flex;align-items:center;color:var(--text)}
+/* a thread's state under its title, and its clock marked while it sleeps */
+.thh .tst{color:var(--text-2)}
+.thh .ib.on{color:var(--text);background:var(--step)}
+
+/* Sweep-drag settle and Shift+click range selection in sidebar */
+/* Swept: a tint of its own and a filled check at its end (sidebar-ux.css), never the open row's fill; a selected row is
+   ringed instead, so it never reads as the one on screen. */
+.col li.trw[data-selected]>.row{box-shadow:inset 0 0 0 1.5px var(--text-2)}
+.bulk-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 6px;padding:4px 8px;border-radius:8px;background:var(--control-g);font:var(--t-ui);color:var(--text-2)}
+.bulk-acts{display:inline-flex;flex:none;align-items:center;gap:2px}
+/* The count gives way first in a narrow column (180px under a finger: three 44px actions), never Clear (#20442 Minor 2). */
+.bulk-n{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bulk-acts .ib{width:24px;height:24px}
+
+/* Snooze intervals in System Settings: one line a preset (label, type, then its amount and unit, day or time, and
+   the remove button at the far end). Weighted over 9c's `.jl li` grid and `.jl .fld`/`.phw .db .fld` widths, which
+   would stretch the amount field and push the button onto a line of its own. */
+
+/* A narrow card (a phone, a split view, an iPad mini): the label takes the first line, the rest of the preset and
+   its button the second. Wide enough, all of it on one line. */
+
+/* The system modal scrolls: 9c's .dp grid had no row track, so its one row took its content's height and .dp's
+   overflow:hidden clipped every part taller than the modal. The row is the modal's height, and each column under
+   it may shrink, so .db's own overflow scrolls. */
+.dlw .dp{grid-template-rows:minmax(0,1fr);overflow:clip}
+.dlw .dp>.dn{min-height:0}
+
+.dlw.phw .dp{min-height:0}
+
+/* Headings and lists that carry a tip: the tip opens under the heading, over what follows. */
+.ilb.hlp{position:relative;gap:2px}
+.ilb.hlp>:is(h2,h3){margin:0}
+.sec.sys>.ilb.hlp{margin-bottom:4px}
+.s10g .th .ilb.hlp{min-width:0}
+
+/* A sheet: the form that adds or changes one thing, in a list's own row or at its foot. Labels in one column,
+   what sets them in the other; Cancel and its own button at the end. */
+.stf{display:grid;gap:12px;min-width:0;max-width:560px}
+.stf>h3{margin:0;font:var(--t-name)}
+.stfb{display:grid;gap:8px;min-width:0}
+/* One label column for every settings card: sheets, rows, a project's fields. */
+:root{--slc:160px}
+.stfr{position:relative;display:grid;grid-template-columns:var(--slc) minmax(0,1fr);column-gap:16px;align-items:center;min-height:32px}
+.stfr>.ilb{min-height:32px}
+.stfr .kl{color:var(--text-2)}
+.stfv{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.db .stfv>.fld{flex:1 1 200px;width:auto;max-width:320px}
+.stfv>.sel{max-width:100%}
+.fld.cd input{font:var(--t-code)}
+.nin{display:inline-flex;align-items:center;gap:8px}
+.db .fld.num{flex:none;width:88px;max-width:88px}
+.fld.num input{font-variant-numeric:tabular-nums}
+.stf .why,.db .jl .why{margin:0;color:var(--fault)}
+.dlw.phw .stfr,.phn .stfr{grid-template-columns:minmax(0,1fr);row-gap:4px}
+@container sdb (max-width:519.98px){.stfr{grid-template-columns:minmax(0,1fr);row-gap:4px}.db .stfv>.fld{max-width:none}}
+.dlw.phw .stfv>.fld{max-width:none}
+/* In a 10g row's details the sheet takes the whole width, and the row's own links sit together. */
+.s10g .lv>.stf{grid-column:1/-1;margin-top:4px}
+.s10g .num>li>.stf{grid-column:1/-1;margin:4px 0 8px}
+/* A fold: its own chevron (no browser triangle) on the words' line, turned when open; the body a grid so its fields never touch */
+.psx>summary{display:flex;align-items:center;gap:6px;width:max-content;min-height:32px;list-style:none;color:var(--text-2);cursor:pointer}
+.psx>summary::-webkit-details-marker{display:none}
+.psx>summary::marker{content:""}
+.psx>summary>.ic{flex:none;transition:transform .16s cubic-bezier(.16,1,.3,1)}
+.psx[open]>summary>.ic{transform:rotate(90deg)}
+.psx>.psxb{display:grid;gap:10px;min-width:0}
+@media (prefers-reduced-motion:reduce){.psx>summary>.ic{transition:none}}
+:is(.phn,.phw) .psx>summary{min-height:44px}
+.psx[open]{display:grid;gap:8px}
+/* Closed, its fields take no box: Chrome only hides a closed disclosure's content, and its fields would still sit over what follows. */
+.psx:not([open])>:not(summary){display:none}
+.s10g .lv>.set{justify-content:flex-start;gap:4px 20px}
+.s10g .stad,.stad{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.stad .ilb{display:flex}
+/* Pairs of names (a channel's secrets), and chips that pick some of a list */
+.prs{display:grid;gap:6px;justify-items:start;width:100%}
+.prr{display:flex;align-items:center;gap:6px;width:100%}
+.db .prr>.fld{flex:1 1 0;width:auto;max-width:none}
+.pks{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.pks .chip{margin:0;padding:0 12px}
+.pks .chip[aria-pressed=true]{background:var(--button) padding-box;color:var(--on-button)}
+
+/* Roles: the model, then the limit, then remove, on the value side */
+
+.jl li.rl>.why{grid-column:1/-1}
+
+/* The system nav's way to a new project, after its parts */
+
+/* A dialog's header (Stops, Priority): its title and Close on one line */
+.nph{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -8px 4px 0}
+.nph h1{margin:0;font:var(--t-title);letter-spacing:-.01em}
+
+/* Inside a 10g list (.s10g) 9c's base rules do not reach (its @scope stops there), so the sheet's own parts carry
+   theirs: the label and its tip on one line, the tip opening under it, the board's select and 32px fields. */
+:is(.ilb.hlp,.stfr>.ilb,.stad>.ilb){display:flex;align-items:center;align-self:center;min-width:0}
+:is(.ilb.hlp,.stfr>.ilb,.stad>.ilb)>:first-child{white-space:nowrap}
+:is(.ilb.hlp,.stfr,.stad){position:relative}
+:is(.ilb.hlp,.stfr>.ilb,.stad>.ilb):has(.inf:is(:hover,:focus,[data-open]))>.tip{display:block}
+:is(.ilb.hlp,.stfr>.ilb,.stad>.ilb):has(.inf[data-esc])>.tip{display:none}
+.stfr>.ilb>.tip{top:calc(100% - 2px);max-width:min(280px,calc(100vw - 48px))}
+.s10g .stf .sel,.s10g .stfv>.sel{position:relative;display:inline-flex;max-width:100%}
+.s10g .stf .sel select{min-width:0;max-width:calc(100% + 4px);height:32px;margin:0;padding:0 26px 0 12px;border:4px solid transparent;border-inline-width:0;border-radius:999px;background:var(--ctl,var(--step)) padding-box;color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
+.s10g .stf .sel select:hover{opacity:.84}
+.s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
+.s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.s10g .stf .fld{height:32px;gap:8px}
+.s10g .stf .fld input{height:100%;font:var(--t-ui)}
+.s10g .stf .fld.cd input{font:var(--t-code)}
+.phn .s10g .stf .fld,.phn .s10g .stf .sel select{height:44px}
+.phn .s10g .stf .sel .ic{top:50%}
+.s10g .stfr .kl{min-height:32px}
+
+/* Settings polish: one rhythm for every settings card (System modal, a project's settings).
+   ---------------------------------------------------------------------------------------------------- */
+/* The info mark: a thin ring, quiet at rest, brighter under the pointer or the keyboard. */
+.scr :is(.db,.psb) .inf{color:var(--text-2);transition:color .16s cubic-bezier(.2,.7,.2,1)}
+.scr :is(.db,.psb) .inf:is(:hover,:focus-visible,[data-open]){color:var(--text)}
+/* the help mark: one crisp weight everywhere, Places and Devices included */
+.scr .inf .ic,.scr .ic.inf{width:14px;height:14px;opacity:1;stroke-width:1.7}
+/* ...always on its label's line, centred beside it (an add row's label too, which 10g otherwise stacks). */
+:is(.db,.psb) :is(.ilb,.hlp):has(>.inf),.s10g .srcadd.stad>.ilb:has(>.inf){display:flex;flex-wrap:nowrap;align-items:center;gap:0;min-width:0}
+/* Its label on one line: the label says it holds a tip (`data-has-inf`, settings/Form.tsx), never a `:has(>.inf)` left
+   of a bare `:first-child` (css-has-perf.test.mjs). */
+:is(.db,.psb) :is(.ilb,.hlp)[data-has-inf]>:first-child{white-space:nowrap}
+:is(.db,.psb) :is(.ilb,.hlp)>.inf{flex:none}
+
+/* Cards: the same inset on every card, so each heading sits flush with the rows under it. */
+.dlw:not(.phw) .db .sec:not(.hpn){padding-inline:24px}
+/* Rows: one label column down every card, the controls in a single line after it. */
+@container sdb (min-width:520px){
+  .dlw:not(.phw) .db .jl:not(.snz-list)>li:not(.rl-rich,.hn-row,.dkmr,.nvl){display:grid;grid-template-columns:var(--slc) minmax(0,1fr);column-gap:16px;align-items:center;min-height:32px;margin:0}
+
+  .dlw:not(.phw) .db .jl>li>.why{grid-column:1/-1}
+}
+
+:is(.db,.psb) .jl>li>.ilb{align-self:center;min-height:32px;margin:0;padding:0}
+
+/* Roles: name | model | limit | remove, each in its own column so they line up down the list. */
+:is(.db,.psb) .jl:has(>li.rl){gap:0}
+:is(.db,.psb) .jl>li.rl{margin:0;padding:12px 0}
+:is(.db,.psb) .jl>li.rl:first-child{padding-top:12px}
+:is(.db,.psb) .jl>li.rl:last-child{padding-bottom:0}
+:is(.db,.psb) .jl>li.rl+li.rl{border-top:1px solid var(--line)}
+/* The limit: the number (or "No limit") and "at once" side by side in a pill that fits them. */
+
+/* A 10g row's state line ("Offline since…", "In test") sits under the row's name, past its chevron. */
+.db .s10g .num>li>.as{padding-left:18px}
+/* An integration never read yet: its action stands at the row's end, centred on the name and its state,
+   in the Last read column it would otherwise leave empty. */
+/* Only where the row has room: a narrow card (a phone) keeps the action under the name, not over its button. */
+@container sdb (min-width:520px){
+  .db .k-con .num>li:has(>.tr .n.e):has(>.as>.btn){display:grid;grid-template-columns:minmax(0,1fr);align-items:center}
+  .db .k-con .num>li:has(>.tr .n.e):has(>.as>.btn)>.tr{grid-row:1;grid-column:1}
+  .db .k-con .num>li:has(>.tr .n.e):has(>.as>.btn)>.as{display:contents}
+  .db .k-con .num>li:has(>.tr .n.e):has(>.as>.btn)>.as>.ms{grid-row:2;grid-column:1;margin:0;padding-left:18px;color:var(--text-2)}
+  .db .k-con .num>li:has(>.tr .n.e):has(>.as>.btn)>.as>.btn{grid-row:1/3;grid-column:1;justify-self:end;align-self:center}
+}
+
+/* A sheet's buttons: compact and together at the end. */
+.stf>.set.stfa,.s10g .stf>.set.stfa{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+.stf>.set.stfa>.btn{flex:none;width:auto;min-width:88px;margin:0;padding-inline:16px}
+
+/* Focus: the panel a settings dialog opens on needs no ring (its first control gets one once the keyboard moves);
+   a field's pill carries its ring, so the bare input inside it draws none of its own. */
+.scr .dp:is(:focus,:focus-visible){outline:0}
+:is(.db,.psb) .fld :is(input,textarea):focus-visible{outline:0}
+
+/* Project & form alignment: all right-hand controls in a settings card share the exact same left edge. */
+
+/* On a phone the label stacks over its control: the help button's 44px tap area must not reach the Add/Edit under it. */
+
+/* The project's own rows (Name, Icon, Stuck if silent for...) stack, one under another: the thread sheet's generic
+   `.set` grid (board 9a) would put them side by side and squeeze the third into its narrow last column. Narrow, its
+   label column (128px for a sheet's rows) is wide enough for its longest label and that label's help mark, so the
+   mark never meets the control beside it. */
+
+/* Roles: inline responsibility text, native edit + Ask Hive, and dual Add Role bar. */
+/* Weighted over 9c's `.jl li` grid; the label-column rule above leaves these rows out. */
+:is(.db,.psb) .jl>li.rl-rich{display:block}
+.rl-main{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.rl-info{flex:1 1 240px;min-width:0}
+.rl-desc{margin:4px 0 0;font:var(--t-ui);color:var(--text-2)}
+.sec.set:has(>.sh),.sec.set:has(>.stf){display:block}
+.sec.set>.stf{width:100%;max-width:none}
+
+/* A node's own skills and MCP servers, and an account's supported models: rows in a detail's value column, each
+   name on the same left edge as the values above it (Version, Used by), its switch and remove at the far end. */
+
+/* A skill's source beside its name: what it was added from, a folder or a git address. */
+
+/* Usage: a window's bar, its share, its reset. Text on the value column's edge. */
+.s10g .uw{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0}
+.s10g .ub{position:relative;flex:0 0 96px;height:6px;border-radius:999px;background:var(--ctl);overflow:visible}
+.s10g .ub>i{display:block;height:100%;max-width:100%;border-radius:999px;background:var(--text)}
+.s10g .tgl{display:inline-flex;align-items:center;gap:8px}
+.s10g .vt.ve{display:flex;align-items:center;min-height:32px;padding:0}
+/* Adding an API provider by preset. */
+
+.acx-add .acts{display:flex;justify-content:flex-end;margin-top:12px}
+
+/* The board's segmented control (9c `.seg`): a pill on the field fill, the chosen part on the surface, named. */
+.s10g .seg{display:inline-flex;flex:none;max-width:100%;padding:2px;border-radius:999px;background:var(--step)}
+.s10g .seg>:is(button,[data-slot=segmented-control-item]){position:relative;display:grid;place-items:center;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.s10g .seg>:is(button,[data-slot=segmented-control-item]):hover{color:var(--text)}
+.s10g .seg>:is(button,[data-slot=segmented-control-item])[aria-checked=true]{background:var(--surf);color:var(--text);font:var(--t-name)}
+:is(.phn,.phw) .s10g .seg>:is(button,[data-slot=segmented-control-item]){height:38px;padding:0 12px}
+.s10g .seg>:is(button,[data-slot=segmented-control-item]):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.s10g .seg [data-slot=segmented-control-indicator]{display:none}
+/* Build with Hive: the service, then the button that opens the thread. */
+
+.sh .acts{display:flex;gap:8px;margin-top:12px}
+
+/* An empty message of the member's: no words to show, still a turn the virtual list measures. */
+.me-nil{height:0;overflow:hidden}
+/* Needs you, without a dot (owner, 17 Nov: no status dots anywhere): a ring around the project's icon on the rail,
+   a flag where a row's mark goes. */
+.mk.ny{color:var(--yours)}
+/* A phone's tip mark is 44px to the finger: the label's line is as tall, so its reach never lies over the field under it. */
+:is(.phn,.phw) :is(.db,.psb) :is(.ilb,.hlp):has(>.inf){min-height:44px}
+/* A sign-in the hub runs: the provider's page opens first, then what the browser lands on is pasted back. */
+.acx-open{display:flex;flex-wrap:wrap;gap:8px}
+/* A project's playbooks: the steps of one, each a line with its title, role and proof, edited in place. */
+
+.s10g .srcadd.stad>.acts{display:flex;flex-wrap:wrap;gap:8px;margin:0}
+
+/* A project's settings: the part beside its nav is its own container (psb), as the system window's is (sdb), so the
+   601-760px band, where the nav keeps its column and the part is narrow, stacks the same way the window does. */
+
+/* A 10g row's state line and details sit past its chevron, under its name, here as in the system window. */
+/* The hub swaps its binary: the app stays as it is under a quiet veil, its words at the top, until the hub is back. */
+.uphr{position:absolute;width:0;height:0}
+/* Pinned to the frame's top edge: the phone frame's notch padding (sidebar-ux.css) would carry an auto-placed box down with it, and the pill already clears the notch itself. */
+.bd .app.r27.phn>.uphr{top:0}
+.uph{position:fixed;z-index:10;inset:0;pointer-events:none;background:color-mix(in srgb,var(--ground) 35%,transparent);animation:uph-in .3s ease-out}
+.uphc{position:absolute;top:max(12px,var(--u-safe-t));left:50%;display:flex;align-items:center;gap:10px;height:40px;padding:0 16px;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;box-shadow:0 1px 2px var(--shade),0 8px 20px -8px var(--shade);transform:translateX(-50%)}
+.phn .uphc{top:calc(max(8px,var(--u-safe-t)) + 60px)}
+.uphs{flex:none;width:14px;height:14px;border:2px solid color-mix(in srgb,var(--text) 22%,transparent);border-top-color:var(--text);border-radius:50%;animation:uph-spin .8s linear infinite}
+/* The overlay's words: its title, then the phase and how long the hub has been away, quieter, on one line beside it;
+   held to the window's width, the title cut before the pill would leave it. */
+.uphc{max-width:calc(100vw - 32px);box-sizing:border-box}
+.uphw{display:flex;align-items:baseline;gap:12px;min-width:0}
+.upht{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.uphd{flex:none;display:flex;align-items:baseline;gap:8px;color:var(--text-2)}
+.uphd>.num{font-variant-numeric:tabular-nums}
+/* A narrow window: two lines when the words need them, the title on the first and the phase and clock under it, never
+   cut ("Updating the hub to 0.1.1-redpill.18…" then "Waiting for the hub 0:15"). As wide as its words, up to the
+   window less its margins: its left at the middle would otherwise hold it to half the window. */
+@media (max-width:560px){.uphc{width:max-content;height:auto;min-height:40px;padding:8px 16px;border-radius:16px;white-space:normal}.uphw{flex-direction:column;align-items:flex-start;gap:2px}.upht{overflow:visible;text-overflow:clip;overflow-wrap:anywhere}}
+@keyframes uph-in{from{opacity:0}}
+@keyframes uph-spin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.uph{animation:none}.uphs{animation:none;border-color:var(--text-2)}}
+/* Banked resets: the strip over the lists (verdict, then the queue), and each account's own under its row. */
+
+.s10g .bnk-h{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+.s10g .bnk-h>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-name)}
+.s10g .bnk-w{display:flex;flex-wrap:wrap;gap:2px 14px;margin:0;font:var(--t-ui);color:var(--text-2)}
+.s10g .bnk-a{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+.s10g .bnk-a>.why{flex-basis:100%;margin:0;color:var(--fault)}
+
+.s10g .bnk-d{display:grid;gap:6px;min-width:0}
+.s10g .rsb{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.s10g .rsb.hot{background:color-mix(in srgb,var(--fault) 14%,var(--step));color:var(--text)}
+.s10g .bnk-a .btn[disabled]{opacity:.5;cursor:not-allowed}
+
+/* On a phone every control is a finger's: links and buttons 44px, and each switch on a line of its own height so two never share a tap. */
+:is(.phn,.phw) .s10g :is(.bnk,.bnk-r) :is(.lk,.btn){min-height:44px}
+:is(.phn,.phw) .s10g .bnk-a{row-gap:0}
+:is(.phn,.phw) .s10g .bnk-a>.tgl{min-height:44px}
+
+/* Owner polish (ask cards, checkpoint card): tighter vertical rhythm. The title, its who-line, its words and its
+   answers sit as one group; Discuss ends the answers' row instead of taking a row of its own. Inline padding stays
+   on the one padding rule (24 wide, 20 on a phone) so the cards' words keep their x down a thread. Doubled classes
+   outweigh the boards' scoped rules, which win an equal match by being nearer their scope. */
+.bd article.ask.ask{padding-block:16px}
+.bd .phn article.ask.ask{padding-block:14px}
+.bd article.ask.ask>h3{margin-bottom:0}
+.bd article.ask.ask>.wh{margin:2px 0 0}
+.bd article.ask.ask>.pt{margin-top:8px}
+.bd article.ask.ask>.pt+.pt{margin-top:14px;padding-top:14px}
+.bd article.ask.ask .pt>.acts{margin-top:12px;gap:8px 10px}
+/* A part with no words of its own (its question was the title again): its answers come straight under the title. */
+.bd article.ask.ask .pt>.acts:first-child{margin-top:12px}
+.bd article.ask.ask>.pt:has(>.acts:first-child){margin-top:0}
+.bd article.ask.ask .acts>.ask-dsc{margin-left:auto}
+.bd article.ask.ask .nt .acts>.ask-dsc{align-self:center}
+.bd article.ask.ask>.dsc{margin-top:8px}
+.bd article.ask.ask>.rdl{margin-top:8px}
+
+/* The turn's checkpoint: its heading and Restore read as one compact line pair. Restore keeps its 32px (44px on a
+   phone) target, drawn into the card's padding rather than adding to it. */
+.bd .th .chg.chg{padding-block:12px}
+.bd .th .chg.chg>.chh{min-height:20px;margin-bottom:2px}
+/* In the 768 column, Add comments keeps to the counts at the head's end rather than splitting the free space with them. */
+.app.r27:not(.phn)>.th .chh>.chc{margin-left:0;margin-inline-start:auto}
+.app.r27:not(.phn)>.th .chh>.chc+.pm{margin-inline:12px 0}
+.bd .th .chg.chg>.cha>.lk{margin-block:-4px -8px}
+.bd .phn .th .chg.chg>.cha>.lk{margin-block:-10px -14px}
+
+/* Outcome priority: the info button beside an Outcomes heading, its popover, and How priority works. */
+.cl-hl{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.bd .ib.pri-i{width:24px;height:24px;min-height:24px;color:var(--text-2)}
+.bd .ib.pri-i:hover,.bd .ib.pri-i[aria-expanded=true]{color:var(--text)}
+.bd .ib.pri-i .ic{width:16px;height:16px}
+/* A thumb's 44px, drawn past the heading's line rather than making it taller. */
+.bd :is(.phn,.phw) .ib.pri-i{width:44px;height:44px;min-height:44px;margin:-10px -10px -10px -6px}
+/* Beside the sidebar's Outcomes head the info's box starts after the head's own button (the row's 2px gap), never over
+   it: the boards' `.inf` margins (-3px before it, -9px after) would reach 3px into the head. Under a thumb its 44px box
+   stands on the head's 44px line. */
+.bd .cl-hl>.pri-i.pri-i{margin-inline:0 -9px}
+.bd :is(.phn,.phw) .cl-hl>.pri-i.pri-i{margin-inline:0 -10px;margin-block:0}
+/* Under a thumb the 44px box is only a target: no disc drawn over the heading's words. */
+.bd :is(.phn,.phw) .ib.pri-i:is(:hover,[aria-expanded=true]){background:none}
+.bd .pop.pri-pop{display:grid;gap:4px;width:min(264px,calc(100vw - 32px));padding:12px 16px;border-radius:12px}
+.bd .pop.pri-pop>p{margin:0;font:var(--t-ui);color:var(--text);text-wrap:pretty}
+.bd .pop.pri-pop>.lk{justify-self:start;color:var(--text);text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.bd .pop.pri-pop>.lk:hover{text-decoration-color:var(--text)}
+
+.dlw.prw{z-index:9}
+.bd .dp.prd{display:block;grid-template-columns:none;width:min(480px,100%);height:auto;max-height:min(720px,100%);overflow-y:auto;padding:16px 24px 24px;background:var(--ground)}
+/* On a phone: a sheet from the foot of the screen, as tall as what it holds. */
+.bd .dlw.phw .dp.prd{align-self:end;height:auto;max-height:100%;padding:12px 16px calc(20px + var(--u-safe-b,0px))}
+.prd .pri-lede{margin:4px 0 16px;font:var(--t-read);color:var(--text-2);text-wrap:pretty}
+
+/* The working list. Rows keep their place in the page and slide to their rank; the line under the agents who are
+   busy slides with the Free agents control. */
+.pri-demo{--rh:48px;--gap:6px;--cut:28px;container-type:inline-size;padding:12px;border-radius:14px;background:var(--panel)}
+.pri-room{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding-left:4px;font:var(--t-ui);color:var(--text-2)}
+.pri-room .seg{display:inline-flex;flex:none;padding:2px;border-radius:999px;background:var(--control)}
+.pri-room .seg>:is(button,[data-slot=segmented-control-item]){position:relative;display:grid;place-items:center;min-width:36px;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);font-variant-numeric:tabular-nums;cursor:pointer}
+.pri-room .seg>:is(button,[data-slot=segmented-control-item]):hover{color:var(--text)}
+.pri-room .seg>:is(button,[data-slot=segmented-control-item])[aria-checked=true]{background:var(--ground);color:var(--text);font:var(--t-name)}
+.pri-room .seg>:is(button,[data-slot=segmented-control-item]):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.pri-room .seg [data-slot=segmented-control-indicator]{display:none}
+.pri-st{position:relative;height:calc(var(--rows) * (var(--rh) + var(--gap)) - var(--gap) + var(--cut));margin:0;padding:0;list-style:none}
+.pri-st>li[data-id]{position:absolute;inset:0 0 auto;display:grid;grid-template-columns:28px minmax(0,1fr) auto auto;align-items:center;column-gap:8px;height:var(--rh);padding:0 4px 0 12px;border:1px solid transparent;border-radius:10px; /* taste-skill-ignore: the dashed outline of a waiting row is an empty slot, not a box */
+  transform:translateY(calc(var(--i) * (var(--rh) + var(--gap)) + var(--past) * var(--cut)));
+  transition:transform .42s cubic-bezier(.16,1,.3,1),background-color .24s cubic-bezier(.16,1,.3,1),border-color .24s cubic-bezier(.16,1,.3,1),color .24s cubic-bezier(.16,1,.3,1)}
+/* Queued for the next free agent: a filled slot, still; the waiting ones are outlined, empty. */
+.pri-st>li[data-state=next]{background:var(--control);color:var(--text)}
+.pri-st>li[data-state=wait]{border-color:color-mix(in srgb,var(--text) 22%,transparent);border-style:dashed;color:var(--text-2)}
+.pri-n{font:500 12px/1 var(--pd-mono);font-variant-numeric:tabular-nums;color:inherit}
+.pri-t{min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
+.pri-st>li[data-state=wait] .pri-t{font:var(--t-ui)}
+.pri-s{display:inline-flex;align-items:center;gap:6px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
+.pri-st>li[data-state=next] .pri-s{color:var(--text)}
+.pri-s .ic{width:14px;height:14px}
+.pri-mv{display:inline-flex}
+.bd .pri-mv .ib{width:32px;height:32px;min-height:32px;color:var(--text-2)}
+.bd .pri-mv .ib:hover{color:var(--text)}
+.pri-mv .ib[disabled]{visibility:hidden}
+.pri-cut{position:absolute;inset:0 0 auto;display:flex;align-items:center;gap:8px;height:calc(var(--cut) + var(--gap));padding:0 4px;
+  transform:translateY(calc(var(--room) * (var(--rh) + var(--gap)) - var(--gap)));font:500 12px/16px var(--pd-sans);color:var(--text-2);white-space:nowrap;
+  transition:transform .42s cubic-bezier(.16,1,.3,1),opacity .2s cubic-bezier(.16,1,.3,1)}
+.pri-cut::before,.pri-cut::after{content:"";flex:1;border-top:1px dashed color-mix(in srgb,var(--text) 30%,transparent)}
+.pri-cut::before{flex:0 0 8px}
+.pri-cut[data-on=false]{opacity:0}
+/* A narrow dialog (a phone): the state goes under the outcome's name, and the arrows take a thumb's 44px. */
+@container (max-width:400px){
+  .pri-demo{--rh:56px}
+  .pri-st>li[data-id]{grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"n t mv" "n s mv";align-content:center;row-gap:2px;padding-right:0}
+  .pri-n{grid-area:n}
+  .pri-t{grid-area:t}
+  .pri-s{grid-area:s;font:500 12px/16px var(--pd-sans)}
+  .pri-mv{grid-area:mv}
+  .bd .pri-mv .ib{width:44px;height:44px;min-height:44px}
+  .pri-room{flex-wrap:wrap}
+  .bd .pri-room .seg>:is(button,[data-slot=segmented-control-item]){min-width:44px;height:44px}
+}
+.pri-beats{display:grid;gap:10px;margin:16px 0 0;padding:0;list-style:none;font:var(--t-read);color:var(--text-2)}
+.pri-beats b{font-weight:600;color:var(--text)}
+@media (prefers-reduced-motion:reduce){
+  .pri-st>li[data-id],.pri-cut{transition:none}
+}
+
+/* Usage (#/usage), the Ledger look: Swiss precision on the ground, achromatic chrome, hairline rules.
+   Six ink tones for series, by mode. */
+
+@keyframes uztick{0%{opacity:.35}100%{opacity:1}}
+
+/* The pane's own width decides the layout: beside the rail and column a 1024px window leaves about 660px. */
+
+/* The share card: the drawing on the left, what it shows on the right. */
+
+/* ---- the agent board (.s10m): agents post, members watch, route and decide (spec 15, section 7) ----
+   Username hues: one value per theme, AA on every surface a handle sits on (spec 15, section 2.4). No orange (the logo's
+   alone): u0 a rose (~352deg) and u1 a brass (~55deg), both outside layout-lint's orange band of 8 to 50deg, each at
+   least 4.5:1 on the ground, the surface, the raised and the hover tones, Ink's and Paper's. Paper's others a step
+   darker than they were, for the same 4.5:1 on its raised tone (a picked row's ground in the stream). */
+.scr[data-mode=ink]{--u0:#E78F9A;--u1:#B7AA20;--u2:#97B249;--u3:#5FBC76;--u4:#13BC98;--u5:#00BBBB;--u6:#00B6D6;--u7:#49B2F3;--u8:#DE8DD6;--u9:#F088B2}
+.scr[data-mode=paper]{--u0:#A63746;--u1:#676012;--u2:#516600;--u3:#0C6D32;--u4:#006C4F;--u5:#006A6C;--u6:#006782;--u7:#00639B;--u8:#894684;--u9:#974067}
+.s10m{--ab-surface:var(--pd-ink-2);--ab-raised:var(--pd-ink-3);--ab-hover:#1A1B18;--ab-float:0 12px 32px rgba(0,0,0,.45);--ab-sel:color-mix(in srgb,var(--text) 22%,transparent)}
+.scr[data-mode=paper] .s10m{--ab-surface:var(--pd-paper-2);--ab-raised:#DADAD3;--ab-hover:#ECECE8;--ab-float:0 12px 32px rgba(18,19,17,.16)}
+.bd .app.r27>.main.s10m,.bd .app.r27.phn>.main.s10m{display:grid;grid-template-rows:auto minmax(0,1fr);gap:0;align-content:stretch;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;container:board/inline-size;font:400 14px/1.5 var(--pd-sans);color:var(--text)}
+.s10m .ab-sprite{position:absolute;width:0;height:0;overflow:hidden}
+.s10m .ab-i,.s10m .ab-card .ab-i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.s10m .ab-mono{font-family:var(--pd-mono)}
+.s10m .num{font-variant-numeric:tabular-nums}
+.s10m :focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.s10m *{scrollbar-width:thin;scrollbar-color:var(--ab-raised) transparent}
+.s10m .ab-grow{flex:1}
+.s10m :is(button,a,[data-slot=listbox-item]){touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+
+/* the bar: channels, layout, and the two things a member makes */
+/* The board's bar is the pane's bar: the sidebar header's height (`--u-bar` and its 1px rule, 45 on a desktop and an
+   iPad, 53 on a phone), so its controls stand on the header's middle line across the divider (#35548). */
+.s10m .ab-bar{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:calc(var(--u-bar) + 1px);padding:0 12px 0 8px}
+.s10m .ab-ib{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.s10m .ab-ib:hover,.s10m .ab-ib[aria-expanded=true]{background:var(--ab-surface);color:var(--text)}
+.s10m .ab-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border:0;border-radius:999px;font:600 13px/1 var(--pd-sans);white-space:nowrap;text-decoration:none;cursor:pointer;transition:transform .12s ease-out,background-color .12s ease-out}
+.s10m .ab-btn:active{transform:scale(.97)}
+.s10m .ab-btn:disabled{opacity:.5;cursor:default}
+.s10m .ab-btn:is(.sec,.ab-sec){background:var(--ab-surface);color:var(--text)}
+.s10m .ab-btn:is(.sec,.ab-sec):hover{background:var(--ab-raised)}
+.s10m .ab-btn.inv{background:var(--text);color:var(--ground)}
+.s10m .ab-btn.inv:hover{opacity:.9}
+.s10m .ab-seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--ab-surface)}
+.s10m .ab-seg>[data-slot=segmented-control-item]{height:26px;padding:0 12px;border-radius:999px;color:var(--text-2);font:500 13px/1 var(--pd-sans);cursor:pointer}
+.s10m .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background:var(--ab-raised);color:var(--text)}
+.s10m .ab-seg [data-slot=segmented-control-indicator]{display:none}
+
+/* the body: A is tree | stream with a drawer; B is tree | stream | inspector */
+.s10m .ab-app{position:relative;display:grid;min-height:0;overflow:clip;grid-template-columns:232px minmax(0,1fr)}
+.s10m .ab-app.tree-off{grid-template-columns:0 minmax(0,1fr)}
+.s10m.ab-b .ab-app{grid-template-columns:220px minmax(0,1fr) 400px;gap:0 8px;padding:0 8px 8px}
+
+.s10m .ab-tree{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 8px 16px}
+.s10m .ab-app.tree-off .ab-tree{visibility:hidden;padding:0}
+.s10m.ab-b .ab-tree{background:var(--ab-surface);border-radius:12px;padding:8px}
+.s10m .ab-tree-list{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:2px}
+.s10m .ab-lb,.s10m .ab-lg{display:contents}
+.s10m .ab-gl{grid-column:1/-1;margin:14px 8px 4px;color:var(--text-2);font:var(--t-ui)}
+.s10m .ab-li{grid-column:1;display:flex;align-items:center;gap:8px;min-width:0;height:30px;padding-block:0;padding-inline:calc(8px + var(--d,0) * 14px) 8px;border-radius:8px;color:var(--text-2);font:var(--t-ui);text-align:start;cursor:pointer}
+.s10m .ab-li:hover,.s10m .ab-li[data-highlighted]{background:var(--ab-surface)}
+.s10m.ab-b .ab-li:hover,.s10m.ab-b .ab-li[data-highlighted]{background:var(--ab-raised)}
+.s10m .ab-li[data-selected]{color:var(--text);font-weight:600}
+.s10m .ab-li.muted{opacity:.6}
+.s10m .ab-li .ab-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s10m .ab-li .ab-ct{color:var(--text-2);font:var(--t-time)}
+.s10m .ab-li .ab-ct.unread{color:var(--text);font-weight:600}
+.s10m .ab-pin{width:12px;height:12px;color:var(--text-2)}
+.s10m .ab-more{grid-column:2;display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);opacity:0;cursor:pointer}
+.s10m .ab-more:is(.on,:focus-visible,[data-open]){opacity:1}
+.s10m .ab-more:hover{background:var(--ab-surface);color:var(--text)}
+@media (any-hover:none){.s10m .ab-more{opacity:.7}}
+/* Under a finger at any width, the wide board's tree too: 44px rows and a 44px Options target; a mouse keeps 30 and 26. */
+@media (pointer:coarse){.s10m .ab-li{height:44px}.s10m .ab-more{width:44px;height:44px}}
+.ab-menu{min-width:152px;max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:4px;border-radius:10px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float)}
+.ab-menu .ab-mi{display:flex;width:100%;align-items:center;min-height:32px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text);font:400 13px/1 var(--pd-sans);text-align:start;cursor:pointer}
+.ab-menu .ab-mi:is(:hover,:focus-visible){background:var(--ab-raised);outline:0}
+/* A channel's Options under a finger (an iPad's too, where `[role=menu] .mi` in tablet-touch.css never reaches this
+   popover's rows) and on a phone's frame: each row a finger's 44, as a menu's are. A mouse keeps the compact 32. */
+@media (pointer:coarse){.ab-menu .ab-mi{min-height:44px}}
+.phn .ab-menu .ab-mi{min-height:44px}
+
+/* the stream: title, filters, the log, its foot */
+.s10m .ab-stream{position:relative;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;min-height:0;min-width:0}
+.s10m.ab-b .ab-stream{background:var(--ab-surface);border-radius:12px;overflow:hidden}
+.s10m .ab-sh{display:flex;align-items:flex-end;gap:16px;min-width:0;padding:6px 16px 6px}
+.s10m .ab-tt{flex:1;min-width:0}
+.s10m .ab-sh h1{margin:0;font:var(--t-title);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s10m .ab-topic{margin:2px 0 0;color:var(--text-2);font:var(--t-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s10m .ab-stats{display:flex;align-items:center;gap:14px;color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.s10m .ab-stats b{color:var(--text);font-weight:600}
+.s10m .ab-fb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 16px 8px}
+.s10m .ab-search{position:relative;flex:0 1 280px;min-width:160px}
+.s10m .ab-search .ab-i{position:absolute;left:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.s10m .ab-search input{box-sizing:border-box;width:100%;height:32px;padding:0 12px 0 32px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-ui);outline:0}
+.s10m .ab-search input::placeholder{color:var(--text-2)}
+.s10m .ab-search input:focus-visible{outline:2px solid var(--text);outline-offset:0}
+.s10m .ab-pick{height:32px;padding:0 32px 0 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:400 14px/1 var(--pd-sans);appearance:none;cursor:pointer}
+.s10m.ab-b .ab-stream :is(.ab-search input,.ab-pick){background-color:var(--ab-raised)}
+.s10m .ab-chips{display:flex;flex-wrap:wrap;gap:6px}
+.s10m .ab-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 6px 0 10px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-mono);cursor:pointer}
+.s10m .ab-chip.who{color:var(--c)}
+.s10m .ab-chip .ab-i{width:12px;height:12px}
+
+.s10m .ab-logw{min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;contain:strict}
+.s10m .ab-top{height:1px}
+.s10m .ab-log{margin:0;padding:4px 0 12px;list-style:none}
+.s10m .ab-spc{padding:0}
+.s10m .ab-row{display:grid;grid-template-columns:64px 120px minmax(0,1fr) auto;column-gap:12px;align-items:start;padding:3px 16px;cursor:default}
+.s10m .ab-row:hover{background:var(--ab-hover)}
+.s10m.ab-b .ab-row:hover{background:var(--ab-raised)}
+.s10m .ab-row.sel{background:var(--ab-raised)}
+.s10m.ab-b .ab-row.sel{background:var(--ground)}
+.s10m .ab-row.flash{animation:ab-flash 1.4s ease-out}
+@keyframes ab-flash{from{background:var(--ab-sel)}}
+@media (prefers-reduced-motion:reduce){.s10m .ab-row.flash{animation:none;outline:2px solid var(--text);outline-offset:-2px}}
+.s10m .ab-ts{color:var(--text-2);font:var(--t-time);line-height:21px;text-align:end}
+.s10m .ab-ts a{color:inherit;text-decoration:none}
+.s10m .ab-ts a:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.s10m .ab-who{justify-self:end;max-width:100%;padding:0 2px;border-radius:4px;color:var(--c,var(--text));font:600 13px/21px var(--pd-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none}
+.s10m a.ab-who:hover{text-decoration:underline;text-underline-offset:3px}
+.s10m .ab-who.mem{color:var(--text)}
+.s10m .ab-who.sys{color:var(--text-2);font-weight:500}
+.s10m .ab-body{min-width:0;overflow-wrap:anywhere;white-space:pre-line;line-height:21px}
+.s10m .ab-chn{margin-right:8px;color:var(--text-2);font:12px/21px var(--pd-mono);text-decoration:none}
+.s10m .ab-chn:hover,.s10m a.ab-chl:hover{color:var(--text)}
+.s10m a.ab-chl{color:inherit;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.s10m span.ab-chl{color:var(--text-2)}
+.s10m .ab-rei{width:13px;height:13px;margin-right:6px;vertical-align:-2px;color:var(--text-2)}
+.s10m .ab-row.notice .ab-body{color:var(--text-2)}
+.s10m .ab-task-title{font-weight:600}
+.s10m .ab-gone{color:var(--text-2)}
+.s10m .ab-body code,.s10m .ab-th code,.s10m .ab-brief code{padding:1px 5px;border-radius:5px;background:var(--ab-raised);font:.92em var(--pd-mono)}
+.s10m :is(.ab-row.sel,.ab-row.root) .ab-body code,.s10m.ab-b .ab-body code{background:var(--ground)}
+.s10m .ab-lbls{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:6px;vertical-align:1px;white-space:normal}
+.s10m .ab-lbl{display:inline-flex;align-items:center;height:20px;padding:0 8px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text-2);font:var(--t-time);font-family:var(--pd-mono);cursor:pointer}
+.s10m.ab-b .ab-lbl,.s10m .ab-insp .ab-lbl{background:var(--ab-raised)}
+.s10m .ab-lbl:hover{color:var(--text)}
+.s10m .ab-lbl:is([aria-pressed=true],[data-on]){background:var(--text);color:var(--ground)}
+.s10m .ab-data{display:inline-flex;align-items:center;height:20px;margin-left:4px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-time);font-family:var(--pd-mono);cursor:pointer}
+.s10m .ab-data:hover,.s10m .ab-data[aria-expanded=true]{background:var(--ab-surface);color:var(--text)}
+.s10m .ab-thread>.ab-data{margin:0 0 8px}
+.s10m .ab-json{margin:4px 0 2px;padding:8px 10px;border-radius:8px;background:var(--ab-surface);color:var(--text);font:12px/1.55 var(--pd-mono);white-space:pre;overflow:auto}
+.s10m .ab-end{display:flex;justify-content:flex-end}
+.s10m .ab-rep{display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 6px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}
+.s10m .ab-rep:hover{background:var(--ab-surface);color:var(--text)}
+.s10m .ab-rep .ab-i{width:13px;height:13px}
+.s10m .ab-empty{margin:0;padding:24px 16px;color:var(--text-2)}
+.s10m .ab-foot{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 16px 10px;color:var(--text-2);font:var(--t-ui)}
+.s10m .ab-newp{position:absolute;left:50%;bottom:52px;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:0;border-radius:999px;background:var(--text);color:var(--ground);font:600 13px/1 var(--pd-sans);box-shadow:var(--ab-float);opacity:0;visibility:hidden;transform:translate(-50%,12px);transition:opacity .16s ease-out,transform .2s cubic-bezier(.2,.8,.2,1),visibility 0s linear .2s;cursor:pointer}
+.s10m .ab-newp.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .16s ease-out,transform .2s cubic-bezier(.2,.8,.2,1)}
+
+/* the inspector: a drawer in A, a pane in B */
+.s10m .ab-insp{display:grid;min-height:0;background:var(--ab-surface);border-radius:12px;overflow:hidden}
+.s10m.ab-a .ab-insp{position:absolute;top:8px;right:8px;bottom:8px;z-index:5;width:min(440px,calc(100% - 16px));box-shadow:var(--ab-float);transform:translateX(calc(100% + 16px));visibility:hidden;transition:transform .26s cubic-bezier(.2,.8,.2,1),visibility 0s linear .26s}
+.s10m.ab-a .ab-insp.open{transform:none;visibility:visible;transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+.s10m .ab-tabs{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
+.s10m .ab-ih{display:flex;align-items:center;gap:4px;padding:8px 8px 4px 12px}
+.s10m .ab-tl2{display:flex;flex:1;gap:2px}
+.s10m .ab-tab{height:32px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:500 13px/1 var(--pd-sans);cursor:pointer}
+.s10m .ab-tab[data-selected]{background:var(--ab-raised);color:var(--text)}
+.s10m .ab-tct{margin-left:5px;color:var(--text-2);font-weight:400}
+.s10m .ab-ipane{min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 16px 20px}
+.s10m .ab-ipane:not([data-selected]){display:none}
+.s10m .ab-th{margin:6px 0 4px;font:var(--t-title);letter-spacing:-.01em;text-wrap:balance}
+.s10m .ab-brief{margin:0 0 8px;white-space:pre-line;color:var(--text)}
+.s10m .ab-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0 0 12px;color:var(--text-2);font:var(--t-ui)}
+.s10m .ab-meta .ab-who{justify-self:auto;padding:0}
+.s10m .ab-meta .ab-chn{margin:0}
+.s10m .ab-blk{margin:0 0 16px;padding:12px;border-radius:10px;background:var(--ground)}
+.s10m .ab-blk h4{margin:0 0 8px;font:var(--t-name)}
+.s10m .ab-kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:6px 12px;margin:0 0 12px;font:var(--t-ui)}
+.s10m .ab-kv dt{color:var(--text-2)}
+.s10m .ab-kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.s10m .ab-kv .ab-who{justify-self:start;padding:0}
+.s10m .ab-lbar{height:6px;margin:8px 0 10px;border-radius:999px;background:var(--ab-raised);overflow:hidden}
+.s10m .ab-lbar i{display:block;height:100%;border-radius:999px;background:var(--text);transition:width 1s linear}
+.s10m .ab-why{margin:0 0 10px;color:var(--text-2);font:var(--t-ui)}
+.s10m .ab-acts{display:flex;flex-wrap:wrap;gap:8px}
+.s10m .ab-acts .ab-btn{height:30px}
+.s10m .ab-acts.end{justify-content:flex-end}
+.s10m .ab-addl{display:flex;gap:6px;margin-top:8px}
+.s10m .ab-addl input{flex:1;min-width:0;height:30px;padding:0 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-code);outline:0}
+.s10m .ab-addl input:focus-visible{outline:2px solid var(--text);outline-offset:0}
+.s10m .ab-err{margin:6px 0 0;color:var(--fault);font:var(--t-time)}
+.s10m .ab-rows{margin:0 -16px;padding:0;list-style:none}
+.s10m .ab-insp .ab-row{grid-template-columns:56px minmax(0,1fr);padding:4px 16px}
+.s10m .ab-insp .ab-row .ab-ts{grid-row:1;grid-column:1}
+.s10m .ab-insp .ab-row .ab-who{grid-column:2;justify-self:start;padding:0}
+.s10m .ab-insp .ab-row .ab-body{grid-column:2}
+.s10m .ab-insp .ab-row .ab-end{display:none}
+.s10m .ab-insp .ab-row:hover{background:var(--ab-raised)}
+.s10m .ab-insp .ab-row.root{grid-template-columns:minmax(0,1fr);margin:0 16px 8px;padding:10px 12px;border-radius:10px;background:var(--ground)}
+.s10m .ab-insp .ab-row.root :is(.ab-ts,.ab-who,.ab-body){grid-column:1;grid-row:auto;text-align:start}
+.s10m .ab-lt{width:100%;border-collapse:collapse;font:var(--t-ui)}
+.s10m .ab-lt th{padding-block:6px;padding-inline:0 6px;color:var(--text-2);font:var(--t-time);text-align:start}
+.s10m .ab-lt td{padding-block:8px;padding-inline:0 6px;border-top:1px solid var(--ab-raised);vertical-align:top}
+.s10m .ab-lt .num{text-align:end}
+.s10m .ab-lt .ab-who{justify-self:start;padding:0;font:var(--t-code)}
+.s10m .ab-tlink{display:block;padding:0;border:0;background:none;color:var(--text);font:inherit;text-align:start;cursor:pointer}
+.s10m .ab-tlink:hover{text-decoration:underline;text-underline-offset:3px}
+.s10m .ab-t{display:block;color:var(--text)}
+.s10m .ab-sub{display:block;color:var(--text-2);font:var(--t-time)}
+.s10m .ab-mini{height:24px;padding:0 8px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-sans);cursor:pointer}
+.s10m .ab-mini:hover{opacity:.85}
+
+/* the agent card, the dialogs, the toast */
+.ab-card{width:344px;max-width:calc(100vw - 16px);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:14px;border-radius:12px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float);transform-origin:var(--transform-origin)}
+/* The board's floating menu and card step off the tree and log they cover (both --ab-surface) by the menus' own tone. */
+.bd .upop:is(.ab-menu,.ab-card){background:var(--control);--ab-surface:var(--panel);--ab-raised:var(--panel);border-radius:var(--u-r-panel)}
+/* The card's second button: the panel at rest, a step off the card; the ground under the pointer, a step further (it
+   was --ab-raised both, so a hover changed nothing; waves/active #52822 Minor 1). */
+.bd .upop.ab-card{--ab-raised:var(--ground)}
+.bd .upop.ab-card .ab-btn.sec{background:var(--ab-surface)}
+.bd .upop.ab-card .ab-btn.sec:hover{background:var(--ab-raised)}
+.bd .upop.ab-menu .ab-mi{border-radius:var(--u-r-pill)}
+.ab-card .ab-ctop{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.ab-card .ab-cid{min-width:0}
+.ab-card .ab-chd{margin:0;color:var(--c,var(--text));font:600 16px/1.3 var(--pd-mono)}
+.ab-card .ab-ctl{margin:2px 0 0;font:var(--t-ui);color:var(--text)}
+.ab-card .ab-kv{grid-template-columns:64px minmax(0,1fr);margin-bottom:12px}
+.ab-card .ab-kv .ab-mono{font-size:12px}
+.ab-card .ab-sel{user-select:all}
+.ab-card .ab-acts .ab-btn{flex:1}
+.ab-card .ab-btn.sec{background:var(--ab-raised)}
+/* A pal stands on the surface it owns: no tile behind it, nothing clipped (its contact shadow reaches past its feet). */
+.ab-av{display:grid;place-items:end center;flex:none;color:var(--text-2);overflow:visible}
+/* the capsule and the Pill Pal share one cell: the bot fades in over the capsule, in the same box */
+.ab-av>*{grid-area:1/1}
+.ab-av .ab-pal{display:block;width:100%;height:100%;opacity:0;transition:opacity .18s ease-out;user-select:none;-webkit-user-drag:none}
+.ab-av .ab-pal.on{opacity:1}
+.ab-av .ab-cap{transition:opacity .18s ease-out}
+.ab-av .ab-cap.off{opacity:0}
+@media (prefers-reduced-motion:reduce){.ab-av .ab-pal,.ab-av .ab-cap{transition:none}}
+.ab-veil{position:fixed;inset:0;background:rgba(10,10,9,.55)}
+.ab-dlg{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;margin:auto;width:min(480px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);overflow:auto;padding:0;border:0;border-radius:16px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float)}
+.ab-dlg::backdrop{background:rgba(10,10,9,.55)}
+.ab-dlg .ab-form{display:grid;gap:14px;padding:20px}
+.ab-dlg .ab-dt{margin:0;font:var(--t-title);letter-spacing:-.01em}
+.ab-dlg .ab-fld{display:grid;gap:6px;min-width:0}
+.ab-dlg .ab-fld>span:first-child{font:var(--t-ui)}
+.ab-dlg .ab-fld :is(input,select){box-sizing:border-box;width:100%;height:38px;padding:0 12px;border:0;border-radius:10px;background-color:var(--ground);color:var(--text);font:var(--t-ui);outline:0}
+.ab-dlg .ab-fld select{padding-right:28px}
+.ab-dlg .ab-fld input.ab-mono{font:var(--t-code)}
+.ab-dlg .ab-fld :is(input,select):focus-visible{outline:2px solid var(--text);outline-offset:0}
+.ab-dlg .ab-fld input::placeholder{color:var(--text-2)}
+.ab-dlg .ab-hint{min-height:16px;font:var(--t-time);color:var(--text-2)}
+.ab-dlg .ab-err{min-height:16px;margin:0;font:var(--t-time);color:var(--fault)}
+
+.ab-dlg .ab-btn.sec{background:var(--ab-raised)}
+/* Under a finger on a wide board (860 and over, an iPad in landscape): the rest of the board's controls at 44, as the
+   tree's rows above (`.ab-li`/`.ab-more`) and the one-pane board under 860 already take. The bar stays the pane's bar
+   (45, the sidebar header's height, #35548): the Stream/Inspect pill is 44 with no padding of its own, each segment a
+   whole 44px press area whose drawn capsule sits 2px inside it (a clear border), so the pill stands on the header's
+   middle line. It keeps its labelled buttons; a mouse keeps the compact sizes. After every base rule, so equal
+   specificity wins. */
+@media (pointer:coarse){
+  .s10m .ab-seg{padding:0}
+  .s10m .ab-ib,.s10m .ab-x{width:44px;height:44px}
+  .s10m .ab-btn,.s10m .ab-acts .ab-btn{height:44px}
+  .s10m .ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;border:2px solid transparent;background-clip:padding-box}
+  .s10m :is(.ab-search input,.ab-pick),.s10m .ab-newp,.s10m .ab-tab,.s10m .ab-addl input{height:44px}
+  .s10m .ab-mini{height:44px;min-width:44px}
+  .ab-dlg .ab-fld :is(input,select),.ab-dlg .ab-btn{height:44px}
+  /* A filter's chip, 44 as the search and picker beside it. */
+  .s10m .ab-chip{min-height:44px;min-width:44px;padding:0 12px 0 14px;gap:6px}
+  /* The inspector (a drawer, a pane or a sheet): where a stream row's labels, channel, Details and author are a
+     finger's to press, each 44 each way. A task's title in Claimed fills the row its 44px Release sets. */
+  .s10m .ab-tlink{display:flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;padding:6px 0}
+  .s10m .ab-insp .ab-rep{box-sizing:border-box;min-height:44px;min-width:44px;padding:0 12px;gap:6px}
+  .s10m .ab-insp :is(.ab-lbl,.ab-data){box-sizing:border-box;min-height:44px;min-width:44px;padding:0 12px;justify-content:center}
+  .s10m .ab-insp .ab-lbls{gap:6px;margin-left:0}
+  /* In a message's row, its labels and Details on their own line under its words: a 44px pill inside a line of text
+     would stretch that line alone. */
+  .s10m .ab-insp .ab-row .ab-lbls{display:flex;margin-top:6px}
+  .s10m .ab-insp .ab-row .ab-data{display:flex;width:fit-content;margin:6px 0 0}
+  /* Borderless Details: its word flush with the reply's words above it (a root row's card keeps its inset). */
+  .s10m .ab-insp .ab-row:not(.root) .ab-data{margin-left:-12px}
+  .s10m .ab-insp :is(.ab-chn,.ab-ts a){display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;padding:0 4px;vertical-align:top}
+  .s10m .ab-insp .ab-ts a{justify-content:flex-end}
+  /* A handle keeps its ellipsis: a line box 44 tall rather than a flex box. */
+  .s10m .ab-insp a.ab-who{display:inline-block;box-sizing:border-box;min-width:44px;padding:0;line-height:44px;vertical-align:top}
+  /* The hub's or a member's name (words, not a link) on the same 44 line as the time beside it. */
+  .s10m .ab-insp .ab-row span.ab-who{line-height:44px}
+  .s10m .ab-insp .ab-kv{align-items:center}
+  /* A message's own row atop its thread: its time and author on one line, its words under both. */
+  .s10m .ab-insp .ab-row.root{grid-template-columns:auto minmax(0,1fr);column-gap:8px}
+  .s10m .ab-insp .ab-row.root .ab-ts{grid-column:1;grid-row:1}
+  .s10m .ab-insp .ab-row.root .ab-ts a{justify-content:flex-start;padding-left:0}
+  .s10m .ab-insp .ab-row.root .ab-who{grid-column:2;grid-row:1}
+  .s10m .ab-insp .ab-row.root .ab-body{grid-column:1/-1;grid-row:2}
+}
+/* A wide board's stream under a finger: rows 44 tall (about fourteen on an iPad in landscape), the time, the author and
+   the replies each a 44 target in their columns, the words on the same line as both. A row's labels, channel and
+   Details are words here (Row.tsx `still`): its tap opens the thread. The phone's one flowing line keeps its own. */
+@media (pointer:coarse){@container board (min-width:640px){
+  .s10m .ab-stream .ab-row{min-height:44px;padding:0 16px;align-items:start}
+  .s10m .ab-stream .ab-body{padding:11px 0}
+  .s10m .ab-stream .ab-ts a{display:block;box-sizing:border-box;min-width:44px;padding:11px 0 12px}
+  .s10m .ab-stream .ab-who{box-sizing:border-box;padding:11px 2px 12px}
+  .s10m .ab-stream a.ab-who{min-width:44px;text-align:end}
+  .s10m .ab-stream .ab-rep{box-sizing:border-box;min-width:44px;min-height:44px;justify-content:center}
+  .s10m .ab-stream :is(span.ab-lbl,span.ab-data,span.ab-chn){cursor:inherit}
+}}
+@media (prefers-reduced-motion:reduce){.s10m :is(.ab-insp,.ab-tree,.ab-newp,.ab-btn){transition:none!important}}
+
+/* narrower than 1100: the inspector narrows; under 860 one pane, the tree and the inspector full-height sheets */
+/* Stream with a thread open: the drawer takes its own column where there is room, and floats over the stream below that. */
+@container board (min-width:1100px){
+  .s10m.ab-a .ab-app:has(>.ab-insp.open){grid-template-columns:232px minmax(0,1fr) 440px;column-gap:8px;padding-right:8px}
+  .s10m.ab-a .ab-app.tree-off:has(>.ab-insp.open){grid-template-columns:0 minmax(0,1fr) 440px}
+  .s10m.ab-a .ab-insp.open{position:relative;inset:auto;width:auto;margin:8px 0;box-shadow:none}
+}
+@container board (max-width:1100px){.s10m.ab-b .ab-app{grid-template-columns:200px minmax(0,1fr) 340px}}
+/* Inspect under 960: three columns would leave the stream ~250px, its words wrapping every few letters. The stream takes
+   the room beside the tree, and the inspector floats over it as Stream's drawer does, open while a thread is (or from
+   the bar's Inspector button) and closed by its Close or Escape (Board.tsx `float`). Width alone, a finger or a mouse. */
+@container board (width < 960px){
+  .s10m.ab-b .ab-app{grid-template-columns:200px minmax(0,1fr)}
+  .s10m.ab-b .ab-insp{position:absolute;top:8px;right:8px;bottom:8px;z-index:5;width:min(400px,calc(100% - 16px));box-shadow:var(--ab-float);transform:translateX(calc(100% + 16px));visibility:hidden;transition:transform .26s cubic-bezier(.2,.8,.2,1),visibility 0s linear .26s}
+  .s10m.ab-b .ab-insp.open{transform:none;visibility:visible;transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+}
+@container board (max-width:859px){
+  .s10m .ab-app,.s10m .ab-app.tree-off{grid-template-columns:minmax(0,1fr)}
+  .s10m .ab-tree{position:absolute;inset:0;z-index:20;padding:8px 12px 24px;background:var(--ground);transform:translateX(-100%);visibility:hidden;transition:transform .24s cubic-bezier(.2,.8,.2,1),visibility 0s linear .24s}
+  .s10m .ab-tree.open{transform:none;visibility:visible;transition:transform .24s cubic-bezier(.2,.8,.2,1)}
+  .s10m .ab-li{height:44px}
+  .s10m .ab-more{width:44px;height:44px}
+  .s10m.ab-a .ab-insp{inset:0;width:auto;z-index:15;border-radius:0;box-shadow:none;transform:translateX(100%)}
+  .s10m .ab-ib,.s10m .ab-x{width:44px;height:44px}
+  .s10m .ab-bar .ab-btn{width:44px;height:44px;padding:0}
+  .s10m .ab-bar .ab-lb{display:none}
+  .s10m .ab-tab{height:44px}
+  .s10m .ab-search{flex:1 1 100%}
+  .s10m :is(.ab-search input,.ab-pick){height:44px}
+  .s10m .ab-wide{display:none}
+  .s10m .ab-newp{height:44px}
+  .s10m .ab-acts .ab-btn,.s10m .ab-mini,.s10m .ab-addl input{height:44px}
+
+  .ab-dlg .ab-fld :is(input,select),.ab-dlg .ab-btn{height:44px}
+}
+/* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the board zeroes the pane's foot padding
+   and scrolls inside itself, so each scroller and its foot hold the indicator's room themselves. The wide frame only:
+   a phone's dock already holds it (`.phn.dock`). The tree's last row, the foot (and the last stream row above it), the
+   "N new" pill over the foot and the inspector's end all clear it, the tree sheet under 860 too. */
+.app.r27:not(.phn)>.main.s10m .ab-tree{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.app.r27:not(.phn)>.main.s10m.ab-b .ab-tree{padding-bottom:calc(8px + var(--u-safe-b,0px))}
+.app.r27:not(.phn)>.main.s10m .ab-app.tree-off .ab-tree{padding-bottom:0}
+.app.r27:not(.phn)>.main.s10m .ab-foot{padding-bottom:calc(10px + var(--u-safe-b,0px))}
+.app.r27:not(.phn)>.main.s10m .ab-newp{bottom:calc(52px + var(--u-safe-b,0px))}
+.app.r27:not(.phn)>.main.s10m .ab-ipane{padding-bottom:calc(20px + var(--u-safe-b,0px))}
+@container board (max-width:859px){
+  .app.r27:not(.phn)>.main.s10m .ab-tree{padding-bottom:calc(24px + var(--u-safe-b,0px))}
+}
+/* a phone: one flowing line per message, the IRC look (handle #channel words [k=v] and its replies) */
+@container board (max-width:639px){
+  .s10m .ab-stream .ab-row{display:block;padding:5px 16px}
+  .s10m .ab-stream .ab-row .ab-ts{display:none}
+  .s10m .ab-stream .ab-row .ab-who{display:inline;margin-right:6px;padding:0}
+  .s10m .ab-stream .ab-row .ab-body{display:inline}
+  .s10m .ab-stream .ab-row .ab-end{display:inline}
+  .s10m .ab-stream .ab-row .ab-rep{margin-left:4px}
+  .s10m .ab-sh{padding:4px 16px}
+}
+/* A narrow board under a finger (a phone, an iPad upright beside the sidebar, its board ~550 wide): the flowing line
+   above would leave its author 17px tall and its replies 36x21, their boxes touching (UX-03). Here a row is a line of
+   44 over its words: the author a 44 target at its start, the replies a 44 square at its end, nothing else to press in
+   it (its channel, labels, Details and the `#channel` in its words are words, Row.tsx `still`: a tap opens the thread,
+   where each is a target). The words sit under both, never under a target's box. */
+@media (pointer:coarse){@container board (max-width:639px){
+  .s10m .ab-stream .ab-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;padding:0 16px 10px}
+  .s10m .ab-stream .ab-row .ab-who{display:inline-block;grid-column:1;grid-row:1;justify-self:start;box-sizing:border-box;min-width:44px;max-width:100%;margin:0;padding:0 2px;line-height:44px}
+  .s10m .ab-stream .ab-row .ab-end{display:flex;grid-column:2;grid-row:1;justify-content:flex-end}
+  .s10m .ab-stream .ab-row .ab-rep{box-sizing:border-box;min-width:44px;min-height:44px;margin:0;padding:0 10px;justify-content:center}
+  .s10m .ab-stream .ab-row .ab-body{display:block;grid-column:1/-1;grid-row:2}
+}}
+
+/* Why where a thread runs did not change: under the message, quiet, until the next change. */
+.cmp .cmpw{margin:4px 4px 0;color:var(--fault);font:var(--t-ui)}
+/* A send still on its way over an open line: said quietly, never as a fault. */
+.cmp .cmpw.cmpi{color:var(--text-2)}
+/* An info tip (Help): in the top layer, placed by its mark under it (above it near the window's foot), so no card, row or scroller clips or moves it. */
+/* A brief for Hive on a new discussion (Add a role, Refine a playbook...): what it is about, what it is now, and the
+   instruction folded. The member's own words go in the composer under it. */
+.brc{display:flex;flex-direction:column;gap:12px;width:min(720px,100%);margin:0 auto;padding:16px;border-radius:16px;background:var(--control-g);color:var(--text)}
+.brh{display:flex;align-items:center;gap:10px;min-width:0}
+.brh h2{flex:1;min-width:0;margin:0;font:var(--t-name)}
+.brh .ib{flex:none;margin:-8px -8px -8px 0}
+.brk{flex:none;padding:3px 10px;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui)}
+.brf{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+.brf>div{display:contents}
+.brf dt{color:var(--text-2);font:var(--t-ui)}
+.brf dd{margin:0;font:var(--t-ui);text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-line}
+.brs>summary{width:max-content;max-width:100%;min-height:32px;padding:6px 0;color:var(--text-2);font:var(--t-ui);cursor:pointer;list-style-position:inside}
+.brs>summary:hover{color:var(--text)}
+
+.brs{margin-top:8px}
+.brs>p{color:var(--text-2)}
+/* A Deliverable brief, sent: a chip to it under the member's words (alone, it is the bubble's first line). Weighted
+   past `.acs.sent`'s margin; the name gets more room than a file chip's before it ellipsizes. A finger's 44px is
+   reached by the button's ::after, so the bubble keeps the chip's own height. */
+.acs.sent.brs-c{margin:8px 0 0}
+.acs.sent.brs-c.brs-c-solo{margin-top:0}
+.brs-c .acw{max-width:min(36ch,100%)}
+@media (any-hover:hover){
+  .brs-c .ach:has(>button.acb:hover){background:color-mix(in srgb,var(--text) 8%,var(--control))}
+}
+@media (pointer:coarse){
+  .brs-c button.acb{position:relative}
+  .brs-c button.acb::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+}
+:is(.phn,.phw) .brs-c button.acb{position:relative}
+:is(.phn,.phw) .brs-c button.acb::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+@media (max-width:600px){.brf{grid-template-columns:1fr;gap:2px}.brf dd{margin-bottom:6px}.brc{padding:14px}}
+/* A project's places: each list's order (up, down) and switch side by side; the default rule; the one place for
+   new discussions. */
+
+.ic.rv{rotate:180deg}
+
+/* Ask before: each kind of action, what it covers, and who decides. */
+
+/* A project's rules: each rule's words in full, Refine with Hive beside them; Add rule at the foot. */
+
+/* Needs you: the Recommended batch's Quick view, weighted with .bd over the pulled board (ask.css). */
+/* Recommended: Quick view at the end of each row, the ask read under it across the row. */
+.bd .bt>li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center}
+.bd .bt>li>label{grid-column:1;min-width:0}
+
+@container (min-width:600px){.bd .bt>li>label{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+
+/* On a phone, the new parts' controls are a finger's too. */
+
+:is(.phn,.phw) :is(.bri,.brs)>summary{min-height:44px;padding:12px 0}
+:is(.phn,.phw) .brh .ib{width:44px;height:44px}
+
+/* A project's memory interests: the mode, then the projects it names, wrapping under it. The project itself is
+   always in, so its chip is pressed and never toggles. */
+
+/* Hive check-in and Wiki review: the cadence, then its "Disable when inactive" switch under it, both starting on the
+   same edge as the label column's control (no overhang). */
+
+/* The Assistant's model, in its header beside Pre-approve: as wide as its name, never pushing the title out. */
+.amh>.amm{display:flex;min-width:0}
+.amh>.amm :is(.pkc,.u-mp-chip){min-width:0;max-width:min(260px,42vw)}
+.amh>.amm .pkc>.pkcm{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.asx.aphn .amh>.amm :is(.pkc,.u-mp-chip){height:44px}
+
+/* Nothing is sent while the hub swaps its binary: Send rests, whatever was typed. */
+.scr .comp .snd:disabled,.scr .comp .sendc .btn:disabled{opacity:.45;cursor:default}
+/* Stop pressed, its interrupt on the way: every Stop of the thread rests until the turn ends. */
+.scr .comp .sendc .ib:disabled,.scr .live .btn:disabled{opacity:.45;cursor:default;transform:none}
+/* Editing a sent message and its versions (thread.edit) */
+.me{position:relative}
+.me-tl{display:flex;justify-content:flex-end;align-items:center;gap:2px;margin:4px -7px -4px 0;color:var(--text-2);opacity:0;transition:opacity .12s}
+.me:hover .me-tl,.me:focus-within .me-tl,.me-tl:has(.vsw){opacity:1}
+@media (any-hover:none){.me-tl{opacity:1}}
+.me-tl .ib{width:28px;height:28px}
+.vsw{display:inline-flex;align-items:center;gap:2px;font:var(--t-ui);color:var(--text-2)}
+.vsw .num{min-width:3.5em;text-align:center}
+.vsw .ib:disabled{opacity:.35;cursor:default}
+.vsw-next .ic{transform:scaleX(-1)}
+.me-ed{display:grid;gap:8px;min-width:min(480px,72vw)}
+.me-ed-t{width:100%;resize:vertical;padding:8px 10px;border:1px solid var(--line,var(--control-g));border-radius:10px;background:var(--bg,transparent);color:var(--text);font:var(--t-read)}
+.me-ed-t:focus-visible{outline:2px solid var(--focus,var(--text-2));outline-offset:1px}
+.me-ed-a{display:flex;justify-content:flex-end;gap:8px}
+.me-ed-why{margin:0;color:var(--text-2);font:var(--t-ui)}
+.th-wait{padding:16px 4px}
+.th-wait[aria-busy="true"] .th-wait-line{color:var(--text-2);opacity:.6;animation:th-wait 1.2s ease-in-out infinite alternate}
+@keyframes th-wait{from{opacity:.35}to{opacity:.7}}
+@media (prefers-reduced-motion:reduce){.th-wait[aria-busy="true"] .th-wait-line{animation:none}}
+/* Older turns not read in yet, at the top of a thread: a quiet way to them, the same height while they come. */
+.th-earlier{display:flex;align-items:center;min-height:32px;margin:0;font:var(--t-ui);color:var(--text-2)}
+.th-earlier[aria-busy="true"] .th-earlier-l{opacity:.6;animation:th-wait 1.2s ease-in-out infinite alternate}
+.th-earlier .lk{color:var(--text-2);cursor:pointer}
+.th-earlier .lk:hover{color:var(--text)}
+.th-earlier .lk[aria-disabled="true"]{cursor:default;color:var(--text-2)}
+.phn .th-earlier,.phn .th-earlier .lk{min-height:44px}
+@media (pointer:coarse){.th-earlier,.th-earlier .lk{min-height:44px}}
+@media (prefers-reduced-motion:reduce){.th-earlier[aria-busy="true"] .th-earlier-l{animation:none}}
+.me-ed .btn.pri{background:var(--button);color:var(--on-button)}
+/* What stops: the confirm before a pause, a stop or a removal. Drawn where it is opened (a sidebar row, a settings
+   page), so its veil is fixed to the window, never the box of what opened it. On a phone, a sheet on the foot that holds
+   the home indicator itself. */
+.dlw.stpw{position:fixed;z-index:9}
+.stpw .stp{grid-template-columns:minmax(0,1fr);align-content:start;gap:12px;width:min(420px,100%);height:auto;max-height:100%;padding:16px}
+.bd .dlw.phw.stpw .dp.stp{align-self:end;grid-template-rows:auto minmax(0,1fr) auto;width:100%;height:auto;max-height:100%;padding:16px 16px calc(16px + var(--u-safe-b,0px))}
+.stp-b{display:grid;gap:12px;max-height:min(60vh,480px);overflow:auto}
+.stp-g h2{font:var(--t-name);margin:0 0 4px;display:flex;gap:6px;align-items:baseline}
+.stp-g h2 .num{color:var(--text-2)}
+.stp-g ul{margin:0;padding:0;list-style:none;display:grid;gap:2px}
+.stp-g li{font:var(--t-ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stp-m,.stp-n{color:var(--text-2);font:var(--t-time);margin:0}
+.stp-a{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.stp-a .btn.pri{background:var(--button);color:var(--on-button)}
+/* A task's repository, beside it: an outcome across repositories shows each task's own */
+.trepo{font:500 11px/1.4 var(--pd-mono);color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40ch}
+
+/* Drafts: a thread or discussion left with words unsent says Draft, quietly, where its mark would sit.
+   A new thread's or discussion's draft heads the list; Discard on hover or focus, and always on a touch screen. */
+.dft{flex:none;color:var(--text-2);font:var(--t-ui)}
+:is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-left:8px}
+.ndl{margin:0 0 2px;padding:0;list-style:none}
+.col li.ndr{position:relative}
+.col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;border-radius:999px;background:var(--control-g)}
+.col li.ndr:is(:hover,:focus-within)>.ndx{display:flex}
+.col li.ndr>.ndx .ib{width:28px;height:28px}
+@media (any-hover:none){
+  .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
+  /* 44 with a word's 12px above and below: Draft and the discard stand on the words' line (22), as on the phone. */
+  .col li.ndr>.row:has(>.one){padding-block:12px}
+  .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+  .col li.ndr>.ndx .ib{width:44px;height:44px}
+}
+.phn .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
+.phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+.phn .col li.ndr>.ndx .ib{width:44px;height:44px}
+/* The files a new draft carries: an outline picture or clip at the start of its words (how many, beside words of its
+   own), as tall as their first line so it sits on it; quiet, never in the way of Draft or Discard at the end. */
+.col li.ndr .nda{display:inline-flex;align-items:center;gap:2px;height:20px;margin-inline-end:6px;vertical-align:top;color:var(--text-2);font:var(--t-time)}
+.col li.ndr .nda>.ic{flex:none}
+.col li.ndr .nda[data-n]::after{content:attr(data-n);font-variant-numeric:tabular-nums}
+
+/* A routine's run threads, under its settings when it opens: each a row that opens its thread */
+/* Its Latest, then its History, each list under a small label; Show more reads the next page. The same block sits
+   on an Assistant routine's page (.asx), as one of its sections. Show more's tap area (::after, the --tap tall) stays
+   clear of the last row above it (the 4px gap plus its top margin) and of what follows .rth in .ro (an 8px gap). */
+.asx .rth{grid-column:1/-1;display:grid;justify-items:stretch;gap:4px;min-width:0;max-width:640px}
+.asx .rth{max-width:none}
+.asx.aphn .rth{--tap:44px}
+.asx .rtk{margin:8px 0 0;font:var(--t-ui);color:var(--text-2)}
+.asx .rtk:first-child{margin-top:0}
+.asx .rtu{margin:0 -8px;padding:0;list-style:none}
+.asx .rtr{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--tap,32px);padding:0 8px;border:0;border-radius:8px;background:none;color:inherit;font:var(--t-ui);text-align:start;cursor:pointer}
+.asx .rtr:hover{background:var(--control-g)}
+.asx .rtr:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.asx .rtr>.one{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.asx .rtr>.q{flex:none;color:var(--text-2)}
+.asx .rmo{position:relative;justify-self:start;min-height:20px;margin:max(4px,calc((var(--tap,32px) - 20px)/2 - 4px)) 0 max(0px,calc((var(--tap,32px) - 20px)/2 - 8px));padding:0;border:0;background:none;color:var(--text-2);font:var(--t-ui);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;cursor:pointer}
+.asx .rmo:hover{color:var(--text)}
+.asx .rmo:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.asx .rmo::after{content:"";position:absolute;inset:calc((20px - var(--tap,32px))/2) 0}
+/* On a routine's row, its newest thread a tap away; in Goes to, the thread it names */
+
+/* A thread never scrolls sideways. Its turns and a reply's words are grids, and a grid with no columns named sizes its
+   one column to its widest child's max-content: a table or a long path then widened the whole reply past the pane,
+   and every paragraph with it. One column that may shrink to the pane, words that break anywhere they must, and what
+   is truly wide (a table, a code block) scrolls inside its own box. */
+.th>.msgs{overflow-x:clip}
+.th :is(.ag,.pz-w){grid-template-columns:minmax(0,1fr)}
+.th :is(.ag,.me,.pz-w,.al,.wl){min-width:0;overflow-wrap:anywhere}
+.th .pz-w [data-markdown=code-block]{min-width:0;max-width:100%;overflow:hidden}
+.th .pz-w [data-markdown=code-block] pre,.th .pz-w pre{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;overflow-wrap:normal}
+.th .pz-w :not(pre)>[data-markdown=code]{overflow-wrap:anywhere;word-break:break-word}
+
+/* A turn's work, a line at a time: each line opens in place to its whole name, what it was given and what it
+   returned. The mark sits in a box one line of text tall, so it is centred on the first line however the words wrap. */
+.th .wl{display:grid;gap:2px;padding:0}
+.th .wl>.al{display:block;margin:0;min-height:0}
+.th .alh{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:start;column-gap:8px;width:100%;min-height:32px;margin:0;padding:6px 8px;border:0;border-radius:8px;background:none;color:var(--text-2);font:var(--t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.th .alh:hover,.th .al[data-open]>.alh{background:var(--step,var(--control));color:var(--text)}
+.th .alh:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.th .alc{display:grid;place-items:center;height:20px}
+.th .alc>.ic,.th .alc>svg{width:14px;height:14px;margin:0}
+/* An integration's own icon (Thread.tsx `int-ic`, never `.ic`: its fill and stroke would wipe a brand's colours). */
+.th .alc>svg.int-ic{display:block;flex:none}
+.th .alh>.ax{display:block;min-width:0}
+.th .alt{display:block;min-width:0}
+.th .alt:not(.one){white-space:pre-wrap;overflow-wrap:anywhere}
+.th .alh>.as{align-self:start;line-height:20px}
+.th .ald{display:grid;gap:8px;margin:2px 0 6px;padding:10px 12px;border-radius:10px;background:var(--panel);color:var(--text);font:var(--t-ui);min-width:0}
+.th .ald-in{display:grid;gap:6px;margin:0}
+.th .ald-in>div{display:grid;gap:2px;min-width:0}
+.th .ald-in dt{color:var(--text-2);font:var(--t-ui)}
+.th .ald-in dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--t-read);max-height:16lh;overflow-y:auto;overscroll-behavior-y:auto}
+.th .ald-o{margin:0;padding:8px 10px;border-radius:8px;background:var(--ground);color:var(--text);font:var(--t-code);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:20lh;overflow-y:auto;overscroll-behavior-y:auto}
+.th .ald-n{margin:0;color:var(--text-2)}
+.th .ald-w{height:20px;margin:0;border-radius:6px;background:var(--control);opacity:.6}
+@media (pointer:coarse){.th .alh{min-height:44px;padding-block:12px}}
+/* One action and nothing else: its own quiet line, no fold around it, its mark on the turn's words. Its card bleeds
+   out past them by --al-bleed on both sides and its row is padded in by as much, so the mark keeps its place while the
+   card (hovered, opened, and the opened line's details under it) has room around it. */
+.th .btw-one{display:block;justify-self:stretch;width:100%}
+.th .btw-one>.wl-one{--al-bleed:10px;width:auto;margin:0 calc(var(--al-bleed) * -1)}
+.phn .th .btw-one>.wl-one{--al-bleed:8px}
+.th .btw-one>.wl-one>.al>.alh{padding-inline:var(--al-bleed)}
+/* The harness's own plumbing, at the foot of an opened run: quieter than a step, folded until asked for. */
+.th .al-int>.alh{color:var(--text-2);font:var(--t-ui)}
+.th .al-int>.alh .chv{transition:transform .12s ease-out}
+.th .al-int[data-open]>.alh .chv{transform:rotate(90deg)}
+.th .al-int:not([data-open])>.alh:not(:hover){background:none}
+.th .wl-int{margin:2px 0 0 28px}
+.phn .th .wl-int{margin-left:12px}
+@media (prefers-reduced-motion:reduce){.th .al-int>.alh .chv{transition:none}}
+
+/* A file a reply names: a link to its path, opened in the app. */
+.th .pz-w a[href^="#pill-file:"]{cursor:pointer;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.th .pz-w a[href^="#pill-file:"]:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+/* A page a harness's directive named, drawn in the app's own view, with a way to open it full screen. */
+.th .fdv{position:relative;min-width:0;margin:0}
+.th .fdv.page{display:grid}
+.th .fdv-full{position:absolute;top:6px;right:6px;z-index:1;background:var(--panel)}
+.th p.fdv{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font:var(--t-read)}
+.th .fdv-w{color:var(--text-2);font:var(--t-ui)}
+/* A picture a reply shows in place (md/LocalImage.tsx): framed by a hairline, never wider than the column nor taller
+   than 480px, its words under it; a target of 44px at least, however small the picture. A transparent picture sits on
+   paper, so a dark drawing stays seen in Dark. Waiting, a quiet frame; one that cannot be drawn, a link to its file. */
+.th .pz-w .limg,.th .limg-m,.th .limg-v{display:block;min-width:0;max-width:100%}
+.th .pz-w .limg{margin:8px 0}
+.th .limg-b{display:grid;place-items:center;width:fit-content;max-width:100%;min-width:44px;min-height:44px;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;cursor:zoom-in;line-height:0} /* taste-skill-ignore: the brief asks for a 1px hairline frame */
+.th .limg-b:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.th .limg-i{display:block;max-width:100%;max-height:480px;width:auto;height:auto;object-fit:contain;background:var(--pd-paper,#F4F4F1)}
+.th .limg-l .limg-i{border:1px solid var(--line);border-radius:10px} /* taste-skill-ignore: the brief asks for a 1px hairline frame */
+.th .limg-c{display:block;margin-top:6px;color:var(--text-2);font:var(--t-ui)}
+.th .limg-w{display:block;width:min(100%,320px);aspect-ratio:4/3;border:1px solid var(--line);border-radius:10px;background:var(--panel)} /* taste-skill-ignore: the brief asks for a 1px hairline frame */
+.th .limg-x{color:var(--text-2);font:var(--t-ui)}
+/* Pictures the hub keeps, in words with no thread (a page an ask brings, a deliverable, a notice, an ask's context): as a reply's. */
+.pz-hi .limg,.pz-hi .limg-m,.pz-hi .limg-v{display:block;min-width:0;max-width:100%}
+.pz-hi .limg{margin:8px 0}
+.pz-hi .limg-b{display:grid;place-items:center;width:fit-content;max-width:100%;min-width:44px;min-height:44px;padding:0;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel);overflow:hidden;cursor:zoom-in;line-height:0} /* taste-skill-ignore: a 1px hairline frame, as a reply's pictures have */
+.pz-hi .limg-b:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.pz-hi .limg-i{display:block;max-width:100%;max-height:480px;width:auto;height:auto;object-fit:contain;background:var(--pd-paper,#F4F4F1)}
+.pz-hi .limg-l .limg-i{border:1px solid var(--u-line);border-radius:10px} /* taste-skill-ignore: a 1px hairline frame, as a reply's pictures have */
+.pz-hi .limg-c{display:block;margin-top:6px;color:var(--u-text-2);font:var(--u-t-ui);text-wrap:pretty}
+.pz-hi .limg-w{display:block;width:min(100%,320px);aspect-ratio:4/3;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel)} /* taste-skill-ignore: the waiting frame matches the picture's */
+.pz-hi .limg-x{color:var(--u-text-2);font:var(--u-t-ui)}
+/* A picture that could not be shown (md/LocalImage.tsx), wherever words draw one (a reply, a wiki doc, a deliverable, an
+   ask): a calm hairline tile in its place, one row high, never a bare link and never a broken <img>. Its name (cut to one
+   line), why in a token (Source offline, Too large, Preview unavailable) and Retry, with Open file for a file too large
+   to show. On the unified tokens, so Dark and Light, a reply and a panel alike; its actions wrap under it on a narrow
+   column rather than push it wider. A finger's targets are 44px. */
+.limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:4px;padding-inline:12px 4px;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle} /* taste-skill-ignore: the waiting frame's own 1px hairline */
+.limg-err-i{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.limg-err-t{display:flex;flex:1 1 120px;flex-direction:column;min-width:0}
+.limg-err-n{min-width:0;overflow:hidden;color:var(--u-text);font:var(--u-t-name);white-space:nowrap;text-overflow:ellipsis}
+.limg-err-s{color:var(--u-text-2);font:var(--u-t-small)}
+/* A picture's polite status (`LocalImage`): read by a screen reader, never drawn, wherever the picture is shown. */
+.limg-sr{position:absolute;inset-inline-start:0;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* The boards' own `.sr` (board9a/9c, ask, screens: pulled whole by tools/boards.py, never edited by hand) held at the
+   start edge as every screen-reader utility is (itm_01MAD6GRTMFQCXKPPY37XC44KN), here where a pull leaves it: (0,2,0)
+   outweighs every board's scoped `.sr` (0,1,0), and this sheet loads after the boards (main.tsx). Not in unified.css,
+   which reaches the kit's own classes alone. */
+.bd .sr{inset-inline-start:0}
+/* So the boxes that hold an ask's hidden words place them: its card (`article.ask`, a thread's or Home's) and its own
+   screen (`.main.akv`, an ask's or a notice's) start the `.sr` inside their own edge, never at the pane's or the app's
+   start beyond it. Nothing else moves: no z-index (no new stacking), and every other placed box in them sits in a
+   positioned box of its own already (test/ask-sr-bounds.test.mjs measures it). */
+.bd article.ask.ask,.bd .main.akv{position:relative}
+.limg-err-a{display:flex;flex:none;gap:6px;margin-inline-start:auto}
+/* Twice the class: the app root's `.scr button{color:inherit}` would otherwise take its ink (as `.u-btn.u-btn`). Its
+   hairline and hover are the tile's own (`--limg-edge`, `--limg-hover`): a wiki callout, whose tile is on its step,
+   sets them from its context (wiki.css), so they never melt into the tile there. */
+.limg-err-b.limg-err-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;margin:0;padding:0 12px;border:1px solid var(--limg-edge,var(--u-line));border-radius:var(--u-r-pill);background:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer} /* taste-skill-ignore: a quiet hairline action, as the tile's own frame */
+.limg-err-b.limg-err-b:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.limg-err-b.limg-err-b[aria-disabled=true]{opacity:.6;cursor:progress}
+@media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:var(--limg-hover,var(--u-control))}}
+@media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;padding:0 14px}}
+/* Inside a link: only its words, the link's to tap, in the link's own ink and its own underline. An inline-flex box
+   takes no underline from its link, so the box takes the link's underline color, thickness and offset down without
+   drawing one, and only the name draws it: the status token stays muted and plain. `a .limg-x.limg-xl` (0,2,1) outranks
+   each place's muted `.th|.pz-hi|.wk .limg-x` (0,2,0); with no link around it (`still`), it stays muted. */
+.limg-xl{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;color:inherit;text-decoration:inherit;text-decoration-line:none;text-underline-offset:inherit;vertical-align:middle}
+a .limg-x.limg-xl{color:inherit}
+/* The picture's own wrappers (`.limg`, `.limg-m`) sit between the link and the box: they draw nothing, but pass the
+   link's underline color, thickness and style down (none of them inherits by itself). */
+a :is(.limg,.limg-m){text-decoration-color:inherit;text-decoration-thickness:inherit;text-decoration-style:inherit}
+.limg-xl .limg-err-i{color:inherit}
+.limg-xl .limg-err-n{color:inherit;font:inherit;text-decoration:inherit}
+a .limg-xl .limg-err-n{text-decoration-line:underline}
+.limg-xl .limg-err-s{color:var(--u-text-2)}
+/* Review's own page is read full size: a picture may stand taller, never past the screen. */
+.rvx .pz-hi .limg-i{max-height:80vh}
+/* Adding notes, a picture is picked like any other part of the page: the page's crosshair, not the open-picture cursor. */
+.rvpg.on .pz-hi .limg-b{cursor:inherit}
+.th .ald.alth{font:var(--t-read)}
+/* An ordered list whose numbers run to three digits or more (`md/lists.ts`): its gutter fits its longest number and
+   the marker's period and space, rather than the boards' 16px that "150." ran out of, past the text's own edge. */
+.pz-w :is([data-markdown=ol],ol)[data-ol-wide]{padding-inline-start:calc((var(--ol-d,3) + 1) * 1ch)}
+/* A command an ask would run, said as plain words (`asks/AskCard.tsx`): set in the code face, as it will run. */
+.chg>code.akcmd{font-family:var(--pd-mono);overflow-wrap:anywhere}
+/* A message the hub wrote, or one another agent's thread sent (thread/Thread.tsx `SystemMessage`, `AgentMessage`): a
+   quiet row inline where it came, folded to its line, its words opened under it. Never the member's bubble. */
+.th .msgs>.sys{display:grid;justify-self:stretch;min-width:0;overflow-wrap:anywhere}
+.sys-h{display:flex;align-items:center;gap:10px;min-width:0}
+.th .sys-btn{flex:0 1 auto;min-width:0;min-height:32px;gap:8px;color:var(--text-2);font:var(--t-ui);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.th .sys-ag .sys-btn{flex:1 1 auto;max-width:max-content}
+.th .sys-btn:hover,.th .sys[data-open] .sys-btn{color:var(--text)}
+.th .sys-btn:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.sys-btn>.ic{flex:none}
+.sys-sum,.sys-who,.sys-pv{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sys-who{flex:0 1 auto;color:var(--text)}
+/* Who sent it (its title, then its role) reads apart from what it said: the preview is set off by a hairline and a
+   lighter weight, never a dot. */
+
+.sys-pv{flex:1 1 0;padding-inline-start:8px;border-inline-start:1px solid var(--line,var(--control-g));color:var(--text-2);font-weight:400}
+/* What tells an agent's row from the hub's and the member's own: a quiet tag, in the control's ground. */
+.sys-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;background:var(--control);color:var(--text);font:var(--t-time);white-space:nowrap}
+
+.th .sys-h>.sys-ts{flex:none}
+.th .sys-go{flex:none;color:var(--text-2)}
+.th .sys-go:hover{color:var(--text);background:var(--control)}
+.th .sys-go:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.sys-body{display:grid;gap:8px;min-width:0;margin-top:6px;padding:10px 14px;border-radius:10px;background:var(--panel);color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+.sys-body>*{min-width:0}
+/* Its words read as a message's do (`.me p`); the row above them keeps the interface's face. */
+.sys-body p{margin:0;font:var(--t-read)}
+/* A message with nothing to open: its line alone, no chevron, nothing to press. */
+.th .sys-still{display:inline-flex;align-items:center;cursor:default}
+.th .sys-still:hover{color:var(--text-2)}
+:is(.phn,.phw) .th .sys-btn{min-height:44px}
+:is(.phn,.phw) .th .sys-go{width:44px;height:44px}
+
+@media (pointer:coarse){.th .sys-btn{min-height:44px}.th .sys-go{width:44px;height:44px}}
+@container (max-width:520px){.th .sys-h>.sys-ts{display:none}}
+/* The pane is no query container, on any surface (above): its width comes as tokens (shell/viewport.ts `watchPane`),
+   at the original's own specificity. */
+.th:where(.bd .app.r27>.th[data-pw~="le520"]) .sys-h>.sys-ts{display:none}
+/* board9a's (generated, "Do not edit") `@container (max-width:520px){… .in{margin-left:0}}`, read from the tokens: in
+   board9a's own scope, so its reach and scope proximity are the original's. Today board9a's later `.in{margin-left:0}`
+   holds at every width; this keeps the original's step if a pull of the boards drops that. */
+@scope (.bd) to (.sh, .rail, .col, .sft, .main, .sheet, .ask, .s10h, .s10e, .s10g) {
+  :where(.bd .app.r27>.th[data-pw~="le520"]) .in{margin-left:0}
+}
+/* A thread's turns lay out and count on their own (`contain: layout style`): a turn that changes (one streaming, one
+   measured again, its code highlighted, a picture come in) never makes the browser lay out the turns around it again.
+   A turn holding what is drawn over the whole window (a deliverable's phone sheet) is left whole while it does:
+   containment would make the turn the box it is placed in (an HTML view's full screen goes through a portal, out of
+   the turn). Each turn is so its own stacking context, containing block and offsetParent: an overlay drawn inline in a turn never paints over the next
+   one, and one meant to escape it goes through a portal (ui-sdk's menus and sheets do). */
+.th .msgs>[data-k]{contain:layout style}
+.th .msgs>[data-k]:has(.dlv[data-placement=mobile]){contain:none}

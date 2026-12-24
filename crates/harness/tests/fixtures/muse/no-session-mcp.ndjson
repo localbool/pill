@@ -1,0 +1,3 @@
+{"expect":"initialize","bind":{"$ID:init":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:init","result":{"serverInfo":{"name":"muse","version":"1.3.0"},"schema":{"version":1,"fingerprint":"sha256:fake"},"grantedCapabilities":[]}}}
+{"expect":"initialized"}

@@ -1,0 +1,52 @@
+/* Computer use access on one machine (CU spec 3.6 and 6; CUA Slice 6B): the shared panel of a `computer_use` ask, in
+   Inbox and in its card in a thread, and of the thread's recovery card. The mark and the title on one line; the line,
+   the rows, the restart line, the action and the foot start on the title's edge. Never red but for the mark of a driver
+   that did not start; no status dot. Tokens only. */
+
+/* The panel places its own hidden words (`.u-sr`: its state, a press's word; test/asks-sr-in-card.test.mjs). */
+.cua-ap{position:relative;display:grid;gap:8px;min-width:0}
+/* On a panel (the thread's recovery card, an ask's card in a thread) the kit's controls step off the panel, as on every
+   panel (assistant.css's `.alp`): never the ground's step, which is the panel's own tone in Ink and draws nothing. */
+.th .cua-rc,article.ask .cua-part{--step:var(--control);--surf:var(--panel);--u-surf:var(--u-panel);--u-step:var(--control);--u-hover:color-mix(in srgb,var(--control) 60%,transparent)}
+.cua-ap-h{display:flex;align-items:flex-start;gap:8px;min-width:0}
+/* The mark sits on the title's first line: 16px, centred on its 20px line. */
+.cua-ap-m{flex:none;align-self:flex-start;width:16px;height:16px;margin-top:2px;color:var(--u-text-2,var(--text-2))}
+/* Its own class: the app's `.flt` is a 32px (44px on a phone) round button of board 9c's. */
+.cua-ap-m.cua-ap-flt{color:var(--u-fault,var(--fault))}
+.cua-ap-t{flex:1 1 auto;min-width:0;margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text,var(--text));overflow-wrap:anywhere}
+.cua-ap-b{display:grid;justify-items:start;gap:8px;min-width:0;padding-inline-start:24px}
+.cua-ap-b>*{max-width:100%}
+.cua-ap-b>.cua-ap-perms{justify-self:stretch}
+.cua-ap-l{margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text-2,var(--text-2));overflow-wrap:anywhere}
+.cua-ap-l.why{color:var(--u-text,var(--text))}
+.cua-ap-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
+.cua-ap-why{display:flex;align-items:flex-start;gap:6px;margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.cua-ap-why>.ic{flex:none;margin-top:2px;color:var(--u-fault,var(--fault))}
+.cua-ap-lk{display:inline-flex;align-items:center}
+
+/* The shared rows sit on the title's edge: no inset of their own, the rule between them to the panel's end, and, where
+   the list is narrow, no panel of their own inside this one. */
+.cua-ap .u-perm-list{padding-inline:0}
+.cua-ap .u-perm+.u-perm::before{right:0}
+@container u-perms (max-width:519.98px){
+  .cua-ap .u-perm-list,.cua-ap .u-perm-list:not(:has(.u-perm-a)){padding-inline:0;border-radius:0;background:none}
+  .cua-ap .u-perm+.u-perm::before{right:0}
+}
+
+/* A finger: every control 44px tall, the foot's link and the card's own way out too, over the app's own heights for a
+   link on a tablet. */
+@media (pointer:coarse){
+  .bd .cua-ap .cua-ap-lk.lk{min-height:44px;height:auto}
+  .bd .cua-ap button,.bd .cua-part-acts button{min-height:44px}
+}
+
+/* A `computer_use` part: what the agent means to do and on which machine, over the panel and its way out. */
+.cua-part{display:grid;gap:12px;min-width:0}
+.cua-part-h{margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
+.cua-part .u-facts{margin:0}
+.cua-part-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
+/* The card's own way out (Discuss, Dismiss) at the row's end, each apart. */
+.cua-part-acts>.ask-trail{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-inline-start:auto}
+.cua-part-done{display:flex;align-items:center;gap:8px;margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
+.cua-part-done>.ic{flex:none;color:var(--u-text-2,var(--text-2))}
+.cua-part-why{margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text-2,var(--text-2))}

@@ -1,0 +1,256 @@
+/* The Notes rail and sheet keep to their own width (UX-51): a long quoted place, a long word, a link or a path never
+   widen a row past the rail and push the note's words off its edge. Each rule is a class deeper than the surface's
+   own (deliverables.css): this sheet can land before or after it in the bundle and still wins. */
+.dlv-body>.dlv-notes,.dlv-notes>.dlv-notes-list{min-width:0;max-width:100%;box-sizing:border-box}
+/* Sideways nothing scrolls: what is too long gives way (an ellipsis, a wrap), never a hidden column. */
+.dlv-notes-list>.dlv-notes-scroll{overflow-x:hidden}
+.dlv-notes-list>.dlv-notes-scroll>section{min-width:0;max-width:100%;box-sizing:border-box}
+/* The sent list alone under the tabs (no Ready to send above it): a little air, so a chosen first note never meets them. */
+.dlv-notes-list>.dlv-notes-scroll>section:first-child:not(.dlv-ready){padding-top:4px}
+/* One track, never wider than the list: an implicit `auto` track grows to the row's widest unwrapped line. */
+.dlv-notes-list :is(.dlv-note-rows,.dlv-replies){grid-template-columns:minmax(0,1fr);min-width:0}
+.dlv-notes-list :is(.dlv-note,.dlv-reply){min-width:0;max-width:100%;box-sizing:border-box}
+/* The place is one line cut with an ellipsis: the number and the badge beside it stay whole. */
+.dlv-notes-list .dlv-note-head{min-width:0;max-width:100%}
+.dlv-notes-list .dlv-place{font:var(--u-t-small);font-weight:500;color:var(--u-text-2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-notes-list :is(.dlv-num,.dlv-badge){flex:none}
+/* The words wrap anywhere they must: a long URL, a path, a key with no space in it. */
+.dlv-notes-list :is(.dlv-note-body,.dlv-note-by,.dlv-reply>span){min-width:0;overflow-wrap:anywhere}
+/* A reply as a note is: who wrote it on its own line, the words under it (the two once ran together, "YouSeen…"). */
+.dlv-notes-list .dlv-reply{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.dlv-notes-list .dlv-reply>span:not(.dlv-note-by){white-space:pre-wrap}
+/* A spoken note or reply, once sent: the quiet Dictated mark under its words, on their start edge (the pill's own
+   padding hung outside it, as under an ask's comment). The trigger may be the mark itself or wrap it. */
+.dlv-notes-list .dlv-note>:is(.me-dict,[data-slot="popover-trigger"]){display:flex;width:max-content;margin-block:2px 0;margin-inline:-6px 0}
+.dlv-notes-list .dlv-note>[data-slot="popover-trigger"]>.me-dict,.dlv-notes-list .dlv-reply>[data-slot="popover-trigger"]>.me-dict{margin:0}
+.dlv-notes-list .dlv-reply>:is(.me-dict,[data-slot="popover-trigger"]){justify-self:start;margin-block:0;margin-inline:-6px 0}
+/* Under a finger the mark's tap reaches 11px past it (dictation-wave.css): the row of Reply and Resolve under it sits
+   over that reach and a little further off, so each takes its own taps. */
+.dlv-notes-list .dlv-row-actions{position:relative}
+@media (pointer:coarse){.dlv-notes-list :is(.dlv-note,.dlv-reply)>:is(.me-dict,[data-slot="popover-trigger"]){margin-block-end:4px}}
+/* One still waiting here: the waveform alone beside "You, not sent" (nothing was told yet, so no word on it). */
+.dlv-notes-list .dlv-note-by>.qdict{display:inline-grid;place-items:center;margin-inline-start:6px;color:var(--u-text-2);vertical-align:-2px}
+.dlv-notes-list .dlv-note-by>.qdict>.wvm{width:13px;height:13px}
+/* Google Docs–style threads: each note a bounded card with ONE inner left edge (0px: no 30px gutter under the number),
+   tokens in its head, the thread under a rail, a queued reply in its own inset, and a foot of buttons (never
+   underlined links). Compact tokens only, never sentences. Rules that must beat the surface's phone ones
+   (`.dlv[data-placement=mobile] .dlv-note`, three classes) are written four classes deep. */
+/* The list's top 8px fade: at rest they are its own padding, so nothing dims; scrolled, a card slips away under the
+   tabs instead of being cut mid-word against them. Its first 3px are clear, or the tail of a letter in the heading
+   above a card (the "y" of Ready to send) hangs there as a speck. What is brought into view stops short of the fade. */
+.dlv-notes-list>.dlv-notes-scroll{padding:8px 10px 12px;scroll-padding-block:8px;-webkit-mask-image:linear-gradient(to bottom,transparent 3px,black 8px);mask-image:linear-gradient(to bottom,transparent 3px,black 8px)}
+/* What the hub refused (`Refused.tsx`, its own sheet refused.css), between the list and the field: inset as the cards. */
+.dlv-notes-list>.dlv-refused{margin:8px 10px}
+.dlv-notes-list .dlv-note-rows{gap:8px}
+/* Each card is a flat tone step, never a ruled box (rul_01MACWFTBZBF11Q0BDW97AMY11): the panel on the rail's ground, the
+   ground on the sheet's panel (below); selected, an 8% tint of the ink over its own step (--u-step can equal
+   the panel or the ground, so it would not show). A draft is told by its number and "You, not sent". */
+.dlv-notes-list .dlv-note-rows>.dlv-note:not(.is-edits){padding:10px 12px;border:0;border-radius:var(--u-r-panel,12px);background:var(--u-panel)}
+.dlv-notes-list .dlv-note-rows>.dlv-note.is-selected:not(.is-edits){background:color-mix(in srgb,var(--u-text) 8%,var(--u-panel))}
+@media (hover:hover){.dlv-notes-list .dlv-note-rows>.dlv-note:not(.is-edits,.is-selected):hover{background:color-mix(in srgb,var(--u-text) 4%,var(--u-panel))}}
+/* The one inner edge: who wrote it, the words and every row of buttons start where the number does, on both inline
+   sides, so right to left no 30px gutter is left on the far edge either (#36396 m1). */
+.dlv-notes-list :is(.dlv-note-body,.dlv-note-by,.dlv-row-actions){margin-inline:0}
+.dlv-notes-list .dlv-note-rows>.dlv-note>:is(.dlv-note-by,.dlv-note-body){margin-block-start:4px}
+.dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-note-head{padding:0;min-height:24px;gap:6px}
+/* A token's fill is a tint of the ink, so it shows on any card: resting, selected, the sheet's, Paper's. The agent's
+   (Agent, Agent replied) are a deeper one: a fixed tone (--dlv-on) is a selected card's own, and was lost on it. */
+.dlv-notes-list .dlv-tok{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* Agent replied stands at the head's far end; Resolved follows the place, and wrapped it starts on the inner edge. A
+   Relocated or Not in this rev badge takes the far end instead, and Agent replied keeps beside it there: one free
+   space, never split between the two so the badge floats mid-row (#36396 m5). */
+.dlv-notes-list .dlv-note-head>.dlv-badge{margin-inline:auto 0}
+.dlv-notes-list .dlv-note-status.is-agent-replied{margin-inline-start:auto;background:color-mix(in srgb,var(--u-text) 12%,transparent);color:var(--u-text)}
+.dlv-notes-list .dlv-note-head>.dlv-badge~.dlv-note-status.is-agent-replied{margin-inline-start:0}
+.dlv-notes-list .dlv-tok-at{color:var(--u-text-2);font-variant-numeric:tabular-nums;white-space:pre}
+.dlv-notes-list .dlv-note-head{flex-wrap:wrap;row-gap:4px}
+/* The thread: one rail down the card's inner edge, each reply's who and when on one line, the words under it. */
+.dlv-notes-list .dlv-note>.dlv-replies:not(.is-queued){margin:10px 0 0;padding-inline-start:10px;border-inline-start:2px solid var(--u-rule);gap:10px}
+.dlv-notes-list .dlv-reply-by{display:flex;align-items:center;gap:6px;min-width:0}
+.dlv-notes-list .dlv-reply[data-by=agent] .dlv-who{background:color-mix(in srgb,var(--u-text) 12%,transparent);color:var(--u-text)}
+/* A reply that waits for Send: its own inset a step the other way from its card, its Edit and Remove on its words' edge. */
+.dlv-notes-list .dlv-note>.dlv-replies.dlv-thread.is-queued{margin:10px 0 0;padding:8px 10px;border:0;border-radius:var(--u-r-panel,12px);background:var(--u-ground);gap:6px}
+.dlv-notes-list .dlv-replies.dlv-thread.is-queued>.dlv-row-actions.dlv-note-acts{margin:2px 0 0;padding:0;border:0;gap:6px}
+.dlv-notes-list .dlv-reply.is-queued>span:not(.dlv-note-by){color:var(--u-text)}
+/* Every action in the rail is a button: a quiet ghost, or (Reply, Reply & reopen, a queued reply's Edit) a step pill. */
+.dlv-notes-list .dlv-link{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);text-decoration:none;font:var(--u-t-small);font-weight:500;color:var(--u-text-2);background:transparent}
+.dlv-notes-list .dlv-link.is-primary{background-color:color-mix(in srgb,var(--u-text) 8%,transparent);color:var(--u-text);box-shadow:none}
+/* Hovered or pressed, an action's fill is a tint of the ink too, so it always deepens the card it sits on (resting,
+   selected, the sheet's, Dark and Light): a fixed tone (--dlv-over) is darker than a selected card, and than a primary
+   pill at rest, so both faded under the pointer. A primary pill's own steps (#36396 m3): 8% at rest, 14%, 20%; on a
+   selected card, itself 8%, it rests at 12% so the two never read as one (m2), then 18%, 24%. */
+@media (hover:hover){.dlv-notes-list .dlv-link:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text)}}
+.dlv-notes-list .dlv-link:active:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 12%,transparent);color:var(--u-text)}
+.dlv-notes-list .dlv-note.is-selected .dlv-link.is-primary{background-color:color-mix(in srgb,var(--u-text) 12%,transparent)}
+@media (hover:hover){
+  .dlv-notes-list .dlv-note .dlv-link.is-primary:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 14%,transparent)}
+  .dlv-notes-list .dlv-note.is-selected .dlv-link.is-primary:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 18%,transparent)}
+}
+.dlv-notes-list .dlv-note .dlv-link.is-primary:active:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 20%,transparent)}
+.dlv-notes-list .dlv-note.is-selected .dlv-link.is-primary:active:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 24%,transparent)}
+.dlv-notes-list .dlv-link:disabled{opacity:.5;cursor:default}
+/* A ghost that leads its row lines its words, not its fill, up with the inner edge. */
+.dlv-notes-list :is(.dlv-note-rows>.dlv-note,.dlv-thread.is-queued)>.dlv-row-actions>.dlv-link:first-child:not(.is-primary){margin-inline-start:-10px}
+.dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions{margin-block:8px 0;gap:6px}
+/* The card's foot, under a hairline; its Reply sits clear of a Dictated mark's reach above it. */
+.dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions.dlv-note-acts{display:flex;align-items:center;margin:10px 0 0;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--u-rule) 55%,transparent);gap:6px;position:relative}
+/* Replying or editing in place: the card's composer (below), never a ruled field. */
+@media (pointer:coarse){.dlv-notes-list .dlv-note-acts>button,.dlv-notes-list .dlv-ready .dlv-row-actions>button,.dlv-notes-list .dlv-row-actions>.dlv-link{min-height:44px;min-width:44px;padding-inline:10px}.dlv-notes-list .dlv-row-actions>.dlv-link.is-primary{padding-inline:12px}}
+/* Under a finger a card keeps the rhythm a mouse sees. Its head's 44px reaches over the card's own padding above it and
+   the line under it, never pushing them apart; its actions are drawn as the bar's are (deliverables.css): a 32px face in
+   a 44px target, the 6px around it the button's own clear border, so a short word (Edit, Reply) is a capsule, never a
+   disc. Each row gives those 6px back at its edges: a pill's face starts on the inner edge, a ghost's words do. */
+@media (pointer:coarse){
+  .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-note-head{position:relative;min-height:44px;margin-block:-10px;padding-block:10px}
+  .dlv-notes-list .dlv-link{border:6px solid transparent;background-clip:padding-box}
+  .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions{gap:0;margin-block:2px -6px}
+  .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions.dlv-note-acts{gap:0;margin-block:10px -6px;padding-top:4px}
+  .dlv-notes-list .dlv-replies.dlv-thread.is-queued>.dlv-row-actions.dlv-note-acts{gap:0;margin-block:-4px -6px}
+  .dlv-notes-list :is(.dlv-note-rows>.dlv-note,.dlv-thread.is-queued)>.dlv-row-actions>.dlv-link:first-child.is-primary{margin-inline-start:-6px}
+  .dlv-notes-list :is(.dlv-note-rows>.dlv-note,.dlv-thread.is-queued)>.dlv-row-actions>.dlv-link:first-child:not(.is-primary){margin-inline-start:-16px}
+}
+/* Notes' three composers (a new note, a reply, a draft's edit) are each one borderless soft container: the words, the
+   mic and the send inside it, set off by a flat tone step (the panel on the rail's ground, the ground on the sheet's
+   panel), never a ruled field over a row of detached buttons. Its field is transparent, with no ring and no grip. */
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){display:grid;gap:2px;box-sizing:border-box;min-width:0;padding:8px 8px 6px 12px;border:0;border-radius:var(--u-r-window,16px);background-color:var(--u-panel);box-shadow:none}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-input{min-height:44px;padding:2px 4px 2px 0;border:0;border-radius:0;background:transparent;box-shadow:none;resize:none;scrollbar-width:none}
+.dlv-notes-list .dlv-compose-box .dlv-input{min-height:48px}
+/* A reply and a draft's edit open inline in their card, on its one inner edge, a breath below its words; a step the
+   other way from the card (the ground on the rail's panel cards), so it never sinks into it. */
+.dlv-notes-list .dlv-compose:is(.dlv-reply-compose,.dlv-edit-compose){margin-block:10px 2px;margin-inline-start:0;background-color:var(--u-ground)}
+/* The toolbar inside the composer: the mic at its start (its glyph under the words), Cancel and the send together at
+   its end; it wraps rather than runs past the edge while a recording's timer and × widen the mic. */
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose)>:is(.dlv-row-actions,.dlv-compose-acts){display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0;padding-top:2px}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose)>:is(.dlv-row-actions,.dlv-compose-acts)>.vb{margin-inline-start:-4px}
+/* Cancel and the send are one pair at the toolbar's end: a recording that widens the mic wraps the pair, together. */
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:none}
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link{display:inline-flex;align-items:center;justify-content:center;min-height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);text-decoration:none}
+@media (hover:hover){.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:hover{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end>.dlv-link:active{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+/* The send (Reply, Save, Add note): a compact pill at the end, the kit's primary fill once there is something to send,
+   a quiet step while there is not. */
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn{flex:0 0 auto;padding:0 14px;border-radius:var(--u-r-pill)}
+.dlv-notes-list .dlv-compose-box .dlv-compose-acts>.dlv-btn{margin-inline-start:auto}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn:not(:disabled){background-color:var(--u-button);color:var(--u-on-button)}
+@media (hover:hover){.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn:not(:disabled):hover{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground));color:var(--u-on-button)}}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn:not(:disabled):active{background-color:color-mix(in srgb,var(--u-button) 80%,var(--u-ground));color:var(--u-on-button)}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn:disabled{background-color:color-mix(in srgb,var(--u-text) 8%,transparent);color:var(--u-text-2)}
+/* Under a finger the send is the same 32px face in its 44px target (a card's actions, above), its face as far in from
+   the composer's end as from its foot. A phone's new note is a capsule (deliverables.css): there it fills its end. */
+@media (pointer:coarse){
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn{margin-inline-end:-2px;border:6px solid transparent;background-clip:padding-box}
+  .dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end{gap:0}
+  .dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box .dlv-btn{margin-inline-end:0;border:0}
+}
+/* Why nothing came (`.vbw`): inside its own composer, in a band the composer opens at its foot while there is one,
+   on the field's start edge: over no word, no hint and no button. */
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){position:relative}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose)>:is(.dlv-row-actions.has-mic,.dlv-compose-acts){position:static}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose):has(.vbw){padding-bottom:38px}
+.dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .vb>.vbw{top:auto;bottom:8px;inset-inline:12px auto;max-width:calc(100% - 20px);z-index:4}
+/* The sheet is the panel's colour: there the composers and the resting cards take the ground. A selected card keeps the
+   rail's own fill, a tint over the panel: over the ground it came out the sheet's colour, the faintest card of all.
+   It keeps it with a composer open in it too, as with a reply waiting: the inset stands further off it than off a resting
+   card, and the card chosen never looks let go while it is answered. */
+@container dlv (max-width:719px){
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){background-color:var(--u-ground)}
+  .dlv-notes-list .dlv-note-rows>.dlv-note:not(.is-edits){background:var(--u-ground)}
+  .dlv-notes-list .dlv-note-rows>.dlv-note.is-selected:not(.is-edits){background:color-mix(in srgb,var(--u-text) 8%,var(--u-panel))}
+  /* A resting card is the furthest step from the sheet: any tint under the pointer walks it back into the sheet's own
+     colour, its composer or waiting reply with it. So the card holds still, and the place in its head, the button that
+     picks it, takes the full ink instead. */
+  @media (hover:hover){
+    .dlv-notes-list .dlv-note-rows>.dlv-note:not(.is-edits,.is-selected):hover{background:var(--u-ground)}
+    .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-note-head:hover>.dlv-place{color:var(--u-text)}
+  }
+  .dlv-notes-list .dlv-compose:is(.dlv-reply-compose,.dlv-edit-compose),.dlv-notes-list .dlv-note>.dlv-replies.dlv-thread.is-queued{background-color:var(--u-panel)}
+  /* Dragged over in a selected card: the 8% tint over the panel is that card's own fill, so here it takes twice it. */
+  .dlv-notes-list .dlv-note.is-selected :is(.dlv-reply-compose,.dlv-edit-compose)[data-drag]{background-image:linear-gradient(color-mix(in srgb,var(--u-text) 16%,transparent),color-mix(in srgb,var(--u-text) 16%,transparent))}
+}
+
+/* ---------- a field's files and references (NoteAttach.tsx)
+   Attach (the paperclip) sits beside the mic, as the mic sits: a quiet round button the field's own height. The chips
+   are short pills side by side that wrap (asks-note-attach.css), above the field's buttons; one on its way up or failed
+   takes a line of its own for its progress or why. Each name ends in an ellipsis, its title says it whole. Written, a
+   note's or a reply's files and references read back under its words the same way, each a button: a file downloads,
+   a reference opens. The app's own tokens only, flat, Ink and Paper alike; a finger's targets 44px. Every rule a class
+   deeper than the surface's, as above; a phone's and the phone sheet's rules ask for them with `:is(… *)`. */
+.dlv-notes-list .dlv-att-clip{display:inline-grid;place-items:center;flex:none;box-sizing:border-box;width:var(--u-tap);height:var(--u-tap);min-width:var(--u-tap);padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2);cursor:pointer}
+@media (hover:hover){.dlv-notes-list .dlv-att-clip:hover:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
+.dlv-notes-list .dlv-att-clip:active:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+.dlv-notes-list .dlv-att-clip:disabled{opacity:.52;cursor:default}
+.dlv-notes-list .dlv-att-clip>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+/* In a composer's toolbar the clip is first, the mic after it: the clip takes the mic's own step in, the mic sits close
+   beside it. */
+.dlv-notes-list :is(.dlv-row-actions,.dlv-compose-acts)>.dlv-att-clip:first-child{margin-inline-start:-4px}
+.dlv-notes-list :is(.dlv-row-actions,.dlv-compose-acts)>.dlv-att-clip~.vb{margin-inline-start:-8px}
+
+.dlv-notes-list .dlv-att{display:grid;gap:6px;min-width:0;max-width:100%;margin:0}
+.dlv-notes-list .dlv-att-said{margin:0;color:var(--u-text-2);font:var(--u-t-small);overflow-wrap:anywhere}
+.dlv-notes-list .dlv-att-l{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;margin:0;padding:0;list-style:none}
+.dlv-notes-list .dlv-att-f{display:flex;flex:0 1 auto;align-items:center;gap:2px;box-sizing:border-box;min-width:0;max-width:min(100%,240px);min-height:36px;padding:2px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text)}
+.dlv-notes-list .dlv-att-f:is([data-state="up"],[data-state="failed"]){flex:1 1 100%;flex-wrap:wrap;max-width:none}
+.dlv-notes-list .dlv-att-o{display:flex;flex:1 1 auto;align-items:center;gap:8px;box-sizing:border-box;min-width:0;min-height:32px;margin:0;padding:0 6px 0 2px;border:0;border-radius:var(--u-r-pill);background:transparent;color:inherit;font:var(--u-t-small);text-align:start}
+.dlv-notes-list button.dlv-att-o{cursor:pointer}
+@media (hover:hover){.dlv-notes-list button.dlv-att-o:hover{background:var(--dlv-over,var(--u-hover))}}
+.dlv-notes-list .dlv-att-o[aria-busy="true"]{opacity:.6;cursor:progress}
+.dlv-notes-list :is(.dlv-att-th,.dlv-att-k){flex:none;box-sizing:border-box;width:24px;height:24px;border-radius:var(--u-r-pill)}
+.dlv-notes-list .dlv-att-th{object-fit:cover;background:var(--u-panel)}
+.dlv-notes-list .dlv-att-k{padding:4px;background:var(--u-panel);color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .dlv-att-n{display:flex;flex:0 1 auto;align-items:baseline;gap:6px;min-width:0}
+.dlv-notes-list .dlv-att-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-notes-list .dlv-att-s{flex:none;color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.dlv-notes-list .dlv-att-f:is([data-state="up"],[data-state="failed"])>.dlv-att-o>.dlv-att-n{display:grid;flex:1 1 0;gap:2px}
+.dlv-notes-list .dlv-att-why{color:var(--u-fault);font:var(--u-t-small);overflow-wrap:anywhere}
+.dlv-notes-list .dlv-att-p{display:block;height:4px;overflow:hidden;border-radius:var(--u-r-pill);background:var(--u-panel)}
+.dlv-notes-list .dlv-att-p>span{display:block;height:100%;background:var(--u-text);transform:scaleX(var(--dlv-att-p,0));transform-origin:left center;transition:transform .2s ease-out}
+.dlv-notes-list .dlv-att-p>span:is(:root[dir="rtl"] *){transform-origin:right center}
+@media (prefers-reduced-motion:reduce){.dlv-notes-list .dlv-att-p>span{transition:none}}
+.dlv-notes-list .dlv-att-x{display:inline-grid;place-items:center;flex:none;box-sizing:border-box;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2);cursor:pointer}
+@media (hover:hover){.dlv-notes-list .dlv-att-x:hover:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
+.dlv-notes-list .dlv-att-x:disabled{opacity:.52;cursor:default}
+.dlv-notes-list .dlv-att-x>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .dlv-att-r{flex:none;box-sizing:border-box;min-height:32px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);color:var(--u-text);font:var(--u-t-small);cursor:pointer}
+@media (hover:hover){.dlv-notes-list .dlv-att-r:hover{background:var(--dlv-over,var(--u-hover))}}
+/* Read back under a note's or a reply's words: on the card's one inner edge, where the words start. */
+.dlv-notes-list .dlv-note>.dlv-att-saved{margin-block:4px 0;margin-inline:0}
+.dlv-notes-list :is(.dlv-reply,.dlv-replies)>.dlv-att-saved{margin:2px 0 0}
+.dlv-notes-list .dlv-att-saved>.dlv-att-l>.dlv-att-f{padding:0}
+.dlv-notes-list .dlv-att-saved .dlv-att-o{padding-inline:6px 10px}
+/* Dragged over: the composer takes a tint of the ink over its own step (as a selected card does), no ring, nothing moved. */
+.dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose)[data-drag],.dlv-notes-list .dlv-notes-field[data-drag]>.dlv-compose-box{background-image:linear-gradient(color-mix(in srgb,var(--u-text) 8%,transparent),color-mix(in srgb,var(--u-text) 8%,transparent))}
+
+/* The phone's sheet: the new note's capsule keeps its one row (the words, then Attach, the mic and Add note); its chips
+   take a line of their own under it, inside the capsule, so no chip ever squeezes the words. */
+.dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box{flex-wrap:wrap}
+.dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box>.dlv-att{order:1;flex:1 1 100%;padding:2px 0 4px}
+.dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box>.vcb{flex:1 1 100%}
+
+/* A finger, a phone: every target 44px, the chip no taller than its Remove; on a phone two chips to a line. */
+@media (pointer:coarse){
+  .dlv-notes-list .dlv-att-clip{width:44px;height:44px;min-width:44px}
+  .dlv-notes-list .dlv-att-f{min-height:44px;padding-block:0}
+  .dlv-notes-list :is(.dlv-att-x,.dlv-att-r,.dlv-att-o){min-height:44px}
+  .dlv-notes-list .dlv-att-x{width:44px;height:44px;min-width:44px}
+}
+.dlv-notes-list .dlv-att-clip:is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *){width:44px;height:44px;min-width:44px}
+.dlv-notes-list .dlv-att-f:is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *){min-height:44px;padding-block:0}
+.dlv-notes-list :is(.dlv-att-x,.dlv-att-r,.dlv-att-o):is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *){min-height:44px}
+.dlv-notes-list .dlv-att-x:is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *){width:44px;height:44px;min-width:44px}
+.dlv-notes-list .dlv-att-f:not([data-state="up"],[data-state="failed"]):is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *){flex:1 1 calc(50% - 3px);max-width:calc(50% - 3px)}
+.dlv-notes-list .dlv-att-f[data-state="done"]:is(html[data-u-at="phone"] *,.dlv[data-placement=mobile] *) .dlv-att-n{display:grid;flex:1 1 0;gap:0}
+
+/* ---------- spoken (VoiceBar, the composer's way: waves/active #32206)
+   While a field's mic records or writes down, the bar has the field's row inside its composer, as a comment box's does
+   (form.cmb, dictation-wave.css): the field, its chips and its buttons fold away, still mounted (their words, caret, files and
+   uploads kept), and what the note is on (`Whole file`, `Sales!B3`) stays above the bar, so the member sees what they
+   speak about. One even row of 58px, over a finger's 44: never a tall empty well with the bar floating in it. */
+.dlv-notes-list .dlv-compose.vcb-rec.vcb-rec>:not(.vcb,.dlv-compose-at,.dlv-compose-box){display:none}
+.dlv-notes-list .dlv-compose.vcb-rec.vcb-rec>.dlv-compose-box>:not(.vcb){display:none}
+.dlv-notes-list .dlv-compose.vcb-rec.vcb-rec>.vcb.vcb,.dlv-notes-list .dlv-compose.vcb-rec.vcb-rec>.dlv-compose-box>.vcb.vcb{grid-column:1 / -1;box-sizing:border-box;width:auto;height:auto;min-height:58px;margin:0}
+.dlv-notes-list .dlv-compose>.vcw{margin:0}
+/* The bar's Cancel and Done, and their marks, drawn here as the app's squares are: Notes may stand outside the app's
+   frame (a sheet over the page), where the frame's own `.ib` and `.ic` never reach. */
+.dlv-notes-list .vcb>.ib{display:grid;place-items:center;padding:0;border:0;border-radius:var(--u-r-pill);cursor:pointer}
+.dlv-notes-list .vcb>.ib>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .vcb>.ib>.ic.s{width:14px;height:14px;stroke-width:2}

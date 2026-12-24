@@ -1,0 +1,1 @@
+{"t":"terminal_opened","req":50,"session":{"id":"pty-1","node":"nod_01JD0000000000000000000008","cwd":"/home/a/src","shell":"zsh","cols":80,"rows":24,"title":"notes.md","program":"vim","busy":true,"exited":false,"exit_code":0,"created_at":1794873600000,"host_replies":true}}

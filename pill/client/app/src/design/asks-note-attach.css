@@ -1,0 +1,77 @@
+/* The comment beside an answer, carrying files and references (`asks/NoteAttach.tsx`): its chips are a `file` part's
+   (asks-files.css), under the comment; a reference's chip opens what it names. Dragged over, the comment is outlined.
+   The app's own tokens only; flat, no shadows; Ink and Paper alike. 44px targets on a finger. */
+
+.bd .akna{display:grid;gap:8px;min-width:0;max-width:var(--mw,620px);margin:8px 0 0}
+.bd .akna>.akfu-note{margin:0}
+.bd .akna-ref{padding-inline-start:0}
+.bd .akna-o{display:flex;flex:1 1 auto;align-items:center;gap:12px;box-sizing:border-box;min-width:0;min-height:40px;margin:0;padding:0 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.bd .akna-o:hover{background:var(--step)}
+.bd .akna-o:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.bd .akna-o>.akfu-nm{flex:1 1 auto}
+.bd .akna-clip{flex:none}
+.bd .akna-sent{margin-top:4px}
+
+/* Dragged over: the comment's outline says it takes the drop */
+.bd .anote[data-drag],.bd .akf-w[data-drag]>.akf-r,.bd .akna-z[data-drag]{outline:2px dashed var(--text-2);outline-offset:2px}
+
+/* After the comment, as the comment itself sits (asks-fixes.css) */
+.ask .akna+.acts,.bd article.ask.ask .pt>.akna+.acts{margin-top:8px}
+
+/* The ask's own screen: the field and its Attach on one row, the chips under it */
+.bd .akf-w{display:grid;gap:8px;min-width:0}
+.bd .akf-r{display:flex;align-items:flex-end;gap:4px;min-width:0;border-radius:var(--u-r-window)}
+.bd .akf-r>.akf{flex:1 1 auto}
+/* Attach and the mic centred on the field's first line (44px; a mouse's buttons 32px, so both 6px up), and they stay by
+   the last line as the field grows (Film 2 Layer 3 craft). A finger's buttons are the field's height: nothing to centre. */
+.bd .akf-r>:is(.akna-clip,.vb){margin-block-end:6px}
+.bd .akf-w>.akna{margin:0}
+
+/* An answered comment's chips: under its words */
+.bd .anote-s+.akfu-sent{margin-top:8px}
+
+/* ---- A finger: every target 44px ----
+   The mic beside a comment too (an ask's field, a card's note), as tall as the field and
+   Attach, so the three stand on one line. Under any finger (a tablet's too, with no `.phn`), as the bar's buttons are
+   (asks-focus.css), so the mic and Send never disagree. */
+.bd .phn :is(.akna-clip,.akna-o){min-width:44px;min-height:44px}
+.bd .phn :is(.akf-r,.anote)>.vb>.ib{width:44px;height:44px;min-width:44px;min-height:44px}
+.bd .phn .akf-r>:is(.akna-clip,.vb){margin-block-end:0}
+@media (any-hover:none),(pointer:coarse){
+  .bd :is(.akna-clip,.akna-o){min-width:44px;min-height:44px}
+  .bd :is(.akf-r,.anote)>.vb>.ib{width:44px;height:44px;min-width:44px;min-height:44px}
+  .bd .akf-r>:is(.akna-clip,.vb){margin-block-end:0}
+}
+
+/* ---- While composing: a compact strip that wraps ----
+   A comment's chips are short pills side by side, wrapping onto a second line, never a column of full-width rows: three
+   (a picture, a file, a reference) sit on one or two lines, so the answer bar stays low over the question on a phone
+   with every one above the fold. A chip on its way up or failed takes a line of its own
+   for its progress or why. Each name ends in an ellipsis; its title says it whole. */
+.bd .akna>.akfu-l{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.bd .akna>.akfu-l>.akfu-f{flex:0 1 auto;box-sizing:border-box;gap:8px;max-width:min(100%,240px);min-height:40px;padding:4px 2px 4px 6px;border-radius:10px}
+.bd .akna>.akfu-l :is(.akfu-th,.akfu-k){width:28px;height:28px}
+.bd .akna>.akfu-l .akfu-k{padding:5px}
+.bd .akna>.akfu-l>.akfu-f[data-state="done"]>.akfu-n{display:flex;flex:0 1 auto;align-items:baseline;gap:6px}
+.bd .akna>.akfu-l>.akfu-f[data-state="done"] .akfu-s{flex:none}
+.bd .akna>.akfu-l .akfu-x{width:32px;height:32px;min-width:32px;min-height:32px}
+.bd .akna>.akfu-l>.akfu-f:is([data-state="up"],[data-state="failed"]){flex:1 1 100%;max-width:none}
+.bd .akna>.akfu-l>.akna-ref{padding:0 2px 0 0}
+.bd .akna>.akfu-l .akna-o{flex:0 1 auto;gap:8px;min-height:40px;padding:0 4px 0 6px;border-radius:10px}
+.bd .akna>.akfu-l .akna-o>.akfu-k{width:28px;height:28px}
+
+/* The ask's own answer bar: the chips run under the field and its buttons, across the whole bar */
+.bd .akb>.akna{max-width:none;margin:0}
+
+/* A phone: two chips to a line, so three fit in two lines (88px and a gap) under the reading foot's 104px cap
+   (asks-files.css), never one hidden below it; every target 44px, the chip no taller than its Remove */
+.bd .phn .akna>.akfu-l>.akfu-f:not(:is([data-state="up"],[data-state="failed"])){max-width:calc(50% - 3px)}
+.bd .phn .akna>.akfu-l>.akfu-f{min-height:44px;padding-block:0}
+.bd .phn .akna>.akfu-l .akfu-x{width:44px;height:44px;min-width:44px;min-height:44px}
+.bd .phn .akna>.akfu-l .akna-o{min-height:44px;flex:1 1 auto}
+.bd .phn .akna>.akfu-l>.akfu-f[data-state="done"]>.akfu-n{flex:1 1 0;display:grid;gap:0}
+@media (pointer:coarse){
+  .bd .akna>.akfu-l>.akfu-f{min-height:44px;padding-block:0}
+  .bd .akna>.akfu-l .akfu-x{width:44px;height:44px;min-width:44px;min-height:44px}
+  .bd .akna>.akfu-l .akna-o{min-height:44px}
+}

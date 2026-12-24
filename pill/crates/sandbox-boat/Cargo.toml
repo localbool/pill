@@ -1,0 +1,28 @@
+[package]
+name = "pill-sandbox-boat"
+description = "boat.dev as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over boat.dev's REST API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_boat"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-boat"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking and the
+# HTTP client (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# `sync`: the sandbox's work arrives as a base64 gzipped tar.
+base64 = "0.22"
+
+[dev-dependencies]
+# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

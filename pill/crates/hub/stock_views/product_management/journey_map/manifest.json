@@ -1,0 +1,16 @@
+{
+  "spec": 2,
+  "template_id": "product_management.journey_map",
+  "template_version": "1.0.0",
+  "niche": "product_management",
+  "title": "Journey Map",
+  "icon": "compass",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "observations", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "product_management.interviews",
+  "summary": "Place research observations on journey stages and lanes, compare two segments and keep gaps unknown."
+}

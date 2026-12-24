@@ -1,0 +1,179 @@
+{
+  "spec": 1,
+  "id": "dev.pill.bigcapital",
+  "name": "Bigcapital",
+  "aliases": [
+    "Self-hosted books",
+    "Self-hosted accounting",
+    "pill-bigcapital"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Accounts, statements and journals in your Bigcapital",
+  "about": "Reads the books of the Bigcapital you host yourself, and drafts entries on request, with a key you can revoke.",
+  "tags": [
+    "accounting",
+    "bookkeeping",
+    "self-hosted",
+    "ledger",
+    "trial-balance",
+    "balance-sheet",
+    "profit-and-loss",
+    "journals",
+    "invoices",
+    "bills"
+  ],
+  "setup_url": "https://docs.bigcapital.app/deployment/docker",
+  "setup_note": "Enter Bigcapital's https:// address (behind a reverse proxy, or tailscale serve at its .ts.net name) and an API key made in it. Setup reads your organization with them, so a wrong address or key shows at once.",
+  "tips": [
+    {
+      "title": "Your own server",
+      "text": "Bigcapital runs on your machine or server (its Docker Compose guide sets one up). Pill talks only to the address you give, and never follows a redirect elsewhere."
+    },
+    {
+      "title": "Private network",
+      "text": "Pill needs an https:// address. Put Bigcapital behind a reverse proxy, or on a tailnet run tailscale serve and use its https://….ts.net name. A plain http:// address, such as the Docker guide's http://<IP-ADDRESS>:8000, is refused."
+    },
+    {
+      "title": "Read-only vs Standard",
+      "text": "Read-only access reads accounts, statements, journals, invoices and bills. Standard access also drafts journals, invoices and bills, and posts them to the books only when asked. Nothing can be deleted, edited, voided or reopened."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/pill-tech/pill-bigcapital",
+  "binary_name": "bigcapital",
+  "install": {
+    "strategy": "uv",
+    "version": "0.1.0",
+    "package_spec": "pill-bigcapital",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bigcapital",
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["whoami"],
+        ["accounts", "list"],
+        ["accounts", "get"],
+        ["reports", "trial-balance"],
+        ["reports", "balance-sheet"],
+        ["reports", "profit-loss"],
+        ["reports", "general-ledger"],
+        ["reports", "journal"],
+        ["journals", "list"],
+        ["journals", "get"],
+        ["invoices", "list"],
+        ["invoices", "get"],
+        ["bills", "list"],
+        ["bills", "get"],
+        ["customers", "list"],
+        ["customers", "get"],
+        ["vendors", "list"],
+        ["vendors", "get"]
+      ],
+      "standard": [
+        ["whoami"],
+        ["accounts", "list"],
+        ["accounts", "get"],
+        ["reports", "trial-balance"],
+        ["reports", "balance-sheet"],
+        ["reports", "profit-loss"],
+        ["reports", "general-ledger"],
+        ["reports", "journal"],
+        ["journals", "list"],
+        ["journals", "get"],
+        ["invoices", "list"],
+        ["invoices", "get"],
+        ["bills", "list"],
+        ["bills", "get"],
+        ["customers", "list"],
+        ["customers", "get"],
+        ["vendors", "list"],
+        ["vendors", "get"],
+        ["journals", "create"],
+        ["journals", "publish"],
+        ["invoices", "create"],
+        ["bills", "create"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Address",
+        "type": "url",
+        "env": "BIGCAPITAL_URL",
+        "placeholder": "https://books.example.com",
+        "hint": "Its https:// address, such as https://books.example.com or https://books.your-tailnet.ts.net."
+      },
+      {
+        "name": "organization",
+        "label": "Organization ID",
+        "env": "BIGCAPITAL_ORGANIZATION_ID",
+        "required": false,
+        "code": true,
+        "hint": "Only if your key reaches more than one organization."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "api_key",
+        "label": "API key",
+        "env": "BIGCAPITAL_API_KEY",
+        "hint": "Starts with bc_. Kept sealed; revoke it in Bigcapital at any time."
+      }
+    ],
+    "test_args": [
+      "whoami"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Bigcapital (self-hosted): accounts, statements, journals, invoices and bills as JSON; drafts at Standard.",
+    "recommend_when": "Use when the member keeps their books in a Bigcapital they host themselves: read accounts, statements, journals, invoices and bills, or draft a balanced journal, invoice or bill. Not for QuickBooks, Xero, Zoho Books or plain-text Beancount books.",
+    "capability_tags": [
+      "accounting",
+      "trial-balance",
+      "balance-sheet",
+      "profit-and-loss",
+      "journals",
+      "invoices",
+      "bills"
+    ],
+    "quick_examples": [
+      "bigcapital reports trial-balance --from 2026-01-01 --to 2026-12-31 --basis accrual",
+      "bigcapital reports profit-loss --from 2026-01-01 --to 2026-12-31",
+      "bigcapital accounts list --compact",
+      "bigcapital journals create --date 2026-12-01 --entry 12:250.00: --entry 45::250.00 --reference MJ-1 --dry-run"
+    ],
+    "safety_notes": [
+      "These are the member's books. Preview every write with --dry-run and confirm it with the member before sending it.",
+      "Journals, invoices and bills are saved as drafts. --publish, --deliver and --open post them to the books: only when the member asks for that.",
+      "A journal whose debits and credits differ is refused: fix the lines, never add a balancing line the member did not ask for.",
+      "There is no delete, edit, void or reopen command: those stay in Bigcapital itself.",
+      "ACCOUNT_ID in --entry is the account's numeric id from accounts list, not its chart-of-accounts code: look it up before drafting a journal."
+    ]
+  }
+}

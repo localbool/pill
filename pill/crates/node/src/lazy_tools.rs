@@ -1,0 +1,801 @@
+//! The input schemas of a thread's most used tools, said in its opening, for
+//! a harness that keeps every tool server's schemas out of its model's view.
+//!
+//! Antigravity (`agy_acp_server`, measured on 1.3.0) loads every MCP tool
+//! lazily: its model sees a tool's name and must read the tool's schema file
+//! (`view_file`) before it calls the tool through `call_mcp_tool`. Nothing a
+//! client sends can change that. ACP's `mcpServers`, and the SDK proto the
+//! adapter turns them into, carry no eager flag; the harness's own
+//! `force_all_tools_eager` and per-tool `eager` settings are never filled
+//! from them, and a `tools.<name>.eager` key in `mcp_config.json` is dropped
+//! by the adapter's parser. The split is not by count or size either: a
+//! server with three tools is as lazy as one with three hundred. So on its
+//! first turn the model spent 13 to 21 seconds reading the `pill` tools'
+//! schema files before its first call.
+//!
+//! With a tool's input schema already in its context the model calls the
+//! tool at once (measured: no `view_file` at all, a first turn of 10.5 s
+//! where it took 27.4 s). So the opening of such a harness's thread names the
+//! input schemas of the tools a turn reaches for first, read from the
+//! thread's own list (what the tool server serves, never a copy that could
+//! drift), within a budget. A tool the thread is not offered is left out; a
+//! tool whose schema is larger than [`PER_TOOL_MAX`] stays lazy.
+
+use pill_proto::command::Core;
+use pill_proto::wire::ToolSpec;
+
+/// The harnesses that keep their model from seeing tool schemas until it
+/// reads them.
+const LAZY_HARNESSES: [&str; 1] = ["antigravity"];
+
+/// More harnesses that load tool schemas lazily, comma separated: for one
+/// found to do so after this node was built, without a new build.
+///
+/// Only for a harness whose model calls MCP tools through `call_mcp_tool`
+/// (as Antigravity's does): the opening it adds tells the model to call
+/// that, by name. Never set it for `claude-code` or `codex`, whose models
+/// see every tool's schema already and call tools by their own names: their
+/// first turn would carry some 16 KB of schemas it does not need, and an
+/// instruction to call a tool that does not exist.
+pub const LAZY_HARNESSES_ENV: &str = "PILL_LAZY_TOOL_HARNESSES";
+
+/// A tool whose input schema is larger than this, in compact JSON, is left
+/// for the model to read: it would cost more of every opening than it saves.
+pub const PER_TOOL_MAX: usize = 6 * 1024;
+
+/// The most the schemas in one opening may take, in compact JSON.
+pub const BUDGET: usize = 16 * 1024;
+
+/// Pi registers a large tool server as two meta-tools (`pill_search_tools`
+/// and `pill_call_tool`): its model then searches before every first call.
+/// These tools are registered beside them as tools of their own, by their
+/// bare names, within this budget (each tool's name, description and input
+/// schema as compact JSON, as Pi registers them).
+pub const PI_EAGER_BUDGET: usize = 12 * 1024;
+
+/// A tool larger than this (name, description and input schema) stays
+/// behind Pi's meta-tools.
+pub const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
+
+/// The most tools Pi registers eagerly.
+pub const PI_EAGER_MAX_TOOLS: usize = 16;
+
+/// The hub's own meta-tools. Pi's bridge never registers either by its bare
+/// name: it reaches them only through its own two meta-tools (`mcp.mjs`,
+/// `HUB_META`, Hill-Climb 6A), and Pi's normalizer maps only the tools
+/// registered bare. So neither is named in `PI_MCP_EAGER_TOOLS`, nor takes
+/// any of [`PI_EAGER_BUDGET`] or [`PI_EAGER_MAX_TOOLS`].
+const PI_HUB_META: [&str; 2] = ["tool_find", "tool_run"];
+
+/// The tools a Pi thread is given as its own (`PI_MCP_EAGER_TOOLS`), in
+/// [`rank`]'s order for the thread's [`tier`] (`in_project`: its turn names
+/// a project), as a lazy harness's opening picks them ([`note`]): the tools
+/// that tier reaches for first, then the core lists, smallest first within
+/// each. Never `tool_find` or `tool_run` ([`PI_HUB_META`]). A tool
+/// [`rank`]ed none, or over [`PI_EAGER_PER_TOOL_MAX`], is skipped; so is
+/// one that would pass what is left of [`PI_EAGER_BUDGET`], and a smaller
+/// one after it may still fit. The list stops at [`PI_EAGER_MAX_TOOLS`].
+/// Each tool's size is what Pi registers: its name, description and input
+/// schema as compact JSON.
+pub fn pi_eager_tools(in_project: bool, tools: &[ToolSpec]) -> Vec<String> {
+    let tier = tier(in_project, tools);
+    let mut ranked: Vec<((u8, usize), usize, &str)> = Vec::new();
+    for tool in tools {
+        if PI_HUB_META.contains(&tool.name.as_str()) {
+            continue;
+        }
+        let Some(at) = rank(&tool.name, tier) else { continue };
+        if ranked.iter().any(|(_, _, name)| *name == tool.name) {
+            continue;
+        }
+        let registered = serde_json::json!({ "name": tool.name, "description": tool.description, "inputSchema": crate::tools::input_schema(tool) });
+        let size = serde_json::to_vec(&registered).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+        if size > PI_EAGER_PER_TOOL_MAX {
+            continue;
+        }
+        ranked.push((at, size, tool.name.as_str()));
+    }
+    ranked.sort();
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for (_, size, name) in ranked {
+        if out.len() >= PI_EAGER_MAX_TOOLS {
+            break;
+        }
+        if used + size > PI_EAGER_BUDGET {
+            continue;
+        }
+        used += size;
+        out.push(name.to_owned());
+    }
+    out
+}
+
+/// How many tools the Pi bridge registers one by one before it keeps them
+/// behind its two meta-tools (mcp.mjs's default `deferThreshold`).
+pub const PI_DEFER_THRESHOLD: usize = 16;
+
+/// The tools a Pi thread's bridge registers by their bare names, named to
+/// it and to Pi's normalizer (`PI_MCP_EAGER_TOOLS`): with at most
+/// [`PI_DEFER_THRESHOLD`] tools every one but `tool_find` and `tool_run`
+/// (the bridge registers the rest directly, `registerListed`), else
+/// [`pi_eager_tools`] for the thread's [`tier`] (`in_project`: its turn
+/// names a project).
+pub fn pi_bare_tools(in_project: bool, tools: &[ToolSpec]) -> Vec<String> {
+    if tools.len() <= PI_DEFER_THRESHOLD {
+        return tools.iter().filter(|tool| !PI_HUB_META.contains(&tool.name.as_str())).map(|tool| tool.name.clone()).collect();
+    }
+    pi_eager_tools(in_project, tools)
+}
+
+/// Whether a harness loads tool schemas only when its model reads them.
+pub fn lazy(harness: &str) -> bool {
+    lazy_with(harness, std::env::var(LAZY_HARNESSES_ENV).ok().as_deref())
+}
+
+/// Whether a harness loads tool schemas lazily, with `more` as
+/// [`LAZY_HARNESSES_ENV`] would say it (none: not set).
+fn lazy_with(harness: &str, more: Option<&str>) -> bool {
+    let harness = harness.trim();
+    if harness.is_empty() {
+        return false;
+    }
+    LAZY_HARNESSES.contains(&harness)
+        || more.is_some_and(|more| more.split(',').any(|name| name.trim() == harness))
+}
+
+/// The tier an opening is told for, by where the thread is and what it
+/// may do: outside every project, Home; in one, the Hive's when it is
+/// offered the Hive's marker (`pill_proto::command::HIVE_TIER_MARKER`,
+/// Hive core on both surfaces and never a worker's), else a worker's. Not
+/// `thread_create`: a worker may start its own helpers too. Read from the
+/// turn (`StartTurn::project`) and the thread's own list, never from a list
+/// of thread kinds kept here.
+pub fn tier(in_project: bool, tools: &[ToolSpec]) -> Core {
+    let hive = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
+    if !in_project {
+        Core::Home
+    } else if tools.iter().any(|tool| tool.name == hive) {
+        Core::Hive
+    } else {
+        Core::Worker
+    }
+}
+
+/// How early a tool's schema is said to a thread of `tier`, by what the
+/// record declares of it, with its place within its rank: `tool_find` and
+/// `tool_run` first (on the tiered surface they reach every other tool);
+/// then the tools that tier reaches for first
+/// (`pill_proto::command::first_reached`), in that order; then a project
+/// thread's core tools by tier, the flat-only ones, the Hive's core and
+/// Home's (`COMMAND_CORE`, `READ_CORE`, `FLAT_ONLY`). A thread outside
+/// every project is never told a project's core tools (its items, board
+/// and wiki): it has none, so only the flat-only ones and Home's follow.
+/// None for a tool none of them names: it stays lazy, as rarely reached
+/// for. Never a list of names kept here: the thread's own list and the
+/// record's declarations say it all, so a list on either surface is told
+/// the same first tools.
+fn rank(name: &str, tier: Core) -> Option<(u8, usize)> {
+    use pill_proto::command::{first_reached, COMMAND_CORE, FLAT_ONLY};
+    use pill_proto::reads::READ_CORE;
+    if let Some(at) = PI_HUB_META.iter().position(|meta| *meta == name) {
+        return Some((0, at));
+    }
+    let named = |declared: &str| declared.replace('.', "_") == name;
+    if let Some(at) = first_reached(tier).iter().position(|declared| named(declared)) {
+        return Some((1, at));
+    }
+    let core = COMMAND_CORE.iter().chain(READ_CORE).find(|(declared, _)| named(declared)).map(|(_, core)| *core);
+    let flat = FLAT_ONLY.iter().any(|declared| named(declared));
+    let rank = match (tier, core) {
+        (Core::Home, Some(Core::Home)) => 3,
+        (Core::Home, _) if flat => 2,
+        (Core::Home, _) => return None,
+        (_, Some(Core::Worker)) => 2,
+        _ if flat => 3,
+        (_, Some(Core::Hive)) => 4,
+        (_, Some(Core::Home)) => 5,
+        (_, None) => return None,
+    };
+    Some((rank, 0))
+}
+
+/// What an opening says of the thread's tools for a harness that loads them
+/// lazily: the input schemas of the tools a thread of its [`tier`] reaches
+/// for first (`in_project`: the turn names its project), read from the
+/// thread's own list (`tools`, as the tool server lists it), within
+/// [`BUDGET`]. Picked by [`rank`] and, among the core lists, smallest first,
+/// so a large schema never keeps several small everyday ones out; one over
+/// [`PER_TOOL_MAX`], or [`rank`]ed none, stays lazy. Said in the order the
+/// server lists them. On the tiered surface (the list holds `tool_find`),
+/// `tool_find`'s index of the thread's other tools is said too, so the model
+/// knows what it may find without reading a schema file. None for any other
+/// harness, or when nothing is said.
+pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -> Option<String> {
+    if !lazy(harness) {
+        return None;
+    }
+    let tier = tier(in_project, tools);
+    // The schema `tools/list` serves for each, so the two never differ.
+    let mut schemas: Vec<(usize, &str, String, (u8, usize))> = Vec::new();
+    for (at, tool) in tools.iter().enumerate() {
+        let Some(rank) = rank(&tool.name, tier) else { continue };
+        let input = serde_json::to_string(&crate::tools::input_schema(tool)).ok()?;
+        if input.len() <= PER_TOOL_MAX {
+            schemas.push((at, tool.name.as_str(), input, rank));
+        }
+    }
+    let mut order: Vec<usize> = (0..schemas.len()).collect();
+    order.sort_by_key(|&i| (schemas[i].3, schemas[i].2.len(), schemas[i].0));
+    let mut used = 0usize;
+    let mut picked: Vec<usize> = Vec::new();
+    for i in order {
+        let size = schemas[i].2.len();
+        if used + size > BUDGET {
+            continue;
+        }
+        used += size;
+        picked.push(i);
+    }
+    picked.sort_unstable();
+    let lines: Vec<String> = picked.iter().map(|&i| format!("- `{}`: {}", schemas[i].1, schemas[i].2)).collect();
+    let index = tools.iter().find(|tool| tool.name == "tool_find").map(|find| find.description.trim()).filter(|said| !said.is_empty());
+    let mut said = Vec::new();
+    if !lines.is_empty() {
+        said.push(format!(
+            "Complete input schemas of your most used `{server}` tools: call them with `call_mcp_tool` (server `{server}`) directly, without reading their schema files.\n{}",
+            lines.join("\n")
+        ));
+    }
+    if let Some(index) = index {
+        said.push(format!("What `tool_find` says, with the index of your other `{server}` tools (run one with `tool_run`):\n{index}"));
+    }
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tool(name: &str, input: serde_json::Value) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: format!("{name} does a thing."),
+            input,
+            ..ToolSpec::default()
+        }
+    }
+
+    /// Read without the environment this test runs in, so an exported
+    /// `PILL_LAZY_TOOL_HARNESSES` never changes what it finds.
+    #[test]
+    fn only_a_lazy_harness_is_told() {
+        let others = ["claude-code", "codex", "pi", "opencode", "grok", ""];
+        assert!(lazy_with("antigravity", None));
+        assert!(lazy_with(" antigravity ", Some("")));
+        for harness in others {
+            assert!(!lazy_with(harness, None), "{harness}");
+        }
+        // One named in the variable is lazy too; the rest stay as they are.
+        assert!(lazy_with("pi", Some("grok, pi")));
+        assert!(lazy_with("grok", Some("grok, pi")));
+        for harness in ["claude-code", "codex", "opencode", ""] {
+            assert!(!lazy_with(harness, Some("grok, pi")), "{harness}");
+        }
+        assert!(!lazy_with("", Some(",")), "an empty name is never lazy");
+    }
+
+    #[test]
+    fn says_the_schemas_the_server_serves_in_its_order_everyday_ones_first() {
+        let slug = json!({"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]});
+        let reg = json!({"type": "object", "properties": {"title": {"type": "string"}}});
+        // Listed as a tool server lists them: an everyday tool, one no tier
+        // holds as core, another everyday one.
+        let tools = vec![
+            tool("wiki_read", slug.clone()),
+            tool("node_pair", json!({})),
+            tool("item_claim", reg.clone()),
+        ];
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        let wiki_at = said.find("`wiki_read`").unwrap();
+        let reg_at = said.find("`item_claim`").unwrap();
+        assert!(wiki_at < reg_at, "in the server's order: {said}");
+        assert!(said.contains(&serde_json::to_string(&slug).unwrap()));
+        assert!(said.contains(&serde_json::to_string(&reg).unwrap()));
+        // A tool no core list holds stays lazy, whatever the room.
+        assert!(!said.contains("`node_pair`"));
+        assert!(said.contains("`call_mcp_tool` (server `pill`)"));
+        // With room for two, a worker's core tools win over the Hive's,
+        // even a smaller one.
+        let spare = |n: usize| json!({"type": "object", "description": "q".repeat(n)});
+        let tight = vec![tool("board_task_create", spare(5_400)), tool("item_stuck", spare(5_500)), tool("thread_answer_peer", spare(5_500))];
+        let said = note("antigravity", "pill", true, &tight).unwrap();
+        assert!(said.contains("`item_stuck`") && said.contains("`thread_answer_peer`") && !said.contains("`board_task_create`"), "{said}");
+    }
+
+    #[test]
+    fn a_tool_the_thread_lacks_is_left_out() {
+        // A worker's list: no ask_raise, no thread_create.
+        let tools = vec![tool("item_claim", json!({"type": "object"}))];
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        assert!(said.contains("`item_claim`"));
+        assert!(!said.contains("ask_raise") && !said.contains("thread_create"));
+        assert_eq!(note("antigravity", "pill", true, &[]), None);
+    }
+
+    #[test]
+    fn large_schemas_stay_lazy_and_the_budget_holds() {
+        let big = json!({"type": "object", "description": "x".repeat(PER_TOOL_MAX)});
+        let mid = |n: usize| json!({"type": "object", "description": "y".repeat(n)});
+        let mut tools = vec![tool("ask_raise", big)];
+        // Ten everyday tools at a third of the budget: three fit, no more.
+        for name in ["item_claim", "item_renew", "item_close", "item_stuck", "board_post", "board_reply", "board_read", "wiki_read", "wiki_write", "thread_register"] {
+            tools.push(tool(name, mid(BUDGET / 3 - 64)));
+        }
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        assert!(!said.contains("`ask_raise`"));
+        assert_eq!(
+            said.lines().filter(|line| line.starts_with("- `")).count(),
+            3,
+            "{said}"
+        );
+        let schemas: usize = said
+            .lines()
+            .filter_map(|line| line.split_once("`: "))
+            .map(|(_, input)| input.len())
+            .sum();
+        assert!(schemas <= BUDGET);
+    }
+
+    #[test]
+    fn a_tool_with_no_schema_takes_any_object() {
+        // As `tools/list` serves it: null, or anything but an object.
+        let said = note(
+            "antigravity",
+            "pill",
+            true,
+            &[
+                tool("board_read", serde_json::Value::Null),
+                tool("board_post", json!("text")),
+            ],
+        )
+        .unwrap();
+        assert!(
+            said.contains(r#"- `board_read`: {"type":"object"}"#),
+            "{said}"
+        );
+        assert!(
+            said.contains(r#"- `board_post`: {"type":"object"}"#),
+            "{said}"
+        );
+    }
+
+    fn sized(name: &str, bytes: usize) -> ToolSpec {
+        let mut spec = tool(name, json!({"type": "object"}));
+        let base = serde_json::to_vec(&json!({ "name": spec.name, "description": spec.description, "inputSchema": spec.input })).unwrap().len();
+        spec.description.push_str(&"d".repeat(bytes.saturating_sub(base)));
+        spec
+    }
+
+    /// The tools a turn reaches for first, as the record declares them.
+    fn first_reached() -> Vec<String> {
+        pill_proto::command::FIRST_REACHED.iter().map(|name| name.replace('.', "_")).collect()
+    }
+
+    #[test]
+    fn pi_is_given_its_first_tools_eagerly_from_a_flat_catalog() {
+        let tools: Vec<ToolSpec> = ["node_pair", "board_read", "thread_register", "wiki_read", "item_claim"].iter().map(|name| tool(name, json!({"type": "object"}))).collect();
+        // In the order a turn reaches for them; a tool no list ranks left out.
+        assert_eq!(pi_eager_tools(true, &tools), ["thread_register", "wiki_read", "board_read", "item_claim"]);
+        assert!(pi_eager_tools(true, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_small_list_is_named_whole_for_pi_to_register_bare() {
+        // At most 16 tools: the bridge registers each directly, so each is
+        // named, ranked or not; never the hub's meta-tools, which it keeps
+        // behind its own two (`registerListed`).
+        let small: Vec<ToolSpec> = ["tool_find", "tool_run", "node_pair"].iter().map(|name| tool(name, json!({"type": "object"}))).collect();
+        assert_eq!(pi_bare_tools(true, &small), ["node_pair"]);
+        assert_eq!(pi_bare_tools(false, &small), ["node_pair"]);
+        // More: only the eager ones.
+        let mut large: Vec<ToolSpec> = (0..PI_DEFER_THRESHOLD).map(|n| tool(&format!("other_{n}"), json!({"type": "object"}))).collect();
+        large.push(tool("board_read", json!({"type": "object"})));
+        assert_eq!(pi_bare_tools(true, &large), ["board_read"]);
+    }
+
+    /// What Pi registers for a tool: its name, description and input
+    /// schema as compact JSON (as [`pi_eager_tools`] measures it).
+    fn pi_size(spec: &ToolSpec) -> usize {
+        serde_json::to_vec(&json!({ "name": spec.name, "description": spec.description, "inputSchema": crate::tools::input_schema(spec) })).unwrap().len()
+    }
+
+    fn pi_used(tools: &[ToolSpec], eager: &[String]) -> usize {
+        eager.iter().map(|name| pi_size(tools.iter().find(|tool| &tool.name == name).unwrap())).sum()
+    }
+
+    /// The hub's meta-tools are never named to Pi: its bridge keeps them
+    /// behind its own two (`mcp.mjs`, `HUB_META`), so they take neither
+    /// budget nor a slot.
+    #[test]
+    fn pi_never_names_the_hubs_meta_tools_and_they_cost_nothing() {
+        let tools: Vec<ToolSpec> = ["thread_register", "tool_run", "board_read", "tool_find"].iter().map(|name| tool(name, json!({"type": "object"}))).collect();
+        assert_eq!(pi_eager_tools(true, &tools), ["thread_register", "board_read"]);
+        // No bytes: with the meta-tools near the per-tool cap, four
+        // everyday tools at the cap still fill the whole budget.
+        let first = first_reached();
+        let mut tools = vec![sized("tool_find", PI_EAGER_PER_TOOL_MAX - 72), sized("tool_run", PI_EAGER_PER_TOOL_MAX - 72)];
+        tools.extend(first[..4].iter().map(|name| sized(name, PI_EAGER_PER_TOOL_MAX)));
+        let eager = pi_eager_tools(true, &tools);
+        assert_eq!(eager, first[..4]);
+        assert_eq!(pi_used(&tools, &eager), PI_EAGER_BUDGET);
+        // No slots: sixteen everyday tools beside them are all named.
+        let mut tools = vec![sized("tool_find", 100), sized("tool_run", 100)];
+        tools.extend(first[..PI_EAGER_MAX_TOOLS].iter().map(|name| sized(name, 100)));
+        assert_eq!(pi_eager_tools(true, &tools), first[..PI_EAGER_MAX_TOOLS]);
+        // On every tier and surface, large list or small.
+        for tier in [Core::Worker, Core::Hive, Core::Home] {
+            for in_project in [true, false] {
+                // The whole list, and one within the threshold (registered whole).
+                for list in [live_tiered(tier), live_tiered(tier).into_iter().take(PI_DEFER_THRESHOLD).collect()] {
+                    let bare = pi_bare_tools(in_project, &list);
+                    assert!(!bare.iter().any(|name| name == "tool_find" || name == "tool_run"), "{tier:?} {in_project}: {bare:?}");
+                }
+            }
+        }
+    }
+
+    /// One tool over what is left of the budget is passed over, not the
+    /// end of the list: smaller ones ranked after it still fill the room.
+    #[test]
+    fn pi_passes_over_a_tool_too_large_for_the_room_left() {
+        let first = first_reached();
+        let mut tools: Vec<ToolSpec> = first[..4].iter().map(|name| sized(name, 2_900)).collect();
+        // 688 bytes left: the fifth (1 KB) does not fit, the sixth does.
+        tools.push(sized(&first[4], 1_000));
+        tools.push(sized(&first[5], 600));
+        let eager = pi_eager_tools(true, &tools);
+        let mut want: Vec<String> = first[..4].to_vec();
+        want.push(first[5].clone());
+        assert_eq!(eager, want);
+        assert!(pi_used(&tools, &eager) <= PI_EAGER_BUDGET);
+    }
+
+    /// A Pi Hive (its turn names a project, its list holds the Hive's
+    /// marker) is ranked in the Hive's order, as a lazy harness's opening
+    /// is: `thread_send` and `record_rows`, which it reaches for most, are
+    /// named bare within the budget, ahead of a worker's first tools.
+    #[test]
+    fn a_pi_hive_is_given_its_own_first_tools() {
+        let tools = live_tiered(Core::Hive);
+        assert!(tools.len() > PI_DEFER_THRESHOLD);
+        let bare = pi_bare_tools(true, &tools);
+        for name in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post"] {
+            assert!(bare.iter().any(|got| got == name), "{name}: {bare:?}");
+        }
+        // In the Hive's order (`thread_create`, over the per-tool cap,
+        // passed over): its helpers and the record before its wiki.
+        assert_eq!(&bare[..3], ["thread_send", "record_rows", "wiki_read"], "{bare:?}");
+        assert!(bare.len() <= PI_EAGER_MAX_TOOLS);
+        assert!(pi_used(&tools, &bare) <= PI_EAGER_BUDGET, "{}", pi_used(&tools, &bare));
+        // A worker's list is still ranked in a worker's order (its tiered
+        // list is within the threshold, so registered whole; ranked, its
+        // first is `wiki_read`, as the record's worker order says).
+        let worker = live_tiered(Core::Worker);
+        assert!(worker.len() <= PI_DEFER_THRESHOLD);
+        assert_eq!(pi_bare_tools(true, &worker).len(), worker.len() - 2, "all but the meta-tools");
+        let ranked = pi_eager_tools(true, &worker);
+        assert_eq!(ranked.first().map(String::as_str), Some("wiki_read"), "{ranked:?}");
+    }
+
+    /// A Pi thread outside every project is ranked in Home's order and is
+    /// never named a project's items, board or wiki.
+    #[test]
+    fn a_pi_home_thread_is_given_homes_first_tools_and_no_projects() {
+        let tools = live_tiered(Core::Home);
+        assert!(tools.len() > PI_DEFER_THRESHOLD);
+        let bare = pi_bare_tools(false, &tools);
+        for name in ["thread_send", "record_rows", "channel_send", "project_create", "discussion_create"] {
+            assert!(bare.iter().any(|got| got == name), "{name}: {bare:?}");
+        }
+        assert_eq!(&bare[..3], ["thread_send", "record_rows", "channel_send"], "{bare:?}");
+        for project in ["item_claim", "item_close", "item_renew", "item_stuck", "item_file", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "wiki_read", "thread_ask_peer", "thread_answer_peer", "outcome_propose"] {
+            assert!(!bare.iter().any(|got| got == project), "{project}: {bare:?}");
+        }
+        assert!(pi_used(&tools, &bare) <= PI_EAGER_BUDGET, "{}", pi_used(&tools, &bare));
+        // The same list in a project is a Hive's (it holds the marker), and
+        // its board and wiki are named.
+        let hive = pi_bare_tools(true, &tools);
+        assert!(hive.iter().any(|got| got == "wiki_read") && hive.iter().any(|got| got == "board_read"), "{hive:?}");
+    }
+
+    #[test]
+    fn pi_skips_a_large_tool_and_holds_its_budget_and_count() {
+        // One over the per-tool cap is skipped; the rest still come.
+        let tools = vec![sized("thread_register", PI_EAGER_PER_TOOL_MAX + 1), sized("wiki_read", 500), sized("record_rows", 500)];
+        assert_eq!(pi_eager_tools(true, &tools), ["wiki_read", "record_rows"]);
+        // Each at 3 KB: four fit the 12 KB budget, the rest never do.
+        let first = first_reached();
+        let tools: Vec<ToolSpec> = first.iter().map(|name| sized(name, PI_EAGER_PER_TOOL_MAX)).collect();
+        assert_eq!(pi_eager_tools(true, &tools), first[..4]);
+        // Small ones: never more than the most tools, no meta-tool, none
+        // twice.
+        let mut tools: Vec<ToolSpec> = first.iter().map(|name| sized(name, 100)).collect();
+        tools.push(sized("tool_find", 100));
+        tools.push(sized("tool_run", 100));
+        tools.push(sized("board_read", 100));
+        let eager = pi_eager_tools(true, &tools);
+        assert_eq!(eager.len(), PI_EAGER_MAX_TOOLS);
+        assert_eq!(eager, first[..PI_EAGER_MAX_TOOLS]);
+        let unique: std::collections::HashSet<&String> = eager.iter().collect();
+        assert_eq!(unique.len(), eager.len());
+    }
+
+    #[test]
+    fn the_small_everyday_tools_come_before_a_large_hive_one_and_tool_find_first() {
+        // A tiered list as the hub lists it: `tool_find` and `tool_run`
+        // first, then the rest by name, a Hive's core tool as large as a big
+        // live schema among them.
+        let mut tools: Vec<ToolSpec> = ["tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "threads_index", "wiki_read"]
+            .iter()
+            .map(|name| tool(name, json!({"type": "object", "description": "z".repeat(900)})))
+            .collect();
+        tools.iter_mut().find(|t| t.name == "threads_index").unwrap().input = json!({"type": "object", "description": "i".repeat(5_500)});
+        // Tools no core list holds: never said.
+        for n in 0..8 {
+            tools.push(tool(&format!("wiki_write{n}"), json!({"type": "object", "description": "w".repeat(900)})));
+        }
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        for name in ["tool_find", "tool_run", "board_reply", "board_post", "board_read", "item_claim", "item_close", "wiki_read"] {
+            assert!(said.contains(&format!("`{name}`")), "{name}: {said}");
+        }
+        assert!(said.find("`tool_find`").unwrap() < said.find("`board_post`").unwrap(), "{said}");
+        assert!(!said.contains("wiki_write"), "{said}");
+        let schemas: usize = said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum();
+        assert!(schemas <= BUDGET, "{schemas}");
+    }
+
+    /// The first tools a turn reaches for are said whichever surface the
+    /// thread is on: a full list (every tool a thread may call, today's
+    /// default) is told `thread_register`, `record_rows`, `recall_ask`,
+    /// `wiki_index`, `board_list_channels` and `recall_search` before any
+    /// core or flat-only tool, so its first turn reads no schema file for
+    /// them; a large one (`threads_index`) never keeps them out.
+    #[test]
+    fn a_full_list_is_told_the_tools_a_turn_reaches_for_first() {
+        let schema = |n: usize| json!({"type": "object", "description": "f".repeat(n)});
+        let mut tools: Vec<ToolSpec> = Vec::new();
+        // As the hub lists a worker's full surface: its own order, every tool
+        // (no `outcome_propose`: a thread offered it is told as a Hive).
+        for name in ["account_add", "ask_raise", "board_list_channels", "board_post", "board_read", "board_reply", "board_task_create", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_renew", "item_stuck", "job_start", "node_pair", "project_create", "recall_ask", "recall_search", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_register", "thread_send", "threads_index", "wiki_index", "wiki_read", "wiki_search"] {
+            let size = match name {
+                "threads_index" => 5_400,
+                "item_file" => 9_800,
+                "ask_raise" => 8_600,
+                _ => 700,
+            };
+            tools.push(tool(name, schema(size)));
+        }
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        for name in ["thread_register", "record_rows", "recall_ask", "wiki_index", "board_list_channels", "recall_search", "wiki_read", "board_read", "item_claim", "item_close", "board_post", "board_reply", "thread_send", "item_renew", "wiki_search"] {
+            assert!(said.contains(&format!("- `{name}`: ")), "{name}: {said}");
+        }
+        // Over the most one schema may take: lazy.
+        assert!(!said.contains("`item_file`") && !said.contains("`ask_raise`"), "{said}");
+        // Never a tool no list declares.
+        assert!(!said.contains("`account_add`") && !said.contains("`node_pair`"), "{said}");
+        // No `tool_find` on a full surface: no index.
+        assert!(!said.contains("What `tool_find` says"), "{said}");
+        let schemas: usize = said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum();
+        assert!(schemas <= BUDGET, "{schemas}");
+    }
+
+    /// Where the thread is and what it may do says its tier: outside every
+    /// project, Home, whatever it is offered; in one, the Hive's when it is
+    /// offered the Hive's marker (`outcome_propose`), else a worker's, even
+    /// one offered `thread_create` and `thread_send` for its own helpers.
+    #[test]
+    fn the_tier_is_read_from_the_turn_and_the_list() {
+        assert_eq!(pill_proto::command::HIVE_TIER_MARKER.replace('.', "_"), "outcome_propose");
+        assert_eq!(pill_proto::command::command_core(pill_proto::command::HIVE_TIER_MARKER), Some(Core::Hive));
+        let hive = [tool("thread_create", json!({})), tool("outcome_propose", json!({})), tool("item_file", json!({}))];
+        let worker = [tool("item_file", json!({})), tool("board_task_create", json!({}))];
+        let helping = [tool("thread_create", json!({})), tool("thread_send", json!({})), tool("item_file", json!({}))];
+        assert_eq!(tier(false, &hive), Core::Home);
+        assert_eq!(tier(false, &worker), Core::Home);
+        assert_eq!(tier(false, &[]), Core::Home);
+        assert_eq!(tier(true, &hive), Core::Hive);
+        assert_eq!(tier(true, &worker), Core::Worker);
+        assert_eq!(tier(true, &helping), Core::Worker, "`thread_create` without the marker is a worker's");
+        assert_eq!(tier(true, &[tool("outcome_propose", json!({}))]), Core::Hive);
+        assert_eq!(tier(true, &[]), Core::Worker);
+    }
+
+    /// A list as the hub serves it under the full surface (every tool the
+    /// caller may call), at the sizes its schemas are served at: the Hive's
+    /// (with `outcome_propose`, the Hive's marker), Home's, or a worker's
+    /// (`thread_create` and `thread_send` in it for its own helpers, never
+    /// the Hive's marker or a project's setup: `hub::tools::WORKER_TOOLS`).
+    fn live_full(tier: Core) -> Vec<ToolSpec> {
+        let mut tools: Vec<ToolSpec> = LIVE_SIZES.iter().map(|(name, size)| tool(name, padded(*size))).collect();
+        if tier == Core::Worker {
+            tools.retain(|tool| !["outcome_propose", "project_create", "discussion_create"].contains(&tool.name.as_str()));
+        }
+        tools
+    }
+
+    /// A list as the hub serves it under the tiered surface: `tool_find` and
+    /// `tool_run`, then the caller's core list by name
+    /// (`hub/tests/tool_budgets.rs`, `TIERED` lines), each at its tiered
+    /// size (its `$ref`s inlined).
+    fn live_tiered(tier: Core) -> Vec<ToolSpec> {
+        let names: &[&str] = match tier {
+            Core::Worker => &["ask_raise", "board_post", "board_read", "board_reply", "board_task_move", "item_claim", "item_close", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"],
+            Core::Hive => &[
+                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_renew", "item_stuck", "job_start",
+                "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
+            ],
+            Core::Home => &[
+                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "item_claim", "item_close", "item_file",
+                "item_renew", "item_stuck", "job_start", "outcome_propose", "project_create", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
+            ],
+        };
+        let size = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, _)| *listed == name).map(|(_, size)| *size).unwrap_or_else(|| panic!("{name}"));
+        let index = "Find a tool you may call that is not listed here. Run one with `tool_run`. Yours, by family:\nboard (12): delete, edit, label …";
+        let mut tools = vec![ToolSpec { name: "tool_find".into(), description: index.into(), input: padded(size("tool_find")), ..ToolSpec::default() }, tool("tool_run", padded(size("tool_run")))];
+        tools.extend(names.iter().map(|name| tool(name, padded(size(name)))));
+        tools
+    }
+
+    /// An input schema of exactly `n` bytes of compact JSON:
+    /// `{"description":"…","type":"object"}`, 34 bytes with no description.
+    fn padded(n: usize) -> serde_json::Value {
+        json!({"type": "object", "description": "s".repeat(n.saturating_sub(34))})
+    }
+
+    /// Each tool's input as the hub serves it under the full surface, in
+    /// bytes of compact JSON, measured on its catalog
+    /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
+    /// `LAZY-SIZE` lines, merged with main at `432577c16`, 2026-12-12):
+    /// `item_file`, `thread_create` and `threads_index` as their tools show
+    /// them (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
+    /// `THREADS_INDEX_ADVERTISED`). `job_output` was measured again at
+    /// `7ef382615`, 2026-12-23.
+    const LIVE_SIZES: &[(&str, usize)] = &[
+        ("ask_raise", 3_777),
+        ("board_list_channels", 259),
+        ("board_post", 1_670),
+        ("board_read", 1_870),
+        ("board_reply", 986),
+        ("board_search", 323),
+        ("board_task_create", 1_265),
+        ("board_task_move", 399),
+        ("board_tasks", 393),
+        ("channel_edit", 372),
+        ("channel_react", 638),
+        ("channel_send", 1_289),
+        ("channel_sent", 590),
+        ("channel_unsend", 186),
+        ("consult_model", 889),
+        ("discussion_create", 1_683),
+        ("files_read_from_node", 633),
+        ("item_claim", 378),
+        ("item_close", 1_179),
+        ("item_file", 4_963),
+        ("item_hold", 1_650),
+        ("item_release", 152),
+        ("item_renew", 378),
+        ("item_stuck", 379),
+        ("job_output", 922),
+        ("job_start", 2_079),
+        ("node_pair", 300),
+        ("outcome_propose", 340),
+        ("project_create", 1_736),
+        ("recall_ask", 2_062),
+        ("recall_search", 2_022),
+        ("record_rows", 1_195),
+        ("sandboxes_list", 894),
+        ("thread_answer_peer", 245),
+        ("thread_ask_peer", 334),
+        ("thread_create", 3_001),
+        ("thread_register", 1_274),
+        ("thread_send", 1_419),
+        ("threads_index", 1_646),
+        ("wiki_check_watch_paths", 324),
+        ("wiki_index", 526),
+        ("wiki_read", 367),
+        ("wiki_search", 511),
+    ];
+
+    /// The sizes that differ under the tiered surface (its `$ref`s inlined),
+    /// and its two meta-tools' inputs, measured as [`LIVE_SIZES`].
+    const LIVE_TIERED_SIZES: &[(&str, usize)] = &[("tool_find", 243), ("tool_run", 204), ("project_create", 1_970)];
+
+    fn schemas_said(said: &str) -> usize {
+        said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum()
+    }
+
+    fn told(said: &str, names: &[&str]) {
+        for name in names {
+            assert!(said.contains(&format!("- `{name}`: ")), "{name}: {said}");
+        }
+        assert!(schemas_said(said) <= BUDGET, "{}", schemas_said(said));
+    }
+
+    /// A thread outside every project (Home, the owner's own assistant) is
+    /// told how to start, tell and find its helpers and ask a second
+    /// opinion first, and never a project's items, board or wiki: it has no
+    /// project, and they kept `thread_create` and `threads_index` out of the
+    /// budget (the detour this fixes: reading their schema files, and the
+    /// record's models, before its first helper). Under the full surface and
+    /// the tiered one alike.
+    #[test]
+    fn home_is_told_its_helpers_first_and_no_projects_tools() {
+        let never = ["item_claim", "item_close", "item_renew", "item_stuck", "item_file", "board_post", "board_read", "board_reply", "board_list_channels", "board_task_create", "board_task_move", "wiki_read", "wiki_index", "wiki_search", "thread_ask_peer", "thread_answer_peer", "outcome_propose", "node_pair"];
+        let full = note("antigravity", "pill", false, &live_full(Core::Home)).unwrap();
+        told(&full, &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"]);
+        let tiered = note("antigravity", "pill", false, &live_tiered(Core::Home)).unwrap();
+        told(&tiered, &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"]);
+        for said in [&full, &tiered] {
+            for name in never {
+                assert!(!said.contains(&format!("`{name}`")), "{name}: {said}");
+            }
+        }
+        // Its helpers come first, in the record's order.
+        let first: Vec<String> = pill_proto::command::first_reached(Core::Home).iter().map(|name| name.replace('.', "_")).collect();
+        assert_eq!(&first[..4], ["thread_create", "thread_send", "consult_model", "threads_index"]);
+        for (at, name) in first.iter().enumerate() {
+            assert_eq!(rank(name, Core::Home), Some((1, at)), "{name}");
+        }
+        // After them, what asks or runs (flat only), then Home's own; never
+        // a project's core.
+        assert_eq!(rank("ask_raise", Core::Home), Some((2, 0)));
+        assert_eq!(rank("assistant_a2a_reply", Core::Home), Some((3, 0)));
+        for project in ["item_claim", "board_post", "wiki_read", "item_file", "board_task_create", "outcome_propose"] {
+            assert_eq!(rank(project, Core::Home), None, "{project}");
+        }
+    }
+
+    /// A project's Hive (offered `outcome_propose`) is told how to start,
+    /// tell and find its helpers and ask a second opinion beside the record,
+    /// wiki, items and board it coordinates with, within the budget, under
+    /// both surfaces; `item_file` (the largest) never keeps the small ones
+    /// before it out. A worker's list (its own `thread_create` in it, no
+    /// marker) is told as before.
+    #[test]
+    fn a_hive_is_told_its_helpers_beside_its_board_and_a_worker_as_before() {
+        let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
+        told(&full, &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"]);
+        let tiered = note("antigravity", "pill", true, &live_tiered(Core::Hive)).unwrap();
+        told(&tiered, &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"]);
+        // A worker, whichever surface: its everyday tools, never the Hive's
+        // order (no `consult_model` or `threads_index` ahead of its board).
+        let worker = note("antigravity", "pill", true, &live_full(Core::Worker)).unwrap();
+        // (Its `thread_create`, trimmed to some 3 KB, now fits in its place
+        // in the worker's order, ahead of `item_renew`.)
+        told(&worker, &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "wiki_index", "item_claim", "item_close", "board_post", "board_reply", "thread_send", "thread_create", "item_renew"]);
+        assert!(!worker.contains("`consult_model`"), "{worker}");
+        let worker = note("antigravity", "pill", true, &live_tiered(Core::Worker)).unwrap();
+        told(&worker, &["tool_find", "tool_run", "wiki_read", "record_rows", "board_read", "item_claim", "item_close", "board_post", "board_reply", "item_renew"]);
+    }
+
+    /// On the tiered surface `tool_find`'s description (its index of the
+    /// thread's other tools, by family) is said in the note too: a lazy
+    /// harness otherwise sees only the tool's name.
+    #[test]
+    fn a_tiered_list_is_told_tool_finds_index_of_its_other_tools() {
+        let index = "Find a tool you may call that is not listed here. Run one with `tool_run`. Yours, by family:\nboard (12): delete, edit, label …\nwiki (4): history, index, move, verify";
+        let tools = vec![
+            ToolSpec { name: "tool_find".into(), description: index.into(), input: json!({"type": "object", "properties": {"query": {"type": "string"}}}), ..ToolSpec::default() },
+            tool("tool_run", json!({"type": "object"})),
+            tool("item_claim", json!({"type": "object"})),
+        ];
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        assert!(said.contains(index), "{said}");
+        assert!(said.contains("- `tool_find`: ") && said.contains("- `item_claim`: "), "{said}");
+        assert!(said.find("- `item_claim`").unwrap() < said.find(index).unwrap(), "the schemas first: {said}");
+        // Said for a lazy harness alone.
+        assert_eq!(note("claude-code", "pill", true, &tools), None);
+    }
+}

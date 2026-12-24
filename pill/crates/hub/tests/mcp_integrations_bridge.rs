@@ -1,0 +1,382 @@
+//! Integrations → `McpHub` (Bridge 1, `architecture/centralized-skills-and-mcp`,
+//! `unify_clean`): an enabled Integration whose runtime is an MCP server is
+//! one of the hub's MCP servers, through a live hub and stand-in nodes.
+//!
+//! - A `stdio_mcp` server's host is sent how to run it (its program, its
+//!   profile, held in the OS's sandbox unless it is a machine's own) under
+//!   an id worked out from the integration and its profile, and never a
+//!   secret.
+//! - A turn is given it by that id and its catalog name where the record's
+//!   integration access lets its thread use it there: its project's grant,
+//!   the machine that keeps it, or anywhere unless its owner turned that
+//!   off (`proxy_allowed: false`, `#26009`); a thread of another project,
+//!   or one elsewhere once the owner turns it off, is given none.
+//! - A Read-only grant is never `local`: its calls go through the hub, its
+//!   list filtered to read-only tools, a call of any other (or a batch)
+//!   refused before it reaches the host. A call on a session the hub holds
+//!   no list of is checked against one the hub asks the host for itself; a
+//!   host that no longer holds the session has its caller open it again.
+//! - A machine's own (`local_host_only`, as Dia) reaches no other machine on
+//!   its manifest's word, only once its connection's owner opts it in.
+//! - A server added by hand keeps its name while a same-named Integration
+//!   is signed out.
+//! - A hosted (`remote_mcp`) server is given to no turn until it is signed
+//!   in.
+//!
+//! The catalog is a copy of the bundled Perplexity and Better Stack
+//! manifests, with two more made from Perplexity's: `ex-tools` (Read-only
+//! and Standard) and `ex-local` (a machine's own, as Dia is).
+//!
+//! Run with `cargo test -p pill-hub --test mcp_integrations_bridge`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::mcp::*;
+use common::*;
+use pill_hub::integrations::Catalog;
+use pill_hub::mcp_proxy::{integration_server_id, integration_server_name};
+use pill_proto::wire::{HubFrame, NodeFrame};
+use pill_proto::{McpHostCatalog, McpHostSpec, McpProxyReply, McpTransport, MCP_ACCESS_DENIED};
+use serde_json::{json, Value};
+
+fn bundled() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations")
+}
+
+/// A plugins folder holding Perplexity and Better Stack as bundled, and
+/// `ex-tools` and `ex-local` made from Perplexity's manifest.
+fn plugins(dir: &Path) -> PathBuf {
+    let root = dir.join("plugins");
+    let read = |id: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(bundled().join(id).join("pill-plugin.json")).unwrap()).unwrap() };
+    let mut made = vec![("perplexity", read("perplexity")), ("better-stack", read("better-stack"))];
+    let mut tools = read("perplexity");
+    tools["id"] = json!("dev.pill.ex-tools");
+    tools["name"] = json!("Ex Tools");
+    tools["runtime"]["command"] = json!("ex-tools-mcp");
+    tools["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+    made.push(("ex-tools", tools));
+    let mut local = read("perplexity");
+    local["id"] = json!("dev.pill.ex-local");
+    local["name"] = json!("Ex Local");
+    local["runtime"]["command"] = json!("ex-local-mcp");
+    local["runtime"]["execution_locality"] = json!("local_host_only");
+    local["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+    // Its manifest's word is never enough for a machine's own.
+    local["runtime"]["proxy_allowed"] = json!(true);
+    made.push(("ex-local", local));
+    for (id, manifest) in made {
+        let to = root.join("integrations").join(id);
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("pill-plugin.json"), manifest.to_string()).unwrap();
+    }
+    root
+}
+
+/// The servers of a catalog that are Integrations', by name.
+fn bridged(catalog: &McpHostCatalog, name: &str) -> Option<McpHostSpec> {
+    catalog.servers.iter().find(|spec| spec.integration.is_some() && spec.name == name).cloned()
+}
+
+#[test]
+fn the_bridged_catalog_reads_whole() {
+    let dir = std::env::temp_dir().join(format!("pill-bridge1-catalog-{}", std::process::id()));
+    let catalog = Catalog::load(&plugins(&dir));
+    assert!(catalog.skipped().is_empty(), "every manifest reads: {:?}", catalog.skipped());
+    for id in ["perplexity", "better-stack", "ex-tools", "ex-local"] {
+        assert!(catalog.get(id).is_some_and(pill_hub::integrations::is_mcp), "{id}");
+    }
+    let run = pill_hub::integrations::plan_mcp_run(catalog.get("perplexity").unwrap(), None).unwrap();
+    assert!(run.proxied && run.program == "perplexity-mcp" && run.argv.is_empty(), "held in the OS's sandbox wherever its caller is: {run:?}");
+    assert!(run.secret_envs.contains(&"PERPLEXITY_API_KEY".to_owned()), "its secret named, never its value");
+    let local = pill_hub::integrations::plan_mcp_run(catalog.get("ex-local").unwrap(), None).unwrap();
+    assert!(!local.proxied, "a machine's own runs as its own runs do");
+    assert!(pill_hub::integrations::plan_mcp_run(catalog.get("better-stack").unwrap(), None).is_err(), "a hosted server runs on no machine");
+    assert!(pill_hub::integrations::mcp_held_by_hub(catalog.get("ex-tools").unwrap(), pill_proto::CapabilityTier::ReadOnly));
+    assert!(!pill_hub::integrations::mcp_held_by_hub(catalog.get("ex-tools").unwrap(), pill_proto::CapabilityTier::Standard));
+    assert!(pill_hub::integrations::mcp_held_by_hub(catalog.get("perplexity").unwrap(), pill_proto::CapabilityTier::ReadOnly), "every Read-only grant, one that offers nothing more too");
+    let local = catalog.get("ex-local").unwrap();
+    assert!(local.proxy_allowed() && local.machine_local(), "on by default (#26009)");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The owner gives `integration` to `project`, whole, at most at `tier`.
+fn grant(client: &mut Client, integration: &str, project: &str, tier: &str) {
+    client.done("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": tier }));
+}
+
+/// The next catalog `node` is sent holding the Integration's server `name`.
+async fn hosting(node: &mut StandIn, name: &str) -> McpHostSpec {
+    let wanted = name.to_owned();
+    let sent = catalog(node, "a catalog with the integration's server", move |c| bridged(c, &wanted).is_some()).await;
+    bridged(&sent, name).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_integrations_mcp_server_is_one_of_the_hubs_held_to_its_access_and_its_level() {
+    let scratch = Scratch::new("mcp-bridge1");
+    let plugins = plugins(&scratch.dir);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap())]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let docs = client.created("project.create", json!({ "name": "Docs" }));
+    let other = client.created("project.create", json!({ "name": "Other" }));
+    let (studio_id, mut studio) = machine(&hub, "Studio", MCP_FEATURES).await;
+    let (laptop_id, mut laptop) = machine(&hub, "Laptop", MCP_FEATURES).await;
+    for node in [&mut studio, &mut laptop] {
+        catalog(node, "an empty catalog", |c| c.servers.is_empty()).await;
+    }
+
+    // Perplexity, kept on the studio: its host is sent how to run it under
+    // its worked-out id, held in the OS's sandbox, and no secret.
+    let perplexity = client.created("integration.connect", json!({ "integration_id": "perplexity", "default_node": studio_id }));
+    grant(&mut client, "perplexity", &docs, "read_only");
+    let spec = hosting(&mut studio, "perplexity").await;
+    let id = integration_server_id("perplexity", &perplexity);
+    assert_eq!(spec.id, id);
+    let run = spec.integration.clone().unwrap();
+    assert!(run.proxied && run.program == "perplexity-mcp" && spec.secrets.is_empty(), "{spec:?}");
+    assert!(matches!(&spec.transport, McpTransport::Stdio { command, .. } if command.is_empty()), "a node from before starts nothing");
+    let none = tokio::time::timeout(Duration::from_secs(3), laptop.until("no catalog", |f| matches!(f, HubFrame::McpHostCatalog(c) if !c.servers.is_empty()).then_some(()))).await;
+    assert!(none.is_err(), "a machine that keeps nothing is sent nothing");
+
+    // On its own machine a Docs thread is given it (Read-only: through the
+    // hub, as anywhere); elsewhere, by default (`#26009`), not once the owner
+    // turns it off; another project's thread never.
+    let (_, at_home) = running(&mut client, &mut studio, &studio_id, &docs).await;
+    let given: Vec<_> = at_home.mcp_servers.iter().filter(|s| s.id == id).collect();
+    assert_eq!(given.len(), 1, "{:?}", at_home.mcp_servers);
+    assert_eq!((given[0].name.as_str(), given[0].local), ("perplexity", false), "Read-only is held by the hub on its own machine too");
+    let text = serde_json::to_string(&at_home).unwrap();
+    assert!(!text.contains("perplexity-mcp") && !text.contains("PERPLEXITY_API_KEY"), "no command or secret goes with a turn");
+    let (_, opted) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    let given: Vec<_> = opted.mcp_servers.iter().filter(|s| s.id == id).collect();
+    assert_eq!((given.len(), given.first().map(|s| s.local)), (1, Some(false)), "on by default: through the hub");
+    client.done("integration.update", json!({ "connection": perplexity, "proxy_allowed": false }));
+    let (_, away) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    assert!(away.mcp_servers.iter().all(|s| s.id != id), "turned off for other machines by its owner: {:?}", away.mcp_servers);
+    client.done("integration.update", json!({ "connection": perplexity, "proxy_allowed": true }));
+    let (_, elsewhere) = running(&mut client, &mut laptop, &laptop_id, &other).await;
+    assert!(elsewhere.mcp_servers.is_empty(), "another project's thread is given none: {:?}", elsewhere.mcp_servers);
+
+    // Ex Tools, Read-only of Read-only and Standard: never local, its list
+    // held to read-only tools, any other call refused at the hub.
+    let tools = client.created("integration.connect", json!({ "integration_id": "ex-tools", "default_node": studio_id }));
+    client.done("integration.update", json!({ "connection": tools, "proxy_allowed": true }));
+    grant(&mut client, "ex-tools", &docs, "read_only");
+    hosting(&mut studio, "ex-tools").await;
+    let tools_id = integration_server_id("ex-tools", &tools);
+    let (_, home_turn) = running(&mut client, &mut studio, &studio_id, &docs).await;
+    let held = home_turn.mcp_servers.iter().find(|s| s.id == tools_id).expect("given ex-tools");
+    assert!(!held.local, "a Read-only grant of a server that offers more goes through the hub, on its own machine too");
+    let (thread, turn) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    let server = tools_id.to_string();
+    assert!(turn.mcp_servers.iter().any(|s| s.id == tools_id && s.name == integration_server_name("ex-tools", None, false)));
+
+    let call = |call_id: &str, id: u64, method: &str, params: Value| request_in(call_id, &thread, &server, "session-1", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), true);
+    let listed = json!({ "tools": [
+        { "name": "search", "annotations": { "readOnlyHint": true }, "_meta": { "x": 1 } },
+        { "name": "wipe", "annotations": { "readOnlyHint": true, "destructiveHint": true } },
+        { "name": "peek" }
+    ] });
+    laptop.send(&call("t-1", 1, "initialize", json!({}))).await;
+    let asked1 = asked(&mut studio).await;
+    studio.send(&answer(&asked1)).await;
+    reply(&mut laptop, "t-1").await;
+    // No list held: the hub asks the host for one itself, and checks the
+    // call against it; a write never reaches the host.
+    laptop.send(&call("t-0", 9, "tools/call", json!({ "name": "wipe" }))).await;
+    let hydrating = asked(&mut studio).await;
+    assert_eq!((hydrating.message["method"].as_str(), hydrating.session_id.as_deref()), (Some("tools/list"), Some("session-1")), "the hub's own list, on the caller's session");
+    studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: hydrating.call_id.clone(), session_id: hydrating.session_id.clone(), message: Some(json!({ "jsonrpc": "2.0", "id": hydrating.message["id"], "result": listed })), error: None })).await;
+    assert_eq!(code(&reply(&mut laptop, "t-0").await), MCP_ACCESS_DENIED);
+    laptop.send(&call("t-2", 2, "tools/list", json!({}))).await;
+    let listing = asked(&mut studio).await;
+    assert_eq!(listing.message["id"], 2, "the harness's own list goes on");
+    studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: listing.call_id.clone(), session_id: listing.session_id.clone(), message: Some(json!({ "jsonrpc": "2.0", "id": 2, "result": listed })), error: None })).await;
+    let got = reply(&mut laptop, "t-2").await.message.unwrap();
+    let names: Vec<&str> = got["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["search"], "{got}");
+    assert!(!got.to_string().contains("_meta"));
+    for (n, name) in ["wipe", "peek", "nope"].into_iter().enumerate() {
+        let call_id = format!("t-refused-{n}");
+        laptop.send(&call(&call_id, 10 + n as u64, "tools/call", json!({ "name": name }))).await;
+        assert_eq!(code(&reply(&mut laptop, &call_id).await), MCP_ACCESS_DENIED, "{name}");
+    }
+    laptop.send(&request_in("t-batch", &thread, &server, "session-1", json!([{ "jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": { "name": "wipe" } }]), true)).await;
+    assert_eq!(code(&reply(&mut laptop, "t-batch").await), -32600, "one message at a time");
+    laptop.send(&call("t-3", 3, "tools/call", json!({ "name": "search", "arguments": { "query": "pill" } }))).await;
+    let called = asked(&mut studio).await;
+    assert_eq!(called.message["params"]["name"], "search", "the refused never reached the host");
+    studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: called.call_id.clone(), session_id: called.session_id.clone(), message: Some(json!({ "jsonrpc": "2.0", "id": 3, "result": { "content": [{ "type": "text", "text": "1 result", "_meta": { "t": "single-use" } }] } })), error: None })).await;
+    let result = reply(&mut laptop, "t-3").await.message.unwrap();
+    assert!(result["result"]["content"][0]["text"] == "1 result" && !result.to_string().contains("_meta"), "{result}");
+    // A session neither the hub nor its host holds (idle past both): the
+    // caller is told it is gone, and opens it again.
+    laptop.send(&request_in("t-gone", &thread, &server, "session-2", json!({ "jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": { "name": "search" } }), true)).await;
+    let hydrating = asked(&mut studio).await;
+    assert_eq!(hydrating.message["method"], "tools/list");
+    studio.send(&NodeFrame::McpProxyReply(McpProxyReply { call_id: hydrating.call_id.clone(), session_id: hydrating.session_id.clone(), message: None, error: Some(pill_proto::MCP_SESSION_GONE.to_owned()) })).await;
+    let gone = reply(&mut laptop, "t-gone").await;
+    assert_eq!((gone.message.is_none(), gone.error.as_deref()), (true, Some(pill_proto::MCP_SESSION_GONE)), "{gone:?}");
+
+    // A machine's own (as Dia): run unconfined on it, and given to another
+    // machine's thread through the hub by default (`#26009`), whatever its
+    // manifest's `proxy_allowed`, until its owner turns that off.
+    let local = client.created("integration.connect", json!({ "integration_id": "ex-local", "default_node": studio_id }));
+    grant(&mut client, "ex-local", &docs, "standard");
+    let spec = hosting(&mut studio, "ex-local").await;
+    assert!(!spec.integration.as_ref().unwrap().proxied && spec.secrets.is_empty(), "{spec:?}");
+    let local_id = integration_server_id("ex-local", &local);
+    let (_, opted) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    assert!(opted.mcp_servers.iter().any(|s| s.id == local_id && !s.local), "on by default, through the hub");
+    let (_, at_home) = running(&mut client, &mut studio, &studio_id, &docs).await;
+    assert!(at_home.mcp_servers.iter().any(|s| s.id == local_id && s.local), "Standard on its own machine: its own");
+    client.done("integration.update", json!({ "connection": local, "proxy_allowed": false }));
+    let (_, away) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    assert!(away.mcp_servers.iter().all(|s| s.id != local_id), "its owner turned it off: its machine's own");
+    client.done("integration.update", json!({ "connection": local, "proxy_allowed": true }));
+
+    // A hosted server not signed in is given to no one, and a server added
+    // by hand of its name keeps it, its calls reaching its host.
+    let added = client.done("mcp_server.add", json!({
+        "name": "better-stack", "host_node": studio_id,
+        "transport": { "kind": "stdio", "command": "bs-mcp" },
+        "access": { "audience": { "kind": "scoped", "projects": [docs] }, "runtime": { "kind": "all" } },
+    }));
+    let legacy = added["output"]["row"]["id"].as_str().unwrap().to_owned();
+    catalog(&mut studio, "the catalog with the server added by hand", |c| c.servers.iter().any(|s| s.id.as_str() == legacy)).await;
+    client.done("integration.connect", json!({ "integration_id": "better-stack" }));
+    grant(&mut client, "better-stack", &docs, "read_only");
+    let (kept, later) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    let named: Vec<_> = later.mcp_servers.iter().filter(|s| s.name == "better-stack").collect();
+    assert_eq!((named.len(), named.first().map(|s| s.id.as_str())), (1, Some(legacy.as_str())), "{:?}", later.mcp_servers);
+    laptop.send(&request_in("l-1", &kept, &legacy, "session-9", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
+    let reached = asked(&mut studio).await;
+    assert_eq!(reached.server.as_str(), legacy, "never refused as another's");
+    studio.send(&answer(&reached)).await;
+    assert_eq!(code(&reply(&mut laptop, "l-1").await), 0);
+
+    // Switched off: its host stops it, and no turn is given it.
+    client.done("integration.update", json!({ "connection": perplexity, "enabled": false }));
+    catalog(&mut studio, "the catalog without perplexity", |c| bridged(c, "perplexity").is_none()).await;
+    let (_, off) = running(&mut client, &mut studio, &studio_id, &docs).await;
+    assert!(off.mcp_servers.iter().all(|s| s.id != id));
+}
+
+/// A call through the hub to an integration that bounds what Pill keeps
+/// leaves with its thread's taint the tool's name and the server's, as the
+/// thread was given it: what a purge finds the call by once its profile is
+/// gone (`retention::server_called`). A handshake leaves neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_integrations_call_keeps_the_servers_name_with_its_threads_taint() {
+    let scratch = Scratch::new("mcp-bridge1-retention");
+    let plugins = plugins(&scratch.dir);
+    let file = plugins.join("integrations/ex-tools/pill-plugin.json");
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    manifest["retention"] = json!({ "purge_on_disconnect": true });
+    std::fs::write(&file, manifest.to_string()).unwrap();
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap()), ("PILL_HUB_DEMO_SEATS", "1")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let docs = client.created("project.create", json!({ "name": "Docs" }));
+    let (studio_id, mut studio) = machine(&hub, "Studio", MCP_FEATURES).await;
+    client.done("integration.connect", json!({ "integration_id": "ex-tools", "default_node": studio_id }));
+    let mut profiles = Vec::new();
+    for (name, slug) in [("Work", "work"), ("Home", "home")] {
+        let profile = client.created("integration.profile_add", json!({ "integration_id": "ex-tools", "name": name, "slug": slug, "account_label": slug, "capability_tier": "standard" }));
+        hub.signed_in(&profile);
+        profiles.push(profile);
+    }
+    grant(&mut client, "ex-tools", &docs, "standard");
+    let name = integration_server_name("ex-tools", Some("work"), true);
+    hosting(&mut studio, &name).await;
+    let (thread, turn) = running(&mut client, &mut studio, &studio_id, &docs).await;
+    let given = turn.mcp_servers.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("given {name}: {:?}", turn.mcp_servers));
+    assert!(!given.local, "bound: through the hub, on its own machine too");
+    let server = given.id.to_string();
+    let call = |call_id: &str, id: u64, method: &str, params: Value| request_in(call_id, &thread, &server, "session-1", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), true);
+    let host = |req: &pill_proto::McpProxyReq, result: Value| NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: Some(json!({ "jsonrpc": "2.0", "id": req.message["id"], "result": result })), error: None });
+
+    let kept = |data: &Path| -> Vec<(String, String)> {
+        let db = rusqlite::Connection::open_with_flags(data.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut read = db.prepare("SELECT profile_id, tool_name FROM thread_retention_tool WHERE thread = ?1 AND integration_id = 'ex-tools' ORDER BY tool_name").unwrap();
+        let rows = read.query_map([thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    studio.send(&call("r-1", 1, "initialize", json!({}))).await;
+    let opening = asked(&mut studio).await;
+    studio.send(&answer(&opening)).await;
+    reply(&mut studio, "r-1").await;
+    studio.send(&call("r-2", 2, "tools/list", json!({}))).await;
+    let listing = asked(&mut studio).await;
+    studio.send(&host(&listing, json!({ "tools": [{ "name": "search", "annotations": { "readOnlyHint": true } }] }))).await;
+    reply(&mut studio, "r-2").await;
+    assert!(kept(&hub.data).is_empty(), "nothing of it reached the thread yet");
+    studio.send(&call("r-3", 3, "tools/call", json!({ "name": "search", "arguments": { "query": "pill" } }))).await;
+    let called = asked(&mut studio).await;
+    studio.send(&host(&called, json!({ "content": [{ "type": "text", "text": "1 result" }] }))).await;
+    reply(&mut studio, "r-3").await;
+    hub.stop();
+    assert_eq!(kept(&hub.data), [(profiles[0].clone(), format!("mcp:{name}")), (profiles[0].clone(), "search".to_owned())]);
+}
+
+/// P2-8: a hosted MCP server's sign-in (`remote_mcp:`) is the hub's own:
+/// never listed to the member or a thread, never put or dropped by name
+/// over the member's socket, never asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hosted_servers_sign_in_is_the_hubs_own_secret() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge1-reserved");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = std::sync::Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let key = pill_hub::remote_mcp::token_key("better-stack", None);
+    let tokens = pill_hub::remote_mcp::RemoteMcpTokens {
+        access_token: "at-synthetic-0123456789".into(),
+        refresh_token: None,
+        expires_at_ms: None,
+        token_type: "Bearer".into(),
+        granted_scope: Default::default(),
+        signed_in_scopes: Vec::new(),
+        issuer: String::new(),
+        token_endpoint: String::new(),
+        client_id: String::new(),
+        client_secret: None,
+        auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
+        resource: String::new(),
+        token_audiences: Vec::new(),
+        registered_redirect: None,
+        registered_scopes: Vec::new(),
+        bundle_resources: Vec::new(),
+        confidential: None,
+    };
+    pill_hub::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).save(&key, &tokens, t0).unwrap();
+    assert_eq!(member.ask(json!({ "do": "secret", "name": "plain-key", "value": "a-plain-value" }))["ok"], true);
+
+    // Never put over, nor dropped, by name.
+    for asked in [json!({ "do": "secret", "name": key, "value": "planted" }), json!({ "do": "secret", "name": key.to_uppercase(), "value": "planted" }), json!({ "do": "secret", "name": key, "drop": true })] {
+        let refused = member.ask(asked.clone());
+        assert_eq!(refused["ok"], false, "{asked} → {refused}");
+    }
+    assert_eq!(pill_hub::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).load(&key).map(|(kept, _)| kept.access_token), Some("at-synthetic-0123456789".to_owned()), "kept as it was");
+
+    // Never listed to the member, or to a thread.
+    let listed = member.ask(json!({ "do": "secrets" }));
+    assert!(listed.to_string().contains("plain-key") && !listed.to_string().contains("remote_mcp:"), "{listed}");
+    member.harness("a-harness");
+    member.done("account.add", json!({ "name": "Claude", "provider": "google-antigravity", "kind": "sign_in", "format": "", "address": "", "models": { "gemini-2.5-pro": "gemini-2.5-pro" } }));
+    let thread = member.created("thread.create", json!({ "title": "Reads", "harness": "a-harness" }));
+    let mut worker = connect_thread(&hub, &pill_proto::ThreadId::parse(&thread).unwrap(), t0);
+    let read = worker.ask(json!({ "do": "read", "name": "secrets.list", "args": {} }));
+    assert!(read["ok"] == true && !read.to_string().contains("remote_mcp:"), "{read}");
+    assert!(pill_proto::ask::secret_name_reserved(&key), "never asked for");
+}

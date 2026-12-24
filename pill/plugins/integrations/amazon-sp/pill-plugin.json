@@ -1,0 +1,124 @@
+{
+  "spec": 1,
+  "id": "dev.pill.amazon-sp",
+  "name": "Amazon Selling Partner",
+  "aliases": [
+    "Seller Central",
+    "SP-API",
+    "Amazon seller",
+    "FBA"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Amazon seller sales, stock, listings and FBA",
+  "about": "Reads sales, stock and listing health from Seller Central, and drafts listing or price changes for approval.",
+  "tags": [
+    "amazon",
+    "seller",
+    "marketplace",
+    "listings",
+    "asin",
+    "inventory",
+    "fba",
+    "sales",
+    "settlements",
+    "stockouts",
+    "ecommerce"
+  ],
+  "setup_url": "https://github.com/amzn/selling-partner-agentic-toolkit",
+  "setup_note": "Sign in to Seller Central and approve access. Amazon's server is in beta for US stores and may put new sellers on a waitlist.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Seller Central in the browser with the account that runs the store."
+    },
+    {
+      "text": "Approve the access Amazon asks for. The browser then lands on a local address that does not load: copy that whole address and paste it back into Pill."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Amazon runs this server itself. What an agent reads or asks for through it is sent to Amazon, as it would be from Seller Central."
+    },
+    {
+      "title": "Beta, US stores",
+      "text": "Amazon offers this server as a beta for US stores. If sign-in says the account is not enabled yet, Amazon has put it on its waitlist and emails when access is ready."
+    },
+    {
+      "title": "Your Seller Central roles apply",
+      "text": "An agent can use only the tools the signed-in user's Seller Central roles allow. An account admin grants other users access under Manage Agents in Seller Central."
+    },
+    {
+      "title": "Changes wait for your approval",
+      "text": "Amazon drafts listing, price and shipment changes and asks you to approve each one; nothing changes until you do. A Read-only profile offers only the tools Amazon marks as reads."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://sellingpartner-ai.amazon.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "cimd",
+      "cimd_url": "https://pill.dev/oauth/client.json",
+      "redirect_uri": "http://127.0.0.1:51180/",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Amazon Selling Partner (hosted): Seller Central sales, stock, listing health and settlements; drafts changes.",
+    "recommend_when": "Use when the member sells on Amazon: sales and traffic, FBA stock and stockout risk, suppressed or unbuyable listings, settlements, and drafted listing, price or inbound shipment changes the member approves. Not for a Shopify store (Shopify) or Amazon Web Services (AWS).",
+    "capability_tags": [
+      "marketplace",
+      "listings",
+      "inventory",
+      "sales",
+      "fba"
+    ],
+    "quick_examples": [
+      "accounts_getMerchants: the Merchant Token and marketplaces this sign-in reaches",
+      "search_tools then call_read_only_tool: FBA days of supply for the top 20 ASINs",
+      "why is this ASIN suppressed, and what would fix it"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Amazon.",
+      "Call accounts_getMerchants first and name the store and marketplace before any change.",
+      "call_write_tool only drafts a change: say plainly that nothing has changed until the member approves it, and never call a draft done.",
+      "Give no pricing advice of your own: draft a price change only at the exact price the member names."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "sellingpartner-ai.amazon.com",
+      "sellercentral.amazon.com",
+      "api.amazon.com"
+    ]
+  }
+}

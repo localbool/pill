@@ -1,0 +1,157 @@
+{
+  "spec": 1,
+  "id": "dev.pill.circleci",
+  "name": "CircleCI",
+  "aliases": ["Circle CI"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Pipelines, runs, job output and flaky tests",
+  "about": "Shows why a run broke from its steps' output and test results, then reruns or cancels it.",
+  "tags": ["runs", "workflows", "jobs", "builds", "tests", "flaky-tests", "artifacts", "deploys", "orbs", "circleci"],
+  "setup_url": "https://app.circleci.com/settings/user/tokens",
+  "setup_note": "Create a personal API token in CircleCI's User Settings and paste it below.",
+  "category": "software_cloud",
+  "subcategory": "code",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/CircleCI-Public/circleci-cli",
+  "binary_name": "circleci",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.23.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/CircleCI-Public/circleci-cli/releases/download/v1.23.0/circleci-cli_1.23.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/CircleCI-Public/circleci-cli/releases/download/v1.23.0/circleci-cli_1.23.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/CircleCI-Public/circleci-cli/releases/download/v1.23.0/circleci-cli_1.23.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/CircleCI-Public/circleci-cli/releases/download/v1.23.0/circleci-cli_1.23.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "95e95be15af095b13e77479ca03f75189ae1172bcd697518706c90c9c0072910",
+      "darwin_x86_64": "e35ba83af158967bf5e8108b7b7c5dcb9f5543355de80a67cadc7a6c7ad81f2c",
+      "linux_x86_64": "263a30dec51382018aec019ea0a67a0cb5b6bc263a4a9589a4422461ccdd6e99",
+      "linux_arm64": "bf4cd727aab36dc0c244c4f7327a9d0f965290f19102596d78a9019cead6c1d5"
+    },
+    "asset_pattern": "circleci",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "circleci",
+    "env_overrides": {
+      "CIRCLE_NO_TELEMETRY": "1",
+      "NO_ANALYTICS": "1",
+      "CIRCLE_NO_UPDATE_CHECK": "1",
+      "CIRCLE_SPINNER_DISABLED": "1"
+    },
+    "blocked_subcommands": [
+      ["auth", "login"],
+      ["auth", "logout"],
+      ["auth", "signup"],
+      ["setting"],
+      ["env"],
+      ["mcp"],
+      ["extension"],
+      ["testsuite"],
+      ["completion"],
+      ["onboard"],
+      ["feedback"],
+      ["help", "agents"],
+      ["runner", "init"],
+      ["run", "open"],
+      ["job", "open"],
+      ["workflow", "open"],
+      ["project", "open"],
+      ["context", "open"],
+      ["deploy", "open"],
+      ["runner", "open"]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--jq"
+      },
+      {
+        "flag": "--config"
+      },
+      {
+        "flag": "-c"
+      },
+      {
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["auth", "me"],
+        ["my", "runs"],
+        ["run", "list"],
+        ["run", "get"],
+        ["run", "watch"],
+        ["run", "artifacts"],
+        ["job", "get"],
+        ["job", "output"],
+        ["job", "artifact"],
+        ["job", "resource-usage"],
+        ["artifact"],
+        ["workflow", "list"],
+        ["workflow", "get"],
+        ["pipeline", "list"],
+        ["project", "list"],
+        ["project", "get"],
+        ["testresult", "list"],
+        ["testresult", "get"],
+        ["testresult", "flaky"],
+        ["org", "list"],
+        ["org", "get"],
+        ["context", "list"],
+        ["context", "get"],
+        ["envvar", "list"],
+        ["deploy", "list"],
+        ["deploy", "settings"],
+        ["config", "validate"],
+        ["config", "process"],
+        ["config", "pack"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "CIRCLE_TOKEN",
+        "label": "Personal API token",
+        "create_url": "https://app.circleci.com/settings/user/tokens",
+        "create_note": "Open Personal API Tokens and create a token. It acts with your own CircleCI access.",
+        "hint": "A CircleCI personal API token, which can do what your account can. Read-only is held by the commands pill allows."
+      }
+    ],
+    "test_args": ["auth", "me", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "CircleCI CLI: runs, workflows, jobs and their output, test results and flaky tests, projects, contexts and deploys.",
+    "recommend_when": "Use for CI on CircleCI: see why a run broke from its steps' output and test results, list runs, workflows, jobs and flaky tests, validate config, and trigger, rerun, approve or cancel runs. Not for GitHub Actions (GitHub) or Buildkite.",
+    "capability_tags": ["runs", "workflows", "jobs", "tests", "flaky-tests", "config", "deploys"],
+    "quick_examples": ["circleci run list --project gh/org/repo --json", "circleci run get <run-id> --failure-report", "circleci testresult flaky --project gh/org/repo --json", "circleci config validate .circleci/config.yml"],
+    "safety_notes": ["run trigger, rerun, approve and cancel, workflow rerun and cancel and deploy rollback start or stop CI and deploys: confirm with the member first.", "envvar set/delete and context secret commands change secrets other pipelines use: confirm first.", "Pass --project (gh/org/repo): otherwise the CLI reads the git remote of the working folder.", "Blocked: sign-in and CLI settings (auth login/logout/signup, setting), env (it expands variables), extensions, the MCP server and editor setups (mcp), commands that open a browser, and --jq (its filters read the environment): use --json."]
+  },
+  "permissions": {
+    "network": ["circleci.com", "*.circleci.com"]
+  }
+}

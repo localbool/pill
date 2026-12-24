@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "runner": "vitest",
+  "outDir": "tests/tear-regressions",
+  "pins": [
+    {
+      "id": "beside-file-no-stale-land",
+      "kind": "bug",
+      "file": "test/beside-deliverables.tear.ts",
+      "token": "tpbt1_VFBCVAEBYaCN9Jhsf_IFAAANAAAAAAAIDQAAAAAAAQ0AAAAAAAAQAAAAAAANEAAAAAAiUNaO",
+      "test": "beside-file",
+      "title": "a slow close check never lands an older open over a newer one"
+    },
+    {
+      "id": "channel-setup-one-channel",
+      "kind": "bug",
+      "file": "test/channel-setup.tear.ts",
+      "token": "tpbt1_VFBCVAEBoR7Dtiuu3mUEAAMKAAAAAAAKDwAAAAAAAAwAAAAAAAoMAAAAAL3d9Mc",
+      "title": "a channel saved after Back is never orphaned"
+    },
+    {
+      "id": "deliverable-replies-no-lost",
+      "kind": "bug",
+      "file": "test/beside-deliverables.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMEAAAGAAAAAAAFBgAAAAAAAAgAAAAAAAYIAAAAAPnJ4VY",
+      "test": "deliverable-replies",
+      "title": "a reply rewritten while its send is out is never dropped"
+    },
+    {
+      "id": "push-no-old-device-token-on-repair",
+      "kind": "bug",
+      "file": "test/push-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBAxkeFdZKI4UCAAMRAAAAAAAOEQAAAAC0AfHw",
+      "test": "push-lifecycle",
+      "title": "a push registration in flight when the device pairs anew never sends the old pairing's token, and the new pairing registers"
+    }
+  ]
+}

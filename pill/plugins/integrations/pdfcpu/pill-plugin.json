@@ -1,0 +1,112 @@
+{
+  "spec": 1,
+  "id": "dev.pill.pdfcpu",
+  "name": "pdfcpu",
+  "display_name": "PDF Print Check",
+  "aliases": ["Preflight", "Print preflight", "Bleed box", "Trim box", "PDF validation"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks print PDFs: page boxes, fonts, images, validity",
+  "about": "Lists each page's trim, bleed and media boxes, embedded fonts and images, and checks the file is valid PDF.",
+  "tags": ["pdf", "preflight", "print", "validation", "bleed", "trim", "page-boxes", "fonts", "images", "printing", "prepress"],
+  "setup_url": "https://pdfcpu.io",
+  "setup_note": "Nothing to sign in to. Pill installs pdfcpu itself and runs it offline.",
+  "category": "files_documents",
+  "subcategory": "pdfs_conversion",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/pdfcpu/pdfcpu",
+  "binary_name": "pdfcpu",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.16.4",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pdfcpu/pdfcpu/releases/download/v0.16.4/pdfcpu_0.16.4_Darwin_arm64.tar.xz",
+      "darwin_x86_64": "https://github.com/pdfcpu/pdfcpu/releases/download/v0.16.4/pdfcpu_0.16.4_Darwin_x86_64.tar.xz",
+      "linux_x86_64": "https://github.com/pdfcpu/pdfcpu/releases/download/v0.16.4/pdfcpu_0.16.4_Linux_x86_64.tar.xz",
+      "linux_arm64": "https://github.com/pdfcpu/pdfcpu/releases/download/v0.16.4/pdfcpu_0.16.4_Linux_arm64.tar.xz",
+      "windows_x86_64": "https://github.com/pdfcpu/pdfcpu/releases/download/v0.16.4/pdfcpu_0.16.4_Windows_x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "1e6232848fcb3d13060e3e8f5d95c4fdd6334cd66a7a547f5f451ca6dc5459d0",
+      "darwin_x86_64": "5b0d83326a7e70cbf4feca4df14f90a2066527a4a6b50e80a7276f6d4fbc1702",
+      "linux_x86_64": "3271fdd66f4ec32f5a6282f85630f83b92e98d4db7e407cc0f56d9b543f63ecd",
+      "linux_arm64": "8625744a60b5f008183822e194a376ea920a3df67f283f8f1afb1677a36d0101",
+      "windows_x86_64": "faf6c51d6f54d96a8c1ad5beee02143460b8ae97bd9630cbab1a253adaa43558"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pdfcpu",
+    "args": ["--offline"],
+    "blocked_flags": [
+      { "flag": "--offline" },
+      { "flag": "-o" },
+      { "flag": "-c" },
+      { "flag": "--force", "tier": "read_only" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["validate"],
+        ["info"],
+        ["boxes", "list"],
+        ["images", "list"],
+        ["fonts", "list"],
+        ["annotations", "list"],
+        ["attachments", "list"],
+        ["bookmarks", "list"],
+        ["form", "list"],
+        ["keywords", "list"],
+        ["properties", "list"],
+        ["pagelayout", "list"],
+        ["pagemode", "list"],
+        ["viewerpref", "list"],
+        ["portfolio", "list"],
+        ["permissions", "list"],
+        ["signatures", "validate"],
+        ["certificates", "list"],
+        ["paper"],
+        ["selectedpages"],
+        ["version"],
+        ["help"]
+      ]
+    },
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "config_dir_flag",
+    "config_dir_flag": "--conf",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": ["version"]
+  },
+  "agent_hints": {
+    "summary_line": "pdfcpu, offline: validate PDFs; list page boxes, fonts, images and metadata; set boxes, crop, stamp.",
+    "recommend_when": "Use to preflight a PDF for print: validate it, list trim, bleed and media boxes, embedded fonts and images, page sizes and metadata, and set boxes or crop when asked. Not for OCR (Searchable PDFs), redlines (PDF Comparison) or plain split and merge (QPDF).",
+    "capability_tags": ["pdf", "preflight", "print", "validation", "page-boxes", "fonts", "images"],
+    "quick_examples": [
+      "pdfcpu validate --mode strict print.pdf",
+      "pdfcpu info --fonts --json print.pdf",
+      "pdfcpu boxes list print.pdf",
+      "pdfcpu images list print.pdf",
+      "pdfcpu boxes add --pages 1-4 \"bleed:[0 0 612 792]\" print.pdf out.pdf"
+    ],
+    "safety_notes": [
+      "Runs offline: link checks, remote images and certificate revocation checks never reach the network, so signature results say revocation was not checked.",
+      "Many commands rewrite the input in place when no output file is named, and overwriting an existing file needs --force: name a new output file unless the member asked to change the original.",
+      "Removing a password (decrypt) or signatures needs the member's say-so."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

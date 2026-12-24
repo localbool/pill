@@ -1,0 +1,747 @@
+{
+  "campaign": "Spring release 4.2",
+  "source": "Kept in Pill",
+  "concepts": [
+    {
+      "id": "CM-A",
+      "title": "Offline anywhere",
+      "audience": "Prospects",
+      "master": "r5",
+      "master_prev": "r4",
+      "changed": "Dec 19",
+      "owner": "S. Kaur",
+      "headline": "Work where the signal ends"
+    },
+    {
+      "id": "CM-B",
+      "title": "Sync in seconds",
+      "audience": "Prospects",
+      "master": "r3",
+      "master_prev": null,
+      "changed": "Dec 11",
+      "owner": "S. Kaur",
+      "headline": "Every device, same page"
+    },
+    {
+      "id": "CM-C",
+      "title": "Built for teams",
+      "audience": "Customers",
+      "master": "r2",
+      "master_prev": null,
+      "changed": "Dec 09",
+      "owner": "M. Ito",
+      "headline": "One wiki, the whole team"
+    },
+    {
+      "id": "CM-D",
+      "title": "Your data stays yours",
+      "audience": "Prospects",
+      "master": "r4",
+      "master_prev": null,
+      "changed": "Dec 12",
+      "owner": "M. Ito",
+      "headline": "Encrypted before it leaves"
+    },
+    {
+      "id": "CM-E",
+      "title": "Switch in an afternoon",
+      "audience": "Customers",
+      "master": "r1",
+      "master_prev": null,
+      "changed": "Dec 15",
+      "owner": "S. Kaur",
+      "headline": "Bring every note across"
+    }
+  ],
+  "placements": [
+    {
+      "id": "feed",
+      "title": "Feed square",
+      "ratio": "1:1",
+      "size": "1080×1080"
+    },
+    {
+      "id": "story",
+      "title": "Story",
+      "ratio": "9:16",
+      "size": "1080×1920"
+    },
+    {
+      "id": "landscape",
+      "title": "Landscape",
+      "ratio": "16:9",
+      "size": "1920×1080"
+    },
+    {
+      "id": "display",
+      "title": "Display",
+      "ratio": "4:5",
+      "size": "1080×1350"
+    }
+  ],
+  "locales": [
+    "en",
+    "fr",
+    "de"
+  ],
+  "not_required": [
+    "CM-E|display|fr",
+    "CM-E|display|de",
+    "CM-C|story|de"
+  ],
+  "assets": [
+    {
+      "id": "AS-001",
+      "concept": "CM-A",
+      "placement": "feed",
+      "locale": "en",
+      "file": "cm-a_feed_en_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 421
+    },
+    {
+      "id": "AS-002",
+      "concept": "CM-A",
+      "placement": "feed",
+      "locale": "de",
+      "file": "cm-a_feed_de_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 430
+    },
+    {
+      "id": "AS-003",
+      "concept": "CM-A",
+      "placement": "story",
+      "locale": "en",
+      "file": "cm-a_story_en_r4.png",
+      "from": "r4",
+      "rev": "d1",
+      "proof": "Spring creative round 3",
+      "kb": 715
+    },
+    {
+      "id": "AS-004",
+      "concept": "CM-A",
+      "placement": "story",
+      "locale": "fr",
+      "file": "cm-a_story_fr_r4.png",
+      "from": "r4",
+      "rev": "d1",
+      "proof": "Spring creative round 3",
+      "kb": 724
+    },
+    {
+      "id": "AS-005",
+      "concept": "CM-A",
+      "placement": "story",
+      "locale": "de",
+      "file": "cm-a_story_de_r4.png",
+      "from": "r4",
+      "rev": "d1",
+      "proof": "Spring creative round 3",
+      "kb": 733
+    },
+    {
+      "id": "AS-006",
+      "concept": "CM-A",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-a_landscape_en_r4.png",
+      "from": "r4",
+      "rev": "d1",
+      "proof": "Spring creative round 3",
+      "kb": 594
+    },
+    {
+      "id": "AS-007",
+      "concept": "CM-A",
+      "placement": "landscape",
+      "locale": "fr",
+      "file": "cm-a_landscape_fr_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 540
+    },
+    {
+      "id": "AS-008",
+      "concept": "CM-A",
+      "placement": "landscape",
+      "locale": "de",
+      "file": "cm-a_landscape_de_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 549
+    },
+    {
+      "id": "AS-009",
+      "concept": "CM-A",
+      "placement": "display",
+      "locale": "en",
+      "file": "cm-a_display_en_r4.png",
+      "from": "r4",
+      "rev": "d1",
+      "proof": "Spring creative round 3",
+      "kb": 473
+    },
+    {
+      "id": "AS-010",
+      "concept": "CM-A",
+      "placement": "display",
+      "locale": "fr",
+      "file": "cm-a_display_fr_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 482
+    },
+    {
+      "id": "AS-011",
+      "concept": "CM-A",
+      "placement": "display",
+      "locale": "de",
+      "file": "cm-a_display_de_r5.png",
+      "from": "r5",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 491
+    },
+    {
+      "id": "AS-012",
+      "concept": "CM-B",
+      "placement": "feed",
+      "locale": "en",
+      "file": "cm-b_feed_en_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 457
+    },
+    {
+      "id": "AS-013",
+      "concept": "CM-B",
+      "placement": "feed",
+      "locale": "fr",
+      "file": "cm-b_feed_fr_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 466
+    },
+    {
+      "id": "AS-014",
+      "concept": "CM-B",
+      "placement": "feed",
+      "locale": "de",
+      "file": "cm-b_feed_de_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 412
+    },
+    {
+      "id": "AS-015",
+      "concept": "CM-B",
+      "placement": "story",
+      "locale": "en",
+      "file": "cm-b_story_en_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 697
+    },
+    {
+      "id": "AS-016",
+      "concept": "CM-B",
+      "placement": "story",
+      "locale": "fr",
+      "file": "cm-b_story_fr_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 706
+    },
+    {
+      "id": "AS-017",
+      "concept": "CM-B",
+      "placement": "story",
+      "locale": "de",
+      "file": "cm-b_story_de_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 715
+    },
+    {
+      "id": "AS-018",
+      "concept": "CM-B",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-b_landscape_en_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 576
+    },
+    {
+      "id": "AS-019",
+      "concept": "CM-B",
+      "placement": "landscape",
+      "locale": "fr",
+      "file": "cm-b_landscape_fr_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 585
+    },
+    {
+      "id": "AS-020",
+      "concept": "CM-B",
+      "placement": "landscape",
+      "locale": "de",
+      "file": "cm-b_landscape_de_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 594
+    },
+    {
+      "id": "AS-021",
+      "concept": "CM-B",
+      "placement": "display",
+      "locale": "en",
+      "file": "cm-b_display_en_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 455
+    },
+    {
+      "id": "AS-022",
+      "concept": "CM-B",
+      "placement": "display",
+      "locale": "de",
+      "file": "cm-b_display_de_r3.png",
+      "from": "r3",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 464
+    },
+    {
+      "id": "AS-023",
+      "concept": "CM-C",
+      "placement": "feed",
+      "locale": "en",
+      "file": "cm-c_feed_en_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 430
+    },
+    {
+      "id": "AS-024",
+      "concept": "CM-C",
+      "placement": "feed",
+      "locale": "fr",
+      "file": "cm-c_feed_fr_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 439
+    },
+    {
+      "id": "AS-025",
+      "concept": "CM-C",
+      "placement": "feed",
+      "locale": "de",
+      "file": "cm-c_feed_de_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 448
+    },
+    {
+      "id": "AS-026",
+      "concept": "CM-C",
+      "placement": "story",
+      "locale": "en",
+      "file": "cm-c_story_en_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 733
+    },
+    {
+      "id": "AS-027",
+      "concept": "CM-C",
+      "placement": "story",
+      "locale": "fr",
+      "file": "cm-c_story_fr_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 742
+    },
+    {
+      "id": "AS-028",
+      "concept": "CM-C",
+      "placement": "story",
+      "locale": "de",
+      "file": "cm-c_story_de_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 688
+    },
+    {
+      "id": "AS-029",
+      "concept": "CM-C",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-c_landscape_en_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 549
+    },
+    {
+      "id": "AS-030",
+      "concept": "CM-C",
+      "placement": "landscape",
+      "locale": "fr",
+      "file": "cm-c_landscape_fr_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 558
+    },
+    {
+      "id": "AS-031",
+      "concept": "CM-C",
+      "placement": "landscape",
+      "locale": "de",
+      "file": "cm-c_landscape_de_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 567
+    },
+    {
+      "id": "AS-032",
+      "concept": "CM-C",
+      "placement": "display",
+      "locale": "en",
+      "file": "cm-c_display_en_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 491
+    },
+    {
+      "id": "AS-033",
+      "concept": "CM-C",
+      "placement": "display",
+      "locale": "fr",
+      "file": "cm-c_display_fr_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 500
+    },
+    {
+      "id": "AS-034",
+      "concept": "CM-C",
+      "placement": "display",
+      "locale": "de",
+      "file": "cm-c_display_de_r2.png",
+      "from": "r2",
+      "rev": "d2",
+      "proof": "Spring creative round 2",
+      "kb": 509
+    },
+    {
+      "id": "AS-035",
+      "concept": "CM-D",
+      "placement": "feed",
+      "locale": "en",
+      "file": "cm-d_feed_en_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 412
+    },
+    {
+      "id": "AS-036",
+      "concept": "CM-D",
+      "placement": "feed",
+      "locale": "fr",
+      "file": "cm-d_feed_fr_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 421
+    },
+    {
+      "id": "AS-037",
+      "concept": "CM-D",
+      "placement": "feed",
+      "locale": "de",
+      "file": "cm-d_feed_de_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 430
+    },
+    {
+      "id": "AS-038",
+      "concept": "CM-D",
+      "placement": "story",
+      "locale": "en",
+      "file": "cm-d_story_en_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 715
+    },
+    {
+      "id": "AS-039",
+      "concept": "CM-D",
+      "placement": "story",
+      "locale": "fr",
+      "file": "cm-d_story_fr_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 724
+    },
+    {
+      "id": "AS-040",
+      "concept": "CM-D",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-d_landscape_en_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 585
+    },
+    {
+      "id": "AS-041",
+      "concept": "CM-D",
+      "placement": "landscape",
+      "locale": "fr",
+      "file": "cm-d_landscape_fr_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 594
+    },
+    {
+      "id": "AS-042",
+      "concept": "CM-D",
+      "placement": "landscape",
+      "locale": "de",
+      "file": "cm-d_landscape_de_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 540
+    },
+    {
+      "id": "AS-043",
+      "concept": "CM-D",
+      "placement": "display",
+      "locale": "en",
+      "file": "cm-d_display_en_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 464
+    },
+    {
+      "id": "AS-044",
+      "concept": "CM-D",
+      "placement": "display",
+      "locale": "fr",
+      "file": "cm-d_display_fr_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 473
+    },
+    {
+      "id": "AS-045",
+      "concept": "CM-D",
+      "placement": "display",
+      "locale": "de",
+      "file": "cm-d_display_de_r4.png",
+      "from": "r4",
+      "rev": "d2",
+      "proof": "Spring creative round 3",
+      "kb": 482
+    },
+    {
+      "id": "AS-046",
+      "concept": "CM-E",
+      "placement": "feed",
+      "locale": "en",
+      "file": "cm-e_feed_en_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 448
+    },
+    {
+      "id": "AS-047",
+      "concept": "CM-E",
+      "placement": "feed",
+      "locale": "fr",
+      "file": "cm-e_feed_fr_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 457
+    },
+    {
+      "id": "AS-048",
+      "concept": "CM-E",
+      "placement": "feed",
+      "locale": "de",
+      "file": "cm-e_feed_de_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 466
+    },
+    {
+      "id": "AS-049",
+      "concept": "CM-E",
+      "placement": "story",
+      "locale": "en",
+      "file": "cm-e_story_en_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 688
+    },
+    {
+      "id": "AS-050",
+      "concept": "CM-E",
+      "placement": "story",
+      "locale": "fr",
+      "file": "cm-e_story_fr_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 697
+    },
+    {
+      "id": "AS-051",
+      "concept": "CM-E",
+      "placement": "story",
+      "locale": "de",
+      "file": "cm-e_story_de_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 706
+    },
+    {
+      "id": "AS-052",
+      "concept": "CM-E",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-e_landscape_en_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 567
+    },
+    {
+      "id": "AS-053",
+      "concept": "CM-E",
+      "placement": "landscape",
+      "locale": "fr",
+      "file": "cm-e_landscape_fr_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 576
+    },
+    {
+      "id": "AS-054",
+      "concept": "CM-E",
+      "placement": "landscape",
+      "locale": "de",
+      "file": "cm-e_landscape_de_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 585
+    },
+    {
+      "id": "AS-055",
+      "concept": "CM-E",
+      "placement": "display",
+      "locale": "en",
+      "file": "cm-e_display_en_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 509
+    },
+    {
+      "id": "AS-056",
+      "concept": "CM-E",
+      "placement": "display",
+      "locale": "fr",
+      "file": "cm-e_display_fr_r1.png",
+      "from": "r1",
+      "rev": "d2",
+      "proof": "Spring creative round 1",
+      "kb": 455
+    },
+    {
+      "id": "AS-057",
+      "concept": "CM-B",
+      "placement": "landscape",
+      "locale": "en",
+      "file": "cm-b_landscape_en_r3_alt.png",
+      "from": "r3",
+      "rev": "d1",
+      "proof": "Spring creative round 2",
+      "kb": 561
+    }
+  ],
+  "history": {
+    "CM-A|feed|fr": [
+      {
+        "id": "h1",
+        "at": "Dec 05 10:12",
+        "title": "Slot required",
+        "detail": "Paid social · FR"
+      },
+      {
+        "id": "h2",
+        "at": "Dec 12 16:40",
+        "title": "r4 crop removed",
+        "detail": "Wrong headline length"
+      },
+      {
+        "id": "h3",
+        "at": "Dec 19 09:30",
+        "title": "Master r5 approved",
+        "detail": "Spring creative round 3"
+      }
+    ]
+  },
+  "links": {
+    "discussion": "Spring creative review",
+    "outcome": "Spring release live"
+  }
+}

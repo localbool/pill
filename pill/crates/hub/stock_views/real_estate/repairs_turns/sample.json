@@ -1,0 +1,531 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.repairs_turns",
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "Harbor Court 2C turn",
+    "outcome": "Re-let Harbor Court 2C"
+  },
+  "zone": "America/New_York",
+  "currency": "USD",
+  "slots": {
+    "orders": {
+      "contract": "work.items@1",
+      "items": [
+        {
+          "id": "wo-311",
+          "rev": "1",
+          "title": "Make-ready for re-let · HC-2C",
+          "state": "in_progress"
+        },
+        {
+          "id": "wo-315",
+          "rev": "1",
+          "title": "Dishwasher not draining · HC-4B",
+          "state": "in_progress"
+        },
+        {
+          "id": "wo-309",
+          "rev": "1",
+          "title": "Water heater replacement · MP-1",
+          "state": "blocked"
+        },
+        {
+          "id": "wo-318",
+          "rev": "1",
+          "title": "Vacant suite turn · LR-5",
+          "state": "open"
+        },
+        {
+          "id": "wo-312",
+          "rev": "1",
+          "title": "Window balance broken · HC-1C",
+          "state": "in_progress"
+        },
+        {
+          "id": "wo-314",
+          "rev": "1",
+          "title": "Restroom exhaust fan · LR-2",
+          "state": "open"
+        },
+        {
+          "id": "wo-316",
+          "rev": "1",
+          "title": "Downspout detached · MP-3",
+          "state": "open"
+        },
+        {
+          "id": "wo-305",
+          "rev": "1",
+          "title": "Leak under kitchen sink · HC-3A",
+          "state": "done"
+        },
+        {
+          "id": "wo-317",
+          "rev": "1",
+          "title": "Stair tread nosing loose · HC common",
+          "state": "done"
+        }
+      ]
+    },
+    "records": {
+      "contract": "storage.table@1",
+      "items": [
+        {
+          "id": "om-311",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-311",
+            "code": "WO-311",
+            "unit": "HC-2C",
+            "place": "Harbor Court 2C",
+            "type": "Turn",
+            "stage": "inspection",
+            "vendor": "Keystone Turns",
+            "visit": "2026-12-18",
+            "ready_by": "2027-01-04",
+            "cap_minor": 350000,
+            "committed_minor": 284000,
+            "reported": "2026-12-16",
+            "entry": "Vacant · key at office"
+          }
+        },
+        {
+          "id": "om-315",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-315",
+            "code": "WO-315",
+            "unit": "HC-4B",
+            "place": "Harbor Court 4B",
+            "type": "Repair",
+            "stage": "inspection",
+            "vendor": "Brightline Appliance",
+            "visit": "2026-12-19",
+            "cap_minor": 50000,
+            "committed_minor": 18500,
+            "reported": "2026-12-14",
+            "entry": "Tenant consent · Dec 19 9-12"
+          }
+        },
+        {
+          "id": "om-309",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-309",
+            "code": "WO-309",
+            "unit": "MP-1",
+            "place": "Mill Pond Unit 1",
+            "type": "Repair",
+            "stage": "approval",
+            "vendor": "Two bids",
+            "cap_minor": 150000,
+            "committed_minor": 0,
+            "reported": "2026-12-11",
+            "entry": "Tenant consent on file"
+          }
+        },
+        {
+          "id": "om-318",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-318",
+            "code": "WO-318",
+            "unit": "LR-5",
+            "place": "Linden Row Suite 5",
+            "type": "Turn",
+            "stage": "reported",
+            "vendor": "Not assigned",
+            "ready_by": "2027-01-29",
+            "cap_minor": 600000,
+            "committed_minor": 0,
+            "reported": "2026-12-16",
+            "entry": "Vacant · lockbox"
+          }
+        },
+        {
+          "id": "om-312",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-312",
+            "code": "WO-312",
+            "unit": "HC-1C",
+            "place": "Harbor Court 1C",
+            "type": "Repair",
+            "stage": "scheduled",
+            "vendor": "Clearview Glass",
+            "visit": "2026-12-22",
+            "cap_minor": 40000,
+            "committed_minor": 26000,
+            "reported": "2026-12-09",
+            "entry": "Tenant consent · Dec 22 1-3"
+          }
+        },
+        {
+          "id": "om-314",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-314",
+            "code": "WO-314",
+            "unit": "LR-2",
+            "place": "Linden Row Suite 2",
+            "type": "Repair",
+            "stage": "reported",
+            "vendor": "Not assigned",
+            "cap_minor": 60000,
+            "committed_minor": 0,
+            "reported": "2026-12-18",
+            "entry": "Business hours"
+          }
+        },
+        {
+          "id": "om-316",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-316",
+            "code": "WO-316",
+            "unit": "MP-3",
+            "place": "Mill Pond Unit 3",
+            "type": "Repair",
+            "stage": "reported",
+            "vendor": "Not assigned",
+            "cap_minor": 30000,
+            "committed_minor": 0,
+            "reported": "2026-12-20",
+            "entry": "Exterior · no entry"
+          }
+        },
+        {
+          "id": "om-305",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-305",
+            "code": "WO-305",
+            "unit": "HC-3A",
+            "place": "Harbor Court 3A",
+            "type": "Repair",
+            "stage": "ready",
+            "vendor": "Brightline Plumbing",
+            "visit": "2026-12-08",
+            "cap_minor": 50000,
+            "committed_minor": 21000,
+            "reported": "2026-12-04",
+            "entry": "Tenant consent · Dec 8"
+          }
+        },
+        {
+          "id": "om-317",
+          "rev": "1",
+          "cells": {
+            "kind": "order",
+            "order": "wo-317",
+            "code": "WO-317",
+            "unit": "HC common",
+            "place": "Harbor Court stairs",
+            "type": "Repair",
+            "stage": "ready",
+            "vendor": "Keystone Turns",
+            "visit": "2026-12-10",
+            "cap_minor": 40000,
+            "committed_minor": 34000,
+            "reported": "2026-12-02",
+            "entry": "Common area"
+          }
+        },
+        {
+          "id": "df-001",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Entry",
+            "defect": "Smoke detector missing",
+            "blocking": true,
+            "review": "checked",
+            "before": "IMG_2041",
+            "after": "IMG_2042"
+          }
+        },
+        {
+          "id": "df-002",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Kitchen",
+            "defect": "Cabinet hinge broken",
+            "blocking": false,
+            "review": "checked",
+            "before": "IMG_2043",
+            "after": "IMG_2044"
+          }
+        },
+        {
+          "id": "df-003",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Kitchen",
+            "defect": "Countertop burn mark",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2045",
+            "after": "IMG_2046"
+          }
+        },
+        {
+          "id": "df-004",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Bath",
+            "defect": "Grout cracked at tub",
+            "blocking": false,
+            "review": "checked",
+            "before": "IMG_2047",
+            "after": "IMG_2048"
+          }
+        },
+        {
+          "id": "df-005",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Bath",
+            "defect": "Tub caulk failing",
+            "blocking": true,
+            "review": "reopened",
+            "before": "IMG_2049",
+            "after": "IMG_2050",
+            "note": "Gap at the corner after the vendor visit"
+          }
+        },
+        {
+          "id": "df-006",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Bedroom",
+            "defect": "Carpet stain",
+            "blocking": false,
+            "review": "checked",
+            "before": "IMG_2051",
+            "after": "IMG_2052"
+          }
+        },
+        {
+          "id": "df-007",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-311",
+            "room": "Living",
+            "defect": "Wall patch and paint",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2053",
+            "after": null
+          }
+        },
+        {
+          "id": "df-008",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-315",
+            "room": "Kitchen",
+            "defect": "Dishwasher drain blocked",
+            "blocking": true,
+            "review": "reopened",
+            "before": "IMG_2054",
+            "after": "IMG_2055",
+            "note": "Standing water on the second test cycle"
+          }
+        },
+        {
+          "id": "df-009",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-312",
+            "room": "Bedroom",
+            "defect": "Window sash will not stay up",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2056",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-010",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-305",
+            "room": "Kitchen",
+            "defect": "Supply line leaking",
+            "blocking": true,
+            "review": "checked",
+            "before": "IMG_2057",
+            "after": "IMG_2058"
+          }
+        },
+        {
+          "id": "df-011",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-305",
+            "room": "Kitchen",
+            "defect": "Cabinet floor water damage",
+            "blocking": false,
+            "review": "checked",
+            "before": "IMG_2059",
+            "after": "IMG_2060"
+          }
+        },
+        {
+          "id": "df-012",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-317",
+            "room": "Stairs",
+            "defect": "Tread nosing loose · 3rd floor",
+            "blocking": true,
+            "review": "checked",
+            "before": "IMG_2061",
+            "after": "IMG_2062"
+          }
+        },
+        {
+          "id": "df-013",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-318",
+            "room": "Sales floor",
+            "defect": "Storefront lock cylinder",
+            "blocking": true,
+            "review": "pending",
+            "before": "IMG_2063",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-014",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-318",
+            "room": "Sales floor",
+            "defect": "Ceiling tiles stained",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2064",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-015",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-318",
+            "room": "Back room",
+            "defect": "HVAC filter overdue",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2065",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-016",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-314",
+            "room": "Restroom",
+            "defect": "Exhaust fan seized",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2066",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-017",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-316",
+            "room": "Exterior",
+            "defect": "Downspout detached at elbow",
+            "blocking": false,
+            "review": "pending",
+            "before": "IMG_2067",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "df-018",
+          "rev": "1",
+          "cells": {
+            "kind": "defect",
+            "order": "wo-309",
+            "room": "Utility",
+            "defect": "Water heater tank leaking",
+            "blocking": true,
+            "review": "pending",
+            "before": "IMG_2068",
+            "after": null,
+            "no_visit": true
+          }
+        },
+        {
+          "id": "bd-1",
+          "rev": "1",
+          "cells": {
+            "kind": "bid",
+            "order": "wo-309",
+            "vendor": "Brightline Plumbing",
+            "scope": "40-gal gas tank, haul-away",
+            "amount_minor": 114000,
+            "received": "2026-12-15"
+          }
+        },
+        {
+          "id": "bd-2",
+          "rev": "1",
+          "cells": {
+            "kind": "bid",
+            "order": "wo-309",
+            "vendor": "Cole Electric",
+            "scope": "Dedicated circuit and venting fix",
+            "amount_minor": 72000,
+            "received": "2026-12-16"
+          }
+        }
+      ]
+    }
+  }
+}

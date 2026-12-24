@@ -1,0 +1,2538 @@
+//! Metered integration sessions, supervised (NI-P4): a cloud iOS
+//! simulator or Android emulator (Run Cloud), a cloud browser (Browser Use
+//! Cloud through Agent Browser), a vault opened for a while (Bitwarden,
+//! OpenBao). Each is billed (or open) while it runs, so the hub keeps it in
+//! the record (`IntegrationSessionRow`) and stops it when nobody will.
+//!
+//! - **Seen as it starts.** A Run Cloud `start_simulator` answered through
+//!   the hub's remote-MCP engine ([`crate::mcp_proxy`]) is kept `active`;
+//!   its `screenshot`s and actions are its activity, its MCP `image` blocks
+//!   its live frames, its `stop_simulator` its end. An Agent Browser run
+//!   with `-p browser-use` (`--provider browser-use`) starts a cloud
+//!   browser; that session's later runs are its activity, a screenshot
+//!   printed as base64 its frame, `close` its end. A local Agent Browser run
+//!   is never kept. A vault opens per lease in Inbox (NI-W4), never here.
+//! - **Reaped.** The leader's supervisor ([`Sessions::start`], respecting a
+//!   move's demotion: its tasks end with it) looks every
+//!   `PILL_SESSION_REAPER_MS` (15 s): a metered session idle past its idle
+//!   limit (`PILL_SESSION_IDLE_TTL_MS`, 15 min) or at its hard limit (60
+//!   min), and a vault at its time, is stopped. A thread archived or
+//!   removed stops its sessions at once; a turn that failed, or a thread
+//!   whose harness session ended (asleep or parked), stops its metered
+//!   ones. On start (and on taking the lead) every session still `stopping`
+//!   is stopped again, so a crash never leaks one.
+//! - **Stopped once.** One stop at a time per session; a provider that says
+//!   it is gone already (a 404, "not found") is a stop; anything else is
+//!   tried three times with a growing wait, then kept `teardown_failed`
+//!   with what it said, scrubbed. The member may stop it again.
+//! - **Never a secret.** No API key, OAuth token, vault token or CDP address
+//!   is kept, sent or logged: a vault's token is held in memory alone
+//!   ([`zeroize::Zeroizing`]) and wiped as it locks; addresses are kept
+//!   `https://` alone without their query ([`pill_proto::https_url`]).
+//! - **A live view in memory alone.** A Browser Use cloud browser's whole
+//!   live view (`https://live.browser-use.com/#wss=…`, or `?wss=…`: a
+//!   bearer credential for the viewer) is held here alone
+//!   ([`pill_proto::live_embed_url`], [`zeroize::Zeroizing`]), sent as it
+//!   arrives or changes to the screens that have its thread open
+//!   (`FeedFrame::IntegrationSessionLiveUrl`), read with its frames while
+//!   it runs, and wiped as its stop begins; its row keeps it without its
+//!   query. Agent Browser never prints its browser's (what a run prints is
+//!   a page's words), so the machine that keeps its key looks it up after
+//!   the run, where the hub asks
+//!   ([`Sessions::needs_agent_browser_live_view`]). A Browser Use Cloud
+//!   remote-MCP session (`run_session`,
+//!   `send_task`, `get_session`, `stop_session`) is supervised as an Agent
+//!   Browser one is. A Run Cloud simulator's signed viewer
+//!   (`https://ios-prod-20.run.cloud/?device=…&token=…`, its live H.264
+//!   stream) is held the same way: taken from `_meta["runcloud/viewerUrl"]`
+//!   by the remote-MCP engine before `_meta` is stripped from what the
+//!   caller reads, and asked for again when a screen says its token ran out
+//!   ([`Sessions::refresh_live_view_url`], paced, one ask at a time).
+//! - **Frames in memory.** The last [`INTEGRATION_SESSION_FRAMES_MOST`]
+//!   frames of each session, [`INTEGRATION_SESSION_FRAME_STORE_BYTES`] for
+//!   all, oldest let go first ([`FrameStore`]): read by
+//!   `Wanted::IntegrationSessionFrames`, each sent as it comes to the
+//!   screens that have its thread open (`FeedFrame::IntegrationPip`).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::time::Duration;
+
+use base64::Engine as _;
+use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunOutput, EXEC_OUTPUT_DEFAULT};
+use pill_proto::{
+    browser_use_viewer_url, browser_use_whole_viewer_url, https_url, pip_mime_ok, provider_session_id, run_cloud_viewer_url, session_error, session_label, AgentBrowserCall, CapabilityTier, Command, EventKind, IdGen, IntegrationPipFrameEvent, IntegrationProfileId, IntegrationProfileRow, IntegrationSessionEnd,
+    IntegrationSessionHeartbeat, IntegrationSessionId, IntegrationSessionKind, IntegrationSessionLiveUrlEvent, IntegrationSessionRow, IntegrationSessionState, IntegrationSessionStopReason, IntegrationSessionUpsert, IntegrationVaultLock, Millis, NodeId,
+    ProjectId, Thread, ThreadId, ThreadState, INTEGRATION_SESSION_FRAMES_MOST, INTEGRATION_SESSION_FRAME_STORE_BYTES, INTEGRATION_SESSION_HARD_TTL_MS, INTEGRATION_SESSION_IDLE_TTL_MS, INTEGRATION_SESSION_REAPER_MS,
+};
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::clock::Clock;
+use crate::connections::Detached;
+use crate::record::Record;
+use crate::way_in::WayIn;
+
+/// Run Cloud's catalog id.
+pub const RUN_CLOUD: &str = "run-cloud";
+/// Agent Browser's catalog id.
+pub const AGENT_BROWSER: &str = "agent-browser";
+/// Browser Use Cloud's hosted remote MCP's catalog id.
+pub const BROWSER_USE_CLOUD: &str = "browser-use-cloud";
+/// Bitwarden's catalog id: its vault is locked with `bw lock`.
+pub const BITWARDEN: &str = "bitwarden";
+
+/// How often a session's activity is written at most: what is done in
+/// between is counted with the next.
+pub const HEARTBEAT_EVERY_MS: Millis = 10_000;
+/// How many times a stop is tried before it is kept `teardown_failed`.
+pub const TEARDOWN_TRIES: u32 = 3;
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+// ------------------------------------------------------------------ config
+
+/// The supervisor's clock: how often it looks, and the limits it keeps.
+#[derive(Clone, Debug)]
+pub struct SessionConfig {
+    pub tick: Duration,
+    /// A cloud browser's idle and hard limits (and the default of any kind
+    /// with none of its own).
+    pub idle_ttl_ms: u64,
+    pub hard_ttl_ms: u64,
+    /// A Run Cloud simulator's, as Run Cloud's own: 5 minutes idle, 30 in
+    /// all.
+    pub run_cloud_idle_ttl_ms: u64,
+    pub run_cloud_hard_ttl_ms: u64,
+    /// The first wait between tries of a stop; each next one twice as long.
+    pub retry_base: Duration,
+    /// The first wait before a stop that failed (or could not reach its
+    /// provider) is tried again by the reaper; each next twice as long, up
+    /// to [`SessionConfig::retry_cap_ms`].
+    pub retry_later_ms: u64,
+    pub retry_cap_ms: u64,
+    /// The most bytes of pictures one read of a session's frames answers
+    /// with: its newest that fit.
+    pub reply_bytes: usize,
+}
+
+/// Run Cloud's own idle limit.
+pub const RUN_CLOUD_IDLE_TTL_MS: u64 = 5 * 60 * 1000;
+/// Run Cloud's own limit in all.
+pub const RUN_CLOUD_HARD_TTL_MS: u64 = 30 * 60 * 1000;
+/// The most bytes of pictures one read of frames answers with: 8 MiB.
+pub const FRAMES_REPLY_BYTES: usize = 8 * 1024 * 1024;
+
+impl Default for SessionConfig {
+    fn default() -> SessionConfig {
+        SessionConfig {
+            tick: Duration::from_millis(INTEGRATION_SESSION_REAPER_MS),
+            idle_ttl_ms: INTEGRATION_SESSION_IDLE_TTL_MS,
+            hard_ttl_ms: INTEGRATION_SESSION_HARD_TTL_MS,
+            run_cloud_idle_ttl_ms: RUN_CLOUD_IDLE_TTL_MS,
+            run_cloud_hard_ttl_ms: RUN_CLOUD_HARD_TTL_MS,
+            retry_base: Duration::from_millis(500),
+            retry_later_ms: 60_000,
+            retry_cap_ms: 30 * 60_000,
+            reply_bytes: FRAMES_REPLY_BYTES,
+        }
+    }
+}
+
+impl SessionConfig {
+    /// The defaults, each overridden by its variable where one is set:
+    /// `PILL_SESSION_REAPER_MS`, `PILL_SESSION_IDLE_TTL_MS`.
+    pub fn from_env() -> SessionConfig {
+        let ms = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0);
+        let mut config = SessionConfig::default();
+        if let Some(tick) = ms("PILL_SESSION_REAPER_MS") {
+            config.tick = Duration::from_millis(tick.max(100));
+        }
+        // Set, it holds for every kind, Run Cloud's too.
+        if let Some(idle) = ms("PILL_SESSION_IDLE_TTL_MS") {
+            config.idle_ttl_ms = idle;
+            config.run_cloud_idle_ttl_ms = idle;
+        }
+        config
+    }
+
+    /// A kind's idle and hard limits.
+    pub fn limits(&self, kind: IntegrationSessionKind) -> (u64, u64) {
+        match kind {
+            IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => (self.run_cloud_idle_ttl_ms, self.run_cloud_hard_ttl_ms),
+            _ => (self.idle_ttl_ms, self.hard_ttl_ms),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- teardown
+
+/// How a stop at a session's provider went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Teardown {
+    /// The provider stopped it.
+    Stopped,
+    /// The provider had it gone already (a 404, stopped before): a stop all
+    /// the same.
+    AlreadyGone,
+}
+
+/// Stops a session at its provider. Mocked in tests; the hub's own is
+/// [`HubTeardown`]. An error is what the provider said: tried again, and
+/// kept scrubbed after the last try.
+pub trait SessionTeardown: Send + Sync + 'static {
+    fn stop<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<Teardown, String>>;
+}
+
+/// Whether a provider's error message (its message alone, never a whole
+/// answer with its ids) says the session is gone already: a `404` as a
+/// word of its own, or a plain "not found", "no such", "does not exist",
+/// "already stopped". Never a bare "gone" (a server "gone away"), "not
+/// running" (yet) or "no active" (token).
+pub fn says_gone(message: &str) -> bool {
+    let said = message.to_ascii_lowercase();
+    let bytes = said.as_bytes();
+    let status = said.match_indices("404").any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_digit);
+        let after = bytes.get(at + 3).is_some_and(u8::is_ascii_digit);
+        !before && !after
+    });
+    status || ["not found", "no such", "does not exist", "doesn't exist", "already stopped", "already terminated", "already deleted", "already shut down"].iter().any(|w| said.contains(w))
+}
+
+/// Why a stop is tried again later, never kept failed: the machine that
+/// runs it is away, the hub or its engine is not up yet, the provider
+/// could not be reached or was too slow.
+pub fn retry_later(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    [" is away", "still starting", "not up yet", "hub is stopping", "took too long", "timed out", "connection refused", "connection reset"].iter().any(|w| said.contains(w))
+}
+
+/// The most times the reaper tries a stop that did not go through by
+/// itself, and for how long: after either it waits for the member's Stop.
+pub const AUTO_RETRIES_MOST: u32 = 8;
+pub const AUTO_RETRY_FOR_MS: Millis = 24 * 60 * 60 * 1000;
+
+/// What a stop says when the machine that keeps a session is no longer
+/// paired: nothing is left to stop it with.
+pub const NODE_GONE: &str = "the machine that keeps it is no longer paired";
+
+// ------------------------------------------------------------------ frames
+
+/// A session's last frames, in memory alone: at most
+/// [`INTEGRATION_SESSION_FRAMES_MOST`] each and `cap` bytes of pictures in
+/// all, the oldest of all let go first.
+pub struct FrameStore {
+    per: HashMap<IntegrationSessionId, VecDeque<IntegrationPipFrameEvent>>,
+    /// Every frame held, oldest first, by its session and number.
+    order: VecDeque<(IntegrationSessionId, u64)>,
+    bytes: usize,
+    cap: usize,
+    each: usize,
+}
+
+impl Default for FrameStore {
+    fn default() -> FrameStore {
+        FrameStore::new(INTEGRATION_SESSION_FRAME_STORE_BYTES, usize::from(INTEGRATION_SESSION_FRAMES_MOST))
+    }
+}
+
+impl FrameStore {
+    pub fn new(cap: usize, each: usize) -> FrameStore {
+        FrameStore { per: HashMap::new(), order: VecDeque::new(), bytes: 0, cap, each: each.max(1) }
+    }
+
+    /// Bytes of pictures held.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn push(&mut self, frame: IntegrationPipFrameEvent) {
+        let id = frame.session_id.clone();
+        self.bytes += frame.data_base64.len();
+        self.order.push_back((id.clone(), frame.seq));
+        let held = self.per.entry(id.clone()).or_default();
+        held.push_back(frame);
+        while held.len() > self.each {
+            if let Some(gone) = held.pop_front() {
+                self.bytes -= gone.data_base64.len();
+            }
+        }
+        while self.bytes > self.cap {
+            let Some((of, seq)) = self.order.pop_front() else { break };
+            let Some(held) = self.per.get_mut(&of) else { continue };
+            // Let go already, by its session's own limit.
+            if held.front().is_none_or(|first| first.seq != seq) {
+                continue;
+            }
+            if let Some(gone) = held.pop_front() {
+                self.bytes -= gone.data_base64.len();
+            }
+            if held.is_empty() {
+                self.per.remove(&of);
+            }
+        }
+        // What the order holds of frames let go is dropped as it reaches
+        // the front, and bounded here.
+        if self.order.len() > self.per.values().map(VecDeque::len).sum::<usize>() * 2 + 64 {
+            let per = &self.per;
+            self.order.retain(|(of, seq)| per.get(of).is_some_and(|held| held.iter().any(|f| f.seq == *seq)));
+        }
+    }
+
+    /// A session's last `limit` frames, oldest first.
+    pub fn last(&self, session: &IntegrationSessionId, limit: usize) -> Vec<IntegrationPipFrameEvent> {
+        let Some(held) = self.per.get(session) else { return Vec::new() };
+        let skip = held.len().saturating_sub(limit);
+        held.iter().skip(skip).cloned().collect()
+    }
+
+    pub fn forget(&mut self, session: &IntegrationSessionId) {
+        if let Some(held) = self.per.remove(session) {
+            self.bytes -= held.iter().map(|f| f.data_base64.len()).sum::<usize>();
+        }
+        self.order.retain(|(of, _)| of != session);
+    }
+}
+
+/// A picture's width and height from its header: PNG, JPEG or WebP. None
+/// when it says none.
+pub fn image_size(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    let be32 = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let be16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])));
+    let le16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+    match mime {
+        "image/png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") => Some((be32(16)?, be32(20)?)),
+        "image/jpeg" if bytes.starts_with(&[0xFF, 0xD8]) => {
+            let mut at = 2;
+            while at + 9 < bytes.len() {
+                if bytes[at] != 0xFF {
+                    at += 1;
+                    continue;
+                }
+                let marker = bytes[at + 1];
+                if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                    return Some((be16(at + 7)?, be16(at + 5)?));
+                }
+                at += 2 + usize::try_from(be16(at + 2)?).ok()?;
+            }
+            None
+        }
+        "image/webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => match bytes.get(12..16)? {
+            b"VP8X" => {
+                let b = bytes.get(24..30)?;
+                let w = u32::from_le_bytes([b[0], b[1], b[2], 0]) + 1;
+                let h = u32::from_le_bytes([b[3], b[4], b[5], 0]) + 1;
+                Some((w, h))
+            }
+            b"VP8 " => Some((le16(26)? & 0x3FFF, le16(28)? & 0x3FFF)),
+            b"VP8L" => {
+                let b = bytes.get(21..25)?;
+                let bits = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A live frame made from base64 picture data, when it may be sent: a
+/// picture's type, within [`pill_proto::cua::PIP_MAX_BASE64`], that reads.
+pub fn frame_of(session: &IntegrationSessionRow, seq: u64, at: Millis, mime: &str, data_base64: &str, action: Option<&str>, url: Option<&str>) -> Option<IntegrationPipFrameEvent> {
+    let mime = mime.trim().to_ascii_lowercase();
+    if !pip_mime_ok(&mime) || data_base64.is_empty() || data_base64.len() > pill_proto::cua::PIP_MAX_BASE64 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64.trim()).ok()?;
+    // A picture of its type, with a size: never other bytes called one.
+    let (width, height) = image_size(&mime, &bytes).filter(|(w, h)| *w > 0 && *h > 0)?;
+    Some(IntegrationPipFrameEvent {
+        session_id: session.id.clone(),
+        thread_id: session.thread_id.clone(),
+        kind: session.kind,
+        seq,
+        timestamp_ms: at,
+        mime_type: mime,
+        width,
+        height,
+        data_base64: data_base64.trim().to_owned(),
+        last_action_label: action.map(session_label).filter(|a| !a.is_empty()),
+        url: url.and_then(https_url),
+    })
+}
+
+// -------------------------------------------------------------- the store
+
+/// What the hub holds of a running session beyond its row: never written
+/// anywhere.
+#[derive(Default)]
+struct Live {
+    /// Its remote-MCP plan (Run Cloud), to stop it through the same engine.
+    plan: Option<crate::mcp_proxy::RemotePlan>,
+    /// A vault's integration, and its token, wiped as it locks.
+    vault: Option<String>,
+    secret: Option<Zeroizing<String>>,
+    /// When its activity was last written, and what is counted since.
+    beat_at: Millis,
+    frames_owed: u32,
+    /// The live address last written.
+    url: Option<String>,
+    /// The number of its last frame.
+    seq: u64,
+    /// A session's whole live view (a cloud browser's, a Run Cloud
+    /// simulator's signed viewer), its query kept (a bearer credential for
+    /// the viewer): never written anywhere, wiped as its stop begins.
+    live_view_url: Option<Zeroizing<String>>,
+    /// That live view's number: it grows with each change, seeded from the
+    /// hub's clock so it never goes back after a restart.
+    live_view_seq: u64,
+    /// When its live view was last asked for again
+    /// ([`Sessions::refresh_live_view_url`]), and whether an ask is out.
+    refresh_at: Option<Millis>,
+    refreshing: bool,
+    /// When a machine last looked this cloud browser's live view up
+    /// ([`Sessions::needs_agent_browser_live_view`]), and how many times in
+    /// a row it found none.
+    looked_up_at: Option<Millis>,
+    not_found: u32,
+}
+
+/// How many times in a row a cloud browser's live view is looked up for the
+/// asking; not found by then (a restricted key is never told one), once
+/// every [`LOOKUP_EVERY_MS`].
+const LOOKUPS_AT_ONCE: u32 = 3;
+/// How long a live view that is held, or was not found, is left before a
+/// run looks it up again.
+pub const LOOKUP_EVERY_MS: i64 = 60_000;
+
+/// A running session's key: its integration, thread and provider id.
+type SessionKey = (String, Option<ThreadId>, String);
+
+/// What the supervisor is told by the record as it changes.
+#[derive(Clone, Debug, PartialEq)]
+enum Hint {
+    /// A thread ended this way: its sessions (its metered ones alone,
+    /// unless it was archived) are stopped.
+    Thread(ThreadId, IntegrationSessionStopReason),
+    /// The member stopped this session.
+    Stop(IntegrationSessionId),
+    /// Something changed that a pass should look at.
+    Look,
+}
+
+/// A session that started, as [`Sessions::started`] keeps it.
+pub struct Started<'a> {
+    pub kind: IntegrationSessionKind,
+    pub integration: &'a str,
+    pub thread: Option<&'a ThreadId>,
+    pub project: Option<ProjectId>,
+    pub profile: Option<IntegrationProfileId>,
+    pub node: Option<NodeId>,
+    pub provider_id: &'a str,
+    pub label: &'a str,
+    pub live_url: Option<&'a str>,
+    pub expires_at: Option<Millis>,
+}
+
+/// Reads a picture a run saved on a machine ([`Sessions::agent_browser_ran`]:
+/// Agent Browser's `screenshot` writes a file): its type and base64, when
+/// it is a picture within `most` bytes. Mocked in tests; the hub's own is
+/// [`HubFiles`].
+pub trait SavedPictures: Send + Sync + 'static {
+    fn read<'a>(&'a self, node: &'a NodeId, thread: &'a ThreadId, path: &'a str, most: u64) -> BoxFuture<'a, Result<Option<(String, String)>, String>>;
+}
+
+/// A remote-MCP call answered, waiting its turn to be read
+/// ([`Sessions::run_cloud_enqueue`], [`Sessions::browser_use_cloud_enqueue`]).
+struct RunCloudCall {
+    thread: ThreadId,
+    plan: crate::mcp_proxy::RemotePlan,
+    message: Value,
+    answer: Value,
+    /// A Run Cloud simulator's signed viewer, taken from the answer before
+    /// its `_meta` was stripped ([`crate::mcp_proxy::run_cloud_viewer_in`]).
+    live_url: Option<Zeroizing<String>>,
+}
+
+/// Asks a session's provider how it stands, for its live view again: a Run
+/// Cloud simulator's `get_simulator` through the hub's remote-MCP engine,
+/// its answer and the signed viewer taken from its `_meta`. Mocked in
+/// tests; the hub's own is [`HubTeardown`].
+pub trait LiveViewSource: Send + Sync + 'static {
+    fn get_simulator<'a>(&'a self, session: &'a IntegrationSessionRow, plan: Option<crate::mcp_proxy::RemotePlan>) -> BoxFuture<'a, LiveViewAsked>;
+}
+
+/// What [`LiveViewSource::get_simulator`] gives: the provider's answer and
+/// the signed viewer its `_meta` carried, or why it could not be asked.
+pub type LiveViewAsked = Result<(Value, Option<Zeroizing<String>>), String>;
+
+/// How long a session's live view is not asked for again, whoever asks.
+pub const LIVE_VIEW_REFRESH_EVERY_MS: Millis = 15_000;
+
+/// How an ask for a session's live view again went
+/// ([`Sessions::refresh_live_view_url`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveViewRefresh {
+    /// A fresh viewer: held and sent to the screens.
+    Renewed,
+    /// Asked, and nothing new came.
+    Unchanged,
+    /// Asked within the last [`LIVE_VIEW_REFRESH_EVERY_MS`], or an ask is
+    /// out: not asked again.
+    Paced,
+    /// The provider says it ended: kept stopped, its view wiped.
+    Ended,
+    /// Not a session whose view is asked for (not Run Cloud's, not
+    /// running), or the provider could not be asked.
+    NotAsked,
+}
+
+/// Lets go of a session's ask for its live view however it ends.
+struct OneRefresh<'a> {
+    sessions: &'a Sessions,
+    id: IntegrationSessionId,
+}
+
+impl Drop for OneRefresh<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = self.sessions.live().get_mut(&self.id) {
+            live.refreshing = false;
+        }
+    }
+}
+
+/// The hub's metered sessions: their rows written as they start, run and
+/// stop, their frames held, and the supervisor that reaps them.
+pub struct Sessions {
+    record: Record,
+    lines: crate::clients::Lines,
+    clock: Arc<dyn Clock>,
+    config: SessionConfig,
+    frames: Mutex<FrameStore>,
+    live: Mutex<HashMap<IntegrationSessionId, Live>>,
+    /// Running sessions by their integration, thread and provider id.
+    index: Mutex<HashMap<SessionKey, IntegrationSessionId>>,
+    /// Stops under way, one per session.
+    stopping: Mutex<HashSet<IntegrationSessionId>>,
+    /// Stops to try again: how many were tried, and not before when.
+    retries: Mutex<HashMap<IntegrationSessionId, Retry>>,
+    teardown: OnceLock<Arc<dyn SessionTeardown>>,
+    pictures: OnceLock<Arc<dyn SavedPictures>>,
+    live_source: OnceLock<Arc<dyn LiveViewSource>>,
+    run_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
+    browser_use_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
+    hints: Mutex<Vec<Hint>>,
+    woken: tokio::sync::Notify,
+    ids: Mutex<IdGen>,
+    next: AtomicU64,
+}
+
+/// A stop that did not go through: how many tries, not before when, and
+/// since when.
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    tries: u32,
+    next_at: Millis,
+    since: Millis,
+}
+
+/// Holds a session's one stop under way; let go as it ends.
+struct OneStop<'a> {
+    sessions: &'a Sessions,
+    id: IntegrationSessionId,
+}
+
+impl Drop for OneStop<'_> {
+    fn drop(&mut self) {
+        self.sessions.stopping.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+    }
+}
+
+/// Wipes every vault's token when the supervisor ends: a move's demotion
+/// aborts it, and a copy that no longer leads holds none.
+struct WipeOnEnd(Arc<Sessions>);
+
+impl Drop for WipeOnEnd {
+    fn drop(&mut self) {
+        self.0.wipe_secrets();
+    }
+}
+
+impl Sessions {
+    pub fn new(record: Record, lines: crate::clients::Lines, clock: Arc<dyn Clock>, config: SessionConfig) -> Arc<Sessions> {
+        Arc::new(Sessions {
+            record,
+            lines,
+            clock,
+            config,
+            frames: Mutex::default(),
+            live: Mutex::default(),
+            index: Mutex::default(),
+            stopping: Mutex::default(),
+            retries: Mutex::default(),
+            teardown: OnceLock::new(),
+            pictures: OnceLock::new(),
+            live_source: OnceLock::new(),
+            run_cloud: OnceLock::new(),
+            browser_use_cloud: OnceLock::new(),
+            hints: Mutex::default(),
+            woken: tokio::sync::Notify::new(),
+            ids: Mutex::new(IdGen::new()),
+            next: AtomicU64::new(0),
+        })
+    }
+
+    /// What stops a session at its provider. The first one set stays.
+    pub fn set_teardown(&self, teardown: Arc<dyn SessionTeardown>) {
+        let _ = self.teardown.set(teardown);
+    }
+
+    /// What reads a screenshot a run saved on its machine. The first one
+    /// set stays.
+    pub fn set_pictures(&self, pictures: Arc<dyn SavedPictures>) {
+        let _ = self.pictures.set(pictures);
+    }
+
+    /// What asks a session's provider for its live view again. The first
+    /// one set stays.
+    pub fn set_live_source(&self, source: Arc<dyn LiveViewSource>) {
+        let _ = self.live_source.set(source);
+    }
+
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
+    }
+
+    fn command_id(&self, what: &str, session: &IntegrationSessionId) -> String {
+        format!("ise-{what}-{session}-{}-{}", self.clock.now(), self.next.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    fn new_id(&self) -> IntegrationSessionId {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner).id(self.clock.now())
+    }
+
+    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<IntegrationSessionId, Live>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn index(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, IntegrationSessionId>> {
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn row(&self, id: &IntegrationSessionId) -> Option<IntegrationSessionRow> {
+        let id = id.clone();
+        self.record.read(move |store| store.find::<IntegrationSessionRow>(id.as_str())).await.ok().flatten()
+    }
+
+    /// The sessions still running or owing a stop, read through the
+    /// record's index on their state: never an ended one.
+    async fn rows(&self) -> Vec<IntegrationSessionRow> {
+        match self.record.read(|store| store.live_integration_sessions()).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("pill-hub: the integration sessions were not read: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// A session's last frames, oldest first: `limit` of them, at most
+    /// [`INTEGRATION_SESSION_FRAMES_MOST`], and its newest that fit
+    /// [`SessionConfig::reply_bytes`] (always one).
+    pub fn frames(&self, session: &IntegrationSessionId, limit: Option<u16>) -> Vec<IntegrationPipFrameEvent> {
+        let limit = limit.unwrap_or(INTEGRATION_SESSION_FRAMES_MOST).clamp(1, INTEGRATION_SESSION_FRAMES_MOST);
+        let held = self.frames.lock().unwrap_or_else(PoisonError::into_inner).last(session, usize::from(limit));
+        let mut bytes = 0usize;
+        let mut kept: Vec<IntegrationPipFrameEvent> = Vec::new();
+        for frame in held.into_iter().rev() {
+            bytes += frame.data_base64.len();
+            if !kept.is_empty() && bytes > self.config.reply_bytes {
+                break;
+            }
+            kept.push(frame);
+        }
+        kept.reverse();
+        kept
+    }
+
+    /// Bytes of frames held for every session.
+    pub fn frame_bytes(&self) -> usize {
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).bytes()
+    }
+
+    /// Wipes every vault's token and every cloud browser's live view held
+    /// here.
+    pub fn wipe_secrets(&self) {
+        for live in self.live().values_mut() {
+            live.secret.take();
+            live.live_view_url.take();
+        }
+    }
+
+    /// A running session's whole live view (a cloud browser's, a Run Cloud
+    /// simulator's signed viewer), and its number: from the hub's memory
+    /// alone. None once its stop has begun.
+    pub fn live_view_url(&self, session: &IntegrationSessionId) -> Option<(u64, String)> {
+        if self.stopping_now(session) {
+            return None;
+        }
+        let live = self.live();
+        let held = live.get(session)?;
+        held.live_view_url.as_ref().map(|url| (held.live_view_seq, url.as_str().to_owned()))
+    }
+
+    /// Whether [`Sessions::live_view_url`] gives one, no copy of it made.
+    pub fn has_live_view(&self, session: &IntegrationSessionId) -> bool {
+        !self.stopping_now(session) && self.live().get(session).is_some_and(|held| held.live_view_url.is_some())
+    }
+
+    /// A session's live view (a cloud browser's, a Run Cloud simulator's
+    /// signed viewer) as it arrives or changes: held in memory alone
+    /// ([`pill_proto::live_embed_url`]: its query kept) and sent to the screens that
+    /// have its thread open. Never for one no longer running. Whether it
+    /// changed.
+    ///
+    /// Held to the session's own provider: a Run Cloud simulator takes Run
+    /// Cloud's signed viewer alone, a cloud browser Browser Use's viewer
+    /// alone, a vault none. A page a cloud browser reads can never pass off
+    /// a simulator's viewer (one an attacker holds) as the browser's.
+    async fn live_view(&self, row: &IntegrationSessionRow, raw: Option<&str>) -> bool {
+        let accept: fn(&str) -> Option<String> = match row.kind {
+            IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_viewer_url,
+            IntegrationSessionKind::BrowserUseCloud => browser_use_viewer_url,
+            IntegrationSessionKind::VaultUnlock => return false,
+        };
+        let Some(url) = raw.and_then(accept).map(Zeroizing::new) else { return false };
+        // `row` was read before whatever was waited on since: one that ended
+        // meanwhile is never given a live view again.
+        if !self.still_active(&row.id).await {
+            return false;
+        }
+        let event = {
+            let mut live = self.live();
+            let entry = live.entry(row.id.clone()).or_default();
+            if entry.live_view_url.as_ref() == Some(&url) {
+                return false;
+            }
+            // Seeded from the clock, so a hub started anew never counts under
+            // what a screen heard from it before.
+            let now = u64::try_from(self.clock.now()).unwrap_or(0);
+            entry.live_view_seq = entry.live_view_seq.saturating_add(1).max(now);
+            entry.live_view_url = Some(url.clone());
+            IntegrationSessionLiveUrlEvent { session_id: row.id.clone(), thread_id: row.thread_id.clone(), seq: entry.live_view_seq, live_url: url.as_str().to_owned() }
+        };
+        self.lines.integration_session_live_url(&event);
+        // The copy sent is wiped as it drops.
+        drop(Zeroizing::new(event.live_url));
+        true
+    }
+
+    /// Whether a session runs now, as its row says, and its stop has not
+    /// begun.
+    async fn still_active(&self, id: &IntegrationSessionId) -> bool {
+        self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active) && !self.stopping_now(id)
+    }
+
+    fn wipe_live_view(&self, id: &IntegrationSessionId) {
+        if let Some(live) = self.live().get_mut(id) {
+            live.live_view_url.take();
+        }
+    }
+
+    fn wipe_secret(&self, id: &IntegrationSessionId) {
+        if let Some(live) = self.live().get_mut(id) {
+            live.secret.take();
+        }
+    }
+
+    fn wipe_vault(&self, integration: &str) {
+        for live in self.live().values_mut().filter(|live| live.vault.as_deref() == Some(integration)) {
+            live.secret.take();
+        }
+    }
+
+    // ------------------------------------------------------------ started
+
+    /// Keeps a session the hub saw start: its row (or, for one still
+    /// running, its activity), with the thread's project. Its id. One
+    /// whose row no longer runs (stopping, failed, ended) is never
+    /// written into again: the new one gets an id of its own.
+    pub async fn started(&self, started: Started<'_>) -> Result<IntegrationSessionId, String> {
+        let Started { kind, integration, thread, project, profile, node, provider_id, label, live_url, expires_at } = started;
+        let provider = provider_session_id(provider_id);
+        let key = (integration.to_owned(), thread.cloned(), provider.clone());
+        let indexed = self.index().get(&key).cloned();
+        let known = match indexed {
+            // An Agent Browser session's name is its machine's and its
+            // profile's own: the same name elsewhere is another browser.
+            _ if integration == AGENT_BROWSER => match (thread, &node) {
+                (Some(thread), Some(host)) => self.held_browser(thread, profile.as_ref(), host, &provider, indexed).await.map(|row| row.id),
+                _ => None,
+            },
+            Some(id) => self.row(&id).await.filter(|row| row.state == IntegrationSessionState::Active).map(|row| row.id),
+            None if !provider.is_empty() => self.find(integration, thread, &provider).await.map(|row| row.id),
+            None => None,
+        };
+        let id = known.clone().unwrap_or_else(|| self.new_id());
+        let project: Option<ProjectId> = match (project, thread) {
+            (Some(project), _) => Some(project),
+            (None, Some(thread)) => {
+                let of = thread.clone();
+                self.record.read(move |store| Ok(store.find::<Thread>(of.as_str())?.and_then(|t| t.project))).await.ok().flatten()
+            }
+            (None, None) => None,
+        };
+        let (idle_ttl_ms, hard_ttl_ms) = self.config.limits(kind);
+        let expires_at = if kind.metered() { Some(expires_at.unwrap_or_else(|| self.clock.now().saturating_add(i64::try_from(hard_ttl_ms).unwrap_or(i64::MAX)))) } else { expires_at };
+        let upsert = IntegrationSessionUpsert {
+            session_id: id.clone(),
+            kind,
+            integration_id: integration.to_owned(),
+            profile_id: profile,
+            thread_id: thread.cloned(),
+            project_id: project,
+            node_id: node,
+            provider_session_id: provider.clone(),
+            label: label.to_owned(),
+            live_url: live_url.map(str::to_owned),
+            idle_ttl_ms: Some(idle_ttl_ms),
+            expires_at,
+        };
+        self.record.hub(self.command_id("upsert", &id), Command::HubIntegrationSessionUpsert(upsert)).await.map_err(|err| err.to_string())?;
+        if !provider.is_empty() {
+            self.index().insert(key, id.clone());
+        }
+        let now = self.clock.now();
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        if known.is_none() {
+            entry.beat_at = now;
+            entry.url = live_url.and_then(https_url);
+        }
+        Ok(id)
+    }
+
+    /// A running session of `integration` with this provider id, of
+    /// `thread`, as the record keeps it.
+    async fn find(&self, integration: &str, thread: Option<&ThreadId>, provider: &str) -> Option<IntegrationSessionRow> {
+        let rows = self.rows().await;
+        rows.into_iter().find(|row| row.state == IntegrationSessionState::Active && row.integration_id == integration && row.provider_session_id == provider && row.thread_id.as_ref() == thread)
+    }
+
+    /// The running sessions of `integration` of `thread`.
+    async fn active_of(&self, integration: &str, thread: &ThreadId) -> Vec<IntegrationSessionRow> {
+        self.rows().await.into_iter().filter(|row| row.state == IntegrationSessionState::Active && row.integration_id == integration && row.thread_id.as_ref() == Some(thread)).collect()
+    }
+
+    /// Something was done with a session: written at most every
+    /// [`HEARTBEAT_EVERY_MS`], with the frames counted since; at once only
+    /// for a live address it did not have.
+    pub async fn touched(&self, id: &IntegrationSessionId, frames: u32, live_url: Option<&str>) {
+        let now = self.clock.now();
+        let url = live_url.and_then(https_url);
+        let (owed, url) = {
+            let mut live = self.live();
+            let entry = live.entry(id.clone()).or_default();
+            entry.frames_owed = entry.frames_owed.saturating_add(frames);
+            let new_url = url.filter(|url| entry.url.as_ref() != Some(url));
+            if new_url.is_none() && now.saturating_sub(entry.beat_at) < HEARTBEAT_EVERY_MS {
+                return;
+            }
+            entry.beat_at = now;
+            if let Some(url) = &new_url {
+                entry.url = Some(url.clone());
+            }
+            (std::mem::take(&mut entry.frames_owed), new_url)
+        };
+        let beat = IntegrationSessionHeartbeat { session_id: id.clone(), frames: owed, live_url: url };
+        if let Err(err) = self.record.hub(self.command_id("beat", id), Command::HubIntegrationSessionHeartbeat(beat)).await {
+            eprintln!("pill-hub: an integration session's activity was not kept: {err}");
+        }
+    }
+
+    /// A frame of a session: held, sent to the screens that have its thread
+    /// open, and counted as its activity. Whether it was a picture that
+    /// could be sent.
+    pub async fn frame(&self, session: &IntegrationSessionRow, mime: &str, data_base64: &str, action: Option<&str>, url: Option<&str>) -> bool {
+        let seq = {
+            let mut live = self.live();
+            let entry = live.entry(session.id.clone()).or_default();
+            entry.seq = entry.seq.max(u64::from(session.frame_count)) + 1;
+            entry.seq
+        };
+        let Some(frame) = frame_of(session, seq, self.clock.now(), mime, data_base64, action, url) else { return false };
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
+        self.lines.integration_pip(&frame);
+        self.touched(&session.id, 1, None).await;
+        true
+    }
+
+    /// A session its agent or its provider stopped itself: kept stopped,
+    /// with nothing more to stop.
+    pub async fn ended_by_agent(&self, id: &IntegrationSessionId, reason: IntegrationSessionStopReason) {
+        let Some(_one) = self.one_stop(id) else { return };
+        self.unindex(id);
+        let end = IntegrationSessionEnd { session_id: id.clone(), state: IntegrationSessionState::Stopped, reason: Some(reason), error: None };
+        if let Err(err) = self.record.hub(self.command_id("ended", id), Command::HubIntegrationSessionStop(end)).await {
+            eprintln!("pill-hub: an integration session's end was not kept: {err}");
+        }
+        self.forget(id);
+    }
+
+    /// Lets go of what the hub held of an ended session: its token wiped,
+    /// its plan, its index entry and its frames (the strip of a stopped
+    /// session is not kept).
+    fn forget(&self, id: &IntegrationSessionId) {
+        if let Some(mut live) = self.live().remove(id) {
+            // Wiped as it drops ([`Zeroizing`]).
+            live.secret.take();
+            live.live_view_url.take();
+        }
+        self.unindex(id);
+        self.retries.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).forget(id);
+    }
+
+    /// A session no longer found by its provider's id: its stop has begun,
+    /// and a new one of the same id is a new session.
+    fn unindex(&self, id: &IntegrationSessionId) {
+        self.index().retain(|_, of| of != id);
+    }
+
+    fn one_stop(&self, id: &IntegrationSessionId) -> Option<OneStop<'_>> {
+        self.stopping.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone()).then(|| OneStop { sessions: self, id: id.clone() })
+    }
+
+    /// Whether a stop of this session is under way.
+    pub fn stopping_now(&self, id: &IntegrationSessionId) -> bool {
+        self.stopping.lock().unwrap_or_else(PoisonError::into_inner).contains(id)
+    }
+
+    /// A stop to try again later: not before the wait its tries so far
+    /// earned, from [`SessionConfig::retry_later_ms`] doubling to
+    /// [`SessionConfig::retry_cap_ms`].
+    fn try_later(&self, id: &IntegrationSessionId) {
+        let now = self.clock.now();
+        let mut retries = self.retries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = retries.entry(id.clone()).or_insert(Retry { tries: 0, next_at: now, since: now });
+        entry.tries = entry.tries.saturating_add(1);
+        let wait = self.config.retry_later_ms.saturating_mul(1u64 << entry.tries.saturating_sub(1).min(20)).min(self.config.retry_cap_ms);
+        entry.next_at = now.saturating_add(i64::try_from(wait).unwrap_or(i64::MAX));
+    }
+
+    /// Whether the reaper has tried a stop all it may by itself
+    /// ([`AUTO_RETRIES_MOST`] times, or for [`AUTO_RETRY_FOR_MS`]).
+    fn retries_spent(&self, id: &IntegrationSessionId, now: Millis) -> bool {
+        self.retries.lock().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|retry| retry.tries >= AUTO_RETRIES_MOST || now.saturating_sub(retry.since) >= AUTO_RETRY_FOR_MS)
+    }
+
+    /// Whether a stop that did not go through may be tried again by the
+    /// reaper now: its wait over, its tries not spent.
+    fn retry_due(&self, id: &IntegrationSessionId, now: Millis) -> bool {
+        !self.retries_spent(id, now) && self.retries.lock().unwrap_or_else(PoisonError::into_inner).get(id).is_none_or(|retry| now >= retry.next_at)
+    }
+
+    /// Whether a stop of this session already failed in this hub's life.
+    fn failed_before(&self, id: &IntegrationSessionId) -> bool {
+        self.retries.lock().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|retry| retry.tries > 0)
+    }
+
+    // --------------------------------------------------------- the reaper
+
+    /// Stops a session at its provider, once at a time: `stopping`, then
+    /// `stopped` (asked) or `reaped` (the hub's own). A provider away or out
+    /// of reach leaves it `stopping`, tried again later; one that refused
+    /// after [`TEARDOWN_TRIES`] makes it `teardown_failed`, tried again later
+    /// too. A vault is locked in the record whatever its machine says.
+    pub async fn finish(&self, id: IntegrationSessionId, reason: IntegrationSessionStopReason) {
+        self.finish_as(id, reason, false).await;
+    }
+
+    /// [`Sessions::finish`] for the member's own Stop (`asked`): one whose
+    /// stop failed before and fails again ends `stopped` with what its
+    /// provider said, never back to `teardown_failed`: the member said it
+    /// is over.
+    pub async fn finish_asked(&self, id: IntegrationSessionId) {
+        self.finish_as(id, IntegrationSessionStopReason::Manual, true).await;
+    }
+
+    async fn finish_as(&self, id: IntegrationSessionId, reason: IntegrationSessionStopReason, asked: bool) {
+        let Some(_one) = self.one_stop(&id) else { return };
+        let Some(row) = self.row(&id).await else { return };
+        if row.state.ended() {
+            self.forget(&id);
+            return;
+        }
+        // From here, a new start of the same provider id is a new session,
+        // and its live view is shown no more.
+        self.unindex(&id);
+        self.wipe_live_view(&id);
+        let reason = match row.state {
+            IntegrationSessionState::Stopping | IntegrationSessionState::TeardownFailed => row.stop_reason.unwrap_or(reason),
+            IntegrationSessionState::Active | IntegrationSessionState::Stopped | IntegrationSessionState::Reaped => reason,
+        };
+        if row.state != IntegrationSessionState::Stopping {
+            let begin = IntegrationSessionEnd { session_id: id.clone(), state: IntegrationSessionState::Stopping, reason: Some(reason), error: None };
+            if let Err(err) = self.record.hub(self.command_id("stopping", &id), Command::HubIntegrationSessionStop(begin)).await {
+                eprintln!("pill-hub: an integration session's stop was not begun: {err}");
+                return;
+            }
+        }
+        let vault = row.kind == IntegrationSessionKind::VaultUnlock;
+        // The member's Stop of one whose stop failed before (its error kept
+        // by the record as it was asked, or failed in this hub's life).
+        let gives_up = asked && (row.error.is_some() || self.failed_before(&id));
+        // A vault's token goes first, whatever comes after.
+        if vault {
+            self.wipe_secret(&id);
+        }
+        let outcome = match self.tear_down(&row).await {
+            // The machine that held it is gone: a member's Stop ends it
+            // cleanly, as nothing is left to stop it with.
+            Err(said) if said == NODE_GONE && reason == IntegrationSessionStopReason::Manual => Ok(Teardown::AlreadyGone),
+            other => other,
+        };
+        let lock = |session: Option<IntegrationSessionId>| Command::HubIntegrationVaultLock(IntegrationVaultLock { integration_id: row.integration_id.clone(), session_id: session, reason: Some(reason) });
+        let done = match outcome {
+            Ok(_) if vault => lock(Some(id.clone())),
+            Ok(_) => {
+                let state = if reason.reaps() { IntegrationSessionState::Reaped } else { IntegrationSessionState::Stopped };
+                Command::HubIntegrationSessionStop(IntegrationSessionEnd { session_id: id.clone(), state, reason: Some(reason), error: None })
+            }
+            Err(said) => {
+                // Locked in the record all the same: nothing reads it open.
+                if vault {
+                    if let Err(err) = self.record.hub(self.command_id("lock", &id), lock(None)).await {
+                        eprintln!("pill-hub: a vault was not locked: {err}");
+                    }
+                }
+                self.try_later(&id);
+                if gives_up {
+                    // Ended: what its provider last said is kept, scrubbed.
+                    Command::HubIntegrationSessionStop(IntegrationSessionEnd { session_id: id.clone(), state: IntegrationSessionState::Stopped, reason: Some(reason), error: Some(session_error(&said)) })
+                } else if retry_later(&said) && !self.retries_spent(&id, self.clock.now()) {
+                    // Still `stopping`: the reaper tries it again when its
+                    // machine is back.
+                    return;
+                } else {
+                    Command::HubIntegrationSessionStop(IntegrationSessionEnd { session_id: id.clone(), state: IntegrationSessionState::TeardownFailed, reason: Some(reason), error: Some(session_error(&said)) })
+                }
+            }
+        };
+        let ended = !matches!(&done, Command::HubIntegrationSessionStop(end) if end.state == IntegrationSessionState::TeardownFailed);
+        if let Err(err) = self.record.hub(self.command_id("end", &id), done).await {
+            eprintln!("pill-hub: an integration session's stop was not kept: {err}");
+        }
+        if ended {
+            self.forget(&id);
+        }
+    }
+
+    /// The stop at its provider, tried [`TEARDOWN_TRIES`] times with a
+    /// growing wait. What counts as gone already is the teardown's own to
+    /// say ([`Teardown::AlreadyGone`]), from its provider's status: never
+    /// read from an error's words here.
+    async fn tear_down(&self, row: &IntegrationSessionRow) -> Result<Teardown, String> {
+        let Some(teardown) = self.teardown.get().cloned() else { return Err("the hub is still starting".into()) };
+        let mut last = String::new();
+        for attempt in 0..TEARDOWN_TRIES {
+            if attempt > 0 {
+                tokio::time::sleep(self.config.retry_base * 2u32.saturating_pow(attempt - 1)).await;
+            }
+            match teardown.stop(row).await {
+                Ok(done) => return Ok(done),
+                // Nothing a second try right away changes.
+                Err(said) if said == NODE_GONE => return Err(said),
+                Err(said) => last = said,
+            }
+        }
+        Err(last)
+    }
+
+    /// What is due a stop now, and why: an active session at its limit or
+    /// whose thread ended ([`decide`]); one still `stopping` (a restart's,
+    /// or one whose provider was out of reach) or `teardown_failed`, once
+    /// its wait to be tried again is over. Running ones are indexed again
+    /// by their provider's id (after a restart, the index is empty).
+    async fn due(&self) -> Vec<(IntegrationSessionId, IntegrationSessionStopReason)> {
+        let rows = self.rows().await;
+        {
+            let mut index = self.index();
+            for row in rows.iter().filter(|row| row.state == IntegrationSessionState::Active && !row.provider_session_id.is_empty()) {
+                index.entry((row.integration_id.clone(), row.thread_id.clone(), row.provider_session_id.clone())).or_insert_with(|| row.id.clone());
+            }
+        }
+        let threads: Vec<ThreadId> = rows.iter().filter_map(|row| row.thread_id.clone()).collect();
+        let states: HashMap<ThreadId, Option<ThreadState>> = match self
+            .record
+            .read(move |store| {
+                let mut found = HashMap::new();
+                for thread in threads {
+                    let state = store.find::<Thread>(thread.as_str())?.map(|t| t.state);
+                    found.insert(thread, state);
+                }
+                Ok(found)
+            })
+            .await
+        {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!("pill-hub: the threads of integration sessions were not read: {err}");
+                HashMap::new()
+            }
+        };
+        let now = self.clock.now();
+        let mut due = Vec::new();
+        for row in rows {
+            let reason = match row.state {
+                IntegrationSessionState::Stopping | IntegrationSessionState::TeardownFailed => {
+                    (!self.stopping_now(&row.id) && self.retry_due(&row.id, now)).then(|| row.stop_reason.unwrap_or(IntegrationSessionStopReason::HubRecovery))
+                }
+                // A thread whose row was not read is left to the next look.
+                IntegrationSessionState::Active => match &row.thread_id {
+                    Some(thread) => match states.get(thread) {
+                        Some(state) => decide(&row, Some(*state), now),
+                        None => None,
+                    },
+                    None => decide(&row, None, now),
+                },
+                IntegrationSessionState::Stopped | IntegrationSessionState::Reaped => None,
+            };
+            if let Some(reason) = reason {
+                due.push((row.id, reason));
+            }
+        }
+        due
+    }
+
+    /// One look now: what is due is stopped, and waited for. For tests and
+    /// for a caller that wants it done.
+    pub async fn reap_now(&self) -> usize {
+        let due = self.due().await;
+        let count = due.len();
+        futures_util::future::join_all(due.into_iter().map(|(id, reason)| self.finish(id, reason))).await;
+        count
+    }
+
+    /// Every session still owed a stop as the hub starts (or takes the
+    /// lead), stopped, and waited for: [`Sessions::reap_now`].
+    pub async fn recover_now(&self) -> usize {
+        self.reap_now().await
+    }
+
+    /// What the record says that bears on sessions: a thread archived,
+    /// removed, crashed or settled, the member's Stop, a vault locked. A
+    /// vault's token is wiped here, at once, as its Lock or Stop is kept.
+    pub fn hear(&self, events: &[pill_proto::Event]) {
+        let mut said = Vec::new();
+        for event in events {
+            let thread = || event.row.id.parse::<ThreadId>().ok();
+            let hint = match event.kind {
+                EventKind::ThreadArchived | EventKind::ThreadRemoved => thread().map(|t| Hint::Thread(t, IntegrationSessionStopReason::ThreadArchived)),
+                EventKind::TurnEnded if event.detail.get("how").and_then(Value::as_str) == Some("failed") => thread().map(|t| Hint::Thread(t, IntegrationSessionStopReason::ThreadCrashed)),
+                EventKind::ThreadSettled => Some(Hint::Look),
+                EventKind::IntegrationSessionStopAsked => event.row.id.parse::<IntegrationSessionId>().ok().map(|id| {
+                    self.wipe_secret(&id);
+                    self.wipe_live_view(&id);
+                    Hint::Stop(id)
+                }),
+                EventKind::IntegrationVaultLocked => {
+                    if let Some(id) = event.detail.get("session").and_then(Value::as_str).and_then(|id| id.parse::<IntegrationSessionId>().ok()) {
+                        self.wipe_secret(&id);
+                    }
+                    if let Some(integration) = event.detail.get("integration_id").and_then(Value::as_str) {
+                        self.wipe_vault(integration);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                said.push(hint);
+            }
+        }
+        if !said.is_empty() {
+            self.hints.lock().unwrap_or_else(PoisonError::into_inner).extend(said);
+            self.woken.notify_one();
+        }
+    }
+
+    /// Tells [`Sessions::hear`] what the record says from now on.
+    pub fn listen(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.record.subscribe(move |events| {
+            if let Some(sessions) = weak.upgrade() {
+                sessions.hear(events);
+            }
+        });
+    }
+
+    /// The leader's supervisor: every session owed a stop recovered first,
+    /// then a look every tick and as the record says. Its stops end with
+    /// it, and every vault's token is wiped, when a demotion aborts it.
+    pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        self.listen();
+        let sessions = self.clone();
+        tokio::spawn(async move {
+            let _wipe = WipeOnEnd(sessions.clone());
+            let under_way = Detached::default();
+            sessions.pass(&under_way).await;
+            let mut every = tokio::time::interval(sessions.config.tick);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            every.tick().await;
+            loop {
+                tokio::select! {
+                    _ = every.tick() => sessions.pass(&under_way).await,
+                    _ = sessions.woken.notified() => sessions.hinted(&under_way).await,
+                }
+            }
+        })
+    }
+
+    async fn pass(self: &Arc<Self>, under_way: &Detached) {
+        for (id, reason) in self.due().await {
+            if self.stopping_now(&id) {
+                continue;
+            }
+            let sessions = self.clone();
+            under_way.spawn(async move { sessions.finish(id, reason).await });
+        }
+    }
+
+    async fn hinted(self: &Arc<Self>, under_way: &Detached) {
+        let hints: Vec<Hint> = std::mem::take(&mut *self.hints.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut look = false;
+        for hint in hints {
+            match hint {
+                Hint::Stop(id) => {
+                    let sessions = self.clone();
+                    under_way.spawn(async move { sessions.finish_asked(id).await });
+                }
+                Hint::Thread(thread, reason) => {
+                    for row in self.rows().await.into_iter().filter(|row| row.state == IntegrationSessionState::Active && row.thread_id.as_ref() == Some(&thread)) {
+                        // A failed turn stops what is billed; an archive,
+                        // everything, a vault too.
+                        if reason != IntegrationSessionStopReason::ThreadArchived && !row.kind.metered() {
+                            continue;
+                        }
+                        let sessions = self.clone();
+                        under_way.spawn(async move { sessions.finish(row.id, reason).await });
+                    }
+                }
+                Hint::Look => look = true,
+            }
+        }
+        if look {
+            self.pass(under_way).await;
+        }
+    }
+
+    /// What the record says now, handled at once and waited for: for tests.
+    pub async fn hinted_now(self: &Arc<Self>) {
+        let under_way = Detached::default();
+        self.hinted(&under_way).await;
+        while !under_way.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    // --------------------------------------------------------- Run Cloud
+
+    /// A Run Cloud call answered through the hub's remote-MCP engine, read
+    /// in the order they were answered, one after another
+    /// ([`Sessions::run_cloud_answered`]): a start's row is kept before the
+    /// screenshot or the stop answered right after it is read.
+    ///
+    /// `live_url`: the simulator's signed viewer the answer carried in its
+    /// `_meta` (taken before it was stripped), held in memory alone.
+    pub fn run_cloud_enqueue(self: &Arc<Self>, thread: ThreadId, plan: crate::mcp_proxy::RemotePlan, message: Value, answer: Value, live_url: Option<Zeroizing<String>>) {
+        let sender = self.run_cloud.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RunCloudCall>();
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while let Some(call) = rx.recv().await {
+                    let Some(sessions) = weak.upgrade() else { return };
+                    sessions.run_cloud_answered(&call.thread, &call.plan, &call.message, &call.answer, call.live_url.as_deref().map(String::as_str)).await;
+                }
+            });
+            tx
+        });
+        let _ = sender.send(RunCloudCall { thread, plan, message, answer, live_url });
+    }
+
+    /// A Run Cloud call answered: `start_simulator` and `launch_app` (or
+    /// `get_app_launch`, once its launch is done) keep a session;
+    /// `stop_simulator` ends it; every other call that succeeds on a
+    /// simulator is its activity, its `image` blocks its frames. A call
+    /// that names a running simulator the hub does not know yet (started
+    /// before it watched) keeps it too, unless another thread keeps it (that
+    /// one's row) or the call is a Read-only one's. A failed call is no
+    /// activity.
+    ///
+    /// `live_url`: the simulator's signed viewer the answer carried in its
+    /// `_meta["runcloud/viewerUrl"]` (`start_simulator`, `get_simulator`,
+    /// `launch_app`, `get_app_launch`, any call that gives one), held in
+    /// memory alone and sent to the screens; its row keeps it without its
+    /// query ([`https_url`]).
+    pub async fn run_cloud_answered(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, message: &Value, answer: &Value, live_url: Option<&str>) {
+        let Some((tool, args)) = tool_call(message) else { return };
+        let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+        let result = answer.get("result").cloned().unwrap_or(Value::Null);
+        let named = simulator_id(&args);
+        // Never from a failed call's answer; Run Cloud's own viewer hosts
+        // alone.
+        let viewer = live_url.filter(|_| !failed).and_then(pill_proto::run_cloud_viewer_url).map(Zeroizing::new);
+        let live_url = viewer.as_deref().map(String::as_str);
+        let plain = live_url_in(&result).or_else(|| live_url.and_then(https_url));
+        match tool.as_str() {
+            "stop_simulator" | "delete_simulator" | "shutdown_simulator" => {
+                // Stopped, or gone already by its provider's own word.
+                if failed && !says_gone(&error_message(answer)) {
+                    return;
+                }
+                for row in self.run_cloud_rows(plan, thread, named.as_deref()).await {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::Manual).await;
+                }
+            }
+            _ if failed => {}
+            "start_simulator" | "launch_app" | "get_app_launch" => {
+                // A launch's own id (`id`, `launchId`) is never the
+                // simulator's: only `simulatorId` is read for one.
+                let sim = if tool == "start_simulator" { simulator_id(&result) } else { launched_simulator_id(&result).or_else(|| launched_simulator_id(&args)) };
+                let Some(sim) = sim.filter(|sim| !sim.is_empty()) else { return };
+                if let Some(row) = self.keep_simulator(thread, plan, &sim, &args, &result, plain.as_deref()).await {
+                    self.live_view(&row, live_url).await;
+                    self.frames_in(&row, &result, Some(&tool)).await;
+                }
+            }
+            _ => {
+                let mut rows = self.run_cloud_rows(plan, thread, named.as_deref()).await;
+                // A simulator the hub did not see start, worked on now: by a
+                // call that drives it, never one that only looks at it (an
+                // ended simulator is looked at too), unless the look says it
+                // runs; never by a Read-only binding (it stops nothing).
+                let drives = !RUN_CLOUD_READS.contains(&tool.as_str()) || (tool == "get_simulator" && simulator_running(&result));
+                if rows.is_empty() && drives && plan.tier != CapabilityTier::ReadOnly {
+                    if let Some(sim) = named.as_deref() {
+                        rows.extend(self.keep_simulator(thread, plan, sim, &args, &result, plain.as_deref()).await);
+                    }
+                }
+                // A look that says it ended: kept stopped as its provider's,
+                // its live view wiped, as the hub's own look would.
+                if tool == "get_simulator" && simulator_ended(answer) {
+                    for row in rows {
+                        self.wipe_live_view(&row.id);
+                        self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+                    }
+                    return;
+                }
+                for row in rows {
+                    self.hold_plan(&row.id, plan);
+                    self.live_view(&row, live_url).await;
+                    if !self.frames_in(&row, &result, Some(&tool)).await {
+                        self.touched(&row.id, 0, plain.as_deref()).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps a Run Cloud simulator: its kind, label and live address
+    /// (`https://` alone, [`https_url`]) from the call and its result. One
+    /// another thread keeps under the same sign-in is that one's row, never
+    /// a second. Its row, as kept.
+    ///
+    /// A Read-only binding never keeps a new one (it could not stop it): it
+    /// only finds one kept already, in its thread or another.
+    async fn keep_simulator(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, sim: &str, args: &Value, result: &Value, live: Option<&str>) -> Option<IntegrationSessionRow> {
+        if plan.tier == CapabilityTier::ReadOnly {
+            return self.run_cloud_rows(plan, thread, Some(sim)).await.into_iter().next();
+        }
+        if self.sessions_named(&plan.integration, thread, Some(sim)).await.is_empty() {
+            if let Some(row) = self.active_anywhere(&plan.integration, profile_of(&plan.token_key).as_ref(), sim).await.into_iter().next() {
+                self.hold_plan(&row.id, plan);
+                self.touched(&row.id, 0, None).await;
+                return Some(row);
+            }
+        }
+        let kind = if android(args) || android(result) { IntegrationSessionKind::RunCloudAndroid } else { IntegrationSessionKind::RunCloudIos };
+        let label = device_label(args).or_else(|| device_label(result)).unwrap_or_else(|| if kind == IntegrationSessionKind::RunCloudAndroid { "Android Emulator".into() } else { "iOS Simulator".into() });
+        let live = live.and_then(https_url);
+        let started = Started { kind, integration: &plan.integration, thread: Some(thread), project: None, profile: profile_of(&plan.token_key), node: None, provider_id: sim, label: &label, live_url: live.as_deref(), expires_at: None };
+        match self.started(started).await {
+            Ok(id) => {
+                self.hold_plan(&id, plan);
+                self.row(&id).await
+            }
+            Err(err) => {
+                eprintln!("pill-hub: a Run Cloud simulator was not kept: {err}");
+                None
+            }
+        }
+    }
+
+    /// The running simulators a Run Cloud call names: the thread's own (or
+    /// its only one when it names none), else, by the id it names, another
+    /// thread's under the same sign-in: a simulator's id is the account's
+    /// own, whichever thread reads it.
+    async fn run_cloud_rows(&self, plan: &crate::mcp_proxy::RemotePlan, thread: &ThreadId, named: Option<&str>) -> Vec<IntegrationSessionRow> {
+        let mine = self.sessions_named(&plan.integration, thread, named).await;
+        match named {
+            Some(id) if mine.is_empty() => self.active_anywhere(&plan.integration, profile_of(&plan.token_key).as_ref(), id).await,
+            _ => mine,
+        }
+    }
+
+    /// Asks a running Run Cloud simulator's provider for its signed viewer
+    /// again (`get_simulator`): a screen said its token ran out
+    /// (`ios-simulator:auth-error`). At most once every
+    /// [`LIVE_VIEW_REFRESH_EVERY_MS`] a session, one ask at a time, however
+    /// many screens ask. A fresh viewer is held and sent to the screens; one
+    /// the provider says ended is kept stopped (`provider_closed`), its view
+    /// wiped. Never a cloud browser's (its view renews with each read).
+    pub async fn refresh_live_view_url(&self, session: &IntegrationSessionId) -> LiveViewRefresh {
+        let Some(row) = self.row(session).await else { return LiveViewRefresh::NotAsked };
+        let run_cloud = matches!(row.kind, IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid);
+        if !run_cloud || row.state != IntegrationSessionState::Active || row.provider_session_id.is_empty() || self.stopping_now(&row.id) {
+            return LiveViewRefresh::NotAsked;
+        }
+        let Some(source) = self.live_source.get().cloned() else { return LiveViewRefresh::NotAsked };
+        let now = self.clock.now();
+        let plan = {
+            let mut live = self.live();
+            let entry = live.entry(row.id.clone()).or_default();
+            if entry.refreshing || entry.refresh_at.is_some_and(|at| now.saturating_sub(at) < LIVE_VIEW_REFRESH_EVERY_MS) {
+                return LiveViewRefresh::Paced;
+            }
+            entry.refreshing = true;
+            entry.refresh_at = Some(now);
+            entry.plan.clone()
+        };
+        let _one = OneRefresh { sessions: self, id: row.id.clone() };
+        let asked = source.get_simulator(&row, plan).await;
+        // Ended while it was asked (or just before the entry was made): its
+        // entry goes, never left behind its `forget`.
+        if self.row(&row.id).await.is_none_or(|now| now.state.ended()) {
+            self.live().remove(&row.id);
+            return LiveViewRefresh::NotAsked;
+        }
+        let (answer, viewer) = match asked {
+            Ok(asked) => asked,
+            Err(err) => {
+                eprintln!("pill-hub: a simulator's live view was not renewed: {}", session_error(&err));
+                return LiveViewRefresh::NotAsked;
+            }
+        };
+        if simulator_ended(&answer) {
+            self.wipe_live_view(&row.id);
+            self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+            return LiveViewRefresh::Ended;
+        }
+        let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+        // Stopped meanwhile: nothing is shown again.
+        let Some(row) = self.row(&row.id).await.filter(|row| row.state == IntegrationSessionState::Active) else { return LiveViewRefresh::NotAsked };
+        if !failed && self.live_view(&row, viewer.as_deref().map(String::as_str)).await {
+            LiveViewRefresh::Renewed
+        } else {
+            LiveViewRefresh::Unchanged
+        }
+    }
+
+    /// The running sessions a call names (its simulator), or the thread's
+    /// only one when it names none.
+    async fn sessions_named(&self, integration: &str, thread: &ThreadId, named: Option<&str>) -> Vec<IntegrationSessionRow> {
+        let mine = self.active_of(integration, thread).await;
+        match named {
+            Some(sim) => mine.into_iter().filter(|row| row.provider_session_id == sim).collect(),
+            None if mine.len() == 1 => mine,
+            None => Vec::new(),
+        }
+    }
+
+    /// Each MCP `image` block of a result, as the session's frame. Whether
+    /// one was.
+    async fn frames_in(&self, row: &IntegrationSessionRow, result: &Value, action: Option<&str>) -> bool {
+        let mut any = false;
+        for block in result.get("content").and_then(Value::as_array).into_iter().flatten() {
+            if block.get("type").and_then(Value::as_str) != Some("image") {
+                continue;
+            }
+            let (Some(data), Some(mime)) = (block.get("data").and_then(Value::as_str), block.get("mimeType").or_else(|| block.get("mime_type")).and_then(Value::as_str)) else { continue };
+            let label = action.map(action_words);
+            any |= self.frame(row, mime, data, label.as_deref(), None).await;
+        }
+        any
+    }
+
+    // ------------------------------------- Browser Use Cloud (remote MCP)
+
+    /// A Browser Use Cloud call answered through the hub's remote-MCP
+    /// engine, read in the order they were answered, one after another
+    /// ([`Sessions::browser_use_cloud_answered`]), as Run Cloud's are.
+    pub fn browser_use_cloud_enqueue(self: &Arc<Self>, thread: ThreadId, plan: crate::mcp_proxy::RemotePlan, message: Value, answer: Value) {
+        let sender = self.browser_use_cloud.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RunCloudCall>();
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while let Some(call) = rx.recv().await {
+                    let Some(sessions) = weak.upgrade() else { return };
+                    sessions.browser_use_cloud_answered(&call.thread, &call.plan, &call.message, &call.answer).await;
+                }
+            });
+            tx
+        });
+        let _ = sender.send(RunCloudCall { thread, plan, message, answer, live_url: None });
+    }
+
+    /// A Browser Use Cloud call answered: `run_session` and `send_task`
+    /// keep a cloud browser (ended at once when it says it ended);
+    /// `get_session` touches it, keeps one the hub did not see start while
+    /// it runs, renews its live view (each read may give a new one), and
+    /// ends it when it says it ended; `stop_session` ends it (`strategy:
+    /// "task"` stops its task alone: it stays, idle);
+    /// `get_session_messages` touches it. `list_sessions` and
+    /// `list_browser_profiles` only look. A failed call is no activity.
+    pub async fn browser_use_cloud_answered(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, message: &Value, answer: &Value) {
+        let Some((tool, args)) = tool_call(message) else { return };
+        let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+        let result = answer.get("result").cloned().unwrap_or(Value::Null);
+        let named = browser_use_session_id(&args).or_else(|| browser_use_session_id(&result));
+        let full = live_view_in(&result);
+        match tool.as_str() {
+            "stop_session" => {
+                let task_alone = args.get("strategy").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("task"));
+                if task_alone {
+                    if !failed {
+                        for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                            self.touched(&row.id, 0, None).await;
+                        }
+                    }
+                    return;
+                }
+                // Stopped, or gone already by its provider's own word.
+                if failed && !says_gone(&error_message(answer)) {
+                    return;
+                }
+                for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::Manual).await;
+                }
+            }
+            "get_session" if browser_use_ended(answer) => {
+                for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+                }
+            }
+            _ if failed => {}
+            "run_session" | "send_task" => {
+                let Some(id) = named.filter(|id| !id.is_empty()) else { return };
+                // Never adopted by a Read-only binding (the engine refuses
+                // these tools there; kept narrow here too): one kept already
+                // is that one's row.
+                let row = if plan.tier == CapabilityTier::ReadOnly { self.browser_use_rows(plan, thread, Some(&id)).await.into_iter().next() } else { self.keep_cloud_browser(thread, plan, &id, &args, &result, full.as_deref()).await };
+                let Some(row) = row else { return };
+                if browser_use_status(&result).is_some_and(|status| browser_use_terminal(&status)) {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+                    return;
+                }
+                self.live_view(&row, full.as_deref()).await;
+            }
+            "get_session" => {
+                // Kept already (in this thread or, by its id, another): that
+                // one's, never a second row of the same browser. Its live view
+                // is renewed all the same (each read ends the last one).
+                let mut rows = self.browser_use_rows(plan, thread, named.as_deref()).await;
+                if rows.is_empty() && plan.tier != CapabilityTier::ReadOnly && browser_use_status(&result).is_some_and(|status| browser_use_running(&status)) {
+                    // One the hub did not see start, read while it runs: kept,
+                    // never by a Read-only look.
+                    if let Some(id) = named.as_deref() {
+                        rows.extend(self.keep_cloud_browser(thread, plan, id, &args, &result, full.as_deref()).await);
+                    }
+                }
+                for row in rows {
+                    self.hold_plan(&row.id, plan);
+                    self.live_view(&row, full.as_deref()).await;
+                    self.touched(&row.id, 0, full.as_deref().and_then(https_url).as_deref()).await;
+                }
+            }
+            "get_session_messages" => {
+                for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                    self.touched(&row.id, 0, None).await;
+                }
+            }
+            // `list_sessions`, `list_browser_profiles`: looks alone.
+            _ => {}
+        }
+    }
+
+    /// Keeps a Browser Use Cloud browser: its label (its proxy's country),
+    /// its live view's address without its query, its plan. Its row, as
+    /// kept.
+    async fn keep_cloud_browser(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, provider: &str, args: &Value, result: &Value, full: Option<&str>) -> Option<IntegrationSessionRow> {
+        let known = !self.sessions_named(&plan.integration, thread, Some(provider)).await.is_empty();
+        // Kept by another thread (a follow-up task from there): that row,
+        // the task its activity.
+        if !known {
+            if let Some(row) = self.active_anywhere(&plan.integration, profile_of(&plan.token_key).as_ref(), provider).await.into_iter().next() {
+                self.hold_plan(&row.id, plan);
+                self.touched(&row.id, 0, None).await;
+                return Some(row);
+            }
+        }
+        // A follow-up task keeps the label it had.
+        let label = cloud_browser_label(args).unwrap_or_else(|| if known { String::new() } else { "Cloud Browser".into() });
+        let live = full.and_then(https_url).or_else(|| live_url_in(result));
+        let started = Started {
+            kind: IntegrationSessionKind::BrowserUseCloud,
+            integration: &plan.integration,
+            thread: Some(thread),
+            project: None,
+            profile: profile_of(&plan.token_key),
+            node: None,
+            provider_id: provider,
+            label: &label,
+            live_url: live.as_deref(),
+            expires_at: None,
+        };
+        match self.started(started).await {
+            Ok(id) => {
+                self.hold_plan(&id, plan);
+                self.row(&id).await
+            }
+            Err(err) => {
+                eprintln!("pill-hub: a Browser Use Cloud browser was not kept: {err}");
+                None
+            }
+        }
+    }
+
+    /// Holds the plan a session is stopped through, the first one seen;
+    /// never a Read-only one (its binding stops nothing): without one, the
+    /// stop plans its own at Standard.
+    fn hold_plan(&self, id: &IntegrationSessionId, plan: &crate::mcp_proxy::RemotePlan) {
+        if plan.tier == CapabilityTier::ReadOnly {
+            return;
+        }
+        self.live().entry(id.clone()).or_default().plan.get_or_insert_with(|| plan.clone());
+    }
+
+    /// The running cloud browsers a call names: the thread's own (or its
+    /// only one when it names none), else, by the id it names, another
+    /// thread's: a Browser Use session's id is the account's own, whichever
+    /// thread reads it.
+    async fn browser_use_rows(&self, plan: &crate::mcp_proxy::RemotePlan, thread: &ThreadId, named: Option<&str>) -> Vec<IntegrationSessionRow> {
+        let mine = self.sessions_named(&plan.integration, thread, named).await;
+        match named {
+            Some(id) if mine.is_empty() => self.active_anywhere(&plan.integration, profile_of(&plan.token_key).as_ref(), id).await,
+            _ => mine,
+        }
+    }
+
+    /// The running sessions of `integration` with this provider id, in any
+    /// thread, under the same sign-in (profile).
+    async fn active_anywhere(&self, integration: &str, profile: Option<&IntegrationProfileId>, provider: &str) -> Vec<IntegrationSessionRow> {
+        self.rows().await.into_iter().filter(|row| row.state == IntegrationSessionState::Active && row.integration_id == integration && row.profile_id.as_ref() == profile && row.provider_session_id == provider).collect()
+    }
+
+    /// The plan a session's stop would go through, as held: for tests.
+    pub fn held_plan(&self, id: &IntegrationSessionId) -> Option<crate::mcp_proxy::RemotePlan> {
+        self.live().get(id).and_then(|live| live.plan.clone())
+    }
+
+    // ------------------------------------------------- Browser Use Cloud
+
+    /// Whether `host` is asked to look up the live view of the cloud browser
+    /// an Agent Browser run is about to drive
+    /// (`IntegrationRunSpec::resolve_browser_use_live_view`): a Browser Use
+    /// run of a command that may drive one, while none is held for its
+    /// session. One held is looked up again as a page is opened, at most
+    /// every [`LOOKUP_EVERY_MS`]: a browser that died is started anew under
+    /// the same session. One not found is not asked for without end
+    /// ([`LOOKUPS_AT_ONCE`]).
+    pub async fn needs_agent_browser_live_view(&self, thread: &ThreadId, profile: Option<&IntegrationProfileRow>, host: &NodeId, argv: &[String]) -> bool {
+        let call = AgentBrowserCall::read(argv);
+        let Some(command) = call.command.filter(|command| !call.info && !NO_LIVE_VIEW.contains(command)) else { return false };
+        if !agent_browser_cloud(profile, &call) {
+            return false;
+        }
+        let session = browser_session(argv);
+        let indexed = self.indexed_browser(thread, &session);
+        let Some(row) = self.held_browser(thread, profile.map(|p| &p.id), host, &session, indexed).await else { return true };
+        let held = self.has_live_view(&row.id);
+        let (looked_up_at, not_found) = self.live().get(&row.id).map_or((None, 0), |live| (live.looked_up_at, live.not_found));
+        let rested = looked_up_at.is_none_or(|at| self.clock.now().saturating_sub(at) >= LOOKUP_EVERY_MS);
+        if held { rested && OPENS_PAGE.contains(&command) } else { rested || not_found < LOOKUPS_AT_ONCE }
+    }
+
+    /// A machine looked a session's live view up, and whether it found one.
+    async fn looked_up(&self, id: &IntegrationSessionId, found: bool) {
+        if !self.still_active(id).await {
+            return;
+        }
+        let now = self.clock.now();
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        entry.looked_up_at = Some(now);
+        entry.not_found = if found { 0 } else { entry.not_found.saturating_add(1) };
+    }
+
+    /// The id last kept for an Agent Browser session of `thread`.
+    fn indexed_browser(&self, thread: &ThreadId, session: &str) -> Option<IntegrationSessionId> {
+        self.index().get(&(AGENT_BROWSER.to_owned(), Some(thread.clone()), session.to_owned())).cloned()
+    }
+
+    /// The running cloud browser of an Agent Browser session of `thread` on
+    /// `host`, with `profile`: its `indexed` one, else as the record keeps
+    /// it.
+    async fn held_browser(&self, thread: &ThreadId, profile: Option<&IntegrationProfileId>, host: &NodeId, session: &str, indexed: Option<IntegrationSessionId>) -> Option<IntegrationSessionRow> {
+        let its = |row: &IntegrationSessionRow| row.state == IntegrationSessionState::Active && row.node_id.as_ref() == Some(host) && row.profile_id.as_ref() == profile;
+        if let Some(id) = indexed {
+            if let Some(row) = self.row(&id).await.filter(its) {
+                return Some(row);
+            }
+        }
+        self.active_of(AGENT_BROWSER, thread).await.into_iter().find(|row| row.provider_session_id == session && its(row))
+    }
+
+    /// An Agent Browser run: one that asks for a Browser Use cloud browser
+    /// (`-p browser-use`, or the provider named in its profile) keeps,
+    /// touches or ends that browser, and so does a later run of the same
+    /// session (`--session`) in that thread; any other run is local and
+    /// never read further. `asked`: its machine was asked to look its live
+    /// view up ([`Sessions::needs_agent_browser_live_view`]), the only live
+    /// view taken: any address the run printed is a page's.
+    pub async fn agent_browser_ran(&self, thread: &ThreadId, profile: Option<&IntegrationProfileRow>, host: &NodeId, argv: &[String], asked: bool, out: &IntegrationRunOutput) {
+        let cloud = agent_browser_cloud(profile, &AgentBrowserCall::read(argv));
+        let session = browser_session(argv);
+        let indexed = self.indexed_browser(thread, &session);
+        // A local run: no row is read.
+        if !cloud && indexed.is_none() {
+            return;
+        }
+        let held = self.held_browser(thread, profile.map(|p| &p.id), host, &session, indexed).await;
+        if !cloud && held.is_none() {
+            return;
+        }
+        let ok = out.exit_code == Some(0);
+        let verb = subcommand(argv);
+        match verb.as_deref() {
+            // Closed: only when the run says so (its exit), never read from
+            // its words.
+            Some(verb) if closes_browser(verb) => {
+                if let (Some(row), true) = (held, ok) {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::Manual).await;
+                }
+            }
+            // A failed run is no activity.
+            _ if !ok => {}
+            _ => {
+                // The whole live view in memory alone; the row's without its
+                // query.
+                let full = out.live_view_url.as_ref().filter(|_| asked).and_then(|url| browser_use_whole_viewer_url(url.as_str())).map(Zeroizing::new);
+                let full = full.as_deref().map(String::as_str);
+                let live = full.and_then(https_url);
+                let row = match held {
+                    Some(row) => {
+                        self.touched(&row.id, 0, live.as_deref()).await;
+                        row
+                    }
+                    None => {
+                        let started = Started {
+                            kind: IntegrationSessionKind::BrowserUseCloud,
+                            integration: AGENT_BROWSER,
+                            thread: Some(thread),
+                            project: None,
+                            profile: profile.map(|p| p.id.clone()),
+                            node: Some(host.clone()),
+                            provider_id: &session,
+                            label: "Cloud Browser",
+                            live_url: live.as_deref(),
+                            expires_at: None,
+                        };
+                        let Ok(id) = self.started(started).await else {
+                            eprintln!("pill-hub: a cloud browser was not kept");
+                            return;
+                        };
+                        let Some(row) = self.row(&id).await else { return };
+                        row
+                    }
+                };
+                if asked {
+                    self.looked_up(&row.id, full.is_some()).await;
+                }
+                self.live_view(&row, full).await;
+                let picture = match image_in_text(&out.stdout) {
+                    Some(picture) => Some(picture),
+                    None if verb.as_deref() == Some("screenshot") => self.saved_picture(host, thread, &out.stdout, screenshot_dir(argv).as_deref()).await,
+                    None => None,
+                };
+                if let Some((mime, data)) = picture {
+                    let label = verb.as_deref().map(action_words);
+                    self.frame(&row, &mime, &data, label.as_deref(), opened_url(argv).as_deref()).await;
+                }
+            }
+        }
+    }
+
+    /// The picture a `screenshot` saved on its machine (`Screenshot saved
+    /// to <path>`), read from there within [`pill_proto::cua::PIP_MAX_BASE64`].
+    async fn saved_picture(&self, host: &NodeId, thread: &ThreadId, stdout: &str, dir: Option<&str>) -> Option<(String, String)> {
+        let path = saved_path(stdout).filter(|path| screenshot_path_ok(path, dir))?;
+        let pictures = self.pictures.get()?.clone();
+        let most = u64::try_from(pill_proto::cua::PIP_MAX_BASE64 / 4 * 3).unwrap_or(u64::MAX);
+        match pictures.read(host, thread, &path, most).await {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!("pill-hub: a cloud browser's screenshot was not read: {err}");
+                None
+            }
+        }
+    }
+}
+
+/// The path a run said it saved a screenshot to.
+pub fn saved_path(stdout: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        let at = lower.find("saved to")?;
+        let path = line[at + "saved to".len()..].trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '`'));
+        let ext = path.rsplit('.').next().map(str::to_ascii_lowercase);
+        (!path.is_empty() && matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp"))).then(|| path.to_owned())
+    })
+}
+
+/// Where a run's screenshot may be read from (P2-6 kept narrow): a path in
+/// the thread's own folder (relative), or under the machine's temporary
+/// folders, the run's `--screenshot-dir`, or a folder named for
+/// screenshots; never with a `..` step.
+pub fn screenshot_path_ok(path: &str, dir: Option<&str>) -> bool {
+    if path.contains('\0') || path.split(['/', '\\']).any(|step| step == "..") {
+        return false;
+    }
+    if !path.starts_with('/') && !path.starts_with('~') && !path.contains(":\\") {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    let under = |root: &str| lower.starts_with(root);
+    let in_dir = dir.filter(|dir| !dir.is_empty() && !dir.split(['/', '\\']).any(|step| step == "..")).is_some_and(|dir| path.starts_with(&format!("{}/", dir.trim_end_matches('/'))));
+    in_dir || under("/tmp/") || under("/private/tmp/") || under("/var/folders/") || under("/private/var/folders/") || lower.contains("/screenshots/") || lower.contains("/.agent-browser/")
+}
+
+/// The `--screenshot-dir` a run names.
+fn screenshot_dir(argv: &[String]) -> Option<String> {
+    let mut words = argv.iter();
+    while let Some(word) = words.next() {
+        if word == "--screenshot-dir" {
+            return words.next().cloned();
+        }
+        if let Some(dir) = word.strip_prefix("--screenshot-dir=") {
+            return Some(dir.to_owned());
+        }
+    }
+    None
+}
+
+/// Run Cloud's tools that only look at a simulator (an ended one too):
+/// never a sign that one runs.
+pub const RUN_CLOUD_READS: &[&str] = &["get_simulator", "get_device_logs", "list_recordings", "get_recording", "download_recording", "list_simulators"];
+
+/// A simulator's own id in a launch's result or call: `simulatorId` alone,
+/// never the launch's `id`.
+pub fn launched_simulator_id(value: &Value) -> Option<String> {
+    structured(value).iter().find_map(|v| field(v, &["simulatorId", "simulator_id", "simulatorID"]).and_then(Value::as_str).map(provider_session_id).filter(|s| !s.is_empty()))
+}
+
+/// A simulator's status in what Run Cloud said of it, lower case.
+fn simulator_status(answer: &Value) -> Option<String> {
+    let result = answer.get("result").unwrap_or(answer);
+    structured(result).iter().find_map(|v| field(v, &["status", "state"]).and_then(Value::as_str).map(str::to_ascii_lowercase))
+}
+
+/// Whether `get_simulator` says the simulator runs.
+pub fn simulator_running(answer: &Value) -> bool {
+    simulator_status(answer).is_some_and(|status| matches!(status.as_str(), "running" | "booted" | "active" | "ready" | "starting" | "booting"))
+}
+
+/// Whether `get_simulator` says the simulator ended: its status, or an
+/// error that says it is gone ([`says_gone`]).
+pub fn simulator_ended(answer: &Value) -> bool {
+    let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+    if failed {
+        return says_gone(&error_message(answer));
+    }
+    simulator_status(answer).is_some_and(|status| matches!(status.as_str(), "stopped" | "ended" | "terminated" | "deleted" | "expired" | "shutdown" | "shut_down" | "shutoff" | "not_found" | "destroyed"))
+}
+
+/// A picture's type from its first bytes.
+pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// The Agent Browser commands after which no live view is looked up: those
+/// that close its browser, and those that never drive one.
+const NO_LIVE_VIEW: &[&str] = &["close", "quit", "exit", "stop", "read", "skills", "session", "profiles", "state", "auth", "install", "doctor"];
+/// Those that open a page: a browser that died is started anew by them.
+const OPENS_PAGE: &[&str] = &["open", "goto", "navigate"];
+
+/// Whether an Agent Browser run is of a Browser Use cloud browser: it names
+/// that provider itself, or names none and its profile does; never one that
+/// names a browser of its own (`--cdp`).
+fn agent_browser_cloud(profile: Option<&IntegrationProfileRow>, call: &AgentBrowserCall<'_>) -> bool {
+    !call.cdp && call.provider.map_or_else(|| profile.is_some_and(provider_in_profile), browser_use_name)
+}
+
+/// Whether an Agent Browser command closes its browser.
+fn closes_browser(verb: &str) -> bool {
+    matches!(verb, "close" | "quit" | "exit" | "stop")
+}
+
+/// Whether an Agent Browser profile names Browser Use as its provider
+/// (`AGENT_BROWSER_PROVIDER`).
+fn provider_in_profile(profile: &IntegrationProfileRow) -> bool {
+    profile.fields.iter().any(|(name, value)| name.eq_ignore_ascii_case("agent_browser_provider") && browser_use_name(value))
+}
+
+/// A provider's name that is Browser Use's.
+fn browser_use_name(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "browser-use" | "browseruse" | "browser_use")
+}
+
+/// A JSON-RPC answer's error message alone: its `error.message`, or the
+/// text of a result that is an error. Never its ids.
+pub fn error_message(answer: &Value) -> String {
+    if let Some(message) = answer.pointer("/error/message").and_then(Value::as_str) {
+        return message.to_owned();
+    }
+    answer.pointer("/result/content").and_then(Value::as_array).map(|blocks| blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// Why an active session is due a stop now, if it is: its thread archived
+/// or gone (`thread`: `Some(None)` gone), a metered one's thread asleep or
+/// parked, its hard limit (a vault's time) reached, or (metered) idle past
+/// its limit.
+pub fn decide(row: &IntegrationSessionRow, thread: Option<Option<ThreadState>>, now: Millis) -> Option<IntegrationSessionStopReason> {
+    if row.state != IntegrationSessionState::Active {
+        return None;
+    }
+    match thread {
+        Some(None | Some(ThreadState::Archived)) => return Some(IntegrationSessionStopReason::ThreadArchived),
+        Some(Some(ThreadState::Asleep | ThreadState::Parked)) if row.kind.metered() => return Some(IntegrationSessionStopReason::ThreadSettled),
+        _ => {}
+    }
+    if row.expires_at.is_some_and(|at| now >= at) {
+        return Some(IntegrationSessionStopReason::HardTtl);
+    }
+    if row.kind.metered() && now >= row.last_activity_at.saturating_add(i64::try_from(row.idle_ttl_ms).unwrap_or(i64::MAX)) {
+        return Some(IntegrationSessionStopReason::IdleTtl);
+    }
+    None
+}
+
+// ------------------------------------------------------------ reading calls
+
+/// An MCP `tools/call`'s tool and arguments.
+pub fn tool_call(message: &Value) -> Option<(String, Value)> {
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let params = message.get("params")?;
+    Some((params.get("name")?.as_str()?.to_owned(), params.get("arguments").cloned().unwrap_or(Value::Null)))
+}
+
+/// What a result says in JSON: its structured content, or a text block
+/// that is JSON.
+fn structured(value: &Value) -> Vec<Value> {
+    let mut found = vec![value.clone()];
+    if let Some(content) = value.get("structuredContent") {
+        found.push(content.clone());
+    }
+    for block in value.get("content").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(text.trim()) {
+                found.push(parsed);
+            }
+        }
+    }
+    found
+}
+
+fn field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    let map = value.as_object()?;
+    for name in names {
+        if let Some(found) = map.get(*name) {
+            return Some(found);
+        }
+    }
+    // One level down: `{ "simulator": { "id": … } }`.
+    for nested in ["simulator", "device", "session", "data"] {
+        if let Some(inner) = map.get(nested).and_then(Value::as_object) {
+            for name in names {
+                if let Some(found) = inner.get(*name) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A simulator's id in a call's arguments or its result.
+pub fn simulator_id(value: &Value) -> Option<String> {
+    structured(value).iter().find_map(|v| field(v, &["simulatorId", "simulator_id", "simulatorID", "deviceId", "device_id", "id"]).and_then(|id| match id {
+        Value::String(s) => Some(provider_session_id(s)).filter(|s| !s.is_empty()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }))
+}
+
+fn android(value: &Value) -> bool {
+    structured(value).iter().any(|v| field(v, &["platform", "os", "deviceType", "device_type", "type"]).and_then(Value::as_str).is_some_and(|p| p.to_ascii_lowercase().contains("android")))
+}
+
+fn device_label(value: &Value) -> Option<String> {
+    structured(value).iter().find_map(|v| field(v, &["deviceName", "device_name", "model", "deviceModel", "name"]).and_then(Value::as_str).map(session_label).filter(|l| !l.is_empty()))
+}
+
+/// A live view's address in a result: `https://` alone.
+pub fn live_url_in(value: &Value) -> Option<String> {
+    structured(value).iter().find_map(|v| field(v, &["liveUrl", "live_url", "liveViewUrl", "live_view_url", "viewerUrl", "viewer_url", "streamUrl", "watchUrl", "previewUrl"]).and_then(Value::as_str).and_then(https_url))
+}
+
+/// A cloud browser's whole live view an answer says in text, its query kept
+/// ([`pill_proto::live_embed_url`]): held in memory alone.
+pub fn live_embed_url_in_text(text: &str) -> Option<String> {
+    text.lines()
+        .filter(|line| line.to_ascii_lowercase().contains("live"))
+        .flat_map(str::split_whitespace)
+        .find_map(|word| browser_use_viewer_url(word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '(' | ')' | '<' | '>'))))
+}
+
+/// The names Browser Use Cloud gives a session's live view.
+const LIVE_VIEW_NAMES: &[&str] = &["live_url", "liveUrl", "live_view_url", "liveViewUrl", "viewer_url", "viewerUrl", "streamUrl", "watchUrl", "previewUrl"];
+
+/// A cloud browser's whole live view in a result, its query kept: a field
+/// of its JSON, or an address in its text.
+pub fn live_view_in(result: &Value) -> Option<String> {
+    structured(result).iter().find_map(|v| field(v, LIVE_VIEW_NAMES).and_then(Value::as_str).and_then(browser_use_viewer_url)).or_else(|| {
+        let text: Vec<&str> = result.get("content").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b.get("text").and_then(Value::as_str)).collect();
+        live_embed_url_in_text(&text.join("\n"))
+    })
+}
+
+/// A Browser Use Cloud session's id in a call's arguments or its result.
+pub fn browser_use_session_id(value: &Value) -> Option<String> {
+    structured(value).iter().find_map(|v| field(v, &["session_id", "sessionId", "sessionID", "id"]).and_then(Value::as_str).map(provider_session_id).filter(|s| !s.is_empty()))
+}
+
+/// A Browser Use Cloud session's status, lower case.
+pub fn browser_use_status(result: &Value) -> Option<String> {
+    structured(result).iter().find_map(|v| field(v, &["status", "state"]).and_then(Value::as_str).map(str::to_ascii_lowercase))
+}
+
+/// Whether a Browser Use Cloud status says the session ended.
+pub fn browser_use_terminal(status: &str) -> bool {
+    matches!(status, "stopped" | "timed_out" | "error" | "failed" | "finished" | "terminated" | "expired")
+}
+
+/// Whether a Browser Use Cloud status says the session runs (or waits,
+/// idle, for its next task).
+pub fn browser_use_running(status: &str) -> bool {
+    matches!(status, "created" | "running" | "idle")
+}
+
+/// Whether Browser Use Cloud said a session ended: its status, or an error
+/// that says it is gone ([`says_gone`]).
+pub fn browser_use_ended(answer: &Value) -> bool {
+    let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+    if failed {
+        return says_gone(&error_message(answer));
+    }
+    answer.get("result").and_then(browser_use_status).is_some_and(|status| browser_use_terminal(&status))
+}
+
+/// A cloud browser's label from its proxy's country: `Cloud Browser (US)`.
+fn cloud_browser_label(args: &Value) -> Option<String> {
+    let country = args.get("proxy_country").and_then(Value::as_str)?.trim();
+    (country.len() == 2 && country.chars().all(|c| c.is_ascii_alphabetic())).then(|| format!("Cloud Browser ({})", country.to_ascii_uppercase()))
+}
+
+/// A profile's id in a remote-MCP plan's token key (`…:<integration>:<profile>`).
+fn profile_of(token_key: &str) -> Option<IntegrationProfileId> {
+    token_key.rsplit(':').next().and_then(|last| last.parse().ok())
+}
+
+fn action_words(tool: &str) -> String {
+    let words = tool.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Whether an Agent Browser run itself asks for a Browser Use cloud browser.
+pub fn browser_use_cloud(argv: &[String]) -> bool {
+    agent_browser_cloud(None, &AgentBrowserCall::read(argv))
+}
+
+/// The Agent Browser session a run is of: its last `--session`, or
+/// `default`.
+pub fn browser_session(argv: &[String]) -> String {
+    AgentBrowserCall::read(argv).session.map_or_else(|| "default".into(), provider_session_id)
+}
+
+/// An Agent Browser run's command.
+pub fn subcommand(argv: &[String]) -> Option<String> {
+    AgentBrowserCall::read(argv).command.map(str::to_ascii_lowercase)
+}
+
+fn opened_url(argv: &[String]) -> Option<String> {
+    let verb_at = argv.iter().position(|w| matches!(w.as_str(), "open" | "goto" | "navigate"))?;
+    argv.get(verb_at + 1).and_then(|url| https_url(url))
+}
+
+/// A picture printed as base64: a `data:image/…;base64,` address, or JSON
+/// with base64 under `data`, `base64` or `screenshot`.
+pub fn image_in_text(text: &str) -> Option<(String, String)> {
+    if let Some(at) = text.find("data:image/") {
+        let rest = &text[at + "data:".len()..];
+        let (mime, rest) = rest.split_once(";base64,")?;
+        let data: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')).collect();
+        return Some((mime.to_owned(), data));
+    }
+    let parsed: Value = serde_json::from_str(text.trim()).ok()?;
+    let value = parsed.get("data").filter(|d| d.is_object()).unwrap_or(&parsed);
+    let data = ["base64", "screenshot", "data", "image"].iter().find_map(|k| value.get(*k).and_then(Value::as_str))?;
+    let mime = value.get("mimeType").or_else(|| value.get("mime_type")).and_then(Value::as_str).unwrap_or("image/png");
+    Some((mime.to_owned(), data.to_owned()))
+}
+
+// ------------------------------------------------------------ the hub's own
+
+/// The hub's own teardown: a Run Cloud simulator stopped through the
+/// remote-MCP engine (`stop_simulator`), a cloud browser closed by Agent
+/// Browser on the machine that keeps its key (`-p browser-use close`, the
+/// key read there and never here), a Bitwarden vault locked there
+/// (`bw lock`).
+pub struct HubTeardown {
+    pub way: Weak<WayIn>,
+}
+
+impl SessionTeardown for HubTeardown {
+    fn stop<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<Teardown, String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            match session.kind {
+                IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_stop(&way, session).await,
+                IntegrationSessionKind::BrowserUseCloud if session.integration_id == BROWSER_USE_CLOUD => browser_use_cloud_stop(&way, session).await,
+                IntegrationSessionKind::BrowserUseCloud => {
+                    let mut argv: Vec<String> = vec!["-p".into(), "browser-use".into()];
+                    if !session.provider_session_id.is_empty() && session.provider_session_id != "default" {
+                        argv.extend(["--session".to_owned(), session.provider_session_id.clone()]);
+                    }
+                    argv.push("close".into());
+                    cli_stop(&way, session, AGENT_BROWSER, &argv).await
+                }
+                IntegrationSessionKind::VaultUnlock if session.integration_id == BITWARDEN && session.node_id.is_some() => cli_stop(&way, session, BITWARDEN, &["lock".to_owned()]).await,
+                IntegrationSessionKind::VaultUnlock => Ok(Teardown::Stopped),
+            }
+        })
+    }
+}
+
+impl LiveViewSource for HubTeardown {
+    /// `get_simulator` through the remote-MCP engine, in the thread's own
+    /// session with Run Cloud where one is held: its answer, and the signed
+    /// viewer its `_meta` carried (stripped from the answer).
+    fn get_simulator<'a>(&'a self, session: &'a IntegrationSessionRow, plan: Option<crate::mcp_proxy::RemotePlan>) -> BoxFuture<'a, LiveViewAsked> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let mcp = way.mcp.get().ok_or("the hub's MCP engine is not up yet")?;
+            let thread = session.thread_id.as_ref().ok_or("the simulator belongs to no thread")?;
+            let platform = if session.kind == IntegrationSessionKind::RunCloudAndroid { "android" } else { "ios" };
+            mcp.session_tool_call_with_live_url(thread, &session.integration_id, session.profile_id.as_ref(), plan, "get_simulator", json!({ "simulatorId": session.provider_session_id, "platform": platform })).await
+        })
+    }
+}
+
+async fn run_cloud_stop(way: &WayIn, session: &IntegrationSessionRow) -> Result<Teardown, String> {
+    let mcp = way.mcp.get().ok_or("the hub's MCP engine is not up yet")?;
+    let thread = session.thread_id.as_ref().ok_or("the simulator belongs to no thread")?;
+    if session.provider_session_id.is_empty() {
+        return Err("the simulator's id is not known: stop it in Run Cloud".into());
+    }
+    let plan = way.sessions.get().and_then(|sessions| sessions.live().get(&session.id).and_then(|live| live.plan.clone()));
+    let answer = mcp.session_tool_call(thread, &session.integration_id, session.profile_id.as_ref(), plan.clone(), "stop_simulator", json!({ "simulatorId": session.provider_session_id })).await?;
+    match run_cloud_stopped(&answer) {
+        Ok(done) => Ok(done),
+        // Refused: asked how it stands before it is kept failed. One Run
+        // Cloud ended by itself (its own idle limit) is a stop.
+        Err(said) => match mcp.session_tool_call(thread, &session.integration_id, session.profile_id.as_ref(), plan, "get_simulator", json!({ "simulatorId": session.provider_session_id })).await {
+            Ok(status) if simulator_ended(&status) => Ok(Teardown::AlreadyGone),
+            _ => Err(said),
+        },
+    }
+}
+
+async fn browser_use_cloud_stop(way: &WayIn, session: &IntegrationSessionRow) -> Result<Teardown, String> {
+    let mcp = way.mcp.get().ok_or("the hub's MCP engine is not up yet")?;
+    let thread = session.thread_id.as_ref().ok_or("the cloud browser belongs to no thread")?;
+    let plan = way.sessions.get().and_then(|sessions| sessions.live().get(&session.id).and_then(|live| live.plan.clone()));
+    browser_use_cloud_stop_with(session, |tool, args| {
+        let plan = plan.clone();
+        async move { mcp.session_tool_call(thread, &session.integration_id, session.profile_id.as_ref(), plan, tool, args).await }
+    })
+    .await
+}
+
+/// A Browser Use Cloud browser's stop through `call` (the hub's remote-MCP
+/// engine): `stop_session` of its whole session (`strategy: "session"`,
+/// never its task alone); refused, asked how it stands (`get_session`)
+/// before it is kept failed, and one that ended by itself (its own
+/// timeout) is a stop.
+pub async fn browser_use_cloud_stop_with<F, Fut>(session: &IntegrationSessionRow, call: F) -> Result<Teardown, String>
+where
+    F: Fn(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    if session.provider_session_id.is_empty() {
+        return Err("the cloud browser's id is not known: stop it in Browser Use".into());
+    }
+    let answer = call("stop_session", json!({ "session_id": session.provider_session_id, "strategy": "session" })).await?;
+    match browser_use_cloud_stopped(&answer) {
+        Ok(done) => Ok(done),
+        Err(said) => match call("get_session", json!({ "session_id": session.provider_session_id })).await {
+            Ok(status) if browser_use_ended(&status) => Ok(Teardown::AlreadyGone),
+            _ => Err(said),
+        },
+    }
+}
+
+/// How Browser Use Cloud answered `stop_session`: as Run Cloud's
+/// ([`run_cloud_stopped`]), in its own words.
+pub fn browser_use_cloud_stopped(answer: &Value) -> Result<Teardown, String> {
+    run_cloud_stopped(answer).map_err(|said| if said == "Run Cloud refused the stop" { "Browser Use refused the stop".into() } else { said })
+}
+
+/// How Run Cloud answered `stop_simulator`: stopped; gone already, by its
+/// error's own message ([`says_gone`], never its ids); else what it said.
+pub fn run_cloud_stopped(answer: &Value) -> Result<Teardown, String> {
+    let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
+    if !failed {
+        return Ok(Teardown::Stopped);
+    }
+    let said = error_message(answer);
+    if says_gone(&said) {
+        return Ok(Teardown::AlreadyGone);
+    }
+    Err(if said.trim().is_empty() { "Run Cloud refused the stop".into() } else { said })
+}
+
+/// A CLI integration run on the machine that keeps the session's profile:
+/// stopped only when the run says so by its exit. A Browser Use 404 is no
+/// proof of a stop. A machine away is tried again later
+/// ([`retry_later`]); one no longer paired is [`NODE_GONE`].
+async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &str, argv: &[String]) -> Result<Teardown, String> {
+    let node = session.node_id.clone().ok_or("the machine it runs on is not known")?;
+    let asked = node.clone();
+    let paired = way.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.is_some_and(|row| !row.revoked))).await.map_err(|err| err.to_string())?;
+    if !paired {
+        return Err(NODE_GONE.into());
+    }
+    let entry = way.custom_plugins.for_agents().get(integration).cloned().ok_or_else(|| format!("{integration} is not in the catalog"))?;
+    let profile = match &session.profile_id {
+        Some(id) => {
+            let id = id.clone();
+            way.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.map_err(|err| err.to_string())?
+        }
+        None => None,
+    };
+    let slug = profile.as_ref().map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+    let planned = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
+    let files = way.files().ok_or("the hub is still starting: retry")?;
+    const RUN_MS: u64 = 60_000;
+    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+    match files.integration(&node, op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
+        IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
+        IntegrationResult::Ran(out) => {
+            let said = format!("{} {}", out.stderr, out.stdout);
+            Err(said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("the stop failed").to_owned())
+        }
+        IntegrationResult::Refused { reason } => Err(reason),
+        other => Err(format!("the machine answered something else: {}", super::kind(&other))),
+    }
+}
+
+/// The hub's own reader of a screenshot a run saved on its machine: read
+/// whole as the member's own file read is, within `most` bytes, and kept
+/// only when its first bytes say it is a PNG, JPEG or WebP picture.
+pub struct HubFiles {
+    pub way: Weak<WayIn>,
+}
+
+impl SavedPictures for HubFiles {
+    fn read<'a>(&'a self, node: &'a NodeId, thread: &'a ThreadId, path: &'a str, most: u64) -> BoxFuture<'a, Result<Option<(String, String)>, String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let files = way.files().ok_or("the hub is still starting")?;
+            // A relative path is the thread's folder's, read as the thread
+            // reads it; an absolute one (checked narrow by
+            // [`screenshot_path_ok`]) on the machine that ran it.
+            let relative = !path.starts_with('/') && !path.starts_with('~');
+            let wanted = pill_proto::client::Wanted::File { node: Some(node.clone()), place: None, project: None, path: path.to_owned(), offset: 0, length: Some(most.saturating_add(1)), thread: relative.then(|| thread.clone()) };
+            let pill_sync::Read::Piece(piece) = files.read(&way.record, wanted).await? else { return Ok(None) };
+            if piece.size > most {
+                return Ok(None);
+            }
+            let Some(data) = piece.base64 else { return Ok(None) };
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|err| err.to_string())?;
+            Ok(sniff_mime(&bytes).map(|mime| (mime.to_owned(), data)))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    fn session(kind: IntegrationSessionKind) -> IntegrationSessionRow {
+        IntegrationSessionRow {
+            id: "ise_01JD0000000000000000000001".parse().unwrap(),
+            kind,
+            integration_id: RUN_CLOUD.into(),
+            profile_id: None,
+            thread_id: Some("thr_01JD0000000000000000000002".parse().unwrap()),
+            project_id: None,
+            node_id: None,
+            provider_session_id: "sim-1".into(),
+            label: "iPhone".into(),
+            live_url: None,
+            state: IntegrationSessionState::Active,
+            stop_reason: None,
+            error: None,
+            started_at: 0,
+            last_activity_at: 0,
+            idle_ttl_ms: 1_000,
+            expires_at: Some(10_000),
+            stopped_at: None,
+            frame_count: 0,
+            created_rev: pill_proto::Revision(1),
+            rev: pill_proto::Revision(1),
+        }
+    }
+
+    #[test]
+    fn integration_session_frame_store_keeps_forty_each_and_its_cap_in_all() {
+        let row = session(IntegrationSessionKind::RunCloudIos);
+        let mut store = FrameStore::new(100, 40);
+        for seq in 1..=50u64 {
+            let frame = IntegrationPipFrameEvent { seq, data_base64: "A".repeat(2), ..frame_of(&row, seq, 0, "image/png", PNG, None, None).unwrap() };
+            store.push(frame);
+        }
+        let held = store.last(&row.id, 100);
+        assert_eq!(held.len(), 40);
+        assert_eq!((held[0].seq, held[39].seq), (11, 50), "the newest forty, oldest first");
+        assert_eq!(store.bytes(), 80);
+        // Another session's frames push the oldest of all out past the cap.
+        let other = IntegrationSessionRow { id: "ise_01JD0000000000000000000009".parse().unwrap(), ..row.clone() };
+        for seq in 1..=10u64 {
+            store.push(IntegrationPipFrameEvent { seq, data_base64: "B".repeat(5), ..frame_of(&other, seq, 0, "image/png", PNG, None, None).unwrap() });
+        }
+        assert!(store.bytes() <= 100, "{}", store.bytes());
+        assert_eq!(store.last(&other.id, 40).len(), 10, "the newest are kept");
+        assert!(store.last(&row.id, 40).first().unwrap().seq > 11, "the oldest of all went first");
+        store.forget(&row.id);
+        assert!(store.last(&row.id, 40).is_empty());
+        assert_eq!(store.bytes(), 50);
+    }
+
+    #[test]
+    fn integration_session_frames_read_their_size_and_refuse_what_is_no_picture() {
+        // A 2x3 PNG header.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&2u32.to_be_bytes());
+        png.extend_from_slice(&3u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert_eq!(image_size("image/png", &png), Some((2, 3)));
+        let row = session(IntegrationSessionKind::RunCloudIos);
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let frame = frame_of(&row, 1, 5, "image/png", &data, Some("Tapped Sign in"), Some("https://x.example/p?q=1")).unwrap();
+        assert_eq!((frame.width, frame.height, frame.url.as_deref()), (2, 3, Some("https://x.example/p")));
+        assert!(frame_of(&row, 1, 5, "image/gif", &data, None, None).is_none(), "only png, jpeg, webp");
+        assert!(frame_of(&row, 1, 5, "image/png", &"A".repeat(pill_proto::cua::PIP_MAX_BASE64 + 4), None, None).is_none(), "never past the cap");
+        assert!(frame_of(&row, 1, 5, "image/png", "not base64!", None, None).is_none());
+        assert_eq!(frame_of(&row, 1, 5, "image/png", &data, None, Some("ws://127.0.0.1:9222")).unwrap().url, None);
+        // A PNG's signature alone, or bytes that are no picture, are no frame.
+        assert!(frame_of(&row, 1, 5, "image/png", "iVBORw0KGgo=", None, None).is_none());
+        let text = base64::engine::general_purpose::STANDARD.encode(b"<html>not a picture</html>");
+        assert!(frame_of(&row, 1, 5, "image/jpeg", &text, None, None).is_none());
+        assert_eq!(sniff_mime(&base64::engine::general_purpose::STANDARD.decode(PNG).unwrap()), Some("image/png"));
+    }
+
+    #[test]
+    fn integration_session_decides_idle_hard_and_thread_ends() {
+        let row = session(IntegrationSessionKind::RunCloudIos);
+        assert_eq!(decide(&row, Some(Some(ThreadState::Running)), 999), None);
+        assert_eq!(decide(&row, Some(Some(ThreadState::Running)), 1_000), Some(IntegrationSessionStopReason::IdleTtl));
+        let busy = IntegrationSessionRow { last_activity_at: 9_900, ..row.clone() };
+        assert_eq!(decide(&busy, Some(Some(ThreadState::Warm)), 10_000), Some(IntegrationSessionStopReason::HardTtl));
+        assert_eq!(decide(&row, Some(Some(ThreadState::Archived)), 0), Some(IntegrationSessionStopReason::ThreadArchived));
+        assert_eq!(decide(&row, Some(None), 0), Some(IntegrationSessionStopReason::ThreadArchived), "a thread removed");
+        assert_eq!(decide(&row, Some(Some(ThreadState::Asleep)), 0), Some(IntegrationSessionStopReason::ThreadSettled));
+        let vault = IntegrationSessionRow { kind: IntegrationSessionKind::VaultUnlock, ..row.clone() };
+        assert_eq!(decide(&vault, Some(Some(ThreadState::Asleep)), 5_000), None, "a vault keeps its own time");
+        assert_eq!(decide(&vault, None, 10_000), Some(IntegrationSessionStopReason::HardTtl));
+    }
+
+    #[test]
+    fn integration_session_reads_run_cloud_calls_and_agent_browser_runs() {
+        let start = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "start_simulator", "arguments": { "platform": "android", "deviceName": "Pixel 9" } } });
+        let (tool, args) = tool_call(&start).unwrap();
+        assert_eq!(tool, "start_simulator");
+        assert!(android(&args));
+        assert_eq!(device_label(&args).as_deref(), Some("Pixel 9"));
+        let result = json!({ "content": [{ "type": "text", "text": "{\"simulatorId\":\"sim_42\",\"liveUrl\":\"https://live.run.cloud/v/sim_42?t=secret\"}" }] });
+        assert_eq!(simulator_id(&result).as_deref(), Some("sim_42"));
+        assert_eq!(live_url_in(&result).as_deref(), Some("https://live.run.cloud/v/sim_42"));
+        assert_eq!(simulator_id(&json!({ "structuredContent": { "simulator": { "id": "s-7" } } })).as_deref(), Some("s-7"));
+        assert_eq!(profile_of("remote-mcp:run-cloud:ipf_01JD0000000000000000000003").map(|p| p.to_string()).as_deref(), Some("ipf_01JD0000000000000000000003"));
+        assert_eq!(profile_of("remote-mcp:run-cloud:default"), None);
+
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        assert!(browser_use_cloud(&words(&["-p", "browser-use", "open", "https://example.com"])));
+        assert!(browser_use_cloud(&words(&["--provider=browser-use", "open", "x"])));
+        assert!(!browser_use_cloud(&words(&["open", "https://browser-use.com"])), "a local run that visits the site is local");
+        assert!(!browser_use_cloud(&words(&["-p", "local", "open", "x"])));
+        assert_eq!(browser_session(&words(&["--session", "s1", "snapshot"])), "s1");
+        assert_eq!(browser_session(&words(&["snapshot"])), "default");
+        assert_eq!(browser_session(&words(&["--session", "s1", "open", "x", "--session", "s2"])), "s2", "the last one, as its CLI reads it");
+        assert_eq!(subcommand(&words(&["--namespace", "w", "close"])).as_deref(), Some("close"));
+        assert!(!browser_use_cloud(&words(&["-p", "browser-use", "--cdp", "9222", "open", "x"])), "a browser of its own");
+        assert!(!browser_use_cloud(&words(&["eval", "--", "-p", "browser-use"])));
+        assert_eq!(subcommand(&words(&["-p", "browser-use", "--session", "s1", "close"])).as_deref(), Some("close"));
+        assert_eq!(opened_url(&words(&["-p", "browser-use", "open", "https://example.com/a?b=c"])).as_deref(), Some("https://example.com/a"));
+        assert_eq!(image_in_text("saved data:image/png;base64,iVBORw0KGgo= ok"), Some(("image/png".into(), "iVBORw0KGgo=".into())));
+        assert_eq!(image_in_text("{\"data\":{\"base64\":\"QUJD\",\"mimeType\":\"image/jpeg\"}}"), Some(("image/jpeg".into(), "QUJD".into())));
+        assert!(says_gone("Error 404: simulator not found") && !says_gone("rate limited"));
+    }
+
+    #[test]
+    fn integration_session_says_gone_only_on_a_status_or_plain_words() {
+        for gone in ["Error 404: simulator not found", "simulator does not exist", "HTTP 404", "already stopped", "No such simulator"] {
+            assert!(says_gone(gone), "{gone}");
+        }
+        for not in ["server has gone away", "internal error", "no active token for org", "browser not running yet, retry", "request 1404 timed out", "status 4040", "rate limited"] {
+            assert!(!says_gone(not), "{not}");
+        }
+        // The message alone is read, never an answer's ids.
+        let answer = json!({ "jsonrpc": "2.0", "id": 404, "error": { "code": -32603, "message": "internal error" } });
+        assert_eq!(run_cloud_stopped(&answer), Err("internal error".into()));
+        let gone = json!({ "jsonrpc": "2.0", "id": 7, "result": { "isError": true, "content": [{ "type": "text", "text": "Simulator not found" }] } });
+        assert_eq!(run_cloud_stopped(&gone), Ok(Teardown::AlreadyGone));
+        assert_eq!(run_cloud_stopped(&json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } })), Ok(Teardown::Stopped));
+        assert!(retry_later("MacBook Pro is away") && retry_later("this MCP server took too long to answer"));
+        // A hosted server's error is no machine away: kept failed, tried under the cap.
+        assert!(!retry_later(crate::mcp_proxy::REMOTE_AWAY));
+        assert!(!retry_later("500 upstream"));
+    }
+
+    #[test]
+    fn integration_session_reads_a_launch_and_a_simulators_status() {
+        assert_eq!(launched_simulator_id(&json!({ "id": "launch_1" })), None, "a launch's own id is no simulator's");
+        assert_eq!(launched_simulator_id(&json!({ "id": "launch_1", "simulatorId": "sim-9" })).as_deref(), Some("sim-9"));
+        let status = |s: &str| json!({ "jsonrpc": "2.0", "id": 1, "result": { "structuredContent": { "status": s } } });
+        assert!(simulator_running(&status("Running")) && !simulator_running(&status("stopped")));
+        assert!(simulator_ended(&status("stopped")) && simulator_ended(&status("EXPIRED")) && !simulator_ended(&status("running")));
+        assert!(simulator_ended(&json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "Simulator not found" } })));
+        assert!(!simulator_ended(&json!({ "jsonrpc": "2.0", "id": 404, "error": { "code": -32603, "message": "internal error" } })));
+        assert!(RUN_CLOUD_READS.contains(&"get_device_logs"));
+    }
+
+    #[test]
+    fn integration_session_reads_saved_screenshots_and_agent_browser_flags() {
+        assert_eq!(saved_path("Screenshot saved to /tmp/ab/shot-1.png").as_deref(), Some("/tmp/ab/shot-1.png"));
+        assert_eq!(saved_path("✓ Screenshot saved to \"/Users/x/a b.jpeg\"").as_deref(), Some("/Users/x/a b.jpeg"));
+        assert_eq!(saved_path("saved to /etc/passwd"), None, "a picture's path alone");
+        for ok in ["shot.png", "out/shot.png", "/tmp/ab/shot.png", "/private/var/folders/x/T/ab/shot.png", "/Users/x/proj/screenshots/a.png"] {
+            assert!(screenshot_path_ok(ok, None), "{ok}");
+        }
+        for bad in ["../../etc/x.png", "/tmp/../Users/x/secret.png", "/Users/x/Pictures/private.png", "/etc/ssl/a.png"] {
+            assert!(!screenshot_path_ok(bad, None), "{bad}");
+        }
+        assert!(screenshot_path_ok("/Users/x/run-shots/a.png", Some("/Users/x/run-shots")));
+        assert!(!screenshot_path_ok("/Users/x/run-shots-other/a.png", Some("/Users/x/run-shots")));
+        assert_eq!(screenshot_dir(&["--screenshot-dir".to_owned(), "/a/b".to_owned(), "screenshot".to_owned()]).as_deref(), Some("/a/b"));
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(browser_session(&words(&["-p", "browser-use", "--session", uuid, "open", "x"])), uuid);
+        assert_eq!(subcommand(&words(&["--screenshot-dir", "/tmp/s", "--screenshot-format", "png", "screenshot"])).as_deref(), Some("screenshot"));
+        assert!(browser_use_cloud(&words(&["-p", "browseruse", "open", "x"])));
+        assert!(browser_use_cloud(&words(&["AGENT_BROWSER_PROVIDER=browser-use", "open", "x"])));
+    }
+
+    /// A live view found for a session that ended meanwhile, its row read
+    /// before: never held, nor its entry made again.
+    #[tokio::test]
+    async fn integration_session_a_live_view_that_comes_after_the_end_is_never_held() {
+        const LIVE: &str = "https://live.browser-use.com/?wss=x";
+        let dir = crate::nodes::door_tests::scratch("sessions-stop-race");
+        let (record, _owner, node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let sessions = Sessions::new(record, crate::clients::Lines::default(), Arc::new(crate::clock::SystemClock), SessionConfig::default());
+        let started = Started { kind: IntegrationSessionKind::BrowserUseCloud, integration: AGENT_BROWSER, thread: None, project: None, profile: None, node: Some(node), provider_id: "default", label: "Cloud Browser", live_url: None, expires_at: None };
+        let id = sessions.started(started).await.unwrap();
+        let stale = sessions.row(&id).await.unwrap();
+        assert!(sessions.live_view(&stale, Some(LIVE)).await && sessions.has_live_view(&id));
+        sessions.ended_by_agent(&id, IntegrationSessionStopReason::Manual).await;
+        assert_eq!(stale.state, IntegrationSessionState::Active, "as it was read");
+        assert!(!sessions.live_view(&stale, Some(LIVE)).await);
+        sessions.looked_up(&id, true).await;
+        assert!(!sessions.has_live_view(&id) && !sessions.live().contains_key(&id));
+    }
+
+    #[test]
+    fn integration_session_reads_browser_use_cloud_answers() {
+        let full = "https://live.browser-use.com/?wss=wss%3A%2F%2Fx";
+        assert_eq!(live_embed_url_in_text(&format!("Live view: \"{full}#f\"")).as_deref(), Some(full));
+        assert_eq!(live_embed_url_in_text("live https://abc.cdp1.browser-use.com/json"), None);
+        // Its v4 API's, connected by its fragment.
+        let v4 = "https://live.browser-use.com/#wss=wss%3A%2F%2Fx";
+        assert_eq!(live_embed_url_in_text("Watch live: \"https://live.browser-use.com#wss=wss%3A%2F%2Fx\",").as_deref(), Some(v4));
+        assert_eq!(live_view_in(&json!({ "structuredContent": { "liveUrl": "https://live.browser-use.com#wss=wss%3A%2F%2Fx&readOnly=false" } })).as_deref(), Some(v4));
+        let text = json!({ "content": [{ "type": "text", "text": json!({ "id": "s-1", "status": "Running", "liveUrl": full }).to_string() }] });
+        assert_eq!((browser_use_session_id(&text).as_deref(), browser_use_status(&text).as_deref(), live_view_in(&text).as_deref()), (Some("s-1"), Some("running"), Some(full)));
+        assert_eq!(live_view_in(&json!({ "structuredContent": { "session": { "live_view_url": full } } })).as_deref(), Some(full));
+        assert_eq!(live_view_in(&json!({ "content": [{ "type": "text", "text": format!("Session s-1 is running. Watch live: {full}") }] })).as_deref(), Some(full));
+        assert_eq!(live_view_in(&json!({ "liveUrl": "https://live.run.cloud/v/x?t=1" })), None, "Browser Use's viewer alone");
+        assert_eq!(browser_use_session_id(&json!({ "session_id": "s-2", "task": "x" })).as_deref(), Some("s-2"));
+        for status in ["stopped", "timed_out", "error", "failed", "finished", "terminated", "expired"] {
+            assert!(browser_use_terminal(status) && !browser_use_running(status), "{status}");
+        }
+        for status in ["created", "running", "idle"] {
+            assert!(browser_use_running(status) && !browser_use_terminal(status), "{status}");
+        }
+        let status = |s: &str| json!({ "jsonrpc": "2.0", "id": 1, "result": { "structuredContent": { "status": s } } });
+        assert!(browser_use_ended(&status("timed_out")) && !browser_use_ended(&status("idle")));
+        assert!(browser_use_ended(&json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "Session not found" } })));
+        assert!(!browser_use_ended(&json!({ "jsonrpc": "2.0", "id": 404, "error": { "code": -32603, "message": "internal error" } })));
+        assert_eq!(cloud_browser_label(&json!({ "proxy_country": "ae" })).as_deref(), Some("Cloud Browser (AE)"));
+        assert_eq!(cloud_browser_label(&json!({ "proxy_country": null })), None);
+        assert_eq!(cloud_browser_label(&json!({ "proxy_country": "usa" })), None);
+        assert_eq!(browser_use_cloud_stopped(&json!({ "jsonrpc": "2.0", "id": 7, "result": { "isError": true, "content": [] } })), Err("Browser Use refused the stop".into()));
+        assert_eq!(browser_use_cloud_stopped(&json!({ "jsonrpc": "2.0", "id": 7, "result": { "isError": true, "content": [{ "type": "text", "text": "session not found" }] } })), Ok(Teardown::AlreadyGone));
+        assert_eq!(browser_use_cloud_stopped(&json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } })), Ok(Teardown::Stopped));
+    }
+}

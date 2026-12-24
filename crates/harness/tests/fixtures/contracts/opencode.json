@@ -1,0 +1,37 @@
+{
+  "harness": "opencode",
+  "version": "2.6.7",
+  "wire": "native",
+  "mode": "live-openrouter",
+  "source": "captured live from the pinned binary on boat.dev (linux-x86_64, job_01MA208MWHM97VGM3ZZJWPGTZ7; re-verified on 2.6.7, snapshot, every effort on the wire and resume: job_01MAFPTGSKRAE8MSCQYRJWX63R), isolated home; driven through zeron-harness on OpenRouter behind the recording proxy",
+  "native": {
+    "reasoning_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "event_kinds": [
+      "sessionStarted",
+      "textDelta",
+      "done"
+    ],
+    "wire_effort_path": "/reasoning_effort",
+    "wire_efforts": {
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "high",
+      "max": "high"
+    },
+    "wire_efforts_note": "reasoning_effort each level sends on the turn's own requests (those carrying tools), captured live from the pinned binary through zeron-harness behind the recording proxy on OpenRouter (boat.dev, job_01MA23GQ7C3CVXWAVVH5MV5GYF): OpenCode sends xhigh and max as high on the OpenAI-compatible provider. Its title request on small_model (no tools, always low) is recorded as aux_wire, not asserted."
+  }
+}

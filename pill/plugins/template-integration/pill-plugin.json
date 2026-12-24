@@ -1,0 +1,112 @@
+{
+  "spec": 1,
+  "id": "dev.example.integration",
+  "name": "Example integration",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "Your name",
+  "icon": "icon.svg",
+  "summary": "Example CLI: deploys and their status, for agents and routines.",
+  "tags": ["deploys", "ci"],
+  "setup_url": "https://example.com/settings/tokens",
+  "setup_note": "Create a read-only API token on the tokens page and paste it below.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "custom",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/example/example-cli",
+  "binary_name": "example",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.4.2",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_darwin_arm64.tar.gz",
+      "linux_x86_64": "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "0000000000000000000000000000000000000000000000000000000000000000",
+      "linux_x86_64": "0000000000000000000000000000000000000000000000000000000000000000",
+      "linux_arm64": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "asset_pattern": "example_1.4.2/bin/example",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "example",
+    "args": ["--no-color"],
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "EXAMPLE_TELEMETRY": "off",
+      "EXAMPLE_NO_UPDATE_CHECK": "1"
+    },
+    "blocked_subcommands": [["update"], ["self-update"], ["listen"]],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "requires_socket_gate": false,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "EXAMPLE_CONFIG_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "EXAMPLE_TOKEN",
+        "label": "API token",
+        "create_url": "https://example.com/settings/tokens",
+        "hint": "Read-only is enough for status and triggers.",
+        "placeholder": "ex_...",
+        "pattern": "ex_[A-Za-z0-9]{32}"
+      }
+    ],
+    "test_args": ["auth", "status", "--json"]
+  },
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "deploys.failed",
+      "name": "Deploy failed",
+      "description": "A deploy finished with an error.",
+      "command_args": ["deploys", "list", "--status", "failed", "--after={cursor}", "--json"],
+      "poll_interval_secs": 60,
+      "cursor_field": "finished_at",
+      "dedupe_key": "id",
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "project", "finished_at"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "Example CLI: list deploys, read their logs, roll one back.",
+    "capability_tags": ["deploys", "logs", "rollback"],
+    "quick_examples": ["example deploys list --project web --json", "example logs --deploy <id> --tail 200"],
+    "safety_notes": ["Rollback changes production: confirm with the member first."],
+    "recommend_when": "The member asks about Example deploys, their logs or rolling one back."
+  },
+  "permissions": {
+    "network": ["api.example.com"]
+  }
+}

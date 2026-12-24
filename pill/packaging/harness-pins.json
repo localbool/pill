@@ -1,0 +1,390 @@
+{
+  "schema": 1,
+  "about": "Canonical pins for every built-in harness the live smoke gate installs and drives (.github/workflows/harness-smoke.yml, pill/scripts/harness-smoke-install.sh, crates/harness/tests/harness_smoke_live.rs). crates/harness/tests/harness_contracts.rs fails CI when a pin here drifts from the code's own pins. openrouter_model is smoke-test plumbing only: it never names a role, thread or product default model.",
+  "openrouter": {
+    "base_url": "https://openrouter.ai/api/v1",
+    "anthropic_base_url": "https://openrouter.ai/api",
+    "chat_base_url": "https://openrouter.ai/api"
+  },
+  "prompt": "Reply with exactly OK and call no tools.",
+  "node": {
+    "about": "The Node.js LTS `pill-node install-harness` fetches into its own folder when a machine has no npm an npm harness can use (pill/crates/node/src/node_runtime.rs). Digests copied from https://nodejs.org/dist/v22.24.0/SHASUMS256.txt.",
+    "version": "22.24.0",
+    "digest": "sha256",
+    "platforms": {
+      "darwin-aarch64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz", "sha256": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b" },
+      "darwin-x86_64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-x64.tar.gz", "sha256": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741" },
+      "linux-x86_64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz", "sha256": "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463" },
+      "linux-aarch64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.gz", "sha256": "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85" },
+      "win32-x86_64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip", "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366" },
+      "win32-aarch64": { "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-arm64.zip", "sha256": "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61" }
+    }
+  },
+  "harnesses": {
+    "antigravity": {
+      "version": "1.5.2",
+      "mode": "live-openrouter",
+      "wire": "acp",
+      "mode_reason": "agy_acp_server 1.5.2 is the pinned server: its session/new contract (base-model select + thinking_level select) and every advertised effort are checked on the wire. Prompt turns go through google's Antigravity CLI ACP server (antigravity acp), the binary Pill itself runs gateway turns on (AGY_LLM_GATEWAY_WIRE_PROTOCOL=openai), against OpenRouter's chat completions.",
+      "openrouter_model": "google/gemini-2.5-flash-lite",
+      "effort_models": ["gemini-4-hydrogen"],
+      "effort_models_reason": "A gateway session advertises effort variants (<model>-low|medium|high|extra_high) only for bare Google catalog names; agy_acp_server then calls the gateway's Gemini API (/v1beta/models/<model>:streamGenerateContent, thinkingConfig.thinkingLevel per variant), which OpenRouter serves and bills as google/<model>. Probed on agy_acp_server 1.5.2 + OpenRouter (boat.dev job_01MA27EF1T9E9SWAMK4CS86DN1, 2026-12-17; OpenRouter $/M tokens in/out): gemini-4-hydrogen ($1.5/$7.5) lists low, medium, high and extra_high, the production gemini-4-neon ladder ($3/$15), at half its price; gemini-3.8-flash ($0.825/$4.125) lists no extra_high; gemini-4-carbon ($4/$20) costs more and lists no extra_high; gemini-2.5-flash lists no variant and OpenRouter no longer serves it. agy sends -high/-medium/-low as lower-case thinkingLevel, which OpenRouter's Gemini endpoint refuses (400) and Google's accepts: the smoke's proxy upper-cases it on the way out and asserts what agy sent. A variant turn reads about 13 K input tokens (agy's own prompt): about $0.02 on gemini-4-hydrogen, so the four variant turns and the resume cost about $0.10 a run (neon: about $0.20). gemini-4-neon's extra_high is covered offline (harness_contracts, the gateway_neon_session shape). Every other turn runs on openrouter_model.",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/antigravity.json",
+      "guest": {
+        "linux-x86_64": [
+          {
+            "program": "agy_acp_server",
+            "url": "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip",
+            "sha256": "99dd8612450805011619d7b8447ce374c289e00549d8557f36790e1dd6256852",
+            "take": {
+              "agy_acp_server.par": "bin/agy_acp_server.par",
+              "localharness_external": "bin/localharness_external"
+            },
+            "kind": "zip",
+            "write": {
+              "bin/agy_acp_server": "#!/bin/sh\n# pill: Antigravity's server, with the program it runs its tools by.\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexport ANTIGRAVITY_HARNESS_PATH=\"$here/localharness_external\" PYTHONUNBUFFERED=1\n# What signs for the one address this run's proxy answers for, beside the\n# authorities the system trusts, and never in their place.\nif [ -n \"$PILL_VM_EGRESS_CA\" ]; then\n  bundle=$(mktemp) || exit 126\n  cat /etc/ssl/certs/ca-certificates.crt \"$PILL_VM_EGRESS_CA\" > \"$bundle\" || exit 126\n  export REQUESTS_CA_BUNDLE=\"$bundle\" SSL_CERT_FILE=\"$bundle\"\n  unset PILL_VM_EGRESS_CA\nfi\nexec \"$here/agy_acp_server.par\" \"$@\"\n"
+            },
+            "tree_sha256": "b78f29b3208db8c8f5ee1990e636acc7ca8461dc0313101f594e349bf9947eca"
+          },
+          {
+            "program": "antigravity",
+            "of": "antigravity-cli",
+            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-x64/cli_linux_x64.tar.gz",
+            "sha256": "c7cdb4f83df67799f75942edd0c08f5c394dc05c62996df4bfde855badae78aa",
+            "take": {
+              "antigravity": "bin/antigravity"
+            },
+            "tree_sha256": "640fa81cbd55f17baac74fe292de696944a07a8ca2f1451ec68e36f5ba690c87"
+          }
+        ],
+        "linux-aarch64": [
+          {
+            "program": "agy_acp_server",
+            "url": "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip",
+            "sha256": "e729e05ef54ef0763e48900032466b47fa7c9939cde257f93ba49410ab577acb",
+            "take": {
+              "agy_acp_server.par": "bin/agy_acp_server.par",
+              "localharness_external": "bin/localharness_external"
+            },
+            "kind": "zip",
+            "write": {
+              "bin/agy_acp_server": "#!/bin/sh\n# pill: Antigravity's server, with the program it runs its tools by.\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexport ANTIGRAVITY_HARNESS_PATH=\"$here/localharness_external\" PYTHONUNBUFFERED=1\n# What signs for the one address this run's proxy answers for, beside the\n# authorities the system trusts, and never in their place.\nif [ -n \"$PILL_VM_EGRESS_CA\" ]; then\n  bundle=$(mktemp) || exit 126\n  cat /etc/ssl/certs/ca-certificates.crt \"$PILL_VM_EGRESS_CA\" > \"$bundle\" || exit 126\n  export REQUESTS_CA_BUNDLE=\"$bundle\" SSL_CERT_FILE=\"$bundle\"\n  unset PILL_VM_EGRESS_CA\nfi\nexec \"$here/agy_acp_server.par\" \"$@\"\n"
+            },
+            "tree_sha256": "11f5d6cfdd7b0459d4a2c620990b0ec587c78f7e7278630f081aa7c10054f4f9"
+          },
+          {
+            "program": "antigravity",
+            "of": "antigravity-cli",
+            "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-arm/cli_linux_arm64.tar.gz",
+            "sha256": "f821bbedd5af0d80e8759c8ed1d1bd56ad12a0c93575b88b330aad6645c67a8f",
+            "take": {
+              "antigravity": "bin/antigravity"
+            },
+            "tree_sha256": "71fc500e4acec84c14c76a0d3ce96594703ef1edb5f0c6cf8188e148e21f9b37"
+          }
+        ]
+      },
+      "install": {
+        "pinned": [
+          {
+            "kind": "archive",
+            "name": "agy_acp_server",
+            "version": "1.5.2",
+            "digest": "sha512",
+            "platforms": {
+              "darwin-aarch64": { "url": "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.5.2-darwin-arm64.zip", "entry": "agy_acp_server.par", "sha512": "4bb27c7e7910a1e505ed97ea03319848141c5eda2e7d3efc08ea9845072467ddfd4966ed1eb010f85dc375ff5b5ee9e8b9834152a334231073f015a825240d6d" },
+              "darwin-x86_64": { "url": "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.5.2-darwin-x86_64.zip", "entry": "agy_acp_server.par", "sha512": "3fc9eb6357e980947c03e887ccdc5bba21ddb820a767ebcaaea82b455045c053642f46518ad7b4cb3337092495c8602f80e102f07d1fce0a9d504127c2a932df" },
+              "linux-x86_64": { "url": "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-x86_64.zip", "entry": "agy_acp_server.par", "sha512": "edb9c3113b1119c122a427cfaa5164e5c6b77d8b4c183651ebe99459a9b9095be3a5a6fc4f21a338a51bbe447db9197446d0ae8b0c1e5578508b856feb253fd5" },
+              "linux-aarch64": { "url": "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.5.2-linux-arm64.zip", "entry": "agy_acp_server.par", "sha512": "83986a38ee81df7dafd7a2e9eee9d309a6ec953dd5d78fbfbd9f8480f9683562552863e6ba35eb991d66670fb0eb84c21556e6896c486424efcc90da8a7a65e2" }
+            }
+          },
+          {
+            "kind": "archive",
+            "name": "antigravity-cli",
+            "version": "1.6.3",
+            "digest": "sha512",
+            "platforms": {
+              "darwin-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/darwin-arm/cli_mac_arm64.tar.gz", "entry": "antigravity", "sha512": "da0256e9df0ec5d484493540b2f313d3cda159f31e659b8b59775ee8c4036870d4360bcbc07a0e8a2b9dcf0b027f8c0c497a2f2058ae15a8333a7fd7ee4132d6" },
+              "darwin-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/darwin-x64/cli_mac_x64.tar.gz", "entry": "antigravity", "sha512": "457f2b35acba92ff620c584216f596bd5c11d93afd46a85c3ea29b9808db53248acff4d1a54269d83cd50992c0c61b0391c1c22b415f71f18579e283589700a0" },
+              "linux-x86_64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-x64/cli_linux_x64.tar.gz", "entry": "antigravity", "sha512": "8c7b8a46dd81cb66d1beae07705694959ca64646193e2fe55669fd754d761f93877745b91fe68ba2274d6bf4d2af12ad9d02ebf3771bdf75b7c610a3f20126e7" },
+              "linux-aarch64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6235377506320384/linux-arm/cli_linux_arm64.tar.gz", "entry": "antigravity", "sha512": "7e5f3e918a84dd8fcc8ee1b9fc9014f90ffc858ebccb6034a3f1ade6be83e8f2d3af2a3139c7838c2c318b6aca9b1c0bbbcc9720f0fa8e268965e063c5fa59bf" }
+            }
+          }
+        ],
+        "latest": [
+          { "kind": "same-as-pinned", "name": "agy_acp_server", "reason": "the ACP registry's antigravity-acp entry now ships google's CLI, so agy_acp_server has no newer upstream channel to track" },
+          { "kind": "acp-registry", "name": "antigravity-cli", "url": "https://raw.githubusercontent.com/agentclientprotocol/registry/main/antigravity-acp/agent.json" }
+        ]
+      }
+    },
+    "claude-code": {
+      "version": "2.1.357",
+      "mode": "live-openrouter",
+      "wire": "native",
+      "openrouter_model": "anthropic/claude-haiku-5.5",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/claude-code.json",
+      "guest": {
+        "linux-x86_64-musl": {
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64-musl/-/claude-code-linux-x64-musl-2.1.357.tgz",
+          "sha256": "9863809ba1714daacbb37e3a6e885fb2cec6fefbfc0b0810e98ba8ffdbb09640",
+          "tree_sha256": "1911f9312f9103e0b0c82ebbcce692c0509ac6eb108f8245c6a75f2c96a44683",
+          "take": {"package/claude": "bin/claude", "package/LICENSE.md": "LICENSE.md"},
+          "leave": []
+        },
+        "linux-aarch64-musl": {
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-2.1.357.tgz",
+          "sha256": "9657062147f6d98b4c225a003742202fe64a9bfdee2382223debaac6883302b7",
+          "tree_sha256": "b7ab66726257cbdb99a7a10ad50cfda1d88b57ee49b677fabedae670a1cf3a1b",
+          "take": {"package/claude": "bin/claude", "package/LICENSE.md": "LICENSE.md"},
+          "leave": []
+        }
+      },
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "claude", "package": "@anthropic-ai/claude-code", "version": "2.1.357", "bin": "claude", "node": ">=18.0.0", "integrity": "sha512-FURqRAJvE7gh6YCTYqwDacKOzvd16MTTddCtRtzD0tkE6zg4Bnpm/NIFAE5XWtiNKXE34LTcsfNLmVXkqTSlhw==" } ],
+        "latest": [ { "kind": "npm", "name": "claude", "package": "@anthropic-ai/claude-code", "version": "latest", "bin": "claude" } ]
+      }
+    },
+    "codex": {
+      "version": "0.180.0",
+      "mode": "live-openrouter",
+      "wire": "native",
+      "openrouter_model": "openai/gpt-5-nano",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/codex.json",
+      "guest": {
+        "linux-x86_64-musl": {
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz",
+          "sha256": "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571",
+          "tree_sha256": "731a0072dfc204554f3b2845343892f27c34f7321e4288a6d96df302946f7ba6",
+          "take": {"package/vendor/x86_64-unknown-linux-musl/": ""},
+          "leave": ["codex-resources/voice/bin/", "codex-resources/voice/lib/"]
+        },
+        "linux-aarch64-musl": {
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-arm64.tgz",
+          "sha256": "c023b0091a4ecbd300f3dccdda38c65b325149569afd3b23878a151ee6372c12",
+          "tree_sha256": "498d60a6c3f4a248c2c3a5ddace91793a5c19d9d19740f04a1b5c54732a89f8f",
+          "take": {"package/vendor/aarch64-unknown-linux-musl/": ""},
+          "leave": ["codex-resources/voice/bin/", "codex-resources/voice/lib/"]
+        }
+      },
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "codex", "package": "@openai/codex", "version": "0.180.0", "bin": "codex", "node": ">=16", "integrity": "sha512-zzTQhaseqFwVMeOSQmZEsNfdB/WfNwntpu2AQ9LBpolgdCPJswsdPSbjqT4e4jzrUjM/bcNyCtzoVEfk3UUNXA==" } ],
+        "latest": [ { "kind": "npm", "name": "codex", "package": "@openai/codex", "version": "latest", "bin": "codex" } ]
+      }
+    },
+    "codex-security": {
+      "version": "0.14.1",
+      "mode": "live-openrouter",
+      "wire": "native",
+      "openrouter_model": "openai/gpt-5-nano",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/codex-security.json",
+      "guest": {
+        "linux-x86_64": {
+          "lock": "codex-security",
+          "write": {
+            "bin/codex-security": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@openai/codex-security/bin/codex-security.mjs\" \"$@\"\n",
+            "bin/codex-security-codex": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexport PATH=\"$here/../node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-path:$PATH\"\nexec \"$here/../node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex\" \"$@\"\n"
+          },
+          "tree_sha256": "1a458c8a5a8e53c63b977aa49145ee037bf5fc0652e5eb7bd7066ec577b5960e"
+        },
+        "linux-aarch64": {
+          "lock": "codex-security",
+          "write": {
+            "bin/codex-security": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@openai/codex-security/bin/codex-security.mjs\" \"$@\"\n",
+            "bin/codex-security-codex": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexport PATH=\"$here/../node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/codex-path:$PATH\"\nexec \"$here/../node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex\" \"$@\"\n"
+          },
+          "tree_sha256": "5ecb2e66686348c025aaec53d639e2c83a79145c3e0cb50b180447765200e679"
+        }
+      },
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "codex-security", "package": "@openai/codex-security", "version": "0.14.1", "bin": "codex-security", "node": "^22.13.0 || ^24.0.0 || ^26.0.0", "integrity": "sha512-yWQ/qLOqedKqwCLbgUY+VezSwl2LEA1xVtnDX7hnyK0aqGKhh/vGvKTlH1YNtJpO7amhZyTJJx0ObeoQ2DwLNA==" } ],
+        "latest": [ { "kind": "npm", "name": "codex-security", "package": "@openai/codex-security", "version": "latest", "bin": "codex-security" } ]
+      }
+    },
+    "cursor": {
+      "version": "1.0.32",
+      "mode": "handshake-contract",
+      "wire": "native",
+      "mode_reason": "Cursor's SDK runs only on Cursor's own models behind a Cursor account (CURSOR_API_KEY or its PKCE login); it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it. The pinned @cursor/sdk is installed and imported live (node, isolated env), and its exports are checked against every name Pill's shim (crates/harness/src/cursor/shim.mjs) imports; the shim itself is not started, as it needs a Cursor account.",
+      "openrouter_model": null,
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/cursor.json",
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "cursor-sdk", "package": "@cursor/sdk", "version": "1.0.32", "bin": null, "integrity": "sha512-aimGfsgu4Mp/cZNGT34pY8X4FGTzUPAEnYocYK2o3JqCBiO2RsT9TIrdX9r5gfZ81qkapc66CxatxAN0UZky5A==" } ],
+        "latest": [ { "kind": "npm", "name": "cursor-sdk", "package": "@cursor/sdk", "version": "latest", "bin": null } ]
+      }
+    },
+    "devin": {
+      "version": "3000.17.20",
+      "mode": "handshake-contract",
+      "wire": "acp",
+      "mode_reason": "Devin runs only on Cognition's hosted models behind a Devin account; its CLI takes no model provider base URL, so OpenRouter cannot serve it. The pinned binary's ACP initialize and session/new run live with no sign-in (its model list is then empty, so no model id can be validated), both compared with the snapshot, and full access's mode=bypass is selected and read back; no model call.",
+      "openrouter_model": null,
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/devin.json",
+      "install": {
+        "pinned": [
+          {
+            "kind": "archive",
+            "name": "devin",
+            "version": "3000.17.20",
+            "digest": "sha256",
+            "platforms": {
+              "darwin-aarch64": { "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-aarch64-apple-darwin.tar.gz", "entry": "bin/devin", "sha256": "3d3d5e31f123eaa31f856cd4eeefa4ebf924642ccc58ad199ba2dc39d8337bce" },
+              "darwin-x86_64": { "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-x86_64-apple-darwin.tar.gz", "entry": "bin/devin", "sha256": "763534d55761bf8b6587f38acb21fca0dcbd4029c950d2af428d7229b05fb811" },
+              "linux-x86_64": { "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-x86_64-unknown-linux.tar.gz", "entry": "bin/devin", "sha256": "a78743a1469192f4d747a6bda4b20781b86d1c7820a4f85012eccb0e11edec18" },
+              "linux-aarch64": { "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-aarch64-unknown-linux.tar.gz", "entry": "bin/devin", "sha256": "5d029c66ba12c87b300fb3b5b1635959a1afde421f2e7925d2857cf770a63125" }
+            }
+          }
+        ],
+        "latest": [ { "kind": "devin-manifest", "name": "devin", "url": "https://static.devin.ai/cli/current/manifest.json", "entry": "bin/devin" } ]
+      }
+    },
+    "fx": {
+      "version": "0.0.20",
+      "mode": "handshake-contract",
+      "wire": "acp",
+      "mode_reason": "fx runs only on Vercel AI Gateway, Google (AI Ultra or a Gemini API key), a ChatGPT subscription or a Grok subscription (fx login vercel|google|codex|grok); it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it (probed live). The pinned binary's ACP handshake opens with a dummy AI_GATEWAY_API_KEY, and every effort it advertises is selected and read back with no model call.",
+      "openrouter_model": null,
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/fx.json",
+      "install": {
+        "pinned": [
+          {
+            "kind": "archive",
+            "name": "fx",
+            "version": "0.0.20",
+            "digest": "sha256",
+            "platforms": {
+              "darwin-aarch64": { "url": "https://releases.fx.sh/v0.0.20/fx-macos-aarch64.tar.gz", "entry": "fx", "sha256": "b0a2a869349ddbbefd6d1002e2a80f14ee89ab9e9d4c310a400fbd6a23260b65" },
+              "darwin-x86_64": { "url": "https://releases.fx.sh/v0.0.20/fx-macos-x86_64.tar.gz", "entry": "fx", "sha256": "d79075bcc168e15dcb79463dd4b067e1202809f927507f36f980a57962f76ec6" },
+              "linux-x86_64": { "url": "https://releases.fx.sh/v0.0.20/fx-linux-x86_64.tar.gz", "entry": "fx", "sha256": "20bd61ac3d0558344d540f114d05088fc9f9f4cfeacfed394e785c9ac5af684a" },
+              "linux-aarch64": { "url": "https://releases.fx.sh/v0.0.20/fx-linux-aarch64.tar.gz", "entry": "fx", "sha256": "cbe0e41a57e031d841f333a83ca18acc3dd0a33943ecbe91a428420a6adb72c8" }
+            }
+          }
+        ],
+        "latest": [ { "kind": "fx-latest", "name": "fx", "url": "https://releases.fx.sh/latest.txt", "entry": "fx" } ]
+      }
+    },
+    "grok": {
+      "version": "1.0.4",
+      "mode": "handshake-contract",
+      "wire": "acp",
+      "mode_reason": "Grok Build runs only on xAI's models behind an xAI sign-in; it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it. The pinned binary's ACP initialize (with its model and effort catalog) runs live and is compared with the snapshot; session/new runs live too and is refused without a sign-in (-32000, as recorded), so no model id can be selected; no model call.",
+      "openrouter_model": null,
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/grok.json",
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "grok", "package": "@xai-official/grok", "version": "1.0.4", "bin": "grok", "integrity": "sha512-Nu3SFXTqwvCQr/LQFwrQYgngJhUQwX2h9ZSgzW4HowidjbPBWtMVO0xI88d2z6/zlDSNaT5YP/uk+2DthKQMsg==" } ],
+        "latest": [ { "kind": "npm", "name": "grok", "package": "@xai-official/grok", "version": "latest", "bin": "grok" } ]
+      }
+    },
+    "hermes": {
+      "version": "0.19.0",
+      "mode": "live-openrouter",
+      "wire": "acp",
+      "openrouter_model": "google/gemini-2.5-flash-lite",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/hermes.json",
+      "install": {
+        "pinned": [ { "kind": "pypi", "name": "hermes", "package": "hermes-agent", "extras": "acp", "version": "0.19.0", "bin": "hermes", "wheel": "hermes_agent-0.19.0-py3-none-any.whl", "sha256": "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f" } ],
+        "latest": [ { "kind": "pypi", "name": "hermes", "package": "hermes-agent", "extras": "acp", "version": "latest", "bin": "hermes" } ]
+      }
+    },
+    "muse": {
+      "version": "1.5.4-R11531.1",
+      "mode": "handshake-contract",
+      "wire": "native",
+      "mode_reason": "Muse Code's MSP session runs on Meta's models (META_API_KEY against api.meta.ai, or a Meta login); OpenRouter is not a Meta endpoint. The pinned binary's MSP initialize is checked live; its catalog contract offline.",
+      "openrouter_model": null,
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/muse.json",
+      "guest": {
+        "linux-x86_64": {
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-x86-linux",
+          "sha256": "1c0648c6ebae998b31b94e5ff9f5d6779332ec4cd6b61b0e68b273905bb7f8c8",
+          "take": {
+            "": "bin/muse"
+          },
+          "kind": "file",
+          "tree_sha256": "d5d9986a00ada3221b67b1e9a499c0f6248f6a8d061b4d30cb8763e60322a0f5"
+        },
+        "linux-aarch64": {
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-aarch64-linux",
+          "sha256": "517597153eda8db27efa99b318e663b6e8efb7ea88f0c4131626a77ceda6c018",
+          "take": {
+            "": "bin/muse"
+          },
+          "kind": "file",
+          "tree_sha256": "4f2b9a350f57e5ce8aff402a54d2a4d20e94a9c854a99c549794fea8229240b4"
+        }
+      },
+      "install": {
+        "pinned": [
+          {
+            "kind": "binary",
+            "name": "muse",
+            "version": "1.5.4-R11531.1",
+            "digest": "sha256",
+            "platforms": {
+              "darwin-aarch64": { "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-aarch64-macos", "sha256": "2b8add1e769f5cd2366996ef17e08c7d6a7da4e9cace1dbb7bc9d14f00ac1e6f" },
+              "darwin-x86_64": { "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-x86-macos", "sha256": "e250ecac584a95b8469a86a2be52532f76b7659cedccfe1bd74302642ab31140" },
+              "linux-x86_64": { "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-x86-linux", "sha256": "1c0648c6ebae998b31b94e5ff9f5d6779332ec4cd6b61b0e68b273905bb7f8c8" },
+              "linux-aarch64": { "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.4-R11531.1&file=muse-aarch64-linux", "sha256": "517597153eda8db27efa99b318e663b6e8efb7ea88f0c4131626a77ceda6c018" }
+            }
+          }
+        ],
+        "latest": [ { "kind": "muse-channel", "name": "muse", "url": "https://api.meta.ai/muse-code/channels/muse-stable" } ]
+      }
+    },
+    "opencode": {
+      "version": "2.6.7",
+      "mode": "live-openrouter",
+      "wire": "native",
+      "openrouter_model": "google/gemini-2.5-flash-lite",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/opencode.json",
+      "guest": {
+        "linux-x86_64": {
+          "url": "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.6.7.tgz",
+          "sha256": "fdde270813c51927d3b1344f91465c253b92141c476639b72048be7a4448a1ab",
+          "take": {
+            "package/bin/opencode": "bin/opencode"
+          },
+          "tree_sha256": "98d2291ef7ad1f290d0636007f61ba4093e9e478f288fa5d2fc5741488133ea8"
+        },
+        "linux-aarch64": {
+          "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.6.7.tgz",
+          "sha256": "844e642c5e194f58e0fa30d975edf222ba16549f449a51b726377f034640d5c7",
+          "take": {
+            "package/bin/opencode": "bin/opencode"
+          },
+          "tree_sha256": "cd08008e86eb453309e768180534280b1e79a72035c085621ac6e12a59dbc2f6"
+        }
+      },
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "opencode", "package": "@opencode/cli", "version": "2.6.7", "bin": "opencode", "node": ">=18.0.0", "integrity": "sha512-T+EDqxKaa84+A3nfkIGPg6V6GTpHe8lCbeSGCMDELCbX3D9B+IzOW4+i9diM8sOx45HVUWwgrtdYBTQQz3cTkA==" } ],
+        "latest": [ { "kind": "npm", "name": "opencode", "package": "@opencode/cli", "version": "latest", "bin": "opencode" } ]
+      }
+    },
+    "pi": {
+      "version": "1.11.0",
+      "mode": "live-openrouter",
+      "wire": "native",
+      "openrouter_model": "google/gemini-2.5-flash-lite",
+      "contract_fixture": "crates/harness/tests/fixtures/contracts/pi.json",
+      "guest": {
+        "linux-x86_64": {
+          "lock": "pi",
+          "write": {
+            "bin/pi": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n"
+          },
+          "tree_sha256": "3eb28e5ece415366b2a0fbf39e946f1f0625c814ef5177c462319f5cab4003f9"
+        },
+        "linux-aarch64": {
+          "lock": "pi",
+          "write": {
+            "bin/pi": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec node \"$here/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n"
+          },
+          "tree_sha256": "3eb28e5ece415366b2a0fbf39e946f1f0625c814ef5177c462319f5cab4003f9"
+        }
+      },
+      "install": {
+        "pinned": [ { "kind": "npm", "name": "pi", "package": "@earendil-works/pi-coding-agent", "version": "1.11.0", "bin": "pi", "node": ">=22.19.0", "integrity": "sha512-fbrXgetaUwe5gn6rU4KUe5kzqZOzuupjmerbTNCa+0KPtkdJpVUkQEMC1WF93T1zT6qC+oOk961uUFKv24WbPA==", "ignore_scripts": true } ],
+        "latest": [ { "kind": "npm", "name": "pi", "package": "@earendil-works/pi-coding-agent", "version": "latest", "bin": "pi", "ignore_scripts": true } ]
+      }
+    }
+  }
+}

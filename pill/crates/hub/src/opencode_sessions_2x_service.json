@@ -1,0 +1,239 @@
+{
+  "folder": "~",
+  "at": "/info/time/created",
+  "at_else": [
+    "/time/created"
+  ],
+  "folder_at": [
+    {
+      "at": "/info/location/directory"
+    },
+    {
+      "at": "/info/directory"
+    }
+  ],
+  "title_at": [
+    {
+      "at": "/info/title"
+    }
+  ],
+  "parent_at": [
+    {
+      "at": "/info/parentID"
+    }
+  ],
+  "lines": [
+    {
+      "when": {
+        "/type": "user"
+      },
+      "entry": {
+        "from": "person",
+        "text": "/text"
+      }
+    },
+    {
+      "when": {
+        "/type": "shell"
+      },
+      "entry": {
+        "from": "person",
+        "tool": "/type",
+        "input": "/command",
+        "output": "/output/output"
+      }
+    },
+    {
+      "when": {
+        "/type": "assistant"
+      },
+      "each": "/content",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "agent",
+            "text": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "reasoning"
+          },
+          "entry": {
+            "from": "agent",
+            "thinking": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool",
+            "/state/status": "error"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/name",
+            "input": "/state/input",
+            "output": "/state/error/message"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/name",
+            "input": "/state/input",
+            "output": "/state/content"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/type": "compaction"
+      },
+      "entry": {
+        "note": "Compacted",
+        "text": "/summary"
+      }
+    },
+    {
+      "when": {
+        "/info/role": "user"
+      },
+      "each": "/parts",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "person",
+            "text": "/text"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/info/role": "assistant"
+      },
+      "each": "/parts",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "agent",
+            "text": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "reasoning"
+          },
+          "entry": {
+            "from": "agent",
+            "thinking": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool",
+            "/state/status": "error"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/tool",
+            "action": "/state/title",
+            "input": "/state/input",
+            "output": "/state/error"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/tool",
+            "action": "/state/title",
+            "input": "/state/input",
+            "output": "/state/output"
+          }
+        }
+      ]
+    }
+  ],
+  "commands": {
+    "list": [
+      "opencode",
+      "api",
+      "session.list",
+      "--param",
+      "limit={count}",
+      "--param",
+      "parentID=null"
+    ],
+    "list_at": "/data",
+    "id_at": "/id",
+    "title_at": "/title",
+    "began_at": "/time/created",
+    "changed_at": "/time/updated",
+    "folder_at": "/location/directory",
+    "read": [
+      "opencode",
+      "session",
+      "export",
+      "{id}"
+    ],
+    "lines_at": "/messages",
+    "every_s": 10,
+    "read_home": [
+      "opencode",
+      "session",
+      "export",
+      "--standalone",
+      "{id}"
+    ],
+    "import": [
+      "opencode",
+      "session",
+      "import",
+      "--standalone",
+      "--directory",
+      "{folder}",
+      "{file}"
+    ],
+    "fresh_ids": {
+      "prefixes": [
+        "ses_",
+        "msg_"
+      ],
+      "keep": 12
+    },
+    "delete": [
+      "opencode",
+      "session",
+      "delete",
+      "--standalone",
+      "{id}"
+    ],
+    "stored": {
+      "folder": "~/.local/share/opencode/storage",
+      "sessions": "session/*/{id}.json",
+      "messages": "message/{id}",
+      "parts": "part/{id}",
+      "message_id_at": "/id",
+      "title_at": "/title",
+      "began_at": "/time/created",
+      "changed_at": "/time/updated",
+      "folder_at": "/directory"
+    }
+  }
+}

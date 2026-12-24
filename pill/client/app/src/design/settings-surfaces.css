@@ -1,0 +1,289 @@
+/* Settings with no separator line on any frame (owner, UX round 3: "Maybe we can also get rid of line separators").
+   The desktop's canvas has had none since 17 Dec (settings-lineless.css, its section names small capitals, kept); its bar
+   gives up its rule here. The phone's, which ruled every name and every row, reads by surface instead: each list is one
+   soft panel on the ground, its rows held apart by their own height. One edge outside a panel and one inside it (owner,
+   round 4: "Align titles and subtext better with the cards"): a section's name, the words under it and what ends that
+   line stand on the panel's own edges; a row's words 16 in from them.
+   Loaded after every Settings sheet (Settings.tsx, ProjectParts.tsx). Kit tokens only. */
+
+/* ── every frame: the page's bar draws no rule (its height is what it was) ─────────────────────────────────────── */
+:is(.us-page, .pjp) > .u-bar {
+  border-bottom-color: transparent;
+}
+/* What a page draws only sometimes has none either: an agent-managed server's head, an update under way, Stripe Link's
+   wallet. Space holds them apart; on a phone, their surfaces (below). */
+html[data-u-at] .us-page :is(.amn-srv-h, .slink-bar, .slink-acct, .slink-pm-r),
+html[data-u-at] .us-page .upu .upg {
+  border-top: 0;
+  border-bottom: 0;
+}
+html[data-u-at] .us-page .slink-default {
+  border: 0;
+  background: var(--u-step);
+}
+
+/* ── every frame: what the hub refused reads as a fault ─────────────────────────────────────────────────────────────
+   In accounts.css's column it already does; on every other Settings page, a project's page and Auto-settle's sheet it fell
+   back to the grey a hint has. An alert alone: a sentence that only says how things stand (role="status") keeps its own. */
+:is(.us-page, .pjp, .us-sheet) .why[role="alert"] {
+  color: var(--u-fault);
+}
+/* And 8 under the rows, the buttons or the section it answers, where nothing else holds it off them. */
+:is(.us-page, .pjp, .us-sheet) :is(.us-rows, .ppu, .pjacts) + .why[role="alert"],
+.us-page .us-col > .why[role="alert"] {
+  margin-top: 8px;
+}
+
+/* ── a phone: no line under a name, between rows, over an add or round a part ──────────────────────────────────── */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-sec-h, .dsh, .um-int-part-h, .mmcp, .u-set-vadd, .u-set-vimp, .u-set-vdone, .gw-status, .dsv, .dpm),
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.pjs2, .ppl, .u-set-sec) > h2,
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows, .u-list, .nds, .ppu, .pcn, .ppg, .um-int-grid) > li,
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.pjr, .pjask, .pp-nil, .popt, .ppg, .um-int-next, .um-int-grid, .mmh, .us-row.us-add),
+html[data-u-at="phone"] :is(.us-page, .pjp) .us-table :is(th, td),
+/* As specific as the sheets that draw them: a project's places, a detail page's part, Machines, Move's list. */
+html[data-u-at="phone"] .pjc .ppu > .ppr.ppr[data-a21],
+html[data-u-at="phone"] .us-page .sec.dsx > .dsh,
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr.ndr,
+html[data-u-at="phone"] .us-page .acx .acx-usage:not(:empty) + .acx-banked > .kv:first-child,
+html[data-u-at="phone"] .us-page .acx .acx-banked > .kv + .kv,
+html[data-u-at] .us-page .pwz .popts.sub > .popt.popt {
+  border-top: 0;
+  border-bottom: 0;
+}
+
+/* ── a phone: a list is one soft surface ───────────────────────────────────────────────────────────────────────── */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows, .u-list, .nds, .ppu, .pcn, .pdefr),
+html[data-u-at="phone"] .us-page :is(.acx-banked, .slink-acct, .upg, .pfn-g),
+html[data-u-at="phone"] .us-page .popts.sub {
+  /* What a control stands on is the panel now (`.u-on-panel`, unified.css). */
+  --u-surf: var(--u-panel);
+  --u-control-g: var(--u-control);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --surf: var(--u-panel);
+  --step: var(--u-control);
+  --ctl: var(--u-control);
+  box-sizing: border-box;
+  margin-inline: 0;
+  padding: 4px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+/* In a confirm the sheet is the surface: what stops stands on its edges. */
+html[data-u-at="phone"] .u-confirm .us-rows.us-stops {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+/* An empty list draws no surface. */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows, .u-list, .nds, .ppu, .pcn):empty {
+  display: none;
+}
+/* Banked resets go on from the usage over them: one surface, rounded at its two ends. */
+html[data-u-at="phone"] .us-page .acx-usage:not(:empty):has(+ .acx-banked:not(:empty)) {
+  padding-bottom: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+html[data-u-at="phone"] .us-page .acx-usage:not(:empty) + .acx-banked {
+  padding-top: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+/* Connection's ways in are rows of the one panel here, not a card each on it (places.css): their words 16 in. */
+html[data-u-at="phone"] .plc2 .pcn {
+  gap: 0;
+}
+html[data-u-at="phone"] .plc2 .pcn > li {
+  padding-inline: 0;
+  border-radius: 0;
+  background: none;
+}
+/* A Link account is a panel of its own, its payment methods rows in it. */
+html[data-u-at="phone"] .us-page .slink-accts {
+  gap: 8px;
+}
+html[data-u-at="phone"] .us-page .slink-acct {
+  padding-block: 12px;
+}
+html[data-u-at="phone"] .us-page .slink-bar {
+  padding-top: 0;
+}
+/* An update under way, over its rows' panel. */
+html[data-u-at="phone"] .us-page .upu .upg {
+  margin-bottom: 8px;
+  padding: 14px 16px 16px;
+}
+html[data-u-at="phone"] .us-page .upu .upg .pfm {
+  background: var(--u-control);
+}
+/* What's new's parts: each a panel that opens in place; one inside another is a row of it. */
+html[data-u-at="phone"] .us-page .pfn-g {
+  padding: 0;
+  border: 0;
+}
+html[data-u-at="phone"] .us-page .pfn-g > summary {
+  padding-inline: 16px;
+  border-radius: inherit;
+}
+html[data-u-at="phone"] .us-page .pfn-g > .pfn-gb {
+  padding-inline: 16px;
+}
+html[data-u-at="phone"] .us-page .pfn-g .pfn-g {
+  border-radius: 0;
+  background: none;
+}
+html[data-u-at="phone"] .us-page .pfn-g .pfn-g > :is(summary, .pfn-gb) {
+  padding-inline: 0;
+}
+/* A project page's rows stand in their section with no list round them: each is its stretch of the surface, the first
+   and the last of a run rounding it. */
+html[data-u-at="phone"] .pjp .pjs2 > .pjr {
+  --u-surf: var(--u-panel);
+  --u-control-g: var(--u-control);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --surf: var(--u-panel);
+  --step: var(--u-control);
+  --ctl: var(--u-control);
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 16px;
+  background: var(--u-panel);
+}
+html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr {
+  border-start-start-radius: var(--u-r-window);
+  border-start-end-radius: var(--u-r-window);
+}
+html[data-u-at="phone"] .pjp .pjs2 > .pjr:not(:has(+ .pjr)) {
+  border-end-start-radius: var(--u-r-window);
+  border-end-end-radius: var(--u-r-window);
+}
+
+/* A phone-wide window with a mouse: a row that opens still answers the pointer, on its panel. */
+@media (hover: hover) {
+  html[data-u-at="phone"] .pjp .pjs2 > button.pjr:not(:disabled):hover {
+    background: color-mix(in srgb, var(--u-control) 60%, var(--u-panel));
+  }
+}
+
+/* ── a phone: rows a little taller, with nothing drawn between them ────────────────────────────────────────────── */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, .pjs2 > .pjr) {
+  min-height: 48px;
+}
+
+/* ── a phone: words over and under a surface stand on the surface's own edges ──────────────────────────────────── */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-sec-h, .um-int-part-h),
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.pjs2, .ppl) > h2,
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > h2 {
+  box-sizing: border-box;
+  min-height: 0;
+  margin-block: 0;
+  padding: 0 0 8px;
+}
+/* A name with a button at its end: the button's 44 holds 4 clear under its fill, which with these 4 is the same 8. */
+html[data-u-at="phone"] :is(.us-page, .pjp) .us-sec[data-sec-action="head"]:not(.vt-sec) > .us-sec-h {
+  padding-bottom: 4px;
+}
+/* What's new's Changes: the 10 its parts keep under a head with no room of its own would stand on top of that 8. */
+html[data-u-at="phone"] .us-page .us-sec.upw-changes > .us-sec-h + .upw-cs {
+  margin-top: 0;
+}
+/* A form under such a section (Add skill) stands as far from its panel as the form's fields do from each other. */
+html[data-u-at="phone"] .us-page .us-sec[data-sec-action="head"] + .us-form {
+  margin-top: 16px;
+}
+/* An agent-managed server's own head, the same. */
+html[data-u-at="phone"] .us-page .amn-srv-h {
+  min-height: 0;
+  padding-bottom: 8px;
+}
+/* A project's Cards keep the 8 under their name every list has (vault.css adds 4). */
+html[data-u-at="phone"] .pjp .vt-pj .vt-set {
+  margin-top: 0;
+}
+/* The words under a name are nearer to it than to the panel they are about. */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.pjs2, .ppl) > h2 + .pjnote,
+html[data-u-at="phone"] .us-page .us-sec > .us-sec-h + .us-lead {
+  margin-block: -4px 8px;
+}
+/* Such a sentence has 12 of its own over and under it (accounts.css), so it is drawn up by more: 10 and 14 in all. */
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > h2 + .u-set-lead {
+  min-height: 0;
+  margin-block: -10px 2px;
+}
+/* Memory's sections space their parts by a gap: their name keeps the 8 every other name has. */
+html[data-u-at="phone"] .us-page .us-sec:is(.mmix, .mmq, .mmul) > .us-sec-h {
+  margin-bottom: -12px;
+}
+/* What a name stands over is as near to it whether it is a list, a field or a button: a field's and a button's own 12
+   over them are for one under a list. */
+html[data-u-at="phone"] .us-page .u-set-harness .hx-src-b,
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > h2 + :is(.stf, .u-set-vadd, .acx-models, .dcx-add) {
+  padding-top: 0;
+}
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > h2 + .u-set-foot,
+html[data-u-at="phone"] .us-page .us-sec > .us-sec-h + :is(.sbxl, .stf.dsf) {
+  margin-top: 0;
+}
+/* A page's own sentence stands apart from the first section under it, whose name belongs to its panel. */
+html[data-u-at="phone"] .us-page .us-col.us-col > .us-lead + * {
+  margin-top: 24px;
+}
+html[data-u-at="phone"] .us-page .plc2 .pdef > .pdefr.pdefr {
+  box-sizing: border-box;
+  padding-inline: 16px;
+}
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-sec, .pjs2) + :is(.us-sec, .pjs2) {
+  margin-top: 32px;
+}
+/* A Models or Devices page spaces by its sections, as the rest do, never by its grid's gap: an empty line kept for a
+   screen reader took one, over the first section and twice between the others. */
+html[data-u-at="phone"] .us-page .u-set-col {
+  gap: 0;
+  padding-top: 0;
+}
+/* The kit's own room over a section, given back by the page's first. */
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec:is(:first-child, :is(.sr, .u-sr):first-child + *) {
+  margin-top: 0;
+}
+/* 32 over every part but the first, whatever is over it (a section, or Transcription's switch), as on the desk. */
+html[data-u-at="phone"] .us-page .u-set-col > :not(.sr, .u-sr) ~ * {
+  margin-top: 32px;
+}
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-lead + .u-set-sec {
+  margin-top: 24px;
+}
+/* The value and what stands with it may take more of a row than on the desk: the panel's own edges took 32px of it. */
+html[data-u-at="phone"] :is(.us-page, .pjp) .us-row {
+  --u-row-e-cap: 72%;
+}
+html[data-u-at="phone"] .pjp .pjnote {
+  margin-block: 0 8px;
+}
+/* The note beside a name, on the name's line. */
+html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > .u-set-note {
+  top: 2px;
+  inset-inline-end: 0;
+}
+
+/* ── a phone: every row's arrow is the same size, on the same edge ─────────────────────────────────────────────── */
+html[data-u-at="phone"] :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
+  width: 14px;
+  height: 14px;
+  margin-inline: 0 -4px;
+  color: var(--u-text-2);
+}
+/* Open on ends as every other choice on the page does: its words, then the arrow on that edge, no pill of its own. */
+html[data-u-at="phone"] .us-page .us-row .us-row-e .oo-pill {
+  padding-inline: 0;
+  background: none;
+}
+/* A machine's row: its arrow, or its menu's dots, end where every other row's arrow does. */
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p {
+  column-gap: 0;
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p > .us-more {
+  margin-inline: 4px -12px;
+}

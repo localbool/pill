@@ -1,0 +1,204 @@
+{
+  "spec": 1,
+  "id": "dev.pill.gusto",
+  "name": "Gusto",
+  "aliases": [
+    "Gusto Payroll",
+    "payroll",
+    "HRIS",
+    "employee benefits"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Payroll, employees, contractors, pay and time off",
+  "about": "Reads and updates people, pay and hours, but can't run payroll; only a full Gusto admin can connect it.",
+  "tags": [
+    "payroll",
+    "hris",
+    "employees",
+    "contractors",
+    "employee-benefits",
+    "time-off",
+    "timesheets",
+    "compensation",
+    "gusto"
+  ],
+  "setup_url": "https://docs.gusto.com/app-integrations/docs/mcp",
+  "setup_note": "Pick Production or Demo, press Connect and sign in to Gusto as a full admin of the company.",
+  "setup_steps": [
+    {
+      "text": "Pick where your Gusto account is: Production or Demo."
+    },
+    {
+      "text": "Press Connect and sign in to Gusto in the browser. Gusto lets only full (global) admins connect."
+    },
+    {
+      "text": "Choose the company and approve the access Gusto lists. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Gusto runs this server itself. What an agent reads or changes through it goes through Gusto, as it would in Gusto's own apps."
+    },
+    {
+      "title": "Read-only is held by Gusto",
+      "text": "At Read-only, Pill asks Gusto for its read permissions alone, so Gusto refuses any change."
+    },
+    {
+      "title": "Agents can't run payroll",
+      "text": "Standard can update people, pay rates and hours and prepare a payroll. Pill never asks for permission to run payroll, pay contractors, or change bank accounts, tax filings or signatories: do those in Gusto. If AutoPilot or automatic submission is on, Gusto pays what an agent changed without anyone pressing Run."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.api.{environment.domain}/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "environment",
+        "label": "Environment",
+        "type": "select",
+        "default": "production",
+        "hint": "Only a full Gusto admin can connect.",
+        "options": [
+          {
+            "value": "production",
+            "label": "Production (gusto.com)",
+            "vars": {
+              "domain": "gusto.com"
+            }
+          },
+          {
+            "value": "sandbox",
+            "label": "Demo (gusto-demo.com)",
+            "hint": "Seeded with sample data: nothing touches real payroll.",
+            "vars": {
+              "domain": "gusto-demo.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "companies:read",
+          "company_bank_accounts:read",
+          "company_federal_taxes:read",
+          "company_invoices:read",
+          "company_onboarding_status:read",
+          "company_reports:read",
+          "compensations:read",
+          "contractors:read",
+          "departments:read",
+          "employee_benefits:read",
+          "employees:read",
+          "employments:read",
+          "jobs:read",
+          "pay_schedules:read",
+          "payrolls:read",
+          "salary_estimates:read",
+          "tasks:read",
+          "time_off_policies:read",
+          "time_off_requests:read",
+          "time_sheet:read"
+        ],
+        "standard": [
+          "companies:read",
+          "company_bank_accounts:read",
+          "company_federal_taxes:read",
+          "company_invoices:read",
+          "company_onboarding_status:read",
+          "company_reports:read",
+          "compensations:read",
+          "contractors:read",
+          "departments:read",
+          "employee_benefits:read",
+          "employees:read",
+          "employments:read",
+          "jobs:read",
+          "pay_schedules:read",
+          "payrolls:read",
+          "salary_estimates:read",
+          "tasks:read",
+          "time_off_policies:read",
+          "time_off_requests:read",
+          "time_sheet:read",
+          "companies:write",
+          "company_reports:write",
+          "compensations:write",
+          "contractors:write",
+          "employees:write",
+          "payrolls:write",
+          "salary_estimates:write",
+          "time_sheet:write"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Gusto (hosted): payroll, employees, contractors, pay, benefits and time off; prepares payroll, never runs it.",
+    "recommend_when": "Use for a company's payroll and people data in Gusto: payroll history and deadlines, employees, contractors, pay rates, benefits, timesheets and time off, or preparing the next payroll. Not for running payroll or paying anyone, nor for people kept in Deel, Remote.com or Rippling.",
+    "capability_tags": [
+      "payroll",
+      "people-data",
+      "contractors",
+      "timesheets",
+      "time-off",
+      "employee-benefits"
+    ],
+    "quick_examples": [
+      "When is our next payroll deadline?",
+      "Why did the last payroll cost more than the one before?",
+      "Who hasn't submitted hours this week?"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Gusto's servers, as it would from Gusto's own apps.",
+      "Employee, pay, tax and bank records are highly sensitive. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Gusto asks that its data never reach another service unseen: never put it in a web search or another tool's input unless the member asked for exactly that.",
+      "On Standard, changes to people, pay rates, hours, company details or a prepared payroll are made in the real account: show what will change, for whom and by how much, and confirm each first.",
+      "Before changing pay, hours or a payroll, check or ask whether Gusto AutoPilot or automatic payroll submission is on: if it is, Gusto pays the change without anyone pressing Run, so say so when confirming.",
+      "This connection can't run payroll, pay contractors, or change bank accounts, tax filings or signatories: say so, and leave those to the member in Gusto.",
+      "Only a full (global) Gusto admin can connect: if sign-in is refused, the member needs that role or a full admin to connect it.",
+      "Each profile reaches one environment, Production or Demo: say which before changing anything."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.api.gusto.com",
+      "mcp.api.gusto-demo.com",
+      "app.gusto.com",
+      "login.gusto.com"
+    ]
+  }
+}

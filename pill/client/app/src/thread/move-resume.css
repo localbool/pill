@@ -1,0 +1,55 @@
+/* "Continue in <place>?" (MoveTo.tsx, waves/active #30792): asked once a thread stopped before it finished has moved.
+   The kit's description, the last message in one hairline box (three lines at most, its attachments as one token, no
+   accent stripe), and a refusal under it. Its own file: thread-unified.css is another wave's. */
+
+.mvr {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+/* The kit's description (`.u-sheet-d`), its room given by the column's gap. */
+.mvr-lead {
+  margin: 0;
+}
+.mvr-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--u-rule);
+  border-radius: var(--u-r-panel);
+}
+.mvr-txt {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.mvr-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.mvr-files > .ic {
+  width: 14px;
+  height: 14px;
+}
+.mvr-why {
+  margin: 0;
+}
+/* The actions are the kit sheet's own foot (`.u-sheet-f`: right on the desktop, a full-width stack with the primary on
+   top on a phone, 44px under a finger); three may wrap on a narrow desktop sheet. */
+html:not([data-u-at="phone"]) .mvr-sheet .u-sheet-f {
+  flex-wrap: wrap;
+}

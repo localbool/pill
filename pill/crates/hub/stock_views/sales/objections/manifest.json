@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "sales.objections",
+  "template_version": "1.0.0",
+  "niche": "sales",
+  "title": "Objections",
+  "icon": "message",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "excerpts",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "deals",
+      "contract": "crm.pipeline@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "sales.discovery_objections",
+  "summary": "Permission-cleared call excerpts grouped by objection, counted by distinct deal, with each deal's response tracked against the current standard answer."
+}

@@ -1,0 +1,807 @@
+<main class="u-page ac ac-close-board" id="ac" data-layout="full">
+<header class="ac-top" id="ac-top"></header>
+<div class="ac-note" id="ac-note" role="status" hidden></div>
+<div class="ac-split" id="ac-split">
+<section class="u-split-list ac-list" id="ac-list" aria-label="Close Board register"><div class="ac-tool"><div id="ac-filter"></div></div><ul class="ac-rows" id="ac-rows" role="listbox" aria-label="Close Board"></ul></section>
+<aside class="u-split-detail ac-insp" id="ac-insp" aria-label="Selected"></aside>
+</div>
+</main>
+<style>
+/* Accounting Views: a letterhead (whose books, their figures, the switch), one quiet line when something needs a person,
+   then the ledger and its inspector filling the frame. One text edge at 12px. Figures are exact decimals in tabular
+   numerals on one right edge, one currency at a time; a total is ruled over, a closing total ruled twice under; state
+   is a word, never a fill. */
+.u-page.ac { gap: 0; padding-top: 12px; padding-bottom: 0; font-variant-numeric: tabular-nums; word-spacing: 0.07em; --ac-fs: 13.5px; --ac-line: color-mix(in srgb, var(--u-text-2) 55%, var(--u-ground)); }
+
+/* Letterhead: name and scope, figures, switch, on two shared lines. */
+.ac-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 14px 32px; padding: 2px 0 16px 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-scope { display: flex; flex-direction: column; gap: 9px; min-width: 0; max-width: 300px; }
+.ac-scope > b { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
+.ac-meta { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-meta > span { white-space: nowrap; }
+.ac-ctl { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-self: start; padding-top: 4px; }
+.ac-seg > button { font-size: 12.5px; }
+.ac-kpis { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 12px 24px; min-width: 0; padding-top: 1px; }
+.ac-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: start; font: inherit; }
+button.ac-kpi { cursor: pointer; }
+html[data-pointer="coarse"] button.ac-kpi { min-height: var(--u-tap); }
+.ac-k { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+.ac-v { color: var(--u-text); font-size: 18px; line-height: 24px; font-weight: 500; white-space: nowrap; }
+.ac-v[data-tone="zero"] { color: var(--u-text-2); }
+button.ac-kpi:hover .ac-k, button.ac-kpi:focus-visible .ac-k, button.ac-kpi[aria-pressed="true"] .ac-k { color: var(--u-text); }
+button.ac-kpi[aria-pressed="true"] .ac-k { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.ac-op { margin-inline: -11px; color: var(--u-text-2); font-size: 16px; line-height: 24px; }
+
+/* The one line: its word, concise figures, a quiet look and Discuss. Borderless; the hairline below is the frame's. */
+.ac-note { display: flex; align-items: center; gap: 4px 16px; min-width: 0; min-height: 44px; padding: 5px 0 5px 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-note[hidden] { display: none; }
+.ac-note-k { flex: none; color: var(--u-fault); font: 600 12.5px/18px var(--u-sans); }
+.ac-note-f { min-width: 0; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; white-space: nowrap; }
+.ac-note-f { flex: none; }
+.ac-note-k + .ac-note-f { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.ac-note-f > b { margin-inline-start: 2px; color: var(--u-text); font-weight: 500; }
+.ac-note-k + .ac-note-f > b { margin: 0; }
+.ac-note-a { display: inline-flex; flex: none; gap: 4px; margin-inline-start: auto; }
+.ac-note-a > .u-btn.quiet { color: var(--u-text-2); }
+.ac-note-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* Ledger: tabs and a flat search on one line, then rows on one text edge. */
+.ac-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; container-type: inline-size; container-name: ac-list; }
+.ac-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.ac-tool .u-filterbar { flex-wrap: nowrap; gap: 0 8px; padding-inline-start: 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-tool .u-filterbar-tabs { order: 1; flex: 0 1 auto; margin-bottom: -1px; }
+.ac-tool .u-filterbar-tab { min-height: 48px; }
+.ac-tool .u-filterbar-q { order: 2; flex: 0 1 220px; margin-inline-start: auto; }
+.ac-tool .u-filterbar-clear { order: 3; padding: 0 10px; color: var(--u-text-2); }
+.ac-tool .u-filterbar-count { display: none; }
+.ac-tool .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.ac-tool .u-input:hover, .ac-tool .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.ac-tool .u-filterbar-kbd { inset-inline-end: 6px; border: 0; }
+@container ac-list (max-width: 620px) {
+  .ac-tool .u-filterbar { flex-wrap: wrap; padding-bottom: 8px; border-bottom: 0; }
+  .ac-tool .u-filterbar-tabs { flex: 1 0 100%; margin-bottom: 8px; border-bottom: 1px solid var(--u-rule); }
+  .ac-tool .u-filterbar-tab { min-height: 40px; }
+  .ac-tool .u-filterbar-q { flex: 1 1 0; max-width: none; margin-inline-start: -12px; }
+}
+.ac-rows { list-style: none; margin: 0; padding: 4px 0 32px; display: flex; flex-direction: column; font-size: var(--ac-fs); line-height: 20px; }
+.ac-row, .ac-head, .ac-grp, .ac-line, .ac-tot { display: grid; grid-template-columns: var(--ac-cols); align-items: baseline; column-gap: 16px; padding-inline: 12px; }
+.ac-head { padding-block: 10px 6px; }
+.ac-head > *, .ac-head > .ac-num { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
+.ac-row { align-content: center; min-height: 40px; padding-block: 8px; border-radius: 12px; cursor: pointer; }
+.ac-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.ac-row[aria-selected="true"] { background: var(--u-panel); }
+.ac-row:focus-visible { background: var(--u-step); }
+.ac-n { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ac-n > * { min-width: 0; max-width: 100%; }
+.ac-head > .ac-span2 { grid-column: span 2; }
+.ac-nt { color: var(--u-text); font-weight: 500; overflow-wrap: anywhere; }
+.ac-nb { white-space: nowrap; }
+.ac-ns { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-ns > span { white-space: nowrap; }
+.ac-id { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); white-space: nowrap; }
+.ac-num { color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
+.ac-dim, .ac-num.ac-dim { color: var(--u-text-2); font-weight: 400; }
+.ac-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
+.ac-side > .ac-sub { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+/* Statement structure: a group's name, a computed line, a ruled total, a closing total ruled twice. */
+.ac-grp { padding-block: 22px 4px; font-weight: 600; }
+.ac-grp > * { grid-column: 1 / -1; }
+.ac-grp:first-child, .ac-head + .ac-grp { padding-top: 10px; }
+.ac-line { padding-block: 10px; }
+.ac-tot { margin-top: 2px; font-weight: 600; }
+.ac-tot > * { padding-block: 9px 7px; }
+.ac-tot + .ac-tot { margin-top: 12px; }
+.ac-tot > .ac-num { border-top: 1px solid var(--ac-line); font-weight: 600; }
+.ac-tot > .ac-num.ac-dim { font-weight: 500; }
+.ac-tot > .ac-num:empty { border-top-color: transparent; }
+.ac-tot[data-close] > .ac-num { border-bottom: 3px double var(--ac-line); }
+.ac-tot[data-close] > .ac-num:empty { border-bottom-color: transparent; }
+.ac-foot { margin-top: 14px; }
+.ac-none { padding: 28px 12px; color: var(--u-text-2); }
+.ac-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 20px; }
+
+/* State, said in words: no fill, no outline, no dot. */
+.ac-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.ac-tok[data-tone="ink"] { color: var(--u-text); }
+.ac-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: identity, the one figure, one strong action; then ruled sections, sums set as sums. */
+.ac-insp { min-width: 0; padding: 0 14px 32px 28px; }
+.ac-ih { position: sticky; top: 0; z-index: 2; gap: 8px; padding-top: 14px; padding-bottom: 18px; background: var(--u-ground); }
+.ac-ih .u-insp-meta { min-height: 32px; }
+.ac-ih .u-insp-meta > span { white-space: nowrap; }
+.ac-ih .ac-more { margin-inline-start: auto; margin-inline-end: -8px; padding: 0 10px; font-family: var(--u-sans); }
+.ac-ih .u-insp-acts { padding-top: 6px; }
+.ac-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--u-text-2); font-size: 13px; line-height: 20px; }
+.ac-big > b { color: var(--u-text); font: 500 26px/32px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+.ac-aside { max-width: 70%; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: end; overflow-wrap: break-word; }
+.ac-insp .u-insp-links { margin-inline: -10px; }
+.ac-insp .u-insp-link { grid-template-columns: 9ch minmax(0, 1fr) auto; padding: 0 10px; border-radius: 12px; }
+.ac-insp .u-insp-kv > [data-span] { grid-column: 1 / -1; }
+.ac-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); }
+.ac-check[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.ac-check > .ac-check-k { color: var(--u-text); font-weight: 600; line-height: 20px; }
+.ac-check > .ac-check-f { grid-column: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; }
+.ac-check > .ac-check-f b { color: var(--u-text); font-weight: 500; }
+.ac-check > .ac-check-a { grid-column: 2; grid-row: 1; margin-block: -6px; }
+.ac-check > .ac-check-a > .u-btn { padding: 0 10px; margin-inline-end: -10px; }
+.ac-check:has(> .ac-check-a) > .ac-check-f { grid-column: 1 / -1; }
+.ac-tbl { width: calc(100% + 20px); margin-inline: -10px; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
+.ac-tbl th { padding: 0 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: start; }
+.ac-tbl td { padding: 7px 0; vertical-align: baseline; }
+.ac-tbl tr > :first-child { padding-inline-start: 10px; border-start-start-radius: 8px; border-end-start-radius: 8px; }
+.ac-tbl tr > :last-child { padding-inline-end: 10px; border-start-end-radius: 8px; border-end-end-radius: 8px; }
+.ac-tbl th + th, .ac-tbl td + td { padding-inline-start: 14px; }
+.ac-tbl .ac-num { text-align: end; }
+.ac-tbl .ac-sub { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-tbl tr[data-pick] { cursor: pointer; }
+.ac-tbl tr[data-pick]:hover > td, .ac-tbl tr[data-pick]:focus-visible > td { background: var(--u-panel); }
+.ac-tbl tfoot td { border-radius: 0; font-weight: 600; }
+.ac-tbl tfoot .ac-num { position: relative; }
+.ac-tbl tfoot .ac-num::before { content: ""; position: absolute; inset-inline: 14px 0; top: 0; border-top: 1px solid var(--ac-line); }
+.ac-tbl tfoot .ac-num:last-child::before { inset-inline-end: 10px; }
+.ac-tbl tr > .ac-act { padding-block: 3px; padding-inline-end: 0; vertical-align: top; }
+.ac-tbl .ac-act > .u-btn { min-height: 28px; padding: 0 10px; }
+/* A sum: its lines, then the result under one rule that spans the figures alone. */
+.ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 0; font-size: 13px; line-height: 20px; }
+.ac-sum > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 16px; align-items: baseline; }
+.ac-sum dt { padding-block: 4px; color: var(--u-text-2); }
+.ac-sum dt > .ac-sub { display: block; font-size: 12px; line-height: 16px; }
+.ac-sum dd { margin: 0; padding-block: 4px; padding-inline-start: 8px; color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
+.ac-sum > [data-total] > dt { padding-top: 8px; color: var(--u-text); font-weight: 600; }
+.ac-sum > [data-total] > dd { margin-top: 4px; border-top: 1px solid var(--ac-line); font-weight: 600; }
+.ac-sum > [data-after] > * { padding-top: 10px; }
+
+/* Narrow: the ledger alone; an item opens on its own screen, a bar at the top and its actions at the foot. */
+.ac-pbar, .ac-pfoot { display: none; }
+.ac[data-narrow] .ac-top { grid-template-columns: minmax(0, 1fr) auto; }
+.ac[data-narrow] .ac-kpis { grid-column: 1 / -1; grid-row: 2; }
+.ac[data-narrow] .ac-ctl { grid-column: 2; grid-row: 1; }
+.ac[data-narrow] .ac-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.ac[data-narrow] .ac-list { padding-inline-end: 0; }
+.ac[data-narrow] .ac-row, .ac[data-narrow] .ac-head, .ac[data-narrow] .ac-grp, .ac[data-narrow] .ac-line, .ac[data-narrow] .ac-tot { grid-template-columns: var(--ac-cols) 8px; }
+html[data-pointer="coarse"] .ac[data-narrow] .ac-row { min-height: 48px; }
+.ac[data-narrow] .ac-chev { display: inline; align-self: center; }
+.ac[data-narrow] .ac-insp { padding: 0 0 8px; }
+.ac[data-narrow] .ac-ih { position: static; padding-top: 18px; }
+.ac[data-narrow] .ac-ih .u-insp-meta { min-height: 0; }
+.ac[data-narrow] .ac-ih .u-insp-meta > .ac-id { display: none; }
+.ac[data-narrow] .ac-ih .ac-more, .ac[data-narrow] .ac-acts { display: none; }
+.ac[data-narrow] .ac-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.ac[data-narrow] .ac-pbar > .ac-pid { font: 600 13px/1 var(--u-mono); }
+.ac[data-narrow] .ac-pbar > :first-child { justify-self: start; }
+.ac[data-narrow] .ac-pbar > :last-child { justify-self: end; }
+.ac[data-narrow] .ac-pfoot { display: flex; flex-wrap: nowrap; }
+.ac[data-narrow] .ac-pfoot > .u-btn { flex: 0 0 auto; }
+.ac[data-narrow] .ac-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.ac[data-narrow][data-detail] .ac-top, .ac[data-narrow][data-detail] .ac-note { display: none; }
+.u-page.ac[data-narrow][data-detail] { padding-top: 0; }
+/* A short item still fills the frame, so its actions rest at the foot rather than under its last line. */
+html:has(.ac[data-narrow][data-detail]) { height: 100%; }
+body:has(> .ac[data-narrow][data-detail]) { display: flex; flex-direction: column; }
+.ac[data-narrow][data-detail], .ac[data-narrow][data-detail] .ac-split { flex: 1 0 auto; }
+.ac[data-narrow][data-detail] .ac-split { align-items: stretch; }
+.ac[data-narrow][data-detail] .ac-insp { display: flex; flex-direction: column; padding-bottom: 0; }
+.ac[data-narrow][data-detail] .ac-pfoot { margin-top: auto; margin-bottom: 0; }
+.ac[data-narrow] .ac-tbl .ac-act > .u-btn { min-height: var(--u-tap); }
+
+/* Phone: one column; a row keeps its name and its figure, its state under the figure. */
+.u-page.ac[data-compact] { --ac-fs: 15px; }
+.ac[data-compact] .ac-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 14px; }
+.ac[data-compact] .ac-scope { flex: 0 1 auto; gap: 3px; max-width: 100%; }
+.ac[data-compact] .ac-ctl { order: 1; flex: 0 0 auto; align-self: center; padding: 0; }
+.ac[data-compact] .ac-ctl > .ac-seg > button { padding: 0 11px; font-size: 13.5px; }
+.ac[data-compact] .ac-kpis { order: 2; flex: 1 0 100%; padding: 0; display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px 14px; }
+.ac[data-compact] .ac-v { font-size: 15px; line-height: 20px; }
+.ac[data-compact] .ac-kpi { gap: 2px; }
+.ac[data-compact] .ac-op { display: none; }
+.ac[data-compact] .ac-note { flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; }
+.ac[data-compact] .ac-note-f { white-space: normal; }
+.ac[data-compact] .ac-tool .u-filterbar { padding-inline-start: 0; }
+.ac[data-compact] .ac-tool .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 6px; }
+.ac[data-compact] .ac-tool .u-filterbar-tab { gap: 4px; min-height: 44px; font-size: 13px; }
+.ac[data-compact] .ac-tool .u-filterbar-q { margin-inline-start: 0; }
+.ac[data-compact] .ac-row, .ac[data-compact] .ac-head, .ac[data-compact] .ac-grp, .ac[data-compact] .ac-line, .ac[data-compact] .ac-tot { grid-template-columns: var(--ac-cols-n, var(--ac-cols)) 8px; column-gap: 12px; padding-inline: 0; }
+.ac[data-compact] .ac-head > .ac-span2[data-mid] { grid-column: auto; }
+.ac[data-compact] .ac-row { min-height: 52px; padding-block: 10px; border-radius: 0; }
+.ac[data-compact] .ac-row:hover, .ac[data-compact] .ac-row[aria-selected="true"] { background: transparent; }
+.ac[data-compact] .ac-row:active { background: var(--u-panel); }
+.ac[data-compact] [data-wide] { display: none; }
+[data-narrow-only] { display: none; }
+.ac[data-compact] [data-narrow-only] { display: inline; }
+.ac[data-compact] .ac-ns[data-narrow-only] { display: flex; }
+.ac[data-compact] .ac-tbl, .ac[data-compact] .ac-sum { font-size: 14px; }
+
+/* The matrix: one column an entity, words on one edge; a signed cell carries a tick, the open one an ink line as a
+   chosen tab does. A step says what it waits on beside its name. */
+.ac:not([data-compact]) .ac-rows .ac-n { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.ac-cell { justify-self: start; min-width: 0; padding-bottom: 2px; border-bottom: 2px solid transparent; }
+.ac-cell:hover { border-bottom-color: var(--ac-line); }
+.ac-cell[data-on] { border-bottom-color: var(--u-text); }
+.ac-tok[data-state="signed"]::after { content: ""; display: inline-block; width: 3px; height: 7px; margin-inline: 7px 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1.5px) rotate(42deg); }
+.ac-ent { display: flex; padding-top: 2px; }
+.ac-cells-n { flex-wrap: wrap; gap: 4px 16px; padding-top: 4px; }
+.ac[data-compact] .ac-cells-n[data-narrow-only] { display: flex; }
+.ac-cell-n { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 16px; }
+.ac[data-compact] .ac-cell-n > .ac-tok { font-size: 13px; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"period":{"label":"Nov 2026","from":"2026-11-01","to":"2026-11-30"},"as_of":"2026-12-02","copied_from":"Oct 2026","links":{"discussion":"November close","outcome":"Close November books"},"entities":[{"id":"US","name":"Halden & Rowe Inc","currency":"USD","lock":"Open"},{"id":"DE","name":"Halden & Rowe GmbH","currency":"EUR","lock":"Open"},{"id":"UK","name":"Halden & Rowe Ltd","currency":"GBP","lock":"Open"}],"steps":[{"id":"CL-01","title":"Bank reconciliation","depends":[]},{"id":"CL-02","title":"Card and processor clearing","depends":[]},{"id":"CL-03","title":"Receivables aging tie-out","depends":["CL-01"]},{"id":"CL-04","title":"Payables aging tie-out","depends":["CL-01"]},{"id":"CL-05","title":"Accruals and prepaids","depends":[]},{"id":"CL-06","title":"Fixed assets and depreciation","depends":[]},{"id":"CL-07","title":"Payroll tie-out","depends":["CL-01"]},{"id":"CL-08","title":"Intercompany balances","depends":["CL-03","CL-04"]},{"id":"CL-09","title":"FX revaluation","depends":["CL-08"]},{"id":"CL-10","title":"Sales tax and VAT workpaper","depends":["CL-03"]},{"id":"CL-11","title":"Flux review","depends":["CL-05","CL-06","CL-07","CL-09"]},{"id":"CL-12","title":"Trial balance review","depends":["CL-11"]}],"cells":[{"step":"CL-01","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Bank rec Nov · Operating","rev":3,"task":"CL-01 US","updated":"2026-12-01 09:30","receipts":[],"blocker":null,"note":"Difference 3.12 interest; 4,200.00 duplicate debit pending reversal"},{"step":"CL-01","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Bank rec Nov · EUR","rev":3,"task":"CL-01 DE","updated":"2026-12-02 16:40","receipts":[{"by":"A. Rowe","at":"2026-12-01 17:05","rev":2}],"note":"Statement replaced by Wise r3 after sign-off"},{"step":"CL-01","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Bank rec Nov · GBP","rev":1,"task":"CL-01 UK","updated":"2026-12-01 15:10","receipts":[{"by":"J. Halden","at":"2026-12-01 15:22","rev":1}]},{"step":"CL-02","entity":"US","state":"blocked","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Stripe clearing Nov","rev":2,"task":"CL-02 US","updated":"2026-12-01 10:22","receipts":[],"blocker":"Processing fee 30.00 has no entry"},{"step":"CL-02","entity":"DE","state":"na","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":null,"rev":0,"task":"CL-02 DE","receipts":[]},{"step":"CL-02","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Card clearing Nov","rev":1,"task":"CL-02 UK","updated":"2026-12-01 14:00","receipts":[{"by":"J. Halden","at":"2026-12-01 14:31","rev":1}]},{"step":"CL-03","entity":"US","state":"in_progress","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"AR aging tie-out Nov","rev":1,"task":"CL-03 US","updated":"2026-12-01 11:48","receipts":[]},{"step":"CL-03","entity":"DE","state":"review","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"AR aging tie-out Nov","rev":2,"task":"CL-03 DE","updated":"2026-12-02 09:15","receipts":[]},{"step":"CL-03","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"AR aging tie-out Nov","rev":1,"task":"CL-03 UK","updated":"2026-12-01 16:02","receipts":[{"by":"J. Halden","at":"2026-12-01 16:20","rev":1}]},{"step":"CL-04","entity":"US","state":"blocked","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 US","updated":"2026-12-01 12:05","receipts":[],"blocker":"Possible duplicate bill B-3311 · 1,640.00"},{"step":"CL-04","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 DE","updated":"2026-12-01 13:12","receipts":[{"by":"A. Rowe","at":"2026-12-01 13:40","rev":1}]},{"step":"CL-04","entity":"UK","state":"review","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 UK","updated":"2026-12-02 10:01","receipts":[]},{"step":"CL-05","entity":"US","state":"signed","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Accruals Nov","rev":2,"task":"CL-05 US","updated":"2026-11-30 18:20","receipts":[{"by":"A. Rowe","at":"2026-12-01 08:45","rev":2}]},{"step":"CL-05","entity":"DE","state":"in_progress","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Accruals Nov","rev":1,"task":"CL-05 DE","updated":"2026-12-02 11:30","receipts":[]},{"step":"CL-05","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Accruals Nov","rev":1,"task":"CL-05 UK","updated":"2026-12-01 12:10","receipts":[{"by":"J. Halden","at":"2026-12-01 12:44","rev":1}]},{"step":"CL-06","entity":"US","state":"signed","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Asset schedule FA-3","rev":4,"task":"CL-06 US","updated":"2026-11-30 17:02","receipts":[{"by":"A. Rowe","at":"2026-11-30 17:30","rev":4}]},{"step":"CL-06","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Asset schedule FA-DE","rev":2,"task":"CL-06 DE","updated":"2026-11-30 16:00","receipts":[{"by":"A. Rowe","at":"2026-11-30 16:25","rev":2}]},{"step":"CL-06","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Asset schedule FA-UK","rev":1,"task":"CL-06 UK","receipts":[]},{"step":"CL-07","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Payroll tie-out P-22, P-23","rev":1,"task":"CL-07 US","updated":"2026-12-01 13:58","receipts":[]},{"step":"CL-07","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Payroll tie-out Nov","rev":1,"task":"CL-07 DE","updated":"2026-12-01 10:40","receipts":[{"by":"A. Rowe","at":"2026-12-01 11:02","rev":1}]},{"step":"CL-07","entity":"UK","state":"in_progress","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Payroll tie-out Nov","rev":1,"task":"CL-07 UK","updated":"2026-12-02 09:40","receipts":[]},{"step":"CL-08","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 US","receipts":[]},{"step":"CL-08","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 DE","receipts":[]},{"step":"CL-08","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 UK","receipts":[]},{"step":"CL-09","entity":"US","state":"na","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":null,"rev":0,"task":"CL-09 US","receipts":[]},{"step":"CL-09","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"FX revaluation Nov","rev":1,"task":"CL-09 DE","receipts":[]},{"step":"CL-09","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"FX revaluation Nov","rev":1,"task":"CL-09 UK","receipts":[]},{"step":"CL-10","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Sales tax Nov","rev":1,"task":"CL-10 US","updated":"2026-12-01 15:20","receipts":[]},{"step":"CL-10","entity":"DE","state":"in_progress","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"VAT return Nov workpaper","rev":2,"task":"CL-10 DE","updated":"2026-12-02 12:00","receipts":[]},{"step":"CL-10","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"VAT workpaper Nov","rev":3,"task":"CL-10 UK","updated":"2026-12-02 08:55","receipts":[{"by":"J. Halden","at":"2026-12-01 17:48","rev":2}],"note":"Box 6 corrected after sign-off"},{"step":"CL-11","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Flux review Nov","rev":1,"task":"CL-11 US","receipts":[]},{"step":"CL-11","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Flux review Nov","rev":1,"task":"CL-11 DE","receipts":[]},{"step":"CL-11","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Flux review Nov","rev":1,"task":"CL-11 UK","receipts":[]},{"step":"CL-12","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 US","receipts":[]},{"step":"CL-12","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 DE","receipts":[]},{"step":"CL-12","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 UK","receipts":[]}]}/*sample:end*/;
+var root = document.documentElement;
+var byId = function (id) { return document.getElementById(id); };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var tok = function (text, tone) { var t = el("span", "ac-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+var later = function (p, onErr) { try { return Promise.resolve(p).catch(function () { if (onErr) onErr(); }); } catch (e) { if (onErr) onErr(); return Promise.resolve(); } };
+
+/* Money: exact decimal strings in, whole minor units in between, exact strings out; never a float sum. Minor units
+   follow ISO 4217 (most currencies 2 decimals; JPY, KRW and others 0; KWD, BHD and others 3). */
+var EXPS = {};
+"BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF".split(" ").forEach(function (c) { EXPS[c] = 0; });
+"BHD IQD JOD KWD LYD OMR TND".split(" ").forEach(function (c) { EXPS[c] = 3; });
+var expOf = function (ccy) { var c = String(ccy || "").toUpperCase(); return c in EXPS ? EXPS[c] : 2; };
+var CCY = null;
+/* The currency on screen: its exponent reads and writes every figure that names no currency of its own. */
+var useCurrency = function (c) { CCY = c || null; };
+var cents = function (s, ccy) {
+  var e = expOf(ccy || CCY);
+  var t = String(s == null ? "0" : s).replace(/[,\s]/g, "");
+  var neg = /^[-\u2212]/.test(t); t = t.replace(/^[-+\u2212]/, "");
+  var p = t.split("."), whole = parseInt(p[0] || "0", 10) || 0, frac = e ? parseInt(((p[1] || "") + "000").slice(0, e), 10) || 0 : 0;
+  var v = whole * Math.pow(10, e) + frac; return neg ? -v : v;
+};
+var money = function (c, o) {
+  o = o || {};
+  if (c === null || c === undefined || c !== c) return "\u2014";
+  var e = expOf(o.ccy || CCY), base = Math.pow(10, e), neg = c < 0, a = Math.abs(c);
+  var w = String(Math.floor(a / base)).replace(/\B(?=(\d{3})+(?!\d))/g, ","), f = String(a % base);
+  while (f.length < e) f = "0" + f;
+  return (neg ? "\u2212" : o.plus && c > 0 ? "+" : "") + w + (e ? "." + f : "");
+};
+/* A contract's integer minor units (`amount_minor`) as the exact decimal text the View keeps. */
+var decimalOf = function (minor, ccy) { var n = Math.round(Number(minor) || 0); return money(n, { ccy: ccy }).replace(/,/g, "").replace("\u2212", "-"); };
+var amt = function (c, cls, o) { var s = el("span", "ac-num" + (cls ? " " + cls : ""), money(c, o)); return s; };
+var dateOf = function (d) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || "")); if (!m) return String(d || ""); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1] + " " + (+m[3]); };
+var daysBetween = function (a, b) { return Math.round((Date.parse(String(b).slice(0, 10) + "T00:00:00Z") - Date.parse(String(a).slice(0, 10) + "T00:00:00Z")) / 86400000); };
+var today = function () { return new Date().toISOString().slice(0, 10); };
+/* When something happened: a real ISO time kept, shown to the minute. */
+var nowIso = function () { return new Date().toISOString(); };
+var atOf = function (iso) { var s = String(iso || ""); return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) ? s.slice(0, 16).replace("T", " ") : s; };
+var stampOf = function (at) { var s = atOf(at), m = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?$/.exec(s); return m ? dateOf(m[1]) + (m[2] ? " " + m[2] : "") : s; };
+var LOG_MOST = 50;
+var pushLog = function (list, entry) { list.push(entry); while (list.length > LOG_MOST) list.shift(); return list; };
+
+/* Data. Each slot is read through its contract, every page of it (100 rows a page, at most PAGES_MOST pages, then
+   `partial`). A slot that answers rows goes live and stays live: a reload that fails keeps the last rows. */
+var LIVE = {};
+var PAGES_MOST = 20;
+var callContract = function (slot, op, input, opts) {
+  try {
+    if (!window.pill || !pill.contract || typeof pill.contract.call !== "function") return Promise.resolve({ ok: false, code: "unsupported" });
+    return Promise.resolve(opts ? pill.contract.call(slot, op, input || {}, opts) : pill.contract.call(slot, op, input || {})).catch(function () { return { ok: false, code: "unavailable" }; });
+  } catch (e) { return Promise.resolve({ ok: false, code: "unsupported" }); }
+};
+var readSlot = function (slot) {
+  var rows = [], pages = 0;
+  var page = function (cursor) {
+    return callContract(slot, "list", cursor ? { limit: 100, cursor: cursor } : { limit: 100 }).then(function (r) {
+      if (!r || !r.ok) return { ok: false, code: (r && r.code) || "unavailable", wait: r && r.retryAfterMs ? r.retryAfterMs : 0, live: !!LIVE[slot] };
+      var d = r.data || {};
+      rows = rows.concat(Array.isArray(d.items) ? d.items : []);
+      pages++;
+      if (d.next && pages < PAGES_MOST) return page(d.next);
+      return { ok: true, rows: rows, partial: !!d.next };
+    });
+  };
+  return page(null).then(function (got) {
+    if (got.ok && (got.rows.length || LIVE[slot])) LIVE[slot] = { rows: got.rows, partial: got.partial, at: nowIso() };
+    return got;
+  });
+};
+var partialAny = function () { for (var k in LIVE) if (LIVE[k].partial) return true; return false; };
+/* Reloads on a slot's events, coalesced: one in flight, one queued; a rate limit's wait is honoured. */
+var Sync = function (slots, load) {
+  var running = false, queued = false;
+  var run = function () {
+    if (running) { queued = true; return; }
+    running = true;
+    /* A wait covers what was queued meanwhile (the retry reads it all); a failed load still runs what was queued. */
+    var next = function (wait) {
+      running = false;
+      if (wait > 0) { queued = false; setTimeout(run, Math.min(wait, 60000)); }
+      else if (queued) { queued = false; run(); }
+    };
+    Promise.resolve(load()).then(next, function () { next(0); });
+  };
+  slots.forEach(function (s) { try { if (pill.contract && typeof pill.contract.subscribe === "function") pill.contract.subscribe(s, function () { run(); }); } catch (e) {} });
+  return run;
+};
+/* The wait before the next read: a rate limit's own; for a live slot that failed otherwise (unavailable, timeout), a
+   bounded backoff (2 s doubling to 60 s, eight tries), its last rows kept meanwhile; 0 once every read answered. */
+var FAILS = 0;
+var waitOf = function (gots) {
+  var limited = gots.reduce(function (n, g) { return g && !g.ok && g.code === "rate_limited" ? Math.max(n, g.wait || 1000) : n; }, 0);
+  var lost = gots.some(function (g) { return g && !g.ok && g.live && g.code !== "rate_limited"; });
+  if (!lost) { if (!limited) FAILS = 0; return limited; }
+  FAILS++;
+  return FAILS > 8 ? limited : Math.max(limited, Math.min(60000, 2000 * Math.pow(2, FAILS - 1)));
+};
+/* A table row's cells, its own id and revision winning over any cell of that name. */
+var cellsOf = function (row) { var c = row && row.cells && typeof row.cells === "object" ? row.cells : {}; var o = {}; for (var k in c) o[k] = c[k]; o.id = row.id; o._rev = row.rev != null ? String(row.rev) : null; return o; };
+var freshKey = function () {
+  var b = "";
+  try { var a = new Uint32Array(3); crypto.getRandomValues(a); b = Array.prototype.map.call(a, function (x) { return x.toString(36); }).join(""); } catch (e) { b = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+  return "k" + Date.now().toString(36) + b;
+};
+/* One write: the row's id in the input, a fresh key, its revision (`"0"` makes a new row). Told only once it is
+   taken; a conflict or an unknown outcome reloads the View (RELOAD) instead of guessing. */
+var RELOAD = null;
+var write = function (slot, op, id, params, rev) {
+  var input = { id: id }; for (var k in params) input[k] = params[k];
+  return callContract(slot, op, input, { key: freshKey(), expectedRev: rev || "0" }).then(function (r) {
+    if (r && r.ok) return { ok: true, rev: r.rev != null ? String(r.rev) : r.data && r.data.rev != null ? String(r.data.rev) : null };
+    var code = (r && r.code) || "unavailable";
+    if (code === "conflict") { say("Changed elsewhere \u00b7 reloading"); if (RELOAD) RELOAD(); }
+    else if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); if (RELOAD) RELOAD(); }
+    else say("Not saved \u00b7 " + code.replace(/_/g, " "));
+    return { ok: false, code: code };
+  });
+};
+/* A table row's cells written: patched against its revision, or made (`"0"`) when it has none yet. */
+var putRow = function (slot, row, id, cells) {
+  return write(slot, "patch", row && row.id ? row.id : id, { cells: cells }, row && row._rev ? row._rev : "0").then(function (r) { if (r.ok && row) row._rev = r.rev || row._rev; return r; });
+};
+/* A View's own working state where no table is bound: its page store. */
+var stash = function (key, value) { return later(pill.store.set(key, value)).then(function () { return { ok: true }; }); };
+
+/* The discussion and outcome a View belongs to: found by title in its own project (record rows, ids and titles
+   only, a few pages at most), never a baked id. */
+var LINKS = {};
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+  var one = function (collection, title) {
+    if (!title || !window.pill || typeof pill.call !== "function") return Promise.resolve(null);
+    var t = title.toLowerCase(), pages = 0;
+    var page = function (cursor) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return later(pill.call("record.rows", args)).then(function (r) {
+        var a = r && r.answer && typeof r.answer === "object" ? r.answer : r || {};
+        var rows = Array.isArray(a.rows) ? a.rows : Array.isArray(a) ? a : [];
+        var hit = rows.filter(function (x) { return x && x.id && titled(x).toLowerCase() === t; })[0];
+        pages++;
+        if (hit) return hit;
+        return a.next_cursor && pages < 5 ? page(a.next_cursor) : null;
+      });
+    };
+    return page(null);
+  };
+  Promise.all([one("threads", want.discussion), one("outcomes", want.outcome)]).then(function (got) {
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if ((got[0] || got[1]) && then) then();
+  });
+};
+
+/* A Discuss brief held to the bridge's caps (DISCUSS_MOST): every field one clipped line (the instruction keeps its
+   lines), empty facts dropped, at most 12 facts. The bridge refuses a brief over any cap, never cuts it; and all a
+   brief says is shown to the member, so it carries no `context`. */
+var DISCUSS_MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var clip = function (v, n, lines) {
+  var s = String(v == null ? "" : v).replace(/[\u202a-\u202e\u2066-\u2069]/g, "");
+  s = lines ? s.replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").replace(/[ \t]+/g, " ").trim() : s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1).trim() + "\u2026" : s;
+};
+var briefOf = function (b) {
+  var M = DISCUSS_MOST, out = { title: clip(b.title, M.title) || "Discussion" };
+  var put = function (k, n, lines) { var s = clip(b[k], n, lines); if (s) out[k] = s; };
+  put("subject", M.subject); put("kind", M.kind);
+  var facts = [];
+  (b.facts || []).forEach(function (f) { if (!f || facts.length >= M.facts) return; var k = clip(f[0], M.fact), v = clip(f[1], M.fact); if (k && v) facts.push([k, v]); });
+  if (facts.length) out.facts = facts;
+  put("instruction", M.instruction, true); put("prompt", M.prompt);
+  return out;
+};
+/* The bridge refuses an over-long toast, confirm or select (never cuts it): every one of them clipped here. */
+var say = function (t) { pill.toast(clip(t, 200)); };
+var ask = function (o) { var c = { title: clip(o.title, 120) || "Confirm" }; if (o.body) c.body = clip(o.body, 1000, true); if (o.confirm) c.confirm = clip(o.confirm, 40); if (o.danger) c.danger = true; return pill.confirm(c); };
+var discuss = function (b) { later(pill.discuss(briefOf(b)), function () { say("A discussion could not open from here"); }); };
+var copy = function (text, done) { later(pill.clipboard.write(text)).then(function (ok) { say(ok === false ? "Copy did not work" : done || "Copied"); }); };
+var csv = function (name, rows) { later(pill.export.csv({ filename: name, rows: rows })); };
+var pick = function (title, options) {
+  return later(pill.select({ title: clip(title, 120) || "Choose", options: options.map(function (o) { return typeof o === "string" ? { id: o, label: clip(o, 200) } : { id: o.id, label: clip(o.label, 200) }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id;
+  });
+};
+
+/* The shell every accounting View shares: summary strip, note, register and inspector, phone master-detail. */
+var Shell = function (o) {
+  var page = byId("ac"), list = byId("ac-rows"), insp = byId("ac-insp"), splitEl = byId("ac-split");
+  var S = { q: "", tab: o.tabs()[0].id, sel: null };
+  var split = pill.ui.splitPane(splitEl, { label: o.label, detail: innerWidth < 1200 ? 380 : o.detail || 440, min: 320, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
+  var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+  /* Narrow: one pane at a time. Compact: a phone's width, where a row's state goes under its figure. */
+  var markNarrow = function () {
+    if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
+    if (narrow() && innerWidth < 600) page.setAttribute("data-compact", ""); else page.removeAttribute("data-compact");
+  };
+  markNarrow();
+  addEventListener("resize", markNarrow);
+  var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".ac-row[data-key]")); };
+  var mark = function () { items().forEach(function (x) { var on = x.getAttribute("data-key") === S.sel; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; }); };
+  var drawList = function () {
+    list.textContent = "";
+    o.list(list, S);
+    var all = items();
+    if (!all.length && !list.children.length) list.append(el("li", "ac-none", o.none || "Nothing matches"));
+    if (!all.some(function (x) { return x.getAttribute("data-key") === S.sel; }) && !narrow()) S.sel = all.length ? all[0].getAttribute("data-key") : null;
+    all.forEach(function (x) { x.setAttribute("role", "option"); if (!x.querySelector(".ac-chev")) x.append(el("span", "ac-chev", "\u203a")); });
+    mark();
+  };
+  var drawInsp = function () {
+    insp.textContent = "";
+    if (!S.sel) { insp.append(el("p", "ac-none", o.empty || "Pick a row")); return; }
+    var bar = el("div", "ac-pbar");
+    var more = button("\u22ef", "quiet", function () { if (o.more) o.more(S.sel); }); more.setAttribute("aria-label", "More");
+    bar.append(button("\u2039 " + o.back, "quiet", function () { back(); }), el("span", "ac-pid", o.pid ? o.pid(S.sel) : S.sel), more);
+    insp.append(bar);
+    o.inspect(insp, S.sel, S);
+    var foot = o.foot ? o.foot(S.sel) : [];
+    if (foot.length) { var f = el("div", "u-actionbar ac-pfoot"); foot.forEach(function (b) { f.append(b); }); insp.append(f); }
+  };
+  var esc = function (v) { return window.CSS && typeof CSS.escape === "function" ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"); };
+  var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = S.sel ? list.querySelector('.ac-row[data-key="' + esc(S.sel) + '"]') : null; if (s) s.focus(); };
+  var select = function (key, openIt) {
+    S.sel = key; mark(); drawInsp();
+    if (insp.scrollTo) insp.scrollTo({ top: 0 });
+    if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+  };
+  list.addEventListener("click", function (e) { var r = e.target && e.target.closest && e.target.closest(".ac-row[data-key]"); if (r) select(r.getAttribute("data-key"), true); });
+  var step = function (by) {
+    var all = items(); if (!all.length) return;
+    var at = all.findIndex(function (x) { return x.getAttribute("data-key") === S.sel; });
+    var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+    select(to.getAttribute("data-key"), false); to.focus(); to.scrollIntoView({ block: "nearest" });
+  };
+  list.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (S.sel) select(S.sel, true); }
+  });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "j") { e.preventDefault(); step(1); }
+    else if (e.key === "k") { e.preventDefault(); step(-1); }
+    else if (e.key === "d" && S.sel && o.discuss) { e.preventDefault(); o.discuss(S.sel); }
+  });
+  var bar = pill.ui.filterBar(byId("ac-filter"), {
+    label: o.label, placeholder: o.search, shortcut: "/", tabs: o.tabs(), active: S.tab,
+    onChange: function (s) { S.q = s.query; var t = s.tab || S.tab; if (t !== S.tab) { S.tab = t; if (o.onTab) o.onTab(t); } drawList(); drawInsp(); }
+  });
+  var self = {
+    S: S, narrow: narrow, select: select, back: back,
+    setTab: function (t) { S.tab = t; bar.update({ active: t }); drawList(); drawInsp(); },
+    redraw: function () {
+      var tabs = o.tabs();
+      if (!tabs.some(function (t) { return t.id === S.tab; })) S.tab = tabs[0].id;
+      bar.update({ tabs: tabs, active: S.tab }); if (o.top) o.top(); drawList(); drawInsp(); split.update({}); markNarrow();
+    },
+    list: drawList, inspect: drawInsp
+  };
+  findLinks(function () { drawInsp(); });
+  return self;
+};
+
+/* Inspector parts: header (identity, the one figure, one strong action), sections, a borderless two-column ledger,
+   sums set as sums, Linked in Pill rows. */
+var head = function (insp, meta, title, acts, more, figure) {
+  var h = el("header", "u-insp-head ac-ih"), l = el("div", "u-insp-meta");
+  meta.forEach(function (m) { if (m) l.append(typeof m === "string" ? el("span", null, m) : m); });
+  if (more) { var b = button("\u22ef", "quiet ac-more", more); b.setAttribute("aria-label", "More"); l.append(b); }
+  h.append(l, words(el("h2", "u-insp-title"), title));
+  if (figure) { var f = el("p", "ac-big"); f.append(el("b", null, figure[0]), el("span", null, figure[1])); h.append(f); }
+  if (acts.length) { var a = el("div", "u-insp-acts ac-acts"); acts.forEach(function (x) { a.append(x); }); h.append(a); }
+  insp.append(h); return h;
+};
+var section = function (insp, label, aside) {
+  var s = el("section", "u-insp-sec"), hd = el("div", "u-insp-sec-h");
+  hd.append(el("span", "u-insp-lab", label));
+  if (aside !== undefined && aside !== null) hd.append(typeof aside === "string" ? el("span", "ac-aside", aside) : aside);
+  s.append(hd); insp.append(s); return s;
+};
+/* A sum: [label, figure, { sub, total, after }] a line; a total is ruled over its figure. */
+var sums = function (into, label, lines) {
+  var dl = el("dl", "ac-sum"); dl.setAttribute("aria-label", label);
+  lines.forEach(function (x) {
+    if (!x) return;
+    var o = x[2] || {}, w = el("div"), dt = el("dt", null, x[0]);
+    if (o.sub) dt.append(el("span", "ac-sub", o.sub));
+    if (o.total) w.setAttribute("data-total", ""); if (o.after) w.setAttribute("data-after", "");
+    w.append(dt, el("dd", null, x[1])); dl.append(w);
+  });
+  into.append(dl); return dl;
+};
+var ledger = function (into, pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.forEach(function (p) { if (!p) return; var w = el("div"); if (p[2]) w.setAttribute("data-span", ""); var dd = el("dd"); if (p[1] && p[1].nodeType) dd.append(p[1]); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : String(p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
+  into.append(dl); return dl;
+};
+var linkRows = function (rows) {
+  var box = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", null, l[0]), el("span", null, l[1]), l[2] && l[2].nodeType ? l[2] : el("span", null, "\u203a"));
+    b.addEventListener("click", l[3]);
+    box.append(b);
+  });
+  return box;
+};
+var linked = function (insp) {
+  var rows = [];
+  if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle || "Discussion", null, function () { later(pill.open({ kind: "thread", id: LINKS.thread })); }]);
+  if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle || "Outcome", null, function () { later(pill.open({ kind: "outcome", id: LINKS.outcome })); }]);
+  if (!rows.length) return;
+  section(insp, "Linked in Pill").append(linkRows(rows));
+};
+var factSpan = function (cls, f) { var x = el("span", cls); x.append(document.createTextNode(f[0]), el("b", null, f[1])); return x; };
+/* One thing on this item that needs a look: a hairline at its start, its word, its facts, at most one quiet action. */
+var check = function (into, label, facts, tone, action) {
+  var c = el("div", "ac-check"), fs = el("div", "ac-check-f"); if (tone) c.setAttribute("data-tone", tone);
+  facts.forEach(function (f) { fs.append(factSpan(null, f)); });
+  c.append(el("span", "ac-check-k", label), fs);
+  if (action) { var a = el("span", "ac-check-a"); a.append(action); c.append(a); }
+  into.append(c); return c;
+};
+/* A letterhead figure: its label over it; a zero recedes (`zero`), nothing else is toned. */
+var kpi = function (label, value, zero, onClick, pressed) {
+  var k = el(onClick ? "button" : "div", "ac-kpi"); if (onClick) { k.type = "button"; k.setAttribute("aria-pressed", String(!!pressed)); k.addEventListener("click", onClick); }
+  var v = el("span", "ac-v", value); if (zero) v.setAttribute("data-tone", "zero");
+  k.append(el("span", "ac-k", label), v); return k;
+};
+var seg = function (into, label, options, active, onPick) {
+  var g = el("div", "u-seg ac-seg"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
+  options.forEach(function (op) { var b = el("button", null, op[1]); b.type = "button"; b.setAttribute("aria-pressed", String(op[0] === active)); b.addEventListener("click", function () { onPick(op[0]); }); g.append(b); });
+  into.append(g); return g;
+};
+/* The letterhead: whose books and what of (then where from), their figures, and a place for the switches. */
+var letterhead = function (into, title, scope, source, figures) {
+  into.textContent = "";
+  var s = el("div", "ac-scope"), m = el("div", "ac-meta"), k = el("div", "ac-kpis"), c = el("div", "ac-ctl");
+  scope.concat(source).forEach(function (x) { if (x) m.append(typeof x === "string" ? el("span", null, x) : x); });
+  s.append(el("b", null, title), m);
+  figures.forEach(function (f) { if (f) k.append(typeof f === "string" ? el("span", "ac-op", f) : f); });
+  into.append(s, k, c); return c;
+};
+var sourceWords = function (bound, word0) { return [bound ? tok(word0, "ink") : tok("Sample"), bound && partialAny() ? tok("Partial", "fault") : null]; };
+var note = function (into, label, facts, actions) {
+  into.textContent = ""; into.removeAttribute("hidden");
+  into.append(el("span", "ac-note-k", label));
+  facts.forEach(function (f) { into.append(factSpan("ac-note-f", f)); });
+  var a = el("span", "ac-note-a"); (actions || []).forEach(function (b) { a.append(b); }); into.append(a);
+};
+/* Rows and the ledger's own structure: column heads, a group's name, a computed line, a ruled total. */
+var row = function (key, cells, state) { var li = el("li", "ac-row"); li.setAttribute("data-key", key); if (state) li.setAttribute("data-state", state); cells.forEach(function (c) { li.append(c); }); return li; };
+/* A name with its document numbers (INV-2037, PO-7731) kept whole at a line's end. */
+var words = function (into, text) { String(text == null ? "" : text).split(/(\b[A-Z]{1,5}(?:-[A-Z]+)?-\d[\w-]*)/).forEach(function (t, i) { if (t) into.append(i % 2 ? el("span", "ac-nb", t) : document.createTextNode(t)); }); return into; };
+var name = function (title, subs) { var n = el("div", "ac-n"); n.append(words(el("span", "ac-nt"), title)); if (subs && subs.length) { var s = el("span", "ac-ns"); subs.forEach(function (x) { if (x) s.append(typeof x === "string" ? el("span", null, x) : x); }); n.append(s); } return n; };
+var wide = function (node) { node.setAttribute("data-wide", ""); return node; };
+var matches = function (q, parts) { q = String(q || "").trim().toLowerCase(); return !q || parts.join(" ").toLowerCase().indexOf(q) >= 0; };
+var frameRow = function (cls, cells) { var li = el("li", cls); li.setAttribute("role", "presentation"); cells.forEach(function (c) { li.append(typeof c === "string" ? el("span", null, c) : c); }); return li; };
+var numHead = function (label) { return el("span", "ac-num", label); };
+/* A figure with what is said under it: `subs` everywhere, `states` under it on a phone alone (a desk has its column). */
+var figCell = function (figure, subs, states) {
+  var c = el("span", "ac-side"); c.append(figure);
+  (subs || []).forEach(function (x) { if (x) c.append(el("span", "ac-sub", x)); });
+  (states || []).forEach(function (x) { x.setAttribute("data-narrow-only", ""); c.append(x); });
+  return c;
+};
+var stateCell = function (toks) { var c = el("span", "ac-side"); toks.forEach(function (t) { c.append(t); }); return wide(c); };
+
+/* ---- Close Board: close steps down, entities across; only a person signs off, and a sign-off holds its revision ---- */
+var ENTS = SAMPLE.entities, STEPS = SAMPLE.steps, CELLS = SAMPLE.cells.map(function (c) { var o = {}; for (var k in c) o[k] = c[k]; o.receipts = (c.receipts || []).slice(); return o; });
+var STORE = "close_board_v2", ENT = ENTS[0].id;
+var SCOPE = { period: SAMPLE.period.label, month: SAMPLE.period.from.slice(0, 7), from: SAMPLE.copied_from };
+/* Bound, the board is its own table's: `cell` rows (step, entity, workpaper, revision, people) and one `signoff` row
+   per receipt, never patched; a work item joins a cell only by the `task_id` the cell names. Live is decided by this
+   table alone, never by the project's shared work items. */
+var live = function () { return !!LIVE.signoffs && CELLS.length && CELLS[0].bound; };
+var WORD = { open: "Open", in_progress: "Working", blocked: "Blocked", review: "Review", signed: "Signed", stale: "Stale", na: "\u2014" };
+var TONE = { open: "quiet", in_progress: "quiet", blocked: "fault", review: "ink", signed: "quiet", stale: "fault", na: "quiet" };
+var stepOf = function (id) { return STEPS.filter(function (s) { return s.id === id; })[0]; };
+var entOf = function (id) { return ENTS.filter(function (e) { return e.id === id; })[0]; };
+var cellOf = function (step, ent) { return CELLS.filter(function (c) { return c.step === step && c.entity === ent; })[0]; };
+var lastSign = function (c) { return c.receipts.length ? c.receipts[c.receipts.length - 1] : null; };
+/* A sign-off older than the workpaper it covered is stale: the receipt stays, the cell needs fresh review. */
+var stateOf = function (c) { if (!c) return "na"; var s = lastSign(c); if (c.state === "signed" && s && s.rev < c.rev) return "stale"; return c.state; };
+var cellTok = function (c) { var st = stateOf(c); var t = tok(WORD[st], TONE[st]); t.setAttribute("data-entity", c ? c.entity : ""); t.setAttribute("data-state", st); return t; };
+var counts = function () {
+  var n = { signed: 0, live: 0, review: 0, blocked: 0, stale: 0 };
+  CELLS.forEach(function (c) { var s = stateOf(c); if (s === "na") return; n.live++; if (s === "signed") n.signed++; if (s === "review") n.review++; if (s === "blocked") n.blocked++; if (s === "stale") n.stale++; });
+  return n;
+};
+var byAt = function (a, b) { return String(a.at) < String(b.at) ? -1 : String(a.at) > String(b.at) ? 1 : 0; };
+
+/* ---- the letterhead and its line ---- */
+var top = byId("ac-top"), noteEl = byId("ac-note");
+var drawTop = function () {
+  var n = counts(), locked = ENTS.filter(function (e) { return e.lock === "Locked"; }).length;
+  var on = function (t) { return !!view && view.S.tab === t; }, go = function (t) { return function () { view.setTab(t); drawTop(); }; };
+  letterhead(top, "Close " + SCOPE.period, [word(ENTS.length, "entity", "entities"), word(STEPS.length, "step", "steps"), SCOPE.from ? "Steps from " + SCOPE.from : null], sourceWords(live(), "Bound"),
+    [kpi("Signed off", n.signed + "/" + n.live, false, go("all"), false), kpi("Ready for review", String(n.review), !n.review, go("review"), on("review")), kpi("Blocked", String(n.blocked), !n.blocked, go("blocked"), on("blocked")),
+      kpi("Needs fresh review", String(n.stale), !n.stale, go("stale"), on("stale")), kpi("Ledgers locked", locked + "/" + ENTS.length, !locked)]);
+  var stale = CELLS.filter(function (c) { return stateOf(c) === "stale"; });
+  if (!stale.length) { noteEl.setAttribute("hidden", ""); return; }
+  var c = stale[0], s = stepOf(c.step), r = lastSign(c);
+  note(noteEl, "Needs fresh review", [["", c.step + " " + s.title + " · " + c.entity], ["Signed ", "r" + r.rev], ["Workpaper ", "r" + c.rev]].concat(stale.length > 1 ? [["More ", String(stale.length - 1)]] : []),
+    [button("Inspect", "quiet", function () { ENT = c.entity; view.select(c.step, true); }), button("Discuss", "soft", function () { discussCell(c); }, "message")]);
+};
+
+/* ---- the matrix: steps down, entities across, each cell its state in a word; the open cell stands on a tone step ---- */
+var TABS = [["all", "All"], ["blocked", "Blocked"], ["review", "Review"], ["stale", "Stale"], ["open", "To do"]];
+var inTab = function (s, t) {
+  if (t === "all") return true;
+  return ENTS.some(function (e) { var st = stateOf(cellOf(s.id, e.id)); return t === "open" ? st === "open" || st === "in_progress" : st === t; });
+};
+var markCell = function (id) {
+  Array.prototype.forEach.call(byId("ac-rows").querySelectorAll(".ac-row[data-key]"), function (li) {
+    Array.prototype.forEach.call(li.querySelectorAll(".ac-cell"), function (c) { if (li.getAttribute("data-key") === id && c.getAttribute("data-entity") === ENT) c.setAttribute("data-on", ""); else c.removeAttribute("data-on"); });
+  });
+};
+var drawList = function (ul, S) {
+  var n = ENTS.length;
+  ul.style.setProperty("--ac-cols", "3.2em minmax(0, 1fr) repeat(" + n + ", 5.6em)");
+  ul.style.setProperty("--ac-cols-n", "minmax(0, 1fr)");
+  var rows = STEPS.filter(function (s) { return inTab(s, S.tab) && matches(S.q, [s.id, s.title].concat(ENTS.map(function (e) { var c = cellOf(s.id, e.id); return c ? [c.preparer, c.reviewer, c.workpaper, WORD[stateOf(c)]].join(" ") : ""; }))); });
+  if (!rows.length) return;
+  ul.append(frameRow("ac-head", [wide(el("span", null, "ID")), "Step"].concat(ENTS.map(function (e) { return wide(el("span", "ac-cell-h", e.id)); }))));
+  rows.forEach(function (s) {
+    var deps = s.depends.length ? "After " + s.depends.join(", ") : null;
+    /* Phone: the entities' states sit under the step, each named; a desk gives each entity its own column. */
+    var compact = el("span", "ac-cells-n"), sid = el("span", "ac-id", s.id); compact.setAttribute("data-narrow-only", ""); sid.setAttribute("data-narrow-only", "");
+    ENTS.forEach(function (e) { var c = cellOf(s.id, e.id), w = el("span", "ac-cell-n"); w.setAttribute("data-entity", e.id); w.append(el("span", "ac-dim", e.id)); w.append(cellTok(c)); compact.append(w); });
+    var nm = name(s.title, [sid, deps]); nm.append(compact);
+    var li = row(s.id, [wide(el("span", "ac-id", s.id)), nm].concat(ENTS.map(function (e) { var w = wide(el("span", "ac-cell")); w.setAttribute("data-entity", e.id); w.append(cellTok(cellOf(s.id, e.id))); return w; })));
+    li.addEventListener("click", function (ev) { var t = ev.target && ev.target.closest && ev.target.closest("[data-entity]"); if (t && t.getAttribute("data-entity")) ENT = t.getAttribute("data-entity"); }, true);
+    ul.append(li);
+  });
+};
+
+/* ---- the cell ---- */
+var discussCell = function (c) {
+  var s = stepOf(c.step), e = entOf(c.entity), st = stateOf(c), r = lastSign(c);
+  var facts = [["Step", c.step + " " + s.title], ["Entity", e.name + (e.currency ? " · " + e.currency : "")], ["Period", SCOPE.period], ["State", WORD[st]], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Workpaper", c.workpaper ? c.workpaper + " r" + c.rev : "\u2014"]];
+  if (r) facts.push(["Last sign-off", r.by + " · " + r.at + " · r" + r.rev]);
+  if (c.blocker) facts.push(["Blocked by", c.blocker]);
+  if (s.depends.length) facts.push(["Depends on", s.depends.map(function (d) { return d + " " + WORD[stateOf(cellOf(d, c.entity))]; }).join(" · ")]);
+  discuss({
+    title: c.step + " " + s.title + " · " + c.entity + " · " + SCOPE.period, subject: c.step + " · " + s.title + " · " + c.entity, kind: "Close step", facts: facts,
+    instruction: st === "stale" ? "The workpaper for " + c.step + " " + c.entity + " changed after its sign-off (r" + r.rev + " → r" + c.rev + "). Show me what changed between the two revisions and which checks need a fresh review. I will sign off myself."
+      : st === "blocked" ? "Help me unblock " + c.step + " " + c.entity + ": " + c.blocker + ". Find the evidence and draft what is needed; nothing is posted or signed."
+        : "Help me move " + c.step + " " + c.entity + " forward for " + SCOPE.period + ": check the workpaper against its sources and list what is left before review. Only a person signs off.",
+    prompt: "Anything to add about " + c.step + " " + c.entity + "?"
+  });
+};
+/* Only a person signs off. A step whose prerequisites are not signed off yet is said so in the confirm, and signed
+   only on an explicit "anyway". Bound, the receipt is a new row of its own: earlier receipts are never touched. */
+var pending = function (c) { var s = stepOf(c.step); return s.depends.map(function (d) { return cellOf(d, c.entity); }).filter(function (d) { var st = stateOf(d); return d && st !== "signed" && st !== "na"; }); };
+var signOff = function (c) {
+  var st = stateOf(c);
+  if (st !== "review" && st !== "stale") { say("Sign-off opens once the cell is ready for review"); return; }
+  var before = pending(c);
+  var body = "Your sign-off is recorded against " + (c.workpaper || "this step") + " r" + c.rev + ". The ledger stays open; locking the period is separate.";
+  if (before.length) body = "Not signed off yet: " + before.map(function (d) { return d.step + " " + WORD[stateOf(d)]; }).join(", ") + ". " + body;
+  later(ask({ title: "Sign off " + c.step + " " + c.entity + " at r" + c.rev + "?", body: body, confirm: before.length ? "Sign off anyway" : "Sign off", danger: !!before.length })).then(function (ok) {
+    if (!ok) return;
+    var receipt = { by: "You", at: nowIso(), rev: c.rev };
+    var done = function () { c.receipts.push(receipt); c.receipts.sort(byAt); c.state = "signed"; view.redraw(); say(c.step + " " + c.entity + " signed off at r" + c.rev); };
+    if (!live()) { done(); stash(STORE, { cells: CELLS.map(function (x) { return { step: x.step, entity: x.entity, state: x.state, receipts: x.receipts }; }) }); return; }
+    write("signoffs", "patch", "s-" + freshKey(), { cells: { kind: "signoff", step: c.step, entity: c.entity, by: receipt.by, at: receipt.at, rev: c.rev, workpaper: c.workpaper || null } }, "0").then(function (r) { if (r.ok) done(); });
+  });
+};
+var inspect = function (insp, id) {
+  var s = stepOf(id); if (!s) return;
+  /* A board may leave out a step for an entity it does not apply to: the first entity the step has a cell for, else
+     the step stands as not applicable, with nothing to sign. */
+  if (!cellOf(id, ENT)) { var has = ENTS.filter(function (x) { return cellOf(id, x.id); })[0]; if (has) ENT = has.id; }
+  var c = cellOf(id, ENT);
+  if (!c) {
+    head(insp, [el("span", "ac-id", s.id), SCOPE.period, tok(WORD.na, TONE.na)], s.title, [], null); markCell(id);
+    ledger(section(insp, "Not applicable"), [["Entities", "None"], ["Depends on", s.depends.join(", ") || null]]);
+    return;
+  }
+  var e = entOf(ENT), st = stateOf(c), r = lastSign(c);
+  var h = head(insp, [el("span", "ac-id", s.id), SCOPE.period, tok(WORD[st], TONE[st])], s.title,
+    [button("Discuss", "pri", function () { discussCell(c); }, "message"), button("Sign off", "quiet", function () { signOff(c); })],
+    function () { more(c); });
+  var acts = h.querySelector(".ac-acts"); if (acts && st !== "review" && st !== "stale") acts.lastChild.setAttribute("disabled", "");
+  var sw = el("div", "ac-ent"), g = seg(sw, "Entity", ENTS.map(function (x) { return [x.id, x.id + " " + WORD[stateOf(cellOf(id, x.id))]]; }), ENT, function (k) { if (cellOf(id, k)) { ENT = k; view.inspect(); } });
+  ENTS.forEach(function (x, i) { if (!cellOf(id, x.id)) g.children[i].setAttribute("disabled", ""); });
+  h.insertBefore(sw, h.querySelector(".ac-acts")); markCell(id);
+  var s0 = section(insp, e.name, e.currency);
+  if (st === "stale") check(s0, "Needs fresh review", [["Signed ", "r" + r.rev], ["Workpaper ", "r" + c.rev], ["By ", r.by]], "fault");
+  if (st === "blocked") check(s0, "Blocked", [["", c.blocker]], "fault");
+  ledger(s0, [["Workpaper", c.workpaper ? c.workpaper + "\u00a0· r" + c.rev : null, true], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Updated", c.updated || null], ["Ledger lock", e.lock], c.task ? ["Task", c.task + (c.task_state ? " · " + c.task_state.replace(/_/g, " ") : "")] : null]);
+  if (c.note) s0.append(el("p", "ac-dim", c.note));
+  if (s.depends.length) section(insp, "Depends on", String(s.depends.length)).append(linkRows(s.depends.map(function (d) { return [d, stepOf(d).title, cellTok(cellOf(d, ENT)), function () { view.select(d, true); }]; })));
+  var after = STEPS.filter(function (x) { return x.depends.indexOf(id) >= 0; });
+  if (after.length) section(insp, "Needed by", String(after.length)).append(linkRows(after.map(function (x) { return [x.id, x.title, cellTok(cellOf(x.id, ENT)), function () { view.select(x.id, true); }]; })));
+  var s2 = section(insp, "Sign-off receipts", String(c.receipts.length));
+  if (!c.receipts.length) s2.append(el("p", "ac-dim", "None yet"));
+  else { var tl = el("div"); s2.append(tl); pill.ui.timeline(tl, { label: "Sign-offs for " + id + " " + ENT, events: c.receipts.map(function (x, i) { return { id: "r" + i, at: stampOf(x.at), title: "Signed off at r" + x.rev, detail: x.by + (x.rev < c.rev ? " · before r" + c.rev : "") }; }) }); }
+  var before = pending(c);
+  if (before.length && (st === "review" || st === "stale")) check(s2, "Waiting on", [["", before.map(function (d) { return d.step + " " + WORD[stateOf(d)]; }).join(" · ")]], null);
+  linked(insp);
+};
+var more = function (c) {
+  later(pill.menu([{ id: "copy", label: "Copy cell summary" }, { id: "csv", label: "Export close board CSV" }])).then(function (id) {
+    var s = stepOf(c.step), r = lastSign(c);
+    if (id === "copy") copy(c.step + " · " + s.title + " · " + c.entity + " · " + SCOPE.period + " · " + WORD[stateOf(c)] + " · " + (c.workpaper || "") + " r" + c.rev + (r ? " · signed r" + r.rev + " by " + r.by : ""), "Summary copied");
+    else if (id === "csv") csv("close-board-" + SCOPE.month + ".csv", [["Step", "Title"].concat(ENTS.map(function (e) { return e.id; }))].concat(STEPS.map(function (x) { return [x.id, x.title].concat(ENTS.map(function (e) { return WORD[stateOf(cellOf(x.id, e.id))]; })); })));
+  });
+};
+
+var view = null;
+view = Shell({
+  label: "Close board", detail: 460, back: "All steps", search: "Search steps",
+  tabs: function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: t[0] === "all" ? undefined : STEPS.filter(function (s) { return inTab(s, t[0]); }).length }; }); },
+  top: drawTop, onTab: drawTop, list: drawList, inspect: inspect,
+  pid: function (id) { return cellOf(id, ENT) ? id + " " + ENT : id; },
+  more: function (id) { var c = cellOf(id, ENT); if (c) more(c); },
+  foot: function (id) { var c = cellOf(id, ENT); if (!c) return []; var st = stateOf(c); var so = button("Sign off", "quiet", function () { signOff(c); }); if (st !== "review" && st !== "stale") so.setAttribute("disabled", ""); return [button("Discuss", "pri", function () { discussCell(c); }, "message"), so]; },
+  discuss: function (id) { var c = cellOf(id, ENT); if (c) discussCell(c); }
+});
+view.redraw();
+pill.ready();
+
+/* The sample's own sign-offs, kept in this View's store; never applied over a bound board. */
+later(pill.store.get(STORE)).then(function (got) {
+  var v = got && got.value; if (!v || !Array.isArray(v.cells) || live()) return;
+  v.cells.forEach(function (x) { var c = cellOf(x.step, x.entity); if (c && Array.isArray(x.receipts)) { c.receipts = x.receipts; c.state = x.state; } });
+  view.redraw();
+});
+var fromBound = function () {
+  var shelf = LIVE.signoffs.rows.map(cellsOf);
+  var cellRows = shelf.filter(function (c) { return c.kind === "cell" && c.step && c.entity; });
+  if (!cellRows.length) return false;
+  var steps = [], ents = [], seenS = {}, seenE = {};
+  cellRows.forEach(function (c) {
+    var sid = String(c.step), eid = String(c.entity);
+    if (!seenS[sid]) { seenS[sid] = true; steps.push({ id: sid, title: String(c.step_title || sid), depends: String(c.depends || "").split(/[,\s]+/).filter(Boolean) }); }
+    if (!seenE[eid]) { seenE[eid] = true; ents.push({ id: eid, name: String(c.entity_name || eid), currency: String(c.currency || ""), lock: c.lock ? String(c.lock) : "Open" }); }
+  });
+  steps.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+  /* Work items are the project's, shared: one joins a cell only by the task id the cell's own row names. */
+  var tasks = {};
+  (LIVE.steps ? LIVE.steps.rows : []).forEach(function (r) { if (r && r.id) tasks[String(r.id)] = r; });
+  var MAP = { open: "open", in_progress: "in_progress", blocked: "blocked", done: "review" };
+  CELLS = cellRows.map(function (c) {
+    var task = c.task_id ? tasks[String(c.task_id)] || null : null;
+    var st = String(c.state || "");
+    return { step: String(c.step), entity: String(c.entity), state: task && MAP[task.state] ? MAP[task.state] : MAP[st] ? MAP[st] : ["open", "in_progress", "blocked", "review", "na"].indexOf(st) >= 0 ? st : "open", preparer: String(c.preparer || "\u2014"), reviewer: String(c.reviewer || "\u2014"), workpaper: c.workpaper ? String(c.workpaper) : null, rev: Number(c.rev) || 0, task: task ? String(task.title || c.task || c.task_id) : c.task ? String(c.task) : null, task_state: task ? task.state : null, updated: c.updated ? atOf(c.updated) : null, blocker: c.blocker ? String(c.blocker) : null, note: c.note ? String(c.note) : null, receipts: [], bound: true };
+  });
+  shelf.filter(function (c) { return c.kind === "signoff" && c.step && c.entity; }).forEach(function (r) {
+    var c = cellOf(String(r.step), String(r.entity)); if (!c) return;
+    c.receipts.push({ by: String(r.by || "\u2014"), at: String(r.at || ""), rev: Number(r.rev) || 0 });
+  });
+  CELLS.forEach(function (c) { c.receipts.sort(byAt); if (c.receipts.length && c.state !== "na") c.state = "signed"; });
+  STEPS = steps; ENTS = ents;
+  SCOPE = { period: String(cellRows[0].period || "Bound board"), month: today().slice(0, 7), from: null };
+  if (!ENTS.some(function (e) { return e.id === ENT; })) ENT = ENTS[0].id;
+  return true;
+};
+var load = function () {
+  return Promise.all([readSlot("steps"), readSlot("signoffs")]).then(function (got) {
+    if (LIVE.signoffs && fromBound()) view.redraw();
+    return waitOf(got);
+  });
+};
+RELOAD = Sync(["steps", "signoffs"], load);
+RELOAD();
+})();
+</script>

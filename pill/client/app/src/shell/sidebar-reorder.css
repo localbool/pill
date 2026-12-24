@@ -1,0 +1,149 @@
+/* Outcomes in the sidebar show their live priority rank (#1, #2, #3...) and a visible drag grip
+   aligned to the first line of text, with tabular column widths for 1-, 2-, and 3-digit ranks. */
+.cl-h{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cl-h .cl{margin:0}
+/* Full --text-2, no fade: 4.5:1 or more on Ink and Paper. */
+.cl-count{font:500 12px/1 var(--pd-sans);color:var(--text-2);font-variant-numeric:tabular-nums;user-select:none}
+.ord li.og{position:relative;display:flex;align-items:flex-start}
+.ord li.og[draggable="true"]{cursor:grab}
+.ord li.og[draggable="true"]:active{cursor:grabbing}
+.ord li.og>.row{flex:1;min-width:0}
+.ord li.og:not(.og-later)>.row{padding-inline-start:44px}
+.ord[data-digits="2"] li.og:not(.og-later)>.row{padding-inline-start:50px}
+.ord[data-digits="3"] li.og:not(.og-later)>.row{padding-inline-start:58px}
+/* An outcome put off for later: no rank and no grip, a quiet "Later" in their place on the first line, never a target
+   (its row opens it; Copy ID stands beside it). The phone's and the r27 frame's end edge are in sidebar-ux.css. */
+.ord li.og-later>.og-tag{position:absolute;inset-inline-end:8px;top:4px;height:24px;padding:0 4px;display:inline-flex;align-items:center;justify-content:flex-end;font:500 12px/1 var(--pd-sans);color:var(--text-2);pointer-events:none;user-select:none}
+.ord .ogh{position:absolute;inset-inline-start:4px;top:4px;z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;border:0;border-radius:4px;background:none;color:var(--text-2);cursor:grab;transition:opacity .14s cubic-bezier(.16,1,.3,1),color .14s cubic-bezier(.16,1,.3,1)}
+/* A phone: the handle is the finger's 44px, the row's full height. */
+.bd .app.r27.phn .ord .ogh{top:0;height:44px;min-width:44px;padding-block:0;padding-inline:4px 6px}
+.ord .ogh:active{cursor:grabbing}
+/* The grip at full --text-2 (3:1 or more for an icon on both themes), brighter under the pointer. */
+.ord .ogh .ic{width:12px;height:12px;opacity:1;transition:opacity .14s cubic-bezier(.16,1,.3,1)}
+.ord .og-n{min-width:18px;font:500 12px/1 var(--pd-sans);color:var(--text-2);text-align:end;font-variant-numeric:tabular-nums}
+.ord[data-digits="2"] .og-n{min-width:24px}
+.ord[data-digits="3"] .og-n{min-width:32px}
+.ord li.og:hover>.ogh,.ord .ogh:focus-visible{color:var(--text)}
+.ord li.og:hover>.ogh .og-n,.ord .ogh:focus-visible .og-n{opacity:1;color:var(--text)}
+.ord li.og.lift>.row{opacity:.42;background:var(--control-g)}
+.ord li.og.lift>.ogh,.ord li.og.lift>.ogh .ic,.ord li.og.lift>.ogh .og-n{opacity:1;color:var(--text)}
+.ord.dragging li.og:not(.lift){transition:transform .14s cubic-bezier(.16,1,.3,1)}
+/* Under a page of outcomes (`OutcomePager`, Sidebar.tsx): Show K more fills the row; once more were shown a compact
+   Less stands at its end, its words on the column's end edge (12px in; 16 on the phone), a 44px target by touch. */
+.og-pg{display:flex;align-items:center;gap:4px;margin-top:2px}
+.og-pg>.row{flex:1;min-width:0}
+.og-pg>.og-less{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;height:28px;padding-inline:8px 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:500 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}
+.og-pg>.og-less>.ic{flex:none}
+.bd .app.r27.phn .og-pg>.og-less{height:44px;margin-inline-end:8px;padding-inline:10px 8px}
+@media (pointer:coarse){.og-pg>.og-less{height:44px;padding-inline:10px 12px}}
+.og-pg>.og-less:hover{background:var(--control-g);color:var(--text)}
+@media (prefers-reduced-motion:reduce){.ord .ogh,.ord .ogh .ic,.ord.dragging li.og:not(.lift){transition:none}}
+/* The whole outcome card drags, not only its grip (22a). */
+.ord li.og[draggable="true"]>.row{cursor:grab}
+.ord li.og[draggable="true"]>.row:active{cursor:grabbing}
+/* Where a discussion or a project being put in order lands: a line on that side of the row. */
+li.trw.dpb,li.trw.dpa,.rail>button.dpb,.rail>button.dpa{position:relative}
+li.trw.dpb::before,li.trw.dpa::after,.rail>button.dpb::before,.rail>button.dpa::after{content:"";position:absolute;left:6px;right:6px;height:2px;border-radius:1px;background:var(--text);pointer-events:none}
+li.trw.dpb::before,.rail>button.dpb::before{top:-1px}
+li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
+/* A phone's rail runs across: the line stands upright in the gap on that side of the project, inset as its icon. */
+.app.r27.phn>.rail>button.dpb::before,.app.r27.phn>.rail>button.dpa::after{top:6px;bottom:6px;width:2px;height:auto}
+.app.r27.phn>.rail>button.dpb::before{left:-3px;right:auto}
+.app.r27.phn>.rail>button.dpa::after{right:-3px;left:auto}
+/* The project being put in order, dimmed in its place as a discussion's row is (`li.trw.drg`). */
+.rail>button.drg{opacity:.4}
+/* A project's name in the sidebar drags as a reference once pressed with nothing selected. */
+.pj .pjn[draggable="true"]{cursor:grab}
+/* The two halves (S8): a half's head folds from its name, its count and the chevron after them, one press; the grip
+   "Move {name}" at its end, 24px on the desktop on hover and keyboard focus, always shown on the phone at 44px. */
+.cl-h.hh{gap:4px}
+.cl-h.hh .cl{min-width:0}
+.cl-h .hf{display:inline-flex;align-items:center;gap:6px;min-width:0;height:var(--u-tap,32px);padding:0;border:0;border-radius:4px;background:none;color:inherit;font:inherit;cursor:pointer}
+.cl-h .hf:hover{color:var(--text)}
+.cl-h .hf>.cl-count{margin:0}
+.cl-h .hf>.chv{flex:0 0 auto;transition:transform .12s ease-out}
+.cl-h .hf[aria-expanded=true]>.chv{transform:rotate(90deg)}
+/* Right to left, as a fold's (app.css): closed it points the words' way, open it turns back to point down. */
+.cl-h .hf>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(0deg) scaleX(-1)}
+.cl-h .hf[aria-expanded=true]>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(-90deg) scaleX(-1)}
+/* The grip comes before the head's tools: Discussions' + ends the row, flush right, at rest and on hover alike. On the
+   desktop the grip takes no room at rest (nothing pushes the + inwards) and opens to 24px, left of the +, on hover,
+   keyboard focus or a lift. The head keeps no end inset of its own: its tools end on the column's end edge, as the
+   rows' counts and times do, and stand side by side with no gap. */
+.hh-e{display:inline-flex;align-items:center;gap:0;flex:0 0 auto}
+/* "Less" in a half's head while its list is drawn in full (`HalfHead`, Sidebar.tsx), before the grip and the +: a quiet
+   24px pill with a mouse, the finger's 44 by touch. Not drawn at rest, so the head at rest keeps its own geometry. */
+.hh-less{display:inline-flex;align-items:center;gap:4px;flex:none;height:24px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:500 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}
+.hh-less>.ic{flex:none}
+.hh-less:hover{background:var(--control-g);color:var(--text)}
+.bd .app.r27.phn .hh-less{min-height:44px;padding:0 10px}
+@media (pointer:coarse){.hh-less{min-height:44px;padding:0 10px}}
+.hgr{display:inline-grid;place-items:center;flex:none;width:0;height:24px;margin:0;padding:0;overflow:hidden;border:0;border-radius:4px;background:none;color:var(--text-2);cursor:grab;touch-action:none;opacity:0;pointer-events:none;transition:width .14s cubic-bezier(.16,1,.3,1),opacity .14s cubic-bezier(.16,1,.3,1)}
+.hgr .ic{flex:none;width:12px;height:12px}
+.cl-h.hh:hover .hgr,.cl-h.hh:focus-within .hgr,.cl-h.hh.lift .hgr{width:24px;opacity:1;pointer-events:auto}
+.hgr:hover,.cl-h.hh.lift .hgr{color:var(--text)}
+.hgr:active{cursor:grabbing}
+/* Discussions' grip draws its dots at the end of its box, up against the +; Outcomes' grip, last (alone, or after its
+   head's Less), opens 4px in from the end, so its dots stand on the same middle as the + (16px in). */
+.hh-e>.hgr:not(:last-child){justify-items:end}
+.hh-e>.hgr:last-child{margin-inline-end:4px}
+/* They end on the column's edge, so they sit above the resize strip, as the header's New thread does: where the column
+   keeps no end padding (a mouse at 768-1199) the strip takes its last 6px, and those stay the +'s and the grip's. A
+   lifted head (4) stays over them. */
+.bd .app.r27:not(.phn) .hh-e>:is(.add,.hgr){position:relative;z-index:3}
+/* A head being dragged follows the pointer, lifted over its neighbour; past halfway the neighbour slides into the place
+   it left (`hh-sh`). Let go on a new order, both are drawn in their places at once (`hh-put`); put back, both slide home. */
+.cl-h.hh{position:relative;transition:transform .16s cubic-bezier(.16,1,.3,1),box-shadow .16s cubic-bezier(.16,1,.3,1)}
+.cl-h.hh.lift{z-index:4;transform:translateY(var(--hh-dy,0px));border-radius:8px;background:var(--panel);box-shadow:0 0 0 1px color-mix(in srgb,var(--text) 14%,transparent),0 6px 18px -6px color-mix(in srgb,#000 38%,transparent);cursor:grabbing;transition:box-shadow .16s cubic-bezier(.16,1,.3,1)}
+.cl-h.hh.lift>*{pointer-events:none}
+.cl-h.hh.hh-sh{transform:translateY(var(--hh-sib-dy,0px))}
+.cl-h.hh.hh-put{transition:none}
+/* Where it lands: a 2px line on that side of the other head (as a discussion's or a project's drop), the head tinted. */
+.cl-h.hh.dpb,.cl-h.hh.dpa{border-radius:8px;background:color-mix(in srgb,var(--text) 5%,transparent)}
+.cl-h.hh.dpb::before,.cl-h.hh.dpa::after{content:"";position:absolute;z-index:5;left:6px;right:6px;height:2px;border-radius:1px;background:var(--text);pointer-events:none}
+.cl-h.hh.dpb::before{top:-3px}
+.cl-h.hh.dpa::after{bottom:-3px}
+.bd .app.r27.phn .cl-h .hf{height:44px}
+/* A phone or a finger: the grip always there, a 44px target, no hover to open it. */
+.bd .app.r27.phn .hgr{width:44px;height:44px;opacity:1;pointer-events:auto}
+/* (Weighed over the desktop's reveal, `.cl-h.hh:hover .hgr`, so a finger's press, its focus or a lift never narrows it.) */
+@media (pointer:coarse){.hgr,.cl-h.hh .hgr,.cl-h.hh:is(:hover,:focus-within,.lift) .hgr{width:44px;height:44px;opacity:1;pointer-events:auto}}
+/* A finger's two 44px targets stand end to end, never over each other. Each draws its mark at the end nearer the
+   column's edge: the grip's dots up against the +, and the + and Outcomes' lone grip ending together, about 16px in,
+   with the column's icons (the board's .ic.s draws the grip at 14px). The +'s 32px circle (a press, a trackpad's
+   hover) is its padding box, set off by a clear border, so it stays round the mark wherever the mark sits; the outer
+   radii less the border leave 16px each way, a true circle. Its wider border (8px) is on its start side and the
+   radii follow it, by the words' direction, so right to left the circle stays round the + too. */
+.bd .app.r27.phn .hh-e>.hgr{justify-items:end}
+.bd .app.r27.phn .hh-e>.hgr:last-child{margin-inline-end:0}
+.bd .app.r27.phn .hh-e>.hgr:last-child .ic{margin-inline-end:11px}
+.bd .app.r27.phn .hh-e>.add{box-sizing:border-box;border:solid transparent;border-block-width:6px;border-inline-width:8px 4px;border-start-start-radius:24px 22px;border-end-start-radius:24px 22px;border-start-end-radius:20px 22px;border-end-end-radius:20px 22px;background-clip:padding-box}
+@media (pointer:coarse){
+  .bd .app.r27 .hh-e>.hgr{justify-items:end}
+  .bd .app.r27 .hh-e>.hgr:last-child{margin-inline-end:0}
+  .bd .app.r27 .hh-e>.hgr:last-child .ic{margin-inline-end:11px}
+  .bd .app.r27 .hh-e>.add{box-sizing:border-box;border:solid transparent;border-block-width:6px;border-inline-width:8px 4px;border-start-start-radius:24px 22px;border-end-start-radius:24px 22px;border-start-end-radius:20px 22px;border-end-end-radius:20px 22px;background-clip:padding-box}
+}
+@media (prefers-reduced-motion:reduce){.cl-h .hf>.chv,.hgr,.cl-h.hh,.cl-h.hh.lift{transition:none}}
+/* A project's button, a discussion's row, an outcome's card: WebKit drags each as a whole (iPadOS starts no drag of a
+   button or a list row by itself), and a finger's hold drags rather than opening the callout. A row being renamed is
+   no drag (`draggable="false"`): its field selects as any. */
+.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-user-drag:element}
+/* A project's picture is never the drag (WebKit's own rule, beside `draggable="false"`): its button is; and never what
+   a press lands on, so the button is under the pointer wherever the press began. */
+.rail img.pic{-webkit-user-drag:none;user-drag:none;pointer-events:none}
+@media (pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
+:root[data-dragging=ref] :is(.rail,.col){-webkit-user-select:none;user-select:none}
+/* A reference dragged on the pointer (iPadOS, `pointerRefDrag`): its kind's mark and its name, floating under the
+   pointer, never in its way. It hangs on the page's body, outside the boards' scope (`@scope (.bd)`): its mark is
+   drawn as theirs here, a line and no fill. */
+.ref-ghost{position:fixed;left:0;top:0;z-index:2147483000;display:inline-flex;align-items:center;gap:6px;max-width:240px;height:28px;padding:0 10px 0 8px;border-radius:999px;background:var(--u-control);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;box-shadow:var(--u-shadow-float);pointer-events:none;will-change:transform}
+.ref-ghost>.ic{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.ref-ghost>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* Over its own list the row is put in order: the lifted row and its line say it all (as a View's row, a half's head and
+   a queued message do), so the chip steps out of the way of the rows' words; off the list it is back as the reference. */
+.ref-ghost{transition:opacity .12s cubic-bezier(.16,1,.3,1)}
+.ref-ghost[data-mode=reorder]{opacity:0}
+@media (prefers-reduced-motion:reduce){.ref-ghost{transition:none}}
+/* The row being moved keeps no actions on show (its pointer, captured, would keep them up as if hovered). */
+li.trw.drg>.ra{visibility:hidden}

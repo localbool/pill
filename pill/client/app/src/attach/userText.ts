@@ -1,0 +1,395 @@
+// A message of the member's, read for drawing as it was written: every line
+// break, indent and list kept, fenced code as code, inline code as code, and
+// what the message points at in place: entities (`pill-ref://`, the composer's
+// own `[[pill:ref:…]]` before the hub's copy comes, a bare or backticked id),
+// attachments (`pill-att://`) and files on a node (`pill-file://`). Pure.
+
+import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
+import type { EntityKind } from "./entityIds";
+import { KIND_WORDS, baseName, readToken, tokensIn } from "../thread/composerModel";
+
+export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
+
+export type Piece =
+  | { t: "text"; s: string }
+  | { t: "code"; s: string }
+  | { t: "ref"; kind: EntityKind; id: string; label: string }
+  /** A bare or backticked id: a chip only once it resolves, else its words (`code`: it was backticked). */
+  | { t: "id"; kind: EntityKind; id: string; code: boolean }
+  | { t: "att"; id: string; name: string; image: boolean }
+  | { t: "file"; node: string; path: string; name: string };
+
+const FENCE_OPEN = /^\s{0,3}([`~]{3,})\s*([^\s`]*)[^\n]*$/;
+
+/** The message cut into its fenced code blocks and the words between them. */
+export function blocksOf(text: string): Block[] {
+  const out: Block[] = [];
+  let at = 0;
+  for (const span of codeSpans(text)) {
+    const body = text.slice(span.start, span.end);
+    const first = body.split("\n", 1)[0]!;
+    const open = FENCE_OPEN.exec(first);
+    // Inline code stays in its words.
+    if (!open || !/^\s{0,3}[`~]{3,}/.test(body)) continue;
+    if (span.start > at) out.push({ t: "text", s: trimBreaks(text.slice(at, span.start)) });
+    const lines = body.split("\n").slice(1);
+    const last = lines[lines.length - 1]?.trim() ?? "";
+    if (last.startsWith(open[1]!) && /^[`~]+$/.test(last)) lines.pop();
+    out.push({ t: "code", lang: open[2] ?? "", s: lines.join("\n") });
+    at = span.end;
+  }
+  if (at < text.length) out.push({ t: "text", s: trimBreaks(text.slice(at)) });
+  return out.filter((b) => b.t === "code" || b.s.length > 0);
+}
+
+/** A block's words without the line breaks that only joined it to a code block. */
+function trimBreaks(s: string): string {
+  return s.replace(/^\n+/, "").replace(/\n+$/, "");
+}
+
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|svg|avif|heic|bmp)$/i;
+
+export function looksLikeImage(name: string): boolean {
+  return IMAGE_NAME.test(name);
+}
+
+/** A link the hub wrote into the message, read: `pill-ref://kind/id`, `pill-att://id`, `pill-file://node/path`. */
+function readLink(label: string, href: string, image: boolean): Piece | null {
+  const ref = /^pill-ref:\/\/([a-z_]+)\/([a-z]+_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
+  if (ref) {
+    const kind = kindOfId(ref[2]!);
+    return kind && kind === ref[1] ? { t: "ref", kind, id: ref[2]!, label } : null;
+  }
+  const att = /^pill-att:\/\/(att_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
+  if (att) return { t: "att", id: att[1]!, name: label, image: image || looksLikeImage(label) };
+  const file = /^pill-file:\/\/([^/]*)\/(.+)$/.exec(href);
+  if (file) {
+    let path = file[2]!;
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // Left as it came.
+    }
+    const name = label || path.split(/[\\/]/).filter(Boolean).pop() || path;
+    return { t: "file", node: file[1]!, path, name };
+  }
+  return null;
+}
+
+/** Links, the composer's tokens and bare ids, in one pass over words that hold no code. */
+const POINTERS = new RegExp(
+  [
+    // ![alt](pill-att://…) / [label](pill-ref|att|file://…): the label may hold escaped brackets.
+    String.raw`(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(?:ref|att|file):\/\/[^)\s]+)\)`,
+    // The composer's own token, to its first `]]` (a single `]` is part of a name or a path).
+    String.raw`\[\[pill:(ref|att|file):([^\n]*?)\]\]`,
+    idPattern().source,
+  ].join("|"),
+  "g",
+);
+
+/** Every backslash escape taken back, as the hub's `unescape_link_words` does (`\"`, `\[`, `\(`, `\\`). */
+const unescape = (s: string) => s.replace(/\\(.)/g, "$1");
+
+/**
+ * What a chip shown as a link reads as, from the label the hub wrote (`chip_plain` in the hub's `attach.rs`): its words
+ * up to the last ` (` (the id or the path it names), escapes taken back; an entity's title after `kind: `, its quotes
+ * off; a file's name after `file: `. A label written plainly (`[Payments](pill-ref://…)`) reads as it is.
+ */
+export function chipLabel(raw: string, scheme: "ref" | "att" | "file"): string {
+  const cut = raw.lastIndexOf(" (");
+  const head = unescape(cut >= 0 && raw.endsWith(")") ? raw.slice(0, cut) : raw);
+  if (scheme === "ref") {
+    const at = head.indexOf(": ");
+    const title = at >= 0 && /^[a-z_]+$/.test(head.slice(0, at)) ? head.slice(at + 2) : head;
+    return title.replace(/^"(.*)"$/s, "$1");
+  }
+  return head.startsWith("file: ") ? head.slice(6) : head;
+}
+
+function pointers(s: string, out: Piece[]): void {
+  const re = new RegExp(POINTERS.source, "g");
+  let at = 0;
+  const words = (to: number) => {
+    if (to > at) out.push({ t: "text", s: s.slice(at, to) });
+  };
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    let piece: Piece | null = null;
+    if (m[3]) {
+      const scheme = /^pill-(ref|att|file):/.exec(m[3])![1] as "ref" | "att" | "file";
+      piece = readLink(chipLabel(m[2] ?? "", scheme), m[3], m[1] === "!");
+    }
+    else if (m[4]) {
+      const tok = readToken(m[4], m[5] ?? "");
+      if (tok?.t === "ref") piece = { t: "ref", kind: tok.kind, id: tok.id, label: "" };
+      else if (tok?.t === "att") piece = { t: "att", id: tok.id, name: tok.name, image: looksLikeImage(tok.name) };
+      else if (tok?.t === "file") piece = { t: "file", node: tok.node, path: tok.path, name: tok.path.split(/[\\/]/).filter(Boolean).pop() || tok.path };
+    } else {
+      const kind = kindOfId(m[0]);
+      if (kind) piece = { t: "id", kind, id: m[0], code: false };
+    }
+    if (!piece) continue;
+    words(m.index);
+    out.push(piece);
+    at = m.index + m[0].length;
+  }
+  words(s.length);
+}
+
+/**
+ * One block of words as pieces: inline code as code (a lone id in backticks as an id), the rest read for pointers.
+ * `allowTokens: false` (`mayCarryInline`: a message a channel brought in, a contact's) reads no pointer at all: no
+ * composer token, no `pill-(ref|att|file)://` link, no bare or backticked id; only inline code as code and the rest as
+ * its sender's words, so nothing in it is drawn as a chip that opens what it names.
+ */
+export function piecesOf(s: string, opts?: { allowTokens?: boolean }): Piece[] {
+  const allow = opts?.allowTokens !== false;
+  const out: Piece[] = [];
+  let at = 0;
+  const words = (w: string) => {
+    if (!w) return;
+    if (allow) pointers(w, out);
+    else out.push({ t: "text", s: w });
+  };
+  for (const span of codeSpans(s)) {
+    if (span.start > at) words(s.slice(at, span.start));
+    const raw = s.slice(span.start, span.end);
+    const ticks = /^`+/.exec(raw)?.[0].length ?? 0;
+    const inner = ticks ? raw.slice(ticks, raw.length - ticks) : raw;
+    const trimmed = inner.trim();
+    const kind = allow && ticks === 1 && isEntityId(trimmed) ? kindOfId(trimmed) : null;
+    out.push(kind ? { t: "id", kind, id: trimmed, code: true } : { t: "code", s: ticks ? inner.replace(/^ (.*) $/s, "$1") : raw });
+    at = span.end;
+  }
+  if (at < s.length) words(s.slice(at));
+  return out;
+}
+
+/** Whether a block's pieces name an entity (a link of the hub's, a composer token, a bare or backticked id). */
+export function namesEntity(pieces: readonly Piece[]): boolean {
+  return pieces.some((p) => p.t === "ref" || p.t === "id");
+}
+
+/**
+ * Short words (a table's cell) as read with each entity they name by `title` (else a link's words, else the id as
+ * written), a file by its name: what a cell sorts by and how wide it reads.
+ */
+export function readAs(s: string, title: (id: string) => string): string {
+  return readPieces(piecesOf(s), title);
+}
+
+/** Pieces already read (`piecesOf`) as words, as `readAs` reads them. */
+export function readPieces(pieces: readonly Piece[], title: (id: string) => string): string {
+  let out = "";
+  for (const p of pieces) {
+    if (p.t === "text" || p.t === "code") out += p.s;
+    else if (p.t === "ref") out += title(p.id) || p.label || p.id;
+    else if (p.t === "id") out += title(p.id) || p.id;
+    else out += p.name;
+  }
+  return out;
+}
+
+/** The ids a message names that need resolving to be drawn as chips (bare and backticked). */
+export function idsToResolve(text: string): string[] {
+  const ids = new Set<string>();
+  for (const b of blocksOf(text)) {
+    if (b.t !== "text") continue;
+    for (const p of piecesOf(b.s)) if (p.t === "id" || p.t === "ref") ids.add(p.id);
+  }
+  return [...ids];
+}
+
+/**
+ * A message's words as one plain line reads them (the Queued strip): each chip, token or link by its title or its name,
+ * a file carried by its name too; never a token, nor an id it did not write bare. The composer's tokens are read first
+ * (`markTokens`), so one in code or with a backtick in its name reads as anywhere else.
+ */
+export function plainOf(text: string): string {
+  const { marked, restore } = markTokens(text, (tok) =>
+    tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? titleOf(tok.id) || KIND_WORDS[tok.kind] || "Reference" : tok.t === "paste" ? pasteName(tok.id) : baseName(tok.path),
+  );
+  let out = "";
+  for (const b of blocksOf(marked)) {
+    // A fenced block's code, apart from the words on either side of it.
+    if (b.t === "code") {
+      out += ` ${restore(b.s)} `;
+      continue;
+    }
+    // Each token by its words where it stands, piece by piece, as `gistOf` reads them: a title or an id is added as it
+    // is, never read again for marks.
+    for (const p of piecesOf(b.s)) {
+      if (p.t === "text" || p.t === "code") out += restore(p.s);
+      else if (p.t === "ref") out += (p.label ? restore(p.label) : "") || titleOf(p.id) || KIND_WORDS[p.kind] || "Reference";
+      else if (p.t === "id") out += titleOf(p.id) || p.id;
+      else if (p.t === "file") out += (p.name ? restore(p.name) : "") || baseName(p.path);
+      else out += fileName(restore(p.name), p.image);
+    }
+    out += " ";
+  }
+  // A mark read nowhere (a fence's first line, a link's address) never reaches these words; one that came back inside
+  // a title, a name or a path (a token's own words) is dropped, so it never reads as a token.
+  return out.replace(MARKS, "").replace(/\s+/g, " ").trim();
+}
+
+/** A carried file as one line names it: its name, else what it is; never its id. */
+function fileName(name: string, image: boolean): string {
+  return carriedName(name) || (image ? "Image" : "Attachment");
+}
+
+/** What a long paste's chip is called (`thread/smartPaste.ts` registers it): `Log · 84 lines`, else `Pasted text`. */
+let pasteLabelOf: (id: string) => string = () => "";
+export function setPasteLabel(of: (id: string) => string): void {
+  pasteLabelOf = of;
+}
+const pasteName = (id: string): string => pasteLabelOf(id) || "Pasted text";
+
+/** What an id is called, when the caller knows (`setTitles`); pure until then. */
+let titleOf: (id: string) => string = () => "";
+export function setTitles(of: (id: string) => string): void {
+  titleOf = of;
+}
+
+/** A file a message carries, kept by the hub: its id (never shown), its name, and whether it is a picture. */
+export interface Carried {
+  id: string;
+  name: string;
+  image: boolean;
+}
+
+/** A message's words read for one line (a draft's row in the sidebar): never a token, a link or an attachment's id. */
+export interface Gist {
+  /** Its first line of words, each reference by its title and each file on a node by its name; the files it carries
+   * left out of it. Empty when it holds no words. Not cut. */
+  words: string;
+  /** The files it carries, in the order they stand, each once. */
+  attachments: Carried[];
+}
+
+/**
+ * A message's words read for one line, every line of it looked at (a picture on the first line, the words on the
+ * next): references by `title` (asked only for a message that names one), else their kind's word; files on a node by
+ * their name; the files it carries listed apart, and the spaces they stood between closed up. An id written bare reads
+ * as its title once known, else as it was written.
+ *
+ * The composer's tokens are read first (`markTokens`), so a name holding a backtick never opens code, and a file on a
+ * fence's first line is still carried though that line is not read for words.
+ */
+export function gistOf(text: string, title: (id: string) => string = (id) => titleOf(id)): Gist {
+  // Each file where it stands in the message, listed in that order once all is read: one read out of turn (a token on
+  // a fence's first line, in a link's words) keeps its place.
+  const found: (Carried & { at: number })[] = [];
+  const carry = (at: number, id: string, name: string, image: boolean) => found.push({ at, id, name: carriedName(name), image });
+  // Where the next file a link carries is looked for: links are read in the order they stand.
+  let linkAt = 0;
+  // A token's words where it stands (a file carried: where it stood).
+  const { marked, toks, read, restore } = markTokens(text, (tok) => {
+    if (tok.t === "att") return (carry(tok.start, tok.id, tok.name, looksLikeImage(tok.name)), GONE);
+    if (tok.t === "ref") return title(tok.id) || KIND_WORDS[tok.kind] || "Reference";
+    if (tok.t === "paste") return pasteName(tok.id);
+    return baseName(tok.path);
+  });
+  // A link's own words, any token in them read where it stands; none when nothing is left to read.
+  const said = (s: string) => {
+    const r = s ? restore(s) : "";
+    return oneLine(r) ? r : "";
+  };
+  const lines: string[] = [];
+  for (const b of blocksOf(marked)) {
+    if (b.t === "code") {
+      lines.push(...restore(b.s).split("\n"));
+      continue;
+    }
+    let out = "";
+    for (const p of piecesOf(b.s)) {
+      if (p.t === "text" || p.t === "code") out += restore(p.s);
+      else if (p.t === "ref") out += said(p.label) || title(p.id) || KIND_WORDS[p.kind] || "Reference";
+      else if (p.t === "id") out += title(p.id) || p.id;
+      else if (p.t === "file") out += said(p.name) || baseName(p.path);
+      else {
+        const stands = text.indexOf(p.id, linkAt);
+        if (stands >= 0) linkAt = stands + p.id.length;
+        carry(stands >= 0 ? stands : linkAt, p.id, restore(p.name), p.image);
+        out += GONE;
+      }
+    }
+    lines.push(...out.split("\n"));
+  }
+  // A file whose token stood where no words are read (a fence's first line) is carried all the same.
+  toks.forEach((tok, n) => {
+    if (tok.t === "att" && !read.has(n)) carry(tok.start, tok.id, tok.name, looksLikeImage(tok.name));
+  });
+  const attachments: Carried[] = [];
+  const seen = new Set<string>();
+  for (const { id, name, image } of found.sort((x, y) => x.at - y.at)) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    attachments.push({ id, name, image });
+  }
+  const words = lines.map(oneLine).find(Boolean) ?? "";
+  return { words, attachments };
+}
+
+type Token = ReturnType<typeof tokensIn>[number];
+
+/**
+ * A message with the composer's tokens read first, across the whole of it, as the composer reads them (`makeCodec`):
+ * each stands as a mark of its own while the rest is read as markdown, so code, a fence or a backtick in a name never
+ * cuts one or keeps it as words. `restore` puts each mark in words back as `word` says, once per place it is read;
+ * `read` holds the tokens it put back, by their place in `toks`. Marks typed in the message are dropped first, so none
+ * reads as a token it does not stand for. Shared by `gistOf` and `plainOf`.
+ */
+function markTokens(text: string, word: (tok: Token) => string) {
+  const toks = tokensIn(text);
+  const read = new Set<number>();
+  let marked = "";
+  let at = 0;
+  toks.forEach((tok, n) => {
+    marked += typed(text.slice(at, tok.start)) + MARK_OPEN + n + MARK_CLOSE;
+    at = tok.end;
+  });
+  marked += typed(text.slice(at));
+  const restore = (s: string) =>
+    s.replace(MARKS, (whole, n: string) => {
+      const tok = toks[Number(n)];
+      if (!tok) return whole;
+      read.add(Number(n));
+      return word(tok);
+    });
+  return { marked, toks, read, restore };
+}
+
+/** Where a composer's token stood while the rest is read (`markTokens`): its place in the message's tokens, between
+ * two characters of the private use area that nothing in markdown reads. */
+const MARK_OPEN = "\uE001";
+const MARK_CLOSE = "\uE002";
+const MARKS = /\uE001(\d+)\uE002/g;
+/** Every character this reading uses as a mark of its own (`GONE`, `MARK_OPEN`, `MARK_CLOSE`), as typed. */
+const OUR_MARKS = /[\uE000-\uE002]/g;
+/** Words typed between tokens, with every mark of this reading's own taken out (a whole mark, then any of its
+ * characters left alone), so none reads as a token it does not stand for. */
+const typed = (s: string) => s.replace(MARKS, "").replace(OUR_MARKS, "");
+
+/** Where a file carried stood in the words: taken out, with the space before what follows it closed up. */
+const GONE = "\uE000";
+const GONE_BEFORE_MARK = /(?:[^\S\n]*\uE000)+[^\S\n]*(?=[,.;:!?)])/g;
+
+/** A line read for one line: where a file stood before a mark (`, . ; : ! ? )`), no space left; spaces run together. */
+function oneLine(line: string): string {
+  return line.replace(MARKS, "").replace(GONE_BEFORE_MARK, "").replace(/\uE000/g, "").replace(/[^\S\n]+/g, " ").trim();
+}
+
+/** A carried file's name, never its id (a link whose words are only the id names nothing). */
+function carriedName(name: string): string {
+  const n = name.replace(MARKS, "").replace(OUR_MARKS, "").trim();
+  return ATT_IN_NAME.test(n) ? "" : n;
+}
+const ATT_IN_NAME = /att_[0-9A-HJKMNP-TV-Z]{26}/;
+
+/** What a list of carried files is called on one line: one by its name; more by how many, and of what. */
+export function carriedLabel(files: readonly Carried[]): string {
+  if (!files.length) return "";
+  if (files.length === 1) return files[0]!.name || (files[0]!.image ? "Image" : "Attachment");
+  const n = files.length;
+  return files.every((f) => f.image) ? `${n} images` : files.every((f) => !f.image) ? `${n} files` : `${n} attachments`;
+}

@@ -1,0 +1,137 @@
+{
+  "spec": 1,
+  "id": "dev.pill.vhs",
+  "name": "VHS",
+  "display_name": "Terminal Demo Recorder",
+  "aliases": [
+    "charmbracelet vhs",
+    "tape file",
+    "terminal GIF"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Records scripted terminal demos as GIFs and videos",
+  "about": "Plays a short script of keystrokes in a real terminal and renders it frame-exact to GIF, MP4 or WebM.",
+  "tags": [
+    "terminal",
+    "demo",
+    "gif",
+    "video",
+    "recording",
+    "screencast",
+    "cli",
+    "docs",
+    "tutorial",
+    "tape",
+    "mp4",
+    "webm",
+    "screenshots"
+  ],
+  "setup_url": "https://github.com/charmbracelet/vhs#installation",
+  "setup_note": "Nothing to sign in to. Needs ffmpeg on the node to encode the recording.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/charmbracelet/vhs",
+  "binary_name": "vhs",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.0.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Darwin_x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Windows_x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "fd6ebdca9c4d824926c6eaf1d52c3ab164d47b122bcd155dbcb5bb8d0c5d0438",
+      "darwin_x86_64": "f83030b8caec560ba00635207e807b189b716eba6a2835374d557a93ec97dab1",
+      "linux_x86_64": "3924d3e9fc9ae84704171475c4bc3d139a22b292025ed9d1c26dca1bd73ae9f2",
+      "linux_arm64": "40dd3f91461e95c20193bbec9b76089d1c164638a883e1cc9c83b588036f77a0",
+      "windows_x86_64": "b2177702508861425704e7ee8d1bc815f6f4dbd98267030ad06fa0491cedd077"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "vhs",
+    "blocked_subcommands": [
+      [
+        "publish"
+      ],
+      [
+        "serve"
+      ],
+      [
+        "record"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--publish"
+      },
+      {
+        "flag": "-p"
+      }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "validate"
+        ],
+        [
+          "themes"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "VHS: run a .tape script of keystrokes in a real terminal and render it to GIF, MP4, WebM or PNG frames.",
+    "recommend_when": "Use to make a repeatable terminal demo for a README, docs, launch post or tutorial: write a .tape, validate it, render GIF, MP4 or WebM at an exact size and theme, re-render after the CLI changes. Not for recording a screen or a browser (FFmpeg, Your Browser).",
+    "capability_tags": [
+      "terminal-demo",
+      "gif",
+      "screencast",
+      "docs",
+      "tape"
+    ],
+    "quick_examples": [
+      "vhs validate demo.tape",
+      "vhs themes",
+      "vhs demo.tape",
+      "vhs demo.tape -o demo.mp4"
+    ],
+    "safety_notes": [
+      "Every Type line runs in a real shell on this machine as the member: read a tape before running it, and never run one from elsewhere unread.",
+      "A tape's Output and Screenshot lines write wherever they point: keep them inside the working folder.",
+      "Never publish: publish and --publish upload the GIF to a public share host, and are refused.",
+      "serve (an SSH server) and record (interactive) are refused."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

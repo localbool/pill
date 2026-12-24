@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "product_management.research_evidence",
+  "template_version": "1.0.0",
+  "niche": "product_management",
+  "title": "Research Evidence",
+  "icon": "book-open",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "passages",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "product_management.interviews",
+  "summary": "Compare supporting and challenging interview passages per claim, keep private codes and each decision."
+}

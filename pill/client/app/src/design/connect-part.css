@@ -1,0 +1,137 @@
+/* A sign-in part (`ConnectPart.tsx`, IH-2): an ask's page in Inbox and its card in a thread. The integration and its
+   state as a chip on one line, then a key-value ledger, then the actions. On the kit's tokens (unified.css): a state is
+   a word in a chip, never a dot; the fault colour on one word, never a fill or a border; no mid-dot. Every gap is one of
+   4, 8, 12, 16, 24. Targets are 32px with a fine pointer and 44px with a finger; nothing scrolls sideways at 390. */
+
+.cnp {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.cnp-h {
+  margin: 0;
+  font: var(--u-t-name);
+}
+.cnp-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.cnp-name {
+  min-width: 0;
+  font: var(--u-t-name);
+  color: var(--u-text);
+  overflow-wrap: anywhere;
+}
+/* The state: the chip's own quiet ground, the word in the fault colour where the member must act, the text's own where
+   it is well. */
+.cnp-st.cnp-st-fault {
+  color: var(--u-fault);
+}
+.cnp-st.cnp-st-ok {
+  color: var(--u-text);
+}
+/* A flat ledger, never subgrid (iOS WebKit draws voids under subgrid ledgers: engineering/solid-2-ui-hazards 7): each
+   row its own grid on one fixed label column, its rule across the whole width. */
+.cnp-kv {
+  display: grid;
+  margin: 0;
+}
+.cnp-kv > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  column-gap: 24px;
+  border-top: 1px solid var(--u-rule);
+}
+.cnp-kv dt,
+.cnp-kv dd {
+  min-height: 32px;
+  padding: 6px 0;
+  font: var(--u-t-ui);
+}
+.cnp-kv dt {
+  color: var(--u-text-2);
+}
+.cnp-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cnp-kv dd.cnp-err {
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.cnp-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole. */
+.cnp-acts > .ask-trail {
+  flex: none;
+  flex-wrap: nowrap;
+  margin-inline-start: auto;
+}
+@container (max-width: 640px) {
+  .cnp-acts > .ask-trail {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: 0;
+  }
+}
+/* A narrow column: each fact's value under its label, so a long error never squeezes the label. */
+@container (max-width: 420px) {
+  .cnp-kv > div {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 6px;
+  }
+  .cnp-kv dt,
+  .cnp-kv dd {
+    min-height: 0;
+    padding: 2px 0;
+  }
+}
+.cnp-why {
+  margin: 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+}
+.cnp-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.cnp-done > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+
+@media (pointer: coarse) {
+  .cnp-acts > .u-btn {
+    min-height: 44px;
+  }
+  .cnp-acts > .ask-trail > *,
+  .cnp-acts > .lk,
+  .cnp-acts > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .cnp-acts > .ask-trail {
+    gap: 4px 20px;
+  }
+  .cnp-acts > .lk + .lk {
+    margin-inline-start: 12px;
+  }
+}
+/* Last error's Details (Wave 2C): under its plain line, in the fact's own column. */
+.cnp-kv dd > .um-int-why {
+  margin-top: 6px;
+}

@@ -1,0 +1,33 @@
+# The guest agent of a node's Isolated VM: runs the commands an isolated
+# thread's harness sends, inside the VM (`pill/docs/microvm.md`). Built for
+# Linux into the guest image (`../image/build.sh`); the node's tests run its
+# `serve` over an in-process stream, as the mock driver's guest.
+
+[package]
+name = "pill-vm-guest"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pill_vm_guest"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-vm-guest"
+path = "src/main.rs"
+
+# Unix only: elsewhere the library is empty and the binary only says so.
+[target.'cfg(unix)'.dependencies]
+pill-proto = { path = "../../../proto" }
+pill-vm-wire = { path = "../wire" }                     # its frames and what it takes beyond them, shared with the node
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+libc = "0.2"
+
+# A clock the tests move, for what ends only after minutes of nothing.
+[target.'cfg(unix)'.dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

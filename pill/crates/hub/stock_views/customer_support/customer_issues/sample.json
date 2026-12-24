@@ -1,0 +1,491 @@
+{
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "Export regression follow-ups",
+    "outcome": "Support desk handoffs"
+  },
+  "rows": [
+    {
+      "id": "ENG-1482",
+      "title": "CSV export drops rows past 10,000",
+      "state": "Fix shipped",
+      "severity": "High",
+      "area": "Reports",
+      "owner": "R. Okafor",
+      "release": "4.18.2",
+      "shipped": "Dec 19",
+      "customers": [
+        {
+          "case": "CS-20931",
+          "account": "Harbor Dental Group",
+          "channel": "Email",
+          "reported": "Dec 9",
+          "updated": false
+        },
+        {
+          "case": "CS-20947",
+          "account": "Fieldstone Logistics",
+          "channel": "Chat",
+          "reported": "Dec 10",
+          "updated": false
+        },
+        {
+          "case": "CS-20962",
+          "account": "Lumen Analytics",
+          "channel": "Email",
+          "reported": "Dec 11",
+          "updated": true,
+          "update_at": "Dec 19"
+        },
+        {
+          "case": "CS-20988",
+          "account": "Brightwater Schools",
+          "channel": "Email",
+          "reported": "Dec 12",
+          "updated": false
+        },
+        {
+          "case": "CS-21004",
+          "account": "Kestrel Legal",
+          "channel": "Chat",
+          "reported": "Dec 13",
+          "updated": true,
+          "update_at": "Dec 20"
+        },
+        {
+          "case": "CS-21019",
+          "account": "Orchard Health",
+          "channel": "Email",
+          "reported": "Dec 15",
+          "updated": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 9 14:02",
+          "title": "First report linked",
+          "detail": "CS-20931"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 12 10:30",
+          "title": "Reproduced on 4.18.1",
+          "detail": "10,001-row export"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 16 17:45",
+          "title": "Fix merged",
+          "detail": "Release 4.18.2"
+        },
+        {
+          "id": "h4",
+          "at": "Dec 19 09:10",
+          "title": "Fix shipped",
+          "detail": "Verified on web and desktop"
+        },
+        {
+          "id": "h5",
+          "at": "Dec 20 11:22",
+          "title": "2 customers updated",
+          "detail": "CS-20962, CS-21004"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1475",
+      "title": "Single sign-on loops back to the login page on Safari 18",
+      "state": "Fix in progress",
+      "severity": "High",
+      "area": "Accounts",
+      "owner": "M. Lindqvist",
+      "release": "4.18.3",
+      "shipped": null,
+      "customers": [
+        {
+          "case": "CS-20977",
+          "account": "Pinecrest Hotels",
+          "channel": "Email",
+          "reported": "Dec 12",
+          "updated": false
+        },
+        {
+          "case": "CS-20991",
+          "account": "Atlas Freight",
+          "channel": "Chat",
+          "reported": "Dec 12",
+          "updated": false
+        },
+        {
+          "case": "CS-21012",
+          "account": "Pinecrest Hotels",
+          "channel": "Chat",
+          "reported": "Dec 14",
+          "updated": false
+        },
+        {
+          "case": "CS-21026",
+          "account": "Juniper Labs",
+          "channel": "Email",
+          "reported": "Dec 16",
+          "updated": false
+        },
+        {
+          "case": "CS-21051",
+          "account": "Granite Insurance",
+          "channel": "Email",
+          "reported": "Dec 18",
+          "updated": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 12 09:40",
+          "title": "First report linked",
+          "detail": "CS-20977"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 13 15:05",
+          "title": "Reproduced on Safari 18.2",
+          "detail": "Third-party cookies blocked"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 18 12:00",
+          "title": "Fix in review",
+          "detail": "Target release 4.18.3"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1469",
+      "title": "Invoice PDF shows the previous VAT rate",
+      "state": "Fix shipped",
+      "severity": "Medium",
+      "area": "Billing",
+      "owner": "A. Haddad",
+      "release": "4.18.2",
+      "shipped": "Dec 19",
+      "customers": [
+        {
+          "case": "CS-20915",
+          "account": "Copperleaf Retail",
+          "channel": "Email",
+          "reported": "Dec 8",
+          "updated": true,
+          "update_at": "Dec 19"
+        },
+        {
+          "case": "CS-20958",
+          "account": "Sable & Rowe",
+          "channel": "Email",
+          "reported": "Dec 11",
+          "updated": false
+        },
+        {
+          "case": "CS-20996",
+          "account": "Tidewater Energy",
+          "channel": "Chat",
+          "reported": "Dec 12",
+          "updated": true,
+          "update_at": "Dec 19"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 8 16:20",
+          "title": "First report linked",
+          "detail": "CS-20915"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 17 10:00",
+          "title": "Fix merged",
+          "detail": "Release 4.18.2"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 19 09:10",
+          "title": "Fix shipped",
+          "detail": "Verified on web"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1461",
+      "title": "Mobile app signs people out after updating",
+      "state": "Investigating",
+      "severity": "High",
+      "area": "Mobile",
+      "owner": "J. Moreno",
+      "release": null,
+      "shipped": null,
+      "customers": [
+        {
+          "case": "CS-21033",
+          "account": "Bluebird Travel",
+          "channel": "Chat",
+          "reported": "Dec 17",
+          "updated": false
+        },
+        {
+          "case": "CS-21040",
+          "account": "Willow Care",
+          "channel": "Email",
+          "reported": "Dec 17",
+          "updated": false
+        },
+        {
+          "case": "CS-21058",
+          "account": "Harbor Dental Group",
+          "channel": "Chat",
+          "reported": "Dec 18",
+          "updated": false
+        },
+        {
+          "case": "CS-21066",
+          "account": "Redwood Studios",
+          "channel": "Email",
+          "reported": "Dec 19",
+          "updated": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 17 08:55",
+          "title": "First report linked",
+          "detail": "CS-21033"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 19 13:30",
+          "title": "Not yet reproduced",
+          "detail": "iOS 19.2 and Android 16 tried"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1458",
+      "title": "Search ignores accented characters",
+      "state": "Fix in progress",
+      "severity": "Medium",
+      "area": "Search",
+      "owner": "C. Dubois",
+      "release": "4.19.0",
+      "shipped": null,
+      "customers": [
+        {
+          "case": "CS-20902",
+          "account": "Saltmarsh Foods",
+          "channel": "Email",
+          "reported": "Dec 6",
+          "updated": false
+        },
+        {
+          "case": "CS-20969",
+          "account": "Kestrel Legal",
+          "channel": "Email",
+          "reported": "Dec 11",
+          "updated": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 6 11:12",
+          "title": "First report linked",
+          "detail": "CS-20902"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 15 14:40",
+          "title": "Fix planned",
+          "detail": "Target release 4.19.0"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1450",
+      "title": "Calendar sync duplicates recurring events",
+      "state": "Fix shipped",
+      "severity": "Medium",
+      "area": "Integrations",
+      "owner": "R. Okafor",
+      "release": "4.18.1",
+      "shipped": "Dec 12",
+      "customers": [
+        {
+          "case": "CS-20844",
+          "account": "Northgate Housing",
+          "channel": "Email",
+          "reported": "Dec 2",
+          "updated": true,
+          "update_at": "Dec 12"
+        },
+        {
+          "case": "CS-20871",
+          "account": "Lumen Analytics",
+          "channel": "Chat",
+          "reported": "Dec 4",
+          "updated": true,
+          "update_at": "Dec 12"
+        },
+        {
+          "case": "CS-20890",
+          "account": "Willow Care",
+          "channel": "Email",
+          "reported": "Dec 5",
+          "updated": true,
+          "update_at": "Dec 13"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 2 10:05",
+          "title": "First report linked",
+          "detail": "CS-20844"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 12 09:00",
+          "title": "Fix shipped",
+          "detail": "Release 4.18.1"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 13 16:10",
+          "title": "All customers updated",
+          "detail": "3 cases"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1447",
+      "title": "Bulk import times out on files over 5 MB",
+      "state": "Investigating",
+      "severity": "Low",
+      "area": "Imports",
+      "owner": "Unassigned",
+      "release": null,
+      "shipped": null,
+      "customers": [
+        {
+          "case": "CS-21071",
+          "account": "Atlas Freight",
+          "channel": "Email",
+          "reported": "Dec 19",
+          "updated": false
+        },
+        {
+          "case": "CS-21080",
+          "account": "Meridian Credit Union",
+          "channel": "Chat",
+          "reported": "Dec 20",
+          "updated": false
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 19 15:48",
+          "title": "First report linked",
+          "detail": "CS-21071"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1439",
+      "title": "Chart labels unreadable in dark mode",
+      "state": "Closed",
+      "severity": "Low",
+      "area": "Reports",
+      "owner": "C. Dubois",
+      "release": "4.18.0",
+      "shipped": "Dec 5",
+      "customers": [
+        {
+          "case": "CS-20811",
+          "account": "Juniper Labs",
+          "channel": "Chat",
+          "reported": "Nov 28",
+          "updated": true,
+          "update_at": "Dec 5"
+        },
+        {
+          "case": "CS-20826",
+          "account": "Granite Insurance",
+          "channel": "Email",
+          "reported": "Nov 30",
+          "updated": true,
+          "update_at": "Dec 6"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 28 13:20",
+          "title": "First report linked",
+          "detail": "CS-20811"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 5 09:00",
+          "title": "Fix shipped",
+          "detail": "Release 4.18.0"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 6 10:15",
+          "title": "Closed",
+          "detail": "All customers updated"
+        }
+      ]
+    },
+    {
+      "id": "ENG-1431",
+      "title": "Password reset email arrives 20 minutes late",
+      "state": "Closed",
+      "severity": "Medium",
+      "area": "Accounts",
+      "owner": "M. Lindqvist",
+      "release": "4.17.4",
+      "shipped": "Nov 27",
+      "customers": [
+        {
+          "case": "CS-20780",
+          "account": "Copperleaf Retail",
+          "channel": "Email",
+          "reported": "Nov 24",
+          "updated": true,
+          "update_at": "Nov 27"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 24 09:30",
+          "title": "First report linked",
+          "detail": "CS-20780"
+        },
+        {
+          "id": "h2",
+          "at": "Nov 27 12:00",
+          "title": "Fix shipped",
+          "detail": "Release 4.17.4"
+        },
+        {
+          "id": "h3",
+          "at": "Nov 27 15:40",
+          "title": "Closed",
+          "detail": "Customer updated"
+        }
+      ]
+    }
+  ]
+}

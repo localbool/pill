@@ -1,0 +1,21 @@
+# cargo-nextest for the node's workspace (`pill/crates/node`): run it here with
+# `cargo nextest run`, or with `--manifest-path pill/crates/node/Cargo.toml`.
+#
+# nextest runs every test in a process of its own, across every test binary at
+# once, where `cargo test` runs the binaries one after another. Doc tests are
+# not run by nextest: `cargo test --doc` runs them.
+
+[profile.default]
+# A test still running after 60 s is reported as slow; after 10 minutes it is
+# stopped and fails, so one hung test cannot hold a whole run.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# `--profile boat`: the full suite on a Boat sandbox or in CI. Runs to the end,
+# prints each failure at once and again in the summary, and writes JUnit.
+[profile.boat]
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[profile.boat.junit]
+path = "junit.xml"

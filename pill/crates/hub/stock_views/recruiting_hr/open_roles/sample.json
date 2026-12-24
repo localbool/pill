@@ -1,0 +1,343 @@
+{
+  "as_of": "2026-12-21",
+  "seats": [
+    {
+      "id": "seat-eng-14",
+      "rev": "3",
+      "cells": {
+        "seat": "ENG-14",
+        "role": "Senior Backend Engineer",
+        "team": "Engineering",
+        "target": "2026-12",
+        "state": "recruiting",
+        "approval": "HC-2026-31",
+        "owner": "M. Chen",
+        "postings": 3,
+        "requisitions": "REQ-882 Careers page 2026-10-06; REQ-883 Referral board 2026-10-09; REQ-897 Agency brief 2026-11-14",
+        "requested": "2026-09-22",
+        "approved": "2026-10-01",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-eng-17",
+      "rev": "3",
+      "cells": {
+        "seat": "ENG-17",
+        "role": "Platform Engineer",
+        "team": "Engineering",
+        "target": "2027-02",
+        "state": "approved",
+        "approval": "HC-2026-38",
+        "owner": "M. Chen",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-11-03",
+        "approved": "2026-12-09",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-eng-19",
+      "rev": "3",
+      "cells": {
+        "seat": "ENG-19",
+        "role": "Mobile Engineer",
+        "team": "Engineering",
+        "target": "2027-03",
+        "state": "requested",
+        "approval": "",
+        "owner": "S. Ahmed",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-12-02",
+        "approved": "",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-eng-21",
+      "rev": "3",
+      "cells": {
+        "seat": "ENG-21",
+        "role": "Staff Engineer",
+        "team": "Engineering",
+        "target": "2027-04",
+        "state": "paused",
+        "approval": "HC-2026-27",
+        "owner": "S. Ahmed",
+        "postings": 1,
+        "requisitions": "REQ-861 Careers page 2026-09-15",
+        "requested": "2026-08-30",
+        "approved": "2026-09-10",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-eng-11",
+      "rev": "3",
+      "cells": {
+        "seat": "ENG-11",
+        "role": "Backend Engineer",
+        "team": "Engineering",
+        "target": "2026-11",
+        "state": "filled",
+        "approval": "HC-2026-19",
+        "owner": "M. Chen",
+        "postings": 1,
+        "requisitions": "REQ-840 Careers page 2026-08-04",
+        "requested": "2026-07-21",
+        "approved": "2026-07-30",
+        "filled": "2026-11-18"
+      }
+    },
+    {
+      "id": "seat-des-03",
+      "rev": "3",
+      "cells": {
+        "seat": "DES-03",
+        "role": "Product Designer",
+        "team": "Design",
+        "target": "2027-01",
+        "state": "recruiting",
+        "approval": "HC-2026-33",
+        "owner": "P. Nair",
+        "postings": 1,
+        "requisitions": "REQ-889 Careers page 2026-10-20",
+        "requested": "2026-10-02",
+        "approved": "2026-10-14",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-des-05",
+      "rev": "3",
+      "cells": {
+        "seat": "DES-05",
+        "role": "Design Systems Designer",
+        "team": "Design",
+        "target": "2027-03",
+        "state": "requested",
+        "approval": "",
+        "owner": "P. Nair",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-12-11",
+        "approved": "",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sup-02",
+      "rev": "3",
+      "cells": {
+        "seat": "SUP-02",
+        "role": "Support Lead",
+        "team": "Support",
+        "target": "2026-11",
+        "state": "recruiting",
+        "approval": "HC-2026-24",
+        "owner": "D. Park",
+        "postings": 1,
+        "requisitions": "REQ-870 Careers page 2026-09-01",
+        "requested": "2026-08-18",
+        "approved": "2026-08-26",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sup-06",
+      "rev": "3",
+      "cells": {
+        "seat": "SUP-06",
+        "role": "Support Specialist",
+        "team": "Support",
+        "target": "2027-01",
+        "state": "approved",
+        "approval": "HC-2026-40",
+        "owner": "D. Park",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-11-20",
+        "approved": "2026-12-15",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sup-04",
+      "rev": "3",
+      "cells": {
+        "seat": "SUP-04",
+        "role": "Support Specialist",
+        "team": "Support",
+        "target": "2026-10",
+        "state": "filled",
+        "approval": "HC-2026-15",
+        "owner": "D. Park",
+        "postings": 1,
+        "requisitions": "REQ-832 Careers page 2026-07-12",
+        "requested": "2026-06-30",
+        "approved": "2026-07-08",
+        "filled": "2026-10-21"
+      }
+    },
+    {
+      "id": "seat-dat-05",
+      "rev": "3",
+      "cells": {
+        "seat": "DAT-05",
+        "role": "Data Analyst",
+        "team": "Data",
+        "target": "2027-01",
+        "state": "recruiting",
+        "approval": "HC-2026-35",
+        "owner": "J. Reyes",
+        "postings": 2,
+        "requisitions": "REQ-891 Careers page 2026-10-27; REQ-902 University board 2026-11-25",
+        "requested": "2026-10-13",
+        "approved": "2026-10-22",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-dat-07",
+      "rev": "3",
+      "cells": {
+        "seat": "DAT-07",
+        "role": "Analytics Engineer",
+        "team": "Data",
+        "target": "2027-04",
+        "state": "requested",
+        "approval": "",
+        "owner": "J. Reyes",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-12-16",
+        "approved": "",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sal-09",
+      "rev": "3",
+      "cells": {
+        "seat": "SAL-09",
+        "role": "Account Executive",
+        "team": "Sales",
+        "target": "2027-02",
+        "state": "approved",
+        "approval": "HC-2026-41",
+        "owner": "A. Rivera",
+        "postings": 0,
+        "requisitions": "",
+        "requested": "2026-11-24",
+        "approved": "2026-12-17",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sal-10",
+      "rev": "3",
+      "cells": {
+        "seat": "SAL-10",
+        "role": "Sales Engineer",
+        "team": "Sales",
+        "target": "2027-03",
+        "state": "paused",
+        "approval": "HC-2026-36",
+        "owner": "A. Rivera",
+        "postings": 1,
+        "requisitions": "REQ-894 Careers page 2026-11-03",
+        "requested": "2026-10-20",
+        "approved": "2026-10-29",
+        "filled": ""
+      }
+    },
+    {
+      "id": "seat-sal-08",
+      "rev": "3",
+      "cells": {
+        "seat": "SAL-08",
+        "role": "Account Executive",
+        "team": "Sales",
+        "target": "2026-12",
+        "state": "filled",
+        "approval": "HC-2026-29",
+        "owner": "A. Rivera",
+        "postings": 1,
+        "requisitions": "REQ-875 Careers page 2026-09-08",
+        "requested": "2026-08-25",
+        "approved": "2026-09-03",
+        "filled": "2026-12-08"
+      }
+    },
+    {
+      "id": "seat-ppl-02",
+      "rev": "3",
+      "cells": {
+        "seat": "PPL-02",
+        "role": "People Ops Partner",
+        "team": "People",
+        "target": "2027-02",
+        "state": "recruiting",
+        "approval": "HC-2026-37",
+        "owner": "L. Fischer",
+        "postings": 1,
+        "requisitions": "REQ-899 Careers page 2026-11-18",
+        "requested": "2026-10-30",
+        "approved": "2026-11-12",
+        "filled": ""
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-eng-17-brief",
+      "rev": "2",
+      "title": "ENG-17 · Write role brief",
+      "state": "in_progress"
+    },
+    {
+      "id": "task-eng-17-post",
+      "rev": "1",
+      "title": "ENG-17 · Publish careers page posting",
+      "state": "open"
+    },
+    {
+      "id": "task-sup-06-post",
+      "rev": "1",
+      "title": "SUP-06 · Reuse SUP-04 posting text",
+      "state": "open"
+    },
+    {
+      "id": "task-sal-09-post",
+      "rev": "1",
+      "title": "SAL-09 · Confirm territory before posting",
+      "state": "blocked"
+    },
+    {
+      "id": "task-eng-14-close",
+      "rev": "1",
+      "title": "ENG-14 · Close the agency brief duplicate",
+      "state": "open"
+    },
+    {
+      "id": "task-eng-21-resume",
+      "rev": "1",
+      "title": "ENG-21 · Revisit after Q1 plan",
+      "state": "open"
+    },
+    {
+      "id": "task-dat-07-approve",
+      "rev": "1",
+      "title": "DAT-07 · Headcount review on Jan 8",
+      "state": "open"
+    },
+    {
+      "id": "task-ppl-02-panel",
+      "rev": "1",
+      "title": "PPL-02 · Name the interview panel",
+      "state": "done"
+    }
+  ]
+}

@@ -1,0 +1,573 @@
+<main class="u-page dv cs" id="dv" data-layout="full"><header class="dv-top"><div class="dv-kpis" id="dv-kpis" role="group" aria-label="Filter by summary"></div><div class="dv-src" id="dv-src"></div></header><div class="dv-attn" id="dv-attn" hidden></div><div class="dv-split" id="dv-split"><section class="u-split-list dv-list" aria-label="State grid"><div class="dv-tool"><div id="dv-filter"></div></div><div id="dv-body"></div></section><aside class="u-split-detail u-insp dv-insp" id="dv-insp" aria-label="Selected state"></aside></div><style>
+/* Page: the summary (its figures filter the list), the one decision waiting, then the list and its inspector. */
+/* --dv-th: the toolbar's height, under which a list's own heads stay. */
+.u-page.dv { --dv-th: calc(var(--u-tap) + 18px); gap: 12px; padding-bottom: 0; }
+.dv-top { display: flex; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
+.dv-kpis { flex: none; display: flex; gap: 28px; }
+.dv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.dv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.dv-kpi:hover { color: var(--u-text); }
+.dv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.dv-kpi:focus-visible { background: var(--u-step); }
+.dv-src { display: flex; align-items: center; gap: 4px 12px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.dv-src .u-btn { font-family: var(--u-sans); }
+.dv-src > :not([data-path]) { flex: none; }
+.dv-src-w[data-path] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-src-k, .dv-src-p { font: 500 12px/16px var(--u-sans); color: var(--u-text); }
+.dv .u-btn.quiet { color: var(--u-text-2); }
+.dv .u-btn.quiet:hover, .dv .u-btn.quiet:focus-visible { color: var(--u-text); background: var(--u-step); }
+
+/* The one decision waiting: one line on the ground, its word first, its actions quiet. Never a box. */
+.dv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 4px 10px; border-bottom: 1px solid var(--u-rule); }
+.dv-attn[hidden] { display: none; }
+.dv-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
+.dv-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
+.dv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.dv-attn-a { display: flex; gap: 2px; margin-inline-start: auto; flex: none; }
+
+/* List pane, reflowing by its own width: one soft toolbar, then the view's own body. On a desk the summary's figures are the filter; stacked,
+   the tabs are (never both: they hold the same counts). */
+.dv-list { container-type: inline-size; container-name: dv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.dv-tool { position: sticky; top: 0; z-index: 2; padding: 8px 0 10px; background: var(--u-ground); }
+.dv-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; }
+.dv-tool .u-filterbar-tabs { display: none; grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.dv-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.dv-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.dv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.dv-tool .u-filterbar-q > .u-input:hover, .dv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.dv-tool .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-ground); }
+.dv-tool .u-filterbar-count { display: none; }
+.dv-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 4px; }
+.dv-tool-x { grid-column: 3; grid-row: 2; display: flex; }
+.dv-tool-x > * { margin-inline-start: 8px; }
+.dv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* States are words set to the end of their row: no fill, no outline, no mark. The fault hue is the word's alone. */
+.dv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.dv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.dv-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector, on the kit's .u-insp: clear of the divider, its head and actions stay, one primary and the rest quiet. */
+.dv-insp { min-width: 0; padding: 0 14px 24px 24px; }
+.dv-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 8px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.dv-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
+.dv .u-insp-acts > .u-btn.quiet { padding: 0 8px; }
+.u-insp-meta > .dv-more { margin-inline: auto -14px; }
+/* The decision on this item: a hairline at its start, its word, aligned facts, quiet actions. */
+.dv-call { display: flex; flex-direction: column; gap: 10px; padding-inline-start: 14px; border-inline-start: 2px solid var(--u-text-2); }
+.dv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.dv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; color: var(--u-text); }
+.dv-call-h > .u-mono { font: 400 12px/16px var(--u-mono); color: var(--u-text-2); }
+.dv-call-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.dv-call-r dt { color: var(--u-text-2); }
+.dv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dv-call-a { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: -14px; }
+.u-insp-kv > .dv-wide { grid-column: 1 / -1; }
+.dv-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.dv-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; min-height: var(--u-tap); padding: 8px 0; border-top: 1px solid var(--u-rule); }
+.dv-line:first-child { border-top: 0; padding-top: 0; }
+.dv-line-m { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dv-line-t { color: var(--u-text); overflow-wrap: anywhere; }
+.dv-line-s { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+
+/* Stacked and phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
+.dv-pbar, .dv-pfoot { display: none; }
+.u-page.dv[data-narrow] { --dv-th: calc(2 * var(--u-tap) + 19px); }
+.dv[data-narrow] .dv-top { padding: 0 0 10px; }
+.dv[data-narrow] .dv-kpis { display: none; }
+.dv[data-narrow] .dv-src { flex-wrap: wrap; margin-inline-start: 0; }
+.dv[data-narrow] .dv-src .u-btn { display: none; }
+.dv[data-narrow] .dv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; margin-top: -8px; padding: 0 0 12px; }
+.dv[data-narrow] .dv-attn-w > span { display: inline-block; max-width: 100%; }
+.dv[data-narrow] .dv-attn-k { font-size: 13px; }
+.dv[data-narrow] .dv-attn-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.dv[data-narrow] .dv-attn-w { grid-row: 2; grid-column: 1 / -1; white-space: normal; font-size: 13px; line-height: 18px; }
+.dv[data-narrow] .dv-attn-a { grid-row: 1; grid-column: 3; margin: 0 -14px 0 0; }
+.dv[data-narrow] .dv-attn-a > .u-btn { font-size: 13px; }
+.dv[data-narrow] .dv-tool { padding-top: 0; }
+.dv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-bottom: 8px; }
+.dv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.u-page.dv[data-narrow][data-detail] { padding-top: 0; }
+.dv[data-narrow] .dv-split[data-show="detail"] { row-gap: 0; }
+.dv[data-narrow] .dv-list { padding-inline-end: 0; }
+.dv[data-narrow] .dv-insp { padding: 0 0 8px; }
+.dv[data-narrow] .dv-insp > .u-insp-head { position: static; padding: 16px 0; }
+.dv[data-narrow] .u-insp-meta, .dv[data-narrow] .u-insp-acts { display: none; }
+.dv[data-narrow] .dv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.dv[data-narrow] .dv-pbar > .dv-pid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/18px var(--u-mono); }
+.dv[data-narrow] .dv-pbar > :first-child { justify-self: start; }
+.dv[data-narrow] .dv-pbar > :last-child { justify-self: end; }
+.dv[data-narrow] .dv-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
+.dv[data-narrow] .dv-pfoot > .u-btn { flex: 0 0 auto; }
+.dv[data-narrow] .dv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.dv[data-narrow][data-detail] .dv-top, .dv[data-narrow][data-detail] .dv-attn { display: none; }
+
+/* The proof wall: a current proof is its screen, at that device's proportions and in that theme's tone; anything else is
+   the word that says why there is none. What is missing is what stands out. */
+.cs { --cs-light: 58%; --cs-dark: 20%; }
+html[data-mode="light"] .cs { --cs-light: 17%; --cs-dark: 62%; }
+.cs-wrap[data-wide] { overflow-x: auto; }
+.cs-grid { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.cs-grid thead th { position: sticky; top: var(--dv-th); z-index: 1; height: 24px; padding: 0 2px; background: var(--u-ground); color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: center; white-space: nowrap; }
+.cs-grid thead tr:first-child th { color: var(--u-text); font-weight: 600; }
+.cs-grid thead tr:last-child th { top: calc(var(--dv-th) + 24px); height: 26px; padding-bottom: 6px; }
+.cs-grid thead th:first-child { width: 30%; padding-inline-start: 14px; text-align: start; }
+.cs-grid thead th.cs-gap { width: 14px; }
+.cs-comp th { padding: 18px 14px 6px; color: var(--u-text); font: 600 13.5px/20px var(--u-sans); text-align: start; }
+.cs-grid tbody:first-of-type .cs-comp:first-child th { padding-top: 6px; }
+.cs-comp-l { display: flex; align-items: baseline; gap: 10px; }
+.cs-comp .u-mono { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.cs-comp .cs-cov { margin-inline-start: auto; }
+.cs-row { cursor: pointer; }
+.cs-row > td { height: 34px; padding: 2px; text-align: center; }
+.cs-row > td:first-child { padding-inline-start: 14px; text-align: start; border-start-start-radius: 12px; border-end-start-radius: 12px; overflow-wrap: break-word; }
+.cs-row > td:last-child, .cs-row > td:nth-last-child(2) { border-start-end-radius: 12px; border-end-end-radius: 12px; }
+.cs-row:hover > td, .cs-row:focus-visible > td { background: var(--u-step); }
+.cs-row[aria-selected="true"] > td { background: var(--u-panel); }
+.cs-row[aria-selected="true"] > td:first-child { font-weight: 600; }
+.cs-c { display: flex; align-items: center; justify-content: center; height: 28px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); white-space: nowrap; }
+.cs-c[data-k="outdated"] { color: var(--u-text); font: 600 12px/16px var(--u-mono); }
+.cs-c[data-k="absent"] { color: var(--u-fault); font-weight: 600; }
+.cs-dev { --cs-u: 1px; flex: none; display: flex; align-items: center; justify-content: center; }
+.cs-dev > span { display: block; border-radius: 6px; width: calc(24 * var(--cs-u)); height: calc(24 * var(--cs-u)); background: color-mix(in srgb, var(--u-text) 34%, transparent); }
+.cs-dev > [data-z="Desktop"] { width: calc(38 * var(--cs-u)); height: calc(24 * var(--cs-u)); }
+.cs-dev > [data-z="Tablet"] { width: calc(20 * var(--cs-u)); height: calc(26 * var(--cs-u)); }
+.cs-dev > [data-z="Phone"] { width: calc(13 * var(--cs-u)); height: calc(26 * var(--cs-u)); }
+.cs-dev > [data-t="Light"] { background: color-mix(in srgb, var(--u-text) var(--cs-light), transparent); }
+.cs-dev > [data-t="Dark"] { background: color-mix(in srgb, var(--u-text) var(--cs-dark), transparent); }
+.cs-dev > [data-k="outdated"], .cs-dev > [data-k="omit"] { background: color-mix(in srgb, var(--u-text) 7%, transparent); }
+.cs-dev > [data-k="absent"] { border-radius: 0; background: none; border-bottom: 2px solid var(--u-fault); }
+@container dv-list (max-width: 520px) { .cs-grid thead th:first-child { width: 24%; } }
+html[data-pointer="coarse"] .cs-row > td { height: 44px; }
+.cs-row > td.cs-sum-c { display: none; }
+.cs-sum { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.cs-sum-w { display: flex; flex-direction: column; min-width: 74px; }
+/* The same wall in one line, for a phone. */
+.cs-strip { display: flex; align-items: center; gap: 4px; }
+.cs-strip > .cs-dev { --cs-u: 0.72px; }
+.cs-strip > [data-gap] { margin-inline-start: 6px; }
+.cs-strip [data-k="omit"] { visibility: hidden; }
+.cs-sw > button { font-size: 12px; }
+html[data-frame="phone"] .cs-grid { table-layout: auto; }
+html[data-frame="phone"] .cs-grid thead, html[data-frame="phone"] .cs-row > td.cs-cell, html[data-frame="phone"] .cs-row > td.cs-gap { display: none; }
+html[data-frame="phone"] .cs-row > td.cs-sum-c { display: table-cell; padding-inline-end: 12px; }
+html[data-frame="phone"] .cs-row > td { height: 52px; }
+html[data-frame="phone"] .cs-row > td:first-child, html[data-frame="phone"] .cs-comp th { padding-inline-start: 12px; }
+html[data-frame="phone"] .cs-comp th { padding-inline-end: 12px; }
+html[data-frame="phone"] .cs-sw { display: none; }
+
+/* Inspector: each combination beside the screen it is proved on. */
+.cs-line { grid-template-columns: 38px minmax(0, 1fr) auto; column-gap: 12px; min-height: 48px; }
+.cs-line > .cs-dev { height: 26px; }
+.cs-line-k { color: var(--u-text-2); }
+.cs-line-k[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.cs-line-k[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+.dv-line-e { display: flex; align-items: center; gap: 6px; }
+.dv-line-e > .u-btn.quiet { margin-inline-end: -14px; }
+</style><script>(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"today":"2026-12-21","library":{"name":"ui-kit","version":"4.2","file":"design/component-states.csv"},"links":{"discussion":"ui-kit 4.2 state coverage","outcome":"Design system 4.2 release"},"themes":["Light","Dark"],"sizes":["Desktop","Tablet","Phone"],"components":[{"code":"BTN","name":"Button","rev":"r14","states":["Default","Hover","Focus","Pressed","Disabled","Loading"],"proof":"Button states r14"},{"code":"TXT","name":"Text field","rev":"r12","states":["Default","Hover","Focus","Filled","Error","Disabled"],"proof":"Text field states r12"},{"code":"SEL","name":"Select","rev":"r9","states":["Default","Open","Focus","Disabled","Error"],"proof":"Select states r9"},{"code":"CHK","name":"Checkbox","rev":"r7","states":["Off","On","Mixed","Focus","Disabled"],"proof":"Checkbox states r7"},{"code":"TAB","name":"Tabs","rev":"r6","states":["Default","Hover","Selected","Focus"],"proof":"Tabs states r6"},{"code":"TST","name":"Toast","rev":"r6","states":["Info","Success","Error","With action"],"proof":"Toast states r6"},{"code":"DLG","name":"Dialog","rev":"r5","states":["Default","Long content","Destructive"],"proof":"Dialog states r5"},{"code":"MNU","name":"Menu","rev":"r9","states":["Default","Hover","Submenu","Disabled item"],"proof":"Menu states r9"}],"cells":{"BTN|Focus|Dark|Phone":"absent","BTN|Loading|Light|Tablet":"r11","BTN|Hover|Light|Tablet":"omit:No hover on touch","BTN|Hover|Light|Phone":"omit:No hover on touch","BTN|Hover|Dark|Tablet":"omit:No hover on touch","BTN|Hover|Dark|Phone":"omit:No hover on touch","TXT|Error|Dark|Desktop":"r8","TXT|Focus|Dark|Phone":"absent","TXT|Hover|Light|Tablet":"omit:No hover on touch","TXT|Hover|Light|Phone":"omit:No hover on touch","TXT|Hover|Dark|Tablet":"omit:No hover on touch","TXT|Hover|Dark|Phone":"omit:No hover on touch","SEL|Open|Dark|Tablet":"absent","SEL|Error|Light|Phone":"absent","CHK|Mixed|Dark|Desktop":"r5","CHK|Mixed|Dark|Tablet":"r5","CHK|Mixed|Dark|Phone":"r5","TAB|Hover|Light|Tablet":"omit:No hover on touch","TAB|Hover|Light|Phone":"omit:No hover on touch","TAB|Hover|Dark|Tablet":"omit:No hover on touch","TAB|Hover|Dark|Phone":"omit:No hover on touch","TAB|Focus|Dark|Phone":"absent","TST|With action|Light|Phone":"r3","TST|Error|Dark|Tablet":"absent","DLG|Long content|Light|Phone":"absent","DLG|Long content|Dark|Phone":"absent","MNU|Hover|Light|Tablet":"omit:No hover on touch","MNU|Hover|Light|Phone":"omit:No hover on touch","MNU|Hover|Dark|Tablet":"omit:No hover on touch","MNU|Hover|Dark|Phone":"omit:No hover on touch","MNU|Submenu|Light|Phone":"omit:Drill-in sheet on phone","MNU|Submenu|Dark|Phone":"omit:Drill-in sheet on phone","MNU|Disabled item|Dark|Desktop":"r4"},"history":{"BTN-focus":[{"id":"h1","at":"Dec 09","title":"Proofs r14 rendered","detail":"5 of 6 combinations"},{"id":"h2","at":"Dec 16","title":"Focus ring token changed","detail":"ui-kit 4.2"}]}}/*sample:end*/;
+var D = JSON.parse(JSON.stringify(SAMPLE));
+var state = { q: "", tab: "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null } };
+var PAGES_MOST = 10, LOG_MOST = 20;
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+var button = function (label, cls, run, aria) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (cls === "pri") { var i = el("pill-icon"); i.setAttribute("name", "message"); i.setAttribute("aria-hidden", "true"); b.append(i); } b.append(document.createTextNode(label)); if (aria) b.setAttribute("aria-label", aria); b.addEventListener("click", function (e) { e.stopPropagation(); run(e); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+/* A state is a word: `fault` for what breaks a rule, `strong` for what still needs someone, else calm. */
+var tok = function (text, tone) { var t = el("span", "dv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
+var toast = function (text) { try { pill.toast(text); } catch (e) {} };
+var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).split('"').join(""); };
+var freshKey = function () { return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
+var realToday = function () { return new Date().toISOString().slice(0, 10); };
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var dayOf = function (iso) { var p = String(iso).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2]); };
+var dateWord = function (iso) { if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "\u2014"; var p = String(iso).slice(0, 10).split("-"); var y = D.today && D.today.slice(0, 4) !== p[0] ? " " + p[0] : ""; return MONTHS[+p[1] - 1] + " " + (+p[2]) + y; };
+var whenWord = function (at) { if (!/T\d{2}:\d{2}/.test(at || "")) return at || ""; var d = new Date(at); if (isNaN(d.getTime())) return at; var hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0"); return MONTHS[d.getMonth()] + " " + d.getDate() + " " + hh + ":" + mm; };
+var daysTo = function (iso) { return Math.round((dayOf(iso) - dayOf(D.today)) / 864e5); };
+var csv = function (name, head, rows) { safe(function () { return pill.export.csv({ filename: name, rows: [head].concat(rows) }); }); };
+var copy = function (text, done) { if (!text) return; safe(function () { return pill.clipboard.write(String(text)); }).then(function (ok) { toast(ok ? done : "Copy did not work"); }); };
+var clip = function (v, most) { v = String(v === undefined || v === null ? "" : v).trim(); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var MOST = { title: 120, subject: 120, kind: 40, instruction: 1000, prompt: 200 };
+var discuss = function (brief) {
+  var b = {};
+  Object.keys(MOST).forEach(function (k) { if (brief[k] !== undefined && clip(brief[k], MOST[k])) b[k] = clip(brief[k], MOST[k]); });
+  if (brief.facts) b.facts = brief.facts.filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (!state.live && b.title) b.title = clip("[Sample] " + b.title, MOST.title);
+  safe(function () { return pill.discuss(b); }).then(function (v) { if (v === null) toast("A discussion could not open from here"); });
+};
+var log = function (id, title, detail) {
+  var l = state.log[id] = (state.log[id] || []).concat([{ id: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), title: title, detail: detail || "" }]);
+  if (l.length > LOG_MOST) state.log[id] = l.slice(-LOG_MOST);
+};
+var historyOf = function (id, base) { return (base || []).concat((state.log[id] || []).map(function (e) { return { id: e.id, at: whenWord(e.at), title: e.title, detail: e.detail }; })); };
+var storeKey = function () { return state.live ? STORE_KEY : STORE_KEY + "_sample"; };
+var save = function () { var v = decisions(); v.log = state.log; state.decided = v; state.stored[state.live ? "live" : "sample"] = v; safe(function () { return pill.store.set(storeKey(), v); }); };
+
+/* ---- reading the slots: 100 a page, a bounded number of pages, partial when capped ---- */
+var listAll = function (slot) {
+  var items = [], pages = 0;
+  var page = function (cursor) {
+    return safe(function () { return pill.contract.call(slot, "list", cursor ? { limit: 100, cursor: cursor } : { limit: 100 }); }).then(function (res) {
+      if (!res || !res.ok || !res.data || !Array.isArray(res.data.items)) return pages ? { ok: true, items: items, partial: true } : { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs };
+      items = items.concat(res.data.items); pages++;
+      if (res.data.next && pages < PAGES_MOST) return page(res.data.next);
+      return { ok: true, items: items, partial: !!res.data.next };
+    });
+  };
+  return page(null);
+};
+var loading = false, queued = false, loadSeq = 0, subscribed = false, retries = 0, LAST = {};
+/* One read in flight and one queued; each slot keeps its last good rows when a later read of it fails, so a live
+   View never blanks or falls back; a refused or unavailable read is retried with a bounded backoff. */
+var load = function () {
+  if (loading) { queued = true; return; }
+  loading = true; var mine = ++loadSeq;
+  Promise.all(SLOTS.map(listAll)).then(function (res) {
+    if (mine !== loadSeq) return 0;
+    var fresh = false, failed = false, partial = false, wait = 0;
+    SLOTS.forEach(function (s, i) { var r = res[i];
+      if (r && r.ok) { LAST[s] = { items: r.items, partial: !!r.partial }; fresh = true; }
+      else { failed = true; if (r && (r.code === "rate_limited" || r.code === "unavailable" || !r.code)) wait = Math.max(wait, r.retryAfterMs || 1000 * Math.pow(2, Math.min(retries, 4))); } });
+    var got = {}; SLOTS.forEach(function (s) { got[s] = LAST[s] ? LAST[s].items : null; if (LAST[s] && LAST[s].partial) partial = true; });
+    if (fresh && (state.live || OWN.some(function (s) { return got[s] && got[s].length; }))) {
+      var next = liveData(got);
+      if (next) {
+        if (!state.live) { state.live = true; state.decided = state.stored.live; state.log = (state.stored.live && state.stored.live.log) || {}; }
+        next.today = realToday(); next.live = true; D = next; state.partial = partial;
+      }
+    }
+    applyDecisions(state.decided);
+    if (!byId(state.sel)) state.sel = pickFirst();
+    redraw();
+    if (!subscribed) { subscribed = true; SLOTS.forEach(function (s) { try { pill.contract.subscribe(s, function () { retries = 0; load(); }); } catch (e) {} }); }
+    if (!failed) retries = 0;
+    return failed && retries < 5 ? (retries++, wait || 1000) : 0;
+  }).then(function (wait) {
+    loading = false;
+    if (queued) { queued = false; setTimeout(load, Math.max(250, wait || 0)); }
+    else if (wait) setTimeout(load, wait);
+  }, function () { loading = false; });
+};
+
+/* ---- the inspector's parts: the kit's de-boxed sections ---- */
+var sec = function (label, aside) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (aside) h.append(aside); s.append(h); return s; };
+var kv = function (pairs) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { if (p[1] === null || p[1] === undefined || p[1] === "") return; var w = el("div", p[3] ? "dv-wide" : null); w.append(el("dt", null, p[0]), el("dd", p[2] ? "u-mono" : null, p[1])); dl.append(w); }); return dl; };
+var TITLES = { thread: {}, outcome: {} };
+var findTitles = function () {
+  var each = function (collection, kind) {
+    var pages = 0;
+    var page = function (cursor) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return safe(function () { return pill.call("record.rows", args); }).then(function (v) {
+        var a = v && v.answer ? v.answer : v; var rows = a && Array.isArray(a.rows) ? a.rows : Array.isArray(a) ? a : [];
+        rows.forEach(function (r) { var t = r && (r.title || r.name); if (t && r.id && !TITLES[kind][t]) TITLES[kind][t] = String(r.id); });
+        pages++; var next = a && (a.next_cursor || a.next);
+        if (next && pages < 5) return page(next);
+      });
+    };
+    return page(null);
+  };
+  return Promise.all([each("threads", "thread"), each("outcomes", "outcome")]);
+};
+var linksSec = function (r) {
+  var want = [["Discussion", "thread", (r && r.discussion) || (!state.live && D.links && D.links.discussion)], ["Outcome", "outcome", (r && r.outcome) || (!state.live && D.links && D.links.outcome)]];
+  var rows = want.filter(function (w) { return w[2] && TITLES[w[1]][w[2]]; });
+  if (!rows.length) return null;
+  var s = sec("Linked in Pill"); var box = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", "u-insp-link-k", l[0]), el("span", "u-insp-link-v", l[2]), el("span", "u-insp-link-c", "\u203a"));
+    b.addEventListener("click", function () { safe(function () { return pill.open({ kind: l[1], id: TITLES[l[1]][l[2]] }); }); });
+    box.append(b);
+  });
+  s.append(box); return s;
+};
+/* The decision on an item: its word, what it names, then aligned facts and quiet actions. */
+var call = function (kind, ref, pairs, tone, acts) {
+  var s = el("section", "u-insp-sec"), c = el("div", "dv-call"), h = el("div", "dv-call-h"); if (tone) c.setAttribute("data-tone", tone);
+  h.append(el("span", null, kind)); if (ref) h.append(el("span", "u-mono", ref)); c.append(h);
+  var dl = el("dl", "dv-call-r"); pairs.forEach(function (p) { if (p) dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); if (dl.children.length) c.append(dl);
+  var on = (acts || []).filter(Boolean); if (on.length) { var a = el("div", "dv-call-a"); on.forEach(function (b) { a.append(b); }); c.append(a); }
+  s.append(c); return s;
+};
+var head = function (meta, title, acts, more) {
+  var h = el("header", "u-insp-head");
+  var m = el("div", "u-insp-meta"); meta.forEach(function (x) { if (x) m.append(el("span", null, x)); });
+  if (more) m.append(button("\u22ef", "quiet dv-more", more, "More"));
+  var a = el("div", "u-insp-acts"); acts.forEach(function (x) { if (x) a.append(x); });
+  h.append(m, el("h2", "u-insp-title", title), a);
+  return h;
+};
+var phoneBar = function (id, more) {
+  var bar = el("div", "dv-pbar");
+  bar.append(button("\u2039 All " + NOUN, "quiet", function () { back(); }), el("span", "dv-pid", id), more ? button("\u22ef", "quiet", more, "More for " + id) : el("span"));
+  return bar;
+};
+var phoneFoot = function (buttons) { var f = el("div", "u-actionbar dv-pfoot"); buttons.forEach(function (b) { if (b) f.append(b); }); return f; };
+var timelineSec = function (label, id, base) { var ev = historyOf(id, base); if (!ev.length) return null; var s = sec(label); var t = el("div"); s.append(t); pill.ui.timeline(t, { label: label + " for " + id, events: ev }); return s; };
+var add = function (parent, child) { if (child) parent.append(child); };
+
+/* ---- the frame: summary, attention, split, filter ---- */
+var page = document.getElementById("dv");
+var insp = document.getElementById("dv-insp");
+var bodyEl = document.getElementById("dv-body");
+var kpisEl = document.getElementById("dv-kpis");
+var attnEl = document.getElementById("dv-attn");
+var srcEl = document.getElementById("dv-src");
+var split, bar;
+var narrow = function () { return document.getElementById("dv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = bodyEl.querySelector('[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var options = function () { return Array.prototype.slice.call(bodyEl.querySelectorAll("[data-id]")); };
+var mark = function () { options().forEach(function (x) { var on = x.getAttribute("data-id") === state.sel; var role = x.getAttribute("role"); x.setAttribute(role === "option" || role === "row" ? "aria-selected" : "aria-current", String(on)); x.tabIndex = on ? 0 : -1; }); };
+var select = function (id, openIt) {
+  state.sel = id; mark(); drawInspector();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (typeof scrollTo === "function") scrollTo(0, 0); }
+};
+var step = function (by) {
+  var all = options(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  to.focus(); to.scrollIntoView({ block: "nearest" });
+};
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); keepSelection(); };
+var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var drawKpis = function () {
+  var held = !!(kpisEl.contains && kpisEl.contains(document.activeElement)), on = null;
+  kpisEl.textContent = "";
+  kpis().forEach(function (k) {
+    var b = el("button", "dv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(state.tab === k[0] && k[0] !== "all" ? "all" : k[0]); });
+    if (state.tab === k[0]) on = b;
+    kpisEl.append(b);
+  });
+  if (held && on) on.focus();
+};
+kpisEl.addEventListener("keydown", function (e) {
+  var by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!by) return;
+  var all = Array.prototype.slice.call(kpisEl.children), to = all[all.indexOf(e.target) + by]; if (to) { e.preventDefault(); to.focus(); }
+});
+var drawAttn = function () {
+  var a = attn(); attnEl.textContent = "";
+  if (!a) { attnEl.setAttribute("hidden", ""); return; }
+  attnEl.removeAttribute("hidden");
+  var acts = el("span", "dv-attn-a"), what = el("span", "dv-attn-w");
+  a.what.split(" \u00b7 ").forEach(function (w, i) { if (i) what.append(document.createTextNode(" \u00b7 ")); what.append(el("span", null, w)); });
+  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "quiet", a.discuss));
+  attnEl.append(el("span", "dv-attn-k", a.kind), el("span", "dv-attn-id", a.label || a.id), what, acts);
+};
+var drawSrc = function () {
+  srcEl.textContent = "";
+  srcEl.append(el("span", "dv-src-k", state.live ? "Kept in Pill" : "Sample"));
+  if (state.partial) srcEl.append(el("span", "dv-src-p", "Partial"));
+  SOURCE().forEach(function (s) { if (s) { var w = el("span", "dv-src-w", s); w.title = s; if (String(s).indexOf("/") >= 0) w.setAttribute("data-path", ""); srcEl.append(w); } });
+  EXPORTS.forEach(function (x) { srcEl.append(button(x[0], "quiet", x[1])); });
+};
+var keepSelection = function () {
+  var ids = options().map(function (x) { return x.getAttribute("data-id"); });
+  if (ids.length && ids.indexOf(state.sel) < 0 && !narrow()) state.sel = ids[0];
+  mark(); drawInspector();
+};
+var drawInspector = function () {
+  insp.textContent = "";
+  var r = byId(state.sel);
+  if (!r) { insp.append(el("p", "dv-none", state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left")); return; }
+  drawInsp(r);
+};
+var redraw = function () { bar.update({ tabs: tabsNow() }); drawKpis(); drawAttn(); drawSrc(); drawBody(); keepSelection(); markNarrow(); };
+var onOption = function (node, id) { node.setAttribute("data-id", id); node.addEventListener("click", function () { select(id, true); }); };
+bodyEl.addEventListener("keydown", function (e) {
+  if (e.target && e.target.closest && e.target.closest("button:not([data-id]), input")) return;
+  if (e.key === "ArrowDown" || (e.key === "ArrowRight" && GRID)) { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp" || (e.key === "ArrowLeft" && GRID)) { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(state.sel, true); }
+});
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = byId(state.sel); if (r) { e.preventDefault(); briefOf(r); } }
+  else if (e.key === "Escape" && page.hasAttribute("data-detail")) { e.preventDefault(); back(); }
+});
+var count = function (t) { return ROWS().filter(function (r) { return inTab(r, t); }).length; };
+var shown = function () { var q = state.q.trim().toLowerCase(); return ROWS().filter(function (r) { return inTab(r, state.tab) && (!q || match(r).toLowerCase().indexOf(q) >= 0); }); };
+
+
+var NOUN = "states", STORE_KEY = "component_states_v2", LABEL = "Component states", GRID = false;
+var SEARCH = ["Search states", "Search component or state\u2026"];
+var SLOTS = ["coverage"], OWN = ["coverage"];
+var TABS = [["all", "All"], ["absent", "Absent"], ["outdated", "Outdated"], ["omit", "Omitted"]];
+var order = "theme", OMITS = {};
+/* One shape for both sources: CELLS["<component>|<state>|<theme>|<size>"] = { k, rev, why, proof }, by component name
+   (the short code is for display alone, so a reordered list never moves a decision). A combination with no cell is
+   current in the sample (its proofs are complete but for the listed exceptions) and absent when live. */
+var CELLS = {}, ROWLIST = [];
+function fromSample() { CELLS = {}; var names = {}; D.components.forEach(function (c) { names[c.code] = c.name; }); Object.keys(D.cells).forEach(function (code) { var v = D.cells[code], p = code.split("|"), k = [names[p[0]] || p[0]].concat(p.slice(1)).join("|"); CELLS[k] = v === "absent" ? { k: "absent" } : v.indexOf("omit:") === 0 ? { k: "omit", why: v.slice(5) } : { k: "outdated", rev: v }; }); }
+fromSample();
+function build() { ROWLIST = []; D.components.forEach(function (c) { c.states.forEach(function (s) { ROWLIST.push({ id: c.name + "|" + s, comp: c, state: s }); }); }); }
+build();
+function combos() { var out = []; if (order === "theme") D.themes.forEach(function (t) { D.sizes.forEach(function (z) { out.push([t, z]); }); }); else D.sizes.forEach(function (z) { D.themes.forEach(function (t) { out.push([t, z]); }); }); return out; }
+function keyOf(r, t, z) { return r.comp.name + "|" + r.state + "|" + t + "|" + z; }
+function cell(r, t, z) {
+  var k = keyOf(r, t, z), o = OMITS[k], v = CELLS[k];
+  if (o && o.omit) return { k: "omit", why: o.omit };
+  if (o && o.require && v && v.k === "omit") return { k: "absent" };
+  if (!v) return D.live ? { k: "absent" } : { k: "current", rev: r.comp.rev };
+  return v;
+}
+function cellsOf(r) { return combos().map(function (c) { var x = cell(r, c[0], c[1]); return { k: x.k, rev: x.rev, why: x.why, proof: x.proof, t: c[0], z: c[1] }; }); }
+function tally(r) { var n = { current: 0, outdated: 0, absent: 0, omit: 0 }; cellsOf(r).forEach(function (x) { n[x.k]++; }); return n; }
+function ROWS() { return ROWLIST; }
+function byId(id) { return ROWLIST.filter(function (r) { return r.id === id; })[0] || null; }
+function inTab(r, t) { return t === "all" || tally(r)[t] > 0; }
+function match(r) { return r.comp.name + " " + r.state + " " + r.comp.code; }
+function allCells() { return ROWLIST.reduce(function (a, r) { return a.concat(cellsOf(r)); }, []); }
+function sum(k) { return allCells().filter(function (x) { return x.k === k; }).length; }
+count = function (t) { return t === "all" ? allCells().filter(function (x) { return x.k !== "omit"; }).length : sum(t); };
+function pickFirst() { var r = ROWLIST.filter(function (x) { return tally(x).absent; })[0]; return r ? r.id : ROWLIST[0] ? ROWLIST[0].id : null; }
+function kpis() { return [["all", count("all"), "Required"], ["absent", sum("absent"), "Absent"], ["outdated", sum("outdated"), "Outdated"], ["omit", sum("omit"), "Omitted"]]; }
+function SOURCE() { return state.live ? [word(D.components.length, "component", "components")] : [D.library.name + " " + D.library.version, word(D.components.length, "component", "components"), D.library.file]; }
+var EXPORTS = [["Export gaps", function () { exportGaps(); }]];
+function exportGaps() { csv("component-state-gaps.csv", ["Component", "State", "Theme", "Size", "Status", "Proof", "Current", "Note"], ROWLIST.reduce(function (a, r) { return a.concat(cellsOf(r).filter(function (x) { return x.k !== "current"; }).map(function (x) { return [r.comp.name, r.state, x.t, x.z, x.k, x.rev || "", r.comp.rev, x.why || ""]; })); }, [])); }
+function TOOLS() {
+  var sw = el("div", "u-seg cs-sw"); sw.setAttribute("role", "group"); sw.setAttribute("aria-label", "Column order");
+  [["theme", "Theme \u00b7 Size"], ["size", "Size \u00b7 Theme"]].forEach(function (o) { var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(order === o[0])); b.addEventListener("click", function () { order = o[0]; Array.prototype.forEach.call(sw.children, function (x) { x.setAttribute("aria-pressed", String(x === b)); }); drawBody(); keepSelection(); }); sw.append(b); });
+  return [sw];
+}
+function attn() {
+  var r = ROWLIST.filter(function (x) { return tally(x).absent && x.state === "Focus"; })[0] || ROWLIST.filter(function (x) { return tally(x).absent; })[0];
+  if (!r) return null; var gaps = cellsOf(r).filter(function (x) { return x.k === "absent"; });
+  return { kind: "Absent", id: r.id, label: r.comp.name + " \u00b7 " + r.state, what: gaps.slice(0, 3).map(function (x) { return x.t + " " + x.z; }).join(", ") + (gaps.length > 3 ? " +" + (gaps.length - 3) : "") + " \u00b7 required \u00b7 no proof", discuss: function () { briefOf(r); } };
+}
+function briefOf(r) {
+  var n = tally(r), gaps = cellsOf(r).filter(function (x) { return x.k === "absent" || x.k === "outdated"; });
+  discuss({ title: r.comp.name + " " + r.state + " coverage", subject: r.comp.name + " \u00b7 " + r.state, kind: "Component state", facts: [["Component", r.comp.name + " " + r.comp.rev], ["State", r.state], ["Current", String(n.current)], ["Outdated", String(n.outdated)], ["Absent", String(n.absent)], ["Omitted", String(n.omit)], ["Gaps", gaps.map(function (x) { return x.t + " " + x.z + (x.rev ? " " + x.rev : ""); }).join(", ") || "None"]], instruction: gaps.length ? "Help me close the " + r.comp.name + " " + r.state + " gaps: render or refresh proofs for " + gaps.map(function (x) { return x.t + " " + x.z; }).join(", ") + " against " + r.comp.rev + ", or say which should be marked intentionally omitted and why." : "Help me review " + r.comp.name + " " + r.state + " across themes and sizes.", prompt: "Anything to add about " + r.comp.name + " " + r.state + "?" });
+}
+function setCell(r, x, to) {
+  var key = keyOf(r, x.t, x.z);
+  var go = function (why) { if (to === "omit") OMITS[key] = { omit: why }; else if (CELLS[key] && CELLS[key].k === "omit") OMITS[key] = { require: true }; else delete OMITS[key]; log(r.id, to === "omit" ? "Marked omitted" : "Required again", x.t + " " + x.z + (why ? " \u00b7 " + why : "")); save(); redraw(); toast(r.comp.name + " " + r.state + " \u00b7 " + x.t + " " + x.z + (to === "omit" ? " omitted" : " required")); };
+  if (to !== "omit") return go();
+  safe(function () { return pill.select({ title: "Why is " + x.t + " " + x.z + " omitted?", options: [{ id: "No hover on touch", label: "No hover on touch" }, { id: "Not supported at this size", label: "Not supported at this size" }, { id: "Drill-in sheet on phone", label: "Drill-in sheet on phone" }, { id: "Same as another state", label: "Same as another state" }] }); }).then(function (v) { var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; if (id) go(id); });
+}
+function openProof(x) { if (x.proof) safe(function () { return pill.open({ kind: "deliverable", id: x.proof }); }); }
+function decisions() { return { omits: OMITS }; }
+function applyDecisions(v) { OMITS = (v && v.omits) || {}; }
+/* Live: one coverage row (storage.table@1) per combination: component, state, theme, size, status
+   (current | outdated | absent | omit), rev, component_rev, note, proof_ref (a Deliverable), library. */
+var THEMES = ["Light", "Dark"], SIZES = ["Desktop", "Tablet", "Phone"];
+/* A cell as text: a table holds numbers too (rev 14, part 10452), and one is never read as missing. */
+var text = function (v) { return typeof v === "number" && isFinite(v) ? String(v) : typeof v === "string" && v.trim() ? v.trim() : null; };
+function liveData(got) {
+  var rows = (got.coverage || []).map(function (it) { return it && it.cells; }).filter(function (c) { return c && text(c.component) && text(c.state) && text(c.theme) && text(c.size); });
+  if (!rows.length && !state.live) return null;
+  var comps = [], byName = {}, themes = [], sizes = [], cells = {}, library = null;
+  rows.forEach(function (c) {
+    var name = text(c.component);
+    if (!byName[name]) { var code = name.replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() || "C"; var n = 2, base = code; while (comps.some(function (x) { return x.code === code; })) code = base + n++; byName[name] = { code: code, name: name, rev: "\u2014", states: [], proof: null }; comps.push(byName[name]); }
+    var comp = byName[name];
+    if (comp.states.indexOf(text(c.state)) < 0) comp.states.push(text(c.state));
+    if (text(c.component_rev)) comp.rev = text(c.component_rev);
+    if (themes.indexOf(text(c.theme)) < 0) themes.push(text(c.theme));
+    if (sizes.indexOf(text(c.size)) < 0) sizes.push(text(c.size));
+    if (text(c.library)) library = text(c.library);
+    var st = text(c.status), k = st === "current" || st === "outdated" || st === "omit" ? st : "absent";
+    cells[comp.name + "|" + text(c.state) + "|" + text(c.theme) + "|" + text(c.size)] = { k: k, rev: text(c.rev) || (k === "current" ? comp.rev : null), why: k === "omit" ? text(c.note) || "Omitted" : null, proof: text(c.proof_ref) };
+  });
+  var sortBy = function (list, known) { return list.slice().sort(function (a, b) { var i = known.indexOf(a), j = known.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j); }); };
+  return { components: comps, themes: sortBy(themes, THEMES), sizes: sortBy(sizes, SIZES), cells: {}, live: true, library: { name: library || "", version: "", file: null }, links: {}, history: {}, liveCells: cells };
+}
+var _apply = applyDecisions;
+applyDecisions = function (v) { _apply(v); if (D.liveCells) CELLS = D.liveCells; else fromSample(); build(); };
+
+var KINDS = { current: "Current", outdated: "Outdated", absent: "Absent", omit: "Omitted" };
+function said(x) { return x.t + " " + x.z + ", " + (x.k === "omit" ? "omitted, " + x.why : x.k === "outdated" ? "outdated, proof " + x.rev : x.k === "absent" ? "required, no proof" : "current " + x.rev); }
+/* The screen a combination is proved on, at its own proportions and in its theme's tone. */
+function device(x) { var b = el("span", "cs-dev"), d = el("span"); b.setAttribute("aria-hidden", "true"); d.setAttribute("data-z", SIZES.indexOf(x.z) < 0 ? "" : x.z); d.setAttribute("data-t", THEMES.indexOf(x.t) < 0 ? "" : x.t); d.setAttribute("data-k", x.k); b.append(d); return b; }
+/* One combination on the wall: its screen when the proof is current, else the word (or the old revision) that says why not. */
+function cellEl(x) { var c = el("span", "cs-c", x.k === "outdated" ? x.rev || "\u2014" : x.k === "current" ? "" : KINDS[x.k]); c.setAttribute("data-k", x.k); c.title = said(x); if (x.k === "current") c.append(device(x)); return c; }
+function drawBody() {
+  bodyEl.textContent = "";
+  var rows = shown();
+  if (!rows.length) { bodyEl.append(el("p", "dv-none", state.live && !ROWLIST.length ? "Nothing kept yet" : "No states match")); return; }
+  var t = el("table", "cs-grid"); t.setAttribute("role", "grid"); t.setAttribute("aria-label", "Component states by theme and size");
+  var cs = combos(); var outer = order === "theme" ? D.themes : D.sizes; var inner = order === "theme" ? D.sizes : D.themes;
+  /* A column of air between one theme (or size) and the next. */
+  var gapAt = function (i) { return i > 0 && i % inner.length === 0; };
+  var thead = el("thead"); var r1 = el("tr"); var r2 = el("tr");
+  r1.append(el("th", null, "")); outer.forEach(function (o, i) { if (i) r1.append(el("th", "cs-gap")); var th = el("th", null, o); th.colSpan = inner.length; r1.append(th); });
+  r2.append(el("th", null, "State")); cs.forEach(function (c, i) { if (gapAt(i)) r2.append(el("th", "cs-gap")); r2.append(el("th", null, order === "theme" ? c[1] : c[0])); });
+  thead.append(r1, r2); t.append(thead);
+  var tb = el("tbody"), wide = cs.length + outer.length;
+  var last = null;
+  rows.forEach(function (r) {
+    if (r.comp !== last) {
+      last = r.comp; var all = ROWLIST.filter(function (x) { return x.comp === r.comp; }); var n = { current: 0, req: 0 };
+      all.forEach(function (x) { cellsOf(x).forEach(function (y) { if (y.k !== "omit") n.req++; if (y.k === "current") n.current++; }); });
+      var ch = el("tr", "cs-comp"), td = el("th"), l = el("span", "cs-comp-l"); td.setAttribute("scope", "rowgroup"); td.colSpan = wide; l.append(el("span", null, r.comp.name), el("span", "u-mono", r.comp.rev), el("span", "u-mono cs-cov", n.current + "/" + n.req)); td.append(l); ch.append(td); tb.append(ch);
+    }
+    var tr = el("tr", "cs-row"); tr.setAttribute("role", "row"); onOption(tr, r.id);
+    var first = el("td"); first.append(el("span", null, r.state)); tr.append(first);
+    var n2 = tally(r), sm = el("div", "cs-sum"), strip = el("span", "cs-strip"), sw = el("span", "cs-sum-w"); strip.setAttribute("aria-hidden", "true");
+    cellsOf(r).forEach(function (x, i) {
+      if (gapAt(i)) tr.append(el("td", "cs-gap"));
+      var td = el("td", "cs-cell"); td.setAttribute("aria-label", said(x)); td.append(cellEl(x)); tr.append(td);
+      var m = device(x); if (gapAt(i)) m.setAttribute("data-gap", ""); strip.append(m);
+    });
+    if (n2.absent) sw.append(tok(n2.absent + " absent", "fault")); if (n2.outdated) sw.append(tok(n2.outdated + " outdated", "strong")); if (!n2.absent && !n2.outdated) sw.append(tok(n2.current + "/" + (cs.length - n2.omit)));
+    if (cs.length <= 8) sm.append(strip); sm.append(sw);
+    var sd = el("td", "cs-sum-c"); sd.append(sm); tr.append(sd);
+    tb.append(tr);
+  });
+  t.append(tb); var wrap = el("div", "cs-wrap"); if (cs.length > 8) { wrap.setAttribute("data-wide", ""); t.style.minWidth = 160 + cs.length * 64 + "px"; } wrap.append(t); bodyEl.append(wrap);
+}
+function drawInsp(r) {
+  var more = function () { safe(function () { return pill.menu([{ id: "csv", label: "Export gaps CSV" }, { id: "copy", label: "Copy coverage line" }]); }).then(function (id) { if (id === "csv") exportGaps(); else if (id === "copy") { var n = tally(r); copy(r.comp.name + " \u00b7 " + r.state + " \u00b7 " + n.current + " current \u00b7 " + n.outdated + " outdated \u00b7 " + n.absent + " absent \u00b7 " + n.omit + " omitted", "Coverage copied"); } }); };
+  var n = tally(r), total = combos().length;
+  add(insp, phoneBar(r.comp.name, more));
+  insp.append(head([r.comp.name, r.comp.rev, (D.library.name + " " + D.library.version).trim()], r.state, [button("Discuss", "pri", function () { briefOf(r); }), button("Export gaps", "quiet", function () { exportGaps(); })], more));
+  var gaps = cellsOf(r).filter(function (x) { return x.k === "absent" || x.k === "outdated"; });
+  if (gaps.length) insp.append(call(n.absent ? word(n.absent, "absent combination", "absent combinations") : word(n.outdated, "outdated proof", "outdated proofs"), "current " + r.comp.rev, gaps.map(function (x) { return [x.t + " " + x.z, x.k === "absent" ? "Required, no proof" : "Proof " + (x.rev || "\u2014")]; }), n.absent ? "fault" : null));
+  var cs = sec("Combinations", el("span", "u-insp-lab", n.current + "/" + (total - n.omit))); var ul = el("ul", "dv-lines");
+  cellsOf(r).forEach(function (x) {
+    var li = el("li", "dv-line cs-line"); var m = el("div", "dv-line-m"); var sub = el("span", "dv-line-s"), k = el("span", "cs-line-k", KINDS[x.k]); if (x.k === "absent" || x.k === "outdated") k.setAttribute("data-tone", x.k === "absent" ? "fault" : "strong");
+    sub.append(k, el("span", null, x.k === "omit" ? x.why : x.rev ? "Proof " + x.rev : "No proof"));
+    m.append(el("span", "dv-line-t", x.t + " \u00b7 " + x.z), sub);
+    var e = el("span", "dv-line-e");
+    if (x.proof) e.append(button("Open", "quiet", function () { openProof(x); }, "Open proof " + x.t + " " + x.z));
+    if (x.k === "omit") e.append(button("Require", "quiet", function () { setCell(r, x, "require"); }, "Require " + x.t + " " + x.z)); else if (x.k === "absent") e.append(button("Omit", "quiet", function () { setCell(r, x, "omit"); }, "Mark " + x.t + " " + x.z + " omitted"));
+    li.append(device(x), m, e); ul.append(li);
+  });
+  cs.append(ul); insp.append(cs);
+  add(insp, linksSec(null));
+  var ds = sec("Details"); ds.append(kv([["Component", r.comp.name], ["Revision", r.comp.rev, true], ["Proof", r.comp.proof], ["States", String(r.comp.states.length)], ["Library", D.library.name ? (D.library.name + " " + D.library.version).trim() : null]])); insp.append(ds);
+  var past = D.history || {};
+  add(insp, timelineSec("History", r.id, past[r.id] || past[r.comp.code + "-" + r.state.toLowerCase()] || []));
+  insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(r); }), button("Export gaps", "quiet", function () { exportGaps(); })]));
+}
+
+
+split = pill.ui.splitPane(document.getElementById("dv-split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+markNarrow();
+addEventListener("resize", function () { var was = page.hasAttribute("data-narrow"); markNarrow(); if (was !== page.hasAttribute("data-narrow")) redraw(); });
+bar = pill.ui.filterBar(document.getElementById("dv-filter"), {
+  label: LABEL, placeholder: narrow() ? SEARCH[0] : SEARCH[1], shortcut: "/",
+  tabs: tabsNow(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); keepSelection(); }
+});
+var tool = el("div", "dv-tool-x"); TOOLS().forEach(function (b) { tool.append(b); }); document.getElementById("dv-filter").append(tool);
+state.sel = pickFirst();
+redraw();
+pill.ready();
+var valueOf = function (r) { var v = r && r.value; return v && typeof v === "object" ? v : null; };
+Promise.all([safe(function () { return pill.store.get(STORE_KEY); }), safe(function () { return pill.store.get(STORE_KEY + "_sample"); }), findTitles()]).then(function (got) {
+  state.stored = { live: valueOf(got[0]), sample: valueOf(got[1]) };
+  if (!state.live) { state.decided = state.stored.sample; state.log = (state.stored.sample && state.stored.sample.log) || {}; applyDecisions(state.decided); }
+  redraw();
+  load();
+});
+})();</script></main>

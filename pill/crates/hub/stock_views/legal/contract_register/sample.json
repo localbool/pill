@@ -1,0 +1,412 @@
+{
+  "as_of": "2026-12-21",
+  "matter": "Executed vendor contracts",
+  "links": {
+    "discussion": "Vendor MSA renewal review",
+    "outcome": "Q1 vendor renewals signed"
+  },
+  "slots": {
+    "register": {
+      "items": [
+        {
+          "id": "AGR-101",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "executed": "2025-03-01",
+            "law": "England and Wales",
+            "owner": "J. Alvarez",
+            "term_end": "2027-02-28",
+            "renewal": "12 months",
+            "notice_days": 90,
+            "notice_rule": "90 days before term end",
+            "zone": "Europe/London",
+            "notice_on": "2026-11-30",
+            "date_state": "confirmed",
+            "confirmed_by": "J. Alvarez",
+            "state": "Renewing"
+          }
+        },
+        {
+          "id": "AGR-104",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4 · Amendment 2",
+            "executed": "2024-07-15",
+            "law": "England and Wales",
+            "owner": "S. Lindqvist",
+            "term_end": "2027-07-14",
+            "renewal": "12 months",
+            "notice_days": 120,
+            "notice_rule": "120 days before term end",
+            "zone": "Europe/London",
+            "notice_on": "2027-03-16",
+            "date_state": "proposed",
+            "state": "Amended",
+            "reopened": "Amendment 2 §3.1 extends the Initial Term to 36 months",
+            "prior_term_end": "2026-07-14",
+            "prior_notice_on": "2026-03-16"
+          }
+        },
+        {
+          "id": "AGR-109",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "executed": "2026-01-20",
+            "law": "New York",
+            "owner": "M. Haddad",
+            "term_end": "2027-01-24",
+            "renewal": "12 months",
+            "notice_days": 30,
+            "notice_rule": "30 days before renewal",
+            "zone": "America/New_York",
+            "notice_on": "2026-12-25",
+            "date_state": "confirmed",
+            "confirmed_by": "M. Haddad",
+            "state": "Notice due"
+          }
+        },
+        {
+          "id": "AGR-112",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "executed": "2026-04-01",
+            "law": "Delaware",
+            "owner": "M. Haddad",
+            "term_end": "2027-03-31",
+            "renewal": "12 months",
+            "notice_days": 30,
+            "notice_rule": "30 days before term end",
+            "zone": "America/New_York",
+            "notice_on": "2027-03-01",
+            "date_state": "proposed",
+            "state": "Renewing"
+          }
+        },
+        {
+          "id": "AGR-115",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "executed": "2024-02-01",
+            "law": "England and Wales",
+            "owner": "J. Alvarez",
+            "term_end": "2027-08-31",
+            "renewal": "36 months",
+            "notice_days": 180,
+            "notice_rule": "180 days before term end",
+            "zone": "Europe/London",
+            "notice_on": "2027-03-04",
+            "date_state": "confirmed",
+            "confirmed_by": "J. Alvarez",
+            "state": "Renewing"
+          }
+        },
+        {
+          "id": "AGR-118",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "executed": "2025-09-01",
+            "law": "Ireland",
+            "owner": "R. Okafor",
+            "term_end": "2026-12-31",
+            "renewal": "None",
+            "notice_days": 0,
+            "notice_rule": "Expires at term end",
+            "zone": "Europe/Dublin",
+            "notice_on": "",
+            "date_state": "none",
+            "state": "Expiring"
+          }
+        },
+        {
+          "id": "AGR-121",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Quillon Legal Data",
+            "title": "Database Licence",
+            "version": "v1",
+            "executed": "2026-06-10",
+            "law": "England and Wales",
+            "owner": "R. Okafor",
+            "term_end": "2027-06-09",
+            "renewal": "12 months",
+            "notice_days": 60,
+            "notice_rule": "60 days before term end",
+            "zone": "Europe/London",
+            "notice_on": "2027-04-10",
+            "date_state": "proposed",
+            "state": "Performing"
+          }
+        },
+        {
+          "id": "AGR-124",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_agreement",
+            "counterparty": "Harrow & Finch Couriers",
+            "title": "Framework Agreement",
+            "version": "v2",
+            "executed": "2025-11-03",
+            "law": "Scotland",
+            "owner": "J. Alvarez",
+            "term_end": "2028-11-02",
+            "renewal": "None",
+            "notice_days": 0,
+            "notice_rule": "No renewal",
+            "zone": "Europe/London",
+            "notice_on": "",
+            "date_state": "none",
+            "state": "Performing"
+          }
+        },
+        {
+          "id": "OBL-01",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-101",
+            "title": "Annual service credit report",
+            "party": "Northbeam",
+            "trigger": "Each 31 Jan",
+            "due": "2027-01-31",
+            "quote": "The Supplier shall deliver an annual report of Service Credits within thirty (30) days after each contract year.",
+            "locator": "Sch. 3 ¶5",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-02",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-101",
+            "title": "Insurance certificate",
+            "party": "Northbeam",
+            "trigger": "On renewal",
+            "due": "2027-03-01",
+            "quote": "The Supplier shall provide evidence of the insurance required by clause 11 on each renewal.",
+            "locator": "§11.3",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-03",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-101",
+            "title": "Q3 volume forecast",
+            "party": "Halden",
+            "trigger": "Quarterly",
+            "due": "2026-10-01",
+            "quote": "The Customer shall provide a non-binding volume forecast before each quarter.",
+            "locator": "§6.1",
+            "proof": "Sent 28 Sep · forecast-q3.pdf",
+            "state": "Done"
+          }
+        },
+        {
+          "id": "OBL-04",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-104",
+            "title": "Annual DPA audit report",
+            "party": "Larkspur",
+            "trigger": "Each 15 Jul",
+            "due": "2027-07-15",
+            "quote": "The Processor shall make available an independent audit report once in each contract year.",
+            "locator": "DPA §9.1",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-05",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-104",
+            "title": "Sub-processor list update",
+            "party": "Larkspur",
+            "trigger": "30 days before change",
+            "due": "2027-01-05",
+            "quote": "The Processor shall give at least thirty (30) days' notice of any new Sub-processor.",
+            "locator": "DPA §5.3",
+            "proof": "Notice received 2 Dec · subproc-v7.pdf",
+            "state": "Done"
+          }
+        },
+        {
+          "id": "OBL-06",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-104",
+            "title": "Renewal pricing proposal",
+            "party": "Larkspur",
+            "trigger": "150 days before term end",
+            "due": "2027-02-14",
+            "quote": "The Supplier shall propose renewal Charges no later than one hundred and fifty (150) days before the end of the Term.",
+            "locator": "§3.4",
+            "proof": "",
+            "state": "Proposed"
+          }
+        },
+        {
+          "id": "OBL-07",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-109",
+            "title": "Cancel or renew decision",
+            "party": "Halden",
+            "trigger": "30 days before renewal",
+            "due": "2026-12-25",
+            "quote": "Subscriptions renew automatically unless cancelled at least thirty (30) days before renewal.",
+            "locator": "§4.3",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-08",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-109",
+            "title": "SOC 2 Type II report",
+            "party": "Corvid",
+            "trigger": "On request",
+            "due": "2027-01-15",
+            "quote": "Provider will make its most recent SOC 2 Type II report available on request.",
+            "locator": "§9.4",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-09",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-112",
+            "title": "Usage true-up",
+            "party": "Halden",
+            "trigger": "Each 31 Mar",
+            "due": "2027-03-31",
+            "quote": "Customer will report actual usage annually and pay any overage at the then-current rate.",
+            "locator": "Order Form ¶5",
+            "proof": "",
+            "state": "Proposed"
+          }
+        },
+        {
+          "id": "OBL-10",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-115",
+            "title": "Penetration test summary",
+            "party": "Brightwater",
+            "trigger": "Each 1 Feb",
+            "due": "2027-02-01",
+            "quote": "The Supplier shall provide a summary of its annual penetration test.",
+            "locator": "Sch. 4 ¶6",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-11",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-115",
+            "title": "Business continuity test",
+            "party": "Brightwater",
+            "trigger": "Annually",
+            "due": "2026-09-30",
+            "quote": "The Supplier shall test its business continuity plan at least annually and share the results.",
+            "locator": "§17.2",
+            "proof": "Results received 24 Sep · bcp-2026.pdf",
+            "state": "Done"
+          }
+        },
+        {
+          "id": "OBL-12",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-118",
+            "title": "Return of materials",
+            "party": "Tessellate",
+            "trigger": "On expiry",
+            "due": "2027-01-30",
+            "quote": "Within thirty (30) days after expiry the Supplier shall return or destroy all Customer Materials.",
+            "locator": "§14.2",
+            "proof": "",
+            "state": "Due"
+          }
+        },
+        {
+          "id": "OBL-13",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-121",
+            "title": "Seat count statement",
+            "party": "Halden",
+            "trigger": "Each 10 Jun",
+            "due": "2027-06-10",
+            "quote": "The Licensee shall confirm the number of Authorised Users on each anniversary.",
+            "locator": "§4.2",
+            "proof": "",
+            "state": "Proposed"
+          }
+        },
+        {
+          "id": "OBL-14",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_obligation",
+            "agreement": "AGR-124",
+            "title": "Quarterly service review",
+            "party": "Both",
+            "trigger": "Quarterly",
+            "due": "2027-01-15",
+            "quote": "The parties shall meet quarterly to review service levels.",
+            "locator": "§8.1",
+            "proof": "",
+            "state": "Due"
+          }
+        }
+      ]
+    }
+  }
+}

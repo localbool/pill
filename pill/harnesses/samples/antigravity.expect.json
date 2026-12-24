@@ -1,0 +1,15 @@
+{
+  "id": "3f2b9c1e-5d7a-4e8b-9c0d-1a2b3c4d5e6f",
+  "title": "Run the tests and tell me whether they pass.",
+  "first": "Run the tests and tell me whether they pass.",
+  "folder": "/home/someone/work",
+  "entries": [
+    "person text",
+    "agent thinking",
+    "agent action run_command",
+    "agent action call_mcp_tool",
+    "agent action run_command",
+    "other text",
+    "agent text"
+  ]
+}

@@ -1,0 +1,252 @@
+/* Dictation (Settings, the mic) and citations (the selection's menu, the
+   chips above the composer, a cited passage in a message). The app's own
+   tokens, hairlines, no new colours. */
+
+/* ---------------------------------------------------------------- the mic */
+.vb{position:relative;display:inline-flex;align-items:center;gap:2px;flex:none}
+.vb.on>.ib:last-of-type{background:var(--text);color:var(--surf,var(--step))}
+.vb.busy>.ib{opacity:.55}
+.vbt{font:var(--t-ui);color:var(--text-2);min-width:34px;text-align:end}
+.vbw{position:absolute;right:0;bottom:calc(100% + 6px);z-index:3;width:max-content;max-width:min(280px,calc(100vw - 24px));padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel,var(--surf));color:var(--text-2);font:var(--t-ui);white-space:normal;overflow-wrap:anywhere}
+
+/* ------------------------------------------------------------- Settings */
+/* `.dk` is also the project page's (`.main.dk`): these few stay as they were for it. */
+.dk{display:grid;gap:12px}
+/* Its switch between a model on the hub and a cloud one: the app's pill segments, a thumb's height on a phone. */
+.dk .seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:var(--step)}
+.dk .seg>[data-slot=segmented-control-item]{position:relative;display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.dk .seg>[data-slot=segmented-control-item]:hover{color:var(--text)}
+.dk .seg>[data-slot=segmented-control-item][aria-checked=true]{background:var(--surf);color:var(--text);font:var(--t-name)}
+.dk .seg>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.dk .seg [data-slot=segmented-control-indicator]{display:none}
+:is(.phn,.phw) .dk .seg>[data-slot=segmented-control-item]{height:38px;padding:0 14px}
+.dk>p.q[role=note]{margin:8px 0 0}
+.dk textarea{font:var(--t-code,var(--t-read))}
+
+/* Settings > Voice, a ledger (section 7.12, "A page is a ledger"): Cleanup, Read aloud, Cloud and the vocabulary's
+   Terms are flat rows under the one hairline, as accounts.css draws the rest of the page. Nothing is boxed; the only
+   fills are the controls'. These rules are only what the kit and the ledger do not say. Unified tokens only. */
+/* A choice from a list: the control's height, 44 under a finger. */
+.u-set-voice .sel.pd-sel.pd-sel > select {
+  height: var(--u-tap);
+}
+/* Every row keeps 8 clear above and below what it ends with: a 44px control under a finger (Pace, the model chip)
+   stands off both hairlines, and a 32px one under a mouse leaves the row at its 48. */
+.u-set-voice .u-list .u-row {
+  padding-block: 8px;
+}
+/* A row that holds a field: its name on the column's start edge, the field on the end edge; on a phone the field goes
+   under the name, as wide as the column. */
+.u-set-voice .u-list .u-row.u-set-in {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding-block: 8px;
+}
+.u-set-voice .u-list .u-row.u-set-in > .u-row-e {
+  flex: 0 1 min(320px, 60%);
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: none;
+}
+.u-set-voice .u-row.u-set-in > .u-row-e > :is(.u-input, .sel),
+.u-set-voice .u-row.u-set-in > .u-row-e > .u-set-acts {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.u-set-voice .u-row.u-set-in > .u-row-e > .u-set-acts {
+  flex-wrap: nowrap;
+}
+.u-set-voice .u-row.u-set-in .sel.pd-sel.pd-sel {
+  flex: 1 1 auto;
+  width: 100%;
+}
+.u-set-voice .u-row.u-set-in .sel.pd-sel.pd-sel > select {
+  width: 100%;
+  field-sizing: fixed;
+}
+html[data-u-at="phone"] .u-set-voice .u-list .u-row.u-set-in > .u-row-e {
+  flex-basis: 100%;
+}
+/* Cleanup's model chip (the kit's `ModelPicker` chip, `.u-mp-chip`): the whole box is the pill (no border, no overhang
+   past the column's edge), as tall as every other control here: 32 under a mouse, 44 under a finger and on a phone. Its
+   padding, its floor (never narrower than its mark and chevron) and its ellipsis are the kit's own (`model-picker.css`):
+   it takes the width its name needs, and only a name longer than the row's end has room for shrinks it. Its holder is
+   a flex box the chip shrinks in, so it never paints past the column. */
+.u-set-voice .u-btn.u-mp-chip {
+  height: var(--u-tap);
+  min-height: var(--u-tap);
+  margin-inline: 0;
+  border-width: 0;
+  background-clip: border-box;
+}
+.u-set-voice .u-row-e > .cr.mc {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+/* A field of its own under the rows (the prompt, a file, a paste): its name over it, both on the column's start edge. */
+.u-set-voice .u-set-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  padding-top: 12px;
+}
+.u-set-voice .u-set-field > label {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.u-set-voice textarea.u-input.u-set-area {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  border: 0;
+  background: var(--u-control-g);
+}
+.u-set-voice textarea.u-input.u-set-area[rows="4"] {
+  min-height: 96px;
+}
+.u-set-voice .u-set-field > input[type="file"] {
+  max-width: 100%;
+  min-height: var(--u-tap);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* Its button: the kit's pill, the file's name read beside it as the browser says it. */
+.u-set-voice .u-set-field > input[type="file"]::file-selector-button {
+  box-sizing: border-box;
+  height: var(--u-tap);
+  margin-inline-end: 10px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .u-set-voice .u-set-field > input[type="file"]::file-selector-button:hover {
+    opacity: 0.84;
+  }
+}
+.u-set-voice .u-set-hint {
+  max-width: 64ch;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* Terms: adding one is a line of fields on the column's start edge, then the terms, then Import and Export. */
+.u-set-voice .u-set-vadd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--u-rule);
+}
+.u-set-voice .u-set-vadd > .u-input {
+  flex: 1 1 140px;
+  width: auto;
+}
+.u-set-voice .u-set-vadd > .u-set-acts {
+  flex: none;
+  margin-inline-start: auto;
+}
+html[data-u-at="phone"] .u-set-voice .u-set-vadd > .u-input {
+  flex-basis: 100%;
+}
+html[data-u-at="phone"] .u-set-voice .u-set-vadd > .u-set-acts {
+  flex: 1 1 100%;
+  flex-wrap: nowrap;
+}
+html[data-u-at="phone"] .u-set-voice .u-set-vadd > .u-set-acts > .u-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+}
+/* Importing opens under the buttons, after a hairline; what it did stands there until Done. */
+.u-set-voice :is(.u-set-vimp, .u-set-vdone) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+  border-top: 1px solid var(--u-rule);
+}
+.u-set-voice .u-set-vimp > .u-set-mode {
+  padding-top: 12px;
+}
+html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
+  width: 100%;
+}
+
+/* ------------------------------------------------------------ citations */
+/* The quote in the cite box (.slc) and the note editor (.nec-q), as it will go. The composer's quote chips and a sent
+   message's quotes are inline-composer.css's. */
+.ctq{display:block;overflow:hidden;color:var(--text);font:var(--t-ui);font-style:italic;white-space:nowrap;text-overflow:ellipsis;quotes:"\201C" "\201D"}
+
+/* --------------------------------------------- a comment changed in place (thread/NoteEditCard.tsx)
+   What it is on above the words (a quote, left-ruled as a sent citation is; a file's place), the words wrapping and
+   growing in their own well, and one row of plain actions under them: Voice, Remove … Cancel, Save. */
+.nec{display:flex;flex-direction:column;gap:8px;min-width:0;width:100%;box-sizing:border-box}
+.nec-c{min-width:0}
+.nec-q.ctq{padding:0;padding-inline-start:10px;border-inline-start:2px solid var(--line);color:var(--text-2);white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.nec-at{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text-2)}
+.nec-at>.ic{flex:none}
+.nec-w{min-width:0;overflow:hidden;font-family:var(--pd-mono);font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
+.nec-f{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nec-t{display:block;width:100%;box-sizing:border-box;min-height:52px;max-height:160px;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--control,var(--step));color:var(--text);font:var(--t-read,var(--t-ui));line-height:1.45;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;resize:none;field-sizing:content}
+.nec-t:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+.nec-a{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.nec-a>.btn{height:32px}
+.nec-a>.nec-rm{display:inline-flex;align-items:center;gap:6px;background:none;color:var(--text-2)}
+.nec-a>.nec-no{background:none;color:var(--text)}
+.nec-a>:is(.nec-rm,.nec-no):hover{background:var(--step);color:var(--text)}
+.nec-sp{flex:1 1 auto}
+.nec-f.vcb-rec{min-height:44px}
+.nec-vcw{margin:0}
+
+/* Under a finger, and on a phone: every control a 44px target, and the words 16px so iOS never zooms on focus. */
+@media (pointer:coarse){
+  .nec-a>.btn{height:44px;min-width:44px}
+  .nec-t{font-size:16px}
+  .nec-a .vb button{min-width:44px;min-height:44px}
+}
+.phn .nec-a>.btn{height:44px;min-width:44px}
+.phn .nec-t{font-size:16px}
+
+/* --------------------------------------------- what a selection offers */
+.slm{position:fixed;z-index:40;transform:translateY(-100%);max-width:min(440px,calc(100vw - 24px))}
+.slm.dn{transform:none}
+.slm.cit{width:min(400px,calc(100vw - 24px))}
+/* Writing the cite's comment with the keys up: the box stands on them (`--kb`, shell/viewport.ts), not at the
+   selection it may be under, and slides there with the keyboard. */
+html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);transform:none}
+.slb,.slc{display:flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel,var(--surf));box-shadow:0 6px 24px rgb(0 0 0 / .12)}
+.slb .btn{display:inline-flex;align-items:center;gap:6px}
+.slb .q{padding:0 8px}
+.slc{flex-direction:column;align-items:stretch;gap:8px;width:100%;padding:10px}
+.slc .ctq{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.slr{display:flex;align-items:center;gap:4px}
+.slr .fld{flex:1;min-width:0}
+/* The cite box's comment in a field of its own, as the note editor's: the field (.fld) is drawn, the words in it are
+   bare (forms.css), so its edge sits level with the quote above it. Not the board's one-line pill (board9c's `.fld`,
+   32px tall: the popover is drawn outside the thread), which would let the words run out below it. */
+.slr>.fld{display:block;box-sizing:border-box;height:auto;min-height:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--control,var(--step))}
+.slr .fld :is(input,textarea){width:100%}
+.slr{align-items:flex-end}
+.slr .fld textarea{display:block;box-sizing:border-box;min-height:40px;max-height:120px;margin:0;padding:8px 12px;color:var(--text);resize:none;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;font:var(--t-ui);line-height:1.4;field-sizing:content}
+@media (pointer:coarse){.slr .fld textarea{font-size:16px}}
+.phn .slr .fld textarea{font-size:16px}
+/* Cleanup's "Short under" row: the count's stepper and its unit, "words", quiet beside it, as one end control that
+   never wraps or shrinks. */
+.u-set-voice .u-set-short-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.u-set-voice .u-set-short-ctrl > .us-step-u {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+}

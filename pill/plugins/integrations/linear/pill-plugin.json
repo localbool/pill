@@ -1,0 +1,112 @@
+{
+  "spec": 1,
+  "id": "dev.pill.linear",
+  "name": "Linear",
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Issues, projects and cycles",
+  "about": "Triages bugs, files and updates issues, and plans projects and cycles alongside your team.",
+  "tags": [
+    "issues",
+    "projects",
+    "cycles",
+    "tickets",
+    "bugs",
+    "roadmap",
+    "linear",
+    "triage",
+    "project-management"
+  ],
+  "setup_url": "https://linear.app/docs/mcp",
+  "setup_note": "Sign in with Linear and approve Pill for your workspace.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Linear in the browser."
+    },
+    {
+      "text": "Pick the workspace, then every team or only the ones Pill may reach, and approve. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Linear runs this server itself. What an agent reads or changes through it goes to Linear, as it would from Linear's own apps."
+    },
+    {
+      "title": "Read-only never changes an issue",
+      "text": "A Read-only profile signs in with Linear's read permission alone and sees only tools marked read-only, so it can't create, move or comment on anything."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.linear.app/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": [
+          "read"
+        ],
+        "standard": [
+          "read",
+          "write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Linear (hosted): find, create and update issues, projects, cycles, documents and comments.",
+    "recommend_when": "Use for work tracked in Linear: search, create and update issues, triage bugs, plan projects and cycles, read documents and add comments. Not for Jira or GitHub issues.",
+    "capability_tags": [
+      "issues",
+      "projects",
+      "cycles",
+      "documents",
+      "comments",
+      "bugs"
+    ],
+    "quick_examples": [
+      "My open issues in the current cycle",
+      "Bugs filed this week in the Mobile team, by priority",
+      "Create an issue from this bug report, once the member has seen the draft"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Linear.",
+      "Read-only grants sign in with Linear's read permission alone and list only tools marked read-only: never create, update or comment on them.",
+      "Creating, moving, completing or deleting issues and posting comments act as the member and can notify teammates: show the change and confirm first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.linear.app"
+    ]
+  }
+}

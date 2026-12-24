@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "investing_markets.portfolio_review",
+  "template_version": "1.0.0",
+  "niche": "investing_markets",
+  "title": "Portfolio Review",
+  "icon": "table",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "portfolio",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "investing_markets.portfolio_kpis",
+  "summary": "Company-by-month KPI grid that isolates late, disputed, restated and basis-changed cells, with the source and ledger behind each."
+}

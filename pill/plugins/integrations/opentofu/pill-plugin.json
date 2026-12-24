@@ -1,0 +1,70 @@
+{
+  "spec": 1,
+  "id": "dev.pill.opentofu",
+  "name": "OpenTofu",
+  "aliases": ["Terraform", "IaC", "HCL"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud setups written as files, planned, then applied",
+  "about": "Shows exactly what will change before anything is applied, and works with existing Terraform files.",
+  "tags": ["iac", "terraform", "infrastructure", "infrastructure-automation", "provisioning", "hcl", "terraform-state", "cloud"],
+  "setup_url": "https://opentofu.org/docs/",
+  "setup_note": "Nothing to sign in to here: providers read their own credentials.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "MPL-2.0",
+  "upstream_repo": "https://github.com/opentofu/opentofu",
+  "binary_name": "tofu",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.13.11",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "c8ee182ccaef2385133724d5267143aa209908f959abfa90be327348f21d9c4e",
+      "darwin_x86_64": "d0710fc9792e7a5ff5b4d5e04a60c509c0bcb36cb85dbcb7c762e63a8c64597b",
+      "linux_x86_64": "a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44",
+      "linux_arm64": "f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa"
+    },
+    "asset_pattern": "tofu",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "tofu",
+    "env_overrides": {
+      "TF_IN_AUTOMATION": "1",
+      "TF_INPUT": "0"
+    },
+    "blocked_subcommands": [["login"]],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "OpenTofu: init, validate, plan and apply infrastructure as code (Terraform-compatible).",
+    "recommend_when": "Use for infrastructure as code: init, validate, plan and apply Terraform-compatible HCL to create or change cloud resources reviewably, and read state and outputs; plan first, as apply changes real infrastructure. Not for one-off AWS or Azure commands (AWS, Azure).",
+    "capability_tags": ["iac", "terraform", "infrastructure", "plan", "apply", "provisioning"],
+    "quick_examples": ["tofu -chdir=infra init", "tofu -chdir=infra plan -out=tfplan", "tofu -chdir=infra show -json tfplan"],
+    "safety_notes": ["apply, destroy, import and state rm change real infrastructure or state: show the plan and confirm first."]
+  },
+  "permissions": {
+    "network": ["registry.opentofu.org", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+  }
+}

@@ -1,0 +1,62 @@
+/* A `file` part of an ask (Asks v2, slice 5b): one target to tap, drop on or paste into, what it takes said under it,
+   each file on its way with how far it is, and each uploaded or sent file a chip. The app's own tokens only (panel,
+   control, step, line, text, text-2, fault); flat, no shadows; Ink and Paper alike. 44px targets on a finger. */
+
+.bd .akfu{display:grid;gap:8px;min-width:0;max-width:var(--mw,620px)}
+.bd .akfu-drop{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"i t" "i h";align-items:center;column-gap:12px;row-gap:2px;box-sizing:border-box;width:100%;min-height:64px;margin:0;padding:12px 16px;border:1px dashed var(--line);border-radius:16px;background:transparent;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.bd .akfu-drop:hover:not(:disabled),.bd .akfu[data-drag] .akfu-drop{background:var(--step);border-color:var(--text-2)}
+.bd .akfu[data-drag] .akfu-drop{border-style:solid}
+.bd .akfu-drop:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.bd .akfu-drop:disabled{cursor:default;opacity:.5}
+.bd .akfu-drop[aria-invalid="true"]{border-color:var(--fault)}
+.bd .akfu-drop>.akfu-i{grid-area:i;width:20px;height:20px;color:var(--text-2)}
+.bd .akfu-drop>.akfu-t{grid-area:t;min-width:0;font:var(--t-name);overflow-wrap:anywhere}
+.bd .akfu-drop>.akfu-h{grid-area:h;min-width:0;color:var(--text-2);font:var(--t-ui);overflow-wrap:anywhere}
+.bd .akfu-note{margin:0;color:var(--text-2);font:var(--t-ui)}
+.bd .akfu>.akq-er{margin:0}
+
+/* ---- Files: on their way, failed, uploaded, sent ---- */
+.bd .akfu-l{display:grid;gap:4px;min-width:0;margin:0;padding:0;list-style:none}
+/* A chip is --control on an ask's --panel card (`article.ask`), where the card's --step is --control too: the chip takes
+   its own step, --panel, so its Try again (`.btn`) and its Remove or Stop on hover (`.ib:hover`) stand off its fill */
+.bd .akfu-f{display:flex;align-items:center;gap:12px;min-width:0;min-height:48px;padding:4px 4px 4px 8px;border-radius:12px;background:var(--control);color:var(--text);--step:var(--panel);--surf:var(--control)}
+.bd .akfu-f[data-state="failed"]{flex-wrap:wrap}
+.bd .akfu-th,.bd .akfu-k{flex:none;width:32px;height:32px;border-radius:6px}
+.bd .akfu-th{object-fit:cover;background:var(--panel)}
+.bd .akfu-k{box-sizing:border-box;padding:6px;background:var(--panel);color:var(--text-2)}
+.bd .akfu-n{display:grid;flex:1 1 0;gap:2px;min-width:0}
+.bd .akfu-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-ui);color:var(--text)}
+.bd .akfu-s{color:var(--text-2);font:var(--t-time)}
+.bd .akfu-why{color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}
+.bd .akfu-p{display:block;height:4px;overflow:hidden;border-radius:2px;background:var(--panel)}
+.bd .akfu-p>span{display:block;height:100%;background:var(--text);transform:scaleX(var(--akfu-p,0));transform-origin:left center;transition:transform .2s ease-out}
+:root[dir="rtl"] .bd .akfu-p>span{transform-origin:right center}
+@media (prefers-reduced-motion:reduce){.bd .akfu-p>span{transition:none}}
+.bd .akfu-x{flex:none}
+.bd .akfu-r{flex:none}
+.bd .akfu-f[data-state="failed"]>.akfu-n{flex-basis:160px}
+
+/* An answer's files, sent: each chip downloads its file */
+.bd .akfu-sent{margin-top:4px}
+.bd .akfu-sent>.akfu-f{padding:0;background:transparent}
+.bd .akfu-o{display:flex;flex:1 1 auto;align-items:center;gap:12px;box-sizing:border-box;min-width:0;min-height:48px;margin:0;padding:4px 12px 4px 8px;border:0;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.bd .akfu-o:hover{background:var(--step)}
+.bd .akfu-o:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.bd .akfu-o[aria-busy="true"]{opacity:.6;cursor:progress}
+.bd .akfu-o>.akfu-d{flex:none;color:var(--text-2)}
+
+/* An ask opened in a list (`.al .ask`) is itself a --control card: a chip there is --panel, taking --control back as
+   its step, so its Try again (`.btn`) and its Remove or Stop on hover (`.ib:hover`) stand off its fill.
+   Weighed under `.akfu-sent>.akfu-f` (a sent file's chip stays bare) and `.akfu-o:hover` */
+.bd :where(.al .ask) :is(.akfu-f,.akfu-o){background:var(--panel);--step:var(--control);--surf:var(--panel)}
+.bd :where(.al .ask) :is(.akfu-th,.akfu-k,.akfu-p){background:var(--control)}
+
+/* The answer bar's line while a file is still on its way */
+.bd .akb-up{margin:0;color:var(--text-2);font:var(--t-ui)}
+
+/* ---- A finger: every target 44px ---- */
+.bd .phn .akfu-x,.bd .phn .akfu-r{min-width:44px;min-height:44px}
+@media (pointer:coarse){
+  .bd .akfu-x,.bd .akfu-r{min-width:44px;min-height:44px}
+  .bd .akfu-drop{min-height:72px}
+}

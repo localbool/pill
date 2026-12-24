@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "marketing.publishing_calendar",
+  "template_version": "1.0.0",
+  "niche": "marketing",
+  "title": "Publishing Calendar",
+  "icon": "calendar",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "plan", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
+    { "slot": "proofs", "contract": "work.items@1", "mode": "read_only", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "marketing.editorial_planning",
+  "summary": "Plan linked posts by channel and locale, preview a launch slip, and see clashes, fixed slots and scheduled posts before a date moves."
+}

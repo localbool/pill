@@ -1,0 +1,98 @@
+{
+  "spec": 1,
+  "id": "dev.pill.google-places",
+  "name": "Google Places",
+  "aliases": ["Google Maps", "goplaces"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Places, opening hours, reviews and directions",
+  "about": "Finds restaurants, shops and venues near any address, with ratings, phone numbers and photos.",
+  "tags": ["places", "maps", "restaurants", "venues", "hours", "directions", "reviews", "nearby", "local", "cafes", "shops"],
+  "setup_url": "https://developers.google.com/maps/documentation/places/web-service/get-api-key",
+  "setup_note": "In Google Cloud, turn on Places API (New) and Routes API, then create an API key restricted to them.",
+  "category": "everyday_personal",
+  "subcategory": "health_rides",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/openclaw/goplaces",
+  "binary_name": "goplaces",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.5.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/openclaw/goplaces/releases/download/v0.5.1/goplaces_0.5.1_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/openclaw/goplaces/releases/download/v0.5.1/goplaces_0.5.1_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/openclaw/goplaces/releases/download/v0.5.1/goplaces_0.5.1_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/openclaw/goplaces/releases/download/v0.5.1/goplaces_0.5.1_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/openclaw/goplaces/releases/download/v0.5.1/goplaces_0.5.1_windows_amd64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "3cf161c4649d4a75f4b6fed4b114b39b4d0e3c001435ad63706724b42ba9ab37",
+      "darwin_x86_64": "7af9d58f1a7f26d9910ed7471cc2b3752e390fe9f268be5ca9c3ea903aabb0fd",
+      "linux_x86_64": "ad33f744eda3b4eb8e0711b3f2d512b49ac3d69e5fe4cc509fcd1e1b6398bbc3",
+      "linux_arm64": "8785b7225291c6d040f127c1fe3e3823970fa71aa02260d61174d98d5126e484",
+      "windows_x86_64": "849df2a0d6b0a3223b370a391596f1ab5a57b38d1a30459707e0d8863aea39ad"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "goplaces",
+    "blocked_flags": [
+      { "flag": "--api-key" },
+      { "flag": "--api-key-file" },
+      { "flag": "--base-url" },
+      { "flag": "--routes-base-url" },
+      { "flag": "--directions-base-url" }
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "test_metered": true,
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "GOOGLE_PLACES_API_KEY",
+        "label": "API key",
+        "create_url": "https://console.cloud.google.com/apis/credentials",
+        "create_note": "Create credentials, then API key. Under API restrictions, pick Places API (New) and Routes API.",
+        "permissions": {
+          "read_only": ["Places API (New)", "Routes API"]
+        },
+        "placeholder": "AIza...",
+        "hint": "Billing must be on for the project. Google gives a free monthly allowance per API.",
+        "pattern": "^AIza[0-9A-Za-z_-]{35}$"
+      }
+    ],
+    "test_args": ["autocomplete", "coffee", "--limit=1", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Google Places: search places, opening hours, ratings, reviews, photos and directions (read-only).",
+    "recommend_when": "Use to look up real-world places: find restaurants, cafes, shops or venues near somewhere, check opening hours, ratings, reviews, phone numbers and photos, or get directions; read-only. Not for booking tables or rides (Uber).",
+    "capability_tags": ["places", "maps", "restaurants", "hours", "reviews", "directions", "nearby"],
+    "quick_examples": [
+      "goplaces search \"coffee near Shinjuku Station\" --open-now --limit 5 --json",
+      "goplaces details <place_id> --reviews --json",
+      "goplaces directions --from \"Grand Central Terminal\" --to \"Brooklyn Bridge\" --mode transit --json"
+    ],
+    "safety_notes": [
+      "Each call is billed to the member's Google Cloud project after its free monthly allowance: batch lookups and keep --limit small.",
+      "The key and Google's addresses are set by Pill: --api-key, --api-key-file and the --*-base-url flags are blocked."
+    ]
+  },
+  "permissions": {
+    "network": ["places.googleapis.com", "routes.googleapis.com"]
+  }
+}

@@ -1,0 +1,831 @@
+{
+  "spec": 1,
+  "id": "dev.pill.burp-suite",
+  "name": "Burp Suite",
+  "aliases": [
+    "PortSwigger",
+    "Burp Proxy",
+    "Burp Repeater",
+    "web app pentest"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Lets agents use your open Burp Suite, with your approval",
+  "about": "Agents read proxy history and send requests through your own Burp, which asks you first unless you allow it.",
+  "tags": [
+    "security",
+    "pentest",
+    "web",
+    "http",
+    "proxy",
+    "appsec",
+    "dast",
+    "burp",
+    "portswigger",
+    "local"
+  ],
+  "setup_url": "https://portswigger.net/bappstore/9952290f04ed4f628e624d0aa9dccebc",
+  "setup_note": "Needs Burp Suite (Community or Professional, under your own license) open on this machine with PortSwigger's MCP Server extension on 127.0.0.1:9876.",
+  "setup_steps": [
+    {
+      "text": "Install Burp Suite Community or Professional on this machine and open a project.",
+      "url": "https://portswigger.net/burp/releases"
+    },
+    {
+      "text": "In Burp, open Extensions, then BApp Store, and install MCP Server by PortSwigger.",
+      "url": "https://portswigger.net/bappstore/9952290f04ed4f628e624d0aa9dccebc"
+    },
+    {
+      "text": "In Burp's MCP tab keep Enabled on and the server at 127.0.0.1, port 9876. Leave the approval boxes on and 'Enable tools that can edit your config' off."
+    },
+    {
+      "text": "Connect while Burp is open: it lists Burp's tools once and changes nothing."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Burp asks first",
+      "text": "Burp's own approval prompts stay on: it asks you in Burp before an agent sends an HTTP request or reads proxy, WebSocket or Organizer history. Allow a target or history in the MCP tab only if you trust the agent with it."
+    },
+    {
+      "title": "One machine",
+      "text": "It reaches only the Burp open on the machine it is set up on, at 127.0.0.1:9876. If you move Burp's MCP server to another port, agents cannot reach it."
+    }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/sparfenyuk/mcp-proxy",
+  "binary_name": "mcp-proxy",
+  "install": {
+    "strategy": "uv",
+    "version": "0.15.2",
+    "package_spec": "mcp-proxy",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "mcp-proxy",
+    "args": [
+      "--transport=streamablehttp",
+      "http://127.0.0.1:9876/mcp"
+    ],
+    "env_overrides": {
+      "SSE_URL": "",
+      "API_ACCESS_TOKEN": "",
+      "MCP_PROXY_AUTH_TOKEN": ""
+    },
+    "blocked_flags": [
+      {
+        "flag": "-e"
+      },
+      {
+        "flag": "-H"
+      },
+      {
+        "flag": "--a"
+      },
+      {
+        "flag": "--al"
+      },
+      {
+        "flag": "--all"
+      },
+      {
+        "flag": "--allo"
+      },
+      {
+        "flag": "--allow"
+      },
+      {
+        "flag": "--allow-"
+      },
+      {
+        "flag": "--allow-o"
+      },
+      {
+        "flag": "--allow-or"
+      },
+      {
+        "flag": "--allow-ori"
+      },
+      {
+        "flag": "--allow-orig"
+      },
+      {
+        "flag": "--allow-origi"
+      },
+      {
+        "flag": "--allow-origin"
+      },
+      {
+        "flag": "--allowe"
+      },
+      {
+        "flag": "--allowed"
+      },
+      {
+        "flag": "--allowed-"
+      },
+      {
+        "flag": "--allowed-h"
+      },
+      {
+        "flag": "--allowed-ho"
+      },
+      {
+        "flag": "--allowed-hos"
+      },
+      {
+        "flag": "--allowed-host"
+      },
+      {
+        "flag": "--au"
+      },
+      {
+        "flag": "--aut"
+      },
+      {
+        "flag": "--auth"
+      },
+      {
+        "flag": "--auth-"
+      },
+      {
+        "flag": "--auth-b"
+      },
+      {
+        "flag": "--auth-be"
+      },
+      {
+        "flag": "--auth-bea"
+      },
+      {
+        "flag": "--auth-bear"
+      },
+      {
+        "flag": "--auth-beare"
+      },
+      {
+        "flag": "--auth-bearer"
+      },
+      {
+        "flag": "--auth-bearer-"
+      },
+      {
+        "flag": "--auth-bearer-t"
+      },
+      {
+        "flag": "--auth-bearer-to"
+      },
+      {
+        "flag": "--auth-bearer-tok"
+      },
+      {
+        "flag": "--auth-bearer-toke"
+      },
+      {
+        "flag": "--auth-bearer-token"
+      },
+      {
+        "flag": "--c"
+      },
+      {
+        "flag": "--cl"
+      },
+      {
+        "flag": "--cli"
+      },
+      {
+        "flag": "--clie"
+      },
+      {
+        "flag": "--clien"
+      },
+      {
+        "flag": "--client"
+      },
+      {
+        "flag": "--client-"
+      },
+      {
+        "flag": "--client-i"
+      },
+      {
+        "flag": "--client-id"
+      },
+      {
+        "flag": "--client-s"
+      },
+      {
+        "flag": "--client-se"
+      },
+      {
+        "flag": "--client-sec"
+      },
+      {
+        "flag": "--client-secr"
+      },
+      {
+        "flag": "--client-secre"
+      },
+      {
+        "flag": "--client-secret"
+      },
+      {
+        "flag": "--cw"
+      },
+      {
+        "flag": "--cwd"
+      },
+      {
+        "flag": "--di"
+      },
+      {
+        "flag": "--dig"
+      },
+      {
+        "flag": "--dige"
+      },
+      {
+        "flag": "--diges"
+      },
+      {
+        "flag": "--digest"
+      },
+      {
+        "flag": "--e"
+      },
+      {
+        "flag": "--en"
+      },
+      {
+        "flag": "--env"
+      },
+      {
+        "flag": "--ex"
+      },
+      {
+        "flag": "--exp"
+      },
+      {
+        "flag": "--expo"
+      },
+      {
+        "flag": "--expos"
+      },
+      {
+        "flag": "--expose"
+      },
+      {
+        "flag": "--expose-"
+      },
+      {
+        "flag": "--expose-h"
+      },
+      {
+        "flag": "--expose-he"
+      },
+      {
+        "flag": "--expose-hea"
+      },
+      {
+        "flag": "--expose-head"
+      },
+      {
+        "flag": "--expose-heade"
+      },
+      {
+        "flag": "--expose-header"
+      },
+      {
+        "flag": "--hea"
+      },
+      {
+        "flag": "--head"
+      },
+      {
+        "flag": "--heade"
+      },
+      {
+        "flag": "--header"
+      },
+      {
+        "flag": "--headers"
+      },
+      {
+        "flag": "--ho"
+      },
+      {
+        "flag": "--hos"
+      },
+      {
+        "flag": "--host"
+      },
+      {
+        "flag": "--i"
+      },
+      {
+        "flag": "--in"
+      },
+      {
+        "flag": "--ini"
+      },
+      {
+        "flag": "--init"
+      },
+      {
+        "flag": "--initi"
+      },
+      {
+        "flag": "--initia"
+      },
+      {
+        "flag": "--initial"
+      },
+      {
+        "flag": "--initiali"
+      },
+      {
+        "flag": "--initializ"
+      },
+      {
+        "flag": "--initializa"
+      },
+      {
+        "flag": "--initializat"
+      },
+      {
+        "flag": "--initializati"
+      },
+      {
+        "flag": "--initializatio"
+      },
+      {
+        "flag": "--initialization"
+      },
+      {
+        "flag": "--initialization-"
+      },
+      {
+        "flag": "--initialization-t"
+      },
+      {
+        "flag": "--initialization-ti"
+      },
+      {
+        "flag": "--initialization-tim"
+      },
+      {
+        "flag": "--initialization-time"
+      },
+      {
+        "flag": "--initialization-timeo"
+      },
+      {
+        "flag": "--initialization-timeou"
+      },
+      {
+        "flag": "--initialization-timeout"
+      },
+      {
+        "flag": "--n"
+      },
+      {
+        "flag": "--na"
+      },
+      {
+        "flag": "--nam"
+      },
+      {
+        "flag": "--name"
+      },
+      {
+        "flag": "--named"
+      },
+      {
+        "flag": "--named-"
+      },
+      {
+        "flag": "--named-s"
+      },
+      {
+        "flag": "--named-se"
+      },
+      {
+        "flag": "--named-ser"
+      },
+      {
+        "flag": "--named-serv"
+      },
+      {
+        "flag": "--named-serve"
+      },
+      {
+        "flag": "--named-server"
+      },
+      {
+        "flag": "--named-server-"
+      },
+      {
+        "flag": "--named-server-c"
+      },
+      {
+        "flag": "--named-server-co"
+      },
+      {
+        "flag": "--named-server-con"
+      },
+      {
+        "flag": "--named-server-conf"
+      },
+      {
+        "flag": "--named-server-confi"
+      },
+      {
+        "flag": "--named-server-config"
+      },
+      {
+        "flag": "--no-p"
+      },
+      {
+        "flag": "--no-pa"
+      },
+      {
+        "flag": "--no-pas"
+      },
+      {
+        "flag": "--no-pass"
+      },
+      {
+        "flag": "--no-pass-"
+      },
+      {
+        "flag": "--no-pass-e"
+      },
+      {
+        "flag": "--no-pass-en"
+      },
+      {
+        "flag": "--no-pass-env"
+      },
+      {
+        "flag": "--no-pass-envi"
+      },
+      {
+        "flag": "--no-pass-envir"
+      },
+      {
+        "flag": "--no-pass-enviro"
+      },
+      {
+        "flag": "--no-pass-environ"
+      },
+      {
+        "flag": "--no-pass-environm"
+      },
+      {
+        "flag": "--no-pass-environme"
+      },
+      {
+        "flag": "--no-pass-environmen"
+      },
+      {
+        "flag": "--no-pass-environment"
+      },
+      {
+        "flag": "--no-s"
+      },
+      {
+        "flag": "--no-st"
+      },
+      {
+        "flag": "--no-sta"
+      },
+      {
+        "flag": "--no-stat"
+      },
+      {
+        "flag": "--no-state"
+      },
+      {
+        "flag": "--no-statel"
+      },
+      {
+        "flag": "--no-statele"
+      },
+      {
+        "flag": "--no-stateles"
+      },
+      {
+        "flag": "--no-stateless"
+      },
+      {
+        "flag": "--no-v"
+      },
+      {
+        "flag": "--no-ve"
+      },
+      {
+        "flag": "--no-ver"
+      },
+      {
+        "flag": "--no-veri"
+      },
+      {
+        "flag": "--no-verif"
+      },
+      {
+        "flag": "--no-verify"
+      },
+      {
+        "flag": "--no-verify-"
+      },
+      {
+        "flag": "--no-verify-s"
+      },
+      {
+        "flag": "--no-verify-ss"
+      },
+      {
+        "flag": "--no-verify-ssl"
+      },
+      {
+        "flag": "--p"
+      },
+      {
+        "flag": "--pa"
+      },
+      {
+        "flag": "--pas"
+      },
+      {
+        "flag": "--pass"
+      },
+      {
+        "flag": "--pass-"
+      },
+      {
+        "flag": "--pass-e"
+      },
+      {
+        "flag": "--pass-en"
+      },
+      {
+        "flag": "--pass-env"
+      },
+      {
+        "flag": "--pass-envi"
+      },
+      {
+        "flag": "--pass-envir"
+      },
+      {
+        "flag": "--pass-enviro"
+      },
+      {
+        "flag": "--pass-environ"
+      },
+      {
+        "flag": "--pass-environm"
+      },
+      {
+        "flag": "--pass-environme"
+      },
+      {
+        "flag": "--pass-environmen"
+      },
+      {
+        "flag": "--pass-environment"
+      },
+      {
+        "flag": "--passw"
+      },
+      {
+        "flag": "--passwo"
+      },
+      {
+        "flag": "--passwor"
+      },
+      {
+        "flag": "--password"
+      },
+      {
+        "flag": "--po"
+      },
+      {
+        "flag": "--por"
+      },
+      {
+        "flag": "--port"
+      },
+      {
+        "flag": "--s"
+      },
+      {
+        "flag": "--ss"
+      },
+      {
+        "flag": "--sse"
+      },
+      {
+        "flag": "--sse-"
+      },
+      {
+        "flag": "--sse-h"
+      },
+      {
+        "flag": "--sse-ho"
+      },
+      {
+        "flag": "--sse-hos"
+      },
+      {
+        "flag": "--sse-host"
+      },
+      {
+        "flag": "--sse-p"
+      },
+      {
+        "flag": "--sse-po"
+      },
+      {
+        "flag": "--sse-por"
+      },
+      {
+        "flag": "--sse-port"
+      },
+      {
+        "flag": "--st"
+      },
+      {
+        "flag": "--sta"
+      },
+      {
+        "flag": "--stat"
+      },
+      {
+        "flag": "--state"
+      },
+      {
+        "flag": "--statel"
+      },
+      {
+        "flag": "--statele"
+      },
+      {
+        "flag": "--stateles"
+      },
+      {
+        "flag": "--stateless"
+      },
+      {
+        "flag": "--t"
+      },
+      {
+        "flag": "--to"
+      },
+      {
+        "flag": "--tok"
+      },
+      {
+        "flag": "--toke"
+      },
+      {
+        "flag": "--token"
+      },
+      {
+        "flag": "--token-"
+      },
+      {
+        "flag": "--token-u"
+      },
+      {
+        "flag": "--token-ur"
+      },
+      {
+        "flag": "--token-url"
+      },
+      {
+        "flag": "--tr"
+      },
+      {
+        "flag": "--tra"
+      },
+      {
+        "flag": "--tran"
+      },
+      {
+        "flag": "--trans"
+      },
+      {
+        "flag": "--transp"
+      },
+      {
+        "flag": "--transpo"
+      },
+      {
+        "flag": "--transpor"
+      },
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--u"
+      },
+      {
+        "flag": "--us"
+      },
+      {
+        "flag": "--use"
+      },
+      {
+        "flag": "--user"
+      },
+      {
+        "flag": "--usern"
+      },
+      {
+        "flag": "--userna"
+      },
+      {
+        "flag": "--usernam"
+      },
+      {
+        "flag": "--username"
+      },
+      {
+        "flag": "--veri"
+      },
+      {
+        "flag": "--verif"
+      },
+      {
+        "flag": "--verify"
+      },
+      {
+        "flag": "--verify-"
+      },
+      {
+        "flag": "--verify-s"
+      },
+      {
+        "flag": "--verify-ss"
+      },
+      {
+        "flag": "--verify-ssl"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "local_host_only",
+    "per_machine": true,
+    "proxy_allowed": false,
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Burp Suite (MCP): the member's own running Burp: proxy history, Repeater, Intruder, HTTP requests, encoders.",
+    "recommend_when": "Use for authorized web app testing in the member's own Burp Suite: read proxy or scanner history, replay or tweak requests, send to Repeater or Intruder. Burp must be open on their machine. Not for unattended scanning of targets they do not own.",
+    "capability_tags": [
+      "security",
+      "pentest",
+      "web",
+      "http",
+      "proxy",
+      "appsec"
+    ],
+    "quick_examples": [
+      "get_proxy_http_history: the last requests through Burp's proxy (count, offset)",
+      "get_proxy_http_history_regex: history items matching a regex",
+      "send_http1_request: send one raw request to a target (Burp asks the member first)",
+      "create_repeater_tab: put a request in Repeater for the member"
+    ],
+    "safety_notes": [
+      "Only test targets the member is authorized to test; ask which hosts are in scope before sending anything.",
+      "Burp asks the member before each request or history read unless they allowed it: expect a wait, and say what you are about to send.",
+      "Config editing tools stay off unless the member enables them in Burp's MCP tab; never ask them to turn it on to work around a refusal."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "127.0.0.1"
+    ]
+  }
+}

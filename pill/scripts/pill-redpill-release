@@ -1,0 +1,2149 @@
+#!/usr/bin/env bash
+# Ships an internal `redpill` release end to end, signed with the Redpill
+# software key: no YubiKey, no PIN. It never touches `stable`: any other
+# channel, and any version that is not MAJOR.MINOR.PATCH-redpill.N (N from
+# 1), is refused before anything else runs, and so is a version whose
+# MAJOR.MINOR.PATCH is not above pill/Cargo.toml's (0.1.0-redpill.1 sorts
+# below 0.1.0, which nodes would never take). Linux x86_64 is built on the
+# Home Sandbox's release builder (--builder), or built before by Pill's own
+# job_start on a cloud sandbox and given as --dist; macOS only here, on a
+# Mac. R2 alone: no GitHub release, and
+# install.sh stays on stable (Redpill machines get it by the hub's track
+# switch and the node's self-update). Run on a maintainer's machine with
+# pill-release built for it, SSH to the Home Sandbox's host (for a build)
+# and, to publish, R2 keys.
+#
+#   pill/scripts/pill-redpill-release (--version <X.Y.Z-redpill.N> | --next) [options]
+#
+#   --version <v>         the release (a leading v is dropped)
+#   --next                the newest release in --changelog, which must be
+#                         newer than the live channel's (fails when the
+#                         changelog has no entry past it: write it first)
+#   --channel redpill     the only channel this ships; anything else is refused
+#   --changelog <file>    the channel's What's New (pill/changelog/redpill.json).
+#                         It must hold the live release's entry too (the feed
+#                         published replaces the live one whole; sync it from
+#                         channels/redpill-whats-new.json when it does not).
+#                         A file elsewhere that differs from the
+#                         checkout's is used, with a notice to copy it to
+#                         pill/changelog/redpill.json and commit it (the web
+#                         app bundles that one)
+#   --key <file>          the Redpill signing key (PILL_REDPILL_KEY, else
+#                         ~/.ssh/pill-redpill-release). Given (--key or
+#                         PILL_REDPILL_KEY) and not there: refused. The
+#                         default not there, on macOS: the login keychain's
+#                         generic password --keychain-key <service>
+#                         (pill-redpill-release-key), checked for before the
+#                         build and written just before signing to a 0600
+#                         file in a fresh mktemp -d folder, removed however
+#                         the run ends; the key is never printed
+#   --seq <n>             the manifest's seq; else the live channel's + 1 (1
+#                         when there is none yet, a 404), or + 2 for a
+#                         release carrying an older node build (the copy
+#                         carried takes + 1). Never at or below the live
+#                         one; a live manifest with no numeric manifest_seq
+#                         stops the run either way
+#   --node-seq <n>        the seq of the node build a hub-only release
+#                         carries: above the live seq and below the
+#                         release's; else the live seq + 1 (or --seq - 1
+#                         when --seq is given)
+#   --dist <dir>          release files built already (pill-v<v>-<os>-<arch>
+#                         .tar.gz, ...), copied, never written into. Without
+#                         it the build runs on the builder (--builder, from
+#                         this checkout, which must be clean unless
+#                         --allow-dirty): the web app and
+#                         pill/scripts/build-release.sh <v> linux with
+#                         PILL_BUILD_VERSION=<v>, PILL_GIT_SHA=<sha12> and
+#                         PILL_APP_VERSION=<v>+<sha12> (<v> alone with no
+#                         commit), so hub and web app name one version, and
+#                         PILL_RELEASE_MODE=fast (codegen in parallel, a
+#                         reused libkrun; --reproducible for one codegen
+#                         unit and libkrun built clean); the builder's VM is
+#                         deleted however the run ends. The web app it builds
+#                         is booted in headless Chrome before it is packed
+#                         (pill/scripts/app-boot-gate.mjs, on CHROME or Chrome
+#                         for Testing's headless shell): one that does not
+#                         boot stops the build, so it never ships
+#   --builder <b>         where Linux is built (PILL_REDPILL_BUILDER, else
+#                         auto): home, the Home Sandbox's release builder
+#                         (pill/scripts/home-rust: a 16-vCPU VM of its own,
+#                         booted warm from the base pill-redpill-builder,
+#                         which a good build saves again; it waits up to
+#                         PILL_HOME_BUILDER_WAIT_S, 600, for room); auto,
+#                         home with a short wait for room
+#                         (PILL_HOME_BUILDER_AUTO_WAIT_S, 30), failing
+#                         (before anything is built) when its host is not
+#                         configured, does not answer or still has no room.
+#                         Either way, with no Home Sandbox it prints the
+#                         exact job_start call that builds the same Linux
+#                         release on a cloud sandbox (sandbox.pull bringing
+#                         the tarballs back; a hub with Wave 1's job
+#                         parity, 0.1.1-redpill.25 or later) and the
+#                         --dist ... --commit <sha> run that ships it.
+#                         boat, the out-of-band `boat` CLI builder, is
+#                         retired and refused (exit 1) when a build would
+#                         run, by --builder or PILL_REDPILL_BUILDER
+#   --build               with --dry-run, build too
+#   --allow-missing       needs --dry-run (refused without it, exit 2,
+#                         before anything is built): let the dry run's
+#                         build leave out any program it did not build
+#                         (PILL_PACKAGE_ALLOW_MISSING=1, e.g. no libkrun or
+#                         no Cua Driver); a real release ships every one.
+#                         The tarballs checked still need pill, pill-hub
+#                         and pill-node (on Linux pill-shim and
+#                         pill-zoho-cliq and pill-quickbooks too, on macOS
+#                         PillNode.app);
+#                         without it they need Cua Driver (cua/) and the
+#                         Isolated VM's helpers too. The job_start call
+#                         printed without a Home Sandbox builds with none
+#                         left out, whatever this flag: it is shipped
+#   --include-macos       also build the macOS tarball here (macOS only;
+#                         build-release.sh <v> macos, every program), with
+#                         the same PILL_BUILD_VERSION, PILL_GIT_SHA and web
+#                         app (--app-dist <dir>, or with --build the one
+#                         built first on the builder, once, for both). With
+#                         --build the two builds run at once, each one's
+#                         output shown with [linux] or [macos] before it and
+#                         kept in a log folder; either failing stops the
+#                         other and the run. Fast by
+#                         default: this Mac's own arch alone (aarch64 on
+#                         Apple silicon, even under Rosetta; x86_64 on an
+#                         Intel Mac), no universal, codegen in parallel
+#                         (PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=<arch>,
+#                         libkrun reused from PILL_LIBKRUN_CACHE_DIR, else
+#                         ~/.cache/pill-libkrun).
+#                         Nodes take the tarball of their own arch alone, so
+#                         a Mac of the other arch is not offered the release
+#   --all-arches          with --include-macos: aarch64, x86_64 and universal,
+#                         one codegen unit, as a stable release is built
+#   --reproducible        every build one codegen unit, libkrun built clean:
+#                         Linux, and with --include-macos the same as
+#                         --all-arches (the same bytes on every rebuild,
+#                         every arch). The macOS build of either is signed
+#                         ad hoc: a PILL_MACOS_SIGN_IDENTITY naming a
+#                         Developer ID is refused with it or --all-arches
+#                         (that signature carries a time)
+#   --sign-macos          with a fast --include-macos: sign the programs and
+#                         PillNode.app with a Developer ID, the keychain's one
+#                         valid "Developer ID Application" identity unless
+#                         PILL_MACOS_SIGN_IDENTITY names one. A fast build
+#                         with PILL_MACOS_SIGN_IDENTITY set is signed so even
+#                         without it. Either way build-release.sh is given
+#                         PILL_MACOS_SIGN_IDENTITY and PILL_MACOS_SIGN_TIMESTAMP=1
+#                         (a secure timestamp, as notarization needs), so the
+#                         node's app keeps its permissions from one Redpill
+#                         release to the next (a node signed by a team takes
+#                         only a release its signature requirement accepts).
+#                         With notary credentials set (PILL_MACOS_NOTARY_PROFILE,
+#                         or APPLE_API_KEY with APPLE_API_KEY_ID and
+#                         APPLE_API_ISSUER), build-release.sh also notarizes
+#                         and staples PillNode.app before packing it
+#                         (pill/scripts/macos-notarize.sh); unset, it is not
+#   --macos-tarball <f>   a macOS tarball built already, added to the release
+#   --pill-release <bin>  pill-release to run (PILL_RELEASE_BIN, else the one
+#                         on PATH, else pill/target/release/pill-release)
+#   --r2-keychain <svc>   on macOS, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+#                         and R2_ENDPOINT not already set are read from the
+#                         login keychain's generic passwords of that service,
+#                         each under its own name as the account, else under
+#                         access_key_id, secret_access_key and endpoint (as
+#                         pill-r2-releases-mirror keeps them); never printed
+#   --provider-secrets-keychain <svc>
+#                         on macOS, PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET
+#                         (Antigravity's installed-app OAuth client secret,
+#                         built into pill-hub) not already set is read from
+#                         the login keychain's generic password of that
+#                         service (default
+#                         pill-hub-google-antigravity-client-secret), just
+#                         before building; never printed. A build with
+#                         neither fails before anything is built, unless it
+#                         is a dry run or PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
+#                         Pill's own Telegram app, built into pill-node, is
+#                         read from TELEGRAM_APP_CREDS_IN (the vault's
+#                         release:telegram_app_credentials, as JSON) or from
+#                         PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH;
+#                         never printed. A build with none, here
+#                         (--include-macos) or on the builder, fails before
+#                         anything is built, unless it is a dry run or
+#                         PILL_ALLOW_MISSING_PROVIDER_SECRETS=1; one given an
+#                         app that is not whole always fails
+#   --commit <sha>        the commit the manifest names (the checkout's HEAD
+#                         when it builds, and then it must be HEAD)
+#   --releases-base <url> where the channel lives (PILL_RELEASES_BASE, else
+#                         https://releases.pill.dev; https, or http on
+#                         localhost): read for --next and --seq, and the
+#                         manifest's artifact URLs
+#   --interrupts-threads  the release restarts the machines' engines (node,
+#                         gateway or engine code changed): its manifest
+#                         says so, and the hub asks before updating
+#   --no-interrupts-threads
+#                         the release is the hub's alone (hub, web app, CLI,
+#                         docs): connected machines and their threads are
+#                         left running. Neither given: read from what
+#                         changed since the live release's commit (git diff
+#                         <live commit>..<this commit>); the hub's alone
+#                         only when every path is the hub's, record's,
+#                         plugin's, sync's, the sandbox providers', the web app's,
+#                         the plugins', providers', forges', changelog's,
+#                         docs' or e2e's (or a top-level doc); any other
+#                         path interrupts (all of pill-proto, pill-files and
+#                         pill-release, the node, gateway, shim, watchdog,
+#                         upstream crates/, harnesses, packaging, scripts,
+#                         Cargo files, unknown ones). No live manifest, no
+#                         commit in it, one this checkout does not have, a
+#                         dirty tree built (--allow-dirty), or --dist with
+#                         no --commit: interrupts (fail safe)
+#   --node-version <v>    the newest release whose node binaries changed;
+#                         else this version when it interrupts, the live
+#                         manifest's node_version when it does not (its
+#                         version, for a live manifest from before the
+#                         field that did not say it kept threads running).
+#                         A release that keeps threads running and names an
+#                         older build carries that build's manifest,
+#                         re-signed to expire no sooner than it under a seq
+#                         of its own (--node-seq): the copy the live release
+#                         carries when it names the same build
+#                         (<releases-base>/v<live>/node-manifest.json), else
+#                         the build's own (<releases-base>/v<node>/
+#                         manifest.json); a build with none published stops
+#                         the run
+#   --dry-run            validate the changelog, show the release's notes,
+#                         check the key, and with --dist (or --build) sums,
+#                         sign and verify a copy in a temporary folder and show
+#                         what publish would upload. Nothing is uploaded.
+#   --print-next          print the version --next takes, and stop
+#   --harness-smoke-check with --dry-run, check the harness smoke gate too
+#                         (a publish always does; see step 4a below)
+#   --print-job           print the job_start calls that build this release on
+#                         cloud sandboxes (its Linux files; each guest image
+#                         the cache here lacks, a job of its own) and the
+#                         --dist run that ships what they bring back, and
+#                         stop: no key, secret or builder is asked for,
+#                         nothing is built
+#   --skip-vm-image       ship no guest image: nodes keep the image they
+#                         have, and one with none finds none in this release.
+#                         Refused (but in a dry run) unless the live release
+#                         carries both arches' images and nothing the node
+#                         and its guest must agree on changed since its
+#                         commit (vm/image, vm/guest, vm/wire and
+#                         src/vm/image.rs in pill/crates/node, and
+#                         pill/crates/proto/src/vm.rs). Guest images in
+#                         --dist are left out of the release too
+#   --allow-stale-vm-image
+#                         break glass, with --skip-vm-image: ship without
+#                         guest images even so. Isolated VMs may not start on
+#                         updated machines until a release carries them
+#   --rebuild-vm-image    build the guest images on the builder even when
+#                         their inputs are unchanged (the caches skipped)
+#   --skip-cua-check      do not ask GitHub whether a newer Cua Driver is
+#                         upstream (offline, or rate-limited)
+#   --sync-cua            pin the newest upstream Cua Driver first
+#                         (pill/scripts/sync-cua-driver.sh --update
+#                         --require-sigstore: cosign must verify every new
+#                         asset's provenance, and upstream's licence and
+#                         notices must be unchanged). A pin
+#                         that changed stops the run so it is committed and
+#                         built from a clean tree, unless --allow-dirty (then
+#                         it is built as it is). With --dry-run, a check alone
+#                         (the checkout is never written)
+#
+# What it does, in order, stopping at the first failure:
+#   1. pill-release whats-new validate <changelog>, and whats-new render
+#      <changelog> --version <v>: the release has its notes before anything
+#      costly runs; the version above pill/Cargo.toml's. Then whether the
+#      bundled Cua Driver (pill/packaging/cua-driver.json) is the newest
+#      upstream: a notice when it is not, a warning when GitHub cannot say;
+#      neither stops the run (the pinned one ships; --sync-cua bumps it)
+#   2. the live channel (channels/redpill.json): the release must be newer,
+#      and the seq above its seq; the changelog must hold the live release's
+#      entry (else refused: sync it from channels/redpill-whats-new.json),
+#      and a changelog outside the checkout that differs from
+#      pill/changelog/redpill.json gets a notice to copy it there and commit
+#      it, so the web app bundles the same notes
+#   3. the key there, and (to publish) the R2 keys and aws there: checked,
+#      not yet read
+#   4. the build on the builder (and here, --include-macos), unless --dist.
+#      With it the Isolated VM's guest images, aarch64 and x86_64
+#      (PILL_VM_IMAGE_ARCHES), for `pill-node vm image install --release`
+#      and the nodes' own fetch: each keyed by what it is made from
+#      (pill/scripts/vm-image-release.sh key: the image's build, the guest
+#      agent, the protocol, the workspace's Cargo.toml, the node's
+#      Cargo.lock). A key built before is in the cache here
+#      (PILL_VM_IMAGE_CACHE, else ~/.cache/pill-vm-image/<arch>-<key>) and
+#      only re-packed as this version, in seconds; a new one is built on
+#      the builder, after the release's own build and fetched apart from
+#      it, then kept in the cache here and re-packed. The builder's own
+#      cache (kept in the Home Sandbox's warm base, the newest two of each)
+#      skips the build when it has the image, and the kernel's when it has
+#      the kernel (keyed by vm/image/kernel/ alone: vm-image-release.sh
+#      kernel-key), so a change to the guest or the protocol builds the
+#      root alone. A guest image build that fails keeps the release's own
+#      Linux build (its folder is said) and stops the run. With --dist: the
+#      images in it, each checked whole and kept in the cache here when its
+#      source file's image_key is this checkout's key (refused when it is
+#      not, unless --commit's inputs differ from the checkout's), else the
+#      cache's (refused when what they are made from differs between
+#      --commit and this checkout), else the run stops (--build, or
+#      --print-job for the jobs that build them)
+#   4a. (before 4's build when the commit is known then, else before 6;
+#      always before anything is signed; a dry run only
+#      with --harness-smoke-check) the live harness smoke gate: GitHub
+#      Actions (gh run list/download, GH for the gh to run) must hold a
+#      passing pinned .github/workflows/harness-smoke.yml run on the release
+#      commit (the build's HEAD, or --commit with --dist: a publish of --dist
+#      with no --commit is refused), whose harness-smoke-report artifact
+#      names that commit, mode pinned, overall_status pass, every harness in
+#      pill/packaging/harness-pins.json as that commit has it passing, and
+#      that file's sha256. Missing, unfinished, failed, another commit's or
+#      other pins' runs all stop the release, as does a report of any
+#      other shape; a newer failed run beside an older passing one is said.
+#      A build of a dirty tree (--allow-dirty) whose changes touch what the
+#      smoke covers (crates/harness, crates/proto, crates/voice-media,
+#      pill/crates/node, the pins, the installer, Cargo.toml/Cargo.lock,
+#      harness-smoke.yml) is refused, and every --dist tarball's web app must be built as
+#      v<version>+<the commit's 12 hex digits>. The run's per-harness pass
+#      table is kept (PILL_HARNESS_SMOKE_DIR, else ~/.cache/pill-harness-smoke,
+#      v<version>-<sha12>.md) and printed to post on ops/releases
+#   5. every tarball holds pill, pill-hub and pill-node (a Linux one
+#      pill-shim, pill-zoho-cliq and pill-quickbooks too, a macOS one
+#      PillNode.app), and
+#      (but in an --allow-missing dry run) Cua Driver in cua/ and the
+#      Isolated VM's helpers its target packs, with libkrun's and
+#      pill-vm-net's licence and notice files (tarball_helpers), and a web
+#      app built as the version its hub says (app/pill-build.json's
+#      app_version)
+#   6. pill-release sums --dist; sign v<v> --channel redpill --seq <n> --key
+#      <key> --whats-new <changelog> --no-attestation
+#      (--interrupts-threads|--no-interrupts-threads) [--node-version <v>]
+#      [--node-manifest <the older build's manifest, fetched> --node-seq <n>];
+#      verify
+#   7. pill-release publish v<v> --dist --whats-new <changelog>: the files,
+#      the What's New and its signature, then channels/redpill.json, to R2
+#      (a copy of the changelog is signed, so the checkout gains no .sig).
+#      AWS_* are the R2 keys alone for it: a shell's AWS session or profile
+#      is dropped. Credentials are never printed (publish names the files
+#      and the endpoint it copies to).
+#
+# Tests (offline): pill/scripts/tests/pill-redpill-release.sh (GH,
+# PILL_HOME_RUST, PILL_BUILD_RELEASE, CURL, SYSCTL and
+# PILL_REDPILL_CARGO_TOML stand in for the tools, build-release.sh and
+# pill/Cargo.toml; PILL_VM_IMAGE_CACHE and PILL_VM_IMAGE_ARCHES for the
+# guest images' cache and arches). Sourced, this file
+# defines its helpers and runs nothing.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+home_rust="${PILL_HOME_RUST:-$here/home-rust}"
+build_release="${PILL_BUILD_RELEASE:-$here/build-release.sh}"
+cua_sync="${PILL_CUA_SYNC:-$here/sync-cua-driver.sh}"
+cua_pin="${PILL_CUA_MANIFEST:-$repo/pill/packaging/cua-driver.json}"
+curl_bin="${CURL:-curl}"
+# Every read of the releases site names itself: its analytics count this
+# user agent as internal (the publisher checking its own channel), never as a
+# download or an update check.
+curl_ua="pill-ci/1"
+# By its path: a shell under Rosetta may have no /usr/sbin on PATH.
+sysctl_bin="${SYSCTL:-/usr/sbin/sysctl}"
+channel_name=redpill
+version_re='^[0-9]+\.[0-9]+\.[0-9]+-redpill\.[1-9][0-9]*$'
+cargo_toml="${PILL_REDPILL_CARGO_TOML:-$repo/pill/Cargo.toml}"
+vm_tool="$here/vm-image-release.sh"
+vm_cache="${PILL_VM_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-vm-image}"
+vm_arches="${PILL_VM_IMAGE_ARCHES:-aarch64 x86_64}"
+
+die() { echo "pill-redpill-release: $*" >&2; exit 2; }   # how it was asked
+fail() { echo "pill-redpill-release: $*" >&2; exit 1; }  # what happened
+say() { echo "pill-redpill-release: $*" >&2; }
+
+usage() { sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+# --- Helpers (the tests source this file and call them). ---
+
+# A Redpill version, its leading v dropped, or nothing (status 1).
+redpill_version() { # text
+  local v="${1#v}"
+  [[ "$v" =~ $version_re ]] || return 1
+  printf '%s' "$v"
+}
+
+# -1, 0 or 1 as a is below, the same as or above b (both Redpill versions).
+version_cmp() { # a b
+  local a="$1" b="$2" i x y
+  local -a pa pb
+  # X.Y.Z-redpill.N -> X Y Z N
+  IFS=' ' read -r -a pa <<<"$(sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+)-redpill\.([0-9]+)$/\1 \2 \3 \4/' <<<"$a")"
+  IFS=' ' read -r -a pb <<<"$(sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+)-redpill\.([0-9]+)$/\1 \2 \3 \4/' <<<"$b")"
+  for i in 0 1 2 3; do
+    x="${pa[$i]}" y="${pb[$i]}"
+    # Compared as numbers of any length: by length, then as text.
+    x="${x#"${x%%[!0]*}"}" y="${y#"${y%%[!0]*}"}"
+    if [ "${#x}" -ne "${#y}" ]; then
+      if [ "${#x}" -lt "${#y}" ]; then echo -1; else echo 1; fi
+      return 0
+    fi
+    if [[ "$x" < "$y" ]]; then echo -1; return 0; fi
+    if [[ "$x" > "$y" ]]; then echo 1; return 0; fi
+  done
+  echo 0
+}
+
+# -1, 0 or 1 as MAJOR.MINOR.PATCH a is below, the same as or above b (any
+# -pre or +build of either left out).
+core_cmp() { # a b
+  local a="${1%%[-+]*}" b="${2%%[-+]*}" i x y
+  local -a pa pb
+  IFS=. read -r -a pa <<<"$a"
+  IFS=. read -r -a pb <<<"$b"
+  for i in 0 1 2; do
+    x="${pa[$i]:-0}" y="${pb[$i]:-0}"
+    x="${x#"${x%%[!0]*}"}" y="${y#"${y%%[!0]*}"}"
+    if [ "${#x}" -ne "${#y}" ]; then
+      if [ "${#x}" -lt "${#y}" ]; then echo -1; else echo 1; fi
+      return 0
+    fi
+    if [[ "$x" < "$y" ]]; then echo -1; return 0; fi
+    if [[ "$x" > "$y" ]]; then echo 1; return 0; fi
+  done
+  echo 0
+}
+
+# The workspace's version in a Cargo.toml ([workspace.package]), or nothing.
+cargo_version() { # Cargo.toml
+  awk '/^\[/ { sec = $0 } sec == "[workspace.package]" && /^version[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }' "$1"
+}
+
+# Fails unless the Redpill version's MAJOR.MINOR.PATCH is above Cargo's: a
+# pre-release sorts below its own release, so 0.1.0-redpill.1 is older than
+# the 0.1.0 every node already is, and no node would take it.
+check_above_cargo() { # version
+  local cargo
+  cargo="$(cargo_version "$cargo_toml")"
+  [[ "$cargo" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "no [workspace.package] version in $cargo_toml"
+  [ "$(core_cmp "$1" "$cargo")" = 1 ] \
+    || fail "v$1 is not above $cargo (pill/Cargo.toml): $1 sorts below ${cargo%%-*}, so nodes would never take it; use $(core_next "$cargo")-redpill.N"
+}
+
+# The patch release after a version's core (0.1.0 -> 0.1.1).
+core_next() { # version
+  local -a p
+  IFS=. read -r -a p <<<"${1%%[-+]*}"
+  echo "${p[0]}.${p[1]}.$((10#${p[2]} + 1))"
+}
+
+# The live manifest's manifest_seq, digits alone, or a failure: a live
+# manifest that does not say its seq stops the run, given --seq or not.
+live_seq_of() { # manifest-file
+  local seq
+  seq="$(jq -r '.manifest_seq // empty' "$1")"
+  [[ "$seq" =~ ^[0-9]+$ ]] || fail "the live $channel_name manifest's manifest_seq is not a number ('$seq'): nothing is signed over it"
+  echo "$seq"
+}
+
+# Whether the keychain has a generic password (macOS), never reading it.
+keychain_has() { # service [account]
+  command -v security >/dev/null 2>&1 || return 1
+  if [ -n "${2:-}" ]; then security find-generic-password -s "$1" -a "$2" >/dev/null 2>&1
+  else security find-generic-password -s "$1" >/dev/null 2>&1; fi
+}
+
+# What package.sh packs into a tarball of <top> that a build may leave out
+# (PILL_PACKAGE_ALLOW_MISSING=1): Cua Driver in cua/, and the Isolated VM's
+# helpers with the licence and notice files package.sh packs beside them
+# (libkrun's helper, library, LICENSE-libkrun and NOTICE-libkrun where
+# libkrun runs: Linux, Apple silicon; Virtualization.framework's on every
+# Mac; pill-vm-net and LICENSES-pill-vm-net.txt everywhere but Windows).
+# Paths under <top>, one per line; none for another OS (Windows).
+tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
+  case "$1" in
+    *-linux-*) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 \
+      lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
+    *-macos-aarch64 | *-macos-universal) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib \
+      lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
+    *-macos-x86_64) printf '%s\n' cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt ;;
+  esac
+}
+
+# Each release tarball holds pill, pill-hub and pill-node at its top (a
+# Linux one pill-shim, pill-zoho-cliq and pill-quickbooks too, the node's
+# static helpers:
+# --allow-missing or not), and a web app built as
+# <app-version> (app/pill-build.json's app_version). With
+# no <app-version>, every tarball's must be the same, and <version> or
+# <version>+<sha12>. A macOS tarball holds PillNode.app too, laid out as
+# make-macos-node-app.sh makes it (its Info.plist, Contents/MacOS/pill-node,
+# Cua Driver in Contents/Helpers): a Mac node's computer use runs in it.
+# Unless this is an --allow-missing dry run (never a ship: --allow-missing
+# needs --dry-run), each also holds what package.sh packs from a build that
+# may leave it out under PILL_PACKAGE_ALLOW_MISSING=1: Cua Driver in cua/
+# (cua/cua-driver and cua/cua-cursor-theme; cua/ alone says nothing, since
+# package.sh always makes it for Cua Driver's licence) and the Isolated VM's
+# helpers as package.sh lays them out per target (tarball_helpers), so a
+# build that dropped them (a cloud build's tolerated Cua or VM stage, an
+# inherited PILL_PACKAGE_ALLOW_MISSING=1) is never signed.
+# Prints the app version found.
+check_tarballs() { # dist version [app-version]
+  local f top b names said seen=""
+  for f in "$1"/pill-v"$2"-*.tar.gz; do
+    [ -f "$f" ] || continue
+    top="$(basename "$f" .tar.gz)"
+    names="$(tar -tzf "$f" 2>/dev/null | sed 's#^\./##')" || fail "$(basename "$f") is not a readable tarball"
+    for b in pill pill-hub pill-node; do
+      grep -qxE "$top/$b(\.exe)?" <<<"$names" || fail "$(basename "$f") has no $b: a release always carries pill, pill-hub and pill-node (--allow-missing or not)"
+    done
+    case "$top" in *-linux-*)
+      for b in pill-shim pill-zoho-cliq pill-quickbooks; do
+        grep -qxF "$top/$b" <<<"$names" || fail "$(basename "$f") has no $b: a Linux release carries the node's static pill-shim, pill-zoho-cliq and pill-quickbooks too (--allow-missing or not)"
+      done ;;
+    esac
+    case "$top" in *-macos-*)
+      for b in Info.plist MacOS/pill-node Helpers/cua-driver Helpers/cua-cursor-theme; do
+        grep -qxF "$top/PillNode.app/Contents/$b" <<<"$names" || fail "$(basename "$f") has no PillNode.app/Contents/$b: a macOS release carries the node's own app (pill/scripts/make-macos-node-app.sh)"
+      done ;;
+    esac
+    if [ "${allow_missing:-0}" != 1 ]; then
+      for b in $(tarball_helpers "$top"); do
+        grep -qxF "$top/$b" <<<"$names" || fail "$(basename "$f") has no $b: a release carries Cua Driver (cua/) and the Isolated VM's helpers its build may leave out (pill/scripts/package.sh); a build that left them out (PILL_PACKAGE_ALLOW_MISSING=1) is a dry run's alone (--allow-missing --dry-run)"
+      done
+    fi
+    said="$(tar -xzOf "$f" "$top/app/pill-build.json" 2>/dev/null | jq -r '.app_version // empty' 2>/dev/null || true)"
+    [ -n "$said" ] || fail "$(basename "$f")'s web app does not say the version it was built as (app/pill-build.json app_version)"
+    if [ -n "${3:-}" ]; then
+      [ "$said" = "$3" ] || fail "$(basename "$f")'s web app is built as $said, its hub says $3: every page would be offered a reload"
+    else
+      [[ "$said" =~ ^${2//./[.]}(\+[0-9a-f]{12})?$ ]] || fail "$(basename "$f")'s web app is built as $said, not v$2"
+      [ -z "$seen" ] || [ "$said" = "$seen" ] || fail "the tarballs' web apps are built as $seen and $said: one release, one version"
+    fi
+    seen="$said"
+  done
+  [ -n "$seen" ] || fail "no release tarball of v$2 to check"
+  echo "$seen"
+}
+
+# The newest Redpill version among the lines read, or nothing.
+highest_version() {
+  local best="" v
+  while IFS= read -r v; do
+    v="$(redpill_version "$v")" || continue
+    if [ -z "$best" ] || [ "$(version_cmp "$v" "$best")" = 1 ]; then best="$v"; fi
+  done
+  printf '%s' "$best"
+}
+
+# The changelog's channel, and its release versions one per line.
+changelog_channel() { jq -r '.channel // empty' "$1"; }
+changelog_versions() { jq -r '.releases[]?.version // empty' "$1"; }
+
+# Whether the changelog has an entry for the version (v or not).
+changelog_has() { # file version
+  changelog_versions "$1" | sed 's/^v//' | grep -qxF "$2"
+}
+
+# The live channel file into <out>: prints `found` or `none` (a 404, the
+# first Redpill release); anything else fails.
+fetch_live() { # base out
+  local code
+  code="$("$curl_bin" -sS -A "$curl_ua" --max-time 20 -o "$2" -w '%{http_code}' "$1/channels/$channel_name.json")" \
+    || fail "could not read $1/channels/$channel_name.json"
+  case "$code" in
+    200)
+      [ "$(jq -r '.channel // empty' "$2" 2>/dev/null)" = "$channel_name" ] \
+        || fail "$1/channels/$channel_name.json is not a $channel_name manifest"
+      echo found
+      ;;
+    404) echo none ;;
+    *) fail "$1/channels/$channel_name.json answered HTTP $code" ;;
+  esac
+}
+
+# A signed manifest of the node build <version> into <dir> (manifest.json
+# and manifest.json.sig): <url> and <url>.sig. For a hub-only release naming
+# that build to carry, re-signed (pill-release sign --node-manifest):
+# expired or not, it is signed again to expire with the new release. Prints
+# `found`, or `none` for a 404 when <missing-ok> is 1; else a build with no
+# manifest there stops the run: no release can then keep threads running on
+# it.
+fetch_build_manifest() { # url version dir missing-ok
+  local suffix code
+  mkdir -p "$3"
+  for suffix in "" .sig; do
+    code="$("$curl_bin" -sS -A "$curl_ua" --max-time 20 -o "$3/manifest.json$suffix" -w '%{http_code}' "$1$suffix")" \
+      || fail "could not read $1$suffix"
+    if [ "$code" = 404 ] && [ "$4" = 1 ]; then
+      echo none
+      return 0
+    fi
+    [ "$code" = 200 ] \
+      || fail "$1$suffix answered HTTP $code: the node build v$2 this hub-only release names cannot be carried; release with --interrupts-threads (or --node-version of a build that is published)"
+  done
+  [ "$(jq -r '.version // empty' "$3/manifest.json" 2>/dev/null)" = "$2" ] \
+    || fail "$1 is not v$2's manifest"
+  echo found
+}
+
+# The seqs of a hub-only release carrying an older node build, and of the
+# copy it carries: `<release-seq> <node-seq>`, the copy's above the live
+# seq and below the release's (pill-release sign --node-seq). <seq-given>
+# is 1 when --seq was given; else <seq> was the live seq + 1, and the copy
+# takes that one and the release the next. <node-seq> is --node-seq, or
+# empty (the release's less one when --seq was given).
+carry_seqs() { # live-seq-or-empty seq seq-given node-seq
+  local live="${1:-0}" seq="$2" node="$4"
+  if [ "$3" = 0 ]; then
+    [ -n "$node" ] || node=$((live + 1))
+    [ "$node" -lt "$seq" ] || seq=$((node + 1))
+  fi
+  [ -n "$node" ] || node=$((seq - 1))
+  [ "$node" -gt "$live" ] \
+    || die "the node build carried is signed under a seq above the live seq $live and below the release's $seq: $node is not (give --seq at least two above the live seq, or --node-seq between)"
+  [ "$node" -lt "$seq" ] || die "--node-seq $node is not below the release's seq $seq"
+  echo "$seq $node"
+}
+
+# The next seq after a live manifest (1 with none).
+next_seq() { # live-state manifest-file
+  local seq
+  if [ "$1" != found ]; then echo 1; return 0; fi
+  seq="$(live_seq_of "$2")" || exit 1
+  echo $((seq + 1))
+}
+
+# What --next takes: the changelog's newest release, which must be past the
+# live one. Fails closed: no entry newer than what is live is no release.
+next_version() { # changelog live-version-or-empty
+  local newest
+  newest="$(changelog_versions "$1" | highest_version)"
+  [ -n "$newest" ] || fail "$1 has no MAJOR.MINOR.PATCH-redpill.N release: write the next one's What's New first"
+  if [ -n "$2" ] && [ "$(version_cmp "$newest" "$2")" != 1 ]; then
+    fail "$1's newest release, $newest, is not past the live $2: write the next one's What's New first"
+  fi
+  printf '%s' "$newest"
+}
+
+# A file of the keychain's generic password <service> (macOS), never
+# printed: as it is (an OpenSSH key), or decoded when the keychain gives it
+# as hex or base64.
+keychain_secret_to() { # service out-file
+  local raw
+  command -v security >/dev/null 2>&1 || return 1
+  raw="$(security find-generic-password -s "$1" -w 2>/dev/null)" || return 1
+  [ -n "$raw" ] || return 1
+  (
+    umask 077
+    case "$raw" in
+      *"-----BEGIN "*) printf '%s\n' "$raw" >"$2" ;;
+      *)
+        if [[ "$raw" =~ ^([0-9a-fA-F][0-9a-fA-F])+$ ]]; then
+          printf '%s' "$raw" | xxd -r -p >"$2"
+        else
+          printf '%s' "$raw" | base64 -d >"$2" 2>/dev/null || printf '%s' "$raw" | base64 -D >"$2"
+        fi
+        ;;
+    esac
+  )
+  chmod 0600 "$2"
+  grep -q -- "-----BEGIN " "$2" || { rm -f "$2"; return 1; }
+}
+
+# A Mac's own arch, as a release names it: aarch64 on Apple silicon, read
+# from the hardware (hw.optional.arm64 is 1) so a shell under Rosetta, whose
+# uname -m says x86_64, still builds for the Mac it is on; else uname -m's.
+# Nothing (status 1) for anything else.
+host_mac_arch() { # uname-m hw.optional.arm64
+  if [ "${2:-}" = 1 ]; then echo aarch64; return 0; fi
+  case "$1" in
+    arm64 | aarch64) echo aarch64 ;;
+    x86_64) echo x86_64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# hw.optional.arm64 as the hardware says it (1 on Apple silicon, under
+# Rosetta too); nothing where it is not there.
+host_arm64() {
+  "$sysctl_bin" -n hw.optional.arm64 2>/dev/null || true
+}
+
+# The macOS tarballs' arches a build gives: every arch and universal for a
+# reproducible one (1), this Mac's alone for a fast one (0).
+macos_arches_for() { # reproducible host-arch
+  if [ "$1" = 1 ]; then echo "aarch64 x86_64 universal"; else echo "$2"; fi
+}
+
+# Fails unless the macOS tarballs of <version> in <dir> are exactly those of
+# the arches named: none missing, none more (a manifest names what was
+# meant to be built, nothing else). <what> names the folder in the message.
+check_macos_dist() { # what dir version arches...
+  local what="$1" dir="$2" v="$3" a f base want got=""
+  shift 3
+  want=" $* "
+  for a in "$@"; do
+    [ -f "$dir/pill-v$v-macos-$a.tar.gz" ] || fail "$what gave no pill-v$v-macos-$a.tar.gz"
+  done
+  for f in "$dir"/pill-v"$v"-macos-*.tar.gz; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f" .tar.gz)"
+    a="${base#pill-v"$v"-macos-}"
+    case "$want" in *" $a "*) ;; *) fail "$what gave $(basename "$f"), which this build is not of (macOS: $*)" ;; esac
+    got="$got $a"
+  done
+  [ -n "$got" ] || fail "$what gave no tarball"
+}
+
+# The keychain account an R2 variable is under (macOS): its own name
+# (R2_ACCESS_KEY_ID), else its lower-case alias without R2_ (access_key_id).
+# Each is looked up by exact service and account, never read, never listed.
+r2_alias() { printf '%s' "${1#R2_}" | tr '[:upper:]' '[:lower:]'; }
+r2_keychain_account() { # service var
+  local a
+  for a in "$2" "$(r2_alias "$2")"; do
+    if keychain_has "$1" "$a"; then printf '%s' "$a"; return 0; fi
+  done
+  return 1
+}
+
+# The keychain's valid "Developer ID Application" identities, one per line
+# as "<SHA-1> <name>", each SHA-1 once (the same certificate may be in more
+# than one keychain).
+macos_developer_ids() {
+  local out
+  out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]][[:space:]]*\([0-9A-Fa-f]\{40\}\)[[:space:]][[:space:]]*"\(Developer ID Application: [^"]*\)".*$/\1 \2/p' <<<"$out" \
+    | awk '!seen[toupper($1)]++'
+}
+
+# Whether a changed path is the hub's alone: code and files no machine's
+# node, gateway, shim or watchdog builds or reads (the hub, the record,
+# the CLI in pill-plugin, sync, the sandbox providers and their SDK, the web
+# app, the plugins, providers and forges the hub serves, the changelog,
+# docs, e2e tests, and the top-level docs). A list of what is the hub's,
+# so anything else, a path new since, counts as the machines' (fail safe).
+hub_only_path() { # path
+  case "$1" in
+    pill/crates/hub/* | pill/crates/record/* | pill/crates/plugin/* | pill/crates/sync/*) return 0 ;;
+    pill/crates/sandbox-sdk/* | pill/crates/sandbox-boat/* | pill/crates/sandbox-instabox/* | pill/crates/sandbox-daytona/* | pill/crates/sandbox-e2b/* | pill/crates/sandbox-boxd/* | pill/crates/sandbox-sprites/* | pill/crates/sandbox-modal/* | pill/crates/sandbox-blaxel/* | pill/crates/sandbox-morph/*) return 0 ;;
+    pill/client/* | pill/plugins/* | pill/providers/* | pill/forges/* | pill/changelog/* | pill/docs/* | pill/e2e/*) return 0 ;;
+    pill/README.md | README.md | CONTRIBUTING.md | SECURITY.md | LICENSE | NOTICE | THIRD_PARTY_NOTICES.md | assets/*) return 0 ;;
+  esac
+  return 1
+}
+
+# What changed from <from> to <to> in <repo>: `hub` when only paths that
+# are the hub's alone changed, `node` when any other did, `unknown` when
+# <from> is empty or not in this history. Renames are not followed: a file
+# moved out of a machine's code shows its old path as well as its new one.
+change_scope() { # repo from to
+  local repo="$1" from="$2" to="$3" names path
+  [ -n "$from" ] || { echo unknown; return 0; }
+  git -C "$repo" rev-parse --verify --quiet "$from^{commit}" >/dev/null 2>&1 || { echo unknown; return 0; }
+  git -C "$repo" rev-parse --verify --quiet "$to^{commit}" >/dev/null 2>&1 || { echo unknown; return 0; }
+  names="$(git -C "$repo" diff --no-renames --name-only "$from" "$to" 2>/dev/null)" || { echo unknown; return 0; }
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    hub_only_path "$path" || { echo node; return 0; }
+  done <<<"$names"
+  echo hub
+}
+
+# Whether this release interrupts threads, and its node_version: two
+# words, `interrupts|keeps <node-version-or-->`. <flag> is `on`, `off` or
+# empty (read from the diff); <node> a --node-version given, or empty.
+release_impact() { # repo live-file-or-empty to version flag node
+  local repo="$1" live="$2" to="$3" version="$4" flag="$5" node="$6" from="" scope interrupts live_node=""
+  if [ -n "$live" ] && [ -f "$live" ]; then
+    from="$(jq -r '.commit // empty' "$live" 2>/dev/null || true)"
+    # A live manifest from before node_version that did not say it kept
+    # threads running was itself read as interrupting: its version is the
+    # floor the nodes must reach.
+    live_node="$(jq -r '.node_version // (if .interrupts_threads == false then empty else (.version // empty) end)' "$live" 2>/dev/null || true)"
+  fi
+  case "$flag" in
+    on) interrupts=1 ;;
+    off) interrupts=0 ;;
+    *)
+      scope="$(change_scope "$repo" "$from" "$to")"
+      if [ "$scope" = hub ]; then interrupts=0; else interrupts=1; fi
+      ;;
+  esac
+  if [ -z "$node" ]; then
+    if [ "$interrupts" = 1 ]; then node="$version"; else node="$live_node"; fi
+  fi
+  if [ "$interrupts" = 1 ]; then printf 'interrupts %s\n' "${node:--}"; else printf 'keeps %s\n' "${node:--}"; fi
+}
+
+# Whether what changed since the live release's commit is what was built:
+# not when a dirty tree was built (--allow-dirty), nor files that came with
+# --dist and no --commit (built from a commit nobody named).
+diff_is_built() { # allow-dirty dirty dist commit-given
+  [ "$1" = 1 ] && [ "$2" = 1 ] && return 1
+  [ -n "$3" ] && [ "$4" = 0 ] && return 1
+  return 0
+}
+
+# Where an arch's guest image comes from for a release: `dist` (--dist
+# brought both its files), `cache` (its parts are in the cache here, and
+# not --rebuild-vm-image), `build` (the builder builds it), or a failure.
+vm_image_source() { # arch key dist-dir-or-empty version build rebuild
+  local a="$1" k="$2" d="$3" v="$4" b="$5" r="$6"
+  if [ -n "$d" ] && [ -f "$d/pill-vm-image-v$v-linux-$a.tar.gz" ] && [ -f "$d/pill-vm-source-v$v-linux-$a.json" ]; then
+    echo dist
+  elif [ "$r" = 0 ] && bash "$vm_tool" parts-ok "$vm_cache/$a-$k" "$a" 2>/dev/null; then
+    echo cache
+  elif [ "$b" = 1 ]; then
+    echo build
+  else
+    fail "no $a guest image for v$v: --dist has none, and none of its inputs ($k) is in $vm_cache; build it (--build), or with the job_start calls --print-job prints, and ship what they bring back (--dist)"
+  fi
+}
+
+# What a node and its guest image must agree on: the image's build, the guest
+# agent, the wire they speak and the protocol under it (proto's vm.rs), and
+# the node's reading of an image (image.rs). Each is there: the tests check.
+vm_agreed_paths="pill/crates/proto/src/vm.rs pill/crates/node/vm/image pill/crates/node/vm/guest pill/crates/node/vm/wire pill/crates/node/src/vm/image.rs"
+
+# Why a release may not ship without guest images (--skip-vm-image), or
+# nothing when it may: nodes would keep the live release's, so it must carry
+# both arches', and nothing of vm_agreed_paths may have changed since its
+# commit (nor be uncommitted, when <dirty> is 1). Fails closed: what cannot
+# be read is a problem. Runs inside $(...), where bash drops -e: every
+# status is checked by hand.
+skip_vm_problem() { # repo live-state live-file to dirty
+  local repo="$1" live="$3" to="$4" a from names
+  [ "$2" = found ] || { echo "there is no live $channel_name release whose guest images machines could keep"; return; }
+  for a in aarch64 x86_64; do
+    jq -e --arg a "$a" 'any(.artifacts[]?; .kind == "vm-image" and .os == "linux" and .arch == $a)' "$live" >/dev/null 2>&1 \
+      || { echo "the live $channel_name release carries no $a guest image (vm-image) either"; return; }
+  done
+  from="$(jq -r '.commit // empty' "$live" 2>/dev/null)" || from=""
+  if [[ ! "$from" =~ ^[0-9a-f]{7,40}$ ]] || ! git -C "$repo" rev-parse --verify --quiet "$from^{commit}" >/dev/null 2>&1; then
+    echo "whether the guest image changed cannot be told: the live release's commit (${from:-none named}) is not in this checkout"
+    return
+  fi
+  # shellcheck disable=SC2086 # one path a word
+  names="$(git -C "$repo" diff --no-renames --name-only "$from" "$to" -- $vm_agreed_paths 2>/dev/null)" \
+    || { echo "whether the guest image changed cannot be told: git diff $from $to failed"; return; }
+  if [ -z "$names" ] && [ "$5" = 1 ]; then
+    # shellcheck disable=SC2086 # one path a word
+    names="$(git -C "$repo" status --porcelain=v1 --untracked-files=all -- $vm_agreed_paths 2>/dev/null)" \
+      || { echo "whether the guest image changed cannot be told: git status failed"; return; }
+    names="$(cut -c4- <<<"$names")"
+  fi
+  [ -z "$names" ] || echo "what the node and its guest image must agree on changed since the live release (${from:0:12}): $(paste -sd, - <<<"$names")"
+}
+
+# What guest images are made from that differs between <commit> and the
+# checkout as it is on disk, comma-separated, or nothing: the cache is keyed
+# by the checkout, so where they differ its image is not the commit's.
+vm_inputs_moved() { # repo commit
+  local repo="$1" paths names new
+  paths="$(bash "$vm_tool" key-paths)" || { echo "unknown (vm-image-release.sh key-paths failed)"; return; }
+  # shellcheck disable=SC2086 # one path a word
+  names="$(git -C "$repo" diff --no-renames --name-only "$2" -- $paths 2>/dev/null)" \
+    && new="$(git -C "$repo" ls-files -o --exclude-standard -- $paths 2>/dev/null)" \
+    || { echo "unknown (git failed)"; return; }
+  printf '%s\n%s\n' "$names" "$new" | sed '/^$/d' | paste -sd, -
+}
+
+# Keeps an arch's newest two guest images in the cache (the one just used
+# among them), and removes the rest.
+vm_cache_prune() { # arch key
+  local d
+  # shellcheck disable=SC2012 # names this script made: no newlines
+  { ls -1dt "$vm_cache/$1-"* 2>/dev/null || true; } | { grep -v '\.part$' || true; } | { grep -vxF "$vm_cache/$1-$2" || true; } | tail -n +2 \
+    | while IFS= read -r d; do rm -rf "$d"; done
+}
+
+# --- The live harness smoke gate (.github/workflows/harness-smoke.yml). ---
+# A release ships only a commit whose pinned smoke run on GitHub Actions
+# passed: every harness in pill/packaging/harness-pins.json (as that commit
+# has it) driven live, the run's report naming the commit and the pins'
+# sha256. GH (default gh) asks GitHub; PILL_HARNESS_SMOKE_GIT is the checkout
+# the pins are read from (this one); PILL_HARNESS_SMOKE_DIR keeps each
+# release's pass table (~/.cache/pill-harness-smoke). The repository and the
+# workflow are fixed: no setting points the gate at another one.
+gh_bin="${GH:-gh}"
+smoke_repo=pill-tech/pill
+smoke_workflow=harness-smoke.yml
+smoke_artifact=harness-smoke-report
+smoke_git="${PILL_HARNESS_SMOKE_GIT:-$repo}"
+smoke_dir="${PILL_HARNESS_SMOKE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-harness-smoke}"
+
+sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+
+# Why a report does not pass for <sha> and <pins>, or nothing when it does.
+# Fails closed: a report that is not the shape below (JSON, string commit,
+# mode, pins_sha256, contracts and overall_status, harnesses an object of
+# objects each with a string status), or any jq that fails reading it, is a
+# problem, as are offline contracts that did not pass. Runs
+# inside $(...), where bash drops -e: every jq's status is checked by hand
+# and its output kept before anything else reads it.
+smoke_report_problem() { # report.json sha pins-file
+  local report="$1" sha="$2" pins="$3" want got missing extra
+  jq -e '
+    type == "object"
+    and (.commit | type) == "string"
+    and (.mode | type) == "string"
+    and (.pins_sha256 | type) == "string"
+    and (.overall_status | type) == "string"
+    and (.contracts | type) == "string"
+    and (.harnesses | type) == "object"
+    and all(.harnesses[]; type == "object" and (.status | type) == "string")
+  ' "$report" >/dev/null 2>&1 || {
+    echo "its report is not a harness smoke report (JSON with string commit, mode, pins_sha256, contracts and overall_status, and a harnesses object of objects each with a string status)"
+    return
+  }
+  got="$(jq -r '.commit' "$report")" || { echo "its report's commit cannot be read"; return; }
+  [ "$got" = "$sha" ] || { echo "its report names commit $got, not $sha"; return; }
+  got="$(jq -r '.mode' "$report")" || { echo "its report's mode cannot be read"; return; }
+  [ "$got" = pinned ] || { echo "it ran the $got harnesses, not the pinned ones"; return; }
+  want="$(sha256_of "$pins")" && [ -n "$want" ] || { echo "the pins at $sha cannot be digested"; return; }
+  got="$(jq -r '.pins_sha256' "$report")" || { echo "its report's pins_sha256 cannot be read"; return; }
+  [ "$got" = "$want" ] || { echo "its pins_sha256 $got is not pill/packaging/harness-pins.json's at $sha ($want)"; return; }
+  got="$(jq -r '.contracts' "$report")" || { echo "its report's contracts cannot be read"; return; }
+  [ "$got" = pass ] || { echo "its offline contracts (harness_contracts) are $got, not pass"; return; }
+  got="$(jq -r '.overall_status' "$report")" || { echo "its report's overall_status cannot be read"; return; }
+  [ "$got" = pass ] || { echo "its overall_status is $got"; return; }
+  missing="$(jq -r --slurpfile r "$report" '.harnesses | keys[] as $h | select(($r[0].harnesses[$h].status // "missing") != "pass") | "\($h): \($r[0].harnesses[$h].status // "missing")"' "$pins")" \
+    || { echo "its harnesses cannot be checked against the pins at $sha"; return; }
+  [ -z "$missing" ] || { echo "not every harness passed ($(paste -sd, - <<<"$missing"))"; return; }
+  extra="$(jq -r --slurpfile p "$pins" '.harnesses | keys[] | select(($p[0].harnesses[.] // null) == null)' "$report")" \
+    || { echo "its harnesses cannot be checked against the pins at $sha"; return; }
+  [ -z "$extra" ] || echo "it reports harnesses the pins do not list ($(paste -sd, - <<<"$extra"))"
+}
+
+# Checks the gate for <sha> (a full commit of $smoke_git) and keeps the
+# run's pass table as <dir>/v<version>-<sha12>.md, printing where. Exits 1,
+# saying how to get a green run, when there is none.
+harness_smoke_gate() { # sha version work-dir
+  local sha="$1" version="$2" work="$3" pins runs n id url problem="" first_problem="" d table out newer
+  local fix="run .github/workflows/harness-smoke.yml (mode pinned) on $sha and wait for it to pass: gh workflow run $smoke_workflow --repo $smoke_repo --ref <the branch at $sha> -f mode=pinned"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "harness smoke gate: $sha is not a full commit"
+  mkdir -p "$work/smoke"
+  pins="$work/smoke/harness-pins.json"
+  git -C "$smoke_git" show "$sha:pill/packaging/harness-pins.json" >"$pins" 2>/dev/null \
+    || fail "harness smoke gate: $sha has no pill/packaging/harness-pins.json in $smoke_git: a release needs a commit the gate covers"
+  jq -e '.harnesses | length > 0' "$pins" >/dev/null 2>&1 || fail "harness smoke gate: pill/packaging/harness-pins.json at $sha lists no harness"
+  runs="$work/smoke/runs.json"
+  "$gh_bin" run list --repo "$smoke_repo" --workflow "$smoke_workflow" --commit "$sha" --limit 50 \
+    --json databaseId,headSha,status,conclusion,event,url >"$runs" 2>"$work/smoke/gh.err" \
+    || fail "harness smoke gate: could not ask GitHub for $smoke_workflow runs on $sha ($(tail -n 1 "$work/smoke/gh.err")); gh must be signed in"
+  jq -e 'type == "array"' "$runs" >/dev/null 2>&1 || fail "harness smoke gate: GitHub's run list is not a JSON array"
+  n="$(jq --arg s "$sha" '[.[] | select(.headSha == $s)] | length' "$runs")"
+  [ "$n" -gt 0 ] || fail "harness smoke gate: no $smoke_workflow run on $sha: $fix"
+  for id in $(jq -r --arg s "$sha" '[.[] | select(.headSha == $s and .status == "completed" and .conclusion == "success")] | sort_by(-.databaseId) | .[].databaseId' "$runs"); do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    d="$work/smoke/run-$id"
+    rm -rf "$d"
+    mkdir -p "$d"
+    if ! "$gh_bin" run download "$id" --repo "$smoke_repo" --name "$smoke_artifact" --dir "$d" >/dev/null 2>"$work/smoke/gh.err"; then
+      problem="run $id has no $smoke_artifact artifact"
+    elif [ ! -f "$d/report.json" ] || [ ! -f "$d/pass-table.md" ]; then
+      problem="run $id's $smoke_artifact holds no report.json and pass-table.md"
+    else
+      problem="$(smoke_report_problem "$d/report.json" "$sha" "$pins")"
+      [ -z "$problem" ] || problem="run $id: $problem"
+    fi
+    if [ -z "$problem" ]; then
+      url="$(jq -r --argjson i "$id" '.[] | select(.databaseId == $i) | .url // empty' "$runs")"
+      mkdir -p "$smoke_dir"
+      out="$smoke_dir/v$version-${sha:0:12}.md"
+      table="$d/pass-table.md"
+      cp "$table" "$out"
+      echo "harness smoke: passed on ${sha:0:12} (run $id${url:+, $url}), pins sha256 $(sha256_of "$pins" | cut -c1-12), $(jq '.harnesses | length' "$pins") harnesses"
+      newer="$(jq -r --arg s "$sha" --argjson i "$id" '[.[] | select(.headSha == $s and .databaseId > $i and .status == "completed" and .conclusion != "success") | "run \(.databaseId) (\(.conclusion // "unknown"))"] | join(", ")' "$runs")" || newer="unknown (the run list cannot be read)"
+      [ -z "$newer" ] || echo "harness smoke: warning: a newer $smoke_workflow run on ${sha:0:12} did not pass: $newer; run $id, the newest passing one, is the one accepted" >&2
+      echo "harness smoke: pass table kept at $out; post it on ops/releases with v$version:"
+      echo "----- ops/releases: v$version harness smoke -----"
+      cat "$out"
+      echo "----- end -----"
+      return 0
+    fi
+    [ -n "$first_problem" ] || first_problem="$problem"
+  done
+  [ -z "$first_problem" ] || fail "harness smoke gate: no passing run on $sha: $first_problem; $fix"
+  if [ "$(jq --arg s "$sha" '[.[] | select(.headSha == $s and .status != "completed")] | length' "$runs")" -gt 0 ]; then
+    fail "harness smoke gate: the $smoke_workflow run on $sha has not finished: wait for it to pass, then release again"
+  fi
+  fail "harness smoke gate: the $smoke_workflow run on $sha failed ($(jq -r --arg s "$sha" '[.[] | select(.headSha == $s) | .conclusion // "unknown"] | unique | join(", ")' "$runs")): fix it, or $fix"
+}
+
+# Pill's own Telegram app (its api_id and api_hash), which pill-node is built
+# with: PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH, both exported or both
+# unset. Read from TELEGRAM_APP_CREDS_IN, a neutral name job_start takes, which
+# holds the vault's own JSON ({"v":1,"kind":"custom","fields":{"api_id":...,
+# "api_hash":...}}) and is dropped at once; else those two as they are. One
+# given that is not whole fails; it is never printed, nor given to jq or
+# python3 as an argument. Run here and, written out by build_script, on the
+# builder: there the values are in the script itself, as Antigravity's secret
+# is, which home-rust passes to `bash -c`, so both are in that script's
+# arguments on this machine and the builder while it runs.
+telegram_app_env() {
+  local creds="${TELEGRAM_APP_CREDS_IN:-}" id="${PILL_TELEGRAM_API_ID:-}" hash="${PILL_TELEGRAM_API_HASH:-}" pair="" from="PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH"
+  unset TELEGRAM_APP_CREDS_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+  if [ -n "$creds" ]; then
+    from=TELEGRAM_APP_CREDS_IN
+    if command -v jq >/dev/null 2>&1; then
+      pair="$(printf '%s' "$creds" | jq -r '.fields | "\(.api_id) \(.api_hash)"' 2>/dev/null)" || pair=""
+    else
+      pair="$(printf '%s' "$creds" | python3 -I -c 'import json, sys; f = json.load(sys.stdin)["fields"]; print(f["api_id"], f["api_hash"])' 2>/dev/null)" || pair=""
+    fi
+    id="${pair%% *}" hash="${pair#* }"
+  elif [ -z "$id$hash" ]; then
+    return 0
+  fi
+  if [[ ! "$id" =~ ^[0-9]{3,12}$ || ! "$hash" =~ ^[0-9a-f]{32}$ ]]; then
+    echo "pill-redpill-release: Pill's Telegram app is not whole in $from: an api_id of 3 to 12 digits and an api_hash of 32 lower-case hex digits; nothing was built" >&2
+    return 1
+  fi
+  export PILL_TELEGRAM_API_ID="$id" PILL_TELEGRAM_API_HASH="$hash"
+}
+
+# What runs in pill/ on the builder, which has no git (the commit is the one
+# read here). step: app (the web app alone, packed for this Mac), linux (the
+# release, from the web app built before), all, or vm (the guest images
+# vm_need names, after the release's build and apart from it; with vm_ship=1,
+# the job_start recipe's, each packed as this version into ship/dist too).
+build_script() { # step
+  printf 'step=%q; ver=%q; sha=%q; app=%q; epoch=%q; allow_missing=%q; out=%q; mode=%q; vm_need=%q; vm_keys=%q; vm_rebuild=%q; vm_ship=%q; ag_optout=%q; agsecret=%q; tgid=%q; tghash=%q\n' \
+    "$1" "$version" "$sha" "$app_version" "$epoch" "$allow_missing" "$box_out" "$linux_mode" "$vm_need" "$vm_keys" "$rebuild_vm" "${vm_ship:-0}" "${ag_optout:-0}" "${ag_secret:-}" "${tg_id:-}" "${tg_hash:-}"
+  declare -f telegram_app_env
+  cat <<'SCRIPT'
+set -euo pipefail
+export PILL_BUILD_VERSION="$ver" PILL_GIT_SHA="$sha" PILL_APP_VERSION="$app"
+export SOURCE_DATE_EPOCH="$epoch"
+# Never one the builder's own environment carries: only a dry run's
+# --allow-missing lets the build leave a program out.
+if [ "$allow_missing" = 1 ]; then export PILL_PACKAGE_ALLOW_MISSING=1; else unset PILL_PACKAGE_ALLOW_MISSING; fi
+# Antigravity's client secret, for pill-hub's build alone: given here (never
+# printed), else the job's own environment: a job_start secret under the
+# neutral name AG_CLIENT_SECRET_IN (job_start refuses an env name that starts
+# with PILL_), re-exported under the name the build reads and dropped, else one
+# already named PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET.
+if [ -n "${agsecret:-}" ]; then export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$agsecret"
+elif [ -n "${AG_CLIENT_SECRET_IN:-}" ]; then export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG_CLIENT_SECRET_IN"; fi
+unset AG_CLIENT_SECRET_IN
+agsecret=""
+[ "${ag_optout:-0}" != 1 ] || export PILL_ALLOW_MISSING_PROVIDER_SECRETS=1
+# Pill's own Telegram app, for pill-node's build alone, the same way: given
+# here, else the job's own (telegram_app_env, above).
+if [ -n "${tgid:-}" ]; then
+  unset TELEGRAM_APP_CREDS_IN
+  export PILL_TELEGRAM_API_ID="$tgid" PILL_TELEGRAM_API_HASH="${tghash:-}"
+fi
+tgid="" tghash=""
+telegram_app_env || exit 1
+echo "pill-redpill-release: PILL_BUILD_VERSION=$PILL_BUILD_VERSION PILL_GIT_SHA=$PILL_GIT_SHA PILL_APP_VERSION=$PILL_APP_VERSION PILL_RELEASE_MODE=$mode ($step)" >&2
+if [ "$step" = vm ]; then
+  # The guest images this release has none of: built (or taken from the
+  # builder's own cache, which the warm base keeps: the image, else its
+  # kernel), each packed as vm-<arch>.tar.gz.
+  [ -n "$vm_need" ] || exit 0
+  # The secrets are the release's own build's: no guest image is handed them.
+  unset PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+  host="$(uname -m)"
+  tools=(flex bison bc libelf-dev libssl-dev e2fsprogs build-essential python3 curl jq)
+  for a in $vm_need; do
+    [ "$a" = "$host" ] && continue
+    case "$a" in aarch64) tools+=(gcc-aarch64-linux-gnu) ;; x86_64) tools+=(gcc-x86-64-linux-gnu) ;; esac
+  done
+  bash scripts/ci/apt-install.sh "${tools[@]}"
+  # The guest agent's targets: added where the toolchain lacks them (a
+  # toolchain with them, and no rustup, as some bases have, is fine).
+  sysroot="$(rustc --print sysroot)"
+  for a in $vm_need; do
+    [ ! -d "$sysroot/lib/rustlib/$a-unknown-linux-musl" ] || continue
+    command -v rustup >/dev/null 2>&1 \
+      || { echo "pill-redpill-release: the builder's Rust has no $a-unknown-linux-musl target and no rustup to add it" >&2; exit 1; }
+    rustup target add "$a-unknown-linux-musl"
+  done
+  # rust-lld links the guest agent for the other arch (build.sh).
+  PATH="$sysroot/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin:$PATH"
+  for a in $vm_need; do
+    [ "$a" = "$host" ] || command -v rust-lld >/dev/null 2>&1 \
+      || { echo "pill-redpill-release: the builder's Rust has no rust-lld to link the $a guest agent" >&2; exit 1; }
+  done
+  # The keys were worked out when the job or the builder was asked for; the
+  # tree is the one that came. An image is named, and later cached, by its
+  # key: one of another tree is never built under it. Before any build, which
+  # writes beside these files.
+  for a in $vm_need; do
+    k=""
+    for triple in $vm_keys; do
+      if [ "${triple%%:*}" = "$a" ]; then rest="${triple#*:}"; k="${rest%%:*}"; fi
+    done
+    here="$(bash scripts/vm-image-release.sh key .. "$a")"
+    [ -n "$k" ] && [ "$here" = "$k" ] \
+      || { echo "pill-redpill-release: the $a guest image's inputs here are $here, not the ${k:-none} asked for: the checkout changed since; ask again (--print-job, or the build)" >&2; exit 1; }
+  done
+  rebuild=()
+  [ "$vm_rebuild" != 1 ] || rebuild=(--rebuild)
+  mkdir -p "$out"
+  for a in $vm_need; do
+    k="" kk=""
+    for triple in $vm_keys; do
+      if [ "${triple%%:*}" = "$a" ]; then rest="${triple#*:}"; k="${rest%%:*}"; kk="${rest#*:}"; fi
+    done
+    rm -f "$out/vm-$a.tar.gz" "$out/vm-$a.tar.gz.sha256"
+    bash scripts/vm-image-release.sh build --arch "$a" --version "$ver" --key "$k" --kernel-key "$kk" --out "$out/vm-$a.tar.gz" ${rebuild[@]+"${rebuild[@]}"}
+    [ "$vm_ship" = 1 ] || continue
+    # What the job's pull brings back: the release's two files.
+    rm -rf "$out/vm-parts-$a"
+    mkdir -p "$out/vm-parts-$a" "$out/ship/dist"
+    tar -xzf "$out/vm-$a.tar.gz" -C "$out/vm-parts-$a"
+    bash scripts/vm-image-release.sh repack --parts "$out/vm-parts-$a" --version "$ver" --arch "$a" --key "$k" --out "$out/ship/dist" --epoch "$epoch" >&2
+    rm -rf "$out/vm-parts-$a"
+  done
+  exit 0
+fi
+if [ "$step" != linux ]; then
+  npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund
+  npm --prefix client/app ci --ignore-scripts --no-audit --no-fund
+  npm --prefix client/app run build
+  rm -rf "$out"
+  mkdir -p "$out"
+  # The boot gate (scripts/app-boot-gate.mjs): the web app just built, booted
+  # in headless Chrome before anything is packed. A bundle that stops as it
+  # loads (an uncaught error, a console error, no window.__pill, the boot
+  # loader still up) fails the build here, so it never ships. Chrome: CHROME,
+  # else Chrome for Testing's headless shell (client/sync/bench/chrome.sh).
+  # Neither is handed Antigravity's client secret (pill-hub's build alone
+  # reads it) or Pill's Telegram app (pill-node's alone). Its exit 0 counts only with the receipt it writes saying ok.
+  gate_chrome="${CHROME:-}"
+  if [ -z "$gate_chrome" ]; then
+    gate_chrome="$(env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH sh client/sync/bench/chrome.sh)" \
+      || { echo "pill-redpill-release: no headless Chrome for the web app's boot gate (client/sync/bench/chrome.sh failed); nothing was packed" >&2; exit 1; }
+  fi
+  rm -f "$out/app-boot-gate.json"
+  env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH CHROME="$gate_chrome" node scripts/app-boot-gate.mjs --dist client/app/dist --json "$out/app-boot-gate.json" \
+    || { echo "pill-redpill-release: the web app's boot gate failed (above): this build of the web app does not boot; nothing was packed" >&2; exit 1; }
+  node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(r !== null && r.ok === true ? 0 : 1)' "$out/app-boot-gate.json" 2>/dev/null \
+    || { echo "pill-redpill-release: the web app's boot gate exited 0 but its receipt ($out/app-boot-gate.json) does not say ok: nothing was packed" >&2; exit 1; }
+  tar -czf "$out/app-dist.tar.gz" -C client/app/dist .
+  (cd "$out" && sha256sum app-dist.tar.gz > app-dist.tar.gz.sha256)
+fi
+if [ "$step" != app ]; then
+  rm -rf "$out/build" "$out/ship" "$out/out.tar.gz" "$out/out.tar.gz.sha256"
+  mkdir -p "$out/ship/dist"
+  # A fast build reuses the libkrun it built before (kept in the builder's
+  # warm base); a reproducible one builds it clean.
+  cache=()
+  [ "$mode" != fast ] || cache=(--libkrun-cache "$HOME/.cache/pill-libkrun")
+  # The node's Linux programs are static musl (build-release.sh): this
+  # arch's musl target, added where the toolchain lacks it, and the Zig that
+  # compiles their C and C++ (scripts/ci/setup-musl.sh, pinned; kept in the builder's
+  # warm base after the first build).
+  case "$(uname -m)" in
+    x86_64) musl=x86_64-unknown-linux-musl ;;
+    aarch64 | arm64) musl=aarch64-unknown-linux-musl ;;
+    *) echo "pill-redpill-release: no musl target for a $(uname -m) builder (x86_64 or aarch64)" >&2; exit 1 ;;
+  esac
+  if [ ! -d "$(rustc --print sysroot)/lib/rustlib/$musl" ]; then
+    command -v rustup >/dev/null 2>&1 \
+      || { echo "pill-redpill-release: the builder's Rust has no $musl target and no rustup to add it" >&2; exit 1; }
+    rustup target add "$musl"
+  fi
+  bash scripts/ci/setup-musl.sh >/dev/null
+  PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist ${cache[@]+"${cache[@]}"} "$ver" linux "$out/build"
+  cp "$out/build/dist/pill-v$ver-linux-"*.tar.gz "$out/ship/dist/"
+  cp -R client/app/dist "$out/ship/app-dist"
+  tar -czf "$out/out.tar.gz" -C "$out/ship" .
+  (cd "$out" && sha256sum out.tar.gz > out.tar.gz.sha256)
+fi
+SCRIPT
+}
+
+# The job_start calls that build the release on cloud sandboxes instead of
+# the Home Sandbox, from this checkout at the commit, and the run that ships
+# what they bring back: the Linux release (build_script all), and each guest
+# image this run has to build (vm_need: those the cache here lacks) as a job
+# of its own (build_script vm). One pull holds 384 MiB
+# (SANDBOX_ARCHIVE_MOST), less than the release and one image together; and
+# an image that fails to build leaves the release's own build standing. Each
+# job sources this file for build_script, with the values read here; the
+# pulls land in one folder, file by file.
+#
+# What it builds is meant to ship (its ship run has no --dry-run), so the
+# build leaves nothing out: allow_missing=0, even from an --allow-missing
+# dry run, whose own build alone may. Likewise its pill-hub needs
+# Antigravity's secret (the job's AG_CLIENT_SECRET_IN): ag_optout=0, even
+# when this run had none (a --dry-run --build here opts out on its own),
+# unless the operator passed PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
+job_recipe() {
+  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images=""
+  [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ] || recipe_optout=1
+  vars="version=$version sha=$sha app_version=$app_version epoch=$epoch allow_missing=0 linux_mode=$linux_mode"
+  # A job's command, from the values and the step it is given.
+  job_cmd() { # values step
+    printf '%s' "cd pill && bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && bash -c '. scripts/pill-redpill-release && $vars $1 box_out=\$(cd .. && pwd)/.pill-redpill-out && build_script $2' > ../.pill-redpill-job.sh && bash ../.pill-redpill-job.sh"
+  }
+  job="$(job_cmd "vm_need= vm_keys= rebuild_vm=0 ag_optout=$recipe_optout ag_secret= tg_id= tg_hash=" all)"
+  if [ "${skip_vm:-0}" = 1 ]; then
+    images="No guest image is built, as this run asked (--skip-vm-image).
+"
+  elif [ -z "${vm_need:-}" ]; then
+    images="No guest image is built: this machine's cache has them all, and the ship run re-packs them.
+"
+  else
+    images="This machine's cache lacks the guest images of: $vm_need. Each is a job of its own, run beside the first (one pull
+brings back 384 MiB at most, less than the release and an image together), with no secret, into the same <dir>:
+"
+    for a in $vm_need; do
+      for triple in $vm_keys; do [ "${triple%%:*}" != "$a" ] || break; done
+      images="$images
+  job_start(command: \"$(job_cmd "vm_need=$a vm_keys=$triple rebuild_vm=${rebuild_vm:-0} ag_optout=0 ag_secret= tg_id= tg_hash= vm_ship=1" vm)\",
+    sandbox: {folder: \"$repo\", size: \"xlarge\", timeout_s: 14400, pull: {paths: [\".pill-redpill-out/ship/dist/pill-vm-image-v$version-linux-$a.tar.gz\", \".pill-redpill-out/ship/dist/pill-vm-source-v$version-linux-$a.json\"], to: \"<dir>\"}})
+"
+    done
+  fi
+  ship="pill/scripts/pill-redpill-release --version $version --dist <dir>/.pill-redpill-out/ship/dist --commit $full"
+  # A dirty tree (--allow-dirty) is sent as it is, so the build is not the
+  # commit's: the ship run says it interrupts, as a dirty build does here.
+  if [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then ship="$ship --interrupts-threads"; fi
+  # What this run was given, and its guard let through: said again.
+  [ "${skip_vm:-0}" != 1 ] || ship="$ship --skip-vm-image"
+  [ "${allow_stale_vm:-0}" != 1 ] || ship="$ship --allow-stale-vm-image"
+  cat <<RECIPE
+Without the Home Sandbox, build the same Linux release on a cloud sandbox (a hub with Wave 1's job parity,
+0.1.1-redpill.25 or later, for sandbox.pull), from a clean checkout of $full. It builds cold (16 vCPU, 32 GiB:
+size "xlarge", the largest job, with the provider's own image: none named; up to 4 hours); from: "pill-rust-warm"
+starts it warm where that base is still there (it may be stale):
+
+  job_start(command: "$job",
+    sandbox: {folder: "$repo", size: "xlarge", timeout_s: 14400, pull: {paths: [".pill-redpill-out/ship/dist"], to: "<dir>"}},
+    secrets: {AG_CLIENT_SECRET_IN: "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"})
+
+Antigravity's client secret goes in under the neutral env name AG_CLIENT_SECRET_IN (job_start refuses env names
+that start with PILL_); its value names the hub's vault secret that holds it. The job's build re-exports it as
+PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET for pill-hub's build and unsets AG_CLIENT_SECRET_IN. Pill's own
+Telegram app goes in the same way, as TELEGRAM_APP_CREDS_IN: the build reads its api_id and api_hash for pill-node's
+build and unsets it. The build boots the web app in headless Chrome before packing it (scripts/app-boot-gate.mjs)
+and stops if it does not boot. It leaves no program out (allow_missing=0, --allow-missing or not: what it builds is shipped), and the ship run
+refuses a tarball without Cua Driver (cua/) or the Isolated VM's helpers.
+
+$images
+then, once every job is done, ship it from this machine (guest images in that folder are kept in this machine's cache for
+the next release; the rest come from the cache), plus this run's other flags (--changelog, --key or
+--keychain-key, --seq, --node-seq, --releases-base, ...):
+
+  $ship
+
+If that run builds macOS too (--include-macos --app-dist <dir>), its pill-node needs Pill's Telegram app as well, or
+the run stops before building: run it as a job on the Mac with
+secrets: {TELEGRAM_APP_CREDS_IN: "release:telegram_app_credentials"} (PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET in
+its environment, as ever).
+RECIPE
+}
+
+# A sourced file stops here: the helpers alone.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  return 0
+fi
+
+# --- Arguments. ---
+
+version=""
+next=0
+channel="$channel_name"
+changelog="$repo/pill/changelog/redpill.json"
+key="${PILL_REDPILL_KEY:-$HOME/.ssh/pill-redpill-release}"
+key_given=0
+[ -z "${PILL_REDPILL_KEY:-}" ] || key_given=1
+keychain_key=pill-redpill-release-key
+seq=""
+seq_given=0
+node_seq=""
+dist=""
+build=0
+allow_missing=0
+allow_dirty=0
+include_macos=0
+reproducible=0
+all_arches=0
+builder="${PILL_REDPILL_BUILDER:-auto}"
+builder_given=0
+macos_tarball=""
+sign_macos=0
+app_dist=""
+pill_release="${PILL_RELEASE_BIN:-}"
+r2_keychain=""
+ag_keychain=pill-hub-google-antigravity-client-secret
+ag_secret=""
+ag_from=""
+ag_optout=0
+tg_id=""
+tg_hash=""
+commit=""
+base="${PILL_RELEASES_BASE:-https://releases.pill.dev}"
+dry=0
+print_next=0
+print_job=0
+skip_cua_check=0
+sync_cua=0
+skip_vm=0
+allow_stale_vm=0
+rebuild_vm=0
+smoke_check=0
+interrupts_flag=""
+node_version=""
+
+need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
+[ $# -gt 0 ] || { usage >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --version) need_value "$1" $#; version="$2"; shift 2 ;;
+    --next) next=1; shift ;;
+    --channel) need_value "$1" $#; channel="$2"; shift 2 ;;
+    --changelog) need_value "$1" $#; changelog="$2"; shift 2 ;;
+    --key) need_value "$1" $#; key="$2"; key_given=1; shift 2 ;;
+    --keychain-key) need_value "$1" $#; keychain_key="$2"; shift 2 ;;
+    --seq) need_value "$1" $#; seq="$2"; seq_given=1; shift 2 ;;
+    --node-seq) need_value "$1" $#; node_seq="$2"; shift 2 ;;
+    --dist) need_value "$1" $#; dist="$2"; shift 2 ;;
+    --build) build=1; shift ;;
+    --allow-missing) allow_missing=1; shift ;;
+    --allow-dirty) allow_dirty=1; shift ;;
+    --include-macos) include_macos=1; shift ;;
+    --all-arches) all_arches=1; shift ;;
+    --reproducible) reproducible=1; shift ;;
+    --builder) need_value "$1" $#; builder="$2"; builder_given=1; shift 2 ;;
+    --sign-macos) sign_macos=1; shift ;;
+    --macos-tarball) need_value "$1" $#; macos_tarball="$2"; shift 2 ;;
+    --app-dist) need_value "$1" $#; app_dist="$2"; shift 2 ;;
+    --pill-release) need_value "$1" $#; pill_release="$2"; shift 2 ;;
+    --r2-keychain) need_value "$1" $#; r2_keychain="$2"; shift 2 ;;
+    --provider-secrets-keychain) need_value "$1" $#; ag_keychain="$2"; shift 2 ;;
+    --commit) need_value "$1" $#; commit="$2"; shift 2 ;;
+    --releases-base) need_value "$1" $#; base="$2"; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    --print-next) print_next=1; next=1; shift ;;
+    --print-job) print_job=1; shift ;;
+    --skip-cua-check) skip_cua_check=1; shift ;;
+    --sync-cua) sync_cua=1; shift ;;
+    --skip-vm-image) skip_vm=1; shift ;;
+    --allow-stale-vm-image) allow_stale_vm=1; shift ;;
+    --harness-smoke-check) smoke_check=1; shift ;;
+    --rebuild-vm-image) rebuild_vm=1; shift ;;
+    --interrupts-threads) [ "$interrupts_flag" != off ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=on; shift ;;
+    --no-interrupts-threads) [ "$interrupts_flag" != on ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=off; shift ;;
+    --node-version) need_value "$1" $#; node_version="${2#v}"; shift 2 ;;
+    *) die "unknown argument $1 (--help)" ;;
+  esac
+done
+
+# The hard lines first: redpill alone, a Redpill version alone.
+[ "$channel" = "$channel_name" ] || die "this ships the redpill channel alone, never $channel (stable is the YubiKeys' ceremony: pill/docs/distribution.md)"
+if [ "$next" = 1 ]; then
+  [ -z "$version" ] || die "--version or --next, not both"
+else
+  [ -n "$version" ] || die "--version <X.Y.Z-redpill.N> or --next"
+  version="$(redpill_version "$version")" || die "--version: not a Redpill version (MAJOR.MINOR.PATCH-redpill.N, N from 1): ${version}"
+fi
+[ -z "$seq" ] || [[ "$seq" =~ ^[1-9][0-9]*$ ]] || die "--seq: a whole number from 1, not $seq"
+[ -z "$node_seq" ] || [[ "$node_seq" =~ ^[1-9][0-9]*$ ]] || die "--node-seq: a whole number from 1, not $node_seq"
+[[ "$base" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._~/-]*)?$ ]] || [[ "$base" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] \
+  || die "--releases-base: an https address (http on localhost alone), not $base"
+base="${base%/}"
+[ -z "$commit" ] || [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "--commit: a commit's hex, not $commit"
+commit_given=0
+[ -z "$commit" ] || commit_given=1
+[ -z "$node_version" ] || [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "--node-version: a version (X.Y.Z or X.Y.Z-redpill.N), not $node_version"
+# --allow-missing is a dry run's alone: a release that left out a program
+# it did not build (Linux's cua/ Cua Driver, say) would ship without it.
+[ "$allow_missing" = 0 ] || [ "$dry" = 1 ] \
+  || die "--allow-missing needs --dry-run: a real release ships every program (Linux's cua/ Cua Driver too), so a build may leave none out; nothing was built"
+[ "$print_job" = 0 ] || [ -z "$dist" ] || die "--print-job prints the job that builds what --dist ships: one or the other"
+[ "$print_job" = 0 ] || [ "$print_next" = 0 ] || die "--print-job or --print-next, not both"
+[ -n "$dist" ] || { [ "$dry" = 1 ] && [ "$print_job" = 0 ]; } || build=1
+[ -z "$dist" ] || [ "$build" = 0 ] || die "--dist or --build, not both"
+if [ -n "$dist" ]; then [ -d "$dist" ] || die "--dist $dist: no such folder"; dist="$(cd "$dist" && pwd)"; fi
+[ -z "$macos_tarball" ] || [ -f "$macos_tarball" ] || die "--macos-tarball $macos_tarball: no such file"
+[ -z "$macos_tarball" ] || [ "$include_macos" = 0 ] || die "--include-macos or --macos-tarball, not both"
+[ "$all_arches" = 0 ] || [ "$include_macos" = 1 ] || die "--all-arches shapes the macOS build: give it with --include-macos"
+builder_said="--builder $builder" builder_named="--builder"
+if [ "$builder_given" = 0 ] && [ -n "${PILL_REDPILL_BUILDER:-}" ]; then builder_said="PILL_REDPILL_BUILDER=$builder" builder_named=PILL_REDPILL_BUILDER; fi
+case "$builder" in
+  auto | home) ;;
+  boat)
+    # Refused only where a build would run: --dist, --print-next and --print-job build nothing.
+    if [ "$build" = 1 ] && [ "$print_next" = 0 ] && [ "$print_job" = 0 ]; then
+      fail "$builder_said is retired: builds through the out-of-band boat CLI are gone. Build on the Home Sandbox (--builder home, which also overrides PILL_REDPILL_BUILDER), or build on a cloud sandbox with Pill's job_start (sandbox.pull bringing the release files back) and ship that folder with --dist <dir>"
+    fi ;;
+  *) die "$builder_named: auto or home, not $builder" ;;
+esac
+auto_wait="${PILL_HOME_BUILDER_AUTO_WAIT_S:-30}"
+home_wait="${PILL_HOME_BUILDER_WAIT_S:-600}"
+[[ "$auto_wait" =~ ^[0-9]+$ ]] || die "PILL_HOME_BUILDER_AUTO_WAIT_S: a whole number of seconds, not $auto_wait"
+[[ "$home_wait" =~ ^[0-9]+$ ]] || die "PILL_HOME_BUILDER_WAIT_S: a whole number of seconds, not $home_wait"
+# --reproducible is both builds'; --all-arches the macOS one's alone.
+macos_reproducible=0
+[ "$reproducible" = 0 ] && [ "$all_arches" = 0 ] || macos_reproducible=1
+linux_mode=fast
+[ "$reproducible" = 0 ] || linux_mode=reproducible
+[ "$skip_cua_check" = 0 ] || [ "$sync_cua" = 0 ] || die "--skip-cua-check or --sync-cua, not both"
+[ "$skip_vm" = 0 ] || [ "$rebuild_vm" = 0 ] || die "--skip-vm-image or --rebuild-vm-image, not both"
+[ "$allow_stale_vm" = 0 ] || [ "$skip_vm" = 1 ] || die "--allow-stale-vm-image is --skip-vm-image's alone"
+[ "$rebuild_vm" = 0 ] || [ -z "$dist" ] || die "--rebuild-vm-image builds on the builder: not with --dist"
+for a in $vm_arches; do case "$a" in aarch64 | x86_64) ;; *) die "PILL_VM_IMAGE_ARCHES: aarch64 and x86_64, not $a" ;; esac; done
+macos_arch=""
+macos_arches=""
+if [ "$include_macos" = 1 ]; then
+  [ "$(uname -s)" = Darwin ] || die "--include-macos builds here, on macOS; give --macos-tarball elsewhere"
+  [ "$build" = 1 ] || [ -n "$app_dist" ] || die "--include-macos with --dist needs --app-dist <the web app's dist>"
+  macos_arch="$(host_mac_arch "$(uname -m)" "$(host_arm64)")" \
+    || die "--include-macos: this Mac's arch ($(uname -m)) is not aarch64 or x86_64"
+  macos_arches="$(macos_arches_for "$macos_reproducible" "$macos_arch")"
+fi
+# Who signs the macOS build: ad hoc (the same bytes on every rebuild), or a
+# Developer ID with a secure timestamp for a fast build, so what macOS's
+# privacy settings granted PillNode.app holds from one release to the next.
+[ "$sign_macos" = 0 ] || [ "$include_macos" = 1 ] || die "--sign-macos signs the macOS build: give it with --include-macos"
+mac_sign_identity=""
+mac_sign_why=""
+if [ "$include_macos" = 1 ]; then
+  env_identity="${PILL_MACOS_SIGN_IDENTITY:-}"
+  [ "$env_identity" != - ] || env_identity=""
+  macos_flag=--all-arches
+  [ "$reproducible" = 0 ] || macos_flag=--reproducible
+  if [ "$macos_reproducible" = 1 ]; then
+    [ "$sign_macos" = 0 ] || die "--sign-macos or $macos_flag, not both: a Developer ID signature carries a time, never the same bytes twice"
+    [ -z "$env_identity" ] || die "PILL_MACOS_SIGN_IDENTITY names a Developer ID, and $macos_flag is built to the same bytes every time (ad hoc, --timestamp=none): unset it, or drop $macos_flag"
+  elif [ -n "$env_identity" ]; then
+    mac_sign_identity="$env_identity" mac_sign_why="PILL_MACOS_SIGN_IDENTITY"
+  elif [ "$sign_macos" = 1 ]; then
+    command -v security >/dev/null 2>&1 || die "--sign-macos looks in the keychain: no security command here; name one with PILL_MACOS_SIGN_IDENTITY"
+    ids="$(macos_developer_ids)"
+    n_ids="$(printf '%s' "$ids" | awk 'NF { n++ } END { print n + 0 }')"
+    case "$n_ids" in
+      0) die "--sign-macos: no valid Developer ID Application identity in the keychain (security find-identity -v -p codesigning); name one with PILL_MACOS_SIGN_IDENTITY" ;;
+      1) mac_sign_identity="${ids%% *}" mac_sign_why="the keychain's one Developer ID Application identity, ${ids#* }" ;;
+      *) die "--sign-macos: $n_ids Developer ID Application identities in the keychain; name one with PILL_MACOS_SIGN_IDENTITY=<SHA-1>" ;;
+    esac
+  fi
+fi
+[ -z "$app_dist" ] || [ -f "$app_dist/index.html" ] || die "--app-dist $app_dist has no index.html"
+case "$changelog" in /*) ;; *) changelog="$(pwd)/$changelog" ;; esac
+[ -f "$changelog" ] || die "--changelog $changelog: no such file"
+command -v jq >/dev/null 2>&1 || die "jq is needed"
+[ "$next" = 1 ] || check_above_cargo "$version"
+
+# pill-release: given, on PATH, or built in this checkout.
+if [ -z "$pill_release" ]; then
+  if command -v pill-release >/dev/null 2>&1; then pill_release="$(command -v pill-release)"
+  elif [ -x "$repo/pill/target/release/pill-release" ]; then pill_release="$repo/pill/target/release/pill-release"
+  else die "no pill-release: build it once (cd pill && cargo build --release --locked -p pill-release) or give --pill-release <bin>"; fi
+fi
+[ -x "$pill_release" ] || die "--pill-release $pill_release is not a program"
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-release.XXXXXX")"
+id=""
+cli=""
+leg_pids=""
+# The parallel builds' processes (each its own process group), stopped.
+stop_legs() {
+  local pid
+  for pid in $leg_pids; do
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in $leg_pids; do wait "$pid" 2>/dev/null || true; done
+  leg_pids=""
+}
+cleanup() {
+  local rc=$?
+  stop_legs
+  if [ -n "$id" ]; then
+    if "$cli" delete "$id" >/dev/null 2>&1; then say "deleted sandbox $id"
+    else say "could not delete sandbox $id: $cli delete $id"; fi
+  fi
+  rm -rf "$work"
+  return "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# --- 1. The changelog, before anything costly. ---
+
+[ "$(changelog_channel "$changelog" 2>/dev/null || true)" = "$channel_name" ] \
+  || fail "$changelog is not the $channel_name channel's What's New"
+"$pill_release" whats-new validate "$changelog" >"$work/validate.json" \
+  || fail "$changelog does not validate (pill-release whats-new validate)"
+
+# The bundled Cua Driver: advisory, never a reason a release stalls (the
+# pinned, checked one ships); --sync-cua pins the newest first.
+cua_hash() { if [ -f "$cua_pin" ]; then cksum <"$cua_pin"; fi; }
+if [ "$print_next" = 1 ] || [ "$skip_cua_check" = 1 ]; then
+  [ "$skip_cua_check" = 0 ] || say "cua-driver: upstream check skipped (--skip-cua-check); shipping the pinned one"
+elif [ "$sync_cua" = 1 ] && [ "$dry" = 0 ]; then
+  before="$(cua_hash)"
+  PILL_CUA_MANIFEST="$cua_pin" bash "$cua_sync" --update --require-sigstore >&2 \
+    || fail "cua-driver: --sync-cua could not pin the newest upstream release (pill/scripts/sync-cua-driver.sh --update --require-sigstore: cosign must be installed, and a changed licence or notice is read and taken with --accept-license-change); --skip-cua-check ships the pinned one"
+  if [ "$(cua_hash)" != "$before" ]; then
+    if [ "$allow_dirty" = 1 ]; then
+      say "cua-driver: the pin moved to $(jq -r '.tag // empty' "$cua_pin"); built uncommitted (--allow-dirty)"
+    else
+      fail "cua-driver: the pin moved to $(jq -r '.tag // empty' "$cua_pin"): review and commit ${cua_pin#"$repo"/}, then run again (a release is built from a clean tree)"
+    fi
+  fi
+else
+  rc=0
+  PILL_CUA_MANIFEST="$cua_pin" bash "$cua_sync" --check >&2 || rc=$?
+  case "$rc" in
+    0) ;;
+    2) say "notice: a newer cua-driver is upstream; this release ships the pinned one (--sync-cua pins the newest, or pill/scripts/sync-cua-driver.sh --update)" ;;
+    *) say "warning: could not check whether the bundled cua-driver is current (offline or rate-limited? GITHUB_TOKEN helps); shipping the pinned one (--skip-cua-check skips this)" ;;
+  esac
+fi
+
+# --- 2. The live channel. ---
+
+live_state="$(fetch_live "$base" "$work/live.json")"
+live_version=""
+live_seq=""
+if [ "$live_state" = found ]; then
+  live_version="$(jq -r '.version // empty' "$work/live.json")"
+  live_version="$(redpill_version "$live_version")" || fail "the live $channel_name manifest's version is not a Redpill one"
+  live_seq="$(live_seq_of "$work/live.json")"
+  say "live: v$live_version, seq $live_seq"
+else
+  say "live: no $channel_name release yet"
+fi
+
+if [ "$next" = 1 ]; then
+  version="$(next_version "$changelog" "$live_version")"
+  check_above_cargo "$version"
+  if [ "$print_next" = 1 ]; then echo "$version"; exit 0; fi
+  say "next: v$version"
+fi
+if [ -n "$live_version" ] && [ "$(version_cmp "$version" "$live_version")" != 1 ]; then
+  fail "v$version is not past the live v$live_version"
+fi
+changelog_has "$changelog" "$version" || fail "$changelog has no entry for v$version: write its What's New first"
+# The feed published replaces the live one whole: a changelog without the
+# live release (a stale checkout's) would drop every note since it.
+if [ -n "$live_version" ] && ! changelog_has "$changelog" "$live_version"; then
+  fail "$changelog has no entry for the live v$live_version: publishing it would drop the notes already out; sync it from $base/channels/$channel_name-whats-new.json first"
+fi
+# The web app bundles the checkout's changelog: notes kept elsewhere are
+# said, so the checkout is brought in line and committed.
+repo_changelog="$repo/pill/changelog/$channel_name.json"
+if [ "$changelog" != "$repo_changelog" ] && ! cmp -s "$changelog" "$repo_changelog"; then
+  say "notice: $changelog is not ${repo_changelog#"$repo"/}: copy it there and commit it, so the web app bundles the same notes"
+fi
+"$pill_release" whats-new render "$changelog" --version "v$version" >"$work/notes.md" \
+  || fail "pill-release whats-new render $changelog --version v$version failed"
+if [ -z "$seq" ]; then
+  seq="$(next_seq "$live_state" "$work/live.json")"
+elif [ -n "$live_seq" ] && [ "$seq" -le "$live_seq" ]; then
+  die "--seq $seq is not above the live seq $live_seq"
+fi
+
+# Both arches' guest images, or none: PILL_VM_IMAGE_ARCHES is a dry run's.
+if [ "$skip_vm" = 0 ] && [ "$dry" = 0 ]; then
+  for a in aarch64 x86_64; do
+    case " $vm_arches " in *" $a "*) ;; *) die "PILL_VM_IMAGE_ARCHES leaves out $a: a release carries both arches' guest images" ;; esac
+  done
+fi
+
+# A release without guest images leaves machines on the ones they have, or
+# with none: refused, before anything is built, unless those still fit.
+if [ "$skip_vm" = 1 ] && [ "$dry" = 0 ]; then
+  if [ "$allow_stale_vm" = 1 ]; then
+    say "warning: shipping without guest images unchecked (--allow-stale-vm-image): Isolated VMs may not start on updated machines"
+  else
+    vm_dirty=0
+    if [ "$allow_dirty" = 1 ] && { [ "$build" = 1 ] || [ "$include_macos" = 1 ]; }; then vm_dirty=1; fi
+    problem="$(skip_vm_problem "$repo" "$live_state" "$work/live.json" "${commit:-HEAD}" "$vm_dirty")"
+    [ -z "$problem" ] || fail "--skip-vm-image: $problem. Isolated VMs would not start on updated machines: ship the guest images (drop --skip-vm-image; --print-job prints the job_start calls that build them); nothing was built or uploaded"
+  fi
+fi
+
+echo "release:   v$version on $channel_name, seq $seq"
+echo "notes:"
+sed 's/^/  | /' "$work/notes.md"
+
+# --- 3. The key, and the R2 keys. ---
+
+# Checked here, before the build; read only when signing and publishing.
+# None is asked for by --print-job, which builds and signs nothing.
+if [ "$print_job" = 1 ]; then
+  key_from=none
+elif [ -f "$key" ]; then
+  key_from=file
+  echo "key:       $key"
+elif [ "$key_given" = 1 ]; then
+  fail "the Redpill signing key $key (--key or PILL_REDPILL_KEY) is not there"
+elif keychain_has "$keychain_key"; then
+  key_from=keychain
+  echo "key:       the keychain's $keychain_key (read just before signing)"
+else
+  fail "no Redpill signing key: $key is not there, nor the keychain's $keychain_key (--key, --keychain-key)"
+fi
+
+r2_vars="R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT"
+if [ "$dry" = 0 ] && [ "$print_job" = 0 ]; then
+  [ -z "$r2_keychain" ] || command -v security >/dev/null 2>&1 || die "--r2-keychain reads macOS's keychain: no security command here"
+  for n in $r2_vars; do
+    [ -n "${!n:-}" ] && continue
+    [ -n "$r2_keychain" ] && r2_keychain_account "$r2_keychain" "$n" >/dev/null && continue
+    if [ -n "$r2_keychain" ]; then fail "$n is needed to publish: not set, nor in the keychain's $r2_keychain (account $n or $(r2_alias "$n")); nothing was built or uploaded"; fi
+    fail "$n is needed to publish (or --r2-keychain <service>); nothing was built or uploaded"
+  done
+  command -v aws >/dev/null 2>&1 || fail "aws (the CLI) is needed to publish to R2"
+fi
+
+# Antigravity's installed-app OAuth client secret, which pill-hub is built
+# with (pill/crates/hub/src/providers.rs): a hub built without it cannot
+# sign a new Antigravity account in. Where it comes from is settled here;
+# its value is read just before building, never printed.
+if [ "$build" = 1 ] && [ "$print_job" = 0 ]; then
+  if [ -n "${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET:-}" ]; then
+    ag_from=env
+    echo "provider:  PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET from the environment"
+  elif keychain_has "$ag_keychain"; then
+    ag_from=keychain
+    echo "provider:  the keychain's $ag_keychain (read just before building)"
+  elif [ "$dry" = 1 ] || [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" = 1 ]; then
+    ag_optout=1
+    echo "provider:  no PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: this pill-hub cannot sign new Antigravity accounts in" >&2
+  else
+    fail "PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is needed to build pill-hub: not set, nor in the keychain's $ag_keychain (--provider-secrets-keychain); nothing was built (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it)"
+  fi
+fi
+
+# Pill's own Telegram app, which pill-node is built with, here (macOS) or on
+# the builder: taken out of this run's environment now, and handed to those
+# builds alone. Machines on a build without it cannot sign in to Telegram by
+# QR code or phone (pill/docs/reproducible-builds.md), so a release of either
+# kind without it stops here, before anything is built, as one without
+# Antigravity's secret does; a dry run, or one told to, goes on and tells
+# build-release.sh so (ag_optout: it reads one word for both).
+if [ "$print_job" = 0 ] && { [ "$build" = 1 ] || [ "$include_macos" = 1 ]; }; then
+  telegram_app_env || fail "Pill's Telegram app could not be read (above)"
+  tg_id="${PILL_TELEGRAM_API_ID:-}" tg_hash="${PILL_TELEGRAM_API_HASH:-}"
+  if [ -n "$tg_id" ]; then
+    echo "telegram:  Pill's own app, from the environment"
+  elif [ "$dry" != 1 ] && [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ]; then
+    fail "Pill's Telegram app is needed to build pill-node: give TELEGRAM_APP_CREDS_IN (the vault's release:telegram_app_credentials), or PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH; nothing was built (PILL_ALLOW_MISSING_PROVIDER_SECRETS=1 builds without it)"
+  else
+    ag_optout=1
+    echo "telegram:  no TELEGRAM_APP_CREDS_IN, nor PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH: this pill-node cannot sign in to Telegram by QR code or phone" >&2
+  fi
+fi
+unset TELEGRAM_APP_CREDS_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
+
+if [ "$dry" = 1 ] && [ -z "$dist" ] && [ "$build" = 0 ]; then
+  echo "dry run: the changelog, the notes and the key are good; give --dist (or --build) to sign a copy too"
+  exit 0
+fi
+
+# --- 4. The build. ---
+
+mkdir "$work/dist"
+
+# The guest images: where each comes from, decided before anything is
+# built (a missing one with --dist stops the run here).
+vm_need=""
+vm_keys=""
+if [ "$skip_vm" = 1 ]; then
+  echo "vm image:  none (--skip-vm-image)"
+else
+  for a in $vm_arches; do
+    k="$(bash "$vm_tool" key "$repo" "$a")" || fail "the $a guest image's key could not be worked out (pill/scripts/vm-image-release.sh key)"
+    kk="$(bash "$vm_tool" kernel-key "$repo" "$a")" || fail "the $a guest kernel's key could not be worked out (pill/scripts/vm-image-release.sh kernel-key)"
+    from="$(vm_image_source "$a" "$k" "$dist" "$version" "$build" "$rebuild_vm")" || exit 1
+    # A commit this checkout does not have cannot be compared: a publish of
+    # one is refused by the harness smoke gate, before anything is signed.
+    if [ "$from" = cache ] && [ -n "$dist" ] && [ "$commit_given" = 1 ] && git -C "$repo" rev-parse --verify --quiet "$commit^{commit}" >/dev/null 2>&1; then
+      moved="$(vm_inputs_moved "$repo" "$commit")"
+      [ -z "$moved" ] || fail "the $a guest image in the cache is this checkout's, not $commit's: what it is made from differs ($moved). Check $commit out and run again, or bring its image in --dist (--print-job, from that checkout, prints the job that builds it)"
+    fi
+    vm_keys="$vm_keys $a:$k:$kk"
+    [ "$from" != build ] || vm_need="$vm_need $a"
+    case "$from" in
+      dist) echo "vm image:  $a from --dist" ;;
+      cache) echo "vm image:  $a $k from the cache, re-packed as v$version" ;;
+      build) echo "vm image:  $a $k built on the builder$([ "$rebuild_vm" = 1 ] && echo " (--rebuild-vm-image)")" ;;
+    esac
+  done
+  vm_need="${vm_need# }"
+  vm_keys="${vm_keys# }"
+fi
+# What is built here (on the builder, or the macOS tarballs on this Mac) is
+# this checkout at HEAD: the manifest names that commit, and hub and web app
+# alike name its first 12 hex digits (PILL_GIT_SHA, which the hub's build.rs
+# takes instead of asking git, and PILL_APP_VERSION). None without git.
+sha=""
+app_version=""
+if [ "$build" = 1 ] || [ "$include_macos" = 1 ]; then
+  if [ "$allow_dirty" != 1 ]; then
+    [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || die "$repo has changes; commit them, or --allow-dirty"
+  fi
+  head="$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$commit" ]; then
+    full="$(git -C "$repo" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)"
+    [ -n "$full" ] && [ "$full" = "$head" ] || die "--commit $commit is not this checkout's HEAD, which is what is built"
+    commit="$full"
+  else
+    commit="$head"
+  fi
+  [ -z "$commit" ] || sha="$(git -C "$repo" rev-parse --short=12 "$commit" 2>/dev/null || true)"
+  app_version="$version${sha:++$sha}"
+  epoch="$(git -C "$repo" log -1 --pretty=%ct 2>/dev/null || date +%s)"
+  echo "built as:  v$version, commit ${sha:-none}; hub and web app say $app_version"
+fi
+if [ "$print_job" = 1 ]; then
+  echo
+  job_recipe
+  exit 0
+fi
+if [ "$include_macos" = 1 ]; then
+  if [ "$macos_reproducible" = 1 ]; then
+    mac_mode=reproducible mac_build_arches=all
+  else
+    mac_mode=fast mac_build_arches="$macos_arch"
+  fi
+  epoch="${epoch:-$(git -C "$repo" log -1 --pretty=%ct 2>/dev/null || date +%s)}"
+  if [ -n "$mac_sign_identity" ]; then
+    say "signing the macOS programs and PillNode.app with a Developer ID ($mac_sign_why), with a secure timestamp"
+  else
+    say "signing the macOS programs and PillNode.app ad hoc$([ "$macos_reproducible" = 1 ] && echo ": the same bytes on every rebuild" || echo " (--sign-macos, or PILL_MACOS_SIGN_IDENTITY, for a Developer ID)")"
+  fi
+fi
+
+# --- 4a. The live harness smoke gate, before anything is built or signed. ---
+
+# Checked here when the commit is known (a build's HEAD, --commit), so a
+# commit with no passing run is never built; else just before signing.
+# What the live smoke covers: a build of a dirty tree (--allow-dirty) that
+# touches any of it ships bytes no run tested, and is refused.
+smoke_covered_re='^(crates/harness/|crates/proto/|crates/voice-media/|pill/crates/node/|pill/packaging/harness-pins\.json$|pill/scripts/harness-smoke-install\.sh$|Cargo\.toml$|Cargo\.lock$|\.github/workflows/harness-smoke\.yml$)'
+smoke_done=0
+smoke_sha=""
+smoke_gate() {
+  local status dirty
+  [ -n "$commit" ] || fail "harness smoke gate: no commit to check: give --commit <sha> with --dist (the commit it was built from), or build from a git checkout"
+  if { [ "$build" = 1 ] || [ "$include_macos" = 1 ]; } && [ "$allow_dirty" = 1 ]; then
+    status="$(git -C "$repo" status --porcelain=v1 --untracked-files=all 2>/dev/null)" \
+      || fail "harness smoke gate: cannot read $repo's changes (git status), so a dirty build cannot be checked"
+    # "XY path", or "XY from -> to" for a rename: both sides are checked.
+    dirty="$(printf '%s\n' "$status" | awk '
+      function out(p) { sub(/^"/, "", p); sub(/"$/, "", p); if (p != "") print p }
+      { p = substr($0, 4); n = index(p, " -> "); if (n) { out(substr(p, 1, n - 1)); out(substr(p, n + 4)) } else out(p) }' \
+      | grep -E "$smoke_covered_re" | sort -u || true)"
+    [ -z "$dirty" ] || fail "harness smoke gate: --allow-dirty would build uncommitted changes the live harness smoke covers, which no run on ${commit:0:12} tested: $(paste -sd, - <<<"$dirty"); commit them and get a passing run on that commit"
+  fi
+  smoke_sha="$(git -C "$smoke_git" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)"
+  [ -n "$smoke_sha" ] || fail "harness smoke gate: $commit is no commit in $smoke_git"
+  harness_smoke_gate "$smoke_sha" "$version" "$work"
+  smoke_done=1
+}
+if [ "$dry" = 0 ] || [ "$smoke_check" = 1 ]; then
+  [ -z "$commit" ] || smoke_gate
+else
+  echo "harness smoke: checked before a publish (a dry run: --harness-smoke-check checks it now)"
+fi
+
+# The builder: the Home Sandbox's, by its CLI (pill/scripts/home-rust), and
+# where a build's output is kept on it.
+cli="$home_rust"
+box_out=/workspace/.pill-redpill
+builder_name() { echo "the Home Sandbox"; }
+# What to do with no Home Sandbox, said when it is not there.
+no_home_hint="build on a cloud sandbox with Pill's job_start (sandbox.pull bringing the release files back) and ship that folder with --dist <dir>"
+
+
+sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+
+# A file off the builder, and its .sha256, checked.
+fetch_checked() { # file-on-builder local-file
+  "$cli" get "$id" "$1" "$2" >/dev/null || return 1
+  "$cli" get "$id" "$1.sha256" "$2.sha256" >/dev/null || return 1
+  local want
+  want="$(awk '{print $1}' "$2.sha256")"
+  [ -n "$want" ] && [ "$(sha256_of "$2")" = "$want" ]
+}
+
+# The image key of an arch in vm_keys (arch:key:kernel-key ...).
+vm_key_of() { # arch
+  local triple rest
+  for triple in $vm_keys; do
+    if [ "${triple%%:*}" = "$1" ]; then rest="${triple#*:}"; echo "${rest%%:*}"; return 0; fi
+  done
+  return 1
+}
+
+# An arch's guest image that came with --dist, checked whole before it is
+# signed: the file its source file names, every part its manifest's sum, and
+# this version's. Kept in the cache here as <key> for the releases after it
+# when the source file says it was built from that key's inputs. One built
+# from others is refused where <key> is the release's own (the checkout's
+# inputs are the commit's): file names carry the version alone, so an earlier
+# cut's images may be left in the folder. One of a commit this checkout moved
+# on from, or that does not say, ships, and is never cached as <key>'s.
+keep_dist_image() { # arch key
+  local a="$1" k="$2" image="pill-vm-image-v$version-linux-$1.tar.gz" source="pill-vm-source-v$version-linux-$1.json" part="$vm_cache/$1-$2.part" problem="" built whose="this checkout"
+  [ "$(jq -r '.image_sha256 // empty' "$work/dist/$source" 2>/dev/null || true)" = "$(sha256_of "$work/dist/$image")" ] \
+    || fail "--dist's $image is not the one its $source names (image_sha256)"
+  rm -rf "$part"
+  mkdir -p "$part"
+  if ! tar -xzf "$work/dist/$image" -C "$part"; then problem="does not unpack"
+  elif ! bash "$vm_tool" parts-ok "$part" "$a"; then problem="does not hold what its manifest names"
+  elif [ "$(jq -r '.version // empty' "$part/manifest.json")" != "$version" ]; then problem="is not built as v$version (its manifest.json's version)"; fi
+  if [ -n "$problem" ]; then
+    rm -rf "$part"
+    fail "--dist's $image $problem"
+  fi
+  built="$(jq -r '.image_key // empty' "$work/dist/$source")"
+  if [ "$built" != "$k" ]; then
+    rm -rf "$part"
+    [ "$commit_given" != 1 ] || whose="$commit"
+    if [ -n "$built" ] && { [ "$commit_given" != 1 ] || [ -z "$(vm_inputs_moved "$repo" "$commit")" ]; }; then
+      fail "--dist's $image was built from $built, not $whose's inputs ($k): run its --print-job job again, or take its two files out of --dist"
+    fi
+    say "notice: --dist's $a guest image is not kept in the cache: it was built from ${built:-inputs it does not name}, this checkout's are $k"
+    return 0
+  fi
+  rm -rf "${vm_cache:?}/$a-$k"
+  mv "$part" "$vm_cache/$a-$k"
+  touch "$vm_cache/$a-$k"
+  vm_cache_prune "$a" "$k"
+  echo "vm image:  $a $k from --dist kept in the cache"
+}
+
+# The Linux build on the builder, and its output fetched; then, apart from
+# it, the guest images the cache here lacks, each fetched into it. A guest
+# image build that fails keeps the Linux build in a folder of its own (the
+# run's own folder goes when it ends) and says how to ship it.
+linux_leg() { # step
+  "$cli" run "$id" bash -c "$(build_script "$1")" >&2 || fail "the build on $id failed"
+  fetch_checked "$box_out/out.tar.gz" "$work/out.tar.gz" || fail "out.tar.gz from $id is missing or does not match its SHA-256"
+  [ -n "$vm_need" ] || return 0
+  if ! "$cli" run "$id" bash -c "$(build_script vm)" >&2; then
+    local kept
+    kept="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-linux.XXXXXX")"
+    if tar -xzf "$work/out.tar.gz" -C "$kept" 2>/dev/null && [ -d "$kept/dist" ]; then
+      fail "the guest image build on $id failed ($vm_need); the release's Linux build is kept in $kept/dist. Build again; or build the guest images with the job_start calls --print-job prints for them, put their files in $kept/dist, and ship that with --dist $kept/dist --commit ${commit:-<sha>}"
+    fi
+    fail "the guest image build on $id failed ($vm_need), and the release's Linux build could not be kept; build again, or with the job_start calls --print-job prints"
+  fi
+  local a k
+  for a in $vm_need; do
+    k="$(vm_key_of "$a")"
+    fetch_checked "$box_out/vm-$a.tar.gz" "$work/vm-$a.tar.gz" || fail "the $a guest image from $id is missing or does not match its SHA-256"
+    rm -rf "$vm_cache/$a-$k.part"
+    mkdir -p "$vm_cache/$a-$k.part"
+    tar -xzf "$work/vm-$a.tar.gz" -C "$vm_cache/$a-$k.part" || fail "the $a guest image from $id does not unpack"
+    rm -f "$work/vm-$a.tar.gz"
+    bash "$vm_tool" parts-ok "$vm_cache/$a-$k.part" "$a" || fail "the $a guest image from $id does not hold what its manifest names"
+    rm -rf "$vm_cache/$a-$k"
+    mv "$vm_cache/$a-$k.part" "$vm_cache/$a-$k"
+  done
+}
+
+# The Home Sandbox's builder saved warm for the next build, once every build
+# is good, from here (never from a leg, which a failing macOS build or a
+# signal stops) and before the VM is deleted. The save runs in its own
+# process group, so a Ctrl-C at the terminal does not reach it, and INT,
+# TERM and HUP wait for it to end: the VM is never deleted under a save.
+# The run then stops as the signal asked. A failed save is a warning: the
+# next build starts from the base before.
+save_builder() {
+  local pid rc=0 caught=""
+  trap 'caught=130' INT
+  trap 'caught=143' TERM
+  trap 'caught=129' HUP
+  say "saving the warm builder from $id (a signal now waits for the save to end)"
+  set -m
+  "$cli" save "$id" --drop "$box_out" </dev/null >&2 &
+  pid=$!
+  set +m
+  while :; do
+    rc=0
+    wait "$pid" || rc=$?
+    # wait ends early when a trapped signal comes: the save goes on.
+    kill -0 "$pid" 2>/dev/null || break
+  done
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  [ "$rc" = 0 ] || say "warning: the warm builder was not saved; the next build starts from the one before"
+  if [ -n "$caught" ]; then
+    say "stopped by a signal once the save ended"
+    exit "$caught"
+  fi
+}
+
+# The macOS build, here.
+macos_leg() {
+  export PILL_BUILD_VERSION="$version" PILL_GIT_SHA="$sha" SOURCE_DATE_EPOCH="$epoch"
+  export PILL_RELEASE_MODE="$mac_mode" PILL_MACOS_ARCHES="$mac_build_arches"
+  if [ -n "$mac_sign_identity" ]; then
+    export PILL_MACOS_SIGN_IDENTITY="$mac_sign_identity" PILL_MACOS_SIGN_TIMESTAMP=1
+  else
+    # Ad hoc, and no timestamp: the same bytes on every rebuild.
+    unset PILL_MACOS_SIGN_IDENTITY PILL_MACOS_SIGN_TIMESTAMP
+  fi
+  # Never one inherited from the operator's shell: a build that leaves out
+  # the VM's helpers or libkrun is an --allow-missing dry run's alone.
+  if [ "$allow_missing" = 1 ]; then export PILL_PACKAGE_ALLOW_MISSING=1; else unset PILL_PACKAGE_ALLOW_MISSING; fi
+  if [ -n "$ag_secret" ]; then export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$ag_secret"; fi
+  if [ -n "$tg_id" ]; then export PILL_TELEGRAM_API_ID="$tg_id" PILL_TELEGRAM_API_HASH="$tg_hash"; fi
+  [ "$ag_optout" != 1 ] || export PILL_ALLOW_MISSING_PROVIDER_SECRETS=1
+  if [ "$mac_mode" = fast ]; then
+    export PILL_LIBKRUN_CACHE_DIR="${PILL_LIBKRUN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-libkrun}"
+  else
+    unset PILL_LIBKRUN_CACHE_DIR
+  fi
+  bash "$build_release" --app-dist "$app_dist" "$version" macos "$work/macos" >&2 || fail "the macOS build failed"
+}
+
+# The two builds at once: each in its own process group (so it is stopped
+# whole), its output shown with [name] before each line and kept in
+# $logs/<name>.log. Either failing stops the other and the run.
+logs=""
+start_leg() { # name command...
+  local name="$1" pid
+  shift
+  set -m
+  (
+    set -o pipefail
+    "$@" </dev/null 2>&1 | tee "$logs/$name.log" | awk -v p="[$name] " '{ print p $0; fflush() }' >&2
+  ) &
+  pid=$!
+  set +m
+  leg_pids="$leg_pids $pid"
+  eval "leg_pid_$name=$pid"
+}
+wait_legs() { # names...
+  local left="$*" next n pid rc
+  while [ -n "$left" ]; do
+    next=""
+    for n in $left; do
+      eval "pid=\$leg_pid_$n"
+      if kill -0 "$pid" 2>/dev/null; then next="$next $n"; continue; fi
+      rc=0
+      wait "$pid" || rc=$?
+      leg_pids="$(printf '%s\n' $leg_pids | grep -vx "$pid" | tr '\n' ' ' || true)"
+      if [ "$rc" != 0 ]; then
+        say "the $n build failed (exit $rc); stopping the other"
+        stop_legs
+        fail "the $n build failed: its log is $logs/$n.log"
+      fi
+      say "the $n build is done"
+    done
+    left="${next# }"
+    [ -z "$left" ] || sleep 1
+  done
+}
+
+if [ "$build" = 1 ]; then
+  if [ "$ag_from" = keychain ]; then
+    ag_secret="$(security find-generic-password -s "$ag_keychain" -w 2>/dev/null)" && [ -n "$ag_secret" ] \
+      || fail "the keychain's $ag_keychain could not be read; nothing was built"
+  elif [ "$ag_from" = env ]; then
+    ag_secret="$PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET"
+  fi
+  if ! "$home_rust" probe 2>"$work/probe.err"; then
+    cat "$work/probe.err" >&2
+    job_recipe >&2
+    fail "$builder_said: the Home Sandbox is not configured or does not answer (pill/scripts/home-rust probe: $(tail -n 1 "$work/probe.err" | sed 's/^home-rust: //')); nothing was built. Without it, $no_home_hint (the job_start call above)"
+  fi
+  say "building v$version on $(builder_name) from $repo ($linux_mode)"
+  new_args=(new "$repo" --name pill-redpill)
+  if [ "$builder" = home ]; then new_args+=(--wait "$home_wait"); else new_args+=(--wait "$auto_wait"); fi
+  if ! id="$("$cli" "${new_args[@]}" | tail -n 1)"; then
+    id=""
+    job_recipe >&2
+    fail "pill/scripts/home-rust new failed: the Home Sandbox would not make the builder (its reason is above); nothing was built. Try again (--builder home waits ${home_wait}s for room), or $no_home_hint (the job_start call above)"
+  fi
+  [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { id=""; fail "pill/scripts/$(basename "$cli") new gave no sandbox id"; }
+
+  if [ "$include_macos" = 1 ]; then
+    logs="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-logs.XXXXXX")"
+    linux_step=all
+    if [ -z "$app_dist" ]; then
+      # The web app once, for both builds, before either starts.
+      say "building the web app on $id once, for both builds"
+      "$cli" run "$id" bash -c "$(build_script app)" >&2 || fail "the web app build on $id failed"
+      fetch_checked "$box_out/app-dist.tar.gz" "$work/app-dist.tar.gz" || fail "app-dist.tar.gz from $id is missing or does not match its SHA-256"
+      mkdir "$work/app-dist"
+      tar -xzf "$work/app-dist.tar.gz" -C "$work/app-dist"
+      app_dist="$work/app-dist"
+      linux_step=linux
+    fi
+    [ "$(jq -r '.app_version // empty' "$app_dist/pill-build.json" 2>/dev/null || true)" = "$app_version" ] \
+      || fail "the web app in $app_dist is not built as $app_version (its pill-build.json app_version)"
+    say "building Linux on $(builder_name) ($linux_mode) and macOS here ($mac_mode, $macos_arches) at once; logs in $logs"
+    start_leg linux linux_leg "$linux_step"
+    start_leg macos macos_leg
+    wait_legs linux macos
+  else
+    linux_leg all
+  fi
+  save_builder
+  if "$cli" delete "$id" >/dev/null 2>&1; then say "deleted sandbox $id"; id=""; fi
+  mkdir "$work/out"
+  tar -xzf "$work/out.tar.gz" -C "$work/out"
+  cp "$work/out/dist/"* "$work/dist/"
+  [ -n "$app_dist" ] || app_dist="$work/out/app-dist"
+else
+  # Copied: the given folder is never written into. What sign writes, and
+  # an old SHA256SUMS, are left behind.
+  for f in "$dist"/*; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in SHA256SUMS|manifest.json*|release-notes.md) continue ;; esac
+    # No guest image means none: --dist's are neither checked nor shipped.
+    if [ "$skip_vm" = 1 ]; then
+      case "$(basename "$f")" in pill-vm-image-* | pill-vm-source-* | pill-vm-gpl-sources-*) say "notice: $(basename "$f") in --dist is left out (--skip-vm-image)"; continue ;; esac
+    fi
+    cp "$f" "$work/dist/"
+  done
+  if [ "$include_macos" = 1 ]; then
+    [ -z "$app_dist" ] || [ "$(jq -r '.app_version // empty' "$app_dist/pill-build.json" 2>/dev/null || true)" = "$app_version" ] \
+      || fail "the web app in $app_dist is not built as $app_version (its pill-build.json app_version)"
+    if [ "$macos_reproducible" = 1 ]; then
+      say "building the macOS tarballs here: $macos_arches, one codegen unit (reproducible)"
+    else
+      say "building the macOS tarball here: $macos_arch alone, codegen in parallel (fast; --all-arches for aarch64, x86_64 and universal)"
+    fi
+    (macos_leg) || exit 1
+  fi
+fi
+if [ "$include_macos" = 1 ]; then
+  # shellcheck disable=SC2086 # the arches split on purpose
+  check_macos_dist "the macOS build" "$work/macos/dist" "$version" $macos_arches
+  for a in $macos_arches; do cp "$work/macos/dist/pill-v$version-macos-$a.tar.gz" "$work/dist/"; done
+  # And again with --dist's files beside them: a macOS tarball of another
+  # arch left in --dist (a universal one from an earlier --all-arches run of
+  # this commit) is not of this build, and is not signed with it.
+  # shellcheck disable=SC2086 # the arches split on purpose
+  [ -z "$dist" ] || check_macos_dist "--dist $dist with the macOS build" "$work/dist" "$version" $macos_arches
+fi
+[ -z "$macos_tarball" ] || cp "$macos_tarball" "$work/dist/"
+# The guest images, as this version: the cache's re-packed, --dist's (which
+# came with its files) checked and kept in the cache.
+for pair in $vm_keys; do
+  a="${pair%%:*}"
+  k="$(vm_key_of "$a")"
+  brought=1
+  if [ ! -f "$work/dist/pill-vm-image-v$version-linux-$a.tar.gz" ]; then
+    brought=0
+    bash "$vm_tool" repack --parts "$vm_cache/$a-$k" --version "$version" --arch "$a" --key "$k" --out "$work/dist" --epoch "${epoch:-0}" >/dev/null \
+      || fail "the $a guest image could not be re-packed as v$version"
+    vm_cache_prune "$a" "$k"
+  fi
+  for f in "pill-vm-image-v$version-linux-$a.tar.gz" "pill-vm-source-v$version-linux-$a.json"; do
+    [ -f "$work/dist/$f" ] || fail "no $f to ship"
+  done
+  [ "$brought" = 0 ] || keep_dist_image "$a" "$k"
+done
+found=0
+for f in "$work/dist"/pill-v"$version"-*; do [ -f "$f" ] && found=1; done
+[ "$found" = 1 ] || fail "no release file of v$version (pill-v$version-<os>-<arch>.tar.gz) to ship"
+echo "files:"
+(cd "$work/dist" && ls -1 | sed 's/^/  /')
+# --- 5. What the tarballs hold. ---
+said="$(check_tarballs "$work/dist" "$version" "$app_version")" || exit 1
+if [ "$allow_missing" = 1 ]; then helpers_said="; Cua Driver and the VM's helpers not required (--allow-missing dry run)"
+else helpers_said=", Cua Driver (cua/) and the Isolated VM's helpers"; fi
+echo "checked:   every tarball has pill, pill-hub and pill-node (Linux: pill-shim, pill-zoho-cliq, pill-quickbooks; macOS: PillNode.app)$helpers_said, and a web app built as $said"
+
+# --- 6. Sums, sign, verify. ---
+
+# A copy of the changelog is signed (sign writes <changelog>.sig beside it)
+# and published: the same bytes, and nothing new in the checkout.
+cp "$changelog" "$work/$channel_name.json"
+feed="$work/$channel_name.json"
+if [ "$dry" = 0 ] || [ "$smoke_check" = 1 ]; then
+  [ "$smoke_done" = 1 ] || smoke_gate
+  # Tarballs brought in (--dist) must be the commit the gate checked: each
+  # web app is built as v<version>+<that commit's 12 hex digits>.
+  if [ -n "$dist" ]; then
+    [ "$said" = "$version+${smoke_sha:0:12}" ] \
+      || fail "harness smoke gate: --dist's tarballs are built as $said, not $version+${smoke_sha:0:12} (commit ${smoke_sha:0:12}, the one whose smoke run passed): a release ships only the commit the gate checked"
+  fi
+fi
+"$pill_release" sums --dist "$work/dist" || fail "pill-release sums failed"
+if [ "$key_from" = keychain ]; then
+  mkdir -m 0700 "$work/key"
+  keychain_secret_to "$keychain_key" "$work/key/pill-redpill-release" || fail "the keychain's $keychain_key could not be read as an OpenSSH key"
+  key="$work/key/pill-redpill-release"
+  say "the Redpill key from the keychain ($keychain_key), for this run alone"
+fi
+sign=(sign "v$version" --channel "$channel_name" --dist "$work/dist" --key "$key"
+  --whats-new "$feed" --no-attestation --base-url "$base")
+[ -z "$commit" ] || sign+=(--commit "$commit")
+# Whether taking it interrupts threads: said, or read from what changed
+# since the live release (fail safe: interrupts).
+live_for_impact=""
+[ "$live_state" != found ] || live_for_impact="$work/live.json"
+tree_dirty=0
+[ "$allow_dirty" != 1 ] || [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || tree_dirty=1
+if [ -z "$interrupts_flag" ] && ! diff_is_built "$allow_dirty" "$tree_dirty" "$dist" "$commit_given"; then
+  # No diff tells what was built: read as interrupting.
+  live_for_impact=""
+  echo "impact:    what was built is no named, clean commit (--allow-dirty, or --dist with no --commit): read as interrupting"
+fi
+read -r impact impact_node <<<"$(release_impact "$repo" "$live_for_impact" "${commit:-HEAD}" "$version" "$interrupts_flag" "$node_version")"
+if [ "$impact" = interrupts ]; then sign+=(--interrupts-threads); else sign+=(--no-interrupts-threads); fi
+[ "$impact_node" != - ] || impact_node=""
+[ -z "$impact_node" ] || sign+=(--node-version "$impact_node")
+# A hub-only release naming an older node build carries that build's
+# manifest, re-signed to expire with it: machines behind can catch up for
+# as long as this release is offered (pill/docs/distribution.md).
+# Under a seq of its own, between the live seq and the release's. A live
+# release naming the same build (a chain of hub-only releases) carries its
+# latest copy, signed by the key the root holds now: taken first, so a root
+# rotated since the build was published never strands it; else the build's
+# own.
+if [ "$impact" = keeps ] && [ -n "$impact_node" ] && [ "$impact_node" != "$version" ]; then
+  seqs="$(carry_seqs "$live_seq" "$seq" "$seq_given" "$node_seq")"
+  read -r seq carried_seq <<<"$seqs"
+  carried_from=none
+  if [ "$live_state" = found ] && [ "$live_version" != "$impact_node" ] \
+    && [ "$(jq -r '.node_version // empty' "$work/live.json")" = "$impact_node" ]; then
+    carried_from="$(fetch_build_manifest "$base/v$live_version/node-manifest.json" "$impact_node" "$work/node-build" 1)"
+    [ "$carried_from" = none ] || echo "carried:   v$impact_node as v$live_version carries it"
+  fi
+  if [ "$carried_from" = none ]; then
+    fetch_build_manifest "$base/v$impact_node/manifest.json" "$impact_node" "$work/node-build" 0 >/dev/null
+    echo "carried:   v$impact_node's own manifest"
+  fi
+  sign+=(--node-manifest "$work/node-build/manifest.json" --node-seq "$carried_seq")
+  echo "seqs:      the release $seq, the node build carried $carried_seq"
+elif [ -n "$node_seq" ]; then
+  say "--node-seq is for a release that keeps threads running and names an older node build: not used"
+fi
+sign+=(--seq "$seq")
+if [ "$impact" = interrupts ]; then
+  echo "impact:    interrupts running threads (nodes update${impact_node:+, node version $impact_node})"
+else
+  echo "impact:    the hub alone; threads keep running${impact_node:+ (node version $impact_node)}"
+fi
+"$pill_release" "${sign[@]}" || fail "pill-release sign failed"
+"$pill_release" verify --manifest "$work/dist/manifest.json" --channel "$channel_name" \
+  || fail "the signed manifest does not verify"
+
+# --- 7. Publish. ---
+
+publish=(publish "v$version" --dist "$work/dist" --whats-new "$feed")
+if [ "$dry" = 1 ]; then
+  echo "dry run: signed and verified in $work (removed now); publish would run:"
+  "$pill_release" "${publish[@]}" --dry-run | sed 's/^/  /' || fail "pill-release publish --dry-run failed"
+  exit 0
+fi
+# The R2 keys, read now; AWS_* are those alone, whatever the shell had (an
+# AWS session or profile would go to the R2 endpoint in their place).
+for n in $r2_vars; do
+  [ -z "${!n:-}" ] || continue
+  acct="$(r2_keychain_account "$r2_keychain" "$n")" || fail "the keychain's $r2_keychain has no $n (nor $(r2_alias "$n"))"
+  val="$(security find-generic-password -s "$r2_keychain" -a "$acct" -w 2>/dev/null)" || fail "the keychain's $r2_keychain could not give $acct"
+  export "$n=$val"
+done
+unset val acct
+unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
+export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION=auto AWS_REGION=auto
+"$pill_release" "${publish[@]}" || fail "pill-release publish failed"
+echo "published v$version on $channel_name (seq $seq): $base/channels/$channel_name.json"

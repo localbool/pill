@@ -1,0 +1,338 @@
+// Pictures of a custom plugin's execution details (itm_01M9YQ9F83S8M278M478X1R6JT, N1 and M1): Add custom plugin's
+// check with "What it runs", the plugin's page in test with the same section, Approve's confirm, and a plugin whose
+// connection outlived the hub's plugins file (Review 2 m3); and an approved, connected plugin's "Other machines and
+// sandboxes" switch (waves/active #25724, default on since #26009): on by default with its machine's sandbox gate open,
+// off as its owner turns it, Allow's confirm to turn it on again, on while its machine cannot hold a call from elsewhere
+// (g-host-on-shut-cannot: the caption says why, the switch can still be turned off), and off with the gate shut either
+// way. Then a plugin kept to its machine (an MCP server, `local_host_only`: on, its "not sandboxed" fact, and its
+// machine gone, m4) and a hosted one (`remote_mcp`: "Hosted server, all machines", no switch, r1). For the UI quality
+// gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in
+// Ink and Paper, each `plugin-<state>-<viewport>-<theme>.png` in one folder (by default test/shots-out/26009, beside
+// integrations-proxy-default-shots.mjs's). Not a test: it says what it could not reach and goes on.
+//
+//   CHROME=… node test/custom-plugin-runs-shots.mjs [folder]
+//
+// The demo's stand-in node reads no plugin files, so `integration.plugin_check`, `.plugin_add` and `.plugin_approve`
+// are answered in the page, as the hub answers them for the template plugin (`plugins/template-integration`), and the
+// hub's own `integration.catalog` answer is given the plugins the owner would see, and its machine's word on its sandbox
+// as the pass asks (`sessionStorage.__cpGate`: open, cannot, unknown). The approved plugin's connection, and the switch's
+// write, are the real hub's, as is everything else.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openApp } from "./browser.mjs";
+
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
+
+const root = resolve(process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), "shots-out/26009"));
+const out = root;
+mkdirSync(out, { recursive: true });
+const J = JSON.stringify;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const missed = [];
+const taken = [];
+
+const HASH = "sha256:3f0c9a1e5b7d2c48a6e1f09b8d73c5a2e4f6b1d8c0a9e7f3b5d2c1a0e9f8d7c6";
+/** What the hub answers for the template plugin, as `execution` (PluginExecution). */
+const EXECUTION = {
+  mode: "cli",
+  command: "example",
+  args: ["--no-color"],
+  env_overrides: { DO_NOT_TRACK: "1", EXAMPLE_NO_UPDATE_CHECK: "1", EXAMPLE_TELEMETRY: "off" },
+  proxy_allowed: true,
+  network_hosts: ["api.example.com"],
+  install: {
+    strategy: "github_release",
+    version: "1.4.2",
+    downloads: [
+      { platform: "darwin_arm64", url: "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_darwin_arm64.tar.gz", sha256: "0".repeat(64) },
+      { platform: "linux_arm64", url: "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_linux_arm64.tar.gz", sha256: "0".repeat(64) },
+      { platform: "linux_x86_64", url: "https://github.com/example/example-cli/releases/download/v1.4.2/example_1.4.2_linux_x86_64.tar.gz", sha256: "0".repeat(64) },
+    ],
+  },
+  triggers: [{ id: "deploys.failed", name: "Deploy failed", kind: "poll", args: ["deploys", "list", "--status", "failed", "--after={cursor}", "--json"], every_secs: 60 }],
+  setup: [
+    { step: "login", args: ["auth", "login", "--web"] },
+    { step: "test", args: ["auth", "status", "--json"] },
+    { step: "logout", args: ["auth", "logout"] },
+  ],
+  seed_files: ["config/settings.json"],
+  extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_CONFIG_DIR"],
+  secret_envs: ["EXAMPLE_TOKEN"],
+};
+
+/** The approved plugin: open to other machines by default (#26009), so the switch starts on. */
+const SHIPYARD = "com.example.shipyard";
+/** An approved MCP server kept to its machine (`local_host_only`), as Dia is: reached from elsewhere, unconfined. */
+const DIATOOLS = "com.example.diatools";
+/** The same, on a machine that is gone (m4): shut, never "Can call it through a machine that is gone". */
+const GONEDESK = "com.example.gonedesk";
+/** An approved hosted MCP server (`remote_mcp`): the hub calls it for every machine; no switch (r1). */
+const RELAYDOCS = "com.example.relaydocs";
+const GONE_NODE = "nod_01GONE0000000000000000000";
+const LOCAL_MCP = { mode: "stdio_mcp", command: "dia-tools-mcp", args: ["serve"], env_overrides: {}, proxy_allowed: true, local_host_only: true, network_hosts: [], install: { strategy: "system_binary", downloads: [], constraints: [] }, triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+const HOSTED_MCP = { mode: "remote_mcp", remote_mcp_url: "https://mcp.relaydocs.example/mcp", args: [], env_overrides: {}, proxy_allowed: true, local_host_only: false, network_hosts: [], install: { strategy: "remote_mcp", downloads: [], constraints: [] }, triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+
+const STUB = (node) => `(() => {
+  const node = ${J(node)};
+  const execution = ${J(EXECUTION)};
+  const localMcp = ${J(LOCAL_MCP)};
+  const hostedMcp = ${J(HOSTED_MCP)};
+  const gate = () => { try { return sessionStorage.getItem("__cpGate") || "open"; } catch { return "open"; } };
+  const checked = { kind: "integration_plugin_checked", id: "com.example.weatherdesk", name: "Weatherdesk", plugin_kind: "cli", category: "software_cloud", subcategory: "app_hosting", program: "example", summary: "Deploys and their status, for agents and routines.", file: "/Users/sam/weatherdesk/pill-plugin.json", manifest_sha256: ${J(HASH)}, execution };
+  const rows = [
+    { id: "com.example.weatherdesk", name: "Weatherdesk", line: "Deploys and their status, for agents and routines.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "example", file: "/Users/sam/weatherdesk/pill-plugin.json", node, state: "test", from: "file", levels: ["read_only", "standard", "admin"], level: "admin", manifest_sha256: ${J(HASH)}, execution },
+    { id: ${J(SHIPYARD)}, name: "Shipyard", line: "Releases and their rollouts, for agents and routines.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "example", file: "/Users/sam/shipyard/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard", "admin"], level: "admin", manifest_sha256: ${J(HASH)}, execution },
+    { id: ${J(DIATOOLS)}, name: "Dia Tools", line: "Tabs and pages in Dia, for agents.", cat: "web_media_design", group: "web", aliases: [], type: "mcp", program: "dia-tools-mcp", file: "/Users/sam/dia-tools/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: localMcp },
+    { id: ${J(GONEDESK)}, name: "Gonedesk", line: "Desk notes, for agents.", cat: "web_media_design", group: "web", aliases: [], type: "mcp", program: "gonedesk-mcp", file: "/Users/sam/gonedesk/pill-plugin.json", node: ${J(GONE_NODE)}, state: "ok", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: { ...localMcp, command: "gonedesk-mcp" } },
+    { id: ${J(RELAYDOCS)}, name: "Relay Docs", line: "Team docs, for agents.", cat: "files_documents", group: "docs_knowledge", aliases: [], type: "mcp", file: "/Users/sam/relay-docs/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "read_only", manifest_sha256: ${J(HASH)}, execution: hostedMcp },
+    { id: "com.example.lost", name: "com.example.lost", line: "", aliases: [], type: "cli", state: "error", error: "no plugin of this id is kept by the hub, only its connection (a plugins file lost or unreadable leaves one): remove it, then add the plugin again", from: "file", levels: [], node },
+  ];
+  const answers = {
+    "integration.plugin_check": { kind: "integration_plugin_checked", ...checked },
+    "integration.plugin_add": { kind: "integration_plugin_added", id: "com.example.weatherdesk", state: "test" },
+    "integration.plugin_approve": { kind: "integration_plugin_approved", id: "com.example.weatherdesk", state: "ok" },
+  };
+  const catalogReqs = new Set();
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener("message", (ev) => {
+        try {
+          const d = ev.data;
+          if (!d || d.op !== "reply" || !catalogReqs.has(d.req)) return;
+          catalogReqs.delete(d.req);
+          const v = d.value && typeof d.value === "object" ? d.value : null;
+          // A machine's word alone (\`only\`) is left without plugins, as the hub answers it.
+          // The hub lists a connection whose plugin it keeps nothing of as an error row (Shipyard's, here): the page's
+          // own rows stand in its place.
+          if (v && !v.only) v.plugins = [...(Array.isArray(v.plugins) ? v.plugins : []).filter((r) => !rows.some((x) => x.id === r.id)), ...rows];
+          if (v && node && v.node_capabilities && typeof v.node_capabilities === "object") {
+            const g = gate();
+            if (g === "unknown") delete v.node_capabilities[node];
+            else v.node_capabilities[node] = { ...(v.node_capabilities[node] || {}), sandboxes_integrations: g === "open", online: true };
+          }
+        } catch {}
+      });
+    }
+    postMessage(m, ...rest) {
+      try {
+        if (m && m.op === "cmd" && m.name === "integration.plugin_add" && globalThis.__cpAddChanged) {
+          const why = "/Users/sam/weatherdesk/pill-plugin.json changed since it was checked: check it again, then add it";
+          const data = { op: "answer", answer: { id: m.id, ok: false, reason: why, rejected: { kind: "conflict", why } } };
+          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 60);
+          return;
+        }
+        if (m && m.op === "cmd" && answers[m.name]) {
+          const data = { op: "answer", answer: { id: m.id, ok: true, rev: 0, output: answers[m.name] } };
+          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 60);
+          return;
+        }
+        if (m && m.op === "get" && m.ask && m.ask.what === "read" && m.ask.name === "integration.catalog") catalogReqs.add(m.req);
+      } catch {}
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
+const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub], { timeout: 30_000 }).toString());
+const go = (app, screen) => app.run(`__pill.go({ project: null, screen: ${J(screen)} })`);
+const settings = (app, area, ...path) => go(app, { kind: "settings-page", area, ...(path.length ? { path } : {}) });
+const press = (app, scope, words) =>
+  app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button`)})].find((b) => b.textContent.trim() === ${J(words)}); if (!b) return false; b.click(); return true; })()`);
+const scrollTo = (app, sel) => app.run(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; e.scrollIntoView({ block: 'start' }); scrollBy(0, -72); return true; })()`);
+
+async function shot(app, name, ready, tag) {
+  try {
+    if (ready) await app.until(ready, 12_000);
+    await wait(450);
+    const file = join(out, `plugin-${name}-${tag}.png`);
+    await app.shot(file);
+    taken.push(file);
+  } catch (e) {
+    missed.push(`${name}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
+  }
+}
+
+async function walk(app, tag) {
+  const page = `!!document.querySelector('.us-page #us-t')?.textContent`;
+  // Add custom plugin: a file checked, what it adds and what it runs, Add plugin under them.
+  await settings(app, "integrations", "plugins", "add");
+  await app.until(`${page} && !!document.querySelector('.um-int-add input, .um-int-add textarea')`, 12_000).catch(() => {});
+  await app.run(`(() => { const i = document.querySelector('.um-int-add input, .um-int-add textarea'); if (!i) return false; i.focus(); i.value = '~/weatherdesk/pill-plugin.json'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  await press(app, ".um-int-add", "Check file");
+  await shot(app, "a-add-plugin-checked", `!!document.querySelector('.um-int-runs-sec')`, tag);
+  if (await scrollTo(app, ".um-int-runs-sec")) await shot(app, "a-add-plugin-runs", null, tag);
+  await app.run(`(() => { const b = [...document.querySelectorAll('.um-int-add-out .us-acts button')].at(-1); b?.scrollIntoView({ block: 'end' }); return !!b; })()`);
+  await shot(app, "a-add-plugin-runs-end", null, tag);
+  // The file changed on its machine after the check: Add is refused, the check cleared, Check file the primary again.
+  await app.run(`globalThis.__cpAddChanged = true`);
+  await press(app, ".um-int-add-out", "Add plugin");
+  await app.run(`window.scrollTo(0, 0)`);
+  await shot(app, "a-add-plugin-changed", `document.body.textContent.includes('The file changed after it was checked') && !document.querySelector('.um-int-runs-sec')`, tag);
+  await app.run(`globalThis.__cpAddChanged = false`);
+
+  // The plugin's page, in test: Approve, What it runs; then Approve's confirm.
+  await settings(app, "integrations", "plugins", "com.example.weatherdesk");
+  await shot(app, "c-plugin-page", `${page} && !!document.querySelector('#plg-runs')`, tag);
+  if (await scrollTo(app, "#plg-runs")) await shot(app, "c-plugin-runs", null, tag);
+  await app.run(`window.scrollTo(0, 0)`);
+  if (await press(app, ".us-page", "Approve")) await shot(app, "c-plugin-approve", `!!document.querySelector('.u-sheet .um-int-runs-cf')`, tag);
+  else missed.push(`c-plugin-approve-${tag}: no Approve`);
+  await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => b.textContent.trim() === 'Cancel'); b?.click(); return !!b; })()`);
+  await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
+
+  // m3: a connection whose plugin the hub no longer keeps: an error, removable.
+  await settings(app, "integrations", "plugins", "com.example.lost");
+  await shot(app, "c-plugin-orphan", page, tag);
+  await settings(app, "integrations");
+  await shot(app, "a-root-with-plugins", `${page} && document.body.textContent.includes('Weatherdesk')`, tag);
+}
+
+// A section's id is its heading's (LSection): the section is the one it labels.
+const HOST = "section[aria-labelledby=plg-host]";
+const SWITCH = `document.querySelector('${HOST} [role=switch], ${HOST} .u-switch')`;
+const switchOn = `(() => { const s = ${SWITCH}; return !!s && (s.getAttribute('aria-checked') === 'true' || s.dataset.state === 'checked' || s.hasAttribute('data-checked')); })()`;
+const caption = `(document.querySelector('${HOST} .um-int-say')?.textContent ?? '')`;
+
+/** Reloads the page with its machine's word on its sandbox as `gate` says. */
+async function reload(app, mode, gate) {
+  await app.run(`sessionStorage.setItem('__cpGate', ${J(gate)})`);
+  // Through a blank page: the same address with another hash would only move the hash, keeping the catalog read.
+  await app.send("Page.navigate", { url: "about:blank" });
+  await wait(300);
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
+  await wait(300);
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+  await wait(400);
+}
+
+/** The approved plugin's "Other machines and sandboxes": on by default, off, Allow's confirm, on, then the gate shut. */
+async function host(app, tag, mode, conn) {
+  const at = async (id = SHIPYARD) => {
+    await settings(app, "integrations", "plugins", id);
+    await app.until(`!!document.querySelector('#plg-host') && !!${SWITCH}`, 12_000).catch(async (e) => {
+      // What the page shows instead: approve it first, in error, no longer here, or no Runs on.
+      const said = await app.run(`[...document.querySelectorAll('.us-page [id]')].map((e) => e.id).join(',') + ' :: ' + (document.querySelector('#plg-access')?.innerText ?? 'no access').replace(/\\s+/g, ' ').slice(0, 300)`).catch(() => "");
+      throw new Error(`${e.message ?? e} | page: ${said}`);
+    });
+    await scrollTo(app, "#plg-host");
+  };
+  // On by default: nothing said on the connection is on (a run before this one may have left a word: on, as default).
+  cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
+  await reload(app, mode, "open");
+  await at();
+  await shot(app, "g-host-on-default", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
+  // Off holds at once, as the owner turns it.
+  await app.run(`${SWITCH}?.click()`);
+  await shot(app, "g-host-off", `!${switchOn} && ${caption}.startsWith('Only threads on')`, tag);
+  // On again asks first: the confirm, then Allow writes it through the real hub.
+  await app.run(`${SWITCH}?.click()`);
+  await shot(app, "g-host-confirm", `!!document.querySelector('.u-sheet') && document.querySelector('.u-sheet').textContent.includes('Let other machines use it?')`, tag);
+  const allowed = await press(app, ".u-sheet", "Allow");
+  if (!allowed) missed.push(`g-host-on-${tag}: no Allow`);
+  await app.until(`!document.querySelector('.u-sheet') && ${switchOn}`, 8000).catch(() => {
+    missed.push(`g-host-on-${tag}: Allow did not turn it on; set through the hub instead`);
+    cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
+  });
+  await scrollTo(app, "#plg-host");
+  await shot(app, "g-host-on", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
+  // On, while its machine cannot hold a call from elsewhere: the caption says why, the switch can still be turned off.
+  await reload(app, mode, "cannot");
+  await at();
+  await shot(app, "g-host-on-shut-cannot", `${switchOn} && !document.querySelector('${HOST} [role=switch][aria-disabled=true], ${HOST} [role=switch]:disabled') && ${caption}.includes('cannot hold calls from other machines')`, tag);
+  // The gate shut and the switch off: not to be turned on, each machine's reason under it.
+  cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: false });
+  await reload(app, mode, "cannot");
+  await at();
+  await shot(app, "g-host-shut-cannot", `!${switchOn} && ${caption}.includes('cannot hold calls from other machines')`, tag);
+  await reload(app, mode, "unknown");
+  await at();
+  await shot(app, "g-host-shut-unknown", `${caption}.includes('has not heard yet')`, tag);
+  cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
+  await app.run(`sessionStorage.setItem('__cpGate', 'open')`);
+  await reload(app, mode, "open");
+}
+
+/** A plugin kept to its machine (an MCP server: no sandbox gate), the same on a machine that is gone, and a hosted one. */
+async function kinds(app, tag, made) {
+  // `#plg-runs` is the section's heading (LSection): the facts are in the section it labels.
+  const runs = `(document.querySelector('#plg-runs')?.closest('section')?.textContent ?? '')`;
+  if (made[DIATOOLS]) {
+    await settings(app, "integrations", "plugins", DIATOOLS);
+    await app.until(`!!document.querySelector('#plg-host')`, 12_000).catch(() => {});
+    await scrollTo(app, "#plg-host");
+    await shot(app, "h-local-mcp-on", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
+    await scrollTo(app, "#plg-runs");
+    await shot(app, "h-local-mcp-runs", `${runs}.includes('not sandboxed')`, tag);
+  } else missed.push(`h-local-mcp-${tag}: no connection`);
+  if (made[GONEDESK]) {
+    await settings(app, "integrations", "plugins", GONEDESK);
+    await app.until(`!!document.querySelector('#plg-host')`, 12_000).catch(() => {});
+    await scrollTo(app, "#plg-host");
+    await shot(app, "h-local-mcp-gone", `${caption}.includes('is gone') && ${runs}.includes('Cannot call it') && !${runs}.includes('Can call it through')`, tag);
+  } else missed.push(`h-local-mcp-gone-${tag}: no connection`);
+  if (made[RELAYDOCS]) {
+    await settings(app, "integrations", "plugins", RELAYDOCS);
+    await app.until(`!!document.querySelector('#plg-runs')`, 12_000).catch(() => {});
+    // A hosted server has no Runs on section and no switch: the hub calls it for every machine.
+    await shot(app, "h-remote-mcp", `!document.querySelector('#plg-host') && !document.querySelector('${HOST}') && !${SWITCH} && ${runs}.includes('Hosted server, all machines')`, tag);
+    await scrollTo(app, "#plg-runs");
+    await shot(app, "h-remote-mcp-runs", `${runs}.includes('Hosted server, all machines')`, tag);
+  } else missed.push(`h-remote-mcp-${tag}: no connection`);
+}
+
+const VIEWS = [
+  ["desktop", 1440, 900, false],
+  ["tablet", 834, 1194, true],
+  ["phone", 390, 844, true],
+].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
+
+for (const [view, width, height, finger] of VIEWS) {
+  const app = await openApp({ width, height, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
+  try {
+    // A machine of the member's own the plugin is on: the first one connected that is no cloud sandbox.
+    const nodes = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "node" }), "--data", app.hub]).toString()).result.map((r) => r.row);
+    const own = nodes.filter((n) => !n.revoked && !n.sandbox);
+    const studio = (own.find((n) => /studio/i.test(String(n.name))) ?? own[0])?.id;
+    console.log(`seed: plugin on ${studio}`);
+    // The approved plugins' connections, on the real hub, as Approve makes them.
+    const connect = (id) => {
+      let made = null;
+      try {
+        made = cmd(app.hub, "integration.connect", { integration_id: id, tier: "custom", default_node: studio });
+      } catch (e) {
+        missed.push(`${view}: ${id} not connected: ${String(e.stderr ?? e.message ?? e).slice(0, 300)}`);
+      }
+      const k = made?.output?.row?.id ?? made?.row?.id ?? JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_connection" }), "--data", app.hub]).toString()).result.map((r) => r.row).find((c) => c.integration_id === id)?.id;
+      console.log(`seed: ${id} connection ${k}`);
+      return k;
+    };
+    const conn = connect(SHIPYARD);
+    const made = Object.fromEntries([DIATOOLS, GONEDESK, RELAYDOCS].map((id) => [id, connect(id)]));
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB(studio) });
+    if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    for (const mode of ["ink", "paper"]) {
+      await app.send("Page.navigate", { url: "about:blank" });
+      await wait(300);
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
+      await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+      await wait(400);
+      await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`);
+      if (conn) await host(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode, conn).catch((e) => missed.push(`g-host-${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
+      else missed.push(`g-host-${view}-${mode}: no connection`);
+      await kinds(app, `${view}-${mode === "ink" ? "dark" : "light"}`, made).catch((e) => missed.push(`h-${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
+    }
+  } catch (e) {
+    missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
+  } finally {
+    await app.close();
+  }
+}
+
+writeFileSync(join(out, "plugin-manifest.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed }, null, 1));
+console.log(`shots: ${taken.length} taken in ${out}`);
+if (missed.length) console.log(`shots: not taken:\n  ${missed.join("\n  ")}`);

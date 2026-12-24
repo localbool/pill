@@ -1,0 +1,44 @@
+/* A metered session's screenshots (NI-P4; `SessionScreenshotStrip.tsx`): the thread's one side region (`.lnp`), its
+   stage, its filmstrip, and the enlarged frame over the pane. Tokens only; tabular numbers for frames and times. */
+
+.th>.lnp.ssp{gap:0}
+.ssp-hd{display:flex;flex:none;align-items:center;gap:8px;min-height:var(--u-bar,48px);padding:0 8px 0 16px;border-bottom:1px solid var(--u-rule,var(--line))}
+.ssp-t{flex:0 1 auto;margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans))}
+.ssp-n{flex:1 1 auto;font-variant-numeric:tabular-nums}
+/* The stage stays in sight; the filmstrip under it scrolls by itself (a sheet's header never covers a row). */
+.ssp-bd{display:flex;flex:1 1 auto;flex-direction:column;gap:12px;min-height:0;padding:12px 16px 16px;overflow:hidden}
+.ssp-none{margin:0;font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.ssp .one,.ssp-big .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ssp .num,.ssp-big .num{font-variant-numeric:tabular-nums}
+
+/* The stage: the selected frame, whole, then what it is. */
+.ssp-stage{display:grid;gap:8px;flex:none}
+/* The selected frame whole on a neutral stage, portrait or landscape: laid over it and fitted, never cut. */
+.ssp-pic{position:relative;height:clamp(160px,32vh,320px);overflow:hidden;border-radius:8px;background:var(--u-surf,var(--ground))}
+.ssp-pic>img,.ssp-big-pic>img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
+.ssp-meta,.ssp-big-hd{display:flex;align-items:center;gap:8px;min-width:0;font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.ssp-meta>.ssp-lb,.ssp-big-hd>.ssp-lb{flex:1 1 auto}
+.ssp-no{flex:none;font-weight:600}
+.ssp-at{flex:none}
+.ssp-acts{display:flex;flex-wrap:wrap;gap:8px}
+
+/* The filmstrip: newest last, one row a frame, the selected one on the control's tone. */
+.ssp-film{display:grid;align-content:start;gap:4px;flex:1 1 auto;min-height:0;margin:0;padding:0;overflow-y:auto;list-style:none}
+.ssp-f{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:var(--u-tap,32px);padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer}
+.ssp-f:hover{background:var(--u-control,var(--control))}
+.ssp-f[aria-selected="true"]{background:var(--u-control,var(--control))}
+.ssp-f:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+.ssp-th{display:grid;place-items:center;width:48px;height:30px;overflow:hidden;border-radius:4px;background:var(--u-surf,var(--ground))}
+.ssp-th img{display:block;width:100%;height:100%;object-fit:contain}
+.ssp-fw{display:grid;min-width:0}
+.ssp-fn{font:var(--u-t-small,500 12px/16px var(--u-sans));font-weight:600}
+.ssp-fl{font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.ssp-fa{font:var(--u-t-small,500 12px/16px var(--u-sans))}
+
+/* The enlarged frame: over the thread's pane alone, never the side region's controls under it. */
+.th>.ssp-big{position:absolute;inset:8px;z-index:45;display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-radius:var(--u-r-panel,12px);background:var(--u-ground,var(--ground));box-shadow:var(--u-shadow-window,none)}
+/* Its head keeps to the thread's 768 column (`--th-col`), as the computer use view's does; the picture keeps the whole frame. */
+.ssp-big>.ssp-big-hd{width:100%;max-width:var(--th-col,768px);margin-inline:auto}
+.ssp-big-pic{position:relative;flex:1 1 auto;min-height:0;border-radius:8px;background:var(--u-surf,var(--ground))}
+
+@media (pointer:coarse){.ssp-f{min-height:var(--u-tap,44px)}.ssp .btn,.ssp-big .btn{height:auto;min-height:var(--u-tap,44px)}.ssp .ib,.ssp-big .ib{width:var(--u-tap,44px);height:var(--u-tap,44px)}}

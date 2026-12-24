@@ -1,0 +1,161 @@
+/* The mark a swipe back from the left edge draws (shell/swipeBack.ts): a round chevron that comes in from the edge at
+   the finger's height as the swipe goes, filled once let go would go back (`data-armed`). Back to a screen other than
+   the list (`data-label`) it is a pill saying where: the chevron and the screen's name, cut at 180px. Never drawn over a
+   pane that follows the finger to the list (`data-swb-peek`). Tokens only, no outline; it never takes a touch itself. */
+
+.u-swb {
+  --swb-p: 0;
+  position: fixed;
+  z-index: 60;
+  top: calc(var(--swb-y, 50vh) - 20px);
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-panel);
+  color: var(--u-text);
+  box-shadow: var(--u-shadow-pop);
+  opacity: min(1, calc(var(--swb-p) * 2));
+  transform: translateX(calc(-44px + var(--swb-p) * 56px)) scale(calc(0.8 + var(--swb-p) * 0.2));
+  transition: background var(--u-fast, 120ms) var(--u-ease-out, ease-out), color var(--u-fast, 120ms) var(--u-ease-out, ease-out);
+  pointer-events: none;
+}
+.u-swb::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  margin-left: 4px;
+  border-left: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+/* The pill comes in from its own width, not the round mark's 44px, so its chevron is never cut at the edge while its
+   words already show: hidden past the edge at the start, 12px in once let go would go back. */
+.u-swb[data-label] {
+  transform: translateX(calc((-100% - 4px) * (1 - var(--swb-p)) + 12px * var(--swb-p))) scale(calc(0.9 + var(--swb-p) * 0.1));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: auto;
+  max-width: 180px;
+  padding: 0 14px 0 12px;
+  font: var(--u-t-ui);
+}
+.u-swb-l {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-swb[data-armed] {
+  background: var(--u-button);
+  color: var(--u-on-button);
+}
+.u-swb[data-out] {
+  opacity: 0;
+  transition: opacity var(--u-fast, 120ms) var(--u-ease-out, ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .u-swb {
+    transform: translateX(calc(-44px + min(1, var(--swb-p) * 2) * 56px));
+    transition: none;
+  }
+}
+/* The mark in a right-to-left page: in from the right edge, its chevron turned. */
+.u-swb:is([dir=rtl],[dir=rtl] *),.u-swb[data-rtl]{
+  right:0;
+  left:auto;
+  transform:translateX(calc(44px - var(--swb-p) * 56px)) scale(calc(0.8 + var(--swb-p) * 0.2));
+}
+.u-swb:is([dir=rtl],[dir=rtl] *)::before,.u-swb[data-rtl]::before{
+  margin-right:4px;
+  margin-left:0;
+  transform:rotate(-135deg);
+}
+.u-swb[data-label]:is([dir=rtl],[dir=rtl] *),.u-swb[data-label][data-rtl]{padding:0 12px 0 14px;transform:translateX(calc((100% + 4px) * (1 - var(--swb-p)) - 12px * var(--swb-p))) scale(calc(0.9 + var(--swb-p) * 0.1))}
+/* Less motion: the pill comes in without growing, from its own width. */
+@media (prefers-reduced-motion:reduce){
+  .u-swb[data-label]{transform:translateX(calc((-100% - 4px) * (1 - min(1, var(--swb-p) * 2)) + 12px * min(1, var(--swb-p) * 2)))}
+  .u-swb[data-label]:is([dir=rtl],[dir=rtl] *),.u-swb[data-label][data-rtl]{transform:translateX(calc((100% + 4px) * (1 - min(1, var(--swb-p) * 2)) - 12px * min(1, var(--swb-p) * 2)))}
+}
+.u-swb[data-label]::before{flex:none}
+
+/* The screen following the finger (shell/swipeBack.ts `trackPane`): the pane in front moves aside 1:1 (`--swb-x`, how
+   far; `--swb-t`, how far of its width, 0 to 1), drawn on the GPU, over the screen behind it, dimmed. Let go, it springs
+   (`data-swb-active=settle`) over `--swb-ms` with `--swb-ease`, on to the edge or home. Tokens only; nothing behind it
+   takes a touch while it moves. */
+.bd .app.r27[data-swb-active]>[data-swb-pane]{
+  position:relative;
+  z-index:3;
+  background:var(--ground);
+  box-shadow:var(--_tx-lift,var(--u-shadow-pop));
+  transform:translate3d(var(--swb-x,0px),0,0);
+  will-change:transform;
+}
+/* On a phone the pane rides on a plate the size of the window (a tap's `.u-tx-plate`), so the status bar's strip and the
+   foot go with it; the plate has the lift. */
+.bd .app.r27.phn[data-swb-active]>[data-swb-pane]{box-shadow:none}
+.u-swb-plate{position:fixed;inset:0;z-index:3;background:var(--ground);box-shadow:var(--_tx-lift);transform:translate3d(var(--swb-x,0px),0,0);will-change:transform;pointer-events:none}
+.bd .app.r27[data-swb-active=settle]>.u-swb-plate{transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1))}
+.bd .app.r27[data-swb-active=settle]>[data-swb-pane]{
+  transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
+}
+/* The dimmed room behind the pane: the whole screen on a phone (over the list it goes back to); the pane's own place for
+   a caller that tracks it beside a sidebar (the shell never does: a tablet or a desktop has the mark alone). */
+.u-swb-scrim{
+  position:fixed;
+  z-index:2;
+  top:0;
+  bottom:0;
+  left:var(--swb-l,0px);
+  width:var(--swb-w,100%);
+  background:var(--_tx-room,var(--u-scrim));
+  opacity:calc(1 - var(--swb-t,0));
+  pointer-events:none;
+}
+.bd .app.r27[data-swb-active=settle]>.u-swb-scrim{
+  transition:opacity var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
+}
+.bd .app.r27.phn>.u-swb-scrim{left:0;width:100%}
+/* The phone's list under the pane (only when Back goes to it: `data-swb-peek=side`) keeps the drawer's own gutter
+   (app.css, and sidebar-ux.css's safe areas in landscape), so it lands where it peeked from. */
+.bd .app.r27.phn.phn:not(.side)[data-swb-active][data-swb-peek=side]{padding-right:calc(12px + var(--u-safe-r,0px));padding-left:calc(12px + var(--u-safe-l,0px))}
+/* And as it stands with its dock, which is drawn under the pane too: it ends above it (the dock's own room, which the root
+   says is none while the screen left has no dock), and its head leaves Search and New to it. */
+.bd .app.r27.phn.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]{padding-bottom:calc(64px + max(10px,var(--u-safe-b,0px)))}
+.bd .app.r27.phn[data-swb-peek=side]>.sh>.tn{display:none}
+/* Over the list it goes back to, the pane, its plate and the dimmed room ride above the dock (z-index 4, dock.css): the
+   dock is the list's alone, drawn under them and drifting with it (Dock.tsx). Where the screen left has the dock too
+   (`.dock`), it is both screens' and stands still over them, as under a tap's Back. */
+.bd .app.r27:not(.dock)[data-swb-active][data-swb-peek=side]>:is([data-swb-pane],.u-swb-plate){z-index:5}
+.bd .app.r27:not(.dock)[data-swb-active][data-swb-peek=side]>.u-swb-scrim{z-index:4}
+.bd .app.r27.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]>.u-dock{pointer-events:none;transform:translate3d(calc(var(--_swb-from) * (1 - var(--swb-t,0))),0,0)}
+.bd .app.r27.phn:not(.side,.dock)[data-swb-active=settle][data-swb-peek=side]>.u-dock{transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1))}
+/* How far aside what is under the pane starts from: 24% of the window (`POP_PARALLAX`), from the side the pane leaves. */
+.bd .app.r27.phn[data-swb-active]{--_swb-from:-24vw}
+.bd .app.r27.phn[data-swb-active]:is([dir=rtl],[dir=rtl] *,[data-swb-rtl]){--_swb-from:24vw}
+/* On the phone the pane is held in the box it had as the swipe began, out of the grid, so the list drawn under it never
+   takes its rows. */
+.bd .app.r27.phn:not(.side)[data-swb-active]>[data-swb-pane]{position:fixed;top:var(--swb-pt,0px);left:var(--swb-pl,0px);width:var(--swb-pw,100%);height:var(--swb-ph,100%)}
+/* On the phone, the list behind the pane is drawn under it while it moves, coming in from a little way left as the pane
+   goes (a parallax), as iOS's own back swipe shows the screen before: only when that list is where Back goes
+   (`data-swb-peek=side`, shell/swipeBack.ts `peekSide`), never under a Back to another screen. */
+.bd .app.r27.phn:not(.side)[data-swb-active]>:is(.sh,.rail,.col){
+  position:relative;
+  z-index:1;
+  pointer-events:none;
+  transform:translate3d(calc(var(--_swb-from) * (1 - var(--swb-t,0))),0,0);
+}
+.bd .app.r27.phn:not(.side)[data-swb-active=settle]>:is(.sh,.rail,.col){
+  transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
+}
+/* Less motion: nothing moves under the finger (swipeBack.ts never tracks then); should a track be left, it stands still. */
+@media (prefers-reduced-motion:reduce){
+  /* The mark in a right-to-left page too: it comes in without growing. */
+  .u-swb:is([dir=rtl],[dir=rtl] *),.u-swb[data-rtl]{transform:translateX(calc(44px - min(1, var(--swb-p) * 2) * 56px))}
+  .bd .app.r27[data-swb-active]>[data-swb-pane],.bd .app.r27.phn:not(.side)[data-swb-active]>:is(.sh,.rail,.col),.bd .app.r27.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]>.u-dock{transform:none;transition:none}
+  .u-swb-scrim,.u-swb-plate{display:none}
+}

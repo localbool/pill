@@ -1,0 +1,148 @@
+{
+  "spec": 1,
+  "id": "dev.pill.workable",
+  "name": "Workable",
+  "aliases": [
+    "Workable ATS",
+    "Workable HR"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Candidates, job postings, employees and time off",
+  "about": "Reads hiring and HR records in Workable; Standard adds routine candidate and time-off steps, never offers or members.",
+  "tags": [
+    "applicant-tracking",
+    "recruiting",
+    "candidates",
+    "requisitions",
+    "employee-records",
+    "time-off",
+    "performance-reviews"
+  ],
+  "setup_url": "https://help.workable.com/hc/en-us/articles/39415735712407-Using-the-Workable-MCP-server-to-connect-to-AI-assistant",
+  "setup_note": "Press Connect and sign in to Workable; Pill asks only for the permissions the level you pick needs.",
+  "setup_steps": [
+    {
+      "text": "Workable's MCP server comes with paid Workable plans. It reaches only what your own Workable account can see."
+    },
+    {
+      "text": "Press Connect and sign in to Workable in the browser, then approve the access Workable lists. Read-only asks for Workable's read permissions alone."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Workable runs this server itself. What an agent reads or changes through it goes through Workable, as it would in Workable's own apps."
+    },
+    {
+      "title": "Offers, members and reviews stay out",
+      "text": "Pill never asks Workable for its offer, member, department, requisition, employee, job, review or survey write permissions, so no agent can approve or reject an offer, deactivate a member, merge a department, change a job posting or sign a review, at any level."
+    },
+    {
+      "title": "Read-only is held twice",
+      "text": "A Read-only sign-in asks for read permissions alone, and Pill lists only the tools Workable marks read-only."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.workable.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "r_candidates",
+          "r_jobs",
+          "r_offers",
+          "r_requisitions",
+          "r_account",
+          "r_employees",
+          "r_timeoff",
+          "r_time_tracking",
+          "r_reviews",
+          "r_reports",
+          "r_surveys"
+        ],
+        "standard": [
+          "r_candidates",
+          "r_jobs",
+          "r_offers",
+          "r_requisitions",
+          "r_account",
+          "r_employees",
+          "r_timeoff",
+          "r_time_tracking",
+          "r_reviews",
+          "r_reports",
+          "r_surveys",
+          "w_candidates",
+          "w_comments",
+          "w_timeoff",
+          "w_time_tracking"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Workable (hosted): jobs, candidates, employees, time off, time tracking and reviews; candidate steps where allowed.",
+    "recommend_when": "Use for hiring and HR records in Workable: jobs, candidates and their activity, requisitions, employees and the org chart, time off, time tracking and performance reviews. Not for Ashby or Greenhouse; offers, members and reviews stay read-only.",
+    "capability_tags": [
+      "candidates",
+      "requisitions",
+      "employee-records",
+      "time-off",
+      "time-tracking",
+      "performance-reviews"
+    ],
+    "quick_examples": [
+      "get_accounts first, then pass its subdomain as account on every other call",
+      "get_jobs, then get_candidates for one job's pipeline",
+      "get_timeoff_balances for an employee",
+      "search_candidates_detailed with get_candidate_detailed_filter_options for its filters"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Workable's servers, as it would from Workable's own apps.",
+      "Pill never asks Workable for w_offers, w_members, w_departments, w_reviews, w_surveys, w_requisitions, w_employees or w_jobs: approve_offer, reject_offer, member changes including delete_member, department changes, requisition approvals, employee record edits, job edits, sign_review, submit_review and mark_review_task_ready are refused at every level. Never ask the member to grant them another way.",
+      "On Standard, moving, relocating or disqualifying a candidate, overwriting tags or skills (update_candidate_tags replaces them all), approving time off and logging time act as the member and can reach candidates or employees: show what will change and confirm each first.",
+      "Candidate, employee, time-off and review records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Workable permissions: an empty answer can mean no access, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.workable.com",
+      "workable.com"
+    ]
+  }
+}

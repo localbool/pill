@@ -1,0 +1,156 @@
+{
+  "generator": "generate-corpus.mjs",
+  "fixtures": [
+    {
+      "file": "simple-budget.xlsx",
+      "sha256": "3cac6b41b65f1b9d3e15e20f159d846246b2d03fc1d31e9212c307b35a78664f",
+      "bytes": 6377,
+      "unzippedBytes": 15917,
+      "parts": 11,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "xlsx-cell",
+        "sheet": 0,
+        "ref": "B3",
+        "value": 4242
+      },
+      "notes": "values, SUM/AVERAGE/IF/VLOOKUP, number formats, 2 sheets, defined name"
+    },
+    {
+      "file": "complex-model.xlsx",
+      "sha256": "2480622c1ae8a5f9903492992c375ac1ca9040ca01cd1911f3e154812accb373",
+      "bytes": 10343,
+      "unzippedBytes": 24455,
+      "parts": 17,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "xlsx-cell",
+        "sheet": 0,
+        "ref": "B3",
+        "value": 4242
+      },
+      "notes": "dynamic array SORT + metadata.xml, LET/LAMBDA, merged cells, conditional formatting, data validation, chart drawing, 3 sheets"
+    },
+    {
+      "file": "arabic-rtl-sheet.xlsx",
+      "sha256": "818eddd1555aef07c166d9c49d39935043f8a5cfafa8b5a4db2b3b0f6ab9b011",
+      "bytes": 6313,
+      "unzippedBytes": 14791,
+      "parts": 11,
+      "rtl": true,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "xlsx-cell",
+        "sheet": 0,
+        "ref": "C3",
+        "value": 4242
+      },
+      "notes": "Arabic + English shared strings, rightToLeft sheet view, Arabic-named sheet, cross-sheet formula"
+    },
+    {
+      "file": "large-grid.xlsx",
+      "sha256": "da18d3fff99a4df65188d4c60814de8e2b8df051342187446d107a272f98cabb",
+      "bytes": 2502206,
+      "unzippedBytes": 12879701,
+      "parts": 10,
+      "rtl": false,
+      "generatedOnly": true,
+      "edit": {
+        "kind": "xlsx-cell",
+        "sheet": 0,
+        "ref": "E2",
+        "value": 4242
+      },
+      "notes": "20,000 rows x 15 cols, 80k formulas"
+    },
+    {
+      "file": "business-memo.docx",
+      "sha256": "2f80d2f85dafc9ef14c889de4251e504c1d8ca03ead3dc9ec5a52f526d569366",
+      "bytes": 6924,
+      "unzippedBytes": 21886,
+      "parts": 11,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "docx-text",
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "headings, run formatting, bullet + numbered lists, table, external hyperlinks"
+    },
+    {
+      "file": "complex-contract.docx",
+      "sha256": "6c42362e151d219c25653cafcb3514d7afd1e46999dd4866c41e5e7269859678",
+      "bytes": 10709,
+      "unzippedBytes": 29259,
+      "parts": 17,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "docx-text",
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "header/footer + PAGE field, footnotes/endnotes, PNG image, nested table, tracked ins/del, comment, custom numbered styles"
+    },
+    {
+      "file": "arabic-rtl-doc.docx",
+      "sha256": "8973acd40f31b0d378bcb912b5d96d2d1d1d28561865a6744cda41278efb461e",
+      "bytes": 6662,
+      "unzippedBytes": 19861,
+      "parts": 11,
+      "rtl": true,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "docx-text",
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "bidi paragraphs + RTL section, bidiVisual table, mixed Arabic/English runs, Arabic-Indic digits"
+    },
+    {
+      "file": "pitch-deck.pptx",
+      "sha256": "b71b6dc596dbe74d3cb0d3c7d7fe0aee87c6fbede0caf46624202bc0bf7daa94",
+      "bytes": 14917,
+      "unzippedBytes": 32508,
+      "parts": 29,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "pptx-text",
+        "slide": 1,
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "5 slides, master + 3 layouts + theme, positioned shapes, PNG image"
+    },
+    {
+      "file": "complex-deck.pptx",
+      "sha256": "80b1d26e66eaceada6468938128ae609bb481e993c914f00876e8339954326f9",
+      "bytes": 32621,
+      "unzippedBytes": 69077,
+      "parts": 50,
+      "rtl": false,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "pptx-text",
+        "slide": 1,
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "chart with embedded workbook, SmartArt (5 dgm parts), table, grouped shapes, notes master + 5 notes slides, 2 themes"
+    },
+    {
+      "file": "arabic-rtl-deck.pptx",
+      "sha256": "7d12d111331e7921d1faa59511e36cca8594b806d7c197cdcaa83c552806b1c8",
+      "bytes": 12422,
+      "unzippedBytes": 28991,
+      "parts": 24,
+      "rtl": true,
+      "generatedOnly": false,
+      "edit": {
+        "kind": "pptx-text",
+        "slide": 1,
+        "text": "PILL-EDIT-0001"
+      },
+      "notes": "rtl presentation + master text styles, Arabic bullets, RTL table, mixed-direction runs"
+    }
+  ]
+}

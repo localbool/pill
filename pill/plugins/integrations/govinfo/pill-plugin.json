@@ -1,0 +1,207 @@
+{
+  "spec": 1,
+  "id": "dev.pill.govinfo",
+  "name": "GovInfo",
+  "aliases": [
+    "GPO",
+    "Federal Register",
+    "CFR",
+    "CFR title",
+    "CFR part",
+    "US Code",
+    "Congressional Record",
+    "public laws"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "US federal laws, regulations and the Federal Register",
+  "about": "GovInfo also has congressional bills and federal statutes from GPO, for US law only.",
+  "tags": [
+    "legal",
+    "federal-law",
+    "government-publications",
+    "statutes",
+    "regulations",
+    "federal-register",
+    "cfr",
+    "us-code",
+    "congress",
+    "congressional-bills",
+    "federal-legislation",
+    "regulatory-compliance"
+  ],
+  "setup_url": "https://www.govinfo.gov/api-signup",
+  "setup_note": "Sign up for a free api.data.gov key; it arrives by email right away.",
+  "setup_steps": [
+    {
+      "text": "Open the sign-up page, enter your name and email, and copy the key it shows."
+    },
+    {
+      "text": "Paste the key here. Pill sends it only to api.govinfo.gov."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Searches go to GPO",
+      "text": "The US Government Publishing Office runs the search server, and what an agent searches for is sent to it. Agents are told to search with citations and keywords, never your documents."
+    }
+  ],
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/punkpeye/mcp-remote",
+  "binary_name": "mcp-remote",
+  "install": {
+    "strategy": "npm",
+    "version": "0.19.0",
+    "package_spec": "mcp-remote",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "mcp-remote",
+    "args": [
+      "https://api.govinfo.gov/mcp",
+      "--transport",
+      "http-only",
+      "--no-oauth",
+      "--enable-proxy",
+      "--header",
+      "X-Api-Key:${GOVINFO_API_KEY}"
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--header"
+      },
+      {
+        "flag": "--header-file"
+      },
+      {
+        "flag": "--header-command"
+      },
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--allow-http"
+      },
+      {
+        "flag": "--host"
+      },
+      {
+        "flag": "--bind-host"
+      },
+      {
+        "flag": "--resource"
+      },
+      {
+        "flag": "--authorization-server"
+      },
+      {
+        "flag": "--token-endpoint"
+      },
+      {
+        "flag": "--authorize-param"
+      },
+      {
+        "flag": "--static-oauth-client-info"
+      },
+      {
+        "flag": "--static-oauth-client-metadata"
+      },
+      {
+        "flag": "--client-metadata-url"
+      },
+      {
+        "flag": "--client-credentials"
+      },
+      {
+        "flag": "--device-code"
+      },
+      {
+        "flag": "--use-id-token"
+      },
+      {
+        "flag": "--skip-issuer-metadata-validation"
+      },
+      {
+        "flag": "--auth-success-url"
+      },
+      {
+        "flag": "--instructions-file"
+      },
+      {
+        "flag": "--debug"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "GOVINFO_API_KEY",
+        "label": "API key",
+        "create_url": "https://www.govinfo.gov/api-signup",
+        "create_note": "Enter a name and email; the api.data.gov key is shown on the page and emailed.",
+        "placeholder": "40 letters and digits",
+        "hint": "A free api.data.gov key. One key works across GovInfo and other api.data.gov services."
+      }
+    ],
+    "test_args": [
+      "--protocol",
+      "legacy"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "GovInfo (MCP): US federal statutes, CFR, Federal Register and congressional bills from GPO.",
+    "recommend_when": "Use for primary US federal law: Federal Register rules and notices, CFR, US Code, bills and federal court opinions. For case law: CourtListener. Not for state or non-US law.",
+    "capability_tags": [
+      "federal-law",
+      "regulations",
+      "statutes",
+      "federal-register",
+      "legal-research",
+      "government-publications"
+    ],
+    "quick_examples": [
+      "searchGovInfo: userQuery \"Federal Register final rules on unmanned aircraft\", pageSize \"5\"",
+      "searchGovInfo: userQuery \"CFR title 14 part 107\", sortField \"dateIssued\", sortOrder \"desc\"",
+      "describePackageOrGranule: accessId \"FR-2021-01-15\" for its renditions and metadata links",
+      "searchGovInfo: userQuery \"Congressional Record CHIPS Act floor debate\"",
+      "searchGovInfo: userQuery \"Public Law 117-58\""
+    ],
+    "safety_notes": [
+      "Send only search words or a bare citation (\"14 CFR 107.39\"), never a client's brief, contract or private facts: every query goes to GPO's hosted server.",
+      "A key allows about 1,000 calls an hour (api.data.gov's limit): page with offsetMark rather than many small searches.",
+      "Official text, but not legal advice: give the citation, issue date and GovInfo link, and say when a rule may have been amended since."
+    ],
+    "exclude_terms": [
+      "send the invoice",
+      "accounts payable"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.govinfo.gov"
+    ]
+  }
+}

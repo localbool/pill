@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in Pill doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go to security@pill.dev, not here (see SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Pill version
+      description: The release you installed, or the output of `pill --version`.
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      multiple: true
+      options:
+        - Desktop app (macOS)
+        - Desktop app (Linux)
+        - Web client
+        - Mobile app (iOS)
+        - Mobile app (Android)
+        - CLI or hub
+        - Node or Isolated VM
+        - Plugin or integration
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and browser
+      placeholder: macOS 15.2, Safari 18
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Leave out tokens, keys and personal data.
+      render: text

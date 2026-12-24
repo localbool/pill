@@ -1,0 +1,25 @@
+/* A thread whose turn waits in the queue for a slot (thread/SlotWait.tsx): at its live end, in place of Thinking.
+   Calm: an outline clock, the reason in the name weight, the facts beside it by column, quiet actions below. */
+.slw{grid-template-columns:16px minmax(0,1fr);column-gap:8px;row-gap:2px;align-items:center;padding:6px 0 4px;color:var(--text-2)}
+.slw>:not(.slw-i){grid-column:2;min-width:0}
+.slw-i{grid-column:1;grid-row:1;display:grid;place-items:center;width:16px;height:20px;color:var(--text-2)}
+.slw-i .ic{width:16px;height:16px}
+.slw-h{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:12px;margin:0;font:var(--t-ui)}
+.slw-r{font:var(--t-name);color:var(--text)}
+.slw-t{font:var(--t-time);color:var(--text-2)}
+.slw-f{display:flex;flex-wrap:wrap;gap:0 16px;margin:0;font:var(--t-ui);color:var(--text-2)}
+.slw-f>.one{max-width:100%}
+.slw-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}
+/* Said to run next: the same button, quiet and inert, so focus stays where it was. Its words 12px inside, as before. */
+.slw-a .btn.slw-nx{background:none;color:var(--text-2);cursor:default}
+.slw-a .btn.slw-nx:hover{opacity:1}
+.slw-a .btn.slw-nx:active{transform:none}
+.slw-w{margin:4px 0 0;font:var(--t-ui);color:var(--fault)}
+@media (pointer:coarse){.slw-a .btn{height:44px}}
+
+/* The sidebar's mark for a thread waiting for a slot: an outline clock, quieter than a running turn. */
+.mk.mk-wait{color:var(--text-2)}
+
+/* A task's header crumbs on a phone (first audited with a queued task open): a short role's name ("E2E") is still a
+   finger's width, its words kept at the start so the trail reads as before. */
+.phn .lin .lk{min-width:44px;justify-content:flex-start}

@@ -1,0 +1,316 @@
+{
+  "as_of": "2026-12-21T09:00:00Z",
+  "links": {
+    "discussion": "Q1 replenishment plan",
+    "outcome": "No stockouts through January"
+  },
+  "horizon_days": 42,
+  "slots": {
+    "cover": [
+      {
+        "id": "p-01",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "PO-MATTE",
+          "name": "Ceramic pour-over, matte",
+          "site": "Leeds",
+          "available": 30,
+          "demand_per_day": 4,
+          "lead_days": 10,
+          "safety": 12,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-02",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "PO-MATTE",
+          "name": "Ceramic pour-over, matte",
+          "site": "Reno",
+          "available": 64,
+          "demand_per_day": 3,
+          "lead_days": 12,
+          "safety": 10,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-03",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "FP-100",
+          "name": "Filter papers, 100 pack",
+          "site": "Leeds",
+          "available": 210,
+          "demand_per_day": 9,
+          "lead_days": 7,
+          "safety": 30,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-04",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "FP-100",
+          "name": "Filter papers, 100 pack",
+          "site": "Reno",
+          "available": 44,
+          "demand_per_day": 6,
+          "lead_days": 9,
+          "safety": 24,
+          "counted_on": "2026-12-20",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-05",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "CF-600",
+          "name": "Glass carafe 600 ml",
+          "site": "Reno",
+          "available": 18,
+          "demand_per_day": 2.5,
+          "lead_days": 14,
+          "safety": 8,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-06",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "CF-600",
+          "name": "Glass carafe 600 ml",
+          "site": "Brooklyn",
+          "available": 6,
+          "demand_per_day": 0.5,
+          "lead_days": 5,
+          "safety": 2,
+          "counted_on": "2026-12-17",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-07",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "GR-HAND",
+          "name": "Hand burr grinder",
+          "site": "Leeds",
+          "available": 22,
+          "demand_per_day": 1.5,
+          "lead_days": 21,
+          "safety": 6,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-08",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "GR-HAND",
+          "name": "Hand burr grinder",
+          "site": "Reno",
+          "available": 9,
+          "demand_per_day": 1,
+          "lead_days": 21,
+          "safety": 4,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-09",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "KT-090",
+          "name": "Gooseneck kettle 0.9 l",
+          "site": "Leeds",
+          "available": 15,
+          "demand_per_day": 2,
+          "lead_days": 18,
+          "safety": 6,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-10",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "KT-090",
+          "name": "Gooseneck kettle 0.9 l",
+          "site": "Brooklyn",
+          "available": 3,
+          "demand_per_day": null,
+          "lead_days": 5,
+          "safety": 1,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-11",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "SC-01",
+          "name": "Brew scale 0.1 g",
+          "site": "Reno",
+          "available": 40,
+          "demand_per_day": 1.2,
+          "lead_days": 14,
+          "safety": 6,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "p-12",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_position",
+          "sku": "TT-350",
+          "name": "Travel tumbler 350 ml",
+          "site": "Leeds",
+          "available": 120,
+          "demand_per_day": 5,
+          "lead_days": 10,
+          "safety": 20,
+          "counted_on": "2026-12-21",
+          "demand_basis": "28-day trailing, in-stock days"
+        }
+      },
+      {
+        "id": "rc-301",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-301",
+          "sku": "PO-MATTE",
+          "site": "Leeds",
+          "due": "2026-12-24",
+          "qty": 8,
+          "po": "PO-1042",
+          "confirmed": true
+        }
+      },
+      {
+        "id": "rc-302",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-302",
+          "sku": "PO-MATTE",
+          "site": "Leeds",
+          "due": "2027-01-09",
+          "qty": 100,
+          "po": "PO-1061",
+          "confirmed": false
+        }
+      },
+      {
+        "id": "rc-303",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-303",
+          "sku": "PO-MATTE",
+          "site": "Reno",
+          "due": "2027-01-02",
+          "qty": 60,
+          "po": "PO-1061",
+          "confirmed": false
+        }
+      },
+      {
+        "id": "rc-311",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-311",
+          "sku": "FP-100",
+          "site": "Reno",
+          "due": "2026-12-30",
+          "qty": 120,
+          "po": "PO-1050",
+          "confirmed": true
+        }
+      },
+      {
+        "id": "rc-321",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-321",
+          "sku": "CF-600",
+          "site": "Reno",
+          "due": "2026-12-27",
+          "qty": 144,
+          "po": "PO-1051",
+          "confirmed": true
+        }
+      },
+      {
+        "id": "rc-331",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-331",
+          "sku": "GR-HAND",
+          "site": "Leeds",
+          "due": "2027-01-05",
+          "qty": 44,
+          "po": "PO-1048",
+          "confirmed": false
+        }
+      },
+      {
+        "id": "rc-341",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-341",
+          "sku": "KT-090",
+          "site": "Leeds",
+          "due": "2027-01-06",
+          "qty": 80,
+          "po": "PO-1055",
+          "confirmed": false
+        }
+      },
+      {
+        "id": "rc-351",
+        "rev": "r1",
+        "cells": {
+          "row": "stock_receipt",
+          "receipt": "RC-351",
+          "sku": "TT-350",
+          "site": "Leeds",
+          "due": "2026-12-23",
+          "qty": 80,
+          "po": "PO-1049",
+          "confirmed": true
+        }
+      }
+    ]
+  }
+}

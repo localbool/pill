@@ -1,0 +1,491 @@
+{
+  "spec": 1,
+  "id": "dev.pill.github",
+  "name": "GitHub",
+  "aliases": ["Git", "GitHub Actions"],
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Repositories, pull requests, issues and checks",
+  "about": "Covers pull requests and reviews, issues, Actions runs with their logs, and releases, on any repository you can reach.",
+  "tags": ["github", "git", "pull-requests", "issues", "actions", "releases", "code-review", "source-control", "pr", "ci", "repos", "gists"],
+  "setup_url": "https://github.com/login/device",
+  "setup_note": "Enter the one-time code that setup shows on GitHub's device page, then approve GitHub CLI.",
+  "category": "software_cloud",
+  "subcategory": "code",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/cli/cli",
+  "binary_name": "gh",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.107.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip",
+      "darwin_x86_64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_amd64.zip",
+      "linux_x86_64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe",
+      "darwin_x86_64": "fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be",
+      "linux_x86_64": "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
+      "linux_arm64": "2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "gh",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "GH_TELEMETRY": "false",
+      "GH_NO_UPDATE_NOTIFIER": "1",
+      "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
+      "GH_PAGER": "",
+      "GH_PROMPT_DISABLED": "1",
+      "GH_SPINNER_DISABLED": "1"
+    },
+    "blocked_subcommands": [
+      ["extension", "install"],
+      ["extension", "upgrade"],
+      ["extension", "exec"],
+      ["extension", "create"],
+      ["extensions", "install"],
+      ["extensions", "upgrade"],
+      ["extensions", "exec"],
+      ["extensions", "create"],
+      ["ext", "install"],
+      ["ext", "upgrade"],
+      ["ext", "exec"],
+      ["ext", "create"],
+      ["aw"],
+      ["stack"],
+      ["webhook"],
+      ["alias", "set"],
+      ["alias", "import"],
+      ["config", "set"],
+      ["copilot"],
+      ["skill", "install"],
+      ["skill", "add"],
+      ["skill", "update"],
+      ["skills", "install"],
+      ["skills", "add"],
+      ["skills", "update"],
+      ["send-telemetry"],
+      ["auth", "token"],
+      ["auth", "setup-git"],
+      ["auth", "logout"],
+      ["auth", "switch"],
+      ["auth", "refresh"],
+      ["codespace", "ports", "forward"],
+      ["codespace", "ports", "visibility"],
+      ["codespace", "ssh"],
+      ["codespace", "cp"],
+      ["codespace", "jupyter"],
+      ["codespace", "logs"],
+      ["cs", "ports", "forward"],
+      ["cs", "ports", "visibility"],
+      ["cs", "ssh"],
+      ["cs", "cp"],
+      ["cs", "jupyter"],
+      ["cs", "logs"],
+      ["auth", "login"],
+      ["auth", "git-credential"],
+      ["config", "get"]
+    ],
+    "blocked_flags": [
+      { "subcommand": ["alias", "set"], "flag": "--shell" },
+      { "subcommand": ["alias", "set"], "flag": "-s" },
+      { "subcommand": ["auth", "status"], "flag": "-t" },
+      { "subcommand": ["auth", "status"], "flag": "--show-token" }
+    ],
+    "non_path_flags": [
+      { "flag": "--jq" },
+      { "flag": "-q" },
+      { "subcommand": ["api"], "flag": "--template" },
+      { "subcommand": ["api"], "flag": "-t" },
+      { "subcommand": ["pr", "list"], "flag": "--template" },
+      { "subcommand": ["pr", "list"], "flag": "-t" },
+      { "subcommand": ["pr", "view"], "flag": "--template" },
+      { "subcommand": ["pr", "view"], "flag": "-t" },
+      { "subcommand": ["pr", "status"], "flag": "--template" },
+      { "subcommand": ["pr", "status"], "flag": "-t" },
+      { "subcommand": ["pr", "checks"], "flag": "--template" },
+      { "subcommand": ["pr", "checks"], "flag": "-t" },
+      { "subcommand": ["issue", "list"], "flag": "--template" },
+      { "subcommand": ["issue", "list"], "flag": "-t" },
+      { "subcommand": ["issue", "view"], "flag": "--template" },
+      { "subcommand": ["issue", "view"], "flag": "-t" },
+      { "subcommand": ["issue", "status"], "flag": "--template" },
+      { "subcommand": ["issue", "status"], "flag": "-t" },
+      { "subcommand": ["run", "list"], "flag": "--template" },
+      { "subcommand": ["run", "list"], "flag": "-t" },
+      { "subcommand": ["run", "view"], "flag": "--template" },
+      { "subcommand": ["run", "view"], "flag": "-t" },
+      { "subcommand": ["repo", "list"], "flag": "--template" },
+      { "subcommand": ["repo", "list"], "flag": "-t" },
+      { "subcommand": ["repo", "view"], "flag": "--template" },
+      { "subcommand": ["repo", "view"], "flag": "-t" },
+      { "subcommand": ["release", "list"], "flag": "--template" },
+      { "subcommand": ["release", "list"], "flag": "-t" },
+      { "subcommand": ["release", "view"], "flag": "--template" },
+      { "subcommand": ["release", "view"], "flag": "-t" },
+      { "subcommand": ["search", "code"], "flag": "--template" },
+      { "subcommand": ["search", "code"], "flag": "-t" },
+      { "subcommand": ["search", "commits"], "flag": "--template" },
+      { "subcommand": ["search", "commits"], "flag": "-t" },
+      { "subcommand": ["search", "issues"], "flag": "--template" },
+      { "subcommand": ["search", "issues"], "flag": "-t" },
+      { "subcommand": ["search", "prs"], "flag": "--template" },
+      { "subcommand": ["search", "prs"], "flag": "-t" },
+      { "subcommand": ["search", "repos"], "flag": "--template" },
+      { "subcommand": ["search", "repos"], "flag": "-t" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["auth", "status"],
+        ["status"],
+        ["pr", "list"], ["pr", "view"], ["pr", "diff"], ["pr", "checks"], ["pr", "status"],
+        ["issue", "list"], ["issue", "view"], ["issue", "status"],
+        ["repo", "list"], ["repo", "view"],
+        ["repo", "gitignore", "list"], ["repo", "gitignore", "view"],
+        ["repo", "license", "list"], ["repo", "license", "view"],
+        ["repo", "deploy-key", "list"],
+        ["repo", "autolink", "list"], ["repo", "autolink", "view"],
+        ["run", "list"], ["run", "view"], ["run", "watch"],
+        ["workflow", "list"], ["workflow", "view"],
+        ["release", "list"], ["release", "view"],
+        ["search", "code"], ["search", "commits"], ["search", "issues"], ["search", "prs"], ["search", "repos"],
+        ["gist", "list"], ["gist", "view"],
+        ["label", "list"],
+        ["project", "list"], ["project", "view"], ["project", "field-list"], ["project", "item-list"],
+        ["ruleset", "list"], ["ruleset", "view"], ["ruleset", "check"],
+        ["cache", "list"],
+        ["variable", "list"], ["variable", "get"],
+        ["secret", "list"],
+        ["ssh-key", "list"],
+        ["gpg-key", "list"],
+        ["org", "list"],
+        ["codespace", "list"], ["codespace", "view"],
+        ["cs", "list"], ["cs", "view"],
+        ["attestation", "verify"], ["attestation", "trusted-root"],
+        ["alias", "list"],
+        ["config", "list"],
+        ["extension", "list"], ["extension", "search"],
+        ["extensions", "list"], ["extensions", "search"],
+        ["ext", "list"], ["ext", "search"]
+      ]
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "requires_socket_gate": false,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "GH_CONFIG_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "device_code",
+    "oauth": {
+      "device_url": "https://github.com/login/device/code",
+      "token_url": "https://github.com/login/oauth/access_token",
+      "client_id": "178c6fc778ccc68e1d6a",
+      "scopes": ["repo", "read:org", "gist", "workflow", "admin:org", "project", "notifications", "user", "delete_repo", "write:packages", "delete:packages", "write:discussion", "admin:public_key", "admin:gpg_key", "admin:repo_hook", "admin:org_hook", "codespace"]
+    },
+    "login_args": ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--insecure-storage", "--scopes", "repo,read:org,gist,workflow,admin:org,project,notifications,user,delete_repo,write:packages,delete:packages,write:discussion,admin:public_key,admin:gpg_key,admin:repo_hook,admin:org_hook,codespace"],
+    "test_args": ["api", "user"]
+  },
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "prs.opened",
+      "name": "Pull request opened",
+      "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was created.",
+      "command_args": ["search", "prs", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,isDraft,repository,author"],
+      "poll_interval_secs": 60,
+      "cursor_field": "createdAt",
+      "dedupe_key": "url",
+      "event_schema": {
+        "type": "object",
+        "required": ["number", "title", "url", "createdAt", "repository"],
+        "properties": {
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "state": { "type": "string" },
+          "isDraft": { "type": "boolean" },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "nameWithOwner": { "type": "string" }
+            }
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "login": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "issues.created",
+      "name": "Issue created",
+      "description": "An issue that involves you (author, assignee, mention or commenter) was created.",
+      "command_args": ["search", "issues", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,labels,repository,author"],
+      "poll_interval_secs": 60,
+      "cursor_field": "createdAt",
+      "dedupe_key": "url",
+      "event_schema": {
+        "type": "object",
+        "required": ["number", "title", "url", "createdAt", "repository"],
+        "properties": {
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "state": { "type": "string" },
+          "labels": { "type": "array" },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "nameWithOwner": { "type": "string" }
+            }
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "login": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "prs.review_requested",
+      "name": "Review requested",
+      "description": "An open pull request newly asks for your review (once per PR).",
+      "command_args": ["search", "prs", "--review-requested", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,isDraft,repository,author"],
+      "poll_interval_secs": 60,
+      "cursor_field": "updatedAt",
+      "dedupe_key": "url",
+      "event_schema": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt", "repository"],
+        "properties": {
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "state": { "type": "string" },
+          "isDraft": { "type": "boolean" },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "nameWithOwner": { "type": "string" }
+            }
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "login": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "prs.merged",
+      "name": "Pull request merged",
+      "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was merged.",
+      "command_args": ["search", "prs", "--involves", "@me", "--merged", "--merged-at", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,closedAt,state,repository,author"],
+      "poll_interval_secs": 60,
+      "cursor_field": "closedAt",
+      "dedupe_key": "url",
+      "event_schema": {
+        "type": "object",
+        "required": ["number", "title", "url", "closedAt", "repository"],
+        "properties": {
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "closedAt": { "type": "string" },
+          "state": { "type": "string" },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "nameWithOwner": { "type": "string" }
+            }
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "login": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "issues.assigned",
+      "name": "Issue assigned to you",
+      "description": "An open issue is newly assigned to you (once per issue).",
+      "command_args": ["search", "issues", "--assignee", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,labels,repository,author"],
+      "poll_interval_secs": 60,
+      "cursor_field": "updatedAt",
+      "dedupe_key": "url",
+      "event_schema": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt", "repository"],
+        "properties": {
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "state": { "type": "string" },
+          "labels": { "type": "array" },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "nameWithOwner": { "type": "string" }
+            }
+          },
+          "author": {
+            "type": "object",
+            "properties": {
+              "login": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "GitHub via gh: repos, pull requests, issues, Actions runs and logs, releases, projects and the full REST/GraphQL API.",
+    "recommend_when": "Use for anything on GitHub: repos, pull requests and code reviews, issues, Actions CI runs and their logs, releases, gists and any REST or GraphQL call through gh. Not for GitLab. Never use gh pr create (spawns git, blocked remotely): use gh api -X POST repos/OWNER/REPO/pulls.",
+    "capability_tags": ["git", "pull-requests", "issues", "ci", "releases", "code-review", "api", "graphql", "actions", "repos", "projects"],
+    "quick_examples": [
+      "gh pr list --repo OWNER/REPO --state open --json number,title,url",
+      "gh issue view 123 --repo OWNER/REPO --json title,body,comments",
+      "gh run view RUN_ID --repo OWNER/REPO --log-failed",
+      "gh api /repos/OWNER/REPO/pulls/123/files --paginate",
+      "gh api graphql --input -",
+      "gh api -X POST repos/OWNER/REPO/pulls --input -",
+      "gh project item-list 1 --owner OWNER --format json",
+      "gh auth status --hostname github.com"
+    ],
+    "safety_notes": [
+      "Destructive: gh repo delete, gh repo archive, gh release delete, gh issue delete, gh run delete, gh cache delete, gh secret delete, gh variable delete, gh label delete, gh repo sync OWNER/REPO --force (hard-resets the destination branch), gh pr update-branch --rebase (rewrites the pull request branch) and DELETE/PATCH calls through gh api.",
+      "gh pr merge (with --admin it bypasses branch protection) and gh pr merge --delete-branch change the default branch and remove branches: confirm the target first.",
+      "gh repo edit --visibility public exposes a private repository; gh secret set writes Actions secrets.",
+      "gh workflow run and gh run rerun start CI jobs that can deploy; check what the workflow does first.",
+      "git is blocked for calls from other machines and sandboxes, so commands that spawn it fail there, such as gh pr create, gh pr checkout, gh repo clone, gh repo fork --clone and gh repo sync without a repository argument. Open a pull request with gh api -X POST repos/OWNER/REPO/pulls. Regular pushes (including force pushes) go through git outside this integration, but gh repo sync OWNER/REPO --force still hard-resets a branch through the API.",
+      "stdin goes to the program whole: gh secret set and gh variable set without --body write it as the value, and gh api --input - sends it as the request body."
+    ]
+  },
+  "permissions": {
+    "network": ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com", "*.githubusercontent.com", "*.blob.core.windows.net"]
+  },
+  "provides": [
+    "work.items@1"
+  ],
+  "adapters": {
+    "work.items@1": {
+      "version": "1.0.0",
+      "mode": "read_write",
+      "refresh": { "poll": "issues.created" },
+      "ops": {
+        "list": {
+          "kind": "cli",
+          "argv": [
+            "search",
+            "issues",
+            "--assignee",
+            "@me",
+            "--limit",
+            "500",
+            "--json",
+            "id,title,state,updatedAt"
+          ],
+          "result": {
+            "items": "",
+            "id": "/id",
+            "rev": "/updatedAt",
+            "fields": {
+              "title": "/title",
+              "state": {
+                "pointer": "/state",
+                "value_map": {
+                  "open": "open",
+                  "closed": "done"
+                }
+              }
+            }
+          }
+        },
+        "set_state": {
+          "kind": "cli",
+          "argv": [
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation($id:ID!,$state:IssueState!){updateIssue(input:{id:$id,state:$state}){issue{id title state updatedAt}}}",
+            "-f",
+            {
+              "arg": "/id",
+              "as": "id",
+              "prefix": "id="
+            },
+            "-f",
+            {
+              "arg": "/state",
+              "as": "enum",
+              "prefix": "state=",
+              "map": {
+                "open": "OPEN",
+                "done": "CLOSED"
+              }
+            }
+          ],
+          "result": {
+            "id": "/data/updateIssue/issue/id",
+            "rev": "/data/updateIssue/issue/updatedAt",
+            "fields": {
+              "title": "/data/updateIssue/issue/title",
+              "state": {
+                "pointer": "/data/updateIssue/issue/state",
+                "value_map": {
+                  "OPEN": "open",
+                  "CLOSED": "done"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,62 @@
+# A workspace of its own: Darkline's engine needs its patched hayro crates
+# ([patch.crates-io] below), which apply only at a workspace's root, and they
+# must not reach the hub's dependency tree. Excluded from pill/Cargo.toml.
+[workspace]
+resolver = "2"
+
+[package]
+name = "pill-pdf-wasm"
+description = "Pill's PDF editing engine for browser and iOS Web Workers: Darkline's pure-Rust reader-ops (MIT OR Apache-2.0) behind a wasm-bindgen JSON / Uint8Array boundary. Single-threaded wasm32-unknown-unknown: no SharedArrayBuffer, no atomics, no COOP/COEP, no GPU."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Darkline (github.com/anomalyco/darkline, Anomaly Innovations, MIT OR Apache-2.0),
+# pinned. Without default features: no threads, no system fonts, no SVG parser,
+# and never its app, Rune or a GPU renderer. Native builds compile the
+# standard fonts and CMaps in (reader-ops' own target features); the wasm
+# build installs the same files from assets/ once (src/api.rs, `ready`), so
+# the module needs nothing fetched beside it.
+reader-ops = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4", default-features = false }
+reader-core = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+wasm-bindgen = "0.2.130"
+js-sys = "0.3"
+# The order right-to-left words are seen in, for a field drawn cell by cell
+# (reader-ops' own dependency, named here too).
+unicode-bidi = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# crypto.getRandomValues (reader-ops' own wasm32 dependency, named here too).
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = "debuginfo"
+
+# Native tests: dependencies optimised (PDF parsing and redaction run fast).
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Darkline's patches to its vendored crates (its Cargo.toml documents each:
+# bounded decoders, a lazy page tree, annotation appearances drawn from data,
+# CMap fixes), from the same pinned revision.
+[patch.crates-io]
+hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }

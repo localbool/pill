@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "design_creative.assembly_variants",
+  "template_version": "1.0.0",
+  "niche": "design_creative",
+  "title": "Assembly Variants",
+  "icon": "layers",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "bom",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "design_creative.bom_reconcile",
+  "summary": "Two parts lists side by side, as a tree or flattened: substitutions traced to occurrences, do-not-fit kept apart from missing."
+}

@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "research_science.run_ledger",
+  "template_version": "1.0.0",
+  "niche": "research_science",
+  "title": "Run Ledger",
+  "icon": "activity",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "runs",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "research_science.ml_proofs",
+  "summary": "Compare completed runs with a baseline: changed parameters, seed spread, failed checks, no delta across splits or scorers."
+}

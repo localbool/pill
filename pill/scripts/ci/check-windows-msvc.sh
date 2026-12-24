@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# The Windows compile ratchet (wiki architecture/windows/phase1/platform-seams):
+# `cargo xwin check --locked --target x86_64-pc-windows-msvc` over every crate
+# already green for Windows, so none slips back while later phases bring the
+# rest over. Cross-checks from Linux against Microsoft's CRT and SDK headers
+# that cargo-xwin fetches; builds nothing that runs.
+#
+#   bash pill/scripts/ci/check-windows-msvc.sh               set up, then check; exit 1 on any error
+#   bash pill/scripts/ci/check-windows-msvc.sh --no-setup    check with what is installed (exit 2 if it is not the pin)
+#   bash pill/scripts/ci/check-windows-msvc.sh --with-node   the same: accepted for older callers, as
+#                                                            pill-node is in the ratchet now
+#   bash pill/scripts/ci/check-windows-msvc.sh --clippy      also lint the clippy-clean crates (below)
+#
+# Green crates (libraries and binaries): pill-proto, pill-platform,
+# pill-release, pill-files, pill-shim, pill-plugin, pill-gateway,
+# pill-vault-sync, pill-watchdog, pill-record, pill-sync, pill-git-handoff, pill-office, the pill-link crates and pill-hub (the pill workspace) and zeron-harness,
+# zeron-engine (the root workspace), and pill-vm-wire, pill-vm-guest (the
+# node's workspace; the guest a Unix-only library and a binary that exits 2
+# elsewhere) and pill-node (its library, both its binaries, pill-node and
+# pill-shim, and every test target; its Unix-only tests are #[cfg(unix)], as
+# pill-hub's are), and their tests (--tests); and pill-desktop (the desktop
+# workspace, --all-targets), after pill/desktop/scripts/placeholders.sh
+# --target has put the git-ignored files tauri-build wants in place. A crate
+# made green joins the lists below.
+#
+# --clippy, optional, runs `cargo xwin clippy --no-deps -- -D warnings` too,
+# over the crates with no Windows warning left (PILL_CLIPPY_CRATES,
+# NODE_CLIPPY_CRATES, and pill-desktop), tests included: a ratchet of its
+# own. zeron-harness and zeron-engine are green to compile but still warn
+# there; each joins once clean.
+#
+# Pinned, so unchanged code stays green: cargo-xwin CARGO_XWIN_VERSION
+# (checked exactly; reinstalled when another is there), and the MSVC CRT and
+# Windows SDK it unpacks (XWIN_CRT_VERSION, XWIN_SDK_VERSION from Visual
+# Studio's XWIN_VERSION manifest), checked after the run against what
+# cargo-xwin says it unpacked. They live in a cache folder of their own per
+# pin (PILL_XWIN_CACHE, else ~/.cache/pill-xwin). Bumped together, on purpose,
+# after a green run with the new ones.
+#
+# Setup (skipped with --no-setup): the Rust target (on a box with no rustup,
+# a Home Sandbox Heavy VM with its own standalone Rust or a bare container,
+# rustup and the pinned toolchain first, through setup-rust.sh, ahead of the
+# box's own cargo on this run's PATH), the packages through
+# apt-install.sh (Clang 19, which mlua-sys's luau needs: MSVC's STL refuses
+# older, "STL1000: expected Clang 19.0.0 or newer"; Ubuntu 24.04 has it,
+# Debian 12 needs apt.llvm.org), and cargo-xwin. /usr/lib/llvm-19/bin, or
+# PILL_LLVM_BIN, goes first on PATH either way. Built for a job_start sandbox
+# (Home Sandbox Heavy or boat.dev, size large or xlarge) or any Ubuntu build
+# box; never a Mac.
+#
+# XWIN_ACCEPT_LICENSE=1 accepts Microsoft's CRT and SDK license for the
+# download, as cargo-xwin needs to run unattended: intended, and the headers
+# and libraries are used only to check, never shipped.
+#
+# Changes no tracked file: it checks with --locked, and fails if `git status`
+# of tracked files differs after the run from before it.
+set -euo pipefail
+
+CARGO_XWIN_VERSION=0.25.0
+XWIN_VERSION=17
+XWIN_CRT_VERSION=14.44.17.14
+XWIN_SDK_VERSION=10.0.26100
+TARGET=x86_64-pc-windows-msvc
+PILL_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+PILL_TEST_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+ROOT_CRATES=(zeron-harness zeron-engine)
+NODE_CRATES=(pill-vm-wire pill-vm-guest pill-node)
+PILL_CLIPPY_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+NODE_CLIPPY_CRATES=(pill-vm-wire pill-vm-guest pill-node)
+APT_PACKAGES=(clang-19 lld-19 llvm-19 cmake nasm ninja-build)
+
+setup=1
+clippy=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-setup) setup=0 ;;
+    --clippy) clippy=1 ;;
+    --with-node) ;;
+    # The comment block above, without its #s.
+    -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    *) echo "check-windows-msvc.sh: unknown argument $arg (--no-setup, --clippy, --with-node)" >&2; exit 2 ;;
+  esac
+done
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+pill="$(cd "$here/../.." && pwd)"
+root="$(cd "$pill/.." && pwd)"
+[ -f "$pill/Cargo.toml" ] && [ -f "$root/Cargo.toml" ] && [ -f "$pill/desktop/Cargo.toml" ] || { echo "check-windows-msvc.sh: no workspaces at $pill, $root and $pill/desktop" >&2; exit 2; }
+
+llvm_bin="${PILL_LLVM_BIN:-/usr/lib/llvm-19/bin}"
+export PATH="$llvm_bin:$PATH"
+export XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64 XWIN_VERSION XWIN_CRT_VERSION XWIN_SDK_VERSION
+export XWIN_CACHE_DIR="${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}/vs$XWIN_VERSION-crt$XWIN_CRT_VERSION-sdk$XWIN_SDK_VERSION"
+# `git status` below must not rewrite .git/index.
+export GIT_OPTIONAL_LOCKS=0
+
+# From the root, as every cargo and rustc here: rustup reads the toolchain
+# from rust-toolchain.toml there, and elsewhere runs whatever its default is.
+xwin_version() { (cd "$root" && cargo xwin --version 2>/dev/null) | awk '{ print $NF }'; }
+
+writable() { # DIR: it, or the nearest folder above it that exists, can be written
+  local d="$1"
+  while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
+  [ -w "$d" ]
+}
+
+# No rustup on PATH: rustup and the pinned toolchain through setup-rust.sh,
+# first on this shell's PATH, so no later cargo or rustc is the box's own.
+bootstrap_rust() {
+  local toolchain="${RUSTUP_TOOLCHAIN:-}"
+  if [ -z "$toolchain" ] && [ -f "$root/rust-toolchain.toml" ]; then
+    toolchain="$(sed -n "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']\([^\"']*\)[\"'].*/\1/p" "$root/rust-toolchain.toml" | head -n 1)"
+  fi
+  [ -n "$toolchain" ] || { echo "check-windows-msvc.sh: no rustup here, and no RUSTUP_TOOLCHAIN or channel in $root/rust-toolchain.toml to install" >&2; exit 2; }
+  # The homes setup-rust.sh would pick, chosen here so this shell has them too.
+  export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  writable "$RUSTUP_HOME" || RUSTUP_HOME="$HOME/.rustup"
+  writable "$CARGO_HOME" || CARGO_HOME="$HOME/.cargo"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  echo "check-windows-msvc.sh: no rustup here; installing it and Rust $toolchain (RUSTUP_HOME=$RUSTUP_HOME, CARGO_HOME=$CARGO_HOME)" >&2
+  # rust-toolchain.toml's components, --clippy or not: with one missing,
+  # rustup would fetch it in the middle of the first cargo run that reads it.
+  RUSTUP_TOOLCHAIN="$toolchain" bash "$here/setup-rust.sh" --component rustfmt --component clippy --target "$TARGET" >&2
+}
+
+if [ "$setup" = 1 ]; then
+  [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+  if command -v rustup >/dev/null 2>&1; then
+    # Under the toolchain rust-toolchain.toml pins: rustup reads it from here.
+    (cd "$root" && rustup target add "$TARGET" >&2)
+    if [ "$clippy" = 1 ]; then (cd "$root" && rustup component add clippy >&2); fi
+  else
+    bootstrap_rust
+  fi
+  bash "$here/apt-install.sh" "${APT_PACKAGES[@]}" >&2
+  if [ "$(xwin_version)" != "$CARGO_XWIN_VERSION" ]; then
+    echo "check-windows-msvc.sh: installing cargo-xwin $CARGO_XWIN_VERSION (found: $(xwin_version || true))" >&2
+    (cd "$root" && cargo install cargo-xwin --version "=$CARGO_XWIN_VERSION" --locked --force >&2)
+  fi
+fi
+
+# cargo-xwin makes its own clang-cl link to the first clang on PATH; Debian's
+# clang-19 ships clang (and lld-link) here, but no clang-cl.
+"$llvm_bin/clang" --version >/dev/null 2>&1 || { echo "check-windows-msvc.sh: no clang in $llvm_bin (Clang 19 or newer; PILL_LLVM_BIN names another folder)" >&2; exit 2; }
+clang_major="$("$llvm_bin/clang" -dumpversion 2>/dev/null | cut -d. -f1)"
+case "$clang_major" in
+  '' | *[!0-9]*) echo "check-windows-msvc.sh: cannot read clang's version in $llvm_bin" >&2; exit 2 ;;
+esac
+[ "$clang_major" -ge 19 ] || { echo "check-windows-msvc.sh: clang $clang_major in $llvm_bin; MSVC's STL needs 19 or newer" >&2; exit 2; }
+found="$(xwin_version || true)"
+[ "$found" = "$CARGO_XWIN_VERSION" ] || { echo "check-windows-msvc.sh: cargo-xwin ${found:-missing}, not the pinned $CARGO_XWIN_VERSION (run without --no-setup)" >&2; exit 2; }
+
+tracked_state() {
+  if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$root" status --porcelain --untracked-files=no
+  fi
+}
+before="$(tracked_state)"
+
+echo "== $(cd "$root" && rustc --version) · cargo-xwin $found · clang $clang_major ($llvm_bin) · CRT $XWIN_CRT_VERSION · SDK $XWIN_SDK_VERSION"
+
+failed=()
+check() {
+  local name=$1 dir=$2; shift 2
+  echo "== $name: cargo xwin check --locked --target $TARGET $*"
+  if (cd "$dir" && cargo xwin check --locked --target "$TARGET" "$@"); then
+    echo "== $name: ok"
+  else
+    echo "== $name: FAILED"
+    failed+=("$name")
+  fi
+}
+
+lint() {
+  local name=$1 dir=$2; shift 2
+  echo "== $name: cargo xwin clippy --locked --target $TARGET --no-deps $* -- -D warnings"
+  if (cd "$dir" && cargo xwin clippy --locked --target "$TARGET" --no-deps "$@" -- -D warnings); then
+    echo "== $name: ok"
+  else
+    echo "== $name: FAILED"
+    failed+=("$name")
+  fi
+}
+
+pkgs() { local p; for p in "$@"; do printf -- '-p\n%s\n' "$p"; done; }
+mapfile -t pill_args < <(pkgs "${PILL_CRATES[@]}")
+mapfile -t pill_test_args < <(pkgs "${PILL_TEST_CRATES[@]}")
+mapfile -t root_args < <(pkgs "${ROOT_CRATES[@]}")
+mapfile -t node_args < <(pkgs "${NODE_CRATES[@]}")
+
+check "pill workspace (${PILL_CRATES[*]})" "$pill" "${pill_args[@]}" --lib --bins
+check "pill workspace tests (${PILL_TEST_CRATES[*]})" "$pill" "${pill_test_args[@]}" --tests
+check "root workspace (${ROOT_CRATES[*]})" "$root" "${root_args[@]}" --lib --bins
+check "root workspace tests (${ROOT_CRATES[*]})" "$root" "${root_args[@]}" --tests
+check "node workspace (${NODE_CRATES[*]})" "$pill/crates/node" "${node_args[@]}" --lib --bins --tests
+if ! bash "$pill/desktop/scripts/placeholders.sh" --target "$TARGET"; then
+  echo "== desktop placeholders: FAILED"
+  failed+=("desktop placeholders")
+fi
+check "desktop workspace (pill-desktop)" "$pill/desktop" --all-targets
+
+if [ "$clippy" = 1 ]; then
+  mapfile -t pill_clippy_args < <(pkgs "${PILL_CLIPPY_CRATES[@]}")
+  mapfile -t node_clippy_args < <(pkgs "${NODE_CLIPPY_CRATES[@]}")
+  lint "pill workspace clippy (${PILL_CLIPPY_CRATES[*]})" "$pill" "${pill_clippy_args[@]}" --lib --bins --tests
+  lint "node workspace clippy (${NODE_CLIPPY_CRATES[*]})" "$pill/crates/node" "${node_clippy_args[@]}" --lib --bins --tests
+  lint "desktop workspace clippy (pill-desktop)" "$pill/desktop" --all-targets
+fi
+
+# What cargo-xwin unpacked, by its own list: the pinned CRT and SDK, no other.
+done_file="$XWIN_CACHE_DIR/xwin/DONE"
+if [ ! -f "$done_file" ]; then
+  echo "check-windows-msvc.sh: cargo-xwin left no $done_file; cannot tell which CRT and SDK it used" >&2
+  failed+=("pinned CRT/SDK")
+elif ! grep -q "^Microsoft\.VC\.$XWIN_CRT_VERSION\.CRT\." "$done_file" \
+  || ! grep -q "SDK_${XWIN_SDK_VERSION}_" "$done_file" \
+  || grep -E '^Microsoft\.VC\.[0-9.]+\.CRT\.|SDK_10\.0\.[0-9]+_' "$done_file" | grep -vqE "^Microsoft\.VC\.$XWIN_CRT_VERSION\.CRT\.|SDK_${XWIN_SDK_VERSION}_"; then
+  echo "check-windows-msvc.sh: cargo-xwin unpacked another CRT or SDK than CRT $XWIN_CRT_VERSION / SDK $XWIN_SDK_VERSION:" >&2
+  cat "$done_file" >&2
+  failed+=("pinned CRT/SDK")
+else
+  echo "== CRT $XWIN_CRT_VERSION and SDK $XWIN_SDK_VERSION, as pinned"
+fi
+
+after="$(tracked_state)"
+if [ "$before" != "$after" ]; then
+  echo "check-windows-msvc.sh: the run changed tracked files:" >&2
+  diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
+  exit 1
+fi
+
+if [ "${#failed[@]}" -gt 0 ]; then
+  echo "check-windows-msvc.sh: not green for $TARGET: ${failed[*]}" >&2
+  exit 1
+fi
+echo "check-windows-msvc.sh: green for $TARGET"

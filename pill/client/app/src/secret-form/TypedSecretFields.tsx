@@ -1,0 +1,313 @@
+// The fields of a typed vault secret (wiki `security/native-vault-cards-and-secret-forms` 2.1, VC-3): a card's
+// cardholder, number (its brand found as it is typed, grouped, Luhn-checked), expiry and CVV with the browser's own card
+// autofill names; a password's username, password and address; a one-time code's Base32 key or `otpauth://` link;
+// an API key; and a custom secret's own fields. One component for the `pill.link/secret` form, a `secret` ask's part in
+// Inbox and in a thread, and Settings' Add card and Add secret.
+//
+// Every value lives in its field alone: never in a signal, a store, a draft, the outbox or a log. What the component
+// holds is what a field says of itself (empty or not, the brand of a card's first digits, the words of its problem).
+// `read()` takes the values once, for the caller to build its payload and send; `wipe()` empties every field at once.
+
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { BRAND_NAMES, cardBrand, cardLeast, cardMost, cardNumberProblem, cvvProblem, digitsOf, expiryProblem, formatCardNumber, formatExpiry, luhnOk, parseOtpauth, totpProblem } from "@pill/sync/vault";
+import type { CardBrand, SecretFieldInput, SecretFieldSpec, SecretKind } from "@pill/sync/vault";
+import { Ic } from "./bits";
+
+/** What the caller does with the fields. */
+export interface TypedSecretHandle {
+  /** Every field's value by its key, read now, once. */
+  read(): Record<string, string>;
+  /** Every field emptied, and what was said of them. */
+  wipe(): void;
+  /** Problems said under their fields (a press with something missing); the first one takes the focus. */
+  show(problems: Record<string, string>): void;
+  focus(): void;
+}
+
+export interface TypedSecretFieldsProps {
+  kind: SecretKind;
+  /** A custom secret's fields. */
+  fields?: readonly SecretFieldSpec[];
+  /** Ids start with it. */
+  id: string;
+  busy?: boolean;
+  /** Called as fields fill and empty: whether every required one holds something. */
+  onFilled?: (filled: boolean) => void;
+  handleRef?: (h: TypedSecretHandle) => void;
+  /** An Enter in a one-line field. */
+  onEnter?: () => void;
+}
+
+type F = { key: string; label: string; input: SecretFieldInput | "cardholder" | "username" | "url" | "issuer" | "account"; required: boolean; half?: boolean };
+
+/** The fields each kind draws, in order. */
+export function fieldsOf(kind: SecretKind, custom: readonly SecretFieldSpec[] = []): F[] {
+  switch (kind) {
+    case "card":
+      return [
+        { key: "cardholder", label: "Cardholder", input: "cardholder", required: true },
+        { key: "number", label: "Card number", input: "card_number", required: true },
+        { key: "expiry", label: "Expiry", input: "expiry", required: true, half: true },
+        { key: "cvv", label: "CVV", input: "cvv", required: true, half: true },
+      ];
+    case "password":
+      return [
+        { key: "username", label: "Username", input: "username", required: false },
+        { key: "password", label: "Password", input: "secret", required: true },
+        { key: "url", label: "Website", input: "url", required: false },
+      ];
+    case "totp":
+      return [
+        { key: "secret", label: "Setup key or otpauth link", input: "totp", required: true },
+        { key: "issuer", label: "Issuer", input: "issuer", required: false, half: true },
+        { key: "account", label: "Account", input: "account", required: false, half: true },
+      ];
+    case "custom":
+      return custom.map((f) => ({ key: f.key, label: f.label, input: f.input, required: f.required !== false }));
+    default:
+      return [{ key: "value", label: kind === "api_key" ? "API key" : "Value", input: "secret", required: true }];
+  }
+}
+
+/**
+ * The browser's autofill name for a field: its card names for a card (so a card kept by the browser fills in), and
+ * nothing else: a username or a secret is never offered to, or taken by, the browser's own password manager.
+ */
+function autocompleteOf(f: F, kind: SecretKind): string {
+  if (kind === "card") return { cardholder: "cc-name", number: "cc-number", expiry: "cc-exp", cvv: "cc-csc" }[f.key] ?? "off";
+  return "off";
+}
+
+let drawn = 0;
+
+export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
+  const uid = `${props.id}-${++drawn}`;
+  const els = new Map<string, HTMLInputElement | HTMLTextAreaElement>();
+  // The same fields are the same list: its ask read again (an answer to another part, an update) names them anew, and a
+  // field drawn afresh for that would lose what is typed in it.
+  const list = createMemo(() => fieldsOf(props.kind, props.fields ?? []), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const [problems, setProblems] = createSignal<Record<string, string>>({});
+  const [filled, setFilled] = createSignal<Record<string, boolean>>({});
+  const [brand, setBrand] = createSignal<Record<string, CardBrand>>({});
+  const [luhn, setLuhn] = createSignal<Record<string, "ok" | "bad" | "">>({});
+  const [shown, setShown] = createSignal<Record<string, boolean>>({});
+  const [otp, setOtp] = createSignal<{ digits: number; period: number } | null>(null);
+
+  const say = (key: string, words: string) => setProblems((p) => (p[key] === words ? p : { ...p, [key]: words }));
+  // Which fields hold something, now: a signal's write is read only once its update has run, so the count of the
+  // required ones is kept beside it, never read back from it in the same turn.
+  let full: Record<string, boolean> = {};
+  const fill = (key: string, on: boolean) => {
+    full = { ...full, [key]: on };
+    setFilled(full);
+    props.onFilled?.(list().every((x) => !x.required || full[x.key]));
+  };
+
+  /** What is wrong with a field's value, `done` once the member left it. */
+  const problemOf = (f: F, value: string, done: boolean): string => {
+    if (!value.trim()) return done && f.required ? "Required" : "";
+    switch (f.input) {
+      case "card_number":
+        return cardNumberProblem(value, done);
+      case "expiry":
+        return expiryProblem(value, Date.now(), done);
+      case "cvv":
+        return cvvProblem(value, props.kind === "card" ? (brand().number ?? "card") : "card", done);
+      case "totp":
+        return totpProblem(value, done);
+      case "url":
+        return done && !/^(https?:\/\/)?[^\s/]+\.[^\s]{2,}$/i.test(value.trim()) ? "Check the address" : "";
+      default:
+        return "";
+    }
+  };
+
+  const onInput = (f: F, el: HTMLInputElement | HTMLTextAreaElement, e: InputEvent) => {
+    if (f.input === "card_number") {
+      // Grouped as typed; the caret stays after the same digit.
+      const before = digitsOf(el.value.slice(0, el.selectionStart ?? el.value.length)).length;
+      const next = formatCardNumber(el.value);
+      if (next !== el.value) {
+        el.value = next;
+        let at = 0;
+        for (let seen = 0; at < next.length && seen < before; at++) if (/\d/.test(next[at]!)) seen++;
+        el.setSelectionRange(at, at);
+      }
+      const d = digitsOf(next);
+      const b = cardBrand(d);
+      setBrand((x) => ({ ...x, [f.key]: b }));
+      setLuhn((x) => ({ ...x, [f.key]: d.length >= cardLeast(b) ? (luhnOk(d) ? "ok" : "bad") : "" }));
+    } else if (f.input === "expiry") {
+      const next = formatExpiry(el.value, e.inputType?.startsWith("delete"));
+      if (next !== el.value) el.value = next;
+    } else if (f.input === "cvv") {
+      const next = digitsOf(el.value).slice(0, 4);
+      if (next !== el.value) el.value = next;
+    } else if (f.input === "totp") {
+      // An otpauth link pasted whole: its issuer and account fill their own fields when they are empty.
+      const auth = parseOtpauth(el.value);
+      setOtp(auth ? { digits: auth.digits, period: auth.period } : null);
+      if (auth) {
+        for (const [k, v] of [
+          ["issuer", auth.issuer],
+          ["account", auth.account],
+        ] as const) {
+          const other = els.get(k);
+          if (other && !other.value && v) {
+            other.value = v;
+            fill(k, true);
+          }
+        }
+      }
+    }
+    fill(f.key, el.value.trim() !== "");
+    say(f.key, problemOf(f, el.value, false));
+  };
+
+  const handle: TypedSecretHandle = {
+    read() {
+      const out: Record<string, string> = {};
+      for (const f of list()) out[f.key] = els.get(f.key)?.value ?? "";
+      return out;
+    },
+    wipe() {
+      for (const el of els.values()) {
+        el.value = "";
+        if (el.dataset.masked !== undefined) el.dataset.covered = "";
+      }
+      setProblems({});
+      full = {};
+      setFilled({});
+      setBrand({});
+      setLuhn({});
+      setShown({});
+      setOtp(null);
+      props.onFilled?.(list().every((x) => !x.required));
+    },
+    show(p) {
+      setProblems(p);
+      const first = list().find((f) => p[f.key]);
+      if (first) els.get(first.key)?.focus();
+    },
+    focus() {
+      els.get(list()[0]?.key ?? "")?.focus();
+    },
+  };
+  props.handleRef?.(handle);
+  // Gone from the page: nothing left behind in a field.
+  onCleanup(() => {
+    for (const el of els.values()) el.value = "";
+    els.clear();
+  });
+
+  const field = (f: F) => {
+    const id = `${uid}-${f.key}`;
+    const p = () => problems()[f.key] ?? "";
+    const masked = () => f.input === "secret" || f.input === "cvv";
+    const mono = () => f.input === "card_number" || f.input === "totp" || f.input === "secret" || f.input === "cvv" || f.input === "expiry";
+    const ref = (el: HTMLInputElement | HTMLTextAreaElement) => {
+      els.set(f.key, el);
+    };
+    const common = () => ({
+      id,
+      name: autocompleteOf(f, props.kind) === "off" ? undefined : autocompleteOf(f, props.kind),
+      class: mono() ? "u-input mono vf-in" : "u-input vf-in",
+      readonly: props.busy,
+      // Said to assistive tech, never left to the browser: its own "Please fill out this field." would stand over the
+      // form (and in its colour); a missing field is said under it in the form's words instead ("Required").
+      "aria-required": f.required ? ("true" as const) : undefined,
+      autocomplete: autocompleteOf(f, props.kind),
+      autocapitalize: "off" as const,
+      autocorrect: "off" as const,
+      spellcheck: "false" as const,
+      "aria-invalid": p() ? ("true" as const) : undefined,
+      "aria-describedby": `${id}-h`,
+      "data-1p-ignore": props.kind === "card" ? undefined : "",
+      "data-lpignore": props.kind === "card" ? undefined : "true",
+    });
+    const inputMode = () => (f.input === "card_number" || f.input === "cvv" || f.input === "expiry" ? "numeric" : f.input === "url" ? "url" : "text");
+    const placeholder = () =>
+      ({ card_number: "1234 1234 1234 1234", expiry: "MM/YY", cvv: props.kind === "card" && brand().number === "amex" ? "4 digits" : "3 digits", url: "example.com", totp: "JBSW Y3DP or otpauth://", cardholder: "Name on card" })[f.input as string] ?? "";
+    const maxLength = () => (f.input === "card_number" ? cardMost(brand()[f.key] ?? "card") + 4 : f.input === "expiry" ? 7 : f.input === "cvv" ? 4 : undefined);
+    return (
+      <div class={{ "u-field": true, "vf-f": true, "vf-half": !!f.half }} data-state={p() ? "error" : undefined} data-key={f.key}>
+        <label for={id}>
+          {f.label}
+          <Show when={!f.required}>
+            <span class="vf-opt">Optional</span>
+          </Show>
+        </label>
+        <div class="vf-box">
+          <Show
+            when={f.input === "multiline"}
+            fallback={
+              <input
+                {...common()}
+                ref={ref}
+                // Never a password field (a browser would offer to keep it): covered by the type's own discs instead.
+                type="text"
+                data-masked={masked() ? "" : undefined}
+                data-covered={masked() && !shown()[f.key] ? "" : undefined}
+                inputmode={inputMode()}
+                placeholder={placeholder()}
+                maxlength={maxLength()}
+                onInput={(e) => onInput(f, e.currentTarget, e as InputEvent)}
+                onBlur={(e) => say(f.key, problemOf(f, e.currentTarget.value, e.currentTarget.value !== ""))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.isComposing) {
+                    e.preventDefault();
+                    props.onEnter?.();
+                  }
+                }}
+              />
+            }
+          >
+            <textarea {...common()} ref={ref} rows={3} onInput={(e) => onInput(f, e.currentTarget, e as InputEvent)} />
+          </Show>
+          <Show when={f.input === "card_number" && (filled()[f.key] ?? false)}>
+            <span class="vf-tail">
+              <span class="u-chip vf-brand" data-brand={brand()[f.key] ?? "card"}>
+                {BRAND_NAMES[brand()[f.key] ?? "card"]}
+              </span>
+              <Show when={luhn()[f.key] === "ok"}>
+                <Ic i="i-check" class="u-ic vf-ok" />
+              </Show>
+            </span>
+          </Show>
+          <Show when={masked() && f.input !== "cvv"}>
+            <button
+              type="button"
+              class="u-ib vf-eye"
+              aria-label={shown()[f.key] ? `Hide ${f.label}` : `Show ${f.label}`}
+              aria-pressed={shown()[f.key] ? "true" : "false"}
+              onClick={() => setShown((s) => ({ ...s, [f.key]: !s[f.key] }))}
+            >
+              <Ic i="i-eye" class="u-ic" />
+            </button>
+          </Show>
+        </div>
+        <p class="u-field-h vf-h" id={`${id}-h`} role={p() ? "alert" : undefined}>
+          <Show when={p()}>
+            <Ic i="i-fault" class="u-ic" />
+            {p()}
+          </Show>
+          <Show when={!p() && f.input === "totp" && otp()}>
+            {(o) => (
+              <span class="vf-chips">
+                <span class="u-chip">{o().digits} digits</span>
+                <span class="u-chip">{o().period}s</span>
+              </span>
+            )}
+          </Show>
+        </p>
+      </div>
+    );
+  };
+
+  return (
+    <div class="vf-fields" data-kind={props.kind} aria-busy={props.busy ? "true" : undefined}>
+      <For each={list()}>{(f) => field(f)}</For>
+    </div>
+  );
+}

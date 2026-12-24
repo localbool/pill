@@ -1,0 +1,80 @@
+# cargo-nextest for the `pill/` workspace: `cargo nextest run`.
+#
+# nextest runs every test in a process of its own, across every test binary at
+# once, where `cargo test` runs the binaries one after another. Doc tests are
+# not run by nextest: `cargo test --doc` runs them.
+
+[profile.default]
+# A test still running after 60 s is reported as slow; after 10 minutes it is
+# stopped and fails, so one hung test cannot hold a whole run.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# `--profile boat`: the full suite on a Boat sandbox or in CI. Runs to the end,
+# prints each failure at once and again in the summary, and writes JUnit.
+[profile.boat]
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[profile.boat.junit]
+path = "junit.xml"
+
+# Known flakes under load (wiki: testing-and-e2e, "Known pre-existing
+# flakes"): one retry, and a pass on retry is still reported as FLAKY. The
+# usage timing tests are the hub library's own unit tests (src/usage/tests.rs).
+[[profile.boat.overrides]]
+filter = "(binary_id(pill-hub) & test(/^usage::tests::/)) | binary_id(pill-hub::git_setup) | binary_id(pill-hub::memory_import)"
+retries = 1
+
+# The record at ten thousand threads (pill-record's tests/sized.rs) is the
+# suite's long pole: with pill-record unoptimised in tests it ran past the
+# 10-minute stop in a full run on a large Boat sandbox (732 s there, 411 s
+# alone), and past 20 minutes in a full pill-record run of 4,666 tests on
+# an xlarge one (job_01MABM74BHZ71NXM1ZMFBVJESV), the rest of the run
+# taking every CPU beside it the whole time. It gets 40 minutes and starts
+# first so the rest of the run fits around it, and holds four test slots:
+# at its end it runs a writer and four readers at once, and counted as one
+# test it was starved by the tests scheduled beside it. Set in the default
+# profile, it holds in every profile (boat included): nextest checks the
+# default profile's overrides before a profile's own slow-timeout.
+#
+# pill-record stays unoptimised in tests. At opt-level 2 every one of its
+# test crates is optimised too: after a change to the record, the test build
+# took 1517 s against 111 s at 0, for a full run of 348 s against 732 s.
+[[profile.default.overrides]]
+filter = "binary_id(pill-record::sized)"
+slow-timeout = { period = "60s", terminate-after = 40 }
+threads-required = 4
+priority = 100
+
+# A long migration's tick cadence (pill-record's tests/migrate_progress.rs)
+# is timed by the wall clock: in a full pill-record run it took 65 s against
+# 1 s alone and failed (job_01MABM74BHZ71NXM1ZMFBVJESV). One retry, in
+# every profile: the merge train runs the default one. A pass on retry is
+# still reported as FLAKY (wiki: testing-and-e2e, "Known pre-existing
+# flakes").
+[[profile.default.overrides]]
+filter = "binary_id(pill-record::migrate_progress)"
+retries = 1
+
+# The Sidebar Pages smoke check in a real headless Chromium (pill-hub's
+# tests/sidebar_page_smoke.rs) is timed, and its in-process `ONE_AT_A_TIME`
+# lock does nothing here: nextest runs each test in a process of its own,
+# so all 17 started a browser at once and their cold starts ran past the
+# driver's launch limit on a loaded Boat sandbox (`Chromium did not start
+# again: it did not answer within 6000 ms`, 7 to 13 of 17 red; itm_01MAF1ZFD).
+# Two browsers at a time across processes, in every profile (the merge train
+# runs the default one): the SDK-refusal test (about 145 s, the file's long
+# pole) starts first in one slot while the other 16 drain through the other,
+# so the file takes no longer than it did. No retries: a start that fails
+# here is a real failure, never hidden.
+[test-groups]
+chromium-smoke = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "binary_id(pill-hub::sidebar_page_smoke)"
+test-group = "chromium-smoke"
+
+[[profile.default.overrides]]
+filter = "binary_id(pill-hub::sidebar_page_smoke) & test(/^an_sdk_call_the_app_refuses/)"
+priority = 50

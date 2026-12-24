@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "investing_markets.deal_pipeline",
+  "template_version": "1.0.0",
+  "niche": "investing_markets",
+  "title": "Deal Pipeline",
+  "icon": "kanban",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "deals",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "pipeline",
+      "contract": "crm.pipeline@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "investing_markets.deal_flow",
+  "summary": "Rounds by stage with the IC queue: missing diligence, combined introductions, conflicts, memo and terms revisions and recorded decisions."
+}

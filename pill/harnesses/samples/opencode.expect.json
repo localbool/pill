@@ -1,0 +1,12 @@
+{
+  "id": "ses_9a1b2c3d4e5fAbCdEfGhIjKlMn",
+  "title": "Why does the build fail on the new runner?",
+  "first": "Why does the build fail on the new runner?",
+  "folder": "/home/someone/work",
+  "entries": [
+    "person text",
+    "agent thinking",
+    "agent action bash",
+    "agent text"
+  ]
+}

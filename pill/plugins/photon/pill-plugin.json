@@ -1,0 +1,82 @@
+{
+  "spec": 2,
+  "features": ["pairing"],
+  "id": "dev.pill.photon",
+  "name": "iMessage (Photon)",
+  "version": "0.2.0",
+  "kind": "channel",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "setup_url": "https://app.photon.codes/dashboard",
+  "setup_note": "Photon Beta (2.0, app.beta.photon.codes): paste a project API key (pho_sk_...) and the project ID (pho_prj_...). Photon Stable (1.0, Spectrum): paste the project secret and the project ID. Free and Pro plans use a shared line (the person texts first, 1:1 only); Business gives you a dedicated number with groups, so set the line it sends from when you have more than one. Photon filters verification codes (OTPs) on its iMessage lines.",
+  "run": { "command": "pill-photon" },
+  "capabilities": {
+    "addresses": [
+      { "kind": "phone", "pattern": "\\+[1-9][0-9]{6,14}", "example": "+15550000001" },
+      { "kind": "email", "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "example": "someone@example.com" },
+      { "kind": "group_id", "pattern": "(group:)?[A-Za-z0-9_.-]{4,128}", "example": "group:pho_spc_01k9yq3m7d2c8x4v6b5n0p1r2s" }
+    ],
+    "audience": "contacts",
+    "conversations": ["direct", "group"],
+    "features": {
+      "direct": ["typing", "read_receipt", "reaction", "reply_to", "edit", "delete"],
+      "group": ["typing", "reaction", "reply_to", "edit", "delete"]
+    },
+    "emits": ["typing"],
+    "debounce": {
+      "quiet_ms": 2000,
+      "triggers": ["typing"],
+      "typing_stale_ms": 8000,
+      "max_hold_ms": 90000,
+      "steer_quiet_ms": 2000,
+      "fallback": { "when": ["group", "basic_transport"], "quiet_ms": 4000, "triggers": [] },
+      "skip_for": ["reaction", "machine"]
+    },
+    "backfill": true,
+    "check_only": true,
+    "send": ["text", "voice_note", "image", "file", "typing", "read_receipt", "reaction", "card"],
+    "receive": ["text", "voice_note", "image", "file", "reaction"],
+    "inbound": "socket",
+    "line_setting": "from_number",
+    "profile_photo": true,
+    "limits": {
+      "per_minute": 60,
+      "burst_per_second": 10,
+      "text_length": 3500,
+      "media_bytes": 104857600,
+      "media_mimes": ["image/*", "video/*", "audio/*", "application/*", "text/*", "model/*"]
+    }
+  },
+  "auth": [
+    { "name": "api_key", "kind": "secret", "label": "API key or project secret", "hint": "Photon Beta: a project API key. Photon Stable: the project secret.", "placeholder": "pho_sk_..." }
+  ],
+  "settings": [
+    { "name": "project_id", "label": "Project ID", "kind": "text", "required": true, "hint": "On the project's page in the Photon dashboard.", "placeholder": "pho_prj_..." },
+    { "name": "api_mode", "label": "Photon API", "kind": "text", "default": "auto", "options": [
+      { "value": "auto", "label": "Detect from the key" },
+      { "value": "beta_v2", "label": "Photon Beta (2.0)" },
+      { "value": "stable_v1", "label": "Photon Stable (1.0, Spectrum)" }
+    ] },
+    { "name": "from_number", "label": "The line it sends from", "kind": "phone", "hint": "Needed only with two or more dedicated lines.", "placeholder": "+15550000001", "pattern": "\\+[1-9][0-9]{6,14}" },
+    { "name": "plan", "label": "Photon plan", "kind": "text", "default": "auto", "options": [
+      { "value": "auto", "label": "Detect automatically" },
+      { "value": "free", "label": "Free (shared line)" },
+      { "value": "pro", "label": "Pro (shared line)" },
+      { "value": "business", "label": "Business (dedicated line)" },
+      { "value": "enterprise", "label": "Enterprise" }
+    ] },
+    { "name": "base_url", "label": "Photon's API address", "kind": "url", "hint": "Leave empty: it is chosen by the API." }
+  ],
+  "summary": "iMessage through Photon, Beta or Stable, on a shared or a dedicated line.",
+  "setup_steps": [
+    {"text": "Open your project in the Photon dashboard.", "url": "https://app.photon.codes/dashboard"},
+    {"text": "Copy the project ID, and the API key (Beta) or the project secret (Stable), and paste them here."}
+  ],
+  "tips": [
+    {"title": "Shared line", "text": "Free and Pro use a shared line: the person texts first, and only 1:1."},
+    {"title": "Verification codes", "text": "Photon filters one-time codes on its lines, so they never arrive."}
+  ],
+  "permissions": { "network": ["api.photon.codes", "spectrum.photon.codes", "*.photon.codes", "*.imsg.photon.codes", "*.amazonaws.com", "storage.googleapis.com"] },
+  "pairing": { "mode": "code", "hint": "Text this phrase to the line from your own phone to claim it." }
+}

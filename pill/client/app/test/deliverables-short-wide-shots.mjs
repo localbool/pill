@@ -1,0 +1,90 @@
+// Pictures of a short, wide surface (waves/active #58701) in the real app on the demo hub, for the visual audit and the
+// owner's sign-off, in Dark and in Light:
+//
+//   - 932×430 under a finger: a deck at rest, with Find open and with a note waiting to send; a document and a workbook
+//     with Find open, and with their strips pulled to the end; Markdown with its tools in the bar, and with Find open; a PDF, read and edited;
+//   - an older revision (a workbook's and a deck's with a proposal waiting) and a proposal in view, where the bar holds the most: at
+//     932×430 with a notch's insets and without, 844×390 with them and 667×375;
+//   - 667×375: a document with Find open, its Replace folded, unfolded, and unfolded right to left, and a PDF edited; 1280×380 with a mouse: a
+//     document with Find open;
+//   - 390×844, upright: a deck, a document and Markdown with Find open; 1194×834: a deck, whose tools share a phone's rules.
+//
+// `facts.json` holds what each measures. `--dist <folder>` draws another build of the app (main's, for a before).
+//
+//   CHROME=… node test/deliverables-short-wide-shots.mjs <folder> [--dist <folder>] [--only 932] [--mode dark]
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { DEVICES, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
+
+const args = process.argv.slice(2);
+const flag = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : "");
+const dist = flag("--dist"), only = flag("--only"), modes = [flag("--mode") || ["dark", "light"]].flat();
+const out = resolve(args[0] ?? "deliverables-short-wide-shots");
+mkdirSync(out, { recursive: true });
+/** A phone's screen, and a notch's insets on it (px, both sides). */
+const ON = {
+  ...DEVICES,
+  notch: { ...DEVICES.side, name: "932×430-notch", inset: 59 },
+  slim: { name: "844×390-notch", width: 844, height: 390, touch: true, mobile: true, inset: 47 },
+};
+const SHOTS = [
+  ["side", "pptx", "rest"], ["side", "pptx", "find"], ["side", "pptx", "waiting"], ["side", "docx", "rest"], ["side", "docx", "find"], ["side", "xlsx", "rest"], ["side", "xlsx", "find"],
+  ["side", "docx", "end"], ["side", "xlsx", "end"], ["side", "md", "rest"], ["side", "md", "find"], ["side", "pdf", "rest"], ["side", "pdf", "edit"],
+  ["side", "docx", "older"], ["side", "xlsx", "older"], ["notch", "docx", "older"], ["notch", "xlsx", "older"], ["notch", "xlsx", "proposal"], ["slim", "docx", "older"], ["slim", "xlsx", "older"],
+  ["side", "deckProposed", "older"], ["notch", "deckProposed", "older"], ["notch", "deckProposed", "proposal"], ["slim", "deckProposed", "older"], ["low", "deckProposed", "older"], ["low", "deckProposed", "rest"], ["low", "pptx", "rest"],
+  ["low", "docx", "older"], ["low", "xlsx", "older"], ["low", "xlsx", "proposal"], ["low", "docx", "find"], ["low", "docx", "replace"], ["low", "docx", "rtl"], ["low", "pdf", "edit"], ["split", "docx", "find"],
+  ["phone", "pptx", "find"], ["phone", "docx", "find"], ["phone", "md", "find"], ["tablet", "pptx", "rest"],
+].filter(([d]) => !only || ON[d].name.startsWith(only));
+
+const s = await openShowcase({ dist: dist ? resolve(dist) : "" });
+await s.decks();
+const facts = [];
+try {
+  for (const mode of modes) {
+    let on = null;
+    for (const [d, kind, what] of SHOTS) {
+      if (on !== d) {
+        const v = ON[d].inset ?? 0;
+        await s.app.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: v, leftMax: v, right: v, rightMax: v } });
+        await s.device(ON[d], mode);
+      }
+      on = d;
+      const file = `${ON[d].name.replace("×", "x")}-${kind}-${what}-${mode}.png`;
+      try {
+        await s.open(kind);
+        if (what === "older" || what === "proposal") {
+          const f = s.w.files[kind], rev = what === "older" ? f.revs[0] : f.proposal;
+          await s.app.run(`(__pill.go({ project: ${JSON.stringify(s.w.project)}, screen: { kind: "deliverable", id: ${JSON.stringify(f.deliverable)}, rev: ${JSON.stringify(rev)} } }), true)`);
+          await s.app.until(`/${what === "older" ? "Rev 1 of" : "Proposed"}/.test(document.querySelector(".dlv-rev")?.textContent ?? "")`, 20_000);
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        const done = what === "waiting" ? await s.waiting(kind) : null;
+        if (what === "rtl") await s.app.run(`(document.documentElement.dir = "rtl", true)`);
+        const finds = ["find", "replace", "rtl"].includes(what);
+        if (finds) await s.find(QUERY[kind]);
+        if (what === "replace" || what === "rtl") await s.press(`document.querySelector(".dlv-mfind-more")`);
+        if (what === "end") await s.pull();
+        if (what === "edit") await s.editPdf();
+        const m = { ...(await s.measure(kind)), lines: await s.lines() };
+        const { data } = await s.app.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(out, file), Buffer.from(data, "base64"));
+        facts.push({ ...m, paper: m.file, file });
+        console.log(`SHOT ${file} slide ${m.slide?.h ?? "-"} body ${m.body.h} bar ${m.bar.h} foot ${m.foot?.h ?? "-"} bottom ${m.bottom?.h ?? "-"} find over the file ${m.onFile}`);
+        if (finds) await s.closeFind();
+        if (what === "rtl") await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+        if (done) await done();
+      } catch (e) {
+        facts.push({ file, missing: String(e?.message ?? e).slice(0, 300) });
+        console.log(`MISSING ${file}: ${String(e?.message ?? e).slice(0, 300)}`);
+        await s.device(ON[d], mode);
+      }
+    }
+  }
+} finally {
+  writeFileSync(join(out, "facts.json"), JSON.stringify(facts, null, 1));
+  await s.close();
+}
+const missing = facts.filter((f) => f.missing).length;
+console.log(`${facts.length} pictures, ${missing} missing`);
+if (missing) process.exitCode = 1;

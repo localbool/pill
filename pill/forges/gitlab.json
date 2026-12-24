@@ -1,0 +1,57 @@
+{
+  "forge": "gitlab",
+  "cli": "glab",
+  "places": ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+  "accounts": {
+    "args": ["auth", "status"],
+    "pattern": "Logged in to (?P<host>\\S+) as (?P<login>[^\\s(]+)"
+  },
+  "calls": {
+    "pr": {
+      "args": ["mr", "view", "{pr}", "--repo", "https://{host}/{slug}", "--output", "json"],
+      "fields": { "number": "iid", "title": "title", "url": "web_url", "state": "state", "head": "source_branch", "base": "target_branch", "draft": "draft", "mergeable": "detailed_merge_status", "head_sha": "sha", "pipeline": "head_pipeline.id", "head_repo": "source_project_id", "base_repo": "target_project_id" }
+    },
+    "checks": {
+      "args": ["api", "--hostname", "{host}", "projects/{slug_encoded}/merge_requests/{pr}/pipelines"],
+      "each": "",
+      "fields": { "name": "ref", "state": "status", "link": "web_url", "summary": "source", "group": "sha" }
+    },
+    "comments": {
+      "args": ["api", "--hostname", "{host}", "projects/{slug_encoded}/merge_requests/{pr}/notes?per_page=100"],
+      "each": "",
+      "fields": { "author": "author.username", "body": "body", "path": "position.new_path", "line": "position.new_line", "at": "created_at", "system": "system" }
+    },
+    "reviews": {
+      "args": ["api", "--hostname", "{host}", "projects/{slug_encoded}/merge_requests/{pr}/approvals"],
+      "each": "approved_by",
+      "fields": { "author": "user.username", "verdict": "=approved" }
+    }
+  },
+  "api": {
+    "base": "{base_url}/api/v4",
+    "header": "authorization",
+    "auth": "Bearer {token}",
+    "calls": {
+      "user": { "path": "/user", "fields": { "login": "username" } },
+      "pr": {
+        "path": "/projects/{slug_encoded}/merge_requests/{pr}",
+        "fields": { "number": "iid", "title": "title", "url": "web_url", "state": "state", "draft": "draft", "head": "source_branch", "head_sha": "sha", "pipeline": "head_pipeline.id", "head_repo": "source_project_id", "base_repo": "target_project_id" }
+      },
+      "checks": {
+        "path": "/projects/{slug_encoded}/pipelines/{pipeline}/jobs?per_page=100",
+        "each": "",
+        "fields": { "name": "name", "state": "status", "link": "web_url", "group": "stage" }
+      },
+      "comments": {
+        "path": "/projects/{slug_encoded}/merge_requests/{pr}/notes?per_page=100",
+        "each": "",
+        "fields": { "author": "author.username", "body": "body", "path": "position.new_path", "line": "position.new_line", "at": "created_at", "system": "system" }
+      },
+      "reviews": {
+        "path": "/projects/{slug_encoded}/merge_requests/{pr}/approvals",
+        "each": "approved_by",
+        "fields": { "author": "user.username", "verdict": "=approved" }
+      }
+    }
+  }
+}

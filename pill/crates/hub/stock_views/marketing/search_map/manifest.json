@@ -1,0 +1,16 @@
+{
+  "spec": 2,
+  "template_id": "marketing.search_map",
+  "template_version": "1.0.0",
+  "niche": "marketing",
+  "title": "Search Map",
+  "icon": "search",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "observations", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "marketing.search_mapping",
+  "summary": "Group queries by intent, keep the intended page beside observed clicks, and compare like periods without filling gaps."
+}

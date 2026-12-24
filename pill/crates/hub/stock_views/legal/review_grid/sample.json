@@ -1,0 +1,741 @@
+{
+  "as_of": "2026-12-21",
+  "matter": "Vendor MSA portfolio",
+  "links": {
+    "discussion": "Vendor MSA renewal review",
+    "outcome": "Q1 vendor renewals signed"
+  },
+  "slots": {
+    "answers": {
+      "items": [
+        {
+          "id": "ans_01",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "England and Wales",
+            "quote": "This Agreement and any dispute arising from it shall be governed by the laws of England and Wales.",
+            "locator": "§18.1 · p.22",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 16"
+          }
+        },
+        {
+          "id": "ans_02",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "12 months' fees",
+            "quote": "Each party's total liability shall not exceed the Fees paid in the twelve (12) months preceding the claim.",
+            "locator": "§9.2 · p.11",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 16"
+          }
+        },
+        {
+          "id": "ans_03",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "12 months · 90 days' notice",
+            "quote": "This Agreement renews for successive twelve-month terms unless either party gives ninety (90) days' written notice.",
+            "locator": "§3.2 · p.4",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 16"
+          }
+        },
+        {
+          "id": "ans_04",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "Customer · 60 days",
+            "quote": "The Customer may terminate for convenience on sixty (60) days' written notice.",
+            "locator": "§15.3 · p.19",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_05",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "Consent required",
+            "quote": "Neither party may assign this Agreement without the other's prior written consent, not to be unreasonably withheld.",
+            "locator": "§20.2 · p.24",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_06",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0412",
+            "counterparty": "Northbeam Freight",
+            "title": "Master Services Agreement",
+            "version": "v3",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "72 hours",
+            "quote": "Supplier shall notify the Customer of a Personal Data Breach without undue delay and in any event within seventy-two (72) hours.",
+            "locator": "Sch. 2 ¶4 · p.31",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_07",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "New York",
+            "quote": "This Agreement is governed by the laws of the State of New York, without regard to its conflict of laws rules.",
+            "locator": "§14.1 · p.12",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 16"
+          }
+        },
+        {
+          "id": "ans_08",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "Fees paid · 12 months",
+            "quote": "Liability is limited to amounts paid or payable by Customer in the twelve (12) months before the event giving rise to liability.",
+            "locator": "§8.2 · p.8",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_09",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "12 months · 30 days' notice",
+            "quote": "Subscriptions renew automatically for twelve (12) months unless cancelled at least thirty (30) days before renewal.",
+            "locator": "§4.3 · p.3",
+            "state": "verified",
+            "reviewer": "M. Haddad",
+            "checked": "Dec 18"
+          }
+        },
+        {
+          "id": "ans_10",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "",
+            "quote": "",
+            "locator": "Searched §1–§16, Order Form",
+            "state": "not_found",
+            "reviewer": "",
+            "checked": "",
+            "task": "w4"
+          }
+        },
+        {
+          "id": "ans_11",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "Free to affiliates",
+            "quote": "Either party may assign this Agreement to an Affiliate without consent on written notice.",
+            "locator": "§16.4 · p.14",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_12",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0418",
+            "counterparty": "Corvid Analytics",
+            "title": "SaaS Subscription Agreement",
+            "version": "v2",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "48 hours",
+            "quote": "Provider will notify Customer within forty-eight (48) hours after becoming aware of a Security Incident.",
+            "locator": "DPA §7.1 · p.4",
+            "state": "verified",
+            "reviewer": "M. Haddad",
+            "checked": "Dec 18"
+          }
+        },
+        {
+          "id": "ans_13",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "England and Wales",
+            "quote": "This Agreement is governed by the law of England and Wales.",
+            "locator": "§21.1 · p.27",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 15"
+          }
+        },
+        {
+          "id": "ans_14",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "12 months' fees · data uncapped",
+            "quote": "Save for clause 9.4, each party's aggregate liability is limited to the Charges paid in the preceding twelve (12) months.",
+            "locator": "§9.2 · p.12",
+            "state": "conflict",
+            "reviewer": "",
+            "checked": "",
+            "task": "w1",
+            "alt_quote": "Liability for breach of the Data Processing Addendum is unlimited.",
+            "alt_locator": "DPA §7.4 · p.6",
+            "quote_answer": "12 months' fees, save cl. 9.4",
+            "alt_answer": "Unlimited for DPA breach"
+          }
+        },
+        {
+          "id": "ans_15",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "24 months · 120 days' notice",
+            "quote": "The Initial Term is twenty-four (24) months and renews for further twelve-month periods unless terminated on one hundred and twenty (120) days' notice.",
+            "locator": "§3.1 · p.5",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 15"
+          }
+        },
+        {
+          "id": "ans_16",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "Customer · 90 days after month 12",
+            "quote": "After the first twelve (12) months, the Customer may terminate on ninety (90) days' notice.",
+            "locator": "§16.2 · p.20",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 15"
+          }
+        },
+        {
+          "id": "ans_17",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "Consent required",
+            "quote": "No assignment without prior written consent, save to a successor of the whole business.",
+            "locator": "§24.1 · p.30",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_18",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0421",
+            "counterparty": "Larkspur Health",
+            "title": "MSA and Data Processing Addendum",
+            "version": "v4",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "24 hours",
+            "quote": "The Processor shall notify the Controller of any Personal Data Breach within twenty-four (24) hours.",
+            "locator": "DPA §6.2 · p.5",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 15"
+          }
+        },
+        {
+          "id": "ans_19",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "Delaware",
+            "quote": "This Order Form is governed by the laws of the State of Delaware.",
+            "locator": "Order Form ¶9 · p.2",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_20",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "Per referenced MSA",
+            "quote": "Limitations of liability are as set out in the Master Subscription Agreement referenced above.",
+            "locator": "Order Form ¶6 · p.2",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": "",
+            "task": "w2"
+          }
+        },
+        {
+          "id": "ans_21",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "12 months · 30 days' notice",
+            "quote": "The Subscription Term renews for twelve (12) months unless either party gives notice at least thirty (30) days before the end of the term.",
+            "locator": "Order Form ¶4 · p.1",
+            "state": "verified",
+            "reviewer": "M. Haddad",
+            "checked": "Dec 18"
+          }
+        },
+        {
+          "id": "ans_22",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "",
+            "quote": "",
+            "locator": "Searched Order Form ¶1–¶12",
+            "state": "not_found",
+            "reviewer": "",
+            "checked": "",
+            "task": "w2"
+          }
+        },
+        {
+          "id": "ans_23",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "",
+            "quote": "",
+            "locator": "Searched Order Form ¶1–¶12",
+            "state": "not_found",
+            "reviewer": "",
+            "checked": "",
+            "task": "w2"
+          }
+        },
+        {
+          "id": "ans_24",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0433",
+            "counterparty": "Meridian Cloud",
+            "title": "Order Form",
+            "version": "v1",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "Per referenced MSA",
+            "quote": "Security and incident terms are as set out in the Master Subscription Agreement.",
+            "locator": "Order Form ¶7 · p.2",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": "",
+            "task": "w2"
+          }
+        },
+        {
+          "id": "ans_25",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "Ireland",
+            "quote": "This Agreement shall be governed by and construed in accordance with the laws of Ireland.",
+            "locator": "§17 · p.15",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_26",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "150% of annual fees",
+            "quote": "Supplier's total liability shall not exceed one hundred and fifty per cent (150%) of the annual Fees.",
+            "locator": "§10.1 · p.9",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_27",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "No auto-renewal",
+            "quote": "This Agreement expires at the end of the Term unless extended in writing.",
+            "locator": "§2.2 · p.2",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_28",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "Either party · 30 days",
+            "quote": "Either party may terminate this Agreement for convenience on thirty (30) days' written notice.",
+            "locator": "§13.1 · p.12",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_29",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "Consent required",
+            "quote": "Neither party may assign without the prior written consent of the other.",
+            "locator": "§19.3 · p.17",
+            "state": "verified",
+            "reviewer": "R. Okafor",
+            "checked": "Dec 17"
+          }
+        },
+        {
+          "id": "ans_30",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0440",
+            "counterparty": "Tessellate Media",
+            "title": "Services Agreement",
+            "version": "v2",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "Without undue delay",
+            "quote": "Supplier shall notify the Customer without undue delay after becoming aware of a personal data breach.",
+            "locator": "§11.6 · p.10",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_31",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Governing law",
+            "q": 1,
+            "answer": "England and Wales",
+            "quote": "This Agreement is governed by English law.",
+            "locator": "§22.1 · p.29",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 18"
+          }
+        },
+        {
+          "id": "ans_32",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Liability cap",
+            "q": 2,
+            "answer": "£2,000,000 aggregate",
+            "quote": "The Supplier's aggregate liability shall not exceed two million pounds (£2,000,000).",
+            "locator": "§12.3 · p.15",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 18"
+          }
+        },
+        {
+          "id": "ans_33",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Auto-renewal",
+            "q": 3,
+            "answer": "36 months · 180 days' notice",
+            "quote": "The Agreement renews for successive thirty-six (36) month terms unless terminated on one hundred and eighty (180) days' notice.",
+            "locator": "§4.1 · p.5",
+            "state": "unverified",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_34",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Termination for convenience",
+            "q": 4,
+            "answer": "",
+            "quote": "",
+            "locator": "Searched §1–§26",
+            "state": "not_found",
+            "reviewer": "",
+            "checked": ""
+          }
+        },
+        {
+          "id": "ans_35",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Assignment",
+            "q": 5,
+            "answer": "Consent above 25% change",
+            "quote": "A change of Control of more than twenty-five per cent (25%) requires the Customer's prior written consent.",
+            "locator": "§25.2 · p.31",
+            "state": "conflict",
+            "reviewer": "",
+            "checked": "",
+            "task": "w3",
+            "alt_quote": "The Supplier may assign this Agreement to a purchaser of all or substantially all of its assets.",
+            "alt_locator": "§25.4 · p.31",
+            "quote_answer": "Consent above 25% change",
+            "alt_answer": "Free to an asset purchaser"
+          }
+        },
+        {
+          "id": "ans_36",
+          "rev": "1",
+          "cells": {
+            "kind": "legal_review_answer",
+            "doc": "MSA-0447",
+            "counterparty": "Brightwater Payments",
+            "title": "Master Services Agreement",
+            "version": "v5",
+            "question": "Breach notice",
+            "q": 6,
+            "answer": "24 hours",
+            "quote": "The Supplier shall notify the Customer of a Security Breach within twenty-four (24) hours.",
+            "locator": "Sch. 4 ¶2 · p.40",
+            "state": "verified",
+            "reviewer": "S. Lindqvist",
+            "checked": "Dec 18"
+          }
+        }
+      ]
+    },
+    "tasks": {
+      "items": [
+        {
+          "id": "w1",
+          "rev": "1",
+          "title": "Confirm Larkspur data breach carve-out with counsel",
+          "state": "open"
+        },
+        {
+          "id": "w2",
+          "rev": "2",
+          "title": "Request the Meridian MSA the order form references",
+          "state": "in_progress"
+        },
+        {
+          "id": "w3",
+          "rev": "1",
+          "title": "Check Brightwater change of control threshold",
+          "state": "open"
+        },
+        {
+          "id": "w4",
+          "rev": "1",
+          "title": "Confirm Corvid has no termination for convenience",
+          "state": "blocked"
+        }
+      ]
+    }
+  }
+}

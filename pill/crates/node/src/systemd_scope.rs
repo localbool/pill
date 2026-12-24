@@ -1,0 +1,970 @@
+//! Thread runs out of the node's own systemd unit (Linux).
+//!
+//! A node systemd runs as a service shares one cgroup with everything it
+//! starts, and the unit's stop (`systemctl restart`, `systemctl stop`, the
+//! restart after a crash) ends that whole cgroup (`KillMode=control-group`,
+//! systemd's default). A server a thread's agent left running on purpose
+//! (`nohup`, `setsid`, a dev server; it carries the thread's mark,
+//! [`crate::process::THREAD`]) ended with it, where on macOS (agents started
+//! by launchd workers, [`crate::coalition`]) and across an update's `exec`
+//! in place it keeps running. So where the node runs in a service's cgroup
+//! and `systemd-run --scope` works there, a thread's agent is started
+//! through the engine's spawn hook (`zeron_harness::process`) by
+//! `systemd-run --scope`, in a transient scope of its own under the same
+//! manager (the user's for a user unit, the system's for a root one; for a
+//! system unit run as another user, `User=pill`, that user's own, under
+//! `user@<uid>.service`, where that user lingers, and none where they do
+//! not): what it leaves running stays in that scope, never in the node's
+//! unit.
+//!
+//! - `systemd-run --scope` registers itself in the scope and `exec`s the
+//!   agent in place: the same pid, process group, pipes and environment,
+//!   and still this node's child, which reaps it.
+//! - The agent still ends with the node (`PR_SET_PDEATHSIG`, as every
+//!   agent the engine starts on Linux), so every spawn the hook takes is
+//!   made on a thread of its own that lives as long as the process (never
+//!   ended with the hook, which would signal every child it started). What
+//!   the agent leaves behind is stopped by the next start's sweep
+//!   ([`crate::process::stop_orphans`]) unless the thread left it running on
+//!   purpose, as on macOS.
+//! - Only a thread's run is scoped (its environment carries
+//!   [`crate::process::THREAD`]); every other spawn the hook takes (a system
+//!   job's run, a probe) is started directly, with the same death signal.
+//! - Fails open: no service cgroup, no `systemd-run` (at [`SYSTEMD_RUN`],
+//!   never found on the `PATH`), no bus to its manager, or a first scope
+//!   that does not start, and no hook is installed. A scoped run that ends
+//!   at once, not well, has the scope checked again; one that no longer
+//!   starts turns every later run direct, as does a `systemd-run` gone
+//!   since (a run that does not start for its own reasons, a folder gone
+//!   or the system out of processes or files, leaves the scope as it was).
+//! - Off with `PILL_THREAD_SCOPES=0` ([`OFF_VAR`]); off for a throwaway node
+//!   (its folder or binary in a temp folder: a test, bench or E2E run under
+//!   a CI runner's service) unless `PILL_THREAD_SCOPES` is `1`, `true` or
+//!   `on` ([`skip_for_temp_run`]).
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+/// `systemd-run` is looked for here alone, never on the `PATH`.
+pub(crate) const SYSTEMD_RUN: &[&str] = &["/usr/bin/systemd-run", "/bin/systemd-run"];
+
+/// `0` keeps every thread's run in the node's own unit.
+pub const OFF_VAR: &str = "PILL_THREAD_SCOPES";
+
+/// The systemd manager that runs a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manager {
+    /// The user's own (`systemctl --user`), under `user@<uid>.service`.
+    User,
+    /// The system's (`systemctl`).
+    System,
+}
+
+/// The manager of the service whose cgroup `cgroup` (this process's
+/// `/proc/self/cgroup`) puts it in: none when it is in no service at all
+/// (a login session's scope, a container, no systemd). The unified
+/// hierarchy's line (`0::`) is read first, then the systemd one of a
+/// legacy layout (`name=systemd`). The service is the innermost part named
+/// `*.service` that is not a user's manager (`user@<uid>.service`), so a
+/// cgroup the unit delegated below itself still counts; the user's manager
+/// above it makes it a user unit.
+pub fn service_manager(cgroup: &str) -> Option<Manager> {
+    let unified = cgroup.lines().find_map(|line| line.strip_prefix("0::")).map(str::trim).filter(|path| !path.is_empty() && *path != "/");
+    let legacy = || {
+        cgroup.lines().find_map(|line| {
+            let mut fields = line.splitn(3, ':');
+            let (_, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
+            controllers.split(',').any(|controller| controller == "name=systemd").then(|| path.trim())
+        })
+    };
+    let path = unified.or_else(legacy)?;
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let user_manager = |part: &str| part.starts_with("user@") && part.ends_with(".service");
+    let service = parts.iter().rposition(|part| part.ends_with(".service") && !user_manager(part))?;
+    Some(if parts[..service].iter().any(|part| user_manager(part)) { Manager::User } else { Manager::System })
+}
+
+/// `systemd-run` and how it reaches its manager.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub(crate) run: PathBuf,
+    pub(crate) manager: Manager,
+    /// Variables `systemd-run --user` finds the user's bus by, given to a
+    /// run whose own environment lacks them.
+    pub(crate) bus: Vec<(String, String)>,
+}
+
+impl Scope {
+    /// `systemd-run` for `manager`, where it can reach it: root for
+    /// [`Manager::System`]; the user's manager ([`user_bus`]) for
+    /// [`Manager::User`], and for a system unit run as a lingering user
+    /// (anyone else would be asked to authenticate by the system's); none
+    /// for a system unit run as a user who does not linger, see
+    /// [`manager_for`].
+    #[cfg(target_os = "linux")]
+    pub fn find(manager: Manager) -> Option<Scope> {
+        let run = SYSTEMD_RUN.iter().map(PathBuf::from).find(|path| crate::setup::runnable(path))?;
+        // SAFETY: geteuid only reads this process's id.
+        let uid = unsafe { libc::geteuid() };
+        let root = uid == 0;
+        // Looked up only where it decides: a system unit run as a user.
+        let lingering = manager == Manager::System && !root && user_lingers(uid);
+        let manager = manager_for(manager, root, lingering)?;
+        let bus = match manager {
+            Manager::System => Vec::new(),
+            Manager::User => {
+                let runtime = std::env::var("XDG_RUNTIME_DIR").ok().filter(|dir| !dir.is_empty()).unwrap_or_else(|| format!("/run/user/{uid}"));
+                user_bus(runtime, std::env::var("DBUS_SESSION_BUS_ADDRESS").ok())?
+            }
+        };
+        Some(Scope { run, manager, bus })
+    }
+
+    /// `systemd-run`'s own words before the program: a scope of its own
+    /// (run in place), under the node's manager, unloaded once it is empty,
+    /// named for `thread` where there is one.
+    pub fn words(&self, thread: Option<&str>) -> Vec<String> {
+        let mut words = Vec::new();
+        if self.manager == Manager::User {
+            words.push("--user".to_owned());
+        }
+        words.extend(["--scope", "--quiet", "--collect"].map(str::to_owned));
+        if let Some(thread) = thread.map(description_of).filter(|thread| !thread.is_empty()) {
+            words.push(format!("--description=Pill thread {thread}"));
+        }
+        words.push("--".to_owned());
+        words
+    }
+}
+
+/// A thread's id as a scope's description shows it: its letters, digits,
+/// `-` and `_` alone, at most 64 of them.
+fn description_of(thread: &str) -> String {
+    thread.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect()
+}
+
+/// The manager a scope is asked of, for a node in a unit of `unit`'s:
+/// the system's for root alone (anyone else would be asked to
+/// authenticate), else the user's own. A system unit run as another user
+/// (`User=pill`) gets a scope under `user@<uid>.service`, out of the
+/// system unit's cgroup all the same, but only where that user lingers:
+/// else their manager lives only while they are logged in, and logind
+/// ends it, and every agent in its scopes, soon after they log out. None
+/// then: the node's own unit is the safer place.
+pub fn manager_for(unit: Manager, root: bool, lingering: bool) -> Option<Manager> {
+    match (unit, root, lingering) {
+        (Manager::System, true, _) => Some(Manager::System),
+        (Manager::System, false, true) => Some(Manager::User),
+        (Manager::System, false, false) => None,
+        (Manager::User, _, _) => Some(Manager::User),
+    }
+}
+
+/// Where logind marks a user who lingers (`loginctl enable-linger`).
+pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
+
+/// Whether `user` lingers, by its mark in `linger_dir`: a file named for
+/// the user. A name empty, `.`, `..` or with a `/` never does.
+pub fn linger_file(linger_dir: &Path, user: &str) -> bool {
+    !user.is_empty() && user != "." && user != ".." && !user.contains('/') && linger_dir.join(user).is_file()
+}
+
+/// Whether the user `uid` lingers: false on any doubt.
+#[cfg(target_os = "linux")]
+fn user_lingers(uid: libc::uid_t) -> bool {
+    user_name(uid).is_some_and(|user| linger_file(Path::new(LINGER_DIR), &user))
+}
+
+/// The name of the user `uid` (`getpwuid_r`): none when it has none or
+/// cannot be read.
+#[cfg(target_os = "linux")]
+fn user_name(uid: libc::uid_t) -> Option<String> {
+    let mut size = 1024usize;
+    while size <= 1 << 20 {
+        let mut buffer = vec![0 as libc::c_char; size];
+        // SAFETY: an all-zero passwd is valid (null pointers, zero ids); it
+        // is read only once getpwuid_r filled it.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is to a live local, the buffer's length its own.
+        let code = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+        if code == libc::ERANGE {
+            size *= 2;
+            continue;
+        }
+        if code != 0 || found.is_null() || entry.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: pw_name points into `buffer`, a NUL-ended string, alive here.
+        return unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_str().ok().map(str::to_owned);
+    }
+    None
+}
+
+/// What `systemd-run --user` finds the user's manager by, given its
+/// runtime folder (`$XDG_RUNTIME_DIR`, else `/run/user/<uid>`) and
+/// `DBUS_SESSION_BUS_ADDRESS`: none when it has neither that address, the
+/// user's D-Bus (`bus`), nor the manager's own socket (`systemd/private`,
+/// all a headless host lingering without a user D-Bus has).
+pub fn user_bus(runtime: String, address: Option<String>) -> Option<Vec<(String, String)>> {
+    let address = address.filter(|address| !address.is_empty());
+    let dir = Path::new(&runtime);
+    if address.is_none() && !dir.join("bus").exists() && !dir.join("systemd/private").exists() {
+        return None;
+    }
+    Some(std::iter::once(("XDG_RUNTIME_DIR".to_owned(), runtime)).chain(address.map(|address| ("DBUS_SESSION_BUS_ADDRESS".to_owned(), address))).collect())
+}
+
+/// Whether a throwaway node (its folder, `data_in_temp`, or its binary,
+/// `exe_in_temp`, in a temp folder: a test, bench or E2E run, maybe under a
+/// CI runner's service) starts no scopes, each a transient unit on the
+/// host's manager. `asked`: [`OFF_VAR`]'s value; only `1`, `true` or `on`
+/// asks for scopes anyway.
+pub fn skip_for_temp_run(asked: Option<&str>, data_in_temp: bool, exe_in_temp: bool) -> bool {
+    let asked = asked.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+    !asked && (data_in_temp || exe_in_temp)
+}
+
+/// The thread a run is for: its environment's [`crate::process::THREAD`].
+fn thread_of(env: &[(OsString, OsString)]) -> Option<&str> {
+    env.iter().find(|(key, _)| key == crate::process::THREAD).and_then(|(_, value)| value.to_str()).filter(|thread| !thread.trim().is_empty())
+}
+
+/// Whether `program` is one a run can start, as `exec` looks for it: a
+/// path (with a `/`) as it is, from `cwd` when relative; a bare name on the
+/// run's own `PATH`. One that is not is started directly, so its start
+/// fails as it would have, never as a scope's exit.
+fn startable(program: &OsStr, cwd: Option<&Path>, env: &[(OsString, OsString)]) -> bool {
+    let path = Path::new(program);
+    if program.as_encoded_bytes().contains(&b'/') {
+        let path = match cwd {
+            Some(cwd) if path.is_relative() => cwd.join(path),
+            _ => path.to_path_buf(),
+        };
+        return crate::setup::runnable(&path);
+    }
+    if program.is_empty() {
+        return false;
+    }
+    let Some((_, search)) = env.iter().find(|(key, _)| key == "PATH") else { return false };
+    std::env::split_paths(search).any(|dir| dir.is_absolute() && crate::setup::runnable(&dir.join(path)))
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::{ScopesHandle, start};
+
+#[cfg(not(target_os = "linux"))]
+/// No scopes off Linux: nothing to stop.
+#[derive(Debug, Default)]
+pub struct ScopesHandle;
+
+#[cfg(not(target_os = "linux"))]
+impl ScopesHandle {
+    /// A handle with no hook installed.
+    pub fn inactive() -> Self {
+        ScopesHandle
+    }
+    pub fn is_active(&self) -> bool {
+        false
+    }
+    pub fn shutdown(self) {}
+}
+
+/// Off Linux, every run stays as it is started.
+#[cfg(not(target_os = "linux"))]
+pub fn start(_data_dir: &Path, _sandbox: bool) -> ScopesHandle {
+    ScopesHandle
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+    use zeron_harness::process::{HookStdio, PooledSpawn, SpawnHook, SpawnHookOutcome, SpawnHookRequest};
+
+    /// How long a scope's check may take.
+    const CHECK_WAIT: Duration = Duration::from_secs(10);
+    /// A scoped run that ends not well within this has the scope checked
+    /// again.
+    const EARLY: Duration = Duration::from_secs(5);
+    /// A program that does nothing, run in a scope to check one starts.
+    const TRUE: &[&str] = &["/usr/bin/true", "/bin/true"];
+
+    /// The hook while the node runs: dropped (or shut down), every spawn is
+    /// direct again; what was started keeps running (and still ends with
+    /// the node: its spawner thread lives as long as the process).
+    #[derive(Debug, Default)]
+    pub struct ScopesHandle {
+        installed: bool,
+    }
+
+    impl ScopesHandle {
+        /// A handle with no hook installed.
+        pub fn inactive() -> Self {
+            Self::default()
+        }
+
+        /// Whether a thread's run starts in a scope of its own.
+        pub fn is_active(&self) -> bool {
+            self.installed
+        }
+
+        pub fn shutdown(self) {
+            drop(self);
+        }
+    }
+
+    impl Drop for ScopesHandle {
+        fn drop(&mut self) {
+            if std::mem::take(&mut self.installed) {
+                zeron_harness::process::clear_spawn_hook();
+                tracing::info!("thread scopes stopped: runs start in the node's own unit");
+            }
+        }
+    }
+
+    /// Install the hook where this node runs in a systemd service and a
+    /// scope starts there. Never fails: anything else leaves every spawn as
+    /// it was. `data_dir`: the node's folder, for a throwaway node's
+    /// ([`skip_for_temp_run`]); `sandbox`: a cloud sandbox's node, said in
+    /// the log alone.
+    pub fn start(data_dir: &Path, sandbox: bool) -> ScopesHandle {
+        let asked = std::env::var(OFF_VAR).ok();
+        if asked.as_deref().is_some_and(|value| value.trim() == "0") {
+            tracing::info!(env = OFF_VAR, "thread scopes turned off: runs start in the node's own unit");
+            return ScopesHandle::default();
+        }
+        let Some(unit) = std::fs::read_to_string("/proc/self/cgroup").ok().as_deref().and_then(service_manager) else {
+            return ScopesHandle::default();
+        };
+        let exe = std::env::current_exe().ok();
+        let exe_in_temp = exe.as_deref().is_some_and(crate::coalition::in_temp_dir);
+        if skip_for_temp_run(asked.as_deref(), crate::coalition::in_temp_dir(data_dir), exe_in_temp) {
+            tracing::info!(
+                data = %data_dir.display(),
+                exe = ?exe,
+                env = OFF_VAR,
+                "thread scopes not started for a throwaway node in a temp folder (no transient units on the host's manager): runs start in the node's own unit"
+            );
+            return ScopesHandle::default();
+        }
+        let Some(scope) = Scope::find(unit) else {
+            tracing::warn!(
+                ?unit,
+                "this node runs as a systemd service but systemd-run cannot reach a manager to start scopes under: what a thread leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on"
+            );
+            return ScopesHandle::default();
+        };
+        let manager = scope.manager;
+        if !scope_starts(&scope) {
+            tracing::warn!(?unit, ?manager, run = %scope.run.display(), "this node runs as a systemd service but a scope of its own did not start: what a thread leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on");
+            return ScopesHandle::default();
+        }
+        let Some(hook) = ScopeHook::new(scope) else {
+            tracing::warn!("no spawner thread for thread scopes: runs start in the node's own unit");
+            return ScopesHandle::default();
+        };
+        zeron_harness::process::install_spawn_hook(Arc::new(hook));
+        tracing::info!(?unit, ?manager, sandbox, "thread scopes started: each thread's run starts in a systemd scope of its own, so what it leaves running outlives a restart of the node's unit");
+        ScopesHandle { installed: true }
+    }
+
+    /// Whether a scope starts: `true` run in one, within [`CHECK_WAIT`].
+    pub(super) fn scope_starts(scope: &Scope) -> bool {
+        let Some(program) = TRUE.iter().map(Path::new).find(|path| crate::setup::runnable(path)) else { return false };
+        let mut command = std::process::Command::new(&scope.run);
+        command.args(scope.words(None)).arg(program).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        for (name, value) in &scope.bus {
+            if std::env::var_os(name).is_none() {
+                command.env(name, value);
+            }
+        }
+        let Ok(mut child) = command.spawn() else { return false };
+        let deadline = Instant::now() + CHECK_WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// The command a request becomes: in `scope` (`systemd-run`'s words,
+    /// then the program), or the program itself; the request's whole
+    /// environment, its folder, group and streams either way.
+    pub(super) fn command_for(request: &SpawnHookRequest<'_>, scope: Option<&Scope>) -> std::process::Command {
+        let mut command = match scope {
+            Some(scope) => {
+                let mut command = std::process::Command::new(&scope.run);
+                command.args(scope.words(thread_of(&request.env))).arg(request.program);
+                command
+            }
+            None => std::process::Command::new(request.program),
+        };
+        command.args(&request.args).env_clear().envs(request.env.iter().map(|(key, value)| (key, value)));
+        if let Some(scope) = scope {
+            for (name, value) in &scope.bus {
+                if !request.env.iter().any(|(key, _)| key == name.as_str()) {
+                    command.env(name, value);
+                }
+            }
+        }
+        if let Some(cwd) = request.cwd {
+            command.current_dir(cwd);
+        }
+        if let Some(group) = request.process_group {
+            command.process_group(group);
+        }
+        command.stdin(stdio(request.stdin)).stdout(stdio(request.stdout)).stderr(stdio(request.stderr));
+        command
+    }
+
+    fn stdio(mode: HookStdio) -> std::process::Stdio {
+        match mode {
+            HookStdio::Inherit => std::process::Stdio::inherit(),
+            HookStdio::Null => std::process::Stdio::null(),
+            HookStdio::Piped => std::process::Stdio::piped(),
+        }
+    }
+
+    struct Job {
+        command: std::process::Command,
+        reply: mpsc::SyncSender<std::io::Result<std::process::Child>>,
+    }
+
+    /// The thread every hooked spawn is made on, started once and never
+    /// ended (its sender lives in a static): a thread that ended would end
+    /// every child it started with it (`PR_SET_PDEATHSIG` follows the thread
+    /// that forked), so neither the hook's drop nor its clearing does. None
+    /// when it could not start.
+    fn spawner() -> Option<&'static mpsc::Sender<Job>> {
+        static SPAWNER: std::sync::OnceLock<Option<mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+        SPAWNER
+            .get_or_init(|| {
+                let (sender, jobs) = mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name("pill-scope-spawner".into())
+                    .spawn(move || {
+                        // Never returns: the sender lives in a static.
+                        for mut job in jobs {
+                            let _ = job.reply.send(spawn_dying_with_us(&mut job.command));
+                        }
+                    })
+                    .map_err(|error| tracing::warn!(%error, "no spawner thread for thread scopes"))
+                    .ok()
+                    .map(|_| sender)
+            })
+            .as_ref()
+    }
+
+    /// The engine's spawn hook: a thread's run in a scope, the rest direct.
+    pub(super) struct ScopeHook {
+        scope: Scope,
+        /// False once a scope stops starting: every run direct from then.
+        healthy: Arc<AtomicBool>,
+        spawner: &'static mpsc::Sender<Job>,
+    }
+
+    impl ScopeHook {
+        /// The hook, spawning on the process's [`spawner`]: none without one.
+        pub(super) fn new(scope: Scope) -> Option<ScopeHook> {
+            Some(ScopeHook { scope, healthy: Arc::new(AtomicBool::new(true)), spawner: spawner()? })
+        }
+
+        #[cfg(test)]
+        pub(super) fn healthy(&self) -> bool {
+            self.healthy.load(Ordering::Acquire)
+        }
+
+        fn spawn_on_spawner(&self, command: std::process::Command) -> Option<std::io::Result<std::process::Child>> {
+            let (reply, answer) = mpsc::sync_channel(1);
+            self.spawner.send(Job { command, reply }).ok()?;
+            answer.recv().ok()
+        }
+    }
+
+    /// Spawn `command` so it ends with this process: its death signal
+    /// armed, and refused when this process already ended.
+    fn spawn_dying_with_us(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl and getppid are async-signal-safe; nothing here
+        // allocates.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        command.spawn()
+    }
+
+    impl SpawnHook for ScopeHook {
+        /// A scope groups processes of this machine; it is no container.
+        fn is_on_this_machine(&self) -> bool {
+            true
+        }
+
+        fn spawn(&self, request: &SpawnHookRequest<'_>) -> SpawnHookOutcome {
+            let scoped = thread_of(&request.env).is_some() && self.healthy.load(Ordering::Acquire) && startable(request.program, request.cwd, &request.env);
+            let mut spawned = self.spawn_on_spawner(command_for(request, scoped.then_some(&self.scope)));
+            let mut in_scope = scoped;
+            if scoped && let Some(Err(scoped_error)) = &spawned {
+                // Tried again directly. Turned direct for good only when
+                // `systemd-run` itself is what failed: gone (removed since,
+                // or no longer runnable), or the run started without it for
+                // no passing reason. A run that fails for its own (its
+                // folder gone) or the system's (out of processes, files or
+                // memory) leaves the scope as it was.
+                let passing = matches!(scoped_error.raw_os_error(), Some(libc::EAGAIN | libc::EMFILE | libc::ENFILE | libc::ENOMEM));
+                let direct = self.spawn_on_spawner(command_for(request, None));
+                if !crate::setup::runnable(&self.scope.run) || (matches!(direct, Some(Ok(_))) && !passing) {
+                    self.healthy.store(false, Ordering::Release);
+                    tracing::warn!(run = %self.scope.run.display(), error = %scoped_error, "systemd-run did not start: thread runs start in the node's own unit from now on");
+                }
+                spawned = direct;
+                in_scope = false;
+            }
+            let mut child = match spawned {
+                // No spawner: nothing started, so the engine starts it.
+                None => return SpawnHookOutcome::Fallback,
+                Some(Err(error)) => return SpawnHookOutcome::Error(error),
+                Some(Ok(child)) => child,
+            };
+            let (watch, mut said) = match UnixStream::pair() {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return SpawnHookOutcome::Error(error);
+                }
+            };
+            let spawned = PooledSpawn {
+                pid: child.id(),
+                stdin: child.stdin.take().map(OwnedFd::from),
+                stdout: child.stdout.take().map(OwnedFd::from),
+                stderr: child.stderr.take().map(OwnedFd::from),
+                exit_watch: Box::new(watch),
+            };
+            let started = Instant::now();
+            let (scope, healthy) = (self.scope.clone(), self.healthy.clone());
+            let reaped = std::thread::Builder::new().name("pill-scope-reaper".into()).spawn(move || {
+                let status = match child.wait() {
+                    Ok(status) => status,
+                    // Never so for a child of ours; EOF tells its waiter.
+                    Err(_) => return,
+                };
+                let _ = said.write_all(&status.into_raw().to_ne_bytes());
+                drop(said);
+                if in_scope && !status.success() && started.elapsed() < EARLY && healthy.load(Ordering::Acquire) && !scope_starts(&scope) {
+                    healthy.store(false, Ordering::Release);
+                    tracing::warn!(run = %scope.run.display(), "a scope no longer starts: thread runs start in the node's own unit from now on");
+                }
+            });
+            if let Err(error) = reaped {
+                // Nobody would ever reap it or say how it ended: end it.
+                // SAFETY: a signal to the child just started.
+                unsafe { libc::kill(spawned.pid as i32, libc::SIGKILL) };
+                return SpawnHookOutcome::Error(error);
+            }
+            SpawnHookOutcome::Spawned(spawned)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of a test's own, never shared with another run.
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-node-scope-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const USER_SERVICE: &str = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pill-node.service\n";
+    const SYSTEM_SERVICE: &str = "0::/system.slice/pill-node.service\n";
+
+    #[test]
+    fn a_service_and_its_manager_are_read_from_the_cgroup() {
+        assert_eq!(service_manager(USER_SERVICE), Some(Manager::User));
+        assert_eq!(service_manager(SYSTEM_SERVICE), Some(Manager::System));
+        // A cgroup the unit delegated below itself is still the unit's.
+        assert_eq!(service_manager("0::/system.slice/pill-node.service/payload\n"), Some(Manager::System));
+        // A legacy (v1) layout: the systemd hierarchy's line, the others passed over.
+        assert_eq!(service_manager("12:pids:/system.slice/x.service\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/pill.service\n0::/\n"), Some(Manager::User));
+    }
+
+    #[test]
+    fn no_service_means_no_scope() {
+        for cgroup in [
+            "",
+            "0::/\n",
+            "0::/user.slice/user-1000.slice/session-3.scope\n",
+            // The user's manager itself, not a unit under it.
+            "0::/user.slice/user-1000.slice/user@1000.service\n",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term.scope\n",
+            "0::/docker/4f1c0de\n",
+            "0::/system.slice/docker-4f1c0de.scope\n",
+        ] {
+            assert_eq!(service_manager(cgroup), None, "{cgroup:?}");
+        }
+    }
+
+    #[test]
+    fn a_scope_is_run_in_place_under_the_nodes_manager() {
+        let user = Scope { run: "/usr/bin/systemd-run".into(), manager: Manager::User, bus: Vec::new() };
+        assert_eq!(user.words(Some("thr_01ABC")), ["--user", "--scope", "--quiet", "--collect", "--description=Pill thread thr_01ABC", "--"]);
+        let system = Scope { manager: Manager::System, ..user };
+        assert_eq!(system.words(None), ["--scope", "--quiet", "--collect", "--"]);
+        // Nothing but letters, digits, `-` and `_` of a thread's id reaches systemd.
+        assert_eq!(system.words(Some("a b;$(x)\n")), ["--scope", "--quiet", "--collect", "--description=Pill thread abx", "--"]);
+        assert_eq!(system.words(Some(" ;")), ["--scope", "--quiet", "--collect", "--"]);
+    }
+
+    #[test]
+    fn a_system_unit_not_run_as_root_asks_the_users_manager_only_where_they_linger() {
+        assert_eq!(manager_for(Manager::System, true, false), Some(Manager::System));
+        assert_eq!(manager_for(Manager::System, true, true), Some(Manager::System));
+        // `User=pill` in a system unit: a scope under user@<uid>.service is out of its cgroup too,
+        assert_eq!(manager_for(Manager::System, false, true), Some(Manager::User));
+        // but without lingering logind ends that manager, and its scopes, once they log out.
+        assert_eq!(manager_for(Manager::System, false, false), None);
+        assert_eq!(manager_for(Manager::User, false, false), Some(Manager::User));
+        assert_eq!(manager_for(Manager::User, true, true), Some(Manager::User));
+    }
+
+    #[test]
+    fn a_user_lingers_by_a_file_named_for_them() {
+        let dir = scratch();
+        std::fs::write(dir.as_path().join("alice"), "").unwrap();
+        std::fs::create_dir_all(dir.as_path().join("bob")).unwrap();
+        assert!(linger_file(dir.as_path(), "alice"));
+        assert!(!linger_file(dir.as_path(), "carol"), "no mark");
+        assert!(!linger_file(dir.as_path(), "bob"), "a folder is no mark");
+        for odd in ["", ".", "..", "../alice", "x/alice"] {
+            assert!(!linger_file(dir.as_path(), odd), "{odd:?}");
+        }
+        assert!(!linger_file(&dir.as_path().join("missing"), "alice"));
+    }
+
+    #[test]
+    fn the_users_manager_is_reached_by_its_bus_or_its_own_socket() {
+        let dir = scratch();
+        let runtime = dir.as_path().display().to_string();
+        let runtime_only = vec![("XDG_RUNTIME_DIR".to_owned(), runtime.clone())];
+        assert_eq!(user_bus(runtime.clone(), None), None, "neither a bus nor the manager's socket");
+        assert_eq!(user_bus(runtime.clone(), Some(String::new())), None, "an empty address is none");
+        // A headless host lingering without a user D-Bus: the manager's private socket alone.
+        std::fs::create_dir_all(dir.as_path().join("systemd")).unwrap();
+        std::fs::write(dir.as_path().join("systemd/private"), "").unwrap();
+        assert_eq!(user_bus(runtime.clone(), None), Some(runtime_only.clone()));
+        let bus_only = scratch();
+        std::fs::write(bus_only.as_path().join("bus"), "").unwrap();
+        let bus_runtime = bus_only.as_path().display().to_string();
+        assert_eq!(user_bus(bus_runtime.clone(), None), Some(vec![("XDG_RUNTIME_DIR".to_owned(), bus_runtime)]));
+        let nothing = scratch().as_path().display().to_string();
+        assert_eq!(
+            user_bus(nothing.clone(), Some("unix:path=/run/user/7/bus".into())),
+            Some(vec![("XDG_RUNTIME_DIR".to_owned(), nothing), ("DBUS_SESSION_BUS_ADDRESS".to_owned(), "unix:path=/run/user/7/bus".to_owned())])
+        );
+    }
+
+    #[test]
+    fn a_throwaway_node_starts_no_scopes_unless_asked() {
+        // Off by default for a node whose folder or binary is in a temp folder.
+        assert!(skip_for_temp_run(None, true, false));
+        assert!(skip_for_temp_run(None, false, true));
+        assert!(skip_for_temp_run(Some(""), true, true));
+        // On when asked for outright.
+        for asked in ["1", "true", "on", " ON ", "True"] {
+            assert!(!skip_for_temp_run(Some(asked), true, true), "{asked:?}");
+        }
+        // `0`, or any other word, asks for nothing.
+        for asked in ["0", "yes", "2"] {
+            assert!(skip_for_temp_run(Some(asked), true, false), "{asked:?}");
+        }
+        // An installed node is not throwaway, whatever is asked (`0` turns scopes off before this).
+        for asked in [None, Some("0"), Some("1")] {
+            assert!(!skip_for_temp_run(asked, false, false), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_threads_run_names_its_thread() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (OsString::from(key), OsString::from(value))).collect::<Vec<_>>();
+        assert_eq!(thread_of(&env(&[("PATH", "/bin"), (crate::process::THREAD, "thr_1")])), Some("thr_1"));
+        assert_eq!(thread_of(&env(&[("PATH", "/bin")])), None);
+        assert_eq!(thread_of(&env(&[(crate::process::THREAD, " ")])), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_looked_for_as_exec_would() {
+        let dir = scratch();
+        let program = dir.as_path().join("tool");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        let env = vec![(OsString::from("PATH"), OsString::from(format!("relative:{}", dir.as_path().display())))];
+        // Not runnable until it may be run.
+        assert!(!startable(program.as_os_str(), None, &[]));
+        assert!(!startable(OsStr::new("tool"), None, &env));
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(startable(program.as_os_str(), None, &[]));
+        assert!(startable(OsStr::new("tool"), None, &env));
+        assert!(startable(OsStr::new("./tool"), Some(dir.as_path()), &[]));
+        assert!(!startable(OsStr::new("missing"), None, &env));
+        assert!(!startable(OsStr::new("tool"), None, &[]), "no PATH: not found");
+        assert!(!startable(OsStr::new(""), None, &env));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::super::linux::*;
+        use super::super::*;
+        use super::scratch;
+        use std::io::Read;
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
+        use zeron_harness::process::{HookStdio, SpawnHook, SpawnHookOutcome, SpawnHookRequest};
+
+        /// A stand-in for `systemd-run`: it notes its words in `said`, then
+        /// runs the program in place, as `--scope` does; or, `failing`,
+        /// says what `systemd-run` says when no scope starts.
+        fn fake_run(dir: &Path, failing: bool) -> PathBuf {
+            let run = dir.join("systemd-run");
+            let said = dir.join("said");
+            let body = if failing {
+                "echo 'Failed to start transient scope unit: Connection refused' >&2\nexit 1\n".to_owned()
+            } else {
+                format!("printf '%s\\n' \"$@\" >> '{}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", said.display())
+            };
+            crate::test_files::write_executable(&run, format!("#!/bin/sh\n{body}"));
+            run
+        }
+
+        fn request<'a>(args: &'a [&'a OsStr], env: Vec<(OsString, OsString)>) -> SpawnHookRequest<'a> {
+            SpawnHookRequest {
+                program: OsStr::new("/bin/sh"),
+                args: args.to_vec(),
+                cwd: Some(Path::new("/")),
+                env,
+                env_clear: true,
+                process_group: Some(0),
+                stdin: HookStdio::Null,
+                stdout: HookStdio::Piped,
+                stderr: HookStdio::Null,
+            }
+        }
+
+        fn thread_env(thread: Option<&str>) -> Vec<(OsString, OsString)> {
+            let mut env = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+            env.extend(thread.map(|thread| (OsString::from(crate::process::THREAD), OsString::from(thread))));
+            env
+        }
+
+        /// What a hooked child wrote, and its raw wait status.
+        fn ended(outcome: SpawnHookOutcome) -> (u32, String, i32) {
+            let SpawnHookOutcome::Spawned(spawned) = outcome else { panic!("not spawned: {outcome:?}") };
+            let mut out = String::new();
+            std::fs::File::from(spawned.stdout.unwrap()).read_to_string(&mut out).unwrap();
+            let mut status = [0u8; 4];
+            // SAFETY: a borrowed read of the hook's exit pipe, kept open by `spawned`.
+            let watch = unsafe { std::os::fd::BorrowedFd::borrow_raw(spawned.exit_watch.as_raw_fd()) };
+            std::fs::File::from(watch.try_clone_to_owned().unwrap()).read_exact(&mut status).unwrap();
+            (spawned.pid, out, i32::from_ne_bytes(status))
+        }
+
+        #[test]
+        fn a_threads_run_starts_in_a_scope_in_place() {
+            let dir = scratch();
+            let scope = Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: vec![("XDG_RUNTIME_DIR".into(), "/run/user/7".into())] };
+            let hook = ScopeHook::new(scope).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("echo \"$$ $PILL_THREAD $XDG_RUNTIME_DIR $(cut -d' ' -f5 /proc/$$/stat)\"; exit 3")];
+            let (pid, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!(out.trim(), format!("{pid} thr_1 /run/user/7 {pid}"), "the same pid, leading its own group, with its thread and the bus");
+            assert_eq!(std::process::ExitStatus::from_raw(status).code(), Some(3));
+            let said = std::fs::read_to_string(dir.as_path().join("said")).unwrap();
+            assert_eq!(said.lines().take(6).collect::<Vec<_>>(), ["--user", "--scope", "--quiet", "--collect", "--description=Pill thread thr_1", "--"]);
+            assert!(said.lines().any(|line| line == "/bin/sh"), "then the program itself: {said}");
+        }
+
+        #[test]
+        fn a_run_for_no_thread_starts_directly() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new() }).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("echo direct")];
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(None))));
+            assert_eq!((out.trim(), status), ("direct", 0));
+            assert!(!dir.as_path().join("said").exists(), "systemd-run never ran");
+        }
+
+        #[test]
+        fn a_program_that_cannot_start_fails_as_it_would_have() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new() }).unwrap();
+            let mut asked = request(&[], thread_env(Some("thr_1")));
+            asked.program = OsStr::new("/nonexistent/agent");
+            match hook.spawn(&asked) {
+                SpawnHookOutcome::Error(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+                other => panic!("{other:?}"),
+            }
+            assert!(!dir.as_path().join("said").exists(), "never through systemd-run");
+        }
+
+        #[test]
+        fn a_scope_that_stops_starting_turns_runs_direct() {
+            let dir = scratch();
+            let run = fake_run(dir.as_path(), true);
+            let scope = Scope { run, manager: Manager::User, bus: Vec::new() };
+            assert!(!scope_starts(&scope));
+            let hook = ScopeHook::new(scope).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("echo ran")];
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!((out.as_str(), std::process::ExitStatus::from_raw(status).code()), ("", Some(1)), "this run said the scope's failure");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while hook.healthy() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!hook.healthy(), "the scope checked again, and found not to start");
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!((out.trim(), status), ("ran", 0), "then direct");
+        }
+
+        #[test]
+        fn a_run_that_fails_for_its_own_reasons_keeps_the_scope() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("echo ran")];
+            let gone = dir.as_path().join("gone");
+            let mut asked = request(&args, thread_env(Some("thr_1")));
+            asked.cwd = Some(gone.as_path());
+            match hook.spawn(&asked) {
+                SpawnHookOutcome::Error(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+                other => panic!("{other:?}"),
+            }
+            assert!(hook.healthy(), "a folder gone is the run's, never systemd-run's");
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!((out.trim(), status), ("ran", 0));
+            assert!(dir.as_path().join("said").exists(), "the next run still through systemd-run");
+        }
+
+        /// Set for this test binary run as a hooked child: it says its own
+        /// death signal and exits before `main` ([`PROBE_INIT`]).
+        const PROBE: &std::ffi::CStr = c"PILL_SCOPE_TEST_PDEATHSIG_PROBE";
+
+        /// Run before `main`, on the main thread (the one a death signal
+        /// was armed on: a thread started later has none): with [`PROBE`]
+        /// set, write `pdeathsig=<signal>` and exit.
+        extern "C" fn probe_pdeathsig() {
+            // SAFETY: getenv reads the environment before any thread
+            // starts; prctl writes one int; write and _exit are plain calls.
+            unsafe {
+                if libc::getenv(PROBE.as_ptr()).is_null() {
+                    return;
+                }
+                let mut signal: libc::c_int = 0;
+                let said = if libc::prctl(libc::PR_GET_PDEATHSIG, &mut signal as *mut libc::c_int) == 0 { format!("pdeathsig={signal}\n") } else { "pdeathsig=error\n".to_owned() };
+                libc::write(1, said.as_ptr().cast(), said.len());
+                libc::_exit(0);
+            }
+        }
+
+        #[used]
+        #[unsafe(link_section = ".init_array")]
+        static PROBE_INIT: extern "C" fn() = probe_pdeathsig;
+
+        #[test]
+        fn a_hooked_child_ends_with_the_node() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            // A filter matching no test: were the probe ever gone, the child
+            // would end at once, never run this whole suite again.
+            let filter = [OsStr::new("--exact"), OsStr::new("__no_such_test__")];
+            for thread in [Some("thr_1"), None] {
+                let mut env = thread_env(thread);
+                env.push((OsString::from(PROBE.to_str().unwrap()), OsString::from("1")));
+                let mut asked = request(&filter, env);
+                asked.program = exe.as_os_str();
+                let (_, out, status) = ended(hook.spawn(&asked));
+                assert_eq!((out.trim(), status), (format!("pdeathsig={}", libc::SIGTERM).as_str(), 0), "{thread:?}");
+            }
+            let said = std::fs::read_to_string(dir.as_path().join("said")).unwrap();
+            assert!(said.lines().any(|line| Path::new(line) == exe), "the thread's run went through systemd-run: {said}");
+        }
+
+        #[test]
+        fn a_hooked_child_outlives_its_hook() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("exec sleep 30")];
+            let outcome = hook.spawn(&request(&args, thread_env(Some("thr_1"))));
+            let SpawnHookOutcome::Spawned(spawned) = &outcome else { panic!("not spawned: {outcome:?}") };
+            let pid = spawned.pid as libc::pid_t;
+            drop(hook);
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: signals to the child just started, still ours to reap.
+            assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "still running once its hook is gone");
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let (_, _, status) = ended(outcome);
+            assert_eq!(std::process::ExitStatus::from_raw(status).signal(), Some(libc::SIGKILL), "ended by us, never by a death signal");
+        }
+
+        #[test]
+        fn a_users_name_is_read_by_their_id() {
+            assert_eq!(user_name(0).as_deref(), Some("root"));
+        }
+
+        #[test]
+        fn a_scope_that_starts_is_found_to() {
+            let dir = scratch();
+            assert!(scope_starts(&Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }));
+        }
+
+        #[test]
+        fn a_missing_systemd_run_turns_runs_direct() {
+            let dir = scratch();
+            let hook = ScopeHook::new(Scope { run: dir.as_path().join("gone"), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("echo ran")];
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!((out.trim(), status), ("ran", 0));
+            assert!(!hook.healthy());
+        }
+
+        /// A real manager (the system's for root, else the user's), where
+        /// the test runs under one: a scoped run lands in a `.scope` of its
+        /// own, out of this process's cgroup. Ignored: it needs systemd.
+        #[test]
+        #[ignore]
+        fn a_real_scope_leaves_the_units_cgroup() {
+            // SAFETY: geteuid only reads this process's id.
+            let manager = if unsafe { libc::geteuid() } == 0 { Manager::System } else { Manager::User };
+            let Some(scope) = Scope::find(manager).filter(scope_starts) else { return eprintln!("no {manager:?} manager a scope starts under: skipped") };
+            let hook = ScopeHook::new(scope).unwrap();
+            let args = [OsStr::new("-c"), OsStr::new("cat /proc/self/cgroup")];
+            let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
+            assert_eq!(status, 0);
+            assert!(out.trim_end().ends_with(".scope"), "{out}");
+            assert_ne!(out, std::fs::read_to_string("/proc/self/cgroup").unwrap());
+        }
+    }
+}

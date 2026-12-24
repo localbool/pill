@@ -1,0 +1,658 @@
+//! `inbox.history`: the Inbox's past and present in one list, newest first
+//! (the app's Inbox History page, and a lazy tool): every ask the member's
+//! Inbox lists or listed (open, answered, withdrawn), every integration
+//! access request, and every notice the Inbox lists or listed (active or
+//! dismissed), searched and filtered, a page at a time.
+//!
+//! Who is listed is the Inbox's own rule: an ask raised to the member
+//! (never one only a Hive thread answers, `for_hive`), from no thread that
+//! started on a channel; a notice of anyone's but the hub's own
+//! operational alerts (the hub's notices for the member are listed). A
+//! thread reads only what `record.rows` would show it of each (never past
+//! a sealed compartment either way): its asks as `asks_seen` weighs them,
+//! its notices and requests as `Seer::see` does.
+//!
+//! Words are searched in what the entry says: its id, title and words, an
+//! ask's brief and parts (their questions, options, answers and notes, but
+//! never a secret's or a private part's), why it was withdrawn, a request's
+//! integration, reason and answer, and the names of its project, thread and
+//! role. No secret's value is ever read or said: the record keeps none.
+//!
+//! One read of the record answers it whole: every ask, notice and request
+//! is read once, and each project, thread and role they name once, however
+//! many name it; the deliverables of the page's notices are read together.
+
+use std::collections::{HashMap, HashSet};
+
+use pill_proto::reads::{
+    inbox_history_cursor, parse_inbox_history_cursor, InboxHistoryArgs, InboxHistoryEntry, InboxHistoryEntryKind, InboxHistoryEntryStatus, InboxHistoryKind, InboxHistoryOut,
+    InboxHistoryStatus, RowCollection, INBOX_HISTORY_PREVIEW_MOST,
+};
+use pill_proto::{Actor, AnswerValue, Ask, AskState, IntegrationAccessDecision, IntegrationAccessRequestRow, IntegrationPlace, IntegrationRequestState, Notice, Part, PartSpec, Project, ProjectId, Revision, Role, Thread, ThreadId, ThreadOrigin};
+use pill_record::{RecordStore, SqliteStore, StoreError};
+use serde_json::Value;
+
+use crate::reads::Sight;
+use crate::record::Record;
+
+/// One entry before it is paged, with what it is sorted and searched by.
+struct Found {
+    entry: InboxHistoryEntry,
+    /// Its place in the order: `(at, rev, id)`, newest first.
+    rev: Revision,
+    /// Everything searched, in lower case.
+    words: String,
+}
+
+/// What the rows name, each read once.
+struct Names<'a> {
+    store: &'a SqliteStore,
+    projects: HashMap<ProjectId, Project>,
+    threads: HashMap<ThreadId, Option<Thread>>,
+    roles: HashMap<String, Option<Role>>,
+    /// Whether a query asks for words: with none, no entry's words are gathered.
+    search: bool,
+}
+
+impl<'a> Names<'a> {
+    fn read(store: &'a SqliteStore, search: bool) -> Result<Names<'a>, StoreError> {
+        let projects = store.all::<Project>()?.into_iter().map(|p| (p.id.clone(), p)).collect();
+        Ok(Names { store, projects, threads: HashMap::new(), roles: HashMap::new(), search })
+    }
+
+    /// A thread, live or removed, read once.
+    fn thread(&mut self, id: &ThreadId) -> Result<Option<&Thread>, StoreError> {
+        if !self.threads.contains_key(id) {
+            let row = self.store.find_any_thread(id.as_str())?;
+            self.threads.insert(id.clone(), row);
+        }
+        Ok(self.threads.get(id).and_then(Option::as_ref))
+    }
+
+    fn role_name(&mut self, thread: &ThreadId) -> Result<Option<String>, StoreError> {
+        let Some(role) = self.thread(thread)?.and_then(|t| t.role.clone()) else { return Ok(None) };
+        let key = role.to_string();
+        if !self.roles.contains_key(&key) {
+            let row = self.store.find::<Role>(&key)?;
+            self.roles.insert(key.clone(), row);
+        }
+        Ok(self.roles.get(&key).and_then(Option::as_ref).map(|r| r.name.clone()).filter(|n| !n.trim().is_empty()))
+    }
+
+    fn project_name(&self, project: &ProjectId) -> Option<String> {
+        self.projects.get(project).map(|p| p.name.clone())
+    }
+}
+
+/// `inbox.history`, held to `sight` (a member sees it all).
+pub(crate) async fn read(record: &Record, sight: &Sight, actor: &Actor, asked: InboxHistoryArgs) -> Result<Value, String> {
+    if asked.home_only && asked.project.is_some() {
+        return Err("name a `project` or `home_only`, not both".into());
+    }
+    if let Some(project) = &asked.project {
+        if !sight.sees_project(project) {
+            return Err("there is no such thing this caller may see".into());
+        }
+    }
+    if let (Some(since), Some(until)) = (asked.since, asked.until) {
+        if since > until {
+            return Err("`since` is after `until`".into());
+        }
+    }
+    let cursor = asked.cursor.as_deref().filter(|c| !c.trim().is_empty()).map(parse_inbox_history_cursor).transpose()?;
+    let terms = terms_of(asked.query.as_deref());
+    let (sight, actor) = (sight.clone(), actor.clone());
+    let out = record
+        .read(move |store| {
+            let found = gather(store, &sight, &asked, &terms)?;
+            page(store, &actor, found, &asked, cursor)
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    serde_json::to_value(out).map_err(|err| err.to_string())
+}
+
+/// The words a query looks for: each, lower case, must be held.
+pub(crate) fn terms_of(query: Option<&str>) -> Vec<String> {
+    query.unwrap_or_default().split_whitespace().map(str::to_lowercase).filter(|t| !t.is_empty()).take(16).collect()
+}
+
+/// Every entry that every filter holds, newest first.
+fn gather(store: &SqliteStore, sight: &Sight, asked: &InboxHistoryArgs, terms: &[String]) -> Result<Vec<Found>, StoreError> {
+    let kind = asked.kind.unwrap_or_default();
+    let status = asked.status.unwrap_or_default();
+    let mut names = Names::read(store, !terms.is_empty())?;
+    let mut found = Vec::new();
+    let wants_asks = kind != InboxHistoryKind::Notices && !matches!(status, InboxHistoryStatus::Dismissed);
+    let wants_notices = kind != InboxHistoryKind::Asks && matches!(status, InboxHistoryStatus::All | InboxHistoryStatus::Open | InboxHistoryStatus::Dismissed);
+    let keep = |entry: &InboxHistoryEntry| -> bool {
+        let placed = match (&asked.project, asked.home_only) {
+            (Some(project), _) => entry.project.as_ref() == Some(project),
+            (None, true) => entry.project.is_none(),
+            (None, false) => true,
+        };
+        placed && asked.since.is_none_or(|since| entry.at >= since) && asked.until.is_none_or(|until| entry.at <= until) && status_holds(status, entry.status)
+    };
+    if wants_asks {
+        let mut asks = Vec::new();
+        for ask in store.all::<Ask>()? {
+            if ask.for_hive.is_some() {
+                continue;
+            }
+            if let Some(thread) = &ask.thread {
+                if names.thread(thread)?.is_some_and(|t| matches!(t.origin, ThreadOrigin::Channel { .. })) {
+                    continue;
+                }
+            }
+            asks.push(ask);
+        }
+        if sight.thread.is_some() {
+            asks = crate::reads::asks_seen(store, sight, asks)?;
+        }
+        for ask in &asks {
+            let one = ask_entry(&mut names, sight, ask)?;
+            if keep(&one.entry) && holds(&one.words, terms) {
+                found.push(one);
+            }
+        }
+        let mut requests = store.all::<IntegrationAccessRequestRow>()?;
+        if sight.thread.is_some() {
+            let seen = seen_ids(store, sight, RowCollection::IntegrationAccessRequests, &requests)?;
+            requests.retain(|r| seen.contains(&r.id.to_string()));
+        }
+        for request in &requests {
+            let one = request_entry(&mut names, sight, request)?;
+            if keep(&one.entry) && holds(&one.words, terms) {
+                found.push(one);
+            }
+        }
+    }
+    if wants_notices {
+        let mut notices: Vec<Notice> = store.all::<Notice>()?.into_iter().filter(listed_notice).collect();
+        if sight.thread.is_some() {
+            let seen = seen_ids(store, sight, RowCollection::Notices, &notices)?;
+            notices.retain(|n| seen.contains(&n.id.to_string()));
+        }
+        for notice in &notices {
+            let one = notice_entry(&mut names, sight, notice)?;
+            if keep(&one.entry) && holds(&one.words, terms) {
+                found.push(one);
+            }
+        }
+    }
+    found.sort_by(|a, b| order_key(b).cmp(&order_key(a)));
+    Ok(found)
+}
+
+fn order_key(found: &Found) -> (i64, u64, &str) {
+    (found.entry.at, found.rev.0, found.entry.id.as_str())
+}
+
+/// The page after the cursor, its pins read together, and how to read on.
+fn page(store: &SqliteStore, actor: &Actor, found: Vec<Found>, asked: &InboxHistoryArgs, cursor: Option<(i64, Revision, String)>) -> Result<InboxHistoryOut, StoreError> {
+    let total = u32::try_from(found.len()).unwrap_or(u32::MAX);
+    let limit = asked.limit() as usize;
+    let after: Vec<Found> = match &cursor {
+        Some((at, rev, id)) => found.into_iter().filter(|f| order_key(f) < (*at, rev.0, id.as_str())).collect(),
+        None => found,
+    };
+    let has_more = after.len() > limit;
+    let mut entries: Vec<(InboxHistoryEntry, Revision)> = after.into_iter().take(limit).map(|f| (f.entry, f.rev)).collect();
+    let next_cursor = if has_more { entries.last().map(|(e, rev)| inbox_history_cursor(e.at, *rev, &e.id)) } else { None };
+    // The deliverables the page's notices deliver: read together, never one
+    // read per notice, held to what the caller sees of each.
+    let notices: Vec<pill_proto::NoticeId> = entries.iter().filter(|(e, _)| e.kind == InboxHistoryEntryKind::Notice).filter_map(|(e, _)| e.id.parse().ok()).collect();
+    let mut delivered: HashMap<String, String> = HashMap::new();
+    for chunk in notices.chunks(pill_proto::PINS_READ_MOST) {
+        let args = pill_proto::DeliverablePinsArgs { notices: chunk.to_vec(), ..Default::default() };
+        let read = match store.deliverable_pins(actor, &args) {
+            Ok(read) => read,
+            // A notice's file is said where it can be read; a read refused
+            // leaves the page without it rather than without the page.
+            Err(StoreError::Refused(_)) => continue,
+            Err(err) => return Err(err),
+        };
+        for pin in read["pins"].as_array().into_iter().flatten() {
+            let (Some(notice), Some(name)) = (pin["subject"]["notice"].as_str(), pin["deliverables"][0]["name"].as_str()) else { continue };
+            if !name.trim().is_empty() {
+                delivered.insert(notice.to_owned(), name.to_owned());
+            }
+        }
+    }
+    for (entry, _) in &mut entries {
+        if let Some(name) = delivered.remove(&entry.id) {
+            entry.deliverable_name = Some(name);
+        }
+    }
+    Ok(InboxHistoryOut { rev: store.revision(), total, has_more, next_cursor, entries: entries.into_iter().map(|(e, _)| e).collect() })
+}
+
+/// The ids of `rows` the sight lets its caller see, as `record.rows` decides.
+fn seen_ids<T: serde::Serialize>(store: &SqliteStore, sight: &Sight, collection: RowCollection, rows: &[T]) -> Result<HashSet<String>, StoreError> {
+    let values: Vec<Value> = rows.iter().map(|r| serde_json::to_value(r).unwrap_or(Value::Null)).collect();
+    Ok(crate::reads::seen_among(store, sight, collection, values)?.into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect())
+}
+
+/// Whether the Inbox lists a notice (or listed it, before it was
+/// dismissed): never one of the hub's own operational alerts.
+pub(crate) fn listed_notice(notice: &Notice) -> bool {
+    !matches!(notice.from, Actor::Hub) || notice.for_member
+}
+
+fn status_holds(asked: InboxHistoryStatus, is: InboxHistoryEntryStatus) -> bool {
+    use InboxHistoryEntryStatus as E;
+    match asked {
+        InboxHistoryStatus::All => true,
+        InboxHistoryStatus::Open => matches!(is, E::Open | E::Active),
+        InboxHistoryStatus::Answered => is == E::Answered,
+        InboxHistoryStatus::Withdrawn => is == E::Withdrawn,
+        InboxHistoryStatus::Dismissed => is == E::Dismissed,
+    }
+}
+
+/// What a query is searched in: the words, one per line, lower case.
+fn searched(words: Vec<String>) -> String {
+    words.join("\n").to_lowercase()
+}
+
+/// Whether every term is held.
+fn holds(words: &str, terms: &[String]) -> bool {
+    terms.iter().all(|term| words.contains(term.as_str()))
+}
+
+/// Who is named for a thread: its role's name, else Hive in a project and
+/// the assistant outside every one.
+fn thread_who(names: &mut Names, thread: &ThreadId, project: Option<&ProjectId>) -> Result<String, StoreError> {
+    Ok(match names.role_name(thread)? {
+        Some(role) => capitalized(&role),
+        None if project.is_some() => "Hive".into(),
+        None => "Assistant".into(),
+    })
+}
+
+fn actor_who(names: &mut Names, by: &Actor, project: Option<&ProjectId>) -> Result<String, StoreError> {
+    Ok(match by {
+        Actor::Thread { thread } => thread_who(names, thread, project)?,
+        Actor::Hub => "Pill".into(),
+        Actor::Routine { .. } => "Routine".into(),
+        Actor::Member { .. } | Actor::Page { .. } => "Member".into(),
+        Actor::Outside { name } => if name.trim().is_empty() { "Outside".into() } else { name.clone() },
+    })
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.trim().chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The thread's title and project, where the caller sees the thread.
+fn thread_facts(names: &mut Names, sight: &Sight, thread: Option<&ThreadId>) -> Result<(Option<String>, Option<ProjectId>), StoreError> {
+    let Some(id) = thread else { return Ok((None, None)) };
+    if !sight.sees_thread_id(id) {
+        return Ok((None, None));
+    }
+    Ok(match names.thread(id)? {
+        Some(t) => (Some(t.title.clone()).filter(|title| !title.trim().is_empty()), t.project.clone()),
+        None => (None, None),
+    })
+}
+
+fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, StoreError> {
+    let (thread_title, thread_project) = thread_facts(names, sight, ask.thread.as_ref())?;
+    let project = ask.project.clone().or(thread_project);
+    let who = actor_who(names, &ask.raised.by, project.as_ref())?;
+    let (status, at) = match ask.state {
+        AskState::Answered => (InboxHistoryEntryStatus::Answered, ask.parts.iter().filter_map(|p| p.answer.as_ref().map(|a| a.at)).max().unwrap_or(ask.raised.at)),
+        AskState::Withdrawn => (InboxHistoryEntryStatus::Withdrawn, ask.withdrawn.as_ref().map(|w| w.at).unwrap_or(ask.raised.at)),
+        AskState::Open => (InboxHistoryEntryStatus::Open, ask.surfaced_at.unwrap_or(ask.raised.at)),
+    };
+    let preview = match ask.state {
+        AskState::Answered => answers_said(ask),
+        AskState::Withdrawn => ask.withdrawn.as_ref().map(|w| plain(&w.note)).filter(|n| !n.is_empty()).unwrap_or_else(|| plain(&ask.brief.context)),
+        AskState::Open => plain(&ask.brief.context),
+    };
+    let project_name = project.as_ref().and_then(|p| names.project_name(p));
+    let words = if names.search {
+        let mut words = vec![ask.id.to_string(), ask.title.clone(), ask.brief.context.clone(), who.clone()];
+        words.extend(ask.withdrawn.as_ref().map(|w| w.note.clone()));
+        for part in &ask.parts {
+            part_words(ask, part, &mut words);
+        }
+        words.extend(project_name.clone());
+        words.extend(thread_title.clone());
+        searched(words)
+    } else {
+        String::new()
+    };
+    let entry = InboxHistoryEntry {
+        kind: InboxHistoryEntryKind::Ask,
+        id: ask.id.to_string(),
+        status,
+        at,
+        raised_at: ask.raised.at,
+        project,
+        project_name,
+        thread: ask.thread.clone().filter(|t| sight.sees_thread_id(t)),
+        thread_title,
+        who,
+        title: plain(&ask.title),
+        preview: short(&preview),
+        blocking: ask.blocking,
+        parts_count: u32::try_from(ask.parts.len()).unwrap_or(u32::MAX),
+        deliverable_name: None,
+        integration: None,
+    };
+    Ok(Found { entry, rev: ask.created_rev, words })
+}
+
+/// Whether a part's answer stays unsaid: a secret's or a private part's.
+fn unsaid(part: &Part) -> bool {
+    matches!(part.spec, PartSpec::Secret { .. } | PartSpec::Private { .. })
+}
+
+/// What a part asks and how it was answered, for the search: never a
+/// secret's or a private part's answer or note.
+fn part_words(ask: &Ask, part: &Part, words: &mut Vec<String>) {
+    match &part.spec {
+        PartSpec::Choice { question, options, .. } => {
+            words.push(question.clone());
+            words.extend(options.iter().map(|o| o.label.clone()));
+        }
+        PartSpec::Text { question, .. } | PartSpec::Pick { question, .. } | PartSpec::File { question, .. } | PartSpec::Model { question, .. } => words.push(question.clone()),
+        PartSpec::Approve { action, does, .. } => words.extend([action.clone(), does.clone()]),
+        PartSpec::SignOff { what, .. } | PartSpec::Private { what } | PartSpec::ComputerUse { what, .. } => words.push(what.clone()),
+        PartSpec::Secret { name, what, service, .. } => words.extend([name.clone(), what.clone(), service.clone()]),
+        PartSpec::Spend { vendor, item, .. } => words.extend([vendor.clone(), item.clone()]),
+        PartSpec::Draft { recipient, text, .. } => words.extend([recipient.clone(), text.clone()]),
+        PartSpec::Change { before, after, .. } => words.extend([before.clone(), after.clone()]),
+        PartSpec::Connect { account, integration_id, .. } => words.extend(account.iter().chain(integration_id.iter()).cloned()),
+        PartSpec::OutwardDraft { to, subject, body, integration_id, .. } => {
+            words.extend(to.iter().cloned());
+            words.extend([subject.clone(), body.clone()]);
+            words.extend(integration_id.iter().cloned());
+        }
+        PartSpec::PreflightApproval { action, target, undo, integration_id, .. } => {
+            words.extend([action.clone(), target.clone(), undo.clone()]);
+            words.extend(integration_id.iter().cloned());
+        }
+        PartSpec::SecretLease { vault_integration, item_name, target_host, why, .. } => {
+            words.extend([vault_integration.clone(), item_name.clone(), target_host.clone(), why.clone()]);
+        }
+        PartSpec::VaultUnlock { secret, reason, target, .. } => {
+            words.extend([secret.clone(), reason.clone()]);
+            words.extend(target.iter().cloned());
+        }
+        PartSpec::Page { .. } => {}
+    }
+    if unsaid(part) {
+        return;
+    }
+    if let Some(answer) = &part.answer {
+        words.extend(answer_said(ask, part));
+        words.push(answer.note.clone());
+    }
+}
+
+/// How one part was answered, in plain words; none for a part answered
+/// with nothing to say, and never a secret's or private part's words.
+fn answer_said(_ask: &Ask, part: &Part) -> Option<String> {
+    let answer = part.answer.as_ref()?;
+    if unsaid(part) {
+        return match &answer.value {
+            AnswerValue::Given { .. } | AnswerValue::Text { .. } if matches!(part.spec, PartSpec::Secret { .. }) => Some("Secret saved".into()),
+            AnswerValue::No => Some("Declined".into()),
+            _ => Some("Given".into()),
+        };
+    }
+    let approval = matches!(
+        part.spec,
+        PartSpec::Approve { .. }
+            | PartSpec::Spend { .. }
+            | PartSpec::Change { .. }
+            | PartSpec::Draft { .. }
+            | PartSpec::Connect { .. }
+            | PartSpec::ComputerUse { .. }
+            | PartSpec::OutwardDraft { .. }
+            | PartSpec::PreflightApproval { .. }
+            | PartSpec::SecretLease { .. }
+            | PartSpec::VaultUnlock { .. }
+    );
+    Some(match &answer.value {
+        AnswerValue::Yes if matches!(part.spec, PartSpec::SignOff { .. }) => "Signed off".into(),
+        AnswerValue::Yes if approval => "Approved".into(),
+        AnswerValue::Yes => "Yes".into(),
+        AnswerValue::No if approval || matches!(part.spec, PartSpec::SignOff { .. }) => "Declined".into(),
+        AnswerValue::No => "No".into(),
+        AnswerValue::Always { .. } => "Always allowed".into(),
+        AnswerValue::Chosen { options } => {
+            let labels: Vec<String> = match &part.spec {
+                PartSpec::Choice { options: offered, .. } => options.iter().map(|id| offered.iter().find(|o| &o.id == id).map(|o| o.label.clone()).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| id.clone())).collect(),
+                _ => options.clone(),
+            };
+            labels.join(", ")
+        }
+        AnswerValue::Text { text } => plain(text),
+        AnswerValue::Given { .. } => "Given".into(),
+        AnswerValue::Files { files, .. } => match files.len() {
+            1 => "1 file".into(),
+            n => format!("{n} files"),
+        },
+        AnswerValue::Model { model } => model.as_ref().map(|m| m.model.clone()).unwrap_or_else(|| "Default model".into()),
+    })
+    .filter(|said| !said.trim().is_empty())
+}
+
+/// An answered ask's answers, each part's in order.
+fn answers_said(ask: &Ask) -> String {
+    let said: Vec<String> = ask.parts.iter().filter_map(|part| answer_said(ask, part)).collect();
+    if !said.is_empty() {
+        return said.join("; ");
+    }
+    ask.parts.iter().filter(|p| !unsaid(p)).filter_map(|p| p.answer.as_ref()).map(|a| plain(&a.note)).find(|n| !n.is_empty()).unwrap_or_default()
+}
+
+fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Found, StoreError> {
+    let poster = notice.from.thread().cloned();
+    let (poster_title, poster_project) = thread_facts(names, sight, poster.as_ref())?;
+    let thread = notice.thread.clone().or(poster.clone()).filter(|t| sight.sees_thread_id(t));
+    let thread_title = match (&notice.thread, &poster) {
+        (Some(named), Some(from)) if named != from => thread_facts(names, sight, Some(named))?.0,
+        _ => poster_title,
+    };
+    let project = notice.project.clone().or(poster_project);
+    let who = actor_who(names, &notice.from, project.as_ref())?;
+    let (title, rest) = title_and_rest(&notice.text);
+    let project_name = project.as_ref().and_then(|p| names.project_name(p));
+    let words = if names.search {
+        let mut words = vec![notice.id.to_string(), notice.text.clone(), who.clone()];
+        words.extend(project_name.clone());
+        words.extend(thread_title.clone());
+        searched(words)
+    } else {
+        String::new()
+    };
+    let entry = InboxHistoryEntry {
+        kind: InboxHistoryEntryKind::Notice,
+        id: notice.id.to_string(),
+        status: if notice.past { InboxHistoryEntryStatus::Dismissed } else { InboxHistoryEntryStatus::Active },
+        at: notice.at,
+        raised_at: notice.at,
+        project,
+        project_name,
+        thread,
+        thread_title,
+        who,
+        title: if title.is_empty() { "Notice".into() } else { title },
+        preview: short(&rest),
+        blocking: false,
+        parts_count: 0,
+        deliverable_name: None,
+        integration: None,
+    };
+    Ok(Found { entry, rev: notice.created_rev, words })
+}
+
+fn decision_said(decision: IntegrationAccessDecision) -> &'static str {
+    match decision {
+        IntegrationAccessDecision::GrantToProject => "Granted",
+        IntegrationAccessDecision::AllowOnce => "Allowed once",
+        IntegrationAccessDecision::Deny => "Denied",
+    }
+}
+
+fn request_entry(names: &mut Names, sight: &Sight, request: &IntegrationAccessRequestRow) -> Result<Found, StoreError> {
+    let (thread_title, _) = thread_facts(names, sight, Some(&request.thread))?;
+    let project = match &request.place {
+        IntegrationPlace::Project { project } => Some(project.clone()),
+        IntegrationPlace::Home => None,
+    };
+    let who = thread_who(names, &request.thread, project.as_ref())?;
+    let answered = request.state == IntegrationRequestState::Answered;
+    let decision = request.decision.map(decision_said);
+    let project_name = project.as_ref().and_then(|p| names.project_name(p));
+    let integration = request.integration_id.trim().to_owned();
+    let preview = match (answered, decision) {
+        (true, Some(said)) if !request.reason.trim().is_empty() => format!("{said}: {}", plain(&request.reason)),
+        (true, Some(said)) => said.to_owned(),
+        _ => plain(&request.reason),
+    };
+    let words = if names.search {
+        let mut words = vec![request.id.to_string(), integration.clone(), request.reason.clone(), who.clone(), "access".into()];
+        words.extend(decision.map(str::to_owned));
+        words.extend(project_name.clone());
+        words.extend(thread_title.clone());
+        searched(words)
+    } else {
+        String::new()
+    };
+    let entry = InboxHistoryEntry {
+        kind: InboxHistoryEntryKind::AccessRequest,
+        id: request.id.to_string(),
+        status: if answered { InboxHistoryEntryStatus::Answered } else { InboxHistoryEntryStatus::Open },
+        at: if answered { request.answered_at.unwrap_or(request.created_at) } else { request.created_at },
+        raised_at: request.created_at,
+        project,
+        project_name,
+        thread: Some(request.thread.clone()).filter(|t| sight.sees_thread_id(t)),
+        thread_title,
+        who,
+        title: format!("{} access", capitalized(&integration)),
+        preview: short(&preview),
+        blocking: request.blocking,
+        parts_count: 0,
+        deliverable_name: None,
+        integration: Some(integration).filter(|i| !i.is_empty()),
+    };
+    Ok(Found { entry, rev: request.created_rev, words })
+}
+
+/// A notice's title (its first line with words in it) and the words after
+/// it, each in plain words.
+fn title_and_rest(text: &str) -> (String, String) {
+    let mut lines = text.lines().map(plain).filter(|l| !l.is_empty());
+    let title = lines.next().unwrap_or_default();
+    let rest = lines.collect::<Vec<_>>().join(" ");
+    (short(&title), rest)
+}
+
+/// Words held to [`INBOX_HISTORY_PREVIEW_MOST`] characters, cut on a
+/// character with an ellipsis.
+fn short(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().count() <= INBOX_HISTORY_PREVIEW_MOST {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(INBOX_HISTORY_PREVIEW_MOST - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Markdown said as plain words on one line: no heading, quote or list
+/// marks, emphasis, code ticks or link targets (a link's and a picture's
+/// words stay), runs of space made one.
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut line = line.trim();
+        line = line.trim_start_matches('#').trim_start();
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+        }
+        for mark in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
+            if let Some(rest) = line.strip_prefix(mark) {
+                line = rest;
+                break;
+            }
+        }
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && line[digits..].starts_with(". ") {
+            line = &line[digits + 2..];
+        }
+        if line.chars().all(|c| matches!(c, '-' | '*' | '_' | '`' | '~' | ' ')) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&unlinked(line));
+    }
+    let cleaned: String = out.replace("**", "").replace("__", "").replace("~~", "").replace('`', "");
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `[words](target)` and `![words](target)` as their words alone.
+fn unlinked(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find("](").map(|c| open + c) else { break };
+        let Some(end) = rest[close + 2..].find(')').map(|e| close + 2 + e) else { break };
+        let before = &rest[..open];
+        out.push_str(before.strip_suffix('!').unwrap_or(before));
+        out.push_str(&rest[open + 1..close]);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_is_said_as_plain_words() {
+        assert_eq!(plain("## Shipped **v2**\n\n- see [the notes](https://example.com/n) and ![a chart](x.png)\n---\n> `done`"), "Shipped v2 see the notes and a chart done");
+        assert_eq!(plain("1. First\n2. Second"), "First Second");
+        assert_eq!(plain("  "), "");
+        assert_eq!(title_and_rest("# Title\n\nBody line one\nline two"), ("Title".to_owned(), "Body line one line two".to_owned()));
+    }
+
+    #[test]
+    fn a_long_preview_is_cut_on_a_character() {
+        let long = "é".repeat(400);
+        let cut = short(&long);
+        assert_eq!(cut.chars().count(), INBOX_HISTORY_PREVIEW_MOST);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn every_term_must_be_held_case_aside() {
+        let terms = terms_of(Some("  Launch   VENUE "));
+        assert_eq!(terms, ["launch", "venue"]);
+        assert!(holds("the launch needs a venue", &terms));
+        assert!(!holds("the launch needs a date", &terms));
+        assert!(holds("anything", &terms_of(None)));
+    }
+
+    #[test]
+    fn statuses_filter_as_the_page_offers_them() {
+        use InboxHistoryEntryStatus as E;
+        assert!(status_holds(InboxHistoryStatus::Open, E::Active) && status_holds(InboxHistoryStatus::Open, E::Open));
+        assert!(!status_holds(InboxHistoryStatus::Open, E::Answered));
+        assert!(status_holds(InboxHistoryStatus::Dismissed, E::Dismissed) && !status_holds(InboxHistoryStatus::Dismissed, E::Withdrawn));
+        assert!([E::Open, E::Answered, E::Withdrawn, E::Active, E::Dismissed].into_iter().all(|s| status_holds(InboxHistoryStatus::All, s)));
+    }
+}

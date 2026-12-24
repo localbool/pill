@@ -1,0 +1,3 @@
+{"expect":"initialize","bind":{"$ID:init":["id"]}}
+{"stderr":"fatal: Muse could not open its session store"}
+{"exit":3}

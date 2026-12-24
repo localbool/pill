@@ -1,0 +1,757 @@
+<main class="u-page rl" id="rl" data-layout="full">
+<header class="rl-top">
+<div class="rl-kpis" id="rl-kpis" role="group" aria-label="Filter by summary"></div>
+<div class="rl-src"><span id="rl-base"></span><button type="button" class="u-btn quiet" id="rl-pick" aria-label="Change baseline">Change ▾</button><button type="button" class="u-btn quiet" id="rl-csv">Export CSV</button></div>
+</header>
+<div class="rl-split" id="rl-split">
+<section class="u-split-list rl-list" aria-label="Run ledger"><div class="rl-tool"><div id="rl-filter"></div><div class="rl-cols" id="rl-cols" aria-hidden="true"></div></div><ul class="rl-rows" id="rl-rows" role="listbox" aria-label="Runs"></ul></section>
+<aside class="u-split-detail u-insp rl-insp" id="rl-insp" aria-label="Selected run"></aside>
+</div>
+</main>
+<style>
+/* Run Ledger: completed runs against one baseline. Direction A: warm monochrome, words not dots, tone steps not boxes, pills for every control. */
+/* Frame: the counts are the filter, on one hairline; the register and its inspector fill the rest. Two edges only:
+   surfaces start at the gutter, words 14px in from it. */
+.u-page.rl { gap: 0; padding-bottom: 0; }
+.rl-top { display: flex; align-items: center; gap: 0 24px; padding: 0 14px; border-bottom: 1px solid var(--u-rule); }
+.rl-kpis { display: flex; flex: none; gap: 0 28px; margin-bottom: -1px; }
+.rl-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; padding: 7px 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.rl-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.rl-kpi:hover, .rl-kpi[aria-pressed="true"] { color: var(--u-text); }
+.rl-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); }
+.rl-kpi:focus-visible { background: var(--u-step); }
+.rl-src { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 0; min-width: 0; margin-inline-end: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.rl-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-src > .u-btn { flex: none; color: var(--u-text-2); }
+.rl-src > .u-btn:hover { color: var(--u-text); }
+.rl-mark { display: inline-flex; align-items: center; height: 20px; margin-inline-end: 8px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text); font: 500 11.5px/1 var(--u-sans); vertical-align: middle; }
+.rl-mark:last-child { margin-inline: 8px 0; }
+.rl-gap { display: none; }
+
+.rl-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; padding-bottom: 24px; }
+.rl-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.rl-tool .u-filterbar { display: flex; flex-wrap: nowrap; gap: 8px; }
+.rl-tool .u-filterbar-tabs, .rl-tool .u-filterbar-count { display: none; }
+.rl-tool .u-filterbar-q { flex: 1 1 0; max-width: none; }
+.rl-tool .u-btn { flex: none; }
+/* Search: one soft field, a tone step on the ground, never an outline. */
+.rl-tool .u-input { min-height: max(36px, var(--u-tap)); padding: 0 44px 0 38px; border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.rl-tool .u-input:hover, .rl-tool .u-input:focus-visible { background: var(--u-step); }
+.rl-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.rl-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 12px; border: 0; background: none; }
+.rl-tool .u-btn.quiet { min-height: max(36px, var(--u-tap)); color: var(--u-text-2); }
+.rl-tool .u-btn.quiet:hover { color: var(--u-text); }
+.rl-none { padding: 24px 14px; color: var(--u-text-2); }
+.rl-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+
+/* Inspector: open and unboxed, its one tone field kept for a decision that waits. */
+.rl-insp { padding: 0 14px 32px 24px; }
+.rl-ih { position: sticky; top: 0; z-index: 2; gap: 0; padding: 10px 0 18px; background: var(--u-ground); }
+.rl-ihl { flex-wrap: nowrap; justify-content: space-between; font-family: var(--u-sans); }
+.rl-ihl > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-more { flex: none; width: max(32px, var(--u-tap)); padding: 0; margin-inline-end: -8px; }
+.rl-it { font-size: 18px; line-height: 1.3; letter-spacing: -0.01em; text-wrap: pretty; }
+.rl-by { margin-top: 8px; font-weight: 400; line-height: 20px; }
+.rl-by + .rl-by { margin-top: 0; }
+.rl-by-2 { color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rl-acts { margin-top: 14px; }
+.rl-lab { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.rl-field { display: flex; flex-direction: column; margin: 0 -14px 20px; padding: 14px 14px 0; border-radius: 12px; background: var(--u-panel); }
+.rl-field:not([data-acts]) { padding-bottom: 16px; }
+.u-page .rl-field + .u-insp-sec { padding-top: 4px; border-top: 0; }
+.rl-field-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 14px; color: var(--u-text); font-weight: 600; }
+.rl-pair-s { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+/* What can be done about it sits under a hairline, each answer below the side it keeps. */
+.rl-field-a { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; padding: 4px 0; border-top: 1px solid var(--u-rule); }
+.rl-field-a > .u-btn { justify-self: start; margin-inline-start: -15px; }
+.rl-field-a > .u-btn + .u-btn { margin-inline-start: 0; }
+.rl-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.rl-kv dt { color: var(--u-text-2); }
+.rl-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+/* Stacked (a tablet, a narrow window, a phone): the list alone; a row opens on its own screen, a bar on top and its
+   actions at the foot, its words in one column. */
+.rl-pbar, .rl-pfoot { display: none; }
+.rl[data-narrow] .rl-src > .u-btn { display: none; }
+.u-page.rl[data-narrow][data-detail] { padding-top: 0; padding-bottom: calc(var(--u-gutter) + var(--u-safe-b)); }
+.rl[data-narrow][data-detail] .rl-top { display: none; }
+.rl[data-narrow] .rl-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.rl[data-narrow] .rl-list { padding-inline-end: 0; }
+.rl[data-narrow] .rl-insp { padding: 0; }
+.rl[data-narrow] .rl-insp > :not(.rl-pbar):not(.rl-pfoot) { width: 100%; max-width: 640px; margin-inline: auto; }
+.rl[data-narrow] .rl-ih { position: static; padding: 16px 0 20px; }
+.rl[data-narrow] .rl-ih .u-insp-meta, .rl[data-narrow] .rl-ih .u-insp-acts { display: none; }
+.rl[data-narrow] .rl-it { font-size: 20px; }
+.rl[data-narrow] .rl-by-2 { font-size: 13px; }
+.rl[data-narrow] .rl-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.rl[data-narrow] .rl-pbar > .rl-pid { font: 600 13px/1 var(--u-sans); font-variant-numeric: tabular-nums; }
+.rl[data-narrow] .rl-pbar > :first-child { justify-self: start; }
+.rl[data-narrow] .rl-pbar > :last-child { justify-self: end; margin: 0; }
+.rl[data-narrow] .rl-pfoot { display: flex; flex-wrap: nowrap; justify-content: center; }
+/* A short record still fills its screen, so its actions stand at the foot, never partway up. */
+html:has(.rl[data-detail]) { height: 100%; }
+html:has(.rl[data-detail]) > body { display: flex; flex-direction: column; min-height: 100%; }
+.rl[data-narrow][data-detail], .rl[data-narrow][data-detail] > .rl-split { flex: 1 0 auto; }
+.rl[data-narrow] .rl-pfoot { margin-top: auto; }
+.rl[data-narrow] .rl-pfoot > .u-btn { flex: 0 0 auto; }
+.rl[data-narrow] .rl-pfoot > .u-btn.pri { flex: 0 1 320px; }
+/* Small: the counts become a two-by-two of soft tiles, the sort its one word. */
+@container u-page (max-width: 600px) {
+  .rl .rl-top { display: block; padding: 0 0 8px; }
+  .rl .rl-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0; }
+  .rl .rl-kpi { align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+  .rl .rl-kpi > .u-num { font-size: 18px; line-height: 24px; }
+  .rl .rl-kpi[aria-pressed="true"] { background: var(--u-step); }
+  .rl .rl-src { justify-content: flex-start; margin: 10px 0 0; }
+  .rl .rl-sort-n { display: none; }
+  .rl .rl-chev { display: inline; }
+  .rl[data-narrow] .rl-pfoot > .u-btn.pri { flex: 1 1 auto; }
+}
+
+/* Run Ledger: a printed results table. Seeds sit under their configuration and its mean; every comparable score is a
+   tick on one axis, over the band the baseline's own seeds cover, so a gain is read against its noise. */
+.rl-cols, .rl-gh, .rl-row { display: grid; grid-template-columns: minmax(0, 1fr) clamp(110px, 26%, 260px) 72px 88px; align-items: center; column-gap: 16px; padding: 0 14px; }
+.rl-cols { margin-top: 8px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+.rl-cols > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-cols > :nth-child(n+3) { text-align: end; }
+.rl-cols-ax { display: flex; justify-content: space-between; font: 400 11.5px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.rl-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rl-gh { min-height: 40px; padding-top: 10px; color: var(--u-text); font: 600 13.5px/18px var(--u-sans); }
+.rl-gh:first-child { min-height: 34px; padding-top: 4px; }
+.rl-gh > .rl-gt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-gh > .rl-gt > span { margin-inline-start: 10px; color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.rl-gh[data-plain] { display: block; padding-top: 22px; padding-bottom: 6px; font-size: 12px; line-height: 16px; min-height: 0; }
+.rl-row { min-height: max(34px, var(--u-tap)); padding: 8px 14px; border-radius: 12px; cursor: pointer; }
+.rl-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.rl-row[aria-selected="true"] { background: var(--u-panel); }
+.rl-row:focus-visible { background: var(--u-step); }
+.rl-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rl-rt { font: 600 13.5px/18px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.rl-rs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.rl-seed { display: grid; grid-template-columns: 6ch 7ch minmax(0, 1fr); gap: 10px; color: var(--u-text-2); font: 400 12.5px/18px var(--u-mono); font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -0.3em; }
+.rl-seed > :first-child { color: var(--u-text); }
+.rl-seed > :last-child { overflow: hidden; text-overflow: ellipsis; }
+/* The figures: units stay quiet; a difference is ink once it leaves the band, grey while it is inside. */
+.rl-fig { display: contents; }
+.rl-val, .rl-dl { color: var(--u-text); font: 500 13px/18px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; word-spacing: -0.3em; }
+.rl-val > span, .rl-dl > span { color: var(--u-text-2); font-weight: 400; }
+.rl-val[data-off] { color: var(--u-text-2); font-weight: 400; }
+.rl-dl { color: var(--u-text-2); font-weight: 400; }
+.rl-dl[data-out] { color: var(--u-text); font-weight: 600; }
+.rl-gh .rl-val { font-weight: 600; }
+.rl-vs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.rl-tok { color: var(--u-text-2); font: 400 12px/18px var(--u-sans); text-align: end; white-space: nowrap; }
+.rl-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 500; }
+.rl-tok[data-tok="base"] { color: var(--u-text); font-weight: 500; }
+.rl-ax { position: relative; align-self: stretch; min-height: 16px; }
+.rl-gh > .rl-ax { margin-top: -10px; }
+.rl-gh:first-child > .rl-ax { margin-top: -4px; }
+.rl-ax > i { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--u-panel); }
+.rl-row > .rl-ax > i { top: -8px; bottom: -8px; }
+.rl-row[aria-selected="true"] .rl-ax > i, .rl-row:hover .rl-ax > i { background: var(--u-step); }
+.rl-ax > b { position: absolute; top: 50%; width: 2px; height: 12px; margin-block-start: -6px; margin-inline-start: -1px; background: var(--u-text-2); }
+.rl-gh > .rl-ax > b { top: calc(50% + 5px); width: 4px; height: 16px; margin-block-start: -8px; margin-inline-start: -2px; background: var(--u-text); }
+.rl-gh:first-child > .rl-ax > b { top: calc(50% + 2px); }
+.rl-row[aria-selected="true"] .rl-ax > b, .rl-row[data-two] .rl-ax > b { width: 3px; background: var(--u-text); }
+
+/* Inspector: the score and its difference, then the same axis again with each seed on it. */
+.rl-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; word-spacing: -0.3em; }
+.rl-bv { color: var(--u-text); font: 500 28px/36px var(--u-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.rl-bv > span { color: var(--u-text-2); font-size: 18px; font-weight: 400; }
+.rl-bv[data-off] { color: var(--u-text-2); }
+.rl-bd { color: var(--u-text); font: 500 18px/24px var(--u-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.rl-bn { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; word-spacing: 0; }
+.rl-seeds { display: flex; flex-direction: column; margin: 0 -14px; }
+.rl-sr { display: grid; grid-template-columns: 60px minmax(0, 1fr) 60px; align-items: center; column-gap: 12px; min-height: max(32px, var(--u-tap)); padding: 0 14px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: start; word-spacing: -0.3em; }
+button.rl-sr { cursor: pointer; }
+button.rl-sr:hover, button.rl-sr:focus-visible { background: var(--u-panel); color: var(--u-text); }
+button.rl-sr:hover .rl-ax > i, button.rl-sr:focus-visible .rl-ax > i { background: var(--u-step); }
+.rl-sr[data-on] { color: var(--u-text); font-weight: 600; }
+.rl-sr[data-on] .rl-ax > b { width: 3px; background: var(--u-text); }
+.rl-sr[data-mean] { min-height: 32px; color: var(--u-text); }
+.rl-sr[data-mean] .rl-ax > b { width: 4px; height: 16px; margin-block-start: -8px; margin-inline-start: -2px; background: var(--u-text); }
+.rl-sr[data-mean="base"] { color: var(--u-text-2); }
+.rl-sr[data-mean="base"] .rl-ax > b { background: var(--u-text-2); }
+.rl-sr > :last-child { text-align: end; white-space: nowrap; }
+.rl-kv .rl-m { font-family: var(--u-mono); font-size: 12px; word-spacing: -0.3em; }
+.rl-kv .rl-chg { word-spacing: 0; }
+.rl-kv .rl-was { color: var(--u-text-2); }
+.rl-kv .rl-now { font-weight: 600; }
+.rl-kv .rl-no { color: var(--u-fault); font-weight: 500; }
+.rl-hash { font-family: var(--u-mono); font-size: 12px; }
+/* Two runs that cannot be compared, side by side on what differs. */
+.rl-diff { display: grid; grid-template-columns: max-content repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; }
+.rl-diff > * { min-width: 0; margin: 0; }
+.rl-diff .rl-pair-s { display: block; font-family: var(--u-mono); font-size: 11.5px; }
+.rl-diff > .rl-lab { align-self: baseline; line-height: 20px; }
+
+.rl[data-narrow] .rl-src > #rl-pick { display: inline-flex; }
+/* Small: the axis stays on a run's own screen; the figures keep their two columns, means and seeds on one edge. */
+@container u-page (max-width: 600px) {
+  .rl .rl-cols, .rl .rl-row > .rl-ax, .rl .rl-gh > .rl-ax { display: none; }
+  .rl .rl-gh, .rl .rl-row { grid-template-columns: minmax(0, 1fr) 62px 52px 8px; column-gap: 10px; }
+  .rl .rl-gh { min-height: 0; padding-top: 22px; padding-bottom: 6px; }
+  .rl .rl-gh:first-child { padding-top: 10px; }
+  .rl .rl-gh > .rl-gt { white-space: normal; font-size: 15px; line-height: 20px; }
+  .rl .rl-gh > .rl-gt > span { display: block; margin: 0; }
+  .rl .rl-gh > .rl-val, .rl .rl-gh > .rl-dl { align-self: start; line-height: 20px; }
+  .rl .rl-row > .rl-chev { grid-column: 4; }
+  .rl .rl-row[data-two] { grid-template-columns: minmax(0, 1fr) auto 8px; }
+  .rl .rl-row[data-two] > .rl-chev { grid-column: 3; }
+  .rl .rl-row[data-two] .rl-rt { font-size: 15px; line-height: 20px; }
+  .rl .rl-row[data-two] .rl-rs { white-space: normal; }
+  .rl .rl-row[data-two] .rl-fig { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  .rl .rl-seed { grid-template-columns: 6ch 7ch; }
+  .rl .rl-seed > :last-child { display: none; }
+  .rl .rl-src { justify-content: space-between; margin-block: 2px -6px; margin-inline-end: -14px; }
+  .rl .rl-src > span { flex: 1 1 0; }
+}
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"links":{"discussion":"Reranker sweep review","outcome":"Retrieval reranker v2"},"meta":{"project":"Retrieval reranker","baseline":"run-101","as_of":"Dec 21"},"runs":{"items":[{"id":"run-101","rev":"1","cells":{"run":"R-101","sweep":"baseline","seed":13,"params":"{\"lr\": \"3e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.4,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-101.html","started":"2026-12-16T09:02:00Z","duration":"1 h 52 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 18 08:41\", \"title\": \"Set as baseline\", \"detail\": \"M. Chen\"}]"}},{"id":"run-102","rev":"1","cells":{"run":"R-102","sweep":"baseline","seed":29,"params":"{\"lr\": \"3e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":70.9,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-102.html","started":"2026-12-16T11:10:00Z","duration":"1 h 50 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-103","rev":"1","cells":{"run":"R-103","sweep":"baseline","seed":47,"params":"{\"lr\": \"3e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.8,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-103.html","started":"2026-12-16T13:15:00Z","duration":"1 h 53 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-104","rev":"1","cells":{"run":"R-104","sweep":"lr sweep","parent":"R-101","seed":13,"params":"{\"lr\": \"1e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":72.6,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-104.html","started":"2026-12-17T08:20:00Z","duration":"1 h 48 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-105","rev":"1","cells":{"run":"R-105","sweep":"lr sweep","parent":"R-102","seed":29,"params":"{\"lr\": \"1e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.7,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-105.html","started":"2026-12-17T10:22:00Z","duration":"1 h 49 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-106","rev":"1","cells":{"run":"R-106","sweep":"lr sweep","parent":"R-103","seed":47,"params":"{\"lr\": \"1e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":73.0,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-106.html","started":"2026-12-17T12:25:00Z","duration":"1 h 47 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-107","rev":"1","cells":{"run":"R-107","sweep":"warmup sweep","parent":"R-101","seed":13,"params":"{\"lr\": \"3e-4\", \"warmup\": \"1000\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.9,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-107.html","started":"2026-12-17T14:40:00Z","duration":"1 h 55 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-108","rev":"1","cells":{"run":"R-108","sweep":"warmup sweep","parent":"R-102","seed":29,"params":"{\"lr\": \"3e-4\", \"warmup\": \"1000\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"a41c9e2","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.2,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-108.html","started":"2026-12-17T16:50:00Z","duration":"1 h 54 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}]"}},{"id":"run-109","rev":"1","cells":{"run":"R-109","sweep":"dropout sweep","parent":"R-104","seed":13,"params":"{\"lr\": \"1e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.2\"}","code_rev":"c07b3f8","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024c","split_hash":"e5a9310","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":74.8,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-109.html","started":"2026-12-19T09:05:00Z","duration":"1 h 51 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 19 11:10\", \"title\": \"Split changed\", \"detail\": \"val-2024c adds 600 questions\"}]"}},{"id":"run-110","rev":"1","cells":{"run":"R-110","sweep":"dropout sweep","parent":"R-105","seed":29,"params":"{\"lr\": \"1e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.2\"}","code_rev":"c07b3f8","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024c","split_hash":"e5a9310","scorer":"exact-match v3","metric":"Exact match","unit":"%","value":75.3,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-110.html","started":"2026-12-19T11:12:00Z","duration":"1 h 50 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 19 13:20\", \"title\": \"Scorer changed\", \"detail\": \"v3 strips articles before matching\"}]"}},{"id":"run-111","rev":"1","cells":{"run":"R-111","sweep":"lr sweep","parent":"R-101","seed":13,"params":"{\"lr\": \"5e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"c07b3f8","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":78.2,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"fail\", \"detail\": \"14 validation questions found in train shard 3\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-111.html","started":"2026-12-20T08:15:00Z","duration":"1 h 46 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 20 10:05\", \"title\": \"Check failed\", \"detail\": \"Leakage scan\"}]"}},{"id":"run-112","rev":"1","cells":{"run":"R-112","sweep":"lr sweep","parent":"R-102","seed":29,"params":"{\"lr\": \"5e-4\", \"warmup\": \"500\", \"batch\": \"64\", \"dropout\": \"0.1\"}","code_rev":"c07b3f8","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","split_hash":"9d02e11","scorer":"exact-match v2","metric":"Exact match","unit":"%","status":"failed","checks":"[{\"name\": \"Training\", \"result\": \"fail\", \"detail\": \"Loss diverged at step 3,200\"}]","artifact":"train-log-112.txt","started":"2026-12-20T10:10:00Z","duration":"0 h 41 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 20 10:51\", \"title\": \"Run failed\", \"detail\": \"Loss diverged at step 3,200\"}]"}},{"id":"run-113","rev":"1","cells":{"run":"R-113","sweep":"batch sweep","parent":"R-101","seed":13,"params":"{\"lr\": \"3e-4\", \"warmup\": \"500\", \"batch\": \"128\", \"dropout\": \"0.1\"}","code_rev":"c07b3f8","env_rev":"cuda 12.4 · torch 2.5.1","dataset":"qa-mini v3","dataset_hash":"4be1c07","split":"val-2024b","scorer":"exact-match v2","metric":"Exact match","unit":"%","value":71.0,"status":"completed","checks":"[{\"name\": \"Leakage scan\", \"result\": \"pass\", \"detail\": \"\"}, {\"name\": \"Label balance\", \"result\": \"pass\", \"detail\": \"\"}]","artifact":"report-113.html","started":"2026-12-20T13:30:00Z","duration":"1 h 12 m","history":"[{\"at\": \"Dec 18 08:30\", \"title\": \"Imported\", \"detail\": \"runs-2024-12-18.json\"}, {\"at\": \"Dec 20 14:45\", \"title\": \"Manifest incomplete\", \"detail\": \"No split hash\"}]"}}]}}/*sample:end*/;
+/* ---- shared: briefs held to the bridge's caps, fresh write keys, real times, bounded history, paged slots, links ---- */
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+var nowIso = function () { return new Date().toISOString(); };
+/* A recorded instant as people read it; anything that is not an ISO instant is shown as written. */
+var when = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+var day = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate(); };
+var clip = function (s, n) { s = String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1).replace(/\s+$/, "") + "\u2026" : s; };
+var clipBlock = function (s, n) { s = String(s === null || s === undefined ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* The bridge refuses an over-cap or empty field rather than cutting it: every field is cut here, empty facts dropped.
+   All a brief says is in what the member reads before it is sent: no hidden context. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  out.facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction) out.instruction = clipBlock(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var openDiscussion = function (b) { try { Promise.resolve(pill.discuss(briefOf(b))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {} };
+/* One key per write intent; an identical retry passes the same key again, a new edit never does. */
+var freshKey = function () {
+  var s = "";
+  try { var u = new Uint32Array(4); crypto.getRandomValues(u); for (var i = 0; i < u.length; i++) s += u[i].toString(36); } catch (e) { s = Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+  return "w-" + s;
+};
+/* A row's history lives in its own `history` cell: newest last, at most HIST_MOST events and under a cell's 4 KiB. */
+var HIST_MOST = 40;
+var histOf = function (r) { try { var h = JSON.parse(r.history || "[]"); return Array.isArray(h) ? h : []; } catch (e) { return []; } };
+var withEvent = function (r, events) {
+  var h = histOf(r).concat(events).slice(-HIST_MOST);
+  var text = JSON.stringify(h);
+  while (h.length > 1 && text.length > 3800) { h = h.slice(1); text = JSON.stringify(h); }
+  return text;
+};
+var timeline = function (r) { return histOf(r).map(function (h, i) { return { id: r.id + "-h" + i, at: when(h.at), title: String(h.title || ""), detail: String(h.detail || "") }; }); };
+/* Rows from a storage.table@1 slot: each row's fields are its cells. */
+var fromTable = function (items) { return (items || []).filter(function (it) { return it && it.id; }).map(function (it) { var c = it.cells || {}; var r = {}; Object.keys(c).forEach(function (k) { r[k] = c[k]; }); r.id = String(it.id); r.rev = it.rev === undefined || it.rev === null ? null : String(it.rev); return r; }); };
+/* Every page of a slot, 100 at a time, at most PAGES_MOST pages; `partial` when it stopped short. */
+var PAGES_MOST = 20;
+var listAll = function (slot) {
+  var got = [], pages = 0;
+  var one = function (cursor) {
+    var input = cursor ? { limit: 100, cursor: cursor } : { limit: 100 };
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "list", input)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (!res || !res.ok) return pages ? { ok: true, items: got, partial: true } : { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      got = got.concat(items); pages++;
+      var next = res.data && res.data.next;
+      if (next && pages < PAGES_MOST) return one(next);
+      return { ok: true, items: got, partial: !!next };
+    });
+  };
+  return one(null);
+};
+/* A write: the row's id in the input, a fresh key, the row's revision. Says how it went, never more. */
+var writeRow = function (slot, r, cells, label, done) {
+  /* On the sample nothing is sent or stored: the edit lives in this preview alone. */
+  if (!state.live) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); done(); return; }
+  var key = freshKey();
+  var send = function () {
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "patch", { id: r.id, cells: cells }, { key: key, expectedRev: r.rev || "0" })); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (res && res.ok) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); r.rev = res.rev === undefined || res.rev === null ? r.rev : String(res.rev); done(); return; }
+      var code = res && res.code;
+      if (code === "conflict") { pill.toast(label + " changed elsewhere · reloaded"); reload(); return; }
+      if (code === "unknown_outcome") { pill.toast(label + " may have saved · reloading"); reload(); return; }
+      if (code === "rate_limited") { setTimeout(send, Math.max(250, (res && res.retryAfterMs) || 250)); return; }
+      pill.toast(label + " not saved · " + (code ? String(code).replace(/_/g, " ") : "unavailable"));
+    });
+  };
+  send();
+};
+/* The discussion and outcome a View belongs to, found by title in its project (no id is ever baked in). */
+var findTitled = function (collection, title) {
+  if (!title || !pill.call) return Promise.resolve(null);
+  var want = String(title).toLowerCase(), pages = 0;
+  var one = function (cursor) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+    if (cursor) args.cursor = cursor;
+    var asked;
+    try { asked = Promise.resolve(pill.call("record.rows", args)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = a && Array.isArray(a.rows) ? a.rows.map(function (x) { return x && x.row ? x.row : x; }) : [];
+      var hit = rows.filter(function (x) { return x && String(x.title || x.name || "").toLowerCase() === want; })[0];
+      if (hit) return { id: String(hit.id), title: String(hit.title || hit.name) };
+      pages++;
+      return a && a.next_cursor && pages < 10 ? one(a.next_cursor) : null;
+    }).catch(function () { return null; });
+  };
+  return one(null);
+};
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var findLinks = function (want) {
+  want = want || {};
+  return Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS.thread = got[0] ? got[0].id : null; LINKS.threadTitle = got[0] ? got[0].title : "";
+    LINKS.outcome = got[1] ? got[1].id : null; LINKS.outcomeTitle = got[1] ? got[1].title : "";
+    return !!(got[0] || got[1]);
+  });
+};
+/* Who a decision is recorded for, chosen by the member from the people the data names; none named, unattributed. */
+var askWho = function (title, people) {
+  if (!people.length) return Promise.resolve("");
+  return Promise.resolve(pill.select({ title: title, options: people.map(function (p) { return { id: p, label: p }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    return who || null;
+  }).catch(function () { return null; });
+};
+/* Reloads coalesced: one in flight, one queued. */
+var loading = null, again = false;
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = load().then(function () { loading = null; if (again) { again = false; return reload(); } }, function () { loading = null; });
+  return loading;
+};
+var followed = false;
+var follow = function (slot) {
+  if (followed || !pill.contract || !pill.contract.subscribe) return;
+  followed = true;
+  try { pill.contract.subscribe(slot, function (ev) { if (ev && ev.kind !== "unavailable") reload(); }); } catch (e) {}
+};
+/* The baseline is the viewing member's own choice (member store), kept apart from their own short log of changes. */
+var BASE_KEY = "run_ledger_baseline_v1";
+var LOG_KEY = "run_ledger_log_v1";
+var LOG_MOST = 50;
+var page = document.getElementById("rl");
+var state = { q: "", tab: "all", sel: null, sort: "group", live: false, partial: false, base: (SAMPLE.meta && SAMPLE.meta.baseline) || null, log: [] };
+var RUNS = [];
+var SORTS = [["group", "Configuration"], ["value", "Score"], ["newest", "Newest"], ["run", "Run"]];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = el("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(el("span", null, label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var parse = function (t, d) { try { return JSON.parse(t || ""); } catch (e) { return d; } };
+var fmt = function (v, unit) { return v === null || v === undefined ? "No score" : Number(v).toFixed(1) + (unit === "%" ? " %" : unit ? " " + unit : ""); };
+var signed = function (d) { var t = Math.abs(d).toFixed(1); return d > 0 ? "+" + t : d < 0 ? "\u2212" + t : "\u00b10.0"; };
+/* A score is a finite number, or one written out; anything else (blank, "n/a", true) is no score, never a zero. `raw` keeps what was recorded. */
+var scoreOf = function (v) { if (typeof v === "string" ? !v.trim() : typeof v !== "number") return null; var n = Number(v); return isFinite(n) ? n : null; };
+var runsOf = function (items) { return fromTable(items).map(function (r) { r.p = parse(r.params, {}); r.ch = parse(r.checks, []); if (!Array.isArray(r.ch)) r.ch = []; r.raw = r.value; r.value = scoreOf(r.value); r.key = JSON.stringify(r.p) + "|" + (r.split_hash || "?") + "|" + r.scorer; return r; }); };
+var row = function (id) { return RUNS.filter(function (r) { return r.id === id; })[0] || null; };
+/* The chosen baseline while it still stands; one that failed since, or has no score, gives way to the first sound run. */
+var baseRun = function () { var b = row(state.base); return b && !failed(b) ? b : RUNS.filter(function (r) { return !failed(r); })[0] || null; };
+
+var NO_SCORE = "No score";
+/* What keeps a run from a fair comparison with the baseline, in words; none when it compares. */
+var failed = function (r) {
+  if (r.status !== "completed") return "Run failed";
+  var bad = r.ch.filter(function (c) { return c.result !== "pass"; })[0];
+  return bad ? bad.name + " failed" : r.value === null ? NO_SCORE : null;
+};
+var mismatch = function (r, b) {
+  if (!b || r.id === b.id) return [];
+  var out = [];
+  if (!r.split_hash || !b.split_hash) out.push(["Split", "unknown"]);
+  else if (r.split_hash !== b.split_hash || r.split !== b.split) out.push(["Split", "differs"]);
+  if (!r.scorer || !b.scorer) out.push(["Scorer", "unknown"]);
+  else if (r.scorer !== b.scorer) out.push(["Scorer", "differs"]);
+  if (r.metric !== b.metric) out.push(["Metric", "differs"]);
+  return out;
+};
+var kind = function (r) { if (failed(r)) return "failed"; return mismatch(r, baseRun()).length ? "blocked" : "comparable"; };
+var inTab = function (r, t) { return t === "all" || kind(r) === t; };
+var count = function (t) { return RUNS.filter(function (r) { return inTab(r, t); }).length; };
+var changed = function (r, b) { if (!b) return []; return Object.keys(r.p).filter(function (k) { return String(r.p[k]) !== String(b.p[k]); }).map(function (k) { return [k, b.p[k], r.p[k]]; }); };
+var configOf = function (r) { var b = baseRun(); var c = changed(r, b); if (b && r.id === b.id) return "Baseline"; if (!c.length) return "Baseline settings"; return c.map(function (x) { return x[0] + " " + x[2]; }).join(" · "); };
+/* One configuration's seeds: the same settings on the same split, scored alike, none failed. */
+var siblings = function (r) { return RUNS.filter(function (x) { return x.key === r.key && !failed(x); }); };
+var mean = function (rs) { return rs.reduce(function (n, x) { return n + Number(x.value); }, 0) / (rs.length || 1); };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var list = RUNS.filter(function (r) { return inTab(r, state.tab) && (!q || [r.run, r.sweep, configOf(r), r.split, r.scorer, "seed " + r.seed].join(" ").toLowerCase().indexOf(q) >= 0); });
+  var K = { comparable: 0, blocked: 1, failed: 2 };
+  var b = baseRun();
+  var by = {
+    /* The baseline, then its other seeds, then each configuration's. */
+    group: function (x, y) { return (b && x.id === b.id ? -1 : b && y.id === b.id ? 1 : 0) || K[kind(x)] - K[kind(y)] || (b && x.key !== y.key ? (x.key === b.key ? -1 : y.key === b.key ? 1 : 0) : 0) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0) || x.seed - y.seed; },
+    /* Only comparable runs are ranked by score; the rest follow, unranked, by run. */
+    value: function (x, y) { return K[kind(x)] - K[kind(y)] || (kind(x) === "comparable" ? Number(y.value) - Number(x.value) : (x.run < y.run ? -1 : x.run > y.run ? 1 : 0)); },
+    newest: function (x, y) { return (Date.parse(y.started) || 0) - (Date.parse(x.started) || 0) || (x.run < y.run ? 1 : -1); },
+    run: function (x, y) { return x.run < y.run ? -1 : 1; },
+  }[state.sort];
+  return list.slice().sort(by);
+};
+var note = function (r, title, detail) { state.log = state.log.concat([{ run: r.id, at: nowIso(), title: title, detail: detail || "" }]).slice(-LOG_MOST); };
+var storeOpts = { scope: "member" };
+var put = function (key, value) {
+  var go = function () { return Promise.resolve(storeOpts ? pill.store.set(key, value, storeOpts) : pill.store.set(key, value)); };
+  return go().catch(function () { if (!storeOpts) return null; storeOpts = null; return go(); }).catch(function () { return null; });
+};
+var take = function (key) {
+  var go = function () { return Promise.resolve(storeOpts ? pill.store.get(key, storeOpts) : pill.store.get(key)); };
+  return go().catch(function () { if (!storeOpts) return null; storeOpts = null; return go(); }).catch(function () { return null; });
+};
+/* Kept only for live runs: a choice made on the sample stays in this preview. */
+var save = function () { if (!state.live) return; put(BASE_KEY, { base: state.base }); put(LOG_KEY, { log: state.log }); };
+
+/* ---- summary strip ---- */
+var kpis = document.getElementById("rl-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", RUNS.length, "Runs"], ["comparable", count("comparable"), "Comparable"], ["blocked", count("blocked"), "Not comparable"], ["failed", count("failed"), "Failed"]].forEach(function (k) {
+    var b = el("button", "rl-kpi"); b.type = "button"; b.setAttribute("data-tab", k[0]); b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+  var b = baseRun();
+  var says = document.getElementById("rl-base"); says.textContent = "";
+  /* Made-up data and a short read say so on a mark; the dots between are for a reader that hears the line. */
+  if (!state.live) says.append(el("span", "rl-mark", "Sample"), el("span", "rl-gap", " \u00b7 "));
+  says.append(el("span", null, [b ? "Baseline " + b.run : "No baseline", b && b.metric, b && b.split, b && b.scorer].filter(Boolean).join(" \u00b7 ")));
+  if (state.partial) says.append(el("span", "rl-gap", " \u00b7 "), el("span", "rl-mark", "Partial"));
+};
+
+/* ---- the ledger ---- */
+var list = document.getElementById("rl-rows");
+/* The one scale every tick is drawn on: from the lowest comparable score to the highest, and the band the baseline's
+   own seeds cover on it. None when there is nothing to tell apart. */
+var scaleOf = function (runs, base) {
+  var lo = Infinity, hi = -Infinity;
+  runs.forEach(function (x) { var v = Number(x.value); if (v < lo) lo = v; if (v > hi) hi = v; });
+  if (!(hi > lo)) return null;
+  var a = { lo: lo, hi: hi, at: function (v) { return (3 + 94 * (Number(v) - lo) / (hi - lo)).toFixed(2); } };
+  if (base && base.length) { a.b0 = Infinity; a.b1 = -Infinity; base.forEach(function (x) { a.b0 = Math.min(a.b0, x.value); a.b1 = Math.max(a.b1, x.value); }); }
+  return a;
+};
+var ledgerScale = function () { var b = baseRun(); return b ? scaleOf(RUNS.filter(function (r) { return kind(r) === "comparable"; }), siblings(b)) : null; };
+var tickOn = function (a, v) {
+  var x = el("span", "rl-ax"); if (!a) return x;
+  if (a.b0 !== undefined) { var w = el("i"); w.setAttribute("style", "inset-inline-start:" + a.at(a.b0) + "%;width:" + (a.at(a.b1) - a.at(a.b0)).toFixed(2) + "%"); x.append(w); }
+  if (v !== null) { var t = el("b"); t.setAttribute("style", "inset-inline-start:" + a.at(v) + "%"); x.append(t); }
+  return x;
+};
+/* A mean is said to one place more than its scores. */
+var figure = function (cls, v, unit, places) { var e = el("span", cls); if (v === null || v === undefined) { e.textContent = "No score"; return e; } e.append(document.createTextNode(Number(v).toFixed(places || 1)), el("span", null, unit === "%" ? " %" : unit ? " " + unit : "")); return e; };
+var signedTo = function (d, places) { var t = Math.abs(d).toFixed(places || 1); return Number(t) === 0 ? "\u00b1" + t : (d > 0 ? "+" : "\u2212") + t; };
+var outside = function (a, v) { return !!a && a.b0 !== undefined && (v > a.b1 || v < a.b0); };
+var deltaOf = function (d, run, out, places) { var e = el("span", "rl-dl"); e.append(document.createTextNode(signedTo(d, places)), el("span", "rl-vs", " vs " + run)); if (out) e.setAttribute("data-out", ""); return e; };
+var token = function (words, what) { var t = el("span", "rl-tok", words); t.setAttribute("data-tok", what); return t; };
+var figOf = function (r, b, a) {
+  var f = el("div", "rl-fig"), bad = failed(r), m = bad ? [] : mismatch(r, b);
+  var v = r.value === null || r.value === undefined ? el("span", "rl-val", "\u2013") : figure("rl-val", r.value, r.unit);
+  if (bad || m.length) v.setAttribute("data-off", "");
+  f.append(v);
+  if (bad === NO_SCORE) f.append(token(bad, "quiet"));
+  else if (bad) f.append(token(r.status !== "completed" ? "Failed" : "Check failed", "fault"));
+  else if (b && r.id === b.id) f.append(token("Baseline", "base"));
+  else if (m.length) f.append(token(m[0][0] + " " + m[0][1], "quiet"));
+  else if (b) f.append(deltaOf(Number(r.value) - Number(b.value), b.run, outside(a, r.value)));
+  return f;
+};
+var SECTION = { blocked: "Not comparable", failed: "Failed" };
+var drawCols = function (b, a) {
+  var c = document.getElementById("rl-cols"); c.textContent = "";
+  var ax = el("span", "rl-cols-ax"); if (a) ax.append(el("span", null, a.lo.toFixed(1)), el("span", null, a.hi.toFixed(1)));
+  c.append(el("span", null, state.sort === "group" ? "Configuration and seeds" : "Run"), ax, el("span", null, b ? b.metric : "Score"), el("span", null, b ? "vs " + b.run : ""));
+};
+/* A configuration's own line: what it changed, the mean of its seeds and how far that is from the baseline's. */
+var headOf = function (r, b, a) {
+  var sib = siblings(r), own = b && r.key === b.key, gh = el("li", "rl-gh");
+  var t = el("span", "rl-gt"); t.append(document.createTextNode(own ? "Baseline settings" : configOf(r)));
+  t.append(el("span", null, sib.length > 1 ? "mean of " + sib.length + " seeds" : "1 seed"));
+  gh.append(t);
+  if (sib.length > 1) {
+    var mu = mean(sib); gh.append(tickOn(a, mu), figure("rl-val", mu, r.unit, 2));
+    if (own) gh.append(el("span")); else if (b) { var bs = siblings(b); gh.append(deltaOf(mu - mean(bs), b.run, outside(a, mu), 2)); }
+  } else gh.append(tickOn(a, null));
+  return gh;
+};
+var drawList = function () {
+  var rows = shown(), b = baseRun(), a = ledgerScale(), grouped = state.sort === "group";
+  drawCols(b, a);
+  list.textContent = "";
+  if (!rows.length) { list.append(el("li", "rl-none", RUNS.length ? "No runs match" : "No runs yet")); return; }
+  /* The picked row filtered out: the first one left takes its place, here and in the inspector. */
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; drawInsp(); }
+  var last = null;
+  rows.forEach(function (r) {
+    var k = kind(r), under = grouped && k === "comparable", mark = under ? r.key : k;
+    if (grouped && mark !== last) {
+      var gh; if (under) gh = headOf(r, b, a); else { gh = el("li", "rl-gh", SECTION[k]); gh.setAttribute("data-plain", ""); }
+      gh.setAttribute("role", "presentation"); list.append(gh);
+    }
+    last = mark;
+    var li = el("li", "rl-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    var main = el("div", "rl-rm");
+    if (under) { var sd = el("span", "rl-seed"); sd.append(el("span", null, r.run), el("span", null, "seed " + r.seed), el("span", null, r.duration || "")); main.append(sd); }
+    else { li.setAttribute("data-two", ""); main.append(el("span", "rl-rt", configOf(r)), el("span", "rl-rs", [r.run, "seed " + r.seed, r.split, r.duration].filter(Boolean).join(" \u00b7 "))); }
+    li.append(main, tickOn(k === "comparable" ? a : null, k === "comparable" ? r.value : null), figOf(r, b, a), el("span", "rl-chev", "\u203a"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    list.append(li);
+  });
+  setStop();
+};
+var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".rl-row")); };
+/* The list's one Tab stop: the picked row while it is shown, else the first shown. Never a row a filter hides. */
+var setStop = function () { var all = items(), on = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.tabIndex = x === on ? 0 : -1; }); };
+/* The row a key was pressed on, if it was pressed on one. */
+var keyRow = function (e) { var x = e.target && e.target.closest ? e.target.closest(".rl-row") : null; return x ? x.getAttribute("data-id") : null; };
+/* The row Discuss is about: the one the inspector shows; in a stacked list the one under the key, else, once something was picked, the Tab stop. */
+var active = function (e) {
+  if (!narrow() || page.hasAttribute("data-detail")) return row(state.sel);
+  var stop = items().filter(function (x) { return x.tabIndex === 0; })[0];
+  return row(keyRow(e) || (state.sel && stop ? stop.getAttribute("data-id") : null));
+};
+var step = function (by, from) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === (from || state.sel); });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = list.querySelector('.rl-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1, keyRow(e)); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1, keyRow(e)); }
+  else if (e.key === "Enter") { e.preventDefault(); select(keyRow(e) || state.sel, true); }
+});
+
+/* ---- actions ---- */
+var summary = function (r) {
+  var b = baseRun(); var m = mismatch(r, b); var f = failed(r);
+  return r.run + " · " + configOf(r) + " · seed " + r.seed + " · " + r.metric + " " + fmt(r.value, r.unit) + (f ? " · " + f : m.length ? " · not comparable with " + b.run : b && r.id !== b.id ? " · " + signed(Number(r.value) - Number(b.value)) + " vs " + b.run : "") + " · " + r.split + " · " + r.scorer + " · code " + r.code_rev;
+};
+var discuss = function (r) {
+  var b = baseRun(); var m = mismatch(r, b); var f = failed(r); var sib = siblings(r);
+  var facts = [["Run", r.run + " · seed " + r.seed], ["Configuration", configOf(r)], [r.metric, fmt(r.value, r.unit) + (b && r.id !== b.id && !f && !m.length ? " \u00b7 " + signed(Number(r.value) - Number(b.value)) + " vs " + b.run : "")], ["Baseline", b ? b.run + " · " + fmt(b.value, b.unit) : "None"], ["Split", r.split + (r.split_hash ? " · " + r.split_hash : " · no hash")], ["Scorer", r.scorer], ["Code", r.code_rev]];
+  var ch = b && r.id !== b.id ? changed(r, b) : []; if (ch.length) facts.push(["Changed from " + b.run, ch.map(function (x) { return x[0] + " " + x[1] + " \u2192 " + x[2]; }).join(" \u00b7 ")]);
+  if (sib.length > 1) facts.push(["Seeds", sib.length + " runs · " + fmt(Math.min.apply(null, sib.map(function (x) { return x.value; })), r.unit) + " to " + fmt(Math.max.apply(null, sib.map(function (x) { return x.value; })), r.unit)]);
+  if (f) facts.push(["Blocked", f]);
+  m.forEach(function (x) { facts.push([x[0], x[1] + " from baseline"]); });
+  var ask = f === NO_SCORE
+    ? "Help me find out why " + r.run + " completed with no score, and whether to score it again or rerun it."
+    : f
+    ? "Help me decide what to do about " + r.run + ": " + f.toLowerCase() + ". Check whether its score can be trusted and what to rerun."
+    : m.length
+    ? "Help me compare " + r.run + " fairly with " + b.run + ": their " + m.map(function (x) { return x[0].toLowerCase(); }).join(" and ") + " " + (m.length > 1 ? "differ" : m[0][1] === "unknown" ? "is unknown" : "differs") + ", so the gain is not comparable yet. Say what to rerun so both use the same split and scorer."
+    : b && r.id === b.id
+    ? "Help me check that " + r.run + " is a sound baseline: its spread across seeds, its checks, and the split and scorer every comparison will use."
+    : "Help me judge whether " + r.run + " really beats " + (b ? b.run : "the baseline") + ": check the gain against the spread across seeds and say whether more seeds are needed.";
+  openDiscussion({ title: r.run + " " + configOf(r), subject: r.run + " · " + configOf(r), kind: "Experiment run", facts: facts, instruction: ask, prompt: "Anything to add about " + r.run + "?" });
+};
+var setBase = function (r) { if (failed(r)) { pill.toast(r.run + " cannot be a baseline · " + failed(r)); return; } var was = baseRun(); state.base = r.id; note(r, "Set as baseline", was ? "Was " + was.run : ""); save(); redraw(); pill.toast("Baseline " + r.run); };
+var pickBase = function () {
+  Promise.resolve(pill.select({ title: "Baseline run", options: RUNS.filter(function (r) { return !failed(r); }).map(function (r) { return { id: r.id, label: r.run + " · " + configOf(r) + " · seed " + r.seed }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; var r = row(id); if (r) setBase(r);
+  }).catch(function () {});
+};
+var openArtifact = function (r) { if (r.artifact_ref) Promise.resolve(pill.open({ kind: "deliverable", id: r.artifact_ref })).catch(function () {}); else pill.toast(r.artifact + " · not linked in this preview"); };
+var exportCsv = function (rows, name) {
+  var head = ["Run", "Configuration", "Seed", "Metric", "Value", "Unit", "Split", "Split hash", "Scorer", "Status", "Code", "Environment", "Dataset", "Dataset hash", "Started", "Duration"];
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(rows.map(function (r) { return [r.run, configOf(r), r.seed, r.metric, r.raw === null || r.raw === undefined ? "" : r.raw, r.unit, r.split, r.split_hash || "", r.scorer, failed(r) || "completed", r.code_rev, r.env_rev, r.dataset, r.dataset_hash, r.started, r.duration]; })) })).catch(function () {});
+};
+var moreMenu = function (r) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy run summary" }, { id: "csv", label: "Export run CSV" }, { id: "art", label: "Open " + r.artifact }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(summary(r))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([r], r.run.toLowerCase() + ".csv");
+    else if (id === "art") openArtifact(r);
+  }).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("rl-insp");
+var section = function (label) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); s.append(h); return s; };
+/* Facts: a value in words, or one already drawn (a figure, a change). */
+var kv = function (pairs) { var dl = el("dl", "rl-kv"); pairs.forEach(function (p) { if (p[1] === null || p[1] === undefined || p[1] === "") return; var dd = el("dd"); if (typeof p[1] === "object") dd.append(p[1]); else dd.append(el("span", p[2] || null, String(p[1]))); dl.append(el("dt", null, p[0]), dd); }); return dl; };
+var field = function (title, note) { var s = el("section", "rl-field"); var h = el("div", "rl-field-h"); h.append(el("span", null, title)); if (note) h.append(el("span", "rl-lab", note)); s.append(h); return s; };
+/* Each seed on the axis the ledger uses, its configuration's mean, and the baseline's under them. */
+var seedsOf = function (r, sib, base, a) {
+  var box = el("div", "rl-seeds");
+  sib.slice().sort(function (x, y) { return x.seed - y.seed; }).forEach(function (x) {
+    var s = el("button", "rl-sr"); s.type = "button"; if (x.id === r.id) { s.setAttribute("data-on", ""); s.setAttribute("aria-current", "true"); }
+    s.setAttribute("aria-label", x.run + ", seed " + x.seed + ": " + fmt(x.value, x.unit));
+    s.append(el("span", null, "seed " + x.seed), tickOn(a, x.value), el("span", null, fmt(x.value, x.unit)));
+    s.addEventListener("click", function () { if (x.id !== r.id) select(x.id, true); });
+    box.append(s);
+  });
+  var line = function (words, rs, which) { var d = el("div", "rl-sr"); d.setAttribute("data-mean", which); d.append(el("span", null, words), tickOn(a, mean(rs)), el("span", null, mean(rs).toFixed(2) + (r.unit === "%" ? " %" : r.unit ? " " + r.unit : ""))); box.append(d); };
+  line("mean", sib, "own"); if (base.length > 1) line("baseline", base, "base");
+  return box;
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "rl-none", "Pick a run")); return; }
+  var b = baseRun(); var m = mismatch(r, b); var f = failed(r); var isBase = b && r.id === b.id;
+  var bar = el("div", "rl-pbar");
+  var pmore = button("\u22ef", "quiet rl-more", function () { moreMenu(r); }); pmore.setAttribute("aria-label", "More for " + r.run);
+  bar.append(button("\u2039 All runs", "quiet", function () { back(); }), el("span", "rl-pid", r.run), pmore);
+  var head = el("header", "u-insp-head rl-ih");
+  var line = el("div", "u-insp-meta rl-ihl");
+  line.append(el("span", null, r.run));
+  var more = button("\u22ef", "quiet rl-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + r.run);
+  line.append(more);
+  var acts = el("div", "u-insp-acts rl-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (!isBase && !f && !m.length) acts.append(button("Set as baseline", "quiet", function () { setBase(r); }));
+  head.append(line, el("h2", "u-insp-title rl-it", configOf(r) + " · seed " + r.seed), el("p", "rl-by rl-by-2", [r.sweep, when(r.started), r.duration].filter(Boolean).join(" · ")), acts);
+  insp.append(bar, head);
+
+  if (f) {
+    var c = field(r.status !== "completed" ? "Run failed" : f === NO_SCORE ? f : "Check failed", "Left out of every comparison");
+    var bad = r.ch.filter(function (x) { return x.result !== "pass"; });
+    c.append(kv(bad.length ? bad.map(function (x) { return [x.name, x.detail || "Failed"]; }) : f === NO_SCORE ? [["Recorded", clip(r.raw, 120) || "Blank"]] : [["Status", String(r.status || "Unknown")]]));
+    insp.append(c);
+  } else if (m.length) {
+    var mc = field("Not comparable with " + b.run, "Delta held back");
+    var df = el("div", "rl-diff"); df.append(el("span"), el("span", "rl-lab", r.run), el("span", "rl-lab", b.run));
+    var side = function (words, sub) { var d = el("div"); d.append(el("span", null, words)); if (sub) d.append(el("span", "rl-pair-s", sub)); return d; };
+    m.forEach(function (x) {
+      df.append(el("span", "rl-lab", x[0]));
+      if (x[0] === "Split") df.append(side(r.split || "Unknown", r.split_hash || "no hash"), side(b.split || "Unknown", b.split_hash || "no hash"));
+      if (x[0] === "Scorer") df.append(side(r.scorer || "Unknown"), side(b.scorer || "Unknown"));
+      if (x[0] === "Metric") df.append(side(r.metric || "Unknown"), side(b.metric || "Unknown"));
+    });
+    var ma = el("div", "rl-field-a"); ma.append(button("Use as baseline", "quiet", function () { setBase(r); }));
+    mc.setAttribute("data-acts", ""); mc.append(df, ma); insp.append(mc);
+  }
+
+  if (r.value !== null && r.value !== undefined) {
+    var rs = section(r.metric);
+    var big = el("div", "rl-big"), bv = figure("rl-bv", r.value, r.unit); if (f) bv.setAttribute("data-off", ""); big.append(bv);
+    if (b && !isBase && !f && !m.length) big.append(el("span", "rl-bd", signed(Number(r.value) - Number(b.value))), el("span", "rl-bn", "vs " + b.run + " at " + fmt(b.value, b.unit)));
+    rs.append(big);
+    var sib = siblings(r);
+    if (sib.length > 1 && !f) {
+      var fair = b && !m.length, bs = fair && !isBase && r.key !== b.key ? siblings(b) : [];
+      rs.append(seedsOf(r, sib, bs, fair ? ledgerScale() : scaleOf(sib, null)));
+      var ends = function (rr) { var vs = rr.map(function (x) { return Number(x.value); }); return Math.min.apply(null, vs).toFixed(1) + " to " + fmt(Math.max.apply(null, vs), r.unit); };
+      var pairs = [["Spread", ends(sib), "rl-m"]];
+      if (bs.length > 1) pairs.push(["Baseline spread", ends(bs), "rl-m"], ["Mean gain", signedTo(mean(sib) - mean(bs), 2), "rl-m rl-now"]);
+      rs.append(kv(pairs));
+    }
+    insp.append(rs);
+  }
+  var c2 = changed(r, b);
+  if (!isBase && c2.length) { var cs = section("Changed from " + b.run); cs.append(kv(c2.map(function (x) { var d = el("span", "rl-m rl-chg"); d.append(el("span", "rl-was", (x[1] === undefined ? "not set" : x[1]) + " \u2192 "), el("span", "rl-now", x[2])); return [x[0], d]; }))); insp.append(cs); }
+  else if (Object.keys(r.p).length) { var ss = section("Settings"); ss.append(kv(Object.keys(r.p).map(function (k) { return [k, r.p[k], "rl-m"]; }))); insp.append(ss); }
+  if (r.ch.length) { var ks = section("Checks"); ks.append(kv(r.ch.map(function (x) { return [x.name, x.result === "pass" ? "Pass" : "Fail", x.result === "pass" ? "" : "rl-no"]; }))); insp.append(ks); }
+
+  var ls = section("Linked in Pill");
+  var links = el("div", "u-insp-links");
+  var add = function (k, v, run) { var bt = el("button", "u-insp-link"); bt.type = "button"; bt.append(el("span", "rl-link-k", k), el("span", "rl-link-v", v), el("span", "rl-link-c", "\u203a")); bt.addEventListener("click", run); links.append(bt); };
+  add("Artifact", r.artifact, function () { openArtifact(r); });
+  if (r.parent) add("Parent run", r.parent, function () { var p = RUNS.filter(function (x) { return x.run === r.parent; })[0]; if (p) select(p.id, true); });
+  if (LINKS.thread) add("Discussion", LINKS.threadTitle, function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+  if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+  ls.append(links); insp.append(ls);
+
+  var md = section("Revisions");
+  var meta = el("dl", "u-insp-kv");
+  [["Code", r.code_rev, true], ["Environment", r.env_rev], ["Dataset", r.dataset], ["Dataset hash", r.dataset_hash, true], ["Split", r.split], ["Split hash", r.split_hash || "Not recorded", !!r.split_hash], ["Scorer", r.scorer], ["Duration", r.duration]].forEach(function (p) {
+    if (!p[1]) return; var w = el("div"), dd = el("dd"); dd.append(el("span", p[2] ? "rl-hash" : null, p[1])); w.append(el("dt", null, p[0]), dd); meta.append(w);
+  });
+  md.append(meta); insp.append(md);
+  var hs = section("History"); var tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History of " + r.run, events: timeline(r).concat(state.log.filter(function (x) { return x.run === r.id; }).map(function (x, i) { return { id: r.id + "-l" + i, at: when(x.at), title: x.title, detail: x.detail }; })) });
+  var foot = el("div", "u-actionbar rl-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (!isBase && !f && !m.length) foot.append(button("Set as baseline", "quiet", function () { setBase(r); }));
+  insp.append(foot);
+};
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("rl-split"), { label: "Run ledger", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("rl-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", markNarrow);
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = list.querySelector('.rl-row[data-id="' + state.sel + '"]'); if (s) s.focus(); };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); });
+  setStop();
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* The counts above are the one filter by state, so the bar carries the search alone. */
+pill.ui.filterBar(document.getElementById("rl-filter"), {
+  label: "Runs", placeholder: narrow() ? "Search runs" : "Search run, setting, split, scorer\u2026", shortcut: "/",
+  onChange: function (s) { state.q = s.query; drawList(); }
+});
+var setTab = function (t) { state.tab = t; Array.prototype.forEach.call(kpis.querySelectorAll(".rl-kpi"), function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-tab") === t)); }); drawList(); };
+var sortBtn = button("Sort: Configuration \u25be", "quiet rl-sort", function () {
+  Promise.resolve(pill.select({ title: "Sort runs", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortWords(s[1]); drawList();
+  }).catch(function () {});
+});
+/* On a small screen it says Sort alone, and the search keeps its room. */
+var sortWords = function (by) { var w = sortBtn.querySelector("span"); w.textContent = ""; w.append(el("span", null, "Sort"), el("span", "rl-sort-n", ": " + by), el("span", null, " \u25be")); sortBtn.setAttribute("aria-label", "Sort: " + by); };
+sortWords("Configuration");
+document.getElementById("rl-filter").append(sortBtn);
+document.getElementById("rl-csv").addEventListener("click", function () { exportCsv(shown(), "run-ledger.csv"); });
+document.getElementById("rl-pick").addEventListener("click", pickBase);
+var redraw = function () { drawKpis(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1, keyRow(e)); }
+  else if (e.key === "k") { e.preventDefault(); step(-1, keyRow(e)); }
+  else if (e.key === "d") { var r = active(e); if (r) { e.preventDefault(); discuss(r); } }
+});
+
+/* ---- data: the slot once it has rows (and from then on), the sample until then, said so ---- */
+var load = function () {
+  return listAll("runs").then(function (res) {
+    if (res.ok) follow("runs");
+    if (res.ok && (res.items.length || state.live)) {
+      var first = !state.live;
+      state.live = true; state.partial = res.partial; RUNS = runsOf(res.items);
+      if (first) return Promise.all([take(BASE_KEY), take(LOG_KEY)]).then(function (got) {
+        var b = got[0] && got[0].value, l = got[1] && got[1].value;
+        state.base = b && b.base ? b.base : null;
+        state.log = l && Array.isArray(l.log) ? l.log.slice(-LOG_MOST) : [];
+      });
+    } else if (!state.live) {
+      RUNS = runsOf(SAMPLE.runs.items); state.partial = false;
+    } else if (res.code === "rate_limited") {
+      setTimeout(reload, Math.max(250, res.retryAfterMs || 250));
+    }
+  }).then(function () {
+    var b = row(state.base); if (!b || failed(b)) state.base = null;
+    if (!row(state.sel)) state.sel = null;
+    redraw();
+  });
+};
+var linkTitles = function () { if (!state.live) return SAMPLE.links; var r = RUNS.filter(function (x) { return x.discussion || x.outcome_title; })[0]; return r ? { discussion: r.discussion, outcome: r.outcome_title } : null; };
+RUNS = runsOf(SAMPLE.runs.items);
+redraw();
+pill.ready();
+reload().then(function () { return findLinks(linkTitles()); }).then(function (any) { if (any) drawInsp(); });
+})();
+</script>

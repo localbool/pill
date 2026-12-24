@@ -1,0 +1,17 @@
+{"expect":"initialize","bind":{"$ID:init":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:init","result":{"serverInfo":{"name":"muse","version":"1.4.3"},"schema":{"version":1,"fingerprint":"sha256:fake"},"grantedCapabilities":["sessionMcp"]}}}
+{"expect":"initialized"}
+{"expect":"session/resume","bind":{"$ID:resume":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:resume","result":{"session":{"sessionId":"old-session","modelId":"muse-spark-1.2"},"history":{"items":null},"pendingRequests":[]}}}
+{"expect":"session/setApprovalMode","bind":{"$ID:mode":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:mode","result":{"status":"accepted"}}}
+{"expect":"model/list","bind":{"$ID:models":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:models","result":{"providerId":"meta","profileId":null,"source":"live","models":[{"modelId":"muse-spark-1.2","displayLabel":"Muse Spark 1.2","providerId":"meta","profileId":null,"isDefault":true,"isActive":true,"description":null,"releaseDate":null,"cost":null,"contextLimit":null,"outputLimit":null,"variants":["none","low","medium","high","xhigh","max"],"defaultReasoningEffort":"medium"},{"modelId":"muse-lite","displayLabel":"Muse Lite","providerId":"meta","profileId":null,"isDefault":false,"isActive":false,"description":null,"releaseDate":null,"cost":null,"contextLimit":null,"outputLimit":null,"variants":["none","low","medium"],"defaultReasoningEffort":"low"}]}}}
+{"expect":"session/setReasoningEffort","bind":{"$ID:effort1":["id"],"$EFFORT1":["params","commandId"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:effort1","result":{"commandId":"$EFFORT1","status":"accepted"}}}
+{"emit":{"jsonrpc":"2.0","method":"session/reasoningEffortChanged","params":{"sessionId":"old-session","reasoningEffort":"medium","source":"user"}}}
+{"expect":"turn/start","bind":{"$TURN1":["params","commandId"],"$ID:turn":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:turn","result":{"commandId":"$TURN1","status":"accepted","turnId":"$TURN1","startedNewTurn":true,"disposition":"started"}}}
+{"emit":{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"old-session","turnId":"$TURN1","commandId":"$TURN1"}}}
+{"emit":{"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"old-session","item":{"itemId":"msg-1","kind":"agentMessage","turnId":"$TURN1","revision":2,"status":"completed","text":"Back again."}}}}
+{"emit":{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"old-session","turnId":"$TURN1","terminal":"completed"}}}

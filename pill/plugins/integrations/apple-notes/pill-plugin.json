@@ -1,0 +1,183 @@
+{
+  "spec": 1,
+  "id": "dev.pill.apple-notes",
+  "name": "Apple Notes",
+  "aliases": [
+    "Notes.app",
+    "macOS Notes",
+    "iCloud Notes"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Notes on a Mac: list folders and read notes",
+  "tags": [
+    "notes",
+    "apple",
+    "mac",
+    "macos",
+    "folders",
+    "memos",
+    "journal",
+    "writing",
+    "icloud"
+  ],
+  "setup_url": "https://support.apple.com/guide/mac-help/allow-apps-to-control-other-apps-mchl07817563/mac",
+  "setup_note": "Allow Pill to control Notes on this Mac. It reads every account Notes shows.",
+  "setup_steps": [
+    {
+      "text": "Open Notes on this Mac once, signed in to the accounts whose notes Pill should read."
+    },
+    {
+      "text": "The first time Pill reads your notes, macOS asks whether Pill may control Notes. Allow it, or turn it on in System Settings, Privacy & Security, Automation."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Read-only for now",
+      "text": "Pill lists your folders and notes and reads a note as Markdown. It can't add, edit, move or delete notes yet."
+    },
+    {
+      "title": "Locked notes stay locked",
+      "text": "Notes doesn't hand out the text of a note locked with a password, so Pill can't read it."
+    },
+    {
+      "title": "Empty right after setup?",
+      "text": "memo can't tell when macOS refused it, so a refusal looks like no notes. Allow Pill under Privacy & Security, Automation, Notes, then list again with --no-cache: an empty list is kept for five minutes."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/antoniorodr/memo",
+  "binary_name": "memo",
+  "install": {
+    "strategy": "uv",
+    "version": "0.7.1",
+    "package_spec": "memo",
+    "git_url": "https://github.com/antoniorodr/memo.git",
+    "git_rev": "81ef6dde3299a6371bd65d93f0b648c375edeaaf",
+    "allow_scripts": true,
+    "constraints": [
+      "click>=8.3.2,<9",
+      "html2text>=2025.4.15",
+      "mistune>=3.3.3,<4",
+      "chardet>=7.4.3,<8",
+      "urllib3>=2.8.0,<3"
+    ],
+    "python": "3.13",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "memo",
+    "blocked_subcommands": [
+      [
+        "rem"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--add"
+      },
+      {
+        "flag": "-a"
+      },
+      {
+        "flag": "--edit"
+      },
+      {
+        "flag": "-e"
+      },
+      {
+        "flag": "--delete"
+      },
+      {
+        "flag": "-d"
+      },
+      {
+        "flag": "--move"
+      },
+      {
+        "flag": "-m"
+      },
+      {
+        "flag": "--remove"
+      },
+      {
+        "flag": "-r"
+      },
+      {
+        "flag": "--search"
+      },
+      {
+        "flag": "-s"
+      },
+      {
+        "flag": "--export"
+      }
+    ],
+    "os_support": [
+      "macos"
+    ],
+    "execution_locality": "macos_node_only",
+    "per_machine": true,
+    "capability_tiers": [
+      "read_only"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "notes"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "local_permission",
+    "os_permissions": [
+      "automation"
+    ],
+    "test_args": [
+      "notes",
+      "--flist"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Apple Notes (memo, macOS): list folders and notes and read any note as Markdown; read-only.",
+    "recommend_when": "Use on a Mac to find and read the member's Apple Notes: list folders, list the notes in one, and read a note's text as Markdown. Read-only: it can't add, edit or delete notes. Not for Markdown notes in a folder (Local Notes).",
+    "capability_tags": [
+      "notes",
+      "apple-notes",
+      "folders",
+      "read",
+      "markdown"
+    ],
+    "quick_examples": [
+      "memo notes --flist",
+      "memo notes",
+      "memo notes --folder Work",
+      "memo notes --view 3"
+    ],
+    "safety_notes": [
+      "Read-only: every writing option (--add, --edit, --delete, --move, --remove, --export) and the fuzzy finder (--search) is blocked, because each needs a terminal to answer prompts or an editor.",
+      "--view takes a note's number from the last full listing (memo notes); list again before reading if notes may have changed.",
+      "Notes can hold private material: quote only what the task needs.",
+      "rem (reminders) is blocked: use Apple Reminders for those.",
+      "An empty listing right after setup usually means Automation for Notes was refused: ask the member to allow it, then rerun with --no-cache (an empty list is cached for five minutes)."
+    ]
+  },
+  "permissions": {
+    "os_permissions": [
+      "automation"
+    ]
+  }
+}

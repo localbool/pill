@@ -1,0 +1,3284 @@
+// The long thread's list (thread/virtual.ts), on a pane laid out as a browser lays it out: only the turns the list
+// draws are on the page, each its real height (60 to 900, never the 180 guessed before it is measured), between two
+// spacers of the heights the list holds. Scrolled up, the turn read never moves on screen as turns are drawn in place
+// of a spacer, measured, redrawn taller above it, or rewrapped by another width; and the scroll is written only when
+// something above it moved: a turn growing below the top of the screen (a reply streaming) or a look that finds
+// nothing to do never touches it.
+
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./ts.mjs";
+
+const J = JSON.stringify;
+const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const solid = await import(SOLID);
+const { useVirtual, BETWEEN } = await load("thread/virtual", { "solid-js": `import { createEffect, createMemo, createSignal, flush, onCleanup } from ${J(SOLID)};` });
+globalThis.CSS ??= { escape: (s) => s };
+globalThis.requestAnimationFrame ??= (f) => setTimeout(f, 0);
+globalThis.cancelAnimationFrame ??= (h) => clearTimeout(h);
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+/** The grid's gap between two children of the thread (board 9a). */
+const GAP = 12;
+async function settle(n = 12) {
+  for (let i = 0; i < n; i++) {
+    solid.flush();
+    await tick();
+  }
+}
+
+/** Turns of mixed heights, as a long thread has them: short messages and replies up to 900 tall. */
+function mixed(n) {
+  const hs = [60, 900, 60, 420, 60, 700, 120, 900, 60, 260];
+  return Array.from({ length: n }, (_, i) => ({ k: `t${i}`, h: hs[i % hs.length] }));
+}
+
+/**
+ * A thread's scroller as the browser lays it out around the list: the spacer above (`above - BETWEEN`, then the gap),
+ * the turns drawn, the spacer below. A turn's real height is `h` at a width of 800 and taller as the pane narrows.
+ * Every write to the scroll is counted.
+ */
+function paneFor(turns, { height = 800, width = 800 } = {}) {
+  let top = 0;
+  const el = { clientHeight: height, clientWidth: width, turns, writes: 0, list: null };
+  // Taken off the page (no width), it keeps its last layout here: only the list's reaction to it is under test.
+  let laidWidth = width;
+  // A turn `exact` keeps the fraction of a pixel it comes to (a box on a screen of 2 or 3 device pixels to one).
+  const real = (t) => {
+    const h = t.h * (800 / (el.clientWidth ? (laidWidth = el.clientWidth) : laidWidth));
+    return t.exact ? h : Math.round(h);
+  };
+  // As the thread's grid lays it out, from its padding at the top (`el.padTop`): a 12 gap between children, and a reply's
+  // or a message's 8 margin unless it is the first child (a quiet row, `sys`, has none). Above the first turn, with it
+  // drawn, what `el.head` says is there (Show earlier, an ask); in its place once it is not, the spacer the list says.
+  // Each turn knows the element before it, as in the page: the spacer (read: `el.spacerReads`), or the turn before.
+  el.padTop = 0;
+  el.spacerReads = 0;
+  // `then`, the page as last laid out: laid out as WebKit's first pass over a `container-type: size` pane has it (see
+  // `el.webkit`), every element drawn or resized since then not sized yet (0 tall).
+  const laid = (then = null) => {
+    const s = el.list.span();
+    let above = 0;
+    const nodes = [];
+    let y = el.padTop;
+    let first = true;
+    let prev = null;
+    if (s.start === 0) el.spacerSet = null;
+    if (s.start > 0) {
+      // Drawn as the list says (a list that says nothing of it: the turns above, less what one turn adds); or as its height
+      // was set on the page itself (inside an effect, the list's own not drawn yet), until the list says another.
+      const said = el.oldSpacer ? Math.max(0, s.above - BETWEEN) : (s.spacer ?? Math.max(0, s.above - BETWEEN));
+      if (el.spacerSet && el.spacerSet.was !== said) el.spacerSet = null;
+      const h = el.spacerSet ? el.spacerSet.px : said;
+      prev = { offsetTop: y, dataset: {}, style: {} };
+      Object.defineProperty(prev, "offsetHeight", { get: () => (el.spacerReads++, h) });
+      Object.defineProperty(prev.style, "height", {
+        get: () => `${h}px`,
+        set: (v) => (el.spacerSet = { px: parseFloat(v) || 0, was: said }),
+      });
+      above = h;
+      y += then && then.above !== h ? 0 : h;
+      first = false;
+    } else if (el.head > 0) {
+      prev = { offsetTop: y, offsetHeight: el.head };
+      y += el.head;
+      first = false;
+    }
+    for (let i = s.start; i < s.end; i++) {
+      const t = el.turns[i];
+      const body = then && (i < then.start || i >= then.end) ? 0 : real(t) - BETWEEN;
+      if (!first) y += GAP + (t.sys ? 0 : BETWEEN - GAP);
+      first = false;
+      const n = { dataset: { k: t.k }, offsetTop: y, offsetHeight: body, sys: t.sys, children: t.children ?? [], previousElementSibling: prev };
+      nodes.push(n);
+      prev = n;
+      y += body;
+    }
+    const below = s.below > 0 ? Math.max(0, s.below - BETWEEN) + BETWEEN : 0;
+    return { nodes, height: y + BETWEEN + (then && then.below !== below ? 0 : below), start: s.start, end: s.end, above, below };
+  };
+  // WebKit (`el.webkit`, iPhone, iPad, Safari) lays a `container-type: size` pane out in two passes: between them the
+  // turns let go of are gone and those drawn or resized in their place not sized yet, and the scroll clamped to that
+  // shorter page is not put back once the page is full height again. Taken here at the first read of the page's layout
+  // after it changed (`el.clamps` counts them); never otherwise (a Chromium pane only clamps to where the page ends).
+  let last = null;
+  el.clamps = 0;
+  const pass = () => {
+    if (!el.list) return;
+    const now = laid();
+    if (el.webkit && last && (now.start !== last.start || now.end !== last.end || now.above !== last.above || now.below !== last.below)) {
+      const mid = Math.max(0, laid(last).height - el.clientHeight);
+      if (top > mid + 0.5) {
+        top = mid;
+        el.clamps++;
+      }
+    }
+    last = now;
+  };
+  Object.defineProperty(el, "scrollHeight", { get: () => (pass(), laid().height), configurable: true });
+  const clamp = (v) => Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+  Object.defineProperty(el, "scrollTop", {
+    // As a browser does: what was taken away below clamps the scroll to the new end.
+    get: () => (pass(), (top = clamp(top))),
+    set: (v) => {
+      pass();
+      el.writes++;
+      const was = top;
+      top = clamp(v);
+      el.log.push({ from: was, want: v, to: top, max: laid().height - el.clientHeight, span: el.list?.span(), bias: el.list?.bias?.(), by: (new Error().stack ?? "").split("\n").slice(2, 7).map((l) => l.trim().slice(0, 70)).join(" < ") });
+    },
+  });
+  el.log = [];
+  /** The reader scrolls (not a write by the list). */
+  el.scrollBy = (d) => (top = clamp(top + d));
+  // `blank`: no turn drawn on the page for the moment (the page not brought up to date with the list yet).
+  el.querySelectorAll = () => (el.blank ? [] : laid().nodes);
+  // `:scope > [data-k]`: the first turn drawn (the spacer before it is its `previousElementSibling`).
+  el.querySelector = (sel) => (el.blank ? null : sel === ":scope > [data-k]" ? (laid().nodes[0] ?? null) : (laid().nodes.find((n) => n.dataset.k === /data-k="([^"]*)"/.exec(sel)?.[1]) ?? null));
+  /** Where turn `k` is on screen, if drawn. */
+  el.at = (k) => {
+    const n = el.querySelector(`[data-k="${k}"]`);
+    return n ? n.offsetTop - top : undefined;
+  };
+  /** The turn at the middle of the screen. */
+  el.middle = () => laid().nodes.find((n) => n.offsetTop - top <= el.clientHeight / 2 && n.offsetTop + n.offsetHeight + BETWEEN - top > el.clientHeight / 2)?.dataset.k;
+  /** The first turn not wholly above the screen. */
+  el.read = () => laid().nodes.find((n) => n.offsetTop + n.offsetHeight > top)?.dataset.k;
+  return el;
+}
+
+/** A list on the pane, held at its end until `end.set(false)`. */
+// Lists a test left running (it failed before disposing of its own): disposed after it, so a list that never comes to
+// rest cannot keep the run from ending.
+const live = new Set();
+afterEach(() => {
+  for (const d of [...live]) d();
+});
+
+async function listOn(el, { atEnd: openAtEnd = true, ...opts } = {}) {
+  const [items, setItems] = solid.createSignal(el.turns.map((t) => ({ k: t.k })), { ownedWrite: true });
+  let atEnd = openAtEnd;
+  let follow = true;
+  let v;
+  const root = solid.createRoot((d) => {
+    // The scroll never rests on its own here (no wait for it to be still): a test says so with `rested()`, or a wait.
+    v = useVirtual({ items, key: (t) => t.k, scroller: () => el, atEnd: () => atEnd, follow: () => atEnd && follow, idleMs: Infinity, ...opts });
+    return d;
+  });
+  const dispose = () => {
+    if (live.delete(dispose)) root();
+  };
+  live.add(dispose);
+  el.list = v;
+  await settle();
+  return {
+    v,
+    dispose,
+    end: { set: (b) => (atEnd = b) },
+    /** The reader's hand on it (held at the end, but not following). */
+    hand: { set: (b) => (follow = !b) },
+    setTurns: async (turns) => {
+      el.turns = turns;
+      setItems(turns.map((t) => ({ k: t.k })));
+      await settle();
+    },
+    /** The turns as a piece streamed in sets them: brought up to date at once, the next frame not yet come. */
+    put: (turns) => {
+      el.turns = turns;
+      setItems(turns.map((t) => ({ k: t.k })));
+      solid.flush();
+    },
+  };
+}
+
+/** Opened at its end, measured, then let go of (the reader takes it from here). */
+async function openedAtEnd(el, opts) {
+  const l = await listOn(el, opts);
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  l.end.set(false);
+  l.v.scrolled();
+  await settle();
+  return l;
+}
+
+test("scrolled up and down through turns never measured, the turn read moves only by the scroll, and the range only one way", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  assert.ok(l.v.span().start > 100, `only the end drawn: ${J(l.v.span())}`);
+  const STEP = 400;
+  let starts = [l.v.span().start];
+  let moves = 0;
+  for (let i = 0; i < 1000 && el.scrollTop > 0; i++) {
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    el.scrollBy(-STEP);
+    const by = before - el.scrollTop;
+    l.v.scrolled();
+    await settle();
+    assert.notEqual(el.at(k), undefined, `the turn read is still drawn: ${k}`);
+    assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `up, step ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())})`);
+    starts.push(l.v.span().start);
+    moves++;
+  }
+  assert.ok(moves > 50, `scrolled a long way: ${moves}`);
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] <= starts[i - 1], `the range never moves back down while scrolling up: ${starts.slice(Math.max(0, i - 3), i + 2)}`);
+  assert.equal(l.v.span().start, 0, `at the top, the first turn is drawn: ${J({ span: l.v.span(), top: el.scrollTop, h: el.scrollHeight, n: el.querySelectorAll().length })}`);
+
+  starts = [l.v.span().start];
+  for (let i = 0; i < 1000 && el.scrollTop < el.scrollHeight - el.clientHeight - 1; i++) {
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    el.scrollBy(STEP);
+    const by = el.scrollTop - before;
+    l.v.scrolled();
+    await settle();
+    assert.ok(Math.abs(el.at(k) - (was - by)) <= 1, `down, step ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by}`);
+    starts.push(l.v.span().start);
+  }
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] >= starts[i - 1], `the range never moves back up while scrolling down: ${starts.slice(Math.max(0, i - 3), i + 2)}`);
+
+  // At rest: looks asked for again change nothing and write nothing.
+  const writes = el.writes;
+  const at = el.scrollTop;
+  for (let i = 0; i < 5; i++) {
+    l.v.scrolled();
+    l.v.measure();
+    await settle();
+  }
+  assert.equal(el.writes, writes, "no write at rest");
+  assert.equal(el.scrollTop, at);
+  l.dispose();
+});
+
+test("a turn above the screen redrawn taller keeps the turn read in place; one below the top of the screen growing writes nothing", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // Somewhere in the middle, rested.
+  for (let i = 0; i < 40; i++) {
+    el.scrollBy(-200);
+    l.v.scrolled();
+    await settle();
+  }
+  const k = el.read();
+  const was = el.at(k);
+  // A turn drawn wholly above the screen grows by 300 (its code highlighted): told by the thread's resize watch.
+  const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 50).at(-1);
+  assert.ok(above, "a turn is drawn above the screen");
+  const turn = el.turns.find((t) => t.k === above.dataset.k);
+  const writes = el.writes;
+  const bias0 = l.v.bias();
+  turn.h += 300;
+  assert.ok(Math.abs(el.at(k) - was - 300) <= 1, "the browser alone moves the turn read down by it");
+  l.v.resized();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `put back before the frame is drawn: ${el.at(k) - was}`);
+  assert.equal(el.writes, writes, "taken up by the spacer above: the scroll is not written");
+  assert.ok(Math.abs(l.v.bias() - bias0 + 300) <= 1, `the spacer drawn 300 shorter: ${bias0} → ${l.v.bias()}`);
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `and still there once measured: ${el.at(k) - was}`);
+  assert.equal(el.writes, writes, "measuring it moves nothing more");
+  // At rest, what the spacer took up is given back: one write, and nothing on screen moves.
+  l.v.rested();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `given back, the turn read holds: ${el.at(k) - was}`);
+  assert.equal(el.writes, writes + 1, "given back with one write");
+  assert.equal(l.v.bias(), 0);
+
+  // The turn read itself and one below it grow at their ends (a reply streaming below the top of the screen).
+  const writes2 = el.writes;
+  const below = el.querySelectorAll().find((n) => n.offsetTop > el.scrollTop + el.clientHeight / 2);
+  for (const key of [k, below.dataset.k]) {
+    el.turns.find((t) => t.k === key).h += 500;
+    l.v.resized();
+    await settle();
+  }
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `nothing on screen moved: ${el.at(k) - was}`);
+  assert.equal(el.writes, writes2, "no write for a turn growing below the top of the screen");
+
+  // A new turn at the end, and the last one growing as it streams, far below: nothing written either.
+  const more = [...el.turns, { k: "t-new", h: 200 }];
+  await l.setTurns(more);
+  for (let i = 0; i < 10; i++) {
+    more.at(-1).h += 40;
+    await l.setTurns([...more]);
+  }
+  assert.equal(el.writes, writes2, "streaming far below writes nothing");
+  assert.ok(Math.abs(el.at(k) - was) <= 1);
+  l.dispose();
+});
+
+test("another width: every height is measured again, and the turn read holds still", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // Up to the top, every turn measured on the way, then back down to the middle.
+  for (let i = 0; i < 1000 && el.scrollTop > 0; i++) {
+    el.scrollBy(-800);
+    l.v.scrolled();
+    await settle(4);
+  }
+  for (let i = 0; i < 40; i++) {
+    el.scrollBy(800);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  const k = el.read();
+  const was = el.at(k);
+  const above = l.v.span().above;
+  // Narrower: every turn wraps taller.
+  el.clientWidth = 600;
+  l.v.resized();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `held before the frame is drawn: ${el.at(k) - was}`);
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `and once measured again: ${el.at(k) - was} ${J({ k, was, span: l.v.span(), top: el.scrollTop, h: el.scrollHeight, drawn: el.querySelectorAll().map((n) => [n.dataset.k, n.offsetTop]) })}`);
+  assert.notEqual(l.v.span().above, above, "the turns above are guessed again, not held at their old heights");
+  // Back to the first width.
+  el.clientWidth = 800;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `and back: ${el.at(k) - was}`);
+  // A pane taken off the page (no width) forgets nothing.
+  const span = J(l.v.span());
+  el.clientWidth = 0;
+  l.v.scrolled();
+  await settle();
+  el.clientWidth = 800;
+  l.v.scrolled();
+  await settle();
+  assert.equal(J(l.v.span()), span, "no width is no other width");
+  l.dispose();
+});
+
+test("near the end, another width that takes much off the spacer above clamps the scroll, and the turn read is still put back", async () => {
+  const el = paneFor(mixed(240));
+  // Turns guessed 180 tall, most of them taller once measured.
+  const l = await openedAtEnd(el, { estimate: 180 });
+  // Up to the top, every turn measured (most taller than guessed), then back down near the end.
+  for (let i = 0; i < 1000 && el.scrollTop > 0; i++) {
+    el.scrollBy(-800);
+    l.v.scrolled();
+    await settle(4);
+  }
+  for (let i = 0; i < 1000 && el.scrollHeight - el.clientHeight - el.scrollTop > 1500; i++) {
+    el.scrollBy(400);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  const k = el.read();
+  const was = el.at(k);
+  const above = l.v.span().above;
+  // Wider: every turn shorter, and those above guessed again: the spacer above loses far more than is left below.
+  el.clientWidth = 1000;
+  l.v.resized();
+  await settle();
+  assert.ok(above - l.v.span().above > 2000, `the spacer above took much less room: ${above} → ${l.v.span().above}`);
+  assert.ok(el.at(k) !== undefined && Math.abs(el.at(k) - was) <= 1, `the turn read held: ${el.at(k)} vs ${was} (${J(l.v.span())})`);
+  l.dispose();
+});
+
+test("held at the end with the reader's hand on it: not followed, and the turn read stays put as a turn above grows", async () => {
+  const el = paneFor(mixed(60));
+  const l = await listOn(el);
+  for (let i = 0; i < 4; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  // Still held at the end; a finger rests on it. The reply grows below, and a turn above the screen is drawn taller.
+  l.hand.set(true);
+  l.v.scrolled();
+  await settle();
+  const k = el.read();
+  const was = el.at(k);
+  const top = el.scrollTop;
+  const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 20).at(-1);
+  assert.ok(above, "a turn drawn above the screen");
+  el.turns.find((t) => t.k === above.dataset.k).h += 250;
+  el.turns.at(-1).h += 400;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held: ${el.at(k) - was}`);
+  // Taken up by the spacer above (the scroll left where it was), or, with the first turn drawn, by the scroll: never to the end.
+  assert.ok(Math.abs(el.scrollTop - top) <= 1 || Math.abs(el.scrollTop - (top + 250)) <= 1, `moved only by what grew above, never to the end: ${el.scrollTop} vs ${top} (+250)`);
+  assert.ok(el.scrollHeight - el.clientHeight - el.scrollTop > 300, "not followed to the end");
+  // Let go of: followed to the end again.
+  l.hand.set(false);
+  l.v.scrolled();
+  await settle();
+  assert.ok(el.scrollHeight - el.clientHeight - el.scrollTop <= 1, "followed to the end once the hand is off");
+  l.dispose();
+});
+
+test("a wheel tick within the turns drawn reads them once: the screen held as the look began is held, and still holds as a turn above grows", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  for (let i = 0; i < 20; i++) {
+    el.scrollBy(-200);
+    l.v.scrolled();
+    await settle();
+  }
+  const read = el.querySelectorAll;
+  let reads = 0;
+  el.querySelectorAll = () => (reads++, read());
+  // Ticks that keep the same range (most of them: a tick that brings another turn near draws it, and is read again).
+  let same = 0;
+  for (let i = 0; i < 24; i++) {
+    const span = l.v.span();
+    const k = el.read();
+    const was = el.at(k);
+    reads = 0;
+    // A wheel tick of 40px.
+    el.scrollBy(-40);
+    l.v.scrolled();
+    await settle();
+    assert.ok(Math.abs(el.at(k) - (was + 40)) <= 1, `tick ${i}: ${k} moved only by the scroll: ${el.at(k) - was}`);
+    if (l.v.span() !== span) continue;
+    same++;
+    assert.equal(reads, 1, `tick ${i}: the turns drawn read once in the look, not again once it found the range unchanged`);
+  }
+  assert.ok(same >= 8, `most ticks kept the range: ${same} of 24`);
+  el.querySelectorAll = read;
+  // The screen held by the last tick's look is where the reader is: a turn above growing moves nothing on screen.
+  const k = el.read();
+  const was = el.at(k);
+  const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 50).at(-1);
+  assert.ok(above, "a turn is drawn above the screen");
+  el.turns.find((t) => t.k === above.dataset.k).h += 300;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held still: ${el.at(k) - was}`);
+  l.dispose();
+});
+
+test("looks that find nothing moved never write the scroll", async () => {
+  const el = paneFor(mixed(60));
+  const l = await openedAtEnd(el);
+  for (let i = 0; i < 6; i++) {
+    el.scrollBy(-300);
+    l.v.scrolled();
+    await settle();
+  }
+  const writes = el.writes;
+  for (let i = 0; i < 20; i++) {
+    l.v.scrolled();
+    l.v.measure();
+    l.v.resized();
+  }
+  await settle();
+  assert.equal(el.writes, writes, "asked for twenty times: one look, nothing written");
+  l.dispose();
+});
+
+// --- Inside the turn across the top: the element held, as a browser lays it out ----------------------------------------
+
+/**
+ * A pane whose turns have parts (paragraphs, rows), each an element of its own with a box on screen, kept from one look
+ * to the next until its turn is drawn again (`redraw`): then its parts are new elements and the old ones are gone. A
+ * part marked `moving` turns on itself (a running row's orbiting dot): its box shifts each time it is read, with no
+ * turn moving. The whole thread is drawn (short enough for the list to draw it all).
+ */
+function deepPane(turns, { height = 600 } = {}) {
+  let top = 0;
+  const el = { clientHeight: height, clientWidth: 800, turns, writes: 0, list: null };
+  const tall = (t) => t.parts.reduce((a, p) => a + p.h, 0) + BETWEEN;
+  const made = new Map();
+  const layout = () => {
+    const out = [];
+    let y = 0;
+    for (const t of el.turns) {
+      out.push({ t, y });
+      y += tall(t);
+    }
+    return { out, height: y };
+  };
+  const nodeOf = (t) => {
+    let n = made.get(t.k);
+    if (n && n.gen === t.gen) return n;
+    if (n) for (const c of n.children) c.isConnected = false;
+    n = { dataset: { k: t.k }, gen: t.gen, isConnected: true, children: [] };
+    n.children = t.parts.map((p, i) => {
+      let reads = 0;
+      const c = {
+        isConnected: true,
+        moving: !!p.moving,
+        sticky: !!p.sticky,
+        children: [],
+        getBoundingClientRect: () => {
+          const at = layout().out.find((x) => x.t.k === t.k)?.y ?? 0;
+          let y = at + t.parts.slice(0, i).reduce((a, q) => a + q.h, 0) - top;
+          // Turning on itself: a little higher or lower each time it is read.
+          if (c.moving) y += (reads++ % 2 ? 3 : -3);
+          // Stuck to the top of the screen while its turn is across it (a diff's header): it stays as the thread scrolls.
+          if (c.sticky) y = Math.min(Math.max(y, 0), at + tall(t) - BETWEEN - top - t.parts[i].h);
+          return { top: y, bottom: y + t.parts[i].h, height: t.parts[i].h };
+        },
+      };
+      return c;
+    });
+    Object.defineProperty(n, "offsetTop", { get: () => layout().out.find((x) => x.t.k === t.k).y });
+    Object.defineProperty(n, "offsetHeight", { get: () => tall(t) - BETWEEN });
+    n.getBoundingClientRect = () => ({ top: n.offsetTop - top, bottom: n.offsetTop + n.offsetHeight - top, height: n.offsetHeight });
+    made.set(t.k, n);
+    return n;
+  };
+  Object.defineProperty(el, "scrollHeight", { get: () => layout().height });
+  const clamp = (v) => Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+  Object.defineProperty(el, "scrollTop", {
+    get: () => (top = clamp(top)),
+    set: (v) => {
+      el.writes++;
+      top = clamp(v);
+    },
+  });
+  el.scrollBy = (d) => (top = clamp(top + d));
+  /** The reader scrolls to `y`. */
+  el.scrollToY = (y) => (top = clamp(y));
+  el.getBoundingClientRect = () => ({ top: 0, bottom: el.clientHeight, height: el.clientHeight });
+  el.contains = (n) => !!n && n.isConnected !== false;
+  el.querySelectorAll = () => el.turns.map(nodeOf);
+  el.querySelector = (sel) => el.querySelectorAll().find((n) => n.dataset.k === /data-k="([^"]*)"/.exec(sel)?.[1]) ?? null;
+  el.at = (k) => {
+    const n = el.querySelector(`[data-k="${k}"]`);
+    return n ? n.offsetTop - top : undefined;
+  };
+  /** Turn `t` drawn again with `parts`: new elements at once, the old ones gone from the page. */
+  el.redraw = (t, parts) => {
+    t.gen++;
+    t.parts = parts;
+    nodeOf(t);
+  };
+  /** Where turn `k` starts, in the thread. */
+  el.start = (k) => layout().out.find((x) => x.t.k === k).y;
+  return el;
+}
+
+/** The computed style a browser would give: a moving part is animated and transformed. Put back after each test. */
+function withStyles(run) {
+  const had = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (c) => ({ transform: c.moving ? "rotate(90deg)" : "none", animationName: c.moving ? "orbit" : "none", position: c.sticky ? "sticky" : "static" });
+  return run().finally(() => {
+    if (had) globalThis.getComputedStyle = had;
+    else delete globalThis.getComputedStyle;
+  });
+}
+
+const part = (h, moving = false, sticky = false) => ({ h, moving, sticky });
+
+test("a running row's orbiting dot across the top of the screen is never what holds it: a reply streaming below writes nothing", () =>
+  withStyles(async () => {
+    // A turn that opens with a running row (its orbiting dot, then its label), then the reply streaming after it.
+    const turns = [
+      { k: "m1", gen: 0, parts: [part(60)] },
+      { k: "t2", gen: 0, parts: [part(32, true), part(32), part(400)] },
+      { k: "t3", gen: 0, parts: [part(300)] },
+    ];
+    const el = deepPane(turns);
+    const l = await listOn(el);
+    l.end.set(false);
+    // The top of the screen across the running row's dot.
+    el.scrollToY(el.start("t2") + 10);
+    l.v.scrolled();
+    await settle();
+    assert.ok(el.at("t2") < 0 && el.at("t2") > -32, `the top of the screen is across the running row: ${el.at("t2")}`);
+    const writes = el.writes;
+    const was = el.at("t2");
+    for (let i = 0; i < 12; i++) {
+      turns[2].parts[0].h += 24;
+      l.v.resized();
+      await settle(3);
+    }
+    assert.equal(el.writes, writes, "nothing written while the reply streams below");
+    assert.equal(el.at("t2"), was, "and nothing on screen moved");
+    l.dispose();
+  }));
+
+test("the turn across the top drawn again (its elements new) and taller above the screen's top: the next turn holds the screen", () =>
+  withStyles(async () => {
+    const turns = [
+      { k: "t1", gen: 0, parts: [part(200), part(200), part(200)] },
+      { k: "m2", gen: 0, parts: [part(80)] },
+      { k: "t3", gen: 0, parts: [part(600)] },
+    ];
+    const el = deepPane(turns);
+    const l = await listOn(el);
+    l.end.set(false);
+    // The top of the screen inside t1's last part, m2 on screen below it.
+    el.scrollToY(450);
+    l.v.scrolled();
+    await settle();
+    assert.ok(el.at("t1") < 0 && el.at("m2") > 0, `the top of the screen is inside t1, m2 below it: ${el.at("t1")}, ${el.at("m2")}`);
+    const was = el.at("m2");
+    // t1 drawn again (its words made markdown): new elements, and taller above the screen's top.
+    el.redraw(turns[0], [part(320), part(260), part(200)]);
+    l.v.resized();
+    await settle();
+    assert.ok(Math.abs(el.at("m2") - was) <= 1, `the turn after it held the screen: ${el.at("m2")} vs ${was}`);
+    l.dispose();
+  }));
+
+test("a turn just drawn across the top of the screen, above one already there, may grow: the one below holds the screen", () =>
+  withStyles(async () => {
+    const turns = [
+      { k: "m5", gen: 0, parts: [part(80)] },
+      { k: "t6", gen: 0, parts: [part(400)] },
+    ];
+    const el = deepPane(turns, { height: 400 });
+    const l = await listOn(el);
+    l.end.set(false);
+    el.scrollToY(20);
+    l.v.scrolled();
+    await settle();
+    // An older turn read in above, the screen kept on m5, then the reader scrolls up so the new turn's end is across
+    // the top of the screen, m5 on screen below it.
+    turns.unshift({ k: "t4", gen: 0, parts: [part(150), part(150)] });
+    await l.setTurns([...turns]);
+    el.scrollToY(el.start("m5") - 40);
+    l.v.scrolled();
+    await settle();
+    assert.ok(el.at("t4") < 0 && el.at("m5") > 0, `the new turn across the top, m5 below it: ${el.at("t4")}, ${el.at("m5")}`);
+    const was = el.at("m5");
+    // The new turn grows at its end (its files read in), below the screen's top: m5 stays where it is.
+    turns[0].parts[1].h += 300;
+    l.v.resized();
+    await settle();
+    assert.ok(Math.abs(el.at("m5") - was) <= 1, `the turn below held the screen: ${el.at("m5")} vs ${was}`);
+    l.dispose();
+  }));
+
+test("disposed: a look asked for is never run", async () => {
+  const el = paneFor(mixed(20));
+  const l = await listOn(el);
+  let looked = 0;
+  const q = el.querySelectorAll;
+  el.querySelectorAll = (...a) => (looked++, q(...a));
+  l.v.scrolled();
+  l.dispose();
+  await settle();
+  assert.equal(looked, 0);
+});
+
+// --- The first turn and what is above it: Show earlier, an ask, quiet rows ----------------------------------------------
+
+/**
+ * A long thread whose first turn is a long reply under Show earlier (and an ask, when `head` says so), then quiet rows
+ * (no margin of their own, as the hub's word is drawn): the range's start crossing 0 and 1 is where the list used to go
+ * back and forth for ever, the screen written every frame.
+ */
+function boundaryPane(head) {
+  const turns = mixed(240);
+  turns[0] = { k: "t0", h: 811 };
+  turns[1] = { k: "y1", h: 60, sys: true };
+  turns[2] = { k: "y2", h: 60, sys: true };
+  turns[3] = { k: "t3", h: 420 };
+  turns[4] = { k: "y4", h: 60, sys: true };
+  const el = paneFor(turns);
+  el.head = head;
+  return el;
+}
+
+/** The reader scrolls by `step` once; the turn read moves by the scroll alone, and at rest nothing more is written. */
+async function stepBy(el, l, step, i) {
+  const k = el.middle();
+  const was = el.at(k);
+  const before = el.scrollTop;
+  el.scrollBy(step);
+  const by = before - el.scrollTop;
+  l.v.scrolled();
+  await settle();
+  assert.notEqual(el.at(k), undefined, `step ${i}: the turn read is still drawn: ${k}`);
+  assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `step ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, top ${el.scrollTop})`);
+  const writes = el.writes;
+  for (let j = 0; j < 3; j++) l.v.scrolled();
+  await settle(16);
+  assert.equal(el.writes, writes, `step ${i}: at rest, nothing is written (span ${J(l.v.span())}, top ${el.scrollTop})`);
+  return l.v.span().start;
+}
+
+// Each at the overscan shipped (1.25 screens: 1,000 on this 800 pane, the hysteresis 500) and at 1200, where the first
+// turn is drawn by the time the screen is 900 down. The steps go on to 480 down, and further back down after.
+const OVERSCANS = [
+  { name: "the overscan shipped", overscan: undefined, upTo: 480, steps: 120 },
+  { name: "an overscan of 1200", overscan: 1200, upTo: 900, steps: 80 },
+];
+for (const o of OVERSCANS)
+for (const [what, head] of [
+  ["Show earlier", 32],
+  ["an ask and Show earlier", 32 + 12 + 400],
+]) {
+  test(`scrolled a little at a time across the first turn's edge under ${what}, with quiet rows after it: no back and forth, nothing written at rest (${o.name})`, async () => {
+    const el = boundaryPane(head);
+    const l = await openedAtEnd(el, { overscan: o.overscan });
+    // Up a long way at once, to well below where the first turn is drawn.
+    for (let i = 0; i < 200 && el.scrollTop > 4200; i++) {
+      el.scrollBy(-400);
+      l.v.scrolled();
+      await settle(4);
+    }
+    // At rest there: what the spacer took up on the way is given back.
+    l.v.rested();
+    await settle();
+    assert.ok(l.v.span().start > 1, `the first turns not drawn yet: ${J(l.v.span())}`);
+
+    let starts = [];
+    let grown = false;
+    // Until the screen is `upTo` from the top and the first turn has been drawn: turns guessed shorter than they are
+    // leave the scroll short of the thread's real height above (the spacer holds them as guessed), so more steps.
+    for (let i = 0; i < 600 && (el.scrollTop > o.upTo || !starts.includes(0)); i++) {
+      starts.push(await stepBy(el, l, -40, i));
+      // The first turn, drawn above the screen, grows on its own (its words made markdown): the turn read holds.
+      if (!grown && l.v.span().start === 0 && el.at("t0") !== undefined && el.at("t0") + 900 < 0) {
+        grown = true;
+        const k = el.middle();
+        const was = el.at(k);
+        el.turns[0].h += 37;
+        l.v.resized();
+        await settle();
+        assert.ok(Math.abs(el.at(k) - was) <= 1, `the first turn grew above the screen: ${k} moved ${el.at(k) - was}`);
+      }
+    }
+    assert.ok(starts.includes(0) && starts.some((s) => s > 0), `crossed the edge: ${J(starts)}`);
+    assert.ok(grown, "the first turn grew above the screen");
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i] <= starts[i - 1], `up, the range only goes up: ${J(starts)}`);
+
+    starts = [];
+    for (let i = 0; i < o.steps; i++) starts.push(await stepBy(el, l, 40, i));
+    assert.ok(starts.includes(0) && starts.some((s) => s > 0), `crossed the edge going down: ${J(starts)}`);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i] >= starts[i - 1], `down, the range only goes down: ${J(starts)}`);
+
+    // Every turn here measured and the first turn's surroundings read: crossing the edge again writes nothing at all.
+    const writes = el.writes;
+    starts = [];
+    for (let i = 0; i < o.steps; i++) starts.push(await stepBy(el, l, -40, i));
+    for (let i = 0; i < o.steps; i++) starts.push(await stepBy(el, l, 40, i));
+    assert.ok(starts.includes(0) && starts.some((s) => s > 0), `crossed the edge again: ${J(starts)}`);
+    assert.equal(el.writes, writes, "the first turn drawn or let go of moves nothing: no write");
+    l.dispose();
+  });
+}
+
+test("the spacer above is as tall as the turns it stands for and what is above the first, less what the first turn drawn has before it", async () => {
+  const el = boundaryPane(32);
+  const l = await openedAtEnd(el);
+  // Up to the top, a turn at a time, so the first turn and what is above it are read.
+  for (let i = 0; i < 400 && el.scrollTop > 0; i++) {
+    el.scrollBy(-300);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  assert.equal(l.v.span().start, 0);
+  // Where each of the first turns is with every turn above drawn.
+  const full = Object.fromEntries(el.querySelectorAll().slice(0, 5).map((n) => [n.dataset.k, n.offsetTop]));
+  assert.equal(full.t0, 32 + 12 + 8, "Show earlier, the gap and the reply's margin above the first turn");
+  // Down until each is the first drawn: it is where it was.
+  for (let i = 0; i < 400 && l.v.span().start < 4; i++) {
+    el.scrollBy(40);
+    l.v.scrolled();
+    await settle(4);
+    const s = l.v.span();
+    const k = el.turns[s.start].k;
+    if (s.start > 0 && k in full) assert.equal(el.querySelector(`[data-k="${k}"]`).offsetTop, full[k], `${k}, first drawn after the spacer (${J(s)})`);
+  }
+  l.dispose();
+});
+
+test("a diff's sticky header across the top of the screen is never what holds it: a turn above growing keeps what is read in place", () =>
+  withStyles(async () => {
+    const turns = [
+      { k: "t1", gen: 0, parts: [part(300)] },
+      // A reply with a diff: its header sticks to the top of the screen while its lines scroll under it.
+      { k: "t2", gen: 0, parts: [part(40, false, true), part(600), part(600)] },
+      { k: "t3", gen: 0, parts: [part(300)] },
+    ];
+    const el = deepPane(turns);
+    const l = await listOn(el);
+    l.end.set(false);
+    el.scrollToY(el.start("t2") + 200);
+    l.v.scrolled();
+    await settle();
+    const k = "t2";
+    const was = el.at(k);
+    // The turn above grows (its code highlighted).
+    turns[0].parts[0].h += 120;
+    l.v.resized();
+    await settle();
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `what is read held: ${el.at(k)} vs ${was}`);
+    l.dispose();
+  }));
+
+test("a pane read another height each time (the range it calls for going back and forth) stops asking for frames", async () => {
+  const el = paneFor(mixed(120));
+  const l = await openedAtEnd(el);
+  for (let i = 0; i < 10; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  // 800 tall, then 2800, then 800 again, read by read: no range ever holds.
+  let reads = 0;
+  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => (reads++ % 2 ? 2800 : 800) });
+  l.v.scrolled();
+  await settle(60);
+  const after = reads;
+  await settle(60);
+  assert.equal(reads, after, `looks stopped on their own (${reads} reads)`);
+  l.dispose();
+});
+
+for (const o of OVERSCANS)
+test(`a spacer drawn otherwise than the list says (no room for what is above the first turn) never sends it back and forth (${o.name})`, async () => {
+  const el = boundaryPane(32 + 12 + 400);
+  el.oldSpacer = true;
+  const l = await openedAtEnd(el, { overscan: o.overscan });
+  for (let i = 0; i < 200 && el.scrollTop > 4200; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  const starts = [];
+  for (let i = 0; i < 200 && el.scrollTop > o.upTo; i++) starts.push(await stepBy(el, l, -40, i));
+  assert.ok(starts.includes(0) && starts.some((s) => s > 0), `crossed the edge: ${J(starts)}`);
+  l.dispose();
+});
+
+// --- Read as the page has it: the spacer before the first turn, padding at the top; and what a cycle held may still do --
+
+/** The computed style a browser gives the pane (`paddingTop`) and the rest (nothing moving). Put back after the test. */
+function withPadding(el, run) {
+  const had = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (c) => (c === el ? { paddingTop: `${el.padTop}px` } : { transform: "none", animationName: "none", position: "static" });
+  return run().finally(() => {
+    if (had) globalThis.getComputedStyle = had;
+    else delete globalThis.getComputedStyle;
+  });
+}
+
+test("what the first turn drawn has before it is read from the spacer before it, padding at the top: a quiet row's 12, a reply's 20", () => {
+  const el = boundaryPane(32);
+  el.padTop = 10;
+  return withPadding(el, async () => {
+    const l = await openedAtEnd(el);
+    for (let i = 0; i < 400 && el.scrollTop > 0; i++) {
+      el.scrollBy(-300);
+      l.v.scrolled();
+      await settle(4);
+    }
+    await settle();
+    assert.equal(l.v.span().start, 0);
+    const full = Object.fromEntries(el.querySelectorAll().slice(0, 5).map((n) => [n.dataset.k, n.offsetTop]));
+    assert.equal(full.t0, 10 + 32 + 12 + 8, "the padding, Show earlier, the gap and the reply's margin above the first turn");
+    const reads = el.spacerReads;
+    const firsts = new Set();
+    // Down until each of the first turns has been the first drawn: it is where it was with every turn above drawn.
+    for (let i = 0; i < 400 && l.v.span().start < 4; i++) {
+      el.scrollBy(40);
+      l.v.scrolled();
+      await settle(4);
+      const s = l.v.span();
+      const k = el.turns[s.start].k;
+      if (s.start > 0 && k in full) {
+        firsts.add(k);
+        assert.equal(el.querySelector(`[data-k="${k}"]`).offsetTop, full[k], `${k}, first drawn after the spacer (${J(s)})`);
+      }
+    }
+    assert.ok(firsts.has("y1") && firsts.has("t3"), `a quiet row and a reply each drawn first: ${J([...firsts])}`);
+    assert.ok(el.spacerReads > reads, "read from the spacer before the first turn, as in the page");
+    // Learned: up across the first turn and down again writes nothing.
+    const writes = el.writes;
+    for (let i = 0; i < 60; i++) await stepBy(el, l, -40, i);
+    for (let i = 0; i < 60; i++) await stepBy(el, l, 40, i);
+    assert.equal(el.writes, writes, "nothing written once learned");
+    l.dispose();
+  });
+});
+
+for (const at of [800, 2800]) {
+  test(`held after going back and forth on its own (the pane come to rest ${at} tall), turns folded below the screen are still drawn in`, async () => {
+    const el = paneFor(mixed(120));
+    const l = await openedAtEnd(el);
+    // Well up from the end: turns below the range are left to draw in.
+    for (let i = 0; i < 40; i++) {
+      el.scrollBy(-400);
+      l.v.scrolled();
+      await settle(4);
+    }
+    await settle();
+    // The range made to go back and forth until it is held (a pane read 800 tall, then 2800, then 800 again).
+    let reads = 0;
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => (reads++ % 2 ? 2800 : 800) });
+    l.v.scrolled();
+    await settle(60);
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => at });
+    assert.ok(l.v.span().end < el.turns.length - 5, `turns below the range: ${J(l.v.span())}`);
+    // A long run below the top of the screen folded into a row, with no scroll of the reader's.
+    const top = el.scrollTop;
+    const k = el.read();
+    for (const n of el.querySelectorAll()) if (n.offsetTop > top + 100) el.turns.find((t) => t.k === n.dataset.k).h = 60;
+    l.v.resized();
+    await settle();
+    assert.equal(el.read(), k, "the turn read is still the one at the top");
+    const last = el.querySelectorAll().at(-1);
+    const s = l.v.span();
+    assert.ok(s.end === el.turns.length || last.offsetTop + last.offsetHeight >= el.scrollTop + el.clientHeight, `the turns drawn still reach the bottom of the screen: ${J({ s, last: last.offsetTop + last.offsetHeight, bottom: el.scrollTop + el.clientHeight })}`);
+    l.dispose();
+  });
+}
+
+test("older turns read in above, again and again with no scroll of the reader's, never hold the range: turns far above are let go of", async () => {
+  const el = paneFor(mixed(120));
+  // Laid out for an overscan of 1200: several turns drawn above the screen.
+  const l = await openedAtEnd(el, { overscan: 1200 });
+  for (let i = 0; i < 10; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(4);
+  }
+  await settle();
+  // Older turns come in above, one at a time, each moving every index by one.
+  for (let i = 0; i < 12; i++) await l.setTurns([{ k: `o${i}`, h: [60, 420, 900][i % 3] }, ...el.turns]);
+  const k = el.read();
+  const was = el.at(k);
+  const start = l.v.span().start;
+  // The last turn wholly above the screen grows far taller (its code highlighted): the turns drawn before it are now
+  // far above the screen.
+  const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 50).at(-1);
+  assert.ok(above && above.dataset.k !== el.turns[start].k, "a turn drawn above the screen, after the first drawn");
+  el.turns.find((t) => t.k === above.dataset.k).h += 9000;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held: ${el.at(k)} vs ${was}`);
+  assert.ok(l.v.span().start > start, `let go of what is now far above, as before anything was read in: ${start} → ${l.v.span().start}`);
+  l.dispose();
+});
+
+/**
+ * The pane with every layout read counted: how tall it is, and where a turn (or a box in it) is on screen. Each drawn
+ * turn has one box inside, as a paragraph is, so a walk for the element at the top of the screen has one to look at.
+ */
+function counting(el) {
+  const reads = { height: 0, rect: 0 };
+  const tall = Object.getOwnPropertyDescriptor(el, "scrollHeight");
+  Object.defineProperty(el, "scrollHeight", { get: () => (reads.height++, tall.get()) });
+  el.getBoundingClientRect = () => (reads.rect++, { top: 0, bottom: el.clientHeight, height: el.clientHeight });
+  const rect = (n, top, h) => () => (reads.rect++, { top: top - el.scrollTop, bottom: top + h - el.scrollTop, height: h });
+  const boxed = (n) => {
+    if (!n) return n;
+    n.getBoundingClientRect = rect(n, n.offsetTop, n.offsetHeight);
+    const p = { getBoundingClientRect: rect(null, n.offsetTop, n.offsetHeight), children: [] };
+    n.children = [p];
+    return n;
+  };
+  const all = el.querySelectorAll;
+  const one = el.querySelector;
+  el.querySelectorAll = (sel) => all(sel).map(boxed);
+  el.querySelector = (sel) => boxed(one(sel));
+  return reads;
+}
+
+test("following the end as a reply streams in, nothing is laid out where the pieces are set, and no turn's place or style is looked for", async () => {
+  const el = paneFor(mixed(400));
+  const reads = counting(el);
+  const l = await listOn(el);
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  const gap = () => el.scrollHeight - el.clientHeight - el.scrollTop;
+  assert.ok(gap() <= 1, `opened at its end: ${gap()}`);
+  const real = globalThis.getComputedStyle;
+  let styles = 0;
+  globalThis.getComputedStyle = () => (styles++, { transform: "none", animationName: "none" });
+  try {
+    reads.rect = 0;
+    let sync = 0;
+    const last = el.turns.at(-1);
+    for (let i = 0; i < 60; i++) {
+      // A piece streamed in: the reply grows at the end.
+      last.h += 24;
+      const h = reads.height;
+      l.put([...el.turns]);
+      sync += reads.height - h;
+      // Pieces come faster than frames: a frame every third piece.
+      if (i % 3 === 2) await settle(2);
+    }
+    await settle();
+    assert.equal(sync, 0, "how tall the pane is, never read where a piece is set (it is laid out once a frame)");
+    assert.equal(reads.rect, 0, "no turn's place on screen read while following the end");
+    assert.equal(styles, 0, "no computed style read while following the end");
+    assert.ok(gap() <= 1, `still at the end: ${gap()}`);
+
+    // Let go of (the reader scrolled up): what is at the top of the screen is held again, and held in place as the
+    // reply goes on streaming below.
+    l.end.set(false);
+    el.scrollBy(-1500);
+    l.v.scrolled();
+    await settle();
+    assert.ok(reads.rect > 0, "scrolled up, the turn at the top of the screen is found again");
+    const k = el.read();
+    const was = el.at(k);
+    for (let i = 0; i < 10; i++) {
+      last.h += 24;
+      l.put([...el.turns]);
+      await settle(2);
+    }
+    await settle();
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read stayed where it was: ${el.at(k) - was}`);
+    assert.ok(gap() > 1000, "not pulled back to the end");
+  } finally {
+    if (real) globalThis.getComputedStyle = real;
+    else delete globalThis.getComputedStyle;
+    l.dispose();
+  }
+});
+
+test("reading above a live reply: measure a burst once it can paint, but settle a changed turn immediately", async () => {
+  const el = paneFor([{ k: "ask", h: 180 }, { k: "reply", h: 2400 }]);
+  const l = await listOn(el, { streaming: () => true });
+  try {
+    l.end.set(false);
+    el.scrollBy(-500);
+    l.v.capture();
+    await settle();
+    const where = el.at("reply");
+    const height = el.clientHeight;
+    let reads = 0;
+    Object.defineProperty(el, "clientHeight", { get: () => (reads++, height), configurable: true });
+    for (let i = 0; i < 20; i++) {
+      l.put([el.turns[0], { k: "reply", h: 2400 + i * 8 }]);
+      await Promise.resolve();
+    }
+    assert.equal(reads, 0, "no forced layout between pieces");
+    await settle();
+    assert.ok(reads > 0, "the next frame measures the reply");
+    assert.equal(el.at("reply"), where, "the reader's line stayed put");
+    l.put([{ k: "earlier", h: 300 }, el.turns[1]]);
+    assert.equal(el.at("reply"), where, "the changed row above is accounted for before the next frame");
+  } finally {
+    l.dispose();
+  }
+});
+
+test("reading near the top while a turn far below, never drawn, streams: its growing guess (the spacer below) forces no layout", async () => {
+  const turns = Array.from({ length: 40 }, (_, i) => ({ k: `t${i}`, h: 300 }));
+  const el = paneFor(turns);
+  const est = new Map(turns.map((t) => [t.k, 300]));
+  const l = await listOn(el, { atEnd: false, streaming: () => true, estimateItem: (t) => est.get(t.k) ?? 300 });
+  try {
+    el.scrollBy(200);
+    l.v.scrolled();
+    await settle();
+    l.v.capture();
+    await settle();
+    assert.ok(l.v.span().end < 40, `the last turn is not drawn: ${JSON.stringify(l.v.span())}`);
+    const below = l.v.span().below;
+    const height = el.clientHeight;
+    let reads = 0;
+    Object.defineProperty(el, "clientHeight", { get: () => (reads++, height), configurable: true });
+    for (let i = 1; i <= 20; i++) {
+      est.set("t39", 300 + i * 40);
+      l.put([...el.turns.slice(0, 39), { k: "t39", h: 300 + i * 40 }]);
+      await Promise.resolve();
+    }
+    assert.ok(l.v.span().below > below, `the spacer below grew with the guess: ${below} -> ${l.v.span().below}`);
+    assert.equal(reads, 0, "no forced layout between pieces");
+  } finally {
+    l.dispose();
+  }
+});
+
+test("reading above a reply that is not streaming: every update is settled at once", async () => {
+  const el = paneFor([{ k: "ask", h: 180 }, { k: "reply", h: 2400 }]);
+  const l = await listOn(el, { streaming: () => false });
+  try {
+    l.end.set(false);
+    el.scrollBy(-500);
+    l.v.capture();
+    await settle();
+    const height = el.clientHeight;
+    let reads = 0;
+    Object.defineProperty(el, "clientHeight", { get: () => (reads++, height), configurable: true });
+    l.put([el.turns[0], { k: "reply", h: 2408 }]);
+    assert.ok(reads > 0, "settled in the effect, not deferred");
+  } finally {
+    l.dispose();
+  }
+});
+
+test("let go of after many turns streamed in at the end (no look between): the next piece keeps the turns on screen drawn", async () => {
+  for (const [n, h] of [
+    [24, 120],
+    [20, 260],
+    [3, 900],
+  ]) {
+    const el = paneFor(mixed(400));
+    const reads = counting(el);
+    const l = await listOn(el);
+    for (let i = 0; i < 6; i++) {
+      el.scrollTop = el.scrollHeight;
+      l.v.scrolled();
+      await settle();
+    }
+    const real = globalThis.getComputedStyle;
+    let styles = 0;
+    globalThis.getComputedStyle = () => (styles++, { transform: "none", animationName: "none" });
+    try {
+      reads.rect = 0;
+      // New turns stream in at the end, a frame between each, followed to the end.
+      for (let i = 0; i < n; i++) {
+        l.put([...el.turns, { k: `new${i}`, h }]);
+        await settle(2);
+        el.scrollTop = el.scrollHeight;
+        l.v.scrolled();
+        await settle(2);
+      }
+      await settle();
+      assert.equal(reads.rect, 0, `${n}x${h}: no turn's place read while following`);
+      assert.equal(styles, 0, `${n}x${h}: no computed style read while following`);
+      const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+      assert.ok(gap <= 1, `${n}x${h}: at the end: ${gap}`);
+      const k = el.read();
+      const newest = el.turns.at(-1).k;
+      // The reader's hand goes on it (a press, a key up) and a piece lands before the next frame's look.
+      l.hand.set(true);
+      el.turns.at(-1).h += 12;
+      l.put([...el.turns]);
+      assert.notEqual(el.at(k), undefined, `${n}x${h}: the turn read (${k}) is still drawn: ${J(l.v.span())}`);
+      assert.notEqual(el.at(newest), undefined, `${n}x${h}: the newest turn is still drawn`);
+    } finally {
+      if (real) globalThis.getComputedStyle = real;
+      else delete globalThis.getComputedStyle;
+      l.dispose();
+    }
+  }
+});
+
+// --- Opening a long thread of short turns, and the screen held by halves ----------------------------------------------
+
+/** `n` short turns, as a run of quick messages has them, each `h` tall. */
+const short = (n, h = 50) => Array.from({ length: n }, (_, i) => ({ k: `s${i}`, h }));
+
+/** Every look a list runs while `run` goes on, and how many passes each made (the turns drawn read once a pass). */
+async function looksDuring(el, run) {
+  const raf = globalThis.requestAnimationFrame;
+  const q = el.querySelectorAll;
+  const looks = [];
+  let inLook = false;
+  globalThis.requestAnimationFrame = (f) =>
+    raf(() => {
+      inLook = true;
+      looks.push(0);
+      try {
+        f(performance.now());
+      } finally {
+        inLook = false;
+      }
+    });
+  el.querySelectorAll = (...a) => {
+    if (inLook) looks[looks.length - 1]++;
+    return q(...a);
+  };
+  try {
+    return { out: await run(), looks };
+  } finally {
+    globalThis.requestAnimationFrame = raf;
+    el.querySelectorAll = q;
+  }
+}
+
+test("2,000 short turns opened at their end: the screen and a little more drawn, in one look of no more than two passes", async () => {
+  const el = paneFor(short(2000));
+  const { out: l, looks } = await looksDuring(el, () => listOn(el));
+  el.scrollTop = el.scrollHeight;
+  const s = l.v.span();
+  const drawn = s.end - s.start;
+  assert.equal(s.end, 2000, "held at the end");
+  // The screen (800), the overscan (1,000: 1.25 screens) and, following the end, a screen more (900 at least) of 50-tall
+  // turns.
+  assert.ok(drawn >= Math.ceil(800 / 50) && drawn <= Math.ceil((800 + 1000 + 900) / 50) + 2, `turns drawn: ${drawn} (${J(s)})`);
+  assert.ok(el.querySelector(`[data-k="s${s.start}"]`).offsetTop <= el.scrollTop, "the whole screen is drawn");
+  // One look puts it there: its first read, then a pass for the turns guessed (learned 50 tall) and none after.
+  assert.equal(looks.length, 1, `looks: ${J(looks)}`);
+  assert.ok(looks[0] <= 3, `passes in the look: ${J(looks)}`);
+  // Every turn above, not measured, is taken to be as tall as the ones measured.
+  assert.equal(s.above, s.start * 50, `the turns above guessed as measured: ${J(s)}`);
+
+  // A caller's own overscan still holds.
+  const wide = paneFor(short(2000));
+  const w = await listOn(wide, { overscan: 1200 });
+  const ws = w.v.span();
+  assert.ok(ws.end - ws.start >= Math.ceil((800 + 1200) / 50), `overscan said: ${J(ws)}`);
+  w.dispose();
+  l.dispose();
+});
+
+test("the guess learned on open is learned once: scrolled up through taller turns, or another width, it is kept", async () => {
+  // Long replies far up, a run of short messages at the end.
+  const turns = [...Array.from({ length: 300 }, (_, i) => ({ k: `r${i}`, h: 300 })), ...short(200)];
+  const el = paneFor(turns);
+  const l = await openedAtEnd(el);
+  assert.equal(l.v.guessed(), 50, "learned from the short turns at the end");
+  let steps = 0;
+  for (let i = 0; i < 400 && el.scrollTop > 0; i++, steps++) {
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    el.scrollBy(-600);
+    const by = before - el.scrollTop;
+    l.v.scrolled();
+    await settle();
+    assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `up, step ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by}`);
+    assert.equal(l.v.guessed(), 50, `step ${i}: the guess is kept while scrolled up`);
+  }
+  assert.ok(steps > 100, `scrolled up through the long replies: ${steps}`);
+  // Another width while scrolled up (every height forgotten and measured again): still kept.
+  el.scrollBy(4000);
+  el.clientWidth = 640;
+  l.v.resized();
+  await settle();
+  assert.equal(l.v.guessed(), 50, "another width, scrolled up");
+  // Back at the end and following it, another width again: still kept.
+  l.end.set(true);
+  el.scrollTop = el.scrollHeight;
+  l.v.scrolled();
+  await settle();
+  el.clientWidth = 800;
+  l.v.resized();
+  await settle();
+  assert.equal(l.v.guessed(), 50, "another width at the end");
+  l.dispose();
+
+  // Opened scrolled up, or at the end with the reader's hand on it: nothing is learned.
+  const up = paneFor(short(2000));
+  const u = await listOn(up, { atEnd: false });
+  assert.equal(u.v.guessed(), 180, "opened scrolled up");
+  u.dispose();
+  const held = paneFor(short(2000));
+  const h = await listOn(held, { follow: () => false });
+  assert.equal(h.v.guessed(), 180, "opened at the end, not followed");
+  h.dispose();
+  // A guess said by the caller is kept.
+  const said = paneFor(short(2000));
+  const sl = await listOn(said, { estimate: 120 });
+  assert.equal(sl.v.guessed(), 120, "the caller's guess kept");
+  sl.dispose();
+});
+
+test("the screen's top at a turn's top (none across it): the turn holds the screen, and no box inside it is read", () =>
+  withStyles(async () => {
+    const turns = [
+      { k: "t1", gen: 0, parts: [part(300)] },
+      { k: "t2", gen: 0, parts: [part(200), part(200)] },
+      { k: "t3", gen: 0, parts: [part(600)] },
+    ];
+    const el = deepPane(turns);
+    const l = await listOn(el);
+    l.end.set(false);
+    el.scrollToY(el.start("t2"));
+    l.v.scrolled();
+    await settle();
+    // Every box inside t2 counted from here.
+    const t2 = el.querySelector('[data-k="t2"]');
+    let inner = 0;
+    for (const c of t2.children) {
+      const r = c.getBoundingClientRect;
+      c.getBoundingClientRect = () => (inner++, r());
+    }
+    const was = el.at("t2");
+    assert.equal(was, 0, "the top of the screen at t2's top");
+    turns[0].parts[0].h += 140;
+    l.v.resized();
+    await settle();
+    assert.ok(Math.abs(el.at("t2") - was) <= 1, `t2 held: ${el.at("t2")} vs ${was}`);
+    assert.equal(inner, 0, "no box inside a turn that is not across the top of the screen is read");
+    l.dispose();
+  }));
+
+test("the turn read is found by halves among many drawn: the same turn a scan from the top finds, held as a turn above grows", async () => {
+  // A wide overscan draws many turns of mixed heights; the reader stops at many places among them.
+  const el = paneFor(mixed(600));
+  const l = await openedAtEnd(el, { overscan: 2400 });
+  let held = 0;
+  for (let i = 0; i < 40; i++) {
+    el.scrollBy(-(137 + 53 * (i % 7)));
+    l.v.scrolled();
+    await settle();
+    const k = el.read();
+    assert.notEqual(k, undefined, "a turn at the top of the screen");
+    const was = el.at(k);
+    // A turn drawn above the screen grows: the turn read stays where it is.
+    const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop).at(-1);
+    if (!above) continue;
+    el.turns.find((t) => t.k === above.dataset.k).h += 40;
+    l.v.resized();
+    await settle();
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `step ${i}: ${k} held (${el.at(k)} vs ${was})`);
+    held++;
+  }
+  assert.ok(held > 30, `a turn above the screen grew at most stops: ${held}`);
+  l.dispose();
+});
+
+// --- Let go of the end, and every height read told (thread/follow.ts `stuck` and `lowest`) ---------------------------
+
+test("let go of the end just now (capture): a turn above redrawn taller and a piece streamed in before the next look never move the turn read; nothing is read while following", async () => {
+  // Turns of one height: the overscan above the screen always holds turns drawn above the one read.
+  const el = paneFor(Array.from({ length: 400 }, (_, i) => ({ k: `t${i}`, h: 150 })));
+  const reads = counting(el);
+  const l = await listOn(el);
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  const last = el.turns.at(-1);
+  for (let i = 0; i < 6; i++) {
+    last.h += 24;
+    l.put([...el.turns]);
+    await settle(2);
+  }
+  await settle();
+  const gap = () => el.scrollHeight - el.clientHeight - el.scrollTop;
+  try {
+    assert.ok(gap() <= 1, `following the end: ${gap()}`);
+    // Asked while it still follows the end: nothing read, nothing held.
+    reads.height = 0;
+    reads.rect = 0;
+    l.v.capture();
+    assert.deepEqual({ height: reads.height, rect: reads.rect }, { height: 0, rect: 0 }, "nothing read while following");
+
+    // The reader scrolls up and the end is let go of: held at once, and the range found from where the screen is now,
+    // drawn before any look (the page brought up to date, no frame yet).
+    el.scrollBy(-900);
+    l.end.set(false);
+    const k0 = el.read();
+    const was0 = el.at(k0);
+    l.v.capture();
+    solid.flush();
+    assert.ok(Math.abs(el.at(k0) - was0) <= 1, `the range found from the screen moved nothing: ${el.at(k0) - was0}`);
+    const k = el.read();
+    const was = el.at(k);
+    const ki = el.turns.findIndex((t) => t.k === k);
+    // A turn drawn above the screen redrawn taller, and a piece streamed in at the end, both before the next look.
+    const first = el.querySelectorAll()[0].dataset.k;
+    const fi = el.turns.findIndex((t) => t.k === first);
+    assert.ok(fi >= 0 && fi < ki, `a turn drawn above the one read: ${first} above ${k}`);
+    el.turns[fi].h += 200;
+    last.h += 24;
+    l.put([...el.turns]);
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held in the same frame: ${el.at(k) - was}`);
+    await settle();
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held once looked at: ${el.at(k) - was}`);
+    assert.ok(gap() >= 900 - 1, `not pulled back to the end: ${gap()}`);
+  } finally {
+    l.dispose();
+  }
+});
+
+test("every height the list reads is told (onMeasure), never read for it: a turn shorter for a frame is seen, and following reads no more", async () => {
+  // The same stream followed twice, told and not: as many reads either way.
+  const run = async (told) => {
+    const el = paneFor(mixed(400));
+    const reads = counting(el);
+    const l = await listOn(el, told ? { onMeasure: (h) => told.push(h) } : {});
+    for (let i = 0; i < 6; i++) {
+      el.scrollTop = el.scrollHeight;
+      l.v.scrolled();
+      await settle();
+    }
+    try {
+      reads.height = 0;
+      if (told) told.length = 0;
+      // The live line folded into the run of work before it (shorter for a frame), then grown back past where it was.
+      const last = el.turns.at(-1);
+      const base = last.h;
+      last.h = base - 200;
+      l.put([...el.turns]);
+      await settle(2);
+      const low = told?.length ? Math.min(...told) : Infinity;
+      last.h = base + 200;
+      l.put([...el.turns]);
+      await settle();
+      const n = reads.height;
+      return { n, low, high: el.scrollHeight };
+    } finally {
+      l.dispose();
+    }
+  };
+  const told = [];
+  const a = await run(told);
+  const b = await run(null);
+  assert.ok(told.length > 0, "told while following");
+  assert.equal(a.n, b.n, `no read made to tell it: ${a.n} told, ${b.n} not`);
+  assert.ok(a.low <= a.high - 300, `the shorter moment seen: ${a.low} against ${a.high}`);
+});
+
+// --- A fling up through a long thread: the spacer takes up what moves, the scroll is the reader's alone ----------------
+
+/** The pane's sizes a fling is tried at: a phone, a tablet, a desktop (turns wrap taller as the pane narrows). */
+const SCREENS = [
+  { name: "phone", width: 390, height: 844 },
+  { name: "tablet", width: 834, height: 1194 },
+  { name: "desktop", width: 1440, height: 900 },
+];
+
+/** Each turn's estimate as a caller's `estimateItem` gives it: its real height at this width, erring 8% tall. */
+const estimator = (el) => (item) => {
+  const t = el.turns.find((x) => x.k === item.k);
+  return Math.round(Math.round(t.h * (800 / el.clientWidth)) * 1.08);
+};
+
+for (const sc of SCREENS) {
+  test(`a fast fling up through turns never measured (${sc.name} ${sc.width}x${sc.height}): never a write while turns are above the range, the turn read moves by the scroll alone, and the first turn arrives with nothing above it`, async () => {
+    const el = paneFor(mixed(300), { width: sc.width, height: sc.height });
+    const l = await openedAtEnd(el, { estimateItem: estimator(el) });
+    assert.ok(l.v.span().start > 100, `only the end drawn: ${J(l.v.span())}`);
+    // A fling: a scroll every frame, far each at first and less as it slows, each frame looked at once.
+    let writesAbove = 0;
+    let firstAbove = null;
+    let starts = [l.v.span().start];
+    let v = 260;
+    for (let i = 0; i < 20000 && el.scrollTop > 0; i++) {
+      const k = el.middle();
+      const was = el.at(k);
+      const before = el.scrollTop;
+      const w0 = el.writes;
+      const start0 = l.v.span().start;
+      el.scrollBy(-Math.max(80, Math.round(v)));
+      v *= 0.998;
+      const by = before - el.scrollTop;
+      l.v.scrolled();
+      await settle(2);
+      if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+        writesAbove += el.writes - w0;
+        firstAbove ??= { frame: i, writes: el.log.slice(w0), top: el.scrollTop };
+      }
+      assert.notEqual(el.at(k), undefined, `frame ${i}: the turn read is still drawn: ${k}`);
+      assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `frame ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, bias ${l.v.bias()})`);
+      starts.push(l.v.span().start);
+    }
+    assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i] <= starts[i - 1], `the range never moves back down mid-fling: ${starts.slice(Math.max(0, i - 3), i + 2)}`);
+    // At the top: the first turn drawn, at the top of the thread, and nothing held in a spacer.
+    await settle();
+    assert.equal(l.v.span().start, 0);
+    assert.equal(el.scrollTop, 0);
+    assert.equal(el.at("t0"), 0, "the first turn at the very top: no blank above it");
+    assert.equal(l.v.bias(), 0);
+    l.dispose();
+  });
+
+  test(`a fling stopped mid-thread (${sc.name}): what the spacer took up is given back once still, with one write and nothing on screen moving; not while a hand is on it`, async () => {
+    const el = paneFor(mixed(300), { width: sc.width, height: sc.height });
+    let hand = false;
+    // Turns guessed short (no estimate): the spacer takes up a good deal.
+    const l = await openedAtEnd(el, { estimate: 120, idleMs: 30, hand: () => hand });
+    // A finger on it as it is dragged up: nothing given back meanwhile, however slow the run.
+    hand = true;
+    // Well past the turns measured as it opened (drawn at the end, beyond the screen): into turns never measured.
+    for (let i = 0; i < 60; i++) {
+      el.scrollBy(-400);
+      l.v.scrolled();
+      await settle(2);
+    }
+    await settle();
+    assert.ok(l.v.span().start > 0, `turns above the range: ${J(l.v.span())}`);
+    assert.notEqual(l.v.bias(), 0, `the spacer took something up: ${J({ span: l.v.span(), top: el.scrollTop, writes: el.log.slice(-4) })}`);
+    const k = el.read();
+    const was = el.at(k);
+    const writes = el.writes;
+    // The finger resting on it: nothing given back, however long still.
+    l.v.scrolled();
+    l.v.rested();
+    await new Promise((r) => setTimeout(r, 120));
+    await settle();
+    assert.equal(el.writes, writes, "not with a hand on it");
+    assert.notEqual(l.v.bias(), 0);
+    hand = false;
+    await new Promise((r) => setTimeout(r, 120));
+    await settle();
+    assert.equal(l.v.bias(), 0, "given back once still");
+    assert.equal(el.writes, writes + 1, "with one write");
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held: ${el.at(k) - was}`);
+    // The spacer drawn as tall as the turns above it, less what the first one drawn has before it.
+    const s = l.v.span();
+    assert.equal(s.spacer, Math.round(s.above - BETWEEN), `the spacer as the turns above: ${J(s)}`);
+    l.dispose();
+  });
+}
+
+test("a turn above the screen growing by more than the spacer holds: the scroll put back instead, and what the spacer held given back with it", async () => {
+  const el = paneFor(mixed(120));
+  const l = await openedAtEnd(el);
+  for (let i = 0; i < 12; i++) {
+    el.scrollBy(-300);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  const s = l.v.span();
+  assert.ok(s.start > 0, `turns above the range: ${J(s)}`);
+  const k = el.read();
+  const was = el.at(k);
+  const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 50).at(-1);
+  assert.ok(above, "a turn drawn above the screen");
+  const writes = el.writes;
+  // Taller by more than the whole spacer: it cannot take it up.
+  el.turns.find((t) => t.k === above.dataset.k).h += s.spacer + 2000;
+  l.v.resized();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `put back before the frame is drawn: ${el.at(k) - was}`);
+  assert.equal(el.writes, writes + 1, "by one write");
+  assert.equal(l.v.bias(), 0);
+  await settle();
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `held once measured: ${el.at(k) - was}`);
+  l.dispose();
+});
+
+test("older turns read in above while turns are above the range (Show earlier, or on their own): the turn read holds", async () => {
+  const el = paneFor(mixed(120));
+  const l = await openedAtEnd(el, { estimateItem: estimator(el) });
+  for (let i = 0; i < 20; i++) {
+    el.scrollBy(-300);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  assert.ok(l.v.span().start > 0);
+  const k = el.read();
+  const was = el.at(k);
+  for (let i = 0; i < 6; i++) {
+    await l.setTurns([{ k: `o${i}`, h: [60, 420, 900][i % 3] }, ...el.turns]);
+    assert.ok(Math.abs(el.at(k) - was) <= 1, `read in ${i + 1}: the turn read held: ${el.at(k) - was}`);
+  }
+  // Scrolled on up to the top through them: arrives at the first with nothing above it.
+  for (let i = 0; i < 2000 && el.scrollTop > 0; i++) {
+    el.scrollBy(-150);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  assert.equal(l.v.span().start, 0);
+  assert.equal(el.at(el.turns[0].k), 0);
+  l.dispose();
+});
+
+test("the overscan grows with the screen unless the caller says it: a tall pane draws more than a short one", async () => {
+  const shortPane = paneFor(short(2000), { height: 600 });
+  const tallPane = paneFor(short(2000), { height: 1600 });
+  const a = await listOn(shortPane);
+  const b = await listOn(tallPane);
+  const da = a.v.span().end - a.v.span().start;
+  const db = b.v.span().end - b.v.span().start;
+  // Held at the end: 600 + 900 (the least) and 1600 + 2000 (1.25 screens), of 50-tall turns, and a screen more each
+  // (900 at least).
+  assert.ok(da >= Math.ceil(2400 / 50) - 1 && da <= Math.ceil(2400 / 50) + 2, `short pane: ${da}`);
+  assert.ok(db >= Math.ceil(5200 / 50) - 1 && db <= Math.ceil(5200 / 50) + 2, `tall pane: ${db}`);
+  a.dispose();
+  b.dispose();
+});
+
+test("turns estimated half as tall as they are: the scale is learned as the thread opens at its end, and a fling up to the first turn never writes the scroll while turns are above the range", async () => {
+  const el = paneFor(mixed(300), { width: 390, height: 844 });
+  const half = (item) => Math.round(Math.round(el.turns.find((x) => x.k === item.k).h * (800 / el.clientWidth)) / 2);
+  const l = await openedAtEnd(el, { estimateItem: half });
+  // Learned from the turns measured at the end: the spacer above stands for them about as tall as they are, a little taller.
+  const s = l.v.span();
+  let real = 0;
+  for (let i = 0; i < s.start; i++) real += Math.round(el.turns[i].h * (800 / el.clientWidth));
+  assert.ok(s.above >= real * 0.98, `the turns above taken about as tall as they are, not half: ${s.above} against ${real}`);
+  let writesAbove = 0;
+  for (let i = 0; i < 20000 && el.scrollTop > 0; i++) {
+    const w0 = el.writes;
+    const start0 = l.v.span().start;
+    el.scrollBy(-160);
+    l.v.scrolled();
+    await settle(2);
+    if (start0 > 0 && l.v.span().start > 0) writesAbove += el.writes - w0;
+  }
+  await settle();
+  assert.equal(writesAbove, 0, "never written while turns were above the range");
+  assert.equal(l.v.span().start, 0);
+  assert.equal(el.at("t0"), 0, "the first turn at the very top");
+  l.dispose();
+});
+
+// --- Step 4 (#26903): the give-back never mid-fling, sub-pixel take-ups, estimates by width steps, the page not drawn --
+
+test("the wait for rest run out just before a fling's late scroll is heard: nothing given back mid-fling, only at the next real rest", async () => {
+  const el = paneFor(mixed(300), { width: 390, height: 844 });
+  let hand = true;
+  const l = await openedAtEnd(el, { estimate: 120, idleMs: 30, hand: () => hand });
+  for (let i = 0; i < 60; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  assert.ok(l.v.span().start > 0, `turns above the range: ${J(l.v.span())}`);
+  assert.notEqual(l.v.bias(), 0, "the spacer took something up");
+  hand = false;
+  // Frames run by hand: the wait's end, the scroll and the look come in the order a stalled main thread has them.
+  const frames = [];
+  const raf = globalThis.requestAnimationFrame;
+  const caf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (f) => frames.push(f);
+  globalThis.cancelAnimationFrame = () => {};
+  const runFrames = () => {
+    for (let n = 0; frames.length && n < 50; n++) {
+      frames.shift()();
+      solid.flush();
+    }
+  };
+  try {
+    const writes = el.writes;
+    // 1. The wait runs out (the give-back asked for), then the fling's scroll moves the page before its event is heard:
+    //    the look finds the scroll moved since, and gives nothing back.
+    l.v.scrolled();
+    runFrames();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(frames.length > 0, "the give-back asked for a look");
+    el.scrollBy(-240);
+    runFrames();
+    assert.equal(el.writes, writes, `nothing written with the scroll moved since the wait ran out: ${J(el.log.slice(writes))}`);
+    assert.notEqual(l.v.bias(), 0, "nothing given back");
+    // 2. The wait runs out again, then the late scroll event comes before the look: the scroll is heard, and the look
+    //    that follows gives nothing back either.
+    await new Promise((r) => setTimeout(r, 60));
+    el.scrollBy(-240);
+    l.v.scrolled();
+    runFrames();
+    assert.equal(el.writes, writes, `nothing written with a scroll heard since the wait ran out: ${J(el.log.slice(writes))}`);
+    assert.notEqual(l.v.bias(), 0, "still nothing given back");
+  } finally {
+    globalThis.requestAnimationFrame = raf;
+    globalThis.cancelAnimationFrame = caf;
+  }
+  // 3. Still at last: given back, once, the turn read in place.
+  const k = el.read();
+  const was = el.at(k);
+  const writes = el.writes;
+  await new Promise((r) => setTimeout(r, 120));
+  await settle();
+  assert.equal(l.v.bias(), 0, "given back once still");
+  assert.equal(el.writes, writes + 1, "with one write");
+  assert.ok(Math.abs(el.at(k) - was) <= 1, `the turn read held: ${el.at(k) - was}`);
+  l.dispose();
+});
+
+for (const sc of SCREENS)
+  test(`a fling up through turns a fraction of a pixel tall past whole ones (${sc.name}): the spacer's whole pixels take it up, never a write while turns are above the range`, async () => {
+    // Every turn 0.5px past a whole height at 800 wide (more fractions narrower): each move above the turn read leaves
+    // a fraction the spacer, drawn in whole pixels, cannot take up exactly.
+    const turns = mixed(300).map((t) => ({ ...t, h: t.h + 0.5, exact: true }));
+    const el = paneFor(turns, { width: sc.width, height: sc.height });
+    const l = await openedAtEnd(el, { estimateItem: estimator(el) });
+    assert.ok(l.v.span().start > 100, `only the end drawn: ${J(l.v.span())}`);
+    let writesAbove = 0;
+    let firstAbove = null;
+    let fractions = 0;
+    for (let i = 0; i < 20000 && el.scrollTop > 0; i++) {
+      const k = el.middle();
+      const was = el.at(k);
+      const before = el.scrollTop;
+      const w0 = el.writes;
+      const start0 = l.v.span().start;
+      el.scrollBy(-170);
+      const by = before - el.scrollTop;
+      l.v.scrolled();
+      await settle(2);
+      if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+        writesAbove += el.writes - w0;
+        firstAbove ??= { frame: i, writes: el.log.slice(w0), top: el.scrollTop };
+      }
+      if (!Number.isInteger(l.v.bias())) fractions++;
+      assert.notEqual(el.at(k), undefined, `frame ${i}: the turn read is still drawn: ${k}`);
+      assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `frame ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, bias ${l.v.bias()})`);
+    }
+    assert.ok(fractions > 0, "fractions of a pixel were taken up on the way");
+    assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+    await settle();
+    assert.equal(l.v.span().start, 0);
+    assert.equal(el.scrollTop, 0);
+    assert.ok(Math.abs(el.at("t0")) < 1, `the first turn at the very top: ${el.at("t0")}`);
+    l.dispose();
+  });
+
+test("a pane resized a pixel at a time asks the turns' estimates again only once it crossed a 16px step; the turn read holds", async () => {
+  const el = paneFor(mixed(300), { width: 800, height: 900 });
+  let asked = 0;
+  const widths = new Set();
+  const est = estimator(el);
+  const l = await openedAtEnd(el, { estimateItem: (item, w) => (asked++, widths.add(w), est(item)) });
+  for (let i = 0; i < 20; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  assert.ok(l.v.span().start > 0, `turns above the range: ${J(l.v.span())}`);
+  const k = el.read();
+  const was = el.at(k);
+  const before = asked;
+  // 801 to 807: the same step as 800.
+  for (let w = 801; w <= 807; w++) {
+    el.clientWidth = w;
+    l.v.scrolled();
+    await settle();
+    assert.ok(el.at(k) !== undefined && Math.abs(el.at(k) - was) <= 1, `${w} wide: the turn read held: ${el.at(k) - was}`);
+  }
+  assert.equal(asked, before, `not asked again within a step: ${asked - before} more`);
+  assert.deepEqual([...widths].filter((w) => w % 16 !== 0), [], `asked only at whole steps: ${J([...widths])}`);
+  // 840: another step, asked again.
+  el.clientWidth = 840;
+  l.v.scrolled();
+  await settle();
+  assert.ok(asked > before, "asked again at another step");
+  // 840 rounds to the 848 step (840 / 16 = 52.5): asked there, never at 840 itself.
+  assert.ok(widths.has(848) && !widths.has(840), `at the step it is in: ${J([...widths])}`);
+  assert.ok(el.at(k) !== undefined && Math.abs(el.at(k) - was) <= 1, `840 wide: the turn read held: ${el.at(k) - was}`);
+  l.dispose();
+});
+
+test("no turn drawn on the page for a moment as the end is let go of: the screen is found among the turns less what the spacer took up", async () => {
+  const el = paneFor(mixed(300), { width: 800, height: 900 });
+  // Every turn guessed far taller than it is: the spacer takes up a great deal (what the turns drawn above came short of).
+  const l = await openedAtEnd(el, { estimate: 2000 });
+  for (let i = 0; i < 30; i++) {
+    el.scrollBy(-400);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  assert.ok(l.v.span().start > 0, `turns above the range: ${J(l.v.span())}`);
+  assert.ok(l.v.bias() > 2000, `the spacer took up a great deal: ${l.v.bias()}`);
+  const was = l.v.span();
+  el.blank = true;
+  l.v.capture();
+  solid.flush();
+  const now = l.v.span();
+  el.blank = false;
+  assert.deepEqual({ start: now.start, end: now.end }, { start: was.start, end: was.end }, `the range found where the screen is: ${J({ was, now, bias: l.v.bias() })}`);
+  const k = el.read();
+  const at = el.at(k);
+  const writes = el.writes;
+  l.v.scrolled();
+  await settle();
+  assert.equal(el.writes, writes, "nothing written once drawn");
+  assert.ok(Math.abs(el.at(k) - at) <= 1, `the turn read held: ${el.at(k) - at}`);
+  l.dispose();
+});
+
+test("let go of the end on a short pane (390x300: a phone on its side, a keyboard up), the turn just above the end range guessed 480 taller than it is: a fling off the end never writes the scroll while turns are above the range, and the turn read moves by the scroll alone", async () => {
+  const W = 390;
+  const H = 300;
+  // Short turns (about 100 tall at this width): the range held at the end starts within one of its own edge, so the
+  // first turn drawn above once it is let go of comes as soon as the screen is the end's slack from the end.
+  const turns = () => Array.from({ length: 300 }, (_, i) => ({ k: `t${i}`, h: 50 }));
+  const open = async (el, opts) => {
+    const l = await listOn(el, opts);
+    for (let i = 0; i < 6; i++) {
+      el.scrollTop = el.scrollHeight;
+      l.v.scrolled();
+      await settle();
+    }
+    return l;
+  };
+  // Where the range held at the end starts: the same with any turn above it guessed otherwise (it is found from the end).
+  const probe = paneFor(turns(), { width: W, height: H });
+  const p = await open(probe, { estimateItem: estimator(probe) });
+  const first = p.v.span().start;
+  p.dispose();
+  assert.ok(first > 1, `turns above the range held at the end: ${first}`);
+  const el = paneFor(turns(), { width: W, height: H });
+  const est = estimator(el);
+  // The first turn drawn above once the end is let go of: its estimate far taller than it comes out (more than a short
+  // screen: drawn as the end is a screen away, it takes more off the page than is below the screen).
+  const tall = `t${first - 1}`;
+  const l = await open(el, { estimateItem: (item, w) => est(item, w) + (item.k === tall ? 480 : 0) });
+  assert.equal(l.v.span().start, first, `the same range held at the end: ${J(l.v.span())}`);
+  let writesAbove = 0;
+  let firstAbove = null;
+  let drew = false;
+  for (let i = 0; i < 40; i++) {
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    const w0 = el.writes;
+    const start0 = l.v.span().start;
+    // A fling straight off the end: let go of on its first frame.
+    el.scrollBy(-120);
+    if (i === 0) l.end.set(false);
+    const by = before - el.scrollTop;
+    l.v.scrolled();
+    await settle(2);
+    if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+      writesAbove += el.writes - w0;
+      firstAbove ??= { frame: i, writes: el.log.slice(w0), top: el.scrollTop };
+    }
+    drew ||= el.at(tall) !== undefined;
+    assert.notEqual(el.at(k), undefined, `frame ${i}: the turn read is still drawn: ${k}`);
+    assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `frame ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, bias ${l.v.bias()}, writes ${J(el.log.slice(w0))})`);
+  }
+  assert.ok(drew, `the turn guessed tall was drawn on the way: ${J(l.v.span())}`);
+  assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+  l.dispose();
+});
+
+test("older history read in a page at a time while turns are above the range (asked ahead of the window's top): the room made for it takes each page up, never a write while turns are above the range, and the first turn arrives with nothing above it", async () => {
+  const H = 800;
+  const all = mixed(600);
+  const PAGE = 150;
+  let held = 2 * PAGE;
+  const el = paneFor(all.slice(-held), { width: 800, height: H });
+  // As the thread says it: the older history still to read in, as a share of what is held.
+  const older = () => (all.length - held) / held;
+  const est = estimator(el);
+  const l = await openedAtEnd(el, { estimateItem: (item) => est(item), older });
+  const r0 = l.v.reserve();
+  assert.ok(r0 > 0, `room made for older history while following the end: ${J({ reserve: r0, span: l.v.span() })}`);
+  let writesAbove = 0;
+  let firstAbove = null;
+  let pages = 0;
+  let rested = false;
+  for (let i = 0; i < 20000 && el.scrollTop > 0; i++) {
+    // Asked for ahead of the window's top (autoMore.ts): read in at once, between two frames of the fling.
+    if (held < all.length && l.v.span().start > 0 && l.v.span().above < 4 * H) {
+      const k = el.middle();
+      const was = el.at(k);
+      const w0 = el.writes;
+      held = Math.min(all.length, held + PAGE);
+      l.put(all.slice(-held));
+      pages++;
+      assert.equal(el.writes, w0, `page ${pages} read in: no write (${J({ span: l.v.span(), bias: l.v.bias(), reserve: l.v.reserve(), log: el.log.slice(w0) })})`);
+      assert.ok(Math.abs(el.at(k) - was) <= 1, `page ${pages} read in: the turn read held: ${el.at(k) - was}`);
+      if (pages === 1) {
+        // Stopped there a moment: what the first page took of the room is made again, by one write, the turn read still.
+        await settle(2);
+        const k1 = el.middle();
+        const y1 = el.at(k1);
+        const w1 = el.writes;
+        l.v.rested();
+        await settle();
+        assert.ok(el.writes <= w1 + 1, `one write at most at rest: ${J(el.log.slice(w1))}`);
+        assert.equal(l.v.bias(), 0, "what the spacer took up given back");
+        assert.ok(l.v.reserve() > 0, "room still made for the older history left");
+        assert.ok(Math.abs(el.at(k1) - y1) <= 1, `the turn read held at rest: ${el.at(k1) - y1}`);
+        rested = true;
+      }
+    }
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    const w0 = el.writes;
+    const start0 = l.v.span().start;
+    el.scrollBy(-240);
+    const by = before - el.scrollTop;
+    l.v.scrolled();
+    await settle(2);
+    if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+      writesAbove += el.writes - w0;
+      firstAbove ??= { frame: i, pages, writes: el.log.slice(w0), top: el.scrollTop };
+    }
+    assert.notEqual(el.at(k), undefined, `frame ${i}: the turn read is still drawn: ${k}`);
+    assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `frame ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, bias ${l.v.bias()}, reserve ${l.v.reserve()})`);
+  }
+  assert.ok(rested, "stopped once on the way");
+  assert.equal(pages, Math.ceil((all.length - 2 * PAGE) / PAGE), `every older page read in on the way: ${pages}`);
+  assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+  await settle();
+  assert.equal(l.v.span().start, 0);
+  assert.equal(el.scrollTop, 0);
+  assert.equal(el.at("t0"), 0, "the first turn at the very top: no blank above it");
+  assert.equal(l.v.bias(), 0);
+  assert.equal(l.v.reserve(), 0, "no room left above the first turn");
+  l.dispose();
+});
+
+test("a short pane (844x390) flung up through the window's top, all older history read in and a rest on the way, its opening turns drawn taller than estimated: the room kept at rest takes them up, never a write while turns are above the range", async () => {
+  // waves/active #46205: a rest on the way up after the last page was read in gave back all the room the spacer held
+  // (none wanted for older history); the thread's opening turns, taller than their estimates, were then drawn with too
+  // little spacer above them to take that up, and the scroll was written mid-fling with the spacer still drawn.
+  const H = 390;
+  const W = 844;
+  const PAGE = 75;
+  const base = mixed(300);
+  // As the turns' estimates read them (what each holds); the first four come out half as tall again as that says.
+  const said = new Map(base.map((t) => [t.k, t.h]));
+  const all = base.map((t, i) => (i < 4 ? { ...t, h: Math.round(t.h * 1.5) } : t));
+  let held = 2 * PAGE;
+  const el = paneFor(all.slice(-held), { width: W, height: H });
+  const older = () => (all.length - held) / held;
+  const l = await openedAtEnd(el, { estimateItem: (item) => Math.round(Math.round(said.get(item.k) * (800 / el.clientWidth)) * 1.08), older });
+  assert.ok(l.v.reserve() > 0, `room made for older history while following the end: ${l.v.reserve()}`);
+  let writesAbove = 0;
+  let firstAbove = null;
+  let rested = null;
+  for (let i = 0; i < 20000 && el.scrollTop > 0; i++) {
+    // Older pages asked for ahead of the window's top (autoMore.ts), read in between two frames of the fling.
+    if (held < all.length && l.v.span().start > 0 && l.v.span().above < Math.max(3000, 4 * H)) {
+      const w0 = el.writes;
+      held = Math.min(all.length, held + PAGE);
+      l.put(all.slice(-held));
+      assert.equal(el.writes, w0, `a page read in: no write (${J({ held, span: l.v.span(), bias: l.v.bias(), reserve: l.v.reserve() })})`);
+    }
+    // Every older page read in, a few screens from the window's top (turns still above the range, their estimates' error
+    // there too little to take the opening turns up): the fling stops a moment and the scroll rests.
+    if (!rested && held === all.length && l.v.span().start > 0 && l.v.span().above < 2600 && l.v.span().above > 3 * H) {
+      await settle(2);
+      const k = el.middle();
+      const y = el.at(k);
+      const w1 = el.writes;
+      l.v.rested();
+      await settle();
+      assert.ok(el.writes <= w1 + 1, `one write at most at rest: ${J(el.log.slice(w1))}`);
+      assert.equal(l.v.bias(), 0, "what the spacer took up given back");
+      assert.ok(Math.abs(el.at(k) - y) <= 1, `the turn read held at rest: ${el.at(k) - y}`);
+      rested = { reserve: l.v.reserve(), span: l.v.span() };
+    }
+    const k = el.middle();
+    const was = el.at(k);
+    const before = el.scrollTop;
+    const w0 = el.writes;
+    const start0 = l.v.span().start;
+    el.scrollBy(-160);
+    const by = before - el.scrollTop;
+    l.v.scrolled();
+    await settle(2);
+    if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+      writesAbove += el.writes - w0;
+      firstAbove ??= { frame: i, rested, writes: el.log.slice(w0).map(({ span, ...w }) => ({ ...w, span: span && { start: span.start, spacer: span.spacer } })), top: el.scrollTop };
+    }
+    assert.ok(Math.abs(el.at(k) - (was + by)) <= 1, `frame ${i}: ${k} moved ${el.at(k) - was}, the scroll ${by} (span ${J(l.v.span())}, bias ${l.v.bias()}, reserve ${l.v.reserve()})`);
+  }
+  assert.ok(rested, "stopped once on the way, every older page read in");
+  assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+  // What took them up: the room the spacer held, kept at rest though none was wanted for older history.
+  assert.ok(rested.reserve > 0, `room kept spare above with turns above the range at rest: ${J(rested)}`);
+  await settle();
+  assert.equal(l.v.span().start, 0);
+  assert.equal(el.scrollTop, 0);
+  assert.equal(el.at("t0"), 0, "the first turn at the very top: no blank above it");
+  assert.equal(l.v.reserve(), 0, "no room left above the first turn");
+  l.dispose();
+});
+
+// waves/reviews #54222 P2-1: near the window's top, `reserveWant` says no room for older history whether there is none
+// left or some still unread. Taken for the first, a rest there made a screen's room, heard its own write, and the next
+// rest made all of it (79,000px), dropped again by one write as the first turn was drawn: every time, mid-scroll.
+for (const sc of [
+  { name: "older history still unread", older: () => 3 },
+  { name: "all history read in", older: () => 0 },
+]) {
+  test(`every turn measured, at rest near the window's top with a turn above grown 40px (${sc.name}): one write of 40 at rest, no room made, and none as the first turn is crossed`, async () => {
+    const all = mixed(120);
+    const el = paneFor(all, { width: 800, height: 800 });
+    // As the thread hears its own writes: each one's scroll event comes after it, and starts the wait for rest again.
+    let l;
+    l = await openedAtEnd(el, { estimateItem: estimator(el), older: sc.older, idleMs: 60, onAdjust: () => void setTimeout(() => l?.v.scrolled(), 0) });
+    const scroll = async (d) => {
+      el.scrollBy(d);
+      l.v.scrolled();
+      await settle(2);
+    };
+    const rest = async () => {
+      // Several waits long: a rest that asks for another (its write heard as a scroll) has had it too.
+      await new Promise((r) => setTimeout(r, 400));
+      await settle();
+    };
+    // Up to the first turn once: every turn is measured on the way, and no room is left in the spacer.
+    for (let i = 0; i < 2000 && el.scrollTop > 0; i++) await scroll(-400);
+    await rest();
+    assert.deepEqual([el.scrollTop, l.v.span().start, l.v.reserve(), l.v.bias()], [0, 0, 0, 0], "at the first turn, no spacer and nothing held in it");
+    for (let round = 1; round <= 3; round++) {
+      const at = `round ${round}`;
+      // Down far enough for the first turn to be let go of, then back up to just short of it being drawn again.
+      while (el.scrollTop < 2600) await scroll(200);
+      while (el.scrollTop > 1300) await scroll(-100);
+      await rest();
+      assert.ok(l.v.span().start > 0 && l.v.span().above < 1000, `${at}: a turn or two above the range, near the window's top: ${J(l.v.span())}`);
+      assert.equal(l.v.reserve(), 0, `${at}: no room held before`);
+      // A turn drawn above the screen grows 40px (a picture loaded): the spacer takes it up, nothing is written.
+      const k = el.read();
+      const y = el.at(k);
+      const grown = l.v.span().start;
+      assert.ok(el.at(all[grown].k) + all[grown].h < 0, `${at}: the turn that grows is wholly above the screen`);
+      el.turns = el.turns.map((t, i) => (i === grown ? { ...t, h: t.h + 40 } : t));
+      const w0 = el.writes;
+      l.v.resized();
+      await settle(2);
+      assert.equal(el.writes, w0, `${at}: grown, the spacer takes it up: ${J(el.log.slice(w0))}`);
+      const h0 = el.scrollHeight;
+      await rest();
+      const atRest = el.log.slice(w0).map((w) => Math.round(w.to - w.from));
+      assert.deepEqual(atRest, [40], `${at}: given back at rest by one write of what it grew: ${J({ atRest, page: [h0, el.scrollHeight], reserve: l.v.reserve() })}`);
+      assert.equal(l.v.reserve(), 0, `${at}: no room made: ${l.v.reserve()}`);
+      assert.ok(el.scrollHeight - h0 <= 41, `${at}: the page no taller than what grew: ${h0} -> ${el.scrollHeight}`);
+      assert.ok(Math.abs(el.at(k) - y) <= 1, `${at}: the turn read held: ${el.at(k) - y}`);
+      // On up across the first turn.
+      const w1 = el.writes;
+      while (el.scrollTop > 0) {
+        const m = el.middle();
+        const was = el.at(m);
+        const before = el.scrollTop;
+        el.scrollBy(-80);
+        const by = before - el.scrollTop;
+        l.v.scrolled();
+        await settle(2);
+        assert.ok(Math.abs(el.at(m) - (was + by)) <= 1, `${at}: ${m} moved ${el.at(m) - was}, the scroll ${by}`);
+      }
+      await rest();
+      assert.deepEqual(el.log.slice(w1).map((w) => Math.round(w.to - w.from)), [], `${at}: no write as the first turn is crossed`);
+      assert.deepEqual([l.v.span().start, el.at("t0")], [0, 0], `${at}: the first turn at the very top`);
+    }
+    l.dispose();
+  });
+}
+
+test("the screen jumped into the room made for older history (a scrollbar's track clicked): the window's top put on screen by one write, never the thread's end", async () => {
+  const all = mixed(600);
+  const held = 300;
+  const el = paneFor(all.slice(-held), { width: 800, height: 900 });
+  const l = await openedAtEnd(el, { estimateItem: estimator(el), older: () => (all.length - held) / held });
+  const room = l.v.reserve();
+  assert.ok(room > 0, `room made for older history: ${room}`);
+  // A third of the way down the page: inside the room, above every turn held.
+  const to = Math.round(el.scrollHeight * 0.3);
+  assert.ok(to < room, `the jump lands in the room: ${J({ to, room })}`);
+  el.scrollBy(to - el.scrollTop);
+  l.v.scrolled();
+  await settle();
+  const end = el.scrollHeight - el.clientHeight;
+  assert.ok(el.scrollTop < end - el.clientHeight, `never put at the thread's end: ${J({ top: el.scrollTop, end, span: l.v.span() })}`);
+  assert.equal(el.scrollTop, 0, "the window's top on screen");
+  assert.equal(l.v.span().start, 0, "its first turn drawn");
+  assert.equal(el.at(all[all.length - held].k), 0, "the window's first turn at the very top: no blank above it");
+  assert.equal(l.v.reserve(), 0);
+  // And it stays there at rest.
+  const writes = el.writes;
+  l.v.rested();
+  await settle();
+  assert.equal(el.writes, writes, "nothing more written at rest");
+  assert.equal(el.scrollTop, 0);
+  l.dispose();
+});
+
+test("the room made for older history is bounded by the window: four times what is held at most (x1.25), and 80,000px at most", async () => {
+  const el = paneFor(mixed(300), { width: 800, height: 900 });
+  // Ten times as much older history as held.
+  const l = await listOn(el, { estimateItem: estimator(el), older: () => 10 });
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  const room = l.v.reserve();
+  const turns = el.scrollHeight - room;
+  assert.ok(room > 0, "room made");
+  assert.ok(room <= 80_000, `at most 80,000px: ${room}`);
+  assert.ok(room <= turns * 4 * 1.25 + 1, `at most four times the window (x1.25): ${J({ room, turns })}`);
+  l.dispose();
+});
+
+test("a short window (about 4,000px) followed at its end still gets room for older history: a page asked ahead and read in as the reader flings up is taken up with no write while turns are above the range", async () => {
+  const older = short(80).map((t, i) => ({ ...t, k: `o${i}` }));
+  const window0 = short(80);
+  let held = window0.length;
+  const el = paneFor(window0, { width: 800, height: 800 });
+  // Every turn known 50 tall from the start: the window is short from the first look on.
+  const l = await listOn(el, { estimate: 50, older: () => (held === window0.length ? older.length / held : 0) });
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  assert.ok(l.v.span().start > 0, `turns above the end range: ${J(l.v.span())}`);
+  assert.ok(l.v.reserve() > 0, `room made while following, the window short: ${J({ reserve: l.v.reserve(), span: l.v.span() })}`);
+  let writesAbove = 0;
+  let firstAbove = null;
+  for (let i = 0; i < 2000 && el.scrollTop > 0; i++) {
+    const w0 = el.writes;
+    const start0 = l.v.span().start;
+    el.scrollBy(-100);
+    if (i === 0) l.end.set(false);
+    l.v.scrolled();
+    await settle(2);
+    // The page asked ahead of the window's top comes in two frames into the fling.
+    if (i === 2) {
+      const k = el.middle();
+      const was = el.at(k);
+      held += older.length;
+      l.put([...older, ...window0]);
+      assert.ok(Math.abs(el.at(k) - was) <= 1, `the page read in: the turn read held: ${el.at(k) - was}`);
+    }
+    if (start0 > 0 && l.v.span().start > 0 && el.writes > w0) {
+      writesAbove += el.writes - w0;
+      firstAbove ??= { frame: i, writes: el.log.slice(w0), span: l.v.span(), bias: l.v.bias(), reserve: l.v.reserve() };
+    }
+  }
+  assert.equal(writesAbove, 0, `the scroll never written while turns were above the range: ${J(firstAbove)}`);
+  await settle();
+  assert.equal(l.v.span().start, 0);
+  assert.equal(el.at("o0"), 0, "the first turn at the very top");
+  l.dispose();
+});
+
+test("the room made for older history is held to four times the window (x1.25), short of the 80,000px most: a 10,000px window with ten times its history", async () => {
+  const el = paneFor(short(200), { width: 800, height: 800 });
+  const l = await listOn(el, { estimate: 50, older: () => 10 });
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  const room = l.v.reserve();
+  const turns = el.scrollHeight - room;
+  assert.ok(turns > 9_000 && turns < 11_000, `a window about 10,000px tall: ${turns}`);
+  assert.ok(room < 80_000, `short of the most: ${room}`);
+  assert.ok(room > turns * 4.5 && room <= turns * 5 * 1.01, `four times the window (x1.25), not the share of ten nor twice: ${J({ room, turns, times: room / turns })}`);
+  l.dispose();
+});
+
+test("a short window followed at its end, its first turn drawn as the pane grows (a keyboard put away), then let go of with nothing held: not written, still at its end", async () => {
+  const el = paneFor(short(80), { width: 800, height: 800 });
+  // Every turn known 50 tall: a 4,000px window, with as much older history again.
+  const l = await listOn(el, { estimate: 50, older: () => 1 });
+  for (let i = 0; i < 6; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  assert.ok(l.v.span().start > 0, `turns above the end range: ${J(l.v.span())}`);
+  assert.ok(l.v.reserve() > 0, `room made while following: ${l.v.reserve()}`);
+  // The pane grows while following: the end range reaches the window's top, the first turn drawn.
+  el.clientHeight = 2_100;
+  for (let i = 0; i < 4; i++) {
+    el.scrollTop = el.scrollHeight;
+    l.v.scrolled();
+    await settle();
+  }
+  assert.equal(l.v.span().start, 0, `the first turn drawn while following: ${J(l.v.span())}`);
+  const end = el.scrollHeight - el.clientHeight;
+  assert.ok(end > 1_000 && Math.abs(el.scrollTop - end) <= 1, `at the end, the window still taller than the pane: ${J({ top: el.scrollTop, end })}`);
+  // Let go of the end by the app (a row opened in place, a card shown) with no capture: the next resize watch looks.
+  const writes = el.writes;
+  l.end.set(false);
+  l.v.resized();
+  await settle();
+  assert.equal(el.writes, writes, `nothing written: ${J(el.log.slice(writes))}`);
+  assert.ok(Math.abs(el.scrollTop - end) <= 1, `still at the end, never the window's top: ${J({ top: el.scrollTop, end })}`);
+  assert.equal(l.v.reserve(), 0, "no room held with the first turn drawn");
+  l.dispose();
+});
+
+// --- A long thread live at its end (wave thread-scroll-anchor-stability): the follow (thread/follow.ts) as Thread.tsx
+// drives it, its baseline kept with the list's own writes, the spacers drawn shorter, a rubber band; and the window's
+// oldest turns let go of under a reader scrolled up ------------------------------------------------------------------
+
+const { createThreadFollow, SCROLL_REST_MS } = await load("thread/follow", {
+  "solid-js": `import { onCleanup } from ${J(SOLID)};`,
+  "../shell/scrollPassThrough": "const isPassedThroughWheel = () => false;",
+});
+
+/** A thread's scroller for the follow alone: `bounce` lets the scroll be read past either end (a WebKit rubber band). */
+function scrollerFor({ height = 2000, view = 800, top = height - view } = {}) {
+  let raw = top;
+  const el = { clientHeight: view, scrollHeight: height, bounce: false, isConnected: true };
+  const clamp = (v) => Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+  Object.defineProperty(el, "scrollTop", {
+    configurable: true,
+    get: () => (el.bounce ? raw : (raw = clamp(raw))),
+    set: (v) => (raw = el.bounce ? v : clamp(v)),
+  });
+  return el;
+}
+
+/** The follow over `el`, opened a while ago (its opening hold over), told nothing of a list. */
+function followOn(el, list = { capture() {}, scrolled() {}, resized() {} }) {
+  let f;
+  const dispose = solid.createRoot((d) => {
+    f = createThreadFollow({ scroller: () => el, list: () => list });
+    return d;
+  });
+  live.add(dispose);
+  f.opened(0);
+  return { f, dispose: () => live.delete(dispose) && dispose() };
+}
+
+/** The reader's hand on it just now (a finger resting, a touch that says no way): `own()`, not going up. */
+const hand = (f) => {
+  f.intent = performance.now();
+  f.upAt = -Infinity;
+};
+
+test("the list's own write at the end is read with the height it was worked out from: turns shorter after it clamp the scroll, never a scroll up of the reader's", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  assert.equal(f.stuck, true);
+  hand(f);
+  // A reply grew 300 below; the list put the screen at the end itself (virtual.ts `go`), telling where and from what.
+  el.scrollHeight = 2300;
+  el.scrollTop = 1500;
+  f.noteTop(1500, 2300, 800);
+  // A turn shorter for a moment: the end clamps the scroll back up, and its scroll is heard.
+  el.scrollHeight = 2000;
+  f.onScroll();
+  assert.equal(f.stuck, true, "still held at its end: the clamp is the page's");
+  dispose();
+});
+
+test("the list's own write told with no heights: the follow reads them itself, and a clamp after it is no scroll up", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  hand(f);
+  el.scrollHeight = 2300;
+  el.scrollTop = 1500;
+  f.noteTop(1500);
+  el.scrollHeight = 2000;
+  f.onScroll();
+  assert.equal(f.stuck, true);
+  dispose();
+});
+
+// An invariant guard, not a repro: it holds on main too (endNow's baseline there already came from the clamp it read).
+test("put at the end with the scroll already there (endNow, nothing to write): the baseline is where it is, and a clamp after is no scroll up", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  hand(f);
+  // Grown and at its end by a move the follow never heard (no scroll event for it).
+  el.scrollHeight = 2300;
+  el.scrollTop = 1500;
+  f.endNow();
+  assert.equal(el.scrollTop, 1500);
+  el.scrollHeight = 2000;
+  f.onScroll();
+  assert.equal(f.stuck, true);
+  dispose();
+});
+
+// A slow page (a long reply streaming, frames of hundreds of ms): a fling coasting down runs into the end as it was last
+// laid out, and more than 40 streams in below before its scroll is heard. Held at the end again all the same (thread-scroll
+// keys test: the coast reaching the end at 87 short). Never so for a scroll short of that end, nor against an end as it
+// stood long before (no scroll since) with much grown below since.
+test("a fling down that ran into the end as last laid out holds it again, however much streamed in below that frame", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  // Let go of, well up the thread: the last scroll heard there, with the turns 2000 tall.
+  el.scrollTop = 600;
+  f.noteTop(600, 2000, 800);
+  f.stuck = false;
+  // The fling coasting down (the reader's own, `own()`), the reply grown to 2100 as last laid out (the list measured it).
+  hand(f);
+  f.noteMeasure(2100);
+  // The scroll reaches that end (1300), and 87 more streams in before its scroll is heard.
+  el.scrollHeight = 2100;
+  el.scrollTop = 1300;
+  el.scrollHeight = 2187;
+  f.onScroll();
+  assert.equal(f.stuck, true, "held at its end again: what is below came after the scroll got there");
+  dispose();
+});
+
+// A page so slow (a long reply streaming under a software renderer) that a fling's scrolls come over a second apart,
+// longer than the reader's input is remembered (`own`): the fling is still theirs while its scrolls come a frame apart,
+// and reaching the end holds it (thread-scroll keys test at 1440x900: scrolls 1.3 s apart, the last 36 short of the end).
+test("a fling down whose scrolls come further apart than input is remembered, a frame apart all the same, holds the end it reaches", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  el.scrollTop = 600;
+  f.noteTop(600, 2000, 800);
+  f.stuck = false;
+  hand(f);
+  // A scroll down of the fling, the reader's: still let go of (far from the end).
+  el.scrollTop = 900;
+  f.onScroll();
+  assert.equal(f.stuck, false);
+  // Its next scroll, the next frame, but over a second later: the reader's input forgotten by then.
+  f.intent = -Infinity;
+  el.scrollTop = 1200;
+  f.onScroll();
+  assert.equal(f.stuck, true, "the fling's own scroll ran into the end: held there again");
+  dispose();
+});
+
+test("a scroll down frames after a fling of the reader's stopped, their input forgotten, is no fling of theirs: never held at the end for it", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  el.scrollTop = 600;
+  f.noteTop(600, 2000, 800);
+  f.stuck = false;
+  hand(f);
+  el.scrollTop = 900;
+  f.onScroll();
+  // Frames go by with no scroll (the fling over), and the input is forgotten.
+  for (let i = 0; i < 6; i++) await tick();
+  f.intent = -Infinity;
+  // The page moves it down to the end (find in the page, a screen reader): not the reader's.
+  el.scrollTop = 1200;
+  f.onScroll();
+  assert.equal(f.stuck, false);
+  dispose();
+});
+
+// The end as last laid out only ever rises between two scrolls: a turn measured shorter for a moment (redrawn, about to
+// grow back) is no end, and a scroll down that stops at it, short of the real end, is no reaching it.
+test("a turn measured shorter for a moment and grown back: a fling down stopping short of the real end at that dip stays let go of", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  el.scrollTop = 600;
+  f.noteTop(600, 2000, 800);
+  f.stuck = false;
+  hand(f);
+  // Grown to 2300, measured; then measured 2100 for a moment (a turn redrawn), grown back before the next look.
+  f.noteMeasure(2300);
+  f.noteMeasure(2100);
+  el.scrollHeight = 2300;
+  // The fling stops where the dip's end was: 200 short of the real end.
+  el.scrollTop = 1300;
+  f.onScroll();
+  assert.equal(f.stuck, false, "never held at the end (nor snapped 200 down to it) for an end that was only a moment's");
+  dispose();
+});
+
+// Turned back up mid-fling: the frames counted for the fling end there, so its last scroll down is no longer the reader's
+// once their input is forgotten.
+test("a fling turned back up (an up key, a wheel up) is over: a scroll down after it, the reader's input forgotten, never holds the end", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  el.scrollTop = 600;
+  f.noteTop(600, 2000, 800);
+  f.stuck = false;
+  hand(f);
+  el.scrollTop = 900;
+  f.onScroll();
+  // Up, by the reader's own key: the fling is over.
+  f.reader({ type: "keydown", key: "ArrowUp", shiftKey: false, target: null });
+  // Their input forgotten, and no longer going up (as 1.2 s on): the page moves it down to the end.
+  f.intent = -Infinity;
+  f.upAt = -Infinity;
+  el.scrollTop = 1200;
+  f.onScroll();
+  assert.equal(f.stuck, false, "no fling of the reader's went on after they turned it back up");
+  dispose();
+});
+
+test("a fling down short of the end as last laid out, or past an end from long before with much grown since, stays let go of", async () => {
+  await tick();
+  for (const [what, top, laid, now] of [
+    // 20 short of the end as last laid out, 87 more below since: where the reader left it.
+    ["short of the end as last laid out", 1280, 2100, 2187],
+    // Past the end as it stood at the last scroll (2000), long ago; 5000 grown below since, measured: no yank down to it.
+    ["past an end from long before", 1250, 7000, 7000],
+  ]) {
+    const el = scrollerFor({ height: 2000, view: 800 });
+    const { f, dispose } = followOn(el);
+    el.scrollTop = 600;
+    f.noteTop(600, 2000, 800);
+    f.stuck = false;
+    hand(f);
+    f.noteMeasure(laid);
+    el.scrollHeight = now;
+    el.scrollTop = top;
+    f.onScroll();
+    assert.equal(f.stuck, false, what);
+    dispose();
+  }
+});
+
+test("a rubber band past the end (WebKit, iPhone and iPad) springing back is no scroll up: the thread stays held at its end", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  hand(f);
+  el.bounce = true;
+  for (const top of [1230, 1262, 1240, 1214, 1203, 1200]) {
+    el.scrollTop = top;
+    f.onScroll();
+    assert.equal(f.stuck, true, `held at its end at ${top}`);
+  }
+  el.bounce = false;
+  // A real move up from the end, however small (a trackpad's 3px), still lets go of it.
+  hand(f);
+  el.scrollTop = 1197;
+  f.onScroll();
+  assert.equal(f.stuck, false, "a 3px scroll up lets go");
+  dispose();
+});
+
+// An invariant guard, not a repro: it holds on main too (a re-stick there needs the end within 4px, so a long thread's
+// top never reaches it); kept so reading the scroll clamped never makes it one.
+test("a rubber band past the top springing back neither lets go of the end nor holds it again", async () => {
+  await tick();
+  // A short thread (20px to scroll), let go of, at its top: the spring back down to 0 is no scroll down to the end.
+  const el = scrollerFor({ height: 820, view: 800, top: 0 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  f.stuck = false;
+  hand(f);
+  el.bounce = true;
+  for (const top of [-30, -18, -6, 0]) {
+    el.scrollTop = top;
+    f.onScroll();
+    assert.equal(f.stuck, false, `not held at ${top}`);
+  }
+  // And held at the end, a long thread pulled past its top (flung up there) and back.
+  const tall = scrollerFor({ height: 4000, view: 800, top: 3200 });
+  const g = followOn(tall);
+  g.f.onScroll();
+  hand(g.f);
+  tall.scrollTop = 0;
+  g.f.onScroll();
+  assert.equal(g.f.stuck, false, "flung up to the top: let go");
+  tall.bounce = true;
+  for (const top of [-40, -12, 0]) {
+    tall.scrollTop = top;
+    g.f.onScroll();
+    assert.equal(g.f.stuck, false, `still let go at ${top}`);
+  }
+  g.dispose();
+  dispose();
+});
+
+test("following the end, the spacer above drawn shorter (the window's oldest turns let go of) is told at once: the clamp before the turns grow back is no scroll up", async () => {
+  const el = paneFor(mixed(240));
+  const told = [];
+  let f;
+  let v;
+  const [items, setItems] = solid.createSignal(el.turns.map((t) => ({ k: t.k })), { ownedWrite: true });
+  const dispose = solid.createRoot((d) => {
+    f = createThreadFollow({ scroller: () => el, list: () => v });
+    v = useVirtual({ items, key: (t) => t.k, scroller: () => el, atEnd: f.atEnd, follow: f.follows, onAdjust: f.noteTop, onMeasure: (h) => (told.push(h), f.noteMeasure(h)), idleMs: Infinity });
+    return d;
+  });
+  live.add(dispose);
+  el.list = v;
+  f.opened(0);
+  await settle();
+  for (let i = 0; i < 6; i++) {
+    f.endNow();
+    f.onScroll();
+    v.scrolled();
+    await settle();
+  }
+  assert.equal(f.stuck, true);
+  assert.ok(v.span().start > 0, `turns above the end range: ${J(v.span())}`);
+  assert.ok(el.scrollHeight - el.scrollTop - el.clientHeight <= 1, "at the end");
+  const spacer = v.span().spacer;
+  hand(f);
+  told.length = 0;
+  // The window's oldest turns let go of as a piece comes (no frame between): the spacer above drawn shorter at once.
+  el.turns = el.turns.slice(10);
+  setItems(el.turns.map((t) => ({ k: t.k })));
+  solid.flush();
+  assert.ok(v.span().spacer < spacer, `the spacer drawn shorter: ${spacer} -> ${v.span().spacer}`);
+  assert.ok(told.some((h) => h < el.scrollHeight), `told before any frame: ${J(told)}`);
+  // The page laid out shorter clamps the scroll; the reply grows back past where it was before the scroll is heard.
+  void el.scrollTop;
+  const grown = [...el.turns, ...mixed(16).map((t, i) => ({ ...t, k: `n${i}` }))];
+  el.turns = grown;
+  setItems(grown.map((t) => ({ k: t.k })));
+  solid.flush();
+  f.onScroll();
+  assert.equal(f.stuck, true, "still held at its end: the clamp was the page's");
+  await settle();
+  f.onScroll();
+  await settle();
+  assert.equal(f.stuck, true);
+  assert.ok(el.scrollHeight - el.scrollTop - el.clientHeight <= 1, `back at the end: ${el.scrollHeight - el.scrollTop - el.clientHeight}`);
+  live.delete(dispose);
+  dispose();
+});
+
+test("scrolled up near the window's top, its oldest turns let go of (`after` rose) with the turns read drawn again: the screen holds, never the window's top", async () => {
+  const el = paneFor(mixed(60));
+  let after = 1_000;
+  const l = await openedAtEnd(el, { older: () => 1, after: () => after });
+  assert.ok(l.v.reserve() > 0, `room made for older history while following: ${l.v.reserve()}`);
+  // Up until the screen's top is inside t5, 600 into it (t0..t4 above it, 1500 tall).
+  for (let i = 0; i < 2000; i++) {
+    const at = el.at("t5");
+    if (at !== undefined && at <= -560 && at >= -640) break;
+    // Not drawn yet (far below it): up a screen at a time; drawn: by as much as puts the screen 600 into it.
+    el.scrollBy(at === undefined ? -600 : at + 600);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  const at5 = el.at("t5");
+  assert.ok(at5 !== undefined && at5 <= -560 && at5 >= -640, `the screen 600 into t5: ${at5}`);
+  assert.ok(l.v.span().start > 0, `turns above the range: ${J(l.v.span())}`);
+  assert.ok(l.v.reserve() + l.v.bias() !== 0, `the spacer holds room: ${J({ reserve: l.v.reserve(), bias: l.v.bias() })}`);
+  const wasT9 = el.at("t9");
+  assert.ok(wasT9 !== undefined, "t9 drawn below the screen");
+  // The run kept to its bound: t0..t4 let go of, and the turns read (t5..t8) drawn again under other keys (their first
+  // pieces gone with them). The rest keep theirs.
+  after += 5;
+  const rekeyed = el.turns.slice(5).map((t, i) => (i < 4 ? { ...t, k: `r${i + 5}` } : t));
+  await l.setTurns(rekeyed);
+  assert.ok(!el.log.some((w) => w.to === 0), `never written to the window's top: ${J(el.log.slice(-4).map((w) => ({ from: w.from, to: w.to })))}`);
+  assert.ok(el.scrollTop > 0, `not at the window's top: ${el.scrollTop}`);
+  const nowT9 = el.at("t9");
+  assert.ok(nowT9 !== undefined && Math.abs(nowT9 - wasT9) <= 2 * BETWEEN, `what is read below holds: t9 ${wasT9} -> ${nowT9}`);
+  l.dispose();
+});
+
+// --- P2-1: a turn shorter told (`onMeasure`) is read into the baseline at the next one, not kept for the next scroll --
+
+for (const how of ["endNow", "noteTop"]) {
+  test(`told of a turn shorter, then put at its end again (${how}) with no scroll heard: a scroll up after it with no input first is the reader's, never pulled back`, async () => {
+    await tick();
+    const el = scrollerFor({ height: 5000, view: 800 });
+    const { f, dispose } = followOn(el);
+    f.onScroll();
+    assert.equal(f.stuck, true);
+    // A spacer drawn shorter told (virtual.ts), the page come out as tall as it was: no clamp, no scroll.
+    f.noteMeasure(0);
+    if (how === "endNow") f.endNow();
+    else f.noteTop(el.scrollTop, el.scrollHeight, el.clientHeight);
+    assert.equal(el.scrollTop, 4200);
+    // Find in the page, a screen reader, a wheel the compositor scrolled before its event: the scroll comes first.
+    el.scrollTop = 3900;
+    f.onScroll();
+    assert.equal(f.stuck, false, "let go of the end");
+    assert.equal(el.scrollTop, 3900, "left where it went: never put back at the end");
+    dispose();
+  });
+}
+
+test("following the end, a turn shorter told and the list's next look finding it at its end already (nothing to write): the follow is told where it stands, and a scroll up with no input first is the reader's", async () => {
+  const el = paneFor(mixed(240));
+  let f;
+  let v;
+  const [items] = solid.createSignal(el.turns.map((t) => ({ k: t.k })), { ownedWrite: true });
+  const dispose = solid.createRoot((d) => {
+    f = createThreadFollow({ scroller: () => el, list: () => v });
+    v = useVirtual({ items, key: (t) => t.k, scroller: () => el, atEnd: f.atEnd, follow: f.follows, onAdjust: f.noteTop, onMeasure: f.noteMeasure, idleMs: Infinity });
+    return d;
+  });
+  live.add(dispose);
+  el.list = v;
+  f.opened(0);
+  await settle();
+  for (let i = 0; i < 6; i++) {
+    f.endNow();
+    f.onScroll();
+    v.scrolled();
+    await settle();
+  }
+  const end = el.scrollHeight - el.clientHeight;
+  assert.equal(f.stuck, true);
+  assert.ok(Math.abs(el.scrollTop - end) <= 1, "at the end");
+  // Told of a turn shorter (a spacer drawn shorter that netted out), and a look: at its end already, nothing to write.
+  f.noteMeasure(0);
+  const writes = el.writes;
+  v.measure();
+  await settle();
+  assert.equal(el.writes, writes, "the look wrote nothing");
+  // A scroll up that comes before any input of the reader's.
+  el.scrollBy(-300);
+  const up = el.scrollTop;
+  f.onScroll();
+  assert.equal(f.stuck, false, "let go of the end");
+  v.scrolled();
+  await settle();
+  f.onScroll();
+  assert.equal(f.stuck, false);
+  assert.ok(Math.abs(el.scrollTop - up) <= 1, `left where it went: ${up} -> ${el.scrollTop}`);
+  live.delete(dispose);
+  dispose();
+});
+
+test("scrolled up mid-thread, the window's oldest 60 turns let go of at once (a held live view cut back): the turn read stays drawn and holds", async () => {
+  const el = paneFor(mixed(300));
+  let after = 5_000;
+  const l = await openedAtEnd(el, { after: () => after });
+  for (let i = 0; i < 12; i++) {
+    el.scrollBy(-500);
+    l.v.scrolled();
+    await settle(2);
+  }
+  await settle();
+  const k = el.read();
+  const at = el.at(k);
+  const idx = el.turns.findIndex((t) => t.k === k);
+  assert.ok(idx > 100, `read well below the window's top: ${k}`);
+  assert.ok(l.v.span().start > 60, `the turns let go of are all above those drawn: ${J(l.v.span())}`);
+  const writes = el.writes;
+  // The sync engine's cut: 60 turns' pieces gone from the front, `after` risen with them.
+  after += 400;
+  await l.setTurns(el.turns.slice(60));
+  assert.notEqual(el.at(k), undefined, `the turn read is still drawn: ${k} (${J(l.v.span())})`);
+  assert.ok(Math.abs(el.at(k) - at) <= 1, `the turn read held: ${at} -> ${el.at(k)} (${J(el.log.slice(writes).map((w) => [Math.round(w.from), Math.round(w.to)]))})`);
+  l.v.rested();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - at) <= 1, `and at rest: ${at} -> ${el.at(k)}`);
+  l.dispose();
+});
+
+// --- WebKit's two passes over a `container-type: size` pane (bugs/triage #46989) ------------------------------------------
+// The thread's pane is a size container (its composer is sized in `cqh`). Drawing another range (a Turn Outline jump, a
+// scroll into a spacer) or another spacer height, WebKit lays the pane out twice and clamps the scroll to the page as
+// the first pass has it (`el.webkit`): left there, the range is found from the clamped scroll, a turn higher each look,
+// up to a blank screen. Each scene is run on a Chromium pane too: the WebKit one comes to the same place.
+
+const UNCLAMP = /\bunclamp\b/;
+/** The turn read, where it is on screen, the range, and the scroll. */
+const where = (el, l) => {
+  const k = el.read();
+  const s = l.v.span();
+  return { k, at: k === undefined ? undefined : Math.round(el.at(k)), top: Math.round(el.scrollTop), start: s.start, end: s.end };
+};
+/** The reader (not the list) puts the scroll at `y`: an Outline row's jump, a scrollbar's track clicked. */
+const jumpTo = async (el, l, y) => {
+  el.scrollBy(y - el.scrollTop);
+  l.v.scrolled();
+  await settle();
+};
+/** The top of the last turn drawn. */
+const lastDrawn = (el) => {
+  const n = el.querySelectorAll();
+  return n[n.length - 1].offsetTop;
+};
+
+/**
+ * Opened at its end, put at `from` (a share of the page's height, 0 its top), then with WebKit's clamp on (or not)
+ * jumped to `to(el)`, and looked at four times more with nothing moved. What it came to, each look, and what it wrote.
+ */
+async function jumped(webkit, sc, from, to) {
+  const el = paneFor(mixed(300), { width: sc.width, height: sc.height });
+  const l = await openedAtEnd(el, { estimateItem: estimator(el) });
+  await jumpTo(el, l, Math.round(el.scrollHeight * from));
+  el.webkit = webkit;
+  el.clamps = 0;
+  const w0 = el.log.length;
+  const target = Math.round(to(el));
+  await jumpTo(el, l, target);
+  const looks = [where(el, l)];
+  for (let i = 0; i < 4; i++) {
+    l.v.scrolled();
+    await settle();
+    looks.push(where(el, l));
+  }
+  const out = { target, looks, at: looks[0], clamps: el.clamps, writes: el.log.slice(w0), height: el.scrollHeight, view: el.clientHeight };
+  l.dispose();
+  return out;
+}
+
+/** The WebKit pane comes to where the Chromium one did, holds there look after look, and a turn is on screen. */
+function sameAsChromium(wk, cr, what, { clamped = true } = {}) {
+  const show = J({ webkit: wk.looks, chromium: cr.at, clamps: wk.clamps, writes: wk.writes.map((w) => [Math.round(w.want), Math.round(w.to), w.by.split(" < ")[1]]) });
+  if (clamped) assert.ok(wk.clamps > 0, `${what}: WebKit's clamp was met: ${show}`);
+  assert.equal(cr.clamps, 0);
+  assert.ok(!cr.writes.some((w) => UNCLAMP.test(w.by)), `${what}: nothing put back on Chromium: ${J(cr.writes)}`);
+  for (const [i, at] of wk.looks.entries()) {
+    assert.notEqual(at.k, undefined, `${what}, look ${i}: a turn on screen, never a blank pane: ${show}`);
+    assert.ok(at.at < wk.view && at.at > -wk.height, `${what}, look ${i}: the turn read on screen: ${show}`);
+    assert.equal(at.k, cr.at.k, `${what}, look ${i}: the turn read as on Chromium: ${show}`);
+    assert.ok(Math.abs(at.at - cr.at.at) <= 1, `${what}, look ${i}: where it is on screen as on Chromium: ${show}`);
+    assert.ok(Math.abs(at.top - cr.at.top) <= 1, `${what}, look ${i}: the scroll as on Chromium: ${show}`);
+    assert.ok(at.start >= cr.at.start - 1, `${what}, look ${i}: the range never marches up: ${show}`);
+  }
+}
+
+for (const sc of SCREENS) {
+  test(`WebKit's clamp as the range is drawn again (${sc.name}): a jump into the spacer below from the first turn, and from mid-thread, lands where Chromium does and holds, never marching up to a blank pane`, async () => {
+    for (const [from, share] of [
+      [0, 0.6],
+      [0.3, 0.85],
+    ]) {
+      const to = (el) => el.scrollHeight * share;
+      const cr = await jumped(false, sc, from, to);
+      const wk = await jumped(true, sc, from, to);
+      sameAsChromium(wk, cr, `from ${from} to ${share}`);
+      assert.ok(Math.abs(wk.at.top - wk.target) <= sc.height, `${J({ from, share })}: the screen where it was put: ${J({ target: wk.target, at: wk.at })}`);
+    }
+  });
+
+  test(`WebKit's clamp with a turn held across the top (${sc.name}): one drawn before and after the jump, and the last turn drawn, the range moving on past it`, async () => {
+    // Halfway to the last turn drawn: a turn drawn before the jump across the top, still drawn after it (on a phone's
+    // short screen the range may move too little for the page to clamp: it lands as on Chromium all the same).
+    const half = (el) => el.scrollTop + (lastDrawn(el) - el.scrollTop) / 2;
+    // Just inside the last turn drawn: the range moves on below it, every turn above let go of.
+    const edge = (el) => lastDrawn(el) + 10;
+    for (const [what, to, clamped] of [
+      ["halfway to the last turn drawn", half, sc.name !== "phone"],
+      ["into the last turn drawn", edge, true],
+    ]) {
+      const cr = await jumped(false, sc, 0.3, to);
+      const wk = await jumped(true, sc, 0.3, to);
+      assert.equal(wk.target, cr.target, `${what}: the same jump`);
+      sameAsChromium(wk, cr, what, { clamped });
+    }
+  });
+}
+
+test("WebKit's clamp where the page did get shorter (turns below drawn shorter than held): never written past where the page now ends, and nothing put back on Chromium", async () => {
+  const run = async (webkit) => {
+    const el = paneFor(mixed(300), { width: 800, height: 900 });
+    const l = await openedAtEnd(el, { estimateItem: estimator(el) });
+    await jumpTo(el, l, 0);
+    // The last 40 turns are shorter now than when they were measured: the spacer below holds more than they come to.
+    for (const t of el.turns.slice(-40)) t.h = 60;
+    el.webkit = webkit;
+    el.clamps = 0;
+    const w0 = el.log.length;
+    const held = el.scrollHeight;
+    const target = held - el.clientHeight;
+    await jumpTo(el, l, target);
+    l.v.rested();
+    await settle();
+    const out = { el, l, at: where(el, l), target, held, writes: el.log.slice(w0) };
+    return out;
+  };
+  const cr = await run(false);
+  const wk = await run(true);
+  for (const [name, r] of [
+    ["chromium", cr],
+    ["webkit", wk],
+  ]) {
+    const end = r.el.scrollHeight - r.el.clientHeight;
+    assert.ok(r.el.scrollHeight < r.held - 1000, `${name}: the page did get shorter: ${J({ held: r.held, now: r.el.scrollHeight })}`);
+    assert.ok(r.at.top < r.target, `${name}: the scroll above where it was put (the end came up past it)`);
+    assert.ok(Math.abs(r.el.scrollTop - end) <= 1, `${name}: at the page's end: ${J({ top: r.el.scrollTop, end })}`);
+    assert.equal(r.at.k !== undefined, true, `${name}: a turn on screen`);
+    for (const w of r.writes.filter((x) => UNCLAMP.test(x.by))) assert.ok(w.want <= w.max + 0.5, `${name}: put back no further than the page's end: ${J(w)}`);
+    r.l.dispose();
+  }
+  assert.equal(cr.writes.filter((w) => UNCLAMP.test(w.by)).length, 0, `nothing put back on Chromium: ${J(cr.writes)}`);
+  assert.deepEqual(wk.at, cr.at, "WebKit ends where Chromium does");
+});
+
+test("WebKit's clamp as a turn above the screen redrawn taller is taken up by the spacer (apply): the turn read held, the scroll put back, and so at rest", async () => {
+  const run = async (webkit) => {
+    const el = paneFor(mixed(240));
+    const l = await openedAtEnd(el);
+    for (let i = 0; i < 40; i++) {
+      el.scrollBy(-200);
+      l.v.scrolled();
+      await settle();
+    }
+    const k = el.read();
+    const was = el.at(k);
+    // A turn drawn wholly above the screen grows by 300 (its code highlighted): told by the thread's resize watch, the
+    // spacer drawn that much shorter (`apply`), which WebKit lays out in two passes.
+    const above = el.querySelectorAll().filter((n) => n.offsetTop + n.offsetHeight < el.scrollTop - 50).at(-1);
+    assert.ok(above, "a turn is drawn above the screen");
+    el.webkit = webkit;
+    el.clamps = 0;
+    const w0 = el.log.length;
+    el.turns.find((t) => t.k === above.dataset.k).h += 300;
+    l.v.resized();
+    const taken = el.at(k) - was;
+    await settle();
+    const measured = el.at(k) - was;
+    l.v.rested();
+    await settle();
+    const out = { k, taken, measured, rest: el.at(k) - was, bias: l.v.bias(), clamps: el.clamps, writes: el.log.slice(w0), at: where(el, l) };
+    l.dispose();
+    return out;
+  };
+  const cr = await run(false);
+  const wk = await run(true);
+  const show = J({ wk: { ...wk, writes: wk.writes.map((w) => [Math.round(w.want), Math.round(w.to), w.by]) }, cr: { ...cr, writes: cr.writes.length } });
+  assert.ok(wk.clamps > 0, `WebKit's clamp was met: ${show}`);
+  assert.ok(wk.writes.some((w) => UNCLAMP.test(w.by) && /\bapply\b/.test(w.by)), `put back after the page was brought up to date: ${show}`);
+  assert.ok(!cr.writes.some((w) => UNCLAMP.test(w.by)), `nothing put back on Chromium: ${show}`);
+  for (const [name, r] of [
+    ["chromium", cr],
+    ["webkit", wk],
+  ]) {
+    assert.ok(Math.abs(r.taken) <= 1, `${name}: put back before the frame is drawn: ${show}`);
+    assert.ok(Math.abs(r.measured) <= 1, `${name}: still there once measured: ${show}`);
+    assert.ok(Math.abs(r.rest) <= 1, `${name}: given back at rest, the turn read holds: ${show}`);
+    assert.equal(r.bias, 0, `${name}: given back`);
+  }
+  assert.deepEqual(wk.at, cr.at, `WebKit ends where Chromium does: ${show}`);
+});
+
+test("Chromium (no clamp): flings, jumps into either spacer, the page's end and give-backs never write a scroll to put one back", async () => {
+  for (const sc of SCREENS) {
+    const el = paneFor(mixed(300), { width: sc.width, height: sc.height });
+    const l = await openedAtEnd(el, { estimate: 120, idleMs: 30 });
+    for (let i = 0; i < 30; i++) {
+      el.scrollBy(-500);
+      l.v.scrolled();
+      await settle(2);
+    }
+    l.v.rested();
+    await new Promise((r) => setTimeout(r, 80));
+    await settle();
+    for (const share of [0, 0.7, 0.2, 1, 0.5]) {
+      await jumpTo(el, l, Math.round((el.scrollHeight - el.clientHeight) * share));
+      l.v.rested();
+      await new Promise((r) => setTimeout(r, 80));
+      await settle();
+    }
+    assert.equal(el.clamps, 0);
+    const put = el.log.filter((w) => UNCLAMP.test(w.by));
+    assert.equal(put.length, 0, `${sc.name}: no write but the list's own: ${J(put)}`);
+    l.dispose();
+  }
+});
+
+// --- Streaming follow regressions (wave streaming-scroll-follow): a fling's subpixel frames into the end, a piece
+// landing as it gets there, a tap's wobble, a finger lifted, a clamp as a reply grows, and a turn streaming under a
+// reader scrolled up ---------------------------------------------------------------------------------------------------
+
+// The follow walks an input's target up to the thread (`inner`): no page here, so no element is one.
+globalThis.Element ??= class {};
+
+test("a fling's last subpixel frames (under a pixel each, an iPad's or a trackpad's momentum) into the end hold it again", async () => {
+  await tick();
+  const el = scrollerFor({ height: 4000, view: 800, top: 2000 });
+  const { f, dispose } = followOn(el);
+  f.stuck = false;
+  f.onScroll();
+  hand(f);
+  el.scrollTop = 3190.5;
+  f.onScroll();
+  assert.equal(f.stuck, false, "10px short: not yet");
+  for (const dy of [0.9, 0.8, 0.7, 0.6, 0.5, 0.5, 0.4, 0.4, 0.3, 0.3, 0.3, 0.2, 0.2, 0.2, 0.1, 0.1, 0.06]) {
+    hand(f);
+    el.scrollTop += dy;
+    f.onScroll();
+  }
+  assert.equal(f.stuck, true, `held at the end: gap ${el.scrollHeight - el.scrollTop - el.clientHeight}`);
+  dispose();
+});
+
+test("down to the end as it stood while a 40px-or-more piece lands in that same frame: held again, not left 40px short", async () => {
+  await tick();
+  for (const piece of [40, 64, 180, 600]) {
+    const el = scrollerFor({ height: 4000, view: 800, top: 2000 });
+    const { f, dispose } = followOn(el);
+    f.stuck = false;
+    f.onScroll();
+    hand(f);
+    el.scrollTop = 2900;
+    f.onScroll();
+    hand(f);
+    el.scrollHeight += piece;
+    el.scrollTop = 3200;
+    f.onScroll();
+    assert.equal(f.stuck, true, `a ${piece}px piece: held`);
+    dispose();
+  }
+});
+
+test("a wheel down within a few pixels of the end holds it at once, before a piece in the next frame can move the end away", async () => {
+  await tick();
+  const el = scrollerFor({ height: 4000, view: 800, top: 3194 });
+  const { f, dispose } = followOn(el);
+  f.stuck = false;
+  f.onScroll();
+  f.reader(Object.assign(new Event("wheel"), { deltaY: 3, ctrlKey: false }));
+  assert.equal(f.stuck, true, "held in the input itself");
+  el.scrollHeight += 300;
+  dispose();
+});
+
+test("a tap's wobble on an iPad or iPhone (a finger moving 2px, the thread not scrolled) never lets go of the end", async () => {
+  await tick();
+  globalThis.getComputedStyle ??= () => ({ overflowY: "visible" });
+  const el = scrollerFor({ height: 4000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  const touch = (type, y, identifier = 1) => Object.assign(new Event(type), { touches: y === undefined ? [] : [{ clientX: 200, clientY: y, identifier }] });
+  f.reader(touch("touchstart", 400));
+  for (const y of [401, 402, 403, 402, 405]) f.reader(touch("touchmove", y));
+  await tick();
+  assert.equal(f.stuck, true, "a tap: still held");
+  assert.equal(f.goingUp(), false);
+  // Two fingers, the first lifted: the second's moves are read from where it is, never across the two.
+  f.reader(touch("touchmove", 470, 2));
+  f.reader(touch("touchmove", 471, 2));
+  await tick();
+  assert.equal(f.stuck, true, "no 66px drag read across two fingers");
+  // A real drag down the screen (the thread scrolling up) lets go at once.
+  f.reader(touch("touchmove", 490, 2));
+  assert.equal(f.stuck, false, "a drag: let go");
+  dispose();
+});
+
+test("with no input of the reader's, a scroll pulled back 3px as a reply grows 50px below is no scroll up: still held", async () => {
+  await tick();
+  const el = scrollerFor({ height: 2000, view: 800 });
+  const { f, dispose } = followOn(el);
+  f.onScroll();
+  f.intent = -Infinity;
+  assert.equal(f.own(), false);
+  el.scrollHeight = 2050;
+  el.scrollTop = 1197;
+  f.onScroll();
+  assert.equal(f.stuck, true, "held: the gap grew below, the screen moved 3px");
+  // Moved up and away by 40 or more with nothing growing (find in the page): let go, as before.
+  el.scrollTop = 1100;
+  f.onScroll();
+  assert.equal(f.stuck, false);
+  dispose();
+});
+
+/** The follow mounted on a scroller with listeners, a resize watch and a page around it (window, document). */
+function mounted(el, list) {
+  const page = new EventTarget();
+  const doc = new EventTarget();
+  const box = new EventTarget();
+  const saved = { add: globalThis.addEventListener, remove: globalThis.removeEventListener, doc: globalThis.document, RO: globalThis.ResizeObserver, MO: globalThis.MutationObserver };
+  globalThis.addEventListener = page.addEventListener.bind(page);
+  globalThis.removeEventListener = page.removeEventListener.bind(page);
+  globalThis.document = doc;
+  let watch;
+  globalThis.ResizeObserver = class {
+    constructor(cb) {
+      watch = cb;
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  Object.assign(el, { children: [], addEventListener: box.addEventListener.bind(box), removeEventListener: box.removeEventListener.bind(box), dispatchEvent: box.dispatchEvent.bind(box) });
+  const { f, dispose } = followOn(el, list);
+  const unmount = f.mount({ end: false });
+  return {
+    f,
+    page,
+    resize: (entries) => watch(entries, null),
+    dispose() {
+      unmount?.();
+      dispose();
+      globalThis.addEventListener = saved.add;
+      globalThis.removeEventListener = saved.remove;
+      if (saved.doc === undefined) delete globalThis.document;
+      else globalThis.document = saved.doc;
+      if (saved.RO === undefined) delete globalThis.ResizeObserver;
+      else globalThis.ResizeObserver = saved.RO;
+      if (saved.MO === undefined) delete globalThis.MutationObserver;
+      else globalThis.MutationObserver = saved.MO;
+    },
+  };
+}
+
+/** A node of the page as the follow listens on it: its own listeners, and whether it is still in the thread. */
+class FakeNode {
+  constructor() {
+    this.on = new Map();
+    this.children = [];
+    this.classList = { contains: () => false };
+    // Nothing of its own to scroll (the follow looks for a box inside a turn that scrolls a finger's way first).
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+    this.parentElement = null;
+  }
+  addEventListener(type, fn) {
+    if (!this.on.has(type)) this.on.set(type, new Set());
+    this.on.get(type).add(fn);
+  }
+  removeEventListener(type, fn) {
+    this.on.get(type)?.delete(fn);
+  }
+  /** Told to its own listeners only: a touch's events go to what it first touched, and bubble from there. */
+  fire(type, init = {}) {
+    for (const fn of [...(this.on.get(type) ?? [])]) fn({ type, ...init });
+  }
+  listening(type) {
+    return this.on.get(type)?.size ?? 0;
+  }
+}
+
+/** The follow mounted on a thread's scroller (its watches stubbed), with a turn's words in it a finger can land on. */
+function mountedFollow({ height = 4000, view = 800, top = height - view } = {}) {
+  const saved = { Node: globalThis.Node, Element: globalThis.Element, ResizeObserver: globalThis.ResizeObserver, MutationObserver: globalThis.MutationObserver, document: globalThis.document, addEventListener: globalThis.addEventListener, removeEventListener: globalThis.removeEventListener };
+  globalThis.Node = FakeNode;
+  globalThis.Element = FakeNode;
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.document = new FakeNode();
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  const restore = () => {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete globalThis[k];
+    else globalThis[k] = v;
+  };
+  try {
+    return mountOn({ height, view, top }, restore);
+  } catch (e) {
+    restore();
+    throw e;
+  }
+}
+
+/** mountedFollow's mounting, with the page's globals stubbed already: `restore` puts them back once disposed. */
+function mountOn({ height, view, top }, restore) {
+  const el = Object.assign(new FakeNode(), scrollerFor({ height, view, top }));
+  el.parentElement = null;
+  // scrollerFor's scrollTop is an accessor on its own object: carried over as one, every write counted.
+  let raw = top;
+  el.writes = 0;
+  Object.defineProperty(el, "scrollTop", {
+    get: () => (raw = Math.max(0, Math.min(raw, el.scrollHeight - el.clientHeight))),
+    set: (v) => {
+      el.writes++;
+      raw = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+    },
+  });
+  const words = new FakeNode();
+  const inThread = new Set([words]);
+  el.contains = (n) => inThread.has(n);
+  const captured = [];
+  const list = { capture: () => captured.push(performance.now()), scrolled() {}, resized() {} };
+  let f;
+  const dispose = solid.createRoot((d) => {
+    f = createThreadFollow({ scroller: () => el, list: () => list });
+    return d;
+  });
+  live.add(dispose);
+  f.opened(0);
+  const unmount = f.mount({ end: false });
+  return {
+    f,
+    el,
+    words,
+    captured,
+    /** The words drawn again: the old node taken off the page (the finger's events still go to it). */
+    redraw: () => inThread.delete(words),
+    dispose: () => {
+      try {
+        unmount?.();
+        if (live.delete(dispose)) dispose();
+      } finally {
+        restore();
+      }
+    },
+  };
+}
+
+test("every finger lifted lets go of a press (a touch-only iPad or iPhone never left holding the thread)", async () => {
+  await tick();
+  const el = scrollerFor({ height: 4000, view: 800 });
+  const m = mounted(el, { capture() {}, scrolled() {}, resized() {} });
+  try {
+    m.f.onScroll();
+    el.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+    assert.equal(m.f.hand(), true, "pressed");
+    assert.equal(m.f.follows(), false);
+    // No pointerup is told (a card tapped opened a sheet): the finger lifted is, on the thread or anywhere.
+    el.dispatchEvent(Object.assign(new Event("touchend"), { touches: [] }));
+    assert.equal(m.f.follows(), true, "touchend: let go of");
+    el.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+    m.page.dispatchEvent(Object.assign(new Event("touchcancel"), { touches: [] }));
+    assert.equal(m.f.follows(), true, "touchcancel on the page: let go of");
+    // A finger still on the screen keeps it.
+    el.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+    m.page.dispatchEvent(Object.assign(new Event("touchend"), { touches: [{ clientX: 1, clientY: 1 }] }));
+    assert.equal(m.f.follows(), false, "one finger lifted of two: still held");
+  } finally {
+    m.dispose();
+  }
+});
+
+test("scrolled up, a turn streaming below the top of the screen is measured in the next look, never settled piece by piece; one above still is", async () => {
+  await tick();
+  const el = scrollerFor({ height: 6000, view: 800, top: 2000 });
+  const told = { resized: 0, measure: 0 };
+  const m = mounted(el, { capture() {}, scrolled() {}, resized: () => told.resized++, measure: () => told.measure++ });
+  try {
+    m.f.stuck = false;
+    m.f.onScroll();
+    // At rest: longer since the last scroll than a fling's frames come apart.
+    await new Promise((r) => setTimeout(r, SCROLL_REST_MS + 30));
+    const turn = (offsetTop) => ({ target: { offsetTop, offsetParent: el }, contentRect: { width: 800, height: 400 } });
+    const writes = [];
+    const d = Object.getOwnPropertyDescriptor(el, "scrollTop");
+    Object.defineProperty(el, "scrollTop", { get: d.get, set: (v) => (writes.push(v), d.set(v)), configurable: true });
+    for (let i = 0; i < 30; i++) m.resize([turn(2400)]);
+    for (let i = 0; i < 10; i++) m.resize([turn(2001), turn(5000)]);
+    assert.equal(told.resized, 0, "nothing settled for a turn below the top");
+    assert.equal(told.measure, 40, "measured in the look");
+    assert.deepEqual(writes, [], "the scroll never written");
+    m.resize([turn(1800)]);
+    assert.equal(told.resized, 1, "a turn across the top of the screen: settled now");
+    m.resize([turn(3000), { target: el, contentRect: { width: 800, height: 700 } }]);
+    assert.equal(told.resized, 2, "the pane itself resized: settled now");
+    // The reader's input under way (a wheel, a finger, a fling still coasting): measured as it goes, as before.
+    hand(m.f);
+    m.resize([turn(3000)]);
+    assert.equal(told.resized, 3, "input under way: settled now");
+  } finally {
+    m.dispose();
+  }
+});
+
+test("reading above a live reply: a turn added at the tail as it streams waits for the look too, and the line read stays", async () => {
+  const el = paneFor([{ k: "ask", h: 180 }, { k: "reply", h: 2400 }]);
+  const l = await listOn(el, { streaming: () => true });
+  try {
+    l.end.set(false);
+    el.scrollBy(-500);
+    l.v.capture();
+    await settle();
+    const where = el.at("reply");
+    const height = el.clientHeight;
+    let reads = 0;
+    Object.defineProperty(el, "clientHeight", { get: () => (reads++, height), configurable: true });
+    l.put([el.turns[0], { k: "reply", h: 2408 }, { k: "status", h: 40 }]);
+    await Promise.resolve();
+    l.put([el.turns[0], { k: "reply", h: 2416 }, { k: "status", h: 40 }, { k: "next", h: 120 }]);
+    await Promise.resolve();
+    assert.equal(reads, 0, "no forced layout for turns added below");
+    await settle();
+    assert.equal(el.at("reply"), where, "the reader's line stayed put");
+  } finally {
+    l.dispose();
+  }
+});
+
+test("scrolled up with no input of the reader's, but the scroll still moving (a fling coasting on past it): turns resized below the top are settled as they come; at rest, measured in the next look", async () => {
+  await tick();
+  const el = scrollerFor({ height: 6000, view: 800, top: 2000 });
+  const told = { resized: 0, measure: 0 };
+  const m = mounted(el, { capture() {}, scrolled() {}, resized: () => told.resized++, measure: () => told.measure++ });
+  try {
+    m.f.stuck = false;
+    m.f.intent = -Infinity;
+    assert.equal(m.f.own(), false);
+    const turn = (offsetTop) => ({ target: { offsetTop, offsetParent: el }, contentRect: { width: 800, height: 400 } });
+    // The fling's frames: a scroll just now, with no input counted any more.
+    el.scrollTop = 1980;
+    m.f.onScroll();
+    m.f.intent = -Infinity;
+    m.resize([turn(2400)]);
+    assert.deepEqual(told, { resized: 1, measure: 0 }, "still moving: settled now");
+    await new Promise((r) => setTimeout(r, SCROLL_REST_MS + 30));
+    m.resize([turn(2400)]);
+    assert.deepEqual(told, { resized: 1, measure: 1 }, "at rest: measured in the next look");
+  } finally {
+    m.dispose();
+  }
+});
+
+// --- A finger lifted (M4/N3): the follow's count of fingers on the thread (thread/follow.ts `fingersOn`), as the list
+// reads it (`hand`): what the spacer took up is given back only with no finger down. A finger that lands on words drawn
+// away while it rests (a streaming reply's words drawn again under it) is lifted where the thread never hears it: it is
+// heard lifted on what it touched, at once, never held as a hand until the 4s fallback; scrolled up, its lifting writes
+// nothing and holds nothing ---------------------------------------------------------------------------------------------
+
+/** A touch's event as the browser tells it: the fingers still down (`touches`), each aimed at what it first touched. */
+const touchOn = (target, down) => ({ target, touches: down ? [{ target, clientX: 100, clientY: 300 }] : [] });
+
+test("a finger lifted from words drawn away under it is heard lifted at once: no hand left on the thread, its listeners dropped", async () => {
+  await tick();
+  let m;
+  try {
+    m = mountedFollow();
+    assert.equal(m.f.hand(), false, "no finger yet");
+    // The finger lands on the words: heard on the thread (it bubbles there) and kept on the words.
+    m.el.fire("touchstart", touchOn(m.words, true));
+    assert.equal(m.f.hand(), true, "a finger resting on the thread is a hand on it");
+    assert.equal(m.words.listening("touchend"), 1, "the finger heard on what it touched");
+    // The words drawn again while it rests: from now on its events reach only the old node, never the thread.
+    m.redraw();
+    m.words.fire("touchmove", touchOn(m.words, true));
+    assert.equal(m.f.hand(), true, "still down while it moves");
+    m.words.fire("touchend", touchOn(m.words, false));
+    assert.equal(m.f.hand(), false, "lifted: heard on the words it touched, at once (not after the 4s fallback)");
+    assert.deepEqual([m.words.listening("touchmove"), m.words.listening("touchend"), m.words.listening("touchcancel")], [0, 0, 0], "and no longer listened to");
+  } finally {
+    m?.dispose();
+  }
+});
+
+test("a finger cancelled on words drawn away (the browser took the touch for a gesture) is lifted too", async () => {
+  await tick();
+  let m;
+  try {
+    m = mountedFollow();
+    m.el.fire("touchstart", touchOn(m.words, true));
+    m.redraw();
+    m.words.fire("touchcancel", touchOn(m.words, false));
+    assert.equal(m.f.hand(), false);
+    assert.equal(m.words.listening("touchcancel"), 0);
+  } finally {
+    m?.dispose();
+  }
+});
+
+test("a finger whose lifting is never heard (the node it touched gone with no event) counts as a hand for 4s at most, and the next touch drops it", async () => {
+  await tick();
+  // performance.now is the prototype's (Node's Performance): skewed on the instance, and that own property taken away
+  // after, never left as a copy of the real one.
+  const own = Object.getOwnPropertyDescriptor(performance, "now");
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  let m;
+  try {
+    performance.now = () => realNow() + skew;
+    m = mountedFollow();
+    m.el.fire("touchstart", touchOn(m.words, true));
+    m.redraw();
+    assert.equal(m.f.hand(), true);
+    skew = 3_900;
+    assert.equal(m.f.hand(), true, "within 4s of its last touch, still a hand");
+    skew = 4_100;
+    assert.equal(m.f.hand(), false, "never a hand stuck on the thread for good");
+    // The next touch finds the old finger gone (not among its touches) and drops what listened for it.
+    const other = new FakeNode();
+    m.el.fire("touchstart", touchOn(other, true));
+    assert.equal(m.words.listening("touchend"), 0, "the unheard finger's listeners dropped by the next touch");
+    other.fire("touchend", touchOn(other, false));
+    assert.equal(m.f.hand(), false);
+  } finally {
+    if (own) Object.defineProperty(performance, "now", own);
+    else delete performance.now;
+    m?.dispose();
+  }
+});
+
+test("scrolled up, a finger lifted from words drawn away neither moves the thread nor holds its end: no yank on lift", async () => {
+  await tick();
+  // Let go of the end: a long thread read 2000px above its end.
+  let m;
+  try {
+    m = mountedFollow({ height: 6000, view: 800, top: 3200 });
+    m.f.stuck = false;
+    m.f.onScroll();
+    assert.equal(m.f.stuck, false);
+    const writes = m.el.writes;
+    m.el.fire("touchstart", touchOn(m.words, true));
+    m.redraw();
+    // The finger's slow drag down the screen (the thread scrolls up), told to the thread from the old node.
+    for (let i = 1; i <= 4; i++) m.words.fire("touchmove", { target: m.words, touches: [{ target: m.words, clientX: 100, clientY: 300 + i * 6 }] });
+    m.words.fire("touchend", touchOn(m.words, false));
+    assert.equal(m.f.hand(), false, "lifted");
+    // A frame later (the reader's input is read again then), and once its input no longer counts.
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(m.el.writes, writes, "nothing written on lift");
+    assert.equal(m.el.scrollTop, 3200, "the thread where the reader left it");
+    assert.equal(m.f.stuck, false, "the end not held again");
+    assert.equal(m.f.follows(), false);
+  } finally {
+    m?.dispose();
+  }
+});

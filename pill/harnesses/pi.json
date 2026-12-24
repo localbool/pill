@@ -1,0 +1,208 @@
+{
+  "harness": "pi",
+  "env": {
+    "PILL_MODELS_AT": "{address}",
+    "PILL_MODEL_KEY": "{token}",
+    "PILL_MODEL": "{model}",
+    "PILL_MODEL_FORMAT": "{model_format}",
+    "PILL_API_MODELS": "{api_models}",
+    "PILL_TOOLS_AT": "{tools_at}",
+    "PILL_TOOLS_KEY": "{tools_key}",
+    "PI_OFFLINE": "1",
+    "PI_TELEMETRY": "0",
+    "PI_SKIP_VERSION_CHECK": "1",
+    "DO_NOT_TRACK": "1"
+  },
+  "model_in_run": true,
+  "model_in_run_as": "pill/{model}",
+  "home": {
+    "env": {
+      "PI_CODING_AGENT_DIR": "{home}/agent"
+    },
+    "dirs": [
+      "agent",
+      "agent/extensions",
+      "agent/sessions",
+      "agent/skills"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/agent/extensions/pill.ts",
+      "body_from": "pi/pill.ts"
+    }
+  ],
+  "tools": {
+    "skills": "{home}/agent/skills",
+    "project_skills": ".pi/skills",
+    "mcp": {
+      "path": "{home}/agent/mcp.json",
+      "format": "json",
+      "at": "mcpServers",
+      "stdio": {
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "url": "{url}"
+      }
+    }
+  },
+  "sessions": {
+    "folder": "~/.pi/agent/sessions",
+    "place_in": "{home}/agent/sessions",
+    "files": "*/*_{id}.jsonl",
+    "at": "/timestamp",
+    "folder_at": [
+      {
+        "when": {
+          "/type": "session"
+        },
+        "at": "/cwd"
+      }
+    ],
+    "title_at": [
+      {
+        "when": {
+          "/type": "session_info"
+        },
+        "at": "/name"
+      }
+    ],
+    "tree": {
+      "id": "/id",
+      "parent": "/parentId"
+    },
+    "lines": [
+      {
+        "when": {
+          "/type": "message",
+          "/message/role": "user"
+        },
+        "each": "/message/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "person",
+              "text": "/text"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "message",
+          "/message/role": "assistant"
+        },
+        "each": "/message/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "agent",
+              "text": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "thinking"
+            },
+            "entry": {
+              "from": "agent",
+              "thinking": "/thinking"
+            }
+          },
+          {
+            "when": {
+              "/type": "toolCall"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/name",
+              "input": "/arguments",
+              "call": "/id"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "message",
+          "/message/role": "toolResult"
+        },
+        "entry": {
+          "output_of": "/message/toolCallId",
+          "output": "/message/content",
+          "failed": "/message/isError"
+        }
+      },
+      {
+        "when": {
+          "/type": "message",
+          "/message/role": "bashExecution"
+        },
+        "entry": {
+          "from": "person",
+          "action": "/message/command",
+          "output": "/message/output",
+          "failed": "/message/cancelled"
+        }
+      },
+      {
+        "when": {
+          "/type": "custom_message",
+          "/display": true
+        },
+        "entry": {
+          "from": "other",
+          "name": "/customType",
+          "text": "/content"
+        }
+      },
+      {
+        "when": {
+          "/type": "branch_summary"
+        },
+        "entry": {
+          "note": "Branch summary",
+          "text": "/summary"
+        }
+      },
+      {
+        "when": {
+          "/type": "compaction"
+        },
+        "entry": {
+          "note": "Compacted",
+          "text": "/summary"
+        }
+      }
+    ]
+  },
+  "setup": {
+    "command": "pi",
+    "places": [
+      "~/.local/bin",
+      "~/.pi/agent/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness pi",
+      "run_version": "\"${PILL_NODE:-pill-node}\" install-harness pi --version {version}",
+      "timeout_s": 900
+    },
+    "unsupported": {
+      "versions": [
+        "0.*"
+      ],
+      "why": "Pi 1.x is required, and {path} is Pi {version}. Install 1.x from Settings (`pill-node install-harness pi`)."
+    }
+  }
+}

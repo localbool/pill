@@ -1,0 +1,605 @@
+/* Needs you in Focus (Asks v2, slice 4; creative-81's record of 8 and 9 Dec 2026): rows that print the answer their
+   tick sends, the toast, project tags, and the open ask's ledger, questions and docked answer bar. The app's own tokens
+   only (ground, panel, control, line, text, text-2, button, on-button, fault); flat, no shadows; Signal is the logo's.
+   New classes only, so no board rule is fought. */
+
+/* ---- A project, by its own icon and name (or Home) ---- */
+/* On the line's own baseline, never `middle` (that sat the name 1.69px under "Hive in" beside it, Film 2 capture): the
+   name takes part in baseline alignment, so the chip's baseline is the name's and it lines up with the words around it;
+   the icon stays centred on the name. */
+.bd .akp{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;vertical-align:baseline;color:var(--u-text);font:var(--u-t-ui)}
+.bd .akp>.akp-i{flex:none;width:16px;height:16px;border-radius:4px;font-size:10px;line-height:16px}
+.bd .akp>.akp-n{align-self:baseline;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- Rows (N3): one grid a row, the same columns in every row of every group ----
+   From 900px of pane, one line: the project's mark (20px), the title (cut first, down to 240px), what waits, the
+   answer (200px at most), who asked (240px at most), the time; then Snooze and the tick, outside the row button, at
+   --u-tap each. Every track but the title's is fixed, so a cell starts at the same place in every row of every group.
+   Under 900px, two lines (the title with what waits; then the answer, who asked (min(240px,38%) of the row at
+   most, so the answer keeps the rest) and the time, both on the answer's middle). Under 640px of pane (639.98px and under), three lines, as on the
+   phone: the answer has the whole second line (". an an") and wraps there, never cut, who asked and the time the third.
+   On the phone, three. Every title has one weight: a new one is heard, ", new", never seen heavier. Nothing wraps on the
+   desktop, and a row never moves by animation.
+   Under 900px a row stands from its top, so its mark, its first title line, Snooze and the tick share one middle
+   whatever the row's height: 22px down (the row button's 4px margin, its 8px padding, half the 20px line), and Snooze
+   and the tick, --u-tap tall, are put on it (6px down for a mouse's 32, flush for a finger's 44, never over the row's
+   edge). A hairline parts two rows there, on the groups' own rule, as notices are parted. From 900px, one line on the
+   row's middle, unruled, as it was. */
+.bd .akn .akn-l{container:um-needs/inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;min-width:0}
+/* Beside a sidebar, Inbox's pane and its list are no query containers: two nested containers, each restyled whole by
+   WebKit on every frame of a drag of the sidebar's edge (Element::invalidateForQueryContainerSizeChange), 21-33 ms a
+   frame against 8 without them, on a list of 160 elements (itm_01MABD430GWDPC81YJH8SYYW1D). They keep the containment
+   container-type gave them (inline-size and style, no layout). What read their width reads their tokens instead
+   (`data-pw`, shell/viewport.ts `watchPane`, flipped only when a step is crossed): each um-needs rule below has a
+   twin, and so has the kit's unnamed 600px step for its rows (board9c.css, which is pulled whole: its twin is here, in
+   its own @scope), read from the list's tokens inside the list and the pane's outside it. A phone keeps both. */
+.bd .app.r27:not(.phn)>.main.akn,.bd .app.r27:not(.phn)>.main.akn>.akn-l{container:none;contain:inline-size style}
+@scope (.bd) to (.th, .s10h, .s10e, .s10g) {
+  .ar:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-template-columns:minmax(0,3fr) minmax(0,2fr) 96px;min-height:32px}
+  .ar .l2:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-column:2;grid-row:1}
+  .ar .bn:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-column:3;grid-row:1}
+  .bt label:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-template-columns:minmax(0,3fr) minmax(0,2fr) 96px;column-gap:12px}
+  .bt input:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-area:1/1}
+  .bt .one:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-area:1/1;margin-left:28px}
+  .bt .rt:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge600"] *){grid-area:1/2}
+  .ar:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-template-columns:minmax(0,3fr) minmax(0,2fr) 96px;min-height:32px}
+  .ar .l2:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-column:2;grid-row:1}
+  .ar .bn:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-column:3;grid-row:1}
+  .bt label:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-template-columns:minmax(0,3fr) minmax(0,2fr) 96px;column-gap:12px}
+  .bt input:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-area:1/1}
+  .bt .one:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-area:1/1;margin-left:28px}
+  .bt .rt:where(.app.r27:not(.phn)>.main.akn[data-pw~="ge600"] *):not(:where(.akn-l, .akn-l *)){grid-area:1/2}
+}
+.bd .app ul.al.akrl>li.akr{position:relative;display:grid;grid-template-columns:minmax(0,1fr) var(--u-tap) var(--u-tap);column-gap:4px;align-items:start;border-radius:var(--u-r-panel)}
+.bd .app ul.al.akrl>li.akr>.ar.akr{grid-column:1;grid-row:1;display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,min(240px,38%)) auto;grid-template-areas:"pi t t bn" ". an who at";column-gap:12px;row-gap:4px;align-items:start;min-width:0;min-height:var(--u-row-2);margin-block:4px;padding:8px 8px;text-align:start}
+.bd .app ul.al.akrl>li.akr:not(.tk)>.ar.akr{padding-right:8px}
+/* Under 900px, a hairline between two ask rows, on the groups' own rule: inset the 8px the rows hang past the card's
+   text edge (notices draw their own, below). */
+/* A Settled row's tray (settle-touch.css: absolute, translateY(-50%)) floats on its first line, beside its More. */
+.bd .app ul.al.akrl>li.akr.akd-st.swr:not([data-sw])>.ra{top:22px}
+.bd .app ul.al.akrl>li.akr:not(.akno)+li.akr:not(.akno)::before{content:"";position:absolute;inset:0 8px auto;border-top:1px solid var(--u-rule);pointer-events:none}
+.bd .akr>.ar>.akr-pi{grid-area:pi;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;color:var(--u-text-2)}
+.bd .akr>.ar>.akr-pi .akp-i{width:20px;height:20px;border-radius:5px;font-size:11px;line-height:20px}
+.bd .akr>.ar>.l1{position:relative;grid-area:t;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text);font:var(--u-t-ui)}
+.bd .akr .akr-an{grid-area:an;display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0;min-height:24px;overflow:hidden}
+.bd .akr .akr-a1{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.bd .akr .akr-a1>.rt{flex:0 1 auto;box-sizing:border-box;min-width:0;max-width:100%;height:24px;padding:2px 12px;border-radius:var(--u-r-pill);background:var(--u-control-g);color:var(--u-text);font:var(--u-t-ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .akr .akr-x,.bd .akr .akr-no{flex:none;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
+.bd .akr .akr-no{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:24px}
+.bd .akr .akr-solo{display:none}
+.bd .akr.pass .akr-solo{display:inline}
+.bd .akr>.ar>.l2{position:relative;grid-area:who;display:flex;align-items:center;gap:0;min-width:0;color:var(--u-text-2);font:var(--u-t-ui);line-height:20px;white-space:nowrap;overflow:hidden}
+/* Who asked is said in words: the project's name, then the role. Its mark already starts the row. */
+/* Who asked ("Cobalt, Hive"): one isolate its words turn (NeedsYou.tsx, itm_01MADYCBPSW7G1PF692D8NJ60M), as wide as
+   they are on the line's start edge, the role cut first. */
+.bd .akr>.ar>.l2>.akr-by{display:flex;flex:0 1 auto;align-items:center;gap:0;min-width:0;overflow:hidden}
+.bd .akr>.ar>.l2 .akp{flex:0 1 auto;gap:0;color:var(--u-text-2)}
+.bd .akr>.ar>.l2 .akp>.akp-i{display:none}
+.bd .akr>.ar>.l2 .akr-c{flex:none;white-space:pre}
+.bd .akr>.ar .akr-who{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bd .akr>.ar>.akr-at{grid-area:at;justify-self:end;color:var(--u-text-2);font:var(--u-t-small);line-height:20px;white-space:nowrap}
+/* An ask's who and time (20px) stand on the middle of the 24px answer pill beside them (640 to 899px), and alone on
+   their own line under 640px. A notice's keep the top of its words: a preview or a file grows its row from 900px. */
+.bd .akr>.ar.akr>:is(.l2,.akr-at){align-self:center}
+.bd .akr.cur>.ar .rt,.bd .akr.swept>.ar .rt{background:var(--u-control)}
+/* An answer's pill on the ground is the ground's control (--u-control-g), so it reads apart from the list in Ink and in
+   Paper alike; a picked, swept or hovered row's fill lifts it to the control's own surface. The lift follows the row
+   button's own hover (whose step fill it stands on), never the row's: a pointer on Snooze or the tick paints no fill, and
+   Paper's lifted pill would sink into the ground there. Only a real hover lifts a row's pills: a tap leaves no sticky
+   :hover behind it (owner, 20 Dec 2026). */
+@media (hover:hover){.bd .akr>.ar:hover .rt{background:var(--u-control)}}
+/* Nothing in the list stays drawn as picked after a tap and Back: a touch screen's sticky :hover paints no row (the
+   kit's `.ar:hover` step fill, board9c.css). Only the keys' cursor (J and K) fills a row there. */
+@media (hover:none){.bd .app ul.al.akrl>li.akr:not(.cur)>.ar:hover,.bd .app ul.al.akrl>li.akno>.ar:hover{background:none}}
+/* Snooze and the tick, outside the row button: kit icon buttons, always shown on the desktop. */
+.bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra{position:static;grid-column:2;grid-row:1;display:flex;justify-content:center;padding:0;background:none;transform:none}
+.bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra :is(button,[role=button]){width:var(--u-tap);height:var(--u-tap);border-radius:var(--u-r-pill);color:var(--u-text-2)}
+/* In a swiped row's tray it is what the swipe was for, no longer a quiet icon at the row's end: the text's own colour, as
+   every other tray's (settle-touch.css). */
+.bd .app ul.al.akrl>li.akr[data-sw]:not(.akd-st)>.ra :is(button,[role=button]){color:var(--u-text)}
+.bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra :is(button,[role=button]):is(:hover,:focus-visible,[aria-expanded=true]){color:var(--u-text)}
+.bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra .ral{display:none}
+.bd .app ul.al.akrl>li.akr>.apr,.bd .app ul.al.akrl>li.akr>.akd-more{grid-column:3;grid-row:1;justify-self:center;width:var(--u-tap);height:var(--u-tap);min-width:0;min-height:0}
+/* Under 900px, on the first line's middle, 22px down: a mouse's 32 stands 6px down, a finger's 44 flush with the row's
+   top, never over the hairline above it. A swiped row's tray keeps its own place (settle-touch.css). */
+.bd .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra,.bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){align-self:start;margin-top:calc(22px - var(--u-tap) / 2)}
+/* A finger's 44 floor on the tick and More (below), where --u-tap may still be a mouse's 32 (no hover, a fine pointer):
+   their middle is put on the line from the box they draw, flush with the row's top. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){margin-top:calc(22px - max(var(--u-tap),44px) / 2)}
+}
+/* Snooze, the tick and a Settled row's More, as Dismiss: a finger's 44 target, a hover's or a press's fill the mouse's 32
+   circle at its middle, never the whole 44 to the row's edges (`.akr.swept>.apr`'s circle(16px) is that same 32). A
+   swiped row's tray draws its own pills (settle-touch.css). Under a finger alone (any-hover:none) settle-touch.css
+   zeroes Snooze's padding for the swipe; the rule that puts it back in its column says the ring again. */
+.bd .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra :is(button,[role=button]),.bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){box-sizing:border-box;padding:calc((var(--u-tap) - 32px) / 2);background-clip:content-box}
+.bd .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra :is(button,[role=button]):is(:hover,:active,:focus-visible,[aria-expanded=true]):not(:disabled),.bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more):is(:hover,:active,:focus-visible,[aria-expanded=true]):not(:disabled){background-clip:content-box}
+.bd .app ul.al.akrl>li.akr.akd-st{grid-template-columns:minmax(0,1fr) var(--u-tap) var(--u-tap)}
+/* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
+   a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane).
+   Every selector of the block, its `:where()` before any pseudo-element (`X::before:where()` is no selector).
+   Right before the block: the 639.98px block still follows the 900px one at once. */
+.bd .app ul.al.akrl>li.akr:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){align-items:center}
+.bd .app ul.al.akrl>li.akr>.ar.akr:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){grid-template-columns:20px minmax(240px,1fr) 72px minmax(0,200px) minmax(0,240px) 76px;grid-template-areas:"pi t bn an who at";align-items:center;row-gap:2px;min-height:var(--u-row);margin-block:0;padding-block:4px}
+.bd .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *),.bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more):where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){align-self:center;margin-top:0}
+.bd .app ul.al.akrl>li.akr:not(.akno)+li.akr:not(.akno):where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *)::before{display:none}
+.bd .app ul.al.akrl>li.akr.akd-st.swr:not([data-sw])>.ra:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){top:50%}
+/* From 900px of pane: one line, every cell on the same columns down the list. */
+@container um-needs (min-width:900px){
+  .bd .app ul.al.akrl>li.akr{align-items:center}
+  .bd .app ul.al.akrl>li.akr>.ar.akr{grid-template-columns:20px minmax(240px,1fr) 72px minmax(0,200px) minmax(0,240px) 76px;grid-template-areas:"pi t bn an who at";align-items:center;row-gap:2px;min-height:var(--u-row);margin-block:0;padding-block:4px}
+  .bd .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra,.bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){align-self:center;margin-top:0}
+  .bd .app ul.al.akrl>li.akr:not(.akno)+li.akr:not(.akno)::before{display:none}
+  .bd .app ul.al.akrl>li.akr.akd-st.swr:not([data-sw])>.ra{top:50%}
+}
+/* A narrow pane beside the sidebar (under 640px: a tablet's, an iPad's portrait pane of about 477px, a narrow desktop
+   pane): the answer beside who asked had 90px and was cut to a fragment (WebKit QA #15094), so it takes a line of its
+   own, as on the phone: the title with what waits, the answer whole (its pill and the grey why wrap, never cut), then
+   who asked with the time, the count of what waits ending its track. Who asked and the time stand together on the third
+   line, 12px apart (who on its own content's width, cut first; the time whole after it), never the time stranded at the
+   row's far end; the title takes up to two lines. A phone's pane is always this narrow: its row rules below weigh more
+   and set their own tracks, 24px mark and padding. What waits on an ask stands beside its title, in the title's own
+   line (`.akr-wt`), so no row keeps a track for it. */
+@container um-needs (max-width:639.98px){
+  .bd .app ul.al.akrl>li.akr>.ar.akr{grid-template-columns:20px minmax(0,max-content) auto minmax(0,1fr);grid-template-areas:"pi t t t" ". an an an" ". who at .";align-items:start;padding-block:8px}
+  .bd .akr>.ar>.akr-at{justify-self:start}
+  .bd .akr>.ar>.l1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+  /* While a row is swiped its height holds (settle-touch.css's --swh): the title stays on one line, cut, as `.one` does. */
+  .bd .app ul.al.akrl>li.akr[data-sw]>.ar.akr>.l1{display:block;-webkit-line-clamp:none;white-space:nowrap;text-overflow:ellipsis}
+  .bd .akr .akr-an{flex-wrap:wrap;overflow:visible}
+  .bd .akr .akr-a1{flex-wrap:wrap}
+  .bd .akr .akr-a1>.rt{height:auto;min-height:24px;padding:2px 10px;line-height:20px;white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+  .bd .akr .akr-no{white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+}
+/* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
+   a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane).
+   Every selector of the block, its `:where()` before any pseudo-element (`X::before:where()` is no selector).
+   Right after the block. */
+.bd .app ul.al.akrl>li.akr>.ar.akr:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){grid-template-columns:20px minmax(0,max-content) auto minmax(0,1fr);grid-template-areas:"pi t t t" ". an an an" ". who at .";align-items:start;padding-block:8px}
+.bd .akr>.ar>.akr-at:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){justify-self:start}
+.bd .akr>.ar>.l1:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+.bd .app ul.al.akrl>li.akr[data-sw]>.ar.akr>.l1:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){display:block;-webkit-line-clamp:none;white-space:nowrap;text-overflow:ellipsis}
+.bd .akr .akr-an:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){flex-wrap:wrap;overflow:visible}
+.bd .akr .akr-a1:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){flex-wrap:wrap}
+.bd .akr .akr-a1>.rt:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){height:auto;min-height:24px;padding:2px 10px;line-height:20px;white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+.bd .akr .akr-no:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+/* The phone: the mark, then three lines: the title (up to two, then cut), the answer, who asked with the time. */
+.bd .phn .app ul.al.akrl>li.akr>.ar.akr,.bd .app.phn ul.al.akrl>li.akr>.ar.akr{grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"pi t bn" ". an an" ". who at";min-height:var(--u-row-2);padding:8px 0 8px 8px;align-items:start}
+.bd .phn .akr>.ar>.akr-pi,.bd .app.phn .akr>.ar>.akr-pi{width:24px;height:24px}
+.bd .phn .akr>.ar>.l1,.bd .app.phn .akr>.ar>.l1{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+/* The answer a tick sends is read whole on a phone (e266c1825): it wraps inside its pill, never cut, never an ellipsis.
+   The desktop's one line, cut first at 200px, stays. */
+.bd .phn .akr .akr-an,.bd .app.phn .akr .akr-an{flex-wrap:wrap;overflow:visible}
+.bd .phn .akr .akr-a1>.rt,.bd .app.phn .akr .akr-a1>.rt{height:auto;min-height:24px;padding:2px 12px;line-height:20px;white-space:normal;overflow:visible;overflow-wrap:anywhere;text-overflow:clip}
+.bd .phn .app ul.al.akrl>li.akr:not(.akd-st)>.ra,.bd .app.phn ul.al.akrl>li.akr:not(.akd-st)>.ra{position:absolute;grid-column:auto}
+.bd .phn .app ul.al.akrl>li.akr,.bd .app.phn ul.al.akrl>li.akr{grid-template-columns:minmax(0,1fr) 0 var(--u-tap)}
+.bd .phn .app ul.al.akrl>li.akno>.ar.akno-face,.bd .app.phn ul.al.akrl>li.akno>.ar.akno-face{grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"pi body body" ". who at";padding:8px 0 8px 8px}
+/* With no column of its own on a phone, Snooze waits, as every other row's actions do (settle-touch.css): a swipe shows
+   it in the room the row leaves; a pointer's hover, the focus anywhere in the row (on it, on Snooze, or on the tick, so
+   Tab and Shift+Tab pass through it: `:focus-within`, as settle-touch.css's rows, which Tab's walk reads where a
+   `:has(:focus-visible)` reveal was passed over), or its open menu float it over
+   the row's end, clear of the tick. Where nothing hovers it stays on the row for a screen reader, 1px and clipped, its
+   button too, until the keyboard reaches it. Weighted over the two rules above, which would otherwise draw it, 44
+   square, over the row; the tablet and the desktop keep it in its column. */
+@media (any-hover:hover){
+  .bd .phn .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra,.bd .app.phn ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra{display:none}
+  .bd .phn .app ul.al.akrl>li.akr:not(.akd-st,[data-sw]):is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.ra,.bd .app.phn ul.al.akrl>li.akr:not(.akd-st,[data-sw]):is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.ra{display:flex;top:50%;inset-inline-end:calc(var(--u-tap) + 8px);width:auto;height:auto;overflow:visible;padding:2px;border-radius:var(--u-r-pill);background:var(--u-panel);clip-path:none;transform:translateY(-50%)}
+}
+@media (any-hover:none){
+  .bd .phn .app ul.al.akrl>li.akr:not(.akd-st,[data-sw]):not(:has(>.ra :focus-visible))>.ra,.bd .app.phn ul.al.akrl>li.akr:not(.akd-st,[data-sw]):not(:has(>.ra :focus-visible))>.ra{display:flex;width:1px;height:1px;overflow:hidden;padding:0;clip-path:inset(50%);white-space:nowrap} /* taste-skill-ignore: hidden for a screen reader, not a line */
+  .bd .phn .app ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra.ra:not(:focus-within) :is(button,[role=button]),.bd .app.phn ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra.ra:not(:focus-within) :is(button,[role=button]){width:1px;min-width:0;height:1px;min-height:0;padding:0;margin:0;overflow:hidden} /* taste-skill-ignore: hidden for a screen reader, not a line */
+  .bd .phn .app ul.al.akrl>li.akr:not(.akd-st,[data-sw]):has(>.ra :focus-visible)>.ra,.bd .app.phn ul.al.akrl>li.akr:not(.akd-st,[data-sw]):has(>.ra :focus-visible)>.ra{display:flex;top:50%;inset-inline-end:calc(var(--u-tap) + 8px);width:auto;height:auto;overflow:visible;padding:2px;border-radius:var(--u-r-pill);background:var(--u-panel);clip-path:none;transform:translateY(-50%)}
+  /* A tablet under a finger (no phone frame) keeps Snooze in its column beside the tick, a finger's 44, as the desktop
+     does: settle-touch.css hides a touch screen's row actions 1px for the swipe, which here left that column an empty
+     44px beside the tick (#15761). Static here, on its own weight: settle-touch.css's 1px rule also sets it absolute. A
+     swipe still shows it in the room the row leaves (`[data-sw]`, settle-touch.css). */
+  .bd .app:not(.phn,.phn *) ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra.ra.ra{position:static;width:auto;height:auto;overflow:visible;padding:0;clip-path:none;white-space:normal}
+  .bd .app:not(.phn,.phn *) ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra.ra.ra :is(button,[role=button]){width:var(--u-tap);height:var(--u-tap);overflow:visible;padding:calc((var(--u-tap) - 32px) / 2)}
+}
+
+/* ---- The Inbox's rhythm: 12px between the heading and each card; a card's groups even inside it ----
+   The pane keeps 16px on both sides on the desktop (the Compact frame zeroes the app's own end padding, and the board's
+   `.main` has none). In a card, 8px above the first group and below the last (4px on the phone), and 12px on each side
+   of a group's rule; a folded group's heading keeps no margin under it. Weighted over app.css's `.ng .gp` and 9c's scoped `.gp`, `.ng`. */
+.bd .app.r27:not(.phn)>.main.akn{padding-inline-end:16px}
+/* The Inbox scrolls down, never sideways, on every width: what a row cuts with an ellipsis stays cut, and nothing
+   hidden for a screen reader may open a sideways scroll under a finger or a trackpad (itm_01MAD6GRTMFQCXKPPY37XC44KN).
+   The pane was already a scroller (`overflow-y:auto`, app.css), so a sticky head in it keeps sticking. */
+.bd .app.r27>.main.akn{overflow-x:hidden}
+/* A notice's own page (`.akn-focus`, NoticeView.tsx) shares the ask's column but not its `[data-ask]` gutter
+   (asks/ask-view.css): the Compact frame zeroes the main column's end padding (sidebar-ux.css), so its words and docked
+   bar would run flush to the window's edge at tablet widths. At least 16px, and wherever the pane is wider than the
+   752px column the same as `.main.nar`'s start, so the notice stays centred (Secret ask T5, Step 3 visual audit). */
+.bd .app.r27:not(.phn)>.main.akv.akn-focus{padding-inline-end:max(16px,calc((100% - 752px)/2))}
+.bd .akn .akn-l>.ng{padding-block:8px}
+.bd .phn .akn .akn-l>.ng,.bd .app.phn .akn .akn-l>.ng{padding-block:4px}
+/* UX-06: the Inbox's groups lie flat on the ground, as every UUX list does: no panel; snoozed and settled sit under a
+   hairline, after the open groups or after "Nothing in your Inbox", with the same 20 of room on each side of it (the
+   list's 12 gap and the groups' 8 above, 20 below). */
+.bd .akn .akn-l>:is(.ng,.nil)+.ng{border-top:1px solid var(--u-rule);padding-top:20px}
+.bd .akn .ng .gp{padding:8px 0}
+.bd .akn .ng .gp:first-child{padding-top:0}
+.bd .akn .ng .gp:last-child{padding-bottom:0}
+.bd .akn .ng .gp:only-child{padding-block:0}
+.bd .akn .gp+.gp{margin-top:0;padding-top:12px;border-top:1px solid var(--u-rule)}
+.bd .akn .ng .gp:has(+.gp){padding-bottom:12px}
+.bd .akn .ng .gp>:is(h2,h3,.akno-gh){margin-bottom:4px}
+.bd .akn .ng .gp>:is(h2,h3,.akno-gh):last-child{margin-bottom:0}
+/* A group's heading on the desktop, on its rows' axes: the rows hang 8px past the card's text edge (9c's `.al`) and pad
+   8px back, so the heading hangs and pads the same, and spans the rows' own horizontal box at any width. `.fw` draws a
+   focus ring there, not a hover fill. The chevron keeps 9c's `.fw>.ic{justify-self:start}` (owner note 64): its left
+   edge stands on the project marks' left edge. `column-gap:12px` puts the group's title on the ask titles' axis.
+   Notices hang their whole head, Clear all with it. */
+.bd .app:not(.phn,.phn *) .akn .gp>h2>.fw{box-sizing:border-box;width:calc(100% + 16px);margin-inline:-8px;padding-inline:8px;column-gap:12px;border-radius:var(--u-r-panel)}
+.bd .app:not(.phn,.phn *) .akn .gp>.akno-gh{margin-inline:-8px}
+.bd .app:not(.phn,.phn *) .akn .akno-gh>h2>.fw{box-sizing:border-box;padding-inline:8px;column-gap:12px;border-radius:var(--u-r-panel)}
+/* On the phone the rows pad 8px back from their hang, so a 24px mark starts on the card's 20px text edge, where the
+   heading's chevron starts (unhung, 44px tall); titles meet at 56px, and a notice's links under its title too. */
+.bd .phn .akn :is(.gp>h2,.akno-gh>h2)>.fw,.bd .app.phn .akn :is(.gp>h2,.akno-gh>h2)>.fw{grid-template-columns:24px minmax(0,1fr);column-gap:12px}
+
+/* ---- Notices: read where they stand, on the asks' grid; Dismiss where an ask has its tick ---- */
+.bd .akn .akno-gh{display:flex;align-items:center;gap:8px;min-width:0}
+.bd .akn .akno-gh>h2{flex:0 1 auto;min-width:0;margin:0}
+.bd .akn .akno-ca{flex:none;height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui)}
+.bd .akn .akno-ca:is(:hover,:focus-visible){color:var(--u-text);background:var(--u-hover)}
+/* The same three tracks as an ask's row: the Snooze column stays empty, Dismiss stands where the tick does. A notice
+   reads as the phone's row does (owner, 16 Dec 2026): one button, the whole row, holds its mark, its title (13px, one
+   line on the desktop, two at most under 900px of pane), one quiet line of the rest of its words, plain, and, when it
+   delivers a file, that file as one line under them, never the file itself; who sent it and the time stand on the
+   asks' own columns. No markdown is drawn in the list, nothing folds, and nothing in the row is a button of its own. */
+.bd .app ul.al.akrl>li.akno{grid-template-columns:minmax(0,1fr) var(--u-tap) var(--u-tap)}
+/* A hairline between notices, on the groups' own rule: inset the 8px the rows hang past the card's text edge. */
+.bd .app ul.al.akrl>li.akno+li.akno::before{content:"";position:absolute;inset:0 8px auto;border-top:1px solid var(--u-rule);pointer-events:none}
+.bd .app ul.al.akrl>li.akno>.ar.akno-face{grid-column:1;grid-row:1;display:grid;grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"pi body body" ". who at";column-gap:12px;row-gap:2px;align-items:start;align-content:center;box-sizing:border-box;width:100%;min-width:0;min-height:var(--u-row-2);margin-block:4px;padding:6px 8px;text-align:start}
+.bd .akno-w{position:relative;grid-area:body;display:grid;grid-template-columns:minmax(0,1fr);row-gap:2px;min-width:0}
+/* The title and who sent it hold what they hide for a screen reader (the title's `, new`): placed by
+   `.akno-w` or the row, a hidden word at the end of a long title cut to one line stood past the row and ran the
+   Inbox's pane sideways (itm_01MAD6GRTMFQCXKPPY37XC44KN), as `.l1` already holds its own. */
+.bd .akno-w>.akno-t{position:relative;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--u-text);font:var(--u-t-name);overflow-wrap:anywhere}
+.bd .akno-w>.akno-pv{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--u-text-2);font:var(--u-t-ui);font-weight:400;overflow-wrap:anywhere}
+/* Its file: one line on the ground's control surface (as an answer's pill is), so it reads apart from the list in Ink
+   and in Paper alike, lifted to the control's own on a hover; the row's press opens it in Notice Focus. */
+.bd .akno-w>.akno-att{display:inline-flex;align-items:center;gap:6px;justify-self:start;box-sizing:border-box;min-width:0;max-width:min(100%,480px);min-height:28px;margin-block:4px 2px;padding:4px 10px;border-radius:var(--u-r-panel);background:var(--u-control-g);color:var(--u-text);font:var(--u-t-ui)}
+@media (hover:hover){.bd .akno>.ar:hover .akno-att{background:var(--u-control)}}
+.bd .akno-att>:is(.akno-att-i,.akno-att-c){flex:none;color:var(--u-text-2)}
+.bd .akno-att>.akno-att-n{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+.bd .akno-att>.akno-att-s{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+/* Dismiss stands on the notice's first line, whatever the tap measure: that line's middle is 20px from the row's top
+   (the face's 4px margin, its 6px padding, half the 20px line), and Dismiss's middle is put on it (the phone draws
+   its own Inbox, MobileInbox.tsx). A mouse's 32 sits 4 down (as it did); a finger's 44 rises 2 over the row's edge rather than 6 under the line.
+   What a hover or a press paints is the mouse's 32 circle at the box's middle (the padding's ring stays bare), so a
+   finger's 44 target never paints over the hairline above the row (owner, iPad, 20 Dec 2026). Centred in its column, as
+   the tick is: where a finger's 44 floor (below) outgrows a mouse's 32 track (no hover anywhere, a fine pointer), it
+   spills 6px each side into the row's 8px hang, never 12 past the row and the pane's edge (a sideways scrollbar under
+   the desktop's Inbox, itm_01MAAK5DSNMP0ED6YXR3X5HRY3), and its middle is put on the line from the box it draws (the
+   floor's 44, below), as the tick's is. */
+.bd .akno>.akno-x{grid-column:3;grid-row:1;justify-self:center;align-self:start;margin-top:calc(20px - var(--u-tap) / 2);box-sizing:border-box;width:var(--u-tap);height:var(--u-tap);padding:calc((var(--u-tap) - 32px) / 2);background-clip:content-box;color:var(--u-text-2);touch-action:pan-y}
+.bd .akno>.akno-x:is(:hover,:focus-visible){color:var(--u-text)}
+/* The kit's `.u-ib:hover` and `:active` (unified.css, 0,3,0) say `background`, whose shorthand puts the clip back to the
+   border box (as settings2.css's stepper finds): the clip is said again on those states, heavier (0,5,0). */
+.bd .akno>.akno-x:is(:hover,:active,:focus-visible):not(:disabled){background-clip:content-box}
+/* To a finger (the phone, or a primary coarse pointer as on a tablet; a touch laptop's mouse keeps the desktop measure,
+   as `--u-tap` does in unified.css) Dismiss is a full 44 target beside the row, never over its words: `--u-tap` is 44
+   there, and the row itself is at least as tall. Where `--u-tap` is still a mouse's 32 (no hover anywhere, a fine
+   pointer) the floor's 44 is what is drawn, so its middle is put on the first line from that 44, never 6 under it. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .akno>.akno-x{min-width:44px;min-height:44px;padding:6px;margin-top:calc(20px - max(var(--u-tap),44px) / 2)}
+}
+@container um-needs (min-width:900px){
+  /* The asks' own columns: the words span the title, behind and answer cells; who and the time stand in theirs. */
+  .bd .app ul.al.akrl>li.akno>.ar.akno-face{grid-template-columns:20px minmax(240px,1fr) 72px minmax(0,200px) minmax(0,240px) 76px;grid-template-areas:"pi body body body who at";min-height:var(--u-row);padding-block:4px}
+  /* One line on the row's middle (align-content): the line's middle is the face's 4px margin and half its --u-row. */
+  .bd .akno>.akno-x{margin-top:calc(4px + var(--u-row) / 2 - var(--u-tap) / 2)}
+  /* A preview or a file under the title outgrows the row's --u-row, so the title stands from the top: its middle is the
+     face's 4px margin, its 4px padding and half the 20px line (18), a mouse's and a finger's alike. The row stays compact. */
+  .bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x{margin-top:calc(18px - var(--u-tap) / 2)}
+  .bd .akno-w>:is(.akno-t,.akno-pv){display:block;white-space:nowrap;text-overflow:ellipsis}
+}
+/* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
+   a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane).
+   Every selector of the block, its `:where()` before any pseudo-element (`X::before:where()` is no selector).
+   Right after the block. */
+.bd .app ul.al.akrl>li.akno>.ar.akno-face:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){grid-template-columns:20px minmax(240px,1fr) 72px minmax(0,200px) minmax(0,240px) 76px;grid-template-areas:"pi body body body who at";min-height:var(--u-row);padding-block:4px}
+.bd .akno>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){margin-top:calc(4px + var(--u-row) / 2 - var(--u-tap) / 2)}
+.bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){margin-top:calc(18px - var(--u-tap) / 2)}
+.bd .akno-w>:is(.akno-t,.akno-pv):where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){display:block;white-space:nowrap;text-overflow:ellipsis}
+/* A finger's 44 floor on a wide row, after the wide rules so it outweighs them by order (no hover anywhere, a fine
+   pointer: `--u-tap` still a mouse's 32). One line: Dismiss on the row's middle, as the tick is (the row centres its
+   cells), so the floor's 44 grows a 40 row to 44, never 48, and stands on the line. A preview or a file: on the title
+   from the 44 it draws, at 18. A tablet's finger (`--u-tap` 44) is drawn where it was. */
+@media (any-hover:none),(pointer:coarse){
+  @container um-needs (min-width:900px){
+    .bd .akno>.akno-x{align-self:center;margin-top:0}
+    .bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x{align-self:start;margin-top:calc(18px - max(var(--u-tap),44px) / 2)}
+  }
+  /* Its twin beside a sidebar (Inbox's list is no query container there): the same step, read from the list's tokens,
+     in the same @media, right after the block. */
+  .bd .akno>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){align-self:center;margin-top:0}
+  .bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){align-self:start;margin-top:calc(18px - max(var(--u-tap),44px) / 2)}
+}
+/* Under 640px of pane, who sent a notice and the time stand together under its words, as an ask's do (above). */
+@container um-needs (max-width:639.98px){
+  .bd .app ul.al.akrl>li.akno>.ar.akno-face{grid-template-columns:20px minmax(0,max-content) auto minmax(0,1fr);grid-template-areas:"pi body body body" ". who at ."}
+}
+/* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
+   a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane).
+   Every selector of the block, its `:where()` before any pseudo-element (`X::before:where()` is no selector).
+   Right after the block. */
+.bd .app ul.al.akrl>li.akno>.ar.akno-face:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){grid-template-columns:20px minmax(0,max-content) auto minmax(0,1fr);grid-template-areas:"pi body body body" ". who at ."}
+/* The tick: grey until reached for; a drag fills the rows it will answer, and dims the ones it passes over */
+/* A finger on a tick scrolls the list or taps it; only a mouse or a pen sweeps across ticks (NeedsYou.tsx). */
+.bd .app ul.al.akrl>li.akr.tk>.apr{color:var(--u-text-2);touch-action:pan-y}
+@media (hover:hover) and (pointer:fine){.bd .app ul.al.akrl>li.akr.tk>.apr{touch-action:none}}
+.bd .app ul.al.akrl>li.akr.tk>.apr:is(:hover,:focus-visible),.bd .app ul.al.akrl>li.akr.cur>.apr{color:var(--u-text)}
+.bd .app ul.al.akrl>li.akr.swept{background:var(--u-control)}
+.bd .app ul.al.akrl>li.akr.swept>.apr{background:var(--u-button);color:var(--u-on-button);clip-path:circle(16px)}
+.bd .app ul.al.akrl>li.akr.pass>.apr{opacity:.4}
+.bd .app ul.al.akrl>li.akr.cur>.ar{background:var(--step)}
+:root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar{outline:2px solid var(--u-text);outline-offset:-2px}
+
+/* ---- The open ask: header, stepper, where it comes from ---- */
+/* From its start: Back or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
+   desktop and an iPad on its side. The sessions' pill, the sync's words and the keys push themselves to its end. */
+.bd .akv-nav{gap:8px;justify-content:flex-start}
+/* Back gone beside the sidebar's own (#38479), the stepper or the queue's bar starts the row. A nav with nothing in it (one
+   ask, no stepper, no sync words) takes no row above the ask. A sync slot, shown or not, keeps the row: its words are
+   only picked into a drawn header (InitialSync.tsx). So does the offline bar's slot after it, which is put in the page's
+   flow only under a drawn row. ask-view.css reads the same condition (`--akv-lead`). */
+.bd .akv-nav:not(:has(>:not(.akv-end),>.akv-end>*)):not(:has(+.sy-off)){display:none}
+.bd .akv-sp{display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-ui)}
+.bd .akv-sp>.akv-pos{min-width:60px;text-align:center}
+.bd .akv-sp>.ib:disabled{opacity:.4}
+.bd .phn .akv-sp>.ib{min-width:44px;min-height:44px}
+.bd .phn .akv-sp>.akv-pos{min-width:0}
+.bd .akv-m .ask-from{margin:0;min-width:0}
+.bd .ask-from>.akp{margin-right:12px}
+.bd .btn:is(.aks-o,.ask-src){display:inline-flex;align-items:center;gap:6px}
+
+/* ---- An update its asker made while the ask was open: one line, waiting for the member ---- */
+.bd .akv-up{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:0;padding:8px 8px 8px 16px;border-radius:var(--u-r-panel);background:var(--u-control);color:var(--u-text);font:var(--u-t-ui)}
+.bd .akl .akl-ch{margin:0}
+.bd .phn .akv-up>.btn{min-height:44px}
+
+/* ---- The ledger: one label column, the words on one axis beside it ---- */
+.bd .akv-a{--lab:112px;--mw:620px;container:akask/inline-size;grid-template-columns:minmax(0,1fr)}
+.bd .akl{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin:0;min-width:0}
+.bd .akl+.akl,.bd .akv-mat+.akl{margin-top:20px}
+.bd .akv-parts+.akl-bk{margin-top:36px}
+.bd .akl>.akl-r{display:grid;grid-template-columns:var(--lab) minmax(0,1fr);column-gap:8px;align-items:baseline;min-width:0}
+/* A row whose words open with a picture: its label stands at the picture's top, not at the baseline under it. */
+.bd .akl>.akl-r:has(>dd>.akl-w>:first-child>.limg:first-child){align-items:start}
+/* A row whose value is a table (`Figures`, Measured): its `.fg-w` box scrolls (overflow-x), so its baseline is
+   synthesized at its bottom edge and the label would sit under the table. The label stands at the table's top, on its
+   header row's line, instead. */
+.bd .akl>.akl-r:has(>dd>.fg-w){align-items:start}
+.bd .akl>.akl-r:has(>dd>.fg-w)>dt.akl-fgk{padding-top:6px}
+.bd .akl>.akl-r>dt{position:sticky;top:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere}
+.bd .akl>.akl-r>dd{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;max-width:var(--mw);margin:0;color:var(--u-text);font:var(--u-t-read)}
+.bd .akl .akl-w,.bd .akl .akl-w>*{font:var(--u-t-read);color:var(--u-text)}
+/* The words never set the row's width: a wide picture in them shrinks to the column (`.pz-hi .limg-i`), never past it.
+   Their class twice: they are `.akm` too, whose 72ch (ask-view.css) is of one weight with this and won when its sheet
+   came last. */
+.bd .akl .akl-w.akl-w{min-width:0;max-width:100%}
+.bd .akl .akl-w>:first-child{margin-top:0}
+.bd .akl .akl-w>:last-child{margin-bottom:0}
+.bd .akl .akl-p{margin:0;text-wrap:pretty}
+.bd .akl .akl-n{margin:0}
+.bd .akl-qi,.bd .akl-pl,.bd .akl-nm{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.bd .akl-qi>li,.bd .akl-pl>li{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:8px;align-items:baseline}
+.bd .akl-qi .n,.bd .akl-pl .n{color:var(--u-text-2);font:var(--u-t-name)}
+.bd .akl-qi .lk{justify-self:start;min-height:0;padding:0;color:var(--u-text);font:var(--u-t-read);text-align:start;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--u-text) 35%,transparent);text-underline-offset:3px;white-space:normal}
+.bd .akl-pl p{margin:0}
+.bd .akl-pl .akl-st{font:var(--u-t-ui)}
+.bd .akl-nm>li{text-wrap:pretty}
+.bd .akl .akl-fg{font:var(--u-t-ui)}
+.bd .akl .akl-at{margin:0}
+/* What it brings: the label at the top of its rows, on the first row's own line, never on a baseline the rows' own
+   grids would have to find. A first row with a caption, or a picture drawn in place, starts 12px in (its name, or the
+   picture's top); a name with no caption stands on its 32px tile's centre line, 18px in. */
+.bd .akl>.akl-r:has(>dd>.akl-at){align-items:start}
+.bd .akl>.akl-r:has(>dd>.akl-at)>dt.akl-atk{padding-top:18px}
+.bd .akl>.akl-r:has(>dd>.akl-at>.lge-item:first-child>.q,>dd>.akl-at>.lge-media:first-child)>dt.akl-atk{padding-top:12px}
+.bd .akv-mat{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin-top:20px}
+
+/* ---- Questions: numbered on the label axis, words on the reading axis, 36px apart ---- */
+.bd .akv-parts{display:grid;grid-template-columns:minmax(0,1fr);gap:36px;min-width:0;margin-top:36px}
+.bd .akv-parts>.akv-pt+.akv-pt{margin-top:0}
+.bd .akq{display:grid;grid-template-columns:var(--lab) minmax(0,var(--mw));column-gap:8px;min-width:0;scroll-margin:12px 0}
+.bd .akq>.akq-h{position:relative;isolation:isolate;display:grid;grid-column:1/-1;grid-template-columns:subgrid;margin:0;color:var(--u-text);font:var(--u-t-title);text-wrap:balance}
+.bd .akq>.akq-h>.n{grid-column:1;color:var(--u-text-2)}
+.bd .akq>.akq-h>.akv-q{grid-column:2;min-width:0;overflow-wrap:anywhere}
+.bd .akq>.akq-h:focus{outline:0}
+.bd .akq>.akq-h:focus-visible{outline:2px solid var(--u-text);outline-offset:4px;border-radius:6px}
+.bd .akq>.akq-h::before{content:"";position:absolute;inset:-6px 0 -6px -8px;z-index:-1;border-radius:6px;background:var(--step);opacity:0;pointer-events:none;transition:opacity .6s cubic-bezier(.16,1,.3,1)}
+.bd .akq>.akq-h.akq-here:not(:focus-visible)::before{opacity:1;transition:none}
+.bd .akq>.akq-b{grid-column:2;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin-top:12px}
+.bd .akq>.akq-b>.aop{margin-top:0}
+.bd .akq .aop-l>b,.bd .akq .aop-l{font:var(--u-t-read);font-weight:600}
+/* The mark on that 24px first line's middle (12), as it is on a 20px one at the 1px it keeps elsewhere: 18 at 3 down. */
+.bd .akq .aop-m{margin-top:3px}
+/* A chosen option keeps the page's reading face (asks-fixes.css gives a chosen option the 13px name face, which outranks
+   the page's): picking one no longer shrinks its words from 15 to 13, nor lifts its line 2px off the mark. */
+.bd .akq .aop .aop-o>input:checked~:where(.aop-t) .aop-l>b{font:var(--u-t-read);font-weight:600}
+.bd .akq .aop-c{color:var(--u-text);font:var(--u-t-read)}
+.bd .akq-er{margin:0;color:var(--u-fault);font:var(--u-t-ui);scroll-margin:12px}
+.bd .akq-new{animation:akq-in .18s ease-out}
+@keyframes akq-in{from{opacity:0;transform:translateY(-6px)}}
+@media (prefers-reduced-motion:reduce){.bd .akq-new{animation:none}}
+/* Things looked at rather than read keep the ask's whole width */
+.bd .akq .akq-b>:is(.rbks,.pgr,.drf){max-width:none}
+
+/* ---- Fields: a comment beside an answer, or the answer in words ---- */
+/* It places its own screen reader's label (`.bd .sr`, held at the start edge, app.css) inside the card: without a placing
+   box of its own that label stood at the app's start, past the card's edge (#52501 M1, test/asks-sr-in-card.test.mjs). */
+.bd .akf{position:relative;display:block;min-width:0;scroll-margin:12px}
+.bd .akf>textarea{display:block;box-sizing:border-box;width:100%;min-height:44px;max-height:240px;padding:9px 14px;border:1px solid var(--u-line);border-radius:var(--u-r-window);background:transparent;color:var(--u-text);font:var(--u-t-read);resize:none;field-sizing:content}
+.bd .akf>textarea::placeholder{color:var(--u-text-2)}
+.bd .akf>textarea:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+
+/* ---- The answer bar, docked at the ask's foot ----
+   The ask's one column and the bar's are bounded (minmax(0,1fr)), so nothing inside the bar (a long consequence on its
+   one line, a long label or read-back) widens it past the ask: it stays flush with the ask's sides, centred with it.
+   Its width stays auto, so the phone's bar still reaches both edges through its negative margins. */
+.bd .akb{position:sticky;bottom:0;z-index:3;display:grid;grid-template-columns:minmax(0,1fr);box-sizing:border-box;min-width:0;gap:8px;margin-top:36px;padding:12px 24px 16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0;background:var(--u-control);--step:var(--u-panel)}
+/* Docked on the pane's very foot (Step 3, #24147). The pane keeps 24px under its last line (app.css `.app.r27>.main`),
+   and a sticky box's bottom is measured from inside that padding: at bottom:0 the bar stood 24px up, with the rows that
+   scrolled under it showing through the strip below. bottom:-24px sets it on the edge; margin-bottom:-24px ends the ask
+   there too, so at the end of the scroll the bar is still flush and the last row is 36px (its margin-top) above it. On
+   an iPad the pane's padding also holds the home indicator's room (`--u-safe-b`, 20px; 0 on a desktop and with the keys
+   up): the bar reaches past it to the edge and its own foot takes that room, so Approve and Decline stay clear of the
+   indicator. A control reached by Tab never stops under the bar, whether an Attached row's or any other in the ask
+   (an option, a field, a link in its story, a block's button, a summary, a player; #24394, #32141): its scroll margin
+   is the bar's height (124px with a finger's 44px buttons, plus the safe area) and what of its row runs on below it (a
+   picture's caption, 38px), with room over; a file question's chips (Remove, Download) too, its list a plain grid
+   here. Only while a bar is docked (the page's bar, Notice
+   Focus's foot, a secret part's stuck bar): an answered ask, or a pinned file's single verdict, has none, and a Tab
+   there reserves nothing. Not the bars' own controls: those are the thing docked, and a margin there would scroll the
+   pane to its end to clear them; nor a sheet's (it stands over the pane); nor a pinned file Expanded or in Compare
+   (fixed over the window, no bar under it); nor one inside a box that scrolls of its own (a diff or code, a page
+   shown, an HTML preview, a raw change, a pinned file's own scrollers as ask-view.css lists them: its canvas, doc,
+   grid, notes, pages): a margin scrolls every box it is in, and the bar covers none of theirs. The pinned file's own
+   chrome around those scrollers (Expand, its foot) still clears the bar. Nor a scrolling region held by tabindex (a
+   draft, a change): taller than the margin is for. The phone's bar ends the ask instead (below).
+   The pane says whether a bar is docked (`--akv-tab-mb`, its own `:has()`); the controls read it. A `:has()` left of
+   the controls' tags would re-run for every node a streaming reply appends (css-has-perf.test.mjs). Undocked the
+   margin is 0, as no rule gives these controls one of their own. */
+.bd .app.r27:not(.phn,.phn *)>.main.akv .akb{bottom:calc(-24px - var(--u-safe-b,0px));margin-bottom:calc(-24px - var(--u-safe-b,0px));padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.bd .app.r27:not(.phn,.phn *)>.main.akv:has(:is(.akb,.akn-foot,.um-secret-stick>.um-secret-bar)){--akv-tab-mb:calc(200px + var(--u-safe-b,0px))}
+.bd .app.r27:not(.phn,.phn *)>.main.akv :is(a[href],button,input,select,textarea,summary,audio[controls],video[controls]):not(:is(.akb,.akn-foot,.um-secret-stick>.um-secret-bar,dialog,[role$=dialog],.pz-d,.vpw,.pgr-c,.chg,.akp-file:is([data-placement=compare],[data-placement=fullpage]),.akp-file :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain)) *){scroll-margin-bottom:var(--akv-tab-mb,0px)}
+.bd .akb .akf>textarea{background:var(--u-panel);border-color:transparent}
+.bd .akb-next{min-width:0;margin:0;color:var(--u-text-2);font:var(--u-t-ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .akb-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+/* A long action label (a choice read back, a verdict's own words) wraps inside its button and is read whole: never
+   cut at either side, never past the bar. 22px corners stay a full pill at one line and hold a wrapped label's. */
+.bd .akb-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;max-width:100%;margin:0}
+.bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;overflow-wrap:anywhere;overflow:visible}
+.bd .akb-acts>.ask-err{flex-basis:100%;margin:0}
+.bd .akb-rb{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;min-width:0;max-width:100%;margin:0;overflow-wrap:anywhere;color:var(--u-text);font:var(--u-t-ui)}
+.bd .akb-rb .n{color:var(--u-text-2);margin-right:4px}
+.bd .akb-rb>.akb-i{display:inline;min-width:0;max-width:100%;min-height:24px;padding:0;color:var(--u-text);text-align:start;text-decoration:none;white-space:normal}
+.bd .akb-rb>.akb-i:hover>.t{text-decoration:underline;text-underline-offset:3px}
+.bd .akb-rb>.akb-i>.t{overflow-wrap:anywhere}
+@container akask (min-width:700px){
+  .bd .akb-row{grid-template-columns:minmax(200px,1fr) minmax(0,auto);align-items:end;gap:12px}
+  /* The comment keeps 200px of words: a field with Attach beside it adds the button and its 4px gap to that floor. */
+  .bd .akb-row:has(>.akf-w .akna-clip){grid-template-columns:minmax(calc(204px + var(--u-tap)),1fr) minmax(0,auto)}
+  /* The mic beside it adds its button and gap the same way (a script's approval comment has the mic alone), so the
+     words, and the dictation bar that takes their row while the member speaks, keep their room. */
+  .bd .akb-row:has(>.akf-w>.akf-r>.vb){grid-template-columns:minmax(calc(204px + var(--u-tap)),1fr) minmax(0,auto)}
+  .bd .akb-row:has(>.akf-w .akna-clip):has(>.akf-w>.akf-r>.vb){grid-template-columns:minmax(calc(208px + 2 * var(--u-tap)),1fr) minmax(0,auto)}
+  /* Beside a field, a mouse's 32px buttons rise 6px off the row's foot, as Attach and the mic do (asks-note-attach.css):
+     Send, Not now and the words' link share the 44px field's centre line, and keep to its last line as it grows. */
+  .bd .akb-row:has(>.akf-w)>.akb-acts{margin-block-end:6px}
+}
+
+/* ---- The comment folded to its icon (`asks/commentFold.ts`) ----
+   Under 700px of ask the field would take a row of its own over the buttons: it gives way to one icon at the head of
+   the buttons' row, and the bar stays one line ([comment] [Approve] [Decline]). The icon wears the field's own fill (so
+   it reads as the field, folded) and a control's full height, 44px on a finger. Opened, or holding anything, the field
+   is back on its row; at 700px and over it never folds, and the icon is never drawn. */
+.bd .akb-acts>.akb-cm{display:none}
+@container akask (max-width:699.98px){
+  .bd .akb-row[data-fold]>.akf-w{display:none}
+  .bd .akb-acts>.akb-cm{display:grid;place-items:center;flex:none;box-sizing:border-box;width:var(--u-tap);height:var(--u-tap);min-height:var(--u-tap);margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);color:var(--u-text-2);cursor:pointer}
+  .bd .akb-acts>.akb-cm:hover,.bd .akb-acts>.akb-cm[aria-expanded=true]{color:var(--u-text)}
+  .bd .akb-acts>.akb-cm:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+  /* Folded, a trailing link (Answer in words) gives up its width before the row does: its words wrap
+     onto two lines inside its 44px, so the icon and the buttons keep one line on a phone (Create project, Not now). */
+  .bd .akb-row[data-fold]>.akb-acts>.lk{flex:1 1 0;min-width:min-content;max-width:max-content;white-space:normal;line-height:1.25;text-align:start}
+  :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akb-acts>.akb-cm{background:var(--u-control)}
+}
+@media (pointer:coarse){
+  .bd .akb-acts>.akb-cm{min-width:44px;min-height:44px}
+}
+.bd .phn .akb-acts>.akb-cm{min-width:44px;min-height:44px}
+
+/* ---- Under 620px of ask: one column, labels above their words, a question's number beside its heading ---- */
+@container akask (max-width:620px){
+  .bd .akl>.akl-r{grid-template-columns:minmax(0,1fr);row-gap:2px}
+  .bd .akl>.akl-r>dt{position:static}
+  .bd .akl>.akl-r:has(>dd>.akl-at){row-gap:8px}
+  .bd .akl>.akl-r:has(>dd>.akl-at)>dt.akl-atk{padding-top:0}
+  .bd .akl>.akl-r:has(>dd>.akl-at>.lge-item:first-child>.q,>dd>.akl-at>.lge-media:first-child)>dt.akl-atk{padding-top:0}
+  .bd .akl>.akl-r:has(>dd>.fg-w)>dt.akl-fgk{padding-top:0}
+  .bd .akq{grid-template-columns:minmax(0,1fr)}
+  .bd .akq>.akq-h{grid-template-columns:auto minmax(0,1fr);column-gap:8px}
+  .bd .akq>.akq-h>:is(.n,.akv-q){grid-column:auto}
+  .bd .akq>.akq-h>.akv-q:only-child{grid-column:1/-1}
+  .bd .akq>.akq-b{grid-column:1}
+}
+
+/* ---- Phone: 16px sides, the bar on the bottom edge above the safe area, 44px targets ---- */
+/* On the phone the bar is not docked: kept at the pane's foot it covered the question's options and the proofs over
+   it, and what scrolled under it peeked out of the pane's 16px foot (Step 3, #18505). It ends the ask instead, as the
+   secret part's bar does (secret.css), edge to edge and flush with the pane's foot: its margin takes back that 16px.
+   The safe area under it is the open ask's alone (a thread's script card keeps its own foot, asks-fixes.css): one
+   `--u-safe-b`, which is 0 while the keyboard is up (unified.css), so the bar then stands on the keys. */
+.bd .phn .akb{margin-inline:calc(-1 * var(--phx,16px));padding-inline:16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-bottom:calc(12px + var(--u-safe-b,0px))}
+/* ...and on the pane's foot whatever the ask's length (owner's Film 2 capture, 17 Dec 2026): a short ask's bar stopped
+   mid-screen over 171px of bare ground, a medium one 3px shy of the edge. The pane takes the phone frame's whole height
+   (the frame is a flex column there, and a pane only as tall as its words stopped short of the foot); the open ask
+   fills the pane, a flex column (the pane's 16px gap and the ask's 24px kept), and a spacer before the bar takes what
+   room is left, so the bar meets the pane's foot and its safe area. A tall ask leaves the spacer nothing and ends in
+   its bar, as before, never covered by it. The spacer's negative margin gives back the gap it adds (`--_akv-gap`, the
+   ask's own gap, ask-view.css), so the bar keeps its 24px + 36px clear of the words above it.
+   The same foot, three ways: the page's answer bar (`.akb`, a script approval's too), a secret part's own bar when it
+   is the page's one bar and ends the ask (`.um-secret-stick`, deep in the ask's body: each box down to it grows, and the
+   bar takes the room left with its top margin), and Notice Focus's foot (`.akn-foot`, sticky over a tall file, here a short one's).
+   An ask with none of them keeps a pane as tall as its words.
+   What does not grow is held by plain child rules, no `:has()` left of them (as the desktop frame's, ask-view.css):
+   `flex` does nothing until the rules here make its box a flex column, and the boxes that grow win on specificity. */
+.bd .app.r27.phn>.main.akv:is(:has(>.akv-a>:is(.akb,.akn-foot)),:has(>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
+.bd .app.r27.phn>.main.akv>:not(.akv-a){flex:none}
+.bd .app.r27.phn>.main.akv>.akv-a:is(:has(>:is(.akb,.akn-foot)),:has(>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){display:flex;flex:1 0 auto;flex-direction:column}
+.bd .app.r27.phn>.main.akv>.akv-a>*{flex:none}
+.bd .app.r27.phn>.main.akv>.akv-a:has(>:is(.akb,.akn-foot))::before{content:"";order:1;flex:1 0 0;margin-top:calc(-1 * var(--_akv-gap))}
+.bd .app.r27.phn>.main.akv>.akv-a>:is(.akb,.akn-foot){order:2}
+/* A secret part's bar, only when it is what ends the ask (no part, nor what the ask rests on, after it; as the desktop
+   frame's docking, secret.css): the ask's body, its parts, the part, the part's body and the secret's own box, each a
+   column that grows along that last-child path, the rest of each kept as it is; the bar's top margin takes what is
+   left, and its bottom margin takes back the pane's 16px, flush with the pane's foot as the page's bar. With anything
+   after it the path breaks, so the pane stays as tall as its words and the bar sits under its field. */
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child:has(>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child:has(>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child:has(>.akq-b>.um-secret-stick:last-child),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b:has(>.um-secret-stick:last-child),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child{display:flex;flex:1 0 auto;flex-direction:column}
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>:not(.akv-parts),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>:not(.akv-pt),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>:not(.akq-b),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>:not(.um-secret-stick),
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>*{flex:none}
+.bd .app.r27.phn>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>.um-secret-bar{margin-top:auto;margin-bottom:-16px}
+/* With no bar of its own on the foot (answered, or its last part a saved receipt or one with its own buttons), what ends
+   the ask stands clear of the home indicator: each bar above takes that room itself. */
+.bd .app.r27.phn>.main.akv[data-ask]:not(:has(>.akv-a>:is(.akb,.akn-foot)),:has(>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.bd .phn .akb-rb{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.bd .phn .akb-rb>span{margin-right:12px}
+.bd .phn .akb-acts>:is(.btn,.lk){min-height:44px}
+.bd .phn .akb-acts>.btn{min-width:64px;padding:10px 16px}
+.bd .phn .akb-row:has(>.akf-w)>.akb-acts{margin-block-end:0}
+.bd .phn .app ul.al.akrl>li.akr>.apr,.bd .app.phn ul.al.akrl>li.akr>.apr{min-width:44px;min-height:44px}
+/* A finger beyond the phone (no `.phn`: a primary coarse pointer, as on a tablet; a touch laptop's mouse keeps the
+   desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Back, stepper,
+   Discuss, Open thread and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
+   read-back items, each a 44 box that wraps in the line (the phone clamps that line to two instead, so its items stay
+   inline there). A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
+   own `min-width:0` (ask-view.css, loaded after this): a short name ("Ask") left it 42px wide. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .akv-nav>.akv-bk.akv-bk,.bd .akv-m>:is(.btn,.lk,.ib),.bd .akv-m .akd-more{min-width:44px;min-height:44px}
+  .bd .akv-sp>.ib{min-width:44px;min-height:44px}
+  .bd .akv-up>.btn{min-height:44px}
+  .bd .akb-acts>:is(.btn,.lk){min-height:44px}
+  .bd .akb-acts>.lk,.bd .app:not(.phn,.phn *) .akb-acts>.btn{min-width:44px}
+  .bd .akb-row:has(>.akf-w)>.akb-acts{margin-block-end:0}
+  /* Attach and the mic are 44 here too (asks-note-attach.css), where --u-tap may still be a mouse's 32 (no hover, a
+     fine pointer): the comment's 200px floor adds their 44s, as the wide bar's adds --u-tap's. */
+  @container akask (min-width:700px){
+    .bd .akb-row:has(>.akf-w .akna-clip),.bd .akb-row:has(>.akf-w>.akf-r>.vb){grid-template-columns:minmax(calc(204px + 44px),1fr) minmax(0,auto)}
+    .bd .akb-row:has(>.akf-w .akna-clip):has(>.akf-w>.akf-r>.vb){grid-template-columns:minmax(calc(208px + 2 * 44px),1fr) minmax(0,auto)}
+  }
+  .bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){min-width:44px;min-height:44px;padding:6px}
+  .bd .app:not(.phn,.phn *) .akb-rb>.akb-i{display:inline-flex;align-items:center;max-width:100%;min-width:44px;min-height:44px}
+  .bd .app:not(.phn,.phn *) .akb-rb>.akb-i>.t{min-width:0}
+}

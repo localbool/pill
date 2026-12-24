@@ -1,0 +1,219 @@
+{
+  "spec": 1,
+  "id": "dev.pill.apple-reminders",
+  "name": "Apple Reminders",
+  "aliases": [
+    "Reminders.app",
+    "macOS Reminders"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Reminders on a Mac: read, add, edit and complete",
+  "tags": [
+    "reminders",
+    "lists",
+    "apple",
+    "mac",
+    "macos",
+    "due-dates",
+    "checklist",
+    "eventkit",
+    "icloud"
+  ],
+  "setup_url": "https://support.apple.com/guide/mac-help/control-access-to-reminders-on-mac-mchl8e1d7ad3/mac",
+  "setup_note": "Allow Pill to use your reminders on this Mac. Every list Reminders syncs is included.",
+  "setup_steps": [
+    {
+      "text": "Sign in to iCloud or your other accounts in Reminders on this Mac."
+    },
+    {
+      "text": "The first time Pill reads your reminders, macOS asks whether it may. Allow it, or turn Pill on in System Settings, Privacy & Security, Reminders."
+    }
+  ],
+  "tips": [
+    {
+      "title": "What each level can do",
+      "text": "Read-only lists, shows, searches and exports reminders. Standard also adds, edits, completes and deletes them, and creates, renames or deletes lists."
+    },
+    {
+      "title": "What it can't reach",
+      "text": "Sections, tags, smart lists and attachments aren't open to other apps on macOS, so Pill can't read or set them."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/openclaw/remindctl",
+  "binary_name": "remindctl",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.4.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip",
+      "darwin_x86_64": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4",
+      "darwin_x86_64": "d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4"
+    },
+    "asset_pattern": "remindctl",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "remindctl",
+    "blocked_subcommands": [
+      [
+        "authorize"
+      ],
+      [
+        "open"
+      ],
+      [
+        "completion"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "subcommand": [
+          "list"
+        ],
+        "flag": "--create",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "list"
+        ],
+        "flag": "--delete",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "list"
+        ],
+        "flag": "-d",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "list"
+        ],
+        "flag": "--rename",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "list"
+        ],
+        "flag": "-r",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": [
+      "macos"
+    ],
+    "execution_locality": "macos_node_only",
+    "per_machine": true,
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "show"
+        ],
+        [
+          "today"
+        ],
+        [
+          "tomorrow"
+        ],
+        [
+          "week"
+        ],
+        [
+          "overdue"
+        ],
+        [
+          "upcoming"
+        ],
+        [
+          "completed"
+        ],
+        [
+          "all"
+        ],
+        [
+          "list"
+        ],
+        [
+          "search"
+        ],
+        [
+          "info"
+        ],
+        [
+          "status"
+        ],
+        [
+          "doctor"
+        ],
+        [
+          "export"
+        ],
+        [
+          "link"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "local_permission",
+    "os_permissions": [
+      "reminders"
+    ],
+    "test_args": [
+      "list",
+      "--json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Apple Reminders (remindctl, macOS EventKit): list, search, add, edit, complete and delete reminders and lists.",
+    "recommend_when": "Use on a Mac to read or change the member's Apple Reminders: what is due today or overdue, searching, adding reminders with due dates, alarms or repeats, editing, completing and deleting them, and managing lists. Not for Todoist or other task apps.",
+    "capability_tags": [
+      "reminders",
+      "lists",
+      "due-dates",
+      "checklist"
+    ],
+    "quick_examples": [
+      "remindctl today --json",
+      "remindctl show overdue --list Work --json",
+      "remindctl search \"invoice\" --json",
+      "remindctl add \"Call the bank\" --list Personal --due tomorrow --json",
+      "remindctl edit 4A83 --due \"2026-12-20 09:00\" --json",
+      "remindctl complete 4A83 --json"
+    ],
+    "safety_notes": [
+      "Standard adds, edits, completes and deletes the member's real reminders, synced to every device. Show what changes first.",
+      "delete and list --delete ask for confirmation, which an agent can't give: they need --force, so confirm with the member before passing it.",
+      "Numbers like 1 come from the last default listing and can move; prefer the ID prefix that --json shows.",
+      "Blocked: authorize (macOS asks itself on first use), open (opens Reminders.app) and completion. To see open reminders, run show open."
+    ]
+  },
+  "permissions": {
+    "os_permissions": [
+      "reminders"
+    ]
+  }
+}

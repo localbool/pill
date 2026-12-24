@@ -1,0 +1,61 @@
+#!/bin/sh
+# A stand-in sandbox provider on the Pill Sandbox Plugin API (docs/pill-sandbox-plugin-spec.md), for the client's
+# tests: 142 active sandboxes and three warm bases, with only some fields declared (no thread, image or
+# resources), so the client is seen to draw no column it was not given. Run under another name ending in
+# `-countonly`, it declares a count alone. Each stop and kill is written to "$0.log"; sb-0003 cannot be stopped.
+
+name=$(basename "$0")
+log="$0.log"
+say() { printf '%s\n' "$1"; }
+# A sandbox's id comes after `--`, never where an option could be.
+after() { while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; printf '%s' "$2"; }
+id=$(after "$@")
+run() { while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift 2; "$@"; }
+
+case "$name" in
+  *-countonly)
+    case "$1" in
+      describe) say '{"api":1,"name":"Count Only","secrets":[],"fields":{"active_count":true}}' ;;
+      count) say '{"active":7}' ;;
+      create) say '{"id":"co-1","state":"starting"}' ;;
+      status) say "{\"id\":\"$id\",\"state\":\"running\"}" ;;
+      exec) run "$@" ;;
+      sync) say '{"bytes":0}' ;;
+      destroy) say "{\"id\":\"$id\",\"state\":\"destroyed\"}" ;;
+      *) say '{"error":{"code":"unsupported"}}'; exit 3 ;;
+    esac
+    exit ;;
+esac
+
+case "$1" in
+  describe)
+    say '{"api":1,"name":"Home Offbox","secrets":[],"fields":{"active_count":true,"live_sandboxes":true,"age":true,"stop_action":true,"warm_bases":true}}' ;;
+  count)
+    say '{"active":142}' ;;
+  list)
+    i=1
+    out=''
+    while [ "$i" -le 142 ]; do
+      id=$(printf 'sb-%04d' "$i")
+      item="{\"id\":\"$id\",\"up_s\":$((i * 60))}"
+      if [ -z "$out" ]; then out="$item"; else out="$out,$item"; fi
+      i=$((i + 1))
+    done
+    say "{\"sandboxes\":[$out],\"next\":null}" ;;
+  warm)
+    [ "$2" = "list" ] || { say '{"error":{"code":"unsupported"}}'; exit 3; }
+    say '{"bases":[{"name":"rust-1.90","gb":4.2,"saved_at":1764000000000},{"name":"node-24","gb":2.1,"saved_at":1764100000000},{"name":"python-3.14","gb":1.6,"saved_at":1764200000000}],"next":null}' ;;
+  stop)
+    [ "$id" = "sb-0003" ] && { say '{"error":{"code":"busy","message":"sb-0003 is busy"}}'; exit 1; }
+    printf 'stop %s\n' "$id" >>"$log"
+    say "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
+  kill)
+    printf 'kill %s\n' "$id" >>"$log"
+    say "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
+  create) say '{"id":"sb-new","state":"starting"}' ;;
+  status) say "{\"id\":\"$id\",\"state\":\"running\"}" ;;
+  exec) run "$@" ;;
+  sync) say '{"bytes":0}' ;;
+  destroy) say "{\"id\":\"$id\",\"state\":\"destroyed\"}" ;;
+  *) say '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac

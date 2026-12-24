@@ -1,0 +1,152 @@
+{
+  "spec": 1,
+  "id": "dev.pill.vercel",
+  "name": "Vercel",
+  "aliases": ["Next.js hosting"],
+  "version": "0.2.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Deploys, domains and logs for web apps",
+  "about": "Inspects deployments and their logs, manages environment variables and domains, and promotes or rolls back a release.",
+  "tags": ["vercel", "deploy", "hosting", "serverless", "domains", "logs", "nextjs", "rollback", "env-vars"],
+  "setup_url": "https://vercel.com/login",
+  "setup_note": "Sign in to Vercel with the code the CLI shows; no token to copy.",
+  "category": "software_cloud",
+  "subcategory": "app_hosting",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/vercel/vercel",
+  "binary_name": "vercel",
+  "install": {
+    "strategy": "npm",
+    "version": "69.1.0",
+    "package_spec": "vercel",
+    "allow_scripts": false,
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "vercel",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "NO_UPDATE_NOTIFIER": "1",
+      "VERCEL_TELEMETRY_DISABLED": "1"
+    },
+    "blocked_subcommands": [
+      ["upgrade"],
+      ["version"],
+      ["versions"],
+      ["telemetry", "enable"],
+      ["telemetry", "flush"],
+      ["dev"],
+      ["develop"],
+      ["env", "run"],
+      ["setup"],
+      ["mcp"],
+      ["token-pass"],
+      ["tokenpass"],
+      ["ai-gateway", "setup"],
+      ["bisect"],
+      ["curl"],
+      ["httpstat"],
+      ["skills"],
+      ["agent", "init"],
+      ["sandbox", "copy"],
+      ["sandbox", "cp"]
+    ],
+    "blocked_flags": [
+      { "flag": "--global-config" },
+      { "flag": "-Q" },
+      { "flag": "--api" },
+      { "flag": "--token" },
+      { "flag": "-t" },
+      { "flag": "--yes", "tier": "read_only" },
+      { "flag": "-y", "tier": "read_only" },
+      { "flag": "--confirm", "tier": "read_only" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "tier_subcommands": {
+      "read_only": [
+        ["whoami"],
+        ["list"],
+        ["ls"],
+        ["inspect"],
+        ["logs"],
+        ["activity"],
+        ["metrics"],
+        ["health"],
+        ["alerts", "inspect"],
+        ["project", "list"],
+        ["project", "ls"],
+        ["project", "inspect"],
+        ["environments", "list"],
+        ["environments", "ls"],
+        ["promote", "status"],
+        ["rollback", "status"],
+        ["rolling-release", "inspect"],
+        ["alias", "list"],
+        ["alias", "ls"],
+        ["certs", "list"],
+        ["certs", "ls"],
+        ["crons", "list"],
+        ["crons", "ls"],
+        ["dns", "list"],
+        ["dns", "ls"],
+        ["dns", "inspect"],
+        ["domains", "list"],
+        ["domains", "ls"],
+        ["domains", "inspect"],
+        ["redirects", "list"],
+        ["redirects", "ls"],
+        ["teams", "list"],
+        ["teams", "ls"],
+        ["flags", "list"],
+        ["flags", "ls"],
+        ["flags", "inspect"],
+        ["storage", "list"],
+        ["integration", "list"],
+        ["integration", "ls"]
+      ]
+    },
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "config_dir_flag",
+    "config_dir_flag": "--global-config",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "device_code",
+    "login_args": ["login"],
+    "test_args": ["whoami", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Vercel CLI: list and inspect deployments, read logs, manage env vars, domains, DNS, promote or roll back.",
+    "recommend_when": "Use for web apps on Vercel: list and inspect deployments, read build and runtime logs, manage env vars, domains and DNS, promote or roll back a deployment. Not for Netlify, Fly.io or Railway.",
+    "capability_tags": ["deploys", "logs", "env-vars", "domains", "dns", "rollback", "projects"],
+    "quick_examples": [
+      "vercel list --json",
+      "vercel inspect <deployment-url> --json",
+      "vercel logs <deployment-url>",
+      "vercel env list production",
+      "vercel api /v7/deployments -q state=ERROR -q limit=20 --raw",
+      "vercel whoami --json"
+    ],
+    "safety_notes": [
+      "vercel deploy --prod, vercel promote, vercel rollback and vercel rolling-release change live production traffic: confirm with the member first.",
+      "vercel remove, vercel project delete, vercel alias remove, vercel domains remove, vercel domains move, vercel dns remove and vercel certs delete delete resources for good.",
+      "vercel env remove/update/set, vercel blob delete/empty-store/delete-store, vercel cache purge and cache dangerously-delete destroy data or configuration.",
+      "vercel firewall publish and firewall discard apply or drop production firewall changes immediately.",
+      "vercel buy, domains buy/renew, project buy and integration add charge the account.",
+      "vercel api with -X DELETE/POST/PATCH (and --dangerously-skip-permissions) calls any write endpoint directly.",
+      "vercel tokens revoke and connect revoke-tokens cut off other tools' access."
+    ]
+  },
+  "permissions": {
+    "network": ["api.vercel.com", "vercel.com", "openapi.vercel.sh"]
+  }
+}

@@ -1,0 +1,187 @@
+{
+  "spec": 1,
+  "id": "dev.pill.openbao",
+  "name": "OpenBao",
+  "aliases": [
+    "HashiCorp Vault",
+    "KV",
+    "PKI"
+  ],
+  "version": "0.2.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Passwords and keys from your team's Vault server",
+  "about": "Reads and writes team secrets, issues TLS certificates and encrypts data; works with HashiCorp Vault too.",
+  "tags": [
+    "secrets",
+    "vault",
+    "kv",
+    "pki",
+    "hashicorp",
+    "secrets-vault",
+    "tokens",
+    "certificates",
+    "encryption",
+    "tls"
+  ],
+  "setup_url": "https://openbao.org/docs/commands/",
+  "setup_note": "Enter your OpenBao server address.",
+  "category": "security_privacy",
+  "tier": "open_source_cli",
+  "license": "MPL-2.0",
+  "upstream_repo": "https://github.com/openbao/openbao",
+  "binary_name": "bao",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.7.3",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "1189f85499b36c0134e8e6bf0bffe71dfe1b085ab5d223324a5bccc2a59d62f7",
+      "darwin_x86_64": "fff61d45dd5ca7bbae8668fc07e9d6c7a6662e94e5cdf729b798a8cfcb3a8196",
+      "linux_x86_64": "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd",
+      "linux_arm64": "b505b07af4206fdf0e81b747fcb7e9e63f2c2b05e26ead973cce62d0ed07d0e0"
+    },
+    "asset_pattern": "bao",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bao",
+    "blocked_subcommands": [
+      [
+        "server"
+      ],
+      [
+        "agent"
+      ],
+      [
+        "proxy"
+      ],
+      [
+        "login"
+      ]
+    ],
+    "blocked_flags": [
+      { "flag": "-address" },
+      { "flag": "--address" },
+      { "flag": "-agent-address" },
+      { "flag": "--agent-address" },
+      { "flag": "-tls-skip-verify" },
+      { "flag": "--tls-skip-verify" },
+      { "flag": "-autocomplete-install" },
+      { "flag": "--autocomplete-install" },
+      { "flag": "-autocomplete-uninstall" },
+      { "flag": "--autocomplete-uninstall" },
+      { "flag": "-wrap-ttl", "tier": "read_only" },
+      { "flag": "--wrap-ttl", "tier": "read_only" },
+      { "flag": "-header", "tier": "read_only" },
+      { "flag": "--header", "tier": "read_only" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["status"],
+        ["version"],
+        ["version-history"],
+        ["list"],
+        ["scan"],
+        ["secrets", "list"],
+        ["auth", "list"],
+        ["policy", "list"],
+        ["plugin", "list"],
+        ["plugin", "reload-status"],
+        ["namespace", "list"],
+        ["namespace", "scan"],
+        ["token", "capabilities"],
+        ["lease", "lookup"],
+        ["operator", "members"],
+        ["operator", "key-status"],
+        ["operator", "raft", "list-peers"],
+        ["operator", "raft", "autopilot", "state"],
+        ["operator", "raft", "autopilot", "get-config"],
+        ["path-help"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "session_vault",
+    "fields": [
+      {
+        "name": "address",
+        "label": "Server address",
+        "type": "url",
+        "env": "BAO_ADDR",
+        "placeholder": "https://bao.example.com:8200",
+        "hint": "Your OpenBao server's https:// address."
+      },
+      {
+        "name": "namespace",
+        "label": "Namespace",
+        "env": "BAO_NAMESPACE",
+        "hint": "Only on a server that uses namespaces. Leave empty otherwise.",
+        "required": false
+      }
+    ],
+    "vault": {
+      "unlock_args": [
+        "token",
+        "lookup",
+        "-format=json"
+      ],
+      "session_env": "BAO_TOKEN",
+      "unlock_ttl_secs": 300
+    },
+    "test_args": [
+      "status",
+      "-format=json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "OpenBao: read and write secrets (KV), issue certificates (PKI), encrypt (transit), manage tokens and policies.",
+    "recommend_when": "Use when a team's secrets live in OpenBao or HashiCorp Vault: read and write KV secrets, issue TLS certificates (PKI), encrypt and decrypt with transit, manage tokens and policies. Not for personal passwords (Bitwarden).",
+    "capability_tags": [
+      "secrets",
+      "kv",
+      "pki",
+      "transit",
+      "tokens",
+      "policies",
+      "certificates",
+      "encryption"
+    ],
+    "quick_examples": [
+      "bao kv get -format=json secret/app",
+      "bao kv list secret/",
+      "bao token lookup -format=json",
+      "bao status -format=json"
+    ],
+    "safety_notes": [
+      "Never print a secret's value into a chat: pass it straight to where it is needed.",
+      "Read-only lists names and settings and never reads a secret or a token. `kv list` is refused there: use `list secret/metadata/` (KV v2) or `list secret/` (KV v1).",
+      "Writing or deleting secrets, changing policies, `operator` commands and revoking leases change shared infrastructure: confirm first.",
+      "TLS verification always stays on. Blocked: `server`, `agent` and `proxy` (long-running listeners) and `login` (writes the shared ~/.vault-token)."
+    ]
+  },
+  "subcategory": "vaults_network"
+}

@@ -1,0 +1,78 @@
+{
+  "spec": 1,
+  "id": "dev.pill.exa",
+  "name": "Exa",
+  "aliases": ["Exa AI", "Exa search", "neural search"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Web, code and company search built for agents",
+  "tags": ["search", "web", "research", "code", "companies", "people", "crawl", "fetch", "neural-search", "sources", "agents"],
+  "setup_url": "https://dashboard.exa.ai/api-keys",
+  "setup_note": "Create an API key in the Exa dashboard. Searches are billed to that account. Setup checks the key with one small search.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/exa-labs/exa-mcp-server",
+  "binary_name": "exa-mcp-server",
+  "install": {
+    "strategy": "npm",
+    "version": "3.5.2",
+    "package_spec": "exa-mcp-server",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "exa-mcp-server",
+    "env_overrides": {
+      "EXA_API_BASE_URL": ""
+    },
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "test_metered": true,
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "EXA_API_KEY",
+        "label": "API key",
+        "create_url": "https://dashboard.exa.ai/api-keys",
+        "create_note": "Open API Keys and create a key. Add credit or a plan to the account first.",
+        "hint": "An Exa API key. Every search and fetch is billed to its account."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "web_search_exa",
+      "arguments": { "query": "Exa search engine", "numResults": 1 }
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Exa (read-only MCP): neural web search with clean page text, page fetching, and multi-step research runs.",
+    "recommend_when": "Use for web research that needs page text, not just links: neural web search with highlights, reading several URLs as clean text, finding code examples, companies or people, and longer multi-step research runs. Read-only. Not for one cited answer (Perplexity).",
+    "capability_tags": ["search", "web", "research", "fetch", "code", "companies"],
+    "quick_examples": [
+      "web_search_exa: a topic, with numResults 5, returning highlights from each page",
+      "web_fetch_exa: the full text of one or more URLs as Markdown",
+      "agent_run: a multi-step research or list-building task (slow, costs the most)"
+    ],
+    "safety_notes": [
+      "Every call is billed to the member's Exa account; agent_run costs the most, so try web_search_exa first.",
+      "Queries and URLs are sent to Exa: keep secrets and private personal data out of them unless the member asks.",
+      "web_fetch_exa reads public pages through Exa's servers: it can't reach pages behind a sign-in or on a private network."
+    ]
+  },
+  "permissions": {
+    "network": ["api.exa.ai"]
+  }
+}

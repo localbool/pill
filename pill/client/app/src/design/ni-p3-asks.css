@@ -1,0 +1,769 @@
+/* Typed Inbox pre-flight parts (NI-P3): an outward draft (`OutwardDraftPart.tsx`), a pre-flight approval
+   (`PreflightApprovalPart.tsx`) and a secret lease (`SecretLeasePart.tsx`), on an ask's page in Inbox and on its card
+   in a thread. One head line (an icon, the name, its state as chips), a flat key-value ledger, then what the part
+   holds, then its actions. On the kit's tokens (unified.css): a state is a word in a chip, never a dot; the fault
+   colour on one word or one small icon, never a fill or a border; no mid-dot. Line items are a CSS grid per row on fixed
+   columns (never a table, never subgrid: iOS WebKit draws voids under subgrid ledgers). Every gap is one of 4, 8, 12,
+   16, 24. Targets are 32px with a fine pointer and 44px with a finger; nothing scrolls sideways at 390. A secret
+   lease's credential is one flat tone-stepped field with its actions inside (never a bordered box over loose buttons);
+   its state leads the head line, and its ledger closes up on a phone so the field and the answers stand in view. */
+
+.nip {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.nip .num {
+  font-variant-numeric: tabular-nums;
+}
+.nip-h {
+  margin: 0;
+  font: var(--u-t-name);
+}
+
+/* ── the head line ───────────────────────────────────────────────────────────────────────────────────────────── */
+.nip-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nip-who > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.nip-name {
+  min-width: 0;
+  font: var(--u-t-name);
+  color: var(--u-text);
+  overflow-wrap: anywhere;
+}
+/* A chip's word never runs off a phone: cut with an ellipsis at the column's width. */
+.nip .u-chip {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nip .u-chip.nip-ok {
+  color: var(--u-text);
+}
+.nip .u-chip.nip-ok > .u-ic {
+  color: var(--u-text);
+}
+.nip .u-chip.nip-fault,
+.nip .u-chip.nip-fault > .u-ic {
+  color: var(--u-fault);
+}
+.nip .u-chip.nip-emphasis {
+  color: var(--u-text);
+  font-weight: 600;
+}
+/* A secret lease's: the item, then its states as one group, which moves to a line of its own whole (the countdown stays
+   beside the state it runs on, never alone on a line). */
+.nip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nip-item > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.nip-states {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* ── checks and statuses as chips ────────────────────────────────────────────────────────────────────────────── */
+.nip-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nip-chip {
+  gap: 4px;
+}
+.nip-chip-v {
+  color: var(--u-text);
+}
+
+/* ── a flat ledger: each row its own grid on one fixed label column, its rule across the whole width ──────────── */
+.nip-kv {
+  display: grid;
+  margin: 0;
+}
+.nip-kv > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  column-gap: 24px;
+  border-top: 1px solid var(--u-rule);
+}
+.nip-kv dt,
+.nip-kv dd {
+  padding: 8px 0;
+  font: var(--u-t-ui);
+}
+.nip-kv dt {
+  color: var(--u-text-2);
+}
+.nip-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.nip-kv dd.nip-emphasis {
+  font-weight: 600;
+}
+.nip-kv dd.nip-fault {
+  color: var(--u-fault);
+}
+
+/* ── the draft's fields ──────────────────────────────────────────────────────────────────────────────────────── */
+.nip-form {
+  display: grid;
+}
+.nip-f {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 24px;
+  min-height: 44px;
+  padding: 4px 0;
+  border-top: 1px solid var(--u-rule);
+}
+.nip-f-k {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.nip-f-v {
+  min-width: 0;
+}
+.nip-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Never clipped: its Remove reaches past the chip's edge for the press (the name cuts itself). */
+.nip .u-chip.nip-to-r {
+  overflow: visible;
+}
+.nip-to-r {
+  gap: 4px;
+  padding-inline-end: 4px;
+  color: var(--u-text);
+}
+.nip-to-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nip-to-add {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.nip .nip-in.u-input {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  background: transparent;
+  border-radius: var(--u-r-hover, 8px);
+}
+.nip .nip-in.u-input:hover,
+.nip .nip-in.u-input:focus-visible {
+  background: var(--u-step);
+}
+/* The subject's words line up with the values above it: its hover ground reaches past them instead. */
+.nip .nip-in-w.u-input {
+  width: calc(100% + 8px);
+  margin-inline-start: -8px;
+}
+.nip-sub {
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+/* A remove control in a chip: 24px drawn, its press reaching 32px (44px with a finger) round it. */
+.nip-x {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: transparent;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.nip-x::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.nip-x:hover {
+  color: var(--u-text);
+  background: var(--u-hover);
+}
+.nip-x > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.nip-body {
+  min-width: 0;
+}
+.nip-body-t {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--u-t-read, var(--u-t-ui));
+  color: var(--u-text);
+}
+.nip textarea.nip-ta.u-input {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 160px;
+  field-sizing: content;
+  max-height: 480px;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-read, var(--u-t-ui));
+  resize: vertical;
+}
+textarea.nip-ta:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+
+/* ── files: a pinned Deliverable or an attachment, each one press that opens it ─────────────────────────────────── */
+.nip-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nip-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding-inline-end: 4px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.nip-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.nip-att > .nip-file {
+  background: transparent;
+}
+.nip-file-s {
+  cursor: default;
+}
+button.nip-file:hover {
+  background: var(--u-hover);
+}
+.nip-file > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.nip-file-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nip-file-m {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+/* ── signing order ───────────────────────────────────────────────────────────────────────────────────────────── */
+.nip-sec {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.nip-sec-h {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.nip-sign {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* One signer a row, on the ledger's own rule: their place in the order, who they are and where it goes, their state. */
+.nip-signer {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+  border-top: 1px solid var(--u-rule);
+}
+.nip-ord {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-small);
+}
+.nip-signer-w {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.nip-signer-l {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.nip-signer-n {
+  min-width: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+.nip-signer-r {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nip-signer-e {
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+}
+
+/* ── line items: one grid per row on fixed columns, so the figures line up across rows ─────────────────────────── */
+/* Its columns (`--nip-c`) are set by the part for the figures it holds: Qty, Tax, Amount or Debit and Credit. */
+.nip-led {
+  --nip-c: minmax(0, 1fr) 112px;
+  display: grid;
+  min-width: 0;
+}
+.nip-led-r {
+  display: grid;
+  grid-template-columns: var(--nip-c);
+  align-items: baseline;
+  column-gap: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--u-rule);
+  font: var(--u-t-ui);
+}
+.nip-led-hd {
+  padding-block: 4px;
+  border-top: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nip-led-hd > .num,
+.nip-led-n {
+  text-align: end;
+  white-space: nowrap;
+}
+.nip-led-d {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nip-led-a {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nip-led-t {
+  color: var(--u-text-2);
+}
+.nip-led-t > .nip-led-n {
+  color: var(--u-text);
+}
+.nip-led-last {
+  grid-column: -2 / -1;
+}
+.nip-led-sum,
+.nip-led-sum > .nip-led-n {
+  color: var(--u-text);
+  font-weight: 600;
+}
+.nip-bal {
+  display: flex;
+  margin: 0;
+}
+/* A narrow column: each line's figures under its words, each named, the header gone. */
+@container (max-width: 540px) {
+  .nip-led-hd {
+    display: none;
+  }
+  .nip-led .nip-led-r {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .nip-led-r > .nip-led-d {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+  }
+  .nip-led-r > .nip-led-n,
+  .nip-led-r > .nip-led-last {
+    grid-column: 2;
+  }
+  .nip-led-r > :empty {
+    display: none;
+  }
+  .nip-led-r:not(.nip-led-sum) > .nip-led-n[data-k]::before {
+    content: attr(data-k) " ";
+    color: var(--u-text-2);
+    font: var(--u-t-small);
+  }
+}
+
+/* ── a secret lease's credential: one tone-stepped field, its label, Show and Unlock inside it (NI-W4) ──────────── */
+/* One step up from what it sits on, flat (no border, no ring, no shadow): the panel on an ask's page, a control's tone
+   on a card. With the focus in it the whole container takes one more tone of the text's own colour (`--nip-on`) and its
+   label the text's: the field has no ring. On a card the step is wider, so in Light it passes the card's own tone. */
+.nip-cred {
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  --nip-on: 6%;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-surf);
+  transition: background-color 120ms linear;
+}
+.nip-inl .nip-cred {
+  --u-surf: var(--u-control);
+  --u-step: var(--u-panel);
+  --u-hover: var(--u-panel);
+  --nip-on: 10%;
+}
+.nip-cred:focus-within {
+  background: color-mix(in srgb, var(--u-text) var(--nip-on), var(--u-surf));
+}
+.nip-cred[data-busy] {
+  cursor: progress;
+}
+.nip-cred-hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  min-height: 24px;
+}
+.nip-cred-k {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nip-cred:focus-within .nip-cred-k {
+  color: var(--u-text);
+}
+.nip-cred-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* The field itself: no box of its own, the container is its box and says where the focus is. */
+.nip-cred-in {
+  flex: 1 1 96px;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: transparent;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  outline: 0;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.nip-cred-in::-ms-reveal,
+.nip-cred-in::-ms-clear {
+  display: none;
+}
+.nip-cred-in:disabled {
+  opacity: var(--u-dim);
+}
+.nip-cred-r > .u-btn {
+  flex: none;
+}
+.nip-cred-eye > .u-ic {
+  width: 16px;
+  height: 16px;
+}
+/* Shown: Show holds a tone of the text's own, which reads on every step the container takes. */
+.nip-cred-r > .nip-cred-eye[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--u-text) 10%, transparent);
+}
+/* What was wrong with the last one, on the label's own edge. */
+.nip-cred > .nip-why {
+  padding: 0 8px 4px 0;
+}
+/* A narrow column: still one line. Show is its icon alone (its name stays its `aria-label`), so the field keeps the
+   width. */
+@container (max-width: 420px) {
+  .nip-cred .nip-cred-r > .nip-cred-eye {
+    width: var(--u-tap);
+    min-width: var(--u-tap);
+    padding: 0;
+  }
+  .nip-cred-eye > span {
+    display: none;
+  }
+}
+
+/* ── a button whose press is out ─────────────────────────────────────────────────────────────────────────────── */
+/* The same size as before the press: its icon and words keep their place unseen, and a spinner turns in their middle in
+   the button's own ink (the kit's is the text's, which is lost on a primary's fill). Never dimmed: it is at work. */
+.nip .u-btn.nip-going {
+  position: relative;
+  cursor: progress;
+}
+.nip .u-btn.nip-going:disabled {
+  opacity: 1;
+}
+.nip-going > :is(.u-ic, span) {
+  visibility: hidden;
+}
+.nip-going .u-spin {
+  position: absolute;
+  inset: 0;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  visibility: visible;
+}
+.nip-going .u-spin > i {
+  border-width: 2px;
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+}
+
+/* ── the actions and the outcome ─────────────────────────────────────────────────────────────────────────────── */
+.nip-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole. */
+.nip-acts > .ask-trail {
+  flex: none;
+  flex-wrap: nowrap;
+  margin-inline-start: auto;
+}
+@container (max-width: 640px) {
+  .nip-acts > .ask-trail {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: 0;
+  }
+}
+.nip-acts > .u-btn {
+  max-width: 100%;
+}
+.nip-acts > .u-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nip-why {
+  margin: 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+}
+/* A state said plainly (a vault locked for good here), never a fault. */
+.nip-why.nip-quiet {
+  color: var(--u-text-2);
+}
+.nip-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.nip-done > .ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+
+/* A narrow column: each fact's value and each field under its label. */
+@container (max-width: 420px) {
+  .nip-kv > div,
+  .nip-f {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+  .nip-kv dt {
+    padding: 8px 0 0;
+  }
+  .nip-kv dd {
+    padding: 0 0 8px;
+  }
+  .nip-f {
+    padding: 8px 0;
+  }
+}
+
+/* ── a secret lease on little room (NI-W4) ───────────────────────────────────────────────────────────────────── */
+/* Its facts are short (a name, a path, a host, a time): each keeps its label beside it, the rows closed up on a card and
+   in a narrow column, so the heading, the credential and the answers stand on one phone screen. */
+.nip-sl .nip-kv dd {
+  text-wrap: pretty;
+}
+.nip-inl.nip-sl .nip-kv :is(dt, dd) {
+  padding: 4px 0;
+}
+@container (max-width: 540px) {
+  .nip-sl .nip-kv > div {
+    grid-template-columns: 88px minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 0;
+  }
+  .nip-sl .nip-kv :is(dt, dd) {
+    padding: 4px 0;
+  }
+}
+/* While the credential is asked for, and to a member who is not the owner, Deny is the one answer here: a card's own ways
+   out (Discuss, Dismiss) end its line. */
+@container (max-width: 640px) {
+  .nip-sl[data-verifier] .nip-acts > .u-btn:only-of-type ~ .ask-trail {
+    flex-basis: auto;
+    flex-wrap: nowrap;
+    margin-inline-start: auto;
+  }
+}
+/* A phone's card: beside its state the countdown reads without its clock, and the line's chips keep to one line. */
+@container (max-width: 340px) {
+  .nip-clock > .u-ic {
+    display: none;
+  }
+}
+/* A phone on its side: two facts a line, the last alone across both. */
+@media (max-height: 500px) {
+  .nip-sl .nip-kv :is(dt, dd) {
+    padding: 4px 0;
+  }
+  @container (min-width: 541px) {
+    .nip-sl .nip-kv {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 24px;
+    }
+    .nip-sl .nip-kv > div {
+      grid-template-columns: 88px minmax(0, 1fr);
+      column-gap: 12px;
+    }
+    .nip-sl .nip-kv > div:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+/* ── a finger: everything pressed reaches 44px ───────────────────────────────────────────────────────────────── */
+@media (pointer: coarse) {
+  .nip-acts > .u-btn,
+  .nip-file {
+    min-height: 44px;
+  }
+  .nip .nip-in.u-input {
+    height: 44px;
+    min-height: 44px;
+  }
+  .nip-acts > .ask-trail > *,
+  .nip-acts > .lk,
+  .nip-acts > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .nip-acts > .ask-trail {
+    gap: 4px 16px;
+  }
+  .nip-to,
+  .nip-files {
+    gap: 8px;
+  }
+  .nip-to-r,
+  .nip-att {
+    height: 44px;
+  }
+  .nip-to-r {
+    padding-inline-start: 12px;
+  }
+  .nip-x {
+    width: 32px;
+    height: 32px;
+  }
+  .nip-x::before {
+    inset: -6px;
+  }
+  .nip-signer {
+    min-height: 44px;
+  }
+  .nip-cred-in,
+  .nip-cred-r > .u-btn {
+    height: 44px;
+    min-height: 44px;
+  }
+  /* 16px and over: iOS never zooms the page into the field. */
+  .nip-cred-in {
+    font-size: 16px;
+  }
+}

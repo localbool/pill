@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "pins": [
+    {
+      "id": "seen-record-advances",
+      "kind": "bug",
+      "file": "test/seen-intersection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBD5-dMcpzot0CAAMLAAAAAAAEEgAAAAAjPzQy",
+      "test": "seen-intersection",
+      "title": "looking at a place sends a member.seen mark past that place's own rows (Solid 2 reads lag writes)"
+    },
+    {
+      "id": "composer-ime-word-kept-on-chip-settle",
+      "kind": "bug",
+      "file": "test/composer-ime-selection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBsUikG1agTiEEAAABAAAAAAALDwAAAAAACRAAAAAAAAAEAAAAAHCfhVo",
+      "test": "composer-ime-selection",
+      "title": "a loading chip settling while an IME composes a word never wipes the composition"
+    },
+    {
+      "id": "composer-ime-word-kept-two-chips",
+      "kind": "bug",
+      "file": "test/composer-ime-selection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBgbbd5yFFaZ8JAAABAAAAAAAADwAAAAAAAw8AAAAAAAsPAAAAAAAMEAAAAAAAChEAAAAAAAAFAAAAAAAABAAAAAAAAQMAAAAARFgHeQ",
+      "test": "composer-ime-selection",
+      "title": "two loading chips settling mid-composition never wipe the composed word"
+    },
+    {
+      "id": "composer-caret-after-empty-chip",
+      "kind": "bug",
+      "file": "test/composer-ime-selection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBM7c8CmbKp7sFAAABAAAAAAAADwAAAAAAAw8AAAAAAAsPAAAAAAAAEAAAAAAhEqg9",
+      "test": "composer-ime-selection",
+      "title": "a loading chip before the caret that comes to nothing leaves the caret between the same characters"
+    },
+    {
+      "id": "composer-caret-after-empty-chips-in-turn",
+      "kind": "bug",
+      "file": "test/composer-ime-selection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBaeJbrr7j6XwHAAABAAAAAAABDwAAAAAAAw8AAAAAAAsPAAAAAAAAEAAAAAAACw8AAAAAAAAQAAAAAIFqsJg",
+      "test": "composer-ime-selection",
+      "title": "chips settling one after another move the caret back once each"
+    },
+    {
+      "id": "composer-no-phantom-newline-on-cancel",
+      "kind": "bug",
+      "file": "test/composer-ime-selection.tear.tsx",
+      "token": "tpbt1_VFBCVAEBksISF0yuqc8EAAABAAAAAAAKDwAAAAAAAAMAAAAAAAECAAAAALpaym0",
+      "test": "composer-ime-selection",
+      "title": "a composition cancelled in an empty field leaves no placeholder <br> read as a new line"
+    }
+  ]
+}

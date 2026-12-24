@@ -1,0 +1,156 @@
+{
+  "spec": 1,
+  "id": "dev.pill.nextcloud-files",
+  "name": "Nextcloud MCP Server",
+  "display_name": "Nextcloud Files",
+  "aliases": [
+    "Nextcloud",
+    "WebDAV",
+    "Cloud Files"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Read, write, search and organize your Nextcloud files",
+  "about": "Works with the Nextcloud you host yourself, signed in with an app password you can revoke at any time.",
+  "tags": [
+    "nextcloud",
+    "files",
+    "cloud-storage",
+    "webdav",
+    "documents",
+    "self-hosted",
+    "folders",
+    "storage"
+  ],
+  "setup_url": "https://docs.nextcloud.com/server/latest/user_manual/en/session_management.html",
+  "setup_note": "Enter your server's address and username, then create an app password for Pill. Connect checks your password by listing your files.",
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "open_source_mcp",
+  "license": "AGPL-3.0-only",
+  "upstream_repo": "https://github.com/cbcoutinho/nextcloud-mcp-server",
+  "binary_name": "nextcloud-mcp-server",
+  "install": {
+    "strategy": "uv",
+    "version": "0.267.1",
+    "package_spec": "nextcloud-mcp-server",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "nextcloud-mcp-server",
+    "args": [
+      "run",
+      "--transport",
+      "stdio",
+      "--enable-app",
+      "webdav",
+      "--no-oauth"
+    ],
+    "env_overrides": {
+      "ENABLE_SEMANTIC_SEARCH": "false",
+      "ENABLE_BACKGROUND_OPERATIONS": "false",
+      "ENABLE_DCR": "false",
+      "METRICS_ENABLED": "false",
+      "PYROSCOPE_ENABLED": "false",
+      "SETTINGS_FILE_FOR_DYNACONF": "",
+      "CORE_LOADERS_FOR_DYNACONF": ""
+    },
+    "blocked_subcommands": [
+      ["worker"],
+      ["db"]
+    ],
+    "blocked_flags": [
+      { "flag": "--transport" },
+      { "flag": "-t" },
+      { "flag": "--host" },
+      { "flag": "-h" },
+      { "flag": "--port" },
+      { "flag": "-p" },
+      { "flag": "--enable-app" },
+      { "flag": "-e" },
+      { "flag": "--oauth" },
+      { "flag": "--no-oauth" },
+      { "flag": "--nextcloud-host" },
+      { "flag": "--nextcloud-username" },
+      { "flag": "--nextcloud-password" },
+      { "flag": "--oauth-client-id" },
+      { "flag": "--oauth-client-secret" },
+      { "flag": "--mcp-server-url" },
+      { "flag": "--oauth-scopes" },
+      { "flag": "--oauth-token-type" },
+      { "flag": "--public-issuer-url" },
+      { "flag": "--log-level" },
+      { "flag": "-l" }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Server address",
+        "type": "url",
+        "env": "NEXTCLOUD_HOST",
+        "placeholder": "https://cloud.example.com",
+        "hint": "Your Nextcloud server's https:// address."
+      },
+      {
+        "name": "username",
+        "label": "Username",
+        "env": "NEXTCLOUD_USERNAME"
+      }
+    ],
+    "secrets": [
+      {
+        "name": "password",
+        "label": "App password",
+        "env": "NEXTCLOUD_PASSWORD",
+        "create_url": "https://{server}/settings/user/security",
+        "create_note": "Under Devices & sessions, choose Create new app password."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "nc_webdav_list_directory",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Nextcloud Files (stdio MCP, WebDAV tools only): list, read, search, write, move and delete the member's Nextcloud files.",
+    "recommend_when": "Use to read, search, write, move or delete files in the member's self-hosted Nextcloud. Not for Zoho WorkDrive, Google Drive or Obsidian notes.",
+    "capability_tags": [
+      "files",
+      "nextcloud",
+      "webdav",
+      "cloud-storage",
+      "documents"
+    ],
+    "quick_examples": [
+      "nc_webdav_list_directory: list the files in Documents/",
+      "nc_webdav_read_file: read Documents/notes.md",
+      "nc_webdav_write_file: save a report to Documents/report.md",
+      "nc_webdav_find_by_name: find every file named invoice*.pdf"
+    ],
+    "safety_notes": [
+      "nc_webdav_delete_resource, nc_webdav_move_resource and nc_webdav_write_file over an existing file change the member's real files: check the path first and confirm deletes and overwrites.",
+      "Pill signs in with a Nextcloud app password, which reaches every file that account can reach. Pill sets none of the server's tag filters (EXCLUDED_TAGS, ALLOWED_TAGS), so to keep files out of reach, sign in with a separate Nextcloud account that sees only what agents should."
+    ]
+  }
+}

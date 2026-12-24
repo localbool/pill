@@ -1,0 +1,167 @@
+{
+  "spec": 1,
+  "id": "dev.pill.xero",
+  "name": "Xero",
+  "aliases": [
+    "bookkeeping",
+    "invoicing",
+    "accounting"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Invoices, contacts, payments and accounting reports",
+  "about": "Reads bank transactions and financial reports, and creates or changes invoices, quotes and bills.",
+  "tags": [
+    "accounting",
+    "invoices",
+    "bills",
+    "payments",
+    "bank",
+    "journals",
+    "reports",
+    "xero"
+  ],
+  "setup_url": "https://developer.xero.com/documentation/guides/remote-mcp/overview",
+  "setup_note": "Create an app in Xero with Pill's redirect URI, paste its Client ID, then sign in.",
+  "setup_steps": [
+    {
+      "text": "In Xero's developer portal, create a \"Mobile or desktop apps, or AI assistants\" app for this profile alone (\"Just my organisation\", or \"Multiple organisations\" with PKCE), with this redirect URI: http://localhost:51122/",
+      "copy": "{redirect_uri}"
+    },
+    { "text": "For a Read-only profile, use a new app or one never granted write access." },
+    { "text": "Paste the app's Client ID below, click Continue to Xero, and pick the organisation to share." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Xero runs this server itself. What an agent reads or changes through it is sent to Xero, as it would be from Xero's own apps."
+    },
+    {
+      "title": "Paid developer plan",
+      "text": "Xero includes its hosted MCP server in paid developer plans. A free plan reaches only the Demo Company. Xero bills a flat monthly fee per app, and apps can't share connections or API volume, so each profile that connects to a real organisation needs its own paid plan."
+    },
+    {
+      "title": "One app and one organisation per profile",
+      "text": "Make a separate PKCE app for each profile and share one organisation at sign-in. Xero adds every organisation and access granted through an app to its later sign-ins, so two profiles on one app could reach each other's books."
+    },
+    {
+      "title": "Read-only needs a fresh app",
+      "text": "Xero adds scopes up per user and app and never takes one back. Pill reads what the access token was granted, and a Read-only profile whose app was ever granted write access is refused every tool. Use a new PKCE app, or disconnect the old one under Connected Apps in Xero first."
+    },
+    {
+      "title": "Daily call limits",
+      "text": "Xero allows 1,000 calls per organisation a day on free plans and 5,000 on paid plans, and data read through its server counts toward the plan's data volume."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.xero.com/mcp/v1",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "pattern": "^[A-Za-z0-9]{16,64}$",
+        "code": true,
+        "create_url": "https://developer.xero.com/app/manage",
+        "create_label": "Create an app in Xero",
+        "create_note": "One app per profile. Choose \"Mobile or desktop apps, or AI assistants\", add http://localhost:51122/ as the redirect URI, then copy the Client ID."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "redirect_uri": "http://localhost:51122/",
+      "token_endpoint_auth_method": "none",
+      "scopes": {
+        "read_only": [
+          "offline_access",
+          "accounting.invoices.read",
+          "accounting.contacts.read",
+          "accounting.banktransactions.read",
+          "accounting.payments.read",
+          "accounting.manualjournals.read",
+          "accounting.settings.read",
+          "accounting.reports.profitandloss.read",
+          "accounting.reports.balancesheet.read",
+          "accounting.reports.trialbalance.read",
+          "accounting.reports.aged.read"
+        ],
+        "standard": [
+          "offline_access",
+          "accounting.invoices",
+          "accounting.contacts",
+          "accounting.banktransactions",
+          "accounting.payments",
+          "accounting.manualjournals",
+          "accounting.settings",
+          "accounting.reports.profitandloss.read",
+          "accounting.reports.balancesheet.read",
+          "accounting.reports.trialbalance.read",
+          "accounting.reports.aged.read"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "token_audiences": [
+        "https://identity.xero.com/resources"
+      ]
+    }
+  },
+  "agent_hints": {
+    "recommend_when": "Use when the member wants to view or manage Xero accounting: contacts, invoices, quotes, bills, bank transactions, or financial reports. Not for QuickBooks or Stripe payment processing.",
+    "summary_line": "Xero (hosted): read invoices, contacts, payments, bank transactions and reports; create and change accounting records.",
+    "capability_tags": [
+      "accounting",
+      "invoices",
+      "contacts",
+      "payments",
+      "reports"
+    ],
+    "quick_examples": [
+      "get_connected_tenants: the organisation this profile reaches",
+      "list_invoices: unpaid invoices due this month",
+      "list_profit_and_loss: profit and loss for last quarter"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Xero.",
+      "Each call runs against one organisation: call get_connected_tenants first and name the organisation before any change.",
+      "create_, update_, authorise_ and void_ tools change the member's books, and Xero asks for no confirmation of its own: show the amounts, the contact and the organisation and confirm first. authorise_invoice and void_invoice change a financial record's status and follow Xero's own status rules.",
+      "Xero allows 1,000 calls per organisation a day on free plans and 5,000 on paid plans: filter and page list_ calls instead of reading whole ledgers."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.xero.com",
+      "identity.xero.com",
+      "login.xero.com"
+    ]
+  }
+}

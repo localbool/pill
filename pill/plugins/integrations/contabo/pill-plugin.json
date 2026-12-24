@@ -1,0 +1,155 @@
+{
+  "spec": 1,
+  "id": "dev.pill.contabo",
+  "name": "Contabo",
+  "aliases": ["cntb"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, firewalls, snapshots and object storage",
+  "tags": ["cloud", "servers", "contabo", "vps", "vds", "firewalls", "snapshots"],
+  "setup_url": "https://my.contabo.com/api/details",
+  "setup_note": "Under API, copy the Client ID and Client Secret, your API user (your login email) and set an API password.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0",
+  "upstream_repo": "https://github.com/contabo/cntb",
+  "binary_name": "cntb",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.7",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/contabo/cntb/releases/download/v1.7/cntb_v1.7_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/contabo/cntb/releases/download/v1.7/cntb_v1.7_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/contabo/cntb/releases/download/v1.7/cntb_v1.7_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/contabo/cntb/releases/download/v1.7/cntb_v1.7_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "f6d45636b9a55a5ed62c4bc6c8526721f777acb90a96213c49f59c74010c76b6",
+      "darwin_x86_64": "6200ebb4bd36239259fcf15c76f48f81d6fdaca34c6d9aa9d6e38af7b5f4f43d",
+      "linux_x86_64": "9ac98e6c384dcc47074d2e8c46316a49d1440f1baaaa1a7dd27e8147ecf312a8",
+      "linux_arm64": "2987525454a345ccb984ec3a6c5a0691eadd42021af32a11bf8706bbe23326db"
+    },
+    "asset_pattern": "cntb",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "cntb",
+    "blocked_subcommands": [
+      ["config"],
+      ["completion"],
+      ["edit"],
+      ["generateSecret"],
+      ["get", "user-credentials"],
+      ["regenerate", "user-credentials"],
+      ["get", "object"],
+      ["create", "object"]
+    ],
+    "blocked_flags": [
+      { "flag": "--config" },
+      { "flag": "--api" },
+      { "flag": "--oauth2-tokenurl" },
+      { "flag": "--oauth2-clientid" },
+      { "flag": "--oauth2-client-secret" },
+      { "flag": "--oauth2-user" },
+      { "flag": "--oauth2-password" },
+      { "flag": "--debug" },
+      { "flag": "-d" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "secret_config_file": {
+      "flag": "--config",
+      "format": "yaml",
+      "entries": {
+        "oauth2-clientid": { "field": "client_id" },
+        "oauth2-client-secret": { "secret": "client_secret" },
+        "oauth2-user": { "field": "api_user" },
+        "oauth2-password": { "secret": "api_password" }
+      }
+    }
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "placeholder": "INT-12345678",
+        "hint": "Customer Control Panel, API: the Client ID shown there.",
+        "code": true,
+        "create_url": "https://my.contabo.com/api/details"
+      },
+      {
+        "name": "api_user",
+        "label": "API user",
+        "type": "email",
+        "placeholder": "you@example.com",
+        "hint": "The email you sign in to the Customer Control Panel with."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "CNTB_OAUTH2_CLIENT_SECRET",
+        "label": "Client Secret",
+        "create_url": "https://my.contabo.com/api/details",
+        "create_note": "Customer Control Panel, API: copy the Client Secret beside the Client ID.",
+        "hint": "Kept on this machine and written only into a private file for each run."
+      },
+      {
+        "name": "api_password",
+        "env": "CNTB_OAUTH2_PASSWORD",
+        "label": "API password",
+        "create_url": "https://my.contabo.com/api/details",
+        "create_note": "Customer Control Panel, API: set or change the API password (not your login password).",
+        "hint": "A separate API user with only the roles agents need keeps the rest of your account out of reach."
+      }
+    ],
+    "test_args": ["get", "instances", "-o", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "Contabo: create, reinstall, snapshot and cancel cloud VPS and VDS instances, firewalls, secrets and object storage.",
+    "recommend_when": "Use for Contabo: create, start, stop, reinstall, snapshot or cancel low-cost cloud VPS and VDS instances, manage firewalls, stored SSH keys and passwords, private networks, tags and object storage. Not for Hetzner, Vultr, DigitalOcean or Linode.",
+    "capability_tags": ["cloud", "servers", "vps", "firewalls", "snapshots", "storage"],
+    "quick_examples": ["cntb get instances -o json", "cntb get images -o json", "cntb get firewalls -o json"],
+    "safety_notes": [
+      "create instance orders a monthly-billed server (--period 1, 3, 6 or 12 months) and cancel instance ends it at the end of its term: confirm with the member first.",
+      "reinstall instance and rollback snapshot wipe the server's disk: confirm first.",
+      "The credentials reach cntb only through a private config file pill writes for each run; --config, --api, --oauth2-*, --debug and -d (which prints the access token) are blocked, and config, completion and edit (which opens an editor) never run.",
+      "generateSecret (rotates the account's API client secret and prints it), get and regenerate user-credentials (print object storage S3 keys) and get and create object (write and read files on this machine) never run: manage object storage files with an S3 tool of its own."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "cloud_init_flag": "--userData",
+      "provisioning_steps": [
+        "Pick an image and product: cntb get images -o json (an Ubuntu or Debian standard image's imageId) and a productId from https://contabo.com/en/product-list/?show_ids=true (V45 and up are cloud VPS).",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one). Reuse its entry when cntb get secrets --type ssh --name pill-<project> -o json shows it; else store it once: cntb create secret --name pill-<project> --type ssh --value '<hub_ssh_public_key>' prints its secretId. Note that secretId.",
+        "Create the firewall first (see firewall_guidance): cntb create firewall --name pill-node-<label> --status active --rules '<json>' prints its firewallId.",
+        "Create the instance: cntb create instance --imageId <image-id> --productId <product-id> --region EU --period 1 --displayName pill-node-<label> --defaultUser root --sshKeys <secret-id> --userData '<cloud-init text>' prints its instanceId. It is billed monthly: confirm first.",
+        "Assign the firewall at once: cntb assign firewall <firewall-id> <instance-id>.",
+        "Poll cntb get instance <instance-id> -o json until status is running, read ipConfig.v4.ip, then wait until port 22 answers and cloud-init has finished.",
+        "Attach it with agent_node_attach: integration_id contabo, this profile, transport ssh_tunnel, ssh.host <ipConfig.v4.ip>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and store it once per project as a Contabo secret of type ssh (cntb create secret --name pill-<project> --type ssh --value '<hub_ssh_public_key>'), then pass that secretId to --sshKeys for every later server. Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys, and keep the shared secret at teardown.",
+      "firewall_guidance": "Allow SSH from the hub only: cntb create firewall --name pill-node-<label> --status active --rules '{\"inbound\":[{\"protocol\":\"tcp\",\"destPorts\":[\"22\"],\"srcCidr\":{\"ipv4\":[\"<hub egress IP>/32\"]},\"action\":\"accept\",\"status\":\"active\"}]}' prints its firewallId; add the workload's own ports (80, 443) later with cntb update firewall-rules <firewall-id> --rules '<json>'. ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "cntb cancel instance <instance-id> (ends it at the end of its paid term; then cntb delete firewall <firewall-id>; keep the project's shared SSH key secret for its other servers)"
+    }
+  },
+  "permissions": {
+    "network": ["api.contabo.com", "auth.contabo.com"]
+  }
+}

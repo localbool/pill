@@ -1,0 +1,65 @@
+{
+  "spec": 2,
+  "features": ["pairing"],
+  "id": "dev.pill.telegram",
+  "name": "Telegram",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "setup_url": "https://t.me/BotFather",
+  "setup_note": "Message @BotFather on Telegram, run /newbot, and paste the bot token here. For groups, also run /setprivacy and pick Disable so the bot sees every message.",
+  "run": { "command": "pill-telegram" },
+  "capabilities": {
+    "addresses": [
+      { "kind": "user_id", "pattern": "[1-9][0-9]{0,19}", "example": "100001" },
+      { "kind": "group_id", "pattern": "-[1-9][0-9]{0,19}", "example": "-100200300400" }
+    ],
+    "audience": "groups",
+    "conversations": ["direct", "group"],
+    "features": {
+      "direct": ["typing", "reaction", "reply_to", "buttons", "edit", "delete"],
+      "group": ["typing", "reaction", "reply_to", "buttons", "edit", "delete"]
+    },
+    "emits": [],
+    "debounce": {
+      "quiet_ms": 2000,
+      "triggers": [],
+      "max_hold_ms": 90000,
+      "steer_quiet_ms": 2000,
+      "skip_for": ["reaction", "machine"]
+    },
+    "backfill": true,
+    "check_only": true,
+    "profile_photo": true,
+    "send": ["text", "voice_note", "image", "file", "location", "typing", "reaction"],
+    "receive": ["text", "voice_note", "image", "file", "location", "reaction"],
+    "inbound": "poll",
+    "limits": {
+      "per_minute": 30,
+      "burst_per_second": 1,
+      "text_length": 4096,
+      "media_bytes": 20000000,
+      "media_mimes": ["image/*", "audio/*", "video/*", "application/*", "text/*"]
+    }
+  },
+  "auth": [
+    { "name": "bot_token", "kind": "secret", "label": "Bot token", "hint": "BotFather sends it after /newbot.", "placeholder": "123456789:AA...", "pattern": "[0-9]{1,20}:[A-Za-z0-9_-]{20,}" },
+    { "name": "owner", "kind": "pairing", "label": "Claim the bot", "required": false }
+  ],
+  "settings": [
+    { "name": "base_url", "label": "Telegram API address", "kind": "url", "default": "https://api.telegram.org", "hint": "Leave as it is unless the provider gave you another." }
+  ],
+  "summary": "A Telegram bot of your own, for 1:1 chats and groups.",
+  "setup_steps": [
+    {"text": "Open @BotFather in Telegram.", "url": "https://t.me/BotFather"},
+    {"text": "Send /newbot and follow its questions.", "copy": "/newbot"},
+    {"text": "Paste the token BotFather sends back."}
+  ],
+  "tips": [
+    {"title": "Groups", "text": "For groups, send /setprivacy to BotFather and pick Disable, so the bot sees every message.", "copy": "/setprivacy"}
+  ],
+  "permissions": { "network": ["api.telegram.org"] },
+  "pairing": { "mode": "link_or_code", "hint": "Open the link in Telegram and press Start to claim your bot." }
+}

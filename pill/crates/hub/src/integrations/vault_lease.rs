@@ -1,0 +1,1885 @@
+//! Bitwarden & OpenBao single-item secret leases (NI-W4): the hub's side of
+//! a vault opened for one approved lease alone.
+//!
+//! The member unlocks a vault from one lease part in Inbox, typing its
+//! master password (Bitwarden) or a token (OpenBao): the credential goes
+//! once, over the node's own line, to the machine that keeps the vault's
+//! profile ([`IntegrationOp::VaultUnlock`]), which keeps the vault's session
+//! in its memory alone for at most [`VAULT_SESSION_MOST_SECS`]. Nothing of
+//! it is kept here. Once the member says yes, the hub asks that machine for
+//! the one item ([`IntegrationOp::VaultFetchItem`]); the machine locks the
+//! vault again the moment it is read, whether the read worked or not, and
+//! the hub seals the value in [`crate::secret_leases::SecretLeaseRegistry`]
+//! until its run takes it, once. An unlock is one part's alone, as the
+//! machine's session reads one item: no other part of the vault is ever
+//! shown unlocked by it, and it is shown locked again at once. There is no
+//! long-lived unlock, and no vault pill in a thread's chrome
+//! (`dec_01MABF7QFWH76ANC4TTM7CNTP8`).
+//!
+//! Each vault's unlocks, reads and locks take turns
+//! ([`crate::secret_leases::SecretLeaseRegistry::turn`]), and each unlock
+//! has a generation: one locked, or opened again, while its machine was
+//! still opening it is locked there again ([`LockAgain`]), never shown open.
+//!
+//! A run is given a leased value in its environment alone: an
+//! `integration_exec` call's `secret_lease` ([`lease_for_exec`]) or a
+//! `job_start`'s `secret_leases` ([`stage_job_leases`]), each checked against
+//! the lease's binding (its thread, its host, its integration) and the
+//! machine's feature before the one-shot lease is taken. Nothing here
+//! prints, logs or keeps a credential or a value.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pill_proto::integrations_exec::{ephemeral_env_reserved, host_matches_allowlist, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
+use pill_proto::*;
+use serde_json::Value;
+
+use super::{catalog, plan_owner_step_for, Entry, OwnerStep, ANSWER_GRACE};
+use crate::secret_leases::{self, LeaseBinding, LeaseRefusal, Sealed, VaultScope};
+use crate::way_in::WayIn;
+
+/// How long a run that takes a lease waits for its item, still being read
+/// from the vault, before it is refused.
+pub const FETCH_WAIT: Duration = Duration::from_secs(20);
+
+/// How long the hub waits for a vault's machine to open it (Bitwarden may
+/// sign in first).
+const VAULT_WAIT: Duration = Duration::from_secs(45);
+
+/// How long the hub waits for a vault's machine to say it locked it.
+const LOCK_WAIT: Duration = Duration::from_secs(15);
+
+/// The shortest value a lease may lend, in bytes: a machine cannot hide a
+/// shorter one from what a run prints, and refuses it.
+const VALUE_LEAST: usize = 6;
+
+/// The longest credential the member may type, in bytes.
+pub const CREDENTIAL_MOST: usize = 4096;
+
+/// The prefix of the name a `job_start`'s leased variable is recorded
+/// under in its `secrets` (the variable to `lease:<lease_id>`): never a kept
+/// secret's, so a job given one cannot be read again after a restart and
+/// fails closed ([`crate::jobs`]'s `rotated_since`).
+pub const JOB_LEASE_PREFIX: &str = pill_proto::ask::LEASE_SECRET_PREFIX;
+
+/// Whether a job's secret name is a lease's ([`JOB_LEASE_PREFIX`]).
+pub fn is_job_lease(name: &str) -> bool {
+    name.starts_with(JOB_LEASE_PREFIX)
+}
+
+/// Where a vault is kept: its kind, its catalog entry, its profile (if it
+/// has one) and the machine that keeps it.
+struct VaultHost {
+    kind: VaultKind,
+    entry: Entry,
+    profile: Option<IntegrationProfileRow>,
+    node: NodeId,
+}
+
+impl VaultHost {
+    /// The vault by the very profile it is kept under, however a lease
+    /// names it: what its turn goes by.
+    fn scope(&self) -> VaultScope {
+        VaultScope::of(self.kind.integration_id(), self.profile.as_ref().map(|p| &p.id))
+    }
+
+    fn lock_op(&self) -> Result<IntegrationOp, String> {
+        Ok(IntegrationOp::VaultLock { run: vault_run(self)?, vault_kind: self.kind })
+    }
+}
+
+/// The vault a lease part draws on, and the machine that keeps it: its
+/// profile named, else the integration's one profile. Refused plainly when
+/// it is not a vault this lease unlocks, not connected, or kept nowhere.
+async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String> {
+    let kind = VaultKind::of_integration(&vault.integration).ok_or_else(|| format!("{} is not a vault a lease unlocks", vault.integration))?;
+    let entry = catalog().get(kind.integration_id()).cloned().ok_or_else(|| format!("{} is not in the catalog", kind.integration_id()))?;
+    let integration = kind.integration_id().to_owned();
+    let named = vault.profile.clone();
+    let (profile, connection_node, revoked) = way
+        .record
+        .read(move |store| {
+            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
+            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration).collect();
+            let revoked: std::collections::HashSet<NodeId> = store.all::<pill_proto::Node>()?.into_iter().filter(|n| n.revoked).map(|n| n.id).collect();
+            Ok::<_, pill_record::StoreError>((connection, profiles, revoked))
+        })
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|(connection, profiles, revoked)| {
+            let Some(connection) = connection else { return Err(format!("{} is not connected: connect it in Settings, Integrations", entry.name())) };
+            let profile = match &named {
+                Some(id) => Some(profiles.into_iter().find(|p| &p.id == id).ok_or_else(|| format!("{} has no such profile", entry.name()))?),
+                None => match profiles.len() {
+                    0 => None,
+                    1 => profiles.into_iter().next(),
+                    _ => return Err(format!("{} has more than one profile: the lease names none", entry.name())),
+                },
+            };
+            Ok((profile, connection.default_node_id, revoked))
+        })?;
+    let node = profile.as_ref().and_then(|p| p.node_id.clone()).or(connection_node).ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
+    // Never a machine unpaired since: it is sent no credential.
+    if revoked.contains(&node) {
+        return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
+    }
+    Ok(VaultHost { kind, entry, profile, node })
+}
+
+/// What the vault's machine runs, as the host's own step on the profile
+/// (its folders, its variables): the node builds the words itself.
+fn vault_run(host: &VaultHost) -> Result<IntegrationRunSpec, String> {
+    let mut run = plan_owner_step_for(&host.entry, host.profile.as_ref(), OwnerStep::Probe)?;
+    run.argv.clear();
+    run.proxied = false;
+    Ok(run)
+}
+
+/// The machine, checked to be new enough: an older one is never sent a
+/// credential or asked for a value.
+fn files_for(way: &WayIn, host: &VaultHost) -> Result<Arc<crate::files::Files>, String> {
+    let files = way.files().ok_or("the hub is still starting: retry")?.clone();
+    if !files.opens_vault_leases(&host.node) {
+        return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(&host.node)));
+    }
+    Ok(files)
+}
+
+/// The member's credential, as `integration.secret_lease_unlock` gives it:
+/// text, not blank, at most [`CREDENTIAL_MOST`] bytes. What is said of one
+/// refused names its size alone.
+pub fn credential_arg(args: &Value) -> Result<Option<SecretString>, String> {
+    match args.get("credential") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Err("`credential` is empty".into()),
+        Some(Value::String(text)) if text.len() > CREDENTIAL_MOST => Err(format!("`credential` is {} bytes: at most {CREDENTIAL_MOST}", text.len())),
+        Some(Value::String(text)) => Ok(Some(SecretString::new(text.as_str()))),
+        Some(_) => Err("`credential` is text".into()),
+    }
+}
+
+/// Whether a Bitwarden server address may be set: the very check its
+/// machine makes before it sets one ([`vault_server_check`]).
+pub fn bitwarden_server_ok(server: &str) -> Result<(), String> {
+    vault_server_check(server)
+}
+
+/// The Bitwarden server a profile names, if it names one.
+fn server_of(row: Option<&IntegrationProfileRow>) -> Option<String> {
+    row.and_then(|r| r.fields.get("server")).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Before a Bitwarden profile signs in: its server set first, in its own
+/// folder, when it names one (`bw config server`, the owner's step, never
+/// an agent's), so `bw login --apikey` and every unlock after reach it. One
+/// set already is left alone: `bw` refuses to set one while it is signed in,
+/// and a profile signing in again often is.
+pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, row: Option<&IntegrationProfileRow>, node: &NodeId) -> Result<(), String> {
+    if VaultKind::of_integration(&entry.id) != Some(VaultKind::Bitwarden) {
+        return Ok(());
+    }
+    let Some(server) = server_of(row) else { return Ok(()) };
+    bitwarden_server_ok(&server)?;
+    let step = |argv: Vec<String>| -> Result<IntegrationRunSpec, String> {
+        let mut run = plan_owner_step_for(entry, row, OwnerStep::Login)?;
+        run.argv = argv;
+        Ok(run)
+    };
+    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, step(vec!["status".into()])?, OwnerStep::Login, None).await {
+        let set = serde_json::from_str::<Value>(out.stdout.trim()).ok().and_then(|said| said.get("serverUrl").and_then(Value::as_str).map(str::to_owned));
+        if out.exit_code == Some(0) && set.is_some_and(|set| same_vault_server(&set, &server)) {
+            return Ok(());
+        }
+    }
+    match super::owner_step(way, actor, node, step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
+        IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(()),
+        IntegrationResult::Ran(_) => Err("Bitwarden did not take that server address: sign this profile out, then sign in again".into()),
+        IntegrationResult::Refused { reason } => Err(reason),
+        _ => Err("the vault's machine answered something else".into()),
+    }
+}
+
+/// OpenBao's one-time token at sign-in (`integration.owner_step` `probe`'s
+/// `verify_token`): checked on the profile's machine (`bao token lookup`, as
+/// an unlock does) and dropped there at once (locked again), never kept on
+/// the machine, the hub or the record. It has that machine's one session for
+/// the profile while it is checked, so it waits for its turn, and a lease's
+/// unlock open on it is forgotten and shown locked first, never left shown
+/// open with nothing behind it.
+pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, node: &NodeId, token: SecretString) -> Result<(), String> {
+    if VaultKind::of_integration(&entry.id) != Some(VaultKind::OpenBao) {
+        return Err(format!("{} takes no token to check its sign-in with", entry.name()));
+    }
+    let host = VaultHost { kind: VaultKind::OpenBao, entry: entry.clone(), profile: row.cloned(), node: node.clone() };
+    let files = files_for(way, &host)?;
+    let run = vault_run(&host)?;
+    let vault = host.scope();
+    let turn = turn_to_open(way, &vault, &vault).await;
+    // Dropped at once, whatever the check said.
+    let _again = LockAgain::of(&files, &host, turn)?;
+    way.secret_leases.begin_unlock(&vault);
+    let op = IntegrationOp::VaultUnlock { run, vault_kind: VaultKind::OpenBao, credential: token, ttl_secs: 1, server: None };
+    match files.integration(node, op, VAULT_WAIT + ANSWER_GRACE).await? {
+        IntegrationResult::VaultUnlocked { .. } => Ok(()),
+        IntegrationResult::Refused { reason } => Err(reason),
+        _ => Err("the vault's machine answered something else".into()),
+    }
+}
+
+/// A vault's turn to be opened anew, which ends the session its machine
+/// holds: taken only once every lease the member approved on it already has
+/// its item read. The record says which those are, never what this registry
+/// heard of yet: a yes is heard a moment after it is kept. Every part still
+/// without a lease is shown locked first, so no yes comes between that look
+/// and the new unlock. `kept` is the vault by its own profile
+/// ([`VaultHost::scope`]).
+async fn turn_to_open(way: &WayIn, vault: &VaultScope, kept: &VaultScope) -> Turn {
+    // Twice at most in practice: once every part is shown locked, no other
+    // lease of the vault can be approved. Bounded all the same.
+    for _ in 0..3 {
+        let turn = way.secret_leases.turn(kept).lock_owned().await;
+        show_locked(way, vault).await;
+        let unread = approved_unread(way, vault).await;
+        let reading = way.secret_leases.vault_fetch(vault);
+        if unread.is_empty() && reading.is_none() {
+            return turn;
+        }
+        // Read now, in the turn let go for it.
+        drop(turn);
+        for binding in unread {
+            ready(way, &binding.ask, &binding.lease_id).await;
+        }
+        if let Some(mut reading) = reading {
+            let _ = tokio::time::timeout(FETCH_WAIT, reading.wait_for(|done| *done)).await;
+        }
+    }
+    way.secret_leases.turn(kept).lock_owned().await
+}
+
+/// The leases of a vault the record holds approved and live whose item is
+/// not read yet, heard of here or not.
+async fn approved_unread(way: &WayIn, vault: &VaultScope) -> Vec<LeaseBinding> {
+    let now = way.clock.now();
+    let asks = secret_leases::vault_asks(way, &vault.integration).await.unwrap_or_default();
+    asks.iter()
+        .flat_map(|ask| secret_leases::bindings_of(ask, now))
+        .filter(|binding| vault.covers(&binding.vault) && !way.secret_leases.is_sealed(&binding.lease_id) && !way.secret_leases.status(&binding.lease_id).is_some_and(SecretLeaseStatus::is_settled))
+        .collect()
+}
+
+type Turn = tokio::sync::OwnedMutexGuard<()>;
+
+/// A vault whose machine may still hold it open: dropped, that machine is
+/// told to lock it (best effort: it locks itself at its own deadline), apart
+/// from whoever dropped it and with the vault's turn held until it answered,
+/// so the next unlock is never the one it locks. However an unlock or a read
+/// ends (refused, timed out, called off), nothing stays open unseen.
+struct LockAgain {
+    files: Arc<crate::files::Files>,
+    node: NodeId,
+    integration: String,
+    op: Option<IntegrationOp>,
+    turn: Option<Turn>,
+}
+
+impl LockAgain {
+    fn of(files: &Arc<crate::files::Files>, host: &VaultHost, turn: Turn) -> Result<LockAgain, String> {
+        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), op: Some(host.lock_op()?), turn: Some(turn) })
+    }
+
+    /// Nothing to lock: open as it should be, or locked there already.
+    fn not_needed(mut self) {
+        self.op = None;
+    }
+}
+
+impl Drop for LockAgain {
+    fn drop(&mut self) {
+        let (Some(op), turn) = (self.op.take(), self.turn.take()) else { return };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let (files, node, integration) = (self.files.clone(), self.node.clone(), std::mem::take(&mut self.integration));
+        handle.spawn(async move {
+            said_locked(&integration, files.integration(&node, op, LOCK_WAIT).await);
+            drop(turn);
+        });
+    }
+}
+
+/// A line in the hub's log for a vault its machine did not say it locked.
+fn said_locked(integration: &str, answered: Result<IntegrationResult, String>) {
+    let why = match answered {
+        Ok(IntegrationResult::VaultLocked) => return,
+        Ok(IntegrationResult::Refused { reason }) => reason,
+        Ok(_) => "the vault's machine answered something else".into(),
+        Err(why) => why,
+    };
+    eprintln!("pill-hub: a {integration} vault was not locked on its machine now (it locks itself at its deadline): {}", why.chars().take(160).collect::<String>());
+}
+
+/// Whether a lease part's vault is one the hub opens per lease (Bitwarden,
+/// OpenBao): its unlock needs the member's credential.
+pub fn is_lease_vault(vault: &VaultScope) -> bool {
+    VaultKind::of_integration(&vault.integration).is_some()
+}
+
+/// Opens a vault on its machine for one lease part, for `ttl_secs` at most
+/// (held to [`VAULT_SESSION_MOST_SECS`]), and shows that part alone
+/// unlocked: until when. The credential is dropped (zeroed) once sent.
+/// Whatever was open of the vault is shown locked first, as its machine
+/// drops it. A vault that did not open, was locked meanwhile, or whose part
+/// nobody can answer any more is locked on its machine again.
+pub async fn unlock(way: &WayIn, ask: &AskId, part: &str, vault: &VaultScope, credential: SecretString, ttl_secs: u32, verified_via: Option<String>) -> Result<Millis, Rejected> {
+    let host = vault_host(way, vault).await.map_err(Rejected::invalid)?;
+    let files = files_for(way, &host).map_err(Rejected::invalid)?;
+    let run = vault_run(&host).map_err(Rejected::invalid)?;
+    let server = match host.kind {
+        VaultKind::Bitwarden => server_of(host.profile.as_ref()),
+        VaultKind::OpenBao => None,
+    };
+    let ttl_secs = ttl_secs.clamp(1, VAULT_SESSION_MOST_SECS);
+    let turn = turn_to_open(way, vault, &host.scope()).await;
+    let again = LockAgain::of(&files, &host, turn).map_err(Rejected::invalid)?;
+    let generation = way.secret_leases.begin_unlock(vault);
+    let op = IntegrationOp::VaultUnlock { run, vault_kind: host.kind, credential, ttl_secs, server };
+    let secs = match files.integration(&host.node, op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
+        IntegrationResult::VaultUnlocked { expires_in_secs } => expires_in_secs.clamp(1, ttl_secs),
+        IntegrationResult::Refused { reason } => return Err(Rejected::invalid(reason)),
+        _ => return Err(Rejected::invalid("the vault's machine answered something else")),
+    };
+    let until = way.clock.now().saturating_add(i64::from(secs) * 1_000);
+    let locked_meanwhile = || Rejected::invalid("the vault was locked while it opened: unlock it again");
+    if !way.secret_leases.opened(vault, generation, until, ask, part) {
+        return Err(locked_meanwhile());
+    }
+    let shown = AskSecretLeaseStatus {
+        ask: ask.clone(),
+        part: part.to_owned(),
+        vault_state: Some(VaultLockState::Unlocked),
+        vault_unlocked_until: Some(until),
+        lease_id: None,
+        lease_expires_at: None,
+        lease_status: None,
+        verified_via,
+    };
+    if let Err(refused) = secret_leases::send_status(way, shown).await {
+        way.secret_leases.forget_unlock(vault, generation);
+        return Err(refused);
+    }
+    // Locked between the two: shown so, last.
+    if way.secret_leases.generation(vault) != generation {
+        shown_locked(way, ask, part).await;
+        return Err(locked_meanwhile());
+    }
+    // Withdrawn, answered no or no longer asked while it opened: nobody is
+    // left to say yes.
+    let row = secret_leases::ask_of(way, ask).await;
+    let over = row.as_ref().is_none_or(|row| row.state == AskState::Withdrawn || row.part(part).is_none_or(|part| past_a_yes(row, part)));
+    if over {
+        way.secret_leases.forget_unlock(vault, generation);
+        shown_locked(way, ask, part).await;
+        return Err(Rejected::invalid("that part is answered or not asked now, or its ask was withdrawn: its vault was locked again"));
+    }
+    again.not_needed();
+    Ok(until)
+}
+
+/// Locks a vault on its machine now, as the owner asked (best effort: a
+/// machine away has nothing open past its own deadline). Never held up by an
+/// unlock or a read under way: those lock it again themselves once they see
+/// it was locked. With neither, its turn is held until its machine answered,
+/// so an unlock right after is never the one this locks.
+pub async fn lock_best_effort(way: &WayIn, vault: &VaultScope) {
+    let ordered = async {
+        let host = vault_host(way, vault).await?;
+        let files = files_for(way, &host)?;
+        let _turn = way.secret_leases.turn(&host.scope()).try_lock_owned().ok();
+        files.integration(&host.node, host.lock_op()?, LOCK_WAIT).await
+    };
+    said_locked(&vault.integration, ordered.await);
+}
+
+/// Every lease an ask's yes lent from a vault the hub opens per lease,
+/// admitted, with its item read now when it is not yet (sealed, or being
+/// read). Each read is registered in flight before it starts, so a run
+/// taking the lease meanwhile waits for it ([`ready`]).
+pub async fn fulfil(way: &Arc<WayIn>, ask: &AskId) {
+    secret_leases::admit_answered(way, ask).await;
+    let Some(row) = secret_leases::ask_of(way, ask).await else { return };
+    let now = way.clock.now();
+    for binding in secret_leases::bindings_of(&row, now) {
+        if !is_lease_vault(&binding.vault) || !way.secret_leases.begin_fetch(&binding.lease_id) {
+            continue;
+        }
+        let way = way.clone();
+        tokio::spawn(async move { fetch_and_seal(&way, binding).await });
+    }
+    // A part answered no, or no longer asked, while its vault is open for
+    // it: locked again at once. One so before is left alone, its vault
+    // locked then.
+    relock_soon(way, &row, |part| past_a_yes(&row, part));
+}
+
+/// Whether a part's vault is open for nothing: it was answered no, or it is
+/// unanswered and its ask takes no unlock for it any more
+/// ([`secret_leases::takes_unlock`]).
+fn past_a_yes(ask: &Ask, part: &Part) -> bool {
+    match &part.answer {
+        Some(given) => !matches!(given.value, AnswerValue::Yes),
+        None => !secret_leases::takes_unlock(ask, part),
+    }
+}
+
+/// An ask withdrawn: its leases ended at once, their material dropped, and
+/// each vault open for one of its parts locked again, answered or not.
+pub async fn withdrawn(way: &Arc<WayIn>, ask: &AskId) {
+    let ended = way.secret_leases.revoke_ask(ask);
+    secret_leases::unstage(way, ended.iter().map(|binding| binding.lease_id.as_str()));
+    let Some(row) = secret_leases::ask_of(way, ask).await else { return };
+    relock_soon(way, &row, |_| true);
+}
+
+/// The vault open for each part `of` picks locked again, apart from its
+/// caller: a machine slow to answer never holds up the next answer heard. A
+/// part's vault is open when this hub opened it for that part, or (a hub
+/// started again remembers none) when the record still shows it unlocked and
+/// nothing opened, locked or reads that vault since. An unlock opened for
+/// another part is never touched.
+fn relock_soon(way: &Arc<WayIn>, row: &Ask, of: impl Fn(&Part) -> bool) {
+    let now = way.clock.now();
+    for part in row.parts.iter().filter(|part| of(part)) {
+        let PartSpec::SecretLease { vault_integration, vault_profile_id, vault_state, vault_unlocked_until, .. } = &part.spec else { continue };
+        let vault = VaultScope::of(vault_integration, vault_profile_id.as_ref());
+        if !is_lease_vault(&vault) {
+            continue;
+        }
+        let generation = way.secret_leases.generation(&vault);
+        let own = way.secret_leases.forget_unlock_of(&vault, &row.id, &part.id);
+        let shown_open = *vault_state == Some(VaultLockState::Unlocked);
+        let left_open = shown_open && vault_unlocked_until.is_none_or(|until| until > now) && !way.secret_leases.is_open(&vault, now) && way.secret_leases.vault_fetch(&vault).is_none();
+        if !own && !shown_open {
+            continue;
+        }
+        let (way, ask, part) = (way.clone(), row.id.clone(), part.id.clone());
+        tokio::spawn(async move {
+            shown_locked(&way, &ask, &part).await;
+            if own || left_open {
+                relock(&way, &vault, generation).await;
+            }
+        });
+    }
+}
+
+/// A vault locked on its machine in its turn, unless it was opened or
+/// locked again since `generation`, or an item of it is being read now (that
+/// read locks it itself).
+async fn relock(way: &WayIn, vault: &VaultScope, generation: u64) {
+    let ordered = async {
+        let host = vault_host(way, vault).await?;
+        let files = files_for(way, &host)?;
+        let _turn = way.secret_leases.turn(&host.scope()).lock_owned().await;
+        if way.secret_leases.generation(vault) != generation || way.secret_leases.vault_fetch(vault).is_some() {
+            return Ok(IntegrationResult::VaultLocked);
+        }
+        files.integration(&host.node, host.lock_op()?, LOCK_WAIT).await
+    };
+    said_locked(&vault.integration, ordered.await);
+}
+
+/// A read registered in flight ([`secret_leases::SecretLeaseRegistry::begin_fetch`]):
+/// ended when dropped, however its caller went, so a call cancelled halfway
+/// never leaves a lease waited for by nobody.
+struct InFlight<'a> {
+    way: &'a WayIn,
+    lease_id: String,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.way.secret_leases.end_fetch(&self.lease_id);
+    }
+}
+
+/// The one item a lease lends, read from its vault on its machine, which
+/// locks the vault again right after. In the vault's turn, and only while
+/// the vault is not open for another part (its session would be spent): an
+/// unlock of its own, of `generation`, is over once read. A read that failed
+/// has the machine told to lock too, as it may never have heard of it.
+async fn fetch(way: &WayIn, binding: &LeaseBinding) -> Result<SecretString, String> {
+    let host = vault_host(way, &binding.vault).await?;
+    let files = files_for(way, &host)?;
+    let turn = way.secret_leases.turn(&host.scope()).lock_owned().await;
+    if way.secret_leases.opened_for_another(&binding.vault, &binding.ask, &binding.part, way.clock.now()) {
+        return Err("its vault was opened again, for another lease".into());
+    }
+    let generation = way.secret_leases.generation(&binding.vault);
+    let again = LockAgain::of(&files, &host, turn)?;
+    let op = IntegrationOp::VaultFetchItem { run: vault_run(&host)?, vault_kind: host.kind, item_name: binding.item_name.clone(), item_ref: binding.item_ref.clone() };
+    let answered = files.integration(&host.node, op, FETCH_WAIT).await;
+    way.secret_leases.forget_unlock(&binding.vault, generation);
+    match answered? {
+        IntegrationResult::VaultItem { value } => {
+            again.not_needed();
+            if value.len() < VALUE_LEAST {
+                return Err(format!("that item is shorter than {VALUE_LEAST} characters, too short to hide from what a run prints"));
+            }
+            Ok(value)
+        }
+        IntegrationResult::Refused { reason } => Err(reason),
+        _ => Err("the vault's machine answered something else".into()),
+    }
+}
+
+/// Reads one lease's item and seals it; its part is shown locked again,
+/// while its lease stays active. A read that fails ends the lease, revoked,
+/// and says nothing secret.
+async fn fetch_and_seal(way: &WayIn, binding: LeaseBinding) {
+    let in_flight = InFlight { way, lease_id: binding.lease_id.clone() };
+    let fetched = fetch(way, &binding).await;
+    let now = way.clock.now();
+    let sealed = match fetched {
+        Ok(value) => {
+            let bytes = value.expose().as_bytes().to_vec();
+            drop(value);
+            way.secret_leases.seal(&binding.lease_id, Sealed::new(bytes), now).map_err(|refused| refused.to_string())
+        }
+        Err(why) => Err(why),
+    };
+    if sealed.is_err() {
+        secret_leases::settle(way, binding.clone(), SecretLeaseStatus::Revoked);
+    }
+    // Whoever waits for it is told now: sealed, or ended.
+    drop(in_flight);
+    let Err(why) = &sealed else {
+        shown_locked(way, &binding.ask, &binding.part).await;
+        return;
+    };
+    eprintln!("pill-hub: lease {} was not filled, so it is revoked: {}", binding.lease_id, why.chars().take(160).collect::<String>());
+    let revoked = AskSecretLeaseStatus {
+        ask: binding.ask.clone(),
+        part: binding.part.clone(),
+        vault_state: Some(VaultLockState::Locked),
+        vault_unlocked_until: None,
+        lease_id: Some(binding.lease_id.clone()),
+        lease_expires_at: None,
+        lease_status: Some(SecretLeaseStatus::Revoked),
+        verified_via: None,
+    };
+    if secret_leases::send_status(way, revoked).await.is_err() {
+        // Ended another way meanwhile (expired, revoked): its vault alone.
+        shown_locked(way, &binding.ask, &binding.part).await;
+    }
+}
+
+/// One part shown with its vault locked, its lease left as it is.
+async fn shown_locked(way: &WayIn, ask: &AskId, part: &str) {
+    let locked = AskSecretLeaseStatus {
+        ask: ask.clone(),
+        part: part.to_owned(),
+        vault_state: Some(VaultLockState::Locked),
+        vault_unlocked_until: None,
+        lease_id: None,
+        lease_expires_at: None,
+        lease_status: None,
+        verified_via: None,
+    };
+    if let Err(err) = secret_leases::send_status(way, locked).await {
+        eprintln!("pill-hub: a lease part was not shown locked: {err}");
+    }
+}
+
+/// Every part of a vault that lent nothing yet and is shown unlocked shown
+/// locked, on an answered ask too, as the owner's lock does: whatever was
+/// open of it no longer is, and a late yes never lends from it.
+async fn show_locked(way: &WayIn, vault: &VaultScope) {
+    let Ok(asks) = secret_leases::vault_asks(way, &vault.integration).await else { return };
+    for ask in asks.into_iter().filter(|ask| ask.state != AskState::Withdrawn) {
+        for part in &ask.parts {
+            let PartSpec::SecretLease { vault_integration, vault_profile_id, vault_state, .. } = &part.spec else { continue };
+            let same = vault.covers(&VaultScope::of(vault_integration, vault_profile_id.as_ref()));
+            if same && !part.acted_yes() && *vault_state != Some(VaultLockState::Locked) {
+                shown_locked(way, &ask.id, &part.id).await;
+            }
+        }
+    }
+}
+
+/// Before a run takes a lease: the lease admitted from the record if the
+/// registry does not hold it yet, its item read if it is a vault's and not
+/// read yet, and a read in flight waited for, at most [`FETCH_WAIT`].
+pub async fn ready(way: &WayIn, ask: &AskId, lease_id: &str) {
+    if way.secret_leases.status(lease_id).is_none() {
+        secret_leases::admit_answered(way, ask).await;
+    }
+    // Not read yet (its answer's listener has not run, or the hub started
+    // again): read now, here, the run waiting for it.
+    if let Some(binding) = way.secret_leases.binding(lease_id).filter(|b| &b.ask == ask && is_lease_vault(&b.vault)) {
+        if way.secret_leases.begin_fetch(lease_id) {
+            fetch_and_seal(way, binding).await;
+            return;
+        }
+    }
+    if let Some(mut waiter) = way.secret_leases.fetch_waiter(lease_id) {
+        let _ = tokio::time::timeout(FETCH_WAIT, waiter.wait_for(|done| *done)).await;
+    }
+}
+
+/// What a run names to take a lease: its ask, its id, and (for a job, or
+/// to override the part's) the variable it is given as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaseAsk {
+    pub ask: AskId,
+    pub lease_id: String,
+    pub env: Option<String>,
+    pub target_host: Option<String>,
+}
+
+fn lease_ask(value: &Value, what: &str) -> Result<LeaseAsk, String> {
+    let Value::Object(map) = value else { return Err(format!("`{what}` is an object: {{ \"ask\", \"lease_id\", \"env\"? }}")) };
+    let text = |key: &str| -> Result<Option<String>, String> {
+        match map.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.trim().to_owned())),
+            Some(_) => Err(format!("`{what}.{key}` is text")),
+        }
+    };
+    if let Some(unknown) = map.keys().find(|key| !["ask", "lease_id", "env", "target_host"].contains(&key.as_str())) {
+        return Err(format!("`{what}` has no `{unknown}`"));
+    }
+    let ask = text("ask")?.ok_or_else(|| format!("`{what}` names its `ask`"))?.parse::<AskId>().map_err(|_| format!("`{what}.ask` is not an ask's id"))?;
+    let lease_id = text("lease_id")?.ok_or_else(|| format!("`{what}` names its `lease_id`"))?;
+    let env = text("env")?;
+    if let Some(env) = &env {
+        if !pill_proto::integrations_exec::env_name_ok(env) || pill_proto::integrations_exec::env_reserved(env) {
+            return Err(format!("`{what}.env` {env} is not a variable a run may be given"));
+        }
+    }
+    Ok(LeaseAsk { ask, lease_id, env, target_host: text("target_host")? })
+}
+
+/// `integration_exec`'s `secret_lease`, if any.
+pub fn exec_lease_arg(args: &Value) -> Result<Option<LeaseAsk>, String> {
+    match args.get("secret_lease") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => lease_ask(value, "secret_lease").map(Some),
+    }
+}
+
+/// `job_start`'s `secret_leases`, taken out of its arguments before the
+/// record reads them (none: an empty list).
+pub fn take_job_leases(arguments: &mut Value) -> Result<Vec<LeaseAsk>, String> {
+    let Some(asked) = arguments.as_object_mut().and_then(|args| args.remove("secret_leases")) else { return Ok(Vec::new()) };
+    let leases = match asked {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items.iter().map(|item| lease_ask(item, "secret_leases[]")).collect::<Result<Vec<_>, _>>()?,
+        _ => return Err("`secret_leases` is a list of { \"ask\", \"lease_id\", \"target_host\", \"env\"? }".into()),
+    };
+    if leases.len() > pill_proto::integrations_exec::EPHEMERAL_SECRETS_MOST {
+        return Err(format!("at most {} `secret_leases`", pill_proto::integrations_exec::EPHEMERAL_SECRETS_MOST));
+    }
+    if let Some((_, twice)) = leases.iter().enumerate().find(|(at, lease)| leases[..*at].iter().any(|earlier| earlier.lease_id == lease.lease_id)) {
+        return Err(format!("`secret_leases` names {} twice: a lease is used once, in one variable", twice.lease_id));
+    }
+    Ok(leases)
+}
+
+/// Refuses a lease's own name among `job_start`'s `secrets`, whether it
+/// names `secret_leases` or not: the hub alone writes one there
+/// ([`stage_job_leases`]), so a job never reaches a lease held for another
+/// or gives one under a variable it was not checked for.
+pub fn no_lease_among_secrets(arguments: &Value) -> Result<(), String> {
+    let named = arguments.get("secrets").and_then(Value::as_object).is_some_and(|secrets| {
+        secrets.values().filter_map(Value::as_str).any(|name| {
+            let name = name.trim_start();
+            name.get(..JOB_LEASE_PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(JOB_LEASE_PREFIX))
+        })
+    });
+    if named {
+        return Err(format!("`secrets` names no `{JOB_LEASE_PREFIX}…`: give leases as `secret_leases`"));
+    }
+    Ok(())
+}
+
+/// Adds `job_start`'s optional `secret_leases` to its input: the hub takes
+/// each lease before the record reads the job ([`take_job_leases`]).
+pub fn with_job_leases(input: &mut Value, tool: &str) {
+    if tool != "job_start" {
+        return;
+    }
+    let Some(properties) = input.as_object_mut().and_then(|schema| schema.get_mut("properties")).and_then(Value::as_object_mut) else { return };
+    // As few bytes as say it: `job_start` is sent whole to every thread, at
+    // the edge of its budget (`tests/tool_budgets.rs`). Each lease's fields
+    // are checked as it is read ([`lease_ask`]), which names the wrong one.
+    properties.insert(
+        "secret_leases".into(),
+        serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "Approved, once each: `{ask, lease_id, target_host, env?}`." }),
+    );
+}
+
+fn refused(refusal: LeaseRefusal) -> String {
+    format!("the secret lease was not given: {refusal}")
+}
+
+/// The binding a run names, for its own thread: admitted (and its item
+/// read) first. Never another thread's or another ask's.
+async fn binding_for(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Result<LeaseBinding, String> {
+    ready(way, &asked.ask, &asked.lease_id).await;
+    let binding = way.secret_leases.binding(&asked.lease_id).ok_or_else(|| refused(LeaseRefusal::Unknown))?;
+    if binding.ask != asked.ask {
+        return Err(refused(LeaseRefusal::Unknown));
+    }
+    if &binding.thread != thread {
+        return Err(refused(LeaseRefusal::WrongThread));
+    }
+    // Ended already: said now, before anything is started for it.
+    if binding.expires_at <= way.clock.now() {
+        return Err(refused(LeaseRefusal::Expired));
+    }
+    if let Some(ended) = way.secret_leases.status(&asked.lease_id).filter(|status| status.is_settled()) {
+        return Err(refused(LeaseRefusal::of(ended)));
+    }
+    Ok(binding)
+}
+
+/// Whether a run of `thread` could be given a lease now, with nothing
+/// taken: live, its own thread's and host's, its item read already (or read
+/// now, waited for).
+pub(crate) async fn could_take(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, host: &str) -> Result<(), String> {
+    secret_leases::could_take(way, &asked.ask, &asked.lease_id, thread, host).await.map_err(refused)?;
+    if !way.secret_leases.is_sealed(&asked.lease_id) {
+        return Err(NEVER_READ.into());
+    }
+    Ok(())
+}
+
+/// What a lease of a vault nothing reads for it says: refused before it is
+/// spent.
+const NEVER_READ: &str = "the secret lease was not given: its item was never read from the vault";
+
+/// The values every lease of a run lends, each with its host, taken once for
+/// its own thread, as text: all of them or none. None sealed (its vault never
+/// read) or not text fails closed.
+pub(crate) async fn take_all(way: &WayIn, thread: &ThreadId, asked: &[(&LeaseAsk, &str)]) -> Result<Vec<SecretString>, String> {
+    for (one, host) in asked {
+        could_take(way, thread, one, host).await?;
+    }
+    let wanted: Vec<(&AskId, &str, &str)> = asked.iter().map(|(one, host)| (&one.ask, one.lease_id.as_str(), *host)).collect();
+    let taken = secret_leases::take_all_for_run(way, thread, &wanted).await.map_err(refused)?;
+    taken
+        .into_iter()
+        .map(|sealed| -> Result<SecretString, String> {
+            let sealed = sealed.ok_or(NEVER_READ)?;
+            let text = std::str::from_utf8(sealed.expose()).map_err(|_| "the secret lease was not given: its item is not text".to_owned())?;
+            Ok(SecretString::new(text))
+        })
+        .collect()
+}
+
+/// The one integration a lease's part names to use it, if it names one.
+async fn target_integration(way: &WayIn, binding: &LeaseBinding) -> Result<Option<String>, String> {
+    let row = secret_leases::ask_of(way, &binding.ask).await.ok_or_else(|| refused(LeaseRefusal::Unknown))?;
+    Ok(row.part(&binding.part).and_then(|part| match &part.spec {
+        PartSpec::SecretLease { target_integration, .. } => target_integration.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned),
+        _ => None,
+    }))
+}
+
+/// A lease's host without the port it may name (`api.cloudflare.com:443`):
+/// a run's allowed hosts name none.
+fn bare_host(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    }
+}
+
+/// `integration_exec`'s `secret_lease`, checked and taken: the variable and
+/// value the run is given. Checked before it is taken (the lease is used
+/// once): its binding is this thread's, its integration (when the part
+/// names one) is this call's, its host is one this run may reach (its
+/// `allowed_hosts`), its variable is one the machine takes a leased value in
+/// ([`ephemeral_env_reserved`], the machine's own check), and the machine
+/// gives a run a leased value and is there to be sent it.
+pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, integration: &str, run: &IntegrationRunSpec, node: &NodeId) -> Result<(String, SecretString), String> {
+    let binding = binding_for(way, thread, asked).await?;
+    if let Some(target) = target_integration(way, &binding).await? {
+        if !target.eq_ignore_ascii_case(integration) {
+            return Err(format!("the secret lease is for {target}, not {integration}"));
+        }
+    }
+    if !host_matches_allowlist(bare_host(&binding.target_host), &run.allowed_hosts) {
+        return Err(format!("the secret lease is for {}, which {integration} does not reach", binding.target_host));
+    }
+    let env = asked.env.clone().or_else(|| binding.env.clone()).ok_or("the secret lease names no variable: give `secret_lease.env`")?;
+    if !pill_proto::integrations_exec::env_name_ok(&env) || ephemeral_env_reserved(run, &env) {
+        return Err(format!("{env} is not a variable a leased value may be given as here"));
+    }
+    let files = way.files().ok_or("the hub is still starting: retry")?;
+    if !files.opens_vault_leases(node) {
+        return Err(format!("{} runs a pill.dev from before vault secret leases: update pill.dev on that machine, then retry", files.name_of(node)));
+    }
+    // Its item read first, which may take a while; then whether the machine
+    // is there, last of all before the lease is spent.
+    could_take(way, thread, asked, &binding.target_host).await?;
+    if !way.outbox.connected(node) {
+        return Err(format!("{} is away: the secret lease is kept for when it is back", files.name_of(node)));
+    }
+    let value = take_all(way, thread, &[(asked, binding.target_host.as_str())]).await?.pop().ok_or(NEVER_READ)?;
+    Ok((env, value))
+}
+
+/// One `job_start` lease checked, not taken yet: its binding and the
+/// variable it is given as. `target_host` must be the lease's own, and one
+/// the member lent to an integration is never a job's, whose command could
+/// be anything.
+async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Result<(LeaseBinding, String), String> {
+    let binding = binding_for(way, thread, asked).await?;
+    if let Some(target) = target_integration(way, &binding).await? {
+        return Err(format!("the secret lease is for {target} alone: use it with `integration_exec`, never in a job"));
+    }
+    let host = asked.target_host.as_deref().ok_or("each of `secret_leases` names its `target_host`")?;
+    if !secret_leases::same_host(&binding, host) {
+        return Err(refused(LeaseRefusal::WrongHost));
+    }
+    let env = asked.env.clone().or_else(|| binding.env.clone()).ok_or("a secret lease names no variable: give its `env`")?;
+    if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::env_reserved(&env) {
+        return Err(format!("{env} is not a variable a leased value may be given as"));
+    }
+    could_take(way, thread, asked, host).await?;
+    Ok((binding, env))
+}
+
+/// `job_start`'s `secret_leases` (taken out of `arguments` already): the
+/// machine it runs on checked to give a job its environment, every lease
+/// checked live, then each held for the job alone
+/// ([`crate::jobs::Jobs::stage_leases`], `by` the command that starts it),
+/// its variable recorded in the job's
+/// `secrets` under `lease:<lease_id>` (a name, never a value). None is taken
+/// here: each is as its job starts, so a job the record refuses, or that is
+/// still asked of the member, spends nothing.
+pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, leases: &[LeaseAsk], arguments: &mut Value) -> Result<(), String> {
+    no_lease_among_secrets(arguments)?;
+    if leases.is_empty() {
+        return Ok(());
+    }
+    let jobs = way.files().and_then(|files| files.jobs()).cloned().ok_or("the hub is still starting: retry")?;
+    // A lease is one thread's: never for a job started for another.
+    if arguments.get("thread").and_then(Value::as_str).is_some_and(|of| of != thread.as_str()) {
+        return Err("a secret lease is given only to a job of the thread it was lent".into());
+    }
+    let in_sandbox = arguments.get("sandbox").is_some_and(Value::is_object);
+    if !in_sandbox {
+        let named = arguments.get("node").and_then(Value::as_str).and_then(|node| node.parse::<NodeId>().ok());
+        let node = named.or_else(|| way.transcripts.view(thread).and_then(|view| view.runner())).ok_or("this thread isn't on a machine yet: start it once first")?;
+        if !jobs.gives_job_env(&node) {
+            return Err("its machine runs a pill.dev from before jobs were given secrets: update pill.dev on it, then retry".into());
+        }
+    }
+    let Some(args) = arguments.as_object_mut() else { return Err("`job_start` takes an object".into()) };
+    let secrets = args.entry("secrets").or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if secrets.is_null() {
+        *secrets = Value::Object(serde_json::Map::new());
+    }
+    let Some(secrets) = secrets.as_object_mut() else { return Err("`secrets` is an object of variables to kept secrets' names".into()) };
+    let mut checked = Vec::with_capacity(leases.len());
+    for asked in leases {
+        let (binding, env) = check_job_lease(way, thread, asked).await?;
+        if secrets.contains_key(&env) || checked.iter().any(|(_, _, e): &(&LeaseAsk, LeaseBinding, String)| e == &env) {
+            return Err(format!("`{env}` is given twice"));
+        }
+        checked.push((asked, binding, env));
+    }
+    jobs.stage_leases(way, thread, by, checked.iter().map(|(asked, binding, _)| ((*asked).clone(), binding.expires_at)).collect())?;
+    for (_, binding, env) in checked {
+        secrets.insert(env, Value::String(format!("{JOB_LEASE_PREFIX}{}", binding.lease_id)));
+    }
+    Ok(())
+}
+
+/// Approved leases on a hub of their own, their items sealed by hand (a
+/// vault nothing here reads), for the tests of what spends one.
+#[cfg(test)]
+pub(crate) mod lent {
+    use super::*;
+    use serde_json::json;
+
+    pub(crate) struct Lent {
+        pub hub: crate::Hub,
+        pub way: Arc<WayIn>,
+        pub member: Actor,
+        pub thread: ThreadId,
+        pub leases: Vec<LeaseAsk>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Lent {
+        /// One lease of `thread` for each of `items`, its value, given as
+        /// `API_KEY_<n>` from 0.
+        pub(crate) async fn new(name: &str, thread: &ThreadId, items: &[&str]) -> Lent {
+            let lent = Lent::unread(name, thread, items.len()).await;
+            for (lease, item) in lent.leases.iter().zip(items) {
+                lent.read(lease, item);
+            }
+            lent
+        }
+
+        /// The value of `lease`, read from its vault.
+        pub(crate) fn read(&self, lease: &LeaseAsk, item: &str) {
+            self.way.secret_leases.seal(&lease.lease_id, Sealed::new(item.as_bytes().to_vec()), self.way.clock.now()).unwrap();
+        }
+
+        /// As [`Lent::new`], `items` leases with nothing read for them yet.
+        pub(crate) async fn unread(name: &str, thread: &ThreadId, items: usize) -> Lent {
+            let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-lent-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+            let way = hub.way.clone();
+            let member = Actor::Member { member: owner };
+            way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+            way.send(member.clone(), None, "thread.create", json!({ "id": thread, "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap();
+            let parts: Vec<Value> = (0..items)
+                .map(|n| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": format!("API_KEY_{n}") }))
+                .collect();
+            let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app keys?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
+            let Output::Raised { ask } = raised.output else { panic!() };
+            let ask = ask.id;
+            way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1" }), vec![]).await.unwrap();
+            let mut leases = Vec::new();
+            for n in 0..items {
+                let part = format!("p{}", n + 1);
+                way.send(member.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+                secret_leases::admit_answered(&way, &ask).await;
+                let row = secret_leases::ask_of(&way, &ask).await.unwrap();
+                let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
+                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: Some(format!("API_KEY_{n}")), target_host: Some("api.example.com".into()) });
+            }
+            Lent { hub, way, member, thread: thread.clone(), leases, dir }
+        }
+
+        /// Every lease, as [`crate::jobs::Jobs::stage_leases`] holds them.
+        pub(crate) fn staged(&self) -> Vec<(LeaseAsk, i64)> {
+            self.leases.iter().map(|lease| (lease.clone(), 1_900_000_600_000)).collect()
+        }
+
+        /// A job's `secrets` naming every lease, as the hub writes them.
+        pub(crate) fn secrets(&self) -> std::collections::BTreeMap<String, String> {
+            self.leases.iter().map(|lease| (lease.env.clone().unwrap(), format!("{JOB_LEASE_PREFIX}{}", lease.lease_id))).collect()
+        }
+
+        /// Where each stands on the record.
+        pub(crate) async fn statuses(&self) -> Vec<Option<SecretLeaseStatus>> {
+            let row = secret_leases::ask_of(&self.way, &self.leases[0].ask).await.unwrap();
+            row.parts
+                .iter()
+                .map(|part| match &part.spec {
+                    PartSpec::SecretLease { lease_status, .. } => *lease_status,
+                    _ => None,
+                })
+                .collect()
+        }
+
+        pub(crate) fn end(self) {
+            drop(self.hub);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lent::Lent;
+    use super::*;
+    use crate::clock::Clock as _;
+    use serde_json::json;
+
+    #[test]
+    fn a_credential_is_text_within_its_bounds_and_never_said() {
+        assert_eq!(credential_arg(&json!({})).unwrap().map(|c| c.len()), None);
+        let given = credential_arg(&json!({ "credential": "correct horse" })).unwrap().unwrap();
+        assert_eq!(given.expose(), "correct horse");
+        assert!(!format!("{given:?}").contains("horse"));
+        let long = "x".repeat(CREDENTIAL_MOST + 1);
+        let err = credential_arg(&json!({ "credential": long })).unwrap_err();
+        assert!(!err.contains("xxxx"), "{err}");
+        assert!(credential_arg(&json!({ "credential": "  " })).is_err());
+        assert!(credential_arg(&json!({ "credential": 7 })).is_err());
+    }
+
+    #[test]
+    fn a_bitwarden_server_is_an_https_address_and_never_a_flag() {
+        assert!(bitwarden_server_ok("https://vault.bitwarden.eu").is_ok());
+        for bad in ["http://vault.example", "-https://x", "https://a b", "https://", "vault.bitwarden.eu", "https://x\n--raw", "https://me:pw@vault.example", "https://vault.example/?x=1", "https://vault.example/#x", "https:///x"] {
+            assert!(bitwarden_server_ok(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lease_args_are_checked_and_taken_out_before_the_record_reads_a_job() {
+        let ask = "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let asked = exec_lease_arg(&json!({ "secret_lease": { "ask": ask, "lease_id": "slse_1", "env": "CF_API_TOKEN" } })).unwrap().unwrap();
+        assert_eq!((asked.lease_id.as_str(), asked.env.as_deref()), ("slse_1", Some("CF_API_TOKEN")));
+        assert!(exec_lease_arg(&json!({})).unwrap().is_none());
+        assert!(exec_lease_arg(&json!({ "secret_lease": { "ask": ask, "lease_id": "slse_1", "env": "PATH" } })).is_err(), "a reserved variable");
+        assert!(exec_lease_arg(&json!({ "secret_lease": { "ask": "nope", "lease_id": "slse_1" } })).is_err());
+        assert!(exec_lease_arg(&json!({ "secret_lease": { "ask": ask, "lease_id": "slse_1", "value": "x" } })).is_err(), "no other field");
+        let mut args = json!({ "command": "make", "secret_leases": [{ "ask": ask, "lease_id": "slse_2", "target_host": "api.cloudflare.com" }] });
+        let leases = take_job_leases(&mut args).unwrap();
+        assert_eq!(leases.len(), 1);
+        assert!(args.get("secret_leases").is_none(), "the record never reads it");
+        let mut twice = json!({ "secret_leases": [{ "ask": ask, "lease_id": "slse_2" }, { "ask": ask, "lease_id": "slse_2", "env": "OTHER" }] });
+        assert!(take_job_leases(&mut twice).unwrap_err().contains("twice"));
+        let mut none = json!({ "command": "make" });
+        assert!(take_job_leases(&mut none).unwrap().is_empty());
+        let mut bad = json!({ "secret_leases": "slse_2" });
+        assert!(take_job_leases(&mut bad).is_err());
+        assert!(is_job_lease("lease:slse_2") && !is_job_lease("GH_TOKEN"));
+    }
+
+    #[test]
+    fn the_tools_say_their_lease_fields() {
+        let mut input = json!({ "type": "object", "properties": {} });
+        with_job_leases(&mut input, "job_start");
+        assert_eq!(input["properties"]["secret_leases"]["type"], "array");
+        // The one place a thread reads what each lease names.
+        let said = input["properties"]["secret_leases"]["description"].as_str().unwrap();
+        assert!(["ask", "lease_id", "target_host", "env?"].iter().all(|field| said.contains(field)), "{said}");
+        let mut other = json!({ "type": "object", "properties": {} });
+        with_job_leases(&mut other, "integration_exec");
+        assert!(other["properties"].get("secret_leases").is_none());
+    }
+
+    /// What the stand-in machine was sent, by kind, and the values it saw
+    /// (for the test alone: a real machine never says them back).
+    #[derive(Default)]
+    struct Seen {
+        ops: Vec<&'static str>,
+        credentials: Vec<String>,
+        ephemeral: Vec<(String, String)>,
+        /// The words of each owner's step it ran, and the server its `bw`
+        /// says it is set to.
+        steps: Vec<Vec<String>>,
+        server: String,
+        /// Whether its vault is open: one read spends it, as a node's does.
+        open: bool,
+    }
+
+    /// The machine that keeps the vault, answering each vault order the hub
+    /// sends it over its line, as a node would: an unlock's session reads one
+    /// item and is gone. A credential of `slow` opens only after a while,
+    /// past any lock that came meanwhile.
+    fn stand_in(way: &Arc<WayIn>, node: &NodeId, item: &'static str) -> Arc<std::sync::Mutex<Seen>> {
+        use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationRunOutput};
+        use pill_proto::wire::{HubFrame, NodeFrame};
+        let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
+        let files = way.files().unwrap().clone();
+        let (line, mut sent) = way.outbox.line();
+        way.outbox.put(node, 1, line);
+        let features: Vec<String> = pill_proto::wire::WIRE_FEATURES.iter().map(|f| (*f).to_owned()).collect();
+        files.note_features(node, &features, false);
+        let (node, kept) = (node.clone(), seen.clone());
+        tokio::spawn(async move {
+            while let Some(out) = sent.recv().await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                let Ok(HubFrame::Integration(order)) = serde_json::from_str::<HubFrame>(&text) else { continue };
+                if matches!(&order.op, IntegrationOp::VaultUnlock { credential, .. } if credential.expose() == "slow") {
+                    kept.lock().unwrap().ops.push("unlock");
+                    let (files, node, kept) = (files.clone(), node.clone(), kept.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        kept.lock().unwrap().open = true;
+                        files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::VaultUnlocked { expires_in_secs: 60 } }));
+                    });
+                    continue;
+                }
+                let result = {
+                    let mut seen = kept.lock().unwrap();
+                    match &order.op {
+                        IntegrationOp::VaultUnlock { credential, ttl_secs, .. } => {
+                            seen.ops.push("unlock");
+                            seen.credentials.push(credential.expose().to_owned());
+                            match credential.expose() {
+                                "wrong" => IntegrationResult::Refused { reason: "Bitwarden did not unlock: check the master password".into() },
+                                _ => {
+                                    seen.open = true;
+                                    IntegrationResult::VaultUnlocked { expires_in_secs: *ttl_secs }
+                                }
+                            }
+                        }
+                        IntegrationOp::VaultFetchItem { .. } => {
+                            seen.ops.push("fetch");
+                            match item {
+                                _ if !std::mem::take(&mut seen.open) => IntegrationResult::Refused { reason: "the vault is locked: unlock it in Inbox first".into() },
+                                "" => IntegrationResult::Refused { reason: "that item is not in the vault".into() },
+                                item => IntegrationResult::VaultItem { value: SecretString::new(item) },
+                            }
+                        }
+                        IntegrationOp::VaultLock { .. } => {
+                            seen.ops.push("lock");
+                            seen.open = false;
+                            IntegrationResult::VaultLocked
+                        }
+                        IntegrationOp::Exec { ephemeral_secrets, .. } => {
+                            seen.ops.push("exec");
+                            seen.ephemeral.extend(ephemeral_secrets.iter().map(|(k, v)| (k.clone(), v.expose().to_owned())));
+                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "ok".into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
+                        }
+                        // `bw status` and `bw config server`, the latter refused
+                        // while signed in, as `bw` refuses it.
+                        IntegrationOp::OwnerStep { run, .. } => {
+                            seen.steps.push(run.argv.clone());
+                            let (code, stdout) = match run.argv.first().map(String::as_str) {
+                                Some("status") => (0, json!({ "serverUrl": seen.server, "status": "locked" }).to_string()),
+                                _ => (1, String::new()),
+                            };
+                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout, stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
+                        }
+                        _ => IntegrationResult::Refused { reason: "not this test's".into() },
+                    }
+                };
+                files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result }));
+            }
+        });
+        seen
+    }
+
+    async fn part_of(way: &WayIn, ask: &AskId) -> PartSpec {
+        secret_leases::ask_of(way, ask).await.unwrap().parts[0].spec.clone()
+    }
+
+    /// The whole lease (NI-W4): the vault opens with the member's
+    /// credential on its machine, a yes reads its one item there and locks
+    /// it again at once (the part shown locked, its lease still active),
+    /// and the value goes once to its own thread and host; the record never
+    /// holds the credential or the value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vault_opens_for_one_lease_and_locks_again_once_its_item_is_read() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-vault-lease-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let way = hub.way.clone();
+        let member = Actor::Member { member: owner.clone() };
+        let id_of = |applied: Applied| match applied.output {
+            Output::Created { row, .. } => row.id,
+            other => panic!("{other:?}"),
+        };
+        way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let thread = ThreadId::parse(&id_of(way.send(member.clone(), None, "thread.create", json!({ "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap())).unwrap();
+        let node = NodeId::parse(&id_of(way.send(member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-vault-lease") }), vec![]).await.unwrap())).unwrap();
+        way.send(member.clone(), None, "integration.connect", json!({ "integration_id": "bitwarden", "default_node": node }), vec![]).await.unwrap();
+        let seen = stand_in(&way, &node, "cf-leased-value-0123456789");
+        let agent = Actor::Thread { thread: thread.clone() };
+        let part = json!([{ "kind": "secret_lease", "vault_integration": "bitwarden", "item_name": "Cloudflare API token#password", "target_host": "api.cloudflare.com", "ttl_secs": 600, "why": "Purge the cache", "env": "CLOUDFLARE_API_TOKEN" }]);
+        let raised = way.send(agent.clone(), None, "ask.raise", json!({ "thread": thread, "title": "Lend the Cloudflare token?", "context": "The deploy needs the Cloudflare token for a few minutes to purge the cache; approving lends it to this thread alone.", "blocking": false, "parts": part }), vec![]).await.unwrap();
+        let ask = match raised.output {
+            Output::Raised { ask } => ask.id,
+            other => panic!("{other:?}"),
+        };
+
+        // No credential: refused, nothing sent.
+        assert!(way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1" }), vec![]).await.is_err());
+        assert!(way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1", "credential": "pw", "ttl_secs": 3_600 }), vec![]).await.is_err(), "at most five minutes");
+        assert!(seen.lock().unwrap().ops.is_empty());
+        let unlocked = way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1", "credential": "correct horse battery staple", "ttl_secs": 120 }), vec![]).await.unwrap();
+        let Output::SecretLeaseVaultState { vault_state, vault_unlocked_until, .. } = unlocked.output else { panic!("{:?}", unlocked.output) };
+        assert_eq!((vault_state, vault_unlocked_until), (VaultLockState::Unlocked, Some(1_900_000_000_000 + 120_000)));
+        assert_eq!(seen.lock().unwrap().credentials, vec!["correct horse battery staple".to_owned()]);
+
+        // Yes: its one item read, the vault locked again, the lease active.
+        way.send(member.clone(), None, "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+        let lease = match part_of(&way, &ask).await {
+            PartSpec::SecretLease { lease_id: Some(lease), .. } => lease,
+            other => panic!("{other:?}"),
+        };
+        let mut sealed = false;
+        for _ in 0..200 {
+            if way.secret_leases.is_sealed(&lease) && matches!(part_of(&way, &ask).await, PartSpec::SecretLease { vault_state: Some(VaultLockState::Locked), .. }) {
+                sealed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(sealed, "its item read and the vault shown locked");
+        let PartSpec::SecretLease { vault_state, lease_status, vault_unlocked_until, .. } = part_of(&way, &ask).await else { unreachable!() };
+        assert_eq!((vault_state, lease_status, vault_unlocked_until), (Some(VaultLockState::Locked), Some(SecretLeaseStatus::Active), None));
+        assert_eq!(way.secret_leases.vault_unlocked_until(&VaultScope::of("bitwarden", None), clock.now()), None, "no unlock left");
+        assert_eq!(seen.lock().unwrap().ops, vec!["unlock", "fetch"]);
+
+        // Never in the record.
+        let text = serde_json::to_string(&secret_leases::ask_of(&way, &ask).await.unwrap()).unwrap();
+        assert!(!text.contains("correct horse") && !text.contains("cf-leased-value"), "{text}");
+
+        // A job of another thread is refused, its own takes it once.
+        let other = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let asked = LeaseAsk { ask: ask.clone(), lease_id: lease.clone(), env: None, target_host: Some("api.cloudflare.com".into()) };
+        let mut args = json!({ "command": "make purge", "sandbox": {} });
+        assert!(stage_job_leases(&way, &other, "call-1", std::slice::from_ref(&asked), &mut args).await.unwrap_err().contains("another thread"));
+        let mut args = json!({ "command": "make purge", "sandbox": {} });
+        let wrong = LeaseAsk { target_host: Some("evil.example".into()), ..asked.clone() };
+        assert!(stage_job_leases(&way, &thread, "call-1", &[wrong], &mut args).await.is_err(), "another host");
+        stage_job_leases(&way, &thread, "call-1", std::slice::from_ref(&asked), &mut args).await.unwrap();
+        assert_eq!(args["secrets"]["CLOUDFLARE_API_TOKEN"], format!("lease:{lease}"), "a name, never a value");
+        assert!(!args.to_string().contains("cf-leased-value"));
+        // Held for one job: another command never takes it over, and the very
+        // same one, sent again, changes nothing (F7).
+        let mut second = json!({ "command": "make other", "sandbox": {} });
+        assert!(stage_job_leases(&way, &thread, "call-9", std::slice::from_ref(&asked), &mut second).await.unwrap_err().contains("held for a job"));
+        let mut resent = json!({ "command": "make purge", "sandbox": {} });
+        stage_job_leases(&way, &thread, "call-1", std::slice::from_ref(&asked), &mut resent).await.unwrap();
+        // Named, not spent: a job the record refuses costs no lease.
+        let status = |spec: PartSpec| match spec {
+            PartSpec::SecretLease { lease_status, .. } => lease_status,
+            other => panic!("{other:?}"),
+        };
+        assert!(way.send(agent.clone(), None, "job.start", json!({ "thread": thread, "command": "  ", "secrets": args["secrets"] }), vec![]).await.is_err(), "an empty command");
+        assert_eq!(status(part_of(&way, &ask).await), Some(SecretLeaseStatus::Active), "still the member's to be used");
+        // Nor for a job of another thread's.
+        let mut elsewhere = json!({ "command": "make purge", "sandbox": {}, "thread": other });
+        assert!(stage_job_leases(&way, &thread, "call-1", std::slice::from_ref(&asked), &mut elsewhere).await.unwrap_err().contains("only to a job of the thread"));
+        // As the job starts: taken once, for its own thread alone.
+        let jobs = way.files().unwrap().jobs().cloned().unwrap();
+        let leased = std::collections::BTreeMap::from([("CLOUDFLARE_API_TOKEN".to_owned(), format!("lease:{lease}"))]);
+        assert!(jobs.take_staged_leases(&other, &leased).await.is_err(), "another thread's job");
+        let given = jobs.take_staged_leases(&thread, &leased).await.unwrap();
+        assert_eq!(given, vec![("CLOUDFLARE_API_TOKEN".to_owned(), "cf-leased-value-0123456789".to_owned())]);
+        assert_eq!(status(part_of(&way, &ask).await), Some(SecretLeaseStatus::Used));
+        assert!(jobs.take_staged_leases(&thread, &leased).await.is_err(), "once");
+        let mut again = json!({ "command": "make purge", "sandbox": {} });
+        assert!(stage_job_leases(&way, &thread, "call-2", &[asked], &mut again).await.unwrap_err().contains("used already"));
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub with OpenBao kept on a stand-in machine and one lease asked,
+    /// its vault opened by the member.
+    struct Opened {
+        hub: crate::Hub,
+        way: Arc<WayIn>,
+        clock: Arc<crate::ManualClock>,
+        member: Actor,
+        thread: ThreadId,
+        node: NodeId,
+        ask: AskId,
+        seen: Arc<std::sync::Mutex<Seen>>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Opened {
+        async fn new(name: &str, item: &'static str) -> Opened {
+            Opened::with(name, item, false).await
+        }
+
+        /// `two`: a second part on the very same vault, its first unlocked.
+        async fn with(name: &str, item: &'static str, two: bool) -> Opened {
+            let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+            let way = hub.way.clone();
+            let member = Actor::Member { member: owner };
+            let id_of = |applied: Applied| match applied.output {
+                Output::Created { row, .. } => row.id,
+                other => panic!("{other:?}"),
+            };
+            way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+            let thread = ThreadId::parse(&id_of(way.send(member.clone(), None, "thread.create", json!({ "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap())).unwrap();
+            let node = NodeId::parse(&id_of(way.send(member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest(name) }), vec![]).await.unwrap())).unwrap();
+            way.send(member.clone(), None, "integration.connect", json!({ "integration_id": "openbao", "default_node": node }), vec![]).await.unwrap();
+            let seen = stand_in(&way, &node, item);
+            let of = |path: &str, env: &str| json!({ "kind": "secret_lease", "vault_integration": "openbao", "item_name": path, "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": env });
+            let part = if two { json!([of("secret/app#api_key", "API_KEY"), of("secret/other#api_key", "OTHER_KEY")]) } else { json!([of("secret/app#api_key", "API_KEY")]) };
+            let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app key?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": part }), vec![]).await.unwrap();
+            let Output::Raised { ask } = raised.output else { panic!() };
+            let ask = ask.id;
+            way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1", "credential": "s.bao-token-value" }), vec![]).await.unwrap();
+            Opened { hub, way, clock, member, thread, node, ask, seen, dir }
+        }
+
+        async fn answer(&self, kind: &str) {
+            self.answer_part("p1", kind).await.unwrap();
+        }
+
+        async fn answer_part(&self, part: &str, kind: &str) -> Result<Applied, Rejected> {
+            self.way.send(self.member.clone(), None, "ask.answer", json!({ "ask": self.ask, "part": part, "value": { "kind": kind }, "through": "web" }), vec![]).await
+        }
+
+        async fn unlock_part(&self, part: &str, credential: &str) -> Result<Applied, Rejected> {
+            self.way.send(self.member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": self.ask, "part": part, "credential": credential }), vec![]).await
+        }
+
+        /// A part's vault and lease, as the record shows them.
+        async fn shown(&self, part: &str) -> (Option<VaultLockState>, Option<SecretLeaseStatus>) {
+            let row = secret_leases::ask_of(&self.way, &self.ask).await.unwrap();
+            let PartSpec::SecretLease { vault_state, lease_status, .. } = &row.part(part).unwrap().spec else { panic!() };
+            (*vault_state, *lease_status)
+        }
+
+        async fn lease_of(&self, part: &str) -> String {
+            let row = secret_leases::ask_of(&self.way, &self.ask).await.unwrap();
+            let PartSpec::SecretLease { lease_id: Some(lease), .. } = &row.part(part).unwrap().spec else { panic!() };
+            lease.clone()
+        }
+
+        /// A part's item read and sealed, its vault shown locked again.
+        async fn until_sealed(&self, part: &str) {
+            for _ in 0..200 {
+                let shown = self.shown(part).await;
+                assert_ne!(shown.1, Some(SecretLeaseStatus::Revoked), "{part} lost its lease: {:?}", self.ops());
+                if shown.0 == Some(VaultLockState::Locked) && self.way.secret_leases.is_sealed(&self.lease_of(part).await) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("{part} was never sealed: {:?}", self.ops());
+        }
+
+        fn ops(&self) -> Vec<&'static str> {
+            self.seen.lock().unwrap().ops.clone()
+        }
+
+        async fn until_locked_there(&self) {
+            for _ in 0..200 {
+                if self.seen.lock().unwrap().ops.contains(&"lock") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("never locked on its machine: {:?}", self.seen.lock().unwrap().ops);
+        }
+
+        fn unlocked(&self) -> bool {
+            self.way.secret_leases.vault_unlocked_until(&VaultScope::of("openbao", None), self.clock.now()).is_some()
+        }
+
+        fn end(self) {
+            drop(self.hub);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A no while the vault is open locks it again at once, on its machine
+    /// too, and nothing is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_no_locks_the_vault_again_and_reads_nothing() {
+        let w = Opened::new("vault-no", "unused").await;
+        w.answer("no").await;
+        w.until_locked_there().await;
+        assert!(!w.seen.lock().unwrap().ops.contains(&"fetch"), "nothing read");
+        assert!(!w.unlocked());
+        w.end();
+    }
+
+    /// An ask withdrawn while its vault is open, answered or not, locks it
+    /// again at once: never left open for a part nobody can answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ask_withdrawn_while_its_vault_is_open_locks_it_again() {
+        let w = Opened::new("vault-withdrawn", "unused").await;
+        assert!(w.unlocked());
+        w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.withdraw", json!({ "ask": w.ask, "note": "done another way" }), vec![]).await.unwrap();
+        w.until_locked_there().await;
+        assert!(!w.seen.lock().unwrap().ops.contains(&"fetch"), "nothing read");
+        assert!(!w.unlocked());
+        w.end();
+    }
+
+    /// An item its vault does not give ends the lease, revoked, never used:
+    /// a run asking for it at once waits for the read, then is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_item_not_read_ends_the_lease_revoked_never_used() {
+        let w = Opened::new("vault-unread", "").await;
+        w.answer("yes").await;
+        let PartSpec::SecretLease { lease_id: Some(lease), .. } = part_of(&w.way, &w.ask).await else { panic!() };
+        let taken = secret_leases::take_for_run(&w.way, &w.ask, &lease, &w.thread, "api.example.com").await;
+        assert_eq!(taken.unwrap_err(), LeaseRefusal::Revoked);
+        let mut status = None;
+        for _ in 0..200 {
+            let PartSpec::SecretLease { lease_status, .. } = part_of(&w.way, &w.ask).await else { panic!() };
+            status = lease_status;
+            if status == Some(SecretLeaseStatus::Revoked) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(status, Some(SecretLeaseStatus::Revoked));
+        assert_eq!(w.ops().iter().filter(|op| **op == "fetch").count(), 1, "read once");
+        assert!(!w.unlocked());
+        w.end();
+    }
+
+    /// A run asking for its lease the moment it is approved waits for the
+    /// read in flight and is given the value, read once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_run_racing_the_read_is_given_the_value_read_once() {
+        let w = Opened::new("vault-race", "bao-leased-value-0123").await;
+        w.answer("yes").await;
+        let PartSpec::SecretLease { lease_id: Some(lease), .. } = part_of(&w.way, &w.ask).await else { panic!() };
+        let taken = secret_leases::take_for_run(&w.way, &w.ask, &lease, &w.thread, "api.example.com").await.unwrap().expect("sealed");
+        assert_eq!(taken.expose(), b"bao-leased-value-0123");
+        assert_eq!(w.seen.lock().unwrap().ops.iter().filter(|op| **op == "fetch").count(), 1);
+        w.end();
+    }
+
+    /// A credential its vault refuses is said in the vault's own words, as
+    /// the member's to put right, never as a fault of the hub's store; the
+    /// vault stays shown locked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_wrong_credential_is_said_plainly_and_leaves_the_vault_locked() {
+        let w = Opened::new("vault-wrong", "unused").await;
+        w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.ask, "part": "p1" }), vec![]).await.unwrap();
+        let refused = w.way.send(w.member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": w.ask, "part": "p1", "credential": "wrong" }), vec![]).await.unwrap_err();
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason == "Bitwarden did not unlock: check the master password"), "{refused:?}");
+        assert!(!refused.to_string().contains("store failed"), "{refused}");
+        let PartSpec::SecretLease { vault_state, .. } = part_of(&w.way, &w.ask).await else { panic!() };
+        assert_eq!(vault_state, Some(VaultLockState::Locked));
+        assert!(!w.unlocked());
+        w.end();
+    }
+
+    /// Locked after a lease's time ran out, before the sweep reached it: it
+    /// expired, and no lease is counted revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lapsed_lease_is_expired_by_a_lock_never_revoked() {
+        let w = Opened::new("vault-lapsed", "bao-leased-value-0123").await;
+        w.answer("yes").await;
+        for _ in 0..200 {
+            if matches!(part_of(&w.way, &w.ask).await, PartSpec::SecretLease { vault_state: Some(VaultLockState::Locked), lease_status: Some(SecretLeaseStatus::Active), .. }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        w.clock.advance(601_000);
+        let locked = w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.ask, "part": "p1" }), vec![]).await.unwrap();
+        let Output::SecretLeaseVaultState { revoked, .. } = locked.output else { panic!("{:?}", locked.output) };
+        assert_eq!(revoked, 0);
+        let PartSpec::SecretLease { lease_status, .. } = part_of(&w.way, &w.ask).await else { panic!() };
+        assert_eq!(lease_status, Some(SecretLeaseStatus::Expired));
+        w.end();
+    }
+
+    /// F1: one unlock is one part's. Two parts of one vault, both answered
+    /// yes, each read under its own unlock, as the machine's session is
+    /// spent by one read: neither lease is lost to the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_yeses_on_one_vault_are_each_read_under_their_own_unlock() {
+        let w = Opened::with("vault-yes-yes", "bao-leased-value-0123", true).await;
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Unlocked));
+        assert_eq!(w.shown("p2").await.0, Some(VaultLockState::Locked), "the other part is never shown unlocked by it");
+        assert!(w.answer_part("p2", "yes").await.is_err(), "a yes with its vault locked lends nothing");
+        w.answer("yes").await;
+        // At once, while the first may still be read: it waits for that read.
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        w.answer_part("p2", "yes").await.unwrap();
+        w.until_sealed("p1").await;
+        w.until_sealed("p2").await;
+        assert_eq!(w.ops(), vec!["unlock", "fetch", "unlock", "fetch"]);
+        assert_eq!((w.shown("p1").await.1, w.shown("p2").await.1), (Some(SecretLeaseStatus::Active), Some(SecretLeaseStatus::Active)));
+        w.end();
+    }
+
+    /// An approval (`p1`), then an optional lease on the same vault (`p2`)
+    /// asked on its yes, as [`Opened`]'s own ask now, `p1` answered so.
+    async fn then_lease(w: &mut Opened, first: Option<&str>) -> AskId {
+        let parts = json!([
+            { "id": "p1", "kind": "approve", "action": "Go ahead", "does": "Starts it", "where": "Here", "undo": "Stop it" },
+            { "id": "p2", "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/late#api_key", "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": "LATE_KEY", "required": false, "when": { "equals": { "part": "p1", "value": "yes" } } },
+        ]);
+        let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Go ahead, and lend the key?", "context": "Rotating the app key may need it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
+        let Output::Raised { ask } = raised.output else { panic!() };
+        let before = std::mem::replace(&mut w.ask, ask.id);
+        if let Some(first) = first {
+            w.answer(first).await;
+            assert_eq!(secret_leases::ask_of(&w.way, &w.ask).await.unwrap().state, AskState::Answered);
+        }
+        before
+    }
+
+    /// `#59866`: a lease an answered ask still asks opens its vault for that
+    /// part alone, its late yes read and the vault locked again, as on an
+    /// open ask. One it does not ask opens nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answered_asks_waiting_lease_opens_its_vault_and_is_read() {
+        let mut w = Opened::new("vault-late-yes", "bao-leased-value-0123").await;
+        let first = then_lease(&mut w, Some("yes")).await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        assert_eq!(w.shown("p2").await.0, Some(VaultLockState::Unlocked));
+        let row = secret_leases::ask_of(&w.way, &first).await.unwrap();
+        assert!(matches!(&row.part("p1").unwrap().spec, PartSpec::SecretLease { vault_state: Some(VaultLockState::Locked), .. }), "the part it was open for before is shown locked");
+        w.answer_part("p2", "yes").await.unwrap();
+        w.until_sealed("p2").await;
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "fetch"]);
+        assert!(!w.unlocked(), "locked again once read");
+        then_lease(&mut w, Some("no")).await;
+        assert!(w.unlock_part("p2", "s.bao-token-value").await.is_err(), "not asked");
+        assert_eq!(w.ops().len(), 3, "no credential sent for it");
+        w.end();
+    }
+
+    /// `#59866`: a vault opened anew for another part is shown locked on an
+    /// answered ask's waiting lease too: its late yes never lends a lease
+    /// whose item the new session cannot read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vault_opened_anew_takes_back_an_answered_asks_unlock() {
+        let mut w = Opened::new("vault-late-moved", "bao-leased-value-0123").await;
+        let first = then_lease(&mut w, Some("yes")).await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        let late = std::mem::replace(&mut w.ask, first);
+        w.unlock_part("p1", "s.bao-token-value").await.unwrap();
+        let open = std::mem::replace(&mut w.ask, late);
+        assert_eq!(w.shown("p2").await.0, Some(VaultLockState::Locked));
+        assert!(w.answer_part("p2", "yes").await.is_err(), "locked: no lease");
+        w.ask = open;
+        w.answer("yes").await;
+        w.until_sealed("p1").await;
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "unlock", "fetch"]);
+        w.end();
+    }
+
+    /// A vault opened ahead of the step that asks for it is locked again, on
+    /// its machine too, once the answer given asks for no lease.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vault_open_for_a_part_no_longer_asked_locks_again() {
+        let mut w = Opened::new("vault-unasked", "bao-leased-value-0123").await;
+        then_lease(&mut w, None).await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        w.answer("no").await;
+        w.until_locked_there().await;
+        assert_eq!(w.shown("p2").await.0, Some(VaultLockState::Locked));
+        assert!(!w.unlocked());
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "lock"]);
+        w.end();
+    }
+
+    /// F1: a yes this hub has not heard of yet (kept, its listener not run)
+    /// is read before the vault is opened for another part, or checked with a
+    /// token: the session that would read it is never thrown away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_yes_not_heard_of_yet_is_read_before_the_vault_opens_anew() {
+        let w = Opened::with("vault-yes-unheard", "bao-leased-value-0123", true).await;
+        w.answer("yes").await;
+        w.until_sealed("p1").await;
+        // As it stood before the yes was heard: nothing known here of the
+        // lease, its vault still open on its machine.
+        let unheard = || {
+            w.way.secret_leases.forget_all();
+            w.seen.lock().unwrap().open = true;
+        };
+        unheard();
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        assert_eq!(w.ops(), vec!["unlock", "fetch", "fetch", "unlock"], "the first's item, then the second's unlock");
+        assert!(w.way.secret_leases.is_sealed(&w.lease_of("p1").await));
+        assert_eq!((w.shown("p1").await.1, w.shown("p2").await.0), (Some(SecretLeaseStatus::Active), Some(VaultLockState::Unlocked)));
+        unheard();
+        let entry = catalog().get("openbao").unwrap().clone();
+        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        assert!(w.way.secret_leases.is_sealed(&w.lease_of("p1").await), "nor by a token checked in Settings");
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
+        w.end();
+    }
+
+    /// F1: no on one part, then its vault unlocked for another and answered
+    /// yes: the old no never locks what is open now, or being read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_earlier_no_never_locks_the_vault_a_later_yes_reads() {
+        let w = Opened::with("vault-no-yes", "bao-leased-value-0123", true).await;
+        w.answer("no").await;
+        w.until_locked_there().await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        w.answer_part("p2", "yes").await.unwrap();
+        w.until_sealed("p2").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(w.ops(), vec!["unlock", "lock", "unlock", "fetch"]);
+        w.end();
+        // Unlocked for the second while the first was open: that one is shown
+        // locked, and a no on it now touches nothing.
+        let w = Opened::with("vault-no-moved", "bao-leased-value-0123", true).await;
+        w.unlock_part("p2", "s.bao-token-value").await.unwrap();
+        assert_eq!((w.shown("p1").await.0, w.shown("p2").await.0), (Some(VaultLockState::Locked), Some(VaultLockState::Unlocked)));
+        w.answer("no").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(w.unlocked(), "still open for the second");
+        w.answer_part("p2", "yes").await.unwrap();
+        w.until_sealed("p2").await;
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "fetch"], "never locked under it");
+        w.end();
+    }
+
+    /// F5: locked by the owner while its machine was still opening it: never
+    /// shown open after, and locked there again once it did open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vault_locked_while_it_opens_is_never_left_open() {
+        let w = Opened::new("vault-lock-race", "unused").await;
+        let opening = {
+            let (way, member, ask) = (w.way.clone(), w.member.clone(), w.ask.clone());
+            tokio::spawn(async move { way.send(member, None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1", "credential": "slow" }), vec![]).await })
+        };
+        for _ in 0..200 {
+            if w.ops().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.ask, "part": "p1" }), vec![]).await.unwrap();
+        assert!(opening.await.unwrap().unwrap_err().to_string().contains("locked while it opened"));
+        assert!(!w.unlocked());
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
+        for _ in 0..200 {
+            if w.ops().len() == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "lock", "lock"], "the owner's, then once it had opened");
+        assert!(!w.seen.lock().unwrap().open);
+        w.end();
+    }
+
+    /// F5: an unlock its machine refused, and a read it refused, each have it
+    /// told to lock: nothing stays open there that the hub knows nothing of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unlock_or_a_read_that_fails_locks_the_vault_there() {
+        let w = Opened::new("vault-fails", "").await;
+        assert!(w.unlock_part("p1", "wrong").await.is_err());
+        w.until_locked_there().await;
+        w.unlock_part("p1", "s.bao-token-value").await.unwrap();
+        w.answer("yes").await;
+        for _ in 0..200 {
+            if w.ops().len() == 6 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(w.ops(), vec!["unlock", "unlock", "lock", "unlock", "fetch", "lock"]);
+        w.end();
+    }
+
+    /// F5: a hub started again remembers no unlock: a no, or a withdrawal,
+    /// still locks the vault its record shows open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_no_after_the_hub_started_again_still_locks_the_vault() {
+        let w = Opened::new("vault-restarted-no", "unused").await;
+        w.way.secret_leases.forget_all();
+        assert!(!w.unlocked());
+        w.answer("no").await;
+        w.until_locked_there().await;
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
+        w.end();
+        let w = Opened::new("vault-restarted-withdrawn", "unused").await;
+        w.way.secret_leases.forget_all();
+        w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.withdraw", json!({ "ask": w.ask, "note": "done another way" }), vec![]).await.unwrap();
+        w.until_locked_there().await;
+        w.end();
+    }
+
+    /// F5: a token checked in Settings has the machine's one session of that
+    /// profile: an unlock open in Inbox is shown locked, never left shown
+    /// open with nothing behind it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_token_checked_in_settings_never_leaves_an_unlock_shown_open() {
+        let w = Opened::new("vault-verify", "unused").await;
+        let entry = catalog().get("openbao").unwrap().clone();
+        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        assert!(!w.unlocked());
+        assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
+        w.until_locked_there().await;
+        assert!(w.answer_part("p1", "yes").await.is_err(), "unlocked again first");
+        w.end();
+    }
+
+    /// F9: a machine unpaired since is never sent a credential.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_revoked_machine_is_never_sent_a_credential() {
+        let w = Opened::new("vault-revoked", "unused").await;
+        let (sent, credentials) = (w.ops().len(), w.seen.lock().unwrap().credentials.len());
+        w.way.send(w.member.clone(), None, "node.revoke", json!({ "node": w.node }), vec![]).await.unwrap();
+        let refused = w.unlock_part("p1", "s.bao-token-value").await.unwrap_err();
+        assert!(refused.to_string().contains("no longer paired"), "{refused}");
+        assert_eq!((w.ops().len(), w.seen.lock().unwrap().credentials.len()), (sent, credentials));
+        w.end();
+    }
+
+    /// F9: a Bitwarden profile signing in again on its own server: one set
+    /// already is never set again, which `bw` refuses while signed in; another
+    /// is set, and its refusal said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_set_already_is_never_set_again_at_sign_in() {
+        let w = Opened::new("vault-server", "unused").await;
+        w.way.send(w.member.clone(), None, "integration.connect", json!({ "integration_id": "bitwarden", "default_node": w.node }), vec![]).await.unwrap();
+        w.way.send(w.member.clone(), None, "integration.profile_add", json!({ "integration_id": "bitwarden", "name": "Work", "fields": { "server": "https://vault.example.eu", "client_id": "user.0f0e0d0c" } }), vec![]).await.unwrap();
+        let row = w.way.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|p| p.integration_id == "bitwarden").unwrap();
+        let entry = catalog().get("bitwarden").unwrap().clone();
+        let first = || bitwarden_server_first(&w.way, &w.member, &entry, Some(&row), &w.node);
+        w.seen.lock().unwrap().server = "https://Vault.example.eu/".into();
+        first().await.unwrap();
+        assert_eq!(w.seen.lock().unwrap().steps, vec![vec!["status".to_owned()]], "asked, never set");
+        w.seen.lock().unwrap().server = "https://vault.bitwarden.com".into();
+        assert!(first().await.unwrap_err().contains("sign this profile out"));
+        assert_eq!(w.seen.lock().unwrap().steps.last().unwrap(), &["config", "server", "https://vault.example.eu"]);
+        w.end();
+    }
+
+    /// F9: a cloud sandbox's link keeps no vault, whatever it says it does:
+    /// nothing leased, nor a credential, is sent to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cloud_sandboxs_link_never_opens_a_vault() {
+        let w = Opened::new("vault-sandbox-link", "unused").await;
+        let files = w.way.files().unwrap();
+        assert!(files.opens_vault_leases(&w.node));
+        let features: Vec<String> = pill_proto::wire::WIRE_FEATURES.iter().map(|f| (*f).to_owned()).collect();
+        files.note_features(&w.node, &features, true);
+        assert!(!files.opens_vault_leases(&w.node));
+        assert!(w.unlock_part("p1", "s.bao-token-value").await.is_err());
+        assert_eq!(w.seen.lock().unwrap().credentials.len(), 1, "the first unlock's alone");
+        w.end();
+    }
+
+    /// F2: a lease the member lent to one integration is never a job's; a
+    /// `sandbox` that is no object is no sandbox.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_for_an_integration_is_never_given_to_a_job() {
+        let w = Opened::new("vault-target", "bao-leased-value-0123").await;
+        let part = json!([{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/cf#token", "target_host": "api.cloudflare.com", "target_integration": "cloudflare", "ttl_secs": 600, "why": "Purge the cache", "env": "CLOUDFLARE_API_TOKEN" }]);
+        let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Lend the Cloudflare token?", "context": "Purging the cache needs the token for a minute; approving lends it to Cloudflare alone.", "blocking": false, "parts": part }), vec![]).await.unwrap();
+        let Output::Raised { ask } = raised.output else { panic!() };
+        w.way.send(w.member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask.id, "part": "p1", "credential": "s.bao-token-value" }), vec![]).await.unwrap();
+        w.way.send(w.member.clone(), None, "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+        let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = part_of(&w.way, &ask.id).await else { panic!() };
+        let asked = LeaseAsk { ask: ask.id.clone(), lease_id: lease_id.clone(), env: None, target_host: Some("api.cloudflare.com".into()) };
+        let mut args = json!({ "command": "make purge", "sandbox": {} });
+        let why = stage_job_leases(&w.way, &w.thread, "call-1", std::slice::from_ref(&asked), &mut args).await.unwrap_err();
+        assert!(why.contains("cloudflare alone"), "{why}");
+        assert!(args.get("secrets").is_none_or(|s| s.as_object().is_none_or(|s| s.is_empty())), "{args}");
+        assert_eq!(way_status(&w.way, &ask.id).await, Some(SecretLeaseStatus::Active), "and nothing spent");
+        // Nor is a `sandbox: true` one: held to its machine as any other.
+        for loose in [json!(true), json!("yes"), json!(1)] {
+            let mut args = json!({ "command": "make purge", "sandbox": loose });
+            let why = stage_job_leases(&w.way, &w.thread, "call-1", std::slice::from_ref(&asked), &mut args).await.unwrap_err();
+            assert!(why.contains("isn't on a machine yet"), "{why}");
+        }
+        w.end();
+    }
+
+    async fn way_status(way: &WayIn, ask: &AskId) -> Option<SecretLeaseStatus> {
+        let PartSpec::SecretLease { lease_status, .. } = part_of(way, ask).await else { panic!() };
+        lease_status
+    }
+
+    /// F7: the hub's own name for a lease is refused among a job's secrets,
+    /// leases given beside it or not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_is_never_named_among_a_jobs_secrets() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("named", &thread, &["app-key-value-0"]).await;
+        for name in [format!("lease:{}", w.leases[0].lease_id), "LEASE:x".into(), " lease:x".into()] {
+            let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { "OTHER": name } });
+            assert!(no_lease_among_secrets(&args).unwrap_err().contains("secret_leases"));
+            assert!(stage_job_leases(&w.way, &thread, "call-1", &[], &mut args).await.is_err(), "with no lease given");
+            assert!(stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.is_err(), "nor beside one");
+        }
+        assert!(no_lease_among_secrets(&json!({ "secrets": { "GH_TOKEN": "github-token" } })).is_ok());
+        // Held, then ended by the owner: held for no job any more.
+        let jobs = w.way.files().unwrap().jobs().cloned().unwrap();
+        let mut args = json!({ "command": "env", "sandbox": {} });
+        stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap();
+        w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.leases[0].ask, "part": "p1" }), vec![]).await.unwrap();
+        assert!(jobs.take_staged_leases(&thread, &w.secrets()).await.unwrap_err().contains("no longer held"));
+        w.end();
+    }
+
+    /// F7: a `job_start` its thread may not call, or the record refuses,
+    /// holds no lease: the next one that names it is taken as the first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_start_refused_holds_no_lease() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("refused-start", &thread, &["app-key-value-0"]).await;
+        let lease = &w.leases[0];
+        let start = async |call: &str, over: Value| {
+            let mut args = json!({ "thread": thread, "command": "env", "sandbox": { "upload": false }, "secret_leases": [{ "ask": lease.ask, "lease_id": lease.lease_id, "target_host": "api.example.com" }] });
+            args.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+            w.hub.tools.run_for_socket(&thread, false, "job.start", args, call.into()).await.1.unwrap_or_default()
+        };
+        let staged = || w.way.files().unwrap().jobs().unwrap().holds_lease(&lease.lease_id);
+        let integration = ConnectionId::parse("con_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let why = start("c1", json!({ "secrets": { "OTHER": integration } })).await;
+        assert!(!why.is_empty() && !staged(), "an integration it is not offered: {why}");
+        let why = start("c2", json!({ "command": "  " })).await;
+        assert!(why.contains("empty") && !staged(), "{why}");
+        let why = start("c3", json!({ "secrets": { "OTHER": format!("lease:{}", lease.lease_id) } })).await;
+        assert!(why.contains("secret_leases") && !staged(), "{why}");
+        assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)]);
+        w.end();
+    }
+
+    /// F3: a job of several leases takes all of them or none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_missing_one_lease_spends_none() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("several", &thread, &["app-key-value-0", "app-key-value-1"]).await;
+        let jobs = w.way.files().unwrap().jobs().cloned().unwrap();
+        jobs.stage_leases(&w.way, &thread, "call-1", w.staged()).unwrap();
+        // The second ended since, its first still good.
+        w.way.secret_leases.revoke(&w.leases[1].lease_id).unwrap();
+        assert!(jobs.take_staged_leases(&thread, &w.secrets()).await.unwrap_err().contains("revoked"));
+        assert_eq!(w.statuses().await[0], Some(SecretLeaseStatus::Active));
+        assert!(w.way.secret_leases.is_sealed(&w.leases[0].lease_id), "its value still there");
+        // The registry's own word on it: all or none, and never one twice.
+        let (now, first) = (w.way.clock.now(), w.leases[0].lease_id.as_str());
+        let twice = w.way.secret_leases.take_all_sealed_for_run(&[(first, "api.example.com"), (first, "api.example.com")], &thread, now);
+        assert_eq!(twice.err(), Some((1, LeaseRefusal::Used)));
+        assert_eq!(w.way.secret_leases.status(first), Some(SecretLeaseStatus::Active));
+        let taken = w.way.secret_leases.take_all_sealed_for_run(&[(first, "api.example.com")], &thread, now).unwrap();
+        assert_eq!(taken[0].as_ref().unwrap().expose(), b"app-key-value-0");
+        w.end();
+    }
+
+    /// F3: `integration_exec` spends no lease on a run its machine would
+    /// refuse, or that it is not there to take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_integrations_run_that_cannot_start_spends_no_lease() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("exec", &thread, &["app-key-value-0"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-exec") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let _seen = stand_in(&w.way, &node, "unused");
+        let asked = w.leases[0].clone();
+        let run = |defaults: &[(&str, &str)], files: &[(&str, &str)]| IntegrationRunSpec {
+            integration_id: "example".into(),
+            allowed_hosts: vec!["api.example.com".into()],
+            env_defaults: defaults.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            profile_files: files.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            ..IntegrationRunSpec::default()
+        };
+        for held in [run(&[("API_KEY_0", "x")], &[]), run(&[], &[("API_KEY_0", "x")])] {
+            let why = lease_for_exec(&w.way, &thread, &asked, "example", &held, &node).await.unwrap_err();
+            assert!(why.contains("not a variable"), "{why}");
+        }
+        assert!(w.way.outbox.take(&node, 1), "its machine goes away");
+        let why = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node).await.unwrap_err();
+        assert!(why.contains("is away"), "{why}");
+        assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "nothing spent");
+        let (line, _sent) = w.way.outbox.line();
+        w.way.outbox.put(&node, 2, line);
+        let (env, value) = lease_for_exec(&w.way, &thread, &asked, "example", &run(&[], &[]), &node).await.unwrap();
+        assert_eq!((env.as_str(), value.expose()), ("API_KEY_0", "app-key-value-0"));
+        assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Used)]);
+        w.end();
+    }
+
+    #[test]
+    fn a_leases_host_is_matched_without_its_port() {
+        assert_eq!(bare_host("api.cloudflare.com:443"), "api.cloudflare.com");
+        assert_eq!(bare_host("api.cloudflare.com"), "api.cloudflare.com");
+        assert_eq!(bare_host("api.cloudflare.com:evil"), "api.cloudflare.com:evil", "matched by nothing");
+        assert_eq!(bare_host("::1"), "::1");
+    }
+}

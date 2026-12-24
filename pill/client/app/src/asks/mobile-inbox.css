@@ -1,0 +1,641 @@
+/* The Inbox on a phone (`MobileInbox.tsx`): the kit's page (a root screen's bar at Home, a pushed one in a project), two
+   tabs under it, and flat rows on the ground with one hairline between them. Every row is three lines on one 13px scale:
+   meta (12/16, the second colour), the title (600 13/20, two lines at most), then the answer or the rest of the words
+   (13/20, the second colour). No card, no status dot, no mid-dot, no orange. Every control a finger takes is 44px each
+   way. Tokens only, so Ink and Paper follow. Drawn only while `phone()`: the desktop and the tablet never mount it.
+   Weighted as `.bd .mbi …` (0,3,0 and up) over 9c's scoped `.ar`, `.fw`, `.lk`, `.sa`, `.l1` and `.rt`, which the rows
+   keep as the hooks the app's tests walk by. */
+
+/* The pane: the kit's page fills it and its body scrolls, as Usage's does (`usage2.css`). */
+.bd .app > .main.mbi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 0;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+/* The phone's frame pads its pane (`app.css`: `.bd .app.r27.phn>.main`, 0,5,0); this screen draws its own gutters on
+   its own column, so the pane takes none: weighed as Usage's and Runs' (0,6,0). */
+.bd .app.r27.phn > .main.mbi {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+}
+
+/* ── The tabs: Asks and Notices, under the bar, edge to edge with one rule under them ───────────────────────── */
+
+/* The page lays out its own body (`layout="full"`): the tabs stand still, the list under them scrolls on its own
+   column (`.u-body > .u-col`), so no row ever passes under a tab. */
+.bd .mbi .mbi-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.bd .mbi .mbi-tabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0;
+  padding: 0 var(--u-gutter);
+  border-bottom: 1px solid var(--u-rule);
+  background: var(--u-ground);
+}
+.bd .mbi .mbi-tabl {
+  display: flex;
+  flex: none;
+  gap: 24px;
+}
+/* The picked tab's own action (Quick review, Clear all) at the strip's end, its last letter on the gutter as a row's
+   time is: a quiet word, 44px each way. */
+.bd .mbi .mbi-tabs > .u-btn {
+  flex: none;
+  justify-content: flex-end;
+  min-width: 44px;
+  min-height: 44px;
+  margin-inline-start: auto;
+  padding-inline: 12px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.bd .mbi .mbi-tabs > .u-btn:active {
+  color: var(--u-text);
+}
+@media (any-hover: hover) {
+  .bd .mbi .mbi-tabs > .u-btn:hover {
+    background: none;
+    color: var(--u-text);
+  }
+}
+.bd .mbi .mbi-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.bd .mbi .mbi-tab[aria-selected="true"] {
+  color: var(--u-text);
+}
+/* The picked tab's mark: a 2px line in the text colour on the rule, as wide as its words. */
+.bd .mbi .mbi-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--u-text);
+}
+.bd .mbi .mbi-tab-n {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Groups: a quiet head (Blocking, Non-blocking, Access requests), or a fold (Snoozed, Settled) ──────────── */
+
+.bd .mbi .mbi-panel {
+  min-width: 0;
+}
+.bd .mbi .mbi-g {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+/* The desktop's group rule (`asks-focus.css`: `.bd .akn .gp+.gp`, 0,4,0) has no place here: a head's own margin and a
+   fold's own hairline space the groups. */
+.bd .akn.mbi .gp + .gp {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.bd .mbi .mbi-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  margin: 20px 0 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.bd .mbi .mbi-hn {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.bd .mbi .mbi-g:not(.mbi-away) > .mbi-l {
+  border-top: 0;
+}
+.bd .mbi .mbi-fh {
+  margin: 16px 0 0;
+  font: var(--u-t-head);
+}
+.bd .mbi .mbi-fh > .fw.mbi-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--u-rule);
+  border-radius: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+  text-align: start;
+  cursor: pointer;
+}
+.bd .mbi .mbi-fold > .mbi-chev {
+  flex: none;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+  color: var(--u-text-2);
+  transition: transform var(--u-fast) var(--u-ease-out);
+}
+.bd .mbi .mbi-fold[aria-expanded="true"] > .mbi-chev {
+  transform: rotate(90deg);
+}
+.bd .mbi .mbi-fold > .mbi-fw {
+  min-width: 0;
+}
+
+/* Show N more: a full-width line of its own, under a rule. */
+.bd .mbi .lk.mbi-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--u-rule);
+  border-radius: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+
+.bd .mbi .mbi-nil {
+  margin: 48px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: center;
+}
+
+/* ── A row: flat on the ground, one hairline between rows ───────────────────────────────────────────────── */
+
+.bd .mbi .mbi-l {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* One grid for every row: line 1 across the top (its time on the row's edge), the row's button under it, the tick or
+   More beside the button in a column of its own, a notice's file under both. The button's ::after spreads its press
+   over the whole row; the tick, More, Dismiss, the file's line and the swipe's actions stand over it. Every control's
+   own box stays clear of every other's (layout-lint's overlapping-controls reads boxes, never a pseudo-element). */
+.bd .mbi .mbi-r {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  grid-auto-rows: auto;
+  /* No row gap of 9c's swipeable row (`.swr{gap:16px}`): the lines keep their own 4px rhythm. 8px between a two-line
+     title and the tick's column, so its words never run up to the ring (lines spanning both columns keep their width). */
+  gap: 0 8px;
+  align-items: start;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  touch-action: pan-y;
+}
+.bd .mbi .mbi-r + .mbi-r {
+  border-top: 1px solid var(--u-rule);
+}
+.bd .mbi .mbi-r > .mbi-m {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding-top: 14px;
+}
+.bd .mbi .mbi-r > .mbi-face {
+  position: static;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  row-gap: 4px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 4px 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.bd .mbi .mbi-r > .mbi-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.bd .mbi .mbi-r > :is(.mbi-tick, .akd-more, .mbi-att) {
+  position: relative;
+  z-index: 2;
+}
+/* A swipe slides line 1 with the button, as one row. */
+.bd .mbi .mbi-r[data-sw] > .mbi-m {
+  transform: translateX(var(--sx, 0px));
+}
+.bd .mbi .mbi-r:is([data-sw="open"], [data-sw="close"]) > .mbi-m {
+  transition: transform var(--u-move) var(--u-ease);
+}
+
+/* Line 1: the mark, who it is from, and when. It holds anything it hides for a screen reader, as the title does its
+   `, new` (itm_01MAD6GRTMFQCXKPPY37XC44KN). */
+.bd .mbi .mbi-m {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.bd .mbi .mbi-pi {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+  color: var(--u-text-2);
+}
+.bd .mbi .mbi-pi > :is(.ic, .pic, .akp-i) {
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.bd .mbi .mbi-pi > .pic {
+  border-radius: calc(var(--u-r-hover) / 2);
+  font: var(--u-t-small);
+  line-height: var(--u-ic-s);
+  text-align: center;
+  object-fit: cover;
+}
+.bd .mbi .mbi-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd .mbi .mbi-at {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Line 2: the title, never louder than the bar or the tabs, two lines at most. */
+.bd .mbi .mbi-face > .mbi-t {
+  position: relative;
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+  text-wrap: pretty;
+}
+
+/* Line 3: the answer its tick sends (a chip), what waits, or why nothing is ready; a notice's other words. */
+.bd .mbi .mbi-face > .mbi-3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.bd .mbi .mbi-face > .mbi-3:empty {
+  display: none;
+}
+.bd .mbi .mbi-3 .akr-a1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bd .mbi .mbi-3 .rt.mbi-chip {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.bd .mbi .mbi-3 .mbi-x {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+}
+.bd .mbi .mbi-3 .mbi-why {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bd .mbi .mbi-3 .akr-key {
+  flex: none;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.bd .mbi .mbi-face > .mbi-pv {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+/* The tick (or a Settled row's More) in a column of its own beside the row's button, never over it. */
+.bd .mbi .mbi-r:is(.tk, .akd-st) > .mbi-face {
+  grid-column: 1;
+}
+.bd .mbi .mbi-r > :is(.mbi-tick, .akd-more) {
+  position: relative;
+  z-index: 2;
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+  justify-self: end;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0 -6px 0 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  touch-action: pan-y;
+}
+/* The tick's face: a flat disc, as every icon button's under a finger. */
+.bd .mbi .mbi-r > .mbi-tick::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  z-index: -1;
+  border-radius: var(--u-r-pill);
+  background: var(--u-panel);
+}
+.bd .mbi .mbi-r > .mbi-tick {
+  isolation: isolate;
+}
+.bd .mbi .mbi-r > .mbi-tick:active::before {
+  background: var(--u-control);
+}
+.bd .mbi .mbi-r > .mbi-tick[disabled] {
+  opacity: var(--u-dim);
+}
+.bd .mbi .mbi-r > :is(.mbi-tick, .akd-more) .ic {
+  position: relative;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+@media (hover: hover) {
+  .bd .mbi .mbi-r > :is(.mbi-tick, .akd-more):hover {
+    color: var(--u-text);
+  }
+}
+/* A swiped row shows its own actions in the room it leaves: the tick steps aside. */
+.bd .mbi .mbi-r[data-sw] > .mbi-tick {
+  visibility: hidden;
+}
+
+/* A notice's Dismiss, beside the time on line 1: drawn 24 by 22 in the line (its negative margins keep the line 16px)
+   and a finger's 44 by its ::before, over the row's top padding and the gutter. Its box reaches 3px past line 1, under
+   layout-lint's 4px: never over the row's button, never a column carved out of the words under it. */
+.bd .mbi .mbi-m > .mbi-dx {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  min-width: 24px;
+  min-height: 22px;
+  margin: -3px -4px -3px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.bd .mbi .mbi-m > .mbi-dx::before {
+  content: "";
+  position: absolute;
+  inset: -11px -10px;
+}
+.bd .mbi .mbi-m > .mbi-dx .ic {
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+@media (hover: hover) {
+  .bd .mbi .mbi-m > .mbi-dx:hover {
+    color: var(--u-text);
+  }
+}
+
+/* Line 4, a notice that delivers a file: the file as one line on a panel, opening Notice Focus. */
+.bd .mbi .mbi-r > .mbi-att {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  margin: -4px 0 12px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.bd .mbi .mbi-att > .mbi-att-i,
+.bd .mbi .mbi-att > .mbi-att-c {
+  flex: none;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+  color: var(--u-text-2);
+}
+.bd .mbi .mbi-att > .mbi-att-n {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd .mbi .mbi-att > .mbi-att-s {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+
+/* ── Snooze: the row's swipe (settle-touch.css), never a column of its own ───────────────────────────────── */
+
+/* Where a pointer hovers (a narrow desktop window), Snooze waits for the hover, the keyboard anywhere in the row or its
+   open menu, then floats over the row's end, a finger's 44, 8px clear of the tick. Where nothing hovers it stays on the
+   row for a screen reader, 1px and clipped with its button, until the keyboard reaches it. Weighted over settle-touch's
+   `.bd .app li.swr:not([data-sw])>.ra.ra.ra` (0,7,1). */
+.bd .app .mbi .mbi-r.swr:not([data-sw]) > .ra :is(button, [role="button"]) {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--u-r-pill);
+  color: var(--u-text-2);
+}
+@media (any-hover: hover) {
+  .bd .app .mbi .mbi-r.swr:not(.akd-st, [data-sw]) > .ra.ra.ra {
+    display: none;
+  }
+  /* A Settled row's Copy ID and Restore, on hover, stand clear of its More as Snooze does of the tick. */
+  .bd .app .mbi .mbi-r.swr.akd-st:not([data-sw]) > .ra.ra.ra {
+    inset-inline-end: 46px;
+  }
+  .bd .app .mbi .mbi-r.swr:not(.akd-st, [data-sw]):is(:hover, :focus-within, :has(> .ra [aria-expanded="true"])) > .ra.ra.ra {
+    display: flex;
+    top: 50%;
+    inset-inline-end: 46px;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    padding: 2px;
+    border-radius: var(--u-r-pill);
+    background: var(--u-panel);
+    clip-path: none;
+    transform: translateY(-50%);
+  }
+}
+@media (any-hover: none) {
+  .bd .app .mbi .mbi-r.swr:not(.akd-st, [data-sw]):not(:has(> .ra :focus-visible)) > .ra.ra.ra {
+    display: flex;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    padding: 0;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Its buttons until focus is in them (no `:has()` left of them: css-has-perf.test.mjs; a focus that is not a
+     keyboard's leaves them grown in a box still clipped to 1px). */
+  .bd .app .mbi .mbi-r.swr:not(.akd-st, [data-sw]) > .ra.ra.ra.ra:not(:focus-within) :is(button, [role="button"]) {
+    width: 1px;
+    min-width: 0;
+    height: 1px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  .bd .app .mbi .mbi-r.swr:not(.akd-st, [data-sw]):has(> .ra :focus-visible) > .ra.ra.ra {
+    display: flex;
+    top: 50%;
+    inset-inline-end: 46px;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    padding: 2px;
+    border-radius: var(--u-r-pill);
+    background: var(--u-panel);
+    clip-path: none;
+    transform: translateY(-50%);
+  }
+}
+
+/* ── The bar: one line, from the start ─────────────────────────────────────────────────────────────────────────
+   [Back] Inbox [scope v] … [History], as New discussion stands beside its place's pill: never the kit's centred name
+   with the pill stacked under it. The top inset (`--u-safe-t`) and the bar's height stay the kit's; the scope's pill
+   gives way (its name cut) before the title, the sync's words or History do; it is drawn as New discussion's (`.ntp-pill`,
+   design/in-app.css). A tab's own action is on the tabs' line. */
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding-inline: var(--u-gutter) 0;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar:has(> .u-bar-back) {
+  padding-inline-start: 0;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-back {
+  flex: none;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-who {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: start;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-who > .u-bar-t {
+  flex: none;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-who > .u-bar-end {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-tools {
+  flex: none;
+  margin-inline-start: auto;
+}
+/* The sync's words: 8px after the pill, on the bar's own line. */
+html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar:has(> .u-bar-tools > .sy-st:not([hidden])) > .u-bar-who {
+  padding-inline-end: 8px;
+}

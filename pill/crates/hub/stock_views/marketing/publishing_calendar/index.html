@@ -1,0 +1,915 @@
+<main class="u-page pc" id="pc" data-layout="full"><header class="pc-top"><div class="pc-kpis" id="pc-kpis" role="group" aria-label="Filter by summary"></div><div class="pc-src"><span id="pc-src-w"></span><button type="button" class="u-btn quiet" id="pc-csv">Export CSV</button></div></header><div class="pc-slip" id="pc-slip" role="group" aria-label="Launch slip preview"></div><div class="pc-split" id="pc-split"><section class="u-split-list pc-list" id="pc-list" aria-label="Publishing calendar"><div class="pc-tool"><div id="pc-filter"></div><div class="pc-nav" id="pc-nav"></div></div><div id="pc-body"></div></section><aside class="u-split-detail u-insp pc-insp" id="pc-insp" aria-label="Selected story"></aside></div></main><style>
+/* Page: summary strip, the launch slip preview, then the calendar and its inspector filling the frame. */
+.u-page.pc { gap: 12px; padding-bottom: 0; }
+/* Every figure is tabular: said on each element, since a `font` shorthand sets it back to normal. */
+.u-page.pc, .u-page.pc * { font-variant-numeric: tabular-nums; }
+.pc-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
+.pc-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.pc-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.pc-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.pc-kpi:hover { color: var(--u-text); }
+.pc-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.pc-kpi:focus-visible { background: var(--u-step); }
+.pc-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+
+/* The launch slip: one row, the shift chooser, then what it would do, in counts. */
+.pc-slip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; padding: 4px 0 12px; border-bottom: 1px solid var(--u-rule); }
+.pc-slip-k { flex: none; color: var(--u-text); font-weight: 600; }
+.pc-slip-a { flex: none; color: var(--u-text-2); font-size: 12px; }
+.pc-slip .u-seg > button { min-height: 28px; padding: 0 12px; }
+.pc-slip-out { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.pc-slip-out b { color: var(--u-text); font-weight: 600; }
+.pc-slip-out [data-warn] > b { color: var(--u-fault); }
+.pc-slip-pick { min-height: 28px; padding: 0 12px; font-weight: 600; }
+.pc-slip-go { display: flex; gap: 4px; margin-inline-start: auto; flex: none; }
+.pc-slip-go > .u-btn.quiet { color: var(--u-text-2); }
+.pc-slip-go > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The calendar pane: its tabs, then the month it shows on the left and the search on the right. */
+.pc-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.pc-tool { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 220px); align-items: center; gap: 12px 8px; padding-bottom: 14px; background: var(--u-ground); }
+.pc-tool #pc-filter { display: contents; }
+.pc-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.pc-tool .u-filterbar-q { grid-column: 3; grid-row: 2; max-width: none; }
+.pc-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.pc-tool .u-filterbar-q > .u-input { padding-inline: 36px 32px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.pc-tool .u-filterbar-q > .u-input:hover, .pc-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.pc-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border-color: transparent; }
+.pc-tool .u-filterbar-count { display: none; }
+.pc-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; justify-self: end; color: var(--u-text-2); }
+.pc-nav { grid-column: 1; grid-row: 2; display: flex; align-items: center; gap: 2px; }
+.pc-month { order: -1; min-width: 9.2em; color: var(--u-text); font: 600 17px/24px var(--u-sans); }
+.pc-nav .u-btn.quiet { min-width: var(--u-tap); padding: 0; color: var(--u-text-2); font-size: 17px; }
+.pc-nav .u-btn.quiet:hover { color: var(--u-text); }
+.pc-nav .u-seg { margin-inline-start: 12px; }
+.pc-nav .u-seg > button { min-height: 28px; padding: 0 12px; }
+
+/* Month: one open sheet. A hairline opens each week, the weekend is one band of tone, a day is never a box. */
+.pc-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.pc-wd { padding: 0 10px 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.pc-day { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 98px; padding: 6px 2px 8px; border-top: 1px solid var(--u-rule); cursor: pointer; container-type: inline-size; }
+.pc-day[data-weekend] { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); }
+.pc-day[data-out] .pc-dn { color: var(--u-text-2); font-weight: 400; }
+.pc-day:hover, .pc-day:focus-visible, .pc-day[aria-selected="true"] { background: var(--u-panel); }
+.pc-dh { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 22px; padding-inline: 8px; }
+.pc-dn { font: 600 12px/16px var(--u-sans); color: var(--u-text); }
+.pc-day[data-today] .pc-dn { margin-inline-start: -8px; padding: 3px 8px; border-radius: var(--u-r-pill); background: var(--u-text); color: var(--u-ground); }
+.pc-anchor { color: var(--u-text); font: 500 11.5px/16px var(--u-sans); white-space: nowrap; }
+.pc-anchor[data-ghost] { color: var(--u-text-2); font-weight: 400; text-decoration: line-through; }
+.pc-ext { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 0 8px; color: var(--u-text-2); font-size: 11.5px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-ext > pill-icon { flex: none; width: 12px; height: 12px; }
+.pc-ext-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-gr { display: contents; }
+/* A story is one line. Those of a launch sit on a tone step, the rest on the sheet itself; the one selected is ink. */
+.pc-chip { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px; flex: none; min-width: 0; min-height: 22px; padding: 0 8px; border: 0; border-radius: var(--u-r-pill); background: transparent; color: var(--u-text); font: 500 12px/16px var(--u-sans); text-align: start; white-space: nowrap; cursor: pointer; }
+.pc-chip > .pc-ct { color: var(--u-text-2); font: 400 11px/16px var(--u-mono); }
+.pc-chip > .pc-cl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-chip[data-group] { background: var(--u-step); }
+.pc-chip:hover, .pc-chip:focus-visible { background: color-mix(in srgb, var(--u-text) 18%, var(--u-ground)); }
+.pc-chip[data-clash] > .pc-cl { text-decoration: underline; text-decoration-color: var(--u-fault); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.pc-chip[data-moved] { background: color-mix(in srgb, var(--u-text) 20%, var(--u-ground)); }
+.pc-chip[data-moved] > .pc-ct { color: var(--u-text); }
+.pc-chip[data-ghost] { background: transparent; color: var(--u-text-2); font-weight: 400; }
+.pc-chip[data-ghost] > .pc-cl { text-decoration: line-through; }
+.pc-chip[data-dim] { opacity: 0.38; }
+.pc-chip[aria-pressed="true"] { background: var(--u-text); color: var(--u-ground); }
+.pc-chip[aria-pressed="true"] > .pc-ct { color: inherit; }
+/* Where a day is too narrow for both, the title takes the line: the day keeps its order, the time is one press away. */
+@container (max-width: 149px) {
+  .pc-chip { grid-template-columns: minmax(0, 1fr); }
+  .pc-chip > .pc-ct, .pc-ext > .pc-ct { display: none; }
+}
+.pc-more { padding: 0 8px; border-radius: var(--u-r-pill); border: 0; background: none; color: var(--u-text-2); font-size: 11.5px; line-height: 18px; text-align: start; cursor: pointer; }
+.pc-more:hover, .pc-more:focus-visible { background: var(--u-step); color: var(--u-text); }
+
+/* Agenda and the undated tray: plain two-line rows under a date. */
+.pc-agenda { display: flex; flex-direction: column; }
+.pc-date { display: flex; align-items: baseline; gap: 10px; padding: 18px 12px 6px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.pc-date > b { color: var(--u-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.pc-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.pc-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 10px 12px; border-radius: 12px; cursor: pointer; }
+.pc-row:hover, .pc-row:focus-visible { background: var(--u-step); }
+.pc-row[aria-selected="true"] { background: var(--u-panel); }
+.pc-row[data-dim] { opacity: 0.45; }
+.pc-rt-time { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.pc-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pc-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.pc-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.pc-rc { display: flex; align-items: center; gap: 10px; }
+.pc-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.pc-tray { display: flex; flex-direction: column; gap: 4px; padding: 20px 0 16px; border-top: 1px solid var(--u-rule); }
+.pc-tray-h { display: flex; align-items: baseline; gap: 10px; padding: 0 12px 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.pc-tray-h > b { color: var(--u-text); font-weight: 600; }
+.pc-none { color: var(--u-text-2); padding: 24px 12px; }
+
+/* Words for what needs a look; a tone step, never a dot. */
+.pc-tok { display: inline-flex; align-items: center; gap: 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.pc-tok[data-tok="Clash"], .pc-tok[data-tok="Rights"], .pc-iss dt[data-fault] { color: var(--u-fault); }
+.pc-tok[data-tok="Proof"], .pc-tok[data-tok="Scheduler"] { color: var(--u-text); }
+
+/* Inspector: its header and actions stay; the rest reads down in hairline sections. */
+.pc-insp { padding: 0 12px 24px 24px; }
+.pc-insp .pc-none { padding: 0; }
+.pc-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.pc-ih .u-insp-meta { min-height: var(--u-tap); }
+.pc-ih .pc-more-b { margin-inline-start: auto; }
+.pc-issues { display: flex; flex-direction: column; gap: 12px; }
+.pc-issues-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--u-text); font-weight: 600; }
+.pc-issues-h > span:last-child { color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.pc-iss { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: baseline; gap: 8px 16px; margin: 0; }
+.pc-iss > div { display: contents; }
+.pc-iss dt { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.pc-iss dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.pc-iss dd .u-mono { font-size: 12px; }
+.pc-iss-a { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: -15px; }
+.pc-iss-a > .u-btn.quiet { color: var(--u-text-2); }
+.pc-iss-a > .u-btn.quiet:first-child { color: var(--u-text); }
+.pc-iss-a > .u-btn.quiet:hover { color: var(--u-text); }
+.pc-move { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
+.pc-move > .u-input { padding-inline: 14px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.pc-move > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.pc-move-a { display: flex; flex-wrap: wrap; gap: 4px; }
+.pc-move-a > .u-btn.quiet { color: var(--u-text-2); }
+.pc-var { display: flex; flex-direction: column; }
+.pc-var-r { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: baseline; gap: 12px; padding: 5px 0; }
+.pc-var-r > :first-child { font: 500 12px/16px var(--u-mono); color: var(--u-text); }
+.pc-var-r > :last-child { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+
+/* Phone: the agenda alone; a story opens on its own screen with a bar at the top and its actions at the foot. */
+.pc-pbar, .pc-pfoot { display: none; }
+.pc[data-narrow] .pc-top { padding: 0 0 10px; row-gap: 8px; }
+.pc[data-narrow] .pc-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.pc[data-narrow] .pc-kpi { justify-content: flex-start; align-items: center; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+.pc[data-narrow] .pc-kpi > .u-num { font-size: 18px; line-height: 24px; }
+.pc[data-narrow] .pc-kpi[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.pc[data-narrow] .pc-src { margin-inline-start: 0; white-space: normal; }
+.pc[data-narrow] .pc-src .u-btn { display: none; }
+.pc[data-narrow] .pc-slip { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; }
+.pc[data-narrow] .pc-slip .u-seg { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pc[data-narrow] .pc-slip .u-seg > button { min-height: var(--u-tap); }
+.pc[data-narrow] .pc-slip-out { grid-column: 1 / -1; }
+.pc[data-narrow] .pc-slip-go { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; margin: 0; }
+.pc[data-narrow] .pc-slip-go > .u-btn { width: 100%; justify-content: center; }
+.pc[data-narrow] .pc-tool { position: static; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0; }
+.pc[data-narrow] .pc-tool .u-filterbar-q { grid-column: 1; grid-row: 3; }
+.pc[data-narrow] .pc-tool .u-filterbar-clear { grid-column: 2; grid-row: 3; }
+.pc[data-narrow] .pc-date { position: sticky; top: 0; z-index: 1; padding-inline: 8px; }
+.pc[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.pc[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.pc[data-narrow] .pc-nav { grid-column: 1 / -1; grid-row: 2; }
+.pc[data-narrow] .pc-month { flex: 1 1 auto; }
+.pc[data-narrow] .pc-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.pc[data-narrow] .pc-list { padding-inline-end: 0; }
+.pc[data-narrow] .pc-row { grid-template-columns: 44px minmax(0, 1fr) auto auto; padding: 12px 8px; }
+.pc[data-narrow] .pc-rc { flex-direction: column; align-items: flex-end; gap: 2px; }
+.pc[data-narrow] .pc-chev { display: inline; }
+.pc[data-narrow] .pc-day { min-height: 92px; }
+.pc[data-narrow] .pc-insp { padding: 0 0 8px; }
+.pc[data-narrow] .pc-ih { position: static; padding-top: 18px; }
+.pc[data-narrow] .pc-ih .u-insp-meta, .pc[data-narrow] .pc-ih .u-insp-acts { display: none; }
+.pc[data-narrow] .pc-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.pc[data-narrow] .pc-pbar > .pc-pid { font: 600 13px/1 var(--u-mono); }
+.pc[data-narrow] .pc-pbar > :last-child { justify-self: end; }
+.pc[data-narrow] .pc-pbar > :first-child { justify-self: start; }
+.pc[data-narrow] .pc-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
+.pc[data-narrow] .pc-pfoot > .u-btn { flex: 0 0 auto; }
+.pc[data-narrow] .pc-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.pc[data-narrow][data-detail] .pc-top, .pc[data-narrow][data-detail] .pc-slip { display: none; }
+@media (prefers-reduced-motion: no-preference) { .pc-chip, .pc-row, .pc-day { transition: background-color 150ms ease-out, border-color 150ms ease-out; } }
+</style><script>(function () {
+"use strict";
+/* The sample it shows until a source fills its `plan` slot (storage.table@1): sample.json, word for word. */
+var SAMPLE = /*sample:begin*/{"plan":"Spring release","zone":"CET","month":"2027-01","groups":[{"id":"launch-42","title":"Launch 4.2","anchor":"2027-01-19","owner":"R. Okafor"}],"external":[{"id":"EXT-1","title":"Partner embargo lifts","date":"2027-01-19","time":"16:00","source":"Partner agreement","group":"launch-42"}],"stories":[{"id":"PC-01","title":"Year in review","channel":"Blog","locales":["en","fr","de"],"date":"2027-01-05","time":"09:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r4","state":"Approved"},"stage":"Published","owner":"L. Moreau","rights_until":null},{"id":"PC-02","title":"Holiday hours ended","channel":"X","locales":["en"],"date":"2027-01-04","time":"10:00","group":null,"offset":null,"fixed":false,"remote":{"date":"2027-01-04","time":"10:00","state":"Posted"},"proof":{"rev":"r1","state":"Approved"},"stage":"Published","owner":"S. Kaur","rights_until":null},{"id":"PC-03","title":"January product tips","channel":"Newsletter","locales":["en","fr","de"],"date":"2027-01-07","time":"09:00","group":null,"offset":null,"fixed":true,"remote":null,"proof":{"rev":"r3","state":"Approved"},"stage":"Published","owner":"L. Moreau","rights_until":null},{"id":"PC-04","title":"Hiring: support lead","channel":"LinkedIn","locales":["en"],"date":"2027-01-06","time":"16:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Published","owner":"J. Weber","rights_until":null},{"id":"PC-05","title":"Keyboard shortcuts carousel","channel":"Instagram","locales":["en"],"date":"2027-01-08","time":"12:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Ready","owner":"S. Kaur","rights_until":null},{"id":"PC-06","title":"Customer story: Ghent bakery","channel":"Blog","locales":["en","fr"],"date":"2027-01-11","time":"10:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r5","state":"Approved"},"stage":"Ready","owner":"L. Moreau","rights_until":"2027-06-30"},{"id":"PC-07","title":"Launch 4.2 teaser","channel":"Blog","locales":["en","fr","de"],"date":"2027-01-12","time":"09:00","group":"launch-42","offset":-7,"fixed":false,"remote":null,"proof":{"rev":"r3","state":"Approved"},"stage":"Ready","owner":"R. Okafor","rights_until":null},{"id":"PC-08","title":"Office hours livestream","channel":"YouTube","locales":["en"],"date":"2027-01-13","time":"17:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Ready","owner":"M. Ito","rights_until":null},{"id":"PC-09","title":"What is coming in 4.2","channel":"LinkedIn","locales":["en"],"date":"2027-01-15","time":"16:00","group":"launch-42","offset":-4,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Ready","owner":"J. Weber","rights_until":null},{"id":"PC-10","title":"Launch week preview","channel":"Newsletter","locales":["en","fr","de"],"date":"2027-01-14","time":"09:00","group":null,"offset":null,"fixed":true,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Ready","owner":"L. Moreau","rights_until":null},{"id":"PC-11","title":"4.2 walkthrough film","channel":"YouTube","locales":["en"],"date":"2027-01-18","time":"17:00","group":"launch-42","offset":-1,"fixed":false,"remote":null,"proof":{"rev":"r6","state":"Pending"},"stage":"In review","owner":"M. Ito","rights_until":null},{"id":"PC-12","title":"Launch 4.2 announcement","channel":"Blog","locales":["en","fr","de"],"date":"2027-01-19","time":"16:00","group":"launch-42","offset":0,"fixed":false,"remote":null,"proof":{"rev":"r7","state":"Approved"},"stage":"Ready","owner":"R. Okafor","rights_until":null},{"id":"PC-13","title":"Launch thread","channel":"X","locales":["en"],"date":"2027-01-19","time":"16:05","group":"launch-42","offset":0,"fixed":false,"remote":{"date":"2027-01-19","time":"16:05","state":"Scheduled"},"proof":{"rev":"r3","state":"Approved"},"stage":"Scheduled","owner":"S. Kaur","rights_until":null},{"id":"PC-14","title":"Launch post","channel":"LinkedIn","locales":["en","de"],"date":"2027-01-19","time":"16:10","group":"launch-42","offset":0,"fixed":false,"remote":{"date":"2027-01-19","time":"16:10","state":"Scheduled"},"proof":{"rev":"r2","state":"Approved"},"stage":"Scheduled","owner":"J. Weber","rights_until":null},{"id":"PC-15","title":"4.2 is here","channel":"Newsletter","locales":["en","fr","de"],"date":"2027-01-21","time":"09:00","group":"launch-42","offset":2,"fixed":true,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Ready","owner":"L. Moreau","rights_until":null},{"id":"PC-16","title":"Deep dive: offline sync","channel":"Blog","locales":["en"],"date":"2027-01-22","time":"10:00","group":"launch-42","offset":3,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Changes"},"stage":"In review","owner":"R. Okafor","rights_until":null},{"id":"PC-17","title":"Customer story: Rotterdam port","channel":"Blog","locales":["en"],"date":"2027-01-22","time":"14:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r3","state":"Approved"},"stage":"Ready","owner":"L. Moreau","rights_until":"2027-03-31"},{"id":"PC-18","title":"Launch recap reel","channel":"Instagram","locales":["en","fr"],"date":"2027-01-24","time":"12:00","group":"launch-42","offset":5,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Ready","owner":"S. Kaur","rights_until":"2027-01-23"},{"id":"PC-19","title":"Webinar: moving to 4.2","channel":"LinkedIn","locales":["en"],"date":"2027-01-26","time":"16:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"J. Weber","rights_until":null},{"id":"PC-20","title":"Hiring: platform engineers","channel":"LinkedIn","locales":["en"],"date":"2027-01-26","time":"16:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"J. Weber","rights_until":null},{"id":"PC-21","title":"Release notes 4.2.1","channel":"Blog","locales":["en"],"date":"2027-01-27","time":"10:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Pending"},"stage":"Draft","owner":"R. Okafor","rights_until":null},{"id":"PC-22","title":"February preview","channel":"Newsletter","locales":["en","fr","de"],"date":"2027-01-28","time":"09:00","group":null,"offset":null,"fixed":true,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"L. Moreau","rights_until":null},{"id":"PC-23","title":"Community spotlight","channel":"X","locales":["en","fr"],"date":"2027-01-29","time":"11:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"S. Kaur","rights_until":null},{"id":"PC-24","title":"January in numbers","channel":"Instagram","locales":["en"],"date":"2027-01-31","time":"12:00","group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"S. Kaur","rights_until":null},{"id":"PC-25","title":"Pricing page explainer","channel":"Blog","locales":["en","de"],"date":null,"time":null,"group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"R. Okafor","rights_until":null},{"id":"PC-26","title":"Founder Q&A clip","channel":"YouTube","locales":["en"],"date":null,"time":null,"group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"M. Ito","rights_until":null},{"id":"PC-27","title":"Accessibility audit write-up","channel":"Blog","locales":["en"],"date":null,"time":null,"group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r2","state":"Approved"},"stage":"Draft","owner":"L. Moreau","rights_until":null},{"id":"PC-28","title":"Customer story: Lyon clinic","channel":"LinkedIn","locales":["fr"],"date":null,"time":null,"group":null,"offset":null,"fixed":false,"remote":null,"proof":{"rev":"r1","state":"Approved"},"stage":"Draft","owner":"J. Weber","rights_until":"2027-09-30"}],"history":{"PC-12":[{"id":"h1","at":"Dec 09 11:20","title":"Planned for 19 Jan 16:00","detail":"Anchor of Launch 4.2"},{"id":"h2","at":"Dec 14 09:05","title":"Proof r7 approved","detail":"FR and DE variants attached"},{"id":"h3","at":"Dec 18 15:40","title":"Embargo confirmed","detail":"Partner agreement 16:00 CET"}]},"links":{"discussion":"Launch 4.2 plan","outcome":"Spring release live"}}/*sample:end*/;
+var STORIES = SAMPLE.stories.map(function (s) { return Object.assign({}, s, { proof: Object.assign({}, s.proof) }); });
+var GROUPS = SAMPLE.groups.map(function (g) { return Object.assign({}, g); });
+var EXTERNAL = SAMPLE.external.slice();
+var HISTORY = SAMPLE.history || {};
+var ZONE = SAMPLE.zone;
+var STORE_KEY = "publishing_calendar_v1";
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var SOURCE = "Sample plan";
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var MON = MONTHS.map(function (m) { return m.slice(0, 3); });
+var WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+var SHIFTS = [[0, "None"], [1, "+1 day"], [3, "+3 days"], [7, "+1 week"]];
+var TABS = [["all", "All"], ["launch", "Launch"], ["clash", "Clashes"], ["undated", "Undated"], ["proof", "Proofs"]];
+var STAGES = ["Draft", "In review", "Ready"];
+var state = { q: "", tab: "all", sel: "PC-12", day: "2027-01-19", shift: 0, month: SAMPLE.month, view: innerWidth >= 700 ? "month" : "agenda", auto: true, moving: false, log: {} };
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var story = function (id) { return STORIES.filter(function (s) { return s.id === id; })[0] || null; };
+var group = function (id) { return GROUPS.filter(function (g) { return g.id === id; })[0] || null; };
+var groupTitle = function (id) { var g = group(id); return g ? g.title : String(id || ""); };
+var dayOf = function (s) { return typeof s.offset === "number" ? " · day " + (s.offset > 0 ? "+" : "") + s.offset : ""; };
+var esc = function (v) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"); };
+var clip = function (v, most) { v = String(v == null ? "" : v).replace(/\s+/g, " ").trim(); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var clipBlock = function (v, most) { v = String(v == null ? "" : v); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var Z = function () { return ZONE ? " " + ZONE : ""; };
+var live = false, partial = false;
+var DATE_RE = /^\d{4}-\d{2}-\d{2}$/, MONTH_RE = /^\d{4}-\d{2}$/;
+var isDate = function (v) { return typeof v === "string" && DATE_RE.test(v) && !isNaN(Date.parse(v + "T00:00:00Z")) && iso(parse(v)) === v; };
+
+/* ---- dates, in whole days (UTC arithmetic, so a zone never shifts a day) ---- */
+var parse = function (d) { var p = d.split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2]); };
+var iso = function (t) { var d = new Date(t); return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0"); };
+var add = function (d, n) { return iso(parse(d) + n * 86400000); };
+var dow = function (d) { return (new Date(parse(d)).getUTCDay() + 6) % 7; };
+var short = function (d) { var t = new Date(parse(d)); return t.getUTCDate() + " " + MON[t.getUTCMonth()]; };
+var long = function (d) { var t = new Date(parse(d)); return WD[dow(d)] + " " + t.getUTCDate() + " " + MON[t.getUTCMonth()] + " " + t.getUTCFullYear(); };
+var monthName = function (m) { var p = m.split("-"); return MONTHS[+p[1] - 1] + " " + p[0]; };
+var monthAdd = function (m, n) { var p = m.split("-"); var t = new Date(Date.UTC(+p[0], +p[1] - 1 + n, 1)); return t.getUTCFullYear() + "-" + String(t.getUTCMonth() + 1).padStart(2, "0"); };
+
+/* ---- the plan: where each story sits now, or would sit if the launch slipped ---- */
+/* The launch that slips: one group with an anchor, chosen when there are several. */
+var anchored = function () { return GROUPS.filter(function (g) { return g.anchor; }); };
+var slipGroup = function () { var a = anchored(); return a.filter(function (g) { return g.id === state.slipGroup; })[0] || a[0] || null; };
+var moves = function (s) { var g = slipGroup(); return !!(state.shift && g && s.group === g.id && !s.fixed && s.date); };
+var at = function (s, preview) { return preview && moves(s) ? add(s.date, state.shift) : s.date; };
+var dated = function () { return STORIES.filter(function (s) { return s.date; }); };
+var clashesIn = function (preview) {
+  var out = {};
+  var list = dated();
+  list.forEach(function (a, i) {
+    list.slice(i + 1).forEach(function (b) {
+      if (a.channel !== b.channel || at(a, preview) !== at(b, preview)) return;
+      if (!a.locales.some(function (l) { return b.locales.indexOf(l) >= 0; })) return;
+      (out[a.id] = out[a.id] || []).push(b.id); (out[b.id] = out[b.id] || []).push(a.id);
+    });
+  });
+  return out;
+};
+var pairs = function (m) { var out = []; Object.keys(m).forEach(function (a) { m[a].forEach(function (b) { if (a < b) out.push(a + "|" + b); }); }); return out; };
+var issuesOf = function (s, preview) {
+  var out = [];
+  var day = at(s, preview);
+  var c = clashesIn(preview)[s.id] || [];
+  c.forEach(function (id) { var o = story(id); out.push({ k: "Clash", v: o.id + " " + o.title, to: o.id }); });
+  if (day && s.rights_until && day > s.rights_until) out.push({ k: "Rights", v: "Ends " + short(s.rights_until) });
+  if (proofOpen(s)) out.push({ k: "Proof", v: s.proof.rev + " · " + (String(s.proof.state).toLowerCase() === "pending" ? "Pending review" : proofWord(s)) });
+  if (s.badDate) out.push({ k: "Date", v: "Not read · " + clip(s.badDate, 40) });
+  if (s.remote && s.remote.state === "Scheduled" && (s.remote.date !== day || s.remote.time !== s.time)) out.push({ k: "Scheduler", v: "Still " + short(s.remote.date) + " " + s.remote.time });
+  if (preview && state.shift && s.group && s.fixed) { var g = group(s.group); if (g && g.anchor && g === slipGroup() && s.date < add(g.anchor, state.shift)) out.push({ k: "Fixed slot", v: "Stays " + short(s.date) + " · before launch" }); }
+  return out;
+};
+var proofOpen = function (s) { var st = String(s.proof.state || "").toLowerCase(); return !!st && st !== "approved" && st !== "not tracked"; };
+var proofWord = function (s) { return String(s.proof.state).toLowerCase() === "changes" ? "Changes requested" : s.proof.state; };
+var inTab = function (s, t) {
+  return t === "all" || (t === "launch" && !!s.group) || (t === "clash" && !!clashesIn(!!state.shift)[s.id]) || (t === "undated" && !s.date) || (t === "proof" && proofOpen(s));
+};
+var count = function (t) { return STORIES.filter(function (s) { return inTab(s, t); }).length; };
+var matches = function (s) { var q = state.q.trim().toLowerCase(); return inTab(s, state.tab) && (!q || (s.id + " " + s.title + " " + s.channel + " " + s.locales.join(" ") + " " + s.owner).toLowerCase().indexOf(q) >= 0); };
+var byTime = function (a, b) { var x = at(a, true) || "9", y = at(b, true) || "9"; if (x !== y) return x < y ? -1 : 1; var p = String(a.time || ""), q = String(b.time || ""); return p === q ? 0 : p < q ? -1 : 1; };
+var slip = function () {
+  var g = slipGroup();
+  var members = STORIES.filter(function (s) { return s.group === g.id && s.date; });
+  var base = clashesIn(false), next = clashesIn(true);
+  return {
+    g: g,
+    move: members.filter(function (s) { return !s.fixed; }).length,
+    fixed: members.filter(function (s) { return s.fixed; }).length,
+    sched: members.filter(function (s) { return !s.fixed && s.remote && s.remote.state === "Scheduled"; }).length,
+    clash: pairs(next).filter(function (k) { return pairs(base).indexOf(k) < 0; }).length,
+    rights: members.filter(function (s) { return !s.fixed && s.rights_until && add(s.date, state.shift) > s.rights_until && !(s.date > s.rights_until); }).length,
+    ext: EXTERNAL.filter(function (x) { return x.group === g.id; }),
+  };
+};
+
+
+
+
+/* What was done here is kept with its real time (ISO) and shown as "Dec 21 19:52": twenty an item, newest kept. */
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+var shortAt = function (at) { var t = Date.parse(at); if (isNaN(t)) return String(at || ""); var d = new Date(t); return MON[d.getMonth()] + " " + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var LOG_EACH = 20, STORE_MOST = 48 * 1024;
+var historyOf = function (s) {
+  return (live ? [] : (HISTORY[s.id] || [])).concat((state.log[s.id] || []).map(function (e) { return { id: e.id, at: shortAt(e.at), title: e.title, detail: e.detail }; }));
+};
+var log = function (s, title, detail) {
+  var list = (state.log[s.id] = state.log[s.id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(16).slice(2, 6), at: new Date().toISOString(), title: String(title).slice(0, 160), detail: String(detail || "").slice(0, 160) });
+  if (list.length > LOG_EACH) list.splice(0, list.length - LOG_EACH);
+};
+/* The sample's own edits stay in the View's store; a connected plan is kept at its source and never overwritten from here. */
+var save = function () {
+  if (live) return;
+  var plan = {};
+  STORIES.forEach(function (s) { plan[s.id] = { date: s.date, time: s.time, stage: s.stage }; });
+  var v = { plan: plan, anchors: GROUPS.map(function (g) { return [g.id, g.anchor]; }), log: state.log };
+  while (JSON.stringify(v).length > STORE_MOST) { var k = Object.keys(state.log).filter(function (x) { return state.log[x].length; })[0]; if (!k) break; state.log[k].shift(); }
+  try { Promise.resolve(pill.store.set(STORE_KEY, v, { scope: "member" })).catch(function () {}); } catch (e) {}
+};
+/* Each write its own idempotency key: the bridge answers a repeated key with its first answer. */
+/* Refusals said in words, never raw codes. */
+var CODE_WORDS = { denied: "No access", invalid: "Not accepted", unsupported: "Not supported", unavailable: "Source unavailable", confirmation_required: "Needs confirmation", rate_limited: "Source busy", timeout: "No answer" };
+var say = function (t) { try { Promise.resolve(pill.toast(clip(t, 200))).catch(function () {}); } catch (e) {} };
+var sleepMs = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+/* Writes to one slot go one at a time (the bridge takes one write a slot at once). A busy answer waits and sends the
+   same write again (its key unchanged), three times at most; any other refusal stops the run there. */
+var writeSeq = function (slot, writes) {
+  var taken = [];
+  var next = function (i) {
+    if (i >= writes.length) return Promise.resolve({ ok: true, taken: taken });
+    var w = writes[i]; w.key = w.key || writeKey();
+    var send = function (tries) {
+      return Promise.resolve(pill.contract.call(slot, "patch", w.input, { key: w.key, expectedRev: w.rev || "0" })).catch(function () { return { ok: false, code: "unavailable" }; }).then(function (res) {
+        if (res && res.ok) { taken.push(res); return next(i + 1); }
+        if (res && res.code === "rate_limited" && tries < 3) return sleepMs(Math.max(50, Number(res.retryAfterMs) || 250)).then(function () { return send(tries + 1); });
+        return { ok: false, taken: taken, code: (res && res.code) || "unavailable" };
+      });
+    };
+    return send(0);
+  };
+  return next(0);
+};
+/* A run of writes, said: all taken runs `done`; else how many landed and why it stopped, then a fresh read. */
+var landed = function (r, n, done) {
+  if (r.ok) { done(r.taken); return; }
+  var part = n > 1 && r.taken.length ? r.taken.length + " of " + n + " saved · " : "";
+  if (r.code === "unknown_outcome") say(part + "May have saved · reloading");
+  else if (r.code === "conflict") say(part + "Changed elsewhere · reloading");
+  else say((part || "Not saved · ") + (CODE_WORDS[r.code] || "Not saved"));
+  reload();
+};
+/* Live once the source answers with rows, and live from then on: a failed, slow or throttled read keeps what it shows
+   (never the sample) and is tried again after 0.5, 1, 2, 4 and 8 s, honouring the source's own wait. One read at a
+   time; asked again meanwhile, one more runs after. */
+var reading = false, again = false, fails = 0, retryTimer = null, readTurn = 0;
+var BACKOFF = [500, 1000, 2000, 4000, 8000], READ_MS = 15000;
+var failOf = function (res) { return { failed: true, wait: res && res.code === "rate_limited" ? Number(res.retryAfterMs) || 0 : 0 }; };
+var reload = function () {
+  if (!pill.contract || !pill.contract.call) return;
+  if (reading) { again = true; return; }
+  reading = true;
+  var finish = function (r) {
+    reading = false;
+    if (r && r.failed) { if (fails < BACKOFF.length) { var ms = Math.max(BACKOFF[fails], Number(r.wait) || 0); fails++; clearTimeout(retryTimer); retryTimer = setTimeout(reload, ms); } }
+    else fails = 0;
+    if (again) { again = false; reload(); }
+  };
+  new Promise(function (res) {
+    var t = setTimeout(function () { res({ failed: true }); }, READ_MS);
+    // Its turn: a read that times out and answers late, after a newer one began, is dropped (newest wins).
+    var mine = ++readTurn;
+    Promise.resolve(readSource(mine)).then(function (v) { clearTimeout(t); res(v || {}); }, function () { clearTimeout(t); res({ failed: true }); });
+  }).then(finish);
+};
+var writeKey = function () { var b = new Uint8Array(12); crypto.getRandomValues(b); return "w" + Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join(""); };
+/* One change to the plan: in the sample, here alone; from a source, each row written at the revision it was read at,
+   and only once every write is taken is it shown, logged and said. A lost answer may have landed: read again, never "failed". */
+var commit = function (changes, done) {
+  if (!changes.length) return;
+  if (!live) { changes.forEach(function (c) { Object.assign(c.s, c.set); }); done(); return; }
+  writeSeq("plan", changes.map(function (c) { return { input: { id: c.s.id, cells: c.cells }, rev: c.s.rev || "0" }; })).then(function (r) {
+    landed(r, changes.length, function (taken) { changes.forEach(function (c, i) { Object.assign(c.s, c.set); if (taken[i] && taken[i].rev) c.s.rev = taken[i].rev; }); done(); });
+  });
+};
+/* ---- summary strip ---- */
+var kpis = document.getElementById("pc-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", STORIES.length, "Stories"], ["undated", count("undated"), "Undated"], ["clash", count("clash"), "In clashes"], ["proof", count("proof"), "Proofs open"]].forEach(function (k) {
+    var b = el("button", "pc-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+
+/* ---- the launch slip: choose a shift, read what it would move ---- */
+var slipEl = document.getElementById("pc-slip");
+var drawSlip = function () {
+  slipEl.textContent = "";
+  var g = slipGroup(); if (!g) { slipEl.setAttribute("hidden", ""); return; }
+  slipEl.removeAttribute("hidden");
+  var choices = anchored();
+  var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "If " + g.title + " slips");
+  SHIFTS.forEach(function (o) {
+    var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.shift === o[0]));
+    b.addEventListener("click", function () { state.shift = o[0]; redraw(); });
+    seg.append(b);
+  });
+  var label = choices.length > 1 ? button(clip(g.title, 60) + " \u25be", "quiet pc-slip-pick", function () { pickGroup(); }) : el("span", "pc-slip-k", "If " + g.title + " slips");
+  if (choices.length > 1) { label.setAttribute("aria-label", "Launch that slips: " + g.title); slipEl.append(el("span", "pc-slip-k", "If")); }
+  slipEl.append(label, el("span", "pc-slip-a", "Launch " + short(g.anchor) + (ZONE ? " · " + ZONE : "")), seg);
+  if (!state.shift) return;
+  var r = slip();
+  var out = el("div", "pc-slip-out"); out.setAttribute("aria-live", "polite");
+  var fact = function (n, label, warn) { var w = el("span"); if (warn && n) w.setAttribute("data-warn", ""); var b = el("b", null, String(n)); w.append(b, document.createTextNode(" " + label)); out.append(w); };
+  fact(r.move, "move"); fact(r.fixed, r.fixed === 1 ? "fixed slot stays" : "fixed slots stay"); fact(r.sched, r.sched === 1 ? "scheduler date to review" : "scheduler dates to review"); fact(r.clash, r.clash === 1 ? "new clash" : "new clashes", true);
+  if (r.rights) fact(r.rights, "rights end first", true);
+  r.ext.forEach(function (x) { out.append(el("span", null, x.title + " · " + short(x.date) + " " + x.time + " · stays")); });
+  var go = el("div", "pc-slip-go");
+  go.append(button("Discuss", "quiet", function () { discussSlip(); }, "message"), button("Apply to plan", "soft", function () { applySlip(); }));
+  slipEl.append(out, go);
+};
+var pickGroup = function () {
+  var groups = anchored().slice(0, 200);
+  Promise.resolve(pill.select({ title: "Which launch slips?", options: groups.map(function (g, i) { return { id: "g" + i, label: clip(g.title + " · " + short(g.anchor), 200) }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var g = /^g\d+$/.test(String(id)) ? groups[+String(id).slice(1)] : null;
+    if (!g) return;
+    state.slipGroup = g.id; redraw();
+  }).catch(function () {});
+};
+var applySlip = function () {
+  var r = slip(), n = state.shift;
+  Promise.resolve(pill.confirm({ title: clip("Shift " + r.g.title + " by " + word(n, "day", "days") + "?", 120), body: word(r.move, "story moves", "stories move") + " in this plan. Fixed slots and scheduled posts stay where they are.", confirm: "Shift plan" })).then(function (ok) {
+    if (!ok) return;
+    var changes = STORIES.filter(function (s) { return moves(s); }).map(function (s) { var to = add(s.date, n); return { s: s, from: s.date, set: { date: to }, cells: { date: to } }; });
+    commit(changes, function () {
+      changes.forEach(function (c) { log(c.s, "Moved with " + r.g.title, short(c.from) + " \u2192 " + short(c.set.date)); });
+      r.g.anchor = add(r.g.anchor, n);
+      state.shift = 0; save(); redraw(); say(r.g.title + " · " + word(changes.length, "story", "stories") + " moved");
+    });
+  }).catch(function () {});
+};
+/* ---- the calendar pane ---- */
+var body = document.getElementById("pc-body");
+var nav = document.getElementById("pc-nav");
+var drawNav = function () {
+  nav.textContent = "";
+  var prev = button("\u2039", "quiet", function () { state.month = monthAdd(state.month, -1); drawBody(); drawNav(); }); prev.setAttribute("aria-label", "Previous month");
+  var next = button("\u203a", "quiet", function () { state.month = monthAdd(state.month, 1); drawBody(); drawNav(); }); next.setAttribute("aria-label", "Next month");
+  nav.append(prev, el("span", "pc-month", monthName(state.month)), next);
+  if (innerWidth >= 700) {
+    var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Layout");
+    [["month", "Month"], ["agenda", "Agenda"]].forEach(function (v) {
+      var b = el("button", null, v[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.view === v[0]));
+      b.addEventListener("click", function () { state.view = v[0]; state.auto = false; drawBody(); drawNav(); });
+      seg.append(b);
+    });
+    nav.append(seg);
+  }
+};
+var chip = function (s, day, ghost) {
+  var b = el("button", "pc-chip"); b.type = "button";
+  b.setAttribute("data-id", s.id);
+  b.append(el("span", "pc-ct", s.time || ""), el("span", "pc-cl", s.title));
+  b.title = (s.time ? s.time + " " : "") + s.title + " · " + s.channel + (!ghost && clashesIn(!!state.shift)[s.id] ? " · Clash" : "");
+  if (ghost) { b.setAttribute("data-ghost", ""); b.setAttribute("aria-label", s.id + " " + s.title + " was here"); }
+  else {
+    if (s.group) b.setAttribute("data-group", "");
+    if (clashesIn(!!state.shift)[s.id]) b.setAttribute("data-clash", "");
+    if (moves(s)) b.setAttribute("data-moved", "");
+    b.setAttribute("aria-pressed", String(s.id === state.sel));
+    b.setAttribute("aria-label", s.id + " " + s.title + " · " + s.channel + " · " + short(day) + " " + (s.time || "") + (moves(s) ? " · moves" : "") + (b.hasAttribute("data-clash") ? " · clash" : ""));
+  }
+  if (!matches(s)) b.setAttribute("data-dim", "");
+  b.addEventListener("click", function (e) { e.stopPropagation(); select(s.id, true); });
+  return b;
+};
+var thisMonth = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1); };
+var drawMonth = function () {
+  if (!MONTH_RE.test(String(state.month)) || isNaN(parse(state.month + "-01"))) state.month = thisMonth();
+  var first = state.month + "-01";
+  var start = add(first, -dow(first));
+  var last = add(monthAdd(state.month, 1) + "-01", -1);
+  var end = add(last, 6 - dow(last));
+  var grid = el("div", "pc-grid"); grid.setAttribute("role", "grid"); grid.setAttribute("aria-label", monthName(state.month));
+  var hr = el("div", "pc-gr"); hr.setAttribute("role", "row");
+  WD.forEach(function (w) { var h = el("div", "pc-wd", w); h.setAttribute("role", "columnheader"); hr.append(h); });
+  grid.append(hr);
+  var stop = state.day && state.day >= start && state.day <= end ? state.day : first;
+  var week = null, now = new Date(), today = now.getFullYear() + "-" + pad2(now.getMonth() + 1) + "-" + pad2(now.getDate());
+  /* Six weeks at most: a month never needs more, and a bad date can never make it more. */
+  for (var d = start, n = 0; d <= end && n < 42; d = add(d, 1), n++) {
+    (function (day) {
+      if (dow(day) === 0) { week = el("div", "pc-gr"); week.setAttribute("role", "row"); grid.append(week); }
+      var cell = el("div", "pc-day"); cell.setAttribute("role", "gridcell"); cell.tabIndex = day === stop ? 0 : -1;
+      cell.setAttribute("data-day", day); cell.setAttribute("aria-selected", String(day === state.day && !state.sel));
+      cell.setAttribute("aria-label", long(day));
+      if (dow(day) >= 5) cell.setAttribute("data-weekend", "");
+      if (day.slice(0, 7) !== state.month) cell.setAttribute("data-out", "");
+      if (day === today) cell.setAttribute("data-today", "");
+      var head = el("div", "pc-dh"); head.append(el("span", "pc-dn", String(+day.slice(8))));
+      // The launch itself stands on its day; while a slip is previewed, on the day it would move to, the old one struck.
+      GROUPS.forEach(function (g) {
+        if (!g.anchor) return;
+        var to = state.shift && g === slipGroup() ? add(g.anchor, state.shift) : g.anchor;
+        if (day !== to && day !== g.anchor) return;
+        var a = el("span", "pc-anchor", "Launch"); a.title = g.title; if (day !== to) a.setAttribute("data-ghost", ""); head.append(a);
+      });
+      cell.append(head);
+      EXTERNAL.filter(function (x) { return x.date === day; }).forEach(function (x) { var e = el("div", "pc-ext"); e.append(icon("clock"), el("span", "pc-ct", x.time), el("span", "pc-ext-t", x.title)); e.title = x.time + " " + x.title + " · " + x.source; cell.append(e); });
+      var here = STORIES.filter(function (s) { return at(s, true) === day; }).sort(byTime);
+      var ghosts = state.shift ? STORIES.filter(function (s) { return moves(s) && s.date === day; }) : [];
+      var all = here.map(function (s) { return [s, false]; }).concat(ghosts.map(function (s) { return [s, true]; }));
+      var room = state.shift ? 5 : 4;
+      all.slice(0, all.length > room ? room - 1 : room).forEach(function (p) { cell.append(chip(p[0], day, p[1])); });
+      if (all.length > room) { var m = el("button", "pc-more", "+" + (all.length - room + 1) + " more"); m.type = "button"; m.addEventListener("click", function (e) { e.stopPropagation(); selectDay(day); }); cell.append(m); }
+      cell.addEventListener("click", function () { selectDay(day); });
+      cell.addEventListener("keydown", function (e) {
+        if (e.target !== cell) return;
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectDay(day); return; }
+        var by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+        if (!by) return;
+        e.preventDefault(); moveFocus(add(day, by));
+      });
+      week.append(cell);
+    })(d);
+  }
+  body.append(grid);
+  drawTray();
+};
+var moveFocus = function (day) {
+  state.day = day;
+  if (day.slice(0, 7) !== state.month) { state.month = day.slice(0, 7); drawNav(); drawBody(); }
+  var cell = body.querySelector('.pc-day[data-day="' + day + '"]');
+  if (!cell) return;
+  body.querySelectorAll(".pc-day").forEach(function (c) { c.tabIndex = c === cell ? 0 : -1; });
+  cell.focus();
+};
+var rowOf = function (s) {
+  var li = el("li", "pc-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", s.id);
+  li.setAttribute("aria-selected", String(s.id === state.sel)); li.tabIndex = s.id === state.sel ? 0 : -1;
+  var meta = el("span", "pc-rs");
+  meta.append(el("span", null, s.channel), el("span", "u-mono", s.locales.join(" ").toUpperCase()), el("span", null, s.stage));
+  if (s.badDate) meta.append(el("span", null, "Date not read"));
+  if (moves(s)) meta.append(el("span", null, "Moves from " + short(s.date)));
+  var main = el("div", "pc-rm"); main.append(el("span", "pc-rt", s.title), meta);
+  var side = el("div", "pc-rc");
+  var iss = issuesOf(s, !!state.shift)[0];
+  if (iss) { var t = el("span", "pc-tok", iss.k); t.setAttribute("data-tok", iss.k.split(" ")[0]); side.append(t); }
+  else if (s.fixed) side.append(el("span", "pc-tok", "Fixed slot"));
+  li.append(el("span", "pc-rt-time", s.time || "\u2014"), main, side, el("span", "pc-chev", "\u203a"));
+  li.addEventListener("click", function () { select(s.id, true); });
+  return li;
+};
+var drawTray = function () {
+  var un = STORIES.filter(function (s) { return !s.date; });
+  if (!un.length) return;
+  var tray = el("section", "pc-tray"); tray.setAttribute("aria-label", "Undated");
+  var h = el("div", "pc-tray-h"); h.append(el("b", null, "Undated"), el("span", "u-num", String(un.length)));
+  var ul = el("ul", "pc-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Undated stories");
+  un.forEach(function (s) { var r = rowOf(s); if (!matches(s)) r.setAttribute("data-dim", ""); ul.append(r); });
+  tray.append(h, ul); body.append(tray);
+};
+var drawAgenda = function () {
+  var list = STORIES.filter(function (s) { return matches(s) && (!at(s, true) || at(s, true).slice(0, 7) === state.month); }).sort(byTime);
+  var wrap = el("div", "pc-agenda");
+  if (!list.length) { wrap.append(el("p", "pc-none", "No stories match")); body.append(wrap); return; }
+  var by = {};
+  list.forEach(function (s) { var k = at(s, true) || "undated"; (by[k] = by[k] || []).push(s); });
+  Object.keys(by).sort(function (a, b) { return a === "undated" ? 1 : b === "undated" ? -1 : a < b ? -1 : 1; }).forEach(function (k) {
+    var h = el("div", "pc-date");
+    if (k === "undated") h.append(el("b", null, "Undated"), el("span", "u-num", String(by[k].length)));
+    else { h.append(el("b", null, short(k)), el("span", null, WD[dow(k)])); EXTERNAL.filter(function (x) { return x.date === k; }).forEach(function (x) { h.append(el("span", null, x.time + " " + x.title)); }); }
+    var ul = el("ul", "pc-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", k === "undated" ? "Undated stories" : long(k));
+    by[k].forEach(function (s) { ul.append(rowOf(s)); });
+    wrap.append(h, ul);
+  });
+  body.append(wrap);
+};
+var drawBody = function () { body.textContent = ""; if (state.view === "month" && state.tab !== "undated") drawMonth(); else drawAgenda(); };
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("pc-insp");
+var section = function (label, extra) {
+  var sec = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(extra);
+  sec.append(h); return sec;
+};
+var plannedOf = function (s) { return s.date ? long(s.date) + (s.time ? " · " + s.time + Z() : "") : "Undated"; };
+var discuss = function (s) {
+  var iss = issuesOf(s, false);
+  var g = s.group ? group(s.group) : null;
+  var facts = [["Planned", plannedOf(s)], ["Channel", s.channel], ["Locales", s.locales.join(" ").toUpperCase()], ["Proof", s.proof.rev + " " + s.proof.state], ["Stage", s.stage], ["Owner", s.owner]];
+  if (g) facts.push(["Group", g.title + dayOf(s) + (s.fixed ? " · fixed slot" : "")]);
+  if (s.remote) facts.push(["Scheduler", short(s.remote.date) + " " + s.remote.time + " · " + s.remote.state]);
+  iss.forEach(function (i) { facts.push([i.k, i.v]); });
+  var brief = {
+    title: clip(s.id + " " + s.title, 120), subject: clip(s.id + " · " + s.title, 120), kind: "Story",
+    facts: facts.filter(function (f) { return clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; }),
+    instruction: clipBlock(iss.length
+      ? "Help me settle " + s.id + " in the publishing plan: " + iss.map(function (i) { return i.k.toLowerCase() + " (" + i.v + ")"; }).join(", ") + ". Suggest a date that keeps its linked posts in order. Draft an Ask for anything that changes a scheduled post; change nothing outside Pill."
+      : "Help me check " + s.id + " before it goes out: proof " + s.proof.rev + ", " + s.locales.length + " locale variants on " + s.channel + ". Flag anything that would block it.", 1000),
+    prompt: clip("Anything to add about " + s.id + "?", 200),
+  };
+  try { Promise.resolve(pill.discuss(brief)).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var discussSlip = function () {
+  var r = slip();
+  // Each move is named in the instruction the member reads, as many as fit; the rest are counted, never left out unsaid.
+  var moved = STORIES.filter(function (s) { return moves(s); }).map(function (s) { return clip(s.id, 40) + " " + short(s.date) + " \u2192 " + short(add(s.date, state.shift)); });
+  var ask = "If " + clip(r.g.title, 120) + " slips by " + word(state.shift, "day", "days") + ", check what moves, which fixed slots and scheduled posts need a decision, and how to resolve the new clashes. Draft an Ask for any external reschedule. Schedule nothing.";
+  var named = [];
+  moved.every(function (m) { if ((ask + "\n\nMoves: " + named.concat(m).join(", ")).length > 960) return false; named.push(m); return true; });
+  if (named.length) ask += "\n\nMoves: " + named.join(", ") + (named.length < moved.length ? " and " + (moved.length - named.length) + " more" : "") + ".";
+  var facts = [["Launch", short(r.g.anchor) + " \u2192 " + short(add(r.g.anchor, state.shift))], ["Moving", String(r.move)], ["Fixed slots", String(r.fixed)], ["Scheduler review", String(r.sched)], ["New clashes", String(r.clash)]].concat(r.ext.map(function (x) { return [x.title, short(x.date) + " " + x.time + " · stays"]; }));
+  var brief = {
+    title: clip(r.g.title + " slips " + word(state.shift, "day", "days"), 120), subject: clip(r.g.title + " · shift " + word(state.shift, "day", "days"), 120), kind: "Plan change",
+    facts: facts.filter(function (f) { return clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; }),
+    instruction: clipBlock(ask, 1000),
+    prompt: clip("Anything to add about the slip?", 200),
+  };
+  try { Promise.resolve(pill.discuss(brief)).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var setStage = function (s) {
+  Promise.resolve(pill.menu(STAGES.map(function (x) { return { id: x, label: x, disabled: s.stage === x || s.stage === "Scheduled" || s.stage === "Published" }; }))).then(function (id) {
+    if (!id) return;
+    commit([{ s: s, set: { stage: id }, cells: { stage: id } }], function () { log(s, "Stage set to " + id); save(); redraw(); say(s.id + " · " + id); });
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  var head = ["ID", "Story", "Channel", "Locales", "Date", "Time", "Zone", "Group", "Fixed", "Stage", "Proof", "Owner", "Scheduler"];
+  var out = rows.map(function (s) { return [s.id, s.title, s.channel, s.locales.join(" "), s.date || "", s.time || "", ZONE, s.group ? groupTitle(s.group) : "", s.fixed ? "yes" : "", s.stage, s.proof.rev + " " + s.proof.state, s.owner, s.remote ? s.remote.date + " " + s.remote.time + " " + s.remote.state : ""]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(out) })).catch(function () {});
+};
+var summary = function (s) { return s.id + " · " + s.title + " · " + s.channel + " · " + s.locales.join(" ").toUpperCase() + " · " + plannedOf(s) + " · proof " + s.proof.rev + " " + s.proof.state + " · " + s.owner; };
+var moreMenu = function (s) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export story CSV" }, { id: "undate", label: "Move to undated", disabled: !s.date || !!s.remote }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(summary(s))).then(function (ok) { say(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([s], s.id.toLowerCase() + ".csv");
+    else if (id === "undate") { var from = s.date; commit([{ s: s, set: { date: null, time: null }, cells: { date: null, time: null } }], function () { log(s, "Moved to undated", short(from)); save(); redraw(); }); }
+  }).catch(function () {});
+};
+var moveTo = function (s, date, time) {
+  var go = function (all) {
+    var n = s.date ? Math.round((parse(date) - parse(s.date)) / 86400000) : 0;
+    var g = s.group ? group(s.group) : null;
+    var list = all ? STORIES.filter(function (x) { return x.group === s.group && x.date && !x.fixed; }) : [s];
+    var changes = list.map(function (x) { var to = x === s ? date : add(x.date, n); var t = x === s ? (time || x.time || "09:00") : x.time; return { s: x, from: x.date, set: { date: to, time: t }, cells: { date: to, time: t } }; });
+    commit(changes, function () {
+      changes.forEach(function (c) { log(c.s, all && g ? "Moved with " + g.title : "Moved", (c.from ? short(c.from) : "Undated") + " \u2192 " + short(c.set.date)); });
+      if (all && g && g.anchor) g.anchor = add(g.anchor, n);
+      state.moving = false; save(); redraw(); say(all ? word(changes.length, "story", "stories") + " moved" : s.id + " · " + short(date));
+    });
+  };
+  var g0 = s.group ? group(s.group) : null;
+  if (!g0 || !g0.anchor || !s.date || s.fixed || typeof s.offset !== "number") return go(false);
+  Promise.resolve(pill.menu([{ id: "one", label: clip("Move " + s.id + " only", 80) }, { id: "all", label: clip("Move " + g0.title + " and keep offsets", 80) }])).then(function (id) { if (id) go(id === "all"); }).catch(function () {});
+};
+var drawStory = function (s) {
+  var preview = !!state.shift;
+  var day = at(s, preview);
+  var bar = el("div", "pc-pbar");
+  bar.append(button("\u2039 All stories", "quiet", function () { back(); }), el("span", "pc-pid", s.id), button("\u22ef", "quiet pc-more-b", function () { moreMenu(s); }));
+  bar.lastChild.setAttribute("aria-label", "More for " + s.id);
+  var head = el("header", "u-insp-head pc-ih");
+  var meta = el("div", "u-insp-meta");
+  meta.append(el("span", null, s.id), el("span", null, s.channel), el("span", null, s.locales.join(" ").toUpperCase()));
+  var more = button("\u22ef", "quiet pc-more-b", function () { moreMenu(s); }); more.setAttribute("aria-label", "More for " + s.id); meta.append(more);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(s); }, "message"), button("Move", "quiet", function () { state.moving = !state.moving; drawInsp(); }, "calendar"), button("Stage \u25be", "quiet", function () { setStage(s); }));
+  head.append(meta, el("h2", "u-insp-title", s.title), acts);
+  insp.append(bar, head);
+  if (state.moving) {
+    var ms = section("Move in this plan");
+    var f = el("div", "pc-move");
+    var d = el("input", "u-input"); d.type = "date"; d.value = s.date || state.month + "-15"; d.setAttribute("aria-label", "Date");
+    var t = el("input", "u-input"); t.type = "time"; t.value = s.time || "09:00"; t.setAttribute("aria-label", ZONE ? "Time, " + ZONE : "Time");
+    f.append(d, t);
+    var fa = el("div", "pc-move-a");
+    fa.append(button("Move", "soft", function () { if (d.value) moveTo(s, d.value, t.value); }), button("Cancel", "quiet", function () { state.moving = false; drawInsp(); }));
+    ms.append(f, fa); insp.append(ms);
+  }
+  var iss = issuesOf(s, preview);
+  if (preview && moves(s)) iss.unshift({ k: "Preview", v: short(s.date) + " \u2192 " + short(day) });
+  if (iss.length) {
+    var is = el("section", "u-insp-sec");
+    var box = el("div", "pc-issues");
+    var ih = el("div", "pc-issues-h"); ih.append(el("span", null, "Needs review"), el("span", null, preview ? "With the slip" : word(iss.length, "item", "items")));
+    var dl = el("dl", "pc-iss");
+    iss.forEach(function (i) { var w = el("div"); var k = el("dt", null, i.k); if (i.k === "Clash" || i.k.slice(0, 6) === "Rights") k.setAttribute("data-fault", ""); w.append(k, el("dd", null, i.v)); dl.append(w); });
+    box.append(ih, dl);
+    var clash = iss.filter(function (i) { return i.to; })[0];
+    if (clash) { var ia = el("div", "pc-iss-a"); ia.append(button("Open " + clash.to, "quiet", function () { select(clash.to, true); }), button("Move " + s.id, "quiet", function () { state.moving = true; drawInsp(); })); box.append(ia); }
+    is.append(box); insp.append(is);
+  }
+  var linked = s.group ? [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].filter(function (l) { return l[3]; }) : [];
+  if (linked.length) {
+    var ls = section("Linked in Pill");
+    var rows = el("div", "u-insp-links");
+    linked.forEach(function (l) {
+      var c = el("button", "u-insp-link"); c.type = "button";
+      c.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+      c.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+      rows.append(c);
+    });
+    ls.append(rows); insp.append(ls);
+  }
+  var g = s.group ? group(s.group) : null;
+  var fs = section("Details");
+  var facts = el("dl", "u-insp-kv");
+  [["Planned", day ? short(day) + (s.time ? " · " + s.time + Z() : "") : "Undated"], ["Stage", s.stage], ["Group", g ? g.title + dayOf(s) : "\u2014"], ["Slot", s.fixed ? "Fixed" : "Flexible"], ["Proof", s.proof.state === "Not tracked" ? "\u2014" : s.proof.rev + " · " + proofWord(s)], ["Owner", s.owner], ["Scheduler", s.remote ? short(s.remote.date) + " " + s.remote.time + " · " + s.remote.state : "\u2014"], ["Rights until", s.rights_until ? short(s.rights_until) : "\u2014"]].forEach(function (x) { var w = el("div"); w.append(el("dt", null, x[0]), el("dd", null, x[1])); facts.append(w); });
+  fs.append(facts); insp.append(fs);
+  var vs = section("Variants", el("span", "u-insp-lab", word(s.locales.length, "locale", "locales")));
+  var vl = el("div", "pc-var");
+  s.locales.forEach(function (l) { var r = el("div", "pc-var-r"); r.append(el("span", null, l.toUpperCase()), el("span", null, s.channel + (s.time ? " · " + s.time + Z() : "")), el("span", null, s.proof.rev)); vl.append(r); });
+  vs.append(vl); insp.append(vs);
+  var hs = section("History");
+  var events = historyOf(s);
+  if (events.length) { var tl = el("div"); hs.append(tl); pill.ui.timeline(tl, { label: "History of " + s.id, events: events }); }
+  else hs.append(el("p", "pc-none", "No changes yet"));
+  insp.append(hs);
+  var foot = el("div", "u-actionbar pc-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(s); }, "message"), button("Move", "quiet", function () { state.moving = !state.moving; drawInsp(); }), button("Stage \u25be", "quiet", function () { setStage(s); }));
+  insp.append(foot);
+};
+var drawDay = function (day) {
+  var bar = el("div", "pc-pbar");
+  bar.append(button("\u2039 Calendar", "quiet", function () { back(); }), el("span", "pc-pid", short(day)), el("span"));
+  var head = el("header", "u-insp-head pc-ih");
+  var meta = el("div", "u-insp-meta"); meta.append(el("span", null, WD[dow(day)])); if (ZONE) meta.append(el("span", null, ZONE));
+  head.append(meta, el("h2", "u-insp-title", long(day)));
+  insp.append(bar, head);
+  var here = STORIES.filter(function (s) { return at(s, true) === day; }).sort(byTime);
+  var sec = section("Stories", el("span", "u-insp-lab u-num", String(here.length)));
+  if (!here.length) sec.append(el("p", "pc-none", "Nothing planned"));
+  var l = el("div", "u-insp-links");
+  here.forEach(function (s) { var c = el("button", "u-insp-link"); c.type = "button"; c.append(el("span", "u-mono", s.time || ""), el("span", null, s.title), el("span", null, "\u203a")); c.addEventListener("click", function () { select(s.id, true); }); l.append(c); });
+  sec.append(l); insp.append(sec);
+  var ext = EXTERNAL.filter(function (x) { return x.date === day; });
+  if (ext.length) {
+    var es = section("Confirmed outside Pill");
+    var kv = el("dl", "u-insp-kv");
+    ext.forEach(function (x) { var w = el("div"); w.append(el("dt", null, x.source), el("dd", null, x.time + " " + x.title)); kv.append(w); });
+    es.append(kv); insp.append(es);
+  }
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var s = state.sel ? story(state.sel) : null;
+  if (s) drawStory(s);
+  else if (state.day) drawDay(state.day);
+  else insp.append(el("p", "pc-none", "Pick a story or a day"));
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("pc");
+var splitEl = document.getElementById("pc-split");
+var split = pill.ui.splitPane(splitEl, { label: "Publishing calendar", detail: innerWidth < 1200 ? 360 : 400, min: 320, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", markNarrow);
+var listPane = document.getElementById("pc-list");
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var r = (state.sel ? listPane.querySelector('[data-id="' + esc(state.sel) + '"]') : null); if (r) r.focus(); };
+var mark = function () { listPane.querySelectorAll("[data-id]").forEach(function (x) { var on = x.getAttribute("data-id") === state.sel; if (x.classList.contains("pc-row")) { x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; } else if (!x.hasAttribute("data-ghost")) x.setAttribute("aria-pressed", String(on)); }); listPane.querySelectorAll(".pc-day").forEach(function (c) { c.setAttribute("aria-selected", String(!state.sel && c.getAttribute("data-day") === state.day)); }); };
+var openDetail = function () { if (narrow()) { page.setAttribute("data-detail", ""); split.show("detail"); } };
+var select = function (id, openIt) { state.sel = id; state.moving = false; var s = story(id); if (s && at(s, true)) state.day = at(s, true); mark(); drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 }); if (openIt) openDetail(); };
+var selectDay = function (day) { state.sel = null; state.day = day; state.moving = false; mark(); drawInsp(); openDetail(); };
+var bar = pill.ui.filterBar(document.getElementById("pc-filter"), {
+  label: "Stories", placeholder: "Search stories", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); }
+});
+document.getElementById("pc-filter").append(nav);
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); };
+document.getElementById("pc-csv").addEventListener("click", function () { exportCsv(STORIES.filter(matches).sort(byTime), "publishing-calendar.csv"); });
+var src = document.getElementById("pc-src-w");
+var drawSource = function () { src.textContent = (live ? "Connected plan · " + word(STORIES.length, "story", "stories") + (partial ? " · Partial" : "") : SAMPLE.plan + " · " + SOURCE) + (ZONE ? " · " + ZONE : ""); };
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawKpis(); drawSlip(); drawNav(); drawBody(); drawInsp(); split.update({}); markNarrow(); };
+var step = function (by) {
+  var list = STORIES.filter(function (s) { return s.date && matches(s); }).sort(byTime);
+  if (!list.length) return;
+  var i = list.findIndex(function (s) { return s.id === state.sel; });
+  var to = list[Math.max(0, Math.min(list.length - 1, i + by))];
+  if (to.date.slice(0, 7) !== state.month) { state.month = to.date.slice(0, 7); drawNav(); drawBody(); }
+  select(to.id, false);
+  var n = listPane.querySelector('[data-id="' + esc(to.id) + '"]'); if (n) n.focus();
+};
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var s = story(state.sel); if (s) { e.preventDefault(); discuss(s); } }
+});
+addEventListener("resize", function () { var want = innerWidth < 700 ? "agenda" : state.auto ? "month" : state.view; if (want !== state.view) { state.view = want; drawBody(); } drawNav(); });
+
+/* ---- where its plan comes from: a source in its slot, else the sample ---- */
+/* Read page by page (100 rows a page, the bridge's most), at most ten pages; more than that is said as Partial. */
+var PAGES_MOST = 10;
+var listAll = function (slot) {
+  var out = [];
+  var page = function (cursor, left) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: out };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      out = out.concat(items);
+      var next = res.data && res.data.next;
+      return next && left > 1 ? page(next, left - 1) : { ok: true, items: out, partial: !!next };
+    });
+  };
+  return page(null, PAGES_MOST).catch(function () { return { ok: false, code: "unavailable", items: out }; });
+};
+var cellsOf = function (it) { return it && it.cells && typeof it.cells === "object" ? it.cells : {}; };
+var wordsOf = function (v) { return (Array.isArray(v) ? v.map(String) : String(v || "").split(/[ ,]+/)).filter(Boolean); };
+/* A row's cells are scalars (storage.table@1): the scheduler's date and the proof come flat. */
+var fromContract = function (it) {
+  var c = cellsOf(it);
+  return { id: String(it.id), rev: it.rev || null, title: String(c.title || it.id), channel: String(c.channel || "Post"), locales: wordsOf(c.locales || "en").map(function (l) { return l.toLowerCase(); }), date: isDate(c.date) ? c.date : null, badDate: c.date != null && c.date !== "" && !isDate(c.date) ? String(c.date) : null, time: c.time ? String(c.time) : null, group: c.group ? String(c.group) : null, group_title: c.group_title ? String(c.group_title) : null, offset: typeof c.offset === "number" ? c.offset : null, fixed: c.fixed === true, remote: isDate(c.remote_date) ? { date: c.remote_date, time: String(c.remote_time || ""), state: String(c.remote_state || "Scheduled") } : null, proof: { rev: String(c.proof_rev || "\u2014"), state: c.proof_state ? String(c.proof_state) : "Not tracked" }, proof_item: c.proof_item ? String(c.proof_item) : null, stage: String(c.stage || "Draft"), owner: String(c.owner || "Unassigned"), rights_until: isDate(c.rights_until) ? c.rights_until : null };
+};
+var deriveGroups = function () {
+  var by = {};
+  STORIES.forEach(function (s) {
+    if (!s.group) return;
+    var g = by[s.group] = by[s.group] || { id: s.group, title: s.group_title || s.group, anchor: null };
+    if (s.date && typeof s.offset === "number" && (!g.anchor || s.offset === 0)) g.anchor = add(s.date, -s.offset);
+  });
+  GROUPS = Object.keys(by).map(function (k) { return by[k]; });
+};
+var firstMonth = function () {
+  var now = new Date(), m = now.getFullYear() + "-" + pad2(now.getMonth() + 1);
+  var ds = STORIES.filter(function (s) { return s.date; }).map(function (s) { return s.date.slice(0, 7); }).sort();
+  return !ds.length || ds.indexOf(m) >= 0 ? m : ds[0];
+};
+/* Proof tasks (work.items@1) live in the project's shared list: only the ones this plan's rows name are read. */
+var joinProofs = function (items) {
+  var by = {};
+  items.forEach(function (it) { by[String(it.id)] = it; });
+  STORIES.forEach(function (s) { var it = s.proof_item && by[s.proof_item]; if (it && it.state !== "done" && (s.proof.state === "Approved" || s.proof.state === "Not tracked")) s.proof.state = "Pending"; });
+};
+/* Proof tasks are read only when a row names one; a failed read keeps the last good ones and is tried again. */
+var lastProofs = [];
+var readSource = function (mine) {
+  var stale = function () { return mine !== undefined && mine !== readTurn; };
+  return listAll("plan").then(function (res) {
+    if (!res.ok) return failOf(res);
+    if (!res.items.length && !live) return {};
+    var rows = res.items.filter(function (it) { return cellsOf(it).kind !== "external"; });
+    var stories = rows.map(fromContract);
+    var want = stories.some(function (s) { return s.proof_item; });
+    return (want ? listAll("proofs") : Promise.resolve({ ok: true, items: [], skipped: true })).then(function (pr) {
+      if (stale()) return {};
+      var sel = state.sel;
+      STORIES = stories;
+      EXTERNAL = res.items.filter(function (it) { return cellsOf(it).kind === "external"; }).map(function (it) { var c = cellsOf(it); return { id: String(it.id), title: String(c.title || "Outside date"), date: isDate(c.date) ? c.date : null, time: String(c.time || ""), source: String(c.source || "Outside Pill"), group: c.group ? String(c.group) : null }; }).filter(function (x) { return x.date; });
+      ZONE = String((rows.map(cellsOf).filter(function (c) { return c.zone; })[0] || {}).zone || "");
+      HISTORY = {};
+      deriveGroups();
+      if (pr.ok && !pr.skipped) lastProofs = pr.items;
+      joinProofs(pr.ok ? pr.items : lastProofs);
+      var first = STORIES.filter(function (s) { return s.date; }).sort(byTime)[0] || null;
+      if (!live) {
+        live = true; state.log = {}; state.shift = 0; state.slipGroup = null; state.month = firstMonth(); state.day = first ? first.date : null;
+        LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+        var c0 = rows.map(cellsOf).filter(function (c) { return c.discussion || c.outcome; })[0];
+        findLinks(c0 ? { discussion: c0.discussion, outcome: c0.outcome } : {});
+      }
+      partial = !!(res.partial || (pr.ok && pr.partial));
+      state.sel = story(sel) ? sel : first ? first.id : STORIES[0] ? STORIES[0].id : null;
+      var s = story(state.sel); if (s && s.date) state.day = s.date;
+      drawSource(); redraw();
+      return pr.ok ? {} : failOf(pr);
+    });
+  });
+};
+var connect = function () {
+  reload();
+  // Its source moved on (`invalidate`, `reset`): read again; gone (`unavailable`): keep what it shows. The shared
+  // proof list moves for every task in the project: read again only when this plan names a proof.
+  try { if (pill.contract && pill.contract.subscribe) {
+    pill.contract.subscribe("plan", function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) reload(); });
+    pill.contract.subscribe("proofs", function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset") && STORIES.some(function (s) { return s.proof_item; })) reload(); });
+  } } catch (e) {}
+};
+/* ---- the discussion and outcome its launch belongs to, found by title in its own project ---- */
+/* Read as `record.rows` with only each row's id and title, page by page (a View's read comes in pages of a few
+   kilobytes). A lookup started for the sample never lands once the plan is live. */
+var titled = function (r) { return String(r.title || r.name || ""); };
+var rowsIn = function (a) { var inner = a && a.read === true && "answer" in a ? a.answer : a; return { rows: Array.isArray(inner) ? inner : (inner && (inner.rows || inner.items)) || [], next: inner && inner.next_cursor }; };
+var linkTurn = 0;
+var findLinks = function (want) {
+  var turn = ++linkTurn;
+  var pick = function (collection, title) {
+    if (!title || !pill.call) return Promise.resolve(null);
+    var t = String(title).toLowerCase();
+    var page = function (cursor, left) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (a) {
+        var got = rowsIn(a);
+        var hit = got.rows.filter(function (r) { return r && titled(r).toLowerCase() === t; })[0];
+        if (hit) return hit;
+        return got.next && left > 0 ? page(got.next, left - 1) : null;
+      });
+    };
+    return page(null, 20).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (turn !== linkTurn) return;
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+drawSource();
+redraw();
+pill.ready();
+connect();
+findLinks(SAMPLE.links || {});
+Promise.resolve(pill.store.get(STORE_KEY, { scope: "member" })).then(function (got) {
+  var v = got && got.value; if (!v || live) return;
+  STORIES.forEach(function (s) { var p = v.plan && v.plan[s.id]; if (p) { s.date = p.date; s.time = p.time; s.stage = p.stage || s.stage; } });
+  (v.anchors || []).forEach(function (a) { var g = group(a[0]); if (g) g.anchor = a[1]; });
+  state.log = v.log || {};
+  redraw();
+}).catch(function () {});
+})();
+</script>

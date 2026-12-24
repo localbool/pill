@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "ecommerce_ops.inbound_shipments",
+  "template_version": "1.0.0",
+  "niche": "ecommerce_ops",
+  "title": "Inbound Shipments",
+  "icon": "calendar",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "lines", "contract": "storage.table@1", "mode": "read_only", "optional": false, "fallback": "project_store" },
+    { "slot": "followups", "contract": "work.items@1", "mode": "read_write", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "ecommerce_ops.receiving",
+  "summary": "Purchase order lines split into shipments and receipts, with ordered, shipped, received and open units side by side."
+}

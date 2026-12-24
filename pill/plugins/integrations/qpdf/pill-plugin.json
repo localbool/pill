@@ -1,0 +1,85 @@
+{
+  "spec": 1,
+  "id": "dev.pill.qpdf",
+  "name": "QPDF",
+  "display_name": "PDF Split & Merge",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Splits, merges, unlocks and repairs PDFs",
+  "about": "Reorders, rotates or picks pages and removes a known password, without touching the text inside.",
+  "tags": [
+    "pdf",
+    "documents",
+    "merge",
+    "encryption",
+    "combine",
+    "password",
+    "rotate",
+    "pages",
+    "split",
+    "decrypt",
+    "repair",
+    "reorder",
+    "compress"
+  ],
+  "setup_url": "https://qpdf.readthedocs.io/en/stable/",
+  "setup_note": "No account needed. Installed through Homebrew: prebuilt on Apple silicon Macs and Linux (with Homebrew); Intel Macs build from source.",
+  "category": "files_documents",
+  "subcategory": "pdfs_conversion",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/qpdf/qpdf",
+  "binary_name": "qpdf",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "12.4.3",
+    "package_spec": "qpdf",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "qpdf",
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "QPDF: split, merge, rotate, decrypt, linearize and check PDFs; dump their structure as JSON.",
+    "recommend_when": "Use to restructure PDFs, leaving their text as it is: split or merge files, pick, reorder or rotate pages, remove a known password or encrypt, linearize or compress for the web and repair damaged PDFs. Not for OCR (Searchable PDFs) or comparing versions (PDF Comparison).",
+    "capability_tags": [
+      "pdf",
+      "merge",
+      "split",
+      "encryption",
+      "repair",
+      "rotate",
+      "pages"
+    ],
+    "quick_examples": [
+      "qpdf --check in.pdf",
+      "qpdf --empty --pages a.pdf b.pdf -- merged.pdf",
+      "qpdf in.pdf --pages . 1-3 -- first3.pdf",
+      "qpdf --json in.pdf"
+    ],
+    "safety_notes": [
+      "Write to a new file; `--replace-input` overwrites the original: confirm first.",
+      "Removing a password (`--decrypt`) needs the member's say-so."
+    ]
+  }
+}

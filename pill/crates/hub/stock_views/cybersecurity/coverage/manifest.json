@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "cybersecurity.coverage",
+  "template_version": "1.0.0",
+  "niche": "cybersecurity",
+  "title": "Coverage",
+  "icon": "check-square",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "findings", "contract": "security.findings@1", "mode": "read_only", "optional": true, "fallback": "project_store" },
+    { "slot": "coverage", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "cybersecurity.coverage_review",
+  "summary": "Required checks by target and check, with the proof each one still lacks."
+}

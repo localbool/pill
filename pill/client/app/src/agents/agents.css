@@ -1,0 +1,212 @@
+/* Agent discussions (UNIFIED_SPEC 7.5; slice S5). Tokens only: no colour, font or control height of its own. A state is
+   a word, and "Waiting on you", "Stuck" and "Failed" take the fault colour (ruling 46). The screen is the kit's page, so the bar, the gutter and
+   the wide measure are the kit's; this file draws the tools row, the table and the two-line rows. */
+
+/* The screen's root is the pane's own: the page inside it scrolls, not the pane. */
+.bd .app.r27 > .main.ags {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* ── The tools: the filter, then how many it leaves ─────────────────────────────────────────────────────────────── */
+.ags .ags-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: var(--u-tap);
+  margin-bottom: 12px;
+}
+.ags .ags-n {
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+
+/* ── The table: one grid for the head and every row, so each column has one start edge ──────────────────────────── */
+/* The name takes the room that is left, "Started by" about a fifth of the pane (128px to 264px), then 108px (State: "Waiting on
+   you" whole), 88px and the Pin slot, 16px between columns. The words start on the page's own edge, under its name and the filter; the row's hover shape hangs 8px past them. */
+.ags .ags-tbl {
+  display: grid;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  border-collapse: collapse;
+}
+.ags .ags-tbl :is(thead, tbody) {
+  display: contents;
+}
+.ags .ags-tbl tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(128px, 22cqi, 264px) 108px 88px var(--u-tap);
+  column-gap: 16px;
+  align-items: center;
+  padding-inline-start: 8px;
+}
+.ags .ags-tbl th {
+  min-height: 28px;
+  padding: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-align: start;
+}
+.ags .ags-tbl .ags-r {
+  position: relative;
+  min-height: var(--u-row);
+  border-radius: var(--u-r-hover);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+@media (hover: hover) {
+  .ags .ags-tbl .ags-r:hover {
+    background: var(--u-hover);
+  }
+}
+.ags .ags-c {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ags .ags-c2,
+.ags .ags-c3,
+.ags .ags-c4,
+.ags .ags-by,
+.ags .ags-at,
+.ags .ags-w {
+  color: var(--u-text-2);
+}
+.ags :is(.ags-c3, .ags-w).fault {
+  color: var(--u-fault);
+}
+.ags .ags-c5 {
+  overflow: visible;
+}
+
+/* The title is the row's link: its target is the whole row, and so is its focus ring. */
+.ags .ags-a {
+  color: inherit;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ags .ags-tbl .ags-a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-hover);
+}
+.ags .ags-a:focus-visible {
+  outline: 0;
+}
+.ags .ags-a:focus-visible::after {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+/* The time and Pin sit over the row's link. */
+.ags .ags-c4 > time,
+.ags .ags-pin {
+  position: relative;
+  z-index: 1;
+}
+
+/* Pin: on hover, on focus and always once pressed; always under a finger. Pressed is ink, no fill. */
+.ags .ags-pin[aria-pressed="true"] {
+  color: var(--u-text);
+}
+@media (hover: hover) and (pointer: fine) {
+  html[data-u-at="desk"] .ags .ags-tbl .ags-r:not(:hover, :focus-within) .ags-pin[aria-pressed="false"],
+  html[data-u-at="desk"] .ags .ags-r2:not(:hover, :focus-within) .ags-pin[aria-pressed="false"] {
+    opacity: 0;
+  }
+}
+
+/* ── Two lines a row: under 640px of the screen's width, and on the phone ───────────────────────────────────────── */
+/* The kit's two-line row (--u-row-2: 48px on the desktop, 56px on the phone): the title alone on the first line, who
+   started it and when on the second, and the state word as the one thing at the row's end, then Pin on the desktop. */
+.ags .ags-l {
+  display: grid;
+}
+.ags .ags-r2 {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content var(--u-tap);
+  column-gap: 12px;
+  align-items: center;
+  min-height: var(--u-row-2);
+  padding-inline-start: 8px;
+  border-radius: var(--u-r-hover);
+}
+@media (hover: hover) {
+  .ags .ags-r2:hover {
+    background: var(--u-hover);
+  }
+}
+.ags .ags-r2 > .ags-a {
+  display: grid;
+  min-width: 0;
+  padding-block: 6px;
+}
+.ags .ags-r2 > .ags-a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-hover);
+}
+.ags .ags-r2 .ags-t {
+  min-width: 0;
+  overflow: hidden;
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ags .ags-r2 .ags-l2 {
+  display: flex;
+  min-width: 0;
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+/* Who started it may be cut short; when it last moved and the state word never are. */
+.ags .ags-r2 .ags-by {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ags .ags-r2 .ags-at {
+  flex: none;
+  white-space: pre;
+}
+.ags .ags-r2 > .ags-w {
+  position: relative;
+  font: var(--u-t-small);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ags .ags-more {
+  padding-top: 12px;
+}
+
+/* ── The phone: the kit's two-line row edge to edge, its words on the gutter, ending in the state word ──────────── */
+/* No Pin on the phone's row: it is on the thread's own screen. The frame keeps the dock's room (shell/Dock.tsx). */
+html[data-u-at="phone"] .ags .ags-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 4px;
+}
+/* Its filters a finger's height each, as the rows under them: the kit's own choice under a finger (design/unified.css). */
+html[data-u-at="phone"] .ags .ags-l {
+  margin-inline: calc(var(--u-gutter) * -1);
+}
+html[data-u-at="phone"] .ags .ags-r2 {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  padding-inline: var(--u-gutter);
+  border-radius: 0;
+}
+html[data-u-at="phone"] .ags .ags-r2 > .ags-a::after {
+  border-radius: 0;
+}
+html[data-u-at="phone"] .ags .ags-r2:active {
+  background: var(--u-step);
+}

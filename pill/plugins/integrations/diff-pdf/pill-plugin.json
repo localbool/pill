@@ -1,0 +1,79 @@
+{
+  "spec": 1,
+  "id": "dev.pill.diff-pdf",
+  "name": "diff-pdf",
+  "display_name": "PDF Comparison",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Shows what changed between two PDFs",
+  "about": "Writes a copy with every changed page highlighted, handy for contract redlines and revised reports.",
+  "tags": [
+    "pdf",
+    "diff",
+    "contracts",
+    "review",
+    "compare",
+    "redline",
+    "changes",
+    "versions"
+  ],
+  "setup_url": "https://vslavik.github.io/diff-pdf/",
+  "setup_note": "No account needed. Installed through Homebrew: prebuilt on Apple silicon Macs and Linux (with Homebrew); Intel Macs build from source.",
+  "category": "files_documents",
+  "subcategory": "pdfs_conversion",
+  "tier": "open_source_cli",
+  "license": "GPL-2.0-or-later",
+  "upstream_repo": "https://github.com/vslavik/diff-pdf",
+  "binary_name": "diff-pdf",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "0.5.3",
+    "package_spec": "diff-pdf",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "diff-pdf",
+    "blocked_flags": [
+      { "flag": "--view" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "diff-pdf: tell whether two PDFs differ and write a PDF highlighting every changed page.",
+    "recommend_when": "Use to see what changed between two versions of a PDF, such as contract redlines or a revised report: says whether they differ and writes a PDF highlighting every changed page. Not for merging or splitting PDFs (QPDF).",
+    "capability_tags": [
+      "pdf",
+      "diff",
+      "redline",
+      "review",
+      "compare"
+    ],
+    "quick_examples": [
+      "diff-pdf a.pdf b.pdf",
+      "diff-pdf --output-diff=changes.pdf --mark-differences a.pdf b.pdf"
+    ],
+    "safety_notes": [
+      "Exit status 1 means the files differ, not an error.",
+      "Never pass --view: it opens a window on the node."
+    ]
+  }
+}

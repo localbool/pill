@@ -1,0 +1,1034 @@
+{
+  "source": {
+    "label": "Sample data",
+    "revision": "rev 22",
+    "coverage": "12 rounds",
+    "as_of": "Dec 21 09:40 UTC",
+    "today": "2026-12-21"
+  },
+  "stages": [
+    "Sourcing",
+    "Diligence",
+    "IC",
+    "Invested",
+    "Pass"
+  ],
+  "deals": [
+    {
+      "id": "DL-031",
+      "company": "Ferrous Labs",
+      "round": "Series A",
+      "raise": 14,
+      "pre": 52,
+      "currency": "USD",
+      "security": "Series A preferred",
+      "stage": "IC",
+      "ic": "2026-12-23",
+      "lead": "R. Okafor",
+      "memo": {
+        "rev": 2,
+        "terms_rev": 2,
+        "on": "2026-12-11"
+      },
+      "terms": {
+        "rev": 3,
+        "on": "2026-12-18",
+        "now": [
+          [
+            "Raise",
+            "$14M"
+          ],
+          [
+            "Pre-money",
+            "$52M"
+          ],
+          [
+            "Pro rata",
+            "8%"
+          ],
+          [
+            "Board",
+            "1 seat"
+          ],
+          [
+            "Option pool",
+            "10% post"
+          ]
+        ],
+        "before": [
+          [
+            "Raise",
+            "$14M"
+          ],
+          [
+            "Pre-money",
+            "$48M"
+          ],
+          [
+            "Pro rata",
+            "10%"
+          ],
+          [
+            "Board",
+            "1 seat"
+          ],
+          [
+            "Option pool",
+            "10% post"
+          ]
+        ]
+      },
+      "conflicts": [
+        {
+          "kind": "Terms changed after memo",
+          "detail": "Memo rev 2 reviewed terms rev 2"
+        }
+      ],
+      "intros": [
+        {
+          "from": "A. Lindqvist, angel",
+          "on": "2026-11-02"
+        },
+        {
+          "from": "Meridian Seed",
+          "on": "2026-11-09"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "Done",
+          "owner": "R. Okafor"
+        },
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Market sizing",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Reference checks",
+          "state": "Done",
+          "owner": "R. Okafor"
+        },
+        {
+          "item": "Technical review",
+          "state": "In review",
+          "owner": "L. Fischer"
+        },
+        {
+          "item": "Cap table",
+          "state": "Missing",
+          "owner": "Counsel"
+        },
+        {
+          "item": "Security review",
+          "state": "Missing",
+          "owner": "L. Fischer"
+        }
+      ],
+      "decisions": [],
+      "crm": true,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Ferrous Labs IC prep"
+        },
+        {
+          "kind": "outcome",
+          "title": "Fund II deployment"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 2",
+          "title": "Introduced",
+          "detail": "A. Lindqvist"
+        },
+        {
+          "id": "h2",
+          "at": "Nov 9",
+          "title": "Second intro combined",
+          "detail": "Meridian Seed · same round"
+        },
+        {
+          "id": "h3",
+          "at": "Nov 20",
+          "title": "Moved to Diligence",
+          "detail": ""
+        },
+        {
+          "id": "h4",
+          "at": "Dec 11",
+          "title": "Memo rev 2",
+          "detail": "Terms rev 2"
+        },
+        {
+          "id": "h5",
+          "at": "Dec 16",
+          "title": "Moved to IC",
+          "detail": "IC Dec 23"
+        },
+        {
+          "id": "h6",
+          "at": "Dec 18",
+          "title": "Terms rev 3 received",
+          "detail": "Pre-money $48M → $52M"
+        }
+      ]
+    },
+    {
+      "id": "DL-034",
+      "company": "Pellmore Analytics",
+      "round": "Seed",
+      "raise": 4.5,
+      "pre": 18,
+      "currency": "USD",
+      "security": "SAFE, post-money cap",
+      "stage": "IC",
+      "ic": "2026-12-23",
+      "lead": "S. Varga",
+      "memo": {
+        "rev": 1,
+        "terms_rev": 1,
+        "on": "2026-12-14"
+      },
+      "terms": {
+        "rev": 1,
+        "on": "2026-12-02",
+        "now": [
+          [
+            "Raise",
+            "$4.5M"
+          ],
+          [
+            "Cap",
+            "$22.5M post"
+          ],
+          [
+            "Pro rata",
+            "Yes"
+          ],
+          [
+            "Board",
+            "Observer"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Northgate Ventures",
+          "on": "2026-11-18"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Market sizing",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Reference checks",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Technical review",
+          "state": "Done",
+          "owner": "L. Fischer"
+        },
+        {
+          "item": "Cap table",
+          "state": "In review",
+          "owner": "Counsel"
+        }
+      ],
+      "decisions": [],
+      "crm": true,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Pellmore IC prep"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 18",
+          "title": "Introduced",
+          "detail": "Northgate Ventures"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 14",
+          "title": "Memo rev 1",
+          "detail": ""
+        },
+        {
+          "id": "h3",
+          "at": "Dec 15",
+          "title": "Moved to IC",
+          "detail": "IC Dec 23"
+        }
+      ]
+    },
+    {
+      "id": "DL-036",
+      "company": "Wrenfield Bio",
+      "round": "Series B",
+      "raise": 40,
+      "pre": 160,
+      "currency": "USD",
+      "security": "Series B preferred",
+      "stage": "Diligence",
+      "ic": "2027-01-13",
+      "lead": "L. Fischer",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 1,
+        "on": "2026-12-04",
+        "now": [
+          [
+            "Raise",
+            "$40M"
+          ],
+          [
+            "Pre-money",
+            "$160M"
+          ],
+          [
+            "Pro rata",
+            "Yes"
+          ],
+          [
+            "Board",
+            "None"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Existing portfolio",
+          "on": "2026-11-25"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Clinical data review",
+          "state": "In review",
+          "owner": "L. Fischer"
+        },
+        {
+          "item": "IP review",
+          "state": "Missing",
+          "owner": "Counsel"
+        },
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Reference checks",
+          "state": "Missing",
+          "owner": "L. Fischer"
+        }
+      ],
+      "decisions": [],
+      "crm": true,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 25",
+          "title": "Introduced",
+          "detail": "Existing portfolio"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 4",
+          "title": "Moved to Diligence",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "DL-038",
+      "company": "Aster Grid",
+      "round": "Series A",
+      "raise": 18,
+      "pre": 64,
+      "currency": "EUR",
+      "security": "Series A preferred",
+      "stage": "Diligence",
+      "ic": "2027-01-13",
+      "lead": "R. Okafor",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 1,
+        "on": "2026-12-07",
+        "now": [
+          [
+            "Raise",
+            "€18M"
+          ],
+          [
+            "Pre-money",
+            "€64M"
+          ],
+          [
+            "Pro rata",
+            "Yes"
+          ],
+          [
+            "Board",
+            "1 seat"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [
+        {
+          "kind": "Partner conflict",
+          "detail": "R. Okafor sits on the board of Ombra Energy, a likely competitor"
+        }
+      ],
+      "intros": [
+        {
+          "from": "Solace Capital",
+          "on": "2026-11-30"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "In review",
+          "owner": "R. Okafor"
+        },
+        {
+          "item": "Market sizing",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Financial model",
+          "state": "Missing",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Grid interconnect review",
+          "state": "Missing",
+          "owner": "L. Fischer"
+        }
+      ],
+      "decisions": [],
+      "crm": true,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Aster Grid conflict check"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 30",
+          "title": "Introduced",
+          "detail": "Solace Capital"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 7",
+          "title": "Moved to Diligence",
+          "detail": ""
+        },
+        {
+          "id": "h3",
+          "at": "Dec 9",
+          "title": "Conflict flagged",
+          "detail": "Board overlap"
+        }
+      ]
+    },
+    {
+      "id": "DL-039",
+      "company": "Tidewater Labs",
+      "round": "Seed",
+      "raise": 3,
+      "pre": 12,
+      "currency": "USD",
+      "security": "Seed preferred",
+      "stage": "Diligence",
+      "ic": null,
+      "lead": "S. Varga",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 1,
+        "on": "2026-12-10",
+        "now": [
+          [
+            "Raise",
+            "$3M"
+          ],
+          [
+            "Pre-money",
+            "$12M"
+          ],
+          [
+            "Pro rata",
+            "Yes"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Founder outreach",
+          "on": "2026-12-01"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "In review",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Market sizing",
+          "state": "In review",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Financial model",
+          "state": "Missing",
+          "owner": "S. Varga"
+        }
+      ],
+      "decisions": [],
+      "crm": false,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 1",
+          "title": "Inbound",
+          "detail": "Founder outreach"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 10",
+          "title": "Moved to Diligence",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "DL-041",
+      "company": "Lowell Robotics",
+      "round": "Seed",
+      "raise": 5,
+      "pre": null,
+      "currency": "USD",
+      "security": null,
+      "stage": "Sourcing",
+      "ic": null,
+      "lead": "L. Fischer",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 0,
+        "on": null,
+        "now": [],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "K. Adeyemi, operator",
+          "on": "2026-12-08"
+        },
+        {
+          "from": "Harbor Angels",
+          "on": "2026-12-12"
+        },
+        {
+          "from": "Founder outreach",
+          "on": "2026-12-15"
+        }
+      ],
+      "diligence": [],
+      "decisions": [],
+      "crm": true,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 8",
+          "title": "Introduced",
+          "detail": "K. Adeyemi"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 12",
+          "title": "Second intro combined",
+          "detail": "Harbor Angels"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 15",
+          "title": "Third intro combined",
+          "detail": "Founder outreach"
+        }
+      ]
+    },
+    {
+      "id": "DL-042",
+      "company": "Merrin Health",
+      "round": "Series A",
+      "raise": 12,
+      "pre": null,
+      "currency": "USD",
+      "security": null,
+      "stage": "Sourcing",
+      "ic": null,
+      "lead": "R. Okafor",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 0,
+        "on": null,
+        "now": [],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Bramble Partners",
+          "on": "2026-12-14"
+        }
+      ],
+      "diligence": [],
+      "decisions": [],
+      "crm": true,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 14",
+          "title": "Introduced",
+          "detail": "Bramble Partners"
+        }
+      ]
+    },
+    {
+      "id": "DL-043",
+      "company": "Quarry AI",
+      "round": "Pre-seed",
+      "raise": 1.5,
+      "pre": null,
+      "currency": "USD",
+      "security": null,
+      "stage": "Sourcing",
+      "ic": null,
+      "lead": "S. Varga",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 0,
+        "on": null,
+        "now": [],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Demo day",
+          "on": "2026-12-17"
+        }
+      ],
+      "diligence": [],
+      "decisions": [],
+      "crm": false,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 17",
+          "title": "Met at demo day",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "DL-022",
+      "company": "Kestrel Mesh",
+      "round": "Series A",
+      "raise": 16,
+      "pre": 58,
+      "currency": "EUR",
+      "security": "Series A preferred",
+      "stage": "Invested",
+      "ic": "2026-09-23",
+      "lead": "S. Varga",
+      "memo": {
+        "rev": 4,
+        "terms_rev": 4,
+        "on": "2026-09-18"
+      },
+      "terms": {
+        "rev": 4,
+        "on": "2026-09-16",
+        "now": [
+          [
+            "Raise",
+            "€16M"
+          ],
+          [
+            "Pre-money",
+            "€58M"
+          ],
+          [
+            "Pro rata",
+            "10%"
+          ],
+          [
+            "Board",
+            "1 seat"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Existing portfolio",
+          "on": "2026-07-02"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Technical review",
+          "state": "Done",
+          "owner": "L. Fischer"
+        },
+        {
+          "item": "Cap table",
+          "state": "Done",
+          "owner": "Counsel"
+        }
+      ],
+      "decisions": [
+        {
+          "on": "2026-09-23",
+          "decision": "Invest",
+          "terms_rev": 4,
+          "by": "IC, 4 of 4"
+        }
+      ],
+      "crm": true,
+      "links": [
+        {
+          "kind": "outcome",
+          "title": "Fund II deployment"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Jul 2",
+          "title": "Introduced",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Sep 18",
+          "title": "Memo rev 4",
+          "detail": "Terms rev 4"
+        },
+        {
+          "id": "h3",
+          "at": "Sep 23",
+          "title": "IC decision recorded",
+          "detail": "Invest · terms rev 4"
+        }
+      ]
+    },
+    {
+      "id": "DL-025",
+      "company": "Juniper Ledger",
+      "round": "Seed extension",
+      "raise": 3,
+      "pre": 27,
+      "currency": "USD",
+      "security": "Seed preferred",
+      "stage": "Invested",
+      "ic": "2026-10-14",
+      "lead": "S. Varga",
+      "memo": {
+        "rev": 2,
+        "terms_rev": 2,
+        "on": "2026-10-09"
+      },
+      "terms": {
+        "rev": 2,
+        "on": "2026-10-07",
+        "now": [
+          [
+            "Raise",
+            "$3M"
+          ],
+          [
+            "Pre-money",
+            "$27M"
+          ],
+          [
+            "Pro rata",
+            "Yes"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Existing portfolio",
+          "on": "2026-09-12"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        },
+        {
+          "item": "Reference checks",
+          "state": "Done",
+          "owner": "S. Varga"
+        }
+      ],
+      "decisions": [
+        {
+          "on": "2026-10-14",
+          "decision": "Invest",
+          "terms_rev": 2,
+          "by": "IC, 3 of 4"
+        }
+      ],
+      "crm": true,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Sep 12",
+          "title": "Follow-on opened",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Oct 14",
+          "title": "IC decision recorded",
+          "detail": "Invest · terms rev 2"
+        }
+      ]
+    },
+    {
+      "id": "DL-027",
+      "company": "Hollis Freight",
+      "round": "Series A",
+      "raise": 20,
+      "pre": 90,
+      "currency": "USD",
+      "security": "Series A preferred",
+      "stage": "Pass",
+      "ic": "2026-11-18",
+      "lead": "R. Okafor",
+      "memo": {
+        "rev": 1,
+        "terms_rev": 2,
+        "on": "2026-11-13"
+      },
+      "terms": {
+        "rev": 2,
+        "on": "2026-11-10",
+        "now": [
+          [
+            "Raise",
+            "$20M"
+          ],
+          [
+            "Pre-money",
+            "$90M"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Crescent Growth",
+          "on": "2026-10-20"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "Done",
+          "owner": "R. Okafor"
+        },
+        {
+          "item": "Financial model",
+          "state": "Done",
+          "owner": "S. Varga"
+        }
+      ],
+      "decisions": [
+        {
+          "on": "2026-11-18",
+          "decision": "Pass",
+          "terms_rev": 2,
+          "by": "IC, 4 of 4",
+          "why": "Valuation ahead of unit economics"
+        }
+      ],
+      "crm": true,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 20",
+          "title": "Introduced",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 18",
+          "title": "IC decision recorded",
+          "detail": "Pass · terms rev 2"
+        }
+      ]
+    },
+    {
+      "id": "DL-029",
+      "company": "Orrin Labs",
+      "round": "Seed",
+      "raise": 2.5,
+      "pre": 10,
+      "currency": "USD",
+      "security": null,
+      "stage": "Pass",
+      "ic": null,
+      "lead": "L. Fischer",
+      "memo": {
+        "rev": 0,
+        "terms_rev": null,
+        "on": null
+      },
+      "terms": {
+        "rev": 1,
+        "on": "2026-11-21",
+        "now": [
+          [
+            "Raise",
+            "$2.5M"
+          ],
+          [
+            "Pre-money",
+            "$10M"
+          ]
+        ],
+        "before": null
+      },
+      "conflicts": [],
+      "intros": [
+        {
+          "from": "Founder outreach",
+          "on": "2026-11-15"
+        }
+      ],
+      "diligence": [
+        {
+          "item": "Customer calls",
+          "state": "Done",
+          "owner": "L. Fischer"
+        }
+      ],
+      "decisions": [
+        {
+          "on": "2026-11-28",
+          "decision": "Pass",
+          "terms_rev": 1,
+          "by": "L. Fischer",
+          "why": "Outside fund focus"
+        }
+      ],
+      "crm": false,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 15",
+          "title": "Inbound",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 28",
+          "title": "Passed",
+          "detail": "Outside fund focus"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,754 @@
+{
+  "spec": 1,
+  "id": "dev.pill.forgejo",
+  "name": "Forgejo",
+  "aliases": [
+    "Gitea",
+    "Codeberg",
+    "tea"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Repositories, issues and pull requests on your own forge",
+  "tags": [
+    "forgejo",
+    "gitea",
+    "codeberg",
+    "git",
+    "issues",
+    "pull-requests",
+    "releases",
+    "code-review",
+    "source-control",
+    "self-hosted",
+    "repos",
+    "actions"
+  ],
+  "setup_url": "https://forgejo.org/docs/latest/user/token-scope/",
+  "setup_note": "Give your forge address and paste an access token from its Applications settings. Works with any Forgejo or Gitea server.",
+  "category": "software_cloud",
+  "subcategory": "code",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://gitea.com/gitea/tea",
+  "binary_name": "tea",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.16.0",
+    "download_urls": {
+      "darwin_arm64": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-darwin-arm64",
+      "darwin_x86_64": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-darwin-amd64",
+      "linux_x86_64": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-linux-amd64",
+      "linux_arm64": "https://gitea.com/gitea/tea/releases/download/v0.16.0/tea-0.16.0-linux-arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "f7f70f57dac1616d17edc0d010469648222642bf3462e09c05bca26b38f3dfdb",
+      "darwin_x86_64": "792fd7866a79ebb74d6cdbc01af0d8263e1814a0354911cf1e210fbec16f5bfb",
+      "linux_x86_64": "9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636",
+      "linux_arm64": "0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "tea",
+    "blocked_subcommands": [
+      [
+        "login"
+      ],
+      [
+        "logins"
+      ],
+      [
+        "logout"
+      ],
+      [
+        "open"
+      ],
+      [
+        "o"
+      ],
+      [
+        "completion"
+      ],
+      [
+        "clone"
+      ],
+      [
+        "C"
+      ],
+      [
+        "pulls",
+        "checkout"
+      ],
+      [
+        "pulls",
+        "co"
+      ],
+      [
+        "pulls",
+        "clean"
+      ],
+      [
+        "pull",
+        "checkout"
+      ],
+      [
+        "pull",
+        "co"
+      ],
+      [
+        "pull",
+        "clean"
+      ],
+      [
+        "pr",
+        "checkout"
+      ],
+      [
+        "pr",
+        "co"
+      ],
+      [
+        "pr",
+        "clean"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--login"
+      },
+      {
+        "flag": "-l"
+      },
+      {
+        "flag": "--l"
+      },
+      {
+        "flag": "--agit"
+      },
+      {
+        "flag": "-agit"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "whoami"
+        ],
+        [
+          "issues",
+          "list"
+        ],
+        [
+          "issues",
+          "ls"
+        ],
+        [
+          "issue",
+          "list"
+        ],
+        [
+          "issue",
+          "ls"
+        ],
+        [
+          "i",
+          "list"
+        ],
+        [
+          "i",
+          "ls"
+        ],
+        [
+          "pulls",
+          "list"
+        ],
+        [
+          "pulls",
+          "ls"
+        ],
+        [
+          "pulls",
+          "review-comments"
+        ],
+        [
+          "pulls",
+          "rc"
+        ],
+        [
+          "pull",
+          "list"
+        ],
+        [
+          "pull",
+          "ls"
+        ],
+        [
+          "pull",
+          "review-comments"
+        ],
+        [
+          "pull",
+          "rc"
+        ],
+        [
+          "pr",
+          "list"
+        ],
+        [
+          "pr",
+          "ls"
+        ],
+        [
+          "pr",
+          "review-comments"
+        ],
+        [
+          "pr",
+          "rc"
+        ],
+        [
+          "repos",
+          "list"
+        ],
+        [
+          "repos",
+          "ls"
+        ],
+        [
+          "repos",
+          "search"
+        ],
+        [
+          "repos",
+          "s"
+        ],
+        [
+          "repo",
+          "list"
+        ],
+        [
+          "repo",
+          "ls"
+        ],
+        [
+          "repo",
+          "search"
+        ],
+        [
+          "repo",
+          "s"
+        ],
+        [
+          "releases",
+          "list"
+        ],
+        [
+          "releases",
+          "ls"
+        ],
+        [
+          "release",
+          "list"
+        ],
+        [
+          "release",
+          "ls"
+        ],
+        [
+          "r",
+          "list"
+        ],
+        [
+          "r",
+          "ls"
+        ],
+        [
+          "milestones",
+          "list"
+        ],
+        [
+          "milestones",
+          "ls"
+        ],
+        [
+          "milestone",
+          "list"
+        ],
+        [
+          "milestone",
+          "ls"
+        ],
+        [
+          "ms",
+          "list"
+        ],
+        [
+          "ms",
+          "ls"
+        ],
+        [
+          "labels",
+          "list"
+        ],
+        [
+          "labels",
+          "ls"
+        ],
+        [
+          "label",
+          "list"
+        ],
+        [
+          "label",
+          "ls"
+        ],
+        [
+          "branches",
+          "list"
+        ],
+        [
+          "branches",
+          "ls"
+        ],
+        [
+          "branch",
+          "list"
+        ],
+        [
+          "branch",
+          "ls"
+        ],
+        [
+          "b",
+          "list"
+        ],
+        [
+          "b",
+          "ls"
+        ],
+        [
+          "comments",
+          "list"
+        ],
+        [
+          "comments",
+          "ls"
+        ],
+        [
+          "comment",
+          "list"
+        ],
+        [
+          "comment",
+          "ls"
+        ],
+        [
+          "notifications",
+          "list"
+        ],
+        [
+          "notifications",
+          "ls"
+        ],
+        [
+          "notification",
+          "list"
+        ],
+        [
+          "notification",
+          "ls"
+        ],
+        [
+          "n",
+          "list"
+        ],
+        [
+          "n",
+          "ls"
+        ],
+        [
+          "organizations",
+          "list"
+        ],
+        [
+          "organizations",
+          "ls"
+        ],
+        [
+          "organization",
+          "list"
+        ],
+        [
+          "organization",
+          "ls"
+        ],
+        [
+          "org",
+          "list"
+        ],
+        [
+          "org",
+          "ls"
+        ],
+        [
+          "wiki",
+          "list"
+        ],
+        [
+          "wiki",
+          "ls"
+        ],
+        [
+          "wiki",
+          "view"
+        ],
+        [
+          "wiki",
+          "revisions"
+        ],
+        [
+          "wiki",
+          "history"
+        ],
+        [
+          "actions",
+          "runs",
+          "list"
+        ],
+        [
+          "actions",
+          "runs",
+          "ls"
+        ],
+        [
+          "actions",
+          "runs",
+          "view"
+        ],
+        [
+          "actions",
+          "runs",
+          "show"
+        ],
+        [
+          "actions",
+          "runs",
+          "get"
+        ],
+        [
+          "actions",
+          "runs",
+          "logs"
+        ],
+        [
+          "actions",
+          "runs",
+          "log"
+        ],
+        [
+          "actions",
+          "run",
+          "list"
+        ],
+        [
+          "actions",
+          "run",
+          "ls"
+        ],
+        [
+          "actions",
+          "run",
+          "view"
+        ],
+        [
+          "actions",
+          "run",
+          "show"
+        ],
+        [
+          "actions",
+          "run",
+          "get"
+        ],
+        [
+          "actions",
+          "run",
+          "logs"
+        ],
+        [
+          "actions",
+          "run",
+          "log"
+        ],
+        [
+          "actions",
+          "workflows",
+          "list"
+        ],
+        [
+          "actions",
+          "workflows",
+          "ls"
+        ],
+        [
+          "actions",
+          "workflows",
+          "view"
+        ],
+        [
+          "actions",
+          "workflows",
+          "show"
+        ],
+        [
+          "actions",
+          "workflows",
+          "get"
+        ],
+        [
+          "actions",
+          "workflow",
+          "list"
+        ],
+        [
+          "actions",
+          "workflow",
+          "ls"
+        ],
+        [
+          "actions",
+          "workflow",
+          "view"
+        ],
+        [
+          "actions",
+          "workflow",
+          "show"
+        ],
+        [
+          "actions",
+          "workflow",
+          "get"
+        ],
+        [
+          "action",
+          "runs",
+          "list"
+        ],
+        [
+          "action",
+          "runs",
+          "ls"
+        ],
+        [
+          "action",
+          "runs",
+          "view"
+        ],
+        [
+          "action",
+          "runs",
+          "show"
+        ],
+        [
+          "action",
+          "runs",
+          "get"
+        ],
+        [
+          "action",
+          "runs",
+          "logs"
+        ],
+        [
+          "action",
+          "runs",
+          "log"
+        ],
+        [
+          "action",
+          "run",
+          "list"
+        ],
+        [
+          "action",
+          "run",
+          "ls"
+        ],
+        [
+          "action",
+          "run",
+          "view"
+        ],
+        [
+          "action",
+          "run",
+          "show"
+        ],
+        [
+          "action",
+          "run",
+          "get"
+        ],
+        [
+          "action",
+          "run",
+          "logs"
+        ],
+        [
+          "action",
+          "run",
+          "log"
+        ],
+        [
+          "action",
+          "workflows",
+          "list"
+        ],
+        [
+          "action",
+          "workflows",
+          "ls"
+        ],
+        [
+          "action",
+          "workflows",
+          "view"
+        ],
+        [
+          "action",
+          "workflows",
+          "show"
+        ],
+        [
+          "action",
+          "workflows",
+          "get"
+        ],
+        [
+          "action",
+          "workflow",
+          "list"
+        ],
+        [
+          "action",
+          "workflow",
+          "ls"
+        ],
+        [
+          "action",
+          "workflow",
+          "view"
+        ],
+        [
+          "action",
+          "workflow",
+          "show"
+        ],
+        [
+          "action",
+          "workflow",
+          "get"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Server address",
+        "type": "url",
+        "env": "GITEA_INSTANCE_URL",
+        "default": "https://codeberg.org",
+        "placeholder": "https://git.example.com",
+        "hint": "Your Forgejo or Gitea server's https:// address."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "token",
+        "env": "GITEA_TOKEN",
+        "label": "Access token",
+        "create_url": "https://{server}/user/settings/applications",
+        "create_note": "Under Access tokens, give it a name, pick its permissions and choose Generate token.",
+        "permissions": {
+          "read_only": [
+            "read:repository",
+            "read:issue",
+            "read:user",
+            "read:organization",
+            "read:notification"
+          ],
+          "standard": [
+            "write:repository",
+            "write:issue",
+            "read:user",
+            "read:organization",
+            "write:notification"
+          ]
+        }
+      }
+    ],
+    "test_args": [
+      "repos",
+      "list",
+      "--limit",
+      "1"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Forgejo via tea: repos, issues, pull requests, releases, wiki and Actions on any Forgejo or Gitea server.",
+    "recommend_when": "Use for anything on a Forgejo or Gitea server, codeberg.org or self-hosted: issues, pull requests and reviews, releases, labels, milestones, wiki pages, Actions runs and raw API calls through tea. Not for GitHub or GitLab.",
+    "capability_tags": [
+      "git",
+      "issues",
+      "pull-requests",
+      "releases",
+      "repos",
+      "actions"
+    ],
+    "quick_examples": [
+      "tea issues list --repo OWNER/REPO --fields index,title,state,body --output json",
+      "tea pulls list --repo OWNER/REPO --state open --output json",
+      "tea releases list --repo OWNER/REPO",
+      "tea issues create --repo OWNER/REPO --title \"Bug\" --description \"Steps...\"",
+      "tea actions runs list --repo OWNER/REPO"
+    ],
+    "safety_notes": [
+      "Read-only runs list, search, view and log commands alone: tea api and every write need Standard. To read issue bodies at read-only, list them with --fields index,title,body.",
+      "Always pass the fields on create and edit (--title, --description and so on): with none, tea opens an interactive form, which fails without a terminal.",
+      "--login, -l and --l are blocked: the profile always runs as its own server address and token. Pass --limit (not -lm) to cap a list, and --labels or -L (not --L) to filter by label.",
+      "clone and its alias C (which also blocks the comments alias c; use comments), pulls checkout, pulls clean and pulls create --agit are blocked: tea runs git with the token on its command line.",
+      "Destructive: tea repos delete, tea releases delete, tea labels delete, tea milestones delete, tea webhooks delete, tea actions runs delete, and DELETE or PUT calls through tea api.",
+      "tea pulls merge changes the target branch; confirm it first. tea actions workflows dispatch starts a workflow that may deploy.",
+      "tea actions secrets and variables change what CI runs with; never print a secret value back.",
+      "Blocked too: login, logins and logout (the profile signs in from its own server address and token), open (a browser) and completion."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "codeberg.org"
+    ]
+  }
+}

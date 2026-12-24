@@ -1,0 +1,12 @@
+{
+  "id": "5a1c2f3e-8b9d-4e2f-a6b7-0c1d2e3f4a5b",
+  "title": "Build fails on the new runner",
+  "first": "Why does the build fail on the new runner?",
+  "folder": "/home/someone/work",
+  "entries": [
+    "person text",
+    "agent thinking",
+    "agent action Bash",
+    "agent text"
+  ]
+}

@@ -1,0 +1,32 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Pill</string>
+    <string name="title_activity_main">Pill</string>
+    <string name="package_name">dev.pill.app</string>
+    <string name="custom_url_scheme">dev.pill.app</string>
+
+    <!-- What a notification shows when it cannot be opened or read, and on the lock screen. -->
+    <string name="notification_fallback">New Pill notification</string>
+    <string name="notification_open_to_answer">Open Pill to send your answer</string>
+    <string name="notification_open_to_answer_unsaved">Open Pill to answer</string>
+    <string name="notification_open_to_reply">Open Pill to reply</string>
+    <string name="notification_open_to_send_reply">Open Pill to send your reply</string>
+    <string name="notification_reply_not_sent">Your reply wasn\'t sent</string>
+    <string name="notification_reply_sent">Reply sent</string>
+    <string name="notification_unlock_to_reply">Unlock to reply</string>
+
+    <!-- Notification channels, as listed in system settings. -->
+    <string name="channel_asks_blocking">Asks that block work</string>
+    <string name="channel_asks_nonblocking">Other asks</string>
+    <string name="channel_notices">Notices</string>
+    <string name="channel_completions">Finished work</string>
+    <string name="channel_agent_pings">Agent pings</string>
+    <string name="channel_assistant">Assistant messages</string>
+    <string name="channel_assistant_quiet">Assistant messages (quiet)</string>
+
+    <string name="biometric_title">Unlock Pill</string>
+    <string name="biometric_cancel">Cancel</string>
+
+    <string name="qr_cancel">Cancel</string>
+    <string name="qr_preview_description">Camera view for scanning a pairing code</string>
+</resources>

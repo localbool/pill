@@ -1,0 +1,1892 @@
+//! What the optional Vault password unlocks, and for whom (VP-1, wiki
+//! `security/vault-password-unlock`): one item for one use by one thread
+//! ([`Unlocks`]' leases), and Settings while it is open (its sessions);
+//! and the owner's commands that set, change, use and turn off the
+//! password (`vault.password_*`, `vault.settings_*`, `vault.unlock_for_ask`).
+//!
+//! All of it is in this process's memory alone: never in the record,
+//! `keys.db`, a transcript or a log. A restart, a changed password and the
+//! password turned off each end every unlock.
+//!
+//! - A **lease** holds one item's value and nothing that opens another:
+//!   the vault's key is wiped as soon as that one item is opened. It is
+//!   bound to the ask and part the owner said yes to, the thread that
+//!   asked, the item and the use, and ends unused after four hours. A code
+//!   and a job's variable take it whole, once; a card's or a login's fill
+//!   makes it one checkout or sign-in with its first field: the same tab of
+//!   the same machine, at most [`crate::vault::SPEND_FILLS_MOST`] fields
+//!   within [`crate::vault::SPEND_CHECKOUT_MS`]. Its ask is read again at
+//!   each use: withdrawn, or its yes taken back, it is gone; so it is once
+//!   its item is kept anew or let go.
+//! - A **Settings session** holds the vault's key for the owner's own
+//!   screen, by a token only that screen has, until 15 minutes pass unused.
+//!   It shows and changes what is kept; no thread's use reads it.
+//!
+//! Each holds only under the lock whose password opened it
+//! (`LockRow::lock_gen`): a password checked before a change, its work done
+//! after, gives nothing.
+//!
+//! With a password on, no grant uses an item without the owner: a blanket
+//! one waits, and works again once the password is off.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use pill_proto::vault::{
+    OneTimeSecret, SecretKind, VaultLockSettings, VaultUnlockAction, VAULT_PASSWORD_FEATURE, VAULT_SETTINGS_IDLE_MS, VAULT_SETTINGS_TOKEN_PREFIX, VAULT_UNLOCK_THROUGH, VAULT_UNLOCK_TTL_MS,
+};
+use pill_proto::{Actor, AnswerValue, Applied, Ask, AskId, AskState, Command, Envelope, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, ThreadId, Workspace, WORKSPACE_KEY};
+use zeroize::Zeroizing;
+
+use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
+use crate::keys::Keys;
+use crate::record::Record;
+use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST};
+use crate::way_in::WayIn;
+
+/// Passwords hashed at once: each takes 64 MiB, so a burst of guesses waits
+/// rather than taking the machine's memory.
+const HASHING_AT_ONCE: usize = 2;
+/// Wrong ones in a row before each next try waits.
+const FREE_TRIES: u32 = 5;
+/// The longest a try waits after a wrong one.
+const WAIT_MOST_MS: Millis = 30_000;
+/// The most Settings screens open at once.
+const SESSIONS_MOST: usize = 8;
+/// The most unlocks waiting to be used at once.
+const LEASES_MOST: usize = 256;
+/// How long a secret kept outside the lock is left so before it is taken
+/// for one nothing signs in with: an account being added keeps its key
+/// first and its row after.
+const STRAY_AFTER_MS: Millis = 10 * 60 * 1000;
+/// How often the record is told how the lock stands before it is left to
+/// the next minute's tick, and how long between.
+const NOTE_TRIES: u32 = 3;
+const NOTE_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a wrong password, or recovery key, is told.
+pub const WRONG: &str = "that is not the Vault password";
+pub const WRONG_RECOVERY: &str = "that is not the recovery key";
+/// Settings' Vault is not unlocked, or its unlock ended.
+pub const SETTINGS_LOCKED: &str = "Settings' Vault is locked: unlock it with the Vault password first";
+
+/// Whether this hub offers its threads and screens the Vault password:
+/// where one may be set ([`crate::Config::offers_vault_password`]), and
+/// wherever one is set already, so a locked vault can always be opened.
+pub fn offered(config: &crate::Config, keys: &Keys) -> bool {
+    config.offers_vault_password() || keys.vault_lock_on()
+}
+
+/// What this hub's welcome says it offers (`features`, its table's
+/// [`crate::Config::resolve_advertised_features`]), with the Vault password
+/// wherever it is [`offered`].
+pub fn advertised(mut features: Vec<String>, config: &crate::Config, keys: &Keys) -> Vec<String> {
+    if offered(config, keys) && !features.iter().any(|feature| feature == VAULT_PASSWORD_FEATURE) {
+        features.push(VAULT_PASSWORD_FEATURE.to_owned());
+    }
+    features
+}
+
+// ---------------------------------------------------------------- leases
+
+/// What a lease hands over.
+pub(crate) enum Material {
+    /// The one item's value, wiped when dropped.
+    Value(Zeroizing<String>),
+    /// An item whose manager keeps its value: fetched from it at the use.
+    Jit,
+}
+
+/// The one tab on one machine a checkout or a sign-in is filled in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub node: String,
+    pub target: String,
+}
+
+/// The checkout or sign-in a fill's unlock became with its first field:
+/// every other field goes to the same tab, before `until`.
+#[derive(Clone, Debug)]
+struct Checkout {
+    place: Place,
+    until: Millis,
+}
+
+/// One item unlocked for one use by one thread.
+pub(crate) struct Lease {
+    /// Its own number: a part's next unlock is never taken for it.
+    instance: u64,
+    pub ask: AskId,
+    pub part: String,
+    /// The thread that asked; none for a spend its project raised outside
+    /// a thread, which any thread of that project uses by naming the ask.
+    pub thread: Option<ThreadId>,
+    pub project: Option<ProjectId>,
+    pub secret: String,
+    /// The version it was opened at: kept anew since, it is another secret.
+    pub version: u64,
+    /// Never `use`: made its kind's own as it was unlocked.
+    pub action: VaultUnlockAction,
+    pub material: Material,
+    /// The lock whose password opened it.
+    pub lock_gen: i64,
+    pub expires_at: Millis,
+    pub fills: u32,
+    checkout: Option<Checkout>,
+}
+
+impl Lease {
+    fn is(&self, id: &LeaseId) -> bool {
+        self.instance == id.instance && self.ask == id.ask && self.part == id.part
+    }
+
+    fn id(&self) -> LeaseId {
+        LeaseId { instance: self.instance, ask: self.ask.clone(), part: self.part.clone() }
+    }
+
+    /// Its four hours are to begin it in: a checkout begun in them has its
+    /// own window whole, past their end or not.
+    fn lapsed(&self, now: Millis) -> bool {
+        self.checkout.as_ref().map_or(self.expires_at, |checkout| checkout.until) <= now
+    }
+
+    /// Whether it is for this use, wherever a fill already took it.
+    fn serves(&self, wanted: &Use<'_>, now: Millis) -> bool {
+        let own = match &self.thread {
+            Some(asker) => asker == wanted.thread,
+            // The project's: another purchase's is never taken for this one.
+            None => wanted.ask.is_some() && self.project.is_some() && self.project.as_ref() == wanted.project,
+        };
+        own && self.secret == wanted.secret && self.action == wanted.action && wanted.ask.is_none_or(|ask| self.ask == *ask) && wanted.part.is_none_or(|part| self.part == part) && !self.lapsed(now)
+    }
+
+    /// Whether a checkout in another tab than `place` took it. A use that
+    /// names no tab is not told so here: it is refused when it is used.
+    fn elsewhere(&self, place: Option<&Place>) -> bool {
+        place.is_some_and(|place| self.checkout.as_ref().is_some_and(|checkout| checkout.place != *place))
+    }
+}
+
+/// One use of an item, as a thread asks for it.
+#[derive(Clone, Copy)]
+pub(crate) struct Use<'a> {
+    pub thread: &'a ThreadId,
+    pub project: Option<&'a ProjectId>,
+    pub secret: &'a str,
+    pub action: VaultUnlockAction,
+    pub ask: Option<&'a AskId>,
+    /// Which part of `ask`, where it may hold several.
+    pub part: Option<&'a str>,
+    /// Where a fill types it. None for a use that is no fill.
+    pub place: Option<&'a Place>,
+}
+
+/// Settings, unlocked on one screen of the owner's.
+struct Session {
+    member: MemberId,
+    /// The token's digest alone.
+    token: String,
+    key: Arc<VaultSecretKey>,
+    expires_at: Millis,
+}
+
+#[derive(Default)]
+struct State {
+    leases: Vec<Lease>,
+    sessions: Vec<Session>,
+    /// The last lease's number.
+    given: u64,
+}
+
+/// Where a password came from. Each is counted on its own: wrong ones typed
+/// on a link never hold the owner up in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypedIn {
+    App,
+    Link,
+}
+
+impl TypedIn {
+    /// Where, as a notice says it.
+    pub(crate) fn said(self) -> &'static str {
+        match self {
+            TypedIn::App => "in the app",
+            TypedIn::Link => "on a link",
+        }
+    }
+}
+
+/// Wrong passwords in a row, and until when the next waits.
+#[derive(Clone, Copy, Default)]
+struct Tries {
+    wrong: u32,
+    until: Millis,
+}
+
+/// Which lease a use is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LeaseId {
+    instance: u64,
+    pub ask: AskId,
+    pub part: String,
+}
+
+/// Why an unlock was not used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotUsed {
+    /// Used up, ended, lapsed, or for a secret or a lock changed since.
+    Gone,
+    /// A fill's unlock, taken by a checkout in another tab.
+    Elsewhere,
+}
+
+impl NotUsed {
+    pub(crate) fn said(self, secret: &str) -> String {
+        match self {
+            NotUsed::Gone => vault_locked_err(secret),
+            NotUsed::Elsewhere => format!("{VAULT_LOCKED}: `{secret}`'s unlock is for the one tab it was first typed in; another checkout or sign-in needs an ask of its own"),
+        }
+    }
+}
+
+/// The asks being unlocked now, each with its turn, by the ask's id.
+type Turns = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+
+/// Every unlock there is now. In memory alone.
+///
+/// Locks are taken in one order: `keys.db`'s, then `state`. Nothing here
+/// reads `keys.db` while it holds `state`.
+pub(crate) struct Unlocks {
+    state: Mutex<State>,
+    tries: Mutex<[Tries; 2]>,
+    hashing: Arc<tokio::sync::Semaphore>,
+    turns: Mutex<Turns>,
+    /// Held while the record is told how the lock stands, so an older word
+    /// is never written after a newer one.
+    noting: tokio::sync::Mutex<()>,
+    /// The hub's clock, for a use that has none of its own (a job's).
+    clock: OnceLock<Arc<dyn crate::Clock>>,
+}
+
+impl Default for Unlocks {
+    fn default() -> Unlocks {
+        Unlocks { state: Mutex::default(), tries: Mutex::default(), hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)), turns: Mutex::default(), noting: tokio::sync::Mutex::default(), clock: OnceLock::new() }
+    }
+}
+
+impl std::fmt::Debug for Unlocks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state();
+        f.debug_struct("Unlocks").field("leases", &state.leases.len()).field("sessions", &state.sessions.len()).finish()
+    }
+}
+
+impl Unlocks {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tries(&self) -> MutexGuard<'_, [Tries; 2]> {
+        self.tries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The hub's clock from now on: what every unlock's time is told by.
+    pub(crate) fn use_clock(&self, clock: Arc<dyn crate::Clock>) {
+        let _ = self.clock.set(clock);
+    }
+
+    fn now(&self) -> Option<Millis> {
+        self.clock.get().map(|clock| clock.now())
+    }
+
+    /// One of the [`HASHING_AT_ONCE`] slots passwords are hashed in, once
+    /// one is free.
+    async fn hashing_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        self.hashing.clone().acquire_owned().await.map_err(|_| "the hub is stopping".to_owned())
+    }
+
+    /// The turn of one ask's unlocks: from reading what it is for to its
+    /// answer, one at a time, so two at once never each give one.
+    pub(crate) async fn turn(&self, ask: &AskId) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            match turns.get(ask.as_str()).and_then(Weak::upgrade) {
+                Some(turn) => turn,
+                None => {
+                    let turn = Arc::new(tokio::sync::Mutex::new(()));
+                    turns.insert(ask.to_string(), Arc::downgrade(&turn));
+                    turn
+                }
+            }
+        };
+        turn.lock_owned().await
+    }
+
+    /// Ends every unlock, each value and key wiped as it goes.
+    pub(crate) fn clear(&self) {
+        let mut state = self.state();
+        state.leases.clear();
+        state.sessions.clear();
+    }
+
+    /// Lets go what has lapsed.
+    pub(crate) fn purge(&self, now: Millis) {
+        let mut state = self.state();
+        state.leases.retain(|lease| !lease.lapsed(now));
+        state.sessions.retain(|session| session.expires_at > now);
+    }
+
+    /// Ends whatever an ask unlocked: it was withdrawn, or its yes taken
+    /// back.
+    pub(crate) fn revoke_ask(&self, ask: &str) {
+        self.state().leases.retain(|lease| lease.ask.as_str() != ask);
+    }
+
+    /// Ends whatever was unlocked of a secret: it was kept anew or let go.
+    pub(crate) fn revoke_secret(&self, secret: &str) {
+        self.state().leases.retain(|lease| lease.secret != secret);
+    }
+
+    /// Ends this one unlock, never its part's next.
+    fn revoke(&self, id: &LeaseId) {
+        self.state().leases.retain(|lease| !lease.is(id));
+    }
+
+    /// Keeps a lease, in place of any its part gave before: one unlock of
+    /// an ask is under way at a time ([`Unlocks::turn`]), so one there still
+    /// is of a yes taken back. Called only while its lock still stands
+    /// ([`Keys::while_lock_is`]).
+    fn grant(&self, mut lease: Lease, now: Millis) -> LeaseId {
+        self.purge(now);
+        let mut state = self.state();
+        state.given += 1;
+        lease.instance = state.given;
+        let id = lease.id();
+        state.keep(lease);
+        id
+    }
+
+    /// The leases for one use, oldest first; or that there is one, taken by
+    /// a checkout in another tab.
+    fn serving(&self, wanted: &Use<'_>, now: Millis) -> Result<Vec<LeaseId>, NotUsed> {
+        let state = self.state();
+        let (here, elsewhere): (Vec<&Lease>, Vec<&Lease>) = state.leases.iter().filter(|lease| lease.serves(wanted, now)).partition(|lease| !lease.elsewhere(wanted.place));
+        if here.is_empty() && !elsewhere.is_empty() {
+            return Err(NotUsed::Elsewhere);
+        }
+        Ok(here.into_iter().map(Lease::id).collect())
+    }
+
+    /// Every lease there is.
+    fn ids(&self) -> Vec<LeaseId> {
+        self.state().leases.iter().map(Lease::id).collect()
+    }
+
+    /// Whether a lease's item is its manager's to fetch.
+    pub(crate) fn is_jit(&self, id: &LeaseId) -> bool {
+        self.state().leases.iter().any(|lease| lease.is(id) && matches!(lease.material, Material::Jit))
+    }
+
+    /// Uses a lease once. A code or a variable takes it whole. A fill's
+    /// first field makes it that tab's checkout, for
+    /// [`SPEND_CHECKOUT_MS`] and at most [`SPEND_FILLS_MOST`] fields, all in
+    /// one step: of two tabs at once, one has it and the other is refused.
+    fn use_now(&self, id: &LeaseId, place: Option<&Place>, lock_gen: i64, version: u64, now: Millis) -> Result<Material, NotUsed> {
+        let mut state = self.state();
+        let at = state.leases.iter().position(|lease| lease.is(id)).ok_or(NotUsed::Gone)?;
+        if state.leases[at].lapsed(now) || state.leases[at].lock_gen != lock_gen || state.leases[at].version != version {
+            state.leases.remove(at);
+            return Err(NotUsed::Gone);
+        }
+        let lease = &mut state.leases[at];
+        if !matches!(lease.action, VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill) {
+            return Ok(state.leases.remove(at).material);
+        }
+        // A fill names its tab: one that does not has none to be held to.
+        let place = place.ok_or(NotUsed::Elsewhere)?;
+        if lease.elsewhere(Some(place)) {
+            return Err(NotUsed::Elsewhere);
+        }
+        if lease.checkout.is_none() {
+            lease.checkout = Some(Checkout { place: place.clone(), until: now + SPEND_CHECKOUT_MS });
+        }
+        lease.fills += 1;
+        if lease.fills >= SPEND_FILLS_MOST {
+            return Ok(state.leases.remove(at).material);
+        }
+        Ok(match &lease.material {
+            Material::Value(value) => Material::Value(value.clone()),
+            Material::Jit => Material::Jit,
+        })
+    }
+
+    /// Takes every one of `ids` whole, in one step, or none of them: two
+    /// jobs at once are never given one unlock.
+    fn take_all(&self, ids: &[LeaseId], now: Millis) -> Option<Vec<Lease>> {
+        let mut state = self.state();
+        if !ids.iter().all(|id| state.leases.iter().any(|lease| lease.is(id) && !lease.lapsed(now))) {
+            return None;
+        }
+        let mut taken = Vec::with_capacity(ids.len());
+        for id in ids {
+            let at = state.leases.iter().position(|lease| lease.is(id))?;
+            taken.push(state.leases.remove(at));
+        }
+        Some(taken)
+    }
+
+    // ------------------------------------------------- Settings' session
+
+    fn open_session(&self, member: MemberId, key: VaultSecretKey, token: &OneTimeSecret, now: Millis) -> Millis {
+        let expires_at = now + VAULT_SETTINGS_IDLE_MS;
+        self.purge(now);
+        let mut state = self.state();
+        if state.sessions.len() >= SESSIONS_MOST {
+            state.sessions.remove(0);
+        }
+        state.sessions.push(Session { member, token: crate::keys::digest(token.expose()), key: Arc::new(key), expires_at });
+        expires_at
+    }
+
+    /// `member`'s session under `token`: until when it lasts, moved on by
+    /// `used` as Settings is used, and the vault's key it holds. None when
+    /// it is no session of his now.
+    fn session(&self, member: &MemberId, token: &str, now: Millis, used: bool) -> Option<(Millis, Arc<VaultSecretKey>)> {
+        let digest = crate::keys::digest(token.trim());
+        let mut state = self.state();
+        state.sessions.retain(|session| session.expires_at > now);
+        let session = state.sessions.iter_mut().find(|session| session.token == digest && session.member == *member)?;
+        if used {
+            session.expires_at = now + VAULT_SETTINGS_IDLE_MS;
+        }
+        Some((session.expires_at, session.key.clone()))
+    }
+
+    fn end_sessions(&self, member: &MemberId, token: Option<&str>) {
+        let digest = token.map(|token| crate::keys::digest(token.trim()));
+        self.state().sessions.retain(|session| session.member != *member || digest.as_ref().is_some_and(|digest| session.token != *digest));
+    }
+
+    // ------------------------------------------------------- guessing
+
+    /// How long the next try waits, if it does. A clock set back never
+    /// makes it longer than the longest wait.
+    fn wait(&self, from: TypedIn, now: Millis) -> Option<Millis> {
+        let left = self.tries()[from as usize].until.saturating_sub(now);
+        (left > 0 && left <= WAIT_MOST_MS).then_some(left)
+    }
+
+    fn tried(&self, from: TypedIn, wrong: bool, now: Millis) {
+        let mut tries = self.tries();
+        let tries = &mut tries[from as usize];
+        if !wrong {
+            *tries = Tries::default();
+            return;
+        }
+        tries.wrong = tries.wrong.saturating_add(1);
+        if tries.wrong >= FREE_TRIES {
+            let doubled = 1_000i64 << (tries.wrong - FREE_TRIES).min(5);
+            tries.until = now + doubled.min(WAIT_MOST_MS);
+        }
+    }
+}
+
+impl State {
+    /// Keeps a lease as its part's only one, within [`LEASES_MOST`].
+    fn keep(&mut self, lease: Lease) {
+        self.leases.retain(|kept| !(kept.ask == lease.ask && kept.part == lease.part));
+        if self.leases.len() >= LEASES_MOST {
+            self.leases.remove(0);
+        }
+        self.leases.push(lease);
+    }
+}
+
+// ------------------------------------------------------- opening the vault
+
+/// Why the vault was not opened.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NotOpened {
+    /// Not the password (or the recovery key): counted.
+    Wrong { recovery: bool },
+    /// Too many wrong ones: not tried, not counted.
+    Wait { ms: Millis },
+    /// Not tried for another reason.
+    Other(Rejected),
+}
+
+impl NotOpened {
+    pub(crate) fn said(&self) -> String {
+        match self {
+            NotOpened::Wrong { recovery: false } => WRONG.to_owned(),
+            NotOpened::Wrong { recovery: true } => WRONG_RECOVERY.to_owned(),
+            NotOpened::Wait { ms } => format!("too many wrong passwords: try again in {} seconds", (ms + 999) / 1000),
+            NotOpened::Other(rejected) => crate::secret_intake::said(rejected),
+        }
+    }
+}
+
+impl From<NotOpened> for Rejected {
+    fn from(why: NotOpened) -> Rejected {
+        match why {
+            NotOpened::Other(rejected) => rejected,
+            why => Rejected::not_allowed(why.said()),
+        }
+    }
+}
+
+fn failed(error: impl std::fmt::Display) -> Rejected {
+    Rejected::Failed { error: error.to_string() }
+}
+
+/// What a change of the lock was refused with: one it lost to another
+/// change is a conflict, tried again; the rest are failures.
+fn lock_refused(why: String) -> Rejected {
+    if why == ALREADY_ON || why == LOCK_CHANGED {
+        Rejected::conflict(why)
+    } else if why == NOT_ON {
+        Rejected::invalid(why)
+    } else {
+        failed(why)
+    }
+}
+
+/// The password, or the recovery key, as a command carries one: exactly
+/// one of the two.
+fn proof_of(password: Option<pill_proto::dictation::PastedKey>, recovery: Option<pill_proto::dictation::PastedKey>) -> Result<Proof, Rejected> {
+    match (password, recovery) {
+        (Some(password), None) => Ok(Proof::Password(Zeroizing::new(password.into_inner()))),
+        (None, Some(key)) => Ok(Proof::Recovery(Zeroizing::new(key.into_inner()))),
+        (Some(_), Some(_)) => Err(Rejected::invalid("give the Vault password or the recovery key, not both")),
+        (None, None) => Err(Rejected::invalid("give the Vault password or the recovery key")),
+    }
+}
+
+/// `work` run off the runtime in the hashing slot it holds: the slot goes
+/// with it and comes back with what it made, so a caller gone meanwhile
+/// frees it only once the work is done, never while it still runs.
+async fn in_slot<T: Send + 'static>(slot: tokio::sync::OwnedSemaphorePermit, work: impl FnOnce() -> T + Send + 'static) -> Result<(T, tokio::sync::OwnedSemaphorePermit), String> {
+    tokio::task::spawn_blocking(move || (work(), slot)).await.map_err(|err| format!("the vault's lock could not be read: {err}"))
+}
+
+impl Keys {
+    /// Heavy work on the vault's lock, off the runtime and at most
+    /// [`HASHING_AT_ONCE`] at a time.
+    async fn on_lock<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+        let slot = self.unlocks.hashing_slot().await?;
+        in_slot(slot, work).await.map(|(done, _slot)| done)
+    }
+
+    /// Opens the vault: its lock as it was read, and its key, held by the
+    /// caller for no longer than what it opens. The lock may be another by
+    /// the time it is used: whatever is given on it is given through
+    /// [`Keys::while_lock_is`]. A wrong try is counted; after [`FREE_TRIES`]
+    /// in a row each next one waits, longer each time.
+    pub(crate) async fn vault_open(&self, proof: Proof, from: TypedIn, now: Millis) -> Result<Opened, NotOpened> {
+        // Its slot first: tries sent all at once are each held to the wait
+        // the ones before them earned.
+        let slot = self.unlocks.hashing_slot().await.map_err(|err| NotOpened::Other(failed(err)))?;
+        let lock = self.vault_lock_row().map_err(|err| NotOpened::Other(failed(err)))?.ok_or_else(|| NotOpened::Other(Rejected::invalid(NOT_ON)))?;
+        if let Some(ms) = self.unlocks.wait(from, now) {
+            return Err(NotOpened::Wait { ms });
+        }
+        let recovery = matches!(proof, Proof::Recovery(_));
+        // Held on until the try is counted.
+        let (opened, _slot) = in_slot(slot, move || lock.open(&proof).map(|key| Opened { lock, key })).await.map_err(|err| NotOpened::Other(failed(err)))?;
+        match opened {
+            Ok(opened) => {
+                self.unlocks.tried(from, false, now);
+                Ok(opened)
+            }
+            Err(OpenFailed::Wrong) => {
+                self.unlocks.tried(from, true, now);
+                Err(NotOpened::Wrong { recovery })
+            }
+            Err(OpenFailed::Broken(why)) => Err(NotOpened::Other(failed(why))),
+        }
+    }
+
+    /// Unlocks Settings for one screen of `member`'s with a key the lock
+    /// `lock_gen` gave: its token, and until when. Refused when that lock is
+    /// no longer the one there is.
+    pub(crate) fn settings_opened(&self, member: MemberId, key: VaultSecretKey, lock_gen: i64, now: Millis) -> Result<(OneTimeSecret, Millis), Rejected> {
+        let token = OneTimeSecret(format!("{VAULT_SETTINGS_TOKEN_PREFIX}{}", crate::keys::random_hex(32).map_err(failed)?));
+        let until = self.while_lock_is(lock_gen, || self.unlocks.open_session(member, key, &token, now)).ok_or_else(|| Rejected::conflict(LOCK_CHANGED))?;
+        Ok((token, until))
+    }
+
+    /// Keeps a lease in one step with the lock and the version it was opened
+    /// under. Refused, nothing kept, when either is another now.
+    fn lease_granted(&self, lease: Lease, now: Millis) -> Result<LeaseId, Rejected> {
+        let (secret, lock_gen, version) = (lease.secret.clone(), lease.lock_gen, lease.version);
+        let granted = self.with_kept_version(&secret, |gen_now, version_now| {
+            if gen_now != lock_gen {
+                return Err(Rejected::conflict(LOCK_CHANGED));
+            }
+            if version_now != version {
+                return Err(Rejected::conflict(format!("`{secret}` was changed meanwhile: unlock it again")));
+            }
+            Ok(self.unlocks.grant(lease, now))
+        });
+        granted.unwrap_or_else(|| Err(Rejected::conflict(LOCK_CHANGED)))
+    }
+
+    /// Uses an unlock once, at the version its secret is kept at and under
+    /// the lock there is, in one step with both.
+    pub(crate) fn unlock_used(&self, id: &LeaseId, secret: &str, place: Option<&Place>, now: Millis) -> Result<Material, NotUsed> {
+        self.with_kept_version(secret, |lock_gen, version| self.unlocks.use_now(id, place, lock_gen, version, now)).unwrap_or(Err(NotUsed::Gone))
+    }
+
+    /// An item's value for the hub's own upkeep (a password manager's
+    /// sync): as it is kept, or, locked, with the vault's key of the very
+    /// screen that asked (`key`). Never another screen's, nor for a
+    /// thread's use. Refused as locked otherwise.
+    pub(crate) fn secret_for_upkeep(&self, name: &str, key: Option<&VaultSecretKey>) -> Result<Option<Zeroizing<String>>, String> {
+        match (self.try_secret_raw(name), key) {
+            (Ok(found), _) => Ok(found.map(|(text, _)| Zeroizing::new(text))),
+            (Err(why), Some(key)) if is_vault_locked_err(&why) => Ok(self.open_vault_secret(name, key)?.map(|(text, _)| text)),
+            (Err(why), _) => Err(why),
+        }
+    }
+}
+
+/// The vault, opened with a password: which lock it was, and its key.
+pub(crate) struct Opened {
+    pub lock: LockRow,
+    pub key: VaultSecretKey,
+}
+
+// ------------------------------------------------------- using an unlock
+
+/// How a lease's ask stands now.
+enum Stands {
+    Yes,
+    /// Its yes is on its way to the record: not yet.
+    Waits,
+    /// Withdrawn, said no to, taken back, or lapsed.
+    Gone,
+}
+
+async fn stands(record: &Record, id: &LeaseId, now: Millis) -> Result<Stands, String> {
+    let (ask, part) = (id.ask.clone(), id.part.clone());
+    record
+        .read_fast(move |store| {
+            let Some(row) = store.find::<Ask>(ask.as_str())?.filter(|row| row.state != AskState::Withdrawn) else { return Ok(Stands::Gone) };
+            // A part no longer asked (what it hung on was answered another
+            // way) stands for nothing.
+            let Some(found) = row.part(&part).filter(|_| row.part_is_active(&part)) else { return Ok(Stands::Gone) };
+            let Some(answer) = &found.answer else { return Ok(Stands::Waits) };
+            if !matches!(answer.value, AnswerValue::Yes) || answer.lapsed.is_some() || answer.through != VAULT_UNLOCK_THROUGH {
+                return Ok(Stands::Gone);
+            }
+            if matches!(&found.spec, PartSpec::Spend { expires_at: Some(at), .. } if *at <= now) {
+                return Ok(Stands::Gone);
+            }
+            // Parts that go together: a yes to one unlocks nothing while
+            // another may still be refused (as the record has it).
+            if row.together && !row.all_required_answered() {
+                return Ok(Stands::Waits);
+            }
+            // Who said yes is the owner still.
+            let owner = match &answer.by {
+                Some(by) => store.find::<Member>(by.as_str())?.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner),
+                None => false,
+            };
+            Ok(if owner { Stands::Yes } else { Stands::Gone })
+        })
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// The unlock one use is on now, or why there is none. Its ask is read
+/// again: one withdrawn or taken back ends it.
+pub(crate) async fn unlocked(record: &Record, keys: &Keys, wanted: Use<'_>, now: Millis) -> Result<LeaseId, String> {
+    for id in keys.unlocks.serving(&wanted, now).map_err(|why| why.said(wanted.secret))? {
+        match stands(record, &id, now).await? {
+            Stands::Yes => return Ok(id),
+            Stands::Waits => {}
+            Stands::Gone => keys.unlocks.revoke(&id),
+        }
+    }
+    Err(vault_locked_err(wanted.secret))
+}
+
+/// What one job is given of the vault while it is locked: each item's
+/// value by its name, held from when the job is taken until its command is
+/// handed over. Dropped before that (its machine away, its sandbox never
+/// made, stopped while it waited), every unlock goes back as it was, unless
+/// it would no longer stand.
+pub(crate) struct JobUnlocks {
+    keys: Arc<Keys>,
+    leases: Vec<Lease>,
+    spent: Arc<AtomicBool>,
+}
+
+impl JobUnlocks {
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
+        self.leases.iter().find(|lease| lease.secret == name).and_then(|lease| match &lease.material {
+            Material::Value(value) => Some(value.as_str()),
+            Material::Jit => None,
+        })
+    }
+
+    /// Whether the owner's yes to each still stands, right before a job that
+    /// waited (for a provider, for its folder) is handed them: its ask not
+    /// withdrawn nor taken back, its four hours not over, its secret and
+    /// the lock not changed. Why not, else.
+    pub(crate) async fn stand(&self, record: &Record) -> Result<(), String> {
+        // Turned off since, the password holds nothing back.
+        if !self.keys.vault_lock_on() {
+            return Ok(());
+        }
+        let now = self.keys.unlocks.now().ok_or("this hub tells no time yet")?;
+        for lease in &self.leases {
+            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
+            let kept = !gone && !lease.lapsed(now) && self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
+            if !kept || !matches!(stands(record, &lease.id(), now).await?, Stands::Yes) {
+                return Err(vault_locked_err(&lease.secret));
+            }
+        }
+        Ok(())
+    }
+
+    /// The job's command is being handed over: its unlocks are used up.
+    pub(crate) fn spend(&self) {
+        self.spent.store(true, Ordering::Release);
+    }
+
+    /// What is set in place of [`JobUnlocks::spend`] by what hands the
+    /// secrets over itself (a sandbox job's start).
+    pub(crate) fn spent_flag(&self) -> Arc<AtomicBool> {
+        self.spent.clone()
+    }
+}
+
+impl Drop for JobUnlocks {
+    fn drop(&mut self) {
+        if self.spent.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(now) = self.keys.unlocks.now() else { return };
+        for lease in self.leases.drain(..) {
+            let secret = lease.secret.clone();
+            self.keys.with_kept_version(&secret, |lock_gen, version| {
+                let stands = !lease.lapsed(now) && lease.lock_gen == lock_gen && lease.version == version;
+                let mut state = self.keys.unlocks.state();
+                // Its part unlocked anew meanwhile: that one stands instead.
+                if stands && !state.leases.iter().any(|kept| kept.ask == lease.ask && kept.part == lease.part) {
+                    state.keep(lease);
+                }
+            });
+        }
+    }
+}
+
+/// Takes the unlock of every secret a job of `thread` names, all in one
+/// step or none: each is used up by this one job once it is handed them.
+pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &ThreadId, secrets: &BTreeMap<String, String>) -> Result<JobUnlocks, String> {
+    let now = keys.unlocks.now().ok_or("this hub tells no time yet")?;
+    let names: std::collections::BTreeSet<&String> = secrets.values().collect();
+    let mut ids = Vec::with_capacity(names.len());
+    for name in names {
+        ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask: None, part: None, place: None }, now).await?);
+    }
+    let leases = keys.unlocks.take_all(&ids, now).ok_or_else(|| vault_locked_err(secrets.values().next().map(String::as_str).unwrap_or_default()))?;
+    Ok(JobUnlocks { keys: keys.clone(), leases, spent: Arc::default() })
+}
+
+// ------------------------------------------------------ the owner's commands
+
+/// Whether a command is one of the Vault password's.
+pub(crate) fn is_vault_password_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::VaultLockStatus(_)
+            | Command::VaultPasswordEnable(_)
+            | Command::VaultPasswordChange(_)
+            | Command::VaultPasswordDisable(_)
+            | Command::VaultPasswordSetOptions(_)
+            | Command::VaultSettingsUnlock(_)
+            | Command::VaultSettingsLock(_)
+            | Command::VaultUnlockForAsk(_)
+    )
+}
+
+/// Whether `command` says an answer came with the Vault password: the
+/// hub's alone to say ([`VAULT_UNLOCK_THROUGH`]).
+pub(crate) fn claims_unlock(command: &Command) -> bool {
+    let claims = |through: &str| through.trim().eq_ignore_ascii_case(VAULT_UNLOCK_THROUGH);
+    match command {
+        Command::AskAnswer(answer) => claims(&answer.through),
+        Command::AskAnswerMany(many) => claims(&many.through),
+        _ => false,
+    }
+}
+
+/// The parts a `thread.respond`'s response says a plain yes to, as the
+/// record reads one: a single answer to whichever part is open (none named),
+/// or a map of parts to answers.
+fn yes_responded(response: &serde_json::Value) -> Vec<Option<String>> {
+    let yes = |value: &serde_json::Value| value.get("kind").is_some() && matches!(serde_json::from_value(value.clone()), Ok(AnswerValue::Yes));
+    if yes(response) {
+        return vec![None];
+    }
+    let Some(parts) = response.as_object().filter(|map| !map.contains_key("kind")) else { return Vec::new() };
+    parts.iter().filter(|(_, value)| yes(value)).map(|(part, _)| Some(part.clone())).collect()
+}
+
+/// What an ask's part unlocks, checked: read before a password is tried.
+#[derive(Clone, Debug)]
+pub(crate) struct UnlockTarget {
+    pub ask: AskId,
+    pub part: String,
+    pub part_rev: pill_proto::Revision,
+    pub thread: Option<ThreadId>,
+    pub project: Option<ProjectId>,
+    pub secret: String,
+    pub action: VaultUnlockAction,
+    /// What it is used on, as the asker said it.
+    pub target: Option<String>,
+    pub reason: String,
+    /// A spend's, in minor units.
+    pub amount: Option<i64>,
+    pub currency: Option<String>,
+}
+
+/// Whether `part` was rewritten, or edited, after the revision its reader
+/// had of it (`seen`).
+fn rewritten_since(part: &pill_proto::ask::Part, seen: Option<pill_proto::Revision>) -> bool {
+    seen.is_some_and(|seen| part.changed_rev() > seen)
+}
+
+/// A Vault password set for the first time.
+pub(crate) struct PasswordSet {
+    /// Told once.
+    pub recovery_key: OneTimeSecret,
+    pub locked: Locked,
+    pub key: VaultSecretKey,
+    /// Whether the record is still to be told.
+    pub record_behind: bool,
+}
+
+impl WayIn {
+    /// The Vault password's commands (see the module's notes), built on the
+    /// heap by a plain function.
+    pub(crate) fn vault_password_on_heap(&self, envelope: Envelope) -> crate::deliverables::OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.vault_password(envelope))
+    }
+
+    async fn vault_password(&self, envelope: Envelope) -> Result<Applied, Rejected> {
+        self.vault_owner_only(&envelope.actor).await?;
+        let Actor::Member { member } = envelope.actor else { return Err(Rejected::not_allowed(crate::vault::OWNER_ONLY)) };
+        let now = self.clock.now();
+        let output = match envelope.command {
+            Command::VaultLockStatus(asked) => {
+                let row = self.keys.vault_lock_row().map_err(failed)?;
+                let settings = self.vault_lock_settings().await?;
+                let until = asked.settings_token.as_ref().and_then(|token| self.keys.unlocks.session(&member, &token.0, now, false)).map(|(until, _)| until);
+                Output::VaultLock {
+                    enabled: row.is_some(),
+                    channels_may_unlock: settings.channels_may_unlock,
+                    settings_unlocked: until.is_some(),
+                    settings_expires_at: until,
+                    enabled_at: row.as_ref().map(|row| row.enabled_at),
+                    rotated_at: row.as_ref().map(|row| row.rotated_at),
+                }
+            }
+            Command::VaultPasswordEnable(enable) => {
+                let password = enable.password.ok_or_else(|| Rejected::invalid("give the new Vault password"))?;
+                let set = self.vault_password_set(Zeroizing::new(password.into_inner()), TypedIn::App).await?;
+                // The recovery key is told whatever comes of Settings: a
+                // lock changed again already leaves it to be unlocked anew.
+                let (settings_token, settings_expires_at) = self.keys.settings_opened(member, set.key, set.locked.lock_gen, now).unwrap_or_else(|_| (OneTimeSecret(String::new()), now));
+                Output::VaultPasswordEnabled {
+                    ok: true,
+                    recovery_key: set.recovery_key,
+                    migrated: set.locked.migrated,
+                    exempt_count: set.locked.exempt,
+                    record_behind: set.record_behind,
+                    settings_token,
+                    settings_expires_at,
+                }
+            }
+            Command::VaultPasswordChange(change) => {
+                let next = Zeroizing::new(change.new_password.ok_or_else(|| Rejected::invalid("give the new Vault password"))?.into_inner());
+                password_ok(&next).map_err(Rejected::invalid)?;
+                let Opened { lock, key } = self.keys.vault_open(proof_of(change.current_password, change.recovery_key)?, TypedIn::App, now).await?;
+                let rotate = change.rotate_recovery_key;
+                let (was, next, recovery_key) = self
+                    .keys
+                    .on_lock(move || lock.rewrap(&key, &next, rotate, now).map(|(next, told)| (lock, next, told)))
+                    .await
+                    .and_then(|made| made)
+                    .map_err(failed)?;
+                self.keys.vault_lock_change(&was, &next).map_err(lock_refused)?;
+                self.vault_notices_told().await;
+                eprintln!("pill-hub: the owner changed the Vault password{}", if rotate { " and its recovery key" } else { "" });
+                Output::VaultPasswordChanged { ok: true, recovery_key }
+            }
+            Command::VaultPasswordDisable(disable) => {
+                let Opened { lock, key } = self.keys.vault_open(proof_of(disable.password, disable.recovery_key)?, TypedIn::App, now).await?;
+                let migrated = self.keys.vault_lock_disable(&lock, &key, now).map_err(lock_refused)?;
+                drop(key);
+                self.vault_notices_told().await;
+                let record_behind = !self.vault_lock_noted().await;
+                eprintln!("pill-hub: the owner turned the Vault password off: {migrated} item(s) unlocked");
+                Output::VaultPasswordDisabled { ok: true, migrated, record_behind }
+            }
+            Command::VaultPasswordSetOptions(options) => {
+                if !self.keys.vault_lock_on() {
+                    return Err(Rejected::invalid(NOT_ON));
+                }
+                self.vault_session_key(&member, options.settings_token.as_ref())?;
+                self.vault_lock_note(Some(options.channels_may_unlock)).await?;
+                Output::VaultPasswordOptions { ok: true, channels_may_unlock: options.channels_may_unlock }
+            }
+            Command::VaultSettingsUnlock(unlock) => {
+                let Opened { lock, key } = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, TypedIn::App, now).await?;
+                self.vault_strays_locked(now).await;
+                let (settings_token, expires_at) = self.keys.settings_opened(member, key, lock.lock_gen, now)?;
+                Output::VaultSettingsUnlocked { ok: true, settings_token, expires_at }
+            }
+            Command::VaultSettingsLock(lock) => {
+                self.keys.unlocks.end_sessions(&member, lock.settings_token.as_ref().map(|token| token.0.as_str()));
+                Output::VaultSettingsLocked { ok: true }
+            }
+            Command::VaultUnlockForAsk(unlock) => {
+                // One answer to an ask at a time: a second screen's finds it
+                // answered, and opens nothing.
+                let _turn = self.keys.unlocks.turn(&unlock.ask).await;
+                let target = self.vault_unlock_target(&unlock.ask, &unlock.part, unlock.expect_rev).await?;
+                let unlocked_until = if unlock.deny {
+                    self.vault_unlock_denied(envelope.id.to_string(), member, &target, "web").await?;
+                    None
+                } else {
+                    let opened = self.keys.vault_open(proof_of(unlock.password, unlock.recovery_key)?, TypedIn::App, now).await?;
+                    Some(self.vault_unlock_given(envelope.id.to_string(), member, &target, opened).await?)
+                };
+                Output::VaultUnlockedForAsk { ok: true, ask: unlock.ask, part: unlock.part, unlocked_until }
+            }
+            _ => return Err(Rejected::invalid("not a Vault password command")),
+        };
+        Ok(Applied { revision: self.record.revision(), events: Vec::new(), output, replayed: false })
+    }
+
+    /// Sets the Vault password for the first time: every item locked, the
+    /// recovery key told once, and the vault's key for the screen that set
+    /// it (`from`: where). Refused where this hub does not offer one, or one
+    /// is on.
+    pub(crate) async fn vault_password_set(&self, password: Zeroizing<String>, from: TypedIn) -> Result<PasswordSet, Rejected> {
+        self.vault_password_offered()?;
+        password_ok(&password).map_err(Rejected::invalid)?;
+        let now = self.clock.now();
+        let (lock, key, recovery_key) = self.keys.on_lock(move || LockRow::make(&password, now)).await.and_then(|made| made).map_err(failed)?;
+        let infra = crate::reads::secret_infra_names(&self.record).await.map_err(failed)?;
+        let locked = self.keys.vault_lock_enable(&lock, &infra, from).map_err(lock_refused)?;
+        self.vault_notices_told().await;
+        let record_behind = !self.vault_lock_noted().await;
+        eprintln!("pill-hub: the owner turned the Vault password on: {} item(s) locked, {} left out (the hub signs in with them, or keeps their name for itself)", locked.migrated, locked.exempt);
+        Ok(PasswordSet { recovery_key, locked, key, record_behind })
+    }
+
+    /// Tells the owner, in Inbox, of each change to the password still owed
+    /// him ([`Keys::vault_notices_owed`]): one he did not make is seen. Each
+    /// is tried [`NOTE_TRIES`] times now, and again as the hub starts and by
+    /// each minute's tick until the record has it. Told twice, the record
+    /// keeps one.
+    pub(crate) async fn vault_notices_told(&self) {
+        let owed = match self.keys.vault_notices_owed() {
+            Ok(owed) => owed,
+            Err(why) => return eprintln!("pill-hub: the notices owed of the Vault password were not read: {why}"),
+        };
+        for (key, text) in owed {
+            if !self.vault_notice_told(&key, &text).await {
+                return;
+            }
+            if let Err(why) = self.keys.vault_notice_kept(&key) {
+                eprintln!("pill-hub: a notice of the Vault password was told and is still marked owed: {why}");
+            }
+        }
+    }
+
+    /// One of them told: whether the record has it.
+    async fn vault_notice_told(&self, key: &str, text: &str) -> bool {
+        for tried in 1..=NOTE_TRIES {
+            let notice = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: text.to_owned(), key: Some(key.to_owned()), project: None, thread: None, supersedes: Vec::new() });
+            match Box::pin(self.record.hub(format!("notice:{key}"), notice)).await {
+                Ok(_) => return true,
+                Err(err) => eprintln!("pill-hub: a notice of the Vault password could not be written (try {tried} of {NOTE_TRIES}): {err}"),
+            }
+            if tried < NOTE_TRIES {
+                tokio::time::sleep(NOTE_AGAIN).await;
+            }
+        }
+        false
+    }
+
+    /// Refused unless a Vault password may be set now.
+    pub(crate) fn vault_password_offered(&self) -> Result<(), Rejected> {
+        if self.keys.vault_lock_on() {
+            return Err(Rejected::conflict(ALREADY_ON));
+        }
+        if !self.places.config.offers_vault_password() {
+            return Err(Rejected::invalid("this hub does not offer a Vault password yet"));
+        }
+        Ok(())
+    }
+
+    /// Refused while a Vault password is on unless `token` is the member's
+    /// own unlock of Settings, which its use keeps open.
+    pub(crate) fn vault_settings_needed(&self, actor: &Actor, token: Option<&pill_proto::dictation::PastedKey>) -> Result<(), Rejected> {
+        self.vault_settings_key(actor, token).map(|_| ())
+    }
+
+    /// As [`WayIn::vault_settings_needed`], with the vault's key that very
+    /// screen's unlock holds; none while no password is on.
+    pub(crate) fn vault_settings_key(&self, actor: &Actor, token: Option<&pill_proto::dictation::PastedKey>) -> Result<Option<Arc<VaultSecretKey>>, Rejected> {
+        if !self.keys.vault_lock_on() {
+            return Ok(None);
+        }
+        let Actor::Member { member } = actor else { return Err(Rejected::not_allowed(SETTINGS_LOCKED)) };
+        self.vault_session_key(member, token).map(Some)
+    }
+
+    fn vault_session_key(&self, member: &MemberId, token: Option<&pill_proto::dictation::PastedKey>) -> Result<Arc<VaultSecretKey>, Rejected> {
+        token.and_then(|token| self.keys.unlocks.session(member, &token.0, self.clock.now(), true)).map(|(_, key)| key).ok_or_else(|| Rejected::not_allowed(SETTINGS_LOCKED))
+    }
+
+    /// Refused when `command` says a plain yes to a vault item's unlock, or
+    /// to a spend naming a card, while a Vault password is on: told by
+    /// `keys.db`'s own lock, so a record not told of it yet lets none
+    /// through. Built on the heap here, never in `WayIn::apply`'s frame.
+    pub(crate) fn plain_yes_checked<'a>(&'a self, command: &'a Command) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
+        Box::pin(async move {
+            // Each part said yes to; none named, whichever is open.
+            let yes: Vec<(String, Option<String>)> = match command {
+                Command::AskAnswer(answer) if matches!(answer.value, AnswerValue::Yes) => vec![(answer.ask.to_string(), Some(answer.part.clone()))],
+                Command::AskAnswerMany(many) => many.answers.iter().filter(|one| matches!(one.value, AnswerValue::Yes)).map(|one| (one.ask.to_string(), Some(one.part.clone()))).collect(),
+                Command::ThreadRespond(respond) => yes_responded(&respond.response).into_iter().map(|part| (respond.request.clone(), part)).collect(),
+                _ => return Ok(()),
+            };
+            if yes.is_empty() || !self.keys.vault_lock_on() {
+                return Ok(());
+            }
+            let vaulted = self
+                .record
+                .read_fast(move |store| {
+                    for (ask, part) in &yes {
+                        let Some(row) = store.find::<Ask>(ask)? else { continue };
+                        let meant = |found: &&pill_proto::ask::Part| part.as_ref().map_or(found.answer.is_none(), |part| found.id == *part);
+                        if row.parts.iter().filter(meant).any(|found| matches!(found.spec, PartSpec::VaultUnlock { .. } | PartSpec::Spend { card: Some(_), .. })) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await
+                .map_err(failed)?;
+            if vaulted {
+                return Err(Rejected::not_allowed(pill_record::VAULT_PASSWORD_NEEDED));
+            }
+            Ok(())
+        })
+    }
+
+    /// The workspace's own word of the lock.
+    pub(crate) async fn vault_lock_settings(&self) -> Result<VaultLockSettings, Rejected> {
+        Ok(self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?.map(|ws| ws.vault_lock).unwrap_or_default())
+    }
+
+    /// Tells the record how the lock stands, as `keys.db` has it, with
+    /// whether a channel's link may unlock when given.
+    async fn vault_lock_note(&self, channels: Option<bool>) -> Result<(), Rejected> {
+        let _noting = self.keys.unlocks.noting.lock().await;
+        let kept = self.vault_lock_settings().await?;
+        let next = if self.keys.vault_lock_on() { VaultLockSettings { enabled: true, channels_may_unlock: channels.unwrap_or(kept.channels_may_unlock) } } else { VaultLockSettings::default() };
+        if next == kept {
+            return Ok(());
+        }
+        let id = format!("vault-lock:{}:{}", self.clock.now(), crate::keys::random_hex(4).map_err(failed)?);
+        self.record.hub(id, Command::HubVaultLock(next)).await.map(|_| ())
+    }
+
+    /// [`WayIn::vault_lock_note`], tried [`NOTE_TRIES`] times now and again
+    /// by each minute's tick: whether the record has it. What is enforced
+    /// is `keys.db`'s own lock either way.
+    pub(crate) async fn vault_lock_noted(&self) -> bool {
+        for tried in 1..=NOTE_TRIES {
+            match self.vault_lock_note(None).await {
+                Ok(()) => return true,
+                Err(err) => eprintln!("pill-hub: the record was not told how the Vault password stands (try {tried} of {NOTE_TRIES}): {err:?}"),
+            }
+            if tried < NOTE_TRIES {
+                tokio::time::sleep(NOTE_AGAIN).await;
+            }
+        }
+        false
+    }
+
+    /// The vault's own upkeep, each minute: what lapsed let go, what an ask
+    /// no longer stands for ended, the owner told what he is still owed of
+    /// the password, and the record how the lock stands.
+    pub(crate) async fn vault_unlock_tick(&self) {
+        let now = self.clock.now();
+        self.keys.unlocks.purge(now);
+        for id in self.keys.unlocks.ids() {
+            if matches!(stands(&self.record, &id, now).await, Ok(Stands::Gone)) {
+                self.keys.unlocks.revoke(&id);
+            }
+        }
+        self.vault_notices_told().await;
+        self.vault_lock_noted().await;
+    }
+
+    /// Items kept outside the lock for a row that signs in with them no
+    /// more, locked with the rest.
+    async fn vault_strays_locked(&self, now: Millis) {
+        let locked = match crate::reads::secret_infra_names(&self.record).await {
+            Ok(infra) => self.keys.vault_lock_strays(&infra, now - STRAY_AFTER_MS),
+            Err(why) => Err(why),
+        };
+        match locked {
+            Ok(0) => {}
+            Ok(n) => eprintln!("pill-hub: {n} vault item(s) nothing signs in with any more were locked"),
+            Err(why) => eprintln!("pill-hub: items kept outside the vault's lock were not looked at: {why}"),
+        }
+    }
+
+    // ---------------------------------------------------- one ask's unlock
+
+    /// What `part` of `ask` unlocks now: an open part that is a
+    /// `vault_unlock`, or a spend naming a card, of an item kept, of a kind
+    /// that takes the use, that its asker still reaches. `seen`: the revision
+    /// it was read at, refused when the part was rewritten since.
+    pub(crate) async fn vault_unlock_target(&self, ask: &AskId, part: &str, seen: Option<pill_proto::Revision>) -> Result<UnlockTarget, Rejected> {
+        if !self.keys.vault_lock_on() {
+            return Err(Rejected::invalid(format!("{NOT_ON}: answer the ask itself")));
+        }
+        let id = ask.clone();
+        let row = self.record.read_fast(move |store| store.find::<Ask>(id.as_str())).await.map_err(failed)?;
+        let row = row.filter(|row| matches!(row.state, AskState::Open | AskState::Answered)).ok_or_else(|| Rejected::invalid("no open ask by that id"))?;
+        let found = row.part(part).filter(|found| found.answer.is_none() && row.part_is_active(part)).ok_or_else(|| Rejected::invalid("no open part by that id"))?;
+        if rewritten_since(found, seen) {
+            return Err(Rejected::conflict("this ask was changed since: read it again"));
+        }
+        let mut target = UnlockTarget {
+            ask: row.id.clone(),
+            part: part.to_owned(),
+            part_rev: found.changed_rev(),
+            thread: row.thread.clone(),
+            project: row.project.clone(),
+            secret: String::new(),
+            action: VaultUnlockAction::Use,
+            target: None,
+            reason: String::new(),
+            amount: None,
+            currency: None,
+        };
+        match &found.spec {
+            PartSpec::VaultUnlock { secret, action, reason, target: on } => {
+                target.secret = secret.trim().to_owned();
+                target.action = *action;
+                target.reason = reason.clone();
+                target.target = on.clone();
+            }
+            PartSpec::Spend { card: Some(card), vendor, item, amount, currency, .. } => {
+                target.secret = card.trim().to_owned();
+                target.action = VaultUnlockAction::CardFill;
+                target.reason = item.trim().to_owned();
+                target.target = Some(vendor.trim().to_owned()).filter(|vendor| !vendor.is_empty());
+                target.amount = *amount;
+                target.currency = Some(currency.trim().to_owned()).filter(|currency| !currency.is_empty());
+            }
+            _ => return Err(Rejected::invalid("only a `vault_unlock` part, or a spend naming a card, takes the Vault password")),
+        }
+        if target.thread.is_none() {
+            self.vault_unlock_reached(target.project.as_ref(), &target.secret).await?;
+        }
+        target.action = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None).await?;
+        Ok(target)
+    }
+
+    /// An ask raised outside a thread unlocks for its project's threads,
+    /// each naming it: refused before a password is asked for where there
+    /// is no project, or the item is not within its reach, so no unlock is
+    /// given that nothing could use.
+    async fn vault_unlock_reached(&self, project: Option<&ProjectId>, secret: &str) -> Result<(), Rejected> {
+        if project.is_none() {
+            return Err(Rejected::invalid("this ask came from no thread and no project: nothing could use what it unlocks"));
+        }
+        let (uses, unowned) = crate::reads::secret_uses_of_work(&self.record, &self.keys, project).await.map_err(failed)?;
+        let reached = match uses.get(secret) {
+            Some(reached) => *reached,
+            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_))),
+        };
+        if !reached {
+            return Err(Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's project reaches")));
+        }
+        Ok(())
+    }
+
+    /// The use `action` is of the item under `secret`, checked for the
+    /// thread asking: kept, not the hub's own, not gone upstream, of a kind
+    /// that has that use, and within its reach. `hidden`: said as not kept
+    /// too when the owner keeps it from projects' lists (the asker's own
+    /// raise).
+    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>) -> Result<VaultUnlockAction, Rejected> {
+        let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
+        let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
+        if self.hub_keeps(secret) || hidden == Some(true) {
+            return Err(not_kept());
+        }
+        if let Some(thread) = thread {
+            if !self.vault_reaches(thread, secret).await? {
+                return Err(not_kept());
+            }
+        }
+        if self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
+            return Err(not_kept());
+        }
+        let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true));
+        action.of_kind(typed.kind, has_totp).ok_or_else(|| {
+            Rejected::invalid(match typed.kind {
+                SecretKind::Custom => format!("`{secret}` is a custom secret: no tool uses one, so there is nothing to unlock it for"),
+                kind => format!("`{secret}` is a {} secret: it has no `{}` use", kind.as_str(), action.as_str()),
+            })
+        })
+    }
+
+    /// Each `vault_unlock` part a thread raises names an item it may use,
+    /// for a use its kind has, while a Vault password is on: checked before
+    /// the record raises it, so no ask is sure to fail.
+    pub(crate) async fn check_vault_unlock_parts(&self, actor: &Actor, parts: &[pill_proto::NewPart]) -> Result<(), Rejected> {
+        let asked: Vec<(&str, VaultUnlockAction)> = parts
+            .iter()
+            .filter_map(|part| match &part.spec {
+                PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
+                _ => None,
+            })
+            .collect();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        if !self.keys.vault_lock_on() {
+            return Err(Rejected::invalid(format!("{NOT_ON}: use the item as its grant says, or raise a `spend` or an `approve` naming it")));
+        }
+        let (thread, assistant) = self.vault_asker(actor).await?;
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
+        for (secret, action) in asked {
+            let hidden = !assistant && ws.as_ref().is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == secret && !p.allow_projects_list));
+            self.vault_unlock_item(thread.as_ref(), secret, action, Some(hidden)).await?;
+        }
+        Ok(())
+    }
+
+    /// Opens the one item an ask is for, wipes the vault's key, keeps the
+    /// lease, and answers the ask yes. Until when it may be used. Refused,
+    /// with nothing kept, when the lock or the item changed since `opened`
+    /// was. Called in the ask's own turn ([`Unlocks::turn`]).
+    pub(crate) async fn vault_unlock_given(&self, id: String, member: MemberId, target: &UnlockTarget, opened: Opened) -> Result<Millis, Rejected> {
+        let Opened { lock, key } = opened;
+        let found = self.keys.open_vault_secret(&target.secret, &key);
+        drop(key);
+        let (value, version) = found.map_err(failed)?.ok_or_else(|| Rejected::invalid(format!("nothing is kept under `{}` any more", target.secret)))?;
+        let jit = self.keys.provenance(&target.secret).is_some_and(|prov| !prov.source_id.is_empty()) && crate::vault::is_jit(&value);
+        let now = self.clock.now();
+        let expires_at = now + VAULT_UNLOCK_TTL_MS;
+        let lease = Lease {
+            instance: 0,
+            ask: target.ask.clone(),
+            part: target.part.clone(),
+            thread: target.thread.clone(),
+            project: target.project.clone(),
+            secret: target.secret.clone(),
+            version,
+            action: target.action,
+            material: if jit { Material::Jit } else { Material::Value(value) },
+            lock_gen: lock.lock_gen,
+            expires_at,
+            fills: 0,
+            checkout: None,
+        };
+        // Kept before the yes is told, so the thread it wakes finds it; its
+        // ask not answered yet, nothing uses it (`Stands::Waits`).
+        let given = self.keys.lease_granted(lease, now)?;
+        let answered = self.vault_unlock_answer(id, member, target, AnswerValue::Yes, VAULT_UNLOCK_THROUGH).await;
+        if let Err(refused) = answered {
+            self.keys.unlocks.revoke(&given);
+            return Err(refused);
+        }
+        // Changed or turned off between the two, the lock took the unlock
+        // with it: never told as given.
+        if self.keys.while_lock_is(lock.lock_gen, || ()).is_none() {
+            return Err(Rejected::conflict(LOCK_CHANGED));
+        }
+        eprintln!("pill-hub: the owner unlocked `{}` for ask {} ({}), once", target.secret, target.ask, target.action.as_str());
+        Ok(expires_at)
+    }
+
+    /// The ask answered no: nothing is unlocked.
+    pub(crate) async fn vault_unlock_denied(&self, id: String, member: MemberId, target: &UnlockTarget, through: &str) -> Result<(), Rejected> {
+        self.vault_unlock_answer(id, member, target, AnswerValue::No, through).await
+    }
+
+    async fn vault_unlock_answer(&self, id: String, member: MemberId, target: &UnlockTarget, value: AnswerValue, through: &str) -> Result<(), Rejected> {
+        let mut answer: pill_proto::command::AskAnswer = serde_json::from_value(serde_json::json!({ "ask": target.ask, "part": target.part, "value": { "kind": "no" }, "through": through })).map_err(failed)?;
+        answer.value = value;
+        answer.expect_rev = Some(target.part_rev);
+        // Past `apply`'s first checks: its `through` is the hub's own word.
+        let applied = self.apply_now(Envelope::new(id, Actor::Member { member }, Command::AskAnswer(answer))).await?;
+        // Told again (its first answer was lost), the record says what it
+        // said then: nothing new was answered.
+        if applied.replayed && through == VAULT_UNLOCK_THROUGH {
+            return Err(Rejected::conflict("this ask was answered already"));
+        }
+        Ok(())
+    }
+}
+
+/// What other modules' tests unlock with.
+#[cfg(test)]
+impl Keys {
+    /// `secret` unlocked for one job of `thread`, as the owner's yes to
+    /// `part` of `ask` unlocks it ([`WayIn::vault_unlock_given`]).
+    pub(crate) fn unlocked_for_a_job(&self, ask: &AskId, part: &str, thread: &ThreadId, secret: &str, key: &VaultSecretKey, now: Millis) {
+        let (value, version) = self.open_vault_secret(secret, key).unwrap().expect("kept");
+        let lock_gen = self.with_kept_version(secret, |lock_gen, _| lock_gen).expect("locked");
+        let lease = Lease {
+            instance: 0,
+            ask: ask.clone(),
+            part: part.to_owned(),
+            thread: Some(thread.clone()),
+            project: None,
+            secret: secret.to_owned(),
+            version,
+            action: VaultUnlockAction::SecretEnv,
+            material: Material::Value(value),
+            lock_gen,
+            expires_at: now + VAULT_UNLOCK_TTL_MS,
+            fills: 0,
+            checkout: None,
+        };
+        self.lease_granted(lease, now).unwrap();
+    }
+
+    /// How many unlocks stand unused.
+    pub(crate) fn unlocks_unused(&self) -> usize {
+        self.unlocks.ids().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Millis = 1_900_000_000_000;
+
+    fn ask(n: u8) -> AskId {
+        AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    fn thread(n: u8) -> ThreadId {
+        ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    fn member(n: u8) -> MemberId {
+        MemberId::parse(&format!("mem_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    fn lease(n: u8, action: VaultUnlockAction) -> Lease {
+        Lease {
+            instance: 0,
+            ask: ask(n),
+            part: "p1".into(),
+            thread: Some(thread(1)),
+            project: None,
+            secret: "ITEM".into(),
+            version: 3,
+            action,
+            material: Material::Value(Zeroizing::new("value".into())),
+            lock_gen: 7,
+            expires_at: NOW + VAULT_UNLOCK_TTL_MS,
+            fills: 0,
+            checkout: None,
+        }
+    }
+
+    fn tab(target: &str) -> Place {
+        Place { node: "nod_a".into(), target: target.into() }
+    }
+
+    fn used(unlocks: &Unlocks, id: &LeaseId, place: Option<&Place>, now: Millis) -> Result<Material, NotUsed> {
+        unlocks.use_now(id, place, 7, 3, now)
+    }
+
+    #[test]
+    fn an_unlock_serves_its_own_thread_item_use_and_ask_for_four_hours() {
+        assert_eq!(VAULT_UNLOCK_TTL_MS, 14_400_000);
+        let unlocks = Unlocks::default();
+        let id = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+        let served = |t: u8, secret: &str, action, on: Option<u8>, now| {
+            let (thread, ask) = (thread(t), on.map(ask));
+            !unlocks.serving(&Use { thread: &thread, project: None, secret, action, ask: ask.as_ref(), part: None, place: None }, now).unwrap().is_empty()
+        };
+        assert!(served(1, "ITEM", VaultUnlockAction::Totp, None, NOW) && served(1, "ITEM", VaultUnlockAction::Totp, Some(1), NOW));
+        assert!(!served(2, "ITEM", VaultUnlockAction::Totp, None, NOW), "another thread's");
+        assert!(!served(1, "OTHER", VaultUnlockAction::Totp, None, NOW), "another item's");
+        assert!(!served(1, "ITEM", VaultUnlockAction::LoginFill, None, NOW), "another use's");
+        assert!(!served(1, "ITEM", VaultUnlockAction::Totp, Some(2), NOW), "another ask's");
+        assert!(served(1, "ITEM", VaultUnlockAction::Totp, None, NOW + 14_399_999) && !served(1, "ITEM", VaultUnlockAction::Totp, None, NOW + 14_400_000));
+        assert!(used(&unlocks, &id, None, NOW + 14_400_000).is_err() && unlocks.state().leases.is_empty(), "lapsed, it is wiped");
+    }
+
+    /// P2-8: one raised outside a thread is its project's, by its ask alone.
+    #[test]
+    fn a_projects_unlock_is_used_only_by_naming_its_ask() {
+        let project = |n: u8| ProjectId::parse(&format!("prj_01JD00000000000000000000{n:02}")).unwrap();
+        let unlocks = Unlocks::default();
+        unlocks.grant(Lease { thread: None, project: Some(project(1)), ..lease(1, VaultUnlockAction::CardFill) }, NOW);
+        let served = |of: Option<u8>, on: Option<u8>| {
+            let (thread, project, ask) = (thread(4), of.map(project), on.map(ask));
+            !unlocks.serving(&Use { thread: &thread, project: project.as_ref(), secret: "ITEM", action: VaultUnlockAction::CardFill, ask: ask.as_ref(), part: None, place: None }, NOW).unwrap().is_empty()
+        };
+        assert!(served(Some(1), Some(1)));
+        assert!(!served(Some(1), None), "its ask is not named");
+        assert!(!served(Some(1), Some(2)) && !served(Some(2), Some(1)) && !served(None, Some(1)));
+    }
+
+    #[test]
+    fn a_code_takes_an_unlock_whole_and_a_fill_ten_fields_of_it() {
+        let unlocks = Unlocks::default();
+        for action in [VaultUnlockAction::Totp, VaultUnlockAction::SecretEnv] {
+            let id = unlocks.grant(lease(1, action), NOW);
+            assert!(matches!(used(&unlocks, &id, None, NOW), Ok(Material::Value(v)) if v.as_str() == "value"));
+            assert!(used(&unlocks, &id, None, NOW).is_err(), "once");
+        }
+        for action in [VaultUnlockAction::CardFill, VaultUnlockAction::LoginFill] {
+            let id = unlocks.grant(lease(2, action), NOW);
+            assert_eq!((0..15).filter(|_| used(&unlocks, &id, Some(&tab("T1")), NOW + 60 * 60_000).is_ok()).count(), 10);
+            assert!(unlocks.state().leases.is_empty(), "the last lets it go");
+        }
+    }
+
+    /// P1-3: four hours to begin in, then one tab and five minutes.
+    #[test]
+    fn a_fills_first_field_makes_its_unlock_that_one_tabs_checkout() {
+        let unlocks = Unlocks::default();
+        let id = unlocks.grant(lease(1, VaultUnlockAction::LoginFill), NOW);
+        let first = NOW + 14_399_999;
+        assert_eq!(used(&unlocks, &id, None, first).err(), Some(NotUsed::Elsewhere), "a fill names its tab");
+        assert!(used(&unlocks, &id, Some(&tab("T1")), first - 1).is_ok());
+        assert_eq!(used(&unlocks, &id, Some(&tab("T2")), first).err(), Some(NotUsed::Elsewhere));
+        assert_eq!(used(&unlocks, &id, Some(&Place { node: "nod_b".into(), target: "T1".into() }), first).err(), Some(NotUsed::Elsewhere));
+        let thread = thread(1);
+        let wanted = |place| Use { thread: &thread, project: None, secret: "ITEM", action: VaultUnlockAction::LoginFill, ask: None, part: None, place };
+        let (here, there) = (tab("T1"), tab("T2"));
+        assert_eq!(unlocks.serving(&wanted(Some(&there)), first), Err(NotUsed::Elsewhere));
+        assert_eq!(unlocks.serving(&wanted(Some(&here)), first), Ok(vec![id.clone()]));
+        assert!(used(&unlocks, &id, Some(&here), first).is_ok(), "the refused ones took nothing of it");
+        assert!(used(&unlocks, &id, Some(&here), first + SPEND_CHECKOUT_MS - 2).is_ok(), "begun in its four hours, its window is whole");
+        assert!(used(&unlocks, &id, Some(&here), first + SPEND_CHECKOUT_MS - 1).is_err());
+
+        let id = unlocks.grant(lease(2, VaultUnlockAction::CardFill), NOW);
+        assert!(used(&unlocks, &id, Some(&here), NOW).is_ok());
+        assert!(used(&unlocks, &id, Some(&here), NOW + SPEND_CHECKOUT_MS - 1).is_ok());
+        assert_eq!(used(&unlocks, &id, Some(&here), NOW + SPEND_CHECKOUT_MS).err(), Some(NotUsed::Gone), "its window is over");
+    }
+
+    #[test]
+    fn of_first_fills_in_two_tabs_at_once_one_has_the_unlock() {
+        for _ in 0..50 {
+            let unlocks = Unlocks::default();
+            let id = unlocks.grant(lease(1, VaultUnlockAction::CardFill), NOW);
+            let start = std::sync::Barrier::new(4);
+            let had: Vec<bool> = std::thread::scope(|scope| {
+                let tries: Vec<_> = (0..4)
+                    .map(|n| {
+                        let (unlocks, id, start) = (&unlocks, &id, &start);
+                        scope.spawn(move || {
+                            start.wait();
+                            used(unlocks, id, Some(&tab(&format!("T{n}"))), NOW).is_ok()
+                        })
+                    })
+                    .collect();
+                tries.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(had.iter().filter(|had| **had).count(), 1);
+            assert_eq!(unlocks.state().leases[0].fills, 1);
+        }
+    }
+
+    /// P1-2, P2-2: an unlock is of one lock and one version of its item.
+    #[test]
+    fn an_unlock_of_another_lock_or_version_gives_nothing() {
+        let unlocks = Unlocks::default();
+        for (lock_gen, version) in [(8, 3), (7, 4)] {
+            let id = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+            assert_eq!(unlocks.use_now(&id, None, lock_gen, version, NOW).err(), Some(NotUsed::Gone));
+            assert!(unlocks.state().leases.is_empty(), "wiped");
+        }
+        let id = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+        unlocks.revoke_secret("OTHER");
+        assert!(unlocks.ids().contains(&id));
+        unlocks.revoke_secret("ITEM");
+        assert!(unlocks.ids().is_empty());
+    }
+
+    /// P2-1: what is known of a part's old unlock is never its new one's.
+    #[test]
+    fn a_parts_next_unlock_is_not_its_last() {
+        let unlocks = Unlocks::default();
+        let old = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+        let new = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+        assert_ne!(old, new);
+        assert_eq!(unlocks.ids(), vec![new.clone()], "one a part");
+        unlocks.revoke(&old);
+        assert!(used(&unlocks, &old, None, NOW).is_err());
+        assert!(used(&unlocks, &new, None, NOW).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_asks_unlocks_go_one_at_a_time() {
+        let unlocks = Arc::new(Unlocks::default());
+        let first = unlocks.turn(&ask(1)).await;
+        // Another ask's never waits for it.
+        drop(unlocks.turn(&ask(2)).await);
+        let waiting = tokio::spawn({
+            let unlocks = unlocks.clone();
+            async move {
+                let _turn = unlocks.turn(&ask(1)).await;
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        drop(first);
+        waiting.await.unwrap();
+        drop(unlocks.turn(&ask(3)).await);
+        assert_eq!(unlocks.turns.lock().unwrap().len(), 1, "a turn over is let go");
+    }
+
+    #[test]
+    fn unlocks_are_taken_all_or_none_and_end_together() {
+        let unlocks = Unlocks::default();
+        let one = unlocks.grant(lease(1, VaultUnlockAction::SecretEnv), NOW);
+        let two = unlocks.grant(lease(2, VaultUnlockAction::SecretEnv), NOW);
+        let none = LeaseId { ask: ask(3), ..one.clone() };
+        assert!(unlocks.take_all(&[one.clone(), none], NOW).is_none());
+        assert_eq!(unlocks.state().leases.len(), 2, "none was taken");
+        let taken = unlocks.take_all(&[one.clone(), two], NOW).unwrap();
+        assert_eq!(taken.len(), 2);
+        assert!(unlocks.take_all(&[one], NOW).is_none());
+        unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
+        unlocks.grant(lease(2, VaultUnlockAction::Totp), NOW);
+        unlocks.revoke_ask(ask(1).as_str());
+        assert_eq!(unlocks.state().leases.len(), 1);
+        unlocks.clear();
+        assert!(unlocks.state().leases.is_empty());
+        assert_eq!(format!("{unlocks:?}"), "Unlocks { leases: 0, sessions: 0 }");
+    }
+
+    struct At(std::sync::atomic::AtomicI64);
+
+    impl crate::Clock for At {
+        fn now(&self) -> Millis {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// P2-3 and the minor on what is given back: a job that never began
+    /// gives its unlocks back as they were, once, within the bound, and
+    /// never over a newer one or a changed item.
+    #[test]
+    fn a_job_that_never_began_gives_its_unlocks_back_once() {
+        let dir = std::env::temp_dir().join(format!("pill-vault-refund-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let clock = Arc::new(At(std::sync::atomic::AtomicI64::new(NOW)));
+        keys.unlocks.use_clock(clock.clone());
+        let version = keys.put_typed_secret("ITEM", "value", NOW, None, &Default::default(), false).unwrap().unwrap();
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        let lock_gen = keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap().lock_gen;
+        let of = |n: u8| Lease { version, lock_gen, ..lease(n, VaultUnlockAction::SecretEnv) };
+        let taken = |n: u8| {
+            let id = keys.lease_granted(of(n), NOW).unwrap();
+            JobUnlocks { keys: keys.clone(), leases: keys.unlocks.take_all(&[id], NOW).unwrap(), spent: Arc::default() }
+        };
+        let kept = || keys.unlocks.ids().len();
+
+        let job = taken(1);
+        assert_eq!((kept(), job.value("ITEM"), job.value("OTHER")), (0, Some("value"), None));
+        drop(job);
+        assert_eq!(kept(), 1, "given back");
+        // Its part unlocked anew meanwhile stands instead.
+        let job = taken(1);
+        let newer = keys.lease_granted(of(1), NOW).unwrap();
+        drop(job);
+        assert_eq!(keys.unlocks.ids(), vec![newer]);
+        keys.unlocks.clear();
+        // Handed over, it is used up.
+        let job = taken(1);
+        job.spend();
+        drop(job);
+        assert_eq!(kept(), 0);
+        // Never more than there may be at once.
+        let job = taken(1);
+        for n in 0..LEASES_MOST {
+            keys.lease_granted(Lease { part: format!("p{n}"), ..of(2) }, NOW).unwrap();
+        }
+        drop(job);
+        assert_eq!(kept(), LEASES_MOST);
+        keys.unlocks.clear();
+        // Lapsed while it waited, or its item kept anew: nothing comes back.
+        let job = taken(1);
+        clock.0.store(NOW + VAULT_UNLOCK_TTL_MS, Ordering::SeqCst);
+        drop(job);
+        assert_eq!(kept(), 0);
+        clock.0.store(NOW, Ordering::SeqCst);
+        let job = taken(1);
+        keys.put_typed_secret("ITEM", "another", NOW, None, &Default::default(), false).unwrap();
+        drop(job);
+        assert_eq!(kept(), 0);
+        assert!(keys.lease_granted(of(1), NOW).is_err(), "opened at the version before");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P1-2: the vault opened, then its password changed or turned off: what
+    /// was opened gives no unlock, no Settings and no second change.
+    #[tokio::test]
+    async fn what_was_opened_before_a_change_gives_nothing_after_it() {
+        let dir = std::env::temp_dir().join(format!("pill-vault-gen-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let version = keys.put_typed_secret("ITEM", "value", NOW, None, &Default::default(), false).unwrap().unwrap();
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        let open = |password: &str| {
+            let proof = Proof::Password(Zeroizing::new(password.to_owned()));
+            keys.vault_open(proof, TypedIn::App, NOW)
+        };
+        let of = |opened: &Opened| Lease { version, lock_gen: opened.lock.lock_gen, ..lease(1, VaultUnlockAction::Totp) };
+        let refused = |why: Rejected| assert_eq!(why, Rejected::conflict(LOCK_CHANGED));
+
+        // Each opened, and one unlock and one screen given, before it.
+        let [a, b, c, d, e] = [open("a vault password").await, open("a vault password").await, open("a vault password").await, open("a vault password").await, open("a vault password").await].map(|opened| opened.ok().unwrap());
+        let early = keys.lease_granted(of(&a), NOW).unwrap();
+        let (token, _) = keys.settings_opened(member(1), a.key, a.lock.lock_gen, NOW).unwrap();
+        let (next, _) = b.lock.rewrap(&b.key, "another password", false, NOW).unwrap();
+        keys.vault_lock_change(&b.lock, &next).unwrap();
+
+        assert_eq!(keys.unlock_used(&early, "ITEM", None, NOW).err(), Some(NotUsed::Gone), "given before it");
+        assert!(keys.unlocks.session(&member(1), token.expose(), NOW, true).is_none());
+        refused(keys.lease_granted(of(&c), NOW).unwrap_err());
+        refused(keys.settings_opened(member(1), c.key, c.lock.lock_gen, NOW).unwrap_err());
+        assert_eq!(keys.vault_lock_disable(&d.lock, &d.key, NOW).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.vault_lock_change(&e.lock, &next).unwrap_err(), LOCK_CHANGED);
+        assert!(keys.vault_lock_on() && keys.vault_sealed("ITEM"));
+
+        // Turned off, and on again under the same password: another lock.
+        let last = open("another password").await.ok().unwrap();
+        let off = open("another password").await.ok().unwrap();
+        keys.vault_lock_disable(&off.lock, &off.key, NOW).unwrap();
+        refused(keys.lease_granted(of(&last), NOW).unwrap_err());
+        let (again, ..) = LockRow::make("another password", NOW).unwrap();
+        keys.vault_lock_enable(&again, &Default::default(), TypedIn::App).unwrap();
+        refused(keys.lease_granted(of(&last), NOW).unwrap_err());
+        assert!(keys.unlocks.ids().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P2-5: a plain yes is held to the lock itself, whatever the record
+    /// says of it yet; so is a name a locked item has (P1-1).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_yes_is_held_to_the_lock_before_the_record_knows() {
+        let dir = std::env::temp_dir().join(format!("pill-vault-lag-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let send = |name: &'static str, args: serde_json::Value| hub.way.send(owner.clone(), None, name, args, vec![]);
+        let raised = send("ask.raise", serde_json::json!({ "title": "Pay", "context": "The flight is held until tonight and needs paying for.", "parts": [
+            { "id": "pay", "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 100, "currency": "EUR", "how_often": "once", "card": "CARD" },
+            { "id": "cash", "kind": "spend", "vendor": "A cafe", "item": "Lunch", "amount": 100, "currency": "EUR", "how_often": "once" },
+        ] }));
+        let card = serde_json::json!({ "cardholder": "A Member", "number": "4242 4242 4242 4242", "exp_month": 12, "exp_year": 2030, "cvv": "987" }).to_string();
+        send("secret.save", serde_json::json!({ "name": "CARD", "kind": "card", "value": card })).await.expect("kept");
+        let Output::Raised { ask } = raised.await.expect("raised").output else { unreachable!() };
+        send("harness.add", serde_json::json!({ "name": "a-harness", "version": "1" })).await.expect("added");
+        let Output::Created { row: thread } = send("thread.create", serde_json::json!({ "title": "Book a flight", "harness": "a-harness" })).await.expect("made").output else { unreachable!() };
+        let thread = ThreadId::parse(&thread.id).unwrap();
+        let part = serde_json::json!({ "id": "pay", "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 100, "currency": "EUR", "how_often": "once", "card": "CARD" });
+        let of_thread = serde_json::json!({ "thread": thread, "title": "Pay", "context": "The flight is held until tonight and needs paying for.", "parts": [part] });
+        let Output::Raised { ask: asked } = hub.way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", of_thread, vec![]).await.expect("raised").output else { unreachable!() };
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        assert!(!hub.way.vault_lock_settings().await.unwrap().enabled, "the premise: the record is not told");
+        let yes = |part: &str| serde_json::json!({ "ask": ask.id, "part": part, "value": { "kind": "yes" } });
+        let plain = send("ask.answer", yes("pay")).await.unwrap_err();
+        assert_eq!(plain, Rejected::not_allowed(pill_record::VAULT_PASSWORD_NEEDED));
+        assert_eq!(send("ask.answer_many", serde_json::json!({ "answers": [yes("cash"), yes("pay")] })).await.unwrap_err(), plain);
+        // Nor on the thread's own way to answer, its part named or not.
+        let respond = |response: serde_json::Value| serde_json::json!({ "thread": thread, "request": asked.id, "response": response });
+        for response in [serde_json::json!({ "kind": "yes" }), serde_json::json!({ "pay": { "kind": "yes" } })] {
+            assert_eq!(send("thread.respond", respond(response)).await.unwrap_err(), plain);
+        }
+        send("thread.respond", respond(serde_json::json!({ "kind": "no" }))).await.expect("a no needs no password");
+        send("ask.answer", yes("cash")).await.expect("one that names no card");
+        assert!(hub.way.vault_lock_noted().await && hub.way.vault_lock_settings().await.unwrap().enabled);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P2-1 (Step 4): a change whose caller is gone as soon as it is made
+    /// still tells the owner, once: by the next minute's tick, or as the hub
+    /// starts again. Made again on a `keys.db` put back from an older copy,
+    /// under a lock's number used before, it is told anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_nobody_waits_for_still_tells_the_owner_once() {
+        let dir = std::env::temp_dir().join(format!("pill-vault-owed-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        async fn told(hub: &crate::Hub) -> Vec<(String, String)> {
+            let mut notices = hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();
+            notices.retain(|notice| notice.for_member && notice.text.contains("Vault password"));
+            notices.sort_by_key(|notice| notice.created_rev);
+            notices.into_iter().map(|notice| (notice.text, notice.key.unwrap_or_default())).collect()
+        }
+        let hub = crate::Hub::start(config.clone(), clock.clone()).await.unwrap();
+        let (lock, key, _) = LockRow::make("a vault password", NOW).unwrap();
+        hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::Link).unwrap();
+        assert!(told(&hub).await.is_empty() && hub.keys.vault_notices_owed().unwrap().len() == 1, "the premise: changed, and nobody told");
+        for _ in 0..2 {
+            hub.way.vault_unlock_tick().await;
+        }
+        let on = told(&hub).await;
+        assert_eq!(on.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["The Vault password was set on a link"]);
+        assert!(hub.keys.vault_notices_owed().unwrap().is_empty());
+
+        // The hub stopped right after the next one.
+        let row = hub.keys.vault_lock_row().unwrap().unwrap();
+        hub.keys.vault_lock_disable(&row, &key, NOW + 1).unwrap();
+        hub.stop().await;
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        for _ in 0..400 {
+            if hub.keys.vault_notices_owed().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let texts: Vec<String> = told(&hub).await.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, ["The Vault password was set on a link", "The Vault password was turned off in the app"]);
+
+        // The same number again, as a copy from before it gives.
+        hub.keys.forget_vault_generations();
+        let (again, ..) = LockRow::make("a vault password", NOW + 2).unwrap();
+        assert_eq!(hub.keys.vault_lock_enable(&again, &Default::default(), TypedIn::App).unwrap().lock_gen, row.lock_gen);
+        hub.way.vault_notices_told().await;
+        let all = told(&hub).await;
+        assert_eq!((all.len(), all[2].0.as_str()), (3, "The Vault password was set in the app"));
+        assert!(all[2].1 != on[0].1 && all.iter().all(|(_, key)| key.starts_with(pill_proto::VAULT_PASSWORD_NOTICE)), "{all:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A caller gone while its password is hashed frees its slot only once
+    /// the hash is done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slot_is_held_until_its_hash_is_done_whoever_waits() {
+        let unlocks = Unlocks::default();
+        let slot = unlocks.hashing_slot().await.unwrap();
+        let (begun, started) = tokio::sync::oneshot::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let caller = tokio::spawn(in_slot(slot, move || {
+            begun.send(()).unwrap();
+            finished.recv().unwrap();
+        }));
+        started.await.unwrap();
+        caller.abort();
+        assert!(caller.await.is_err_and(|err| err.is_cancelled()));
+        assert_eq!(unlocks.hashing.available_permits(), HASHING_AT_ONCE - 1, "still hashing");
+        finish.send(()).unwrap();
+        let all = unlocks.hashing.acquire_many(HASHING_AT_ONCE as u32);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(30), all).await.is_ok(), "done, it is free");
+    }
+
+    #[test]
+    fn a_settings_session_is_one_members_and_lapses_unused() {
+        let unlocks = Unlocks::default();
+        let open = |n: u8| {
+            let token = OneTimeSecret(format!("{VAULT_SETTINGS_TOKEN_PREFIX}{n}"));
+            let until = unlocks.open_session(member(1), LockRow::make("a vault password", NOW).unwrap().1, &token, NOW);
+            (token, until)
+        };
+        let until = |m: u8, token: &str, now, used| unlocks.session(&member(m), token, now, used).map(|(until, _)| until);
+        let (token, first) = open(1);
+        assert_eq!(first, NOW + 900_000);
+        assert!(until(2, token.expose(), NOW, true).is_none(), "another member's");
+        assert!(until(1, "vsu_nope", NOW, true).is_none());
+        // Looked at, it is not kept open; used, it is.
+        assert_eq!(until(1, token.expose(), NOW + 800_000, false), Some(NOW + 900_000));
+        assert_eq!(until(1, token.expose(), NOW + 800_000, true), Some(NOW + 1_700_000));
+        assert!(until(1, token.expose(), NOW + 1_700_000, true).is_none());
+        // Locked by its token alone, or all of them.
+        let ((a, _), (b, _)) = (open(2), open(3));
+        unlocks.end_sessions(&member(1), Some(a.expose()));
+        assert!(until(1, a.expose(), NOW, true).is_none() && until(1, b.expose(), NOW, true).is_some());
+        unlocks.end_sessions(&member(1), None);
+        assert!(until(1, b.expose(), NOW, true).is_none());
+    }
+
+    #[test]
+    fn wrong_passwords_wait_longer_each_time_until_one_is_right() {
+        let unlocks = Unlocks::default();
+        let mut now = NOW;
+        for _ in 0..4 {
+            unlocks.tried(TypedIn::App, true, now);
+            assert_eq!(unlocks.wait(TypedIn::App, now), None);
+        }
+        for expected in [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000] {
+            unlocks.tried(TypedIn::App, true, now);
+            assert_eq!(unlocks.wait(TypedIn::App, now), Some(expected));
+            assert_eq!(unlocks.wait(TypedIn::App, now + expected - 1), Some(1));
+            assert_eq!(unlocks.wait(TypedIn::Link, now), None, "a link's tries are counted apart");
+            now += expected;
+            assert_eq!(unlocks.wait(TypedIn::App, now), None);
+        }
+        unlocks.tried(TypedIn::App, true, now);
+        assert_eq!(unlocks.wait(TypedIn::App, now - 60_000), None, "a clock set back never locks the owner out");
+        for _ in 0..5 {
+            unlocks.tried(TypedIn::Link, true, now);
+        }
+        unlocks.tried(TypedIn::App, false, now);
+        assert!(unlocks.wait(TypedIn::Link, now).is_some(), "nor does the app's right one free a link's");
+        unlocks.tried(TypedIn::App, true, now);
+        assert_eq!(unlocks.wait(TypedIn::App, now), None, "a right one starts it over");
+    }
+
+    #[test]
+    fn a_part_rewritten_since_it_was_read_is_told_so() {
+        let part = |updated: u64, edited: Option<u64>| -> pill_proto::ask::Part {
+            let mut part = serde_json::json!({ "id": "u", "spec": { "kind": "vault_unlock", "secret": "ITEM", "reason": "Sign in" }, "updated_rev": updated });
+            if let Some(edited) = edited {
+                part["edited_rev"] = serde_json::json!(edited);
+            }
+            serde_json::from_value(part).unwrap()
+        };
+        let seen = Some(pill_proto::Revision(7));
+        assert!(!rewritten_since(&part(0, None), seen) && !rewritten_since(&part(7, None), seen));
+        assert!(rewritten_since(&part(8, None), seen) && rewritten_since(&part(0, Some(8)), seen));
+        assert!(!rewritten_since(&part(8, None), None), "nothing said of what was read");
+    }
+
+    #[test]
+    fn only_the_hub_says_an_answer_came_with_the_password() {
+        let answer = |through: &str| Command::AskAnswer(serde_json::from_value(serde_json::json!({ "ask": ask(1), "part": "p1", "value": { "kind": "yes" }, "through": through })).unwrap());
+        assert!(claims_unlock(&answer(VAULT_UNLOCK_THROUGH)) && claims_unlock(&answer(" Vault_Password ")) && !claims_unlock(&answer("web")));
+    }
+}

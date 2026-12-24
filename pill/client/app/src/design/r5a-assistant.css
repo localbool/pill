@@ -1,0 +1,187 @@
+/* Slice R5A (owner preview feedback): assistant. */
+
+/* The first visit, before any channel (Assistant.tsx Welcome): the pal on its own, no tile behind it, beside what
+   the assistant is and the way to a first channel. One column on a phone, the pal above. The top padding is the
+   room for the pal's spawn (the highest jump it makes: it drops in from over its own head) inside the pane's top
+   edge, the pane clipping what rises past it: at most 0.29 of the pal's height, measured (a bare pal, Window A),
+   so 80px over the 232px pal (a tablet's one column has no centring slack) and 56px over the phone's 168px. */
+.awel{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;align-content:center;gap:16px 40px;flex:1;min-height:0;padding:80px 8px 48px;overflow-y:auto}
+.awel-pal{display:grid;place-items:center;flex:none}
+.awel-pal .pps{border-radius:0;background:none}
+.awel-tx{display:grid;gap:16px;flex:1 1 300px;min-width:0;max-width:420px}
+.awel-tx h2{font:var(--t-title);letter-spacing:-.015em;text-wrap:balance}
+.awel-lead{max-width:56ch;color:var(--text-2);font:var(--t-read);text-wrap:pretty}
+.awel-steps{display:grid;gap:12px;margin:4px 0 0;counter-reset:awel}
+.awel-steps>li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:10px;counter-increment:awel}
+.awel-steps>li::before{content:counter(awel);grid-row:1/3;align-self:start;display:grid;place-items:center;width:24px;height:24px;border-radius:999px;background:var(--control-g);color:var(--text);font:var(--t-name);font-variant-numeric:tabular-nums}
+.awel-steps b{align-self:center;min-height:24px;font:var(--t-name);line-height:24px}
+.awel-steps span{color:var(--text-2);font:var(--t-ui)}
+.awel-go{display:flex;margin-top:8px}
+.asx.aphn .awel{flex-direction:column;flex-wrap:nowrap;align-items:stretch;align-content:start;justify-content:flex-start;padding:56px 0 32px}
+.asx.aphn .awel-tx{flex:none;max-width:none}
+.asx.aphn .awel-tx h2{text-align:center}
+.asx.aphn .awel-lead{text-align:center;justify-self:center}
+.asx.aphn .awel-go>.btn{flex:1;min-height:44px}
+
+/* Approved, split by channel: All, then each channel, over the list. */
+.achf{padding:4px 4px 8px}
+.asx.aphn .achf{padding:0 8px 8px}
+
+/* A contact's channels: on each, its name and address with the way in, then its Style. */
+.achl{display:grid;gap:12px}
+.achi{display:grid;gap:4px}
+.achh{display:flex;align-items:center;gap:8px;min-height:32px;min-width:0}
+.achh>b{font:var(--t-name)}
+.achh>.aq{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.achh>.btn{margin-left:auto}
+.asx.aphn .achh{flex-wrap:wrap}
+/* A contact's actions on a phone, Remove's second step too: thumb-sized */
+.asx.aphn .ads .aacts>.btn{min-height:44px}
+
+/* ---- U4-A R3: Requests, Approved and Pre-approve restyled in place (spec 7.8; owner's point E) ----
+   Every control's outer box starts on the start edge of the heading or label above it (rule of 1 December): no
+   negative inline margin, no hanging icon. */
+
+/* Access: one segmented control, then the table that compares Read only with Trusted, two answer columns of 132px (a
+   longer answer widens its own), the chosen one grounded. The phone shows the chosen preset as seven facts instead. */
+.aacc{display:grid;gap:12px;justify-items:start;min-width:0}
+.aacc>div:first-child{max-width:100%}
+/* Read only beside Trusted: the UUX table (settings2.css .us-table) with its rows ruled above, never below, and the
+   chosen column on a ground. An answer is one line, so the rows keep one height; the names take what the two columns
+   leave, and wrap rather than clip. The rule is the text's colour thinned: --line's own tone on the panel, and it runs
+   on across the chosen column, whose ground is --line itself in Ink. */
+.us-table.acmt{border-collapse:separate;border-spacing:0;font:var(--t-ui)}
+.us-table.acmt :is(th,td){height:40px;padding:0 12px;border-top:1px solid color-mix(in srgb,var(--text) 8%,transparent);border-bottom:0;color:var(--text);text-align:start;vertical-align:middle;white-space:normal} /* taste-skill-ignore: a table's rows (existing system) */
+.us-table.acmt :is(th,td):first-child{width:auto;max-width:none;overflow:visible;text-overflow:clip}
+.us-table.acmt thead th{height:32px;border-top:0;color:var(--text-2);font:var(--t-name)}
+.us-table.acmt tbody th{padding-inline-start:0;font:var(--t-ui);font-weight:500}
+.us-table.acmt thead th:first-child{padding-inline-start:0}
+.us-table.acmt :is(td,thead th:not(:first-child)){width:132px}
+.us-table.acmt :is(td,thead th){white-space:nowrap}
+.us-table.acmt [data-on]{background:var(--step);color:var(--text)}
+.us-table.acmt thead [data-on]{border-radius:12px 12px 0 0}
+.us-table.acmt tbody tr:last-child [data-on]{border-radius:0 0 12px 12px}
+/* A check stands in the row's middle, its own ink (3px into its box) on the words' start edge. */
+.us-table.acmt td .ic{display:block;width:18px;height:18px;margin-inline-start:-3px}
+.us-table.acmt .ano{color:var(--text-2)}
+.acmpf{width:100%}
+/* What the preset allows in the text's colour, what it does not in the second: over the phone's own facts (0,2,2). */
+.u-facts.acmpf dd.ayes{color:var(--text)}
+/* A pane too narrow for both columns' room and the longest name (a tablet beside the sidebar): the columns give first. */
+@container (max-width:499px){.us-table.acmt :is(th,td){padding-inline:10px}.us-table.acmt :is(td,thead th:not(:first-child)){width:88px}}
+/* Narrower still (a split view's pane), one line an answer would push the table past the pane: they wrap. As heavy as
+   the one-line rule above (0,2,2), which `:is()` weighs by its `thead th`. */
+@container (max-width:419px){.us-table.acmt tbody td{white-space:normal}}
+.aacc .acapl{width:100%;margin-top:0}
+/* Trusted's own switch (public cards): a card clear of the chosen column's ground. */
+.ads[data-sec=access]>.acapl{margin-top:16px}
+/* Its note comes and goes with the switch: the row keeps two lines' height, so nothing moves under a press. */
+.acapl li[data-cap=public_cards]>.acn{min-height:40px;align-content:center}
+
+/* Where it runs: its line, the one native select of Places in three groups, and "Manage in Places" after it. */
+.awir{display:grid;gap:8px;justify-items:start;min-width:0}
+.awir>h3{display:flex;align-items:center;min-height:24px;margin:0;font:var(--t-name)}
+.awir>.aq{margin:0}
+.awir .aerr{display:flex;align-items:center;gap:6px;margin:0!important}
+.awir .aerr .ic{width:16px;height:16px}
+.awirr{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:100%}
+.awirr .asel{min-width:min(280px,100%)}
+.awir .amng{height:32px;padding:0 12px;margin:0}
+/* As one row of the phone's foot: its name at the start, the picker at its end. */
+.awir.awrow{grid-template-columns:minmax(0,auto) minmax(0,1fr);align-items:center;justify-items:stretch;width:100%}
+.awir.awrow .awirr{justify-content:flex-end}
+.awir.awrow .amng{display:none}
+.awrl{font:var(--t-name)}
+
+/* A held attachment: the warning is a visible line, then Show and the file with its name under it. */
+.abub.aatt{display:grid;justify-items:start;gap:8px;padding:10px 12px}
+.aheldw{display:flex;align-items:center;gap:6px;margin:0;color:var(--fault);font:var(--t-ui)}
+.aheldw .ic{width:16px;height:16px;flex:none}
+.aph figcaption{margin-top:6px}
+
+/* A name renamed in place: the name, then the pencil; pressed, a field with the same words, Cancel, and why. */
+.arn{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;max-width:100%}
+.arn-n{min-width:0;overflow-wrap:anywhere}
+.arn-b,.arn-x{display:grid;flex:none;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.arn-b:hover,.arn-x:hover{background:var(--step);color:var(--text)}
+.arn-b .ic,.arn-x .ic{width:16px;height:16px}
+.arn-in{flex:1 1 220px;min-width:0;font:var(--t-name)}
+.arn-w{flex-basis:100%;margin:0!important}
+/* The field in the size of the name it renames: a person's in a group is a row's (13px), a contact's own is the page's
+   title (18px, `.adh h2`). `!important` over app.css's coarse 16px, as in design/inline-rename.css, which says why. */
+@media (pointer:coarse){
+  .bd .arn>.arn-in{font:var(--t-name) !important}
+}
+/* One surface with a row's and a title's rename field (inline-rename.css): their tone, and their soft selection over the
+   Assistant's own hard one (assistant.css, `.asx ::selection`). */
+.bd .arn>.arn-in{background:var(--control)}
+.bd .arn>.arn-in::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
+/* A contact's own name opens its field with its words where the heading's were: the capsule's room beside them (8px, as
+   the thread title's field, inline-rename.css) is taken back on the start edge, so the name does not jump right as it
+   opens. 8px, not `.ainp`'s 14px: the capsule stays 4px clear of the picture beside it (`.adh`'s 12px gap). 32px high, as the
+   pencil's row it replaces, so nothing under the head moves; a finger's is 44px by the tap floor below, as its pencil
+   is. A long name wraps beside its pencil, never dropping it to a line of its own; its field sits on its first line. */
+.bd .adh>div{text-align:start}
+.bd .adh .arn:not([data-editing]){flex-wrap:nowrap}
+.bd .adh .arn[data-editing]{align-items:flex-start}
+.bd .adh .arn>.arn-in{height:32px;padding-inline:8px;margin-inline-start:-8px;font:var(--t-title) !important;letter-spacing:-.01em}
+
+/* The facts under a contact's name, and "Channels": one row a channel, ending in "Open chat" and a chevron. */
+.afacts{margin:0}
+.achats{display:grid;gap:2px}
+.ait.achat{align-items:center}
+.ait.achat .ago{display:inline-flex;align-items:center;gap:4px;color:var(--text-2)}
+.ait.achat .ago .ic{width:16px;height:16px}
+.anochat{margin:0}
+/* A contact's wiki (and a group's people's): a link drawn as the channel rows are, "Open wiki" and a chevron at its end. */
+.ait.awiki{text-decoration:none}
+/* Its count's line is held while the docs are still being read, so the row never grows by a line when they come in. */
+.ait.awiki .al2{min-height:1lh}
+/* Remove's confirmation says first what goes with the contact (a person's wiki), on a line of its own over the buttons. */
+.aacts.arm .arw{flex-basis:100%;margin:0}
+
+/* A group's people: each by the name their messages show, the handle under it, "Rename" or "Name" at its end. */
+.amems{display:grid;gap:2px;margin-top:8px}
+.amem{display:grid}
+.amemn{display:grid;gap:2px;padding:10px 0}
+.amemn b{font:var(--t-name)}
+.amemh{flex-basis:100%;margin:0}
+.ait.amemb{grid-template-columns:minmax(0,1fr) auto}
+.ait.amemb .al2{grid-column:1/-1}
+
+/* The channel filter, the list's first row: names the channel shown and opens the menu named Channel. */
+.ait.achfb{align-items:center}
+.ait.achfb>.ic:first-child{color:var(--text-2)}
+.ait.achfb .achv{color:var(--text-2)}
+.aviewh{padding-top:12px;padding-bottom:12px}
+
+/* The phone: one foot above the dock with Where it runs, the filled button and Block, each full width. */
+/* One column the foot's width: the kit's foot sits its row at the end (`justify-content`), which would shrink a grid. */
+.u-phone-foot.arqf{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:8px}
+.u-phone-foot.arqf>.btn{width:100%;min-height:44px}
+.asx.aphn .acmt{display:none}
+.apd .awir,.apd .aacc{width:100%}
+
+/* The tap floor (section 3.4): Rename, its field and Cancel, and "Manage in Places" are 44px on the phone and on a coarse
+   pointer (the field on the phone: assistant.css, `.asx.aphn .ainp`). */
+.asx.aphn :is(.arn-b,.arn-x){width:var(--u-tap,44px);height:var(--u-tap,44px)}
+.asx.aphn .awir .amng{height:var(--u-tap,44px)}
+@media (pointer:coarse){
+  .asx :is(.arn-b,.arn-x),.apd :is(.arn-b,.arn-x){width:44px;height:44px}
+  .asx .arn>.arn-in{min-height:44px}
+  .asx .awir .amng,.apd .awir .amng{height:44px}
+}
+
+/* Where it runs, compact (the Pre-approve sheet): the heading with "Manage in Places" at its end, no line under it,
+   and the picker the field's full width. The link is quiet and small; under a finger it is a 44px target. */
+.awir.awcmp{justify-items:stretch}
+.awir-h{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0}
+.awir-h>h3{display:flex;align-items:center;min-height:24px;margin:0;font:var(--t-name)}
+.awir.awcmp .awirr{width:100%}
+/* (0,5,0): over the kit's `.sel.pd-sel.pd-sel{width:fit-content}` (r5c-polish.css, later). */
+.awir.awcmp .sel.pd-sel.asel{display:flex;width:100%;min-width:0}
+/* Its words end on the field's end edge: the padding hangs past it (inline end only, never the start). */
+.awir.awcmp .amng{height:24px;margin-inline-end:-6px;padding:0 6px;border-radius:6px;color:var(--text-2);font:var(--t-time,500 12px/16px var(--pd-sans))}
+.awir.awcmp .amng .ic{width:14px;height:14px}
+html[data-u-at="phone"] .awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}
+@media (pointer:coarse){.awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}}

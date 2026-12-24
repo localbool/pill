@@ -1,0 +1,4230 @@
+{
+ "run_id": "rung3-6ded589",
+ "started_at": "2026-12-17T13:37:33.638Z",
+ "args": {
+  "transports": [
+   "lan",
+   "tailscale-local",
+   "tailscale-wan",
+   "pill-link-eu",
+   "pill-link-dubai",
+   "r2-eu",
+   "r2-dubai"
+  ],
+  "sizes": [
+   2097152,
+   10485760
+  ],
+  "directions": [
+   "download",
+   "upload"
+  ],
+  "runs": 1,
+  "warmup": 0,
+  "slow_cell_seconds": 15,
+  "max_seconds_per_cell": 180,
+  "live_sizes": [
+   2097152,
+   10485760
+  ],
+  "live_runs": 2,
+  "profile_cpu": true
+ },
+ "env": {
+  "node": "v24.22.1",
+  "cpus": 4,
+  "cpu_model": "AMD EPYC",
+  "mem_gib": 7.8,
+  "host": "linux 7.0.0-44-generic",
+  "pill_commit": null,
+  "pill_link_commit": "aeda49d"
+ },
+ "profiles": {
+  "lan": {
+   "rttMs": 1,
+   "jitterMs": 0.2
+  },
+  "tailscale-local": {
+   "rttMs": 5,
+   "jitterMs": 1
+  },
+  "tailscale-wan": {
+   "rttMs": 25,
+   "jitterMs": 3
+  },
+  "pill-link-eu": {
+   "rttMs": 30,
+   "jitterMs": 5
+  },
+  "pill-link-dubai": {
+   "rttMs": 160,
+   "jitterMs": 20
+  }
+ },
+ "cost_assumptions": {
+  "workerCpuMsPerRequest": 1,
+  "activeObjects": 1,
+  "gibPerHubMonth": 10,
+  "hubs": 1000
+ },
+ "cells": [
+  {
+   "transport": "lan",
+   "profile": {
+    "rttMs": 1,
+    "jitterMs": 0.2
+   },
+   "path": "/e2e WS · attachment.file 4 MiB pieces, 3 ahead",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 42.1,
+     "ttfb_ms": 34.4,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 49.78696309026004,
+     "mbps": 398.2957047220803,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835",
+      "got": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835"
+     },
+     "wire": {
+      "lan": {
+       "up": 168,
+       "down": 2797061,
+       "upChunks": 1,
+       "downChunks": 50,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2797061,
+     "wire_amp": 1.333742618560791,
+     "client_ws": {
+      "sent": 1,
+      "sentBytes": 160,
+      "received": 13,
+      "receivedBytes": 2797281,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 6.8,
+      "framing_ms": 9.9,
+      "gc_ms": 0,
+      "other_ms": 10.4,
+      "sampled_ms": 27.1,
+      "process_cpu_ms": 78.9
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 42.1,
+     "p95": 42.1,
+     "min": 42.1,
+     "max": 42.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 49.78696309026004,
+     "p95": 49.78696309026004,
+     "min": 49.78696309026004,
+     "max": 49.78696309026004,
+     "n": 1,
+     "p5": 49.78696309026004
+    },
+    "ttfb_ms": {
+     "median": 34.4,
+     "p95": 34.4,
+     "min": 34.4,
+     "max": 34.4,
+     "n": 1
+    },
+    "wire_amp": 1.333742618560791,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 6.8,
+     "framing_ms": 9.9,
+     "gc_ms": 0,
+     "other_ms": 10.4,
+     "sampled_ms": 27.1,
+     "process_cpu_ms": 78.9
+    }
+   }
+  },
+  {
+   "transport": "lan",
+   "profile": {
+    "rttMs": 1,
+    "jitterMs": 0.2
+   },
+   "path": "/e2e WS · attachment.file 4 MiB pieces, 3 ahead",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.2,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 153.7,
+     "ttfb_ms": 63.2,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 68.2415701184059,
+     "mbps": 545.9325609472472,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7",
+      "got": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7"
+     },
+     "wire": {
+      "lan": {
+       "up": 516,
+       "down": 13983140,
+       "upChunks": 3,
+       "downChunks": 216,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13983140,
+     "wire_amp": 1.333536148071289,
+     "client_ws": {
+      "sent": 3,
+      "sentBytes": 492,
+      "received": 55,
+      "receivedBytes": 13982590,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 26.1,
+      "framing_ms": 31,
+      "gc_ms": 13.2,
+      "other_ms": 30.8,
+      "sampled_ms": 101,
+      "process_cpu_ms": 218.6
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 153.7,
+     "p95": 153.7,
+     "min": 153.7,
+     "max": 153.7,
+     "n": 1
+    },
+    "MBps": {
+     "median": 68.2415701184059,
+     "p95": 68.2415701184059,
+     "min": 68.2415701184059,
+     "max": 68.2415701184059,
+     "n": 1,
+     "p5": 68.2415701184059
+    },
+    "ttfb_ms": {
+     "median": 63.2,
+     "p95": 63.2,
+     "min": 63.2,
+     "max": 63.2,
+     "n": 1
+    },
+    "wire_amp": 1.333536148071289,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 26.1,
+     "framing_ms": 31,
+     "gc_ms": 13.2,
+     "other_ms": 30.8,
+     "sampled_ms": 101,
+     "process_cpu_ms": 218.6
+    }
+   }
+  },
+  {
+   "transport": "lan",
+   "profile": {
+    "rttMs": 1,
+    "jitterMs": 0.2
+   },
+   "path": "/e2e WS · attachment.upload 4 MiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 155,
+     "ttfb_ms": 155,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 13.530330822353914,
+     "mbps": 108.24264657883131,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "268745becbfcf9ceb8b5120c958d4c875683e65e4d3828d9c6261793a5be03a3",
+      "got": "268745becbfcf9ceb8b5120c958d4c875683e65e4d3828d9c6261793a5be03a3"
+     },
+     "wire": {
+      "lan": {
+       "up": 2796700,
+       "down": 302,
+       "upChunks": 51,
+       "downChunks": 2,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2796700,
+     "wire_amp": 1.3335704803466797,
+     "client_ws": {
+      "sent": 11,
+      "sentBytes": 2796546,
+      "received": 2,
+      "receivedBytes": 279,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 86.7,
+      "framing_ms": 17.9,
+      "gc_ms": 8.9,
+      "other_ms": 4.6,
+      "sampled_ms": 118.1,
+      "process_cpu_ms": 182.4
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 155,
+     "p95": 155,
+     "min": 155,
+     "max": 155,
+     "n": 1
+    },
+    "MBps": {
+     "median": 13.530330822353914,
+     "p95": 13.530330822353914,
+     "min": 13.530330822353914,
+     "max": 13.530330822353914,
+     "n": 1,
+     "p5": 13.530330822353914
+    },
+    "ttfb_ms": {
+     "median": 155,
+     "p95": 155,
+     "min": 155,
+     "max": 155,
+     "n": 1
+    },
+    "wire_amp": 1.3335704803466797,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 86.7,
+     "framing_ms": 17.9,
+     "gc_ms": 8.9,
+     "other_ms": 4.6,
+     "sampled_ms": 118.1,
+     "process_cpu_ms": 182.4
+    }
+   }
+  },
+  {
+   "transport": "lan",
+   "profile": {
+    "rttMs": 1,
+    "jitterMs": 0.2
+   },
+   "path": "/e2e WS · attachment.upload 4 MiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.8,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 684.8,
+     "ttfb_ms": 294.4,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 15.312567430742861,
+     "mbps": 122.50053944594289,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "14b55c5791084805012c5abaf2d1420d76af340da9f33f7363720e49d910be92",
+      "got": "14b55c5791084805012c5abaf2d1420d76af340da9f33f7363720e49d910be92"
+     },
+     "wire": {
+      "lan": {
+       "up": 13983300,
+       "down": 504,
+       "upChunks": 229,
+       "downChunks": 4,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13983300,
+     "wire_amp": 1.3335514068603516,
+     "client_ws": {
+      "sent": 55,
+      "sentBytes": 13982530,
+      "received": 5,
+      "receivedBytes": 537,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 371.6,
+      "framing_ms": 63.7,
+      "gc_ms": 56.9,
+      "other_ms": 31.7,
+      "sampled_ms": 523.9,
+      "process_cpu_ms": 680.1
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 684.8,
+     "p95": 684.8,
+     "min": 684.8,
+     "max": 684.8,
+     "n": 1
+    },
+    "MBps": {
+     "median": 15.312567430742861,
+     "p95": 15.312567430742861,
+     "min": 15.312567430742861,
+     "max": 15.312567430742861,
+     "n": 1,
+     "p5": 15.312567430742861
+    },
+    "ttfb_ms": {
+     "median": 294.4,
+     "p95": 294.4,
+     "min": 294.4,
+     "max": 294.4,
+     "n": 1
+    },
+    "wire_amp": 1.3335514068603516,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 371.6,
+     "framing_ms": 63.7,
+     "gc_ms": 56.9,
+     "other_ms": 31.7,
+     "sampled_ms": 523.9,
+     "process_cpu_ms": 680.1
+    }
+   }
+  },
+  {
+   "transport": "tailscale-local",
+   "profile": {
+    "rttMs": 5,
+    "jitterMs": 1
+   },
+   "path": "HTTP GET /files/stream/<ticket>",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 32.6,
+     "ttfb_ms": 24.4,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 64.39597985721787,
+     "mbps": 515.1678388577429,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835",
+      "got": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835"
+     },
+     "wire": {
+      "tailscale-local": {
+       "up": 475,
+       "down": 2098223,
+       "upChunks": 2,
+       "downChunks": 47,
+       "conns": 1,
+       "open": 2
+      }
+     },
+     "wire_bytes": 2098223,
+     "wire_amp": 1.0005106925964355,
+     "client_ws": {
+      "sent": 1,
+      "sentBytes": 177,
+      "received": 1,
+      "receivedBytes": 402,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0.5,
+      "gc_ms": 0,
+      "other_ms": 19.1,
+      "sampled_ms": 19.7,
+      "process_cpu_ms": 76.2
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 32.6,
+     "p95": 32.6,
+     "min": 32.6,
+     "max": 32.6,
+     "n": 1
+    },
+    "MBps": {
+     "median": 64.39597985721787,
+     "p95": 64.39597985721787,
+     "min": 64.39597985721787,
+     "max": 64.39597985721787,
+     "n": 1,
+     "p5": 64.39597985721787
+    },
+    "ttfb_ms": {
+     "median": 24.4,
+     "p95": 24.4,
+     "min": 24.4,
+     "max": 24.4,
+     "n": 1
+    },
+    "wire_amp": 1.0005106925964355,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0.5,
+     "gc_ms": 0,
+     "other_ms": 19.1,
+     "sampled_ms": 19.7,
+     "process_cpu_ms": 76.2
+    }
+   }
+  },
+  {
+   "transport": "tailscale-local",
+   "profile": {
+    "rttMs": 5,
+    "jitterMs": 1
+   },
+   "path": "HTTP GET /files/stream/<ticket>",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.2,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 46.2,
+     "ttfb_ms": 17.5,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 226.8089858213664,
+     "mbps": 1814.4718865709312,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7",
+      "got": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7"
+     },
+     "wire": {
+      "tailscale-local": {
+       "up": 475,
+       "down": 10486836,
+       "upChunks": 2,
+       "downChunks": 166,
+       "conns": 1,
+       "open": 3
+      }
+     },
+     "wire_bytes": 10486836,
+     "wire_amp": 1.0001026153564454,
+     "client_ws": {
+      "sent": 1,
+      "sentBytes": 177,
+      "received": 1,
+      "receivedBytes": 404,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 0,
+      "other_ms": 25,
+      "sampled_ms": 25,
+      "process_cpu_ms": 105.3
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 46.2,
+     "p95": 46.2,
+     "min": 46.2,
+     "max": 46.2,
+     "n": 1
+    },
+    "MBps": {
+     "median": 226.8089858213664,
+     "p95": 226.8089858213664,
+     "min": 226.8089858213664,
+     "max": 226.8089858213664,
+     "n": 1,
+     "p5": 226.8089858213664
+    },
+    "ttfb_ms": {
+     "median": 17.5,
+     "p95": 17.5,
+     "min": 17.5,
+     "max": 17.5,
+     "n": 1
+    },
+    "wire_amp": 1.0001026153564454,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 0,
+     "other_ms": 25,
+     "sampled_ms": 25,
+     "process_cpu_ms": 105.3
+    }
+   }
+  },
+  {
+   "transport": "tailscale-local",
+   "profile": {
+    "rttMs": 5,
+    "jitterMs": 1
+   },
+   "path": "HTTP PUT /files/upload/<ticket> (else WS pieces)",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 56.1,
+     "ttfb_ms": 9.3,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 37.39943233310203,
+     "mbps": 299.1954586648162,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "da985a9070c4c9b5bd2f652f9c6e874abdb55f6dac31e5dcbff6f085e01fc807",
+      "got": "da985a9070c4c9b5bd2f652f9c6e874abdb55f6dac31e5dcbff6f085e01fc807"
+     },
+     "wire": {
+      "tailscale-local": {
+       "up": 2097878,
+       "down": 1083,
+       "upChunks": 38,
+       "downChunks": 4,
+       "conns": 1,
+       "open": 4
+      }
+     },
+     "wire_bytes": 2097878,
+     "wire_amp": 1.0003461837768555,
+     "client_ws": {
+      "sent": 2,
+      "sentBytes": 357,
+      "received": 3,
+      "receivedBytes": 565,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 1.1,
+      "gc_ms": 14.1,
+      "other_ms": 19.9,
+      "sampled_ms": 35.2,
+      "process_cpu_ms": 99.3
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 56.1,
+     "p95": 56.1,
+     "min": 56.1,
+     "max": 56.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 37.39943233310203,
+     "p95": 37.39943233310203,
+     "min": 37.39943233310203,
+     "max": 37.39943233310203,
+     "n": 1,
+     "p5": 37.39943233310203
+    },
+    "ttfb_ms": {
+     "median": 9.3,
+     "p95": 9.3,
+     "min": 9.3,
+     "max": 9.3,
+     "n": 1
+    },
+    "wire_amp": 1.0003461837768555,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 1.1,
+     "gc_ms": 14.1,
+     "other_ms": 19.9,
+     "sampled_ms": 35.2,
+     "process_cpu_ms": 99.3
+    }
+   }
+  },
+  {
+   "transport": "tailscale-local",
+   "profile": {
+    "rttMs": 5,
+    "jitterMs": 1
+   },
+   "path": "HTTP PUT /files/upload/<ticket> (else WS pieces)",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.3,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 99.9,
+     "ttfb_ms": 8.6,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 104.93890771508653,
+     "mbps": 839.5112617206922,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "8fbfc2d5de82c9a863aba5688c8ad05450b8de8527a9337e8dc6a11eca14cdd4",
+      "got": "8fbfc2d5de82c9a863aba5688c8ad05450b8de8527a9337e8dc6a11eca14cdd4"
+     },
+     "wire": {
+      "tailscale-local": {
+       "up": 10486489,
+       "down": 1087,
+       "upChunks": 180,
+       "downChunks": 4,
+       "conns": 1,
+       "open": 5
+      }
+     },
+     "wire_bytes": 10486489,
+     "wire_amp": 1.000069522857666,
+     "client_ws": {
+      "sent": 2,
+      "sentBytes": 359,
+      "received": 3,
+      "receivedBytes": 568,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 1.1,
+      "gc_ms": 16.5,
+      "other_ms": 40.6,
+      "sampled_ms": 58.2,
+      "process_cpu_ms": 152.2
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 99.9,
+     "p95": 99.9,
+     "min": 99.9,
+     "max": 99.9,
+     "n": 1
+    },
+    "MBps": {
+     "median": 104.93890771508653,
+     "p95": 104.93890771508653,
+     "min": 104.93890771508653,
+     "max": 104.93890771508653,
+     "n": 1,
+     "p5": 104.93890771508653
+    },
+    "ttfb_ms": {
+     "median": 8.6,
+     "p95": 8.6,
+     "min": 8.6,
+     "max": 8.6,
+     "n": 1
+    },
+    "wire_amp": 1.000069522857666,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 1.1,
+     "gc_ms": 16.5,
+     "other_ms": 40.6,
+     "sampled_ms": 58.2,
+     "process_cpu_ms": 152.2
+    }
+   }
+  },
+  {
+   "transport": "tailscale-wan",
+   "profile": {
+    "rttMs": 25,
+    "jitterMs": 3
+   },
+   "path": "HTTP GET /files/stream/<ticket>",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 74.2,
+     "ttfb_ms": 65.3,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 28.253142146129026,
+     "mbps": 226.0251371690322,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835",
+      "got": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835"
+     },
+     "wire": {
+      "tailscale-wan": {
+       "up": 475,
+       "down": 2098223,
+       "upChunks": 2,
+       "downChunks": 40,
+       "conns": 1,
+       "open": 2
+      }
+     },
+     "wire_bytes": 2098223,
+     "wire_amp": 1.0005106925964355,
+     "client_ws": {
+      "sent": 1,
+      "sentBytes": 177,
+      "received": 1,
+      "receivedBytes": 402,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 1.2,
+      "gc_ms": 0,
+      "other_ms": 16,
+      "sampled_ms": 17.2,
+      "process_cpu_ms": 67.6
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 74.2,
+     "p95": 74.2,
+     "min": 74.2,
+     "max": 74.2,
+     "n": 1
+    },
+    "MBps": {
+     "median": 28.253142146129026,
+     "p95": 28.253142146129026,
+     "min": 28.253142146129026,
+     "max": 28.253142146129026,
+     "n": 1,
+     "p5": 28.253142146129026
+    },
+    "ttfb_ms": {
+     "median": 65.3,
+     "p95": 65.3,
+     "min": 65.3,
+     "max": 65.3,
+     "n": 1
+    },
+    "wire_amp": 1.0005106925964355,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 1.2,
+     "gc_ms": 0,
+     "other_ms": 16,
+     "sampled_ms": 17.2,
+     "process_cpu_ms": 67.6
+    }
+   }
+  },
+  {
+   "transport": "tailscale-wan",
+   "profile": {
+    "rttMs": 25,
+    "jitterMs": 3
+   },
+   "path": "HTTP GET /files/stream/<ticket>",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.4,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 87.4,
+     "ttfb_ms": 60.5,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 119.91705611916171,
+     "mbps": 959.3364489532937,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7",
+      "got": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7"
+     },
+     "wire": {
+      "tailscale-wan": {
+       "up": 475,
+       "down": 10486836,
+       "upChunks": 2,
+       "downChunks": 178,
+       "conns": 1,
+       "open": 3
+      }
+     },
+     "wire_bytes": 10486836,
+     "wire_amp": 1.0001026153564454,
+     "client_ws": {
+      "sent": 1,
+      "sentBytes": 177,
+      "received": 1,
+      "receivedBytes": 404,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0.6,
+      "gc_ms": 0,
+      "other_ms": 17.4,
+      "sampled_ms": 18,
+      "process_cpu_ms": 78
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 87.4,
+     "p95": 87.4,
+     "min": 87.4,
+     "max": 87.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 119.91705611916171,
+     "p95": 119.91705611916171,
+     "min": 119.91705611916171,
+     "max": 119.91705611916171,
+     "n": 1,
+     "p5": 119.91705611916171
+    },
+    "ttfb_ms": {
+     "median": 60.5,
+     "p95": 60.5,
+     "min": 60.5,
+     "max": 60.5,
+     "n": 1
+    },
+    "wire_amp": 1.0001026153564454,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0.6,
+     "gc_ms": 0,
+     "other_ms": 17.4,
+     "sampled_ms": 18,
+     "process_cpu_ms": 78
+    }
+   }
+  },
+  {
+   "transport": "tailscale-wan",
+   "profile": {
+    "rttMs": 25,
+    "jitterMs": 3
+   },
+   "path": "HTTP PUT /files/upload/<ticket> (else WS pieces)",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 108.1,
+     "ttfb_ms": 26.8,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 19.39797794853022,
+     "mbps": 155.18382358824175,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4461c8ec9f56dc51fa8668973a724154519847ad895b6544fc06ab798b85522c",
+      "got": "4461c8ec9f56dc51fa8668973a724154519847ad895b6544fc06ab798b85522c"
+     },
+     "wire": {
+      "tailscale-wan": {
+       "up": 2097878,
+       "down": 1084,
+       "upChunks": 35,
+       "downChunks": 4,
+       "conns": 1,
+       "open": 4
+      }
+     },
+     "wire_bytes": 2097878,
+     "wire_amp": 1.0003461837768555,
+     "client_ws": {
+      "sent": 2,
+      "sentBytes": 357,
+      "received": 4,
+      "receivedBytes": 611,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0.6,
+      "gc_ms": 0,
+      "other_ms": 16.3,
+      "sampled_ms": 16.9,
+      "process_cpu_ms": 62.9
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 108.1,
+     "p95": 108.1,
+     "min": 108.1,
+     "max": 108.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 19.39797794853022,
+     "p95": 19.39797794853022,
+     "min": 19.39797794853022,
+     "max": 19.39797794853022,
+     "n": 1,
+     "p5": 19.39797794853022
+    },
+    "ttfb_ms": {
+     "median": 26.8,
+     "p95": 26.8,
+     "min": 26.8,
+     "max": 26.8,
+     "n": 1
+    },
+    "wire_amp": 1.0003461837768555,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0.6,
+     "gc_ms": 0,
+     "other_ms": 16.3,
+     "sampled_ms": 16.9,
+     "process_cpu_ms": 62.9
+    }
+   }
+  },
+  {
+   "transport": "tailscale-wan",
+   "profile": {
+    "rttMs": 25,
+    "jitterMs": 3
+   },
+   "path": "HTTP PUT /files/upload/<ticket> (else WS pieces)",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 0.5,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 149.1,
+     "ttfb_ms": 27,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 70.31623947064642,
+     "mbps": 562.5299157651714,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "e9e16f2c7d7ca6593d3040bd51ab4a8e75cb4de36c27279782489b234207b897",
+      "got": "e9e16f2c7d7ca6593d3040bd51ab4a8e75cb4de36c27279782489b234207b897"
+     },
+     "wire": {
+      "tailscale-wan": {
+       "up": 10486489,
+       "down": 1087,
+       "upChunks": 167,
+       "downChunks": 4,
+       "conns": 1,
+       "open": 5
+      }
+     },
+     "wire_bytes": 10486489,
+     "wire_amp": 1.000069522857666,
+     "client_ws": {
+      "sent": 2,
+      "sentBytes": 359,
+      "received": 4,
+      "receivedBytes": 613,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 1.1,
+      "gc_ms": 4.7,
+      "other_ms": 38.3,
+      "sampled_ms": 44.2,
+      "process_cpu_ms": 120.8
+     },
+     "do": null
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 149.1,
+     "p95": 149.1,
+     "min": 149.1,
+     "max": 149.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 70.31623947064642,
+     "p95": 70.31623947064642,
+     "min": 70.31623947064642,
+     "max": 70.31623947064642,
+     "n": 1,
+     "p5": 70.31623947064642
+    },
+    "ttfb_ms": {
+     "median": 27,
+     "p95": 27,
+     "min": 27,
+     "max": 27,
+     "n": 1
+    },
+    "wire_amp": 1.000069522857666,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 1.1,
+     "gc_ms": 4.7,
+     "other_ms": 38.3,
+     "sampled_ms": 44.2,
+     "process_cpu_ms": 120.8
+    }
+   }
+  },
+  {
+   "transport": "pill-link-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "workerd HubRelay · attachment.file 256 KiB pieces, 8 ahead",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 232.1,
+     "ttfb_ms": 85.6,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 9.036688735990575,
+     "mbps": 72.2935098879246,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835",
+      "got": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 1375,
+       "down": 2799256,
+       "upChunks": 2,
+       "downChunks": 122,
+       "conns": 0,
+       "open": 1
+      },
+      "relay-hub": {
+       "up": 2798546,
+       "down": 1416,
+       "upChunks": 53,
+       "downChunks": 10,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2799256,
+     "wire_amp": 1.3347892761230469,
+     "client_ws": {
+      "sent": 8,
+      "sentBytes": 1311,
+      "received": 16,
+      "receivedBytes": 2798182,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 5.2,
+      "framing_ms": 12.9,
+      "gc_ms": 0,
+      "other_ms": 20.4,
+      "sampled_ms": 38.6,
+      "process_cpu_ms": 124.5
+     },
+     "do": {
+      "ws_messages_in_hub": 20,
+      "ws_messages_in_device": 8,
+      "ws_bytes_in_hub": 2798298,
+      "ws_bytes_in_device": 1311,
+      "ws_messages_out_hub": 11,
+      "ws_messages_out_device": 16,
+      "ws_bytes_out_hub": 1378,
+      "ws_bytes_out_device": 2798182,
+      "serializeAttachment_calls": 0,
+      "window_grants_sent": 3,
+      "window_grants_received": 4,
+      "pump_ticks": 4,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514660465,
+      "last_event_at": 1797514660659,
+      "peak_do_held_bytes": 262289,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 262289,
+      "do_active_wall_ms": 194,
+      "since_reset_ms": 284,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 2.0999999999999997e-7,
+      "do_duration_usd": 3.03125e-7,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 5.13125e-7,
+      "do_billable_requests": 1.4,
+      "do_gb_seconds": 0.02425,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00026272,
+      "usd_per_100_gib": 0.026271999999999997,
+      "usd_per_1000_hubs_month": 2.6271999999999998,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00010751999999999999,
+       "do_duration": 0.0001552,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 232.1,
+     "p95": 232.1,
+     "min": 232.1,
+     "max": 232.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 9.036688735990575,
+     "p95": 9.036688735990575,
+     "min": 9.036688735990575,
+     "max": 9.036688735990575,
+     "n": 1,
+     "p5": 9.036688735990575
+    },
+    "ttfb_ms": {
+     "median": 85.6,
+     "p95": 85.6,
+     "min": 85.6,
+     "max": 85.6,
+     "n": 1
+    },
+    "wire_amp": 1.3347892761230469,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 5.2,
+     "framing_ms": 12.9,
+     "gc_ms": 0,
+     "other_ms": 20.4,
+     "sampled_ms": 38.6,
+     "process_cpu_ms": 124.5
+    },
+    "do": {
+     "ws_messages_in_hub": 20,
+     "ws_messages_in_device": 8,
+     "ws_bytes_in_hub": 2798298,
+     "ws_bytes_in_device": 1311,
+     "ws_messages_out_hub": 11,
+     "ws_messages_out_device": 16,
+     "ws_bytes_out_hub": 1378,
+     "ws_bytes_out_device": 2798182,
+     "serializeAttachment_calls": 0,
+     "window_grants_sent": 3,
+     "window_grants_received": 4,
+     "pump_ticks": 4,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514660465,
+     "last_event_at": 1797514660659,
+     "peak_do_held_bytes": 262289,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 262289,
+     "do_active_wall_ms": 194,
+     "since_reset_ms": 284,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 2.0999999999999997e-7,
+     "do_duration_usd": 3.03125e-7,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 5.13125e-7,
+     "do_billable_requests": 1.4,
+     "do_gb_seconds": 0.02425,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00026272,
+     "usd_per_100_gib": 0.026271999999999997,
+     "usd_per_1000_hubs_month": 2.6271999999999998,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00010751999999999999,
+      "do_duration": 0.0001552,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "workerd HubRelay · attachment.file 256 KiB pieces, 8 ahead",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 1.2,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 753.9,
+     "ttfb_ms": 85.7,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 13.909549812701092,
+     "mbps": 111.27639850160874,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7",
+      "got": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 6951,
+       "down": 13996472,
+       "upChunks": 32,
+       "downChunks": 548,
+       "conns": 0,
+       "open": 1
+      },
+      "relay-hub": {
+       "up": 13993040,
+       "down": 7134,
+       "upChunks": 270,
+       "downChunks": 50,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13996472,
+     "wire_amp": 1.3348075866699218,
+     "client_ws": {
+      "sent": 40,
+      "sentBytes": 6631,
+      "received": 80,
+      "receivedBytes": 13991070,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 28.3,
+      "framing_ms": 71.1,
+      "gc_ms": 110,
+      "other_ms": 74.5,
+      "sampled_ms": 283.9,
+      "process_cpu_ms": 653.2
+     },
+     "do": {
+      "ws_messages_in_hub": 110,
+      "ws_messages_in_device": 40,
+      "ws_bytes_in_hub": 13991740,
+      "ws_bytes_in_device": 6631,
+      "ws_messages_out_hub": 53,
+      "ws_messages_out_device": 80,
+      "ws_bytes_out_hub": 6948,
+      "ws_bytes_out_device": 13991070,
+      "serializeAttachment_calls": 0,
+      "window_grants_sent": 13,
+      "window_grants_received": 30,
+      "pump_ticks": 25,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514660790,
+      "last_event_at": 1797514661502,
+      "peak_do_held_bytes": 262289,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 262289,
+      "do_active_wall_ms": 712,
+      "since_reset_ms": 833,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 0.000001125,
+      "do_duration_usd": 0.0000011125,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.0000022375,
+      "do_billable_requests": 7.5,
+      "do_gb_seconds": 0.089,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00022912000000000003,
+      "usd_per_100_gib": 0.022912000000000002,
+      "usd_per_1000_hubs_month": 2.2912000000000003,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00011520000000000001,
+       "do_duration": 0.00011392,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 753.9,
+     "p95": 753.9,
+     "min": 753.9,
+     "max": 753.9,
+     "n": 1
+    },
+    "MBps": {
+     "median": 13.909549812701092,
+     "p95": 13.909549812701092,
+     "min": 13.909549812701092,
+     "max": 13.909549812701092,
+     "n": 1,
+     "p5": 13.909549812701092
+    },
+    "ttfb_ms": {
+     "median": 85.7,
+     "p95": 85.7,
+     "min": 85.7,
+     "max": 85.7,
+     "n": 1
+    },
+    "wire_amp": 1.3348075866699218,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 28.3,
+     "framing_ms": 71.1,
+     "gc_ms": 110,
+     "other_ms": 74.5,
+     "sampled_ms": 283.9,
+     "process_cpu_ms": 653.2
+    },
+    "do": {
+     "ws_messages_in_hub": 110,
+     "ws_messages_in_device": 40,
+     "ws_bytes_in_hub": 13991740,
+     "ws_bytes_in_device": 6631,
+     "ws_messages_out_hub": 53,
+     "ws_messages_out_device": 80,
+     "ws_bytes_out_hub": 6948,
+     "ws_bytes_out_device": 13991070,
+     "serializeAttachment_calls": 0,
+     "window_grants_sent": 13,
+     "window_grants_received": 30,
+     "pump_ticks": 25,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514660790,
+     "last_event_at": 1797514661502,
+     "peak_do_held_bytes": 262289,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 262289,
+     "do_active_wall_ms": 712,
+     "since_reset_ms": 833,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 0.000001125,
+     "do_duration_usd": 0.0000011125,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.0000022375,
+     "do_billable_requests": 7.5,
+     "do_gb_seconds": 0.089,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00022912000000000003,
+     "usd_per_100_gib": 0.022912000000000002,
+     "usd_per_1000_hubs_month": 2.2912000000000003,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00011520000000000001,
+      "do_duration": 0.00011392,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "workerd HubRelay · attachment.upload 512 KiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 340.4,
+     "ttfb_ms": 125.2,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 6.161410925824808,
+     "mbps": 49.291287406598464,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "d4ba9185cc86157892d789cb2cd06a0ddc3b15266bbe3971e8c9eea9c9b2c159",
+      "got": "d4ba9185cc86157892d789cb2cd06a0ddc3b15266bbe3971e8c9eea9c9b2c159"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 2797326,
+       "down": 638,
+       "upChunks": 50,
+       "downChunks": 5,
+       "conns": 0,
+       "open": 1
+      },
+      "relay-hub": {
+       "up": 833,
+       "down": 2797338,
+       "upChunks": 15,
+       "downChunks": 98,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2797326,
+     "wire_amp": 1.3338689804077148,
+     "client_ws": {
+      "sent": 12,
+      "sentBytes": 2797158,
+      "received": 5,
+      "receivedBytes": 579,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 88.5,
+      "framing_ms": 17.4,
+      "gc_ms": 32.2,
+      "other_ms": 9.9,
+      "sampled_ms": 148,
+      "process_cpu_ms": 295.7
+     },
+     "do": {
+      "ws_messages_in_hub": 17,
+      "ws_messages_in_device": 12,
+      "ws_bytes_in_hub": 729,
+      "ws_bytes_in_device": 2797158,
+      "ws_messages_out_hub": 12,
+      "ws_messages_out_device": 5,
+      "ws_bytes_out_hub": 2797218,
+      "ws_bytes_out_device": 596,
+      "serializeAttachment_calls": 0,
+      "window_grants_sent": 0,
+      "window_grants_received": 12,
+      "pump_ticks": 7,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514661657,
+      "last_event_at": 1797514661937,
+      "peak_do_held_bytes": 365,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 365,
+      "do_active_wall_ms": 280,
+      "since_reset_ms": 396,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 2.1749999999999998e-7,
+      "do_duration_usd": 4.3750000000000005e-7,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 6.550000000000001e-7,
+      "do_billable_requests": 1.45,
+      "do_gb_seconds": 0.035,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00033536000000000004,
+      "usd_per_100_gib": 0.033536,
+      "usd_per_1000_hubs_month": 3.3536000000000006,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00011135999999999999,
+       "do_duration": 0.00022400000000000002,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 340.4,
+     "p95": 340.4,
+     "min": 340.4,
+     "max": 340.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 6.161410925824808,
+     "p95": 6.161410925824808,
+     "min": 6.161410925824808,
+     "max": 6.161410925824808,
+     "n": 1,
+     "p5": 6.161410925824808
+    },
+    "ttfb_ms": {
+     "median": 125.2,
+     "p95": 125.2,
+     "min": 125.2,
+     "max": 125.2,
+     "n": 1
+    },
+    "wire_amp": 1.3338689804077148,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 88.5,
+     "framing_ms": 17.4,
+     "gc_ms": 32.2,
+     "other_ms": 9.9,
+     "sampled_ms": 148,
+     "process_cpu_ms": 295.7
+    },
+    "do": {
+     "ws_messages_in_hub": 17,
+     "ws_messages_in_device": 12,
+     "ws_bytes_in_hub": 729,
+     "ws_bytes_in_device": 2797158,
+     "ws_messages_out_hub": 12,
+     "ws_messages_out_device": 5,
+     "ws_bytes_out_hub": 2797218,
+     "ws_bytes_out_device": 596,
+     "serializeAttachment_calls": 0,
+     "window_grants_sent": 0,
+     "window_grants_received": 12,
+     "pump_ticks": 7,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514661657,
+     "last_event_at": 1797514661937,
+     "peak_do_held_bytes": 365,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 365,
+     "do_active_wall_ms": 280,
+     "since_reset_ms": 396,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 2.1749999999999998e-7,
+     "do_duration_usd": 4.3750000000000005e-7,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 6.550000000000001e-7,
+     "do_billable_requests": 1.45,
+     "do_gb_seconds": 0.035,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00033536000000000004,
+     "usd_per_100_gib": 0.033536,
+     "usd_per_1000_hubs_month": 3.3536000000000006,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00011135999999999999,
+      "do_duration": 0.00022400000000000002,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "workerd HubRelay · attachment.upload 512 KiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 1.7,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 1088.4,
+     "ttfb_ms": 108.9,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 9.633958527790135,
+     "mbps": 77.07166822232108,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "04d7b783183ff98a7e285d910a7c9f14a5ecbd8597d14fdf549f614728aad93b",
+      "got": "04d7b783183ff98a7e285d910a7c9f14a5ecbd8597d14fdf549f614728aad93b"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 13986415,
+       "down": 2352,
+       "upChunks": 246,
+       "downChunks": 21,
+       "conns": 0,
+       "open": 1
+      },
+      "relay-hub": {
+       "up": 3120,
+       "down": 13986475,
+       "upChunks": 68,
+       "downChunks": 664,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13986415,
+     "wire_amp": 1.333848476409912,
+     "client_ws": {
+      "sent": 60,
+      "sentBytes": 13985575,
+      "received": 21,
+      "receivedBytes": 2165,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 429,
+      "framing_ms": 74,
+      "gc_ms": 62.8,
+      "other_ms": 61.7,
+      "sampled_ms": 627.6,
+      "process_cpu_ms": 840.3
+     },
+     "do": {
+      "ws_messages_in_hub": 68,
+      "ws_messages_in_device": 60,
+      "ws_bytes_in_hub": 2710,
+      "ws_bytes_in_device": 13985575,
+      "ws_messages_out_hub": 60,
+      "ws_messages_out_device": 21,
+      "ws_bytes_out_hub": 13985875,
+      "ws_bytes_out_device": 2182,
+      "serializeAttachment_calls": 2,
+      "window_grants_sent": 0,
+      "window_grants_received": 47,
+      "pump_ticks": 37,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514662120,
+      "last_event_at": 1797514663149,
+      "peak_do_held_bytes": 367,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 367,
+      "do_active_wall_ms": 1029,
+      "since_reset_ms": 1167,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 9.600000000000001e-7,
+      "do_duration_usd": 0.0000016078125000000001,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.0000025678125000000002,
+      "do_billable_requests": 6.4,
+      "do_gb_seconds": 0.128625,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00026294400000000004,
+      "usd_per_100_gib": 0.026294400000000002,
+      "usd_per_1000_hubs_month": 2.62944,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00009830400000000001,
+       "do_duration": 0.00016464000000000002,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 1088.4,
+     "p95": 1088.4,
+     "min": 1088.4,
+     "max": 1088.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 9.633958527790135,
+     "p95": 9.633958527790135,
+     "min": 9.633958527790135,
+     "max": 9.633958527790135,
+     "n": 1,
+     "p5": 9.633958527790135
+    },
+    "ttfb_ms": {
+     "median": 108.9,
+     "p95": 108.9,
+     "min": 108.9,
+     "max": 108.9,
+     "n": 1
+    },
+    "wire_amp": 1.333848476409912,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 429,
+     "framing_ms": 74,
+     "gc_ms": 62.8,
+     "other_ms": 61.7,
+     "sampled_ms": 627.6,
+     "process_cpu_ms": 840.3
+    },
+    "do": {
+     "ws_messages_in_hub": 68,
+     "ws_messages_in_device": 60,
+     "ws_bytes_in_hub": 2710,
+     "ws_bytes_in_device": 13985575,
+     "ws_messages_out_hub": 60,
+     "ws_messages_out_device": 21,
+     "ws_bytes_out_hub": 13985875,
+     "ws_bytes_out_device": 2182,
+     "serializeAttachment_calls": 2,
+     "window_grants_sent": 0,
+     "window_grants_received": 47,
+     "pump_ticks": 37,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514662120,
+     "last_event_at": 1797514663149,
+     "peak_do_held_bytes": 367,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 367,
+     "do_active_wall_ms": 1029,
+     "since_reset_ms": 1167,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 9.600000000000001e-7,
+     "do_duration_usd": 0.0000016078125000000001,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.0000025678125000000002,
+     "do_billable_requests": 6.4,
+     "do_gb_seconds": 0.128625,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00026294400000000004,
+     "usd_per_100_gib": 0.026294400000000002,
+     "usd_per_1000_hubs_month": 2.62944,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00009830400000000001,
+      "do_duration": 0.00016464000000000002,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "workerd HubRelay · attachment.file 256 KiB pieces, 8 ahead",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 803.4,
+     "ttfb_ms": 368.1,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 2.6103866115618333,
+     "mbps": 20.883092892494666,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835",
+      "got": "40764a9ef6ffa4dddd569b75d717ca34c044cdf36ad1c6274d2e5f387d1a3835"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 1375,
+       "down": 2799259,
+       "upChunks": 2,
+       "downChunks": 81,
+       "conns": 0,
+       "open": 2
+      },
+      "relay-hub": {
+       "up": 2798546,
+       "down": 1416,
+       "upChunks": 51,
+       "downChunks": 11,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2799259,
+     "wire_amp": 1.3347907066345215,
+     "client_ws": {
+      "sent": 8,
+      "sentBytes": 1311,
+      "received": 16,
+      "receivedBytes": 2798182,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 4.4,
+      "framing_ms": 18.2,
+      "gc_ms": 2.1,
+      "other_ms": 19.3,
+      "sampled_ms": 44,
+      "process_cpu_ms": 245.2
+     },
+     "do": {
+      "ws_messages_in_hub": 20,
+      "ws_messages_in_device": 8,
+      "ws_bytes_in_hub": 2798298,
+      "ws_bytes_in_device": 1311,
+      "ws_messages_out_hub": 11,
+      "ws_messages_out_device": 16,
+      "ws_bytes_out_hub": 1378,
+      "ws_bytes_out_device": 2798182,
+      "serializeAttachment_calls": 2,
+      "window_grants_sent": 3,
+      "window_grants_received": 4,
+      "pump_ticks": 5,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514664416,
+      "last_event_at": 1797514665024,
+      "peak_do_held_bytes": 262289,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 262289,
+      "do_active_wall_ms": 608,
+      "since_reset_ms": 868,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 2.0999999999999997e-7,
+      "do_duration_usd": 9.499999999999999e-7,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.00000116,
+      "do_billable_requests": 1.4,
+      "do_gb_seconds": 0.076,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00059392,
+      "usd_per_100_gib": 0.05939199999999999,
+      "usd_per_1000_hubs_month": 5.9392,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00010751999999999999,
+       "do_duration": 0.00048639999999999995,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 803.4,
+     "p95": 803.4,
+     "min": 803.4,
+     "max": 803.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 2.6103866115618333,
+     "p95": 2.6103866115618333,
+     "min": 2.6103866115618333,
+     "max": 2.6103866115618333,
+     "n": 1,
+     "p5": 2.6103866115618333
+    },
+    "ttfb_ms": {
+     "median": 368.1,
+     "p95": 368.1,
+     "min": 368.1,
+     "max": 368.1,
+     "n": 1
+    },
+    "wire_amp": 1.3347907066345215,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 4.4,
+     "framing_ms": 18.2,
+     "gc_ms": 2.1,
+     "other_ms": 19.3,
+     "sampled_ms": 44,
+     "process_cpu_ms": 245.2
+    },
+    "do": {
+     "ws_messages_in_hub": 20,
+     "ws_messages_in_device": 8,
+     "ws_bytes_in_hub": 2798298,
+     "ws_bytes_in_device": 1311,
+     "ws_messages_out_hub": 11,
+     "ws_messages_out_device": 16,
+     "ws_bytes_out_hub": 1378,
+     "ws_bytes_out_device": 2798182,
+     "serializeAttachment_calls": 2,
+     "window_grants_sent": 3,
+     "window_grants_received": 4,
+     "pump_ticks": 5,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514664416,
+     "last_event_at": 1797514665024,
+     "peak_do_held_bytes": 262289,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 262289,
+     "do_active_wall_ms": 608,
+     "since_reset_ms": 868,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 2.0999999999999997e-7,
+     "do_duration_usd": 9.499999999999999e-7,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.00000116,
+     "do_billable_requests": 1.4,
+     "do_gb_seconds": 0.076,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00059392,
+     "usd_per_100_gib": 0.05939199999999999,
+     "usd_per_1000_hubs_month": 5.9392,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00010751999999999999,
+      "do_duration": 0.00048639999999999995,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "workerd HubRelay · attachment.file 256 KiB pieces, 8 ahead",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 4,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 2396,
+     "ttfb_ms": 378.8,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 4.376403217963224,
+     "mbps": 35.01122574370579,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7",
+      "got": "4041decbc88f84e6ab2aea05c82e48b0ae43df3f5de772ec16fa760475d450c7"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 6951,
+       "down": 13996464,
+       "upChunks": 30,
+       "downChunks": 493,
+       "conns": 0,
+       "open": 2
+      },
+      "relay-hub": {
+       "up": 13993085,
+       "down": 7134,
+       "upChunks": 272,
+       "downChunks": 49,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13996464,
+     "wire_amp": 1.3348068237304687,
+     "client_ws": {
+      "sent": 40,
+      "sentBytes": 6631,
+      "received": 80,
+      "receivedBytes": 13991070,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 35.2,
+      "framing_ms": 84.8,
+      "gc_ms": 131.7,
+      "other_ms": 125.3,
+      "sampled_ms": 377,
+      "process_cpu_ms": 1315.1
+     },
+     "do": {
+      "ws_messages_in_hub": 113,
+      "ws_messages_in_device": 40,
+      "ws_bytes_in_hub": 13991767,
+      "ws_bytes_in_device": 6631,
+      "ws_messages_out_hub": 53,
+      "ws_messages_out_device": 80,
+      "ws_bytes_out_hub": 6948,
+      "ws_bytes_out_device": 13991070,
+      "serializeAttachment_calls": 2,
+      "window_grants_sent": 13,
+      "window_grants_received": 33,
+      "pump_ticks": 52,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514665282,
+      "last_event_at": 1797514667506,
+      "peak_do_held_bytes": 262289,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 262289,
+      "do_active_wall_ms": 2224,
+      "since_reset_ms": 2470,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 0.0000011474999999999998,
+      "do_duration_usd": 0.000003475,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.0000046225,
+      "do_billable_requests": 7.65,
+      "do_gb_seconds": 0.278,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.00047334400000000005,
+      "usd_per_100_gib": 0.047334400000000006,
+      "usd_per_1000_hubs_month": 4.733440000000001,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00011750399999999999,
+       "do_duration": 0.00035584000000000006,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 2396,
+     "p95": 2396,
+     "min": 2396,
+     "max": 2396,
+     "n": 1
+    },
+    "MBps": {
+     "median": 4.376403217963224,
+     "p95": 4.376403217963224,
+     "min": 4.376403217963224,
+     "max": 4.376403217963224,
+     "n": 1,
+     "p5": 4.376403217963224
+    },
+    "ttfb_ms": {
+     "median": 378.8,
+     "p95": 378.8,
+     "min": 378.8,
+     "max": 378.8,
+     "n": 1
+    },
+    "wire_amp": 1.3348068237304687,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 35.2,
+     "framing_ms": 84.8,
+     "gc_ms": 131.7,
+     "other_ms": 125.3,
+     "sampled_ms": 377,
+     "process_cpu_ms": 1315.1
+    },
+    "do": {
+     "ws_messages_in_hub": 113,
+     "ws_messages_in_device": 40,
+     "ws_bytes_in_hub": 13991767,
+     "ws_bytes_in_device": 6631,
+     "ws_messages_out_hub": 53,
+     "ws_messages_out_device": 80,
+     "ws_bytes_out_hub": 6948,
+     "ws_bytes_out_device": 13991070,
+     "serializeAttachment_calls": 2,
+     "window_grants_sent": 13,
+     "window_grants_received": 33,
+     "pump_ticks": 52,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514665282,
+     "last_event_at": 1797514667506,
+     "peak_do_held_bytes": 262289,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 262289,
+     "do_active_wall_ms": 2224,
+     "since_reset_ms": 2470,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 0.0000011474999999999998,
+     "do_duration_usd": 0.000003475,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.0000046225,
+     "do_billable_requests": 7.65,
+     "do_gb_seconds": 0.278,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.00047334400000000005,
+     "usd_per_100_gib": 0.047334400000000006,
+     "usd_per_1000_hubs_month": 4.733440000000001,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00011750399999999999,
+      "do_duration": 0.00035584000000000006,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "workerd HubRelay · attachment.upload 512 KiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 971.5,
+     "ttfb_ms": 409.5,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 2.1586305959060974,
+     "mbps": 17.26904476724878,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "5080de54e60b0e5251dfdcf3fc0e3681b51b21a5f2e570b1801d7ce54e654851",
+      "got": "5080de54e60b0e5251dfdcf3fc0e3681b51b21a5f2e570b1801d7ce54e654851"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 2797326,
+       "down": 638,
+       "upChunks": 51,
+       "downChunks": 5,
+       "conns": 0,
+       "open": 2
+      },
+      "relay-hub": {
+       "up": 788,
+       "down": 2797338,
+       "upChunks": 14,
+       "downChunks": 53,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 2797326,
+     "wire_amp": 1.3338689804077148,
+     "client_ws": {
+      "sent": 12,
+      "sentBytes": 2797158,
+      "received": 5,
+      "receivedBytes": 579,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 104.5,
+      "framing_ms": 24.7,
+      "gc_ms": 74.4,
+      "other_ms": 25.1,
+      "sampled_ms": 228.7,
+      "process_cpu_ms": 593.2
+     },
+     "do": {
+      "ws_messages_in_hub": 14,
+      "ws_messages_in_device": 12,
+      "ws_bytes_in_hub": 702,
+      "ws_bytes_in_device": 2797158,
+      "ws_messages_out_hub": 12,
+      "ws_messages_out_device": 5,
+      "ws_bytes_out_hub": 2797218,
+      "ws_bytes_out_device": 596,
+      "serializeAttachment_calls": 2,
+      "window_grants_sent": 0,
+      "window_grants_received": 9,
+      "pump_ticks": 12,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514667831,
+      "last_event_at": 1797514668619,
+      "peak_do_held_bytes": 365,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 365,
+      "do_active_wall_ms": 788,
+      "since_reset_ms": 1039,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 1.95e-7,
+      "do_duration_usd": 0.00000123125,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.0000014262500000000001,
+      "do_billable_requests": 1.3,
+      "do_gb_seconds": 0.0985,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.0007302400000000001,
+      "usd_per_100_gib": 0.073024,
+      "usd_per_1000_hubs_month": 7.3024000000000004,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00009984,
+       "do_duration": 0.0006304,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 971.5,
+     "p95": 971.5,
+     "min": 971.5,
+     "max": 971.5,
+     "n": 1
+    },
+    "MBps": {
+     "median": 2.1586305959060974,
+     "p95": 2.1586305959060974,
+     "min": 2.1586305959060974,
+     "max": 2.1586305959060974,
+     "n": 1,
+     "p5": 2.1586305959060974
+    },
+    "ttfb_ms": {
+     "median": 409.5,
+     "p95": 409.5,
+     "min": 409.5,
+     "max": 409.5,
+     "n": 1
+    },
+    "wire_amp": 1.3338689804077148,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 104.5,
+     "framing_ms": 24.7,
+     "gc_ms": 74.4,
+     "other_ms": 25.1,
+     "sampled_ms": 228.7,
+     "process_cpu_ms": 593.2
+    },
+    "do": {
+     "ws_messages_in_hub": 14,
+     "ws_messages_in_device": 12,
+     "ws_bytes_in_hub": 702,
+     "ws_bytes_in_device": 2797158,
+     "ws_messages_out_hub": 12,
+     "ws_messages_out_device": 5,
+     "ws_bytes_out_hub": 2797218,
+     "ws_bytes_out_device": 596,
+     "serializeAttachment_calls": 2,
+     "window_grants_sent": 0,
+     "window_grants_received": 9,
+     "pump_ticks": 12,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514667831,
+     "last_event_at": 1797514668619,
+     "peak_do_held_bytes": 365,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 365,
+     "do_active_wall_ms": 788,
+     "since_reset_ms": 1039,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 1.95e-7,
+     "do_duration_usd": 0.00000123125,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.0000014262500000000001,
+     "do_billable_requests": 1.3,
+     "do_gb_seconds": 0.0985,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.0007302400000000001,
+     "usd_per_100_gib": 0.073024,
+     "usd_per_1000_hubs_month": 7.3024000000000004,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00009984,
+      "do_duration": 0.0006304,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "pill-link-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "workerd HubRelay · attachment.upload 512 KiB pieces, 3 ahead",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 4.9,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 3496.2,
+     "ttfb_ms": 430.3,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 2.9991630533254034,
+     "mbps": 23.993304426603228,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "340d32fa91878739acd097bdf21a0dde0e45ed26cde42872623c4459703652ad",
+      "got": "340d32fa91878739acd097bdf21a0dde0e45ed26cde42872623c4459703652ad"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 13986415,
+       "down": 2352,
+       "upChunks": 239,
+       "downChunks": 21,
+       "conns": 0,
+       "open": 2
+      },
+      "relay-hub": {
+       "up": 3180,
+       "down": 13986475,
+       "upChunks": 71,
+       "downChunks": 415,
+       "conns": 0,
+       "open": 1
+      }
+     },
+     "wire_bytes": 13986415,
+     "wire_amp": 1.333848476409912,
+     "client_ws": {
+      "sent": 60,
+      "sentBytes": 13985575,
+      "received": 21,
+      "receivedBytes": 2165,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 1.7,
+      "base64_ms": 547.3,
+      "framing_ms": 109,
+      "gc_ms": 86.9,
+      "other_ms": 87.4,
+      "sampled_ms": 832.3,
+      "process_cpu_ms": 1813.2
+     },
+     "do": {
+      "ws_messages_in_hub": 72,
+      "ws_messages_in_device": 60,
+      "ws_bytes_in_hub": 2746,
+      "ws_bytes_in_device": 13985575,
+      "ws_messages_out_hub": 60,
+      "ws_messages_out_device": 21,
+      "ws_bytes_out_hub": 13985875,
+      "ws_bytes_out_device": 2182,
+      "serializeAttachment_calls": 2,
+      "window_grants_sent": 0,
+      "window_grants_received": 51,
+      "pump_ticks": 47,
+      "http_requests": 0,
+      "ws_upgrades": 0,
+      "first_event_at": 1797514668975,
+      "last_event_at": 1797514672272,
+      "peak_do_held_bytes": 367,
+      "peak_held_from_devices": 0,
+      "peak_held_to_devices": 367,
+      "do_active_wall_ms": 3297,
+      "since_reset_ms": 3582,
+      "instrumented": {
+       "send": true,
+       "serializeAttachment": true
+      }
+     },
+     "cost": {
+      "do_requests_usd": 9.899999999999998e-7,
+      "do_duration_usd": 0.0000051515625,
+      "worker_requests_usd": 0,
+      "worker_cpu_usd": 0,
+      "total_usd": 0.0000061415625,
+      "do_billable_requests": 6.6,
+      "do_gb_seconds": 0.412125,
+      "worker_requests": 0,
+      "worker_cpu_ms": 0,
+      "usd_per_gib": 0.000628896,
+      "usd_per_100_gib": 0.0628896,
+      "usd_per_1000_hubs_month": 6.28896,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00010137599999999999,
+       "do_duration": 0.00052752,
+       "worker_requests": 0,
+       "worker_cpu": 0
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 3496.2,
+     "p95": 3496.2,
+     "min": 3496.2,
+     "max": 3496.2,
+     "n": 1
+    },
+    "MBps": {
+     "median": 2.9991630533254034,
+     "p95": 2.9991630533254034,
+     "min": 2.9991630533254034,
+     "max": 2.9991630533254034,
+     "n": 1,
+     "p5": 2.9991630533254034
+    },
+    "ttfb_ms": {
+     "median": 430.3,
+     "p95": 430.3,
+     "min": 430.3,
+     "max": 430.3,
+     "n": 1
+    },
+    "wire_amp": 1.333848476409912,
+    "cpu": {
+     "crypto_ms": 1.7,
+     "base64_ms": 547.3,
+     "framing_ms": 109,
+     "gc_ms": 86.9,
+     "other_ms": 87.4,
+     "sampled_ms": 832.3,
+     "process_cpu_ms": 1813.2
+    },
+    "do": {
+     "ws_messages_in_hub": 72,
+     "ws_messages_in_device": 60,
+     "ws_bytes_in_hub": 2746,
+     "ws_bytes_in_device": 13985575,
+     "ws_messages_out_hub": 60,
+     "ws_messages_out_device": 21,
+     "ws_bytes_out_hub": 13985875,
+     "ws_bytes_out_device": 2182,
+     "serializeAttachment_calls": 2,
+     "window_grants_sent": 0,
+     "window_grants_received": 51,
+     "pump_ticks": 47,
+     "http_requests": 0,
+     "ws_upgrades": 0,
+     "first_event_at": 1797514668975,
+     "last_event_at": 1797514672272,
+     "peak_do_held_bytes": 367,
+     "peak_held_from_devices": 0,
+     "peak_held_to_devices": 367,
+     "do_active_wall_ms": 3297,
+     "since_reset_ms": 3582,
+     "instrumented": {
+      "send": true,
+      "serializeAttachment": true
+     }
+    },
+    "cost": {
+     "do_requests_usd": 9.899999999999998e-7,
+     "do_duration_usd": 0.0000051515625,
+     "worker_requests_usd": 0,
+     "worker_cpu_usd": 0,
+     "total_usd": 0.0000061415625,
+     "do_billable_requests": 6.6,
+     "do_gb_seconds": 0.412125,
+     "worker_requests": 0,
+     "worker_cpu_ms": 0,
+     "usd_per_gib": 0.000628896,
+     "usd_per_100_gib": 0.0628896,
+     "usd_per_1000_hubs_month": 6.28896,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00010137599999999999,
+      "do_duration": 0.00052752,
+      "worker_requests": 0,
+      "worker_cpu": 0
+     }
+    }
+   }
+  },
+  {
+   "transport": "r2-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT hub leg → GET device leg",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 409.3,
+     "ttfb_ms": 350.3,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 5.1236095428947985,
+     "mbps": 40.98887634315839,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "8bae6e24cea0b49a411c5b4dd78cb7936bdf8583e0b3186f598a72eebe6fdb4f",
+      "got": "8bae6e24cea0b49a411c5b4dd78cb7936bdf8583e0b3186f598a72eebe6fdb4f"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 559,
+       "down": 2099799,
+       "upChunks": 4,
+       "downChunks": 126,
+       "conns": 2,
+       "open": 4
+      },
+      "relay-hub": {
+       "up": 2097766,
+       "down": 278,
+       "upChunks": 38,
+       "downChunks": 6,
+       "conns": 2,
+       "open": 3
+      }
+     },
+     "wire_bytes": 2099799,
+     "wire_amp": 1.0012621879577637,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 5.7,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 16.5,
+      "other_ms": 82.3,
+      "sampled_ms": 104.5,
+      "process_cpu_ms": 406.4
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 4,
+      "r2_class_a": 2,
+      "r2_class_b": 2,
+      "r2_deletes": 2,
+      "bytes_in": 2097184,
+      "bytes_out": 2097184,
+      "peak_stored_bytes": 2097184,
+      "stored_bytes": 0,
+      "held_byte_ms": 415242432,
+      "chunks": 2,
+      "chunk_bytes": 1048576
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000009,
+      "r2_class_b_usd": 7.2e-7,
+      "r2_storage_usd": 2.403023333333333e-12,
+      "worker_requests_usd": 0.0000012,
+      "worker_cpu_usd": 8e-8,
+      "do_requests_usd": 2.25e-8,
+      "do_duration_usd": 4.6874999999999995e-8,
+      "total_usd": 0.000011069377403023333,
+      "worker_requests": 4,
+      "worker_cpu_ms": 4,
+      "signals": 3,
+      "usd_per_gib": 0.0056675212303479465,
+      "usd_per_100_gib": 0.5667521230347946,
+      "usd_per_1000_hubs_month": 56.67521230347946,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00001152,
+       "do_duration": 0.000023999999999999997,
+       "worker_requests": 0.0006144,
+       "worker_cpu": 0.00004096,
+       "r2_class_a": 0.004608,
+       "r2_class_b": 0.00036864,
+       "r2_storage": 1.2303479466666664e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 409.3,
+     "p95": 409.3,
+     "min": 409.3,
+     "max": 409.3,
+     "n": 1
+    },
+    "MBps": {
+     "median": 5.1236095428947985,
+     "p95": 5.1236095428947985,
+     "min": 5.1236095428947985,
+     "max": 5.1236095428947985,
+     "n": 1,
+     "p5": 5.1236095428947985
+    },
+    "ttfb_ms": {
+     "median": 350.3,
+     "p95": 350.3,
+     "min": 350.3,
+     "max": 350.3,
+     "n": 1
+    },
+    "wire_amp": 1.0012621879577637,
+    "cpu": {
+     "crypto_ms": 5.7,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 16.5,
+     "other_ms": 82.3,
+     "sampled_ms": 104.5,
+     "process_cpu_ms": 406.4
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000009,
+     "r2_class_b_usd": 7.2e-7,
+     "r2_storage_usd": 2.403023333333333e-12,
+     "worker_requests_usd": 0.0000012,
+     "worker_cpu_usd": 8e-8,
+     "do_requests_usd": 2.25e-8,
+     "do_duration_usd": 4.6874999999999995e-8,
+     "total_usd": 0.000011069377403023333,
+     "worker_requests": 4,
+     "worker_cpu_ms": 4,
+     "signals": 3,
+     "usd_per_gib": 0.0056675212303479465,
+     "usd_per_100_gib": 0.5667521230347946,
+     "usd_per_1000_hubs_month": 56.67521230347946,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00001152,
+      "do_duration": 0.000023999999999999997,
+      "worker_requests": 0.0006144,
+      "worker_cpu": 0.00004096,
+      "r2_class_a": 0.004608,
+      "r2_class_b": 0.00036864,
+      "r2_storage": 1.2303479466666664e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 4,
+     "r2_class_a": 2,
+     "r2_class_b": 2,
+     "r2_deletes": 2,
+     "bytes_in": 2097184,
+     "bytes_out": 2097184,
+     "peak_stored_bytes": 2097184,
+     "stored_bytes": 0,
+     "held_byte_ms": 415242432,
+     "chunks": 2,
+     "chunk_bytes": 1048576
+    }
+   }
+  },
+  {
+   "transport": "r2-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT hub leg → GET device leg",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 2,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 934.8,
+     "ttfb_ms": 532.7,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 11.216693906727137,
+     "mbps": 89.7335512538171,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "8ae444bdfd270b4c9776c299c1aa37687d1a51503990e1eeb7a63683dfe148ff",
+      "got": "8ae444bdfd270b4c9776c299c1aa37687d1a51503990e1eeb7a63683dfe148ff"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 1020,
+       "down": 10497928,
+       "upChunks": 4,
+       "downChunks": 892,
+       "conns": 1,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 10486932,
+       "down": 428,
+       "upChunks": 168,
+       "downChunks": 4,
+       "conns": 1,
+       "open": 4
+      }
+     },
+     "wire_bytes": 10497928,
+     "wire_amp": 1.0011604309082032,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 84.9,
+      "other_ms": 286.7,
+      "sampled_ms": 371.7,
+      "process_cpu_ms": 876.9
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 8,
+      "r2_class_a": 4,
+      "r2_class_b": 4,
+      "r2_deletes": 4,
+      "bytes_in": 10485824,
+      "bytes_out": 10485824,
+      "peak_stored_bytes": 10485824,
+      "stored_bytes": 0,
+      "held_byte_ms": 5860523824,
+      "chunks": 4,
+      "chunk_bytes": 3145728
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000018,
+      "r2_class_b_usd": 0.00000144,
+      "r2_storage_usd": 3.391506842592593e-11,
+      "worker_requests_usd": 0.0000024,
+      "worker_cpu_usd": 1.6e-7,
+      "do_requests_usd": 3.75e-8,
+      "do_duration_usd": 7.8125e-8,
+      "total_usd": 0.000022115658915068427,
+      "worker_requests": 8,
+      "worker_cpu_ms": 8,
+      "signals": 5,
+      "usd_per_gib": 0.002264643472903007,
+      "usd_per_100_gib": 0.22646434729030068,
+      "usd_per_1000_hubs_month": 22.64643472903007,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00000384,
+       "do_duration": 0.000008000000000000001,
+       "worker_requests": 0.00024576,
+       "worker_cpu": 0.000016384,
+       "r2_class_a": 0.0018432000000000001,
+       "r2_class_b": 0.00014745600000000002,
+       "r2_storage": 3.472903006814815e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 934.8,
+     "p95": 934.8,
+     "min": 934.8,
+     "max": 934.8,
+     "n": 1
+    },
+    "MBps": {
+     "median": 11.216693906727137,
+     "p95": 11.216693906727137,
+     "min": 11.216693906727137,
+     "max": 11.216693906727137,
+     "n": 1,
+     "p5": 11.216693906727137
+    },
+    "ttfb_ms": {
+     "median": 532.7,
+     "p95": 532.7,
+     "min": 532.7,
+     "max": 532.7,
+     "n": 1
+    },
+    "wire_amp": 1.0011604309082032,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 84.9,
+     "other_ms": 286.7,
+     "sampled_ms": 371.7,
+     "process_cpu_ms": 876.9
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000018,
+     "r2_class_b_usd": 0.00000144,
+     "r2_storage_usd": 3.391506842592593e-11,
+     "worker_requests_usd": 0.0000024,
+     "worker_cpu_usd": 1.6e-7,
+     "do_requests_usd": 3.75e-8,
+     "do_duration_usd": 7.8125e-8,
+     "total_usd": 0.000022115658915068427,
+     "worker_requests": 8,
+     "worker_cpu_ms": 8,
+     "signals": 5,
+     "usd_per_gib": 0.002264643472903007,
+     "usd_per_100_gib": 0.22646434729030068,
+     "usd_per_1000_hubs_month": 22.64643472903007,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00000384,
+      "do_duration": 0.000008000000000000001,
+      "worker_requests": 0.00024576,
+      "worker_cpu": 0.000016384,
+      "r2_class_a": 0.0018432000000000001,
+      "r2_class_b": 0.00014745600000000002,
+      "r2_storage": 3.472903006814815e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 8,
+     "r2_class_a": 4,
+     "r2_class_b": 4,
+     "r2_deletes": 4,
+     "bytes_in": 10485824,
+     "bytes_out": 10485824,
+     "peak_stored_bytes": 10485824,
+     "stored_bytes": 0,
+     "held_byte_ms": 5860523824,
+     "chunks": 4,
+     "chunk_bytes": 3145728
+    }
+   }
+  },
+  {
+   "transport": "r2-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT device leg → GET hub leg",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 284.4,
+     "ttfb_ms": 275.3,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 7.372908177267219,
+     "mbps": 58.983265418137755,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "4a29e34529e786d1e71557b1b233a5f0fd2b27f0fa58bb5e42acbe9b1a0547fa",
+      "got": "4a29e34529e786d1e71557b1b233a5f0fd2b27f0fa58bb5e42acbe9b1a0547fa"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 2097738,
+       "down": 214,
+       "upChunks": 35,
+       "downChunks": 2,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 510,
+       "down": 2099766,
+       "upChunks": 2,
+       "downChunks": 160,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 2097738,
+     "wire_amp": 1.000279426574707,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 13.8,
+      "other_ms": 40.4,
+      "sampled_ms": 54.1,
+      "process_cpu_ms": 251.7
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 4,
+      "r2_class_a": 2,
+      "r2_class_b": 2,
+      "r2_deletes": 2,
+      "bytes_in": 2097184,
+      "bytes_out": 2097184,
+      "peak_stored_bytes": 2097184,
+      "stored_bytes": 0,
+      "held_byte_ms": 371201568,
+      "chunks": 2,
+      "chunk_bytes": 1048576
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000009,
+      "r2_class_b_usd": 7.2e-7,
+      "r2_storage_usd": 2.148157222222222e-12,
+      "worker_requests_usd": 0.0000012,
+      "worker_cpu_usd": 8e-8,
+      "do_requests_usd": 2.25e-8,
+      "do_duration_usd": 4.6874999999999995e-8,
+      "total_usd": 0.000011069377148157221,
+      "worker_requests": 4,
+      "worker_cpu_ms": 4,
+      "signals": 3,
+      "usd_per_gib": 0.005667521099856497,
+      "usd_per_100_gib": 0.5667521099856497,
+      "usd_per_1000_hubs_month": 56.67521099856497,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00001152,
+       "do_duration": 0.000023999999999999997,
+       "worker_requests": 0.0006144,
+       "worker_cpu": 0.00004096,
+       "r2_class_a": 0.004608,
+       "r2_class_b": 0.00036864,
+       "r2_storage": 1.0998564977777777e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 284.4,
+     "p95": 284.4,
+     "min": 284.4,
+     "max": 284.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 7.372908177267219,
+     "p95": 7.372908177267219,
+     "min": 7.372908177267219,
+     "max": 7.372908177267219,
+     "n": 1,
+     "p5": 7.372908177267219
+    },
+    "ttfb_ms": {
+     "median": 275.3,
+     "p95": 275.3,
+     "min": 275.3,
+     "max": 275.3,
+     "n": 1
+    },
+    "wire_amp": 1.000279426574707,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 13.8,
+     "other_ms": 40.4,
+     "sampled_ms": 54.1,
+     "process_cpu_ms": 251.7
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000009,
+     "r2_class_b_usd": 7.2e-7,
+     "r2_storage_usd": 2.148157222222222e-12,
+     "worker_requests_usd": 0.0000012,
+     "worker_cpu_usd": 8e-8,
+     "do_requests_usd": 2.25e-8,
+     "do_duration_usd": 4.6874999999999995e-8,
+     "total_usd": 0.000011069377148157221,
+     "worker_requests": 4,
+     "worker_cpu_ms": 4,
+     "signals": 3,
+     "usd_per_gib": 0.005667521099856497,
+     "usd_per_100_gib": 0.5667521099856497,
+     "usd_per_1000_hubs_month": 56.67521099856497,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00001152,
+      "do_duration": 0.000023999999999999997,
+      "worker_requests": 0.0006144,
+      "worker_cpu": 0.00004096,
+      "r2_class_a": 0.004608,
+      "r2_class_b": 0.00036864,
+      "r2_storage": 1.0998564977777777e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 4,
+     "r2_class_a": 2,
+     "r2_class_b": 2,
+     "r2_deletes": 2,
+     "bytes_in": 2097184,
+     "bytes_out": 2097184,
+     "peak_stored_bytes": 2097184,
+     "stored_bytes": 0,
+     "held_byte_ms": 371201568,
+     "chunks": 2,
+     "chunk_bytes": 1048576
+    }
+   }
+  },
+  {
+   "transport": "r2-eu",
+   "profile": {
+    "rttMs": 30,
+    "jitterMs": 5
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT device leg → GET hub leg",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 1.4,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 1006.7,
+     "ttfb_ms": 870.2,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 10.416391074912248,
+     "mbps": 83.33112859929798,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "6ceceb83fc6a3c4af6be1770e1d403b1b21efbc04a56886ef5dc8dc0b3e827cb",
+      "got": "6ceceb83fc6a3c4af6be1770e1d403b1b21efbc04a56886ef5dc8dc0b3e827cb"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 10486932,
+       "down": 428,
+       "upChunks": 167,
+       "downChunks": 7,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 1020,
+       "down": 10497919,
+       "upChunks": 4,
+       "downChunks": 774,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 10486932,
+     "wire_amp": 1.0001117706298828,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 94.7,
+      "other_ms": 329.4,
+      "sampled_ms": 424.1,
+      "process_cpu_ms": 966.3
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 8,
+      "r2_class_a": 4,
+      "r2_class_b": 4,
+      "r2_deletes": 4,
+      "bytes_in": 10485824,
+      "bytes_out": 10485824,
+      "peak_stored_bytes": 10485824,
+      "stored_bytes": 0,
+      "held_byte_ms": 6014669184,
+      "chunks": 4,
+      "chunk_bytes": 3145728
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000018,
+      "r2_class_b_usd": 0.00000144,
+      "r2_storage_usd": 3.480711333333333e-11,
+      "worker_requests_usd": 0.0000024,
+      "worker_cpu_usd": 1.6e-7,
+      "do_requests_usd": 3.75e-8,
+      "do_duration_usd": 7.8125e-8,
+      "total_usd": 0.000022115659807113335,
+      "worker_requests": 8,
+      "worker_cpu_ms": 8,
+      "signals": 5,
+      "usd_per_gib": 0.0022646435642484056,
+      "usd_per_100_gib": 0.22646435642484056,
+      "usd_per_1000_hubs_month": 22.646435642484057,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00000384,
+       "do_duration": 0.000008000000000000001,
+       "worker_requests": 0.00024576,
+       "worker_cpu": 0.000016384,
+       "r2_class_a": 0.0018432000000000001,
+       "r2_class_b": 0.00014745600000000002,
+       "r2_storage": 3.564248405333333e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 1006.7,
+     "p95": 1006.7,
+     "min": 1006.7,
+     "max": 1006.7,
+     "n": 1
+    },
+    "MBps": {
+     "median": 10.416391074912248,
+     "p95": 10.416391074912248,
+     "min": 10.416391074912248,
+     "max": 10.416391074912248,
+     "n": 1,
+     "p5": 10.416391074912248
+    },
+    "ttfb_ms": {
+     "median": 870.2,
+     "p95": 870.2,
+     "min": 870.2,
+     "max": 870.2,
+     "n": 1
+    },
+    "wire_amp": 1.0001117706298828,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 94.7,
+     "other_ms": 329.4,
+     "sampled_ms": 424.1,
+     "process_cpu_ms": 966.3
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000018,
+     "r2_class_b_usd": 0.00000144,
+     "r2_storage_usd": 3.480711333333333e-11,
+     "worker_requests_usd": 0.0000024,
+     "worker_cpu_usd": 1.6e-7,
+     "do_requests_usd": 3.75e-8,
+     "do_duration_usd": 7.8125e-8,
+     "total_usd": 0.000022115659807113335,
+     "worker_requests": 8,
+     "worker_cpu_ms": 8,
+     "signals": 5,
+     "usd_per_gib": 0.0022646435642484056,
+     "usd_per_100_gib": 0.22646435642484056,
+     "usd_per_1000_hubs_month": 22.646435642484057,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00000384,
+      "do_duration": 0.000008000000000000001,
+      "worker_requests": 0.00024576,
+      "worker_cpu": 0.000016384,
+      "r2_class_a": 0.0018432000000000001,
+      "r2_class_b": 0.00014745600000000002,
+      "r2_storage": 3.564248405333333e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 8,
+     "r2_class_a": 4,
+     "r2_class_b": 4,
+     "r2_deletes": 4,
+     "bytes_in": 10485824,
+     "bytes_out": 10485824,
+     "peak_stored_bytes": 10485824,
+     "stored_bytes": 0,
+     "held_byte_ms": 6014669184,
+     "chunks": 4,
+     "chunk_bytes": 3145728
+    }
+   }
+  },
+  {
+   "transport": "r2-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT hub leg → GET device leg",
+   "direction": "download",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 748.6,
+     "ttfb_ms": 716.8,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 2.801318505488123,
+     "mbps": 22.410548043904985,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "cfbbf69495b1d64a38027406775b50b5e6ebaaa1b6d14a36961d6cbeb3dd7515",
+      "got": "cfbbf69495b1d64a38027406775b50b5e6ebaaa1b6d14a36961d6cbeb3dd7515"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 510,
+       "down": 2099784,
+       "upChunks": 2,
+       "downChunks": 154,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 2097738,
+       "down": 214,
+       "upChunks": 34,
+       "downChunks": 2,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 2099784,
+     "wire_amp": 1.0012550354003906,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 13.7,
+      "other_ms": 56.8,
+      "sampled_ms": 70.6,
+      "process_cpu_ms": 365.1
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 4,
+      "r2_class_a": 2,
+      "r2_class_b": 2,
+      "r2_deletes": 2,
+      "bytes_in": 2097184,
+      "bytes_out": 2097184,
+      "peak_stored_bytes": 2097184,
+      "stored_bytes": 0,
+      "held_byte_ms": 989870848,
+      "chunks": 2,
+      "chunk_bytes": 1048576
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000009,
+      "r2_class_b_usd": 7.2e-7,
+      "r2_storage_usd": 5.728419259259259e-12,
+      "worker_requests_usd": 0.0000012,
+      "worker_cpu_usd": 8e-8,
+      "do_requests_usd": 2.25e-8,
+      "do_duration_usd": 4.6874999999999995e-8,
+      "total_usd": 0.000011069380728419259,
+      "worker_requests": 4,
+      "worker_cpu_ms": 4,
+      "signals": 3,
+      "usd_per_gib": 0.005667522932950661,
+      "usd_per_100_gib": 0.566752293295066,
+      "usd_per_1000_hubs_month": 56.67522932950661,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00001152,
+       "do_duration": 0.000023999999999999997,
+       "worker_requests": 0.0006144,
+       "worker_cpu": 0.00004096,
+       "r2_class_a": 0.004608,
+       "r2_class_b": 0.00036864,
+       "r2_storage": 2.9329506607407406e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 748.6,
+     "p95": 748.6,
+     "min": 748.6,
+     "max": 748.6,
+     "n": 1
+    },
+    "MBps": {
+     "median": 2.801318505488123,
+     "p95": 2.801318505488123,
+     "min": 2.801318505488123,
+     "max": 2.801318505488123,
+     "n": 1,
+     "p5": 2.801318505488123
+    },
+    "ttfb_ms": {
+     "median": 716.8,
+     "p95": 716.8,
+     "min": 716.8,
+     "max": 716.8,
+     "n": 1
+    },
+    "wire_amp": 1.0012550354003906,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 13.7,
+     "other_ms": 56.8,
+     "sampled_ms": 70.6,
+     "process_cpu_ms": 365.1
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000009,
+     "r2_class_b_usd": 7.2e-7,
+     "r2_storage_usd": 5.728419259259259e-12,
+     "worker_requests_usd": 0.0000012,
+     "worker_cpu_usd": 8e-8,
+     "do_requests_usd": 2.25e-8,
+     "do_duration_usd": 4.6874999999999995e-8,
+     "total_usd": 0.000011069380728419259,
+     "worker_requests": 4,
+     "worker_cpu_ms": 4,
+     "signals": 3,
+     "usd_per_gib": 0.005667522932950661,
+     "usd_per_100_gib": 0.566752293295066,
+     "usd_per_1000_hubs_month": 56.67522932950661,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00001152,
+      "do_duration": 0.000023999999999999997,
+      "worker_requests": 0.0006144,
+      "worker_cpu": 0.00004096,
+      "r2_class_a": 0.004608,
+      "r2_class_b": 0.00036864,
+      "r2_storage": 2.9329506607407406e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 4,
+     "r2_class_a": 2,
+     "r2_class_b": 2,
+     "r2_deletes": 2,
+     "bytes_in": 2097184,
+     "bytes_out": 2097184,
+     "peak_stored_bytes": 2097184,
+     "stored_bytes": 0,
+     "held_byte_ms": 989870848,
+     "chunks": 2,
+     "chunk_bytes": 1048576
+    }
+   }
+  },
+  {
+   "transport": "r2-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT hub leg → GET device leg",
+   "direction": "download",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 3.7,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 1478.5,
+     "ttfb_ms": 1234,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 7.0921427219458515,
+     "mbps": 56.73714177556681,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "ff0cefe99b0cb879a7558bc6349f751b38dd02a71a8064fb8f45368390aab407",
+      "got": "ff0cefe99b0cb879a7558bc6349f751b38dd02a71a8064fb8f45368390aab407"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 1020,
+       "down": 10497925,
+       "upChunks": 4,
+       "downChunks": 800,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 10486932,
+       "down": 428,
+       "upChunks": 164,
+       "downChunks": 5,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 10497925,
+     "wire_amp": 1.0011601448059082,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 112.5,
+      "other_ms": 233.2,
+      "sampled_ms": 345.7,
+      "process_cpu_ms": 1094.4
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 8,
+      "r2_class_a": 4,
+      "r2_class_b": 4,
+      "r2_deletes": 4,
+      "bytes_in": 10485824,
+      "bytes_out": 10485824,
+      "peak_stored_bytes": 10485824,
+      "stored_bytes": 0,
+      "held_byte_ms": 8349862416,
+      "chunks": 4,
+      "chunk_bytes": 3145728
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000018,
+      "r2_class_b_usd": 0.00000144,
+      "r2_storage_usd": 4.8320963055555564e-11,
+      "worker_requests_usd": 0.0000024,
+      "worker_cpu_usd": 1.6e-7,
+      "do_requests_usd": 3.75e-8,
+      "do_duration_usd": 7.8125e-8,
+      "total_usd": 0.000022115673320963056,
+      "worker_requests": 8,
+      "worker_cpu_ms": 8,
+      "signals": 5,
+      "usd_per_gib": 0.002264644948066617,
+      "usd_per_100_gib": 0.2264644948066617,
+      "usd_per_1000_hubs_month": 22.64644948066617,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00000384,
+       "do_duration": 0.000008000000000000001,
+       "worker_requests": 0.00024576,
+       "worker_cpu": 0.000016384,
+       "r2_class_a": 0.0018432000000000001,
+       "r2_class_b": 0.00014745600000000002,
+       "r2_storage": 4.94806661688889e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 1478.5,
+     "p95": 1478.5,
+     "min": 1478.5,
+     "max": 1478.5,
+     "n": 1
+    },
+    "MBps": {
+     "median": 7.0921427219458515,
+     "p95": 7.0921427219458515,
+     "min": 7.0921427219458515,
+     "max": 7.0921427219458515,
+     "n": 1,
+     "p5": 7.0921427219458515
+    },
+    "ttfb_ms": {
+     "median": 1234,
+     "p95": 1234,
+     "min": 1234,
+     "max": 1234,
+     "n": 1
+    },
+    "wire_amp": 1.0011601448059082,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 112.5,
+     "other_ms": 233.2,
+     "sampled_ms": 345.7,
+     "process_cpu_ms": 1094.4
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000018,
+     "r2_class_b_usd": 0.00000144,
+     "r2_storage_usd": 4.8320963055555564e-11,
+     "worker_requests_usd": 0.0000024,
+     "worker_cpu_usd": 1.6e-7,
+     "do_requests_usd": 3.75e-8,
+     "do_duration_usd": 7.8125e-8,
+     "total_usd": 0.000022115673320963056,
+     "worker_requests": 8,
+     "worker_cpu_ms": 8,
+     "signals": 5,
+     "usd_per_gib": 0.002264644948066617,
+     "usd_per_100_gib": 0.2264644948066617,
+     "usd_per_1000_hubs_month": 22.64644948066617,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00000384,
+      "do_duration": 0.000008000000000000001,
+      "worker_requests": 0.00024576,
+      "worker_cpu": 0.000016384,
+      "r2_class_a": 0.0018432000000000001,
+      "r2_class_b": 0.00014745600000000002,
+      "r2_storage": 4.94806661688889e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 8,
+     "r2_class_a": 4,
+     "r2_class_b": 4,
+     "r2_deletes": 4,
+     "bytes_in": 10485824,
+     "bytes_out": 10485824,
+     "peak_stored_bytes": 10485824,
+     "stored_bytes": 0,
+     "held_byte_ms": 8349862416,
+     "chunks": 4,
+     "chunk_bytes": 3145728
+    }
+   }
+  },
+  {
+   "transport": "r2-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT device leg → GET hub leg",
+   "direction": "upload",
+   "size": 2097152,
+   "mode": "full",
+   "predicted_s": 0,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 732.1,
+     "ttfb_ms": 692.4,
+     "bytes": 2097152,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 2.8644636528408296,
+     "mbps": 22.915709222726637,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "3de2d1ac4638ed01c15572b629a883aa2d01ebd1d70e54ba60cf44b1b57591b7",
+      "got": "3de2d1ac4638ed01c15572b629a883aa2d01ebd1d70e54ba60cf44b1b57591b7"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 2097738,
+       "down": 214,
+       "upChunks": 34,
+       "downChunks": 6,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 510,
+       "down": 2099766,
+       "upChunks": 2,
+       "downChunks": 155,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 2097738,
+     "wire_amp": 1.000279426574707,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 13.9,
+      "other_ms": 49.7,
+      "sampled_ms": 63.6,
+      "process_cpu_ms": 365.2
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 4,
+      "r2_class_a": 2,
+      "r2_class_b": 2,
+      "r2_deletes": 2,
+      "bytes_in": 2097184,
+      "bytes_out": 2097184,
+      "peak_stored_bytes": 2097184,
+      "stored_bytes": 0,
+      "held_byte_ms": 959461680,
+      "chunks": 2,
+      "chunk_bytes": 1048576
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000009,
+      "r2_class_b_usd": 7.2e-7,
+      "r2_storage_usd": 5.552440277777778e-12,
+      "worker_requests_usd": 0.0000012,
+      "worker_cpu_usd": 8e-8,
+      "do_requests_usd": 2.25e-8,
+      "do_duration_usd": 4.6874999999999995e-8,
+      "total_usd": 0.000011069380552440277,
+      "worker_requests": 4,
+      "worker_cpu_ms": 4,
+      "signals": 3,
+      "usd_per_gib": 0.005667522842849422,
+      "usd_per_100_gib": 0.5667522842849422,
+      "usd_per_1000_hubs_month": 56.675228428494215,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00001152,
+       "do_duration": 0.000023999999999999997,
+       "worker_requests": 0.0006144,
+       "worker_cpu": 0.00004096,
+       "r2_class_a": 0.004608,
+       "r2_class_b": 0.00036864,
+       "r2_storage": 2.8428494222222222e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 732.1,
+     "p95": 732.1,
+     "min": 732.1,
+     "max": 732.1,
+     "n": 1
+    },
+    "MBps": {
+     "median": 2.8644636528408296,
+     "p95": 2.8644636528408296,
+     "min": 2.8644636528408296,
+     "max": 2.8644636528408296,
+     "n": 1,
+     "p5": 2.8644636528408296
+    },
+    "ttfb_ms": {
+     "median": 692.4,
+     "p95": 692.4,
+     "min": 692.4,
+     "max": 692.4,
+     "n": 1
+    },
+    "wire_amp": 1.000279426574707,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 13.9,
+     "other_ms": 49.7,
+     "sampled_ms": 63.6,
+     "process_cpu_ms": 365.2
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000009,
+     "r2_class_b_usd": 7.2e-7,
+     "r2_storage_usd": 5.552440277777778e-12,
+     "worker_requests_usd": 0.0000012,
+     "worker_cpu_usd": 8e-8,
+     "do_requests_usd": 2.25e-8,
+     "do_duration_usd": 4.6874999999999995e-8,
+     "total_usd": 0.000011069380552440277,
+     "worker_requests": 4,
+     "worker_cpu_ms": 4,
+     "signals": 3,
+     "usd_per_gib": 0.005667522842849422,
+     "usd_per_100_gib": 0.5667522842849422,
+     "usd_per_1000_hubs_month": 56.675228428494215,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00001152,
+      "do_duration": 0.000023999999999999997,
+      "worker_requests": 0.0006144,
+      "worker_cpu": 0.00004096,
+      "r2_class_a": 0.004608,
+      "r2_class_b": 0.00036864,
+      "r2_storage": 2.8428494222222222e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 4,
+     "r2_class_a": 2,
+     "r2_class_b": 2,
+     "r2_deletes": 2,
+     "bytes_in": 2097184,
+     "bytes_out": 2097184,
+     "peak_stored_bytes": 2097184,
+     "stored_bytes": 0,
+     "held_byte_ms": 959461680,
+     "chunks": 2,
+     "chunk_bytes": 1048576
+    }
+   }
+  },
+  {
+   "transport": "r2-dubai",
+   "profile": {
+    "rttMs": 160,
+    "jitterMs": 20
+   },
+   "path": "R2 offload · AES-256-GCM chunks, PUT device leg → GET hub leg",
+   "direction": "upload",
+   "size": 10485760,
+   "mode": "full",
+   "predicted_s": 3.7,
+   "runs": [
+    {
+     "k": 0,
+     "wall_ms": 1191.4,
+     "ttfb_ms": 967.4,
+     "bytes": 10485760,
+     "capped": false,
+     "extrapolated_wall_ms": null,
+     "MBps": 8.801572596836355,
+     "mbps": 70.41258077469084,
+     "integrity": {
+      "pass": true,
+      "sizeOk": true,
+      "shaOk": true,
+      "want": "8124cb2e05000d9b1e522e7452b28a1506824a121d00b00b8e99502e8220f85f",
+      "got": "8124cb2e05000d9b1e522e7452b28a1506824a121d00b00b8e99502e8220f85f"
+     },
+     "wire": {
+      "relay-dev": {
+       "up": 10486932,
+       "down": 428,
+       "upChunks": 167,
+       "downChunks": 8,
+       "conns": 0,
+       "open": 5
+      },
+      "relay-hub": {
+       "up": 1034,
+       "down": 10497898,
+       "upChunks": 5,
+       "downChunks": 1126,
+       "conns": 0,
+       "open": 4
+      }
+     },
+     "wire_bytes": 10486932,
+     "wire_amp": 1.0001117706298828,
+     "client_ws": {
+      "sent": 0,
+      "sentBytes": 0,
+      "received": 0,
+      "receivedBytes": 0,
+      "opened": 0
+     },
+     "cpu": {
+      "crypto_ms": 0,
+      "base64_ms": 0,
+      "framing_ms": 0,
+      "gc_ms": 33.6,
+      "other_ms": 142.9,
+      "sampled_ms": 176.5,
+      "process_cpu_ms": 567.9
+     },
+     "do": null,
+     "r2": {
+      "worker_requests": 8,
+      "r2_class_a": 4,
+      "r2_class_b": 4,
+      "r2_deletes": 4,
+      "bytes_in": 10485824,
+      "bytes_out": 10485824,
+      "peak_stored_bytes": 10485824,
+      "stored_bytes": 0,
+      "held_byte_ms": 6947907328,
+      "chunks": 4,
+      "chunk_bytes": 3145728
+     },
+     "cost": {
+      "r2_class_a_usd": 0.000018,
+      "r2_class_b_usd": 0.00000144,
+      "r2_storage_usd": 4.0207797037037035e-11,
+      "worker_requests_usd": 0.0000024,
+      "worker_cpu_usd": 1.6e-7,
+      "do_requests_usd": 3.75e-8,
+      "do_duration_usd": 7.8125e-8,
+      "total_usd": 0.000022115665207797036,
+      "worker_requests": 8,
+      "worker_cpu_ms": 8,
+      "signals": 5,
+      "usd_per_gib": 0.0022646441172784167,
+      "usd_per_100_gib": 0.22646441172784168,
+      "usd_per_1000_hubs_month": 22.64644117278417,
+      "fleet_gib_month": 10000,
+      "lines_per_gib": {
+       "do_requests": 0.00000384,
+       "do_duration": 0.000008000000000000001,
+       "worker_requests": 0.00024576,
+       "worker_cpu": 0.000016384,
+       "r2_class_a": 0.0018432000000000001,
+       "r2_class_b": 0.00014745600000000002,
+       "r2_storage": 4.117278416592593e-9
+      }
+     }
+    }
+   ],
+   "summary": {
+    "wall_ms": {
+     "median": 1191.4,
+     "p95": 1191.4,
+     "min": 1191.4,
+     "max": 1191.4,
+     "n": 1
+    },
+    "MBps": {
+     "median": 8.801572596836355,
+     "p95": 8.801572596836355,
+     "min": 8.801572596836355,
+     "max": 8.801572596836355,
+     "n": 1,
+     "p5": 8.801572596836355
+    },
+    "ttfb_ms": {
+     "median": 967.4,
+     "p95": 967.4,
+     "min": 967.4,
+     "max": 967.4,
+     "n": 1
+    },
+    "wire_amp": 1.0001117706298828,
+    "cpu": {
+     "crypto_ms": 0,
+     "base64_ms": 0,
+     "framing_ms": 0,
+     "gc_ms": 33.6,
+     "other_ms": 142.9,
+     "sampled_ms": 176.5,
+     "process_cpu_ms": 567.9
+    },
+    "cost": {
+     "r2_class_a_usd": 0.000018,
+     "r2_class_b_usd": 0.00000144,
+     "r2_storage_usd": 4.0207797037037035e-11,
+     "worker_requests_usd": 0.0000024,
+     "worker_cpu_usd": 1.6e-7,
+     "do_requests_usd": 3.75e-8,
+     "do_duration_usd": 7.8125e-8,
+     "total_usd": 0.000022115665207797036,
+     "worker_requests": 8,
+     "worker_cpu_ms": 8,
+     "signals": 5,
+     "usd_per_gib": 0.0022646441172784167,
+     "usd_per_100_gib": 0.22646441172784168,
+     "usd_per_1000_hubs_month": 22.64644117278417,
+     "fleet_gib_month": 10000,
+     "lines_per_gib": {
+      "do_requests": 0.00000384,
+      "do_duration": 0.000008000000000000001,
+      "worker_requests": 0.00024576,
+      "worker_cpu": 0.000016384,
+      "r2_class_a": 0.0018432000000000001,
+      "r2_class_b": 0.00014745600000000002,
+      "r2_storage": 4.117278416592593e-9
+     }
+    },
+    "r2": {
+     "worker_requests": 8,
+     "r2_class_a": 4,
+     "r2_class_b": 4,
+     "r2_deletes": 4,
+     "bytes_in": 10485824,
+     "bytes_out": 10485824,
+     "peak_stored_bytes": 10485824,
+     "stored_bytes": 0,
+     "held_byte_ms": 6947907328,
+     "chunks": 4,
+     "chunk_bytes": 3145728
+    }
+   }
+  }
+ ],
+ "calibration": null,
+ "bottlenecks": [
+  "lan download 10 MiB: 68.242 MB/s, wire ×1.334 · client CPU 101 ms of 154 ms wall (crypto 0, base64 26, framing 31)",
+  "lan upload 10 MiB: 15.313 MB/s, wire ×1.334 · client CPU 524 ms of 685 ms wall (crypto 0, base64 372, framing 64)",
+  "tailscale-local download 10 MiB: 226.809 MB/s, wire ×1 · client CPU 25 ms of 46 ms wall (crypto 0, base64 0, framing 0)",
+  "tailscale-local upload 10 MiB: 104.939 MB/s, wire ×1 · client CPU 58 ms of 100 ms wall (crypto 0, base64 0, framing 1)",
+  "tailscale-wan download 10 MiB: 119.917 MB/s, wire ×1 · client CPU 18 ms of 87 ms wall (crypto 0, base64 0, framing 1)",
+  "tailscale-wan upload 10 MiB: 70.316 MB/s, wire ×1 · client CPU 44 ms of 149 ms wall (crypto 0, base64 0, framing 1)",
+  "pill-link-eu download 10 MiB: 13.91 MB/s, wire ×1.335 · client CPU 284 ms of 754 ms wall (crypto 0, base64 28, framing 71) · DO 150 msgs in, 0 serializeAttachment, 13 grants, 25 pump ticks, active 712 ms · $0.000229/GiB (requests 50%, duration 50%)",
+  "pill-link-eu upload 10 MiB: 9.634 MB/s, wire ×1.334 · client CPU 628 ms of 1088 ms wall (crypto 0, base64 429, framing 74) · DO 128 msgs in, 2 serializeAttachment, 0 grants, 37 pump ticks, active 1029 ms · $0.000263/GiB (requests 37%, duration 63%)",
+  "pill-link-dubai download 10 MiB: 4.376 MB/s, wire ×1.335 · client CPU 377 ms of 2396 ms wall (crypto 0, base64 35, framing 85) · DO 153 msgs in, 2 serializeAttachment, 13 grants, 52 pump ticks, active 2224 ms · $0.000473/GiB (requests 25%, duration 75%)",
+  "pill-link-dubai upload 10 MiB: 2.999 MB/s, wire ×1.334 · client CPU 832 ms of 3496 ms wall (crypto 2, base64 547, framing 109) · DO 132 msgs in, 2 serializeAttachment, 0 grants, 47 pump ticks, active 3297 ms · $0.000629/GiB (requests 16%, duration 84%)"
+ ],
+ "took_s": 26.6
+}

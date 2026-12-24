@@ -1,0 +1,140 @@
+# Cloudflare Pages headers for the static app at https://app.pill.link (project
+# pill-app). Vite copies this file into dist/; a hub serving dist/ itself
+# ignores it. test/static-host.test.mjs boots the app under exactly this file.
+#
+# Content-Security-Policy, directive by directive:
+# - script-src 'self', never 'unsafe-inline': the app has no inline script, so
+#   a script injected into its page never runs. An html-view (viz/HtmlView.tsx)
+#   and a wiki page's Mermaid diagram frame (wiki/diagramFrame.ts) run inline
+#   scripts, but in a sandboxed frame loaded from /sandbox/frame.html (below),
+#   which keeps a policy of its own; a srcdoc frame would inherit this one.
+# - 'wasm-unsafe-eval': the Markdown renderer's parser is WebAssembly, and so
+#   is the HEIC decoder (files/heicDecode.ts), loaded lazily in a worker of its
+#   own from /assets/.
+# - style-src 'unsafe-inline': the icon sprite's style attribute, Solid's style
+#   props, the highlighters' injected styles and index.html's inline
+#   @font-face for Instrument Sans (beside its preload).
+# - img/media blob: data: pictures come over the line as data: addresses;
+#   files, recordings and Pill Pals snapshots as blob: ones.
+# - connect-src: the hub's line is wss:// (pill.link or a self-hosted relay or
+#   hub, any https origin); http/ws only to this machine (relays and hubs on
+#   loopback, as relayLink.ts allows).
+# - worker-src blob: the sync worker and the HEIC decode worker are modules
+#   from /assets/; blob: for libraries that start one from code they hold.
+# - frame-src blob: PDFs open from blob: addresses, in an <iframe> of the
+#   app's own (Review.tsx, Files.tsx).
+#   No Google page is framed here: a hub's own pages (front.rs APP_CSP) also
+#   frame a linked Google Doc, Sheet or Slides deck live (DL-4, its
+#   document, spreadsheets and presentation paths alone). This host keeps the
+#   stricter rule while app.pill.link is not live; the live view then says it
+#   cannot show, and offers Open in Google and Pull a copy.
+# - frame-src https://live.browser-use.com: a cloud browser's live view
+#   (Browser Use's own viewer, LiveSessionPreview.tsx), that exact origin
+#   alone, no wildcard; the sandbox frame below keeps frame-src 'none'.
+# - frame-src https://*.run.cloud: a Run Cloud simulator's live stream (its
+#   signed viewer on a fleet host, ios-prod-20.run.cloud); the app frames
+#   only one viewer label deep with its signed query (liveSession.ts). The
+#   wildcard never covers the bare run.cloud.
+# - frame-ancestors 'self' (with X-Frame-Options: SAMEORIGIN): other sites
+#   still cannot frame the app, but its own frames can be shown. Under CSP
+#   Level 3 a blob: document inherits this policy's frame-ancestors, and
+#   WebKit (Safari, iOS, Tauri's WKWebView) enforces it: 'none' / DENY left
+#   every PDF frame blank there.
+#
+# Permissions-Policy: dictation records from the microphone
+# (dictation/record.ts), so microphone=(self); camera and location are off.
+/*
+  ! Access-Control-Allow-Origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), geolocation=(), microphone=(self)
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; frame-src 'self' blob: https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+
+# Pages adds Access-Control-Allow-Origin: * by default; nothing here is meant
+# for other origins' scripts, so it is taken off above (`!`).
+
+# The project's own pages.dev address is not one to be found by search.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex
+
+# Vite's content-hashed files never change under the same name.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# The page that names them, and the web manifest, are never stored: fetched
+# again on every load, so an update reaches a page at once. A copy kept to
+# revalidate (max-age=0 alone) has been seen shown again by an iOS home-screen
+# app after a deploy, naming chunks the new build no longer holds. The same
+# words as the hub's own (pill-hub, front.rs).
+/
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+/index.html
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+/site.webmanifest
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+# The media stream's service worker (files/relayStream.ts): a video or a
+# recording read over pill.link plays by Range from /__pill_stream/<id>,
+# which it answers from the page. Never stored, so a fixed worker replaces
+# the old on the next load (front.rs serves it the same way).
+/pill-stream-sw.js
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+# The boot loader's guard (index.html, before the app's module): not hashed, and it must match the main.tsx the page
+# names (the call that turns it off, its key, its markup). Never stored, as the hub serves it (front.rs).
+/boot-guard.js
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+# The secret intake form (VC-3): its page is never cached, and its address (whose fragment the browser keeps, and
+# the page takes out at once) is never sent on as a referrer, here as everywhere.
+/secret
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+/secret/*
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+
+# The sandbox host page (shell/sandboxFrame.ts) an html-view, the diagram
+# frame and a Sidebar View load, then hand the page they draw. Its policy is its own, not the
+# app's: `!` takes off the /* one first, or Pages sends both and a browser
+# holds the page to each (the app's runs no inline script, the host's
+# bootstrap is one). As the hub's (front.rs, SANDBOX_FRAME_CSP):
+# - sandbox allow-scripts allow-forms: an opaque origin wherever it is shown,
+#   framed or opened on its own, so no storage, cookies or reach into the app.
+#   A frame gets only the flags its own sandbox attribute also says: an
+#   html-view and the diagram frame (sandbox="allow-scripts") never gain
+#   forms; a Sidebar View's <form> hears submit and reset, and form-action
+#   'none' still sends no form anywhere.
+# - script-src and style-src 'unsafe-inline' only: its bootstrap and the page
+#   it is handed. That page's own <meta> policy holds as well (the diagram
+#   frame's lets only its two nonced scripts run).
+# - nothing loaded from anywhere: default-src, connect-src, frame-src 'none';
+#   pictures and media only from data: and blob: addresses, fonts from data:
+#   (none of them reach the network).
+# - frame-ancestors 'self': framed by the app alone.
+# - Connection-Allowlist: (), a list of no address: WebRTC, which connect-src does
+#   not cover, reaches nothing either, in this page or a frame made inside it.
+#   Chrome and Edge hold a page to it; other browsers do not know it.
+# Pages answers /sandbox/frame.html by redirecting to /sandbox/frame (its
+# pretty URLs), so both are named. These rules stay below /* (Pages applies
+# every matching rule in file order, each taking off before it adds), no later
+# rule may match them (a host rule, `https://app.pill.link/*`, included), each
+# path is named once (Pages keeps only a path's last rule, so a second /* or
+# /sandbox/frame would undo this one), and a detach is `! ` with the space
+# (Pages drops `!Name`): pill/scripts/deploy-app-pages.py --check holds all of it.
+/sandbox/frame.html
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()
+/sandbox/frame
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()

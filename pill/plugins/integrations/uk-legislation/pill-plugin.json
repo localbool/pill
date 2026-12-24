@@ -1,0 +1,128 @@
+{
+  "spec": 1,
+  "id": "dev.pill.uk-legislation",
+  "name": "UK Legislation",
+  "aliases": [
+    "legislation.gov.uk",
+    "Acts of Parliament",
+    "statutory instruments",
+    "UK statutes",
+    "Equality Act"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "UK Acts and statutory instruments, section by section",
+  "about": "Reads UK Acts and statutory instruments by section, saying where each applies and which amendments are pending.",
+  "tags": [
+    "law",
+    "legal",
+    "uk",
+    "united-kingdom",
+    "statutes",
+    "acts",
+    "statutory-instruments",
+    "legislation",
+    "citations",
+    "research",
+    "british-law",
+    "england",
+    "scotland",
+    "wales",
+    "northern-ireland"
+  ],
+  "setup_url": "https://github.com/pill-tech/pill-legal-cli#readme",
+  "setup_note": "Nothing to sign in to: reads legislation.gov.uk, run by The National Archives without an account.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill-legal-cli",
+  "binary_name": "pill-legal",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.1.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-windows-x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "d639b969cff4f485f2ca943f6e68e83e025378d10f28bc0aa8408c49559128cc",
+      "darwin_x86_64": "2144daa60264361d78e9389e54e468570ae9e05a0a8d593ab7ecc816351598bd",
+      "linux_x86_64": "44a198a31572142dc3e8972793215028677bf03f7809e245466e2d9c64b4d737",
+      "linux_arm64": "dd67895cc4917a90abc11962cf36e13f806129d68e5d4d1ede02e37ba469a423",
+      "windows_x86_64": "27698e621e30d5bdb595290689c0d1c9425d6b49ea62de52f4a981f75cd70e5e"
+    },
+    "asset_pattern": "pill-legal/pill-legal",
+    "asset_patterns": {
+      "windows_x86_64": "pill-legal/pill-legal.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-legal",
+    "args": [
+      "uk-leg"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "get"
+        ],
+        [
+          "contents"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "UK Legislation (read-only): UK Acts and statutory instruments by type/year/number, whole or by section.",
+    "recommend_when": "Use for UK primary and secondary legislation: Acts and statutory instruments by type/year/number (ukpga/2010/15), whole or by section, with territorial extent. Not EU law (EUR-Lex), case law, or US courts (CourtListener).",
+    "capability_tags": [
+      "statutes",
+      "uk-law",
+      "legislation",
+      "citations"
+    ],
+    "quick_examples": [
+      "pill-legal uk-leg contents ukpga/2010/15",
+      "pill-legal uk-leg get ukpga/2010/15 --section 1",
+      "pill-legal uk-leg get uksi/2017/692"
+    ],
+    "safety_notes": [
+      "Read-only, at most one request every 5 seconds as legislation.gov.uk's fair-use policy and robots.txt ask; an empty 202 or a challenge stops the call with no retry.",
+      "Quote the territorial extent (England, Wales, Scotland, Northern Ireland) and any unapplied amendments the response reports: a revised text may lag recent changes."
+    ],
+    "exclude_terms": [
+      "hong kong"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "www.legislation.gov.uk"
+    ]
+  }
+}

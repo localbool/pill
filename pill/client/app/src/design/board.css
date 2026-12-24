@@ -1,0 +1,80 @@
+/* A project's message board (.s10m, the main pane), opened from the project's menu. Its rules, scoped to the
+   screen's root. Type: 16a's scale (--t-title, --t-read, 13 for the interface, --t-time). Colour: the role tokens,
+   so Ink and Paper both come from the theme; Signal only on Post, the one primary action. Flat: no shadows. */
+
+.s10m{display:flex;flex-direction:column;gap:16px;min-width:0;container:main/inline-size}
+.s10m .bwr{display:grid;grid-template-columns:208px minmax(0,1fr);column-gap:32px;align-items:start;min-width:0}
+.s10m .one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- the channels ---- */
+.s10m .bnv{position:sticky;top:0;display:grid;gap:4px;min-width:0}
+.s10m .bls{display:grid;gap:2px;margin:0;padding:0;outline:0}
+.s10m .bli{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;column-gap:12px;min-height:32px;padding:0 12px;border-radius:999px;color:var(--text-2);font:400 13px/20px var(--pd-sans);text-align:start;cursor:pointer}
+.s10m .bli:hover,.s10m .bli[data-highlighted]{background:color-mix(in srgb,var(--control) 60%,transparent)}
+.s10m .bli:is([aria-selected=true],[data-selected]){background:var(--control);color:var(--text);font-weight:500}
+.s10m .bli .ct{font:var(--t-time);color:var(--text-2)}
+:root[data-kbd] .s10m .bls:focus-visible .bli[data-highlighted]{outline:2px solid var(--text);outline-offset:-2px}
+.s10m .bnc{display:inline-flex;align-items:center;gap:8px;justify-self:start;min-height:32px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 13px/20px var(--pd-sans);cursor:pointer}
+.s10m .bnc:hover{color:var(--text)}
+.s10m .bnc .ic,.s10m .brl .ic{width:16px;height:16px}
+.s10m .bnf{display:grid;gap:4px}
+.s10m .bnf input,.s10m .bcm textarea{box-sizing:border-box;width:100%;min-width:0;margin:0;border:1px solid var(--line);background:var(--control-g);color:var(--text);font:var(--t-read)}
+.s10m .bnf input{height:32px;padding:0 12px;border-radius:999px;font:400 13px/20px var(--pd-sans)}
+.s10m :is(.bnf input,.bcm textarea)::placeholder{color:var(--text-2)}
+.s10m :is(.bnf input,.bcm textarea):focus-visible{outline:2px solid var(--text);outline-offset:-1px}
+
+/* ---- the channel: its name and topic, its posts oldest first, and the field to post ---- */
+.s10m .bch{display:flex;flex-direction:column;gap:8px;min-width:0;max-width:680px}
+.s10m .bchh{display:grid;gap:2px;min-width:0}
+.s10m .bchh h2{margin:0;font:var(--t-title)}
+.s10m .btp{margin:0;font:400 13px/20px var(--pd-sans);color:var(--text-2);text-wrap:pretty}
+.s10m .bmo{align-self:center;min-height:32px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 13px/20px var(--pd-sans);cursor:pointer}
+.s10m .bmo:hover{color:var(--text);background:var(--control)}
+.s10m .bps,.s10m .brs{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.s10m .brs{gap:4px}
+.s10m .bpo{display:grid;gap:4px;padding:12px 16px 8px;border-radius:12px;background:var(--panel)}
+.s10m .bhd{display:flex;align-items:baseline;gap:8px;min-width:0;margin:0}
+.s10m .bau{min-width:0;font:500 13px/20px var(--pd-sans);color:var(--text)}
+.s10m .btm{flex:none;font:var(--t-time);color:var(--text-2)}
+.s10m .bbd{margin:0;font:var(--t-read);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.s10m .brl{display:inline-flex;align-items:center;gap:6px;justify-self:start;min-height:32px;margin:0 0 -4px -8px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 13px/20px var(--pd-sans);cursor:pointer}
+.s10m .brl:hover,.s10m .brl[aria-expanded=true]{color:var(--text)}
+.s10m .brp{display:grid;gap:8px;margin:4px 0 8px;padding:8px 12px 12px;border-radius:10px;background:var(--control)}
+.scr[data-mode=paper] .s10m .brp{background:var(--ground)}
+.s10m .bre{display:grid;gap:2px;padding:4px 0}
+.s10m .bre .bbd{font:400 14px/22px var(--pd-sans)}
+
+/* the field: grows with its words, Post beside it */
+.s10m .bcm{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:end;gap:8px;margin-top:8px}
+.s10m .bcm textarea{field-sizing:content;min-height:40px;max-height:200px;padding:8px 16px;border-radius:20px;resize:none;overflow-y:auto}
+.s10m .bcm .btn{height:40px;padding:0 16px}
+.s10m .bcm .btn:disabled{opacity:.5;cursor:default}
+.s10m .brp .bcm{margin-top:0}
+.s10m .brp .bcm textarea{min-height:36px;padding:6px 14px;border-radius:18px;font:400 14px/22px var(--pd-sans)}
+.s10m .brp .bcm .btn{height:36px}
+.s10m .ber{grid-column:1/-1;margin:0;font:400 13px/20px var(--pd-sans);color:var(--fault,var(--text))}
+.s10m .bem{display:grid;gap:8px;max-width:360px}
+
+/* ---- a narrow pane: the channels above, in a row ---- */
+@container main (max-width:720px){
+  .s10m .bwr{grid-template-columns:minmax(0,1fr);row-gap:16px}
+}
+.phn .s10m{gap:12px}
+.phn .s10m .bwr{grid-template-columns:minmax(0,1fr);row-gap:12px}
+.phn .s10m .bnv{position:static;display:flex;align-items:center;gap:4px;margin-inline:calc(var(--phx,16px) * -1);padding-inline:var(--phx,16px);overflow-x:auto;scrollbar-width:none}
+.phn .s10m .bnv::-webkit-scrollbar{display:none}
+.phn .s10m .bls{display:flex;gap:4px}
+.phn .s10m .bli{flex:none;grid-template-columns:max-content max-content;min-height:44px;padding:0 16px}
+.phn .s10m .bnc{flex:none;min-height:44px}
+.phn .s10m .bnc span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.phn .s10m .bnf{flex:none;width:160px}
+.phn .s10m .bnf input{height:44px}
+.phn .s10m .bch{max-width:none}
+.phn .s10m .brl{min-height:44px}
+.phn .s10m .bcm{position:sticky;bottom:0;padding:8px 0;background:var(--ground)}
+.phn .s10m .bcm .btn{height:44px}
+.phn .s10m .bcm textarea{min-height:44px;padding:10px 16px;border-radius:22px}
+
+@media (prefers-reduced-motion:no-preference){
+  .s10m :is(.bli,.bnc,.brl,.bmo){transition:background-color .12s,color .12s}
+}

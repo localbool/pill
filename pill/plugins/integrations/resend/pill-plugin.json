@@ -1,0 +1,185 @@
+{
+  "spec": 1,
+  "id": "dev.pill.resend",
+  "name": "Resend",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Sends email from your own domain",
+  "about": "Sends transactional mail and broadcasts to a list, and tracks whether each message was delivered.",
+  "tags": [
+    "email",
+    "transactional-email",
+    "broadcasts",
+    "contacts",
+    "newsletter",
+    "deliverability",
+    "domains",
+    "send-email"
+  ],
+  "setup_url": "https://resend.com/api-keys",
+  "setup_note": "Create an API key; Full access is needed for domains and contacts, Sending access for email only.",
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/resend/resend-cli",
+  "binary_name": "resend",
+  "install": {
+    "strategy": "github_release",
+    "version": "v2.31.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/resend/resend-cli/releases/download/v2.31.0/resend-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/resend/resend-cli/releases/download/v2.31.0/resend-darwin-x64.tar.gz",
+      "linux_x86_64": "https://github.com/resend/resend-cli/releases/download/v2.31.0/resend-linux-x64.tar.gz",
+      "linux_arm64": "https://github.com/resend/resend-cli/releases/download/v2.31.0/resend-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "ed89b3ad9543c706efb227892b891169974bd96bc7f51b9c4a28babd933c8382",
+      "darwin_x86_64": "3d56316d8feae2128a8444db2f9f23931cc45a0444abf7beafd2ec91bd26d0b0",
+      "linux_x86_64": "c9ee725e054de5d469a48c69d75d1418c1efb70145d919244c0cb220a4b10c75",
+      "linux_arm64": "ecdc41b6c4f636254914ba55b9fa823f5cde9448b23a0ac77171678ac586ea5e"
+    },
+    "asset_pattern": "resend",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "resend",
+    "env_overrides": {
+      "RESEND_TELEMETRY_DISABLED": "1",
+      "RESEND_NO_UPDATE_NOTIFIER": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "update"
+      ],
+      [
+        "doctor"
+      ],
+      [
+        "login"
+      ],
+      [
+        "auth",
+        "login"
+      ],
+      [
+        "webhooks"
+      ],
+      [
+        "open"
+      ],
+      [
+        "docs"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "RESEND_API_KEY",
+        "label": "API key",
+        "create_url": "https://resend.com/api-keys",
+        "hint": "Sending access can only send. Domains and contacts need Full access.",
+        "placeholder": "re_...",
+        "pattern": "re_[A-Za-z0-9_]+"
+      }
+    ],
+    "test_args": [
+      "whoami",
+      "--json"
+    ]
+  },
+  "triggers": [
+    {
+      "kind": "stream",
+      "id": "emails.received",
+      "name": "Email received",
+      "description": "A new inbound email arrived at a Resend receiving address.",
+      "command_args": [
+        "emails",
+        "receiving",
+        "listen",
+        "--json",
+        "--interval",
+        "15"
+      ],
+      "dedupe_key": "id",
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "array"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "Resend: send email and broadcasts, read delivery status, manage domains, contacts and segments.",
+    "recommend_when": "Use to send email (transactional mail or broadcasts to a list) from the member's own domain: read delivery status, verify sending domains (DNS) and manage contacts and segments. Not for inboxes (Email, Zoho Mail).",
+    "capability_tags": [
+      "email",
+      "broadcasts",
+      "contacts",
+      "domains",
+      "deliverability",
+      "segments",
+      "delivery-status",
+      "broadcast-stats",
+      "sending-reputation"
+    ],
+    "quick_examples": [
+      "resend emails list --json",
+      "resend domains list --json",
+      "resend emails send --from you@example.com --to them@example.com --subject Hi --text Hello"
+    ],
+    "safety_notes": [
+      "Sending email and broadcasts reaches real people: show the message and confirm each send.",
+      "Webhook commands are blocked; inbound mail arrives through the emails.received trigger.",
+      "The trigger starts from now: after a restart, backfill with `resend emails receiving list --after <id> --json`."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.resend.com"
+    ]
+  }
+}

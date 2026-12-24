@@ -1,0 +1,219 @@
+/* A thread's work, live and after (Thread.tsx: Work, WorkLine, ActionBody, Subagent).
+   Brand tokens only (board9c's --text, --text-2, --ground, --fault, --t-*): Dark and Light alike.
+   Imported after the boards, so these win their equal matches. */
+
+/* The folded run's line: the fold itself, then its time at the end, on its words' first baseline (a phone's fold is
+   taller than its words). No fault mark: a failure is said on its own action only, once the run is opened. */
+.th .wkh{display:flex;align-items:baseline;justify-self:stretch;width:100%;min-width:0;padding-inline-end:var(--re)}
+/* The chevron sits close to its words: a 14px track (the chevron's own 14px, no dead pixel either side) and a 4px gap,
+   board9a's lone fold.wk measure, not the 16px + 8px of an icon row (board9a .th .fold.wk / :is(.fold,.al,.cf)>.ic). */
+.th .wkh>.fold.wk{display:inline-grid;grid-template-columns:14px minmax(0,1fr);column-gap:4px;width:auto;flex:0 1 auto;min-width:0;justify-self:start;padding-inline:0;text-align:start}
+.th .wkh>.fold.wk>.ic{width:14px}
+/* The fold is a grid: its words take part in baseline alignment, so it gives the row their baseline, not the chevron's
+   bottom edge. */
+.th .wkh>.fold.wk>.wkt{align-self:baseline}
+.th .wkh>.rt{flex:none;margin-inline:auto 0;padding-inline:12px 0;line-height:20px}
+/* A finger's fold is a 44px target, as the action lines beside it are on a coarse pointer (app.css `.th .alh`), an
+   iPad's too, not a phone's alone (board9a `.phn .fold`); the words stay centred in it and the time on their baseline. */
+@media (pointer:coarse){.th .wkh>.fold.wk{min-height:44px}}
+/* Right to left a closed fold's chevron points the words' way (mirrored), and opening turns it the other way round to
+   point down, as the sidebar's folds do (app.css `.fh>.chv`): one list of functions, mirror last, for the turn to tween. */
+.th .wkh>.fold.wk>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(0deg) scaleX(-1)}
+.th .wkh>.fold.wk[aria-expanded=true]>.chv:is([dir=rtl],[dir=rtl] *){transform:rotate(-90deg) scaleX(-1)}
+
+/* A compaction (CompactionRow.tsx): a break across the turn's column, as a session divider is (board9a `.tdiv`, whose
+   rules and label it takes): two equal hairlines, "Compacted: 437k → 23k" at the centre, as much room above as below.
+   The label stays put on hover (no clock in its place); under a finger its tap area is 44px (board9a). */
+.th .tdiv.cmp{display:flex;align-items:center;gap:12px;min-height:32px;margin-block:0;color:var(--text-2);font:var(--t-time)}
+.th .tdiv.cmp>.tdiv-l{padding:4px 8px;margin:-4px -8px;border-radius:999px;font-variant-numeric:tabular-nums}
+/* Focus: the label tinted, as a handoff seam's is (thread-unified.css `.hseam-btn`), never an outline
+   (no-focus-outline.css). The tint's room is taken back by its margin: at rest nothing moves. */
+.th .tdiv.cmp>.tdiv-l:focus-visible{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+@media (pointer:coarse){.th .tdiv.cmp>.tdiv-l::after{inset:-10px 0}}
+/* The label's words take their direction from their own first letter, not the page's: English stays "Compacted: …"
+   on a right-to-left page (its colon would otherwise jump to the far side of the word); a right-to-left label reads so. */
+.th .tdiv.cmp>.tdiv-l>span{unicode-bidi:plaintext}
+/* The counts read left to right whatever the page's direction: a right-to-left page would turn "437k → 23k" around. */
+.th .tdiv.cmp .cmp-delta{direction:ltr;unicode-bidi:isolate}
+/* The arrow stands a little clear of both counts: a word's space alone is as tight as the one after the colon. */
+.th .tdiv.cmp .cmp-arw{margin-inline:2px}
+
+/* A line's mark: what runs turns, what failed is the fault outline. */
+.th .alc>.run{margin:0}
+.th .alc>.ic.flt{color:var(--fault)}
+
+/* Opened: how it ended, what it was given, what it returned. */
+.th .ald-s{margin:0;color:var(--text-2)}
+.th .ald-err{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:start;margin:0}
+.th .ald-err>.ic{width:16px;height:16px;margin-top:2px;color:var(--fault)}
+.th .ald-err b{display:block;font:var(--t-name);color:var(--text)}
+.th .ald-err p{margin:2px 0 0;font:var(--t-read);color:var(--text);overflow-wrap:anywhere}
+.th .ald-cmd{margin:0;padding:8px 10px;border-radius:8px;background:var(--ground);color:var(--text);font:var(--t-code);white-space:pre-wrap;overflow-wrap:anywhere;max-height:10lh;overflow-y:auto;overscroll-behavior-y:auto}
+.th .ald-cmd>code{font:inherit}
+.th .ald-lead{margin:0;font:var(--t-read);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12lh;overflow-y:auto;overscroll-behavior-y:auto}
+.th .ald-out{display:grid;gap:4px;min-width:0}
+.th .ald-h{color:var(--text-2)}
+.th .ald-all{justify-self:start;min-height:32px}
+@media (pointer:coarse){.th .ald-all{min-height:44px}}
+
+/* The files a patch of several changed (Thread.tsx: PatchFiles; HM-17 P2-5): each a chip that opens it, on the ground
+   so it stands off the opened line's panel; a long path wraps inside its chip, so its file's name is never cut off.
+   Under a finger each chip is a whole 44px press of its own, and they wrap 8px apart so no two presses meet. */
+.th .ald-files{display:grid;gap:6px;min-width:0}
+.th .ald-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.th .ald-chips .alf{background:var(--ground);padding-block:5px;padding-inline:9px 8px;border-radius:7px;line-height:18px;max-width:100%}
+.th .ald-chips .alf>.alft{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+.th .ald-chips .alf:is(:hover,:active,:focus-visible,[aria-busy=true]){background:color-mix(in srgb,var(--text) 7%,var(--ground))}
+@media (pointer:coarse){
+  .th .ald-chips{gap:8px}
+  .th .ald-chips .alf{min-height:44px;padding-block:10px}
+  .th .ald-chips .alf::after{inset:0}
+}
+
+/* A Code Mode script drawn as one line (Thread.tsx: ScriptSource): its source as code, folded to its first lines. Its
+   calls, where it traced them, are each an action line of their own (blocks.ts expandCodeModeWork). */
+.th .ald-src{display:grid;gap:4px;min-width:0}
+.th .ald-script[data-open]{max-height:40lh}
+
+/* A turn that failed (Thread.tsx: AgentTurn): its fault mark, the line, why, and its error as it came behind Details.
+   Laid out as an action's failure is; the error wraps and scrolls inside its own box, never wider than the turn. */
+.th .tfail{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:start;max-width:68ch;margin-block:0}
+.th .tfail>.ic{width:16px;height:16px;margin-top:2px;color:var(--fault)}
+.th .tfail-b{display:grid;gap:2px;min-width:0}
+.th .tfail-b>b{display:block;font:var(--t-name);color:var(--text)}
+.th .tfail-b>p{margin:0;font:var(--t-read);color:var(--text);overflow-wrap:anywhere;text-wrap:pretty}
+.th .tfail-d{min-width:0}
+.th .tfail-d>summary{width:max-content;max-width:100%;min-height:32px;padding:6px 0;color:var(--text-2);font:var(--t-ui);cursor:pointer;list-style-position:inside}
+.th .tfail-d>summary:hover{color:var(--text)}
+.th .tfail-d>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.th .tfail-o{margin:0;padding:8px 10px;border-radius:8px;background:var(--panel);color:var(--text);font:var(--t-code);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12lh;overflow-y:auto;overscroll-behavior-y:auto}
+.phn .th .tfail-d>summary{min-height:44px;padding-block:12px}
+@media (pointer:coarse){.th .tfail-d>summary{min-height:44px;padding-block:12px}}
+
+/* A subagent of the harness's own: one quiet line, its task in weight, what it does now after it. */
+.th .sab{justify-items:stretch}
+.th .al.sa .sal{color:var(--text-2)}
+.th .al.sa .alh>.as.num{color:var(--text-2)}
+
+/* Times (ui.tsx: Stamp, Span). The short local time in the time token, quiet in text-2, a duration a gap after it,
+   never a dot between. Each is revealed by opacity alone where it is hidden, so nothing moves when it shows. */
+:is(.th,.s10k) .ts{display:inline-flex;align-items:baseline;gap:6px;font:var(--t-time);font-variant-numeric:tabular-nums;color:var(--text-2);white-space:nowrap;-webkit-user-select:none;user-select:none;transition:opacity .12s}
+
+/* A member's, a contact's or a peer's message: its time on the row under it, with the edit and versions. */
+.th .me-ts{padding-inline:6px;opacity:0}
+@media (any-hover:hover){.th .me:is(:hover,:focus-within) .me-ts{opacity:1}}
+@media (any-hover:none){.th .me-ts{opacity:1}}
+
+/* A turn's header: how long ago. On a screen that hovers, the time it ended shows in the same place on hover or focus;
+   where nothing hovers, a tap (its focus) puts the time in the ago's place, and no width is kept for it until then.
+   The time stays read out either way: hidden from sight, never from a screen reader. */
+.th .hd>.hdt{position:relative;display:inline-flex;border-radius:4px;cursor:default}
+.th .hd>.hdt:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.th .hdt>.hdt-c{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (any-hover:hover){
+  .th .hd>.hdt{display:inline-grid;justify-items:end}
+  .th .hdt>span{grid-area:1/1;transition:opacity .12s}
+  .th .hdt>.hdt-c{position:static;width:auto;height:auto;overflow:visible;clip-path:none;opacity:0}
+  .th .hd:is(:hover,:focus-within)>.hdt>.hdt-a{opacity:0}
+  .th .hd:is(:hover,:focus-within)>.hdt>.hdt-c{opacity:1}
+}
+@media (any-hover:none){
+  .th .hd>.hdt:focus>.hdt-a{display:none}
+  .th .hd>.hdt:focus>.hdt-c{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+}
+
+/* Words and their time in one box (Thread.tsx `.txb`; a run's asked and said words, `.run-msg` and `.run-say`), laid
+   out as the turn lays out its parts. Every finished run of words says when, out of the flow under its right edge: no
+   height of its own on any screen. Its line is as tall as its digits (12px), so its box is what it covers.
+   - Words a turn goes on from (a part after them: a run, a card, its files) have 8px before that part: the time's box
+     ends on the part's top edge and starts 4px into the words' last line, where its descenders have long ended.
+   - The turn's last words, and a run's, have their time's box wholly under them, from their bottom edge: 12px, no more
+     than the least gap after a turn (a system row's) or between a run's messages. With no gap between the words and
+     their time, a pointer moving down onto the time stays on the words' hover the whole way.
+   - A run's asked words are a bubble: its time sits under the bubble, in line with its words, clear of the corner.
+   - Last words that run the full width (a narrow pane) pass under their time's 4px: it is drawn on the ground, a chip
+     as tall as its digits, so it reads over a descender. Its right edge stays the header time's.
+   - Words that end in a filled block (a code block, a table, a picture, a page's frame: `--panel`, a frame, no
+     descender room to share) and a run's asked bubble never have their time cut into the block: it sits wholly under
+     the block, 4px clear of its edge, on no ground. The 4px is the time's own top padding, so a pointer moving down
+     onto it never leaves the words' hover. The words keep room for it under them (their margin), so its box still
+     ends on what comes next: 16px before the next part of a turn (8px more than words), 16px after a turn or a run's
+     message (4px more). Laid out so whether shown or not: hovering moves nothing.
+   Hidden, a time takes no pointer, so it never covers what is under it; shown on hover or focus (its full date then a
+   hover away), by opacity alone. Not where nothing hovers: the header's time is a tap away there. */
+.th .ag>.txb{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:inherit;min-width:0}
+.th .msgs>:is(.run-msg,.run-say){position:relative}
+.th :is(.txb,.run-msg,.run-say)>.txs{position:absolute;top:calc(100% - 4px);right:var(--re);padding-left:4px;border-radius:4px;background:var(--ground);line-height:12px;opacity:0;pointer-events:none}
+.th :is(.ag>.txb:is(:last-child,:has(+ .ag-tl:last-child)),.msgs>.run-msg,.msgs>.run-say)>.txs{top:100%}
+.th .msgs>.run-msg>.txs{right:12px}
+.th :is(.ag>.txb,.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs)>.txs,.th .msgs>.run-msg>.txs{top:100%;padding-top:4px;background:none}
+.th :is(.ag>.txb:is(:last-child,:has(+ .ag-tl:last-child)),.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs),.th .msgs>.run-msg{margin-bottom:4px}
+.th .ag>.txb:not(:last-child,:has(+ .ag-tl:last-child)):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs){margin-bottom:8px}
+@media (any-hover:hover){.th :is(.txb,.run-msg,.run-say):is(:hover,:focus-within)>.txs{opacity:1;pointer-events:auto}}
+@media (any-hover:none){.th :is(.txb,.run-msg,.run-say)>.txs{display:none}}
+
+/* The live strip's running call: when it started, quiet beside it, shown on hover or focus; always where nothing hovers. */
+.th .arun>.aruns{flex:none;opacity:0}
+@media (any-hover:hover){.th .arun:is(:hover,:focus-within)>.aruns{opacity:1}}
+@media (any-hover:none){.th .arun>.aruns{opacity:1}}
+
+/* A line of work: its time at the end, shown on hover, focus or opened. Where nothing hovers, only opened. Set on the
+   line's first line of words (20px) by padding, in the time token as it is. */
+.th .alh:has(>.as){grid-template-columns:20px minmax(0,1fr) auto auto}
+.th .alh>.alts{align-self:start;padding-top:2px;opacity:0}
+@media (any-hover:hover){.th .al:is(:hover,:focus-within)>.alh>.alts{opacity:1}}
+.th .al[data-open]>.alh>.alts{opacity:1}
+@media (any-hover:none){.th .al:not([data-open])>.alh>.alts{display:none}}
+/* Opened: when it ran, in words, first. */
+.th .ald-at{margin:0;font:var(--t-time);color:var(--text-2)}
+
+/* The hub's line and another thread's (#10591): the time is the fold's description, in a wrapper that adds no box, so
+   it keeps its place at the row's end; left out at 520px of pane or less. Under a finger a tag or a file chip in an
+   opened line takes a press over 44px. */
+.th .sys.act .sys-at{display:contents}
+.th .sys.act .sys-btn>.sys-at>.sys-ts{margin-inline-start:auto}
+:is(.phn,.phw) .th .sys-ag:not([data-open]) .sys-at>.sys-ts{grid-column:4;grid-row:1}
+@media (pointer:coarse){.th .sys-body :is(.acb,.mnt){display:inline-flex;align-items:center;min-height:var(--u-tap,44px)}}
+
+/* A line that read or wrote one file (Thread.tsx: WorkLine, RunStep; thread/actionFile.ts): its verb's button, with
+   the line's mark, stretched over the whole row by its ::after (a press anywhere opens the line, as any line's does),
+   and the file as a chip of its own, raised over it, that opens the file. Two buttons side by side, never one in the
+   other. The row keeps every line's box: the mark's 20px and 8px, the time at the end, 32px tall (44px under a finger),
+   and a lone line's mark on the turn's words while its edges bleed out past them by --al-bleed (app.css
+   `.btw-one>.wl-one>.al>.alh`). */
+.th .alh.alh-file{position:relative;grid-template-columns:minmax(0,1fr) auto;cursor:pointer}
+.th .alh-file>.ax>.alt{display:flex;align-items:center;gap:6px;min-width:0;overflow:visible;white-space:nowrap}
+.th .alh-t{position:static;display:inline-grid;grid-template-columns:20px auto;align-items:center;column-gap:8px;flex:none;margin:0;padding:0;border:0;border-radius:0;background:none;color:inherit;font:inherit;line-height:20px;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.th .alh-t::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.th .alh-t>.alv{color:var(--text-2)}
+/* The keyboard on the verb: the row steps as it does under the pointer (no rings in the app, no-focus-outline.css). */
+.th .alh-file:has(.alh-t:focus-visible){background:var(--step,var(--control));color:var(--text)}
+
+/* The file chip: a calm, borderless surface one step off the ground in Dark and Light alike (`--control-g`, never
+   `--control`, which is the ground itself in Light), a step brighter on the row's hover, focus or opened, and a clear
+   step more on its own hover, press or focus. */
+.th .alf{position:relative;z-index:1;display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;max-width:100%;margin:0;padding-block:2px;padding-inline:8px 7px;border:0;border-radius:6px;background:var(--control-g);color:var(--text);font:var(--t-ui);line-height:16px;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .12s}
+.th .alf>.alft{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Its open mark, always drawn (a finger has no hover to find it); a spinner while the press waits on the hub. */
+.th .alf>.alfi{display:grid;place-items:center;flex:none;width:12px;height:12px;color:var(--text-2);opacity:.72;transition:opacity .12s,color .12s}
+.th .alf>.alfi>.ic{width:12px;height:12px;margin:0}
+.th .alf>.alfi>.run{width:11px;height:11px}
+.th .al:is(:hover,[data-open])>.alh-file .alf,.th .alh-file:has(.alh-t:focus-visible) .alf{background:color-mix(in srgb,var(--text) 7%,var(--step,var(--control)))}
+.th .al>.alh-file .alf:is(:hover,:active,:focus-visible,[aria-busy=true]){background:color-mix(in srgb,var(--text) 14%,var(--step,var(--control)))}
+.th .alf:is(:hover,:active,:focus-visible,[aria-busy=true])>.alfi{color:var(--text);opacity:1}
+/* Under a finger: 44px of tap, up and down, inside the line's own 44px (nothing reaches the next line), 4px either side. */
+@media (pointer:coarse){.th .alf::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) -4px}}
+@media (prefers-reduced-motion:reduce){.th .alf,.th .alf>.alfi{transition:none}}
+
+/* An opened line's file: its whole path as a bar on the ground inside the drawer, Open at its end. Its mark and Open
+   sit on the path's first line, so a path that wraps on a phone reads from the top; a path of one line sits in the
+   middle of a touch's 44px. */
+.th .ald-file{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:start;column-gap:10px;width:100%;min-width:0;min-height:36px;margin:0;padding:8px 10px;border:0;border-radius:8px;background:var(--ground);color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .12s}
+.th .ald-file:is(:hover,:active,:focus-visible){background:color-mix(in srgb,var(--text) 6%,var(--ground))}
+.th .ald-file>.ald-fi{width:14px;height:14px;margin:3px 0 0;color:var(--text-2)}
+.th .ald-file>.ald-fp{min-width:0;font:var(--t-ui);line-height:20px;overflow-wrap:anywhere}
+.th .ald-file>.ald-fo{display:inline-flex;align-items:center;gap:4px;line-height:20px;color:var(--text-2)}
+.th .ald-file>.ald-fo>.ic{width:13px;height:13px;margin:0}
+.th .ald-file:is(:hover,:focus-visible)>.ald-fo{color:var(--text)}
+@media (pointer:coarse){.th .ald-file{min-height:44px;align-content:center}}
+@media (prefers-reduced-motion:reduce){.th .ald-file{transition:none}}

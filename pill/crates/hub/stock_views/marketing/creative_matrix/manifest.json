@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "marketing.creative_matrix",
+  "template_version": "1.0.0",
+  "niche": "marketing",
+  "title": "Creative Matrix",
+  "icon": "layers",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "assets", "contract": "media.assets@1", "mode": "read_only", "optional": true, "fallback": "project_store" },
+    { "slot": "slots", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "marketing.creative_coverage",
+  "summary": "Concepts by placement and locale: find missing crops and the ones older than their master, then assign or recheck them."
+}

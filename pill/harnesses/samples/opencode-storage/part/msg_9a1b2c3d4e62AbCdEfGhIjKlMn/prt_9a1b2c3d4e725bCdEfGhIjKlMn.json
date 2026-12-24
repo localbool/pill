@@ -1,0 +1,17 @@
+{
+  "id": "prt_9a1b2c3d4e725bCdEfGhIjKlMn",
+  "sessionID": "ses_8f0a1b2c3d4eAbCdEfGhIjKlMn",
+  "messageID": "msg_9a1b2c3d4e62AbCdEfGhIjKlMn",
+  "type": "step-finish",
+  "reason": "stop",
+  "cost": 0,
+  "tokens": {
+    "input": 10,
+    "output": 20,
+    "reasoning": 0,
+    "cache": {
+      "read": 0,
+      "write": 0
+    }
+  }
+}

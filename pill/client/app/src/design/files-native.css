@@ -1,0 +1,87 @@
+/* Finder interop in the desktop app (Wave N4, `files/desktopNative.ts`): the grip a file is dragged out by, in an
+   Expanded file's bar (`.dlv-drag-handle`) and an inline deliverable card's head (`.dlc-drag-handle`), and the
+   "Preparing file…" state of anything that stages a file for a drag (a Files row, a sent file's chip, a grip).
+
+   Drawn only in the desktop app, so a browser, the PWA, a phone and a tablet never see them; under a finger they are
+   gone too (a drag out is the mouse's alone). A grip is no stop for the keyboard: it is quiet at rest, the text's own
+   colour when pointed at, and the grab hand says what it does. No focus ring anywhere (no-focus-outline.css). */
+
+.dlv-drag-handle,
+.dlc-drag-handle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--u-text-2);
+  cursor: grab;
+  opacity: 0.7;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+.dlv-drag-handle {
+  width: 20px;
+  height: 28px;
+  margin-inline-end: 2px;
+  font-size: 16px;
+}
+.dlc-drag-handle {
+  width: 18px;
+  height: 24px;
+  margin-inline-start: -6px;
+  font-size: 14px;
+}
+.dlv-drag-handle > .ic,
+.dlc-drag-handle > .ic {
+  width: 1em;
+  height: 1em;
+}
+@media (hover: hover) {
+  .dlv-drag-handle:hover,
+  .dlc-drag-handle:hover {
+    background-color: var(--dlv-over, var(--u-hover));
+    color: var(--u-text);
+    opacity: 1;
+  }
+}
+.dlv-drag-handle:active,
+.dlc-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* Staging a file the drag already asked for: the grip (or the row's or chip's icon) breathes until it is ready. */
+:is(.dlv-drag-handle, .dlc-drag-handle)[data-staging="true"] {
+  cursor: progress;
+  opacity: 1;
+}
+:is(.dlv-drag-handle, .dlc-drag-handle)[data-staging="true"] > .ic,
+:is(.fx-n, .ech.file, .acb)[data-drag-out][aria-busy="true"] > .ic {
+  animation: files-native-staging 0.9s ease-in-out infinite alternate;
+}
+:is(.fx-n, .ech.file, .acb)[data-drag-out][aria-busy="true"] {
+  cursor: progress;
+}
+@keyframes files-native-staging {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.dlv-drag-handle, .dlc-drag-handle)[data-staging="true"] > .ic,
+  :is(.fx-n, .ech.file, .acb)[data-drag-out][aria-busy="true"] > .ic {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/* A finger never drags a file out: no grip under one. */
+@media (any-hover: none), (pointer: coarse) {
+  .dlv-drag-handle,
+  .dlc-drag-handle {
+    display: none;
+  }
+}

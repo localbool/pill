@@ -1,0 +1,271 @@
+{
+  "spec": 1,
+  "id": "dev.pill.gitlab",
+  "name": "GitLab",
+  "aliases": ["Git"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Repositories, merge requests and pipelines",
+  "about": "Works with gitlab.com or your own server, from merge request reviews to pipeline job logs and releases.",
+  "tags": ["gitlab", "git", "merge-requests", "issues", "pipelines", "ci", "releases", "code-review", "source-control", "mr", "repos", "cd"],
+  "setup_url": "https://gitlab.com/users/sign_in",
+  "setup_note": "Sign in through your browser, or paste a personal access token. Both work with gitlab.com or your own GitLab server.",
+  "category": "software_cloud",
+  "subcategory": "code",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://gitlab.com/gitlab-org/cli",
+  "binary_name": "glab",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.138.0",
+    "download_urls": {
+      "darwin_arm64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "cb55e007079663a9a5ecb76dc18e546b8c516d187c2d05db500ab5cae9135c18",
+      "darwin_x86_64": "2b24e47d386bfe955bf943f70bcca9e30f76d45d8da1d21fbc6829d20760bf2d",
+      "linux_x86_64": "e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971",
+      "linux_arm64": "568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93"
+    },
+    "asset_pattern": "bin/glab",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "glab",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "GLAB_SEND_TELEMETRY": "false",
+      "GLAB_CHECK_UPDATE": "false",
+      "GLAB_SHOW_WHATS_NEW": "false",
+      "GLAB_NOTIFY_SKILL_UPDATES": "false",
+      "GLAB_NO_MINDER_PROMPT": "true",
+      "GLAB_NO_PROMPT": "true",
+      "GLAB_PAGER": "",
+      "GLAB_DUO_CLI_AUTO_DOWNLOAD": "false",
+      "GLAB_ORBIT_CLI_AUTO_DOWNLOAD": "false",
+      "GLAB_MINDER_CLI_AUTO_DOWNLOAD": "false"
+    },
+    "blocked_subcommands": [
+      ["check-update"],
+      ["update"],
+      ["duo", "cli"],
+      ["orbit"],
+      ["minder"],
+      ["govern"],
+      ["skills", "install"],
+      ["skills", "update"],
+      ["dependency-firewall"],
+      ["df"],
+      ["cluster", "graph"],
+      ["alias", "set"],
+      ["config", "set"],
+      ["config", "edit"],
+      ["auth", "configure-docker"],
+      ["config", "get", "token"],
+      ["auth", "status"],
+      ["cluster", "agent", "bootstrap"],
+      ["cluster", "agent", "bs"],
+      ["auth"],
+      ["config", "get"],
+      ["conf", "get"],
+      ["conf", "set"],
+      ["conf", "edit"],
+      ["artifact-registry"],
+      ["ar"],
+      ["cluster", "agent", "get-token"],
+      ["cluster", "agent", "update-kubeconfig"],
+      ["opentofu", "init"],
+      ["terraform", "init"],
+      ["tf", "init"],
+      ["skills"],
+      ["token", "rotate"],
+      ["token", "rot"]
+    ],
+    "blocked_flags": [
+      { "subcommand": ["ci", "get"], "flag": "--with-variables", "tier": "read_only" },
+      { "subcommand": ["alias", "set"], "flag": "--shell" },
+      { "subcommand": ["alias", "set"], "flag": "-s" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "requires_socket_gate": false,
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "proxy_allowed": true,
+    "proxy_max_tier": "read_only",
+    "tier_subcommands": {
+      "read_only": [
+        ["mr", "list"],
+        ["mr", "view"],
+        ["mr", "diff"],
+        ["mr", "issues"],
+        ["mr", "approvers"],
+        ["issue", "list"],
+        ["issue", "view"],
+        ["ci", "list"],
+        ["ci", "get"],
+        ["ci", "trace"],
+        ["repo", "list"],
+        ["repo", "view"],
+        ["repo", "search"],
+        ["repo", "contributors"],
+        ["release", "list"],
+        ["release", "view"],
+        ["label", "list"],
+        ["label", "get"],
+        ["milestone", "list"],
+        ["milestone", "get"],
+        ["schedule", "list"],
+        ["user", "events"],
+        ["version"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "GLAB_CONFIG_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "providers_label": "How to connect",
+    "providers": [
+      {
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the GitLab CLI in your browser with a one-time code",
+        "flow": "device_code",
+        "fields": [{ "name": "host", "label": "Server", "type": "host", "env": "GITLAB_HOST", "default": "gitlab.com", "hint": "Your own GitLab's name, if you run one." }],
+        "oauth": { "device_url": "https://{host}/oauth/authorize_device", "token_url": "https://{host}/oauth/token", "client_id": "41d48f9422ebd655dd9cf2947d6979681dfaddc6d0c56f7628f6ada59559af1e", "scopes": ["openid", "profile", "read_user", "write_repository", "api"] },
+        "login_args": ["auth", "login", "--device", "--insecure-storage"],
+        "test_args": ["api", "user"]
+      },
+      {
+        "id": "token",
+        "name": "Access token",
+        "note": "A personal access token you make",
+        "flow": "api_key_guided",
+        "fields": [{ "name": "host", "label": "Server", "type": "host", "env": "GITLAB_HOST", "default": "gitlab.com", "hint": "Your own GitLab's name, if you run one." }],
+        "secrets": [
+          {
+            "name": "token",
+            "env": "GITLAB_TOKEN",
+            "label": "Personal access token",
+            "create_url": "https://{host}/-/user_settings/personal_access_tokens",
+            "permissions": { "read_only": ["read_api", "read_repository"], "standard": ["api", "read_repository", "write_repository"], "admin": ["api", "write_repository", "admin_mode"] },
+            "placeholder": "glpat-..."
+          }
+        ],
+        "test_args": ["api", "user"]
+      }
+    ]
+  },
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "prs.opened",
+      "name": "Merge request opened",
+      "description": "A merge request that asks for your review was opened.",
+      "command_args": ["api", "--hostname", "gitlab.com", "--method", "GET", "merge_requests", "--raw-field", "scope=reviews_for_me", "--raw-field", "state=opened", "--raw-field", "created_after={cursor}", "--raw-field", "order_by=created_at", "--raw-field", "sort=asc", "--raw-field", "per_page=100"],
+      "poll_interval_secs": 60,
+      "cursor_field": "created_at",
+      "dedupe_key": "web_url",
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "iid", "project_id", "title", "web_url", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "iid": { "type": "integer" },
+          "project_id": { "type": "integer" },
+          "title": { "type": "string" },
+          "web_url": { "type": "string" },
+          "created_at": { "type": "string" },
+          "state": { "type": "string" },
+          "draft": { "type": "boolean" },
+          "source_branch": { "type": "string" },
+          "target_branch": { "type": "string" },
+          "author": {
+            "type": "object",
+            "properties": {
+              "username": { "type": "string" }
+            }
+          },
+          "references": {
+            "type": "object",
+            "properties": {
+              "full": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "issues.created",
+      "name": "Issue created",
+      "description": "An issue assigned to you was created.",
+      "command_args": ["api", "--hostname", "gitlab.com", "--method", "GET", "issues", "--raw-field", "scope=assigned_to_me", "--raw-field", "created_after={cursor}", "--raw-field", "order_by=created_at", "--raw-field", "sort=asc", "--raw-field", "per_page=100"],
+      "poll_interval_secs": 60,
+      "cursor_field": "created_at",
+      "dedupe_key": "web_url",
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "iid", "project_id", "title", "web_url", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "iid": { "type": "integer" },
+          "project_id": { "type": "integer" },
+          "title": { "type": "string" },
+          "web_url": { "type": "string" },
+          "created_at": { "type": "string" },
+          "state": { "type": "string" },
+          "labels": { "type": "array" },
+          "author": {
+            "type": "object",
+            "properties": {
+              "username": { "type": "string" }
+            }
+          },
+          "references": {
+            "type": "object",
+            "properties": {
+              "full": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "GitLab via glab: merge requests, issues, CI/CD pipelines, releases and the REST/GraphQL API.",
+    "recommend_when": "Use for anything on GitLab, gitlab.com or self-hosted: merge requests and reviews, issues, CI/CD pipelines and job logs, releases and any REST or GraphQL call through glab. Not for GitHub pull requests.",
+    "capability_tags": ["git", "merge-requests", "issues", "ci", "pipelines", "releases", "api", "repos"],
+    "quick_examples": [
+      "glab mr list -R GROUP/PROJECT --output json",
+      "glab issue view 42 -R GROUP/PROJECT --output json",
+      "glab ci list -R GROUP/PROJECT --output json",
+      "glab mr diff 7 -R GROUP/PROJECT",
+      "glab ci trace 123 -R GROUP/PROJECT"
+    ],
+    "safety_notes": [
+      "Destructive: glab repo delete, glab release delete, glab variable delete, glab label delete, glab deploy-key delete, glab ssh-key delete, glab schedule delete, glab token revoke and DELETE/PUT calls through glab api.",
+      "glab mr merge changes the target branch (with --remove-source-branch it deletes the source branch); confirm the target first.",
+      "glab ci run, glab ci retry and glab schedule run start pipelines that can deploy to production.",
+      "glab token create/rotate prints a new access token; treat the output as a secret.",
+      "From another machine or a sandbox, glab runs read-only commands alone (mr, issue, ci, repo, release, label, milestone reads): glab api and every write run only from a thread on the machine that keeps GitLab.",
+      "Force pushes happen through git, not glab: glab mr checkout and glab repo clone only set up the local clone."
+    ]
+  },
+  "permissions": {
+    "network": ["gitlab.com"]
+  }
+}

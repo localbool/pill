@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "customer_support.account_review",
+  "template_version": "1.0.0",
+  "niche": "customer_support",
+  "title": "Account Review",
+  "icon": "users",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "review",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "accounts",
+      "contract": "crm.pipeline@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "customer_support.renewal_review",
+  "summary": "Accounts by notice window with dated evidence for adoption, commitments, open cases and last contact; missing data kept apart from concerns."
+}

@@ -1,0 +1,18 @@
+[package]
+name = "pill-git-handoff"
+description = "Git branch handoffs between places: a branch bundled, a receiver's missing base bridged, a handoff fetched, and a fast-forward pushed, all through the system's git."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pill-git-confine = { path = "../git-confine" }
+pill-proto.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+pill-git-confine = { path = "../git-confine", features = ["testing"] }

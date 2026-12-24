@@ -1,0 +1,9 @@
+{"timestamp": "2026-11-18T10:00:00.000Z", "type": "session_meta", "payload": {"id": "019a9f3c-1d2e-7f40-8a5b-6c7d8e9f0a1b", "timestamp": "2026-11-18T10:00:00.000Z", "cwd": "/home/someone/work", "originator": "codex_exec", "cli_version": "0.170.0", "source": "exec", "base_instructions": {"text": "..."}}}
+{"timestamp": "2026-11-18T10:00:00.100Z", "type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<permissions instructions>"}]}}
+{"timestamp": "2026-11-18T10:00:00.200Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Why does the build fail on the new runner?"}]}}
+{"timestamp": "2026-11-18T10:00:00.300Z", "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "i1", "content": [{"type": "text", "text": "Why does the build fail on the new runner?"}]}}}
+{"timestamp": "2026-11-18T10:00:02.000Z", "type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Check the log."}], "encrypted_content": "x"}}
+{"timestamp": "2026-11-18T10:00:02.500Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{\"cmd\":\"tail -20 build.log\"}", "call_id": "call_1"}}
+{"timestamp": "2026-11-18T10:00:03.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1", "output": "error: linker not found"}}
+{"timestamp": "2026-11-18T10:00:04.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "The runner has no linker: install build-essential."}]}}
+{"timestamp": "2026-11-18T10:00:04.100Z", "type": "event_msg", "payload": {"type": "task_complete"}}

@@ -1,0 +1,40 @@
+/* The Inbox with a reading pane (shell/inboxSplit.ts): the list keeps its place at the start of the frame's main area,
+   what is open from it takes the rest. Both are the frame's own children there, as two threads side by side are
+   (split-pane.css), so every rule the frame has for its one pane holds for each; the list's rows are the narrow pane's
+   (asks-focus.css, `le639.98`). Nothing between them but the one hairline the sidebar has too. */
+.bd .app.r27.ib-on{--ib-l:clamp(380px,34%,480px)}
+.bd .app.r27.ib-on>.main.akn{justify-self:start;box-sizing:border-box;width:var(--ib-l);border-inline-end:1px solid var(--u-rule)}
+/* Its own 16px sides: the frame's centring measures the whole main area, not this part of it. */
+.bd .app.r27.ib-on>.main.akv.akv{justify-self:end;box-sizing:border-box;width:calc(100% - var(--ib-l));padding-inline:16px}
+/* The row whose ask or notice is open: the step's ground, as a sidebar's open row has. */
+.bd .app.r27.ib-on>.main.akn .akr.akr-op{background:var(--u-step)}
+.bd .app.r27.ib-on>.main.akn .akr.akr-op>.ar .rt{background:var(--u-control)}
+/* Swiped, it keeps that ground, a step deeper than another row's lit one: in Light the trays' `--control` all but met it
+   (1.09:1). Its pills take their step from the row they stand on, so they show as they do on any row, in either mode. */
+.bd .app.r27.ib-on>.main.akn .akr.akr-op[data-sw]>:is(.ra,.sw-lead){--control:color-mix(in srgb,var(--u-text) 8%,var(--u-step))}
+/* Its ground's own edge parts it from its neighbours: no hairline runs along it, over its rounded corners. Brought into
+   sight (`showOpen`, NeedsYou.tsx) it stands clear of the pane's edge, never flush on it. */
+.bd .app.r27.ib-on>.main.akn>.akn-l ul.al.akrl>li.akr.akr-op::before,
+.bd .app.r27.ib-on>.main.akn>.akn-l ul.al.akrl>li.akr.akr-op+li.akr::before{display:none}
+.bd .app.r27.ib-on>.main.akn .akr.akr-op{scroll-margin-block:12px}
+/* A row beside what is open is read, not worked: its name, what its answer does, who asks and when, a line each. Its own
+   answer is the open ask's button, and Snooze its own; the tick stays. Swiped by a finger it has its tray all the same
+   (Snooze, or a Settled row's More and Restore), slid in as on any list's row: a swipe never opens onto nothing. */
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr{grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"pi t t" ". g g" ". who at";row-gap:2px}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr>.ar>.akr-an{display:none}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr>.ar.akr>:is(.l1,.akr-g){display:block;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr>.ar.akr>.l1.wt{display:flex}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr>.ar.akr>.l1.wt>.akr-wt{margin:0}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr>.ar>.akr-at{justify-self:end}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr:not(.akno){grid-template-columns:minmax(0,1fr) 6px var(--u-tap);column-gap:0}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr:not(.akno,[data-sw])>.ra{display:none}
+/* A notice's row stands on the same columns: its words run to its Dismiss (no Snooze to keep room for), its time at the
+   row's end, where an ask's is. */
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr.akno{grid-template-columns:minmax(0,1fr) 6px var(--u-tap);column-gap:0}
+.bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr.akno>.ar.akno-face{grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"pi body body" ". who at"}
+/* What is open starts at the pane's own edge, a notice as an ask. */
+.bd .app.r27.ib-on>.main.akv.akv>*{box-sizing:border-box;width:100%;max-width:752px;margin-inline:0;justify-self:start}
+.bd .app.r27.ib-on>.main.akv .akv-x{margin-inline-start:-8px}
+/* Under a finger Close is its 44 too, as the stepper beside it is (asks-focus.css): its mark still on the column's edge,
+   and the head one height with a stepper or without, so a title never moves from one opened to the next. */
+@media (any-hover:none),(pointer:coarse){.bd .app.r27.ib-on>.main.akv .akv-x{min-width:44px;min-height:44px;margin-inline-start:-14px}}

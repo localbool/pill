@@ -1,0 +1,113 @@
+{
+  "spec": 1,
+  "id": "dev.pill.openalex",
+  "name": "OpenAlex",
+  "aliases": [
+    "scholarly works",
+    "citations",
+    "bibliometrics",
+    "literature search"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Search papers, authors and citations worldwide",
+  "about": "Finds papers and authors across hundreds of millions of works, follows citations and checks that a reference is real.",
+  "tags": [
+    "research",
+    "papers",
+    "citations",
+    "authors",
+    "scholarly",
+    "bibliography",
+    "literature-review",
+    "journals",
+    "doi",
+    "open-data"
+  ],
+  "setup_url": "https://help.openalex.org/access/connector/",
+  "setup_note": "Sign in with a free OpenAlex account and approve access. Searches count against your daily budget.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in at openalex.org in the browser. A free account works."
+    },
+    {
+      "text": "Approve the access it asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Daily budget",
+      "text": "Searches are charged to your OpenAlex account's free daily budget, and reading stored review text costs extra. Single-record lookups stay free."
+    },
+    {
+      "title": "Hosted by OurResearch",
+      "text": "OurResearch, the nonprofit behind OpenAlex, runs this server. Its code is open source, but Pill can't check the copy that runs there, and what an agent searches is sent to their server."
+    }
+  ],
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "upstream_repo": "https://github.com/ourresearch/openalex-mcp-server",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.openalex.org/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "OpenAlex (hosted): search works, authors, institutions and topics; resolve references; follow citations.",
+    "recommend_when": "Use for literature research: search papers by topic, author or venue, resolve messy reference lists to real works, follow who cites what, and count or group works. Not for full-text PDFs, or for the member's own reference library (Zotero).",
+    "capability_tags": [
+      "papers",
+      "citations",
+      "authors",
+      "literature-review",
+      "references",
+      "bibliometrics"
+    ],
+    "quick_examples": [
+      "search_works: recent reviews on CRISPR base editing, most cited first",
+      "resolve_references: check a draft's reference list against real works (25 per call)",
+      "list_citations: works citing a DOI",
+      "group_works: papers per year for a topic"
+    ],
+    "safety_notes": [
+      "Searches spend the member's daily OpenAlex budget, and read_reviews costs money per review: batch questions, ask for plain relevance order when reranking isn't needed, and check the budget note in results before long runs.",
+      "claim_author_profile and submit_curations change the member's public author profile, and create_alert, update_alert and delete_alert (destructive) change the account's alerts: all are refused on a Read-only grant, and on Standard run only when the member asks, after showing what will change.",
+      "Cite what was found with its DOI or OpenAlex ID, and say when a reference could not be matched rather than guessing one.",
+      "Hosted server: what is searched leaves this workspace."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.openalex.org"
+    ]
+  }
+}

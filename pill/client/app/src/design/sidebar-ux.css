@@ -1,0 +1,693 @@
+/* The sidebar as the member shapes it: the column's width (`--col-w`, shell/SidebarResize.tsx), folded away and pulled
+   back; and threads in the member's own order, pinned ones first, each with when it last took a turn. Desktop and
+   tablet; a phone keeps its drawer (`.phn`). Then asks approved by their tick, one, a range or a sweep at a time, in
+   Recommended and every other Needs you group. Tokens only. */
+
+/* The column's width and the pane's are written on the frame (`.app.r27`) and read only there and by the frame's own
+   children placed by its grid, never by what they hold: registered as not inherited, a drag that changes them restyles
+   the frame alone, not every element under it. Any syntax, no initial value: unset, `var(--col-w, ...)` still takes
+   its fallback, the window's default. */
+@property --col-w{syntax:"*";inherits:false}
+@property --pane-w{syntax:"*";inherits:false}
+
+/* ------------------------------------------------------------------ the column's width */
+.bd .app.r27{grid-template-columns:52px var(--col-w,clamp(232px,20vw,480px)) minmax(0,1fr)}
+
+/* Folded away: the main pane takes the whole window, with no gutter left over. */
+.bd .app.r27.sb-off{grid-template-columns:minmax(0,1fr);grid-template-areas:"main" "main" "main";column-gap:0;min-width:0;padding-inline-start:calc(16px + var(--u-safe-start))}
+.bd .app.r27.sb-off>:is(.sh,.rail,.col,.sft){display:none}
+
+/* Pushed past its narrowest: the sidebar dims, a little further folds it. */
+.bd .app.r27>:is(.sh,.rail,.col,.sft){transition:opacity .14s cubic-bezier(.16,1,.3,1)}
+.bd .app.r27.sb-collapsing>:is(.sh,.rail,.col,.sft){opacity:.5}
+
+/* The open column's edge: a 12px strip centred on its end edge (right, left to right; left, right to left), a line in
+   it under the pointer or the keyboard. Placed by the grid on the column's own track (`--col-w` is not inherited, so
+   the strip never reads it): its end edge 6px past the column's, top to bottom of the frame's padding box. The grid's
+   lines start past a phone's notch on its side (`--u-safe-start`, the frame's own start padding), so the open strip
+   needs no room for it; folded, it does.
+   Both of the column's lines are named: for a box placed absolutely an `auto` line is the frame's padding edge, so
+   `grid-column:2` alone would reach the window's right edge (and the `auto` row is the padding box's top and bottom). */
+.bd .app.r27{--sb-gap:0px}
+/* A phone's notch on its side stays on the screen's own edge (`--u-safe-l` / `--u-safe-r`, physical): read by the
+   frame's start and end, it is the right's on the start side right to left, so the frame's logical insets below keep
+   clear of the same hardware edge in either direction. */
+.bd .app.r27{--u-safe-start:var(--u-safe-l,0px);--u-safe-end:var(--u-safe-r,0px)}
+.bd .app.r27:is([dir=rtl],[dir=rtl] *){--u-safe-start:var(--u-safe-r,0px);--u-safe-end:var(--u-safe-l,0px)}
+@media (max-width:1199px) and (min-width:768px){
+  .bd .app.r27{--sb-gap:20px}
+}
+.bd .app.r27>.sb-split{position:absolute;top:var(--u-safe-t);bottom:0;grid-column:2/3;grid-row:auto;inset-inline:auto -6px;z-index:2;width:12px;cursor:col-resize;touch-action:none;outline:0}
+.bd .app.r27>.sb-split::after{content:"";position:absolute;top:0;bottom:0;inset-inline-start:5px;width:2px;border-radius:1px;background:transparent;transition:background-color .14s cubic-bezier(.16,1,.3,1)}
+.bd .app.r27>.sb-split:hover::after,:root[data-resizing=sidebar] .bd .app.r27>.sb-split::after{background:var(--line)}
+.bd .app.r27>.sb-split:focus-visible::after{background:var(--text)}
+/* Mid-drag, previewing the fold: the edge it was dragged by sits on the window's start edge (past the notch's room). */
+.bd .app.r27.sb-off>.sb-split{grid-column:auto;inset-inline:var(--u-safe-start) auto}
+/* The header's buttons sit above the strip: a mouse's strip takes the column's last 6px, and New thread ends on the
+   column's edge, so its last 6px stay New thread's. The header always fits inside the column (below), so nothing of it
+   ever reaches the main pane. */
+.bd .app.r27:not(.phn)>.sh>:is(button,a){position:relative;z-index:3}
+/* A finger's edge is 20px, and ends where the main pane starts, so no control there is under it. With the tablet's 20px
+   gap it is the gap; with none, it is the column's last 20px, and the header, the column and the foot keep out of it:
+   a row's right edge, where a swipe starts, stays the row's, and New thread and Health stay theirs. Its line still
+   draws on the column's edge, and on the window's while it previews the fold. The foot's buttons sit above it too: a
+   Health with words fills the column (its words cut with an ellipsis inside it, health.css), so with no gap its end is
+   under the edge. Its right edge is the column's plus the gap after it. */
+@media (pointer:coarse){
+  .bd .app.r27>.sb-split{inset-inline-end:calc(0px - var(--sb-gap));width:20px}
+  .bd .app.r27>.sb-split::after{inset-inline-start:max(0px,18px - var(--sb-gap))}
+  .bd .app.r27.sb-off>.sb-split::after{inset-inline-start:0}
+  .bd .app.r27:not(.phn)>:is(.sh,.col,.sft){padding-inline-end:max(0px,20px - var(--sb-gap))}
+  .bd .app.r27:not(.phn)>.sft>:is(button,a){position:relative;z-index:3}
+}
+/* Under a finger on the desktop frame (spec 3.4: a primary coarse pointer, as on an iPad; a touch laptop's mouse keeps
+   the desktop measure, as `--u-tap` does in unified.css) the shell's own controls take the tap measure the phone gives
+   them: the rail's buttons, the head's Search and New thread, the foot's workspace and Health, and in the column its
+   rows, fold heads, New discussion, a project's menu and an outcome's grip. */
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn)>.rail button{width:44px;height:44px}
+  .bd .app.r27:not(.phn)>.sh .ib{width:44px;height:44px}
+  .bd .app.r27:not(.phn)>.sft .wsb{height:44px}
+  .bd .app.r27:not(.phn)>.sft .hm{min-width:44px;height:44px}
+  .bd .app.r27:not(.phn)>.sft .hm:not(:has(.fw2)){width:44px}
+  .bd .app.r27:not(.phn)>.col button.row{min-height:44px}
+  /* At 44 the row keeps a word's 12px above and below, as the phone's does (board9c.css `.phn`), so a one-line row's
+     words, count, mark, Draft and time share one middle (22) and a wrapped row's first line keeps it (two lines: 64).
+     With the desktop's 6px the words sat on the 44's middle and what the row ends with on the 6px line, 6px high. */
+  .bd .app.r27:not(.phn)>.col li>.row:has(>.one),
+  .bd .app.r27:not(.phn) .srl li>.row:has(>.one){min-height:44px;padding-block:12px}
+  .bd .app.r27:not(.phn)>.col .fh{height:44px}
+  /* A fold's head row (Working, Snoozed, Settled under Discussions; Settled under Outcomes) takes the button's 44, as
+     the phone's does: at 32 the 44px button stood 6px out of it above and below, over the head's New discussion and the
+     list's last row above, and over the next fold's head (folds sit 4px apart). */
+  .bd .app.r27:not(.phn)>.col .tfl>.cl{height:44px}
+  .bd .app.r27:not(.phn)>.col .add{width:44px;height:44px}
+  .bd .app.r27:not(.phn)>.col .pj .ib{width:44px;height:44px}
+}
+/* Health with no words beside its mark is 32px and never runs past the column (8px inside its edge at 1440, on it at
+   834, where a mouse's strip lies over its last 6px), so it sits above the strip: its last 6px stay Health's. A Health
+   with words (a fault said) fills the column to its end, its words cut with an ellipsis inside it (health.css), so it
+   keeps only the touch-only lift above and a mouse's strip stays over the column's edge, a drag to resize there as
+   anywhere else on it. */
+.bd .app.r27:not(.phn)>.sft>.hm:not(:has(.fw2)){position:relative;z-index:3}
+
+/* Back through the session's screens, beside Search and New thread (desktop and iPad; never the phone's, whose screens
+   carry their own Back): one button, drawn only with somewhere to go (Sidebar.tsx), 4px apart as the row's buttons are
+   and 4px more before Search so it reads as its own. Forward is the keyboard's and the browser's. */
+.bd .app.r27:not(.phn)>.sh>.sh-back{flex:none;margin-inline-end:4px}
+
+/* The header at a narrow column. The lockup's link is 132 (4 before the drawing, so its buddy lands on the rail icons'
+   16, and 8 after it) and every button 32, 4px apart: the lockup, search and New thread need 204; Back (32, and its 4
+   before search) 40 more, 244. The steps below were set for a 136 link and kept, so narrower than that, with 8px to
+   spare, the lockup gives way to the buddy alone, the brand's small cut (pill-dev-brand: the buddy alone in small
+   spaces, the small cut below 48px), 32px with the link's 4 and 8 round it, drawn at the lockup's own height so the row
+   never moves. The row's width is what is left once the strip's room is kept, so it holds for either pointer, with or
+   without the tablet's gap. At 1440 the default column (a fifth of the window, 288) leaves the row about 324: the
+   lockup stays with Back. A drag goes down to MIN_COL_W, 180 (sidebarResize.ts), where the row is 216 at 1440 and 244
+   on the tablet: the buddy, Back, search and New thread need about 150, so Back is drawn at every width. The header
+   says whether it holds Back (`data-sh-back`, Sidebar.tsx): a `:has()` left of the lockup's `svg` re-ran for every node
+   a streaming reply appended (css-has-perf.test.mjs). */
+/* The steps read the head's own width, as a container query would, from tokens on it (`data-pw`, shell/viewport.ts
+   `watchPane`, flipped only when a step is crossed): a query container is restyled whole by WebKit on every resize, so
+   a drag of the column's edge would restyle the head every frame (waves/active #30331). Its containment stays. */
+.bd .app.r27:not(.phn)>.sh{contain:inline-size style}
+.bd .app.r27:not(.phn)>.sh>.wmk::before{content:none;display:block;width:32px;height:calc(120px * 331.4 / 1011.07);background:url("./pill-dev-mascot-small.svg") center/contain no-repeat}
+.bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk>svg{display:none}
+.bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk::before{content:""}
+/* A mouse's step with Back alone: a finger's wider buttons have their own (below). */
+@media not all and (pointer:coarse){
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt252"])[data-sh-back]>.wmk>svg{display:none}
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt252"])[data-sh-back]>.wmk::before{content:""}
+}
+/* Under a finger every button is 44 (above), 12 more than the mouse's: the lockup, search and New thread need 228, with
+   Back 280; so the buddy takes over below 236, 288 with Back (steps set for the 136 link and kept: 8px to spare). The
+   tablet's default 232 column and its gap give the row 296: the lockup stays there with Back. A drag goes down to
+   MIN_COL_W, 180 (sidebarResize.ts), where the row is 244 on the tablet and 204 at 1440 (no gap, the strip's 20px
+   kept): the buddy, Back, search and New thread need 192, so Back is drawn at every width here too. */
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk>svg{display:none}
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk::before{content:""}
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt288"])[data-sh-back]>.wmk>svg{display:none}
+  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt288"])[data-sh-back]>.wmk::before{content:""}
+}
+
+/* While an edge is dragged (the sidebar's, or a file panel's beside a thread): one clear layer over the whole window,
+   shown once the drag has moved, keeps the resize pointer everywhere, selects no words, and keeps a page drawn in a
+   frame (an HTML view, a file, a review) from taking the pointer. One element always in the frame and only shown
+   (shell/dragShield.tsx), not a rule on every element nor a child added beside the pane: pressing and letting go never
+   restyle the page. */
+.sb-shield{position:fixed;inset:0;z-index:9998;display:none;cursor:col-resize;user-select:none;-webkit-user-select:none;touch-action:none;background:transparent}
+.sb-shield[data-on]{display:block}
+
+/* Folded: the strip on the window's left edge to pull it out again, a small tab docked on it, mid-height, that says so:
+   a control on the ground (`--u-control-g`) held by the one hairline, no shadow (nothing has a border and a shadow),
+   a step further from the ground (`--u-line`) under the pointer, the keyboard or a pull, in Ink and Paper alike.
+   On a phone on its side it starts past the notch's room, and the pane past the strip (SidebarResize.tsx measures a pull
+   from the strip's own left). The tab follows a pull a little (`--pull-dx`, written on the strip alone, damped to 18px)
+   before the column opens; brighter under the pointer, the keyboard or a pull, and once a finger's pull would open it
+   (`data-armed`). The column previewed open over it, the tab is gone. Under a mouse it grows to 15px, 1px short of the
+   pane past the strip, its focus ring drawn inside it. */
+.bd .app.r27>.sb-pull{position:absolute;top:var(--u-safe-t);bottom:0;inset-inline:var(--u-safe-start) auto;z-index:3;width:12px;margin:0;padding:0;border:0;background:none;cursor:col-resize;touch-action:none}
+.bd .app.r27>.sb-pull>.sb-grip{position:absolute;top:50%;inset-inline-start:0;display:grid;place-items:center;box-sizing:border-box;width:12px;height:44px;border:1px solid var(--u-rule);border-inline-start:0;border-start-start-radius:0;border-end-start-radius:0;border-start-end-radius:8px;border-end-end-radius:8px;background:var(--u-control-g);color:var(--text-2);translate:var(--pull-dx,0px) -50%;transition:width .14s cubic-bezier(.16,1,.3,1),height .14s cubic-bezier(.16,1,.3,1),background-color .14s cubic-bezier(.16,1,.3,1),color .14s cubic-bezier(.16,1,.3,1),opacity .14s cubic-bezier(.16,1,.3,1),translate .22s cubic-bezier(.16,1,.3,1)}
+.bd .app.r27>.sb-pull>.sb-grip>svg{display:block;width:10px;height:10px;pointer-events:none}
+/* Right to left the strip is on the window's right and the column comes out leftward: its chevron points that way. */
+.bd .app.r27>.sb-pull>.sb-grip>svg:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+.bd .app.r27>.sb-pull:is(:hover,:active,:focus-visible,[data-armed])>.sb-grip,:root[data-resizing=sidebar] .bd .app.r27>.sb-pull>.sb-grip{background:var(--u-line);color:var(--text)}
+/* Under a pull the tab is where the finger has it, at once: only its colour and size ease. */
+:root[data-resizing=sidebar] .bd .app.r27>.sb-pull>.sb-grip{transition-property:width,height,background-color,color,opacity}
+.bd .app.r27:not(.sb-off)>.sb-pull>.sb-grip{opacity:0}
+.bd .app.r27>.sb-pull:focus-visible{outline:0}
+.bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid var(--text);outline-offset:-2px}
+@media not all and (pointer:coarse){
+  .bd .app.r27>.sb-pull:is(:hover,:focus-visible)>.sb-grip,:root[data-resizing=sidebar] .bd .app.r27>.sb-pull>.sb-grip{width:15px;height:52px}
+}
+/* A finger's strip is 44px, and the main pane starts past it, so a tap on a row's left edge never opens the column; its
+   tab is a finger's, 26x56, and leaves 18px clear before the pane. */
+@media (pointer:coarse){
+  .bd .app.r27>.sb-pull{width:44px}
+  .bd .app.r27.sb-off{padding-inline-start:calc(44px + var(--u-safe-start))}
+  .bd .app.r27>.sb-pull>.sb-grip{width:26px;height:56px;border-start-end-radius:12px;border-end-end-radius:12px}
+  .bd .app.r27>.sb-pull>.sb-grip>svg{width:14px;height:14px}
+}
+/* A file Expanded (`DeliverablePage`) brings the column back from its own bar (`.dlv-sb-toggle`, with Cmd/Ctrl+\): no
+   strip on the window's edge and no room for one (#42252), under a mouse (16px) or a finger (44px) alike, so the pane
+   starts on the window's start edge (a phone on its side keeps its notch's room, `--u-safe-start`) and the strip never
+   lies over the sheet's column A or a document's margin. The page says so on the root (`data-u-dlv-edge`,
+   deliverables/dlvEdgeRoot.ts), never a `:has()` on the frame (re-tested on every change in the app, css-has-perf):
+   `toggle` exactly while its bar's toggle is drawn (the file drawn, not on a phone or in a pop-out), `opening` while it
+   is still opening (its skeleton, before its bar and toggle are drawn: the pane starts there too, so the file never
+   jumps as it draws; the strip stays over the skeleton, which holds nothing to press). Neither for a thread, a pinned
+   Deliverable folded by hand, or a file that could not be read (its trouble, no bar): the strip stays, so the column is
+   never out of reach; and taken off at once as the page goes, even while its surface waits parked for the next host.
+   The toggle is always drawn here: a frame that is not a phone's is over 600px wide, and folded the pane is all of it
+   (deliverables.css hides the toggle under a 600px surface). Logical, as the strip and the frame's padding are; and
+   mid-drag (`data-resizing`) the strip is as the drag draws it. */
+:root[data-u-dlv-edge] .bd .app.r27.sb-off{padding-inline-start:var(--u-safe-start)}
+:root[data-u-dlv-edge=toggle]:not([data-resizing=sidebar]) .bd .app.r27.sb-off>.sb-pull{display:none}
+
+@media (prefers-reduced-motion:reduce){
+  .bd .app.r27>:is(.sh,.rail,.col,.sft),.bd .app.r27>.sb-split::after,.bd .app.r27>.sb-pull>.sb-grip{transition:none}
+}
+
+/* ------------------------------------------------------------------ threads in the member's order */
+/* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. */
+.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:12px;display:flex;align-items:center;height:32px;font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
+.bd .app .col li.trw:has(>.tr-at)>.row{padding-inline-end:48px}
+.bd .app .col li.trw:is(:hover,:focus-within,[data-sw])>.tr-at{visibility:hidden}
+.bd .app.phn .col li.trw>.tr-at{height:44px}
+/* A row is 44px to a finger (a coarse pointer's, as on an iPad, and the phone's): its first line's middle is 22px from
+   its top, so the time, the snooze's wake time and the row's actions stand 44px tall from its top too, on that line, on
+   a one-line row and a wrapped one alike. A snoozed row's wake time stands on the first line as the time does, never
+   the middle of a wrapped row. */
+.bd .app .col li.trw>.wk{bottom:auto;height:32px}
+.bd .app.phn .col li.trw>.wk{height:44px}
+/* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row. */
+.bd .app.phn .col li.trw>.ra{height:44px}
+@media (pointer:coarse){
+  .bd .app .col li.trw>:is(.tr-at,.wk){height:44px}
+  .bd .app .col li.trw>.ra{height:44px}
+}
+
+/* Pinned: the pinned rows stand first, with a rule under the last of them where unpinned ones follow. */
+.bd .app .col li.trw.pin-end{margin-bottom:13px}.bd .app .col li.trw>.pin-rule{position:absolute;right:12px;bottom:-7px;left:12px;height:1px;background:var(--line);pointer-events:none} /* taste-skill-ignore: the brief asks for a divider here, centred in the 13px margin under the last pinned row (6px above + 1px rule + 6px below) so neither row's pill surface or focus ring touches the line, while the margin sits outside the li so its border box keeps the height swipe actions rely on */
+
+/* ------------------------------------------------------------------ Recommended: approve one, or sweep many */
+/* The tick has its own column after Quick view, so nothing moves when it is pointed at. */
+.bd .bt>li{grid-template-columns:minmax(0,1fr) auto auto}
+.bd .bt>li>:is(label,.qkb){grid-row:1}
+.bd .bt .apr{grid-column:3;grid-row:1;justify-self:end;color:var(--text-2);touch-action:none}
+.bd .bt .apr:hover:not(:disabled),.bd .bt .apr:focus-visible,.bd .bt>li.swept .apr{color:var(--text)}
+.bd .bt .apr:disabled{opacity:.4;cursor:default}
+.bd .bt>li.swept{border-radius:8px;background:var(--control-g)}
+@media (pointer:coarse){
+  .bd .bt .apr{min-width:44px;min-height:44px}
+}
+.bd .phn .bt .apr{min-width:44px;min-height:44px}
+
+/* ------------------------------------------------------------------ Needs you: approve one, a range, or sweep many */
+/* A row with a quick answer has its tick in a slot of its own after the row, as Recommended's: always in sight, on a
+   touch screen too, where the row's other actions wait for a swipe. Its hover and swipe actions sit left of it. */
+.bd .app ul.al>li.tk{--apr-w:36px;display:grid;grid-template-columns:minmax(0,1fr) var(--apr-w);column-gap:4px;align-items:center}
+.bd .app ul.al>li.tk>.ar{grid-column:1;grid-row:1;min-width:0}
+.bd .app ul.al>li.tk>.apr{grid-column:2;grid-row:1;justify-self:center;color:var(--text-2);touch-action:none;pointer-events:auto}
+.bd .app ul.al>li.tk>.apr:hover:not(:disabled),.bd .app ul.al>li.tk>.apr:focus-visible,.bd .app ul.al>li.swept>.apr{color:var(--text)}
+.bd .app ul.al>li.tk>.apr:disabled{opacity:.4;cursor:default}
+.bd .app ul.al>li.tk.swr>.ra{inset-inline-end:calc(var(--apr-w) + 8px)}
+.bd .app ul.al>li.tk.swr[data-sw]>.ra.ra.ra.ra.ra{inset-inline-end:calc(var(--apr-w) + 4px)}
+@media (any-hover:none),(pointer:coarse){
+  .bd .app ul.al>li.tk{--apr-w:44px}
+  .bd .app ul.al>li.tk>.apr{min-width:44px;min-height:44px}
+}
+.bd .app.phn ul.al>li.tk{--apr-w:44px}
+.bd .app.phn ul.al>li.tk>.apr{min-width:44px;min-height:44px}
+/* The rows a sweep takes, lit as the column's are. */
+.bd .app ul.al>li.swept>.ar{background:var(--control-g)}
+
+/* ================================================================== Unified UX, Wave 1 (UNIFIED_SPEC 4, 7.1; S1 to S3) */
+
+/* ------------------------------------------------------------------ S2: the Compact frame (desktop) */
+/* Three columns and nothing else: the rail, the sidebar and the pane, which runs to the window's edge with a 1px rule on
+   its start edge. The sidebar's head is as tall as the page's bar, so the two share one centre line. What the sidebar
+   holds keeps 8px from the pane's rule (its end inset); a tablet's 20px gap is that room already, and under a finger the
+   app's 20px drag strip is (the coarse rule above). A folded sidebar keeps its strip's 16px. Its top is the status bar's
+   room on an iPad (S2b below), 0 everywhere else; its sides are a phone's on its side (the notch, the Dynamic Island or
+   a camera's cutout, `--u-safe-l` / `--u-safe-r`, #24805 N5, read by the frame's start and end as `--u-safe-start` /
+   `--u-safe-end`), 0 on a desktop and an iPad, so the rail and the pane's end never sit under it. Every inset below is
+   by the words' direction: right to left the rail, the column and the strip are on the window's right. */
+.bd .app.r27:not(.phn){--side-end:max(0px,8px - var(--sb-gap,0px));box-sizing:border-box;padding-top:var(--u-safe-t);padding-inline-end:var(--u-safe-end);padding-bottom:0}
+.bd .app.r27:not(.phn){--side-start:max(0px,8px - var(--sb-gap,0px))}
+.bd .app.r27:not(.phn,.sb-off){padding-inline-start:var(--u-safe-start)}
+.bd .app.r27:not(.phn)>.sh{box-sizing:border-box;height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:8px var(--side-end);align-items:center}
+/* The lockup inside the bar: board9c's `.sh .wmk` (8px all round, -6px top and bottom) was a 55px box in the old 52px
+   head; in this 45px bar it ran 5px above the window and 5px over the first control under the head (Settings' list
+   Back took the lockup's taps there). 2px above and below keeps the drawing where it was and the box inside the bar. */
+.bd .app.r27:not(.phn)>.sh>.wmk{margin-block:0;padding-block:2px}
+/* The lockup's start on the rail's icons (owner report, 21 Dec 2026): the drawing has about 4px of empty viewBox before
+   the buddy, so the link keeps 4px at its start (8 at its end): its box starts at 8 (the mouse's 36px tile's edge), the
+   drawing at 12 and the buddy itself at 16, the rail icons' edge, on a desktop and an iPad alike. */
+.bd .app.r27:not(.phn)>.sh>.wmk{padding-inline:4px 8px}
+/* To a finger the link is a full 44 tall (the lockup is about 39), its drawing centred, still inside the 45px bar. */
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.sh>.wmk{box-sizing:border-box;display:inline-flex;align-items:center;min-height:var(--u-tap)}}
+/* To a finger the head keeps out of the 20px edge too (the rule above, `:is(.sh,.col,.sft)`, is written over by the
+   bar's own padding here). The lockup keeps its brand minimum, 120 (the layout lint's lockup floor). */
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn)>.sh{padding-inline-end:max(var(--side-end),calc(20px - var(--sb-gap)))}
+}
+.bd .app.r27:not(.phn)>:is(.col,.sft){padding-inline-end:var(--side-end)}
+/* The column's start inset mirrors its end's (`--side-start`, #38434): with no gap (`--sb-gap: 0px`, a desktop and an iPad
+   on its side) the column's headings and row pills sat close on the rail's tile: under a finger its 44px tile ended
+   4px from them (now 12), with a mouse its 36px tile 8px (now 16). At 768 to 1199 the tablet's 20px column gap already
+   parts them, so it is 0 there. By the words' direction, as the end inset, the strip (`.sb-split`) and the pane's
+   start rule are: right to left the whole frame is mirrored, so the start stays on the rail's side and the end on the
+   strip's, and a finger's rows never slide under the strip. */
+.bd .app.r27:not(.phn)>.col{padding-inline-start:var(--side-start)}
+/* The foot's controls stand 8px above the frame's foot, as they stand 8px under the column (app.css `.app.r27>.sft`
+   padding-top), on a desktop and an iPad alike, the app's or a Home Screen web app's. The iPad's home indicator needs no
+   room of its own here: under a finger a 44px row 8px up keeps its glyph 18-22px over the screen's edge, with a
+   trackpad's 40px row about 16px, both clear of the indicator; the safe area's 20px added under it read as a blank band
+   below the member (#37948). An Android tablet or foldable is another thing: its 3-button bar or taskbar (48dp) is
+   drawn over the foot of the frame, so there the foot keeps the inset under its 8px (viewport.ts, `data-u-platform`). */
+.bd .app.r27:not(.phn)>.sft{padding-bottom:8px}
+html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(8px + var(--u-safe-b,0px))}
+.bd .app.r27:not(.phn,.sb-off)>:is(.main,.th){border-inline-start:1px solid var(--u-rule)}
+/* The pane starts on the sidebar's end, its rule at x 284 for every screen: board10h's frame (screens.css, `.app>.main`
+   on an s10h or s9b screen) set its pane 20px in, so on Queue and Roles the rule stood at 304 and the column's 20px
+   showed as a gap before it. Folded (`.sb-off`) the pane starts on the strip's 16px as every other screen's does. */
+.bd .app.r27:not(.phn)>:is(.main,.th){margin-inline-start:0}
+/* An s10h page (Queue; Roles) keeps the pane's gutter on both edges: board9c's 16px pane inset is scoped away from
+   s10h, so its head and cards ran from the rule to the window's edge. Its own top and foot stay as they were (Queue's
+   head on the bar's line, 24px under its last group). A `.fill` page keeps its centred 768 column, the gutter its
+   floor. */
+.bd .app.r27:not(.phn)>.main.s10h:not(.fill){padding-inline:var(--u-gutter,16px)}
+.bd .app.r27:not(.phn)>.main.s10h.fill{padding-inline:max(var(--u-gutter,16px),calc((100% - 768px) / 2))}
+/* With that gutter a role's two lines of "when to use" cut sooner, so its More shows at a tablet's widths too: to a
+   finger it is 44 there as on the phone (roles.css gives it 44 on .phn and .phw only). */
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.main.rlp .rl-more{min-width:44px;min-height:44px;text-align:start}}
+/* The composer keeps the gutter under it: the frame's foot is 0 here, so a thread's (and New discussion's) composer
+   sat on the window's last pixel. The Desk measures the composer where it is drawn, so its owner stands on the same
+   floor, and an iPad's home indicator below that (its safe area; 0 elsewhere). The phone keeps its own foot, safe area
+   and all (app.css). */
+.bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:calc(var(--u-gutter,16px) + var(--u-safe-b,0px))}
+/* A short window (844x390: a phone on its side, a Stage Manager window) and a window the on-screen keyboard shortens
+   (data-u-kb, shell/viewport.ts) keep the gutter alone: a landscape phone's thin home indicator (21px of safe area)
+   or the keys below already clear the composer, and gutter and safe area stacked (37px, 36 on an iPad with the keys up)
+   is room the turns need. With the thread's Terminal open there the foot is 0: the Terminal keeps its 160px floor
+   (canvas.css) and the turns are already down to their own padding (about 31px), so any foot put the composer under
+   the window's edge (16px did by 15, 16 + 21 would by 36). The Terminal's rule outranks the gutter's in every pairing
+   (kb with the Terminal, 0,8,1; a short window's, 0,7,0, after the gutter's 0,6,0 here). */
+@media (max-height:500px){
+  .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
+  .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp{padding-bottom:0}
+}
+/* The phone's frame (`phone()`, route.ts: 600px wide or less, or a finger on a screen with a phone's short side, a
+   phone on its side included) is as wide as the window: board9c's own `.phn` is 328px wide, and its 600px rule never
+   reaches a phone on its side (844x390). Its sides keep out of the notch, the Dynamic Island or a camera's cutout
+   (`--u-safe-l` / `--u-safe-r`, #24805 N5), as the wide frame's do (above): the drawer's lockup, rail and rows 12px in
+   past them, a screen's Back, turns and composer on them. Upright and in a browser's tab both are 0px: nothing moves. */
+.bd .app.r27.phn{box-sizing:border-box;max-width:none;width:100%}
+.bd .app.r27.phn.side{padding-left:calc(12px + var(--u-safe-l));padding-right:calc(12px + var(--u-safe-r))}
+.bd .app.r27.phn.phn:not(.side){padding-left:var(--u-safe-l);padding-right:var(--u-safe-r)}
+/* A short phone window (a phone on its side, 390px tall) with the thread's Terminal open: the phone's head (85px), the
+   desk's band (44), the Terminal and the composer's 44px controls fit only with the Terminal's floor at 120px, not
+   canvas.css's 160, and no foot under the composer, as the desk's short window keeps none (above). Without them the
+   composer ended 47px under the window's edge. The Terminal still grows to what it asks for, to its own ceiling, where
+   there is room. Not in board9c.css: that board's rules stop at the thread (its `@scope`). */
+@media (max-height:500px){
+  .bd .app.r27.phn>.th>.term{min-height:120px;margin-bottom:0}
+  .bd .app.r27.phn>.th:has(>.term)>.cmp{padding-top:4px;padding-bottom:0}
+}
+/* On its side, with the Terminal closed, the composer keeps the gutter alone under it, as the desk's short window does
+   (above): a landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns
+   need. The Terminal's own foot (0, above) outranks it. */
+@media (max-height:500px) and (orientation:landscape){
+  .bd .app.r27.phn>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
+}
+/* A long menu on a phone on its side (a thread's More, 9 to 12 rows of 44px) is taller than its 390px: held to the room
+   its placement leaves (`--u-pop-room`, app.css: ui-sdk's room less the safe area past the padding, never past what
+   the keys leave), it scrolls inside itself, as the wide frame's short window does. Upright a phone's menus fit, and
+   the cap never bites. A phone's sheets (`.pksh`, the kit's) keep their own height. */
+.bd .app.r27.phn .upop[role=menu]:not(.pksh, .u-menu-sheet, [data-presentation="sheet"]){max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+/* An iPad's Shortcuts Bar (data-u-kb-bar: Undo, Redo, Paste, shown with a keyboard's case and grown by anything to
+   paste) clears the home indicator as the keys do: the composer stands on it with the gutter alone, not 20px of safe
+   area stacked over the bar. The phone's dock and safe area answer to data-u-kb and to the native app's bar
+   (data-u-kb-bar="native"), never to a bar read off the web's viewport. */
+html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
+html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp{padding-bottom:0}
+/* A thread's column (its messages, its composer; its head spans the pane, app.css) keeps the gutter from the pane's
+   edges too: centred at 768 (board9a), it met them once the pane was under 800 (an iPad beside the sidebar), and the
+   composer ran to the window's edge. With the lineage beside the pane (thread-lineage.css), the same floor on both sides of the
+   column, the panel's width (--u-ctx, 320) kept. */
+.bd .app.r27:not(.phn)>.th{padding-inline:max(var(--u-gutter,16px),calc((100% - 768px) / 2))}
+/* The composer stands on that column's two edges, as its messages do: the boards' 8px on its start edge (board9a
+   `.comp`) set it 8px in from the left and flush on the right (25 and 16 at 834 with a finger). */
+.bd .app.r27:not(.phn)>.th>.cmp>.comp{margin-left:0}
+/* The queued messages' strip over it (board9a `.qs`, 20px in on the start edge and 12 on the end) is inset the same
+   12px on both edges of the composer it sits on. */
+.bd .app.r27:not(.phn)>.th>.cmp>.qs{margin-left:12px}
+.bd .app.r27:not(.phn)>.th.pane[data-lin="beside"]{padding-inline:max(var(--u-gutter,16px),calc((100% - var(--u-ctx,320px) - 768px) / 2)) calc(var(--u-ctx,320px) + max(var(--u-gutter,16px),calc((100% - var(--u-ctx,320px) - 768px) / 2)))}
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn){--side-end:max(0px,20px - var(--sb-gap,0px))}
+}
+/* The pane decides, not the window (ruling 4): a screen's own root asks the pane, by name, how wide it is. The names the
+   screens gave this same element stay with it (an outcome's and a task's `mn`, the s10g screens' `main`): one name here
+   alone took theirs, and every `@container mn` / `@container main` query fell silent (an open task drew narrow at 1440). */
+.bd .app.r27>.main{container-name:pane mn main}
+
+/* ------------------------------------------------------------------ S1: the sidebar, one start edge and one end edge */
+/* Desktop and iPad as the phone (Option A, waves/active #37062): one start edge E, 12px inside the column's content edge
+   (past its `--side-start`, #38434), for the
+   project's name, each section's heading, every row's words, Show N more's arrow, a fold head's mark and the hairline's
+   start; one end edge 12px inside the column's end for times, counts, ranks, Show N more's token and a fold's chevron.
+   A row's box still starts on the column's edge, its words 12px inside it (E). A fold's head is a row of its own (its
+   box on the column's edge, its mark on E), so it keeps no inset of its own (`:not(.tfl)`). */
+.bd .app.r27:not(.phn)>.col{--side-in:12px}
+/* What the column holds starts on E in either direction (the project's name, a paged fold's "Loading", a rename's
+   error): it aligns by the words' direction, never the physical `left` the column would hand down to it (right to left
+   it stood at the column's far end). */
+.bd .app.r27>.col{text-align:start}
+.bd .app.r27:not(.phn)>.col>.pj,
+.bd .app.r27:not(.phn)>.col>section:not(.tfl)>:is(h3.cl,.cl-h){padding-inline-start:var(--side-in)}
+
+/* Show N more, Show less and a hub's next page (`MoreRow`, Sidebar.tsx): an outline arrow on E, the words 6px after it
+   in a control's muted ink (never an unread thread's weight), then one quiet token on the end edge: "2 unread" in full
+   ink, or "Showing all 24" / "25 left", which gives way with an ellipsis in a narrow column. */
+.bd .app .col li>.row.sb-more{display:flex;align-items:center;gap:6px;color:var(--text-2)}
+.bd .app .col li>.row.sb-more>.sb-more-ic{flex:none;width:14px;height:14px}
+/* Its words one line, cut with an ellipsis in WebKit too: a block, never the column's two-line `-webkit-box` (board9c.css),
+   which WebKit clips with no "…" once it may not wrap. */
+.bd .app .col li>.row.sb-more>.one{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--text-2)}
+.bd .app .col li>.row.sb-more:hover>.one{color:var(--text)}
+.bd .app .col li>.row.sb-more>.sb-unread{flex:none;font:600 12px/1 var(--pd-sans);color:var(--text);font-variant-numeric:tabular-nums}
+/* "Showing all M" and "24 left" take only the room the words leave (no width of their own to claim, `0` basis), ending
+   on the end edge: in a narrow column they give way first and whole, so "Show less" never loses a letter beside them.
+   Their words keep their own width (they never grow), so the token stands where it did. Its line is 16px (the app's
+   small type, --t-time), never `1`: a 12px line under `overflow:hidden` cuts the tail of "Showing"'s g. */
+.bd .app .col li>.row.sb-more>.sb-meta{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end;font:500 12px/16px var(--pd-sans);color:var(--text-2);font-variant-numeric:tabular-nums}
+.bd .app .col li>.row.sb-more:has(>.sb-meta)>.one{flex:0 1 auto}
+/* Too narrow for even a cut count (a column dragged to its narrowest): "24 left" and "Showing all M" go; "2 unread"
+   stays, and beside it Show N more's words are the ones cut. */
+.bd .app .col li>.row.sb-more{container-type:inline-size}
+@container (width < 160px){.bd .app .col li>.row.sb-more>.sb-meta{display:none}}
+/* Its arrow on E and its token on the end edge, by the words' direction; in an open fold's rail its arrow stands on the
+   rows' words, as they do. */
+.bd .app.r27:not(.phn)>.col li>.row.sb-more{padding-inline:12px}
+.bd .app.r27:not(.phn)>.col .tfl-body li>.row.sb-more{padding-inline-start:8px}
+
+/* The quiet hairline over the first fold, drawn only with rows above it (`:has(li)`) and a fold under them: 8px, the
+   1px line, 8px, the same 17px under Discussions (the column's 20px gap less 12) and under Outcomes (its list is no
+   gap of the column's). Folds that follow one another stand 2px apart, with no line between them. */
+.bd .app.r27>.col>section:not(.tfl):has(li)+.tfl{position:relative;margin-top:-12px;padding-top:9px}
+.bd .app.r27>.col>section>ol.ord:has(li)+.tfl{position:relative;margin-top:8px;padding-top:9px}
+.bd .app.r27>.col>section:not(.tfl):has(li)+.tfl::before,
+.bd .app.r27>.col>section>ol.ord:has(li)+.tfl::before{content:"";position:absolute;top:0;inset-inline:12px;height:1px;background:var(--line);pointer-events:none}
+
+/* A fold's head (`FoldHead`): the column's whole width, its mark on E, its name 20px in from E, its count and chevron
+   on the end edge; 32px with a mouse, 44px under a finger (above) and on the phone (S3). */
+.bd .app.r27>.col .tfl>.cl{padding-inline:0}
+.bd .app.r27>.col .tfl>.cl>.fh{display:flex;align-items:center;gap:6px;box-sizing:border-box;width:100%;padding-inline:12px;text-align:start;cursor:pointer}
+.bd .app.r27>.col .tfl>.cl>.fh>.fh-ic{flex:none;width:14px;height:14px}
+.bd .app.r27>.col .tfl>.cl>.fh>.fh-lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.bd .app.r27>.col .tfl>.cl>.fh>.rc{flex:none;margin:0;font:500 12px/1 var(--pd-sans);color:var(--text-2);font-variant-numeric:tabular-nums}
+.bd .app.r27>.col .tfl>.cl>.fh>.chv{flex:none}
+.bd .app.r27>.col .tfl>.cl>.fh:hover{background:color-mix(in srgb,var(--control-g) 50%,transparent);color:var(--text)}
+/* Open, its rows hang on a 1px rail dropped from the mark's middle (E + 7), their words on the head's name (E + 20);
+   a row's pill starts 4px clear of the rail and ends on the column's own end, as every row's does. */
+.bd .app.r27>.col .tfl-body{margin-block:2px 4px;margin-inline-start:19px;padding-inline-start:4px;border-inline-start:1px solid var(--line)}
+.bd .app.r27>.col .tfl-body li>.row{box-sizing:border-box;width:100%;margin-inline:0;padding-inline-start:8px}
+/* A paged fold's "Loading" on its rows' words (E + 20), as they hang on the rail. */
+.bd .app.r27>.col .tfl-body .pgw{padding-inline-start:8px}
+/* An Outcome's title keeps 52, 58 or 66px clear at its end for a rank of one, two or three digits, so it never runs
+   under its rank. The grip, then the rank, in the app's order: the rank ends on the one end edge (below), and so does
+   a later outcome's "Later" (`.og-tag`, sidebar-reorder.css), in the same room. The rank's box is as wide on every row
+   of a list (`ol.ord[data-digits]` sets its number's width), so grips and numbers stand in columns at rest. The list
+   names the room its end keeps: the rank's box and "Later" end `--ogh-end` from the row's end, the rank's box is
+   `--ogh-w` wide (40, 46 or 54px by its digits), "Later" `--og-tag-w` (a one-digit rank's box), a finger's rank
+   `--ogh-touch-w`, and a copy keeps `--cpr-gap` before either, so it reads as a control of its own, never part of the
+   rank (a focused rank shows by its colour alone: no-focus-outline.css takes every ring off). The title's room,
+   `--rank`, is worked out from them (8 + 40 + 4 = 52), so a change to any one moves rank, "Later" and copy together. */
+.bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:8px;--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}
+.bd .app.r27:not(.phn)>.col ol.ord[data-digits="2"]{--ogh-w:46px}
+.bd .app.r27:not(.phn)>.col ol.ord[data-digits="3"]{--ogh-w:54px}
+.bd .app.r27:not(.phn)>.col ol.ord li.og>.row{padding-inline:12px var(--rank)}
+.bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{inset-inline:auto var(--ogh-end);padding-block:0;padding-inline:2px 4px}
+/* With a mouse, "Copy ID" (24 by 28) comes on hover or keyboard focus (copy-id.css), `--cpr-gap` (4px) before the
+   rank's box, on its line: the rank's box (`--ogh-w`: its 2px and 4px padding, its 12px grip and 4px gap, a number
+   18, 24 or 32px wide) starts `--cpr-gap` inside the title's room, so its copy ends on that room's edge (`--rank`) on
+   every row, #1 in a list of a hundred too. "Later" keeps the one-digit rank's 40px, so a
+   later outcome's copy stands where a one-digit rank's does (8 + 40 + 4 = 52), in any list. A settled outcome's copy
+   ends 4px from the row's end. Never on the middle of a tall row: 28px at top 2 shares the rank's 24px at top 4 and
+   the first 20px line under the row's 6px (their middle, 16). Its own size, place and backdrop, over copy-id.css's
+   finger's 44px (an iPad's trackpad is `pointer:coarse` too). */
+.bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}
+.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto 4px;width:24px;height:28px;transform:none;background:var(--control-g)}
+.bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}
+.bd .app.r27:not(.phn)>.col ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}
+/* A finger (an iPad): the title keeps only its rank's room, no row has a copy of its own by touch alone (copy-id.css;
+   the Outcome's page header and its More copy), and a trackpad's (a Magic Keyboard) hovers in no room of its own. The
+   rank and "Later" stand on the first line, 44px tall from its top; the row's 12px above and below keep a one-line
+   row 44px and put a wrapped row's first line on that same middle (22): two lines are 64px. A one-digit rank is
+   narrower than the 44px: it keeps to the end, on the one end edge with "Later" and the counts, as on the phone. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{top:0;height:44px;min-width:var(--ogh-touch-w);justify-content:flex-end}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:44px}
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}
+}
+/* An iPad's trackpad: the 28px copy on that first line's middle (8 + 14 = 22), `--cpr-gap` before the rank's box,
+   which a one-digit rank fills out to the finger's 44 (8 + 44 + 4 = 56). "Later" keeps its 52 (the heavier rule
+   above). */
+@media (any-hover:hover) and (pointer:coarse){
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}
+}
+
+/* The owner's R2 (UNIFIED_SPEC 7.1): one end edge, one rhythm. Every thread's row keeps the same 48px end zone, with
+   a time or without, so a title never wraps again when its thread starts or stops running. What a row ends with stands
+   on its first line and ends 12px in from the row's end, 20px before the column's end with its 8px inset: its time, or
+   with no time its running mark, in the same place (the app draws the ring at the end of the mark's 16px box, so the
+   box ends on that edge; like the time, it makes way for the row's actions). Draft, a thread row's count and a mark
+   beside a time come before that zone, each in its own track, ending 56px before the column's end. A snoozed row keeps
+   its own wider zone (the day and hour it wakes), the same in every row of its fold. A nav row's count, a section's
+   count and an Outcome's rank end on the same edge as the times. */
+.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:48px}
+.bd .app.r27:not(.phn)>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
+.bd .app.r27:not(.phn)>.col li.trw>.row>.dft{grid-column:2}
+.bd .app.r27:not(.phn)>.col li.trw>.row>:is(.rc,.np){grid-column:3}
+.bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
+.bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:-36px}
+.bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
+/* While a row's actions show, its whole trailing zone gives way: the time, the wake time, a status mark beside them and
+   Draft. The tray (`···`, and Settle beside it on an unsettled row) is wider than the time's zone, and its faded start
+   would lie over half of a mark (#40984 -r4). With a mouse (app.css `.ra`) they show hovered, focused, or with the `···` menu
+   open once the pointer has gone into it. With no hover at all they show only for a keyboard's focus on one of them
+   (settle-touch.css: a tablet with a keyboard and no trackpad); a finger's rows keep their marks. Draft has no `.sr`
+   copy of its own, so it goes by opacity: hidden by visibility it would leave the row's words. */
+@media (any-hover:hover){
+  .bd .app .col li.trw:is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>:is(.tr-at,.wk),
+  .bd .app .col li.trw:is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.row>.mk{visibility:hidden}
+  .bd .app .col li.trw:is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.row>.dft{opacity:0}
+}
+@media (any-hover:none){
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>:is(.tr-at,.wk),
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.mk{visibility:hidden}
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.dft{opacity:0}
+}
+/* The Inbox's count (.np, the member's own) ends on the same edge as Routines' and the Wiki's (.rc). */
+.bd .app.r27:not(.phn)>.col>ul>li>.row>:is(.rc,.np){margin-inline-end:4px}
+
+/* ------------------------------------------------------------------ S3: the phone's frame (Dock) */
+/* The phone's list runs edge to edge: one start edge at 16 for the list's name, its headings and its rows' words, and
+   one end edge at 16 for every time, rank, lone mark and a nav row's or a section's count, while a thread row's Draft,
+   its count and a mark beside a time end 60px before the screen's end (R2). A row's box is 8px in from each side. The
+   root's name is the bar's one name, in the title's voice (R4: no large
+   title). The dock is in the bar now, so the head keeps the lockup alone. */
+.bd .app.r27.phn>.sh{margin-inline:4px}
+.bd .app.r27.phn>.rail{margin:8px 4px 12px}
+/* The projects' row fades over 24px at an edge it can still scroll to, so a cut icon reads as more. Its own scroll
+   drives the two edges (no script): a row that fits has no timeline and keeps both edges sharp. */
+@property --rail-s{syntax:"<length>";inherits:false;initial-value:0px}
+@property --rail-e{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes rail-fade{0%{--rail-s:0px;--rail-e:24px}4%,96%{--rail-s:24px;--rail-e:24px}100%{--rail-s:24px;--rail-e:0px}}
+@supports (animation-timeline:scroll()){
+  .bd .app.r27.phn>.rail{-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);animation:rail-fade linear both;animation-timeline:scroll(self inline)}
+  /* Right to left the row starts at the right: its start fade on the right, its end fade on the left. */
+  .bd .app.r27.phn>.rail:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent)}
+}
+.bd .app.r27.phn>.col{margin-inline:-12px;padding-inline:0}
+.bd .app.r27.phn>.col>.pj{padding-inline:16px 4px}
+.bd .app.r27.phn>.col>.pj>.pjn{font:var(--u-t-title)}
+.bd .app.r27.phn>.col>section:not(.tfl)>:is(h3.cl,.cl-h){padding-inline-start:16px}
+/* A fold's head (Working, Snoozed, Settled under Threads and Discussions; the same under Outcomes) is a row's height,
+   and its button alone carries the inset, as a row's box does: the box at 8, its mark at 16 (E), its name at 36. */
+.bd .app.r27.phn>.col .tfl>.cl{height:44px;padding-inline:0}
+.bd .app.r27.phn>.col .row{box-sizing:border-box;width:calc(100% - 16px);margin-inline:8px;padding-inline:8px}
+.bd .app.r27.phn>.col>ul>li>.row>.rc{margin-inline-end:0}
+.bd .app.r27.phn>.col .tfl>.cl>.fh{width:calc(100% - 16px);height:44px;margin-inline:8px;padding-inline:8px}
+/* The hairline starts and ends on the phone's edges (16), and an open fold's rail drops at E + 7 (23): its rows' boxes
+   start 4px past it and end where every row's does (8 from the screen's end), their words on the head's name (36);
+   what a thread's row ends with keeps the phone's end edge, 16 from the screen's end (8 inside the row's li here). */
+.bd .app.r27.phn>.col>section:not(.tfl):has(li)+.tfl::before,
+.bd .app.r27.phn>.col>section>ol.ord:has(li)+.tfl::before{inset-inline:16px}
+.bd .app.r27.phn>.col .tfl-body{margin-inline:23px 8px}
+.bd .app.r27.phn>.col .tfl-body li>.row{width:100%;margin-inline:0;padding-inline-start:8px}
+.bd .app.r27.phn>.col .tfl-body li.trw>:is(.tr-at,.wk){inset-inline-end:8px}
+.bd .app.phn .col .tfl-body li.trw.swept::after{inset-inline-end:8px}
+/* A swiped row's tray in an open fold ends where the list's own do (8 from the screen's end: the rail's li already
+   stops 8px short of it), and Settled Outcomes' mid-page Less ends on the phone's end edge (16), as the open list's.
+   The tray stands on the row's end by the words' direction (settle-touch.css `inset-inline:auto 0`,
+   `padding-inline:6px 8px`), so its outer, end padding is the one that goes, right to left too. */
+.bd .app.r27.phn>.col .tfl-body li[data-sw]>.ra.ra.ra.ra.ra{padding-inline-end:0}
+.bd .app.r27.phn>.col .tfl-body .og-pg>.og-less{margin-inline-end:0}
+.bd .app.r27.phn>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:52px}
+.bd .app.r27.phn>.col li.trw:has(>.wk)>.row{padding-inline-end:84px}
+.bd .app.r27.phn>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
+.bd .app.r27.phn>.col li.trw>.row>.dft{grid-column:2}
+.bd .app.r27.phn>.col li.trw>.row>:is(.rc,.np){grid-column:3}
+.bd .app.r27.phn>.col li.trw>.row>.mk{grid-column:4}
+.bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:-44px}
+.bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}
+.bd .app.r27.phn>.col li.trw>.pin-rule{right:16px;left:16px}
+.bd .app.r27.phn>.col ol.ord li.og>.row{padding-inline-end:var(--rank,52px)}
+.bd .app.r27.phn>.col ol.ord{--rank:56px}
+.bd .app.r27.phn>.col ol.ord[data-digits="2"]{--rank:62px}
+.bd .app.r27.phn>.col ol.ord[data-digits="3"]{--rank:70px}
+.bd .app.r27.phn>.col ol.ord li.og>.ogh{inset-inline:auto 12px;padding:0 4px;justify-content:flex-end}
+/* A later outcome's "Later" ends on the ranks' edge and stands in their 44px on the first line. */
+.bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:44px;inset-inline-end:12px}
+/* An Outcome's title wraps to two lines (board9c.css): its row grows to hold them, over the phone's 44px row (app.css),
+   keeping 44px and 12px above and below (board9c.css), so a wrapped row is 64px with its first line's middle at 22. */
+.bd .app.r27.phn>.col ol.ord li.og>.row,.bd .app.r27.phn>.col .tfl li.cpw>.row{height:auto}
+/* A phone's rows have no Copy ID of their own (copy-id.css hides it on `.phn`; the header and More copy instead): an
+   open Outcome's row keeps only its rank's room at its end, and a settled one the rows' 8px. */
+/* A new discussion's draft row: Discard (44px) stands in the row's end zone, 8px in, clear of the words. */
+.bd .app.r27.phn>.col li.ndr>.row{padding-inline-end:52px}
+.bd .app.r27.phn>.col li.ndr>.ndx{inset-inline-end:8px}
+.bd .app.r27.phn.dock>.sh>.tn{display:none}
+/* The dock's room has one owner: the frame ends every screen above it, the root list and its foot included, while the
+   dock is up (`.dock`, shell/Dock.tsx). The second selector outweighs app.css's `.phn:not(.side){padding:0}` (0,5,0) on
+   a screen that is not the root list; with no dock the shipped 0 stands. A kit page inside the frame keeps no second
+   share of it, and `html[data-u-dock="off"]` puts --u-dock to 0px for what floats above the frame (the toast). */
+.bd .app.r27.phn.dock,.bd .app.r27.phn.dock:not(.side){padding-bottom:var(--u-dock)}
+.bd .app.r27.phn .u-page{--u-dock:0px}
+/* The notch's room (the status bar, the Dynamic Island) has one owner the same way: the frame starts every screen
+   under it, the drawer's lockup, a thread's head and every page head included, so no screen's head slides up behind
+   the clock. A head that keeps the notch's room itself (a kit page's bar, a channel's bar, the In-app chat's bar) is
+   in the frame already and keeps no second share; each is named as its pane's own child (`.main.s10k>.ccbar`,
+   `.main.iac>.iac-h`), never the pane or page whole, so a sheet or a cover drawn over the window (fixed) inside one
+   still reads the full --u-safe-t. */
+.bd .app.r27.phn,.bd .app.r27.phn:not(.side){padding-top:var(--u-safe-t)}
+.bd .app.r27.phn>.main .u-page>.u-bar,.bd .app.r27.phn>.main:is(.s10k,.iac)>:is(.ccbar,.iac-h){--u-safe-t:0px}
+/* S2b: an iPad's status bar (about 24px) in the app (App.swift draws edge to edge, `.ignoresSafeArea()`) and in a web
+   app added to the Home Screen (`viewport-fit=cover`): the wide frame starts under it the same way (its `padding-top`,
+   S2 above), so the sidebar's lockup and every pane's head clear the clock. --u-safe-t is 0 in a browser's tab and on a
+   desktop, so nothing moves there; the wide layout's bars never read it (only the phone's do): no second share. */
+/* board9c's `.sh .wmk` pulls the lockup 6px up out of its box: the desktop's head puts it back (above), and so does the
+   phone's drawer, or the lockup rides into the notch. */
+.bd .app.r27.phn>.sh>.wmk{margin-block:0;padding-block:2px}
+/* The phone's lockup on the list's one start edge, 16 (owner report, 21 Dec 2026: it sat at 32, inset twice by the
+   head's 8 and the link's 8): the head keeps no inline padding of its own (board9c's `.sh` is physical, 8 on the left,
+   so both sides are zeroed: in a right-to-left frame that 8 would be the head's end), and the link none at its start,
+   pulled 4px out so the drawing's empty viewBox lead (about 4px) ends on 16: the buddy starts there, with the Home tile,
+   the root's name, Threads and the rows' words, and what ends the head ends 16 from the other edge. Logical sides, so a
+   right-to-left frame mirrors it (the lockup on the start edge, its end margin pushing what follows to the end). The
+   drawer's offline row (sync.css, `.sh>.sy-off`) reads the same 0. Under a finger the link is a full 44 tall, as the
+   wide frame's is. */
+.bd .app.r27.phn>.sh{padding-inline:0}
+.bd .app.r27.phn>.sh>.wmk{margin-inline:-4px auto;padding-inline:0 8px}
+@media (pointer:coarse){.bd .app.r27.phn>.sh>.wmk{box-sizing:border-box;display:inline-flex;align-items:center;min-height:var(--u-tap)}}
+
+/* ------------------------------------------------------------------ the rail, however many projects
+   Desktop and tablet: the rail scrolls in its own row, its buttons at their full size (`flex:none`, board9c.css), and
+   ends above the foot with the column's 12px under its last button (New project). A phone's rail stays the row it is
+   (app.css), scrolled sideways. */
+.bd .app.r27:not(.phn)>.rail{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:12px}
+.bd .app.r27:not(.phn)>.rail::-webkit-scrollbar{display:none}
+/* Said here as well as in board9c.css, which a re-pull of the board (tools/boards.py) writes over. */
+.bd .app.r27:not(.phn)>.rail button{flex:none}
+/* A scroller clips what stands past its edge, so Home's and Files' tip is not drawn on the button: the rail's tip
+   (shell/Sidebar.tsx) opens in the top layer beside it, on hover and on keyboard focus. Drawn as board 9c's pill was. */
+.bd .app.r27>.rail .hmi::after{content:none}
+/* IM-2: away from Home, Home's button carries a count of the assistant's unread In-app messages (`1`..`99+`), as the
+   phone's dock says it on Home: ink on its own pill at the button's top corner, a ring of the rail's ground round it,
+   never a dot nor a colour of its own. Inside the rail's 52px (it scrolls, and clips past its edge). A phone never
+   draws it (its dock does). */
+.bd .app.r27>.rail .hmi>.rail-n{position:absolute;top:0;inset-inline-end:-4px;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--text);color:var(--ground);box-shadow:0 0 0 2px var(--ground);font:600 10px/16px var(--u-sans,var(--sans));font-variant-numeric:tabular-nums;letter-spacing:0;text-align:center;white-space:nowrap;pointer-events:none}
+.bd .app.r27.phn>.rail .hmi>.rail-n{display:none}
+.bd .rail-tip{position:fixed;inset:auto;z-index:20;width:auto;height:auto;margin:0;padding:6px 10px;border:0;border-radius:12px;overflow:visible;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
+.bd .rail-tip:not([data-open]){display:none}
+.bd .app.r27:is(.phn,.sb-off)>.rail-tip{display:none}
+
+/* A row taller than its words (a min-height over its padding and its lines) keeps its one track of words on its
+   middle, never stretched from its top: what the row ends with (`align-self:start`, on the first line) then stands
+   on the words' line. */
+:is(.col,.srl) li>.row{align-content:center}
+
+/* Home's In-app entry (`InAppEntry`, in-app.css draws the card at a mouse's measure): its measure under a finger and on
+   the phone, and its place in the column.
+   The column's grid gap is 20px; Home's title and the entry pull it in, so the entry sits close under Home and the
+   list (or, on a phone, Threads or the pinned Views) follows on the column's rhythm, with no void. Without the entry
+   (In-app off, or in a project) none of this applies: `.pj` keeps its own rules. */
+.bd .app.r27:not(.phn)>.col>.pj:has(+.ia-wrap){margin-bottom:-10px}
+.bd .app.r27:not(.phn)>.col>.ia-wrap{margin-bottom:-8px}
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn)>.col>.ia-wrap>.ia-card{min-height:44px;padding:8px 12px 8px 10px;gap:10px}
+}
+/* The phone: the card's edges on the reading column's 16px (Home's title, Threads, the rules, the rows' times). */
+.bd .app.r27.phn>.col>.ia-wrap>.ia-card{box-sizing:border-box;width:calc(100% - 32px);margin-inline:16px;min-height:48px;padding:8px 12px 8px 10px;gap:10px}
+.bd .app.r27.phn>.col>.pj:has(+.ia-wrap){margin-bottom:-8px}
+.bd .app.r27.phn>.col>.ia-wrap{margin-bottom:-12px}
+
+/* Batch settle by sweeping (#20442, shell/sweep.ts): each row from where the sweep began to the one under the pointer
+   takes a tint of its own (never the open row's fill) and a filled check at its end, where its time, its marks and its
+   actions stood; those give way while it is lit. The same in the column (its list and its Working and Snoozed folds) and
+   on Home. Tokens alone: the text's colour, at 10% under the row, whole in the check. */
+.bd .app .col li.trw.swept>.row.row,.bd .app .htl li.swr.swept>.htr.htr{background:color-mix(in srgb,var(--text) 10%,transparent)}
+/* A lit row's title in the text's own colour, Ink and Paper, as Home's and a swiped row's (#20442 F5). */
+.bd .app .col li.trw.swept>.row :is(.one,.t){color:var(--text)}
+.bd .app .col li.trw.swept>.ra.ra,.bd .app .col li.trw.swept>:is(.tr-at,.wk),.bd .app .col li.trw.swept>.row>.mk,.bd .app .htl li.swr.swept>.ra.ra,.bd .app .htl li.swr.swept .ht-at{visibility:hidden}
+.bd .app .col li.trw.swept::after,.bd .app .htl li.swr.swept::after{content:"";position:absolute;top:50%;inset-inline-end:12px;z-index:3;width:18px;height:18px;translate:0 -50%;background:var(--text);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cmask id='m'%3E%3Crect width='18' height='18' fill='white'/%3E%3Cpath d='M5.2 9.3l2.5 2.5 5.1-5.4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='9' cy='9' r='9' mask='url(%23m)'/%3E%3C/svg%3E") center/18px 18px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cmask id='m'%3E%3Crect width='18' height='18' fill='white'/%3E%3Cpath d='M5.2 9.3l2.5 2.5 5.1-5.4' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3Ccircle cx='9' cy='9' r='9' mask='url(%23m)'/%3E%3C/svg%3E") center/18px 18px no-repeat;pointer-events:none}
+.bd .app.phn .col li.trw.swept::after,.bd .app .htl li.swr.swept::after{inset-inline-end:16px}
+/* Picked on Home (⌘-click, or Select in a row's sheet): ringed, as a picked row in the column. */
+.bd .app .htl li.swr[data-selected]>.htr{box-shadow:inset 0 0 0 1.5px var(--text-2)}
+.bd .app .home-msgs>.bulk-bar{position:sticky;top:0;z-index:3;margin:0 0 6px}
+/* The column's selection bar, where a finger picks (#20442 F3: a row selected deep in a scrolled list, after which taps pick):
+   it sticks to the column's top while its list is in view, as Home's does, on its own solid surface with a ring of the
+   ground. Not with a mouse alone: there it stays put, as it always has, never over the row a double-click is pressing. */
+@media (any-pointer:coarse){.bd .app.r27>.col>section>.bulk-bar{position:sticky;top:8px;z-index:4;box-shadow:0 0 0 4px var(--ground),0 -8px 0 0 var(--ground)}}
+/* Under a finger (a phone, an iPad), its Settle, Snooze and Clear are 44px targets. */
+@media (any-pointer:coarse){.bd .bulk-bar .bulk-acts .ib{width:44px;height:44px}}
+/* On the phone, reached by Select in a row's sheet (#20442): the bar stands where the rows do, inset as their faces and
+   as round, its count where their names start; never past the screen's edges. */
+.bd .app.r27.phn>.col .bulk-bar{box-sizing:border-box;width:auto;max-width:calc(100% - 16px);min-width:0;margin:4px 8px 6px;padding:0 4px 0 8px;min-height:44px;border-radius:22px}
+
+/* What letting a sweep go does (`SweepPill`, settle.tsx): one compact count over the top of the list being swept, centred
+   on it and clear of the finger; it takes no press. Drawn on the page's body, so in the unified tokens. */
+/* The list's head under the count (`swp-head`, sweep.ts): its own controls give way while it stands there; nothing moves. */
+.bd .swp-head>*{opacity:0;pointer-events:none;transition:opacity .12s}
+.swp-bar{position:fixed;z-index:200;display:flex;justify-content:center;height:0;overflow:visible;pointer-events:none}
+.swp-pill{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 10px;border-radius:var(--u-r-pill,999px);background:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);box-shadow:var(--u-shadow-float);white-space:nowrap}
+.swp-pill[data-touch]{height:36px;padding:0 14px 0 12px}
+.swp-pill>.u-ic{width:16px;height:16px;color:inherit}
+.swp-n{font-variant-numeric:tabular-nums}
+.swp-k{margin-left:2px;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--u-on-button) 14%,transparent);color:inherit;font:var(--u-t-small)}
+@media (prefers-reduced-motion:no-preference){.swp-pill{animation:swp-in .14s ease-out}}
+@keyframes swp-in{from{opacity:0;translate:0 -4px}}

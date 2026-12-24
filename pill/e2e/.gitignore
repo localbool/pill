@@ -1,0 +1,6 @@
+.artifacts/
+# HiveBench runs: its default output folder and the README's examples
+hive-bench-out/
+runs/
+# Gate and matrix reports, screenshots, logs and part files (README examples)
+out/

@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "design_creative.asset_shelf",
+  "template_version": "1.0.0",
+  "niche": "design_creative",
+  "title": "Asset Shelf",
+  "icon": "folder",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "assets",
+      "contract": "media.assets@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "packs",
+      "contract": "storage.kv@1",
+      "mode": "read_write",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "design_creative.pack_rebuild",
+  "summary": "Families of masters and variants, a saved pack in a tray, swaps staged as a manifest diff, unusable grants flagged before reuse."
+}

@@ -1,0 +1,103 @@
+{
+  "spec": 1,
+  "id": "dev.pill.opencolorio",
+  "name": "OpenColorIO",
+  "display_name": "Color Pipeline Checks",
+  "aliases": [
+    "OCIO",
+    "ociocheck",
+    "ACES",
+    "color management",
+    "LUT"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks color configs, looks and display transforms",
+  "about": "Loads every color space, display, view and lookup table a config names, and reports each one that is missing.",
+  "tags": [
+    "color",
+    "colour",
+    "color-management",
+    "aces",
+    "lut",
+    "grading",
+    "vfx",
+    "post-production",
+    "displays",
+    "config",
+    "validation",
+    "pipeline"
+  ],
+  "setup_url": "https://opencolorio.readthedocs.io/en/latest/guides/using_ocio/using_ocio.html",
+  "setup_note": "Nothing to sign in to. Checks a .ocio file, or one of the built-in ACES configs (ocio://default).",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "BSD-3-Clause",
+  "upstream_repo": "https://github.com/AcademySoftwareFoundation/OpenColorIO",
+  "binary_name": "ociocheck",
+  "install": {
+    "strategy": "uv",
+    "version": "2.6.0",
+    "package_spec": "opencolorio",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "ociocheck",
+    "blocked_flags": [
+      {
+        "flag": "--oconfig",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-oconfig",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "OpenColorIO ociocheck: validate an .ocio config, its color spaces, displays, views, looks and every LUT it loads.",
+    "recommend_when": "Use when a grade, VFX plate or delivery depends on an OpenColorIO config: check it loads, every color space, display, view, look and LUT resolves, before render or handoff; also tidies a hand-edited config. Not for grading or transcoding (FFmpeg).",
+    "capability_tags": [
+      "color-management",
+      "aces",
+      "lut",
+      "config-validation",
+      "vfx"
+    ],
+    "quick_examples": [
+      "ociocheck --iconfig show/config.ocio",
+      "ociocheck --iconfig ocio://default -v",
+      "ociocheck --iconfig show/config.ocio --oconfig show/config.tidy.ocio"
+    ],
+    "safety_notes": [
+      "It reads the LUT files a config's search path names; a config from elsewhere can point outside its folder, so read its search_path first.",
+      "--oconfig writes a reformatted config: write a new file, never over the show's config, and diff before replacing it."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

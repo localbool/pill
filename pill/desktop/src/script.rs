@@ -1,0 +1,846 @@
+//! The script the window runs before each page: on the hub's own origin
+//! only, it tells the app which hub to talk to and with which token, once,
+//! when the app has not been told already, and gives the app
+//! `window.__PILL_DESKTOP__` for native notifications (see `notify`) and,
+//! when the hub's node is known, `window.__pillHere` and
+//! `window.__pillHostProof` (see `host_proof`). Anywhere else, a frame of the
+//! hub's own page included, it does nothing.
+
+/// The hub's origin as the page sees it.
+pub fn origin(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+/// What the app keeps under `pill.hub`.
+pub fn hub_entry(port: u16, token: &str) -> String {
+    serde_json::json!({ "url": format!("ws://127.0.0.1:{port}/"), "token": token }).to_string()
+}
+
+/// `here_machine`: the id of this machine's node, when the hub has written
+/// one (`host_proof::read_local_node_id`). Without one, or with one that is
+/// not a node id, neither `__pillHere` nor `__pillHostProof` is offered.
+pub fn init_script(port: u16, token: &str, here_machine: Option<&str>) -> String {
+    init_script_in(port, token, here_machine, false)
+}
+
+/// As `init_script`, for the main window (`tray` false) or the Menu Bar popover's (`tray` true): the bridge's
+/// `companion.isTray` says which, so the app draws the popover in its own window alone (`main.tsx`).
+pub fn init_script_in(port: u16, token: &str, here_machine: Option<&str>, tray: bool) -> String {
+    // Every value goes in as a JSON string literal: nothing in one can end
+    // the string or the script.
+    let origin = serde_json::to_string(&origin(port)).unwrap_or_default();
+    let entry = serde_json::to_string(&hub_entry(port, token)).unwrap_or_default();
+    let bridge = BRIDGE.replace("__PILL_IS_TRAY__", if tray { "true" } else { "false" });
+    let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).and_then(|id| serde_json::to_string(id).ok()).map(|id| HERE.replace("__PILL_HERE_ID__", &id)).unwrap_or_default();
+    format!(
+        "(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n  try {{\n    if (window.localStorage.getItem(\"pill.hub\") === null) window.localStorage.setItem(\"pill.hub\", {entry});\n  }} catch (e) {{}}\n{here}{bridge}}})();\n"
+    )
+}
+
+/// `window.__pillHere()` and `window.__pillHostProof()` (Ruling 44), read by
+/// the app's `hereMachine()` and `hostProof()`: which machine this is, and
+/// a promise of the node's host proof, over Tauri's IPC (`host_proof`).
+/// The proof itself is never in the script: the shell reads it afresh on
+/// each call and gives it to this window on the hub's origin alone. The
+/// promise resolves to the proof or `undefined` and never rejects, at the
+/// latest after `hostWait` ms (a shell that never answers leaves no step
+/// waiting). Tauri's `invoke` and the timers are taken now, before the
+/// page's own scripts run (Tauri's run first); `invoke` is looked up again
+/// only when it was not there yet.
+const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
+  var hostWait = 5000;
+  var hostInvoke = null;
+  try {
+    var hostTauri = window.__TAURI_INTERNALS__;
+    if (hostTauri && typeof hostTauri.invoke === "function") {
+      var hostCall = hostTauri.invoke;
+      hostInvoke = function (cmd, args) { return hostCall.call(hostTauri, cmd, args); };
+    }
+  } catch (e) {}
+  var hostSetTimeout = null, hostClearTimeout = null;
+  try {
+    if (typeof window.setTimeout === "function") hostSetTimeout = window.setTimeout;
+    if (typeof window.clearTimeout === "function") hostClearTimeout = window.clearTimeout;
+  } catch (e) {}
+  var hostProof = function () {
+    try {
+      var ask = hostInvoke;
+      if (!ask) {
+        var t = window.__TAURI_INTERNALS__;
+        if (!t || typeof t.invoke !== "function") return Promise.resolve(undefined);
+        ask = function (cmd, args) { return t.invoke(cmd, args); };
+      }
+      var asked = Promise.resolve(ask("host_proof", {})).then(function (p) {
+        return typeof p === "string" && /^[0-9A-Fa-f]{64}$/.test(p) ? p : undefined;
+      }, function () { return undefined; });
+      if (!hostSetTimeout) return asked;
+      return new Promise(function (resolve) {
+        var timer = null;
+        try { timer = hostSetTimeout.call(window, function () { resolve(undefined); }, hostWait); } catch (e) {}
+        asked.then(function (p) {
+          if (timer !== null && hostClearTimeout) {
+            try { hostClearTimeout.call(window, timer); } catch (e) {}
+          }
+          resolve(p);
+        });
+      });
+    } catch (e) {
+      return Promise.resolve(undefined);
+    }
+  };
+  try {
+    Object.defineProperty(window, "__pillHere", { value: function () { return hereId; }, writable: false, configurable: false, enumerable: false });
+    Object.defineProperty(window, "__pillHostProof", { value: hostProof, writable: false, configurable: false, enumerable: false });
+  } catch (e) {}
+"#;
+
+/// `window.__PILL_DESKTOP__`: a frozen object of the notification commands,
+/// the Finder interop commands (`files_native`: `revealPath`, `openDefault`,
+/// `stageDragFile` with its own fields alone, `startNativeDrag` with at most
+/// 16 paths), the two events, and `companion` (frozen too) for the Menu Bar
+/// and the global shortcut (`tray`): what the shell lets each window call is
+/// decided there, by window and origin, over Tauri's own IPC (looked up when called, since
+/// Tauri's scripts may run after this one). It holds no token and no hub
+/// address; Tauri lets these calls through from the hub's page alone.
+///
+/// Beside its own methods it offers the part of the web app's
+/// `PillDesktopApi` it can (`notify`, `onDeepLink`, `launchUrl`), which never
+/// reject. `notifyShow` passes on only the fields this shell knows
+/// (`V1_FIELDS`), so a newer app's extra fields do not break an older shell;
+/// `openWindow` likewise (`WINDOW_FIELDS`, see `windows`), and
+/// `oauthCaptureStart` (`CAPTURE_FIELDS`, see `oauth_capture`): the page
+/// subscribes with `onOauthCapture` before it starts one.
+/// Version 2 takes the `subtle` sound and a reply field (`quick_reply`, with
+/// the paired `hub_id`), holds each reply typed on a notification until the
+/// page has handed it to the hub (`notifyQuickReplies(hubId)`, read not
+/// taken; `notifyQuickRepliesDone(ids)`), and wakes the page as one is typed
+/// (`onNotificationReply`); the app sends neither to a version 1 shell.
+const BRIDGE: &str = r##"  var tauri = function () {
+    var t = window.__TAURI_INTERNALS__;
+    if (!t || typeof t.invoke !== "function") throw new Error("Pill desktop IPC is not available");
+    return t;
+  };
+  var noop = function () {};
+  var call = function (cmd, args) {
+    try {
+      return tauri().invoke(cmd, args || {});
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  };
+  // This window's own label: an event the shell tells one window (`emit_to`) reaches only that window's
+  // listeners, never another's (a listener for Any hears every window's).
+  var ownLabel = function () {
+    try {
+      var m = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.metadata;
+      var l = m && m.currentWebview && m.currentWebview.label;
+      return typeof l === "string" && l ? l : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  var listen = function (event, cb) {
+    if (typeof cb !== "function") throw new TypeError("a callback is needed");
+    var gone = false;
+    var t, id;
+    try {
+      t = tauri();
+      var handler = t.transformCallback(function (e) {
+        if (gone) return;
+        try { cb(e && e.payload); } catch (err) {}
+      });
+      var label = ownLabel();
+      id = Promise.resolve(t.invoke("plugin:event|listen", { event: event, target: label ? { kind: "WebviewWindow", label: label } : { kind: "Any" }, handler: handler }));
+    } catch (e) {
+      return noop;
+    }
+    id.catch(noop);
+    return function () {
+      if (gone) return Promise.resolve();
+      gone = true;
+      return id.then(function (eventId) {
+        try { window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(event, eventId); } catch (err) {}
+        return t.invoke("plugin:event|unlisten", { event: event, eventId: eventId });
+      }).catch(noop);
+    };
+  };
+  var V1_FIELDS = ["id", "title", "body", "deep_link", "collapse_id", "sound", "badge", "quick_reply"];
+  var V1_ALIASES = { deepLink: "deep_link", collapseId: "collapse_id", quickReply: "quick_reply" };
+  var v1 = function (req) {
+    var out = {};
+    if (!req || typeof req !== "object") return out;
+    for (var i = 0; i < V1_FIELDS.length; i++) {
+      if (req[V1_FIELDS[i]] !== undefined) out[V1_FIELDS[i]] = req[V1_FIELDS[i]];
+    }
+    for (var alias in V1_ALIASES) {
+      if (out[V1_ALIASES[alias]] === undefined && req[alias] !== undefined) out[V1_ALIASES[alias]] = req[alias];
+    }
+    return out;
+  };
+  var SAFE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+  var STAGE_FIELDS = ["filename", "stream_url", "bytes_b64"];
+  var staged = function (req) {
+    var out = {};
+    if (!req || typeof req !== "object") return out;
+    for (var i = 0; i < STAGE_FIELDS.length; i++) {
+      if (typeof req[STAGE_FIELDS[i]] === "string") out[STAGE_FIELDS[i]] = req[STAGE_FIELDS[i]];
+    }
+    return out;
+  };
+  var dragged = function (paths) {
+    var out = [];
+    if (!Array.isArray(paths)) return out;
+    for (var i = 0; i < paths.length && i < 16; i++) out.push(String(paths[i]));
+    return out;
+  };
+  var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme"];
+  var windowReq = function (req) {
+    var out = {};
+    if (!req || typeof req !== "object") return out;
+    for (var i = 0; i < WINDOW_FIELDS.length; i++) {
+      if (req[WINDOW_FIELDS[i]] !== undefined && req[WINDOW_FIELDS[i]] !== null) out[WINDOW_FIELDS[i]] = req[WINDOW_FIELDS[i]];
+    }
+    return out;
+  };
+  var CAPTURE_FIELDS = ["host", "port", "path", "state", "ttl_ms"];
+  var captureReq = function (req) {
+    var out = {};
+    if (!req || typeof req !== "object") return out;
+    for (var i = 0; i < CAPTURE_FIELDS.length; i++) {
+      if (req[CAPTURE_FIELDS[i]] !== undefined && req[CAPTURE_FIELDS[i]] !== null) out[CAPTURE_FIELDS[i]] = req[CAPTURE_FIELDS[i]];
+    }
+    return out;
+  };
+  var windowTheme = function (t) { return t === "dark" || t === "light" ? t : null; };
+  var shown = 0;
+  var count = function (n) { return Math.max(0, Math.min(4294967295, Math.floor(Number(n) || 0))); };
+  var companion = Object.freeze({
+    version: 1,
+    isTray: __PILL_IS_TRAY__,
+    getState: function () { return call("pill_companion_get_state"); },
+    setTray: function (on) { return call("pill_companion_set_tray", { enabled: on === true }); },
+    setCloseToTray: function (on) { return call("pill_companion_set_close_to_tray", { enabled: on === true }); },
+    setHotkey: function (req) {
+      var r = req && typeof req === "object" ? req : {};
+      var args = { enabled: r.enabled === true };
+      if (typeof r.accelerator === "string") args.accelerator = r.accelerator.slice(0, 64);
+      else if (r.accelerator === null) args.accelerator = "";
+      if (r.action === "quick_capture" || r.action === "summon") args.action = r.action;
+      return call("pill_companion_set_hotkey", args);
+    },
+    setRecording: function (on) { return call("pill_hotkey_set_recording", { active: on === true }); },
+    openSystemSettings: function (pane) { return call("pill_hotkey_open_permissions", { pane: pane === "keyboard" ? "keyboard" : "accessibility" }); },
+    setStatus: function (s) { return call("pill_tray_set_status", { running: count(s && s.running), waiting: count(s && s.waiting) }); },
+    openMain: function (route) { return call("pill_tray_open_main", { route: typeof route === "string" ? route.slice(0, 256) : null }); },
+    hide: function () { return call("pill_tray_hide"); },
+    quit: function () { return call("pill_app_quit"); },
+    onState: function (cb) { return listen("pill://companion-state", cb); },
+    onFocusComposer: function (cb) { return listen("pill://companion-focus-composer", function () { cb(); }); },
+    onNavigate: function (cb) {
+      return listen("pill://companion-navigate", function (p) {
+        if (p && typeof p.route === "string" && /^#\//.test(p.route)) cb(p.route);
+      });
+    }
+  });
+  var api = Object.freeze({
+    version: 2,
+    notifyPermission: function () { return call("pill_notify_permission"); },
+    notifyRequestPermission: function () { return call("pill_notify_request_permission"); },
+    notifyShow: function (req) { return call("pill_notify_show", { payload: v1(req) }); },
+    notifyDismiss: function (collapseId) { return call("pill_notify_dismiss", { collapseId: String(collapseId) }); },
+    setBadge: function (count) { return call("pill_notify_set_badge", { count: Math.max(0, Math.min(4294967295, Math.floor(Number(count) || 0))) }); },
+    isFocused: function () { return call("pill_window_is_focused"); },
+    onNotificationTap: function (cb) { return listen("pill://notification-tap", cb); },
+    onFocusChange: function (cb) { return listen("pill://window-focus", cb); },
+    onNotificationReply: function (cb) { return listen("pill://notification-reply", cb); },
+    notifyQuickReplies: function (hubId) { return call("pill_notify_quick_replies", { hubId: String(hubId) }); },
+    notifyQuickRepliesDone: function (ids) { return call("pill_notify_quick_replies_done", { ids: Array.isArray(ids) ? ids.slice(0, 50).map(String) : [] }); },
+    notify: function (n) {
+      try {
+        if (!n || typeof n !== "object" || typeof n.title !== "string") return Promise.resolve(false);
+        var tag = typeof n.tag === "string" && SAFE_ID.test(n.tag) ? n.tag : null;
+        shown += 1;
+        var req = { id: tag || "local-" + Date.now().toString(36) + "-" + shown, title: n.title, body: typeof n.body === "string" ? n.body : "" };
+        if (typeof n.deepLink === "string" && n.deepLink) req.deep_link = n.deepLink;
+        if (tag) req.collapse_id = tag;
+        return call("pill_notify_show", { payload: req }).then(function () { return true; }, function () { return false; });
+      } catch (e) {
+        return Promise.resolve(false);
+      }
+    },
+    onDeepLink: function (cb) {
+      if (typeof cb !== "function") return noop;
+      return listen("pill://notification-tap", function (p) {
+        if (p && typeof p.deep_link === "string" && p.deep_link.length > 0) cb(p.deep_link);
+      });
+    },
+    launchUrl: function () {
+      // `main` opened again for a notification tapped while it was closed (`windows::main_suffix`): its link, once.
+      try {
+        var q = new URLSearchParams(window.location.search);
+        var link = q.get("launch");
+        if (!link) return null;
+        q.delete("launch");
+        var rest = q.toString();
+        window.history.replaceState(window.history.state, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash);
+        return link;
+      } catch (e) {
+        return null;
+      }
+    },
+    revealPath: function (path) { return call("pill_files_reveal", { path: String(path) }); },
+    openDefault: function (path) { return call("pill_files_open_default", { path: String(path) }); },
+    stageDragFile: function (req) { return call("pill_files_stage_drag", { request: staged(req) }); },
+    startNativeDrag: function (paths) { return call("pill_files_start_drag", { paths: dragged(paths) }); },
+    openWindow: function (req) { return call("pill_window_open", { req: windowReq(req) }); },
+    focusMainWindow: function (hash) { return call("pill_window_focus_main", { hash: typeof hash === "string" && hash ? hash : null }); },
+    closeWindow: function () { return call("pill_window_close"); },
+    setWindowTheme: function (theme) { return call("pill_window_set_theme", { theme: windowTheme(theme) }); },
+    listWindows: function () { return call("pill_window_list"); },
+    onWindowNavigate: function (cb) {
+      if (typeof cb !== "function") return noop;
+      var own = ownLabel();
+      return listen("pill://window-navigate", function (p) {
+        if (!p || typeof p.hash !== "string" || p.hash.indexOf("#/") !== 0) return;
+        // Told to another window: never this one's.
+        if (p.label && own && p.label !== own) return;
+        cb(p.hash);
+      });
+    },
+    oauthCaptureStart: function (req) { return call("oauth_capture_start", { req: captureReq(req) }); },
+    oauthCaptureCancel: function (id) { return call("oauth_capture_cancel", { id: String(id) }); },
+    onOauthCapture: function (cb) {
+      if (typeof cb !== "function") return noop;
+      return listen("pill:oauth-capture", function (p) {
+        if (p && typeof p.id === "string" && typeof p.kind === "string") cb(p);
+      });
+    },
+    companion: companion
+  });
+  try {
+    Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
+  } catch (e) {}
+"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_names_the_origin_the_hub_and_the_token() {
+        let s = init_script(7420, "abc123", None);
+        assert!(s.contains(r#"window.location.origin !== "http://127.0.0.1:7420""#), "{s}");
+        assert!(s.contains(r#"getItem("pill.hub") === null"#), "{s}");
+        let entry: serde_json::Value = serde_json::from_str(&hub_entry(7420, "abc123")).unwrap();
+        assert_eq!(entry["url"], "ws://127.0.0.1:7420/");
+        assert_eq!(entry["token"], "abc123");
+        assert!(s.contains(&serde_json::to_string(&hub_entry(7420, "abc123")).unwrap()));
+    }
+
+    #[test]
+    fn the_desktop_bridge_is_on_the_hubs_origin_alone() {
+        let s = init_script(7420, "abc123", None);
+        let guard = s.find("window.location.origin !== \"http://127.0.0.1:7420\") return;").unwrap();
+        let bridge = s.find("__PILL_DESKTOP__").unwrap();
+        assert!(guard < bridge, "the bridge comes after the origin check");
+        // Inside the one function, so the early return covers it.
+        assert!(s.starts_with("(function () {\n  if (window.location.origin !== "));
+        assert!(s.trim_end().ends_with("})();"));
+        assert_eq!(s.matches("})();").count(), 1);
+        // The bridge's own methods, and the web app's `PillDesktopApi` ones.
+        let methods = [
+            "notifyPermission",
+            "notifyRequestPermission",
+            "notifyShow",
+            "notifyDismiss",
+            "setBadge",
+            "isFocused",
+            "onNotificationTap",
+            "onFocusChange",
+            "onNotificationReply",
+            "notifyQuickReplies",
+            "notifyQuickRepliesDone",
+            "notify",
+            "onDeepLink",
+            "launchUrl",
+            "revealPath",
+            "openDefault",
+            "stageDragFile",
+            "startNativeDrag",
+            "openWindow",
+            "focusMainWindow",
+            "closeWindow",
+            "setWindowTheme",
+            "listWindows",
+            "onWindowNavigate",
+            "oauthCaptureStart",
+            "oauthCaptureCancel",
+            "onOauthCapture",
+        ];
+        for method in methods {
+            assert_eq!(s.matches(&format!("    {method}: function (")).count(), 1, "{method}");
+        }
+        let api = &BRIDGE[BRIDGE.find("var api = Object.freeze({").unwrap()..];
+        assert_eq!(api.matches(": function (").count(), methods.len(), "no other method is offered");
+        // `launchUrl`: the link `main` was opened again for (`?launch=`), once; else nothing.
+        assert!(s.contains("var link = q.get(\"launch\");") && s.contains("if (!link) return null;"));
+        // Listeners name this window: an event told one window never reaches another's.
+        assert!(s.contains("target: label ? { kind: \"WebviewWindow\", label: label } : { kind: \"Any\" }"));
+        // The windows' own commands (`windows`), and where a pop-out is told to go.
+        for command in crate::windows::COMMANDS {
+            assert!(s.contains(&format!("call(\"{command}\"")), "{command}");
+        }
+        assert!(s.contains(&format!("listen(\"{}\", function (p)", crate::windows::NAVIGATE_EVENT)));
+        assert!(s.contains(r#"var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme"];"#));
+        // The sign-in catcher's commands and its event.
+        for command in crate::oauth_capture::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
+        assert!(s.contains(&format!("listen(\"{}\", function (p)", crate::oauth_capture::EVENT)));
+        // The Finder interop commands, each called by its own method alone, with only what the shell reads.
+        for command in crate::files_native::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
+        assert!(BRIDGE.contains(r#"var STAGE_FIELDS = ["filename", "stream_url", "bytes_b64"];"#));
+        assert!(BRIDGE.contains("call(\"pill_files_stage_drag\", { request: staged(req) })"));
+        assert!(BRIDGE.contains("for (var i = 0; i < paths.length && i < 16; i++) out.push(String(paths[i]));"));
+        // `notify` resolves true or false and never rejects; `onDeepLink` hands on a link alone.
+        assert!(s.contains(".then(function () { return true; }, function () { return false; })"));
+        assert!(s.contains("if (p && typeof p.deep_link === \"string\" && p.deep_link.length > 0) cb(p.deep_link);"));
+        assert!(s.contains("var SAFE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;"));
+        // A listener stops at unlisten, and a refused listen is never left unhandled.
+        assert!(s.contains("if (gone) return;") && s.contains("gone = true;") && s.contains("id.catch(noop);"));
+        for command in crate::notify::COMMANDS.iter().chain(crate::tray::MAIN_COMMANDS.iter()).chain(crate::tray::SHARED_COMMANDS.iter()) {
+            assert!(s.contains(&format!("call(\"{command}\"")), "{command}");
+        }
+        assert!(api.contains("companion: companion"), "the companion's methods hang off the bridge");
+        for event in [crate::notify::TAP_EVENT, crate::notify::FOCUS_EVENT, crate::notify::REPLY_EVENT] {
+            assert!(s.contains(&format!("listen(\"{event}\", cb)")), "{event}");
+        }
+        assert!(s.contains("Object.freeze({"));
+        assert!(s.contains("writable: false, configurable: false"));
+        // The bridge itself names no token and no hub.
+        assert!(!BRIDGE.contains("pill.hub") && !BRIDGE.contains("localStorage") && !BRIDGE.contains("abc123") && !BRIDGE.contains("ws://"));
+        // The only IPC it reaches is its own commands and listening to events.
+        let invoked: Vec<&str> = BRIDGE.match_indices("invoke(\"").map(|(i, _)| &BRIDGE[i + 8..i + 8 + BRIDGE[i + 8..].find('"').unwrap()]).collect();
+        assert_eq!(invoked, ["plugin:event|listen", "plugin:event|unlisten"]);
+    }
+
+    #[test]
+    fn the_companion_offers_its_methods_and_events_alone() {
+        let start = BRIDGE.find("var companion = Object.freeze({").unwrap();
+        let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
+        let companion = &BRIDGE[start..end];
+        let methods = ["getState", "setTray", "setCloseToTray", "setHotkey", "setRecording", "openSystemSettings", "setStatus", "openMain", "hide", "quit", "onState", "onFocusComposer", "onNavigate"];
+        for m in methods {
+            assert_eq!(companion.matches(&format!("    {m}: function (")).count(), 1, "{m}");
+        }
+        assert_eq!(companion.matches(": function (").count(), methods.len(), "no other method is offered");
+        for event in [crate::tray::STATE_EVENT, crate::tray::FOCUS_COMPOSER_EVENT, crate::tray::NAVIGATE_EVENT] {
+            assert!(companion.contains(&format!("listen(\"{event}\"")), "{event}");
+        }
+        // The popover's window alone says it is the popover.
+        assert!(init_script_in(7420, "abc123", None, true).contains("    isTray: true,"));
+        assert!(init_script(7420, "abc123", Some("nod_01M9WRB5Z3M5EAWVSR3GH9H04N")).contains("    isTray: false,"));
+        assert!(!init_script(7420, "abc123", None).contains("__PILL_IS_TRAY__"));
+        // Never the host proof, a token or the hub's address.
+        assert!(!companion.contains("host_proof") && !companion.contains("pill.hub") && !companion.contains("ws://"));
+    }
+
+    #[test]
+    fn notify_show_passes_on_only_what_this_shell_reads() {
+        let line = BRIDGE.lines().find(|l| l.contains("var V1_FIELDS = ")).unwrap();
+        let fields: Vec<String> = serde_json::from_str(line.trim().trim_start_matches("var V1_FIELDS = ").trim_end_matches(';')).unwrap();
+        assert_eq!(fields, ["id", "title", "body", "deep_link", "collapse_id", "sound", "badge", "quick_reply"]);
+        assert!(BRIDGE.contains(r#"var V1_ALIASES = { deepLink: "deep_link", collapseId: "collapse_id", quickReply: "quick_reply" };"#));
+        assert!(BRIDGE.contains("    version: 2,"));
+        assert!(BRIDGE.contains("call(\"pill_notify_show\", { payload: v1(req) })"));
+        // Every one of them is a field the shell takes, all at once.
+        let sample = |field: &str| match field {
+            "sound" => serde_json::json!("subtle"),
+            "quick_reply" => serde_json::json!({ "channel": "In-app", "hub_id": "hub_a", "reply_label": "Reply", "placeholder": "Message Robin" }),
+            "badge" => serde_json::json!(2),
+            "deep_link" => serde_json::json!("pill://ask/1"),
+            _ => serde_json::json!("a"),
+        };
+        let all: serde_json::Map<String, serde_json::Value> = fields.iter().map(|f| (f.clone(), sample(f))).collect();
+        let req: crate::notify::DesktopNotifyRequest = serde_json::from_value(serde_json::Value::Object(all)).unwrap();
+        assert!(crate::notify::check(req).is_ok());
+    }
+
+    #[test]
+    fn a_token_cannot_break_out_of_the_script() {
+        let token = "\"); alert(1); (\"\\";
+        let s = init_script(7421, token, None);
+        // The setItem argument is one JSON string literal that reads back as the entry.
+        let start = s.find("setItem(\"pill.hub\", ").unwrap() + "setItem(\"pill.hub\", ".len();
+        let end = s[start..].find(");\n").unwrap() + start;
+        let literal: String = serde_json::from_str(&s[start..end]).unwrap();
+        assert_eq!(literal, hub_entry(7421, token));
+        let entry: serde_json::Value = serde_json::from_str(&literal).unwrap();
+        assert_eq!(entry["token"], token);
+        assert_eq!(s.matches("window.localStorage.setItem").count(), 1);
+    }
+    const ID: &str = "nod_01M9WRB5Z3M5EAWVSR3GH9H04N";
+
+    #[test]
+    fn the_hooks_come_after_both_guards_and_only_with_a_node_id() {
+        let s = init_script(7420, "abc123", Some(ID));
+        let origin = s.find("  if (window.location.origin !== \"http://127.0.0.1:7420\") return;\n").unwrap();
+        let top = s.find("  try { if (window.top !== window) return; } catch (e) { return; }\n").unwrap();
+        let seed = s.find("window.localStorage.getItem").unwrap();
+        let here = s.find("__pillHere").unwrap();
+        let proof = s.find("__pillHostProof").unwrap();
+        let bridge = s.find("__PILL_DESKTOP__").unwrap();
+        assert!(origin < top && top < seed && seed < here && here < proof && proof < bridge, "{s}");
+        assert!(s.starts_with("(function () {\n  if (window.location.origin !== "));
+        assert_eq!(s.matches("})();").count(), 1, "one function, so both early returns cover everything");
+        assert!(s.contains(&format!("  var hereId = \"{ID}\";\n")));
+        for name in ["__pillHere", "__pillHostProof"] {
+            assert_eq!(s.matches(&format!("Object.defineProperty(window, \"{name}\", {{ value: ")).count(), 1, "{name}");
+        }
+        assert_eq!(HERE.matches("writable: false, configurable: false, enumerable: false });").count(), 2);
+        // The one command it asks for, and the proof checked again.
+        assert_eq!(HERE.matches("ask(\"").count(), 1);
+        assert!(HERE.contains(&format!("ask(\"{}\", {{}})", crate::host_proof::COMMAND)));
+        assert!(!HERE.contains("invoke(\""));
+        assert!(HERE.contains("/^[0-9A-Fa-f]{64}$/.test(p) ? p : undefined"));
+        assert!(HERE.contains("}, function () { return undefined; });"));
+        // At most five seconds, the timer let go once the shell answers.
+        assert!(HERE.contains("  var hostWait = 5000;\n"));
+        assert!(HERE.contains("hostSetTimeout.call(window, function () { resolve(undefined); }, hostWait)"));
+        assert!(HERE.contains("hostClearTimeout.call(window, timer)"));
+        // Everything else is as it is without an id.
+        let none = init_script(7420, "abc123", None);
+        assert!(!none.contains("__pillHere") && !none.contains("__pillHostProof") && !none.contains("host_proof") && !none.contains("hereId"));
+        assert_eq!(s.replace(&HERE.replace("__PILL_HERE_ID__", &format!("\"{ID}\"")), ""), none);
+        assert!(none.contains("  try { if (window.top !== window) return; } catch (e) { return; }\n"));
+    }
+
+    #[test]
+    fn an_id_that_is_not_a_node_id_offers_no_hooks() {
+        let none = init_script(7420, "abc123", None);
+        for bad in [
+            "",
+            "nod_",
+            "\"; alert(1); \"",
+            "nod_01M9WRB5Z3M5EAWVSR3GH9H04N\"); alert(1); (\"",
+            "nod_01M9WRB5Z3M5EAWVSR3GH9H04N</script>",
+            "nod_01m9wrb5z3m5eawvsr3gh9h04n",
+            "thr_01M9WRB5Z3M5EAWVSR3GH9H04N",
+            "nod_01M9WRB5Z3M5EAWVSR3GH9H04N\n",
+        ] {
+            assert_eq!(init_script(7420, "abc123", Some(bad)), none, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn no_proof_is_ever_in_the_script() {
+        let s = init_script(7420, "abc123", Some(ID));
+        let mut run = 0;
+        for b in s.bytes() {
+            run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
+            assert!(run < 64, "a proof-like value in the script");
+        }
+        assert!(!HERE.contains("host-proof") && !HERE.contains("pill.hub") && !HERE.contains("localStorage") && !HERE.contains("console."));
+    }
+
+    /// The script run in a stand-in for the page (Node, when there is one;
+    /// `PILL_DESKTOP_REQUIRE_NODE=1` makes its absence a failure).
+    #[test]
+    fn the_script_behaves_so_in_a_page() {
+        let found = std::process::Command::new("node").arg("--version").output();
+        if !found.as_ref().is_ok_and(|o| o.status.success()) {
+            assert!(std::env::var_os("PILL_DESKTOP_REQUIRE_NODE").is_none(), "node is needed for this test");
+            eprintln!("skipped: no node");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-desktop-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scripts = serde_json::json!({
+            "id": ID,
+            "some": init_script(7420, "abc123", Some(ID)),
+            "none": init_script(7420, "abc123", None),
+            "entry": hub_entry(7420, "abc123"),
+        });
+        std::fs::write(dir.join("scripts.json"), scripts.to_string()).unwrap();
+        std::fs::write(dir.join("page.js"), PAGE).unwrap();
+        let out = std::process::Command::new("node").arg(dir.join("page.js")).arg(dir.join("scripts.json")).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        println!("{said}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("all passed"), "{said}");
+    }
+
+    const PAGE: &str = r##""use strict";
+const fs = require("fs");
+const s = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const ORIGIN = "http://127.0.0.1:7420";
+const PROOF = "ab".repeat(32);
+let passed = 0, failed = 0;
+const check = (ok, what) => { if (ok) { passed++; } else { failed++; console.log("FAIL " + what); } };
+
+function page(o) {
+  o = o || {};
+  const store = new Map();
+  const w = { calls: [], store: store };
+  Object.defineProperty(w, "top", { get() { if (o.topThrows) throw new Error("cross-origin"); return o.framed ? {} : w; } });
+  w.location = { origin: o.origin || ORIGIN };
+  w.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  if (o.tauri !== false) w.__TAURI_INTERNALS__ = tauri(w, o.answer);
+  if (o.timers) {
+    Object.assign(w, o.timers);
+  } else if (o.timers !== null) {
+    w.setTimeout = setTimeout;
+    w.clearTimeout = clearTimeout;
+  }
+  return w;
+}
+// Timers the test fires itself, so no case waits five seconds.
+function fakeTimers() {
+  const t = { pending: [], cleared: [], next: 1 };
+  t.setTimeout = (fn, ms) => { const id = t.next++; t.pending.push({ id: id, fn: fn, ms: ms }); return id; };
+  t.clearTimeout = (id) => { t.cleared.push(id); };
+  return t;
+}
+const tick = () => new Promise((r) => setImmediate(r));
+function tauri(w, answer) {
+  const t = {};
+  t.invoke = function (cmd, args) {
+    w.calls.push({ cmd: cmd, args: args, self: this === t });
+    return (answer || (() => Promise.resolve(PROOF)))(cmd, args);
+  };
+  return t;
+}
+const run = (src, w) => { new Function("window", src)(w); return w; };
+const hooks = ["__pillHere", "__pillHostProof"];
+const none = (w, what) => {
+  for (const h of hooks) check(!(h in w), what + ": no " + h);
+  check(!("__PILL_DESKTOP__" in w), what + ": no bridge");
+  check(w.store.size === 0, what + ": nothing kept");
+};
+const resolvesTo = async (w, want, what) => {
+  let p;
+  try { p = w.__pillHostProof(); } catch (e) { check(false, what + ": threw " + e); return; }
+  check(p instanceof Promise, what + ": a promise");
+  try { check((await p) === want, what + ": resolves to " + want); } catch (e) { check(false, what + ": rejected " + e); }
+};
+
+(async () => {
+  // The hub's own page, at the top.
+  let w = run(s.some, page());
+  check(w.store.get("pill.hub") === s.entry, "seeded");
+  check(typeof w.__PILL_DESKTOP__ === "object", "bridge");
+  check(typeof w.__pillHere === "function" && w.__pillHere() === s.id, "here");
+  for (const h of hooks) {
+    const d = Object.getOwnPropertyDescriptor(w, h);
+    check(d && typeof d.value === "function" && !d.enumerable && !d.writable && !d.configurable, h + " descriptor");
+    check(!Object.keys(w).includes(h), h + " not enumerable");
+    const before = w[h];
+    check(Reflect.set(w, h, () => "x") === false && w[h] === before, h + " not writable");
+    check(Reflect.deleteProperty(w, h) === false && w[h] === before, h + " not deletable");
+    check(Reflect.defineProperty(w, h, { value: () => "x" }) === false && w[h] === before, h + " not redefinable");
+  }
+  await resolvesTo(w, PROOF, "proof");
+  check(w.calls.length === 1 && w.calls[0].cmd === "host_proof" && JSON.stringify(w.calls[0].args) === "{}" && w.calls[0].self, "asked host_proof on Tauri's own object");
+  await resolvesTo(w, PROOF, "again");
+  check(w.calls.length === 2, "asked afresh each time");
+  // Tauri's invoke as it was when the script ran, not one a page put in later.
+  const was = w.calls.length;
+  let swapped = 0;
+  w.__TAURI_INTERNALS__.invoke = () => { swapped++; return Promise.resolve("cd".repeat(32)); };
+  await resolvesTo(w, PROOF, "after a swap");
+  check(swapped === 0 && w.calls.length === was + 1, "the swapped invoke is never called");
+  // What the shell answers when it does not give the proof, or a bad one.
+  const answers = [
+    ["null", () => Promise.resolve(null)],
+    ["empty", () => Promise.resolve("")],
+    ["63 digits", () => Promise.resolve(PROOF.slice(1))],
+    ["65 digits", () => Promise.resolve(PROOF + "a")],
+    ["not hex", () => Promise.resolve("zz".repeat(32))],
+    ["an object", () => Promise.resolve({ proof: PROOF })],
+    ["rejected", () => Promise.reject(new Error("not allowed"))],
+    ["thrown", () => { throw new Error("no ipc"); }],
+    ["not a promise", () => PROOF],
+  ];
+  for (const [what, answer] of answers) {
+    const want = what === "not a promise" ? PROOF : undefined;
+    await resolvesTo(run(s.some, page({ answer: answer })), want, what);
+  }
+  // A shell that never answers: undefined once the five seconds are up.
+  let timers = fakeTimers();
+  w = run(s.some, page({ answer: () => new Promise(() => {}), timers: timers }));
+  let waiting = w.__pillHostProof();
+  let settled = false;
+  waiting.then(() => { settled = true; });
+  await tick();
+  check(!settled, "never answered: still waiting before the timeout");
+  check(timers.pending.length === 1 && timers.pending[0].ms === 5000, "one 5000 ms timer");
+  timers.pending[0].fn();
+  check((await waiting) === undefined, "never answered: undefined at the timeout");
+  // An answer lets the timer go, and it never fires.
+  for (const [what, answer, want] of [
+    ["resolved", () => Promise.resolve(PROOF), PROOF],
+    ["rejected", () => Promise.reject(new Error("no")), undefined],
+    ["bad", () => Promise.resolve("zz"), undefined],
+  ]) {
+    timers = fakeTimers();
+    w = run(s.some, page({ answer: answer, timers: timers }));
+    check((await w.__pillHostProof()) === want, what + ": answered");
+    check(timers.pending.length === 1 && timers.cleared.length === 1 && timers.cleared[0] === timers.pending[0].id, what + ": its timer cleared");
+  }
+  // A late timeout after the answer changes nothing.
+  timers = fakeTimers();
+  w = run(s.some, page({ timers: timers }));
+  const early = await w.__pillHostProof();
+  timers.pending[0].fn();
+  check(early === PROOF, "an answer before the timeout stands");
+  // Timers a page puts in later are never used; none at all, or one that throws, still answers.
+  timers = fakeTimers();
+  w = run(s.some, page({ timers: timers }));
+  let swappedTimer = 0;
+  w.setTimeout = () => { swappedTimer++; return 0; };
+  w.clearTimeout = () => { swappedTimer++; };
+  await resolvesTo(w, PROOF, "timers swapped after load");
+  check(swappedTimer === 0 && timers.pending.length === 1 && timers.cleared.length === 1, "the timers taken at load are used");
+  await resolvesTo(run(s.some, page({ timers: null })), PROOF, "no timers");
+  await resolvesTo(run(s.some, page({ timers: { setTimeout: () => { throw new Error("x"); }, clearTimeout: () => { throw new Error("y"); } } })), PROOF, "timers that throw");
+  await resolvesTo(run(s.some, page({ timers: { setTimeout: () => 7, clearTimeout: () => { throw new Error("y"); } } })), PROOF, "a clear that throws");
+  // The Finder interop methods: each its own command, with only the fields the shell reads.
+  w = run(s.none, page());
+  const d = w.__PILL_DESKTOP__;
+  check(Object.isFrozen(d), "the bridge is frozen");
+  await d.revealPath("/Users/me/a.pdf");
+  await d.openDefault({ toString: () => "/Users/me/b.pdf" });
+  await d.stageDragFile({ filename: "a.pdf", stream_url: "http://127.0.0.1:7420/files/stream/ab", bytes_b64: 7, extra: "x", __proto__: { evil: 1 } });
+  await d.stageDragFile(null);
+  await d.startNativeDrag(Array.from({ length: 20 }, (_, i) => "/p/" + i));
+  await d.startNativeDrag("/not/an/array");
+  const fc = w.calls.map((c) => [c.cmd, JSON.stringify(c.args)]);
+  check(JSON.stringify(fc[0]) === JSON.stringify(["pill_files_reveal", '{"path":"/Users/me/a.pdf"}']), "revealPath: " + JSON.stringify(fc[0]));
+  check(JSON.stringify(fc[1]) === JSON.stringify(["pill_files_open_default", '{"path":"/Users/me/b.pdf"}']), "openDefault: a string, always");
+  check(JSON.stringify(fc[2]) === JSON.stringify(["pill_files_stage_drag", '{"request":{"filename":"a.pdf","stream_url":"http://127.0.0.1:7420/files/stream/ab"}}']), "stageDragFile: its own string fields alone: " + JSON.stringify(fc[2]));
+  check(JSON.stringify(fc[3]) === JSON.stringify(["pill_files_stage_drag", '{"request":{}}']), "stageDragFile(null): nothing");
+  const many = w.calls[4] && w.calls[4].args.paths;
+  check(w.calls[4] && w.calls[4].cmd === "pill_files_start_drag" && Array.isArray(many) && many.length === 16 && many.every((p) => typeof p === "string"), "startNativeDrag: at most 16 paths");
+  check(w.calls[5] && JSON.stringify(w.calls[5].args) === '{"paths":[]}', "startNativeDrag: no array, no paths");
+  // No Tauri: nothing, and never a throw; Tauri there only later: found then.
+  w = run(s.some, page({ tauri: false }));
+  check(w.__pillHere() === s.id, "here without tauri");
+  await resolvesTo(w, undefined, "no tauri");
+  w.__TAURI_INTERNALS__ = tauri(w);
+  await resolvesTo(w, PROOF, "tauri later");
+  // A frame, a frame of another origin, another origin: nothing at all.
+  none(run(s.some, page({ framed: true })), "framed");
+  none(run(s.some, page({ topThrows: true })), "cross-origin top");
+  for (const origin of ["http://127.0.0.1:7421", "http://localhost:7420", "https://127.0.0.1:7420", "null", "tauri://localhost"]) {
+    none(run(s.some, page({ origin: origin })), origin);
+    none(run(s.none, page({ origin: origin })), origin + " (no id)");
+  }
+  none(run(s.none, page({ framed: true })), "framed (no id)");
+  // Without an id: the seed and the bridge, no hooks.
+  w = run(s.none, page());
+  check(w.store.get("pill.hub") === s.entry && typeof w.__PILL_DESKTOP__ === "object", "no id: seeded, bridge");
+  for (const h of hooks) check(!(h in w), "no id: no " + h);
+  check(w.calls.length === 0, "no id: no IPC");
+  // The companion (the Menu Bar and the shortcut): frozen, and only what the shell reads is sent.
+  w = run(s.none, page({ answer: () => Promise.resolve("ok") }));
+  const c = w.__PILL_DESKTOP__.companion;
+  check(Object.isFrozen(c) && c.version === 1, "companion frozen");
+  check(Reflect.set(c, "quit", () => 1) === false, "companion not writable");
+  c.setHotkey({ enabled: true, accelerator: "Alt+Space", action: "summon", extra: 1 });
+  c.setHotkey({ enabled: "yes", accelerator: null, action: "rm -rf" });
+  c.setStatus({ running: -3, waiting: 2.7 });
+  c.openMain({ evil: 1 });
+  c.openSystemSettings("x; open /");
+  c.setTray(1);
+  const sent = w.calls.map((x) => x.cmd + " " + JSON.stringify(x.args));
+  check(sent[0] === 'pill_companion_set_hotkey {"enabled":true,"accelerator":"Alt+Space","action":"summon"}', "setHotkey: " + sent[0]);
+  check(sent[1] === 'pill_companion_set_hotkey {"enabled":false,"accelerator":""}', "setHotkey cleared: " + sent[1]);
+  check(sent[2] === 'pill_tray_set_status {"running":0,"waiting":2}', "setStatus: " + sent[2]);
+  check(sent[3] === 'pill_tray_open_main {"route":null}', "openMain: " + sent[3]);
+  check(sent[4] === 'pill_hotkey_open_permissions {"pane":"accessibility"}', "openSystemSettings: " + sent[4]);
+  check(sent[5] === 'pill_companion_set_tray {"enabled":false}', "setTray takes true alone: " + sent[5]);
+  // The windows' methods: only the fields the shell reads, a theme it knows, a route or none.
+  w = run(s.none, page({ answer: () => Promise.resolve({ label: "pop-1", reused: false }) }));
+  const dw = w.__PILL_DESKTOP__;
+  const last = () => w.calls[w.calls.length - 1];
+  await dw.openWindow({ kind: "thread", targetKey: "thread:t", hash: "#/t/t", title: "T", extra: 1, theme: null });
+  check(last().cmd === "pill_window_open" && JSON.stringify(last().args) === JSON.stringify({ req: { kind: "thread", targetKey: "thread:t", hash: "#/t/t", title: "T" } }), "openWindow passes on the fields it knows");
+  await dw.openWindow(null);
+  check(JSON.stringify(last().args) === JSON.stringify({ req: {} }), "openWindow of nothing");
+  await dw.setWindowTheme("neon");
+  check(last().cmd === "pill_window_set_theme" && last().args.theme === null, "an unknown theme is the system's");
+  await dw.setWindowTheme("light");
+  check(last().args.theme === "light", "light");
+  await dw.focusMainWindow("");
+  check(last().cmd === "pill_window_focus_main" && last().args.hash === null, "focusMainWindow with no route");
+  await dw.focusMainWindow("#/t/x");
+  check(last().args.hash === "#/t/x", "focusMainWindow with a route");
+  await dw.closeWindow();
+  check(last().cmd === "pill_window_close", "closeWindow");
+  await dw.listWindows();
+  check(last().cmd === "pill_window_list", "listWindows");
+  check(typeof dw.onWindowNavigate(null) === "function", "onWindowNavigate without a callback");
+  // A window's listeners name it (never Any), and a route told to another window is never taken.
+  w = run(s.none, page());
+  const handlers = [];
+  w.__TAURI_INTERNALS__.transformCallback = (fn) => (handlers.push(fn), handlers.length);
+  w.__TAURI_INTERNALS__.metadata = { currentWebview: { label: "pop-3" } };
+  const went = [];
+  w.__PILL_DESKTOP__.onWindowNavigate((h) => went.push(h));
+  const heard = w.calls[w.calls.length - 1];
+  check(heard.cmd === "plugin:event|listen" && heard.args.event === "pill://window-navigate", "listens for where to go");
+  check(JSON.stringify(heard.args.target) === JSON.stringify({ kind: "WebviewWindow", label: "pop-3" }), "for this window alone, never Any: " + JSON.stringify(heard.args.target));
+  handlers[0]({ payload: { hash: "#/t/other", label: "pop-9" } });
+  handlers[0]({ payload: { hash: "#/t/mine", label: "pop-3" } });
+  handlers[0]({ payload: { hash: "#/t/unlabelled" } });
+  handlers[0]({ payload: { hash: "pill://pair/x", label: "pop-3" } });
+  check(JSON.stringify(went) === JSON.stringify(["#/t/mine", "#/t/unlabelled"]), "another window's route is ignored: " + JSON.stringify(went));
+  w.__PILL_DESKTOP__.onFocusChange(() => {});
+  check(JSON.stringify(w.calls[w.calls.length - 1].args.target) === JSON.stringify({ kind: "WebviewWindow", label: "pop-3" }), "every listener names its window");
+  // Without Tauri's metadata (an older Tauri): Any, as before.
+  w = run(s.none, page());
+  w.__TAURI_INTERNALS__.transformCallback = () => 1;
+  w.__PILL_DESKTOP__.onWindowNavigate(() => {});
+  check(JSON.stringify(w.calls[w.calls.length - 1].args.target) === JSON.stringify({ kind: "Any" }), "no label known: Any");
+  // The sign-in catcher: its own fields alone, and only what names a capture is heard.
+  w = run(s.none, page({ answer: () => Promise.resolve({ id: "c1", status: "listening", port: 1455 }) }));
+  const oc = w.__PILL_DESKTOP__;
+  const began = await oc.oauthCaptureStart({ host: "localhost", port: 1455, path: "/auth/callback", state: "s", ttl_ms: null, extra: 1 });
+  check(began.id === "c1" && w.calls[0].cmd === "oauth_capture_start" && JSON.stringify(w.calls[0].args) === JSON.stringify({ req: { host: "localhost", port: 1455, path: "/auth/callback", state: "s" } }), "oauthCaptureStart: " + JSON.stringify(w.calls[0]));
+  await oc.oauthCaptureStart(null);
+  check(JSON.stringify(w.calls[1].args) === JSON.stringify({ req: {} }), "oauthCaptureStart of nothing");
+  await oc.oauthCaptureCancel("c1");
+  check(w.calls[2].cmd === "oauth_capture_cancel" && JSON.stringify(w.calls[2].args) === JSON.stringify({ id: "c1" }), "oauthCaptureCancel");
+  check(typeof oc.onOauthCapture(null) === "function" && w.calls.length === 3, "onOauthCapture without a callback");
+  let onCapture = null;
+  const ended = [];
+  w.__TAURI_INTERNALS__.transformCallback = (fn) => { onCapture = fn; return 1; };
+  const stop = oc.onOauthCapture((e) => ended.push(e));
+  check(w.calls[3].cmd === "plugin:event|listen" && w.calls[3].args.event === "pill:oauth-capture", "listens for a capture's end");
+  onCapture({ payload: null });
+  onCapture({ payload: { kind: "caught" } });
+  onCapture({ payload: { id: "c1", kind: "caught", query: "code=1&state=s" } });
+  check(JSON.stringify(ended) === JSON.stringify([{ id: "c1", kind: "caught", query: "code=1&state=s" }]), "a capture's end: " + JSON.stringify(ended));
+  stop();
+  onCapture({ payload: { id: "c1", kind: "timeout" } });
+  check(ended.length === 1, "nothing after its undo");
+  // launchUrl: the `?launch=` link once, taken off the address; none, nothing.
+  w = run(s.none, page());
+  check(w.__PILL_DESKTOP__.launchUrl() === null, "no launch link");
+  w = run(s.none, page());
+  const replaced = [];
+  w.location.search = "?launch=pill%3A%2F%2Ft%2Fthr_1";
+  w.location.pathname = "/";
+  w.location.hash = "";
+  w.history = { state: null, replaceState: (st, t, u) => replaced.push(u) };
+  check(w.__PILL_DESKTOP__.launchUrl() === "pill://t/thr_1", "the tapped link");
+  check(JSON.stringify(replaced) === JSON.stringify(["/"]), "taken off the address: " + JSON.stringify(replaced));
+  check(Object.isFrozen(dw), "the bridge is frozen");
+  console.log(failed === 0 ? "all passed (" + passed + " checks)" : failed + " failed, " + passed + " passed");
+  process.exitCode = failed === 0 ? 0 : 1;
+})().catch((e) => { console.log("FAIL " + (e && e.stack)); process.exitCode = 1; });
+"##;
+}

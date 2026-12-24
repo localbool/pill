@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "personal_executive.renewals",
+  "template_version": "1.0.0",
+  "niche": "personal_executive",
+  "title": "Renewals",
+  "icon": "clock",
+  "scope": "home",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "renewals",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "member_store"
+    },
+    {
+      "slot": "prefs",
+      "contract": "storage.kv@1",
+      "mode": "read_write",
+      "optional": true,
+      "fallback": "member_store"
+    }
+  ],
+  "workflow_id": "personal_executive.renewals_review",
+  "summary": "Trials, subscriptions, return windows, warranties and ID expiry: next date, notice by, cost per currency, unconfirmed charges; add your own."
+}

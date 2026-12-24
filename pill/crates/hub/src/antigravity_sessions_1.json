@@ -1,0 +1,184 @@
+{
+  "folder": "~/.gemini/antigravity-acp/conversations",
+  "files": "{id}.db",
+  "rows": {
+    "query": "SELECT -1 AS idx, data AS step FROM trajectory_metadata_blob UNION ALL SELECT idx, step_payload AS step FROM steps ORDER BY idx",
+    "head": "SELECT -1 AS idx, data AS step FROM trajectory_metadata_blob UNION ALL SELECT idx, step_payload AS step FROM steps WHERE step_type IN (14, 23) ORDER BY idx",
+    "protobuf": [
+      "step"
+    ]
+  },
+  "at": "/step/5/1/1",
+  "at_else": [
+    "/step/2/1"
+  ],
+  "folder_at": [
+    {
+      "when": {
+        "/idx": -1
+      },
+      "at": "/step/7/0"
+    },
+    {
+      "when": {
+        "/idx": -1
+      },
+      "at": "/step/7"
+    }
+  ],
+  "title_at": [
+    {
+      "when": {
+        "/step/1": 23
+      },
+      "at": "/step/30/10"
+    }
+  ],
+  "parent_at": [
+    {
+      "when": {
+        "/idx": -1
+      },
+      "at": "/step/5"
+    }
+  ],
+  "lines": [
+    {
+      "when": {
+        "/step/1": 14,
+        "/step/19/2": null
+      },
+      "entry": {
+        "from": "person",
+        "text": "/step/19/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 14
+      },
+      "entry": {
+        "from": "person",
+        "text": "/step/19/2"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 15
+      },
+      "entry": {
+        "from": "agent",
+        "text": "/step/20/1",
+        "thinking": "/step/20/3"
+      },
+      "each": "/step/20/7",
+      "parts": [
+        {
+          "entry": {
+            "from": "agent",
+            "tool": "/2",
+            "input": "/3",
+            "call": "/1"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/step/1": 101
+      },
+      "entry": {
+        "from": "other",
+        "name": "/step/114/3",
+        "text": "/step/114/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 23
+      },
+      "entry": {
+        "note": "Compacted",
+        "text": "/step/30/5"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 17,
+        "/step/5/4": null
+      },
+      "entry": {
+        "note": "Error",
+        "text": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/4": 7
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/31/1",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 21
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/28/21/1",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 38,
+        "/step/47/3": null
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/47/8",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 38
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/47/3",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 103
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/116/4/2/2",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "when": {
+        "/step/1": 132
+      },
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/140/2/1",
+        "failed": "/step/31/1"
+      }
+    },
+    {
+      "entry": {
+        "output_of": "/step/5/4/1",
+        "output": "/step/31/1",
+        "failed": "/step/31/1"
+      }
+    }
+  ]
+}

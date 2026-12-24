@@ -1,0 +1,63 @@
+{
+  "spec": 1,
+  "id": "dev.pill.excalidraw",
+  "name": "Excalidraw",
+  "aliases": ["Mermaid"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Hand-drawn style diagrams, saved as images",
+  "about": "Turns a Mermaid sketch or a list of boxes and arrows into a diagram you can keep editing by hand.",
+  "tags": ["diagrams", "whiteboard", "mermaid", "svg", "flowchart", "sketch", "architecture", "drawing", "flowcharts", "diagram"],
+  "setup_url": "https://plus.excalidraw.com/docs/cli",
+  "setup_note": "Nothing to sign in to. Needs Chrome or Chromium on the node to render.",
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/excalidraw/cli",
+  "binary_name": "excalidraw",
+  "install": {
+    "strategy": "npm",
+    "version": "1.3.0",
+    "package_spec": "@excalidraw/cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "excalidraw",
+    "env_overrides": {
+      "EXCALIDRAW_NO_UPDATE_NOTIFIER": "1"
+    },
+    "blocked_subcommands": [["update"], ["login"], ["logout"], ["whoami"], ["mcp"], ["scenes"], ["collections"], ["workspace"], ["logs"]],
+    "blocked_flags": [
+      { "flag": "--api-url" },
+      { "flag": "--fonts-url" },
+      { "flag": "--api-key" },
+      { "flag": "--browser-path" }
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "capability_tiers": ["read_only", "standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Excalidraw: render .excalidraw files, turn Mermaid or JSON graphs into editable diagrams, lint layouts.",
+    "recommend_when": "Use to make or edit diagrams: architecture sketches, flowcharts and whiteboards; turns Mermaid or JSON graphs into editable hand-drawn diagrams, renders .excalidraw files to SVG or PNG and lints layouts. Not for 3D or CAD (Blender, FreeCAD).",
+    "capability_tags": ["diagrams", "mermaid", "render", "slides", "whiteboard", "flowcharts", "sketch"],
+    "quick_examples": ["excalidraw render drawing.excalidraw --out drawing.png", "excalidraw mermaid flow.mmd --out flow.excalidraw", "excalidraw check flow.excalidraw"],
+    "safety_notes": ["Rendering drives a local Chrome or Chromium: one must be installed on the node.", "Never pass --api-key, --api-url, --fonts-url or --browser-path: Excalidraw+ is out of scope, and fonts load only from the default hosts."]
+  },
+  "permissions": {
+    "network": ["excalidraw.nyc3.cdn.digitaloceanspaces.com", "cdn.jsdelivr.net", "registry.npmmirror.com"]
+  }
+}

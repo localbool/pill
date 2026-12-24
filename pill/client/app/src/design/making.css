@@ -1,0 +1,26 @@
+/* ---------- a wait of unknown length (`kit/Making.tsx`): a hairline sweep, and what is being made in the frame it will
+   fill. Warm ink throughout: the track on the line tone, the sweep on the second text tone; no dot, no accent ---------- */
+
+.mks{display:block;width:100%;min-width:0;background:var(--line,var(--u-line))}
+.mk{display:grid;align-content:center;justify-items:stretch;gap:12px;min-width:0;box-sizing:border-box;text-align:center}
+.mkl{min-width:0;color:var(--text-2,var(--u-text-2));font:var(--t-ui,var(--u-t-ui));text-wrap:balance;overflow-wrap:anywhere}
+
+/* A pairing code's frame (Settings, Pair a device: 168px), while its link is made: the code's measure kept, its paper
+   traded for a hairline ring, so the frame reads as a place for the code in Dark and Light alike. The sweep spans it. */
+/* Its measure said here too: accounts.css, which sizes the code's frame, is not on every route that draws this one. */
+.u-set-link>.u-set-qr.mk,.u-set-qr.mk{box-sizing:border-box;width:168px;height:168px;margin-block:12px;padding:16px;border-radius:var(--u-r-panel,12px);background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--u-line)}
+
+/* The same for the window's and the setup guide's code (`PairBox`: 148px, 132px in the guide). */
+:is(.pdr,.plc) .pqw{width:148px;height:148px;padding:14px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line)}
+.onb .onb-pairw .pqw{width:132px;height:132px;padding:12px;border-radius:8px}
+
+/* A join command being made (Places, Add a machine): about the room its two lines and their note take. */
+.pdg>.pjw{min-height:96px;padding:16px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--line)}
+
+/* The sign-in page: Continue while it asks the address, and the wait for a pairing to be approved. */
+.gc .gst{justify-self:stretch;width:100%;max-width:240px;margin-inline:auto}
+.gpg{display:grid;justify-items:center;gap:12px;justify-self:stretch;width:100%;margin:0}
+.gpg>.gpw{justify-content:center;text-align:center}
+.gpg>.mks{max-width:240px}
+.gpg>.gph{margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.gc .gst.off{visibility:hidden}

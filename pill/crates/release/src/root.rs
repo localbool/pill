@@ -1,0 +1,257 @@
+//! `root.json`: the keys a release may be signed with.
+//!
+//! The first root is baked into every binary and `install.sh`
+//! ([`crate::keys::pinned_root`]): two YubiKeys, a primary and a cold
+//! backup, either of which signs a release (`threshold: 1`). A root is
+//! replaced only by the next one (`root_version` + 1) signed by at least
+//! `threshold` keys of the root it replaces, so whoever holds no YubiKey
+//! cannot add a key. A root may list keys as revoked (by fingerprint): a
+//! revoked key's signature is never taken, under that root or any after.
+//! The ceremony to rotate: write the new `root.json` offline, `pill-release
+//! root sign` it with a key of the old root, publish both beside the
+//! manifest. A verifier takes a new root when a build pinning it is
+//! installed ([`crate::trust::TrustState::load`] moves a saved state up to
+//! the build's pin); [`Root::advance`] is the signed one-step walk.
+
+use serde::{Deserialize, Serialize};
+
+use crate::sshsig::{PublicKey, SshSig};
+use crate::webauthn::{self, WebAuthnKey, WebAuthnSig};
+use crate::Error;
+
+pub const ROOT_SCHEMA: u32 = 1;
+/// The namespace a root is signed under.
+pub const ROOT_NAMESPACE: &str = "pill-root";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Root {
+    pub schema: u32,
+    pub root_version: u64,
+    /// How many of `keys` must sign a release, and the next root.
+    pub threshold: u32,
+    pub keys: Vec<RootKey>,
+    /// Fingerprints (`SHA256:…`) never taken again.
+    #[serde(default)]
+    pub revoked: Vec<String>,
+    /// Set on a root of test keys: no release made with it is real, and
+    /// `pill-release publish` refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootKey {
+    /// `yubikey-primary`, `yubikey-backup`.
+    pub id: String,
+    /// The `authorized_keys` line, without a comment; or a WebAuthn key's
+    /// (`webauthn-es256 <rp_id> <key> [<credential id>]`, [`WebAuthnKey`]).
+    pub key: String,
+    /// The key's signature must say its PIN was given (a YubiKey key made
+    /// with `-O verify-required`).
+    #[serde(default)]
+    pub require_uv: bool,
+}
+
+/// A root's key, read: one of either kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseKey {
+    OpenSsh(PublicKey),
+    WebAuthn(WebAuthnKey),
+}
+
+impl ReleaseKey {
+    pub fn parse(line: &str) -> Result<ReleaseKey, Error> {
+        if webauthn::is_webauthn(line) {
+            WebAuthnKey::parse(line).map(ReleaseKey::WebAuthn)
+        } else {
+            PublicKey::parse_openssh(line).map(ReleaseKey::OpenSsh)
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        match self {
+            ReleaseKey::OpenSsh(key) => key.fingerprint(),
+            ReleaseKey::WebAuthn(key) => key.fingerprint(),
+        }
+    }
+}
+
+/// A signature of either kind, told by its first line.
+enum ReleaseSig {
+    OpenSsh(SshSig),
+    WebAuthn(WebAuthnSig),
+}
+
+impl ReleaseSig {
+    fn parse(armored: &str) -> Result<ReleaseSig, Error> {
+        if webauthn::is_armored(armored) {
+            WebAuthnSig::parse_armored(armored).map(ReleaseSig::WebAuthn)
+        } else {
+            SshSig::parse_armored(armored).map(ReleaseSig::OpenSsh)
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        match self {
+            ReleaseSig::OpenSsh(sig) => sig.key.fingerprint(),
+            ReleaseSig::WebAuthn(sig) => sig.fingerprint(),
+        }
+    }
+
+    fn is_by(&self, key: &ReleaseKey) -> bool {
+        match (self, key) {
+            (ReleaseSig::OpenSsh(sig), ReleaseKey::OpenSsh(key)) => sig.key == *key,
+            (ReleaseSig::WebAuthn(sig), ReleaseKey::WebAuthn(key)) => sig.is_by(key),
+            _ => false,
+        }
+    }
+
+    fn verify(&self, message: &[u8], namespace: &str, require_uv: bool) -> Result<(), Error> {
+        match self {
+            ReleaseSig::OpenSsh(sig) => sig.verify(message, namespace, require_uv),
+            ReleaseSig::WebAuthn(sig) => sig.verify(message, namespace, require_uv),
+        }
+    }
+}
+
+impl Root {
+    pub fn parse(bytes: &[u8]) -> Result<Root, Error> {
+        let root: Root = serde_json::from_slice(bytes).map_err(|err| Error::Malformed(format!("root.json: {err}")))?;
+        root.validate()?;
+        Ok(root)
+    }
+
+    /// The checks [`Root::parse`] runs, for a root that came another way
+    /// (a saved trust state). A root that fails them is never trusted.
+    pub fn validate(&self) -> Result<(), Error> {
+        let root = self;
+        if root.schema != ROOT_SCHEMA {
+            return Err(Error::Malformed(format!("a root of shape {}; this build reads shape {ROOT_SCHEMA}", root.schema)));
+        }
+        if root.threshold == 0 || root.threshold as usize > root.keys.len() {
+            return Err(Error::Malformed(format!("a threshold of {} over {} keys", root.threshold, root.keys.len())));
+        }
+        // One key named twice would count twice towards a threshold.
+        let (mut ids, mut prints) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for key in &root.keys {
+            if !ids.insert(key.id.as_str()) {
+                return Err(Error::Malformed(format!("two keys named `{}`", key.id)));
+            }
+            let fingerprint = ReleaseKey::parse(&key.key)?.fingerprint();
+            if !prints.insert(fingerprint.clone()) {
+                return Err(Error::Malformed(format!("the key {fingerprint} is named twice")));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    /// The key that made `sig`, if this root trusts it now.
+    fn trusted(&self, sig: &ReleaseSig) -> Result<&RootKey, Error> {
+        let fingerprint = sig.fingerprint();
+        if self.revoked.contains(&fingerprint) {
+            return Err(Error::RevokedKey(fingerprint));
+        }
+        self.keys
+            .iter()
+            .find(|k| ReleaseKey::parse(&k.key).is_ok_and(|key| sig.is_by(&key)))
+            .ok_or(Error::UnknownKey(fingerprint))
+    }
+
+    /// Checks that at least `threshold` distinct keys of this root signed
+    /// `message` under `namespace`. Answers the ids of the keys that did.
+    pub fn check(&self, message: &[u8], namespace: &str, signatures: &[String]) -> Result<Vec<String>, Error> {
+        let mut signed: Vec<String> = Vec::new();
+        let mut last = None;
+        for armored in signatures {
+            let attempt = ReleaseSig::parse(armored).and_then(|sig| {
+                let key = self.trusted(&sig)?;
+                sig.verify(message, namespace, key.require_uv)?;
+                Ok(key.id.clone())
+            });
+            match attempt {
+                Ok(id) if !signed.contains(&id) => signed.push(id),
+                Ok(_) => {}
+                Err(err) => last = Some(err),
+            }
+        }
+        if signed.len() >= self.threshold as usize {
+            return Ok(signed);
+        }
+        Err(last.unwrap_or_else(|| Error::BadSignature(format!("{} of {} signatures needed", signed.len(), self.threshold))))
+    }
+
+    /// The root after this one, if `next` is it and signed by this one's keys.
+    pub fn advance(&self, next: &[u8], signatures: &[String]) -> Result<Root, Error> {
+        let root = Root::parse(next)?;
+        if root.root_version != self.root_version + 1 {
+            return Err(Error::Malformed(format!("root {} does not follow root {}", root.root_version, self.root_version)));
+        }
+        self.check(next, ROOT_NAMESPACE, signatures)?;
+        // What this root revoked stays revoked.
+        let mut root = root;
+        for r in &self.revoked {
+            if !root.revoked.contains(r) {
+                root.revoked.push(r.clone());
+            }
+        }
+        Ok(root)
+    }
+
+    /// `ssh-keygen -Y verify`'s allowed signers file for this root: each
+    /// key that is not revoked, for the manifest's namespace.
+    ///
+    /// `require_uv` is not written as an option: OpenSSH's allowed signers
+    /// take only `cert-authority`, `namespaces`, `valid-after` and
+    /// `valid-before`, and refuse a whole line with any other ("bad options:
+    /// unknown key option"), so a `verify-required` there would refuse every
+    /// release. Nor does `ssh-keygen -Y verify` check a YubiKey signature's
+    /// touch or PIN flags at all: `install.sh` reads them from `ssh-keygen
+    /// -vv` itself; [`Root::check`] checks them here.
+    ///
+    /// A WebAuthn key is not among them: `ssh-keygen` cannot check one
+    /// ([`Root::webauthn_keys`]).
+    pub fn allowed_signers(&self, principal: &str) -> String {
+        let mut out = String::new();
+        for key in &self.keys {
+            let Ok(public) = PublicKey::parse_openssh(&key.key) else { continue };
+            if self.revoked.contains(&public.fingerprint()) {
+                continue;
+            }
+            out.push_str(&format!("{principal} namespaces=\"pill-release\" {}\n", public.to_openssh()));
+        }
+        out
+    }
+
+    /// The root's WebAuthn keys that are not revoked, by id.
+    pub fn webauthn(&self) -> Vec<(&RootKey, WebAuthnKey)> {
+        self.keys
+            .iter()
+            .filter_map(|key| match ReleaseKey::parse(&key.key) {
+                Ok(ReleaseKey::WebAuthn(public)) if !self.revoked.contains(&public.fingerprint()) => Some((key, public)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What `install.sh` and `install.ps1` bake in of the WebAuthn keys, a
+    /// line each: `<id> <rp_id> <1 when its PIN is required, else 0> <key>`.
+    /// Empty when the root names none. An id that would not read back as
+    /// one word is refused: its line would be another key's.
+    pub fn webauthn_keys(&self) -> Result<String, Error> {
+        let mut out = String::new();
+        for (key, public) in self.webauthn() {
+            let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+            if key.id.is_empty() || !key.id.bytes().all(word) {
+                return Err(Error::Malformed(format!("the key id `{}` is not one plain word", key.id)));
+            }
+            out.push_str(&format!("{} {} {} {}\n", key.id, public.rp_id, u8::from(key.require_uv), public.spki_base64()));
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,769 @@
+<main class="u-page cm" id="cm" data-layout="full"><header class="cm-top"><div class="cm-kpis" id="cm-kpis" role="group" aria-label="Filter by summary"></div><div class="cm-src"><span id="cm-src-w"></span><button type="button" class="u-btn quiet" id="cm-csv">Export CSV</button></div></header><div class="cm-attn" id="cm-attn" role="status"></div><div class="cm-split" id="cm-split"><section class="u-split-list cm-list" id="cm-list" aria-label="Creative matrix"><div class="cm-tool"><div id="cm-filter"></div><div class="cm-opts" id="cm-opts"></div></div><div class="cm-key" id="cm-key" aria-hidden="true"></div><div id="cm-body"></div></section><aside class="u-split-detail u-insp cm-insp" id="cm-insp" aria-label="Selected placement"></aside></div></main><style>
+/* Page: summary strip, the master change waiting, then the matrix and its inspector filling the frame. */
+.u-page.cm { gap: 12px; padding-bottom: 0; }
+/* Every figure is tabular: said on each element, since a `font` shorthand sets it back to normal. */
+.u-page.cm, .u-page.cm * { font-variant-numeric: tabular-nums; }
+.cm-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
+.cm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.cm-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.cm-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.cm-kpi:hover { color: var(--u-text); }
+.cm-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.cm-kpi[data-kpi="missing"] > .u-num { color: var(--u-fault); }
+.cm-kpi:focus-visible { background: var(--u-step); }
+.cm-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+
+.cm-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 4px 0 10px; border-bottom: 1px solid var(--u-rule); }
+.cm-attn[hidden] { display: none; }
+.cm-attn-k { flex: none; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.cm-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
+.cm-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
+.cm-attn-a { display: flex; gap: 6px; margin-inline-start: auto; flex: none; }
+.cm-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+
+/* The matrix pane: a toolbar, the key, then concepts down and placements across. */
+.cm-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.cm-tool { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: minmax(0, 280px) auto minmax(0, 1fr); align-items: center; gap: 12px 8px; padding-bottom: 14px; background: var(--u-ground); }
+.cm-tool #cm-filter { display: contents; }
+.cm-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.cm-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.cm-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.cm-tool .u-filterbar-q > .u-input { padding-inline: 36px 32px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.cm-tool .u-filterbar-q > .u-input:hover, .cm-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.cm-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border-color: transparent; }
+.cm-tool .u-filterbar-count { display: none; }
+.cm-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; color: var(--u-text-2); }
+.cm-opts { grid-column: 3; grid-row: 2; justify-self: end; display: flex; align-items: center; gap: 12px; }
+.cm-opts .u-seg > button { min-height: 28px; padding: 0 12px; }
+.cm-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 0 0 14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.cm-key > span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Concepts down, placements across; one hairline a row, the digits of the last column under each other. */
+.cm-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.cm-table th { padding: 0 8px 12px 9px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); text-align: start; vertical-align: bottom; }
+.cm-table th:first-child { padding-inline-start: 0; }
+.cm-table th > b { display: block; color: var(--u-text); font-weight: 600; }
+.cm-table th.cm-ch { width: 27%; }
+.cm-table th.cm-cn, .cm-table td.cm-cn { width: 56px; padding-inline: 0; text-align: end; }
+.cm-table tbody tr > * { border-top: 1px solid var(--u-rule); }
+.cm-table tbody th { padding-block: 14px; vertical-align: top; }
+.cm-table td { padding: 12px 0; vertical-align: top; }
+/* Thumbnails stand on one line, their captions under it, each under its placement. */
+.cm-table[data-mode="thumbs"] th { padding-inline: 0 12px; }
+.cm-table[data-mode="thumbs"] td { padding: 16px 12px 14px 0; vertical-align: bottom; }
+.cm-table[data-mode="thumbs"] .cm-cn { padding-inline: 0; vertical-align: top; }
+.cm-table[data-mode="thumbs"] th.cm-cn { vertical-align: bottom; }
+.cm-table td.cm-cn { padding-block: 16px; font: 400 12px/18px var(--u-mono); color: var(--u-text-2); }
+.cm-table td.cm-cn[data-short] { color: var(--u-text); font-weight: 500; }
+.cm-concept { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cm-ct { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.cm-cs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.cm-cs .u-mono { font-size: 11.5px; }
+.cm-locs { display: flex; flex-wrap: nowrap; gap: 2px; }
+
+/* A slot says its locale; only what needs a hand carries weight. Ready is plain grey, a recheck is a tone step in ink,
+   a gap is the fault colour underlined, not required is struck. The one filled in ink is the one selected. */
+.cm-slot { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 26px; padding: 0 6px; border: 0; border-radius: var(--u-r-pill); background: transparent; color: var(--u-text-2); font: 500 11.5px/1 var(--u-mono); cursor: pointer; }
+.cm-slot[data-state="recheck"] { background: var(--u-step); color: var(--u-text); font-weight: 700; }
+.cm-slot[data-state="missing"] { color: var(--u-fault); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.cm-slot[data-state="off"] { text-decoration: line-through; }
+.cm-slot[data-state="extra"] { background: var(--u-panel); text-decoration: line-through; }
+.cm-slot[data-state="untracked"] { background: var(--u-panel); }
+button.cm-slot:hover, button.cm-slot:focus-visible { background: color-mix(in srgb, var(--u-text) 14%, var(--u-ground)); color: var(--u-text); }
+.cm-slot[aria-pressed="true"] { background: var(--u-text); color: var(--u-ground); }
+button.cm-slot[aria-pressed="true"]:hover, button.cm-slot[aria-pressed="true"]:focus-visible { background: color-mix(in srgb, var(--u-text) 88%, var(--u-ground)); color: var(--u-ground); }
+html[data-pointer="coarse"] .cm-table .cm-slot { min-width: 44px; height: 44px; }
+.cm-slot[data-dim] { opacity: 0.3; }
+.cm-key .cm-slot { min-width: 0; height: 20px; padding: 0; cursor: default; }
+.cm-key .cm-slot[data-state="recheck"], .cm-key .cm-slot[data-state="extra"], .cm-key .cm-slot[data-state="untracked"] { padding: 0 8px; }
+
+/* Thumbnails: the crop at its ratio, drawn from the concept's own headline. */
+.cm-thumb { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 0; border: 0; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.cm-frame { position: relative; display: flex; flex-direction: column; justify-content: flex-end; width: 100%; max-height: 124px; padding: 8px; border-radius: 12px; background: var(--u-panel); overflow: hidden; }
+.cm-frame[data-ratio="1:1"] { aspect-ratio: 1 / 1; max-width: 124px; }
+.cm-frame[data-ratio="9:16"] { aspect-ratio: 9 / 16; max-width: 70px; padding-inline: 6px; }
+.cm-frame[data-ratio="16:9"] { aspect-ratio: 16 / 9; }
+.cm-frame[data-ratio="4:5"] { aspect-ratio: 4 / 5; max-width: 99px; }
+.cm-frame > i { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; font: 600 11px/1.25 var(--u-sans); font-style: normal; color: var(--u-text); overflow-wrap: break-word; }
+.cm-frame[data-ratio="16:9"] > i { -webkit-line-clamp: 3; }
+.cm-frame[data-state="recheck"] { background: var(--u-step); }
+.cm-frame[data-state="missing"] { justify-content: center; align-items: center; background: color-mix(in srgb, var(--u-panel) 45%, var(--u-ground)); color: var(--u-fault); font-size: 12px; font-weight: 600; }
+.cm-frame[data-state="off"] { justify-content: center; align-items: center; background: color-mix(in srgb, var(--u-panel) 45%, var(--u-ground)); color: var(--u-text-2); font-size: 12px; }
+.cm-thumb[aria-pressed="true"] .cm-frame { background: color-mix(in srgb, var(--u-text) 22%, var(--u-ground)); }
+.cm-thumb[aria-pressed="true"] .cm-tcap { color: var(--u-text); }
+.cm-thumb:hover .cm-frame, .cm-thumb:focus-visible .cm-frame { background: color-mix(in srgb, var(--u-text) 14%, var(--u-ground)); }
+.cm-frame[data-state="untracked"] { background: var(--u-panel); }
+.cm-tcap { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--u-text-2); font: 400 11px/14px var(--u-mono); }
+.cm-tcap > b { color: var(--u-text); font: 600 11px/14px var(--u-sans); }
+
+/* Phone: concept by concept, one placement a row. */
+.cm-plist { display: flex; flex-direction: column; }
+.cm-pgh { position: sticky; top: 0; display: flex; align-items: baseline; gap: 10px; padding: 18px 10px 6px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.cm-pgh > b { color: var(--u-text); font-weight: 600; font-size: 13.5px; }
+.cm-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; padding: 10px; border-radius: 12px; cursor: pointer; }
+.cm-row:hover, .cm-row:focus-visible { background: var(--u-step); }
+.cm-row[aria-selected="true"] { background: var(--u-panel); }
+.cm-rt { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-weight: 600; }
+.cm-rt > span { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.cm-row .cm-slot { min-width: 32px; height: 26px; pointer-events: none; }
+.cm-chev { color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.cm-none { color: var(--u-text-2); padding: 24px 12px; }
+
+/* Inspector: its header and actions stay; the rest reads down in hairline sections. */
+.cm-insp { padding: 0 12px 24px 24px; }
+.cm-insp .cm-none { padding: 0; }
+.cm-insp .cm-wide { grid-column: 1 / -1; }
+.cm-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.cm-ih .cm-more { margin-inline-start: auto; }
+.cm-sub { color: var(--u-text-2); font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.cm-loc .u-seg { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cm-loc .u-seg > button { min-height: var(--u-tap); gap: 6px; font-variant-numeric: tabular-nums; }
+.cm-loc .u-seg > button > span { margin-inline-start: 6px; color: var(--u-text-2); font-size: 11.5px; font-weight: 400; }
+.cm-loc .u-seg > button > span[data-state="recheck"] { color: var(--u-text); }
+.cm-loc .u-seg > button > span[data-state="missing"] { color: color-mix(in srgb, var(--u-fault) 88%, var(--u-text)); }
+/* What waits on this slot: a heading, its facts, quiet answers. */
+.cm-issue { display: flex; flex-direction: column; gap: 12px; }
+.cm-issue-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--u-text); font-weight: 600; }
+.cm-issue-h[data-fault] > span:first-child { color: var(--u-fault); }
+.cm-issue-h > span + span { color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.cm-iss { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: baseline; gap: 8px 16px; margin: 0; }
+.cm-iss > div { display: contents; }
+.cm-iss dt { color: var(--u-text-2); font-size: 12px; }
+.cm-iss dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.cm-iss-a { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: -15px; }
+.cm-iss-a > .u-btn.quiet { color: var(--u-text-2); }
+.cm-iss-a > .u-btn.quiet:first-child { color: var(--u-text); }
+.cm-iss-a > .u-btn.quiet:hover { color: var(--u-text); }
+.cm-crop { display: flex; justify-content: flex-start; }
+.cm-crop .cm-frame { max-height: 220px; max-width: 220px; padding: 14px; }
+.cm-crop .cm-frame[data-ratio="9:16"] { max-width: 124px; }
+.cm-crop .cm-frame[data-ratio="16:9"] { max-width: 100%; }
+.cm-crop .cm-frame > i { font-size: 16px; line-height: 1.25; }
+
+.cm-pbar, .cm-pfoot { display: none; }
+.cm[data-narrow] .cm-top { padding: 0 0 10px; row-gap: 8px; }
+.cm[data-narrow] .cm-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.cm[data-narrow] .cm-kpi { justify-content: flex-start; align-items: center; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+.cm[data-narrow] .cm-kpi > .u-num { font-size: 18px; line-height: 24px; }
+.cm[data-narrow] .cm-kpi[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.cm[data-narrow] .cm-src { margin-inline-start: 0; white-space: normal; }
+.cm[data-narrow] .cm-src .u-btn { display: none; }
+.cm[data-narrow] .cm-attn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 4px 0 10px; }
+.cm[data-narrow] .cm-attn-w { grid-column: 1 / -1; white-space: normal; }
+.cm[data-narrow] .cm-attn-a { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; margin: 0; }
+.cm[data-narrow] .cm-attn-a > .u-btn { width: 100%; justify-content: center; }
+.cm[data-narrow] .cm-tool { grid-template-columns: minmax(0, 1fr) auto; column-gap: 0; }
+.cm[data-narrow] .cm-opts { grid-column: 1 / -1; grid-row: 3; justify-self: stretch; }
+.cm[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.cm[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.cm[data-narrow] .cm-opts .u-seg { flex: 1 1 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cm[data-narrow] .cm-opts .u-seg > button { min-height: var(--u-tap); }
+.cm[data-narrow] .cm-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.cm[data-narrow] .cm-list { padding-inline-end: 0; }
+.cm[data-narrow] .cm-insp { padding: 0 0 8px; }
+.cm[data-narrow] .cm-ih { position: static; padding-top: 18px; }
+.cm[data-narrow] .cm-ih .u-insp-meta, .cm[data-narrow] .cm-ih .u-insp-acts { display: none; }
+.cm[data-narrow] .cm-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.cm[data-narrow] .cm-pbar > .cm-pid { font: 600 13px/1 var(--u-mono); }
+.cm[data-narrow] .cm-pbar > :last-child { justify-self: end; }
+.cm[data-narrow] .cm-pbar > :first-child { justify-self: start; }
+.cm[data-narrow] .cm-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
+.cm[data-narrow] .cm-crop .cm-frame { max-width: 160px; max-height: 200px; }
+.cm[data-narrow] .cm-crop .cm-frame[data-ratio="16:9"] { max-width: 100%; }
+.cm[data-narrow] .cm-crop .cm-frame[data-ratio="9:16"] { max-width: 112px; }
+.cm[data-narrow] .cm-pfoot > .u-btn { flex: 0 0 auto; }
+.cm[data-narrow] .cm-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.cm[data-narrow][data-detail] .cm-top, .cm[data-narrow][data-detail] .cm-attn { display: none; }
+@media (prefers-reduced-motion: no-preference) { .cm-slot, .cm-row { transition: background-color 150ms ease-out, border-color 150ms ease-out; } }
+</style><script>(function () {
+"use strict";
+/* The sample it shows until sources fill its `assets` (media.assets@1) and `slots` (storage.table@1): sample.json, word for word. */
+var SAMPLE = /*sample:begin*/{"campaign":"Spring release 4.2","source":"Kept in Pill","concepts":[{"id":"CM-A","title":"Offline anywhere","audience":"Prospects","master":"r5","master_prev":"r4","changed":"Dec 19","owner":"S. Kaur","headline":"Work where the signal ends"},{"id":"CM-B","title":"Sync in seconds","audience":"Prospects","master":"r3","master_prev":null,"changed":"Dec 11","owner":"S. Kaur","headline":"Every device, same page"},{"id":"CM-C","title":"Built for teams","audience":"Customers","master":"r2","master_prev":null,"changed":"Dec 09","owner":"M. Ito","headline":"One wiki, the whole team"},{"id":"CM-D","title":"Your data stays yours","audience":"Prospects","master":"r4","master_prev":null,"changed":"Dec 12","owner":"M. Ito","headline":"Encrypted before it leaves"},{"id":"CM-E","title":"Switch in an afternoon","audience":"Customers","master":"r1","master_prev":null,"changed":"Dec 15","owner":"S. Kaur","headline":"Bring every note across"}],"placements":[{"id":"feed","title":"Feed square","ratio":"1:1","size":"1080×1080"},{"id":"story","title":"Story","ratio":"9:16","size":"1080×1920"},{"id":"landscape","title":"Landscape","ratio":"16:9","size":"1920×1080"},{"id":"display","title":"Display","ratio":"4:5","size":"1080×1350"}],"locales":["en","fr","de"],"not_required":["CM-E|display|fr","CM-E|display|de","CM-C|story|de"],"assets":[{"id":"AS-001","concept":"CM-A","placement":"feed","locale":"en","file":"cm-a_feed_en_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":421},{"id":"AS-002","concept":"CM-A","placement":"feed","locale":"de","file":"cm-a_feed_de_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":430},{"id":"AS-003","concept":"CM-A","placement":"story","locale":"en","file":"cm-a_story_en_r4.png","from":"r4","rev":"d1","proof":"Spring creative round 3","kb":715},{"id":"AS-004","concept":"CM-A","placement":"story","locale":"fr","file":"cm-a_story_fr_r4.png","from":"r4","rev":"d1","proof":"Spring creative round 3","kb":724},{"id":"AS-005","concept":"CM-A","placement":"story","locale":"de","file":"cm-a_story_de_r4.png","from":"r4","rev":"d1","proof":"Spring creative round 3","kb":733},{"id":"AS-006","concept":"CM-A","placement":"landscape","locale":"en","file":"cm-a_landscape_en_r4.png","from":"r4","rev":"d1","proof":"Spring creative round 3","kb":594},{"id":"AS-007","concept":"CM-A","placement":"landscape","locale":"fr","file":"cm-a_landscape_fr_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":540},{"id":"AS-008","concept":"CM-A","placement":"landscape","locale":"de","file":"cm-a_landscape_de_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":549},{"id":"AS-009","concept":"CM-A","placement":"display","locale":"en","file":"cm-a_display_en_r4.png","from":"r4","rev":"d1","proof":"Spring creative round 3","kb":473},{"id":"AS-010","concept":"CM-A","placement":"display","locale":"fr","file":"cm-a_display_fr_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":482},{"id":"AS-011","concept":"CM-A","placement":"display","locale":"de","file":"cm-a_display_de_r5.png","from":"r5","rev":"d2","proof":"Spring creative round 3","kb":491},{"id":"AS-012","concept":"CM-B","placement":"feed","locale":"en","file":"cm-b_feed_en_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":457},{"id":"AS-013","concept":"CM-B","placement":"feed","locale":"fr","file":"cm-b_feed_fr_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":466},{"id":"AS-014","concept":"CM-B","placement":"feed","locale":"de","file":"cm-b_feed_de_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":412},{"id":"AS-015","concept":"CM-B","placement":"story","locale":"en","file":"cm-b_story_en_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":697},{"id":"AS-016","concept":"CM-B","placement":"story","locale":"fr","file":"cm-b_story_fr_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":706},{"id":"AS-017","concept":"CM-B","placement":"story","locale":"de","file":"cm-b_story_de_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":715},{"id":"AS-018","concept":"CM-B","placement":"landscape","locale":"en","file":"cm-b_landscape_en_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":576},{"id":"AS-019","concept":"CM-B","placement":"landscape","locale":"fr","file":"cm-b_landscape_fr_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":585},{"id":"AS-020","concept":"CM-B","placement":"landscape","locale":"de","file":"cm-b_landscape_de_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":594},{"id":"AS-021","concept":"CM-B","placement":"display","locale":"en","file":"cm-b_display_en_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":455},{"id":"AS-022","concept":"CM-B","placement":"display","locale":"de","file":"cm-b_display_de_r3.png","from":"r3","rev":"d2","proof":"Spring creative round 2","kb":464},{"id":"AS-023","concept":"CM-C","placement":"feed","locale":"en","file":"cm-c_feed_en_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":430},{"id":"AS-024","concept":"CM-C","placement":"feed","locale":"fr","file":"cm-c_feed_fr_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":439},{"id":"AS-025","concept":"CM-C","placement":"feed","locale":"de","file":"cm-c_feed_de_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":448},{"id":"AS-026","concept":"CM-C","placement":"story","locale":"en","file":"cm-c_story_en_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":733},{"id":"AS-027","concept":"CM-C","placement":"story","locale":"fr","file":"cm-c_story_fr_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":742},{"id":"AS-028","concept":"CM-C","placement":"story","locale":"de","file":"cm-c_story_de_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":688},{"id":"AS-029","concept":"CM-C","placement":"landscape","locale":"en","file":"cm-c_landscape_en_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":549},{"id":"AS-030","concept":"CM-C","placement":"landscape","locale":"fr","file":"cm-c_landscape_fr_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":558},{"id":"AS-031","concept":"CM-C","placement":"landscape","locale":"de","file":"cm-c_landscape_de_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":567},{"id":"AS-032","concept":"CM-C","placement":"display","locale":"en","file":"cm-c_display_en_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":491},{"id":"AS-033","concept":"CM-C","placement":"display","locale":"fr","file":"cm-c_display_fr_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":500},{"id":"AS-034","concept":"CM-C","placement":"display","locale":"de","file":"cm-c_display_de_r2.png","from":"r2","rev":"d2","proof":"Spring creative round 2","kb":509},{"id":"AS-035","concept":"CM-D","placement":"feed","locale":"en","file":"cm-d_feed_en_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":412},{"id":"AS-036","concept":"CM-D","placement":"feed","locale":"fr","file":"cm-d_feed_fr_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":421},{"id":"AS-037","concept":"CM-D","placement":"feed","locale":"de","file":"cm-d_feed_de_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":430},{"id":"AS-038","concept":"CM-D","placement":"story","locale":"en","file":"cm-d_story_en_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":715},{"id":"AS-039","concept":"CM-D","placement":"story","locale":"fr","file":"cm-d_story_fr_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":724},{"id":"AS-040","concept":"CM-D","placement":"landscape","locale":"en","file":"cm-d_landscape_en_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":585},{"id":"AS-041","concept":"CM-D","placement":"landscape","locale":"fr","file":"cm-d_landscape_fr_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":594},{"id":"AS-042","concept":"CM-D","placement":"landscape","locale":"de","file":"cm-d_landscape_de_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":540},{"id":"AS-043","concept":"CM-D","placement":"display","locale":"en","file":"cm-d_display_en_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":464},{"id":"AS-044","concept":"CM-D","placement":"display","locale":"fr","file":"cm-d_display_fr_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":473},{"id":"AS-045","concept":"CM-D","placement":"display","locale":"de","file":"cm-d_display_de_r4.png","from":"r4","rev":"d2","proof":"Spring creative round 3","kb":482},{"id":"AS-046","concept":"CM-E","placement":"feed","locale":"en","file":"cm-e_feed_en_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":448},{"id":"AS-047","concept":"CM-E","placement":"feed","locale":"fr","file":"cm-e_feed_fr_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":457},{"id":"AS-048","concept":"CM-E","placement":"feed","locale":"de","file":"cm-e_feed_de_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":466},{"id":"AS-049","concept":"CM-E","placement":"story","locale":"en","file":"cm-e_story_en_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":688},{"id":"AS-050","concept":"CM-E","placement":"story","locale":"fr","file":"cm-e_story_fr_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":697},{"id":"AS-051","concept":"CM-E","placement":"story","locale":"de","file":"cm-e_story_de_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":706},{"id":"AS-052","concept":"CM-E","placement":"landscape","locale":"en","file":"cm-e_landscape_en_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":567},{"id":"AS-053","concept":"CM-E","placement":"landscape","locale":"fr","file":"cm-e_landscape_fr_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":576},{"id":"AS-054","concept":"CM-E","placement":"landscape","locale":"de","file":"cm-e_landscape_de_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":585},{"id":"AS-055","concept":"CM-E","placement":"display","locale":"en","file":"cm-e_display_en_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":509},{"id":"AS-056","concept":"CM-E","placement":"display","locale":"fr","file":"cm-e_display_fr_r1.png","from":"r1","rev":"d2","proof":"Spring creative round 1","kb":455},{"id":"AS-057","concept":"CM-B","placement":"landscape","locale":"en","file":"cm-b_landscape_en_r3_alt.png","from":"r3","rev":"d1","proof":"Spring creative round 2","kb":561}],"history":{"CM-A|feed|fr":[{"id":"h1","at":"Dec 05 10:12","title":"Slot required","detail":"Paid social · FR"},{"id":"h2","at":"Dec 12 16:40","title":"r4 crop removed","detail":"Wrong headline length"},{"id":"h3","at":"Dec 19 09:30","title":"Master r5 approved","detail":"Spring creative round 3"}]},"links":{"discussion":"Spring creative review","outcome":"Spring release live"}}/*sample:end*/;
+var CONCEPTS = SAMPLE.concepts.map(function (c) { return Object.assign({}, c); });
+var PLACES = SAMPLE.placements;
+var LOCALES = SAMPLE.locales;
+var ASSETS = SAMPLE.assets.map(function (a) { return Object.assign({}, a); });
+var OFF = SAMPLE.not_required.slice();
+var HISTORY = SAMPLE.history || {};
+var SOURCE = SAMPLE.source;
+var STORE_KEY = "creative_matrix_v1";
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var TABS = [["all", "All"], ["missing", "Missing"], ["recheck", "Recheck"], ["current", "Current"]];
+var state = { q: "", tab: "all", loc: "all", mode: "gaps", sel: "CM-A|feed|fr", log: {}, cleared: {} };
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var concept = function (id) { return CONCEPTS.filter(function (c) { return c.id === id; })[0] || null; };
+var place = function (id) { return PLACES.filter(function (p) { return p.id === id; })[0] || null; };
+var key = function (c, p, l) { return c + "|" + p + "|" + l; };
+var parts = function (k) { var x = k.split("|"); return { c: x[0], p: x[1], l: x[2] }; };
+var esc = function (v) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, "\\$&"); };
+var clip = function (v, most) { v = String(v == null ? "" : v).replace(/\s+/g, " ").trim(); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var clipBlock = function (v, most) { v = String(v == null ? "" : v); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var clipFacts = function (facts) { return facts.filter(function (f) { return clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; }); };
+var live = false, partial = false;
+/* What was done here is kept with its real time (ISO) and shown as "Dec 21 19:52": twenty an item, newest kept. */
+var MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+var shortAt = function (at) { var t = Date.parse(at); if (isNaN(t)) return String(at || ""); var d = new Date(t); return MON3[d.getMonth()] + " " + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+var LOG_EACH = 20, STORE_MOST = 48 * 1024;
+var logTo = function (id, title, detail) {
+  var list = (state.log[id] = state.log[id] || []);
+  list.push({ id: "l" + Date.now().toString(36) + Math.random().toString(16).slice(2, 6), at: new Date().toISOString(), title: String(title).slice(0, 160), detail: String(detail || "").slice(0, 160) });
+  if (list.length > LOG_EACH) list.splice(0, list.length - LOG_EACH);
+};
+var logged = function (id) { return (state.log[id] || []).map(function (e) { return { id: e.id, at: shortAt(e.at), title: e.title, detail: e.detail }; }); };
+var trimStore = function (v) { while (JSON.stringify(v).length > STORE_MOST) { var k = Object.keys(state.log).filter(function (x) { return state.log[x].length; })[0]; if (!k) break; state.log[k].shift(); } return v; };
+/* Each write its own idempotency key: the bridge answers a repeated key with its first answer. */
+var writeKey = function () { var b = new Uint8Array(12); crypto.getRandomValues(b); return "w" + Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join(""); };
+/* Refusals said in words, never raw codes. */
+var CODE_WORDS = { denied: "No access", invalid: "Not accepted", unsupported: "Not supported", unavailable: "Source unavailable", confirmation_required: "Needs confirmation", rate_limited: "Source busy", timeout: "No answer" };
+var say = function (t) { try { Promise.resolve(pill.toast(clip(t, 200))).catch(function () {}); } catch (e) {} };
+var sleepMs = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+/* A row id made from what the row is (a retried create lands on the same row, never a second one). */
+var hashId = function (s) { var a = 2166136261, b = 5381; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619) >>> 0; b = (Math.imul(b, 33) + c) >>> 0; } return ("0000000" + a.toString(16)).slice(-8) + ("0000000" + b.toString(16)).slice(-8); };
+/* Writes to one slot go one at a time (the bridge takes one write a slot at once). A busy answer waits and sends the
+   same write again (its key unchanged), three times at most; any other refusal stops the run there. */
+var writeSeq = function (slot, writes) {
+  var taken = [];
+  var next = function (i) {
+    if (i >= writes.length) return Promise.resolve({ ok: true, taken: taken });
+    var w = writes[i]; w.key = w.key || writeKey();
+    var send = function (tries) {
+      return Promise.resolve(pill.contract.call(slot, "patch", w.input, { key: w.key, expectedRev: w.rev || "0" })).catch(function () { return { ok: false, code: "unavailable" }; }).then(function (res) {
+        if (res && res.ok) { taken.push(res); return next(i + 1); }
+        if (res && res.code === "rate_limited" && tries < 3) return sleepMs(Math.max(50, Number(res.retryAfterMs) || 250)).then(function () { return send(tries + 1); });
+        return { ok: false, taken: taken, code: (res && res.code) || "unavailable" };
+      });
+    };
+    return send(0);
+  };
+  return next(0);
+};
+/* A run of writes, said: all taken runs `done`; else how many landed and why it stopped, then a fresh read. */
+var landed = function (r, n, done) {
+  if (r.ok) { done(r.taken); return; }
+  var part = n > 1 && r.taken.length ? r.taken.length + " of " + n + " saved · " : "";
+  if (r.code === "unknown_outcome") say(part + "May have saved · reloading");
+  else if (r.code === "conflict") say(part + "Changed elsewhere · reloading");
+  else say((part || "Not saved · ") + (CODE_WORDS[r.code] || "Not saved"));
+  reload();
+};
+/* Live once the source answers with rows, and live from then on: a failed, slow or throttled read keeps what it shows
+   (never the sample) and is tried again after 0.5, 1, 2, 4 and 8 s, honouring the source's own wait. One read at a
+   time; asked again meanwhile, one more runs after. */
+var reading = false, again = false, fails = 0, retryTimer = null, readTurn = 0;
+var BACKOFF = [500, 1000, 2000, 4000, 8000], READ_MS = 15000;
+var failOf = function (res) { return { failed: true, wait: res && res.code === "rate_limited" ? Number(res.retryAfterMs) || 0 : 0 }; };
+var reload = function () {
+  if (!pill.contract || !pill.contract.call) return;
+  if (reading) { again = true; return; }
+  reading = true;
+  var finish = function (r) {
+    reading = false;
+    if (r && r.failed) { if (fails < BACKOFF.length) { var ms = Math.max(BACKOFF[fails], Number(r.wait) || 0); fails++; clearTimeout(retryTimer); retryTimer = setTimeout(reload, ms); } }
+    else fails = 0;
+    if (again) { again = false; reload(); }
+  };
+  new Promise(function (res) {
+    var t = setTimeout(function () { res({ failed: true }); }, READ_MS);
+    // Its turn: a read that times out and answers late, after a newer one began, is dropped (newest wins).
+    var mine = ++readTurn;
+    Promise.resolve(readSource(mine)).then(function (v) { clearTimeout(t); res(v || {}); }, function () { clearTimeout(t); res({ failed: true }); });
+  }).then(finish);
+};
+/* ---- each slot's state, from the slots required and the files assigned ---- */
+var filesIn = function (k) { var x = parts(k); return ASSETS.filter(function (a) { return a.concept === x.c && a.placement === x.p && a.locale === x.l; }); };
+var required = function (k) { return OFF.indexOf(k) < 0; };
+var stateOf = function (k) {
+  var x = parts(k), files = filesIn(k), c = concept(x.c);
+  if (!required(k)) return files.length ? "extra" : "off";
+  if (!files.length) return "missing";
+  var marks = files.map(function (a) { return state.cleared[a.id] === c.master || a.from === c.master ? "current" : a.from == null ? "untracked" : "recheck"; });
+  return marks.indexOf("recheck") >= 0 ? "recheck" : marks.indexOf("untracked") >= 0 ? "untracked" : "current";
+};
+var WORD = { current: "Current", recheck: "Recheck", missing: "Missing", untracked: "Not tracked", off: "Not required", extra: "Not required, file kept" };
+var dec = function (v) { try { return decodeURIComponent(v); } catch (e) { return v; } };
+var masterMove = function (c) { return c.master_prev ? c.master_prev + " \u2192 " + c.master : c.master; };
+var fromWord = function (a) { return a.from || "Not tracked"; };
+var allKeys = function () { var out = []; CONCEPTS.forEach(function (c) { PLACES.forEach(function (p) { LOCALES.forEach(function (l) { out.push(key(c.id, p.id, l)); }); }); }); return out; };
+var reqKeys = function () { return allKeys().filter(required); };
+var count = function (t) { return reqKeys().filter(function (k) { return t === "all" || stateOf(k) === t; }).length; };
+var conceptMatches = function (c) { var q = state.q.trim().toLowerCase(); return !q || (c.id + " " + c.title + " " + c.audience + " " + c.headline).toLowerCase().indexOf(q) >= 0; };
+var slotShown = function (k) { var s = stateOf(k), x = parts(k); return (state.loc === "all" || x.l === state.loc) && (state.tab === "all" || s === state.tab); };
+var historyOf = function (k) { return (live ? [] : (HISTORY[k] || [])).concat(logged(k)); };
+var log = logTo;
+var ROWS = {};
+
+/* The sample's own edits stay in the View's store; connected slots are kept at their source and never overwritten from here. */
+var save = function () { if (live) return; try { Promise.resolve(pill.store.set(STORE_KEY, trimStore({ off: OFF, cleared: state.cleared, assigned: ASSETS.filter(function (a) { return a.assigned; }), log: state.log }), { scope: "member" })).catch(function () {}); } catch (e) {} };
+/* A slot's row, as the source keeps it: scalar cells, its files and the ones checked against the master as space-separated ids. */
+var idsOf = function (list) { return list.filter(function (v, i) { return v && list.indexOf(v) === i; }).join(" "); };
+var describe = function (k) { var x = parts(k), c = concept(x.c), p = place(x.p); return { concept: x.c, concept_title: c.title, audience: c.audience, master: c.master, headline: c.headline, owner: c.owner, placement: x.p, placement_title: p.title, ratio: p.ratio, size: p.size, locale: x.l, required: true, files: "", checked: "", untracked: "" }; };
+/* One change to a slot: in the sample, here alone; from a source, written to its row at the revision read (a new row
+   at "0"), and only once taken is it shown, logged and said. */
+var commitSlot = function (k, cells, apply, done) {
+  if (!live) { apply(); save(); done(); return; }
+  var row = ROWS[k];
+  var input = row ? { id: row.id, cells: cells } : { id: "slot-" + hashId(k), cells: Object.assign(describe(k), cells) };
+  writeSeq("slots", [{ input: input, rev: row ? row.rev || "0" : "0" }]).then(function (r) {
+    landed(r, 1, function (taken) {
+      var t = taken[0] || {};
+      if (row) { row.rev = t.rev || row.rev; Object.assign(row.cells, cells); } else ROWS[k] = { id: input.id, rev: t.rev || null, cells: input.cells };
+      apply(); done();
+    });
+  });
+};
+/* ---- summary strip and the master change waiting ---- */
+var kpis = document.getElementById("cm-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", ASSETS.length, "Files", "files"], ["all", count("all"), "Required", "required"], ["missing", count("missing"), "Missing", "missing"], ["recheck", count("recheck"), "To recheck", "recheck"]].forEach(function (k) {
+    var b = el("button", "cm-kpi"); b.type = "button"; b.setAttribute("data-kpi", k[3] === "missing" && !k[1] ? "none" : k[3]); b.setAttribute("aria-pressed", String(k[3] !== "files" && state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+};
+var attn = document.getElementById("cm-attn");
+var drawAttn = function () {
+  attn.textContent = "";
+  var c = CONCEPTS.filter(function (x) { return x.master_prev && reqKeys().some(function (k) { return parts(k).c === x.id && stateOf(k) === "recheck"; }); })[0];
+  if (!c) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var n = reqKeys().filter(function (k) { return parts(k).c === c.id && stateOf(k) === "recheck"; }).length;
+  var acts = el("span", "cm-attn-a");
+  acts.append(button("Show crops", "quiet", function () { setTab("recheck"); var k = reqKeys().filter(function (x) { return parts(x).c === c.id && stateOf(x) === "recheck"; })[0]; if (k) select(k, true); }), button("Discuss", "soft", function () { discussMaster(c); }, "message"));
+  attn.append(el("span", "cm-attn-k", "Master changed"), el("span", "cm-attn-id", c.id), el("span", "cm-attn-w", c.title + " · " + masterMove(c) + " · " + word(n, "crop", "crops") + " older"), acts);
+};
+
+/* ---- the matrix ---- */
+var bodyEl = document.getElementById("cm-body");
+var slot = function (k, tag) {
+  var s = stateOf(k), x = parts(k);
+  var b = el(tag || "button", "cm-slot", x.l.toUpperCase());
+  if (!tag) b.type = "button";
+  b.setAttribute("data-state", s); b.setAttribute("data-key", k);
+  b.setAttribute("aria-label", concept(x.c).title + " · " + place(x.p).title + " · " + x.l.toUpperCase() + " · " + WORD[s]);
+  if (!tag) { b.setAttribute("aria-pressed", String(k === state.sel)); b.addEventListener("click", function (e) { e.stopPropagation(); select(k, true); }); }
+  if (!slotShown(k)) b.setAttribute("data-dim", "");
+  return b;
+};
+var frame = function (k) {
+  var s = stateOf(k), x = parts(k), c = concept(x.c), p = place(x.p);
+  var f = el("div", "cm-frame"); f.setAttribute("data-ratio", p.ratio); f.setAttribute("data-state", s);
+  if (s === "missing") f.append(document.createTextNode("Missing"));
+  else if (s === "off") f.append(document.createTextNode("Not required"));
+  else f.append(el("i", null, c.headline));
+  return f;
+};
+var thumbLoc = function () { return state.loc !== "all" ? state.loc : LOCALES.indexOf("en") >= 0 ? "en" : LOCALES[0]; };
+var drawMatrix = function () {
+  var t = el("table", "cm-table"); t.setAttribute("data-mode", state.mode); t.setAttribute("aria-label", "Concepts by placement");
+  var hr = el("tr"); var h0 = el("th", "cm-ch", "Concept"); h0.setAttribute("scope", "col"); hr.append(h0);
+  PLACES.forEach(function (p) { var th = el("th"); th.setAttribute("scope", "col"); th.append(el("b", null, p.title), document.createTextNode(p.ratio + " · " + p.size)); hr.append(th); });
+  var hn = el("th", "cm-cn", "Current"); hn.setAttribute("scope", "col"); hr.append(hn);
+  var thead = el("thead"); thead.append(hr); t.append(thead);
+  var tb = el("tbody");
+  var shown = CONCEPTS.filter(conceptMatches);
+  shown.forEach(function (c) {
+    var tr = el("tr");
+    var h = el("th"); h.setAttribute("scope", "row");
+    var box = el("div", "cm-concept");
+    var have = reqKeys().filter(function (k) { return parts(k).c === c.id && stateOf(k) === "current"; }).length;
+    var need = reqKeys().filter(function (k) { return parts(k).c === c.id; }).length;
+    var meta = el("span", "cm-cs"); meta.append(el("span", "u-mono", c.id), el("span", "u-mono", "Master " + c.master), el("span", null, c.audience));
+    box.append(el("span", "cm-ct", c.title), meta); h.append(box); tr.append(h);
+    PLACES.forEach(function (p) {
+      var td = el("td");
+      if (state.mode === "thumbs") {
+        var k = key(c.id, p.id, thumbLoc());
+        var b = el("button", "cm-thumb"); b.type = "button"; b.setAttribute("aria-pressed", String(k === state.sel)); b.setAttribute("data-key", k);
+        b.setAttribute("aria-label", c.title + " · " + p.title + " · " + thumbLoc().toUpperCase() + " · " + WORD[stateOf(k)]);
+        var f = filesIn(k)[0];
+        var cap = el("span", "cm-tcap", thumbLoc().toUpperCase() + (f ? " " + fromWord(f) : "")); if (stateOf(k) === "recheck") cap.append(el("b", null, "Recheck"));
+        b.append(frame(k), cap);
+        b.addEventListener("click", function () { select(k, true); });
+        td.append(b);
+      } else {
+        var row = el("div", "cm-locs");
+        LOCALES.forEach(function (l) { row.append(slot(key(c.id, p.id, l))); });
+        td.append(row);
+      }
+      tr.append(td);
+    });
+    var cn = el("td", "cm-cn", have + "/" + need); if (have < need) cn.setAttribute("data-short", ""); tr.append(cn);
+    tb.append(tr);
+  });
+  t.append(tb);
+  if (!shown.length) bodyEl.append(el("p", "cm-none", "No concepts match"));
+  else bodyEl.append(t);
+};
+var drawPhone = function () {
+  var wrap = el("div", "cm-plist");
+  var shown = CONCEPTS.filter(conceptMatches);
+  shown.forEach(function (c) {
+    var rows = PLACES.filter(function (p) { return LOCALES.some(function (l) { return slotShown(key(c.id, p.id, l)); }); });
+    if (!rows.length) return;
+    var h = el("div", "cm-pgh"); h.append(el("b", null, c.title), el("span", "u-mono", "Master " + c.master));
+    var ul = el("ul", "cm-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", c.title);
+    rows.forEach(function (p) {
+      var keys = LOCALES.map(function (l) { return key(c.id, p.id, l); });
+      var first = keys.filter(function (k) { return stateOf(k) === "missing" || stateOf(k) === "recheck"; })[0] || keys[0];
+      var li = el("li", "cm-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", first);
+      var on = keys.indexOf(state.sel) >= 0; li.setAttribute("aria-selected", String(on)); li.tabIndex = on ? 0 : -1;
+      var tt = el("span", "cm-rt"); tt.append(document.createTextNode(p.title), el("span", null, p.ratio + " · " + p.size));
+      var locs = el("span", "cm-locs"); keys.forEach(function (k) { locs.append(slot(k, "span")); });
+      li.append(tt, locs, el("span", "cm-chev", "\u203a"));
+      li.addEventListener("click", function () { select(first, true); });
+      ul.append(li);
+    });
+    wrap.append(h, ul);
+  });
+  if (!wrap.childElementCount) wrap.append(el("p", "cm-none", "No placements match"));
+  bodyEl.append(wrap);
+};
+var drawBody = function () { bodyEl.textContent = ""; if (narrow()) drawPhone(); else drawMatrix(); };
+var keyEl = document.getElementById("cm-key");
+/* The key lists the marks on the matrix now, in the order they ask for a hand; thumbnails say theirs in words. */
+var drawKey = function () {
+  keyEl.textContent = "";
+  if (state.mode === "thumbs" && !narrow()) { keyEl.setAttribute("hidden", ""); return; }
+  keyEl.removeAttribute("hidden");
+  var on = {}; allKeys().forEach(function (k) { on[stateOf(k)] = true; });
+  [["current", "Current"], ["recheck", "Recheck"], ["missing", "Missing"], ["untracked", "Not tracked"], ["off", "Not required"], ["extra", "Not required, file kept"]].filter(function (k) { return on[k[0]]; }).forEach(function (k) { var w = el("span"); var m = el("span", "cm-slot", "EN"); m.setAttribute("data-state", k[0]); w.append(m, document.createTextNode(k[1])); keyEl.append(w); });
+};
+var opts = document.getElementById("cm-opts");
+var drawOpts = function () {
+  opts.textContent = "";
+  var loc = el("div", "u-seg"); loc.setAttribute("role", "group"); loc.setAttribute("aria-label", "Locale");
+  [["all", "All"]].concat(LOCALES.map(function (l) { return [l, l.toUpperCase()]; })).forEach(function (o) {
+    var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.loc === o[0]));
+    b.addEventListener("click", function () { state.loc = o[0]; drawOpts(); drawBody(); });
+    loc.append(b);
+  });
+  opts.append(loc);
+  if (!narrow()) {
+    var mode = el("div", "u-seg"); mode.setAttribute("role", "group"); mode.setAttribute("aria-label", "Show");
+    [["gaps", "Gaps"], ["thumbs", "Thumbnails"]].forEach(function (o) {
+      var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(state.mode === o[0]));
+      b.addEventListener("click", function () { state.mode = o[0]; drawOpts(); drawKey(); drawBody(); });
+      mode.append(b);
+    });
+    opts.append(mode);
+  }
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("cm-insp");
+var section = function (label, extra) {
+  var sec = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (extra) h.append(extra);
+  sec.append(h); return sec;
+};
+var label = function (k) { var x = parts(k); return concept(x.c).title + " · " + place(x.p).title + " " + x.l.toUpperCase(); };
+var discuss = function (k) {
+  var x = parts(k), c = concept(x.c), p = place(x.p), s = stateOf(k), f = filesIn(k);
+  var facts = [["Concept", c.id + " " + c.title], ["Placement", p.title + " · " + p.ratio + " · " + p.size], ["Locale", x.l.toUpperCase()], ["State", WORD[s]], ["Master", c.master], ["Audience", c.audience]];
+  if (f.length) facts.push(["Files", f.map(function (a) { return a.file + " (from " + fromWord(a) + ")"; }).join(", ")]);
+  if (f.length) facts.push(["Proof", f[0].proof]);
+  var brief = {
+    title: clip(c.id + " " + p.title + " " + x.l.toUpperCase(), 120), subject: clip(label(k), 120), kind: "Creative slot", facts: clipFacts(facts),
+    instruction: s === "missing" ? "The " + x.l.toUpperCase() + " " + p.title.toLowerCase() + " crop for " + c.title + " is required and missing. Find whether a usable crop exists from master " + c.master + ", or what it takes to make one, and who owns it."
+      : s === "recheck" ? (c.master_prev ? "Master " + c.master + " replaced " + c.master_prev : "Master " + c.master + " is newer than this crop") + " for " + c.title + ". Check whether this " + x.l.toUpperCase() + " " + p.title.toLowerCase() + " crop still matches the new master, and list what must be redone."
+      : "Review the " + x.l.toUpperCase() + " " + p.title.toLowerCase() + " crop for " + c.title + " against master " + c.master + ".",
+    prompt: "Anything to add about this crop?",
+  };
+  brief.instruction = clipBlock(brief.instruction, 1000);
+  try { Promise.resolve(pill.discuss(brief)).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var discussMaster = function (c) {
+  var keys = reqKeys().filter(function (k) { return parts(k).c === c.id && stateOf(k) === "recheck"; });
+  var facts = [["Concept", c.id + " " + c.title], ["Master", [masterMove(c), c.changed].filter(Boolean).join(" · ")], ["Crops to recheck", String(keys.length)], ["Missing", String(reqKeys().filter(function (k) { return parts(k).c === c.id && stateOf(k) === "missing"; }).length)]];
+  // Each older crop by its slot and file, as many as a brief's twelve facts leave room for; the rest are counted.
+  var room = 12 - facts.length, more = keys.length > room ? keys.length - room + 1 : 0;
+  keys.slice(0, more ? room - 1 : room).forEach(function (k) { var x = parts(k), f = filesIn(k)[0]; facts.push([place(x.p).title + " " + x.l.toUpperCase(), f ? f.file + " (from " + fromWord(f) + ")" : "\u2014"]); });
+  if (more) facts.push(["More crops", more + " under Recheck in the Creative Matrix"]);
+  var brief = {
+    title: clip(c.id + " master " + c.master + " recheck", 120), subject: clip(c.title + " · master " + masterMove(c), 120), kind: "Master change",
+    facts: clipFacts(facts),
+    instruction: clipBlock((c.master_prev ? "Master " + c.master + " replaced " + c.master_prev : "Master " + c.master + " is new") + " for " + c.title + ". Go through the older crops listed, say which still match and which must be redone from " + c.master + ", and propose an order of work.", 1000),
+    prompt: "Anything to add about the master change?",
+  };
+  try { Promise.resolve(pill.discuss(brief)).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var markCurrent = function (k) {
+  var c = concept(parts(k).c);
+  var older = filesIn(k).filter(function (a) { return a.from !== c.master && state.cleared[a.id] !== c.master; });
+  var ids = older.map(function (a) { return a.id; });
+  // Each check names the master it was made against (`id@master`): a later master brings the recheck back.
+  var checked = idsOf(wordsOf(ROWS[k] && ROWS[k].cells.checked).filter(function (e) { return ids.indexOf(dec(e.slice(0, e.lastIndexOf("@")))) < 0; }).concat(ids.map(function (id) { return encodeURIComponent(id) + "@" + encodeURIComponent(c.master); })));
+  commitSlot(k, { checked: checked }, function () { older.forEach(function (a) { state.cleared[a.id] = c.master; }); }, function () { log(k, "Checked against master " + c.master); save(); redraw(); say(label(k) + " · current"); });
+};
+var setRequired = function (k, on) {
+  commitSlot(k, { required: on }, function () { OFF = OFF.filter(function (x) { return x !== k; }); if (!on) OFF.push(k); }, function () { log(k, on ? "Marked required" : "Marked not required"); save(); redraw(); });
+};
+var lastAssets = [];
+var assign = function (k) {
+  var x = parts(k), c = concept(x.c);
+  var here = filesIn(k).map(function (a) { return a.id; });
+  var pool = ASSETS.filter(function (a) { return a.concept === x.c && a.placement === x.p && a.locale !== x.l && here.indexOf(a.id) < 0; })
+    .map(function (a) { return { id: a.id, file: a.file, from: a.from, note: a.locale.toUpperCase() + " · from " + fromWord(a), src: a }; });
+  // From a source, the project's files (media.assets@1) are offered as well: a new crop can fill the gap.
+  var project = live ? listAll("assets").then(function (fr) { if (fr.ok) lastAssets = fr.items; return fr.ok ? fr.items : lastAssets; }) : Promise.resolve([]);
+  project.then(function (items) {
+    items.forEach(function (f) { var id = String(f.id || ""); if (id && here.indexOf(id) < 0 && !pool.some(function (p) { return p.id === id; })) pool.push({ id: id, file: String(f.title || id), from: null, note: "Project file" + (f.mime ? " · " + f.mime : ""), src: null }); });
+    pool = pool.filter(function (p) { return p.id.length <= 200; }).slice(0, 200);
+    if (!pool.length) { say("No file to assign here"); return null; }
+    return Promise.resolve(pill.select({ title: clip("Assign a file to " + label(k), 120), options: pool.map(function (p) { return { id: p.id, label: clip(p.file + " · " + p.note, 200) }; }) })).then(function (v) {
+      var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+      var pick = pool.filter(function (p) { return p.id === id; })[0]; if (!pick) return;
+      var ref = live ? pick.id : "AS-" + String(ASSETS.length + 1).padStart(3, "0");
+      var n = { id: ref, concept: x.c, placement: x.p, locale: x.l, file: pick.file, from: pick.from, rev: pick.src ? pick.src.rev : "", proof: pick.src ? pick.src.proof : "\u2014", kb: pick.src ? pick.src.kb : null, assigned: true };
+      var files = idsOf(wordsOf(ROWS[k] && ROWS[k].cells.files).concat([pick.id]));
+      var cells = pick.from ? { files: files, from: pick.from } : { files: files, untracked: idsOf(wordsOf(ROWS[k] && ROWS[k].cells.untracked).concat([pick.id])) };
+      commitSlot(k, cells, function () { ASSETS.push(n); }, function () { log(k, "Assigned " + pick.file, "Reference to " + pick.id + (pick.from !== c.master ? (pick.from ? " · needs recheck" : " · origin not tracked") : "")); save(); redraw(); say(label(k) + " · " + pick.file); });
+    });
+  }).catch(function () {});
+};
+var stateMenu = function (k) {
+  var s = stateOf(k);
+  Promise.resolve(pill.menu([{ id: "current", label: "Mark current", disabled: s !== "recheck" && s !== "untracked" }, { id: "off", label: "Not required", disabled: !required(k) }, { id: "on", label: "Required", disabled: required(k) }])).then(function (id) {
+    if (id === "current") markCurrent(k);
+    else if (id === "off") setRequired(k, false);
+    else if (id === "on") setRequired(k, true);
+  }).catch(function () {});
+};
+var exportCsv = function () {
+  var head = ["Concept", "Placement", "Ratio", "Locale", "State", "Master", "Files", "From"];
+  var rows = allKeys().map(function (k) { var x = parts(k), c = concept(x.c), p = place(x.p), f = filesIn(k); return [c.id + " " + c.title, p.title, p.ratio, x.l.toUpperCase(), WORD[stateOf(k)], c.master, f.map(function (a) { return a.file; }).join(" "), f.map(function (a) { return a.from; }).join(" ")]; });
+  Promise.resolve(pill.export.csv({ filename: "creative-matrix.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var k = state.sel;
+  if (!k) { insp.append(el("p", "cm-none", "Pick a slot")); return; }
+  var x = parts(k), c = concept(x.c), p = place(x.p), s = stateOf(k), files = filesIn(k);
+  var bar = el("div", "cm-pbar");
+  var more = function () { return button("\u22ef", "quiet cm-more", function () { Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export matrix CSV" }])).then(function (id) { if (id === "copy") Promise.resolve(pill.clipboard.write(label(k) + " · " + WORD[s] + " · master " + c.master + (files[0] ? " · " + files[0].file : ""))).then(function (ok) { say(ok ? "Summary copied" : "Copy did not work"); }); else if (id === "csv") exportCsv(); }).catch(function () {}); }); };
+  bar.append(button("\u2039 All placements", "quiet", function () { back(); }), el("span", "cm-pid", c.id + " " + x.l.toUpperCase()), more());
+  bar.lastChild.setAttribute("aria-label", "More for this slot");
+  var head = el("header", "u-insp-head cm-ih");
+  var meta = el("div", "u-insp-meta");
+  meta.append(el("span", null, c.id), el("span", null, p.ratio), el("span", null, x.l.toUpperCase()));
+  var m = more(); m.setAttribute("aria-label", "More for this slot"); meta.append(m);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(k); }, "message"), button("Assign", "quiet", function () { assign(k); }, "layers"), button("State \u25be", "quiet", function () { stateMenu(k); }));
+  head.append(meta, el("h2", "u-insp-title", c.title), el("p", "cm-sub", p.title + " · " + p.size + " · " + c.audience), acts);
+  insp.append(bar, head);
+  var ls0 = el("section", "u-insp-sec cm-loc");
+  var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Locale");
+  LOCALES.forEach(function (l) {
+    var kk = key(x.c, x.p, l), ss = stateOf(kk);
+    var b = el("button"); b.type = "button"; b.setAttribute("aria-pressed", String(l === x.l));
+    var w = el("span", null, WORD[ss].split(",")[0]); w.setAttribute("data-state", ss);
+    b.append(document.createTextNode(l.toUpperCase()), w);
+    b.addEventListener("click", function () { select(kk, false); });
+    seg.append(b);
+  });
+  ls0.append(seg); insp.append(ls0);
+  if (s === "missing" || s === "recheck" || s === "untracked") {
+    var is = el("section", "u-insp-sec");
+    var box = el("div", "cm-issue");
+    var ih = el("div", "cm-issue-h"); if (s === "missing") ih.setAttribute("data-fault", ""); ih.append(el("span", null, s === "missing" ? "Required crop missing" : s === "untracked" ? "Origin not tracked" : "Older than its master")); var note = s === "missing" ? word(ASSETS.length, "file", "files") + " in the campaign" : s === "untracked" ? "" : c.changed; if (note) ih.append(el("span", null, note));
+    var dl = el("dl", "cm-iss");
+    var rows = s === "missing"
+      ? [["Slot", p.title + " " + x.l.toUpperCase() + " · " + p.size], ["Master", c.master], ["Others", LOCALES.filter(function (l) { return l !== x.l; }).map(function (l) { return l.toUpperCase() + " " + WORD[stateOf(key(x.c, x.p, l))].split(",")[0].toLowerCase(); }).join(" · ")]]
+      : [["Master", s === "untracked" ? c.master : masterMove(c)], ["Crop from", files.map(fromWord).join(" · ")], ["File", files.map(function (a) { return a.file; }).join(" · ")]];
+    rows.forEach(function (r) { var w = el("div"); w.append(el("dt", null, r[0]), el("dd", null, r[1])); dl.append(w); });
+    var ia = el("div", "cm-iss-a");
+    if (s === "missing") ia.append(button("Assign file", "quiet", function () { assign(k); }), button("Not required", "quiet", function () { setRequired(k, false); }));
+    else if (s === "untracked") ia.append(button("Mark current", "quiet", function () { markCurrent(k); }));
+    else ia.append(button("Mark current", "quiet", function () { markCurrent(k); }));
+    box.append(ih, dl, ia); is.append(box); insp.append(is);
+  }
+  // With no file there is no crop to show: the state above already says so.
+  if (files.length) {
+  var cs = section("Crop", el("span", "u-insp-lab", p.ratio));
+  var cw = el("div", "cm-crop"); cw.append(frame(k)); cs.append(cw); insp.append(cs);
+  }
+  var linked = [["Discussion", LINKS.threadTitle, "thread", LINKS.thread], ["Outcome", LINKS.outcomeTitle, "outcome", LINKS.outcome]].filter(function (l) { return l[3]; });
+  if (linked.length) {
+    var ls = section("Linked in Pill");
+    var lr = el("div", "u-insp-links");
+    linked.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a")); b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); }); lr.append(b); });
+    ls.append(lr); insp.append(ls);
+  }
+  var fs = section("Details");
+  var kv = el("dl", "u-insp-kv");
+  var f0 = files[0];
+  [["State", WORD[s]], ["Locale", x.l.toUpperCase()], ["Master", c.master], ["Crop from", f0 ? fromWord(f0) : "\u2014"], ["Proof", f0 ? f0.proof : "\u2014"], ["Owner", c.owner], ["File", f0 ? f0.file : "\u2014"], ["Size", f0 && f0.kb ? f0.kb + " KB" : "\u2014"]].forEach(function (r) { var w = el("div"); if (r[0] === "File" && f0) w.className = "cm-wide"; w.append(el("dt", null, r[0]), el("dd", r[0] === "File" && f0 ? "u-mono" : null, r[1])); kv.append(w); });
+  fs.append(kv); insp.append(fs);
+  var hs = section("History");
+  var events = historyOf(k);
+  if (events.length) { var tl = el("div"); hs.append(tl); pill.ui.timeline(tl, { label: "History of " + label(k), events: events }); }
+  else hs.append(el("p", "cm-none", "No changes yet"));
+  insp.append(hs);
+  var foot = el("div", "u-actionbar cm-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(k); }, "message"), button("Assign", "quiet", function () { assign(k); }), button("State \u25be", "quiet", function () { stateMenu(k); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("cm");
+var splitEl = document.getElementById("cm-split");
+var split = pill.ui.splitPane(splitEl, { label: "Creative matrix", detail: innerWidth < 1200 ? 360 : 400, min: 320, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var wasNarrow = null;
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (wasNarrow !== null && wasNarrow !== n) { drawOpts(); drawKey(); drawBody(); } wasNarrow = n; };
+addEventListener("resize", markNarrow);
+var listPane = document.getElementById("cm-list");
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var r = listPane.querySelector('[data-key="' + esc(state.sel) + '"], [data-id="' + esc(state.sel) + '"]'); if (r) r.focus(); };
+var mark = function () {
+  listPane.querySelectorAll("button[data-key]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-key") === state.sel)); });
+  listPane.querySelectorAll(".cm-row").forEach(function (r) { var on = !!r.querySelector('[data-key="' + esc(state.sel) + '"]'); r.setAttribute("aria-selected", String(on)); r.tabIndex = on ? 0 : -1; });
+};
+var select = function (k, openIt) { state.sel = k; mark(); drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 }); if (openIt && narrow()) { page.setAttribute("data-detail", ""); split.show("detail"); } };
+var bar = pill.ui.filterBar(document.getElementById("cm-filter"), {
+  label: "Concepts", placeholder: "Search concepts", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); }
+});
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); };
+document.getElementById("cm-csv").addEventListener("click", exportCsv);
+var src = document.getElementById("cm-src-w");
+var drawSource = function () { src.textContent = (live ? "Connected" + (partial ? " · Partial" : "") : SAMPLE.campaign + " · " + SOURCE) + " · " + word(CONCEPTS.length, "concept", "concepts") + " · " + word(PLACES.length, "placement", "placements"); };
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawKpis(); drawAttn(); drawOpts(); drawKey(); drawBody(); drawInsp(); split.update({}); markNarrow(); };
+var problems = function () { return reqKeys().filter(function (k) { var s = stateOf(k); return s === "missing" || s === "recheck" || s === "untracked"; }); };
+var step = function (by) { var list = problems(); if (!list.length) return; var i = list.indexOf(state.sel); select(list[(i + by + list.length) % list.length], false); var n = listPane.querySelector('[data-key="' + esc(state.sel) + '"]'); if (n && n.focus) n.focus(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d" && state.sel) { e.preventDefault(); discuss(state.sel); }
+});
+
+/* ---- where its slots and files come from: sources in its slots, else the sample ---- */
+/* Read page by page (100 rows a page, the bridge's most), at most ten pages; more than that is said as Partial. */
+var PAGES_MOST = 10;
+var listAll = function (slot) {
+  var out = [];
+  var page = function (cursor, left) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      if (!res || !res.ok) return { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs, items: out };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      out = out.concat(items);
+      var next = res.data && res.data.next;
+      return next && left > 1 ? page(next, left - 1) : { ok: true, items: out, partial: !!next };
+    });
+  };
+  return page(null, PAGES_MOST).catch(function () { return { ok: false, code: "unavailable", items: out }; });
+};
+var cellsOf = function (it) { return it && it.cells && typeof it.cells === "object" ? it.cells : {}; };
+var wordsOf = function (v) { return (Array.isArray(v) ? v.map(String) : String(v || "").split(/[ ,]+/)).filter(Boolean); };
+var follow = function (slots) {
+  // Its source moved on (`invalidate`, `reset`): read again; gone (`unavailable`): keep what it shows.
+  slots.forEach(function (slot) { try { if (pill.contract && pill.contract.subscribe) pill.contract.subscribe(slot, function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) reload(); }); } catch (e) {} });
+};
+/* ---- the discussion and outcome it belongs to, found by title in its own project ---- */
+/* Read as `record.rows` with only each row's id and title, page by page (a View's read comes in pages of a few
+   kilobytes). A lookup started for the sample never lands once the View is live. */
+var titled = function (r) { return String(r.title || r.name || ""); };
+var rowsIn = function (a) { var inner = a && a.read === true && "answer" in a ? a.answer : a; return { rows: Array.isArray(inner) ? inner : (inner && (inner.rows || inner.items)) || [], next: inner && inner.next_cursor }; };
+var linkTurn = 0;
+var findLinks = function (want) {
+  var turn = ++linkTurn;
+  var pick = function (collection, title) {
+    if (!title || !pill.call) return Promise.resolve(null);
+    var t = String(title).toLowerCase();
+    var page = function (cursor, left) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (a) {
+        var got = rowsIn(a);
+        var hit = got.rows.filter(function (r) { return r && titled(r).toLowerCase() === t; })[0];
+        if (hit) return hit;
+        return got.next && left > 0 ? page(got.next, left - 1) : null;
+      });
+    };
+    return page(null, 20).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (turn !== linkTurn) return;
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+var goLive = function (firstCells) {
+  live = true; state.log = {};
+  LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+  var c0 = (firstCells || []).filter(function (c) { return c.discussion || c.outcome; })[0];
+  findLinks(c0 ? { discussion: c0.discussion, outcome: c0.outcome } : {});
+};
+/* The slots (storage.table@1, this View's own) say every concept, placement and locale; the files (media.assets@1)
+   are the project's shared list, read only where a slot names them. */
+var readSource = function (mine) {
+  var stale = function () { return mine !== undefined && mine !== readTurn; };
+  return listAll("slots").then(function (res) {
+    if (!res.ok) return failOf(res);
+    var rows = res.items.filter(function (r) { var c = cellsOf(r); return c.concept && c.placement && c.locale; });
+    if (!rows.length && !live) return {};
+    var want = rows.some(function (r) { return wordsOf(cellsOf(r).files).length; });
+    return (want ? listAll("assets") : Promise.resolve({ ok: true, items: [], skipped: true })).then(function (fr) {
+      if (stale()) return {};
+      if (fr.ok && !fr.skipped) lastAssets = fr.items;
+      var byId = {};
+      (fr.ok ? fr.items : lastAssets).forEach(function (f) { byId[String(f.id)] = f; });
+      var concepts = [], places = [], locales = [], rowsBy = {}, assets = [], cleared = {};
+      rows.forEach(function (r) {
+        var c = cellsOf(r), ck = String(c.concept), pk = String(c.placement), lk = String(c.locale).toLowerCase();
+        if (!concepts.some(function (x) { return x.id === ck; })) concepts.push({ id: ck, title: String(c.concept_title || ck), audience: String(c.audience || ""), master: String(c.master || ""), master_prev: c.master_prev ? String(c.master_prev) : null, changed: String(c.master_changed || ""), owner: String(c.owner || ""), headline: String(c.headline || c.concept_title || ck) });
+        if (!places.some(function (x) { return x.id === pk; })) places.push({ id: pk, title: String(c.placement_title || pk), ratio: String(c.ratio || ""), size: String(c.size || "") });
+        if (locales.indexOf(lk) < 0) locales.push(lk);
+        var k = key(ck, pk, lk);
+        rowsBy[k] = { id: String(r.id), rev: r.rev || null, cells: Object.assign({}, c) };
+        var master = String(c.master || "");
+        var untracked = wordsOf(c.untracked);
+        wordsOf(c.files).forEach(function (id) { var f = byId[id]; assets.push({ id: id, concept: ck, placement: pk, locale: lk, file: String(f && f.title || id), from: untracked.indexOf(id) >= 0 ? null : c.from ? String(c.from) : null, rev: String(f && f.rev || ""), proof: String(c.proof || "\u2014"), kb: null }); });
+        wordsOf(c.checked).forEach(function (e) { var at = e.lastIndexOf("@"); if (at > 0) cleared[dec(e.slice(0, at))] = dec(e.slice(at + 1)); });
+      });
+      if (!live) goLive(rows.map(cellsOf));
+      CONCEPTS = concepts; PLACES = places; LOCALES = locales; ROWS = rowsBy; ASSETS = assets; HISTORY = {};
+      state.cleared = cleared;
+      OFF = allKeys().filter(function (k) { return !ROWS[k] || ROWS[k].cells.required === false; });
+      partial = !!(res.partial || (fr.ok && fr.partial));
+      if (!state.sel || !ROWS[state.sel]) { var p = reqKeys().filter(function (k) { var s = stateOf(k); return s === "missing" || s === "recheck"; })[0]; state.sel = p || reqKeys()[0] || allKeys()[0] || null; }
+      drawSource(); redraw();
+      return fr.ok ? {} : failOf(fr);
+    });
+  });
+};
+var connect = function () {
+  reload();
+  // The shared file list moves for every file in the project: read again only when a slot names one.
+  try { if (pill.contract && pill.contract.subscribe) {
+    pill.contract.subscribe("slots", function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset")) reload(); });
+    pill.contract.subscribe("assets", function (ev) { if (ev && (ev.kind === "invalidate" || ev.kind === "reset") && Object.keys(ROWS).some(function (k) { return wordsOf(ROWS[k].cells.files).length; })) reload(); });
+  } } catch (e) {}
+};
+drawSource();
+redraw();
+pill.ready();
+connect();
+findLinks(SAMPLE.links || {});
+Promise.resolve(pill.store.get(STORE_KEY, { scope: "member" })).then(function (got) {
+  var v = got && got.value; if (!v || live) return;
+  if (Array.isArray(v.off)) OFF = v.off;
+  state.cleared = v.cleared || {};
+  (v.assigned || []).forEach(function (a) { if (!ASSETS.some(function (x) { return x.id === a.id; })) ASSETS.push(a); });
+  state.log = v.log || {};
+  redraw();
+}).catch(function () {});
+})();
+</script>

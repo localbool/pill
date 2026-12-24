@@ -1,0 +1,5480 @@
+//! A harness's own account, as the hub grants it.
+//!
+//! Claude Code, Codex, Antigravity and Muse Code run on one account each,
+//! straight against their providers through their own clients. The hub
+//! keeps the account and renews it (for Muse Code, mints the API key that
+//! is all a node is granted of it); before a turn on it, and again before what it
+//! sent lapses, it sends the node a grant ([`HarnessGrant`]): the files the
+//! harness reads its sign-in from. They are written here in the harness's
+//! home inside the node's folder, whole and at once (beside first, then
+//! moved into place), for this person alone (0600).
+//!
+//! A sign-in the harness already had on this machine is never touched until
+//! a grant arrives. The first grant keeps aside what it writes over (the
+//! whole file, or for Claude Code only its `claudeAiOauth`, so the MCP
+//! sign-ins beside it stay the harness's own), and a grant `revoked` puts it
+//! back. A grant older than the one written last is not written, and a
+//! file that already holds what a grant would write is left as it is.
+//!
+//! How a run is signed in ([`RunAuth`]: its own account, or through the
+//! gateway) is the run's own, never the node's: each turn says it
+//! ([`take_turn`] gives it back), the node keeps it on the thread's row
+//! (`threads.run_auth`) or the system job's [`crate::node::Ephemeral`], and
+//! everything written or set for a run follows it ([`crate::settings`]).
+//! Two turns of one harness on different modes at once never change each
+//! other's (B126).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pill_proto::wire::{GrantWrite, HarnessGrant, Settings, TurnAuth, TurnGrant, is_leased_account};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::antigravity_ccpa_proxy;
+use crate::harness_tools::Paths;
+
+/// The folder in the node's folder the grants' notes are kept in.
+const GRANTS: &str = "grants";
+/// Where an earlier node kept one mode per harness for every run (B126):
+/// read once to fill in threads that have none ([`retire_modes`]), then
+/// put aside.
+const MODES: &str = "modes.json";
+const MODES_RETIRED: &str = "modes.json.retired";
+
+/// How one run of a harness is signed in: on its own account, or through
+/// the gateway (an API provider, or pill-router). The run's own: a
+/// thread's is kept on its row, a system job's on its job, and nothing of
+/// the node's says it for every run of a harness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RunAuth {
+    Account,
+    #[default]
+    Api,
+}
+
+impl RunAuth {
+    /// The mode a turn's auth names: its own account for `Account`, the
+    /// gateway for `Api` and for none (an older hub says nothing).
+    pub fn of(auth: Option<&TurnAuth>) -> RunAuth {
+        match auth {
+            Some(TurnAuth::Account { .. }) => RunAuth::Account,
+            Some(TurnAuth::Api) | None => RunAuth::Api,
+        }
+    }
+
+    /// As it is stored (`threads.run_auth`) and names a mode's home.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunAuth::Account => "account",
+            RunAuth::Api => "api",
+        }
+    }
+
+    /// As stored; anything else is not known.
+    pub fn parse(text: &str) -> Option<RunAuth> {
+        match text {
+            "account" => Some(RunAuth::Account),
+            "api" => Some(RunAuth::Api),
+            _ => None,
+        }
+    }
+}
+
+/// One write at a time.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Runs `f` as one of the grants' writes: none of them lands while it runs
+/// (Muse's login carried back from a clean config root, compared and
+/// replaced in one step against a grant written meanwhile).
+pub(crate) fn with_write_lock<T>(f: impl FnOnce() -> T) -> T {
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    f()
+}
+
+/// Tells apart the files [`write_private`] writes beside their targets, so
+/// two writes in the same millisecond never meet on one name.
+static BESIDE: AtomicU64 = AtomicU64::new(0);
+
+/// Numbers what may race a grant's write, in the order the node took it
+/// ([`next_order_epoch`]): a sandbox server's turn's start as it is put on
+/// its thread's line (`crate::drive::take`; a desktop node's turns are not
+/// numbered, so nothing holds them back), a grant taken back as it is
+/// carried out, a sandbox's sign-ins taken back as it goes to sleep. Only
+/// ever compared.
+static ORDER_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The next number of [`ORDER_EPOCH`]: above every one given before.
+pub fn next_order_epoch() -> u64 {
+    ORDER_EPOCH.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// What holds a grant back from being written in one node's folder
+/// (`paths.data`) (#11486 R1). Kept in [`FENCES`], under its own lock;
+/// every grant's write, take-back and check of it is done under [`WRITING`]
+/// too, so each is one step with what it checks. Only [`begin_session`]
+/// changes it without [`WRITING`]: it clears [`Fence::sleep_revoked`]
+/// alone (never on the runtime's threads waiting on a write).
+#[derive(Debug, Default)]
+struct Fence {
+    /// When each harness's grant (by [`pill_proto::api::harness_id`]) was
+    /// last taken back: a turn put on its line before then never writes
+    /// its own, held there or not. Never forgotten, a session's end
+    /// included.
+    revoked_at: BTreeMap<String, u64>,
+    /// A sandbox's sign-ins were all taken back as it goes to sleep
+    /// ([`fence_sandbox_sleep`]): no grant is written until the hub
+    /// welcomes the node on a new connection ([`begin_session`]).
+    sleep_revoked: bool,
+    /// When they were: a turn put on its line before then never writes
+    /// its grant, on any harness, whatever connection it runs on after.
+    sleep_revoked_at: u64,
+}
+
+/// Each node folder's [`Fence`], by its `paths.data`: one node's, in a
+/// node; never one test's another's.
+static FENCES: Mutex<BTreeMap<PathBuf, Fence>> = Mutex::new(BTreeMap::new());
+
+fn fenced<T>(paths: &Paths, f: impl FnOnce(&mut Fence) -> T) -> T {
+    let mut fences = FENCES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(fences.entry(paths.data.clone()).or_default())
+}
+
+/// Why a turn's grant is not written: taken back after the turn was put on
+/// its line.
+pub const TAKEN_BACK_BEFORE_TURN: &str = "the sign-in was taken back before the turn started: nothing was written";
+/// Why a grant is not written: the sandbox's sign-ins were taken back as it
+/// goes to sleep.
+pub const TAKEN_BACK_FOR_SLEEP: &str = "the sandbox's sign-ins were taken back as it goes to sleep: nothing is written until the hub connects again";
+
+/// Why a grant for `harness` (put on its line at `enqueued`, if a turn's)
+/// is not written now, if it is not. Under [`WRITING`].
+fn held_back(paths: &Paths, harness: &str, enqueued: Option<u64>) -> Option<&'static str> {
+    let id = pill_proto::api::harness_id(harness);
+    fenced(paths, |fence| {
+        if fence.sleep_revoked {
+            return Some(TAKEN_BACK_FOR_SLEEP);
+        }
+        let enqueued = enqueued?;
+        if enqueued < fence.sleep_revoked_at {
+            return Some(TAKEN_BACK_FOR_SLEEP);
+        }
+        fence.revoked_at.get(&id).is_some_and(|at| enqueued < *at).then_some(TAKEN_BACK_BEFORE_TURN)
+    })
+}
+
+/// The hub welcomed the node on a new connection: grants are written again
+/// ([`fence_sandbox_sleep`] lifted). What was taken back before still holds
+/// back every turn put on its line before then: one left over from the
+/// connection before never writes its grant on this one.
+pub fn begin_session(paths: &Paths) {
+    fenced(paths, |fence| fence.sleep_revoked = false);
+}
+
+/// A sandbox goes to sleep (the hub's `sandbox-revoke:*` order, answered
+/// only once this is done): every grant it still holds is taken back
+/// (whatever wrote it since the hub's take-backs: a turn's start already on
+/// its line, a renewal), and none is written again until the hub welcomes
+/// it on a new connection ([`begin_session`]); a turn put on its line before
+/// now never writes one, on that connection or any after. Says which
+/// harnesses' grants it took back ([`SleepFenced`]).
+pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
+    let mut drifted = Vec::new();
+    let mut swept = Vec::new();
+    let mut failed = {
+        let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = next_order_epoch();
+        fenced(paths, |fence| {
+            fence.sleep_revoked = true;
+            fence.sleep_revoked_at = at;
+        });
+        // Antigravity's proxy sends nothing on from now, whatever is held.
+        antigravity_ccpa_proxy::revoke(paths);
+        let mut failed = Vec::new();
+        for harness in held_harnesses(paths) {
+            let held = match read_held(paths, &harness) {
+                Ok(Some(held)) => held,
+                Ok(None) => continue,
+                Err(why) => {
+                    failed.push(format!("{harness}: {why}"));
+                    continue;
+                }
+            };
+            // Its proxy refuses every token of the account from now: no
+            // process started on one is kept as served by it.
+            if is_antigravity(&harness) {
+                demote_proxied_account(&held.account);
+            }
+            // By the very name its note is kept under, whatever name the
+            // settings give its harness now: one they name otherwise since
+            // is taken back all the same, never passed over as none held.
+            let at = next_order_epoch();
+            fenced(paths, |fence| {
+                fence.revoked_at.insert(pill_proto::api::harness_id(&harness), at);
+            });
+            match put_back_held(paths, &harness, &held) {
+                Ok(()) => swept.push(harness.clone()),
+                Err(why) => failed.push(format!("{harness}: {why}")),
+            }
+            let of_it = drop_drifted(paths, settings, &harness);
+            if !of_it.is_empty() {
+                drifted.push((harness.clone(), of_it));
+            }
+        }
+        if !swept.is_empty() {
+            tracing::info!(harnesses = ?swept, "the sandbox goes to sleep: grants written since the hub's take-backs were taken back");
+        }
+        // Every copy of Antigravity's sign-in left in a mode's or a
+        // thread's home, of any Antigravity home the node has: one that
+        // cannot be taken away fails the barrier as a note left does.
+        let homes = std::fs::read_dir(paths.homes())
+            .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().to_str().map(str::to_owned)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut agy: Vec<String> = swept.iter().cloned().chain(settings.harnesses.iter().map(|table| table.harness.clone())).chain(homes).filter(|harness| is_antigravity(harness)).collect();
+        agy.sort();
+        agy.dedup();
+        if let Err(why) = sweep_antigravity_copies(paths, &agy) {
+            failed.push(format!("copies of Antigravity's sign-in: {why}"));
+        }
+        // Said done only where nothing is held now: a note left (one that
+        // could not be read, or let go) fails the barrier, so the hub never
+        // hears the sandbox sleeps with nothing on its disk when it may not.
+        let left = held_harnesses(paths);
+        if !left.is_empty() {
+            failed.push(format!("still held: {}", left.join(", ")));
+        }
+        failed
+    };
+    // As a grant taken back is ([`apply_noting`]): from OpenCode too, off
+    // the writing lock (its server takes a while), the fence above already
+    // up. Every OpenCode whose grant was swept now, and every one still
+    // noted as handed a credential (a take-back of the hub's that failed
+    // earlier, its grant's note gone since): said done only where none is
+    // noted any longer, so the hub never hears the sandbox sleeps with a
+    // credential of Pill's in OpenCode's store when it may not.
+    let mut handed: Vec<String> = swept.iter().filter(|harness| opencode::is_opencode(harness)).cloned().collect();
+    match opencode::synced_harnesses(paths) {
+        Ok(noted) => handed.extend(noted),
+        Err(why) => failed.push(format!("OpenCode's notes could not be read: {why}")),
+    }
+    handed.sort();
+    handed.dedup();
+    for harness in &handed {
+        if let Err(why) = opencode::take_back_for_sleep(paths, settings, harness) {
+            failed.push(format!("{harness}: not taken back from OpenCode: {why}"));
+        }
+    }
+    match opencode::synced_harnesses(paths) {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => failed.push(format!("still synced in OpenCode: {}", left.join(", "))),
+        Err(why) => failed.push(format!("still synced in OpenCode: its notes could not be read: {why}")),
+    }
+    let outcome = if failed.is_empty() { Ok(swept) } else { Err(failed.join("; ")) };
+    SleepFenced { outcome, drifted }
+}
+
+/// What [`fence_sandbox_sleep`] came to: the harnesses whose grants it took
+/// back (or why not all could be), and, by harness, the threads whose
+/// starting processes that left on what is not known, whatever the outcome
+/// (for `crate::drive::note_drifted`).
+#[must_use]
+#[derive(Debug)]
+pub struct SleepFenced {
+    pub outcome: Result<Vec<String>, String>,
+    pub drifted: Vec<(String, Vec<Drift>)>,
+}
+
+/// The harnesses whose grants' notes are in the node's folder
+/// (`grants/<harness>.json`), by the names they were written under.
+fn held_harnesses(paths: &Paths) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(grants_dir(paths)) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| !name.starts_with('.') && name != MODES)
+        .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
+        .filter(|harness| !harness.is_empty())
+        .collect();
+    names.sort();
+    names
+}
+
+/// What a grant wrote over, to be put back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kept", rename_all = "snake_case")]
+enum Kept {
+    /// The whole file as it was; none where there was none.
+    File { body: Option<String> },
+    /// One key of the file's JSON object as it was; none where it had none.
+    Key { key: String, value: Option<Value> },
+}
+
+/// What the node holds of a harness's grants.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Held {
+    account: String,
+    version: u64,
+    /// By the file's whole path.
+    kept: BTreeMap<String, Kept>,
+    /// When the access token of an Antigravity lease served through its
+    /// Cloud Code proxy really lapses (Unix ms): its `acp_token.json` says
+    /// [`antigravity_ccpa_proxy::SENTINEL_EXPIRY`] instead. None for any
+    /// other grant, and in a note an earlier node wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
+}
+
+/// The harness's name on this node: the settings' own name for it, else the
+/// grant's.
+fn name_of(settings: &Settings, harness: &str) -> String {
+    let id = pill_proto::api::harness_id(harness);
+    settings.harnesses.iter().map(|h| h.harness.as_str()).find(|name| pill_proto::api::harness_id(name) == id).unwrap_or(harness).to_owned()
+}
+
+fn grants_dir(paths: &Paths) -> PathBuf {
+    paths.data.join(GRANTS)
+}
+
+fn held_path(paths: &Paths, harness: &str) -> Result<PathBuf, String> {
+    // A plain name only: the same check a harness's home is made with.
+    paths.harness_home(harness)?;
+    Ok(grants_dir(paths).join(format!("{harness}.json")))
+}
+
+fn read_held(paths: &Paths, harness: &str) -> Result<Option<Held>, String> {
+    let path = held_path(paths, harness)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|err| format!("{}: {err}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// Writes a grant, or puts back what grants wrote over when it is revoked.
+/// Says whether anything changed: false for a grant taken back where none
+/// is held, one older than the grant held, or one whose files (and the note
+/// of it) already hold what it would write (the same grant again, sent with
+/// every turn), so nothing need be looked at again for it. A file of it gone
+/// or changed meanwhile is written again.
+///
+/// OpenCode keeps its sign-ins in its own store, which only it may write:
+/// its grant's staging file is handed to it over its own loopback server
+/// ([`opencode`]), off this call's thread, so the hub's frames behind a
+/// grant never wait on it. A turn on its account hands it over itself
+/// ([`take_turn`]), and fails where it cannot. A grant taken back is taken
+/// back from OpenCode before this returns, so no credential outlives the
+/// frame that took it back (a sandbox put to sleep once its revokes are
+/// carried out); one with nothing to take back (none held, none handed
+/// over: the take-back sent with every turn off its account) starts nothing.
+pub fn apply(paths: &Paths, settings: &Settings, grant: &HarnessGrant) -> Result<bool, String> {
+    apply_reporting_drift(paths, settings, grant).outcome
+}
+
+/// [`apply`], saying too which threads' starting processes the grant's
+/// files left on what is not known ([`drop_drifted`]), whatever came of
+/// it: what a frame that writes a grant goes by to note their runs
+/// (`crate::drive::note_drifted`). [`apply`] alone is for a caller that
+/// notes no run.
+pub fn apply_reporting_drift(paths: &Paths, settings: &Settings, grant: &HarnessGrant) -> Written<bool> {
+    let mut drifted = Vec::new();
+    let outcome = apply_noting(paths, settings, grant, &mut drifted);
+    Written { outcome, drifted }
+}
+
+fn apply_noting(paths: &Paths, settings: &Settings, grant: &HarnessGrant, drifted: &mut Vec<Drift>) -> Result<bool, String> {
+    let wrote = write(paths, settings, grant, None, drifted)?;
+    let harness = name_of(settings, &grant.harness);
+    if opencode::is_opencode(&harness) {
+        if grant.revoked {
+            opencode::take_back_now(paths, settings, &harness, wrote);
+        } else {
+            opencode::sync_in_background(paths, settings, &harness);
+        }
+    }
+    Ok(wrote)
+}
+
+/// What writing a grant came to ([`apply_reporting_drift`],
+/// [`take_turn_reporting_drift`]): its outcome, and the threads whose
+/// starting process it left on what is not known ([`drop_drifted`]). Those
+/// are said whatever the outcome: a write that failed part way may have
+/// moved the sign-in all the same.
+#[must_use]
+#[derive(Debug)]
+pub struct Written<T> {
+    pub outcome: Result<T, String>,
+    pub drifted: Vec<Drift>,
+}
+
+/// A thread whose harness process was starting as another sign-in was
+/// written ([`drop_drifted`]): the engine's id for it, and when. Which
+/// sign-in the process read is not known from then, so none of its runs is
+/// put on an account from then (`crate::drive::note_drifted`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drift {
+    pub chat: String,
+    pub at: pill_proto::Millis,
+}
+
+/// [`apply`]'s files alone: written, or put back where it is revoked.
+/// A process of the harness still starting (its sign-in not read yet, for
+/// all the node knows) is noted as started on what is not known when what
+/// is written is another sign-in ([`drop_drifted`]), and put in `drifted`.
+fn write(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueued: Option<u64>, drifted: &mut Vec<Drift>) -> Result<bool, String> {
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let wrote = write_locked(paths, settings, grant, enqueued);
+    // Whatever came of it: a write that failed part way may have moved
+    // the sign-in all the same.
+    drifted.extend(drop_drifted(paths, settings, &name_of(settings, &grant.harness)));
+    wrote
+}
+
+/// [`write`], under the node's writing lock. `enqueued`: when the turn
+/// whose grant this is was put on its thread's line; none for a grant's
+/// own frame. A grant taken back is noted as taken back now ([`Fence`]),
+/// held here or not; one to write is not written where it is held back
+/// ([`held_back`]), and nothing of it touches the disk.
+fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueued: Option<u64>) -> Result<bool, String> {
+    let harness = name_of(settings, &grant.harness);
+    let agy = is_antigravity(&harness);
+    if grant.revoked {
+        let at = next_order_epoch();
+        fenced(paths, |fence| {
+            fence.revoked_at.insert(pill_proto::api::harness_id(&harness), at);
+        });
+        // Refused by Antigravity's proxy at once, before anything else of
+        // the take-back is done.
+        if agy {
+            antigravity_ccpa_proxy::revoke(paths);
+        }
+    } else if let Some(why) = held_back(paths, &harness, enqueued) {
+        tracing::info!(harness = %harness, account = %grant.account, version = grant.version, "a grant was not written: {why}");
+        return Err(why.to_owned());
+    }
+    let before = read_held(paths, &harness)?;
+    if grant.revoked {
+        // Nothing held: nothing to put back, and no thread's home is walked
+        // (the take-back is sent with every turn off the account). A copy
+        // of a sign-in left behind goes at the next run that adopts its
+        // home's, or the sandbox's sleep.
+        let Some(held) = before else { return Ok(false) };
+        if agy {
+            // Its proxy refuses every token of the account from now.
+            demote_proxied_account(&held.account);
+        }
+        put_back_held(paths, &harness, &held)?;
+        if agy {
+            sweep_antigravity_token_copies(paths, &harness)?;
+        }
+        tracing::info!(harness = %harness, account = %grant.account, "a grant was taken back; the harness's own sign-in, if it had one, is back");
+        return Ok(true);
+    }
+    // Older than the one held: never written. For the same account, and
+    // across leased accounts too: the hub numbers every lease it hands from
+    // one rising count, so a lease of another account at a lower version is
+    // one a slower turn carried, sent before the node was moved off it, and
+    // writing it would put every thread back on the account it left. A
+    // sign-in the hub keeps is numbered by its account alone: switching to
+    // another at a lower version is still written.
+    if let Some(held) = &before
+        && grant.version < held.version
+        && (held.account == grant.account || (is_leased_account(&held.account) && is_leased_account(&grant.account)))
+    {
+        tracing::info!(harness = %harness, held = %held.account, held_version = held.version, account = %grant.account, version = grant.version, "a grant older than the one held was not written");
+        return Ok(false);
+    }
+    let home = paths.harness_home(&harness)?;
+    // Antigravity on a lease its proxy serves: its `acp_token.json` says a
+    // far expiry, and the proxy sends its calls on with the newest token.
+    // Any other grant of Antigravity's: the proxy holds no lease, and no
+    // copy of one is left in a mode's or a thread's home.
+    let proxied = if agy { proxied_lease(paths, &harness, grant) } else { None };
+    if agy && proxied.is_none() {
+        antigravity_ccpa_proxy::revoke(paths);
+        // Over a lease held (proxied, or of a leased account): its proxied
+        // processes are served no longer, and its copies go. Nothing held,
+        // or a renewable sign-in rewritten, nothing of a lease to take away.
+        if let Some(held) = before.as_ref().filter(|held| held.expires_at.is_some() || is_leased_account(&held.account)) {
+            demote_proxied_account(&held.account);
+            sweep_antigravity_token_copies(paths, &harness)?;
+        }
+    }
+    let mut held = before.clone().unwrap_or_default();
+    if agy {
+        held.expires_at = proxied.as_ref().map(|lease| lease.expires_at_ms);
+    }
+    // The grant held is this one: a file of it its harness added keys to
+    // since (Antigravity's `project_id` in `acp_token.json`) still holds it.
+    let held_already = before.as_ref().is_some_and(|held| held.account == grant.account && held.version == grant.version);
+    let mut wrote = false;
+    for file in &grant.files {
+        let target = grant_target(paths, &harness, &file.path)?;
+        let key = target.to_string_lossy().into_owned();
+        let now = match std::fs::read_to_string(&target) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(format!("{}: {err}", target.display())),
+        };
+        // Whether the file holds what it would be written with already:
+        // for one key, that key's value (however the harness laid it out).
+        let (body, same) = match &file.write {
+            GrantWrite::Key { key: name, value } => {
+                let mut object = object_of(&target, now.as_deref())?;
+                held.kept.entry(key.clone()).or_insert_with(|| Kept::Key { key: name.clone(), value: object.get(name).cloned() });
+                let same = object.get(name) == Some(value);
+                object.insert(name.clone(), value.clone());
+                (format!("{:#}\n", Value::Object(object)), same)
+            }
+            GrantWrite::Whole { body } => {
+                held.kept.entry(key.clone()).or_insert_with(|| Kept::File { body: now.clone() });
+                let body = match &proxied {
+                    Some(lease) if target == lease.target => &lease.body,
+                    _ => body,
+                };
+                let same = now.as_deref() == Some(body.as_str()) || (held_already && holds_all_of(now.as_deref(), body));
+                (body.clone(), same)
+            }
+            GrantWrite::IfAbsent { body } => {
+                if now.is_some() {
+                    continue;
+                }
+                (body.clone(), false)
+            }
+        };
+        // Left as it is only where it would be written: never through a
+        // link out of the harness's home. A file of secrets only as this
+        // person's alone (0600); a settings file the node's own settings
+        // also write (0644), so long as it is a file of its own, never a
+        // link: written again for its mode alone, it would be every turn.
+        if same && writable_dir(paths, &home, &target).is_ok() && (private_file(&target) || (!secret_file(&target) && own_file(&target))) {
+            continue;
+        }
+        wrote |= write_private(paths, &home, &target, &body)?;
+    }
+    held.account = grant.account.clone();
+    held.version = grant.version;
+    let at = held_path(paths, &harness)?;
+    let grants = grants_dir(paths);
+    if before.as_ref() != Some(&held) || writable_dir(paths, &grants, &at).is_err() || !private_file(&at) {
+        wrote |= write_private(paths, &grants, &at, &format!("{:#}\n", serde_json::to_value(&held).map_err(|err| err.to_string())?))?;
+    }
+    // Only once it is written (or held already): the proxy sends calls on
+    // with it from now, a process started on an earlier token of the same
+    // account included.
+    if let Some(lease) = &proxied {
+        antigravity_ccpa_proxy::publish(paths, &grant.account, &lease.token, lease.expires_at_ms, grant.version);
+        // Rotated to another account: the proxy only drains the one before
+        // (its processes finish on its own newest token, never this one's,
+        // and are never noted as refreshed), so they are no longer noted as
+        // proxied: never moved onto a later token, and ended before their
+        // next turn.
+        if let Some(held) = before.as_ref().filter(|held| held.account != grant.account) {
+            demote_proxied_account(&held.account);
+        }
+        note_proxied_refresh(&grant.account, &lease.token);
+    }
+    if !wrote {
+        tracing::debug!(harness = %harness, account = %grant.account, version = grant.version, "a grant already written was not written again");
+        return Ok(false);
+    }
+    tracing::info!(harness = %harness, account = %grant.account, version = grant.version, "a grant was written");
+    Ok(true)
+}
+
+/// Puts back what `harness`'s grants wrote over (`held`, its note under
+/// that very name) and lets the note go: the grant is no longer held. Under
+/// [`WRITING`].
+fn put_back_held(paths: &Paths, harness: &str, held: &Held) -> Result<(), String> {
+    let home = paths.harness_home(harness)?;
+    for (path, kept) in &held.kept {
+        put_back(paths, &home, Path::new(path), kept)?;
+    }
+    // OpenCode's staging file is the hub's alone, whatever was there
+    // before it: gone, so nothing of it is handed to OpenCode again.
+    if opencode::is_opencode(harness) {
+        opencode::remove_staging(paths, harness)?;
+    }
+    let at = held_path(paths, harness)?;
+    let _ = std::fs::remove_file(&at);
+    Ok(())
+}
+
+/// Whether `harness` (any name of it) is Antigravity.
+fn is_antigravity(harness: &str) -> bool {
+    pill_proto::api::harness_id(harness) == "antigravity"
+}
+
+/// Where Antigravity's server reads its sign-in, in its home.
+const ANTIGRAVITY_SIGN_IN: &str = ".gemini/antigravity-acp/acp_token.json";
+/// Its file's name, and the start of the name of one its credential store
+/// writes beside it (`acp_token.json.<random>.tmp`).
+const ANTIGRAVITY_TOKEN: &str = "acp_token.json";
+
+/// An Antigravity lease its Cloud Code proxy serves ([`proxied_lease`]):
+/// the file its `acp_token.json` is written with, and what the proxy is
+/// handed of it.
+struct ProxiedLease {
+    /// `acp_token.json`, where it is written.
+    target: PathBuf,
+    /// The grant's own body, its `expiry` alone made
+    /// [`antigravity_ccpa_proxy::SENTINEL_EXPIRY`].
+    body: String,
+    token: String,
+    /// When the token really lapses (Unix ms): the grant's own
+    /// `expires_at`, else its body's `expiry`; 0 where neither says.
+    expires_at_ms: i64,
+}
+
+/// `grant` as a lease Antigravity's Cloud Code proxy serves, where it is
+/// one: a leased account's ([`is_leased_account`]), the node's proxy
+/// running, its `acp_token.json` written whole with an access token and no
+/// refresh token. None for any other (a sign-in the hub keeps, with its
+/// refresh token, is renewed by Antigravity itself).
+fn proxied_lease(paths: &Paths, harness: &str, grant: &HarnessGrant) -> Option<ProxiedLease> {
+    if !is_leased_account(&grant.account) || !antigravity_ccpa_proxy::is_active(paths) {
+        return None;
+    }
+    let wanted = paths.harness_home(harness).ok()?.join(ANTIGRAVITY_SIGN_IN);
+    let (target, body) = grant.files.iter().find_map(|file| match &file.write {
+        GrantWrite::Whole { body } => grant_target(paths, harness, &file.path).ok().filter(|target| *target == wanted).map(|target| (target, body)),
+        _ => None,
+    })?;
+    let Ok(Value::Object(mut token)) = serde_json::from_str::<Value>(body) else { return None };
+    let (access, expires_at_ms) = lease_of_token(&token, grant.expires_at)?;
+    token.insert("expiry".to_owned(), Value::String(antigravity_ccpa_proxy::SENTINEL_EXPIRY.to_owned()));
+    Some(ProxiedLease { target, body: format!("{:#}\n", Value::Object(token)), token: access, expires_at_ms })
+}
+
+/// The access token of an Antigravity `acp_token.json` with no refresh
+/// token, and when it lapses: `expires_at` (as the node noted it, or the
+/// grant said), else its own `expiry` where that is not the sentinel; 0
+/// (said) where neither is known, so the proxy holds it as lapsed. None
+/// for one with a refresh token, or no access token.
+fn lease_of_token(token: &Map<String, Value>, expires_at: Option<i64>) -> Option<(String, i64)> {
+    let refresh = match token.get("refresh_token") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(refresh)) => refresh.trim(),
+        Some(_) => return None,
+    };
+    if !refresh.is_empty() {
+        return None;
+    }
+    let access = ["token", "access_token"].iter().find_map(|key| token.get(*key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()))?.to_owned();
+    let expires_at_ms = expires_at
+        .or_else(|| token.get("expiry").and_then(Value::as_str).filter(|expiry| *expiry != antigravity_ccpa_proxy::SENTINEL_EXPIRY).and_then(crate::past::rfc3339))
+        .unwrap_or_else(|| {
+            tracing::warn!("an Antigravity lease says no expiry: its proxy holds it as lapsed, and waits for the hub's next one");
+            0
+        });
+    Some((access, expires_at_ms))
+}
+
+/// A thread's own home for Antigravity, in its folder
+/// (`crate::harness_tools::hub_skills_env`'s `gemini-home`).
+const GEMINI_OVERLAY: &str = "gemini-home";
+
+/// Takes away every copy of Antigravity's sign-in left as a file of its own
+/// (never a link) in `harness`'s homes of each mode and in every thread's
+/// own home: `acp_token.json`, and those its credential store left half
+/// written (`acp_token.json.*.tmp`). Only the grants' own, in the shared
+/// home, is a sign-in Antigravity reads; each of those homes links to it.
+/// Says what could not be taken away. Under [`WRITING`].
+fn sweep_antigravity_token_copies(paths: &Paths, harness: &str) -> Result<(), String> {
+    sweep_antigravity_copies(paths, std::slice::from_ref(&harness.to_owned()))
+}
+
+/// [`sweep_antigravity_token_copies`] for each of `harnesses`, every
+/// thread's own home once.
+fn sweep_antigravity_copies(paths: &Paths, harnesses: &[String]) -> Result<(), String> {
+    let mut failed = Vec::new();
+    let mut dirs = Vec::new();
+    // Folders alone, never a link: one could lead anywhere.
+    let real_dir = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !pill_platform::sealed_root::is_link(&meta));
+    let each = |dir: &Path, failed: &mut Vec<String>| -> Vec<PathBuf> {
+        if !real_dir(dir) {
+            return Vec::new();
+        }
+        match std::fs::read_dir(dir) {
+            Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).collect(),
+            Err(err) => {
+                failed.push(format!("{}: {err}", dir.display()));
+                Vec::new()
+            }
+        }
+    };
+    let mut shared = Vec::new();
+    for harness in harnesses {
+        let Ok(home) = paths.harness_home(harness) else { continue };
+        if !real_dir(&home) {
+            continue;
+        }
+        shared.push(home.join(ANTIGRAVITY_SIGN_IN));
+        for mode in each(&home.join(crate::settings::MODE_HOMES), &mut failed) {
+            let gemini = mode.join(".gemini");
+            let acp = gemini.join("antigravity-acp");
+            if real_dir(&mode) && real_dir(&gemini) && real_dir(&acp) {
+                dirs.push(acp);
+            }
+        }
+    }
+    for thread in each(&paths.data.join(crate::harness_tools::THREADS), &mut failed) {
+        let overlays = thread.join(crate::harness_tools::HUB_OVERLAYS);
+        let gemini = overlays.join(GEMINI_OVERLAY);
+        let acp = gemini.join("antigravity-acp");
+        if real_dir(&thread) && real_dir(&overlays) && real_dir(&gemini) && real_dir(&acp) {
+            dirs.push(acp);
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            failed.push(format!("{}: could not be read", dir.display()));
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // Windows opens one file by a name in any letters.
+            let name = &if cfg!(windows) { name.to_ascii_lowercase() } else { name.to_owned() };
+            let copy = name == ANTIGRAVITY_TOKEN || (name.starts_with(&format!("{ANTIGRAVITY_TOKEN}.")) && name.ends_with(".tmp"));
+            // A link to it a node stopped part way left beside its place.
+            #[cfg(any(windows, test))]
+            let copy = copy || crate::settings::mode_links::left_beside(name, ANTIGRAVITY_TOKEN);
+            if !copy || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let at = entry.path();
+            // Windows' link to the grants' own is the same file by a second
+            // name: a link, as a symbolic one is, and no copy.
+            if cfg!(windows) && name == ANTIGRAVITY_TOKEN && shared.iter().any(|shared| same_file(&at, shared)) {
+                continue;
+            }
+            match std::fs::remove_file(&at) {
+                Ok(()) => tracing::info!(at = %at.display(), "a copy of Antigravity's sign-in was taken away"),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => failed.push(format!("{}: {err}", at.display())),
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Whether `at` and `shared` are one file, neither of them a link.
+fn same_file(at: &Path, shared: &Path) -> bool {
+    use pill_platform::sealed_root::FileIdentity;
+    let of = |path: &Path| FileIdentity::of_path_unless_link(path).ok().flatten();
+    of(at).is_some_and(|at| of(shared) == Some(at))
+}
+
+/// As the node starts, its Antigravity proxy running: the lease held from
+/// before is handed to it again ([`antigravity_ccpa_proxy::publish`]), with
+/// when it really lapses (the grant's note, else its file's own `expiry`),
+/// and an `acp_token.json` an earlier node wrote with its real expiry is
+/// written again with the sentinel's, so Antigravity never refreshes it.
+pub fn rehydrate_antigravity_proxy(paths: &Paths) {
+    if !antigravity_ccpa_proxy::is_active(paths) {
+        return;
+    }
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for harness in held_harnesses(paths).into_iter().filter(|harness| is_antigravity(harness)) {
+        let Ok(Some(mut held)) = read_held(paths, &harness) else { continue };
+        if !is_leased_account(&held.account) {
+            continue;
+        }
+        let Ok(home) = paths.harness_home(&harness) else { continue };
+        let at = home.join(ANTIGRAVITY_SIGN_IN);
+        let Ok(text) = std::fs::read_to_string(&at) else { continue };
+        let Ok(Value::Object(mut token)) = serde_json::from_str::<Value>(&text) else { continue };
+        let Some((access, expires_at_ms)) = lease_of_token(&token, held.expires_at) else { continue };
+        antigravity_ccpa_proxy::publish(paths, &held.account, &access, expires_at_ms, held.version);
+        if token.get("expiry").and_then(Value::as_str) != Some(antigravity_ccpa_proxy::SENTINEL_EXPIRY) {
+            token.insert("expiry".to_owned(), Value::String(antigravity_ccpa_proxy::SENTINEL_EXPIRY.to_owned()));
+            if let Err(why) = write_private(paths, &home, &at, &format!("{:#}\n", Value::Object(token))) {
+                tracing::warn!(harness = %harness, "Antigravity's lease could not be written with the proxy's expiry: {why}");
+                continue;
+            }
+            if held.expires_at.is_none() {
+                held.expires_at = Some(expires_at_ms);
+                let note = held_path(paths, &harness).and_then(|note| {
+                    let body = serde_json::to_value(&held).map_err(|err| err.to_string())?;
+                    write_private(paths, &grants_dir(paths), &note, &format!("{body:#}\n"))
+                });
+                if let Err(why) = note {
+                    tracing::warn!(harness = %harness, "the note of Antigravity's lease could not keep its expiry: {why}");
+                }
+            }
+        }
+        tracing::info!(harness = %harness, account = %held.account, version = held.version, "Antigravity's lease from before is served by its proxy again");
+    }
+}
+
+/// Antigravity's proxy sent a call of a process started on `account` on
+/// with `token`, a newer one of the same account: each thread whose process
+/// was noted as started on a proxied lease of that account is noted as
+/// running on `token` from now, so its turns are said for the token they
+/// really run on ([`active_turn_grant`]).
+pub(crate) fn note_proxied_refresh(account: &str, token: &str) {
+    let digest = digest_of(token);
+    let mut started = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for signed_in in started.values_mut() {
+        if let SignedIn::Leased { account: was, token: noted, proxied: true } = signed_in
+            && was == account
+            && *noted != digest
+        {
+            noted.clone_from(&digest);
+        }
+    }
+}
+
+/// Antigravity's proxy no longer serves `account` as the lease: every token
+/// of it let go (taken back, a sleep, a sign-in it does not serve written),
+/// or only draining on its own newest token until it lapses (rotated to
+/// another account):
+/// each thread whose process was noted as started on a proxied lease of it
+/// is noted as not proxied from now, its token's digest kept (what its
+/// turns really started on). So [`note_proxied_refresh`] never moves it onto
+/// a later token of the same account, and [`restart_for`] ends it, even
+/// when the account (or the very token) comes back. Under [`WRITING`].
+fn demote_proxied_account(account: &str) {
+    let mut started = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for signed_in in started.values_mut() {
+        if let SignedIn::Leased { account: was, proxied, .. } = signed_in
+            && was == account
+            && *proxied
+        {
+            *proxied = false;
+        }
+    }
+}
+
+/// Whether `path` is a file of its own (not a link) for this person alone
+/// (0600; on Windows, the owner-only access list `pill-platform` checks):
+/// one a grant need not write again when it holds the same words.
+fn private_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777 == 0o600
+    }
+    #[cfg(not(unix))]
+    {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        OsStorage.check_private(path).is_ok()
+    }
+}
+
+/// Whether `path` is a file of its own, not a link, that only its owner
+/// may write (0644 is; one group or others may write is not, and is
+/// written again for this person alone). Windows keeps no such middle
+/// ground in a mode: there it is [`private_file`].
+fn own_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file() && meta.permissions().mode() & 0o022 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        private_file(path)
+    }
+}
+
+/// Whether a grant's file at `path` holds secrets (a token, a credential):
+/// every one but a harness's `settings.json`, which says only how it signs
+/// in and is written by the node's own settings too.
+fn secret_file(path: &Path) -> bool {
+    path.file_name().is_none_or(|name| name != "settings.json")
+}
+
+/// Whether the JSON object a file holds (`now`) has every key of the one a
+/// grant would write (`body`) with the same value: keys its harness added
+/// beside them are its own. False where either is not a JSON object.
+fn holds_all_of(now: Option<&str>, body: &str) -> bool {
+    let (Some(Ok(Value::Object(now))), Ok(Value::Object(granted))) = (now.map(serde_json::from_str::<Value>), serde_json::from_str::<Value>(body)) else {
+        return false;
+    };
+    granted.iter().all(|(key, value)| now.get(key) == Some(value))
+}
+
+/// Where a grant's file is written: in the harness's own home alone, never
+/// another harness's (or anywhere else in the node's folder).
+fn grant_target(paths: &Paths, harness: &str, path: &str) -> Result<PathBuf, String> {
+    let target = paths.write_target(harness, path)?;
+    let home = paths.harness_home(harness)?;
+    if !target.starts_with(&home) || target == home {
+        return Err(format!("{}: a grant for {harness} is written only in its own home", path.trim()));
+    }
+    Ok(target)
+}
+
+/// The JSON object a file holds, to set one key of. None there, or empty:
+/// a new one. Anything else that is not an object is refused, never
+/// written over: what else it holds (Claude Code's `mcpOAuth`) would be lost.
+fn object_of(path: &Path, text: Option<&str>) -> Result<Map<String, Value>, String> {
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(Map::new()),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(object)) => Ok(object),
+            _ => Err(format!("{}: not a JSON object; left as it is, the grant not written", path.display())),
+        },
+    }
+}
+
+fn put_back(paths: &Paths, home: &Path, path: &Path, kept: &Kept) -> Result<(), String> {
+    match kept {
+        Kept::File { body: Some(body) } => write_private(paths, home, path, body).map(|_| ()),
+        Kept::File { body: None } => {
+            // First, so nothing of it is left under another name; the file
+            // itself goes whatever came of that.
+            let unlinked = crate::settings::unlink_shared(home, path);
+            match std::fs::remove_file(path) {
+                Ok(()) => unlinked,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => unlinked,
+                Err(err) => Err(format!("{}: {err}", path.display())),
+            }
+        }
+        Kept::Key { key, value } => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => Some(text),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(format!("{}: {err}", path.display())),
+            };
+            let mut object = object_of(path, text.as_deref())?;
+            match value {
+                Some(value) => object.insert(key.clone(), value.clone()),
+                None => object.remove(key),
+            };
+            write_private(paths, home, path, &format!("{:#}\n", Value::Object(object))).map(|_| ())
+        }
+    }
+}
+
+/// Writes `body` at `path`, inside `root` (a folder of the node's) only:
+/// beside it first, for this person alone (0600), then moved into place. A
+/// link that leads out of `root`, or a `root` that is itself a link
+/// elsewhere, is not written through. A file of its own (0600) that holds
+/// `body` already is left as it is. Says whether it wrote.
+pub(crate) fn write_private(paths: &Paths, root: &Path, path: &Path, body: &str) -> Result<bool, String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    use std::io::Write;
+    let dir = writable_dir(paths, root, path)?;
+    if private_file(path) && std::fs::read(path).is_ok_and(|now| now == body.as_bytes()) {
+        // Nothing to write, but a link to one before it is put right.
+        return crate::settings::replace_shared(root, path, || Ok(false));
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let beside = dir.join(format!(".{name}.{}.{}.{}", std::process::id(), crate::node::now_ms(), BESIDE.fetch_add(1, Ordering::Relaxed)));
+    let written = (|| {
+        let mut file = OsStorage.create_file_private(&beside).map_err(|err| format!("{}: {err}", beside.display()))?;
+        file.write_all(body.as_bytes()).map_err(|err| format!("{}: {err}", beside.display()))?;
+        drop(file);
+        // Synced, then moved onto `path` in one step (its folder synced
+        // after); a private file never takes a looser list on the way.
+        crate::settings::replace_shared(root, path, || OsStorage.replace_atomic(&beside, path).map_err(|err| format!("{}: {err}", path.display())))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written.map(|()| true)
+}
+
+/// The folder `path` is written in, made where it is missing, so long as it
+/// is inside `root` (a folder of the node's) and leads out of neither it
+/// nor the node's folder through a link.
+fn writable_dir<'a>(paths: &Paths, root: &Path, path: &'a Path) -> Result<&'a Path, String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    paths.inside(path)?;
+    let dir = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
+    if !dir.is_dir() {
+        OsStorage.create_dir_all_private(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    if !path.starts_with(root) {
+        return Err(format!("{}: outside {}; not written", path.display(), root.display()));
+    }
+    // Where it really is: a link out of the node's folder, or out of `root`,
+    // is not written through.
+    let real = std::fs::canonicalize(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let data = std::fs::canonicalize(&paths.data).map_err(|err| format!("{}: {err}", paths.data.display()))?;
+    let real_root = std::fs::canonicalize(root).map_err(|err| format!("{}: {err}", root.display()))?;
+    let root_parent = root.parent().and_then(|p| std::fs::canonicalize(p).ok());
+    let root_is_itself = match (root_parent, root.file_name()) {
+        (Some(parent), Some(name)) => real_root == parent.join(name),
+        _ => false,
+    };
+    if !real.starts_with(&data) || !real.starts_with(&real_root) || !root_is_itself {
+        return Err(format!("{}: leads out of {}; not written", path.display(), root.display()));
+    }
+    Ok(dir)
+}
+
+/// Readies `harness` for a turn as the turn's auth says, and gives the
+/// mode it runs in ([`RunAuth::of`]): on its own account, or through the
+/// gateway (an older hub says nothing: the gateway). A grant the turn
+/// carries is written first. Nothing of the node's is set for the mode:
+/// the caller keeps it for the run alone (a thread's row, a job's
+/// [`crate::node::Ephemeral`]).
+///
+/// A grant for another harness than the one the turn runs in is refused
+/// before anything is written: written, the turn would run on its own
+/// account with no sign-in of its own to read, and fail to sign in (B134a:
+/// Antigravity's grant on a thread the node still held in Claude Code).
+///
+/// OpenCode on its account: the grant it holds is handed to OpenCode now,
+/// before the turn ([`opencode::sync`]), and the turn fails, saying why,
+/// where it cannot be (OpenCode not installed, not 2.x, or its server
+/// refusing it). Through the gateway, anything left to take back from
+/// OpenCode is taken back off the turn's way.
+pub fn take_turn(paths: &Paths, settings: &Settings, harness: &str, auth: Option<&TurnAuth>) -> Result<RunAuth, String> {
+    take_turn_reporting_drift(paths, settings, harness, auth).outcome
+}
+
+/// [`take_turn`], saying too which threads' starting processes the grant
+/// it wrote left on what is not known ([`drop_drifted`]), whatever came of
+/// it ([`Written`]): what a turn goes by to note their runs
+/// (`crate::drive::note_drifted`). [`take_turn`] alone is for a caller
+/// that notes no run.
+pub fn take_turn_reporting_drift(paths: &Paths, settings: &Settings, harness: &str, auth: Option<&TurnAuth>) -> Written<RunAuth> {
+    take_turn_reporting_drift_at(paths, settings, harness, auth, None)
+}
+
+/// [`take_turn_reporting_drift`] for a turn put on its thread's line at
+/// `enqueued` ([`next_order_epoch`], stamped as the node took its frame):
+/// its grant is not written, and the turn fails before anything else of it
+/// is done, where the grant was taken back since ([`held_back`]). A turn
+/// put on its line after a take-back writes the same grant again.
+pub fn take_turn_reporting_drift_at(paths: &Paths, settings: &Settings, harness: &str, auth: Option<&TurnAuth>, enqueued: Option<u64>) -> Written<RunAuth> {
+    let mut drifted = Vec::new();
+    let outcome = take_turn_noting(paths, settings, harness, auth, enqueued, &mut drifted);
+    Written { outcome, drifted }
+}
+
+fn take_turn_noting(paths: &Paths, settings: &Settings, harness: &str, auth: Option<&TurnAuth>, enqueued: Option<u64>, drifted: &mut Vec<Drift>) -> Result<RunAuth, String> {
+    let mode = RunAuth::of(auth);
+    let account = mode == RunAuth::Account;
+    if let Some(TurnAuth::Account { grant: Some(grant) }) = auth
+        && pill_proto::api::harness_id(&grant.harness) != pill_proto::api::harness_id(harness)
+    {
+        return Err(format!("the turn runs in {harness}, but its sign-in is a grant for {}: nothing was written", grant.harness));
+    }
+    let name = name_of(settings, harness);
+    // A grant taken back that took a held one away: whatever of it OpenCode
+    // may hold is taken back, noted or not.
+    let mut take_back = false;
+    if let Some(TurnAuth::Account { grant: Some(grant) }) = auth {
+        let wrote = write(paths, settings, grant, enqueued, drifted)?;
+        take_back = grant.revoked && wrote;
+    }
+    if opencode::is_opencode(&name) {
+        if account {
+            opencode::sync(paths, settings, &name, take_back, true)?;
+        } else {
+            opencode::sync_in_background(paths, settings, &name);
+        }
+    }
+    Ok(mode)
+}
+
+/// What an earlier node kept of each harness's mode, node-wide
+/// (`grants/modes.json`, by the harness's name: true for its own account),
+/// taken once to fill in threads that have no mode of their own yet, and the
+/// file put aside (`modes.json.retired`) so nothing reads it again. None
+/// where there is no such file (taken already, or never written).
+pub fn retire_modes(data: &Path) -> Option<BTreeMap<String, bool>> {
+    let dir = data.join(GRANTS);
+    let at = dir.join(MODES);
+    let text = std::fs::read_to_string(&at).ok()?;
+    let modes: BTreeMap<String, bool> = serde_json::from_str(&text).unwrap_or_else(|err| {
+        tracing::warn!(file = %at.display(), error = %err, "the modes an earlier node kept could not be read: threads with none run through the gateway until their next turn");
+        BTreeMap::new()
+    });
+    Some(modes)
+}
+
+/// Puts the file [`retire_modes`] read aside, once its modes are kept.
+pub fn modes_retired(data: &Path) {
+    let dir = data.join(GRANTS);
+    if let Err(err) = std::fs::rename(dir.join(MODES), dir.join(MODES_RETIRED))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %err, "the modes an earlier node kept could not be put aside: they are read again at the next start");
+    }
+}
+
+/// The account of the grant `harness` holds, as the hub names it. None
+/// where it holds none: it runs on the sign-in it had on this machine.
+pub fn account_name(paths: &Paths, harness: &str) -> Option<String> {
+    read_held(paths, harness).ok().flatten().map(|held| held.account).filter(|account| !account.trim().is_empty())
+}
+
+/// The account of the grant `harness` (as written anywhere: `agy`,
+/// `Claude Code`) holds, kept under the name the hub's settings give it, as
+/// [`apply`] and [`take_turn`] keep it ([`name_of`]). None where it holds
+/// none.
+pub fn held_account(paths: &Paths, settings: &Settings, harness: &str) -> Option<String> {
+    account_name(paths, &name_of(settings, harness))
+}
+
+/// What a harness process reads its sign-in from, as far as ending it for a
+/// new one goes (Antigravity and Claude Code).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignedIn {
+    /// No grant of the hub's: the gateway, or a sign-in of the node's own.
+    Own,
+    /// A grant with a refresh token (a sign-in the hub keeps): the process
+    /// renews it by itself, so a newer one need not end it.
+    Renewable { account: String },
+    /// A grant with no way to renew it (leased from pill-router, or Claude
+    /// Code's, whose refresh token the hub keeps): the account, and a digest
+    /// of the access token it holds. `proxied`: Antigravity's, served by
+    /// its Cloud Code proxy ([`antigravity_ccpa_proxy`]), which sends its
+    /// calls on with the newest token of the same account: a newer one of
+    /// that account never ends its process.
+    Leased { account: String, token: String, proxied: bool },
+    /// Not known: another sign-in was written while the process was still
+    /// starting, so which one it read cannot be told ([`drop_drifted`]). No
+    /// lease is said for it, and its next turn ends it, whatever is held
+    /// then. Never read from disk: only ever noted for a live process.
+    Unknown,
+}
+
+/// Where a harness that keeps the sign-in it read at its start reads it, in
+/// its home: the file, the key of its JSON object that holds the sign-in
+/// (none: the object itself), and the names of its refresh and access
+/// tokens. None for a harness whose process is never ended for a grant.
+struct SignInFile {
+    path: &'static str,
+    key: Option<&'static str>,
+    refresh: &'static [&'static str],
+    access: &'static [&'static str],
+}
+
+/// Antigravity's server reads `acp_token.json`; Claude Code reads
+/// `claudeAiOauth` in `.credentials.json`, as the hub's grant writes them;
+/// OpenCode's server, the credential handed to it from its staging file.
+fn sign_in_file(harness: &str) -> Option<SignInFile> {
+    match pill_proto::api::harness_id(harness).as_str() {
+        "antigravity" => Some(SignInFile { path: ".gemini/antigravity-acp/acp_token.json", key: None, refresh: &["refresh_token"], access: &["token", "access_token"] }),
+        "claude-code" => Some(SignInFile { path: ".claude/.credentials.json", key: Some("claudeAiOauth"), refresh: &["refreshToken"], access: &["accessToken"] }),
+        // OpenCode's server keeps the credential it read; the hub's grant
+        // (its staging file, handed to it before each turn) has no refresh
+        // token of OpenCode's.
+        "opencode" => Some(SignInFile { path: "xdg/state/pill-opencode-grant.json", key: None, refresh: &[], access: &["access"] }),
+        _ => None,
+    }
+}
+
+/// The sign-in a run of `harness` in `mode` reads now on this node: none
+/// of the hub's through the gateway.
+fn signed_in(paths: &Paths, settings: &Settings, harness: &str, file: &SignInFile, mode: RunAuth) -> SignedIn {
+    if mode != RunAuth::Account {
+        return SignedIn::Own;
+    }
+    held_sign_in(paths, &name_of(settings, harness), file)
+}
+
+/// The sign-in `name` (the harness's name on this node) holds now on its own
+/// account, as its home has it: [`signed_in`] for a run on its account.
+fn held_sign_in(paths: &Paths, name: &str, file: &SignInFile) -> SignedIn {
+    let Some(held) = read_held(paths, name).ok().flatten().filter(|held| !held.account.trim().is_empty()) else { return SignedIn::Own };
+    let text = paths.harness_home(name).ok().map(|home| home.join(file.path)).and_then(|path| std::fs::read_to_string(path).ok());
+    let whole: Value = text.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
+    let token = match file.key {
+        Some(key) => whole.get(key).cloned().unwrap_or(Value::Null),
+        None => whole,
+    };
+    let first = |keys: &[&str]| keys.iter().find_map(|key| token.get(*key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned));
+    if first(file.refresh).is_some() {
+        return SignedIn::Renewable { account: held.account };
+    }
+    let access = first(file.access).unwrap_or_default();
+    // Antigravity's lease as its proxy serves it: written with the proxy's
+    // expiry, the proxy running.
+    let proxied = file.path == ANTIGRAVITY_SIGN_IN
+        && is_leased_account(&held.account)
+        && token.get("expiry").and_then(Value::as_str) == Some(antigravity_ccpa_proxy::SENTINEL_EXPIRY)
+        && antigravity_ccpa_proxy::is_active(paths);
+    SignedIn::Leased { account: held.account, token: digest_of(&access), proxied }
+}
+
+/// Whether `harness` (its name on this node) holds a leased grant of the
+/// hub's now ([`SignedIn::Leased`]): a grant held whose sign-in in its home
+/// has no refresh token. Its process cannot renew it, so a sign-in the
+/// harness wrote of its own is never kept over it (B126 P2-2). Read under
+/// [`with_write_lock`] by whoever acts on it, so no grant lands between.
+pub(crate) fn holds_leased_grant(paths: &Paths, harness: &str) -> bool {
+    sign_in_file(harness).is_some_and(|file| matches!(held_sign_in(paths, harness, &file), SignedIn::Leased { .. }))
+}
+
+/// The digest [`SignedIn::Leased`] names an access token by: the same the
+/// hub reads a [`TurnGrant`] by ([`TurnGrant::token_digest_of`]).
+fn digest_of(access: &str) -> String {
+    TurnGrant::token_digest_of(access)
+}
+
+/// What a process started on `signed_in` says it runs on: a lease of a
+/// grant broker's alone (an account and its token's digest, never the
+/// token). None for a sign-in of the node's own, one the process renews,
+/// or one the hub keeps (Claude Code's).
+fn turn_grant_of(signed_in: &SignedIn) -> Option<TurnGrant> {
+    match signed_in {
+        SignedIn::Leased { account, token, .. } if is_leased_account(account) => Some(TurnGrant { account: account.clone(), token_digest: token.clone(), auth_rejected: false }),
+        _ => None,
+    }
+}
+
+/// Binds the sign-in a thread's harness process runs on as its run is
+/// prepared (`crate::node::Shared`'s `before_run`), and says the leased
+/// grant it is: what every turn of that process is blamed on.
+///
+/// `before_run` fires strictly as the engine spawns the process (a warm
+/// process takes later turns through its steer mailbox, and what it read
+/// at its start is said by [`active_turn_grant`]), so this binds afresh,
+/// unconditionally, from what is on disk at that moment for the run's
+/// `mode`: whatever was noted before belongs to a process that is gone.
+/// Read under the node's writing lock, so it never tears against a grant
+/// being written ([`apply`]), and noted ([`started_on`]). One that reads it
+/// only in its setup (Antigravity's, on its own account) is marked starting
+/// until it is through ([`STARTING`]): another sign-in written meanwhile
+/// leaves what it read not known ([`drop_drifted`]). Through the gateway
+/// it reads no sign-in of the hub's (its mode home has none, B126), so
+/// nothing written can move it. `journal` is where the thread's run journal
+/// stood as it was bound: only a `sessionStarted` written after it settles
+/// the process ([`settle_run_grant`]), never one its last process wrote.
+pub fn bind_run_grant(paths: &Paths, settings: &Settings, chat: &str, harness: &str, mode: RunAuth, journal: JournalAt) -> Option<TurnGrant> {
+    let file = sign_in_file(harness)?;
+    // Read, noted, and its start marked under the writing lock: a grant
+    // written from now on finds the process starting ([`drop_drifted`]).
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = signed_in(paths, settings, harness, &file, mode);
+    let grant = turn_grant_of(&now);
+    started_on(chat, now);
+    let name = name_of(settings, harness);
+    match paths.harness_home(&name) {
+        Ok(home) if mode == RunAuth::Account && reads_sign_in_while_starting(harness) => {
+            STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat.to_owned(), Starting { harness: name, home, bound_at: journal });
+        }
+        _ => {
+            STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+        }
+    }
+    grant
+}
+
+/// Whether `harness`'s process reads its sign-in only well after it is
+/// spawned: Antigravity's `agy_acp_server` reads `acp_token.json` in its
+/// ACP handshake, some 4 to 6 seconds on (unpacking itself, `initialize`,
+/// `authenticate`), from the home every thread of it on this node shares.
+pub(crate) fn reads_sign_in_while_starting(harness: &str) -> bool {
+    pill_proto::api::harness_id(harness) == "antigravity"
+}
+
+/// The threads whose harness process is starting: bound as it was spawned
+/// ([`bind_run_grant`]) and not through its setup yet
+/// ([`settle_run_grant`]), by the engine's id for the thread. Only a
+/// harness that reads its sign-in in its setup
+/// ([`reads_sign_in_while_starting`]).
+///
+/// Until it is through, the process may read whatever is written to its
+/// home meanwhile: another thread's turn handed a newer lease, say. Where
+/// that is another sign-in than the one it was bound to, which one it read
+/// is not known: it is noted as such ([`drop_drifted`],
+/// [`SignedIn::Unknown`]), so no turn of it is said to run on a lease it
+/// may not hold, and its next turn ends it ([`stale_process`]), whatever is
+/// held then, for one that reads the sign-in held then.
+static STARTING: Mutex<BTreeMap<String, Starting>> = Mutex::new(BTreeMap::new());
+
+/// What a starting process reads its sign-in from ([`STARTING`]).
+#[derive(Clone, Debug)]
+struct Starting {
+    /// The harness's name on this node, as its grants are written.
+    harness: String,
+    /// Its home, the sign-in file in which it reads.
+    home: PathBuf,
+    /// Where the thread's run journal stood as it was bound: what it wrote
+    /// up to there is its last process's ([`settle_run_grant`]).
+    bound_at: JournalAt,
+}
+
+/// Where an event stands in a thread's run journal, as its list reads it:
+/// the journal's era (`MergeState::journal_era`, one more each time the
+/// journal is read again from its start, its events numbered from one
+/// again) and the event's number in it. Ordered by era, then number, so an
+/// event of a journal begun again is after every one of the journal before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JournalAt {
+    pub era: u64,
+    pub seq: u64,
+}
+
+/// A thread's harness process is through its setup (the engine's run said
+/// its session started, in the event at `at` of its journal): it has read
+/// its sign-in, and what it was bound to as it started stands, whatever is
+/// written from now on. Says whether it was starting.
+///
+/// Only an event written after the process was bound ([`bind_run_grant`])
+/// settles it: one its last process wrote, read late (the list behind the
+/// journal as the next process is spawned), says nothing of this one, and
+/// leaves it starting. One of a journal begun again since is after it,
+/// whatever its number, so a journal begun again never leaves a process
+/// starting for good.
+pub fn settle_run_grant(chat: &str, at: JournalAt) -> bool {
+    let mut starting = STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match starting.get(chat) {
+        Some(of) if at > of.bound_at => starting.remove(chat).is_some(),
+        _ => false,
+    }
+}
+
+/// Under the node's writing lock, once `harness`'s files were written: each
+/// thread whose process of it is still starting, bound to another sign-in
+/// than the one its home holds now, is noted as started on what is not
+/// known ([`SignedIn::Unknown`]: no lease said for it, and its next turn
+/// ends it, whatever is held then), and no longer starting ([`STARTING`]).
+/// The same sign-in written again (the same lease at a newer version, a
+/// key the harness added) changes nothing; a thread whose processes ended
+/// meanwhile ([`forget_started`]) is left as it is.
+///
+/// Says each thread it noted so, with when: from then on none of that
+/// process's requests may be put on the account it was bound to
+/// (`crate::drive::note_drifted`).
+fn drop_drifted(paths: &Paths, settings: &Settings, harness: &str) -> Vec<Drift> {
+    let mut drifted = Vec::new();
+    let Ok(home) = paths.harness_home(harness) else { return drifted };
+    let starting: Vec<String> = STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, of)| of.harness == harness && of.home == home).map(|(chat, _)| chat.clone()).collect();
+    if starting.is_empty() {
+        return drifted;
+    }
+    let Some(file) = sign_in_file(harness) else { return drifted };
+    // Only a process on its own account is ever starting ([`bind_run_grant`]).
+    let now = signed_in(paths, settings, harness, &file, RunAuth::Account);
+    for chat in starting {
+        let unmark = {
+            let mut started = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match started.get_mut(&chat) {
+                Some(was) if *was == now => false,
+                // A newer token of the same account its proxy serves: the
+                // proxy sends the process's calls on with it whichever it
+                // read, so it is noted on it, and still starting.
+                Some(was) if same_proxied_account(was, &now) => {
+                    *was = now.clone();
+                    false
+                }
+                Some(was) => {
+                    tracing::warn!(chat = %chat, harness = %harness, was = %account_of(was), now = %account_of(&now), "another sign-in was written while the harness's process was starting: which one it read is not known, so its turns say no lease, and its next turn starts it again");
+                    *was = SignedIn::Unknown;
+                    drifted.push(Drift { chat: chat.clone(), at: crate::node::now_ms() });
+                    true
+                }
+                // Its processes ended meanwhile ([`forget_started`]): nothing
+                // is noted for it, nothing need be, and it is not starting.
+                None => true,
+            }
+        };
+        if unmark {
+            STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&chat);
+        }
+    }
+    drifted
+}
+
+/// The account a sign-in is of, for the log: never a token or its digest.
+fn account_of(signed_in: &SignedIn) -> &str {
+    match signed_in {
+        SignedIn::Own => "own",
+        SignedIn::Unknown => "unknown",
+        SignedIn::Renewable { account } | SignedIn::Leased { account, .. } => account,
+    }
+}
+
+/// The leased grant a thread's harness process was started on, as noted
+/// ([`bind_run_grant`], [`stale_process`]): what a turn of it opening now
+/// runs on. None where it runs on no lease, or nothing is noted.
+pub fn active_turn_grant(chat: &str) -> Option<TurnGrant> {
+    let leased = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).and_then(turn_grant_of);
+    leased.or_else(|| MINTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).cloned())
+}
+
+/// The key of the hub's grant each thread's next turn runs on, by the
+/// engine's id for the thread, for a harness that runs on a key the hub
+/// mints (Muse Code): noted before each turn ([`note_minted_grant`]), as
+/// Muse reads its `auth.json` again on every request, so a warm process
+/// runs each turn on the key on disk as it begins. What a refusal of it is
+/// reported against ([`rejects_key`]).
+static MINTED_ON: Mutex<BTreeMap<String, TurnGrant>> = Mutex::new(BTreeMap::new());
+
+/// Where Muse Code keeps its stored key, in its home.
+const MUSE_AUTH: &str = "xdg/config/muse/auth.json";
+
+/// Notes, as a turn of `chat` on `harness` is about to begin, the hub grant
+/// of a minted key it runs on (Muse Code's): the grant's account and the
+/// digest of the key on disk, never the key. None, and nothing noted, where
+/// it runs on no such grant (another harness, the gateway, or a sign-in of
+/// the node's own).
+pub fn note_minted_grant(paths: &Paths, settings: &Settings, chat: &str, harness: &str, mode: RunAuth) -> Option<TurnGrant> {
+    let grant = minted_grant(paths, settings, harness, mode);
+    let mut noted = MINTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &grant {
+        Some(grant) => noted.insert(chat.to_owned(), grant.clone()),
+        None => noted.remove(chat),
+    };
+    grant
+}
+
+fn minted_grant(paths: &Paths, settings: &Settings, harness: &str, mode: RunAuth) -> Option<TurnGrant> {
+    let id = pill_proto::api::harness_id(harness);
+    if id != "muse" || mode != RunAuth::Account {
+        return None;
+    }
+    // By its id, as the grant was written ([`apply`]): whatever the turn's
+    // row calls it (`Muse Code`), the settings' own name for it, else `muse`.
+    let name = name_of(settings, &id);
+    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let held = read_held(paths, &name).ok().flatten().filter(|held| !held.account.trim().is_empty())?;
+    let text = std::fs::read_to_string(paths.harness_home(&name).ok()?.join(MUSE_AUTH)).ok()?;
+    let key = muse_key_of(&text)?;
+    Some(TurnGrant { account: held.account, token_digest: digest_of(&key), auth_rejected: false })
+}
+
+/// The stored key a Muse `auth.json` holds (`providers.meta.api_key`).
+pub fn muse_key_of(text: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    value.pointer("/providers/meta/api_key").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned)
+}
+
+/// What Muse Code's turn ends with when its provider refused the key it
+/// ran on (its `authRequired` error, as the engine words it).
+const MUSE_AUTH_REQUIRED: &str = "Muse Code isn't signed in.";
+
+/// Whether a turn that ran on `grant` and ended with `error` was refused
+/// the hub's minted key (Muse Code's `authRequired`): the hub mints a new
+/// one. Never for a lease (pill-router's), whose refusals the hub reads
+/// by its own words, nor with no grant.
+pub fn rejects_key(grant: Option<&TurnGrant>, error: Option<&str>) -> bool {
+    grant.is_some_and(|grant| !is_leased_account(&grant.account)) && error.is_some_and(|error| error.trim_start().starts_with(MUSE_AUTH_REQUIRED))
+}
+
+/// The sign-in each thread's harness process was started on, by the
+/// engine's id for the thread.
+///
+/// Noted as the process starts ([`bind_run_grant`], from the run hook's
+/// `before_run`): the engine prepares a thread's run only when it spawns
+/// the harness's process, and a later turn of a process still up reaches
+/// it through its steer mailbox, with no `before_run`. So what is noted
+/// here is what the live process read at its start, whatever was written
+/// to disk since; a process ended for a newer one is forgotten
+/// ([`forget_started`]) and noted again as the next one spawns.
+static STARTED_ON: Mutex<BTreeMap<String, SignedIn>> = Mutex::new(BTreeMap::new());
+
+/// What [`stale_process`] says of a thread's harness process before its turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stale {
+    /// Started on the sign-in held now (or nothing to end it for): kept.
+    Kept,
+    /// To be ended, so the next run starts one that reads the sign-in held
+    /// now; once it is, note it ([`started_on`]).
+    End(SignedIn),
+    /// Started on another sign-in, but busy (background work or subagents
+    /// still running, or a turn it began by itself): ending it would end that
+    /// work, so it is kept, and nothing is noted. The next turn looks again;
+    /// meanwhile a call refused a sign-in retires it at once (the harness
+    /// fails the turn fast), and the hub runs that turn once more on a fresh
+    /// process.
+    Busy(SignedIn),
+}
+
+/// Whether a thread's harness process must be ended before its turn so the
+/// one that runs it reads the sign-in held now: Antigravity's, Claude
+/// Code's and OpenCode's. Each reads its sign-in once, when its process starts, and keeps it
+/// in memory for as long as the process lives. A grant with no refresh token
+/// (a lease of pill-router's; every Claude Code grant, the hub keeping its
+/// refresh token) cannot be renewed by the process, so once it lapses every
+/// call is refused (Claude Code retries a 401 ten times, about three and a
+/// half minutes, before it gives up). So a thread whose process was started
+/// on another access token (another account, a token renewed, a lease given
+/// way to a sign-in of the hub's or of the node's), or, holding a leased
+/// one, with nothing noted of what it started on (its first turn since the
+/// node started), or started on what is not known ([`SignedIn::Unknown`]),
+/// has it ended; the next run starts a new one, which resumes the
+/// thread's session. The same token again (a lease reused, at any version)
+/// never ends it, and neither does a sign-in the process renews by itself
+/// (the node's own Claude Code login, which the CLI refreshes).
+///
+/// Claude Code's process keeps its background work (shells, subagents) for
+/// as long as it lives, and so does Antigravity's `agy_acp_server` (its
+/// background commands and timers, P1-E), and OpenCode's server its
+/// subagents: one that `busy` says holds any is
+/// never ended here ([`Stale::Busy`]), and is looked at again at its next
+/// turn. Ending it would orphan that work and wedge the session for good.
+/// `busy` is asked only when there is something to end.
+///
+/// A process started in another mode than the turn's (`mode`: its own
+/// account, or through the gateway) is ended too, for every harness that
+/// has an account of its own (Antigravity, Claude Code, Codex...): its
+/// variables and the settings it read at its start are the other mode's.
+/// A busy one of any harness is kept ([`Stale::Busy`]) and looked at again
+/// at its next turn. A mode not known (no process started since the node
+/// did) ends nothing.
+pub fn stale_process(paths: &Paths, settings: &Settings, chat: &str, harness: &str, mode: RunAuth, busy: impl FnOnce() -> bool) -> Stale {
+    let file = sign_in_file(harness);
+    let now = file.as_ref().map_or(SignedIn::Own, |file| signed_in(paths, settings, harness, file, mode));
+    let switched = started_mode_of(chat).is_some_and(|was| was != mode) && has_account(settings, harness);
+    if switched {
+        // Any harness's busy process is kept: a turn or a call of its runs
+        // in it, which ending it would cut (Codex's, Muse's too, though they
+        // keep no background work between turns).
+        if busy() {
+            tracing::info!(chat, harness, mode = mode.as_str(), "the thread's process was started in the other mode but is busy: kept, and looked at again at its next turn");
+            return Stale::Busy(now);
+        }
+        tracing::info!(chat, harness, mode = mode.as_str(), "the thread's process was started in the other mode: it is ended for one that runs in this turn's");
+        return Stale::End(now);
+    }
+    if file.is_none() {
+        return Stale::Kept;
+    }
+    let mut started = STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match restart_for(started.get(chat), &now) {
+        None => {
+            // Kept, or nothing noted and nothing to end it for: noted as it is now.
+            started.insert(chat.to_owned(), now);
+            Stale::Kept
+        }
+        Some(now) if keeps_background(harness) && busy() => Stale::Busy(now),
+        Some(now) => Stale::End(now),
+    }
+}
+
+/// [`stale_process`] as a turn the hub asked for is about to begin.
+/// `running_again`: the same turn, asked for again while it runs (a hub
+/// that looked again after a reconnect sent it once more). Its process is
+/// never ended under it and what it was started on stays noted as it is,
+/// so the turn's end still says the grant it really ran on: kept, and
+/// nothing looked at.
+pub fn before_turn(paths: &Paths, settings: &Settings, chat: &str, harness: &str, mode: RunAuth, running_again: bool, busy: impl FnOnce() -> bool) -> Stale {
+    if running_again {
+        return Stale::Kept;
+    }
+    stale_process(paths, settings, chat, harness, mode, busy)
+}
+
+/// Whether the thread's Antigravity process was started on a leased token
+/// that the folder's Cloud Code proxy no longer takes
+/// ([`antigravity_ccpa_proxy::accepts_digest`]): neither the lease held now
+/// nor a drain still lasting has it (taken back, its drain lapsed or let
+/// go, an earlier stint of an account leased again). Every call it makes is
+/// refused `410` at once, so the background work it holds can never run
+/// again: it is no reason to keep it for a turn. False for any other
+/// harness, a proxy not running, a process not started on a lease (its own
+/// sign-in, one it renews, one not known, or nothing noted), or a token
+/// still taken.
+pub fn dead_proxied_lease(paths: &Paths, chat: &str, harness: &str) -> bool {
+    if !is_antigravity(harness) || !antigravity_ccpa_proxy::is_active(paths) {
+        return false;
+    }
+    // Read out first: the proxy's lease is never locked under STARTED_ON.
+    let token = match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
+        Some(SignedIn::Leased { account, token, .. }) if is_leased_account(account) => token.clone(),
+        _ => return false,
+    };
+    !antigravity_ccpa_proxy::accepts_digest(paths, &token)
+}
+
+/// What [`before_turn`]'s `busy` says of a thread's process: a turn still
+/// running in it, or background work it holds. Not that work where its
+/// lease is dead ([`dead_proxied_lease`]): every call of it is refused, so
+/// only a turn still running keeps it.
+pub fn busy_for_turn(dead_lease: bool, holds_work: impl FnOnce() -> bool, turn_running: impl FnOnce() -> bool) -> bool {
+    if dead_lease { turn_running() } else { holds_work() || turn_running() }
+}
+
+/// Whether `harness`'s settings give it an account of its own: only such a
+/// harness runs in either mode.
+fn has_account(settings: &Settings, harness: &str) -> bool {
+    let id = pill_proto::api::harness_id(harness);
+    settings.harnesses.iter().any(|table| pill_proto::api::harness_id(&table.harness) == id && table.account.is_some())
+}
+
+/// Whether ending `harness`'s process ends background work it holds: Claude
+/// Code's shells and subagents live in its process, and Antigravity's
+/// background commands and timers live in `agy_acp_server` (P1-E: ending it
+/// mid-task left the session waiting on a task that never ends). OpenCode's
+/// subagents live in its server. A busy one of any of them is kept for a new
+/// grant until it is idle.
+fn keeps_background(harness: &str) -> bool {
+    matches!(pill_proto::api::harness_id(harness).as_str(), "claude-code" | "antigravity" | "opencode")
+}
+
+/// Whether a grant for `granted`, renewed or taken back as it arrives, has
+/// the node look again at once at a parked process of a thread on `harness`
+/// ([`stale_process`] on the thread's own line), not only at its next turn.
+/// Only for the same harness, and only Claude Code's: a parked process with
+/// a lapsed token is refused on every call it makes meanwhile (a wake when
+/// its background work ends among them), and `busy` keeps one that holds
+/// any background work. Antigravity runs on a lease per turn, so its
+/// process is looked at only before a turn ([`before_turn`], where a busy
+/// one is kept too), never swept between turns by a grant.
+pub fn renewal_looks_at(settings: &Settings, granted: &str, harness: &str) -> bool {
+    pill_proto::api::harness_id(harness) == "claude-code" && name_of(settings, granted) == name_of(settings, harness)
+}
+
+/// What a look at a thread's parked process came to after its harness's
+/// sign-in was renewed or taken back ([`restart_parked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parked {
+    /// No process left: its next run starts one afresh anyway.
+    Gone,
+    /// Started on the sign-in held now (or nothing to end it for): kept.
+    Kept,
+    /// Started on an earlier sign-in and idle: ended, and noted on the one
+    /// held now. Says whether a process was there to end.
+    Ended(bool),
+    /// Started on an earlier sign-in but busy: kept, and not noted, so the
+    /// thread's next turn looks again.
+    Busy,
+    /// Could not be ended: not noted, so the thread's next turn tries again.
+    NotEnded(String),
+}
+
+/// A thread's parked harness process after its sign-in was renewed or
+/// taken back, between turns: ended where it was started on the one
+/// before, as before a turn ([`stale_process`]), so the next run starts
+/// one that reads the sign-in held now. `has_process` and `busy` are asked
+/// of the engine as it is now, and `end` ends its processes. One that
+/// holds background work or subagents, or runs a turn, is kept: they would
+/// die with it.
+///
+/// `mode`: the mode the thread's turns run in now, as its row keeps it.
+#[allow(clippy::too_many_arguments)]
+pub async fn restart_parked<F>(
+    paths: &Paths,
+    settings: &Settings,
+    chat: &str,
+    harness: &str,
+    mode: RunAuth,
+    has_process: impl FnOnce() -> bool,
+    busy: impl FnOnce() -> bool,
+    end: impl FnOnce() -> F,
+) -> Parked
+where
+    F: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    // Ended meanwhile (stopped, archived, reaped, or a turn failed).
+    if !has_process() {
+        return Parked::Gone;
+    }
+    match stale_process(paths, settings, chat, harness, mode, busy) {
+        Stale::Kept => Parked::Kept,
+        Stale::Busy(_) => Parked::Busy,
+        Stale::End(signed_in) => match end().await {
+            Ok(ended) => {
+                started_on(chat, signed_in);
+                STARTED_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+                Parked::Ended(ended)
+            }
+            Err(err) => Parked::NotEnded(format!("{err:#}")),
+        },
+    }
+}
+
+/// The engine's ids of the threads whose harness process was started on a
+/// sign-in noted here: the ones a renewed grant may have made stale.
+pub fn started_chats() -> Vec<String> {
+    STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
+}
+
+/// Notes the sign-in a thread's harness process runs on from now.
+pub fn started_on(chat: &str, signed_in: SignedIn) {
+    STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat.to_owned(), signed_in);
+}
+
+/// A thread's processes ended (it was stopped for good, archived or
+/// removed, or begins afresh): what they were started on is forgotten, and
+/// none of them is starting any longer.
+pub fn forget_started(chat: &str) {
+    STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+    STARTED_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+    STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+}
+
+/// The mode each thread's harness process was started in, by the engine's
+/// id for the thread: noted as it starts (`crate::node::Shared`'s
+/// `before_run`), beside [`STARTED_ON`], and forgotten with it.
+static STARTED_MODE: Mutex<BTreeMap<String, RunAuth>> = Mutex::new(BTreeMap::new());
+
+/// Notes the mode a thread's harness process is started in.
+pub fn started_mode(chat: &str, mode: RunAuth) {
+    STARTED_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat.to_owned(), mode);
+}
+
+/// The mode a thread's harness process was started in, where noted.
+pub fn started_mode_of(chat: &str) -> Option<RunAuth> {
+    STARTED_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).copied()
+}
+
+/// Whether `chat`'s harness process, as noted, started on what is not
+/// known: another sign-in was written while it started ([`drop_drifted`]).
+/// A process is never bound so ([`bind_run_grant`] notes what is on disk),
+/// so after a bind this says it drifted since: what `before_run` looks at
+/// once it has noted the run, for a drift said before the run's note was
+/// there to be put on no account (`crate::node::Shared`'s `note_bound_run`).
+pub(crate) fn started_unknown(chat: &str) -> bool {
+    matches!(STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat), Some(SignedIn::Unknown))
+}
+
+#[cfg(test)]
+pub(crate) fn is_starting(chat: &str) -> bool {
+    STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(chat)
+}
+
+#[cfg(test)]
+fn started_count(chat: &str) -> usize {
+    STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(chat) as usize
+}
+
+#[cfg(test)]
+fn started_as(chat: &str) -> Option<SignedIn> {
+    STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat).cloned()
+}
+
+/// What [`stale_process`] decides, from what the thread's process was
+/// started on (`None` where nothing is noted, apart from
+/// [`SignedIn::Unknown`], noted for what is not known) and the sign-in held
+/// now.
+fn restart_for(started: Option<&SignedIn>, now: &SignedIn) -> Option<SignedIn> {
+    match started {
+        // Started on what it may not hold (another sign-in written while it
+        // started, [`drop_drifted`]): ended, whatever is held now, so the
+        // next one reads it.
+        Some(SignedIn::Unknown) => Some(now.clone()),
+        Some(was) if was == now => None,
+        // A newer token of the same account Antigravity's proxy serves:
+        // kept, its calls sent on with it.
+        Some(was) if same_proxied_account(was, now) => None,
+        Some(_) => Some(now.clone()),
+        // Nothing noted: ended where a leased token is to be read (ending a
+        // thread with no process is nothing); a sign-in it renews itself,
+        // or none, changes nothing.
+        None if matches!(now, SignedIn::Leased { .. }) => Some(now.clone()),
+        None => None,
+    }
+}
+
+/// Whether `was` and `now` are both leases of one account that
+/// Antigravity's proxy serves ([`SignedIn::Leased`]'s `proxied`), whatever
+/// their tokens.
+fn same_proxied_account(was: &SignedIn, now: &SignedIn) -> bool {
+    matches!((was, now), (SignedIn::Leased { account: a, proxied: true, .. }, SignedIn::Leased { account: b, proxied: true, .. }) if a == b)
+}
+
+/// OpenCode's own account, as the hub grants it.
+///
+/// OpenCode keeps its sign-ins in its own store, which only OpenCode may
+/// write: the node never opens it. The hub's grant leaves the sign-in in a
+/// staging file in OpenCode's home ([`STAGING`], 0600); the node hands it
+/// to OpenCode through OpenCode's own server, started for that alone on
+/// the loopback address at a free port (`opencode serve`), behind a fresh
+/// password that only its environment carries (never its arguments, which
+/// anyone on the machine may read). Only OpenCode 2 is ever started for it,
+/// and only one that answers as OpenCode 2 is sent anything: OpenCode 1's
+/// server passes what it does not know on to opencode.ai. Each credential
+/// the node hands over is named [`PREFIX`]…: handing over a new one takes
+/// back every other of Pill's, and a grant taken back takes back them all.
+/// OpenCode's own sign-ins, of any other name, are never touched. The
+/// server is ended, and waited on, however the hand-over ends.
+///
+/// What was handed over is noted by a digest of the staging file (never
+/// the token): the same grant again starts nothing, and one not handed
+/// over yet (OpenCode not installed when it came, or its server failing)
+/// is at the next grant or turn.
+pub(crate) mod opencode {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use base64::Engine as _;
+    use pill_proto::wire::Settings;
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Map, Value, json};
+    use sha2::{Digest, Sha256};
+    use zeron_harness::opencode::{OPENCODE_2_INSTALL, is_opencode_1};
+
+    use crate::harness_tools::Paths;
+
+    /// Where the hub's grant leaves OpenCode's sign-in, in its home.
+    pub(crate) const STAGING: &str = "{home}/xdg/state/pill-opencode-grant.json";
+    /// What the id of every credential the node hands OpenCode starts with.
+    pub(crate) const PREFIX: &str = "cred_pill_hub_";
+    /// The folder in the grants' folder what was handed over is noted in.
+    const SYNCED: &str = "opencode-synced";
+    /// OpenCode's folders in its home: its store is in `xdg/data/opencode`.
+    const DIRS: [&str; 4] = ["xdg/config/opencode", "xdg/data/opencode", "xdg/state", "xdg/cache"];
+    /// A config root of the hand-over's own, in OpenCode's home: the one its
+    /// runs read names Pill's MCP servers (which `opencode serve` would start)
+    /// and, through the gateway, the turn's model by variables it is not given.
+    const CLEAN: &str = "xdg/state/pill-opencode-sync";
+    const CLEAN_CONFIG: &str = "{\"$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\"}\n";
+    /// How long OpenCode has to say its version.
+    const VERSION_WITHIN: Duration = Duration::from_secs(10);
+    /// How long OpenCode's server has to answer once started.
+    const READY_WITHIN: Duration = Duration::from_secs(15);
+    const POLL: Duration = Duration::from_millis(100);
+    /// How long one call to it may take.
+    const CALL_WITHIN: Duration = Duration::from_secs(10);
+    /// How long it has to end once asked to, before it is killed (its
+    /// group's end, Unix alone).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    const STOP_WITHIN: Duration = Duration::from_secs(3);
+    /// How long a turn's hand-over waits before its one more try.
+    const RETRY_AFTER: Duration = Duration::from_millis(250);
+    /// How long what its server said on its error output is waited for.
+    const SAID_WITHIN: Duration = Duration::from_secs(1);
+    /// The most of an answer read.
+    const MOST: usize = 4 << 20;
+    /// How long a credential with no expiry of its own is said to last.
+    const LIFE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+    const NOT_INSTALLED: &str = "OpenCode isn't installed on this machine, so the account Pill signed it in to can't be handed to it. Install it under Settings → Harnesses, then try again.";
+
+    /// One hand-over at a time, so what is noted is always what OpenCode holds.
+    static SYNCING: Mutex<()> = Mutex::new(());
+    /// The hand-overs started off a grant's thread ([`sync_in_background`]).
+    static PENDING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+    /// The background hand-overs running, by the node's folder and harness:
+    /// whether another was asked for meanwhile (run once more as it ends).
+    static RUNNING: Mutex<BTreeMap<(PathBuf, String), bool>> = Mutex::new(BTreeMap::new());
+
+    #[cfg(test)]
+    thread_local! {
+        /// [`READY_WITHIN`] and [`STOP_WITHIN`] for a test's own thread.
+        static TIMEOUTS: std::cell::Cell<Option<(Duration, Duration)>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(test)]
+    fn timeouts() -> Option<(Duration, Duration)> {
+        TIMEOUTS.with(std::cell::Cell::get)
+    }
+
+    #[cfg(not(test))]
+    fn timeouts() -> Option<(Duration, Duration)> {
+        None
+    }
+
+    fn ready_within() -> Duration {
+        timeouts().map_or(READY_WITHIN, |(ready, _)| ready)
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn stop_within() -> Duration {
+        timeouts().map_or(STOP_WITHIN, |(_, stop)| stop)
+    }
+
+    /// Runs `f` on this thread with OpenCode's server given `ready` to answer
+    /// and `stop` to end: a test's timeouts, so it never waits 15 s.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_timeouts<T>(ready: Duration, stop: Duration, f: impl FnOnce() -> T) -> T {
+        TIMEOUTS.with(|cell| cell.set(Some((ready, stop))));
+        let out = f();
+        TIMEOUTS.with(|cell| cell.set(None));
+        out
+    }
+
+    /// Whether `harness` is OpenCode.
+    pub(crate) fn is_opencode(harness: &str) -> bool {
+        pill_proto::api::harness_id(harness) == "opencode"
+    }
+
+    /// What was last handed to OpenCode.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Synced {
+        /// The credential's id.
+        id: String,
+        /// A digest of the staging file it was read from.
+        digest: String,
+    }
+
+    /// The staging file, as the hub writes it. Never printed: it holds the token.
+    #[derive(Deserialize)]
+    struct Staged {
+        schema_version: u64,
+        id: String,
+        #[serde(default, rename = "integrationID")]
+        integration_id: Option<String>,
+        #[serde(default, rename = "methodID")]
+        method_id: Option<String>,
+        access: String,
+        #[serde(default)]
+        expires: Option<u64>,
+        #[serde(default)]
+        server: Option<String>,
+        #[serde(default, rename = "orgID")]
+        org_id: Option<String>,
+        #[serde(default, rename = "orgName")]
+        org_name: Option<String>,
+    }
+
+    /// Why a hand-over through OpenCode's server failed, and whether one
+    /// more try may go otherwise (it ended as it started, a call failed, a
+    /// 5xx): never for what would fail the same again.
+    #[derive(Debug)]
+    struct Failure {
+        why: String,
+        transient: bool,
+    }
+
+    impl Failure {
+        fn hard(why: impl Into<String>) -> Failure {
+            Failure { why: why.into(), transient: false }
+        }
+
+        fn transient(why: impl Into<String>) -> Failure {
+            Failure { why: why.into(), transient: true }
+        }
+
+        /// For an answer of `status` that is not a 2xx.
+        fn of_status(status: u16, why: String) -> Failure {
+            Failure { why, transient: status >= 500 }
+        }
+    }
+
+    fn staging_path(paths: &Paths, harness: &str) -> Result<PathBuf, String> {
+        let path = paths.write_target(harness, STAGING)?;
+        paths.inside(&path)?;
+        Ok(path)
+    }
+
+    fn read_staging(paths: &Paths, harness: &str) -> Result<Option<String>, String> {
+        let path = staging_path(paths, harness)?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+
+    /// Takes the staging file away: a grant taken back.
+    pub(crate) fn remove_staging(paths: &Paths, harness: &str) -> Result<(), String> {
+        let path = staging_path(paths, harness)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+
+    fn synced_path(paths: &Paths, harness: &str) -> Result<PathBuf, String> {
+        paths.harness_home(harness)?;
+        Ok(super::grants_dir(paths).join(SYNCED).join(format!("{harness}.json")))
+    }
+
+    fn read_synced(paths: &Paths, harness: &str) -> Option<Synced> {
+        let text = std::fs::read_to_string(synced_path(paths, harness).ok()?).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn note_synced(paths: &Paths, harness: &str, synced: &Synced) -> Result<(), String> {
+        let at = synced_path(paths, harness)?;
+        let body = format!("{:#}\n", serde_json::to_value(synced).map_err(|err| err.to_string())?);
+        super::write_private(paths, &super::grants_dir(paths), &at, &body).map(|_| ())
+    }
+
+    fn forget_synced(paths: &Paths, harness: &str) {
+        if let Ok(at) = synced_path(paths, harness) {
+            let _ = std::fs::remove_file(at);
+        }
+    }
+
+    /// [`forget_synced`], saying why where the note could not be let go.
+    fn forget_synced_strictly(paths: &Paths, harness: &str) -> Result<(), String> {
+        let at = synced_path(paths, harness)?;
+        match std::fs::remove_file(&at) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("{}: {err}", at.display())),
+        }
+    }
+
+    /// The harnesses noted as having handed OpenCode a credential of
+    /// Pill's (`grants/opencode-synced/<harness>.json`), by the names they
+    /// were noted under; none where the folder is not there, and why where
+    /// it cannot be read.
+    pub(crate) fn synced_harnesses(paths: &Paths) -> Result<Vec<String>, String> {
+        let dir = super::grants_dir(paths).join(SYNCED);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(format!("{}: {err}", dir.display())),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+            let name = entry.file_name();
+            if let Some(harness) = name.to_str().and_then(|name| name.strip_suffix(".json")).filter(|harness| !harness.is_empty() && !harness.starts_with('.')) {
+                names.push(harness.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Takes back from OpenCode every credential of Pill's it holds, for a
+    /// sandbox going to sleep ([`super::fence_sandbox_sleep`]): as [`sync`]
+    /// does with `take_back`, but never said done while one may be left.
+    /// Fails where its server fails (never tried twice), where its note
+    /// cannot be let go, or where OpenCode 2 cannot be started while it is
+    /// noted as handed one (OpenCode's store there): only an OpenCode 2 is
+    /// ever handed one, so with none noted and none to start, none was.
+    pub(crate) fn take_back_for_sleep(paths: &Paths, settings: &Settings, harness: &str) -> Result<(), String> {
+        let _one = SYNCING.lock().unwrap_or_else(PoisonError::into_inner);
+        let noted = match synced_path(paths, harness)?.symlink_metadata() {
+            Ok(_) => true,
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        };
+        // Nothing of OpenCode's store here: nothing to take back.
+        if !paths.harness_home(harness)?.join("xdg/data/opencode").is_dir() {
+            return forget_synced_strictly(paths, harness);
+        }
+        let exe = match opencode_2(settings, harness) {
+            Ok(exe) => exe,
+            Err(why) if noted => return Err(why),
+            Err(why) => {
+                tracing::info!(harness = %harness, "nothing is noted as handed to OpenCode, and it cannot be started: nothing taken back from it: {why}");
+                return Ok(());
+            }
+        };
+        // Never tried twice: the hub's wait for the sleep's answer
+        // (`REVOKE_WITHIN`) counts one server alone, and one that fails
+        // keeps its note for the next.
+        let taken_back = serve(paths, harness, &exe, false, Server::take_back_all)?;
+        forget_synced_strictly(paths, harness)?;
+        tracing::info!(harness = %harness, taken_back, "the sandbox goes to sleep: Pill's grants were taken back from OpenCode");
+        Ok(())
+    }
+
+    fn digest_of(text: &str) -> String {
+        Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// An id that is safe in a path of OpenCode's API as it is.
+    fn plain_id(id: &str) -> bool {
+        !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
+    fn staged_of(text: &str) -> Result<Staged, String> {
+        // Where it is not read, only where: serde's words may quote it.
+        let staged: Staged = serde_json::from_str(text).map_err(|err| format!("OpenCode's grant could not be read (line {}, column {})", err.line(), err.column()))?;
+        if staged.schema_version != 1 {
+            return Err(format!("OpenCode's grant is of a version this node does not read ({})", staged.schema_version));
+        }
+        if !staged.id.starts_with(PREFIX) || !plain_id(&staged.id) {
+            return Err("OpenCode's grant names a credential this node does not hand over".into());
+        }
+        if staged.integration_id.as_deref().is_some_and(|id| id != "opencode") {
+            return Err("OpenCode's grant is for another integration than OpenCode's own".into());
+        }
+        if staged.access.trim().is_empty() {
+            return Err("OpenCode's grant holds no token".into());
+        }
+        Ok(staged)
+    }
+
+    /// The credential OpenCode is handed: `POST /api/credential`'s body. Its
+    /// refresh token is the hub's alone, so empty.
+    fn credential_body(staged: &Staged, now_ms: u64) -> Value {
+        let mut metadata = Map::new();
+        for (key, value) in [("server", &staged.server), ("orgID", &staged.org_id), ("orgName", &staged.org_name)] {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+                metadata.insert(key.to_owned(), json!(value));
+            }
+        }
+        let method = staged.method_id.as_deref().map(str::trim).filter(|method| !method.is_empty()).unwrap_or("device");
+        let expires = staged.expires.filter(|at| *at > 0).unwrap_or(now_ms.saturating_add(LIFE_MS));
+        json!({
+            "id": staged.id,
+            "integrationID": "opencode",
+            "value": {
+                "type": "oauth",
+                "methodID": method,
+                "access": staged.access,
+                "refresh": "",
+                "expires": expires,
+                "metadata": metadata,
+            },
+            "activate": true,
+        })
+    }
+
+    /// OpenCode's command on this machine, as its settings find it.
+    fn command(settings: &Settings, harness: &str) -> Option<PathBuf> {
+        crate::settings::for_harness(settings, harness).and_then(|table| table.setup.as_ref()).and_then(crate::setup::find)
+    }
+
+    /// The version a line OpenCode printed names (`2.0.22`, `v1.18.21`,
+    /// `opencode 2.0.22`), if any.
+    pub(super) fn version_in(line: &str) -> Option<&str> {
+        line.split_whitespace().find(|word| word.trim_start_matches(['v', 'V']).starts_with(|c: char| c.is_ascii_digit()))
+    }
+
+    /// What `exe --version` says (its version alone), asked with every
+    /// harness's auto-update off and bounded; none where it says none.
+    fn version_of(exe: &Path) -> Option<String> {
+        let mut child = crate::process::with_spawn_lock(|| {
+            Command::new(exe).arg("--version").envs(crate::setup::PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        })
+        .ok()?;
+        let until = Instant::now() + VERSION_WITHIN;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let output = child.wait_with_output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout).lines().find_map(version_in).map(str::to_owned)
+    }
+
+    /// OpenCode's command, so long as it is OpenCode 2: anything else is
+    /// never started for a hand-over, saying why.
+    fn opencode_2(settings: &Settings, harness: &str) -> Result<PathBuf, String> {
+        let exe = command(settings, harness).ok_or_else(|| NOT_INSTALLED.to_owned())?;
+        match version_of(&exe) {
+            Some(version) if !is_opencode_1(&version) => Ok(exe),
+            Some(version) => Err(format!(
+                "OpenCode 2.x is required for the account Pill signed it in to, and {} is OpenCode {version}. Install 2.x with `{OPENCODE_2_INSTALL}`, then try again.",
+                exe.display()
+            )),
+            None => Err(format!("{} didn't say which OpenCode it is, so the account Pill signed it in to isn't handed to it", exe.display())),
+        }
+    }
+
+    /// Whether [`sync`] has anything to do for `harness`: a staging file not
+    /// handed over as it is, or one gone whose credential OpenCode may
+    /// still hold (noted as handed over).
+    fn wants_sync(paths: &Paths, harness: &str) -> bool {
+        match read_staging(paths, harness) {
+            Ok(Some(text)) => read_synced(paths, harness).is_none_or(|synced| synced.digest != digest_of(&text)),
+            Ok(None) => read_synced(paths, harness).is_some(),
+            Err(_) => true,
+        }
+    }
+
+    /// Hands OpenCode the grant its staging file holds, where it was not
+    /// handed over as it is; with none, takes back every credential of
+    /// Pill's it holds, where one was handed over (or `take_back`: a held
+    /// grant was just taken back, whatever is noted). `on_turn`: a turn on
+    /// OpenCode's account waits on it, so OpenCode missing (or not 2.x) is
+    /// an error, and a failure that may go otherwise is tried once more;
+    /// otherwise it is handed over at the next grant or turn.
+    pub(crate) fn sync(paths: &Paths, settings: &Settings, harness: &str, take_back: bool, on_turn: bool) -> Result<(), String> {
+        let _one = SYNCING.lock().unwrap_or_else(PoisonError::into_inner);
+        let staged_text = if take_back { None } else { read_staging(paths, harness)? };
+        match staged_text {
+            Some(text) => {
+                let digest = digest_of(&text);
+                if read_synced(paths, harness).is_some_and(|synced| synced.digest == digest) {
+                    return Ok(());
+                }
+                let staged = staged_of(&text)?;
+                let exe = match opencode_2(settings, harness) {
+                    Ok(exe) => exe,
+                    Err(why) if on_turn => return Err(why),
+                    Err(why) => {
+                        tracing::info!(harness = %harness, "OpenCode's grant is kept, and handed to it once it can be: {why}");
+                        return Ok(());
+                    }
+                };
+                // Noted as pending before anything is sent (its digest none
+                // yet, so it is handed over again at the next try): a hand-over
+                // that fails once OpenCode may hold the credential (its answer
+                // lost, the list after it failed) still leaves a note, so every
+                // take-back after it acts on it ([`take_back_for_sleep`]).
+                // Only once the server is up and said it is 2.x: one never
+                // sent anything leaves none.
+                let pending = Synced { id: staged.id.clone(), digest: String::new() };
+                let taken_back = serve(paths, harness, &exe, on_turn, |server| {
+                    note_synced(paths, harness, &pending).map_err(Failure::hard)?;
+                    server.hand_over(&staged)
+                })?;
+                note_synced(paths, harness, &Synced { id: staged.id.clone(), digest })?;
+                tracing::info!(harness = %harness, taken_back, "OpenCode's grant was handed to it");
+                Ok(())
+            }
+            None => {
+                if !take_back && read_synced(paths, harness).is_none() {
+                    return Ok(());
+                }
+                // Nothing of OpenCode's store here: nothing to take back.
+                if !paths.harness_home(harness)?.join("xdg/data/opencode").is_dir() {
+                    forget_synced(paths, harness);
+                    return Ok(());
+                }
+                let exe = match opencode_2(settings, harness) {
+                    Ok(exe) => exe,
+                    Err(why) => {
+                        tracing::info!(harness = %harness, "what Pill handed OpenCode is taken back once it can be: {why}");
+                        return Ok(());
+                    }
+                };
+                let taken_back = match serve(paths, harness, &exe, on_turn, Server::take_back_all) {
+                    Ok(taken_back) => taken_back,
+                    Err(why) => {
+                        // A take-back that failed with nothing noted (a grant
+                        // held whose hand-over left no note) is noted now, so
+                        // the next take-back, and the sandbox's sleep, try
+                        // again rather than take it as never handed over.
+                        if take_back
+                            && read_synced(paths, harness).is_none()
+                            && let Err(err) = note_synced(paths, harness, &Synced::default())
+                        {
+                            tracing::warn!(harness = %harness, "a failed take-back from OpenCode could not be noted: {err}");
+                        }
+                        return Err(why);
+                    }
+                };
+                forget_synced(paths, harness);
+                tracing::info!(harness = %harness, taken_back, "Pill's grants were taken back from OpenCode");
+                Ok(())
+            }
+        }
+    }
+
+    /// A grant taken back (`wrote`: a held one with it): taken back from
+    /// OpenCode now, before the frame that took it back is done. Nothing
+    /// held and nothing handed over: nothing started. A take-back that
+    /// fails keeps its note, so the next tries again.
+    pub(crate) fn take_back_now(paths: &Paths, settings: &Settings, harness: &str, wrote: bool) {
+        if !wrote && read_synced(paths, harness).is_none() {
+            return;
+        }
+        if let Err(why) = sync(paths, settings, harness, true, false) {
+            tracing::warn!(harness = %harness, "what Pill handed OpenCode was not taken back; it is tried again: {why}");
+        }
+    }
+
+    /// [`sync`] off the caller's thread, where it has anything to do: a
+    /// grant from the hub, whose frames behind it never wait on OpenCode.
+    /// One running for this node and harness already runs once more as it
+    /// ends, rather than another beside it.
+    pub(crate) fn sync_in_background(paths: &Paths, settings: &Settings, harness: &str) {
+        if !wants_sync(paths, harness) {
+            return;
+        }
+        let key = (paths.data.clone(), harness.to_owned());
+        {
+            let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(again) = running.get_mut(&key) {
+                *again = true;
+                return;
+            }
+            running.insert(key.clone(), false);
+        }
+        let (paths, settings, name, mine) = (paths.clone(), settings.clone(), harness.to_owned(), key.clone());
+        let spawned = std::thread::Builder::new().name("opencode-grant".into()).spawn(move || {
+            loop {
+                if let Err(why) = sync(&paths, &settings, &name, false, false) {
+                    tracing::warn!(harness = %name, "OpenCode's grant was not handed to it: {why}");
+                }
+                let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+                match running.get_mut(&mine) {
+                    Some(again) if *again => *again = false,
+                    _ => {
+                        running.remove(&mine);
+                        return;
+                    }
+                }
+            }
+        });
+        match spawned {
+            Ok(handle) => {
+                let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+                pending.retain(|handle| !handle.is_finished());
+                pending.push(handle);
+            }
+            Err(err) => {
+                RUNNING.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                tracing::warn!(harness = %harness, "OpenCode's grant was not handed to it: {err}");
+            }
+        }
+    }
+
+    /// Waits for every hand-over started off a grant's thread to end.
+    #[cfg(test)]
+    pub(crate) fn settle() {
+        loop {
+            let handles = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
+            if handles.is_empty() {
+                return;
+            }
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Runs `f` against OpenCode's server ([`with_server`]); `retry`: once
+    /// more, on a server of its own, where the first failed in a way that
+    /// may go otherwise.
+    fn serve<T>(paths: &Paths, harness: &str, exe: &Path, retry: bool, f: impl Fn(&Server) -> Result<T, Failure>) -> Result<T, String> {
+        match with_server(paths, harness, exe, &f) {
+            Ok(out) => Ok(out),
+            Err(failure) if retry && failure.transient => {
+                tracing::info!(harness = %harness, "OpenCode's server failed once; trying once more: {}", failure.why);
+                std::thread::sleep(RETRY_AFTER);
+                with_server(paths, harness, exe, &f).map_err(|failure| failure.why)
+            }
+            Err(failure) => Err(failure.why),
+        }
+    }
+
+    /// Runs `f` against OpenCode's server, started for it alone and ended
+    /// (and waited on) however it ends.
+    fn with_server<T>(paths: &Paths, harness: &str, exe: &Path, f: impl FnOnce(&Server) -> Result<T, Failure>) -> Result<T, Failure> {
+        let mut server = Server::start(paths, harness, exe)?;
+        server.ready()?;
+        f(&server)
+    }
+
+    /// `opencode serve`, on the loopback address, in OpenCode's home.
+    struct Server {
+        child: Child,
+        /// Its process group: it, and whatever it started.
+        group: i32,
+        port: u16,
+        /// `Authorization`'s value.
+        auth: String,
+        password: String,
+        /// The last of what it said on its error output, and what reads it.
+        said: Arc<Mutex<Vec<u8>>>,
+        reader: Option<std::thread::JoinHandle<()>>,
+    }
+
+    fn make_dir(paths: &Paths, dir: &Path) -> Result<(), String> {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        paths.inside(dir)?;
+        OsStorage.create_dir_all_private(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        paths.inside(dir)
+    }
+
+    fn free_port() -> Result<u16, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|err| format!("no free port for OpenCode's server: {err}"))?;
+        listener.local_addr().map(|address| address.port()).map_err(|err| format!("no free port for OpenCode's server: {err}"))
+    }
+
+    impl Server {
+        fn start(paths: &Paths, harness: &str, exe: &Path) -> Result<Server, Failure> {
+            // Its whole tree is ended with it: a process group, which only
+            // Unix has here (`process_group`, `killpg` in `end_group`). Not
+            // started where the process seam is not there, nor off Unix even
+            // once it is (Windows' job objects, W1d): this server is never
+            // held there until it is moved onto that seam.
+            pill_platform::require(pill_platform::Seam::Process, &pill_platform::process::capability()).map_err(|err| Failure::hard(format!("OpenCode's server is not started here: {err}")))?;
+            if !cfg!(unix) {
+                return Err(Failure::hard("OpenCode's server is not started here: its process tree is ended only as a Unix process group"));
+            }
+            let home = paths.harness_home(harness).map_err(Failure::hard)?;
+            for dir in DIRS {
+                make_dir(paths, &home.join(dir)).map_err(Failure::hard)?;
+            }
+            let clean = home.join(CLEAN);
+            make_dir(paths, &clean.join("opencode")).map_err(Failure::hard)?;
+            let config = clean.join("opencode/opencode.json");
+            super::write_private(paths, &home, &config, CLEAN_CONFIG).map_err(Failure::hard)?;
+            let port = free_port().map_err(Failure::transient)?;
+            let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+            let mut command = Command::new(exe);
+            command
+                .args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+                .current_dir(&clean)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            // Nothing of the node's own OpenCode, folders or model leaks in.
+            for (name, _) in std::env::vars_os() {
+                let said = name.to_string_lossy();
+                if said.starts_with("OPENCODE") || said.starts_with("XDG_") || said.starts_with("PILL_MODEL") {
+                    command.env_remove(&name);
+                }
+            }
+            // As the harness starts it: its own folder first on its `PATH`
+            // (a launcher's `node` or `bun` beside it), and the password by
+            // both of OpenCode's names for it.
+            if let Some(dir) = exe.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                let rest = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
+                if let Ok(path) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest)) {
+                    command.env("PATH", path);
+                }
+            }
+            command
+                .env("XDG_CONFIG_HOME", &clean)
+                .env("XDG_DATA_HOME", home.join("xdg/data"))
+                .env("XDG_STATE_HOME", home.join("xdg/state"))
+                .env("XDG_CACHE_HOME", home.join("xdg/cache"))
+                .env("OPENCODE_CONFIG", &config)
+                .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+                .env("DO_NOT_TRACK", "1")
+                .env("OPENCODE_PASSWORD", &password)
+                .env("OPENCODE_SERVER_PASSWORD", &password)
+                .env("OPENCODE_SERVER_USERNAME", "opencode")
+                .env("OPENCODE_CLIENT", "zeron");
+            let mut child = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| Failure::hard(format!("OpenCode's server could not be started ({}): {err}", exe.display())))?;
+            #[cfg(unix)]
+            let group = i32::try_from(child.id()).unwrap_or(0);
+            #[cfg(not(unix))]
+            let group = 0;
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let reader = child.stderr.take().and_then(|mut pipe| {
+                let keep = said.clone();
+                std::thread::Builder::new()
+                    .name("opencode-serve-stderr".into())
+                    .spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        while let Ok(n) = pipe.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            let mut kept = keep.lock().unwrap_or_else(PoisonError::into_inner);
+                            kept.extend_from_slice(&buf[..n]);
+                            let over = kept.len().saturating_sub(2048);
+                            kept.drain(..over);
+                        }
+                    })
+                    .ok()
+            });
+            let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}")));
+            Ok(Server { child, group, port, auth, password, said, reader })
+        }
+
+        /// The last of what it said, its password never among it: once its
+        /// error output has ended (it has), or a moment for it.
+        fn said(&mut self) -> String {
+            if let Some(reader) = self.reader.take() {
+                let by = Instant::now() + SAID_WITHIN;
+                while !reader.is_finished() && Instant::now() < by {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if reader.is_finished() {
+                    let _ = reader.join();
+                }
+            }
+            let kept = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+            let text = String::from_utf8_lossy(&kept).replace(&self.password, "…");
+            let text = text.trim();
+            let from = text.char_indices().rev().nth(399).map_or(0, |(at, _)| at);
+            if text.is_empty() {
+                return String::new();
+            }
+            format!(": {}", &text[from..])
+        }
+
+        /// Waits for it to answer `GET /api/info` as OpenCode 2 (a version
+        /// in JSON): anything else (a page, no version, OpenCode 1) is never
+        /// sent anything more.
+        fn ready(&mut self) -> Result<(), Failure> {
+            let within = ready_within();
+            let by = Instant::now() + within;
+            loop {
+                if let Ok(Some(status)) = self.child.try_wait() {
+                    return Err(Failure::transient(format!("OpenCode's server ended before it answered ({status}){}", self.said())));
+                }
+                let last = match self.call("GET", "/api/info", None) {
+                    Ok((status, body)) if (200..300).contains(&status) => {
+                        return match version_said(&body) {
+                            Some(version) if !is_opencode_1(&version) => Ok(()),
+                            Some(version) => Err(Failure::hard(format!("OpenCode's server answered as OpenCode {version}; OpenCode 2.x is required, so nothing was sent to it"))),
+                            None => Err(Failure::hard("OpenCode's server did not answer as OpenCode 2 (no version from /api/info), so nothing was sent to it")),
+                        };
+                    }
+                    Ok((401 | 403, _)) => return Err(Failure::hard("OpenCode's server refused the password it was started with")),
+                    Ok((status, _)) => format!("HTTP {status}"),
+                    Err(failure) => failure.why,
+                };
+                if Instant::now() >= by {
+                    return Err(Failure::hard(format!("OpenCode's server did not answer within {within:?} ({last})")));
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+
+        /// One call: its status and body. Its errors never hold what was sent.
+        fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), Failure> {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+            let failed = |err: std::io::Error| Failure::transient(format!("{method} {path}: {err}"));
+            let mut stream = TcpStream::connect_timeout(&address, CALL_WITHIN).map_err(failed)?;
+            stream.set_read_timeout(Some(CALL_WITHIN)).map_err(failed)?;
+            stream.set_write_timeout(Some(CALL_WITHIN)).map_err(failed)?;
+            let body = body.map(Value::to_string).unwrap_or_default();
+            let mut head = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: {}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
+                self.port,
+                self.auth,
+                body.len()
+            );
+            if !body.is_empty() {
+                head.push_str("Content-Type: application/json\r\n");
+            }
+            head.push_str("\r\n");
+            stream.write_all(head.as_bytes()).map_err(failed)?;
+            stream.write_all(body.as_bytes()).map_err(failed)?;
+            stream.flush().map_err(failed)?;
+            let by = Instant::now() + CALL_WITHIN;
+            let mut answer = Vec::new();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let n = stream.read(&mut buf).map_err(failed)?;
+                answer.extend_from_slice(&buf[..n]);
+                if answer.len() > MOST {
+                    return Err(Failure::hard(format!("{method} {path}: an answer past {MOST} bytes")));
+                }
+                if let Some(done) = response_of(&answer, n == 0).map_err(|why| Failure::transient(format!("{method} {path}: {why}")))? {
+                    return Ok(done);
+                }
+                if Instant::now() >= by {
+                    return Err(Failure::transient(format!("{method} {path}: no whole answer within {} s", CALL_WITHIN.as_secs())));
+                }
+            }
+        }
+
+        /// Hands it `staged`, then takes back every other credential of
+        /// Pill's. Says how many were taken back.
+        fn hand_over(&self, staged: &Staged) -> Result<usize, Failure> {
+            let now = u64::try_from(crate::node::now_ms()).unwrap_or(0);
+            let (status, _) = self.call("POST", "/api/credential", Some(&credential_body(staged, now)))?;
+            if !(200..300).contains(&status) {
+                return Err(Failure::of_status(status, format!("OpenCode refused the sign-in Pill handed it (HTTP {status})")));
+            }
+            let ids = self.credentials()?;
+            if !ids.contains(&staged.id) {
+                tracing::warn!("OpenCode did not list the credential Pill handed it");
+            }
+            self.take_back(ids.iter().filter(|id| **id != staged.id))
+        }
+
+        /// Takes back every credential of Pill's it holds.
+        fn take_back_all(&self) -> Result<usize, Failure> {
+            let ids = self.credentials()?;
+            self.take_back(ids.iter())
+        }
+
+        /// The ids of the credentials it holds.
+        fn credentials(&self) -> Result<Vec<String>, Failure> {
+            let (status, body) = self.call("GET", "/api/credential", None)?;
+            if !(200..300).contains(&status) {
+                return Err(Failure::of_status(status, format!("OpenCode did not list its credentials (HTTP {status})")));
+            }
+            let value: Value = serde_json::from_slice(&body).map_err(|_| Failure::hard("OpenCode's list of credentials is not JSON"))?;
+            Ok(ids_in(&value))
+        }
+
+        /// Takes back those of `ids` that are Pill's. Says how many.
+        fn take_back<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<usize, Failure> {
+            let mut taken = 0;
+            for id in ids.filter(|id| id.starts_with(PREFIX)) {
+                if !plain_id(id) {
+                    tracing::warn!("a credential of Pill's in OpenCode has an id this node does not send in a path: left");
+                    continue;
+                }
+                let (status, _) = self.call("DELETE", &format!("/api/credential/{id}"), None)?;
+                if !(200..300).contains(&status) && status != 404 {
+                    return Err(Failure::of_status(status, format!("OpenCode did not take back an earlier sign-in of Pill's (HTTP {status})")));
+                }
+                taken += 1;
+            }
+            Ok(taken)
+        }
+    }
+
+    impl Drop for Server {
+        /// Ended however the hand-over went: asked to (SIGTERM to its whole
+        /// group, what it started too, even once it has ended itself), then
+        /// killed, and always waited on.
+        fn drop(&mut self) {
+            if self.group <= 0 {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return;
+            }
+            #[cfg(unix)]
+            self.end_group();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl Server {
+        /// SIGTERM to its whole group, a wait, then SIGKILL to what is left.
+        #[cfg(unix)]
+        fn end_group(&mut self) {
+            if matches!(self.child.try_wait(), Ok(None)) || crate::routines::group_alive(self.group) {
+                signal_group(self.group, libc::SIGTERM);
+            }
+            let by = Instant::now() + stop_within();
+            loop {
+                let ended = !matches!(self.child.try_wait(), Ok(None));
+                if (ended && !crate::routines::group_alive(self.group)) || Instant::now() >= by {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if crate::routines::group_alive(self.group) {
+                signal_group(self.group, libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal_group(group: i32, signal: i32) {
+        if group > 0 {
+            // SAFETY: a signal to the process group of a server this node started.
+            unsafe {
+                libc::killpg(group, signal);
+            }
+        }
+    }
+
+    /// The version `GET /api/info` answers with: `version`, or `data.version`.
+    pub(super) fn version_said(body: &[u8]) -> Option<String> {
+        let value: Value = serde_json::from_slice(body).ok()?;
+        value.get("version").or_else(|| value.pointer("/data/version")).and_then(Value::as_str).map(str::trim).filter(|version| !version.is_empty()).map(str::to_owned)
+    }
+
+    /// The credentials' ids in `GET /api/credential`'s answer: its `data`,
+    /// or the list itself.
+    fn ids_in(value: &Value) -> Vec<String> {
+        let list = match value {
+            Value::Array(items) => items.as_slice(),
+            Value::Object(object) => object.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default(),
+            _ => &[],
+        };
+        list.iter().filter_map(|item| item.get("id").and_then(Value::as_str)).map(str::to_owned).collect()
+    }
+
+    /// An HTTP/1 answer read so far (`ended`: all of it): its status and body
+    /// once whole, none while more is to come.
+    pub(super) fn response_of(answer: &[u8], ended: bool) -> Result<Option<(u16, Vec<u8>)>, String> {
+        let Some(at) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return if ended { Err("the answer ended before its headers did".into()) } else { Ok(None) };
+        };
+        let head = String::from_utf8_lossy(&answer[..at]);
+        let rest = &answer[at + 4..];
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next().unwrap_or_default();
+        let mut parts = status_line.split_whitespace();
+        let (Some(version), Some(code)) = (parts.next(), parts.next()) else { return Err("no status line".into()) };
+        if !version.starts_with("HTTP/1.") {
+            return Err("not an HTTP/1 answer".into());
+        }
+        let status: u16 = code.parse().map_err(|_| "no status".to_owned())?;
+        let (mut length, mut chunked) = (None, false);
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else { continue };
+            let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+            if name == "content-length" {
+                length = Some(value.parse::<usize>().map_err(|_| "a length that is no number".to_owned())?);
+            } else if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+        }
+        if status == 204 || status == 304 || (100..200).contains(&status) {
+            return Ok(Some((status, Vec::new())));
+        }
+        if chunked {
+            return match dechunk(rest)? {
+                Some(body) => Ok(Some((status, body))),
+                None if ended => Err("the answer ended inside a chunk".into()),
+                None => Ok(None),
+            };
+        }
+        match length {
+            Some(length) if rest.len() >= length => Ok(Some((status, rest[..length].to_vec()))),
+            Some(_) if ended => Err("the answer ended before its body did".into()),
+            Some(_) => Ok(None),
+            None if ended => Ok(Some((status, rest.to_vec()))),
+            None => Ok(None),
+        }
+    }
+
+    /// A chunked body, once its last chunk is in.
+    pub(super) fn dechunk(mut data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        let mut body = Vec::new();
+        loop {
+            let Some(end) = data.windows(2).position(|w| w == b"\r\n") else { return Ok(None) };
+            let line = String::from_utf8_lossy(&data[..end]);
+            let size = usize::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| "a chunk's size that is no number".to_owned())?;
+            data = &data[end + 2..];
+            if size == 0 {
+                return Ok(Some(body));
+            }
+            let whole = size.checked_add(2).filter(|_| size <= MOST).ok_or_else(|| "a chunk past what is read".to_owned())?;
+            if data.len() < whole {
+                return Ok(None);
+            }
+            body.extend_from_slice(&data[..size]);
+            data = &data[whole..];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::wire::GrantFile;
+    use serde_json::json;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    use std::time::Duration;
+
+    /// Where a `sessionStarted` written after a process bound at
+    /// [`JournalAt::default`] stands: it settles that process.
+    const SETTLED_AT: JournalAt = JournalAt { era: 0, seq: 1 };
+
+    fn grant(version: u64, files: Vec<GrantFile>) -> HarnessGrant {
+        HarnessGrant { harness: "claude-code".into(), account: "Claude Max".into(), version, expires_at: None, files, revoked: false }
+    }
+
+    fn claude(token: &str) -> GrantFile {
+        GrantFile { path: "{home}/.claude/.credentials.json".into(), write: GrantWrite::Key { key: "claudeAiOauth".into(), value: json!({ "accessToken": token, "refreshToken": "" }) } }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch() -> (Scratch, Paths) {
+        let dir = std::env::temp_dir().join(format!("pill-node-grants-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::with_home(&dir, PathBuf::new());
+        (Scratch(dir), paths)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_keeps_the_harnesses_own_sign_in_aside_and_puts_it_back_when_revoked() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let file = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Its own sign-in, and an MCP server's beside it.
+        std::fs::write(&file, json!({ "claudeAiOauth": { "accessToken": "own", "refreshToken": "own-refresh" }, "mcpOAuth": { "x": 1 } }).to_string()).unwrap();
+        apply(&paths, &settings, &grant(3, vec![claude("granted")])).unwrap();
+        let now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((now["claudeAiOauth"]["accessToken"].as_str(), now["claudeAiOauth"]["refreshToken"].as_str()), (Some("granted"), Some("")));
+        assert_eq!(now["mcpOAuth"]["x"], 1, "the keys beside it are kept");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // An older grant is not written; a newer one is.
+        apply(&paths, &settings, &grant(2, vec![claude("older")])).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("granted"));
+        apply(&paths, &settings, &grant(4, vec![claude("newer")])).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("newer"));
+        // The MCP sign-in changed meanwhile: it stays as it is now.
+        let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        now["mcpOAuth"]["x"] = json!(2);
+        std::fs::write(&file, now.to_string()).unwrap();
+        apply(&paths, &settings, &HarnessGrant { revoked: true, files: Vec::new(), ..grant(5, Vec::new()) }).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((back["claudeAiOauth"]["refreshToken"].as_str(), back["mcpOAuth"]["x"].as_i64()), (Some("own-refresh"), Some(2)));
+    }
+
+    /// The access token Claude Code's credentials hold, if any.
+    fn claude_token(paths: &Paths) -> Option<String> {
+        let file = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        let text = std::fs::read_to_string(file).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?["claudeAiOauth"]["accessToken"].as_str().map(str::to_owned)
+    }
+
+    fn turn_with(grant: HarnessGrant) -> TurnAuth {
+        TurnAuth::Account { grant: Some(grant) }
+    }
+
+    fn taken_back(version: u64, account: &str) -> HarnessGrant {
+        HarnessGrant { revoked: true, files: Vec::new(), account: account.into(), ..grant(version, Vec::new()) }
+    }
+
+    /// #11486 R1: a turn's start the node took before a grant was taken
+    /// back (targeted, or blanket) never writes its grant once its thread's
+    /// line reaches it, held before or not, and nothing of it touches the
+    /// disk; the turn fails saying why.
+    #[test]
+    fn a_turn_taken_before_its_grant_was_taken_back_never_writes_it() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        // Nothing held yet when the targeted take-back came.
+        let stamped = next_order_epoch();
+        assert!(!apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap(), "nothing held: nothing put back");
+        let refused = take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("late")]))), Some(stamped));
+        assert_eq!(refused.outcome, Err(TAKEN_BACK_BEFORE_TURN.to_owned()));
+        assert_eq!(claude_token(&paths), None, "no credential written");
+        assert!(!held_path(&paths, "claude-code").unwrap().exists(), "no note of it either");
+
+        // The blanket take-back (no account, version 0) fences as well.
+        let stamped = next_order_epoch();
+        apply(&paths, &settings, &taken_back(0, "")).unwrap();
+        let refused = take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("late")]))), Some(stamped));
+        assert_eq!(refused.outcome, Err(TAKEN_BACK_BEFORE_TURN.to_owned()));
+        assert_eq!(claude_token(&paths), None);
+
+        // Held before: put back by the take-back, never written again by
+        // the turn taken before it.
+        apply(&paths, &settings, &grant(5, vec![claude("held")])).unwrap();
+        assert_eq!(claude_token(&paths).as_deref(), Some("held"));
+        let stamped = next_order_epoch();
+        assert!(apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap());
+        assert_eq!(claude_token(&paths), None);
+        assert!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("held")]))), Some(stamped)).outcome.is_err());
+        assert_eq!(claude_token(&paths), None);
+        assert!(!held_path(&paths, "claude-code").unwrap().exists());
+
+        // Another harness's take-back fences none of this one's turns.
+        let stamped = next_order_epoch();
+        apply(&paths, &settings, &HarnessGrant { harness: "codex".into(), ..taken_back(1, "") }).unwrap();
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("other")]))), Some(stamped)).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("other"));
+    }
+
+    /// A sign-in the hub keeps is numbered by token refreshes alone: on one
+    /// connection, Account (v5), then taken back (v6) for a turn on an API
+    /// provider, then Account again carries the very same v5, and a turn
+    /// taken after the take-back writes it.
+    #[test]
+    fn account_then_taken_back_then_account_writes_the_same_grant_again() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let first = next_order_epoch();
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("v5")]))), Some(first)).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("v5"));
+        apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap();
+        assert_eq!(claude_token(&paths), None);
+        let again = next_order_epoch();
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("v5")]))), Some(again)).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("v5"));
+        // The same after a blanket take-back.
+        apply(&paths, &settings, &taken_back(0, "")).unwrap();
+        let again = next_order_epoch();
+        assert!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("v5")]))), Some(again)).outcome.is_ok());
+        assert_eq!(claude_token(&paths).as_deref(), Some("v5"));
+        // A grant's own frame (no turn) is never held back by a take-back
+        // before it.
+        apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap();
+        assert!(apply(&paths, &settings, &grant(5, vec![claude("frame")])).unwrap());
+        assert_eq!(claude_token(&paths).as_deref(), Some("frame"));
+    }
+
+    /// The hub's `sandbox-revoke:*` order as a sandbox goes to sleep: what a
+    /// straggler wrote since the hub's take-backs is taken back, nothing
+    /// (a turn's grant or a grant's own frame) is written on the dying
+    /// connection, the next session writes the same grant again, and a turn
+    /// taken before the sleep still never does.
+    #[test]
+    fn a_sandbox_going_to_sleep_holds_no_grant_until_welcomed_again() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let before_sleep = next_order_epoch();
+        // A straggler wrote after the hub's take-backs.
+        apply(&paths, &settings, &grant(5, vec![claude("straggler")])).unwrap();
+        assert_eq!(claude_token(&paths).as_deref(), Some("straggler"));
+
+        let fenced = fence_sandbox_sleep(&paths, &settings);
+        assert_eq!(fenced.outcome, Ok(vec!["claude-code".to_owned()]));
+        assert_eq!(claude_token(&paths), None, "swept");
+        assert!(!held_path(&paths, "claude-code").unwrap().exists());
+
+        // On the dying connection: nothing written, a renewal or a turn.
+        assert_eq!(apply(&paths, &settings, &grant(5, vec![claude("renewed")])), Err(TAKEN_BACK_FOR_SLEEP.to_owned()));
+        let late = next_order_epoch();
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("late")]))), Some(late)).outcome, Err(TAKEN_BACK_FOR_SLEEP.to_owned()));
+        assert_eq!(claude_token(&paths), None);
+        // Swept again: nothing left to take back.
+        assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(Vec::new()));
+
+        // Woken on a new connection.
+        begin_session(&paths);
+        // A turn taken before the sleep, its line reached only now: never.
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("stale")]))), Some(before_sleep)).outcome, Err(TAKEN_BACK_FOR_SLEEP.to_owned()));
+        assert_eq!(claude_token(&paths), None);
+        // A turn taken now writes the very same grant (same account, same
+        // version) again, as does a grant's own frame.
+        let woken = next_order_epoch();
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("woken")]))), Some(woken)).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("woken"));
+        assert!(apply(&paths, &settings, &grant(6, vec![claude("renewed")])).unwrap());
+        assert_eq!(claude_token(&paths).as_deref(), Some("renewed"));
+    }
+
+    /// Step 4 M1: a held note is taken back by the very name it is kept
+    /// under, even where the settings now give its harness another name;
+    /// and a note that cannot be taken back (here, one that cannot be read)
+    /// fails the sleep, never said done with it left on disk. The fence
+    /// holds either way.
+    #[test]
+    fn a_sleep_takes_back_every_note_held_or_says_it_could_not() {
+        let (_dir, paths) = scratch();
+        apply(&paths, &Settings::default(), &grant(5, vec![claude("held")])).unwrap();
+        assert!(held_path(&paths, "claude-code").unwrap().exists());
+        // The settings name Claude Code otherwise now.
+        let renamed = Settings { harnesses: vec![pill_proto::wire::HarnessSettings { harness: "claude".into(), ..Default::default() }], ..Settings::default() };
+        assert_eq!(name_of(&renamed, "claude-code"), "claude", "the settings' name differs from the note's");
+        assert_eq!(fence_sandbox_sleep(&paths, &renamed).outcome, Ok(vec!["claude-code".to_owned()]));
+        assert_eq!(claude_token(&paths), None, "taken back by the note's own name");
+        assert!(!held_path(&paths, "claude-code").unwrap().exists());
+
+        begin_session(&paths);
+        std::fs::write(grants_dir(&paths).join("codex.json"), "not a note").unwrap();
+        let fenced = fence_sandbox_sleep(&paths, &Settings::default());
+        let why = fenced.outcome.expect_err("a note left fails the sleep");
+        assert!(why.contains("codex"), "{why}");
+        assert!(why.contains("still held"), "{why}");
+        assert_eq!(apply(&paths, &Settings::default(), &grant(6, vec![claude("late")])), Err(TAKEN_BACK_FOR_SLEEP.to_owned()), "fenced all the same");
+    }
+
+    /// Each node folder's fence is its own: one sandbox put to sleep holds
+    /// back nothing of another folder's (tests run side by side in one
+    /// process, as a node's harness homes never do).
+    #[test]
+    fn a_fence_holds_back_only_its_own_folders_grants() {
+        let (_a, asleep) = scratch();
+        let (_b, awake) = scratch();
+        let settings = Settings::default();
+        assert_eq!(fence_sandbox_sleep(&asleep, &settings).outcome, Ok(Vec::new()));
+        let stamped = next_order_epoch();
+        apply(&asleep, &settings, &taken_back(0, "")).unwrap();
+        assert!(apply(&asleep, &settings, &grant(5, vec![claude("no")])).is_err());
+        assert_eq!(take_turn_reporting_drift_at(&awake, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("yes")]))), Some(stamped)).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&awake).as_deref(), Some("yes"));
+        assert_eq!(claude_token(&asleep), None);
+    }
+
+    /// A thread kept under another name of its harness (`Claude Code`,
+    /// `claude`) finds the grant held under the name the hub's settings give
+    /// it, as the grant was written and its turn is taken.
+    #[test]
+    fn a_held_grant_is_found_by_any_name_of_its_harness() {
+        let (_dir, paths) = scratch();
+        let settings = Settings { harnesses: vec![pill_proto::wire::HarnessSettings { harness: "claude-code".into(), ..Default::default() }], ..Settings::default() };
+        assert_eq!(held_account(&paths, &settings, "claude-code"), None, "none held yet");
+        apply(&paths, &settings, &HarnessGrant { harness: "Claude Code".into(), ..grant(1, vec![claude("granted")]) }).unwrap();
+        for name in ["claude-code", "Claude Code", "claude", "claude_code", " CLAUDE "] {
+            assert_eq!(held_account(&paths, &settings, name).as_deref(), Some("Claude Max"), "{name}");
+        }
+        assert_eq!(account_name(&paths, "claude-code").as_deref(), Some("Claude Max"), "kept under the settings' name");
+        assert_eq!(held_account(&paths, &settings, "codex"), None, "another harness holds none");
+    }
+
+    /// Step 3 audit M3: `apply` says whether it changed anything, so a grant
+    /// that changes nothing has no parked process looked at for it.
+    #[test]
+    fn a_grant_says_whether_it_changed_anything() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let revoke = |version| HarnessGrant { revoked: true, ..grant(version, Vec::new()) };
+        assert_eq!(apply(&paths, &settings, &revoke(1)), Ok(false), "taken back with none held");
+        assert_eq!(apply(&paths, &settings, &grant(3, vec![claude("granted")])), Ok(true), "written");
+        assert_eq!(apply(&paths, &settings, &grant(2, vec![claude("older")])), Ok(false), "older than the one held");
+        assert_eq!(apply(&paths, &settings, &grant(3, vec![claude("granted")])), Ok(false), "the same grant again, its files as it wrote them: not written again");
+        assert_eq!(apply(&paths, &settings, &revoke(4)), Ok(true), "taken back");
+        assert_eq!(apply(&paths, &settings, &revoke(5)), Ok(false), "taken back again: none held now");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_file_written_where_there_was_none_is_taken_away_when_revoked() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let codex = HarnessGrant {
+            harness: "codex".into(),
+            account: "Codex Pro".into(),
+            version: 1,
+            expires_at: None,
+            files: vec![GrantFile { path: "{home}/auth.json".into(), write: GrantWrite::Whole { body: "{\"tokens\":{}}\n".into() } }],
+            revoked: false,
+        };
+        apply(&paths, &settings, &codex).unwrap();
+        let file = paths.write_target("codex", "{home}/auth.json").unwrap();
+        assert!(file.is_file());
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        apply(&paths, &settings, &HarnessGrant { revoked: true, files: Vec::new(), ..codex }).unwrap();
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    fn muse_grant(version: u64, key: &str) -> HarnessGrant {
+        let body = format!("{}\n", serde_json::json!({ "schema_version": 1, "providers": { "meta": { "api_key": key } } }));
+        HarnessGrant {
+            harness: "muse".into(),
+            account: "Muse".into(),
+            version,
+            expires_at: None,
+            files: vec![GrantFile { path: "{home}/xdg/config/muse/auth.json".into(), write: GrantWrite::Whole { body } }],
+            revoked: false,
+        }
+    }
+
+    /// Muse Code on the hub's key: its turn is noted as running on that key
+    /// (by digest), a refusal of it is said as such, and taking it back puts
+    /// the node's own `auth.json` back as it was (a Mac's Keychain pointer
+    /// among them), byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn muse_runs_on_the_hubs_key_and_gets_its_own_sign_in_back() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let file = paths.write_target("muse", "{home}/xdg/config/muse/auth.json").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let own = "{\"schema_version\":2,\"storage\":\"keychain\"}\n";
+        std::fs::write(&file, own).unwrap();
+        // Before any grant: its own sign-in, no grant noted.
+        assert_eq!(note_minted_grant(&paths, &settings, "chat-1", "muse", RunAuth::Account), None);
+        take_turn(&paths, &settings, "muse", Some(&TurnAuth::Account { grant: Some(muse_grant(1, "mk-1")) })).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(muse_key_of(&std::fs::read_to_string(&file).unwrap()).as_deref(), Some("mk-1"));
+        // A turn of it through the gateway, the grant held all the same: no
+        // key of the hub's is what it runs on.
+        assert_eq!(note_minted_grant(&paths, &settings, "chat-1", "muse", RunAuth::Api), None);
+        let noted = note_minted_grant(&paths, &settings, "chat-1", "Muse Code", RunAuth::Account).expect("noted");
+        assert_eq!(noted, TurnGrant { account: "Muse".into(), token_digest: TurnGrant::token_digest_of("mk-1"), auth_rejected: false });
+        assert_eq!(active_turn_grant("chat-1"), Some(noted.clone()));
+        // The same grant again writes nothing; a new key is written over it.
+        assert!(!apply(&paths, &settings, &muse_grant(1, "mk-1")).unwrap());
+        assert!(apply(&paths, &settings, &muse_grant(2, "mk-2")).unwrap());
+        assert_eq!(note_minted_grant(&paths, &settings, "chat-1", "muse", RunAuth::Account).unwrap().token_digest, TurnGrant::token_digest_of("mk-2"));
+        // Its refusal, and only Muse's own words for it on a hub grant.
+        assert!(rejects_key(Some(&noted), Some("Muse Code isn't signed in. Run `muse` and sign in with /login")));
+        assert!(!rejects_key(Some(&noted), Some("429 Too Many Requests")));
+        assert!(!rejects_key(None, Some("Muse Code isn't signed in. Run `muse`")));
+        let leased = TurnGrant { account: format!("{}ag", pill_proto::wire::LEASED_ACCOUNT_PREFIX), token_digest: "d".into(), auth_rejected: false };
+        assert!(!rejects_key(Some(&leased), Some("Muse Code isn't signed in.")));
+        // Taken back: the node's own file, byte for byte, and nothing noted.
+        take_turn(&paths, &settings, "muse", Some(&TurnAuth::Account { grant: Some(HarnessGrant { revoked: true, files: Vec::new(), ..muse_grant(3, "") }) })).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), own);
+        assert_eq!(note_minted_grant(&paths, &settings, "chat-1", "muse", RunAuth::Account), None);
+        assert_eq!(active_turn_grant("chat-1"), None);
+        // Another harness is never noted.
+        assert_eq!(note_minted_grant(&paths, &settings, "chat-2", "codex", RunAuth::Account), None);
+    }
+
+    /// What the harness's Muse normaliser says of a turn Meta refused with
+    /// `authRequired` (`crates/harness/src/muse/normalize.rs`, which a node
+    /// cannot call: it is private to the harness crate) is what
+    /// [`rejects_key`] knows a refused key by: reworded there, this fails,
+    /// rather than the hub's re-mint on a refused key stopping unnoticed.
+    #[test]
+    fn a_refused_key_is_known_by_the_words_the_muse_normaliser_gives_it() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/harness/src/muse/normalize.rs")).unwrap();
+        let arm = source.split("\"authRequired\" => Some(").nth(1).expect("the normaliser's authRequired arm");
+        let said = arm.split('"').nth(1).expect("its words");
+        let grant = TurnGrant { account: "Muse".into(), token_digest: TurnGrant::token_digest_of("mk"), auth_rejected: false };
+        assert!(rejects_key(Some(&grant), Some(said)), "{said}");
+        // As the normaliser adds Meta's own words after it.
+        assert!(rejects_key(Some(&grant), Some(&format!("{said}. Muse said: your saved API key was rejected"))), "{said}");
+    }
+
+    #[test]
+    fn a_turn_says_whether_its_harness_runs_on_its_account() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        assert_eq!(take_turn(&paths, &settings, "codex", Some(&TurnAuth::Account { grant: None })).unwrap(), RunAuth::Account);
+        assert_eq!(take_turn(&paths, &settings, "codex", Some(&TurnAuth::Api)).unwrap(), RunAuth::Api);
+        assert_eq!(take_turn(&paths, &settings, "codex", None).unwrap(), RunAuth::Api, "an older hub's turn runs through the gateway");
+        assert!(!grants_dir(&paths).join(MODES).exists(), "nothing node-wide says how a harness runs");
+        // A grant's path out of the harness's home is refused.
+        let out = HarnessGrant { files: vec![GrantFile { path: "~/.claude/.credentials.json".into(), write: GrantWrite::Whole { body: "x".into() } }], ..grant(1, Vec::new()) };
+        assert!(apply(&paths, &settings, &out).is_err());
+    }
+
+    #[test]
+    fn a_credentials_file_that_cannot_be_read_as_an_object_is_never_written_over() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let file = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Half-written by the harness: refused, and left as it was.
+        std::fs::write(&file, "{\"mcpOAuth\": {\"x\": 1}, \"claudeAi").unwrap();
+        assert!(apply(&paths, &settings, &grant(1, vec![claude("granted")])).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"mcpOAuth\": {\"x\": 1}, \"claudeAi");
+        // Not an object either.
+        std::fs::write(&file, "[1, 2]").unwrap();
+        assert!(apply(&paths, &settings, &grant(1, vec![claude("granted")])).is_err());
+        // Empty: a new object.
+        std::fs::write(&file, "").unwrap();
+        apply(&paths, &settings, &grant(1, vec![claude("granted")])).unwrap();
+        // Broken after the grant: taking it back refuses too, rather than drop what is there.
+        std::fs::write(&file, "{ not json").unwrap();
+        assert!(apply(&paths, &settings, &HarnessGrant { revoked: true, ..grant(2, Vec::new()) }).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    fn leased(account: &str, token: &str) -> SignedIn {
+        SignedIn::Leased { account: account.into(), token: token.into(), proxied: false }
+    }
+
+    #[test]
+    fn an_antigravity_process_started_on_another_token_is_ended_before_a_turn() {
+        let x = leased("pill-router:ag-ar770", "d1");
+        let renewed = leased("pill-router:ag-ar770", "d2");
+        let rotated = leased("pill-router:ag-ar65", "d3");
+        let hubs = SignedIn::Renewable { account: "Antigravity".into() };
+        // Nothing noted yet: ended where a leased token is held, so it is read.
+        assert_eq!(restart_for(None, &x), Some(x.clone()));
+        assert_eq!(restart_for(None, &SignedIn::Own), None);
+        assert_eq!(restart_for(None, &hubs), None, "a sign-in the process renews itself");
+        // Started on the token held: kept.
+        assert_eq!(restart_for(Some(&x), &x), None);
+        assert_eq!(restart_for(Some(&hubs), &hubs), None);
+        // Renewed, rotated to another account, or taken back: ended.
+        assert_eq!(restart_for(Some(&x), &renewed), Some(renewed.clone()));
+        assert_eq!(restart_for(Some(&x), &rotated), Some(rotated.clone()));
+        assert_eq!(restart_for(Some(&rotated), &SignedIn::Own), Some(SignedIn::Own));
+        assert_eq!(restart_for(Some(&rotated), &hubs), Some(hubs.clone()));
+        assert_eq!(restart_for(Some(&hubs), &x), Some(x.clone()));
+        // Started on what is not known (another sign-in written while it
+        // started): ended, whatever is held now.
+        assert_eq!(restart_for(Some(&SignedIn::Unknown), &x), Some(x));
+        assert_eq!(restart_for(Some(&SignedIn::Unknown), &SignedIn::Own), Some(SignedIn::Own));
+        assert_eq!(restart_for(Some(&SignedIn::Unknown), &hubs), Some(hubs));
+        assert_eq!(turn_grant_of(&SignedIn::Unknown), None, "no lease said for it");
+    }
+
+    fn agy(version: u64, account: &str, token: &str, refresh: &str) -> HarnessGrant {
+        HarnessGrant {
+            harness: "antigravity".into(),
+            account: account.into(),
+            version,
+            expires_at: None,
+            files: vec![GrantFile {
+                path: "{home}/.gemini/antigravity-acp/acp_token.json".into(),
+                write: GrantWrite::Whole { body: format!("{}\n", json!({ "token": token, "refresh_token": refresh, "client_id": "", "client_secret": "" })) },
+            }],
+            revoked: false,
+        }
+    }
+
+    /// B134a: Antigravity's grant on a turn the node would run in Claude Code
+    /// (a thread whose row kept the harness it was made in) is refused before
+    /// anything is written: no grant file, and nothing node-wide. In its own
+    /// harness, by any of its names, the same grant is taken.
+    #[test]
+    fn a_grant_for_another_harness_than_the_turns_is_refused_and_writes_nothing() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let grant = agy(7, "pill-router:ag-1", "ya29.one", "");
+        let why = take_turn(&paths, &settings, "claude-code", Some(&TurnAuth::Account { grant: Some(grant.clone()) })).unwrap_err();
+        assert!(why.contains("claude-code") && why.contains("antigravity"), "{why}");
+        assert!(!grants_dir(&paths).join(MODES).exists(), "nothing node-wide is written");
+        assert_eq!(account_name(&paths, "antigravity"), None, "the grant is not written");
+        assert_eq!(account_name(&paths, "claude-code"), None);
+        assert!(!paths.harness_home("antigravity").unwrap().join(".gemini/antigravity-acp/acp_token.json").exists());
+        // And the other way: Claude Code's grant on an Antigravity turn.
+        let claude_grant = grant_with_harness("claude-code");
+        assert!(take_turn(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(claude_grant) })).is_err());
+        assert_eq!(account_name(&paths, "claude-code"), None);
+        // In its own harness, the same grant is taken, the same harness by
+        // another way of writing it too.
+        assert_eq!(take_turn(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(grant.clone()) })).unwrap(), RunAuth::Account);
+        assert_eq!(account_name(&paths, "antigravity").as_deref(), Some("pill-router:ag-1"));
+        take_turn(&paths, &settings, "Antigravity", Some(&TurnAuth::Account { grant: Some(agy(8, "pill-router:ag-1", "ya29.two", "")) })).unwrap();
+        // A turn with no grant, or on the gateway, is never refused for it.
+        take_turn(&paths, &settings, "claude-code", Some(&TurnAuth::Account { grant: None })).unwrap();
+        take_turn(&paths, &settings, "claude-code", Some(&TurnAuth::Api)).unwrap();
+    }
+
+    fn grant_with_harness(harness: &str) -> HarnessGrant {
+        HarnessGrant { harness: harness.into(), ..grant(1, vec![claude("sk-ant-oat-x")]) }
+    }
+
+    fn turn(paths: &Paths, settings: &Settings, grant: Option<HarnessGrant>) {
+        take_turn(paths, settings, "antigravity", Some(&TurnAuth::Account { grant })).unwrap();
+    }
+
+    /// Ends the process as the node does, noting what it starts on.
+    fn ended_for(paths: &Paths, settings: &Settings, chat: &str, harness: &str, busy: bool) -> Option<SignedIn> {
+        ended_in(paths, settings, chat, harness, RunAuth::Account, busy)
+    }
+
+    fn ended_in(paths: &Paths, settings: &Settings, chat: &str, harness: &str, mode: RunAuth, busy: bool) -> Option<SignedIn> {
+        match stale_process(paths, settings, chat, harness, mode, || busy) {
+            Stale::Kept => None,
+            Stale::End(now) => {
+                started_on(chat, now.clone());
+                Some(now)
+            }
+            Stale::Busy(now) => panic!("{harness} is never kept busy here: {now:?}"),
+        }
+    }
+
+    fn ended(paths: &Paths, settings: &Settings, chat: &str) -> Option<SignedIn> {
+        ended_for(paths, settings, chat, "antigravity", false)
+    }
+
+    #[test]
+    fn only_a_new_leased_token_ends_antigravitys_process() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-1", "ya29.one", "")));
+        let first = ended(&paths, &settings, &chat).expect("first turn on a lease: the token is read");
+        assert!(matches!(&first, SignedIn::Leased { account, .. } if account == "pill-router:ag-1"));
+        // The same grant again, and the same token at another version (a lease
+        // reused): the process is kept.
+        turn(&paths, &settings, None);
+        assert_eq!(ended(&paths, &settings, &chat), None);
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-1", "ya29.one", "")));
+        assert_eq!(ended(&paths, &settings, &chat), None, "a version bump with the same token ends nothing");
+        // A new token, or another account: ended.
+        turn(&paths, &settings, Some(agy(102, "pill-router:ag-1", "ya29.two", "")));
+        assert!(ended(&paths, &settings, &chat).is_some());
+        turn(&paths, &settings, Some(agy(103, "pill-router:ag-2", "ya29.two", "")));
+        assert!(ended(&paths, &settings, &chat).is_some());
+        // A sign-in of the hub's (with a refresh token): ended once, to leave the
+        // leased token; renewed after that, never again.
+        turn(&paths, &settings, Some(agy(5, "Antigravity", "ya29.hub-1", "1//refresh")));
+        assert_eq!(ended(&paths, &settings, &chat), Some(SignedIn::Renewable { account: "Antigravity".into() }));
+        turn(&paths, &settings, Some(agy(6, "Antigravity", "ya29.hub-2", "1//refresh")));
+        assert_eq!(ended(&paths, &settings, &chat), None, "a sign-in the process renews itself");
+        // Moved to the gateway: the process started on a grant is ended too.
+        let mode = take_turn(&paths, &settings, "antigravity", Some(&TurnAuth::Api)).unwrap();
+        assert_eq!(ended_in(&paths, &settings, &chat, "antigravity", mode, false), Some(SignedIn::Own));
+        // A thread first seen on a sign-in of the hub's: nothing ended.
+        let other = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(7, "Antigravity", "ya29.hub-3", "1//refresh")));
+        assert_eq!(ended(&paths, &settings, &other), None);
+        // Antigravity's process holding background work (a command or a
+        // timer, P1-E) is kept for a new lease, and looked at again at its
+        // next turn; idle, it is ended.
+        turn(&paths, &settings, Some(agy(104, "pill-router:ag-1", "ya29.three", "")));
+        let restart = stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || true);
+        assert!(matches!(restart, Stale::Busy(SignedIn::Leased { .. })), "{restart:?}");
+        let restart = before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || true);
+        assert!(matches!(restart, Stale::Busy(SignedIn::Leased { .. })), "still busy: {restart:?}");
+        let restart = stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || false);
+        assert!(matches!(restart, Stale::End(SignedIn::Leased { .. })), "{restart:?}");
+        // Codex is never ended for a grant.
+        assert_eq!(stale_process(&paths, &settings, &chat, "codex", RunAuth::Account, || true), Stale::Kept);
+        // Ended for good: forgotten.
+        assert_eq!(started_count(&chat), 1);
+        forget_started(&chat);
+        assert_eq!(started_count(&chat), 0);
+    }
+
+    /// B126: a thread's process started in one mode, whose next turn is in
+    /// the other, is ended for every harness with an account of its own
+    /// (its variables and the settings it read at its start are the other
+    /// mode's), unless it is busy (any harness, M3); a harness with no account never runs in another mode; a mode
+    /// not noted (no process since the node started) ends nothing.
+    #[test]
+    fn a_process_started_in_the_other_mode_is_ended() {
+        let (_dir, paths) = scratch();
+        let with_account = |name: &str| pill_proto::wire::HarnessSettings { harness: name.into(), account: Some(Default::default()), ..Default::default() };
+        let settings = Settings {
+            harnesses: vec![with_account("antigravity"), with_account("codex"), with_account("claude-code"), with_account("muse"), pill_proto::wire::HarnessSettings { harness: "pi".into(), ..Default::default() }],
+            ..Settings::default()
+        };
+        for harness in ["antigravity", "codex"] {
+            let chat = format!("chat-{}", uuid::Uuid::new_v4());
+            started_mode(&chat, RunAuth::Account);
+            assert!(matches!(stale_process(&paths, &settings, &chat, harness, RunAuth::Api, || false), Stale::End(_)), "{harness}");
+            // Ended: forgotten with what it was started on.
+            forget_started(&chat);
+            assert_eq!(started_mode_of(&chat), None);
+            assert_eq!(stale_process(&paths, &settings, &chat, harness, RunAuth::Api, || panic!("nothing to end")), Stale::Kept, "{harness}: not known, nothing ended");
+            // The same mode again: kept.
+            started_mode(&chat, RunAuth::Api);
+            assert_eq!(stale_process(&paths, &settings, &chat, harness, RunAuth::Api, || panic!("nothing to end")), Stale::Kept, "{harness}");
+            forget_started(&chat);
+        }
+        // Busy: kept for its live work, and looked at again next turn.
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        started_mode(&chat, RunAuth::Account);
+        assert!(matches!(stale_process(&paths, &settings, &chat, "claude-code", RunAuth::Api, || true), Stale::Busy(SignedIn::Own)));
+        assert!(matches!(stale_process(&paths, &settings, &chat, "claude-code", RunAuth::Api, || false), Stale::End(SignedIn::Own)));
+        forget_started(&chat);
+        // Codex (and Muse) hold no background work of their own, but a busy
+        // one is kept all the same on a switch (M3): ended once idle.
+        for harness in ["codex", "muse"] {
+            let chat = format!("chat-{}", uuid::Uuid::new_v4());
+            started_mode(&chat, RunAuth::Api);
+            assert!(matches!(stale_process(&paths, &settings, &chat, harness, RunAuth::Account, || true), Stale::Busy(_)), "{harness}: busy, kept");
+            assert!(matches!(stale_process(&paths, &settings, &chat, harness, RunAuth::Account, || false), Stale::End(_)), "{harness}: idle, ended");
+            forget_started(&chat);
+        }
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        // A harness with no account of its own: one mode only, never ended for it.
+        started_mode(&chat, RunAuth::Account);
+        assert_eq!(stale_process(&paths, &settings, &chat, "pi", RunAuth::Api, || panic!("nothing to end")), Stale::Kept);
+        forget_started(&chat);
+    }
+
+    fn claude_turn(paths: &Paths, settings: &Settings, grant: Option<HarnessGrant>) {
+        take_turn(paths, settings, "claude-code", Some(&TurnAuth::Account { grant })).unwrap();
+    }
+
+    /// Wave L1: a parked Claude Code process holds the access token it read
+    /// at its start; the hub's grants carry no refresh token, so a renewed
+    /// one ends it before the next turn, and the same one never does.
+    #[test]
+    fn a_claude_code_process_started_on_another_token_is_ended_before_a_turn() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        claude_turn(&paths, &settings, Some(grant(10, vec![claude("sk-ant-oat01-one")])));
+        // The first turn on a grant since the node started: its token is read.
+        let first = ended_for(&paths, &settings, &chat, "claude-code", false).expect("a grant not known yet");
+        assert!(matches!(&first, SignedIn::Leased { account, .. } if account == "Claude Max"), "{first:?}");
+        // The same token again, at the same version or a later one: kept.
+        claude_turn(&paths, &settings, None);
+        assert_eq!(ended_for(&paths, &settings, &chat, "claude-code", false), None);
+        claude_turn(&paths, &settings, Some(grant(11, vec![claude("sk-ant-oat01-one")])));
+        assert_eq!(ended_for(&paths, &settings, &chat, "claude-code", false), None, "same token, another version");
+        // The hub renewed it: ended, and noted on the new one.
+        claude_turn(&paths, &settings, Some(grant(12, vec![claude("sk-ant-oat01-two")])));
+        let renewed = ended_for(&paths, &settings, &chat, "claude-code", false).expect("a renewed token ends the process");
+        assert_ne!(renewed, first);
+        assert_eq!(started_as(&chat), Some(renewed.clone()));
+        assert_eq!(ended_for(&paths, &settings, &chat, "claude-code", false), None, "once only");
+        // Moved to the gateway: ended once, then kept.
+        let mode = take_turn(&paths, &settings, "claude-code", Some(&TurnAuth::Api)).unwrap();
+        assert_eq!(ended_in(&paths, &settings, &chat, "claude-code", mode, false), Some(SignedIn::Own));
+        assert_eq!(ended_in(&paths, &settings, &chat, "claude-code", mode, false), None);
+        // Back on a grant from the gateway or the node's own login (Own to
+        // Leased): ended, as Antigravity's is, so the process reads the grant
+        // and never renews a login of its own over it.
+        claude_turn(&paths, &settings, Some(grant(13, vec![claude("sk-ant-oat01-three")])));
+        assert!(matches!(ended_for(&paths, &settings, &chat, "claude-code", false), Some(SignedIn::Leased { .. })));
+        forget_started(&chat);
+    }
+
+    /// The node's own Claude Code sign-in (no grant of the hub's, the CLI
+    /// renewing it itself) never ends a process, however its file changes.
+    #[test]
+    fn a_claude_code_process_on_its_own_sign_in_is_never_ended() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let file = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        for (n, token) in ["own-1", "own-2", "own-3"].iter().enumerate() {
+            // The CLI refreshed its own login and wrote it back.
+            std::fs::write(&file, json!({ "claudeAiOauth": { "accessToken": token, "refreshToken": "own-refresh" } }).to_string()).unwrap();
+            // On the gateway, or on its own account with no grant held.
+            let auth = if n % 2 == 0 { TurnAuth::Api } else { TurnAuth::Account { grant: None } };
+            let mode = take_turn(&paths, &settings, "claude-code", Some(&auth)).unwrap();
+            assert_eq!(stale_process(&paths, &settings, &chat, "claude-code", mode, || panic!("nothing to end")), Stale::Kept, "{token}");
+        }
+        assert_eq!(started_as(&chat), Some(SignedIn::Own));
+        // A grant that carries a refresh token (the process renews it): kept.
+        let renewable = GrantFile { path: "{home}/.claude/.credentials.json".into(), write: GrantWrite::Key { key: "claudeAiOauth".into(), value: json!({ "accessToken": "a", "refreshToken": "r" }) } };
+        claude_turn(&paths, &settings, Some(grant(1, vec![renewable.clone()])));
+        let other = format!("chat-{}", uuid::Uuid::new_v4());
+        assert_eq!(stale_process(&paths, &settings, &other, "claude-code", RunAuth::Account, || panic!("nothing to end")), Stale::Kept);
+        assert_eq!(started_as(&other), Some(SignedIn::Renewable { account: "Claude Max".into() }));
+        forget_started(&chat);
+        forget_started(&other);
+    }
+
+    /// The safety rule of itm_01M98RM85GDK4JSCRTM6XS2MCN: a Claude Code
+    /// process holding background work or live subagents is never ended for
+    /// a renewed grant, and what it was started on is not moved on, so the
+    /// next turn looks again and ends it once it is idle.
+    #[test]
+    fn a_busy_claude_code_process_is_kept_and_not_noted_as_renewed() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        claude_turn(&paths, &settings, Some(grant(20, vec![claude("sk-ant-oat01-a")])));
+        let first = ended_for(&paths, &settings, &chat, "claude-code", false).unwrap();
+        claude_turn(&paths, &settings, Some(grant(21, vec![claude("sk-ant-oat01-b")])));
+        // Busy: kept, and still noted on the token it started on.
+        let busy = stale_process(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true);
+        assert!(matches!(&busy, Stale::Busy(SignedIn::Leased { .. })), "{busy:?}");
+        assert_eq!(started_as(&chat), Some(first.clone()), "a kept process is not noted as renewed");
+        assert!(matches!(stale_process(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true), Stale::Busy(_)), "asked again while still busy");
+        assert_eq!(started_as(&chat), Some(first.clone()));
+        // Idle at the next turn: ended then, and noted.
+        let renewed = ended_for(&paths, &settings, &chat, "claude-code", false).expect("ended once idle");
+        assert_ne!(renewed, first);
+        assert_eq!(started_as(&chat), Some(renewed));
+        // Nothing to end: `busy` is never asked.
+        assert_eq!(stale_process(&paths, &settings, &chat, "claude-code", RunAuth::Account, || panic!("not asked")), Stale::Kept);
+        forget_started(&chat);
+    }
+
+    /// itm_01M98RM85GDK4JSCRTM6XS2MCN: a grant renewed while a Claude Code
+    /// process is parked (the node only writes it, no turn) leaves that
+    /// process on the token it read at its start. Looked at right away, an
+    /// idle one is ended and noted on the new token; one holding background
+    /// work is kept and not moved on, so its wake (or the next turn) still
+    /// sees it as stale.
+    #[test]
+    fn a_grant_renewed_while_a_claude_code_process_is_parked_ends_it_unless_busy() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let idle = format!("chat-{}", uuid::Uuid::new_v4());
+        let waiting = format!("chat-{}", uuid::Uuid::new_v4());
+        claude_turn(&paths, &settings, Some(grant(30, vec![claude("sk-ant-oat01-old")])));
+        let first = ended_for(&paths, &settings, &idle, "claude-code", false).expect("the first turn on a grant reads it");
+        started_on(&waiting, first.clone());
+        let started = started_chats();
+        assert!(started.contains(&idle) && started.contains(&waiting), "{started:?}");
+        // The hub renews the grant between turns: written, nothing else.
+        apply(&paths, &settings, &grant(31, vec![claude("sk-ant-oat01-new")])).unwrap();
+        assert_eq!(started_as(&idle), Some(first.clone()), "writing a grant moves no process on by itself");
+        // The idle process: ended, and noted on the new token at once.
+        let renewed = ended_for(&paths, &settings, &idle, "claude-code", false).expect("a parked idle process on the old token is ended");
+        assert!(matches!(&renewed, SignedIn::Leased { account, .. } if account == "Claude Max"), "{renewed:?}");
+        assert_ne!(renewed, first, "noted on the new token");
+        assert_eq!(started_as(&idle), Some(renewed.clone()));
+        // The one still waiting on background work: kept, still on the old one.
+        assert!(matches!(stale_process(&paths, &settings, &waiting, "claude-code", RunAuth::Account, || true), Stale::Busy(_)));
+        assert_eq!(started_as(&waiting), Some(first.clone()), "a kept process is not noted as renewed");
+        // The same grant again (sent twice, or an older one): nothing more ends.
+        apply(&paths, &settings, &grant(31, vec![claude("sk-ant-oat01-new")])).unwrap();
+        apply(&paths, &settings, &grant(29, vec![claude("sk-ant-oat01-older")])).unwrap();
+        assert_eq!(stale_process(&paths, &settings, &idle, "claude-code", RunAuth::Account, || panic!("nothing to end")), Stale::Kept);
+        // Once its work is done, the waiting one is ended for the new token.
+        assert_eq!(ended_for(&paths, &settings, &waiting, "claude-code", false), Some(renewed.clone()));
+        // Taken back: the processes on it are ended once, onto the sign-in
+        // the node had before.
+        apply(&paths, &settings, &HarnessGrant { revoked: true, ..grant(32, Vec::new()) }).unwrap();
+        assert!(ended_for(&paths, &settings, &idle, "claude-code", false).is_some(), "a grant taken back ends a process on it");
+        forget_started(&idle);
+        forget_started(&waiting);
+        assert!(!started_chats().contains(&idle));
+    }
+
+    /// Only a grant of Claude Code's has the node look at once at Claude
+    /// Code's parked processes; Antigravity's (ended even while busy) and
+    /// Codex's (never ended for a grant) wait for their next turn.
+    #[test]
+    fn a_grant_looks_at_parked_processes_of_its_own_claude_code_alone() {
+        let settings = Settings::default();
+        assert!(renewal_looks_at(&settings, "claude-code", "claude-code"));
+        assert!(!renewal_looks_at(&settings, "antigravity", "claude-code"), "another harness's grant");
+        assert!(!renewal_looks_at(&settings, "claude-code", "antigravity"));
+        assert!(!renewal_looks_at(&settings, "antigravity", "antigravity"), "antigravity runs on a lease per turn: looked at before a turn alone, never between turns");
+        assert!(!renewal_looks_at(&settings, "codex", "codex"));
+    }
+
+    /// itm_01M98RM85GDK4JSCRTM6XS2MCN: the node's look between turns at a
+    /// parked Claude Code process after its grant was renewed, end to end
+    /// through its decision: idle and stale, it is ended once and noted on
+    /// the new token; busy, it is not ended and keeps its old marker; an
+    /// end that fails notes nothing; on the token held now, nothing ends;
+    /// with no process left, nothing is asked.
+    #[tokio::test]
+    async fn a_parked_process_is_ended_between_turns_only_when_idle_and_stale() {
+        use std::cell::Cell;
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        claude_turn(&paths, &settings, Some(grant(40, vec![claude("sk-ant-oat01-old")])));
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        let first = ended_for(&paths, &settings, &chat, "claude-code", false).expect("the first turn on a grant reads it");
+        apply(&paths, &settings, &grant(41, vec![claude("sk-ant-oat01-new")])).unwrap();
+        let ends = Cell::new(0);
+        let end = |result: anyhow::Result<bool>| {
+            let ends = &ends;
+            move || {
+                ends.set(ends.get() + 1);
+                std::future::ready(result)
+            }
+        };
+        // No process left: neither busy nor end is asked, nothing is noted.
+        let gone = restart_parked(&paths, &settings, &chat, "claude-code", RunAuth::Account, || false, || panic!("no process to ask"), end(Ok(true))).await;
+        assert_eq!(gone, Parked::Gone);
+        assert_eq!((ends.get(), started_as(&chat)), (0, Some(first.clone())));
+        // Busy: kept, not ended, still on the old token.
+        let busy = restart_parked(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true, || true, end(Ok(true))).await;
+        assert_eq!(busy, Parked::Busy);
+        assert_eq!((ends.get(), started_as(&chat)), (0, Some(first.clone())), "a busy process is kept and its old marker stays");
+        // The end fails: not noted, so the next turn tries again.
+        let failed = restart_parked(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true, || false, end(Err(anyhow::anyhow!("the engine said no")))).await;
+        assert!(matches!(&failed, Parked::NotEnded(why) if why.contains("the engine said no")), "{failed:?}");
+        assert_eq!((ends.get(), started_as(&chat)), (1, Some(first.clone())), "an end that failed notes nothing");
+        // Idle and stale: ended once, and noted on the new token.
+        let ended = restart_parked(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true, || false, end(Ok(true))).await;
+        assert_eq!(ended, Parked::Ended(true));
+        assert_eq!(ends.get(), 2);
+        let renewed = started_as(&chat).expect("noted");
+        assert_ne!(renewed, first, "noted on the new token");
+        // On the token held now: nothing to end, and busy is never asked.
+        let kept = restart_parked(&paths, &settings, &chat, "claude-code", RunAuth::Account, || true, || panic!("not stale, so not asked"), end(Ok(true))).await;
+        assert_eq!(kept, Parked::Kept);
+        assert_eq!((ends.get(), started_as(&chat)), (2, Some(renewed)));
+        forget_started(&chat);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_is_written_in_its_own_harnesses_home_alone() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let whole = |path: &str| GrantFile { path: path.into(), write: GrantWrite::Whole { body: "{}\n".into() } };
+        // Into another harness's home, by its whole path or by `..`: refused.
+        let codex_home = paths.harness_home("codex").unwrap();
+        let into_codex = format!("{}/auth.json", codex_home.display());
+        assert!(apply(&paths, &settings, &grant(1, vec![whole(&into_codex)])).is_err());
+        assert!(apply(&paths, &settings, &grant(1, vec![whole("{home}/../codex/auth.json")])).is_err());
+        assert!(apply(&paths, &settings, &grant(1, vec![whole("{data}/grants/claude-code.json")])).is_err());
+        assert!(!codex_home.join("auth.json").exists());
+        // Through a link out of its home into another's: refused.
+        let claude_home = paths.harness_home("claude-code").unwrap();
+        std::fs::create_dir_all(&claude_home).unwrap();
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::os::unix::fs::symlink(&codex_home, claude_home.join(".claude")).unwrap();
+        assert!(apply(&paths, &settings, &grant(1, vec![claude("granted")])).is_err());
+        assert!(!codex_home.join(".credentials.json").exists());
+        // Its home itself a link to another's: refused.
+        std::fs::remove_file(claude_home.join(".claude")).unwrap();
+        std::fs::remove_dir(&claude_home).unwrap();
+        std::os::unix::fs::symlink(&codex_home, &claude_home).unwrap();
+        assert!(apply(&paths, &settings, &grant(1, vec![whole("{home}/x.json")])).is_err());
+        assert!(!codex_home.join("x.json").exists());
+    }
+
+    /// B127: the same grant again (sent with every turn) writes nothing when
+    /// its files and the note of it are as it wrote them, and still puts back
+    /// a file gone or changed meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn the_same_grant_again_writes_nothing_unless_a_file_of_it_is_gone_or_changed() {
+        use std::os::unix::fs::MetadataExt;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let whole = GrantFile { path: "{home}/token.json".into(), write: GrantWrite::Whole { body: "{\"a\":1}\n".into() } };
+        let same = || grant(3, vec![claude("granted"), whole.clone()]);
+        let creds = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        let token_file = paths.write_target("claude-code", "{home}/token.json").unwrap();
+        let held = held_path(&paths, "claude-code").unwrap();
+        // A write moves a new file into place: a new inode.
+        let inodes = || [&creds, &token_file, &held].map(|path| std::fs::metadata(path).unwrap().ino());
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        let first = inodes();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(false), "the same grant again");
+        assert_eq!(inodes(), first, "nothing written again");
+        // A file of it gone: written again, and the others left as they are.
+        std::fs::remove_file(&token_file).unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        assert_eq!(std::fs::read_to_string(&token_file).unwrap(), "{\"a\":1}\n");
+        let now = inodes();
+        assert_eq!((now[0], now[2]), (first[0], first[2]));
+        // Changed: written again.
+        std::fs::write(&token_file, "{\"a\":2}\n").unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        assert_eq!(std::fs::read_to_string(&token_file).unwrap(), "{\"a\":1}\n");
+        // Its key changed (another token) beside the harness's own: written again, the rest kept.
+        let mut object: Value = serde_json::from_str(&std::fs::read_to_string(&creds).unwrap()).unwrap();
+        object["claudeAiOauth"]["accessToken"] = json!("lapsed");
+        object["mcpOAuth"] = json!({ "x": 1 });
+        std::fs::write(&creds, object.to_string()).unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        let object: Value = serde_json::from_str(&std::fs::read_to_string(&creds).unwrap()).unwrap();
+        assert_eq!((object["claudeAiOauth"]["accessToken"].as_str(), object["mcpOAuth"]["x"].as_i64()), (Some("granted"), Some(1)));
+        // The harness laid the same key out its own way: left as it is.
+        std::fs::write(&creds, object.to_string()).unwrap();
+        std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let laid_out = std::fs::read_to_string(&creds).unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(false));
+        assert_eq!(std::fs::read_to_string(&creds).unwrap(), laid_out);
+        // A file of secrets open to others: written again, for this person alone.
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+        // The note of it gone: written again, and the grant still held.
+        std::fs::remove_file(&held).unwrap();
+        assert_eq!(apply(&paths, &settings, &same()), Ok(true));
+        assert_eq!(read_held(&paths, "claude-code").unwrap().map(|held| (held.account, held.version)), Some(("Claude Max".to_owned(), 3)));
+        assert_eq!(apply(&paths, &settings, &same()), Ok(false));
+        // Another account at the same version: written.
+        assert_eq!(apply(&paths, &settings, &HarnessGrant { account: "Claude Team".into(), ..same() }), Ok(true));
+    }
+
+    /// P0 (Antigravity rewrite storm): the same Antigravity grant again,
+    /// with `acp_token.json` holding the `project_id` Antigravity adds at
+    /// runtime and `settings.json` as the node's settings write it (0644,
+    /// beside `artifactReviewPolicy`), writes nothing; a new token, or a
+    /// granted field changed, still writes it.
+    #[cfg(unix)]
+    #[test]
+    fn the_same_antigravity_grant_again_leaves_what_antigravity_and_the_settings_added() {
+        use std::os::unix::fs::MetadataExt;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let agy_grant = |version: u64, token: &str| HarnessGrant {
+            harness: "antigravity".into(),
+            account: "pill-router:ag-1".into(),
+            version,
+            expires_at: None,
+            files: vec![
+                GrantFile {
+                    path: "{home}/.gemini/antigravity-acp/acp_token.json".into(),
+                    write: GrantWrite::Whole { body: format!("{:#}\n", json!({ "token": token, "access_token": token, "refresh_token": "", "client_id": "" })) },
+                },
+                GrantFile { path: "{home}/.gemini/antigravity-acp/settings.json".into(), write: GrantWrite::Key { key: "auth".into(), value: json!({ "type": "oauth-personal" }) } },
+            ],
+            revoked: false,
+        };
+        let token_file = paths.write_target("antigravity", "{home}/.gemini/antigravity-acp/acp_token.json").unwrap();
+        let settings_file = paths.write_target("antigravity", "{home}/.gemini/antigravity-acp/settings.json").unwrap();
+        // The node's own settings were written first, as they are: 0644.
+        std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+        std::fs::write(&settings_file, "{\"auth\":{\"type\":\"oauth-personal\"},\"artifactReviewPolicy\":\"always-proceed\"}\n").unwrap();
+        std::fs::set_permissions(&settings_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let settings_now = || -> Value { serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap() };
+
+        assert_eq!(apply(&paths, &settings, &agy_grant(7, "ya29.one")), Ok(true), "the token is written");
+        assert_eq!(settings_now()["artifactReviewPolicy"], "always-proceed", "the review policy is kept beside the grant's auth");
+        assert_eq!(settings_now()["auth"]["type"], "oauth-personal");
+
+        // Antigravity adds its project; the node's settings are written
+        // again, open to others, as they are every time.
+        let mut token: Value = serde_json::from_str(&std::fs::read_to_string(&token_file).unwrap()).unwrap();
+        token["project_id"] = json!("proj-1");
+        std::fs::write(&token_file, format!("{token:#}\n")).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&settings_file, "{\"auth\":{\"type\":\"oauth-personal\"},\"artifactReviewPolicy\":\"always-proceed\"}\n").unwrap();
+        std::fs::set_permissions(&settings_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let inodes = || [&token_file, &settings_file].map(|path| std::fs::metadata(path).unwrap().ino());
+        let before = inodes();
+        for _ in 0..3 {
+            assert_eq!(apply(&paths, &settings, &agy_grant(7, "ya29.one")), Ok(false), "the same grant again writes nothing");
+        }
+        assert_eq!(inodes(), before, "neither file is written again");
+        let token: Value = serde_json::from_str(&std::fs::read_to_string(&token_file).unwrap()).unwrap();
+        assert_eq!(token["project_id"], "proj-1", "Antigravity's own key is kept");
+        assert_eq!(settings_now()["artifactReviewPolicy"], "always-proceed");
+
+        // A secret file open to others is still written again, for this person alone.
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(apply(&paths, &settings, &agy_grant(7, "ya29.one")), Ok(true));
+        assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+        // A granted field changed on disk: written again.
+        let mut token: Value = serde_json::from_str(&std::fs::read_to_string(&token_file).unwrap()).unwrap();
+        token["token"] = json!("ya29.lapsed");
+        std::fs::write(&token_file, format!("{token:#}\n")).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(apply(&paths, &settings, &agy_grant(7, "ya29.one")), Ok(true));
+        // A new token at a new version: written, and the settings left.
+        let settings_inode = std::fs::metadata(&settings_file).unwrap().ino();
+        assert_eq!(apply(&paths, &settings, &agy_grant(8, "ya29.two")), Ok(true));
+        let token: Value = serde_json::from_str(&std::fs::read_to_string(&token_file).unwrap()).unwrap();
+        assert_eq!(token["token"], "ya29.two");
+        assert!(token.get("project_id").is_none(), "a new token's file is the grant's alone");
+        assert_eq!(std::fs::metadata(&settings_file).unwrap().ino(), settings_inode);
+        // One others may write is written again, for this person alone.
+        std::fs::set_permissions(&settings_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(apply(&paths, &settings, &agy_grant(8, "ya29.two")), Ok(true), "a world-writable settings file is not left as it is");
+        assert_eq!(std::fs::metadata(&settings_file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&settings_file, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(apply(&paths, &settings, &agy_grant(8, "ya29.two")), Ok(true), "nor a group-writable one");
+        assert_eq!(apply(&paths, &settings, &agy_grant(8, "ya29.two")), Ok(false));
+        // A settings file that is a link is never left as it is.
+        std::fs::remove_file(&settings_file).unwrap();
+        let elsewhere = paths.write_target("antigravity", "{home}/elsewhere.json").unwrap();
+        std::fs::write(&elsewhere, "{\"auth\":{\"type\":\"oauth-personal\"}}\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &settings_file).unwrap();
+        assert_eq!(apply(&paths, &settings, &agy_grant(8, "ya29.two")), Ok(true), "a link is replaced by a file of its own");
+        assert!(std::fs::symlink_metadata(&settings_file).unwrap().file_type().is_file());
+    }
+
+    /// B127: writes of the same file in the same millisecond never meet on
+    /// the name of the file written beside it.
+    #[cfg(unix)]
+    #[test]
+    fn writes_of_one_file_in_the_same_millisecond_never_meet() {
+        let (_dir, paths) = scratch();
+        let root = grants_dir(&paths);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("x.json");
+        // Back to back, on one thread.
+        for n in 0..200 {
+            assert_eq!(write_private(&paths, &root, &path, &format!("{n}\n")), Ok(true));
+        }
+        assert_eq!(write_private(&paths, &root, &path, "199\n"), Ok(false), "the same words again are not written");
+        // At once, from many.
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                let (paths, root, path) = (&paths, &root, &path);
+                scope.spawn(move || {
+                    for n in 0..100 {
+                        write_private(paths, root, path, &format!("{t}-{n}\n")).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("x.json")], "nothing left beside it");
+    }
+
+    // --- P0: grant-rotation feedback misattribution ------------------------
+
+    /// A delayed turn's lease of Account A (an older version) arriving after
+    /// the node was leased Account B is never written: the node stays on B.
+    /// A sign-in the hub keeps, numbered by its own account, is still
+    /// switched to at a lower version.
+    #[test]
+    fn an_older_lease_of_another_account_never_rolls_the_node_back() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let token = paths.write_target("antigravity", "{home}/.gemini/antigravity-acp/acp_token.json").unwrap();
+        assert_eq!(apply(&paths, &settings, &agy(101, "pill-router:ag-b", "tok-b", "")), Ok(true));
+        assert_eq!(apply(&paths, &settings, &agy(100, "pill-router:ag-a", "tok-a", "")), Ok(false), "an older lease of another account is not written");
+        assert!(std::fs::read_to_string(&token).unwrap().contains("tok-b"));
+        let held = read_held(&paths, "antigravity").unwrap().unwrap();
+        assert_eq!((held.account.as_str(), held.version), ("pill-router:ag-b", 101));
+        // A newer lease, of either account, is written.
+        assert_eq!(apply(&paths, &settings, &agy(102, "pill-router:ag-a", "tok-a2", "")), Ok(true));
+        assert!(std::fs::read_to_string(&token).unwrap().contains("tok-a2"));
+        // Off a lease onto a sign-in the hub keeps, at its own lower count:
+        // written, and back onto a lease after it too.
+        assert_eq!(apply(&paths, &settings, &agy(5, "Antigravity", "ya29.hub", "1//refresh")), Ok(true));
+        assert_eq!(apply(&paths, &settings, &agy(103, "pill-router:ag-c", "tok-c", "")), Ok(true));
+        // Claude Code's sign-ins the hub keeps: another account at a lower
+        // version is still switched to.
+        assert_eq!(apply(&paths, &settings, &grant(5, vec![claude("max")])), Ok(true));
+        assert_eq!(apply(&paths, &settings, &HarnessGrant { account: "Claude Team".into(), ..grant(2, vec![claude("team")]) }), Ok(true));
+        let file = paths.write_target("claude-code", "{home}/.claude/.credentials.json").unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("team"));
+    }
+
+    /// A thread's process is bound to the lease it read as it started, and
+    /// its turns say that one: a live process keeps it while the node is
+    /// moved to another; its next turn ends it (stale), and the process
+    /// started after reads the lease held then. A delayed older lease never
+    /// moves it back. No raw token is ever said, and nothing for a run on
+    /// no lease.
+    #[test]
+    fn a_process_is_bound_to_the_lease_it_started_on() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let a = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert_eq!(a, TurnGrant { account: "pill-router:ag-a".into(), token_digest: TurnGrant::token_digest_of("tok-a"), auth_rejected: false });
+        assert_eq!(active_turn_grant(&chat), Some(a.clone()));
+        // Through its setup: it read A.
+        assert!(settle_run_grant(&chat, SETTLED_AT));
+        assert!(!format!("{a:?}").contains("tok-a") && !serde_json::to_string(&a).unwrap().contains("tok-a"));
+        // Another thread's turn moves the node to B: the live process still
+        // runs on A, and says so.
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        assert_eq!(active_turn_grant(&chat), Some(a.clone()), "a live process keeps what it read");
+        // Its next turn while it holds background work (P1-E): kept, and
+        // still noted on A, so its turns go on saying the lease it runs on.
+        let busy = before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || true);
+        assert!(matches!(busy, Stale::Busy(SignedIn::Leased { .. })), "a busy process on A is kept: {busy:?}");
+        assert_eq!(active_turn_grant(&chat), Some(a.clone()), "kept on A");
+        // Its next turn once idle: started on A, B held: ended, and bound
+        // afresh as the next process starts.
+        match before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false) {
+            Stale::End(SignedIn::Leased { .. }) => forget_started(&chat),
+            other => panic!("an idle process on A with B held is ended: {other:?}"),
+        }
+        assert_eq!(active_turn_grant(&chat), None);
+        let b = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert_eq!(b, TurnGrant { account: "pill-router:ag-b".into(), token_digest: TurnGrant::token_digest_of("tok-b"), auth_rejected: false });
+        // A delayed turn's older lease of A: not written, the process kept.
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        assert_eq!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || false), Stale::Kept);
+        assert_eq!(active_turn_grant(&chat), Some(b));
+        // Through the gateway: no lease, nothing said.
+        let mode = take_turn(&paths, &settings, "antigravity", None).unwrap();
+        assert_eq!(mode, RunAuth::Api);
+        assert_eq!(bind_run_grant(&paths, &settings, &chat, "antigravity", mode, JournalAt::default()), None);
+        assert_eq!(active_turn_grant(&chat), None);
+        // Claude Code on a sign-in the hub keeps: no broker lease, none said;
+        // a harness whose process is never ended for a grant: none either.
+        let claude_chat = format!("chat-{}", uuid::Uuid::new_v4());
+        claude_turn(&paths, &settings, Some(grant(3, vec![claude("granted")])));
+        assert_eq!(bind_run_grant(&paths, &settings, &claude_chat, "claude-code", RunAuth::Account, JournalAt::default()), None);
+        assert!(matches!(started_as(&claude_chat), Some(SignedIn::Leased { .. })), "noted all the same");
+        assert_eq!(bind_run_grant(&paths, &settings, &format!("chat-{}", uuid::Uuid::new_v4()), "codex", RunAuth::Account, JournalAt::default()), None);
+        forget_started(&chat);
+        forget_started(&claude_chat);
+    }
+
+    /// Review 1 P2-2: the same turn asked for again while it runs, its
+    /// lease rotated on disk meanwhile (A to B), leaves its process as it is
+    /// and what it was started on noted as A; not asked again, the same
+    /// process is ended for B.
+    #[test]
+    fn a_turn_asked_for_again_while_it_runs_keeps_its_process_and_what_it_started_on() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let a = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert!(settle_run_grant(&chat, SETTLED_AT), "through its setup, on A");
+        // Another thread's turn rotates the node onto B mid-turn.
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        // Asked for again while it runs: kept, even though it is not busy
+        // in the background, and still noted on A.
+        assert_eq!(before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, true, || panic!("nothing is looked at")), Stale::Kept);
+        assert_eq!(active_turn_grant(&chat), Some(a.clone()));
+        assert!(matches!(started_as(&chat), Some(SignedIn::Leased { account, .. }) if account == "pill-router:ag-a"));
+        // Its next turn, not running: started on A, B held: ended.
+        assert!(matches!(before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false), Stale::End(SignedIn::Leased { account, .. }) if account == "pill-router:ag-b"));
+        forget_started(&chat);
+    }
+
+    // --- P2-3: a lease written while Antigravity's server starts ---------
+
+    /// Antigravity's server reads `acp_token.json` seconds after it is
+    /// spawned. Another lease written in between (another thread's turn was
+    /// handed B) leaves which one it read unknown: no lease is said for it,
+    /// never A, and its next turn ends it; the process started then is bound
+    /// to the lease held then. Once a process is through its setup, a lease
+    /// written after leaves what it was bound to as it is.
+    #[test]
+    fn a_lease_written_while_antigravity_starts_is_never_said_for_its_process() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let a = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert!(is_starting(&chat), "spawned, its sign-in not read yet");
+        assert_eq!(active_turn_grant(&chat), Some(a));
+        // Another thread's turn hands the node B while it starts.
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        assert_eq!(active_turn_grant(&chat), None, "it may have read A or B: neither is said");
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown), "noted as not known");
+        assert!(!is_starting(&chat));
+        assert!(!settle_run_grant(&chat, SETTLED_AT), "its setup's end finds nothing starting");
+        // Its next turn, idle: ended, and the process started then is bound
+        // to B.
+        match before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false) {
+            Stale::End(SignedIn::Leased { account, .. }) if account == "pill-router:ag-b" => forget_started(&chat),
+            other => panic!("a process on what the node does not know, B held, is ended: {other:?}"),
+        }
+        let b = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert_eq!(b, TurnGrant { account: "pill-router:ag-b".into(), token_digest: TurnGrant::token_digest_of("tok-b"), auth_rejected: false });
+        // Through its setup: B stands, whatever is written after.
+        assert!(settle_run_grant(&chat, SETTLED_AT));
+        assert!(!is_starting(&chat));
+        turn(&paths, &settings, Some(agy(102, "pill-router:ag-c", "tok-c", "")));
+        assert_eq!(active_turn_grant(&chat), Some(b), "a process through its setup keeps what it read");
+        // And its next turn ends it for C, as any process on another lease.
+        assert!(matches!(before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false), Stale::End(SignedIn::Leased { account, .. }) if account == "pill-router:ag-c"));
+        forget_started(&chat);
+    }
+
+    /// Residual M1 of Review 1 #18951: a process bound to lease A whose
+    /// home was moved, while it started, onto a sign-in no lease (a sign-in
+    /// the hub keeps, that the process would renew; or the lease taken back,
+    /// the node's own): it may have read A all the same, so its next turn
+    /// ends it, and a busy one is kept, still not known. Nothing is said for
+    /// it meanwhile.
+    #[test]
+    fn a_process_that_started_as_its_home_left_a_lease_is_ended_whatever_is_held_then() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        // Onto a sign-in the hub keeps (with a refresh token).
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        turn(&paths, &settings, Some(agy(5, "Antigravity", "ya29.hub", "1//refresh")));
+        assert_eq!(active_turn_grant(&chat), None);
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown));
+        let busy = before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || true);
+        assert_eq!(busy, Stale::Busy(SignedIn::Renewable { account: "Antigravity".into() }), "a busy one is kept");
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown), "and still not known");
+        assert_eq!(before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false), Stale::End(SignedIn::Renewable { account: "Antigravity".into() }));
+        forget_started(&chat);
+
+        // The lease taken back: the node's own sign-in.
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        turn(&paths, &settings, Some(HarnessGrant { revoked: true, ..agy(102, "pill-router:ag-b", "", "") }));
+        assert_eq!(active_turn_grant(&chat), None);
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown));
+        assert!(matches!(before_turn(&paths, &settings, &chat, "antigravity", RunAuth::Account, false, || false), Stale::End(_)), "ended, never kept on what it may not hold");
+        forget_started(&chat);
+    }
+
+    /// B126: an Antigravity process through the gateway reads no sign-in of
+    /// the hub's (its mode's home has none), so it is never marked starting,
+    /// and no grant written while it starts drifts it.
+    #[test]
+    fn an_antigravity_process_through_the_gateway_never_drifts() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        assert_eq!(bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Api, JournalAt::default()), None, "no lease said through the gateway");
+        assert!(!is_starting(&chat), "not starting: it reads no sign-in of the hub's");
+        let moved = take_turn_reporting_drift(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(agy(101, "pill-router:ag-b", "tok-b", "")) }));
+        assert_eq!((moved.outcome, moved.drifted), (Ok(RunAuth::Account), Vec::new()));
+        assert_eq!(started_as(&chat), Some(SignedIn::Own));
+        forget_started(&chat);
+    }
+
+    /// The drifted process's usage (item `itm_01MA24R0VB36G058V2QBYSFZN9`):
+    /// a lease written while Antigravity's server starts, bound to another,
+    /// says that thread drifted, with when, once, whatever writes it (a
+    /// turn, a grant's frame), so its runs are noted on no account from
+    /// then (`crate::drive::note_drifted`). The same lease again, or a
+    /// process through its setup, says nothing. A write that fails after
+    /// moving the sign-in (its `acp_token.json` written, a later file of
+    /// the grant not) still says it, a grant's frame's and a turn's alike.
+    #[test]
+    fn a_lease_written_while_antigravity_starts_says_the_thread_drifted() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        // The same lease again: nothing drifted.
+        let same = take_turn_reporting_drift(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(agy(101, "pill-router:ag-a", "tok-a", "")) }));
+        assert_eq!((same.outcome, same.drifted), (Ok(RunAuth::Account), Vec::new()));
+        // Another thread's turn hands the node B while it starts.
+        let before = crate::node::now_ms();
+        let moved = take_turn_reporting_drift(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(agy(102, "pill-router:ag-b", "tok-b", "")) }));
+        let after = crate::node::now_ms();
+        assert_eq!(moved.outcome, Ok(RunAuth::Account));
+        assert_eq!(moved.drifted.iter().map(|drift| drift.chat.as_str()).collect::<Vec<_>>(), vec![chat.as_str()], "{:?}", moved.drifted);
+        assert!((before..=after).contains(&moved.drifted[0].at), "when it drifted: {:?}", moved.drifted[0]);
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown));
+        // Said once: written again, it is no longer starting.
+        assert_eq!(apply_reporting_drift(&paths, &settings, &agy(103, "pill-router:ag-c", "tok-c", "")).drifted, Vec::new());
+        forget_started(&chat);
+
+        // Through its setup: what is written after drifts nothing.
+        let settled = format!("chat-{}", uuid::Uuid::new_v4());
+        bind_run_grant(&paths, &settings, &settled, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert!(settle_run_grant(&settled, SETTLED_AT));
+        assert_eq!(apply_reporting_drift(&paths, &settings, &agy(104, "pill-router:ag-d", "tok-d", "")).drifted, Vec::new());
+        forget_started(&settled);
+
+        // A grant's frame that moves it says so too.
+        let framed = format!("chat-{}", uuid::Uuid::new_v4());
+        bind_run_grant(&paths, &settings, &framed, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        let written = apply_reporting_drift(&paths, &settings, &agy(105, "pill-router:ag-e", "tok-e", ""));
+        assert_eq!(written.outcome, Ok(true));
+        assert_eq!(written.drifted.iter().map(|drift| drift.chat.as_str()).collect::<Vec<_>>(), vec![framed.as_str()]);
+        forget_started(&framed);
+
+        // A write that fails after moving the sign-in: the grant's
+        // `acp_token.json` is written, then a later file of it cannot be (a
+        // folder where it would be). The process may have read the new one:
+        // said all the same, by a grant's frame and by a turn.
+        let token = paths.write_target("antigravity", "{home}/.gemini/antigravity-acp/acp_token.json").unwrap();
+        let blocked = "{home}/.gemini/antigravity-acp/blocked.json";
+        std::fs::create_dir_all(paths.write_target("antigravity", blocked).unwrap()).unwrap();
+        let failing = |version: u64, account: &str, token: &str| {
+            let mut grant = agy(version, account, token, "");
+            grant.files.push(GrantFile { path: blocked.into(), write: GrantWrite::Whole { body: "{}\n".into() } });
+            grant
+        };
+        let failed = format!("chat-{}", uuid::Uuid::new_v4());
+        bind_run_grant(&paths, &settings, &failed, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        let written = apply_reporting_drift(&paths, &settings, &failing(106, "pill-router:ag-f", "tok-f"));
+        assert!(written.outcome.is_err(), "a later file fails: {:?}", written.outcome);
+        assert!(std::fs::read_to_string(&token).unwrap().contains("tok-f"), "the sign-in moved before it failed");
+        assert_eq!(written.drifted.iter().map(|drift| drift.chat.as_str()).collect::<Vec<_>>(), vec![failed.as_str()]);
+        assert_eq!(started_as(&failed), Some(SignedIn::Unknown));
+        assert_eq!(active_turn_grant(&failed), None, "no lease said for it");
+        forget_started(&failed);
+
+        let turned = format!("chat-{}", uuid::Uuid::new_v4());
+        bind_run_grant(&paths, &settings, &turned, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        let written = take_turn_reporting_drift(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(failing(107, "pill-router:ag-g", "tok-g")) }));
+        assert!(written.outcome.is_err(), "a later file fails: {:?}", written.outcome);
+        assert!(std::fs::read_to_string(&token).unwrap().contains("tok-g"), "the sign-in moved before it failed");
+        assert_eq!(written.drifted.iter().map(|drift| drift.chat.as_str()).collect::<Vec<_>>(), vec![turned.as_str()]);
+        assert_eq!(started_as(&turned), Some(SignedIn::Unknown));
+        forget_started(&turned);
+    }
+
+    /// Deferred M2 of Review 1 #18951 (Review #19849 N4): only a
+    /// `sessionStarted` written after a process was bound settles it. One
+    /// its last process wrote (at or before where the journal stood as it
+    /// was bound), read late, leaves it starting, so a lease written then
+    /// still marks it not known; one written after settles it. A journal
+    /// begun again (a newer era, numbered from one) settles it whatever the
+    /// number, so it is never left starting for good.
+    #[test]
+    fn only_a_session_started_after_the_bind_settles_a_starting_process() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let bound = JournalAt { era: 2, seq: 10 };
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, bound).expect("a lease");
+        // The last process's, read late: at the journal's end as it was
+        // bound, before it, or of an earlier era.
+        for stale in [bound, JournalAt { era: 2, seq: 3 }, JournalAt { era: 1, seq: 99 }] {
+            assert!(!settle_run_grant(&chat, stale), "{stale:?} is the last process's");
+            assert!(is_starting(&chat), "{stale:?} leaves it starting");
+        }
+        // Still starting: B written now leaves what it read not known.
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        assert_eq!(started_as(&chat), Some(SignedIn::Unknown));
+        forget_started(&chat);
+
+        // Bound again; its own `sessionStarted`, after: settled.
+        let a = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt { era: 2, seq: 20 }).expect("a lease");
+        assert!(settle_run_grant(&chat, JournalAt { era: 2, seq: 21 }));
+        assert!(!is_starting(&chat));
+        turn(&paths, &settings, Some(agy(102, "pill-router:ag-c", "tok-c", "")));
+        assert_eq!(active_turn_grant(&chat), Some(a), "through its setup, it keeps what it read");
+        forget_started(&chat);
+
+        // Its journal begun again since it was bound: numbered from one in
+        // a newer era, its `sessionStarted` settles it all the same.
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt { era: 2, seq: 40 }).expect("a lease");
+        assert!(settle_run_grant(&chat, JournalAt { era: 3, seq: 1 }));
+        assert!(!is_starting(&chat));
+        forget_started(&chat);
+    }
+
+    /// Residual M6 of Review 1 #18951: a thread whose processes ended
+    /// (`forget_started`) while a sign-in was being written is left with
+    /// nothing noted, never marked not known, and not starting.
+    #[test]
+    fn a_thread_forgotten_as_a_sign_in_is_written_is_left_as_it_is() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        // `forget_started` half done: what it started on is forgotten, its
+        // mark as starting not yet.
+        STARTED_ON.lock().unwrap().remove(&chat);
+        assert!(is_starting(&chat));
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-b", "tok-b", "")));
+        assert_eq!(started_as(&chat), None, "nothing noted for it");
+        assert!(!is_starting(&chat));
+        forget_started(&chat);
+    }
+
+    /// Only another sign-in written while Antigravity's server starts
+    /// unbinds it: the same lease sent again at a newer version, or an older
+    /// one refused, leaves it bound and starting. Another node's home (a
+    /// home of its own) is never looked at for a write here. A harness that
+    /// reads its sign-in as it starts (Claude Code) is never marked
+    /// starting, and a thread's processes ended mid-start leave nothing
+    /// starting.
+    #[test]
+    fn only_another_sign_in_written_while_antigravity_starts_unbinds_it() {
+        let (_scratch, paths) = scratch();
+        let settings = Settings::default();
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let a = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        // The same lease again, at a newer version: the same token.
+        turn(&paths, &settings, Some(agy(101, "pill-router:ag-a", "tok-a", "")));
+        // An older lease of another account: refused, nothing written.
+        turn(&paths, &settings, Some(agy(99, "pill-router:ag-b", "tok-b", "")));
+        assert!(std::fs::read_to_string(paths.write_target("antigravity", "{home}/.gemini/antigravity-acp/acp_token.json").unwrap()).unwrap().contains("tok-a"));
+        assert!(is_starting(&chat), "still starting");
+        assert_eq!(active_turn_grant(&chat), Some(a.clone()), "still bound to A");
+
+        // A process starting in another home: a lease written here moves
+        // this one alone.
+        let (_other_scratch, other_paths) = scratch();
+        let other_chat = format!("chat-{}", uuid::Uuid::new_v4());
+        turn(&other_paths, &settings, Some(agy(100, "pill-router:ag-a", "tok-a", "")));
+        let other = bind_run_grant(&other_paths, &settings, &other_chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        turn(&paths, &settings, Some(agy(102, "pill-router:ag-b", "tok-b", "")));
+        assert_eq!(active_turn_grant(&chat), None, "moved under it");
+        assert_eq!(active_turn_grant(&other_chat), Some(other), "another home's, untouched");
+        assert!(is_starting(&other_chat));
+        // Its processes ended before it was through: nothing starting.
+        forget_started(&other_chat);
+        assert!(!is_starting(&other_chat));
+        assert_eq!(active_turn_grant(&other_chat), None);
+
+        // Claude Code reads its sign-in as it starts: never marked starting,
+        // and a token written after it started leaves what it read noted.
+        let claude_chat = format!("chat-{}", uuid::Uuid::new_v4());
+        claude_turn(&paths, &settings, Some(grant(3, vec![claude("sk-ant-oat01-one")])));
+        assert_eq!(bind_run_grant(&paths, &settings, &claude_chat, "claude-code", RunAuth::Account, JournalAt::default()), None);
+        assert!(!is_starting(&claude_chat));
+        let read = started_as(&claude_chat);
+        claude_turn(&paths, &settings, Some(grant(4, vec![claude("sk-ant-oat01-two")])));
+        assert_eq!(started_as(&claude_chat), read, "what it read stays noted");
+        forget_started(&chat);
+        forget_started(&claude_chat);
+    }
+
+    // --- OpenCode: its grant handed over through its own loopback server ---
+
+    /// A node's folder with a stand-in for OpenCode's server
+    /// (`tests/fixtures/stand-in-opencode.py`) as its command, beside its
+    /// logs; or none installed.
+    struct OpenCode {
+        dir: PathBuf,
+        paths: Paths,
+        settings: Settings,
+    }
+
+    impl Drop for OpenCode {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn opencode_table() -> pill_proto::wire::HarnessSettings {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/opencode.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    impl OpenCode {
+        fn new(installed: bool) -> OpenCode {
+            let dir = std::env::temp_dir().join(format!("pill-node-opencode-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            let exe = dir.join("bin/opencode");
+            if installed {
+                crate::test_files::write_executable(&exe, std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand-in-opencode.py")).unwrap());
+            }
+            let mut table = opencode_table();
+            table.setup.as_mut().unwrap().command = exe.to_string_lossy().into_owned();
+            let paths = Paths::with_home(&dir.join("node"), dir.join("realhome"));
+            OpenCode { settings: Settings { harnesses: vec![table], ..Settings::default() }, paths, dir }
+        }
+
+        /// Installs the stand-in where the settings look for OpenCode.
+        #[cfg(unix)]
+        fn install(&self) {
+            let exe = self.dir.join("bin/opencode");
+            crate::test_files::write_executable(&exe, std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand-in-opencode.py")).unwrap());
+        }
+
+        fn home(&self) -> PathBuf {
+            self.paths.harness_home("opencode").unwrap()
+        }
+
+        /// What the stand-in's store holds.
+        #[cfg(unix)]
+        fn credentials(&self) -> Vec<Value> {
+            match std::fs::read_to_string(self.home().join("xdg/data/opencode/stand-in-credentials.json")) {
+                Ok(text) => serde_json::from_str(&text).unwrap(),
+                Err(_) => Vec::new(),
+            }
+        }
+
+        #[cfg(unix)]
+        fn ids(&self) -> Vec<String> {
+            self.credentials().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect()
+        }
+
+        fn spawns(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.dir.join("bin/spawns.log")).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+
+        /// How many times it was asked its version.
+        #[cfg(unix)]
+        fn versions(&self) -> usize {
+            std::fs::read_to_string(self.dir.join("bin/versions.log")).unwrap_or_default().lines().count()
+        }
+
+        #[cfg(unix)]
+        fn requests(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("bin/requests.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        fn say(&self, name: &str, text: &str) {
+            std::fs::write(self.dir.join("bin").join(name), text).unwrap();
+        }
+
+        #[cfg(unix)]
+        fn unsay(&self, name: &str) {
+            let _ = std::fs::remove_file(self.dir.join("bin").join(name));
+        }
+
+        /// The stand-in answers every list of its credentials
+        /// (`GET /api/credential`) with a 500 from now on (its `fail_list`
+        /// mode, until `unsay("fail_list")`), keeping what it is handed all
+        /// the same: a hand-over that fails once OpenCode holds the
+        /// credential.
+        #[cfg(unix)]
+        fn failing_lists(&self) {
+            self.say("fail_list", "");
+        }
+
+        fn synced(&self) -> Option<Value> {
+            std::fs::read_to_string(grants_dir(&self.paths).join("opencode-synced/opencode.json")).ok().map(|text| serde_json::from_str(&text).unwrap())
+        }
+    }
+
+    fn staging_body(account: &str, version: u64, access: &str) -> String {
+        format!(
+            "{:#}\n",
+            json!({
+                "schema_version": 1,
+                "id": format!("{}{account}_v{version}", opencode::PREFIX),
+                "account": account,
+                "version": version,
+                "integrationID": "opencode",
+                "methodID": "device",
+                "access": access,
+                "expires": 1_799_879_743_589u64,
+                "server": "https://opencode.ai/console",
+                "orgID": "org_1",
+                "orgName": "Personal",
+            })
+        )
+    }
+
+    fn opencode_grant(version: u64, access: &str) -> HarnessGrant {
+        HarnessGrant {
+            harness: "opencode".into(),
+            account: "OpenCode Go".into(),
+            version,
+            expires_at: None,
+            files: vec![GrantFile { path: opencode::STAGING.into(), write: GrantWrite::Whole { body: staging_body("opencode_go", version, access) } }],
+            revoked: false,
+        }
+    }
+
+    fn on_account(grant: Option<HarnessGrant>) -> TurnAuth {
+        TurnAuth::Account { grant }
+    }
+
+    /// Whether a process is still there (a zombie not waited on counts).
+    #[cfg(unix)]
+    fn alive(pid: i64) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+    }
+
+    /// The hard rules of the hand-over: OpenCode's grant reaches it through
+    /// its own loopback server (`opencode serve --hostname 127.0.0.1 --port
+    /// N`, the token never on its arguments), behind the password only its
+    /// environment holds, in OpenCode's home inside the node's folder; with
+    /// an empty refresh token; the server always ended and waited on; the
+    /// same grant again starts nothing; a new version takes back the one
+    /// before (and only Pill's); a grant taken back takes back every one of
+    /// Pill's, its staging file and its note.
+    #[cfg(unix)]
+    #[test]
+    fn opencodes_grant_is_handed_to_it_over_its_loopback_server_and_taken_back() {
+        let oc = OpenCode::new(true);
+        // OpenCode's own sign-in, of another name: never touched.
+        oc.say("credentials.json", &json!([{ "id": "cred_own_1", "integrationID": "opencode", "value": { "type": "oauth", "access": "own" } }]).to_string());
+        assert_eq!(take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-secret-one"))))).unwrap(), RunAuth::Account);
+        let staging = oc.paths.write_target("opencode", opencode::STAGING).unwrap();
+        assert_eq!(std::fs::metadata(&staging).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let credentials = oc.credentials();
+        let pill = credentials.iter().find(|c| c["id"] == "cred_pill_hub_opencode_go_v1").expect("handed over");
+        assert_eq!(pill["integrationID"], "opencode");
+        assert_eq!(pill["activate"], true);
+        assert_eq!(pill["value"]["type"], "oauth");
+        assert_eq!(pill["value"]["methodID"], "device");
+        assert_eq!(pill["value"]["access"], "oc-secret-one");
+        assert_eq!(pill["value"]["refresh"], "", "the refresh token is the hub's alone");
+        assert_eq!(pill["value"]["expires"], 1_799_879_743_589u64);
+        assert_eq!(pill["value"]["metadata"], json!({ "server": "https://opencode.ai/console", "orgID": "org_1", "orgName": "Personal" }));
+        assert!(oc.ids().contains(&"cred_own_1".to_owned()));
+
+        // Started as `opencode serve` on the loopback address, the token and
+        // password never among its arguments, in OpenCode's home alone.
+        let spawns = oc.spawns();
+        assert_eq!(spawns.len(), 1, "{spawns:?}");
+        let spawn = &spawns[0];
+        let args: Vec<&str> = spawn["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        assert_eq!(&args[..4], &["serve", "--hostname", "127.0.0.1", "--port"]);
+        assert!(args[4].parse::<u16>().is_ok_and(|port| port > 0), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("oc-secret")), "no token on its arguments: {args:?}");
+        assert_eq!(spawn["password"], true, "a password in its environment");
+        assert_eq!(spawn["same_password"], true, "by both of OpenCode's names for it");
+        assert_eq!((spawn["username"].as_str(), spawn["client"].as_str()), (Some("opencode"), Some("zeron")));
+        assert_eq!(spawn["path0"].as_str(), Some(oc.dir.join("bin").to_str().unwrap()), "its own folder first on its PATH");
+        assert_eq!(spawn["model_key"], false, "no gateway token");
+        let home = oc.home();
+        assert_eq!(spawn["xdg_data"].as_str(), Some(home.join("xdg/data").to_str().unwrap()), "its own store, in its home");
+        assert_eq!(spawn["xdg_state"].as_str(), Some(home.join("xdg/state").to_str().unwrap()));
+        assert_eq!(spawn["xdg_cache"].as_str(), Some(home.join("xdg/cache").to_str().unwrap()));
+        for key in ["xdg_config", "opencode_config", "cwd"] {
+            let at = spawn[key].as_str().unwrap();
+            assert!(Path::new(at).starts_with(&home), "{key}: {at} is in OpenCode's home");
+            assert!(!at.contains("realhome"), "{key}: nothing of the person's own home");
+        }
+        assert!(home.join("xdg/config/opencode").is_dir() && home.join("xdg/data/opencode").is_dir());
+        assert!(!home.join("xdg/data/opencode/opencode.db").exists(), "OpenCode's own store is never made or opened by the node");
+        let pid = spawn["pid"].as_i64().unwrap();
+        assert!(!alive(pid), "its server is ended and waited on");
+        let synced = oc.synced().expect("noted");
+        assert_eq!(synced["id"], "cred_pill_hub_opencode_go_v1");
+        assert!(!synced.to_string().contains("oc-secret"), "the note holds no token");
+
+        // The same grant again, as every turn sends it: nothing started.
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-secret-one"))))).unwrap();
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap();
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-secret-one")), Ok(false));
+        opencode::settle();
+        assert_eq!(oc.spawns().len(), 1, "the same grant again starts nothing");
+
+        // A new version: handed over, and the one before taken back.
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(2, "oc-secret-two"))))).unwrap();
+        let mut ids = oc.ids();
+        ids.sort();
+        assert_eq!(ids, vec!["cred_own_1".to_owned(), "cred_pill_hub_opencode_go_v2".to_owned()]);
+        assert_eq!(oc.credentials().iter().find(|c| c["id"] == "cred_pill_hub_opencode_go_v2").unwrap()["value"]["access"], "oc-secret-two");
+        assert!(oc.requests().contains(&"DELETE /api/credential/cred_pill_hub_opencode_go_v1 204".to_owned()), "{:?}", oc.requests());
+        assert!(!oc.requests().iter().any(|r| r.contains("cred_own_1")), "OpenCode's own sign-in is never asked about by id");
+        assert_eq!(oc.spawns().len(), 2);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+
+        // Taken back: every one of Pill's, its staging file and its note.
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(HarnessGrant { revoked: true, files: Vec::new(), ..opencode_grant(3, "") })))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_own_1".to_owned()]);
+        assert!(!staging.exists());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        let started = oc.spawns().len();
+        // Taken back again: nothing held, nothing started.
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&TurnAuth::Api)).unwrap();
+        opencode::settle();
+        assert_eq!(oc.spawns().len(), started);
+    }
+
+    /// The hub's grant, pushed to every node: written at once, and handed to
+    /// OpenCode off the grant's own thread.
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_from_the_hub_is_handed_to_opencode_off_its_thread() {
+        let oc = OpenCode::new(true);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(4, "oc-bg")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v4".to_owned()]);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        // Taken back by the hub, between turns: taken back from OpenCode too.
+        assert_eq!(apply(&oc.paths, &oc.settings, &HarnessGrant { revoked: true, files: Vec::new(), ..opencode_grant(5, "") }), Ok(true));
+        opencode::settle();
+        assert!(oc.ids().is_empty());
+        assert_eq!(oc.synced(), None);
+    }
+
+    /// OpenCode not installed yet: the hub's grant is kept and nothing fails;
+    /// a turn on its account says why it cannot run; once it is installed,
+    /// the next turn hands the grant over.
+    #[test]
+    fn a_grant_waits_for_opencode_to_be_installed() {
+        let oc = OpenCode::new(false);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-later")), Ok(true), "kept, no noise");
+        opencode::settle();
+        assert!(oc.paths.write_target("opencode", opencode::STAGING).unwrap().is_file());
+        assert_eq!(oc.synced(), None, "not handed over");
+        let why = take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap_err();
+        assert!(why.contains("OpenCode isn't installed"), "{why}");
+        assert!(!why.contains("oc-later"));
+        // The stand-in it is installed as is a script: Unix alone runs it.
+        #[cfg(unix)]
+        {
+            oc.install();
+            take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap();
+            assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+            assert!(oc.synced().is_some());
+        }
+    }
+
+    /// A hand-over that fails (after its one more try) fails the turn,
+    /// notes it only as pending (so the next one tries again, and a
+    /// take-back acts on it: OpenCode may hold what was sent), and still
+    /// ends its server; one whose server ends before it answers says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_hand_over_fails_the_turn_and_is_tried_again() {
+        let oc = OpenCode::new(true);
+        oc.say("fail_post", "");
+        let why = take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-fail"))))).unwrap_err();
+        assert!(why.contains("HTTP 500"), "{why}");
+        assert!(!why.contains("oc-fail"), "no token in what it says: {why}");
+        let pending = oc.synced().expect("noted pending before it was sent");
+        assert_eq!((pending["id"].as_str(), pending["digest"].as_str()), (Some("cred_pill_hub_opencode_go_v1"), Some("")));
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())), "ended on failure too");
+        oc.unsay("fail_post");
+        oc.say("exit_at_once", "");
+        let why = take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap_err();
+        assert!(why.contains("ended before it answered") && why.contains("told to end at once"), "{why}");
+        oc.unsay("exit_at_once");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        // Each failing turn was tried once more (both failures may go
+        // otherwise), then the one that worked.
+        assert_eq!(oc.spawns().len(), 5);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+    }
+
+    /// A staging file that is not the hub's (another prefix, an id unsafe in
+    /// a path, no token) is never handed over.
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_file_not_the_hubs_is_never_handed_over() {
+        let oc = OpenCode::new(true);
+        for (id, access) in [("cred_own_x", "t"), ("cred_pill_hub_../x", "t"), ("cred_pill_hub_ok", " ")] {
+            let body = format!("{}\n", json!({ "schema_version": 1, "id": id, "access": access }));
+            let grant = HarnessGrant { files: vec![GrantFile { path: opencode::STAGING.into(), write: GrantWrite::Whole { body } }], ..opencode_grant(1, "") };
+            assert!(take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(grant)))).is_err(), "{id}");
+        }
+        assert!(oc.spawns().is_empty());
+    }
+
+    /// The loopback client reads an answer whole: by its length, chunked,
+    /// or to its end, and waits while more is to come.
+    #[test]
+    fn an_answer_is_read_whole_however_it_is_sent() {
+        use opencode::{dechunk, response_of};
+        assert_eq!(response_of(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", false), Ok(Some((200, b"{}".to_vec()))));
+        assert_eq!(response_of(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n{}", false), Ok(None));
+        assert!(response_of(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n{}", true).is_err());
+        assert_eq!(response_of(b"HTTP/1.1 204 No Content\r\n\r\n", false), Ok(Some((204, Vec::new()))));
+        assert_eq!(response_of(b"HTTP/1.0 200 OK\r\n\r\nall", true), Ok(Some((200, b"all".to_vec()))));
+        assert_eq!(response_of(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n", false), Ok(Some((200, b"abcde".to_vec()))));
+        assert_eq!(response_of(b"HTTP/1.1 200 OK\r\ntransfer-encoding: Chunked\r\n\r\n3\r\nab", false), Ok(None));
+        assert!(response_of(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", true).is_err());
+        assert_eq!(response_of(b"HTTP/1.1 200 OK\r\nContent", false), Ok(None));
+        assert!(response_of(b"SSH-2.0\r\n\r\n", true).is_err());
+        assert_eq!(dechunk(b"0\r\n\r\n"), Ok(Some(Vec::new())));
+        assert!(dechunk(b"zz\r\n").is_err());
+        // A chunk too big to read, or to add its line's end to: refused, never a panic.
+        assert!(dechunk(b"ffffffffffffffff\r\nab").is_err());
+        assert!(dechunk(format!("{:x}\r\n", (4usize << 20) + 1).as_bytes()).is_err());
+    }
+
+    /// What OpenCode says of its version, by `--version` and by `/api/info`.
+    #[test]
+    fn opencodes_version_is_read_from_what_it_says() {
+        use opencode::{version_in, version_said};
+        assert_eq!(version_in("2.0.22"), Some("2.0.22"));
+        assert_eq!(version_in("opencode 1.18.21"), Some("1.18.21"));
+        assert_eq!(version_in("v2.1.0"), Some("v2.1.0"));
+        assert_eq!(version_in("0.0.0-beta-17236"), Some("0.0.0-beta-17236"));
+        assert_eq!(version_in("no version here"), None);
+        assert_eq!(version_said(br#"{"version":"2.0.22"}"#).as_deref(), Some("2.0.22"));
+        assert_eq!(version_said(br#"{"data":{"version":"2.0.22"}}"#).as_deref(), Some("2.0.22"));
+        assert_eq!(version_said(br#"{"version":" "}"#), None);
+        assert_eq!(version_said(br#"{"healthy":true}"#), None);
+        assert_eq!(version_said(b"<!doctype html><html></html>"), None);
+    }
+
+    #[cfg(unix)]
+    fn revoked(version: u64) -> HarnessGrant {
+        HarnessGrant { revoked: true, files: Vec::new(), ..opencode_grant(version, "") }
+    }
+
+    /// Review 1 P1-1: the take-back the hub sends with every turn off
+    /// OpenCode's account, with nothing held and nothing handed over,
+    /// starts nothing: no server, not even a look at its version.
+    #[cfg(unix)]
+    #[test]
+    fn a_take_back_with_nothing_to_take_back_starts_nothing() {
+        let oc = OpenCode::new(true);
+        // A home as the node's settings make it: OpenCode's store's folder there.
+        std::fs::create_dir_all(oc.home().join("xdg/data/opencode")).unwrap();
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(0)), Ok(false));
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&TurnAuth::Api)).unwrap();
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(revoked(0))))).unwrap();
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(1)), Ok(false));
+        opencode::settle();
+        assert!(oc.spawns().is_empty(), "{:?}", oc.spawns());
+        assert_eq!(oc.versions(), 0);
+    }
+
+    /// Review 1 P1-2: a grant the hub takes back is taken back from
+    /// OpenCode before `apply` returns (a sandbox is put to sleep once its
+    /// revokes are carried out). One that fails keeps its note, and the
+    /// next take-back tries again.
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_taken_back_is_taken_back_from_opencode_before_apply_returns() {
+        let oc = OpenCode::new(true);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-one")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(2)), Ok(true));
+        assert!(oc.ids().is_empty(), "taken back by the time apply returned, no settle: {:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        // Handed over again; its take-back fails: the note is kept.
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(3, "oc-three")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v3".to_owned()]);
+        oc.say("exit_at_once", "");
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(4)), Ok(true));
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v3".to_owned()]);
+        assert!(oc.synced().is_some(), "kept, to take back again");
+        // The next take-back (none held now) tries again, and takes it back.
+        oc.unsay("exit_at_once");
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(5)), Ok(false));
+        assert!(oc.ids().is_empty());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+    }
+
+    /// N2: a credential OpenCode was handed and never had taken back (the
+    /// hub's take-back failed there, the grant's own note gone since) is
+    /// taken back as the sandbox sleeps, and its note let go: said done.
+    #[cfg(unix)]
+    #[test]
+    fn a_sleep_takes_back_what_opencode_still_holds_from_an_earlier_take_back() {
+        let oc = OpenCode::new(true);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-left")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        // The hub's take-back: the grant goes, OpenCode's take-back fails.
+        oc.say("exit_at_once", "");
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(2)), Ok(true));
+        assert!(!held_path(&oc.paths, "opencode").unwrap().exists(), "no grant held");
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()], "still in OpenCode");
+        assert!(oc.synced().is_some(), "noted, to take back again");
+        oc.unsay("exit_at_once");
+
+        let fenced = fence_sandbox_sleep(&oc.paths, &oc.settings);
+        assert_eq!(fenced.outcome, Ok(Vec::new()), "nothing held, and what OpenCode held taken back");
+        assert!(oc.ids().is_empty(), "{:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(3, "oc-late")), Err(TAKEN_BACK_FOR_SLEEP.to_owned()), "fenced");
+        begin_session(&oc.paths);
+    }
+
+    /// N2: while OpenCode may still hold what it was handed (its server
+    /// fails, or it is gone from the machine with its store left), the
+    /// sleep is never said done: it fails saying so, the note is kept, and
+    /// the fence holds all the same. Once OpenCode takes it back, the next
+    /// sleep's barrier is done.
+    #[cfg(unix)]
+    #[test]
+    fn a_sleep_fails_while_opencode_may_still_hold_what_it_was_handed() {
+        let oc = OpenCode::new(true);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-held")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+
+        oc.say("exit_at_once", "");
+        let why = fence_sandbox_sleep(&oc.paths, &oc.settings).outcome.expect_err("OpenCode's server failed");
+        assert!(why.contains("not taken back from OpenCode"), "{why}");
+        assert!(why.contains("still synced in OpenCode: opencode"), "{why}");
+        assert!(!why.contains("oc-held"), "no token in what it says: {why}");
+        assert!(!held_path(&oc.paths, "opencode").unwrap().exists(), "the grant itself taken back");
+        assert!(oc.synced().is_some(), "kept, to take back again");
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(2, "oc-late")), Err(TAKEN_BACK_FOR_SLEEP.to_owned()), "fenced all the same");
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+
+        // OpenCode gone from the machine, its store left: fails too.
+        oc.unsay("exit_at_once");
+        std::fs::remove_file(oc.dir.join("bin/opencode")).unwrap();
+        let why = fence_sandbox_sleep(&oc.paths, &oc.settings).outcome.expect_err("OpenCode is not there to take it back");
+        assert!(why.contains("OpenCode isn't installed"), "{why}");
+        assert!(why.contains("still synced in OpenCode: opencode"), "{why}");
+        assert!(oc.synced().is_some());
+
+        // Back: the next sleep's barrier takes it back, and is done.
+        oc.install();
+        assert_eq!(fence_sandbox_sleep(&oc.paths, &oc.settings).outcome, Ok(Vec::new()));
+        assert!(oc.ids().is_empty(), "{:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        begin_session(&oc.paths);
+    }
+
+    /// Step 4 P2-2: a hand-over that fails once OpenCode holds the
+    /// credential (here, the list after it) leaves a pending note, so the
+    /// hub's take-back that fails too keeps it, and the sandbox's sleep
+    /// fails while OpenCode may still hold it, rather than say nothing was
+    /// ever handed over. Once OpenCode answers again, the next sleep takes
+    /// it back.
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_over_that_fails_once_sent_is_never_taken_as_nothing_handed() {
+        let oc = OpenCode::new(true);
+        oc.failing_lists();
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-listless")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()], "OpenCode holds it");
+        assert!(oc.requests().contains(&"GET /api/credential 500".to_owned()), "{:?}", oc.requests());
+        let pending = oc.synced().expect("noted before it was sent");
+        assert_eq!(pending["digest"], "", "pending: handed over again at the next try");
+
+        // The hub takes it back; OpenCode's take-back fails: the note stays.
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(2)), Ok(true));
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        assert!(oc.synced().is_some(), "kept, to take back again");
+
+        let why = fence_sandbox_sleep(&oc.paths, &oc.settings).outcome.expect_err("OpenCode may still hold it");
+        assert!(why.contains("still synced in OpenCode: opencode"), "{why}");
+        assert!(!why.contains("oc-listless"), "no token in what it says: {why}");
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+
+        oc.unsay("fail_list");
+        assert_eq!(fence_sandbox_sleep(&oc.paths, &oc.settings).outcome, Ok(Vec::new()));
+        assert!(oc.ids().is_empty(), "{:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        begin_session(&oc.paths);
+    }
+
+    /// Step 4 P2-2: a take-back that fails with nothing noted (a grant held
+    /// whose hand-over's note was lost) is noted then, so the sleep tries
+    /// again and fails while it cannot.
+    #[cfg(unix)]
+    #[test]
+    fn a_take_back_that_fails_with_nothing_noted_is_noted_to_try_again() {
+        let oc = OpenCode::new(true);
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-unnoted")), Ok(true));
+        opencode::settle();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        std::fs::remove_file(grants_dir(&oc.paths).join("opencode-synced/opencode.json")).unwrap();
+        oc.failing_lists();
+        assert_eq!(apply(&oc.paths, &oc.settings, &revoked(2)), Ok(true));
+        assert_eq!(oc.synced(), Some(json!({ "id": "", "digest": "" })), "noted, to take back again");
+        assert!(fence_sandbox_sleep(&oc.paths, &oc.settings).outcome.expect_err("not taken back").contains("still synced in OpenCode"));
+        oc.unsay("fail_list");
+        assert_eq!(fence_sandbox_sleep(&oc.paths, &oc.settings).outcome, Ok(Vec::new()));
+        assert!(oc.ids().is_empty(), "{:?}", oc.ids());
+        assert_eq!(oc.synced(), None);
+        begin_session(&oc.paths);
+    }
+
+    /// The accepted N2 deviation: OpenCode's store is there, but no
+    /// OpenCode 2 can be started (none installed, or 1.x) and nothing is
+    /// noted as handed to it, so nothing can have been: the sleep takes the
+    /// held grant back and is done, rather than fail at every sleep.
+    #[test]
+    fn a_sleep_with_no_opencode_2_and_nothing_handed_over_is_done() {
+        // The 1.x installed is the stand-in, a script: Unix alone runs it.
+        let cases: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+        for &one_x in cases {
+            let oc = OpenCode::new(one_x);
+            if one_x {
+                oc.say("version", "1.18.21");
+            }
+            std::fs::create_dir_all(oc.home().join("xdg/data/opencode")).unwrap();
+            assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(1, "oc-never-handed")), Ok(true));
+            opencode::settle();
+            assert!(held_path(&oc.paths, "opencode").unwrap().exists(), "held");
+            assert_eq!(oc.synced(), None, "never handed over");
+            assert_eq!(fence_sandbox_sleep(&oc.paths, &oc.settings).outcome, Ok(vec!["opencode".to_owned()]), "1.x: {one_x}");
+            assert!(!held_path(&oc.paths, "opencode").unwrap().exists());
+            assert!(!oc.paths.write_target("opencode", opencode::STAGING).unwrap().exists(), "its staging file taken back");
+            assert!(oc.spawns().is_empty(), "no OpenCode started: {:?}", oc.spawns());
+            begin_session(&oc.paths);
+        }
+    }
+
+    /// Review 1 P1-3: OpenCode 1's server passes what it does not know on
+    /// to opencode.ai, so only an OpenCode that says it is 2.x is started,
+    /// and only a server that answers `/api/info` as 2.x (a version in
+    /// JSON) is sent anything: never a page, never 1.x.
+    #[cfg(unix)]
+    #[test]
+    fn only_opencode_2_is_ever_handed_a_grant() {
+        let oc = OpenCode::new(true);
+        oc.say("version", "1.18.21");
+        let why = take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-v1"))))).unwrap_err();
+        assert!(why.contains("OpenCode 2.x is required") && why.contains("1.18.21"), "{why}");
+        assert!(!why.contains("oc-v1"));
+        // From the hub, in the background: kept, as if not installed.
+        assert_eq!(apply(&oc.paths, &oc.settings, &opencode_grant(2, "oc-v1")), Ok(true));
+        opencode::settle();
+        assert!(oc.spawns().is_empty(), "OpenCode 1 is never started: {:?}", oc.spawns());
+        assert!(oc.requests().is_empty());
+        assert_eq!(oc.synced(), None);
+        // 2.x by `--version`, but its server answers with a page, or as 1.x.
+        oc.say("version", "2.0.22");
+        for info in ["html", "v1"] {
+            oc.say("info", info);
+            let why = take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap_err();
+            assert!(why.contains("nothing was sent to it"), "{info}: {why}");
+        }
+        assert!(!oc.requests().iter().any(|r| r.starts_with("POST")), "{:?}", oc.requests());
+        assert_eq!(oc.spawns().len(), 2, "never tried again: it would answer the same");
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+        assert_eq!(oc.synced(), None);
+        // As 2.x: handed over.
+        oc.unsay("info");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(None))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v2".to_owned()]);
+    }
+
+    /// Review 1 P2-1: OpenCode's server keeps the credential it read, so a
+    /// thread's warm one is ended for a new token (or a grant taken back)
+    /// when idle, kept when busy (its subagents live in it), and never for
+    /// the same token again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_opencode_server_started_on_another_token_is_ended_unless_busy() {
+        let oc = OpenCode::new(true);
+        let chat = format!("chat-{}", uuid::Uuid::new_v4());
+        let turn = |grant: Option<HarnessGrant>| take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(grant))).unwrap();
+        turn(Some(opencode_grant(1, "oc-tok-1")));
+        let first = ended_for(&oc.paths, &oc.settings, &chat, "opencode", false).expect("the first turn on a grant reads it");
+        assert!(matches!(&first, SignedIn::Leased { account, .. } if account == "OpenCode Go"), "{first:?}");
+        // The same token again, at the same version or a later one: kept.
+        turn(None);
+        assert_eq!(ended_for(&oc.paths, &oc.settings, &chat, "opencode", false), None);
+        turn(Some(opencode_grant(2, "oc-tok-1")));
+        assert_eq!(ended_for(&oc.paths, &oc.settings, &chat, "opencode", false), None, "same token, another version");
+        // A new token: busy, kept and still noted on the old one; idle, ended.
+        turn(Some(opencode_grant(3, "oc-tok-2")));
+        assert!(matches!(stale_process(&oc.paths, &oc.settings, &chat, "opencode", RunAuth::Account, || true), Stale::Busy(SignedIn::Leased { .. })));
+        assert_eq!(started_as(&chat), Some(first.clone()));
+        let parked = restart_parked(&oc.paths, &oc.settings, &chat, "opencode", RunAuth::Account, || true, || false, || std::future::ready(Ok(true))).await;
+        assert_eq!(parked, Parked::Ended(true));
+        let renewed = started_as(&chat).expect("noted");
+        assert_ne!(renewed, first);
+        // Taken back: ended, onto the node's own sign-in.
+        turn(Some(revoked(4)));
+        assert_eq!(ended_for(&oc.paths, &oc.settings, &chat, "opencode", false), Some(SignedIn::Own));
+        forget_started(&chat);
+    }
+
+    /// Review 1 P2-2: a turn's hand-over that fails in a way that may go
+    /// otherwise (its server ended as it started, a 5xx) is tried once
+    /// more, on a server of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_turns_hand_over_is_tried_once_more() {
+        let oc = OpenCode::new(true);
+        oc.say("exit_once", "");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-retry"))))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+        assert_eq!(oc.spawns().len(), 2);
+        oc.say("fail_post_once", "");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(2, "oc-retry-2"))))).unwrap();
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v2".to_owned()]);
+        assert_eq!(oc.spawns().len(), 4);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())));
+    }
+
+    /// Review 1 P2-3: a server that never answers is ended and waited on
+    /// once its time is up; one that ignores SIGTERM too is killed.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_never_answers_is_ended_and_one_that_ignores_sigterm_is_killed() {
+        let oc = OpenCode::new(true);
+        oc.say("never_ready", "");
+        let turn = || opencode::with_timeouts(Duration::from_millis(800), Duration::from_millis(400), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-slow"))))));
+        let why = turn().unwrap_err();
+        assert!(why.contains("did not answer within"), "{why}");
+        assert_eq!(oc.spawns().len(), 1, "its time up is not tried again");
+        assert!(!alive(oc.spawns()[0]["pid"].as_i64().unwrap()), "ended and waited on");
+        oc.say("ignore_term", "");
+        let started = std::time::Instant::now();
+        let why = turn().unwrap_err();
+        assert!(why.contains("did not answer within"), "{why}");
+        assert!(started.elapsed() >= Duration::from_millis(1200), "SIGTERM was waited out before SIGKILL: {:?}", started.elapsed());
+        assert_eq!(oc.spawns().len(), 2);
+        assert!(oc.spawns().iter().all(|s| !alive(s["pid"].as_i64().unwrap())), "killed and waited on");
+        assert_eq!(oc.synced(), None);
+    }
+}
+
+/// Antigravity's leases served by its Cloud Code proxy
+/// ([`antigravity_ccpa_proxy`]).
+#[cfg(test)]
+mod proxied_tests {
+    use super::*;
+    use pill_proto::wire::GrantFile;
+    use serde_json::json;
+
+    /// The expiry the hub's leases are written with here.
+    const EXPIRY: &str = "2026-12-20T18:00:00Z";
+    /// When it is, in Unix ms.
+    const EXPIRY_MS: i64 = 1_797_789_600_000;
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch() -> (Scratch, Paths) {
+        let dir = std::env::temp_dir().join(format!("pill-node-grants-proxied-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::with_home(&dir, PathBuf::new());
+        (Scratch(dir), paths)
+    }
+
+    /// The node folder's proxy, running on a runtime of its own until
+    /// dropped (the guard first).
+    struct Proxied {
+        _guard: antigravity_ccpa_proxy::ProxyGuard,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    fn proxied(paths: &Paths) -> Proxied {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let guard = runtime.block_on(antigravity_ccpa_proxy::start(paths)).unwrap();
+        Proxied { _guard: guard, _runtime: runtime }
+    }
+
+    /// [`proxied`], sending every call on to a Cloud Code of the test's own,
+    /// which answers `200` and hands the test the `Authorization` it got.
+    fn proxied_to_upstream(paths: &Paths) -> (Proxied, std::sync::mpsc::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let upstream = runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let mut got = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        // The head, then as much body as it says.
+                        loop {
+                            let Ok(n) = stream.read(&mut buf).await else { return };
+                            if n == 0 {
+                                return;
+                            }
+                            got.extend_from_slice(&buf[..n]);
+                            let text = String::from_utf8_lossy(&got).into_owned();
+                            if let Some(end) = text.find("\r\n\r\n") {
+                                let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                                if got.len() >= end + 4 + length {
+                                    let bearer = text[..end].lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("authorization")).map(|(_, v)| v.trim().to_owned()));
+                                    let _ = tx.send(bearer.unwrap_or_default());
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            addr
+        });
+        let config = antigravity_ccpa_proxy::Config { fixed_upstream: Some(format!("http://{upstream}")), direct: true, ..antigravity_ccpa_proxy::Config::default() };
+        let guard = runtime.block_on(antigravity_ccpa_proxy::start_with_config(paths, config)).unwrap();
+        (Proxied { _guard: guard, _runtime: runtime }, rx)
+    }
+
+    /// A call through the folder's proxy with `bearer`, as a run's process
+    /// sends it; its status.
+    fn call_through(proxy: &Proxied, paths: &Paths, bearer: &str) -> u16 {
+        let url = format!("{}/v1internal:generateContent", antigravity_ccpa_proxy::base_url(paths).unwrap());
+        let bearer = bearer.to_owned();
+        proxy._runtime.block_on(async move {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            client.post(url).bearer_auth(bearer).header("content-type", "application/json").body("{}").send().await.unwrap().status().as_u16()
+        })
+    }
+
+    /// An account of a test's own: what the proxy notes of one account is
+    /// never another test's.
+    fn account() -> String {
+        format!("pill-router:ag-{}", uuid::Uuid::new_v4())
+    }
+
+    fn chat() -> String {
+        format!("chat-{}", uuid::Uuid::new_v4())
+    }
+
+    /// The token body of a lease, as the hub's grant broker writes it.
+    fn lease_body(token: &str) -> Value {
+        json!({
+            "token": token,
+            "access_token": token,
+            "token_type": "Bearer",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "refresh_token": "",
+            "client_id": "",
+            "client_secret": "",
+            "expiry": EXPIRY,
+            "scopes": ["https://www.googleapis.com/auth/cloud-platform"],
+            "project_id": "proj-1",
+        })
+    }
+
+    fn lease(version: u64, account: &str, token: &str, expires_at: Option<i64>) -> HarnessGrant {
+        HarnessGrant {
+            harness: "antigravity".into(),
+            account: account.into(),
+            version,
+            expires_at,
+            files: vec![GrantFile { path: format!("{{home}}/{ANTIGRAVITY_SIGN_IN}"), write: GrantWrite::Whole { body: format!("{:#}\n", lease_body(token)) } }],
+            revoked: false,
+        }
+    }
+
+    fn renewable(version: u64, account: &str, token: &str) -> HarnessGrant {
+        let body = json!({ "token": token, "refresh_token": "1//refresh", "client_id": "id", "client_secret": "secret", "expiry": EXPIRY });
+        HarnessGrant { files: vec![GrantFile { path: format!("{{home}}/{ANTIGRAVITY_SIGN_IN}"), write: GrantWrite::Whole { body: format!("{body:#}\n") } }], ..lease(version, account, token, None) }
+    }
+
+    fn taken_back(account: &str) -> HarnessGrant {
+        HarnessGrant { revoked: true, files: Vec::new(), ..lease(0, account, "", None) }
+    }
+
+    fn sign_in(paths: &Paths) -> PathBuf {
+        paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_SIGN_IN)
+    }
+
+    fn token_on_disk(paths: &Paths) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(sign_in(paths)).unwrap()).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_expiry_is_the_one_key_changed_of_a_lease_its_proxy_serves() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let ag = account();
+        assert_eq!(apply(&paths, &settings, &lease(7, &ag, "ya29.one", Some(EXPIRY_MS))), Ok(true));
+        let mut expected = lease_body("ya29.one");
+        expected["expiry"] = json!(antigravity_ccpa_proxy::SENTINEL_EXPIRY);
+        assert_eq!(token_on_disk(&paths), expected, "only the expiry is changed: no refresh token, nor anything else");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(sign_in(&paths)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, Some(EXPIRY_MS));
+        assert!(holds_leased_grant(&paths, "antigravity"), "a lease all the same");
+        assert_eq!(antigravity_ccpa_proxy::lease_of(&paths), Some((ag.clone(), digest_of("ya29.one"), EXPIRY_MS, 7)));
+        // The same grant again: nothing written.
+        assert_eq!(apply(&paths, &settings, &lease(7, &ag, "ya29.one", Some(EXPIRY_MS))), Ok(false));
+        // Its process is bound to it, on the proxy.
+        let chat = chat();
+        let grant = bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert_eq!((grant.account.as_str(), grant.token_digest.as_str()), (ag.as_str(), digest_of("ya29.one").as_str()));
+        assert_eq!(active_turn_grant(&chat), Some(grant));
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: ag.clone(), token: digest_of("ya29.one"), proxied: true }));
+        // With no expiry of the grant's own, its body's is the real one.
+        assert_eq!(apply(&paths, &settings, &lease(8, &ag, "ya29.two", None)), Ok(true));
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, crate::past::rfc3339(EXPIRY));
+        assert_eq!(crate::past::rfc3339(EXPIRY), Some(EXPIRY_MS));
+        assert_eq!(token_on_disk(&paths)["expiry"], antigravity_ccpa_proxy::SENTINEL_EXPIRY);
+        forget_started(&chat);
+    }
+
+    /// An hour from now: a lease the proxy keeps draining once rotated out.
+    fn lasting() -> i64 {
+        crate::node::now_ms() + 3_600_000
+    }
+
+    /// Renewed on the same account: the process is kept, said on the new
+    /// token, while it starts too. Rotated to another account: ended before
+    /// its next turn (kept while busy); meanwhile the proxy drains the first
+    /// account's tokens on its own lease, never as the lease leased now, and
+    /// a take-back lets them go too.
+    #[test]
+    fn a_renewal_keeps_the_process_and_a_rotation_ends_it() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let (ag1, ag2) = (account(), account());
+        let chat = chat();
+        take_turn(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(lease(1, &ag1, "tok-1", Some(EXPIRY_MS))) })).unwrap();
+        bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+
+        // Renewed while it starts: noted on the newer token, still starting.
+        let written = take_turn_reporting_drift(&paths, &settings, "antigravity", Some(&TurnAuth::Account { grant: Some(lease(2, &ag1, "tok-2", Some(EXPIRY_MS + 1))) }));
+        assert_eq!(written.outcome, Ok(RunAuth::Account));
+        assert!(written.drifted.is_empty(), "never drifted for a renewal its proxy serves: {:?}", written.drifted);
+        assert!(is_starting(&chat));
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: ag1.clone(), token: digest_of("tok-2"), proxied: true }));
+        assert!(settle_run_grant(&chat, JournalAt { era: 0, seq: 1 }));
+
+        // Renewed again once it runs: kept, its turns said on the newest.
+        apply(&paths, &settings, &lease(3, &ag1, "tok-3", Some(lasting()))).unwrap();
+        assert_eq!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || panic!("nothing to end")), Stale::Kept);
+        assert_eq!(active_turn_grant(&chat).map(|grant| grant.token_digest), Some(digest_of("tok-3")));
+        assert!(antigravity_ccpa_proxy::accepts(&paths, "tok-1") && antigravity_ccpa_proxy::accepts(&paths, "tok-3"));
+
+        // Rotated: the first account's tokens drain on its own lease, never
+        // the lease's now; the process is noted on what it ran on, and ended.
+        apply(&paths, &settings, &lease(4, &ag2, "tok-b", Some(lasting()))).unwrap();
+        assert!(!antigravity_ccpa_proxy::accepts(&paths, "tok-1") && !antigravity_ccpa_proxy::accepts(&paths, "tok-3"));
+        assert!(antigravity_ccpa_proxy::accepts_draining(&paths, "tok-1") && antigravity_ccpa_proxy::accepts_draining(&paths, "tok-3"));
+        assert!(antigravity_ccpa_proxy::accepts(&paths, "tok-b") && !antigravity_ccpa_proxy::accepts_draining(&paths, "tok-b"));
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: ag1.clone(), token: digest_of("tok-3"), proxied: false }));
+        assert_eq!(active_turn_grant(&chat).map(|grant| (grant.account, grant.token_digest)), Some((ag1.clone(), digest_of("tok-3"))));
+        assert!(matches!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || true), Stale::Busy(SignedIn::Leased { account, .. }) if account == ag2));
+        assert!(matches!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || false), Stale::End(SignedIn::Leased { account, proxied: true, .. }) if account == ag2));
+
+        // Taken back: the draining account goes with the lease.
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag2)), Ok(true));
+        assert!(!antigravity_ccpa_proxy::accepts_draining(&paths, "tok-1") && !antigravity_ccpa_proxy::accepts_draining(&paths, "tok-3"));
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        forget_started(&chat);
+    }
+
+    /// A process started on a proxied lease of `account` whose turns run:
+    /// bound, and no longer starting.
+    fn running_on(paths: &Paths, settings: &Settings, account: &str, token: &str, version: u64) -> String {
+        running_on_until(paths, settings, account, token, version, EXPIRY_MS)
+    }
+
+    /// [`running_on`], its lease lapsing at `expires_at_ms`.
+    fn running_on_until(paths: &Paths, settings: &Settings, account: &str, token: &str, version: u64, expires_at_ms: i64) -> String {
+        let chat = chat();
+        apply(paths, settings, &lease(version, account, token, Some(expires_at_ms))).unwrap();
+        bind_run_grant(paths, settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()).expect("a lease");
+        assert!(settle_run_grant(&chat, JournalAt { era: 0, seq: 1 }));
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: account.to_owned(), token: digest_of(token), proxied: true }));
+        chat
+    }
+
+    /// The process is noted on what it started on, no longer served by the
+    /// proxy: its turns are said on that token, and it is ended before its
+    /// next one (kept while busy).
+    fn ended_on_its_first_token(paths: &Paths, settings: &Settings, chat: &str, account: &str, first: &str) {
+        assert_eq!(started_as(chat), Some(SignedIn::Leased { account: account.to_owned(), token: digest_of(first), proxied: false }));
+        assert_eq!(active_turn_grant(chat).map(|grant| (grant.account, grant.token_digest)), Some((account.to_owned(), digest_of(first))), "never a later token's");
+        assert!(matches!(stale_process(paths, settings, chat, "antigravity", RunAuth::Account, || true), Stale::Busy(SignedIn::Leased { proxied: true, .. })));
+        assert!(matches!(stale_process(paths, settings, chat, "antigravity", RunAuth::Account, || false), Stale::End(SignedIn::Leased { account: ref now, proxied: true, .. }) if now == account));
+    }
+
+    /// P1-1: A, then B, then A again (a new token, or the very same one): the
+    /// proxy moved A's tokens to a draining lease at B, never into A's next,
+    /// so a process started on A's first finishes on it, is never kept as
+    /// served on A's next, nor said on it.
+    #[test]
+    fn an_account_that_comes_back_after_a_rotation_ends_the_process_of_its_first_lease() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let (a, b) = (account(), account());
+        let chat = running_on_until(&paths, &settings, &a, "a-t1", 1, lasting());
+        apply(&paths, &settings, &lease(2, &b, "b-t2", Some(lasting()))).unwrap();
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: a.clone(), token: digest_of("a-t1"), proxied: false }), "demoted at the rotation");
+        apply(&paths, &settings, &lease(3, &a, "a-t3", Some(lasting()))).unwrap();
+        assert!(!antigravity_ccpa_proxy::accepts(&paths, "a-t1"), "the lease of A now never takes the first token");
+        assert!(antigravity_ccpa_proxy::accepts_draining(&paths, "a-t1"), "the first token drains on its own lease");
+        ended_on_its_first_token(&paths, &settings, &chat, &a, "a-t1");
+        forget_started(&chat);
+
+        // A sandbox put to sleep lets the draining lease go with the lease.
+        assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(vec!["antigravity".to_owned()]));
+        assert!(!antigravity_ccpa_proxy::accepts_draining(&paths, "a-t1") && !antigravity_ccpa_proxy::accepts_draining(&paths, "b-t2"));
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        begin_session(&paths);
+
+        // The very same token back: ended all the same.
+        let (a, b) = (account(), account());
+        let chat = running_on(&paths, &settings, &a, "a-same", 4);
+        apply(&paths, &settings, &lease(5, &b, "b-other", Some(EXPIRY_MS))).unwrap();
+        apply(&paths, &settings, &lease(6, &a, "a-same", Some(EXPIRY_MS))).unwrap();
+        ended_on_its_first_token(&paths, &settings, &chat, &a, "a-same");
+        forget_started(&chat);
+    }
+
+    /// P2-1(a): a call of an older stint of A, draining on that stint's newest
+    /// token, never notes a refresh: a process started on A's lease now keeps
+    /// what it started on, never moved back onto the draining token.
+    #[test]
+    fn a_draining_call_never_moves_a_process_of_the_lease_now() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let (proxy, upstream) = proxied_to_upstream(&paths);
+        let (a, b) = (account(), account());
+        let p = running_on_until(&paths, &settings, &a, "a-t1", 1, lasting());
+        apply(&paths, &settings, &lease(2, &a, "a-t2", Some(lasting()))).unwrap();
+        apply(&paths, &settings, &lease(3, &b, "b-t3", Some(lasting()))).unwrap();
+        let q = running_on_until(&paths, &settings, &a, "a-t4", 4, lasting());
+
+        // P's call, on A's first stint: sent on with that stint's newest token.
+        assert_eq!(call_through(&proxy, &paths, "a-t1"), 200);
+        assert_eq!(upstream.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "Bearer a-t2");
+        assert_eq!(started_as(&q), Some(SignedIn::Leased { account: a.clone(), token: digest_of("a-t4"), proxied: true }), "never moved onto the draining token");
+        assert_eq!(active_turn_grant(&q).map(|grant| (grant.account, grant.token_digest)), Some((a.clone(), digest_of("a-t4"))));
+        assert_eq!(started_as(&p), Some(SignedIn::Leased { account: a.clone(), token: digest_of("a-t2"), proxied: false }), "P noted on what it ran on, demoted at the rotation");
+
+        // Q's own call, on the lease now: served with its token, kept on it.
+        assert_eq!(call_through(&proxy, &paths, "a-t4"), 200);
+        assert_eq!(upstream.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "Bearer a-t4");
+        assert_eq!(started_as(&q), Some(SignedIn::Leased { account: a.clone(), token: digest_of("a-t4"), proxied: true }));
+        forget_started(&p);
+        forget_started(&q);
+    }
+
+    /// P1-1: A taken back (or the sandbox put to sleep), then A again: the
+    /// process started on A's first token is ended, never said on the next.
+    #[test]
+    fn an_account_that_comes_back_after_a_take_back_or_a_sleep_ends_the_process_of_its_first_lease() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let a = account();
+        let chat = running_on(&paths, &settings, &a, "a-t1", 1);
+        assert_eq!(apply(&paths, &settings, &taken_back(&a)), Ok(true));
+        apply(&paths, &settings, &lease(3, &a, "a-t3", Some(EXPIRY_MS))).unwrap();
+        ended_on_its_first_token(&paths, &settings, &chat, &a, "a-t1");
+        forget_started(&chat);
+
+        let a = account();
+        let chat = running_on(&paths, &settings, &a, "a-s1", 4);
+        assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(vec!["antigravity".to_owned()]));
+        begin_session(&paths);
+        apply(&paths, &settings, &lease(5, &a, "a-s2", Some(EXPIRY_MS))).unwrap();
+        ended_on_its_first_token(&paths, &settings, &chat, &a, "a-s1");
+        forget_started(&chat);
+
+        // A sign-in the proxy does not serve written over A's lease.
+        let a = account();
+        let chat = running_on(&paths, &settings, &a, "a-r1", 6);
+        apply(&paths, &settings, &renewable(7, "Antigravity", "ya29.hub")).unwrap();
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: a.clone(), token: digest_of("a-r1"), proxied: false }));
+        forget_started(&chat);
+    }
+
+    #[test]
+    fn only_two_proxied_leases_of_one_account_keep_a_process() {
+        let leased = |account: &str, token: &str, proxied: bool| SignedIn::Leased { account: account.into(), token: token.into(), proxied };
+        let a1 = leased("pill-router:ag-1", "d1", true);
+        assert_eq!(restart_for(Some(&a1), &leased("pill-router:ag-1", "d2", true)), None, "renewed, proxied");
+        assert!(restart_for(Some(&a1), &leased("pill-router:ag-2", "d2", true)).is_some(), "rotated");
+        assert!(restart_for(Some(&a1), &leased("pill-router:ag-1", "d2", false)).is_some(), "no longer proxied");
+        assert!(restart_for(Some(&leased("pill-router:ag-1", "d1", false)), &leased("pill-router:ag-1", "d2", true)).is_some(), "not proxied as it started");
+        assert!(restart_for(Some(&leased("pill-router:ag-1", "d1", false)), &leased("pill-router:ag-1", "d1", true)).is_some(), "demoted, its very token back");
+        assert!(restart_for(Some(&a1), &SignedIn::Own).is_some(), "taken back");
+        assert!(restart_for(Some(&SignedIn::Unknown), &a1).is_some(), "drifted");
+        assert!(restart_for(None, &a1).is_some(), "nothing noted");
+    }
+
+    /// Copies of a sign-in left as files of their own in a mode's home and
+    /// a thread's own home: `acp_token.json` and half-written ones.
+    fn plant_copies(paths: &Paths) -> Vec<PathBuf> {
+        let home = paths.harness_home("antigravity").unwrap();
+        let account = home.join(".modes/account/.gemini/antigravity-acp");
+        let overlay = paths.data.join("threads/thr_a/.pill-overlays/gemini-home/antigravity-acp");
+        let mut copies = Vec::new();
+        for dir in [&account, &overlay] {
+            std::fs::create_dir_all(dir).unwrap();
+            for name in ["acp_token.json", "acp_token.json.k3x9.tmp", ".acp_token.json.pill-link"] {
+                let _ = std::fs::remove_file(dir.join(name));
+                std::fs::write(dir.join(name), "{\"token\":\"copy\",\"refresh_token\":\"\"}").unwrap();
+                copies.push(dir.join(name));
+            }
+        }
+        copies
+    }
+
+    /// What a sweep never takes away: links (to the grants' own sign-in),
+    /// other files, and anything reached through a linked folder.
+    #[cfg(unix)]
+    fn plant_kept(paths: &Paths, dir: &Path) -> Vec<PathBuf> {
+        let home = paths.harness_home("antigravity").unwrap();
+        let api = home.join(".modes/api/.gemini/antigravity-acp");
+        let linked_thread = paths.data.join("threads/thr_b/.pill-overlays/gemini-home/antigravity-acp");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::create_dir_all(&linked_thread).unwrap();
+        let account = home.join(".modes/account/.gemini/antigravity-acp");
+        std::fs::create_dir_all(&account).unwrap();
+        let _ = std::fs::remove_file(api.join("acp_token.json"));
+        std::os::unix::fs::symlink("../../../../.gemini/antigravity-acp/acp_token.json", api.join("acp_token.json")).unwrap();
+        let _ = std::fs::remove_file(linked_thread.join("acp_token.json"));
+        std::os::unix::fs::symlink(&account, linked_thread.join("acp_token.json")).unwrap();
+        std::fs::write(account.join("settings.json"), "{}").unwrap();
+        std::fs::write(account.join(".acp_token.json.tmp"), "half").unwrap();
+        // A thread whose overlays are a link elsewhere: never followed.
+        let elsewhere = dir.join("elsewhere/gemini-home/antigravity-acp");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("acp_token.json"), "{\"token\":\"elsewhere\"}").unwrap();
+        let linked = paths.data.join("threads/thr_c");
+        std::fs::create_dir_all(&linked).unwrap();
+        let _ = std::fs::remove_file(linked.join(".pill-overlays"));
+        std::os::unix::fs::symlink(dir.join("elsewhere"), linked.join(".pill-overlays")).unwrap();
+        vec![api.join("acp_token.json"), linked_thread.join("acp_token.json"), account.join("settings.json"), account.join(".acp_token.json.tmp"), elsewhere.join("acp_token.json")]
+    }
+
+    fn exists(at: &Path) -> bool {
+        std::fs::symlink_metadata(at).is_ok()
+    }
+
+    /// Whether the planted `copy` is gone: on Windows the account's home has
+    /// a link to the sign-in just written in its place, never what was there,
+    /// and under no other name.
+    fn gone(paths: &Paths, copy: &Path) -> bool {
+        !exists(copy) || (cfg!(windows) && copy.ends_with(ANTIGRAVITY_TOKEN) && same_file(copy, &sign_in(paths)) && !std::fs::read_to_string(copy).unwrap().contains("\"copy\""))
+    }
+
+    /// P1-1b: a lease taken back, or a sandbox put to sleep, is refused by
+    /// the proxy at once, the sign-in Antigravity had of its own is back,
+    /// and no copy of the lease is left in a mode's or a thread's home.
+    #[cfg(unix)]
+    #[test]
+    fn a_take_back_and_a_sleep_clear_the_proxy_and_every_copy_of_the_lease() {
+        let (dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let ag = account();
+        std::fs::create_dir_all(sign_in(&paths).parent().unwrap()).unwrap();
+        std::fs::write(sign_in(&paths), "{\"token\":\"own\",\"refresh_token\":\"1//own\"}").unwrap();
+
+        apply(&paths, &settings, &lease(1, &ag, "tok-1", Some(EXPIRY_MS))).unwrap();
+        let copies = plant_copies(&paths);
+        let kept = plant_kept(&paths, &dir.0);
+        assert!(antigravity_ccpa_proxy::accepts(&paths, "tok-1"));
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(true));
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none(), "refused from now");
+        assert_eq!(std::fs::read_to_string(sign_in(&paths)).unwrap(), "{\"token\":\"own\",\"refresh_token\":\"1//own\"}", "its own sign-in is back");
+        for copy in &copies {
+            assert!(!exists(copy), "{} taken away", copy.display());
+        }
+        for at in &kept {
+            assert!(exists(at), "{} left", at.display());
+        }
+
+        // Taken back with nothing held (sent with every turn off the
+        // account): nothing to do, no thread's home walked. A sleep takes
+        // away what is left all the same, nothing held or not.
+        let copies = plant_copies(&paths);
+        assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(false));
+        assert!(copies.iter().all(|copy| exists(copy)), "a take-back with nothing held walks no home");
+        let fenced = fence_sandbox_sleep(&paths, &settings);
+        assert_eq!(fenced.outcome, Ok(Vec::new()));
+        assert!(copies.iter().all(|copy| !exists(copy)), "a sleep sweeps with nothing held");
+        begin_session(&paths);
+
+        // A sandbox put to sleep.
+        apply(&paths, &settings, &lease(2, &ag, "tok-2", Some(EXPIRY_MS))).unwrap();
+        let copies = plant_copies(&paths);
+        assert!(antigravity_ccpa_proxy::accepts(&paths, "tok-2"));
+        let fenced = fence_sandbox_sleep(&paths, &settings);
+        assert_eq!(fenced.outcome, Ok(vec!["antigravity".to_owned()]));
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        assert_eq!(std::fs::read_to_string(sign_in(&paths)).unwrap(), "{\"token\":\"own\",\"refresh_token\":\"1//own\"}");
+        assert!(copies.iter().all(|copy| !exists(copy)));
+        assert!(kept.iter().all(|at| exists(at)));
+        begin_session(&paths);
+    }
+
+    /// The sleep barrier fails where a copy cannot be taken away.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_be_taken_away_fails_the_sleep() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let copies = plant_copies(&paths);
+        let stuck = copies[0].parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root writes (and removes) whatever it likes: nothing to see there.
+        let removable = std::fs::write(stuck.join(".probe"), "").is_ok();
+        let fenced = fence_sandbox_sleep(&paths, &settings);
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !removable {
+            assert!(fenced.outcome.as_ref().is_err_and(|why| why.contains("copies of Antigravity's sign-in")), "{:?}", fenced.outcome);
+        }
+        begin_session(&paths);
+    }
+
+    /// After a restart, the lease held from before is handed to the proxy
+    /// again with its real expiry; one an earlier node wrote with it is
+    /// written with the sentinel, its expiry kept in the note.
+    #[test]
+    fn the_lease_from_before_is_served_again_after_a_restart() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let ag = account();
+        let proxy = proxied(&paths);
+        apply(&paths, &settings, &lease(5, &ag, "tok-5", Some(EXPIRY_MS + 5))).unwrap();
+        drop(proxy);
+        assert!(!antigravity_ccpa_proxy::is_active(&paths));
+        let proxy = proxied(&paths);
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        rehydrate_antigravity_proxy(&paths);
+        assert_eq!(antigravity_ccpa_proxy::lease_of(&paths), Some((ag.clone(), digest_of("tok-5"), EXPIRY_MS + 5, 5)));
+        drop(proxy);
+
+        // Written by a node with no proxy: its real expiry on disk.
+        apply(&paths, &settings, &lease(6, &ag, "tok-6", None)).unwrap();
+        assert_eq!(token_on_disk(&paths)["expiry"], EXPIRY);
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, None);
+        let _proxy = proxied(&paths);
+        rehydrate_antigravity_proxy(&paths);
+        assert_eq!(antigravity_ccpa_proxy::lease_of(&paths), Some((ag.clone(), digest_of("tok-6"), EXPIRY_MS, 6)));
+        let mut expected = lease_body("tok-6");
+        expected["expiry"] = json!(antigravity_ccpa_proxy::SENTINEL_EXPIRY);
+        assert_eq!(token_on_disk(&paths), expected);
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, Some(EXPIRY_MS));
+        // And once more: nothing changes.
+        rehydrate_antigravity_proxy(&paths);
+        assert_eq!(antigravity_ccpa_proxy::lease_of(&paths), Some((ag, digest_of("tok-6"), EXPIRY_MS, 6)));
+        // A sign-in the hub keeps is never handed to it.
+        let (_other_dir, other) = scratch();
+        apply(&other, &settings, &renewable(1, "Antigravity", "ya29.hub")).unwrap();
+        let _other_proxy = proxied(&other);
+        rehydrate_antigravity_proxy(&other);
+        assert!(antigravity_ccpa_proxy::lease_of(&other).is_none());
+    }
+
+    /// A sign-in Antigravity renews itself (the hub's, with its refresh
+    /// token; or a leased account's that carries one) is written as it is,
+    /// lets the proxy's lease go, and leaves no copy of the lease behind.
+    #[test]
+    fn a_sign_in_antigravity_renews_is_never_proxied() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        let ag = account();
+        apply(&paths, &settings, &lease(1, &ag, "tok-1", Some(EXPIRY_MS))).unwrap();
+        let copies = plant_copies(&paths);
+        let own = renewable(2, "Antigravity", "ya29.hub");
+        assert_eq!(apply(&paths, &settings, &own), Ok(true));
+        let GrantWrite::Whole { body } = &own.files[0].write else { unreachable!() };
+        assert_eq!(&std::fs::read_to_string(sign_in(&paths)).unwrap(), body, "written as it is");
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, None);
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        assert!(!holds_leased_grant(&paths, "antigravity"));
+        assert!(copies.iter().all(|copy| gone(&paths, copy)));
+        // A leased account's sign-in with a refresh token: as it is too.
+        let refreshing = renewable(9, &ag, "tok-r");
+        apply(&paths, &settings, &refreshing).unwrap();
+        assert_eq!(token_on_disk(&paths)["expiry"], EXPIRY);
+        assert!(antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        // With no proxy running, a lease is written as it is.
+        let (_bare_dir, bare) = scratch();
+        apply(&bare, &settings, &lease(1, &ag, "tok-1", Some(EXPIRY_MS))).unwrap();
+        assert_eq!(token_on_disk(&bare)["expiry"], EXPIRY);
+        assert!(matches!(held_sign_in(&bare, "antigravity", &sign_in_file("antigravity").unwrap()), SignedIn::Leased { proxied: false, .. }));
+    }
+
+    /// m3: a renewable sign-in (no lease, never proxied) written again over
+    /// itself has no lease to take away: no thread's or mode's home is
+    /// walked. Over a lease held, the copies still go.
+    #[test]
+    fn a_renewable_sign_in_written_again_walks_no_home() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let _proxy = proxied(&paths);
+        assert_eq!(apply(&paths, &settings, &renewable(1, "Antigravity", "ya29.hub-1")), Ok(true));
+        assert_eq!(read_held(&paths, "antigravity").unwrap().unwrap().expires_at, None);
+        let copies = plant_copies(&paths);
+        assert_eq!(apply(&paths, &settings, &renewable(2, "Antigravity", "ya29.hub-2")), Ok(true));
+        // But what a node stopped part way left beside the account's own link:
+        // Windows' link is pointed at the new sign-in, and takes it away.
+        let beside = paths.harness_home("antigravity").unwrap().join(".modes/account/.gemini/antigravity-acp/.acp_token.json.pill-link");
+        assert!(copies.contains(&beside));
+        assert!(copies.iter().all(|copy| exists(copy) != (cfg!(windows) && *copy == beside)), "a renewable sign-in rewritten sweeps nothing");
+        // A lease held, then a renewable sign-in over it: swept.
+        let ag = account();
+        apply(&paths, &settings, &lease(3, &ag, "tok-3", Some(EXPIRY_MS))).unwrap();
+        let copies = plant_copies(&paths);
+        assert_eq!(apply(&paths, &settings, &renewable(4, "Antigravity", "ya29.hub-4")), Ok(true));
+        assert!(copies.iter().all(|copy| gone(&paths, copy)), "a lease's copies go");
+    }
+
+    /// [`proxied`], its proxy reading a clock the test moves by hand
+    /// (starting now): a drain lapses without waiting for it.
+    fn proxied_on_clock(paths: &Paths) -> (Proxied, std::sync::Arc<std::sync::atomic::AtomicI64>, i64) {
+        let start = crate::node::now_ms();
+        let at = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(start));
+        let read = at.clone();
+        let config = antigravity_ccpa_proxy::Config { now_ms: std::sync::Arc::new(move || read.load(std::sync::atomic::Ordering::SeqCst)), ..antigravity_ccpa_proxy::Config::default() };
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let guard = runtime.block_on(antigravity_ccpa_proxy::start_with_config(paths, config)).unwrap();
+        (Proxied { _guard: guard, _runtime: runtime }, at, start)
+    }
+
+    /// A process's lease is dead only once the proxy takes its token no
+    /// more: never while it is the lease held or drains unexpired; once its
+    /// drain lapses, or the lease is taken back. Never for another harness,
+    /// a sign-in not leased, nothing noted, or no proxy running.
+    #[test]
+    fn a_lease_is_dead_once_the_proxy_takes_its_token_no_more() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let (_proxy, clock, start) = proxied_on_clock(&paths);
+        let (a, b) = (account(), account());
+
+        // The lease held: alive.
+        let on_a = running_on_until(&paths, &settings, &a, "tok-a", 1, start + 600_000);
+        assert!(!dead_proxied_lease(&paths, &on_a, "antigravity"));
+        // Rotated to B, A draining unexpired: alive.
+        apply(&paths, &settings, &lease(2, &b, "tok-b", Some(start + 3_600_000))).unwrap();
+        assert!(antigravity_ccpa_proxy::accepts_draining(&paths, "tok-a"));
+        assert!(!dead_proxied_lease(&paths, &on_a, "antigravity"));
+        // A's drain lapsed: dead; for Antigravity alone.
+        clock.store(start + 600_000, SeqCst);
+        assert!(dead_proxied_lease(&paths, &on_a, "antigravity"));
+        for other in ["claude-code", "opencode", "codex", "muse"] {
+            assert!(!dead_proxied_lease(&paths, &on_a, other), "{other}");
+        }
+        // Taken back: a process on B's lease is dead too.
+        let on_b = chat();
+        started_on(&on_b, SignedIn::Leased { account: b.clone(), token: digest_of("tok-b"), proxied: true });
+        assert!(!dead_proxied_lease(&paths, &on_b, "antigravity"));
+        assert_eq!(apply(&paths, &settings, &taken_back(&b)), Ok(true));
+        assert!(dead_proxied_lease(&paths, &on_b, "antigravity"));
+
+        // Never for a sign-in not leased, one not known, nothing noted, or an
+        // account not a grant broker's.
+        let others = [SignedIn::Own, SignedIn::Renewable { account: a.clone() }, SignedIn::Unknown, SignedIn::Leased { account: "Antigravity".into(), token: digest_of("tok-x"), proxied: false }];
+        for signed_in in others {
+            let other = chat();
+            started_on(&other, signed_in.clone());
+            assert!(!dead_proxied_lease(&paths, &other, "antigravity"), "{signed_in:?}");
+            forget_started(&other);
+        }
+        assert!(!dead_proxied_lease(&paths, &chat(), "antigravity"), "nothing noted");
+        // No proxy running for the folder: never.
+        let (_bare_dir, bare) = scratch();
+        assert!(!dead_proxied_lease(&bare, &on_a, "antigravity"));
+        forget_started(&on_a);
+        forget_started(&on_b);
+    }
+
+    /// A process holding background work on a lease the proxy still takes
+    /// is kept (P1-E); once its lease is dead that work keeps it no more,
+    /// and it is ended before the turn, unless a turn still runs in it or
+    /// the same turn is asked for again.
+    #[test]
+    fn a_process_on_a_dead_lease_is_ended_before_a_turn_whatever_background_work_it_holds() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let (_proxy, clock, start) = proxied_on_clock(&paths);
+        let (a, b) = (account(), account());
+        let on_a = running_on_until(&paths, &settings, &a, "tok-a", 1, start + 600_000);
+        apply(&paths, &settings, &lease(2, &b, "tok-b", Some(start + 3_600_000))).unwrap();
+        let look = |holds_work: bool, turn_running: bool, running_again: bool| {
+            let dead = !running_again && dead_proxied_lease(&paths, &on_a, "antigravity");
+            before_turn(&paths, &settings, &on_a, "antigravity", RunAuth::Account, running_again, || busy_for_turn(dead, || holds_work, || turn_running))
+        };
+        let is_b = |stale: &Stale| matches!(stale, Stale::Busy(SignedIn::Leased { account, .. }) | Stale::End(SignedIn::Leased { account, .. }) if *account == b);
+
+        // A still drains: its background work keeps it.
+        let stale = look(true, false, false);
+        assert!(matches!(stale, Stale::Busy(_)) && is_b(&stale), "{stale:?}");
+        assert!(matches!(look(false, false, false), Stale::End(_)));
+
+        // A's drain lapsed: background work alone no longer keeps it.
+        clock.store(start + 600_000, SeqCst);
+        let stale = look(true, false, false);
+        assert!(matches!(stale, Stale::End(_)) && is_b(&stale), "{stale:?}");
+        // A turn still running in it does; the same turn asked for again
+        // leaves it as it is.
+        assert!(matches!(look(true, true, false), Stale::Busy(_)));
+        assert!(matches!(look(false, true, false), Stale::Busy(_)));
+        assert_eq!(look(true, true, true), Stale::Kept);
+        // Not a dead lease: what it was.
+        assert!(busy_for_turn(false, || true, || false) && busy_for_turn(false, || false, || true) && !busy_for_turn(false, || false, || false));
+        assert!(!busy_for_turn(true, || true, || false) && busy_for_turn(true, || true, || true));
+        forget_started(&on_a);
+    }
+}

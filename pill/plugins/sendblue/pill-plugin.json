@@ -1,0 +1,70 @@
+{
+  "spec": 2,
+  "features": ["pairing"],
+  "id": "dev.pill.sendblue",
+  "name": "iMessage (Sendblue)",
+  "version": "0.4.0",
+  "kind": "channel",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "setup_url": "https://sendblue.com/dashboard",
+  "setup_note": "Get your API Key ID and Secret Key from the Sendblue dashboard. Free plan: a shared number, contacts must text it first, and no group chats. Paid plans add a dedicated number and group replies (the AI Agent plan only answers contacts who texted first); Blue Ocean or Enterprise can also start group chats.",
+  "run": { "command": "pill-sendblue" },
+  "capabilities": {
+    "addresses": [
+      { "kind": "phone", "pattern": "\\+[1-9][0-9]{6,14}", "example": "+15550000001" },
+      { "kind": "email", "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "example": "someone@example.com" },
+      { "kind": "group_id", "pattern": "(group:)?[A-Za-z0-9_-]{4,128}", "example": "group:3b0f2a8e-1c2d-4e5f-8a9b-0c1d2e3f4a5b" }
+    ],
+    "audience": "contacts",
+    "conversations": ["direct", "group"],
+    "features": {
+      "direct": ["typing", "read_receipt", "reaction", "reply_to", "location_read", "location_request"],
+      "group": ["reply_to"]
+    },
+    "emits": ["typing"],
+    "debounce": {
+      "quiet_ms": 2000,
+      "triggers": ["typing"],
+      "typing_stale_ms": 8000,
+      "max_hold_ms": 90000,
+      "steer_quiet_ms": 2000,
+      "fallback": { "when": ["group", "basic_transport"], "quiet_ms": 4000, "triggers": [] },
+      "skip_for": ["reaction", "machine"]
+    },
+    "backfill": true,
+    "check_only": true,
+    "profile_photo": true,
+    "send": ["text", "voice_note", "image", "file", "typing", "read_receipt", "reaction", "card"],
+    "receive": ["text", "voice_note", "image", "file", "location", "reaction"],
+    "inbound": "socket",
+    "line_setting": "from_number",
+    "limits": {
+      "per_minute": 60,
+      "burst_per_second": 10,
+      "text_length": 3500,
+      "media_bytes": 104857600,
+      "media_mimes": ["image/*", "video/*", "audio/*", "application/*", "text/*", "model/*"]
+    }
+  },
+  "auth": [
+    { "name": "api_key_id", "kind": "secret", "label": "API key id", "hint": "In the Sendblue dashboard, under API Keys." },
+    { "name": "api_secret", "kind": "secret", "label": "API secret key", "hint": "Shown beside the key id in the Sendblue dashboard." }
+  ],
+  "settings": [
+    { "name": "from_number", "label": "The line it sends from", "kind": "phone", "hint": "Leave empty to use the account's own line.", "placeholder": "+15550000001", "pattern": "\\+[1-9][0-9]{6,14}" },
+    { "name": "base_url", "label": "Sendblue's address", "kind": "url", "default": "https://api.sendblue.com", "hint": "Leave as it is unless the provider gave you another." }
+  ],
+  "summary": "iMessage through Sendblue: a shared number for free, or a line of your own.",
+  "setup_steps": [
+    {"text": "Sign in to the Sendblue dashboard and open API Keys.", "url": "https://sendblue.com/dashboard"},
+    {"text": "Copy the API key id and the secret key, and paste them here."}
+  ],
+  "tips": [
+    {"title": "Free plan", "text": "The shared number answers only people who text it first, and has no group chats."},
+    {"title": "Group chats", "text": "A paid plan with a line of your own can reply in group chats."}
+  ],
+  "permissions": { "network": ["api.sendblue.com", "*.sendblue.co", "*.sendblue.com", "storage.googleapis.com"] },
+  "pairing": { "mode": "code", "hint": "Text this phrase to the line from your own phone to claim it." }
+}

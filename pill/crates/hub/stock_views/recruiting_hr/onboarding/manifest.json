@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "recruiting_hr.onboarding",
+  "template_version": "1.0.0",
+  "niche": "recruiting_hr",
+  "title": "Onboarding",
+  "icon": "check-square",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "milestones",
+      "contract": "work.items@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "joiners",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "recruiting_hr.cohort_onboarding",
+  "summary": "A cohort checklist of joiners against milestones relative to start day, with blockers and moved start dates previewed."
+}

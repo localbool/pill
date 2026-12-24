@@ -1,0 +1,654 @@
+/* Dictation in the composer and on what was sent (dictation/VoiceComposerBar.tsx, dictation/DictatedBadge.tsx):
+   the bar that takes the words' row over while the member speaks, the "Dictated" pill on a spoken draft, the mark on a
+   dictated message and on a queued one, and the four small bars inside a recording mic. Warm monochrome only: the
+   text's own inks on the app's own grounds, no new colour, no dot, no orange. Imported after the component sheets and
+   the coarse-pointer sheet (main.tsx), so its few size rules are the last word on these elements. */
+
+/* The quiet tick's colour, registered so the canvas reads it back resolved (getComputedStyle), in either theme. */
+@property --vcb-quiet {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+/* ---------- the words' row taken over
+   The field stays in the page, hidden, with its words, caret, chips, undo and uploads; Attach, the mic and Send step
+   aside for the bar, which fills the row at the row's own height (32, 44 under a finger or on a phone).
+   The composer's row (thread/Composer.tsx) first; then every other field that takes spoken words the same way
+   (dictation/voiceHost.tsx): an ask's comment (.anote), a comment
+   box (form.cmb), the cite box (.slr), an Inbox ask's field (.akf-r), a card's answer in words (.comp-t), a notice's
+   comment (.nc-box). Those may stand outside the app's frame (a sheet drawn on the page's body), so the bar's own
+   rules below are the class's alone, never the frame's. */
+.bd form.comp.comp-rec > .comp-t {
+  flex-wrap: nowrap;
+}
+.bd form.comp.comp-rec > .comp-t > :not(.vcb) {
+  display: none;
+}
+/* Every other field: the bar has the row, the field and its buttons kept mounted, hidden. A comment box keeps what it
+   is on (.cmw) and the cite box its quote (.ctq, outside .slr), so the member still sees what they speak about. Twice
+   .vcb-rec: over a field's own display (an ask's words, `.ask .nt .comp input`). */
+:is(.anote, .slr, .akf-r, .comp-t).vcb-rec.vcb-rec > :not(.vcb),
+form.cmb.vcb-rec > :is(textarea, .cma),
+.nc-box.vcb-rec > :is(textarea, .nc-row) {
+  display: none;
+}
+:is(.anote, .slr, .akf-r, .comp-t).vcb-rec {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+/* A comment changed in place above the composer (thread/NoteEditCard.tsx): the bar takes its words and its row of
+   actions, what it is on (the quote, the file's place) staying above it. Twice .vcb-rec: over the field's own display. */
+.nec-f.vcb-rec.vcb-rec > :not(.vcb) {
+  display: none;
+}
+.nec-f.vcb-rec {
+  flex-direction: row;
+  align-items: center;
+}
+/* The comment's grey ground keeps the bar evenly in from both ends, at the comment's own height (40, 44 under a
+   finger): the card's row never moves as a recording starts or ends. */
+.anote.vcb-rec {
+  min-height: 40px;
+  padding-inline: 4px;
+}
+/* An Inbox ask's field: the row as tall as the field it stands in for (44). */
+.akf-r.vcb-rec {
+  min-height: 44px;
+}
+/* A comment box's field of two lines: the bar holds the field's height, its middle centred in it; only the field's own
+   row of buttons folds away. Over the phone's and a finger's 44. */
+form.cmb.vcb-rec.vcb-rec > .vcb.vcb {
+  height: auto;
+  min-height: 58px;
+}
+/* A notice's comment: the bar in the field's own well (the field's ground and corners, as textarea.u-input draws
+   them), as tall as the field and its row of buttons were, so it never floats on the sheet and the sheet never moves. */
+.nc-box.vcb-rec {
+  min-height: calc(96px + var(--u-tap, 32px));
+  align-content: center;
+  padding: 8px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+/* A card's answer in words: the bar inside the field's grey ground, as high as the field it stands in for; the card's
+   mic, in its buttons' row, steps aside while the bar has the field (Send stays, held). */
+.comp-t.vcb-rec {
+  min-height: 40px;
+  padding-inline: 4px;
+}
+.acts.vcb-on > .vb {
+  display: none;
+}
+/* A notice's comment: its mic beside Cancel and Send, a finger's 44 under a finger. */
+.nc-row > .vb {
+  flex: none;
+}
+@media (pointer: coarse) {
+  .nc-row > .vb > .ib {
+    width: 44px;
+    height: 44px;
+  }
+}
+html[data-u-at="phone"] .nc-row > .vb > .ib {
+  width: 44px;
+  height: 44px;
+}
+
+.vcb {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--u-tap, 32px);
+  animation: vcb-in 160ms ease-out;
+}
+@keyframes vcb-in {
+  from {
+    opacity: 0;
+  }
+}
+.vcb > .vcb-mid {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: var(--u-tap, 32px);
+  /* "Transcribing…" and its clear ground stay inside the middle, however narrow the field (a cite box, a split pane). */
+  overflow: hidden;
+}
+.vcb .vcb-wave {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  color: var(--u-text, var(--text));
+  --vcb-quiet: color-mix(in srgb, var(--u-text-2, var(--text-2)) 45%, transparent);
+  transition: opacity 200ms ease-out;
+}
+/* Starting and transcribing: the wave rests, dimmed, under a short word of what is happening. */
+.vcb:is([data-voice-phase="starting"], [data-voice-phase="working"]) .vcb-wave {
+  opacity: 0.38;
+  /* The word over the middle reads on a clear ground: the wave fades out under it. */
+  /* A clear ground the width of the word ("Transcribing…" is about 96px), whatever the bar's width. */
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(50% - 76px), transparent calc(50% - 60px), transparent calc(50% + 60px), #000 calc(50% + 76px), #000 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(50% - 76px), transparent calc(50% - 60px), transparent calc(50% + 60px), #000 calc(50% + 76px), #000 100%);
+}
+.vcb .vcb-st {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* The word in full ink over the dimmed wave: it reads in both themes, the wave stays quiet behind it. */
+  color: var(--u-text, var(--text));
+  font: var(--u-t-ui, var(--t-ui));
+  white-space: nowrap;
+  pointer-events: none;
+}
+.vcb[data-voice-phase="working"] .vcb-st {
+  animation: vcb-breathe 1.6s ease-in-out infinite;
+}
+@keyframes vcb-breathe {
+  50% {
+    opacity: 0.72;
+  }
+}
+.vcb > .vcb-time {
+  flex: none;
+  min-width: 34px;
+  color: var(--u-text-2, var(--text-2));
+  font: var(--u-t-ui, var(--t-ui));
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+/* Cancel and Done: the row's own squares, Done filled as Send is when there is something to send. Over the squares a
+   host draws its buttons with (a comment's, an ask's, a sheet's). */
+.vcb > .ib:is(.vcb-cancel, .vcb-done),
+.bd .app .comp > .comp-t > .vcb > .ib.vcb-cancel,
+.bd .app .comp > .comp-t > .vcb > .ib.vcb-done {
+  flex: none;
+  width: var(--u-tap, 32px);
+  height: var(--u-tap, 32px);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+.vcb > .ib.vcb-cancel,
+.bd .app .comp > .comp-t > .vcb > .ib.vcb-cancel {
+  background: none;
+  color: var(--u-text-2, var(--text-2));
+}
+/* Under a mouse, Cancel answers the pointer as the row's other squares do: the warm hover ground, its ink full. */
+@media (hover: hover) {
+  .vcb > .ib.vcb-cancel:hover,
+  .bd .app .comp > .comp-t > .vcb > .ib.vcb-cancel:hover {
+    background: var(--u-hover, var(--hover));
+    color: var(--u-text, var(--text));
+  }
+}
+.vcb > .ib.tn.vcb-done,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done {
+  background: var(--u-button, var(--button));
+  color: var(--u-on-button, var(--on-button));
+}
+.vcb > .ib.tn.vcb-done:disabled,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+@media (hover: hover) {
+  .vcb > .ib.tn.vcb-done:not(:disabled):hover,
+  .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done:not(:disabled):hover {
+    opacity: 0.86;
+  }
+}
+/* The words' row of a phone, or of a frame under a finger, is 44 tall: so are the bar and its buttons. */
+.bd .app.phn .vcb,
+.bd .app.phn .vcb > .vcb-mid,
+html[data-u-at="phone"] .vcb,
+html[data-u-at="phone"] .vcb > .vcb-mid {
+  min-height: 44px;
+  height: 44px;
+}
+.bd .app.phn .vcb > .ib:is(.vcb-cancel, .vcb-done),
+html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
+  width: 44px;
+  height: 44px;
+}
+@media (pointer: coarse) {
+  .vcb,
+  .vcb > .vcb-mid {
+    min-height: 44px;
+    height: 44px;
+  }
+  .vcb > .ib:is(.vcb-cancel, .vcb-done),
+  .bd .app .comp > .comp-t > .vcb > .ib:is(.vcb-cancel, .vcb-done) {
+    width: 44px;
+    height: 44px;
+  }
+}
+/* A phone's words row starts 10px in from the box (screens.css): the bar keeps that inset. */
+.bd .app.phn .comp > .comp-t > .vcb {
+  padding-inline: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vcb,
+  .vcb[data-voice-phase="working"] .vcb-st {
+    animation: none;
+  }
+  .vcb .vcb-wave {
+    transition: none;
+  }
+}
+
+/* A mic's notice (Nothing heard, No microphone access, Kept as spoken): a quiet line under the words, never a fault red. */
+.bd .cmp .comp .cmpw.vcw {
+  color: var(--u-text-2, var(--text-2));
+}
+.vcw {
+  margin: 4px 0 0;
+  color: var(--u-text-2, var(--text-2));
+  font: var(--u-t-small, var(--t-ui));
+  overflow-wrap: anywhere;
+}
+/* Inside a grid that spaces its rows already (a comment box, a notice's comment, an Inbox ask's field): no margin. */
+:is(.cmb, .nc-box, .akf-w, .slc) > .vcw {
+  margin: 0;
+}
+
+/* ---------- the spoken draft's pill, at the end of the picker's row */
+.bd .comp > .comp-r.has-vcd {
+  flex-wrap: wrap;
+}
+/* Wrapped under the chips (a phone), the pill's row stands 12px off theirs: its ×'s finger area (12px past its circle)
+   never reaches the place chip above it. */
+.bd .comp > .comp-r.has-vcd {
+  row-gap: 12px;
+}
+.bd .comp > .comp-r > .vcd-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 24px;
+  margin-inline-start: auto;
+  padding-inline: 10px 8px;
+  border-radius: 999px;
+  background: var(--u-step, var(--step));
+  color: var(--u-text-2, var(--text-2));
+  font: var(--u-t-small, var(--t-ui));
+  white-space: nowrap;
+}
+.bd .comp > .comp-r > .vcd-pill > .wvm {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.bd .comp > .comp-r > .vcd-pill > .vcd-l {
+  color: var(--u-text, var(--text));
+}
+/* Its ×: a 20px circle drawn, the finger's 44 taken by its ::before. Over the coarse sheet's 44px squares. */
+.bd .app.r27 .comp > .comp-r > .vcd-pill > .ib.vcd-x,
+.bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--u-text-2, var(--text-2));
+}
+/* Grown evenly about its centre (the finger's 44 each way), and kept inside the pill by the pill's end padding: nothing
+   may stand past the row's end edge, where the picker reads an overflow (thread/Picker.tsx `data-pk-fit`) and would cut
+   the place's name. */
+.bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+@media (pointer: coarse) {
+  .bd .app .comp > .comp-r > .vcd-pill {
+    padding-inline-end: 14px;
+  }
+  .bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x::before {
+    inset: -12px;
+  }
+}
+@media (hover: hover) {
+  .bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x:hover {
+    background: color-mix(in srgb, var(--u-text, var(--text)) 10%, transparent);
+    color: var(--u-text, var(--text));
+  }
+}
+
+/* ---------- a dictated message's mark: in its bubble (Versions.tsx MeDictated), under the spoken words. Its waveform's
+   first bar on the words' start edge (the pill's 6px start padding and the glyph's 2px inset reach back into the
+   bubble's padding), so the pill's hover tint rounds the mark without moving it. The bubble's room under it on a finger's
+   screen is message-actions.css's. */
+.me-b-dict {
+  display: flex;
+  margin-block-start: 6px;
+  margin-inline-start: -8px;
+  /* A drag to the bubble's end quotes its words, never the mark's "Dictated" (SelectionMenu.tsx). */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.me-b-dict > .me-dict,
+.me-b-dict > [data-slot="popover-trigger"] > .me-dict {
+  margin: 0;
+  padding-inline: 6px 8px;
+}
+.me-dict {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  height: 22px;
+  margin: 0 0 0 -4px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--u-text-2, var(--text-2));
+  font: var(--u-t-small, var(--t-ui));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.me-dict > .wvm {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+@media (hover: hover) {
+  .me-dict:hover {
+    background: color-mix(in srgb, var(--u-text, var(--text)) 7%, transparent);
+    color: var(--u-text, var(--text));
+  }
+}
+.me-dict[data-open] {
+  background: color-mix(in srgb, var(--u-text, var(--text)) 9%, transparent);
+  color: var(--u-text, var(--text));
+}
+/* Under a finger: the tap takes 44 each way, the pill drawn as it is. */
+@media (pointer: coarse) {
+  .me-dict::before {
+    content: "";
+    position: absolute;
+    inset: -11px -2px;
+  }
+}
+/* On an answer in words, once given: its mark under the words, on their start edge. */
+.dec-d {
+  display: flex;
+  margin: 4px 0 0 -2px;
+}
+.dec-d > .me-dict,
+.dec-d > [data-slot="popover-trigger"] > .me-dict {
+  margin-inline-start: 0;
+}
+
+/* On a comment given with an answer: under its words, on their start edge. */
+.anote-s > .me-dict.me-dict-s,
+.anote-s > [data-slot="popover-trigger"] > .me-dict.me-dict-s {
+  margin: 4px 0 0 -6px;
+}
+
+/* Its word: heading and body, as a tip reads. */
+.dict-pop.tipp {
+  max-width: min(280px, calc(100vw - 16px));
+}
+.dict-pop > .dict-pop-h {
+  margin: 0 0 2px;
+  color: var(--u-text, var(--text));
+  font: var(--u-t-name, var(--t-name));
+}
+.dict-pop > .dict-pop-b {
+  margin: 0;
+  color: var(--u-text-2, var(--text-2));
+  font: var(--u-t-ui, var(--t-ui));
+  text-wrap: pretty;
+}
+
+/* ---------- a queued dictated message: the waveform before its line */
+.qc > .qdict {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  margin-inline-end: 6px;
+  color: var(--u-text-2, var(--text-2));
+  vertical-align: -2px;
+}
+.qc > .qdict > .wvm {
+  width: 13px;
+  height: 13px;
+}
+
+/* ---------- a recording mic elsewhere (a comment, an answer in words, a selection): four small bars before its time */
+.vb > .vbm {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  margin-inline: 2px 4px;
+}
+.vb > .vbm > span {
+  display: block;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background: currentColor;
+  color: var(--u-text-2, var(--text-2));
+  transform: scaleY(0.2);
+  transform-origin: center;
+  will-change: transform;
+}
+
+/* ---------- Send while transcribing, and hold the tick to swipe up (waves/active #50045)
+   While the words are written down, a sending host's tick is Send (`.vcb-send`): filled, never dimmed. While it records,
+   the tick is held (`.vcb-swipe`): a Send pill rises right above it (`.vcb-up`), at the bar's inline end, out of the
+   bar's row and over whatever is above the composer, never clipped by it. The pill's end cap is the tick's own circle
+   moved up, its arrow on the tick's axis, so the finger goes straight up the arrow and the word stays clear of the
+   thumb. Dragged up to it, the primary ink goes from the tick to the pill: one filled button at a time. Flat tone steps
+   only: no ring, no shadow, no dot, no orange. */
+.vcb {
+  position: relative;
+  /* The resting pill's tone, and the armed tick's: a step past the control's in either mode. Light's control is the
+     ground itself (paper on paper), so the pill takes the line's tone and a little ink: about 1.5:1 on the ground and
+     1.3:1 on the composer's panel, in Dark and Light alike. */
+  --vcb-tone: color-mix(in srgb, var(--u-text, var(--text)) 6%, var(--u-line, var(--line)));
+}
+.vcb > .ib.vcb-done.vcb-swipe {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.vcb > .ib.tn.vcb-done,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done {
+  transition: opacity var(--u-fast, 120ms) ease-out, background-color var(--u-fast, 120ms) ease-out, color var(--u-fast, 120ms) ease-out;
+}
+.vcb > .ib.tn.vcb-done.vcb-send,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send {
+  opacity: 1;
+}
+.vcb > .ib.tn.vcb-done.vcb-send:disabled,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send:disabled {
+  opacity: 0.4;
+}
+@media (hover: hover) {
+  .vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):hover,
+  .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):hover {
+    opacity: 0.86;
+  }
+}
+/* The tick turned Send: its arrow rises into place, the swipe's own way up. */
+.vcb > .vcb-send > .ic {
+  animation: vcb-send-in 200ms var(--u-ease-out, ease-out);
+}
+@keyframes vcb-send-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+/* Pressed, it dims a step (its box, a finger's 44, never shrinks): the tick as the pill rises, Send as it goes. Over
+   the pointer's hover, which is on it all the while. */
+.vcb > .ib.tn.vcb-done[data-swipe]:not(:disabled),
+.vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):active,
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done[data-swipe]:not(:disabled),
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):active {
+  opacity: 0.72;
+}
+/* Armed: the ink is the pill's now, the tick a quiet step behind it. */
+.vcb > .ib.tn.vcb-done[data-swipe="armed"]:not(:disabled),
+.bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done[data-swipe="armed"]:not(:disabled) {
+  background-color: var(--vcb-tone);
+  color: var(--u-text-2, var(--text-2));
+  opacity: 1;
+}
+.vcb > .vcb-up {
+  --_h: var(--u-tap, 32px);
+  position: absolute;
+  inset-inline-end: 0;
+  /* Clear of the box the bar stands in (its padding is 4 to 8px): never over the box's top edge, resting or armed. */
+  bottom: calc(100% + 16px);
+  z-index: 6;
+  /* The word, then the arrow in a cap as wide as the tick. */
+  display: inline-grid;
+  grid-template-columns: auto var(--_h);
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--_h);
+  padding-inline-start: calc(var(--_h) / 2);
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--vcb-tone);
+  color: var(--u-text, var(--text));
+  font: var(--u-t-name, var(--t-name));
+  white-space: nowrap;
+  pointer-events: none;
+  /* It rises with the pull: from 4px under its place to its place once armed. Grown and shrunk about the cap's centre,
+     so the arrow never leaves the tick's axis. */
+  transform: translateY(calc((1 - var(--vcb-pull, 0)) * 4px));
+  transform-origin: calc(100% - var(--_h) / 2) 50%;
+  transition: transform 160ms var(--u-ease, ease-out), background-color var(--u-fast, 120ms) ease-out, color var(--u-fast, 120ms) ease-out;
+  animation: vcb-up-in 200ms var(--u-ease, ease-out);
+}
+/* By the dir attribute: the build rewrites :dir(rtl) as a list of languages, which a page turned by its dir is not. */
+.vcb > .vcb-up:is([dir="rtl"] *) {
+  transform-origin: calc(var(--_h) / 2) 50%;
+}
+/* The pull, seen before it arms: a little more ink the nearer the finger is. */
+.vcb > .vcb-up::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--u-text, var(--text));
+  opacity: calc(var(--vcb-pull, 0) * 0.1);
+  transition: opacity 80ms linear;
+}
+.vcb > .vcb-up > * {
+  position: relative;
+}
+.vcb > .vcb-up > .ic {
+  justify-self: center;
+}
+.vcb > .vcb-up[data-armed] {
+  background: var(--u-button, var(--button));
+  color: var(--u-on-button, var(--on-button));
+  transform: scale(1.04);
+}
+.vcb > .vcb-up[data-armed]::before {
+  opacity: 0;
+}
+@keyframes vcb-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.86);
+  }
+}
+/* Nothing the bar stands in clips the pill: the composer's row, its box, the chat's field (a split pane's too). */
+.bd :is(form.comp, .comp-t, .iac-field, .iac-comp, .iac-foot):has(> .vcb > .vcb-up),
+.bd form.comp:has(> .comp-t > .vcb > .vcb-up),
+.bd .iac-comp:has(.vcb-up),
+.bd .iac-foot:has(.vcb-up) {
+  overflow: visible;
+}
+/* A finger: the pill a finger's 44, its word a size up. */
+@media (pointer: coarse) {
+  .vcb > .vcb-up {
+    --_h: 44px;
+    padding-inline-start: 20px;
+    font: var(--u-t-bar, var(--t-name));
+  }
+  .vcb > .vcb-up > .vcb-up-l {
+    margin-inline-end: -4px;
+  }
+}
+.bd .app.phn .vcb > .vcb-up,
+html[data-u-at="phone"] .vcb > .vcb-up {
+  --_h: 44px;
+  padding-inline-start: 20px;
+  font: var(--u-t-bar, var(--t-name));
+}
+.bd .app.phn .vcb > .vcb-up > .vcb-up-l,
+html[data-u-at="phone"] .vcb > .vcb-up > .vcb-up-l {
+  margin-inline-end: -4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vcb > .vcb-up,
+  .vcb > .vcb-send > .ic {
+    animation: none;
+  }
+  .vcb > .vcb-up {
+    transition: background-color var(--u-fast, 120ms) ease-out, color var(--u-fast, 120ms) ease-out;
+  }
+  .vcb > .vcb-up,
+  .vcb > .vcb-up[data-armed] {
+    transform: none;
+  }
+}
+
+/* ---------- the spoken mark while its words are written down (a waiting message's, thread/UploadSend.tsx and
+   chat/InAppChat.tsx): its four bars rise and fall in turn, the word beside them still and in full ink */
+.wvm.wvm-live path {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wvm-live 1.2s ease-in-out infinite;
+}
+.wvm.wvm-live path:nth-child(2) {
+  animation-delay: -0.9s;
+}
+.wvm.wvm-live path:nth-child(3) {
+  animation-delay: -0.6s;
+}
+.wvm.wvm-live path:nth-child(4) {
+  animation-delay: -0.3s;
+}
+@keyframes wvm-live {
+  0%,
+  100% {
+    transform: scaleY(0.7);
+  }
+  50% {
+    transform: scaleY(1.25);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wvm.wvm-live path {
+    animation: none;
+  }
+}

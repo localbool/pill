@@ -1,0 +1,231 @@
+/* Slice R5C (owner walkthrough, wave A): controls, alignment and settings pages. Loaded last (main.tsx).
+   The boards (9a, 9c) are `@scope (.bd)`: a scoped rule beats an unscoped one of the same weight whatever the order,
+   so every rule here that refines a board rule carries one more class than it. */
+
+/* ---------- Roles: what Read only does, said beside its switch ---------- */
+.stfv>.stfn{flex:1 1 200px;min-width:0;font:var(--t-ui)}
+
+/* ---------- selects and model chips in settings: one painted height (32, 44 on a phone), the chevron inside with
+   room on both sides, and the whole pill a click target (the chevron lets clicks through to the select) ---------- */
+:is(.db,.psb) .sel.sel>select{height:32px;max-width:100%;margin-inline:0;border-width:0;padding-inline:12px 30px}
+:is(.phn,.phw) :is(.db,.psb) .sel.sel>select{height:44px}
+/* (a channel's Style chip is the same pill as a model chip) */
+:is(.db,.psb) .chip.chip:is(.pkc,.styc){height:32px;border-width:0;margin-inline:0;padding-inline:12px 10px;background-clip:border-box}
+:is(.phn,.phw) :is(.db,.psb) .chip.chip:is(.pkc,.styc){height:44px}
+:is(.db,.psb) .chip:is(.pkc,.styc)>.ic.s:last-child{margin-inline-start:2px}
+
+/* System > Snooze intervals: each select fills its column, so its chevron sits in its own pill */
+.db .snz-row>.sel>select{width:100%;field-sizing:fixed}
+.db .snz-row>.fld{height:32px}
+:is(.phn,.phw) .db .snz-row>.fld{height:44px}
+/* on a phone a row is three lines: its name and remove, its type the width of the row, then its amount and unit (or
+   day and time), so no select is squeezed under a thumb's width */
+:is(.phn,.phw) .db .jl.snz-list>li.snz-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 44px}
+:is(.phn,.phw) .db .snz-row>.fld.snz-lbl{grid-column:1/3;grid-row:1}
+:is(.phn,.phw) .db .snz-row>.snz-rm{grid-column:3;grid-row:1}
+:is(.phn,.phw) .db .snz-row>.sel.snz-kind{grid-column:1/-1;grid-row:2}
+:is(.phn,.phw) .db .snz-row>:is(.fld.snz-amt,.sel.snz-day){grid-column:1;grid-row:3}
+:is(.phn,.phw) .db .snz-row>:is(.sel.snz-unit,.fld.snz-time){grid-column:2/-1;grid-row:3}
+
+/* ---------- alignment: a control lines up by its box's start edge on the column's edge (owner, 2026-12-01: "align
+   the start of the button"), never pulled past it by a negative margin ---------- */
+/* 9c took the chip's side borders off (its paint is its box now), so 9a's pull for its old 4px border would set a
+   chip in a settings row 4px left of the column */
+:is(.db,.psb) .set>.chip.chip{margin-left:0}
+/* Dictation > Cloud: its one button starts under the fields, not at the end of a 560px form mid-card */
+.db .dk>.stf>.set.stfa{justify-content:flex-start}
+.stfv>input[type=file]{min-width:0;max-width:100%}
+
+/* 9c loads after 9a now and its .acts sits 4px under what it acts on; a settings form's actions keep 9a's 16px where
+   9a reached them (inside one of its scope limits it never did, and they keep their own) */
+.db .acts:where(:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s9b,.s10e,.s10f,.s10g) .acts)){margin-top:16px}
+
+/* ---------- Except / Some projects: the open list hangs from the whole pill, no focus ring boxed around it ---------- */
+.spk:has([aria-expanded=true]){outline:0}
+.bd .spk-p.upop{border-radius:16px}
+
+/* ---------- Devices on a phone: the four ways to pair share the width, each label clipped, never overlapping ---------- */
+:is(.phn,.phw) .plc .pair>.pairv>[data-slot=segmented-control-item]{min-width:0;padding-inline:6px;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- a settings item's own page: its state and quick action on one line, then its details given room ---------- */
+.db .sdp{display:grid;gap:16px;min-width:0}
+.db .sdp>.sdps{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:32px;margin:0;padding:0}
+.db .sdp>.sdps>.ms{flex:1 1 200px;min-width:0;margin:0}
+.db .sdp>.sdps.bad>.ms{color:var(--fault)}
+.db .sdp>.sdps>.sdpa{display:inline-flex;align-items:center;gap:12px;flex:none}
+.db .sdp>.sdb{display:grid;row-gap:8px;padding:0}
+.db .sdp>.sdb>.set{margin-top:8px}
+/* a row that opens its page: the chevron points into it */
+.s10g .an.ang>.ic{transform:none}
+/* the modal's title takes the keyboard when an item's page opens or closes: a ring only when it came by keyboard */
+/* The title takes focus when a page opens (so it is read out); it is never tabbed to, so it draws no ring. */
+#sys-t:focus{outline:none}
+/* an account's Models: its rows the width of their column, never the add field's own width (an input's intrinsic
+   size held the column 6px past a phone's page) */
+.acx .acx-mb{grid-template-columns:minmax(0,1fr)}
+
+/* ---------- shared Select component (`src/Select.tsx`): one pill look everywhere, including inside `@scope` limits
+   (.s10g, .s10e, .s10f, .s10h, .s9b, .th), so no native select ever falls back to browser chrome or doubles its chevron ---------- */
+.sel.pd-sel.pd-sel{position:relative;display:inline-flex;align-items:center;justify-self:start;width:fit-content;min-width:0;max-width:100%}
+.sel.pd-sel.pd-sel>select{box-sizing:border-box;min-width:0;max-width:100%;height:32px;margin:0;padding-block:0;padding-inline:12px 32px;border:0;border-radius:999px;background:var(--step,var(--ctl,var(--control)));color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
+.sel.pd-sel.pd-sel>select:hover:not(:disabled){opacity:.84}
+.sel.pd-sel.pd-sel>select:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+.sel.pd-sel.pd-sel>select:disabled{opacity:.55;cursor:default}
+.sel.pd-sel.pd-sel :is(option,optgroup){background:var(--panel);color:var(--text)}
+.sel.pd-sel.pd-sel>.ic{position:absolute;top:50%;bottom:auto;inset-inline:auto 11px;width:14px;height:14px;margin:0;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.sel.pd-sel.pd-sel[data-fixed]>select:disabled{padding-inline:12px;opacity:1;color:var(--text-2)}
+/* contextual sizes and backgrounds */
+/* The harness API-provider picker (Settings → Harnesses `.acx`, a harness's page `.s10g`): the pill and its select
+   capped together under every pointer. Capped on the select alone, a mouse's `field-sizing:content` pill measured the
+   long name's whole width and stood its chevron that far past the 320px select. */
+:is(.s10g,.acx) .sel.pd-sel.pd-sel.hx-sel{max-width:min(320px,100%);margin-inline-start:auto}
+:is(.s10g,.acx) .sel.pd-sel.pd-sel.hx-sel>select{max-width:min(320px,100%)}
+/* ...and the row's end it stands in capped the same, the pill flush at that end (its `auto` start margin, above). The
+   end (`.u-row-e`, `flex:none`) is as wide as what it holds, and in that measure the pill's percentage cap is cyclic,
+   so set aside: a long name's whole width (440px at 1440) held the end open while the 320px pill stood at its start,
+   120px short of the row's end. Capped on the end itself, the percentage is of the row, whose width is known; the
+   narrow row's end takes the same 62% as every other row's end (`--u-row-e-cap`, unified.css; accounts.css's and
+   settings2.css's row ends), and a short name keeps its own width, flush at the end. */
+:is(.s10g,.acx) .u-row-e:has(>.sel.pd-sel.hx-sel){max-width:min(320px,var(--u-row-e-cap))}
+.db .snz-row>.sel.pd-sel.pd-sel{justify-self:stretch;width:100%}
+.db .snz-row>.sel.pd-sel.pd-sel>select{width:100%;field-sizing:fixed}
+.plc .pdefs .sel.pd-sel.pd-sel{display:flex;justify-self:stretch;width:100%}
+.plc .pdefs .sel.pd-sel.pd-sel>select{width:100%;height:40px;field-sizing:fixed}
+.plc .pvf .sel.pd-sel.pd-sel>select{min-width:112px}
+.plc .pflh .sel.pd-sel.pd-sel>select{min-width:200px}
+.plc .pst .sel.pd-sel.pd-sel>select{background:var(--panel)}
+.s10m .sel.pd-sel.pd-sel>select{background:var(--ab-surface)}
+.s10m.ab-b .ab-stream .sel.pd-sel.pd-sel>select{background:var(--ab-raised)}
+/* touch targets on phone / narrow views */
+:is(.phn,.phw,.aphn) .sel.pd-sel.pd-sel>select,:is(.phn,.phw,.aphn) .plc .pdefs .sel.pd-sel.pd-sel>select{height:44px}
+@media (max-width:760px){.s10m .sel.pd-sel.pd-sel>select{height:44px}}
+/* under a finger (spec 3.4: a primary coarse pointer, as on an iPad; a touch laptop's mouse keeps the desktop measure,
+   as `--u-tap` does in unified.css): the pill takes the kit's tap measure, as every other control does */
+@media (pointer:coarse){.sel.pd-sel.pd-sel>select,.plc .pdefs .sel.pd-sel.pd-sel>select{height:44px}}
+/* Mobile selectors (waves/active #19458, Part A): under a finger iOS needs a select's own words at 16px or it zooms
+   into the field (app.css), which drew a 16px choice in a puffy 44px pill beside Settings' 13px words. There the
+   native select stays where it is (every page's widths, grounds and min-widths stand), its 16px words unpainted, and
+   Select.tsx's `.sel-v` draws the choice over it in the interface's 13px type: a 36px pill painted inside the 44px
+   box that takes the tap (a clear 4px border above and below, as tablet-touch.css's chips; 18 across and 22 down, so
+   the painted corners are true circles), on the phone and on a tablet alike (LChoice's pill too, but on the phone). The select keeps its `color` (the fault ink, ruling 47); `.sel-v` says the
+   same ink by its own `[data-fault]` rule.
+   A mouse, at any width, never sees `.sel-v`. */
+.sel.pd-sel.pd-sel>.sel-v{display:none}
+/* Right to left the chevron is at the pill's start-side end, where `.sel-v` and the select leave its 32px: by its
+   direction (`inset-inline`, above) however the page turns it. Under a `dir` this says the base's own 11px again,
+   physically: harmless extra safety, nothing more. It never beats a page's own chevron rule: one below the base's
+   (0,4,0) loses to the base by specificity, scoped or not (scope proximity only breaks a tie of equal specificity);
+   one at (0,4,0) in an unscoped sheet loaded before this one loses to it by order; and every page's own today
+   (assistant.css, roles.css, places2.css; each unscoped and logical) outranks this one's (0,5,0) and keeps its own
+   offset. A `@scope (.bd)` chevron rule of exactly (0,4,0) or (0,5,0) would beat the base or this one by proximity
+   whatever the order: none exists today.
+   It assumes no `.sel.pd-sel` stands in a left-to-right island under a `dir="rtl"`: `[dir=rtl] *` would still match
+   inside one and set the chevron at its start. The app's `dir="ltr"` islands are leaves that hold none: the document
+   editor's link field (DocumentEditor.tsx, an `<input>`), the slide editor's Position nudge group
+   (PresentationEditor.tsx, icon buttons only), the `<bdi dir="ltr">` number readouts (a table's size, a shape's inches,
+   the media, image and 3D adapters' time, zoom and size), a PDF's page (PdfAdapter.tsx's `.dla-pdf-page`: its form's
+   own lists are native `.pdfe-field` selects, never a `.sel`), and a provenance chip's Latin name (`<bdi class="hv-src-n">`,
+   words only). That chip's Arabic or Hebrew name is the inverse, a `<bdi dir="rtl">` leaf in a page of either
+   direction, inside which the test matches: words only too. No select and no sideways strip (whose fades mirror by the
+   same test) lives in any of them, so the test stays true for both. */
+.sel.pd-sel.pd-sel:is([dir=rtl],[dir=rtl] *)>.ic{right:auto;left:11px}
+@media (pointer:coarse){
+  :root .sel.pd-sel.pd-sel.pd-sel>select{-webkit-text-fill-color:transparent;text-shadow:none}
+  /* The pill's own box, but the assistant's wiring select (`.asel`), which fills its row in the Pre-approve sheet
+     (a capability's own pill is sized the same way in assistant.css). */
+  /* The pill as wide as its 13px words (#26944), never the select's: the 16px words iOS needs (and WebKit's longest
+     option) once sized it, a gap of 40-100px before the chevron and a picker wider than its card. The select and its
+     words share one cell; the select's own width is contained, so the words say how wide, while every page's own
+     width and min-width on the select still stand, and the select fills the cell to take the tap. Both are needed:
+     `contain:inline-size` alone is ignored by WebKit's menu list (RenderMenuList) unless the select is
+     `field-sizing:content` (Safari 26.2 on), so on iOS/iPadOS 17-26.1 and on `field-sizing:fixed` selects (Usage's time
+     zone) it still measured its longest option; `contain-intrinsic-inline-size:0` gives it no width of its own there. */
+  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel){display:inline-grid;grid-template-columns:minmax(0,1fr);align-items:center;min-height:44px}
+  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>select{grid-area:1/1;justify-self:stretch;width:100%;contain:inline-size;contain-intrinsic-inline-size:0;flex:1 1 auto;box-sizing:border-box;height:44px;border-block:4px solid transparent;border-inline-width:0;border-radius:18px/22px;background-clip:padding-box;padding-inline:12px 32px}
+  :root .sel.pd-sel.pd-sel.pd-sel[data-fixed]>select{padding-inline:12px}
+  :root .sel.pd-sel.pd-sel.pd-sel>.sel-v{display:block;position:absolute;inset-inline:0;top:50%;translate:0 -50%;box-sizing:border-box;max-width:100%;padding-inline:12px 32px;overflow:hidden;text-align:start;color:var(--u-text,var(--text));font:var(--u-t-ui,var(--t-ui));text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+  /* Its words start where the words' direction starts (`text-align:start`, above): a native select resets its own to
+     `start`, but this span inherited the board's `.scr` alignment (board9c.css, `left` until itm_01MADMSY), so right to left a pill wider
+     than its words (a phone's full-width one, a tablet's 180px) drew them flush left against the chevron. */
+  /* In the pill's cell, in flow: what sizes it, painted over the select (positioned), a press passing through. */
+  :root .sel.pd-sel.pd-sel.pd-sel:not(.asel)>.sel-v{grid-area:1/1;position:relative;inset:auto;translate:none;min-width:0}
+  /* The harness API-provider picker's cap (above, outside this query) is on the pill and its select under every
+     pointer; under a finger the words and chevron size the pill in its grid, so the pill's cap holds here too, on both
+     pages, at this query's weight. */
+  :root :is(.s10g,.acx) .sel.pd-sel.pd-sel.pd-sel.hx-sel{max-width:min(320px,100%)}
+  :root .sel.pd-sel.pd-sel.pd-sel[data-fault]>.sel-v{color:var(--u-fault)}
+  :root .sel.pd-sel.pd-sel.pd-sel[data-fixed]>.sel-v{padding-inline:12px;color:var(--u-text-2,var(--text-2))}
+  :root .sel.pd-sel.pd-sel.pd-sel:has(>select:disabled)>.sel-v{opacity:.55}
+  :root .sel.pd-sel.pd-sel.pd-sel[data-fixed]:has(>select:disabled)>.sel-v{opacity:1}
+  /* On the phone a choice that is its row (LChoice's `.us-pick`) says it in `.us-pick-v`, its select the whole row.
+     A tablet's (the desk frame) is the pill at the row's end, which says it in `.sel-v` like any other. */
+  html[data-u-at="phone"] .us-row.us-pick .sel.pd-sel.pd-sel.pd-sel>.sel-v{display:none}
+}
+
+/* ---------- API provider page (`ProviderPage`): align Refresh models to the start edge when discovery note is empty ---------- */
+.acx .acx-mh>.q:empty{display:none}
+
+/* ---------- Model & place picker (`Picker.tsx`): screen-size aware and scrollable, never clipped below the viewport ---------- */
+.bd .pkp.pkp.upop:not(.pksh){
+  box-sizing:border-box;
+  max-height:min(560px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));
+  max-width:min(680px,var(--available-width,calc(100vw - 16px)),calc(100vw - 16px));
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+}
+.bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp){
+  width:min(680px,var(--available-width,calc(100vw - 16px)),calc(100vw - 16px));
+}
+.bd .pkp.pkp.upop.pksh{
+  box-sizing:border-box;
+  max-height:min(85dvh,calc(var(--app-h,100dvh) - 55px));
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+}
+/* On tall enough desktop viewports, keep the Model header + search pinned while the model list and side column scroll */
+@media (min-width:721px) and (min-height:460px){
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp){
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp)>.pkr{
+    flex:0 1 auto;
+    min-height:0;
+    grid-template-rows:minmax(0,1fr);
+    align-content:stretch;
+    overflow:hidden;
+  }
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp) .pkm{
+    display:flex;
+    flex-direction:column;
+    min-height:0;
+    overflow:hidden;
+  }
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp) .pkm>.pkh{flex:none}
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp) .pkm>.pkl{
+    flex:0 1 auto;
+    min-height:0;
+    align-content:start;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    scrollbar-width:thin;
+  }
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp) .pkx{
+    display:flex;
+    flex-direction:column;
+    gap:12px;
+    min-height:0;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    scrollbar-width:thin;
+  }
+  .bd .pkp.pkp.upop:not(.pksh,.hdp,.dmp,.adf,.plp,.styp) .pkx>.pko{flex:none}
+}
+/* On narrow desktop/tablet viewports, stack the picker into one scrollable column */
+@media (max-width:720px){
+  .bd .pkp.pkp.upop:not(.pksh)>.pkr{grid-template-columns:minmax(0,1fr)}
+}

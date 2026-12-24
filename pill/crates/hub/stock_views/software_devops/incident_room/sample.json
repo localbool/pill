@@ -1,0 +1,403 @@
+{
+  "as_of": "Dec 21 09:40 UTC",
+  "responders": [
+    "R. Okafor",
+    "S. Lindqvist",
+    "M. Haddad",
+    "J. Whitfield",
+    "A. Kowalczyk",
+    "T. Nakamura"
+  ],
+  "incidents": [
+    {
+      "id": "INC-2041",
+      "title": "Checkout latency above SLO in two regions",
+      "sev": "SEV1",
+      "state": "Mitigating",
+      "services": [
+        "checkout-api",
+        "payments-gw"
+      ],
+      "regions": [
+        "eu-west-1",
+        "us-east-1"
+      ],
+      "commander": "R. Okafor",
+      "next_update": "09:45 UTC",
+      "started": "Dec 21 08:42 UTC",
+      "duration": "58 min",
+      "impact": "4.2% of checkouts over 2 s",
+      "alerts": 4,
+      "handoff": {
+        "from": "R. Okafor",
+        "to": "S. Lindqvist",
+        "at": "10:00 UTC",
+        "accepted": false
+      },
+      "review": null,
+      "mitigation": {
+        "action": "Roll back payments-gw to 4.17.2",
+        "reversible": "Yes, app only",
+        "asked": "09:12 UTC",
+        "stop": "p99 under 800 ms for 15 min"
+      },
+      "hypotheses": [
+        {
+          "id": "h1",
+          "text": "Connection pool exhaustion after payments-gw 4.18.0",
+          "state": "Supported",
+          "evidence": "Pool wait p99 1.8 s · deploy at 08:31"
+        },
+        {
+          "id": "h2",
+          "text": "Cache stampede on cart reads",
+          "state": "Open",
+          "evidence": "Trace sample requested"
+        },
+        {
+          "id": "h3",
+          "text": "Network loss in eu-west-1",
+          "state": "Refuted",
+          "evidence": "Synthetic checks pass in both zones"
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "at": "08:31",
+          "title": "Deployed payments-gw 4.18.0",
+          "detail": "Argo CD · prod-eu"
+        },
+        {
+          "id": "e2",
+          "at": "08:42",
+          "title": "Alert: checkout p99 over 2 s",
+          "detail": "Better Stack · eu-west-1"
+        },
+        {
+          "id": "e3",
+          "at": "08:44",
+          "title": "Alert: payments-gw pool saturation",
+          "detail": "Datadog · eu-west-1"
+        },
+        {
+          "id": "e4",
+          "at": "08:47",
+          "title": "Paged R. Okafor as commander",
+          "detail": "PagerDuty · Checkout rota"
+        },
+        {
+          "id": "e5",
+          "at": "08:58",
+          "title": "Alert: checkout p99 over 2 s",
+          "detail": "Better Stack · us-east-1"
+        },
+        {
+          "id": "e6",
+          "at": "09:03",
+          "title": "31 tickets mention slow checkout",
+          "detail": "Zendesk · arrived 09:24, late"
+        },
+        {
+          "id": "e7",
+          "at": "09:06",
+          "title": "Pool exhaustion supported",
+          "detail": "Hypothesis h1"
+        },
+        {
+          "id": "e8",
+          "at": "09:12",
+          "title": "Rollback to 4.17.2 proposed",
+          "detail": "Inbox Ask · awaiting decision"
+        },
+        {
+          "id": "e9",
+          "at": "09:20",
+          "title": "Alert: error budget burn 6x",
+          "detail": "Better Stack · checkout SLO"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Rollback plan"
+        },
+        {
+          "kind": "outcome",
+          "title": "Alerts only fire for real problems"
+        }
+      ]
+    },
+    {
+      "id": "INC-2040",
+      "title": "Webhook deliveries delayed to EU partners",
+      "sev": "SEV2",
+      "state": "Investigating",
+      "services": [
+        "webhooks"
+      ],
+      "regions": [
+        "eu-central-1"
+      ],
+      "commander": "M. Haddad",
+      "next_update": "10:00 UTC",
+      "started": "Dec 21 09:05 UTC",
+      "duration": "35 min",
+      "impact": "Median delay 6 min",
+      "alerts": 2,
+      "handoff": null,
+      "review": null,
+      "mitigation": null,
+      "hypotheses": [
+        {
+          "id": "h1",
+          "text": "Queue consumer lag after autoscaler change",
+          "state": "Open",
+          "evidence": "Lag 41k messages"
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "at": "09:05",
+          "title": "Alert: webhook queue lag over 10k",
+          "detail": "Datadog · eu-central-1"
+        },
+        {
+          "id": "e2",
+          "at": "09:09",
+          "title": "Paged M. Haddad as commander",
+          "detail": "PagerDuty · Platform rota"
+        },
+        {
+          "id": "e3",
+          "at": "09:26",
+          "title": "Alert: partner retries rising",
+          "detail": "Better Stack · webhooks"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Queue permissions"
+        }
+      ]
+    },
+    {
+      "id": "INC-2039",
+      "title": "Search indexing lag after schema migration",
+      "sev": "SEV2",
+      "state": "Monitoring",
+      "services": [
+        "search-indexer"
+      ],
+      "regions": [
+        "us-east-1"
+      ],
+      "commander": "J. Whitfield",
+      "next_update": "11:00 UTC",
+      "started": "Dec 20 22:14 UTC",
+      "duration": "11 h 26 min",
+      "impact": "New listings searchable after 18 min",
+      "alerts": 1,
+      "handoff": {
+        "from": "T. Nakamura",
+        "to": "J. Whitfield",
+        "at": "06:00 UTC",
+        "accepted": true
+      },
+      "review": null,
+      "mitigation": null,
+      "hypotheses": [
+        {
+          "id": "h1",
+          "text": "Backfill job competing with live indexing",
+          "state": "Supported",
+          "evidence": "Backfill paused at 05:40, lag falling"
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "at": "22:14",
+          "title": "Alert: index freshness over 15 min",
+          "detail": "Datadog · us-east-1"
+        },
+        {
+          "id": "e2",
+          "at": "05:40",
+          "title": "Backfill paused",
+          "detail": "T. Nakamura"
+        },
+        {
+          "id": "e3",
+          "at": "06:00",
+          "title": "Handoff accepted by J. Whitfield",
+          "detail": "Shift change"
+        }
+      ],
+      "links": []
+    },
+    {
+      "id": "INC-2037",
+      "title": "Elevated 5xx on image resizer",
+      "sev": "SEV3",
+      "state": "Monitoring",
+      "services": [
+        "image-resizer"
+      ],
+      "regions": [
+        "eu-west-1"
+      ],
+      "commander": "A. Kowalczyk",
+      "next_update": "12:00 UTC",
+      "started": "Dec 21 07:10 UTC",
+      "duration": "2 h 30 min",
+      "impact": "0.3% of image requests",
+      "alerts": 1,
+      "handoff": null,
+      "review": null,
+      "mitigation": null,
+      "hypotheses": [],
+      "events": [
+        {
+          "id": "e1",
+          "at": "07:10",
+          "title": "Alert: resizer 5xx over 0.2%",
+          "detail": "Sentry · release 3.9.1"
+        },
+        {
+          "id": "e2",
+          "at": "07:55",
+          "title": "Worker pool raised from 12 to 18",
+          "detail": "A. Kowalczyk"
+        }
+      ],
+      "links": []
+    },
+    {
+      "id": "INC-2035",
+      "title": "Login rate limits tripped by mobile release",
+      "sev": "SEV2",
+      "state": "Resolved",
+      "services": [
+        "auth-service"
+      ],
+      "regions": [
+        "us-east-1",
+        "eu-west-1"
+      ],
+      "commander": "S. Lindqvist",
+      "next_update": null,
+      "started": "Dec 19 14:02 UTC",
+      "duration": "1 h 12 min",
+      "impact": "8% of mobile sign-ins refused",
+      "alerts": 3,
+      "handoff": null,
+      "review": "Due Dec 23",
+      "mitigation": null,
+      "hypotheses": [
+        {
+          "id": "h1",
+          "text": "Retry loop in mobile 6.2.0 token refresh",
+          "state": "Supported",
+          "evidence": "Fixed in 6.2.1"
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "at": "14:02",
+          "title": "Alert: auth 429 rate over 5%",
+          "detail": "Datadog · us-east-1"
+        },
+        {
+          "id": "e2",
+          "at": "15:14",
+          "title": "Resolved after limit exemption",
+          "detail": "S. Lindqvist"
+        }
+      ],
+      "links": [
+        {
+          "kind": "outcome",
+          "title": "Release paths tested end to end"
+        }
+      ]
+    },
+    {
+      "id": "INC-2031",
+      "title": "Disk pressure on ledger replicas",
+      "sev": "SEV3",
+      "state": "Resolved",
+      "services": [
+        "ledger-writer"
+      ],
+      "regions": [
+        "eu-west-1"
+      ],
+      "commander": "T. Nakamura",
+      "next_update": null,
+      "started": "Dec 16 03:20 UTC",
+      "duration": "48 min",
+      "impact": "Replica lag 90 s",
+      "alerts": 2,
+      "handoff": null,
+      "review": "Done Dec 18",
+      "mitigation": null,
+      "hypotheses": [],
+      "events": [
+        {
+          "id": "e1",
+          "at": "03:20",
+          "title": "Alert: replica disk over 90%",
+          "detail": "Datadog · eu-west-1"
+        },
+        {
+          "id": "e2",
+          "at": "04:08",
+          "title": "Resolved after WAL archive cleanup",
+          "detail": "T. Nakamura"
+        }
+      ],
+      "links": []
+    },
+    {
+      "id": "INC-2028",
+      "title": "Expired certificate on the status page",
+      "sev": "SEV3",
+      "state": "Resolved",
+      "services": [
+        "status-page"
+      ],
+      "regions": [
+        "global"
+      ],
+      "commander": "M. Haddad",
+      "next_update": null,
+      "started": "Dec 12 00:01 UTC",
+      "duration": "26 min",
+      "impact": "Status page unreachable",
+      "alerts": 1,
+      "handoff": null,
+      "review": "Due Dec 22",
+      "mitigation": null,
+      "hypotheses": [],
+      "events": [
+        {
+          "id": "e1",
+          "at": "00:01",
+          "title": "Alert: status page TLS failure",
+          "detail": "Better Stack · global"
+        },
+        {
+          "id": "e2",
+          "at": "00:27",
+          "title": "Resolved after certificate renewal",
+          "detail": "M. Haddad"
+        }
+      ],
+      "links": []
+    }
+  ]
+}

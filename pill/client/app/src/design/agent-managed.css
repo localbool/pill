@@ -1,0 +1,110 @@
+/* Agent-Managed servers in Settings, Places, Cloud sandboxes (settings/AgentManagedSandboxes.tsx): flat ledger rows
+   under the providers, each led by its integration's tile, the `Agent Managed` chip as its second line and its count
+   at the end; an integration's page heads with the tile, name, chip and count, then one section per server. Parts are
+   kept apart by gaps, never a character. */
+
+/* The chip: quiet, the step's fill (in Dark and Light alike, as the state pills beside it), never a status colour. */
+.amn-chip {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: 500 11px/20px var(--u-sans);
+  white-space: nowrap;
+}
+
+/* A group's row: the tile in the lead, as wide as an integration's row elsewhere. */
+.amn-row .us-row-l {
+  min-width: 28px;
+}
+.amn-row .us-row-v {
+  font-variant-numeric: tabular-nums;
+}
+/* The cloud mark on a member's own plugin's tile. */
+.amn-ic > .ic {
+  width: 16px;
+  height: 16px;
+}
+.um-int-ic.amn-ic[data-size="36"] > .ic {
+  width: 20px;
+  height: 20px;
+}
+
+/* An integration's page: its tile, name, chip and count on one line, wrapping whole parts on a phone. */
+.amn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 24px;
+}
+.amn-head > .amn-chip {
+  align-self: center;
+}
+.amn-count {
+  margin-inline-start: auto;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A server: its label as written (an identifier, never uppercased) and its state, over a hairline as a section's head
+   is, then its facts and its actions. Servers stand 32 apart, as a page's sections do. */
+.amn-srv + .amn-srv {
+  margin-top: 32px;
+}
+.amn-srv-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 41px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--u-rule);
+  box-sizing: border-box;
+}
+.amn-srv-n {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  letter-spacing: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.amn-srv-h > .dps {
+  flex: none;
+  margin-inline-start: auto;
+}
+.amn-srv .us-row-v {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.amn-id {
+  font-variant-numeric: tabular-nums;
+}
+.amn-num {
+  font-variant-numeric: tabular-nums;
+}
+.amn-parts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+}
+.amn-srv > .us-acts {
+  margin-top: 12px;
+}
+
+@media (max-width: 600px) {
+  .amn-srv > .us-acts > .u-btn {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}

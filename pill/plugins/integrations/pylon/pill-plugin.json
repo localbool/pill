@@ -1,0 +1,111 @@
+{
+  "spec": 1,
+  "id": "dev.pill.pylon",
+  "name": "Pylon",
+  "aliases": ["B2B support", "help desk"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Support issues, customer accounts and help articles",
+  "about": "Triages support issues, reads an account's history and drafts replies for you to approve.",
+  "tags": [
+    "support",
+    "customer-support",
+    "customer-success",
+    "issues",
+    "tickets",
+    "accounts",
+    "contacts",
+    "knowledge-base",
+    "articles",
+    "slack-support",
+    "helpdesk"
+  ],
+  "setup_url": "https://docs.usepylon.com/pylon-docs/integrations/pylon-mcp",
+  "setup_note": "Pick the region your Pylon workspace is in, then sign in with your Pylon account and approve access.",
+  "setup_steps": [
+    { "text": "Pick your workspace's region. Settings, AI Controls, MCP Server in Pylon shows its address: mcp.usepylon.com is United States, mcp.eu.usepylon.com is Europe." },
+    { "text": "Press Connect and sign in to Pylon in the browser. Your role needs MCP Access, which the Member and Admin roles have." },
+    { "text": "Approve access. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Pylon runs this server itself. What an agent reads or changes through it is sent to Pylon, as it would be from Pylon's own app."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists and calls only the tools Pylon marks as read-only: searching and reading issues, accounts, contacts and articles. Standard can also post notes, update issues and accounts, and send replies to customers. Agents are told to draft first and confirm the exact wording with you before sending, but Pill doesn't block a send. To rule sending out, keep the profile at Read-only."
+    },
+    {
+      "title": "Your role applies",
+      "text": "The server acts as you: it reaches only what your Pylon role can see and change, and replies go out under your name or your support inbox."
+    },
+    {
+      "title": "One region per profile",
+      "text": "Each profile reaches the one region picked at sign-in. A workspace in the other region needs a profile of its own."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.host}/",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Pylon workspace is hosted. Settings, AI Controls, MCP Server in Pylon shows its address.",
+        "options": [
+          { "value": "us", "label": "United States (mcp.usepylon.com)", "vars": { "host": "mcp.usepylon.com" } },
+          { "value": "eu", "label": "Europe (mcp.eu.usepylon.com)", "vars": { "host": "mcp.eu.usepylon.com" } }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "scopes": ["openid", "offline_access"]
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Pylon (hosted): search and read issues, accounts, contacts and articles; post notes, update issues, send replies.",
+    "recommend_when": "Use for B2B customer support in Pylon: search and read issues and their messages across Slack, email and chat, look up accounts and contacts, find knowledge base articles, draft replies for the member and keep issues tidy. Not for Intercom, Front, Help Scout, Plain or Zoho Desk.",
+    "capability_tags": ["support", "issues", "accounts", "contacts", "knowledge-base", "internal-notes"],
+    "quick_examples": [
+      "search_issues: open issues for an account, with their latest messages",
+      "get_issue_messages: the full history, then draft a reply for the member to approve",
+      "search_accounts, then get_account: an account's custom fields before a renewal call"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Pylon.",
+      "Customer replies are draft-only: write the reply in this conversation for the member to review. Call send_issue_reply only when the member, in this conversation, approves that exact text for that issue; it goes straight to the customer's channel and can't be unsent. create_issue with a customer destination sends too: the same rule applies.",
+      "Pylon applies every write at once. Updating issues or accounts (update_issues changes up to 100 at a time), notes, followers and links change the member's shared workspace: confirm each first, and read the record again before retrying a write whose outcome is unknown.",
+      "Never delete, merge, redact or mark as spam issues, messages or accounts without the member's explicit approval in this conversation: these can't be undone.",
+      "On a Read-only grant, only search and read: draft changes for the member instead of making them.",
+      "Each profile reaches one region, the one picked at sign-in. Say which workspace before changing anything."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.usepylon.com", "mcp.eu.usepylon.com", "o.auth.usepylon.com", "o.auth.eu.usepylon.com"]
+  }
+}

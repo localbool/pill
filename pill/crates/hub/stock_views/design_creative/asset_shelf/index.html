@@ -1,0 +1,682 @@
+<main class="u-page dv sh" id="dv" data-layout="full"><header class="dv-top"><div class="dv-kpis" id="dv-kpis" role="group" aria-label="Filter by summary"></div><div class="dv-src" id="dv-src"></div></header><div class="dv-attn" id="dv-attn" hidden></div><div class="dv-split" id="dv-split"><section class="u-split-list dv-list" aria-label="Shelf"><div class="dv-tool"><div id="dv-filter"></div></div><div id="dv-body"></div></section><aside class="u-split-detail u-insp dv-insp" id="dv-insp" aria-label="Selected family or pack"></aside></div><style>
+/* Page: the summary (its figures filter the list), the one decision waiting, then the list and its inspector. */
+/* --dv-th: the toolbar's height, under which a list's own heads stay. */
+.u-page.dv { --dv-th: calc(var(--u-tap) + 18px); gap: 12px; padding-bottom: 0; }
+.dv-top { display: flex; align-items: center; gap: 8px 24px; padding: 2px 4px 12px; border-bottom: 1px solid var(--u-rule); }
+.dv-kpis { flex: none; display: flex; gap: 28px; }
+.dv-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.dv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.dv-kpi:hover { color: var(--u-text); }
+.dv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.dv-kpi:focus-visible { background: var(--u-step); }
+.dv-src { display: flex; align-items: center; gap: 4px 12px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
+.dv-src .u-btn { font-family: var(--u-sans); }
+.dv-src > :not([data-path]) { flex: none; }
+.dv-src-w[data-path] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-src-k, .dv-src-p { font: 500 12px/16px var(--u-sans); color: var(--u-text); }
+.dv .u-btn.quiet { color: var(--u-text-2); }
+.dv .u-btn.quiet:hover, .dv .u-btn.quiet:focus-visible { color: var(--u-text); background: var(--u-step); }
+
+/* The one decision waiting: one line on the ground, its word first, its actions quiet. Never a box. */
+.dv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 4px 10px; border-bottom: 1px solid var(--u-rule); }
+.dv-attn[hidden] { display: none; }
+.dv-attn-k { flex: none; color: var(--u-fault); font: 600 12px/16px var(--u-sans); }
+.dv-attn-id { flex: none; font: 500 12px/16px var(--u-mono); color: var(--u-text); }
+.dv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.dv-attn-a { display: flex; gap: 2px; margin-inline-start: auto; flex: none; }
+
+/* List pane, reflowing by its own width: one soft toolbar, then the view's own body. On a desk the summary's figures are the filter; stacked,
+   the tabs are (never both: they hold the same counts). */
+.dv-list { container-type: inline-size; container-name: dv-list; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.dv-tool { position: sticky; top: 0; z-index: 2; padding: 8px 0 10px; background: var(--u-ground); }
+.dv-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; }
+.dv-tool .u-filterbar-tabs { display: none; grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.dv-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.dv-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; }
+.dv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.dv-tool .u-filterbar-q > .u-input:hover, .dv-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.dv-tool .u-filterbar-kbd { inset-inline-end: 10px; border: 0; background: var(--u-ground); }
+.dv-tool .u-filterbar-count { display: none; }
+.dv-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; margin-inline-start: 4px; }
+.dv-tool-x { grid-column: 3; grid-row: 2; display: flex; }
+.dv-tool-x > * { margin-inline-start: 8px; }
+.dv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* States are words set to the end of their row: no fill, no outline, no mark. The fault hue is the word's alone. */
+.dv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.dv-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
+.dv-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector, on the kit's .u-insp: clear of the divider, its head and actions stay, one primary and the rest quiet. */
+.dv-insp { min-width: 0; padding: 0 14px 24px 24px; }
+.dv-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 8px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.dv-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
+.dv .u-insp-acts > .u-btn.quiet { padding: 0 8px; }
+.u-insp-meta > .dv-more { margin-inline: auto -14px; }
+/* The decision on this item: a hairline at its start, its word, aligned facts, quiet actions. */
+.dv-call { display: flex; flex-direction: column; gap: 10px; padding-inline-start: 14px; border-inline-start: 2px solid var(--u-text-2); }
+.dv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.dv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; color: var(--u-text); }
+.dv-call-h > .u-mono { font: 400 12px/16px var(--u-mono); color: var(--u-text-2); }
+.dv-call-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.dv-call-r dt { color: var(--u-text-2); }
+.dv-call-r dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dv-call-a { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: -14px; }
+.u-insp-kv > .dv-wide { grid-column: 1 / -1; }
+.dv-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.dv-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; min-height: var(--u-tap); padding: 8px 0; border-top: 1px solid var(--u-rule); }
+.dv-line:first-child { border-top: 0; padding-top: 0; }
+.dv-line-m { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dv-line-t { color: var(--u-text); overflow-wrap: anywhere; }
+.dv-line-s { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+
+/* Stacked and phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
+.dv-pbar, .dv-pfoot { display: none; }
+.u-page.dv[data-narrow] { --dv-th: calc(2 * var(--u-tap) + 19px); }
+.dv[data-narrow] .dv-top { padding: 0 0 10px; }
+.dv[data-narrow] .dv-kpis { display: none; }
+.dv[data-narrow] .dv-src { flex-wrap: wrap; margin-inline-start: 0; }
+.dv[data-narrow] .dv-src .u-btn { display: none; }
+.dv[data-narrow] .dv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; margin-top: -8px; padding: 0 0 12px; }
+.dv[data-narrow] .dv-attn-w > span { display: inline-block; max-width: 100%; }
+.dv[data-narrow] .dv-attn-k { font-size: 13px; }
+.dv[data-narrow] .dv-attn-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.dv[data-narrow] .dv-attn-w { grid-row: 2; grid-column: 1 / -1; white-space: normal; font-size: 13px; line-height: 18px; }
+.dv[data-narrow] .dv-attn-a { grid-row: 1; grid-column: 3; margin: 0 -14px 0 0; }
+.dv[data-narrow] .dv-attn-a > .u-btn { font-size: 13px; }
+.dv[data-narrow] .dv-tool { padding-top: 0; }
+.dv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-bottom: 8px; }
+.dv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.u-page.dv[data-narrow][data-detail] { padding-top: 0; }
+.dv[data-narrow] .dv-split[data-show="detail"] { row-gap: 0; }
+.dv[data-narrow] .dv-list { padding-inline-end: 0; }
+.dv[data-narrow] .dv-insp { padding: 0 0 8px; }
+.dv[data-narrow] .dv-insp > .u-insp-head { position: static; padding: 16px 0; }
+.dv[data-narrow] .u-insp-meta, .dv[data-narrow] .u-insp-acts { display: none; }
+.dv[data-narrow] .dv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.dv[data-narrow] .dv-pbar > .dv-pid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/18px var(--u-mono); }
+.dv[data-narrow] .dv-pbar > :first-child { justify-self: start; }
+.dv[data-narrow] .dv-pbar > :last-child { justify-self: end; }
+.dv[data-narrow] .dv-pfoot { display: flex; flex-wrap: nowrap; gap: 8px; }
+.dv[data-narrow] .dv-pfoot > .u-btn { flex: 0 0 auto; }
+.dv[data-narrow] .dv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.dv[data-narrow][data-detail] .dv-top, .dv[data-narrow][data-detail] .dv-attn { display: none; }
+
+/* A frame is an asset's own proportions, flat, its format named on it. Ink says it is in the pack. */
+.sh-th { flex: 0 1 auto; min-width: 0; display: flex; align-items: flex-end; justify-content: center; border-radius: 6px; background: color-mix(in srgb, var(--u-text) 15%, transparent); }
+.sh-th[data-in] { background: color-mix(in srgb, var(--u-text) 64%, var(--u-ground)); }
+.sh-l { padding-bottom: 5px; color: color-mix(in srgb, var(--u-text) 82%, transparent); font: 500 11px/1 var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sh-th[data-in] > .sh-l { color: var(--u-ground); font-weight: 600; }
+.sh-tile[data-grant="expired"] .sh-l { color: var(--u-text-2); font-weight: 500; }
+/* The pack being built, laid out as a strip: each slot's frame, the staged one in full ink, a blocked one empty over
+   a hairline. */
+.sh-tray { display: grid; grid-template-columns: minmax(212px, 1fr) minmax(0, 2fr) auto; align-items: center; gap: 2px 20px; width: 100%; min-height: var(--u-tap); margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 16px; background: var(--u-panel); color: var(--u-text); text-align: start; cursor: pointer; }
+.sh-tray:hover, .sh-tray:focus-visible, .sh-tray[aria-current="true"] { background: color-mix(in srgb, var(--u-step) 62%, var(--u-panel)); }
+.sh-tray-t { font: 600 14px/20px var(--u-sans); }
+.sh-tray-s { grid-column: 1; display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sh-tray-s > [data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+.sh-tray-f { --sh-h: 20px; grid-row: 1 / span 2; grid-column: 2; display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; height: 44px; }
+.sh-tray-f > .sh-th { position: relative; background: color-mix(in srgb, var(--u-text) 38%, transparent); }
+.sh-tray-f > .sh-th[data-in="staged"] { background: var(--u-text); }
+.sh-tray-f > .sh-th[data-in="blocked"] { background: color-mix(in srgb, var(--u-text) 9%, transparent); }
+.sh-tray-f > .sh-th[data-in="blocked"]::after { content: ""; position: absolute; inset: auto 0 -5px; border-bottom: 2px solid var(--u-fault); }
+.sh-tray-c { grid-row: 1 / span 2; grid-column: 3; color: var(--u-text-2); font-size: 18px; }
+/* The shelf: every family's formats stand on one ledge, side by side at one scale. */
+.sh-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 8px 0; }
+.sh-tile { display: flex; flex-direction: column; min-width: 0; padding: 16px 0 12px; border-radius: 12px; cursor: pointer; }
+.sh-tile:hover, .sh-tile:focus-visible { background: var(--u-step); }
+.sh-tile[aria-selected="true"] { background: var(--u-panel); }
+.sh-well { --sh-h: 38px; display: flex; align-items: flex-end; gap: 4px; height: 72px; padding: 0 14px; border-bottom: 2px solid color-mix(in srgb, var(--u-text) 24%, transparent); }
+.sh-well[data-tape] { flex-direction: column; align-items: flex-start; justify-content: flex-end; }
+.sh-well[data-tape] > .sh-th { flex: none; height: 11px; max-width: 100%; }
+.sh-tile[data-grant="expired"] .sh-th, .sh-tile[data-grant="unknown"] .sh-th:not([data-in]) { background: color-mix(in srgb, var(--u-text) 7%, transparent); }
+.sh-n { flex: none; color: var(--u-text-2); font: 500 12px/14px var(--u-sans); font-variant-numeric: tabular-nums; }
+.sh-tm { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px 0; }
+.sh-tt { font: 600 13.5px/1.35 var(--u-sans); overflow-wrap: break-word; }
+.sh-ts { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sh-tk { display: flex; flex-wrap: wrap; column-gap: 10px; min-height: 16px; padding: 2px 14px 0; }
+/* Inspector: a slot shows its frame; a family's files are one sheet, formats down and languages across. */
+.sh-mini { --sh-h: 17px; display: flex; align-items: center; justify-content: center; width: 40px; height: 32px; }
+.sh-mini > [data-shape="audio"] { height: 10px; }
+.sh-mini > .sh-th { background: color-mix(in srgb, var(--u-text) 30%, transparent); }
+.sh-slot { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; width: calc(100% + 24px); min-height: 48px; margin-inline: -12px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: inherit; text-align: start; }
+button.sh-slot { cursor: pointer; }
+button.sh-slot:hover, button.sh-slot:focus-visible { background: var(--u-step); }
+/* The diff's spoken words are placed absolutely: held here, or they stretch the page past its panes. */
+.sh-diff { position: relative; }
+.sh-map-w { overflow-x: auto; margin: 0 -4px; }
+.sh-map { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 4px; font-variant-numeric: tabular-nums; }
+.sh-map th { padding: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: center; white-space: nowrap; }
+.sh-map tr > :first-child { width: 118px; text-align: start; }
+.sh-map tbody th { color: var(--u-text); }
+.sh-fmt { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.sh-fmt > span:last-child { display: flex; flex-direction: column; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sh-fmt .u-mono { color: var(--u-text-2); font: 400 11px/14px var(--u-mono); }
+.sh-map tbody td { height: 36px; padding: 0; border-radius: 8px; color: var(--u-text); font: 600 12px/16px var(--u-sans); text-align: center; white-space: nowrap; }
+.sh-map td[data-k] { background: color-mix(in srgb, var(--u-text) 5%, transparent); }
+.sh-map td[data-k="in"] { background: color-mix(in srgb, var(--u-text) 26%, transparent); }
+.sh-map td[data-k="use"] { background: color-mix(in srgb, var(--u-text) 11%, transparent); }
+.dv .sh-map td > .u-btn { width: 100%; min-height: 36px; padding: 0 4px; border-radius: 8px; color: var(--u-text); font-size: 12px; }
+html[data-pointer="coarse"] .sh-map tbody td { height: var(--u-tap); }
+html[data-pointer="coarse"] .sh-map td > .u-btn { min-height: var(--u-tap); }
+@container dv-list (max-width: 600px) {
+  .sh-tray { grid-template-columns: minmax(0, 1fr) auto; }
+  .sh-tray-f { grid-row: 3; grid-column: 1 / -1; justify-content: flex-start; margin-top: 10px; }
+  .sh-tray-c { grid-column: 2; }
+}
+html[data-frame="phone"] .sh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-frame="phone"] .sh-well { --sh-h: 31px; gap: 3px; height: 60px; padding: 0 10px; }
+html[data-frame="phone"] .sh-tm { padding-inline: 10px; }
+html[data-frame="phone"] .sh-tk { padding-inline: 10px; }
+html[data-frame="phone"] .sh-map tr > :first-child { width: 106px; }
+html[data-frame="phone"] .sh-fmt { grid-template-columns: 34px minmax(0, 1fr); column-gap: 6px; }
+html[data-frame="phone"] .sh-fmt > .sh-mini { width: 34px; }
+html[data-frame="phone"] .sh-map td[data-k="in"] { font-size: 11px; }
+</style><script>(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"today":"2026-12-21","library":{"folder":"shelf/","rev":"r58"},"links":{"discussion":"Spring campaign rights audit","outcome":"Spring EMEA launch kit"},"grants":{"GR-2291":{"state":"ok","ends":"2027-03-31"},"GR-2201":{"state":"ok","ends":null},"GR-2233":{"state":"ok","ends":null},"GR-2234":{"state":"ok","ends":null},"GR-2214":{"state":"expired","ends":"2026-11-30"},"GR-2320":{"state":"ok","ends":"2027-02-08"},"GR-2240":{"state":"ok","ends":null},"GR-2188":{"state":"expired","ends":"2026-10-31"},"GR-2307":{"state":"unknown","ends":null},"GR-2296":{"state":"ok","ends":"2027-06-30"},"GR-2318":{"state":"ok","ends":"2027-01-15"},"GR-2321":{"state":"ok","ends":null},"GR-2325":{"state":"ok","ends":"2027-09-30"},"GR-2172":{"state":"expired","ends":"2026-12-15"},"GR-2299":{"state":"ok","ends":"2027-12-31"}},"families":[{"id":"FAM-01","name":"Harbour at dawn","kind":"Photo","folder":"shelf/photo/harbour-dawn/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080},{"f":"1.91:1","w":1200,"h":628}],"langs":["EN","FR","DE","NL"],"grant":"GR-2291","updated":"2026-12-12"},{"id":"FAM-02","name":"Lumen lamp hero","kind":"Photo","folder":"shelf/photo/lumen-hero/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080},{"f":"1.91:1","w":1200,"h":628}],"langs":["EN","FR","DE","AR"],"grant":"GR-2201","updated":"2026-12-18"},{"id":"FAM-03","name":"Kitchen table, morning","kind":"Photo","folder":"shelf/photo/kitchen-table/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080}],"langs":["EN","FR","DE","AR"],"grant":"GR-2233","updated":"2026-12-04"},{"id":"FAM-04","name":"Hands with lamp","kind":"Photo","folder":"shelf/photo/hands-lamp/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080}],"langs":["EN","FR","DE","AR"],"grant":"GR-2234","updated":"2026-12-16"},{"id":"FAM-05","name":"Tide pattern loop","kind":"Footage","folder":"shelf/motion/tide-loop/","formats":[{"f":"16:9","w":1920,"h":1080},{"f":"9:16","w":1080,"h":1920},{"f":"1:1","w":1080,"h":1080}],"langs":["EN","FR"],"grant":"GR-2214","updated":"2026-10-22"},{"id":"FAM-06","name":"Ferry crossing, dusk","kind":"Photo","folder":"shelf/photo/ferry-dusk/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920}],"langs":["EN","FR","DE","NL"],"grant":"GR-2320","updated":"2026-11-28"},{"id":"FAM-07","name":"Logo lockups","kind":"Vector","folder":"shelf/brand/lockups/","formats":[{"f":"Horizontal","w":1200,"h":400},{"f":"Stacked","w":800,"h":800},{"f":"Mark","w":600,"h":600}],"langs":["Full","Mono","Reverse"],"grant":"GR-2240","updated":"2026-09-30"},{"id":"FAM-08","name":"Spring retail banner","kind":"Print","folder":"shelf/print/retail-banner/","formats":[{"f":"A1","w":594,"h":841},{"f":"A2","w":420,"h":594},{"f":"A3","w":297,"h":420},{"f":"2:1","w":1000,"h":500}],"langs":["EN","FR","DE","NL"],"grant":"GR-2201","updated":"2026-12-17"},{"id":"FAM-09","name":"Old town rooftops","kind":"Photo","folder":"shelf/photo/rooftops/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920}],"langs":["EN","FR"],"grant":"GR-2188","updated":"2026-08-14"},{"id":"FAM-10","name":"Packaging tin","kind":"Print","folder":"shelf/print/tin/","formats":[{"f":"Lid","w":900,"h":900},{"f":"Wrap","w":2400,"h":700},{"f":"Base","w":900,"h":900}],"langs":["EN","FR","DE","AR"],"grant":"GR-2201","updated":"2026-12-10"},{"id":"FAM-11","name":"Founder portrait","kind":"Photo","folder":"shelf/photo/founder/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080}],"langs":["EN"],"grant":"GR-2307","updated":"2026-11-05"},{"id":"FAM-12","name":"Market crowd, evening","kind":"Photo","folder":"shelf/photo/market-crowd/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920}],"langs":["EN","FR","DE","NL"],"grant":"GR-2296","updated":"2026-11-19"},{"id":"FAM-13","name":"Shoreline score cuts","kind":"Audio","folder":"shelf/audio/shoreline/","formats":[{"f":"60s","w":3,"h":1},{"f":"30s","w":3,"h":1},{"f":"15s","w":3,"h":1},{"f":"6s","w":3,"h":1}],"langs":["Mix","Stems"],"grant":"GR-2318","updated":"2026-12-02"},{"id":"FAM-14","name":"City night timelapse","kind":"Footage","folder":"shelf/motion/city-night/","formats":[{"f":"16:9","w":1920,"h":1080},{"f":"9:16","w":1080,"h":1920},{"f":"1:1","w":1080,"h":1080}],"langs":["EN","FR","DE","NL"],"grant":"GR-2321","updated":"2026-11-11"},{"id":"FAM-15","name":"Ceramic glaze close-ups","kind":"Photo","folder":"shelf/photo/ceramic-glaze/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080},{"f":"1.91:1","w":1200,"h":628}],"langs":["EN","FR","DE","NL"],"grant":"GR-2325","updated":"2026-12-14"},{"id":"FAM-16","name":"Winter market lights","kind":"Photo","folder":"shelf/photo/winter-lights/","formats":[{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350},{"f":"9:16","w":1080,"h":1920},{"f":"16:9","w":1920,"h":1080},{"f":"1.91:1","w":1200,"h":628},{"f":"3:2","w":3000,"h":2000},{"f":"2:3","w":2000,"h":3000}],"langs":["EN"],"grant":"GR-2172","updated":"2026-12-01"},{"id":"FAM-17","name":"Coastline aerial, north","kind":"Footage","folder":"shelf/motion/coast-aerial/","formats":[{"f":"16:9","w":1920,"h":1080},{"f":"9:16","w":1080,"h":1920},{"f":"1:1","w":1080,"h":1080}],"langs":["EN","FR"],"grant":null,"updated":"2026-10-09"},{"id":"FAM-18","name":"Spring launch film cutdowns","kind":"Video","folder":"shelf/motion/launch-cuts/","formats":[{"f":"16:9","w":1920,"h":1080},{"f":"9:16","w":1080,"h":1920},{"f":"1:1","w":1080,"h":1080},{"f":"4:5","w":1080,"h":1350}],"langs":["EN","FR","DE","AR","NL"],"grant":"GR-2299","updated":"2026-12-19"}],"packs":[{"id":"PK-1","name":"EMEA Spring · Retail","rev":3,"saved":"2026-12-18","slots":[["Web hero EN","FAM-01","16:9","EN"],["Web hero FR","FAM-01","16:9","FR"],["Social 4:5 FR","FAM-02","4:5","FR"],["Story DE","FAM-02","9:16","DE"],["Feed 1:1 EN","FAM-03","1:1","EN"],["Story loop FR","FAM-05","9:16","FR"],["Shelf strip DE","FAM-08","2:1","DE"],["Poster A2 NL","FAM-08","A2","NL"],["Tin wrap AR","FAM-10","Wrap","AR"],["Film 9:16 DE","FAM-18","9:16","DE"],["Film 1:1 FR","FAM-18","1:1","FR"],["Detail 4:5 DE","FAM-15","4:5","DE"]],"staged":{"Feed 1:1 EN":["FAM-04","1:1","EN"]}},{"id":"PK-2","name":"Gulf Spring · Social","rev":1,"saved":"2026-12-09","slots":[["Feed 1:1 AR","FAM-02","1:1","AR"],["Story AR","FAM-18","9:16","AR"],["Feed 4:5 AR","FAM-04","4:5","AR"],["Tin lid AR","FAM-10","Lid","AR"],["Story EN","FAM-11","9:16","EN"],["Feed 1:1 EN","FAM-16","1:1","EN"]],"staged":{}}]}/*sample:end*/;
+var D = JSON.parse(JSON.stringify(SAMPLE));
+var state = { q: "", tab: "all", sel: null, log: {}, live: false, partial: false, decided: null, stored: { live: null, sample: null } };
+var PAGES_MOST = 10, LOG_MOST = 20;
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+var button = function (label, cls, run, aria) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (cls === "pri") { var i = el("pill-icon"); i.setAttribute("name", "message"); i.setAttribute("aria-hidden", "true"); b.append(i); } b.append(document.createTextNode(label)); if (aria) b.setAttribute("aria-label", aria); b.addEventListener("click", function (e) { e.stopPropagation(); run(e); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+/* A state is a word: `fault` for what breaks a rule, `strong` for what still needs someone, else calm. */
+var tok = function (text, tone) { var t = el("span", "dv-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
+var toast = function (text) { try { pill.toast(text); } catch (e) {} };
+var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(s)) : String(s).split('"').join(""); };
+var freshKey = function () { return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
+var realToday = function () { return new Date().toISOString().slice(0, 10); };
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var dayOf = function (iso) { var p = String(iso).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2]); };
+var dateWord = function (iso) { if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "\u2014"; var p = String(iso).slice(0, 10).split("-"); var y = D.today && D.today.slice(0, 4) !== p[0] ? " " + p[0] : ""; return MONTHS[+p[1] - 1] + " " + (+p[2]) + y; };
+var whenWord = function (at) { if (!/T\d{2}:\d{2}/.test(at || "")) return at || ""; var d = new Date(at); if (isNaN(d.getTime())) return at; var hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0"); return MONTHS[d.getMonth()] + " " + d.getDate() + " " + hh + ":" + mm; };
+var daysTo = function (iso) { return Math.round((dayOf(iso) - dayOf(D.today)) / 864e5); };
+var csv = function (name, head, rows) { safe(function () { return pill.export.csv({ filename: name, rows: [head].concat(rows) }); }); };
+var copy = function (text, done) { if (!text) return; safe(function () { return pill.clipboard.write(String(text)); }).then(function (ok) { toast(ok ? done : "Copy did not work"); }); };
+var clip = function (v, most) { v = String(v === undefined || v === null ? "" : v).trim(); return v.length > most ? v.slice(0, most - 1) + "\u2026" : v; };
+var MOST = { title: 120, subject: 120, kind: 40, instruction: 1000, prompt: 200 };
+var discuss = function (brief) {
+  var b = {};
+  Object.keys(MOST).forEach(function (k) { if (brief[k] !== undefined && clip(brief[k], MOST[k])) b[k] = clip(brief[k], MOST[k]); });
+  if (brief.facts) b.facts = brief.facts.filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (!state.live && b.title) b.title = clip("[Sample] " + b.title, MOST.title);
+  safe(function () { return pill.discuss(b); }).then(function (v) { if (v === null) toast("A discussion could not open from here"); });
+};
+var log = function (id, title, detail) {
+  var l = state.log[id] = (state.log[id] || []).concat([{ id: "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), title: title, detail: detail || "" }]);
+  if (l.length > LOG_MOST) state.log[id] = l.slice(-LOG_MOST);
+};
+var historyOf = function (id, base) { return (base || []).concat((state.log[id] || []).map(function (e) { return { id: e.id, at: whenWord(e.at), title: e.title, detail: e.detail }; })); };
+var storeKey = function () { return state.live ? STORE_KEY : STORE_KEY + "_sample"; };
+var save = function () { var v = decisions(); v.log = state.log; state.decided = v; state.stored[state.live ? "live" : "sample"] = v; safe(function () { return pill.store.set(storeKey(), v); }); };
+
+/* ---- reading the slots: 100 a page, a bounded number of pages, partial when capped ---- */
+var listAll = function (slot) {
+  var items = [], pages = 0;
+  var page = function (cursor) {
+    return safe(function () { return pill.contract.call(slot, "list", cursor ? { limit: 100, cursor: cursor } : { limit: 100 }); }).then(function (res) {
+      if (!res || !res.ok || !res.data || !Array.isArray(res.data.items)) return pages ? { ok: true, items: items, partial: true } : { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs };
+      items = items.concat(res.data.items); pages++;
+      if (res.data.next && pages < PAGES_MOST) return page(res.data.next);
+      return { ok: true, items: items, partial: !!res.data.next };
+    });
+  };
+  return page(null);
+};
+var loading = false, queued = false, loadSeq = 0, subscribed = false, retries = 0, LAST = {};
+/* One read in flight and one queued; each slot keeps its last good rows when a later read of it fails, so a live
+   View never blanks or falls back; a refused or unavailable read is retried with a bounded backoff. */
+var load = function () {
+  if (loading) { queued = true; return; }
+  loading = true; var mine = ++loadSeq;
+  Promise.all(SLOTS.map(listAll)).then(function (res) {
+    if (mine !== loadSeq) return 0;
+    var fresh = false, failed = false, partial = false, wait = 0;
+    SLOTS.forEach(function (s, i) { var r = res[i];
+      if (r && r.ok) { LAST[s] = { items: r.items, partial: !!r.partial }; fresh = true; }
+      else { failed = true; if (r && (r.code === "rate_limited" || r.code === "unavailable" || !r.code)) wait = Math.max(wait, r.retryAfterMs || 1000 * Math.pow(2, Math.min(retries, 4))); } });
+    var got = {}; SLOTS.forEach(function (s) { got[s] = LAST[s] ? LAST[s].items : null; if (LAST[s] && LAST[s].partial) partial = true; });
+    if (fresh && (state.live || OWN.some(function (s) { return got[s] && got[s].length; }))) {
+      var next = liveData(got);
+      if (next) {
+        if (!state.live) { state.live = true; state.decided = state.stored.live; state.log = (state.stored.live && state.stored.live.log) || {}; }
+        next.today = realToday(); next.live = true; D = next; state.partial = partial;
+      }
+    }
+    applyDecisions(state.decided);
+    if (!byId(state.sel)) state.sel = pickFirst();
+    redraw();
+    if (!subscribed) { subscribed = true; SLOTS.forEach(function (s) { try { pill.contract.subscribe(s, function () { retries = 0; load(); }); } catch (e) {} }); }
+    if (!failed) retries = 0;
+    return failed && retries < 5 ? (retries++, wait || 1000) : 0;
+  }).then(function (wait) {
+    loading = false;
+    if (queued) { queued = false; setTimeout(load, Math.max(250, wait || 0)); }
+    else if (wait) setTimeout(load, wait);
+  }, function () { loading = false; });
+};
+
+/* ---- the inspector's parts: the kit's de-boxed sections ---- */
+var sec = function (label, aside) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (aside) h.append(aside); s.append(h); return s; };
+var kv = function (pairs) { var dl = el("dl", "u-insp-kv"); pairs.forEach(function (p) { if (p[1] === null || p[1] === undefined || p[1] === "") return; var w = el("div", p[3] ? "dv-wide" : null); w.append(el("dt", null, p[0]), el("dd", p[2] ? "u-mono" : null, p[1])); dl.append(w); }); return dl; };
+var TITLES = { thread: {}, outcome: {} };
+var findTitles = function () {
+  var each = function (collection, kind) {
+    var pages = 0;
+    var page = function (cursor) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return safe(function () { return pill.call("record.rows", args); }).then(function (v) {
+        var a = v && v.answer ? v.answer : v; var rows = a && Array.isArray(a.rows) ? a.rows : Array.isArray(a) ? a : [];
+        rows.forEach(function (r) { var t = r && (r.title || r.name); if (t && r.id && !TITLES[kind][t]) TITLES[kind][t] = String(r.id); });
+        pages++; var next = a && (a.next_cursor || a.next);
+        if (next && pages < 5) return page(next);
+      });
+    };
+    return page(null);
+  };
+  return Promise.all([each("threads", "thread"), each("outcomes", "outcome")]);
+};
+var linksSec = function (r) {
+  var want = [["Discussion", "thread", (r && r.discussion) || (!state.live && D.links && D.links.discussion)], ["Outcome", "outcome", (r && r.outcome) || (!state.live && D.links && D.links.outcome)]];
+  var rows = want.filter(function (w) { return w[2] && TITLES[w[1]][w[2]]; });
+  if (!rows.length) return null;
+  var s = sec("Linked in Pill"); var box = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", "u-insp-link-k", l[0]), el("span", "u-insp-link-v", l[2]), el("span", "u-insp-link-c", "\u203a"));
+    b.addEventListener("click", function () { safe(function () { return pill.open({ kind: l[1], id: TITLES[l[1]][l[2]] }); }); });
+    box.append(b);
+  });
+  s.append(box); return s;
+};
+/* The decision on an item: its word, what it names, then aligned facts and quiet actions. */
+var call = function (kind, ref, pairs, tone, acts) {
+  var s = el("section", "u-insp-sec"), c = el("div", "dv-call"), h = el("div", "dv-call-h"); if (tone) c.setAttribute("data-tone", tone);
+  h.append(el("span", null, kind)); if (ref) h.append(el("span", "u-mono", ref)); c.append(h);
+  var dl = el("dl", "dv-call-r"); pairs.forEach(function (p) { if (p) dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); if (dl.children.length) c.append(dl);
+  var on = (acts || []).filter(Boolean); if (on.length) { var a = el("div", "dv-call-a"); on.forEach(function (b) { a.append(b); }); c.append(a); }
+  s.append(c); return s;
+};
+var head = function (meta, title, acts, more) {
+  var h = el("header", "u-insp-head");
+  var m = el("div", "u-insp-meta"); meta.forEach(function (x) { if (x) m.append(el("span", null, x)); });
+  if (more) m.append(button("\u22ef", "quiet dv-more", more, "More"));
+  var a = el("div", "u-insp-acts"); acts.forEach(function (x) { if (x) a.append(x); });
+  h.append(m, el("h2", "u-insp-title", title), a);
+  return h;
+};
+var phoneBar = function (id, more) {
+  var bar = el("div", "dv-pbar");
+  bar.append(button("\u2039 All " + NOUN, "quiet", function () { back(); }), el("span", "dv-pid", id), more ? button("\u22ef", "quiet", more, "More for " + id) : el("span"));
+  return bar;
+};
+var phoneFoot = function (buttons) { var f = el("div", "u-actionbar dv-pfoot"); buttons.forEach(function (b) { if (b) f.append(b); }); return f; };
+var timelineSec = function (label, id, base) { var ev = historyOf(id, base); if (!ev.length) return null; var s = sec(label); var t = el("div"); s.append(t); pill.ui.timeline(t, { label: label + " for " + id, events: ev }); return s; };
+var add = function (parent, child) { if (child) parent.append(child); };
+
+/* ---- the frame: summary, attention, split, filter ---- */
+var page = document.getElementById("dv");
+var insp = document.getElementById("dv-insp");
+var bodyEl = document.getElementById("dv-body");
+var kpisEl = document.getElementById("dv-kpis");
+var attnEl = document.getElementById("dv-attn");
+var srcEl = document.getElementById("dv-src");
+var split, bar;
+var narrow = function () { return document.getElementById("dv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = bodyEl.querySelector('[data-id="' + esc(state.sel) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var options = function () { return Array.prototype.slice.call(bodyEl.querySelectorAll("[data-id]")); };
+var mark = function () { options().forEach(function (x) { var on = x.getAttribute("data-id") === state.sel; var role = x.getAttribute("role"); x.setAttribute(role === "option" || role === "row" ? "aria-selected" : "aria-current", String(on)); x.tabIndex = on ? 0 : -1; }); };
+var select = function (id, openIt) {
+  state.sel = id; mark(); drawInspector();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); if (typeof scrollTo === "function") scrollTo(0, 0); }
+};
+var step = function (by) {
+  var all = options(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  to.focus(); to.scrollIntoView({ block: "nearest" });
+};
+var setTab = function (t) { state.tab = t; bar.update({ active: t }); drawKpis(); drawBody(); keepSelection(); };
+var tabsNow = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var drawKpis = function () {
+  var held = !!(kpisEl.contains && kpisEl.contains(document.activeElement)), on = null;
+  kpisEl.textContent = "";
+  kpis().forEach(function (k) {
+    var b = el("button", "dv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(state.tab === k[0] && k[0] !== "all" ? "all" : k[0]); });
+    if (state.tab === k[0]) on = b;
+    kpisEl.append(b);
+  });
+  if (held && on) on.focus();
+};
+kpisEl.addEventListener("keydown", function (e) {
+  var by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!by) return;
+  var all = Array.prototype.slice.call(kpisEl.children), to = all[all.indexOf(e.target) + by]; if (to) { e.preventDefault(); to.focus(); }
+});
+var drawAttn = function () {
+  var a = attn(); attnEl.textContent = "";
+  if (!a) { attnEl.setAttribute("hidden", ""); return; }
+  attnEl.removeAttribute("hidden");
+  var acts = el("span", "dv-attn-a"), what = el("span", "dv-attn-w");
+  a.what.split(" \u00b7 ").forEach(function (w, i) { if (i) what.append(document.createTextNode(" \u00b7 ")); what.append(el("span", null, w)); });
+  acts.append(button("Inspect", "quiet", function () { select(a.id, true); }), button("Discuss", "quiet", a.discuss));
+  attnEl.append(el("span", "dv-attn-k", a.kind), el("span", "dv-attn-id", a.label || a.id), what, acts);
+};
+var drawSrc = function () {
+  srcEl.textContent = "";
+  srcEl.append(el("span", "dv-src-k", state.live ? "Kept in Pill" : "Sample"));
+  if (state.partial) srcEl.append(el("span", "dv-src-p", "Partial"));
+  SOURCE().forEach(function (s) { if (s) { var w = el("span", "dv-src-w", s); w.title = s; if (String(s).indexOf("/") >= 0) w.setAttribute("data-path", ""); srcEl.append(w); } });
+  EXPORTS.forEach(function (x) { srcEl.append(button(x[0], "quiet", x[1])); });
+};
+var keepSelection = function () {
+  var ids = options().map(function (x) { return x.getAttribute("data-id"); });
+  if (ids.length && ids.indexOf(state.sel) < 0 && !narrow()) state.sel = ids[0];
+  mark(); drawInspector();
+};
+var drawInspector = function () {
+  insp.textContent = "";
+  var r = byId(state.sel);
+  if (!r) { insp.append(el("p", "dv-none", state.live && !ROWS().length ? "Nothing kept yet" : "Pick one on the left")); return; }
+  drawInsp(r);
+};
+var redraw = function () { bar.update({ tabs: tabsNow() }); drawKpis(); drawAttn(); drawSrc(); drawBody(); keepSelection(); markNarrow(); };
+var onOption = function (node, id) { node.setAttribute("data-id", id); node.addEventListener("click", function () { select(id, true); }); };
+bodyEl.addEventListener("keydown", function (e) {
+  if (e.target && e.target.closest && e.target.closest("button:not([data-id]), input")) return;
+  if (e.key === "ArrowDown" || (e.key === "ArrowRight" && GRID)) { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp" || (e.key === "ArrowLeft" && GRID)) { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(state.sel, true); }
+});
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = byId(state.sel); if (r) { e.preventDefault(); briefOf(r); } }
+  else if (e.key === "Escape" && page.hasAttribute("data-detail")) { e.preventDefault(); back(); }
+});
+var count = function (t) { return ROWS().filter(function (r) { return inTab(r, t); }).length; };
+var shown = function () { var q = state.q.trim().toLowerCase(); return ROWS().filter(function (r) { return inTab(r, state.tab) && (!q || match(r).toLowerCase().indexOf(q) >= 0); }); };
+
+
+var NOUN = "families", STORE_KEY = "asset_shelf_v2", LABEL = "Asset shelf", GRID = true;
+var SEARCH = ["Search families", "Search family, format, language\u2026"];
+var SLOTS = ["assets", "packs"], OWN = ["packs"];
+var TABS = [["all", "All"], ["inpack", "In pack"], ["blocked", "Blocked"], ["unknown", "Unknown"]];
+var packAt = 0, STAGED = {};
+/* The sample's families are formats x languages plus a master; live families are the assets' own rows. */
+function prepare(d) { d.families.forEach(function (f) { if (!f.variants) { f.variants = []; f.formats.forEach(function (v) { f.langs.forEach(function (l) { f.variants.push({ f: v.f, w: v.w, h: v.h, lang: l }); }); }); f.files = f.variants.length + 1; } }); d.packs.forEach(function (p) { p.staged = p.staged || {}; }); return d; }
+prepare(D);
+D.packs.forEach(function (p) { if (Object.keys(p.staged).length) STAGED[p.id] = JSON.parse(JSON.stringify(p.staged)); });
+function pack() { return D.packs[packAt] || null; }
+function fam(id) { return D.families.filter(function (f) { return f.id === id; })[0] || null; }
+function famName(id) { var f = fam(id); return f ? f.name : id; }
+function grantOf(f) { if (!f.grant) return { state: "unknown", ends: null, ref: null }; var g = D.grants[f.grant]; return g ? { state: g.state, ends: g.ends, ref: f.grant } : { state: "unknown", ends: null, ref: f.grant }; }
+function formatsOf(f) { var out = []; f.variants.forEach(function (v) { if (out.indexOf(v.f) < 0) out.push(v.f); }); return out; }
+function langsOf(f) { var out = []; f.variants.forEach(function (v) { if (out.indexOf(v.lang) < 0) out.push(v.lang); }); return out; }
+function stagedOf(p) { return STAGED[p.id] || {}; }
+function slotsNow(p) { if (!p) return []; var st = stagedOf(p); return p.slots.map(function (s) { var x = st[s[0]]; return { name: s[0], fam: x ? x[0] : s[1], f: x ? x[1] : s[2], lang: x ? x[2] : s[3], was: x ? { fam: s[1], f: s[2], lang: s[3] } : null }; }); }
+function inPack(f) { return slotsNow(pack()).filter(function (s) { return s.fam === f.id; }); }
+function ROWS() { return D.families; }
+function byId(id) { return id === "pack" ? pack() : fam(id); }
+function inTab(f, t) { var g = grantOf(f).state; return t === "all" || (t === "inpack" && inPack(f).length > 0) || (t === "blocked" && g === "expired") || (t === "unknown" && g === "unknown"); }
+function match(f) { return [f.id, f.name, f.kind, f.folder || "", f.grant || "", formatsOf(f).join(" "), langsOf(f).join(" ")].join(" "); }
+function pickFirst() { return pack() ? "pack" : D.families[0] ? D.families[0].id : null; }
+function totalFiles() { return D.families.reduce(function (n, f) { return n + f.files; }, 0); }
+function kpis() { return [["all", D.families.length, "Families"], ["inpack", count("inpack"), "In pack"], ["blocked", count("blocked"), "Blocked"], ["unknown", count("unknown"), "Unknown grant"]]; }
+function SOURCE() { return state.live ? [word(totalFiles(), "file", "files")] : [word(totalFiles(), "file", "files"), D.library.folder, D.library.rev]; }
+var EXPORTS = [["Export manifest", function () { if (pack()) exportManifest(pack()); }]];
+function choosePack() {
+  if (!D.packs.length) return;
+  safe(function () { return pill.select({ title: "Pack", options: D.packs.map(function (p, i) { return { id: String(i), label: p.name + " \u00b7 " + word(p.slots.length, "slot", "slots") }; }) }); }).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; if (id === null || id === undefined || id === "") return;
+    packAt = +id; save(); state.sel = "pack"; redraw(); select("pack", true);
+  });
+}
+function TOOLS() { return [button("Pack \u25be", "quiet", choosePack, "Choose pack")]; }
+function blockedSlots(p) { return slotsNow(p).filter(function (s) { var f = fam(s.fam); return !f || grantOf(f).state !== "ok"; }); }
+/* The manifest as text, one line a slot; `only` keeps the slots it names. */
+function manifestText(p, staged, only) { var st = staged ? stagedOf(p) : {}; return p.slots.filter(function (s) { return !only || only.indexOf(s[0]) >= 0; }).map(function (s) { var x = st[s[0]] || [s[1], s[2], s[3]]; var f = fam(x[0]); return s[0] + "  " + (f && f.folder ? f.folder.replace(/\/$/, "") + "/" : (f ? f.name : x[0]) + " ") + x[1].replace(":", "x") + "-" + String(x[2]).toLowerCase() + (f ? "  " + (f.grant || "no grant") : ""); }).join("\n"); }
+function exportManifest(p) { csv(p.name.replace(/[^A-Za-z0-9]+/g, "-").toLowerCase() + "-manifest.csv", ["Slot", "Family", "Format", "Language", "Grant", "Grant state", "Staged"], slotsNow(p).map(function (s) { var f = fam(s.fam); var g = f ? grantOf(f) : { state: "unknown", ref: null }; return [s.name, famName(s.fam), s.f, s.lang, g.ref || "", g.state, s.was ? "yes" : ""]; })); }
+function attn() {
+  var p = pack(); if (!p) return null; var b = blockedSlots(p)[0]; if (!b) return null; var f = fam(b.fam); var g = f ? grantOf(f) : { state: "unknown", ref: null, ends: null };
+  return { kind: g.state === "expired" ? "Expired grant" : "Unknown grant", id: f ? f.id : "pack", label: f ? (state.live ? b.name : f.id) : b.name, what: b.name + " \u00b7 " + famName(b.fam) + " \u00b7 " + (g.ref || "no grant") + (g.ends ? " ended " + dateWord(g.ends) : ""), discuss: function () { briefOf(f || p); } };
+}
+/* A brief's instruction with a list under it, whole lines only, within what a brief takes. */
+function withList(lead, lines) {
+  var out = lead, i = 0;
+  while (i < lines.length && (out + "\n" + lines[i]).length < MOST.instruction - 12) out += "\n" + lines[i++];
+  return i < lines.length ? out + "\n+" + (lines.length - i) + " more" : out;
+}
+function grantLine(f, g) { return !g.ref ? "no grant" : g.ref + (g.state === "expired" ? " ended " + dateWord(g.ends) : g.state === "unknown" ? " unknown" : ""); }
+function briefOf(x) {
+  if (x === pack()) {
+    var p = x, now = slotsNow(p), b = blockedSlots(p), ch = now.filter(function (s) { return s.was; });
+    var gone = { state: "unknown", ref: null, ends: null };
+    return discuss({ title: p.name + " pack rev " + p.rev, subject: p.name + " \u00b7 rev " + p.rev, kind: "Asset pack",
+      facts: [["Slots", String(p.slots.length)], ["Staged", ch.map(function (s) { return s.name + " now " + famName(s.fam) + ", was " + famName(s.was.fam); }).join("; ") || "None"], ["Blocked", b.map(function (s) { var f = fam(s.fam); return s.name + ", " + famName(s.fam) + ", " + grantLine(f, f ? grantOf(f) : gone); }).join("; ") || "None"], ["Saved", dateWord(p.saved)]],
+      instruction: withList("Help me finish the " + p.name + " pack: " + (b.length ? "replace " + b.map(function (s) { return s.name; }).join(", ") + " (grant not usable) with eligible variants from the shelf. " : "check the staged slots before it is saved. ") + "Rights questions go to Asset Licences. The manifest as staged:", now.map(function (s) { var f = fam(s.fam); return s.name + ": " + famName(s.fam) + " " + s.f + " " + s.lang + ", " + grantLine(f, f ? grantOf(f) : gone); })) });
+  }
+  var f = x, g = grantOf(f), used = inPack(f), pk = pack();
+  discuss({ title: f.name, subject: f.name + " \u00b7 " + f.kind, kind: "Asset family", facts: [["Kind", f.kind], ["Files", String(f.files)], ["Formats", formatsOf(f).join(", ")], ["Languages", langsOf(f).join(", ")], ["Grant", g.ref ? g.ref + " \u00b7 " + g.state : "None"], ["In pack", used.map(function (s) { return s.name; }).join(", ") || "Not used"]], instruction: g.state === "ok" ? "Help me decide which variants of " + f.name + " belong in " + (pk ? pk.name : "a pack") + "." : "Help me replace " + f.name + (pk ? " in " + pk.name : "") + ": " + (g.ref ? "its grant " + g.ref + " is " + g.state : "it has no grant on file") + ". Suggest eligible variants from other families with the same format and language.", prompt: "Anything to add about " + f.name + "?" });
+}
+function useVariant(f, v) {
+  var p = pack(); if (!p) { toast("No pack to stage into"); return; }
+  var orig = p.slots.filter(function (s) { var now = slotsNow(p).filter(function (n) { return n.name === s[0]; })[0]; return now.f === v.f && now.lang === v.lang; })[0];
+  if (!orig) { toast("No " + v.f + " " + v.lang + " slot in " + p.name); return; }
+  var go = function () {
+    var st = STAGED[p.id] = STAGED[p.id] || {};
+    if (orig[1] === f.id) delete st[orig[0]]; else st[orig[0]] = [f.id, v.f, v.lang];
+    log("pack:" + p.id, "Swapped " + orig[0], f.name); save(); redraw(); toast(orig[0] + " \u00b7 " + f.name);
+  };
+  var g = grantOf(f);
+  if (g.state === "expired") { toast(f.name + " \u00b7 grant ended " + dateWord(g.ends)); return; }
+  if (g.state === "unknown") { safe(function () { return pill.confirm({ title: "Use a variant with no usable grant?", body: f.name + " \u00b7 " + (g.ref || "no grant") + ". The pack is blocked until Asset Licences shows a grant.", confirm: "Stage anyway" }); }).then(function (ok) { if (ok) go(); }); return; }
+  go();
+}
+function savePack(p) {
+  var b = blockedSlots(p);
+  var slots = p.slots.map(function (s) { var x = stagedOf(p)[s[0]]; return x ? [s[0], x[0], x[1], x[2]] : s; });
+  var done = function () {
+    p.slots = slots; p.rev += 1; p.saved = state.live ? realToday() : D.today; delete STAGED[p.id];
+    log("pack:" + p.id, "Saved rev " + p.rev, word(p.slots.length, "slot", "slots")); save(); redraw(); toast(p.name + " \u00b7 rev " + p.rev + " saved");
+  };
+  var write = function () {
+    if (!state.live) return done();
+    var value = { name: p.name, rev: p.rev + 1, saved: realToday(), slots: slots.map(function (s) { return [s[0], famName(s[1]), s[2], s[3]]; }) };
+    var row = p.row || { id: "pack-" + freshKey().slice(1, 17), rev: "0" };
+    safe(function () { return pill.contract.call("packs", "put", { id: row.id, key: "pack:" + p.id, value: value }, { key: freshKey(), expectedRev: row.rev }); }).then(function (r) {
+      if (r && r.ok) { p.row = { id: row.id, rev: r.rev || row.rev }; done(); return; }
+      var code = r && r.code;
+      if (code === "conflict") { toast(p.name + " \u00b7 changed elsewhere \u00b7 reloading"); load(); }
+      else if (code === "unknown_outcome") { toast("May have saved \u00b7 reloading"); load(); }
+      else toast(p.name + " \u00b7 not saved" + (code ? " \u00b7 " + code.replace(/_/g, " ") : ""));
+    });
+  };
+  if (!b.length) return write();
+  safe(function () { return pill.confirm({ title: "Save with " + word(b.length, "blocked slot", "blocked slots") + "?", body: b.map(function (s) { return s.name; }).join(", ") + ". Export stays blocked until they are replaced.", confirm: "Save" }); }).then(function (ok) { if (ok) write(); });
+}
+function decisions() { return { staged: STAGED, at: packAt }; }
+function applyDecisions(v) {
+  /* The sample's own staged swap shows until this View has decided anything; after that, only what it decided. */
+  STAGED = {}; var st = {};
+  if (v && v.staged) st = v.staged;
+  else if (!state.live) D.packs.forEach(function (p) { if (Object.keys(p.staged || {}).length) st[p.id] = JSON.parse(JSON.stringify(p.staged)); });
+  D.packs.forEach(function (p) { var mine = st[p.id]; if (!mine) return; var keep = {}; Object.keys(mine).forEach(function (n) { var x = mine[n]; if (p.slots.some(function (s) { return s[0] === n; }) && fam(x[0])) keep[n] = x; }); if (Object.keys(keep).length) STAGED[p.id] = keep; });
+  packAt = Math.max(0, Math.min(D.packs.length - 1, (v && v.at) || 0));
+}
+/* Live from this View's own kv rows alone: "family:<name>" {grant, kind, assets: [asset ids]}, "grant:<ref>"
+   {state, ends}, "pack:<id>" {name, rev, saved, slots: [[slot, family, format, language]]}. Asset rows
+   (media.assets@1, shared by the project) are joined only by the ids a family names; each one's title
+   "Family \u00b7 Format \u00b7 Language" gives its format and language. A family with no grant row is unknown. */
+var RATIO = { "1:1": [1, 1], "4:5": [4, 5], "9:16": [9, 16], "16:9": [16, 9], "1.91:1": [191, 100], "3:2": [3, 2], "2:3": [2, 3], "2:1": [2, 1] };
+function liveData(got) {
+  var assets = got.assets || [], kvs = got.packs || [];
+  var byId = {}; assets.forEach(function (a) { if (a && a.id) byId[String(a.id)] = a; });
+  var grants = {}, fams = [], packs = [];
+  kvs.forEach(function (r) { var k = typeof r.key === "string" ? r.key : "", v = r.value;
+    if (k.indexOf("grant:") === 0 && v && typeof v === "object") grants[k.slice(6)] = { state: v.state === "ok" || v.state === "expired" ? v.state : "unknown", ends: typeof v.ends === "string" ? v.ends : null };
+    else if (k.indexOf("family:") === 0 && v && typeof v === "object") {
+      var name = k.slice(7), f = { id: name, name: name, kind: String(v.kind || "File"), folder: null, grant: typeof v.grant === "number" && isFinite(v.grant) ? String(v.grant) : typeof v.grant === "string" ? v.grant : null, updated: null, variants: [], files: 0 };
+      (Array.isArray(v.assets) ? v.assets : []).forEach(function (id) { var a = byId[String(id)]; if (!a) return; var p = String(a.title || "").split(" \u00b7 "); var fm = (p[1] || (String(a.mime || "").split("/")[1] || "file")).trim(); var wh = RATIO[fm] || [1, 1]; f.variants.push({ f: fm, w: wh[0], h: wh[1], lang: (p[2] || "\u2014").trim() }); f.files++; });
+      fams.push(f);
+    }
+    else if (k.indexOf("pack:") === 0 && v && Array.isArray(v.slots)) packs.push({ id: k.slice(5), name: String(v.name || k.slice(5)), rev: +v.rev || 1, saved: typeof v.saved === "string" ? v.saved : null, slots: v.slots.filter(function (s) { return Array.isArray(s) && s.length === 4; }).map(function (s) { return s.map(String); }), staged: {}, row: { id: String(r.id), rev: String(r.rev) } });
+  });
+  if (!fams.length && !packs.length && !state.live) return null;
+  return { families: fams, grants: grants, packs: packs, library: { folder: null, rev: null }, links: {} };
+}
+
+function grantTok(g) { return g.state === "expired" ? tok("Expired grant", "fault") : g.state === "unknown" ? tok("Unknown grant", "strong") : null; }
+/* A frame at an asset's own proportions: its short side is one unit (--sh-h), scaled by `k` beside its siblings. */
+function frame(w, h, k) {
+  var th = el("span", "sh-th"), r = w / h; k = k || 1;
+  th.style.aspectRatio = w + " / " + h; th.setAttribute("data-shape", r > 1 ? "wide" : "tall");
+  th.style.width = r > 1 ? "min(80%, calc(var(--sh-h) * " + (r * k).toFixed(3) + "))" : "calc(var(--sh-h) * " + k.toFixed(3) + ")";
+  return th;
+}
+/* One of each format a family has, with its size (a format a family lacks falls back to its named ratio). */
+function shapesOf(f) { return formatsOf(f).map(function (n) { return f.variants.filter(function (v) { return v.f === n; })[0]; }); }
+function sizeOf(f, name) { var v = f && f.variants.filter(function (x) { return x.f === name; })[0]; var r = RATIO[name] || [1, 1]; return v ? [v.w, v.h] : r; }
+function secondsOf(v) { var m = /^(\d+(?:\.\d+)?)s$/.exec(v.f); return m ? +m[1] : 0; }
+var SHOWN = 4;
+/* A family on the ledge: its formats side by side at one scale; a sound's cuts lie as tapes, as long as they run. */
+function well(f, used) {
+  var w = el("div", "sh-well"), all = shapesOf(f), inside = used.map(function (s) { return s.f; }), names = all.map(function (v) { return v.f + (inside.indexOf(v.f) >= 0 ? " in pack" : ""); });
+  w.setAttribute("role", "img"); w.setAttribute("aria-label", names.join(", ") || "No files"); w.title = names.join(", ");
+  if (f.kind === "Audio") {
+    w.setAttribute("data-tape", "");
+    all.slice(0, SHOWN).forEach(function (v) { var t = tape(f, v); if (inside.indexOf(v.f) >= 0) t.setAttribute("data-in", ""); w.append(t); });
+    return w;
+  }
+  var some = all.slice(0, SHOWN), short = some.map(function (v) { return Math.min(v.w, v.h); }), sized = short.every(function (x) { return x > 32; }), top = Math.max.apply(null, short.concat([1]));
+  some.forEach(function (v, i) {
+    var k = sized ? Math.max(0.4, short[i] / top) : 1, th = frame(v.w, v.h, k); if (inside.indexOf(v.f) >= 0) th.setAttribute("data-in", "");
+    /* The format's name, where the frame is wide enough to hold it (its shape and the label below say it otherwise). */
+    if (Math.max(1, v.w / v.h) * k * 36 >= v.f.length * 5.8 + 6) th.append(el("span", "sh-l", v.f)); w.append(th);
+  });
+  if (all.length > SHOWN) w.append(el("span", "sh-n", "+" + (all.length - SHOWN)));
+  return w;
+}
+function tape(f, v) { var most = Math.max.apply(null, shapesOf(f).map(secondsOf).concat([1])), t = el("span", "sh-th"); t.setAttribute("data-shape", "audio"); t.style.width = Math.max(8, Math.round(100 * (secondsOf(v) || most) / most)) + "%"; return t; }
+/* One format beside its name: its frame, or for a sound its tape. */
+function mini(f, name) { var b = el("span", "sh-mini"), z = sizeOf(f, name); b.setAttribute("aria-hidden", "true"); b.append(f && f.kind === "Audio" ? tape(f, { f: name }) : frame(z[0], z[1])); return b; }
+function drawTray(p) {
+  var now = slotsNow(p), ch = now.filter(function (s) { return s.was; }).length, bad = blockedSlots(p).map(function (s) { return s.name; });
+  var tray = el("button", "sh-tray"); tray.type = "button"; onOption(tray, "pack");
+  var ts = el("span", "sh-tray-s"); ts.append(el("span", null, "Rev " + p.rev), el("span", null, word(p.slots.length, "slot", "slots"))); if (ch) ts.append(el("span", null, word(ch, "change", "changes")));
+  if (bad.length) { var bw = el("span", null, bad.length + " blocked"); bw.setAttribute("data-tone", "fault"); ts.append(bw); }
+  var fs = el("span", "sh-tray-f"); fs.setAttribute("aria-hidden", "true");
+  now.slice(0, 16).forEach(function (s) { var z = sizeOf(fam(s.fam), s.f), th = frame(z[0], z[1]); th.title = s.name; if (bad.indexOf(s.name) >= 0) th.setAttribute("data-in", "blocked"); else if (s.was) th.setAttribute("data-in", "staged"); fs.append(th); });
+  tray.append(el("span", "sh-tray-t", p.name), ts, fs, el("span", "sh-tray-c", "\u203a"));
+  return tray;
+}
+function drawBody() {
+  bodyEl.textContent = "";
+  var p = pack(); if (p) bodyEl.append(drawTray(p));
+  var rows = shown();
+  if (!rows.length) { bodyEl.append(el("p", "dv-none", state.live && !D.families.length ? "Nothing kept yet" : "No families match")); return; }
+  var ul = el("ul", "sh-grid"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Families");
+  rows.forEach(function (f) {
+    var g = grantOf(f), used = inPack(f);
+    var li = el("li", "sh-tile"); li.setAttribute("role", "option"); li.setAttribute("data-grant", g.state); onOption(li, f.id);
+    var meta = el("div", "sh-tm"); var s = el("span", "sh-ts"); s.append(el("span", null, word(f.files, "file", "files")), el("span", null, langsOf(f).join(" ")));
+    meta.append(el("span", "sh-tt", f.name), s);
+    var tk = el("div", "sh-tk"); var gt = grantTok(g); if (gt) tk.append(gt); if (used.length) tk.append(tok(used.length + " in pack", gt ? null : "strong"));
+    li.append(well(f, used), meta, tk); ul.append(li);
+  });
+  bodyEl.append(ul);
+}
+function drawPack(p) {
+  var more = function () { safe(function () { return pill.menu([{ id: "csv", label: "Export manifest CSV" }, { id: "copy", label: "Copy manifest" }, { id: "pick", label: "Choose another pack", disabled: D.packs.length < 2 }, { id: "drop", label: "Drop staged changes", disabled: !Object.keys(stagedOf(p)).length }]); }).then(function (id) { if (id === "csv") exportManifest(p); else if (id === "copy") copy(manifestText(p, true), "Manifest copied"); else if (id === "pick") choosePack(); else if (id === "drop") { STAGED[p.id] = {}; log("pack:" + p.id, "Staged changes dropped"); save(); redraw(); } }); };
+  var ch = slotsNow(p).filter(function (s) { return s.was; });
+  add(insp, phoneBar("Rev " + p.rev, more));
+  var sv = button("Save rev " + (p.rev + 1), "quiet", function () { savePack(p); }); if (!ch.length) sv.disabled = true;
+  insp.append(head(["Pack", "rev " + p.rev, p.saved ? "saved " + dateWord(p.saved) : null], p.name, [button("Discuss", "pri", function () { briefOf(p); }), sv, button("Export manifest", "quiet", function () { exportManifest(p); })], more));
+  var b = blockedSlots(p);
+  if (b.length) {
+    var first = fam(b[0].fam);
+    insp.append(call("Blocked", word(b.length, "slot", "slots"), b.map(function (s) { var f = fam(s.fam), g = f ? grantOf(f) : { state: "unknown", ref: null }; return [s.name, famName(s.fam) + ", " + grantLine(f, g)]; }), "fault", [first ? button("Show " + first.name, "quiet", function () { select(first.id, true); }) : null]));
+  }
+  var ss = sec("Slots", el("span", "u-insp-lab", String(p.slots.length))); var ul = el("ul", "dv-lines");
+  slotsNow(p).forEach(function (s) {
+    var f = fam(s.fam), g = f ? grantOf(f) : { state: "unknown" };
+    var li = el("li"), row = el(f ? "button" : "div", "sh-slot"); if (f) { row.type = "button"; row.addEventListener("click", function () { select(f.id, true); }); }
+    var m = el("span", "dv-line-m"); var sub = el("span", "dv-line-s"); sub.append(el("span", null, famName(s.fam)), el("span", "u-mono", s.f), el("span", null, s.lang));
+    m.append(el("span", "dv-line-t", s.name), sub);
+    row.append(mini(f, s.f), m, g.state !== "ok" ? grantTok(g) : s.was ? tok("Changed", "strong") : el("span"));
+    li.append(row); ul.append(li);
+  });
+  ss.append(ul); insp.append(ss);
+  var ds = sec("Changes since rev " + p.rev, el("span", "u-insp-lab", ch.length ? word(ch.length, "change", "changes") : "None"));
+  if (ch.length) { var names = ch.map(function (s) { return s.name; }), dv = el("div", "sh-diff"); ds.append(dv); pill.ui.diffViewer(dv, { label: "Manifest changes for " + p.name, before: { label: "Rev " + p.rev, text: manifestText(p, false, names) }, after: { label: "Staged", text: manifestText(p, true, names) } }); }
+  insp.append(ds);
+  add(insp, linksSec(null));
+  add(insp, timelineSec("History", "pack:" + p.id, p.saved ? [{ id: "p1", at: dateWord(p.saved), title: "Saved rev " + p.rev, detail: word(p.slots.length, "slot", "slots") }] : []));
+  var fs = button("Save", "quiet", function () { savePack(p); }); if (!ch.length) fs.disabled = true;
+  insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(p); }), fs]));
+}
+/* Every file of a family on one sheet: formats down, languages across; a cell with no tile is a file it lacks. */
+function sheet(f, g, used, p) {
+  var langs = langsOf(f), t = el("table", "sh-map"); t.setAttribute("aria-label", "Variants of " + f.name + " by format and language");
+  if (langs.length > 5) t.style.minWidth = 120 + langs.length * 60 + "px";
+  var hd = el("thead"), hr = el("tr"); hr.append(el("td")); langs.forEach(function (l) { var th = el("th", null, l); th.setAttribute("scope", "col"); hr.append(th); }); hd.append(hr);
+  var bd = el("tbody");
+  shapesOf(f).forEach(function (one) {
+    var tr = el("tr"), th = el("th"), box = el("span", "sh-fmt"), w = el("span"); th.setAttribute("scope", "row");
+    w.append(el("span", null, one.f)); if (f.kind !== "Audio" && one.w > 32) w.append(el("span", "u-mono", one.w + "\u00d7" + one.h)); box.append(mini(f, one.f), w); th.append(box); tr.append(th);
+    langs.forEach(function (l) {
+      var td = el("td"), v = f.variants.filter(function (x) { return x.f === one.f && x.lang === l; })[0]; if (!v) { tr.append(td); return; }
+      var s = used.filter(function (x) { return x.f === v.f && x.lang === v.lang; })[0], what = v.f + " " + v.lang;
+      if (s) { td.setAttribute("data-k", "in"); td.title = s.name; td.append(document.createTextNode("In pack")); td.setAttribute("aria-label", what + ", in pack as " + s.name); }
+      else if (g.state === "expired") { td.setAttribute("data-k", "off"); td.setAttribute("aria-label", what + ", blocked"); }
+      else if (p && slotsNow(p).some(function (n) { return n.f === v.f && n.lang === v.lang; })) { td.setAttribute("data-k", "use"); td.append(button("Use", "quiet", function () { useVariant(f, v); }, "Use " + what + " in " + p.name)); }
+      else { td.setAttribute("data-k", "on"); td.setAttribute("aria-label", what + (p ? ", no slot in " + p.name : "")); }
+      tr.append(td);
+    });
+    bd.append(tr);
+  });
+  t.append(hd, bd); var wrap = el("div", "sh-map-w"); wrap.append(t); return wrap;
+}
+function drawInsp(x) {
+  if (x === pack()) return drawPack(x);
+  var f = x, g = grantOf(f), used = inPack(f), p = pack();
+  var more = function () { safe(function () { return pill.menu([{ id: "path", label: "Copy folder path", disabled: !f.folder }, { id: "csv", label: "Export variants CSV" }, { id: "pack", label: "Open pack manifest", disabled: !p }]); }).then(function (id) { if (id === "path") copy(f.folder, "Path copied"); else if (id === "csv") csv("variants.csv", ["Family", "Format", "Size", "Language", "Grant"], f.variants.map(function (v) { return [f.name, v.f, v.w + "x" + v.h, v.lang, g.ref || ""]; })); else if (id === "pack") select("pack", true); }); };
+  add(insp, phoneBar(state.live ? "" : f.id, more));
+  insp.append(head([state.live ? null : f.id, f.kind, word(f.files, "file", "files")], f.name, [button("Discuss", "pri", function () { briefOf(f); }), p ? button("Pack manifest", "quiet", function () { select("pack", true); }) : null], more));
+  if (g.state !== "ok") insp.append(call(g.state === "expired" ? "Expired grant" : "Unknown grant", g.ref || "None on file", [g.ends ? ["Ended", dateWord(g.ends)] : null, ["In pack", used.map(function (s) { return s.name; }).join(", ") || "Not used"]], g.state === "expired" ? "fault" : null));
+  if (f.variants.length) { var vs = sec("Variants", el("span", "u-insp-lab", String(f.variants.length))); vs.append(sheet(f, g, used, p)); insp.append(vs); }
+  add(insp, linksSec(null));
+  var ds = sec("Details"); ds.append(kv([["In pack", g.state === "ok" ? used.map(function (s) { return s.name; }).join(", ") || "Not used" : null], ["Grant", (g.ref || "None") + (g.ends && g.state === "ok" ? ", ends " + dateWord(g.ends) : "")], ["Formats", formatsOf(f).join(", ")], ["Languages", langsOf(f).join(", ")], ["Updated", f.updated ? dateWord(f.updated) : null], ["Master", f.folder ? f.folder + "master" : null, true, true]])); insp.append(ds);
+  add(insp, timelineSec("History", f.id, f.updated ? [{ id: "f1", at: dateWord(f.updated), title: "Variants rendered", detail: word(f.variants.length, "variant", "variants") }] : []));
+  insp.append(phoneFoot([button("Discuss", "pri", function () { briefOf(f); }), p ? button("Pack", "quiet", function () { select("pack", true); }) : null]));
+}
+
+
+split = pill.ui.splitPane(document.getElementById("dv-split"), { label: LABEL, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+markNarrow();
+addEventListener("resize", function () { var was = page.hasAttribute("data-narrow"); markNarrow(); if (was !== page.hasAttribute("data-narrow")) redraw(); });
+bar = pill.ui.filterBar(document.getElementById("dv-filter"), {
+  label: LABEL, placeholder: narrow() ? SEARCH[0] : SEARCH[1], shortcut: "/",
+  tabs: tabsNow(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawBody(); keepSelection(); }
+});
+var tool = el("div", "dv-tool-x"); TOOLS().forEach(function (b) { tool.append(b); }); document.getElementById("dv-filter").append(tool);
+state.sel = pickFirst();
+redraw();
+pill.ready();
+var valueOf = function (r) { var v = r && r.value; return v && typeof v === "object" ? v : null; };
+Promise.all([safe(function () { return pill.store.get(STORE_KEY); }), safe(function () { return pill.store.get(STORE_KEY + "_sample"); }), findTitles()]).then(function (got) {
+  state.stored = { live: valueOf(got[0]), sample: valueOf(got[1]) };
+  if (!state.live) { state.decided = state.stored.sample; state.log = (state.stored.sample && state.stored.sample.log) || {}; applyDecisions(state.decided); }
+  redraw();
+  load();
+});
+})();</script></main>

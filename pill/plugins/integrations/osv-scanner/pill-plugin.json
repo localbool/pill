@@ -1,0 +1,137 @@
+{
+  "spec": 1,
+  "id": "dev.pill.osv-scanner",
+  "name": "OSV-Scanner",
+  "aliases": [
+    "OSV",
+    "OSV.dev",
+    "dependency audit",
+    "SCA",
+    "lockfile scan"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks your dependencies for known vulnerabilities",
+  "about": "Matches lockfiles, manifests, SBOMs and images against the open OSV.dev database, and plans upgrades that fix them.",
+  "tags": [
+    "security",
+    "vulnerabilities",
+    "dependencies",
+    "lockfiles",
+    "sbom",
+    "sca",
+    "cve",
+    "osv",
+    "licenses",
+    "remediation",
+    "audit"
+  ],
+  "setup_url": "https://google.github.io/osv-scanner/",
+  "setup_note": "Nothing to sign in to. Package names and versions are sent to OSV.dev unless you scan with a downloaded offline database.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/google/osv-scanner",
+  "binary_name": "osv-scanner",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.8.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_darwin_arm64",
+      "darwin_x86_64": "https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_darwin_amd64",
+      "linux_x86_64": "https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64",
+      "linux_arm64": "https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "43dae2cfd45e3ccddeef50218a098a89b35e6f72aad500b94095cea58fad3ee8",
+      "darwin_x86_64": "50661472be93586c427e9bcb285663570e1498f1fa6524e3de539cf6fe23b784",
+      "linux_x86_64": "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494",
+      "linux_arm64": "ec0fa80a543d7d932b9dbc2e8dab5ccf683a10ca236dde51070509bb04a43f63"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "osv-scanner",
+    "blocked_subcommands": [
+      [
+        "experimental-mcp"
+      ],
+      [
+        "update"
+      ]
+    ],
+    "blocked_flags": [
+      { "flag": "--serve" },
+      { "flag": "-serve" },
+      { "flag": "--port" },
+      { "flag": "-port" },
+      { "flag": "--call-analysis", "tier": "read_only" },
+      { "flag": "-call-analysis", "tier": "read_only" },
+      { "flag": "--x-plugins", "tier": "read_only" },
+      { "flag": "-x-plugins", "tier": "read_only" },
+      { "flag": "--experimental-plugins", "tier": "read_only" },
+      { "flag": "-experimental-plugins", "tier": "read_only" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "scan"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "OSV-Scanner: match lockfiles, manifests, SBOMs and images against OSV.dev for known vulnerabilities.",
+    "recommend_when": "Use to find known vulnerabilities in a project's dependencies from its lockfiles, manifests or SBOMs, check dependency licenses, or (Standard) plan upgrades that fix them. Trivy is broader (IaC, secrets); this one is the precise OSV.dev matcher.",
+    "capability_tags": [
+      "security",
+      "vulnerabilities",
+      "dependencies",
+      "lockfiles",
+      "sbom",
+      "licenses",
+      "remediation"
+    ],
+    "quick_examples": [
+      "osv-scanner scan source --format json -r .",
+      "osv-scanner scan source --format json -L package-lock.json",
+      "osv-scanner scan source --licenses=MIT,Apache-2.0 -r .",
+      "osv-scanner scan image --format json --archive image.tar"
+    ],
+    "safety_notes": [
+      "Exit code 1 means vulnerabilities were found, not that the scan failed.",
+      "Package names and versions go to api.osv.dev; for no network use --offline with a database fetched first by --offline-vulnerabilities --download-offline-databases.",
+      "Read-only runs scan alone: fix (which rewrites manifests and lockfiles and may run the package manager) needs Standard, and so do --call-analysis (which may build the project) and --x-plugins / --experimental-plugins (which can turn on active detectors). The single-dash spellings (-call-analysis, -x-plugins) are refused the same way.",
+      "experimental-mcp and update are blocked, and so are --serve and --port (and -serve, -port): no local server and no self-directed dependency updates."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.osv.dev",
+      "osv-vulnerabilities.storage.googleapis.com",
+      "api.deps.dev"
+    ]
+  }
+}

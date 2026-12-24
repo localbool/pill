@@ -1,0 +1,185 @@
+# pill-pdf-wasm: the JSON boundary
+
+What `pill/client/app/src/deliverables/pdf/` relies on. Coordinates are page
+space everywhere: points from the **displayed** page's top-left (crop box and
+`/Rotate` applied), y down — the same space `pdfjs-dist` draws a viewport in
+(`viewport.width / scale`). Pages are 0-based. Rectangles are
+`[x0, y0, x1, y1]` with `x0 < x1`, `y0 < y1`. Colours are `[r, g, b]`, 0..1.
+
+Every export throws (or the Rust `api` returns `Err`) a JSON object:
+
+```json
+{ "code": "too_large|readonly|invalid|unreadable|op_failed|engine_bug",
+  "op_index": 3, "message": "plain words" }
+```
+
+## `engine_version() -> string`
+
+## `inspect_pdf(bytes) -> Inspect`
+
+```jsonc
+{
+  "engine_version": "0.1.0",
+  "page_count": 3,
+  "pages": [{ "index": 0, "width": 612, "height": 792, "rotation": 0 }],
+  "form_fields": [{
+    "name": "applicant.name",           // fully qualified, what set_field names
+    "type": "text|checkbox|radio|combo|list|button|signature|unknown",
+    "value": "…" | ["…"] | null,
+    "options": ["Yes"],                 // on-states / choice exports
+    "choices": [{ "export": "us", "display": "United States" }],
+    "read_only": false, "multiline": false, "max_len": null,
+    "widgets": [{ "page": 0, "rect": [72, 90, 300, 110], "on_state": "Yes" }]
+  }],
+  "annotations": [{
+    "id": "12 0",                       // object id: what edit/move/delete name
+    "page": 0, "subtype": "Highlight", "rect": [..], "contents": null,
+    "author": null, "editable": true    // markup Pill may move/delete
+  }],
+  "encrypted": false,
+  "signed": false,                      // a signature field holds a value
+  "capabilities": { "level": "editable" | "readonly",
+                    "code": "encrypted|signed|too_large|unreadable",   // readonly only
+                    "reason": "plain words" }                          // readonly only
+}
+```
+
+A read-only document still inspects (pages, fields, annotations) so the viewer
+can show them; only `apply_pdf_ops` refuses it. Exception: a PDF that needs a
+password to open inspects as `page_count: 0`, empty lists, `encrypted: true`,
+`capabilities: {level: "readonly", code: "encrypted"}` (pdf.js asks for the
+password; the engine never does). Widgets (form fields) are not listed in
+`annotations`; they are in `form_fields`.
+
+## `apply_pdf_ops(bytes, ops_json) -> Applied`
+
+`ops_json` is `{"ops": [Op, …], "date"?: "2026-12-18T10:00:00Z", "author"?: "Ada"}`
+or a bare array, applied in order on one `EditDoc` and saved once. `date`
+(ISO or PDF date) stamps new and changed marks (`/M`, `/CreationDate`);
+left out, a fixed `D:20000101000000Z`, so output never depends on a clock.
+`author` becomes each new mark's `/T`. Page indices in each op are the pages
+**as the ops before it left them** (after `insert_blank` / `set_pages`), and
+`id`s are the ones `inspect_pdf` gave for the input bytes. Returns:
+
+```jsonc
+{ "bytes": Uint8Array, "mode": "incremental|rewrite", "reason": "…",
+  "page_count": 3, "applied": 4, "removes_data": ["redaction"] }
+```
+
+(The native `api::apply_pdf_ops_json` returns `(bytes, json-without-bytes)`.)
+An empty op list returns the input bytes unchanged (`mode: "unchanged"`).
+`removes_data` names what forces a rewrite (`redaction`, `removing pages`,
+`removing annotations`).
+
+`Op` is tagged by `"op"`; optional fields shown with `?`:
+
+| op | fields | Darkline op |
+|---|---|---|
+| `highlight` / `underline` / `strike` | `page, rects: Rect[], color?, opacity?, contents?` | `AddMarkup` text marks |
+| `note` | `page, at: [x,y], contents, color?` | `AddMarkup Note` |
+| `ink` | `page, strokes: [[x,y]][], color?, width?, opacity?` | `AddMarkup Ink` |
+| `rect` | `page, rect, color?, width?, fill?` | `AddMarkup Square` |
+| `arrow` | `page, from, to, color?, width?` | `AddMarkup Arrow` |
+| `text_box` | `page, rect, text, size? (12), color?, align? (0/1/2)` | `AddMarkup FreeText` |
+| `stamp` | `page, center: [x,y], width, text: string, color?, angle?` | `AddStamp Look::Text` (boxed) |
+| `signature` | `page, rect, ink: {kind:"strokes", strokes: [[x,y]][], pad: [w,h], width?} \| {kind:"image", png_base64}, color?` | `AddSignature` |
+| `set_field` | `name, value: string \| bool \| string[]` (bool: checkbox on/off; string on a checkbox/radio: that on-state) | `SetFields` |
+| `move_annot` | `page, id, rect` | `SetAnnotRect` (stamps, signatures) or `EditMarkup` refit (ink, rect, arrow, text box; a note moves by its corner). Text marks (highlight/underline/strike) refuse `invalid`: they stay on their text |
+| `edit_note` | `page, id, contents` | `EditMarkup` contents |
+| `delete_annots` | `items: [{page, id}]` | `DeleteAnnots` |
+| `rotate` | `pages: number[], degrees: ±90/180/270` | `/Rotate` on the page objects (relative) |
+| `crop` | `page, rect` | `Crop` |
+| `uncrop` | `pages` | `Uncrop` |
+| `insert_blank` | `at, count? (1), size? ([w,h] of the page before, else Letter)` | `InsertBlank` |
+| `set_pages` | `order: number[]` (indices into the pages as they are now; repeat = duplicate, omit = delete) | `SetPages` |
+| `redact` | `areas: [{page, rects: Rect[]}], fill? ([0,0,0])` | `Redact` (true removal, forces rewrite) |
+
+A text, drop-down or list field's words are drawn in the form's own font, or,
+where that lacks any of them, all in one face compiled in and embedded as a
+subset: Liberation Sans (Greek, Cyrillic, more of Latin), then Vazirmatn
+(Arabic script and Latin), shaped and in reading order. The stored value is the
+one given. Copied out of the page's drawing, a letter with an Arabic vowel mark
+may read as another that has the same mark (the mark's glyph stands for both);
+letters without marks read as typed. As drawn only, a tab is a space, a
+non-breaking hyphen is a hyphen, and marks that only steer text (direction
+embeddings and isolates, the Arabic letter mark, emoji variation selectors) are
+left out, in a document's own choice labels and a value typed over them too.
+
+The left-to-right and right-to-left marks (U+200E, U+200F), a space of no width
+(U+200B) and the joiners (U+200C, U+200D) are kept: they order or join the
+letters around them and take no width. WinAnsi has none of them, so one moves a
+Latin value out of the form's own font into Liberation Sans. In a comb field
+none fills a cell, whichever way the words read: `U+200E -45` starts in the
+first cell, in the form's own font. The Arabic letter mark (U+061C), which no
+face has, is drawn as U+200F where the value has Arabic or Persian digits: a
+pasted `U+061C -٤٥` has its minus on the right, `٤٥-`. Elsewhere it is left out,
+so a Latin value keeps the form's font.
+
+In a face compiled in, each of these, and a soft hyphen, is drawn as the
+space's glyph, and a glyph reads as one thing when copied. A direction mark
+reads as a space. The others do where the value (or a list's choices) has a
+space, so `کتاب را می‌خواهم` is copied with its spaces and one more for its
+joiner (two for a U+200D where the words have any right-to-left character, a
+Persian or Arabic digit among them); with no space, as in `می‌خواهم`, a joiner
+reads as itself. The stored value has them all as given, but where `/MaxLen`
+leaves no room for them (below).
+
+In a font file of the field's own (`/ReaderFontFile`) U+200D is drawn as given,
+and one glyph stands for the letter before it and the joiner together. In
+left-to-right words that is the letter's. In right-to-left words it is the
+joiner's, which is the space's glyph and reads as whichever of the two is drawn
+first (line by line, each from its left). In a field with its own Vazirmatn,
+`سال ۱۴۰۳ ه‍.ش` is copied with `ه` and the joiner for every space, and `ه‍ را` with
+its spaces but without its `ه`.
+
+A text field with a `/MaxLen` takes that many seen characters: a mark that isn't
+seen (those above, and those left out of the drawing) never costs a letter its
+place or its cell. `/MaxLen` counts every character of the stored value, though,
+and other readers cut a longer one at its end. So where the letters leave too
+little room, the last of the marks are left out of the stored value: `U+200E
+ABCDEFGH` in eight cells is stored as `ABCDEFGH`. It is drawn with all of them:
+`U+200F -٤٥٦٧٨٩٠` still has its minus on the right. In a password every character
+counts, seen or not.
+
+Letters no one face has are refused (`invalid`, "A form field can't hold
+“中”."), never drawn as `?`. One face draws all of a field's words, so letters
+that no single face has are refused together: Arabic with Cyrillic or Greek
+("A form field can't hold “П” and “ش” together."), and Cyrillic or Greek with
+`₽`, `₺` or `₹`, which only Vazirmatn has ("Итого: 100 ₽"; "100 ₽" alone is
+drawn). `₸` is in neither face. A list draws every choice, so one label that
+can't be drawn refuses them all; where the letters are the document's own the
+message says so ("This field's choices have “中”, which can't be drawn.").
+
+Ids/dates Darkline needs (`id`, `date`) are made in the crate
+deterministically from the op's index and content (no clock), so the same ops
+give the same bytes — except the trailer's second `/ID`, which every save makes
+new (as PDF asks of a new revision).
+
+Limits: input at most `BYTES_MOST` (256 MiB); at most 2,000 ops a call. A
+panic inside the engine is caught natively (`engine_bug`); the release wasm
+is `panic = "abort"`, so there a panic traps as a `WebAssembly.RuntimeError`:
+the Worker should report it as `engine_bug` and start a fresh instance.
+Defaults: highlight yellow at 0.4 opacity, underline blue, strike/ink/rect/
+arrow red 2 pt, text box black 12 pt Helvetica, stamp red boxed, signature
+dark blue.
+
+## `diff_pdfs(before, after) -> Diff`
+
+Pages are paired by their text (a moved page pairs with where it went).
+Graphics-only changes are not compared in Phase 1 (`graphics: false`).
+
+```jsonc
+{
+  "pages_before": 3, "pages_after": 4,
+  "pages": [{ "before": 0, "after": 0, "status": "same|changed|added|removed" }],
+  "changes": [{
+    "kind": "text|annotation|form|page",
+    "change": "insert|delete|change|move",
+    "label": "field name / annotation type",   // when there is one
+    "page_before": 0, "page_after": 0,     // null where absent
+    "before": "old words", "after": "new words",
+    "rect_before": [..] | null, "rect_after": [..] | null
+  }],
+  "summary": { "changed_pages": 1, "added_pages": 1, "removed_pages": 0, "changes": 5 }
+}
+```

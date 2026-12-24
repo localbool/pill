@@ -1,0 +1,521 @@
+{
+  "source": {
+    "label": "Sample data",
+    "revision": "rev 9",
+    "coverage": "15 events · 8 companies",
+    "as_of": "Dec 21 09:40 UTC",
+    "today": "2026-12-21"
+  },
+  "events": [
+    {
+      "id": "CAT-201",
+      "issuer": "Brackwater Foods",
+      "code": "BRKW",
+      "type": "Earnings",
+      "label": "Q2 FY27 results",
+      "date": "2026-12-22",
+      "time": "07:00",
+      "zone": "ET",
+      "status": "Confirmed",
+      "source": "Issuer press release",
+      "revision": 2,
+      "checks": [
+        {
+          "title": "Gross margin falsifier check",
+          "thesis": "THS-116",
+          "due": "2026-12-23",
+          "owner": "D. Park"
+        }
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 24",
+          "title": "Date confirmed by issuer",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "CAT-202",
+      "issuer": "Saltire Robotics",
+      "code": "SLTR",
+      "type": "Investor day",
+      "label": "Investor day",
+      "date": "2026-12-22",
+      "time": "14:00",
+      "zone": "CET",
+      "status": "Confirmed",
+      "source": "Issuer events page",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Backlog conversion check",
+          "thesis": "THS-115",
+          "due": "2026-12-28",
+          "owner": "J. Reyes"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Saltire investor day prep"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 30",
+          "title": "Added",
+          "detail": "Issuer events page"
+        }
+      ]
+    },
+    {
+      "id": "CAT-203",
+      "issuer": "Lumen Ridge Bio",
+      "code": "LMRB",
+      "type": "Regulatory",
+      "label": "Advisory committee",
+      "date": "2026-12-23",
+      "time": null,
+      "zone": null,
+      "status": "Tentative",
+      "basis": "Agency docket lists the date only",
+      "source": "Agency docket",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Readout thesis check",
+          "thesis": "THS-112",
+          "due": "2026-12-30",
+          "owner": "E. Novak"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Lumen Ridge readout prep"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 2",
+          "title": "Added as tentative",
+          "detail": "Docket date, no time"
+        }
+      ]
+    },
+    {
+      "id": "CAT-204",
+      "issuer": "Vantor Payments",
+      "code": "VNTR",
+      "type": "Lockup",
+      "label": "IPO lockup expiry",
+      "date": "2026-12-24",
+      "time": null,
+      "zone": null,
+      "status": "Confirmed",
+      "source": "Prospectus, p. 212",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Lockup supply review",
+          "thesis": "THS-114",
+          "due": "2026-12-27",
+          "owner": "M. Chen"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Vantor lockup plan"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Jul 14",
+          "title": "Added",
+          "detail": "Prospectus"
+        }
+      ]
+    },
+    {
+      "id": "CAT-210",
+      "issuer": "Saltire Robotics",
+      "code": "SLTR",
+      "type": "Business update",
+      "label": "Backlog update",
+      "date": "2027-01-14",
+      "time": "08:00",
+      "zone": "CET",
+      "status": "Confirmed",
+      "source": "Issuer press release",
+      "revision": 1,
+      "checks": [],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 1",
+          "title": "Date confirmed by issuer",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "CAT-205",
+      "issuer": "Ostrava Grid",
+      "code": "OSTG",
+      "type": "Regulatory",
+      "label": "Rate case final decision",
+      "date": "2027-01-20",
+      "time": null,
+      "zone": null,
+      "status": "Tentative",
+      "basis": "Regulator calendar, subject to change",
+      "source": "Regulator calendar",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Return on equity falsifier review",
+          "thesis": "THS-109",
+          "due": "2027-01-21",
+          "owner": "T. Mansour"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Ostrava rate case"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 16",
+          "title": "Added as tentative",
+          "detail": "Regulator calendar"
+        }
+      ]
+    },
+    {
+      "id": "CAT-212",
+      "issuer": "Brackwater Foods",
+      "code": "BRKW",
+      "type": "Investor day",
+      "label": "Investor day",
+      "date": "2027-01-26",
+      "time": "10:00",
+      "zone": "ET",
+      "status": "Moved",
+      "original": {
+        "date": "2027-01-12",
+        "time": "10:00",
+        "zone": "ET"
+      },
+      "moved_on": "2026-12-14",
+      "source": "Issuer press release",
+      "revision": 2,
+      "checks": [],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 3",
+          "title": "Added",
+          "detail": "Jan 12 · 10:00 ET"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 14",
+          "title": "Date moved",
+          "detail": "Jan 12 → Jan 26"
+        }
+      ]
+    },
+    {
+      "id": "CAT-207",
+      "issuer": "Corvane Systems",
+      "code": "CRVN",
+      "type": "Earnings",
+      "label": "Q4 FY26 results",
+      "date": "2027-01-28",
+      "time": "17:00",
+      "zone": "ET",
+      "status": "Confirmed",
+      "source": "Issuer press release",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Retention metric update",
+          "thesis": "THS-107",
+          "due": "2027-01-29",
+          "owner": "P. Nair"
+        }
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 10",
+          "title": "Date confirmed by issuer",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "CAT-209",
+      "issuer": "Vantor Payments",
+      "code": "VNTR",
+      "type": "Earnings",
+      "label": "Q4 FY26 results",
+      "date": "2027-02-05",
+      "time": null,
+      "zone": null,
+      "status": "Tentative",
+      "basis": "Estimated from last year's date",
+      "source": "Estimate",
+      "revision": 1,
+      "checks": [],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 12",
+          "title": "Estimated",
+          "detail": "Last year's pattern"
+        }
+      ]
+    },
+    {
+      "id": "CAT-208",
+      "issuer": "Quillmark Health",
+      "code": "QLMK",
+      "type": "Earnings",
+      "label": "Q4 FY26 results",
+      "date": "2027-02-09",
+      "time": "16:15",
+      "zone": "ET",
+      "status": "Moved",
+      "original": {
+        "date": "2027-02-02",
+        "time": "16:15",
+        "zone": "ET"
+      },
+      "moved_on": "2026-12-11",
+      "source": "Issuer press release",
+      "revision": 2,
+      "checks": [
+        {
+          "title": "Visits falsifier check",
+          "thesis": "THS-111",
+          "due": "2027-02-10",
+          "owner": "D. Park"
+        }
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 10",
+          "title": "Added",
+          "detail": "Feb 2 · 16:15 ET"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 11",
+          "title": "Date moved",
+          "detail": "Feb 2 → Feb 9"
+        }
+      ]
+    },
+    {
+      "id": "CAT-206",
+      "issuer": "Halden Freight",
+      "code": "HLDF",
+      "type": "Earnings",
+      "label": "Q4 FY26 results call",
+      "date": "2027-02-11",
+      "time": "08:00",
+      "zone": "ET",
+      "status": "Moved",
+      "original": {
+        "date": "2027-02-04",
+        "time": "16:30",
+        "zone": "ET"
+      },
+      "moved_on": "2026-12-18",
+      "source": "Issuer press release",
+      "revision": 3,
+      "checks": [
+        {
+          "title": "Intermodal falsifier review",
+          "thesis": "THS-104",
+          "due": "2027-02-12",
+          "owner": "M. Chen"
+        },
+        {
+          "title": "Contract renewals read",
+          "thesis": "THS-104",
+          "due": "2027-02-12",
+          "owner": "M. Chen"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Halden Q3 read-through"
+        },
+        {
+          "kind": "outcome",
+          "title": "Q1 portfolio review"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 28",
+          "title": "Added",
+          "detail": "Feb 4 · 16:30 ET · estimate"
+        },
+        {
+          "id": "h2",
+          "at": "Nov 20",
+          "title": "Date confirmed by issuer",
+          "detail": "Feb 4 · 16:30 ET"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 18",
+          "title": "Date moved",
+          "detail": "Feb 4 → Feb 11 · 08:00 ET"
+        }
+      ]
+    },
+    {
+      "id": "CAT-211",
+      "issuer": "Lumen Ridge Bio",
+      "code": "LMRB",
+      "type": "Clinical",
+      "label": "Phase 2 readout",
+      "date": "2027-03-15",
+      "time": null,
+      "zone": null,
+      "status": "Tentative",
+      "basis": "Company guides to March 2027",
+      "source": "Q3 report",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Primary endpoint falsifier",
+          "thesis": "THS-112",
+          "due": "2027-03-16",
+          "owner": "E. Novak"
+        }
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 9",
+          "title": "Added as tentative",
+          "detail": "Month only"
+        }
+      ]
+    },
+    {
+      "id": "CAT-199",
+      "issuer": "Corvane Systems",
+      "code": "CRVN",
+      "type": "Product",
+      "label": "Platform launch",
+      "date": "2026-12-17",
+      "time": "10:00",
+      "zone": "PT",
+      "status": "Held",
+      "result": "Launched · list price +8%",
+      "source": "Issuer press release",
+      "revision": 1,
+      "checks": [],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 30",
+          "title": "Added",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Dec 17",
+          "title": "Result recorded",
+          "detail": "Launched · list price +8%"
+        }
+      ]
+    },
+    {
+      "id": "CAT-198",
+      "issuer": "Ostrava Grid",
+      "code": "OSTG",
+      "type": "Regulatory",
+      "label": "Rate case proposed decision",
+      "date": "2026-12-16",
+      "time": null,
+      "zone": null,
+      "status": "Held",
+      "result": null,
+      "source": "Regulator calendar",
+      "revision": 1,
+      "checks": [
+        {
+          "title": "Return on equity falsifier review",
+          "thesis": "THS-109",
+          "due": "2026-12-18",
+          "owner": "T. Mansour"
+        }
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Ostrava rate case"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 2",
+          "title": "Added",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "CAT-197",
+      "issuer": "Tessaline",
+      "code": "TSLN",
+      "type": "Earnings",
+      "label": "Q3 2026 results",
+      "date": "2026-12-10",
+      "time": "07:30",
+      "zone": "CET",
+      "status": "Held",
+      "result": null,
+      "source": "Issuer press release",
+      "revision": 1,
+      "checks": [],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Sep 22",
+          "title": "Added",
+          "detail": ""
+        }
+      ]
+    }
+  ]
+}

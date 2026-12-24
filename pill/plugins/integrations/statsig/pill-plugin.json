@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.statsig",
+  "name": "Statsig",
+  "aliases": [
+    "A/B testing"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Feature gates, experiments and product analytics",
+  "about": "Checks gates, experiments and metrics, reads experiment results, and on Standard changes gates and rollouts.",
+  "tags": [
+    "statsig",
+    "feature-flags",
+    "feature-gates",
+    "experiments",
+    "ab-testing",
+    "dynamic-configs",
+    "metrics",
+    "rollouts",
+    "analytics"
+  ],
+  "setup_url": "https://docs.statsig.com/integrations/mcp/manual-setup",
+  "setup_note": "Sign in with Statsig. Your role must be allowed to make personal console API keys.",
+  "setup_steps": [
+    {
+      "text": "Make sure your Statsig organization lets your role create personal console API keys. An org owner sets this in organization settings."
+    },
+    {
+      "text": "Press Connect, sign in to Statsig in the browser and authorize Pill for your project."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Statsig runs this server itself. What an agent reads or changes through it goes to Statsig, as it would from Statsig's own apps."
+    },
+    {
+      "title": "Read-only can't change gates",
+      "text": "A Read-only profile signs in with Statsig's read-only permission alone, so Statsig itself refuses any change to gates, experiments or configs."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.statsig.com/v3/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "personal_read_only"
+        ],
+        "standard": [
+          "personal_read_write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Statsig (hosted): read gates, experiments, dynamic configs, metrics and results; change rollouts and targeting.",
+    "recommend_when": "Use when feature gates and experiments live in Statsig: read gates, configs and experiment results, check metrics, or change rollouts and targeting. Not for LaunchDarkly, GrowthBook or PostHog flags.",
+    "capability_tags": [
+      "feature-flags",
+      "feature-gates",
+      "experiments",
+      "ab-testing",
+      "dynamic-configs",
+      "metrics"
+    ],
+    "quick_examples": [
+      "Gates that have been at 100% for over 30 days",
+      "Pulse results for the new_onboarding experiment",
+      "Which dynamic configs the checkout service reads"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Statsig.",
+      "Read-only grants sign in with Statsig's personal_read_only permission and list only tools Statsig marks read-only: never change gates, experiments or configs on them.",
+      "Changing a gate, rollout, targeting rule or experiment reaches real users at once: show the change and the environment, and confirm each one first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.statsig.com"
+    ]
+  }
+}

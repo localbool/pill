@@ -1,0 +1,26 @@
+# Maintainers allowed to sign release tags (git tag -s vX.Y.Z), as
+# ssh-keygen -Y's allowed signers: one line per key,
+#
+#   <email> namespaces="git" <key type> <public key> [comment]
+#
+# The release workflow reads this file from the default branch, never from
+# the tag being released, and refuses a tag no key below signed.
+#
+# Both keys are YubiKey (Security Key NFC 5.8.0) resident FIDO2 keys under
+# the ssh:pill-tags application, made with
+#   ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:pill-tags -C abdullah@pill.dev
+# and used by git as
+#   git config gpg.format ssh
+#   git config gpg.ssh.program /opt/homebrew/bin/ssh-keygen   # macOS: Homebrew OpenSSH, FIDO2-capable
+#   git config user.signingkey ~/.ssh/id_ed25519_sk_rk_pill-tags.pub   # from ssh-keygen -K
+#
+# No `verify-required` option here: OpenSSH's allowed signers take only
+# cert-authority, namespaces, valid-after and valid-before, and refuse the
+# whole line for any other ("bad options: unknown key option", OpenSSH 9.6).
+# The keys were made with -O verify-required, so ssh-keygen asks the
+# YubiKey for its PIN as well as a touch on every tag signature.
+#
+# Primary tag key, SHA256:uQ9p7tNCTPOgnbi5ZeCcoQ05hmB/7LSru04XUVWHCMw
+abdullah@pill.dev namespaces="git" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIDH5wPc3sIJaHssLQVBiq5QNw4uI6fUOCN2dB+A3W6p1AAAADXNzaDpwaWxsLXRhZ3M= yubikey-primary ssh:pill-tags
+# Backup tag key (cold), SHA256:LeGKgsExjipQn+izFytv2AQAh7dN3n0m0lGs+csppiU
+abdullah@pill.dev namespaces="git" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIOAPEoI0O00fXL7DYb3dnXM+QXw1tfEmsL4IAO37ygIwAAAADXNzaDpwaWxsLXRhZ3M= yubikey-backup ssh:pill-tags

@@ -1,0 +1,72 @@
+{
+  "spec": 1,
+  "id": "dev.pill.helm",
+  "name": "Helm",
+  "aliases": ["K8s", "Helm charts"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Installs and updates apps on a Kubernetes cluster",
+  "about": "Renders a chart before it goes in, and rolls a release back when an upgrade goes wrong.",
+  "tags": ["kubernetes", "deploy", "packages", "k8s", "rollback", "releases"],
+  "setup_url": "https://helm.sh/docs/",
+  "setup_note": "Nothing to sign in to here: Helm uses the node's kubeconfig.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/helm/helm",
+  "binary_name": "helm",
+  "install": {
+    "strategy": "github_release",
+    "version": "4.3.3",
+    "download_urls": {
+      "darwin_arm64": "https://get.helm.sh/helm-v4.3.3-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://get.helm.sh/helm-v4.3.3-darwin-amd64.tar.gz",
+      "linux_x86_64": "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz",
+      "linux_arm64": "https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462",
+      "darwin_x86_64": "5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe",
+      "linux_x86_64": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+      "linux_arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "helm",
+    "blocked_subcommands": [["plugin", "install"], ["plugin", "add"], ["plugin", "update"], ["plugin", "up"]],
+    "blocked_flags": [
+      { "flag": "--post-renderer" },
+      { "flag": "--post-renderer-args" },
+      { "flag": "--kubeconfig" },
+      { "flag": "--repository-config" },
+      { "flag": "--registry-config" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Helm: search, template, install, upgrade and roll back Kubernetes charts.",
+    "recommend_when": "Use to install, upgrade, roll back or inspect apps on a Kubernetes cluster with Helm charts: search chart repos, render templates and list releases. Not for container images (Docker).",
+    "capability_tags": ["kubernetes", "packages", "deploy", "releases"],
+    "quick_examples": ["helm list -A -o json", "helm template my-release ./chart", "helm upgrade --install my-release ./chart --dry-run=server"],
+    "safety_notes": [
+      "install, upgrade, rollback and uninstall change the cluster: run with --dry-run first and confirm.",
+      "plugin install and plugin update (which run plugin hooks) are blocked."
+    ]
+  }
+}

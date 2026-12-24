@@ -1,0 +1,209 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zoho-mail",
+  "name": "Zoho Mail",
+  "aliases": [
+    "Zoho"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Read, search and send email",
+  "about": "Searches your inbox and folders; every send or reply waits for your approval.",
+  "tags": [
+    "email",
+    "mail",
+    "inbox",
+    "zoho",
+    "folders",
+    "replies"
+  ],
+  "setup_url": "https://www.zoho.com/mail/help/mcp/mcp-server-configuration.html",
+  "setup_note": "Pick the data center your Zoho account is in, then sign in with your Zoho account and approve the access Zoho asks for.",
+  "setup_steps": [
+    {
+      "text": "Pick your Zoho data center: the domain you sign in to Zoho at, such as zoho.com, zoho.eu or zoho.in."
+    },
+    {
+      "text": "Press Connect and sign in to Zoho Mail in the browser."
+    },
+    {
+      "text": "Approve the access Zoho asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Zoho runs this server itself. What an agent reads or changes through it is sent to Zoho, as it would be from Zoho Mail's own apps."
+    },
+    {
+      "title": "Pick your data center",
+      "text": "Each profile connects to the one Zoho data center you pick, so an account in another data center needs a profile of its own."
+    },
+    {
+      "title": "Sending mail",
+      "text": "Standard sends and replies as you, after you approve each send. Zoho's server has no read-only mode, so there is no Read-only level."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "mail_calendar",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mail.zohomcp.{region.tld}/mcp/message",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Data center",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Zoho account is kept: the domain you sign in to Zoho at.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States (zoho.com)",
+            "vars": {
+              "tld": "com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe (zoho.eu)",
+            "vars": {
+              "tld": "eu"
+            }
+          },
+          {
+            "value": "in",
+            "label": "India (zoho.in)",
+            "vars": {
+              "tld": "in"
+            }
+          },
+          {
+            "value": "au",
+            "label": "Australia (zoho.com.au)",
+            "vars": {
+              "tld": "com.au"
+            }
+          },
+          {
+            "value": "ca",
+            "label": "Canada (zohocloud.ca)",
+            "vars": {
+              "tld": "ca"
+            }
+          },
+          {
+            "value": "sa",
+            "label": "Saudi Arabia (zoho.sa)",
+            "vars": {
+              "tld": "sa"
+            }
+          },
+          {
+            "value": "jp",
+            "label": "Japan (zoho.jp)",
+            "vars": {
+              "tld": "jp"
+            }
+          },
+          {
+            "value": "ae",
+            "label": "United Arab Emirates (zoho.ae)",
+            "vars": {
+              "tld": "ae"
+            }
+          },
+          {
+            "value": "uk",
+            "label": "United Kingdom (zoho.uk)",
+            "vars": {
+              "tld": "uk"
+            }
+          },
+          {
+            "value": "sg",
+            "label": "Singapore (zoho.sg)",
+            "vars": {
+              "tld": "sg"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Zoho Mail (hosted): read and search mail and folders; send and reply as the member after they approve each send.",
+    "recommend_when": "Use for email in Zoho Mail: read and search the inbox and folders, and send or reply as the member after they approve each send. Not for bulk or transactional sending (Resend).",
+    "capability_tags": [
+      "email",
+      "inbox",
+      "search",
+      "send",
+      "folders",
+      "reply"
+    ],
+    "quick_examples": [
+      "ZohoMCP_listTools: see what this server offers",
+      "ZohoMCP_getSchema: one tool's inputs, before calling it",
+      "ZohoMCP_executeTool: search the inbox for an invoice from last week"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Zoho.",
+      "Each profile reaches one Zoho data center, the one picked at sign-in: an account in another data center needs a profile of its own.",
+      "Standard sends, replies and forwards as the member, after they approve each send: show the recipients and the exact text first.",
+      "Deleting or moving messages, and changing filters, folders or settings, change the member's mailbox: confirm first. Organization-wide settings (users, groups, domains, policies) are an admin's: never change them without the member saying so.",
+      "Never set up anything that sends the member's mail or messages to an outside address unless the member asked for exactly that.",
+      "Zoho runs every action through ZohoMCP_executeTool on a full-access sign-in, so this integration has no Read-only level."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mail.zohomcp.com",
+      "mail.zohomcp.eu",
+      "mail.zohomcp.in",
+      "mail.zohomcp.com.au",
+      "mail.zohomcp.ca",
+      "mail.zohomcp.sa",
+      "mail.zohomcp.jp",
+      "mail.zohomcp.ae",
+      "mail.zohomcp.uk",
+      "mail.zohomcp.sg",
+      "mcp.zoho.com",
+      "mcp.zoho.eu",
+      "mcp.zoho.in",
+      "mcp.zoho.com.au",
+      "mcp.zohocloud.ca",
+      "mcp.zoho.sa",
+      "mcp.zoho.jp",
+      "mcp.zoho.ae",
+      "mcp.zoho.uk",
+      "mcp.zoho.sg"
+    ]
+  }
+}

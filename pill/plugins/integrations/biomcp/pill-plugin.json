@@ -1,0 +1,197 @@
+{
+  "spec": 1,
+  "id": "dev.pill.biomcp",
+  "name": "BioMCP",
+  "aliases": [
+    "PubMed",
+    "ClinicalTrials",
+    "cBioPortal"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "PubMed papers, clinical trials, genes and variants",
+  "about": "Searches PubMed and trial registries together, so a question about a gene or a drug gets papers and studies at once.",
+  "tags": [
+    "biomedical",
+    "pubmed",
+    "clinical-trials",
+    "genes",
+    "variants",
+    "drugs",
+    "diseases",
+    "pathways",
+    "literature",
+    "genomics",
+    "medicine",
+    "cancer",
+    "research",
+    "papers"
+  ],
+  "setup_url": "https://biomcp.org",
+  "setup_note": "Nothing to sign in to: BioMCP reads public biomedical sources without an account.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/genomoncology/biomcp",
+  "binary_name": "biomcp",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.9.3",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-windows-x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "e637062c18c6692f3ec49c5847e69b29f6feee7f7909345970bd504d72174994",
+      "darwin_x86_64": "9a6d6511565a2e24ab46e8c8a37df0fb9e62ed4be837c5e691dfe3548c6db094",
+      "linux_x86_64": "c21292950988962eb32de2df56a5c56ccff707f83365b0f2e94a358fa9a0b5d0",
+      "linux_arm64": "fb76b9ec47c580ba020ed9395877e118bef3ef1ead1670229fe2553eea5a1a49",
+      "windows_x86_64": "29dc53bf037c9d210280b6317e6155b84cd82f2c357a94046b9d5053b1c9a881"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "biomcp",
+    "blocked_subcommands": [
+      [
+        "mcp"
+      ],
+      [
+        "serve"
+      ],
+      [
+        "serve-http"
+      ],
+      [
+        "update"
+      ],
+      [
+        "uninstall"
+      ],
+      [
+        "skill",
+        "install"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "BioMCP: search PubMed articles, clinical trials, genes, variants, drugs, diseases and cBioPortal studies.",
+    "recommend_when": "Use for biomedical research: search PubMed papers, find clinical trials (recruiting or by condition), look up genes, variants, drugs, diseases and pathways, or cBioPortal cancer studies. Not for genome assemblies (NCBI Datasets) or protein structures (RCSB PDB).",
+    "capability_tags": [
+      "pubmed",
+      "clinical-trials",
+      "genes",
+      "variants",
+      "drugs",
+      "literature"
+    ],
+    "quick_examples": [
+      "biomcp --json get gene BRAF",
+      "biomcp search trial -c melanoma --limit 5",
+      "biomcp search article -g BRAF --limit 5",
+      "biomcp get variant \"BRAF V600E\"",
+      "biomcp discover Keytruda"
+    ],
+    "safety_notes": [
+      "Read-only public data, but research output, not medical advice: cite the sources BioMCP lists in its evidence links.",
+      "`study download`, `ema sync`, `who sync`, `cvx sync`, `ddinter sync`, `gtr sync`, `gencc sync` and `who-ivd sync` fetch whole datasets into the profile's data folder: run them only when the task needs local data.",
+      "`--pdf` (article full text) fetches the open-access PDF from whichever publisher host Semantic Scholar names, outside the hosts listed for this integration.",
+      "Sources that need a key (OncoKB, DisGeNET, NCI trials, UMLS, AlphaGenome) stay off: no key is set."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "alphafold.ebi.ac.uk",
+      "api-v3.monarchinitiative.org",
+      "api.cellosaurus.org",
+      "api.clinpgx.org",
+      "api.cpicpgx.org",
+      "api.fda.gov",
+      "api.figshare.com",
+      "api.ncbi.nlm.nih.gov",
+      "api.opencitations.net",
+      "api.platform.opentargets.org",
+      "api.reporter.nih.gov",
+      "api.semanticscholar.org",
+      "biit.cs.ut.ee",
+      "cdn.clinicaltrials.gov",
+      "civicdb.org",
+      "clinicaltrials.gov",
+      "cspec.clinicalgenome.org",
+      "cspec.genome.network",
+      "datahub.assets.cbioportal.org",
+      "ddinter.scbdd.com",
+      "dgidb.org",
+      "erepo.clinicalgenome.org",
+      "europepmc.org",
+      "eutils.ncbi.nlm.nih.gov",
+      "extranet.who.int",
+      "figshare.com",
+      "ftp.ncbi.nlm.nih.gov",
+      "gnomad.broadinstitute.org",
+      "gtexportal.org",
+      "ldh.genome.network",
+      "maayanlab.cloud",
+      "mutalyzer.nl",
+      "mychem.info",
+      "mydisease.info",
+      "mygene.info",
+      "myvariant.info",
+      "ndownloader.figshare.com",
+      "ontology.jax.org",
+      "pdfs.semanticscholar.org",
+      "pharmacodb.ca",
+      "pmc-oa-opendata.s3.amazonaws.com",
+      "pmc.ncbi.nlm.nih.gov",
+      "pub.orcid.org",
+      "reactome.org",
+      "reg.genome.network",
+      "rest.kegg.jp",
+      "rest.uniprot.org",
+      "rest.variantvalidator.org",
+      "s3-eu-west-1.amazonaws.com",
+      "search.clinicalgenome.org",
+      "seer.cancer.gov",
+      "string-db.org",
+      "thegencc.org",
+      "wonder.cdc.gov",
+      "wsearch.nlm.nih.gov",
+      "www.accessdata.fda.gov",
+      "www.cancerhotspots.org",
+      "www.cbioportal.org",
+      "www.ebi.ac.uk",
+      "www.ema.europa.eu",
+      "www.ncbi.nlm.nih.gov",
+      "www.proteinatlas.org",
+      "www.semanticscholar.org",
+      "www.wikipathways.org",
+      "www2.cdc.gov"
+    ]
+  }
+}

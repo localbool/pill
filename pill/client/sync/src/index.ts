@@ -1,0 +1,73 @@
+// The client's half of the feed. A page calls `Pill`; the worker runs
+// `worker.js`; everything else is theirs.
+
+export { Pill, PairError, pair, pairRelay, DICTATION_PCM_RATE, DICTATION_CHUNK_MOST } from "./client.js";
+export type { PageNote, PageText, RelayPairedDevice, TerminalEvent, TerminalLocalEvent } from "./client.js";
+export { TERMINAL_INPUT_HELD_BYTES, TERMINAL_INPUT_HELD_FULL, TERMINAL_INPUT_HELD_MOST } from "./client.js";
+export { DEFAULT_RELAY, E2E_KEY_MISMATCH, PairLinkError, RELAY_DIAL_MOST, RELAY_MAX_MESSAGE, RELAY_MAX_QUEUED, TunnelError, closeOf, connectionOf, e2eSocket, parsePairLink, relayLineUrl, relaySocket } from "./relay.js";
+export type { DirectPairLink, HubConnection, PairLink, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
+export type { PairAbout, PairedDevice, Port, StartOptions, ThreadWatch, Sent, SignInLinkGiven, BoardGot, BoardReadAsk, BoardEvent, BoardChange, BoardAt } from "./client.js";
+export { ENVELOPE, Pacer, RELAY_IN_FLIGHT, RELAY_MESSAGE_MOST, RELAY_SMALL, TOO_LARGE_FOR_RELAY, base64Cost, base64Most, relayCost } from "./pace.js";
+export type { Turn } from "./pace.js";
+export { LISTS } from "./lists.js";
+export { DEFAULT_MEMBER_UI_PREFS, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, FAVORITE_MODELS_MAX, applyMemberUiPrefsPatch, favoriteModelKey, heldMemberUiPrefs, isFavoriteModel, mergeMemberUiPrefs, resolveMemberUiPrefs, toggleFavoriteModel } from "./uiPrefs.js";
+export type { FavoriteModel, KeptUiPrefs, MemberUiPrefs, MemberUiPrefsPatch, MemberUiPrefsWire, SearchCategory, SidebarSection, ThreadSearchHit, ThreadSearchKind, ThreadsSearchArgs, ThreadsSearchResult } from "./uiPrefs.js";
+export { activePartIds, evalWhen, whenParts } from "./when.js";
+export type { Look, PartRow, Value as WhenValue, When } from "./when.js";
+export { currentVersion, lineage, shows, switchers, versionsOf } from "./versions.js";
+export type { Switcher, Version } from "./versions.js";
+export type { ListSpec } from "./lists.js";
+export type { Answer, BoardAsk, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ViewContractChange, SyncPhase, SyncProgress, Window } from "./protocol.js";
+export { messageSender, startOf, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, THREADS_PAGE_FILTERS, THREADS_PAGE_QUERY_MAX, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE } from "./frames.js";
+export type { PageAuthBundle, PageAuthClientAction, PageAuthKind, PageAuthScope, PageAuthStatus } from "./frames.js";
+export { TERMINAL_PTY } from "./frames.js";
+export type { TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
+export type { AnyRow, ThreadPageBucket, ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember, Row, Piece, Json, Expect, ChangedFile, ChangesGot, ChannelSentGot, DiffNote, SentOnChannel, Provider, HarnessSignInAction, HarnessSignInUsage, HarnessSignInUsageWindow, NodeHarnessSignIn, HarnessUpdatesAction, NodeHarnessUpdate, CuaPipFrame, IntegrationPipFrame, IntegrationPipFrameEvent, IntegrationSessionFramesGot, IntegrationSessionKind, IntegrationSessionLiveUrlFrame, IntegrationSessionLiveUrlEvent, IntegrationSessionRow, IntegrationSessionState, IntegrationSessionStopReason, NotifyFrame, NotifyDismissFrame, QuickApprove, QuickReply, QuickReplyField, RegisterPushFrame } from "./frames.js";
+export { ID_PREFIX, isBoardChannelId, isContactId, isDeliverableId, isItemId, isMemberId, isNodeId, isOutcomeId, isPageId, isPlaceId, isProjectId, isRoutineId, isThreadId, isTypedId, ulid, rowId } from "./ids.js";
+export { Engine, JUMP_NEAR, JUMP_WINDOW, NEWER_PAGE, directHttpOriginOf, healthzOf, updatingTo } from "./engine.js";
+export type { JumpHow } from "./engine.js";
+export { BOUNDS, liveLast } from "./threads.js";
+export type { Bounds, ParkedTail, Run } from "./threads.js";
+export { MultiLine } from "./multiline.js";
+export type { HubKeyChanged, MultiLineOptions, RouteSnapshot } from "./multiline.js";
+export { ROUTE_ORDER, directRoute, e2eUrlOf, feedOf, isE2eKey, isHubKey, isLanHost, isLoopbackHost, isTailnetHost, isTailscaleIp, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, rankOf, relayRoute, routesOf, sortRoutes, wayOf, withScheme } from "./routes.js";
+export type { Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
+export type { EngineOptions, HubHealth } from "./engine.js";
+export { IdbDisk, NoDisk, keptOffDevice } from "./disk.js";
+export type { Disk } from "./disk.js";
+export { startLocal } from "./local.js";
+export type { Local } from "./local.js";
+export { EVERYWHERE, NOWHERE, ROOT_DEPTH, blocker, covers, coversThread, sides, ctxOf, inherits, isEverywhere, names, reachSetOf, reachOf, reachWords, reachingOf, reachingWork, tidy } from "./reach.js";
+export type { ProjectReach, Reach, ReachCtx, ReachRows, ReachSet, ReachTarget, Reaching, ThreadReach } from "./reach.js";
+export { resetOf, resetsOf, scopeWords, stateOf } from "./resets.js";
+export type { ResetState, SavedReset } from "./resets.js";
+export { applyTick, bucketOf, cents, cloneView, DAY_MS, dimName, GROUPS, HOUR_MS, lets, rateFor, readFromEvents, SERIES_MOST, UsageFollower, valueOf, weekOf } from "./usage.js";
+export type { Applied, BreakdownRow, FollowerHooks, ModelDim, NamedDim, PriceRow, SplitRow, TickLike, UsageTotals, UsageView } from "./usage.js";
+export type { ContextTierView, ModelRates, PeakWindowView, PriceRulesView, PriceView, UsageSettings } from "./client.js";
+export type { DictationResult } from "./client.js";
+export type { UsageAsk } from "./protocol.js";
+export type { ContextTier, PeakWindow, WeekDay, UsageChange, UsageDelta, UsageDim, UsageDimGroup, UsageFilter, UsageGroup, UsageImporting, UsageRange, UsageRangeName, UsageSets, UsageTickFrame } from "./frames.js";
+export { TARGET_KINDS, VM_IDLE_SLEEP_MS, VM_MEMORY_GB, VM_MEMORY_MB, VM_SLEEP_MINUTES, allTargets, isMachine, kindOfTarget, memoryGb, sleepMinutes, targetLabel, targetsOf, vmOf, withCurrent } from "./targets.js";
+export type { ActiveVm, PlaceTarget, PlaceTargets, TargetGroup, TargetKind, VmState, VmView } from "./targets.js";
+export { SECRET_DEFAULT_RELAY, SecretIntakeError, SecretLinkError, getSecretSpec, secretIntake, secretLinkOf, secretRelayToConfirm, submitSecret } from "./secretIntake.js";
+export type { SecretIntakeOptions, SecretLink } from "./secretIntake.js";
+export type { SecretIntakeAsk, SecretIntakeKept, SecretIntakeReply, SecretIntakeSpec } from "./frames.js";
+export {
+  BRAND_NAMES, DEFAULT_GRANT, FIELD_INPUTS, KIND_FIELDS, KIND_NAMES, MAX_CUSTOM_FIELDS, PICKED_KINDS, SECRET_KINDS,
+  base32Of, base32Ok, buildPayload, cardBrand, cardLabel, cardLeast, cardMetaOf, cardMost, cardNumberProblem, cvvProblem, digitsOf,
+  expiryProblem, expiryText, fieldSpecsOf, formatCardNumber, formatExpiry, grantOf, isSecretKind, kindOf, luhnOk, nameFromLabel,
+  parseExpiry, parseOtpauth, payloadText, policyCleared, policyFor, policyKept, policyOf, secretNameOk, totpProblem, currencyDigits, minorFromInput, majorText, capText, capGrant,
+  BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, SCOPE_FIELDS, bridgeSeeded, buildCredential, conflictPushes, directionLocked, exportPathOk, loginDeletes, loginEdits, machineTakes, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith, sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource, buildLoginEdit, HEALTH_WORDS, PROVIDER_INFO, SYNC_ERROR_WORDS, SYNC_STATE_WORDS, VAULT_PAGE, VAULT_PROVIDERS, agoShort, buildSourceAdd,
+  domainFromInput, domainOk, entryAddresses, entryHasCode, entryHosts, entryInFilter, entrySearchText, filterEntries, isVaultProvider, loginPolicyFor, providerOfName,
+  scheduleOf, scheduleWords, searchIndex, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
+  ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
+  EXPORT_WANTED, addressFromInput, editKeepsAll, loginDirection, massHeld, remakes, syncedWords,
+} from "./vault.js";
+export type {
+  Built, CardBrand, CardMeta, CardPayload, CustomMeta, CustomPayload, OtpAuth, PasswordMeta, PasswordPayload, PolicyGrant, PolicyMode,
+  SecretDeleteArgs, SecretFieldInput, SecretFieldSpec, SecretKind, SecretMeta, SecretPayload, SecretSaveArgs, SecretSetPolicyArgs,
+  TotpMeta, TotpPayload, VaultEntry, VaultPolicy,
+  ConnectWay, ProviderInfo, SourceBuilt, SourceDraft, SourceHealth, SourceToken, SyncDirectionKind, SyncEvery, SyncLocalityKind, SyncModeKind,
+  SyncScheduleSpec, SyncState, VaultFilter, VaultProvider, VaultSource, VaultSourceStatus, CredentialField, ProbeSeen, ReadyChip,
+  EntryFacts, SourceNeed, VaultTab,
+} from "./vault.js";

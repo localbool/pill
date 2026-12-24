@@ -1,0 +1,1455 @@
+# pill.dev release build: reproducible artifacts, SLSA provenance, a draft
+# GitHub Release. CI holds no release key and signs no manifest: the
+# maintainer does, on a YubiKey afterwards (`pill-release sign`, then
+# `pill-release publish`, or both in a browser with `pill-release-sign`;
+# pill/docs/reproducible-builds.md shows how to verify them), and mirror.yml
+# copies the published release to releases.pill.dev.
+# What CI signs is macOS code, for Gatekeeper, with Pill Technologies OÜ's
+# Developer ID (the apple-signing environment, releases only, never a dry
+# run): the desktop app (desktop) and the CLI tarballs' programs
+# (sign-macos-tarballs). The
+# tarballs are built and rebuilt ad hoc signed, and signed for release only
+# once reproduce has matched them byte for byte. desktop waits for reproduce
+# too, so both ask for the environment's approval together, once, and nothing
+# is signed when a rebuild differs. GitHub holds a job for approval up to 30
+# days, and an artifact's days count from its upload, before that wait begins.
+# So every artifact taken after the approval is kept 35 days (vm-image.yml's
+# too), GitHub's limit for a whole run, waiting included: the builds before
+# the wait and the signing after it fit as well. release-dist, made once all
+# is signed, is kept 30, and repro-*, uploaded when reproduce fails, 7.
+#
+# Push of a signed tag vX.Y.Z on the default branch: everything, ending in a
+# draft release whose notes are a Download & Install block for its installers
+# and the tag's entry in pill/changelog/stable.json (`pill-release
+# github-notes`); a tag missing from it is refused.
+# workflow_dispatch, mode dry_run (the default): a dry run of the same build
+# and checks, with no attestation, no Apple signing and no release (a version
+# missing from stable.json warns); its macOS tarballs are build's, as reproduce
+# checked them.
+# workflow_dispatch, mode release: the same release as a tag's, started with
+# no tag, from a phone or a tablet. It runs from the default branch alone, for
+# the very commit it is given (`commit_sha`, which must be the commit it runs
+# on), and is held to every check a tag build is but the tag's signature. In
+# its place are the release-trigger environment's reviewer, before anything
+# runs, and the YubiKey's signature over the manifest, which names the commit:
+# mirror.yml and deploy-app-pages.yml take the unsigned tag for that alone.
+# draft-release makes the tag, on that commit, before it drafts: it is public
+# from then on, and a run whose draft is thrown away leaves it to delete.
+#
+# GITHUB_TOKEN may never change a workflow file, and GitHub counts making a
+# tag (or a release that makes one) on a commit as that once main, the only
+# branch the commit is on, has other workflow files: likely over the hours a
+# run takes. It does not when a branch or tag is at that very commit. So
+# hold-commit puts a branch there, release-hold/vX.Y.Z, as soon as prepare has
+# passed, and draft-release removes it once the tag is there. (GitHub does not
+# document that rule: https://github.com/swarm-routing/ns3-tools/issues/105.)
+#
+# Environments this needs (Settings, Environments), each with Abdullah1738 as
+# required reviewer:
+# - release-trigger: deployment branches "Selected branches: main". Holds no
+#   secret. prepare names it, for mode release alone. GitHub makes a missing
+#   environment with no rules on first use: set it up before the first release.
+# - apple-signing: "Selected branches and tags: v*.*.*, main" (main for mode
+#   release). The Developer ID's secrets: desktop's macOS leg and
+#   sign-macos-tarballs.
+#
+# Runners: the jobs this file defines follow the repository's visibility.
+# Public, every one runs on GitHub's hosted runners (free): Linux x86_64 and
+# the jobs that only check, sum, attest or draft on ubuntu-24.04 (4 vCPU,
+# 16 GB). While the repository is private, those ubuntu-24.04 jobs fall
+# back to Boat CI VMs, so a release or a dry run spends no Actions minutes
+# on them: prepare and app on boat, sums, attest and draft-release on
+# boat-small, and the Linux x86_64 legs of build, reproduce and desktop on
+# boat-large (8 vCPU, 16 GB). Linux aarch64 stays on ubuntu-22.04-arm and macOS on
+# macos-15 either way. The shipped Linux x86_64 programs and desktop
+# packages are built inside an ubuntu:22.04 container (glibc 2.35, pinned
+# by digest; build, reproduce and desktop name the same image), so they run
+# on every distribution the release supports. The helpers in
+# pill/scripts/ci/ install what a runner or the bare container lacks.
+# Nothing is cached between runs (no Rust, Cargo or npm cache): every
+# artifact is built from its pinned sources alone, which is what reproduce
+# then proves of every CLI tarball. vm-image.yml, called below, follows the
+# same rule. The one workflow it calls that always runs on Boat CI (boat-large), public or
+# private, is the live-state gate, upgrade-rollback.yml.
+#
+# Both are gated on live-state upgrade, migration and rollback
+# (upgrade-rollback.yml): records of earlier schema versions full of a
+# workspace's rows, a hub's five populated databases, and the watchdog
+# putting a failed release back to exactly the databases the old hub left.
+# And on the live harness smoke gate (harness-smoke.yml, pinned, with the
+# OPENROUTER_API_KEY secret): every built-in harness at its pin driven live.
+# Nothing is checksummed, attested or drafted unless both pass.
+
+name: release
+
+on:
+  push:
+    # A Redpill build's tag (published to R2 alone by
+    # pill/scripts/pill-redpill-release) never runs the stable release.
+    tags: ["v*.*.*", "!v*.*.*-redpill.*"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry_run builds and checks; release also attests and drafts the release"
+        type: choice
+        options: [dry_run, release]
+        default: dry_run
+      version:
+        description: "Version, X.Y.Z (dry run: default pill/Cargo.toml's; release: required)"
+        required: false
+        default: ""
+      commit_sha:
+        description: "Release only: the full commit to release (40 hex), the default branch's head"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The toolchain every build uses, overriding rust-toolchain.toml's channel.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  NODE_VERSION: "24.22.3"
+  TAURI_CLI_VERSION: "2.13.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  # The first step of every ubuntu:22.04 leg (build, reproduce, desktop),
+  # before the checkout, which needs git: the image has no git, curl,
+  # compiler, Python or certificates, and runs as root with no sudo.
+  # The image's own Ubuntu mirrors, each request retried.
+  # That step also caps cargo at 4 jobs (CARGO_BUILD_JOBS): with one codegen
+  # unit, a release rustc can take 2 GB and more, and ubuntu-24.04 (public)
+  # and boat-large (private) both have 16 GB. The bytes do not depend on -j.
+  CONTAINER_BASE: |
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 update -qq
+    # jq: build-release.sh reads the bundled Cua Driver's pin
+    # (pill/scripts/sync-cua-driver.sh).
+    apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends \
+      ca-certificates curl git build-essential pkg-config python3 xz-utils file jq
+    ldd --version | sed -n 1p
+
+jobs:
+  prepare:
+    name: Tag, keys and version
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    # A release started by hand waits for its reviewer here, before any step.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release' && 'release-trigger' || '' }}
+    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    outputs:
+      commit_sha: ${{ steps.version.outputs.commit_sha }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      dry_run: ${{ steps.version.outputs.dry_run }}
+      source_date_epoch: ${{ steps.version.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_COMMIT: ${{ inputs.commit_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="$GITHUB_REF_NAME"; version="${tag#v}"; dry=false
+          elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "::error::a release is never made by $GITHUB_EVENT_NAME"; exit 1
+          elif [ "$INPUT_MODE" = release ]; then
+            version="${INPUT_VERSION#v}"; tag="v$version"; dry=false
+            [ -n "$version" ] || { echo "::error::mode release needs a version"; exit 1; }
+            [[ "$(tr '[:upper:]' '[:lower:]' <<<"$version")" != *redpill* ]] || { echo "::error::$version is a Redpill build's: those are not released here"; exit 1; }
+            [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "::error::mode release runs from $DEFAULT_BRANCH, not $GITHUB_REF"; exit 1; }
+            [[ "$INPUT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit_sha is the full commit, 40 lowercase hex digits"; exit 1; }
+            [ "$INPUT_COMMIT" = "$GITHUB_SHA" ] || { echo "::error::commit_sha is $INPUT_COMMIT, but this run is of $GITHUB_SHA: $DEFAULT_BRANCH has moved, or the commit is not its head"; exit 1; }
+          elif [ "$INPUT_MODE" != dry_run ]; then
+            echo "::error::mode is dry_run or release, not $INPUT_MODE"; exit 1
+          else
+            version="${INPUT_VERSION#v}"
+            [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pill/Cargo.toml | head -n 1)"
+            tag="v$version"; dry=true
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$version is not a version"; exit 1; }
+          # Every program says the tag's version (`pill --version`), and
+          # install.sh and the updates refuse a release whose programs say
+          # another: the workspace, the node's own workspace and the desktop
+          # app must all carry it.
+          versions="$(python3 -I - <<'PY'
+          import json, tomllib
+          def cargo(path):
+              data = tomllib.load(open(path, "rb"))
+              return (data.get("workspace", {}).get("package", {}) or data.get("package", {})).get("version", "")
+          desktop = json.load(open("pill/desktop/tauri.conf.json")).get("version") or cargo("pill/desktop/Cargo.toml")
+          print(f"pill/Cargo.toml {cargo('pill/Cargo.toml')}")
+          print(f"pill/crates/node/Cargo.toml {cargo('pill/crates/node/Cargo.toml')}")
+          print(f"pill/desktop/tauri.conf.json {desktop}")
+          PY
+          )"
+          bad=0
+          while read -r file have; do
+            if [ "$have" != "$version" ]; then
+              if [ "$dry" = true ]; then echo "::warning::$file says $have, not $version; a tag build refuses this"
+              else echo "::error::$tag, but $file says $have: set it to $version and tag again"; bad=1; fi
+            fi
+          done <<<"$versions"
+          [ "$bad" = 0 ] || exit 1
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "dry_run=$dry"
+            echo "commit_sha=$GITHUB_SHA"
+            echo "source_date_epoch=$(git log -1 --pretty=%ct)"
+          } >>"$GITHUB_OUTPUT"
+          echo "Release $version (dry run: $dry) of $(git rev-parse HEAD)"
+
+      # Antigravity's installed-app OAuth client secret, which every
+      # release's pill-hub is built with (pill/crates/hub/src/providers.rs;
+      # build-release.sh refuses a release without it too): a tag fails here,
+      # before anything is built, when the repository has no such secret. A
+      # dry run only warns. The value is never printed.
+      - name: Antigravity's client secret is set
+        env:
+          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ -n "$AG_SECRET" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::the repository secret PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: this dry run's pill-hub cannot sign new Antigravity accounts in"
+            exit 0
+          fi
+          echo "::error::the repository secret PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: a release's pill-hub is built with Antigravity's client secret"
+          exit 1
+
+      # Pill's own Telegram app (api_id, api_hash), which every release's
+      # pill-node is built with (build-release.sh refuses a release without it
+      # too): a tag fails here, before anything is built, when the repository
+      # lacks either secret. A dry run only warns. The values are never printed.
+      - name: Pill's Telegram app is set
+        env:
+          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::the repository secrets PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
+            exit 0
+          fi
+          echo "::error::the repository secrets PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set: a release's pill-node is built with Pill's own Telegram app"
+          exit 1
+
+      # pill/changelog/stable.json is the release's What's New and its GitHub
+      # Release notes: a tag build needs the tag's version in it. A dry run of
+      # an unreleased tree only warns, but the file must still read.
+      - name: The stable What's New names the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, sys
+          path = "pill/changelog/stable.json"
+          version = os.environ["VERSION"]
+          dry = os.environ["DRY_RUN"] == "true"
+          def fail(msg):
+              print(f"::error::{path}: {msg}")
+              sys.exit(1)
+          try:
+              feed = json.load(open(path, encoding="utf-8"))
+          except (OSError, ValueError) as err:
+              fail(f"not readable JSON: {err}")
+          if not isinstance(feed, dict) or feed.get("schema") != 1 or feed.get("channel") != "stable" or not isinstance(feed.get("releases"), list):
+              fail('not a stable What\'s New feed ({"schema": 1, "channel": "stable", "releases": [...]})')
+          def plain(v):
+              return v.strip().lstrip("v").split("+", 1)[0]
+          seen = []
+          for release in feed["releases"]:
+              if not isinstance(release, dict) or not isinstance(release.get("version"), str):
+                  fail("every release needs a version")
+              seen.append(plain(release["version"]))
+          if version not in seen:
+              if dry:
+                  print(f"::warning::{path} has no entry for {version}; a tag build refuses this")
+              else:
+                  fail(f"no entry for {version}: add its What's New before tagging")
+          PY
+
+      - name: The tag is signed by a maintainer and on the default branch
+        if: github.event_name == 'push'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          # The keys come from the default branch, never from the tag being released.
+          signers="$RUNNER_TEMP/maintainers_allowed_signers"
+          git show "origin/$DEFAULT_BRANCH:pill/scripts/maintainers_allowed_signers" >"$signers"
+          grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on $DEFAULT_BRANCH"; exit 1; }
+          [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag ] || { echo "::error::$GITHUB_REF_NAME is a lightweight tag; sign it (git tag -s)"; exit 1; }
+          git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$GITHUB_REF_NAME" \
+            || { echo "::error::$GITHUB_REF_NAME's signature does not verify against the maintainers' keys"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH" \
+            || { echo "::error::$GITHUB_REF_NAME is not on $DEFAULT_BRANCH"; exit 1; }
+          [ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA" ] || { echo "::error::the tag moved"; exit 1; }
+
+      # A release with no tag yet: the commit is the default branch's, and the
+      # version is not another commit's already.
+      - name: The commit is on the default branch and the version is free
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::the checkout is not of $GITHUB_SHA"; exit 1; }
+          git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH" \
+            || { echo "::error::$GITHUB_SHA is not on $DEFAULT_BRANCH"; exit 1; }
+          # What origin has at the tag: nothing, or this commit and no tag
+          # object (a signed tag is a tag push's to release).
+          refs="$(git ls-remote --tags origin)" || { echo "::error::could not ask origin whether $TAG exists"; exit 1; }
+          at="$(awk -v ref="refs/tags/$TAG" '$2 == ref { print $1 }' <<<"$refs")"
+          peeled="$(awk -v ref="refs/tags/$TAG^{}" '$2 == ref { print $1 }' <<<"$refs")"
+          [ -z "$peeled" ] || { echo "::error::$TAG exists already and is an annotated tag: a release started by hand makes its own"; exit 1; }
+          [ -z "$at" ] || [ "$at" = "$GITHUB_SHA" ] || { echo "::error::$TAG is already $at, not $GITHUB_SHA"; exit 1; }
+
+      - name: The release root is not the test keys
+        env:
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if grep -q '"test": *true' pill/crates/release/keys/root.json; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::pill/crates/release/keys/root.json still holds the test keys; a tag build refuses this"
+            else
+              echo "::error::pill/crates/release/keys/root.json still holds the test keys: enroll the YubiKeys first"
+              exit 1
+            fi
+          fi
+
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh
+
+      - name: pill-release
+        working-directory: pill
+        run: cargo build --release --locked -p pill-release
+
+      - name: The built pill-release trusts no test key
+        env:
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # The binary, not the file: a root given at build time
+          # (PILL_RELEASE_ROOT_JSON) would pass the grep above.
+          pr="$PWD/pill/target/release/pill-release"
+          "$pr" root test >"$RUNNER_TEMP/test-root.json"
+          "$pr" allowed-signers --root "$RUNNER_TEMP/test-root.json" | awk '{print $NF}' >"$RUNNER_TEMP/test-keys"
+          "$pr" allowed-signers >"$RUNNER_TEMP/allowed"
+          [ -s "$RUNNER_TEMP/allowed" ] || { echo "::error::pill-release trusts no key at all"; exit 1; }
+          if grep -qFf "$RUNNER_TEMP/test-keys" "$RUNNER_TEMP/allowed"; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::the built pill-release trusts a test key; a tag build refuses this"
+            else
+              echo "::error::the built pill-release trusts a test key: enroll the YubiKeys first"
+              exit 1
+            fi
+          fi
+          # And every kind of key at once, the WebAuthn ones with them.
+          if ! "$pr" root no-test-keys; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::the built pill-release trusts a published test key; a tag build refuses this"
+            else
+              echo "::error::the built pill-release trusts a published test key: enroll the YubiKeys first"
+              exit 1
+            fi
+          fi
+
+      - name: The stable What's New validates and renders
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          pr="$PWD/pill/target/release/pill-release"
+          "$pr" whats-new validate pill/changelog/stable.json \
+            || { echo "::error::pill/changelog/stable.json does not pass pill-release whats-new validate"; exit 1; }
+          if "$pr" whats-new render pill/changelog/stable.json --version "$VERSION" >"$RUNNER_TEMP/notes.md"; then
+            { echo "### What's New $VERSION"; echo; cat "$RUNNER_TEMP/notes.md"; } >>"$GITHUB_STEP_SUMMARY"
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning::pill/changelog/stable.json does not render $VERSION; a tag build refuses this"
+          else
+            echo "::error::pill/changelog/stable.json does not render $VERSION"
+            exit 1
+          fi
+
+      - name: install.sh and install.ps1 bake the root's keys
+        run: PILL_RELEASE_BIN="$PWD/pill/target/release/pill-release" bash pill/scripts/check-install-keys.sh
+
+      - name: No release path names a stale repo
+        run: bash pill/scripts/check-release-urls.sh
+
+      - name: The installer scripts' tests
+        # make-macos-dmg.sh's checks and layout, the Homebrew Cask, and
+        # check-linux-packages.sh as the desktop job runs it.
+        run: bash pill/scripts/tests/installers.sh
+
+      - name: The bundled Cua Driver's pin and its fetch
+        # pill/scripts/sync-cua-driver.sh offline (fixtures): the pin's
+        # checks, and a download that fails its SHA-256, holds a `..` path
+        # or a link, refused.
+        run: bash pill/scripts/tests/sync-cua-driver.sh
+
+      - name: The macOS tarballs' signing, against stand-ins
+        # pill/scripts/sign-macos-tarballs.sh offline (stand-in codesign and
+        # notarytool), and this workflow's own signing job and gates.
+        run: bash pill/scripts/tests/sign-macos-tarballs.sh
+
+      - name: Is the bundled Cua Driver current
+        # Advisory: a newer upstream cua-driver-rs release is a warning
+        # (bump it with pill/scripts/sync-cua-driver.sh --update and commit
+        # pill/packaging/cua-driver.json); a release always ships the pin,
+        # and the GitHub API being unreachable never stops one.
+        # The exit status is captured, never left to `bash -e`: 2 (a newer
+        # release upstream) and 1 (no answer) are warnings, not a stopped
+        # release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          bash pill/scripts/sync-cua-driver.sh --check >"$RUNNER_TEMP/cua-check.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/cua-check.txt"
+          { echo '### Bundled Cua Driver'; echo; echo '```'; cat "$RUNNER_TEMP/cua-check.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY" || true
+          case "$rc" in
+            0) ;;
+            2) echo "::warning::a newer cua-driver is upstream: pill/scripts/sync-cua-driver.sh --update, then commit pill/packaging/cua-driver.json" ;;
+            *) echo "::warning::could not check whether the bundled cua-driver is current (GitHub API); the release ships the pinned one" ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pill-release
+          path: pill/target/release/pill-release
+          if-no-files-found: error
+          retention-days: 35
+
+  app:
+    name: Web app
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    needs: prepare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app run build
+          cd pill/client/app/dist
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1 | tee "$RUNNER_TEMP/app-digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-dist
+          path: pill/client/app/dist
+          if-no-files-found: error
+          retention-days: 35
+
+  build:
+    name: Build ${{ matrix.key }}
+    needs: [prepare, app]
+    # Linux x86_64 on boat-large while the repository is private (see the
+    # header).
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    # GitHub's hosted runners' 6 h, every leg.
+    timeout-minutes: 360
+    # An empty `container` runs the leg on the runner itself.
+    container: ${{ matrix.container }}
+    # v1 ships macOS (universal) and Linux (x86_64, aarch64). Windows is out
+    # of v1: pill-hub and pill-node are
+    # Unix-only (signals, PTYs, Unix sockets).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-24.04 (boat-large while private), in ubuntu:22.04 (glibc
+          # 2.35): the same image as
+          # reproduce's and desktop's linux-x86_64 legs.
+          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
+          - { key: linux-aarch64, os: linux, runner: ubuntu-22.04-arm, container: "" }
+          - { key: macos, os: macos, runner: macos-15, container: "" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The bare image has no git (checkout needs it), curl, compiler or
+      # certificates. As root: it has no sudo.
+      - name: The container's base packages
+        if: matrix.container != ''
+        run: |
+          bash -euo pipefail -c "$CONTAINER_BASE"
+          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-dist
+          path: ${{ runner.temp }}/app-dist
+      - name: Tools
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The node's Linux programs are static musl (build-release.sh):
+            # this arch's musl target, and the pinned Zig that compiles
+            # their C and C++.
+            bash pill/scripts/ci/setup-rust.sh --target "$(uname -m)-unknown-linux-musl"
+            bash pill/scripts/ci/setup-musl.sh
+          else
+            bash pill/scripts/ci/setup-rust.sh
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
+          # pill-vm-net's Go, where the runner has none (the container).
+          if [ "$RUNNER_OS" = Linux ]; then bash pill/scripts/ci/setup-go.sh; fi
+      - name: Build and pack
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          OS: ${{ matrix.os }}
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+          # Antigravity's public installed-app OAuth client secret, built
+          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
+          # repository's files so secret scanning never stops a push.
+          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          # Pill's own Telegram app, built into pill-node.
+          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+        run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.key }}
+          path: ${{ runner.temp }}/out/dist/*
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.key }}
+          path: ${{ runner.temp }}/out/bin
+          if-no-files-found: error
+          retention-days: 35
+
+  reproduce:
+    name: Rebuild ${{ matrix.key }} and compare
+    needs: [prepare, app, build]
+    # Linux x86_64 on boat-large while the repository is private (see the
+    # header).
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    # GitHub's hosted runners' 6 h, every leg.
+    timeout-minutes: 360
+    # An empty `container` runs the leg on the runner itself.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux rebuilds the web app too, from scratch: its tarball then
+          # proves the app's bytes as well. macOS reuses the app job's.
+          # linux-x86_64: build's image, on a runner of its own.
+          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, own_app: true, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
+          - { key: linux-aarch64, os: linux, runner: ubuntu-22.04-arm, own_app: true, container: "" }
+          - { key: macos, os: macos, runner: macos-15, own_app: false, container: "" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The container's base packages
+        if: matrix.container != ''
+        run: |
+          bash -euo pipefail -c "$CONTAINER_BASE"
+          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rebuild/source
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.own_app
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: The web app, rebuilt
+        if: matrix.own_app
+        working-directory: rebuild/source
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/client/app run build
+          mkdir -p "$RUNNER_TEMP/app-dist"
+          cp -R pill/client/app/dist/. "$RUNNER_TEMP/app-dist/"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !matrix.own_app }}
+        with:
+          name: app-dist
+          path: ${{ runner.temp }}/app-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.key }}
+          path: ${{ runner.temp }}/first
+      - name: Tools, in a Cargo and rustup home of their own
+        run: |
+          set -euo pipefail
+          # Another checkout path, Cargo home and rustup home than the first
+          # build: the bytes must depend on none of them.
+          export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
+          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # build's static musl target and pinned Zig (setup-musl.sh), the
+            # Zig in a folder of its own too: its /musl map is proven.
+            export PILL_MUSL_CACHE_DIR="$RUNNER_TEMP/musl-rebuild"
+            echo "PILL_MUSL_CACHE_DIR=$PILL_MUSL_CACHE_DIR" >>"$GITHUB_ENV"
+            "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$(uname -m)-unknown-linux-musl"
+            bash rebuild/source/pill/scripts/ci/setup-musl.sh
+          else
+            "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then brew install gnu-tar; fi
+          # pill-vm-net's Go, where the runner has none (the container).
+          if [ "$RUNNER_OS" = Linux ]; then bash rebuild/source/pill/scripts/ci/setup-go.sh; fi
+      - name: Rebuild
+        working-directory: rebuild/source
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          OS: ${{ matrix.os }}
+          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
+          # Antigravity's public installed-app OAuth client secret, built
+          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
+          # repository's files so secret scanning never stops a push.
+          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          # Pill's own Telegram app, built into pill-node.
+          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+        run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+      - name: Byte for byte
+        run: |
+          set -euo pipefail
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          (cd "$RUNNER_TEMP/first" && sum * | LC_ALL=C sort -k2) >"$RUNNER_TEMP/first.sums"
+          (cd "$RUNNER_TEMP/second/dist" && sum * | LC_ALL=C sort -k2) >"$RUNNER_TEMP/second.sums"
+          cat "$RUNNER_TEMP/first.sums"
+          if ! diff -u "$RUNNER_TEMP/first.sums" "$RUNNER_TEMP/second.sums"; then
+            echo "::error::the rebuild differs from the first build (the rebuilt tarballs are uploaded as repro-${{ matrix.key }}; compare with diffoscope)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: repro-${{ matrix.key }}
+          path: ${{ runner.temp }}/second/dist/*
+          retention-days: 7
+
+  # The macOS CLI tarballs, signed for release: only what reproduce has just
+  # matched byte for byte, so the ad hoc build stays the reproducible one and
+  # nothing but Apple's signatures and ticket is added to it. Never in a dry
+  # run, whose sums takes build's own tarballs.
+  sign-macos-tarballs:
+    name: Sign and notarize macOS tarballs
+    needs: [prepare, build, reproduce]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: macos-15
+    # A stuck notarization queue must not hold a runner for hours.
+    timeout-minutes: 120
+    # The same secrets as desktop's macOS leg, given to the signing step
+    # only; no compiler or build script runs in this job.
+    environment: apple-signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/unsigned
+      - name: GNU tar
+        run: brew install gnu-tar
+      - name: Sign, notarize and repack macOS tarballs
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          # As desktop's signing step has them.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # The .p12, the keychain and the .p8 are the runner user's alone
+          # from their first byte; umask goes back to 022 once they exist.
+          umask 077
+          # A release's programs are signed and notarized, or there is no
+          # release. Nothing secret is printed.
+          [ -n "$APPLE_CERTIFICATE" ] || { echo "::error::APPLE_CERTIFICATE is not set in the apple-signing environment: a release's macOS programs are signed"; exit 1; }
+          [ -n "$APPLE_CERTIFICATE_PASSWORD" ] || { echo "::error::APPLE_CERTIFICATE_PASSWORD is not set in the apple-signing environment"; exit 1; }
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || { echo "::error::APPLE_SIGNING_IDENTITY is not set in the apple-signing environment"; exit 1; }
+          [ -n "$APPLE_TEAM_ID" ] || { echo "::error::APPLE_TEAM_ID is not set in the apple-signing environment: the organization's team ID, which every signed program is checked against"; exit 1; }
+          # Only the organization's Developer ID signs a release, never a
+          # person's own team.
+          personal=HVG39427R3
+          case "$APPLE_SIGNING_IDENTITY $APPLE_TEAM_ID" in
+            *"$personal"*) echo "::error::the signing identity or APPLE_TEAM_ID is a personal team's; a release is signed with Pill Technologies OÜ's Developer ID"; exit 1 ;;
+          esac
+          api=0
+          if [ -n "$APPLE_API_KEY_ID" ] || [ -n "$APPLE_API_ISSUER_ID" ] || [ -n "$APPLE_API_KEY_P8" ]; then
+            [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER_ID" ] && [ -n "$APPLE_API_KEY_P8" ] \
+              || { echo "::error::an App Store Connect API key needs all of APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and APPLE_API_KEY_P8"; exit 1; }
+            api=1
+          elif [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ]; then
+            echo "::error::no notarization credentials: set APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and APPLE_API_KEY_P8 (preferred), or APPLE_ID and APPLE_PASSWORD"
+            exit 1
+          fi
+
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p8="$RUNNER_TEMP/notary/AuthKey.p8"
+          kc_pass="$(openssl rand -hex 24)"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/cert.p12"; rm -rf "$RUNNER_TEMP/notary"' EXIT
+          # Cancelled or timed out, the runner sends INT, then TERM, then KILL,
+          # seconds apart. INT is trapped so that bash exits on it, cleaning
+          # up. TERM is left alone on purpose: untrapped it ends bash at once,
+          # cleaning up too, where a trap would wait for the program running
+          # (notarization takes minutes) and KILL would come first, with the
+          # keychain and the .p8 still on the disk.
+          trap 'exit 130' INT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pass" "$keychain"
+          # Unlocked for as long as this job may run: each arch is signed after
+          # the one before it is notarized, up to half an hour each.
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Imported: no program started from here inherits the certificate.
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
+          # Searched first, before those already there: one a line, quoted.
+          keychains=("$keychain")
+          listed="$(security list-keychains -d user)"
+          while IFS= read -r kc; do
+            kc="${kc#*\"}"; kc="${kc%\"*}"
+            [ -z "$kc" ] || keychains+=("$kc")
+          done <<<"$listed"
+          security list-keychains -d user -s "${keychains[@]}"
+          # The certificate imported is a Developer ID Application one, and
+          # not a personal team's.
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          grep -q 'Developer ID Application' <<<"$identities" || { echo "::error::APPLE_CERTIFICATE holds no Developer ID Application identity"; exit 1; }
+          if grep -q "$personal" <<<"$identities"; then echo "::error::APPLE_CERTIFICATE is a personal team's"; exit 1; fi
+
+          password=""
+          if [ "$api" = 1 ]; then
+            mkdir -p "$RUNNER_TEMP/notary" && chmod 700 "$RUNNER_TEMP/notary"
+            printf '%s' "$APPLE_API_KEY_P8" | base64 --decode >"$p8"
+            chmod 600 "$p8"
+            notary=(--notary-key "$p8" --notary-key-id "$APPLE_API_KEY_ID" --notary-issuer "$APPLE_API_ISSUER_ID")
+          else
+            password="$APPLE_PASSWORD"
+            notary=(--notary-apple-id "$APPLE_ID")
+          fi
+          # Held in the file or the (unexported) variable from here on. The
+          # script is given the password alone, and takes it out of its own
+          # environment before it starts anything.
+          unset APPLE_API_KEY_P8 APPLE_PASSWORD
+          # Back to 022: what is packed must be world-readable (0644/0755).
+          umask 022
+          APPLE_PASSWORD="$password" PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" \
+            bash pill/scripts/sign-macos-tarballs.sh --in "$RUNNER_TEMP/unsigned" --out "$RUNNER_TEMP/signed" \
+              --version "$VERSION" --team-id "$APPLE_TEAM_ID" "${notary[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-macos-tarballs
+          path: ${{ runner.temp }}/signed/*
+          if-no-files-found: error
+          retention-days: 35
+
+  desktop:
+    name: Desktop ${{ matrix.key }}
+    # reproduce hands this job nothing: waiting for it puts the macOS leg's
+    # approval beside sign-macos-tarballs', and the app is signed only around
+    # programs of a build that was reproduced.
+    needs: [prepare, app, build, reproduce]
+    # Linux x86_64 on boat-large while the repository is private (see the
+    # header).
+    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' && github.event.repository.private) && 'boat-large' || matrix.runner }}
+    # An empty `container` runs the leg on the runner itself.
+    container: ${{ matrix.container }}
+    # A stuck notarization queue must not hold a runner for hours.
+    timeout-minutes: 120
+    # The Apple signing secrets live in the `apple-signing` environment
+    # (required reviewers, tags only), reached by a tag build's macOS leg and
+    # sign-macos-tarballs alone. They are given to the signing step only,
+    # after every build script and compiler has run.
+    environment: ${{ matrix.key == 'macos' && needs.prepare.outputs.dry_run != 'true' && 'apple-signing' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: macos, bins: macos, runner: macos-15, target: universal-apple-darwin, arch: universal, container: "" }
+          # build's image (glibc 2.35), on ubuntu-24.04 (boat-large while
+          # private).
+          - { key: linux-x86_64, bins: linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: x86_64, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
+          - { key: linux-aarch64, bins: linux-aarch64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The container's base packages
+        if: matrix.container != ''
+        run: |
+          bash -euo pipefail -c "$CONTAINER_BASE"
+          echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin-${{ matrix.bins }}
+          path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-dist
+          path: ${{ runner.temp }}/app-dist
+      - name: Tools
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS)
+              bash pill/scripts/ci/setup-rust.sh --target aarch64-apple-darwin --target x86_64-apple-darwin
+              brew install gnu-tar
+              ;;
+            Linux)
+              bash pill/scripts/ci/setup-rust.sh
+              # WebKitGTK 4.1 and its kin for the app; patchelf, file and
+              # xdg-utils for the AppImage (linuxdeploy); rpm to inspect the
+              # .rpm Tauri writes itself. The same on x86_64 and arm64; as
+              # root in the container, through sudo on a runner.
+              bash pill/scripts/ci/apt-install.sh libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev \
+                build-essential pkg-config patchelf file xdg-utils rpm rpm2cpio cpio
+              ;;
+          esac
+      # A step of its own: the one above hands the toolchain's PATH and homes
+      # on to the steps after it.
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+      - name: Every entitlements plist signs (macOS)
+        if: runner.os == 'macOS'
+        # Ad hoc, with the hardened runtime: codesign's XML parser is the one
+        # a signed release meets (a comment holding `--` passes plutil and
+        # fails here), so a dry run catches what only a tag build would.
+        run: bash pill/scripts/check-macos-entitlements.sh --require
+      - name: Cua Driver's sync script under macOS's bash 3.2
+        if: runner.os == 'macOS'
+        # /bin/bash is 3.2 on every Mac and parses some things otherwise
+        # than bash 5 (a case inside $(...) wrote a corrupt pin, exit 0):
+        # the offline tests run the script under this same bash ("$BASH").
+        run: /bin/bash pill/scripts/tests/sync-cua-driver.sh
+      - name: The macOS tarballs' signing script under macOS's bash 3.2
+        if: runner.os == 'macOS'
+        run: /bin/bash pill/scripts/tests/sign-macos-tarballs.sh
+      - name: Sidecars
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p pill/desktop/binaries
+          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
+            src="$RUNNER_TEMP/bin/$ARCH/$b"
+            if [ -f "$src" ]; then
+              cp "$src" "pill/desktop/binaries/$b-$TARGET"
+            elif [ "$DRY_RUN" = true ]; then
+              echo "::warning::$b is not built; this dry run's desktop app ships without it"
+              printf '#!/bin/sh\nexit 1\n' >"pill/desktop/binaries/$b-$TARGET"
+            else
+              echo "::error::$b is not built for $ARCH: a release's desktop app ships every sidecar"
+              exit 1
+            fi
+            chmod +x "pill/desktop/binaries/$b-$TARGET"
+          done
+          # The Isolated VM's helpers (tauri.<os>.conf.json lists them) and
+          # libkrun beside them: Frameworks on macOS, /usr/lib/pill on Linux.
+          case "$RUNNER_OS" in macOS) vm="pill-vm-krun pill-vm-darwin pill-vm-net" ;; Linux) vm="pill-vm-krun pill-vm-net" ;; esac
+          for b in $vm; do
+            src="$RUNNER_TEMP/bin/$ARCH/$b"
+            if [ -f "$src" ]; then
+              cp "$src" "pill/desktop/binaries/$b-$TARGET"
+            elif [ "$DRY_RUN" = true ]; then
+              echo "::warning::$b is not built; this dry run's desktop app ships without it"
+              printf '#!/bin/sh\nexit 1\n' >"pill/desktop/binaries/$b-$TARGET"
+            else
+              echo "::error::$b is not built for $ARCH"
+              exit 1
+            fi
+            chmod +x "pill/desktop/binaries/$b-$TARGET"
+          done
+          # Cua Driver (fetched and checked against pill/packaging/cua-driver.json
+          # by build-release.sh, in bin/<arch>/cua/), staged in pill/desktop/cua/
+          # for the bundle's files: Pill's own copy, never on PATH beside a
+          # person's own cua-driver. macOS: Contents/Helpers
+          # (tauri.macos.conf.json), never Contents/MacOS, where a program
+          # that starts AppKit is taken for the app itself. Linux:
+          # /usr/lib/pill/, beside libkrun (tauri.linux.conf.json).
+          for b in cua-driver cua-cursor-theme; do
+            src="$RUNNER_TEMP/bin/$ARCH/cua/$b"
+            dest="pill/desktop/cua/$b"
+            mkdir -p "$(dirname "$dest")"
+            if [ -f "$src" ]; then
+              cp "$src" "$dest"
+            elif [ "$DRY_RUN" = true ]; then
+              echo "::warning::$b is not staged; this dry run's desktop app ships without it"
+              printf '#!/bin/sh\nexit 1\n' >"$dest"
+            else
+              echo "::error::$b is not staged for $ARCH: a release's desktop app bundles Cua Driver"
+              exit 1
+            fi
+            chmod +x "$dest"
+          done
+          if [ -n "$vm" ]; then
+            mkdir -p pill/desktop/lib
+            if [ -d "$RUNNER_TEMP/bin/$ARCH/lib" ]; then
+              cp "$RUNNER_TEMP/bin/$ARCH/lib/"* pill/desktop/lib/
+            elif [ "$DRY_RUN" = true ]; then
+              echo "::warning::libkrun is not built; this dry run's desktop app ships an empty stand-in"
+              for f in libkrun.so.1 libkrun.1.dylib LICENSE-libkrun NOTICE-libkrun; do : >"pill/desktop/lib/$f"; done
+            else
+              echo "::error::libkrun is not built for $ARCH"
+              exit 1
+            fi
+          fi
+      - name: Resources
+        run: |
+          set -euo pipefail
+          # The web app the hub serves and the built-in plugins (without their
+          # tests): bundle.resources puts them in the app's resource folder,
+          # where the app hands them to its hub.
+          res=pill/desktop/resources
+          rm -rf "$res"
+          mkdir -p "$res/plugins"
+          [ -f "$RUNNER_TEMP/app-dist/index.html" ] || { echo "::error::the app-dist artifact has no index.html"; exit 1; }
+          cp -R "$RUNNER_TEMP/app-dist" "$res/app"
+          for plugin in sendblue linq photon whatsapp telegram; do
+            [ -f "pill/plugins/$plugin/pill-plugin.json" ] || { echo "::error::pill/plugins/$plugin has no pill-plugin.json"; exit 1; }
+            cp -R "pill/plugins/$plugin" "$res/plugins/$plugin"
+            rm -rf "$res/plugins/$plugin/tests"
+          done
+          find "$res" -type f | LC_ALL=C sort
+      - name: Build
+        working-directory: pill/desktop
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          PILL_DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        # No secret here: build scripts and proc macros run in this step.
+        run: |
+          set -euo pipefail
+          # macOS: the app alone; its disk image is made around the signed
+          # app below (pill/scripts/make-macos-dmg.sh).
+          case "$RUNNER_OS" in macOS) bundles=app ;; Linux) bundles=appimage,deb,rpm ;; esac
+          cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" -- --locked
+      - name: Inspect the macOS app
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        # Cua Driver in Contents/Helpers (executable) with its licence and
+        # notices in Contents/Resources, and nothing of it in Contents/MacOS.
+        run: bash pill/scripts/check-macos-app.sh "pill/desktop/target/$TARGET/release/bundle/macos/Pill.app"
+      - name: Inspect the Linux packages
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        # What each of the .deb, .rpm and .AppImage holds and asks for: the
+        # app, every sidecar, libkrun, the AppArmor profile and its scripts,
+        # and no libssl.
+        run: bash pill/scripts/check-linux-packages.sh "pill/desktop/target/$TARGET/release/bundle"
+      - name: Disk image (macOS, dry run)
+        if: runner.os == 'macOS' && needs.prepare.outputs.dry_run == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The same disk image a release has, around the unsigned app.
+          bundle="pill/desktop/target/$TARGET/release/bundle"
+          mkdir -p "$bundle/dmg"
+          bash pill/scripts/make-macos-dmg.sh "$bundle/macos/Pill.app" "$bundle/dmg/Pill_${VERSION}.dmg" --icon pill/desktop/icons/icon.icns
+      - name: Sign, notarize and make the disk image (macOS)
+        if: runner.os == 'macOS' && needs.prepare.outputs.dry_run != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          # Pill Technologies OÜ's Developer ID, from the apple-signing
+          # environment; nothing to do with the
+          # release keys. Notarized with an App Store Connect API key where
+          # one is set, else with an Apple ID and an app-specific password.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # The .p12, the keychain and the .p8 are the runner user's alone
+          # from their first byte; umask goes back to 022 once they exist.
+          umask 077
+          # A release's app is signed and notarized, or there is no release:
+          # never an unsigned app on a tag. Nothing secret is printed.
+          [ -n "$APPLE_CERTIFICATE" ] || { echo "::error::APPLE_CERTIFICATE is not set in the apple-signing environment: a release's macOS app is signed"; exit 1; }
+          [ -n "$APPLE_CERTIFICATE_PASSWORD" ] || { echo "::error::APPLE_CERTIFICATE_PASSWORD is not set in the apple-signing environment"; exit 1; }
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || { echo "::error::APPLE_SIGNING_IDENTITY is not set in the apple-signing environment"; exit 1; }
+          # The team the app must be signed by, whichever way it is notarized:
+          # checked against the signature below.
+          [ -n "$APPLE_TEAM_ID" ] || { echo "::error::APPLE_TEAM_ID is not set in the apple-signing environment: the organization's team ID, which the signed app is checked against"; exit 1; }
+          # Only the organization's Developer ID signs a release, never a
+          # person's own team.
+          personal=HVG39427R3
+          case "$APPLE_SIGNING_IDENTITY $APPLE_TEAM_ID" in
+            *"$personal"*) echo "::error::the signing identity or APPLE_TEAM_ID is a personal team's; a release is signed with Pill Technologies OÜ's Developer ID"; exit 1 ;;
+          esac
+          api=0
+          if [ -n "$APPLE_API_KEY_ID" ] || [ -n "$APPLE_API_ISSUER_ID" ] || [ -n "$APPLE_API_KEY_P8" ]; then
+            [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER_ID" ] && [ -n "$APPLE_API_KEY_P8" ] \
+              || { echo "::error::an App Store Connect API key needs all of APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and APPLE_API_KEY_P8"; exit 1; }
+            api=1
+          elif [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ]; then
+            echo "::error::no notarization credentials: set APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and APPLE_API_KEY_P8 (preferred), or APPLE_ID and APPLE_PASSWORD"
+            exit 1
+          fi
+
+          bundle="pill/desktop/target/$TARGET/release/bundle"
+          app="$bundle/macos/Pill.app"
+          dmg="$bundle/dmg/Pill_${VERSION}.dmg"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p8="$RUNNER_TEMP/notary/AuthKey.p8"
+          kc_pass="$(openssl rand -hex 24)"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/cert.p12"; rm -rf "$RUNNER_TEMP/notary"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Imported: no program started from here inherits the certificate.
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The certificate imported is a Developer ID Application one, and
+          # not a personal team's.
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          grep -q 'Developer ID Application' <<<"$identities" || { echo "::error::APPLE_CERTIFICATE holds no Developer ID Application identity"; exit 1; }
+          if grep -q "$personal" <<<"$identities"; then echo "::error::APPLE_CERTIFICATE is a personal team's"; exit 1; fi
+
+          if [ "$api" = 1 ]; then
+            mkdir -p "$RUNNER_TEMP/notary" && chmod 700 "$RUNNER_TEMP/notary"
+            printf '%s' "$APPLE_API_KEY_P8" | base64 --decode >"$p8"
+            chmod 600 "$p8"
+            notary=(--key "$p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+          else
+            notary=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          fi
+          # Held in the (unexported) array or the file from here on, never in
+          # the environment of codesign, hdiutil, osascript or python.
+          unset APPLE_API_KEY_P8 APPLE_PASSWORD
+          # Back to 022: codesign, stapler and make-macos-dmg.sh write the
+          # app and the disk image, which must be world-readable (0644/0755)
+          # for every user of a Mac it is installed on.
+          umask 022
+          # Submitted and waited for; anything but Accepted fails the step,
+          # with Apple's log of why.
+          notarize() {
+            local result id status
+            result="$(xcrun notarytool submit "$1" "${notary[@]}" --wait --timeout 30m --output-format json)" || true
+            id="$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("id",""))' <<<"$result" 2>/dev/null || true)"
+            status="$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("status",""))' <<<"$result" 2>/dev/null || true)"
+            echo "notarization of $(basename "$1"): ${status:-no answer} (${id:-no id})"
+            if [ "$status" != Accepted ]; then
+              [ -z "$id" ] || xcrun notarytool log "$id" "${notary[@]}" || true
+              echo "::error::$(basename "$1") was not notarized: ${status:-no answer}"
+              return 1
+            fi
+          }
+          sign() { codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$@"; }
+
+          # The sidecars (as dev.pill.<name>, so a privacy grant such as
+          # pill-node's Full Disk Access outlives an update) and every other
+          # program inside, then the app around them. The VM helpers keep
+          # their entitlements (a plain re-sign drops them): hypervisor for
+          # libkrun's, virtualization for VZ's. libkrun is signed by the same
+          # team, which the hardened runtime requires. Cua Driver
+          # (Contents/Helpers) is re-signed as Pill's with the entitlements
+          # upstream gives it (Apple Events, screen capture), and must be
+          # there: macos-sign.sh --cua-in fails without it.
+          find "$app/Contents" -type f -perm -u+x ! -path "*/Contents/MacOS/Pill" ! -name pill-vm-krun ! -name pill-vm-darwin -print0 | while IFS= read -r -d '' f; do
+            case "$(basename "$f")" in
+              pill-*) PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" PILL_MACOS_SIGN_TIMESTAMP=1 bash pill/scripts/macos-sign.sh "$f" ;;
+              cua-driver | cua-cursor-theme) ;; # below, with their entitlements
+              *) sign "$f" ;;
+            esac
+          done
+          PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" PILL_MACOS_SIGN_TIMESTAMP=1 bash pill/scripts/macos-sign.sh --cua-in "$app"
+          [ ! -f "$app/Contents/Frameworks/libkrun.1.dylib" ] || sign "$app/Contents/Frameworks/libkrun.1.dylib"
+          [ ! -f "$app/Contents/MacOS/pill-vm-krun" ] || sign --identifier dev.pill.vm-krun --entitlements pill/crates/node/vm/krun/pill-vm-krun.entitlements "$app/Contents/MacOS/pill-vm-krun"
+          [ ! -f "$app/Contents/MacOS/pill-vm-darwin" ] || sign --identifier dev.pill.vm-darwin --entitlements pill/crates/node/vm/darwin/pill-vm-darwin.entitlements "$app/Contents/MacOS/pill-vm-darwin"
+          # The app itself: the microphone, for dictation. The hardened runtime
+          # refuses it, never asking, to an app signed without the entitlement.
+          sign --entitlements pill/desktop/Pill.entitlements "$app"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          entitled="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
+          grep -qF "<key>com.apple.security.device.audio-input</key>" <<<"$entitled" || { echo "::error::Pill.app is signed without com.apple.security.device.audio-input: macOS would refuse it the microphone"; exit 1; }
+          # Signed by the team that notarizes, and never a personal one.
+          team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          [ -n "$team" ] && [ "$team" != "$personal" ] || { echo "::error::Pill.app is not signed by the organization's team"; exit 1; }
+          [ "$team" = "$APPLE_TEAM_ID" ] || { echo "::error::Pill.app is signed by another team than APPLE_TEAM_ID"; exit 1; }
+
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Pill.zip"
+          notarize "$RUNNER_TEMP/Pill.zip"
+          rm -f "$RUNNER_TEMP/Pill.zip"
+          xcrun stapler staple "$app"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          spctl --assess --type exec --verbose=4 "$app"
+          xcrun stapler validate "$app"
+          bash pill/scripts/check-macos-app.sh "$app"
+          # Every file in the app can be read by every user of the Mac.
+          unreadable="$(find "$app" ! -perm -o+r -print)"
+          if [ -n "$unreadable" ]; then
+            echo "::error::these files in Pill.app are not world-readable:"
+            printf '%s\n' "$unreadable"
+            exit 1
+          fi
+
+          # The disk image, made around the stapled app, then signed,
+          # notarized and stapled in its turn.
+          rm -rf "$bundle/dmg" && mkdir -p "$bundle/dmg"
+          bash pill/scripts/make-macos-dmg.sh "$app" "$dmg" --icon pill/desktop/icons/icon.icns
+          sign "$dmg"
+          notarize "$dmg"
+          xcrun stapler staple "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+          xcrun stapler validate "$dmg"
+      - name: Pack
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          tar=tar; [ "$RUNNER_OS" = macOS ] && tar=gtar
+          bundle="pill/desktop/target/$TARGET/release/bundle"
+          out="$RUNNER_TEMP/desktop"; mkdir -p "$out"
+          pack() { # <dir> <entry> <tarball>: the shell update the app stages for itself
+            "$tar" --sort=name --format=pax --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+              --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime -C "$1" -cf - "$2" | gzip -n -9 >"$3"
+          }
+          case "$RUNNER_OS" in
+            macOS)
+              pack "$bundle/macos" Pill.app "$out/pill-desktop-v$VERSION-macos-$ARCH.tar.gz"
+              cp "$bundle"/dmg/*.dmg "$out/Pill-v$VERSION-macos-$ARCH.dmg"
+              ;;
+            Linux)
+              mkdir -p "$RUNNER_TEMP/appimage"
+              cp "$bundle"/appimage/*.AppImage "$RUNNER_TEMP/appimage/Pill.AppImage"
+              pack "$RUNNER_TEMP/appimage" Pill.AppImage "$out/pill-desktop-v$VERSION-linux-$ARCH.tar.gz"
+              cp "$bundle"/appimage/*.AppImage "$out/Pill-v$VERSION-linux-$ARCH.AppImage"
+              cp "$bundle"/deb/*.deb "$out/Pill-v$VERSION-linux-$ARCH.deb"
+              cp "$bundle"/rpm/*.rpm "$out/Pill-v$VERSION-linux-$ARCH.rpm"
+              ;;
+          esac
+          ls -la "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.key }}
+          path: ${{ runner.temp }}/desktop/*
+          if-no-files-found: error
+          retention-days: 35
+
+  vm-image:
+    name: Guest images
+    needs: prepare
+    uses: ./.github/workflows/vm-image.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source_date_epoch: ${{ needs.prepare.outputs.source_date_epoch }}
+
+  # The gate: live-state upgrade, migration and rollback, on the commit
+  # being released. `sums` needs it, so `attest` and `draft-release` do too.
+  upgrade-rollback:
+    name: Live-state upgrade and rollback
+    needs: prepare
+    uses: ./.github/workflows/upgrade-rollback.yml
+
+  # The live harness smoke gate (harness-smoke.yml, pinned): every built-in
+  # harness at its pin driven live on the commit being released. `sums`
+  # needs it, so `attest` and `draft-release` do too.
+  harness-smoke:
+    name: Live harness smoke
+    needs: prepare
+    uses: ./.github/workflows/harness-smoke.yml
+    with:
+      mode: pinned
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
+  sums:
+    name: SHA256SUMS
+    needs: [prepare, build, reproduce, sign-macos-tarballs, desktop, vm-image, upgrade-rollback, harness-smoke]
+    # Every one must pass. A dry run signs no tarballs, and its skipped
+    # sign-macos-tarballs would skip this job too without a condition of its
+    # own: skipped is taken there, and on a tag only success is.
+    if: >-
+      ${{ !cancelled()
+      && needs.prepare.result == 'success'
+      && needs.build.result == 'success'
+      && needs.reproduce.result == 'success'
+      && needs.desktop.result == 'success'
+      && needs.vm-image.result == 'success'
+      && needs.upgrade-rollback.result == 'success'
+      && needs.harness-smoke.result == 'success'
+      && (needs.sign-macos-tarballs.result == 'success'
+      || (needs.prepare.outputs.dry_run == 'true' && needs.sign-macos-tarballs.result == 'skipped')) }}
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-linux-*
+          path: dist
+          merge-multiple: true
+      # The macOS tarballs, from one place alone: a tag's are the signed ones,
+      # never build's (dist-macos), which hold the same names.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.dry_run == 'true'
+        with:
+          name: dist-macos
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare.outputs.dry_run != 'true'
+        with:
+          name: signed-macos-tarballs
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+      # The Isolated VM's guest images and their source manifests.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vmimage-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pill-release
+          path: ${{ runner.temp }}/tools
+      - name: Sums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          for arch in aarch64 x86_64 universal; do
+            [ -f "dist/pill-v$VERSION-macos-$arch.tar.gz" ] || { echo "::error::no pill-v$VERSION-macos-$arch.tar.gz to release"; exit 1; }
+          done
+          # What the signed ones hashed to before they were signed: a dry
+          # run's are not signed.
+          [ "$DRY_RUN" = true ] || [ -f "dist/pill-v$VERSION-macos-unsigned.sha256" ] || { echo "::error::no pill-v$VERSION-macos-unsigned.sha256 to release"; exit 1; }
+          chmod +x "$RUNNER_TEMP/tools/pill-release"
+          "$RUNNER_TEMP/tools/pill-release" sums --dist dist
+          cat dist/SHA256SUMS
+          {
+            echo "### Artifacts"; echo; echo '```'; cat dist/SHA256SUMS; echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 30
+
+  attest:
+    name: SLSA provenance
+    needs: [prepare, sums]
+    if: needs.prepare.outputs.dry_run != 'true'
+    # Once the repository is public, on a GitHub-hosted runner, so the
+    # provenance names a hosted runner: `gh attestation verify
+    # --deny-self-hosted-runners` passes. While it is private, on Boat CI
+    # (boat-small): that provenance names a self-hosted runner, which `gh
+    # attestation verify` accepts unless given --deny-self-hosted-runners.
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*"
+
+  # A release started by hand has no tag to keep its commit reachable by any
+  # ref but main: see the header. Nothing of the commit's is run here.
+  hold-commit:
+    name: Hold the commit
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          sparse-checkout: pill/changelog
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+      - name: A branch at the commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          # Forced: an earlier run of this version may have left its own.
+          git push --force origin "$COMMIT_SHA:refs/heads/release-hold/$TAG" \
+            || { echo "::error::could not hold $COMMIT_SHA: if a workflow file has changed on the default branch since, start the release again from its head"; exit 1; }
+
+  draft-release:
+    name: Draft release
+    needs: [prepare, hold-commit, attest]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pill-release
+          path: ${{ runner.temp }}/tools
+      # The release notes come from the released commit's
+      # pill/changelog/stable.json alone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          path: src
+          sparse-checkout: pill/changelog
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+      - name: The tag of a release started by hand
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$COMMIT_SHA" ] || { echo "::error::the checkout is not of $COMMIT_SHA"; exit 1; }
+          gh auth setup-git
+          # What origin has at the tag: nothing, or this commit and no tag
+          # object (a signed tag is a tag push's to release).
+          refs="$(git ls-remote --tags origin)" || { echo "::error::could not ask origin whether $TAG exists"; exit 1; }
+          at="$(awk -v ref="refs/tags/$TAG" '$2 == ref { print $1 }' <<<"$refs")"
+          peeled="$(awk -v ref="refs/tags/$TAG^{}" '$2 == ref { print $1 }' <<<"$refs")"
+          [ -z "$peeled" ] || { echo "::error::$TAG exists already and is an annotated tag: a release started by hand makes its own"; exit 1; }
+          [ -z "$at" ] || [ "$at" = "$COMMIT_SHA" ] || { echo "::error::$TAG is already $at, not $COMMIT_SHA"; exit 1; }
+          if [ -z "$at" ]; then
+            # Never forced: one made since by anyone else stands, and this fails.
+            git push origin "$COMMIT_SHA:refs/tags/$TAG" || { echo "::error::could not tag $COMMIT_SHA as $TAG"; exit 1; }
+          fi
+          # The tag holds the commit now.
+          git push origin --delete "refs/heads/release-hold/$TAG" || echo "::warning::the branch release-hold/$TAG is left over: delete it"
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/tools/pill-release"
+          [ "$COMMIT_SHA" = "$GITHUB_SHA" ] || { echo "::error::prepare checked $COMMIT_SHA, this run is of $GITHUB_SHA"; exit 1; }
+          banner="Built by .github/workflows/release.yml from $GITHUB_SHA. Not yet signed: a maintainer verifies the attestations and signs the manifest on a YubiKey (pill-release sign $TAG, or pill-release-sign in a browser), then publishes."
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          # A release only (this job skips dry runs): prepare has checked
+          # the version's entry already. The draft's banner first, then the
+          # body publish writes too: the Download & Install block (the
+          # installers in dist/SHA256SUMS) and the What's New. Publish
+          # replaces the whole body, banner and all.
+          "$RUNNER_TEMP/tools/pill-release" github-notes "$TAG" --dist dist --repo "$GITHUB_REPOSITORY" --whats-new src/pill/changelog/stable.json >"$RUNNER_TEMP/body.md" \
+            || { echo "::error::pill-release github-notes failed for $TAG"; exit 1; }
+          { printf '> %s\n\n---\n\n' "$banner"; cat "$RUNNER_TEMP/body.md"; } >"$notes_file"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Pill $VERSION" --notes-file "$notes_file" dist/*

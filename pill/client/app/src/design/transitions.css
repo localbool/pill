@@ -1,0 +1,104 @@
+/* Wave N9b, spatial transitions (shell/spatialTransition.ts): the layers a move draws for its moment, and nothing
+   else. Every move itself is a Web Animation of `transform`, `opacity` or `clip-path` alone (on the GPU), dropped at
+   its end: these rules never set a transform, a `will-change` or a clip on anything left standing. Tokens only; the
+   layers never take a touch and are never read (`aria-hidden`). */
+
+.bd .app.r27.phn{
+  /* How dark the room under the sheet gets, and the lift at the sheet's leading edge. Light: a soft shade. Dark: ink on
+     ink cannot be seen darker, so the room goes to black and the edge catches the light, as a sheet's top edge does
+     (`--_sheet-edge`). Read by the swipe back too (swipe-back.css): a tap and a finger look the same. */
+  --_tx-room:rgb(0 0 0 / 0.5);
+  --_tx-side:-1px;
+  --_tx-lift:var(--_tx-side) 0 0 color-mix(in srgb,var(--u-text) 12%,transparent),0 0 40px rgb(0 0 0 / 0.6);
+}
+.bd .app.r27.phn[data-mode=paper]{
+  --_tx-room:rgb(18 19 17 / 0.12);
+  --_tx-lift:0 0 2px rgb(18 19 17 / 0.12),0 0 32px rgb(18 19 17 / 0.14);
+}
+.bd .app.r27.phn:is([dir=rtl],[dir=rtl] *){--_tx-side:1px}
+/* The dimmed room: under a pane pushed in (over the room it slides across), or over the screen a pop goes back to (as
+   the screen left slides off it). Transparent until its animation dims it. */
+.u-tx-scrim{
+  position:fixed;
+  inset:0;
+  margin:0;
+  background:var(--_tx-room);
+  opacity:0;
+  pointer-events:none;
+  contain:strict;
+}
+
+/* A silhouette of what was there: the screen a pop leaves sliding off the trailing edge, or a closing file shrinking
+   back onto what it was opened from. The ground and the lift of a pane in front, nothing of its own inside. */
+.u-tx-ghost{
+  position:fixed;
+  z-index:2;
+  margin:0;
+  background:var(--u-ground,var(--ground));
+  box-shadow:var(--u-shadow-pop);
+  pointer-events:none;
+  contain:strict;
+}
+/* A file's silhouette closes over everything it was drawn over (the Overlay's own height), the thread under it
+   included, and goes with its animation. */
+.u-tx-ghost.u-tx-file{z-index:61;border-radius:0}
+
+/* A phone's pop: the screen left slides out over all it goes back to, a dock (`.u-dock`, z 4) only that one has
+   included, its dimmed room under it and over that dock too. A push's room stays under the pane coming in (no z of its
+   own). */
+.u-tx-scrim.u-tx-pop{z-index:5}
+.u-tx-ghost.u-tx-pane{z-index:6}
+/* The dock both screens have stands still over the sheet. */
+.u-tx-scrim.u-tx-low{z-index:2}
+.u-tx-ghost.u-tx-low{z-index:3}
+/* The sheet in front, the size of the window whatever the screen on it leaves clear (a status bar, a cutout, the dock's
+   room): a popped screen's, and the plate under a pane pushed in. */
+.u-tx-ghost.u-tx-pane{inset:0;background:none;box-shadow:none;contain:layout size style}
+.u-tx-plate,.u-tx-ghost.u-tx-pane>.u-tx-frame{background:var(--ground);box-shadow:var(--_tx-lift)}
+.u-tx-plate{position:fixed;inset:0;z-index:1;margin:0;pointer-events:none}
+/* A still picture of the frame (kit/motion.ts `frameStill`): in its layer, laid out as the frame was. */
+.u-tx-still{position:fixed;inset:0;z-index:0;pointer-events:none;contain:strict}
+.bd .app.r27.phn .u-tx-frame{position:absolute;inset:0;box-sizing:border-box;width:auto;height:auto}
+.u-tx-frame *{animation:none !important;transition:none !important}
+
+/* The pane pushed in rides on its plate, which has the lift, on a ground of its own that hides what is under it. */
+.bd .app.r27.phn>[data-tx-in]{z-index:2;background:var(--ground)}
+
+/* The phone's list a push leaves (`data-tx-peek=side`, spatialTransition.ts `holdList`) stays drawn under the pane and its
+   dimmed room until the pane covers it (app.css's rule that hides it leaves it be, so each part keeps the layout it has),
+   in the box it stood in, out of the grid: the screen coming in is laid out as if alone. It takes no touch. Its head
+   keeps the dock's look (Search is the dock's), though the dock is gone. */
+.bd .app.r27.phn:not(.side)[data-tx-peek=side]>:is(.sh,.rail,.col){
+  position:fixed;
+  z-index:0;
+  top:var(--tx-t);
+  left:var(--tx-l);
+  box-sizing:border-box;
+  width:var(--tx-w);
+  height:var(--tx-h);
+  margin:0;
+  pointer-events:none;
+}
+.bd .app.r27.phn[data-tx-peek=side]>.sh>.tn{display:none}
+/* The dock as it stood over that list, where the screen pushed in has none (a thread): a still copy, under the pane. */
+.u-tx-dock{position:fixed;inset:0;z-index:0;pointer-events:none;contain:strict}
+
+/* A right-to-left page: the pane comes in from the left and the sheet leaves by it (spatialTransition.ts reads the
+   direction and mirrors each move); its edge's light is on the other side (`--_tx-side`). */
+
+/* Less motion: nothing moves (spatialTransition.ts plays none), and should a layer be left, it is never seen. */
+@media (prefers-reduced-motion:reduce){
+  .u-tx-scrim,.u-tx-ghost,.u-tx-plate,.u-tx-still,.u-tx-dock{display:none}
+}
+
+/* The frame's own corners are the window's: a radius shows as a nick at each while a screen slides. */
+.bd .app.r27.phn{border-radius:0}
+
+/* The row under a finger (`data-press`, shell/pressTint.ts), and the row a Back came from (`data-tx-left`): one tint, the
+   open thread's own (`aria-current`). It is there at once and fades as any highlight does (motion.css's 140ms). A tap
+   leaves its hover behind on a touch screen: never a tint of its own there. */
+@media (hover:none){
+  .bd .app.r27 .col .row:hover:not([aria-current],[data-press],[data-tx-left]){background:none}
+}
+.bd .app.r27.phn .col .row:is([data-press],[data-tx-left]){background:var(--control-g)}
+:root:not([data-u-still]) .bd .app.r27.phn .col .row:is([data-press],[data-tx-left]){transition-duration:0s}

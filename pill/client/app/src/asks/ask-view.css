@@ -1,0 +1,449 @@
+/* One ask on its own screen (AskView.tsx): one readable column, the parts set apart by space, the option chosen
+   marked in place. Built from the app's tokens and the ask's own classes (board9c, asks-fixes); nothing new in colour. */
+
+/* The screen alone (`.main`): the Assistant's setting rows are an `.akv` too (assistant.css), and took this gap and foot. */
+.bd .akv:where(.main){gap:16px;padding-bottom:48px}
+.bd .akv-nav{display:flex;align-items:center;min-height:32px}
+.bd .akv-nav .akv-bk{margin-left:-2px;color:var(--u-text-2);min-width:0;max-width:min(320px,50%)}
+/* Back names where it lands (a thread's title can be long): one line, cut with an ellipsis. */
+.bd .akv-nav .akv-bkw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .akv-nav .akv-bk:hover{color:var(--u-text)}
+.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:6px}
+
+/* The ask's gap, one number: the phone's foot spacer gives it back (asks-focus.css, `--_akv-gap`). */
+.bd .akv-a{--_akv-gap:24px;display:grid;gap:var(--_akv-gap);min-width:0}
+.bd .akv-h{display:grid;gap:8px;min-width:0}
+.bd .akv-t{justify-self:start;max-width:100%;margin:0;text-wrap:balance;overflow-wrap:anywhere}
+.bd .akv-m{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0;min-height:32px}
+.bd .akv-m>.akv-gap{flex:1 1 0;min-width:0}
+/* A narrow column (a tablet's, a phone's): who asked on a line of its own, and Discuss, Open thread and More together on
+   the line under it, from its start: never one of them left at the far end while the next wraps. */
+.bd .akv-h{container-type:inline-size}
+@container (max-width:720px){.bd .akv-m>.akv-from{flex-basis:100%}.bd .akv-m>.akv-gap{display:none}}
+/* Wide, on a desktop and an iPad: the origin wraps in its own room and Discuss, Open thread and More keep the row's end
+   whatever its length. A long one ("Hive in <thread>, about <task>") pushed Open thread and More to a line of their own. */
+@container (min-width:720.02px){
+  .bd .akv-m{flex-wrap:nowrap;align-items:flex-start}
+  .bd .akv-m>:not(.akv-from,.akv-gap){flex:none}
+  .bd .akv-m>.akv-from{flex:1 1 auto;padding-block:6px}
+  /* What stands before the origin keeps to that line: a closed ask's badge (24px), a category word, a request's project
+     (20px). */
+  .bd .akv-m>.akv-st{margin-block:4px}
+  .bd .akv-m>:is(.ntc,.akp){margin-block:6px}
+  /* Under a finger the controls are 44px (asks-focus.css): the origin's first line and what stands before it stay on
+     their middle. */
+  @media (any-hover:none),(pointer:coarse){
+    .bd .akv-m>.akv-from{padding-block:12px}
+    .bd .akv-m>.akv-st{margin-block:10px}
+    .bd .akv-m>:is(.ntc,.akp){margin-block:12px}
+  }
+  .bd .akv-m>.akv-gap{display:none}
+  /* A View's origin is one line, never wrapped (views.css): it stays centred on the controls' row, its reach for a
+     finger (15px over and under, below) given back in margin, as before. */
+  .bd .akv-m>.akv-from.ask-from-view{align-self:center}
+}
+/* Its origin's links reach 15 or 29px past their words for a finger (ask-origin.css): the head's own controls (Discuss,
+   Open thread, More, Show changes) stand over that reach, so a tap on one is always its own. */
+.bd .akv-h :is(a,button,summary):not(.ask-from-l){position:relative;z-index:1}
+/* A View's origin here is one line cut short with an ellipsis, in the row beside Discuss and More (views.css), and
+   what it clips it clips for a tap too: its box grows 15px over and under the line, as its links do (ask-origin.css),
+   and gives it all back in margin, so its links keep their reach and the line stays centred in its row. */
+.phn .akv-m>.akv-from.ask-from-view:has(.ask-from-l){padding-block:15px;margin-block:-15px}
+@media (pointer:coarse){.bd .akv-m>.akv-from.ask-from-view:has(.ask-from-l){padding-block:15px;margin-block:-15px}}
+/* It keeps that row on a desktop's column: here, not by sheet order against the narrow column's own line for who asked
+   (flex-basis 100% above, as specific as views.css's rule). */
+.bd .akv-m>.akv-from.ask-from-view{flex-basis:0}
+/* A column of 560px or less (a phone's, about 358 at 390; a tablet's beside the sidebar, 477 at 834) has no room for it
+   there: squeezed beside Discuss, Open thread and More it kept a few words ("via view “Op…", or "T…" for its task on
+   the tablet) and cut its task off whole. There it takes a line of its own, still one line cut short, and the controls
+   wrap under it from its start. Under a finger they start 13px under the line (4px of the row's gap and 9 more: its
+   margin gives back 6 of its 15px below), so the line's links keep their 21px under their middle and the controls,
+   standing over the rest of that reach, take their own taps. */
+@container (max-width:560px){
+  .bd .akv-m>.akv-from.ask-from-view{flex-basis:100%}
+  .phn .akv-m>.akv-from.ask-from-view:has(.ask-from-l){margin-bottom:-6px}
+  @media (pointer:coarse){.bd .akv-m>.akv-from.ask-from-view:has(.ask-from-l){margin-bottom:-6px}}
+}
+/* Where the origin has its own line (a narrow column), the row of controls under it starts below that reach, so the
+   origin's last link keeps its 44px too: 13px under the line for a link grown 15px both ways, 27 for one grown 29 down
+   (its thread then its task). A finger's alone; a mouse keeps the 4px gap. */
+@container (max-width:720px){
+  .phn .akv-m>.akv-from:has(.ask-from-l){margin-bottom:9px}
+  .phn .akv-m>.akv-from:has(.ask-from-l~.ask-from-l){margin-bottom:23px}
+  @media (pointer:coarse){
+    .bd .akv-m>.akv-from:has(.ask-from-l){margin-bottom:9px}
+    .bd .akv-m>.akv-from:has(.ask-from-l~.ask-from-l){margin-bottom:23px}
+  }
+}
+.bd .akv-from{margin:0;min-width:0;overflow-wrap:anywhere}
+
+/* Answered or withdrawn: a quiet mark, the app's step and its text, never a colour of its own. */
+.bd .akv-st{display:inline-flex;align-items:center;flex:none;height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap}
+
+.bd .akv-b{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;min-width:0}
+.bd .akv-b .akm,.bd .akv-b .lq{max-width:72ch}
+.bd .akv-wd{padding:12px 16px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.bd .akv-wd .akm>:first-child{margin-top:0}
+.bd .akv-wd .akm>:last-child{margin-bottom:0}
+
+.bd .akv-parts{display:grid;min-width:0}
+/* Its rows' gap alone, never `gap`: a question (`.akv-pt.akq`) sets the gap beside its label itself (asks-focus.css, 8px,
+   the Why row's own) at this same weight, so a column gap said here won or lost by which sheet the build put last, and
+   the question and its card stood 4px right of the Why above them (test/ask-column-align.test.mjs). */
+.bd .akv-pt{display:grid;row-gap:12px;min-width:0}
+.bd .akv-pt+.akv-pt{margin-top:40px}
+.bd .akv-pt>.lq{margin:0}
+.bd .akv-pt .akv-qt{margin:0}
+
+/* Every option, as it was offered; the one answered holds the step's fill, a check and the name's weight. */
+.bd .akv-os{gap:4px}
+.bd .akv-o{display:grid;gap:2px;min-width:0;padding:8px 12px;border-radius:var(--u-r-panel)}
+.bd .akv-o .ol{min-width:0}
+.bd .akv-o b{overflow-wrap:anywhere}
+.bd .akv-o>.q{margin:0}
+.bd .akv-o[data-chosen]{background:var(--step)}
+.bd .akv-o:not([data-chosen]) b{font:var(--u-t-ui)}
+.bd .akv-o[data-chosen] .akv-ck{flex:none;color:var(--u-text)}
+
+.bd .akv-kv{gap:6px}
+/* A fact's label on its value's own line, as Why's is above (`.akl-r`). */
+.bd .akv-kv>div{grid-template-columns:minmax(72px,20%) minmax(0,1fr);column-gap:12px;align-items:baseline}
+.bd .akv-kv>div>dt{color:var(--u-text-2)}
+.bd .akv-kv>div>dd{margin:0;overflow-wrap:anywhere}
+
+.bd .akv-dec>.dec{margin-top:0}
+.bd .akv-dec .dec-w{margin:4px 0 0;font:var(--u-t-read);white-space:normal}
+.bd .akv-na{margin:0}
+/* One quiet line under who asked: an answer on its way, or why an open ask is only read here. */
+.bd .akv-note{margin:0}
+
+/* An open part is answered in the card's own controls, on the card's panel. */
+.bd .akv .ask.akv-ctl{min-width:0}
+.bd .akv .ask.akv-ctl>.pt{margin-top:0}
+.bd .akv .ask.akv-ctl>.pt>:is(.acts,.nt,.aop):first-child{margin-top:0}
+/* Words beside a part with controls of its own: on the page itself, never a card round one link. */
+.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl{--step:var(--u-control-g);--surf:var(--u-ground);padding:0;background:none}
+.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt{padding-top:0}
+.bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.acts>.lk{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
+@media (pointer:coarse){
+  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.acts>.lk{min-height:44px}
+  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.nt>.acts button{min-width:44px;min-height:44px}
+  .bd .akv .akq-b>:is(.nip,.cnp)~.ask.akv-ctl>.pt>.nt .comp input{min-height:44px}
+}
+
+.bd .akv-nf{display:grid;justify-items:start;gap:8px}
+.bd .akv-ld{color:var(--u-text-2)}
+
+.bd .phn .akv-o{padding-inline:10px}
+.bd .phn .akv-kv>div{grid-template-columns:minmax(64px,32%) minmax(0,1fr)}
+
+/* Section headings sit one level under the ask's title here (h2), looking as an h3's do. */
+.bd .akv .rs>h2{margin:0;font:var(--u-t-ui);color:var(--u-text-2)}
+/* The title takes the focus when the ask opens, for a screen reader; a ring only when the keyboard put it there. */
+.bd .akv .akv-t:focus{outline:0}
+/* The ring sits 2px out, and the title keeps 4px clear of the column's end, so the ring is never cut at a phone's edge. */
+.bd .akv .akv-t:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
+.bd .akv .akv-t{max-width:calc(100% - 4px);margin-inline-end:4px}
+/* On the phone the title is in the top row, 6px from the pane's end where its scrollbar runs: 12px clear of it (over the
+   phone head's own margin:0, design/app.css). */
+.bd .app.r27.phn .main.akv>.pgh>h1.akv-t{box-sizing:border-box;min-height:44px;margin-inline-end:12px;padding-block:9px 0}
+/* A title of several lines grows down from where one line stands: Back and the sync's words stay level with its first
+   line (44px, as the row), and it never climbs to the screen's edge. */
+.bd .app.r27.phn .main.akv>.pgh{align-items:flex-start}
+.bd .app.r27.phn .main.akv>.pgh>.sy-st{align-self:flex-start;line-height:44px}
+
+/* Settling and the record could not be read (an answer not yet confirmed, or the ask not refreshed): said once, above
+   the ask, with Try again. */
+.bd .akv-err{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px 10px 16px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.bd .akv-err>p{flex:1 1 200px;margin:0;font:var(--u-t-ui);color:var(--u-text)}
+
+/* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; gone under 560px of
+   pane and on the phone ---- */
+.bd .main.akv{container:akv-pane/inline-size}
+/* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
+   specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
+   the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
+.bd .app.r27>.main.akv{container-name:pane mn main akv-pane}
+.bd .akv-nav>.akv-end{display:flex;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
+/* An ask opened on its own, or in Quick review (no keys), leaves the end empty: gone, so it takes no gap, and what
+   stands last (the sessions' pill, or the sync's words) keeps the column's end rather than 16px short of it. */
+.bd .akv-nav>.akv-end:empty{display:none}
+.bd .akv-nav>.scp-at:has(+.akv-end:empty)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end:empty){margin-inline-end:0}
+.bd .akv-kh{display:flex;align-items:center;gap:16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.bd .akv-kh>span{display:inline-flex;align-items:center;gap:6px}
+.bd .akv-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
+@container akv-pane (max-width:560px){.bd .akv-kh{display:none}}
+
+/* ---- The answer bar: the open ask's foot, never cut (N3). The field grows to 240px at most, and never past what the
+   pane can show under the ask's head ---- */
+.bd .akv .akb{padding:12px 16px 16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.bd .akv .akb .akf>textarea{max-height:min(240px,max(64px,calc(var(--app-h,100dvh) - 240px)))}
+/* Light keeps Dark's three steps (ground, tray, field): Dark's tray (the control) is a step up from the ground, but
+   Light's control is the ground itself, so there the tray takes the panel and its field the control. */
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb{background:var(--u-panel);--step:var(--u-control)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb .akf>textarea{background:var(--u-control)}
+/* A comment is one box: its words, Attach and the mic inside it, on a tone of their own and no line round them, as every
+   composer is. The field held a 1px frame with its two buttons loose beside it. */
+.bd .akv .akf-r{padding-inline-end:4px;border-radius:var(--u-r-window);background:var(--u-control-g)}
+.bd .akv .akf-r .akf>textarea,.bd .akv .akb .akf-r .akf>textarea{border-color:transparent;background:transparent}
+.bd .akv .akb .akf-r{background:var(--u-panel)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb .akf-r{background:var(--u-control)}
+
+/* ---- The script approval card (N4): every program readable word for word, 28px between sections ---- */
+.bd .akv-sc{display:grid;gap:28px;min-width:0}
+.bd .akv-sc-s{display:grid;gap:12px;min-width:0}
+.bd .akv-sc-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;min-width:0}
+.bd .akv-sc-h>h3{margin:0;color:var(--u-text);font:var(--u-t-name)}
+.bd .akv-sc-h>.q{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.bd .akv-sc-p{margin:0;color:var(--u-text);font:var(--u-t-read)}
+.bd .akv-sc-q{margin:0}
+.bd .akv-sc-on{display:inline-flex;align-items:center;gap:6px}
+.bd .akv-sc-on>.ic{flex:none;width:var(--u-ic-s);height:var(--u-ic-s);color:var(--u-text-2)}
+.bd .akv-sc code{font:var(--u-t-code)}
+/* A program is never wrapped or reflowed: a long line scrolls inside its block, on the phone too. */
+.bd .akv-prog .u-code pre,.bd .rbk-prog .u-code pre{white-space:pre;overflow-wrap:normal}
+.bd .akv-prog,.bd .rbk-prog{min-width:0}
+/* Copy places its own `Copied` (`.u-sr`) on the button (test/asks-sr-in-card.test.mjs). */
+.bd :is(.akv-prog,.rbk-prog) .u-copy{position:relative}
+.bd .akv-scx{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.bd .akv-scb>.akq-er{margin:0}
+
+/* ---- A deliverable in the Inbox (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): an ask's pin, Notice Focus, a notice's card ---- */
+/* The pin's block (`.akpin`): never `.akp`, the ask's project chip (`asks-focus.css`), whose inline row would put the
+   answers beside the file. */
+.akpin{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;width:100%;min-width:0;margin:16px 0}
+/* The cue's place (AskPin.tsx): no box of its own, so with no cue in it there is no row and no gap over the file. */
+.akp-cue-at{display:contents}
+.akp-cue{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.akp-cue.is-loud{color:var(--u-text);font:var(--u-t-name)}
+.akp-file{width:100%;min-width:0;height:clamp(360px,58vh,560px);border:1px solid var(--u-rule);border-radius:var(--u-r-panel);overflow:hidden}
+/* A large page's card and a file that did not open stand in the middle of the pin: its height stays the file's own, so
+   Approve under it never moves as the file opens. */
+.akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto}
+@container dlv (max-width:400px){.akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto 16px}}
+.akp-file[data-placement="panel"]:has(>[data-reader-trouble]){display:grid;align-content:center}
+/* An editable sheet's pin on a phone or a tablet is the pane's height but a little: the sheet's tools, formula bar and
+   tabs over the grid left it no height in 58vh on a phone (the formula bar drawn over the cells, no cell to pick) and
+   two rows on a tablet. Only a sheet: a video, an image, a document or a deck keeps the pin above, in an ask and in
+   Notice Focus. 180px off the dynamic height leaves the app's top inset, the Dock and Notice Focus's sticky foot their
+   room; the floor still leaves a short phone's grid rows (sheet.css keeps the tools to one row in a pin). It stands
+   before the overlay rule below, of the same specificity, so Expanded and Compare (fixed, --app-h) win. */
+@media (max-width:600px),(pointer:coarse){.akp-file:has(.dlv-office-sheet){height:clamp(440px,calc(100dvh - 180px),620px)}}
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]){position:fixed;inset:var(--vv-top,0px) 0 auto 0;z-index:30;height:var(--app-h,min(100%,100dvh));border:0;border-radius:0;background:var(--u-ground);
+  box-sizing:border-box;padding:var(--u-safe-t,0px) var(--u-safe-r,0px) 0 var(--u-safe-l,0px)}
+/* Over the window the box is fixed, out of the app's safe-area padding: it keeps the file's bar clear of the status bar
+   and the Dynamic Island (an iPad, a notched phone, a standalone PWA) and its sides clear of a phone's cutout, in the
+   ground's own colour. A phone's surface (`.dlv[data-placement=mobile]`, deliverables.css) is fixed and clears the top
+   itself: the box adds nothing under it. Its foot clears the home indicator (0 while the keys are up, unified.css). */
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]):has([data-placement="mobile"]){padding:0}
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]) .dlv-host-foot{padding-bottom:max(8px,var(--u-safe-b,0px))}
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]) .dlv>.dlv-foot:not(.dlv-host-foot)>.dlv-tray-foot{padding-bottom:max(8px,var(--u-safe-b,0px))}
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]) .dlv:not(:has(>.dlv-foot))>.dlv-bottom{padding-bottom:max(6px,var(--u-safe-b,0px))}
+/* With no host foot (an ask's pin with nothing to answer), Compare's decision ends the box: it keeps its 12px and clears
+   the home indicator (what waits to send clears it in its own tray, above). A phone's surface has its own
+   (deliverables.css). */
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]) .dlv:not([data-placement=mobile])>.dlv-decide{padding-bottom:max(12px,var(--u-safe-b,0px))}
+/* Nothing at the foot (nothing to answer, decide or send): the surface's own end clears the home indicator. */
+.akp-file:is([data-placement="compare"],[data-placement="fullpage"]) .dlv:not([data-placement=mobile]):not(:has(>.dlv-foot)){box-sizing:border-box;padding-bottom:var(--u-safe-b,0px)}
+/* A pin read in place in the ask or the notice (not Expanded or Compare, which keep their scroll to themselves): its
+   file's own scrollers hand a wheel or a finger on to the ask once they reach their end, so a reader scrolling the ask
+   past the file is never held at its edge (shell/scrollPassThrough.ts carries a sweep past it). */
+.akp-file:not([data-placement="compare"]):not([data-placement="fullpage"]) :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain){overscroll-behavior-y:auto}
+.akp-answers{display:flex;flex-wrap:wrap;gap:8px}
+/* The pinned files' place while they are read (`AskPin`, Notice Focus): one compact frame whatever their number, never
+   a file's full height per file, its count in the head; and, when the read fails, the same frame with Try again. */
+/* Only the place is held to 180px; the error grows with its words (text zoom), so Try again is never cut off. */
+.akp-wait,.akp-fail{display:grid;align-content:start;gap:12px;width:100%;min-width:0;padding:16px;border:1px solid var(--u-rule);border-radius:var(--u-r-panel)}
+/* The file's place holds one compact frame; the failed read is only as tall as its words and Try again. */
+.akp-wait{min-height:140px;max-height:180px;overflow:hidden}
+.akp-fail{min-height:0}
+.akp-wait-h,.akp-fail-h{display:flex;align-items:center;gap:8px;margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.akp-fail-h{color:var(--u-text)}
+.akp-dot{flex:none;width:8px;height:8px;border-radius:50%;background:color-mix(in srgb,var(--u-text) 40%,transparent)}
+.akp-bar{display:block;height:12px;border-radius:6px;background:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
+.akp-bar:nth-of-type(2){width:80%}
+.akp-bar:nth-of-type(3){width:60%}
+.akp-fail>.btn{justify-self:start}
+@media (prefers-reduced-motion:no-preference){
+  .akp-wait .akp-dot,.akp-wait .akp-bar{animation:akp-pulse 1.6s ease-in-out infinite}
+  .akp-wait .akp-bar:nth-of-type(2){animation-delay:.16s}
+  .akp-wait .akp-bar:nth-of-type(3){animation-delay:.32s}
+}
+@keyframes akp-pulse{50%{opacity:.55}}
+.akp-answers.is-line{flex-wrap:nowrap;justify-content:flex-end}
+/* What changes? (bugs/triage #41004): Request changes pressed with nothing written opens a field in the answers' place,
+   the field first and its buttons under it, at every width and in every place it is drawn (the column, Expanded or
+   Compare's foot), so a stray second tap lands in the field. Where the foot is docked and grows upward, its send is also
+   held for a moment after it opens (`RequestComposer`). The field is a comment's (`.anote`: its fill, its mic, its
+   recording bar). In the column, Cancel then Request changes stay at the start, as the answers were; in a foot they sit
+   at its end, as the foot's answers do; a phone gives them the row in two equal halves. */
+.akp-answers.is-req{display:block}
+.akp-req{display:flex;flex-direction:column;gap:8px;min-width:0}
+.akp-req>.akp-req-f.anote{margin:0}
+.akp-req>.akp-req-f>textarea{min-height:60px}
+.akp-req-acts{display:flex;flex-wrap:wrap;gap:8px}
+.akp-req>.ask-err{margin:0}
+.akp-req.is-line>.akp-req-f>textarea{min-height:40px}
+.akp-req.is-line>.akp-req-acts{justify-content:flex-end}
+html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
+/* 16px under a finger and on a phone, so Safari never zooms the page as the field takes the caret. */
+html[data-u-at="phone"] .akp-req>.akp-req-f>textarea{font-size:16px}
+/* A row, never the ask head's grid: the chip keeps its own width beside the title, the ways out at the end. */
+.bd .akv-h.akn-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.akn-h>.akv-t{flex:0 1 auto;min-width:0}
+/* A title line with a link drawn as its markdown (`titleMd`, as the sheet's `.mbi-tw`): the head's own type, its link the
+   kit's, wrapping in the title's own room beside the chip and More. */
+.akn-tw,.akn-tw :is(p,h1,h2,h3){margin:0;font:inherit;color:inherit;min-width:0;overflow-wrap:anywhere}
+.akn-chip{display:inline-flex;flex:none;align-items:center;height:24px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--u-step);font:var(--u-t-small)}
+.akn-chip.akn-past{color:var(--u-text-2)}
+/* The head's More (Open thread, Open in Files, Pin to sidebar): one icon button kept at the head's end, at every width. */
+.akn-ways{display:inline-flex;flex:none;align-items:center;margin-inline-start:auto}
+/* The title stands where an ask's does, so one read after the other never moves it: 16px under the way back (inside the
+   article here, over it there), and More's 32px box never taller than its line. */
+.bd .akn-focus .akv-nav{margin-bottom:calc(16px - var(--_akv-gap))}
+.akn-h>.akn-ways{margin-block:-3px}
+/* What it is and whence: close under the title; its words, links and files each the article's gap apart. */
+.akn-facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:calc(12px - var(--_akv-gap)) 0 0;font:var(--u-t-ui)}
+.akn-facts dt{color:var(--u-text-2)}
+.akn-facts dd{margin:0}
+.akn-words{font:var(--u-t-read)}
+/* Over the file while the page scrolls (its scrollbars too), a rule between them; at the page's end it sits under the
+   file, the article's gap clear of it. */
+/* A sticky box stops at the pane's bottom padding (over the Dock on the phone): its shadows, in the ground's own
+   colour, fill that strip so nothing of the file shows under the foot. Shadows never add to what the pane scrolls. */
+.akn-foot{position:sticky;bottom:0;z-index:3;padding:12px 0;border-top:1px solid var(--u-rule);background:var(--u-ground);
+  box-shadow:0 32px 0 var(--u-ground),0 64px 0 var(--u-ground),0 96px 0 var(--u-ground)} /* taste-skill-ignore: a fill, not a shadow */
+.akn-focus .akpin{margin-block:0}
+/* Notice Focus's files (`NoticeFile`, NoticeView.tsx): each its cue over the file, as an ask's pin is. A notice of
+   several (`.akn-files`) keeps them a step further apart, so each file's bar reads as the start of its own. */
+.akn-file{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.akpin.akn-files{gap:24px}
+/* A file not opened yet (it waits to come near the screen, `NoticeFile`): a file's room, its skeleton inside, so the slots
+   under it stay apart rather than all counting as near the screen at once. */
+.akn-file-wait{display:grid;align-content:start;min-height:280px;border-radius:var(--u-r-panel);background:var(--u-step)}
+/* A notice's links (`LinkCard`), under its words and over its files: one column at the column's measure, on a phone
+   and a desktop alike; a finger's 44 on a coarse pointer. */
+.akn-links{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.akn-links>.rbk-link{max-width:none}
+@media (pointer:coarse){.akn-links>.rbk-link{min-height:44px}}
+.akn-actions{display:flex;flex-wrap:wrap;gap:8px}
+.akn-actions .btn:disabled{opacity:var(--u-dim);cursor:default}
+/* A phone's column: the file's tray (its one Send) in the page's foot, over Dismiss and the rest, so the send is in view
+   at once. Drawn by the file's surface into this box; with nothing waiting it holds nothing and takes no room. */
+.akn-tray:not(:has(.dlv-tray-foot)){display:none}
+.akn-tray{--dlv-over:var(--u-control);margin-bottom:8px}
+html[data-mode="paper"] .akn-tray{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground))}
+.akn-tray .dlv-tray-foot{padding:0}
+.akn-tray .dlv-send-to{display:none}
+/* While updates wait, the tray's Send is the notice's one primary and Dismiss steps back, wherever the tray is drawn in
+   the notice: under the file in the Desktop and iPad column, above the actions in the phone's. Expanded, the file's
+   own foot does the same (`.dlv-host-foot.has-tray`, deliverables.css). With nothing waiting Dismiss stays filled. */
+.akn-focus:has(.dlv-tray-foot .dlv-btn.is-primary) .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text)}
+/* A comment on the whole notice (`NoticeCommentBox`): its field over the actions, in the page's foot or, Expanded, in the
+   file's own foot (a line of its own beside the tray). */
+.akn-foot>.nc-box,.dlv-host-foot>.nc-box{margin-bottom:12px}
+.dlv-host-foot.has-tray>.nc-box.nc-box{flex:1 1 100%;margin-bottom:0}
+/* A phone-sized window with a mouse (a narrow desktop or PWA window) draws the phone's notice: its actions a phone's 44px,
+   as the tray's Send beside them (deliverables.css). */
+html[data-u-at="phone"] .akn-actions .btn{min-height:44px}
+/* A finger on the desktop frame (a tablet's Notice Focus and ask pin, Expanded too, where they are the file's foot): the
+   answers and the notice's actions are a finger's size, as every other control the surface draws there. */
+@media (pointer:coarse){
+  :is(.akn-actions,.akp-answers,.akp-fail) .btn{min-height:44px;min-width:44px}
+  .akp-req>.akp-req-f>textarea{font-size:16px}
+  .akp-req.is-line>.akp-req-f>textarea{min-height:44px}
+  /* On the title's line by its middle, the 44 past it both ways; under a title of two lines or more, clear of it. */
+  .akn-h>.akn-ways{margin-block:-9px}
+  .bd .akv-h.akn-h{row-gap:12px}
+  .akn-ways .u-ib{width:44px;height:44px}
+}
+.akn-card{margin-top:8px}
+
+/* ---- Notice Focus on a phone: the sheet's rows in view at first paint (itm_01MA6JDDV3FBAAZ0EMST99PB1K) ---- */
+/* The head keeps one line: the title wraps in its own room, the chip and More stay beside its first line, never More on
+   a line of its own (some 80px over the file). */
+html[data-u-at="phone"] .bd .akv-h.akn-h{flex-wrap:nowrap;align-items:flex-start}
+html[data-u-at="phone"] .akn-h>.akn-chip{margin-top:1px}
+html[data-u-at="phone"] .akn-h>.akn-ways{margin-block:-9px}
+/* A phone's column is short: the notice's parts 16px apart, not 24. */
+html[data-u-at="phone"] .bd .akn-focus .akv-a{--_akv-gap:16px}
+/* A proposal waiting, over the file in the column: one finger-tall line, its words and Review, never 12px more. */
+html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-proposal{min-height:var(--u-tap);padding-block:0}
+/* A phone on its side: the foot's two rows (the tray's Send over Dismiss and the rest) are one line, the actions first and
+   the tray's Send at its end, so the file keeps what height the window has. A comment's field takes a line of its own. */
+@media (orientation:landscape){
+  html[data-u-at="phone"] .akn-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+  html[data-u-at="phone"] .akn-foot>.akn-actions{order:1;flex:none}
+  html[data-u-at="phone"] .akn-foot>.akn-tray{order:2;flex:1 1 240px;min-width:0;margin:0}
+  html[data-u-at="phone"] .akn-foot>.nc-box{order:0;flex:1 1 100%;margin-bottom:0}
+}
+
+/* ---- A toast that stays (an update, work under way): the ask (or its loading or not-found line) starts clear of it, as
+   the channel wizard's column does (assistant/setup/setup.css). The deck stays under the bar, never over the ask's head
+   row (unified.css); while it is up the ask starts under the deck at rest, as tall as it stands now
+   (`--u-toast-persistent-h`, kit/Toast.tsx: max(the front card plus its peeks, the tallest toast that stays among the
+   cards drawn)), plus 12px, so its title, who asked, Discuss, Open thread and More stay seen and pressable; a toast that
+   goes, raised in front of it (a dismissal's), deepens the deck only when its card and the peeks stand taller than the
+   tallest that stays, and the ask follows until it leaves. Toasts that go,
+   alone, move nothing: they keep the top right corner (the phone's top, an Undo's under its bar) for their few seconds
+   and the ask holds still under them, so this reads `data-u-toast-persistent` alone, never the phone's action mark. ---- */
+/* The pane decides, never the window: the column is centred by its rows (752px at most, 16px in from each side, as
+   `.main.nar` centres it by the pane's padding), so `akv-pane` measures the pane less its 16px sides,
+   not the column. The 356px toast stands 16px in from the window's right edge, which the pane's right edge never passes:
+   the column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane, an `akv-pane` of 1488px. */
+.bd .app.r27:not(.phn)>.main.akv[data-ask]{padding-inline:16px}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>:is(.akv-nav,.sy-off,.akv-a,.akv-ld,.akv-nf){box-sizing:border-box;width:100%;max-width:752px;justify-self:center}
+/* The ask's foot on the pane's foot whatever the ask's length, on a desktop and an iPad as on the phone
+   (asks-focus.css; owner's visual sign-off, 20 Dec 2026): a short ask's foot stopped under its words, mid-pane. Three
+   feet, as there: the page's answer bar (`.akb`, a script approval's too), Notice Focus's foot (`.akn-foot`), and a
+   secret part's own bar when it is what ends the ask (`.um-secret-stick:last-child`, deep in the ask's body). The pane
+   is a column and the open ask fills what its other rows leave. For the page's bar and the notice's foot a spacer
+   before them takes the room left; its negative margin gives back the gap it adds, so the bar keeps its 24px + 36px
+   clear of the words and the notice's foot its 24px. For a secret's bar each box down its last-child path grows (the
+   ask's body, its parts, the secret's own box: columns; the part stays the two-column grid a wide ask reads in, its
+   body's row taking the room) and the bar's top margin takes what is left. The page's bar and the notice's foot stay
+   docked over a tall ask (sticky: asks-focus.css), the bar's own margin ending the ask on the pane's edge, the notice's
+   foot on the pane's padding. A secret's bar docks within its own part only (sticky: secret.css; its box holds the
+   field and the bar, no more): over a tall ask (a long context, earlier parts) it comes into view at the ask's end and
+   ends the ask on the pane's edge, as every bar does on the phone. The column stays 752px at most, centred
+   (`[data-ask]`; a notice's own page centres by its padding). An ask with none of them keeps a pane as tall as its
+   words; a secret's bar with anything after it keeps its place under its field.
+   What does not grow is held to its height (`flex:none`) by plain child rules, never by a `:has()` left of them: such a
+   rule's rightmost compound (`>*`, `>:not(.x)`) is no class, so every node a streaming reply appends re-runs its
+   `:has()` (css-has-perf.test.mjs). They need no condition: `flex` does nothing until the `:has()` rules above make
+   the box a flex column (the pane, the ask and the boxes down the path are grids otherwise), and the boxes that grow
+   win over them on specificity. */
+.bd .app.r27:not(.phn,.phn *)>.main.akv:is(:has(>.akv-a>:is(.akb,.akn-foot)),:has(>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){display:flex;flex-direction:column}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>:not(.akv-a){flex:none}
+.bd .app.r27:not(.phn,.phn *)>.main.akv[data-ask]:is(:has(>.akv-a>:is(.akb,.akn-foot)),:has(>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child))>:is(.akv-nav,.sy-off,.akv-a,.akv-ld,.akv-nf){align-self:center}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a:is(:has(>:is(.akb,.akn-foot)),:has(>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){display:flex;flex:1 0 auto;flex-direction:column}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>*{flex:none;min-width:0}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a:has(>:is(.akb,.akn-foot))::before{content:"";order:1;flex:1 0 0;margin-top:calc(-1 * var(--_akv-gap))}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>:is(.akb,.akn-foot){order:2}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child:has(>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child:has(>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b:has(>.um-secret-stick:last-child),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child{display:flex;flex:1 0 auto;flex-direction:column}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child:has(>.akq-b>.um-secret-stick:last-child){flex:1 0 auto;grid-template-rows:max-content minmax(max-content,1fr)}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>:not(.akv-parts),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>:not(.akv-pt),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>:not(.um-secret-stick),
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>*{flex:none;min-width:0}
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>.um-secret-bar{margin-top:auto}
+/* What stands over the ask under the pane's top: the pane's 12px, the row of Back and the stepper (a finger's 44px), and
+   the 16px under it; on the phone the head row (6px over its 44px Back) and the 16px under it. */
+.bd .main.akv[data-ask]{--akv-lead:calc(12px + 32px + 16px)}
+@media (any-hover:none),(pointer:coarse){.bd .main.akv[data-ask]{--akv-lead:calc(12px + 44px + 16px)}}
+html[data-u-at="phone"] .bd .main.akv[data-ask]{--akv-lead:calc(50px + 16px)}
+/* No row over the ask on a desktop or an iPad (its nav is empty beside the sidebar's own Back, asks-focus.css, or an
+   access request draws none): the pane's 12px alone. A pop-out has no nav ever, and its own bar over the pane. */
+.bd .app.r27:not(.phn,.popout)>.main.akv[data-ask]:not(:has(>.akv-nav>:not(.akv-end),>.akv-nav>.akv-end>*,>.akv-nav+.sy-off)){--akv-lead:12px}
+.bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){transition:padding-top var(--u-move) var(--u-ease)}
+/* The stack stands at `max(14px, safe-t)` plus the bar and 14px from the window's top (8px under the phone's bar), and
+   the pane starts under the frame's own `safe-t`: the rule gives back what the frame already holds, and the ask keeps its
+   12px under the deck on a desktop, an iPad and a phone alike. */
+@container akv-pane (max-width:1487.98px){
+  html[data-u-toast-persistent="1"] .bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){padding-top:calc(max(0px, 14px - var(--u-safe-t)) + var(--u-bar) + 14px + var(--u-toast-persistent-h, 52px) + 12px - var(--akv-lead))}
+}
+html[data-u-at="phone"][data-u-toast-persistent="1"] .bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){padding-top:calc(max(0px, 12px - var(--u-safe-t)) + var(--u-bar) + 8px + var(--u-toast-persistent-h, 52px) + 12px - var(--akv-lead))}
+@media (prefers-reduced-motion:reduce){.bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){transition:none}}

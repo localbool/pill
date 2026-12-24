@@ -1,0 +1,232 @@
+/* The built-in presentation editor: tool row, filmstrip and stage, the canvas of shapes over the slide's picture (a
+   selection frame with eight handles, snap guides, the inline text editor), the inspector (a panel beside the slide at
+   900px of surface and up, a scrolling bar under it below), the speaker notes drawer. Below 600px of surface the
+   filmstrip runs across the top.
+   The tool row is icons (deliverables.css `.dlv-tool.is-icon`): the slide's own tools in one group, said once, then
+   Add text, and Speaker notes at the row's end. The filmstrip shows each slide as its own small picture and holds no
+   tool of its own, so a picked slide is one tile at every width and under every pointer. */
+
+.dlv-office-deck:focus{outline:none}
+.dlv-deck.dlv-office-deck{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0;min-width:0;container:deck/inline-size}
+/* One row at every width: it scrolls sideways (no bar of its own) rather than wrap into a second line. An icon's glyph
+   stands 8px inside its box, so the row's 8px of padding puts the first glyph on the bar's gutter. */
+.dlv-office-deck .dlv-office-tools{position:static;display:flex;flex:none;flex-wrap:nowrap;align-items:center;gap:2px;min-height:calc(var(--u-tap) + 12px);box-sizing:border-box;padding:6px 8px;overflow-x:auto;scrollbar-width:none;background:var(--u-panel)}
+.dlv-office-deck .dlv-office-tools::-webkit-scrollbar{display:none}
+.dlv-office-deck .dlv-office-tools>*{flex:none;white-space:nowrap}
+/* Speaker notes is how the deck is looked at, not a change to it: it stands apart, at the row's end. */
+.dlv-office-deck .dlv-od-notes-toggle{margin-inline-start:auto}
+
+.dlv-od-body{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1 1 0;min-height:0;min-width:0}
+/* A card's crop is the slide alone, in the one row there is: under 600px of card (a phone's, or a thread with a file
+   beside it) the narrow layout's first row is the filmstrip's own height, and with no filmstrip the slide's stage took
+   that row at no height at all, a blank card. */
+.dlv-office-deck[data-compact=true] .dlv-od-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+/* The filmstrip: a slide is its number and its own small picture on true paper. The one in view is ringed in the
+   text's colour (chrome has no colour of its own); the others rest on a hairline, a step up when pointed at. */
+/* A grid beside the slide, a flex row across the top: the editor reads which (`across`) from this `display`. */
+.dlv-od-film{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;min-height:0;padding:10px 10px 10px 4px;scrollbar-width:thin}
+.dlv-od-film>li{position:relative;flex:none;min-width:0}
+.dlv-od-film .dlv-film{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;gap:6px;width:100%;min-height:0;padding:4px 4px 4px 0;border-radius:var(--u-r-hover);background:none;text-align:start}
+.dlv-od-film .dlv-film[aria-current=true]{background:none}
+.dlv-od-film .dlv-film-n{min-width:0;padding-top:2px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end}
+.dlv-od-film .dlv-film[aria-current=true] .dlv-film-n{color:var(--u-text)}
+.dlv-film-thumb{position:relative;display:grid;place-items:center;min-width:0;overflow:hidden;border-radius:3px;background:var(--dlv-paper);color:var(--dlv-ink);box-shadow:0 0 0 1px var(--u-rule)}
+.dlv-film-thumb>.dlv-film-t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;max-width:100%;padding:0 6px;box-sizing:border-box;overflow:hidden;white-space:normal;overflow-wrap:anywhere;font:500 10px/13px var(--u-sans);text-align:center}
+.dlv-film-thumb>img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain;background:var(--dlv-paper);pointer-events:none;-webkit-user-drag:none;user-select:none}
+@media (hover:hover){.dlv-od-film .dlv-film:hover .dlv-film-thumb{box-shadow:0 0 0 1px var(--u-text-2)}}
+/* The slide in view: a ring in the text's colour, held 2px clear of the slide by the panel's own, so it reads on white
+   paper in Dark and in Light alike (a light ring laid straight on a white slide is not seen). */
+.dlv-od-film .dlv-film[aria-current=true] .dlv-film-thumb{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px var(--u-text)}
+/* Dim paper dims the small pictures as it dims the slide. */
+.dlv[data-paper=dim] .dlv-film-thumb{filter:brightness(.82)}
+.dlv-od-film .dlv-film[data-hidden=true] .dlv-film-thumb{opacity:.5}
+.dlv-od-main{display:flex;min-width:0;min-height:0}
+
+/* The slide takes the stage's room, whichever of its width and its height binds: `100cqh` is the stage's height
+   inside its padding already, so only a pixel comes off it, for the rounding (taking the padding off again left a
+   card's crop a slide 56px tall). A card's crop keeps 8px of ground round the slide. */
+.dlv-od-stage{flex:1 1 0;min-width:0;padding:24px;container-type:size}
+.dlv-office-deck[data-compact=true] .dlv-od-stage{padding:8px}
+.dlv-od-slide{position:relative;width:min(100%,1100px);max-width:100%;border-radius:2px;box-shadow:0 1px 3px color-mix(in srgb,#000 18%,transparent)}
+@supports (width:1cqh){
+  .dlv-od-slide{width:min(100%,1100px,calc((100cqh - 1px) * var(--dlv-od-ratio,1.7778)))}
+}
+.dlv-od-pick{position:absolute;inset:0;display:block;width:100%;height:100%;padding:0;border:0;background:none;cursor:crosshair}
+.dlv-od-pick img{display:block;width:100%;height:100%;object-fit:contain}
+.dlv-od-wait{position:absolute;inset:0;background:color-mix(in srgb,var(--dlv-ink) 4%,transparent)}
+.dlv-od-fail{position:absolute;inset:0;display:grid;place-items:center;color:#5C5E57;font:var(--u-t-small)}
+
+/* A shape over the picture: invisible until hovered or picked; the picked one is drawn by its selection frame. */
+.dlv-od-hit{position:absolute;padding:0;border:0;border-radius:2px;background:transparent;cursor:default}
+.dlv-od-hit.is-text{cursor:text}
+.dlv-od-hit.is-movable{cursor:move}
+.dlv-od-hit:hover{outline:1px dashed #3A6DB8;outline-offset:1px}
+.dlv-od-hit.is-locked:hover{outline-color:#9A9C94}
+.dlv-od-hit.is-selected,.dlv-od-hit.is-selected:hover{outline:0}
+.dlv-od-hit.is-selected.is-movable{touch-action:none}
+
+/* The selection frame and its eight handles: a clean dot each, a finger's reach on a coarse pointer. */
+.dlv-od-sel{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;outline:2px solid #3A6DB8;outline-offset:1px;border-radius:1px}
+.dlv-od-sel.is-locked{outline:1px dashed #9A9C94}
+.dlv-od-sel.is-dragging{outline-style:dashed;background:color-mix(in srgb,#3A6DB8 12%,transparent)}
+.dlv-od-handle{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;box-sizing:border-box;border:1.5px solid #3A6DB8;border-radius:50%;background:#FFFFFF;pointer-events:auto;touch-action:none}
+.dlv-od-handle[data-h=nw]{left:0;top:0;cursor:nwse-resize}
+.dlv-od-handle[data-h=n]{left:50%;top:0;cursor:ns-resize}
+.dlv-od-handle[data-h=ne]{left:100%;top:0;cursor:nesw-resize}
+.dlv-od-handle[data-h=e]{left:100%;top:50%;cursor:ew-resize}
+.dlv-od-handle[data-h=se]{left:100%;top:100%;cursor:nwse-resize}
+.dlv-od-handle[data-h=s]{left:50%;top:100%;cursor:ns-resize}
+.dlv-od-handle[data-h=sw]{left:0;top:100%;cursor:nesw-resize}
+.dlv-od-handle[data-h=w]{left:0;top:50%;cursor:ew-resize}
+.dlv-od-handle::before{content:"";position:absolute;left:50%;top:50%;width:20px;height:20px;transform:translate(-50%,-50%)}
+
+/* Snap guides: hairlines across the slide while an edge or a centre holds to one. */
+.dlv-od-guide{position:absolute;z-index:3;pointer-events:none;background:#D9467A}
+.dlv-od-guide.is-v{top:0;bottom:0;width:1px;margin-left:-.5px}
+.dlv-od-guide.is-h{left:0;right:0;height:1px;margin-top:-.5px}
+.dlv-od-edit{position:absolute;z-index:2;box-sizing:border-box;max-height:100%;padding:6px 8px;border:0;border-radius:2px;outline:2px solid #3A6DB8;background:#FFFFFF;color:#121311;font:15px/1.4 var(--u-sans);resize:none;overflow:auto;box-shadow:0 2px 10px color-mix(in srgb,#000 20%,transparent)}
+
+/* The inspector: a panel beside the slide, or a bar under it that scrolls sideways, never down. */
+.dlv-od-main[data-inspector=bar]{flex-direction:column}
+.dlv-od-panel{flex:none;box-sizing:border-box;min-width:0;background:var(--u-panel)}
+.dlv-od-panel.is-panel{display:flex;flex-direction:column;gap:14px;width:264px;padding:12px;overflow:auto}
+/* A short panel scrolls: it never squeezes the shape's words (or any group) to a sliver to fit. */
+.dlv-od-panel.is-panel>*{flex:none}
+.dlv-od-panel.is-bar{display:flex;align-items:center;gap:16px;padding:8px 24px 8px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.dlv-od-panel.is-bar::-webkit-scrollbar{display:none}
+.dlv-od-panel.is-bar>*{flex:none}
+.dlv-od-ins-head{display:flex;align-items:center;gap:8px;min-width:0}
+.dlv-od-panel-h{flex:0 1 auto;min-width:0;margin:0;font:var(--u-t-title);overflow-wrap:anywhere}
+.is-bar .dlv-od-panel-h{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-od-chip{display:inline-flex;flex:none;align-items:center;min-height:22px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+/* Where the shape is and how large: a column each (X, Y, its size), never a mid-dot between them. The dots stay in the
+   markup for the one line a screen reader and a copy take; they are not drawn. */
+.dlv-od-geo{display:flex;gap:12px;margin:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dlv-od-geo-sep{display:none}
+.dlv-od-panel-text{margin:0;color:var(--u-text-2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.dlv-od-group{display:flex;flex-direction:column;gap:6px;min-width:0}
+.is-bar .dlv-od-group{flex-direction:row;align-items:center;gap:8px;padding-inline-start:14px;border-inline-start:1px solid var(--u-rule)}
+.dlv-od-panel .dlv-tool:not(.is-icon){padding-inline:10px}
+.dlv-od-label{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-od-row,.dlv-od-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:2px}
+.dlv-od-swatches{gap:4px}
+/* Arrange: Position, Size and Order, each a rail of the panel's full width under its own small name, one well
+   and one shape for all three. Beside the slide they stack; in the bar under it they run in one row,
+   the names left out, every rail as wide as its controls. Position's cells stand left to right on every page (left,
+   right, up, down are the slide's own); Order turns with the page. */
+.dlv-od-arrange{gap:10px}
+.dlv-od-sub{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dlv-od-sublabel{color:var(--u-text-2);font:var(--u-t-dock);letter-spacing:.01em;white-space:nowrap}
+.dlv-od-seg,.dlv-od-dim{box-sizing:border-box;width:100%;border-radius:var(--u-r-pill);background:var(--dlv-well);overflow:hidden}
+.dlv-od-seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.dlv-od-dim-list{display:flex;flex-direction:column;gap:6px;width:100%}
+.dlv-od-dim{display:flex;align-items:stretch;min-height:var(--u-tap)}
+.dlv-od-dim-k{display:inline-flex;flex:none;align-items:center;padding-inline:10px 6px;color:var(--u-text-2);font:var(--u-t-small);font-weight:500}
+.dlv-od-dim-v{display:inline-flex;flex:1 1 auto;align-items:center;min-width:0;padding-inline-end:8px;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* A cell of a rail: a pill in the rail's well, with nothing drawn between two, whichever way the rail runs. Pointed at,
+   pressed or reached by the keys, it is filled as any tool is (deliverables.css). */
+:is(.dlv-od-seg,.dlv-od-dim)>.dlv-tool.is-icon{min-height:var(--u-tap);border-radius:var(--u-r-pill);color:var(--u-text)}
+.dlv-od-seg>.dlv-tool.is-icon{width:auto;min-width:0}
+.dlv-od-dim>.dlv-tool.is-icon{flex:none;width:var(--u-tap);min-width:var(--u-tap)}
+/* A cell that cannot act now fades its glyph alone, so the rail stays one weight. */
+:is(.dlv-od-seg,.dlv-od-dim)>.dlv-tool:disabled{opacity:1}
+:is(.dlv-od-seg,.dlv-od-dim)>.dlv-tool:disabled>.ic{opacity:.38}
+.is-bar .dlv-od-sub{flex-direction:row;align-items:center;gap:8px}
+.is-bar .dlv-od-sublabel{display:none}
+.is-bar .dlv-od-seg{display:inline-flex;flex:none;width:auto}
+.is-bar .dlv-od-seg>.dlv-tool.is-icon{width:var(--u-tap);min-width:var(--u-tap)}
+.is-bar .dlv-od-dim-list{flex-direction:row;align-items:center;gap:8px;width:auto}
+.is-bar .dlv-od-dim{flex:none;width:auto}
+.is-bar .dlv-od-dim-v{flex:none}
+/* Delete shape: its glyph and its words beside the slide; the glyph alone in the bar under it. */
+.dlv-od-del{align-self:flex-start;gap:6px;color:var(--u-text)}
+.is-bar .dlv-od-del{min-width:var(--u-tap);padding:0 8px}
+.is-bar .dlv-od-del-word{display:none}
+.dlv-od-colors{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.is-bar .dlv-od-colors{flex-direction:row;align-items:center;gap:8px}
+.is-bar :is(.dlv-od-row,.dlv-od-swatches){flex-wrap:nowrap}
+.dlv-od-swatch{position:relative;display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.dlv-od-swatch::before{content:"";width:18px;height:18px;border-radius:50%;background:var(--dlv-od-sw);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent)}
+/* None: the ground's own disc, struck through by a drawn line (never a gradient standing in for one). */
+.dlv-od-swatch.is-none::before{background:var(--u-ground)}
+.dlv-od-swatch.is-none::after{content:"";position:absolute;left:50%;top:50%;width:18px;height:2px;margin:-1px 0 0 -9px;border-radius:1px;background:#C0392B;transform:rotate(-45deg);pointer-events:none}
+.dlv-od-swatch[aria-pressed=true]::before{box-shadow:0 0 0 2px var(--u-panel),0 0 0 4px #3A6DB8}
+@media (hover:hover){.dlv-od-swatch:hover::before{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 28%,transparent),0 0 0 2px var(--dlv-over,var(--u-hover))}}
+.dlv-od-swatch:disabled{opacity:.45;cursor:default}
+/* A field of the inspector reads as a field on the panel, not as more panel. */
+.dlv-od-panel .dlv-input{border-radius:var(--u-r-pill);background:var(--dlv-well)}
+.dlv-od-hex{box-sizing:border-box;width:10ch;min-height:28px;padding:0 8px;border-radius:var(--u-r-pill);font:var(--u-t-small);font-family:var(--u-mono);text-transform:uppercase}
+.dlv-od-hex::placeholder{color:var(--u-text-2);opacity:1}
+.dlv-od-hex[aria-invalid=true]{color:var(--u-fault)}
+.dlv-od-size{box-sizing:border-box;width:auto;min-height:var(--u-tap);padding:0 6px;border-radius:var(--u-r-pill)}
+.dlv-od-width{font-variant-numeric:tabular-nums}
+.is-panel .dlv-od-group-end{padding-top:4px;border-top:1px solid var(--u-rule)}
+
+/* The filmstrip: a slide dragged to a new place, with the line it drops at. */
+/* V3: a strip across the top scrolls with no bar of its own (the tool row's way). */
+.dlv-od-film[data-scroll-x]{scrollbar-width:none}
+.dlv-od-film[data-scroll-x]::-webkit-scrollbar{display:none}
+.dlv-film[data-movable=true]{cursor:grab}
+.dlv-film[aria-current=true][data-movable=true]{touch-action:none}
+.dlv-od-film[data-dragging=true] .dlv-film{cursor:grabbing}
+.dlv-od-film>li[data-from=true]{opacity:.5}
+.dlv-od-film>li[data-drop]::after{content:"";position:absolute;left:26px;right:4px;height:2px;border-radius:1px;background:#3A6DB8;pointer-events:none}
+.dlv-od-film>li[data-drop=before]::after{top:-4px}
+.dlv-od-film>li[data-drop=after]::after{bottom:-4px}
+.dlv-od-film[data-scroll-x]>li[data-drop]::after{top:0;bottom:0;left:auto;right:auto;width:2px;height:auto}
+.dlv-od-film[data-scroll-x]>li[data-drop=before]::after{inset-inline-start:-6px}
+.dlv-od-film[data-scroll-x]>li[data-drop=after]::after{inset-inline-end:-6px}
+
+.dlv-od-notes{flex:none;max-height:35%;padding:8px;background:var(--u-panel);overflow:auto}
+.dlv-od-notes-input{display:block;box-sizing:border-box;width:100%;min-height:72px;max-height:30vh;resize:vertical;background:var(--dlv-well);font:15px/1.5 var(--u-sans)}
+.dlv-od-notes-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 var(--u-sans)}
+
+/* Narrow: the filmstrip runs across the top, every slide a 96px picture with its number in the corner. */
+@container deck (max-width:600px){
+  .dlv-od-body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .dlv-od-film{display:flex;gap:10px;padding:10px;overflow-x:auto;overflow-y:hidden;border-inline-end:0}
+  .dlv-od-film>li{width:96px}
+  .dlv-od-film .dlv-film{display:block;position:relative;padding:0}
+  .dlv-od-film .dlv-film-n{position:absolute;z-index:1;inset-block-end:3px;inset-inline-start:3px;min-width:16px;padding:0 4px;border-radius:var(--u-r-pill);background:var(--u-ground);color:var(--u-text-2);font:var(--u-t-small);line-height:16px;text-align:center}
+  .dlv-od-film .dlv-film[aria-current=true] .dlv-film-n{background:var(--u-text);color:var(--u-ground)}
+  .dlv-od-stage{padding:12px}
+}
+/* A phone on its side is wider than that: the strip stays a column beside the slide, a narrower one, so the short
+   screen's height goes to the slide (across the top, the strip's row left a 16:9 slide 100px wide). */
+@container deck (width > 600px){
+  .dlv[data-placement=mobile] .dlv-office-deck:not([data-compact=true]) .dlv-od-body:not([data-film=off]){grid-template-columns:128px minmax(0,1fr)}
+  /* The surface's phone rule lays every filmstrip in a row (deliverables.css): this one is a column again. */
+  .dlv[data-placement=mobile] .dlv-office-deck:not([data-compact=true]) .dlv-od-body:not([data-film=off])>.dlv-od-film{display:grid}
+}
+.dlv[data-placement=mobile] .dlv-od-stage{padding:12px}
+/* A short, wide surface (`data-short-wide`): its height binds the slide, so the ground round it and the tool row's own
+   padding give way; the strip keeps its column, a finger's targets their 44px. */
+.dlv[data-short-wide=true] .dlv-od-stage{padding:8px}
+@media (pointer:coarse){
+  .dlv[data-short-wide=true] .dlv-office-deck .dlv-office-tools{min-height:44px;padding-block:0}
+}
+
+@media (pointer:coarse){
+  .dlv-od-hit{min-width:44px;min-height:44px}
+  .dlv-od-notes-input{font-size:16px}
+  /* A finger's reach on each handle, pushed outward so a small shape's body stays free to drag. */
+  .dlv-od-handle::before{width:44px;height:44px}
+  .dlv-od-handle[data-h=nw]::before{transform:translate(calc(-50% - 10px),calc(-50% - 10px))}
+  .dlv-od-handle[data-h=n]::before{transform:translate(-50%,calc(-50% - 10px))}
+  .dlv-od-handle[data-h=ne]::before{transform:translate(calc(-50% + 10px),calc(-50% - 10px))}
+  .dlv-od-handle[data-h=e]::before{transform:translate(calc(-50% + 10px),-50%)}
+  .dlv-od-handle[data-h=se]::before{transform:translate(calc(-50% + 10px),calc(-50% + 10px))}
+  .dlv-od-handle[data-h=s]::before{transform:translate(-50%,calc(-50% + 10px))}
+  .dlv-od-handle[data-h=sw]::before{transform:translate(calc(-50% - 10px),calc(-50% + 10px))}
+  .dlv-od-handle[data-h=w]::before{transform:translate(calc(-50% - 10px),-50%)}
+  .dlv-od-sel[data-short] .dlv-od-handle:is([data-h=n],[data-h=s]),.dlv-od-sel[data-narrow] .dlv-od-handle:is([data-h=e],[data-h=w]){display:none}
+  /* A slide's tile is a finger's size by its picture alone (a 16:9 slide beside the stage is 71px tall, 54px across
+     the top): the surface's 44px floor for a control never stretches it, nor squares a 96px tile. */
+  .dlv-od-film .dlv-film{min-width:0;min-height:0}
+  .dlv-od-swatch{width:44px;height:44px}
+  .dlv-od-swatch::before{width:26px;height:26px}
+  .dlv-od-swatch.is-none::after{width:26px;margin-left:-13px}
+  .dlv-od-hex,.dlv-od-size{min-height:44px;font-size:16px}
+  /* The bar keeps one height whatever the picked shape offers (a locked one has fewer controls): the slide never shifts. */
+  .dlv-od-panel.is-bar{min-height:61px}
+}

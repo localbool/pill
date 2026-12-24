@@ -1,0 +1,294 @@
+/* An item's own settings page (DetailParts.tsx) and the rows that open one. Monochrome as the rest of Settings: a
+   state is a word in a quiet pill, toned with the fault colour only when something is wrong. Every control's box
+   starts on the text edge of the card it sits in (no pulls). Light and dark come from the theme's tokens. */
+
+/* ---------- a row that opens a page: one card, the chevron on the far right ---------- */
+.nvls{display:grid;margin:0;padding:0;list-style:none}
+.nvl{list-style:none;margin:0;padding:0}
+.nvl+.nvl{margin-top:6px}
+.nvc{display:grid;min-width:0;border-radius:10px;background:var(--ctl,var(--control));transition:background-color .16s ease-out,box-shadow .16s ease-out}
+.nvc:has(>.nvr:hover){box-shadow:0 1px 2px var(--shade,rgb(0 0 0/.18)),0 6px 16px -8px var(--shade,rgb(0 0 0/.28))}
+.nvc>.nvr{display:grid;grid-template-columns:minmax(0,1fr) auto 16px;align-items:center;column-gap:12px;width:100%;min-height:52px;margin:0;padding:8px 12px 8px 14px;border:0;border-radius:10px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.nvc>.nvr:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.nvr>.nvn{display:grid;gap:1px;min-width:0}
+.nvr>.nvn>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-name)}
+.nvr .nvm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
+.nvc.bad .nvr .nvm{color:var(--fault)}
+.nvr>.nvs{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;max-width:22ch;color:var(--text-2);white-space:nowrap}
+.nvr>.nvs>*{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* The chevron always takes the last column, so it ends the row whether or not a summary stands before it. */
+.nvr>.nvv{grid-column:-2;justify-self:end;color:var(--text-2);transform:none}
+.nvc>.nva{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px 14px}
+.nvc>.nva:empty{display:none}
+/* The rows sit under their list's heading, their card's edge on its text edge. */
+:is(.tl,.chg)>ul:has(>.nvl){display:grid;margin:0;padding:0;list-style:none}
+:is(.phn,.phw) .nvc>.nvr{min-height:56px}
+@container (max-width:420px){.nvr>.nvs{max-width:12ch}}
+
+/* ---------- the page ---------- */
+.db .sdp.dpg,.sdp.dpg{display:grid;gap:12px;min-width:0;padding:0;background:none}
+.dpg>.sec{margin:0}
+
+/* Its summary: name, state and the controls that act on the whole of it on one line; what it is for under the name;
+   then what goes wrong with its fix, then the facts. */
+.dph{display:grid;gap:0;min-width:0}
+.dph>*+*{margin-top:12px}
+.dph .dpt{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:32px;min-width:0}
+.dph .dpn{flex:0 1 auto;min-width:0;margin:0;overflow-wrap:anywhere;font:var(--t-title);letter-spacing:-.01em}
+.dph .dpc{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-left:auto}
+/* A card too narrow for the name and its controls on one line: the controls on a line of their own, on its start edge. */
+@container sdb (max-width:519.98px){.dph .dpc{flex:1 0 100%;margin-left:0}}
+:is(.phn,.phw) .dph .dpc{flex:1 0 100%;margin-left:0}
+.dph .dpd{max-width:75ch;margin:4px 0 0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+/* What a control said back (Test now refused): a line of its own on the card's text edge, never in the controls' row. */
+.dph>.why{margin:4px 0 0;color:var(--fault);font:var(--t-ui);text-wrap:pretty}
+.dps{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;background:var(--ctl,var(--control));color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.dps.ok{color:var(--text)}
+.dps.bad{background:color-mix(in srgb,var(--fault) 14%,transparent);color:var(--fault)}
+.dph .dpl{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.dph .dpl>.ms{flex:1 1 200px;min-width:0;margin:0;color:var(--fault);text-wrap:pretty}
+.dph .dpl>.ms.calm{color:var(--text-2)}
+/* Short facts side by side, each label tight over its value whatever its neighbours' height; a command on a line of
+   its own, in the code face. */
+.dph .dpm{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px 20px;margin-bottom:0;padding:12px 0 0;border-top:1px solid var(--line)}
+.dph .dpm>div{display:grid;align-content:start;align-items:start;gap:2px;min-width:0}
+.dph .dpm>.dfw{grid-column:1/-1}
+.dph .dpm dt{color:var(--text-2);font:var(--t-ui)}
+.dph .dpm dd{min-width:0;margin:0;overflow-wrap:anywhere;font:var(--t-name)}
+.dph .dpm>.dfc>dd{font:var(--t-code)}
+/* A command's arguments (Health check), each kept whole on a line: never split at its hyphens (`--env`). A block of
+   its own only to the line's width, so an argument longer than the line still wraps rather than run sideways. */
+.dph .dpm .arg{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+/* A Settings page's command, as the retired window's: each argument whole on its line unless it is longer than one. */
+.us-page code .arg{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.dph .dpf{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+/* A finger's fix, test and approve beside the page's state (Try now, Test now, Approve check) are 44px wherever the
+   pointer is coarse (an iPad's too, not only a phone's); a mouse keeps 32. */
+@media (pointer:coarse){.dph :is(.dpc,.dpl,.dpf) .btn{min-height:44px}}
+:is(.phn,.phw) .dph :is(.dpc,.dpl,.dpf) .btn{min-height:44px}
+.olk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border-radius:999px;background:var(--ctl,var(--control));color:var(--text);font:var(--t-ui);text-decoration:none}
+.olk:hover{opacity:.86}
+.olk:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.olk .ic{width:14px;height:14px;color:var(--text-2)}
+:is(.phn,.phw) .olk{min-height:44px}
+@media (pointer:coarse){.olk{min-height:44px}}
+
+/* A section card: its title, then its content. */
+.dsx{display:grid;gap:12px;min-width:0}
+/* On a Settings page an item's sections are the ledger itself, flush with the column (7.12; R12: the window's card is
+   gone), so each Save ends on the column's end edge and Remove starts on its start edge: no card's inset or ground. */
+.us-page .sec.dsx{--pad:0px;padding:0;border-radius:0;background:none}
+/* An older part's section on a Settings page (AccessSection, which DetailParts still draws as `.sec.dsx`) reads as the
+   ledger's own (`.us-sec`, settings2.css): its name over the one hairline at a section head's height, in the
+   ledger's type and colours, so it is never told apart from the LSection above it (Integrations, Git). */
+.us-page .sec.dsx{color:var(--u-text)}
+.us-page .sec.dsx>.dsh{display:flex;align-items:center;gap:8px;min-height:41px;padding-bottom:8px;border-bottom:1px solid var(--u-rule);box-sizing:border-box}
+.us-page .sec.dsx>.dsh>h3{margin:0;color:var(--u-text);font:var(--u-t-name);letter-spacing:normal}
+.us-page .sec.dsx .dsn{font:var(--u-t-ui)}
+.us-page .sec.dsx .dsn>.kl{color:var(--u-text-2)}
+.us-page .sec.dsx .dsn>.vt{color:var(--u-text)}
+.us-page .sec.dsx .dsv,.us-page .us-sec .dsv{border-top-color:var(--u-rule)}
+.us-page .sec.dsx .dsv>.q,.us-page .us-sec .dsv>.q{color:var(--u-text-2)}
+html[data-u-at="phone"] .us-page .sec.dsx>.dsh{min-height:0;padding-top:8px}
+/* A help mark in a ledger head (When to use, Connection) stays beside the name on the phone, as Access's does: the
+   phone's note at the head's end is for words ("Not synced", a count), never a mark. */
+html[data-u-at="phone"] .us-page .us-sec-h>.us-sec-note:has(>.inf){margin-inline-start:0}
+/* A section's form on the ledger (When to use, a Git account's Connection): under the head's hairline, as wide as the
+   column, so its field starts on the column's start edge and Save ends on its end edge. */
+.us-page .us-sec>.stf.dsf{max-width:none;margin:12px 0 0}
+/* A row's quick fix (Try now, Approve check) on a line of its own under the row it fixes, its start edge on the
+   row's words: part of that row, so no hairline between them. */
+.us-page .us-rows>li.us-row-x{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 0 8px}
+.us-page .us-rows>li+li.us-row-x{border-top:0}
+.us-page .us-rows>li.us-row-x>.why{flex-basis:100%;margin:0}
+@media (pointer:coarse){.us-page .us-rows>li.us-row-x>.btn{min-height:44px}}
+html[data-u-at="phone"] .us-page .us-rows>li.us-row-x>.btn{min-height:44px}
+.dsx>.dsh{display:flex;align-items:center;gap:0;min-height:24px}
+.dsx>.dsh>h3{margin:0;font:var(--t-name)}
+.dsx>.dsb{display:grid;gap:10px;min-width:0}
+/* A section's summary row (Access's Used by) on the label and value columns of the fields under it, in their rhythm. */
+.dsx .dsn{display:grid;grid-template-columns:var(--slc) minmax(0,1fr);column-gap:16px;align-items:baseline;align-content:center;min-height:32px;margin:0;font:var(--t-ui)}
+.dsx .dsn>.kl{color:var(--text-2)}
+.dsx .dsn>.vt{min-width:0;color:var(--text);overflow-wrap:anywhere}
+/* Words, not targets: neither takes a phone row's 44px nor a list value's padding. */
+:is(.sdp.dpg,.us-page) .dsx .dsn>:is(.kl,.vt){min-height:0;padding:0}
+@container sdb (max-width:519.98px){.dsx .dsn{grid-template-columns:minmax(0,1fr);row-gap:4px;min-height:0}}
+:is(.phn,.phw) .dsx .dsn{grid-template-columns:minmax(0,1fr);row-gap:4px;min-height:0}
+.dsx.dsa>.dsb{gap:8px}
+/* A section's form takes the card's width, so its Save ends on the card's right edge as Remove does (a sheet's own
+   720px cap is for a sheet in a list). */
+.dsx .dsf{margin:0}
+:is(.sdp.dpg,.us-page) .dsx .stf.dsf{max-width:none}
+/* Unsaved: Reset and Save on one line under the fields, ending on the card's right edge. */
+.dsv{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px;padding-top:12px;border-top:1px solid var(--line)}
+.dsv>.sp{flex:1 1 auto}
+.dsv>.q{color:var(--text-2);font:var(--t-ui)}
+:is(.phn,.phw) .dsv>.btn{min-height:44px}
+/* A finger's Reset and Save are 44px wherever the pointer is coarse (an iPad's too, not only a phone's). */
+@media (pointer:coarse){.dsv>.btn{min-height:44px}}
+
+/* Plan and capabilities: what the channel's plan can do, and what it can't with why. */
+.tier{display:grid;gap:10px}
+.tier .tln{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0}
+.tier .tln>b{font:var(--t-name)}
+.tier .tln>.q{color:var(--text-2);font:var(--t-ui)}
+.tier .tcl{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.tier .tcl>li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:8px;align-items:start;font:var(--t-ui)}
+.tier .tcl>li>.ic{width:14px;height:14px;margin-top:3px;color:var(--text-2)}
+.tier .tcl>li>span{display:grid;gap:1px;min-width:0}
+.tier .tcl.no>li>span>b{font:var(--t-name);color:var(--text)}
+.tier .tcl.no>li>span>.q{color:var(--text-2)}
+.tier .tcl.no>li>.ic{color:var(--fault)}
+.dst .tnd{margin:0;color:var(--text-2);font:var(--t-ui)}
+
+/* Danger zone: last, set apart by a hairline in the fault colour; the action in words, its button on the right. */
+.dsx.dz{border:1px solid color-mix(in srgb,var(--fault) 32%,transparent);background:none}
+.dz .dzr{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
+.dz .dzt{display:grid;gap:2px;flex:1 1 220px;min-width:0}
+.dz .dzt>b{font:var(--t-name)}
+.dz .dzt>.q{color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.btn.dng{background:none;color:var(--fault);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fault) 45%,transparent)}
+.btn.dng:hover{background:color-mix(in srgb,var(--fault) 10%,transparent)}
+.btn.dng:focus-visible{outline:2px solid var(--fault);outline-offset:2px}
+:is(.phn,.phw) .dz .btn{min-height:44px}
+@media (pointer:coarse){.dz .btn{min-height:44px}}
+/* Its dialog (what stops, then Cancel and Remove) under a coarse pointer: 44px buttons, and Close a 44px tap by a hit
+   area around its 32px mark, so the header keeps its height. A mouse keeps 32. */
+@media (pointer:coarse){
+  .stpw .stp-a>.btn{min-height:44px}
+  .stpw .nph>.ib{position:relative}
+  .stpw .nph>.ib::before{content:"";position:absolute;top:50%;left:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
+}
+
+/* ---------- setting up a channel: the choices on step one ---------- */
+fieldset.chc{display:grid;gap:8px;margin:0;padding:0;border:0}
+fieldset.chc>legend{margin:0 0 4px;padding:0;font:var(--t-name)}
+fieldset.chc .chg2{margin:8px 0 2px;color:var(--text-2);font:var(--t-ui)}
+/* A plugin to choose: the wizard's own radio card (.popt), its words on more than one line. */
+.pdr .popt.chx{align-items:start}
+.pdr .popt.chx>input{margin-top:3px}
+.chx>.chxb{display:grid;gap:4px;min-width:0}
+.chx .chxt{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.chx .chxt>b{font:var(--t-name)}
+.chx .chxd{color:var(--text-2);text-wrap:pretty}
+.chx .olk{justify-self:start;margin-top:4px;background:var(--panel)}
+.chtag{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:999px;background:var(--text);color:var(--ground);font:600 11px/18px var(--pd-sans)}
+/* Building one or attaching one: a card that goes on, the same size as a choice. */
+.pdr button.chx{display:grid;grid-template-columns:18px minmax(0,1fr) 16px;align-items:center;gap:12px;width:100%;min-height:52px;margin:0;padding:10px 14px;border:0;border-radius:10px;background:var(--ctl);color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.pdr button.chx:hover{opacity:.86}
+.pdr button.chx>svg{width:16px;height:16px;color:var(--text-2)}
+:is(.phn,.phw) .pdr button.chx{min-height:56px}
+/* Step two names the plugin and where its keys come from, above its key fields. */
+.chs{display:grid;gap:8px;margin:0 0 8px;padding:12px 14px;border-radius:12px;background:var(--ctl,var(--control))}
+.chs>b{font:var(--t-name)}
+.chs>.q{margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+.chs>.olk{justify-self:start;background:var(--panel)}
+.dph .dpe{display:inline-flex;align-items:center;gap:8px;font:var(--t-ui)}
+.chx .asn{display:grid;gap:2px;min-width:0}
+.chx .asn>b{font:var(--t-name)}
+.chx .asn>.q{color:var(--text-2)}
+/* boat.dev in Add cloud sandboxes: its dashboard link under its row, on the row's start edge. */
+.aso>li>.olk.asl{margin:6px 0 2px}
+/* In a 10g list (.tl), page rows are cards with a gap, not hairline-ruled rows. */
+.tl>ul>li.nvl,.phn .tl>ul>li.nvl{padding:0;border-top:0}
+.tl>ul>li.nvl+li.nvl{margin-top:6px}
+.nvc>.nvr::before{content:none}
+/* A row's quick fix on its card: a visible box, so its start edge reads on the name's. */
+.nvc>.nva .btn.ton{background:var(--panel)}
+@media (pointer:coarse){.nvc>.nva .btn{min-height:44px}}
+/* The list's own actions beside its title (a project's Add integration with agent, Add a channel...): 44 under a
+   coarse pointer. */
+@media (pointer:coarse){.plc:is(.pji,.asg) .plh .btn{min-height:44px}}
+
+/* Its selects: a full 32px pill, as its search-picks and buttons (a 10g list's selects draw a 24px pill in a 32px
+   slot), one width at least so a column of them reads as one; a narrow card's take its whole line. Its words' room and
+   the chevron's 32px by the words' direction (logical): this (0,4,1) outranks the kit's logical base, so a physical
+   `padding` here put the chevron over the words right to left. */
+:is(.sdp.dpg,.us-page) .stf .sel select{min-width:180px;max-width:100%;padding-block:0;padding-inline:12px 32px;border:0;background:var(--ctl,var(--control))}
+/* The search pill drawn in the same fill as the selects, chips and fields around it (the card's own --step is the
+   card's colour, so it read as bare words); its picked chips in the panel's, so each stays a pill inside it (in Paper
+   the control and the ground they took are one colour). */
+:is(.sdp.dpg,.us-page) .stfv>.spk{background:var(--ctl,var(--control));--surf:var(--panel)}
+/* A Settings page is no `.s10g` (the retired window was): its picks take that window's 24px chip to a mouse, not the
+   board's bare 32px one with its 4px border. A finger's and a phone's 44 (below) still win. */
+.us-page .pks .chip{display:inline-flex;align-items:center;gap:6px;height:24px;margin:0;padding:0 10px;border:0;border-radius:999px;white-space:nowrap}
+/* With no clear border, no phone's -6 hang either (board9c.css `.phn .chip.chip`): the first pick paints from the
+   label's edge. A class more than the board's rule, which wins a tie by its @scope (.bd) proximity. */
+.us-page .pks .chip.chip{margin-inline:0}
+@container sdb (max-width:519.98px){.sdp.dpg .stf .sel,.sdp.dpg .stf .sel select{width:100%}}
+@container sdb (max-width:439.98px){.us-page .stf .sel,.us-page .stf .sel select{width:100%}}
+:is(.phn,.phw) :is(.sdp.dpg,.us-page) .stf .sel,:is(.phn,.phw) :is(.sdp.dpg,.us-page) .stf .sel select{width:100%}
+/* The phone's own hang (board9c: `.phn .sel select`, -6 each side for a 6px tap edge) is no part of a Settings page:
+   its selects start on the column's start edge, as its labels do. */
+:is(.phn,.phw) :is(.sdp.dpg,.us-page) .stf .sel select{min-height:44px;margin:0;max-width:100%}
+/* Stacked (a phone, a narrow card), a field's label sits right over its field: no 32px line of its own. A label with
+   a tip keeps its line as tall as the tip's reach (a phone's 44px mark, app.css; a finger's 44px tap, forms.css), so
+   the reach never lies over the field under it. */
+@container sdb (max-width:519.98px){.sdp.dpg .stfr>.ilb:not(:has(>.inf)),.s10g .sdp.dpg .stfr .kl{min-height:0}}
+@container sdb (max-width:439.98px){.us-page .stfr>.ilb:not(:has(>.inf)),.us-page .s10g .stfr .kl{min-height:0}}
+:is(.phn,.phw) :is(.sdp.dpg,.us-page) .stfr>.ilb:not(:has(>.inf)),:is(.phn,.phw) :is(.s10g .sdp.dpg,.us-page .s10g) .stfr .kl{min-height:0}
+@media (pointer:coarse){@container sdb (max-width:519.98px){.sdp.dpg .stfr>.ilb:has(>.inf){min-height:44px}}}
+@media (pointer:coarse){@container sdb (max-width:439.98px){.us-page .stfr>.ilb:has(>.inf){min-height:44px}}}
+/* A Settings page is a pane beside the sidebar, not the retired window: its forms keep the label column down to 440
+   of the column (an iPad's 834 pane leaves about 480), and stack only below it (a 640 window, a phone). */
+/* The desktop frame only: the phone's layout (`.phn .stfr`, a 472-551 window too) stacks as its rule says. Access's
+   "Used by" (`.dsx .dsn`) keeps its label column with the fields under it. */
+@container sdb (min-width:440px) and (max-width:519.98px){
+  html[data-u-at="desk"] .us-page .stfr{grid-template-columns:var(--slc) minmax(0,1fr);row-gap:0}
+  html[data-u-at="desk"] .us-page .dsx .dsn{grid-template-columns:var(--slc) minmax(0,1fr);row-gap:0;min-height:32px}
+}
+
+/* A phone's taps on an item's page (a Settings page, `.us-page`; `.sdp.dpg` was the retired window's): Access's
+   picks are 44 tall (a part's chips are 24 here); a switch brings its own 44 tap (unified.css). Their boxes keep their start edge: the phone's -6 hang and its 6px tap edge (board9c,
+   `.phn .chip.chip`) are undone here, at a weight above theirs, so the first pick sits on the column's start edge and
+   each pick keeps its gap. */
+:is(.phn,.phw) :is(.sdp.dpg,.us-page,.stf.rch) .pks .chip{height:44px;margin:0;border:0}
+/* A field that is a switch stands 44 tall, the switch centred in it, so its hit area ends inside its own row and the
+   next row's label never takes the bottom of its tap. */
+:is(.phn,.phw) :is(.sdp.dpg,.us-page) .stfv:has(>.u-switch){min-height:44px}
+/* Under a coarse pointer (an iPad's finger too) Access takes a finger as on a phone, on an item's page and in a Who
+   uses it sheet (.rch): its selects, picks, and the search-picks' chips, field and trigger are 44 tall, the search pill
+   48 with its 2px inset, so a highlighted chip's ring keeps clear of the pill's own focus ring. Only Access's selects:
+   a page's other forms keep one height. The search-picks' options are 44 in their own popup (.spk-p), which only
+   Access opens. A mouse keeps 32, 24 and 28. */
+@media (pointer:coarse){
+  :is(.sdp.dpg .dsa .stf,.us-page .dsa .stf,.stf.rch) .sel select{min-height:44px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .pks .chip{height:44px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-i,:is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t{height:44px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk>.spk-t{width:44px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-c{height:44px;margin:0;padding-left:14px}
+  :is(.sdp.dpg,.us-page,.stf.rch) .spk .spk-x{width:44px;height:44px}
+  .spk-p .spk-o{min-height:44px}
+  .stf.rch>.stfb>.btn,.stf.rch>.stfa>.btn{min-height:44px}
+  :is(.sdp.dpg,.us-page) .stfv:has(>.u-switch){min-height:44px}
+  /* Beside its field (a card wide enough for a label column), a picks row's label sits on the field's first line:
+     44 for picks, 48 for the search pill with its inset. Stacked labels (a phone, a narrow card) need nothing. */
+  @container sdb (min-width:520px){
+    .dlw:not(.phw) :is(.sdp.dpg,.stf.rch) .stfr:has(>.stfv>.pks)>.ilb{min-height:44px}
+    .dlw:not(.phw) :is(.sdp.dpg,.stf.rch) .stfr:has(>.stfv>.spk)>.ilb{min-height:48px}
+  }
+  @container sdb (min-width:440px){
+    .us-page .stfr:has(>.stfv>.pks)>.ilb{min-height:44px}
+    .us-page .stfr:has(>.stfv>.spk)>.ilb{min-height:48px}
+  }
+}
+
+/* When to use: one field of plain words, its box on the card's text edge, as tall as its words so a long rule reads
+   whole (no line cut through, no scroll inside; Places.tsx fits it where field-sizing is not there). Its count shows
+   only near the most it takes, in the fault colour once past it. */
+.dsu .uwf{display:grid;gap:6px;min-width:0}
+.dsu .uwf>textarea{display:block;box-sizing:border-box;width:100%;min-width:0;height:auto;min-height:60px;margin:0;padding:9px 12px;border:0;border-radius:10px;background:var(--ctl,var(--control));color:var(--text);font:var(--t-read);overflow:hidden;overflow-wrap:anywhere;white-space:pre-wrap;resize:none;field-sizing:content}
+.us-page .us-sec.dsu .uwf>textarea{background:var(--u-step);color:var(--u-text)}
+.us-page .us-sec.dsu .uwf>textarea::placeholder{color:var(--u-text-2)}
+/* Locked (a health check waits for approval), its words in the second colour, as `.dsu .uwf>textarea:disabled` says
+   below, which the ledger's own colour above would otherwise outrank. */
+.us-page .us-sec.dsu .uwf>textarea:disabled{color:var(--u-text-2)}
+.dsu .uwf>textarea::placeholder{color:var(--text-2);opacity:1}
+.dsu .uwf>textarea:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+/* Locked, its words stay legible: WebKit on iPhone and iPad would fade a disabled field to 0.4. */
+.dsu .uwf>textarea:disabled{color:var(--text-2);-webkit-text-fill-color:currentColor;opacity:1;cursor:not-allowed}
+.dsu .uwc{justify-self:end;color:var(--text-2);font:var(--t-time);font-variant-numeric:tabular-nums}
+.dsu .uwc.over{color:var(--fault)}
+.dsu .uwn{margin:0;color:var(--text-2);font:var(--t-ui);text-wrap:pretty}
+@media (pointer:coarse){.dsu .uwf>textarea{min-height:68px;padding-block:11px}}
+:is(.phn,.phw) .dsu .uwf>textarea{min-height:68px;padding-block:11px}

@@ -1,0 +1,109 @@
+{
+  "spec": 1,
+  "id": "dev.pill.linode",
+  "name": "Linode",
+  "aliases": ["Akamai Cloud", "linode-cli"],
+  "version": "0.1.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, Kubernetes, volumes and firewalls",
+  "about": "Runs on Akamai's cloud: create, resize or rebuild servers, and manage load balancers, block storage and domains.",
+  "tags": ["cloud", "servers", "linode", "akamai", "vps", "firewalls", "volumes", "dns"],
+  "setup_url": "https://cloud.linode.com/profile/tokens",
+  "setup_note": "Create a personal access token with the scopes this profile needs.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "BSD-3-Clause",
+  "upstream_repo": "https://github.com/linode/linode-cli",
+  "binary_name": "linode-cli",
+  "install": {
+    "strategy": "uv",
+    "version": "5.70.0",
+    "package_spec": "linode-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "linode-cli",
+    "args": ["--suppress-warnings"],
+    "env_overrides": {
+      "LINODE_CLI_SUPPRESS_VERSION_WARNING": "1"
+    },
+    "blocked_subcommands": [
+      ["configure"],
+      ["set-user"],
+      ["remove-user"],
+      ["set-custom-alias"],
+      ["remove-custom-alias"],
+      ["register-plugin"],
+      ["remove-plugin"],
+      ["bake"],
+      ["ssh"]
+    ],
+    "blocked_flags": [
+      { "flag": "--as-user" },
+      { "flag": "--token" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "file_envs": { "LINODE_CLI_CONFIG": "linode-cli/config" },
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "LINODE_CLI_TOKEN",
+        "label": "Personal access token",
+        "create_url": "https://cloud.linode.com/profile/tokens",
+        "create_note": "API Tokens, Create a Personal Access Token: set each scope, and an expiry.",
+        "permissions": {
+          "read_only": ["Select All: Read Only"],
+          "standard": ["Read/Write: Linodes, Firewalls, Volumes, NodeBalancers, Domains, Images"],
+          "admin": ["Select All: Read/Write"]
+        }
+      }
+    ],
+    "test_args": ["profile", "view", "--json"]
+  },
+  "agent_hints": {
+    "summary_line": "Linode (Akamai Cloud): create, resize, rebuild and delete Linodes, firewalls, volumes, NodeBalancers, LKE and DNS.",
+    "recommend_when": "Use for Linode (Akamai Cloud): create, resize, rebuild or delete Linodes, manage Cloud Firewalls, block storage volumes, NodeBalancers, LKE Kubernetes clusters, domains and images. Not for Akamai's CDN or edge services, nor for Hetzner, DigitalOcean or Vultr.",
+    "capability_tags": ["cloud", "servers", "vps", "firewalls", "volumes", "dns"],
+    "quick_examples": ["linode-cli linodes list --json", "linode-cli linodes types --json", "linode-cli firewalls list --json"],
+    "safety_notes": [
+      "delete, rebuild, resize, shutdown and LKE changes are destructive or billable: confirm with the member first.",
+      "configure, user and alias edits, register-plugin (loads any Python module), bake, ssh (passes the caller's options to ssh), --as-user and --token are blocked; each profile keeps its own config file."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "cloud_init_flag": "--metadata.user_data",
+      "provisioning_steps": [
+        "Pick a type, image and region: linode-cli linodes types --json, linode-cli images list --json and linode-cli regions list --json (cloud-init needs a region with the Metadata capability).",
+        "Create the Cloud Firewall first (see firewall_guidance): linode-cli firewalls create --label pill-node-<label> ... --json, and note its id.",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one).",
+        "Create the Linode with that key and cloud-init: linode-cli linodes create --label <label> --region <region> --type <type> --image linode/ubuntu24.04 --authorized_keys '<hub_ssh_public_key>' --root_pass <random 32-character password> --metadata.user_data <base64 of cloud-init.yaml> --tags pill-managed --firewall_id <firewall-id> --json",
+        "Poll linode-cli linodes view <linode-id> --json until status is running, read ipv4[0], then wait until port 22 answers and cloud-init has finished.",
+        "Attach it with agent_node_attach: integration_id linode, this profile, transport ssh_tunnel, ssh.host <ipv4>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and pass it in --authorized_keys (nothing is registered on the account, so nothing is left to delete). Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys. Disable password login in cloud-init, since --root_pass is required.",
+      "firewall_guidance": "Create a Cloud Firewall before the Linode: linode-cli firewalls create --label pill-node-<label> --rules.inbound_policy DROP --rules.outbound_policy ACCEPT --rules.inbound '<JSON list: TCP 22 from the hub egress IP/32, then the workload's ports>' --json, and pass its id as --firewall_id. ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "linode-cli linodes delete <linode-id> (then linode-cli firewalls delete <firewall-id>)"
+    }
+  },
+  "permissions": {
+    "network": ["api.linode.com", "*.linodeobjects.com"]
+  }
+}

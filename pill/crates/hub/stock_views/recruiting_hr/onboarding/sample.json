@@ -1,0 +1,345 @@
+{
+  "as_of": "2026-12-21",
+  "joiners": [
+    {
+      "id": "joiner-j-201",
+      "rev": "2",
+      "cells": {
+        "alias": "J-201",
+        "role": "Backend Engineer",
+        "team": "Engineering",
+        "start": "2027-01-04",
+        "start_was": "",
+        "manager": "S. Ahmed",
+        "engagement": "Employee",
+        "location": "Berlin"
+      }
+    },
+    {
+      "id": "joiner-j-202",
+      "rev": "2",
+      "cells": {
+        "alias": "J-202",
+        "role": "Support Specialist",
+        "team": "Support",
+        "start": "2027-01-04",
+        "start_was": "",
+        "manager": "D. Park",
+        "engagement": "Employee",
+        "location": "Lisbon"
+      }
+    },
+    {
+      "id": "joiner-j-203",
+      "rev": "2",
+      "cells": {
+        "alias": "J-203",
+        "role": "Account Executive",
+        "team": "Sales",
+        "start": "2027-01-06",
+        "start_was": "",
+        "manager": "A. Rivera",
+        "engagement": "Employee",
+        "location": "Remote, UK"
+      }
+    },
+    {
+      "id": "joiner-j-204",
+      "rev": "2",
+      "cells": {
+        "alias": "J-204",
+        "role": "Data Analyst",
+        "team": "Data",
+        "start": "2027-01-13",
+        "start_was": "2027-01-06",
+        "manager": "J. Reyes",
+        "engagement": "Contractor",
+        "location": "Remote, PT"
+      }
+    },
+    {
+      "id": "joiner-j-205",
+      "rev": "2",
+      "cells": {
+        "alias": "J-205",
+        "role": "Product Designer",
+        "team": "Design",
+        "start": "2027-01-11",
+        "start_was": "",
+        "manager": "P. Nair",
+        "engagement": "Employee",
+        "location": "Berlin"
+      }
+    },
+    {
+      "id": "joiner-j-206",
+      "rev": "2",
+      "cells": {
+        "alias": "J-206",
+        "role": "People Ops Partner",
+        "team": "People",
+        "start": "2027-01-18",
+        "start_was": "",
+        "manager": "L. Fischer",
+        "engagement": "Employee",
+        "location": "Lisbon"
+      }
+    }
+  ],
+  "milestones": [
+    {
+      "id": "ms-j-201-equipment",
+      "rev": "1",
+      "title": "J-201 · Equipment shipped",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-201-accounts",
+      "rev": "1",
+      "title": "J-201 · Accounts requested",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-201-welcome",
+      "rev": "1",
+      "title": "J-201 · Welcome note sent",
+      "state": "in_progress"
+    },
+    {
+      "id": "ms-j-201-buddy",
+      "rev": "1",
+      "title": "J-201 · Buddy assigned",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-201-access",
+      "rev": "1",
+      "title": "J-201 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-201-week1",
+      "rev": "1",
+      "title": "J-201 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-201-day30",
+      "rev": "1",
+      "title": "J-201 · 30-day check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-202-equipment",
+      "rev": "1",
+      "title": "J-202 · Equipment shipped",
+      "state": "blocked",
+      "note": "Laptop on backorder until Jan 7"
+    },
+    {
+      "id": "ms-j-202-accounts",
+      "rev": "1",
+      "title": "J-202 · Accounts requested",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-202-welcome",
+      "rev": "1",
+      "title": "J-202 · Welcome note sent",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-202-buddy",
+      "rev": "1",
+      "title": "J-202 · Buddy assigned",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-202-access",
+      "rev": "1",
+      "title": "J-202 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-202-week1",
+      "rev": "1",
+      "title": "J-202 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-202-day30",
+      "rev": "1",
+      "title": "J-202 · 30-day check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-203-equipment",
+      "rev": "1",
+      "title": "J-203 · Equipment shipped",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-203-accounts",
+      "rev": "1",
+      "title": "J-203 · Accounts requested",
+      "state": "in_progress"
+    },
+    {
+      "id": "ms-j-203-welcome",
+      "rev": "1",
+      "title": "J-203 · Welcome note sent",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-203-buddy",
+      "rev": "1",
+      "title": "J-203 · Buddy assigned",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-203-access",
+      "rev": "1",
+      "title": "J-203 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-203-week1",
+      "rev": "1",
+      "title": "J-203 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-203-day30",
+      "rev": "1",
+      "title": "J-203 · 30-day check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-equipment",
+      "rev": "1",
+      "title": "J-204 · Equipment shipped",
+      "state": "done"
+    },
+    {
+      "id": "ms-j-204-accounts",
+      "rev": "1",
+      "title": "J-204 · Accounts requested",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-welcome",
+      "rev": "1",
+      "title": "J-204 · Welcome note sent",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-buddy",
+      "rev": "1",
+      "title": "J-204 · Buddy assigned",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-access",
+      "rev": "1",
+      "title": "J-204 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-week1",
+      "rev": "1",
+      "title": "J-204 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-204-day30",
+      "rev": "1",
+      "title": "J-204 · 30-day check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-205-equipment",
+      "rev": "1",
+      "title": "J-205 · Equipment shipped",
+      "state": "in_progress"
+    },
+    {
+      "id": "ms-j-205-accounts",
+      "rev": "1",
+      "title": "J-205 · Accounts requested",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-205-welcome",
+      "rev": "1",
+      "title": "J-205 · Welcome note sent",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-205-buddy",
+      "rev": "1",
+      "title": "J-205 · Buddy assigned",
+      "state": "blocked",
+      "note": "Waiting on the team's rota"
+    },
+    {
+      "id": "ms-j-205-access",
+      "rev": "1",
+      "title": "J-205 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-205-week1",
+      "rev": "1",
+      "title": "J-205 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-205-day30",
+      "rev": "1",
+      "title": "J-205 · 30-day check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-equipment",
+      "rev": "1",
+      "title": "J-206 · Equipment shipped",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-accounts",
+      "rev": "1",
+      "title": "J-206 · Accounts requested",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-welcome",
+      "rev": "1",
+      "title": "J-206 · Welcome note sent",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-buddy",
+      "rev": "1",
+      "title": "J-206 · Buddy assigned",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-access",
+      "rev": "1",
+      "title": "J-206 · Access verified",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-week1",
+      "rev": "1",
+      "title": "J-206 · First-week check-in",
+      "state": "open"
+    },
+    {
+      "id": "ms-j-206-day30",
+      "rev": "1",
+      "title": "J-206 · 30-day check-in",
+      "state": "open"
+    }
+  ]
+}

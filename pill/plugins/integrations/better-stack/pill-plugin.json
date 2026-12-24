@@ -1,0 +1,69 @@
+{
+  "spec": 1,
+  "id": "dev.pill.better-stack",
+  "name": "Better Stack",
+  "aliases": ["Better Stack on-call", "Better Uptime", "Logtail"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Uptime checks, on-call incidents and logs",
+  "about": "Queries production logs and metrics, checks who is on call, and helps triage or resolve incidents.",
+  "tags": [
+    "logs",
+    "metrics",
+    "uptime",
+    "incidents",
+    "errors",
+    "on-call",
+    "monitoring",
+    "status-page",
+    "observability",
+    "traces",
+    "heartbeats",
+    "status"
+  ],
+  "setup_url": "https://betterstack.com/docs/mcp/",
+  "setup_note": "Sign in with your Better Stack account when asked; pill keeps the tokens.",
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.betterstack.com",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth"
+  },
+  "agent_hints": {
+    "summary_line": "Better Stack: query logs, spans and metrics; monitors, heartbeats, incidents, on-call and error groups.",
+    "recommend_when": "Use to investigate production on Better Stack: query logs, spans and metrics with SQL, check uptime monitors and heartbeats, read or acknowledge incidents, see who is on-call and triage error groups. Not for Datadog or Sentry.",
+    "capability_tags": ["logs", "metrics", "traces", "uptime", "incidents", "errors", "on-call"],
+    "quick_examples": [
+      "List sources, then read the query help before writing ClickHouse SQL over logs",
+      "List unresolved incidents, then read one incident's timeline"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace.",
+      "Acknowledging, resolving or escalating an incident notifies people on call: confirm with the member first.",
+      "Creating or changing monitors, alerts or status pages changes production alerting: confirm first."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.betterstack.com"]
+  }
+}

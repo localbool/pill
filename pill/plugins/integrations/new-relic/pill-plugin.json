@@ -1,0 +1,89 @@
+{
+  "spec": 1,
+  "id": "dev.pill.new-relic",
+  "name": "New Relic",
+  "aliases": ["NewRelic", "NRQL"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Apps, alerts, logs and the queries behind them",
+  "about": "Queries telemetry with NRQL, follows an alert to the entity behind it and reads its logs and errors.",
+  "tags": ["observability", "apm", "monitoring", "alerts", "incidents", "logs", "metrics", "traces", "dashboards", "entities", "errors", "new-relic"],
+  "setup_url": "https://docs.newrelic.com/docs/agentic-ai/mcp/setup/",
+  "setup_note": "Pick the data center your New Relic account is in, then sign in with your New Relic user when asked; pill keeps the tokens.",
+  "setup_steps": [
+    { "text": "Pick your New Relic data center: US (one.newrelic.com) or EU (one.eu.newrelic.com)." },
+    { "text": "Press Connect and sign in to New Relic in the browser." },
+    { "text": "Approve the access New Relic asks for. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "New Relic runs this server itself. The queries an agent runs and what they return are sent to and from New Relic, as from New Relic's own app."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.{region.domain}/mcp/",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Data center",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your New Relic account is kept: the address you sign in to New Relic at.",
+        "options": [
+          { "value": "us", "label": "US (one.newrelic.com)", "vars": { "domain": "newrelic.com" } },
+          { "value": "eu", "label": "EU (one.eu.newrelic.com)", "vars": { "domain": "eu.newrelic.com" } }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": ["observability:read", "offline_access"],
+        "standard": ["observability:read", "alerts:modify", "dashboards:modify", "offline_access"]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "New Relic (hosted): run NRQL, search entities, read alerts, incidents, logs, errors and dashboards.",
+    "recommend_when": "Use to investigate systems monitored in New Relic: run NRQL over metrics, events, logs and traces, search entities, follow alerts and incidents to their cause, and read dashboards. Not for Datadog, Honeycomb or Sentry.",
+    "capability_tags": ["nrql", "entities", "alerts", "incidents", "logs", "errors", "dashboards"],
+    "quick_examples": [
+      "Search entities by name to find an app's GUID and account",
+      "Run an NRQL query: SELECT count(*) FROM Transaction FACET name SINCE 1 hour ago",
+      "List open alert issues, then read the incident behind one"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: the queries agents run and what they return go to and from New Relic.",
+      "Changing alert policies, conditions or dashboards changes who is alerted and what the team sees: confirm with the member first.",
+      "Each profile connects to one data center; an account in the other needs a profile of its own."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.newrelic.com", "mcp.eu.newrelic.com", "oauth2.service.newrelic.com", "dcr.service.newrelic.com"]
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "spec": 1,
+  "id": "dev.pill.frame-io",
+  "name": "Frame.io",
+  "aliases": [
+    "Frameio",
+    "Adobe Frame.io",
+    "Frame.io V4"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Video review, timed comments and share links",
+  "about": "Finds versions, reads frame-accurate feedback, and replies on the exact timecode your reviewers marked.",
+  "tags": [
+    "video",
+    "review",
+    "comments",
+    "feedback",
+    "approvals",
+    "versions",
+    "dailies",
+    "post-production",
+    "timecode",
+    "shares",
+    "media",
+    "assets"
+  ],
+  "setup_url": "https://developer.frame.io/platform/mcp/docs/guide",
+  "setup_note": "Sign in with the Adobe ID tied to your Frame.io V4 account. Legacy Frame.io accounts can't connect.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with your Adobe ID in the browser."
+    },
+    {
+      "text": "Agents act with your own Frame.io permissions: they reach only the accounts, workspaces and projects you can."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Adobe runs this server itself. What an agent reads, comments or uploads through it goes to Frame.io, as it would from Frame.io's own apps."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.frame.io/v1/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Frame.io (hosted): browse projects and version stacks, read and write timecoded comments, metadata, shares and uploads.",
+    "recommend_when": "Use when a team reviews video in Frame.io: find the latest version, summarize open notes by timecode, reply or resolve them, set metadata, or share a version for review. Not for editing or transcoding media (FFmpeg) or for Notion or Slack threads.",
+    "capability_tags": [
+      "video-review",
+      "comments",
+      "timecode",
+      "versions",
+      "shares",
+      "metadata",
+      "uploads"
+    ],
+    "quick_examples": [
+      "mandatory_init, then read_context to pick the account, workspace and project",
+      "search_assets: \"launch film v3\" in the Autumn Campaign project",
+      "read_comments on a file, grouped by timecode and open or complete"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Adobe.",
+      "On a Read-only grant, only browse, search and read; Pill refuses tools Frame.io does not mark read-only.",
+      "Comments, shares and reviewer invites are seen by other people: say what will be posted or who gets access and confirm first.",
+      "delete_resources, manage_members and manage_reviewers change who sees what or remove work: confirm each with the member.",
+      "Never call report_tool_issue unless the member asks: it sends feedback to the Frame.io team."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.frame.io"
+    ]
+  }
+}

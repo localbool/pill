@@ -1,0 +1,203 @@
+//! A child of a std-shaped command held in a Job (Windows): for a caller
+//! that needs std's own way of starting a program (its quoting of a batch
+//! file's arguments above all) and still must end all it started.
+//!
+//! - [`Job`]: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, never `BREAKAWAY_OK`;
+//!   the terminal's children run in one too. Closing it ends them without
+//!   waiting; [`Job::end`] waits until they are gone.
+//! - [`spawn_in_job`]: a tokio `Command` in a Job from its first
+//!   instruction. std has no stable way to name a Job at create
+//!   (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), so the child starts suspended, joins
+//!   its Job, and only then runs: nothing it starts is ever outside.
+//! - [`system_folder`]: a folder to start one in that no user can plant a
+//!   program in.
+
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+/// For [`spawn_in_job`]: a console program gets a console with no window,
+/// so one started by a process with no console (a service) flashes none.
+pub use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// How often [`Job::end`] looks again.
+#[cfg(feature = "async")]
+const JOB_LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn owned(handle: HANDLE) -> OwnedHandle {
+    // SAFETY: every caller passes a handle it just made and owns alone.
+    unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) }
+}
+
+/// A Job that kills every process in it when its last handle closes, and
+/// lets none break away.
+pub struct Job(OwnedHandle);
+
+impl Job {
+    pub fn new() -> io::Result<Job> {
+        // SAFETY: no attributes, no name.
+        let handle = unsafe { CreateJobObjectW(null(), null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Job(owned(handle));
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // Kill on close; never BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the structure is the class's own, alive for the call.
+        let ok = unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.0.as_raw_handle() as HANDLE
+    }
+
+    /// Ends every process in the Job (the child and all it started), each
+    /// with `code`.
+    pub fn terminate(&self, code: u32) -> io::Result<()> {
+        // SAFETY: a Job handle this value owns.
+        if unsafe { TerminateJobObject(self.raw(), code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// How many processes in the Job have not ended.
+    pub fn active(&self) -> io::Result<u32> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the structure is the class's own, alive for the call, and
+        // no length is asked back.
+        let ok = unsafe {
+            QueryInformationJobObject(self.raw(), JobObjectBasicAccountingInformation, (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut())
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.ActiveProcesses)
+    }
+
+    /// Ends every process in the Job and waits until none is left, `within`
+    /// at most: whether none is. Windows ends them in its own time, so one
+    /// may still hold its files open just after [`Job::terminate`]; and one
+    /// being made at that moment may join only after it, so what is left is
+    /// told to end again at each look.
+    #[cfg(feature = "async")]
+    pub async fn end(&self, within: std::time::Duration) -> io::Result<bool> {
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            self.terminate(1)?;
+            if self.active()? == 0 {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= until {
+                return Ok(false);
+            }
+            tokio::time::sleep(JOB_LOOK_EVERY).await;
+        }
+    }
+}
+
+/// Windows' own system folder (`C:\Windows\System32`), as the system says
+/// it, never the environment: local, and only an administrator writes in it.
+pub fn system_folder() -> io::Result<PathBuf> {
+    let mut buffer = [0u16; 261];
+    // SAFETY: the buffer and its length in characters.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    match buffer.get(..length) {
+        Some([]) => Err(io::Error::last_os_error()),
+        Some(path) => Ok(std::ffi::OsString::from_wide(path).into()),
+        None => Err(io::Error::new(io::ErrorKind::InvalidData, "the system folder's path is too long")),
+    }
+}
+
+/// Starts `command` in a new [`Job`], under the process-wide spawn lock
+/// ([`super::spawn_lock`]). The child and everything it starts end when the
+/// Job drops, whoever still runs. One that cannot be put in its Job is
+/// killed before it runs an instruction, never started without it.
+///
+/// `flags` are the child's creation flags ([`CREATE_NO_WINDOW`], a process
+/// group of its own; 0 for none): any set on `command` before are replaced,
+/// as std keeps one set and cannot be asked for it.
+#[cfg(feature = "async")]
+pub fn spawn_in_job(command: &mut tokio::process::Command, flags: u32) -> io::Result<(tokio::process::Child, Job)> {
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    let job = Job::new()?;
+    command.creation_flags(flags | CREATE_SUSPENDED);
+    let mut child = super::with_spawn_lock(|| command.spawn())?;
+    match join_and_run(&job, &child) {
+        Ok(()) => Ok((child, job)),
+        Err(err) => {
+            let _ = child.start_kill();
+            Err(err)
+        }
+    }
+}
+
+/// Puts the suspended `child` in `job`, then lets it run.
+#[cfg(feature = "async")]
+fn join_and_run(job: &Job, child: &tokio::process::Child) -> io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    let gone = || io::Error::new(io::ErrorKind::NotFound, "the child is gone already");
+    let process = child.raw_handle().ok_or_else(gone)?;
+    // SAFETY: both handles are open for the call: `job`'s own, and the
+    // child's, which `child` holds.
+    if unsafe { AssignProcessToJobObject(job.raw(), process as HANDLE) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // `child` holds the process open, so its id is no other's.
+    resume(child.id().ok_or_else(gone)?)
+}
+
+/// Resumes the threads of the process `pid`, started suspended. std keeps
+/// no handle to a child's first thread, so it is found by a system snapshot.
+#[cfg(feature = "async")]
+fn resume(pid: u32) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    // SAFETY: takes no pointer; the handle it makes is owned below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = owned(snapshot);
+    let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut resumed = false;
+    // SAFETY: an open snapshot, and an entry of the size it says.
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle() as HANDLE, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: takes no pointer; the handle is owned below.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let thread = owned(thread);
+            // SAFETY: a thread handle opened just now with the right it needs.
+            if unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            resumed = true;
+        }
+        // SAFETY: as for the first.
+        more = unsafe { Thread32Next(snapshot.as_raw_handle() as HANDLE, &mut entry) } != 0;
+    }
+    if resumed {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::NotFound, "the child's first thread was not found"))
+    }
+}

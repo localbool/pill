@@ -1,0 +1,105 @@
+/* PO-2B, on top of `sheet.css`: the sheet filter's header triggers and list, a list rule's dropdown and refused entry,
+   the fill handle and its dashed target, and the foot's filter status. No new tool rows: the grid keeps its height on a
+   phone and in AskPin. Cell controls keep their drawn size; on a coarse pointer their touch area reaches 44px. */
+.dlv-sheet-foot{flex-wrap:wrap;row-gap:4px}
+.dlv-sheet-foot .dlv-sheet-stats{white-space:nowrap}
+.dlv-sheet-filtered{display:inline-flex;align-items:center;gap:8px;flex:none;min-width:0}
+.dlv-grid th.has-filter{padding-inline-end:22px}
+.dlv-filter-btn{position:absolute;inset-block:0;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;block-size:20px;margin:auto 0;padding:0;border:0;border-radius:var(--u-r-pill);background:var(--_face,none);color:#6B6D66;cursor:pointer}
+.dlv-filter-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
+/* Pressed, or reached by the keys, the step a pointer on it shows; one whose column is filtered, a step on from its blue. */
+.dlv-filter-btn:is(:active,:focus-visible){--_face:#E1E1DA;color:#121311}
+@media (hover:hover){.dlv-filter-btn:hover{--_face:#E1E1DA;color:#121311}}
+.dlv-filter-btn.is-active{--_face:#3A6DB8;color:#FFFFFF}
+.dlv-filter-btn.is-active:focus-visible{--_face:#2F5A9B}
+.dlv-filter-btn.is-active svg{fill:currentColor}
+.pop.upop.dlv-filter-pop{display:flex;flex-direction:column;gap:10px;inline-size:min(280px,calc(100vw - 32px));max-block-size:min(420px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));padding:12px}
+.dlv-filter-title{display:flex;align-items:center;gap:6px;min-width:0;margin:0;font:var(--u-t-name)}
+.dlv-filter-title>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-filter-title-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-filter-title-c{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-filter-search{inline-size:100%}
+/* What a pointer or the keys are on here (Select all, a row, Reset) is a step laid over the popover, whatever its tone:
+   the layer's own step is that tone in Dark, and all but it in Light. */
+.dlv-filter-pop{--dlv-over:color-mix(in srgb,var(--u-text) 6%,transparent)}
+/* Select all and Clear: quiet pills, as Notes' own are. The first lines its words, not its fill, up with the edge; its
+   fill then stands 4px inside the popover, as a menu's rows do. */
+.dlv-filter-bulk{display:flex;align-items:center;gap:2px}
+.dlv-filter-bulk>.dlv-link{display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:0 8px;border-radius:var(--u-r-pill);color:var(--u-text-2);font:var(--u-t-ui);text-decoration:none}
+.dlv-filter-bulk>.dlv-link:first-child{margin-inline-start:-8px}
+.dlv-filter-bulk>.dlv-link:is(:active,:focus-visible){background-color:var(--dlv-over);color:var(--u-text)}
+@media (hover:hover){.dlv-filter-bulk>.dlv-link:hover{background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-filter-capped{margin-inline-start:auto;color:var(--u-text-2);font-size:12px;font-variant-numeric:tabular-nums}
+.dlv-filter-list{display:flex;flex-direction:column;gap:2px;overflow:auto;overscroll-behavior:contain;min-block-size:0;flex:1 1 auto;border-block:1px solid var(--u-rule);padding-block:4px}
+.dlv-filter-item{display:flex;align-items:center;gap:8px;min-block-size:28px;padding:0 6px;border-radius:var(--u-r-hover);cursor:pointer;overflow-wrap:anywhere}
+.dlv-filter-item:has(>:focus-visible){background:var(--dlv-over)}
+@media (hover:hover){.dlv-filter-item:hover{background:var(--dlv-over)}}
+.dlv-filter-item input{flex:none;margin:0;accent-color:var(--u-text)}
+.dlv-filter-actions{display:flex;justify-content:flex-end;gap:8px}
+.dlv-filter-actions>.dlv-btn:focus-visible{background-color:var(--dlv-over)}
+.dlv-filter-actions>.dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* On a phone the filter's list is a sheet from the foot, the screen's width (the app's `pksh` presentation, as the
+   thread's pickers are drawn: the page dimmed behind it, clear of the home bar, and on the keys while its search is
+   typed in: `--kb`, and `--u-safe-b` is 0 then; shell/viewport.ts slides it there). A box hung from its column was cut
+   by the screen's edge. Its rows and its two actions are a finger's size. It is the kit's sheet in every part
+   (unified.css `--_sheet-*`): its corners, the room it leaves above it, its grab at the top, its way in, and pulled
+   down by its top it is dismissed as Escape dismisses it (kit/sheetDrag.ts `DELEGATED`). On a phone on its side its
+   sides clear the notch or camera, 16px past each side's inset (`--u-safe-l/r`, physical sides: the hardware's, whatever
+   the direction); upright they are 0, so 16px. */
+.bd .upop.dlv-filter-pop.pksh{box-sizing:border-box;inset:auto 0 var(--kb,0px) 0 !important;inline-size:100%;max-inline-size:none;max-block-size:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));margin:0;padding:8px calc(16px + var(--u-safe-r,0px)) max(16px,var(--u-safe-b,env(safe-area-inset-bottom,0px))) calc(16px + var(--u-safe-l,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;border-bottom:0;box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
+.bd .upop.dlv-filter-pop.pksh::before{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var(--_sheet-grab)}
+@media (prefers-reduced-motion:no-preference){.bd .upop.dlv-filter-pop.pksh:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}}
+.dlv-filter-pop.pksh .dlv-filter-item{min-block-size:44px;gap:12px;padding:0 8px}
+.dlv-filter-pop.pksh .dlv-filter-item input{inline-size:20px;block-size:20px}
+/* A finger's row has no hover to hold: its box stands on the sheet's edge, under Select all and over Reset. The keys'
+   step is then its words' own, a 32px pill as Select all's is, never a row's fill with the box flush on its end. */
+@media (hover:none){
+  .dlv-filter-pop .dlv-filter-item,.dlv-filter-pop.pksh .dlv-filter-item{padding-inline:0}
+  .dlv-filter-item:has(>:focus-visible){background:none}
+  .dlv-filter-item>:focus-visible+span{margin:-7px -8px;padding:7px 8px;border-radius:var(--u-r-window);background:var(--dlv-over)}
+}
+.dlv-filter-pop.pksh .dlv-filter-actions>.dlv-btn{flex:1 1 0}
+.dlv-grid td.has-list{padding-inline-end:24px}
+.dlv-list-btn{position:absolute;inset-block:1px;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
+.dlv-list-btn:is(:active,:focus-visible){background:#DADAD3;color:#121311}
+@media (hover:hover){.dlv-list-btn:hover{background:#DADAD3;color:#121311}}
+.dlv-list-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.dlv-list-menu{max-block-size:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow:auto}
+.dlv-list-menu .mi.is-current{font-weight:600}
+/* A refused entry stays marked while its cell is selected (over the selection's own outline). */
+.dlv-grid td.is-invalid,.dlv-grid td[aria-selected="true"].is-invalid{outline:2px solid #B42318;outline-offset:-2px;background:#FDECEA}
+/* Cell text clips in its own box, so the corner cell and a list cell may let the handle, the button and their touch
+   areas reach past the cell's edge. */
+.dlv-cell-v{display:block;overflow:hidden;text-overflow:ellipsis;white-space:inherit}
+/* Text with no alignment of its own starts where its script starts: Arabic and Hebrew on the right. */
+.dlv-cell-v[dir=auto]:not(.is-aligned){text-align:start}
+/* A cell scrolled to stops short of the scroller's edge, so its list button and fill handle show whole. */
+.dlv-grid td{scroll-margin-inline:48px 24px;scroll-margin-block-end:24px}
+.dlv-grid td.has-fill,.dlv-grid td.has-list{overflow:visible}
+.dlv-fill-handle{position:absolute;inset-block-end:-4px;inset-inline-end:-4px;z-index:3;inline-size:7px;block-size:7px;background:#3A6DB8;border:1px solid #FFFFFF;box-sizing:content-box;cursor:crosshair;touch-action:none}
+.dlv-grid td.is-fill-preview{outline:1px dashed #3A6DB8;outline-offset:-2px;background:#EEF3FB}
+.dlv-grid tr[hidden]{display:none}
+@media (pointer:coarse){
+  .dlv-filter-actions .dlv-btn,.dlv-filter-clear,.dlv-filter-search,.dlv-filter-bulk .dlv-link{min-height:44px}
+  /* A 44px target whose face is a 32px pill inside it (deliverables.css): the clear border holds the press in, and the
+     first one's words stay on the edge past it. */
+  .dlv-filter-bulk{gap:0}
+  .dlv-filter-bulk>.dlv-link{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dlv-filter-bulk>.dlv-link:first-child{margin-inline-start:-14px}
+  .dlv-filter-item{min-block-size:44px;gap:12px}
+  .dlv-filter-item input{inline-size:20px;block-size:20px}
+  .dlv-filter-actions .dlv-btn{min-width:72px;padding-inline:16px}
+  .dlv-fill-handle{inline-size:11px;block-size:11px;inset-block-end:-6px;inset-inline-end:-6px}
+  .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
+  /* The header row of a filtered sheet is a finger tall, so a filter button's touch area never reaches row 1. 45px:
+     the collapsed border takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
+     (#29302: 44 by 43 at 44px). The sheet says it is filtered (`data-has-filter`, SpreadsheetEditor.tsx): a
+     `:has(th.has-filter)` left of a bare `th` re-ran for every node a streaming reply appended (css-has-perf.test.mjs);
+     `thead tr th` keeps its weight. */
+  .dlv-grid[data-has-filter] thead tr th{block-size:45px}
+  .dlv-filter-btn{inset-block:0;block-size:auto;margin:0}
+  .dlv-filter-btn::after{content:"";position:absolute;inset-block:0;inset-inline-end:0;inline-size:44px;min-block-size:44px}
+  /* Its face stays the disc a mouse's is, in the middle of the finger's box, never a capsule between the cell's lines. */
+  .dlv-filter-btn{isolation:isolate;background:none}
+  .dlv-filter-btn::before{content:"";position:absolute;z-index:-1;inset-inline:0;inset-block:calc(50% - 10px);border-radius:var(--u-r-pill);background:var(--_face,none)}
+}

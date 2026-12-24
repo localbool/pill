@@ -1,0 +1,142 @@
+{
+  "spec": 1,
+  "id": "dev.pill.planetscale",
+  "name": "PlanetScale",
+  "aliases": ["Vitess"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "MySQL and Postgres databases with branches",
+  "about": "Schema changes go through deploy requests you can review, with one-off queries and backups a step away.",
+  "setup_url": "https://app.planetscale.com",
+  "setup_note": "Create a service token in your organization's settings, then enter the organization, the token's ID and the token.",
+  "tags": ["planetscale", "mysql", "vitess", "postgres", "database", "branches", "deploy-requests", "schema", "migrations", "sql"],
+  "category": "software_cloud",
+  "subcategory": "databases",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/planetscale/cli",
+  "binary_name": "pscale",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.363.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/planetscale/cli/releases/download/v0.363.0/pscale_0.363.0_macOS_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/planetscale/cli/releases/download/v0.363.0/pscale_0.363.0_macOS_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/planetscale/cli/releases/download/v0.363.0/pscale_0.363.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/planetscale/cli/releases/download/v0.363.0/pscale_0.363.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "a6d11802d1f6d820976861696963435420cc111f45ff627e54c143943fa8c3b7",
+      "darwin_x86_64": "aba6c2ad1f6439602d8e9aa06f2934cf0660f4a6edc39e1f5dcb3f83471e9256",
+      "linux_x86_64": "f29e1032adea1d349074dcb74e80fbd8ddd22d13441a0c84eda01e1128041081",
+      "linux_arm64": "fedac2b4c6a15099827717d5d3132b6472b9f5a6cfa52ab906a6091a0ca65273"
+    },
+    "asset_pattern": "pscale",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pscale",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "PSCALE_NO_UPDATE_NOTIFIER": "1"
+    },
+    "blocked_subcommands": [
+      ["connect"],
+      ["shell"],
+      ["auth", "login"],
+      ["auth", "logout"],
+      ["login"],
+      ["logout"],
+      ["org", "switch"],
+      ["api"],
+      ["signup"],
+      ["register"],
+      ["sign-up"],
+      ["password", "create"],
+      ["password", "p"],
+      ["role"],
+      ["service-token", "create"],
+      ["service-token", "duplicate"],
+      ["webhook"],
+      ["oidc-trust", "create"],
+      ["oidc-trust", "update"]
+    ],
+    "blocked_flags": [
+      { "flag": "--api-url" },
+      { "flag": "--config" },
+      { "flag": "--local-addr" },
+      { "flag": "--remote-addr" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "organization",
+        "label": "Organization",
+        "hint": "The organization the service token belongs to. Calls still name it with --org.",
+        "code": true
+      },
+      {
+        "name": "service_token_id",
+        "label": "Service token ID",
+        "env": "PLANETSCALE_SERVICE_TOKEN_ID",
+        "hint": "The token's ID, shown beside it.",
+        "code": true,
+        "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
+        "create_label": "Create a service token",
+        "create_note": "In your organization's settings, under Service tokens."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "service_token",
+        "env": "PLANETSCALE_SERVICE_TOKEN",
+        "label": "Service token",
+        "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
+        "hint": "Shown once when the token is created.",
+        "placeholder": "pscale_tkn_..."
+      }
+    ],
+    "test_args": ["org", "list", "--format", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "PlanetScale: databases, branches, deploy requests, backups, passwords, one-off SQL queries and insights.",
+    "recommend_when": "Use for PlanetScale MySQL (Vitess) or Postgres databases: create branches, open and deploy schema deploy requests, run one-off queries, manage backups and passwords, and read query insights. Not for Neon or Supabase.",
+    "capability_tags": ["databases", "branches", "deploy-requests", "backups", "sql", "passwords", "insights", "schema"],
+    "quick_examples": [
+      "pscale org list --format json",
+      "pscale database list --org <org> --format json",
+      "pscale branch list <database> --format json",
+      "pscale deploy-request list <database> --format json",
+      "pscale sql <database> <branch>"
+    ],
+    "safety_notes": [
+      "database delete and branch delete destroy data and cannot be undone: confirm with the member first.",
+      "deploy-request deploy applies a schema change to production, and deploy-request revert rolls it back: confirm first.",
+      "pscale sql runs any statement it is given, including DROP, DELETE and UPDATE, against the branch named.",
+      "database restore-dump writes into a branch, and backup restore creates a branch from a backup.",
+      "password create, role, service-token create/duplicate, webhook create/show and api are blocked: they print database passwords, connection strings, tokens or signing secrets.",
+      "database dump and restore-dump open a short-lived 127.0.0.1 proxy; --local-addr, --api-url and --config are blocked.",
+      "connect and shell are blocked: they open a local database proxy and run an external client.",
+      "auth login and logout are blocked: they write or erase the member's own keychain login, which syncs through iCloud.",
+      "Service tokens are scoped to one organization: pass --org <organization> on every call. org switch is blocked: it writes the shared ~/.config/planetscale/pscale.yml."
+    ]
+  },
+  "permissions": {
+    "network": ["api.planetscale.com", "auth.planetscale.com", "*.psdb.cloud", "*.connect.psdb.cloud"]
+  }
+}

@@ -1,0 +1,358 @@
+// Draws capsules. One WebGL2 context for the page, however many stages: each stage is a plain 2D canvas the drawn
+// picture is copied to, so a stage costs nothing until it is asked to draw, and nothing again once it rests.
+
+import { FRAG, MAX_CAPS, VERT } from "./shader";
+import { axis, conj, intoLocal, lin, mul, rot } from "./math";
+import type { Q, V3 } from "./math";
+import type { Finish } from "./finishes";
+import { REVIEW } from "./which";
+
+export interface Cap {
+  finish: Finish;
+  at: V3;
+  q: Q;
+  /** How far the cap stands off its seat, along the capsule. 0: shut. */
+  gap?: number;
+  /** The cap's own turn about the capsule, and its lean (radians), while it is off. */
+  twist?: number;
+  lean?: number;
+  /** The cap's shift sideways while it is off, in the body's space. */
+  side?: V3;
+  scale?: number;
+  fade?: number;
+  /** Printed along the body. */
+  print?: string;
+  /** How much of the print is there, 0 to 1. */
+  inked?: number;
+}
+export interface Scene {
+  caps: readonly Cap[];
+  /** The camera: how far, how much it looks down (radians), its lens (degrees, up and down), the height it looks at. */
+  cam?: { far?: number; down?: number; lens?: number; y?: number; x?: number };
+  floor?: number;
+  shade?: number;
+  sweep?: number;
+}
+
+interface Begun {
+  cv: OffscreenCanvas | HTMLCanvasElement;
+  gl: WebGL2RenderingContext;
+  pr: WebGLProgram;
+  parts: readonly WebGLShader[];
+}
+interface GL extends Begun {
+  u: (n: string) => WebGLUniformLocation | null;
+  tex: WebGLTexture;
+  /** The name on each row of the print, and when it was last drawn. */
+  words: string[];
+  used: number[];
+}
+let begun: Begun | null = null;
+const after: (() => void)[] = [];
+let held: GL | null | undefined;
+/** Capsules drawn so far: what a row was last used in, and whether a stage's draw is still the last. */
+let turn = 0;
+/** This device took too long at its least: what begins from now on is a picture (`stage.ts`). */
+let slow = false;
+/** How often the system has taken the drawing away (a phone does, from a page long in the back). */
+let lost = 0;
+
+/** Names there can be at once: one, and the one it is changing from. A name on several capsules is set once. */
+const ROWS = 4;
+const PW = 1024;
+const PH = 320;
+
+/** A film or a picture of a page is made on machines that draw in software, a frame at a time. A person's never is. */
+const SOFT = REVIEW && typeof location !== "undefined" && new URLSearchParams(location.search).has("film");
+/** Asks for the drawing and has its program made, waiting for nothing: whoever asks how it went is who waits. */
+function begin(): Begun | null {
+  const cv: OffscreenCanvas | HTMLCanvasElement = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(16, 16) : document.createElement("canvas");
+  const gl = cv.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: "high-performance", failIfMajorPerformanceCaveat: !SOFT }) as WebGL2RenderingContext | null;
+  if (!gl) return null;
+  const sh = (t: number, s: string) => {
+    const x = gl.createShader(t)!;
+    gl.shaderSource(x, s);
+    gl.compileShader(x);
+    return x;
+  };
+  const pr = gl.createProgram()!;
+  const parts = [sh(gl.VERTEX_SHADER, VERT), sh(gl.FRAGMENT_SHADER, FRAG)];
+  for (const x of parts) gl.attachShader(pr, x);
+  gl.bindAttribLocation(pr, 0, "p");
+  gl.linkProgram(pr);
+  return { cv, gl, pr, parts };
+}
+function finish(b: Begun): GL {
+  const { gl, pr } = b;
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(`capsule: ${b.parts.map((x) => gl.getShaderInfoLog(x)).join("")}${gl.getProgramInfoLog(pr)}`);
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  // a name is drawn in white: as the canvas keeps it, its red is how much of it is there
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, PW, PH * ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(PW * PH * ROWS));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const at = new Map<string, WebGLUniformLocation | null>();
+  const u = (n: string) => {
+    if (!at.has(n)) at.set(n, gl.getUniformLocation(pr, n));
+    return at.get(n)!;
+  };
+  return { ...b, u, tex, words: Array.from({ length: ROWS }, () => ""), used: Array.from({ length: ROWS }, () => 0) };
+}
+const attempt = <T,>(f: () => T | null): T | null => {
+  try {
+    return f();
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+};
+export function ready(): boolean {
+  // taken away: made again, unless it keeps being
+  if (held?.gl.isContextLost()) held = ++lost > 4 ? null : undefined;
+  if (held === undefined) {
+    const b = begun && !begun.gl.isContextLost() ? begun : attempt(begin);
+    begun = null;
+    held = b && attempt(() => finish(b));
+  }
+  return !!held;
+}
+/** Whether what begins now is to be drawn: with nothing to draw it with, or too slowly, it is a picture. */
+export const canDraw = (): boolean => !slow && ready();
+export const tooSlow = (): void => void (slow = true);
+/**
+ * Has everything made without waiting for it, so the first capsule asked for is only drawn: the program is most of the
+ * wait, on a phone. `then` once it is; never, where there is nothing to draw with.
+ */
+export function warm(then: () => void): void {
+  if (held !== undefined) return void (held && then());
+  after.push(then);
+  if (begun) return;
+  const b = attempt(begin);
+  if (!b) return void ((held = null), (after.length = 0));
+  begun = b;
+  const far = b.gl.getExtension("KHR_parallel_shader_compile") as { COMPLETION_STATUS_KHR: number } | null;
+  const look = () => {
+    // asked for meanwhile, it was waited for there and then
+    if (begun === b && far && !b.gl.isContextLost() && !b.gl.getProgramParameter(b.pr, far.COMPLETION_STATUS_KHR)) return void setTimeout(look, 100);
+    const all = after.splice(0);
+    if (ready()) for (const f of all) f();
+  };
+  // with no way to ask whether it is made, a while is given it
+  setTimeout(look, far ? 100 : 1200);
+}
+
+let pen: CanvasRenderingContext2D | null = null;
+/** The row a name is printed on: set in the page's own face, fitted to the panel, the first time it is asked for. */
+function printed(g: GL, words: string): number {
+  let row = g.words.indexOf(words);
+  if (row < 0) {
+    row = g.used.indexOf(Math.min(...g.used));
+    g.words[row] = words;
+    setRow(g, row, words);
+  }
+  g.used[row] = turn;
+  return row;
+}
+function setRow(g: GL, row: number, words: string): void {
+  if (!pen) {
+    const c = document.createElement("canvas");
+    c.width = PW;
+    c.height = PH;
+    pen = c.getContext("2d", { willReadFrequently: true })!;
+  }
+  pen.clearRect(0, 0, PW, PH);
+  if (words) {
+    let size = 236;
+    pen.fillStyle = "#fff";
+    pen.textBaseline = "middle";
+    const set = () => {
+      pen!.font = `600 ${size}px "Instrument Sans", system-ui, sans-serif`;
+      try {
+        (pen as unknown as { letterSpacing: string }).letterSpacing = `${-size * 0.02}px`;
+      } catch {}
+    };
+    set();
+    const w = pen.measureText(words).width;
+    if (w > PW - 40) {
+      size = Math.max(72, Math.floor((size * (PW - 40)) / w));
+      set();
+    }
+    pen.fillText(words, 20, PH / 2 + size * 0.03, PW - 40);
+  }
+  g.gl.bindTexture(g.gl.TEXTURE_2D, g.tex);
+  g.gl.texSubImage2D(g.gl.TEXTURE_2D, 0, 0, row * PH, g.gl.RED, g.gl.UNSIGNED_BYTE, pen.canvas);
+}
+/** The page's face came in: what was set in another is set again. */
+export function reprint(): void {
+  if (held) held.words.fill("\u0000");
+}
+
+const f = {
+  pos: new Float32Array(MAX_CAPS * 3),
+  rot: new Float32Array(MAX_CAPS * 9),
+  off: new Float32Array(MAX_CAPS * 3),
+  crot: new Float32Array(MAX_CAPS * 9),
+  scale: new Float32Array(MAX_CAPS),
+  fade: new Float32Array(MAX_CAPS),
+  ccol: new Float32Array(MAX_CAPS * 4),
+  cmat: new Float32Array(MAX_CAPS * 4),
+  bcol: new Float32Array(MAX_CAPS * 4),
+  bmat: new Float32Array(MAX_CAPS * 4),
+  ink: new Float32Array(MAX_CAPS * 3),
+};
+
+export interface Look {
+  /** The surface under it, as the page draws it. */
+  ground: string;
+  dark: boolean;
+}
+
+/** Once all that was asked of the graphics chip is done: how long that took (ms). The page goes on meanwhile. */
+export async function drained(): Promise<number> {
+  const gl = held?.gl;
+  const s = gl?.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!gl || !s) return 0;
+  gl.flush();
+  const from = performance.now();
+  const turns = new MessageChannel();
+  while (gl.getSyncParameter(s, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() - from < 400) {
+    await new Promise<unknown>((r) => ((turns.port1.onmessage = r), turns.port2.postMessage(0)));
+  }
+  turns.port1.close();
+  gl.deleteSync(s);
+  return performance.now() - from;
+}
+
+type Box = readonly [x: number, y: number, w: number, h: number];
+/** The part of a stage there is anything on: all of it where a shadow falls, else a round about each capsule. */
+function filled(s: Scene, w: number, h: number): Box {
+  if (s.shade !== 0) return [0, 0, w, h];
+  let [l, t, r, b] = [w, h, 0, 0];
+  for (const c of s.caps) {
+    const p = onStage(s.cam, c.at, w, h);
+    const k = p.k * (c.scale ?? 1) * (1.34 + (c.gap ?? 0) + Math.hypot(...(c.side ?? [0, 0, 0]))) + 2;
+    [l, t, r, b] = [Math.min(l, p.x - k), Math.min(t, p.y - k), Math.max(r, p.x + k), Math.max(b, p.y + k)];
+  }
+  [l, t, r, b] = [Math.max(0, Math.floor(l)), Math.max(0, Math.floor(t)), Math.min(w, Math.ceil(r)), Math.min(h, Math.ceil(b))];
+  return [l, t, Math.max(0, r - l), Math.max(0, b - t)];
+}
+/** How much of a stage is drawn, 0 to 1. */
+export function share(s: Scene, w: number, h: number): number {
+  const [, , x, y] = filled(s, w, h);
+  return w && h ? (x * y) / (w * h) : 0;
+}
+
+/** Draws `s` on `to`, at its own size in device pixels; or only the rows of it in `band` (from the top, and how many). */
+export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, band?: readonly [number, number]): boolean {
+  if (!ready()) return false;
+  const g = held!;
+  const { gl, u, cv } = g;
+  const w = to.width;
+  const h = to.height;
+  if (!w || !h) return false;
+  if (cv.width < w || cv.height < h) {
+    cv.width = Math.max(cv.width, w);
+    cv.height = Math.max(cv.height, h);
+  }
+  gl.viewport(0, 0, w, h);
+  const c2 = to.getContext("2d");
+  if (!c2) return false;
+  const [from, rows] = band ?? [0, h];
+  const [x, fy, bw, fh] = filled(s, w, h);
+  const y0 = Math.max(from, fy);
+  const bh = Math.min(from + rows, fy + fh) - y0;
+  if (bw <= 0 || bh <= 0) return c2.clearRect(0, from, w, rows), true;
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(x, h - y0 - bh, bw, bh);
+  turn++;
+  const cam = s.cam ?? {};
+  const far = cam.far ?? 9;
+  const down = cam.down ?? 0.12;
+  const y = cam.y ?? 0;
+  const eye: V3 = [cam.x ?? 0, y + Math.sin(down) * far, Math.cos(down) * far];
+  const off = (c: Cap) => Math.hypot(c.at[0] - eye[0], c.at[1] - eye[1], c.at[2] - eye[2]);
+  // One that has gone out costs nothing, though each is looked for in every pixel; and the nearest come first, so what is
+  // behind them is not drawn to be covered.
+  const caps = s.caps
+    .filter((c) => (c.fade ?? 1) >= 0.004)
+    .sort((a, b) => off(a) - off(b))
+    .slice(0, MAX_CAPS);
+  const n = caps.length;
+  for (let i = 0; i < n; i++) {
+    const c = caps[i]!;
+    const F = c.finish;
+    f.pos.set(c.at, i * 3);
+    intoLocal(c.q, f.rot, i * 9);
+    const cq = mul(axis(0, 0, 1, c.lean ?? 0), axis(0, 1, 0, c.twist ?? 0));
+    intoLocal(cq, f.crot, i * 9);
+    // it leans about its open edge, so a cap set at an angle still sits over the body
+    const seat: V3 = [0, -0.02, 0];
+    const r = rot(cq, seat);
+    f.off.set([seat[0] - r[0] + (c.side?.[0] ?? 0), seat[1] - r[1] + (c.gap ?? 0) + (c.side?.[1] ?? 0), seat[2] - r[2] + (c.side?.[2] ?? 0)], i * 3);
+    f.scale[i] = c.scale ?? 1;
+    f.fade[i] = c.fade ?? 1;
+    f.ccol.set([...F.cap.rgb, F.cap.metal ? 1 : 0], i * 4);
+    f.cmat.set([F.cap.rough, F.cap.flutes, F.cap.depth, F.cap.lathe], i * 4);
+    f.bcol.set([...F.body.rgb, F.body.glass ? 1 : 0], i * 4);
+    f.bmat.set([F.body.rough, F.body.metal ? 1 : 0, c.print ? (c.inked ?? 1) : 0, c.print ? printed(g, c.print) : 0], i * 4);
+    f.ink.set(F.ink, i * 3);
+  }
+  const lens = ((cam.lens ?? 22) * Math.PI) / 180;
+  gl.uniform2f(u("uRes"), w, h);
+  gl.uniform2f(u("uOrg"), 0, 0);
+  gl.uniform1i(u("uSpp"), spp);
+  gl.uniform3f(u("uEye"), ...eye);
+  const cs = Math.cos(down);
+  const sn = Math.sin(down);
+  gl.uniformMatrix3fv(u("uCam"), false, [1, 0, 0, 0, cs, -sn, 0, sn, cs]);
+  gl.uniform1f(u("uFocal"), 1 / Math.tan(lens / 2));
+  gl.uniform1i(u("uN"), n);
+  gl.uniform3fv(u("uPos"), f.pos);
+  gl.uniformMatrix3fv(u("uRot"), false, f.rot);
+  gl.uniform3fv(u("uCapOff"), f.off);
+  gl.uniformMatrix3fv(u("uCapRot"), false, f.crot);
+  gl.uniform1fv(u("uScale"), f.scale);
+  gl.uniform1fv(u("uFade"), f.fade);
+  gl.uniform4fv(u("uCapCol"), f.ccol);
+  gl.uniform4fv(u("uCapMat"), f.cmat);
+  gl.uniform4fv(u("uBodyCol"), f.bcol);
+  gl.uniform4fv(u("uBodyMat"), f.bmat);
+  gl.uniform3fv(u("uInk"), f.ink);
+  gl.uniform1i(u("uPrint"), 0);
+  gl.uniform1f(u("uPrintRows"), ROWS);
+  gl.uniform3fv(u("uGround"), lin(look.ground));
+  gl.uniform1f(u("uDark"), look.dark ? 1 : 0);
+  gl.uniform1f(u("uFloor"), s.floor ?? -1.75);
+  gl.uniform1f(u("uShade"), s.shade ?? (look.dark ? 0.85 : 0.3));
+  gl.uniform1f(u("uSweep"), s.sweep ?? 9);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  c2.clearRect(0, from, w, rows);
+  c2.drawImage(cv as CanvasImageSource, x, cv.height - h + y0, bw, bh, x, y0, bw, bh);
+  return true;
+}
+/** Where a point of the world is drawn on a stage `w` by `h`, and how many of its pixels one unit is there. */
+export function onStage(cam: Scene["cam"], p: V3, w: number, h: number): { x: number; y: number; k: number } {
+  const far = cam?.far ?? 9;
+  const down = cam?.down ?? 0.12;
+  const f = 1 / Math.tan((((cam?.lens ?? 22) / 2) * Math.PI) / 180);
+  const cs = Math.cos(down);
+  const sn = Math.sin(down);
+  const x = p[0] - (cam?.x ?? 0);
+  const y = p[1] - ((cam?.y ?? 0) + sn * far);
+  const z = p[2] - cs * far;
+  const vy = y * cs - z * sn;
+  const vz = y * sn + z * cs;
+  const k = (f / -vz) * (h / 2);
+  return { x: w / 2 + x * k, y: h / 2 - vy * k, k };
+}
+/** A turn as the world sees it, undone (a drag's axis into the capsule's own space). */
+export const unturn = (q: Q, v: V3): V3 => rot(conj(q), v);

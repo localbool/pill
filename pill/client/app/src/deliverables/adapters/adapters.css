@@ -1,0 +1,585 @@
+/* DL-2B2 deliverable adapters: the canvas area inside DeliverableSurface. Chrome from the Unified UX tokens (--u-*); documents
+   stay true paper (never inverted; Dim paper only dims). Touch targets are 44px on mobile and coarse pointers. */
+
+.dla{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--u-text);font:var(--u-t-ui);background:var(--u-ground)}
+/* A view's tool row, the one grammar every kind of file shares with the Office editors' rows (deliverables.css): a row
+   on the panel that wraps rather than scroll sideways, so every tool is in reach at every width. Its tools are icons
+   (`.dla-tool.is-icon`: no face at rest, a step up when pointed at, a further step when pressed), each named by
+   its label and its tip; tools that belong together stand 2px apart (`.dla-group`) and a 1px rule parts one group from
+   the next (`.dla-sep`). A tool keeps a word only where no glyph says it. A glyph stands 8px inside its box, so the
+   row's 8px of padding puts the first one on the bar's gutter. It is never squeezed by the file under it: a long file
+   once took its second line's room, and a wrapped caption was drawn over the file's first line. */
+.dla-tools{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px 2px;min-height:calc(var(--u-tap,32px) + 12px);box-sizing:border-box;padding:6px 8px;background-color:var(--u-panel)}
+.dla-tools>*{flex:none}
+.dla-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;height:var(--u-tap,32px);padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+/* Pointed at, a step up, only where a pointer hovers; pressed, under a finger or a mouse, that same step, and a tool
+   with a face gives a little while it is held (the surface's own grammar, deliverables.css). */
+@media (hover:hover){.dla-tool:hover:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}}
+.dla-tool:active:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}
+.dla-tool[aria-pressed="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text)}
+.dla-tool:disabled{opacity:.52;cursor:default}
+.dla-tool.is-icon{width:var(--u-tap,32px);min-width:var(--u-tap,32px);padding:0;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dla-tool.is-icon:hover:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control));color:var(--u-text)}}
+.dla-tool.is-icon:active:not(:disabled){color:var(--u-text)}
+@media (prefers-reduced-motion:no-preference){.dla-tool:not(.is-icon):active:not(:disabled,.dla-seg>.dla-tool){transform:scale(.97);transition:transform 80ms var(--u-ease-out)}}
+.dla-tool.is-icon[aria-pressed="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text)}
+.dla :is(.dla-tool,.dla-field,.dla-grid-h)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dla-group{display:inline-flex;flex:none;align-items:center;gap:2px}
+.dla-sep{flex:none;align-self:center;width:1px;height:16px;margin:0 6px;background:var(--u-rule)}
+/* A value between its two steps (a page of its count, a zoom): one well, a pill (deliverables.css draws it, at
+   most 32px tall), the steps inside it and the value's digits one width; its field takes no box of its own inside it.
+   Under a finger the steps keep their 44px and paint a 32px face. */
+.dla-stepper{gap:0;padding:2px;border-radius:var(--u-r-pill)}
+.dla .dla-stepper input[type]{background:none;box-shadow:none}
+.dla-stepper+:is(.dla-stepper,.dla-tool,.dla-group){margin-inline-start:6px}
+.dla-stepper>.dla-tool.is-icon{width:calc(var(--u-tap,32px) - 4px);min-width:calc(var(--u-tap,32px) - 4px);height:calc(var(--u-tap,32px) - 4px)}
+.dla .dla-stepper .dla-pageno input{height:calc(var(--u-tap,32px) - 4px)}
+/* Previous and Next page point the way the row runs (a zoom's glyphs have no way to run). */
+.dla-stepper:has(.dla-pageno)>.dla-tool>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+.dla-stepper>.dla-readout{color:var(--u-text)}
+/* What ends the row (a picture's size, a model's, a recording's speed, a table's Copy) stands at its far edge. */
+.dla-tools-end{margin-inline-start:auto}
+/* Two views of one file (Preview and Source, Unified and Split): one track, the view in force pressed. The words after it
+   stand 16px past it, and where they wrap under it (a phone) they start on its own edge. */
+.dla-seg{display:inline-flex;flex:none;gap:2px;margin-inline:8px 6px;padding:2px;border-radius:var(--u-r-pill)}
+.dla-seg>.dla-tool[aria-pressed="true"]{background-color:var(--dlv-thumb,var(--u-control))}
+.dla-seg>.dla-tool{height:28px;padding:0 12px;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dla-seg>.dla-tool:hover:not(:disabled,[aria-pressed="true"]){background-color:transparent;color:var(--u-text)}}
+.dla-seg>.dla-tool:active:not(:disabled,[aria-pressed="true"]){background-color:transparent;color:var(--u-text)}
+.dla-seg>.dla-tool[aria-pressed="true"]{color:var(--u-text);font:var(--u-t-name)}
+.dla-seg+.dla-readout{margin-inline-start:2px}
+.dla [tabindex]:focus-visible,.dla-pin:focus-visible,.dla-track:focus-visible,.dla [role="slider"]:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+/* A number a tool row says (a zoom, a page count, a size, a time): small, in the second colour, its digits one width. */
+.dla-readout{padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dla-readout:empty{display:none}
+/* A zoom between its two steps keeps one width, so the steps never move under the pointer as it changes. */
+.dla-zoom{min-width:44px;padding:0;text-align:center}
+/* Facts side by side (a table's rows, its columns), a token each, never a sentence. */
+.dla-facts{display:inline-flex;gap:12px}
+.dla-mono{font:var(--u-t-code);font-variant-numeric:tabular-nums}
+.dla-hint{margin:6px 8px;color:var(--u-text-2)}
+.dla-wait{margin:24px;color:var(--u-text-2)}
+.dla-vh{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* A field of the row reads as a field on the panel, not as more panel: the ground's fill, a pill with no line round it. */
+.dla input[type="search"],.dla input[type="number"],.dla select{height:var(--u-tap,32px);box-sizing:border-box;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:var(--dlv-well,var(--u-ground));color:var(--u-text);font:var(--u-t-ui)}
+.dla input[type="number"]{font-variant-numeric:tabular-nums;text-align:center}
+.dla-pageno{display:inline-flex;align-items:center;gap:2px}
+.dla-pageno input{width:52px;padding:0 4px}
+/* A field with its glyph inside its start (Find, Filter). */
+.dla-field{position:relative;display:inline-flex;align-items:center}
+.dla-field>.ic{position:absolute;inset-inline-start:10px;color:var(--u-text-2);pointer-events:none}
+.dla-field>input[type="search"]{padding-inline-start:32px}
+.dla-search{display:inline-flex;align-items:center;gap:2px;margin-inline-start:auto;padding-inline-start:8px}
+.dla-search input{width:min(200px,36vw)}
+.dla-filter input{width:min(240px,40vw)}
+
+/* Inset 16px from a narrow view's edges (a 439px Side Panel, a 390px phone), never edge to edge (`#38144` Step 3). */
+.dla-notice{display:grid;gap:8px;justify-items:start;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-width:520px;margin:32px auto;padding:20px 24px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.dla-notice-t{margin:0;font:var(--u-t-name)}
+.dla-notice-d{margin:0;color:var(--u-text-2)}
+/* Its action is drawn as the adapters' own tools (`.dla-tool`, 44px under a finger), never a bare browser button where
+   the app's `.btn` (scoped to `.bd`) does not reach (`#38144` M1). Said through
+   its card: `.btn` is written in a scope (board9a.css), which outweighs a lone class and painted it the card's tone. */
+.dla-notice>.dla-notice-b{margin-top:4px;background-color:var(--u-step)}
+.dla-notice>.dlv-fallback-actions{margin-top:4px}
+/* In a picture card's crop (132-152px, inert: a tap opens the file) its notice fills it, centred, with no margin to push it
+   past the crop's foot (`#38144` M1). Pictures only: the other adapters' cards are their own (P2-2). */
+.dla-image[data-placement="inline"] .dla-notice{box-sizing:border-box;width:100%;max-width:none;height:100%;margin:0;padding:12px 16px;gap:4px;align-content:center;border-radius:0}
+
+/* Pins and selections, shared by every canvas. A pin lays its number from its own left corner in either direction
+   (`direction:ltr`): right to left, a point's number laid leftward from it stood its width off the point, and a zoomed
+   stage's counter-scale (from the number's left edge) took that off by its width times the zoom (#44943 N1, M-b). */
+.dla-marks{position:absolute;inset:0;pointer-events:none}
+.dla-pin{position:absolute;display:grid;place-items:start;direction:ltr;min-width:0;min-height:0;padding:0;border:2px solid var(--u-text);border-radius:4px;background:color-mix(in srgb,var(--u-text) 10%,transparent);pointer-events:auto;cursor:pointer}
+.dla-pin[data-shape="point"],.dla-pin[data-shape="page"]{width:0!important;height:0!important;border:0;background:none}
+.dla-pin[data-shape="page"]{top:8px;right:8px;left:auto}
+.dla-pin-n{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:999px;background:var(--u-button);color:var(--u-on-button);font:var(--u-t-name);font-size:12px;line-height:22px;transform:translate(-50%,-50%)}
+.dla-pin[data-shape="box"] .dla-pin-n{transform:translate(-40%,-60%)}
+.dla-pin[data-selected] .dla-pin-n{box-shadow:0 0 0 3px color-mix(in srgb,var(--u-button) 40%,transparent)}
+/* A resolved note fades its paint, never the pin as a whole: opacity on the pin is a layer of its own, which would lift
+   its finger reach over an earlier neighbour's painted number (#44943 N2). */
+.dla-pin[data-resolved] .dla-pin-n{opacity:.55}
+.dla-pin[data-resolved][data-shape="box"]{border-color:color-mix(in srgb,var(--u-text) 55%,transparent);background:color-mix(in srgb,var(--u-text) 5.5%,transparent)}
+/* A zoomed stage (a picture) counter-scales its numbered pins and its selections by `--dla-zoom` (#19441), so a pin on
+   a picture fitted at 13% stays its own 22px, never 3px; a box's outline stays 2px on screen. */
+.dla-stage .dla-pin-n{transform-origin:0 0;transform:scale(calc(1 / var(--dla-zoom,1))) translate(-50%,-50%)}
+.dla-stage .dla-pin[data-shape="box"] .dla-pin-n{transform:scale(calc(1 / var(--dla-zoom,1))) translate(-40%,-60%)}
+.dla-stage .dla-pin[data-shape="box"],.dla-stage .dla-sel{border-width:calc(2px / var(--dla-zoom,1))}
+.dla-stage .dla-sel[data-shape="point"]{box-sizing:border-box;width:calc(14px / var(--dla-zoom,1))!important;height:calc(14px / var(--dla-zoom,1))!important;border-radius:50%;transform:translate(-50%,-50%)}
+/* On a PDF's white paper the marks are ink in Dark too: pale chrome marks vanish on paper (#19158 V5). */
+.dla-pdf-page{--dla-mark:#121311}
+.dla-pdf-page .dla-pin[data-shape="box"]{border-color:var(--dla-mark);background:color-mix(in srgb,var(--dla-mark) 10%,transparent)}
+.dla-pdf-page .dla-pin[data-resolved][data-shape="box"]{border-color:color-mix(in srgb,var(--dla-mark) 55%,transparent);background:color-mix(in srgb,var(--dla-mark) 5.5%,transparent)}
+.dla-pdf-page .dla-pin-n{background:var(--dla-mark);color:#FFFFFF}
+.dla-pdf-page .dla-sel{border-color:var(--dla-mark);background:color-mix(in srgb,var(--dla-mark) 8%,transparent)}
+/* `display:grid` above would show a pin the adapter hid (`#10713`): hidden wins. */
+.dla-pin[hidden]{display:none}
+.dla-sel{position:absolute;border:2px dashed var(--u-text);border-radius:3px;background:color-mix(in srgb,var(--u-text) 8%,transparent)}
+.dla-sel-live{border-style:solid}
+
+/* Image. The stage sits out of flow, its centre on the view's (ImageAdapter's `stageTransform`), so a picture's own size
+   never sizes the view: in a grid the picture's natural height stretched the track and its fitted, scaled box landed
+   below the view's clip, a blank canvas. Clipped, never scrolled (a focus never moves it). */
+.dla-viewport{position:relative;flex:1;min-height:240px;overflow:hidden;overflow:clip;touch-action:none;cursor:grab}
+.dla-viewport[data-annotating]{cursor:crosshair}
+.dla-viewport:not([data-annotating]):active{cursor:grabbing}
+/* In the panel a click on a fitted picture opens it big (ImageAdapter.tsx `onClick`, the bar's Expand): its pointer says so.
+   Zoomed in it keeps the hand (a drag pans; a click still opens it), and marking keeps the crosshair. */
+.dla-viewport[data-expandable][data-fitted]:not([data-annotating]){cursor:zoom-in}
+/* A fitted picture read in place in an ask or a notice (its pin), not being marked: one finger scrolls the ask (a pan
+   down or up the page), never a picture that has nowhere to go; two fingers still pinch it (the viewer's own). Zoomed
+   in, marking, Expanded or Compare, it keeps every gesture (touch-action: none above). ImageAdapter.tsx `onDown`. */
+.akp-file[data-placement="panel"] .dla-viewport[data-fitted]:not([data-annotating]){touch-action:pan-y}
+.dla-stage{position:absolute;top:50%;left:50%;width:max-content;transform-origin:center center;line-height:0}
+/* Until the picture has its size and its fit: kept (its <img> loads) but unseen, the wait surface where it will be. */
+.dla-stage[data-wait]{visibility:hidden}
+.dla-img-wait .dla-media-wait-i svg{margin-left:0}
+/* A card's crop is a glimpse (spec 11.1): the view is the crop (152px, 132px on a phone), never its 240px floor, and
+   the picture fits it edge to edge. */
+.dla-image[data-placement="inline"] .dla-viewport{min-height:0;height:100%}
+.dla-image[data-placement="inline"] .dla-media-wait{inset:0;border-radius:0}
+.dla-stage[data-checker]{background:repeating-conic-gradient(#cfcfcf 0 25%,#fff 0 50%) 0 0/16px 16px} /* taste-skill-ignore: the checkerboard a clear picture is shown on is drawn this way; it is the picture's ground, not a decoration */
+.dla-img{display:block;max-width:none;user-select:none;-webkit-user-drag:none}
+
+/* PDF: true paper; pdf.js's text layer (from pdfjs-dist/web/pdf_viewer.css, flattened). */
+/* The scrollbar's room kept always, on both edges: with a classic scrollbar a fitted page one bar taller than the view
+   brings the bar in, narrows the fit, drops it again and widens the fit, each resize cancelling the draw before pdf.js
+   lays its words down (a white page that never fills in). Kept on both sides, the page stays centred; an overlay
+   scrollbar takes no room at all. */
+/* `overscroll-behavior-x: contain`: a trackpad's sideways swipe turns the page (PdfAdapter.tsx, `pdfSwipe.ts`), never the
+   browser's Back or Forward, nor a frame round the view scrolled sideways once the view's own scroll meets its edge. */
+.dla-pdf-view{position:relative;flex:1;min-height:240px;overflow:auto;overscroll-behavior-x:contain;scrollbar-gutter:stable both-edges;padding:16px;display:grid;justify-items:center;align-content:start;gap:8px}
+/* A phone's page meets the screen's left edge, where a swipe from the edge goes Back (shell/swipeBack.ts): its room
+   kept on the right alone. A phone's overlay scrollbar takes none; a narrow window's classic one keeps the guard. */
+.dla-pdf[data-placement="mobile"] .dla-pdf-view{scrollbar-gutter:stable}
+.dla-pdf-page{position:relative;direction:ltr;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);--scale-factor:1;--total-scale-factor:1}
+/* A page's box comes from its size before its pixels. Until the first page's size is known the box is not drawn at
+   all: an unsized canvas is 300 by 150, a small sheet that stood there for a moment and then jumped to the page's. */
+.dla-pdf-page:not([style*="width"]){display:none}
+.dla-pdf-page[data-paper="dim"] .dla-pdf-canvas{filter:brightness(.82)}
+/* Notes open: off the words a press pins or boxes the page; the words keep their own cursor for a highlight. */
+.dla-pdf-page[data-annotating]{cursor:crosshair}
+.dla-pdf-page[data-annotating] .textLayer{cursor:crosshair}
+.dla-pdf-canvas{display:block}
+.dla-pdf-page .textLayer{color-scheme:only light;position:absolute;text-align:initial;inset:0;overflow:clip;opacity:1;line-height:1;letter-spacing:normal;word-spacing:normal;-webkit-text-size-adjust:none;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;caret-color:CanvasText;z-index:0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.dla-pdf-page .textLayer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0% 0%;user-select:text}
+.dla-pdf-page .textLayer > :not(.markedContent),.dla-pdf-page .textLayer .markedContent span:not(.markedContent){z-index:1;--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
+.dla-pdf-page .textLayer .markedContent{display:contents}
+.dla-pdf-page .textLayer span[role="img"]{user-select:none;cursor:default}
+.dla-pdf-page .textLayer .highlight{margin:-1px;padding:1px;border-radius:4px;background-color:rgb(180 0 170 / .25)}
+.dla-pdf-page .textLayer ::selection{background:rgba(0 0 255 / .25);background:color-mix(in srgb,AccentColor,transparent 50%);color:transparent}
+.dla-pdf-page .textLayer br::selection{background:transparent}
+.dla-pdf-page .textLayer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none}
+.dla-pdf-page .dla-marks{z-index:2}
+
+/* Audio and video. The stage takes what the timeline and the tools (a recording's) or the review row (a video's) leave,
+   and the frame fits inside it (letterboxed, never cut), so a video never runs over what is under it in any host: a
+   card's crop, Notice Focus, the Side Panel, Expanded, a phone. What is under the stage keeps its own height. */
+.dla-media{outline:none;overflow:hidden}
+.dla-media-stage{position:relative;flex:1 1 0;min-height:0;overflow:hidden;display:grid;place-items:center;gap:8px;padding:12px}
+.dla-media-a .dla-media-stage{justify-items:stretch;align-content:center}
+.dla-video{display:block;width:100%;height:100%;max-width:100%;max-height:100%;min-height:0;object-fit:contain;background:#000;border-radius:var(--u-r-panel)}
+.dla-media :is(.dla-track,.dla-tools,.dla-review){flex:none}
+/* A video's stage is a definite box, never an implicit grid row: its floor (200px) holds even where the view's height
+   is auto (WebKit's stretch of a grid area, a host that never sized it), so the picture never collapses to 0px while its
+   sound plays. The view leaves a 12px margin round it; Video.js's player and skin fill it, and size the <video> in
+   their own shadow layout (its height 100%): a definite one-track grid, so the skin's container is the stage's size. */
+.dla-media-v:not([data-placement="inline"]){box-sizing:border-box;padding:12px;gap:8px}
+/* A host shorter than the stage's floor and the review row (about 264px: a short Notice Focus, a squeezed panel)
+   scrolls the view rather than clipping the row away: the stage keeps its floor and the row is reached by scrolling. */
+.dla-media-v:not([data-placement="inline"]){overflow:hidden auto;overscroll-behavior:contain}
+.dla-video-stage{position:relative;display:block;flex:1 1 0;min-height:200px;width:100%;padding:0;overflow:hidden;background:#000;border-radius:var(--u-r-panel);isolation:isolate;container:dla-video/inline-size}
+.dla-vjs{position:absolute;inset:0;z-index:0;display:block;width:100%;height:100%}
+.dla-vjs-skin{position:absolute;inset:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);width:100%;height:100%;
+  --media-accent-color:var(--u-paper);--media-accent-text-color:var(--u-ink);--media-border-radius:8px;--media-border-color:transparent;
+  --media-font-family:var(--u-sans);--media-focus-ring-color:var(--u-paper);--media-object-fit:contain;--media-object-position:center}
+.dla-vjs-skin>.dla-video{width:100%;height:100%;border-radius:inherit}
+/* The skin's focus rings are drawn on the black stage (in Ink and Paper alike), so they are light: --u-paper, never
+   --u-text, which is dark in Paper. Its container's ring is drawn inside its edge (MediaAdapter's shadow rules, #20062 M4). */
+/* Under a finger the skin's controls take 44px or more: its controls are 2.25 scale units (36px at its own 16px), so
+   20px gives 45px buttons. */
+.dla[data-placement="mobile"] .dla-vjs-skin{--media-scale-unit:20px}
+@media (pointer:coarse){.dla-vjs-skin{--media-scale-unit:20px}}
+/* A glimpse's bare frame, and a player whose skin is not (yet) drawn, fill the stage out of flow. */
+.dla-media-v[data-placement="inline"] .dla-video,.dla-media-v:not([data-skin="ok"]) .dla-vjs-skin>.dla-video{position:absolute;inset:0;width:100%;height:100%}
+/* Until the player can draw: a quiet surface where the frame will be, a play mark over a bar at its middle, so it reads
+   as a video on its way even still (a screenshot, reduced motion). Opaque, its colour pulsing (never its opacity) only
+   where motion is welcome: nothing under it shows through, in Light least of all. The mark and the bar sit at 24% and
+   28% of the text over the panel, at least 1.3:1 against the surface at its lightest in Dark and Light. It never takes
+   a press (a click or a tap passes to the player beneath, which plays), and any sign of playing takes it away. */
+.dla-media-wait{position:absolute;inset:12px;display:grid;place-content:center;justify-items:center;gap:10px;border-radius:var(--u-r-panel);background:color-mix(in srgb,var(--u-text) 10%,var(--u-panel))}
+.dla-video-stage>.dla-media-wait{inset:0;pointer-events:none}
+/* Every placement: no black of the player's own under the loading surface's rounded corners (`#19143` M-3); once it
+   can draw, the player's black is back. */
+.dla-media-v:not([data-ready]) .dla-video,.dla-media-v:not([data-ready]) .dla-video-stage{background:transparent}
+.dla-media-wait-i{display:grid;place-items:center;width:36px;height:36px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 24%,var(--u-panel));color:var(--u-text-2)}
+.dla-media-wait-i svg{display:block;margin-left:2px}
+.dla-media-wait-bar{display:block;width:64px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 28%,var(--u-panel))}
+@media (prefers-reduced-motion:no-preference){.dla-media-wait{animation:dla-wait-pulse 1.6s ease-in-out infinite}}
+@keyframes dla-wait-pulse{50%{background:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}}
+/* A card's crop is a glimpse (spec 11.1): no timeline, no tools, no player; a play mark and the length. A video's bare
+   frame runs edge to edge on the stage's black once it can draw (never before, and never the player's own: the black
+   would show at the rounded crop's corners while it waits, `#19022` M1); a recording's bars (its waveform, or plain
+   ones) fill the crop. The glimpse's floor is the phone's crop (132px), so the play mark is never cut off there. */
+.dla-media[data-placement="inline"] .dla-track{display:none}
+.dla-media-v[data-placement="inline"] .dla-media-stage{padding:0;min-height:132px;border-radius:0}
+.dla-media-v[data-placement="inline"][data-ready] .dla-media-stage{background:#000}
+.dla-media-v[data-placement="inline"] .dla-video{border-radius:0}
+.dla-media-v[data-placement="inline"] .dla-media-wait{inset:0;border-radius:0}
+/* A picture this browser can't decode (its sound plays): said over the top of the stage, never blocking the player. The
+   stage is its own stacking context (isolation), so this never rises over the page's sticky bars; the player is one
+   too (z-index 0), so its skin's own layers (z-index 10, 20) all stay under the notice's 1. */
+.dla-video-audio{position:absolute;top:8px;left:8px;right:8px;z-index:1;width:fit-content;max-width:calc(100% - 16px);margin:0 auto;padding:6px 12px;border-radius:var(--u-r-panel);background:rgb(0 0 0/.72);color:#fff;font:var(--u-t-small);text-align:center;pointer-events:none}
+/* A narrow stage (under 32rem, as Video.js's skin measures its own) puts picture-in-picture and full screen at its top:
+   the notice sits under them, never over them. */
+@container dla-video (width < 32rem){.dla-video-audio{top:68px}}
+/* The review row under a video: the notes' chips at its start, In, Out and Note at its end, one quiet line that wraps
+   only where it must. */
+.dla-review{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;min-height:32px}
+.dla-review-notes{display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.dla-review-acts{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px;margin-inline-start:auto}
+.dla-review-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:999px;background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+.dla-review-chip:active{background:var(--dlv-over,var(--u-control))}
+@media (hover:hover){.dla-review-chip:hover:not([data-selected]){background:var(--dlv-over,var(--u-control))}}
+.dla-review-chip[data-selected]{background-color:color-mix(in srgb,var(--u-text) 20%,var(--u-ground))}
+.dla-review-chip[data-resolved]{opacity:.6}
+.dla-review-chip:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.dla-review-n{color:var(--u-text-2);font:var(--u-t-name)}
+.dla-review-range{padding:0 4px;color:var(--u-text-2);white-space:nowrap}
+/* Compare's read-only side with no notes: an empty row the editable side's height (a control's, `--u-tap`), so the two
+   stages line up. */
+.dla-review-spacer{min-height:var(--u-tap,32px);visibility:hidden}
+.dla-media-badge{position:absolute;right:8px;bottom:8px;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;background:rgb(0 0 0/.66);color:#fff;font:var(--u-t-small);font-variant-numeric:tabular-nums;pointer-events:none}
+.dla-media-badge-i{display:block;flex:none}
+.dla-audio{display:none}
+.dla-wave{display:flex;align-items:center;gap:2px;height:96px;padding:0 2px}
+/* Expanded, the waveform is the page's one picture: taller with the screen (to 200px), never a thin line on an empty
+   ground. A card's crop and a panel keep 96px. */
+.dla-media-a:is([data-placement="fullpage"],[data-placement="mobile"]) .dla-wave{height:clamp(96px,24vh,200px)}
+.dla-wave-bar{flex:1;min-width:1px;border-radius:1px;background:color-mix(in srgb,var(--u-text) 30%,transparent)}
+.dla-wave-bar[data-played]{background:var(--u-text)}
+.dla-track{position:relative;height:28px;margin:0 12px 8px;border-radius:var(--u-r-hover);background:color-mix(in srgb,var(--u-text) 8%,var(--u-control-g));cursor:pointer;touch-action:none}
+.dla-track-played{position:absolute;inset:0 auto 0 0;border-radius:var(--u-r-hover);background:color-mix(in srgb,var(--u-text) 18%,transparent);pointer-events:none}
+.dla-track-range{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--u-text) 22%,transparent);border-inline:2px solid var(--u-text);pointer-events:none}
+.dla-track-head{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--u-text);pointer-events:none}
+.dla-track-note{position:absolute;top:0;bottom:0;min-width:2px;padding:0;border:0;background:color-mix(in srgb,var(--u-button) 35%,transparent);cursor:pointer}
+.dla-track-note .dla-pin-n{position:absolute;top:0;left:0;transform:translate(-50%,-70%)}
+.dla-track-note[data-resolved]{opacity:.55}
+.dla-rate{display:inline-flex;align-items:center}
+/* A recording's transport stands under its timeline: Back, Play or Pause, Forward, the time, and the speed at its end.
+   Play is the one tool the view is for: it keeps a pill's face among the quiet ones. */
+.dla-transport{border:0}
+.dla-transport .dla-group>.dla-tool:nth-child(2){background-color:var(--u-step);color:var(--u-text)}
+@media (hover:hover){.dla-transport .dla-group>.dla-tool:nth-child(2):hover{background-color:var(--dlv-over,var(--u-control))}}
+.dla-transport .dla-group>.dla-tool:nth-child(2):active{background-color:var(--dlv-over,var(--u-control))}
+
+/* 3D */
+.dla-3d-host{position:relative;flex:1;min-height:280px;overflow:hidden;touch-action:none}
+.dla-3d-canvas{position:absolute;inset:0;width:100%!important;height:100%!important;display:block}
+.dla-3d-host > .dla-wait{position:absolute;inset:auto 0 0;text-align:center}
+/* A card's crop (152px, 132px on a phone) frames the whole model: the stage's floor there is the crop's, never 280px
+   of stage with the model's middle at the crop's edge. */
+.dla-3d[data-placement="inline"] .dla-3d-host{min-height:132px}
+.dla-3d-pin{width:0;height:0;border:0;background:none}
+
+/* Data grid: one scroller, sticky header and row numbers, only the rows and columns in view in the page. Cells are
+   placed by their column's left edge, so a column out of view is simply not there. */
+.dla-grid{position:relative;flex:1;min-height:200px;overflow:auto;font:var(--u-t-code);font-variant-numeric:tabular-nums;outline:none}
+/* The head's sort buttons are a control's height (`--u-tap`: 32px, 44px under a finger), the rule drawn below it. */
+.dla-grid-head{position:sticky;top:0;z-index:2;box-sizing:content-box;height:var(--u-tap);min-width:100%;background:var(--u-panel);border-bottom:1px solid var(--u-line)}
+.dla-grid-h{position:absolute;top:0;display:flex;align-items:center;gap:4px;height:100%;padding:0 8px;border:0;border-right:1px solid var(--u-line);background:none;color:var(--u-text);font:var(--u-t-name);text-align:left;cursor:pointer;overflow:hidden}
+.dla-grid-hn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dla-grid-h>.ic.dla-grid-sort{width:14px;height:14px;color:var(--u-text-2)}
+/* A column of numbers stands against its end edge, its header with it, so the digits line up under one another. */
+.dla-grid-c[data-num],.dla-grid-h[data-num]{justify-content:flex-end}
+.dla-grid-body{position:relative;min-width:100%}
+.dla-grid-win{position:absolute;inset:0 auto auto 0;will-change:transform}
+.dla-grid-row{position:relative;border-bottom:1px solid color-mix(in srgb,var(--u-line) 60%,transparent)}
+.dla-grid-num{position:sticky;left:0;z-index:1;display:flex;align-items:center;justify-content:flex-end;box-sizing:border-box;width:64px;height:100%;padding:0 8px;background:var(--u-panel);color:var(--u-text-2);border-right:1px solid var(--u-line)}
+.dla-grid-c{position:absolute;top:0;box-sizing:border-box;display:flex;align-items:center;height:100%;padding:0 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-right:1px solid color-mix(in srgb,var(--u-line) 60%,transparent);cursor:cell}
+.dla-grid-h{box-sizing:border-box}
+.dla-grid-c[data-sel]{background:color-mix(in srgb,var(--u-text) 14%,transparent);box-shadow:inset 0 0 0 1px var(--u-text)}
+.dla-grid-c[data-note="open"]{background:color-mix(in srgb,var(--u-button) 12%,transparent)}
+.dla-grid-c[data-note="resolved"]{background:color-mix(in srgb,var(--u-text) 5%,transparent)}
+.dla-grid-c[data-chosen]{box-shadow:inset 0 0 0 2px var(--u-button)}
+.dla-cell-note{position:absolute;top:2px;right:2px;min-width:18px;height:18px;padding:0 4px;border:0;border-radius:999px;background:var(--u-button);color:var(--u-on-button);font:var(--u-t-name);font-size:11px;line-height:18px;cursor:pointer}
+
+/* The data tools' icons sit together at the row's end: copy first, then (when the file edits) the row and column tools,
+   a small step of space between the two groups. */
+.dla-tools-end{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px}
+.dla-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;background:var(--u-control);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dla-badge>b{color:var(--u-text);font-weight:500}
+/* The cell bar: the chosen cell's address, then its whole value (as Pill Office's formula bar). One line at rest; a long
+   or many-line value grows the field to a few lines while it has the keyboard, then scrolls. */
+.dla-cellbar{display:flex;flex:none;gap:8px;align-items:flex-start;padding:6px 8px;background:var(--u-panel)}
+/* The address as two tokens: the cell's reference in the first colour, its column's name in the second, a gap between;
+   the name gives way first, the reference is cut (with an ellipsis, never at both ends) only when it alone is wider. With no cell chosen, its dash takes the second colour, whole (4.5:1 at
+   least on the ground, Ink and Paper). */
+.dla-cellbar-at{display:inline-flex;align-items:center;justify-content:safe center;gap:8px;flex:none;min-width:56px;max-width:40%;min-height:28px;padding:0 8px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--dlv-well,var(--u-ground));color:var(--u-text-2);font:var(--u-t-code);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.dla-cellbar-at>b{flex:none;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--u-text);font-weight:500}
+.dla-cellbar-at>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dla-cellbar-in{flex:1;min-width:0;--_h:28px;min-height:var(--_h);max-height:6.5lh;margin:0;padding:4px 12px;box-sizing:border-box;border:0;border-radius:calc(var(--_h)/2);background:var(--dlv-well,var(--u-ground));color:var(--u-text);font:var(--u-t-code);resize:none;overflow:hidden;height:28px;white-space:pre-wrap;overflow-wrap:anywhere}
+/* It grows to show a long or many-line value only while it is typed in or read: choosing a cell never moves the grid. */
+.dla-cellbar-in:focus{height:auto;overflow:auto;field-sizing:content}
+.dla-cellbar-in::placeholder{color:var(--u-text-2);opacity:1}
+.dla-cellbar-in[readonly]{box-shadow:none}
+/* Typing in it: the field steps up a tone (the app draws no focus rings, no-focus-outline.css). */
+.dla-cellbar-in:not([readonly]):focus{background:var(--u-control)}
+/* A cell (or a column's name) being typed: the field fills its box, the box ringed in the text's colour. */
+.dla-grid-c[data-editing]{padding:0;overflow:visible;z-index:1;box-shadow:inset 0 0 0 2px var(--u-text);background:var(--u-ground)}
+.dla-grid-h-edit{padding:0;cursor:text;background:var(--u-ground);box-shadow:inset 0 0 0 2px var(--u-text)}
+/* The field is a one-line textarea (a value's line ends are kept), flush in its cell: the cell's ring is the only frame. */
+.dla-grid-in{box-sizing:border-box;display:block;width:100%;height:100%;min-width:0;margin:0;padding:4px 8px;border:0;border-radius:0;background:transparent;color:var(--u-text);font:inherit;line-height:20px;white-space:pre;overflow:hidden;resize:none;outline:none;box-shadow:none}
+.dla-grid-in:is(:focus,:focus-visible){outline:none;box-shadow:none}
+/* The row numbers stay over a cell being typed, and a column scrolled almost out of view leaves no sliver beside them. */
+.dla-grid-row>.dla-grid-num{z-index:2}
+.dla-grid[data-scrolled-x] .dla-grid-row>.dla-grid-num,.dla-grid[data-scrolled-x] .dla-grid-head>.dla-grid-num{box-shadow:4px 0 0 var(--u-panel)}
+.dla-data[data-editing] .dla-grid-c{cursor:cell}
+.dla-edit-notice{flex:none}
+
+/* The text editor (Markdown, code, plain text): the field fills the view; code's line numbers beside it, scrolled with
+   it (one line height for both, so a number stays level with its line). */
+.dla-ed{position:relative;display:flex;flex:1;min-height:0;background:var(--u-ground)}
+.dla-ed-gutter{flex:none;min-width:48px;overflow:hidden;padding:12px 0;box-sizing:border-box;background:var(--u-panel);color:var(--u-text-2);text-align:right;user-select:none}
+.dla-ed-gutter pre{margin:0;padding:0 10px 0 12px;font:var(--u-t-code);font-variant-numeric:tabular-nums;will-change:transform}
+.dla-ed-text{flex:1;min-width:0;min-height:0;height:auto;margin:0;padding:12px 16px;box-sizing:border-box;border:0;border-radius:0;background:transparent;color:var(--u-text);font:var(--u-t-code);tab-size:2;resize:none;outline:none;caret-color:var(--u-text)}
+.dla-ed:not([data-code]) .dla-ed-text{max-width:840px;margin:0 auto;padding:24px 28px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dla-ed[data-code] .dla-ed-text{white-space:pre;overflow:auto}
+/* The caret and the pressed Edit say where the keyboard is: no frame round the whole page of text. */
+.dla-ed-text:is(:focus,:focus-visible){outline:none;box-shadow:none}
+.dla-ed-text::selection{background:color-mix(in srgb,var(--u-text) 22%,transparent)}
+.dla-md[data-editing]{overflow:hidden}
+@container dlv (max-width:519px){.dla-ed:not([data-code]) .dla-ed-text{padding:16px var(--u-gutter)}}
+
+/* Code, Markdown, diff, HTML */
+.dla-code{display:flex;flex-direction:column;min-height:0;flex:1}
+/* The box a file's lines scroll in. Said through its parent: the diff library's own box (`.pz-d`, board9a.css, board9c.css,
+   pierre.css) says `overflow:hidden` at a lone class's weight, and won or lost by which stylesheet loaded last, so in
+   the built app no file scrolled. Never a card's: its crop is a glimpse. */
+.dla-code>.dla-code-host{flex:1;min-height:0;overflow:auto}
+.dla[data-placement="inline"] .dla-code>.dla-code-host{overflow:hidden}
+.dla-line-note{display:flex;align-items:flex-start;gap:8px;width:100%;margin:4px 0;padding:6px 8px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);text-align:left;cursor:pointer}
+.dla-line-note .dla-pin-n{transform:none}
+.dla-line-note[data-selected]{background:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
+.dla-line-note[data-resolved]{opacity:.6}
+.dla-md{overflow:auto}
+.dla-md-body{box-sizing:border-box;max-width:760px;width:100%;margin:0 auto;padding:24px 28px;font:var(--u-t-read)}
+/* Beside a thread (under 520px of surface) the words keep the bar's gutter. */
+@container dlv (max-width:519px){.dla-md-body{padding:20px var(--u-gutter)}}
+.dla-md-body[data-paper="dim"]{opacity:.88}
+/* A picture in the document whose note is picked in Notes: the picture itself framed (never its caption), its own
+   corners followed, close enough to stay inside the page's gutter on a phone. */
+.dla-md-body .limg-v[data-picked] .limg-b{outline:2px solid var(--u-text);outline-offset:2px}
+/* The words before a diagram, the diagram and the words after it are parts of one page: a block's gap apart. */
+.dla-md-part+.dla-md-part{margin-top:12px}
+/* A file's diagram is framed as the wiki frames one (`wiki/Mermaid.tsx`, `wiki.css`): in its own box, which scrolls
+   sideways when the diagram is wider than the column, so the page of words never does; a box holds its place while it
+   is drawn. The box takes no ring: nothing here draws one (waves/active #14745). */
+.dla-md-body .wk-blk{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;margin:0}
+.dla-md-body .wk-mmd-x{min-width:0;max-width:100%;padding:16px;border-radius:var(--u-r-panel);background:var(--u-panel);overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;line-height:0}
+.dla-md-body .wk-mmd-i{display:block;max-width:none;height:auto}
+.dla-md-body .wk-mmd-w{display:block;height:160px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+@media (prefers-reduced-motion:no-preference){.dla-md-body .wk-mmd-w{animation:dla-wait-pulse 1.6s ease-in-out infinite}}
+.dla-md-body .wk-cap{display:flex;align-items:center;gap:8px;min-width:0;min-height:var(--u-tap);color:var(--u-text-2);font:var(--u-t-small)}
+.dla-md-body .wk-cap-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The larger view's glyph ends on the box's edge, as the caption begins on it: its press area runs past the edge. */
+.dla-md-body .wk-zoom{flex:none;margin-inline-end:calc((var(--u-ic) - var(--u-tap)) / 2)}
+.dla-md-body .wk-blk-x{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.dla-md-body .wk-blk-why{margin:0;color:var(--u-text-2);font:var(--u-t-small)}
+.dla-md-body .wk-blk-src{margin:0;padding:10px 14px;border-radius:var(--u-r-panel);background:var(--u-panel);overflow-x:auto;overflow-y:hidden;font:var(--u-t-code);white-space:pre}
+@container dlv (max-width:519px){.dla-md-body .wk-mmd-x{padding:12px}}
+/* A to-do's box leads its item where the marker stood, as in the wiki. */
+.dla-md-body [data-markdown=li]:has(>input[type=checkbox]:first-child,>p:first-child>input[type=checkbox]:first-child){list-style:none}
+.dla-quotes{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
+.dla-quote{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 12px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+.dla-quote .dla-pin-n{transform:none}
+.dla-quote-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dla-quote[data-selected]{background:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
+.dla-quote[data-resolved]{opacity:.6}
+.dla-diff{overflow:auto}
+.dla-diff-file{margin:8px}
+.dla-raw{margin:8px;white-space:pre-wrap;overflow:auto}
+.dla-plain{margin:0;padding:12px;font:var(--u-t-code);white-space:pre;overflow:auto}
+/* A text too large to read whole: shown a window at a time, its bar under it (outside its scroll, so a window added on
+   never moves the place being read or the button pressed). */
+.dla-long{display:flex;flex-direction:column;flex:1;min-height:0}
+.dla-long-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.dla-long .dla-plain{overflow:visible}
+.dla-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 12px;padding-bottom:max(8px,env(safe-area-inset-bottom));background:var(--u-panel)}
+.dla-more-t{flex:1 1 12ch;min-width:0;white-space:normal}
+.dla-more-err{flex-basis:100%;order:3;color:var(--u-fault,var(--u-text));font:var(--u-t-ui)}
+.dla-more-acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.dla-more-b{background-color:var(--u-step)}
+.dla-more-b[aria-disabled="true"]{opacity:.45;cursor:progress}
+/* A thread card's crop (inline) is a glimpse: no windowed hint, no Load more or Download in it, and no tools in any
+   adapter (spec 11.1): a picture's zoom row, a PDF's pages, a grid's filter, a model's view, a document's or page's
+   Preview and Source row all stay out of the card. */
+.dla[data-placement="inline"] :is(.dla-more,.dla-long>.dla-hint){display:none}
+.dla[data-placement="inline"] .dla-tools{display:none}
+/* A large page's Load preview and Download (`PageGate`), drawn as the surface's own card; a card's crop holds it centred. */
+.dla-html[data-placement="inline"]:has(>.dla-page-gate){justify-content:center;background:var(--u-panel)}
+/* As wide as its words, from the page's edge: never the no-preview card's width and centring (`.dlv-fallback`). */
+.dla-html:not([data-placement="inline"])>.dla-page-gate{width:auto;margin:24px}
+/* As wide while it loads, or once it failed, as it was with Load preview: neither press moves under the pointer. */
+.dla-html:not([data-placement="inline"])>.dla-page-gate:has([data-load]){min-width:min(344px,100% - 48px)}
+/* A phone's column: the card fills it, both presses on one line from the card's own edge, each filling its own where they
+   wrap (360px, larger text). A lone Download stays under the title. */
+@container dlv (max-width:400px){
+  .dla-html:not([data-placement="inline"])>.dla-page-gate{align-self:stretch;max-width:none;margin:16px;padding:16px}
+  .dla-page-gate>.dlv-fallback-actions:has([data-load]){grid-column:1/-1;justify-self:stretch}
+  .dla-page-gate>.dlv-fallback-actions:has([data-load])>.dlv-btn{flex:1 1 auto}
+}
+/* A web page in the app's interactive view (`LivePage`): the surface is its frame, so the view
+   draws none of its own (no edge, corner, tint, gap or bar: its tools are the surface's, `PageTools`), and the page
+   fills the surface edge to edge, its height the surface's. The stage is the page's window and never scrolls: the
+   page scrolls in its own frame, at its own size or drawn smaller (a desktop's width in a narrower room), so no strip
+   is kept for a bar beside it and its ground runs to both edges. Mobile with room to spare is the view's own phone on
+   a stage (canvas.css). Its Full screen (`.vhv.vfull`, drawn over the app, outside this) keeps its own look. */
+.dla-html-live{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+/* What of the page Preview leaves out: a line over it, on the bar's own tone and gutter. */
+.dla-html>.dla-page-linked{flex:none;margin:0;padding:8px var(--u-gutter);background:var(--u-panel);font:var(--u-t-small)}
+/* In a card, in line with the file's name above it (the head's 12px, less the crop's own 4px). */
+.dla-html[data-placement="inline"]>.dla-page-linked{padding:6px 8px}
+.dla-html-live>.viz.vhv:not(.vfull){--vw-mat:0px;display:flex;flex-direction:column;flex:1;gap:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:transparent}
+.dla-html-live>.viz.vhv:not(.vfull)>.vpw{flex:1;min-height:0;height:100%;border:0;border-radius:0;overflow:hidden;overscroll-behavior:contain}
+.dla-html-live>.viz.vhv:not(.vfull) .vps,.dla-html-live>.viz.vhv:not(.vfull) .vps:not(.sc)>.vfr{height:100%}
+.dla-html-live>.viz.vhv:not(.vfull) .vpw:not([data-staged]) :is(.vps.sc,.vfr){border-radius:0}
+/* A card draws a page at its own height: one shorter than the crop (a blank one) still fills it, to its round corners. */
+.dla-html[data-placement="inline"] .vfr{min-height:100%}
+/* A view closed (it left its page, or never started) says so on the surface's gutter, never against its edge. */
+.dla-html-live>.viz.vhv:not(.vfull)>.vgo{margin:0;padding:12px var(--u-gutter);border-radius:0;background:none}
+
+/* The page's tools (`PageTools`), in the surface's own places: Preview or Source, how the page is seen (the view's
+   tracks, canvas.css `.vsg`: pills, as everywhere they are drawn), and Full screen. In the bar they are one group before
+   the bar's own actions. Under a narrower bar, and in a phone's bottom bar, they are one line the surface's width: the
+   tracks from its start, under the bar's own first mark (the file's name, Back's arrow or the sidebar's toggle), and
+   Full screen at its end, under the bar's last action. Never a second line: under 420px of surface Preview and Source
+   are their glyphs. */
+.dla-page-tools{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0}
+.dla-page-seen{display:inline-flex;flex:none;align-items:center;gap:8px}
+.dla-page-tools>.dla-page-full{margin-inline-start:auto}
+.dla-page-tools>.dlv-readout{margin-inline:0 4px}
+/* Under a finger a track is painted 36px behind its 44px parts and the part in force is a 32px face, as every tool of
+   the surface's is. Full screen's own face is a pill beside them. */
+.dlv .vsg{--vt-h:min(36px,var(--u-tap,32px))}
+.dlv .dlv-tools .dla-page-tools>.dla-page-full{border-radius:var(--u-r-pill,999px)}
+.dlv-tool-row:has(.dla-page-tools),.dlv-bottom:has(.dla-page-tools){padding-inline:var(--u-gutter)}
+/* Expanded under 880px, its bar starts with the sidebar's toggle, a glyph inside its box (8px in with a mouse, 13px in
+   under a finger): the line starts under that glyph, where the bar's own first mark is, never 8px or 13px before it. */
+@container dlv (min-width:600px){
+  .dlv:has(>.dlv-bar .dlv-sb-toggle) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 8px)}
+}
+@media (pointer:coarse){
+  @container dlv (min-width:600px){
+    .dlv:has(>.dlv-bar .dlv-sb-toggle) .dlv-tool-row:has(.dla-page-tools){padding-inline-start:calc(var(--u-gutter) + 13px)}
+  }
+}
+.dlv-tool-row .dlv-tools:has(>.dla-page-tools),.dlv-bottom>.dlv-tools:has(>.dla-page-tools){flex:1 1 auto;margin:0}
+@container dlv (max-width:419px){
+  .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
+  .dla-page-tools>.vsg.vsg-w .ic{display:block}
+  .dla-page-tools>.vsg.vsg-w .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+/* Outside a surface (no bar to stand in), the tools are a row of the view's own, on the same gutter. */
+.dla>.dlv-tools:has(>.dla-page-tools){flex:none;box-sizing:border-box;min-height:calc(var(--u-tap,32px) + 12px);padding:6px var(--u-gutter)}
+
+/* A card's glimpse has no cell bar. */
+.dla[data-placement="inline"] .dla-cellbar{display:none}
+
+/* Mobile and coarse pointers: 44px targets. A checkbox or a radio is never a 44px box (a to-do in a Markdown file, a
+   form's box on a PDF page): it keeps its own size. Left out at no weight (`:where`), so the floor weighs what it did.
+   A pin on a page, a picture or a model (`.dla-pin`) paints its 22px number on a phone too, never a 44px blob over the
+   file: its 44 by 44 press is the finger's invisible reach below. A line's, a quote's and a track's number keep it. */
+.dla[data-placement="mobile"] :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip),.dla[data-placement="mobile"] :where(:not(.dla-pin))>.dla-pin-n{min-height:44px;min-width:44px}
+.dla[data-placement="mobile"] .dla-tools{min-height:48px}
+.dla[data-placement="mobile"] :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}
+@media (pointer:coarse){.dla :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip){min-height:44px;min-width:44px}.dla-track{height:44px}.dla-tools{min-height:48px}.dla :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}.dla-seg{padding:0}.dla-stepper{padding:0}.dla-stepper>.dla-tool.is-icon{width:44px;height:44px}.dla .dla-stepper .dla-pageno input{height:44px}
+  /* Under a finger a 44px target paints a 32px face (deliverables.css, Iter 1.5): a transparent border holds every
+     state's fill inside it, never on a mouse, whose 32px tools paint their whole box. */
+  .dla :is(.dla-tools,.pdfe-bar) .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dla :is(.dla-tools,.pdfe-bar) .dla-tool:not(.is-icon){padding-inline:6px}
+  /* A choice on a track (Preview | Source, Unified | Split): a 28px thumb, 2px clear of it all round (deliverables.css). */
+  .dla .dla-tools .dla-seg>.dla-tool{border-block:8px solid transparent;border-inline:2px solid transparent;border-radius:16px/22px;padding-inline:10px}
+  /* A picker in the row (a recording's speed) is one of its tools: the same 32px face, never a slab beside Play. */
+  .dla .dla-tools .dlv-pick>select{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dla .dla-tools .dlv-pick::after{inset-inline-end:22px}
+}
+/* A finger's reach on a note's pin: under a finger, and in a phone's window (600px or less, route.ts `phone`) wherever any
+   pointer is a finger, a touch laptop's narrow window too, whose pins paint 22px as a phone's do. */
+@media (pointer:coarse),(any-pointer:coarse) and (max-width:600px){
+  /* A note's pin on a page or a picture: its 22px number and a small box (a 37px line of a PDF) are each a 44 by 44
+     press, centred on what is painted, which keeps its size (a zoomed stage's counter-scale holds the press at 44 on
+     screen too). Every press lies under every pin's paint (z-index -1 in the marks' own layer, still over the page and
+     the picture): where two notes stand close (two lines, two points 16px apart), a tap on a painted number or box is
+     its own note's, never a neighbour's reach. */
+  .dla-marks{isolation:isolate}
+  .dla-marks .dla-pin::before{content:"";position:absolute;inset:0 auto auto 0;z-index:-1;inline-size:calc(44px / var(--dla-zoom,1));block-size:calc(44px / var(--dla-zoom,1));transform:translate(-50%,-50%)}
+  /* A box's number stands off its corner (translate -40% -60%: its middle 2.2px in, 2.2px up): its press follows. */
+  .dla-marks .dla-pin[data-shape="box"]::before{transform:translate(calc(-50% + 2.2px / var(--dla-zoom,1)),calc(-50% - 2.2px / var(--dla-zoom,1)))}
+  /* Right to left the same: a pin lays its number from its left corner in either direction (`direction:ltr` above). */
+  .dla-marks .dla-pin[data-shape="box"]::after{content:"";position:absolute;inset:50% auto auto 50%;z-index:-1;inline-size:max(100%,calc(44px / var(--dla-zoom,1)));block-size:max(100%,calc(44px / var(--dla-zoom,1)));transform:translate(-50%,-50%)}
+  /* A model's pin (no marks layer: it stands beside the model's canvas) presses 44 by 44 from its number. */
+  .dla-3d-pin>.dla-pin-n{position:relative}
+  .dla-3d-pin>.dla-pin-n::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
+}
+/* A phone's width under a mouse: the track is 32px still, so its thumb is 28px there too, never past the track. */
+@media not (pointer:coarse){.dla[data-placement="mobile"] .dla-seg>.dla-tool{min-height:28px}}
+.dla[data-placement="mobile"] .dla-stepper{padding:0}
+.dla[data-placement="mobile"] .dla-stepper>.dla-tool.is-icon{width:44px;height:44px}
+.dla[data-placement="mobile"] .dla-stepper .dla-pageno input{height:44px}
+/* A PDF's row too narrow for its Find field (PdfAdapter.tsx `findOnAsk`: a phone, the Side Panel, a tablet upright, a
+   side of Compare) is one line: its pages, its zoom, Fit width and, at its end, Find's glyph. Find's field is a second
+   line, the row's width, only while it is asked for. */
+.dla-pdf[data-find="ask"] .dla-search{flex:1 1 100%;margin:0;padding:0}
+.dla-pdf[data-find="ask"] .dla-search>.dla-field{flex:1 1 auto;min-width:0}
+.dla-pdf[data-find="ask"] .dla-search input{width:100%}
+/* A phone's row leaves out the zoom's figure (its two steps say it; Fit width joins them once the page is zoomed), as
+   does any surface under 460px; the page's field and its count stand a little closer there, so a long count keeps the
+   row to its one line. */
+.dla-pdf[data-placement="mobile"] .dla-zoom{display:none}
+@container dlv (max-width:459px){.dla-pdf .dla-zoom{display:none}}
+.dla-pdf[data-placement="mobile"] .dla-pageno input{width:44px}
+.dla-pdf[data-placement="mobile"] .dla-pageno>.dla-readout{padding:0 4px 0 2px}
+.dla-pdf[data-placement="mobile"] .dla-stepper+:is(.dla-stepper,.dla-tool,.dla-group){margin-inline-start:4px}
+/* Under a finger a picture's row and a PDF's are one line on every phone, full screen and in a notice's or an ask's pin
+   (326 to 406px), at rest and zoomed: a row that wraps mid-pinch moves the page from under the fingers. What says nothing
+   goes first: the rule between the picture's tools, and Fit width while the page is fitted (as full screen on a phone). */
+@media (pointer:coarse){
+  @container dlv (max-width:409px){
+    .dla-image .dla-sep{display:none}
+    .dla-image .dla-stepper+.dla-group{margin-inline-start:0}
+    .dla-image .dla-zoom{min-width:40px}
+    .dla-pdf .dla-tools{column-gap:0}
+    .dla-pdf .dla-tools .dla-pageno input{width:44px}
+    .dla-pdf .dla-tools .dla-pageno>.dla-readout{padding:0 4px 0 2px}
+    .dla-pdf .dla-tools>.dla-stepper+.dla-stepper{margin-inline-start:4px}
+    .dla-pdf .dla-tools>.dla-stepper+.dla-tool{margin-inline-start:0}
+    .dla-pdf .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="true"]{display:none}
+  }
+  /* A phone's pin: a picture's size is left to Expanded, as a PDF's zoom figure is. */
+  @container dlv (max-width:367px){.dla-image .dla-tools-end{display:none}}
+  /* A PDF row's end is one place up to 383px, where a count of four figures and both glyphs are more than a line: Find's,
+     or Fit width's while the page is zoomed and nothing is being looked for. */
+  @container dlv (max-width:383px){
+    .dla-pdf .dla-tools{padding-inline-end:4px}
+    .dla-pdf[data-finding] .dla-tools>.dla-tool[aria-label="Fit width"]{display:none}
+    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="false"]{margin-inline-start:auto}
+    .dla-pdf:not([data-finding]) .dla-tools>.dla-tool[aria-label="Fit width"][aria-pressed="false"]~.dla-tools-end{display:none}
+  }
+}
+/* Under a finger: the cell bar and a cell being typed are a finger's size, a press shows at once with no flash of the
+   browser's own, and a double tap never zooms. A field's words are 16px, so focusing one never zooms the page; the line
+   numbers follow the editor's size so each stays level with its line. A cell being typed keeps its row's height (its
+   field fills the cell, never a 44px box over the rows around it). */
+.dla[data-placement="mobile"] :is(.dla-cellbar-at,.dla-cellbar-in){min-height:44px}
+.dla[data-placement="mobile"] .dla-cellbar-in{--_h:44px}
+@media (pointer:coarse){
+  .dla :is(.dla-grid-c,.dla-grid-h,.dla-cellbar-in,.dla-ed-text,.dla-tool){-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+  .dla .dla-tool:active:not(:disabled){background-color:var(--u-control)}
+  .dla :is(.dla-cellbar-at,.dla-cellbar-in){min-height:44px}
+  .dla .dla-cellbar-in{--_h:44px;padding:11px 14px;font-size:16px;line-height:22px}
+  .dla .dla-grid-in{font-size:16px}
+  .dla .dla-ed :is(.dla-ed-text,.dla-ed-gutter pre){font-size:16px;line-height:24px}
+}
+.dla .dla-grid :is(.dla-grid-c,.dla-grid-h) .dla-grid-in{min-height:0;min-width:0;height:100%}
+@media (prefers-reduced-motion:reduce){.dla *{transition:none!important;animation:none!important}}

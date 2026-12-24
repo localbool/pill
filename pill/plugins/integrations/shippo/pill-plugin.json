@@ -1,0 +1,111 @@
+{
+  "spec": 1,
+  "id": "dev.pill.shippo",
+  "name": "Shippo",
+  "aliases": [
+    "shipping labels",
+    "parcel tracking",
+    "carrier rates"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Shipping rates, labels and parcel tracking",
+  "about": "Compares carrier rates, checks addresses and tracks parcels in your Shippo account, and buys labels when you say so.",
+  "tags": [
+    "shipping",
+    "labels",
+    "tracking",
+    "carriers",
+    "rates",
+    "parcels",
+    "fulfillment",
+    "ecommerce",
+    "customs",
+    "addresses"
+  ],
+  "setup_url": "https://docs.goshippo.com/guides/mcp-server-setup",
+  "setup_note": "Sign in to Shippo in the browser and approve access. It works on your live account.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Shippo in the browser."
+    },
+    {
+      "text": "Approve the access it asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Live account, real charges",
+      "text": "Shippo's hosted server works on your live account: a label bought here is charged to it. Read-only offers only the tools Shippo marks as reads; until that is confirmed with a signed-in account it may offer none."
+    },
+    {
+      "title": "Hosted by Shippo",
+      "text": "Shippo runs this server and its code is not published, so what an agent looks up is sent to Shippo."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.shippo.com/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Shippo (hosted): compare carrier rates, validate addresses, track parcels; buy labels on Standard.",
+    "recommend_when": "Use for the member's own Shippo account: compare carrier rates, validate addresses, track parcels, look up shipments and customs, and buy labels only when asked. Not for a store's orders or stock (Shopify).",
+    "capability_tags": [
+      "shipping",
+      "rates",
+      "labels",
+      "tracking",
+      "addresses",
+      "customs"
+    ],
+    "quick_examples": [
+      "rates for a 2 lb parcel from 94105 to 10001, cheapest first",
+      "track a parcel by carrier and tracking number",
+      "validate a customer's address before creating a shipment"
+    ],
+    "safety_notes": [
+      "Live account: buying a label, a batch of labels or a pickup charges the member's Shippo account. Agents are told to show the carrier, service, price and address first and buy only after the member says yes.",
+      "A label is not a shipment: a parcel has shipped only once the carrier scans it. Never buy a second label to replace a late one; void or refund the first through the member.",
+      "Never create, change or delete Shippo webhooks or carrier accounts: Pill reads tracking by asking, and carrier settings are the member's.",
+      "On a Read-only grant only tools Shippo marks read-only can run; Pill's remote engine refuses the rest. Hosted, closed-source server: what is sent leaves this workspace."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.shippo.com",
+      "goshippo.com"
+    ]
+  }
+}

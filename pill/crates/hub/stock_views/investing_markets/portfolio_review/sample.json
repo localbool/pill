@@ -1,0 +1,960 @@
+{
+  "source": {
+    "label": "Sample data",
+    "revision": "rev 14",
+    "coverage": "12 companies · Jul–Dec",
+    "as_of": "Dec 21 09:40 UTC",
+    "today": "2026-12-21"
+  },
+  "periods": [
+    "2026-07",
+    "2026-08",
+    "2026-09",
+    "2026-10",
+    "2026-11",
+    "2026-12"
+  ],
+  "companies": [
+    {
+      "id": "NRV",
+      "code": "NRV",
+      "name": "Norvik Pay",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "R. Okafor",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          6200,
+          5770,
+          5370,
+          4940,
+          4540,
+          null
+        ],
+        "burn": [
+          410,
+          430,
+          400,
+          430,
+          400,
+          null
+        ],
+        "arr": [
+          3100,
+          3220,
+          3350,
+          3490,
+          3630,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-03",
+        "2026-09-04",
+        "2026-10-05",
+        "2026-11-06",
+        "2026-12-07",
+        null
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Norvik Q4 board prep"
+        },
+        {
+          "kind": "outcome",
+          "title": "Fund II quarterly report"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 6",
+          "title": "October update received",
+          "detail": "Cash 5,280"
+        },
+        {
+          "id": "h2",
+          "at": "Dec 9",
+          "title": "October restated in November update",
+          "detail": "Cash −340 · rev 2"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 9",
+          "title": "Q3 runway review reopened",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "FRL",
+      "code": "FRL",
+      "name": "Ferrous Labs",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "R. Okafor",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          3900,
+          3650,
+          3370,
+          3120,
+          2850,
+          null
+        ],
+        "burn": [
+          270,
+          250,
+          280,
+          250,
+          270,
+          null
+        ],
+        "arr": [
+          1450,
+          1540,
+          1630,
+          1730,
+          1830,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-06",
+        "2026-09-07",
+        "2026-10-08",
+        "2026-11-09",
+        "2026-12-10",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 10",
+          "title": "November update received",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "KST",
+      "code": "KST",
+      "name": "Kestrel Mesh",
+      "currency": "EUR",
+      "fund": "Fund II",
+      "lead": "S. Varga",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          5400,
+          5050,
+          4730,
+          4390,
+          4060,
+          null
+        ],
+        "burn": [
+          320,
+          350,
+          320,
+          340,
+          330,
+          null
+        ],
+        "arr": [
+          2700,
+          2780,
+          2860,
+          2950,
+          3040,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-09",
+        "2026-09-10",
+        "2026-10-11",
+        "2026-11-03",
+        "2026-12-04",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 11",
+          "title": "September update received",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 6",
+          "title": "September ARR restated",
+          "detail": "−70 · rev 2"
+        }
+      ]
+    },
+    {
+      "id": "ARB",
+      "code": "ARB",
+      "name": "Arbor Lane",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "S. Varga",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          8800,
+          8290,
+          7750,
+          7230,
+          6690,
+          null
+        ],
+        "burn": [
+          550,
+          510,
+          540,
+          520,
+          540,
+          null
+        ],
+        "arr": [
+          6900,
+          7070,
+          7250,
+          7430,
+          7620,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-03",
+        "2026-09-04",
+        "2026-10-05",
+        "2026-11-06",
+        "2026-12-07",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 7",
+          "title": "November update received",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "PLC",
+      "code": "PLC",
+      "name": "Pellucid AI",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "L. Fischer",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          4100,
+          3710,
+          3330,
+          2930,
+          null,
+          null
+        ],
+        "burn": [
+          370,
+          390,
+          380,
+          400,
+          null,
+          null
+        ],
+        "arr": [
+          900,
+          980,
+          1070,
+          1170,
+          null,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-06",
+        "2026-09-07",
+        "2026-10-08",
+        "2026-11-09",
+        null,
+        null
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Pellucid follow-up"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 9",
+          "title": "October update received",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Dec 15",
+          "title": "November update due",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "WRN",
+      "code": "WRN",
+      "name": "Wrenfield Bio",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "L. Fischer",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          11200,
+          10510,
+          9790,
+          9120,
+          8390,
+          null
+        ],
+        "burn": [
+          710,
+          690,
+          720,
+          670,
+          730,
+          null
+        ],
+        "arr": [
+          400,
+          410,
+          420,
+          420,
+          430,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-09",
+        "2026-09-10",
+        "2026-10-11",
+        "2026-11-03",
+        "2026-12-04",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 4",
+          "title": "November update received",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "MRL",
+      "code": "MRL",
+      "name": "Marlow Freight",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "R. Okafor",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          3600,
+          3350,
+          3120,
+          2870,
+          2630,
+          null
+        ],
+        "burn": [
+          240,
+          250,
+          230,
+          250,
+          240,
+          null
+        ],
+        "arr": [
+          2200,
+          2270,
+          2330,
+          2400,
+          2480,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-03",
+        "2026-09-04",
+        "2026-10-05",
+        "2026-11-06",
+        "2026-12-07",
+        null
+      ],
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Marlow cash reconciliation"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 7",
+          "title": "November update received",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Dec 10",
+          "title": "Ledger export compared",
+          "detail": "Difference +125"
+        }
+      ]
+    },
+    {
+      "id": "CND",
+      "code": "CND",
+      "name": "Cinder Health",
+      "currency": "EUR",
+      "fund": "Fund II",
+      "lead": "S. Varga",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          2900,
+          2700,
+          2480,
+          2270,
+          null,
+          null
+        ],
+        "burn": [
+          220,
+          200,
+          220,
+          210,
+          null,
+          null
+        ],
+        "arr": [
+          1300,
+          1370,
+          1430,
+          1500,
+          null,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-06",
+        "2026-09-07",
+        "2026-10-08",
+        "2026-11-09",
+        null,
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 9",
+          "title": "October update received",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Dec 15",
+          "title": "November update due",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "OMB",
+      "code": "OMB",
+      "name": "Ombra Energy",
+      "currency": "EUR",
+      "fund": "Fund II",
+      "lead": "L. Fischer",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          7600,
+          7120,
+          6680,
+          6220,
+          5770,
+          null
+        ],
+        "burn": [
+          440,
+          480,
+          440,
+          460,
+          450,
+          null
+        ],
+        "arr": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-09",
+        "2026-09-10",
+        "2026-10-11",
+        "2026-11-03",
+        "2026-12-04",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 4",
+          "title": "November update received",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "HLY",
+      "code": "HLY",
+      "name": "Halyard Security",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "R. Okafor",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          5100,
+          4690,
+          4260,
+          3840,
+          3400,
+          null
+        ],
+        "burn": [
+          450,
+          410,
+          430,
+          420,
+          440,
+          null
+        ],
+        "arr": [
+          3800,
+          3950,
+          4110,
+          4270,
+          4450,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-03",
+        "2026-09-04",
+        "2026-10-05",
+        "2026-11-06",
+        "2026-12-07",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 6",
+          "title": "October update received",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 14",
+          "title": "Ledger export compared",
+          "detail": "Difference −45"
+        }
+      ]
+    },
+    {
+      "id": "JNP",
+      "code": "JNP",
+      "name": "Juniper Ledger",
+      "currency": "USD",
+      "fund": "Fund II",
+      "lead": "S. Varga",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted to Oct, recognized from Nov"
+      },
+      "series": {
+        "cash": [
+          4700,
+          4390,
+          4090,
+          3780,
+          3490,
+          null
+        ],
+        "burn": [
+          290,
+          310,
+          300,
+          310,
+          290,
+          null
+        ],
+        "arr": [
+          2500,
+          2630,
+          2760,
+          2890,
+          3040,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-06",
+        "2026-09-07",
+        "2026-10-08",
+        "2026-11-09",
+        "2026-12-10",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 10",
+          "title": "November update received",
+          "detail": "ARR basis changed"
+        }
+      ]
+    },
+    {
+      "id": "SLK",
+      "code": "SLK",
+      "name": "Selkie Robotics",
+      "currency": "EUR",
+      "fund": "Fund II",
+      "lead": "L. Fischer",
+      "periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "basis": {
+        "cash": "Bank balance, month end",
+        "burn": "Net burn, operating",
+        "arr": "Contracted ARR"
+      },
+      "series": {
+        "cash": [
+          9300,
+          8690,
+          8060,
+          13470,
+          12820,
+          null
+        ],
+        "burn": [
+          630,
+          610,
+          630,
+          590,
+          650,
+          null
+        ],
+        "arr": [
+          1900,
+          2030,
+          2180,
+          2330,
+          2490,
+          null
+        ]
+      },
+      "received": [
+        "2026-08-09",
+        "2026-09-10",
+        "2026-10-11",
+        "2026-11-03",
+        "2026-12-04",
+        null
+      ],
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Dec 4",
+          "title": "November update received",
+          "detail": ""
+        }
+      ]
+    }
+  ],
+  "exceptions": [
+    {
+      "id": "EX-01",
+      "company": "NRV",
+      "period": "2026-10",
+      "kpi": "cash",
+      "kind": "restated",
+      "from_rev": 1,
+      "to_rev": 2,
+      "prior": 5280,
+      "value": 4940,
+      "on": "2026-12-09",
+      "reason": "Deferred revenue reclassified out of cash",
+      "reopens": "Q3 runway review",
+      "source": "November update · p. 2"
+    },
+    {
+      "id": "EX-02",
+      "company": "KST",
+      "period": "2026-09",
+      "kpi": "arr",
+      "kind": "restated",
+      "from_rev": 1,
+      "to_rev": 2,
+      "prior": 2930,
+      "value": 2860,
+      "on": "2026-11-06",
+      "reason": "A churned contract backdated to September",
+      "reopens": "Q3 retention check",
+      "source": "October update · p. 3"
+    },
+    {
+      "id": "EX-03",
+      "company": "MRL",
+      "period": "2026-11",
+      "kpi": "cash",
+      "kind": "disputed",
+      "value": 2630,
+      "ledger": 2505,
+      "on": "2026-12-08",
+      "source": "November update · p. 1",
+      "entries": [
+        [
+          "Opening, Oct 31",
+          2870
+        ],
+        [
+          "Receipts",
+          180
+        ],
+        [
+          "Payments",
+          -545
+        ]
+      ]
+    },
+    {
+      "id": "EX-04",
+      "company": "HLY",
+      "period": "2026-10",
+      "kpi": "burn",
+      "kind": "disputed",
+      "value": 420,
+      "ledger": 465,
+      "on": "2026-11-10",
+      "source": "October update · p. 2",
+      "entries": [
+        [
+          "Payroll",
+          290
+        ],
+        [
+          "Vendors",
+          130
+        ],
+        [
+          "Rent and other",
+          45
+        ]
+      ]
+    },
+    {
+      "id": "EX-05",
+      "company": "JNP",
+      "period": "2026-11",
+      "kpi": "arr",
+      "kind": "basis",
+      "value": 3040,
+      "basis_prior": "Contracted ARR",
+      "basis_now": "Recognized ARR",
+      "on": "2026-12-05",
+      "source": "November update · p. 4"
+    },
+    {
+      "id": "EX-06",
+      "company": "PLC",
+      "period": "2026-11",
+      "kpi": "all",
+      "kind": "late",
+      "due": "2026-12-15",
+      "last": "2026-10"
+    },
+    {
+      "id": "EX-07",
+      "company": "CND",
+      "period": "2026-11",
+      "kpi": "all",
+      "kind": "late",
+      "due": "2026-12-15",
+      "last": "2026-10"
+    }
+  ]
+}

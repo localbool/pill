@@ -1,0 +1,100 @@
+{
+  "spec": 1,
+  "id": "dev.pill.canny",
+  "name": "Canny",
+  "aliases": [
+    "feature requests",
+    "customer feedback"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Customer feedback, feature requests and roadmap",
+  "about": "Finds what customers ask for and what it is worth, then sorts, merges and answers feedback posts.",
+  "tags": [
+    "canny",
+    "feedback",
+    "feature-requests",
+    "roadmap",
+    "votes",
+    "changelog",
+    "customers",
+    "product-management"
+  ],
+  "setup_url": "https://help.canny.io/en/articles/13063190-canny-mcp-server",
+  "setup_note": "Sign in with Canny and authorize Pill for your Canny workspace.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Canny in the browser."
+    },
+    {
+      "text": "Authorize Pill for your workspace. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Canny runs this server itself. What an agent reads or changes through it goes to Canny, as it would from Canny's own apps."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.canny.io/api/mcp/v1",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Canny (hosted): search feedback posts, votes and the revenue behind them; triage, merge and reply to posts.",
+    "recommend_when": "Use when customer feedback and feature requests live in Canny: find top requests and who asked, weigh them by revenue, or triage, merge and answer posts. Not for Productboard, Jira or support tickets.",
+    "capability_tags": [
+      "feedback",
+      "feature-requests",
+      "votes",
+      "roadmap",
+      "customers"
+    ],
+    "quick_examples": [
+      "Top 10 open feature requests by revenue of the companies that voted",
+      "Posts about calendar sync from the last month",
+      "Duplicates of the dark mode request"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Canny.",
+      "Read-only grants may search and read only: Pill lists and calls only tools Canny marks read-only.",
+      "Changing a post's status, merging posts or posting a comment can notify the customers who voted: show the change or the text and confirm first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.canny.io"
+    ]
+  }
+}

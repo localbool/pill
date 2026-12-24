@@ -1,0 +1,1676 @@
+//! Password manager sync (VS-1): the owner's sources (`vault.source_*`),
+//! the hub's scheduler and reconciler, write-backs to two-way sources, and
+//! settling a conflict (`vault.conflict_resolve`).
+//!
+//! A source's credential and fingerprint key are sealed in `keys.db` under
+//! `pill.vault_source.<id>` (never listed, never handed on); its metadata
+//! and sync status are the record's (`Workspace::vault_sources`); every
+//! item it synced is a sealed vault secret under its namespaced name
+//! (`1p/work/github`) with its provenance beside it ([`crate::keys::synced`]).
+//!
+//! Where a source syncs:
+//! - **Hub** (`locality: hub`): the hub runs the provider's adapter itself
+//!   ([`hub_registry`]), 24/7.
+//! - **Machine pool**: the first machine of its pool that is online, of the
+//!   owner's (never a cloud sandbox nor an Agent-Managed server) and says
+//!   [`v::VAULT_SYNC_FEATURE`]; one that goes away mid-call is passed over
+//!   for the next. With all of them away a due pull waits
+//!   (`due_when_online`), its missed slots counted, and runs once as soon
+//!   as one comes back.
+//!
+//! What a pull does to each item ([`reconcile`]): a new one is kept; one
+//! changed upstream only is written over; one changed here only (a pending
+//! write-back) is kept; one changed on both sides becomes a conflict, never
+//! clobbering either; one gone upstream (from a complete listing) is
+//! tombstoned at once, unusable, and let go with its policy after
+//! [`v::VAULT_TOMBSTONE_GRACE_MS`].
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use pill_proto::vault::{self as v, ExternalItem, SecretKind, SyncDirection, SyncLocality, SyncMode, SyncState, VaultSource, VaultSourceStatus};
+use pill_proto::wire::WritebackOp;
+use pill_proto::{Actor, Applied, Command, Envelope, Member, MemberRole, Millis, NodeId, Output, Rejected, Workspace, WORKSPACE_KEY};
+use pill_vault_sync as vs;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::keys::synced::Provenance;
+use crate::keys::vault_lock::{is_vault_locked_err, VaultSecretKey};
+use crate::keys::{Keys, Typed};
+use crate::way_in::WayIn;
+
+/// How often the hub looks for a source due (a pull, a write-back, a
+/// machine back): every minute.
+pub const VAULT_SYNC_TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How many times a write-back is tried before it is marked failed.
+pub const WRITEBACK_TRIES_MOST: u32 = 5;
+
+/// Whether the hub answers `command` here, as the vault's (`crate::vault`).
+pub(crate) fn is_vault_sync_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::VaultSourceProbe(_) | Command::VaultSourceAdd(_) | Command::VaultSourceUpdate(_) | Command::VaultSourceDelete(_) | Command::VaultSourceSync(_) | Command::VaultConflictResolve(_)
+    )
+}
+
+// ------------------------------------------------------------- adapters
+
+/// The adapters the hub runs itself (a `locality: hub` source): every
+/// provider's own, swapped whole by a test.
+fn registry_cell() -> &'static RwLock<Arc<vs::ProviderRegistry>> {
+    static REGISTRY: OnceLock<RwLock<Arc<vs::ProviderRegistry>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(Arc::new(vs::ProviderRegistry::with_defaults())))
+}
+
+/// The hub's own adapters, as they are now.
+pub(crate) fn hub_registry() -> Arc<vs::ProviderRegistry> {
+    registry_cell().read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// Whether `provider` runs where a source of `locality` syncs, as its
+/// adapter says.
+fn runs_at(provider: v::VaultProvider, locality: SyncLocality) -> bool {
+    hub_registry().get(provider).is_some_and(|adapter| adapter.capabilities().runs_at(locality))
+}
+
+/// The error of a source kept where its provider does not run (from before
+/// that was refused): told apart from a machine that is away
+/// (`machine_away`) and a CLI not installed (`provider_unavailable`), which
+/// mend themselves. It halts the source ([`WayIn::note_error`])
+/// until the owner moves it.
+const LOCALITY_MISMATCH: &str = "locality_mismatch";
+
+/// Whether `provider` is one the hub knows that never runs where a source
+/// of `locality` syncs.
+fn misplaced(provider: v::VaultProvider, locality: SyncLocality) -> bool {
+    hub_registry().get(provider).is_some_and(|adapter| !adapter.capabilities().runs_at(locality))
+}
+
+/// `status` of `source` once a run of it failed at `now` with `code`.
+fn failed(status: &mut VaultSourceStatus, source: &VaultSource, code: &str, now: Millis) {
+    let code = if v::error_code_ok(code) { code } else { "provider_error" };
+    status.consecutive_failures = status.consecutive_failures.saturating_add(1);
+    // A manual source is never retried unattended (VS-1R R2-4).
+    status.next_pull_at = match source.schedule {
+        v::SyncSchedule::Manual => None,
+        _ => Some(now + v::retry_backoff_ms(status.consecutive_failures)),
+    };
+    status.due_when_online = false;
+    status.halted = v::error_halts(code) || code == LOCALITY_MISMATCH;
+    status.last_error_code = Some(code.to_owned());
+    status.last_error_at = Some(now);
+}
+
+/// Refuses a source kept where its provider does not run.
+fn syncs_at(provider: v::VaultProvider, locality: SyncLocality) -> Result<(), Rejected> {
+    if runs_at(provider, locality) {
+        return Ok(());
+    }
+    Err(Rejected::invalid(match locality {
+        SyncLocality::Hub => format!("{} syncs on the owner's machines, not on the hub: `locality: machine_pool`", provider.label()),
+        SyncLocality::MachinePool => format!("{} syncs on the hub, not on the owner's machines: `locality: hub`", provider.label()),
+    }))
+}
+
+/// Puts `registry` in place of the hub's adapters: for tests alone.
+#[doc(hidden)]
+pub fn set_hub_registry_for_tests(registry: vs::ProviderRegistry) {
+    *registry_cell().write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(registry);
+}
+
+/// The sources syncing now: a second run of one waits its turn (a tick
+/// and the owner's `Sync now` at once).
+fn running() -> &'static Mutex<HashSet<String>> {
+    static RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    RUNNING.get_or_init(Default::default)
+}
+
+/// Holds a source's run, let go when dropped.
+struct Running(String);
+
+impl Running {
+    fn take(id: &str) -> Option<Running> {
+        let mut held = running().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.insert(id.to_owned()).then(|| Running(id.to_owned()))
+    }
+}
+
+impl Running {
+    /// The source's run, once any other ends (a save, a delete or a
+    /// conflict's settling waits for a sync under way, never races it).
+    async fn wait(id: &str) -> Result<Running, Rejected> {
+        let began = std::time::Instant::now();
+        loop {
+            if let Some(held) = Running::take(id) {
+                return Ok(held);
+            }
+            if began.elapsed() > RUN_WAIT_MOST {
+                return Err(Rejected::invalid("a sync of this source is under way: try again in a moment"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// How long a change waits for a source's sync under way.
+const RUN_WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// How long a call to an adapter the hub runs itself may take.
+pub const HUB_ADAPTER_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// A test's bound on the hub's adapter calls, in ms (0: [`HUB_ADAPTER_WAIT`]).
+static ADAPTER_WAIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long a call to an adapter the hub runs itself may take now.
+pub(crate) fn hub_adapter_wait() -> std::time::Duration {
+    match ADAPTER_WAIT_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => HUB_ADAPTER_WAIT,
+        ms => std::time::Duration::from_millis(ms),
+    }
+}
+
+/// Bounds the hub's adapter calls to `ms` (0: the default): for tests alone.
+#[doc(hidden)]
+pub fn set_hub_adapter_wait_for_tests(ms: u64) {
+    ADAPTER_WAIT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Woken when a machine that syncs comes back: the scheduler looks for
+/// sources owed a pull at once, not at its next minute (VS-1 P2-9).
+fn kicked() -> &'static tokio::sync::Notify {
+    static KICK: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    KICK.get_or_init(tokio::sync::Notify::new)
+}
+
+/// A machine saying [`v::VAULT_SYNC_FEATURE`] came back: the scheduler
+/// looks again now.
+pub fn kick() {
+    kicked().notify_one();
+}
+
+/// Waits for a [`kick`].
+pub async fn kicked_wait() {
+    kicked().notified().await;
+}
+
+/// If a source has at least this many live items, a complete pull missing
+/// more than [`MASS_TOMBSTONE_SHARE`] percent of them at once tombstones
+/// none until the owner syncs it himself.
+pub const MASS_TOMBSTONE_FLOOR: usize = 20;
+pub const MASS_TOMBSTONE_SHARE: usize = 80;
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        running().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+// ---------------------------------------------------- a source's secrets
+
+/// What is sealed for a source: its fingerprint key (hex) and the
+/// provider's credential. Wiped when dropped.
+#[derive(Serialize, Deserialize, Default)]
+struct SourceSealed {
+    v: u8,
+    salt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<String>,
+}
+
+impl Drop for SourceSealed {
+    fn drop(&mut self) {
+        self.salt.zeroize();
+        if let Some(credential) = self.credential.as_mut() {
+            credential.zeroize();
+        }
+    }
+}
+
+/// A source's secrets, opened for one sync: the fingerprint key, as bytes
+/// and as hex, and the credential.
+pub(crate) struct Opened {
+    pub salt: Zeroizing<Vec<u8>>,
+    pub salt_hex: Zeroizing<String>,
+    pub credential: Option<Zeroizing<String>>,
+}
+
+impl Opened {
+    fn secrets(&self) -> vs::SourceSecrets {
+        vs::SourceSecrets { salt: self.salt.clone(), credential: self.credential.clone() }
+    }
+}
+
+/// Seals a source's secrets: a new fingerprint key unless one is kept,
+/// and `credential` when given (else the one kept stays).
+pub(crate) fn seal_source(keys: &Keys, id: &str, credential: Option<&str>, now: Millis) -> Result<(), String> {
+    let name = v::source_secret_name(id);
+    let kept: Option<SourceSealed> = keys.try_secret_raw(&name)?.and_then(|(text, _)| {
+        let text = Zeroizing::new(text);
+        serde_json::from_str(&text).ok()
+    });
+    let mut sealed = kept.unwrap_or_default();
+    sealed.v = 1;
+    if sealed.salt.is_empty() {
+        sealed.salt = crate::keys::random_hex(32)?;
+    }
+    if let Some(credential) = credential {
+        sealed.credential = Some(credential.to_owned());
+    }
+    let text = Zeroizing::new(serde_json::to_string(&sealed).map_err(|err| err.to_string())?);
+    keys.put_hub_secret(&name, &text, now)?;
+    Ok(())
+}
+
+/// A source's secrets opened, or why not.
+pub(crate) fn open_source(keys: &Keys, id: &str) -> Result<Opened, String> {
+    let name = v::source_secret_name(id);
+    let (text, _) = keys.try_secret_raw(&name)?.ok_or("the source's key is not kept: connect it again")?;
+    let text = Zeroizing::new(text);
+    let sealed: SourceSealed = serde_json::from_str(&text).map_err(|_| "the source's key could not be read".to_owned())?;
+    let salt = vs::hash::unhex(&sealed.salt).ok_or("the source's key could not be read")?;
+    Ok(Opened { salt, salt_hex: Zeroizing::new(sealed.salt.clone()), credential: sealed.credential.clone().map(Zeroizing::new) })
+}
+
+// --------------------------------------------- items, sealed and back
+
+/// An item as the hub keeps it: its sealed value, what is noted of it,
+/// and the item read back from what is sealed (so every fingerprint is of
+/// one representation). None for an item with nothing to keep.
+pub(crate) struct Normal {
+    pub sealed: Zeroizing<String>,
+    pub typed: Typed,
+    pub item: ExternalItem,
+}
+
+/// A label one line of at most 80 characters: a manager's own trimmed.
+fn label_of(item: &ExternalItem) -> String {
+    let label: String = item.label.chars().filter(|c| !c.is_control() && !is_format(*c)).take(v::SECRET_LABEL_MOST).collect();
+    let label = label.trim().to_owned();
+    if v::label_ok(&label) {
+        label
+    } else {
+        "Login".to_owned()
+    }
+}
+
+/// Zero widths, bidi controls and the like: never in a label.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// An upstream item normalized into what is kept: a login (v2) where it
+/// has a password, else a TOTP key where it has one; anything else is
+/// skipped (`Err`, a fixed reason).
+pub(crate) fn normalize(item: &ExternalItem) -> Result<Normal, &'static str> {
+    let label = label_of(item);
+    if !item.password.is_empty() {
+        let mut given = crate::vault::PasswordIn::default();
+        given.username = item.username.clone();
+        given.password = item.password.clone();
+        given.urls = item.urls.clone();
+        given.totp_uri = item.totp_uri.clone().unwrap_or_default();
+        given.notes = item.notes.clone().unwrap_or_default();
+        let (sealed, meta) = match crate::vault::login_checked(&given, true) {
+            Ok(done) => done,
+            // A TOTP key that does not read is left out, the login kept.
+            Err(_) if !given.totp_uri.is_empty() => {
+                given.totp_uri.zeroize();
+                given.totp_uri.clear();
+                crate::vault::login_checked(&given, true).map_err(|_| "unreadable")?
+            }
+            Err(_) => return Err("unreadable"),
+        };
+        let typed = Typed { kind: SecretKind::Password, label: Some(label), meta: Some(meta) };
+        let item = item_of(&sealed, &item.external_id, &typed).ok_or("unreadable")?;
+        return Ok(Normal { sealed, typed, item });
+    }
+    if let Some(uri) = item.totp_uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
+        let parsed = crate::vault::parse(SecretKind::Totp, uri, Some(&label), &[]).map_err(|_| "unreadable")?;
+        let item = item_of(&parsed.value, &item.external_id, &parsed.typed).ok_or("unreadable")?;
+        return Ok(Normal { sealed: parsed.value, typed: parsed.typed, item });
+    }
+    Err("empty")
+}
+
+/// A synced login's change (`sealed`, checked) with what the owner's client
+/// never sees kept from the login it changes (`kept`): its notes and TOTP
+/// key, where the change leaves them out or blank. Sealed again with its
+/// metadata; None when there is nothing to keep.
+pub(crate) fn login_with_unshown_kept(sealed: &str, kept: &str) -> Result<Option<(Zeroizing<String>, serde_json::Value)>, String> {
+    let Ok(kept) = serde_json::from_str::<crate::vault::PasswordIn>(kept) else { return Ok(None) };
+    let mut merged: crate::vault::PasswordIn = serde_json::from_str(sealed).map_err(|_| "the changed login is no login".to_owned())?;
+    let mut carried = false;
+    if merged.totp_uri.trim().is_empty() && !kept.totp_uri.trim().is_empty() {
+        merged.totp_uri.clone_from(&kept.totp_uri);
+        carried = true;
+    }
+    if merged.notes.trim().is_empty() && !kept.notes.trim().is_empty() {
+        merged.notes.clone_from(&kept.notes);
+        carried = true;
+    }
+    if !carried {
+        return Ok(None);
+    }
+    crate::vault::login_checked(&merged, true).map(Some)
+}
+
+/// The item a kept value reads as, for its fingerprint and a write-back.
+pub(crate) fn item_of(sealed: &str, external_id: &str, typed: &Typed) -> Option<ExternalItem> {
+    let label = typed.label.clone().unwrap_or_default();
+    match typed.kind {
+        SecretKind::Password => {
+            let login: crate::vault::PasswordIn = serde_json::from_str(sealed).ok()?;
+            Some(ExternalItem::new(external_id, label).with(|i| {
+                i.kind = SecretKind::Password;
+                i.username = login.username.clone();
+                i.password = login.password.clone();
+                i.urls = login.all_urls();
+                i.totp_uri = Some(login.totp_uri.clone()).filter(|uri| !uri.is_empty());
+                i.notes = Some(login.notes.clone()).filter(|notes| !notes.is_empty());
+            }))
+        }
+        SecretKind::Totp => {
+            // The canonical sealed key stands for its URI: the same key
+            // gives the same fingerprint whichever way it was written.
+            Some(ExternalItem::new(external_id, label).with(|i| {
+                i.kind = SecretKind::Totp;
+                i.totp_uri = Some(sealed.to_owned());
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Each field's keyed fingerprint (field to fingerprint), as JSON: kept at
+/// a sync, so a write-back is told which fields changed since.
+pub(crate) fn field_hashes(salt: &[u8], item: &ExternalItem) -> String {
+    let mut out = std::collections::BTreeMap::new();
+    for field in v::ItemField::ALL {
+        let text: String = match field {
+            v::ItemField::Label => item.label.trim().to_owned(),
+            v::ItemField::Username => item.username.trim().to_owned(),
+            v::ItemField::Password => item.password.clone(),
+            v::ItemField::Urls => {
+                let mut urls: Vec<String> = item.urls.iter().map(|url| vs::normalize_url(url).unwrap_or_else(|| url.trim().to_owned())).collect();
+                urls.sort();
+                urls.dedup();
+                urls.join("\n")
+            }
+            v::ItemField::TotpUri => item.totp_uri.clone().unwrap_or_default(),
+            v::ItemField::Notes => item.notes.clone().unwrap_or_default(),
+            v::ItemField::Unknown => continue,
+        };
+        let text = Zeroizing::new(text);
+        let mut message = Zeroizing::new(Vec::with_capacity(text.len() + 16));
+        message.extend_from_slice(format!("{field:?}\u{0}").as_bytes());
+        message.extend_from_slice(text.as_bytes());
+        let mac = vs::hash::hmac_sha256(salt, &message);
+        out.insert(format!("{field:?}"), mac.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    }
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+/// The fields of `item` changed since `kept` (fingerprints from its last
+/// sync); every one when none were kept.
+pub(crate) fn changed_fields(salt: &[u8], item: &ExternalItem, kept: Option<&str>) -> std::collections::BTreeSet<v::ItemField> {
+    let now: std::collections::BTreeMap<String, String> = serde_json::from_str(&field_hashes(salt, item)).unwrap_or_default();
+    let before: Option<std::collections::BTreeMap<String, String>> = kept.and_then(|text| serde_json::from_str(text).ok());
+    v::ItemField::ALL.into_iter().filter(|field| before.as_ref().is_none_or(|before| before.get(&format!("{field:?}")) != now.get(&format!("{field:?}")))).collect()
+}
+
+// ------------------------------------------------------------ reconcile
+
+/// What a pull did, in counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reconciled {
+    pub pulled: u32,
+    pub added: u32,
+    pub changed: u32,
+    pub unchanged: u32,
+    pub conflicts: u32,
+    pub tombstoned: u32,
+    pub restored: u32,
+    pub skipped: u32,
+    /// Names let go after their grace (their policies are let go too).
+    pub pruned: Vec<String>,
+    /// Too many missing at once: none tombstoned (the mass guard).
+    pub guarded: bool,
+}
+
+/// The name a new item is kept under: its namespaced name, told apart by
+/// its id's digest when taken.
+fn new_name(keys: &Keys, source: &VaultSource, item: &ExternalItem, label: &str) -> Option<String> {
+    let plain = vs::vault_key(source.provider, item.vault.as_deref(), label);
+    if !keys.secret_kept(&plain) {
+        return Some(plain);
+    }
+    let told = vs::keys::vault_key_disambiguated(source.provider, item.vault.as_deref(), label, &source.id, &item.external_id);
+    (!keys.secret_kept(&told)).then_some(told)
+}
+
+/// One pulled batch reconciled into the vault (see the module's notes).
+/// `complete`: the batch is every item in scope, so one not in it is gone.
+/// `allow_mass`: the owner's own sync, which tombstones however many are
+/// missing (else more than [`MASS_TOMBSTONE_SHARE`]% of a source's live
+/// items missing at once tombstones none: `guarded`).
+///
+/// `key`: the vault's, of the owner's own unlocked screen that asked for
+/// this pull; none of a scheduled one's.
+pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<'_>, allow_mass: bool, key: Option<&VaultSecretKey>, now: Millis) -> Result<Reconciled, String> {
+    let PulledItems { salt, items, complete } = *pulled;
+    let mut done = Reconciled::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let read_only = source.direction == SyncDirection::PullOnly;
+    for upstream in items {
+        if upstream.external_id.trim().is_empty() || !vs::scope_takes(&source.scope, upstream) {
+            done.skipped += 1;
+            continue;
+        }
+        done.pulled += 1;
+        seen.insert(upstream.external_id.clone());
+        let Ok(normal) = normalize(upstream) else {
+            done.skipped += 1;
+            continue;
+        };
+        let upstream_hash = vs::item_hash(salt, &normal.item);
+        let upstream_fields = field_hashes(salt, &normal.item);
+        let revision = Some(upstream.external_hash.clone()).filter(|rev| !rev.is_empty()).unwrap_or_else(|| upstream_hash.clone());
+        let fresh = |state: SyncState| Provenance {
+            source_id: source.id.clone(),
+            external_id: upstream.external_id.clone(),
+            external_hash: Some(revision.clone()),
+            synced_hash: Some(upstream_hash.clone()),
+            external_updated_at: upstream.external_updated_at,
+            synced_at: Some(now),
+            read_only,
+            sync_state: state,
+            tombstoned_at: None,
+            field_hashes: Some(upstream_fields.clone()),
+        };
+        let Some(name) = keys.synced_name_of(&source.id, &upstream.external_id) else {
+            let label = normal.typed.label.clone().unwrap_or_default();
+            let Some(name) = new_name(keys, source, upstream, &label) else {
+                done.skipped += 1;
+                continue;
+            };
+            // A JIT source keeps metadata alone: no value is sealed.
+            let sealed = sealed_for_mode(source, &normal);
+            keys.put_synced_secret(&name, &sealed, now, &normal.typed, &fresh(SyncState::Synced))?;
+            done.added += 1;
+            continue;
+        };
+        let prov = keys.provenance(&name).unwrap_or_default();
+        // Deleted here, its delete owed upstream: left as it is until the
+        // write-back runs.
+        if prov.tombstoned() && prov.sync_state == SyncState::Pending {
+            done.unchanged += 1;
+            continue;
+        }
+        let was_gone = prov.tombstoned();
+        let upstream_changed = prov.synced_hash.as_deref() != Some(upstream_hash.as_str());
+        let local_changed = matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict);
+        match (upstream_changed, local_changed) {
+            (false, false) => {
+                // Unchanged in what Pill keeps; upstream's revision may have
+                // moved (a tag, a field Pill does not keep): it is adopted,
+                // so the next write-back is checked against it.
+                keys.set_provenance(&name, &fresh(SyncState::Synced))?;
+                if was_gone {
+                    done.restored += 1;
+                } else {
+                    done.unchanged += 1;
+                }
+            }
+            (true, false) => {
+                let sealed = sealed_for_mode(source, &normal);
+                keys.put_synced_secret(&name, &sealed, now, &normal.typed, &fresh(SyncState::Synced))?;
+                if was_gone {
+                    done.restored += 1;
+                } else {
+                    done.changed += 1;
+                }
+            }
+            (false, true) => {
+                // Changed here alone: kept, its write-back owed. Upstream's
+                // revision is noted for that write-back's check.
+                let mut kept = prov.clone();
+                kept.external_hash = Some(revision.clone());
+                kept.tombstoned_at = None;
+                if kept.sync_state == SyncState::Conflict {
+                    // Upstream is back where the conflict began: only the
+                    // local change is left, owed again.
+                    kept.sync_state = SyncState::Pending;
+                }
+                keys.set_provenance(&name, &kept)?;
+                done.unchanged += 1;
+            }
+            (true, true) => {
+                // Locked by the Vault password, whether both made the same
+                // change is not known: a conflict, for the owner to settle.
+                let local = match keys.secret_for_upkeep(&name, key) {
+                    Ok(local) => local,
+                    Err(why) if is_vault_locked_err(&why) => None,
+                    Err(why) => return Err(why),
+                };
+                let typed = keys.secret_typed(&name).unwrap_or_default();
+                let local_hash = local.as_deref().and_then(|text| item_of(text, &upstream.external_id, &typed)).map(|item| vs::item_hash(salt, &item));
+                if local_hash.as_deref() == Some(upstream_hash.as_str()) {
+                    // Both sides made the same change: settled.
+                    keys.set_provenance(&name, &fresh(SyncState::Synced))?;
+                    keys.writeback_done(&source.id, &name)?;
+                    done.unchanged += 1;
+                } else {
+                    // Never clobbered: the local value stays, upstream's
+                    // revision is noted, the owner settles it.
+                    let mut kept = prov.clone();
+                    kept.external_hash = Some(revision.clone());
+                    kept.sync_state = SyncState::Conflict;
+                    kept.tombstoned_at = None;
+                    keys.set_provenance(&name, &kept)?;
+                    done.conflicts += 1;
+                }
+            }
+        }
+    }
+    // Gone upstream (or out of scope now): unusable at once, kept for the
+    // grace so a filter edited back keeps its policies. A local edit owed
+    // upstream meanwhile is a conflict, never dropped. Too many gone at
+    // once (an adapter that listed nearly nothing) tombstones none until
+    // the owner syncs it himself.
+    let synced = keys.synced_items(&source.id);
+    if complete && !allow_mass {
+        let live: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned()).collect();
+        let missing = live.iter().filter(|(_, prov)| !seen.contains(&prov.external_id)).count();
+        if live.len() >= MASS_TOMBSTONE_FLOOR && missing * 100 > live.len() * MASS_TOMBSTONE_SHARE {
+            done.guarded = true;
+        }
+    }
+    for (name, prov) in synced {
+        let gone = complete && !done.guarded && !seen.contains(&prov.external_id);
+        if gone && !prov.tombstoned() {
+            let mut kept = prov.clone();
+            // A conflict stays one while upstream is gone (VS-1R R2-1): its
+            // local edit stays owed, never let go by a later pull.
+            if prov.sync_state == SyncState::Conflict {
+                if prov.external_hash.is_some() {
+                    kept.external_hash = None;
+                    keys.set_provenance(&name, &kept)?;
+                }
+                continue;
+            }
+            if matches!(prov.sync_state, SyncState::Pending | SyncState::Failed) && keys.writeback_of(&source.id, &name).is_some_and(|queued| queued.op == "upsert") {
+                // Edited here, deleted there: the owner settles it.
+                kept.sync_state = SyncState::Conflict;
+                kept.external_hash = None;
+                keys.set_provenance(&name, &kept)?;
+                done.conflicts += 1;
+                continue;
+            }
+            kept.sync_state = SyncState::Tombstoned;
+            kept.tombstoned_at = Some(now);
+            keys.set_provenance(&name, &kept)?;
+            keys.writeback_done(&source.id, &name)?;
+            done.tombstoned += 1;
+            continue;
+        }
+        if let Some(at) = prov.tombstoned_at {
+            if now.saturating_sub(at) >= v::VAULT_TOMBSTONE_GRACE_MS && keys.drop_secret(&name)? {
+                done.pruned.push(name);
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// What is sealed for a normalized item: its value, or for a JIT source
+/// its metadata alone (a marker no use opens).
+fn sealed_for_mode(source: &VaultSource, normal: &Normal) -> Zeroizing<String> {
+    match source.mode {
+        SyncMode::Mirror => normal.sealed.clone(),
+        SyncMode::JitMetadata => Zeroizing::new(r#"{"v":2,"kind":"jit"}"#.to_owned()),
+    }
+}
+
+/// A source's counts now, as its status tells them.
+pub(crate) fn counts(keys: &Keys, source_id: &str) -> (u32, u32, u32, u32) {
+    let items = keys.synced_items(source_id);
+    let live = items.iter().filter(|(_, prov)| !prov.tombstoned()).count() as u32;
+    let conflicts = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Conflict).count() as u32;
+    let failed = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Failed).count() as u32;
+    let pending = keys.writebacks(source_id).len() as u32;
+    (live, conflicts, pending, failed)
+}
+
+// ---------------------------------------------------------- the hub's part
+
+/// Where a source's call ran: the hub, or a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ran {
+    Hub,
+    Node(NodeId),
+}
+
+/// Why a sync could not run, a fixed code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotRun(pub &'static str);
+
+/// What a run did.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunReport {
+    pub reconciled: Reconciled,
+    pub pushed: u32,
+    pub push_conflicts: u32,
+    pub failed: u32,
+    pub error: Option<String>,
+}
+
+impl WayIn {
+    /// The owner's source commands (`vault.source_*`,
+    /// `vault.conflict_resolve`), owner-only checked first.
+    pub(crate) async fn vault_sync_command(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        self.vault_sources_owner_only(&envelope.actor).await?;
+        // A credential is taken out before anything is copied.
+        let credential = match &mut envelope.command {
+            Command::VaultSourceAdd(add) => add.credential.take().map(|key| Zeroizing::new(key.into_inner())),
+            Command::VaultSourceUpdate(update) => update.credential.take().map(|key| Zeroizing::new(key.into_inner())),
+            _ => None,
+        };
+        // What Settings changes of the sources is changed, while a Vault
+        // password is on, only from a screen it is unlocked on (as
+        // `secret.save` is), and what of the vault that opens, it opens
+        // with that screen's key alone. A sync asked for runs either way:
+        // with no such key, a locked edit stays owed.
+        let (token, needed) = match &mut envelope.command {
+            Command::VaultSourceAdd(add) => (add.settings_token.take(), true),
+            Command::VaultSourceUpdate(update) => (update.settings_token.take(), true),
+            Command::VaultSourceDelete(delete) => (delete.settings_token.take(), true),
+            Command::VaultConflictResolve(resolve) => (resolve.settings_token.take(), true),
+            Command::VaultSourceSync(sync) => (sync.settings_token.take(), false),
+            _ => (None, false),
+        };
+        let key = match self.vault_settings_key(&envelope.actor, token.as_ref()) {
+            Ok(key) => key,
+            Err(refused) if needed => return Err(refused),
+            Err(_) => None,
+        };
+        let command = envelope.command.clone();
+        match command {
+            Command::VaultSourceProbe(probe) => self.vault_source_probe(probe).await,
+            Command::VaultSourceAdd(add) => self.vault_source_add(envelope, add, credential).await,
+            Command::VaultSourceUpdate(update) => self.vault_source_update(envelope, update, credential).await,
+            Command::VaultSourceDelete(delete) => self.vault_source_delete(envelope, delete, key.as_deref()).await,
+            Command::VaultSourceSync(sync) => self.vault_source_sync(sync, key.as_deref()).await,
+            Command::VaultConflictResolve(resolve) => self.vault_conflict_resolve(resolve, key.as_deref()).await,
+            _ => Err(Rejected::invalid("not a vault source command")),
+        }
+    }
+
+    /// The vault source commands, built on the heap.
+    pub(crate) fn vault_sync_on_heap(&self, envelope: Envelope) -> crate::deliverables::OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.vault_sync_command(envelope))
+    }
+
+    async fn vault_sources_owner_only(&self, actor: &Actor) -> Result<(), Rejected> {
+        let refused = || Rejected::not_allowed("only the workspace's owner connects, syncs or settles a password manager");
+        let Actor::Member { member } = actor else { return Err(refused()) };
+        let id = member.clone();
+        let row = self.record.read_fast(move |store| store.find::<Member>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        match row {
+            Some(row) if !row.revoked && row.role == MemberRole::Owner => Ok(()),
+            _ => Err(refused()),
+        }
+    }
+
+    fn vault_sync_done(&self, output: Output) -> Applied {
+        Applied { revision: self.record.revision(), events: Vec::new(), output, replayed: false }
+    }
+
+    async fn vault_sources(&self) -> Result<Vec<VaultSource>, Rejected> {
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        Ok(ws.map(|ws| ws.vault_sources).unwrap_or_default())
+    }
+
+    pub(crate) async fn vault_source(&self, id: &str) -> Result<VaultSource, Rejected> {
+        self.vault_sources().await?.into_iter().find(|source| source.id == id.trim()).ok_or_else(|| Rejected::invalid(format!("no source is kept under `{}`", id.trim())))
+    }
+
+    /// Whether `node` is a machine of the owner's a source may sync on (or
+    /// a login be filled on): connected and saying `feature`, never a cloud
+    /// sandbox's link, a node in a sandbox, or a row that is no machine of
+    /// the owner's.
+    pub(crate) async fn owner_machine_says(&self, node: &NodeId, feature: &str) -> Result<bool, Rejected> {
+        let Some(nodes) = self.places.nodes.get() else { return Ok(false) };
+        if nodes.is_sandbox_link(node) || nodes.in_sandbox(node) {
+            return Ok(false);
+        }
+        let id = node.clone();
+        let row = self.record.read_fast(move |store| store.find::<pill_proto::Node>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        if !row.is_some_and(|row| row.is_machine()) {
+            return Ok(false);
+        }
+        Ok(nodes.says(node, feature))
+    }
+
+    /// A source's pool machines that may sync it now, first first.
+    async fn pool_online(&self, source: &VaultSource) -> Result<Vec<NodeId>, Rejected> {
+        let mut online = Vec::new();
+        for node in &source.machine_pool {
+            if self.owner_machine_says(node, v::VAULT_SYNC_FEATURE).await? {
+                online.push(node.clone());
+            }
+        }
+        Ok(online)
+    }
+
+    async fn vault_source_probe(&self, probe: v::VaultSourceProbe) -> Result<Applied, Rejected> {
+        let mut found = Vec::new();
+        if probe.node.is_none() {
+            let ctx = vs::ProbeContext::here(true, false);
+            if let Ok(hub_found) = tokio::time::timeout(hub_adapter_wait(), hub_registry().probe_all(&ctx, probe.provider)).await {
+                found.extend(hub_found);
+            }
+        }
+        let nodes: Vec<NodeId> = match &probe.node {
+            Some(node) => {
+                if !self.owner_machine_says(node, v::VAULT_SYNC_FEATURE).await? {
+                    return Err(Rejected::invalid("that machine is away, is no machine of the owner's, or its node cannot sync a password manager yet: update it"));
+                }
+                vec![node.clone()]
+            }
+            None => {
+                let online: Vec<NodeId> = self.places.nodes.get().map(|nodes| nodes.online().into_iter().collect()).unwrap_or_default();
+                let mut mine = Vec::new();
+                for node in online {
+                    if self.owner_machine_says(&node, v::VAULT_SYNC_FEATURE).await? {
+                        mine.push(node);
+                    }
+                }
+                mine.sort();
+                mine
+            }
+        };
+        if let Some(files) = self.files.get() {
+            for node in nodes {
+                match files.vault_sync_probe(&node, pill_proto::wire::VaultSyncProbe { id: String::new(), provider: probe.provider, settings: Default::default() }).await {
+                    Ok(probed) if probed.ok => found.extend(probed.found.into_iter().map(|mut seen| {
+                        seen.node = Some(node.clone());
+                        seen
+                    })),
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+        Ok(self.vault_sync_done(Output::VaultSourcesProbed { found }))
+    }
+
+    async fn vault_source_add(&self, envelope: Envelope, mut add: v::VaultSourceAdd, credential: Option<Zeroizing<String>>) -> Result<Applied, Rejected> {
+        if add.provider == v::VaultProvider::Unknown {
+            return Err(Rejected::invalid("`provider` is one of apple_passwords, onepassword, bitwarden, proton_pass, keeper, dashlane, keepassxc"));
+        }
+        let caps = hub_registry().get(add.provider).map(|adapter| adapter.capabilities());
+        syncs_at(add.provider, add.locality)?;
+        if add.direction == SyncDirection::TwoWay && caps.is_some_and(|caps| !caps.supports_writeback) {
+            return Err(Rejected::invalid(format!("{} is read here, never written back: `direction: pull_only`", add.provider.label())));
+        }
+        let id = format!("{}{}", v::VAULT_SOURCE_ID_PREFIX, crate::keys::random_hex(8).map_err(|error| Rejected::Failed { error })?);
+        add.id = Some(id.clone());
+        add.has_credential = credential.is_some();
+        add.credential = None;
+        seal_source(&self.keys, &id, credential.as_deref().map(|c| c.as_str()), self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the source's key could not be kept: {error}") })?;
+        drop(credential);
+        let applied = self.apply_now(Envelope::new(envelope.id.clone(), envelope.actor.clone(), Command::VaultSourceAdd(add))).await;
+        if applied.is_err() {
+            let _ = self.keys.drop_secret(&v::source_secret_name(&id));
+        }
+        let applied = applied?;
+        eprintln!("pill-hub: the owner connected a password manager as `{id}`");
+        Ok(applied)
+    }
+
+    async fn vault_source_update(&self, envelope: Envelope, mut update: v::VaultSourceUpdate, credential: Option<Zeroizing<String>>) -> Result<Applied, Rejected> {
+        let source = self.vault_source(&update.id).await?;
+        let caps = hub_registry().get(source.provider).map(|adapter| adapter.capabilities());
+        if update.direction == Some(SyncDirection::TwoWay) && caps.is_some_and(|caps| !caps.supports_writeback) {
+            return Err(Rejected::invalid(format!("{} is read here, never written back", source.provider.label())));
+        }
+        // Only where it is moved to: a source kept where it cannot sync (from
+        // before this was refused) can still be paused, renamed or moved.
+        if let Some(locality) = update.locality {
+            syncs_at(source.provider, locality)?;
+        }
+        if let Some(credential) = &credential {
+            seal_source(&self.keys, &source.id, Some(credential.as_str()), self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the source's key could not be kept: {error}") })?;
+            update.has_credential = Some(true);
+        }
+        update.credential = None;
+        drop(credential);
+        // Read only follows the direction at once on every item it synced.
+        let direction = update.direction;
+        let applied = self.apply_now(Envelope::new(envelope.id.clone(), envelope.actor.clone(), Command::VaultSourceUpdate(update))).await?;
+        if let Some(direction) = direction {
+            let _held = Running::wait(&source.id).await?;
+            for (name, mut prov) in self.keys.synced_items(&source.id) {
+                prov.read_only = direction == SyncDirection::PullOnly;
+                let _ = self.keys.set_provenance(&name, &prov);
+            }
+        }
+        Ok(applied)
+    }
+
+    async fn vault_source_delete(&self, envelope: Envelope, delete: v::VaultSourceDelete, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
+        let source = self.vault_source(&delete.id).await?;
+        // Never beside a run of it: one in flight would put its items back.
+        let _held = Running::wait(&source.id).await?;
+        // Which items keep a value here is told by opening each: one still
+        // locked (the password set since this began) lets nothing go.
+        if delete.keep_items {
+            for (name, _) in self.keys.synced_items(&source.id) {
+                if self.keys.secret_for_upkeep(&name, key).is_err_and(|why| is_vault_locked_err(&why)) {
+                    return Err(Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
+                }
+            }
+        }
+        let mut dropped = 0u32;
+        if !delete.keep_items {
+            for (name, _) in self.keys.synced_items(&source.id) {
+                if self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })? {
+                    dropped += 1;
+                    self.clear_policy_of(&envelope.actor, &envelope.id, &name).await;
+                }
+            }
+        } else {
+            // Kept, they are the owner's own now: no source, never synced,
+            // read only no more. An item whose value was never kept here (a
+            // live-fetch source's) has nothing to keep and goes.
+            for (name, _) in self.keys.synced_items(&source.id) {
+                let jit = self.keys.secret_for_upkeep(&name, key).ok().flatten().is_some_and(|text| crate::vault::is_jit(&text));
+                if jit {
+                    if self.keys.drop_secret(&name).unwrap_or(false) {
+                        dropped += 1;
+                        self.clear_policy_of(&envelope.actor, &envelope.id, &name).await;
+                    }
+                    continue;
+                }
+                let _ = self.keys.set_provenance(&name, &Provenance { source_id: String::new(), ..Default::default() });
+            }
+        }
+        let _ = self.keys.drop_writebacks(&source.id);
+        let _ = self.keys.drop_secret(&v::source_secret_name(&source.id));
+        let mut applied = self.apply_now(envelope).await?;
+        if let Output::VaultSourceDeleted { items_dropped, .. } = &mut applied.output {
+            *items_dropped = dropped;
+        }
+        eprintln!("pill-hub: the owner disconnected password manager source `{}` ({dropped} item(s) let go)", source.id);
+        Ok(applied)
+    }
+
+    /// A policy let go with its item, as the owner (best effort).
+    async fn clear_policy_of(&self, actor: &Actor, id: &str, name: &str) {
+        let clear = Envelope::new(format!("{id}:policy:{name}"), actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.to_owned(), clear: true, ..Default::default() }));
+        if let Err(err) = self.apply_now(clear).await {
+            eprintln!("pill-hub: `{name}` was let go, but its vault policy was not: {err:?}");
+        }
+    }
+
+    async fn vault_source_sync(&self, sync: v::VaultSourceSync, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
+        let source = self.vault_source(&sync.id).await?;
+        let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: true }, key).await;
+        let r = &report.reconciled;
+        Ok(self.vault_sync_done(Output::VaultSynced {
+            id: source.id,
+            pulled: r.pulled,
+            changed: r.added + r.changed + r.restored,
+            conflicts: r.conflicts + report.push_conflicts,
+            tombstoned: r.tombstoned,
+            pushed: report.pushed,
+            failed: report.failed,
+            error: report.error,
+        }))
+    }
+
+    async fn vault_conflict_resolve(&self, resolve: v::VaultConflictResolve, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
+        let name = resolve.name.trim().to_owned();
+        let prov = self.keys.provenance(&name).filter(|prov| !prov.source_id.is_empty()).ok_or_else(|| Rejected::invalid(format!("`{name}` is no synced item")))?;
+        let source = self.vault_source(&prov.source_id).await?;
+        let mode = {
+            // Settled under the source's run lock: never beside a sync.
+            let _held = Running::wait(&source.id).await?;
+            let prov = self.keys.provenance(&name).unwrap_or(prov);
+            if prov.sync_state != SyncState::Conflict {
+                return Err(Rejected::invalid(format!("`{name}` is in no conflict")));
+            }
+            // Upstream deleted it while it was edited here.
+            let gone_upstream = prov.external_hash.is_none();
+            match resolve.resolution {
+                v::ConflictResolution::KeepUpstream if gone_upstream => {
+                    let mut kept = prov.clone();
+                    kept.sync_state = SyncState::Tombstoned;
+                    kept.tombstoned_at = Some(self.clock.now());
+                    self.keys.set_provenance(&name, &kept).map_err(|error| Rejected::Failed { error })?;
+                    self.keys.writeback_done(&source.id, &name).map_err(|error| Rejected::Failed { error })?;
+                    None
+                }
+                v::ConflictResolution::KeepUpstream => {
+                    // The local change goes: the next pull writes upstream's
+                    // over it (its base is taken as the local value's).
+                    let opened = open_source(&self.keys, &source.id).map_err(Rejected::invalid)?;
+                    // Locked by the Vault password, it is taken as changed
+                    // from upstream's, whose version is then written over it.
+                    let local = match self.keys.secret_for_upkeep(&name, key) {
+                        Ok(local) => local,
+                        Err(why) if is_vault_locked_err(&why) => None,
+                        Err(why) => return Err(Rejected::invalid(why)),
+                    };
+                    let typed = self.keys.secret_typed(&name).unwrap_or_default();
+                    let local_hash = local.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed)).map(|item| vs::item_hash(&opened.salt, &item));
+                    let mut kept = prov.clone();
+                    kept.synced_hash = local_hash;
+                    kept.sync_state = SyncState::Synced;
+                    self.keys.set_provenance(&name, &kept).map_err(|error| Rejected::Failed { error })?;
+                    self.keys.writeback_done(&source.id, &name).map_err(|error| Rejected::Failed { error })?;
+                    Some(v::SyncRunMode::Pull)
+                }
+                v::ConflictResolution::PushLocal => {
+                    if source.direction != SyncDirection::TwoWay {
+                        return Err(Rejected::invalid("the source is pull only: nothing is written back to it; keep upstream's"));
+                    }
+                    // Written over upstream's revision as last seen (noted
+                    // when the conflict was found); one deleted upstream is
+                    // made again.
+                    let mut kept = prov.clone();
+                    kept.sync_state = SyncState::Pending;
+                    if gone_upstream {
+                        kept.field_hashes = None;
+                    }
+                    self.keys.set_provenance(&name, &kept).map_err(|error| Rejected::Failed { error })?;
+                    self.keys.queue_writeback(&source.id, &name, "upsert", None, self.clock.now()).map_err(|error| Rejected::Failed { error })?;
+                    Some(v::SyncRunMode::Push)
+                }
+            }
+        };
+        if let Some(mode) = mode {
+            self.run_source(&source, mode, Asked::Owner { allow_mass: false }, key).await;
+        } else {
+            self.note_status(&source, |_| {}).await;
+        }
+        Ok(self.vault_sync_done(Output::VaultConflictResolved { name, resolution: resolve.resolution }))
+    }
+
+    /// A local change of a synced login (`secret.save` with `replace` on its
+    /// name): kept, and owed to its two-way source as a write-back.
+    /// `key`: the vault's, of the screen that saves it.
+    pub(crate) async fn vault_synced_save(&self, save: v::SecretSave, value: Zeroizing<String>, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
+        let name = save.name.trim().to_owned();
+        let prov = self.keys.provenance(&name).filter(|prov| !prov.source_id.is_empty()).ok_or_else(|| Rejected::invalid(format!("`{name}` is in a password manager's namespace: its items are kept by their source's sync")))?;
+        let source = self.vault_source(&prov.source_id).await?;
+        if prov.read_only || source.direction != SyncDirection::TwoWay {
+            return Err(Rejected::invalid(format!("`{name}` is synced pull only from {}: change it there", source.provider.label())));
+        }
+        if source.mode == SyncMode::JitMetadata {
+            return Err(Rejected::invalid(format!("`{name}` is fetched live from {}: change it there", source.provider.label())));
+        }
+        if !save.replace {
+            return Err(Rejected::invalid(format!("`{name}` is kept already: say `replace` to change it")));
+        }
+        let typed = self.keys.secret_typed(&name).unwrap_or_default();
+        if typed.kind != SecretKind::Password || save.kind != SecretKind::Password {
+            return Err(Rejected::invalid("only a synced login is changed here"));
+        }
+        let mut parsed = crate::vault::parse(SecretKind::Password, &value, save.label.as_deref().or(typed.label.as_deref()), &[]).map_err(Rejected::invalid)?;
+        drop(value);
+        if parsed.typed.label.is_none() {
+            parsed.typed.label = typed.label.clone();
+        }
+        // Never beside a run of the source: its push would let this go, and
+        // its pull would change what is kept under us.
+        let _held = Running::wait(&source.id).await?;
+        let prov = self.keys.provenance(&name).unwrap_or(prov);
+        if prov.tombstoned() {
+            return Err(Rejected::invalid(format!("`{name}` was deleted upstream: it is changed no more")));
+        }
+        // Its notes and TOTP key are never shown to the owner's client: left
+        // out (or blank), the kept ones stay, and are owed upstream as
+        // unchanged (VS-1R2). Read under the lock, so a pull's newer ones are
+        // the ones kept, never written over upstream with older ones.
+        let kept_raw = self.keys.secret_for_upkeep(&name, key).map_err(|error| if is_vault_locked_err(&error) { Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED) } else { Rejected::Failed { error } })?;
+        if let Some(kept_raw) = kept_raw.as_deref() {
+            if let Some((value, meta)) = login_with_unshown_kept(&parsed.value, kept_raw).map_err(Rejected::invalid)? {
+                parsed.value = value;
+                parsed.typed.meta = Some(meta);
+            }
+        }
+        let opened = open_source(&self.keys, &source.id).map_err(Rejected::invalid)?;
+        let payload_hash = item_of(&parsed.value, &prov.external_id, &parsed.typed).map(|item| vs::item_hash(&opened.salt, &item));
+        let mut kept = prov.clone();
+        if kept.sync_state != SyncState::Conflict {
+            kept.sync_state = SyncState::Pending;
+        }
+        let now = self.clock.now();
+        let version = self.keys.put_synced_secret(&name, &parsed.value, now, &parsed.typed, &kept).map_err(|error| Rejected::Failed { error })?;
+        self.keys.queue_writeback(&source.id, &name, "upsert", payload_hash.as_deref(), now).map_err(|error| Rejected::Failed { error })?;
+        drop(_held);
+        self.note_status(&source, |_| {}).await;
+        eprintln!("pill-hub: the owner changed synced login `{name}`; its write-back is owed");
+        Ok(self.vault_sync_done(crate::vault::kept_output(&name, version, &parsed.typed)))
+    }
+
+    /// A synced item deleted here (`secret.delete`): owed to its two-way
+    /// source as a delete (unusable at once), refused on a pull-only one.
+    /// None when it is no synced item.
+    pub(crate) async fn vault_synced_delete(&self, name: &str) -> Option<Result<Output, Rejected>> {
+        let prov = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty())?;
+        let source = match self.vault_source(&prov.source_id).await {
+            Ok(source) => source,
+            // Its source is gone: it is the owner's own, let go as any.
+            Err(_) => return None,
+        };
+        if prov.read_only || source.direction != SyncDirection::TwoWay {
+            return Some(Err(Rejected::invalid(format!("`{name}` is synced pull only from {}: delete it there, or narrow the source's scope", source.provider.label()))));
+        }
+        let held = match Running::wait(&source.id).await {
+            Ok(held) => held,
+            Err(refused) => return Some(Err(refused)),
+        };
+        let now = self.clock.now();
+        let mut kept = self.keys.provenance(name).unwrap_or(prov);
+        kept.sync_state = SyncState::Pending;
+        kept.tombstoned_at = Some(now);
+        if let Err(error) = self.keys.set_provenance(name, &kept).and_then(|_| self.keys.queue_writeback(&source.id, name, "delete", None, now)) {
+            return Some(Err(Rejected::Failed { error }));
+        }
+        drop(held);
+        self.note_status(&source, |_| {}).await;
+        Some(Ok(Output::SecretDeleted { name: name.to_owned(), gone: true }))
+    }
+
+    // ----------------------------------------------------------- running
+
+    /// Pulls a source (and pushes its write-backs), wherever it syncs. A
+    /// source already running is left to that run. `key`: the vault's, of
+    /// the owner's own unlocked screen that asked, which alone opens what a
+    /// Vault password locks; a scheduled run has none.
+    pub(crate) async fn run_source(&self, source: &VaultSource, mode: v::SyncRunMode, by: Asked, key: Option<&VaultSecretKey>) -> RunReport {
+        let (asked, allow_mass) = match by {
+            Asked::Schedule => (false, false),
+            Asked::Owner { allow_mass } => (true, allow_mass),
+        };
+        let mut report = RunReport::default();
+        if (source.paused || source.status.halted) && !asked {
+            return report;
+        }
+        // Before its credential is opened, or any write-back is tried: what
+        // it owes is kept, no try of it spent, for when the owner moves it.
+        if misplaced(source.provider, source.locality) {
+            report.error = Some(LOCALITY_MISMATCH.into());
+            self.note_misplaced(source).await;
+            return report;
+        }
+        let Some(_held) = Running::take(&source.id) else {
+            report.error = Some("already_running".into());
+            return report;
+        };
+        let opened = match open_source(&self.keys, &source.id) {
+            Ok(opened) => opened,
+            Err(_) => {
+                report.error = Some("source_key_missing".into());
+                self.note_error(source, "source_key_missing").await;
+                return report;
+            }
+        };
+        let now = self.clock.now();
+        let pulls = matches!(mode, v::SyncRunMode::Pull | v::SyncRunMode::Both);
+        let pushes = matches!(mode, v::SyncRunMode::Push | v::SyncRunMode::Both) && source.direction == SyncDirection::TwoWay;
+        let mut ran_on: Option<Ran> = None;
+        if pulls {
+            match self.pull_items(source, &opened).await {
+                Ok(pulled) => {
+                    ran_on = Some(pulled.ran.clone());
+                    if pulled.truncated {
+                        eprintln!("pill-hub: source `{}`'s pull was cut to its bound: nothing missing is taken as deleted", source.id);
+                    }
+                    match reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete }, allow_mass, key, now) {
+                        Ok(done) => {
+                            for name in &done.pruned {
+                                self.clear_policy_as_owner(name).await;
+                            }
+                            let guarded = done.guarded;
+                            report.reconciled = done;
+                            let node = match pulled.ran {
+                                Ran::Node(node) => Some(node),
+                                Ran::Hub => None,
+                            };
+                            let writeback = pulled.writeback;
+                            self.note_status(source, |status| {
+                                status.last_pull_at = Some(now);
+                                status.next_pull_at = source.schedule.next_after(Some(now), now);
+                                status.pull_behind_since = None;
+                                status.missed_pulls = 0;
+                                status.due_when_online = false;
+                                status.consecutive_failures = 0;
+                                status.halted = false;
+                                if guarded {
+                                    status.last_error_code = Some("mass_tombstone_guard".into());
+                                    status.last_error_at = Some(now);
+                                } else {
+                                    status.last_error_code = None;
+                                    status.last_error_at = None;
+                                }
+                                status.active_node = node;
+                                status.supports_writeback = writeback;
+                            })
+                            .await;
+                            if guarded {
+                                report.error = Some("mass_tombstone_guard".into());
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("pill-hub: source `{}`'s pull could not be kept: {error}", source.id);
+                            report.error = Some("store_failed".into());
+                            self.note_error(source, "store_failed").await;
+                        }
+                    }
+                }
+                Err(NotRun(code)) => {
+                    report.error = Some(code.into());
+                    if code == "machine_away" {
+                        self.note_behind(source, now).await;
+                    } else {
+                        self.note_error(source, code).await;
+                    }
+                }
+            }
+        }
+        if pushes && report.error.as_deref().is_none_or(|code| code == "mass_tombstone_guard") {
+            self.push_writebacks(source, &Pushing { opened: &opened, ran: ran_on, asked, key }, &mut report).await;
+        }
+        report
+    }
+
+    /// A source's items, read where it syncs.
+    async fn pull_items(&self, source: &VaultSource, opened: &Opened) -> Result<Pulled, NotRun> {
+        match source.locality {
+            SyncLocality::Hub => {
+                let registry = hub_registry();
+                let req = vs::PullRequest {
+                    source_id: source.id.clone(),
+                    scope: source.scope.clone(),
+                    mode: source.mode,
+                    since: None,
+                    secrets: opened.secrets(),
+                    settings: v::effective_settings(&source.settings, &source.node_settings, None),
+                };
+                let writeback = registry.get(source.provider).is_some_and(|adapter| adapter.capabilities().supports_writeback);
+                match tokio::time::timeout(hub_adapter_wait(), registry.pull(SyncLocality::Hub, source.provider, &req)).await {
+                    Ok(Ok(batch)) => Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, ran: Ran::Hub }),
+                    Ok(Err(err)) => Err(NotRun(err.code())),
+                    Err(_) => Err(NotRun("timed_out")),
+                }
+            }
+            SyncLocality::MachinePool => {
+                // Before its credential leaves the hub.
+                if !runs_at(source.provider, SyncLocality::MachinePool) {
+                    return Err(NotRun("provider_unavailable"));
+                }
+                let files = self.files.get().ok_or(NotRun("machine_away"))?;
+                let pool = self.pool_online(source).await.map_err(|_| NotRun("store_failed"))?;
+                // The first machine that answers. A pull reads alone, so one
+                // whose line went away is passed over for the next; one that
+                // took it and did not answer in time is not (it may still
+                // be reading), nor sent it again until the next try.
+                for node in pool {
+                    let order = pill_proto::wire::VaultSyncPull {
+                        id: String::new(),
+                        source: source.id.clone(),
+                        provider: source.provider,
+                        scope: source.scope.clone(),
+                        mode: source.mode,
+                        since: None,
+                        salt: opened.salt_hex.to_string(),
+                        credential: opened.credential.as_ref().map(|c| c.to_string()),
+                        settings: v::effective_settings(&source.settings, &source.node_settings, Some(&node)),
+                    };
+                    match files.vault_sync_pull(&node, order).await {
+                        Ok(mut batch) if batch.ok => {
+                            // Held to the same bounds here as on the node.
+                            let held = vs::bounded(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated });
+                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, ran: Ran::Node(node) });
+                        }
+                        Ok(batch) => return Err(NotRun(error_code(batch.error.as_deref()))),
+                        Err(error) if error == crate::files::MACHINE_WENT_AWAY => continue,
+                        Err(_) => return Err(NotRun("timed_out")),
+                    }
+                }
+                Err(NotRun("machine_away"))
+            }
+        }
+    }
+
+    /// One write-back sent where the source syncs: to one machine alone
+    /// (the pull's first), never sent again elsewhere once it was handed
+    /// over, whatever came of it.
+    async fn push_one(&self, source: &VaultSource, opened: &Opened, ran: &Option<Ran>, push: Push) -> Result<vs::PushOutcome, NotRun> {
+        match source.locality {
+            SyncLocality::Hub => {
+                let req = vs::PushRequest {
+                    source_id: source.id.clone(),
+                    op: push.op,
+                    item: push.item,
+                    base_revision: push.base,
+                    changed: push.changed,
+                    secrets: opened.secrets(),
+                    settings: v::effective_settings(&source.settings, &source.node_settings, None),
+                };
+                match tokio::time::timeout(hub_adapter_wait(), hub_registry().push(SyncLocality::Hub, source.provider, &req)).await {
+                    Ok(done) => done.map_err(|err| NotRun(err.code())),
+                    Err(_) => Err(NotRun("timed_out")),
+                }
+            }
+            SyncLocality::MachinePool => {
+                // Before its credential leaves the hub.
+                if !runs_at(source.provider, SyncLocality::MachinePool) {
+                    return Err(NotRun("provider_unavailable"));
+                }
+                let files = self.files.get().ok_or(NotRun("machine_away"))?;
+                let mut pool = self.pool_online(source).await.map_err(|_| NotRun("store_failed"))?;
+                if let Some(Ran::Node(node)) = ran {
+                    if let Some(at) = pool.iter().position(|n| n == node) {
+                        let first = pool.remove(at);
+                        pool.insert(0, first);
+                    }
+                }
+                let Some(node) = pool.into_iter().next() else { return Err(NotRun("machine_away")) };
+                let order = pill_proto::wire::VaultSyncPush {
+                    id: String::new(),
+                    source: source.id.clone(),
+                    provider: source.provider,
+                    op: push.op,
+                    item: push.item,
+                    base_revision: push.base,
+                    changed: push.changed.into_iter().collect(),
+                    salt: opened.salt_hex.to_string(),
+                    credential: opened.credential.as_ref().map(|c| c.to_string()),
+                    settings: v::effective_settings(&source.settings, &source.node_settings, Some(&node)),
+                };
+                match files.vault_sync_push(&node, order).await {
+                    Ok(pushed) if pushed.ok => pushed.result.map(vs::PushOutcome::from).ok_or(NotRun("provider_error")),
+                    Ok(pushed) => Err(NotRun(error_code(pushed.error.as_deref()))),
+                    Err(error) if error == crate::files::MACHINE_WENT_AWAY => Err(NotRun("machine_away")),
+                    Err(_) => Err(NotRun("timed_out")),
+                }
+            }
+        }
+    }
+
+    async fn push_writebacks(&self, source: &VaultSource, pushing: &Pushing<'_>, report: &mut RunReport) {
+        let Pushing { opened, ran, asked, key } = pushing;
+        let now = self.clock.now();
+        let mut pushed_any = false;
+        let mut timed_out = false;
+        for queued in self.keys.writebacks(&source.id) {
+            let Some(prov) = self.keys.provenance(&queued.name) else {
+                let _ = self.keys.writeback_done(&source.id, &queued.name);
+                continue;
+            };
+            if prov.sync_state == SyncState::Conflict {
+                continue;
+            }
+            // Failed past its tries: kept owed, tried again on the owner's
+            // own sync alone.
+            if queued.attempts >= WRITEBACK_TRIES_MOST {
+                if !*asked {
+                    continue;
+                }
+                let _ = self.keys.writeback_retry(&source.id, &queued.name);
+            }
+            let op = if queued.op == "delete" { WritebackOp::Delete } else { WritebackOp::Upsert };
+            let typed = self.keys.secret_typed(&queued.name).unwrap_or_default();
+            let item = match op {
+                WritebackOp::Delete => ExternalItem::new(prov.external_id.clone(), typed.label.clone().unwrap_or_default()).with(|i| i.kind = typed.kind),
+                WritebackOp::Upsert => {
+                    let local = match self.keys.secret_for_upkeep(&queued.name, *key) {
+                        Ok(local) => local,
+                        // Locked by the Vault password: still owed, no try
+                        // counted, sent when the owner syncs it from Settings
+                        // unlocked.
+                        Err(why) if is_vault_locked_err(&why) => continue,
+                        Err(_) => None,
+                    };
+                    match local.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed)) {
+                        Some(item) => item,
+                        None => {
+                            let _ = self.keys.writeback_done(&source.id, &queued.name);
+                            continue;
+                        }
+                    }
+                }
+            };
+            let local_hash = vs::item_hash(&opened.salt, &item);
+            let local_fields = field_hashes(&opened.salt, &item);
+            // Gone upstream and made again (`push_local` on a deleted one):
+            // created whole, every field.
+            let create = op == WritebackOp::Upsert && prov.external_hash.is_none();
+            let push = Push {
+                op,
+                changed: if create || op == WritebackOp::Delete { v::ItemField::ALL.into_iter().collect() } else { changed_fields(&opened.salt, &item, prov.field_hashes.as_deref()) },
+                item: if create { item.with(|i| i.external_id.clear()) } else { item },
+                base: if create { None } else { prov.external_hash.clone() },
+            };
+            match self.push_one(source, opened, ran, push).await {
+                Ok(vs::PushOutcome::Applied { external_id, new_hash, updated_at }) => {
+                    pushed_any = true;
+                    report.pushed += 1;
+                    if op == WritebackOp::Delete {
+                        let _ = self.keys.writeback_done(&source.id, &queued.name);
+                        if self.keys.drop_secret(&queued.name).unwrap_or(false) {
+                            self.clear_policy_as_owner(&queued.name).await;
+                        }
+                        continue;
+                    }
+                    // Done only while it is still the edit queued: a newer
+                    // one queued meanwhile stays owed, on the new revision.
+                    let done = self.keys.writeback_done_if(&source.id, &queued.name, queued.queued_at).unwrap_or(false);
+                    let kept = Provenance {
+                        source_id: source.id.clone(),
+                        external_id,
+                        external_hash: Some(new_hash).filter(|hash| !hash.is_empty()).or(Some(local_hash.clone())),
+                        synced_hash: Some(local_hash),
+                        external_updated_at: updated_at.or(prov.external_updated_at),
+                        synced_at: Some(now),
+                        read_only: false,
+                        sync_state: if done { SyncState::Synced } else { SyncState::Pending },
+                        tombstoned_at: None,
+                        field_hashes: Some(local_fields),
+                    };
+                    let _ = self.keys.set_provenance(&queued.name, &kept);
+                }
+                Ok(vs::PushOutcome::Conflict { upstream }) => {
+                    // Never written over: the owner settles it.
+                    report.push_conflicts += 1;
+                    let mut kept = prov.clone();
+                    kept.sync_state = SyncState::Conflict;
+                    if !upstream.external_hash.is_empty() {
+                        kept.external_hash = Some(upstream.external_hash.clone());
+                    }
+                    let _ = self.keys.set_provenance(&queued.name, &kept);
+                }
+                Err(NotRun("machine_away")) => {
+                    // Kept owed; never sent elsewhere now.
+                    report.error = Some("machine_away".into());
+                    break;
+                }
+                Err(NotRun("timed_out")) => {
+                    // Kept owed, never sent elsewhere; the attempt counted
+                    // and the source's write-backs backed off (VS-1R R2-2),
+                    // so a hung one is never sent every few minutes.
+                    report.error = Some("timed_out".into());
+                    let tries = self.keys.writeback_failed(&source.id, &queued.name, "timed_out").unwrap_or(WRITEBACK_TRIES_MOST);
+                    if tries >= WRITEBACK_TRIES_MOST {
+                        report.failed += 1;
+                        let mut kept = prov.clone();
+                        kept.sync_state = SyncState::Failed;
+                        let _ = self.keys.set_provenance(&queued.name, &kept);
+                    }
+                    timed_out = true;
+                    break;
+                }
+                // A delete of what is gone upstream already is done.
+                Err(NotRun("not_found")) if op == WritebackOp::Delete => {
+                    report.pushed += 1;
+                    let _ = self.keys.writeback_done(&source.id, &queued.name);
+                    if self.keys.drop_secret(&queued.name).unwrap_or(false) {
+                        self.clear_policy_as_owner(&queued.name).await;
+                    }
+                }
+                Err(NotRun(code)) => {
+                    let tries = self.keys.writeback_failed(&source.id, &queued.name, code).unwrap_or(WRITEBACK_TRIES_MOST);
+                    if tries >= WRITEBACK_TRIES_MOST {
+                        report.failed += 1;
+                        let mut kept = prov.clone();
+                        kept.sync_state = SyncState::Failed;
+                        let _ = self.keys.set_provenance(&queued.name, &kept);
+                    }
+                }
+            }
+        }
+        self.note_status(source, |status| {
+            if pushed_any {
+                status.last_push_at = Some(now);
+                // A timeout told before is over once a write-back goes
+                // through (VS-1R M4).
+                if !timed_out && status.last_error_code.as_deref() == Some("timed_out") {
+                    status.last_error_code = None;
+                    status.last_error_at = None;
+                }
+            }
+            if timed_out {
+                status.last_error_code = Some("timed_out".into());
+                status.last_error_at = Some(now);
+            }
+        })
+        .await;
+    }
+
+    // ----------------------------------------------------------- status
+
+    /// Writes a source's status: `change` applied to the one kept, and its
+    /// counts read again from `keys.db`.
+    pub(crate) async fn note_status(&self, source: &VaultSource, change: impl FnOnce(&mut VaultSourceStatus)) {
+        self.note_kept(&source.id, |_, status| {
+            change(status);
+            true
+        })
+        .await;
+    }
+
+    /// [`Self::note_status`], `change` also given the source as it is kept,
+    /// the one reading of it there is: `false` writes nothing.
+    async fn note_kept(&self, id: &str, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
+        let Ok(kept) = self.vault_source(id).await else { return };
+        let mut status = kept.status.clone();
+        if !change(&kept, &mut status) {
+            return;
+        }
+        let (items, conflicts, pending, failed) = counts(&self.keys, id);
+        status.item_count = items;
+        status.conflict_count = conflicts;
+        status.pending_writebacks = pending;
+        status.failed_writebacks = failed;
+        if status == kept.status {
+            return;
+        }
+        // Each write its own id: two in one millisecond are never taken for
+        // one replayed.
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let write = format!("vault-status:{id}:{}:{n}:{}", self.clock.now(), crate::keys::random_hex(4).unwrap_or_default());
+        if let Err(err) = self.record.hub(write, Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status })).await {
+            eprintln!("pill-hub: source `{id}`'s status was not kept: {err:?}");
+        }
+    }
+
+    /// A run that failed: its error's code noted, its failures counted, and
+    /// its next try put off by [`v::retry_backoff_ms`]; an error only the
+    /// owner can mend halts it until he changes the source or syncs it.
+    async fn note_error(&self, source: &VaultSource, code: &str) {
+        let now = self.clock.now();
+        self.note_status(source, |status| failed(status, source, code, now)).await;
+    }
+
+    /// Halts a source kept where its provider does not run, unless the owner
+    /// has moved it since `source` was read: a tick reads every source, then
+    /// runs them in turn, and an older reading never undoes that move. Judged
+    /// on the reading its status is written over, not on one before it.
+    async fn note_misplaced(&self, source: &VaultSource) {
+        let now = self.clock.now();
+        self.note_kept(&source.id, |kept, status| {
+            let still = misplaced(kept.provider, kept.locality);
+            if still {
+                failed(status, kept, LOCALITY_MISMATCH, now);
+            }
+            still
+        })
+        .await;
+    }
+
+    /// A due pull no machine of the pool could run: owed the moment one
+    /// comes back, each slot missed meanwhile counted.
+    async fn note_behind(&self, source: &VaultSource, now: Millis) {
+        self.note_status(source, |status| {
+            if !status.due_when_online {
+                status.due_when_online = true;
+                status.pull_behind_since = Some(status.next_pull_at.unwrap_or(now).min(now));
+                status.missed_pulls = status.missed_pulls.saturating_add(1);
+            }
+            // Its machines being away is no failure of its own: a backoff
+            // left from before never holds back the pull owed on their
+            // return (VS-1R R2-3).
+            status.consecutive_failures = 0;
+            status.last_error_code = Some("machine_away".into());
+            status.last_error_at = Some(now);
+            status.next_pull_at = source.schedule.next_after(Some(now), now);
+        })
+        .await;
+    }
+
+    /// A policy let go with an item pruned in the background, as the
+    /// workspace's owner (best effort).
+    async fn clear_policy_as_owner(&self, name: &str) {
+        let owner = self.record.read(|store| Ok(store.all::<Member>()?.into_iter().filter(|m| m.role == MemberRole::Owner && !m.revoked).map(|m| m.id).min_by(|a, b| a.as_str().cmp(b.as_str())))).await;
+        if let Ok(Some(owner)) = owner {
+            self.clear_policy_of(&Actor::Member { member: owner }, &format!("vault-prune:{}:{}", self.clock.now(), crate::keys::random_hex(4).unwrap_or_default()), name).await;
+        }
+    }
+
+    /// The scheduler's tick: each source due (its pull's time come, owed
+    /// since its machines were away and one is back, or write-backs owed)
+    /// runs once; one due whose machines are all away waits, counted. A
+    /// halted source waits for the owner; a failing one for its backoff.
+    pub async fn vault_sync_tick(&self) {
+        let Ok(sources) = self.vault_sources().await else { return };
+        let now = self.clock.now();
+        for source in sources {
+            if source.paused || source.status.halted {
+                continue;
+            }
+            let due_pull = pull_due(&source.status, now);
+            // An edit the Vault password locks waits for the owner to sync
+            // it from Settings unlocked: no schedule opens it.
+            let readable = |queued: &&crate::keys::synced::QueuedWriteback| queued.op == "delete" || !self.keys.vault_sealed(&queued.name);
+            let owed: Vec<u32> = self.keys.writebacks(&source.id).iter().filter(|queued| queued.attempts < WRITEBACK_TRIES_MOST).filter(readable).map(|queued| queued.attempts).collect();
+            let owed_push = source.direction == SyncDirection::TwoWay && push_due(&source.status, &owed, now);
+            if !due_pull && !owed_push {
+                continue;
+            }
+            // One no machine of any pool can run waits for none of them:
+            // `run_source` refuses it for what it is.
+            if source.locality == SyncLocality::MachinePool && !misplaced(source.provider, source.locality) {
+                let online = self.pool_online(&source).await.unwrap_or_default();
+                if online.is_empty() {
+                    if due_pull {
+                        if source.status.due_when_online {
+                            // Still away: a slot that passed is one more missed.
+                            if source.status.next_pull_at.is_some_and(|at| at <= now) {
+                                self.note_status(&source, |status| {
+                                    status.missed_pulls = status.missed_pulls.saturating_add(1);
+                                    status.next_pull_at = source.schedule.next_after(Some(now), now);
+                                })
+                                .await;
+                            }
+                        } else {
+                            self.note_behind(&source, now).await;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let mode = match (due_pull, owed_push) {
+                (true, true) => v::SyncRunMode::Both,
+                (true, false) => v::SyncRunMode::Pull,
+                _ => v::SyncRunMode::Push,
+            };
+            let report = self.run_source(&source, mode, Asked::Schedule, None).await;
+            if let Some(error) = report.error {
+                eprintln!("pill-hub: source `{}` did not sync: {error}", source.id);
+            }
+        }
+    }
+}
+
+/// Who a run is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Schedule,
+    /// The owner's own `Sync now` (a paused or halted source still runs, a
+    /// failed write-back is tried again). `allow_mass`: it lifts the mass
+    /// guard (never a conflict's settling, VS-1R).
+    Owner { allow_mass: bool },
+}
+
+/// A pull as it is reconciled.
+#[derive(Clone, Copy)]
+pub(crate) struct PulledItems<'a> {
+    pub salt: &'a [u8],
+    pub items: &'a [ExternalItem],
+    pub complete: bool,
+}
+
+/// How a run sends its write-backs.
+struct Pushing<'a> {
+    opened: &'a Opened,
+    /// Where its pull ran, first asked.
+    ran: Option<Ran>,
+    asked: bool,
+    key: Option<&'a VaultSecretKey>,
+}
+
+/// What a pull read, and where.
+struct Pulled {
+    items: Vec<ExternalItem>,
+    complete: bool,
+    truncated: bool,
+    writeback: bool,
+    ran: Ran,
+}
+
+/// One write-back, as sent.
+struct Push {
+    op: WritebackOp,
+    item: ExternalItem,
+    base: Option<String>,
+    changed: std::collections::BTreeSet<v::ItemField>,
+}
+
+/// Whether a source is still backing off after its last failures: within
+/// [`v::retry_backoff_ms`] of its last error (VS-1R R2-3: from when it
+/// failed, never from its next slot).
+pub(crate) fn backing_off(status: &VaultSourceStatus, now: Millis) -> bool {
+    status.consecutive_failures > 0 && status.last_error_at.is_some_and(|at| at + v::retry_backoff_ms(status.consecutive_failures) > now)
+}
+
+/// Whether a source's pull is due now: its slot come, or owed since its
+/// machines were away; never while it backs off.
+pub(crate) fn pull_due(status: &VaultSourceStatus, now: Millis) -> bool {
+    !backing_off(status, now) && (status.next_pull_at.is_some_and(|at| at <= now) || status.due_when_online)
+}
+
+/// Whether its write-backs (each with its attempts so far, `owed`) are due
+/// now: any owed, not while it backs off, and after a write-back timed out
+/// only once that many attempts' backoff passed (VS-1R R2-2).
+pub(crate) fn push_due(status: &VaultSourceStatus, owed: &[u32], now: Millis) -> bool {
+    if owed.is_empty() || backing_off(status, now) {
+        return false;
+    }
+    let tries = owed.iter().copied().max().unwrap_or(0);
+    let timed_out = status.last_error_code.as_deref() == Some("timed_out") && tries > 0;
+    !(timed_out && status.last_error_at.is_some_and(|at| at + v::retry_backoff_ms(tries) > now))
+}
+
+/// A node's error, as a fixed code.
+fn error_code(said: Option<&str>) -> &'static str {
+    vs::SyncError::from_code(said.unwrap_or("provider_error")).code()
+}
+
+#[cfg(test)]
+mod tests;

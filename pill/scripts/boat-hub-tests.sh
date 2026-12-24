@@ -1,0 +1,233 @@
+#!/bin/sh
+# Runs pill-hub's whole test suite (the unit tests of its library and of its
+# pill-hub bin, and every integration test file) in one command on one Linux build sandbox, with the
+# disk it takes bounded: in a job_start sandbox of size large (8 CPUs, 16 GB,
+# 147 GB disk), `sandbox: { size: "large" }`.
+#
+#   bash pill/scripts/boat-rust-tools.sh && sh pill/scripts/boat-hub-tests.sh
+#
+# A default sandbox (4 CPUs, 8 GB) is too small for any of it: rustc was
+# killed (SIGKILL) compiling the library's unit tests there even at one job
+# and with no debug info, and the integration tests timed out under the load
+# (some 130 false failures, hours to run). Said at the start below 12 GiB.
+#
+# Every file in crates/hub/tests/ is a test binary of its own, each linking
+# the whole hub: built at once (`cargo nextest run -p pill-hub`) they filled
+# the 79 GB disk as they linked (os error 28). Here they are built and run a
+# batch at a time, and each batch's test binaries are deleted once it has run
+# (pass or fail), so the disk holds the compiled dependencies and one batch.
+# What every batch shares (pill-hub's library, the pill-hub bin, the
+# dependencies' rlibs) is built once and kept.
+#
+#   --lib            the unit tests only: the library's and the pill-hub
+#                    bin's (src/main.rs, src/board_cli.rs), as one batch
+#   --tests          the integration test files only (both by default)
+#   --batch N        integration test files per batch (default 16, or
+#                    PILL_HUB_TEST_BATCH)
+#   --shard I/N      only the I-th of N shards (1-based): the files are dealt
+#                    out in turn, and the unit tests go to shard 1
+#   --keep           keep each batch's test binaries
+#   --list           print the batches and exit, building nothing
+#   -- ARGS          passed to every `cargo nextest run` (a filter: `-E ...`)
+#
+# Runs from pill/ wherever it is called from, sourcing boat-rust-env.sh
+# (cargo's jobs held to the memory, no test debug info on Linux). Each batch
+# runs `cargo nextest run --locked --profile boat -p pill-hub ...` to the end
+# (a failing batch does not stop the next), its JUnit kept as
+# target/nextest/boat/junit-<batch>.xml. Disk use (df of the target folder)
+# is said before and after each batch, and at the end the peak seen of it
+# and of memory in use (RAM and swap, from /proc/meminfo), sampled every
+# PILL_HUB_TEST_DF_EVERY seconds (default 15). Exits 0 only when
+# every batch built and passed; 2 for a usage error (0 for --help).
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+pill=$(dirname -- "$here")
+cd "$pill"
+
+# The header above, as help: on stdout for --help (exit 0), on stderr for a
+# wrong argument (exit 2). Read from $here: $0 may be relative to where the
+# script was called from, and it now runs from pill/.
+usage() {
+  if [ "${1:-2}" = 0 ]; then
+    sed -n '2,/^set -eu$/{/^#/s/^# \{0,1\}//p;}' "$here/${0##*/}"
+  else
+    sed -n '2,/^set -eu$/{/^#/s/^# \{0,1\}//p;}' "$here/${0##*/}" >&2
+  fi
+  exit "${1:-2}"
+}
+# I/N, with its slash: `--shard 2` is not taken for 2/2.
+shard() {
+  case "$1" in */*) shard_i=${1%/*} shard_n=${1#*/} ;; *) echo "boat-hub-tests: --shard takes I/N, not '$1'" >&2; exit 2 ;; esac
+}
+
+do_lib=1 do_tests=1 picked=0 batch=${PILL_HUB_TEST_BATCH:-16} shard_i=1 shard_n=1 keep=0 list=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lib) [ "$picked" = 1 ] || do_tests=0; do_lib=1 picked=1 ;;
+    --tests) [ "$picked" = 1 ] || do_lib=0; do_tests=1 picked=1 ;;
+    --batch) [ $# -ge 2 ] || usage; batch=$2; shift ;;
+    --batch=*) batch=${1#--batch=} ;;
+    --shard) [ $# -ge 2 ] || usage; shard "$2"; shift ;;
+    --shard=*) shard "${1#--shard=}" ;;
+    --keep) keep=1 ;;
+    --list) list=1 ;;
+    --) shift; break ;;
+    -h | --help) usage 0 ;;
+    *) echo "boat-hub-tests: unknown argument: $1" >&2; usage ;;
+  esac
+  shift
+done
+for n in "$batch" "$shard_i" "$shard_n"; do
+  case "$n" in '' | *[!0-9]* | 0*) echo "boat-hub-tests: not a positive number: '$n'" >&2; exit 2 ;; esac
+done
+if [ "$shard_i" -gt "$shard_n" ]; then echo "boat-hub-tests: shard $shard_i/$shard_n is past the last" >&2; exit 2; fi
+
+# The integration test files, as cargo names them (crates/hub/Cargo.toml
+# declares no [[test]] and keeps autotests on), in a stable order, dealt out
+# to this shard.
+targets=$(
+  for f in crates/hub/tests/*.rs; do [ -f "$f" ] && basename "$f" .rs; done |
+    LC_ALL=C sort | awk -v i="$shard_i" -v n="$shard_n" '(NR - 1) % n == i - 1'
+)
+[ "$do_tests" = 1 ] || targets=
+[ "$do_lib" = 1 ] && [ "$shard_i" = 1 ] || do_lib=0
+
+# Batches: the unit tests (library and bin), then the files `batch` at a
+# time, one line each.
+plan=$(
+  if [ "$do_lib" = 1 ]; then echo "--lib --bins"; fi
+  if [ -n "$targets" ]; then
+    printf '%s\n' "$targets" | awk -v b="$batch" '
+      { line = line " --test " $0 }
+      NR % b == 0 { print substr(line, 2); line = "" }
+      END { if (line != "") print substr(line, 2) }'
+  fi
+)
+batches=$(printf '%s' "$plan" | grep -c . || true)
+files=$(printf '%s' "$targets" | grep -c . || true)
+if [ "$list" = 1 ]; then
+  printf '%s\n' "$plan" | awk 'NF { print NR ": " $0 }'
+  echo "boat-hub-tests: $batches batches, $files test files, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n"
+  exit 0
+fi
+if [ "$batches" = 0 ]; then echo "boat-hub-tests: nothing to run in shard $shard_i/$shard_n" >&2; exit 0; fi
+
+. "$here/boat-rust-env.sh"
+mem_kib=$(awk '/^MemTotal:/ { print $2; exit }' "${PILL_BOAT_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
+case "$mem_kib" in '' | *[!0-9]*) ;; *)
+  if [ "$mem_kib" -lt 12582912 ]; then
+    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's tests: at 8 GB the library's were killed out of memory compiling and the integration tests timed out under the load; run them on a large sandbox (sandbox: { size: \"large\" })" >&2
+  fi ;;
+esac
+if ! cargo nextest --version >/dev/null 2>&1; then
+  echo "boat-hub-tests: cargo-nextest is not installed (bash pill/scripts/boat-rust-tools.sh)" >&2
+  exit 1
+fi
+
+target=${CARGO_TARGET_DIR:-$pill/target}
+mkdir -p "$target"
+work=$(mktemp -d)
+sampler=
+cleanup() {
+  if [ -n "$sampler" ]; then
+    kill "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Used bytes (KiB) and percent of the target folder's disk.
+disk() { df -Pk "$target" | awk 'NR == 2 { sub(/%/, "", $5); print $3, $5 }'; }
+say_disk() { echo "boat-hub-tests: disk $1: $(df -Ph "$target" | awk 'NR == 2 { print $3 " used of " $2 " (" $5 ")" }')"; }
+every=${PILL_HUB_TEST_DF_EVERY:-15}
+# Memory in use, RAM and swap, in KiB (0 where /proc/meminfo cannot be read).
+mem() {
+  awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } /^SwapTotal:/ { st = $2 } /^SwapFree:/ { sf = $2 }
+    END { print (t - a) + (st - sf) + 0 }' /proc/meminfo 2>/dev/null || echo 0
+}
+disk > "$work/peak"
+mem > "$work/mem"
+# The sampler keeps nothing of the caller's open (stdin, stdout, stderr), so
+# whoever reads this script's output sees it end when the script does, and
+# stopped, it stops its own sleep too: none is left behind.
+(
+  trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+  nap=
+  while :; do
+    sleep "$every" &
+    nap=$!
+    wait "$nap" || exit 0
+    now=$(disk) || continue
+    peak=$(cat "$work/peak" 2>/dev/null) || exit 0
+    case "$peak" in *' '*) ;; *) continue ;; esac
+    if [ "${now%% *}" -gt "${peak%% *}" ]; then echo "$now" > "$work/peak.new" && mv -f "$work/peak.new" "$work/peak"; fi
+    m=$(mem) && pm=$(cat "$work/mem" 2>/dev/null) || continue
+    case "$m$pm" in '' | *[!0-9]*) continue ;; esac
+    if [ "$m" -gt "$pm" ]; then echo "$m" > "$work/mem.new" && mv -f "$work/mem.new" "$work/mem"; fi
+  done
+) < /dev/null > /dev/null 2>&1 &
+sampler=$!
+
+say_disk "before"
+echo "boat-hub-tests: $batches batches, $files test files, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n, CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}, CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-unset}"
+start=$(date +%s)
+n=0 failed=
+printf '%s\n' "$plan" > "$work/plan"
+while IFS= read -r line <&3; do
+  [ -n "$line" ] || continue
+  n=$((n + 1))
+  echo "boat-hub-tests: batch $n/$batches (started $(date -u +%H:%M:%S) UTC): $line"
+  b0=$(date +%s)
+  # The batch's test binaries, as cargo says it built them: only these are
+  # deleted after (never the pill-hub bin, or the libraries every batch links).
+  # shellcheck disable=SC2086 # $line is cargo's arguments, one word each
+  # Neither cargo reads the plan: it is on fd 3, and they get no stdin.
+  if cargo test --no-run --locked -p pill-hub $line --message-format=json-render-diagnostics < /dev/null > "$work/build.json"; then
+    grep '"profile":{[^}]*"test":true' "$work/build.json" | grep -o '"executable":"[^"]*"' |
+      sed 's/^"executable":"//; s/"$//' > "$work/exes" || true
+    # shellcheck disable=SC2086
+    if cargo nextest run --locked --profile boat --no-tests=pass -p pill-hub $line "$@" < /dev/null; then
+      result=passed
+    else
+      result="FAILED (exit $?)"
+      failed="$failed $n"
+    fi
+    [ ! -f "$target/nextest/boat/junit.xml" ] || mv "$target/nextest/boat/junit.xml" "$target/nextest/boat/junit-$n.xml"
+  else
+    result="FAILED to build (exit $?)"
+    failed="$failed $n"
+    # What it did build before it failed goes too.
+    grep '"profile":{[^}]*"test":true' "$work/build.json" | grep -o '"executable":"[^"]*"' |
+      sed 's/^"executable":"//; s/"$//' > "$work/exes" || true
+  fi
+  if [ "$keep" = 0 ]; then
+    pruned=0
+    while IFS= read -r exe; do
+      [ -n "$exe" ] && [ -f "$exe" ] || continue
+      rm -f "$exe" "${exe}.d" && pruned=$((pruned + 1))
+    done < "$work/exes"
+    echo "boat-hub-tests: batch $n/$batches $result in $(($(date +%s) - b0)) s; $pruned test binaries deleted"
+  else
+    echo "boat-hub-tests: batch $n/$batches $result in $(($(date +%s) - b0)) s"
+  fi
+  echo "batch $n: $result" >> "$work/results"
+  say_disk "after batch $n"
+done 3< "$work/plan"
+# Every planned batch ran, or the run did not pass, whatever each said.
+if [ "$n" != "$batches" ]; then
+  echo "batch $n of $batches: the plan ended early" >> "$work/results"
+  failed="$failed (ran $n of $batches)"
+fi
+
+now=$(disk) && peak=$(cat "$work/peak") && if [ "${now%% *}" -gt "${peak%% *}" ]; then peak=$now; fi
+pm=$(cat "$work/mem")
+echo "boat-hub-tests: done in $(($(date +%s) - start)) s; peak disk ${peak#* }% ($((${peak%% *} / 1048576)) GiB used); peak memory $((pm / 1024)) MiB (RAM and swap) of $(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || echo '?') MiB RAM"
+cat "$work/results"
+if [ -n "$failed" ]; then
+  echo "boat-hub-tests: failed batches:$failed" >&2
+  exit 1
+fi

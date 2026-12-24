@@ -1,0 +1,163 @@
+/* Copy and Fork from here on a member's message and a finished reply, and a fork's line naming its source
+   (thread/MessageActions.tsx). The message's row (.me-tl, app.css) takes them beside Edit. */
+
+/* A finished reply's own row, at the foot of its turn: quiet until the turn is hovered or holds the focus, always there
+   where nothing hovers. Its first icon starts where the reply's words do (its box reaches into the list's gutter), its
+   icons sit a glyph apart (28px centre to centre), and its box starts at the words' last line (the turn's 12px gap taken
+   back), so the icons sit ~10px under the words' last glyphs. As wide as its icons (justify-self), so the words' hover
+   time on the end edge (thread-tools.css) never meets its box. */
+.ag-tl{display:flex;align-items:center;gap:0;color:var(--text-2);opacity:0;transition:opacity .12s}
+.msgs .ag>.ag-tl{justify-self:start;margin:-12px 0 0 calc(-7px + var(--ag-tl-x,0px))}
+.ag:hover>.ag-tl,.ag:focus-within>.ag-tl{opacity:1}
+@media (any-hover:none){.ag-tl{opacity:1}}
+.ag-tl .ib{width:28px;height:28px}
+/* The thread's last reply (the list's last child but its screen reader's line): its row's box ends 4px over the list's
+   end, so the icons sit ~19px over the composer, not 35. On a finger's screen it ends on the list's end, whole. */
+.msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-16px}
+.ma-copy[data-copied]{color:var(--text)}
+.ib.ma-fork[aria-disabled="true"]{opacity:.45;cursor:default}
+
+/* A member's message: its words in the bubble (.me-b, Versions.tsx), a dictated one's mark under them in it
+   (dictation-wave.css .me-b-dict), its time and actions under it on the ground (.me-tl), typed or dictated alike, so a
+   bubble ends with its words (or its mark), never with a hidden row's empty room. The
+   article is a transparent column on the turn's end edge; the bubble and the row each keep to that edge. The row's last
+   icon ends on the bubble's edge (-7px: a 28px box's inset), its icons a glyph apart, its glyphs 7px under the bubble.
+   Where the row stays in the flow (a finger's screen; a pointer's for the last message or a versioned one), its box
+   hangs 8px into the gap below and the next turn takes no margin of its own: ~32px from bubble to next turn. Where a
+   pointer hovers, an earlier message's row is laid over the gap instead (below). A message drawn without .me-b (a
+   preview) keeps app.css's bubble and row. */
+article.me:has(>.me-b){display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;--step:inherit;--surf:inherit}
+.me-b{max-width:100%;min-width:0;padding:12px 16px;border-radius:12px;background:var(--panel);--step:var(--control);--surf:var(--panel);text-wrap:pretty}
+.phn .me-b{padding:8px 12px}
+.me-b:has(>div>.chip:first-child){padding-inline:24px}
+.phn .me-b:has(>div>.chip:first-child){padding-inline:20px}
+.phn .me-b>div>.chip:first-child{margin-left:-10px}
+article.me:has(>.me-b)>.me-tl{margin:0 -7px -8px 0}
+@media (any-hover:none){.msgs>article.me:has(>.me-b)+:is(.me,.ag,.frm){margin-top:0}}
+.msgs>article.me:has(>.me-b):has(>.me-tl .vsw)+:is(.me,.ag,.frm){margin-top:0}
+.me-tl>.ib+.ib{margin-left:-2px}
+
+/* A finger's floor: 44px each way, on a touch screen and in the phone's layout. Two 44px targets may share no more than
+   4px (layout-lint), so their boxes are 40px apart; the icons are drawn closer than that, each placed in its box toward
+   its neighbour (--in: its inset from the box's outer edge), so the row reads as one group and the boundary between two
+   taps falls between their icons. --p is the icons' pitch, --g the room the first box has past the words' edge (the
+   list's gutter, which clips). A reply's icon sits 14px down its box, whose top is on the words' last glyphs, so it is
+   ~14px under them and ~24px over the composer. A message's row has only the list's gutter past the bubble's edge, so
+   three icons there need a wider pitch than two (the far icon's inset reaches 0); its first box reaches back over the
+   time (no control) so the time sits ~10px from the first icon. Its box rises 8px into the bubble's bottom padding
+   (never its words) and hangs 12px into the gap below. The hover tint is a 28px pill centred on the icon (::before),
+   never the whole box. A dictated bubble's mark (a 44px tap of its own, dictation-wave.css) sits at the bubble's
+   foot, so the bubble keeps 20px under it: the mark's tap ends where the row's rising boxes begin, so neither takes
+   the other's (layout-lint probes 21px each way from a target's middle), and the row stays where a typed message's
+   is. */
+@media (pointer:coarse){
+  .ag-tl{--p:32px;--g:8px}
+  .me-tl{--p:32px;--g:8px}
+  .me-b:has(>.me-b-dict){padding-bottom:20px}
+  .me-tl:has(>.ib:nth-last-child(3)){--p:36px}
+  .th-fork .th-fork-l{min-height:44px}
+}
+.phn .ag-tl{--p:28px;--g:16px}
+.phn .me-tl{--p:28px;--g:16px}
+.phn .me-b:has(>.me-b-dict){padding-bottom:20px}
+.phn .me-tl:has(>.ib:nth-last-child(3)){--p:32px}
+.phn .th-fork .th-fork-l{min-height:44px}
+@media (pointer:coarse){
+  .me-tl .ib,.ag-tl .ib{width:44px;height:44px}
+  .msgs .ag>.ag-tl{margin:-15px 0 0 calc(var(--ag-tl-x,0px) - var(--g))}
+  .msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-20px}
+  .ag-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));place-items:start;padding:14px 0 0 var(--in)}
+  .ag-tl>.ib+.ib{--j:1;margin-left:-4px}
+  .me-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));justify-items:end;padding:0 var(--in) 0 0}
+  .me-tl>.ib:nth-last-child(2){--j:1}
+  .me-tl>.ib:nth-last-child(3){--j:2}
+  .me-tl>.ib+.ib{margin-left:-6px}
+  .me-tl>.me-ts+.ib{margin-left:calc(var(--in) - 22px)}
+  article.me:has(>.me-b)>.me-tl{margin:-8px calc(0px - var(--g)) -12px 0}
+  :is(.ag-tl,.me-tl)>.ib{position:relative}
+  :is(.ag-tl,.me-tl)>.ib:hover,:is(.ag-tl,.me-tl)>.ib:focus-visible{background:none}
+  :is(.ag-tl,.me-tl)>.ib::before{content:"";position:absolute;top:8px;width:28px;height:28px;border-radius:999px;background:var(--step);opacity:0;pointer-events:none}
+  .ag-tl>.ib::before{top:7px;left:calc(var(--in) - 7px)}
+  .me-tl>.ib::before{right:calc(var(--in) - 7px)}
+  :is(.ag-tl,.me-tl)>.ib:is(:hover,:focus-visible)::before{opacity:1}
+  :is(.ag-tl,.me-tl)>.ib>.ic{position:relative}
+}
+.phn .me-tl .ib,.phn .ag-tl .ib{width:44px;height:44px}
+.phn .msgs .ag>.ag-tl{margin:-15px 0 0 calc(var(--ag-tl-x,0px) - var(--g))}
+.phn .msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-16px}
+.phn .ag-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));place-items:start;padding:14px 0 0 var(--in)}
+.phn .ag-tl>.ib+.ib{--j:1;margin-left:-4px}
+.phn .me-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));justify-items:end;padding:0 var(--in) 0 0}
+.phn .me-tl>.ib:nth-last-child(2){--j:1}
+.phn .me-tl>.ib:nth-last-child(3){--j:2}
+.phn .me-tl>.ib+.ib{margin-left:-6px}
+.phn .me-tl>.me-ts+.ib{margin-left:calc(var(--in) - 22px)}
+.phn article.me:has(>.me-b)>.me-tl{margin:-8px calc(0px - var(--g)) -12px 0}
+.phn :is(.ag-tl,.me-tl)>.ib{position:relative}
+.phn :is(.ag-tl,.me-tl)>.ib:hover,.phn :is(.ag-tl,.me-tl)>.ib:focus-visible{background:none}
+.phn :is(.ag-tl,.me-tl)>.ib::before{content:"";position:absolute;top:8px;width:28px;height:28px;border-radius:999px;background:var(--step);opacity:0;pointer-events:none}
+.phn .ag-tl>.ib::before{top:7px;left:calc(var(--in) - 7px)}
+.phn .me-tl>.ib::before{right:calc(var(--in) - 7px)}
+.phn :is(.ag-tl,.me-tl)>.ib:is(:hover,:focus-visible)::before{opacity:1}
+.phn :is(.ag-tl,.me-tl)>.ib>.ic{position:relative}
+/* A reply that ends in work: its fold already reaches 4px past its block (board9a.css .ag>.btw), so the row's pull-up
+   stops on the fold's edge instead of 7px into it (layout-lint's 4px share). */
+.msgs .ag>.btw+.ag-tl,.phn .msgs .ag>.btw+.ag-tl{margin-top:-8px}
+/* After work the row's icons stand in the column of the work's own marks, not on the words' edge (--ag-tl-x, the row's
+   shift on every pointer, in the flow and laid over the gap alike). An opened run's lines draw their mark 11px in (the
+   line's 8px, then a 14px glyph centred in its 20px cell); a lone action's line has no inset of its own, its mark 3px
+   in. A folded run's chevron sits on the edge, as the words do: no shift; nor an opened run of thoughts alone, whose
+   lines draw no mark (an empty cell): the chevron is still the only mark above the row. */
+.msgs .ag>.btw:has(>.wl:not(.wl-one)>.al>.alh .alc>*)+.ag-tl{--ag-tl-x:11px}
+.msgs .ag>.btw.btw-one+.ag-tl{--ag-tl-x:3px}
+/* Where a pointer hovers (a desktop, an iPad with a trackpad, the phone's layout in a narrow window), an earlier turn's
+   row takes no room at rest: hidden there, in the flow it would leave a row's height of blank between turns. It is laid
+   over the gap under its turn instead (top:100%, so nothing moves), shown and pressable while the turn is hovered or
+   holds the focus, the turn raised over the next one meanwhile. The gap is 12px (20px before a message or reply), so
+   the row there is compact on every pointer: 22px icons a glyph apart (28px centre to centre), each its own round
+   hover tint, on a strip of ground that is exactly what can be pressed (nothing live past what is drawn, .phn's 44px
+   floor kept off it). A reply's starts on its turn's edge (after work, on the fold's, which reaches 4px past it) and
+   ends 20px under it; a message's starts on its bubble's edge, its glyphs 6px down. The pointer so crosses no gap on
+   the way down, and the next row's words stay clear. A pointer needs no finger's 44px. The last turn's row stays in
+   the flow (its room over the composer is kept, whole inside the list), as does a versioned message's row, which
+   always shows. A dictated message's row is a typed one's: only its mark, in the bubble, shows at rest. */
+@media (any-hover:hover){
+  .th .msgs>:is(.ag,article.me:has(>.me-b)):not(:nth-last-child(1 of :not(.sr))){position:relative}
+  .th .msgs>:is(.ag,article.me:has(>.me-b)):not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within){z-index:2}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl{position:absolute;top:100%;left:var(--ag-tl-x,0px);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2}
+  .msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw)){position:absolute;top:100%;right:0;width:max-content;height:24px;gap:0;padding:2px 3px 0;margin:0 -7px 0 0;pointer-events:none;z-index:2}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within)>.ag-tl{pointer-events:auto}
+  .msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within)>.me-tl:not(:has(.vsw)){pointer-events:auto}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl::before,.msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw))::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:11px;background:var(--ground)}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib,.msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw))>.ib{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.btw+.ag-tl{margin-top:4px}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib:first-child{margin-left:0}
+  .msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw))>.me-ts+.ib{margin-left:5px}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib:is(:hover,:focus-visible),.msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw))>.ib:is(:hover,:focus-visible){background:var(--step)}
+  .msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl>.ib::before,.msgs>article.me:has(>.me-b):not(:nth-last-child(1 of :not(.sr)))>.me-tl:not(:has(.vsw))>.ib::before{display:none}
+}
+
+/* On a phone, a message with versions takes two rows: its time on the first, the switcher and its controls on the
+   second, each a finger's size. The time's line clears the 8px the row rises into the bubble and ends on the bubble's
+   edge, as the icons do (the row reaches the gutter past it). */
+.phn .me-tl:has(.vsw){flex-wrap:wrap;row-gap:0}
+.phn .me-tl:has(.vsw) .me-ts{flex-basis:100%;justify-content:flex-end;padding-top:12px;padding-right:var(--g)}
+.phn .me-tl .vsw .num{min-width:2.75em}
+
+/* A fork's line under its title: where it came from, a press away. */
+.th-fork{flex-wrap:nowrap;min-width:0}
+.th-fork>.ic{flex:none}
+.th-fork .th-fork-l{min-width:0;max-width:100%;padding:0;border:0;background:none;color:var(--text-2);font:inherit;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line,currentColor);text-underline-offset:3px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th-fork .th-fork-l:hover{color:var(--text)}
+.th-fork .th-fork-l:focus-visible{outline:2px solid var(--focus,var(--text-2));outline-offset:2px;border-radius:4px}
+
+/* "Fork thread?" (ForkConfirm): its "Never show this again" box under the lead, the kit's own idiom (.gwun, memory.css):
+   a crisp 16px box, the whole line its target, a control's height (--u-tap: 44px to a finger, on a touch screen and in
+   the phone's layout, unified.css), the box still 16px, centred in it; the 44px line takes back 8px of the margin over
+   it. Dimmed while the fork is asked. The kit draws its focus ring (unified.css). */
+.ma-fork-skip{display:inline-flex;align-items:center;gap:10px;min-height:var(--u-tap,32px);margin-top:12px;cursor:pointer;font:var(--u-t-ui);color:var(--u-text-2);user-select:none;-webkit-user-select:none}
+.ma-fork-skip>input[type="checkbox"]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--u-text);cursor:pointer}
+.ma-fork-skip:has(>input:disabled){opacity:.6;cursor:default}
+.ma-fork-skip>input:disabled{cursor:default}
+@media (pointer:coarse){.ma-fork-skip{margin-top:4px}}
+html[data-u-at="phone"] .ma-fork-skip{margin-top:4px}

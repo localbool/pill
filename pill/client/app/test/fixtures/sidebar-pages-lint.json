@@ -1,0 +1,551 @@
+{
+  "version": 2,
+  "kit": 2,
+  "ok": [
+    {
+      "name": "kit page with table, chart host and icon",
+      "html": "<!doctype html>\n<main class=\"u-page\" data-layout=\"wide\">\n  <section class=\"u-sec\">\n    <h2 class=\"u-h2\">Open items</h2>\n    <div class=\"u-panel\"><span class=\"u-chip\" data-tone=\"outline\">Waiting</span> <pill-icon name=\"kanban\"></pill-icon></div>\n    <table class=\"u-table\"><thead><tr><th>Name</th><th class=\"u-num\" data-prio=\"2\">Cost</th></tr></thead><tbody></tbody></table>\n    <div id=\"chart\"></div>\n    <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M4 4h16\" stroke=\"currentColor\" fill=\"none\"/></svg>\n  </section>\n  <div class=\"u-actionbar\"><button class=\"u-btn pri\">Save</button></div>\n</main>\n<style>\n  .note { color: var(--u-text-2); border-radius: var(--u-r-s); font-family: var(--u-mono); }\n  a:hover { text-decoration: underline; }\n  .row { position: sticky; top: 0; border: 1px solid var(--u-rule); }\n</style>\n<script>\n  const el = document.querySelector('#chart');\n  pill.charts.bar(el, { labels: ['a'], series: [{ name: 'A', values: [1] }] });\n  document.querySelector('.u-btn').addEventListener('click', () => pill.toast('Saved'));\n  pill.ready();\n</script>\n"
+    },
+    {
+      "name": "data uri picture and ids that look like hex",
+      "html": "<main class=\"u-page\"><img alt=\"Logo\" src=\"data:image/png;base64,iVBORw0KGgo=\"><a href=\"#add\">Add</a></main><script>document.querySelector('#bad').hidden = true; pill.ready();</script>"
+    },
+    {
+      "name": "radii on the scale, token fallbacks, kit fonts and locations that are not the page's",
+      "html": "<main class=\"u-page\">\n<style>\n  .a { border-radius: 12px; }\n  .b { border-radius: 999px 0; }\n  .c { color: var(--u-text, var(--u-text-2)); border-radius: revert; }\n  .d { min-height: 100%; font: 400 var(--u-fs)/1.4 var(--u-sans); }\n  .e { font: 600 13px \"Instrument Sans\", sans-serif; border-radius: var(--u-r-pill); }\n</style>\n<svg viewBox=\"0 0 24 24\"><path fill=none stroke=currentColor d=\"M0 0h4\"/></svg>\n<a href=\"#top\">Top</a>\n<script>\n  const location2 = 1;\n  let location = 'here';\n  const state = { location: 'x' };\n  state.location = 'y';\n  if (window.location.hash === '#a') pill.route.set({ tab: 'a' });\n  pill.ready();\n</script>\n</main>"
+    },
+    {
+      "name": "copying through pill.clipboard.write",
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" id=\"copy\">Copy</button></main><script>document.getElementById('copy').addEventListener('click', () => pill.clipboard.write(document.title).then((ok) => pill.toast(ok ? 'Copied' : 'Not copied')));\npill.ready();</script>"
+    }
+  ],
+  "bad": [
+    {
+      "rule": "raw-color",
+      "name": "hex in a style block",
+      "html": "<style>.x { color: #FF4019; }</style>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "rgb in a style attribute",
+      "html": "<div style=\"background: rgb(255, 64, 25)\"></div>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "a named colour",
+      "html": "<style>.x { border-color: orange; }</style>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "an svg fill",
+      "html": "<svg><rect fill=\"#ff0000\"/></svg>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "a raw colour in a custom property",
+      "html": "<style>:root { --brand: #ff8800; }</style>"
+    },
+    {
+      "rule": "shadow",
+      "name": "box-shadow",
+      "html": "<style>.card { box-shadow: 0 2px 8px var(--u-rule); }</style>"
+    },
+    {
+      "rule": "shadow",
+      "name": "a shadow set from script",
+      "html": "<script>el.style.boxShadow = '0 0 4px'</script>"
+    },
+    {
+      "rule": "gradient",
+      "name": "a gradient",
+      "html": "<style>.hero { background-image: linear-gradient(var(--u-panel), var(--u-ground)); }</style>"
+    },
+    {
+      "rule": "radius",
+      "name": "an off-scale radius",
+      "html": "<style>.x { border-radius: 10px; }</style>"
+    },
+    {
+      "rule": "font",
+      "name": "a foreign family",
+      "html": "<style>body { font-family: Comic Sans MS, cursive; }</style>"
+    },
+    {
+      "rule": "font",
+      "name": "a font-face",
+      "html": "<style>@font-face { font-family: X; src: url(data:font/woff2;base64,AA==); }</style>"
+    },
+    {
+      "rule": "emoji",
+      "name": "an emoji in text",
+      "html": "<button class=\"u-btn\">Ship it 🚀</button>"
+    },
+    {
+      "rule": "emoji",
+      "name": "an emoji in a label",
+      "html": "<button aria-label=\"Done ✅\"></button>"
+    },
+    {
+      "rule": "h1",
+      "name": "an h1",
+      "html": "<h1>Ledger</h1>"
+    },
+    {
+      "rule": "position-fixed",
+      "name": "position fixed in css",
+      "html": "<style>.bar { position: fixed; bottom: 0; }</style>"
+    },
+    {
+      "rule": "position-fixed",
+      "name": "position fixed from script",
+      "html": "<script>bar.style.position = 'fixed'</script>"
+    },
+    {
+      "rule": "viewport-height",
+      "name": "100vh",
+      "html": "<style>.full { min-height: 100vh; }</style>"
+    },
+    {
+      "rule": "inline-handler",
+      "name": "onclick",
+      "html": "<button onclick=\"go()\">Go</button>"
+    },
+    {
+      "rule": "eval",
+      "name": "eval",
+      "html": "<script>eval('1+1')</script>"
+    },
+    {
+      "rule": "eval",
+      "name": "new Function",
+      "html": "<script>const f = new Function('return 1')</script>"
+    },
+    {
+      "rule": "eval",
+      "name": "a string timer",
+      "html": "<script>setTimeout(\"go()\", 10)</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "an http image",
+      "html": "<img src=\"https://example.com/a.png\">"
+    },
+    {
+      "rule": "external-url",
+      "name": "a protocol-relative image",
+      "html": "<img src=\"//example.com/a.png\">"
+    },
+    {
+      "rule": "external-url",
+      "name": "a css url",
+      "html": "<style>.x { background: url(//example.com/a.png); }</style>"
+    },
+    {
+      "rule": "script-src",
+      "name": "a script src",
+      "html": "<script src=\"data:text/javascript,alert(1)\"></script>"
+    },
+    {
+      "rule": "stylesheet-link",
+      "name": "a link",
+      "html": "<link rel=\"stylesheet\" href=\"kit.css\">"
+    },
+    {
+      "rule": "embed",
+      "name": "an iframe",
+      "html": "<iframe srcdoc=\"<p>x</p>\"></iframe>"
+    },
+    {
+      "rule": "embed",
+      "name": "a base",
+      "html": "<base href=\"/\">"
+    },
+    {
+      "rule": "icon",
+      "name": "an icon off the list",
+      "html": "<pill-icon name=\"rocket\"></pill-icon>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "a raw colour as a var() fallback",
+      "html": "<style>.x { color: var(--brand, #ff8800); }</style>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "a named colour as a var() fallback",
+      "html": "<style>.x { border-color: var(--line, orange); }</style>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "an unquoted svg fill",
+      "html": "<svg><rect fill=#fff width=\"4\" height=\"4\"/></svg>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "an unquoted svg stroke",
+      "html": "<svg><path stroke=red d=\"M0 0h4\"/></svg>"
+    },
+    {
+      "rule": "raw-color",
+      "name": "a colour behind a character reference in a style attribute",
+      "html": "<div style=\"color: &#35;f80\"></div>"
+    },
+    {
+      "rule": "gradient",
+      "name": "an svg linearGradient",
+      "html": "<svg><defs><linearGradient id=\"g\"><stop offset=\"0\"/></linearGradient></defs></svg>"
+    },
+    {
+      "rule": "gradient",
+      "name": "an svg radialGradient",
+      "html": "<svg><radialGradient id=\"g\"></radialGradient></svg>"
+    },
+    {
+      "rule": "font",
+      "name": "a foreign family in a font shorthand",
+      "html": "<style>.x { font: 12px Comic Sans MS; }</style>"
+    },
+    {
+      "rule": "viewport-height",
+      "name": "100dvh",
+      "html": "<style>.full { height: 100dvh; }</style>"
+    },
+    {
+      "rule": "viewport-height",
+      "name": "100svh in a calc",
+      "html": "<style>.full { min-height: calc(100svh - 52px); }</style>"
+    },
+    {
+      "rule": "viewport-height",
+      "name": "100lvh",
+      "html": "<style>.full { max-height: 100lvh; }</style>"
+    },
+    {
+      "rule": "viewport-height",
+      "name": "100dvh from script",
+      "html": "<script>el.style.height = '100dvh'</script>"
+    },
+    {
+      "rule": "inline-handler",
+      "name": "a javascript: link",
+      "html": "<a href=\"javascript:go()\">Go</a>"
+    },
+    {
+      "rule": "inline-handler",
+      "name": "a javascript: link hidden by a tab reference",
+      "html": "<a href=\" java&#x09;script:go()\">Go</a>"
+    },
+    {
+      "rule": "inline-handler",
+      "name": "a javascript: form action",
+      "html": "<form action=javascript:go()><button>Go</button></form>"
+    },
+    {
+      "rule": "script-src",
+      "name": "an svg script href",
+      "html": "<svg><script href=\"data:text/javascript,1\"></script></svg>"
+    },
+    {
+      "rule": "script-src",
+      "name": "an svg script xlink:href",
+      "html": "<svg><script xlink:href=\"data:text/javascript,1\"/></svg>"
+    },
+    {
+      "rule": "external-url",
+      "name": "a meta refresh",
+      "html": "<meta http-equiv=\"refresh\" content=\"0; url=data:text/html,x\">"
+    },
+    {
+      "rule": "external-url",
+      "name": "location.reload",
+      "html": "<script>location.reload()</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "location.assign",
+      "html": "<script>window.location.assign('/x')</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "location.replace",
+      "html": "<script>location.replace('/x')</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "location.href =",
+      "html": "<script>location.href = '/x'</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "location =",
+      "html": "<script>document.location = '/x'</script>"
+    },
+    {
+      "rule": "external-url",
+      "name": "a protocol-relative link without quotes",
+      "html": "<a href=//example.com/x>x</a>"
+    },
+    {
+      "rule": "emoji",
+      "name": "an emoji behind a character reference",
+      "html": "<p>Done &#x2705;</p>"
+    },
+    {
+      "rule": "empty",
+      "name": "nothing but whitespace and a comment",
+      "html": "  \n<!-- nothing yet -->\n"
+    },
+    {
+      "rule": "empty",
+      "name": "only a doctype",
+      "html": "<!doctype html>\n"
+    },
+    {
+      "rule": "clipboard-api",
+      "name": "navigator.clipboard.writeText in a script",
+      "html": "<button class=\"u-btn\" id=\"copy\">Copy</button><script>document.getElementById('copy').addEventListener('click', () => navigator.clipboard.writeText(location.hash));</script>"
+    },
+    {
+      "rule": "clipboard-api",
+      "name": "window.navigator.clipboard?.readText in a script",
+      "html": "<script>window.navigator.clipboard?.readText().then(() => pill.ready());</script>"
+    }
+  ],
+  "rules": [
+    "raw-color",
+    "shadow",
+    "gradient",
+    "radius",
+    "font",
+    "emoji",
+    "h1",
+    "position-fixed",
+    "viewport-height",
+    "inline-handler",
+    "eval",
+    "external-url",
+    "empty",
+    "size",
+    "script-src",
+    "stylesheet-link",
+    "embed",
+    "icon",
+    "clipboard-api",
+    "kit-api",
+    "undeclared-port",
+    "port-escape",
+    "unlabelled-control",
+    "status-dot",
+    "drag-only"
+  ],
+  "kit2": [
+    {
+      "rule": "kit-api",
+      "name": "a method window.pill does not have",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  pill.fetch('rows');\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "kit-api",
+      "name": "a namespace's method misspelled",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const s = await pill.store.sett('k', 1);\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "kit-api",
+      "name": "a removed call, reached with ?.",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  // pill.nothing in a comment is not read\n  const tag = 'pill.http is only words';\n  pill?.refresh('prs');\n  pill.ready();\n</script>",
+      "line": 7
+    },
+    {
+      "rule": "undeclared-port",
+      "name": "a slot that is no slot's name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const r = await pill.contract.call(\"Ledger\", \"list\");\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "undeclared-port",
+      "name": "a slot the View does not declare",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  pill.contract.call('ledger', 'list');\n  pill.contract.subscribe('limits', (e) => {});\n</script>",
+      "line": 7,
+      "declaredSlots": [
+        "ledger"
+      ]
+    },
+    {
+      "rule": "port-escape",
+      "name": "pill.call of the host's contract store",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const rows = await pill.call(\"sidebar_page.contract_store_list\", {});\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "port-escape",
+      "name": "pill.call of an integration",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n\n  await pill.call('integration.exec', { integration: 'acme' });\n</script>",
+      "line": 7
+    },
+    {
+      "rule": "port-escape",
+      "name": "posting to the parent frame",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  window.parent.postMessage({ t: 'hello' }, '*');\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "port-escape",
+      "name": "reaching the top window",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const w = window.top;\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "an icon-only button",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <button class=\"u-btn\">\n    <pill-icon name=\"kanban\"></pill-icon>\n  </button>\n</main>\n<script>pill.ready();</script>",
+      "line": 3
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "an icon-only link",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <p>Next</p>\n  <a href=\"#next\"><svg viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\" stroke=\"currentColor\"/></svg></a>\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "an input with no name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <label for=\"other\">Other</label>\n  <input type=\"text\" id=\"q\" name=\"q\">\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "a select with no name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n\n  <select name=\"state\"><option>Open</option></select>\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    },
+    {
+      "rule": "status-dot",
+      "name": "a status-dot class",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <span class=\"u-status-dot\"></span> Online\n</main>\n<script>pill.ready();</script>",
+      "line": 3
+    },
+    {
+      "rule": "status-dot",
+      "name": "an empty dot drawn inline",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <p>\n    <span style=\"width: 8px; height: 8px; border-radius: 50%; background: var(--u-text)\"></span> Live\n  </p>\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    },
+    {
+      "rule": "status-dot",
+      "name": "an aria-hidden dot drawn by the page's own class",
+      "html": "<style>\n  .live { width: 6px; height: 6px; border-radius: 999px; background: var(--u-text); }\n</style>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n  <i class=\"live\" aria-hidden=\"true\"> </i> Live\n</main>\n<script>pill.ready();</script>",
+      "line": 6
+    },
+    {
+      "rule": "status-dot",
+      "name": "a data-dot attribute",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <div data-dot=\"ok\">Healthy</div>\n</main>\n<script>pill.ready();</script>",
+      "line": 3
+    },
+    {
+      "rule": "drag-only",
+      "name": "a draggable row with no keyboard way",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <ul>\n    <li draggable=\"true\">First</li>\n  </ul>\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    },
+    {
+      "rule": "drag-only",
+      "name": "a dragstart listener with no keydown one",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  document.querySelector('ul').addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'x'));\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "kit-api",
+      "name": "a method window.pill does not have, reached through window",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  window.pill.fetch('rows');\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "kit-api",
+      "name": "a namespace's method misspelled, reached through globalThis",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  await globalThis.pill.store.sett('k', 1);\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "port-escape",
+      "name": "pill.call of the host's contract store by its tool name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const rows = await pill.call(\"sidebar_page_contract_store_list\", {});\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "port-escape",
+      "name": "pill.call of an integration by its tool name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  await pill.call('integrations_list', {});\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "port-escape",
+      "name": "pill.call of a View offer by its tool name",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  await pill.call(`view_offer_respond`, {});\n</script>",
+      "line": 6
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "an icon button whose only text is a no-break space",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <button class=\"u-btn\"><pill-icon name=\"kanban\"></pill-icon>&nbsp;</button>\n</main>\n<script>pill.ready();</script>",
+      "line": 3
+    },
+    {
+      "rule": "unlabelled-control",
+      "name": "a kit icon with a blank label",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n\n  <button class=\"u-btn\"><pill-icon name=\"kanban\" label=\"  \"></pill-icon></button>\n</main>\n<script>pill.ready();</script>",
+      "line": 4
+    }
+  ],
+  "kit2_ok": [
+    {
+      "name": "every SDK member and namespace method",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready(); pill.dirty(); pill.saved(); pill.call('item.list', {}); pill.data.list('items', {}); pill.files.read('n', '/a');\n  pill.actions.run('a'); pill.store.get('k'); pill.auth.status('github'); pill.export.csv({ filename: 'a', rows: [] });\n  pill.clipboard.write('x'); pill.route.get(); pill.open({ kind: 'thread', id: 't' }); pill.confirm({ title: 'Go?' });\n  pill.select({ options: [] }); pill.toast('Saved'); pill.charts.line(el, spec); pill.charts.MAX_SERIES; pill.ui.kanban(el);\n  pill.icons.length; pill.kit; other.pill.fetch(); const x = 'pill.http'; /* pill.shell() */ pills.fetch();\n</script>"
+    },
+    {
+      "name": "declared and computed slots",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  pill.contract.call('ledger', 'list');\n  pill.contract.subscribe(\"ledger\", (e) => {});\n  pill.contract.call(slot, 'list');\n</script>",
+      "declaredSlots": [
+        "ledger"
+      ]
+    },
+    {
+      "name": "a well formed slot with no declared list",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  pill.contract.call('limits_2', 'list');\n</script>"
+    },
+    {
+      "name": "reads of the page's own and other objects' parents",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  pill.call('view.list', {});\n  port.postMessage({ t: 1 });\n  node.parent.postMessage(1);\n  const t = rect.top + el.style.top;\n  const top = 4;\n</script>"
+    },
+    {
+      "name": "named controls",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <button class=\"u-btn\" aria-label=\"Close\"><pill-icon name=\"kanban\"></pill-icon></button>\n  <button class=\"u-btn\"><pill-icon name=\"kanban\"></pill-icon> Add</button>\n  <a href=\"#x\" title=\"Open\"><svg viewBox=\"0 0 1 1\"></svg></a>\n  <a href=\"#y\"><svg viewBox=\"0 0 1 1\"><title>Open</title></svg></a>\n  <a><svg viewBox=\"0 0 1 1\"></svg></a>\n  <input type=\"search\" placeholder=\"Search\">\n  <label>Name <input type=\"text\"></label>\n  <label for=\"when\">When</label><input type=\"date\" id=\"when\">\n  <input type=\"hidden\" name=\"h\"><input type=\"submit\" value=\"Go\">\n  <textarea aria-label=\"Notes\"></textarea>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "avatars, chips and dots with words",
+      "html": "<style>\n  .avatar { width: 32px; height: 32px; border-radius: 50%; }\n  .tiny { width: 8px; height: 8px; border-radius: 50%; }\n</style>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n  <span class=\"avatar\"></span>\n  <span class=\"u-chip\" data-tone=\"outline\">Waiting</span>\n  <span class=\"tiny\">3</span>\n  <span style=\"width: 8px; height: 8px; border-radius: 6px\"></span>\n  <pill-icon name=\"kanban\"></pill-icon>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "dragging with keyboard ways",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <ul>\n    <li draggable=\"true\" aria-keyshortcuts=\"Alt+ArrowUp Alt+ArrowDown\">First</li>\n  </ul>\n</main>\n<script>\n  pill.ready();\n  list.addEventListener(\"dragstart\", start);\n  list.addEventListener(\"keydown\", move);\n</script>"
+    },
+    {
+      "name": "a draggable with a Move control",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <ul>\n    <li draggable=\"true\">First <button class=\"u-btn\" aria-label=\"Move First down\">Down</button></li>\n  </ul>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a draggable moved through pill.menu",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <ul>\n    <li draggable=\"true\">First <button class=\"u-btn\" aria-label=\"Remove\">Remove</button></li>\n  </ul>\n</main>\n<script>\n  pill.ready();\n  // dragstart said only in a comment\n  row.addEventListener(\"click\", () => pill.menu([{ id: \"up\", label: \"Move up\" }]));\n</script>"
+    },
+    {
+      "name": "kit icons and SVGs that name their control",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n  <button class=\"u-btn\"><pill-icon name=\"kanban\" label=\"Close\"></pill-icon></button>\n  <a href=\"#next\"><svg viewBox=\"0 0 10 10\" title=\"Next\"><path d=\"M0 0L10 10\" stroke=\"currentColor\"/></svg></a>\n  <span id=\"more-label\">More</span>\n  <button class=\"u-btn\"><svg viewBox=\"0 0 10 10\" aria-labelledby=\"more-label\"><path d=\"M0 0L10 10\" stroke=\"currentColor\"/></svg></button>\n  <button class=\"u-btn\"><svg viewBox=\"0 0 10 10\"><title>Refresh</title><path d=\"M0 0L10 10\" stroke=\"currentColor\"/></svg></button>\n  <button class=\"u-btn\">Save&nbsp;now</button>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "tool names a View may call, and the SDK through the global object",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  await pill.call('item_list', {});\n  await pill.call('wiki_index', {});\n  window.pill.toast('Saved');\n  globalThis.pill.store.get('k');\n  self.pill.route.set({ tab: 'a' });\n  board.window.pill.nothing();\n</script>"
+    }
+  ]
+}

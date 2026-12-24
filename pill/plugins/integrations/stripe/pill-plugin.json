@@ -1,0 +1,116 @@
+{
+  "spec": 1,
+  "id": "dev.pill.stripe",
+  "name": "Stripe",
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Payments, customers and invoices",
+  "about": "Looks up charges and subscriptions, issues refunds and reads account events for the Stripe account you run.",
+  "tags": [
+    "payments",
+    "billing",
+    "subscriptions",
+    "invoices",
+    "refunds",
+    "checkout",
+    "stripe",
+    "merchant",
+    "customers",
+    "revenue"
+  ],
+  "setup_url": "https://docs.stripe.com/mcp",
+  "setup_note": "Sign in with your Stripe account and pick the live account or sandbox agents may use.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to Stripe in the browser."
+    },
+    {
+      "text": "Pick the live accounts or sandboxes to share, and what agents may do in each, then approve."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Stripe runs this server itself. What an agent reads or changes through it goes to Stripe, as it would from the Stripe Dashboard."
+    },
+    {
+      "title": "Live or sandbox",
+      "text": "You choose on Stripe's approval page. Pick a sandbox to try things out: a live account moves real money."
+    },
+    {
+      "title": "Sign in every 14 days",
+      "text": "Stripe ends each sign-in 14 days after you approve it, however often it's used. Sign in again to keep agents connected."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.stripe.com",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": [
+        "mcp"
+      ],
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Stripe (hosted): read and manage payments, customers, subscriptions, invoices, refunds and balance.",
+    "recommend_when": "Use for the member's own Stripe account as a merchant: look up payments, customers, subscriptions, invoices and refunds, issue refunds and read the balance. Not for checkout as a buyer or for webhooks.",
+    "capability_tags": [
+      "payments",
+      "customers",
+      "subscriptions",
+      "invoices",
+      "refunds",
+      "billing"
+    ],
+    "quick_examples": [
+      "Failed payments in the last 7 days, with the reason",
+      "Which subscriptions renew this week",
+      "The invoices and refunds of one customer",
+      "The available and pending balance"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Stripe.",
+      "Read-only grants may query and read only: Pill lists and calls only tools Stripe marks read-only.",
+      "Refunds, charges, sending money, cancelling subscriptions and deleting objects act on real money in a live account: say the account, the amount and what will change, and confirm with the member first.",
+      "Stripe may ask the member to approve an action in its Dashboard: give them the link it returns, and retry only once they have approved.",
+      "Say whether a result is from a live account or a sandbox.",
+      "Stripe ends each sign-in 14 days after the member approved it, used or not: when calls say it isn't signed in, ask the member to sign in again."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.stripe.com",
+      "access.stripe.com"
+    ]
+  }
+}

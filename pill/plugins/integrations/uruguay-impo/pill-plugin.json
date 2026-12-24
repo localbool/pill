@@ -1,0 +1,117 @@
+{
+  "spec": 1,
+  "id": "dev.pill.uruguay-impo",
+  "name": "Uruguay IMPO",
+  "aliases": [
+    "IMPO",
+    "leyes de Uruguay",
+    "Uruguayan laws",
+    "Centro de Información Oficial"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Uruguayan national laws, article by article",
+  "about": "Reads one article of a Uruguayan law by its number and year, from IMPO, the official gazette's own database.",
+  "tags": [
+    "law",
+    "legal",
+    "uruguay",
+    "statutes",
+    "acts",
+    "latin-america",
+    "legislation",
+    "citations",
+    "research",
+    "uruguayan-law"
+  ],
+  "setup_url": "https://github.com/pill-tech/pill-legal-cli#readme",
+  "setup_note": "Nothing to sign in to: reads IMPO, Uruguay's Centro de Información Oficial without an account.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill-legal-cli",
+  "binary_name": "pill-legal",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.1.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-legal-cli/releases/download/v0.1.0/pill-legal-v0.1.0-windows-x86_64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "d639b969cff4f485f2ca943f6e68e83e025378d10f28bc0aa8408c49559128cc",
+      "darwin_x86_64": "2144daa60264361d78e9389e54e468570ae9e05a0a8d593ab7ecc816351598bd",
+      "linux_x86_64": "44a198a31572142dc3e8972793215028677bf03f7809e245466e2d9c64b4d737",
+      "linux_arm64": "dd67895cc4917a90abc11962cf36e13f806129d68e5d4d1ede02e37ba469a423",
+      "windows_x86_64": "27698e621e30d5bdb595290689c0d1c9425d6b49ea62de52f4a981f75cd70e5e"
+    },
+    "asset_pattern": "pill-legal/pill-legal",
+    "asset_patterns": {
+      "windows_x86_64": "pill-legal/pill-legal.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-legal",
+    "args": [
+      "uruguay"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "article"
+        ]
+      ]
+    },
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Uruguay IMPO (read-only): read one article of a Uruguayan law by law number, year and article.",
+    "recommend_when": "Use for Uruguayan national law: one article at a time by law number, year and article (Law 18.331 of 2008, art. 1), in Spanish. Article lookup only. Not search, site crawling or US courts (CourtListener).",
+    "capability_tags": [
+      "statutes",
+      "uruguay-law",
+      "legislation",
+      "citations"
+    ],
+    "quick_examples": [
+      "pill-legal uruguay article 18331 2008 1"
+    ],
+    "safety_notes": [
+      "Read-only, one article per call from www.impo.com.uy: no search and no crawling of the site.",
+      "Spanish is the authoritative text. Credit IMPO and keep the version the response gives."
+    ],
+    "exclude_terms": [
+      "hong kong"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "www.impo.com.uy"
+    ]
+  }
+}

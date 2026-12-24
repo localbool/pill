@@ -1,0 +1,144 @@
+{
+  "spec": 1,
+  "id": "dev.pill.box",
+  "name": "Box",
+  "aliases": ["Box Drive", "Box AI", "Box Hubs"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Company files, folders and comments",
+  "about": "Finds and reads the files you can open, answers questions about them, and saves new ones after you approve.",
+  "tags": [
+    "files",
+    "folders",
+    "documents",
+    "cloud-storage",
+    "content-management",
+    "file-sharing"
+  ],
+  "setup_url": "https://developer.box.com/guides/box-mcp/setup",
+  "setup_note": "Box asks for your company's own credentials: a Box admin creates them for the Box MCP server with Pill's redirect URI, then you paste the Client ID and Client Secret and sign in.",
+  "setup_steps": [
+    {
+      "text": "A Box admin opens the Admin Console, then Integrations, and searches for Box MCP server. Hover over it and choose Configure."
+    },
+    {
+      "text": "Under Additional Configuration, choose + Add Integration Credentials, name it \"Pill\" and save. Then open the new entry."
+    },
+    {
+      "text": "Add this Redirect URI: http://localhost:51135/callback"
+    },
+    {
+      "text": "Under Access Scopes, pick reading and writing files (root_readwrite). Add Box AI (ai.readwrite) if agents may ask it about your files. Save."
+    },
+    {
+      "text": "Copy the Client ID and Client Secret into Pill."
+    },
+    {
+      "text": "Press Connect, sign in to Box and approve. If the browser then lands on a localhost page that does not load, copy its whole address and paste it into Pill."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Box runs this server itself. What an agent reads or changes through it goes to Box, as it would from Box's own apps."
+    },
+    {
+      "title": "Your Box permissions apply",
+      "text": "One set of credentials serves the whole company. Each person signs in with their own Box account and reaches only the files they can already open."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists and calls only the tools Box marks read-only. Standard can also upload and copy files, make folders and notes, and comment. Agents are told to confirm each change with you first."
+    },
+    {
+      "title": "Read-only in Box too",
+      "text": "In the Admin Console, under Integrations, the Box MCP Server tab has Enable read only tools for each kind of tool. With it, Box itself refuses changes, for every app that has no settings of its own."
+    },
+    {
+      "title": "Some tools start off",
+      "text": "Box keeps moving files, new versions and sharing off until an admin turns them on in that same tab. Box AI and Hubs also depend on your Box plan."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.box.com",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "create_url": "https://app.box.com/master",
+        "create_label": "Create credentials as a Box admin",
+        "create_note": "Integrations, Box MCP server, Configure, then Add Integration Credentials. Set the Redirect URI to http://localhost:51135/callback and the Access Scopes to read and write files. Save, then copy both values."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "BOX_CLIENT_SECRET",
+        "label": "Client Secret",
+        "create_url": "https://app.box.com/master",
+        "create_label": "Copy the Client Secret",
+        "create_note": "In the same Integration Credentials entry, beside the Client ID."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51135/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Box (hosted): search, read and ask about files, folders and hubs; upload, copy and comment on Standard.",
+    "recommend_when": "Use when the company keeps its files in Box: find a file or folder, read or summarise a document, pull fields out of contracts, or save a file there. Not for Nextcloud, Zoho WorkDrive or Google Drive.",
+    "capability_tags": ["files", "folders", "documents", "cloud-storage"],
+    "exclude_terms": [
+      "bounding box", "text box", "page box", "trim box", "bleed box", "media box", "crop box", "dialog box", "black box", "box plot", "box office",
+      "comment box", "input box", "message box", "combo box", "select box", "drop-down box", "chat box", "cardboard box", "gift box", "light box",
+      "box shadow", "box model", "box sizing", "outside the box",
+      "a search box", "the search box", "a check box", "the check box", "add check box", "a list box", "the list box"
+    ],
+    "quick_examples": [
+      "search_files_keyword: find the signed agreement by name or content",
+      "get_file_content: read one file's text",
+      "ai_qa_multi_file: ask one question of several files, with citations"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Box.",
+      "Calls act as the signed-in Box user and see only what that user can open.",
+      "Uploading, copying, moving or renaming files and folders and commenting change the company's shared content: say what will change and confirm first.",
+      "A shared link or a new collaborator can open files to people outside the company: name the file, who gets access and at what level, and confirm each time.",
+      "Box AI questions and extraction can use the company's paid Box AI units: prefer reading a file directly, and use the enhanced extract tools only when the member asks.",
+      "A tool the server does not list may be one a Box admin has turned off: say so rather than retrying.",
+      "On a Read-only grant, only search and read; Pill refuses tools Box does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.box.com", "account.box.com", "api.box.com"]
+  }
+}

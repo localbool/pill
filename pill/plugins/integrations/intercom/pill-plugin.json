@@ -1,0 +1,113 @@
+{
+  "spec": 1,
+  "id": "dev.pill.intercom",
+  "name": "Intercom",
+  "aliases": ["Fin", "live chat", "help desk"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Customer conversations, contacts and help articles",
+  "about": "Reads customer conversations, contacts and help articles, and leaves internal notes. It never replies to a customer.",
+  "tags": [
+    "support",
+    "customer-support",
+    "customer-service",
+    "conversations",
+    "inbox",
+    "tickets",
+    "contacts",
+    "help-center",
+    "articles",
+    "live-chat",
+    "helpdesk"
+  ],
+  "setup_url": "https://developers.intercom.com/docs/guides/mcp",
+  "setup_note": "Pick the region your Intercom workspace is hosted in, then sign in with your Intercom account and approve access.",
+  "setup_steps": [
+    { "text": "Pick your workspace's region: app.intercom.com is United States, app.eu.intercom.com is Europe. Workspaces hosted in Australia can't connect yet." },
+    { "text": "Press Connect. Intercom first shows a consent page naming Pill and the address it returns to, then its own sign-in. Approve both." },
+    { "text": "Intercom then sends the browser to an address on 127.0.0.1 that doesn't load. Copy that whole address from the address bar and paste it back into Pill. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Intercom runs this server itself. What an agent reads or changes through it is sent to Intercom, as it would be from Intercom's own apps."
+    },
+    {
+      "title": "Replies stay with you",
+      "text": "Intercom's server has no tool that sends a reply to a customer. Agents draft replies for you to send from Intercom, and can leave internal notes your teammates see."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists and calls only the tools Intercom marks as read-only. Standard can also add internal notes, close, snooze or assign conversations, edit help articles and, where your workspace has Fin Operator, ask Operator for changes."
+    },
+    {
+      "title": "One region per profile",
+      "text": "Each profile reaches the one region picked at sign-in. A workspace in the other region needs a profile of its own."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.host}/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Intercom workspace is hosted: app.intercom.com is United States, app.eu.intercom.com is Europe.",
+        "options": [
+          { "value": "us", "label": "United States (app.intercom.com)", "vars": { "host": "mcp.intercom.com" } },
+          { "value": "eu", "label": "Europe (app.eu.intercom.com)", "vars": { "host": "mcp.eu.intercom.com" } }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "redirect_uri": "http://127.0.0.1:51127/callback"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Intercom (hosted): search and read conversations, tickets, contacts, companies and help articles; add internal notes.",
+    "recommend_when": "Use for customer support in Intercom: search and read conversations and tickets, look up contacts and companies, find help articles, draft replies for the member, add internal notes or triage. Not for Zoho Desk, Front, Help Scout, Plain or Pylon.",
+    "capability_tags": ["support", "conversations", "tickets", "contacts", "help-center", "internal-notes"],
+    "quick_examples": [
+      "search: open conversations from a customer's email address in the last week",
+      "get_conversation: read a whole thread, then draft a reply for the member to send",
+      "search_articles: help articles that answer the customer's question"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Intercom.",
+      "Customer replies are draft-only: no tool here sends one. Write the reply in this conversation for the member to review and send from Intercom, and never claim a reply was sent.",
+      "Internal notes are seen by every teammate and are signed as the member, and a note on a snoozed conversation assigned to someone else reopens it: show the note and confirm before adding it.",
+      "Closing, snoozing, reopening or assigning a conversation, and creating or updating a help article, change the member's shared workspace: confirm each first.",
+      "Fin Operator: send_operator_message spends Operator credits and apply_proposals changes the workspace's live configuration. Call either only when the member asks for it; show what get_proposal_details says before applying.",
+      "Use submit_mcp_feedback only when the member asks to send feedback to Intercom, and never put customer data or conversation text in it.",
+      "Each profile reaches one region, the one picked at sign-in. Say which workspace before changing anything."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.intercom.com", "mcp.eu.intercom.com"]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "accounting.books",
+  "template_version": "1.0.0",
+  "niche": "accounting",
+  "title": "Books",
+  "icon": "table",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "accounting.bookkeeping",
+  "summary": "Balance sheet, P&L, trial balance, accounts and journal per currency book, with a live A − (L + E) check and second-book parity. Read only."
+}

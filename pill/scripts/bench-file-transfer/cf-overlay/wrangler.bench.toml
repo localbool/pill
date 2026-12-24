@@ -1,0 +1,27 @@
+# The benchmark's relay: pill-link/cf's production code with the production defaults (20 s ping, 300 s idle, 20 s
+# write timeout, 256 streams), under the instrumented entry (bench_entry.ts). Local `wrangler dev` (workerd) only:
+# never deployed. Copied to `cf/bench/` of a throwaway pill-link checkout; paths are from there.
+# PILL_LINK_PUBLIC_URL is set on the command line to the address the hub dials (its proxy's).
+name = "pill-link-bench"
+main = "bench_entry.ts"
+compatibility_date = "2026-11-20"
+workers_dev = false
+
+[vars]
+PILL_LINK_APP_URL = "https://app.pill.link"
+
+[[durable_objects.bindings]]
+name = "HUB_RELAY"
+class_name = "HubRelay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HubRelay"]
+
+# Rung 4 (zero-knowledge ephemeral R2 offload): a local R2 bucket (workerd's simulation, persisted to a temp folder).
+[[r2_buckets]]
+binding = "BENCH_BLOBS"
+bucket_name = "pill-bench-blobs"
+
+[observability]
+enabled = false

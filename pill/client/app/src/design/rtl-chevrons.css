@@ -1,0 +1,52 @@
+/* Right to left, a directional mark points the way the page reads (itm_01MADYCBPSW7G1PF692D8NJ60M, waves/active #48844
+   Workstream B). The sprite's `i-chev`, `i-back`, `i-forward` and `i-arrow-l`, and the agent board's own Back
+   (`bi-back`), are drawn for left to right: under a `dir="rtl"` they turn by `scale: -1 1`, the individual transform
+   property, so whatever `transform` a rule already sets on the mark composes with it rather than being replaced. The
+   scale is applied after (outside) that transform:
+     - a closed fold or a row that opens a page (`i-chev`, no transform) points left, the way its page lies;
+     - an open fold (`i-chev`, `transform: rotate(90deg)`) still points down: a mirrored "down" is "down";
+     - Back (`i-back`, `i-arrow-l`, `bi-back`) points right, where the page came from; `i-forward` left.
+   By the `dir` attribute, never `:dir()`, which the build lowers to a dead `:lang()` list (css-dir-lowering.test.mjs).
+   Deliverables keep their own right-to-left marks (src/deliverables/, itm_01MADA8BN7MW90Z5YV7A3CZ1EA): nothing under
+   a `dlv` class is turned here. Specificity (0,2,2): below every rule that already mirrors its mark (below). */
+svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"])):is([dir=rtl],[dir=rtl] *):not(:where([class^="dlv"], [class*=" dlv"], [class^="dlv"] *, [class*=" dlv"] *)) {
+  scale: -1 1;
+}
+
+/* Marks that already turn by a rule of their own right to left, `transform: scaleX(-1)` or half a turn (each beside its
+   mark, held by uux-rtl-polish.test.mjs and css-dir-rtl-live.test.mjs), or on their `<use>` (a detail page's row,
+   settings2.css): never turned twice, which would point them back. */
+:is(.fh > .chv, .cl-h .hf > .chv, .th .wkh > .fold.wk > .chv, .th .hseam-btn > .chv, .ia-card > .ia-chev, .bd .rq-step .ic, .te-rj svg,
+    .cxm-i .cxm-c, .cxm-back .cxm-ic, :is(.upa, .upr, .upw) .pfn-cv, .nvr > .nvv,
+    .um-int-tg-path .u-ic, .um-int-way > .u-ic, .vt-pv-go):is([dir=rtl],[dir=rtl] *) {
+  scale: none;
+}
+
+/* A row whose chevron's ink is drawn onto the column's end edge by a `translate` on its `<use>` (settings2.css,
+   places2.css), the right-to-left translate already said there as the mirror of left to right's. Turning the `<svg>`
+   would turn the `<use>`'s own x axis with it, so its `translate: -4px` would move the ink 4px right, into the row,
+   instead of onto the edge. Here the `<use>` itself turns, about its box's middle: its `translate` is applied outside
+   its scale, so it still moves the ink the way it says. A Settings row's and a Places phone row's pair each a rule of
+   its own: no `.plc2` rule ever reaches a Settings row's parts (uux-wave5-c sandboxes P1-4). */
+:is(.us-row-e > .ic, .us-row-go > .ic):is([dir=rtl],[dir=rtl] *) {
+  scale: none;
+}
+:is(.us-row-e > .ic, .us-row-go > .ic):is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
+  scale: -1 1;
+  transform-origin: 50% 50%;
+}
+.plc2 .pls-nodes .nds > li.ndr-p .an > .cv:is([dir=rtl],[dir=rtl] *) {
+  scale: none;
+}
+.plc2 .pls-nodes .nds > li.ndr-p .an > .cv:is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
+  scale: -1 1;
+  transform-origin: 50% 50%;
+}
+
+/* A kit fold's CSS-drawn mark (sidebar-pages/kit.css): closed it points the words' way, open it points down. */
+.u-fold > summary:is([dir=rtl],[dir=rtl] *)::before {
+  transform: rotate(135deg);
+}
+.u-fold[open] > summary:is([dir=rtl],[dir=rtl] *)::before {
+  transform: rotate(45deg);
+}

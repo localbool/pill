@@ -1,0 +1,542 @@
+{
+ "entity": "Halden & Rowe Inc",
+ "account": "1000 Operating account",
+ "currency": "USD",
+ "as_of": "2026-12-14",
+ "opening": {
+  "date": "2026-11-30",
+  "amount": "38526.40",
+  "source": "Books · 1000 balance Nov 30"
+ },
+ "reserve": "30000.00",
+ "actual_through": 2,
+ "links": {
+  "discussion": "Weekly cash review",
+  "outcome": "Keep a 30k cash reserve"
+ },
+ "weeks": [
+  {
+   "n": 1,
+   "from": "2026-11-30",
+   "to": "2026-12-06"
+  },
+  {
+   "n": 2,
+   "from": "2026-12-07",
+   "to": "2026-12-13"
+  },
+  {
+   "n": 3,
+   "from": "2026-12-14",
+   "to": "2026-12-20"
+  },
+  {
+   "n": 4,
+   "from": "2026-12-21",
+   "to": "2026-12-27"
+  },
+  {
+   "n": 5,
+   "from": "2026-12-28",
+   "to": "2027-01-03"
+  },
+  {
+   "n": 6,
+   "from": "2027-01-04",
+   "to": "2027-01-10"
+  },
+  {
+   "n": 7,
+   "from": "2027-01-11",
+   "to": "2027-01-17"
+  },
+  {
+   "n": 8,
+   "from": "2027-01-18",
+   "to": "2027-01-24"
+  },
+  {
+   "n": 9,
+   "from": "2027-01-25",
+   "to": "2027-01-31"
+  },
+  {
+   "n": 10,
+   "from": "2027-02-01",
+   "to": "2027-02-07"
+  },
+  {
+   "n": 11,
+   "from": "2027-02-08",
+   "to": "2027-02-14"
+  },
+  {
+   "n": 12,
+   "from": "2027-02-15",
+   "to": "2027-02-21"
+  },
+  {
+   "n": 13,
+   "from": "2027-02-22",
+   "to": "2027-02-28"
+  }
+ ],
+ "flows": [
+  {
+   "id": "F-01",
+   "week": 1,
+   "date": "2026-12-01",
+   "name": "December rent · Calder Works",
+   "kind": "out",
+   "amount": "4200.00",
+   "basis": "actual",
+   "owner": "M. Okafor",
+   "assumption": "Standing order",
+   "ref": "ACH 89120"
+  },
+  {
+   "id": "F-02",
+   "week": 1,
+   "date": "2026-12-01",
+   "name": "Accrued payroll Nov 16–30",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "actual",
+   "owner": "M. Okafor",
+   "assumption": "Payroll register P-23",
+   "ref": "GUSTO 1201"
+  },
+  {
+   "id": "F-03",
+   "week": 1,
+   "date": "2026-12-03",
+   "name": "Larkspur Health · INV-2041",
+   "kind": "in",
+   "amount": "12500.00",
+   "basis": "actual",
+   "owner": "A. Rowe",
+   "assumption": "Paid on due date",
+   "ref": "Wire LH-0412"
+  },
+  {
+   "id": "F-04",
+   "week": 1,
+   "date": "2026-12-05",
+   "name": "Card statement",
+   "kind": "out",
+   "amount": "1284.00",
+   "basis": "actual",
+   "owner": "M. Okafor",
+   "assumption": "Ramp autopay",
+   "ref": "RAMP 1205"
+  },
+  {
+   "id": "F-05",
+   "week": 2,
+   "date": "2026-12-09",
+   "name": "Tessel Studio · INV-2040",
+   "kind": "in",
+   "amount": "4450.00",
+   "basis": "actual",
+   "owner": "A. Rowe",
+   "assumption": "Paid after second reminder",
+   "ref": "ACH TS-77"
+  },
+  {
+   "id": "F-06",
+   "week": 2,
+   "date": "2026-12-12",
+   "name": "Ines Varga · B-3318",
+   "kind": "out",
+   "amount": "3150.00",
+   "basis": "actual",
+   "owner": "M. Okafor",
+   "assumption": "Paid on due date",
+   "ref": "ACH 89311"
+  },
+  {
+   "id": "F-07",
+   "week": 3,
+   "date": "2026-12-15",
+   "name": "Payroll Dec 1–15",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-08",
+   "week": 3,
+   "date": "2026-12-18",
+   "name": "Halvard Electric · B-3305",
+   "kind": "out",
+   "amount": "1610.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Overdue; pay this week",
+   "ref": null
+  },
+  {
+   "id": "F-09",
+   "week": 3,
+   "date": "2026-12-18",
+   "name": "Northgate Print · B-3309",
+   "kind": "out",
+   "amount": "1640.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "After call-back on known number",
+   "ref": null
+  },
+  {
+   "id": "F-10",
+   "week": 4,
+   "date": "2026-12-21",
+   "name": "Pellam Books · INV-2042",
+   "kind": "in",
+   "amount": "4800.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Pays one day after due date",
+   "ref": null
+  },
+  {
+   "id": "F-11",
+   "week": 4,
+   "date": "2026-12-23",
+   "name": "Software renewals",
+   "kind": "out",
+   "amount": "420.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Card, two annual seats",
+   "ref": null
+  },
+  {
+   "id": "F-12",
+   "week": 5,
+   "date": "2026-12-31",
+   "name": "Payroll Dec 16–31",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-13",
+   "week": 5,
+   "date": "2027-01-01",
+   "name": "January rent · Calder Works",
+   "kind": "out",
+   "amount": "4200.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Standing order",
+   "ref": null
+  },
+  {
+   "id": "F-14",
+   "week": 5,
+   "date": "2027-01-02",
+   "name": "Card statement",
+   "kind": "out",
+   "amount": "1900.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Three-month average",
+   "ref": null
+  },
+  {
+   "id": "F-15",
+   "week": 6,
+   "date": "2027-01-06",
+   "name": "Larkspur Health · phase 2 deposit",
+   "kind": "in",
+   "amount": "15000.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Signed SOW; deposit at kickoff Jan 6",
+   "ref": null
+  },
+  {
+   "id": "F-16",
+   "week": 6,
+   "date": "2027-01-08",
+   "name": "Quarry Lane Films · INV-2033",
+   "kind": "in",
+   "amount": "3750.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Promised after delivery note is sent",
+   "ref": null
+  },
+  {
+   "id": "F-17",
+   "week": 6,
+   "date": "2027-01-08",
+   "name": "Contractors · illustration",
+   "kind": "out",
+   "amount": "2800.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Two briefs booked",
+   "ref": null
+  },
+  {
+   "id": "F-18",
+   "week": 7,
+   "date": "2027-01-15",
+   "name": "Payroll Jan 1–15",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-19",
+   "week": 7,
+   "date": "2027-01-15",
+   "name": "Sales tax remittance",
+   "kind": "out",
+   "amount": "300.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "INV-2042 tax",
+   "ref": null
+  },
+  {
+   "id": "F-20",
+   "week": 8,
+   "date": "2027-01-20",
+   "name": "Fenwick Audio · INV-2039 undisputed",
+   "kind": "in",
+   "amount": "640.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Undisputed 640.00 only",
+   "ref": null
+  },
+  {
+   "id": "F-21",
+   "week": 8,
+   "date": "2027-01-22",
+   "name": "Card statement",
+   "kind": "out",
+   "amount": "1900.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Three-month average",
+   "ref": null
+  },
+  {
+   "id": "F-22",
+   "week": 9,
+   "date": "2027-01-29",
+   "name": "Payroll Jan 16–31",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-23",
+   "week": 9,
+   "date": "2027-01-29",
+   "name": "Insurance · annual",
+   "kind": "out",
+   "amount": "3480.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Renewal quote Q-2027",
+   "ref": null
+  },
+  {
+   "id": "F-24",
+   "week": 10,
+   "date": "2027-02-01",
+   "name": "February rent · Calder Works",
+   "kind": "out",
+   "amount": "4200.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Standing order",
+   "ref": null
+  },
+  {
+   "id": "F-25",
+   "week": 10,
+   "date": "2027-02-03",
+   "name": "Larkspur Health · phase 2 milestone",
+   "kind": "in",
+   "amount": "12500.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Milestone 1 accepted",
+   "ref": null
+  },
+  {
+   "id": "F-26",
+   "week": 10,
+   "date": "2027-02-05",
+   "name": "Vossberg Verlag · retainer",
+   "kind": "in",
+   "amount": "6800.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "USD retainer, signed Nov 28",
+   "ref": null
+  },
+  {
+   "id": "F-27",
+   "week": 11,
+   "date": "2027-02-10",
+   "name": "Contractors · type design",
+   "kind": "out",
+   "amount": "3150.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "One brief booked",
+   "ref": null
+  },
+  {
+   "id": "F-28",
+   "week": 11,
+   "date": "2027-02-12",
+   "name": "Card statement",
+   "kind": "out",
+   "amount": "1900.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Three-month average",
+   "ref": null
+  },
+  {
+   "id": "F-29",
+   "week": 12,
+   "date": "2027-02-15",
+   "name": "Payroll Feb 1–15",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-30",
+   "week": 12,
+   "date": "2027-02-19",
+   "name": "Moreno & Ash · retainer",
+   "kind": "in",
+   "amount": "6000.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Renewal in discussion",
+   "ref": null
+  },
+  {
+   "id": "F-31",
+   "week": 13,
+   "date": "2027-02-26",
+   "name": "Payroll Feb 16–28",
+   "kind": "out",
+   "amount": "9600.00",
+   "basis": "estimate",
+   "owner": "M. Okafor",
+   "assumption": "Same as November",
+   "ref": null
+  },
+  {
+   "id": "F-32",
+   "week": 13,
+   "date": "2027-02-26",
+   "name": "Pellam Books · licence renewal",
+   "kind": "in",
+   "amount": "4500.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Annual, auto-renews",
+   "ref": null
+  },
+  {
+   "id": "F-33",
+   "week": 3,
+   "date": "2026-12-17",
+   "name": "Larkspur Health · INV-2043",
+   "kind": "in",
+   "amount": "12500.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Sprint 2 invoiced Dec 3, net 14",
+   "ref": null
+  },
+  {
+   "id": "F-34",
+   "week": 4,
+   "date": "2026-12-24",
+   "name": "Osric Labs · Q1 retainer",
+   "kind": "in",
+   "amount": "9000.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Invoiced Dec 10, net 14",
+   "ref": null
+  },
+  {
+   "id": "F-36",
+   "week": 9,
+   "date": "2027-01-28",
+   "name": "Larkspur Health · INV-2045",
+   "kind": "in",
+   "amount": "12500.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Sprint 3, net 14",
+   "ref": null
+  },
+  {
+   "id": "F-37",
+   "week": 11,
+   "date": "2027-02-11",
+   "name": "Osric Labs · INV-2047",
+   "kind": "in",
+   "amount": "8000.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Monthly retainer",
+   "ref": null
+  },
+  {
+   "id": "F-38",
+   "week": 13,
+   "date": "2027-02-24",
+   "name": "Larkspur Health · milestone 2",
+   "kind": "in",
+   "amount": "12500.00",
+   "basis": "estimate",
+   "owner": "A. Rowe",
+   "assumption": "Phase 2 milestone 2",
+   "ref": null
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "slip",
+   "name": "Larkspur deposit slips 3 weeks",
+   "moves": [
+    {
+     "flow": "F-15",
+     "week": 9
+    }
+   ]
+  }
+ ]
+}

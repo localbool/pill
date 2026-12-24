@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.fireflies",
+  "name": "Fireflies",
+  "aliases": [
+    "Fireflies.ai",
+    "AskFred"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Meeting transcripts, summaries and action items",
+  "about": "Searches past calls and interviews, reads transcripts and summaries, and pulls out decisions and action items.",
+  "tags": [
+    "fireflies",
+    "meetings",
+    "transcripts",
+    "calls",
+    "interviews",
+    "notes",
+    "summaries",
+    "action-items",
+    "sales-calls",
+    "research"
+  ],
+  "setup_url": "https://docs.fireflies.ai/getting-started/mcp-configuration",
+  "setup_note": "Sign in with Fireflies; agents reach only meetings your account can see.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with Fireflies in the browser."
+    },
+    {
+      "text": "Approve the access Fireflies shows. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Fireflies runs this server itself. Questions and searches an agent sends go to Fireflies, as they would from Fireflies' own apps."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists only the tools Fireflies marks read-only: search, transcripts, summaries and analytics. Standard can also share meetings by email, rename or move them, make soundbites, upload recordings and ask AskFred, after you approve each one."
+    },
+    {
+      "title": "Which meetings agents see",
+      "text": "Only meetings your Fireflies account can already open, including ones teammates shared with you."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.fireflies.ai/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Fireflies (hosted): search meetings, read transcripts and summaries; share, organize and upload on Standard.",
+    "recommend_when": "Use when the member records calls with Fireflies: find a past sales call, customer interview or standup, read its transcript or summary, or collect action items and quotes. Not for Granola or Fathom notes.",
+    "capability_tags": [
+      "meetings",
+      "transcripts",
+      "summaries",
+      "action-items",
+      "search",
+      "calls"
+    ],
+    "quick_examples": [
+      "fireflies_get_transcripts with a customer's email in participants, then fireflies_get_summary on the newest",
+      "Read a transcript and quote what the customer said about pricing",
+      "Collect every action item assigned to the member this week"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: questions and searches leave this workspace for Fireflies.",
+      "Transcripts hold what other people said: quote them only where the member asks, and never send them to anyone else without the member's go-ahead.",
+      "On a Read-only grant, only search and read; Pill refuses tools Fireflies does not mark read-only.",
+      "Sharing a meeting gives the people it names access to its recording and transcript: confirm every recipient with the member first.",
+      "Uploading a recording sends that file to Fireflies for transcription: confirm with the member first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.fireflies.ai"
+    ]
+  }
+}

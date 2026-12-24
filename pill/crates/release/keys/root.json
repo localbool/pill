@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "root_version": 1,
+  "threshold": 1,
+  "keys": [
+    {
+      "id": "yubikey-primary",
+      "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIA/+AVc5HgGCHbEVeMJMPMsvSHaN5eXCtIxKR0ENsOgEAAAAEHNzaDpwaWxsLXJlbGVhc2U=",
+      "require_uv": true
+    },
+    {
+      "id": "yubikey-backup",
+      "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIOyWJ9Uz2syL8uvpa9tbe+oIfc/k0fwHFmGIQ8Ytd/mdAAAAEHNzaDpwaWxsLXJlbGVhc2U=",
+      "require_uv": true
+    },
+    {
+      "id": "yubikey-web-primary",
+      "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEr1gJz48a01mX4JzKNo36MR2nHX1Btc773q72vVGuimd8z9KIKBKcgB7iinVlL7SgUytt57Ttnpb3ZGr5SdOowQ== dPotv03b63w2-E80R3CzJQTiI4Ac8gRW4fV_basHAgXFIXuMkJHuV1XkIleFgXX6gEPp9yRZbeTmpvqgKVckGQ",
+      "require_uv": true
+    },
+    {
+      "id": "yubikey-web-backup",
+      "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo1uz2Wnt/0aRrd499yJ2o5X1p3Q5pc7vx71VQPXALh+0DoWuwCZaVZKZRBSCxMAQm8Ds1VzmZQOmhNUtIE2Duw== uam73VQ5Ra7ycSBINCglgKxkQXLEUKsW96uy6WvXmeHvZ3qkjPeEwIMcFJj7juKy5PPDC-DIgUISL-6h4L9Spg",
+      "require_uv": true
+    }
+  ],
+  "revoked": []
+}

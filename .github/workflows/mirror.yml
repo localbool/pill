@@ -1,0 +1,300 @@
+# Mirrors a published release to releases.pill.dev (Cloudflare R2), the
+# endpoint every install and update reads first. GitHub Releases stays the
+# source of truth and the fallback.
+#
+# Nothing from the tag is trusted to check the tag. The tooling and the keys
+# come from the default branch: the tag's signature is checked against the
+# default branch's maintainer keys (or, for a tag GitHub made on publishing a
+# release started by hand, which has none, the signed manifest must name the
+# tag's own commit), pill-release is built from the default
+# branch, and the manifest is verified under the default branch's
+# keys/root.json (the YubiKey signature, channel, expiry), then every artifact
+# it names against its SHA-256 and size. The channel file moves last, only
+# forward (a higher manifest_seq, a version not below the one it names), once
+# everything it names is in place.
+#
+# Runs on GitHub's hosted ubuntu-24.04 once the repository is public (free;
+# the job is light), on a Boat CI VM (boat) while it is private, so it spends
+# no Actions minutes: the Rust toolchain, gh, jq and AWS CLI v2 come from the
+# default branch's pill/scripts/ci/, each kept as the runner has it when it
+# is there already (a hosted runner's AWS CLI v2; else, as on a Boat VM, the
+# one pinned by version and SHA-256).
+#
+# The R2 keys live in the `releases` environment. Keep its deployment rule at
+# "Selected tags: v*.*.*" with required reviewers: it then runs for a
+# release's tag alone. A run by hand is `gh workflow run mirror.yml --ref
+# vX.Y.Z -f tag=vX.Y.Z`, and is refused unless the ref is that tag.
+
+name: mirror
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The published release to mirror (vX.Y.Z)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+env:
+  # GitHub's hosted Linux runners run in C.UTF-8 (Boat CI VMs set
+  # en_US.UTF-8): one collation (sort, ls) wherever this runs.
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: never
+  BUCKET: releases-pill-dev
+  PUBLIC_BASE: https://releases.pill.dev
+
+jobs:
+  mirror:
+    name: Verify, then mirror
+    runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    # Stable releases alone: a Redpill build (always `-redpill.N`, signed by
+    # its own key, published to R2 by `pill-release publish`) is never
+    # mirrored from GitHub, nor verified against the stable root here.
+    if: ${{ !contains(github.event.release.tag_name || inputs.tag, '-redpill.') }}
+    # The R2 keys live in this environment's secrets, with its own reviewers,
+    # and it is restricted to v*.*.* tags (see the header).
+    environment: releases
+    steps:
+      - name: Tag
+        id: tag
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$tag is not a release tag"; exit 1; }
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+      - name: Run from the release's tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          [ "$GITHUB_REF" = "refs/tags/$TAG" ] || { echo "::error::run this for $TAG from its tag (--ref $TAG), not $GITHUB_REF"; exit 1; }
+
+      # The default branch: the tooling and the keys every check below uses.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh git gh jq unzip curl ca-certificates
+          bash pill/scripts/ci/setup-awscli.sh
+
+      - name: The tag is on the default branch, and signed by a maintainer if signed at all
+        id: signed
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          signers="$RUNNER_TEMP/maintainers_allowed_signers"
+          cp pill/scripts/maintainers_allowed_signers "$signers"
+          grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on the default branch"; exit 1; }
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" HEAD || { echo "::error::$TAG is not on the default branch"; exit 1; }
+          tag_sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$TAG is no commit"; exit 1; }
+          # An unsigned tag is one GitHub made on publishing a release started
+          # by hand (release.yml, mode release): it is taken only for a
+          # manifest the YubiKey signed that names this very commit, checked
+          # below. A tag that is signed, but not by a maintainer, never is.
+          signed=false
+          if [ "$(git cat-file -t "refs/tags/$TAG")" = tag ]; then
+            git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
+              || { echo "::error::$TAG's signature does not verify against the default branch's maintainer keys"; exit 1; }
+            signed=true
+          fi
+          { echo "signed=$signed"; echo "tag_sha=$tag_sha"; } >>"$GITHUB_OUTPUT"
+
+      - name: The release root is not the test keys
+        run: |
+          if grep -q '"test": *true' pill/crates/release/keys/root.json; then
+            echo "::error::the default branch's release root is the test keys: nothing it signs is mirrored"
+            exit 1
+          fi
+
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh
+
+      - name: pill-release, as built from the default branch
+        working-directory: pill
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p pill-release
+          pr="$PWD/target/release/pill-release"
+          "$pr" root test >"$RUNNER_TEMP/test-root.json"
+          "$pr" allowed-signers --root "$RUNNER_TEMP/test-root.json" | awk '{print $NF}' >"$RUNNER_TEMP/test-keys"
+          if "$pr" allowed-signers | grep -qFf "$RUNNER_TEMP/test-keys"; then
+            echo "::error::the built pill-release trusts a test key: nothing it verifies is mirrored"
+            exit 1
+          fi
+          # Every kind of key, in the binary and in the file it is given below.
+          { "$pr" root no-test-keys && "$pr" root no-test-keys --root crates/release/keys/root.json; } \
+            || { echo "::error::the default branch's release root names a published test key: nothing it signs is mirrored"; exit 1; }
+
+      - name: Download the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          state="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')"
+          [ "${state% *}" = false ] || { echo "::error::$TAG is still a draft"; exit 1; }
+          [ "${state#* }" = false ] || { echo "::error::$TAG is marked a prerelease: only a stable release is mirrored"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+          ls -la dist
+
+      - name: Verify the manifest and every artifact
+        id: verify
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          TAG_SIGNED: ${{ steps.signed.outputs.signed }}
+          TAG_SHA: ${{ steps.signed.outputs.tag_sha }}
+        run: |
+          set -euo pipefail
+          pr=pill/target/release/pill-release
+          [ -f dist/manifest.json ] && [ -f dist/manifest.json.sig ] || { echo "::error::$TAG has no signed manifest (manifest.json + manifest.json.sig)"; exit 1; }
+          root=pill/crates/release/keys/root.json
+          "$pr" verify --root "$root" --manifest dist/manifest.json --sig dist/manifest.json.sig
+          version="$(jq -r .version dist/manifest.json)"
+          channel="$(jq -r .channel dist/manifest.json)"
+          seq="$(jq -r .manifest_seq dist/manifest.json)"
+          [ "v$version" = "$TAG" ] || { echo "::error::the manifest is v$version, the release $TAG"; exit 1; }
+          [[ "$channel" =~ ^[a-z]+$ ]] || { echo "::error::channel $channel"; exit 1; }
+          # The manifest stands in for an unsigned tag's signature: signed on
+          # the YubiKey (above), stable, of this version, of this commit.
+          if [ "$TAG_SIGNED" != true ]; then
+            commit="$(jq -r .commit dist/manifest.json)"
+            [ "$channel" = stable ] || { echo "::error::$TAG is not signed, and its manifest is of $channel, not stable"; exit 1; }
+            [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && [ "$commit" = "$TAG_SHA" ] \
+              || { echo "::error::$TAG is not signed, and its signed manifest names the commit '$commit', not the tag's $TAG_SHA"; exit 1; }
+            echo "$TAG is not signed; its YubiKey-signed manifest names its commit $TAG_SHA"
+          fi
+          jq -r '.artifacts[].name' dist/manifest.json >"$RUNNER_TEMP/names"
+          [ -s "$RUNNER_TEMP/names" ] || { echo "::error::the manifest names no artifact"; exit 1; }
+          while IFS= read -r name; do
+            [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::$name is not a file name"; exit 1; }
+            "$pr" verify --root "$root" --manifest dist/manifest.json --sig dist/manifest.json.sig --artifact "dist/$name" >/dev/null
+            echo "ok $name"
+          done <"$RUNNER_TEMP/names"
+          # A hub-only release naming an older node build carries that
+          # build's manifest, re-signed (`pill-release sign --node-manifest`):
+          # checked as `publish` checks it, and mirrored before the channel
+          # moves, or hubs reading R2 alone strand the machines behind it.
+          carried=false
+          node="$(jq -r '.node_version // empty' dist/manifest.json)"
+          if [ "$(jq -r '.interrupts_threads' dist/manifest.json)" = false ] && [ -n "$node" ] && [ "$node" != "$version" ]; then
+            [ -f dist/node-manifest.json ] && [ -f dist/node-manifest.json.sig ] \
+              || { echo "::error::$TAG keeps threads running and names the node build v$node, but carries no manifest of it (node-manifest.json + node-manifest.json.sig)"; exit 1; }
+            "$pr" verify --root "$root" --manifest dist/node-manifest.json --sig dist/node-manifest.json.sig >/dev/null \
+              || { echo "::error::$TAG's node-manifest.json does not verify"; exit 1; }
+            [ "$(jq -r .channel dist/node-manifest.json)" = "$channel" ] || { echo "::error::node-manifest.json is not of the $channel channel"; exit 1; }
+            [ "$(jq -r .version dist/node-manifest.json)" = "$node" ] || { echo "::error::node-manifest.json is not v$node's manifest"; exit 1; }
+            [ "$(jq -r .expires_at dist/node-manifest.json)" -ge "$(jq -r .expires_at dist/manifest.json)" ] \
+              || { echo "::error::node-manifest.json (v$node) expires before $TAG does"; exit 1; }
+            [ "$(jq -r .manifest_seq dist/node-manifest.json)" -lt "$seq" ] \
+              || { echo "::error::node-manifest.json (v$node) is not signed under a seq below $TAG's $seq"; exit 1; }
+            carried=true
+            echo "ok node-manifest.json (v$node)"
+          fi
+          { echo "version=$version"; echo "channel=$channel"; echo "seq=$seq"; echo "carried=$carried"; } >>"$GITHUB_OUTPUT"
+
+      - name: Does the channel move forward?
+        id: channel
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CHANNEL: ${{ steps.verify.outputs.channel }}
+          SEQ: ${{ steps.verify.outputs.seq }}
+        run: |
+          set -euo pipefail
+          [ -n "$R2_ENDPOINT" ] && [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::R2_ENDPOINT, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY are needed"; exit 1; }
+          pr=pill/target/release/pill-release
+          root=pill/crates/release/keys/root.json
+          move=true
+          # The bucket itself, not the CDN: only a missing file means "no
+          # channel yet". Any other failure stops the mirror.
+          if aws s3 cp "s3://$BUCKET/channels/$CHANNEL.json" "$RUNNER_TEMP/current.json" --endpoint-url "$R2_ENDPOINT" --only-show-errors 2>"$RUNNER_TEMP/cp.err"; then
+            cur_seq="$(jq -r .manifest_seq "$RUNNER_TEMP/current.json")"
+            cur_version="$(jq -r .version "$RUNNER_TEMP/current.json")"
+            [[ "$cur_seq" =~ ^[0-9]+$ ]] || { echo "::error::channels/$CHANNEL.json has no readable manifest_seq"; exit 1; }
+            if cmp -s "$RUNNER_TEMP/current.json" dist/manifest.json; then
+              echo "the channel already names this manifest"
+            elif ! [ "$SEQ" -gt "$cur_seq" ]; then
+              echo "::error::manifest_seq $SEQ is not above the channel's $cur_seq: sign it again with a higher --seq"
+              exit 1
+            elif ! "$pr" verify --root "$root" --manifest dist/manifest.json --sig dist/manifest.json.sig --current "$cur_version" >/dev/null 2>&1; then
+              # An older line's patch: mirrored at its versioned path, the channel stays.
+              echo "::warning::$cur_version, on the channel, is newer; this release is mirrored but the channel stays"
+              move=false
+            fi
+          elif grep -qE '\((404|NoSuchKey)\)|Not Found|does not exist' "$RUNNER_TEMP/cp.err"; then
+            echo "no channel file yet"
+          else
+            cat "$RUNNER_TEMP/cp.err" >&2
+            echo "::error::could not read channels/$CHANNEL.json from the bucket; nothing mirrored"
+            exit 1
+          fi
+          echo "move=$move" >>"$GITHUB_OUTPUT"
+
+      - name: Mirror to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          TAG: ${{ steps.tag.outputs.tag }}
+          CHANNEL: ${{ steps.verify.outputs.channel }}
+          MOVE: ${{ steps.channel.outputs.move }}
+          CARRIED: ${{ steps.verify.outputs.carried }}
+        run: |
+          set -euo pipefail
+          [ -n "$R2_ENDPOINT" ] && [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::R2_ENDPOINT, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY are needed"; exit 1; }
+          put() { # <file> <key> <cache-control> [content-type]
+            aws s3 cp "$1" "s3://$BUCKET/$2" --endpoint-url "$R2_ENDPOINT" --cache-control "$3" ${4:+--content-type "$4"} --only-show-errors
+          }
+          forever="public, max-age=31536000, immutable"
+          while IFS= read -r name; do put "dist/$name" "$TAG/$name" "$forever"; done <"$RUNNER_TEMP/names"
+          [ ! -f dist/SHA256SUMS ] || put dist/SHA256SUMS "$TAG/SHA256SUMS" "$forever" text/plain
+          put dist/manifest.json.sig "$TAG/manifest.json.sig" "$forever" text/plain
+          put dist/manifest.json "$TAG/manifest.json" "$forever" application/json
+          # What was written is what was verified.
+          aws s3 cp "s3://$BUCKET/$TAG/manifest.json" "$RUNNER_TEMP/back.json" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          cmp dist/manifest.json "$RUNNER_TEMP/back.json"
+          # The node build it names, carried re-signed: in place before the
+          # channel names the release.
+          if [ "$CARRIED" = true ]; then
+            put dist/node-manifest.json.sig "$TAG/node-manifest.json.sig" "$forever" text/plain
+            put dist/node-manifest.json "$TAG/node-manifest.json" "$forever" application/json
+            aws s3 cp "s3://$BUCKET/$TAG/node-manifest.json" "$RUNNER_TEMP/back-node.json" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            cmp dist/node-manifest.json "$RUNNER_TEMP/back-node.json"
+          fi
+          if [ "$MOVE" = true ]; then
+            # The channel last, once everything it names is in place. A reader
+            # caught between these two writes gets a pair that does not
+            # verify and is refused, never misled.
+            put dist/manifest.json.sig "channels/$CHANNEL.json.sig" "public, max-age=60" text/plain
+            put dist/manifest.json "channels/$CHANNEL.json" "public, max-age=60" application/json
+          fi
+          echo "mirrored $TAG to $PUBLIC_BASE/$TAG/ (channel moved: $MOVE)" >>"$GITHUB_STEP_SUMMARY"

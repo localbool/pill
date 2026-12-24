@@ -1,0 +1,196 @@
+/* The lineage (UNIFIED_SPEC 7.2; T6, T9): one row for every kind at every depth (.lnr), the panel beside the pane or
+   over its end (.lnp), and the phone's pushed "Lineage" screen (.lns). Imported by the thread's own files only. Tokens
+   only, so Dark and Light come from the theme. Nothing on a row has a hue but "Failed", "Stuck" and "Timed out". */
+
+/* ================= the panel's place in the pane ================= */
+/* Beside the pane from 900px of host: the pane's column gives the panel its 320px at its end. */
+.app.r27>.th.pane[data-lin="beside"]{padding-inline:max(0px,calc((100% - 320px - 768px)/2)) calc(320px + max(0px,calc((100% - 320px - 768px)/2)))}
+.th>.lnp{position:absolute;inset-block:0;inset-inline-end:0;z-index:20;display:flex;flex-direction:column;min-height:0;max-width:100%;border-inline-start:1px solid var(--u-rule,var(--line));background:var(--u-ground,var(--ground))}
+.th>.lnp[data-mode="over"]{z-index:40;box-shadow:var(--u-shadow-float,none)}
+.th>.lnp-scrim{position:absolute;inset:0;z-index:39;background:var(--u-scrim,rgba(0,0,0,.4))}
+.lnp-in{display:flex;flex-direction:column;min-height:0;height:100%}
+.lnp-hd{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px 0 16px;border-bottom:1px solid var(--u-rule,var(--line))}
+/* Beside the pane the panel's head carries no hairline of its own: the thread's full-width head (.thh) draws the line,
+   and a second one at the panel's 44px stepped below it (as the Deliverables drawer beside, thread-ergonomics.css). */
+.th>.lnp[data-mode="beside"]>.lnp-in>.lnp-hd{border-bottom-color:transparent}
+.lnp-t{flex:1 1 auto;margin:0;font:var(--u-t-head,600 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
+.lnp-t:focus{outline:0}
+.lnp-bd{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 8px 16px}
+
+/* ================= the body: Started by, then the groups started from here (no heading of their own above) ================= */
+.lnb{display:grid;gap:12px;min-width:0}
+.lnb-sec{display:grid;gap:2px;min-width:0}
+.lnb-h{margin:0;padding:4px 8px;font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+/* "Started from here" in two groups, Running and then Idle: a quiet head with its count; a hairline between them. */
+.lnb-grp{display:grid;gap:2px;min-width:0}
+.lnb-grp+.lnb-grp{margin-top:6px;padding-top:8px;border-top:1px solid var(--u-rule,var(--line))}
+/* The count ends on the rows' state words: the row's 8px, past the disclosure's room (44px on the phone). */
+.lnb-gh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0;padding:4px 8px 2px;padding-inline-end:calc(8px + var(--u-tap,32px));font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.lnb-grp[data-group="running"] .lnb-gh{color:var(--u-text,var(--text))}
+.lnb-gn{color:var(--u-text-2,var(--text-2));font-variant-numeric:tabular-nums}
+.lnb-nil,.lnb-pill{margin:0;padding:4px 8px;font:var(--u-t-ui,500 13px/20px var(--u-sans))}
+
+/* ================= .lnr: one row ================= */
+.lnl{display:grid;gap:0;margin:0;padding:0;list-style:none;min-width:0}
+/* A level steps in 16px, with a 1px hairline. */
+.lnl-in{margin-inline-start:16px;padding-inline-start:0;border-inline-start:1px solid var(--u-rule,var(--line))}
+.lnr{display:grid;min-width:0}
+.lnr-r{display:grid;grid-template-columns:minmax(0,1fr) var(--u-tap,32px);align-items:center;min-width:0;border-radius:var(--u-r-hover,6px)}
+/* No row here opens in place: no column is held for its button. */
+.lnb:not(:has(button.lnr-x)) .lnr-r{grid-template-columns:minmax(0,1fr)}
+.lnb:not(:has(button.lnr-x)) .lnr-r>.lnr-x{display:none}
+.lnr-r[data-current]{background:var(--u-step,var(--step))}
+.lnr-b{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:center;min-width:0;min-height:48px;margin:0;padding:6px 8px;border:0;border-radius:var(--u-r-hover,6px);background:none;color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans));text-align:start;text-decoration:none;cursor:pointer}
+span.lnr-b{cursor:default}
+:is(a,button).lnr-b:hover{background:var(--u-hover,var(--control))}
+.lnr-b:focus-visible,.lnr-x:focus-visible,.lnr-more:focus-visible,.lnl-all:focus-visible,.lnb-gh:focus-visible,.lnb-sec[data-sec="from"]:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+/* A head, or the "from" section, takes focus only when the row focus was on left the page (m1): never a ring for a press. */
+.lnb-gh:focus:not(:focus-visible),.lnb-sec[data-sec="from"]:focus:not(:focus-visible){outline:0}
+.lnr-i{width:16px;height:16px;color:var(--u-text-2,var(--text-2))}
+.lnr-t{display:grid;min-width:0}
+.lnr-1{font:var(--u-t-name,600 13px/20px var(--u-sans))}
+.lnr-1.code{font:var(--u-t-code,400 12px/20px var(--u-mono))}
+.lnr-1.lnr-q{font:var(--u-t-ui,500 13px/20px var(--u-sans));font-weight:400}
+.lnr-2{font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.lnr .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The state word over the time, in tabular figures; neither is ever cut. */
+.lnr-e{display:grid;justify-items:end;white-space:nowrap}
+.lnr-s{font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
+.lnr-s.q{color:var(--u-text-2,var(--text-2))}
+.lnr-s.bad{color:var(--u-fault,var(--fault))}
+.lnr-ts{font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2));font-variant-numeric:tabular-nums}
+/* The quiet disclosure: the row's one other target; a row without one keeps its room. */
+.lnr-x{display:grid;place-items:center;width:var(--u-tap,32px);height:var(--u-tap,32px);margin:0;padding:0;border:0;border-radius:var(--u-r-hover,6px);background:none;color:var(--u-text-2,var(--text-2))}
+button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,var(--text))}
+.lnr-x .chv{transition:transform var(--u-fast,120ms) ease}
+.lnr-x[aria-expanded="true"] .chv{transform:rotate(90deg)}
+.lnr-more,.lnl-all{justify-self:start;margin:0 0 4px 34px;padding:4px 0;font:var(--u-t-ui,500 13px/20px var(--u-sans))}
+.lnl-all{margin-inline-start:8px}
+.lnr-sk{min-height:48px;margin:2px 0;border-radius:var(--u-r-hover,6px);background:var(--u-panel,var(--panel))}
+
+/* ================= the phone: rows of 56px, the time on line 2; the pushed screen ================= */
+.phn .lnr-b{min-height:56px;grid-template-columns:20px minmax(0,1fr) auto}
+.phn .lnr-r{grid-template-columns:minmax(0,1fr) 44px}
+.phn .lnr-x{width:44px;height:44px}
+.phn .lnb-gh{padding-inline-end:52px}
+.th>.lns{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.lns-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding:4px 8px 4px 0;border-bottom:1px solid var(--u-rule,var(--line))}
+.lns-w{display:grid;min-width:0}
+.lns-t{margin:0;font:var(--u-t-bar,600 15px/20px var(--u-sans))}
+.lns-s{margin:0;font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+.lns-bd{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px var(--phx,16px) calc(16px + var(--u-safe-b,0px))}
+
+/* ================= the head's Lineage control ================= */
+/* The Lineage control: the head's tap measure, 44px under a finger on the desktop frame (3.4), in its own room. */
+.th .thh .lnc{flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px)}
+.th .thh .lnc[aria-pressed="true"]{background:var(--u-step,var(--step));color:var(--u-text,var(--text))}
+
+@media (prefers-reduced-motion:reduce){.lnr-x .chv{transition:none}}
+
+/* ================= a screen pushed over the thread (a run opened as a thread, the phone's "Lineage") =================
+   The thread's own parts stay mounted under it, hidden, so its place in the flow, its draft and what it watches are
+   kept for Back. */
+.th[data-covered]>:not(.lns):not(.th-run):not(.th-run-flow):not(.tf-run):not(.lnp):not(.lnp-scrim){display:none !important}
+.th .run-asked .sys-body{padding-inline-start:24px}
+/* "Asked by …": right to left its from arrow stands at the words' right, mirrored so it still points at them (as the
+   provenance chips' arrow, legibility.css). Its line opens nothing, so thread-unified.css's open-fold rule never meets
+   it; left to right it is drawn as the sprite draws it. */
+.th .run-asked .act-i:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+.th .run-say,.th .run-msg{max-width:640px;min-width:0}
+.th .run-msg{padding:8px 12px;border-radius:12px;background:var(--u-panel,var(--panel))}
+/* A run's own sub-agent: a card that opens its run from anywhere on it (MindCard's face), 44px at the least. */
+.th .run-kid{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:44px;margin:0;padding:10px 24px;border-radius:12px;background:var(--panel)}
+.phn .th .run-kid{padding:10px 16px}
+.th .run-kid>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th .run-kid>.q{flex:none}
+.th .run-end{display:flex;gap:8px;align-items:flex-start;max-width:640px}
+.th .run-end p{margin:2px 0 0;color:var(--u-text-2,var(--text-2))}
+.th .run-end.bad>.ic,.th .run-end.bad b{color:var(--u-fault,var(--fault))}
+
+/* ================= a file beside the thread (DELIVERABLES_UNIFIED_SPEC 11.2) ================= */
+/* The one side region holds the lineage or a file, never both. The file's panel is 440 by default, 360 to 720, and the
+   pane keeps at least 420: the pane's column gives it its width at its end, as it does the lineage's 320. */
+/* `--dl-w` is written on the pane and read only by the pane itself: not inherited, so a drag of the panel's edge
+   restyles the pane, not every message in it. No initial value: unset, the 440 fallback stands. */
+@property --dl-w{syntax:"*";inherits:false}
+/* The pane keeps the thread's gutter floor (#12964, sidebar-ux.css) when the file is beside it: this sheet loads after
+   that one, so a 0px floor here would put the column flush against the sidebar's rule on a pane under 1208px. */
+.app.r27:not(.phn)>.th.pane[data-dl="beside"]{padding-inline:max(var(--u-gutter,16px),calc((100% - var(--dl-w,440px) - 768px) / 2)) calc(var(--dl-w,440px) + max(var(--u-gutter,16px),calc((100% - var(--dl-w,440px) - 768px) / 2)))}
+.th>.dlp{position:absolute;inset-block:0;inset-inline-end:0;z-index:20;display:grid;grid-template-rows:minmax(0,1fr);min-height:0;max-width:100%;border-inline-start:1px solid var(--u-rule);background:var(--u-ground)}
+.th>.dlp[data-mode="over"]{z-index:40;box-shadow:var(--u-shadow-float)}
+/* Mid-drag (ThreadLayout `held`): the surface keeps the width it had at the press in a track anchored at the panel's
+   start edge, and is laid out again once, on release; widening shows the panel's ground beyond it, narrowing slides its
+   far edge under the window's (the pane clips). The panel is drawn over Find's bar and the pane's foot, which it only
+   meets while it overlaps the reading column. `--dl-hold` is the panel's own, not inherited, as `--dl-w` is the pane's. */
+@property --dl-hold{syntax:"*";inherits:false}
+.th>.dlp[data-dragging]{z-index:42;grid-template-columns:var(--dl-hold);justify-content:start}
+.th>.dlp-scrim{z-index:39}
+/* A file with no address of its own, Expanded in place: the pane is the file. */
+.th>.dlp[data-mode="expanded"]{inset:0;z-index:40;width:100%;border:0}
+.dlp-grip{position:absolute;inset-block:0;inset-inline-start:-4px;z-index:2;width:8px;cursor:col-resize;touch-action:none}
+.dlp-grip::after{content:"";position:absolute;inset-block:0;inset-inline-start:3px;width:2px;background:var(--u-text-2);opacity:0;transition:opacity var(--u-fast,120ms)}
+.dlp-grip:hover::after,.dlp-grip:focus-visible::after,.dlp-grip:active::after{opacity:1}
+.dlp-grip:focus-visible{outline:0}
+@media (pointer:coarse){.dlp-grip{width:20px;inset-inline-start:-10px}.dlp-grip::after{inset-inline-start:9px}}
+@media (prefers-reduced-motion:no-preference){.th>.dlp{animation:dlp-in var(--u-move,200ms) var(--u-ease,ease)}}
+@keyframes dlp-in{from{opacity:0;transform:translateX(16px)}}
+
+/* ================= a deliverable's living card (DELIVERABLES_UNIFIED_SPEC 11.1) ================= */
+.dlc-list{display:grid;gap:8px;margin:8px 0}
+.dlc{display:grid;gap:0;padding:0;overflow:hidden}
+.dlc-head{display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-row) + 8px);padding:4px 4px 4px 12px}
+.dlc-name{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+.dlc-rev{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlc-rev.is-proposed{color:var(--u-text);font:var(--u-t-name)}
+.dlc-sum{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2)}
+.dlc-notes{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+/* A cloud provider's product (`Google Sheets`) beside the name: quiet metadata, never a pill, a shadow or an overlay on
+   the crop. On a phone a synced card keeps its name, revision and action; a compact one always says its product. */
+.dlc-head>.dlc-prov{display:block;flex:0 1 auto;min-width:0;height:auto;padding:0;border-radius:0;background-color:transparent;box-shadow:none;color:var(--u-text-2);font:var(--u-t-small);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phn .dlc:not([data-compact]):has(.dlc-rev) .dlc-prov{display:none}
+/* What changed takes only the room the name, the product and the revision leave (a basis of 0), so the product is never
+   cut first; on a phone it is not drawn at all, never squeezed to a letter beside the revision and the action. */
+.phn .dlc-sum{display:none}
+/* So on a phone the name has that room: cut only where the revision and the action leave none. */
+.phn .dlc:not([data-compact])>.dlc-head>.dlc-name{flex:0 1 auto;max-width:none}
+/* A provider's file never pulled into Pill has nothing to crop: its card is its head alone, one row on the panel's
+   step that opens the file wherever it is pressed (Open is that same press). */
+.dlc[data-compact]{background-color:var(--u-panel);border-radius:var(--u-r-panel);cursor:pointer}
+.dlc-ic{flex:none;color:var(--u-text-2)}
+@media (hover:hover){.dlc[data-compact]:hover{background-color:color-mix(in srgb,var(--u-text) 5%,var(--u-panel))}}
+.dlc-act{flex:none;margin-inline-start:auto}
+/* A finger's Open: 44px each way, wherever the pointer is a finger. */
+@media (any-hover:none),(pointer:coarse){.dlc-act{min-width:44px;min-height:44px}}
+.dlc-crop{height:152px;margin:0 4px 4px;border-radius:8px;overflow:hidden;cursor:pointer}
+.dlc-crop-in{height:100%;overflow:hidden;pointer-events:none}
+.dlc-crop .dlv{height:100%;max-height:100%}
+/* The crop sets the height (152px, 132px on a phone): the inline surface's own 152px floor never pushes past it. */
+.dlc-crop .dlv-canvas,.dlc-crop .dlv[data-placement=inline] .dlv-canvas{min-height:0}
+/* A picture of the file: no scrollbar anywhere in the crop, whichever part of a viewer scrolls (a Markdown reader's own
+   body too, not only the surface's canvas and grid). */
+.dlc-crop *{scrollbar-width:none}
+.dlc-crop *::-webkit-scrollbar{display:none}
+.phn .dlc-crop{height:132px;border-radius:var(--u-r-panel)}
+/* A file nothing draws has no picture to crop: a strip as tall as its two lines, on every size, from its first paint. */
+.dlc[data-bare] .dlc-crop{height:72px}
+.dlc[data-bare] .dlv-state{padding-block:0}
+/* While a crop's file opens (or waits to come near the screen): its bars centred in the crop, which never changes size. */
+.dlc-crop-in>.dlv-state{box-sizing:border-box;height:100%;margin:0;padding:16px;align-content:center;background:var(--u-ground)}
+/* In its turn: the turn's own 12px gap stands between the card and what came before it. */
+.ag>.dlc-list{margin:0}
+/* An earlier revision's card once a later turn changed the file: one finished-action line, never a crop. */
+.dlc-folded .act-t{display:flex;align-items:baseline;gap:8px;min-width:0}
+.dlc-folded-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlc-folded-r{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+/* Folded rows one under another stand as a turn's finished lines do, edge to edge: the list's own 8px gap is taken
+   back, never the thread's 12px pull (.th .act+.act), which laid each over the one above. */
+.th .dlc-list>.act+.act{margin-top:-8px}
+/* The thread's files in More: name, then Beside or its revision at the end; a long name is cut, never the menu widened. */
+.mi.dlmi{gap:8px;max-width:min(360px,calc(100vw - 24px))}
+.dlmi-i{flex:none;color:var(--u-text-2)}
+.dlmi-n{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlmi .mt{flex:none;margin-inline-start:16px;color:var(--u-text-2);font:var(--u-t-small)}
+.mi.dlmi-more{color:var(--u-text-2)}
+/* The files' heading in More: quiet words over their rows, under the menu's divider; nothing to press. */
+.upop .mi-lbl{position:relative;margin-top:6px;padding:10px 12px 2px;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap;cursor:default;user-select:none}
+.upop .mi-lbl::before{content:"";position:absolute;left:8px;right:8px;top:0;height:1px;background:color-mix(in srgb,var(--u-text) 14%,transparent)}

@@ -1,0 +1,2212 @@
+//! Each thread's token.
+//!
+//! The hub makes one token for a thread. It is known to the hub and, for
+//! the length of a turn, to the node running it, which gives it to the agent
+//! harness as its key for model requests. The gateway asks whose a token is
+//! through [`Threads`], and is answered from memory.
+//!
+//! A token is good for model requests only while its thread has work going:
+//! the record has a turn open for it, its node runs a turn in it or holds
+//! work of its harness in the background that asks the model (agents of
+//! its own, a wake turn that is due, [`Tokens::note_node_state`]). A turn
+//! its node began by itself is the record's once let in, over room or not
+//! (`hub.turn_begun`). A thread with none of these, idle between turns, is
+//! refused: the gateway is told it is closed ([`Whose::Closed`]), which it
+//! never remembers as a refusal, so the request sent as the next turn opens
+//! is asked about afresh. What its node says counts only while the thread may start new
+//! work: a thread held (its project paused or stopped and not kept, the
+//! hub paused or off, or blocked by its own ask: `SeatReach::held`) is
+//! served for the record's own turn alone, which it is let finish. A parked
+//! thread is closed whatever its node says. The other refusal the gateway
+//! knows, that a thread has ended, it remembers for ten minutes, so that
+//! one is kept for a thread that is archived or removed.
+//!
+//! A turn that ends cleanly leaves its thread a short grace
+//! ([`POST_TURN_SIDE_GRACE_MS`]): the harness may still send a request
+//! beside the turn (Codex compacting its context in the background,
+//! `POST /v1/responses/compact`), and the gateway is told so
+//! ([`Whose::SideGrace`]), serving that kind of request alone and refusing
+//! every other as closed. The grace ends early the moment the thread is
+//! ended, parked, held, refused or stopped, or a new turn opens; it is never
+//! remembered by the gateway, so it ends when the hub says it has.
+//!
+//! A gateway holds what it was told of a token. So each time a thread's
+//! work begins or ends, [`Tokens::seat`] and the setters say that what a
+//! model request is answered has changed, and the hub tells the gateway to
+//! ask again: the gateway that served the token a moment ago refuses it
+//! between turns, and serves it again in the thread's next turn. A gateway
+//! that connects names every token it holds and is told of each afresh, so
+//! nothing held from before a hub was started again outlives that.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use pill_gateway::hub::{Fut, Seat, Threads, Whose};
+use pill_proto::{wire, CompartmentId, IdGen, Millis, ProjectId, RoleId, Thread, ThreadId, ThreadState, TurnId};
+
+use crate::keys::{hex, random_hex, Keys};
+use crate::reach::SeatReach;
+
+/// How long after a thread's turn ends cleanly a request beside the turn
+/// (`Route::Side`: a compaction, a count of tokens) is still served with its
+/// token: a harness compacting in the background as its turn ends.
+pub const POST_TURN_SIDE_GRACE_MS: u64 = 60_000;
+
+/// What the gateway is told of a thread: taken from its row each time the
+/// row changes.
+#[derive(Clone, Debug, PartialEq)]
+struct SeatNow {
+    role: Option<RoleId>,
+    project: Option<ProjectId>,
+    harness: Option<String>,
+    root: Option<ThreadId>,
+    compartment: Option<CompartmentId>,
+    /// The accounts whose reach covers it: it is served by these alone.
+    eligible: Vec<String>,
+    /// The accounts it is put on first ([`SeatReach::prefer`]).
+    prefer: Vec<String>,
+    ended: bool,
+    /// Parked: closed whatever its node says, until it is taken up again.
+    parked: bool,
+    /// It may start no new work now (`SeatReach::held`): what its node
+    /// says it holds does not open it.
+    held: bool,
+    /// The record has a turn open for it.
+    running: bool,
+    /// That turn, while it runs: each request's record names it, so its
+    /// usage is kept with why the turn woke. A new turn is a new seat, so
+    /// the gateway asks again and never names the one before.
+    turn: Option<TurnId>,
+}
+
+impl SeatNow {
+    fn seat(&self, thread: ThreadId) -> Seat {
+        Seat {
+            thread,
+            role: self.role.clone(),
+            project: self.project.clone(),
+            harness: self.harness.clone(),
+            root: self.root.clone(),
+            compartment: self.compartment.clone(),
+            eligible: Some(self.eligible.clone()),
+            turn: self.turn.clone(),
+            prefer: self.prefer.clone(),
+        }
+    }
+}
+
+/// Every thread's seat, and the work beside its row that keeps its token
+/// good: under one lock, so that a row's change and a node's word are never
+/// taken against each other's old state.
+#[derive(Default)]
+struct Seats {
+    rows: HashMap<ThreadId, SeatNow>,
+    /// Threads whose node says it runs a turn in them, or holds work of
+    /// their harness in the background.
+    holds_work: HashSet<ThreadId>,
+    /// Threads in `holds_work` whose node went and came back, waiting for it
+    /// to say again what they hold ([`Tokens::await_word`]): each with the
+    /// reconnection it waits on. What the node says of one takes it out.
+    unconfirmed: HashMap<ThreadId, u64>,
+    /// Threads whose turn on their node the hub refused or stopped (not
+    /// admitted, stopped by the member, cut as stuck or over): what the node
+    /// says it runs keeps no seat open until it says it runs none (a state
+    /// that is not `Running`), or the record admits or sends the thread a
+    /// turn ([`Tokens::clear_refused_running`]). So a refused turn, a frame
+    /// said again on a new connection, or background work flipping
+    /// meanwhile never opens it again. Kept here, beside `holds_work`, so a
+    /// node's word and the hub's refusal are never taken against each
+    /// other's old state. Each with the piece that began the turn refused,
+    /// so that turn's own end lets go of it too ([`Tokens::lift_refusal`]).
+    refused_running: HashMap<ThreadId, u64>,
+    /// What each thread's node last said it is doing
+    /// ([`Tokens::note_node_state`]), kept beside the refusal it decides: a
+    /// refusal latches only while the node's last word is that it runs a
+    /// turn, or it has said nothing yet ([`Tokens::refuse_node_turn`]).
+    node_said: HashMap<ThreadId, wire::LiveState>,
+    /// Threads whose record turn ended cleanly a moment ago, each with when
+    /// its post-turn grace ends ([`POST_TURN_SIDE_GRACE_MS`]): a side
+    /// request alone is served with its token until then, while it is
+    /// closed. Ended early the moment it is ended, parked, held, refused or
+    /// stopped, or a turn opens.
+    side_grace: HashMap<ThreadId, Instant>,
+    /// Threads whose turn the hub refused, stopped or cut
+    /// ([`Tokens::refuse_node_turn`]): that turn's end leaves no post-turn
+    /// grace, even where the node's word that it runs none
+    /// ([`Tokens::note_node_state`]) has ended the refusal before the record
+    /// ends the turn. Let go only when the record opens a turn of it again
+    /// ([`Tokens::seat`]) or admits one ([`Tokens::clear_refused_running`]),
+    /// or the thread ends; never by what its node says.
+    no_side_grace: HashSet<ThreadId>,
+    /// The seating generation each thread was last seated (or ended) at
+    /// ([`Tokens::seat_generation`]): a seating read before that, as one
+    /// of every thread off the runner's loop is, never takes back a newer
+    /// one ([`Tokens::seat_unless_newer`]).
+    seated_at: HashMap<ThreadId, u64>,
+    /// The newest seating generation handed out.
+    generation: u64,
+}
+
+impl Seats {
+    /// The next seating generation, the thread marked seated at it.
+    fn seated(&mut self, thread: &ThreadId) -> u64 {
+        self.generation += 1;
+        self.seated_at.insert(thread.clone(), self.generation);
+        self.generation
+    }
+
+    /// Whether a side request (never a model request) with the thread's
+    /// token is served now, its token being closed: its turn ended cleanly
+    /// within [`POST_TURN_SIDE_GRACE_MS`] and nothing has ended the grace.
+    fn in_side_grace(&self, thread: &ThreadId, now: Instant) -> bool {
+        self.side_grace.get(thread).is_some_and(|until| now < *until)
+            && !self.refused_running.contains_key(thread)
+            && self.rows.get(thread).is_some_and(|seat| !seat.ended && !seat.parked && !seat.held && !seat.running)
+    }
+
+    /// Whether a model request with the thread's token is served now: the
+    /// record's turn (a turn its node began by itself is the record's once
+    /// let in, over room or not), or work its node says it holds while the
+    /// thread may start new work.
+    fn open(&self, thread: &ThreadId) -> bool {
+        self.rows.get(thread).is_some_and(|seat| {
+            !seat.ended
+                && !seat.parked
+                && (seat.running || (!seat.held && self.holds_work.contains(thread)))
+        })
+    }
+
+    /// Sets one of the marks beside a row: true when that changed whether
+    /// the thread's token is served. An ended thread takes none: it is
+    /// never opened again by what is said of it.
+    fn mark(&mut self, thread: &ThreadId, set: bool, which: fn(&mut Seats) -> &mut HashSet<ThreadId>) -> bool {
+        let set = set && !self.rows.get(thread).is_some_and(|seat| seat.ended);
+        let before = self.open(thread);
+        let marks = which(self);
+        if set {
+            marks.insert(thread.clone());
+        } else {
+            marks.remove(thread);
+        }
+        before != self.open(thread)
+    }
+}
+
+pub struct Tokens {
+    keys: Arc<Keys>,
+    by_token: RwLock<HashMap<String, ThreadId>>,
+    by_thread: RwLock<HashMap<ThreadId, String>>,
+    seats: RwLock<Seats>,
+    /// The seats of system jobs asked of a harness through the gateway
+    /// ([`Tokens::open_ephemeral_seat`]), by token: in memory alone, never in
+    /// `keys.db`, and gone when the job is.
+    ephemeral: RwLock<HashMap<String, Seat>>,
+    /// The ids of system jobs' seats lately gone, newest last: a note from
+    /// the gateway about one (its binding, sent before the seat went) is
+    /// known for what it is, and never written to the record as a thread's.
+    ended_ephemeral: RwLock<(VecDeque<ThreadId>, HashSet<ThreadId>)>,
+    /// Slot-scoped execution leases ([`ExecutionLease`]), by their own
+    /// opaque token: in memory alone, never in `keys.db`, and gone with the
+    /// slot, its thread, or a newer generation of its thread's foreground.
+    leases: RwLock<Leases>,
+    /// The hub's one id generator ([`Tokens::load_sharing`]): a system
+    /// job's seat's id is made by it, so ids made in one millisecond are in
+    /// the order made. Its guard is held for one statement, never with
+    /// another lock of these tokens'.
+    ids: Arc<Mutex<IdGen>>,
+}
+
+/// What a slot's execution lease is for ([`ExecutionLease::role`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LeaseRole {
+    /// The slot the thread's turns run in: served as the thread's own
+    /// token is (while its work goes on), and fenced by its generation.
+    Foreground,
+    /// A slot a handoff left still finishing background work in its own
+    /// harness (NH-3): served until its lease expires or is revoked,
+    /// authenticated strictly as that harness.
+    Draining,
+}
+
+/// One execution slot's lease at the gateway (NH-1,
+/// `architecture/native-cross-harness-handoff` §5.2): the harness behind
+/// its token is the slot's own, never the thread's now, so a slot left
+/// draining in one harness authenticates as that harness against its own
+/// accounts while the thread's foreground runs in another, and the
+/// gateway's per-harness checks (`forbidden_pair` among them) hold for
+/// each slot apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutionLease {
+    pub thread: ThreadId,
+    pub slot_id: String,
+    /// The handoff generation it was issued at: a foreground lease of an
+    /// older generation than its thread's newest is stale, and refused.
+    pub generation: u64,
+    pub harness: String,
+    pub role: LeaseRole,
+    /// When it lapses on its own; None: with its slot or thread alone.
+    pub expires_at: Option<Instant>,
+}
+
+/// How long a slot a handoff left still finishing background work keeps its
+/// lease at most ([`Tokens::demote_slot_to_draining`]): its node says sooner
+/// once the work is done ([`wire::NodeFrame::SlotDrained`]), and the lease
+/// goes then.
+pub const DRAIN_LEASE_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Every slot lease, and each thread's newest foreground generation.
+#[derive(Default)]
+struct Leases {
+    by_token: HashMap<String, ExecutionLease>,
+    fences: HashMap<ThreadId, u64>,
+}
+
+/// How many gone system jobs' ids are remembered: far more than the notes
+/// that can be on their way when one goes.
+const ENDED_EPHEMERAL_MOST: usize = 4096;
+
+/// A system job's seat at the gateway, for as long as the job runs: its
+/// token serves model requests as a thread's would, held to the same
+/// accounts (`Seat::eligible`, from the job's reach), and is forgotten when
+/// this is dropped. It is never a caller of the hub's tools
+/// ([`Tokens::caller`] knows no such token), so a job can never ask Memory
+/// or start anything.
+pub struct EphemeralSeat {
+    tokens: Arc<Tokens>,
+    token: String,
+    thread: ThreadId,
+    /// Told the job's id once its seat is gone: the gateway lets go of what
+    /// it held of the token.
+    #[allow(clippy::type_complexity)]
+    gone: Option<Box<dyn Fn(&ThreadId) + Send + Sync>>,
+}
+
+impl EphemeralSeat {
+    /// The token the harness gives the gateway as its key.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The id the gateway knows the job by (a thread id no row has).
+    pub fn thread(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    /// Calls `gone` with the job's id once the seat is dropped.
+    pub fn on_gone(mut self, gone: impl Fn(&ThreadId) + Send + Sync + 'static) -> EphemeralSeat {
+        self.gone = Some(Box::new(gone));
+        self
+    }
+}
+
+impl Drop for EphemeralSeat {
+    fn drop(&mut self) {
+        self.tokens.ephemeral.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.token);
+        {
+            let mut ended = self.tokens.ended_ephemeral.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (order, known) = &mut *ended;
+            if known.insert(self.thread.clone()) {
+                order.push_back(self.thread.clone());
+            }
+            while order.len() > ENDED_EPHEMERAL_MOST {
+                if let Some(old) = order.pop_front() {
+                    known.remove(&old);
+                }
+            }
+        }
+        if let Some(gone) = self.gone.take() {
+            gone(&self.thread);
+        }
+    }
+}
+
+impl std::fmt::Debug for EphemeralSeat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralSeat").field("thread", &self.thread).finish_non_exhaustive()
+    }
+}
+
+impl Tokens {
+    /// The tokens `keys` holds, with an id generator of their own: for
+    /// tests, and what never opens a system job's seat.
+    pub fn load(keys: Arc<Keys>) -> Result<Tokens, String> {
+        Tokens::load_sharing(keys, Arc::default())
+    }
+
+    /// The tokens `keys` holds, their system jobs' seats' ids from `ids`
+    /// (the hub's).
+    pub fn load_sharing(keys: Arc<Keys>, ids: Arc<Mutex<IdGen>>) -> Result<Tokens, String> {
+        let mut by_token = HashMap::new();
+        let mut by_thread = HashMap::new();
+        for (thread, token) in keys.tokens()? {
+            by_token.insert(token.clone(), thread.clone());
+            by_thread.insert(thread, token);
+        }
+        Ok(Tokens {
+            keys,
+            by_token: RwLock::new(by_token),
+            by_thread: RwLock::new(by_thread),
+            seats: RwLock::new(Seats::default()),
+            ephemeral: RwLock::new(HashMap::new()),
+            ended_ephemeral: RwLock::new((VecDeque::new(), HashSet::new())),
+            leases: RwLock::new(Leases::default()),
+            ids,
+        })
+    }
+
+    /// Issues a slot's execution lease, and its opaque token: in memory
+    /// alone. A foreground lease raises its thread's fence to its
+    /// generation and revokes every older foreground lease of the thread
+    /// (and any other slot's at the same generation): one foreground at a
+    /// time. One of an older generation than the fence is refused as
+    /// stale. A draining lease is for a slot a handoff left (`ttl` bounds
+    /// it), never above the fence.
+    pub fn issue_lease(&self, thread: &ThreadId, slot_id: &str, generation: u64, harness: &str, role: LeaseRole, ttl: Option<Duration>) -> Result<String, String> {
+        if harness.trim().is_empty() || slot_id.trim().is_empty() {
+            return Err("a lease names its slot and its harness".into());
+        }
+        if self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).rows.get(thread).is_some_and(|seat| seat.ended) {
+            return Err(format!("{thread} has ended: no lease is issued for it"));
+        }
+        let token = random_hex(32)?;
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = leases.fences.get(thread).copied().unwrap_or(0);
+        match role {
+            LeaseRole::Foreground => {
+                if generation < fence {
+                    return Err(format!("generation {generation} of {thread} is stale: its foreground is at {fence}"));
+                }
+                leases.fences.insert(thread.clone(), generation);
+                leases.by_token.retain(|_, lease| !(lease.thread == *thread && lease.role == LeaseRole::Foreground));
+            }
+            LeaseRole::Draining => {
+                if generation > fence {
+                    return Err(format!("a draining slot of {thread} is never ahead of its foreground ({generation} > {fence})"));
+                }
+            }
+        }
+        let lease = ExecutionLease { thread: thread.clone(), slot_id: slot_id.to_owned(), generation, harness: harness.to_owned(), role, expires_at: ttl.map(|ttl| Instant::now() + ttl) };
+        leases.by_token.insert(token.clone(), lease);
+        Ok(token)
+    }
+
+    /// The token of `thread`'s slot `slot_id` in `harness`: the same every
+    /// time it is asked (NH-3), made one way from the thread's own token
+    /// (kept in `keys.db`, made here the first time), so the token a harness
+    /// process was started on is the one its slot's lease holds after the
+    /// hub starts again, and its slot's lease is demoted, promoted or
+    /// renewed in place rather than handed a token the running process
+    /// never reads. Nothing of the thread's token can be read back from it.
+    fn slot_token(&self, thread: &ThreadId, slot_id: &str, harness: &str, now: Millis) -> Result<String, String> {
+        let base = self.for_thread(thread, now)?;
+        Ok(derived_slot_token(&base, slot_id, harness))
+    }
+
+    /// The thread's foreground lease in `slot_id`, for a turn of `harness`
+    /// (NH-3): its token the slot's own ([`Tokens::slot_token`]). At
+    /// `generation` (a handoff's) the thread's fence is raised to it and
+    /// every other foreground lease of the thread revoked; with none (a turn
+    /// that moves nothing) it holds the fence as it is. A slot left draining
+    /// is taken up again in place ([`Tokens::promote_slot_to_foreground`]).
+    /// Refused for an ended thread, or a generation older than the fence.
+    pub fn foreground_lease(&self, thread: &ThreadId, slot_id: &str, generation: Option<u64>, harness: &str, now: Millis) -> Result<String, String> {
+        if harness.trim().is_empty() || slot_id.trim().is_empty() {
+            return Err("a lease names its slot and its harness".into());
+        }
+        if self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).rows.get(thread).is_some_and(|seat| seat.ended) {
+            return Err(format!("{thread} has ended: no lease is issued for it"));
+        }
+        let token = self.slot_token(thread, slot_id, harness, now)?;
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = leases.fences.get(thread).copied().unwrap_or(0);
+        let generation = generation.unwrap_or(fence);
+        if generation < fence {
+            return Err(format!("generation {generation} of {thread} is stale: its foreground is at {fence}"));
+        }
+        leases.fences.insert(thread.clone(), generation);
+        leases.by_token.retain(|kept, lease| !(lease.thread == *thread && lease.role == LeaseRole::Foreground && *kept != token));
+        let lease = ExecutionLease { thread: thread.clone(), slot_id: slot_id.to_owned(), generation, harness: harness.to_owned(), role: LeaseRole::Foreground, expires_at: None };
+        leases.by_token.insert(token.clone(), lease);
+        Ok(token)
+    }
+
+    /// A handoff leaves `thread`'s slot `slot_id` still finishing background
+    /// work (NH-3): its foreground lease is turned draining in place, its
+    /// token and harness as they were (the process running there holds that
+    /// token in its environment, and goes on authenticating strictly as its
+    /// own harness), lapsing after `ttl`. Called before the new foreground's
+    /// lease is issued, which would otherwise revoke it. How many it turned.
+    pub fn demote_slot_to_draining(&self, thread: &ThreadId, slot_id: &str, ttl: Duration) -> usize {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let until = Instant::now() + ttl;
+        let mut demoted = 0;
+        for lease in leases.by_token.values_mut() {
+            if lease.thread == *thread && lease.slot_id == slot_id && lease.role == LeaseRole::Foreground {
+                lease.role = LeaseRole::Draining;
+                lease.expires_at = Some(until);
+                demoted += 1;
+            }
+        }
+        demoted
+    }
+
+    /// The thread goes back to its slot `slot_id` while it still holds a
+    /// lease (NH-3): a switch back to a draining slot, or a handoff its node
+    /// refused (the slot it was to leave runs on). That lease is the
+    /// foreground again in place, at `generation` (raising the fence, and
+    /// revoking the foreground it supersedes), its token as it was. None
+    /// when the slot holds no lease, or `generation` is older than the
+    /// fence.
+    pub fn promote_slot_to_foreground(&self, thread: &ThreadId, slot_id: &str, generation: u64) -> Option<String> {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = leases.fences.get(thread).copied().unwrap_or(0);
+        if generation < fence {
+            return None;
+        }
+        let token = leases.by_token.iter().find(|(_, lease)| lease.thread == *thread && lease.slot_id == slot_id).map(|(token, _)| token.clone())?;
+        leases.fences.insert(thread.clone(), generation);
+        leases.by_token.retain(|kept, lease| !(lease.thread == *thread && lease.role == LeaseRole::Foreground && *kept != token));
+        let lease = leases.by_token.get_mut(&token)?;
+        lease.role = LeaseRole::Foreground;
+        lease.generation = generation;
+        lease.expires_at = None;
+        Some(token)
+    }
+
+    /// The thread's newest foreground generation, as its leases are fenced.
+    pub fn lease_fence(&self, thread: &ThreadId) -> u64 {
+        self.leases.read().unwrap_or_else(std::sync::PoisonError::into_inner).fences.get(thread).copied().unwrap_or(0)
+    }
+
+    /// Whether the thread's slot `slot_id` holds a draining lease now.
+    pub fn slot_is_draining(&self, thread: &ThreadId, slot_id: &str) -> bool {
+        let now = Instant::now();
+        self.leases
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_token
+            .values()
+            .any(|lease| lease.thread == *thread && lease.slot_id == slot_id && lease.role == LeaseRole::Draining && lease.expires_at.is_none_or(|at| at > now))
+    }
+
+    /// Revokes every draining lease of the thread (its node went for good,
+    /// or the thread moved to another place, or the member stopped it):
+    /// the slots and harnesses they were, each once.
+    pub fn revoke_draining(&self, thread: &ThreadId) -> Vec<(String, String)> {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut gone: Vec<(String, String)> = Vec::new();
+        leases.by_token.retain(|_, lease| {
+            let drains = lease.thread == *thread && lease.role == LeaseRole::Draining;
+            if drains && !gone.iter().any(|(slot, _)| *slot == lease.slot_id) {
+                gone.push((lease.slot_id.clone(), lease.harness.clone()));
+            }
+            !drains
+        });
+        gone
+    }
+
+    /// The thread's slot `slot_id` drained, was lost or let go, as the
+    /// handoff of `generation` left it (Review 1 P2-2): its draining lease
+    /// goes, never a lease of it the foreground took up again since (the
+    /// same derived token, promoted) nor one a newer handoff left. 0: any
+    /// draining lease of the slot. How many.
+    pub fn revoke_draining_slot(&self, thread: &ThreadId, slot_id: &str, generation: u64) -> usize {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = leases.by_token.len();
+        leases.by_token.retain(|_, lease| !(lease.thread == *thread && lease.slot_id == slot_id && lease.role == LeaseRole::Draining && (generation == 0 || lease.generation <= generation)));
+        before - leases.by_token.len()
+    }
+
+    /// The thread's slot a handoff of `generation` was to leave runs on as
+    /// its foreground: its node refused the handoff (Review 1 P2-2). Taken
+    /// back as the foreground in place, but only while the thread's fence
+    /// is still that handoff's: a later frame never overturns what came
+    /// after it. The token, when it was.
+    pub fn keep_slot_foreground(&self, thread: &ThreadId, slot_id: &str, generation: u64) -> Option<String> {
+        if generation != 0 && self.lease_fence(thread) != generation {
+            return None;
+        }
+        self.promote_slot_to_foreground(thread, slot_id, self.lease_fence(thread))
+    }
+
+    /// Puts back, after the hub started again, the draining lease of a slot
+    /// its node says still drains (Review 1 P2-5a): the token its process
+    /// holds ([`Tokens::slot_token`]), draining for what is left of its
+    /// time. Nothing for a thread with no token of its own, one not seated
+    /// (archived before the hub started: never seated) or ended, or a slot
+    /// holding a lease already. True when put back.
+    pub fn restore_draining_lease(&self, thread: &ThreadId, slot_id: &str, harness: &str, generation: u64, left: Duration) -> bool {
+        if harness.trim().is_empty() || left.is_zero() || !self.seated_live(thread) {
+            return false;
+        }
+        let Some(base) = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned() else {
+            return false;
+        };
+        let token = derived_slot_token(&base, slot_id, harness);
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if leases.by_token.contains_key(&token) {
+            return false;
+        }
+        leases.by_token.insert(token, ExecutionLease { thread: thread.clone(), slot_id: slot_id.to_owned(), generation, harness: harness.to_owned(), role: LeaseRole::Draining, expires_at: Some(Instant::now() + left) });
+        true
+    }
+
+    /// Lets go of the thread's leases whose time is up (Review 1 P2-4): a
+    /// lapsed one is refused when asked already, and is forgotten here so
+    /// nothing keeps it. True when one went: the gateway is then told to ask
+    /// again of the thread.
+    pub fn prune_lapsed(&self, thread: &ThreadId) -> bool {
+        let now = Instant::now();
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = leases.by_token.len();
+        leases.by_token.retain(|_, lease| !(lease.thread == *thread && lease.expires_at.is_some_and(|at| at <= now)));
+        before != leases.by_token.len()
+    }
+
+    /// Puts back, after the hub started again, the foreground lease of a
+    /// thread whose node came back running it in `harness` (NH-3): the
+    /// token its process was started on ([`Tokens::slot_token`]), at the
+    /// fence as it is now, so its background work goes on asking the model
+    /// before its next turn is sent. The hub puts every thread's back as it
+    /// starts ([`Tokens::restore_foreground_leases`]); a draining node coming
+    /// back puts back any missing since. Nothing for a thread whose
+    /// foreground holds a lease already, whose slot's token holds one (a
+    /// draining one kept), that has no token of its own yet, or that is not
+    /// seated (archived before the hub started: never seated) or has ended.
+    /// True when put back.
+    pub fn restore_foreground_lease(&self, thread: &ThreadId, harness: &str) -> bool {
+        if harness.trim().is_empty() || !self.seated_live(thread) {
+            return false;
+        }
+        let Some(base) = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned() else {
+            return false;
+        };
+        let slot_id = wire::foreground_slot(harness);
+        let token = derived_slot_token(&base, &slot_id, harness);
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A draining lease of another slot of the thread never stands in
+        // its way; its own foreground, or a lease on this very token (a
+        // draining one kept), does.
+        if leases.by_token.contains_key(&token) || leases.by_token.values().any(|lease| lease.thread == *thread && lease.role == LeaseRole::Foreground) {
+            return false;
+        }
+        let generation = leases.fences.get(thread).copied().unwrap_or(0);
+        leases.by_token.insert(token, ExecutionLease { thread: thread.clone(), slot_id, generation, harness: harness.to_owned(), role: LeaseRole::Foreground, expires_at: None });
+        true
+    }
+
+    /// [`Tokens::restore_foreground_lease`] for many threads at once, as the
+    /// hub starts (each thread with the harness its process runs in): one
+    /// pass over the leases held, whatever their number, never one per
+    /// thread. A thread named twice is put back once. One lock at a time,
+    /// as everywhere here. How many were put back.
+    pub fn restore_foreground_leases<'a>(&self, threads: impl IntoIterator<Item = (&'a ThreadId, &'a str)>) -> usize {
+        let live: Vec<(&ThreadId, &str)> = {
+            let seats = self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            threads.into_iter().filter(|(thread, harness)| !harness.trim().is_empty() && seats.rows.get(*thread).is_some_and(|seat| !seat.ended)).collect()
+        };
+        let wanted: Vec<(ThreadId, String, String, String)> = {
+            let by_thread = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            live.into_iter()
+                .filter_map(|(thread, harness)| {
+                    let base = by_thread.get(thread)?;
+                    let slot_id = wire::foreground_slot(harness);
+                    let token = derived_slot_token(base, &slot_id, harness);
+                    Some((thread.clone(), slot_id, harness.to_owned(), token))
+                })
+                .collect()
+        };
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut foreground: HashSet<ThreadId> = leases.by_token.values().filter(|lease| lease.role == LeaseRole::Foreground).map(|lease| lease.thread.clone()).collect();
+        let mut restored = 0;
+        for (thread, slot_id, harness, token) in wanted {
+            if leases.by_token.contains_key(&token) || foreground.contains(&thread) {
+                continue;
+            }
+            let generation = leases.fences.get(&thread).copied().unwrap_or(0);
+            leases.by_token.insert(token, ExecutionLease { thread: thread.clone(), slot_id, generation, harness, role: LeaseRole::Foreground, expires_at: None });
+            foreground.insert(thread);
+            restored += 1;
+        }
+        restored
+    }
+
+    /// Whether the thread is seated and has not ended: a thread archived
+    /// before the hub started is never seated, and is no live thread.
+    fn seated_live(&self, thread: &ThreadId) -> bool {
+        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).rows.get(thread).is_some_and(|seat| !seat.ended)
+    }
+
+    /// The lease a token is, while it holds.
+    pub fn lease(&self, token: &str) -> Option<ExecutionLease> {
+        self.leases.read().unwrap_or_else(std::sync::PoisonError::into_inner).by_token.get(token).cloned()
+    }
+
+    /// Revokes one lease at once (its slot exited, was cancelled, or ran
+    /// past its spend): true when it held.
+    pub fn revoke_lease(&self, token: &str) -> bool {
+        self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner).by_token.remove(token).is_some()
+    }
+
+    /// Revokes every lease of a thread's slot `slot_id`: how many.
+    pub fn revoke_slot(&self, thread: &ThreadId, slot_id: &str) -> usize {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = leases.by_token.len();
+        leases.by_token.retain(|_, lease| !(lease.thread == *thread && lease.slot_id == slot_id));
+        before - leases.by_token.len()
+    }
+
+    /// Revokes every lease of a thread, and forgets its fence: it ended,
+    /// or was removed or unpaired.
+    fn revoke_thread_leases(&self, thread: &ThreadId) {
+        let mut leases = self.leases.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        leases.by_token.retain(|_, lease| lease.thread != *thread);
+        leases.fences.remove(thread);
+    }
+
+    /// Whose a slot lease's token is for a model request, if it is one:
+    /// its thread's seat with the slot's own harness. Stale (a foreground
+    /// below its thread's fence) or lapsed: closed. A foreground lease is
+    /// served as its thread's token is (open while its work goes on); a
+    /// draining one while it holds and its thread is neither parked nor
+    /// held.
+    fn whose_lease(&self, token: &str) -> Option<Whose> {
+        let lease = {
+            let leases = self.leases.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let lease = leases.by_token.get(token)?.clone();
+            let fence = leases.fences.get(&lease.thread).copied().unwrap_or(0);
+            if lease.role == LeaseRole::Foreground && lease.generation < fence {
+                return Some(Whose::Closed(lease.thread));
+            }
+            lease
+        };
+        if lease.expires_at.is_some_and(|at| at <= Instant::now()) {
+            return Some(Whose::Closed(lease.thread));
+        }
+        let seats = self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let thread = lease.thread.clone();
+        let as_slot = |seat: &SeatNow| Seat { harness: Some(lease.harness.clone()), ..seat.seat(thread.clone()) };
+        Some(match seats.rows.get(&thread) {
+            None => Whose::Ended(thread),
+            Some(seat) if seat.ended => Whose::Ended(thread),
+            Some(seat) if seat.parked || seat.held => match lease.role {
+                LeaseRole::Foreground if seats.open(&thread) => Whose::Thread(as_slot(seat)),
+                _ => Whose::Closed(thread),
+            },
+            Some(seat) => match lease.role {
+                LeaseRole::Draining => Whose::Thread(as_slot(seat)),
+                LeaseRole::Foreground if seats.open(&thread) => Whose::Thread(as_slot(seat)),
+                LeaseRole::Foreground if seats.in_side_grace(&thread, Instant::now()) => Whose::SideGrace(as_slot(seat)),
+                LeaseRole::Foreground => Whose::Closed(thread),
+            },
+        })
+    }
+
+    /// Opens a seat for a system job run by `harness` through the gateway,
+    /// served by the accounts of `reach` alone (its compartment and its
+    /// eligible accounts, worked out as a thread's are). Nothing is written
+    /// to `keys.db`; the seat goes when what this returns is dropped.
+    pub fn open_ephemeral_seat(self: &Arc<Self>, harness: &str, reach: SeatReach, now: Millis) -> Result<EphemeralSeat, String> {
+        self.open_ephemeral_seat_for(harness, reach, now, None, None)
+    }
+
+    /// [`Tokens::open_ephemeral_seat`], its usage counted to `project` and
+    /// `role` (a thread's question to another model, `consult_model`, is
+    /// its project's and role's work). The seat is still the job's own: a
+    /// thread of its own with no row, so nothing is written for it and no
+    /// thread's own seat or binding is touched.
+    pub fn open_ephemeral_seat_for(self: &Arc<Self>, harness: &str, reach: SeatReach, now: Millis, project: Option<ProjectId>, role: Option<RoleId>) -> Result<EphemeralSeat, String> {
+        let token = random_hex(32)?;
+        let thread: ThreadId = self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(now);
+        let seat = Seat {
+            thread: thread.clone(),
+            role,
+            project,
+            harness: Some(harness.to_owned()),
+            root: reach.root,
+            compartment: reach.compartment,
+            eligible: Some(reach.eligible),
+            turn: None,
+            prefer: reach.prefer,
+        };
+        self.ephemeral.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token.clone(), seat);
+        Ok(EphemeralSeat { tokens: self.clone(), token, thread, gone: None })
+    }
+
+    /// Whether `thread` is a system job's seat, open now or lately gone: it
+    /// has no row, and nothing is ever written for it.
+    pub fn was_ephemeral(&self, thread: &ThreadId) -> bool {
+        self.is_ephemeral(thread) || self.ended_ephemeral.read().unwrap_or_else(std::sync::PoisonError::into_inner).1.contains(thread)
+    }
+
+    /// Whether `thread` is a system job's seat ([`Tokens::open_ephemeral_seat`])
+    /// that is still open: it has no row, and nothing is written for it.
+    pub fn is_ephemeral(&self, thread: &ThreadId) -> bool {
+        self.ephemeral.read().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|seat| &seat.thread == thread)
+    }
+
+    /// The thread's token, made the first time it is asked for.
+    pub fn for_thread(&self, thread: &ThreadId, now: Millis) -> Result<String, String> {
+        if let Some(token) = self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread) {
+            return Ok(token.clone());
+        }
+        let mut by_thread = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(token) = by_thread.get(thread) {
+            return Ok(token.clone());
+        }
+        let token = random_hex(32)?;
+        self.keys.put_token(thread, &token, now)?;
+        self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(token.clone(), thread.clone());
+        by_thread.insert(thread.clone(), token.clone());
+        Ok(token)
+    }
+
+    /// Whether a token has been made for the thread.
+    pub fn has(&self, thread: &ThreadId) -> bool {
+        self.by_thread.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(thread)
+    }
+
+    /// The thread a token was made for, whatever has become of the thread.
+    pub fn thread_of(&self, token: &str) -> Option<ThreadId> {
+        self.by_token.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(token).cloned()
+    }
+
+    /// Takes a thread's token away, so that nobody has it: the node that
+    /// held it was unpaired. The thread gets a new one when it next runs.
+    pub fn forget(&self, thread: &ThreadId) -> Result<(), String> {
+        self.revoke_thread_leases(thread);
+        let token = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread);
+        if let Some(token) = token {
+            self.by_token.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&token);
+            self.keys.drop_token(thread)?;
+        }
+        Ok(())
+    }
+
+    /// The thread's row changed, or what reaches it: keep what the gateway
+    /// is told of it. Says whether that changed what a model request is
+    /// answered: a turn of the thread began or ended, it is in another role
+    /// or project, or other accounts reach it. A gateway that holds the old
+    /// answer is then told to ask again. What its node said of it is kept:
+    /// a turn of the record's ending leaves the work it left going served.
+    pub fn seat(&self, row: &Thread, reach: SeatReach) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.seated(&row.id);
+        let (answer, archived) = Self::seat_in(&mut seats, row, reach);
+        drop(seats);
+        self.archived_now(&row.id, archived);
+        answer
+    }
+
+    /// Archived just now: every slot's lease goes with it, a draining one
+    /// too. Taken with the seats let go.
+    fn archived_now(&self, thread: &ThreadId, archived: bool) {
+        if archived {
+            self.revoke_thread_leases(thread);
+        }
+    }
+
+    /// A generation to seat by, taken before the record is read for a
+    /// seating done off the runner's loop ([`Tokens::seat_unless_newer`]).
+    pub fn seat_generation(&self) -> u64 {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.generation += 1;
+        seats.generation
+    }
+
+    /// [`Tokens::seat`] for a row read after `generation` was taken, unless
+    /// the thread was seated or ended since by a read of its own: that one
+    /// read the record later, and stands. None when it was left as it is.
+    pub fn seat_unless_newer(&self, row: &Thread, reach: SeatReach, generation: u64) -> Option<bool> {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seats.seated_at.get(&row.id).is_some_and(|at| *at > generation) {
+            return None;
+        }
+        seats.seated_at.insert(row.id.clone(), generation);
+        let (answer, archived) = Self::seat_in(&mut seats, row, reach);
+        drop(seats);
+        self.archived_now(&row.id, archived);
+        Some(answer)
+    }
+
+    /// Seats a row under the seats' lock: whether a model request is
+    /// answered differently now, and whether it was archived just now (its
+    /// leases to be revoked once the lock is let go).
+    fn seat_in(seats: &mut Seats, row: &Thread, reach: SeatReach) -> (bool, bool) {
+        let ended = row.state == ThreadState::Archived;
+        let seat = SeatNow {
+            role: row.role.clone(),
+            project: row.project.clone(),
+            harness: row.harness.clone(),
+            root: reach.root,
+            compartment: reach.compartment,
+            eligible: reach.eligible,
+            prefer: reach.prefer,
+            ended,
+            parked: row.state == ThreadState::Parked,
+            held: reach.held,
+            running: row.state == ThreadState::Running,
+            turn: (row.state == ThreadState::Running).then(|| row.turn.clone()).flatten(),
+        };
+        let before = seats.open(&row.id);
+        let was_ended = seats.rows.get(&row.id).is_some_and(|seat| seat.ended);
+        let changed = seats.rows.get(&row.id) != Some(&seat);
+        // A turn of the record's that ended cleanly leaves its grace; a turn
+        // opening, or the thread ended, parked or held, ends one.
+        let was_running = seats.rows.get(&row.id).is_some_and(|seat| seat.running);
+        // A turn of the record's opening is not the one the hub refused.
+        if seat.running && !was_running {
+            seats.no_side_grace.remove(&row.id);
+        }
+        if seat.running || seat.ended || seat.parked || seat.held {
+            seats.side_grace.remove(&row.id);
+        } else if was_running && !seats.refused_running.contains_key(&row.id) && !seats.no_side_grace.contains(&row.id) {
+            seats.side_grace.insert(row.id.clone(), Instant::now() + Duration::from_millis(POST_TURN_SIDE_GRACE_MS));
+        }
+        seats.rows.insert(row.id.clone(), seat);
+        // An archived thread's work is over for good; one that comes back
+        // (unarchived) starts with none: nothing said before opens it.
+        if ended || was_ended {
+            seats.holds_work.remove(&row.id);
+            seats.unconfirmed.remove(&row.id);
+            seats.refused_running.remove(&row.id);
+            seats.node_said.remove(&row.id);
+            seats.side_grace.remove(&row.id);
+            seats.no_side_grace.remove(&row.id);
+        }
+        (changed || before != seats.open(&row.id), ended && !was_ended)
+    }
+
+    /// The thread is gone from the record (removed): its token ends as an
+    /// archived thread's does, and nothing said of it opens it again. True
+    /// when it was not ended already.
+    pub fn end(&self, thread: &ThreadId) -> bool {
+        self.revoke_thread_leases(thread);
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.seated(thread);
+        seats.holds_work.remove(thread);
+        seats.unconfirmed.remove(thread);
+        seats.refused_running.remove(thread);
+        seats.node_said.remove(thread);
+        seats.side_grace.remove(thread);
+        seats.no_side_grace.remove(thread);
+        match seats.rows.get_mut(thread) {
+            Some(seat) if seat.ended => false,
+            Some(seat) => {
+                seat.ended = true;
+                seat.running = false;
+                seat.turn = None;
+                true
+            }
+            // Never seated: a token made for it is still nobody's now.
+            None => false,
+        }
+    }
+
+    /// The thread's node says whether it runs a turn in the thread, or holds
+    /// work of its harness in the background, with no turn of the record's
+    /// open: either keeps the thread's token served. True when that changed
+    /// whether it is: the gateway is then told to ask again.
+    #[cfg(test)]
+    pub(crate) fn set_holds_work(&self, thread: &ThreadId, holds: bool) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.unconfirmed.remove(thread);
+        seats.mark(thread, holds, |seats| &mut seats.holds_work)
+    }
+
+    /// What the thread's node says of it now (a [`wire::StateFrame`] from
+    /// the node or sandbox link holding it), taken at once as it is read:
+    /// a turn it runs keeps the token served unless the hub refused or
+    /// stopped that turn ([`Tokens::refuse_node_turn`]); warm, work it
+    /// holds in the background does, and a refusal is over; asleep, nothing
+    /// does, and a refusal is over. Its word is in, so it no longer waits
+    /// on a reconnection ([`Tokens::await_word`]). True when that changed
+    /// whether the token is served: the gateway is then told to ask again.
+    pub fn note_node_state(&self, thread: &ThreadId, state: wire::LiveState, holds_work: bool) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An ended thread keeps no word: one that comes back starts with none.
+        if !seats.rows.get(thread).is_some_and(|seat| seat.ended) {
+            seats.node_said.insert(thread.clone(), state);
+        }
+        let works = match state {
+            wire::LiveState::Running => !seats.refused_running.contains_key(thread),
+            wire::LiveState::Warm => {
+                seats.refused_running.remove(thread);
+                holds_work
+            }
+            wire::LiveState::Asleep => {
+                seats.refused_running.remove(thread);
+                false
+            }
+        };
+        seats.unconfirmed.remove(thread);
+        seats.mark(thread, works, |seats| &mut seats.holds_work)
+    }
+
+    /// The hub refused or stopped the turn the thread's node runs, begun at
+    /// piece `started`: what the node said it runs is kept open no longer,
+    /// and what it says next opens nothing until it says it runs none
+    /// ([`Tokens::note_node_state`]), that turn ends ([`Tokens::lift_refusal`])
+    /// or the record gives it a turn ([`Tokens::clear_refused_running`]).
+    ///
+    /// Only while its node's last word is that it runs a turn, or it has said
+    /// nothing yet (its word, to come, settles it): a node that already said
+    /// it runs none (warm or asleep) runs nothing to refuse, and says nothing
+    /// more to lift a latch set now. So a stop racing the node's own end, an
+    /// "over" end of a turn its node shows none of, or a warm frame read
+    /// before the runner got here never closes the background work its node
+    /// holds, nor refuses the wake it runs next (B50 R2). Either way that
+    /// turn's end leaves no post-turn grace. An ended thread is marked with
+    /// nothing. True when that changed whether the token is served.
+    pub fn refuse_node_turn(&self, thread: &ThreadId, started: u64) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ended = seats.rows.get(thread).is_some_and(|seat| seat.ended);
+        if !ended {
+            // Nor does its end, whenever the record ends it.
+            seats.no_side_grace.insert(thread.clone());
+        }
+        // A turn refused or stopped leaves no grace behind it.
+        seats.side_grace.remove(thread);
+        let runs = seats.node_said.get(thread).is_none_or(|said| *said == wire::LiveState::Running);
+        if !runs {
+            return false;
+        }
+        if !ended {
+            seats.refused_running.insert(thread.clone(), started);
+        }
+        seats.unconfirmed.remove(thread);
+        seats.mark(thread, false, |seats| &mut seats.holds_work)
+    }
+
+    /// The turn of the thread's node that ended at piece `ended` is over: a
+    /// refusal of it, or of any turn begun before that end, is let go of, so
+    /// a latch its node's word never lifted (a frame lost, or never sent
+    /// once the turn was over) does not outlive the turn it was set for. A
+    /// refusal of a turn begun after that end stands. Its end still leaves
+    /// no post-turn grace. True when a refusal was let go of.
+    pub fn lift_refusal(&self, thread: &ThreadId, ended: u64) -> bool {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seats.refused_running.get(thread).is_some_and(|started| *started < ended) {
+            seats.refused_running.remove(thread);
+            return true;
+        }
+        false
+    }
+
+    /// The record admitted or sent the thread a turn, or it is gone: a turn
+    /// its node says it runs is served again, and that turn's clean end
+    /// leaves its grace.
+    pub fn clear_refused_running(&self, thread: &ThreadId) {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        seats.refused_running.remove(thread);
+        seats.no_side_grace.remove(thread);
+    }
+
+    /// Whether the thread's node said it runs a turn in it or holds work of
+    /// its harness in the background, as last taken.
+    pub fn holds_work(&self, thread: &ThreadId) -> bool {
+        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).holds_work.contains(thread)
+    }
+
+    /// Whether the hub refused or stopped the turn the thread's node runs,
+    /// and the node has not said since that it runs none.
+    #[cfg(test)]
+    pub(crate) fn is_refused_running(&self, thread: &ThreadId) -> bool {
+        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).refused_running.contains_key(thread)
+    }
+
+    /// The node that held these threads is gone for good: what it said they
+    /// hold is let go. Gives the threads whose token is served no longer.
+    /// A link that only drops for a moment lets go of nothing: the harness
+    /// there keeps working, and asks the model with the thread's token. A
+    /// turn the hub refused stays refused ([`Tokens::refuse_node_turn`]):
+    /// back, what the node says it runs opens nothing until it runs none.
+    pub fn clear_holds_work_for<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>) -> Vec<ThreadId> {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        threads
+            .into_iter()
+            .filter(|thread| {
+                seats.unconfirmed.remove(*thread);
+                seats.mark(thread, false, |seats| &mut seats.holds_work)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The node holding these threads came back (reconnection `epoch`): of
+    /// those it said hold work, each is kept served until the node says
+    /// again what it holds ([`Tokens::note_node_state`]), or until
+    /// [`Tokens::clear_unconfirmed`] for this reconnection finds it has not.
+    /// Gives how many wait on its word from this reconnection. A thread
+    /// already waiting on a later one is left to it: an older connection's
+    /// coming back, taken late, never puts a newer one's wait back.
+    pub fn await_word<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>, epoch: u64) -> usize {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waiting = 0;
+        for thread in threads {
+            if !seats.holds_work.contains(thread) {
+                continue;
+            }
+            match seats.unconfirmed.get_mut(thread) {
+                Some(at) if *at >= epoch => {}
+                Some(at) => {
+                    *at = epoch;
+                    waiting += 1;
+                }
+                None => {
+                    seats.unconfirmed.insert(thread.clone(), epoch);
+                    waiting += 1;
+                }
+            }
+        }
+        waiting
+    }
+
+    /// The node that came back at reconnection `epoch` has said again what
+    /// its threads hold: those it said nothing of hold nothing it knows of
+    /// (its harness went with a restart, or the thread was let go there).
+    /// Their work is let go. Gives the threads whose token is served no
+    /// longer. A thread waiting on a later reconnection is left to that one.
+    pub fn clear_unconfirmed(&self, epoch: u64) -> Vec<ThreadId> {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let silent: Vec<ThreadId> = seats.unconfirmed.iter().filter(|(_, at)| **at == epoch).map(|(thread, _)| thread.clone()).collect();
+        silent
+            .into_iter()
+            .filter(|thread| {
+                seats.unconfirmed.remove(thread);
+                seats.mark(thread, false, |seats| &mut seats.holds_work)
+            })
+            .collect()
+    }
+
+    /// Whether the node holding the thread came back and has not yet said
+    /// again what it holds ([`Tokens::await_word`]).
+    #[cfg(test)]
+    pub(crate) fn awaits_word(&self, thread: &ThreadId) -> bool {
+        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).unconfirmed.contains_key(thread)
+    }
+
+    /// Whose a token is, as things are now.
+    pub fn whose_now(&self, token: &str) -> Whose {
+        let Some(thread) = self.thread_of(token) else {
+            return Whose::Unknown;
+        };
+        match self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).rows.get(&thread) {
+            // The hub made a token for it, and no row of it is left.
+            None => Whose::Ended(thread),
+            Some(seat) if seat.ended => Whose::Ended(thread),
+            Some(seat) => Whose::Thread(seat.seat(thread)),
+        }
+    }
+
+    /// Whose a token is for a model request: its thread's, while it has work
+    /// going ([`Tokens::turn_open`]); closed, between turns.
+    pub fn whose_asks(&self, token: &str) -> Whose {
+        if let Some(seat) = self.ephemeral.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(token) {
+            return Whose::Thread(seat.clone());
+        }
+        if let Some(whose) = self.whose_lease(token) {
+            return whose;
+        }
+        let Some(thread) = self.thread_of(token) else {
+            return Whose::Unknown;
+        };
+        let seats = self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match seats.rows.get(&thread) {
+            None => Whose::Ended(thread),
+            Some(seat) if seat.ended => Whose::Ended(thread),
+            // Closed, but its turn ended cleanly a moment ago: a side
+            // request alone (the gateway checks which it is).
+            Some(seat) if !seats.open(&thread) && seats.in_side_grace(&thread, Instant::now()) => Whose::SideGrace(seat.seat(thread)),
+            Some(_) if !seats.open(&thread) => Whose::Closed(thread),
+            Some(seat) => Whose::Thread(seat.seat(thread)),
+        }
+    }
+
+    /// Ends the thread's post-turn grace as if its time were up.
+    #[cfg(test)]
+    pub(crate) fn end_side_grace_now(&self, thread: &ThreadId) {
+        let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(until) = seats.side_grace.get_mut(thread) {
+            *until = Instant::now();
+        }
+    }
+
+    /// Whether a thread's token is good for model requests now: the record
+    /// has a turn open for it, or its node runs one or holds work for it in
+    /// the background; and it is neither archived nor parked.
+    pub fn turn_open(&self, thread: &ThreadId) -> bool {
+        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).open(thread)
+    }
+
+    /// The caller a token speaks as on the local socket: its thread, while
+    /// the thread has not ended.
+    pub fn caller(&self, token: &str) -> Option<ThreadId> {
+        match self.whose_now(token) {
+            Whose::Thread(seat) => Some(seat.thread),
+            // The post-turn grace is the gateway's alone, for a side request
+            // to a model: never a caller of the hub's tools.
+            Whose::SideGrace(_) | Whose::Ended(_) | Whose::Closed(_) | Whose::Unknown | Whose::Away => None,
+        }
+    }
+}
+
+/// The token of a thread's slot ([`Tokens::slot_token`]): one way from the
+/// thread's own token, its slot and its harness (by id).
+fn derived_slot_token(base: &str, slot_id: &str, harness: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"pill-slot-lease-v1\0");
+    hasher.update(base.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(slot_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(pill_proto::api::harness_id(harness).as_bytes());
+    hex(&hasher.finalize())
+}
+
+impl Threads for Tokens {
+    fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose> {
+        Box::pin(async move { self.whose_asks(token) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reach::tests::row;
+    use std::sync::Mutex;
+
+    /// A thread with a token, seated in `state`.
+    fn seated(tokens: &Tokens, state: ThreadState) -> (ThreadId, String) {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_000);
+        let token = tokens.for_thread(&thread, 1_900_000_000_000).unwrap();
+        tokens.seat(&row(&thread, state), SeatReach::default());
+        (thread, token)
+    }
+
+    /// The background seating racing a named reseat on the runner's loop
+    /// (Review 1 P2-1): its rows are seated and told on the loop after the
+    /// named one, so an older read of a thread is never seated over the
+    /// newer one nor told to the gateway after it, and the newer binding
+    /// stands in both.
+    #[test]
+    fn a_stale_full_reseat_after_a_newer_named_one_leaves_the_newer_in_tokens_and_gateway() {
+        let (tokens, dir) = tokens("reseat-race");
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        let other: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_700);
+        // What the gateway was told, in order: (thread, archived).
+        let mut gateway: Vec<(ThreadId, bool)> = Vec::new();
+        // The seating task takes its generation and reads every thread:
+        // `thread` running then, on the old account.
+        let generation = tokens.seat_generation();
+        let old = SeatReach { eligible: vec!["old-account".into()], ..SeatReach::default() };
+        let read = vec![(row(&thread, ThreadState::Running), old.clone()), (row(&other, ThreadState::Running), old)];
+        // Meanwhile the loop seats `thread` from a newer read, archived, and
+        // tells the gateway at once.
+        let archived = row(&thread, ThreadState::Archived);
+        let new = SeatReach { eligible: vec!["new-account".into()], ..SeatReach::default() };
+        assert!(tokens.seat(&archived, new));
+        gateway.push((thread.clone(), true));
+        // The read comes back to the loop after: only what nothing seated
+        // since is seated and told.
+        for row in crate::reach::seat_unless_newer(&tokens, read, generation) {
+            gateway.push((row.id.clone(), row.state == ThreadState::Archived));
+        }
+        assert_eq!(gateway, vec![(thread.clone(), true), (other.clone(), false)], "the stale read of the archived thread is never told");
+        assert_eq!(gateway.iter().rev().find(|(id, _)| id == &thread), Some(&(thread.clone(), true)), "the gateway's last word on it is the newer");
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()), "and its token stays ended");
+        assert!(tokens.turn_open(&other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A seating of every thread read off the runner's loop never takes
+    /// back what a later read of a thread seated: an archived thread its
+    /// older read still had live stays ended; one nothing seated since is
+    /// seated as it read.
+    #[test]
+    fn an_older_seating_of_every_thread_never_takes_back_a_newer_one() {
+        let (tokens, dir) = tokens("unless-newer");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        let other: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_500);
+        let generation = tokens.seat_generation();
+        // Seated since, by the runner's own read: archived.
+        assert!(tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default()));
+        // The older read had it running; it is left as the newer said.
+        assert_eq!(tokens.seat_unless_newer(&row(&thread, ThreadState::Running), SeatReach::default(), generation), None);
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+        // Nothing seated the other since: it is seated as read.
+        assert_eq!(tokens.seat_unless_newer(&row(&other, ThreadState::Running), SeatReach::default(), generation), Some(true));
+        assert!(tokens.turn_open(&other));
+        // An older seating still after that one leaves it as the newer had it.
+        let older = generation - 1;
+        assert_eq!(tokens.seat_unless_newer(&row(&other, ThreadState::Warm), SeatReach::default(), older), None);
+        assert!(tokens.turn_open(&other));
+        // A thread ended (gone from the record) since is never seated again.
+        let next = tokens.seat_generation();
+        assert!(tokens.end(&other));
+        assert_eq!(tokens.seat_unless_newer(&row(&other, ThreadState::Running), SeatReach::default(), next), None);
+        assert!(!tokens.turn_open(&other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Between turns a thread's token is refused as closed (never as no
+    /// thread's), unless its node holds work for it in the background:
+    /// served while that lasts, closed again the moment it is over. An
+    /// archived thread has ended, whatever its node said.
+    #[test]
+    fn work_held_in_the_background_keeps_a_warm_threads_token_served() {
+        let (tokens, dir) = tokens("holds");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "idle between turns");
+        assert!(!tokens.turn_open(&thread));
+        assert!(matches!(tokens.whose_now(&token), Whose::Thread(_)), "still a caller of the hub's tools");
+
+        assert!(tokens.set_holds_work(&thread, true), "opened: the gateway is told to ask again");
+        assert!(!tokens.set_holds_work(&thread, true), "said again, nothing changes");
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(seat) if seat.thread == thread));
+        assert!(tokens.turn_open(&thread));
+        // A turn of the record's begins and ends meanwhile: the work its
+        // node holds is not forgotten with it.
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+        assert!(tokens.turn_open(&thread));
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(tokens.turn_open(&thread), "the turn ended, the work it left goes on");
+
+        assert!(tokens.set_holds_work(&thread, false), "closed: the gateway is told to ask again");
+        assert!(
+            matches!(tokens.whose_asks(&token), Whose::SideGrace(seat) if seat.thread == thread),
+            "its record turn ended cleanly a moment ago: a side request alone"
+        );
+        assert!(!tokens.turn_open(&thread));
+        tokens.end_side_grace_now(&thread);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+
+        // Parked: closed whatever its node says; archived: ended.
+        tokens.set_holds_work(&thread, true);
+        assert!(tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default()));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        assert!(tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default()));
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+        assert!(!tokens.turn_open(&thread));
+        assert!(!tokens.set_holds_work(&thread, true), "an ended thread opens for nothing");
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The gateway is told the turn the record has open (N4: each request's
+    /// record names it): a new turn is a change it is told to ask again
+    /// about, and between turns, or once the thread ends, no turn is named.
+    #[test]
+    fn the_turn_open_is_said_and_a_new_one_asks_again() {
+        let (tokens, dir) = tokens("turn");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        let mut ids = pill_proto::IdGen::new();
+        let (first, second): (TurnId, TurnId) = (ids.id(1_900_000_000_001), ids.id(1_900_000_000_002));
+        let running = |turn: &TurnId| Thread { turn: Some(turn.clone()), ..row(&thread, ThreadState::Running) };
+        let turn_said = |tokens: &Tokens| match tokens.whose_asks(&token) {
+            Whose::Thread(seat) => seat.turn,
+            other => panic!("served: {other:?}"),
+        };
+        assert!(tokens.seat(&running(&first), SeatReach::default()));
+        assert_eq!(turn_said(&tokens), Some(first.clone()));
+        assert!(!tokens.seat(&running(&first), SeatReach::default()), "the same turn again: nothing to ask again");
+        assert!(tokens.seat(&running(&second), SeatReach::default()), "the next turn: asked again");
+        assert_eq!(turn_said(&tokens), Some(second.clone()));
+        // Between turns its node's background work is served with no turn.
+        tokens.set_holds_work(&thread, true);
+        assert!(tokens.seat(&Thread { turn: Some(second.clone()), ..row(&thread, ThreadState::Warm) }, SeatReach::default()));
+        assert_eq!(turn_said(&tokens), None, "a turn the row names but does not run is none");
+        assert!(tokens.seat(&running(&first), SeatReach::default()));
+        assert!(tokens.end(&thread));
+        assert_eq!(tokens.seats.read().unwrap().rows.get(&thread).and_then(|seat| seat.turn.clone()), None, "ended: no turn");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A held thread (its project paused and not kept, the hub off, or
+    /// blocked by its own ask) is served for the record's own turn alone,
+    /// which it is let finish: never for what its node says it holds. Freed
+    /// again, what its node still holds is served.
+    #[test]
+    fn a_held_thread_is_served_for_the_records_turn_alone() {
+        let (tokens, dir) = tokens("held");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        let held = SeatReach { held: true, ..SeatReach::default() };
+        tokens.seat(&row(&thread, ThreadState::Warm), held.clone());
+        assert!(!tokens.set_holds_work(&thread, true), "held: background work opens nothing");
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        assert!(!tokens.turn_open(&thread));
+
+        // The record's own turn, running when the project paused, finishes.
+        assert!(tokens.seat(&row(&thread, ThreadState::Running), held.clone()));
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+        assert!(tokens.seat(&row(&thread, ThreadState::Warm), held.clone()));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "its background work is not served");
+
+        // Resumed: what its node still holds is served again.
+        assert!(tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default()), "the gateway is told to ask again");
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+        assert!(tokens.seat(&row(&thread, ThreadState::Warm), held), "held again: closed, and told");
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An ended thread takes no mark, and one that comes back (unarchived)
+    /// keeps none of what was said of it before: idle, it is closed.
+    #[test]
+    fn an_ended_thread_is_opened_by_nothing_said_of_it() {
+        let (tokens, dir) = tokens("ended");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert!(!tokens.set_holds_work(&thread, true));
+        tokens.seat(&row(&thread, ThreadState::Asleep), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "unarchived and idle: closed");
+        assert!(!tokens.turn_open(&thread));
+
+        // Marks set while it lived are gone once it ended and came back.
+        tokens.set_holds_work(&thread, true);
+        assert!(tokens.turn_open(&thread));
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(!tokens.turn_open(&thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thread removed from the record ends: its token is refused as
+    /// ended, its marks are gone, and nothing said of it opens it again.
+    #[test]
+    fn a_removed_thread_ends_whatever_it_was_doing() {
+        let (tokens, dir) = tokens("removed");
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        tokens.set_holds_work(&thread, true);
+        assert!(tokens.end(&thread), "ended now");
+        assert!(!tokens.end(&thread), "ended once");
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+        assert!(matches!(tokens.whose_now(&token), Whose::Ended(_)), "no caller of the hub's tools either");
+        assert!(!tokens.set_holds_work(&thread, true));
+        assert!(!tokens.turn_open(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node that goes lets go of the work it said it held: only the
+    /// threads that close with it are given back.
+    #[test]
+    fn a_node_gone_closes_what_it_held_open() {
+        let (tokens, dir) = tokens("gone");
+        let (held, held_token) = seated(&tokens, ThreadState::Warm);
+        let (running, _) = seated(&tokens, ThreadState::Running);
+        let (idle, _) = seated(&tokens, ThreadState::Warm);
+        tokens.set_holds_work(&held, true);
+        tokens.set_holds_work(&running, true);
+        let closed = tokens.clear_holds_work_for([&held, &running, &idle]);
+        assert_eq!(closed, vec![held.clone()], "the running thread's turn is the record's");
+        assert_eq!(tokens.whose_asks(&held_token), Whose::Closed(held));
+        assert!(tokens.turn_open(&running));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node that comes back after a moment's drop keeps what it held
+    /// served while it says again what it holds: a thread it says still
+    /// holds work stays open throughout, one it says nothing of is let go
+    /// when its reconnection settles, and an older reconnection's settling
+    /// leaves a newer one's threads alone.
+    #[test]
+    fn a_node_back_keeps_what_it_held_until_it_says_again() {
+        let (tokens, dir) = tokens("flap");
+        let (working, working_token) = seated(&tokens, ThreadState::Warm);
+        let (silent, silent_token) = seated(&tokens, ThreadState::Warm);
+        let (idle, _) = seated(&tokens, ThreadState::Warm);
+        tokens.set_holds_work(&working, true);
+        tokens.set_holds_work(&silent, true);
+
+        assert_eq!(tokens.await_word([&working, &silent, &idle], 1), 2, "only what held work waits");
+        assert!(tokens.awaits_word(&working) && tokens.awaits_word(&silent) && !tokens.awaits_word(&idle));
+        assert!(matches!(tokens.whose_asks(&working_token), Whose::Thread(_)), "served while it waits");
+        assert!(matches!(tokens.whose_asks(&silent_token), Whose::Thread(_)));
+
+        // The node says the one still holds work: never closed.
+        assert!(!tokens.set_holds_work(&working, true), "nothing changed for the gateway");
+        assert!(!tokens.awaits_word(&working));
+
+        // A later reconnection's settling is its own.
+        assert!(tokens.clear_unconfirmed(0).is_empty());
+        assert_eq!(tokens.clear_unconfirmed(1), vec![silent.clone()]);
+        assert_eq!(tokens.whose_asks(&silent_token), Whose::Closed(silent.clone()));
+        assert!(matches!(tokens.whose_asks(&working_token), Whose::Thread(_)));
+
+        // Gone for good: let go at once, waiting or not.
+        tokens.set_holds_work(&silent, true);
+        tokens.await_word([&silent], 2);
+        assert_eq!(tokens.clear_holds_work_for([&working, &silent]), vec![working, silent.clone()]);
+        assert!(!tokens.awaits_word(&silent));
+        assert!(tokens.clear_unconfirmed(2).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a node says of a thread, taken as it is read: running or warm
+    /// with work held opens it, warm with none or asleep closes it, and
+    /// each takes it out of waiting on a reconnection. An ended or parked
+    /// thread is opened by none of it, and a held one by none of it but the
+    /// record's own turn.
+    #[test]
+    fn a_nodes_state_opens_and_closes_the_seat_at_once() {
+        use wire::LiveState::{Asleep, Running, Warm};
+        let (tokens, dir) = tokens("state");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+
+        assert!(tokens.note_node_state(&thread, Running, false), "running: opened");
+        assert!(tokens.holds_work(&thread));
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+        assert!(!tokens.note_node_state(&thread, Running, false), "said again: nothing changes");
+        assert!(!tokens.note_node_state(&thread, Warm, true), "warm with work: still open");
+        assert!(tokens.note_node_state(&thread, Warm, false), "warm with none: closed");
+        assert!(!tokens.holds_work(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        assert!(tokens.note_node_state(&thread, Warm, true), "warm with work: opened");
+        assert!(tokens.note_node_state(&thread, Asleep, true), "asleep: closed whatever it holds");
+        assert!(!tokens.holds_work(&thread));
+
+        // Its word takes it out of waiting on a reconnection, open or not.
+        tokens.note_node_state(&thread, Running, false);
+        assert_eq!(tokens.await_word([&thread], 7), 1);
+        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(!tokens.awaits_word(&thread));
+        assert_eq!(tokens.await_word([&thread], 8), 1);
+        assert!(tokens.note_node_state(&thread, Warm, false));
+        assert!(!tokens.awaits_word(&thread));
+        assert!(tokens.clear_unconfirmed(8).is_empty(), "nothing left to let go");
+
+        // Held: its node's word is kept, never served.
+        let held = SeatReach { held: true, ..SeatReach::default() };
+        tokens.seat(&row(&thread, ThreadState::Warm), held.clone());
+        assert!(!tokens.note_node_state(&thread, Running, false), "held: opens nothing");
+        assert!(tokens.holds_work(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        assert!(tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default()), "freed: what it holds is served");
+        assert!(tokens.turn_open(&thread));
+
+        // Parked: closed whatever its node says.
+        assert!(tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default()));
+        assert!(!tokens.note_node_state(&thread, Warm, true));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+
+        // Ended: no mark taken at all.
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(!tokens.holds_work(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A turn the hub refused or stopped closes the seat at once, and what
+    /// the node goes on saying it runs opens nothing, until it says it runs
+    /// none (warm or asleep), the record gives it a turn, or the thread
+    /// ends. Its node going for good lets go of what it said, never of the
+    /// refusal: back, what it says it runs still opens nothing.
+    #[test]
+    fn a_refused_turn_stays_closed_until_its_node_runs_none() {
+        use wire::LiveState::{Asleep, Running, Warm};
+        let (tokens, dir) = tokens("refused");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+
+        tokens.note_node_state(&thread, Running, false);
+        tokens.await_word([&thread], 3);
+        assert!(tokens.refuse_node_turn(&thread, 1), "closed: the gateway is told to ask again");
+        assert!(!tokens.holds_work(&thread) && !tokens.awaits_word(&thread) && tokens.is_refused_running(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        assert!(!tokens.refuse_node_turn(&thread, 1), "refused again: nothing changes");
+        assert!(!tokens.note_node_state(&thread, Running, false), "still running: still refused");
+        assert!(!tokens.turn_open(&thread));
+
+        // Warm with work: the refusal is over, and the work is served.
+        assert!(tokens.note_node_state(&thread, Warm, true));
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(!tokens.note_node_state(&thread, Running, false), "running again: open");
+        assert!(tokens.turn_open(&thread));
+
+        // Asleep: the refusal is over.
+        tokens.refuse_node_turn(&thread, 1);
+        assert!(!tokens.note_node_state(&thread, Asleep, false));
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(tokens.note_node_state(&thread, Running, false));
+
+        // The record gives it a turn.
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.clear_refused_running(&thread);
+        assert!(tokens.note_node_state(&thread, Running, false));
+
+        // Its node gone for good: the refusal outlives it. Back, the turn it
+        // still says it runs opens nothing; it says it runs none, and the
+        // refusal is over.
+        tokens.refuse_node_turn(&thread, 1);
+        assert!(tokens.clear_holds_work_for([&thread]).is_empty(), "already closed");
+        assert!(tokens.is_refused_running(&thread), "a refusal survives its node going");
+        assert!(!tokens.note_node_state(&thread, Running, false), "back and still running: still refused");
+        assert!(!tokens.turn_open(&thread));
+        assert!(!tokens.note_node_state(&thread, Warm, false));
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(tokens.note_node_state(&thread, Running, false));
+
+        // Archived, and back: nothing of before.
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(!tokens.refuse_node_turn(&thread, 1), "an ended thread takes no mark");
+        assert!(!tokens.is_refused_running(&thread));
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(tokens.note_node_state(&thread, Running, false), "unarchived: what it runs is served");
+
+        // Removed.
+        tokens.refuse_node_turn(&thread, 1);
+        assert!(tokens.end(&thread));
+        assert!(!tokens.is_refused_running(&thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B50 R2: a refusal latches only while the node's last word is that it
+    /// runs a turn (or it has said nothing yet). A stop racing the node's own
+    /// end, an "over" end of a turn its node shows none of, or a warm frame
+    /// read first leaves what the node holds served, and the wake it runs
+    /// next is never refused by a latch nothing would lift. Either way that
+    /// turn's end leaves no grace.
+    #[test]
+    fn a_refusal_after_its_node_runs_none_latches_nothing() {
+        use wire::LiveState::{Asleep, Running, Warm};
+        let (tokens, dir) = tokens("refused-stale");
+
+        // Warm, holding background agents: the stop closes none of them.
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        assert!(!tokens.note_node_state(&thread, Warm, true), "the record's turn: served already");
+        assert!(!tokens.refuse_node_turn(&thread, 1), "nothing it runs to refuse: nothing changes");
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(tokens.holds_work(&thread), "its background work is kept");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(tokens.turn_open(&thread), "the turn over: its background work is served");
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+        // The wake it runs next is served.
+        assert!(!tokens.note_node_state(&thread, Running, false));
+        assert!(tokens.turn_open(&thread), "a wake after a stale stop is served");
+
+        // Warm and idle: no grace, no latch; its wake is served.
+        let (idle, idle_token) = seated(&tokens, ThreadState::Running);
+        tokens.note_node_state(&idle, Warm, false);
+        tokens.refuse_node_turn(&idle, 1);
+        tokens.seat(&row(&idle, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&idle_token), Whose::Closed(idle.clone()), "a refused turn's end leaves no grace");
+        assert!(tokens.note_node_state(&idle, Running, false), "its wake is served");
+
+        // Asleep: the same.
+        let (asleep, _) = seated(&tokens, ThreadState::Warm);
+        tokens.note_node_state(&asleep, Asleep, false);
+        tokens.refuse_node_turn(&asleep, 1);
+        assert!(!tokens.is_refused_running(&asleep));
+        assert!(tokens.note_node_state(&asleep, Running, false), "woken: served");
+
+        // Running, or nothing said yet: latched as before.
+        let (running, _) = seated(&tokens, ThreadState::Warm);
+        tokens.note_node_state(&running, Running, true);
+        assert!(tokens.refuse_node_turn(&running, 1));
+        assert!(tokens.is_refused_running(&running));
+        let (unsaid, _) = seated(&tokens, ThreadState::Warm);
+        tokens.refuse_node_turn(&unsaid, 1);
+        assert!(tokens.is_refused_running(&unsaid), "its word, to come, settles it");
+        assert!(!tokens.note_node_state(&unsaid, Running, true), "still refused");
+
+        // Archived and back: what it said before decides nothing.
+        tokens.note_node_state(&running, Warm, false);
+        tokens.seat(&row(&running, ThreadState::Archived), SeatReach::default());
+        tokens.seat(&row(&running, ThreadState::Warm), SeatReach::default());
+        tokens.refuse_node_turn(&running, 9);
+        assert!(tokens.is_refused_running(&running), "back with no word: latched");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B50 R2: the end of the turn a refusal was set for lets go of it, as a
+    /// backstop for a node's "runs none" that never came; an end of an
+    /// earlier turn, read late, never lets go of a refusal of a later one.
+    /// Its end leaves no grace all the same.
+    #[test]
+    fn a_refused_turns_own_end_lifts_the_refusal() {
+        use wire::LiveState::Running;
+        let (tokens, dir) = tokens("refused-lift");
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        tokens.note_node_state(&thread, Running, false);
+        assert!(!tokens.refuse_node_turn(&thread, 5), "the record's turn keeps the seat open: nothing closes yet");
+        assert!(tokens.is_refused_running(&thread), "latched: its node said it runs the turn");
+        assert!(!tokens.lift_refusal(&thread, 4), "an end before the turn began");
+        assert!(!tokens.lift_refusal(&thread, 5), "its own start is no end");
+        assert!(tokens.is_refused_running(&thread));
+        assert!(!tokens.note_node_state(&thread, Running, false), "still refused");
+
+        assert!(tokens.lift_refusal(&thread, 6), "its own end");
+        assert!(!tokens.is_refused_running(&thread));
+        assert!(!tokens.lift_refusal(&thread, 6), "nothing left to lift");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "no grace after a refused turn, lifted or not");
+        assert!(tokens.note_node_state(&thread, Running, false), "the wake it runs next is served");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A reconnection taken late never puts back a newer one's wait: the
+    /// newer epoch is kept, so the older one settling closes nothing, and
+    /// only the newer one's settling lets go of what its node never said.
+    #[test]
+    fn an_older_reconnection_never_downgrades_a_newer_ones_wait() {
+        let (tokens, dir) = tokens("epochs");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+
+        assert_eq!(tokens.await_word([&thread], 5), 1);
+        assert_eq!(tokens.await_word([&thread], 4), 0, "older: left to the newer");
+        assert!(tokens.clear_unconfirmed(4).is_empty(), "the older settling closes nothing");
+        assert!(tokens.turn_open(&thread));
+        assert_eq!(tokens.await_word([&thread], 5), 0, "the same: nothing new");
+        assert_eq!(tokens.await_word([&thread], 6), 1, "newer: taken");
+        assert!(tokens.clear_unconfirmed(5).is_empty());
+        assert_eq!(tokens.clear_unconfirmed(6), vec![thread.clone()]);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+
+        // Its word, once in, ends the wait: the settling closes nothing.
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+        assert_eq!(tokens.await_word([&thread], 9), 1);
+        tokens.note_node_state(&thread, wire::LiveState::Warm, true);
+        assert!(!tokens.awaits_word(&thread));
+        assert!(tokens.clear_unconfirmed(9).is_empty());
+        assert!(tokens.turn_open(&thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A record turn that ends cleanly leaves its thread a post-turn grace:
+    /// closed for model requests (`turn_open` false), said to the gateway
+    /// as [`Whose::SideGrace`] so a side request alone is served. Its time
+    /// running out ends it, and so, at once, do the thread being ended,
+    /// parked, held, refused or stopped, or a new turn opening. A thread
+    /// that was never running, or whose turn was refused, has none. Never a
+    /// caller of the hub's tools through it.
+    #[test]
+    fn a_clean_turn_end_leaves_a_bounded_side_grace_that_anything_else_ends() {
+        let (tokens, dir) = tokens("side-grace");
+        let side = |token: &str, thread: &ThreadId| matches!(tokens.whose_asks(token), Whose::SideGrace(seat) if &seat.thread == thread);
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "never running: no grace");
+
+        let ended = |thread: &ThreadId| {
+            tokens.seat(&row(thread, ThreadState::Running), SeatReach::default());
+            assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)), "in its turn");
+            assert!(tokens.seat(&row(thread, ThreadState::Warm), SeatReach::default()), "the gateway is told to ask again");
+        };
+
+        // Its time running out.
+        ended(&thread);
+        assert!(side(&token, &thread), "a side request alone, a moment after a clean end");
+        assert!(!tokens.turn_open(&thread), "closed for model requests");
+        assert!(matches!(tokens.whose_now(&token), Whose::Thread(_)));
+        tokens.end_side_grace_now(&thread);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "its time up");
+
+        // A new turn opening ends it; that turn ending begins another.
+        ended(&thread);
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+        assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(side(&token, &thread));
+
+        // Held.
+        ended(&thread);
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach { held: true, ..SeatReach::default() });
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held: none");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "freed: not given back");
+
+        // A turn ending held leaves none.
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach { held: true, ..SeatReach::default() });
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach { held: true, ..SeatReach::default() });
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "ended held: none");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+
+        // Refused or stopped.
+        ended(&thread);
+        tokens.refuse_node_turn(&thread, 1);
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "refused: none");
+        tokens.clear_refused_running(&thread);
+
+        // A turn ending while its node's turn stands refused leaves none.
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "ended refused: none");
+        tokens.clear_refused_running(&thread);
+
+        // Parked.
+        ended(&thread);
+        tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "parked: none");
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+
+        // Archived.
+        ended(&thread);
+        tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "unarchived: none of before");
+
+        // Removed.
+        ended(&thread);
+        assert!(tokens.end(&thread));
+        assert_eq!(tokens.whose_asks(&token), Whose::Ended(thread.clone()));
+
+        // A thread in its grace is still a caller of the hub's tools, as any
+        // live thread is: the grace itself is the gateway's alone and grants
+        // nothing there.
+        let (other, other_token) = seated(&tokens, ThreadState::Running);
+        tokens.seat(&row(&other, ThreadState::Warm), SeatReach::default());
+        assert!(side(&other_token, &other));
+        assert_eq!(tokens.caller(&other_token), Some(other.clone()), "the hub's tools go by the thread, not its turn");
+        tokens.seat(&row(&other, ThreadState::Archived), SeatReach::default());
+        assert_eq!(tokens.caller(&other_token), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A turn the hub refused, stopped or cut never leaves a post-turn
+    /// grace, even where its node says it runs none (warm or asleep) before
+    /// the record ends the turn: that word ends the refusal, never the
+    /// mark. A new record turn opening lets go of the mark, and its clean
+    /// end leaves a grace again.
+    #[test]
+    fn a_refused_turn_leaves_no_side_grace_whatever_its_node_says_first() {
+        use wire::LiveState::{Asleep, Warm};
+        let (tokens, dir) = tokens("no-side-grace");
+        for (said, after) in [(Warm, ThreadState::Warm), (Asleep, ThreadState::Asleep)] {
+            let (thread, token) = seated(&tokens, ThreadState::Running);
+            tokens.note_node_state(&thread, wire::LiveState::Running, false);
+            // Stopped while the record's turn still runs: still served, as
+            // the record's own turn is, until the record ends it.
+            tokens.refuse_node_turn(&thread, 1);
+            assert!(tokens.is_refused_running(&thread), "{said:?}: stopped");
+            assert!(!tokens.note_node_state(&thread, said, false), "{said:?}: runs none");
+            assert!(!tokens.is_refused_running(&thread), "{said:?}: the refusal is over");
+            tokens.seat(&row(&thread, after), SeatReach::default());
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "{said:?}: no grace after a stopped turn");
+
+            // A new turn of the record's, ending cleanly: its grace.
+            tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+            assert!(matches!(tokens.whose_asks(&token), Whose::Thread(_)));
+            tokens.seat(&row(&thread, after), SeatReach::default());
+            assert!(matches!(tokens.whose_asks(&token), Whose::SideGrace(seat) if seat.thread == thread), "{said:?}: a clean end after it");
+        }
+
+        // A row change while the stopped turn still runs keeps the mark.
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.note_node_state(&thread, Warm, false);
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach { eligible: vec!["another-account".into()], ..SeatReach::default() });
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "still the stopped turn");
+
+        // The record admitting a turn lets go of it too.
+        tokens.refuse_node_turn(&thread, 1);
+        tokens.clear_refused_running(&thread);
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        assert!(matches!(tokens.whose_asks(&token), Whose::SideGrace(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A slot's lease authenticates as its slot's own harness, never the
+    /// thread's now: a foreground lease is served as the thread's token is,
+    /// fenced by its generation (a newer foreground revokes the older, an
+    /// older one is refused as stale); a draining slot is served in its own
+    /// harness while the foreground runs in another, until it lapses or is
+    /// revoked; all of them go with the thread. Nothing reaches `keys.db`.
+    #[test]
+    fn a_slot_lease_is_served_in_its_own_harness_and_fenced_by_its_generation() {
+        let (tokens, dir) = tokens("leases");
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        let thread_tokens_before = tokens.keys.tokens().unwrap().len();
+        // Claude Code's foreground at generation 3.
+        let claude = tokens.issue_lease(&thread, "fg:claude-code", 3, "claude-code", LeaseRole::Foreground, None).unwrap();
+        assert_ne!(claude, token, "a token of its own");
+        match tokens.whose_asks(&claude) {
+            Whose::Thread(seat) => assert_eq!((seat.thread.clone(), seat.harness.as_deref()), (thread.clone(), Some("claude-code"))),
+            other => panic!("served: {other:?}"),
+        }
+        // Handed to Pi at generation 5: Pi's foreground, Claude Code's slot
+        // left draining its background work as Claude Code.
+        let pi = tokens.issue_lease(&thread, "fg:pi", 5, "pi", LeaseRole::Foreground, None).unwrap();
+        assert!(tokens.lease(&claude).is_none(), "the older foreground is revoked");
+        assert_eq!(tokens.whose_asks(&claude), Whose::Unknown, "its token holds nothing now");
+        let draining = tokens.issue_lease(&thread, "fg:claude-code", 3, "claude-code", LeaseRole::Draining, Some(Duration::from_secs(60))).unwrap();
+        let harness_of = |token: &str| match tokens.whose_asks(token) {
+            Whose::Thread(seat) => seat.harness,
+            other => panic!("served: {other:?}"),
+        };
+        assert_eq!(harness_of(&pi).as_deref(), Some("pi"), "the foreground authenticates as Pi");
+        assert_eq!(harness_of(&draining).as_deref(), Some("claude-code"), "the draining slot strictly as Claude Code");
+        // A stale foreground (older than the fence) is refused, and a
+        // draining slot is never ahead of the foreground.
+        assert!(tokens.issue_lease(&thread, "fg:codex", 4, "codex", LeaseRole::Foreground, None).is_err());
+        assert!(tokens.issue_lease(&thread, "fg:codex", 6, "codex", LeaseRole::Draining, None).is_err());
+        // Between turns the foreground closes as the thread's token does;
+        // the draining slot goes on while its lease holds.
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        tokens.end_side_grace_now(&thread);
+        assert_eq!(tokens.whose_asks(&pi), Whose::Closed(thread.clone()));
+        assert_eq!(harness_of(&draining).as_deref(), Some("claude-code"));
+        // Lapsed: closed. Revoked: unknown.
+        let lapsed = tokens.issue_lease(&thread, "fg:claude-code", 3, "claude-code", LeaseRole::Draining, Some(Duration::ZERO)).unwrap();
+        assert_eq!(tokens.whose_asks(&lapsed), Whose::Closed(thread.clone()));
+        assert!(tokens.revoke_lease(&draining));
+        assert_eq!(tokens.whose_asks(&draining), Whose::Unknown);
+        assert_eq!(tokens.revoke_slot(&thread, "fg:claude-code"), 1, "the lapsed one");
+        // The thread's own token is untouched, and nothing was written.
+        assert_eq!(tokens.thread_of(&token), Some(thread.clone()));
+        assert_eq!(tokens.keys.tokens().unwrap().len(), thread_tokens_before, "leases live in memory alone");
+        assert_eq!(tokens.caller(&pi), None, "a lease is never a caller of the hub's tools");
+        // The thread ends: every lease goes with it.
+        assert!(tokens.end(&thread));
+        assert_eq!(tokens.whose_asks(&pi), Whose::Unknown);
+        assert!(tokens.issue_lease(&thread, "fg:pi", 9, "pi", LeaseRole::Foreground, None).is_err(), "none for an ended thread");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// NH-3: a slot's foreground lease keeps one token for its slot and
+    /// harness (the running process's), is demoted in place as a handoff
+    /// leaves it draining (still served strictly as its own harness while
+    /// the new foreground is served as another), promoted back in place on a
+    /// switch back or a refused handoff, lapses or is revoked, comes back
+    /// the same after the hub restarts, and goes when its thread is archived.
+    #[test]
+    fn a_slots_lease_is_demoted_and_promoted_in_place_and_survives_a_restart() {
+        let (tokens, dir) = tokens("slot-leases");
+        let (thread, token) = seated(&tokens, ThreadState::Running);
+        let now = 1_900_000_000_000;
+        let claude = tokens.foreground_lease(&thread, "fg:claude-code", Some(3), "claude-code", now).unwrap();
+        assert_ne!(claude, token, "a token of its own");
+        assert_eq!(tokens.foreground_lease(&thread, "fg:claude-code", None, "claude-code", now).unwrap(), claude, "every turn of the slot the same token: a warm process keeps it");
+        assert_eq!(derived_slot_token(&token, "fg:claude-code", "Claude Code"), claude, "one token per slot and harness id, whatever its name is written as");
+        assert_eq!(tokens.lease_fence(&thread), 3);
+        let harness_of = |token: &str| match tokens.whose_asks(token) {
+            Whose::Thread(seat) => seat.harness,
+            other => panic!("served: {other:?}"),
+        };
+        assert_eq!(harness_of(&claude).as_deref(), Some("claude-code"));
+
+        // Handed to Pi while Claude Code still drains: demoted in place first.
+        assert_eq!(tokens.demote_slot_to_draining(&thread, "fg:claude-code", Duration::from_secs(60)), 1);
+        let pi = tokens.foreground_lease(&thread, "fg:pi", Some(5), "pi", now).unwrap();
+        assert_ne!(pi, claude);
+        let kept = tokens.lease(&claude).expect("the draining lease stays");
+        assert_eq!((kept.role, kept.harness.as_str(), kept.generation), (LeaseRole::Draining, "claude-code", 3));
+        assert!(kept.expires_at.is_some());
+        assert_eq!(harness_of(&claude).as_deref(), Some("claude-code"), "the draining slot strictly as Claude Code");
+        assert_eq!(harness_of(&pi).as_deref(), Some("pi"));
+        assert!(tokens.slot_is_draining(&thread, "fg:claude-code") && !tokens.slot_is_draining(&thread, "fg:pi"));
+        assert!(tokens.foreground_lease(&thread, "fg:codex", Some(4), "codex", now).is_err(), "stale");
+
+        // Between turns the foreground closes; the draining slot goes on.
+        tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default());
+        tokens.end_side_grace_now(&thread);
+        assert_eq!(tokens.whose_asks(&pi), Whose::Closed(thread.clone()));
+        assert_eq!(harness_of(&claude).as_deref(), Some("claude-code"));
+        tokens.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+
+        // Back to Claude Code while it drains: promoted in place, Pi's
+        // foreground revoked.
+        assert_eq!(tokens.promote_slot_to_foreground(&thread, "fg:claude-code", 7), Some(claude.clone()));
+        let back = tokens.lease(&claude).unwrap();
+        assert_eq!((back.role, back.generation, back.expires_at), (LeaseRole::Foreground, 7, None));
+        assert!(tokens.lease(&pi).is_none());
+        assert_eq!(tokens.whose_asks(&pi), Whose::Unknown);
+        assert_eq!(tokens.promote_slot_to_foreground(&thread, "fg:pi", 8), None, "no lease to promote");
+        assert_eq!(tokens.promote_slot_to_foreground(&thread, "fg:claude-code", 6), None, "never below the fence");
+
+        // A late drained frame of an older handoff never revokes the
+        // foreground the slot is again (Review 1 P2-2).
+        assert_eq!(tokens.revoke_draining_slot(&thread, "fg:claude-code", 3), 0, "promoted: not draining");
+        assert!(tokens.lease(&claude).is_some());
+        // A refused handoff keeps its slot only while its fence stands.
+        assert_eq!(tokens.keep_slot_foreground(&thread, "fg:claude-code", 5), None, "the fence moved on");
+        assert_eq!(tokens.keep_slot_foreground(&thread, "fg:claude-code", 7), Some(claude.clone()));
+        // Lapsed: closed, then pruned; drained: revoked.
+        tokens.demote_slot_to_draining(&thread, "fg:claude-code", Duration::ZERO);
+        assert_eq!(tokens.whose_asks(&claude), Whose::Closed(thread.clone()));
+        assert!(!tokens.slot_is_draining(&thread, "fg:claude-code"), "a lapsed lease drains nothing");
+        assert!(tokens.prune_lapsed(&thread));
+        assert!(!tokens.prune_lapsed(&thread));
+        assert_eq!(tokens.whose_asks(&claude), Whose::Unknown);
+        tokens.demote_slot_to_draining(&thread, "fg:claude-code", Duration::from_secs(60));
+        assert!(tokens.lease(&claude).is_none(), "pruned: nothing to demote");
+        assert!(tokens.restore_draining_lease(&thread, "fg:claude-code", "claude-code", 7, Duration::from_secs(60)));
+        assert!(!tokens.restore_draining_lease(&thread, "fg:claude-code", "claude-code", 7, Duration::from_secs(60)), "once");
+        assert!(tokens.slot_is_draining(&thread, "fg:claude-code"));
+        assert_eq!(tokens.revoke_draining_slot(&thread, "fg:claude-code", 6), 0, "a frame older than the lease revokes nothing");
+        assert_eq!(tokens.revoke_draining(&thread), vec![("fg:claude-code".to_owned(), "claude-code".to_owned())]);
+        assert_eq!(tokens.whose_asks(&claude), Whose::Unknown);
+        assert_eq!(tokens.caller(&claude), None, "a lease is never a caller of the hub's tools");
+
+        // The hub starts again: the process's token comes back as it was.
+        let again = Arc::new(Tokens::load(Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap())).unwrap());
+        again.seat(&row(&thread, ThreadState::Running), SeatReach::default());
+        assert!(again.restore_foreground_lease(&thread, "claude-code"));
+        assert!(!again.restore_foreground_lease(&thread, "claude-code"), "once");
+        assert!(again.lease(&claude).is_some_and(|lease| lease.role == LeaseRole::Foreground), "the token its process holds");
+        assert_eq!(again.foreground_lease(&thread, "fg:claude-code", None, "claude-code", now).unwrap(), claude);
+        assert!(!again.restore_foreground_lease(&ThreadId::parse("thr_01JD0000000000000000000099").unwrap(), "pi"), "no token of its own yet");
+
+        // Archived: every lease goes with it.
+        again.seat(&row(&thread, ThreadState::Archived), SeatReach::default());
+        assert!(again.lease(&claude).is_none());
+        assert!(again.foreground_lease(&thread, "fg:pi", Some(9), "pi", now).is_err(), "none for an ended thread");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// NH-3 (#36550): a foreground lease is put back beside a draining
+    /// lease of another slot of its thread, each served strictly as its own
+    /// harness; never over a foreground lease the thread holds already, nor
+    /// over a draining lease on the very token it would be.
+    #[test]
+    fn a_foreground_lease_is_put_back_beside_another_slots_draining_lease_and_never_over_one() {
+        let (tokens, dir) = tokens("restore-beside-draining");
+        let (thread, base) = seated(&tokens, ThreadState::Running);
+        let claude = derived_slot_token(&base, "fg:claude-code", "claude-code");
+        let pi = derived_slot_token(&base, "fg:pi", "pi");
+        assert!(tokens.restore_draining_lease(&thread, "fg:claude-code", "claude-code", 3, Duration::from_secs(60)));
+        assert!(tokens.restore_foreground_lease(&thread, "pi"), "another slot's draining lease never stands in its way");
+        let harness_of = |token: &str| match tokens.whose_asks(token) {
+            Whose::Thread(seat) => seat.harness,
+            other => panic!("served: {other:?}"),
+        };
+        assert_eq!(harness_of(&pi).as_deref(), Some("pi"));
+        assert_eq!(harness_of(&claude).as_deref(), Some("claude-code"), "the draining slot strictly as its own harness");
+        assert_eq!(tokens.lease(&pi).map(|lease| (lease.role, lease.slot_id)), Some((LeaseRole::Foreground, "fg:pi".to_owned())));
+        assert_eq!(tokens.lease(&claude).map(|lease| lease.role), Some(LeaseRole::Draining));
+        // Its foreground holds a lease already: nothing more, in any harness.
+        assert!(!tokens.restore_foreground_lease(&thread, "pi"), "once");
+        assert!(!tokens.restore_foreground_lease(&thread, "codex"), "one foreground per thread");
+        assert!(tokens.lease(&derived_slot_token(&base, "fg:codex", "codex")).is_none());
+
+        // The draining lease is on the very token the foreground's would be:
+        // left as it is, never turned foreground nor its lapse lifted.
+        let (other, other_base) = seated(&tokens, ThreadState::Running);
+        let same = derived_slot_token(&other_base, "fg:claude-code", "claude-code");
+        assert!(tokens.restore_draining_lease(&other, "fg:claude-code", "claude-code", 2, Duration::from_secs(60)));
+        assert!(!tokens.restore_foreground_lease(&other, "claude-code"), "never over the draining lease on its token");
+        let kept = tokens.lease(&same).expect("the draining lease stays");
+        assert_eq!((kept.role, kept.generation), (LeaseRole::Draining, 2));
+        assert!(kept.expires_at.is_some(), "its lapse kept");
+        assert!(matches!(tokens.whose_asks(&same), Whose::Thread(seat) if seat.thread == other && seat.harness.as_deref() == Some("claude-code")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// NH-3 (#36550): as the hub starts, before the gateway can ask, every
+    /// thread the record keeps is seated (an archived one never is: the
+    /// record's seating leaves it out) and every foreground lease put back in
+    /// one pass, as `Hub::start` does: a running thread's slot token is
+    /// served at once; a warm, parked or held one's is refused as closed,
+    /// never as no thread's; a thread archived before the start (never
+    /// seated), one archived since, or one with no token of its own, gets
+    /// none, by either way of putting back, nor a draining lease.
+    #[test]
+    fn a_foreground_lease_put_back_as_the_hub_starts_is_served_only_while_its_turn_is_open() {
+        let (tokens, dir) = tokens("restore-at-start");
+        let now = 1_900_000_000_000;
+        let mut rows = Vec::new();
+        for state in [ThreadState::Running, ThreadState::Warm, ThreadState::Parked, ThreadState::Warm] {
+            let thread: ThreadId = pill_proto::IdGen::new().id(now);
+            let base = tokens.for_thread(&thread, now).unwrap();
+            rows.push((thread, base, state));
+        }
+        let unseated: ThreadId = pill_proto::IdGen::new().id(now);
+        let unseated_base = tokens.for_thread(&unseated, now).unwrap();
+        let archived: ThreadId = pill_proto::IdGen::new().id(now);
+        let archived_base = tokens.for_thread(&archived, now).unwrap();
+        let tokenless: ThreadId = pill_proto::IdGen::new().id(now);
+
+        // The hub starts again: what `keys.db` holds, no lease. The record's
+        // threads are seated (the held one held); the one archived before
+        // the start is not.
+        let again = Arc::new(Tokens::load(Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap())).unwrap());
+        for (n, (thread, _, state)) in rows.iter().enumerate() {
+            let reach = SeatReach { held: n == 3, ..SeatReach::default() };
+            again.seat(&row(thread, *state), reach);
+        }
+        again.seat(&row(&tokenless, ThreadState::Running), SeatReach::default());
+        let mut named: Vec<(&ThreadId, &str)> = rows.iter().map(|(thread, _, _)| (thread, "claude-code")).collect();
+        named.extend([(&unseated, "claude-code"), (&tokenless, "claude-code")]);
+        assert_eq!(again.restore_foreground_leases(named.iter().copied()), 4, "every seated thread with a token of its own");
+        assert_eq!(again.restore_foreground_leases(named.iter().copied()), 0, "once");
+
+        let slot = |base: &str| derived_slot_token(base, "fg:claude-code", "claude-code");
+        let (running, running_base, _) = &rows[0];
+        match again.whose_asks(&slot(running_base)) {
+            Whose::Thread(seat) => assert_eq!((&seat.thread, seat.harness.as_deref()), (running, Some("claude-code"))),
+            other => panic!("the running thread's slot, served: {other:?}"),
+        }
+        for (what, (thread, base, _)) in ["warm", "parked", "held"].iter().zip(&rows[1..4]) {
+            assert_eq!(again.whose_asks(&slot(base)), Whose::Closed(thread.clone()), "{what}: closed between turns, never no thread's");
+        }
+        // Archived before the start, never seated: no lease of any kind, by
+        // either way of putting one back (a draining node coming back still
+        // holds it), its slot no thread's, its own token ended.
+        assert!(!again.restore_foreground_lease(&unseated, "claude-code"), "a thread never seated is no live thread");
+        assert!(!again.restore_foreground_lease(&unseated, "pi"));
+        assert!(!again.restore_draining_lease(&unseated, "fg:claude-code", "claude-code", 1, Duration::from_secs(60)));
+        assert_eq!(again.restore_foreground_leases([(&unseated, "claude-code")]), 0);
+        assert!(again.lease(&slot(&unseated_base)).is_none());
+        assert_eq!(again.whose_asks(&slot(&unseated_base)), Whose::Unknown);
+        assert_eq!(again.whose_asks(&unseated_base), Whose::Ended(unseated.clone()));
+        // Archived since the start (seated so): the same.
+        again.seat(&row(&archived, ThreadState::Archived), SeatReach::default());
+        assert!(!again.restore_foreground_lease(&archived, "claude-code"));
+        assert!(!again.restore_draining_lease(&archived, "fg:claude-code", "claude-code", 1, Duration::from_secs(60)));
+        assert_eq!(again.restore_foreground_leases([(&archived, "claude-code")]), 0);
+        assert_eq!(again.whose_asks(&slot(&archived_base)), Whose::Unknown);
+        assert_eq!(again.whose_asks(&archived_base), Whose::Ended(archived.clone()));
+        // No token of its own yet: nothing either way.
+        assert!(!again.restore_foreground_lease(&tokenless, "claude-code"), "no token of its own yet");
+        assert!(!again.restore_draining_lease(&tokenless, "fg:claude-code", "claude-code", 1, Duration::from_secs(60)));
+        // A non-draining node's thread token is answered as before.
+        assert!(matches!(again.whose_asks(running_base), Whose::Thread(seat) if seat.thread == *running));
+        // Its next turn takes the same slot's lease up: the same token.
+        assert_eq!(again.foreground_lease(running, "fg:claude-code", None, "claude-code", now).unwrap(), slot(running_base));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// NH-3 (#36550, Review 1 P2-1): the hub's one pass puts back each
+    /// thread's foreground lease as the one at a time does: beside another
+    /// slot's draining lease, never over the thread's foreground or a lease
+    /// on its very token, never for a harness not named, and once for a
+    /// thread named twice (the first named).
+    #[test]
+    fn the_hubs_one_pass_puts_back_what_one_at_a_time_would_and_each_thread_once() {
+        let (tokens, dir) = tokens("restore-in-one-pass");
+        let now = 1_900_000_000_000;
+        let (beside, beside_base) = seated(&tokens, ThreadState::Running);
+        let (holding, holding_base) = seated(&tokens, ThreadState::Running);
+        let (same, same_base) = seated(&tokens, ThreadState::Running);
+        let (twice, twice_base) = seated(&tokens, ThreadState::Warm);
+        let (unnamed, _) = seated(&tokens, ThreadState::Running);
+        assert!(tokens.restore_draining_lease(&beside, "fg:claude-code", "claude-code", 2, Duration::from_secs(60)));
+        let held = tokens.foreground_lease(&holding, "fg:codex", Some(3), "codex", now).unwrap();
+        assert!(tokens.restore_draining_lease(&same, "fg:claude-code", "claude-code", 4, Duration::from_secs(60)));
+
+        let named = [(&beside, "pi"), (&holding, "pi"), (&same, "claude-code"), (&twice, "pi"), (&twice, "codex"), (&unnamed, " ")];
+        assert_eq!(tokens.restore_foreground_leases(named), 2, "beside a draining slot, and the thread named twice once");
+        let role_of = |base: &str, slot: &str, harness: &str| tokens.lease(&derived_slot_token(base, slot, harness)).map(|lease| lease.role);
+        // Beside the draining slot: both served, each as its own harness.
+        assert_eq!(role_of(&beside_base, "fg:pi", "pi"), Some(LeaseRole::Foreground));
+        assert_eq!(role_of(&beside_base, "fg:claude-code", "claude-code"), Some(LeaseRole::Draining));
+        assert!(matches!(tokens.whose_asks(&derived_slot_token(&beside_base, "fg:pi", "pi")), Whose::Thread(seat) if seat.harness.as_deref() == Some("pi")));
+        assert!(matches!(tokens.whose_asks(&derived_slot_token(&beside_base, "fg:claude-code", "claude-code")), Whose::Thread(seat) if seat.harness.as_deref() == Some("claude-code")));
+        // Its foreground holds a lease already: left as it is.
+        assert_eq!(role_of(&holding_base, "fg:pi", "pi"), None);
+        assert_eq!(tokens.lease(&held).map(|lease| (lease.role, lease.generation)), Some((LeaseRole::Foreground, 3)));
+        // The draining lease on its very token: kept, its lapse with it.
+        let kept = tokens.lease(&derived_slot_token(&same_base, "fg:claude-code", "claude-code")).unwrap();
+        assert_eq!((kept.role, kept.generation, kept.expires_at.is_some()), (LeaseRole::Draining, 4, true));
+        // Named twice: the first, alone; closed between turns.
+        assert_eq!(role_of(&twice_base, "fg:pi", "pi"), Some(LeaseRole::Foreground));
+        assert_eq!(role_of(&twice_base, "fg:codex", "codex"), None);
+        assert_eq!(tokens.whose_asks(&derived_slot_token(&twice_base, "fg:pi", "pi")), Whose::Closed(twice.clone()));
+        // No harness: nothing.
+        assert!(tokens.leases.read().unwrap().by_token.values().all(|lease| lease.thread != unnamed));
+        // As one at a time would have: nothing left to put back.
+        assert!(!tokens.restore_foreground_lease(&beside, "pi") && !tokens.restore_foreground_lease(&twice, "codex"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tokens(name: &str) -> (Arc<Tokens>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pill-tokens-{name}-{}-{}", std::process::id(), random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        (Arc::new(Tokens::load(keys).unwrap()), dir)
+    }
+
+    /// A system job's seat's id comes from the generator the tokens share
+    /// (the hub's, [`Tokens::load_sharing`]), never a throwaway one:
+    /// bracketed in one millisecond between two ids the shared generator
+    /// made one after the other, so no other generator's id falls between.
+    #[test]
+    fn an_ephemeral_seats_id_comes_from_the_shared_generator() {
+        let dir = std::env::temp_dir().join(format!("pill-tokens-shared-ids-{}-{}", std::process::id(), random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let ids: Arc<Mutex<IdGen>> = Arc::default();
+        let tokens = Arc::new(Tokens::load_sharing(keys, ids.clone()).unwrap());
+        let now: Millis = 1_900_000_000_000;
+        let reach = || SeatReach { root: None, compartment: None, eligible: vec!["Broad".into()], held: false, prefer: Vec::new() };
+        let a: ThreadId = ids.lock().unwrap().id(now);
+        let first = tokens.open_ephemeral_seat("opencode", reach(), now).unwrap();
+        let b: ThreadId = ids.lock().unwrap().id(now);
+        let second = tokens.open_ephemeral_seat_for("codex", reach(), now, None, None).unwrap();
+        let c: ThreadId = ids.lock().unwrap().id(now);
+        assert!(&a < first.thread() && first.thread() < &b, "a seat's id between the shared ids: {a}, {}, {b}", first.thread());
+        assert!(&b < second.thread() && second.thread() < &c, "a seat's id between the shared ids: {b}, {}, {c}", second.thread());
+        for seat in [&first, &second] {
+            assert_eq!(seat.thread().made_at(), now, "made at the millisecond given: {}", seat.thread());
+        }
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hub starts its tokens on its one generator: a system job's seat,
+    /// opened on a started hub, has its id bracketed in one frozen
+    /// millisecond between two ULIDs the hub made one after the other, so
+    /// tokens the hub gave a generator of their own would fail this.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ephemeral_seats_id_comes_from_the_hubs_generator() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-seat-ids-{}-{}", std::process::id(), random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let now = crate::Clock::now(clock.as_ref());
+        let reach = SeatReach { root: None, compartment: None, eligible: vec!["Broad".into()], held: false, prefer: Vec::new() };
+        let a = hub.way.fresh_ulid();
+        let seat = hub.tokens.open_ephemeral_seat("opencode", reach, now).unwrap();
+        let b = hub.way.fresh_ulid();
+        let made = &seat.thread().as_str()[4..];
+        assert!(a.as_str() < made && made < b.as_str(), "a seat's id between the hub's: {a}, {}, {b}", seat.thread());
+        assert_eq!(seat.thread().made_at(), now, "made at the hub's clock: {}", seat.thread());
+        drop(seat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A system job's seat: served for model requests by its eligible
+    /// accounts alone, never a caller of the hub's tools, never written to
+    /// `keys.db`, and gone (the gateway told) when dropped.
+    #[test]
+    fn an_ephemeral_seat_asks_models_only_and_goes_when_dropped() {
+        let (tokens, dir) = tokens("ephemeral");
+        let reach = SeatReach { root: None, compartment: None, eligible: vec!["Broad".into()], held: false, prefer: Vec::new() };
+        let told = Arc::new(Mutex::new(Vec::<ThreadId>::new()));
+        let seat = tokens.open_ephemeral_seat("opencode", reach, 1_900_000_000_000).unwrap();
+        let told2 = told.clone();
+        let seat = seat.on_gone(move |thread| told2.lock().unwrap().push(thread.clone()));
+        let (token, thread) = (seat.token().to_owned(), seat.thread().clone());
+        assert!(tokens.is_ephemeral(&thread));
+        match tokens.whose_asks(&token) {
+            Whose::Thread(found) => {
+                assert_eq!(found.thread, thread);
+                assert_eq!(found.harness.as_deref(), Some("opencode"));
+                assert_eq!(found.eligible, Some(vec!["Broad".to_owned()]));
+            }
+            _ => panic!("the job's token asks models"),
+        }
+        assert_eq!(tokens.caller(&token), None, "never a caller of the hub's tools");
+        assert!(matches!(tokens.whose_now(&token), Whose::Unknown));
+        assert!(!tokens.has(&thread) && tokens.thread_of(&token).is_none(), "nothing kept as a thread's token");
+        assert!(tokens.keys.tokens().unwrap().is_empty(), "nothing written to keys.db");
+        assert!(tokens.was_ephemeral(&thread));
+        drop(seat);
+        assert!(!tokens.is_ephemeral(&thread));
+        assert!(tokens.was_ephemeral(&thread), "known for what it was after it went");
+        assert!(matches!(tokens.whose_asks(&token), Whose::Unknown), "gone with its seat");
+        assert_eq!(*told.lock().unwrap(), [thread], "the gateway is told once");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

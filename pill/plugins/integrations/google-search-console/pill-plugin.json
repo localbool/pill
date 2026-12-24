@@ -1,0 +1,130 @@
+{
+  "spec": 1,
+  "id": "dev.pill.google-search-console",
+  "name": "Google Search Console",
+  "aliases": [
+    "GSC",
+    "Search Console",
+    "Webmaster Tools",
+    "URL Inspection",
+    "sitemaps"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Search clicks, rankings and indexing for your sites",
+  "about": "Finds quick wins, traffic drops and indexing problems in the queries and pages Google reports.",
+  "tags": [
+    "seo",
+    "search-console",
+    "rankings",
+    "queries",
+    "indexing",
+    "sitemaps",
+    "clicks",
+    "impressions",
+    "organic-search"
+  ],
+  "setup_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
+  "setup_note": "Use a service account key, and add the account's email as a user on each Search Console property agents may read.",
+  "setup_steps": [
+    {
+      "text": "In Google Cloud, turn on the Google Search Console API for a project."
+    },
+    {
+      "text": "Create a service account in that project, add a JSON key under Keys, and choose the file below."
+    },
+    {
+      "text": "In Search Console, open Settings, then Users and permissions, and add the service account's email as a Restricted user."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/ahonn/mcp-server-gsc",
+  "binary_name": "mcp-server-gsc",
+  "install": {
+    "strategy": "npm",
+    "version": "0.4.0",
+    "package_spec": "mcp-server-gsc",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "mcp-server-gsc",
+    "env_overrides": {
+      "GSC_ALLOW_WRITE": "false"
+    },
+    "blocked_subcommands": [
+      [
+        "auth"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "service_account_key",
+        "env": "GOOGLE_APPLICATION_CREDENTIALS",
+        "label": "Service account key file",
+        "kind": "file",
+        "create_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
+        "create_label": "Create a service account key",
+        "create_note": "Under Keys, add a JSON key, then choose the file it downloads.",
+        "hint": "Add its email as a Restricted user on each property agents may read. The file is kept sealed and written out only while Search Console runs."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "list_sites",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Google Search Console (read-only): queries, pages, CTR, rankings, traffic drops, URL inspection, sitemaps.",
+    "recommend_when": "Use for organic search questions from Google Search Console: top queries and pages, clicks, impressions, CTR and position, quick wins, traffic drops, cannibalization, URL indexing and sitemaps; read-only. Not for site traffic (Google Analytics).",
+    "capability_tags": [
+      "seo",
+      "search-console",
+      "rankings",
+      "queries",
+      "indexing",
+      "sitemaps",
+      "ctr"
+    ],
+    "quick_examples": [
+      "list_sites: the properties this key can read and its permission on each",
+      "search_analytics: top queries for a site over the last 28 days",
+      "detect_quick_wins: queries ranking just off page one with impressions to gain",
+      "index_inspect: why one URL is or isn't indexed"
+    ],
+    "safety_notes": [
+      "Read-only: sitemap and site changes are never listed, and the key asks only for the webmasters.readonly scope.",
+      "URL inspection has a small daily quota per property: inspect a handful of URLs, not a whole site.",
+      "Recent days are provisional: Google finalizes search data after about three days."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "searchconsole.googleapis.com",
+      "www.googleapis.com",
+      "oauth2.googleapis.com"
+    ]
+  }
+}

@@ -1,0 +1,951 @@
+/* Settings, Harnesses: buttons that open a sign-in, the hub-run sign-in's page and address side by side, the key's
+   trial line, and the in-place ask before signing out of an account or removing a provider running work uses. */
+
+/* A sign-in button, a link or a button alike: a pill with its words centred, never an underlined link. */
+.acx :is(a, button).btn.acx-go{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;height:32px;min-width:0;padding:0 16px;border:0;border-radius:999px;font:var(--t-ui);line-height:1;text-decoration:none;white-space:nowrap;vertical-align:middle;cursor:pointer}
+/* Never underlined, wherever the panel stands (a sheet, onboarding, a page with no .acx of its own) and in any state. */
+a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :active){text-decoration:none}
+.acx :is(a, button).btn.acx-go:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.acx button.btn.acx-go:disabled{opacity:.5;cursor:default}
+.acx .as>.btn.acx-go{flex:none}
+
+/* The provider's page, then the address it lands on: one line, the button and the field the same height. */
+.acx .acx-open{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0}
+.acx .acx-open>.fld{flex:1 1 auto;min-width:0;height:32px;max-width:none}
+.acx .acx-open>.fld input{height:100%}
+:is(.phn, .phw) .acx :is(a, button).btn.acx-go{height:44px}
+:is(.phn, .phw) .acx .acx-open{flex-wrap:wrap}
+:is(.phn, .phw) .acx .acx-open>.btn.acx-go{flex:1 1 100%}
+:is(.phn, .phw) .acx .acx-open>.fld{flex-basis:100%;height:44px}
+
+/* Trying a key: said while it runs, then that it works. */
+.acx .acx-try{margin:0;color:var(--text-2)}
+.acx .acx-try.ok{color:var(--text)}
+.acx .acx-try:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* Signing out or removing what running threads use: asked once, in place. */
+.acx .acx-ask{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+.acx .acx-ask>.q{flex:1 1 auto;margin:0;min-width:0}
+.acx .acx-ask>.btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 16px}
+:is(.phn, .phw) .acx .acx-ask>.btn{height:44px}
+/* A finger at any width (an iPad, a split view, the guide's Agent step on one): the sign-in's targets 44px, as on a
+   phone, never 32px because the window is wider than a phone's. `label.fld`: a sheet's `.s10g .stf .fld` (app.css,
+   32px) weighs as much as `.acx .acx-open > .fld` and comes later. */
+@media (pointer: coarse) {
+  .acx :is(a, button).btn.acx-go,
+  .acx .acx-ask > .btn,
+  .acx .acx-code-row > .btn.acx-cp,
+  .acx .acx-open > label.fld {
+    height: 44px;
+  }
+  .acx .psx > summary,
+  .acx .set.stfa > .btn {
+    min-height: 44px;
+  }
+}
+
+.acx .acx-used{overflow-wrap:anywhere}
+
+/* ==== The pages of Models, Voice and Devices (section 7.12, "A page is a ledger"): one column, sections of flat rows
+   with the one hairline between them, a row's words on the column's start edge and the one thing it ends with on its
+   end edge. Nothing is boxed. These pages are drawn from the kit (Sec, Row, Btn, Sheet, Confirm, Code) until the
+   ledger's own parts land (Settings 2); the classes below are only what the kit does not say. Tokens only. ========== */
+.u-set-col {
+  --u-surf: var(--u-ground);
+  --u-step: var(--u-control-g);
+  --u-hover: color-mix(in srgb, var(--u-control-g) 60%, transparent);
+  display: grid;
+  gap: 32px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--u-read);
+  margin-inline: auto;
+  padding-block: 4px 32px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* A section: its name over the hairline, the action at the head's end, then the rows. */
+.u-set-col > .u-set-sec {
+  position: relative;
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+/* As high as the action at its end and 8 more, so that action (44 under a finger) never crosses the hairline: 40 on
+   the desk, 52 under a finger. */
+.u-set-col > .u-set-sec > h2 {
+  display: flex;
+  align-items: center;
+  min-height: calc(var(--u-tap) + 8px);
+  margin: 0;
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.u-set-col .u-set-head-act {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 0;
+}
+.u-set-col .u-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.u-set-col .u-list > li + li {
+  border-top: 1px solid var(--u-rule);
+}
+/* A row: its words start on the column's edge, at least 48 high; it has no fill of its own until the pointer is on it.
+   8 above and below what it ends with, so a 44px control under a finger clears both hairlines. */
+.u-set-col .u-list .u-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding-block: 8px;
+  padding-inline: 0;
+  border-radius: 0;
+  column-gap: 16px;
+}
+.u-set-col .u-row .u-row-n,
+.u-set-col .u-row .u-row-s {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* A row's end: at most 62 of each 100 of its row, by the kit's one measure (`--u-row-e-cap`, unified.css), shared
+   with the account panel's rows below and the harness API-provider pill's end (r5c-polish.css). */
+.u-set-col .u-row .u-row-e {
+  max-width: var(--u-row-e-cap);
+}
+/* What a row ends with: a value in the second colour, one line; a fault in the fault colour, never a fill. */
+.u-set-v {
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-set-v.fault {
+  color: var(--u-fault);
+}
+.u-set-v.num {
+  font-variant-numeric: tabular-nums;
+}
+.u-set-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* An empty section, a lead sentence: one sentence in the second colour, as high as a row. */
+.u-set-none,
+.u-set-lead {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  max-width: 64ch;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.u-set-fail {
+  margin: 0;
+  color: var(--u-fault);
+  font: var(--u-t-ui);
+}
+/* What was refused, said in its section (`<Why>`): 8 under the control or rows over it, since a section has no gap of
+   its own to hold it off, and in the fault colour, as the column's other failures are (.u-set-fail). */
+.u-set-col > .u-set-sec > .why {
+  margin-top: 8px;
+  color: var(--u-fault);
+}
+/* The same deeper in the column (a row, a form, a harness's source, an account's panel, under Remove): every `.why` on
+   these pages is a refusal (role="alert"), never a hint, so each reads as a fault. */
+.u-set-col .why {
+  color: var(--u-fault);
+}
+/* 8 under what it answers in a form or a pairing way, which have no gap of their own to hold it off (a harness's source,
+   an account's panel and a provider's models do: 8 or 12). */
+.u-set-col :is(.u-set-form, .u-set-lack) > .why {
+  margin-top: 8px;
+}
+/* Under Remove, Sign out or a voice model's Use at every size, never beside it: the button's name must not decide where
+   it lands. The row's own 8 holds it off. */
+.u-set-col :is(.u-set-foot, .u-set-danger) > .why {
+  flex-basis: 100%;
+}
+/* The same under a voice model's Remove, where the refusal is the column's own child (it outweighs the column's 32). */
+html[data-u-at] .us-page .u-set-col > .u-set-danger + .why {
+  margin-top: 8px;
+}
+/* Under a row, whose own room holds it off above: 8 more before the next row or the list's end. */
+.u-set-col .u-list > li > .why {
+  margin-bottom: 8px;
+}
+/* On the words of a row that has an icon, past it (16) and the gap after it (16). */
+.u-set-col .u-list > .u-set-install > .why {
+  margin-inline-start: 32px;
+}
+/* A switch with a hint fills its row, so it has no room of its own to give. */
+.u-set-col .u-list > li > .u-toggle:has(.u-toggle-s) + .why {
+  margin-top: 8px;
+}
+/* One without has its own room over the refusal: 16 under it, so it reads as this row's and not the next one's. */
+.u-set-col .u-list > li > .u-toggle:not(:has(.u-toggle-s)) + .why {
+  margin-bottom: 16px;
+}
+/* Buttons under a section's rows, 12 below; what removes the page's thing comes last, alone. */
+.u-set-foot,
+.u-set-danger,
+.u-set-lack,
+.u-set-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.u-set-foot,
+.u-set-lack > .u-btn,
+.u-set-link > .u-btn {
+  margin-top: 12px;
+}
+.u-set-danger {
+  margin-top: 0;
+}
+.u-set-lack,
+.u-set-link {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+.u-set-lack > .u-code,
+.u-set-link > .u-code {
+  align-self: stretch;
+}
+/* The code to scan: dark on light in both modes, as a camera wants it, on the column's start edge. */
+.u-set-qr {
+  box-sizing: border-box;
+  width: 168px;
+  height: 168px;
+  margin-block: 12px;
+  padding: 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-paper);
+  color: var(--u-ink);
+}
+/* In Paper the code's --u-paper is the page's own ground: a hairline ring (--u-line) just outside its box gives it an
+   edge, leaving the 12px quiet zone and the box's measure as they are. Ink needs none: paper on ink is its own edge. */
+html[data-mode="paper"] .u-set-qr {
+  box-shadow: 0 0 0 1px var(--u-line);
+}
+.u-set-qr > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* A choice: the row's name and the pill that opens its list at the row's end. */
+.u-set-choice .u-row-e .sel {
+  max-width: 100%;
+}
+.u-set-mode {
+  display: flex;
+}
+.u-set-num {
+  counter-reset: none;
+}
+
+/* The phone (390): gutter to gutter, rows 44 (56 with a second line), buttons as wide as the column, one under another. */
+html[data-u-at="phone"] .u-set-col {
+  gap: 28px;
+}
+/* The column alone spaces its sections here: by the 28 above where it stands outside Settings (the guide's Add a
+   provider), by 32 margins and no gap on a Settings page (settings-surfaces.css; the desk's 36 are
+   settings-lineless.css's). unified.css's phone section (6 between its parts, 28 over it even as the first) outranks the
+   section rule above, which would set 56 between sections, 28 over the first, and the first row and a section's buttons
+   6 further from what is over them. */
+html[data-u-at="phone"] .u-set-col > .u-set-sec {
+  gap: 0;
+  margin: 0;
+}
+/* A sentence right under the heading: 12 over and under its words however many lines they take, so two never touch the
+   hairline a heading keeps outside Settings. A Settings page draws no line and brings the sentence nearer its name
+   (settings-surfaces.css). */
+html[data-u-at="phone"] .u-set-col > .u-set-sec > :is(.u-set-lead, .u-set-none),
+html[data-u-at="phone"] .u-set-col .dcx-kw > .u-set-lead {
+  box-sizing: border-box;
+  padding-block: 12px;
+}
+/* The phone's section actions go under its rows (static), so its heading keeps the row's own height, and the note
+   beside the heading's name sits on that 40px line's centre. */
+html[data-u-at="phone"] .u-set-col > .u-set-sec > h2 {
+  min-height: 40px;
+}
+html[data-u-at="phone"] .u-set-col > .u-set-sec > .u-set-note {
+  top: 12px;
+}
+html[data-u-at="phone"] .u-set-col .u-list .u-row {
+  min-height: 44px;
+}
+html[data-u-at="phone"] .u-set-col .u-list .u-row:has(.u-row-s) {
+  min-height: 56px;
+}
+html[data-u-at="phone"] .u-set-col .u-set-head-act {
+  position: static;
+  order: 99;
+  margin-top: 12px;
+}
+html[data-u-at="phone"] .u-set-col :is(.u-set-foot, .u-set-danger, .u-set-lack, .u-set-link, .u-set-head-act) > .u-btn {
+  width: 100%;
+  min-height: 44px;
+}
+html[data-u-at="phone"] .u-set-col .u-set-mode > .u-seg {
+  width: 100%;
+}
+
+/* A section's short note beside its name ("12 of 30 on"), its 16px line centred on the name's (as high as the head's
+   action and 8 more, above), its words in their own order on a page that reads right to left (never "of 30 on 12"),
+   and a search with its filter beside it (under it on a phone). */
+.u-set-col > .u-set-sec > .u-set-note {
+  position: absolute;
+  top: calc(var(--u-tap) / 2 - 4px);
+  inset-inline-end: 0;
+  unicode-bidi: plaintext;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.u-set-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 12px 4px;
+}
+.u-set-find {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.u-set-find > .u-input {
+  width: 100%;
+}
+html[data-u-at="phone"] .u-set-bar {
+  flex-direction: column;
+  align-items: stretch;
+}
+/* Some of a list, in its sheet: a row a thing, its tick at the row's end. */
+.u-set-ticks .u-set-tick {
+  min-height: 44px;
+  cursor: pointer;
+}
+.u-set-ticks input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--u-button);
+}
+
+/* A harness's page (Settings 7b): its source's own parts stand under the section's head, 12 below it, one above another;
+   "Installation" holds a row for each paired machine (Settings 17), and Remove ends the page, alone. */
+.u-set-harness .hx-src-b {
+  display: grid;
+  gap: 12px;
+  padding-top: 12px;
+}
+.u-set-harness .hx-src-b > .u-set-fail {
+  max-width: 64ch;
+}
+/* The way to a switched-off provider's page sits under the cue that names it, 12 below as the grid sets it. */
+.u-set-harness .hx-src-b > .hx-off-act {
+  margin-top: 0;
+}
+.u-set-harness .hx-ver li[data-node] .u-row-s {
+  font-variant-numeric: tabular-nums;
+}
+.hx-manual > .u-set-lead {
+  min-height: 0;
+}
+.hx-manual > .u-code {
+  margin-top: 12px;
+}
+/* What the machine says to do, in words (no command to copy): under the lead, as words that wrap, any `code` in them
+   in the code face on a control's step. */
+.hx-manual > .hx-manual-say {
+  display: block;
+  margin-top: 8px;
+  color: var(--u-text);
+  overflow-wrap: anywhere;
+}
+.hx-manual .hx-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--u-step);
+  font: var(--u-t-code);
+}
+
+/* ==== Models' detail pages on the ledger (Wave C, #13007): a harness's source panels, an API provider's page,
+   pill-router's pages, an account's page and Model prices drop the boxed cards (`.sec.sdp`, `.ad.lv.sdb`, `.kv`) for
+   the ledger's flat rows. Tokens only (the `--u-*` theme, which onboarding's copy of the same panels reads too); Dark and
+   Light follow the theme. =========================================== */
+
+/* The sheets a page opens in its own place (Edit, Change key, Change connection, Connect pill-router) and the forms
+   inside a panel: their fields and pickers in the kit's fill and measure. */
+.u-set-models .stf {
+  max-width: none;
+}
+.u-set-models :is(.stf, .acx-models) .fld {
+  height: var(--u-tap);
+  gap: 8px;
+}
+.u-set-models :is(.stf, .acx-models) .fld input {
+  height: 100%;
+  font: var(--u-t-ui);
+}
+.u-set-models :is(.stf, .acx-models) .fld.cd input {
+  font: var(--u-t-code);
+}
+/* Under a finger a Settings page's field is a 44px box round a 36px pill (settings2.css, "Field proportions"), its
+   input the whole box. The `height: 100%` above outweighs that rule, so on a tablet (the desktop frame, a finger) the
+   input kept the pill's 36px: the floor is the tap's, the phone's and the tablet's alike. */
+@media (pointer: coarse) {
+  /* `:not(textarea)`: the weight of the `:not(:has(textarea))` it replaces (settings2.css, css-has-perf.test.mjs). */
+  .u-set-models :is(.stf, .acx-models) .fld > input:not(textarea) {
+    min-height: var(--u-tap);
+  }
+}
+.u-set-models .stf .sel {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+/* Weighted as the shared Select's own chain (`.sel.pd-sel.pd-sel`, r5c-polish.css, which loads later). Its words'
+   room and the chevron's 32px by the words' own direction (logical), as the kit's base: a physical `padding` here
+   outranks the base and, right to left, left the chevron's side 12px (an add sheet's select, Auth.tsx's `SelectIn`). */
+.u-set-models .stf .sel.pd-sel.pd-sel > select {
+  min-width: 0;
+  max-width: 100%;
+  height: var(--u-tap);
+  margin: 0;
+  padding-block: 0;
+  padding-inline: 12px 32px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* At the end by the words' direction; the kit's `.sel.pd-sel.pd-sel>.ic` (same weight, later) places a Select's own. */
+.u-set-models .stf .sel .ic {
+  position: absolute;
+  top: 50%;
+  inset-inline: auto 10px;
+  width: 14px;
+  height: 14px;
+  translate: 0 -50%;
+  pointer-events: none;
+  color: var(--u-text-2);
+}
+
+/* A sheet's own buttons waiting on what it needs (Connect with no address yet): no pointer, the primary without its fill. */
+.u-set-models .stf .btn:disabled {
+  cursor: default;
+}
+.u-set-models .stf .btn.pri:disabled {
+  /* The colour alone: under a finger the pill is painted inside its 44px box (settings2.css, `background-clip`). */
+  background-color: var(--u-step);
+  color: var(--u-text-2);
+}
+.u-set-models .stf .btn.pri:disabled:hover {
+  opacity: 1;
+}
+
+/* Connect pill-router's Harnesses: the list takes the row's whole value column (the kit's `.stfv` is a wrapping flex
+   row, which left it as wide as its longest name), and its label sits by the first row, not the list's middle. */
+.u-set-models .stfv > .pr-route {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+.u-set-models .stfr:has(> .stfv > .pr-route) > .ilb {
+  display: flex;
+  align-self: start;
+  align-items: center;
+  min-height: var(--u-row-2);
+}
+
+/* A panel on a page (a sign-in, the provider picked, pill-router for a harness, each machine's sign-in): no box, its
+   rows then what it offers, one above another. */
+.acx .acx-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.acx .acx-panel > .u-set-foot {
+  margin-top: 0;
+}
+.acx .acx-panel > :is(.u-set-lead, .u-set-none, .u-set-fail) {
+  max-width: 64ch;
+}
+/* A part's name inside a section (NodeSignInPanel's heading, NodeSignIn.tsx): the section's own weight, quieter. */
+.acx .acx-sub {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+}
+
+/* The rows: the ledger's own inside its column, and the same flat rows where onboarding draws a panel outside it. */
+.acx .acx-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.acx .acx-rows > li + li {
+  border-top: 1px solid var(--u-rule);
+}
+.acx .acx-rows .u-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding-block: 8px;
+  padding-inline: 0;
+  border-radius: 0;
+  column-gap: 16px;
+}
+.acx .acx-rows .u-row :is(.u-row-n, .u-row-s) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.acx .acx-rows .u-row-e {
+  min-width: 0;
+  max-width: var(--u-row-e-cap);
+}
+.acx .acx-rows .u-row-e > .u-set-acts,
+.acx .acx-rows .u-set-acts > .u-set-v {
+  min-width: 0;
+  max-width: 100%;
+}
+.acx .u-set-v.cd {
+  font: var(--u-t-code);
+}
+.acx .u-row-s .fault,
+.acx .acx-why.fault {
+  color: var(--u-fault);
+}
+/* How a connection answered: said whole, wrapping in the row's end (a refusal's reason is never cut), its button beside
+   or 8 under it. */
+.acx .acx-conn .u-row-e .u-set-v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+.acx .acx-conn .u-row-e > .u-set-acts {
+  row-gap: 8px;
+}
+/* Who uses it, said whole the same way: on a phone the summary wraps rather than ending in an ellipsis. */
+.acx .acx-used .u-row-e .u-set-v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+/* A value that is long by nature (an address, who uses it): the row's end takes more of it, ellipsis past that. */
+.acx .acx-rows .u-row:has(.u-set-v.cd) .u-row-e,
+.acx .acx-used .u-row-e {
+  max-width: 70%;
+}
+
+/* What fits no row of its own (a device code, a line to run): flat under the row it is about, on the same edge. */
+.acx .acx-rows > li.acx-li-block {
+  padding-block: 12px;
+}
+.acx .acx-dev-acts {
+  justify-content: flex-start;
+}
+
+/* A window's meter at its row's end: 96 wide (64 on a phone), its share beside it. */
+.acx .acx-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.acx .acx-meter > .ub {
+  position: relative;
+  flex: 0 0 96px;
+  width: 96px;
+  height: 6px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-step);
+  overflow: hidden;
+}
+.acx .acx-meter > .ub > i {
+  display: block;
+  height: 100%;
+  max-width: 100%;
+  border-radius: inherit;
+  background: var(--u-text);
+}
+html[data-u-at="phone"] .acx .acx-meter > .ub {
+  flex-basis: 64px;
+  width: 64px;
+}
+
+/* Usage: the windows, then each banked reset (Resets.tsx's rows) laid on the same ledger, the one hairline between. */
+.acx .acx-usage:empty,
+.acx .acx-banked:empty {
+  display: none;
+}
+.acx .acx-banked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.acx .acx-banked > .kv {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-height: 48px;
+  padding-block: 12px;
+}
+.acx .acx-usage:not(:empty) + .acx-banked > .kv:first-child,
+.acx .acx-banked > .kv + .kv {
+  border-top: 1px solid var(--u-rule);
+}
+.acx .acx-banked > .kv > .kl {
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.acx .acx-banked .bnk-d {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+}
+.acx .acx-banked .bnk-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.acx .acx-banked .bnk-w {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.acx .acx-banked .bnk-a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.acx .acx-banked .bnk-a > .why {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--u-fault);
+}
+.acx .acx-banked .bnk-c {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.acx .acx-banked .rsb {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.acx .acx-banked .rsb.hot {
+  color: var(--u-fault);
+}
+.acx .acx-banked .bnk-a .btn[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+html[data-u-at="phone"] .acx .acx-banked :is(.btn, .lk, .tgl) {
+  min-height: 44px;
+}
+
+/* An account's or a provider's models: its status and Refresh on one line, a row a model (its name over where it came
+   from and what it can do; its switch and the button that removes it at the end), and the field that adds one. */
+.acx .acx-models {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.u-set-col > .acx-models-sec > .acx-models {
+  padding-top: 8px;
+}
+.acx .acx-models > .acx-mh {
+  min-height: var(--u-tap, 32px);
+}
+.acx .acx-m .acx-mt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+}
+.acx .acx-m .u-row-s {
+  display: grid;
+  gap: 4px;
+}
+.acx .acx-mx {
+  flex-wrap: nowrap;
+}
+.acx .acx-mx > .acx-nb {
+  display: inline-block;
+  flex: none;
+  width: var(--u-tap, 32px);
+  height: var(--u-tap, 32px);
+}
+.acx .acx-rows > li.acx-addrow {
+  padding-block: 12px;
+}
+.acx .acx-addm .acx-ar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.acx .acx-af {
+  display: flex;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.acx .acx-af > .u-input {
+  width: 100%;
+}
+/* The provider picked: its pill at the row's end, never wider than the row's end. */
+.acx .hx-sel {
+  max-width: min(320px, 100%);
+}
+.acx .sel.pd-sel.pd-sel.hx-sel > select {
+  max-width: min(320px, 100%);
+  margin: 0;
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* Disabled only while a pick waits: a fixed version ("Latest", r5c's `[data-fixed]`) is a value, at full strength. */
+.acx .sel.pd-sel.pd-sel.hx-sel:not([data-fixed]) > select:disabled {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+
+/* Model prices: a row a model that opens its price in place, the price's form flat under it on the same edge. */
+.u-set-prices .r5p-list > li.r5p-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.u-set-prices .r5p-pick.u-row {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  min-height: 48px;
+  padding-block: 6px;
+  cursor: pointer;
+}
+.u-set-prices .r5p-pick:hover .r5p-name > .one {
+  text-decoration: none;
+}
+.u-set-prices .r5p-pick .r5p-name {
+  min-width: 0;
+}
+.u-set-prices .r5p-pick[aria-expanded="true"] .r5p-name {
+  font: var(--u-t-name);
+}
+.u-set-prices .r5p-pick .r5p-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+}
+.u-set-prices .r5p-sum {
+  margin-inline-start: 0;
+  max-width: 50%;
+}
+.u-set-prices .r5p-sum > .u-set-v {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-set-prices .stf.r5p-ed {
+  max-width: 640px;
+  gap: 16px;
+  margin: 0;
+  padding: 4px 0 20px;
+  border-radius: 0;
+  background: none;
+}
+.u-set-prices .r5p-q {
+  max-width: 360px;
+  height: auto;
+  margin: 0;
+  border-radius: var(--u-r-pill);
+}
+/* The kit's field, never the older search's bare input (which drew no fill of its own). */
+.u-set-prices .r5p-q > input.u-input {
+  height: var(--u-tap);
+  padding: 0 12px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+html[data-u-at="phone"] .u-set-prices .r5p-q {
+  max-width: none;
+}
+html[data-u-at="phone"] .u-set-prices .r5p-sum {
+  max-width: 45%;
+}
+html[data-u-at="phone"] .acx .acx-rows .u-row {
+  min-height: 44px;
+}
+html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-s) {
+  min-height: 56px;
+}
+/* The phone (390): a row's words go over what it ends with when that is a value with its button, so neither squeezes. */
+html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) {
+  flex-wrap: wrap;
+  padding-block: 8px;
+}
+html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) > .u-row-e {
+  max-width: 100%;
+}
+
+/* A link drawn as the kit's button (Open sign-in page, Get a key): a button's words, never an underline. */
+.acx a.u-btn,
+.acx a.u-btn:is(:hover, :focus, :visited) {
+  text-decoration: none;
+}
+/* What fails, and what is long by nature (how a sign-in stands, the harnesses on a provider, a harness's row on the page
+   Models, its provider named `OpenRouter (OpenRouter work)`), is said whole: it wraps in the row's end rather than ending
+   in an ellipsis. */
+.acx .acx-rows .u-set-v.fault,
+.u-set-models li[data-harness] .u-set-v,
+.acx .acx-state .u-row-e .u-set-v,
+.acx .acx-wrap .u-row-e .u-set-v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  text-align: end;
+}
+/* A model list keeps the room for Remove (the last of a row's controls) only where some model has one, so a switch ends
+   its row otherwise. */
+.acx .acx-ml:not(:has(.acx-mx > .u-ib:last-child)) .acx-nb {
+  display: none;
+}
+/* Onboarding draws these panels (and Add provider) on its harness card, a panel, on both steps that show one: their controls take a panel's step, as
+   the kit's `.u-on-panel` gives them, never the ground's, which is the card's own tone. */
+.onb .acx {
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+}
+/* Add a provider in the guide's harness panel: no page's room around its column (the panel spaces it under the way-in
+   control), and its heading no taller than its words, as no action stands at its end there: the name 10 over its
+   hairline, as on the desk's page. Settings' own page keeps both. */
+.onb .onb-real .u-set-col.acx-add {
+  padding-block: 0;
+}
+.onb .onb-real .u-set-col.acx-add > .u-set-sec > h2 {
+  min-height: 0;
+  padding-block-end: 10px;
+}
+/* A banked reset's "Spend when best": its switch and words on one line, centred (Resets.tsx's `.tgl`). */
+.acx .acx-banked .tgl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--u-tap);
+}
+/* A machine's own facts (its plan, its usage) under its row: no hairline between them and it, a closer rhythm and a
+   quieter name, still flush on the start edge, so they read as that machine's and the next machine's hairline as the
+   break. */
+.acx .acx-rows > li.hx-node-sub {
+  border-top: 0;
+}
+.acx .acx-rows > li.hx-node-sub .u-row,
+html[data-u-at="phone"] .acx .acx-rows > li.hx-node-sub .u-row,
+html[data-u-at="phone"] .acx .acx-rows > li.hx-node-sub .u-row:has(.u-row-s) {
+  min-height: 36px;
+  padding-block: 4px;
+}
+.acx .acx-rows > li.hx-node-sub .u-row-n {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* A form that is a section's body (Connect pill-router, a provider's sheets): 12 below the heading's hairline, so its
+   first field never sits on the line. */
+.u-set-col > .u-set-sec > .stf {
+  padding-top: 12px;
+}
+
+/* A device code waiting on the member: flat under the sign-in's row, on its start edge, 12 between its parts and 16
+   from the hairline above. Copy keeps its width as it says Copied, so the code beside it never moves. */
+.acx .acx-acct > .acx-dev {
+  padding-block: 4px 8px;
+}
+.acx .acx-code-row > .btn.acx-cp {
+  justify-content: center;
+  min-width: 104px;
+}
+.acx .acx-dev > .set.stfa {
+  justify-content: flex-start;
+}
+:is(.phn, .phw) .acx .acx-dev > a.btn.acx-go,
+:is(.phn, .phw) .acx .acx-dev > button.btn.acx-go {
+  justify-self: stretch;
+}
+:is(.phn, .phw) .acx .acx-code-row > .btn.acx-cp {
+  height: 44px;
+}
+
+/* The sign-in's row: its name whole (never broken mid-word, as it was at 390 beside a long failure); how it stands and
+   its button one group at the row's end, beside the name where they fit and under it where they don't. */
+.acx .acx-rows .acx-state .u-row-n {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.acx .acx-rows .acx-state .u-row {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.acx .acx-rows .acx-state .u-row > .u-row-t {
+  flex: 1 0 auto;
+}
+.acx .acx-rows .acx-state .u-row > .u-row-e {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+.acx .acx-rows .acx-state .u-row-e > .u-set-acts {
+  flex-wrap: nowrap;
+}
+.acx .acx-rows .acx-state .u-row-e > .u-set-acts > .u-btn {
+  flex: none;
+}
+/* A phone: a failure goes under the name, the whole width, its words on the start edge and its button at the end. */
+html[data-u-at="phone"] .acx .acx-rows .acx-state .u-row:has(.u-set-v.fault) > .u-row-e {
+  flex-basis: 100%;
+  margin-inline-start: 0;
+}
+html[data-u-at="phone"] .acx .acx-rows .acx-state .u-row:has(.u-set-v.fault) .u-set-acts {
+  width: 100%;
+  justify-content: space-between;
+}
+html[data-u-at="phone"] .acx .acx-rows .acx-state .u-row:has(.u-set-v.fault) .u-set-v.fault {
+  text-align: start;
+}

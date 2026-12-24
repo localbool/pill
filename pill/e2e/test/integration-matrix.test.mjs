@@ -1,0 +1,464 @@
+// The connect matrix's pure parts: the catalog plan, synthetic values, root
+// causes and the verdict rules (phantom Connected, unsupported OS, gate).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { PILL_ROOT } from "../lib/hub.mjs";
+import { describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackOf } from "../lib/integration-matrix/catalog.mjs";
+import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
+import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
+import { profileState, stateOf } from "../integration-connect-matrix.mjs";
+import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
+import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
+import { saidAt } from "../../client/app/test/product-features.mjs";
+
+const keyed = describe("ex", { id: "dev.pill.ex", name: "Ex", install: { strategy: "github_release", download_urls: { linux_x86_64: "u" }, sha256: { linux_x86_64: "s" } }, runtime: { mode: "cli", command: "ex", os_support: ["linux", "macos"] }, auth: { flow: "api_key_guided", secrets: [{ name: "api_key", env: "EX_KEY", pattern: "^ex_[A-Za-z0-9]{20,}$" }], test_args: ["whoami"] } });
+const keyless = describe("kl", { id: "dev.pill.kl", name: "Kl", install: { strategy: "npm" }, runtime: { mode: "cli", command: "kl", os_support: ["linux"] }, auth: { flow: "none" } });
+const macOnly = describe("mac", { id: "dev.pill.mac", name: "Mac", install: { strategy: "system_binary" }, runtime: { mode: "cli", command: "m", os_support: ["macos"] }, auth: { flow: "local_permission" } });
+
+test("the shipped catalog loads and splits by OS", () => {
+  const cat = loadCatalog(join(PILL_ROOT, "plugins", "integrations"));
+  assert.ok(cat.length >= 200, `${cat.length} manifests`);
+  const { eligible, other } = planFor(cat, { os: "linux" });
+  assert.equal(eligible.length + other.length, cat.length);
+  assert.ok(other.every((m) => !m.os.includes("linux")));
+  assert.deepEqual(planFor(cat, { os: "linux", only: ["github"] }).eligible.map((m) => m.id), ["github"]);
+  for (const m of cat) assert.equal(m.manifest_id, `dev.pill.${m.id}`);
+});
+
+test("the built-ins the hub holds back are read from its source, each a shipped manifest, and never tried", async () => {
+  const held = heldBack();
+  const ids = loadCatalog(join(PILL_ROOT, "plugins", "integrations")).map((m) => m.id);
+  for (const id of held) assert.ok(ids.includes(id), `${id} is shipped`);
+  // `integrations-hidden.test.mjs` (the app) and the hub's own test hold the list itself.
+  assert.ok(!held.has("figma") && !held.has("figma-code-connect") && !held.has("stripe-link") && !held.has("github"));
+  assert.deepEqual([...heldBack('pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[\n  "a", // "x"\n  "b-c",\n];')], ["a", "b-c"]);
+  assert.deepEqual([...heldBack("pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[];")], [], "none held back: every one is tried");
+  assert.throws(() => heldBack("pub const RENAMED: &[&str] = &[];"), /no HIDDEN_BUILT_IN_INTEGRATIONS/);
+  const [one] = held;
+  if (one) await assert.rejects(main(["--static-only", "--only", one]), /held back, not offered to connect/);
+});
+
+test("flags", () => {
+  const o = parseArgs(["--tier", "all", "--os=linux", "--only", "a,b", "--concurrency", "99", "--gate"]);
+  assert.equal(o.tier, "all");
+  assert.deepEqual(o.only, ["a", "b"]);
+  assert.equal(o.concurrency, 16);
+  assert.equal(o.gate, true);
+  assert.equal(o.healthMs, 20_000);
+  assert.throws(() => parseArgs(["--os", "windows"]));
+  assert.throws(() => parseArgs(["--nope"]));
+});
+
+test("synthetic secrets and fields keep their pattern's shape", () => {
+  assert.equal(literalPrefix("^lin_api_[A-Za-z0-9]+$"), "lin_api_");
+  assert.equal(literalPrefix("^sk-ant-[a-z]+$"), "sk-ant-");
+  assert.equal(literalPrefix("^ab?c"), "a");
+  const s = fakeSecret({ pattern: "^ex_[A-Za-z0-9]{20,}$" });
+  assert.ok(s.matched && /^ex_/.test(s.value), s.value);
+  assert.equal(fakeSecret({ pattern: null }).matched, true);
+  assert.equal(fakeField({ name: "opt", required: false, default: null }), null);
+  assert.equal(fakeField({ name: "host", type: "host", required: false, default: "gitlab.com" }).value, "gitlab.com");
+  assert.match(fakeField({ name: "sso_region", required: true, pattern: "^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$" }).value, /^us-east-1$/);
+});
+
+test("root causes", () => {
+  assert.equal(installRootCause("npm ERR! code ETARGET"), "npm_etarget");
+  assert.equal(installRootCause("the download answered HTTP 404"), "asset_404");
+  assert.equal(installRootCause("its SHA-256 does not match the manifest's"), "sha_mismatch");
+  assert.equal(installRootCause("`uv` is not on this node's PATH"), "toolchain_missing");
+  assert.equal(execRootCause("cannot execute binary file: Exec format error", 126), "wrong_arch");
+  assert.equal(execRootCause("/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found", 1), "glibc_too_old");
+  assert.equal(execRootCause("Error: Cannot find module 'x'", 1), "module_not_found");
+  assert.deepEqual(errorJargon("the machine answered something else: probed"), ["internal type names"]);
+  assert.deepEqual(errorJargon("Signed out: sign in again"), []);
+});
+
+test("phantom Connected: a passing check with a fake key, or a failed one left ok", () => {
+  const passed = verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "ok", last_tested_at: null } }, test: { ok: true, summary: "Ex answered as audit" }, after_test: { auth_state: "ok" } } });
+  assert.equal(passed.status, "fail");
+  assert.ok(passed.findings.some((f) => f.kind === "phantom_connected_test" && f.severity === "P1"));
+  assert.ok(passed.findings.some((f) => f.kind === "phantom_connected_before_probe" && f.systemic));
+  const stuck = verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1" }, test: { ok: false, error: "HTTP 500" }, after_test: { auth_state: "ok", auth_reason: null } } });
+  assert.ok(stuck.findings.some((f) => f.kind === "phantom_connected_after_failed_test"));
+  const good = verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unchecked" } }, test: { ok: false, error: "Signed out: the key was refused" }, after_test: { auth_state: "expired" } } });
+  assert.equal(good.status, "pass", JSON.stringify(good.findings));
+  // A keyless tool passing is the truth.
+  assert.equal(verdict(keyless, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "ok" } }, test: { ok: true }, after_test: { auth_state: "ok" } } }).status, "pass");
+});
+
+test("install, hang and env causes", () => {
+  assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "npm ERR! code ETARGET" } } }).status, "fail");
+  assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "`npm` is not on this node's PATH" } } }).status, "env_missing");
+  assert.equal(verdict(keyless, { steps: { install: { ok: true }, test: { ok: false, timedOut: true, ms: 120000 } } }).status, "timeout");
+  const arch = verdict(keyless, { steps: { install: { ok: true }, version: { found: true, cause: "wrong_arch", args: ["--version"] } } });
+  assert.ok(arch.findings.some((f) => f.kind === "exec_wrong_arch"));
+});
+
+test("a macOS-only manifest on Linux: a plain refusal passes, an install or a silent one does not", () => {
+  assert.equal(verdict(macOnly, { unsupported: true, steps: { install: { ok: false, installed: false, error: "Mac only runs on macOS machines" }, connect: { ok: false } } }).status, "skipped_os");
+  assert.equal(verdict(macOnly, { unsupported: true, steps: { install: { ok: true, installed: true } } }).status, "fail");
+  assert.ok(verdict(macOnly, { unsupported: true, steps: { install: { ok: false, error: "" } } }).findings.some((f) => f.kind === "unsupported_os_silent"));
+});
+
+test("the gate counts P1s, installs and phantoms", () => {
+  const results = [
+    { id: "a", findings: [{ severity: "P1", kind: "install_asset_404" }] },
+    { id: "b", findings: [{ severity: "P2", kind: "error_copy_jargon" }] },
+    { id: "c", findings: [{ severity: "P1", kind: "phantom_connected_before_probe", systemic: true }] },
+  ];
+  assert.deepEqual(gateBreaches(results).map((b) => b.id), ["a", "c"]);
+});
+
+test("installed_but_not_found: the program missing, never an extension hint in a failed check", () => {
+  const yb = describe("your-browser", JSON.parse(readFileSync(join(PILL_ROOT, "plugins", "integrations", "your-browser", "pill-plugin.json"), "utf8")));
+  const hint = "extension connected: 0 browsers connected; if the extension is not installed, install it from https://chromewebstore.google.com/detail/browserskill";
+  for (const error of [`its test failed: ${hint}`, hint]) {
+    const v = verdict(yb, { steps: { install: { ok: true }, version: { found: true, ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unchecked" } }, test: { ok: false, error }, after_test: { auth_state: "expired" } } });
+    assert.ok(!v.findings.some((f) => f.kind === "installed_but_not_found"), JSON.stringify(v.findings));
+    assert.equal(gateBreaches([{ id: "your-browser", ...v }]).length, 0, JSON.stringify(v.findings));
+  }
+  const missing = (error, after_test) => verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unchecked" } }, test: { ok: false, error }, ...(after_test ? { after_test } : {}) } });
+  const cases = [
+    ["Ex could not start", { auth_state: "missing_binary" }],
+    ["bsk is not installed on this machine", null],
+    ["Ex is not installed on that machine", null],
+    ["Ex is not installed on its machine: install it again", null],
+    ["its test failed: AppDrop is not installed where Pill installs it: install it again", null],
+  ];
+  for (const [error, after] of cases) {
+    const v = missing(error, after);
+    assert.ok(v.findings.some((f) => f.kind === "installed_but_not_found" && f.severity === "P1"), `${error}: ${JSON.stringify(v.findings)}`);
+    assert.ok(gateBreaches([{ id: "ex", ...v }]).some((b) => b.kind === "installed_but_not_found"), error);
+  }
+});
+
+test("Pill's own helper beside pill-node (--bin-dir) is found as the node finds it, never a false program_not_linked", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-probe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [nodeData, binDir, onPath, home] = ["data", "release", "path", "home"].map((d) => join(root, d));
+  const bin = join(nodeData, "integrations", "bin");
+  for (const d of [bin, binDir, onPath, home]) mkdirSync(d, { recursive: true });
+  const put = (dir, name) => writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} 1.0.0"\n`, { mode: 0o755 });
+  const probe = (program, dir = binDir) => versionProbe({ program, nodeData, binDir: dir, more: [], env: { PATH: onPath }, home });
+  const cliq = describe("zoho-cliq", JSON.parse(readFileSync(join(PILL_ROOT, "plugins", "integrations", "zoho-cliq", "pill-plugin.json"), "utf8")));
+  const notLinked = (m, version) => verdict(m, { steps: { install: { ok: true }, version } }).findings.some((f) => f.kind === "program_not_linked");
+
+  // In none of the places: still said.
+  const absent = await probe(cliq.program);
+  assert.deepEqual([absent.found, absent.cause, notLinked(cliq, absent)], [false, "not_linked", true]);
+
+  put(binDir, cliq.program);
+  assert.equal((await probe(cliq.program)).found, false, "no pill-node there: nothing is beside it");
+  put(binDir, "pill-node");
+  const beside = await probe(cliq.program);
+  assert.deepEqual([beside.found, beside.ok, beside.cause, beside.path, beside.linked], [true, true, "ok", join(binDir, cliq.program), false]);
+  assert.equal(notLinked(cliq, beside), false);
+  assert.equal((await probe(cliq.program, null)).found, false, "found through --bin-dir alone");
+
+  // The node looks there for its helpers alone: another program beside it is not one it would run.
+  put(binDir, keyed.program);
+  const other = await probe(keyed.program);
+  assert.deepEqual([other.found, notLinked(keyed, other)], [false, true]);
+
+  // The node's order: its own folder, beside itself, then PATH.
+  put(onPath, cliq.program);
+  assert.equal((await probe(cliq.program)).path, join(binDir, cliq.program));
+  put(bin, cliq.program);
+  const own = await probe(cliq.program);
+  assert.deepEqual([own.path, own.linked], [join(bin, cliq.program), true]);
+});
+
+test("the program probed is the first runnable regular file, as the node picks it", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-probe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [nodeData, binDir, real, one, two, home] = ["data", "release", "real", "one", "two", "home"].map((d) => join(root, d));
+  const bin = join(nodeData, "integrations", "bin");
+  for (const d of [bin, binDir, real, one, two, home]) mkdirSync(d, { recursive: true });
+  const put = (dir, name, mode = 0o755) => {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} 1.0.0"\n`);
+    chmodSync(join(dir, name), mode);
+  };
+  const helper = "pill-zoho-cliq";
+  const probe = (program, path = [one, two]) => versionProbe({ program, nodeData, binDir, more: [], env: { PATH: path.join(delimiter) }, home });
+  put(binDir, "pill-node");
+
+  // PATH: the first match, not the last; a file nobody may run and a folder of that name hide nothing.
+  put(one, "tool");
+  put(two, "tool");
+  assert.equal((await probe("tool")).path, join(one, "tool"));
+  chmodSync(join(one, "tool"), 0o644);
+  assert.deepEqual([runnable(join(one, "tool")), (await probe("tool")).path], [false, join(two, "tool")]);
+  mkdirSync(join(one, "dir"));
+  put(two, "dir");
+  assert.deepEqual([runnable(join(one, "dir")), (await probe("dir")).path], [false, join(two, "dir")]);
+  symlinkSync(join(two, "tool"), join(one, "link"));
+  symlinkSync(join(root, "gone"), join(one, "dangling"));
+  assert.deepEqual([runnable(join(one, "link")), runnable(join(one, "dangling"))], [true, false]);
+  // Only PATH's absolute folders count, as on the node.
+  assert.equal((await probe("tool", ["", ".", "two"])).found, false);
+
+  // A helper nobody may run beside pill-node, one that runs on PATH: no false exec_permission_denied.
+  put(binDir, helper, 0o644);
+  assert.deepEqual([(await probe(helper)).found, (await probe(helper)).cause], [false, "not_linked"]);
+  put(two, helper);
+  const shadowed = await probe(helper);
+  assert.deepEqual([shadowed.path, shadowed.ok], [join(two, helper), true]);
+  assert.deepEqual(verdict(keyless, { steps: { install: { ok: true }, version: shadowed } }).findings.filter((f) => f.kind.startsWith("exec_")), []);
+
+  // A linked pill-node: its helpers are beside the real one, not beside the link.
+  rmSync(join(binDir, "pill-node"));
+  put(real, "pill-node");
+  symlinkSync(join(real, "pill-node"), join(binDir, "pill-node"));
+  chmodSync(join(binDir, helper), 0o755);
+  assert.equal((await probe(helper)).path, join(two, helper));
+  put(real, helper);
+  assert.equal((await probe(helper)).path, join(real, helper));
+
+  // The node's own install that nobody may run, and none elsewhere: still the P1 it was.
+  put(bin, "own", 0o644);
+  const broken = await probe("own");
+  assert.deepEqual([broken.found, broken.linked, broken.cause], [true, true, "permission_denied"]);
+  assert.ok(verdict(keyless, { steps: { install: { ok: true }, version: broken } }).findings.some((f) => f.kind === "exec_permission_denied" && f.severity === "P1"));
+  put(one, "own");
+  assert.equal((await probe("own")).path, join(one, "own"));
+});
+
+test("a program only in a folder the node looks in after its PATH is found there, and run with that PATH", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-probe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [nodeData, onPath, brew, nodeHome, home] = ["data", "path", "brew", "node-home", "home"].map((d) => join(root, d));
+  const local = join(nodeHome, ".local", "bin");
+  for (const d of [nodeData, onPath, brew, local, home, join(home, ".local", "bin")]) mkdirSync(d, { recursive: true });
+  const put = (dir, name, body = `echo "${name} 1.0.0"`) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const probe = (program, env = {}) => versionProbe({ program, nodeData, more: [brew, "~/.local/bin"], env: { PATH: onPath, HOME: nodeHome, ...env }, home });
+  const notLinked = (version) => verdict(keyed, { steps: { install: { ok: true }, version } }).findings.some((f) => f.kind === "program_not_linked");
+
+  // The probe's own throwaway home is not the node's.
+  put(join(home, ".local", "bin"), keyed.program);
+  assert.equal(notLinked(await probe(keyed.program)), true);
+  // The node's home, then a fixed folder before it, then PATH before both.
+  for (const dir of [local, brew, onPath]) {
+    put(dir, keyed.program);
+    const found = await probe(keyed.program);
+    assert.deepEqual([found.path, found.ok, notLinked(found)], [join(dir, keyed.program), true, false]);
+  }
+  // The home the node was told is the person's comes before its HOME.
+  put(local, "mine");
+  assert.equal((await probe("mine", { HOME: home, PILL_NODE_REAL_HOME: nodeHome })).path, join(local, "mine"));
+  assert.equal((await probe("mine", { PILL_NODE_REAL_HOME: home })).found, false);
+  // What it runs is found on the same PATH: an interpreter in such a folder is no false exec_broken_shebang.
+  put(brew, "interp", 'echo "interp ran $1"');
+  writeFileSync(join(onPath, "script"), "#!/usr/bin/env interp\n", { mode: 0o755 });
+  const script = await probe("script", { PATH: `${onPath}:/usr/bin:/bin` });
+  assert.deepEqual([script.ok, script.cause, script.out], [true, "ok", `interp ran ${join(onPath, "script")}`]);
+});
+
+test("versionProbe looks in the node's MORE_BIN unless told otherwise", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pill-matrix-probe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [nodeData, onPath, nodeHome, home] = ["data", "path", "node-home", "home"].map((d) => join(root, d));
+  const local = join(nodeHome, ".local", "bin");
+  for (const d of [nodeData, onPath, local, home]) mkdirSync(d, { recursive: true });
+  // A name no machine has: the default's fixed folders (/opt/homebrew/bin, …) are this machine's own.
+  const program = "pill-matrix-default-more";
+  writeFileSync(join(local, program), `#!/bin/sh\necho "${program} 1.0.0"\n`, { mode: 0o755 });
+  const found = await versionProbe({ program, nodeData, env: { PATH: onPath, HOME: nodeHome }, home });
+  assert.deepEqual([found.found, found.ok, found.path], [true, true, join(local, program)]);
+});
+
+test("the PATH a node looks on is its own, then its MORE_BIN, each folder once (its path_with_more)", () => {
+  // The case of the node's own test (the_path_is_given_the_usual_bin_folders_after_its_own).
+  assert.equal(nodePath({ PATH: "/usr/bin:/usr/local/bin", HOME: "/home/someone" }), "/usr/bin:/usr/local/bin:/opt/homebrew/bin:/home/someone/.local/bin:/home/someone/.cargo/bin");
+  assert.equal(nodePath({ PATH: "/usr/bin" }), "/usr/bin:/opt/homebrew/bin:/usr/local/bin", "no home, no ~/ folder");
+  assert.throws(() => moreBin("const RENAMED: [&str; 0] = [];"), /no MORE_BIN/);
+});
+
+test("a program's findings name every place the node looks, the folder beside pill-node (--bin-dir) too", () => {
+  const places = (note) => ["integrations/bin", "pill-node", "--bin-dir", "PATH", ...moreBin()].filter((p) => !note.includes(p));
+  const missing = verdict(keyed, { steps: { install: { ok: true }, version: { found: false, ok: false, cause: "not_linked" } } }).findings.find((f) => f.kind === "program_not_linked");
+  assert.deepEqual(places(missing.note), []);
+  const cliq = describe("zoho-cliq", { id: "dev.pill.zoho-cliq", install: { strategy: "system_binary" }, runtime: { mode: "cli", command: "pill-zoho-cliq", os_support: ["linux"] }, auth: { flow: "none" } });
+  const refused = verdict(cliq, { steps: { install: { ok: false, error: "pill-zoho-cliq is not on this machine: install it, then check again" }, version: { found: true, ok: true, path: "/r/pill-zoho-cliq" } } }).findings.find((f) => f.kind === "install_refused_with_program_on_path");
+  assert.deepEqual(places(refused.note), []);
+  assert.match(refused.note, /already runs from \/r\/pill-zoho-cliq /);
+});
+
+test("Pill's own helpers are read from the node's source, or the read throws", () => {
+  assert.ok(builtInHelpers().has("pill-zoho-cliq"));
+  assert.deepEqual([...builtInHelpers('pub const BUILT_IN_HELPERS: &[&str] = &[\n  "pill-a", // "x"\n  "pill-b",\n];')], ["pill-a", "pill-b"]);
+  assert.throws(() => builtInHelpers("pub const RENAMED: &[&str] = &[];"), /no BUILT_IN_HELPERS/);
+});
+
+test("static audit flags a missing linux download and a credentialed tool with no check", () => {
+  const m = describe("x", { id: "dev.pill.x", install: { strategy: "github_release", download_urls: { darwin_arm64: "u" }, sha256: { darwin_arm64: "s" } }, runtime: { mode: "cli", os_support: ["macos", "linux"] }, auth: { flow: "api_key_guided", secrets: [{ name: "k", env: "K" }] }, setup_note: "Paste your API key." });
+  const kinds = staticAudit(m).map((n) => n.kind);
+  assert.ok(kinds.includes("anomaly_os_without_download"));
+  assert.ok(kinds.includes("no_health_probe_credentialed"));
+  assert.ok(kinds.includes("copy_jargon"));
+});
+
+test("smoke-run rules: node timeout, keyless signed out, install refused with the program present", () => {
+  const hang = verdict(keyed, { steps: { install: { ok: true }, test: { ok: false, error: "its test timed out after 120s" }, after_test: { auth_state: "ok" } } });
+  assert.ok(hang.findings.some((f) => f.kind === "probe_hang"));
+  const kl = verdict(keyless, { steps: { install: { ok: true }, test: { ok: false, error: "its server exited before answering" }, after_test: { auth_state: "expired" } } });
+  assert.ok(kl.findings.some((f) => f.kind === "keyless_marked_signed_out"));
+  const brew = describe("ff", { id: "dev.pill.ff", install: { strategy: "brew_fallback" }, runtime: { mode: "cli", command: "ffmpeg", os_support: ["linux"] }, auth: { flow: "none" } });
+  const r = verdict(brew, { steps: { install: { ok: false, error: "brew is not on this machine: install it, then try again" }, version: { found: true, ok: true, path: "/usr/bin/ffmpeg" } } });
+  assert.equal(r.status, "env_missing");
+  assert.ok(r.findings.some((f) => f.kind === "install_refused_with_program_on_path"));
+  assert.ok(r.findings.some((f) => f.kind === "env_toolchain_missing"));
+});
+
+test("fields are required unless they say not, and get a value in their shape", () => {
+  const m = describe("z", { id: "dev.pill.z", runtime: { mode: "cli", os_support: ["linux"] }, auth: { flow: "oauth_pkce", fields: [{ name: "region", type: "select", default: "us", options: [{ value: "us" }] }, { name: "client_id", placeholder: "1000.XXXXXXXX", pattern: "^1000\\.[A-Z0-9]{8,40}$" }, { name: "note", required: false }] } });
+  assert.deepEqual(m.fields.map((f) => f.required), [true, true, false]);
+  assert.equal(fakeField(m.fields[0]).value, "us");
+  assert.ok(fakeField(m.fields[1]).matched);
+  assert.equal(fakeField(m.fields[2]), null);
+});
+
+test("hosted URLs fill their placeholders from the way in's fields, or say they cannot", async () => {
+  const { resolveRemoteUrl } = await import("../lib/integration-matrix/catalog.mjs");
+  const fields = [{ name: "region", default: "eu", options: [{ value: "us", vars: { mcp: "mcp.example.com" } }, { value: "eu", vars: { mcp: "mcp.eu.example.com" } }] }];
+  assert.equal(resolveRemoteUrl("https://{region.mcp}/mcp", fields).url, "https://mcp.eu.example.com/mcp");
+  assert.equal(resolveRemoteUrl("https://{endpoint}", fields).url, null);
+  assert.equal(resolveRemoteUrl("https://x.example/mcp", fields).templated, false);
+  assert.ok(fakeField({ name: "client_id", required: true, pattern: "^[0-9]+\\.[0-9]+$" }).matched);
+  const m = describe("v", { id: "dev.pill.v", runtime: { mode: "cli", os_support: ["linux"] }, auth: { flow: "api_key_guided", secrets: [{ name: "k", env: "K" }], test_args: ["--version"] } });
+  assert.ok(staticAudit(m).some((n) => n.kind === "test_args_cannot_validate"));
+});
+
+test("a harness crash on a manifest is a P1 that fails the gate, with the steps it ran before", () => {
+  const r = { steps: { install: { ok: true, installed: true } }, error: "TypeError: Invalid URL\n    at remoteMcpProbe" };
+  const v = verdict(keyed, r);
+  assert.equal(v.status, "fail");
+  assert.deepEqual(v.findings.map((f) => [f.severity, f.kind]), [["P1", "harness_crash"]]);
+  assert.match(v.findings[0].note, /after install: TypeError: Invalid URL$/);
+  assert.equal(gateBreaches([{ id: "ex", ...v }]).length, 1);
+  // Not on this OS either: a crash is never a clean refusal.
+  assert.equal(verdict(macOnly, { unsupported: true, steps: {}, error: "boom" }).status, "fail");
+  // Shown in the report.
+  const md = renderMarkdown({ os: "linux", tier: "1", run_id: "r", started_at: "t", ms: 0, concurrency: 1, environment: {}, totals: { by_status: { fail: 1 }, by_severity: {} }, gate: { breaches: [] }, results: [{ id: "ex", strategy: "npm", mode: "cli", flow: "none", repro: "", ...r, ...v }], static: [], tier3: [], owner_connected: [] });
+  assert.match(md, /## Harness errors \(1\)/);
+  assert.match(md, /`ex` \(after install\): `TypeError: Invalid URL`/);
+});
+
+test("a profile row that cannot be read back is a P1, never a skipped phantom check", () => {
+  assert.deepEqual(stateOf({ error: "get rows: hub gone" }, "prf_1"), { unreadable: true, error: "get rows: hub gone" });
+  assert.equal(stateOf({ rows: [] }, "prf_1").unreadable, true);
+  assert.equal(stateOf({ rows: [{ id: "prf_1", auth_state: "ok" }] }, "prf_1").auth_state, "ok");
+  const base = { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { unreadable: true, error: "get rows: hub gone" } } };
+  const v = verdict(keyed, { steps: base });
+  assert.ok(v.findings.some((f) => f.severity === "P1" && f.kind === "profile_row_unreadable" && /profile_add/.test(f.note)));
+  assert.equal(v.status, "fail");
+  const after = verdict(keyed, { steps: { ...base, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unknown" } }, test: { ok: false, error: "401" }, after_test: { unreadable: true, error: "x" } } });
+  assert.ok(after.findings.some((f) => f.kind === "profile_row_unreadable" && /after_test/.test(f.note)));
+  const never = verdict(keyed, { steps: { ...base, profile_add: { ok: true, id: "prf_1", state: null } } });
+  assert.ok(never.findings.some((f) => f.kind === "profile_row_unreadable"));
+  assert.ok(gateBreaches([{ id: "ex", ...never }]).length >= 1);
+});
+
+test("profile_add ok with no row id is a P1 profile_row_unreadable that fails the gate", () => {
+  const v = verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: null, state: null } } });
+  const f = v.findings.filter((x) => x.kind === "profile_row_unreadable");
+  assert.equal(f.length, 1);
+  assert.equal(f[0].severity, "P1");
+  assert.match(f[0].note, /named no profile row/);
+  assert.equal(v.status, "fail");
+  assert.ok(gateBreaches([{ id: "ex", ...v }]).some((b) => b.kind === "profile_row_unreadable"));
+  // A refused add is its own finding, not an unreadable row.
+  const refused = verdict(keyed, { steps: { install: { ok: true }, connect: { ok: true }, profile_add: { ok: false, error: "no", id: null } } });
+  assert.ok(!refused.findings.some((x) => x.kind === "profile_row_unreadable"));
+});
+
+test("a profile row read right after its write is read again while missing, a bounded number of times", async () => {
+  const hubOf = (answers) => {
+    let n = 0;
+    return { calls: () => n, get: async () => answers[Math.min(n++, answers.length - 1)] };
+  };
+  const row = { ok: true, result: [{ row: { id: "prf_1", auth_state: "unknown" } }] };
+  const lag = hubOf([{ ok: true, result: [] }, { ok: true, result: [] }, row]);
+  const st = await profileState(lag, "prf_1", [1, 1, 1, 1]);
+  assert.equal(st.auth_state, "unknown");
+  assert.equal(st.reads, 3);
+  assert.equal(lag.calls(), 3);
+  const never = hubOf([{ ok: true, result: [] }]);
+  const gone = await profileState(never, "prf_1", [1, 1]);
+  assert.equal(gone.unreadable, true);
+  assert.equal(gone.reads, 3, "at most one read a wait, then unreadable");
+  // A failed read is not retried: it is unreadable at once.
+  const down = hubOf([{ ok: false, error: "hub gone" }, row]);
+  const failed = await profileState(down, "prf_1", [1, 1]);
+  assert.equal(failed.unreadable, true);
+  assert.equal(down.calls(), 1);
+  assert.equal(failed.reads, undefined);
+});
+
+test("a profile row read back only after a wait is a report-only Minor profile_read_lag, shown in the scorecard", () => {
+  const steps = { install: { ok: true }, connect: { ok: true }, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unknown", reads: 3 } }, test: { ok: false, error: "401" }, after_test: { auth_state: "expired", reads: 2 } };
+  const v = verdict(keyed, { steps });
+  const f = v.findings.filter((x) => x.kind === "profile_read_lag");
+  assert.equal(f.length, 1);
+  assert.equal(f[0].severity, "Minor");
+  assert.match(f[0].note, /profile_add 3 reads, after_test 2 reads/);
+  assert.ok(!gateBreaches([{ id: "ex", ...v }]).some((b) => b.kind === "profile_read_lag"), "report-only");
+  assert.notEqual(v.status, "warn", "a Minor changes no status");
+  // Read at once, or never read (unreadable is its own P1): no lag.
+  const once = verdict(keyed, { steps: { ...steps, profile_add: { ok: true, id: "prf_1", state: { auth_state: "unknown" } }, after_test: { auth_state: "expired" } } });
+  assert.ok(!once.findings.some((x) => x.kind === "profile_read_lag"));
+  const gone = verdict(keyed, { steps: { ...steps, profile_add: { ok: true, id: "prf_1", state: { unreadable: true, error: "no integration_profile row prf_1", reads: 5 } }, after_test: undefined } });
+  assert.ok(!gone.findings.some((x) => x.kind === "profile_read_lag"));
+  assert.ok(gone.findings.some((x) => x.kind === "profile_row_unreadable"));
+  // The scorecard's findings table names it.
+  const md = renderMarkdown({ results: [{ id: "ex", status: v.status, strategy: "github_release", mode: "cli", flow: "api_key_guided", steps, findings: v.findings, repro: "" }], environment: {}, totals: { by_status: {}, by_severity: {} }, os: "linux", tier: "1", run_id: "r", started_at: "t", ms: 0, concurrency: 1 });
+  assert.match(md, /\| Minor \| profile_read_lag \| 1 \| ex \|/);
+});
+
+test("a synthetic secret that comes back verbatim is a P1 secret_echo", () => {
+  const secret = "pillauditfakeABCDEFGHIJKLMN";
+  const steps = { test: { ok: false, error: `401 for key ${secret}`, summary: null }, after_test: { auth_state: "expired", auth_reason: "rejected", last_health_error: `bad ${secret}` } };
+  const where = secretEchoes([secret, "123456789012", "short"], { steps });
+  assert.deepEqual(where, ["steps.test.error", "steps.after_test.last_health_error"]);
+  assert.deepEqual(secretEchoes([secret], { steps: { test: { error: "401: the key was refused" } } }), []);
+  assert.deepEqual(secretEchoes(["123456789012"], { s: "123456789012" }), [], "digit-only values are a coincidence");
+  const v = verdict(keyed, { steps: { ...steps, secret_echo: where } });
+  const f = v.findings.find((x) => x.kind === "secret_echo");
+  assert.equal(f.severity, "P1");
+  assert.match(f.note, /steps\.test\.error, steps\.after_test\.last_health_error/);
+  assert.doesNotMatch(f.note, new RegExp(secret), "the finding names where, never the value");
+  assert.ok(gateBreaches([{ id: "ex", ...v }]).some((b) => b.kind === "secret_echo"));
+});
+
+test("Tier 1 timeouts: headroom for a full sweep under load, still bounded; --install-timeout still overrides", () => {
+  assert.equal(parseArgs([]).installTimeout, INSTALL_TIMEOUT_S);
+  assert.ok(INSTALL_TIMEOUT_S >= 3 * 180 && INSTALL_TIMEOUT_S < 15 * 60, "over lean4's 180 s full-run install, under the node's own 15 min");
+  assert.ok(VERSION_TIMEOUT_MS >= 3 * 14_650 && VERSION_TIMEOUT_MS <= 60_000, "over mlflow's 14.65 s full-run --version, a hang still caught in a minute");
+  assert.equal(parseArgs(["--install-timeout", "90"]).installTimeout, 90);
+});
+
+test("Telegram is tried as a release's hub offers it: its sign-in in the app on either track, a pasted session where it is left out", () => {
+  const manifest = (id) => JSON.parse(readFileSync(join(PILL_ROOT, "plugins/integrations", id, "pill-plugin.json"), "utf8"));
+  const raw = manifest("telegram");
+  const on = describe("telegram", raw);
+  assert.deepEqual([on.provider, on.flow, on.providers.map((w) => w.id), on.secrets, on.fields], ["telegram_login", "qr_code", ["telegram_login", "session_string"], [], []]);
+  assert.deepEqual(describe("telegram", raw, trackOf("stable").features), on, "Stable offers it too");
+  const m = describe("telegram", raw, []);
+  assert.deepEqual([m.provider, m.flow, m.providers, m.secrets.map((s) => s.name), m.fields.map((f) => f.required)], [null, "api_key_guided", [], ["api_hash", "session_string"], [true]]);
+  assert.equal(m.raw, raw, "the manifest itself is read whole");
+  assert.equal(offeredAuth(raw.auth), raw.auth);
+  // The hubs are put on the track by its own switch: nothing is named to them.
+  assert.deepEqual([trackOf().env, trackOf("stable").env], [{ PILL_HUB_REDPILL: "1" }, {}]);
+  assert.deepEqual([parseArgs([]).track, parseArgs(["--track", "stable"]).track], ["redpill", "stable"]);
+  assert.throws(() => trackOf("beta"), /redpill or stable/);
+  // Each track's list is the hub's own table's, where it bears on a sign-in here.
+  const bears = (...stages) => saidAt(...stages).map((f) => f.slice("feat:".length)).filter((id) => id === "telegram_in_app_login");
+  assert.deepEqual([trackOf("redpill").features, trackOf("stable").features], [bears("Redpill", "Stable"), bears("Stable")]);
+  // No other integration's ways are touched.
+  const aws = manifest("aws");
+  assert.equal(offeredAuth(aws.auth), aws.auth);
+  assert.equal(describe("aws", aws).provider, aws.auth.providers[0].id);
+});

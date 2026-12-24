@@ -1,0 +1,110 @@
+/* Needs you, Wave E: an ask's options as rows to pick, why an answer was not taken, and a pill.dev setting's change as
+   fields. (Recommended, its batch and its Quick view are gone since Asks v2 slice 4: an ask with a recommended answer is
+   a row like any other.) New classes only, so no board rule is fought. Dark and Light come from the tokens; no colour is
+   named here. */
+
+/* ---- Options: every option a row, the browser's own input over the whole row, a drawn mark at its start ---- */
+/* The fieldset stays a block (WebKit keeps stale track heights on a fieldset laid out as a grid when its pane narrows);
+   its rows are a flex column inside it. A row is a flex line with its mark and words at the top: a one-line row's 20px
+   line sits 10/10 in a mouse's 40 (12/12 in a finger's 44), and a wrapped one grows down from there, never over the
+   question above it or the option under it. */
+/* It places its own screen reader's legend (`.bd .sr`, held at the start edge, app.css), inside the card. */
+.aop.aop{position:relative;display:block;min-width:0;min-inline-size:0;margin:0;padding:0;border:0}
+.aop .aop-list{display:flex;flex-direction:column;gap:2px;min-width:0}
+.aop .aop-o{position:relative;display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;min-width:0;min-height:40px;margin:0;padding:10px 12px;border-radius:var(--u-r-panel);cursor:pointer;color:var(--u-text)}
+.aop .aop-o:hover{background:var(--step)}
+.aop .aop-o:has(>input:checked){background:var(--step)}
+.aop .aop-o:has(>input:focus-visible){outline:2px solid var(--u-text);outline-offset:2px}
+.aop .aop-o>input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.aop .aop-m{flex:none;width:18px;height:18px;margin-top:1px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.5}
+.aop .aop-m path{stroke:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.aop .aop-o:has(>input:checked) .aop-m{color:var(--u-text)}
+.aop .aop-o>input:checked~.aop-m :is(circle,rect){fill:var(--u-text)}
+.aop .aop-o>input:checked~.aop-m path{stroke:var(--u-panel)}
+.aop .aop-t{flex:1 1 0;display:flex;flex-direction:column;gap:2px;min-width:0}
+.aop .aop-l{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.aop .aop-l>b{font:var(--u-t-ui);overflow-wrap:anywhere}
+.aop .aop-o>input:checked~:where(.aop-t) .aop-l>b{font:var(--u-t-name)}
+/* The asker's recommendation, named on its row whether it is picked or not: a filled tag, as the board's options have,
+   one step off the row under it so it reads on a picked or hovered row too. */
+.aop .aop-r{display:inline-block;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);font:var(--u-t-small);line-height:20px;color:var(--u-text);white-space:nowrap}
+.aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{background:var(--surf)}
+.aop .aop-c{font:var(--u-t-ui);color:var(--u-text-2);text-wrap:pretty;overflow-wrap:anywhere}
+/* Answer in words, in Quick view: its field under its row, where the option's words start. */
+.aop .aop-f{display:grid;margin:4px 0 4px 40px;min-width:0}
+.aop .aop-f>textarea{display:block;width:100%;min-height:44px;margin:0;padding:10px 12px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);font:var(--u-t-read);resize:none;overflow:hidden}
+.aop .aop-f>textarea::placeholder{color:var(--u-text-2)}
+.aop .aop-f>textarea:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.aop+.acts{margin-top:8px}
+/* A finger's option is 44: its one 20px line on the middle (12 + 20 + 12), a wrapped one 12px above and below. */
+@media (pointer:coarse){
+  .aop .aop-o{min-height:44px;padding-block:12px}
+}
+.phn .aop .aop-o{min-height:44px;padding-block:12px}
+
+/* ---- Why an answer was not taken: under the answers it was given with, on a line of its own ---- */
+.ask-err.ask-err{display:flex;flex-basis:100%;align-items:flex-start;gap:6px;margin:4px 0 0;font:var(--u-t-ui);color:var(--u-fault)}
+.ask-err .ic{flex:none;margin-top:2px}
+/* What Always grants (M9): a quiet line of its own under the answers, before it is tapped, in the card and the foot. */
+.ask-alw.ask-alw{flex-basis:100%;margin:0;font:var(--u-t-ui);color:var(--u-text-2);text-wrap:pretty;overflow-wrap:anywhere}
+/* In the answer bar, what Always grants has room above and below it (RC-2): never against the buttons or the bar's foot. */
+.bd .akb>.ask-alw.ask-alw{padding-block:4px 8px}
+.ask-hint.ask-hint{margin:0 0 8px;color:var(--u-text-2)}
+
+/* ---- A setting's change as fields: each on its own row, what it is now under it ---- */
+.kv.chf{gap:6px;margin:0}
+.kv.chf>div{grid-template-columns:minmax(64px,32%) minmax(0,1fr);column-gap:12px}
+.kv.chf>div>dd{display:grid;gap:2px;margin:0;overflow-wrap:anywhere}
+.kv.chf .chf-was{color:var(--u-text-2)}
+
+/* ---- Asks v2: the context first, read cold; a note beside any answer, and under it once answered ----
+   Card rules carry `.bd article.ask.ask` to weigh as much as the card's own (app.css) and come after them. */
+/* The context, under who asked: its first lines on the card, fading where Show more continues it. */
+.ask>.alead{margin:10px 0 0;max-width:72ch;font:var(--u-t-read);color:var(--u-text);overflow-wrap:anywhere}
+.bd article.ask.ask>.alead{margin-top:8px}
+.ask>.alead.clip{max-height:calc(var(--lead-lines,4) * 1lh);overflow:hidden}
+.ask>.alead.fade{mask-image:linear-gradient(to bottom,#000 calc(100% - 1lh),transparent);-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 1lh),transparent)}
+.ask>.alead .akm>:first-child{margin-top:0}
+.ask>.alead .akm>:last-child{margin-bottom:0}
+.ask>.alead-t{margin-top:2px}
+.ask>:is(.alead,.alead-t)+.pt,.bd article.ask.ask>:is(.alead,.alead-t)+.pt{margin-top:12px}
+/* The note field: one line that grows, typed or spoken, with its × to put it away. */
+.anote{display:flex;align-items:center;gap:4px;min-width:0;margin:12px 0 0;padding:0 4px 0 14px;border-radius:10px;background:var(--step);color:var(--u-text)}
+.anote:has(textarea:focus-visible){outline:2px solid var(--u-text);outline-offset:2px}
+.anote>textarea{display:block;flex:1;min-width:0;min-height:40px;margin:0;padding:10px 0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:inherit;font:var(--u-t-ui);line-height:20px}
+.anote>textarea::placeholder{color:var(--u-text-2);opacity:1}
+.anote>textarea:focus-visible{outline:0}
+.ask .anote+.acts,.bd article.ask.ask .pt>.anote+.acts{margin-top:8px}
+/* A read option's line (`, chosen`, AskView), a script approval's part (its `Approve routine` heading, ScriptPart), an
+   editable proposal's label (ProposalText), a new project's heading (ProjectSetupEditor) and the figures' caption place
+   their own screen reader's words (`.bd .sr`, held at the start edge, app.css) inside the card: without a placing
+   box of their own those words stood at the start of a box outside it (#52501 M1, test/asks-sr-in-card.test.mjs). */
+.bd :is(.akv-o>.ol,.ask-scp,.aki-prop,.aki-ps,.fg-w){position:relative}
+/* The script approval's bar in a thread (`ScriptPart`) is a grid with its own gap: the comment field takes no margin there. */
+.bd .ask-scp .akb>.anote,.bd .ask-scp .akb>.anote+.acts{margin:0}
+/* On the phone the thread's script bar is not docked either (as the ask's own screen, #18505): sticky, its open comment
+   covered the script's last rows. Mid-thread it ends its card inside the card's sides, all four corners round. */
+.bd .phn .ask-scp .akb{position:static;margin-inline:0;padding-bottom:16px;border-radius:var(--u-r-panel)}
+/* Nor on a short screen (a phone on its side, 844x390, wider than the phone's layout): with its comment open the sticky
+   bar grew taller than the thread's scroller and covered the script whole. In the flow it covers nothing. */
+@media (max-height:560px){.bd .ask-scp .akb{position:static;border-radius:var(--u-r-panel)}}
+/* Under a finger its words are 16px (app.css, so iOS never zooms); its placeholder stays the interface's 13, as the kit's
+   one-line fields' (unified.css): at 16 it took two lines on a phone, and the empty comment stood half as tall again. */
+@media (pointer:coarse){.anote>textarea{min-height:44px;padding-block:12px}.anote>textarea::placeholder{font:var(--u-t-ui)}}
+.phn .anote>textarea{min-height:44px;padding-block:12px}
+/* On the phone its three 44px buttons stand side by side with no room between them, and its words start 12 in, as a model
+   chip's do: on a 390px phone's card the placeholder (167px) has 170, where it had 156 and took a second line. */
+.phn .anote{gap:0;padding-inline:12px 4px}
+/* A note given with an answer, under its decision line. */
+.anote-s{display:flex;align-items:baseline;gap:8px;min-width:0;margin:4px 0 0;font:var(--u-t-read)}
+.anote-s>.q{flex:none}
+.anote-s>.akm{min-width:0;max-width:72ch;overflow-wrap:anywhere}
+.anote-s>.akm>:first-child{margin-top:0}
+.anote-s>.akm>:last-child{margin-bottom:0}
+.rd-dec{display:grid;min-width:0}
+
+/* An ask in the thread's card shell (`.mc`, which sizes to what it holds beside the column's start): the ask is an
+   inline-size container, so it lends the shell no width of its own, and a shell sized by its content drew the ask a few
+   words wide (its context in a thin column, its strip and code past its edge). The shell takes the column's width, up
+   to its own most (640). */
+.th .mc.mc-ask{width:100%}

@@ -1,0 +1,1 @@
+{"t":"providers","req":18,"providers":[{"address":"https://daily-cloudcode-pa.googleapis.com","dialect":"cloudcode","format":"gemini","id":"google-antigravity","models":{"gemini-4-neon-high":"gemini-4-neon-high(high)"},"name":"Antigravity","plans":[{"name":"Pro","worth":1.5}],"renew_lead_ms":300000,"risk_notice":true,"sign_in":"oauth"}]}

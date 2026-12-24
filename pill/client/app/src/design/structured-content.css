@@ -1,0 +1,586 @@
+/* Structured content: tables, code, tool output and inline code in an agent's words, a page, a wiki page, an ask's
+   context and the review drawer. Wide things scroll inside their own box; nothing squeezes a column to a word a line
+   and nothing widens the pane. Imported last (main.tsx).
+
+   The boards are `@scope (.bd)` and a scoped rule beats an unscoped one of the same weight, so each rule here names
+   the words' root by its class and its `data-markdown` (`.pz-w[data-markdown=root]`), one class above the boards'
+   own `.pz-w [data-markdown=...]`. Brand tokens only: Dark and Light alike. */
+
+/* Tabular and code type: a step under reading prose, so dense rows and long lines fit. */
+:root,
+.pd {
+  --t-data: 400 12px/18px var(--pd-sans);
+  --t-data-head: 600 12px/16px var(--pd-sans);
+  --t-code-block: 400 12px/18px var(--pd-mono);
+}
+.phn {
+  --t-data: 400 12px/17px var(--pd-sans);
+  --t-code-block: 400 12px/17px var(--pd-mono);
+}
+@media (max-width: 520px) {
+  :root,
+  .pd {
+    --t-data: 400 12px/17px var(--pd-sans);
+    --t-code-block: 400 12px/17px var(--pd-mono);
+  }
+}
+
+/* ---------- the words' own column: one track that may shrink to its pane, everywhere ---------- */
+.pz-w[data-markdown="root"] {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+/* At no weight: a surface's own measure (an ask's 62ch) still holds. */
+:where(.pz-w[data-markdown="root"]) {
+  max-width: 100%;
+}
+.pz-w[data-markdown="root"] :is([data-markdown="blockquote"], [data-markdown="ul"], [data-markdown="ol"], [data-markdown="li"]) {
+  min-width: 0;
+  max-width: 100%;
+}
+.pz-w[data-markdown="root"] [data-markdown="blockquote"] {
+  margin-inline: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line);
+  color: var(--text-2);
+  /* The words' own styles fade a quote to 0.8: over --text-2 that falls under 4.5:1 in Light. */
+  opacity: 1;
+}
+
+/* ---------- tables ---------- */
+.pz-w[data-markdown="root"] .pz-tw {
+  display: block;
+  box-sizing: border-box;
+  /* As wide as the table, at most the pane: a short table is not stretched, a wide one scrolls. */
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-2) 45%, transparent) transparent;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 50%, transparent);
+}
+.pz-w[data-markdown="root"] .pz-tw:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+/* In a list item the box keeps the gap a table had above and below it. */
+.pz-w[data-markdown="root"] [data-markdown="li"] > .pz-tw {
+  margin-block: 1em;
+}
+.pz-w[data-markdown="root"] .pz-tw > [data-markdown="table"] {
+  display: table;
+  width: 100%;
+  min-width: 100%;
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  table-layout: auto;
+  font: var(--t-data);
+  overflow: visible;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"], [data-markdown="td"]) {
+  padding: 7px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+}
+.pz-w[data-markdown="root"] .pz-tw [data-markdown="th"] {
+  font: var(--t-data-head);
+  color: var(--text-2);
+  vertical-align: bottom;
+  /* A long header wraps between its words (and between CJK characters, which have no spaces), never inside a Latin
+     word, so short values do not scroll for it. */
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-wrap: balance;
+  background: color-mix(in srgb, var(--text) 3.5%, transparent);
+}
+.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"] {
+  font: var(--t-data);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.pz-w[data-markdown="root"] .pz-tw [data-markdown="tbody"] > [data-markdown="tr"]:last-child > [data-markdown="td"],
+.pz-w[data-markdown="root"] .pz-tw tbody > tr:last-child > td {
+  border-bottom: 0;
+}
+/* A sentence or a long path keeps a readable width (the table scrolls instead); a short value stays whole. */
+.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-cell="prose"] {
+  min-width: 160px;
+  /* At most a comfortable line (about 75 letters): a long sentence wraps there rather than run the pane's width. */
+  max-width: 480px;
+  /* A plain link or hash breaks inside its readable cell rather than widen the table. */
+  overflow-wrap: anywhere;
+}
+.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-cell="nowrap"] {
+  white-space: nowrap;
+}
+.phn .pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-cell="prose"] {
+  min-width: 140px;
+  max-width: 260px;
+}
+@media (max-width: 520px) {
+  .pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-cell="prose"] {
+    min-width: 140px;
+    max-width: 260px;
+  }
+}
+/* Inline code in a cell: a short token never breaks; a long path breaks inside its (already readable) cell. */
+.pz-w[data-markdown="root"] [data-markdown="table"] :not(pre) > [data-markdown="code"] {
+  font-size: 0.9em;
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.pz-w[data-markdown="root"] [data-markdown="table"] :not(pre) > [data-markdown="code"][data-long] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- inline code ---------- */
+.pz-w[data-markdown="root"] :not(pre) > [data-markdown="code"] {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: var(--pd-mono);
+  font-size: 0.86em;
+  line-height: inherit;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ---------- fenced code ---------- */
+.pz-w[data-markdown="root"] [data-markdown="code-block"] {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+/* The header: the language, then the kit's Wrap and Copy at its end (Words.tsx markCode); no rule under it, so the code
+   starts right below the language, as a shell block's does (canvas.css .cbhd). */
+/* Its parts step up from the block's panel (Wrap on), whatever --step the surface around it set. */
+.pz-w[data-markdown="root"] [data-markdown="code-block"] > * {
+  --step: var(--control);
+}
+.pz-w[data-markdown="root"] [data-markdown="code-header"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding-block: 0;
+  padding-inline: 12px 4px;
+  border-bottom: 0;
+}
+.pz-w[data-markdown="root"] [data-markdown="code-block"] pre {
+  max-width: 100%;
+  gap: 10px;
+  padding: 0 12px 12px;
+  font: var(--t-code-block);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  overflow-wrap: normal;
+  scrollbar-width: thin;
+}
+/* Wrap and Copy: icon buttons the size of a tap (32, 44 under a finger), inside the header's padding, so the block's
+   rounded edge never cuts a focus ring and the two never meet. */
+.pz-w[data-markdown="root"] [data-markdown="code-header"] > .u-code-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy) {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  width: var(--u-tap);
+  height: var(--u-tap);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+}
+@media (hover: hover) {
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover {
+    background-color: var(--step, var(--control));
+    color: var(--text);
+  }
+}
+/* Wrap on: it stands on the step, so on and off read apart in Dark and Light. The fills are colours alone: a
+   `background` shorthand would put background-clip back to border-box and paint a finger's clear 6px edge below. */
+.pz-w[data-markdown="root"] [data-markdown="code-header"] button.u-wrap[aria-pressed="true"] {
+  background-color: var(--step, var(--control));
+  color: var(--text);
+}
+.pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+.phn .pz-w[data-markdown="root"] [data-markdown="code-header"] {
+  min-height: 44px;
+  padding-block: 0;
+  padding-inline: 12px 4px;
+}
+/* Under a finger: a 44px target, its painted disc 32 inside a clear 6px edge, as a shell block's Wrap and Copy. */
+.phn .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy) {
+  box-sizing: border-box;
+  border: 6px solid transparent;
+  background-clip: padding-box;
+}
+@media (pointer: coarse) {
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] {
+    min-height: 44px;
+    padding-block: 0;
+    padding-inline: 12px 4px;
+  }
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy) {
+    box-sizing: border-box;
+    border: 6px solid transparent;
+    background-clip: padding-box;
+  }
+}
+/* Wrapped: every line read whole in the block's width, nothing to scroll sideways; the line numbers step aside, as a
+   wrapped line would no longer meet its number. */
+.pz-w[data-markdown="root"] [data-markdown="code-block"][data-wrap] [data-markdown="line-numbers"] {
+  display: none;
+}
+.pz-w[data-markdown="root"] [data-markdown="code-block"][data-wrap] pre {
+  overflow-x: hidden;
+}
+.pz-w[data-markdown="root"] [data-markdown="code-block"][data-wrap] pre code {
+  min-width: 0;
+  flex: 1 1 0%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* On a phone the line numbers give their width back to the code. */
+.phn .pz-w[data-markdown="root"] [data-markdown="code-block"] [data-markdown="line-numbers"] {
+  display: none;
+}
+@media (max-width: 480px) {
+  .pz-w[data-markdown="root"] [data-markdown="code-block"] [data-markdown="line-numbers"] {
+    display: none;
+  }
+}
+
+/* ---------- a file's code and a change (@pierre/diffs): lines kept whole, scrolled under a sticky gutter ----------
+   (doubled class: the boards set the same variables on `.pz-d` inside their scope) */
+.pz-d.pz-d {
+  --diffs-font-size: 12px;
+  --diffs-line-height: 18px;
+  max-width: 100%;
+}
+.phn .pz-d.pz-d {
+  --diffs-font-size: 12px;
+  --diffs-line-height: 17px;
+}
+
+/* ---------- a thread's tool calls: compact, and every line read whole (long ones wrap) ---------- */
+.th .ald-o {
+  font: var(--t-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.th .ald-cmd {
+  font: var(--t-code-block);
+}
+.th .ald-in dd {
+  min-width: 0;
+  font: var(--t-data);
+}
+
+/* ---------- the board's inspector: leases and follow-ups ---------- */
+.ab-ltw {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.s10m .ab-ltw > .ab-lt {
+  font: var(--t-data);
+}
+.s10m .ab-ltw > .ab-lt th {
+  font: var(--t-data-head);
+  white-space: nowrap;
+}
+.s10m .ab-ltw > .ab-lt td {
+  vertical-align: top;
+}
+/* Its first column starts at the box's edge: a task's ring is drawn inside the link, never cut by the scroller. */
+.s10m .ab-ltw .ab-tlink:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---------- asks: figures and key-value lists never squeeze ---------- */
+.bd .kv > div > dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* What was measured (`asks/Figures.tsx`): label, value and note. A short value (an amount, a time) stays whole; a long
+   one, several metrics in a line, wraps at a readable width (`data-cell="prose"`); a note never squeezes to a letter a
+   line. The table fills its pane (the boards' 480px cap lifted) and, still too wide, scrolls inside its `.fg-w` box.
+   Every rule names `table.fg`: a board's `.fg` frame (screens.css) is a `div`, and never takes these. Each beats the
+   boards' `.fg` (board9c.css) and an ask card's `.fg:where(.th .ask …)` (ask.css) by specificity, wherever it is. */
+.bd .fg-w {
+  container: fgw / inline-size;
+  display: block;
+  /* Its width is never taken from what it holds (inline-size containment): said, so a parent that sizes to its
+     content (flex start, a shrink-wrapped card) cannot fold it to nothing. */
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.bd table.fg {
+  max-width: 100%;
+}
+/* The label, and the values where all are short, take only their own width (`1%`: as narrow as their words allow), so
+   the room left goes to a long value and the note, never to a gap between a label and its amount. */
+.bd table.fg th {
+  width: 1%;
+  min-width: 96px;
+  padding-inline-end: 14px;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.bd table.fg .fv2 {
+  width: 1%;
+  padding-inline-end: 16px;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: end;
+}
+/* A table holding a long value: the values' column takes its share of the room, every value on its left edge. */
+.bd table.fg[data-values="prose"] .fv2 {
+  width: auto;
+  text-align: start;
+}
+.bd table.fg .fv2[data-cell="prose"] {
+  min-width: 160px;
+  max-width: 320px;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: break-word;
+}
+/* A bare table (no box to scroll in) may let its note break anywhere; in its box the note keeps a readable floor. */
+.bd table.fg .fn {
+  min-width: 0;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.bd .fg-w > table.fg .fn {
+  min-width: 120px;
+}
+
+/* On a phone, in a window under 520px, and in any box under 520px: each row stacks, label over value over a quiet note,
+   between hairlines. The three blocks below say the same, each by its own condition (a selector, a media query, a
+   container query: CSS joins no two of them in one rule without nesting, kept out of the shipped CSS). Every cell's
+   reset (`tr > :is(th, td)`, 0,4,3 or more) beats the wide table's floors (`[data-cell="prose"]` and the boxed note's,
+   0,4,1), so a stacked value or note is never held at 160px or 120px. Their roles stay a table's to a screen reader:
+   `Figures` names them outright (`table`, `rowgroup`, `row`, `rowheader`, `cell`), which WebKit keeps once a row is
+   drawn as a grid and a cell as a block; only their boxes change. */
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg,
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg > tbody {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 10px 0;
+  border-top: 1px solid var(--u-line, var(--line));
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg tr:last-child {
+  border-bottom: 1px solid var(--u-line, var(--line));
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg tr > :is(th, td) {
+  display: block;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg th {
+  font-weight: 500;
+  color: var(--u-text-2, var(--text-2));
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg .fv2 {
+  color: var(--u-text, var(--text));
+  font-variant-numeric: tabular-nums;
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg .fn {
+  color: var(--u-text-2, var(--text-2));
+  overflow-wrap: anywhere;
+}
+:is(.bd .phn, html[data-u-at="phone"] .bd) table.fg.fg .fn:empty {
+  display: none;
+}
+/* A window under 520px, a table in a box or bare: `.fg.fg.fg` lifts the cells' reset to 0,4,3. */
+@media (max-width: 520px) {
+  .bd table.fg.fg.fg,
+  .bd table.fg.fg.fg > tbody {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+  .bd table.fg.fg.fg tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 10px 0;
+    border-top: 1px solid var(--u-line, var(--line));
+  }
+  .bd table.fg.fg.fg tr:last-child {
+    border-bottom: 1px solid var(--u-line, var(--line));
+  }
+  .bd table.fg.fg.fg tr > :is(th, td) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  .bd table.fg.fg.fg th {
+    font-weight: 500;
+    color: var(--u-text-2, var(--text-2));
+  }
+  .bd table.fg.fg.fg .fv2 {
+    color: var(--u-text, var(--text));
+    font-variant-numeric: tabular-nums;
+  }
+  .bd table.fg.fg.fg .fn {
+    color: var(--u-text-2, var(--text-2));
+    overflow-wrap: anywhere;
+  }
+  .bd table.fg.fg.fg .fn:empty {
+    display: none;
+  }
+}
+/* A narrow pane on a wide screen (an iPad's split, the ask beside a thread): the same stack, by the box's own width. */
+@container fgw (max-width: 520px) {
+  .bd .fg-w > table.fg.fg,
+  .bd .fg-w > table.fg.fg > tbody {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+  .bd .fg-w > table.fg.fg tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 10px 0;
+    border-top: 1px solid var(--u-line, var(--line));
+  }
+  .bd .fg-w > table.fg.fg tr:last-child {
+    border-bottom: 1px solid var(--u-line, var(--line));
+  }
+  .bd .fg-w > table.fg.fg tr > :is(th, td) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  .bd .fg-w > table.fg.fg th {
+    font-weight: 500;
+    color: var(--u-text-2, var(--text-2));
+  }
+  .bd .fg-w > table.fg.fg .fv2 {
+    color: var(--u-text, var(--text));
+    font-variant-numeric: tabular-nums;
+  }
+  .bd .fg-w > table.fg.fg .fn {
+    color: var(--u-text-2, var(--text-2));
+    overflow-wrap: anywhere;
+  }
+  .bd .fg-w > table.fg.fg .fn:empty {
+    display: none;
+  }
+}
+
+/* A brief's section (the boards' `.rs`): one track that may shrink to its pane, so a
+   wide table or code block scrolls in its own box (the ask's own grids hold the same: asks-focus.css, ask-view.css). */
+.bd .rs {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ---------- a person's chip (`attach/entityMarks.ts`) ----------
+   Another member's chip opens nothing yet (no screen names a person): it is the name, never a control, wherever words
+   are drawn. The composer's `.ech` (`design/inline-composer.css`) gives every chip the pointer. */
+span.ech.ech[data-person] {
+  cursor: default;
+}
+
+/* ---------- code reads left to right on any page (itm_01MADYCBPSW7G1PF692D8NJ60M, waves/active #48844) ----------
+   A file's code, a change, a job's output, a fenced block's lines, a kit code block (its scroller, `.u-code-b`, so a wide
+   block opens at its lines' starts and a short line stands on its left), a tool call's command and output
+   and a failure's detail, and an inline code span are written left to right whatever the page's direction: under
+   `dir="rtl"` their lines, gutter and punctuation keep their order, and each line starts on the left as it does in any
+   editor. So are a command block (`.cbc`) and its output (`.jop`), a wiki block shown as its source, and a deliverable's
+   large, plain or raw text, and what a program said, shown as it said it (a channel's or an integration's details, a
+   toast's); their heads, status lines and footers stand outside and keep the page's. An isolate, so the words around an
+   inline span keep their own order. Inside diffs' shadow root the same is adopted from `SHADOW_CODE_LTR` (md/pierre.ts). A fenced block's header (its language, Wrap and Copy) is never turned
+   here and keeps the page's. */
+.pz-d :is(pre, [data-code], [data-gutter]),
+.pz-w[data-markdown="root"] [data-markdown="code-block"] pre,
+.pz-w[data-markdown="root"] :not(pre) > [data-markdown="code"],
+.u-code-b,
+pre.ald-cmd,
+pre.ald-o,
+pre.tfail-o,
+pre.cbc,
+pre.jop,
+pre.wk-blk-src,
+.dla-long-scroll,
+pre.dla-plain,
+pre.dla-raw,
+pre.uw-raw,
+pre.um-int-why-raw,
+pre.u-toast-details-code {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+/* A review note slotted into a change's lines (live Changes' `.pzn`, a deliverable's code or diff `.dla-line-note`) is
+   words, not code: it takes the page's direction back inside the left-to-right lines. */
+:is(.chg .pzn, .dla-line-note):is([dir=rtl],[dir=rtl] *) {
+  direction: rtl;
+  unicode-bidi: isolate;
+}

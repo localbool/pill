@@ -1,0 +1,63 @@
+{
+  "spec": 1,
+  "id": "dev.pill.ffmpeg",
+  "name": "FFmpeg",
+  "display_name": "Audio & Video Converter",
+  "aliases": ["MP4", "MP3", "GIF", "MOV"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Converts, trims and joins video and audio",
+  "about": "Handles nearly any audio or video format, from MP4 and MOV to MP3 and GIF, and pulls out frames or soundtracks.",
+  "tags": ["video", "audio", "transcode", "media", "movie", "sound", "clip", "convert", "compress", "trim", "cut", "editing", "mp4", "mp3", "gif", "frames", "subtitles"],
+  "setup_url": "https://ffmpeg.org/documentation.html",
+  "setup_note": "Nothing to sign in to. Pill installs Homebrew's ffmpeg 9.1 build, so Linux nodes need Homebrew.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0-or-later",
+  "upstream_repo": "https://github.com/FFmpeg/FFmpeg",
+  "binary_name": "ffmpeg",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "9.1",
+    "package_spec": "ffmpeg",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "ffmpeg",
+    "args": ["-hide_banner", "-nostdin"],
+    "env_overrides": {
+      "AV_LOG_FORCE_NOCOLOR": "1"
+    },
+    "blocked_flags": [
+      { "flag": "-listen" },
+      { "flag": "-rtmp_listen" }
+    ],
+    "block_coder_paths": true,
+    "os_support": ["macos", "linux"],
+    "capability_tiers": ["standard"],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "FFmpeg: transcode, trim, resize and extract audio or frames from media files.",
+    "recommend_when": "Use for any audio or video file job: convert or compress formats (MP4, MOV, MP3, GIF), trim or join clips, resize, extract audio tracks or frames, make thumbnails, mute or normalize sound. Not for generating AI videos from text prompts (Replicate) or 3D modeling (Blender).",
+    "capability_tags": ["video", "audio", "transcode", "thumbnails", "trim", "convert", "extract-audio", "compress"],
+    "quick_examples": ["ffmpeg -i in.mov -c:v libx264 -crf 23 -c:a aac out.mp4", "ffmpeg -ss 00:00:05 -i in.mp4 -frames:v 1 thumb.png", "ffmpeg -i in.mp4 -vn -c:a libmp3lame audio.mp3"],
+    "safety_notes": ["-y overwrites output files without asking: check the output path first.", "Never use -listen or a ?listen=1 URL option (http, rtmp, rtsp, sctp, tcp, unix; inputs and outputs): either opens a server on the node.", "Keep inputs and outputs to local files: network URLs fetch from or push media to other hosts."]
+  },
+  "permissions": {
+    "network": []
+  }
+}

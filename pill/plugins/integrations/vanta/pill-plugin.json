@@ -1,0 +1,145 @@
+{
+  "spec": 1,
+  "id": "dev.pill.vanta",
+  "name": "Vanta",
+  "aliases": [
+    "SOC 2",
+    "ISO 27001",
+    "HIPAA",
+    "compliance automation",
+    "trust management"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Compliance tests, controls, evidence and vendor risk",
+  "about": "Finds failing compliance tests and why, and what a framework, vendor or person still needs.",
+  "tags": [
+    "compliance",
+    "soc2",
+    "iso27001",
+    "hipaa",
+    "gdpr",
+    "audit",
+    "controls",
+    "evidence",
+    "policies",
+    "vendor-risk",
+    "vulnerabilities",
+    "security",
+    "grc"
+  ],
+  "setup_url": "https://developer.vanta.com/docs/vanta-mcp",
+  "setup_note": "Pick where your Vanta account is kept, then sign in to Vanta and approve access. Agents see what your Vanta role can see.",
+  "setup_steps": [
+    {
+      "text": "Pick the region your Vanta account is kept in."
+    },
+    {
+      "text": "Press Connect, sign in to Vanta in the browser and approve access. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Read-only is Pill's; Vanta follows your role",
+      "text": "Vanta has one scope for everything, so Pill holds Read-only itself: a Read-only grant offers only the tools Vanta marks read-only. On Standard an agent can change whatever the signed-in account's role can, and Editors and Collaborators can change things too. To keep Vanta itself to reading, sign in with a view-only role."
+    }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.host}/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Vanta account is kept.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States",
+            "vars": {
+              "host": "mcp.vanta.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe",
+            "vars": {
+              "host": "mcp.eu.vanta.com"
+            }
+          },
+          {
+            "value": "aus",
+            "label": "Australia",
+            "vars": {
+              "host": "mcp.aus.vanta.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Vanta (hosted): tests, controls, frameworks, documents, people, vendors, vulnerabilities, risks.",
+    "recommend_when": "Use for compliance work in Vanta: failing tests and the resources behind them, what a framework (SOC 2, ISO 27001, HIPAA...) still needs, controls, policies and evidence, people, vendors, vulnerabilities and risks. Not for Drata.",
+    "capability_tags": [
+      "compliance",
+      "controls",
+      "evidence",
+      "frameworks",
+      "vendor-risk",
+      "vulnerabilities"
+    ],
+    "quick_examples": [
+      "List failing tests, then list the entities failing one of them",
+      "List a framework's controls and the documents each control still needs",
+      "List open vulnerabilities by severity with their remediation deadlines"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server run by Vanta: what is sent leaves this workspace.",
+      "On a Read-only grant only tools Vanta marks read-only are offered. On Standard, Vanta allows whatever the signed-in user's role allows (Editors and Collaborators as well as Admins can change tests, documents and settings), so confirm any change with the member first.",
+      "Compliance data names people, vendors and security gaps: share it only where the member asked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.vanta.com",
+      "mcp.eu.vanta.com",
+      "mcp.aus.vanta.com",
+      "api.vanta.com"
+    ]
+  }
+}

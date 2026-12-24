@@ -1,0 +1,25 @@
+{
+  "name": "@pill/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "pill-e2e: the eight-lane end-to-end verification, scale and mobile matrix for pill.dev. Node built-ins and raw CDP only, no dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/e2e"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.4"
+  },
+  "bin": {
+    "pill-e2e": "bin/pill-e2e.mjs"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=300000 test/*.test.mjs",
+    "fast": "node bin/pill-e2e.mjs --fast",
+    "live": "node bin/pill-e2e.mjs --live",
+    "self-test": "node bin/pill-e2e.mjs --self-test"
+  }
+}

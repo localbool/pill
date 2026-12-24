@@ -1,0 +1,1676 @@
+// Settings → Integrations, the sign-in sheet (Surface B; INTEGRATIONS_UNIFIED_SPEC 6.1, the preview's `int-3-setup.js`).
+//
+// One sheet for every way in, opened the same way from everywhere (`openSetup` in launch.ts) and drawn once, by
+// `<SetupHost />`. The frame is the same for each kind; the kind draws its one dominant object (SetupKinds.tsx,
+// ExtensionPairSetup.tsx), and what it asks for is drawn from the manifest's lists (SetupFields.tsx).
+//
+//   div.um-int-setup
+//     div.um-int-setup-top     the way in, where there are several, before anything waits
+//     div.um-int-setup-main    a fault's note, then the kind's own body (or the last step)
+//     div.um-int-setup-on      "Runs on" (or "Sign-in kept on"), and Ruling 36's switch, while nothing waits
+//     div.um-int-setup-last    what a kind says under "Runs on", where it turns on the machine chosen
+//     p.u-sr[role=status]      what changed, for a screen reader
+//
+// Stages: idle → working → done | failed | expired. A sign-in runs as the hub's calls allow it: the tool added to the
+// machine (`install`), the connection and the profile made, its secrets handed over the sealed channel, the owner's
+// step run on the machine (`login`, or `probe` for a machine's own settings), then the profile tested. Every timer
+// ends with its stage and with the sheet. Closing the sheet before it is done, or the screen that drew it going away,
+// takes back what it made: its secrets forgotten on the machine, then its rows, even those a call still in flight
+// makes after the close.
+
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Toggle, phone, toast } from "../../kit";
+import { go, hashOf, place, settingsAt } from "../../route";
+import { useModel } from "../../model";
+import { Ic, str } from "../../ui";
+import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
+import { failureCopy } from "./failureCopy";
+import type { FailureCopy } from "./failureCopy";
+import { closeSetup, openIntegrations, setupRequest } from "./launch";
+import type { SetupRequest } from "./launch";
+import {
+  connect as connectCall,
+  hereMachine,
+  hostBlocked,
+  hostConnected,
+  install as installCall,
+  integrationRows,
+  bareExit,
+  ownerStep,
+  ownerStepComplete,
+  nodeCapabilities,
+  profileAdd,
+  profileSecretClear,
+  profileSecretImport,
+  profileSecretSet,
+  removeProfile,
+  profileTest,
+  profileUpdate,
+  profilesOf,
+  connectionOf,
+  readStepOutput,
+  runOwnerStepStream,
+  sandboxesIntegrations,
+  setAccess,
+  telegramLack,
+  updateConnection,
+  disconnect,
+  useCatalog,
+  useMachines,
+} from "./api";
+import { cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
+import { LinkScopes } from "./StripeLinkWallet";
+import { isLinkScoped } from "./stripeLink";
+import { clampOffered, grantsOf, wholeStart } from "./AccessSheet";
+import { KindBody } from "./SetupKinds";
+import { entryLetsIn } from "./Detail";
+import { finishOthers, sheetEnd, testFailWords } from "./setupEnd";
+import { AUTH_KINDS } from "./types";
+import { inFlight as creates } from "./inFlight";
+import { madeRows } from "./madeRows";
+import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
+import type { ProfileWrites, Written } from "./profileWrites";
+import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
+import type { Answer, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
+import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
+
+// ------------------------------------------------------------------ what a kind and the frame say to each other
+
+/** A button of the foot: the one primary, or the one plain action beside it. */
+export interface Act {
+  label: string;
+  icon?: string;
+  on: () => void;
+  disabled?: boolean;
+  /**
+   * On its way (K21): dimmed, said to be busy, and a press ignored, with the focus kept. A kind gives it as a getter, so
+   * the button is marked in place; read as `act` is made, the button would be drawn anew and its focus lost.
+   */
+  busy?: boolean;
+}
+
+/** What a kind gives the frame. Each is read as the stage changes; none is required. */
+export interface KindParts {
+  /** The one primary, or none (a QR's next move is on the phone). */
+  act?: () => Act | null;
+  /** One plain way to do the step again ("Open the page again", "Back"). */
+  alt?: () => Act | null;
+  /** The sentence over the sheet when it failed and the hub said nothing plainer. */
+  fail?: () => string;
+  /** The sentence when it ran out. */
+  expired?: () => string;
+  /** A line under "Runs on" about what stays on that machine. */
+  kept?: () => string;
+  /** What the kind says under "Runs on", where it turns on the machine chosen. */
+  last?: () => JSX.Element;
+  /** The kind draws the level itself (a key's "Give it these permissions"). */
+  ownLevel?: () => boolean;
+  /** The member closed the sheet before it was done. A promise where its step names what the sheet made: that is taken back after it. */
+  cancel?: () => void | Promise<unknown>;
+  /** While true, the kind's own `alt` ("Stop waiting") stands in for the foot's Cancel; ×, Escape and the backdrop still close. */
+  replacesCancel?: () => boolean;
+  /** What the step waits on, at the foot's start before its buttons ("Waiting for scan…"), where the kind says it there. */
+  status?: () => JSX.Element | null;
+}
+
+/** What a sign-in that answered hands the frame for its last step. */
+export interface Made {
+  /** The account that answered, said strong: "Connected as sam@northfield.example." */
+  account?: string;
+  /** How that sentence begins: "Connected to " where there is a place and no account. */
+  lead?: string;
+  /** A name the kind gives and the member may change ("Chrome", then "Chrome 2"). */
+  called?: string;
+  /** A name the kind gives that is not asked (a machine's own tool goes by the machine). */
+  given?: string;
+  /** Who can use it so far, where the usual sentence would say too much. */
+  reach?: string;
+  /** What a sheet that only closes says: a tool with no account, a second sign-in, an unlock. */
+  toast?: string;
+  /** It ends here, with the toast: nothing to name. */
+  closes?: boolean;
+  profile?: string;
+  connection?: string;
+}
+
+/** A sign-in run through the hub's calls, as a kind asks for it. */
+export interface Flow {
+  /** The owner's step on the machine: `login` (a browser, a code, a QR, a vault), `probe` (a machine's settings). */
+  step?: "login" | "probe";
+  /**
+   * The `login` runs as a live session (§15.3): what it shows (a code, its page, a QR that refreshes) reaches `found`
+   * while it still waits, and stopping, closing the sheet or choosing another way ends it on the machine. A hub or a
+   * machine from before live sign-ins runs the one-shot step instead.
+   */
+  stream?: boolean;
+  /** How a live Telegram sign-in begins. */
+  mode?: TelegramMode;
+  /**
+   * The sign-in's page shows a code the member pastes back (`pastesCode`): called once the sign-in can take it, with
+   * how to hand it over. That answers "" where it was taken, else why not, and the code may be pasted again; what
+   * comes of a code taken is the run's own end. With `stream` alone.
+   */
+  code?: (send: (code: string) => Promise<string>) => void;
+  /** No profile: a tool with nothing to sign in to is only added. */
+  noProfile?: boolean;
+  /** Not tested after (a tool with no account). */
+  noTest?: boolean;
+  /**
+   * A one-time token to check the sign-in with once it is tested (OpenBao, NI-W4): read once, handed to the machine's
+   * check alone, never kept. Empty: none.
+   */
+  verify?: () => string;
+  /** Each secret's value, by name, read from its sealed field at this moment. */
+  secrets?: () => Record<string, string>;
+  /**
+   * The way's one secret is read by the machine itself from an app signed in there (`local_secret_import`), once the
+   * profile is made: nothing secret is sent or shown, and the app's account name, where it says one, is the account.
+   */
+  imports?: boolean;
+  /** Where a one-click sign-in has got to: the machine reading the app, then the test. */
+  phase?: (p: "import" | "test") => void;
+  /** Empties every sealed field, once the secrets are handed over. */
+  clear?: () => void;
+  /** Non-secret values the profile keeps, by input name (6.6 rule 9). */
+  fields?: () => Record<string, string>;
+  /** The new profile's name, where the kind gives it (a machine's own tool goes by the machine). */
+  name?: () => string;
+  account?: () => string;
+  /** What the step's output showed: a code, an address, a QR in text (and, live, its number and the code's time). */
+  found?: (f: StepFound) => void;
+  /** The sentence for a failure the hub did not say plainly. */
+  fail?: () => string;
+  /** What more is said where the sign-in itself went through and only the check after it did not. */
+  untested?: () => string;
+  /** The last step's words. */
+  made?: (account: string) => Made;
+}
+
+/** What the frame gives a kind (the preview's `x`). */
+export interface Setup {
+  request: SetupRequest;
+  entry: Entry;
+  catalog: () => Entry[];
+  kind: AuthKind;
+  /** The way in: the manifest's `auth`, and over it the chosen provider's own. */
+  way: RawWay;
+  /** The chosen way's id, where there are several. */
+  provider: string;
+  ways: readonly RawWay[] | null;
+  /** The ways the member may change to now (a profile signed in again: its own, and a one-click way keeping the same). */
+  open: () => readonly RawWay[];
+  /** Changes the way in, as the member's own pick does. */
+  pick: (id: string) => void;
+  /** Whose sign-in it is: the provider's name where there are several, else the integration's. */
+  who: string;
+  again: ProfileRow | undefined;
+  conn: () => ConnectionRow | undefined;
+  stage: () => Stage;
+  why: () => string;
+  to: (stage: Stage, why?: string) => void;
+  level: () => Level | undefined;
+  host: () => string;
+  hostName: () => string;
+  machine: () => Machine | undefined;
+  /** The member is at the chosen machine (never on a phone: its screen is somewhere else). */
+  here: () => boolean;
+  /** A vendor's servers run it: only the sign-in is kept on a machine. */
+  remote: boolean;
+  /** Who the member signs in with: the vendor's own name. */
+  vendor: string;
+  values: () => Readonly<Record<string, string>>;
+  setValue: (name: string, value: string) => void;
+  /** The clock, a tick a second while the sheet is open. */
+  now: () => number;
+  say: (text: string) => void;
+  after: (ms: number, fn: () => void) => void;
+  every: (ms: number, fn: () => void) => void;
+  use: (parts: KindParts) => void;
+  /** "Can do": the level and what it lets it do. `label`, `lines` and `code` for a key's permissions step. */
+  Can: (p?: { label?: string; lines?: (l: Level) => string[]; code?: boolean; always?: boolean }) => JSX.Element;
+  /** Adds the tool to the chosen machine: "" when it is there, else why not. */
+  install: () => Promise<string>;
+  /** The connection, made where there is none: its id, or why not. */
+  connection: () => Promise<{ id: string } | { reason: string }>;
+  /** A profile for this sign-in, made where it is a new one: its id, or why not. */
+  profile: (o?: { name?: string; account?: string; node?: string; fields?: Record<string, string> }) => Promise<{ id: string } | { reason: string }>;
+  /** Runs a whole sign-in through the hub's calls, from "working" to done or failed. */
+  run: (f: Flow) => Promise<void>;
+  /** Answers what the live sign-in asks for now (`StepFound.prompt`): "" once handed over, else why not. */
+  answer: (kind: PromptKind, value: string) => Promise<string>;
+  /** Hands a done sign-in to the last step (or closes it, with a toast). */
+  finish: (made: Made) => Promise<void>;
+  /**
+   * Takes back the connection and profile this sheet made, so a sign-in that failed, ran out or was stopped before it
+   * was done never leaves a new profile behind it reading as Connected. A create still on its way lands first and goes
+   * with the rest. It ends once they are gone and every take-back before it has ended too (a new try waits for it), so
+   * Stop, Continue, Stop, Continue never builds on a row about to go. A profile signed in again, and a connection that
+   * was there before, are never taken back.
+   */
+  takeBack: () => Promise<void>;
+  /**
+   * A first try stopped ("Stop waiting") or run out before it was done: what the sheet made goes behind it, as a failed
+   * try's does (a create still on its way lands first and goes too), so no row is left behind the idle sheet. A profile
+   * already handed its secrets stays for the next try (it reads Unchecked, never Connected, until a check passes). A
+   * profile signed in again is never taken back. Never waits; the next try waits for it.
+   */
+  fall: () => void;
+  /** A refusal in one plain line (`failureCopy`): the hub's sentence where it is plain, else `fallback`. */
+  words: (reason: string, fallback: string) => string;
+  /**
+   * A tool's own install or check failure in one plain line (`failureCopy`): its first plain sentence, with a CLI's
+   * frames, logs, JSON and terminal sign-in hints left out, else `fallback`.
+   */
+  toolWords: (reason: string, fallback: string) => string;
+  /** What a failure said in full, by the line `words` or `toolWords` gave for it: empty where it said no more. */
+  detailsOf: (line: string) => string;
+  /** Closes the sheet, then opens an entry's page (a link out of the sheet). */
+  goTo: (id: string) => void;
+  /** Whether a call that began at `gen` still counts (the stage has not moved on and the sheet is open). */
+  live: (gen: number) => boolean;
+  gen: () => number;
+}
+
+/** The kinds that need the member at the machine (Ruling 5): a machine with no screen is listed disabled for them. */
+export const SCREEN_KINDS: ReadonlySet<AuthKind> = new Set(["qr_code", "browser_session", "extension_pair", "local_permission"]);
+/** Whether a way in needs the member at the machine's own screen. A Telegram sign-in's QR is drawn here alone: a server with no screen will do. */
+export const needsScreen = (w: RawWay | undefined): boolean => SCREEN_KINDS.has(kindOf(w)) && !w?.telegram_auth;
+/** What a level lets it do, where the manifest has no words of its own. */
+const CAN: Readonly<Record<Level, string>> = { read_only: "Reads only", standard: "Reads and makes changes", admin: "Also changes settings and members" };
+/**
+ * How the last step says it went: "Connected as sam@northfield.example", "Connected to Chrome". Where the sign-in named
+ * no account there is nobody to be connected as, so it is "Connected" alone: never "as" the integration's own name.
+ */
+export function madeSays(m: Pick<Made, "lead" | "account" | "given">, name: string): { lead: string; who: string } {
+  const lead = m.lead ?? "Connected as ";
+  const who = m.account || m.given || "";
+  if (who) return { lead, who };
+  return / as $/.test(lead) ? { lead: "Connected", who: "" } : { lead, who: name };
+}
+/** The names a new profile is offered, in turn. */
+export const NAMES = ["Personal", "Work", "Client A", "Client B", "Client C"];
+/** A vendor's own name for a permission (`read_api`): shown as the code it is. */
+const RAW = /^[a-z0-9_.:-]+$/;
+
+/** What a step of making a profile again answers once the sheet is closed: nothing was sent, and nobody reads why. */
+const CALLED_OFF = { ok: false as const, reason: "" };
+
+/** A way's flow, as one of the ten kinds: a flow the catalog does not know is read as the catalog reads it, `none`. */
+export const kindOf = (w: RawWay | undefined): AuthKind => {
+  const f = String(w?.flow ?? "none") as AuthKind;
+  return AUTH_KINDS.includes(f) ? f : "none";
+};
+
+/** The sheet's title (6.1). */
+export function titleOf(o: { name: string; kind: AuthKind; again?: { name: string }; more: boolean }): string {
+  if (o.again) {
+    if (o.kind === "local_permission") return `Allow ${o.name} again`;
+    if (o.kind === "extension_pair") return `Pair ${o.again.name} again`;
+    return `Sign in to ${o.name} again`;
+  }
+  if (o.more) return o.kind === "extension_pair" ? "Pair another browser" : `New ${o.name} profile`;
+  return o.kind === "none" ? `Add ${o.name}` : `Connect ${o.name}`;
+}
+
+/** A name not yet taken: the base, then "Chrome 2", "Chrome 3". */
+export function freeName(base: string, taken: readonly string[]): string {
+  const low = taken.map((t) => t.toLowerCase());
+  for (let n = 1; n < 100; n++) {
+    const name = n === 1 ? base : `${base} ${n}`;
+    if (!low.includes(name.toLowerCase())) return name;
+  }
+  return base;
+}
+
+/** The name a new profile starts with: the kind's own, the way's, then "Personal", "Work", "Client A". */
+export function profileNameFor(o: { given?: string; called?: string; way?: string; taken: readonly string[] }): string {
+  if (o.given) return o.given;
+  if (o.called) return freeName(o.called, o.taken);
+  if (o.way) return freeName(o.way, o.taken);
+  const low = o.taken.map((t) => t.toLowerCase());
+  return NAMES.find((n) => !low.includes(n.toLowerCase())) ?? `Profile ${o.taken.length + 1}`;
+}
+
+/** Why a profile's name cannot be kept, in words; "" when it can. */
+export function nameMiss(name: string, others: readonly string[]): string {
+  const said = name.trim();
+  if (!said) return "Give the profile a name.";
+  if (others.some((o) => o.toLowerCase() === said.toLowerCase())) return "Another profile has that name.";
+  return "";
+}
+
+// ------------------------------------------------------------------ the host
+
+const [hosts, setHosts] = createSignal<number[]>([], { ownedWrite: true });
+let hostSeq = 0;
+
+/**
+ * Draws the sign-in sheet for `setupRequest()`. The area and a thread may both mount one: only the first that is on
+ * the page draws, so the sheet is never on screen twice.
+ */
+export function SetupHost(): JSX.Element {
+  const me = ++hostSeq;
+  onSettled(() => {
+    setHosts((h) => [...h, me]);
+    return () => setHosts((h) => h.filter((x) => x !== me));
+  });
+  const mine = () => hosts()[0] === me;
+  const shown = () => {
+    const r = setupRequest();
+    return mine() && r ? [r] : [];
+  };
+  return <For each={shown()}>{(r) => <SetupSheet request={r} />}</For>;
+}
+
+// ------------------------------------------------------------------ the sheet
+
+function SetupSheet(props: { request: SetupRequest }): JSX.Element {
+  const req = props.request;
+  const catalog = useCatalog();
+  const rows = integrationRows();
+  const machines = useMachines();
+  let model: ReturnType<typeof useModel> | null = null;
+  try {
+    model = useModel();
+  } catch {
+    model = null;
+  }
+  const entry = entryOf(catalog(), req.integration);
+  const [open, setOpen] = createSignal(true, { ownedWrite: true });
+  // The frame reads the rows once, as it opens (is it the first sign-in, which profile signs in again): it waits for
+  // them, and for no more than a moment where the hub is slow to say there are none.
+  const [waited, setWaited] = createSignal(false, { ownedWrite: true });
+  const wait = setTimeout(() => setWaited(true), 1500);
+  onCleanup(() => clearTimeout(wait));
+  // Once the frame is drawn it stays: a list that reloads as the sign-in makes its rows must never take the frame down,
+  // which would take back what it made.
+  let drawn = false;
+  const ready = () => drawn || ((rows.profilesLoaded() || waited()) && (drawn = true));
+
+  if (!entry) {
+    const close = () => {
+      setOpen(false);
+      queueMicrotask(() => setupRequest() === req && closeSetup());
+      req.onCancel?.();
+    };
+    return (
+      <SheetShell open={open()} title="Connect" onClose={close} foot={<Btn onClick={close}>Close</Btn>}>
+        <Note fault>That integration is not in the catalog.</Note>
+      </SheetShell>
+    );
+  }
+  return (
+    <Show when={ready()}>
+      <Frame request={req} entry={entry} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} />
+    </Show>
+  );
+}
+
+/** The kit's sheet, marked as this pass's. */
+function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; children: JSX.Element }): JSX.Element {
+  return (
+    <KitSheet open={props.open} title={props.title} onClose={props.onClose} class="um-int-sheet um-int-setup-sheet" foot={props.foot}>
+      {props.children}
+    </KitSheet>
+  );
+}
+
+interface FrameProps {
+  request: SetupRequest;
+  entry: Entry;
+  catalog: () => Entry[];
+  rows: ReturnType<typeof integrationRows>;
+  /** `loaded`: the machines have come, so one not listed is gone (`useMachines`). */
+  machines: (() => Machine[]) & { loaded?: () => boolean };
+  model: ReturnType<typeof useModel> | null;
+  open: () => boolean;
+  setOpen: (v: boolean) => void;
+}
+
+/**
+ * The focus is on something in the sheet the member can still reach: never on the page, nor under a part hidden under
+ * a note (the fields held under nowhere's, whose focus a browser may keep, and WebKit does). Review 1 #40777 P2-1.
+ */
+const focusIn = (sheet: HTMLElement, at: Element | null): boolean => !!at && at !== document.body && sheet.contains(at) && !at.closest("[hidden]");
+
+function Frame(props: FrameProps): JSX.Element {
+  const req = props.request;
+  const e = props.entry;
+  const rows = props.rows;
+  const conn = () => connectionOf(rows.connections(), e.id);
+  /** Profiles this sheet made and removed to make again: the rows may still list one for a moment. */
+  const removedDrafts = new Set<string>();
+  const profiles = () => profilesOf(rows.profiles(), e.id).filter((p) => !removedDrafts.has(p.id));
+  const again = req.again ? profilesOf(rows.profiles(), e.id).find((p) => p.id === req.again || p.slug === req.again) : undefined;
+  const first = !conn();
+  /**
+   * Whether the integration had a profile when the sheet opened: read once, so the title stays put while the sheet's own
+   * new profile comes and goes (a QR shown, then "Stop waiting") and never jumps from "Connect X" to "New X profile".
+   */
+  const hadProfiles = profiles().length > 0;
+
+  // ---------------------------------------------------------------- the way in (6.4)
+  const ways: readonly RawWay[] | null = (e.setup.providers?.length ?? 0) > 1 ? e.setup.providers! : null;
+  const mode = waysMode(ways);
+  const wayLabel = e.setup.providers_label ?? "Provider";
+  // Stripe Link's three ways are its two scope switches (`LinkScopes`): one is always chosen, payments alone at first.
+  const linkScoped = isLinkScoped(ways);
+  // Telegram's QR or phone is a choice of its own, drawn by its kind: the other way is a quiet line there, and the way
+  // back a quiet line over its form here.
+  const quiet = quietWay(ways);
+  // A profile signed in again keeps its way; one from before the ways in, the legacy way.
+  const startWay = ways ? (ways.find((w) => w.id === (again ? again.provider || e.setup.legacy_provider : req.provider))?.id ?? (mode === "seg" || linkScoped ? (ways[0]?.id ?? "") : "")) : "";
+  const [provider, setProvider] = createSignal(startWay, { ownedWrite: true });
+  /** The way a profile signed in again started on (its own, or the legacy way). */
+  const ownWay = again ? (again.provider || e.setup.legacy_provider || "") : "";
+  /**
+   * It signed in a way this hub no longer offers (Telegram's QR or phone, once its feature is off): the entry has one way
+   * now, with no id, and the hub refuses this profile that one. What is said then, with nothing to type; else "".
+   */
+  const wayGone = again?.provider && !ways ? `${again.name} signed in a way this Pill does not offer now. To connect again, add a new profile.` : "";
+  /**
+   * The ways the member may change to: a new profile, any; one signed in again, its own and a one-click way that keeps
+   * the very same secrets (an older pasted-token profile refreshed from the app on a Mac), else none.
+   */
+  const openWays = (): readonly RawWay[] => (!ways ? [] : again ? againWays(ways, ownWay) : ways);
+  /** Ways that name their systems, or sign in from an app: the sheet starts on the one for the machine chosen. */
+  const byMachine = waysByMachine(ways);
+  /** The member named the way (a link that names it, or a pick): the machine chosen no longer changes it. */
+  const [chosen, setChosen] = createSignal(!!req.provider, { ownedWrite: true });
+  const shared: RawWay = (() => {
+    const { providers: _p, providers_label: _l, legacy_provider: _lp, ...rest } = e.setup;
+    return rest;
+  })();
+  const wayOf = (id: string): RawWay => {
+    const p = ways?.find((w) => w.id === id);
+    return p ? { ...shared, ...p } : e.setup;
+  };
+  const kind = (): AuthKind => kindOf(wayOf(provider()));
+
+  // ---------------------------------------------------------------- what the sheet holds
+  const [stage, setStage] = createSignal<Stage>("idle", { ownedWrite: true });
+  const [why, setWhy] = createSignal("", { ownedWrite: true });
+  const [said, setSaid] = createSignal("", { ownedWrite: true });
+  const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
+  // A raise signs in at the level asked for (7.2); a second sign-in otherwise keeps its profile's; a new one starts at
+  // the highest offered.
+  // A kept profile without a level reads as the hub's serde default (`standard`, as `Profile.tsx` reads it), never raised.
+  const [level, setLevel] = createSignal<Level | undefined>(startLevel(e, req.level ?? (again ? (again.capability_tier ?? "standard") : undefined)), { ownedWrite: true });
+  const [values, setValues] = createSignal<Record<string, string>>(keptValues(e, again?.fields), { ownedWrite: true });
+  const [picked, setPicked] = createSignal("", { ownedWrite: true });
+  // Other machines and sandboxes: the connection's own word (on by default; one its owner turned off stays off) until
+  // the owner flips the switch here. Only a flip is written, at the end (`finish`).
+  const [proxyPick, setProxyPick] = createSignal<boolean | null>(null, { ownedWrite: true });
+  const proxyOn = () => proxyPick() ?? conn()?.proxy_allowed !== false;
+  const setProxyOn = (on: boolean) => setProxyPick(on);
+  /**
+   * Other machines are let in: the switch is on and the machine holds a call from elsewhere in its own sandbox (Ruling
+   * 42), as the switch was drawn. One whose word turns to no while the sheet is open is never let open, nor said to be.
+   */
+  /**
+   * The machine lets a call from elsewhere in (Ruling 42), as the integration's page reads it (`entryLetsIn`): a tool
+   * waits on its sandbox, a machine's own MCP server does not, and a machine that is gone never does.
+   */
+  const letsIn = () => entryLetsIn(e, host(), props.machines(), !!props.machines.loaded?.(), sandboxesIntegrations);
+  /** The owner's off that did not save (P2-5): why, and the step to try again; the sheet stays open until it does. */
+  const [proxyRetry, setProxyRetry] = createSignal<Made | null>(null, { ownedWrite: true });
+  const proxyMeant = () => proxyOn() && letsIn();
+  const [asking, setAsking] = createSignal(false, { ownedWrite: true });
+  const [made, setMade] = createSignal<Made | null>(null, { ownedWrite: true });
+  /** A row this sheet made (its connection or profile) is on the chosen machine: "Runs on" holds there from then on. */
+  const [rowsMade, setRowsMade] = createSignal(false, { ownedWrite: true });
+  const [ver, setVer] = createSignal(0, { ownedWrite: true });
+  let parts: KindParts = {};
+  /** The kind's own "called off" (an extension's helper stopped), kept for a sheet taken down with its screen. */
+  let kindCancel: (() => void | Promise<unknown>) | undefined;
+  let gen = 0;
+  /**
+   * Closed (by any way) and finished (the sign-in answered and the owner's word held): a close or the screen going away
+   * hands on what it made, else calls it off and takes it back (setupEnd.ts).
+   */
+  const ends = sheetEnd<Made>({
+    onDone: (m) => req.onDone?.({ connection: m.connection, profile: m.profile, account: m.account, name: madeName || e.name }),
+    callOff: () => callOff(),
+  });
+  /** Called off before it was done: a row a call still in flight makes after this is taken back as it lands. */
+  let cancelled = false;
+  /** Creates on their way to the hub: a rollback waits for them, so it always goes secrets, profile, then connection. */
+  const inFlight = creates();
+  /**
+   * What this sheet made (`ours.profile`, `ours.connection`) and its take-back (`madeRows.ts`): every take-back still
+   * on its way is settled together, so a later one, or a new try, waits for all of them, not just the newest.
+   */
+  const ours = madeRows({
+    inFlight,
+    removeProfile: (id, at) => removeProfile(e.id, { id, node_id: at }, { node: at }),
+    disconnect,
+    keepsOtherThan: (id) => profiles().some((x) => x.id !== id),
+    host: () => host(),
+  });
+  /** This sheet sent its profile secrets, taken or with no answer: its machine may keep some. */
+  let handed = false;
+  let madeName = "";
+  /** Ends the live sign-in running on the machine, where one runs (§15.3). */
+  let endStream: (() => void) | undefined;
+  /** Answers it, while it runs. */
+  let answerStream: OwnerStepRun["answer"] | undefined;
+  const stopStream = () => {
+    const end = endStream;
+    endStream = undefined;
+    answerStream = undefined;
+    end?.();
+  };
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const ticks = new Set<ReturnType<typeof setInterval>>();
+  const stop = () => {
+    timers.forEach((t) => clearTimeout(t));
+    ticks.forEach((t) => clearInterval(t));
+    timers.clear();
+    ticks.clear();
+  };
+  const tick = () => ticks.add(setInterval(() => setNow(Date.now()), 1000));
+  tick();
+  onCleanup(() => {
+    // The screen that drew the sheet went away (a thread closed, the address changed) while it was open: it ends as
+    // a close would, and the request goes with it, so no old sheet is drawn again by the next host.
+    if (ends.cleanup(made())) queueMicrotask(() => setupRequest() === req && closeSetup());
+    stop();
+  });
+
+  // ---------------------------------------------------------------- machines
+  const screen = () => needsScreen(wayOf(provider()));
+  /** Each profile keeps its own machine: the one rule (`eachMachine`), with the way in chosen. */
+  const each = () => eachMachine({ ...e, auth: kind() });
+  const elig = createMemo(() => eligible(e, props.machines(), { screen: screen() }));
+  const here = hereMachine();
+  /** The machine a companion tool is already on: the sign-in goes where its window opens. */
+  const tied = (): string => {
+    const need = wayOf(provider()).requires_integrations?.[0];
+    const c = need ? entryOf(props.catalog(), need) : undefined;
+    return (c && connectionOf(rows.connections(), c.id)?.default_node_id) || "";
+  };
+  const defHost = (): string => {
+    if (again) return profileMachine(conn(), again);
+    const ok = (id: string | undefined) => !!id && elig().some((n) => n.id === id && n.ok);
+    if (ok(req.node)) return req.node!;
+    const perOne = each();
+    if (!perOne && conn()?.default_node_id) return conn()!.default_node_id!;
+    if (ok(tied())) return tied();
+    return firstHost(e, props.machines(), { screen: screen(), here: perOne ? here : undefined });
+  };
+  /**
+   * A machine picked for a sign-in not begun is gone (revoked mid-sheet): the effect below lets the pick go, but reads lag
+   * writes until the next flush, so `host()` skips it by the same test meanwhile and `gone()` never flips on for one
+   * flush (dropping the kind's typed fields and handing the focus on) before it comes back (Review 1 #25097 m1).
+   */
+  const lostPick = () => !!picked() && !rowsMade() && stage() !== "working" && !!props.machines.loaded?.() && !props.machines().some((m) => m.id === picked());
+  const host = () => (picked() && !lostPick() ? picked() : defHost());
+  const machine = () => props.machines().find((m) => m.id === host());
+  const hostName = () => (host() ? machineIn(props.machines(), host()) : "");
+  /** The machine a connection keeps it on is no longer listed, once the machines have come. */
+  const hostGone = () => !!host() && !machine() && !!props.machines.loaded?.();
+  /**
+   * Why the machine is not let open to others (Ruling 42): away, not heard from yet, or its own no (a gone one is said
+   * by `gone()`, in the switch's stead). Said by its name where it is listed, else as "that machine": never "a machine
+   * that is gone" before the machines have come.
+   */
+  const hostShut = (): HostBlocked => hostBlocked(nodeCapabilities(host()), hostConnected(machine()));
+  const shutName = () => machine()?.name || "that machine";
+  const isHere = () => !phone() && !!here && here === host();
+  // A new profile of an entry that keeps a machine for each is put on the machine the member picks (Rulings 8, 43).
+  // A retry after a failure never moves: the rows this sheet made are on the machine first chosen.
+  const fixedHost = () => !!again || rowsMade() || (!first && !each()) || !!tied() || elig().filter((n) => n.ok).length < 2;
+  /**
+   * No machine can keep it, before a sign-in begins or after one ends: as `gone()`, never while one is on its way or
+   * its profile is being named, so the last machine dropping for a moment never takes down a live sign-in or a made
+   * profile's name step (a sign-in that then fails says it here). Review 1 #40777 Note A.
+   */
+  const nowhere = () => !again && stage() !== "working" && stage() !== "done" && props.machines().length > 0 && !elig().some((n) => n.ok);
+  /**
+   * What the sheet says in its fields' stead where no machine can keep it: the note, and a screen reader's words. A kind
+   * that needs the member at the machine says so, as Runs on's "No screen" does: a connected machine with no screen is
+   * none either (Review 1 #40777 Note B).
+   */
+  const nowhereSays = () => `${e.name} needs ${needs(e)}${screen() ? " with a screen" : ""} that is connected. None is.`;
+  /**
+   * The machine it would be added on is gone (a connection's machine revoked, or a profile's): the hub refuses any Add
+   * there, so none is offered. What is said, and where its button goes, is what the page there offers: a browser paired
+   * again, a new profile, the companion it moves with moved, a vendor's sign-in made again, or Move.
+   */
+  const gone = () => hostGone() && stage() !== "working" && stage() !== "done";
+  /**
+   * The integration this one signs in through, where it moves with it: Detail's `tied`, read the same way
+   * (`signsInWith`, the entry's own setup), so the sheet never says "Move X first" where the page draws no "Moves with".
+   */
+  const companion = (): Entry | undefined => (e.tier !== "remote" ? signsInWith(props.catalog(), e) : undefined);
+  const goneCase = (): "pair" | "each" | "remote" | "tied" | "move" =>
+    each() ? (kind() === "extension_pair" ? "pair" : "each") : e.tier === "remote" ? "remote" : companion() ? "tied" : "move";
+  /**
+   * Gone, and no machine still here can keep it (a profile signed in again counts too, which `nowhere()` leaves out):
+   * nothing is promised that needs one. Said as `nowhere()` says it, and its foot offers to add a machine.
+   */
+  const stranded = () => gone() && !elig().some((n) => n.ok);
+  const goneSays = (): string => {
+    const c = goneCase();
+    const lost =
+      c === "pair" ? "The machine this browser was paired on is gone." : c === "each" ? "The machine that keeps this profile is gone." : `The machine that keeps ${e.name} is gone.`;
+    if (stranded()) return `${lost} ${nowhereSays()}`;
+    switch (c) {
+      case "pair":
+        return `${lost} Pair another browser instead.`;
+      case "each":
+        return `${lost} Add a new profile on another machine instead.`;
+      case "remote":
+        return `${lost} Disconnect it on its page, then connect it again.`;
+      case "tied":
+        return `${lost} Move ${companion()!.name} to another machine first.`;
+      default:
+        return `${lost} Move it to another machine on its page first.`;
+    }
+  };
+  /** The page that offers it: the companion's where it moves with one, else its own. */
+  const goneTo = (): Entry => (goneCase() === "tied" ? companion()! : e);
+  /** That page is the one on show (the sheet opened from it): its button never moves the address (M1). */
+  const goneHere = () => hashOf(place()) === hashOf(settingsAt("integrations", goneTo().id));
+
+  // ---------------------------------------------------------------- stages
+  /** What each failure said in full, by the line it was said as (`keepRaw`). */
+  const raws = new Map<string, string>();
+  const say = (text: string) => {
+    setSaid("");
+    requestAnimationFrame(() => !ends.closed && setSaid(text));
+  };
+  const fault = () => {
+    const s = stage();
+    if (s !== "failed" && s !== "expired") return "";
+    ver();
+    return why() || (s === "expired" ? (parts.expired?.() ?? parts.fail?.() ?? "") : (parts.fail?.() ?? ""));
+  };
+  /** Moves to a stage: every timer of the last one ends, and a screen reader hears what changed. */
+  const to = (s: Stage, w = "") => {
+    gen++;
+    stop();
+    if (s !== "done") ends.reopen();
+    // Whatever the stage moves to ("Stop waiting", a code run out, a new try), a live sign-in still running on the
+    // machine is ended there: never left waiting with nobody watching.
+    stopStream();
+    tick();
+    if (s === "working") raws.clear();
+    setStage(s);
+    setWhy(w);
+    say(w || (s === "working" ? "Waiting" : s === "failed" || s === "expired" ? (s === "expired" ? (parts.expired?.() ?? parts.fail?.() ?? "") : (parts.fail?.() ?? "")) : ""));
+    // A wait takes the focus off the button that began it, so a second press cannot cancel it. A control the member
+    // is in keeps the focus; one that went away hands it to the primary, or to the sheet.
+    requestAnimationFrame(() => {
+      if (ends.closed) return;
+      const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
+      if (!sheet) return;
+      const at = document.activeElement;
+      const lost = !focusIn(sheet, at);
+      const began = !!at && !!sheet.querySelector(".u-sheet-f")?.contains(at);
+      if (s === "working" ? !lost && !began : !lost) return;
+      const pri = sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
+      (s !== "working" && pri ? pri : sheet).focus({ preventScroll: true });
+    });
+  };
+  const after = (ms: number, fn: () => void) => {
+    const t = setTimeout(() => {
+      timers.delete(t);
+      if (!ends.closed) fn();
+    }, ms);
+    timers.add(t);
+  };
+  const every = (ms: number, fn: () => void) => ticks.add(setInterval(() => !ends.closed && fn(), ms));
+  // A refusal or a tool's failure is said in one plain line (`failureCopy`): a CLI's frames, logs, JSON and its own
+  // terminal sign-in hints never stand as the sheet's words. What it said in full is kept by the line it was said as,
+  // for the fault's Details (`faultDetails`), and let go as the next try begins.
+  const keepRaw = (c: FailureCopy): string => {
+    if (c.details) raws.set(c.summary, c.details);
+    return c.summary;
+  };
+  const words = (reason: string, fallback: string) => keepRaw(failureCopy(reason, fallback, "hub"));
+  // A tool's own install or check failure (npm's reason, a probe's `Error: …`): its sentence kept where it is safe.
+  const toolWords = (reason: string, fallback: string) => keepRaw(failureCopy(reason, fallback, "tool"));
+  /** What the failure on show said in full, where it said more than its line. */
+  const faultDetails = () => raws.get(fault()) ?? "";
+
+  // ---------------------------------------------------------------- the hub's calls, in the order a sign-in needs them
+  const install = async (): Promise<string> => {
+    if (e.tier === "remote") return "";
+    const a = await installCall(e.id, host());
+    return a.ok ? "" : toolWords(a.reason, `${e.name} could not be added to ${hostName()}.`);
+  };
+  const connection = async (): Promise<{ id: string } | { reason: string }> => {
+    // One this sheet took back is never built on, even while the rows still list it.
+    const k = conn();
+    if (k && !ours.tookBack(k.id)) return { id: k.id };
+    if (ours.connection) return { id: ours.connection };
+    const a = await inFlight.track(connectCall({ integration_id: e.id, ...(host() ? { default_node: host() } : {}), ...(provider() ? { way: provider() } : {}) }));
+    if (!a.ok) {
+      if (cancelled) undo();
+      return { reason: words(a.reason, `${e.name} did not connect.`) };
+    }
+    ours.connection = a.output.id;
+    setRowsMade(true);
+    // Closed while it was on its way: taken back now that it has landed.
+    if (cancelled) undo();
+    return { id: ours.connection };
+  };
+  /** What is typed now, as it is sent. */
+  const valuesNow = (): Record<string, string> => valuesSent({ ways, again, way: wayOf(provider()) }, values());
+  /** The way in, name and values the profile this sheet made was last given. */
+  let madeAs: Written = { way: "", name: "", fields: {} };
+  /** A new profile's own name, before the member gives one: its way in's, but where that says how it is read or signed in. */
+  const ownName = (id: string): string => {
+    const way = wayOf(id);
+    const taken = profiles().flatMap((p) => (p.id === ours.profile ? [] : [p.name]));
+    // A one-click way's name says where it reads ("Flighty app on this Mac"), and Telegram's how it signs in ("QR code
+    // or phone"), never a profile's: Personal, Work.
+    return profileNameFor({ way: ways && !importsLocally(way) && !way.telegram_auth ? (way.name ?? "") : "", taken });
+  };
+  const writes: ProfileWrites = {
+    update: profileUpdate,
+    // Nothing was sent, nothing is kept: a way with no secret of its own (a vendor's sign-in) is asked to forget none.
+    forget: (id) => (handed ? profileSecretClear({ integration: e.id, profile: id, node: host() }) : Promise.resolve({ ok: true, output: {} })),
+  };
+  const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string> } = {}): Promise<{ id: string } | { reason: string }> => {
+    const fields = o.fields ?? valuesNow();
+    // A kind that says which values it uses (`o.fields`) may leave out one the profile kept: that one goes.
+    const write = Object.keys(fields).length > 0 || (!!o.fields && !!again && !sameValues(fields, again.fields ?? {}));
+    // A profile from before its ways in were given takes the one it signs in with now, with its values.
+    const from = again && !again.provider ? provider() : "";
+    if (again) {
+      const no = await writeAgain(writes, again.id, { ...(write ? { fields, ...(from ? { provider: from } : {}) } : {}), ...(o.account ? { account: o.account } : {}) });
+      return no ? { reason: words(no.reason, `${again.name} did not sign in again.`) } : { id: again.id };
+    }
+    /** Adds a profile written as `w`: the sheet's own from then on. */
+    const add = async (w: Written): Promise<Answer<{ id: string }>> => {
+      const { way, name, fields } = w;
+      const a = await inFlight.track(profileAdd({
+        integration_id: e.id,
+        name,
+        slug: slug(name, profiles().map((p) => p.slug)),
+        ...(o.account ? { account_label: o.account } : {}),
+        ...(each() ? { node: o.node ?? host() } : {}),
+        ...(level() ? { capability_tier: level() } : {}),
+        ...(way ? { provider: way } : {}),
+        ...(Object.keys(fields).length ? { fields } : {}),
+      }));
+      if (!a.ok) {
+        if (cancelled) undo();
+        return a;
+      }
+      madeAs = w;
+      ours.profile = a.output.id;
+      setRowsMade(true);
+      madeName = name;
+      if (cancelled) undo();
+      return a;
+    };
+    const way = provider();
+    const now: Written = { way, name: o.name ?? ownName(way), fields };
+    if (ours.profile) {
+      // Kept from a try that failed once its secrets were handed over: this one signs in the way chosen now, with what
+      // is typed now. What the hub never changes in place, a way no profile moves to or files written for another account
+      // (a mistyped address, put right), is a new profile: the old one goes first, its secrets with it, and not gone,
+      // nothing is made beside it. The form has asked for the secrets again: the sealed fields were emptied as sent.
+      const id = ours.profile;
+      const remakes = {
+        remove: async (old: string): Promise<Answer<unknown>> => {
+          if (cancelled) return CALLED_OFF;
+          const a = await inFlight.track(removeProfile(e.id, { id: old, node_id: host() }, { node: host() }));
+          // Gone already: one before it went through, its answer lost.
+          if (!a.ok && !goneAlready(a.reason, old)) return a;
+          removedDrafts.add(old);
+          ours.profile = "";
+          handed = false;
+          return { ok: true, output: {} };
+        },
+        // Closed while the old one was being removed: nothing more is made.
+        add: async (w: Written) => (cancelled ? CALLED_OFF : add(w)),
+        track: inFlight.track,
+      };
+      const recreate = providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
+      const mended = await mendMade({ ...writes, ...remakes }, id, madeAs, way === madeAs.way ? { ...now, name: madeAs.name } : now, { recreate });
+      // Closed meanwhile: what the sheet still holds goes now that nothing is on its way.
+      if (cancelled) undo();
+      if (mended.refused) return { reason: words(mended.refused.reason, `${e.name} did not connect.`) };
+      madeAs = mended.written;
+      madeName = madeAs.name;
+      return { id: mended.profile };
+    }
+    const a = await add(now);
+    return a.ok ? { id: a.output.id } : { reason: words(a.reason, `${e.name} did not connect.`) };
+  };
+
+  const run = async (f: Flow): Promise<void> => {
+    to("working");
+    const my = gen;
+    // A take-back an earlier try began (its failure, `fell`) ends first: this try never builds on a connection or a
+    // profile about to go (Review 1 P2-1), however fast it follows "Stop waiting".
+    await ours.settled();
+    if (!live(my)) return;
+    const fail = (w: string) => live(my) && to("failed", w);
+    const failSays = () => f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`;
+    /** Fails with the hub's word, or `w`; `more` is said after it. */
+    const no = (r: string, w = failSays(), more = "") => fail(more ? `${words(r, w).replace(/\.$/, "")}. ${more}` : words(r, w));
+    // A first sign-in that does not finish leaves nothing behind it: what the sheet made is taken back as it says so,
+    // never a profile left reading "Connected" behind a failed sheet, and the failure is said at once (a hub gone quiet
+    // never holds the sheet on "Waiting…"); the next try waits for the take-back (`ours.settled`). A profile handed its
+    // secrets keeps them for every later try of this sheet (the sealed fields are emptied once they are, M1), so trying
+    // again never asks for them twice. The machine stays picked (`rowsMade` is never set back, #24889 N3): trying again
+    // makes its rows there.
+    const fell = (then: () => void): void => {
+      if (!again) ours.fall();
+      then();
+    };
+    const added = again ? "" : await install();
+    if (!live(my)) return;
+    if (added) return void fail(added);
+    const k = await connection();
+    if (!live(my)) return;
+    if ("reason" in k) return void fail(k.reason);
+    let id = "";
+    let imported = "";
+    if (!f.noProfile) {
+      const p = await profile({ fields: f.fields?.(), ...(f.name ? { name: f.name() } : {}) });
+      if (!live(my)) return;
+      if ("reason" in p) return void fail(p.reason);
+      id = p.id;
+      // The secrets are read now, from the sealed fields, handed over once and let go; the fields are emptied.
+      const read = f.secrets?.() ?? {};
+      if (Object.keys(read).length) {
+        handed = true;
+        const s = await profileSecretSet({ integration: e.id, profile: id, node: host(), secrets: read });
+        if (!live(my)) return;
+        // Not handed over: the sealed fields still hold them for the next try.
+        if (!s.ok) return fell(() => no(s.reason));
+        ours.handed(id);
+        f.clear?.();
+      }
+      // A one-click way: the machine reads the secret from the app itself and keeps it; the sheet is told only which
+      // keys were kept and whose account it is. Refused, the machine's own sentence is said as it is (install, allow,
+      // sign in, update, or switch to the pasted way).
+      if (f.imports) {
+        handed = true;
+        f.phase?.("import");
+        const s = await profileSecretImport({ integration: e.id, profile: id, node: host(), ...(provider() ? { provider: provider() } : {}) });
+        if (!live(my)) return;
+        if (!s.ok) return fell(() => fail(importRefusal(s.reason).words || words(s.reason, f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`)));
+        ours.handed(id);
+        imported = accountWords(s.output.account_label);
+      }
+    }
+    if (f.step) {
+      const args = { integration: e.id, ...(id ? { profile: id } : {}), ...(provider() ? { provider: provider() } : {}), node: host() };
+      let oneShot = !(f.stream && f.step === "login");
+      if (!oneShot) {
+        // The rows this try stands on as its stream starts: what a late end of it may take back, and nothing else.
+        const mine = { profile: ours.profile, connection: ours.connection };
+        const session = runOwnerStepStream({ ...args, ...(f.mode ? { mode: f.mode } : {}) }, (found) => live(my) && f.found?.(found));
+        endStream = session.cancel;
+        answerStream = session.answer;
+        // Its program waits for the code the page shows: handed over while it runs, and its end says how it went.
+        if (f.code && wayOf(provider()).login_stdin_code) {
+          f.code(async (code) => {
+            const a = await session.input(code);
+            return a.ok || !live(my) ? "" : words(a.reason, "The code was not sent. Paste it again.");
+          });
+        }
+        const end = await session.done;
+        if (endStream === session.cancel) endStream = answerStream = undefined;
+        if (!live(my)) {
+          session.cancel();
+          // Stopped or run out while it streamed (the sheet still open): nothing it made is left behind the next
+          // stage. A close takes back through `callOff` instead. Only this try's own rows: a newer try started
+          // meanwhile ("Stop waiting", then at once "Show a QR code", or another way chosen) keeps its own
+          // (Review 1 P2-1).
+          if (!again && !ends.closed) ours.fall(mine);
+          return;
+        }
+        // The one-shot step has nowhere to take a code: a machine from before live sign-ins is updated first.
+        if (end.legacy && f.code) return fell(() => fail(`Update Pill on ${hostName()}, then try again.`));
+        if (end.legacy) oneShot = true;
+        else if (end.state === "expired") return fell(() => to("expired"));
+        else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
+        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`, a sign-in turned
+        // down on its page): the kind's own sentence is the plainer one. A reason that says more (the network was gone)
+        // is said, never blamed on the member or on a code.
+        else if (end.state === "failed" && end.exitCode !== undefined) return fell(() => no(bareExit(end.reason) ? "" : end.reason));
+        else if (end.state !== "done") return fell(() => no(end.reason));
+        // The program printed its page and ended: its second step takes the code, once the member pastes it.
+        else if (f.code && wayOf(provider()).login_complete_args?.length) {
+          if (!end.found.url) return fell(() => no(""));
+          const code = await new Promise<string>((given) => f.code!(async (c) => (given(c), "")));
+          if (!live(my)) return;
+          const s = await ownerStepComplete({ ...args, code });
+          if (!live(my)) {
+            // Stopped while the machine finished it: what it made goes, as a stopped stream's does.
+            if (!again && !ends.closed) ours.fall(mine);
+            return;
+          }
+          if (!s.ok) return fell(() => no(s.reason));
+        }
+      }
+      if (oneShot) {
+        const s = await ownerStep({ ...args, step: f.step });
+        if (!live(my)) return;
+        if (s.ok) f.found?.(readStepOutput(s.output));
+        if (!s.ok) return fell(() => no(s.reason));
+      }
+    }
+    if (id && !f.noTest) {
+      f.phase?.("test");
+      const t = await profileTest(e.id, id, host());
+      if (!live(my)) return;
+      // Its step answered: a check that failed is never said as the step refused (#45188).
+      if (!t.ok) return fell(() => no(t.reason, testFailWords({ step: f.step, name: e.name, fail: failSays() }), f.untested?.()));
+      const token = f.verify?.() ?? "";
+      if (token) {
+        const v = await ownerStep({ integration: e.id, step: "probe", profile: id, node: host(), verifyToken: token });
+        if (!live(my)) return;
+        if (!v.ok) return fell(() => no(v.reason, `${e.name} did not accept that token`));
+      }
+    }
+    const account = (f.account?.() ?? "") || imported;
+    await finish({ ...(f.made?.(account) ?? {}), account: account || undefined, profile: id || undefined, connection: k.id });
+  };
+
+  const answer = async (kind: PromptKind, value: string): Promise<string> => {
+    const a = await (answerStream?.(kind, value) ?? Promise.resolve({ ok: false as const, reason: "That sign-in has ended. Try again." }));
+    return a.ok ? "" : words(a.reason, "That could not be sent. Try again.");
+  };
+
+  /** What follows a sign-in that answered: Ruling 36's switch, a thread's project, then the last step or a toast. */
+  const finish = async (m: Made): Promise<void> => {
+    const my = gen;
+    // Set again below only by a write that did not save: one left from an earlier try names rows that may be gone.
+    setProxyRetry(null);
+    const k = m.connection ?? conn()?.id ?? ours.connection;
+    // Left as it was, nothing is written (a new connection is open to other machines by default); flipped here, the
+    // owner's word: off as `proxy_allowed: false`, or on again over an off kept from before.
+    const w = await finishOthers(ends, { connection: k, offered: offerProxy(), pick: proxyPick(), now: conn()?.proxy_allowed !== false, update: updateConnection }, () => live(my));
+    // Closed or stopped ("Stop waiting", "Back") while it was on its way: taken back already, so nothing more is written
+    // or shown, and no Try again is left to write to a connection that is gone.
+    if (!live(my)) return;
+    // Never closed as if saved: why, and Try again, with the sheet open (P2-5). Not finished meanwhile (P2-B): Cancel,
+    // or the screen going away, takes back what it made rather than leaving it open to other machines.
+    if (!w.ok) {
+      setProxyRetry(m);
+      to("failed", words(w.reason, "Other machines and sandboxes was not saved. Try again."));
+      return;
+    }
+    const id = m.profile ?? ours.profile;
+    // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
+    // behind a refreshed token may be another, or named now where it was not before).
+    if (id && m.account && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    // The new profile's first access (open point 4): from a thread, that thread's project at the level chosen.
+    if (id && req.project && !again) {
+      const place = { kind: "project" as const, project: req.project };
+      const had = policyFor(rows.policies(), place, e.id);
+      const lv = level() ?? defaultLevel(e) ?? "standard";
+      // A project that uses every profile already reaches the new one: its policy is left as it is.
+      if (!had?.all_profiles) {
+        // Every level sent is one the integration offers: a legacy level a place still holds is held down to one, and
+        // dropped where it is under every offered level (it gives nothing), never raised (#14120).
+        const offered = offeredLevels(e);
+        const kept = grantsOf(had, offered, profiles()).filter((g) => g.profile !== id);
+        const mine = clampOffered(offered, lv);
+        await setAccess({ place, integration_id: e.id, all_profiles: false, max_capability_tier: clampOffered(offered, had?.max_capability_tier ?? lv) ?? wholeStart(offered), profiles: [...kept, ...(mine ? [{ profile: id, max_capability_tier: mine }] : [])] });
+      }
+    }
+    if (!live(my)) return;
+    if (m.closes || again || !id) {
+      const name = again?.name ?? e.name;
+      done({ connection: k, profile: id || undefined, account: m.account, name });
+      toast(m.toast ?? (again ? (m.account ? `Signed in again as ${m.account}` : `${name} signed in again`) : `${e.name} added to ${hostName()}`));
+      return;
+    }
+    setMade({ ...m, profile: id, connection: k });
+    to("done");
+    const how = madeSays(m, e.name);
+    say(`${how.lead}${how.who}`);
+  };
+
+  const live = (g: number) => !ends.closed && g === gen;
+
+  // ---------------------------------------------------------------- closing
+  /**
+   * Takes back what the sheet made: the profile's secrets forgotten on its machine and the profile removed, then the
+   * connection where it has no other profile (`madeRows.ts`). Each id is let go as it is taken back, so nothing goes
+   * twice; with a create still on its way it takes nothing back and ends at once (`takeBack` waits for the create
+   * first). The sheet's own closing never waits.
+   */
+  const undo = () => ours.undo();
+  /**
+   * A kind's take-back (`Setup.takeBack`): every create still on its way lands first, then what this sheet made goes,
+   * so a row that lands after "Stop waiting" is taken back with the rest rather than left behind the idle sheet. It
+   * ends once every take-back before it has ended too: one that finds nothing left to take (an earlier one already let
+   * its ids go) still waits for that earlier one's rows to be gone, so a new try never builds on a connection about to
+   * go.
+   */
+  const takeBack = () => ours.takeBack();
+  /** A kind's stopped or run-out try (`Setup.fall`). */
+  const fall = () => {
+    if (!again) ours.fall();
+  };
+  /** Called off before it was done: the kind ends what it began, and what was made is taken back. */
+  const callOff = () => {
+    cancelled = true;
+    gen++;
+    stopStream();
+    // The kind's own step may name what the sheet made (a browser's profile): that goes back once the step is done.
+    const ending = (parts.cancel ?? kindCancel)?.();
+    if (ending instanceof Promise) void ending.catch(() => undefined).finally(undo);
+    else undo();
+    req.onCancel?.();
+  };
+  /** Ends the sheet. Before it is done, what it made is taken back and the kind ends what it began. */
+  const close = () => {
+    if (!ends.close(made())) return;
+    stop();
+    props.setOpen(false);
+    queueMicrotask(() => setupRequest() === req && closeSetup());
+  };
+  const done = (m: { connection?: string; profile?: string; account?: string; name: string }) => {
+    req.onDone?.(m);
+    ends.done();
+    stop();
+    props.setOpen(false);
+    queueMicrotask(() => setupRequest() === req && closeSetup());
+  };
+  const goTo = (id: string) => {
+    close();
+    openIntegrations(id);
+  };
+  /** Closes, then brings the page's Runs on into view with the focus on its first control (Move's choice). */
+  const showRunsOn = () => {
+    close();
+    // Two frames: after the sheet has gone and given the focus back to what opened it.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        // The section the heading names (LSection puts the id on its heading).
+        const s = document.getElementById("int-host")?.closest("section");
+        if (!s) return;
+        s.scrollIntoView({ block: "center" });
+        s.querySelector<HTMLElement>("select:not(:disabled), button:not(:disabled), [role=switch]")?.focus({ preventScroll: true });
+      }),
+    );
+  };
+
+  // ---------------------------------------------------------------- "Can do"
+  /** The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked. */
+  function Can(p: { label?: string; lines?: (l: Level) => string[]; code?: boolean; always?: boolean } = {}): JSX.Element {
+    const levels = offeredLevels(e);
+    const kid = `um-int-can-${++canSeq}`;
+    const lines = () => {
+      const l = level();
+      if (!l) return [];
+      if (p.lines) return p.lines(l);
+      const own = scopesFor(wayOf(provider()), l);
+      return own.length ? own : [CAN[l]];
+    };
+    const code = () => !!p.code || lines().every((l) => RAW.test(l));
+    /** One plain line of what the level does ("Reads and makes changes"): a ledger row, its choice on the end edge. */
+    const inline = () => !p.label && !code() && lines().length <= 1;
+    const choice = () => (
+      <Show when={levels.length > 1 && !again} fallback={<p class="um-int-v">{levelWord(level())}</p>}>
+        <Seg
+          label={p.label ?? "Can do"}
+          value={level() ?? levels[0]!}
+          disabled={stage() === "working"}
+          options={levels.map((l) => ({ value: l, name: levelWord(l) }))}
+          onChange={(l) => {
+            setLevel(l);
+            say(levelWord(l));
+          }}
+        />
+      </Show>
+    );
+    return (
+      <Show when={levels.length && (!again || p.always)}>
+        <Show
+          when={inline()}
+          fallback={
+            <div class="um-int-f" data-k="can">
+              <span class="um-int-k" id={kid}>
+                {p.label ?? "Can do"}
+              </span>
+              {choice()}
+              <Scopes lines={lines()} code={code()} label={`What ${lowLevelOf(level())} lets it do`} />
+            </div>
+          }
+        >
+          <div class="um-int-f" data-k="can" data-row="inline">
+            <div class="um-int-row-l">
+              <span class="um-int-k" id={kid}>
+                Can do
+              </span>
+              {/* "Reads only" under "Can do" where the row already ends in "Read-only" says it twice. */}
+              <Show when={(levels.length > 1 || lines()[0] !== CAN.read_only) && lines()[0]}>{(line) => <span class="um-int-row-s">{line()}</span>}</Show>
+            </div>
+            <div class="um-int-row-r">{choice()}</div>
+          </div>
+        </Show>
+      </Show>
+    );
+  }
+
+  // ---------------------------------------------------------------- the context a kind is given
+  const makeSetup = (id: string): Setup => {
+    const way = wayOf(id);
+    const k = kindOf(way);
+    return {
+      request: req,
+      entry: e,
+      catalog: props.catalog,
+      kind: k,
+      way,
+      provider: id,
+      ways,
+      open: openWays,
+      pick: pickWay,
+      who: ways ? (way.name ?? e.name) : e.name,
+      again,
+      conn,
+      stage,
+      why,
+      to,
+      level,
+      host,
+      hostName,
+      machine,
+      here: isHere,
+      remote: e.tier === "remote" || k === "remote_mcp_oauth",
+      vendor: vendorOf(e),
+      values,
+      setValue: (name, v) => setValues((o) => ({ ...o, [name]: v })),
+      now,
+      say,
+      after,
+      every,
+      use(p) {
+        parts = p;
+        kindCancel = p.cancel;
+        setVer((v) => v + 1);
+        onCleanup(() => {
+          if (parts === p) parts = {};
+        });
+      },
+      Can,
+      install,
+      connection,
+      profile,
+      run,
+      answer,
+      finish,
+      takeBack,
+      fall,
+      words,
+      toolWords,
+      detailsOf: (line: string) => raws.get(line) ?? "",
+      goTo,
+      live,
+      gen: () => gen,
+    };
+  };
+
+  /** Another way chosen: the sheet under the control changes in place, what was typed that is not secret stays. */
+  const choose = (id: string) => {
+    if (id === provider()) return;
+    gen++;
+    stopStream();
+    stop();
+    tick();
+    setProvider(id);
+    setStage("idle");
+    setWhy("");
+    say(ways?.find((w) => w.id === id)?.name ?? "");
+  };
+  /** The member's own pick of a way: from then on the machine chosen no longer changes it. */
+  const pickWay = (id: string) => {
+    setChosen(true);
+    choose(id);
+    // A line or a button that went with the way it was drawn for hands the focus on.
+    handOn();
+  };
+
+  // A sheet whose ways name their systems starts on the one for the machine chosen, and follows it while the member has
+  // not named one: a Mac reads the Flighty app in one click, Linux pastes an account token. Never mid-sign-in.
+  createEffect(
+    () => (byMachine && !chosen() ? wayForMachine(openWays(), machine()?.os, "") : ""),
+    (id) => {
+      if (!id || id === provider() || stage() === "working" || stage() === "done") return;
+      choose(id);
+    },
+  );
+
+  // ---------------------------------------------------------------- the parts of the column
+  const idle = () => stage() !== "working" && stage() !== "done";
+  const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
+  const listing = () => mode === "list" && !provider() && !again;
+  const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
+  const kept = () => {
+    ver();
+    if (e.local && !proxyMeant()) return "Only threads on that machine can use it.";
+    return parts.kept?.() ?? "";
+  };
+  const runsKid = `um-int-on-${++canSeq}`;
+  const last = () => {
+    ver();
+    return parts.last?.() ?? null;
+  };
+  // A thread elsewhere sets up an entry a machine runs: the switch, on by default, for the owner to turn off.
+  const offerProxy = () => !!req.remote && e.tier !== "remote" && !again;
+
+  /** The way back to a quiet way's own choice: never to one a profile signed in again cannot take, nor a machine without it. */
+  const backTo = () => (quiet && provider() === quiet.other.id && openWays().some((w) => w.id === quiet.main.id) && !telegramLack(host()) ? quiet.main : undefined);
+  const top = () =>
+    ways && !listing() && idle() && !gone() ? (
+      linkScoped ? (
+        // Each Link account keeps its own scope: a new one picks its own, a sign-in again keeps the one it has.
+        <LinkScopes value={provider()} fixed={!!again} onPick={choose} />
+      ) : quiet ? (
+        backTo() ? <WayLine back words={quiet.main.name ?? ""} onPick={() => pickWay(quiet.main.id ?? "")} /> : null
+      ) : (
+        <WaysChoice
+          ways={again && openWays().length > 1 ? openWays() : ways}
+          label={wayLabel}
+          value={provider()}
+          fixed={again ? openWays().length < 2 : false}
+          onPick={pickWay}
+        />
+      )
+    ) : null;
+
+  /**
+   * A control went away under the focus (the switch, the kind's fields, the foot's Add): the focus, dropped on the page,
+   * goes to the primary, else the sheet, as a stage's change hands it on. A focus still in the sheet stays; never
+   * while a wait is out (`to()` keeps it off the primary then).
+   */
+  const handOn = () =>
+    requestAnimationFrame(() => {
+      if (ends.closed || stage() === "working") return;
+      const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
+      const at = document.activeElement;
+      if (!sheet || focusIn(sheet, at)) return;
+      (sheet.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)") ?? sheet).focus({ preventScroll: true });
+    });
+  // The switch gives way to a sentence (a machine's word turns to no mid-sheet): its confirm goes with it, never to come
+  // back by itself should the word turn to yes again (N4), and the focus is handed on.
+  let switchWas = false;
+  createEffect(
+    () => offerProxy() && letsIn(),
+    (shown) => {
+      const was = switchWas;
+      switchWas = shown;
+      if (shown || !was) return;
+      setAsking(false);
+      handOn();
+    },
+  );
+  // The machine is gone: on open (the sheet opened on it), or once the sheet is open (the machines came after it opened,
+  // or it was revoked). The fields and Add go, so the focus is handed on and why is said (M2), on open as well: a
+  // screen reader hears why there is no Add as it would have, had the machines come a moment later.
+  // Keyed on what is said too: gone with a live machine left (1) or none (2, `stranded()`), or no machine at all can
+  // keep it (3, `nowhere()`, whose note the body draws in gone's stead). The last live machine going, or one coming
+  // back, swaps the note and the foot under the focus: said again, and handed on (m2, #38746 N4). Back to the fields
+  // (0) nothing is said, but the foot it was on is swapped all the same: handed on.
+  // Runs on goes with the fields, and the switch's confirm with it: an open one is let go, never to come back by itself
+  // when the fields do (N4, Review 1 #40777 M1), as the switch effect above lets it go.
+  let goneWas = 0;
+  createEffect(
+    () => (nowhere() ? 3 : gone() ? (stranded() ? 2 : 1) : 0),
+    (now) => {
+      const was = goneWas;
+      goneWas = now;
+      if (now === was) return;
+      if (now) {
+        setAsking(false);
+        say(now === 3 ? nowhereSays() : goneSays());
+      }
+      handOn();
+    },
+  );
+
+  // A machine picked for a sign-in not begun goes away mid-sheet (revoked): the pick goes with it, so Runs on falls back
+  // to a machine still here, never a gone one to Move from for an integration not connected yet (N3). Once this sheet
+  // has made its rows, or while a create is on its way, the pick holds: a retry, and a take-back (`undo`), go to the
+  // machine they were made on, and a gone one there is said by `gone()`.
+  // `host()` has skipped it since the machines changed (`lostPick`), so Runs on already shows the machine it falls back to.
+  createEffect(lostPick, (lost) => {
+    if (lost) setPicked("");
+  });
+
+  const runsOn = () => (
+    <>
+      <div class="um-int-f" data-k="on" data-row="inline">
+        <span class="um-int-k" id={runsKid}>
+          {runsLabel()}
+        </span>
+        {/* A hosted server's sign-in is kept by the hub, never on the machine the connection names. */}
+        <Show when={e.tier !== "remote" && !fixedHost()} fallback={<p class="um-int-v">{e.tier === "remote" ? hubName(props.machines()) : host() ? machineName(props.machines(), host()) : ""}</p>}>
+          <Select
+            aria-labelledby={runsKid}
+            value={host()}
+            options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : `${n.name} (${n.why})`, disabled: !n.ok }))}
+            onChange={(v) => {
+              setPicked(v);
+              say(machineName(props.machines(), v));
+            }}
+          />
+        </Show>
+        <Show when={kept()}>
+          <p class="u-field-h">{kept()}</p>
+        </Show>
+      </div>
+      <Show when={offerProxy() && !gone()}>
+        <Show
+          when={letsIn()}
+          fallback={
+            <p class="um-int-say">
+              {hostShut() === "cannot"
+                ? `${cap(shutName())} cannot hold calls from other machines in a sandbox of its own, so only threads on it can use ${e.name}.`
+                : hostShut() === "offline"
+                  ? `${cap(shutName())} is offline, so Pill cannot confirm whether it can hold calls from other machines yet. Until it is back, only threads on it can use ${e.name}.`
+                  : `Pill has not heard yet whether ${shutName()} can hold calls from other machines. Until it has, only threads on it can use ${e.name}.`}
+            </p>
+          }
+        >
+          <Toggle
+            label="Other machines and sandboxes"
+            hint={`Agents on other machines and in cloud sandboxes use it through Pill. Your sign-ins stay on ${hostName()}.`}
+            checked={proxyOn()}
+            disabled={stage() === "working"}
+            onChange={(on) => (on ? setAsking(true) : setProxyOn(false))}
+          />
+          <Confirm
+            open={asking()}
+            title="Let other machines use it?"
+            lead={`Agents on other machines and in cloud sandboxes can use ${e.name} through Pill once it is connected. Your sign-ins stay on ${hostName()}.`}
+            ok="Allow"
+            onOk={() => {
+              setProxyOn(true);
+              setAsking(false);
+              say("Other machines and sandboxes, on");
+            }}
+            onCancel={() => setAsking(false)}
+          />
+        </Show>
+      </Show>
+    </>
+  );
+
+  // ---------------------------------------------------------------- the last step
+  function Named(): JSX.Element {
+    const m = made()!;
+    const how = madeSays(m, e.name);
+    const others = () => profiles().filter((p) => p.id !== m.profile);
+    // The name the kind calls it by ("Chrome", the browser that answered) over the one it was made with at the start.
+    const start = m.given ?? (m.called ? profileNameFor({ called: m.called, taken: others().map((p) => p.name) }) : madeName || profileNameFor({ taken: others().map((p) => p.name) }));
+    const [name, setName] = createSignal(start, { ownedWrite: true });
+    const [miss, setMiss] = createSignal("", { ownedWrite: true });
+    const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+    const project = () => (req.project ? str(props.model?.projects().find((p) => p.id === req.project)?.name) : "");
+    const who = () => {
+      if (project()) return `${project()} can use it.`;
+      if (m.reach && !proxyMeant()) return m.reach;
+      return "Your own threads can use it. Projects cannot until you give them access.";
+    };
+    const save = async (access: boolean) => {
+      if (busy()) return;
+      const said = m.given ?? name().trim();
+      const no = m.given ? "" : nameMiss(said, others().map((p) => p.name));
+      if (no) {
+        setMiss(no);
+        input?.focus();
+        return;
+      }
+      // Only the name changes: the profile's address part stays the one its secrets and sign-in were kept under on its
+      // machine, which keys them by it (P1-3).
+      if (m.profile && said !== madeName) {
+        setBusy(true);
+        const a = await profileUpdate({ profile: m.profile, name: said });
+        setBusy(false);
+        if (!a.ok) {
+          setMiss(words(a.reason, "That name could not be saved. Try again."));
+          return;
+        }
+      }
+      done({ connection: m.connection, profile: m.profile, account: m.account, name: said });
+      const own = profiles().find((p) => p.id === m.profile);
+      if (access) openIntegrations(e.id, own?.slug || m.profile || slug(said));
+    };
+    let input: HTMLInputElement | HTMLTextAreaElement | undefined;
+    namedSave = save;
+    return (
+      <>
+        {/* No account named: a state, not a sentence, its tick where the wait's spinner was. */}
+        <Show
+          when={how.who}
+          fallback={
+            <p class="um-int-wait">
+              <Ic i="i-check" class="u-ic s" />
+              <span>{how.lead}</span>
+            </p>
+          }
+        >
+          <p class="um-int-say">
+            {how.lead}
+            <strong>{how.who}</strong>.
+          </p>
+        </Show>
+        <Show when={!m.given}>
+          <Field
+            label="Profile name"
+            value={name()}
+            error={miss() || undefined}
+            ref={(el) => {
+              input = el;
+              el.setAttribute("maxlength", "40");
+              el.addEventListener("keydown", (ev) => {
+                const k = ev as KeyboardEvent;
+                if (k.key === "Enter" && !k.isComposing) {
+                  k.preventDefault();
+                  void save(false);
+                }
+              });
+              // On a phone the keyboard would cover "Done": the name waits for a tap.
+              if (!phone())
+                requestAnimationFrame(() => {
+                  el.focus({ preventScroll: true });
+                  (el as HTMLInputElement).select?.();
+                });
+            }}
+            onInput={(v) => {
+              setName(v);
+              setMiss("");
+            }}
+          />
+        </Show>
+        <p class="um-int-say">{who()}</p>
+      </>
+    );
+  }
+  let namedSave: ((access: boolean) => Promise<void>) | null = null;
+
+  // ---------------------------------------------------------------- the foot
+  const btn = (a: Act | null | undefined, pri: boolean) =>
+    a ? (
+      <Btn
+        kind={pri ? "pri" : ""}
+        icon={a.icon}
+        disabled={!!a.disabled}
+        aria-busy={a.busy ? "true" : undefined}
+        aria-disabled={a.busy ? "true" : undefined}
+        onClick={() => {
+          if (a.busy) return;
+          a.on();
+        }}
+      >
+        {a.label}
+      </Btn>
+    ) : null;
+  /**
+   * Whether there is a machine to sign in on, as one word. The machines' list is made anew at each beat of their health:
+   * read straight off it, the foot was drawn again every few seconds, and a press that straddled one was lost.
+   */
+  const standing = createMemo(() => (nowhere() || stranded() ? "nowhere" : gone() ? "gone" : ""));
+  const foot = () => {
+    ver();
+    if (wayGone) {
+      return (
+        <Btn kind="pri" onClick={close}>
+          Close
+        </Btn>
+      );
+    }
+    if (standing() === "nowhere") {
+      return (
+        <>
+          <Btn onClick={close}>Close</Btn>
+          <Btn
+            onClick={() => {
+              close();
+              go(settingsAt("places"));
+            }}
+          >
+            Add a machine
+          </Btn>
+        </>
+      );
+    }
+    if (standing() === "gone") {
+      // Another page offers the way on: open it. On its own page already, Move is in Runs on below the sheet: show it,
+      // never moving the address; else there is nothing to open (M1).
+      if (!goneHere()) {
+        return (
+          <>
+            <Btn onClick={close}>Cancel</Btn>
+            <Btn kind="pri" onClick={() => goTo(goneTo().id)}>
+              {`Open ${goneTo().name}`}
+            </Btn>
+          </>
+        );
+      }
+      if (goneCase() !== "move") {
+        return (
+          <Btn kind="pri" onClick={close}>
+            Close
+          </Btn>
+        );
+      }
+      return (
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="pri" onClick={showRunsOn}>
+            Show machine
+          </Btn>
+        </>
+      );
+    }
+    if (listing()) return <Btn onClick={close}>Cancel</Btn>;
+    // The owner's off did not save: the connection is made, the write is tried again from where it stopped.
+    const retry = proxyRetry();
+    if (retry && stage() === "failed") {
+      return (
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn
+            kind="pri"
+            onClick={() => {
+              to("working");
+              void finish(retry);
+            }}
+          >
+            Try again
+          </Btn>
+        </>
+      );
+    }
+    if (stage() === "done") {
+      return (
+        <>
+          <Btn onClick={() => void namedSave?.(true)}>Set access</Btn>
+          <Btn kind="pri" onClick={() => void namedSave?.(false)}>
+            Done
+          </Btn>
+        </>
+      );
+    }
+    return (
+      <>
+        {parts.status?.() ?? null}
+        {parts.replacesCancel?.() ? null : <Btn onClick={close}>Cancel</Btn>}
+        {btn(parts.alt?.(), false)}
+        {btn(parts.act?.(), true)}
+      </>
+    );
+  };
+
+  // The kind is drawn again from the start for each way: a secret typed for one is never carried to another.
+  const wayKey = () => (listing() ? [] : [`${provider()}|${kind()}`]);
+  // Once drawn, the fields stay drawn, hidden under nowhere's note: the last machine dropping for a moment never loses
+  // what was typed (Review 1 #40777 Note A). A sheet opened with nowhere to keep it draws none until a machine comes.
+  let fieldsDrawn = false;
+  const fieldsHeld = () => fieldsDrawn || (!nowhere() && (fieldsDrawn = true));
+
+  return (
+    <SheetShell
+      open={props.open()}
+      title={
+        <span class="um-int-sheet-t">
+          <IntegrationIcon id={e.id} size={26} />
+          <span>{title()}</span>
+        </span>
+      }
+      onClose={close}
+      foot={foot()}
+    >
+      <div class="um-int-setup">
+        <Show when={top()}>
+          <div class="um-int-setup-top">{top()}</div>
+        </Show>
+        <div class="um-int-setup-main">
+          <Show when={nowhere()}>
+            <Note fault>{nowhereSays()}</Note>
+          </Show>
+          <Show when={fieldsHeld()}>
+            <div class="um-int-setup-held" hidden={nowhere()} inert={nowhere() ? true : undefined}>
+              <Show when={listing() && !gone()}>
+                <WaysList ways={ways ?? []} label={wayLabel} onPick={pickWay} />
+              </Show>
+              <Show when={fault() && !gone()}>
+                <FaultNote text={fault()} details={faultDetails()} />
+              </Show>
+              <Show when={stage() === "done" && made()}>
+                <Named />
+              </Show>
+              <Show when={gone()}>
+                <Note fault>{goneSays()}</Note>
+              </Show>
+              <Show when={wayGone && !gone()}>
+                <Note>{wayGone}</Note>
+              </Show>
+              <Show when={stage() !== "done" && !gone() && !wayGone}>
+                <For each={wayKey()}>{(key) => <KindBody x={makeSetup(key.split("|")[0] ?? "")} />}</For>
+              </Show>
+            </div>
+          </Show>
+        </div>
+        <Show when={!nowhere() && !listing() && idle() && !gone() && !wayGone && host()}>
+          <div class="um-int-setup-on">{runsOn()}</div>
+        </Show>
+        <Show when={!nowhere() && !listing() && idle() && !gone() && !wayGone && last()}>
+          <div class="um-int-setup-last">{last()}</div>
+        </Show>
+        <Live text={said()} />
+      </div>
+    </SheetShell>
+  );
+}
+
+let canSeq = 0;
+const lowLevelOf = (l: Level | undefined): string => levelWord(l).toLowerCase() || "it";

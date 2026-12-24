@@ -1,0 +1,685 @@
+<main class="u-page lr" id="lr" data-layout="full">
+<header class="lr-top">
+<div class="lr-kpis" id="lr-kpis" role="group" aria-label="Filter by summary"></div>
+<div class="lr-src"><span id="lr-flow"></span><button type="button" class="u-btn quiet" id="lr-csv">Export CSV</button></div>
+</header>
+<div class="lr-split" id="lr-split">
+<section class="u-split-list lr-list" aria-label="Screening queue"><div class="lr-tool"><div id="lr-filter"></div></div><ul class="lr-rows" id="lr-rows" role="listbox" aria-label="Records"></ul></section>
+<aside class="u-split-detail u-insp lr-insp" id="lr-insp" aria-label="Selected record"></aside>
+</div>
+</main>
+<style>
+/* Literature Review: screening and extraction in one queue. Direction A: warm monochrome, words not dots, tone steps not boxes, pills for every control. */
+/* Frame: the counts are the filter, on one hairline; the register and its inspector fill the rest. Two edges only:
+   surfaces start at the gutter, words 14px in from it. */
+.u-page.lr { gap: 0; padding-bottom: 0; }
+.lr-top { display: flex; align-items: center; gap: 0 24px; padding: 0 14px; border-bottom: 1px solid var(--u-rule); }
+.lr-kpis { display: flex; flex: none; gap: 0 28px; margin-bottom: -1px; }
+.lr-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; padding: 7px 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.lr-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.lr-kpi:hover, .lr-kpi[aria-pressed="true"] { color: var(--u-text); }
+.lr-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); }
+.lr-kpi:focus-visible { background: var(--u-step); }
+.lr-src { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 0; min-width: 0; margin-inline-end: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.lr-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-src > .u-btn { flex: none; color: var(--u-text-2); }
+.lr-src > .u-btn:hover { color: var(--u-text); }
+.lr-mark { display: inline-flex; align-items: center; height: 20px; margin-inline-end: 8px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text); font: 500 11.5px/1 var(--u-sans); vertical-align: middle; }
+.lr-mark:last-child { margin-inline: 8px 0; }
+.lr-gap { display: none; }
+
+.lr-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; padding-bottom: 24px; }
+.lr-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.lr-tool .u-filterbar { display: flex; flex-wrap: nowrap; gap: 8px; }
+.lr-tool .u-filterbar-tabs, .lr-tool .u-filterbar-count { display: none; }
+.lr-tool .u-filterbar-q { flex: 1 1 0; max-width: none; }
+.lr-tool .u-btn { flex: none; }
+/* Search: one soft field, a tone step on the ground, never an outline. */
+.lr-tool .u-input { min-height: max(36px, var(--u-tap)); padding: 0 44px 0 38px; border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.lr-tool .u-input:hover, .lr-tool .u-input:focus-visible { background: var(--u-step); }
+.lr-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.lr-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 12px; border: 0; background: none; }
+.lr-tool .u-btn.quiet { min-height: max(36px, var(--u-tap)); color: var(--u-text-2); }
+.lr-tool .u-btn.quiet:hover { color: var(--u-text); }
+.lr-none { padding: 24px 14px; color: var(--u-text-2); }
+.lr-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+
+/* Inspector: open and unboxed, its one tone field kept for a decision that waits. */
+.lr-insp { padding: 0 14px 32px 24px; }
+.lr-ih { position: sticky; top: 0; z-index: 2; gap: 0; padding: 10px 0 18px; background: var(--u-ground); }
+.lr-ihl { flex-wrap: nowrap; justify-content: space-between; font-family: var(--u-sans); }
+.lr-ihl > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-more { flex: none; width: max(32px, var(--u-tap)); padding: 0; margin-inline-end: -8px; }
+.lr-it { font-size: 18px; line-height: 1.3; letter-spacing: -0.01em; text-wrap: pretty; }
+.lr-by { margin-top: 8px; font-weight: 400; line-height: 20px; }
+.lr-by + .lr-by { margin-top: 0; }
+.lr-by-2 { color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.lr-acts { margin-top: 14px; }
+.lr-lab { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.lr-field { display: flex; flex-direction: column; margin: 0 -14px 20px; padding: 14px 14px 0; border-radius: 12px; background: var(--u-panel); }
+.lr-field:not([data-acts]) { padding-bottom: 16px; }
+.u-page .lr-field + .u-insp-sec { padding-top: 4px; border-top: 0; }
+.lr-field-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 14px; color: var(--u-text); font-weight: 600; }
+.lr-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lr-pair > div { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 14px; }
+.lr-pair > div + div { padding-inline: 14px 0; border-inline-start: 1px solid var(--u-rule); }
+.lr-pair-w { color: var(--u-text); font: 500 20px/28px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.lr-pair-s { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.lr-say { font-weight: 400; line-height: 20px; }
+/* What can be done about it sits under a hairline, each answer below the side it keeps. */
+.lr-field-a { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; padding: 4px 0; border-top: 1px solid var(--u-rule); }
+.lr-field-a > .u-btn { justify-self: start; margin-inline-start: -15px; }
+.lr-field-a > .u-btn + .u-btn { margin-inline-start: 0; }
+
+/* Stacked (a tablet, a narrow window, a phone): the list alone; a row opens on its own screen, a bar on top and its
+   actions at the foot, its words in one column. */
+.lr-pbar, .lr-pfoot { display: none; }
+.lr[data-narrow] .lr-src > .u-btn { display: none; }
+.u-page.lr[data-narrow][data-detail] { padding-top: 0; padding-bottom: calc(var(--u-gutter) + var(--u-safe-b)); }
+.lr[data-narrow][data-detail] .lr-top { display: none; }
+.lr[data-narrow] .lr-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.lr[data-narrow] .lr-list { padding-inline-end: 0; }
+.lr[data-narrow] .lr-insp { padding: 0; }
+.lr[data-narrow] .lr-insp > :not(.lr-pbar):not(.lr-pfoot) { width: 100%; max-width: 640px; margin-inline: auto; }
+.lr[data-narrow] .lr-ih { position: static; padding: 16px 0 20px; }
+.lr[data-narrow] .lr-ih .u-insp-meta, .lr[data-narrow] .lr-ih .u-insp-acts { display: none; }
+.lr[data-narrow] .lr-it { font-size: 20px; }
+.lr[data-narrow] .lr-by-2 { font-size: 13px; }
+.lr[data-narrow] .lr-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.lr[data-narrow] .lr-pbar > .lr-pid { font: 600 13px/1 var(--u-sans); font-variant-numeric: tabular-nums; }
+.lr[data-narrow] .lr-pbar > :first-child { justify-self: start; }
+.lr[data-narrow] .lr-pbar > :last-child { justify-self: end; margin: 0; }
+.lr[data-narrow] .lr-pfoot { display: flex; flex-wrap: nowrap; justify-content: center; }
+/* A short record still fills its screen, so its actions stand at the foot, never partway up. */
+html:has(.lr[data-detail]) { height: 100%; }
+html:has(.lr[data-detail]) > body { display: flex; flex-direction: column; min-height: 100%; }
+.lr[data-narrow][data-detail], .lr[data-narrow][data-detail] > .lr-split { flex: 1 0 auto; }
+.lr[data-narrow] .lr-pfoot { margin-top: auto; }
+.lr[data-narrow] .lr-pfoot > .u-btn { flex: 0 0 auto; }
+.lr[data-narrow] .lr-pfoot > .u-btn.pri { flex: 0 1 320px; }
+/* Small: the counts become a two-by-two of soft tiles, the sort its one word. */
+@container u-page (max-width: 600px) {
+  .lr .lr-top { display: block; padding: 0 0 8px; }
+  .lr .lr-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0; }
+  .lr .lr-kpi { align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+  .lr .lr-kpi > .u-num { font-size: 18px; line-height: 24px; }
+  .lr .lr-kpi[aria-pressed="true"] { background: var(--u-step); }
+  .lr .lr-src { justify-content: flex-start; margin: 10px 0 0; }
+  .lr .lr-sort-n { display: none; }
+  .lr .lr-chev { display: inline; }
+  .lr[data-narrow] .lr-pfoot > .u-btn.pri { flex: 1 1 auto; }
+}
+
+/* Literature Review: a reference list as it is printed. The reference hangs in its own column, the title leads, authors
+   and journal follow, and the right column reads what the record says so far: two calls, an effect, a reason. */
+.lr-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.lr-gh { display: flex; align-items: baseline; gap: 8px; padding: 22px 14px 6px; color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.lr-gh:first-child { padding-top: 10px; }
+.lr-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.lr-row { display: grid; grid-template: "ref title read" auto "ref meta read" auto / 40px minmax(0, 1fr) auto; column-gap: 12px; padding: 9px 14px; border-radius: 12px; cursor: pointer; }
+.lr-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.lr-row[aria-selected="true"] { background: var(--u-panel); }
+.lr-row:focus-visible { background: var(--u-step); }
+.lr-ref { grid-area: ref; color: var(--u-text-2); font: 400 12px/19px var(--u-mono); }
+.lr-rt { grid-area: title; color: var(--u-text); font: 600 13.5px/19px var(--u-sans); overflow-wrap: break-word; text-wrap: pretty; }
+.lr-row[data-stage="excluded"] .lr-rt { color: var(--u-text-2); font-weight: 500; }
+.lr-rs { grid-area: meta; min-width: 0; margin-top: 2px; color: var(--u-text-2); font: 400 12px/17px var(--u-sans); font-variant-numeric: tabular-nums; }
+.lr-rs > b { color: var(--u-text); font-weight: 500; }
+.lr-read { grid-area: read; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 96px; color: var(--u-text-2); font: 400 12px/17px var(--u-sans); text-align: end; white-space: nowrap; }
+.lr-read-a { font: 500 12.5px/19px var(--u-sans); }
+.lr-read[data-kind="calls"] > .lr-read-a, .lr-read[data-kind="effect"] > .lr-read-a { color: var(--u-text); }
+.lr-read[data-kind="effect"] > .lr-read-a { font-family: var(--u-mono); word-spacing: -0.3em; font-variant-numeric: tabular-nums; }
+.lr-read[data-kind="effect"] > .lr-read-b { font: 400 11.5px/17px var(--u-mono); word-spacing: -0.3em; font-variant-numeric: tabular-nums; }
+
+/* What was measured: the effect, its interval and its sample under it, then every record that measured the same thing. */
+.lr-ef { color: var(--u-text); font: 500 26px/32px var(--u-mono); letter-spacing: -0.03em; word-spacing: -0.3em; font-variant-numeric: tabular-nums; }
+.lr-ef > b { font-weight: 500; }
+.lr-ef > span { margin-inline-start: 5px; color: var(--u-text-2); font-size: 17px; font-weight: 400; letter-spacing: -0.02em; }
+.lr-ex { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: -6px 0 0; }
+.lr-ex > div { display: flex; align-items: baseline; gap: 8px; }
+.lr-ex dt { color: var(--u-text-2); font: 400 12px/18px var(--u-sans); }
+.lr-ex dd { margin: 0; font: 500 12.5px/18px var(--u-mono); word-spacing: -0.3em; font-variant-numeric: tabular-nums; }
+.lr-cmp-h { margin-top: 8px; }
+.lr-cmp { display: flex; flex-direction: column; margin: -6px -14px 0; }
+.lr-cmp-r { display: grid; grid-template-columns: 40px minmax(0, 1fr) 56px; align-items: center; column-gap: 12px; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: start; cursor: pointer; }
+.lr-cmp-r:hover, .lr-cmp-r:focus-visible { background: var(--u-panel); color: var(--u-text); }
+.lr-cmp-r[data-on] { color: var(--u-text); font-weight: 600; }
+.lr-cmp-r > :last-child { text-align: end; white-space: nowrap; }
+.lr-ci { position: relative; height: 16px; }
+.lr-ci > i { position: absolute; top: 7px; height: 2px; background: var(--u-text-2); }
+.lr-ci > b { position: absolute; top: 4px; width: 8px; height: 8px; margin-inline-start: -4px; background: var(--u-text-2); }
+.lr-cmp-r[data-on] .lr-ci > * { background: var(--u-text); }
+
+/* The passage, set to be read: the page's own words, the number that was taken from them in weight. */
+.lr-quote { margin: 0; color: var(--u-text); font: 400 15px/1.6 var(--u-sans); text-indent: -0.42em; text-wrap: pretty; overflow-wrap: anywhere; }
+.lr-quote > b { font-weight: 600; }
+.lr-quote-at { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.lr-doi { font-family: var(--u-mono); font-size: 11.5px; }
+
+.lr[data-narrow] .lr-quote { font-size: 17px; }
+@container u-page (max-width: 600px) {
+  .lr .lr-row { grid-template: "title title chev" auto "ref meta chev" auto "read read chev" auto / auto minmax(0, 1fr) auto; column-gap: 8px; padding: 12px 14px; }
+  .lr .lr-rt { font-size: 15px; line-height: 21px; }
+  .lr .lr-ref { margin-top: 4px; line-height: 18px; }
+  .lr .lr-rs { margin-top: 4px; font-size: 13px; line-height: 18px; }
+  .lr .lr-read { flex-direction: row; align-items: baseline; gap: 10px; margin-top: 4px; font-size: 13px; }
+  .lr .lr-read > .lr-read-a { font-size: 13px; }
+  .lr .lr-chev { grid-area: chev; align-self: center; padding-inline-start: 4px; }
+}
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"links":{"discussion":"Heat pump evidence review","outcome":"Heat pump retrofit evidence synthesis"},"meta":{"review":"Heat pump retrofits and household electricity use","protocol":"v3","search":"OpenAlex, 2 Dec","as_of":"Dec 21","reasons":["Wrong population","No comparator","Co-intervention","Modelled only","Wrong outcome","Conference abstract"]},"records":{"items":[{"id":"lr-01","rev":"1","cells":{"ref":"R-01","title":"Air-source heat pump retrofits and metered household electricity: a matched panel","authors":"Lindqvist, Aho and Berg","year":2024,"venue":"Energy and Buildings","ident":"10.5555/eb.2024.0412","stage":"included","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Annual electricity use","effect":"-18.4","unit":"%","ci":"-22.1 to -14.7","n":412,"locator":"Table 3, p. 9","quote":"Relative to matched controls, treated households used 18.4% less electricity in the first full heating year (95% CI -22.1 to -14.7).","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 09:40\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 9 15:02\", \"title\": \"Extracted\", \"detail\": \"Annual electricity use\"}]"}},{"id":"lr-02","rev":"1","cells":{"ref":"R-02","title":"Retrofit subsidies and winter peak demand in terraced housing","authors":"Haddad and Moreau","year":2023,"venue":"Energy Policy","ident":"10.5555/ep.2023.1187","stage":"included","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Winter peak demand","effect":"-0.41","unit":"kW","ci":"-0.58 to -0.24","n":1290,"locator":"Table 2, p. 7","quote":"Peak half-hourly demand fell by 0.41 kW per household (95% CI -0.58 to -0.24) in the treated group.","source_rev":"v2","stale":true,"stale_note":"Erratum 12 Dec corrects Table 2","protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 09:52\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 8 11:20\", \"title\": \"Extracted\", \"detail\": \"Winter peak demand from v1\"}, {\"at\": \"Dec 12 08:05\", \"title\": \"Source revised\", \"detail\": \"Erratum replaces Table 2\"}]"}},{"id":"lr-03","rev":"1","cells":{"ref":"R-03","title":"Smart thermostat rollout alongside heat pump installation in social housing","authors":"Osei, Tanaka and Reyes","year":2025,"venue":"Applied Energy","ident":"10.5555/ae.2025.0033","stage":"screen","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"exclude","rev_stage":"screen","reason":"Co-intervention","locator":"Abstract, p. 1","quote":"All 286 dwellings received a heat pump and a smart thermostat in the same visit.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 5 14:10\", \"title\": \"M. Okafor included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 6 10:31\", \"title\": \"S. Brandt excluded\", \"detail\": \"Co-intervention\"}]"}},{"id":"lr-04","rev":"1","cells":{"ref":"R-04","title":"Ground-source systems in commercial offices: a five-year audit","authors":"Varga and Lund","year":2022,"venue":"Building Research","ident":"10.5555/br.2022.0921","stage":"excluded","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"exclude","rev_b":"exclude","rev_stage":"screen","reason":"Wrong population","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 10:02\", \"title\": \"Both reviewers excluded\", \"detail\": \"Wrong population\"}]"}},{"id":"lr-06","rev":"1","cells":{"ref":"R-06","title":"Heat pump adoption and bill changes: early evidence from smart meters","authors":"Kowalski and Dlamini","year":2025,"venue":"Preprint","ident":"10.5555/pp.2025.1452","stage":"extract","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Annual electricity use","effect":"2310","unit":"kWh/yr","ci":"1980 to 2640","n":164,"locator":"Figure 4, p. 12","quote":"Mean consumption rose by 2,310 kWh per year after installation, before accounting for displaced gas.","source_rev":"v2","stale":true,"stale_note":"Preprint v2 replaces v1 sample","protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 11:15\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 10 16:40\", \"title\": \"Extracted\", \"detail\": \"From v1, 152 households\"}, {\"at\": \"Dec 15 09:12\", \"title\": \"Source revised\", \"detail\": \"v2 adds 12 households\"}]"}},{"id":"lr-07","rev":"1","cells":{"ref":"R-07","title":"Electrification of space heating in detached homes: a regional difference-in-differences","authors":"Brennan, Ito and Salo","year":2024,"venue":"Energy Economics","ident":"10.5555/ee.2024.0287","stage":"included","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Annual electricity use","effect":"1840","unit":"kWh/yr","ci":"1510 to 2170","n":2104,"locator":"Table 4, p. 14","quote":"Annual electricity use increased by 1,840 kWh (95% CI 1,510 to 2,170) relative to the comparison region.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 12:01\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 11 10:22\", \"title\": \"Extracted\", \"detail\": \"Annual electricity use\"}]"}},{"id":"lr-08","rev":"1","cells":{"ref":"R-08","title":"Heat pump retrofits and occupant comfort in rural households","authors":"Nakamura and Ferreira","year":2024,"venue":"Energy Research and Social Science","ident":"10.5555/erss.2024.0566","stage":"full_text","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"exclude","rev_stage":"full_text","reason":"No comparator","locator":"Methods 2.3, p. 4","quote":"Households were matched to 212 non-retrofit dwellings on floor area and occupancy.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 5 09:20\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 13 14:55\", \"title\": \"M. Okafor included\", \"detail\": \"Full text\"}, {\"at\": \"Dec 14 08:47\", \"title\": \"S. Brandt excluded\", \"detail\": \"No comparator\"}]"}},{"id":"lr-09","rev":"1","cells":{"ref":"R-09","title":"Modelled grid impacts of mass heat pump deployment to 2040","authors":"Ibrahim and Clarke","year":2023,"venue":"Energy","ident":"10.5555/en.2023.1340","stage":"excluded","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"exclude","rev_b":"exclude","rev_stage":"screen","reason":"Modelled only","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 10:40\", \"title\": \"Both reviewers excluded\", \"detail\": \"Modelled only\"}]"}},{"id":"lr-10","rev":"1","cells":{"ref":"R-10","title":"Hybrid heat pumps and gas boiler run time: a randomised field trial","authors":"Petrov, Alves and Kim","year":2025,"venue":"Nature Energy","ident":"10.5555/ne.2025.0078","stage":"extract","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Annual electricity use","effect":"-9.6","unit":"%","locator":"Table 2, p. 6","quote":"Electricity use in the hybrid arm was 9.6% lower than in the full-electric arm over twelve months.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 13:30\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 16 11:05\", \"title\": \"Extraction started\", \"detail\": \"Interval not yet found\"}]"}},{"id":"lr-11","rev":"1","cells":{"ref":"R-11","title":"Distributional effects of heat pump grants on energy burden","authors":"Achebe and Novak","year":2024,"venue":"Joule","ident":"10.5555/jl.2024.0215","stage":"included","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Annual electricity use","effect":"-12.9","unit":"%","ci":"-17.3 to -8.5","n":876,"locator":"Table 5, p. 11","quote":"Grant recipients reduced electricity use by 12.9% (95% CI -17.3 to -8.5) relative to waitlisted applicants.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 14:02\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 12 15:30\", \"title\": \"Extracted\", \"detail\": \"Annual electricity use\"}]"}},{"id":"lr-13","rev":"1","cells":{"ref":"R-13","title":"Seasonal performance of retrofitted heat pumps in cold climates","authors":"Halvorsen and Mbeki","year":2024,"venue":"Renewable Energy","ident":"10.5555/re.2024.0640","stage":"extract","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","outcome":"Seasonal performance factor","effect":"2.7","unit":"SPF","ci":"2.5 to 2.9","n":98,"locator":"Table 1, p. 5","quote":"The median seasonal performance factor across monitored systems was 2.7 (interquartile range 2.5 to 2.9).","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 15:20\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 17 09:44\", \"title\": \"Extraction started\", \"detail\": \"Outcome outside protocol list\"}]"}},{"id":"lr-14","rev":"1","cells":{"ref":"R-14","title":"Community energy schemes and heating electrification: a qualitative study","authors":"Delgado and Fischer","year":2025,"venue":"Energy Policy","ident":"10.5555/ep.2025.0412","stage":"screen","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"maybe","rev_b":"exclude","rev_stage":"screen","reason":"Wrong outcome","locator":"Abstract, p. 1","quote":"Interviews with 34 households explored motivations for joining a community heating scheme.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 6 11:12\", \"title\": \"M. Okafor marked maybe\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 6 15:40\", \"title\": \"S. Brandt excluded\", \"detail\": \"Wrong outcome\"}]"}},{"id":"lr-15","rev":"1","cells":{"ref":"R-15","title":"Heat pump retrofits in multi-unit buildings: metered results from 41 blocks","authors":"Rossi and Okonkwo","year":2024,"venue":"Applied Energy","ident":"10.5555/ae.2024.1902","stage":"full_text","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_b":"include","rev_stage":"screen","locator":"Methods 2.1, p. 3","quote":"Electricity was metered at block level for 41 buildings before and after retrofit.","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 5 10:30\", \"title\": \"Both reviewers included\", \"detail\": \"Title and abstract\"}, {\"at\": \"Dec 18 13:20\", \"title\": \"Full text retrieved\", \"detail\": \"Awaiting both reviewers\"}]"}},{"id":"lr-16","rev":"1","cells":{"ref":"R-16","title":"Conference abstract: early heat pump results from a pilot","authors":"Yilmaz","year":2023,"venue":"Abstract only","ident":"10.5555/ca.2023.0091","stage":"excluded","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"exclude","rev_b":"exclude","rev_stage":"screen","reason":"Conference abstract","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 10:55\", \"title\": \"Both reviewers excluded\", \"detail\": \"Conference abstract\"}]"}},{"id":"lr-18","rev":"1","cells":{"ref":"R-18","title":"Indoor air quality after heating system replacement","authors":"Sato and Mendes","year":2022,"venue":"Indoor Air","ident":"10.5555/ia.2022.0730","stage":"excluded","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"exclude","rev_b":"exclude","rev_stage":"screen","reason":"Wrong outcome","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 4 11:30\", \"title\": \"Both reviewers excluded\", \"detail\": \"Wrong outcome\"}]"}},{"id":"lr-19","rev":"1","cells":{"ref":"R-19","title":"Heat pump tariffs and evening load shifting: a cluster trial","authors":"Mwangi and Laurent","year":2025,"venue":"Energy Economics","ident":"10.5555/ee.2025.0118","stage":"screen","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","rev_a":"include","rev_stage":"screen","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 19 16:02\", \"title\": \"M. Okafor included\", \"detail\": \"Title and abstract\"}]"}},{"id":"lr-05","rev":"1","cells":{"ref":"R-05","title":"Ground-source systems in commercial offices (conference version)","authors":"Varga and Lund","year":2021,"venue":"Conference paper","ident":"10.5555/cp.2021.0310","stage":"duplicate","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","dup_of":"R-04","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 3 09:10\", \"title\": \"Linked as duplicate\", \"detail\": \"Same study as R-04\"}]"}},{"id":"lr-12","rev":"1","cells":{"ref":"R-12","title":"Distributional effects of heat pump grants (working paper)","authors":"Achebe and Novak","year":2023,"venue":"Working paper","ident":"10.5555/wp.2023.0884","stage":"duplicate","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","dup_of":"R-11","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 3 09:14\", \"title\": \"Linked as duplicate\", \"detail\": \"Earlier version of R-11\"}]"}},{"id":"lr-17","rev":"1","cells":{"ref":"R-17","title":"Retrofit subsidies and winter peak demand (preprint)","authors":"Haddad and Moreau","year":2022,"venue":"Preprint","ident":"10.5555/pp.2022.0563","stage":"duplicate","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","dup_of":"R-02","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 3 09:18\", \"title\": \"Linked as duplicate\", \"detail\": \"Preprint of R-02\"}]"}},{"id":"lr-20","rev":"1","cells":{"ref":"R-20","title":"Grid impacts of heat pump deployment (technical report)","authors":"Ibrahim and Clarke","year":2022,"venue":"Technical report","ident":"10.5555/tr.2022.0417","stage":"duplicate","reviewer_a":"M. Okafor","reviewer_b":"S. Brandt","dup_of":"R-09","source_rev":"v1","stale":false,"protocol":"v3","history":"[{\"at\": \"Dec 2 10:12\", \"title\": \"Imported\", \"detail\": \"OpenAlex search, 2 Dec\"}, {\"at\": \"Dec 3 09:21\", \"title\": \"Linked as duplicate\", \"detail\": \"Report version of R-09\"}]"}}]},"tasks":{"items":[{"id":"t-1","rev":"1","title":"R-02 Recheck Table 2 after erratum","state":"open"},{"id":"t-2","rev":"1","title":"R-06 Re-extract from preprint v2","state":"in_progress"},{"id":"t-3","rev":"1","title":"R-08 Adjudicate comparator","state":"open"},{"id":"t-4","rev":"1","title":"R-10 Find the interval for Table 2","state":"blocked"},{"id":"t-5","rev":"1","title":"R-15 Full-text decisions","state":"open"}]}}/*sample:end*/;
+/* ---- shared: briefs held to the bridge's caps, fresh write keys, real times, bounded history, paged slots, links ---- */
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+var nowIso = function () { return new Date().toISOString(); };
+/* A recorded instant as people read it; anything that is not an ISO instant is shown as written. */
+var when = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+var day = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate(); };
+var clip = function (s, n) { s = String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1).replace(/\s+$/, "") + "\u2026" : s; };
+var clipBlock = function (s, n) { s = String(s === null || s === undefined ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* The bridge refuses an over-cap or empty field rather than cutting it: every field is cut here, empty facts dropped.
+   All a brief says is in what the member reads before it is sent: no hidden context. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  out.facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction) out.instruction = clipBlock(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var openDiscussion = function (b) { try { Promise.resolve(pill.discuss(briefOf(b))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {} };
+/* One key per write intent; an identical retry passes the same key again, a new edit never does. */
+var freshKey = function () {
+  var s = "";
+  try { var u = new Uint32Array(4); crypto.getRandomValues(u); for (var i = 0; i < u.length; i++) s += u[i].toString(36); } catch (e) { s = Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+  return "w-" + s;
+};
+/* A row's history lives in its own `history` cell: newest last, at most HIST_MOST events and under a cell's 4 KiB. */
+var HIST_MOST = 40;
+var histOf = function (r) { try { var h = JSON.parse(r.history || "[]"); return Array.isArray(h) ? h : []; } catch (e) { return []; } };
+var withEvent = function (r, events) {
+  var h = histOf(r).concat(events).slice(-HIST_MOST);
+  var text = JSON.stringify(h);
+  while (h.length > 1 && text.length > 3800) { h = h.slice(1); text = JSON.stringify(h); }
+  return text;
+};
+var timeline = function (r) { return histOf(r).map(function (h, i) { return { id: r.id + "-h" + i, at: when(h.at), title: String(h.title || ""), detail: String(h.detail || "") }; }); };
+/* Rows from a storage.table@1 slot: each row's fields are its cells. */
+var fromTable = function (items) { return (items || []).filter(function (it) { return it && it.id; }).map(function (it) { var c = it.cells || {}; var r = {}; Object.keys(c).forEach(function (k) { r[k] = c[k]; }); r.id = String(it.id); r.rev = it.rev === undefined || it.rev === null ? null : String(it.rev); return r; }); };
+/* Every page of a slot, 100 at a time, at most PAGES_MOST pages; `partial` when it stopped short. */
+var PAGES_MOST = 20;
+var listAll = function (slot) {
+  var got = [], pages = 0;
+  var one = function (cursor) {
+    var input = cursor ? { limit: 100, cursor: cursor } : { limit: 100 };
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "list", input)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (!res || !res.ok) return pages ? { ok: true, items: got, partial: true } : { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      got = got.concat(items); pages++;
+      var next = res.data && res.data.next;
+      if (next && pages < PAGES_MOST) return one(next);
+      return { ok: true, items: got, partial: !!next };
+    });
+  };
+  return one(null);
+};
+/* A write: the row's id in the input, a fresh key, the row's revision. Says how it went, never more. */
+var writeRow = function (slot, r, cells, label, done) {
+  /* On the sample nothing is sent or stored: the edit lives in this preview alone. */
+  if (!state.live) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); done(); return; }
+  var key = freshKey();
+  var send = function () {
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "patch", { id: r.id, cells: cells }, { key: key, expectedRev: r.rev || "0" })); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (res && res.ok) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); r.rev = res.rev === undefined || res.rev === null ? r.rev : String(res.rev); done(); return; }
+      var code = res && res.code;
+      if (code === "conflict") { pill.toast(label + " changed elsewhere · reloaded"); reload(); return; }
+      if (code === "unknown_outcome") { pill.toast(label + " may have saved · reloading"); reload(); return; }
+      if (code === "rate_limited") { setTimeout(send, Math.max(250, (res && res.retryAfterMs) || 250)); return; }
+      pill.toast(label + " not saved · " + (code ? String(code).replace(/_/g, " ") : "unavailable"));
+    });
+  };
+  send();
+};
+/* The discussion and outcome a View belongs to, found by title in its project (no id is ever baked in). */
+var findTitled = function (collection, title) {
+  if (!title || !pill.call) return Promise.resolve(null);
+  var want = String(title).toLowerCase(), pages = 0;
+  var one = function (cursor) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+    if (cursor) args.cursor = cursor;
+    var asked;
+    try { asked = Promise.resolve(pill.call("record.rows", args)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = a && Array.isArray(a.rows) ? a.rows.map(function (x) { return x && x.row ? x.row : x; }) : [];
+      var hit = rows.filter(function (x) { return x && String(x.title || x.name || "").toLowerCase() === want; })[0];
+      if (hit) return { id: String(hit.id), title: String(hit.title || hit.name) };
+      pages++;
+      return a && a.next_cursor && pages < 10 ? one(a.next_cursor) : null;
+    }).catch(function () { return null; });
+  };
+  return one(null);
+};
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var findLinks = function (want) {
+  want = want || {};
+  return Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS.thread = got[0] ? got[0].id : null; LINKS.threadTitle = got[0] ? got[0].title : "";
+    LINKS.outcome = got[1] ? got[1].id : null; LINKS.outcomeTitle = got[1] ? got[1].title : "";
+    return !!(got[0] || got[1]);
+  });
+};
+/* Who a decision is recorded for, chosen by the member from the people the data names; none named, unattributed. */
+var askWho = function (title, people) {
+  if (!people.length) return Promise.resolve("");
+  return Promise.resolve(pill.select({ title: title, options: people.map(function (p) { return { id: p, label: p }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    return who || null;
+  }).catch(function () { return null; });
+};
+/* Reloads coalesced: one in flight, one queued. */
+var loading = null, again = false;
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = load().then(function () { loading = null; if (again) { again = false; return reload(); } }, function () { loading = null; });
+  return loading;
+};
+var followed = false;
+var follow = function (slot) {
+  if (followed || !pill.contract || !pill.contract.subscribe) return;
+  followed = true;
+  try { pill.contract.subscribe(slot, function (ev) { if (ev && ev.kind !== "unavailable") reload(); }); } catch (e) {}
+};
+var page = document.getElementById("lr");
+var state = { q: "", tab: "all", sel: null, sort: "priority", live: false, partial: false };
+var RECS = [];
+var TASKS = [];
+var STAGE = { screen: "Screen", full_text: "Full text", extract: "Extract", included: "Included", excluded: "Excluded", duplicate: "Duplicate" };
+var STAGE_ORDER = { screen: 0, full_text: 1, extract: 2, included: 3, excluded: 4, duplicate: 5 };
+var NEXT = { screen: "full_text", full_text: "extract", extract: "extract", included: "included" };
+var DECIDED = { include: "Include", exclude: "Exclude", maybe: "Maybe" };
+var SORTS = [["priority", "Priority"], ["stage", "Stage"], ["year", "Newest"], ["ref", "Reference"]];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = el("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(el("span", null, label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+/* A figure as it is printed: a true minus, thousands apart (never the digits after a point). */
+var minus = function (v) { return String(v).replace(/^-/, "\u2212").replace(/ -/g, " \u2212").replace(/(^|[^\d.])(\d{4,})(?!\d)/g, function (m, lead, n) { return lead + n.replace(/\B(?=(\d{3})+$)/g, ","); }); };
+var has = function (v) { return v !== undefined && v !== null && v !== ""; };
+var toNum = function (v) { return has(v) ? Number(String(v).replace(/\u2212/g, "-").replace(/,/g, "")) : NaN; };
+/* An interval's two ends when it is written as two numbers, else none. */
+var endsOf = function (r) { var m = /^\s*([-\u2212]?[\d.,]+)\s*(?:to|;|\u2013)\s*([-\u2212]?[\d.,]+)\s*$/.exec(String(r.ci || "")); if (!m) return null; var lo = toNum(m[1]), hi = toNum(m[2]); return isFinite(lo) && isFinite(hi) && hi >= lo ? [lo, hi] : null; };
+
+/* The two reviewers' decisions belong to one stage (`rev_stage`); an Include or Exclude adjudicates that stage alone. */
+var revStage = function (r) { return r.rev_stage || r.stage; };
+var conflict = function (r) { return r.stage !== "duplicate" && !!r.rev_a && !!r.rev_b && r.rev_a !== r.rev_b && !(r.adjudicated && r.adjudicated_stage === revStage(r)); };
+var unique = function () { return RECS.filter(function (r) { return r.stage !== "duplicate"; }); };
+var inTab = function (r, t) { return t === "all" || (t === "conflict" && conflict(r)) || (t === "stale" && !!r.stale) || (t === "included" && r.stage === "included"); };
+var count = function (t) { return unique().filter(function (r) { return inTab(r, t); }).length; };
+var rank = function (r) { return (conflict(r) ? 0 : r.stale ? 1 : r.stage === "excluded" ? 4 : 2) * 10 + (STAGE_ORDER[r.stage] || 0); };
+var row = function (id) { return RECS.filter(function (r) { return r.id === id; })[0] || null; };
+var byRef = function (a, b) { return String(a.ref) < String(b.ref) ? -1 : String(a.ref) > String(b.ref) ? 1 : 0; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var list = unique().filter(function (r) { return inTab(r, state.tab) && (!q || [r.ref, r.title, r.authors, r.venue, r.ident, r.outcome].join(" ").toLowerCase().indexOf(q) >= 0); });
+  var by = { priority: function (a, b) { return rank(a) - rank(b) || byRef(a, b); }, stage: function (a, b) { return (STAGE_ORDER[a.stage] || 0) - (STAGE_ORDER[b.stage] || 0) || byRef(a, b); }, year: function (a, b) { return (Number(b.year) || 0) - (Number(a.year) || 0) || byRef(a, b); }, ref: byRef }[state.sort];
+  return list.slice().sort(by);
+};
+var tasksOf = function (r) { return TASKS.filter(function (t) { return String(t.title || "").indexOf(r.ref + " ") === 0; }); };
+var dupsOf = function (r) { return RECS.filter(function (x) { return x.dup_of === r.ref; }); };
+var protocols = function () { var seen = {}; unique().forEach(function (r) { if (r.protocol) seen[r.protocol] = 1; }); return Object.keys(seen).sort(); };
+var people = function () { var seen = {}; RECS.forEach(function (r) { [r.reviewer_a, r.reviewer_b, r.adjudicated_by].forEach(function (p) { if (p) seen[p] = 1; }); }); return Object.keys(seen).sort(); };
+var reasons = function () { var seen = {}; (state.live ? [] : (SAMPLE.meta && SAMPLE.meta.reasons) || []).forEach(function (x) { seen[x] = 1; }); RECS.forEach(function (r) { if (r.reason) seen[r.reason] = 1; }); var out = Object.keys(seen); return out.length ? out : ["Not eligible"]; };
+
+/* ---- summary strip ---- */
+var kpis = document.getElementById("lr-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", unique().length, "Records"], ["conflict", count("conflict"), "Conflicts"], ["stale", count("stale"), "Stale"], ["included", count("included"), "Included"]].forEach(function (k) {
+    var b = el("button", "lr-kpi"); b.type = "button"; b.setAttribute("data-tab", k[0]); b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+  var parts = [RECS.length + " identified", (RECS.length - unique().length) + " duplicates", unique().filter(function (r) { return r.stage === "excluded"; }).length + " excluded"];
+  var p = protocols(); if (p.length) parts.push((p.length > 1 ? "Protocols " : "Protocol ") + p.join(", "));
+  var flow = document.getElementById("lr-flow"); flow.textContent = "";
+  /* Made-up data and a short read say so on a mark; the dots between are for a reader that hears the line. */
+  if (!state.live) flow.append(el("span", "lr-mark", "Sample"), el("span", "lr-gap", " \u00b7 "));
+  flow.append(el("span", null, parts.join(" \u00b7 ")));
+  if (state.partial) flow.append(el("span", "lr-gap", " \u00b7 "), el("span", "lr-mark", "Partial"));
+};
+
+/* ---- the queue ---- */
+var list = document.getElementById("lr-rows");
+/* The queue's own sections, by how it is sorted: what waits first, then each stage; a year; none by reference. */
+var sectionOf = function (r) {
+  if (state.sort === "priority") return conflict(r) ? "Conflicts" : r.stale ? "Source revised" : STAGE[r.stage] || r.stage;
+  if (state.sort === "stage") return STAGE[r.stage] || r.stage;
+  if (state.sort === "year") return r.year ? String(r.year) : "No year";
+  return "";
+};
+/* What a record says so far: two calls that disagree, the effect taken from it, why it is out, or who has yet to decide. */
+var readOf = function (r) {
+  if (conflict(r)) return ["calls", (DECIDED[r.rev_a] || r.rev_a) + " \u00b7 " + (DECIDED[r.rev_b] || r.rev_b), r.reason || ""];
+  if (r.stage === "excluded") return ["quiet", r.reason || "Excluded", ""];
+  if (has(r.effect)) return ["effect", [minus(r.effect), r.unit || ""].join(" ").trim(), r.ci ? minus(r.ci) : "No interval"];
+  if (r.stage === "extract" || r.stage === "included") return ["quiet", "Not extracted", ""];
+  var n = revStage(r) === r.stage ? (r.rev_a ? 1 : 0) + (r.rev_b ? 1 : 0) : 0;
+  return ["quiet", n + " of 2 decided", ""];
+};
+var metaOf = function (r, head) {
+  var m = el("span", "lr-rs");
+  m.append(el("span", null, [r.authors, [r.venue, r.year].filter(Boolean).join(" ")].filter(Boolean).join(" \u00b7 ")));
+  var stage = STAGE[r.stage] || r.stage;
+  if (stage && stage !== head) m.append(el("span", null, " \u00b7 " + stage));
+  if (r.stale && !conflict(r) && head !== "Source revised") m.append(el("span", null, " \u00b7 "), el("b", null, "Source revised"));
+  return m;
+};
+var drawList = function () {
+  var rows = shown();
+  list.textContent = "";
+  if (!rows.length) { list.append(el("li", "lr-none", RECS.length ? "No records match" : "No records yet")); return; }
+  /* The picked row filtered out: the first one left takes its place, here and in the inspector. */
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; drawInsp(); }
+  var sizes = {}; rows.forEach(function (r) { var k = sectionOf(r); sizes[k] = (sizes[k] || 0) + 1; });
+  var last = null;
+  rows.forEach(function (r) {
+    var head = sectionOf(r);
+    if (head && head !== last) { var gh = el("li", "lr-gh"); gh.setAttribute("role", "presentation"); gh.append(el("span", null, head), el("span", "u-num", String(sizes[head]))); list.append(gh); }
+    last = head;
+    var li = el("li", "lr-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    li.setAttribute("data-stage", r.stage);
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    var says = readOf(r), read = el("span", "lr-read");
+    read.setAttribute("data-kind", says[0]);
+    read.append(el("span", "lr-read-a", says[1])); if (says[2]) read.append(el("span", "lr-read-b", says[2]));
+    li.append(el("span", "lr-ref", r.ref), el("span", "lr-rt", r.title), metaOf(r, head), read, el("span", "lr-chev", "\u203a"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    list.append(li);
+  });
+  setStop();
+};
+var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".lr-row")); };
+/* The list's one Tab stop: the picked row while it is shown, else the first shown. Never a row a filter hides. */
+var setStop = function () { var all = items(), on = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.tabIndex = x === on ? 0 : -1; }); };
+/* The row a key was pressed on, if it was pressed on one. */
+var keyRow = function (e) { var x = e.target && e.target.closest ? e.target.closest(".lr-row") : null; return x ? x.getAttribute("data-id") : null; };
+/* The row Discuss is about: the one the inspector shows; in a stacked list the one under the key, else, once something was picked, the Tab stop. */
+var active = function (e) {
+  if (!narrow() || page.hasAttribute("data-detail")) return row(state.sel);
+  var stop = items().filter(function (x) { return x.tabIndex === 0; })[0];
+  return row(keyRow(e) || (state.sel && stop ? stop.getAttribute("data-id") : null));
+};
+var step = function (by, from) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === (from || state.sel); });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = list.querySelector('.lr-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1, keyRow(e)); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1, keyRow(e)); }
+  else if (e.key === "Enter") { e.preventDefault(); select(keyRow(e) || state.sel, true); }
+});
+
+/* ---- actions ---- */
+var discuss = function (r) {
+  var facts = [["Stage", STAGE[r.stage] || r.stage], [r.reviewer_a || "Reviewer A", DECIDED[r.rev_a] || "Not decided"], [r.reviewer_b || "Reviewer B", DECIDED[r.rev_b] || "Not decided"]];
+  if (r.reason) facts.push(["Exclusion reason", r.reason]);
+  if (r.outcome) facts.push(["Outcome", [r.outcome, r.effect !== undefined ? minus(r.effect) : "", r.unit || ""].join(" ")]);
+  if (r.ci) facts.push(["Interval", minus(r.ci)]);
+  facts.push(["Passage", [r.locator, r.source_rev].filter(Boolean).join(" \u00b7 ")], ["Protocol", r.protocol]);
+  var against = r.protocol ? " against protocol " + r.protocol : " against the review's protocol";
+  var ask = conflict(r)
+    ? "Help me adjudicate " + r.ref + ": " + (r.reviewer_a || "reviewer A") + " chose " + (DECIDED[r.rev_a] || "").toLowerCase() + " and " + (r.reviewer_b || "reviewer B") + " chose " + (DECIDED[r.rev_b] || "").toLowerCase() + (r.reason ? " (" + r.reason.toLowerCase() + ")" : "") + ". Check the passage" + against + " and say which decision holds. Keep both original decisions."
+    : r.stale
+    ? "The source of " + r.ref + " was revised (" + (r.stale_note || "new version") + "). Recheck the extracted values against it and list what changes."
+    : "Help me with " + r.ref + " (" + r.title + "): check its screening decision and extraction" + against + ".";
+  /* The passage itself goes where the member reads it, cut to the room the ask leaves. */
+  if (r.quote) { ask = clip(ask, 560); ask += "\n\n" + (r.locator || "Passage") + ": \u201c" + clip(r.quote, 960 - ask.length - clip(r.locator || "Passage", 60).length) + "\u201d"; }
+  openDiscussion({ title: r.ref + " " + r.title, subject: r.ref + " · " + r.title, kind: "Study record", facts: facts, instruction: ask, prompt: "Anything to add about " + r.ref + "?" });
+};
+/* Include or Exclude settles the stage's decision (both originals stay on the row); Maybe is a note, never an adjudication. */
+var decide = function (r, choice, reason) {
+  var was = conflict(r);
+  var stageNow = r.stage === "excluded" ? revStage(r) : r.stage;
+  if (choice === "maybe") {
+    var hm = withEvent(r, [{ at: nowIso(), title: "Marked maybe", detail: STAGE[stageNow] || stageNow }]);
+    writeRow("records", r, { history: hm }, r.ref, function () { redraw(); pill.toast(r.ref + " · Maybe"); });
+    return;
+  }
+  askWho((was ? "Adjudicate " : "Decide ") + r.ref + " as", people()).then(function (who) {
+    if (who === null) return;
+    var next = choice === "include" ? (NEXT[stageNow] || stageNow) : "excluded";
+    var at = nowIso();
+    var title = (was ? "Adjudicated · " : "Decided · ") + DECIDED[choice] + (who ? " · " + who : "");
+    var cells = { adjudicated: choice, adjudicated_stage: revStage(r), adjudicated_by: who || null, adjudicated_at: at, adjudicated_protocol: r.protocol || null, stage: next, reason: choice === "exclude" ? reason : null };
+    cells.history = withEvent(r, [{ at: at, title: title, detail: choice === "exclude" ? reason : (STAGE[next] || next) }]);
+    writeRow("records", r, cells, r.ref, function () { redraw(); pill.toast(r.ref + " · " + DECIDED[choice]); });
+  });
+};
+var excludeWith = function (r) {
+  Promise.resolve(pill.select({ title: "Exclude " + r.ref, options: reasons().map(function (x) { return { id: x, label: x }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var why = typeof one === "string" ? one : one && one.id;
+    if (why) decide(r, "exclude", why);
+  }).catch(function () {});
+};
+var decideMenu = function (r) {
+  Promise.resolve(pill.menu([{ id: "include", label: "Include", disabled: r.stage === "included" }, { id: "maybe", label: "Maybe" }, { id: "exclude", label: "Exclude\u2026", danger: true, disabled: r.stage === "excluded" }])).then(function (id) {
+    if (id === "exclude") excludeWith(r); else if (id) decide(r, id);
+  }).catch(function () {});
+};
+var recheck = function (r) {
+  var h = withEvent(r, [{ at: nowIso(), title: "Rechecked against " + (r.source_rev || "new version"), detail: r.stale_note || "" }]);
+  writeRow("records", r, { stale: false, history: h }, r.ref, function () { redraw(); pill.toast(r.ref + " rechecked"); });
+};
+var csvRows = function (rows) {
+  var head = ["Reference", "Title", "Authors", "Year", "Venue", "Identifier", "Stage", "Reviewer A", "Decision A", "Reviewer B", "Decision B", "Adjudicated", "Adjudicated by", "Reason", "Outcome", "Effect", "Unit", "Interval", "N", "Locator", "Source", "Protocol", "Stale"];
+  return [head].concat(rows.map(function (r) { return [r.ref, r.title, r.authors, r.year, r.venue, r.ident, STAGE[r.stage] || r.stage, r.reviewer_a || "", r.rev_a || "", r.reviewer_b || "", r.rev_b || "", r.adjudicated || "", r.adjudicated_by || "", r.reason || "", r.outcome || "", r.effect || "", r.unit || "", r.ci || "", r.n || "", r.locator || "", r.source_rev || "", r.protocol || "", r.stale ? "yes" : ""]; }));
+};
+var exportCsv = function (rows, name) { Promise.resolve(pill.export.csv({ filename: name, rows: csvRows(rows) })).catch(function () {}); };
+var moreMenu = function (r) {
+  var opts = [{ id: "copy", label: "Copy citation" }, { id: "csv", label: "Export record CSV" }];
+  if (r.stale) opts.push({ id: "re", label: "Mark rechecked" });
+  Promise.resolve(pill.menu(opts)).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write([r.authors ? r.authors + (r.year ? " (" + r.year + ")." : ".") : "", r.title + ".", r.venue ? r.venue + "." : "", r.ident || ""].filter(Boolean).join(" "))).then(function (ok) { pill.toast(ok ? "Citation copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([r], String(r.ref).toLowerCase() + ".csv");
+    else if (id === "re") recheck(r);
+  }).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("lr-insp");
+/* The one tone field: a decision that waits, what it is between, and what can be done about it. */
+var field = function (title, note) { var s = el("section", "lr-field"); var h = el("div", "lr-field-h"); h.append(el("span", null, title)); if (note) h.append(el("span", "lr-lab", note)); s.append(h); return s; };
+var pair = function (sides) { var p = el("div", "lr-pair"); sides.forEach(function (x) { var d = el("div"); d.append(el("span", "lr-lab", x[0]), el("span", "lr-pair-w", x[1])); if (x[2]) d.append(el("span", "lr-pair-s", x[2])); p.append(d); }); return p; };
+var answers = function (s, buttons) { var a = el("div", "lr-field-a"); buttons.forEach(function (b) { a.append(b); }); s.setAttribute("data-acts", ""); s.append(a); };
+/* Every record that measured the same outcome in the same unit, on one scale; other units are never converted. */
+var PEERS_MOST = 8;
+var peersOf = function (r) {
+  if (!isFinite(toNum(r.effect))) return [];
+  var same = unique().filter(function (x) { return x.stage !== "excluded" && x.outcome === r.outcome && (x.unit || "") === (r.unit || "") && isFinite(toNum(x.effect)); }).sort(byRef);
+  if (same.length <= PEERS_MOST) return same;
+  var at = Math.max(0, Math.min(same.length - PEERS_MOST, same.indexOf(r) - 3));
+  return same.slice(at, at + PEERS_MOST);
+};
+var compare = function (r, peers) {
+  var lo = Infinity, hi = -Infinity;
+  peers.forEach(function (x) { var e = endsOf(x) || [toNum(x.effect), toNum(x.effect)]; lo = Math.min(lo, e[0], toNum(x.effect)); hi = Math.max(hi, e[1], toNum(x.effect)); });
+  var span = hi - lo || 1, pc = function (v) { return (3 + 94 * (v - lo) / span).toFixed(2); };
+  var box = el("div", "lr-cmp");
+  peers.forEach(function (x) {
+    var b = el("button", "lr-cmp-r"); b.type = "button"; if (x.id === r.id) { b.setAttribute("data-on", ""); b.setAttribute("aria-current", "true"); }
+    b.setAttribute("aria-label", x.ref + ": " + [minus(x.effect), x.unit || ""].join(" ").trim() + (x.ci ? ", interval " + minus(x.ci) : ", no interval"));
+    var plot = el("span", "lr-ci"), e = endsOf(x);
+    if (e) { var w = el("i"); w.setAttribute("style", "inset-inline-start:" + pc(e[0]) + "%;width:" + (pc(e[1]) - pc(e[0])).toFixed(2) + "%"); plot.append(w); }
+    var p = el("b"); p.setAttribute("style", "inset-inline-start:" + pc(toNum(x.effect)) + "%"); plot.append(p);
+    b.append(el("span", null, x.ref), plot, el("span", null, minus(x.effect)));
+    b.addEventListener("click", function () { if (x.id !== r.id) select(x.id, true); });
+    box.append(b);
+  });
+  return box;
+};
+/* The passage in quotation marks, the number that was taken from it in weight where it stands. */
+var passage = function (r) {
+  var q = el("blockquote", "lr-quote"), text = "\u201c" + r.quote + "\u201d", hit = null;
+  if (has(r.effect)) { var plain = String(r.effect).replace(/^[-\u2212]/, ""); [minus(plain), plain].forEach(function (n) { if (hit || !/\d/.test(n)) return; for (var at = text.indexOf(n); at >= 0; at = text.indexOf(n, at + 1)) if (!/[\d.,]/.test(text.charAt(at - 1)) && !/^(\d|[.,]\d)/.test(text.slice(at + n.length))) { hit = [at, n.length]; return; } }); }
+  if (!hit) { q.textContent = text; return q; }
+  q.append(el("span", null, text.slice(0, hit[0])), el("b", null, text.slice(hit[0], hit[0] + hit[1])), el("span", null, text.slice(hit[0] + hit[1])));
+  return q;
+};
+var section = function (label) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); s.append(h); return s; };
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "lr-none", "Pick a record")); return; }
+  var bar = el("div", "lr-pbar");
+  var pmore = button("\u22ef", "quiet lr-more", function () { moreMenu(r); }); pmore.setAttribute("aria-label", "More for " + r.ref);
+  bar.append(button("\u2039 All records", "quiet", function () { back(); }), el("span", "lr-pid", r.ref), pmore);
+  var head = el("header", "u-insp-head lr-ih");
+  var line = el("div", "u-insp-meta lr-ihl");
+  line.append(el("span", null, r.ref));
+  var more = button("\u22ef", "quiet lr-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + r.ref);
+  line.append(more);
+  var acts = el("div", "u-insp-acts lr-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  head.append(line, el("h2", "u-insp-title lr-it", r.title));
+  if (r.authors) head.append(el("p", "lr-by", r.authors));
+  var src = el("p", "lr-by lr-by-2"); src.append(el("span", null, [r.venue, r.year].filter(Boolean).join(" "))); if (r.ident) src.append(el("span", null, r.venue || r.year ? " \u00b7 " : ""), el("span", "lr-doi", r.ident));
+  head.append(src, acts);
+  insp.append(bar, head);
+
+  if (conflict(r)) {
+    var c = field("Decision conflict", STAGE[revStage(r)] || revStage(r));
+    var why = function (d) { return d === "exclude" ? r.reason || "" : ""; };
+    c.append(pair([[r.reviewer_a || "Reviewer A", DECIDED[r.rev_a] || r.rev_a, why(r.rev_a)], [r.reviewer_b || "Reviewer B", DECIDED[r.rev_b] || r.rev_b, why(r.rev_b)]]));
+    /* Each answer below the reviewer it sides with; one nobody chose is not kept but made. */
+    var chose = function (d) { return r.rev_a === d || r.rev_b === d; };
+    var yes = button(chose("include") ? "Keep include" : "Include", "quiet", function () { decide(r, "include"); }), no = button(chose("exclude") ? "Keep exclude" : "Exclude", "quiet", function () { decide(r, "exclude", r.reason || reasons()[0]); });
+    answers(c, r.rev_a === "exclude" || r.rev_b === "include" ? [no, yes] : [yes, no]);
+    insp.append(c);
+  } else if (r.stale) {
+    var s = field("Source revised", r.source_rev || "");
+    s.append(el("p", "lr-say", r.stale_note || "A newer version replaces the one that was read"), el("span", "lr-pair-s", "Recheck " + (r.outcome ? r.outcome.charAt(0).toLowerCase() + r.outcome.slice(1) : "the screening decision")));
+    answers(s, [button("Mark rechecked", "quiet", function () { recheck(r); })]);
+    insp.append(s);
+  }
+
+  if (r.outcome) {
+    var ex = section(r.outcome), dl = el("dl", "lr-ex"), ef = el("div", "lr-ef");
+    if (has(r.effect)) ef.append(el("b", null, minus(r.effect)), el("span", null, r.unit ? " " + r.unit : "")); else ef.append(el("span", null, "Not extracted"));
+    [["Interval", r.ci ? minus(r.ci) : "Not reported"], ["N", has(r.n) ? Number(r.n).toLocaleString("en-US") : "Not reported"]].forEach(function (p) { var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); });
+    ex.append(ef, dl);
+    var peers = peersOf(r);
+    if (peers.length > 1) ex.append(el("span", "lr-lab lr-cmp-h", "Same outcome" + (r.unit ? " in " + r.unit : "")), compare(r, peers));
+    insp.append(ex);
+  }
+  if (r.quote) {
+    var ps = section("Passage");
+    ps.append(passage(r), el("span", "lr-quote-at", [r.locator, r.source_rev].filter(Boolean).join(" · ")));
+    insp.append(ps);
+  }
+  var tasks = tasksOf(r);
+  if (LINKS.thread || LINKS.outcome || tasks.length) {
+    var ls = section("Linked in Pill");
+    var links = el("div", "u-insp-links");
+    var add = function (k, v, run) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", "lr-link-k", k), el("span", "lr-link-v", v), el("span", "lr-link-c", "\u203a")); b.addEventListener("click", run); links.append(b); };
+    if (LINKS.thread) add("Discussion", LINKS.threadTitle, function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+    if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+    tasks.forEach(function (t) { add("Task", String(t.title).slice(r.ref.length + 1) + " · " + String(t.state).replace(/_/g, " "), function () { pill.toast(t.title); }); });
+    ls.append(links); insp.append(ls);
+  }
+  var md = section("Record");
+  var meta = el("dl", "u-insp-kv");
+  var dups = dupsOf(r).map(function (d) { return d.ref; }).join(", ");
+  [["Stage", STAGE[r.stage] || r.stage], ["Source", r.source_rev], ["Protocol", r.protocol], [r.reviewer_a || "Reviewer A", DECIDED[r.rev_a] || "Not decided"], [r.reviewer_b || "Reviewer B", DECIDED[r.rev_b] || "Not decided"], ["Adjudicated", r.adjudicated ? [DECIDED[r.adjudicated], r.adjudicated_by, day(r.adjudicated_at)].filter(Boolean).join(" · ") : null], ["Reason", r.stage === "excluded" ? r.reason : null], ["Also reported as", dups || null]].forEach(function (p) {
+    if (!p[1]) return; var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); meta.append(w);
+  });
+  md.append(meta); insp.append(md);
+  var ev = timeline(r);
+  if (ev.length) { var hs = section("Decision history"); var tl = el("div"); hs.append(tl); insp.append(hs); pill.ui.timeline(tl, { label: "Decision history for " + r.ref, events: ev }); }
+  var foot = el("div", "u-actionbar lr-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  insp.append(foot);
+};
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("lr-split"), { label: "Screening queue", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("lr-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", markNarrow);
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = items().filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0]; if (s) s.focus(); };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); });
+  setStop();
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* The counts above are the one filter by state, so the bar carries the search alone. */
+pill.ui.filterBar(document.getElementById("lr-filter"), {
+  label: "Records", placeholder: narrow() ? "Search records" : "Search title, author, identifier\u2026", shortcut: "/",
+  onChange: function (s) { state.q = s.query; drawList(); }
+});
+var setTab = function (t) { state.tab = t; Array.prototype.forEach.call(kpis.querySelectorAll(".lr-kpi"), function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-tab") === t)); }); drawList(); };
+var sortBtn = button("Sort: Priority \u25be", "quiet lr-sort", function () {
+  Promise.resolve(pill.select({ title: "Sort records", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortWords(s[1]); drawList();
+  }).catch(function () {});
+});
+/* On a small screen it says Sort alone, and the search keeps its room. */
+var sortWords = function (by) { var w = sortBtn.querySelector("span"); w.textContent = ""; w.append(el("span", null, "Sort"), el("span", "lr-sort-n", ": " + by), el("span", null, " \u25be")); sortBtn.setAttribute("aria-label", "Sort: " + by); };
+sortWords("Priority");
+document.getElementById("lr-filter").append(sortBtn);
+document.getElementById("lr-csv").addEventListener("click", function () { exportCsv(shown(), "literature-review.csv"); });
+var redraw = function () { drawKpis(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1, keyRow(e)); }
+  else if (e.key === "k") { e.preventDefault(); step(-1, keyRow(e)); }
+  else if (e.key === "d") { var r = active(e); if (r) { e.preventDefault(); discuss(r); } }
+});
+
+/* ---- data: the slot once it has rows (and from then on), the sample until then, said so; edits on the sample stay in this preview ---- */
+var load = function () {
+  return Promise.all([listAll("records"), listAll("tasks")]).then(function (got) {
+    var rec = got[0], tk = got[1];
+    if (rec.ok && (rec.items.length || state.live)) {
+      var wasLive = state.live;
+      state.live = true; state.partial = rec.partial;
+      RECS = fromTable(rec.items);
+      TASKS = tk.ok ? tk.items : wasLive ? TASKS : [];
+    } else if (!state.live) {
+      RECS = fromTable(SAMPLE.records.items); TASKS = SAMPLE.tasks.items; state.partial = false;
+    } else if (rec.code === "rate_limited") {
+      setTimeout(reload, Math.max(250, rec.retryAfterMs || 250));
+    }
+    if (rec.ok) follow("records");
+    if (!row(state.sel)) state.sel = null;
+    redraw();
+  });
+};
+var linkTitles = function () { if (!state.live) return SAMPLE.links; var r = RECS.filter(function (x) { return x.discussion || x.outcome_title; })[0]; return r ? { discussion: r.discussion, outcome: r.outcome_title } : null; };
+RECS = fromTable(SAMPLE.records.items); TASKS = SAMPLE.tasks.items;
+redraw();
+pill.ready();
+reload().then(function () { return findLinks(linkTitles()); }).then(function (any) { if (any) drawInsp(); });
+})();
+</script>

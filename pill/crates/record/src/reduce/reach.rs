@@ -1,0 +1,1377 @@
+//! Who may use a resource (R4): one `Reach` on accounts, places,
+//! connections, Git accounts and lines, and compartments that keep a
+//! client's or a company's projects apart.
+//!
+//! A thread is read as itself and as its root thread (`Reaching`): a
+//! resource serves it only when it covers both, so a helper or a handoff
+//! never reaches past the thread it came from. A project in a sealed
+//! compartment is reached only by what names its compartment or the project
+//! itself.
+//!
+//! Narrowing a reach, sealing a compartment or moving a project between
+//! compartments never strands work silently. Owed work and routines that
+//! wait on the resource, a project's repositories through a Git account, a
+//! project's places for threads, and threads running at a place are never
+//! left out: the change is refused, naming them. Threads only bound to the
+//! resource (an account, a place they last ran at or are pinned to, a
+//! choice among integrations) refuse a `reach.set` too, unless it is forced;
+//! sealing and moving a project unbind them. Each unbound thread gets an
+//! entry (`thread.reach_moved`) and is placed again by its next turn.
+
+use std::collections::BTreeSet;
+
+use pill_proto::command::*;
+use pill_proto::*;
+use serde_json::json;
+
+use super::{created, named};
+use crate::ctx::{self, conflict, invalid, Ctx, R};
+
+// ------------------------------------------------------------- reading
+
+/// A parent is read removed or not (`registry::any_thread`): lineage stays
+/// whole when a thread in the middle of it, or its root, is removed, so a
+/// helper that outlives a swept hidden worker keeps that worker's wall.
+impl ReachLookup for Ctx<'_> {
+    type Error = ctx::Stop;
+    fn thread(&self, id: &ThreadId) -> R<Option<Thread>> {
+        super::registry::any_thread(self.conn, id.as_str())
+    }
+    fn project(&self, id: &ProjectId) -> R<Option<Project>> {
+        self.get(id.as_str())
+    }
+    fn compartment(&self, id: &CompartmentId) -> R<Option<Compartment>> {
+        self.get(id.as_str())
+    }
+}
+
+/// A thread as a reach sees it: as itself and as its root.
+pub(crate) fn reaching(ctx: &Ctx, thread: &Thread) -> R<Reaching> {
+    reaching_of(thread, ctx)
+}
+
+/// Whether a thread straddles a sealed wall (`setting::straddles`): it then
+/// sees no project's work, its own included.
+///
+/// A thread with no parent is its own root, every side of it its own
+/// project's, so it never straddles: that is answered with no lookup, as
+/// most threads are roots and the hub asks this of every open ask's thread
+/// after nearly every command (`hub::keep_asks` → `derive::ask_place`).
+pub(crate) fn straddles_at<L: ReachLookup<Error = ctx::Stop>>(thread: &Thread, look: &L) -> R<bool> {
+    if thread.parent.is_none() {
+        return Ok(false);
+    }
+    Ok(super::setting::straddles(&reaching_of(thread, look)?))
+}
+
+/// Work of a project (none: outside projects), with no thread.
+pub(crate) fn of_work(ctx: &Ctx, project: Option<&ProjectId>) -> R<Reaching> {
+    Ok(Reaching::work(reach_ctx_of(project, ctx)?))
+}
+
+/// Where work is, in words: its compartment, else its project.
+pub(crate) fn where_words(ctx: &Ctx, at: &ReachCtx) -> R<String> {
+    if let Some(compartment) = &at.compartment {
+        let name = ctx
+            .get::<Compartment>(compartment.as_str())?
+            .map_or_else(|| compartment.to_string(), |c| c.name);
+        return Ok(name);
+    }
+    Ok(match &at.project {
+        Some(project) => ctx
+            .get::<Project>(project.as_str())?
+            .map_or_else(|| project.to_string(), |p| p.name),
+        None => "work outside projects".to_owned(),
+    })
+}
+
+/// A resource's name and reach.
+pub(crate) fn reach_of(ctx: &Ctx, target: &ReachTarget) -> R<(String, Reach)> {
+    Ok(match target {
+        ReachTarget::Account { account } => {
+            let row: Account = ctx.need(account)?;
+            (row.name, row.reach)
+        }
+        ReachTarget::Place { place } => {
+            let row: Place = ctx.need(place.as_str())?;
+            (row.name, row.reach)
+        }
+        ReachTarget::Connection { connection } => {
+            let row: Connection = ctx.need(connection.as_str())?;
+            (row.name, row.reach)
+        }
+        ReachTarget::GitAccount { git_account } => {
+            let row: GitAccount = ctx.need(git_account.as_str())?;
+            (format!("{}@{}", row.login, row.host), row.reach)
+        }
+        ReachTarget::Channel { channel } => {
+            let row: Channel = ctx.need(channel)?;
+            (row.name, row.reach)
+        }
+        ReachTarget::Resource { resource } => {
+            let row: Resource = ctx.need(resource.as_str())?;
+            (row.name, row.reach)
+        }
+        ReachTarget::NodeVm { node } => {
+            let row = vm_node(ctx, node)?;
+            let places = ctx.list::<Place>("1", &[])?;
+            let reach = pill_proto::targets::vm_reach(&places, &row).into_owned();
+            (format!("{}'s Isolated VM", row.name), reach)
+        }
+        ReachTarget::SandboxProvider { provider } => {
+            let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+            match ws.sandbox_providers.into_iter().find(|p| &p.id == provider) {
+                Some(p) => (p.name, p.reach.unwrap_or_else(Reach::everywhere)),
+                None => return invalid("no such sandbox provider"),
+            }
+        }
+    })
+}
+
+/// A machine whose Isolated VM a reach is set on: never revoked, never a
+/// provider's sandbox (which has no VM of its own).
+fn vm_node(ctx: &Ctx, node: &NodeId) -> R<Node> {
+    let row: Node = ctx.need(node.as_str())?;
+    if row.revoked {
+        return invalid(format!("{} is revoked", row.name));
+    }
+    if row.sandbox.is_some() {
+        return invalid(format!("{} is a provider's sandbox: it has no Isolated VM of its own", row.name));
+    }
+    if row.agent_managed.is_some() {
+        return invalid(format!("{} is an Agent-Managed server: it runs no Isolated VM for Pill", row.name));
+    }
+    Ok(row)
+}
+
+/// Whether a target names the Isolated VM or the sandbox provider a reach
+/// is set on: the one target, or a list of providers naming it.
+fn target_names(on: &ReachTarget, target: &pill_proto::targets::ExecTarget) -> bool {
+    match on {
+        ReachTarget::NodeVm { node } => matches!(target, pill_proto::targets::ExecTarget::Vm { node: n } if n == node),
+        ReachTarget::SandboxProvider { provider } => target.names_provider(provider),
+        _ => false,
+    }
+}
+
+/// What can never be left out of an Isolated VM's or a sandbox provider's
+/// reach: a project's target (for its threads or its discussions), a
+/// project role's target, or an open task's one-off target that names it,
+/// for work the new reach would leave out. Each is moved or cleared first.
+fn target_uses(ctx: &Ctx, on: &ReachTarget, reach: &Reach) -> R<Vec<String>> {
+    let mut names = Vec::new();
+    for project in ctx.list::<Project>("1", &[])? {
+        if project.state == ProjectState::Archived {
+            continue;
+        }
+        let tasks = project.target.as_ref().is_some_and(|t| target_names(on, t));
+        let discussions = project.discussion_target.as_ref().is_some_and(|t| target_names(on, t));
+        if (tasks || discussions) && !of_work(ctx, Some(&project.id))?.covers(reach) {
+            if tasks {
+                names.push(format!("where the project {}'s threads run", project.name));
+            }
+            if discussions {
+                names.push(format!("where the project {}'s discussions run", project.name));
+            }
+        }
+    }
+    for role in ctx.list::<Role>("1", &[])? {
+        let (Some(target), Scope::Project { project }) = (&role.target, &role.scope) else { continue };
+        if target_names(on, target) && !of_work(ctx, Some(project))?.covers(reach) {
+            names.push(format!("where the role {}'s threads run", role.name));
+        }
+    }
+    for item in ctx.list::<Item>("1", &[])? {
+        let Some(target) = &item.target else { continue };
+        if item.state.owed() && target_names(on, target) && !of_work(ctx, item.project.as_ref())?.covers(reach) {
+            names.push(format!("where {} ({}) runs", item.title, item.id));
+        }
+    }
+    Ok(names)
+}
+
+/// Threads whose own target names the Isolated VM or the sandbox provider a
+/// reach is narrowed on, and that the new reach leaves out: refused unless
+/// forced, then each one's target is cleared (it runs where its role's, its
+/// project's or the workspace's says from its next turn) and said so.
+/// Fail closed (`targets::own_target_kept`): one that clearing would take
+/// out of its Isolated VM or its isolation, or right back onto what was
+/// narrowed, keeps its target rather than run anywhere less isolated;
+/// whether its next start there is refused is the hub's placement to say.
+/// One kept that the reach before (`before`) left out already is passed
+/// over: forcing would change nothing for it, so it never holds up a
+/// later change. The kept ones.
+fn thread_targets_left_out(ctx: &mut Ctx, on: &ReachTarget, reach: &Reach, before: Option<&Reach>, force: bool, name: &str) -> R<Vec<ThreadId>> {
+    let mut left = Vec::new();
+    for thread in ctx.list::<Thread>("1", &[])? {
+        let Some(was) = thread.target.clone().filter(|t| target_names(on, t)) else { continue };
+        if thread.state == ThreadState::Archived {
+            continue;
+        }
+        let at = reaching(ctx, &thread)?;
+        if at.covers(reach) {
+            continue;
+        }
+        let keep = super::targets::own_target_kept(ctx, &thread, &was, |f| target_names(on, f))?;
+        if keep && before.is_some_and(|prev| !at.covers(prev)) {
+            continue;
+        }
+        left.push((thread, keep));
+    }
+    if left.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !force {
+        let named: Vec<String> = left.iter().take(8).map(|(t, _)| format!("{} ({})", t.title, t.id)).collect();
+        let forced = match left.iter().filter(|(_, keep)| *keep).count() {
+            0 => "force it to clear where they run",
+            n if n == left.len() => "force it to keep them blocked there",
+            _ => "force it to clear what can move and keep the rest blocked there",
+        };
+        return conflict(format!("That reach of {name} leaves out threads set to run there: {}; {forced}", named.join(", ")));
+    }
+    let mut kept = Vec::new();
+    for (mut thread, keep) in left {
+        if keep {
+            kept.push(thread.id);
+            continue;
+        }
+        let was = thread.target.take();
+        ctx.put(&mut thread)?;
+        ctx.emit(EventKind::ThreadTargetSet, ctx::row_ref(&thread), json!({ "target": null, "was": was, "why": format!("{name} no longer reaches it") }));
+    }
+    Ok(kept)
+}
+
+/// A resource's reach, if it is still there.
+pub(crate) fn reach_if_there(ctx: &Ctx, target: &ReachTarget) -> R<Option<Reach>> {
+    Ok(match target {
+        ReachTarget::Account { account } => ctx.get::<Account>(account)?.map(|r| r.reach),
+        ReachTarget::Place { place } => ctx.get::<Place>(place.as_str())?.map(|r| r.reach),
+        ReachTarget::Connection { connection } => ctx.get::<Connection>(connection.as_str())?.map(|r| r.reach),
+        ReachTarget::GitAccount { git_account } => ctx.get::<GitAccount>(git_account.as_str())?.map(|r| r.reach),
+        ReachTarget::Channel { channel } => ctx.get::<Channel>(channel)?.map(|r| r.reach),
+        ReachTarget::Resource { resource } => ctx.get::<Resource>(resource.as_str())?.map(|r| r.reach),
+        ReachTarget::NodeVm { node } => match ctx.get::<Node>(node.as_str())? {
+            Some(row) => {
+                let places = ctx.list::<Place>("1", &[])?;
+                Some(pill_proto::targets::vm_reach(&places, &row).into_owned())
+            }
+            None => None,
+        },
+        ReachTarget::SandboxProvider { provider } => ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.sandbox_providers.into_iter().find(|p| &p.id == provider)).map(|p| p.reach.unwrap_or_else(Reach::everywhere)),
+    })
+}
+
+fn put_reach(ctx: &mut Ctx, target: &ReachTarget, reach: &Reach) -> R<RowRef> {
+    Ok(match target {
+        ReachTarget::Account { account } => {
+            let mut row: Account = ctx.need(account)?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::Place { place } => {
+            let mut row: Place = ctx.need(place.as_str())?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::Connection { connection } => {
+            let mut row: Connection = ctx.need(connection.as_str())?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::GitAccount { git_account } => {
+            let mut row: GitAccount = ctx.need(git_account.as_str())?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::Channel { channel } => {
+            let mut row: Channel = ctx.need(channel)?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::Resource { resource } => {
+            let mut row: Resource = ctx.need(resource.as_str())?;
+            row.reach = reach.clone();
+            ctx.put(&mut row)?;
+            ctx::row_ref(&row)
+        }
+        ReachTarget::NodeVm { node } => put_own_reach(ctx, &ReachTarget::NodeVm { node: node.clone() }, Some(reach.clone()))?,
+        ReachTarget::SandboxProvider { provider } => {
+            let mut ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+            let Some(p) = ws.sandbox_providers.iter_mut().find(|p| &p.id == provider) else {
+                return invalid("no such sandbox provider");
+            };
+            p.reach = Some(reach.clone());
+            ctx.put(&mut ws)?;
+            ctx::row_ref(&ws)
+        }
+    })
+}
+
+/// The reach an Isolated VM or a sandbox provider keeps of its own: None
+/// when it follows its machine's (a VM) or serves every work (a provider).
+fn own_reach(ctx: &Ctx, target: &ReachTarget) -> R<Option<Reach>> {
+    Ok(match target {
+        ReachTarget::NodeVm { node } => vm_node(ctx, node)?.vm_reach,
+        ReachTarget::SandboxProvider { provider } => {
+            let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+            match ws.sandbox_providers.into_iter().find(|p| &p.id == provider) {
+                Some(p) => p.reach,
+                None => return invalid("no such sandbox provider"),
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Sets (or, None, clears: `inherit`) the reach an Isolated VM or a
+/// sandbox provider keeps of its own.
+fn put_own_reach(ctx: &mut Ctx, target: &ReachTarget, reach: Option<Reach>) -> R<RowRef> {
+    match target {
+        ReachTarget::NodeVm { node } => {
+            let mut row = vm_node(ctx, node)?;
+            row.vm_reach = reach;
+            ctx.put(&mut row)?;
+            Ok(ctx::row_ref(&row))
+        }
+        ReachTarget::SandboxProvider { provider } => {
+            let mut ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+            let Some(p) = ws.sandbox_providers.iter_mut().find(|p| &p.id == provider) else {
+                return invalid("no such sandbox provider");
+            };
+            p.reach = reach;
+            ctx.put(&mut ws)?;
+            Ok(ctx::row_ref(&ws))
+        }
+        _ => invalid("only a machine's Isolated VM or a sandbox provider keeps a reach of its own"),
+    }
+}
+
+/// What a resource's reach bounds now: None for a sandbox provider with no
+/// reach of its own (it serves every work, sealed compartments included);
+/// an Isolated VM that follows its machine's reach, the machine's.
+fn bounding_reach(ctx: &Ctx, target: &ReachTarget) -> R<Option<Reach>> {
+    match target {
+        ReachTarget::SandboxProvider { .. } => own_reach(ctx, target),
+        _ => Ok(Some(reach_of(ctx, target)?.1)),
+    }
+}
+
+/// The places that take threads and whose reach covers the work, in id
+/// order, switched on or off.
+pub(crate) fn places_covering(ctx: &Ctx, reaching: &Reaching) -> R<Vec<Place>> {
+    let mut places: Vec<Place> = ctx
+        .list::<Place>("1", &[])?
+        .into_iter()
+        .filter(|p| p.kind.takes_threads() && reaching.covers(&p.reach))
+        .collect();
+    places.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(places)
+}
+
+/// What a thread waits on when nothing of a kind reaches it.
+pub(crate) fn waits_for(needs: ReachNeeds, reaching: &Reaching) -> Capacity {
+    let at = reaching.blocker();
+    Capacity::Reach {
+        needs,
+        project: at.project.clone(),
+        compartment: at.compartment.clone(),
+    }
+}
+
+/// A resource used by work of a project (none: outside projects): refused
+/// unless its reach covers it.
+pub(crate) fn used_in(ctx: &Ctx, target: &ReachTarget, project: Option<&ProjectId>) -> R<()> {
+    let (name, reach) = reach_of(ctx, target)?;
+    let work = of_work(ctx, project)?;
+    if work.covers(&reach) {
+        return Ok(());
+    }
+    invalid(format!(
+        "{name} does not reach {}: set who may use it first, or use one that does",
+        where_words(ctx, &work.own)?
+    ))
+}
+
+/// A thread's use of a resource: refused unless its reach covers the
+/// thread, as itself and as its root.
+pub(crate) fn used_by(ctx: &Ctx, target: &ReachTarget, thread: &Thread) -> R<String> {
+    let (name, reach) = reach_of(ctx, target)?;
+    let reaching = reaching(ctx, thread)?;
+    if reaching.covers(&reach) {
+        return Ok(name);
+    }
+    // Named to a calling thread only where its own work is reached.
+    if let ReachTarget::Place { place } = target {
+        super::remote::place_reached(ctx, place)?;
+    }
+    invalid(format!(
+        "{name} does not reach this thread ({})",
+        where_words(ctx, reaching.blocker())?
+    ))
+}
+
+// ------------------------------------------------------- what stands on it
+
+/// One thread bound to something its reach no longer covers.
+struct Strand {
+    thread: Thread,
+    account: bool,
+    place: bool,
+    /// Running on the hub's own node, at no place (a workspace with no
+    /// place for threads), while it is sealed: that machine names no
+    /// compartment. Every running sealed thread at no place whose turn the
+    /// hub has not said it placed in a cloud sandbox (`turn_in_sandbox`)
+    /// counts as one, so a turn not yet placed fails closed.
+    hub: bool,
+    /// Running in a cloud sandbox of its own (`turn_in_sandbox`), at no
+    /// place, while its work straddles a sealed wall or its lineage is
+    /// unseen up to its root: what `start_in_sandbox` would never start.
+    sandbox: bool,
+    pinned: bool,
+    choices: Vec<String>,
+}
+
+impl Strand {
+    fn words(&self) -> String {
+        let title = if self.thread.title.is_empty() {
+            self.thread.id.to_string()
+        } else {
+            format!("{} ({})", self.thread.title, self.thread.id)
+        };
+        let mut on = Vec::new();
+        if self.account {
+            on.push("its account");
+        }
+        if self.place || self.pinned {
+            on.push("its place");
+        }
+        if self.hub {
+            on.push("the hub's own machine");
+        }
+        if self.sandbox {
+            on.push("its cloud sandbox, across a sealed wall");
+        }
+        if !self.choices.is_empty() {
+            on.push("its integration");
+        }
+        format!("the thread {title} through {}", on.join(" and "))
+    }
+
+    /// Running at a place, or on an account, out of reach: it cannot be
+    /// moved under itself.
+    fn fixed(&self) -> bool {
+        (self.place || self.account || self.hub || self.sandbox) && self.thread.state == ThreadState::Running
+    }
+}
+
+/// Which threads a change may strand.
+#[derive(Clone, Copy)]
+pub(crate) enum Among<'a> {
+    /// Every thread.
+    All,
+    /// The threads of a project: those in it, and those with a parent in it
+    /// anywhere up to their root (a helper made before a move, or one whose
+    /// parent is in another project, is never missed).
+    Project(&'a ProjectId),
+    /// A thread and every thread under it.
+    Under(&'a ThreadId),
+}
+
+/// A thread's parents, nearest first, up to its root (at most
+/// `ROOT_DEPTH`).
+fn parents(ctx: &Ctx, thread: &Thread) -> R<Vec<Thread>> {
+    let mut out: Vec<Thread> = Vec::new();
+    let mut at = thread.parent.as_ref().map(|p| p.thread.clone());
+    while let Some(id) = at {
+        if out.len() >= ROOT_DEPTH || id == thread.id || out.iter().any(|t| t.id == id) {
+            break;
+        }
+        let Some(up) = super::registry::any_thread(ctx.conn, id.as_str())? else {
+            break;
+        };
+        at = up.parent.as_ref().map(|p| p.thread.clone());
+        out.push(up);
+    }
+    Ok(out)
+}
+
+fn among(ctx: &Ctx, thread: &Thread, which: Among) -> R<bool> {
+    Ok(match which {
+        Among::All => true,
+        Among::Project(project) => {
+            thread.project.as_ref() == Some(project)
+                || parents(ctx, thread)?.iter().any(|t| t.project.as_ref() == Some(project))
+        }
+        Among::Under(id) => &thread.id == id || parents(ctx, thread)?.iter().any(|t| &t.id == id),
+    })
+}
+
+/// A thread and every thread under it, archived or not, by id.
+pub(crate) fn threads_under(ctx: &Ctx, thread: &ThreadId) -> R<BTreeSet<ThreadId>> {
+    let mut out = BTreeSet::new();
+    for row in ctx.list::<Thread>("1", &[])? {
+        if among(ctx, &row, Among::Under(thread))? {
+            out.insert(row.id);
+        }
+    }
+    Ok(out)
+}
+
+/// The threads not archived bound to something whose reach no longer
+/// covers them, as the record stands now. With `check_no_place`, a running
+/// thread at no place too, once its work is sealed: on the hub's own
+/// machine, or in a cloud sandbox across a wall. A change of a resource's
+/// reach alone (`reach.set`) moves no thread's work across a wall, so it
+/// leaves those out; a seal or a move does not.
+fn strands(ctx: &Ctx, which: Among, check_no_place: bool) -> R<Vec<Strand>> {
+    let mut out = Vec::new();
+    for thread in ctx.list::<Thread>("state != 'archived'", &[])? {
+        if !among(ctx, &thread, which)? {
+            continue;
+        }
+        let reaching = reaching(ctx, &thread)?;
+        let out_of = |reach: &Reach| !reaching.covers(reach);
+        let account = match &thread.account {
+            Some(bound) => ctx
+                .get::<Account>(&bound.name)?
+                .is_some_and(|a| out_of(&a.reach)),
+            None => false,
+        };
+        let place = match &thread.place {
+            Some(place) => ctx
+                .get::<Place>(place.as_str())?
+                .is_some_and(|p| out_of(&p.reach)),
+            None => false,
+        };
+        // The hub's own node runs a thread at no place only while it is
+        // not sealed: sealed now, it runs where nothing reaches it. A turn
+        // the hub placed in a cloud sandbox of its own runs on no machine
+        // of the workspace: it strands only once its work straddles a wall
+        // (or its lineage is unseen), as it would never have started so.
+        let (hub, sandbox) = if check_no_place
+            && thread.state == ThreadState::Running
+            && thread.place.is_none()
+            && reaching.sealed()
+        {
+            if thread.turn_in_sandbox && thread.node.is_none() {
+                (false, !crate::hub::sandbox_wall_ok(ctx, &thread, &reaching)?)
+            } else {
+                (true, false)
+            }
+        } else {
+            (false, false)
+        };
+        let pinned = match &thread.pinned_place {
+            Some(place) => ctx
+                .get::<Place>(place.as_str())?
+                .is_some_and(|p| out_of(&p.reach)),
+            None => false,
+        };
+        let mut choices = Vec::new();
+        for choice in &thread.integration_choices {
+            // A choice of one since removed binds nothing (a record from
+            // before removals dropped them may still hold one).
+            let reach = match &choice.chosen {
+                Some(chosen) => reach_if_there(ctx, &ReachTarget::from(chosen))?,
+                None => None,
+            };
+            if reach.is_some_and(|reach| out_of(&reach)) {
+                choices.push(choice.kind.clone());
+            }
+        }
+        if account || place || hub || sandbox || pinned || !choices.is_empty() {
+            out.push(Strand {
+                thread,
+                account,
+                place,
+                hub,
+                sandbox,
+                pinned,
+                choices,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// What can never be left out of a resource's reach, as the record stands
+/// now: owed work and routines waiting on it, a project's repositories
+/// through it, a project's places for threads and for jobs.
+fn fixed_uses(ctx: &Ctx, target: &ReachTarget) -> R<Vec<String>> {
+    let (_, reach) = reach_of(ctx, target)?;
+    let needs = match target {
+        ReachTarget::Account { account } => Needs::Account {
+            account: account.clone(),
+        },
+        ReachTarget::Place { place } => Needs::Place {
+            place: place.clone(),
+        },
+        ReachTarget::Connection { connection } => Needs::Connection {
+            connection: connection.clone(),
+        },
+        ReachTarget::GitAccount { git_account } => Needs::GitAccount {
+            git_account: git_account.clone(),
+        },
+        ReachTarget::Channel { channel } => Needs::Channel {
+            channel: channel.clone(),
+        },
+        // A resource is waited on as room, not as a need.
+        ReachTarget::Resource { resource } => return resource_uses(ctx, resource, &reach),
+        // An Isolated VM or a sandbox provider is named as a target, never
+        // waited on.
+        ReachTarget::NodeVm { .. } | ReachTarget::SandboxProvider { .. } => return target_uses(ctx, target, &reach),
+    };
+    // A place's or an account's room is waited on too.
+    let room = match target {
+        ReachTarget::Place { place } => Some(WaitOn::Capacity { of: Capacity::Place { place: place.clone() } }),
+        ReachTarget::Account { account } => Some(WaitOn::Capacity { of: Capacity::Account { account: account.clone() } }),
+        _ => None,
+    };
+    let need = WaitOn::Needs { of: needs };
+    let on_it = |on: &WaitOn| *on == need || room.as_ref() == Some(on);
+    let mut names = Vec::new();
+    for item in ctx.list::<Item>("1", &[])? {
+        if item.state.owed()
+            && item.waits_on.iter().any(|w| on_it(&w.on))
+            && !of_work(ctx, item.project.as_ref())?.covers(&reach)
+        {
+            names.push(format!("{} ({})", item.title, item.id));
+        }
+    }
+    for routine in ctx.list::<Routine>("1", &[])? {
+        let project = match &routine.scope {
+            Scope::Project { project } => Some(project),
+            _ => None,
+        };
+        if routine.waits_on.iter().any(|w| on_it(&w.on)) && !of_work(ctx, project)?.covers(&reach) {
+            names.push(format!("the routine {} ({})", routine.name, routine.id));
+        }
+    }
+    for project in ctx.list::<Project>("1", &[])? {
+        if project.state == ProjectState::Archived {
+            continue;
+        }
+        let covers = of_work(ctx, Some(&project.id))?.covers(&reach);
+        if covers {
+            continue;
+        }
+        match target {
+            ReachTarget::GitAccount { git_account }
+                if project
+                    .settings
+                    .repos
+                    .iter()
+                    .any(|repo| repo.git_account.as_ref() == Some(git_account)) =>
+            {
+                names.push(format!("the project {}'s repositories", project.name));
+            }
+            ReachTarget::Place { place } => {
+                if project.settings.task_places.iter().any(|s| &s.place == place) {
+                    names.push(format!("the project {}'s places for threads", project.name));
+                }
+                if project.settings.job_places.iter().any(|s| &s.place == place) {
+                    names.push(format!("the project {}'s places for jobs", project.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(names)
+}
+
+/// What can never be left out of a resource's reach: owed work and
+/// routines waiting on it, and the threads and jobs that hold it or wait
+/// for it in the queue. A narrowed reach never strands a holder or a
+/// waiter across a wall.
+fn resource_uses(ctx: &Ctx, resource: &ResourceId, reach: &Reach) -> R<Vec<String>> {
+    let on = WaitOn::Capacity {
+        of: Capacity::Resource { resource: resource.clone() },
+    };
+    let mut names = Vec::new();
+    for item in ctx.list::<Item>("1", &[])? {
+        if item.state.owed()
+            && item.waits_on.iter().any(|w| w.on == on)
+            && !of_work(ctx, item.project.as_ref())?.covers(reach)
+        {
+            names.push(format!("{} ({})", item.title, item.id));
+        }
+    }
+    for routine in ctx.list::<Routine>("1", &[])? {
+        let project = match &routine.scope {
+            Scope::Project { project } => Some(project),
+            _ => None,
+        };
+        if routine.waits_on.iter().any(|w| w.on == on) && !of_work(ctx, project)?.covers(reach) {
+            names.push(format!("the routine {} ({})", routine.name, routine.id));
+        }
+    }
+    for runner in resource_runners(ctx, resource)? {
+        if let Some((words, reaching)) = runner_reaching(ctx, &runner)? {
+            if !reaching.covers(reach) {
+                names.push(words);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The threads and jobs that hold a resource, then those waiting for it in
+/// the queue.
+fn resource_runners(ctx: &Ctx, resource: &ResourceId) -> R<Vec<Runner>> {
+    let mut out: Vec<Runner> = match ctx.get::<Resource>(resource.as_str())? {
+        Some(row) => row.holders.into_iter().map(|h| h.by).collect(),
+        None => Vec::new(),
+    };
+    let waits_for = Capacity::Resource { resource: resource.clone() };
+    for entry in ctx.list::<QueueEntry>("1", &[])? {
+        if entry.waits_for == waits_for && !out.contains(&entry.who) {
+            out.push(entry.who);
+        }
+    }
+    Ok(out)
+}
+
+/// A thread or a job as a reach sees it (a job by its thread), with its
+/// words; none for one whose row, or whose job's thread, is gone.
+fn runner_reaching(ctx: &Ctx, runner: &Runner) -> R<Option<(String, Reaching)>> {
+    let (thread, words) = match runner {
+        Runner::Thread { thread } => (thread.clone(), None),
+        Runner::Job { job } => match ctx.get::<Job>(job.as_str())? {
+            Some(row) => (row.thread, Some(format!("the job {job}"))),
+            None => return Ok(None),
+        },
+    };
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
+        return Ok(None);
+    };
+    let words = words.unwrap_or_else(|| {
+        if row.title.is_empty() {
+            format!("the thread {}", row.id)
+        } else {
+            format!("the thread {} ({})", row.title, row.id)
+        }
+    });
+    Ok(Some((words, reaching(ctx, &row)?)))
+}
+
+/// Whether a resource's reach covers a thread or a job (by its thread):
+/// never one whose row, or whose job's thread, is gone.
+pub(crate) fn runner_covered(ctx: &Ctx, reach: &Reach, runner: &Runner) -> R<bool> {
+    Ok(runner_reaching(ctx, runner)?.is_some_and(|(_, reaching)| reaching.covers(reach)))
+}
+
+/// A taker of a resource (a thread, or a job by its thread): refused
+/// unless the resource's reach covers it.
+pub(crate) fn resource_used_by(ctx: &Ctx, resource: &ResourceId, runner: &Runner) -> R<()> {
+    let thread: Thread = match runner {
+        Runner::Thread { thread } => ctx.need(thread.as_str())?,
+        Runner::Job { job } => {
+            let job: Job = ctx.need(job.as_str())?;
+            ctx.need(job.thread.as_str())?
+        }
+    };
+    used_by(ctx, &ReachTarget::Resource { resource: resource.clone() }, &thread)?;
+    Ok(())
+}
+
+/// Every project's places for threads still reach it: what a reach or a
+/// compartment change would leave listed but out of reach.
+fn listed_out_of_reach(ctx: &Ctx, only: Option<&ProjectId>) -> R<Vec<String>> {
+    let mut names = Vec::new();
+    for project in ctx.list::<Project>("1", &[])? {
+        if project.state == ProjectState::Archived || only.is_some_and(|p| p != &project.id) {
+            continue;
+        }
+        let work = of_work(ctx, Some(&project.id))?;
+        for switch in &project.settings.task_places {
+            if let Some(place) = ctx.get::<Place>(switch.place.as_str())? {
+                if !work.covers(&place.reach) {
+                    names.push(format!("{} in the project {}'s places for threads", place.name, project.name));
+                }
+            }
+        }
+        for switch in &project.settings.job_places {
+            if let Some(place) = ctx.get::<Place>(switch.place.as_str())? {
+                if place.kind.takes_threads() && !work.covers(&place.reach) {
+                    names.push(format!("{} in the project {}'s places for jobs", place.name, project.name));
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Unbinds a stranded thread from what no longer reaches it, and says so
+/// in the thread. Its next turn is placed and served afresh.
+/// `stopped`: its turn is being stopped (a project's untouched setup
+/// discussion, [`super::project::stop_untouched_setup`]), so it is unbound
+/// from its place too, as the next turn must be placed afresh.
+fn unbind(ctx: &mut Ctx, strand: Strand, why: &str, stopped: bool) -> R<()> {
+    let mut row = strand.thread;
+    if strand.account {
+        row.account = None;
+    }
+    if strand.place && (row.state != ThreadState::Running || stopped) {
+        row.place = None;
+    }
+    if strand.pinned {
+        row.pinned_place = None;
+    }
+    for kind in &strand.choices {
+        row.integration_choices.retain(|c| &c.kind != kind);
+    }
+    ctx.put(&mut row)?;
+    ctx.emit(
+        EventKind::ThreadReachMoved,
+        ctx::row_ref(&row),
+        json!({
+            "why": why,
+            "account": strand.account,
+            "place": strand.place || strand.pinned,
+            "integrations": strand.choices,
+        }),
+    );
+    Ok(())
+}
+
+/// After a change, the threads it strands: refused, naming them, when
+/// `refuse` holds or one cannot be moved; otherwise each is unbound.
+/// `check_no_place` as `strands` takes it.
+pub(crate) fn settle_strands(ctx: &mut Ctx, which: Among, check_no_place: bool, refuse: bool, why: &str, what: &str) -> R<()> {
+    settle_strands_but(ctx, which, check_no_place, refuse, why, what, None)
+}
+
+/// [`settle_strands`], but `stopped`, a thread whose turn is being stopped,
+/// never holds the change up: it is unbound, its place too.
+#[allow(clippy::too_many_arguments)]
+fn settle_strands_but(ctx: &mut Ctx, which: Among, check_no_place: bool, refuse: bool, why: &str, what: &str, stopped: Option<&ThreadId>) -> R<()> {
+    let found = strands(ctx, which, check_no_place)?;
+    let is_stopped = |s: &Strand| stopped == Some(&s.thread.id);
+    let fixed: Vec<String> = found.iter().filter(|s| s.fixed() && !is_stopped(s)).map(Strand::words).collect();
+    if !fixed.is_empty() {
+        return conflict(format!(
+            "{what} would leave out {}, running there now: let it finish or move it first",
+            fixed.join(", ")
+        ));
+    }
+    if refuse && !found.is_empty() {
+        let names: Vec<String> = found.iter().map(Strand::words).collect();
+        return ctx::no(Rejected::Stranded {
+            reason: format!("{what} would leave out {}: move them first, or force it to unbind them", names.join(", ")),
+            threads: found.iter().map(|s| s.thread.id.clone()).collect(),
+        });
+    }
+    for strand in found {
+        let stopped = is_stopped(&strand);
+        unbind(ctx, strand, why, stopped)?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------- commands
+
+pub(crate) fn check_reach(ctx: &Ctx, reach: &Reach) -> R<()> {
+    match &reach.projects {
+        ProjectReach::Only { projects } => {
+            if projects.is_empty() {
+                return invalid("name a project, or reach no project");
+            }
+            for project in projects {
+                ctx.need::<Project>(project.as_str())?;
+            }
+        }
+        ProjectReach::Compartments { compartments } => {
+            if compartments.is_empty() {
+                return invalid("name a compartment, or reach no project");
+            }
+            for compartment in compartments {
+                ctx.need::<Compartment>(compartment.as_str())?;
+            }
+        }
+        ProjectReach::None | ProjectReach::All => {}
+    }
+    if let ThreadReach::Only { threads } = &reach.threads {
+        if threads.is_empty() {
+            return invalid("name a thread, or reach no thread outside projects");
+        }
+        for thread in threads {
+            ctx.need::<Thread>(thread.as_str())?;
+        }
+    }
+    for line in &reach.lines {
+        ctx.need::<Channel>(line)?;
+    }
+    for project in &reach.except {
+        ctx.need::<Project>(project.as_str())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn reach_set(ctx: &mut Ctx, a: &ReachSet) -> R<Output> {
+    // An Isolated VM and a sandbox provider keep a reach of their own, or
+    // none (`inherit`): the machine's for a VM, every work for a provider.
+    let own = matches!(a.target, ReachTarget::NodeVm { .. } | ReachTarget::SandboxProvider { .. });
+    if a.inherit && !own {
+        return invalid("`inherit` is for a machine's Isolated VM (`node_vm`) or a sandbox provider (`sandbox_provider`) alone");
+    }
+    let (name, before) = reach_of(ctx, &a.target)?;
+    // A reach left out never widens it to everywhere: only `inherit` goes
+    // without one.
+    let asked = match (&a.reach, a.inherit) {
+        (Some(reach), false) => reach.clone(),
+        (_, true) => Reach::everywhere(),
+        (None, false) => return invalid("name `reach` (who may use it), or pass `inherit`"),
+    };
+    if !a.inherit {
+        check_reach(ctx, &asked)?;
+    }
+    if let ReachTarget::Place { place } = &a.target {
+        let row: Place = ctx.need(place.as_str())?;
+        if !row.kind.takes_threads() && !asked.is_everywhere() {
+            return invalid(format!("{} {}", row.name, row.kind.takes_no_threads()));
+        }
+    }
+    // What it reached before this change: a thread kept, failing closed,
+    // that it left out already holds up nothing now.
+    let before_bound = bounding_reach(ctx, &a.target)?;
+    let reach = asked.tidy();
+    let row = if own {
+        // One set equal to what it would have anyway is still its own from
+        // then on.
+        let after = (!a.inherit).then(|| reach.clone());
+        if own_reach(ctx, &a.target)? == after {
+            return Ok(Output::Skipped {
+                reason: if a.inherit { "it keeps no reach of its own already".into() } else { "it reaches that already".into() },
+            });
+        }
+        put_own_reach(ctx, &a.target, after)?
+    } else {
+        if reach == before {
+            return Ok(Output::Skipped {
+                reason: "it reaches that already".into(),
+            });
+        }
+        put_reach(ctx, &a.target, &reach)?
+    };
+    // What it reaches now (none: a provider serving every work, which
+    // leaves nothing out).
+    let bound = bounding_reach(ctx, &a.target)?;
+    // Threads forced past that kept their own target, failing closed.
+    let mut kept = Vec::new();
+    if let Some(reach) = &bound {
+        let fixed = fixed_uses(ctx, &a.target)?;
+        if !fixed.is_empty() {
+            return conflict(format!(
+                "{name} is used by {}, which that reach leaves out: move or clear them first",
+                fixed.join(", ")
+            ));
+        }
+        // A thread set to run in an Isolated VM or a sandbox provider the
+        // reach now leaves out is refused, or (forced) runs where it would
+        // with no target of its own, unless that takes it out of isolation.
+        if own {
+            kept.extend(thread_targets_left_out(ctx, &a.target, reach, before_bound.as_ref(), a.force, &name)?);
+        }
+        // A machine's place narrowed narrows its Isolated VM too, while
+        // the VM follows the machine's reach.
+        if let ReachTarget::Place { place } = &a.target {
+            let at: Place = ctx.need(place.as_str())?;
+            if let Some(node) = at.node.as_ref() {
+                if let Some(row) = ctx.get::<Node>(node.as_str())?.filter(|n| !n.revoked && n.sandbox.is_none() && n.vm_reach.is_none()) {
+                    let vm = ReachTarget::NodeVm { node: row.id.clone() };
+                    let vm_name = format!("{}'s Isolated VM", row.name);
+                    let uses = target_uses(ctx, &vm, reach)?;
+                    if !uses.is_empty() {
+                        return conflict(format!("{vm_name} is used by {}, which that reach leaves out: move or clear them first", uses.join(", ")));
+                    }
+                    kept.extend(thread_targets_left_out(ctx, &vm, reach, before_bound.as_ref(), a.force, &vm_name)?);
+                }
+            }
+        }
+    }
+    // A reach alone moves no work across a wall: a thread at no place is
+    // stranded by none (#12793 L1).
+    settle_strands(ctx, Among::All, false, !a.force, &format!("{name} no longer reaches it"), &format!("That reach of {name}"))?;
+    ctx.emit(
+        EventKind::ReachSet,
+        row,
+        json!({ "target": a.target, "reach": bound, "force": a.force, "inherit": a.inherit, "kept": kept }),
+    );
+    // A resource an open ask's setting names (the place of a job it asks
+    // for), narrowed into a sealed compartment, may leave the Hive it was
+    // raised to seeing no ask: the member's then.
+    super::ask::reroute_unseen(ctx)?;
+    Ok(Output::Done)
+}
+
+pub(crate) fn compartment_create(ctx: &mut Ctx, a: &CompartmentCreate) -> R<Output> {
+    named(&a.name, "a compartment's name")?;
+    let name = a.name.trim();
+    if ctx
+        .list::<Compartment>("1", &[])?
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case(name))
+    {
+        return conflict(format!("there is a compartment named {name} already"));
+    }
+    let id = ctx.new_id(RowKind::Compartment, &a.id)?;
+    let mut row = Compartment {
+        id,
+        name: name.to_owned(),
+        sealed: a.sealed,
+        rev: Revision::ZERO,
+        created_rev: Revision::ZERO,
+    };
+    ctx.put(&mut row)?;
+    ctx.emit(
+        EventKind::CompartmentCreated,
+        ctx::row_ref(&row),
+        json!({ "name": row.name, "sealed": row.sealed }),
+    );
+    Ok(created(&row))
+}
+
+pub(crate) fn compartment_update(ctx: &mut Ctx, a: &CompartmentUpdate) -> R<Output> {
+    let mut row: Compartment = ctx.need(a.compartment.as_str())?;
+    let before = row.clone();
+    if let Some(name) = &a.name {
+        named(name, "a compartment's name")?;
+        let name = name.trim();
+        if ctx
+            .list::<Compartment>("1", &[])?
+            .iter()
+            .any(|c| c.id != row.id && c.name.eq_ignore_ascii_case(name))
+        {
+            return conflict(format!("there is a compartment named {name} already"));
+        }
+        row.name = name.to_owned();
+    }
+    if let Some(sealed) = a.sealed {
+        row.sealed = sealed;
+    }
+    if row.name == before.name && row.sealed == before.sealed {
+        return Ok(Output::Skipped {
+            reason: "it is that already".into(),
+        });
+    }
+    ctx.put(&mut row)?;
+    if row.sealed && !before.sealed {
+        let what = format!("Sealing {}", row.name);
+        let why = format!("{} was sealed", row.name);
+        for project in in_compartment(ctx, &row.id)? {
+            settle_project(ctx, &project, &what, &why)?;
+        }
+        // An open ask raised to a Hive thread now outside the sealed wall
+        // it is behind is the member's now.
+        super::ask::reroute_unseen(ctx)?;
+    }
+    if row.sealed != before.sealed {
+        // Its projects' items moved to another wall: each link follows.
+        super::item::rewall_links(ctx, super::item::Rewall::All)?;
+    }
+    ctx.emit(
+        EventKind::CompartmentUpdated,
+        ctx::row_ref(&row),
+        json!({ "name": row.name, "sealed": row.sealed }),
+    );
+    Ok(Output::Done)
+}
+
+fn in_compartment(ctx: &Ctx, compartment: &CompartmentId) -> R<Vec<Project>> {
+    Ok(ctx
+        .list::<Project>("1", &[])?
+        .into_iter()
+        .filter(|p| p.compartment.as_ref() == Some(compartment) && p.state != ProjectState::Archived)
+        .collect())
+}
+
+/// After what reaches a project's work changed (it moved between
+/// compartments, or its compartment was sealed), with the change already
+/// put: refused, naming them, when it leaves out the project's places for
+/// threads, its repositories through a Git account, owed work or a routine
+/// of it waiting on a resource, or a thread of it running on what no longer
+/// reaches it; otherwise each thread of it bound to such a thing is unbound
+/// and told.
+pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: &str) -> R<()> {
+    let out = listed_out_of_reach(ctx, Some(&project.id))?;
+    if !out.is_empty() {
+        return conflict(format!(
+            "{what} would leave {} out of reach: take them out first, or set their reach to name it",
+            out.join(", ")
+        ));
+    }
+    let fixed = fixed_of_project(ctx, project)?;
+    if !fixed.is_empty() {
+        return conflict(format!(
+            "{what} would leave out the project {}'s {}: move or clear them first",
+            project.name,
+            fixed.join(", ")
+        ));
+    }
+    // Its setup discussion's first turn, no person in it yet, never holds
+    // up sealing or moving a project just made: it is stopped, and its next
+    // turn placed afresh within the new walls.
+    let stopped = super::project::stop_untouched_setup(ctx, project)?;
+    settle_strands_but(ctx, Among::Project(&project.id), true, false, why, what, stopped.as_ref())
+}
+
+/// The resources whose reach names a compartment, by name.
+fn naming(ctx: &Ctx, compartment: &CompartmentId) -> R<Vec<String>> {
+    let names_it = |reach: &Reach| matches!(&reach.projects, ProjectReach::Compartments { compartments } if compartments.contains(compartment));
+    let mut out = Vec::new();
+    out.extend(ctx.list::<Account>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
+    out.extend(ctx.list::<Place>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
+    out.extend(ctx.list::<Connection>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
+    out.extend(
+        ctx.list::<GitAccount>("1", &[])?
+            .into_iter()
+            .filter(|r| names_it(&r.reach))
+            .map(|r| format!("{}@{}", r.login, r.host)),
+    );
+    out.extend(ctx.list::<Channel>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
+    out.extend(ctx.list::<Resource>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
+    out.extend(ctx.list::<Node>("1", &[])?.into_iter().filter(|n| n.vm_reach.as_ref().is_some_and(names_it)).map(|n| format!("{}'s Isolated VM", n.name)));
+    if let Some(ws) = ctx.get::<Workspace>(WORKSPACE_KEY)? {
+        out.extend(ws.sandbox_providers.into_iter().filter(|p| p.reach.as_ref().is_some_and(names_it)).map(|p| p.name));
+    }
+    out.sort();
+    Ok(out)
+}
+
+pub(crate) fn compartment_remove(ctx: &mut Ctx, a: &OnCompartment) -> R<Output> {
+    let row: Compartment = ctx.need(a.compartment.as_str())?;
+    let mut projects: Vec<String> = ctx
+        .list::<Project>("1", &[])?
+        .into_iter()
+        .filter(|p| p.compartment.as_ref() == Some(&row.id))
+        .map(|p| p.name)
+        .collect();
+    if !projects.is_empty() {
+        projects.sort();
+        return conflict(format!(
+            "{} holds {}: move them out first",
+            row.name,
+            projects.join(", ")
+        ));
+    }
+    let named_by = naming(ctx, &row.id)?;
+    if !named_by.is_empty() {
+        return conflict(format!(
+            "the reach of {} names {}: change it first",
+            named_by.join(", "),
+            row.name
+        ));
+    }
+    ctx.remove(RowKind::Compartment, row.id.as_str())?;
+    // A thing left on its wall (its items moved out before a rewall ran)
+    // follows its items.
+    super::item::rewall_links(ctx, super::item::Rewall::All)?;
+    ctx.emit(
+        EventKind::CompartmentRemoved,
+        ctx::row_ref(&row),
+        json!({ "name": row.name }),
+    );
+    Ok(Output::Done)
+}
+
+pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) -> R<Output> {
+    let mut row: Project = ctx.need(a.project.as_str())?;
+    if let Some(compartment) = &a.compartment {
+        ctx.need::<Compartment>(compartment.as_str())?;
+    }
+    if row.compartment == a.compartment {
+        return Ok(Output::Skipped {
+            reason: "it is there already".into(),
+        });
+    }
+    row.compartment = a.compartment.clone();
+    ctx.put(&mut row)?;
+    let words = match &a.compartment {
+        Some(c) => ctx.need::<Compartment>(c.as_str())?.name,
+        None => "no compartment".to_owned(),
+    };
+    let what = format!("Moving {} to {words}", row.name);
+    settle_project(ctx, &row, &what, &format!("its project moved to {words}"))?;
+    // An open ask raised to a Hive thread that no longer sees it (its
+    // project, or the asker's, moved behind a sealed wall) is the member's
+    // now.
+    super::ask::reroute_unseen(ctx)?;
+    // Its items may be on another wall now: each link follows.
+    super::item::rewall_links(ctx, super::item::Rewall::All)?;
+    ctx.emit(
+        EventKind::ProjectCompartmentSet,
+        ctx::row_ref(&row),
+        json!({ "compartment": a.compartment }),
+    );
+    Ok(Output::Done)
+}
+
+/// What a project's work waits on, or reaches its repositories through,
+/// that no longer covers it: its repositories through a Git account, owed
+/// work and routines of it waiting on a resource, and its threads' holds
+/// and queue entries on a resource ([`resource_strands`]).
+fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
+    let work = of_work(ctx, Some(&project.id))?;
+    let mut names = Vec::new();
+    for repo in &project.settings.repos {
+        let Some(id) = &repo.git_account else { continue };
+        if let Some(account) = ctx.get::<GitAccount>(id.as_str())? {
+            let words = format!("repositories through {}@{}", account.login, account.host);
+            if !work.covers(&account.reach) && !names.contains(&words) {
+                names.push(words);
+            }
+        }
+    }
+    let items = ctx.list::<Item>(
+        "project = ?",
+        &[rusqlite::types::Value::Text(project.id.to_string())],
+    )?;
+    for item in items.into_iter().filter(|i| i.state.owed()) {
+        if let Some(name) = first_out_of_reach(ctx, &work, item.waits_on.iter().map(|w| &w.on))? {
+            names.push(format!("{} ({}) waiting on {name}", item.title, item.id));
+        }
+        if let Some(target) = &item.target {
+            if !super::targets::target_reaches(ctx, Some(&project.id), target)? {
+                names.push(format!("target for {} ({})", item.title, item.id));
+            }
+        }
+    }
+    // Where its threads and its roles' threads run: an Isolated VM or a
+    // sandbox provider whose reach no longer covers it. (Its discussion
+    // target is passed over when it cannot take a thread, and cleared when
+    // it is gone: `targets::discussion_target`.)
+    let off = |t: &Option<pill_proto::targets::ExecTarget>| -> R<bool> {
+        match t {
+            Some(t) => Ok(!super::targets::target_reaches(ctx, Some(&project.id), t)?),
+            None => Ok(false),
+        }
+    };
+    if off(&project.target)? {
+        names.push("target for its threads".to_owned());
+    }
+    for role in ctx.list::<Role>("1", &[])? {
+        if matches!(&role.scope, Scope::Project { project: p } if p == &project.id) && off(&role.target)? {
+            names.push(format!("role {}'s target", role.name));
+        }
+    }
+    for routine in ctx.list::<Routine>("1", &[])? {
+        if !matches!(&routine.scope, Scope::Project { project: p } if p == &project.id) {
+            continue;
+        }
+        if let Some(name) = first_out_of_reach(ctx, &work, routine.waits_on.iter().map(|w| &w.on))? {
+            names.push(format!("the routine {} ({}) waiting on {name}", routine.name, routine.id));
+        }
+    }
+    // The project's threads and their jobs holding a resource, or waiting
+    // for one in the queue, that no longer reaches them.
+    names.extend(resource_strands(ctx, Among::Project(&project.id))?);
+    Ok(names)
+}
+
+/// The threads (and their jobs) among `which` holding a resource, or
+/// waiting for one in the queue, that no longer reaches them, as the record
+/// stands now, in words. A change that would leave any is refused, never
+/// left to strand a hold or a wait across a wall.
+pub(crate) fn resource_strands(ctx: &Ctx, which: Among) -> R<Vec<String>> {
+    let mut names = Vec::new();
+    for resource in ctx.list::<Resource>("1", &[])? {
+        for runner in resource_runners(ctx, &resource.id)? {
+            let Some((words, reaching)) = runner_reaching(ctx, &runner)? else {
+                continue;
+            };
+            if !runner_among(ctx, &runner, which)? || reaching.covers(&resource.reach) {
+                continue;
+            }
+            let holds = resource.holders.iter().any(|h| h.by == runner);
+            names.push(format!("{words} {} {}", if holds { "holding" } else { "waiting for" }, resource.name));
+        }
+    }
+    Ok(names)
+}
+
+/// Whether a thread or a job (by its thread) is among `which`.
+fn runner_among(ctx: &Ctx, runner: &Runner, which: Among) -> R<bool> {
+    let thread = match runner {
+        Runner::Thread { thread } => thread.clone(),
+        Runner::Job { job } => match ctx.get::<Job>(job.as_str())? {
+            Some(row) => row.thread,
+            None => return Ok(false),
+        },
+    };
+    match ctx.get::<Thread>(thread.as_str())? {
+        Some(row) => among(ctx, &row, which),
+        None => Ok(false),
+    }
+}
+
+/// The first resource waited on that no longer covers the work, by name.
+/// A wait on one since removed holds nothing in or out of reach (a record
+/// from before removals took such waits off may still hold one).
+fn first_out_of_reach<'a>(ctx: &Ctx, work: &Reaching, waits: impl Iterator<Item = &'a WaitOn>) -> R<Option<String>> {
+    for on in waits {
+        let target = match on {
+            WaitOn::Needs { of } => target_of(of),
+            WaitOn::Capacity { of: Capacity::Resource { resource } } => Some(ReachTarget::Resource { resource: resource.clone() }),
+            WaitOn::Capacity { of: Capacity::Place { place } } => Some(ReachTarget::Place { place: place.clone() }),
+            WaitOn::Capacity { of: Capacity::Account { account } } => Some(ReachTarget::Account { account: account.clone() }),
+            _ => None,
+        };
+        if let Some(target) = target {
+            let Some(reach) = reach_if_there(ctx, &target)? else {
+                continue;
+            };
+            if !work.covers(&reach) {
+                let (name, _) = reach_of(ctx, &target)?;
+                return Ok(Some(name));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The resource a wait needs, where it has a reach.
+pub(crate) fn target_of(needs: &Needs) -> Option<ReachTarget> {
+    match needs {
+        Needs::Account { account } => Some(ReachTarget::Account {
+            account: account.clone(),
+        }),
+        Needs::Place { place } => Some(ReachTarget::Place {
+            place: place.clone(),
+        }),
+        Needs::Connection { connection } => Some(ReachTarget::Connection {
+            connection: connection.clone(),
+        }),
+        Needs::GitAccount { git_account } => Some(ReachTarget::GitAccount {
+            git_account: git_account.clone(),
+        }),
+        Needs::Channel { channel } => Some(ReachTarget::Channel {
+            channel: channel.clone(),
+        }),
+        Needs::Provider { .. } => None,
+    }
+}
+
+/// A project's places for threads, or for jobs: each must reach the
+/// project. The hub has no reach of its own (it takes no
+/// thread), so only a node is held to it.
+pub(crate) fn places_reach(ctx: &Ctx, project: &ProjectId, places: &[PlaceSwitch]) -> R<()> {
+    let work = of_work(ctx, Some(project))?;
+    for switch in places {
+        let place: Place = ctx.need(switch.place.as_str())?;
+        if place.kind.takes_threads() && !work.covers(&place.reach) {
+            return invalid(format!(
+                "{} does not reach {}: set who may use it first",
+                place.name,
+                where_words(ctx, &work.own)?
+            ));
+        }
+    }
+    Ok(())
+}

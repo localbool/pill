@@ -1,0 +1,669 @@
+//! `wip/<slug>` branches, as `pill/scripts/wip-common.sh` names them: what
+//! a slug may be ([`wip_slug`]). A branch a cloud sandbox's thread pushes
+//! through the hub (`branch_push`) is named exactly as `wip-push.sh` names
+//! a Mac's, so `wip-fetch.sh <slug> <sha>` fetches either the same way.
+//!
+//! What may go up to a repository whose project set `no_ai_attribution`
+//! (any branch) is held to the same rules as `wip-push.sh`'s: no commit of
+//! the branch's own (not on origin's `main`) carries an AI commit trailer
+//! ([`ai_trailer`], the script's `WIP_AI_TRAILER_RE`) or an AI author or
+//! committer ([`ai_identity`], its `WIP_AI_IDENTITY_RE`); the hub checks it
+//! before it pushes ([`Git::no_ai_attribution`]) and changes no commit
+//! itself. The tests run the script's own patterns beside these
+//! (`tests/wip_parity.rs`).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::Git;
+
+/// The longest slug.
+pub const WIP_SLUG_MOST: usize = 100;
+
+/// A wip branch, named both ways.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WipBranch {
+    pub slug: String,
+}
+
+impl WipBranch {
+    /// `wip/<slug>`.
+    pub fn branch(&self) -> String {
+        format!("wip/{}", self.slug)
+    }
+
+    /// `refs/heads/wip/<slug>`.
+    pub fn remote_ref(&self) -> String {
+        format!("refs/heads/wip/{}", self.slug)
+    }
+}
+
+/// The slug of `name` (`<slug>`, `wip/<slug>` or `refs/heads/wip/<slug>`),
+/// or why not, as `wip-common.sh`'s `wip_slug` says it. A slug is one path
+/// segment of lowercase letters, digits, `.`, `_` and `-`, starting with a
+/// letter or digit, at most 100 characters; never a name that reads as
+/// main, master, HEAD or a release, and never a tag or another ref.
+pub fn wip_slug(name: &str) -> Result<WipBranch, String> {
+    let slug = if name.starts_with("refs/tags/") || name.starts_with("tags/") {
+        return Err(format!("{name} is a tag; only wip/<slug> branches"));
+    } else if let Some(slug) = name.strip_prefix("refs/heads/wip/") {
+        slug
+    } else if name.starts_with("refs/") {
+        return Err(format!("{name} is not a wip/<slug> branch"));
+    } else if name.starts_with("origin/") {
+        return Err(format!("{name}: name the branch (wip/<slug>), not a remote-tracking ref"));
+    } else if let Some(slug) = name.strip_prefix("wip/") {
+        slug
+    } else {
+        name
+    };
+    if slug.is_empty() {
+        return Err(format!("no slug in '{name}'"));
+    }
+    if protected(slug) {
+        return Err(format!("'{slug}' is refused as a wip slug: it reads as a protected branch, a release or a tag"));
+    }
+    // `${#slug}` counts characters, as here.
+    if slug.chars().count() > WIP_SLUG_MOST {
+        return Err(format!("slug '{slug}' is over {WIP_SLUG_MOST} characters"));
+    }
+    let mut chars = slug.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !first_ok || !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')) {
+        return Err(format!("slug '{slug}' must be lowercase letters, digits, '.', '_' or '-' in one segment (no '/')"));
+    }
+    if slug.contains("..") || slug.ends_with(".lock") || slug.ends_with('.') {
+        return Err(format!("slug '{slug}' is not a valid branch name"));
+    }
+    Ok(WipBranch { slug: slug.to_owned() })
+}
+
+/// Whether `branch` (`<name>` or `refs/heads/<name>`) is a protected
+/// branch on origin: never replaced (`force_with_lease`) or deleted
+/// through Pill, whoever asks, and only fast-forwarded by the Hive. One is
+/// origin's default branch (`default_branch`, as origin's `HEAD` names it,
+/// compared without case), or reads as one whatever the repository says:
+/// `main`, `master`, `trunk`, `develop`, `gh-pages`, `head`, `release`, or
+/// `release/…`, `release-…`, `release.…`, `release_…` (all without case).
+/// A caller that rewrites or deletes asks origin for its default branch
+/// first and refuses when it cannot ([`Git::remote_default_branch`]): never
+/// a guess that `main` is the only one.
+pub fn is_protected_branch(branch: &str, default_branch: Option<&str>) -> bool {
+    let short = branch.trim();
+    let short = short.strip_prefix("refs/heads/").unwrap_or(short);
+    let lower = short.to_ascii_lowercase();
+    if let Some(default) = default_branch.map(str::trim).filter(|default| !default.is_empty()) {
+        let default = default.strip_prefix("refs/heads/").unwrap_or(default);
+        if default.eq_ignore_ascii_case(short) {
+            return true;
+        }
+    }
+    matches!(lower.as_str(), "main" | "master" | "trunk" | "develop" | "gh-pages" | "head" | "release") || ["release/", "release-", "release.", "release_"].iter().any(|prefix| lower.starts_with(prefix))
+}
+
+/// Whether `tag` (`<name>` or `refs/tags/<name>`) is a release tag: never
+/// pushed or deleted through Pill, whoever asks, the Hive too. One is
+/// `v` or `V` and an ASCII digit, then anything (`v1.4.0`, `V2`), as
+/// [`protected`] reads a slug and `.github/workflows/release.yml` runs the
+/// stable release on `v*.*.*`; except a Redpill build's tag
+/// (`*-redpill.*`, which that workflow leaves alone). A stable release tag
+/// is signed by a maintainer, which no tag Pill makes is, and one deleted
+/// cannot be made again from Pill.
+pub fn is_protected_tag(tag: &str) -> bool {
+    let short = tag.trim();
+    let short = short.strip_prefix("refs/tags/").unwrap_or(short);
+    let mut chars = short.chars();
+    matches!(chars.next(), Some('v' | 'V')) && chars.next().is_some_and(|c| c.is_ascii_digit()) && !short.contains("-redpill.")
+}
+
+/// `main | master | head | trunk | develop | gh-pages | release |
+/// release[-._][0-9]* | release[-._]v[0-9]* | v[0-9]*`, as the script's
+/// `case` matches them: a versioned release (`release-1.2`, `release_v3`)
+/// is refused; a slug that merely starts with `release` and a separator,
+/// with no version after it (`release-notes`, `release-v`), is an ordinary
+/// wip slug.
+fn protected(slug: &str) -> bool {
+    let digit_first = |rest: &str| rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+    matches!(slug, "main" | "master" | "head" | "trunk" | "develop" | "gh-pages" | "release")
+        || slug
+            .strip_prefix("release")
+            .and_then(|rest| rest.strip_prefix(['-', '.', '_']))
+            .is_some_and(|rest| digit_first(rest) || rest.strip_prefix('v').is_some_and(digit_first))
+        || slug.strip_prefix('v').is_some_and(digit_first)
+}
+
+// ------------------------------------------------------- commit hygiene
+
+/// `[[:space:]]`, as awk has it in the C locale.
+fn awk_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')
+}
+
+/// `[a-z0-9]` (on a lowercased line).
+fn alnum(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit()
+}
+
+/// `([^a-z]|$)`: `rest` (what follows a word) does not go on with a letter.
+fn ends_word(rest: &str) -> bool {
+    !rest.starts_with(|c: char| c.is_ascii_lowercase())
+}
+
+/// What follows each `needle` in `hay`, with where it starts.
+fn after<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+    hay.match_indices(needle).map(move |(at, _)| (at, &hay[at + needle.len()..]))
+}
+
+/// A display name: what comes before the first `<` (all of it when none).
+fn display_name(text: &str) -> &str {
+    text.split('<').next().unwrap_or(text)
+}
+
+/// What each `<` in `text` opens, up to the next `>`.
+fn bracketed(text: &str) -> impl Iterator<Item = &str> + '_ {
+    text.match_indices('<').filter_map(move |(at, _)| text[at + 1..].split_once('>').map(|(inner, _)| inner))
+}
+
+const TRAILER_KEYS: [&str; 7] = ["co-authored-by", "co-developed-by", "generated-by", "assisted-by", "ai-assisted-by", "signed-off-by", "helped-by"];
+/// A tool's or vendor's own name, the whole value's first word(s).
+const TRAILER_NAMES: [&str; 15] = ["anthropic", "openai", "chatgpt", "codex", "gemini", "copilot", "antigravity", "windsurf", "codeium", "tabnine", "amazon q", "opencode", "ampcode", "sourcegraph", "factory-droid"];
+/// What may come before a [`TRAILER_NAMES`] name: `GitHub Copilot`.
+const TRAILER_VENDORS: [&str; 2] = ["google", "github"];
+const FOOTER_TOOLS: [&str; 9] = ["claude", "codex", "chatgpt", "gemini", "copilot", "cursor", "aider", "antigravity", "opencode"];
+
+/// Whether a line of a commit message is an AI commit trailer, as
+/// `wip-common.sh`'s `WIP_AI_TRAILER_RE` matches it on the lowercased line:
+/// a `Co-authored-by` (or `Co-developed-by`, `Generated-by`, ...) whose
+/// value is an AI tool (named as an AI author is, [`ai_identity`]; a
+/// tool's or vendor's own name; `GPT-5`; `Jane (aider)`) or carries a
+/// vendor's own or a tool's bot address, or a "Generated with <tool>"
+/// footer that starts its line. Narrow on purpose: a person called Claude
+/// co-authoring is not one, nor a person at a vendor under an address of
+/// their own, nor prose naming a tool.
+pub fn ai_trailer(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    trailer_names_a_tool(&line) || footer_names_a_tool(&line)
+}
+
+/// `^[[:space:]]*(co-authored-by|...)[[:space:]]*:(...)`.
+fn trailer_names_a_tool(line: &str) -> bool {
+    let rest = line.trim_start_matches(awk_space);
+    let Some(rest) = TRAILER_KEYS.iter().find_map(|key| rest.strip_prefix(key)) else {
+        return false;
+    };
+    let Some(value) = rest.trim_start_matches(awk_space).strip_prefix(':') else {
+        return false;
+    };
+    let first = value.trim_start_matches(awk_space);
+    let vendored = TRAILER_VENDORS.iter().filter_map(|vendor| first.strip_prefix(vendor)).filter(|rest| rest.starts_with(awk_space)).map(|rest| rest.trim_start_matches(awk_space));
+    // [[:space:]]*(<ai name>|((google|github)[[:space:]]+)?(anthropic|...)([^a-z]|$))
+    ai_name(display_name(first))
+        || std::iter::once(first).chain(vendored).any(|at| TRAILER_NAMES.iter().any(|name| at.strip_prefix(name).is_some_and(ends_word)))
+        // (.*[^a-z0-9])?gpt-?[0-9]
+        || after(value, "gpt").any(|(at, rest)| (at == 0 || !alnum(char::from(value.as_bytes()[at - 1]))) && rest.strip_prefix('-').unwrap_or(rest).starts_with(|c: char| c.is_ascii_digit()))
+        // [^<]*[(]aider[)][[:space:]]*(<|$)
+        || aider(value)
+        // .*<vendor address>, .*<bot address>
+        || bracketed(value).any(|inner| vendor_address(inner) || github_bot(inner))
+}
+
+/// `^[^a-z0-9]*generated (with|by) [^a-z0-9]*(claude|...|amp([^a-z]|$))`.
+fn footer_names_a_tool(line: &str) -> bool {
+    let Some(rest) = line.trim_start_matches(|c| !alnum(c)).strip_prefix("generated ") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix("with ").or_else(|| rest.strip_prefix("by ")) else {
+        return false;
+    };
+    let tool = rest.trim_start_matches(|c| !alnum(c));
+    FOOTER_TOOLS.iter().any(|name| tool.starts_with(name)) || tool.strip_prefix("amp").is_some_and(ends_word)
+}
+
+const IDENTITY_TOOLS: [&str; 16] = ["claude", "codex", "chatgpt", "gemini", "copilot", "cursor", "devin", "aider", "antigravity", "opencode", "amp", "jules", "windsurf", "tabnine", "codeium", "factory-droid"];
+const IDENTITY_QUALIFIERS: [&str; 10] = ["code", "opus", "sonnet", "haiku", "fable", "agent", "cli", "bot", "assist", "cowork"];
+const VENDOR_LOCALS: [&str; 11] = ["noreply", "no-reply", "claude", "codex", "chatgpt", "cursoragent", "amp", "opencode", "devin", "agent", "bot"];
+const VENDOR_DOMAINS: [&str; 10] = ["anthropic.com", "openai.com", "cursor.com", "ampcode.com", "opencode.ai", "cognition.ai", "aider.chat", "windsurf.com", "codeium.com", "tabnine.com"];
+const GITHUB_BOTS: [&str; 11] = ["claude", "copilot", "codex", "chatgpt", "devin", "cursor", "gemini", "jules", "aider", "opencode", "factory-droid"];
+const GITHUB_NOREPLY: &str = "@users.noreply.github.com";
+
+/// Whether a commit's author or committer (`name`, `email`) is an AI tool,
+/// as `wip-common.sh`'s `WIP_AI_IDENTITY_RE` matches the lowercased
+/// `name <email>` (Git keeps no `<` or `>` in either):
+///
+/// - a name that is a tool's with a qualifier after it, the qualifier
+///   ending there: `Claude (workhorse)` (the parenthetical ending the
+///   name), `Claude Opus 5.5`, `claude-code`, `Codex CLI`, `Gemini Code
+///   Assist`, `devin-ai-integration`, `cursoragent`, `copilot[bot]`,
+///   `Claude:claude-opus-5-5`;
+/// - aider's own: `Jane Doe (aider)`;
+/// - a vendor's own address: `noreply@anthropic.com`, `codex@openai.com`,
+///   `cursoragent@cursor.com`, ...;
+/// - a tool's GitHub bot account: `claude[bot]`, `copilot-swe-agent[bot]`,
+///   `google-labs-jules[bot]`, `factory-droid[bot]`
+///   (`<id>+<login>@users.noreply.github.com`), or `claude@` /
+///   `copilot@users.noreply.github.com`.
+///
+/// Narrow on purpose, as the trailers are: a person called Claude (a name
+/// alone, `Claude Dupont`, `Claude Coderre`, `Claude (Jay) Dupont`) at an
+/// address of their own is not one, nor is a person at a vendor under an
+/// address of their own.
+pub fn ai_identity(name: &str, email: &str) -> bool {
+    let (name, email) = (name.to_ascii_lowercase(), email.to_ascii_lowercase());
+    ai_name(&name) || aider(&name) || vendor_address(&email) || github_bot(&email)
+}
+
+/// `^(claude|...)([[:space:]]*[(][^()<>]*[)][[:space:]]*(<|$)|[[:space:]-]+((code|...)([^a-z]|$)|[0-9])|-ai([^a-z]|$)|agent([^a-z]|$)|[[]bot[]]|:[a-z0-9])`
+/// on a display name (what comes before its `<`).
+fn ai_name(name: &str) -> bool {
+    let Some(rest) = IDENTITY_TOOLS.iter().find_map(|tool| name.strip_prefix(tool)) else {
+        return false;
+    };
+    let spaced = rest.trim_start_matches(|c| awk_space(c) || c == '-');
+    ends_the_name(rest.trim_start_matches(awk_space))
+        || (spaced.len() < rest.len() && (IDENTITY_QUALIFIERS.iter().any(|word| spaced.strip_prefix(word).is_some_and(ends_word)) || spaced.starts_with(|c: char| c.is_ascii_digit())))
+        || rest.strip_prefix("-ai").is_some_and(ends_word)
+        || rest.strip_prefix("agent").is_some_and(ends_word)
+        || rest.starts_with("[bot]")
+        || rest.strip_prefix(':').is_some_and(|rest| rest.starts_with(alnum))
+}
+
+/// `[(][^()<>]*[)][[:space:]]*(<|$)` at the start of `rest`, the rest of a
+/// display name: a parenthetical that ends it.
+fn ends_the_name(rest: &str) -> bool {
+    let Some(inside) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let Some((within, after)) = inside.split_once(')') else {
+        return false;
+    };
+    !within.contains(['(', '<', '>']) && after.trim_start_matches(awk_space).is_empty()
+}
+
+/// `[^<]*[(]aider[)][[:space:]]*(<|$)`: a display name that ends `(aider)`.
+fn aider(text: &str) -> bool {
+    display_name(text).trim_end_matches(awk_space).ends_with("(aider)")
+}
+
+/// `<(noreply|...)@(anthropic[.]com|...)>$`.
+fn vendor_address(email: &str) -> bool {
+    email.split_once('@').is_some_and(|(local, domain)| VENDOR_LOCALS.contains(&local) && VENDOR_DOMAINS.contains(&domain))
+}
+
+/// `<([0-9]+[+])?(claude|copilot|[a-z0-9-]*(claude|...)[a-z0-9-]*[[]bot[]])@users[.]noreply[.]github[.]com>$`.
+fn github_bot(email: &str) -> bool {
+    let Some(local) = email.strip_suffix(GITHUB_NOREPLY) else {
+        return false;
+    };
+    let login = match local.split_once('+') {
+        Some((id, login)) if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) => login,
+        _ => local,
+    };
+    if login == "claude" || login == "copilot" {
+        return true;
+    }
+    login.strip_suffix("[bot]").is_some_and(|bot| bot.chars().all(|c| alnum(c) || c == '-') && GITHUB_BOTS.iter().any(|tool| bot.contains(tool)))
+}
+
+/// A commit of a branch's own that may not go up to a repository with
+/// `no_ai_attribution` set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unclean {
+    /// Its full id.
+    pub commit: String,
+    /// `trailer`, `author` or `committer`.
+    pub what: &'static str,
+    /// The trailer's line, or the `name <email>`.
+    pub said: String,
+}
+
+/// The most findings an error names.
+const UNCLEAN_SHOWN: usize = 10;
+/// The most characters of one finding an error says.
+const SAID_MOST: usize = 200;
+
+/// `said`, cut to [`SAID_MOST`] characters (on a character's edge).
+fn cut(said: &str) -> String {
+    match said.char_indices().nth(SAID_MOST) {
+        Some((at, _)) => format!("{}…", &said[..at]),
+        None => said.to_owned(),
+    }
+}
+
+impl Git {
+    /// Every AI trailer, author and committer on the commits of `commit`
+    /// that are not on any of `bases` (each a full commit id; all of its
+    /// history when there is none), children before their parents
+    /// (`--topo-order`), so the last is the oldest.
+    pub fn unclean_commits(&self, dir: &Path, commit: &str, bases: &[String]) -> Result<Vec<Unclean>, String> {
+        pill_proto::wire::check_commit_sha(commit)?;
+        // A base goes to git after `--not`: only a commit id, never an option.
+        for base in bases {
+            pill_proto::wire::check_commit_sha(base)?;
+        }
+        let mut args: Vec<&str> = vec!["log", "-z", "--topo-order", "--no-color", "--no-show-signature", "--format=%H%n%an%n%ae%n%cn%n%ce%n%B", commit];
+        if !bases.is_empty() {
+            args.push("--not");
+            args.extend(bases.iter().map(String::as_str));
+        }
+        args.push("--");
+        let ran = self.hub_git(dir, &args)?;
+        if !ran.ok {
+            return Err(format!("git log failed: {}", crate::said(&ran.stderr)));
+        }
+        let text = ran.text();
+        let mut found = Vec::new();
+        for record in text.split('\0').filter(|record| !record.is_empty()) {
+            let mut lines = record.split('\n');
+            let (Some(sha), Some(an), Some(ae), Some(cn), Some(ce)) = (lines.next(), lines.next(), lines.next(), lines.next(), lines.next()) else {
+                return Err("git log said a commit it could not be read from".into());
+            };
+            for (what, name, email) in [("author", an, ae), ("committer", cn, ce)] {
+                if ai_identity(name, email) {
+                    found.push(Unclean { commit: sha.to_owned(), what, said: format!("{name} <{email}>") });
+                }
+            }
+            for line in lines.filter(|line| ai_trailer(line)) {
+                found.push(Unclean { commit: sha.to_owned(), what: "trailer", said: line.trim().to_owned() });
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether a merge commit is in `commit`'s history above `parent`
+    /// (`parent..commit`; all of it when `parent` is none): for `parent`
+    /// the oldest named commit's first parent, that commit and every one
+    /// from it up.
+    fn merges_since(&self, cache: &Path, commit: &str, parent: Option<&str>) -> Result<bool, String> {
+        pill_proto::wire::check_commit_sha(commit)?;
+        let not = parent.map(|p| format!("^{p}"));
+        let mut args = vec!["rev-list", "--merges", "-n", "1", commit];
+        if let Some(not) = not.as_deref() {
+            args.push(not);
+        }
+        args.push("--");
+        let ran = self.hub_git(cache, &args)?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", crate::said(&ran.stderr)));
+        }
+        Ok(!ran.text().trim().is_empty())
+    }
+
+    /// Refuses `commit` for `branch` (any branch on origin) when a commit
+    /// of its own carries an AI trailer, author or committer: for a
+    /// repository whose project set `no_ai_attribution`. Its own: in the
+    /// hub's cache, not on origin's `main` as last fetched (or, when origin
+    /// has no `main`, on none of its branches but the wip ones), nor on
+    /// origin's `branch` itself, which is already up; with neither, all of
+    /// the branch's history. Says which, and how to rewrite them: from the
+    /// oldest on a straight run, so the push can stay a fast-forward; with a
+    /// merge in it, from where the branch left its base (the newest of
+    /// origin/main it holds, by its id), or its root; always from a real
+    /// revision in the branch's own history.
+    /// Nothing is changed: the caller rewrites and pushes again.
+    pub fn no_ai_attribution(&self, cache: &Path, commit: &str, branch: &str) -> Result<(), String> {
+        self.no_ai_attribution_with(cache, commit, branch, true)
+    }
+
+    /// [`Git::no_ai_attribution`]; `exclude_branch_tip` false for a push
+    /// that replaces origin's `branch` (`force_with_lease`): what is there
+    /// already is not taken as up, so every commit not on the base is
+    /// checked and a rewrite of the top commit alone cannot carry an older
+    /// commit at fault up with it.
+    pub fn no_ai_attribution_with(&self, cache: &Path, commit: &str, branch: &str, exclude_branch_tip: bool) -> Result<(), String> {
+        // What the branch's own commits are measured from: origin's main,
+        // else its non-wip branches, else nothing (all its history counts).
+        let (mut bases, base) = match self.resolve(cache, "refs/remotes/origin/main") {
+            Some(main) => (vec![main], Some("origin/main")),
+            None => {
+                let ran = self.hub_git(cache, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin/"])?;
+                if !ran.ok {
+                    return Err(format!("git for-each-ref failed: {}", crate::said(&ran.stderr)));
+                }
+                let bases: Vec<String> = ran
+                    .text()
+                    .lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .filter(|(sha, name)| !name.starts_with("refs/remotes/origin/wip/") && pill_proto::wire::check_commit_sha(sha).is_ok())
+                    .map(|(sha, _)| sha.to_owned())
+                    .collect();
+                let base = (!bases.is_empty()).then_some("origin's non-wip branches");
+                (bases, base)
+            }
+        };
+        let own_bases = bases.len();
+        let landed = if exclude_branch_tip { pill_proto::wire::check_git_ref_name(branch).ok().and_then(|()| self.resolve(cache, &format!("refs/remotes/origin/{branch}"))) } else { None };
+        let on_landed = landed.is_some();
+        if let Some(landed) = landed.filter(|landed| !bases.contains(landed)) {
+            bases.push(landed);
+        }
+        let found = self.unclean_commits(cache, commit, &bases)?;
+        let Some(oldest) = found.last().map(|u| u.commit.clone()) else {
+            return Ok(());
+        };
+        let short = |sha: &str| sha.get(..12).unwrap_or(sha).to_owned();
+        let mut shown: Vec<String> = found.iter().take(UNCLEAN_SHOWN).map(|u| format!("  {} {}: {}", short(&u.commit), u.what, cut(&u.said))).collect();
+        if found.len() > UNCLEAN_SHOWN {
+            shown.push(format!("  (and {} more)", found.len() - UNCLEAN_SHOWN));
+        }
+        let commits: BTreeSet<&str> = found.iter().map(|u| u.commit.as_str()).collect();
+        // Rewritten from the oldest named commit's parent, the commits before
+        // it are kept as they are (the push can stay a fast-forward); from
+        // the root when it has none. Only on a straight run: where a named
+        // commit is not under the oldest, or a merge sits from the oldest up
+        // (a merged main, which `git rebase <oldest>^` would flatten and
+        // replay as the re-author's own), from where the branch left its
+        // base: the newest of origin/main (or the other bases) it holds, a
+        // commit in its own history, never `origin/main` by name (stale or
+        // missing in the follower's checkout, as in a sandbox, it would
+        // replay main's commits or fail); from the root when it left none.
+        // Never from a name that is not a revision.
+        let under_oldest = commits.iter().all(|sha| self.is_ancestor(cache, &oldest, sha));
+        let parent = self.resolve(cache, &format!("{oldest}^"));
+        let straight = under_oldest && !self.merges_since(cache, commit, parent.as_deref())?;
+        let from = if !straight {
+            None
+        } else if parent.is_some() {
+            Some(format!("{}^", short(&oldest)))
+        } else {
+            Some("--root".to_owned())
+        };
+        // Where the branch left its base (origin's own `branch` aside): the
+        // nearest of its merge bases with them, a real commit.
+        let left_base = || {
+            bases[..own_bases].iter().filter_map(|b| self.merge_base(cache, commit, b)).reduce(|near, next| if self.is_ancestor(cache, &near, &next) { next } else { near })
+        };
+        let (from, whence) = match (from, base) {
+            (Some(from), _) => (from, format!("from the oldest of them, {}, keeping the commits before it as they are", short(&oldest))),
+            (None, Some(base)) => match left_base() {
+                Some(left) => (short(&left), format!("from {}, where the branch left {base}", short(&left))),
+                None => ("--root".to_owned(), "from the branch's root commit".to_owned()),
+            },
+            (None, None) => ("--root".to_owned(), "from the branch's root commit".to_owned()),
+        };
+        let measured = match (base, on_landed) {
+            (Some(base), _) => format!("not on {base}"),
+            (None, true) => format!("not on origin's {branch} (origin has no non-wip branch to measure from, so the rest of the branch's history counts)"),
+            (None, false) => "in the branch's history (origin has no non-wip branch to measure from, so all of it counts)".to_owned(),
+        };
+        let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned()];
+        if found.iter().any(|u| u.what == "trailer") {
+            steps.push(format!("`git rebase -i {from}` and `reword` each named commit to delete its AI trailer lines (Co-authored-by: <AI tool>, \"Generated with ...\")"));
+        }
+        if found.iter().any(|u| u.what != "trailer") {
+            steps.push(format!("re-author them with `git rebase {from} --exec 'git commit --amend --no-edit --reset-author'`"));
+        }
+        let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
+        Err(format!(
+            "refused: {} commit(s) for {branch} {measured} carry AI attribution, and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed and no commit was changed:\n{}\n\
+             To fix, rewrite them {whence}:\n{}\n  \
+             Then publish the branch again and push it. branch_push only fast-forwards unless told to replace: if origin's {branch} already holds a commit you rewrote, pass `force_with_lease` (origin's commit there; never a protected or default branch), or push the rewritten commits to a new wip/<slug> branch instead.",
+            commits.len(),
+            shown.join("\n"),
+            steps.join("\n"),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_are_held_as_the_script_holds_them() {
+        for (name, slug) in [
+            ("feat-x", "feat-x"),
+            ("wip/feat-x", "feat-x"),
+            ("refs/heads/wip/a.b_c-1", "a.b_c-1"),
+            ("0day", "0day"),
+            ("releasenotes", "releasenotes"),
+            ("version", "version"),
+            ("v", "v"),
+            ("mainline", "mainline"),
+            // Only starts with a release: an ordinary slug.
+            ("release_x", "release_x"),
+            ("release-timing-guards", "release-timing-guards"),
+            ("wip/release-timing-guards", "release-timing-guards"),
+            ("refs/heads/wip/release-timing-guards", "release-timing-guards"),
+            ("release-notes", "release-notes"),
+            ("release-verify", "release-verify"),
+            ("release-v", "release-v"),
+            ("release.notes", "release.notes"),
+            ("release_notes", "release_notes"),
+        ] {
+            assert_eq!(wip_slug(name).map(|w| w.slug), Ok(slug.to_owned()), "{name}");
+        }
+        for name in [
+            "", "wip/", "main", "wip/master", "head", "trunk", "develop", "gh-pages", "release", "release-1", "release.2", "release_1", "release-v1", "release-v1.2.3", "release.v2", "release_v3", "wip/release-v2.0", "release/1.2", "release-V1", "v1", "v2.0", "refs/tags/v1", "tags/v1", "refs/heads/main", "refs/heads/feat", "refs/remotes/origin/x", "origin/feat",
+            "Feat", "-x", ".x", "_x", "a/b", "wip/a/b", "a..b", "a.lock", "a.", "a b", "+wip/foo", "wip/+foo", "ä",
+        ] {
+            assert!(wip_slug(name).is_err(), "{name:?}");
+        }
+        assert!(wip_slug(&"a".repeat(100)).is_ok());
+        assert!(wip_slug(&"a".repeat(101)).is_err());
+        let w = wip_slug("refs/heads/wip/feat-x").unwrap();
+        assert_eq!((w.branch(), w.remote_ref()), ("wip/feat-x".to_owned(), "refs/heads/wip/feat-x".to_owned()));
+    }
+
+    #[test]
+    fn protected_branches_are_the_default_and_every_name_that_reads_as_one() {
+        for name in [
+            "main", "MAIN", "refs/heads/main", "master", "trunk", "develop", "gh-pages", "head", "HEAD", "release", "Release", "release/1.0", "release-1", "release.2", "release_x", "RELEASE/x", "refs/heads/release/2",
+        ] {
+            assert!(is_protected_branch(name, None), "{name}");
+        }
+        for name in ["wip/feat-x", "feat/x", "fix/y", "chore/z", "docs/a", "mainline", "releasenotes", "released", "develop-x", "my/main", "refs/heads/feat/x", "v1"] {
+            assert!(!is_protected_branch(name, None), "{name}");
+        }
+        // Origin's own default branch, whatever it is called, without case.
+        assert!(is_protected_branch("dev", Some("dev")));
+        assert!(is_protected_branch("refs/heads/Dev", Some("refs/heads/dev")));
+        assert!(is_protected_branch("stable/next", Some("Stable/Next")));
+        assert!(!is_protected_branch("dev", Some("stable")));
+        assert!(!is_protected_branch("dev", Some("  ")));
+        // Never unprotected by another default.
+        assert!(is_protected_branch("main", Some("dev")));
+    }
+
+    #[test]
+    fn release_tags_are_protected_and_redpill_builds_and_other_tags_are_not() {
+        for tag in ["v1.4.0", "V2.0.0", "v1", "v0.9.1-rc.1", "refs/tags/v1.4.0", " v3.1.4 ", "v1.4.0-REDPILL.1"] {
+            assert!(is_protected_tag(tag), "{tag}");
+        }
+        for tag in ["v1.4.0-redpill.1", "refs/tags/v2.0.0-redpill.3", "v", "version", "vx1", "1.4.0", "release-notes", "snapshot", "x/v1", "nightly-2026-12-20"] {
+            assert!(!is_protected_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn ai_trailers_are_found_and_prose_is_not() {
+        for line in [
+            "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+            "  co-authored-by : Claude 4 <x@example.com>",
+            "Co-authored-by: Codex <codex@openai.com>",
+            "Co-authored-by: claude[bot] <209825114+claude[bot]@users.noreply.github.com>",
+            "Generated-by: Gemini",
+            "Assisted-by: GPT-5",
+            "Helped-by: gpt4 <x@example.com>",
+            "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+            "> generated with Cursor",
+            "Generated with Amp",
+            "Generated by amp.",
+            "Generated with opencode",
+            "🤖 Generated with [opencode](https://opencode.ai)",
+            "Co-authored-by: Jane Doe (aider) <jane@example.com>",
+            "Assisted-by: Claude:claude-opus-5-5",
+            "Co-developed-by: Claude Opus 5.5 <noreply@anthropic.com>",
+            "Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>",
+            "Co-authored-by: GitHub Copilot <x@example.com>",
+        ] {
+            assert!(ai_trailer(line), "{line:?}");
+        }
+        for line in [
+            "Co-authored-by: Claude Dupont <claude.dupont@example.com>",
+            "Co-authored-by: Haider Ali <haider@example.com>",
+            "Generated by amplify.sh, not by hand.",
+            "Drop duplicate items generated by Codex app-server.",
+            "Regenerated with Claude Code by hand",
+            "fix: lint the files generated with claude-gen",
+            "Reviewed-by: Claude Code",
+            "Co-authored-by Claude Code",
+            "Co-authored-by: Jane Doe <jane@anthropic.com>",
+            "Signed-off-by: Sam Altman <sam@openai.com>",
+            "Co-authored-by: Mara Gemini <mara@example.com>",
+            "Co-authored-by: Claude Coderre <cc@example.com>",
+            "Co-authored-by: Mara <mara@codexsoftware.com>",
+            "Co-authored-by: Claude (Jay) Dupont <c@example.com>",
+            "",
+        ] {
+            assert!(!ai_trailer(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn ai_identities_are_found_and_people_are_not() {
+        for (name, email) in [
+            ("Claude (workhorse)", "abdullah@example.com"),
+            ("Claude(reviewer)", "x@example.com"),
+            ("Claude Opus 5.5", "x@example.com"),
+            ("claude-code", "x@example.com"),
+            ("Codex CLI", "x@example.com"),
+            ("Gemini Code Assist", "x@example.com"),
+            ("cursoragent", "x@example.com"),
+            ("copilot[bot]", "x@example.com"),
+            ("devin-ai-integration", "x@example.com"),
+            ("Jane", "noreply@anthropic.com"),
+            ("Codex", "codex@openai.com"),
+            ("x", "209825114+claude[bot]@users.noreply.github.com"),
+            ("x", "198982749+Copilot@users.noreply.github.com"),
+            ("x", "161369871+google-labs-jules[bot]@users.noreply.github.com"),
+            ("x", "claude@users.noreply.github.com"),
+            ("Jane Doe (aider)", "jane@example.com"),
+            ("factory-droid[bot]", "x@example.com"),
+            ("Claude:claude-opus-5-5", "x@example.com"),
+        ] {
+            assert!(ai_identity(name, email), "{name} <{email}>");
+        }
+        for (name, email) in [
+            ("Abdullah1738", "12951142+Abdullah1738@users.noreply.github.com"),
+            ("Claude", "claude@example.com"),
+            ("Claude Dupont", "claude.dupont@example.com"),
+            ("Amparo Ruiz", "amparo@example.com"),
+            ("Cursor Smith", "cs@example.com"),
+            ("Jane", "jane@anthropic.com"),
+            ("Devin Botha", "d@example.com"),
+            ("Claude Clifford", "c@example.com"),
+            ("Jules Clinton", "j@example.com"),
+            ("Devin Cline", "d@example.com"),
+            ("Claude Coderre", "c@example.com"),
+            ("Claude Botelho", "c@example.com"),
+            ("Claude-Aimé Dupont", "c@example.com"),
+            ("Jules-Aimé Martin", "j@example.com"),
+            ("Claude (Jay) Dupont", "c@example.com"),
+            ("x", "12+octo[bot]@users.noreply.github.com"),
+            ("x", "abc+claude[bot]@users.noreply.github.com"),
+            ("", ""),
+        ] {
+            assert!(!ai_identity(name, email), "{name} <{email}>");
+        }
+    }
+}

@@ -1,0 +1,1336 @@
+/* Pulled from the boards by tools/boards.py. Do not edit: change the board, then pull again. */
+@keyframes orbit{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.4}}
+@keyframes markdown-fade-in{
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes markdown-caret{
+  to {
+    opacity: 0;
+  }
+}
+@scope (.bd) to (.sh, .rail, .col, .sft, .main, .sheet, .ask, .s10h, .s10e, .s10g) {
+
+.pd,.pd[data-mode="ink"]{
+  --ground:var(--pd-ink);--panel:var(--pd-ink-2);--control:var(--pd-ink-3);--control-g:var(--pd-ink-2);
+  --text:var(--pd-paper);--text-2:var(--pd-ash);--line:var(--pd-ink-3);
+  --yours:var(--pd-paper);--yours-text:var(--pd-paper);--on-yours:var(--pd-ink);
+  --button:var(--pd-paper);--on-button:var(--pd-ink);
+  --sw-on:#2E9E5B;
+}
+.pd[data-mode="paper"]{
+  --ground:var(--pd-paper);--panel:var(--pd-paper-2);--control:var(--pd-paper);--control-g:var(--pd-paper-2);
+  --text:var(--pd-ink);--text-2:var(--pd-graphite);--line:#D6D6D0;
+  --yours:var(--pd-ink);--yours-text:var(--pd-ink);--on-yours:var(--pd-paper);
+  --button:var(--pd-ink);--on-button:var(--pd-paper);
+  --sw-on:#22894B;
+}
+/* 3. Type. Four roles, three sizes. Put this after the token block; use nothing else. */
+.pd{
+  --t-ui:500 13px/20px var(--pd-sans);      /* the interface: everything not named below */
+  --t-name:600 13px/20px var(--pd-sans);    /* the name of the thing a row or card is about; a state that needs attention */
+  --t-read:400 14px/22px var(--pd-sans);    /* the words of a message, and the composer's field. Nothing else */
+  --t-title:600 16px/24px var(--pd-sans);   /* once per screen: its title. And the project's name in the sidebar */
+  --t-code:400 13px/20px var(--pd-mono);    /* code, output, changed lines, paths */
+  font:var(--t-ui);letter-spacing:0;
+}
+
+/* 4. A program's logo: 16px, quiet, no tile behind it. */
+.pd .pg{width:16px;height:16px;flex:none;color:var(--text-2);vertical-align:-3px}
+
+/* 5. A project's icon: a picture, else a glyph, else the first letter. 20px, 22.5% corner. */
+.pd .pic{width:20px;height:20px;flex:none;border-radius:22.5%;display:block;object-fit:cover}
+.pd .pic.ltr{display:grid;place-items:center;background:var(--control-g);color:var(--text-2);font:var(--t-name)}
+
+/* Board 9a: the thread, in the pill.dev brand, one screen at a time behind tabs. The tab strip and the Ink | Paper
+   switch are board chrome and take the host's theme variables. Everything inside a screen (.pd) uses the role
+   variables above and nothing else. No Signal in a screen: the only red is the lockup's own (the buddy and the wordmark's capsule).
+   Two values are derived from the role variables, never a new colour:
+   --step is the next tone up from the surface a thing sits on (--control-g on the ground, --control on a panel);
+   --shade is the one neutral shadow an overlay may cast (the dark of the colourway, thinned).
+   Type: every piece of text in a screen is one of the five roles above. The interface is --t-ui, the same size and
+   weight as the sidebar; a name is the same size at 600; only a message's words and the composer's field are 14px;
+   only the thread's title and the project's name are 16px. Rhythm is the sidebar's: a one-line row is 32px (44px in a
+   phone frame), a panel has 16px of padding (12px in a phone frame), blocks sit 12px apart, a turn starts 20px down. */
+body{margin:0}
+.bd{display:grid;gap:16px;min-width:0;font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color:var(--foreground,inherit)}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* board chrome: the screen tabs (the strip scrolls sideways by itself when they do not fit) and Ink | Paper */
+
+.md{display:inline-flex;gap:4px;padding:4px;border:1px solid var(--border,rgba(128,128,128,.35));border-radius:999px}
+.md label{position:relative;display:block;cursor:pointer}
+.md input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.md span{display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:999px;opacity:.7;font:500 13px/1.25 var(--font-sans,system-ui,sans-serif);white-space:nowrap}
+.md label:hover span{opacity:1}
+.md input:checked+span{background:var(--muted,rgba(128,128,128,.2));opacity:1}
+.md input:focus-visible+span{outline:2px solid var(--primary,currentColor);outline-offset:-2px}
+
+/* ---------- the box around each screen ---------- */
+.box{display:grid;gap:16px;background:var(--muted,rgba(128,128,128,.16));padding:16px;border-radius:var(--radius,12px);min-width:0}
+.box>*{min-width:0}
+.scroll{overflow-x:auto;border-radius:12px;scrollbar-width:thin}
+.scr [hidden]{display:none!important}
+.scr ::selection{background:var(--text);color:var(--ground)}
+:where(.scr) button{font:inherit;color:inherit;cursor:pointer}
+.scr :focus-visible{outline:2px solid var(--text);outline-offset:2px}
+:where(.scr) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre){margin:0;padding:0}
+:where(.scr) :where(h1,h2,h3,h4,th){font:inherit}
+:where(.scr) b{font-weight:600}
+:where(.scr) :where(ul,ol){list-style:none}
+.num{font-variant-numeric:tabular-nums}
+/* icons: one stroke weight on screen, whichever size they are drawn at. board9c carries the same rules with its later
+   fixes and loads after this board (main.tsx), so where both reach 9c's win; these are the only ones where 9c's scope
+   stops (a thread, Home's threads) */
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.ic.s{width:14px;height:14px;stroke-width:2}
+/* quiet meta is --t-ui in --text-2. A state is its words and nothing before them: a lesser warning in --text,
+   one that needs attention in --text at 600 (--t-name) */
+.q{color:var(--text-2)}
+.scr .st{color:var(--text);white-space:nowrap}
+.scr .st.bad{font-weight:600}
+code{font:var(--t-code)}
+
+/* ---------- shared pieces ---------- */
+/* the rail: project icons only, the tools at its foot. The open project sits on a tile. A project's icon is its
+   picture, else a built-in glyph, else the first letter of its name (.pic above) */
+.rail{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.rail button{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
+.rail .ic{width:20px;height:20px}
+.rail button:hover{color:var(--text)}
+.rail button[aria-current]{color:var(--text);background:var(--control-g)}
+.rail .end{margin-top:auto}
+/* yours to act on: a solid 8px dot in the strongest neutral. It lives in the sidebar only: on a rail icon and at the
+   right end of a row. Nothing in the main area, a sheet or a popover is a dot */
+.dot{position:absolute;top:0;right:0;width:12px;height:12px;border-radius:50%;background:var(--yours);border:2px solid var(--ground)}
+.rail button[aria-current] .dot{border-color:var(--control-g)}
+
+/* a count that is yours is a filled pill; any other count is plain */
+.cp{display:inline-grid;place-items:center;flex:none;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--yours);color:var(--on-yours);font:var(--t-name)}
+.n{padding:0 6px;color:var(--text-2)}
+/* a row in the column: one line, a full pill when it is the open one; hover is the same tone at half strength */
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;width:100%;height:32px;padding-block:0;padding-inline:12px 8px;border:0;border-radius:999px;background:none;text-align:start;font:var(--t-ui)}
+.row:hover{background:color-mix(in srgb,var(--control-g) 50%,transparent)}
+.row[aria-current]{background:var(--control-g)}
+.scr .row.mo{color:var(--text-2)}
+.one{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* the one mark a row may carry at its right end: needs you, then stuck or failed, then running */
+.mk{display:grid;place-items:center;flex:none;width:16px;height:16px}
+.mk .ic{width:16px;height:16px}
+.rc{display:inline-flex;align-items:center;gap:2px}
+/* running: a dot that travels round its ring, in a sidebar row and at the one live entry at the foot of a thread.
+   Anywhere else running is the word, in --text-2 */
+.run{position:relative;display:inline-grid;place-items:center;flex:none;width:11px;height:11px;color:var(--text)}
+.run::before{content:"";position:absolute;inset:0;border:1.5px solid var(--text-2);border-radius:50%;opacity:.5}
+.run i{width:3px;height:3px;border-radius:50%;background:currentColor}
+.run.mv{animation:orbit 2s linear infinite}
+.run.mv i{width:4px;height:4px;transform:translateY(-4.75px)}
+
+/* an agent's mark is the logo of the program it runs in (.pg above): 16px, one quiet colour, no tile behind it */
+/* (one exception: Codex Security wears its full-colour teal shield, Variant A, as Pill Pal does: ui.tsx codexSecurityMark) */
+/* buttons: quiet by default (a tone step). The filled one is the main button of an ask, and of nothing else */
+.btn{display:inline-grid;place-items:center;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
+.scr .btn.pri{background:var(--button);color:var(--on-button)}
+.btn:hover,.chip:hover{opacity:.84}
+.btn:active,.chip:active,.ib:active{transform:translateY(1px)}
+.ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
+.ib:hover{background:var(--step);color:var(--text)}
+.scr .ib.tn{background:var(--step);color:var(--text)}
+.scr .ib.tn:hover{opacity:.84}
+.ic.sq{fill:currentColor;stroke:none}
+/* the chip: as .ic above, 9c's later fixes win where both boards reach */
+.chip{display:inline-flex;align-items:center;gap:6px;flex:none;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 4px 0 8px;border:4px solid transparent;border-radius:999px;background:var(--step) padding-box;color:var(--text);font:var(--t-ui);white-space:nowrap}
+.chip>.ic{color:var(--text-2)}
+/* a quiet link in the flow */
+.lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;font:var(--t-ui);white-space:nowrap}
+.scr .lk{color:var(--text-2)}
+.scr .lk:hover{color:var(--text)}
+/* a two-stop choice */
+
+/* ---------- shell. No bar across the screen: the sidebar (its header row, then the rail and the column side by side)
+   and the thread. Every wide frame is 696 = 728 - 2 x 16 at its narrowest: 8 + 44 + 232 + 12 + 384 + 16 ---------- */
+.sb{display:grid;grid-template-columns:44px 232px;grid-template-rows:auto 1fr;min-width:0}
+
+/* the lockup is Home: the supplied drawing, 120px wide (the brand's minimum), its clear space kept by the button's padding */
+.wmk{display:block;flex:none;margin-right:auto;padding:8px;border:0;border-radius:999px;background:none}
+.wmk:hover{opacity:.84}
+.wmk svg{display:block;width:120px;height:auto;pointer-events:none}
+.wmk svg:last-child,.pd[data-mode=paper] .wmk svg:first-child{display:none}
+.pd[data-mode=paper] .wmk svg:last-child{display:block}
+
+/* ---------- the project's column, on the ground: no panel, no box, no line. Sections sit 20px apart under a label ---------- */
+.col{display:grid;gap:20px;align-content:start;min-width:0;padding-top:2px}
+.pj{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding-inline-start:12px}
+.pj :is(h1,h2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-title)}
+.pj .lk{grid-column:1/-1;justify-self:start;margin-block:-6px -4px}
+.pj .pop{top:32px}
+.sl{display:flex;align-items:center;justify-content:space-between;min-height:32px;padding-left:12px;font:var(--t-ui);color:var(--text-2)}
+.sl h2{font:inherit}
+
+/* ---------- surfaces. The thread sits on the ground; every block in it is a panel: 12px, a tone step, no line, no shadow ---------- */
+.me,.ask,.hb,.chg,.comp,.qs,.sheet,pre.out{--step:var(--control);--surf:var(--panel)}
+.pop{--step:var(--panel);--surf:var(--control)}
+
+/* ---------- the thread: its header, the context ring and its popover, the menu ---------- */
+.th,.phn{container-type:inline-size}
+.th{position:relative;min-width:0;display:flex;flex-direction:column;padding:18px max(0px,calc((100% - 768px)/2)) 0}
+.thh{position:relative;display:flex;flex:none;align-items:flex-start;gap:4px;padding:0 0 4px 8px}
+.who{flex:1;min-width:0;padding-top:4px}
+.who h1,.who h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-title);letter-spacing:-.01em}
+.sub{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;color:var(--text-2)}
+.sub>*{display:inline-flex;align-items:center;gap:6px;min-height:20px;white-space:nowrap}
+.sub .lk{min-height:32px;margin-block:-6px}
+/* the ring is a gauge, not a state: it stays quiet at every fill. Past the point where the thread compacts the number
+   stands beside it at 600 in --text, and that is what says so */
+.ring{color:var(--text-2)}
+.ring svg:not(.ic){width:20px;height:20px;fill:none;stroke-width:2.4;transform:rotate(-90deg)}
+.ring .trk{stroke:var(--text-2);stroke-opacity:.4}
+.ring .arc{stroke:currentColor;stroke-linecap:round}
+.ring.hot svg{color:var(--text-2)}
+.scr .ring.hot{display:inline-flex;gap:4px;width:auto;padding:0 10px 0 6px;color:var(--text);font:var(--t-name)}
+
+.pop{position:absolute;z-index:3;top:calc(100% - 4px);right:0;padding:4px;border-radius:12px;background:var(--control);box-shadow:0 1px 2px var(--shade),0 12px 28px -8px var(--shade)}
+.pop.cx{display:grid;width:232px;padding:16px}
+.pt{font:var(--t-name)}
+
+.pop.cx .btn{justify-self:start;margin-top:12px}
+.mi{display:flex;align-items:center;width:100%;min-width:184px;height:32px;padding:0 12px;border:0;border-radius:999px;background:none;text-align:start;font:var(--t-ui);white-space:nowrap}
+.mi:hover,.mi:focus-visible{background:var(--step)}
+.mi:focus-visible{outline-offset:-2px}
+
+/* ---------- a turn: the owner's message, then what the agent did and said ---------- */
+.msgs{flex:1;display:grid;gap:12px;align-content:start;padding:8px 0 16px 8px}
+.msgs>*,.ag>*{min-width:0}
+.msgs>:is(.me,.ag,.frm):not(:first-child){margin-top:8px}
+.me{max-width:min(88%,560px);padding:12px 16px;border-radius:12px;background:var(--panel)}
+.me{justify-self:end}
+
+.me p,.ag>p{font:var(--t-read);text-wrap:pretty}
+.ag{display:grid;gap:12px}
+.ag>.btw{margin-block:-4px}
+.ag>p{max-width:68ch}
+.hd{display:flex;align-items:center;gap:8px;font:var(--t-name)}
+.hd .role{font:var(--t-ui);color:var(--text-2)}
+/* pill.dev's own word in a turn (a session replaced): quiet, in the turn's column, never read as the reply */
+.ag>.tnote{margin-block:0;max-width:68ch;font:var(--t-ui);color:var(--text-2);text-wrap:pretty}
+/* A session begun again in place (Context cleared, Session rotated): a hairline across the thread's column, flush
+   with its turns' edges (`.msgs` keeps the clearance), its label at the centre, as much room above as below. The rule
+   is the separator; the time beside it is the tab stop and reads the label and full time. On hover or focus the
+   clock takes the label's place, as a turn's header's time does. */
+.msgs>.tdiv{display:flex;align-items:center;gap:12px;margin-block:8px;color:var(--text-2);font:var(--t-time)}
+.tdiv>.tdiv-r{flex:1 1 0;min-width:16px;height:1px;background:var(--u-line,var(--line))}
+.msgs>.tdiv+:is(.me,.ag,.frm){margin-top:0}
+.tdiv>.tdiv-l{display:inline-grid;justify-items:center;border-radius:4px;white-space:nowrap;cursor:default}
+.tdiv>.tdiv-l>span{grid-area:1/1;transition:opacity .12s}
+.tdiv>.tdiv-l>.tdiv-c{opacity:0}
+.tdiv:is(:hover,:focus-within)>.tdiv-l>.tdiv-a{opacity:0}
+.tdiv:is(:hover,:focus-within)>.tdiv-l>.tdiv-c{opacity:1}
+.tdiv>.tdiv-l:focus-visible{outline:2px solid var(--text);outline-offset:4px}
+/* Under a finger the label's tap area is 44px tall, its box and the rule's rhythm unchanged. */
+@media (pointer:coarse){.tdiv>.tdiv-l{position:relative}.tdiv>.tdiv-l::after{content:"";position:absolute;inset:-14px -8px}}
+@media (prefers-reduced-motion:reduce){.tdiv>.tdiv-l>span{transition:none}}
+.ag>:not(.hd),.in{margin-left:24px}
+@container (max-width:520px){.ag>:not(.hd),.in{margin-left:0}}
+
+/* a run of work folded into one line; a failure is the only thing that shows on it */
+.btw{display:grid;justify-items:start}
+.fold{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:32px;padding:0;border:0;background:none;font:var(--t-ui);text-align:start}
+.scr .fold{color:var(--text-2)}
+.scr .fold:hover{color:var(--text)}
+.fold>.ic,.ab .ic,.cf>.ic{transition:transform .12s ease-out}
+.fold[aria-expanded=true]>.ic,.ab[aria-expanded=true] .ic,.cf[aria-expanded=true]>.ic{transform:rotate(90deg)}
+.fold.wk{align-items:flex-start;padding:6px 0;text-wrap:pretty}
+.fold.wk>.ic{margin-top:3px}
+/* the fold, open: one line for each action */
+.wl,.hb-n{justify-self:stretch;min-width:0}
+.wl{display:grid}
+.al{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-height:32px;color:var(--text-2)}
+.al>.ic{align-self:start;margin-top:9px}
+.al>.ax{grid-column:2}
+.ax{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;min-width:0}
+.ab{display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:100%;min-height:32px;padding:0;border:0;background:none;text-align:start;font:inherit}
+.scr .ab{color:inherit}
+.scr .ab:hover{color:var(--text)}
+.wl b{font-weight:600}
+.nw{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ab>.ic{align-self:flex-start;margin-top:9px}
+.ab[aria-expanded=true] .one{white-space:normal;text-wrap:pretty}
+.as{align-self:start;padding:6px 0;white-space:nowrap}
+
+.tt{max-width:68ch;text-wrap:pretty}
+.rd li{color:var(--text)}
+.scr .ax .lk{font:inherit;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+pre.out{padding:16px;border-radius:12px;background:var(--panel);color:var(--text);font:var(--t-code);white-space:pre-wrap;overflow-wrap:anywhere}
+/* before and after text: a line that came sits a tone up with +, a line that went is quiet with a minus */
+
+/* what changed in this turn */
+.chg{padding:8px 16px;border-radius:12px;background:var(--panel)}
+.chh{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:32px}
+.chh>.ic{color:var(--text-2)}
+.chh b{font-weight:600}
+.cha{display:flex;gap:16px;margin-left:auto}
+.cf{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;align-items:center;width:100%;min-height:32px;padding:0;border:0;background:none;text-align:start;font:var(--t-code)}
+.cf>.ic{color:var(--text-2)}
+
+/* a page the agent made, shown in the reply: a panel like any other block, as tall as its content */
+
+.tb{width:100%;border-collapse:collapse;table-layout:fixed}
+.tb th,.tb td{padding:0;text-align:start;font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb thead th{height:32px;color:var(--text-2)}
+.bars{max-width:560px}
+
+/* the bars: before is quiet, after is full */
+.bars{display:grid;gap:2px;padding-top:8px}
+.bars figcaption{padding-bottom:4px}
+.bars dl{display:grid}
+.bars dl>div{display:grid;grid-template-columns:104px minmax(0,1fr) 32px;column-gap:8px;align-items:center;min-height:24px;font-variant-numeric:tabular-nums}
+.bars dt{color:var(--text-2)}
+.bars dd{display:contents}
+.bars i{display:block;height:8px;min-width:2px;border-radius:999px;background:var(--text)}
+
+.bars dd span{text-align:end}
+.bars p{margin-top:4px}
+
+.vl{flex:0 0 100%;padding:0 0 2px 18px;color:var(--text-2)}
+.vl li{padding:6px 0}
+.vl b{font-weight:600;color:var(--text)}
+
+/* helpers: one block while it runs, one line each when done */
+.hp{display:grid;gap:4px;justify-items:start}
+button.hb:hover{opacity:.84}
+.hb-n{padding:0 0 2px 18px}
+.hand b{font-weight:600;color:var(--text)}
+.hand{display:grid;padding:0 0 0 18px;color:var(--text-2)}
+.hand li{padding:6px 0}
+.hand+.lk{margin-left:18px}
+/* an ask that approves an action: what it does, where, and how to undo it. It is yours: its one filled button says so */
+.ask{padding:16px;border-radius:12px;background:var(--panel)}
+.ask :is(h2,h3){margin-bottom:8px;font:var(--t-name);text-wrap:balance}
+.kv{display:grid;gap:4px}
+.kv>div{display:grid;grid-template-columns:52px minmax(0,1fr);column-gap:8px}
+.kv>div>dt{color:var(--text-2)}
+.acts{display:flex;align-items:center;gap:8px;margin-top:16px}
+.bn{margin-left:auto;color:var(--text-2);white-space:nowrap}
+.bn b{font-weight:600;color:var(--text)}
+/* the live end: Thinking, pulsing; the thought as it arrives; the action that is running */
+.live{display:grid}
+.tk{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--text-2)}
+.pls:not(.sec){animation:pulse 1.6s ease-in-out infinite}
+
+.tkl{display:grid;padding:0 0 4px;color:var(--text-2)}
+.arun{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--text-2)}
+.arun .run{margin:0 2px 0 1px}
+.arun .one{flex:0 1 auto}
+
+/* ---------- the composer: two rows at every width. Row one is for writing: what to add, the text, Speak.
+   Row two is who answers and how it is sent. In a narrow column the tools fold into one button and the four
+   chips into one pill; from 640px of column they show in full ---------- */
+.comp{margin-left:8px;padding:8px;border-radius:12px;background:var(--panel)}
+.comp textarea{display:block;flex:1;min-width:0;height:32px;margin:0 4px;padding:5px 0;border:0;outline:0;resize:none;background:transparent;color:inherit;font:var(--t-read)}
+.comp textarea::placeholder{color:var(--text-2);opacity:1}
+.comp-t,.comp-r{display:flex;align-items:center;gap:4px;min-width:0}
+/* A draft of many lines grows up from the row's foot: Attach, the mic and Send stay on its last line, where the thumb
+   and the caret are, never floating at the middle of a tall box. One line is the buttons' height: no change there. */
+.comp-t{align-items:flex-end}
+.comp-r{margin-top:4px}
+.tools{display:none}
+.chips{display:none;gap:4px;min-width:0}
+.sendc{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
+/* Send is the one filled button of the composer, and only when there is something to send */
+.scr .comp:has(textarea:not(:placeholder-shown)) .snd{background:var(--button);color:var(--on-button)}
+@container (min-width:640px){.tools{display:inline-flex}.chips{display:flex}}
+
+/* ---------- queued messages: a strip joined to the top of the composer and of the composer's own surface. Its header
+   row opens and closes the list; a message is one line, a 32px row like every other. Four rows show, then the list scrolls inside itself ---------- */
+.qs{margin:0 12px -1px 20px;padding:4px;border-radius:12px 12px 0 0;background:var(--panel)}
+.qh,.qr{display:grid;grid-template-columns:32px minmax(0,1fr) auto;column-gap:4px;align-items:center;min-height:32px;border-radius:999px}
+.qh{width:100%;padding:0;border:0;background:none;text-align:start;font:inherit}
+.scr .qh{color:var(--text-2)}
+.scr .qh:hover{color:var(--text)}
+.scr .qh:focus-visible,.scr .qg:focus-visible,.scr .qb:focus-visible{outline-offset:-2px}
+.qi{display:grid;place-items:center}
+.qe{display:inline-flex;align-items:center;gap:6px;padding-right:9px}
+.qh .chv{transition:transform .12s ease-out}
+.qh[aria-expanded=false] .chv{transform:rotate(180deg)}
+.ql{position:relative;display:grid;max-height:128px;overflow-y:auto;scrollbar-width:thin}
+.qr{position:relative}
+.qr.ed{background:var(--control)}
+.qr.drag{position:absolute;z-index:1;left:0;right:0;top:calc(var(--at,0)*var(--qrh));background:var(--control)}
+/* where a dragged row will land: a 2px line */
+.qsl{height:var(--qrh);border-radius:999px;background:var(--ground)}
+.pd[data-mode="paper"] .qsl{background:var(--line)}
+.pd{--qrh:32px}
+.phn{--qrh:44px}
+.qg,.qb{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;font:inherit;white-space:nowrap}
+.scr :is(.qg,.qb){color:var(--text-2)}
+.scr :is(.qg,.qb):hover{color:var(--text)}
+.scr :is(.qg,.qb):disabled{opacity:.4;color:var(--text-2);cursor:default}
+.qg{width:32px;cursor:grab;touch-action:none}
+.qb:not([aria-label]),.qb.qx{padding:0 8px}
+.qc{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text-2)}
+.qt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+
+.qa{display:inline-flex;align-items:center}
+
+/* ---------- what happened to the thread itself: compacted, handed off, restored. One capsule in the flow, it opens ---------- */
+
+.erl{justify-self:center}
+/* a message that came from another thread */
+
+/* where the next turn would be: one quiet line */
+
+/* ---------- a phone-width frame. 328 = 360 - 2 x 16. Every control in it is 44px tall ---------- */
+.phn{display:flex;flex-direction:column;max-width:328px;margin:0 auto}
+.pgh .who{padding:0}
+.pgh .who :is(h1,h2){white-space:normal;text-wrap:balance}
+.phn .msgs{padding:8px 16px 16px}
+.phn :is(.ib,.btn,.lk,.fold,.ab,.mi,.qh,.qr,.qg,.qb,.sl){min-height:44px}
+.scr .chip:focus-visible{outline-offset:-2px}
+.phn .chip{height:44px;margin-inline:-10px;border-width:10px}
+.phn :is(.me,.frm){padding:8px 12px}
+.phn :is(.ask,.hb,.dvd,pre.out){padding:12px}
+.phn .row{height:44px}
+.phn .rail button{width:44px;height:44px}
+.phn .ib{width:44px}
+.phn .qs{margin:0 24px -1px}
+.phn .ql{max-height:176px}
+.phn .qb{min-width:32px}
+.phn .qb:not([aria-label]){padding:0 4px}
+.phn .qb .qw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.phn .pj .lk{margin-top:-14px}
+.phn .comp{margin:0 12px 12px;padding:4px}
+.phn .comp textarea{height:44px;margin:0;padding:11px 0}
+.phn .ag>p{max-width:none}
+
+/* phone-width frames in one box: as many columns as the box holds */
+
+.stk{display:grid;gap:16px;min-width:0}
+/* a sheet: one tone up from the screen it covers */
+.sheet:focus{outline:2px solid var(--text);outline-offset:2px}
+.set{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.set:where(div,span):not(:where(:has(>.sk))){flex-wrap:wrap;justify-content:flex-start;gap:8px 16px;min-height:32px}
+
+/* an overlay drawn open once, on a slice of the wide thread */
+
+.phn.qf{padding-top:16px}
+/* the drawer on a phone: the same column at full width, the lockup at its top, the projects in a row under it, the tools in a row at its foot */
+.dr{padding:0 8px 8px}
+
+.dr .rail{flex-direction:row;padding-bottom:12px}
+.dr .rail .end{margin:0}
+.dr .col{padding:0 0 12px}
+
+/* the icon picker (Project Settings). Six glyphs to a row; the first cell is the project's first letter (no icon), the
+   last takes a picture. The chosen cell wears a ring, never a dot */
+
+.ikg{display:grid;grid-template-columns:repeat(6,32px);gap:4px}
+.ikc{display:grid;place-items:center;width:32px;height:32px;padding:0;border:1.5px solid transparent;border-radius:22.5%;background:none}
+.scr .ikc{color:var(--text-2)}
+.scr .ikc:hover{background:var(--step);color:var(--text)}
+.scr .ikc[aria-pressed=true]{color:var(--text);border-color:var(--text)}
+.ikc .ic{width:20px;height:20px}
+.pop.ik .lk{justify-self:start;margin-block:-2px -6px}
+
+/* ---------- round 11. No mark stands between two facts: each fact has a place, which is the row's right end, its own
+   line, a column, or one sentence. The right ends of an entry's rows share one edge down the thread, the one a
+   panel's own words end on: 16px in from the thread's edge, 12px in a phone frame ---------- */
+.th{--re:16px}
+.phn{--re:12px}
+.pj .lk{gap:12px}
+/* how long: at the right end of the agent's line, a run of work, an action, a finished helper, the running action */
+.rt{margin-left:auto;padding-left:12px;font:var(--t-ui);font-variant-numeric:tabular-nums;color:var(--text-2);white-space:nowrap}
+.hd,.arun,.as{padding-right:var(--re)}
+/* a run of work: what it did, how long at the right end; a failure has the line under it */
+.fold.wk{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:4px;align-content:center;justify-self:stretch;width:100%;padding:6px var(--re) 6px 0}
+
+/* what changed: each file's two figures sit in two columns, and the totals head them */
+.pm{display:inline-grid;grid-template-columns:4ch 4ch;column-gap:8px;margin-left:auto;font:var(--t-code);font-variant-numeric:tabular-nums;color:var(--text-2);text-align:end;white-space:nowrap}
+.chg>.cha{margin-left:0}
+.phn .chg{padding:8px 12px}
+/* versions: the name at the left, the time at the right end */
+.vl li{display:flex;justify-content:space-between;gap:12px}
+/* who runs it: the logo, the role, then the model 8px on; a finished helper says how long, and what it found on the line under */
+.hp>.btw{justify-self:stretch}
+.hb-n{padding-right:var(--re)}
+/* between agents: who in one column, what they said in the next */
+.hand li{display:grid;grid-template-columns:64px minmax(0,1fr);column-gap:8px}
+/* a capsule is one sentence, and wraps as one */
+
+/* a row still being saved on a phone: its state stands where the controls it cannot use would be */
+
+/* the header under the title: one fact to a line */
+.sub.two{flex-direction:column;flex-wrap:nowrap;align-items:flex-start}
+/* stuck: the state, what it means on the line under, Stop at the row's end */
+
+/* a block of labels and values (the phone's Details): one label column, and the words of every value start on one
+   line. A chip hangs out to the left of that line by its own padding and its logo: its words are on the line, its fill is not */
+.set:where(section,:has(>.sk)){display:grid;grid-template-columns:80px minmax(0,1fr) auto;justify-content:normal;gap:0}
+.set>.sk{color:var(--text-2)}
+.set>.chip{justify-self:start}
+.set:where(section,:has(>.sk))>.btn{margin-left:8px}
+/* the thread's menu on a phone: four rows at the foot of Details, their words on the labels' edge */
+
+/* the icon picker on a phone: a sheet, 44px cells */
+.phn .ikg{grid-template-columns:repeat(6,44px);justify-content:space-between;padding-top:4px}
+.phn .ikc{width:44px;height:44px}
+.sheet .pic.ltr{background:var(--control)}
+/* a capsule that opens keeps its 32px on a phone and is pressed over 44px, as a chip is */
+
+.phn .ring.hot{width:auto}
+
+/* ---------- board chrome: the page at a phone's width ---------- */
+
+/* 600px wide or less: a tab shows its phone drawings and nothing else, each as wide as the page, its corners kept.
+   The rule reads the page's width only, so it holds when the tab strip is hidden */
+@media (max-width:600px){
+  .bd{gap:12px}
+  .box{padding:0;background:none;border-radius:0}
+  .box.wide,.scroll{display:none}
+  .stk{grid-template-columns:minmax(0,1fr)}
+  .phn{max-width:none;width:100%}
+}
+
+@media (prefers-reduced-motion:reduce){.scr *,.scr *::before,.scr *::after{transition:none!important;animation:none!important}}
+/* round 12. The thread's own grid, on a wide screen. Three lines on the left and one on the right:
+   1 the column's edge: the composer, the agent line's logo, the right end of your own bubble;
+   2 the content edge, 24px in: the agent's name and words, every card's outer edge, the icon of every plain row;
+   3 the text edge, 24px further: the words after a 16px icon and an 8px gap.
+   On the right, the column's edge: every card, every plain row's right-end value, the composer.
+   Inside a card its 16px padding is the edge on both sides, and an icon row there is the same 16px and 8px.
+   The queued strip stays inset from the composer and joined to it (round 8). A phone drawing keeps the lines of the
+   signed-off phone thread: none of this reaches .phn */
+.th{--re:0px}
+.th .fold{gap:8px}
+.th .fold.wk{grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px}
+.th :is(.fold,.al,.cf)>.ic{width:16px}
+.th :is(.al,.cf){grid-template-columns:16px minmax(0,1fr) auto}
+.th .arun .run{margin:0 3px 0 2px}
+.th :is(.hb-n,.hand){padding-left:0}
+.th .hand+.lk{margin-left:0}
+.th .hp{gap:12px}
+.th .hp>.btw{margin-block:-4px}
+/* one card: the page, a helper, a failure, a changed-files row, the ask, and what a divider opens. One radius, one
+   fill, 16px of padding, its title in --t-name on the padding edge. The ask differs by its filled button alone */
+.th :is(.chg,.ipg,.hb,.ask,.dvd){padding:16px;border-radius:12px;background:var(--panel)}
+.th .msgs>:is(.ask,.frm){margin-left:24px}
+
+/* a column of 520px or less (beside a panel, or a narrow window): the content edge falls onto the column's edge, as on a phone */
+@container (max-width:520px){.th .msgs>:is(.ask,.frm){margin-left:0}}
+.th .chh{min-height:20px;margin-bottom:4px}
+
+.th :is(.cfd,.vl){padding-left:24px}
+/* the ask is the one open in Needs you: 12px under its title, 12px over its buttons, `behind` on the padding edge */
+.th .ask :is(h2,h3){margin-bottom:12px}
+.th .acts{margin-top:12px}
+/* a phrase is one weight and one colour */
+
+/* round 12, the wider edge check (every row against every other): a row that begins with an icon has a 16px icon, 8px,
+   then its words, so the words of the queued strip, of the header's link and of a forwarded message stand on the lines
+   the thread's other icon rows stand on. The strip itself stays inset and joined. Not on a phone */
+.scr:not(.phn) :is(.qh,.qr){column-gap:0}
+.scr:not(.phn) :is(.qi,.qg)>.ic{width:16px}
+.th .sub .lk{gap:8px}
+.th .sub .lk>.ic{width:16px}
+/* round 12, section 3's last bullet (note 22, "bad spacing"): a block of labels and values has one row height, 32px where
+   it holds plain values and 24px chips; a value that wraps adds a line; groups are 12px apart and a foot button has 16px
+   above it. On the `thread` and `long` tabs: the ask and the Details sheets. The signed-off `phone` tab keeps what he signed */
+:is(#p-thread,#p-long) .ask .kv{gap:0}
+:is(#p-thread,#p-long) .ask .kv>div{padding-block:6px}
+:is(#p-thread,#p-long) .ask :is(h2,h3){margin-bottom:6px}
+:is(#p-thread,#p-long) .ask .acts{margin-top:16px}
+:is(#p-thread,#p-long) .sheet .set{min-height:0;grid-template-rows:32px;grid-auto-rows:auto}
+:is(#p-thread,#p-long) .sheet .set>.btn{grid-column:1/-1;justify-self:start;margin:16px 0 0}
+
+/* round 14: with no chips the composer is one row; where the column is too narrow for it the send cluster drops under the words */
+.th .comp-t{flex-wrap:wrap;row-gap:4px}
+.th .comp textarea{flex:1 1 120px;min-width:120px}
+/* round 12, section 1 (note 28): no plain line stands directly under a chip in a column of values. In the Details sheets of
+   `thread` and `long` the context's figure goes to its row's right end, and `Compact now` is the block's foot button */
+:is(#p-thread,#p-long) .sheet .set>.num{justify-self:end}
+/* and a phrase is one weight and one colour there too: `3 behind`, `248k of 400k` */
+:is(#p-thread,#p-long) :is(.bn,.set) b{font-weight:inherit;color:inherit}
+/* round 20 (brief-r17-roles.md section 3, the numbers of board 10h's queue tab): the running/queued line under a project's
+   name stands 8px below the name's row and 8px above the first row under it. The column's gap is 20, so the line gives
+   back 12 of it underneath. The same in a phone frame, where the rows are 44 */
+.pj .lk,.phn .pj .lk{margin-block:8px -12px}
+/* round 25 (brief-r25-discussion-hive.md): a helper's card holds the helpers it started, one step in, under its name, and
+   the button that opens its thread; the between-agents list has room for `Workhorse`; Details carries one quiet line of
+   what another Hive discussion in the project is doing */
+
+/* in a phone frame: the quiet line's link is a 44px target, and the helper card's words start where a card's fold words do (34) */
+
+/* Details: a model that is set in the roles is a plain value, and `Set in roles` the line under it (one fact to a line, the value edge kept) */
+
+.phn .set>.lk{min-height:44px;margin-block:-6px}
+/* round 27 (brief-r27-sweep.md): the sidebar's foot is one row across the rail and the column (settings direction A, as
+   board 14a draws it): the workspace's tile on the rail icons' middle line and its name, then the health mark. The rail's
+   foot tools are gone. Home heads the rail, with a tooltip on hover and focus */
+.sb{grid-template-rows:auto 1fr auto}
+.rail .hmi::after{content:attr(data-tip);position:absolute;z-index:3;left:calc(100% + 8px);top:50%;transform:translateY(-50%);display:none;padding:6px 10px;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;pointer-events:none}
+.rail .hmi:is(:hover,:focus-visible)::after{display:block}
+.dr .rail .hmi::after{left:50%;top:calc(100% + 6px);transform:translateX(-50%)}
+a.wmk{text-decoration:none;color:inherit}
+/* round 29 (brief-r29-parts-pass.md): board 16a's shared parts, copied with their class names */
+/* @part foot: the sidebar's foot row and its health mark, board 16a's (its health panel is not drawn on this board) */
+.sft{grid-area:ft;position:relative;display:flex;align-items:center;gap:4px;min-width:0;padding-block:12px 0;padding-inline:8px 0}
+.wsb{display:flex;align-items:center;gap:10px;flex:1;min-width:0;height:40px;padding:0 10px 0 6px;border:0;border-radius:999px;background:none;text-align:start;font:var(--t-name);color:var(--text)}
+.wsb:hover,.wsb[aria-expanded=true]{background:var(--control-g)}
+.wsb .pic.ltr{width:24px;height:24px}
+.wsb .one{flex:1;min-width:0}
+.hm{position:relative;display:inline-flex;align-items:center;gap:6px;flex:none;min-width:32px;height:32px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.hm:hover,.hm[aria-expanded=true]{background:var(--control-g);color:var(--text)}
+.hm>.ic{width:16px;height:16px}
+.scr .hm.bad{color:var(--text)}
+.hm.bad .fi{color:var(--fault)}
+.sft .hm{width:32px;padding:0;justify-content:center}
+.phn .wsb{height:44px}
+.phn .hm{min-width:44px;height:44px}
+.phn .sft .hm{width:44px}
+.phn .sft{padding-block:8px;padding-inline:12px 0}
+/* this board's sidebar is a grid of columns, not of areas: the foot row spans it */
+.sb>.sft,.dr>.sft{grid-area:auto;grid-column:1/-1}
+.dr>.sft{padding:8px 0 0}
+/* @end */
+/* @part seg: the segmented control, board 16a's round set */
+.seg{display:inline-flex;flex:none;max-width:100%;padding:2px;border-radius:999px;background:var(--step)}
+.seg label{position:relative;display:block;min-width:0;cursor:pointer}
+.seg input{position:absolute;inset:-6px 0;width:100%;height:calc(100% + 12px);margin:0;opacity:0;cursor:pointer}
+.seg span{display:grid;place-items:center;height:20px;padding:0 8px;border-radius:999px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
+.seg label:hover span{color:var(--text)}
+.seg input:checked+span{background:var(--surf);color:var(--text);font:var(--t-name)}
+.seg input:focus-visible+span{outline:2px solid var(--text);outline-offset:2px}
+.phn .seg input{inset:-12px 0;height:calc(100% + 24px)}
+/* @end */
+/* @part hb: a helper, a subagent Hive started. Board 9a's (round 25), its inner names made its own */
+.hb{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:0 8px;align-items:center;justify-self:stretch;min-width:0;padding:16px;border-radius:12px;background:var(--panel);--step:var(--control);--surf:var(--panel)}
+.hb-w{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap}
+.hb-w>*{overflow:hidden;text-overflow:ellipsis}
+.hb-w>b{flex:none;font:var(--t-name)}
+.hb-t{display:inline-flex;align-items:center;gap:6px;color:var(--text-2);white-space:nowrap}
+.scr .hb-t.bad{color:var(--text);font:var(--t-name)}
+.hb-t .fi{width:16px;height:16px;color:var(--fault)}
+.hb-l{grid-column:2/-1;color:var(--text-2);text-wrap:pretty}
+.hb-n{grid-column:2/-1;display:grid;margin:8px 0 0;padding:0;list-style:none}
+.hb-n li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;padding:6px 0;color:var(--text-2)}
+.hb-n li>.pg{margin-top:2px}
+.hb-n .hb-w b{color:var(--text)}
+.hb-n .hb-l{grid-column:2/-1}
+
+.phn .hb{padding:12px}
+/* the recursive work cards (thread/v11.html; SubagentCard.tsx): a card says where its agent stands with the orbit, or the
+   outline fault mark and its word. The agents it started stand in the nested list under it, each row a button that
+   opens its thread (a harness's own subagent has no thread: its row is plain). A list steps in 12 (8 on a phone) from
+   the one above it to depth 3; deeper lists stand flat under a line naming who started them, so a phone never
+   crushes a row to two words. Depth 3 and on wait behind Show nested, a long list behind Show N more. A nested list
+   sits in a row, not a card, so it outranks the outside-a-card list rule below */
+.hb-t.bad,.hb-n .rt.bad{color:var(--text);font:var(--t-name)}
+.hb-n .rt{display:inline-flex;align-items:center;gap:6px}
+.hb-n .rt .fi{width:16px;height:16px;color:var(--fault)}
+.hb .hbi{width:16px;height:16px;color:var(--text-2)}
+.hb.hbp>.hb-n{margin-top:8px}
+.hb-n>li{grid-template-columns:minmax(0,1fr);row-gap:2px;min-width:0}
+.hb-r{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-width:0;min-height:32px;margin:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start}
+.hb-r>.pg{margin:0}
+button.hb-r{cursor:pointer}
+button.hb-r:hover .hb-w>b{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+button.hb-r:focus-visible,.hb-f:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.hb-n>li>.hb-n{margin-top:2px;padding-left:12px}
+.hb-n>li>.hb-n[data-flat]{padding-left:0}
+.hb-by{display:block;margin-top:4px;color:var(--text-2);font:var(--t-time)}
+.hb-f{justify-self:start;gap:4px;color:var(--text-2);cursor:pointer}
+.hb-f>.chv{transition:transform .12s ease-out}
+.hb-f[aria-expanded=true]>.chv{transform:rotate(90deg)}
+.th .hb>.ald{grid-column:1/-1;margin:12px 0 0;background:var(--step)}
+/* a phone (.phn, the app's own phone width) steps in 8 and takes a finger; a coarse pointer at any width takes one too */
+.phn .hb-n>li>.hb-n:not([data-flat]){padding-left:8px}
+.phn :is(.hb-r,.hb-f,.hb-a .btn){min-height:44px}
+
+.phn .hb-n>li{padding:0 0 4px}
+@media (pointer:coarse){
+  .hb-r,.hb-f{min-height:44px}
+
+  .hb-n>li{padding:0 0 4px}
+}
+@media (prefers-reduced-motion:reduce){.hb-f>.chv{transition:none}}
+/* a helper's own thread: the way back names the discussion it came from */
+.pgh .bk{display:flex;align-items:center;gap:2px;min-width:0;padding:0 8px 0 0;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui)}
+/* @end */
+/* @part sheet: the phone sheet. Boards 10j and 12a's: from the bottom over a veil, a grabber, its title and Close, its body,
+   its actions at the foot. Every row 44 */
+
+.scrim{position:absolute;inset:0;z-index:4;background:var(--shade)}
+.sheet{position:absolute;left:0;right:0;bottom:0;z-index:5;display:flex;flex-direction:column;max-height:calc(100% - 48px);border-radius:12px 12px 0 0;background:var(--panel);--step:var(--control);--surf:var(--panel)}
+.grab{display:grid;place-items:center;flex:none;height:20px}
+.grab i{display:block;width:36px;height:4px;border-radius:999px;background:var(--line)}
+/* round 36, owner note 89 (Memory v8, "Misaligned again"): the back chevron's ink starts on the content's box edge, the x of
+   the cards and rows below (round 33: header marks on the row boxes' edge). Measured by ink, not the svg box: the chevron is
+   drawn 6 inside its 20 icon (x 8 of 24, less half its stroke). The button's box starts on the sheet's edge (16 before the
+   header's padding; it stood 12 before it, the ink 6 right of the cards' boxes and 6 left of their words) and holds its icon
+   4 left of its centre (padding-right 4), so the ink lands on the edge while the 44 box stays inside the sheet and the
+   screen. The title follows at the usual 4 */
+/* the same on every board, whatever its own button's padding or icon size: the 20 chevron, its ink 6 in, 4 left of the
+   44 box's centre, so its ink stands on the sheet's 16 */
+
+.sheet .mi{height:44px}
+/* behind a sheet, the screen it was opened from, as it was */
+
+/* @end */
+/* this board's own around the parts: a helper drawn as a button keeps a button's plain face; a helper list that stands
+   outside a card keeps its right step in, and (owner note 64) starts on the fold's chevron, not its words; the ask's
+   who-line sits under its title */
+button.hb{border:0;text-align:start;font:inherit;color:inherit}
+:not(.hb)>.hb-n{grid-column:auto;margin-top:0;padding:0 var(--re) 2px 0}
+.ask>.wh{margin:-4px 0 8px}
+:is(#p-thread,#p-long) .ask>.wh{margin:-2px 0 6px}
+/* with Always the ask's buttons and its count wrap, as 16a's ask does */
+.ask .acts{flex-wrap:wrap}
+/* a sheet drawn without the screen it came from: the frame is the veil's top band, then the sheet as tall as what it
+   holds (no empty screen held open above it, and nothing in it squeezed) */
+
+/* owner note 64 (board 16a's @part align, the rules this board's parts use): what lines up with an icon + text line starts
+   at the icon's left edge, never at the text after it (no hanging indents): a message's body under its logo and name, a
+   helper's lines and its nested helpers under its logo. (16a's rule for a column's rows is for its own markup, where the
+   mark is the row's child; here the count and its mark share one cell, which already ends at one edge) */
+.ag>:not(.hd){margin-left:0}
+.hb-l,.hb-n{grid-column:1/-1}
+.hb-n li .hb-l{grid-column:1/-1}
+/* @end */
+/* note 64 on this board's own thread: the cards in it (an ask, a form, a divider) stand on the same edge as the messages'
+   logos and bodies, and a fold's second line starts under its chevron */
+.in{margin-left:0}
+.th .msgs>:is(.ask,.frm){margin-left:0}
+
+/* round 31 (brief-r31-align-pass.md): board 16a's Sidebar row part and pill text rule, copied with their class names */
+/* @part chip-tx: a chip of words only, no icon (a part referred to in a message, `.refc` on 10j): the same 24px pill and
+   hit area as the chip, the padding even on both sides */
+
+/* @end */
+/* @part srow: the sidebar's row (owner note 72), Home's and a project's lists alike: the name, then what ends the row.
+   Owner note 83, reopened ("No keep what we had before just shift the numbers to be right aligned with the x circle"):
+   round 32's look stays, grey figures and the Needs you count in its bright pill badge, and every count ends on the marks
+   column's right edge, the row's inner right padding, where the circled x and the live marks end in the rows below. Counts
+   and marks share that one column: a row with both (Routines: 9 and its circled x) keeps the figure on the edge
+   and puts the mark 8 to its left. The badge's box ends on the edge. The nav highlight's box spans the row from the
+   column's edge. Any other list of counts: figures right-aligned on one edge */
+:is(.col,.srl) li>.row{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;column-gap:0}
+:is(.col,.srl) li>.row>:is(.rc,.np,.mk){margin-inline-start:8px}
+:is(.col,.srl) li>.row>.one{grid-column:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* round 41, S40: a long name (an outcome's) wraps to a second line rather than being cut mid-word; past two lines it ends
+   in an ellipsis. The row grows to hold it, its figure and mark on the first line */
+:is(.col,.srl) li>.row:has(>.one){height:auto;min-height:32px;padding-block:6px}
+:is(.col,.srl) li>.row>.one{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:normal;line-height:20px}
+:is(.col,.srl) li>.row>:is(.rc,.np,.mk){align-self:start}
+:is(.col,.srl) li>.row>.mk{margin-top:2px}   /* a 16 mark on the first 20px line's centre */
+/* on a phone every sidebar row list (the column, Home's and a project's lists, a sheet's) keeps the 44 touch row */
+.phn :is(.col,.srl) li>.row:has(>.one){min-height:44px;padding-block:12px}
+:is(.col,.srl) li>.row>:is(.rc,.np){grid-column:3;grid-row:1;justify-self:end}
+:is(.col,.srl) li>.row>.rc{text-align:end}
+:is(.col,.srl) li>.row>.mk{grid-column:3;grid-row:1;justify-self:end}
+:is(.col,.srl) li>.row:has(>:is(.rc,.np))>.mk{grid-column:2}
+
+/* round 35 ruling: the column's title (the project's name and its queue line) stands on the rows' box edge, as the section
+   heads do (it stood 12 in, at the rows' words). 13b, 10i, 10j and the client already have it */
+.pj{padding-inline-start:0}
+/* owner, on note 83's sidebar: "Remove 2 running 1 queued. Dont need it". The column's title has no queue line under it,
+   wide or phone, and the figures are not moved anywhere else in the sidebar. The Queue opens from the project's menu beside
+   its name, as its first item, and from search */
+.pj>.qb{display:none}
+/* the rows follow the name's 32px line as they follow a section head's: no gap between the boxes (the column's 20 less the
+   title's 20) */
+.col>.pj{margin-bottom:-20px}
+
+/* @end */
+/* 16a's badge and count, as the srow part draws them */
+.np{flex:none;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:var(--yours);color:var(--on-yours);font:var(--t-name);text-align:center}
+.rc{flex:none;color:var(--text-2)}
+/* round 33, owner note 78 (box on the line; replaces round 31's pill text rule, note 71): no pill hangs. A button, field,
+   search, chip, select, segmented control, tag, badge, nav highlight or composer chip starts its box on the column's edge,
+   the same x as the labels and plain text in that column; its words sit at its own inner padding (12; a segmented control
+   4 + its segment's 8; an icon chip 12 before its icon). A chip's clear edge (a transparent border, 4, 10 on a phone) is
+   taken back by its margin, so its painted box is what stands on the line. At a row's right end a button or chip ends its
+   box on the column's right edge. Text-only links have no box: their words sit on the line. Owner note 77: controls
+   stacked in one column share one inner padding, 12, so their boxes and their words line up: an icon chip and a select
+   chip get 12 before their content too (a chip of words only keeps 8) */
+.chip{--cp:8px}
+.chip:is(.pkc,.fch,[aria-haspopup]),.chip:has(>:is(svg,.pg,.pkmk):first-child){--cp:12px;padding-left:12px}
+.sel select{padding-left:12px}
+/* a segmented control's words sit 12 in like every pill's: its track 4, its segment 8 (it was 2 + 8, and the picker's 4 + 10,
+   4 + 12 on a phone) */
+.seg{padding-inline:4px}
+.pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]),.phn .pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]){padding-inline:8px}
+/* round 35, owner note 87 ("Text is misaligned"): a button's label is centred in its box, so a button held wider than its
+   words (a phone's 64px floor, a fixed width) has equal room each side. (The actions' buttons had their labels at the start:
+   Add stood 12 | 27, Open 12 | 19.) A button as wide as its words has its 12 each side, as before */
+/* a card or sheet whose pills hang by their padding pads 24 on a wide screen and 20 on a phone (the field part's one rule):
+   a button's 12 of hang leaves 12 clear wide and 8 on a phone, and the card's text starts there, at the side it hangs, its
+   left. Wide: */
+.ask:has(:is(.acts,.acts2)>.btn){--pad:24px}
+
+/* in a thread a card inside a message pads 24, so its words and its buttons' boxes start exactly on the agent's name above it
+   (the name at 24: a 16 icon and 8). 28 put them 4px right of it, a near miss (9a). align.js reads a card's contents on the
+   speaker's name as aligned, not as a hanging indent */
+.msgs .ask:not(.phn *):has(:is(.acts,.acts2)>.btn){--pad:24px}
+
+.me:has(>div>.chip:first-child){padding-inline:24px}
+.sec:not(.phn *):has(:is(.mc,.jw)>:is(.chip,.fld,.seg):first-child,.jw>:is(ui-popover,[data-slot="popover"]):first-child,.ffr .sgr .seg){padding-inline:24px}
+/* the picker's popover keeps its 8 (round 33: its search no longer hangs, its box on the rows' boxes' line; at 12 a side
+   the role column lost 4px and Spare and Work ended in an ellipsis) */
+/* on a phone a sheet with a foot of buttons is 20 at its left and its foot 8 (--shx, in the field part); an ask, a helper or a message whose pill hangs is 20
+   inside (12a's short ask had its button flush with the card), a panel 20 at its left. A chip hangs by its own painted padding
+   (12 for an icon or select chip, note 77): on a phone the chip also has a clear 10 tap edge (a transparent border), so its
+   box starts 22 out but its paint 12, 8 clear of a 20 card */
+:is(.phn,.frag) .ask:has(:is(.acts,.acts2)>.btn){--pad:20px}
+
+.phn .me:has(>div>.chip:first-child){padding-inline:20px}
+.phn .sec:has(.mc>.chip:first-child,.jlj .cr>.sel:first-child){padding-left:20px}
+
+/* @end */
+/* note 71 on this board's own parts: a chip or button under or beside a column of words hangs out by its padding, so
+   its first glyph sits on the words' x. Details' Place chip and Compact now, the Context pop's Compact now */
+.set>.chip{margin-left:calc(-4px - var(--cp))}
+:is(#p-thread,#p-long) .sheet .set>.btn{margin-left:-12px}
+.pop.cx .btn{margin-left:-12px}
+/* a phone's chip is 44 tall with a 10px clear edge, so it hangs out by that and its padding (--cp, note 77) */
+.phn :is(.set>.chip,.me>div>.chip:first-child){margin-left:calc(-10px - var(--cp))}
+/* a trailing button keeps 12 clear of the thread's column (note 76) */
+
+/* the queued strip's Cancel, the edited row's one control (it was a .qb.qx) */
+.qx{display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:32px;padding:0 8px;border:0;border-radius:999px;background:none;font:inherit;white-space:nowrap}
+.scr .qx{color:var(--text-2)}
+.scr .qx:hover{color:var(--text)}
+.scr .qx:focus-visible{outline-offset:-2px}
+.phn .qx{min-height:44px}
+/* round 33: 16a's latest parts. The one padding rule (16a's field part, its last block, copied) */
+/* a container whose fields, buttons or chips hang by their padding (a dialog, a sheet, a card, a panel) pads 24 on a wide
+   screen, 12 clear of a 12 hang (owner note 76: New project's dialog padded 16 and its Name field stood 4 from its edges),
+   and 20 on a phone, 8 clear; its text starts there. One value every board shares. On a phone a field hangs at both sides,
+   so both grow: a 16px phone sheet becomes 20 where a field (or a search) hangs, its title and its foot with it; the foot
+   is 8 at its left, so its buttons' words are on the sheet's text x. A sheet does not grow again for a panel inside it that has grown. (A pill hangs
+   at its left only, so only that side grows for it: --shx left, --shr right) */
+.phn .sheet:has(:is(.gkr.ger .fld,.mtp>.srch):not(:is(.ffr,.sec) *)){--shx:20px;--shr:20px}
+.phn :is(.ffr,.sec):has(.gkr.ger .fld){padding-inline:20px}
+/* @end */
+/* the one padding rule on this board's own cards: a card in a thread pads 24, so its words and its buttons'
+   boxes start on the agent's name (16a's final pass; 28 stood 4px right of it) and 20 on a phone (8 clear). Every card in a thread takes it, so the cards' words keep one x
+   down the thread and a hung button's edge never stands on a plainer card's words */
+.th :is(.chg,.ipg,.hb,article.ask,.dvd):not(.phn *){padding-inline:24px}
+/* and your message's bubble in a thread, when it holds a part chip: its words at 24 like every card's */
+.th .me:has(>div>.chip:first-child):not(.phn *){padding-inline:24px}
+/* a card's trailing button (a page's Sign off, its Retry) ends its words on the card's figures' right edge, hanging out by its padding
+   into the card's 24 (12 clear; 8 on a phone) */
+
+.phn :is(.chg,.ipg,.hb,article.ask,.dvd,pre.out){padding-inline:20px}
+/* a table's figures (the addresses before and after) end under their header's right text (note 61, 16a's align part) */
+
+/* a phone card's 20 left its table 8 narrower and cut a whole address and a request's name: the table keeps the card's
+   old right edge (12 in; it holds no pill), and the Before column room for an address */
+
+.pop.cx{padding-inline:24px}
+.phn .sheet:has(.set>.btn){--shx:20px}
+/* the queued strip's header leads with its chevron: right when open, as every fold's */
+.qh[aria-expanded] .chv{transform:none}
+.qh[aria-expanded=true] .chv{transform:rotate(90deg)}
+/* round 33, owner note 78 on this board's own parts: no pill hangs. Details' Place chip and Compact now, the thread
+   sheet's buttons, the Context pop's Compact now, your message's part chip, a card's trailing button and the stuck line's
+   Stop start (or end) their box on the column's line; a chip's clear tap edge (4, 10 on a phone) is taken back by its margin.
+   That edge is a transparent border and the fill is padding-box only, so the margin cancels only the invisible edge: the
+   chip's visible box starts on the column's line and never hangs past it (Control Start-Edge Alignment, checked 2 Dec). */
+.set>.chip{margin-left:-4px}
+.phn :is(.set>.chip,.me>div>.chip:first-child){margin-left:-10px}
+:is(#p-thread,#p-long) .sheet .set>.btn{margin-left:0}
+.pop.cx .btn{margin-left:0}
+
+/* the sidebar's section titles stand on the column's line, where the rows' highlight boxes start (their words 12 inside) */
+.sl{padding-left:0}
+/* a phone's composer box stands on the transcript's text line, 16 in at both sides (it stood 12, 4px outside it), and the
+   queued strip above it on the same line and the same right edge (inset 12 from it, its box stood 12 off the composer's) */
+.phn .comp{margin:0 16px 12px}
+.phn .qs{margin:0 16px -1px}
+/* round 36: the owner on note 83, "Remove 2 running 1 queued. Dont need it": this board's queue line under the project's
+   name (.lk) goes with 16a's (.qb), wide and phone; the rows follow the name's line (16a's .col>.pj) */
+.pj>.lk{display:none}
+/* round 36, pill-lint. A divider's label is centred in its pill (note 87): its chevron's drawing stands 4.3 into its 14px
+   box closed and 2.5 open (turned down), so the pill's left padding takes that back and the drawn chevron is 12 from the
+   edge, as the words are at the right (it stood 18.3 | 12 closed, 16.5 | 12 open). On a phone frame "Handed off from This
+   Mac to Studio server" fits on one line again with the 6 it gives back */
+
+/* the same for a divider that is a line, not a button (pill-lint reads buttons only): its swap or spinner mark is drawn 1.9
+   and 1.6 into its box (it stood 15.9 | 12), and a divider of words only has 12 each side (it had 14 | 12) */
+
+/* a divider that wraps is a rounded box, not a capsule (shapes): 16 is a full pill for its one-line 32 */
+
+/* the Details sheet's menu: its row boxes start on the column's line, their words 12 inside (box on the line, rule 1);
+   it hung 12 out so its words stood on the text x, and "Handed off" read 12 in from its boxes */
+
+/* the before/after table on a phone: "Approve a payout" whole in its column (it was cut, 106 in 104), the Before column
+   still room for a whole address, the After column its longest */
+
+/* the bars by address: each label 0 over its bars and 8 under what is above it (it stood 2 over and 6 under: off the
+   scale); the bars stay where they were */
+.bars{gap:0}
+.bars p{margin-top:8px}
+/* an ask: its who-line 4 under the title (one group) and 8 over its rows (it was 6, off the scale) */
+:is(#p-thread,#p-long) .ask>.wh{margin-bottom:8px}
+/* the Icon picker: Remove picture 8 under the icons, the picker's own gap (it stood 6) */
+.pop.ik .lk{margin-top:0}
+
+/* @part page-head: the phone page header (.pgh), round 36 after owner note 89: the same rule as the sheet's header. The back
+   chevron's ink stands on the body's line, read by ink, not the svg box (the chevron is drawn at 0.3 of its icon's width:
+   5.4 in the 18 icon these headers use, 6 in a 20). The body under the header sets the line, --pgx on the screen, by what
+   it is (its container's inner edge, where its first child starts):
+     - 16, a transcript straight under the header (.msgs): its words' line, where the agent's logo and words start;
+     - 12, a page body (.pb, .ffr, .res): its cards' and rows' box edge, the line its first card or row starts on (a page
+       body's own transcript starts its cards and words there too).
+   A board whose body differs sets --pgx on its screen. The back button keeps its 44 box from the screen's edge (a full hit
+   area inside the screen) and holds its icon at its left, so the ink lands on the line; a back with its words (.bk) starts
+   its chevron there the same way. The title stands a fixed 32 after the chevron's ink, as in the sheet's header (ink 16,
+   title 48): 48 over a transcript, 44 over cards, where the 44 box runs on under the header's 4 gap (margin-right -4) so
+   the hit area stays whole. With no chevron the header's first part starts on the line.
+   On the frame with no condition: what reads --pgx is a header's own parts and the line under it, there only with a
+   header, so a `.scr:has(.pgh)` (re-tested on every change in the app: css-has-perf.test.mjs) said nothing more. A
+   header straight on the frame over a body of cards says its 12 on itself. */
+.scr{--pgx:16px}
+.scr>.pgh:has(+ :is(.pb,.ffr,.res)){--pgx:12px}
+/* the header itself, the same on every board (a board's own .pgh rule goes): a 50 row, the 44 controls in it, 6 at its right */
+.pgh{display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
+.pgh>.ib:first-child{box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
+.pgh>:is(.ib,.bk):first-child>svg{width:18px;height:18px}
+.pgh>.bk:first-child{margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
+.pgh>:first-child:not(.ib,.bk){margin-left:var(--pgx,16px)}
+/* @end */
+
+/* @part type: round 41, S41 (owner's pick): a quiet type scale, set once in the tokens. Page and discussion headings step up
+   to 18 semibold (--t-title), reading prose to 15 (--t-read: messages, pages, briefs); rows and the interface stay 13
+   (--t-ui, --t-name) and code 13 (--t-code); a time stamp is 12 (--t-time), used here by a message's and a helper's time.
+   The one primary action of an ask is already the solid inverted fill (.btn.pri: Paper on Ink, Ink on Paper), and stays
+   the only filled button. Pulled last into every board (pullhead.py), so it overrides the board's own token block */
+.pd{--t-title:600 18px/26px var(--pd-sans);--t-read:400 15px/24px var(--pd-sans);--t-time:500 12px/16px var(--pd-sans)}
+.hd>.rt,.hb-t{font:var(--t-time)}
+/* @end */
+/* round 40: the changed-files card's files are @pierre/diffs' FileDiffs, edge to edge on the card (its code lines run to
+   the card's sides as the drawn ones ran to its padding), each header's words on the card's 24 (20 on a phone) */
+.chg>.pzfl{display:grid;margin-inline:-24px;--pz-x:24px}
+.phn .chg>.pzfl{margin-inline:-20px;--pz-x:20px}
+.chg>.pzfl>.pz-d{background:none}
+/* round 41. S27: the branch, PR and checks under the card's title, quiet. S35: on a phone the queued strip's buttons and a
+   page's note count answer a 44 wide touch (padding; their glyphs stay where they were) */
+.pzci{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;color:var(--text-2);font:var(--t-ui)}
+.pzci code{font:var(--t-code);color:var(--text-2)}
+.phn :is(.qg,.qb){min-width:44px}
+
+/* S41's 18px title no longer fits a narrow frame's header on one line: it wraps, balanced, as the phone header's does */
+.thh .who :is(h1,h2){white-space:normal;text-wrap:balance}
+/* @pierre-lib: @pierre/diffs 1.6.4, @pierre/trees 1.0.0, @pierre/highlights 0.5.1, @pierre/words 0.1.1, their own CSS (pierre/render.mjs) */
+.pz-d{--diffs-font-fallback:"SF Mono", Monaco, Consolas, "Ubuntu Mono", "Liberation Mono", "Courier New", monospace;--diffs-header-font-fallback:system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", "Liberation Sans", Arial, sans-serif;--diffs-mixer:light-dark(#000,#fff);--diffs-gap-fallback:8px;--diffs-scrollbar-gutter-fallback:6px;--diffs-scrollbar-gutter:var(--diffs-scrollbar-gutter-override,var(--diffs-scrollbar-gutter-measured,var(--diffs-scrollbar-gutter-fallback)));--diffs-added-light:#0dbe4e;--diffs-added-dark:#5ecc71;--diffs-modified-light:#009fff;--diffs-modified-dark:#69b1ff;--diffs-deleted-light:#ff2e3f;--diffs-deleted-dark:#ff6762;--diffs-warning-light:#d5a910;--diffs-warning-dark:#ffd452;color-scheme:light dark;font-family:var(--diffs-header-font-family,var(--diffs-header-font-fallback));font-size:var(--diffs-font-size,13px);line-height:var(--diffs-line-height,20px);font-feature-settings:var(--diffs-font-features);--diffs-bg:light-dark(var(--diffs-light-bg,#fff),var(--diffs-dark-bg,#000));--diffs-bg-buffer:var(--diffs-bg-buffer-override,light-dark(color-mix(in lab, var(--diffs-bg) 92%, var(--diffs-mixer)),color-mix(in lab, var(--diffs-bg) 92%, var(--diffs-mixer))));--diffs-bg-context:var(--diffs-bg-context-override,light-dark(color-mix(in lab, var(--diffs-bg) 98.5%, var(--diffs-mixer)),color-mix(in lab, var(--diffs-bg) 92.5%, var(--diffs-mixer))));--diffs-bg-context-gutter:var(--diffs-bg-context-gutter-override,light-dark(color-mix(in lab, var(--diffs-bg-context) 90%, var(--diffs-bg)),color-mix(in lab, var(--diffs-bg-context) 45%, var(--diffs-bg))));--diffs-bg-separator:var(--diffs-bg-separator-override,light-dark(color-mix(in lab, var(--diffs-bg) 96%, var(--diffs-mixer)),color-mix(in lab, var(--diffs-bg) 85%, var(--diffs-mixer))));--diffs-fg:light-dark(var(--diffs-light,#000),var(--diffs-dark,#fff));--diffs-fg-number:var(--diffs-fg-number-override,light-dark(color-mix(in lab, var(--diffs-fg) 65%, var(--diffs-bg)),color-mix(in lab, var(--diffs-fg) 65%, var(--diffs-bg))));--diffs-fg-conflict-marker:var(--diffs-fg-conflict-marker-override,var(--diffs-fg-number));--diffs-deletion-base:var(--diffs-deletion-color-override,light-dark(var(--diffs-light-deletion-color,var(--diffs-deletion-color,var(--diffs-deleted-light))),var(--diffs-dark-deletion-color,var(--diffs-deletion-color,var(--diffs-deleted-dark)))));--diffs-addition-base:var(--diffs-addition-color-override,light-dark(var(--diffs-light-addition-color,var(--diffs-addition-color,var(--diffs-added-light))),var(--diffs-dark-addition-color,var(--diffs-addition-color,var(--diffs-added-dark)))));--diffs-modified-base:var(--diffs-modified-color-override,light-dark(var(--diffs-light-modified-color,var(--diffs-modified-color,var(--diffs-modified-light))),var(--diffs-dark-modified-color,var(--diffs-modified-color,var(--diffs-modified-dark)))));--diffs-bg-deletion:var(--diffs-bg-deletion-override,light-dark(color-mix(in lab, var(--diffs-bg) 88%, var(--diffs-deletion-base)),color-mix(in lab, var(--diffs-bg) 80%, var(--diffs-deletion-base))));--diffs-bg-deletion-emphasis:var(--diffs-bg-deletion-emphasis-override,light-dark(rgb(from var(--diffs-deletion-base) r g b / .15),rgb(from var(--diffs-deletion-base) r g b / .2)));--diffs-bg-addition:var(--diffs-bg-addition-override,light-dark(color-mix(in lab, var(--diffs-bg) 88%, var(--diffs-addition-base)),color-mix(in lab, var(--diffs-bg) 80%, var(--diffs-addition-base))));--diffs-bg-addition-emphasis:var(--diffs-bg-addition-emphasis-override,light-dark(rgb(from var(--diffs-addition-base) r g b / .15),rgb(from var(--diffs-addition-base) r g b / .2)));--diffs-selection-base:var(--diffs-modified-base);--diffs-selection-number-fg:light-dark(color-mix(in lab, var(--diffs-selection-base) 65%, var(--diffs-mixer)),color-mix(in lab, var(--diffs-selection-base) 75%, var(--diffs-mixer)));background-color:var(--diffs-bg);color:var(--diffs-fg);display:block}
+.pz-d pre,.pz-d code,.pz-d [data-error-wrapper]{isolation:isolate;font-family:var(--diffs-font-family,var(--diffs-font-fallback));outline:none;margin:0;padding:0;display:block}
+.pz-d pre,.pz-d code{background-color:var(--diffs-bg)}
+.pz-d code{contain:content}
+.pz-d input,.pz-d button{font-family:inherit;font-size:inherit;line-height:inherit}
+.pz-d *,.pz-d :before,.pz-d :after{box-sizing:border-box}
+.pz-d [data-icon-sprite]{display:none}
+.pz-d [data-diffs-header],.pz-d [data-separator]{font-family:var(--diffs-header-font-family,var(--diffs-header-font-fallback))}
+.pz-d [data-diffs-header][data-sticky]{z-index:1;background-color:var(--diffs-bg);position:sticky;top:0}
+.pz-d [data-file-info]{color:var(--fg);background-color:color-mix(in lab, var(--bg) 98%, var(--fg));border-block:1px solid color-mix(in lab, var(--bg) 95%, var(--fg));padding:10px;font-weight:700}
+.pz-d [data-diff],.pz-d [data-file]{--diffs-grid-number-column-width:minmax(min-content, max-content);--diffs-code-grid:var(--diffs-grid-number-column-width) 1fr;&[data-dehydrated]{--diffs-code-grid:var(--diffs-grid-number-column-width) minmax(0, 1fr)}&:hover [data-code]::-webkit-scrollbar-thumb{background-color:var(--diffs-bg-context)}}
+@supports (-webkit-touch-callout:none){.pz-d{--diffs-scrollbar-gutter-fallback:0px}}
+.pz-d [data-line] span,.pz-d [data-edit-prediction-suffix] span{color:light-dark(var(--diffs-token-light,var(--diffs-light)),var(--diffs-token-dark,var(--diffs-dark)));background-color:light-dark(var(--diffs-token-light-bg,inherit),var(--diffs-token-dark-bg,inherit))}
+.pz-d [data-line],.pz-d [data-gutter-buffer],.pz-d [data-column-number],.pz-d [data-line-annotation],.pz-d [data-no-newline],.pz-d [data-merge-conflict],.pz-d [data-merge-conflict-actions],.pz-d [data-editor-overlay]{--diffs-computed-decoration-bg:var(--diffs-bg);--diffs-computed-diff-line-bg:var(--diffs-computed-decoration-bg);--diffs-computed-selected-line-bg:var(--diffs-computed-diff-line-bg);--diffs-computed-editor-active-line-bg:var(--diffs-computed-selected-line-bg);--diffs-computed-hovered-line-bg:var(--diffs-computed-editor-active-line-bg);--diffs-hover-mix-target:var(--diffs-bg-hover-override,var(--diffs-mixer));--diffs-line-bg:var(--diffs-computed-hovered-line-bg);color:var(--diffs-fg);background-color:var(--diffs-line-bg,var(--diffs-bg))}
+.pz-d [data-line],.pz-d [data-no-newline]{&[data-decoration-bg]{--mix-deco-light:92%;--mix-deco-dark:85%;&[data-decoration-bg-depth="2"]{--mix-deco-light:88%;--mix-deco-dark:80%}&[data-decoration-bg-depth="3"]{--mix-deco-light:85%;--mix-deco-dark:78%}--diffs-hover-mix-target:var(--diffs-decoration-bg);--diffs-computed-decoration-bg:light-dark(color-mix(in lab, var(--diffs-bg) var(--mix-deco-light), var(--diffs-decoration-bg)),color-mix(in lab, var(--diffs-bg) var(--mix-deco-dark), var(--diffs-decoration-bg)))}}
+.pz-d [data-line-annotation],.pz-d [data-gutter-buffer=annotation]{--diffs-annotation-bg:var(--diffs-bg-context);--diffs-computed-decoration-bg:var(--diffs-annotation-bg);--diffs-hover-mix-target:var(--diffs-computed-editor-active-line-bg)}
+.pz-d [data-merge-conflict-actions],.pz-d [data-gutter-buffer=merge-conflict-action],.pz-d [data-gutter-buffer=merge-conflict-marker-base],.pz-d [data-gutter-buffer=merge-conflict-marker-separator],.pz-d [data-merge-conflict=marker-base],.pz-d [data-merge-conflict=marker-separator]{--diffs-computed-decoration-bg:var(--diffs-bg-context);--diffs-hover-mix-target:var(--diffs-computed-editor-active-line-bg)}
+.pz-d [data-gutter-buffer=merge-conflict-marker-start],.pz-d [data-merge-conflict=marker-start]{--diffs-computed-decoration-bg:light-dark(color-mix(in lab, var(--diffs-bg) 78%, var(--conflict-bg-current-header-override,var(--diffs-addition-base))),color-mix(in lab, var(--diffs-bg) 68%, var(--conflict-bg-current-header-override,var(--diffs-addition-base))));--diffs-hover-mix-target:var(--diffs-computed-editor-active-line-bg)}
+.pz-d [data-gutter-buffer=merge-conflict-marker-end],.pz-d [data-merge-conflict=marker-end]{--diffs-computed-decoration-bg:light-dark(color-mix(in lab, var(--diffs-bg) 78%, var(--conflict-bg-incoming-header-override,var(--diffs-modified-base))),color-mix(in lab, var(--diffs-bg) 68%, var(--conflict-bg-incoming-header-override,var(--diffs-modified-base))));--diffs-hover-mix-target:var(--diffs-computed-editor-active-line-bg)}
+.pz-d [data-has-merge-conflict] [data-line-annotation],.pz-d [data-has-merge-conflict] [data-gutter-buffer=annotation]{--diffs-computed-decoration-bg:var(--diffs-bg);--diffs-hover-mix-target:var(--diffs-computed-editor-active-line-bg)}
+.pz-d :where([data-background]){& [data-gutter-buffer],& [data-column-number]{--mix-light:91%;--mix-dark:85%}& [data-line],& [data-no-newline]{--mix-light:88%;--mix-dark:80%}& [data-gutter-buffer],& [data-column-number],& [data-line],& [data-no-newline]{--diffs-diff-line-mix-target:var(--diffs-bg);&[data-line-type=change-deletion]{--diffs-diff-line-mix-target:var(--diffs-bg-deletion-override,var(--diffs-deletion-base));--diffs-hover-mix-target:var(--diffs-diff-line-mix-target);&:where([data-gutter-buffer],[data-column-number]){color:var(--diffs-fg-number-deletion-override,var(--diffs-deletion-base));--diffs-diff-line-mix-target:var(--diffs-bg-deletion-number-override,var(--diffs-deletion-base))}--diffs-computed-diff-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-light), var(--diffs-diff-line-mix-target)),color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-dark), var(--diffs-diff-line-mix-target)))}&[data-line-type=change-addition]{--diffs-diff-line-mix-target:var(--diffs-bg-addition-override,var(--diffs-addition-base));--diffs-hover-mix-target:var(--diffs-diff-line-mix-target);&:where([data-gutter-buffer],[data-column-number]){color:var(--diffs-fg-number-addition-override,var(--diffs-addition-base));--diffs-diff-line-mix-target:var(--diffs-bg-addition-number-override,var(--diffs-addition-base))}--diffs-computed-diff-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-light), var(--diffs-diff-line-mix-target)),color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-dark), var(--diffs-diff-line-mix-target)))}&[data-merge-conflict=current]{--diffs-diff-line-mix-target:var(--conflict-bg-current-override,var(--diffs-addition-base));--diffs-hover-mix-target:var(--diffs-diff-line-mix-target);&:where([data-gutter-buffer],[data-column-number]){color:var(--diffs-fg-number-addition-override,var(--diffs-addition-base));--diffs-diff-line-mix-target:var(--conflict-bg-current-number-override,var(--diffs-addition-base))}--diffs-computed-diff-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-light), var(--diffs-diff-line-mix-target)),color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-dark), var(--diffs-diff-line-mix-target)))}&[data-merge-conflict=incoming]{--diffs-diff-line-mix-target:var(--conflict-bg-incoming-override,var(--diffs-modified-base));--diffs-hover-mix-target:var(--diffs-diff-line-mix-target);&:where([data-gutter-buffer],[data-column-number]){color:var(--diffs-modified-base);--diffs-diff-line-mix-target:var(--conflict-bg-incoming-number-override,var(--diffs-modified-base))}--diffs-computed-diff-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-light), var(--diffs-diff-line-mix-target)),color-mix(in lab, var(--diffs-computed-decoration-bg) var(--mix-dark), var(--diffs-diff-line-mix-target)))}}}
+.pz-d [data-gutter-buffer],.pz-d [data-column-number],.pz-d [data-line],.pz-d [data-line-annotation],.pz-d [data-merge-conflict],.pz-d [data-merge-conflict-actions],.pz-d [data-no-newline],.pz-d [data-editor-overlay]{--diffs-selection-mix-target:var(--diffs-bg-selection-override,var(--diffs-selection-base));--diffs-selection-emphasis-mix-target:var(--diffs-selection-mix-target);&:where([data-editor-overlay]),&:where([data-line],[data-line-annotation],[data-merge-conflict],[data-merge-conflict-actions],[data-no-newline])[data-selected-line]{--mix-selection-light:82%;--mix-selection-dark:75%;--diffs-hover-mix-target:var(--diffs-selection-mix-target)}&:where([data-gutter-buffer][data-selected-line],[data-column-number]:is([data-selected-line],[data-editor-active-line])){--mix-selection-light:75%;--mix-selection-dark:60%;--diffs-selection-mix-target:var(--diffs-bg-selection-number-override,var(--diffs-selection-base));--diffs-hover-mix-target:var(--diffs-selection-mix-target)}&:where([data-line][data-selected-line]):is([data-line-type=change-addition],[data-line-type=change-deletion]){--diffs-selection-emphasis-mix-target:light-dark(color-mix(in lab, var(--diffs-diff-line-mix-target,var(--diffs-selection-mix-target)) var(--mix-selection-light), var(--diffs-selection-mix-target)),var(--diffs-selection-mix-target))}&:where([data-editor-overlay]),&[data-selected-line]{--diffs-computed-selected-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-diff-line-bg) var(--mix-selection-light), var(--diffs-selection-mix-target)),color-mix(in lab, var(--diffs-computed-diff-line-bg) var(--mix-selection-dark), var(--diffs-selection-mix-target)))}}
+.pz-d [data-line][data-editor-active-line],.pz-d [data-column-number][data-editor-active-line]{--diffs-computed-editor-active-line-bg:color-mix(in lab, var(--diffs-computed-selected-line-bg) var(--diffs-editor-active-line-source-mix,100%), var(--diffs-selection-emphasis-mix-target))}
+@media (pointer:fine){.pz-d [data-line][data-hovered],.pz-d [data-gutter-buffer][data-hovered],.pz-d [data-column-number][data-hovered],.pz-d [data-line-annotation][data-hovered],.pz-d [data-no-newline][data-hovered],.pz-d [data-merge-conflict][data-hovered],.pz-d [data-merge-conflict-actions][data-hovered],.pz-d [data-editor-overlay][data-hovered]{--diffs-computed-hovered-line-bg:light-dark(color-mix(in lab, var(--diffs-computed-editor-active-line-bg) 97%, var(--diffs-hover-mix-target)),color-mix(in lab, var(--diffs-computed-editor-active-line-bg) 91%, var(--diffs-hover-mix-target)))}}
+.pz-d [data-gutter-buffer][data-selected-line],.pz-d [data-column-number]:is([data-selected-line],[data-editor-active-line]){color:var(--diffs-selection-number-fg)}
+.pz-d [data-no-newline]{user-select:none;& span{opacity:.6}}
+.pz-d [data-diff-type=split][data-overflow=scroll]{grid-template-columns:1fr 1fr;display:grid;& [data-additions]{border-left:1px solid var(--diffs-bg)}& [data-deletions]{border-right:1px solid var(--diffs-bg)}}
+.pz-d [data-code]{grid-auto-flow:dense;grid-template-columns:var(--diffs-code-grid);overflow:var(--diffs-overflow-override,scroll) clip;overscroll-behavior-x:none;tab-size:var(--diffs-tab-size,2);padding-top:var(--diffs-gap-block,var(--diffs-gap-fallback));padding-bottom:max(0px, calc(var(--diffs-gap-block,var(--diffs-gap-fallback)) - var(--diffs-scrollbar-gutter)));scrollbar-gutter:stable;align-self:flex-start;display:grid}
+.pz-d [data-diffs-scrollbar-measure]{opacity:0;pointer-events:none;scrollbar-gutter:auto;grid-template-columns:none;width:100px;height:100px;padding:0;position:absolute;top:-200px;left:-200px}
+.pz-d [data-container-size]{container-type:inline-size}
+.pz-d [data-code]::-webkit-scrollbar{width:0;height:var(--diffs-scrollbar-gutter)}
+.pz-d [data-code]::-webkit-scrollbar-track{background:0 0}
+.pz-d [data-code]::-webkit-scrollbar-thumb{background-color:#0000;background-clip:content-box;border:1px solid #0000;border-radius:3px}
+.pz-d [data-code]::-webkit-scrollbar-corner{background-color:#0000}
+@supports ((-moz-appearance:none)){.pz-d [data-code]{scrollbar-width:thin;scrollbar-color:var(--diffs-bg-context) transparent;padding-bottom:var(--diffs-gap-block,var(--diffs-gap-fallback))}}
+.pz-d [data-diffs-header]~[data-diff],.pz-d [data-diffs-header]~[data-file]{& [data-code],&[data-overflow=wrap],&[data-dehydrated][data-diff-type=split][data-overflow=scroll]{padding-top:0}}
+.pz-d [data-gutter]{grid-template-rows:subgrid;grid-template-columns:subgrid;z-index:3;background-color:var(--diffs-bg);grid-column:1;display:grid;position:relative;& [data-gutter-buffer],& [data-column-number]{border-right:var(--diffs-gap-style,2px solid var(--diffs-bg))}}
+.pz-d [data-content]{grid-template-rows:subgrid;grid-template-columns:subgrid;background-color:var(--diffs-bg);grid-column:2;min-width:0;display:grid}
+/* @pierre/diffs' flex rows for a plain scrolling diff: the box says it (its own `:has()`, `--pz-dfx`/`--pz-dfb`) and its code, gutter and content read it, grid otherwise as the rules above; never a `:has()` left of the attribute-only `[data-code]`, `[data-gutter]` and `[data-content]` (css-has-perf.test.mjs). */
+.pz-d [data-overflow=scroll]:not([data-dehydrated],[data-custom-styles],:has(>[data-code]>[contenteditable],>[data-code]>*>:is([data-line-annotation],[data-separator],[data-merge-conflict],[data-merge-conflict-actions]))){--pz-dfx:flex;--pz-dfb:block}.pz-d [data-overflow=scroll]:not([data-dehydrated],[data-custom-styles])>[data-code]{display:var(--pz-dfx,grid);&>[data-gutter]{flex-shrink:0;display:var(--pz-dfb,grid)}&>[data-content]{flex:1 0 max-content;display:var(--pz-dfb,grid)}}
+.pz-d [data-diff-type=split][data-overflow=wrap],.pz-d [data-dehydrated][data-diff-type=split][data-overflow=scroll]{grid-auto-flow:dense;grid-template-columns:repeat(2, var(--diffs-code-grid));padding-block:var(--diffs-gap-block,var(--diffs-gap-fallback));display:grid;& [data-code]{display:contents}& [data-deletions]{& [data-gutter]{grid-column:1}& [data-content]{border-right:1px solid var(--diffs-bg);grid-column:2}}& [data-additions]{& [data-gutter]{border-left:1px solid var(--diffs-bg);grid-column:3}& [data-content]{grid-column:4}}}
+.pz-d [data-dehydrated][data-diff-type=split][data-overflow=scroll] [data-content]{overflow:clip}
+.pz-d [data-overflow=scroll] [data-gutter]{position:sticky;left:0}
+.pz-d [data-interactive-lines] [data-line]{cursor:pointer}
+.pz-d [data-interactive-line-numbers] [data-column-number]{cursor:pointer;touch-action:none}
+.pz-d [data-content-buffer],.pz-d [data-gutter-buffer]{user-select:none;min-height:1lh;position:relative}
+.pz-d [data-gutter-buffer]{padding-left:2ch;padding-right:1ch;&:before{content:"";min-width:var(--diffs-min-number-column-width,var(--diffs-min-number-column-width-default,3ch));display:block}}
+.pz-d [data-gutter-buffer=annotation]{--diffs-annotation-bg:var(--diffs-bg-context-gutter);min-height:0}
+.pz-d [data-gutter-buffer=buffer]{--diffs-line-bg:var(--diffs-bg-context-gutter)}
+.pz-d [data-content-buffer]{background-position:5px 0;background-size:8px 8px;background-origin:border-box;background-image:repeating-linear-gradient(-45deg, transparent, transparent calc(3px * 1.414), var(--diffs-bg-buffer) calc(3px * 1.414), var(--diffs-bg-buffer) calc(4px * 1.414));grid-column:1}
+.pz-d [data-separator]{box-sizing:content-box;background-color:var(--diffs-bg)}
+.pz-d [data-separator=simple]{min-height:4px}
+.pz-d [data-separator=line-info],.pz-d [data-separator=line-info-basic],.pz-d [data-separator=metadata],.pz-d [data-separator=simple]{background-color:var(--diffs-bg-separator)}
+.pz-d [data-separator=line-info],.pz-d [data-separator=line-info-basic],.pz-d [data-separator=metadata]{height:32px;position:relative}
+.pz-d [data-separator-wrapper]{user-select:none;fill:currentColor;background-color:var(--diffs-bg);align-items:center;height:100%;display:flex;position:absolute;inset-inline:0}
+.pz-d [data-content] [data-separator-wrapper]{display:none}
+.pz-d [data-separator=metadata] [data-separator-wrapper]{background-color:var(--diffs-bg-separator);height:100%;color:var(--diffs-fg-number);white-space:nowrap;text-overflow:ellipsis;min-width:min-content;padding-inline:1ch;inset-inline:100% auto;overflow:hidden}
+.pz-d [data-separator=line-info]{margin-block:var(--diffs-gap-block,var(--diffs-gap-fallback));& [data-separator-wrapper]{min-width:16px}}
+.pz-d [data-separator=line-info-basic],.pz-d [data-separator=metadata]{margin-block:0}
+.pz-d [data-separator=line-info][data-separator-first]{margin-top:0}
+.pz-d [data-separator=line-info][data-separator-last]{margin-bottom:0}
+.pz-d [data-expand-index] [data-separator-wrapper]{grid-template-columns:32px auto;display:grid}
+.pz-d [data-expand-index] [data-separator-wrapper][data-separator-multi-button]{grid-template-columns:32px 32px auto}
+.pz-d [data-expand-button],.pz-d [data-separator-content]{background-color:var(--diffs-bg-separator);flex:none;align-items:center;display:flex}
+.pz-d [data-expand-index] [data-separator-content]:hover{cursor:pointer;text-decoration:underline}
+.pz-d [data-expand-button]{cursor:pointer;min-width:32px;color:var(--diffs-fg-number);border-right:2px solid var(--diffs-bg);flex-shrink:0;justify-content:center;align-self:stretch;&:hover{color:var(--diffs-fg)}&[data-expand-all-button]{display:none}}
+.pz-d [data-expand-down] [data-icon]{transform:scaleY(-1)}
+.pz-d [data-separator-content]{height:100%;color:var(--diffs-fg-number);flex:auto;justify-content:flex-start;padding:0 1ch;overflow:hidden}
+.pz-d [data-separator=line-info],.pz-d [data-separator=line-info-basic]{& [data-separator-content]{user-select:none;height:100%;overflow:clip}}
+.pz-d [data-unmodified-lines]{text-overflow:ellipsis;white-space:nowrap;flex:0 auto;min-width:0;display:block;overflow:hidden}
+@supports (width:1cqi){.pz-d [data-unified]{& [data-separator=line-info] [data-separator-wrapper]{padding-inline:var(--diffs-gap-inline,var(--diffs-gap-fallback));width:100cqi;& [data-separator-content]{border-radius:6px}}& [data-separator=line-info][data-expand-index] [data-separator-wrapper] [data-separator-content]{border-top-left-radius:unset;border-bottom-left-radius:unset}}
+.pz-d [data-gutter]{& [data-separator=line-info] [data-separator-wrapper]{padding-left:var(--diffs-gap-inline,var(--diffs-gap-fallback))}& [data-separator=line-info] [data-separator-content]{border-top-left-radius:6px;border-bottom-left-radius:6px}& [data-separator=line-info][data-expand-index] [data-separator-content]{border-top-left-radius:unset;border-bottom-left-radius:unset}}
+.pz-d [data-additions]{& [data-content] [data-separator=line-info]{background-color:var(--diffs-bg);& [data-separator-wrapper]{display:none}}& [data-gutter] [data-separator=line-info] [data-separator-wrapper]{background-color:var(--diffs-bg-separator);border-top-right-radius:6px;border-bottom-right-radius:6px;height:100%;display:block;& [data-separator-content],& [data-expand-button]{display:none}}}
+.pz-d [data-overflow=scroll] [data-additions] [data-gutter] [data-separator=line-info] [data-separator-wrapper]{width:calc(100cqi - var(--diffs-gap-inline,var(--diffs-gap-fallback)))}
+.pz-d [data-overflow=wrap] [data-additions] [data-content] [data-separator=line-info] [data-separator-wrapper]{background-color:var(--diffs-bg-separator);height:100%;margin-right:var(--diffs-gap-inline,var(--diffs-gap-fallback));border-top-right-radius:6px;border-bottom-right-radius:6px;display:block;& [data-separator-content],& [data-expand-button]{display:none}}
+.pz-d [data-separator=line-info] [data-separator-wrapper]{& [data-expand-both],& [data-expand-down],& [data-expand-up]{border-top-left-radius:6px;border-bottom-left-radius:6px}}
+@media (pointer:fine){.pz-d [data-separator=line-info] [data-separator-wrapper]{&[data-separator-multi-button]{& [data-expand-up]{border-top-left-radius:6px;border-bottom-left-radius:unset}& [data-expand-down]{border-bottom-left-radius:6px;border-top-left-radius:unset}}}}}
+@media (pointer:coarse){.pz-d [data-separator=line-info-basic] [data-separator-wrapper][data-separator-multi-button]{grid-template-columns:34px 34px auto;& [data-separator-content]{grid-column:unset;grid-row:unset}}
+@supports (width:1cqi){.pz-d [data-separator=line-info] [data-separator-wrapper]{& [data-expand-both],& [data-expand-down],& [data-expand-up]{border-top-left-radius:6px;border-bottom-left-radius:6px}&[data-separator-multi-button]{& [data-expand-up]{border-top-left-radius:6px;border-bottom-left-radius:6px}& [data-expand-down]{border-bottom-left-radius:unset;border-top-left-radius:unset}}}}}
+@media (pointer:fine){.pz-d [data-separator-wrapper][data-separator-multi-button]{grid-template-rows:50% 50%;display:grid;& [data-separator-content]{grid-area:1/2/-1;min-width:min-content}& [data-expand-button]{grid-column:1}}
+.pz-d [data-separator=line-info] [data-separator-wrapper],.pz-d [data-separator=line-info] [data-separator-wrapper][data-separator-multi-button]{grid-template-columns:34px auto}
+.pz-d [data-separator=line-info-basic][data-expand-index] [data-separator-wrapper]{grid-template-columns:100% auto}
+.pz-d [data-separator=line-info],.pz-d [data-separator=line-info-basic]{& [data-separator-multi-button]{& [data-expand-up]{border-bottom:1px solid var(--diffs-bg);border-right:2px solid var(--diffs-bg)}& [data-expand-down]{border-top:1px solid var(--diffs-bg);border-right:2px solid var(--diffs-bg)}}}}
+.pz-d [data-additions] [data-gutter] [data-separator-wrapper],.pz-d [data-additions] [data-separator=line-info-basic] [data-separator-wrapper],.pz-d [data-content] [data-separator-wrapper]{display:none}
+.pz-d [data-line-annotation]{min-height:var(--diffs-annotation-min-height,0);z-index:2}
+.pz-d [data-merge-conflict-actions]{z-index:2}
+.pz-d [data-separator=custom]{grid-template-columns:subgrid;display:grid}
+.pz-d [data-line],.pz-d [data-column-number],.pz-d [data-no-newline]{padding-inline:1ch;position:relative}
+.pz-d [data-indicators=classic] [data-line]{padding-inline-start:2ch}
+.pz-d [data-indicators=classic]{& [data-line-type=change-addition],& [data-line-type=change-deletion]{&[data-no-newline],&[data-line]{&:before{user-select:none;width:1ch;height:1lh;display:inline-block;position:absolute;top:0;left:0}}}& [data-line-type=change-addition]{&[data-line],&[data-no-newline]{&:before{content:"+";color:var(--diffs-addition-base)}}}& [data-line-type=change-deletion]{&[data-line],&[data-no-newline]{&:before{content:"-";color:var(--diffs-deletion-base)}}}}
+.pz-d [data-indicators=bars]{& [data-line-type=change-deletion],& [data-line-type=change-addition]{&[data-column-number]{&:before{content:"";user-select:none;contain:strict;width:4px;height:100%;display:block;position:absolute;top:0;left:0}}}& [data-line-type=change-deletion]{&[data-column-number]{&:before{background-image:linear-gradient(0deg, var(--diffs-bg-deletion) 50%, var(--diffs-deletion-base) 50%);background-repeat:repeat;background-size:2px 2px;background-size:calc(1lh / round(1lh / 2px)) calc(1lh / round(1lh / 2px))}}}& [data-line-type=change-addition]{&[data-column-number]{&:before{background-color:var(--diffs-addition-base)}}}}
+.pz-d [data-overflow=wrap]{& [data-line]{white-space:pre-wrap;word-break:break-word}& [data-annotation-content]{word-break:break-word}}
+.pz-d [data-overflow=scroll] [data-line]{white-space:pre;min-height:1lh}
+.pz-d [data-overflow=scroll] [data-column-number]{min-height:1lh}
+.pz-d [data-column-number]{box-sizing:content-box;text-align:end;user-select:none;color:var(--diffs-fg-number);padding-inline-start:2ch}
+.pz-d [data-line-number-content]{min-width:var(--diffs-min-number-column-width,var(--diffs-min-number-column-width-default,3ch));z-index:1;display:inline-block;position:relative}
+.pz-d [data-disable-line-numbers]{& [data-gutter-buffer],& [data-column-number]{min-width:4px;padding:0;&:before{min-width:0}}& [data-line-number-content]{display:none}& [data-gutter-utility-slot]{right:unset;justify-content:flex-start;left:0}&[data-indicators=bars] [data-gutter-utility-slot]{left:6px}}
+.pz-d [data-file][data-disable-line-numbers]{& [data-gutter-buffer],& [data-column-number]{border-right:0;min-width:0}}
+.pz-d [data-diff-span]{box-decoration-break:clone;border-radius:3px}
+.pz-d [data-line-type=change-addition] [data-diff-span]{background-color:var(--diffs-bg-addition-emphasis)}
+.pz-d [data-line-type=change-deletion] [data-diff-span]{background-color:var(--diffs-bg-deletion-emphasis)}
+.pz-d [data-merge-conflict=marker-start],.pz-d [data-merge-conflict=marker-base],.pz-d [data-merge-conflict=marker-separator],.pz-d [data-merge-conflict=marker-end]{color:var(--diffs-fg);padding-left:1ch}
+.pz-d [data-merge-conflict=marker-start],.pz-d [data-merge-conflict=marker-end]{align-items:center;display:flex;&:after{color:var(--diffs-fg-conflict-marker);font-size:.75rem;font-style:normal;line-height:1.25rem;font-family:var(--diffs-header-font-family,var(--diffs-header-font-fallback));padding-left:1ch}}
+.pz-d [data-merge-conflict=marker-start]:after{content:"(Current Change)"}
+.pz-d [data-merge-conflict=marker-end]:after{content:"(Incoming Change)"}
+.pz-d [data-merge-conflict-actions-content]{min-height:1.75rem;font-family:var(--diffs-header-font-family,var(--diffs-header-font-fallback));color:var(--diffs-fg);align-items:center;gap:.25rem;padding-inline:.5rem;font-size:.75rem;line-height:1.2;display:flex}
+.pz-d [data-merge-conflict-action]{appearance:none;color:var(--diffs-fg-number);font:inherit;cursor:pointer;background:0 0;border:0;padding:0;font-style:normal}
+.pz-d [data-merge-conflict-action]:hover{color:var(--diffs-fg)}
+.pz-d [data-merge-conflict-action=current]:hover{color:var(--diffs-addition-base)}
+.pz-d [data-merge-conflict-action=incoming]:hover{color:var(--diffs-modified-base)}
+.pz-d [data-merge-conflict-action-separator]{color:var(--diffs-fg-number);opacity:.6;user-select:none}
+.pz-d [data-diffs-header=default]{background-color:var(--diffs-bg);justify-content:space-between;align-items:center;gap:var(--diffs-gap-inline,var(--diffs-gap-fallback));min-height:calc(1lh + (var(--diffs-gap-block,var(--diffs-gap-fallback)) * 3));z-index:2;flex-direction:row;padding-inline:16px;display:flex;position:relative;top:0}
+.pz-d [data-header-content]{align-items:center;gap:var(--diffs-gap-inline,var(--diffs-gap-fallback));white-space:nowrap;flex-direction:row;min-width:0;display:flex}
+.pz-d [data-header-content] [data-prev-name],.pz-d [data-header-content] [data-title]{text-overflow:ellipsis;white-space:nowrap;direction:rtl;min-width:0;overflow:hidden}
+.pz-d [data-prev-name]{opacity:.7}
+.pz-d [data-rename-icon]{fill:currentColor;flex-grow:0;flex-shrink:0}
+.pz-d [data-diffs-header=default] [data-metadata]{white-space:nowrap;align-items:center;gap:1ch;display:flex}
+.pz-d [data-diffs-header=default] [data-additions-count]{font-family:var(--diffs-font-family,var(--diffs-font-fallback));color:var(--diffs-addition-base)}
+.pz-d [data-diffs-header=default] [data-deletions-count]{font-family:var(--diffs-font-family,var(--diffs-font-fallback));color:var(--diffs-deletion-base)}
+.pz-d [data-change-icon]{fill:currentColor;flex-shrink:0}
+.pz-d [data-change-icon=change],.pz-d [data-change-icon=rename-pure],.pz-d [data-change-icon=rename-changed]{color:var(--diffs-modified-base)}
+.pz-d [data-change-icon=new]{color:var(--diffs-addition-base)}
+.pz-d [data-change-icon=deleted]{color:var(--diffs-deletion-base)}
+.pz-d [data-change-icon=file]{opacity:.6}
+.pz-d [data-annotation-content]{z-index:2;isolation:isolate;white-space:normal;align-self:flex-start;min-width:0;display:flow-root;position:relative}
+.pz-d [data-overflow=scroll] [data-annotation-content],.pz-d [data-overflow=scroll] [data-merge-conflict-actions-content]{width:var(--diffs-column-content-width,auto);left:var(--diffs-column-number-width,0);position:sticky}
+.pz-d [data-annotation-slot]{text-wrap-mode:wrap;word-break:normal;white-space-collapse:collapse}
+.pz-d [data-gutter-utility-slot]{touch-action:none;justify-content:flex-end;display:flex;position:absolute;top:0;bottom:0;right:0}
+.pz-d [data-utility-button]{appearance:none;cursor:pointer;width:1lh;height:1lh;font-size:var(--diffs-font-size,13px);line-height:var(--diffs-line-height,20px);background-color:var(--diffs-modified-base);color:var(--diffs-bg);fill:currentColor;z-index:4;touch-action:none;border:none;border-radius:4px;justify-content:center;align-items:center;margin-right:calc(-1lh + 1ch);padding:0;display:flex;position:relative;&:before{content:"";display:block;position:absolute;inset:0 0 0 -4px}}
+.pz-d [data-decoration-bar-stack]{pointer-events:none;isolation:isolate;z-index:1;background-color:var(--diffs-decoration-bar-color,transparent);box-sizing:content-box;border-left:2px solid var(--diffs-bg);border-right:2px solid var(--diffs-bg);width:6px;position:absolute;top:0;bottom:0;right:-2px;[data-decoration-bar-depth="1"] &{background-color:color-mix(in lab, var(--diffs-bg) 20%, var(--diffs-decoration-bar-color,transparent))}[data-decoration-bar-depth="2"] &{background-color:color-mix(in lab, var(--diffs-bg) 45%, var(--diffs-decoration-bar-color,transparent))}[data-decoration-bar-depth="3"] &{background-color:color-mix(in lab, var(--diffs-bg) 65%, var(--diffs-decoration-bar-color,transparent))}[data-decoration-bar-start] &{border-top-left-radius:5px;border-top-right-radius:5px}[data-decoration-bar-end] &{z-index:3;border-bottom-right-radius:5px;border-bottom-left-radius:5px}}
+.pz-d [data-placeholder]{contain:strict}
+.pz-d [data-error-wrapper]{padding:var(--diffs-gap-block,var(--diffs-gap-fallback)) var(--diffs-gap-inline,var(--diffs-gap-fallback));scrollbar-width:none;max-height:400px;overflow:auto;& [data-error-message]{color:var(--diffs-deletion-base);font-size:18px;font-weight:700}& [data-error-stack]{color:var(--diffs-fg-number)}}
+.pz-d [data-line] span,.pz-d [data-edit-prediction-suffix] span{
+    font-weight: var(--diffs-token-light-font-weight, inherit);
+    font-style: var(--diffs-token-light-font-style, inherit);
+    text-decoration: var(--diffs-token-light-text-decoration, inherit);
+  }
+@media (prefers-color-scheme: dark){.pz-d [data-line] span,.pz-d [data-edit-prediction-suffix] span{
+    font-weight: var(--diffs-token-dark-font-weight, inherit);
+    font-style: var(--diffs-token-dark-font-style, inherit);
+    text-decoration: var(--diffs-token-dark-text-decoration, inherit);
+  }}
+.pz-d{
+  --diffs-scrollbar-gutter-measured: var(--diffs-scrollbar-gutter-fallback);
+  --diffs-dark:#F4F4F1;--diffs-dark-bg:#1D1E1B;--diffs-dark-addition-color:#3DB06C;--diffs-dark-deletion-color:#EB5A78;--diffs-dark-modified-color:#7FAEDB;--diffs-light:#121311;--diffs-light-bg:#E7E7E2;--diffs-light-addition-color:#1E7A43;--diffs-light-deletion-color:#B42D4B;--diffs-light-modified-color:#2B5986;
+  }
+.pz-w{
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.pz-w > :first-child{
+  margin-top: 0;
+}
+.pz-w > :last-child{
+  margin-bottom: 0;
+}
+.pz-w
+  :is(p, ul, ol, blockquote, table, [data-markdown='code-block']){
+  margin-block: 1.25em;
+}
+.pz-w :is(h1, h2, h3, h4, h5, h6){
+  font-weight: 600;
+  line-height: 1.3;
+  margin-block: 1.5em 0.6em;
+}
+.pz-w [data-markdown='h1']{
+  font-size: 2em;
+  letter-spacing: -0.035em;
+}
+.pz-w [data-markdown='h2']{
+  font-size: 1.5em;
+  letter-spacing: -0.025em;
+}
+.pz-w [data-markdown='h3']{
+  font-size: 1.2em;
+}
+.pz-w [data-markdown='ul']{
+  list-style: disc;
+  padding-inline-start: 1.5em;
+}
+.pz-w [data-markdown='ol']{
+  list-style: decimal;
+  padding-inline-start: 1.5em;
+}
+.pz-w [data-markdown='li'] > :is(ul, ol, p){
+  margin-block: 0.35em;
+}
+.pz-w [data-markdown='a']{
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pz-w [data-markdown='blockquote']{
+  border-inline-start: 3px solid
+    color-mix(in srgb, currentColor 20%, transparent);
+  padding-inline-start: 1em;
+  opacity: 0.8;
+}
+.pz-w [data-markdown='table']{
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.pz-w :is(th, td){
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  padding: 0.5em 1em;
+}
+.pz-w [data-markdown='th']{
+  font-weight: 600;
+}
+.pz-w [data-markdown='code']{
+  font-family: monospace;
+  font-size: 0.88em;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  padding: 0.15em 0.35em;
+  border-radius: 0.25em;
+}
+.pz-w [data-markdown='code-block']{
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 0.65rem;
+  overflow: hidden;
+}
+.pz-w [data-markdown='code-header']{
+  display: flex;
+  justify-content: space-between;
+  padding: 0.6rem 1rem;
+  font: 12px monospace;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.pz-w [data-markdown='code-header'] button{
+  padding-inline-start: 1rem;
+  cursor: pointer;
+}
+.pz-w [data-markdown='code-header'] button:disabled{
+  opacity: 0.4;
+  cursor: default;
+}
+.pz-w [data-markdown='code-block'] pre{
+  display: flex;
+  gap: 1.25rem;
+  overflow: auto;
+  margin: 0;
+  padding: 1rem;
+  font: 13px/1.7 monospace;
+  max-height: 28rem;
+  tab-size: 2;
+}
+.pz-w [data-markdown='code-block'] pre code{
+  display: block;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font: inherit;
+  white-space: pre;
+}
+.pz-w [data-markdown='code-block'] [data-markdown='code-lines']{
+  display: block;
+}
+.pz-w [data-markdown='line-numbers']{
+  white-space: pre;
+  text-align: end;
+  opacity: 0.35;
+  user-select: none;
+}
+.pz-w [data-markdown='caret']{
+  display: inline-block;
+  width: 0;
+  user-select: none;
+  animation: markdown-caret 1s steps(2, start) infinite;
+}
+.pz-w [data-markdown='caret']::after{
+  content: '\258d';
+}
+.pz-w [data-markdown='caret'][data-shape='circle']::after{
+  content: '\25cf';
+}
+.pz-w [data-markdown='img']{
+  max-width: 100%;
+  height: auto;
+}
+.pz-w [data-markdown='token'][data-animated='true']{
+  animation: markdown-fade-in 180ms ease-out backwards;
+}
+
+@media (prefers-reduced-motion: reduce){.pz-w [data-markdown='caret'],.pz-w [data-markdown='token'][data-animated='true']{
+    animation: none;
+  }}
+
+/* @end-pierre-lib */
+/* @part pierre: round 40 (owner, 22 Nov: "use these as primitives"). Code, diffs, files and agent messages are Pierre's open
+   source libraries, not drawings: @pierre/diffs (diff, code), @pierre/trees (tree), @pierre/highlights (all highlighting),
+   @pierre/words (messages) and Pierre's file icons. Their own markup and CSS (pierre/lib.css, from pierre/render.mjs) sit in
+   the light DOM under a host per library (.pz-d, .pz-t, .pz-w, .pz-fi), themed by pierre/pill-theme.mjs, the one theme the
+   client loads too. This part holds what pill.dev sets on top: the colourway follows the screen's Ink or Paper (the
+   libraries read it through light-dark()), and the type is pill.dev's mono for code and sans for everything else */
+.pd :is(.pz-d,.pz-t,.pz-w,.pz-fi){color-scheme:dark}
+.pd[data-mode=paper] :is(.pz-d,.pz-t,.pz-w,.pz-fi){color-scheme:light}
+/* @end */
+/* @part diff: @pierre/diffs' FileDiff. Stacked (unified) by default, side by side (split) where the width allows; bars on
+   changed lines, word-level changes inside them (word-alt). Its header is the library's: the change icon, the path, the
+   counts. A CI result or a review comment is an annotation under its line, in pill.dev's own words. Code on the panel tone
+   (Ink 2, Paper 2), 12px corners on the ground; inside a panel it takes the panel's tone and no corners (.flat) */
+.pz-d{--diffs-font-family:var(--pd-mono);--diffs-header-font-family:var(--pd-sans);--diffs-font-size:13px;--diffs-line-height:20px;
+  --diffs-gap-inline:12px;--diffs-gap-block:8px;--diffs-tab-size:2;display:block;min-width:0;border-radius:12px;overflow:hidden;font:var(--t-ui)}
+.pz-d.flat{border-radius:0}
+.pz-d [hidden]{display:none!important}
+.pz-d [data-header-content]>.cfx:first-child{flex:none;margin-left:-8px;margin-right:-4px;color:var(--text-2)}
+.pz-d .cfx>.ic{transition:transform .12s ease-out}
+.pz-d .cfx[aria-expanded=true]>.ic{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.pz-d .cfx>.ic{transition:none}}
+.pz-d [data-diffs-header]{min-height:40px;padding-inline:var(--pz-x,12px);font:var(--t-ui)}
+.pz-d [data-diffs-header] [data-title]{font:var(--t-code)}
+.pz-d [data-metadata]{font:var(--t-ui);font-variant-numeric:tabular-nums}
+
+/* @end */
+/* @part code: @pierre/diffs' File, a file opened to read: its line numbers, highlighting by @pierre/highlights, a selected
+   line as the library marks it. Its header is the screen's own (the frame says the file's name), so the part has none.
+   Output a job prints is the same part as plain text, no numbers (.pz-c.out) */
+.pz-c{border-radius:12px}
+.pz-c.flat{border-radius:0;background:none}
+.pz-c.out [data-line]{padding-inline:0}
+.pz-c.out [data-code]{padding-block:0}
+/* @end */
+/* @part tree: @pierre/trees' FileTree. Git status on each changed file (M, A, D, R, U) and a dot on a folder that holds
+   changes; a folder with one folder in it is shown flattened (lib / deep); search over the tree (it hides what doesn't
+   match); a size or count in the row's decoration lane. pill.dev's sans at 13, the rows 32 like every list, a row's box
+   on the column's edge and its words 12 inside (round 33) */
+
+/* @end */
+/* @part words: @pierre/words, an agent's message as Markdown. Paragraphs, headings, lists, tables, inline code and fenced
+   code (highlighted by @pierre/highlights, with Copy) in pill.dev's type and the message's 12px rhythm; while a message
+   arrives its newest words fade in behind a caret (the library's own; reduced motion turns both off) */
+.pz-w{display:grid;gap:12px;min-width:0;font:var(--t-read);color:var(--text);overflow-wrap:break-word}
+.pz-w>*{margin:0!important;min-width:0}
+.pz-w :is(p,li){text-wrap:pretty}
+.pz-w>p{max-width:68ch}
+.pz-w [data-markdown=h1],.pz-w [data-markdown=h2]{font:var(--t-title);letter-spacing:0;margin:4px 0 -4px!important}
+.pz-w :is([data-markdown=h3],[data-markdown=h4],[data-markdown=h5],[data-markdown=h6]){font:var(--t-name);font-size:inherit;line-height:inherit}
+.pz-w :is([data-markdown=ul],[data-markdown=ol]){display:grid;gap:4px;padding-inline-start:16px}
+.pz-w [data-markdown=li]::marker{color:var(--text-2)}
+.pz-w [data-markdown=strong]{font-weight:600}
+.pz-w [data-markdown=a]{color:var(--text);text-decoration-color:var(--text-2)}
+.pz-w :not(pre)>[data-markdown=code]{padding:1px 4px;border-radius:4px;background:var(--step,var(--control));font:var(--t-code);font-size:13px}
+.pz-w [data-markdown=table]{display:table;width:max-content;max-width:100%;border-collapse:collapse;font:var(--t-read)}
+.pz-w :is([data-markdown=th],[data-markdown=td]){padding:6px 24px 6px 0;border:0;border-bottom:1px solid var(--line);text-align:start}
+.pz-w [data-markdown=th]{font:var(--t-ui);color:var(--text-2);font-weight:500}
+.pz-w [data-markdown=code-block]{border:0;border-radius:12px;background:var(--panel)}
+.pz-w [data-markdown=code-header]{align-items:center;min-height:40px;padding:0 12px;border:0;font:var(--t-ui);color:var(--text-2)}
+.pz-w [data-markdown=code-header] button{min-height:32px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
+/* round 41 (S15): the header names the block's file, Pierre's icon before its path, then Copy and Open beside, the last
+   icon's glyph on the header's right text edge */
+
+.pz-w .pz-cp{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.pz-w [data-markdown=code-header] .ib{display:grid;place-items:center;width:32px;padding:0;color:var(--text-2)}
+/* round 41 (S16): a block longer than 20 lines shows 20, and "Show N more lines" under them */
+.pz-w [data-fold] pre{max-height:calc(var(--pz-fold) * 20px);padding-bottom:0;overflow:hidden}
+
+.pz-w [data-markdown=code-header] button:hover{color:var(--text)}
+.pz-w [data-markdown=code-header] button:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.pz-w [data-markdown=code-block] pre{gap:12px;padding:0 12px 12px;font:var(--t-code);background:none}
+.pz-w [data-markdown=line-numbers]{color:var(--text-2);opacity:1}
+.pz-w [data-markdown=caret]{color:var(--text-2)}
+/* @end */
+/* @part file-icon: Pierre's file icons (@pierre/vscode-icons, the set @pierre/trees draws): one per file type, its hue from
+   the theme (no orange). 16 in a row's 16 icon cell, on the cap-height centre of the name like every other icon; a folder
+   is Pierre's folder, in the row's grey */
+
+/* @end */
+
+}
+
+/* The recursive work cards' nested list on an Outcome task (Task.tsx `.hb-n.tkn`, under the thread working on it). Board
+   9a's @scope stops at the task screen (.s10e), whose own copies of the parts (screens.css) predate the nested rows, so
+   the list's rules are kept here, outside the scope, in step with the @part hb rules above */
+.hb-n.tkn,.hb-n.tkn .hb-n{display:grid;justify-self:stretch;min-width:0;margin:0;padding:0;list-style:none}
+.hb-n.tkn{margin-top:4px}
+.hb-n.tkn li{display:grid;grid-template-columns:minmax(0,1fr);row-gap:2px;min-width:0;padding:6px 0;color:var(--text-2)}
+.hb-n.tkn .hb-r{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-width:0;min-height:32px;margin:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.hb-n.tkn .hb-r:hover .hb-w>b{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.hb-n.tkn :is(.hb-r,.hb-f):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.hb-n.tkn .hb-w{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap}
+.hb-n.tkn .hb-w>*{overflow:hidden;text-overflow:ellipsis}
+.hb-n.tkn .hb-w>b{flex:none;font:var(--t-name);color:var(--text)}
+/* the task screen draws a bare .rt as a tag: here it is the row's plain state, as in a thread */
+.hb-n.tkn .rt{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:0 0 0 12px;border-radius:0;background:none;font:var(--t-ui);font-variant-numeric:tabular-nums;color:var(--text-2);white-space:nowrap}
+.hb-n.tkn .rt.bad{color:var(--text);font:var(--t-name)}
+.hb-n.tkn .rt .fi,.hb-n.tkn .hbi{width:16px;height:16px}
+.hb-n.tkn .rt .fi{color:var(--fault)}
+.hb-n.tkn .hbi{color:var(--text-2)}
+.hb-n.tkn .hb-l{color:var(--text-2);text-wrap:pretty}
+.hb-n.tkn li>.hb-n{margin-top:2px;padding-left:12px}
+.hb-n.tkn li>.hb-n[data-flat]{padding-left:0}
+.hb-n.tkn .hb-by{display:block;margin-top:4px;color:var(--text-2);font:var(--t-time)}
+.hb-n.tkn .hb-f{display:inline-flex;align-items:center;justify-self:start;gap:4px;min-height:32px;padding:0;border:0;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.hb-n.tkn .hb-f>.chv{transition:transform .12s ease-out}
+.hb-n.tkn .hb-f[aria-expanded=true]>.chv{transform:rotate(90deg)}
+.phn .hb-n.tkn li>.hb-n:not([data-flat]){padding-left:8px}
+.phn .hb-n.tkn :is(.hb-r,.hb-f){min-height:44px}
+.phn .hb-n.tkn li{padding:0 0 4px}
+@media (pointer:coarse){
+  .hb-n.tkn :is(.hb-r,.hb-f){min-height:44px}
+  .hb-n.tkn li{padding:0 0 4px}
+}
+@media (prefers-reduced-motion:reduce){.hb-n.tkn .hb-f>.chv{transition:none}}

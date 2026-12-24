@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.repairs_turns",
+  "template_version": "1.0.0",
+  "niche": "real_estate",
+  "title": "Repairs & Turns",
+  "icon": "check-square",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "orders",
+      "contract": "work.items@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "records",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "real_estate.inspect_and_turn",
+  "summary": "Work orders by unit and stage with each defect's before and after proof, what blocks readiness, and bids against the cap."
+}

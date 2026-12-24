@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "instrument sans",
+        "createdAt": "2026-11-30T10:50:03.050Z",
+        "reason": "pill.dev brand typeface (pill-dev-brand), kept by the brief"
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "personal_executive.spending_cash_flow",
+  "template_version": "1.0.0",
+  "niche": "personal_executive",
+  "title": "Spending & Cash Flow",
+  "icon": "wallet",
+  "scope": "home",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "member_store"
+    },
+    {
+      "slot": "entries",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": true,
+      "fallback": "member_store"
+    }
+  ],
+  "workflow_id": "personal_executive.monthly_cash_review",
+  "summary": "Posted in and out by month, account and category; pending and possible transfers kept out, duplicate imports flagged until set aside; coverage by net."
+}

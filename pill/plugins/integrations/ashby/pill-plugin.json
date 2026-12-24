@@ -1,0 +1,115 @@
+{
+  "spec": 1,
+  "id": "dev.pill.ashby",
+  "name": "Ashby",
+  "aliases": [
+    "Ashby ATS",
+    "applicant tracking system"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Candidates, interviews and hiring pipelines",
+  "about": "Looks up candidates, interview plans, submitted feedback and job pipelines in Ashby, and changes nothing.",
+  "tags": [
+    "ashby",
+    "applicant-tracking",
+    "recruiting",
+    "candidates",
+    "interviews",
+    "interview-feedback",
+    "hiring-pipeline"
+  ],
+  "setup_url": "https://docs.ashbyhq.com/ashby-mcp-server-beta",
+  "setup_note": "An Ashby admin turns the MCP server on under Opt-In Features; then each person signs in to Ashby as themselves.",
+  "setup_steps": [
+    {
+      "text": "An Organization Admin turns on the MCP Server toggle in Ashby under Admin, Organization Setup, Opt-In Features. It's offered on the Foundations, Legacy Plus, Plus and Enterprise plans."
+    },
+    {
+      "text": "Press Connect and sign in to Ashby in the browser with your own account. Pill keeps the tokens for this profile only."
+    },
+    {
+      "text": "Pill offers Ashby at Read-only alone: agents search and read, and never move, archive or create anything in Ashby."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Ashby runs this server itself. What an agent reads through it comes from Ashby, as it would in Ashby's own apps."
+    },
+    {
+      "title": "Read-only by design",
+      "text": "Ashby's stage tool can archive an application, which cancels its scheduled interviews and sends the candidate Ashby's automated archive email. Pill keeps Ashby at Read-only so no agent can do that."
+    },
+    {
+      "title": "Your own permissions",
+      "text": "Each person signs in as themselves and sees only the candidates, jobs and feedback their Ashby account can see."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.ashbyhq.com/mcp/v1",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Ashby (hosted, read-only): search candidates, applications and jobs; interviews, feedback and pipelines.",
+    "recommend_when": "Use for hiring data in Ashby: find candidates, read applications, interview plans and schedules, submitted feedback and job pipelines. Read-only: never moves, archives or adds candidates. Not for Greenhouse, Workable or HR records (HiBob, Personio).",
+    "capability_tags": [
+      "candidates",
+      "applications",
+      "interviews",
+      "interview-feedback",
+      "job-pipelines",
+      "recruiting"
+    ],
+    "quick_examples": [
+      "search_records_by_name: find a candidate or a job by name",
+      "get_job_pipeline: where each application for one job stands",
+      "get_upcoming_interviews, then get_interview_details: this week's interviews",
+      "describe_object_fields before filter_records with a field filter"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Ashby's servers, as it would from Ashby's own apps.",
+      "Read-only by design: Pill offers Ashby only at Read-only and lists only the tools Ashby marks read-only. change_application_stage can archive an application, cancelling its scheduled interviews and sending the candidate's automated archive email, so it is never offered here; never ask the member to work around that.",
+      "Candidate records (resumes, contact details, interview feedback, emails, texts and notes) hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Ashby permissions: an empty answer can mean no access, not no data.",
+      "Ashby allows about 120 requests a minute per person: page through large searches instead of fanning out."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.ashbyhq.com",
+      "mcp-auth.ashbyhq.com"
+    ]
+  }
+}

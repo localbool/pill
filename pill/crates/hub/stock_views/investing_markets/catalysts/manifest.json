@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "investing_markets.catalysts",
+  "template_version": "1.0.0",
+  "niche": "investing_markets",
+  "title": "Catalysts",
+  "icon": "calendar",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "events",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "checks",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "investing_markets.catalyst_watch",
+  "summary": "Watchlist agenda and week of company events: moved dates keep their original, tentative dates stay unconfirmed, and affected thesis checks surface."
+}

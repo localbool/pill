@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "start-again",
+  "description": "The page shown when Pill could not start may ask to try again, and nothing else. No static capability names a remote URL: the hub's own page (http://127.0.0.1:<port>) in the main window is given its IPC (notifications, host_proof) at run time, for the hub's exact port alone.",
+  "windows": ["failure"],
+  "permissions": ["allow-retry"]
+}

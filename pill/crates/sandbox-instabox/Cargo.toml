@@ -1,0 +1,28 @@
+[package]
+name = "pill-sandbox-instabox"
+description = "instabox.sh as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.2 (docs/pill-sandbox-plugin-spec.md), over instabox.sh's REST API (https://api.instabox.sh/v1/openapi.json)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_instabox"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-instabox"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking and the
+# HTTP client (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# `sync` reads the sandbox's work back as base64; large stdin goes in as it.
+base64 = "0.22"
+
+[dev-dependencies]
+# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

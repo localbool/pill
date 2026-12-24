@@ -1,0 +1,105 @@
+{
+  "spec": 1,
+  "id": "dev.pill.opengrep",
+  "name": "Opengrep",
+  "aliases": ["SAST", "static analysis", "code scanning", "Semgrep rules"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Finds security bugs in source code with your own rules",
+  "about": "Matches code patterns and tracks tainted data across 30+ languages, using only rule files you keep locally.",
+  "tags": [
+    "security",
+    "sast",
+    "static-analysis",
+    "code-scanning",
+    "taint-analysis",
+    "rules",
+    "appsec",
+    "audit",
+    "semgrep-compatible"
+  ],
+  "setup_url": "https://github.com/opengrep/opengrep#readme",
+  "setup_note": "Nothing to sign in to. Bring your own rule files: registry packs, rule addresses and Jsonnet configs are refused, and a scan that names no rules fails instead of fetching any.",
+  "tips": [
+    { "title": "Rules stay local", "text": "Point --config at a rule file or folder in the project (a YAML rule, or a folder of them). Registry shortcuts (auto, p/..., r/...), URLs, git+ sources and .jsonnet configs are refused, and the registry address is switched off, so a scan with no --config or --pattern fails instead of downloading rules. No code leaves the machine." },
+    { "title": "What each level can do", "text": "Read-only scans and tests rules but never rewrites code: --autofix is refused. Standard may apply a rule's fix to the files it scans. validate (and scan --validate) is blocked at every level: it lints rules with a ruleset downloaded from the Semgrep registry." }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "LGPL-2.1",
+  "upstream_repo": "https://github.com/opengrep/opengrep",
+  "binary_name": "opengrep",
+  "install": {
+    "strategy": "github_release",
+    "version": "v2.2.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_osx_arm64",
+      "darwin_x86_64": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_osx_x86",
+      "linux_x86_64": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86",
+      "linux_arm64": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64"
+    },
+    "sha256": {
+      "darwin_arm64": "d7883ca87e3f6370cf3c86719ac478c688bbc91a6a959b52ed513b4e55f26618",
+      "darwin_x86_64": "764387bef0eab6ce0ce211c4e7c515530a772c1bd08c28e6863963bbe77035fc",
+      "linux_x86_64": "c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74",
+      "linux_arm64": "135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "opengrep",
+    "env_overrides": {
+      "OPENGREP_SEND_METRICS": "off",
+      "SEMGREP_SEND_METRICS": "off",
+      "OPENGREP_URL": "off",
+      "SEMGREP_URL": "off"
+    },
+    "blocked_subcommands": [
+      ["ci"],
+      ["lsp"],
+      ["validate"]
+    ],
+    "blocked_flags": [
+      { "flag": "-a", "tier": "read_only" },
+      { "flag": "--autofix", "tier": "read_only" },
+      { "flag": "--validate" }
+    ],
+    "blocked_arg_prefixes": ["auto", "r2c", "p/", "r/", "s/", "git+", "http://", "https://"],
+    "blocked_arg_substrings": [".jsonnet", ".libsonnet"],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Opengrep: local static analysis (SAST) with your own Semgrep-syntax rules; JSON/SARIF findings, taint tracking.",
+    "recommend_when": "Use to find security bugs in source code with pattern or taint rules you write or keep in the repo, and to test those rules. Not for dependency CVEs (OSV-Scanner, Trivy) or leaked secrets in git history (Betterleaks).",
+    "capability_tags": ["security", "sast", "static-analysis", "code-scanning", "taint-analysis", "rules"],
+    "quick_examples": [
+      "opengrep scan --config ./rules --json .",
+      "opengrep scan --config rules/sqli.yaml --sarif --output findings.sarif src/",
+      "opengrep scan --pattern 'eval(...)' --lang python .",
+      "opengrep test ./rules"
+    ],
+    "safety_notes": [
+      "Only local YAML rule files and folders work: auto, r2c, p/, r/, s/, git+, http(s) and .jsonnet configs are refused, and the registry address is switched off, so a scan that names no --config or --pattern exits with an error instead of fetching Semgrep registry rules. Write the rule or keep it in the project.",
+      "ci, lsp and validate (also scan --validate, which downloads registry lint rules) are blocked. At read-only, --autofix (-a) is refused: scans never rewrite code. Write languages as --lang python, not -lpython.",
+      "A word starting with auto, r2c, p/, r/ or s/ is refused even when it is a path: write ./auto_rules or ./p/x instead."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

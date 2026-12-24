@@ -1,0 +1,35 @@
+[package]
+name = "pill-sandbox-daytona"
+description = "daytona.io as a pill sandbox provider: the Pill Sandbox Plugin API, v1 through v1.3 (docs/pill-sandbox-plugin-spec.md), over Daytona v0's (app.daytona.io) and v2's (api.daytona.com, Linux and Apple Silicon macOS) Platform and Toolbox REST APIs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_sandbox_daytona"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-sandbox-daytona"
+path = "src/main.rs"
+
+[dependencies]
+# Errors, arguments, secret scrubbing, time budgets, unpacking and the
+# HTTP client (rustls with `ring`, never the system's OpenSSL).
+pill-sandbox-sdk = { path = "../sandbox-sdk" }
+serde_json.workspace = true
+# `sync` reads the sandbox's work back as base64; stdin goes in as it.
+base64 = "0.22"
+# `exec`'s stdin goes up through the toolbox's Files API as a form, which
+# the SDK's JSON client does not send (src/upload.rs): the same client.
+tokio = { version = "1", features = ["rt", "time"] }
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+
+[dev-dependencies]
+# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

@@ -1,0 +1,81 @@
+# FFmpeg — integration audit
+
+Audit record for the built-in `dev.pill.ffmpeg` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-13.
+
+## Upstream
+
+|  |  |
+|---|---|
+| Repository | https://github.com/FFmpeg/FFmpeg |
+| License (SPDX) | `GPL-3.0-or-later` — the Homebrew build Pill installs is configured with `--enable-gpl --enable-version3` (x264, x265) and the formula declares `GPL-3.0-or-later`, so that is the license of the program that runs. Upstream FFmpeg's own core is LGPL-2.1-or-later. Pill only runs it as an external program. |
+| Program | `ffmpeg` |
+| Pinned version | `9.1` |
+| Why this version | Latest stable FFmpeg release (tag `n9.1`) and the version Homebrew's `ffmpeg` formula ships today. |
+
+## Provenance and checksums
+
+Strategy `brew_fallback`: FFmpeg publishes source code only (no official binaries on GitHub or ffmpeg.org), so there is no upstream binary to pin by checksum. Homebrew's `ffmpeg` formula (version 9.1, revision 0) is the fallback the guide allows where nothing else ships the tool. Platforms: Apple silicon Macs get a bottle; Linux nodes need Homebrew (Linuxbrew) installed, and get the x86_64 or arm64 Linux bottle; Intel Macs have no bottle, so Homebrew builds from source there.
+
+| Artifact | SHA-256 |
+|---|---|
+| ffmpeg-9.1.tar.xz (upstream source, ffmpeg.org) | `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` |
+| bottle arm64_golden_gate | `5262c83b123fd0651fd8912f11e1105c9504f73ae26552f77e7de79fdb7c0884` |
+| bottle arm64_tahoe | `a4b1830a5c173d21b3185d885fffdf337857d3eea621d165f3a7e742f8bb6eab` |
+| bottle arm64_sequoia | `2dfce42f6d657f67f4375e9d3c53acd1f05081728a656956d35557d5e68b2059` |
+| bottle x86_64_linux | `e447f7eab5637b868f10391a0de1d06b84deab26501d2c436b3940442d6b993c` |
+| bottle arm64_linux | `eba2638248d8a508d1d583c97e854da272220f0463ede6f3f07bb26384247985` |
+
+- Source tarball and bottle sums are from Homebrew's formula API (`formulae.brew.sh/api/formula/ffmpeg.json`), read in two separate clean cloud sandboxes; the source tarball was downloaded again and its sum recomputed in a third (match).
+- Pill refuses the install unless the `ffmpeg` that runs is in a Homebrew keg (`<prefix>/Cellar/ffmpeg/<version>`) at the pinned version or a later release: homebrew-core installs its formula's current release, so the pin is the oldest taken. There is no Pill-side checksum pin for brew; the bottle sums are recorded here for comparison.
+
+## Runtime
+
+- argv: `ffmpeg -hide_banner -nostdin <caller arguments>` — no shell, `execution_locality: any_node`, `os_support`: macos, linux.
+- Fixed `runtime.args`: `-hide_banner` drops the build banner from every run; `-nostdin` stops ffmpeg waiting on the terminal (it would otherwise read keystrokes such as `q`).
+- `env_overrides` (on top of Pill's baseline `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1`, `DISABLE_TELEMETRY=1`):
+  - `AV_LOG_FORCE_NOCOLOR=1`: plain log output with no colour codes in captured stderr.
+- `blocked_subcommands`: none. ffmpeg has no subcommands and no self-update or update check.
+
+## Protocol paths from another machine (`runtime.block_coder_paths`)
+
+FFmpeg opens a protocol named before a single `:` as well as after `://`: `file:/etc/passwd`, `cache:/etc/passwd`, `async:/etc/passwd`, `crypto:/etc/passwd`, `concat:a.ts|/etc/passwd` (every `|` item), `subfile,,start,0,end,100,:/etc/passwd` (and its option lists with other separators), nested `cache:crypto:/x`, the same with `//` paths (`cache://etc/passwd`), and a filter's quoted or escaped path (`movie=filename='/etc/passwd'`, `movie=cache\:/etc/passwd`). A call from another machine or a sandbox is already refused any word naming a host path (`/x`, `../x`, `~/x`, `$HOME/x`, `C:\x`); the manifest also sets `"block_coder_paths": true`, so such a call is refused any single-colon scheme or coder aimed at one, and with it any `scheme://` address (the manifest names no network host, so a URL input never worked from there), on the hub before it is sent and on the node again. Stream specifiers (`-c:v`, `-c:a:0`, `-map 0:v:0`), timestamps (`00:00:05`) and `concat:a.ts|b.ts` pass. A run on the member's own machine is not held to it.
+
+## Telemetry, self-updates and listeners
+
+- FFmpeg has no telemetry and no update check.
+- **Listeners are not closed by this manifest.** `listen` is a protocol option on http, rtmp, rtsp, sctp, tcp and unix, for inputs as well as outputs. It can be given as a flag (`-listen 1`) or inside a URL (`tcp://0.0.0.0:9000?listen=1`). `runtime.blocked_flags` now refuses the flag forms (`-listen`, and `-rtmp_listen`, which sets the same field), but listeners opened without those flags are still not caught: a URL's `?listen=1`, RTSP `-rtsp_flags listen`, SRT `-mode listener`, RTMP `-timeout N` and UDP/RTP inputs. `safety_notes` tells agents never to use it; a real fix needs a protocol allowlist (`-protocol_whitelist file,pipe`) once fixed args may carry it for every call.
+- FFmpeg 9.1 verifies TLS certificates by default, and the bottle has no libzmq (both checked during this audit).
+- Scope: the pinned upstream source tarball was checksum-verified in the sandbox; the Homebrew build was not run there. The telemetry findings rest on the upstream source and documentation for this release.
+- No TLS-weakening variable (`NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONHTTPSVERIFY`, `*_INSECURE`, `*_CA_BUNDLE`, proxies) is set anywhere in the manifest.
+- No webhook or tunnel is declared: the manifest has no `triggers`, and `permissions.public_webhook` is absent. Listener subcommands are blocked where the tool has them (see Runtime).
+
+## Network, sign-in and profiles
+
+- `permissions.network`: none. Local files only by intent. ffmpeg reads `http(s)://`, `rtmp://` and other URL inputs and outputs if an agent passes one; no host is granted for that.
+- `auth.flow: none`. Nothing to sign in to.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile; FFmpeg keeps no config.
+
+## Validation
+
+Run in a clean cloud sandbox on a `git archive` of the commit that carries this file:
+- JSON Schema (python-jsonschema 4.23.0, Draft 2020-12): 0 errors against the branch's manifest schema and against the updated schema at `288b34b56`.
+- `IntegrationManifest::from_json` + `check(None, allow_built_in = true)` (`pill-plugin` crate): pass.
+- Runner `check_blocked_subcommands`: no blocked entries; a normal call runs.
+
+## Known gaps and follow-ups
+
+- `brew_fallback` has no Pill-side checksum. Pill checks that the keg `ffmpeg` runs from is `9.1` or later (a rebuilt bottle, revision `9.1_1`, counts as `9.1`), so the check holds the version to a floor, not the bytes. The bottle sums above are recorded for comparison. If a pinned static build from an audited source is approved later, switch to `github_release`.
+- `listen` (see Telemetry) stays open until a protocol allowlist can be fixed in `runtime.args`.
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
+
+- `-listen` (global)
+- `-rtmp_listen` (global)
+
+`-rtmp_listen` sets the same field as `-listen` (`libavformat/rtmpproto.c`), so both are blocked. Residual, not flags this list can name: a URL's `?listen=1`, RTSP `-rtsp_flags listen` (`rtsp.c`), SRT `-mode listener` (`libsrt.c`), RTMP `-timeout N`, which implies listen (`rtmpproto.c`), and UDP/RTP inputs, which bind by design. `safety_notes` still covers listeners.
+
+## Levels (`runtime.capability_tiers`)
+
+Standard alone. FFmpeg names its outputs positionally (every non-option word after the inputs is a file it writes), and filters write too (`metadata=mode=print:file=`, `psnr=stats_file=`, `signature=filename=`), as do `-report`, `-vstats_file`, `-passlogfile`, `-sdp_file` and `-dump_attachment`. No flag block makes a call write-free, so there is no Read-only level; read media facts with the MediaInfo built-in instead.

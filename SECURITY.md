@@ -1,0 +1,786 @@
+# Security
+
+## Reporting a vulnerability
+
+Email **security@pill.dev**. Please don't open a public issue or pull request for a security
+problem.
+
+Tell us what you found, how to reproduce it (the version or commit, the platform, and the steps),
+and what someone could do with it. A proof of concept helps. If you want credit in the release
+notes, say how you'd like to be named.
+
+We'll confirm we got your report within three working days, keep you posted while we fix it, and
+agree a disclosure date with you. Please give us a reasonable chance to ship a fix before you
+publish.
+
+In scope: the code in this repository (the hub, the gateway, the node, the engine crates under
+`crates/`, the plugins, the CLI and the web client). Problems in an agent CLI, a model provider or a
+dependency belong with that project; tell us too if pill.dev makes them worse.
+
+## Supported versions
+
+Security fixes ship in the next release of the latest version, on the `stable` track. Older releases
+don't get backports, so run the latest release.
+
+## What pill.dev sends over the network
+
+No client-side telemetry, no analytics SDKs, no crash reporting. Nothing below is sent until you set
+up the thing it belongs to, apart from the hub's own update checks, the desktop app's daily update
+check, a node's download of its Isolated VM guest image and of the agent CLIs that run in it, the
+hub's download of `pill-node` for a
+cloud sandbox that lacks it, and the update checks for the agent CLIs a node has installed.
+
+- **Your own machines.** Your hub, its gateway and your nodes talk to each other on the addresses
+  you give them.
+- **Software updates (`releases.pill.dev`).** The hub checks for a new pill.dev release when it
+  starts, about every six hours after on the `stable` track (other release tracks may check more
+  often), when you switch release tracks, and when you or one of your agents asks it to check now
+  (**Check for updates** in Settings, or the `fleet_check` tool; calls within 15 seconds of the last
+  check share it). It fetches the signed release manifest and What's New notes for your track from
+  `releases.pill.dev`. On the `stable` track only, it falls back to
+  `github.com/pill-tech/pill/releases` for the manifest, which GitHub
+  serves from `release-assets.githubusercontent.com`. The desktop app checks `releases.pill.dev` at
+  launch, at most once a day, for a newer desktop build, and downloads and stages it in the
+  background. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
+  hash, no instance ID, and no hardware or OS details. The desktop app sends its HTTP library's
+  default `User-Agent` (`ureq/<version>`). When you update, or when auto-update (off by default in
+  Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
+  from the addresses in the manifest, and each file is checked against it. Set
+  `PILL_RELEASE_URL` to use your own mirror for manifest and What's New checks (release files still
+  use the URLs in the signed manifest), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
+  checks on any track (`0` turns the automatic checks off; a check you or an agent asks for still
+  runs). Both settings apply to the hub only: the desktop app's check has no off switch or
+  mirror setting yet. When enabled, `releases.pill.dev` counts each update check, download and
+  install-script fetch: the release track, version and platform (from the address asked for and the
+  `User-Agent`), the country, and three hashes of your IP address made with a secret key (one
+  changes each day, one each week, and one each month). The more often a hub checks, the more
+  closely those counts show when it was running. It never stores the IP address itself or
+  anything that names your hub; individual counts are kept for about 90 days (see
+  `https://pill.dev/privacy/`).
+- **Isolated VM guest image (`releases.pill.dev`).** On by default, as the Isolated VM is. A node
+  whose Isolated VM is on, and whose machine has the hypervisor and VM runtime but no guest image
+  yet, downloads the signed guest image
+  for its own release track and processor from `releases.pill.dev` (or `PILL_RELEASE_BASE_URL`,
+  else `PILL_RELEASE_URL`): the track's manifest and its signature, then the image the manifest names,
+  checked against the manifest before it is unpacked. Its `User-Agent` header names only the node's
+  release (`pill-node/<version>`): no commit hash, no instance ID, and no hardware or OS details. It
+  asks once, then again after a minute, 5, 15 and 60 minutes while it fails, then every hour until a
+  download succeeds, and never once an image this machine can use is installed.
+  `releases.pill.dev` serves these manifest and image downloads but does not count them: it skips
+  every request whose `User-Agent` starts with `pill-node/` when it counts downloads. Set
+  `PILL_VM_AUTO_FETCH=0` on the node to turn it off; `pill-node vm image install` then installs one by
+  hand.
+- **Agent CLIs for Isolated VMs (their makers' own servers).** On macOS, Linux and Windows, and only
+  on a node whose Isolated VM is on (it is by default), whose machine can run one, and whose guest
+  image is installed. For each harness you have in Settings, and no other, the node downloads the
+  Linux build for the machine's own processor (x86_64 or arm64) that the image does not carry, at the
+  version this release pins, and checks every archive against its pinned SHA-256 before it is
+  unpacked. Claude Code, Codex, Codex Security, OpenCode and Pi come from `registry.npmjs.org`,
+  Antigravity from `dl.google.com` and `storage.googleapis.com`, and Muse Code from
+  `lookaside.facebook.com` (on Windows, Claude Code and Codex alone). They are 130 to 515 MB each,
+  Pi less. They run inside the VM only, and no VM can write them. The `User-Agent` header names only
+  the node's release (`pill-node/<version>`), and to Muse Code's server the launcher it serves
+  (`muse-code/launcher-4`). It downloads each once per pinned version, and tries again after a minute,
+  5, 15 and 60 minutes while it fails. `PILL_VM_AUTO_FETCH=0` turns this off too.
+- **A harness's requests from an Isolated VM.** A harness in a VM holds no credential: the node adds
+  it to each request as it leaves the machine, for the provider the harness is set to use, and
+  nowhere else. For Antigravity on a Google account the node also answers one address in Google's
+  place, `cloudcode-pa.googleapis.com`, with a certificate made for that run alone whose key never
+  enters the VM; it takes one request there (`v1internal:loadCodeAssist`), adds your sign-in, and
+  sends it on to Google. Where that sign-in is one the node holds itself, it is renewed at
+  `oauth2.googleapis.com`. What else that harness asks over HTTPS passes through untouched, to port
+  443 of public addresses only, and never to this machine's own.
+- **`pill-node` for cloud sandboxes (`releases.pill.dev`).** Only once you add a sandbox provider
+  that runs threads. When the hub starts a thread's cloud sandbox, wakes one whose `pill-node` is too
+  old to go on with its thread, or readies a warm base, and the sandbox has no `pill-node` of the
+  sandboxes' release, the hub puts one into the sandbox. The sandboxes' release is the hub's own,
+  except during an update: once at least one of your own (non-sandbox) machines has updated to a
+  newer release on the hub's release track, and that update has not tripped the rollout's
+  failure breaker, sandboxes take that newer release even while the hub itself still runs the
+  older one. For the hub's own release it sends, in order: the program `PILL_HUB_SANDBOX_NODE_BIN`
+  names; else the `pill-node` beside the hub's own program, when the hub runs on Linux on the
+  sandbox's processor; else it downloads, once per release and processor, the release manifest and
+  its signature from `releases.pill.dev` (or `PILL_RELEASE_URL`; the `stable` track falls back to
+  GitHub as above) and the Linux `cli` archive for the sandbox's processor from the addresses in
+  that manifest. For a newer release your machines took, it always downloads that release's
+  manifest, signature and Linux `cli` archive the same way, **even when a Linux `pill-node` sits
+  beside the hub** (that one is the hub's older build). If that download fails, or the newer
+  `pill-node` does not run in the sandbox, the hub falls back to its own release's `pill-node` and
+  waits before downloading that newer release again. The manifest is checked against the release
+  key and the archive against the manifest's SHA-256 before `pill-node` is taken out of it and kept
+  under `<data>/sandbox-bins/` (the hub's own release's beside the newest one); later sandboxes
+  reuse it with no further download. This download runs even when `PILL_HUB_RELEASE_CHECK_MS=0`,
+  as it is not an update check. `releases.pill.dev` counts these manifest and archive downloads the
+  same way as software updates above (the release track, version and platform, the country, and
+  the three keyed hashes of your IP address; never the address itself). The program reaches the
+  sandbox only through the provider's own `exec`. Set `PILL_HUB_SANDBOX_NODE_BIN` to a `pill-node`
+  of your own and nothing is downloaded: sandboxes then always get that program, whatever release
+  your machines run. A Linux `pill-node` beside the hub avoids the download only while sandboxes
+  take the hub's own release.
+- **Remote relay (`pill.link`).** Off by default. If you turn on the `pill.link` relay for remote
+  web or mobile access, your hub keeps one outbound WebSocket connection open to `pill.link`, or to
+  a relay address of your own. That connection, and each push notification below, sends the same
+  release-only `User-Agent` as update checks (`pill-hub/<version>`: no commit hash or hub ID).
+  Everything between your screens and your hub is encrypted end to end
+  with keys the relay never sees, so the relay cannot read your workspaces, messages, keys or
+  pairing secrets. When enabled, `pill.link` records connection events (a hub or screen connecting
+  or leaving, a pairing link opened, and a periodic heartbeat while connected) with their duration,
+  client count, coarse traffic size, country and the hub's release channel (`stable` or `redpill`,
+  read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same for
+  that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
+  anything you send. A development build's own connection, heartbeat and tunnel events are not
+  counted at all (a pairing link opened for one still is). Individual event rows are kept for about
+  90 days and daily active cohort pairs are archived for aggregate retention (see
+  `https://pill.dev/privacy/`).
+- **Push notifications (through the relay).** Only while you keep the relay on, and only to a
+  phone or tablet you registered for notifications in the Pill app, the hub sends each
+  notification as an HTTPS `POST /v1/push/send` to the same relay, signed with the hub's relay
+  key. The notification itself is sealed end to end for that one device (`pill.push.v1`: X25519,
+  HKDF-SHA256, AES-256-GCM), so the relay, Apple (APNs) and Google (FCM) see only an opaque
+  envelope, the device's push token, and when it was sent. The device's push token and push key
+  are kept sealed in the hub's `keys.db`, never in the record; a token the relay reports as dead
+  is deleted. Each push the relay hands to Apple or Google is counted once (`push_wake`): the keyed
+  hash of the hub's relay ID, the country and the release channel read from that `User-Agent`,
+  never the push token, the push service, the version or the notification's size; development
+  builds are not counted. Turning notifications off for a device, or the relay off, stops these
+  posts.
+- **Secret forms (`secrets.pill.link`).** Only while you keep the `pill.link` relay on, and only
+  when you or an agent makes a link for a secret to be typed in. The hub never connects to
+  `secrets.pill.link` itself: the link sends whoever opens it to a static page there, a form built
+  on its own with none of the app itself (`pill/client/app/vite.secrets.config.ts`). Every page is
+  served `Cache-Control: no-store` under a strict content policy of its own (`default-src 'none'`,
+  its own scripts and no inline ones, nothing posted by a form, never framed, no workers), and it
+  sets no cookies, keeps nothing in the browser's storage, and has no analytics or telemetry. The
+  hub's key and the link's token ride after the `#`, which a browser never sends to a server. What
+  is typed is encrypted end to end in the browser and passes through the `pill.link` relay, which
+  cannot read it, to your hub, which keeps it in `keys.db`. A link lasts 15 minutes unless it asks
+  for longer (60 at most), and its token is spent by the first submit the hub accepts. The same page
+  can take your Vault password, to unlock one item or to set the password up (see
+  [The Vault password](#the-vault-password)). The relay's own `pill.link/secret/<hub>` address
+  redirects to the same form. With a relay of your own, links open that relay's `/secret/` page
+  instead, or `PILL_LINK_SECRETS_URL` (an `https://` address) on the hub names a form host of your
+  own; with the relay off, they open the hub's own `/secret` page.
+- **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
+  their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
+  not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for
+  Muse Code) and Google (`dl.google.com` and `storage.googleapis.com`, for Antigravity). On a
+  machine with no Node.js the CLI can use, it first fetches one pinned Node.js release from
+  `nodejs.org` into Pill's own folder, its SHA-256 checked. It also checks the ones it has for
+  updates about every six hours, where each is published: the npm registry
+  (`registry.npmjs.org`), GitHub releases (`api.github.com`), Homebrew (`formulae.brew.sh`), or the
+  vendor's own site (`downloads.claude.ai`, `cursor.com` and `downloads.cursor.com`,
+  `api.meta.ai` for Muse Code).
+- **The ACP agent registry.** Browsing the registry, or adding or updating an agent from it, reads
+  its index and icons from `cdn.agentclientprotocol.com` and the agent's download from where the
+  index points. The Antigravity agent's entry comes from `raw.githubusercontent.com` and its server
+  from `dl.google.com`.
+- **Model traffic and sign-ins.** The gateway forwards your agents' model requests to the provider
+  each account names (such as `api.anthropic.com`, `chatgpt.com`, `cloudcode-pa.googleapis.com`,
+  `openrouter.ai`, or any address you give an account). The hub renews the sign-in tokens it holds
+  at the provider's own token address (`console.anthropic.com`, `auth.openai.com`,
+  `oauth2.googleapis.com`), and a Google sign-in goes through `accounts.google.com` and
+  `www.googleapis.com`. Signing an agent CLI in on a node goes to that CLI's provider (Anthropic,
+  OpenAI, GitHub Copilot and the others).
+- **OpenCode sign-ins.** An OpenCode account signed in at the hub talks to `opencode.ai` alone,
+  always with OpenCode's own user agent: the device sign-in and its renewals
+  (`/console/auth/device/code`, `/console/auth/device/token`), who it is and its orgs
+  (`/console/api/user`, `/console/api/orgs`; only the account's id is kept, never its email), its
+  plan and the models its console turns off (`/console/api/v2/config`), and its Go usage
+  (`/zen/go/v1/usage`). The refresh token stays with the hub; nodes are given the access token
+  alone.
+- **Muse Code sign-ins.** A Muse Code account signed in at the hub signs in with Meta's device
+  sign-in at `auth.meta.com` (`/oidc/device/authorization/`, `/oidc/device/token/`), then trades
+  that sign-in for an API key at `api.meta.ai` (`POST https://api.meta.ai/muse-code/key`), minted
+  again when it lapses or is refused. To list the account's models, the hub reads
+  `GET https://api.meta.ai/muse-code/models` with the minted key and Muse Code's user agent
+  (`muse-code/{version}`): at sign-in, when the hub starts, every 6 hours, and on Refresh. The
+  sign-in's own token stays with the hub and is never sent to `/muse-code/models`; nodes are given
+  the minted key alone.
+- **AWS IAM Identity Center sign-ins.** Only for an AWS integration profile that signs in through
+  IAM Identity Center (never one that uses an access key), the node that hosts the profile signs in
+  itself, with Pill's own client name and user agent (`pill`). It calls AWS's sign-in service in
+  the profile's Identity Center region, `oidc.<region>.amazonaws.com` (`/client/register`,
+  `/device_authorization`, `/token`), and its access portal, `portal.sso.<region>.amazonaws.com`
+  (`/federation/credentials` to get the role's short-lived credentials before a run, and `/logout`
+  when you sign out). It calls these when you sign in or out, and before a run when the role's
+  credentials or the sign-in need renewing. The sign-in's tokens, its client secret and the minted
+  credentials stay in that profile's private secrets file on that node (readable by the node's
+  user alone), and are never sent to the hub or written to `~/.aws`.
+- **QuickBooks Online sign-ins (`oauth.pill.dev`).** Only for a QuickBooks integration profile.
+  Intuit gives sign-ins only to an app that keeps a secret, so Pill's own broker at
+  `oauth.pill.dev` keeps that secret and stores nothing else. When you sign in, the hub reads
+  Intuit's published addresses (`openid_configuration`, or `openid_sandbox_configuration` for a
+  sandbox company, under `developer.api.intuit.com/.well-known/`) and
+  the app's public ID (`/intuit/client`). Your browser goes to `appcenter.intuit.com`, and comes
+  back by way of `/intuit/callback`, which sends it on to a hub open on that same machine and
+  nowhere else (you paste the address back otherwise). The hub then has the broker
+  trade the sign-in's code (`/intuit/token`), renew it about once an hour (`/intuit/refresh`), and
+  end it (`/intuit/revoke`) when you remove the profile, lower its level, disconnect QuickBooks or
+  sign in to another company in its place, or stop a sign-in Intuit has already granted. The code or token
+  passes through the broker on its way to Intuit. Your books never do: the machine that keeps the
+  profile calls `quickbooks.api.intuit.com` (or `sandbox-quickbooks.api.intuit.com`) itself. The
+  refresh token stays sealed in the hub's `keys.db`; that machine is given the access token and
+  the company's ID alone. Intuit's own ID of a sign-in request (`intuit_tid`) is written to the
+  hub's log. `PILL_QBO_BROKER_URL` names a broker of your own, and `PILL_QBO_CLIENT_ID` with
+  `PILL_QBO_CLIENT_SECRET` an Intuit app of your own, called at Intuit directly with no broker.
+- **Live cloud browser previews (`live.browser-use.com`).** Only while a thread runs a Browser Use
+  cloud browser, through the Browser Use Cloud integration or Agent Browser with Browser Use as its
+  provider. The app frames that browser's live view from `https://live.browser-use.com`: watch-only
+  whenever the thread's preview of it is showing, with no press needed, and yours to drive once you
+  press **Take over** in the enlarged view. **Open live view** opens it in a new tab. The app frames
+  that one Browser Use origin alone, never a wildcard; in a browser and the desktop app its content
+  policy (`frame-src`) holds it to that too. Your screen loads the viewer itself: the hub passes on
+  its address and never connects to `live.browser-use.com`. Agent Browser does not say its browser's
+  live view, so after a command that drives a Browser Use cloud browser whose live view Pill does
+  not have yet (and now and then as a page is opened, in case that browser was replaced), the node
+  that keeps the profile's Browser Use key asks `https://api.browser-use.com/api/v4/browsers` for
+  the account's running browsers. It finds the thread's own by comparing the debugging address
+  Agent Browser gives for it, on that node, with those in the list. The key goes to that address
+  alone, and neither it nor any debugging address is logged, kept or sent to the hub.
+- **Model catalog.** To list an OpenCode account's models, the hub reads the public catalog at
+  `models.dev` (`https://models.dev/api.json`) at most every 15 minutes, with no token, no org and
+  nothing of the account, only OpenCode's user agent. `PILL_MODELS_DEV_URL` points it at another
+  HTTPS address (or one on the hub's own machine) instead.
+- **Usage and limits.** For accounts you connect, the hub and the node read usage and limits from
+  that provider (Anthropic, OpenAI and ChatGPT, Google, OpenCode, Cursor, xAI, Nous, Codeium and
+  the others you add).
+- **GitHub.** Your repositories, pull requests and plugin releases are read from `github.com` and
+  `api.github.com`, and a plugin's release files from `objects.githubusercontent.com`.
+- **Branch handoffs.** When a thread fetches a branch another thread published (`branch_fetch`) into
+  a checkout that lacks the branch's base (a shallow one, or a full one behind it), or a project's
+  thread pushes a published branch (`branch_push`), the hub fetches that repository from its forge
+  into a bare cache only the hub's user reads (`<data>/git-handoffs/cache/<project>/<hash>.git`).
+  It reaches only an address among the project's own repositories, over `https` with redirects off,
+  never the address a thread's checkout reports. `branch_push` then pushes to that repository with
+  the project's Git account: a fast-forward, or, with `force_with_lease`, a replace of a rewritten
+  branch that the repository itself refuses unless the branch is still at the commit named (never
+  a bare force). `branch_delete` deletes a branch, or a batch of up to 50, leased the same way to
+  the commit each is at. Neither ever replaces or deletes `main`, a release branch or the
+  repository's default branch, whoever asks. The project's Hive pushes to any branch, unless it
+  carries a live routine's provenance (a routine's turn began or turns it), which holds it to what
+  every other thread of the project that writes may push: a `wip/<slug>` branch (one lowercase
+  segment) or another branch it makes itself, never one already on the repository from elsewhere
+  nor a protected, release or tag name, and never over a branch another line of work pushed (the
+  hub keeps a ledger of its pushes in `<data>/git_handoffs.sqlite3`, and who may continue one is
+  read from the record: the same thread, the thread that started it, or work on an item it
+  holds). Such a thread replaces or deletes only a branch its own line of work last pushed through
+  the hub, at that push's commit or one built on it. A branch deleted through the hub is kept in
+  the ledger as deleted, and so is one the hub sees is gone from the repository: when a deletion
+  finds it already absent, or when a listing of the repository's branches (`git_remote_refs`) no
+  longer has it. So a branch someone else makes again under that name is never replaced or
+  deleted by the line of work that pushed the old one. `git_remote_refs` lists the repository's
+  branches and tags, and `git_fetch` brings one into a thread's checkout, bundled from the same
+  cache (a thread that only reads may use both); only the Hive pushes a tag (never over one the
+  repository has) or deletes one (leased), through `git_tag`. A thread that only reads, a
+  contact's conversation, a thread a workspace routine holds, a routine's own thread (and any
+  thread started under it), a thread on a routine's own turn, and any thread carrying provenance
+  from a routine in test mode push nothing.
+  For a repository whose project sets `no_ai_attribution`, a push (to any branch, by
+  anyone) whose own commits carry an AI commit trailer or an AI tool as author or committer is
+  refused before anything is sent, naming each; nothing is pushed or kept and no commit changes. The account's key reaches Git on the hub alone, through a one-shot
+  askpass for that forge's address, and is removed when Git is done. Sandboxes and nodes never hold
+  it: they are sent bundles and packs, never credentials. Published bundles are kept under
+  `<data>/git-handoffs/` for 14 days.
+
+  These rules (which branches a thread may push, what a routine's provenance holds it to, the leases
+  and `no_ai_attribution`) hold the hub's own Git tools alone: `branch_push`, `branch_delete` and
+  `git_tag`. The GitHub integration (`integration_exec` running `gh`) is a separate boundary. What it
+  may do is decided by the access level you give the project (`Read-only`, `Standard` or `Admin`, or
+  an Allow once for one thread), never above the profile's own level, and by GitHub's own branch
+  protection. (A manifest's `runtime.proxy_max_tier` also caps calls from another machine or a
+  sandbox; GitHub's sets none.) With write access (`Standard` or `Admin`), any thread the grant
+  covers can move, merge or delete branches through GitHub's API (`gh api`, `gh pr merge`,
+  `gh repo sync --force`), `main` included, with none of the checks above. That includes workers,
+  threads a routine starts (one in test mode too) and threads that only read; a contact's
+  conversation is never given an integration. A routine's gate can also call `gh` itself, with no
+  thread, up to the level its project (or Home) is given. Where those writes should be blocked, give
+  the project `Read-only`, or protect the branches on GitHub with rules the connected account cannot
+  bypass or change.
+
+  The same holds for the GitLab integration (`glab api`, `glab mr merge`) and the Forgejo one
+  (`tea api`, `tea pulls merge`, from `Standard`, its highest level), with that forge's own branch
+  protection. GitLab's manifest holds calls from another machine or a sandbox to `Read-only`, so its
+  writes run only from the machine that keeps it.
+- **Sandbox repository seeding.** When a project's thread gets a fresh cloud sandbox, the hub
+  clones each of the project's repositories from its forge, over `https` alone with redirects off,
+  shallow and bare, into a folder of its own under `<data>/seeding/` that only the hub's user reads
+  (`0700`), and sends the sandbox a tarball of that clone. The project's Git account's key goes
+  only to a repository on that account's own forge. It reaches Git on the hub alone, through a
+  one-shot askpass that answers only that forge's address and reads the key from a `0600` file
+  written in the clone's folder just before each Git run and removed when Git is done; that folder
+  is removed once the clone is sent, and emptied of any left over when the hub starts. The packed
+  clone, never its key, is also kept in a seed cache beside it (`<data>/seeding-cache/`: the folder
+  `0700`, its files `0600`), named by a SHA-256 of the repository's address and the key it was
+  cloned with (or none), so it is never sent for another key or for none. A cached clone is sent
+  again while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
+  while; a refusal is never answered from the cache and drops what it held. Its size and SHA-256
+  are checked before it is sent, and one that does not match is dropped. None is kept past 7 days
+  unused, nor past 1 GiB in all, checked as the hub starts and whenever it caches a clone (sparing
+  any a seeding in progress holds). Neither folder goes into a hub snapshot
+  (`pill-hub snapshot export`), and one an older hub made that carries either is taken without them.
+- **Dictation.** A local speech model is downloaded from `huggingface.co` only when you ask for
+  one. The program that runs it, when the hub's machine has none, is an official release
+  downloaded from `github.com` (`k2-fsa/sherpa-onnx` for Parakeet, `ggml-org/whisper.cpp` for
+  Whisper), redirected to GitHub's release file hosts (`release-assets.githubusercontent.com`,
+  `objects.githubusercontent.com`). The hub fetches it when you download or install a local model,
+  when you choose an installed local model, and as it starts when the local model in use has
+  none. Each release file is pinned in the hub by its SHA-256 and size, checked before anything is
+  taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
+  turns voice notes that are not WAV (CAF, Ogg, M4A) into WAV for a local model or chat audio, is
+  the machine's own when it is on the `PATH`; when it is not, the hub downloads a pinned static
+  build (`ffmpeg` and `ffprobe` alone) from `github.com` (`motrixapp/ffmpeg-static`, the same
+  release file hosts): in the background as the hub starts and whenever dictation settings change
+  while dictation is set up for a local model or chat audio, when you install a local model, and
+  when a voice note that needs it arrives. The same background download replaces the hub's own copy
+  when a newer Pill pins a newer build (the old copy is used until the new one is in place, and
+  kept if it fails). Its `.tar.gz` (Linux) or `.zip` (macOS) is
+  pinned by SHA-256 and size and checked before it is opened; only those two plain files are
+  taken out of it, never a link, and kept under the hub's folder. A WAV recording never fetches
+  it. Cloud dictation sends audio to the service you pick (OpenRouter, OpenAI, Groq, Fireworks or
+  your own address).
+- **Channels.** Channels you add talk to that service: for iMessage, Sendblue (`api.sendblue.com`,
+  and `cdn.sendblue.co` for media), Linq (`api.linqapp.com` and `*.linqapp.com`, and Amazon S3,
+  `s3.amazonaws.com`, for media) or Photon (`api.photon.codes`, `spectrum.photon.codes`,
+  `*.photon.codes` and `*.imsg.photon.codes`, and `*.amazonaws.com` and `storage.googleapis.com` for
+  media); WhatsApp (`api.whatsapp.com`, and `lookaside.fbsbx.com` for media) and Telegram
+  (`api.telegram.org`, media included).
+- **Telegram sign-in.** Only when you connect the Telegram integration, the machine you keep it on
+  signs in and runs it over MTProto straight to Telegram's own servers, never through one of
+  Pill's. Signing in by QR code or phone uses Pill's own Telegram app: its ID names the app to
+  Telegram and gives us no way into an account. The session it gets is your whole account: it is
+  kept on that machine alone (`0600`), and never sent to the hub, a screen or us. The phone number,
+  code and password you type in Settings go through your hub to that machine and are kept nowhere.
+  If you have an agent sign you in instead, the phone number and code you give it stay in that
+  thread's transcript; an agent is never given the password.
+- **The engine's edge.** The engine's edge features (the hosted model list, sync) are off until
+  you set `ZERON_EDGE_URL`. The hosted model list is only ever read over HTTPS from `pill.dev`.
+  pill-node gives its engine `PILL_ENGINE_FEED` as that address instead; unset, it is
+  `127.0.0.1:9`, which goes nowhere.
+- **The engine's release feed.** Read only from an address you set: `ZERON_RELEASES_URL`, the
+  `releases_url` in a Windows install's `zeron-update.json`, or `ZERON_EDGE_URL` (its `/releases`).
+  With none of them, there is no feed and nothing is fetched.
+- **Computer use.** The bundled `cua-driver` a node runs for computer use is started with its
+  telemetry and update checks off (`DO_NOT_TRACK=1`, `CUA_DRIVER_RS_TELEMETRY_ENABLED=0`,
+  `CUA_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `CUA_DRIVER_RS_UPDATE_CHECK=false`), with
+  its computer history and telemetry files in a folder of its own under the node's
+  (`CUA_DRIVER_RS_HOME`, `CUA_DRIVER_TELEMETRY_HOME`), and with none of the node's environment
+  but what a process needs (its path, user, shell, temporary folder, language, display and
+  desktop session). The driver reads its configuration file from `~/.cua-driver/config.json`,
+  which the person's own CuaDriver shares: no agent is offered the tool that writes it
+  (`set_config`), nor the tools that install software or check for updates
+  (`install_extension`, `install_ffmpeg`, `check_for_update`), nor `list_sessions`. What an
+  agent does with the apps it drives is the agent's. To report its OS permissions, a node reads
+  them locally and contacts no one: on macOS it asks the system's privacy settings and tries to
+  open a file macOS keeps from apps without Full Disk Access, never changing it; on Linux it asks
+  the desktop's portal over the session bus. Its own periodic looks never start another app; only
+  a check you ask for may start System Events in the background, to read Automation. It opens
+  System Settings, or raises the system's own question, only when you press for it.
+- **Engine sign-in (WorkOS).** Off in pill-node: its engine runs local only, with no WorkOS client,
+  and refuses to sign in. The stand-alone engine CLI under `crates/` calls `api.workos.com` only if
+  you run its sign-in.
+
+If you find a call that isn't on this list, that's a bug. Please report it.
+
+## How screens reach your hub
+
+A paired screen can know several ways to its hub: this machine, your local network, your tailnet,
+an address of your own, and the pill.link relay. It tries
+the best one first and moves to a better one when it answers. It only uses the ways you added: it
+dials nothing you did not ask for.
+
+- **No token in the clear.** On your local network, on any way to another machine you typed in
+  yourself, and on any plain `ws://` way to another machine, a screen talks to the hub only through
+  the same end-to-end encryption as the relay (X25519 key exchange, the hub's Ed25519 signature,
+  ChaCha20-Poly1305), straight on the hub's own port (`/e2e`). The screen checks the hub's Ed25519
+  key against the one it learned over a way it already trusted (its pairing, TLS, or the tailnet)
+  before it sends anything of its own. A machine on the network that pretends to be the hub can't
+  answer, and anyone watching the network sees only ciphertext. With no key learned yet, a screen
+  doesn't use the way at all.
+- **Pairing links never go over the local network.** The hub refuses to make one: a pairing link is
+  plain http there, and the pairing answer is the device's own token.
+- **Which hub.** A way to another machine you typed in is proved only through `/e2e`, as above,
+  never by its `/pill.json` alone (whose `hpk_` key any host can copy). Before a screen sends its
+  token down any other way that is new to it (an `https://` way the hub listed, or this machine), it
+  asks that address's `/pill.json` which hub answers there and refuses one that names another hub. A
+  redirect is never followed. If the hub it was paired with starts saying another key, the screen
+  stops and asks you to pair again or trust the new key. It doesn't retry quietly.
+- **What any web page can read.** `/pill.json` and `/healthz` answer any origin (CORS
+  `access-control-allow-origin: *`, never with credentials), so app.pill.link and the screens can
+  check a hub from where they were loaded. `/pill.json` says where the feed is, the hub's `hpk_` key,
+  and, only while you keep the relay on, its relay key. These are public keys, not secrets, but
+  they are a stable ID for your hub: a website you visit from a machine that can reach your hub
+  (this machine, or one on your local network) could read them and tell your hub apart from others.
+  `/healthz` says whether the hub is healthy, its phase, its version and, when the web app it serves
+  is stamped with one, the version that app was built as (`app_version`).
+- **Files over plain HTTP, by ticket.** A screen that reaches the hub on this machine or over your
+  tailnet reads a file's raw bytes at `/files/stream/<ticket>` (with byte ranges, so videos seek and
+  downloads aren't held in the page's memory). That address answers only a peer on this machine (a
+  screen here, or a TLS proxy here such as `tailscale serve`) or on the tailnet (WireGuard, so
+  encrypted on the way). Any other peer, the local network included, is told it isn't there,
+  before any ticket is looked up, so a ticket and a file are never sent in the clear over the
+  local network. No device token is ever put in a URL. Only you can ask for a ticket, over your own
+  signed-in line (`files.stream_ticket`; never a thread's tool), and the hub decides then whether
+  you may read that file, with the same checks as reading it over the line. A ticket is 256 random
+  bits that name one file, and is never logged. A new request needs a live ticket: one used in the
+  last 2 minutes, and never more than 15 minutes after it was made. A transfer that started in
+  time runs to its end. The answer is readable from any origin, without credentials, so whoever
+  holds a live ticket can read that one file. Every answer, errors included, is `private,
+  no-store`, `nosniff`, `no-referrer` and sandboxed (`default-src 'none'; sandbox`). HTML, SVG, XML
+  and script files are always sent as downloads, never shown.
+- **The local network is yours to open.** The hub offers a local-network address only when you set
+  its clients' address beyond this machine (`PILL_HUB_CLIENTS=0.0.0.0:<port>`). Turning `lan` off in
+  the connection settings stops offering it to screens; the hub still listens where you told it to.
+- **The relay.** While you keep it on, the hub keeps one outbound connection to `pill.link` (or the
+  relay you name). The relay sees only ciphertext.
+- **Your pill-router.** While you keep a pill-router connected and on, the hub asks it, at the
+  address you gave and with its key where you gave one, what it can do (every five minutes) and,
+  every minute, about the provider's ids of the answers your harnesses' own transcripts name from
+  the last two hours: through its read-only MCP tool `diagnostics_cache_recent` (`POST /mcp`), or,
+  where it refuses that or has none, its `GET /api/diagnostics/cache-recent` readout. Of that
+  readout and of the `x-pill-router-*` headers on answers through the gateway, the gateway's
+  request log keeps only hashes of a fixed shape and one-word names, and the usage store only those
+  hashes and the names of its fixed sets (a route's reason, a transport, a prefix match); never
+  text of a request, and anything else is dropped. A redirect is never followed.
+  Where it says it serves Sound (off there by default), a thread of work's call of one of five Sound
+  tools goes to it as well, with that call's own arguments (a prompt, a script to speak), and the
+  finished file is fetched from it, at that same address alone, and kept by the hub. A contact's
+  conversation never has them.
+
+## Trust, approvals and containment
+
+An agent in a thread can change most settings through the same tools you use. The record, not the
+agent, decides whether a call applies at once or raises an ask in your Inbox. Four things decide it.
+
+**1. Your direct word.** A thread applies one of your settings itself only while its turn runs on
+your own message, or on the same request carried on (a helper it started, a peer's answer to it,
+your yes to its ask). A routine, a timer, another agent's message or a contact's conversation never
+carries it: such a turn asks. A thread in an Isolated VM or a cloud sandbox passes it down only to a
+thread kept at least as strictly as itself. Moved to where approvals ask less, or set to run where it
+is less strictly kept (its own or its role's target, its pinned place, a handoff or a task's place), a
+thread lets go of it at once, until you write to it again: the rest of its running turn, and a turn
+that goes on from it after a crash, included.
+
+**2. The approvals setting.** Each role's own, else the workspace's (**System → Approvals**). Your
+direct word applies a setting only under *Accept everything*. Under any stricter level, each of
+your settings a thread sends is asked, even on a turn you started. No thread lowers approvals, or
+lets a read-only role write, without your yes; it may tighten them.
+
+**3. Where the thread runs** (under *Accept everything*):
+
+| The thread runs | What your direct word applies |
+|---|---|
+| On your machine itself | Every setting you could change, short of the floor below. |
+| In an Isolated VM | Its own project's ordinary settings. Whatever touches a machine (routines, plugins, skills, MCP servers, harnesses, updates, places), widens access, changes who decides (its project's gates, a pinned wiki page) or where a project's or role's threads run, or reaches the workspace or another project is asked. |
+| In a cloud sandbox | Settings that touch no machine. Whatever runs on a machine, sets one up or opens one to more work applies only if the thread itself reaches every machine it touches and each has **remote commands** on; else it is asked. The workspace's, a project's or a role's target (where their threads run) is always asked. A pinned wiki page of its own project's applies; another project's or a contact's is asked. |
+
+A scope never lends reach: a routine made for the workspace, or for another project, is weighed by
+the machines it could run on, as the thread that makes it reaches them. If no machine is known, or
+none is in reach, it is asked. So from a cloud sandbox, running anything on a machine takes both: the
+thread reaches that machine, and remote commands are on there (set for each machine in **Places**).
+A thread in an Isolated VM can't start a command on a machine at all, nor add, change or test a
+connection: those are refused, not asked.
+
+**4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
+approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
+commands, keys and the addresses they are sent to, custom sandbox plugins, and the walls of sealed
+compartments. The owner's assistant can't answer an ask that adds, changes or replaces a standing
+approval for you. It can still answer *Always* on an ordinary gate's ask it may answer for you, which
+makes a standing approval for that gate.
+
+One kind of machine joins without an ask: a server made for a thread through an integration, where
+you set **Agent-managed sandboxes** to **Auto-allow** on that integration's profile
+(`allow_agent_managed_nodes`; **Ask first** otherwise) and gave the thread's work that profile. It
+runs in its own trust tier, with no reach into your local files or local-only integrations. Pairing
+any other machine is asked.
+
+What this does not do: a thread on your machine itself runs as your user, so these checks hold what
+Pill's tools do, not what a shell there can. Use an Isolated VM or a cloud sandbox for work you
+don't trust with your machines.
+
+## Integrations called from another machine
+
+An integration a machine keeps (a CLI signed in on it) may be called by a thread on another machine
+or in a cloud sandbox, when its manifest or your switch on its connection allows it. The machine
+that keeps it runs every such call held in its OS's own sandbox, and refuses it outright where it
+cannot hold it there (it never runs one unconfined, and the hub says which machines can).
+
+- **Its files.** It runs in an empty folder made for that call alone, writes only that folder and
+  its profile's, and reads none of pill's data, your home folder or other volumes. No word of the
+  caller's may name a path outside its folder.
+- **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
+  public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
+  through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes
+  the TLS connection itself, checked against the web's root certificates for that host), on ports
+  80 and 443 alone, a host by name and never an address, each name resolved once by the machine and
+  every address it gives checked public (never this machine, your local network, your tailnet or a
+  cloud's metadata address) before that very address is dialed. A redirect is passed back, never
+  followed, and nothing of a request is logged. A plain `http://` request carrying a credential
+  header (`Authorization`, `Cookie`, `Private-Token`, `X-Api-Key`, `Token`, `X-Honeycomb-Team`,
+  any name ending `-token`, `-key`, `-secret` and the like) is refused with `403 Forbidden` before
+  its host is looked up or dialed. `CONNECT` reaches port 443 alone, and the tunnel carries TLS
+  alone: `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
+  `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
+  HTTPS. Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
+  (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
+  no host gets no proxy and no network at all. Every other connection is refused by the OS: on
+  macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
+  `/Library/Keychains`; `HOME` is never moved); on Linux in a user and network namespace of the
+  call's own (no interface but its own loopback), or, where the kernel allows no user namespace, by
+  Landlock's TCP rules (Linux 6.7 or later), which let it connect to its proxy's port alone. Both
+  Linux ways add a seccomp filter: no UDP, raw, packet or netlink socket, no `AF_UNIX` socket of
+  its own and no datagram socket pair (a pair for its own use, stream or seqpacket, still), no
+  `listen`, `accept` or `accept4` (it serves nothing, and a `listen` with no `bind` would take a
+  port Landlock never sees; refused with `EPERM`), no TCP Fast Open send (`MSG_FASTOPEN` on
+  `sendto`, `sendmsg` or `sendmmsg` connects without asking Landlock on kernels before its fix;
+  refused with `EOPNOTSUPP`, so a client falls back to `connect`), no upper-layer protocol on a TCP
+  socket (`setsockopt(SOL_TCP, TCP_ULP)`: kTLS or espintcp, or a ULP that changes a socket's
+  protocol after `socket()`, such as SMC's fallback via `kernel_connect()` without an LSM hook;
+  refused with `EPERM`), no namespaces, `ptrace`, mounts, keyrings, `bpf` or `io_uring`; and every
+  descriptor it inherited is closed when its program starts. A Linux machine that can do neither
+  holds no call from elsewhere.
+- **Its programs.** It runs only its own program and what that program needs to start: the
+  interpreter its `#!` line names (and the program `/usr/bin/env` runs), on Linux their dynamic
+  loader, and the folder its package was installed in (pill's own install, a Homebrew keg, a
+  virtualenv, an npm package's own folder, a macOS framework's `.framework/Versions/<version>`).
+  On macOS it also runs what the system's re-exec shims among those run in turn: the shell
+  `/bin/sh` hands over to, only when the CLI's own `#!` line names `/bin/sh`, and the tool `xcrun`
+  names for an Xcode shim in `/usr/bin` (`/usr/bin/python3`, `/usr/bin/git`; `xcrun` asked once per
+  tool, given two seconds, and never for a program that is no shim). A manifest may name helper
+  programs as well (`runtime.exec_helpers`: AppDrop's `node`), each a bare name that is never a
+  shell, a launcher, a remote shell, a network client, version control, a package manager or the
+  Keychain's tool, found on the machine's own `PATH` and held to the same rules; a helper that is a
+  script whose `#!` line runs a shell or a launcher (`#!/bin/sh`, an asdf or pyenv
+  `#!/usr/bin/env bash` shim) refuses the call, and a helper never gets `/bin/sh`'s shell. A
+  chain of links to the program or a helper, through a folder the call may not read (`~/.hermes`,
+  `/Volumes`), is looked up link by link, never read or listed. Beyond those, no shell, `ssh`,
+  `curl`, `security` or other program from a shared `bin` folder, nor a file it wrote: `execve` of
+  any of them is refused. On current macOS `/usr/bin/perl` is a program of its own and runs, while
+  Java's stubs in `/usr/bin` hand over to other `/usr/bin` programs and so fail closed rather than
+  run. On Linux it cannot read `/usr/bin`, `/bin` or `/sbin` either, so its loader cannot be given
+  a program kept there.
+- **Its standard input at Read-only.** Any call, made here on the machine that keeps it or from
+  elsewhere, that runs at Read-only (its grant, its profile's own level, or a call from elsewhere
+  held down by the manifest's `runtime.proxy_max_tier`) is given no standard input: any `stdin`, an
+  empty one included, is refused on the hub before any machine is asked and again on the machine
+  that keeps it, and the refusal never repeats what it held. A tool reading a script, a query or a
+  request body from its standard input would otherwise act on words no Read-only subcommand list
+  ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
+  (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
+- **What is left.** Said plainly:
+  - Where Linux allows no user namespace (Ubuntu 24.04 and later restrict them with AppArmor by
+    default), Landlock's TCP rules know ports, not addresses, and the call is told its proxy's
+    port (`HTTPS_PROXY`). So code running inside such a call (a script its interpreter runs, a
+    plugin) can connect to any remote address on that one port number, a server of an attacker's
+    listening on every port included. In a namespace of its own there is no such gap.
+  - Landlock cannot take a folder back out of one it allows, so on Linux the folders a program
+    reads its libraries from stay readable whole, `bin` folders under them included: `/usr/lib`,
+    `/opt`, `/nix/store`, `/snap` and Homebrew's `Cellar`.
+  - The program allowlist bounds what is `execve`d, not what code runs. The CLI's own interpreter
+    (Python, Node) runs whatever the CLI runs, and on Linux the dynamic loader a program names
+    (which it must be allowed to run) can load any program the call can read, one it wrote into
+    its own folder included. Whatever runs, the kernel still holds it to its proxy alone.
+  - A Node CLI runs from its own package or pill's own install of it: a native helper in another
+    package (a pnpm, bun or yarn global install) is refused, so every Node CLI opted in for other
+    machines is one pill installs.
+  - What the CLI may do with its own vendor is held by its manifest's blocked subcommands and flags,
+    and every built-in opted in for other machines is audited first.
+  - The level a call runs at comes from the access given (`Read-only`, `Standard` or `Admin`), held
+    down to the profile's own level and, from elsewhere, to `runtime.proxy_max_tier` where the
+    manifest sets it; not from the thread's role or whether a routine started it. So write access to
+    GitHub, GitLab or Forgejo is independent of the push rules in **Branch handoffs** above:
+    `Read-only` access, or branch protection the connected account cannot bypass or change, is what
+    holds it.
+  - The check that no word of the caller's names a path outside its folder reads words: host paths,
+    and variables expanded into one; where the manifest says so (`runtime.block_coder_paths`:
+    FFmpeg, ImageMagick), schemes and coders aimed at one (`text:/etc/passwd`); and where it says
+    so (`runtime.block_bare_env_vars`: Email), bare variables. A manifest's
+    `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
+    one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
+    only on a Windows host. The value of a flag the manifest declares no path
+    (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s) is not split at `=` or
+    read as a short-flag cluster, and is still refused host paths, `..` traversal and `@`-files; a
+    flag spoofed into its value place, or a `--` anywhere, puts every word after it back under the
+    full check. It never parses a scripting language or a coder's grammar
+    embedded inside a word, nor refuses a bare `$VAR` in the middle of one, so the OS's filesystem
+    and network confinement above stays the backstop.
+
+## Supply chain
+
+- Rust dependencies are pinned in `Cargo.lock`, `pill/Cargo.lock` and `pill/crates/node/Cargo.lock`.
+  Build with `--locked`.
+- npm dependencies are pinned to exact versions in `package.json` and `package-lock.json`. Install
+  with `npm ci`. The e2e package has no dependencies.
+- Vendored code (three.js for the Pill Pal avatars) is checked in at a fixed release with its
+  license, and listed in `THIRD_PARTY_NOTICES.md`.
+- The browser tests drive a headless Chrome over its own debugging protocol. No browser automation
+  library is installed.
+- Secrets never go in the repository. The hub keeps credentials in `keys.db`, sealed with a master
+  key it reads from the environment, a key file or the system's key store (see below).
+
+## The hub's master key
+
+Every secret and thread token in `keys.db` is sealed (XChaCha20-Poly1305) under a 32-byte master
+key that is never in that file. The hub looks for it in this order, and stops at the first it finds:
+
+1. `PILL_MASTER_KEY_HEX` (64 hex characters). `pill-hub run` takes it out of its own environment
+   before any thread starts.
+2. `PILL_KEY_FILE`: a file holding the key, readable by its owner only.
+3. `<data>/master.key`, made earlier by this hub, readable by its owner only.
+4. The system's key store, one item per data folder:
+   - **macOS:** the login keychain (`security`), service `pill-hub-master-key`, account
+     `pill-hub:<data folder>`.
+   - **Linux:** the Freedesktop Secret Service (GNOME Keyring, KWallet, KeePassXC) through
+     `secret-tool`, with the same service and account. `secret-tool` is only looked for in absolute
+     `PATH` entries. The hub links no C library for it, so the static musl build is unchanged.
+   - **Windows:** the Credential Manager, a generic credential `pill-hub-master-key:<data folder>`
+     kept on this machine for this user. The folder is written as usual (`C:\...`, `\\host\share\...`).
+
+   `PILL_KEYCHAIN=0` skips the store; `PILL_KEYCHAIN=1` uses it even for a folder in the temporary
+   directory, which is otherwise never given one (tests).
+5. Nothing found and nothing sealed yet: a new random key, kept in the store. The key goes to a new
+   `<data>/master.key` instead, with a warning, when the store cannot be read or cannot keep it. On
+   Linux that means no session bus, no `secret-tool`, or a keyring nobody unlocks: all calls to
+   `secret-tool` for one start share a 30-second budget, so the hub never waits longer than that,
+   well inside the watchdog's 120 seconds. A store that could not be read is never asked to keep a
+   new key. A `keys.db` that holds sealed values is never given a new key: the hub refuses to start
+   and says where it looked.
+
+**Opening one folder twice at once.** The hub holds an exclusive lock on `<data>/master.key.lock`
+from creating `keys.db` until it is sealed under the key found. That is a kernel lock (`flock` on
+Unix, `LockFileEx` on Windows), freed when the hub exits or crashes. A second opener waits, then
+finds the key the first one kept, so two hubs never end up with a key each. The empty lock file is
+left in place.
+
+**Owner-only files.** On Unix that means mode `0400`/`0600`, with no bit for group or others. On
+Windows the hub gives `keys.db`, `local.key` and `master.key` an access list with one entry: full
+access for the current user, and nothing inherited from the folder. A new file gets that list before
+anyone else can open it: it is created shared with nobody, and its contents are written through that
+handle. Before reading `master.key` or `PILL_KEY_FILE`, the hub checks two things:
+- The file's owner is the current user, SYSTEM or Administrators.
+- No access entry lets any other account do more than see the file's attributes. An access list
+  with no entries (a NULL DACL) or with entries of an unknown kind is refused.
+
+Inherited entries are allowed when they pass the second check. A refusal names the account at fault
+and the `icacls` command that fixes it.
+
+**The key in memory and on the wire.** The key is never printed, logged or put on a command line.
+`security` and `secret-tool` receive it on standard input. The Credential Manager receives it in
+memory. Every program the hub starts has `PILL_MASTER_KEY_HEX` and `PILL_KEY_FILE` removed from its
+environment. The hub wipes the following when it is done with them:
+- its own copies of the key, and the hex text it builds from them;
+- what `secret-tool` prints, read into a buffer reserved in advance so it is never copied;
+- the credential blob Windows hands back, wiped in place before it is freed.
+
+Copies made inside other programs, the OS or the key store are out of the hub's reach.
+
+**Unattended Linux hubs.** A keyring stays locked until someone logs in to the desktop. That
+includes a desktop machine where the user lingers (`loginctl enable-linger`) and the hub starts at
+boot. A hub whose key is in the Secret Service then refuses to start after a reboot until someone
+unlocks the keyring. For a hub that must come back on its own, set `PILL_KEYCHAIN=0` before its first
+start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pass it in with
+`PILL_KEY_FILE`.
+
+**Backing up the key.** Without the key, `keys.db` can't be read. Copy the key somewhere safe:
+- `master.key` or `PILL_KEY_FILE`: copy the file.
+- macOS: `security find-generic-password -s pill-hub-master-key -a "pill-hub:<data folder>" -w`
+- Linux: `secret-tool lookup service pill-hub-master-key account "pill-hub:<data folder>"`
+- Windows: Windows has no built-in way to print a stored password. For a hub you may back up or
+  move, keep its key in a file you control from its first start (`PILL_KEY_FILE`, or
+  `PILL_KEYCHAIN=0`). The hub also reads a key added by hand, with
+  `cmdkey /generic:"pill-hub-master-key:<data folder>" /user:pill-hub /pass:<64 hex>` or in the
+  Credential Manager window.
+
+`<data folder>` is the folder's full canonical path, as the hub's error messages show it.
+
+## The Vault password
+
+The master key lets the hub open every secret by itself. A Vault password takes that away for the
+items in your Vault: cards, logins, one-time codes, API keys and custom secrets. It is optional and
+off until you set one. It is still being tested, so a hub offers it only when started with
+`PILL_HUB_VAULT_PASSWORD=1`, or with `vault_password` turned on in `PILL_HUB_FEATURES`. A vault that
+is already locked stays locked, and can still be opened, without either setting.
+
+**What is locked.** Every Vault item except what the hub itself must read to run: its own secrets,
+the sign-ins it holds, and any secret that something you set up signs in with (an account, a
+channel, a Git account, a connection, an MCP server, a sandbox provider). Those stay under the
+master key alone. A secret you named `lease:...` before the hub reserved that name also stays
+outside. Turning the password on in the app says how many of your items were left out; a link that
+sets it up does not.
+
+**How it is sealed.** Everything uses published primitives, with nothing of our own design:
+- The vault has an X25519 key pair. Each item is sealed to its public key (`PVE1`): a fresh ephemeral
+  key for each item, HKDF-SHA256 over the shared secret, then XChaCha20-Poly1305 with the item's name
+  and version as associated data, so a sealed value copied to another item or version does not open.
+- That sealed value is sealed again under the hub's master key (`PAE1`), as every secret is. Opening
+  an item takes both the master key and the vault's secret key.
+- The vault's secret key is stored only wrapped, twice: under a key made from your password with
+  Argon2id (64 MiB, three passes, one lane, a random 16-byte salt), and under a key made from your
+  recovery key with HKDF-SHA256 (its own salt).
+- The recovery key is 256 random bits (`PRK1-...`), shown once when you set the password or ask for a
+  new one. Neither it nor the password is ever stored.
+
+Because sealing needs only the public key, the hub can add items while locked (a password manager's
+sync, a secret form) without being able to read them back. Turning the password off puts every item
+back under the master key alone.
+
+**How an item is used.** With a password on, no standing grant uses an item. A thread asks, and you
+type the password in Inbox or on a link. A plain yes is refused. The hub opens that one item, wipes
+the vault's secret key, and keeps the value in memory as an unlock:
+- It belongs to one ask, one item and one kind of use, and ends unused after four hours. Only the
+  thread that asked can use it. A purchase a project asked for outside any thread is the exception:
+  any thread of that project can use it by naming that ask.
+- A one-time code or a job's variable uses it up at once. A card or login fill turns it into one
+  checkout or sign-in: the browser tab it was first used in, at most 10 fields, within five minutes.
+- It ends if you take the yes back, the item changes, the password changes or is turned off, or the
+  hub restarts. A job that waited is checked again before it is given anything, and never runs if its
+  unlock is gone. For a job in a sandbox, that check comes before its folder is sent there: a yes you
+  take back during the upload can still be used, once, by that job.
+
+Unlocking **Settings → Vault** is separate. It lets that one screen show and change items until 15
+minutes pass unused, and never unlocks anything for a thread.
+
+The hub wipes passwords, recovery keys, the vault's secret key and unlocked values from memory when
+it is done with them. The copy it hands to a job as a variable is ordinary memory, freed but not
+wiped. None of them is ever written to the record, a transcript or a log.
+
+**Links.** A thread can make an unlock link (`secrets.pill.link`) for its own ask. Your assistant can
+make one for another thread's ask, and one that sets the password up. What you type is encrypted end
+to end to your hub, as on any secret form. An unlock link takes three wrong passwords at most, and
+works once. The recovery key of a password set up on a link is shown on that page alone. You can turn
+unlock links off, so items are unlocked only in the app: links already sent then stop working and no
+longer say what they were for.
+
+**Guessing.** After five wrong passwords in a row each try waits longer, up to 30 seconds, counted
+apart for the app and for links. At most two passwords are hashed at once. These limits hold on the
+running hub only. Someone who has both `keys.db` and the master key can guess offline, as fast as
+Argon2id allows. For items that are not synced from a password manager, the strength of your password
+is what protects you there. Synced items have less protection (see below).
+
+**What is cleaned up.** Turning the password on, changing it or turning it off rewrites `keys.db`:
+SQLite's `secure_delete` overwrites the old values, then `VACUUM` and a truncated journal remove what
+was left in free pages. This covers that file alone. Backups, disk snapshots and copies made before,
+and blocks an SSD keeps after a rewrite, still hold what they held: items under the master key alone,
+or a vault key wrapped under your old password. Changing the password does not change the vault's key
+or reseal items, so if you think an old copy and its password leaked, replace the secrets themselves.
+If another program is reading `keys.db` at that moment, the clean-up finishes later, and the hub logs
+it.
+
+**You are told.** Inbox gets a notice each time the password is set, changed or turned off, saying
+whether that was in the app or on a link. The hub notes it in `keys.db` in the same write as the
+change itself, and keeps trying, across restarts, until the notice is posted. Only a member can
+dismiss it: no agent can, your assistant included.
+
+**What it does not protect against:**
+- Someone who controls the running hub, or the device or page you type the password on. They can read
+  the password as you type it, or an item while it is unlocked. The form at `secrets.pill.link` is a
+  web page, so you also trust who serves it.
+- Someone who has both `keys.db` and the master key, for items synced from a password manager:
+  - The manager's own sign-in, where the hub keeps one, stays under the master key alone, so the hub
+    can sync while locked. Whoever opens it can read the items from the manager itself.
+  - The hub keeps a fingerprint of each synced field, the password included, to tell what changed. It
+    is an HMAC-SHA256 whose key is also under the master key alone. A weak password can be guessed
+    from it far faster than through Argon2id.
+- What happens to a value after you unlock it. The job, page or site it is given to has it.
+- Names and details. An item's name, kind, label, username and web addresses, and a card's holder,
+  brand, last four digits and expiry, are not under the password, so threads can say what they need.
+- Losing both the password and the recovery key. Nothing can open the items then.

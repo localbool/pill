@@ -1,0 +1,1798 @@
+// Offline tests of pill/scripts/green-main-watch.mjs. Real git in throwaway
+// repositories (a bare `origin`, a `dev` clone that lands merge-train style
+// merges on main, a `runner` clone the watcher works in) and an in-memory
+// board keeping the hub's compare-and-set rules. No network, no hub.
+//
+//   node --test pill/scripts/tests/green-main-watch.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  BoardState,
+  DryBoard,
+  FileState,
+  HubBoard,
+  MemoryState,
+  STATE_KEYS,
+  UsageError,
+  bisectFirstRed,
+  culpritInfo,
+  decodeIncident,
+  firstParentRange,
+  fullSuite,
+  laneOf,
+  legacyOf,
+  makeRevert,
+  makeSuiteVerifier,
+  needsOf,
+  parseArgs,
+  pruneLogs,
+  pruneLoopLogs,
+  releaseMainPush,
+  parseStep,
+  runTick,
+  seqOf,
+  slugOf,
+  stepsFor,
+  suiteEnv,
+} from "../green-main-watch.mjs";
+import { LOCKS, makeGit, makeWorktree, run } from "../pill-merge-train.mjs";
+
+const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "../green-main-watch.mjs");
+
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+  GIT_TERMINAL_PROMPT: "0",
+});
+for (const k of ["PILL_GREEN_MAIN_HOLDER", "PILL_GREEN_MAIN_STATE_SEQ", "PILL_GREEN_MAIN_VERIFY_CMD", "PILL_THREAD", "PILL_THREAD_TOKEN", "PILL_PROJECT"]) delete process.env[k];
+
+// ---------------------------------------------------------------------------
+// Fixtures
+
+function sh(dir, ...args) {
+  return execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+}
+
+function write(dir, files) {
+  for (const [path, content] of Object.entries(files)) {
+    const full = join(dir, path);
+    if (content === null) rmSync(full, { force: true });
+    else {
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    }
+  }
+}
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "green-main-watch-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const origin = join(root, "origin.git");
+  const dev = join(root, "dev");
+  const runner = join(root, "runner");
+  execFileSync("git", ["init", "--quiet", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["init", "--quiet", "-b", "main", dev]);
+  write(dev, { "README.md": "readme\n", "shared.txt": "one\ntwo\nthree\n" });
+  sh(dev, "add", "-A");
+  sh(dev, "commit", "--quiet", "-m", "base");
+  sh(dev, "remote", "add", "origin", origin);
+  sh(dev, "push", "--quiet", "origin", "main");
+  execFileSync("git", ["clone", "--quiet", origin, runner]);
+  let seq = 16300;
+  return {
+    root,
+    origin,
+    dev,
+    runner,
+    /** A merge as the train lands it: a branch off main, `Merge branch '<b>' (#seq)` with its trailer, pushed. */
+    merge(branch, files, { lane = "A", item = null } = {}) {
+      sh(dev, "fetch", "--quiet", "origin", "main");
+      sh(dev, "checkout", "--quiet", "-B", "main", "origin/main");
+      sh(dev, "checkout", "--quiet", "-B", branch);
+      write(dev, files);
+      sh(dev, "add", "-A");
+      sh(dev, "commit", "--quiet", "-m", `change on ${branch}`);
+      const reviewed = sh(dev, "rev-parse", "HEAD");
+      sh(dev, "checkout", "--quiet", "main");
+      const n = ++seq;
+      const trailer = `merge-train: lane ${lane}${item ? `, item ${item}` : ""}, reviewed ${reviewed.slice(0, 10)} (#${n})`;
+      sh(dev, "merge", "--quiet", "--no-ff", "-m", `Merge branch '${branch}' (#${n})\n\n${trailer}`, branch);
+      sh(dev, "push", "--quiet", "origin", "main");
+      return { sha: sh(dev, "rev-parse", "HEAD"), seq: n, reviewed };
+    },
+    /** A plain commit straight onto main (another lane, a hand push). */
+    land(files, message = "another lane") {
+      sh(dev, "fetch", "--quiet", "origin", "main");
+      sh(dev, "checkout", "--quiet", "-B", "main", "origin/main");
+      write(dev, files);
+      sh(dev, "add", "-A");
+      sh(dev, "commit", "--quiet", "-m", message);
+      sh(dev, "push", "--quiet", "origin", "main");
+      return sh(dev, "rev-parse", "HEAD");
+    },
+    originMain: () => sh(origin, "rev-parse", "refs/heads/main"),
+    originRef: (ref) => spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: origin, encoding: "utf8" }).stdout.trim() || null,
+    has: (rev, path) => spawnSync("git", ["cat-file", "-e", `${rev}:${path}`], { cwd: origin }).status === 0,
+    log: (rev = "main") => sh(origin, "log", "--first-parent", "--format=%s", rev).split("\n"),
+  };
+}
+
+class MockBoard {
+  constructor() {
+    this.msgs = new Map();
+    this.next = 20000;
+    for (const seq of Object.values(LOCKS)) this.msgs.set(seq, { seq, channel: "ops/deploys", labels: { kind: "merge-lock", lock: "free" }, replies: [] });
+    this.state = this.add("ops/deploys", "state", { kind: "green-main-watch", lock: "free" });
+    this.writes = [];
+  }
+  add(channel, body, labels) {
+    const seq = ++this.next;
+    this.msgs.set(seq, { seq, channel, body, labels: { ...labels }, replies: [] });
+    return seq;
+  }
+  addRoot(seq, labels) {
+    this.msgs.set(seq, { seq, channel: "waves/merges", body: "", labels: { ...labels }, replies: [] });
+  }
+  readMessage(seq) {
+    const m = this.msgs.get(seq);
+    return m ? { seq, labels: { ...m.labels } } : null;
+  }
+  label(seq, { if: cond = {}, ifUnset = [], set = {}, unset = [] }) {
+    this.writes.push({ label: seq, if: cond, set, unset });
+    const m = this.msgs.get(seq);
+    if (!m) return { ok: false, error: `no message #${seq}` };
+    for (const [k, v] of Object.entries(cond)) if (m.labels[k] !== String(v)) return { ok: false, error: `label ${k} is ${m.labels[k] ?? "unset"}, not ${v}` };
+    for (const k of ifUnset) if (k in m.labels) return { ok: false, error: `label ${k} is set` };
+    for (const [k, v] of Object.entries(set)) m.labels[k] = String(v);
+    for (const k of unset) delete m.labels[k];
+    return { ok: true };
+  }
+  post(channel, body, labels = {}) {
+    this.writes.push({ post: channel });
+    return { ok: true, seq: this.add(channel, body, labels) };
+  }
+  reply(seq, body) {
+    this.writes.push({ reply: seq });
+    const m = this.msgs.get(seq);
+    if (!m) return { ok: false, error: `no message #${seq}` };
+    m.replies.push(body);
+    return { ok: true };
+  }
+  posts(channel, kind) {
+    return [...this.msgs.values()].filter((m) => m.channel === channel && m.seq > 20000 && m.seq !== this.state && (!kind || m.labels.kind === kind));
+  }
+  labels(seq) {
+    return this.msgs.get(seq).labels;
+  }
+}
+
+/** Red while any top-level file named BROKEN* is in the tree; `flakyOnce` makes the first red answer for a sha green on the next run. */
+function mockVerifier(fx, { infraAt = null, alwaysRed = false, flaky = null, onCall = null } = {}) {
+  const git = makeGit(fx.runner);
+  const calls = [];
+  const seen = new Map();
+  const verify = ({ tip, onlyStep = null }) => {
+    calls.push({ tip, onlyStep });
+    if (onCall) onCall({ tip, onlyStep, n: calls.length });
+    if (infraAt && infraAt({ tip, onlyStep })) return { ok: false, failed: "mock check", infra: true, code: 137, signal: "SIGKILL", tail: "killed" };
+    const names = git(["ls-tree", "--name-only", tip]).split("\n");
+    const bad = names.filter((n) => n.startsWith("BROKEN"));
+    let red = alwaysRed || bad.length > 0;
+    if (red && flaky === tip) {
+      const n = (seen.get(tip) || 0) + 1;
+      seen.set(tip, n);
+      if (n > 1) red = false;
+    }
+    return red ? { ok: false, failed: "mock check", tail: `found ${bad.join(",") || "nothing (always red)"}`, logFile: null, steps: [{ name: "mock check" }] } : { ok: true, steps: [{ name: "mock check" }] };
+  };
+  verify.calls = calls;
+  return verify;
+}
+
+function opts(fx, extra = {}) {
+  return { remote: "origin", main: "main", holder: "thr_WATCH", revert: "off", incidentChannel: "ops/deploys", gitTimeoutMs: 60_000, lockRetries: 0, lockWaitMs: 0, dryRun: false, logDir: mkdtempSync(join(fx.root, "logs-")), ...extra };
+}
+
+function setup(t, extra = {}) {
+  const fx = fixture(t);
+  const board = new MockBoard();
+  const state = new BoardState(board, board.state, "thr_WATCH");
+  const git = makeGit(fx.runner);
+  const tick = (verify, o = {}) => runTick(opts(fx, o), { git, board, state, verify, log: () => {}, sleep: () => {} });
+  return { fx, board, state, git, tick, ...extra };
+}
+
+// ---------------------------------------------------------------------------
+// Pure parts
+
+test("parseArgs: live runs need a holder and a state; validation; dry run makes a holder up", () => {
+  assert.throws(() => parseArgs(["--state-seq", "5"], {}), /stable holder/);
+  assert.throws(() => parseArgs(["--holder", "thr_X"], {}), /needs a state/);
+  assert.throws(() => parseArgs(["--holder", "thr_X", "--state-seq", "5", "--state-file", "f"], {}), /one state/);
+  assert.throws(() => parseArgs(["--holder", "thr_X", "--state-seq", "5", "--revert", "maybe"], {}), /--revert is one of/);
+  assert.throws(() => parseArgs(["--holder", "thr_X", "--state-seq", "5", "--suite", "rust-pill,bogus"], {}), /unknown bogus/);
+  assert.throws(() => parseArgs(["--holder", "thr_X", "--state-seq", "x"], {}), UsageError);
+  assert.throws(() => parseArgs(["--holder", "thr_X", "--state-seq", "5", "--last-green", "not-a-sha"], {}), /commit sha/);
+  assert.throws(() => parseArgs(["--bogus"], {}), /unknown argument/);
+  const o = parseArgs(["--holder=thr_X", "--state-seq", "#16400", "--revert", "queue", "--suite", "rust-pill,e2e", "--step", "lint@pill=npm run lint", "--once"], {});
+  assert.equal(o.stateSeq, 16400);
+  assert.equal(o.revert, "queue");
+  assert.deepEqual(o.suite, ["rust-pill", "e2e"]);
+  assert.deepEqual(o.steps, [{ name: "lint", cwd: "pill", cmd: "npm run lint" }]);
+  assert.equal(o.once, true);
+  const env = parseArgs([], { PILL_THREAD: "thr_ENV", PILL_GREEN_MAIN_STATE_SEQ: "77", PILL_GREEN_MAIN_VERIFY_CMD: "true" });
+  assert.equal(env.holder, "thr_ENV");
+  assert.equal(env.stateSeq, 77);
+  assert.equal(env.verifyCmd, "true");
+  assert.match(parseArgs(["--dry-run"], {}).holder, /^green-main-watch@/);
+  assert.deepEqual(parseStep("a=b=c"), { name: "a", cwd: ".", cmd: "b=c" });
+  assert.throws(() => parseStep("nocmd"), /NAME=CMD/);
+});
+
+test("bisectFirstRed: finds the first red commit in at most ceil(log2 n) probes, wherever it is", () => {
+  for (const n of [1, 2, 3, 7, 16, 33]) {
+    const commits = Array.from({ length: n }, (_, i) => `c${i}`);
+    for (let bad = 0; bad < n; bad++) {
+      const found = bisectFirstRed(commits, (sha) => Number(sha.slice(1)) >= bad);
+      assert.equal(found.sha, `c${bad}`, `n=${n} bad=${bad}`);
+      assert.equal(found.index, bad);
+      assert.ok(found.tested.length <= Math.ceil(Math.log2(n)), `n=${n}: ${found.tested.length} probes`);
+      assert.ok(!found.tested.some(([sha]) => sha === `c${n - 1}`), "the known red head is never run again");
+    }
+  }
+  assert.throws(() => bisectFirstRed([], () => true), /nothing between/);
+});
+
+test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; --suite, --step, --verify-cmd; needs", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const all = has(["pill/Cargo.toml", "pill/.config/nextest.toml", "pill/crates/node/Cargo.toml", "pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh"]);
+  const steps = fullSuite(all);
+  assert.deepEqual(
+    steps.map((s) => s.name),
+    ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: pill-node workspace nextest", "rust: pill-node workspace doc tests", "e2e: build", "client/app: npm test (Chrome)", "e2e: pill-e2e --fast (Chrome)"],
+  );
+  assert.match(steps[0].cmd, /boat-rust-env\.sh && .*cargo nextest run --locked --profile boat --no-fail-fast/);
+  assert.equal(steps[0].cwd, "pill");
+  assert.equal(steps[2].cwd, "pill/crates/node");
+  // P1-2: the release pill-hub the app's tests start is built first, and Chrome is found as offbox-verify.sh finds it.
+  const app = steps[5];
+  assert.deepEqual(app.needs, ["e2e: build"]);
+  assert.equal(app.pkg, undefined, "the build's npm ci is the install");
+  assert.equal(app.cwd, "pill/client/app");
+  assert.match(app.cmd, /CHROME="\$\{CHROME:-\$\{PILL_CHROME_BIN:-\$\(sh \.\.\/sync\/bench\/chrome\.sh\)\}\}".*PILL_CHROME_BIN="\$CHROME".* && npm test$/);
+  const noBuild = fullSuite(has(["pill/client/app/package.json"]));
+  assert.deepEqual(noBuild.map((s) => [s.name, s.pkg, s.needs]), [["client/app: npm test (Chrome)", "pill/client/app", undefined]], "no e2e script: the verifier installs");
+  assert.ok(!fullSuite(has(["pill/Cargo.toml"]))[0].cmd.includes("--profile"), "no nextest profile file: no --profile");
+  assert.deepEqual(fullSuite(all, { suite: ["e2e"] }).map((s) => s.suite), ["e2e", "e2e"]);
+  const appOnly = fullSuite(all, { suite: ["app"] });
+  assert.deepEqual(appOnly.map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"], "--suite app still builds first");
+  assert.deepEqual(stepsFor(appOnly, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"]);
+  assert.deepEqual(fullSuite(has([])), []);
+  assert.deepEqual(fullSuite(all, { verifyCmd: "make ci" }), [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: "make ci" }]);
+  const extra = fullSuite(has(["pill/Cargo.toml"]), { extra: [{ name: "lint", cwd: ".", cmd: "true" }] });
+  assert.equal(extra.at(-1).suite, "custom");
+  assert.deepEqual(stepsFor(steps, "e2e: pill-e2e --fast (Chrome)").map((s) => s.name), ["e2e: build", "e2e: pill-e2e --fast (Chrome)"]);
+  assert.deepEqual(stepsFor(steps, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"], "a bisect probe of app builds the hub first");
+  assert.deepEqual(stepsFor(steps, "rust: pill workspace doc tests").map((s) => s.name), ["rust: pill workspace doc tests"]);
+  assert.deepEqual(stepsFor(steps, "not planned"), [], "not planned at this commit: nothing to run");
+
+  // N-a: with the boot gate's tests in the tree, they run on the app e2e: build built, Chrome required, before npm test.
+  const gated = has(["pill/Cargo.toml", "pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh", "pill/scripts/tests/app-boot-gate.sh"]);
+  const withGate = fullSuite(gated);
+  assert.deepEqual(withGate.map((s) => s.name).slice(-4), ["e2e: build", "client/app: boot gate (Chrome)", "client/app: npm test (Chrome)", "e2e: pill-e2e --fast (Chrome)"]);
+  const gate = withGate.find((s) => s.name === "client/app: boot gate (Chrome)");
+  assert.equal(gate.suite, "app");
+  assert.equal(gate.cwd, ".");
+  assert.deepEqual(gate.needs, ["e2e: build"]);
+  assert.match(gate.cmd, /CHROME="\$\{CHROME:-\$\{PILL_CHROME_BIN:-\$\(sh pill\/client\/sync\/bench\/chrome\.sh\)\}\}" && export CHROME && /);
+  assert.match(gate.cmd, /APP_BOOT_GATE_REQUIRED=1 APP_BOOT_GATE_DIST=pill\/client\/app\/dist bash pill\/scripts\/tests\/app-boot-gate\.sh$/);
+  assert.deepEqual(stepsFor(withGate, "client/app: boot gate (Chrome)").map((s) => s.name), ["e2e: build", "client/app: boot gate (Chrome)"], "a bisect probe of the gate builds first");
+  assert.deepEqual(fullSuite(gated, { suite: ["app"] }).map((s) => s.name), ["e2e: build", "client/app: boot gate (Chrome)", "client/app: npm test (Chrome)"]);
+  assert.ok(!fullSuite(gated, { suite: ["e2e"] }).some((s) => s.name.includes("boot gate")), "--suite e2e: not the app's gate");
+  assert.ok(!fullSuite(has(["pill/client/app/package.json", "pill/scripts/tests/app-boot-gate.sh"])).some((s) => s.name.includes("boot gate")), "no build, no dist: no gate");
+  assert.equal(slugOf("client/app: boot gate (Chrome)"), "client-app-boot-gate-chrome");
+});
+
+test("laneOf: the wiki's lanes, heaviest wins", () => {
+  assert.equal(laneOf(["pill/client/app/src/x.ts", "pill/scripts/a.mjs", "docs/x.md"]), "A");
+  assert.equal(laneOf(["pill/client/app/src/x.ts", "pill/crates/node/src/lib.rs"]), "B");
+  assert.equal(laneOf(["crates/harness/src/lib.rs"]), "B");
+  assert.equal(laneOf(["pill/crates/node/src/lib.rs", "pill/crates/hub/src/lib.rs"]), "C");
+  assert.equal(laneOf(["pill/crates/sandbox-boat/src/lib.rs"]), "C");
+});
+
+test("culpritInfo: merge-train merges, squashes with the trailer, plain (#N) commits, and nothing", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.dev);
+  const m = fx.merge("feat/a", { "a.txt": "a\n" }, { lane: "B", item: "itm_01ABC" });
+  const info = culpritInfo(git, m.sha);
+  assert.deepEqual({ seq: info.seq, branch: info.branch, lane: info.lane, item: info.item, merge: info.merge, subject: info.subject }, { seq: m.seq, branch: "feat/a", lane: "B", item: "itm_01ABC", merge: true, subject: `Merge branch 'feat/a' (#${m.seq})` });
+  assert.ok(m.reviewed.startsWith(info.reviewed));
+  const squash = fx.land({ "b.txt": "b\n" }, "feat: thing\n\nbody\n\nmerge-train: lane C, reviewed abcdef0123 (#16555)");
+  assert.deepEqual((({ seq, lane, branch }) => ({ seq, lane, branch }))(culpritInfo(git, squash)), { seq: 16555, lane: "C", branch: null });
+  const pr = fx.land({ "c.txt": "c\n" }, "fix: x (#9926)");
+  assert.equal(culpritInfo(git, pr).seq, 9926);
+  const bare = culpritInfo(git, fx.land({ "d.txt": "d\n" }, "chore: y"));
+  assert.equal(bare.seq, null);
+  assert.equal(bare.author, "Test <test@example.com>");
+});
+
+// ---------------------------------------------------------------------------
+// Ticks
+
+test("seed: no state and a green head records last_green; the next tick at the same head is idle and runs nothing", (t) => {
+  const { fx, board, tick } = setup(t);
+  const v = mockVerifier(fx);
+  const s = tick(v);
+  assert.equal(s.status, "seeded");
+  assert.equal(board.labels(board.state).last_green, fx.originMain());
+  assert.equal(board.labels(board.state).lock, "free", "lock given back");
+  assert.equal(board.labels(board.state).head, fx.originMain());
+  const again = tick(v);
+  assert.equal(again.status, "idle");
+  assert.equal(v.calls.length, 1);
+  assert.equal(board.posts("ops/deploys", "incident").length, 0);
+});
+
+test("green advance: new merges on a green main move last_green to head with one full-suite run", (t) => {
+  const { fx, board, tick } = setup(t);
+  const v = mockVerifier(fx);
+  tick(v);
+  fx.merge("feat/a", { "a.txt": "a\n" });
+  fx.merge("feat/b", { "b.txt": "b\n" });
+  const s = tick(v);
+  assert.equal(s.status, "green");
+  assert.equal(board.labels(board.state).last_green, fx.originMain());
+  assert.equal(v.calls.length, 2);
+  assert.equal(v.calls[1].onlyStep, null);
+});
+
+test("red: bisected over first-parent merges to the exact culprit; P0 incident on ops/deploys; reply on its waves/merges root", (t) => {
+  const { fx, board, tick, git } = setup(t);
+  const v = mockVerifier(fx);
+  tick(v);
+  const green = fx.originMain();
+  fx.merge("feat/a", { "a.txt": "a\n" });
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n", "c.txt": "c\n" }, { item: "itm_BAD" });
+  fx.merge("feat/d", { "d.txt": "d\n" });
+  fx.merge("feat/e", { "e.txt": "e\n" });
+  board.addRoot(bad.seq, { status: "merged", lane: "A", branch: "feat/bad" });
+  v.calls.length = 0;
+  const s = tick(v);
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.equal(s.culpritInfo.seq, bad.seq);
+  // The bisect only ever builds main's own (first-parent) commits.
+  const range = firstParentRange(git, green, fx.originMain());
+  assert.equal(range.length, 4);
+  for (const c of v.calls) assert.ok(c.tip === green || range.includes(c.tip) , `ran ${c.tip}`);
+  assert.equal(v.calls[0].onlyStep, null, "full suite first");
+  assert.deepEqual(v.calls[1], { tip: green, onlyStep: "mock check" }, "then last green on the failing step");
+  assert.ok(v.calls.slice(1).every((c) => c.onlyStep === "mock check"), "bisect runs the failing step alone");
+  assert.equal(v.calls.filter((c) => c.tip === bad.sha).length, 2, "culprit confirmed by a second run");
+  const [inc] = board.posts("ops/deploys", "incident");
+  assert.ok(inc, "incident filed");
+  assert.deepEqual(
+    (({ kind, severity, status, source, culprit, last_green, red_head, step, merge_seq }) => ({ kind, severity, status, source, culprit, last_green, red_head, step, merge_seq }))(inc.labels),
+    { kind: "incident", severity: "p0", status: "open", source: "green-main-watch", culprit: bad.sha, last_green: green, red_head: fx.originMain(), step: "mock check", merge_seq: String(bad.seq) },
+  );
+  assert.match(inc.body, /P0 green-main-watch/);
+  assert.match(inc.body, /found BROKEN\.txt/);
+  assert.match(inc.body, /itm_BAD/);
+  assert.match(board.msgs.get(bad.seq).replies[0], /turned main red/);
+  assert.match(board.msgs.get(bad.seq).replies[0], new RegExp(`#${inc.seq}`));
+  const st = board.labels(board.state);
+  assert.equal(st.last_green, green, "last_green stays at the green commit");
+  assert.equal(st.culprit, bad.sha);
+  assert.equal(st.incident, String(inc.seq));
+  assert.equal(st.red_step, "mock check");
+  assert.equal(st.lock, "free");
+  assert.equal(fx.originMain(), board.labels(board.state).red_head, "no revert by default: main untouched");
+});
+
+test("still red: one reply per new head on the open incident, no second bisect; the same red head again runs nothing", (t) => {
+  const { fx, board, tick } = setup(t);
+  const v = mockVerifier(fx);
+  tick(v);
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  tick(v);
+  const [inc] = board.posts("ops/deploys", "incident");
+  fx.merge("feat/more", { "more.txt": "m\n" });
+  v.calls.length = 0;
+  const s = tick(v);
+  assert.equal(s.status, "still-red");
+  assert.equal(v.calls.length, 1, "full suite only");
+  assert.equal(board.posts("ops/deploys", "incident").length, 1);
+  assert.match(inc.replies.at(-1), /still red/);
+  v.calls.length = 0;
+  assert.equal(tick(v).status, "still-red");
+  assert.equal(v.calls.length, 0, "a head already found red is not run again");
+  assert.equal(inc.replies.length, 1);
+});
+
+test("recovered: a fix lands, main is green again, the incident is resolved and the state cleared", (t) => {
+  const { fx, board, tick } = setup(t);
+  const v = mockVerifier(fx);
+  tick(v);
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  tick(v);
+  const [inc] = board.posts("ops/deploys", "incident");
+  fx.merge("fix/bad", { "BROKEN.txt": null });
+  const s = tick(v);
+  assert.equal(s.status, "recovered");
+  assert.equal(inc.labels.status, "resolved");
+  assert.equal(inc.labels.green, fx.originMain());
+  assert.match(inc.replies.at(-1), /resolved.*passes at/);
+  const st = board.labels(board.state);
+  assert.equal(st.last_green, fx.originMain());
+  for (const k of ["incident", "culprit", "red_head", "red_step", "revert"]) assert.equal(st[k], undefined, k);
+});
+
+test("a second, different red step while an incident is open is bisected and filed on its own", (t) => {
+  const { fx, board, tick } = setup(t);
+  let step = "mock check";
+  const v0 = mockVerifier(fx);
+  const v = (a) => {
+    const r = v0(a);
+    return r.ok ? r : { ...r, failed: step };
+  };
+  tick(v);
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  tick(v);
+  fx.merge("feat/bad2", { "BROKEN2.txt": "x\n" });
+  step = "other check";
+  const s = tick(v);
+  assert.equal(s.status, "red");
+  assert.equal(board.posts("ops/deploys", "incident").length, 2);
+});
+
+test("base-red: the last green fails the same step now (flaky test or a changed box): P1, nobody blamed, nothing bisected", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/a", { "a.txt": "a\n" });
+  fx.merge("feat/b", { "b.txt": "b\n" });
+  const v = mockVerifier(fx, { alwaysRed: true });
+  const s = tick(v);
+  assert.equal(s.status, "base-red");
+  assert.equal(v.calls.length, 2, "head, then last green; no bisect");
+  const [inc] = board.posts("ops/deploys", "incident");
+  assert.equal(inc.labels.severity, "p1");
+  assert.equal(inc.labels.culprit, "none");
+});
+
+test("flaky: the culprit passes when run again: P1 flaky incident, nothing reverted even with --revert main", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  fx.merge("feat/x", { "x.txt": "x\n" });
+  const before = fx.originMain();
+  const s = tick(mockVerifier(fx, { flaky: bad.sha }), { revert: "main" });
+  assert.equal(s.status, "flaky");
+  const [inc] = board.posts("ops/deploys", "incident");
+  assert.equal(inc.labels.severity, "p1");
+  assert.equal(inc.labels.flaky, "true");
+  assert.equal(fx.originMain(), before);
+});
+
+test("infra: a check killed twice stops the tick as infra-error: no incident, lock given back, retried next tick", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/a", { "a.txt": "a\n" });
+  const v = mockVerifier(fx, { infraAt: () => true });
+  const s = tick(v);
+  assert.equal(s.status, "infra-error");
+  assert.equal(v.calls.length, 2, "killed, run once more, killed again");
+  assert.equal(board.posts("ops/deploys", "incident").length, 0);
+  assert.equal(board.labels(board.state).lock, "free");
+  assert.equal(board.labels(board.state).last_checked, fx.originMain());
+  assert.equal(tick(mockVerifier(fx)).status, "green", "not mistaken for an already-red head");
+});
+
+test("no baseline: a red head with nothing known green files a P0 with no culprit; --last-green seeds a bisect instead", (t) => {
+  const { fx, board, tick } = setup(t);
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const s = tick(mockVerifier(fx));
+  assert.equal(s.status, "no-baseline-red");
+  assert.equal(board.posts("ops/deploys", "incident")[0].labels.culprit, "unknown");
+
+  const other = setup(t);
+  other.fx.merge("feat/ok", { "ok.txt": "1\n" });
+  const g2 = other.fx.originMain();
+  const b2 = other.fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const s2 = other.tick(mockVerifier(other.fx), { lastGreen: g2 });
+  assert.equal(s2.status, "red");
+  assert.equal(s2.culprit, b2.sha);
+  assert.ok(green && bad);
+});
+
+test("history rewritten: a last_green no longer on main's history starts over from head", (t) => {
+  const { fx, board, tick } = setup(t);
+  board.label(board.state, { set: { last_green: "0123456789abcdef0123456789abcdef01234567" } });
+  const s = tick(mockVerifier(fx));
+  assert.equal(s.status, "seeded");
+  assert.match(s.notes.join("\n"), /not in this clone/);
+});
+
+test("heartbeat: every verify run refreshes the claim; a lock taken away mid-tick stops the tick", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const beats = () => board.writes.filter((w) => w.label === board.state && w.set.claimed_at && !w.set.lock).length;
+  const v = mockVerifier(fx);
+  const before = beats();
+  tick(v);
+  assert.ok(beats() - before >= v.calls.length, "a heartbeat after each verify run (the real verifier beats inside it too)");
+  fx.merge("feat/more", { "m.txt": "m\n" });
+  fx.merge("feat/bad2", { "BROKEN2.txt": "x\n" });
+  const steal = mockVerifier(fx, { onCall: ({ n }) => n === 1 && board.label(board.state, { set: { holder: "thr_THIEF", run: "run_T" } }) });
+  const posts = board.writes.filter((w) => w.post || w.reply).length;
+  assert.throws(() => tick((a) => steal(a)), /state lock lost/);
+  assert.equal(board.writes.filter((w) => w.post || w.reply).length, posts, "nothing posted after the claim was lost");
+  assert.equal(board.labels(board.state).holder, "thr_THIEF", "the new holder's lock is left alone");
+});
+
+test("lock busy: another watcher's claim keeps everything untouched (exit 3 path)", (t) => {
+  const { fx, board, tick } = setup(t);
+  board.label(board.state, { set: { lock: "claimed", holder: "thr_OTHER", run: "run_1", claimed_at: String(Date.now()) } });
+  const v = mockVerifier(fx);
+  const s = tick(v);
+  assert.equal(s.status, "lock-busy");
+  assert.equal(s.lockHolder, "thr_OTHER");
+  assert.equal(v.calls.length, 0);
+  assert.equal(board.labels(board.state).holder, "thr_OTHER");
+});
+
+// ---------------------------------------------------------------------------
+// Reverts
+
+test("makeRevert: a merge reverted with plumbing (first parent), later changes kept; a conflicting revert says so", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.runner);
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n", "shared.txt": "one\nTWO\nthree\n" });
+  fx.merge("feat/later", { "later.txt": "l\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin");
+  const head = sh(fx.runner, "rev-parse", "origin/main");
+  const r = makeRevert(git, bad.sha, head, { why: "because" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.files.sort(), ["BROKEN.txt", "shared.txt"]);
+  assert.equal(sh(fx.runner, "show", `${r.commit}:shared.txt`), "one\ntwo\nthree");
+  assert.equal(sh(fx.runner, "show", `${r.commit}:later.txt`), "l");
+  assert.equal(sh(fx.runner, "rev-parse", `${r.commit}^`), head);
+  assert.match(sh(fx.runner, "log", "-1", "--format=%B", r.commit), new RegExp(`^Revert "Merge branch 'feat/bad' \\(#${bad.seq}\\)"\\n\\nThis reverts commit ${bad.sha}\\.\\n\\nbecause`));
+
+  fx.merge("feat/clash", { "shared.txt": "one\nTWO-and-more\nthree\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin");
+  const c = makeRevert(git, bad.sha, sh(fx.runner, "rev-parse", "origin/main"));
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.conflicts, ["shared.txt"]);
+});
+
+test("--revert main: the culprit is reverted on main under main-push, fast-forward; incident and state say so", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged", lane: "A", branch: "feat/bad" });
+  fx.merge("feat/ok", { "ok.txt": "ok\n" });
+  const redHead = fx.originMain();
+  const s = tick(mockVerifier(fx), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.equal(s.revert.pushed, "main");
+  const main = fx.originMain();
+  assert.equal(sh(fx.origin, "rev-parse", "main^"), redHead, "fast-forward onto the red head");
+  assert.ok(!fx.has(main, "BROKEN.txt"));
+  assert.ok(fx.has(main, "ok.txt"), "the later merge is kept");
+  assert.match(fx.log()[0], /^Revert "Merge branch 'feat\/bad'/);
+  const [inc] = board.posts("ops/deploys", "incident");
+  assert.equal(inc.labels.revert, main);
+  assert.match(inc.replies.at(-1), /Reverted on main/);
+  assert.equal(board.labels(board.state).revert, main);
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+  assert.ok(board.writes.some((w) => w.label === LOCKS["main-push"] && w.set.lock === "claimed"));
+  assert.match(board.msgs.get(bad.seq).replies[0], /turned main red.*Reverted in/s);
+  // Next tick: main (with the revert) is green; the incident is resolved.
+  assert.equal(tick(mockVerifier(fx)).status, "recovered");
+  assert.equal(inc.labels.status, "resolved");
+});
+
+test("--revert main: main moved during the revert check: main-push let go, made again, checked again, then pushed fast-forward", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  let landed = null;
+  const revertChecks = [];
+  const v = mockVerifier(fx, {
+    onCall: ({ tip }) => {
+      // A revert's own check: the tip is a commit main has never had.
+      if (spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status === 0) return;
+      revertChecks.push({ tip, mainPush: { ...board.labels(LOCKS["main-push"]) } });
+      if (!landed) landed = fx.land({ "other-lane.txt": "o\n" });
+    },
+  });
+  const s = tick(v, { revert: "main" });
+  assert.equal(s.revert.pushed, "main");
+  assert.equal(s.revert.onto, landed);
+  assert.equal(s.revert.attempts, 2);
+  assert.equal(sh(fx.origin, "rev-parse", "main^"), landed);
+  assert.ok(fx.has("main", "other-lane.txt") && !fx.has("main", "BROKEN.txt"));
+  // P2-4: the re-made revert was checked, with main-push free while it ran, and that very commit is what landed.
+  assert.equal(revertChecks.length, 2, "the first revert and the re-made one");
+  assert.equal(revertChecks[1].tip, fx.originMain());
+  for (const c of revertChecks) assert.equal(c.mainPush.lock, "free", "main-push is never held across a check");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+  assert.equal(board.labels(LOCKS["main-push"]).head, fx.originMain(), "released with the pushed revert as head");
+  assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), /Reverted on main .*checked on the main it was pushed onto/);
+});
+
+test("--revert main: main moved and the re-made revert is red: nothing pushed, main-push free, the incident says why", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  let landed = null;
+  const v = mockVerifier(fx, {
+    onCall: ({ tip }) => {
+      if (!landed && spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status !== 0) landed = fx.land({ "BROKEN-other.txt": "o\n" }, "a second regression lands meanwhile");
+    },
+  });
+  const s = tick(v, { revert: "main" });
+  assert.equal(s.revert.pushed, undefined);
+  assert.match(s.revert.reason, /main moved to .* still red with the revert/);
+  assert.equal(fx.originMain(), landed, "main untouched by the watcher");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+  assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), /No revert: main moved/);
+});
+
+test("--revert main: main-push held by someone else: nothing pushed, the incident says why", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const before = fx.originMain();
+  board.label(LOCKS["main-push"], { set: { lock: "claimed", holder: "thr_TRAIN" } });
+  const s = tick(mockVerifier(fx), { revert: "main" });
+  assert.equal(s.revert.pushed, undefined);
+  assert.match(s.revert.reason, /held by thr_TRAIN/);
+  assert.equal(fx.originMain(), before);
+  assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), /No revert: main-push/);
+  assert.equal(board.labels(LOCKS["main-push"]).holder, "thr_TRAIN");
+});
+
+test("--revert queue: pushed to wip/green-main-revert-<sha> and enqueued p0 on waves/merges in the culprit's lane", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" }, { lane: "B" });
+  const before = fx.originMain();
+  const s = tick(mockVerifier(fx), { revert: "queue" });
+  assert.equal(s.revert.pushed, "queue");
+  assert.equal(fx.originMain(), before, "main itself untouched: the train lands it");
+  const branch = `wip/green-main-revert-${bad.sha.slice(0, 10)}`;
+  assert.equal(fx.originRef(`refs/heads/${branch}`), s.revert.commit);
+  const [root] = board.posts("waves/merges");
+  assert.deepEqual(
+    (({ status, lane, branch: b, commit, tier, priority, kind, reverts }) => ({ status, lane, branch: b, commit, tier, priority, kind, reverts }))(root.labels),
+    { status: "ready", lane: "B", branch, commit: s.revert.commit, tier: "0", priority: "p0", kind: "revert", reverts: bad.sha },
+  );
+  assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), new RegExp(`enqueued as p0 .*#${root.seq}`));
+});
+
+const AI_COMMITTER = { GIT_COMMITTER_NAME: "Claude Opus 5.5", GIT_COMMITTER_EMAIL: "noreply@anthropic.com" };
+
+/** A git whose `commit-tree` alone runs as `who`: the runner's identity (git var) stays clean, the revert it makes does not. */
+function gitCommittingAs(repo, who) {
+  const base = makeGit(repo);
+  const as = (args, o = {}) => (args[0] === "commit-tree" ? { ...o, env: { ...o.env, ...who } } : o);
+  const git = (args, o = {}) => base(args, as(args, o));
+  git.try = (args, o = {}) => base.try(args, as(args, o));
+  git.repo = base.repo;
+  git.env = base.env;
+  return git;
+}
+
+test("revert AI guard: a runner whose git identity is AI-attributed makes no revert; nothing checked, locked or pushed", (t) => {
+  const { fx, board, state, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const before = fx.originMain();
+  const git = makeGit(fx.runner, AI_COMMITTER);
+  const s = runTick(opts(fx, { revert: "main" }), { git, board, state, verify: mockVerifier(fx), log: () => {}, sleep: () => {} });
+  assert.equal(s.status, "red");
+  assert.equal(s.revert.pushed, undefined);
+  assert.equal(s.revert.commit, undefined, "no revert made, so none checked");
+  assert.match(s.revert.reason, /runner's git identity is AI-attributed \(committer: Claude Opus 5\.5 <noreply@anthropic\.com>\): no revert made; AI attribution guard/);
+  assert.equal(fx.originMain(), before);
+  assert.ok(!board.writes.some((w) => w.label === LOCKS["main-push"]), "main-push never touched");
+  assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), /No revert: the runner's git identity is AI-attributed/);
+});
+
+for (const revert of ["main", "queue"]) {
+  test(`revert AI guard: --revert ${revert}: a revert commit carrying an AI committer is scanned and never pushed`, (t) => {
+    const { fx, board, state } = setup(t);
+    const git = gitCommittingAs(fx.runner, AI_COMMITTER);
+    const tick = (verify, o = {}) => runTick(opts(fx, o), { git, board, state, verify, log: () => {}, sleep: () => {} });
+    tick(mockVerifier(fx));
+    const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+    const before = fx.originMain();
+    const s = tick(mockVerifier(fx), { revert });
+    assert.equal(s.status, "red");
+    assert.equal(s.revert.pushed, undefined);
+    assert.match(s.revert.commit, /^[0-9a-f]{40}$/, "made and checked, then held back");
+    assert.match(s.revert.reason, new RegExp(`^1 AI author or committer on the revert ${s.revert.commit.slice(0, 10)} \\(committer: Claude Opus 5\\.5 <noreply@anthropic\\.com>\\): not pushed; AI attribution guard`));
+    assert.equal(fx.originMain(), before);
+    assert.equal(fx.originRef(`refs/heads/wip/green-main-revert-${bad.sha.slice(0, 10)}`), null);
+    assert.equal(board.posts("waves/merges").length, 0);
+    assert.ok(!board.writes.some((w) => w.label === LOCKS["main-push"]), "main-push never taken");
+    assert.match(board.posts("ops/deploys", "incident")[0].replies.at(-1), /No revert: 1 AI author or committer on the revert/);
+  });
+}
+
+test("revert AI guard: a scan that cannot run holds the revert, said on the incident, never thrown out of the tick (no duplicate P0)", (t) => {
+  const { fx, board, state } = setup(t);
+  // git itself works; the scan (wip-common.sh's git log, under git.env) cannot.
+  const base = makeGit(fx.runner);
+  const git = (args, o) => base(args, o);
+  git.try = (args, o) => base.try(args, o);
+  git.repo = base.repo;
+  git.env = { GIT_DIR: join(fx.root, "no-such-repo.git") };
+  const tick = (verify, o = {}) => runTick(opts(fx, o), { git, board, state, verify, log: () => {}, sleep: () => {} });
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const before = fx.originMain();
+  const s = tick(mockVerifier(fx), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.equal(s.revert.pushed, undefined);
+  assert.match(s.revert.reason, /^AI attribution check failed \(.+\): not pushed$/s);
+  assert.equal(fx.originMain(), before);
+  assert.ok(!board.writes.some((w) => w.label === LOCKS["main-push"]), "main-push never taken");
+  const [inc] = board.posts("ops/deploys", "incident");
+  assert.match(inc.replies.at(-1), /No revert: AI attribution check failed/);
+  // The incident is on record: the next tick neither files it again nor reverts again.
+  tick(mockVerifier(fx), { revert: "main" });
+  assert.equal(board.posts("ops/deploys", "incident").length, 1);
+  assert.equal(fx.originMain(), before);
+});
+
+test("revert AI guard: a dry run says what a live run would hold (the runner's identity, or the revert commit)", (t) => {
+  for (const [label, makeIt, want] of [
+    ["runner", (fx) => makeGit(fx.runner, AI_COMMITTER), /^dry run: the runner's git identity is AI-attributed \(committer: Claude Opus 5\.5 <noreply@anthropic\.com>\): no revert made/],
+    ["commit", (fx) => gitCommittingAs(fx.runner, AI_COMMITTER), /^dry run: 1 AI author or committer on the revert [0-9a-f]{10} \(committer: Claude Opus 5\.5 <noreply@anthropic\.com>\): not pushed/],
+    ["clean", (fx) => makeGit(fx.runner), /^dry run: nothing pushed$/],
+  ]) {
+    const fx = fixture(t);
+    const inner = new MockBoard();
+    const green = fx.originMain();
+    fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+    const before = fx.originMain();
+    const s = runTick(opts(fx, { dryRun: true, revert: "main", lastGreen: green }), { git: makeIt(fx), board: new DryBoard(inner), state: new MemoryState(), verify: mockVerifier(fx), log: () => {} });
+    assert.equal(s.status, "red", label);
+    assert.match(s.revert.reason, want, label);
+    assert.equal(fx.originMain(), before, label);
+    assert.equal(inner.writes.length, 0, label);
+  }
+});
+
+test("revert refused: a conflicting revert, and one still red (a second culprit), are never pushed", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n", "shared.txt": "one\nTWO\nthree\n" });
+  fx.merge("feat/clash", { "shared.txt": "one\nTWO-and-more\nthree\n" });
+  const before = fx.originMain();
+  const s = tick(mockVerifier(fx), { revert: "main" });
+  assert.match(s.revert.reason, /conflicts.*shared\.txt/);
+  assert.equal(fx.originMain(), before);
+
+  const two = setup(t);
+  two.tick(mockVerifier(two.fx));
+  two.fx.merge("feat/bad1", { "BROKEN1.txt": "x\n" });
+  two.fx.merge("feat/bad2", { "BROKEN2.txt": "x\n" });
+  const before2 = two.fx.originMain();
+  const s2 = two.tick(mockVerifier(two.fx), { revert: "main" });
+  assert.match(s2.revert.reason, /still red with the revert/);
+  assert.equal(two.fx.originMain(), before2);
+  assert.equal(two.board.labels(LOCKS["main-push"]).lock, "free");
+  assert.ok(board);
+});
+
+test("dry run: a red main is bisected and its incident and revert written out, but nothing is posted, labelled or pushed", (t) => {
+  const fx = fixture(t);
+  const inner = new MockBoard();
+  const board = new DryBoard(inner);
+  const state = new MemoryState();
+  const git = makeGit(fx.runner);
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const before = fx.originMain();
+  const s = runTick(opts(fx, { dryRun: true, revert: "main", lastGreen: green }), { git, board, state, verify: mockVerifier(fx), log: () => {} });
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.ok(s.incidentPost.body.includes("P0"));
+  assert.match(s.revert.reason, /dry run/);
+  assert.equal(fx.originMain(), before);
+  assert.ok(board.writes.some((w) => w.post === "ops/deploys"));
+  assert.equal(inner.writes.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// State stores
+
+test("BoardState: writes need the lock this run holds; heartbeat; release frees it with head; --reclaim-own takes back a dead run's", () => {
+  const board = new MockBoard();
+  let now = 5000;
+  const st = new BoardState(board, board.state, "thr_W", { now: () => now });
+  assert.equal(st.write({ last_green: "abc" }).ok, false, "not held");
+  const got = st.acquire("run_A");
+  assert.equal(got.ok, true);
+  assert.equal(st.write({ last_green: "abc", culprit: "def" }).ok, true);
+  assert.equal(st.write({ culprit: null }).ok, true);
+  now = 9000;
+  assert.equal(st.heartbeat().ok, true);
+  assert.equal(board.labels(board.state).claimed_at, "9000");
+  assert.deepEqual(st.read(), { ...Object.fromEntries(STATE_KEYS.map((k) => [k, k === "last_green" ? "abc" : null])), incidents: {} });
+  assert.throws(() => st.write({ lock: "free" }), /unknown key/);
+  assert.equal(new BoardState(board, board.state, "thr_OTHER").acquire("run_B").ok, false);
+  assert.equal(new BoardState(board, board.state, "thr_W").acquire("run_D").ok, false, "same holder, another live run: not taken without --reclaim-own");
+  // The same holder's next process (this one died): reclaimed by CAS on the old run.
+  const next = new BoardState(board, board.state, "thr_W", { reclaimOwn: true });
+  const again = next.acquire("run_C");
+  assert.equal(again.ok, true);
+  assert.equal(again.recoveredRun, "run_A");
+  assert.equal(st.write({ last_green: "zzz" }).ok, false, "the dead run's writes are refused");
+  assert.equal(st.heartbeat().ok, false, "and its heartbeat");
+  next.release("headsha");
+  assert.equal(board.labels(board.state).lock, "free");
+  assert.equal(board.labels(board.state).head, "headsha");
+  assert.throws(() => new BoardState(board, 424242, "thr_W").read(), /not found/);
+});
+
+test("FileState: one holder at a time, atomic writes, a stale lock broken, only its own lock removed", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "green-main-watch-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "sub", "state.json");
+  let now = 1_000_000;
+  const a = new FileState(file, "thr_A", { breakStaleMs: 60_000, now: () => now });
+  assert.equal(a.acquire("run_1").ok, true);
+  assert.equal(a.write({ last_green: "abc" }).ok, true);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).last_green, "abc");
+  const b = new FileState(file, "thr_B", { breakStaleMs: 60_000, now: () => now });
+  assert.equal(b.acquire("run_2").ok, false);
+  b.release();
+  assert.ok(existsSync(`${file}.lock`), "someone else's lock is never removed");
+  now += 120_000;
+  assert.equal(b.acquire("run_2").ok, true, "stale: broken");
+  assert.equal(b.read().last_green, "abc");
+  now += 30_000;
+  assert.equal(b.heartbeat().ok, true);
+  assert.equal(JSON.parse(readFileSync(`${file}.lock`, "utf8")).claimed_at, now);
+  assert.equal(new FileState(file, "thr_B", { now: () => now }).acquire("run_3").ok, false, "same holder, live run: kept");
+  const own = new FileState(file, "thr_B", { reclaimOwn: true, now: () => now });
+  assert.equal(own.acquire("run_4").ok, true, "--reclaim-own: a dead run of this holder's");
+  own.release();
+  assert.ok(!existsSync(`${file}.lock`));
+  assert.equal(b.write({ last_green: "x" }).ok, false, "a released state writes nothing");
+  const holder = new FileState(file, "thr_C", { now: () => now });
+  assert.equal(holder.acquire("run_5").ok, true);
+  assert.throws(() => holder.write({ nope: 1 }), /unknown key/);
+  holder.release();
+});
+
+test("runTick over a FileState end to end: seeded, then red with its culprit, state on disk", (t) => {
+  const fx = fixture(t);
+  const board = new MockBoard();
+  const file = join(fx.root, "state.json");
+  const state = new FileState(file, "thr_W");
+  const git = makeGit(fx.runner);
+  const o = opts(fx);
+  assert.equal(runTick(o, { git, board, state, verify: mockVerifier(fx) }).status, "seeded");
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  assert.equal(runTick(o, { git, board, state, verify: mockVerifier(fx) }).status, "red");
+  const disk = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(disk.culprit, bad.sha);
+  assert.ok(!existsSync(`${file}.lock`));
+});
+
+// ---------------------------------------------------------------------------
+// The real verifier, the hub client, the CLI
+
+test("makeSuiteVerifier: runs steps in a throwaway worktree with the verify env; onlyStep; a timeout is infra", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.runner);
+  const good = fx.originMain();
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin");
+  const logDir = mkdtempSync(join(fx.root, "vlogs-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  process.env.PILL_THREAD_TOKEN = "tok_SECRET";
+  t.after(() => delete process.env.PILL_THREAD_TOKEN);
+  const steps = [
+    { name: "env", cwd: ".", cmd: 'test -z "$PILL_THREAD_TOKEN" && test "$PILL_GREEN_MAIN_TIP" = "$(git rev-parse HEAD)" && test "$CI" = 1' },
+    { name: "check", cwd: ".", cmd: "test ! -e BROKEN.txt || { echo broken here; exit 1; }" },
+  ];
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, steps, suite: [], stepTimeoutMs: 60_000 }, fsOf: () => ({ exists: () => false }) });
+  const ok = verify({ tip: good });
+  assert.equal(ok.ok, true, readFileSync(ok.logFile, "utf8"));
+  assert.deepEqual(ok.steps.map((s) => s.name), ["env", "check"]);
+  const red = verify({ tip: bad.sha });
+  assert.equal(red.ok, false);
+  assert.equal(red.failed, "check");
+  assert.match(red.tail, /broken here/);
+  assert.equal(red.infra, false);
+  assert.deepEqual(verify({ tip: bad.sha, onlyStep: "check" }).steps.map((s) => s.name), ["check"]);
+  const slow = makeSuiteVerifier({ git, worktree, opts: { logDir, steps: [{ name: "slow", cwd: ".", cmd: "sleep 5" }], suite: [], stepTimeoutMs: 300 }, fsOf: () => ({ exists: () => false }) });
+  const killed = slow({ tip: good });
+  assert.equal(killed.ok, false);
+  assert.equal(killed.infra, true);
+});
+
+function fakeHub(t) {
+  const dir = mkdtempSync(join(tmpdir(), "green-main-watch-fakehub-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const logFile = join(dir, "calls.jsonl");
+  const js = join(dir, "fake-hub.mjs");
+  writeFileSync(
+    js,
+    `import { appendFileSync, existsSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
+console.log("pill-hub: connecting");
+const out = (v) => console.log(JSON.stringify(v));
+// The hub's real board.post answer (crates/hub/src/board_cli.rs): {ok, result: {output: {kind: "board", board: {seq, row}}}}.
+if (args[1] === "post") out(existsSync(${JSON.stringify(join(dir, "noseq"))}) ? { ok: true, result: { output: { kind: "board", board: {} } } } : { ok: true, result: { output: { kind: "board", board: { seq: 31337, row: "bpo_X" } } } });
+else if (args[1] === "read") out({ ok: true, result: { threads: [{ root: { seq: Number(args[2]), body: "", labels: { kind: "green-main-watch", lock: "free" } } }] } });
+else if (args[1] === "label" && args.includes("lock=nope")) { out({ ok: false, error: { code: "label_conflict", reason: "lock is free" } }); process.exit(1); }
+else out({ ok: true, result: {} });
+`,
+  );
+  const bin = join(dir, "pill-hub");
+  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
+  chmodSync(bin, 0o755);
+  const calls = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  const noSeqFile = join(dir, "noseq");
+  /** From now on board.post answers ok with no seq. */
+  const noSeq = (on = true) => (on ? writeFileSync(noSeqFile, "") : rmSync(noSeqFile, { force: true }));
+  return { bin, calls, noSeq };
+}
+
+test("HubBoard: post/reply/label/read through pill-hub board --json, --as-thread, --project; seq of a post", (t) => {
+  const hub = fakeHub(t);
+  const board = new HubBoard({ bin: hub.bin, token: "tok_X", project: "prj_P" });
+  assert.deepEqual(board.post("ops/deploys", "**P0** body", { kind: "incident", severity: "p0" }), { ok: true, seq: 31337 });
+  const p = hub.calls().pop();
+  assert.deepEqual(p.slice(0, 4), ["board", "post", "ops/deploys", "**P0** body"]);
+  for (const [k, v] of [["--project", "prj_P"], ["--as-thread", "tok_X"]]) assert.equal(p[p.indexOf(k) + 1], v);
+  assert.ok(p.includes("--json"));
+  assert.deepEqual(p.filter((_, i) => p[i - 1] === "--label"), ["kind=incident", "severity=p0"]);
+  assert.deepEqual(board.reply(7, "hi"), { ok: true });
+  assert.deepEqual(hub.calls().pop().slice(0, 4), ["board", "reply", "7", "hi"]);
+  const refused = board.label(9, { if: { lock: "nope" }, set: { a: "1" }, unset: ["b"] });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /label_conflict/);
+  const l = hub.calls().pop();
+  for (const [k, v] of [["--set", "a=1"], ["--unset", "b"], ["--if", "lock=nope"]]) assert.equal(l[l.indexOf(k) + 1], v);
+  assert.equal(board.readMessage(16400).labels.kind, "green-main-watch");
+  assert.equal(seqOf({ ok: true, result: { output: { kind: "board", board: { seq: 16400, row: "bpo_Y" } } } }), 16400, "P1-1: the hub's real answer");
+  assert.equal(seqOf({ ok: true, result: { message: { seq: 5 } } }), 5);
+  assert.equal(seqOf({ ok: true, result: {} }), null);
+  // P1-1: a post the hub took with no seq to read is a failed post.
+  hub.noSeq();
+  assert.deepEqual(board.post("ops/deploys", "x", {}), { ok: false, error: "board.post returned no seq" });
+});
+
+test("CLI: --help, usage errors, a dry run, and a live --once run with a state file filing its incident through pill-hub", (t) => {
+  const fx = fixture(t);
+  const node = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, ...env } });
+  const help = node(["--help"]);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /usage: node pill\/scripts\/green-main-watch\.mjs/);
+  assert.equal(node(["--holder", "thr_X"]).status, 2);
+  assert.equal(node(["--nope"]).status, 2);
+
+  const dry = node(["--dry-run", "--json", "--verify-cmd", "test ! -e BROKEN.txt", "--log-dir", join(fx.root, "dry-logs")]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout.trim()).status, "seeded");
+
+  const hub = fakeHub(t);
+  const state = join(fx.root, "watch-state.json");
+  const live = (extra = []) => node(["--once", "--json", "--holder", "thr_LIVE", "--state-file", state, "--verify-cmd", "test ! -e BROKEN.txt", "--log-dir", join(fx.root, "live-logs"), ...extra], { PILL_HUB_BIN: hub.bin });
+  const first = live();
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout.trim()).status, "seeded");
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).last_green, fx.originMain());
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const second = live();
+  assert.equal(second.status, 0, second.stderr);
+  const s = JSON.parse(second.stdout.trim());
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.equal(s.incident, 31337);
+  const posted = hub.calls().find((c) => c[1] === "post");
+  assert.equal(posted[2], "ops/deploys");
+  assert.ok(posted.includes(`culprit=${bad.sha}`));
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).incident, "31337");
+  assert.ok(!existsSync(`${state}.lock`));
+  assert.ok(!sh(fx.runner, "worktree", "list").includes("wt-"), "the throwaway worktree is removed");
+});
+
+// ---------------------------------------------------------------------------
+// Step 4 fix round: one judgement per step, failed posts, seeds, fencing, env
+
+/**
+ * Two steps, each red while its own marker is in the tree: `a` (BROKEN_A*) and
+ * `b` (BROKEN_B*); `alwaysRed` steps are red everywhere. The full suite runs
+ * both and reports every failure (P2-3); `onlyStep` runs one.
+ */
+function stepVerifier(fx, { steps = ["a", "b"], alwaysRed = [], onCall = null } = {}) {
+  const git = makeGit(fx.runner);
+  const calls = [];
+  const verify = ({ tip, onlyStep = null, onlySteps = null }) => {
+    calls.push({ tip, onlyStep, onlySteps });
+    if (onCall) onCall({ tip, onlyStep, onlySteps, n: calls.length });
+    const names = git(["ls-tree", "--name-only", tip]).split("\n");
+    const run = onlyStep ? steps.filter((s) => s === onlyStep) : onlySteps ? steps.filter((s) => onlySteps.includes(s)) : steps;
+    const failures = run
+      .filter((s) => alwaysRed.includes(s) || names.some((n) => n.startsWith(`BROKEN_${s.toUpperCase()}`)))
+      .map((s) => ({ step: s, tail: `${s} red at ${tip.slice(0, 7)}`, infra: false, logFile: null }));
+    const out = { ok: failures.length === 0, steps: run.map((name) => ({ name })), failures, skipped: [] };
+    return failures.length ? { ...out, failed: failures[0].step, tail: failures[0].tail } : out;
+  };
+  verify.calls = calls;
+  return verify;
+}
+
+const incidentsOf = (board) => board.posts("ops/deploys", "incident");
+
+test("P2-1/P2-3 two red steps: each bisected and filed on its own; one fixed resolves only its incident; all green resolves the rest, none orphaned", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  const badA = fx.merge("feat/bad-a", { "BROKEN_A.txt": "x\n" });
+  const badB = fx.merge("feat/bad-b", { "BROKEN_B.txt": "x\n" });
+  const v = stepVerifier(fx);
+  const s = tick(v);
+  assert.equal(s.status, "red");
+  assert.deepEqual(s.results.map((r) => [r.step, r.outcome, r.culprit]), [["a", "red", badA.sha], ["b", "red", badB.sha]], "step a's failure hides nothing: b is judged too");
+  const [incA, incB] = incidentsOf(board);
+  assert.deepEqual([incA.labels.step, incA.labels.culprit, incB.labels.step, incB.labels.culprit], ["a", badA.sha, "b", badB.sha]);
+  let st = board.labels(board.state);
+  assert.equal(st["inc.a"], `${incA.seq}|regression|${badA.sha}|`);
+  assert.equal(st["inc.b"], `${incB.seq}|regression|${badB.sha}|`);
+  assert.deepEqual([st.incident, st.red_step, st.culprit], [String(incA.seq), "a", badA.sha], "legacy keys mirror the first open incident");
+  assert.equal(st.red_head, fx.originMain());
+
+  // b is fixed while a stays red: b's incident resolves now; a says still red once and is not bisected again.
+  fx.merge("fix/b", { "BROKEN_B.txt": null });
+  v.calls.length = 0;
+  const s2 = tick(v);
+  assert.equal(s2.status, "still-red");
+  assert.equal(v.calls.length, 1, "the full suite only: no base check, no bisect");
+  assert.equal(incB.labels.status, "resolved");
+  assert.equal(incA.labels.status, "open");
+  assert.match(incA.replies.at(-1), /still red.*culprit .*not reverted yet/);
+  assert.equal(incidentsOf(board).length, 2, "no duplicate P0 for a's culprit");
+  st = board.labels(board.state);
+  assert.equal(st["inc.b"], undefined);
+  assert.equal(st["inc.a"], `${incA.seq}|regression|${badA.sha}|`);
+  assert.equal(st.last_green, s.last_green, "last_green never moves while a step is red");
+
+  fx.merge("fix/a", { "BROKEN_A.txt": null });
+  const s3 = tick(v);
+  assert.equal(s3.status, "recovered");
+  assert.deepEqual(incidentsOf(board).map((i) => i.labels.status), ["resolved", "resolved"]);
+  st = board.labels(board.state);
+  assert.equal(st.last_green, fx.originMain());
+  for (const k of ["incident", "red_step", "culprit", "revert", "red_head", "inc.a", "inc.b"]) assert.equal(st[k], undefined, k);
+});
+
+test("P2-3 a base-red step with its incident open never hides a new regression on another step", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  fx.merge("feat/x", { "x.txt": "x\n" });
+  const flakyBox = stepVerifier(fx, { alwaysRed: ["a"] });
+  assert.equal(tick(flakyBox).status, "base-red");
+  const [baseInc] = incidentsOf(board);
+  let st = board.labels(board.state);
+  assert.equal(st["inc.a"], `${baseInc.seq}|base-red||`);
+  assert.equal(st.culprit, undefined, "a culprit-less incident clears culprit");
+  const badB = fx.merge("feat/bad-b", { "BROKEN_B.txt": "x\n" });
+  const s = tick(flakyBox);
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, badB.sha);
+  assert.match(baseInc.replies.at(-1), /still red.*red on the last green too/);
+  assert.doesNotMatch(baseInc.replies.at(-1), /reverted/, "no revert talk on an incident that never reverts");
+  st = board.labels(board.state);
+  assert.ok(st["inc.a"] && st["inc.b"]);
+  assert.deepEqual([st.red_step, st.culprit], ["a", undefined], "legacy mirrors the first (culprit-less) incident");
+});
+
+test("P2-2 a refused incident post: nothing recorded for that step, exit-1 flag set, the next tick at the same head files it again", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  const bad = fx.merge("feat/bad-a", { "BROKEN_A.txt": "x\n" });
+  const post = board.post.bind(board);
+  board.post = () => ({ ok: false, error: "hub unreachable" });
+  const s = tick(stepVerifier(fx));
+  assert.equal(s.boardWriteFailed, true);
+  assert.match(s.notes.join("\n"), /incident post failed: hub unreachable/);
+  let st = board.labels(board.state);
+  assert.equal(st.red_head, undefined, "a head is never marked handled while its incident is unfiled");
+  assert.equal(st["inc.a"], undefined);
+  board.post = post;
+  const again = tick(stepVerifier(fx));
+  assert.equal(again.status, "red");
+  assert.equal(again.boardWriteFailed, false);
+  assert.equal(again.culprit, bad.sha);
+  st = board.labels(board.state);
+  assert.equal(st.red_head, fx.originMain());
+  assert.equal(incidentsOf(board).length, 1);
+});
+
+test("P2-2 --last-green: kept on a red tick, and a no-baseline incident is bisected and superseded at the same head", (t) => {
+  const { fx, board, tick } = setup(t);
+  fx.merge("feat/ok", { "ok.txt": "1\n" });
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad-a", { "BROKEN_A.txt": "x\n" });
+  const v = stepVerifier(fx);
+  assert.equal(tick(v).status, "no-baseline-red");
+  const [nb] = incidentsOf(board);
+  assert.equal(nb.labels.culprit, "unknown");
+  assert.equal(board.labels(board.state)["inc.a"], `${nb.seq}|no-baseline|unknown|`);
+  assert.equal(board.labels(board.state).culprit, undefined);
+  assert.equal(board.labels(board.state).red_head, fx.originMain());
+  // Same head, now with a seed: the "checked already" short-circuit gives way.
+  const s = tick(v, { lastGreen: green });
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  const st = board.labels(board.state);
+  assert.equal(st.last_green, green, "the seed is kept although the tick is red");
+  const [, reg] = incidentsOf(board);
+  assert.equal(nb.labels.status, "superseded");
+  assert.equal(nb.labels.superseded_by, String(reg.seq));
+  assert.match(nb.replies.at(-1), new RegExp(`superseded.* by #${reg.seq}`));
+  assert.equal(st["inc.a"], `${reg.seq}|regression|${bad.sha}|`);
+  // The seed lives in the state now: the next tick needs no flag.
+  fx.merge("fix/a", { "BROKEN_A.txt": null });
+  assert.equal(tick(v).status, "recovered");
+  assert.equal(reg.labels.status, "resolved");
+});
+
+test("infra on one step: neither red nor green; the other step is still judged; red_head waits", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  const bad = fx.merge("feat/bad-b", { "BROKEN_B.txt": "x\n" });
+  const inner = stepVerifier(fx);
+  const v = (args) => {
+    const r = inner(args);
+    if (args.onlySteps?.includes("a") || (!args.onlyStep && !args.onlySteps && args.tip === fx.originMain())) {
+      const failures = [{ step: "a", tail: "killed", infra: true, code: 137 }, ...r.failures.filter((f) => f.step !== "a")];
+      return { ...r, ok: false, failures, failed: "a", infra: true };
+    }
+    return r;
+  };
+  const s = tick(v);
+  assert.deepEqual(s.results.map((r) => [r.step, r.outcome]), [["a", "infra-error"], ["b", "red"]]);
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  const st = board.labels(board.state);
+  assert.equal(st.red_head, undefined, "a step not judged this tick: the head is looked at again");
+  assert.ok(st["inc.b"]);
+  assert.equal(st.last_green, s.last_green);
+});
+
+test("P2-3 makeSuiteVerifier: the full suite runs past a red step, skips what needs it, reports every failure; onlyStep stops at the first; beats around each step", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.runner);
+  const logDir = mkdtempSync(join(fx.root, "vlogs-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const steps = [
+    { name: "build", cwd: ".", cmd: "false" },
+    { name: "uses-build", cwd: ".", cmd: "true", needs: ["build"] },
+    { name: "after-build", cwd: ".", cmd: "true", needs: ["uses-build"] },
+    { name: "lint", cwd: ".", cmd: "exit 3" },
+    { name: "unit", cwd: ".", cmd: "true" },
+  ];
+  const ran = [];
+  const beats = [];
+  const runStep = (step) => {
+    ran.push(step.name);
+    beats.push(`run ${step.name}`);
+    return run("sh", ["-c", step.cmd]);
+  };
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, steps, suite: [], stepTimeoutMs: 60_000 }, fsOf: () => ({ exists: () => false }), runStep });
+  const beat = () => beats.push("beat");
+  const r = verify({ tip: fx.originMain(), beat });
+  assert.equal(r.ok, false);
+  assert.deepEqual(ran, ["build", "lint", "unit"], "a red step stops nothing; what needs it (at any depth) is skipped");
+  assert.deepEqual(r.failures.map((f) => [f.step, f.code]), [["build", 1], ["lint", 3]]);
+  assert.deepEqual(r.skipped, ["uses-build", "after-build"]);
+  assert.equal(r.failed, "build");
+  assert.deepEqual(beats.filter((b, i) => b.startsWith("run") && (beats[i - 1] !== "beat" || beats[i + 1] !== "beat")), [], "a heartbeat right before and right after every step");
+  ran.length = 0;
+  const one = verify({ tip: fx.originMain(), onlyStep: "after-build" });
+  assert.deepEqual(ran, ["build"], "onlyStep: its needs first, stopped at the first red one");
+  assert.deepEqual(one.failures.map((f) => f.step), ["build"]);
+  ran.length = 0;
+  const retry = verify({ tip: fx.originMain(), onlySteps: ["uses-build", "unit"] });
+  assert.deepEqual(ran, ["build", "unit"], "onlySteps: the steps and their needs, as the whole suite: nothing stops it");
+  assert.deepEqual(retry.skipped, ["uses-build"], "a step whose need is red is skipped, never counted as passed");
+  assert.deepEqual(retry.failures.map((f) => f.step), ["build"]);
+  assert.match(retry.logFile, /-retry\.log$/);
+  ran.length = 0;
+  const none = verify({ tip: fx.originMain(), onlyStep: "not planned here" });
+  assert.equal(none.ok, true, "a step not planned at this commit has nothing to run");
+  assert.deepEqual(ran, []);
+});
+
+test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs before it", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.runner);
+  const logDir = mkdtempSync(join(fx.root, "vlogs-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  });
+  Object.assign(process.env, { CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_THREAD_TOKEN: "tok_SECRET", PILL_HUB_RELEASE_CHECK_MS: "60000", LANG: "en_US.UTF-8" });
+  const env = suiteEnv(process.env, { tip: "abc", lastGreen: "def" });
+  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_TEST_DEBUG: "line-tables-only", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
+  assert.equal(env.PILL_THREAD_TOKEN, undefined);
+  delete process.env.CHROME;
+  delete process.env.PILL_CHROME_BIN;
+  assert.equal(suiteEnv(process.env).CHROME, undefined, "unset: the app step finds Chrome itself");
+  process.env.CHROME = "/opt/chrome/chrome";
+
+  const order = [];
+  const runStep = (step, { env: e }) => {
+    order.push([step.name, e.CHROME, e.PILL_HUB_RELEASE_CHECK_MS]);
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const paths = ["pill/client/app/package.json", "pill/e2e/scripts/offbox-verify.sh"];
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, suite: ["app"], stepTimeoutMs: 60_000 }, fsOf: () => ({ exists: (p) => paths.includes(p) }), runStep });
+  assert.equal(verify({ tip: fx.originMain() }).ok, true);
+  assert.deepEqual(order, [["e2e: build", "/opt/chrome/chrome", "0"], ["client/app: npm test (Chrome)", "/opt/chrome/chrome", "0"]]);
+  order.length = 0;
+  verify({ tip: fx.originMain(), onlyStep: "client/app: npm test (Chrome)" });
+  assert.deepEqual(order.map((o) => o[0]), ["e2e: build", "client/app: npm test (Chrome)"], "a bisect probe builds the release hub first");
+});
+
+test("P2-5 FileState fenced: a stolen lock refuses heartbeat and write; a watcher whose lock was stolen posts nothing", (t) => {
+  const fx = fixture(t);
+  const file = join(fx.root, "state.json");
+  let now = 1_000;
+  const a = new FileState(file, "thr_A", { breakStaleMs: 60_000, now: () => now });
+  assert.equal(a.acquire("run_A").ok, true);
+  assert.equal(a.write({ last_green: "abc" }).ok, true);
+  now += 120_000;
+  const b = new FileState(file, "thr_B", { breakStaleMs: 60_000, now: () => now });
+  assert.equal(b.acquire("run_B").ok, true, "a's lock looked stale and was broken");
+  assert.deepEqual(a.heartbeat(), { ok: false, error: "lock lost" });
+  assert.deepEqual(a.write({ last_green: "zzz" }), { ok: false, error: "lock lost" });
+  assert.equal(b.read().last_green, "abc");
+  a.release();
+  assert.equal(JSON.parse(readFileSync(`${file}.lock`, "utf8")).holder, "thr_B", "a never removes b's lock");
+  rmSync(`${file}.lock`, { force: true });
+  assert.deepEqual(b.heartbeat(), { ok: false, error: "lock lost" }, "a missing lock file is a lost lock");
+
+  // End to end: the lock is stolen while the full suite runs; nothing reaches the board.
+  const board = new MockBoard();
+  const git = makeGit(fx.runner);
+  const st = new FileState(join(fx.root, "s2.json"), "thr_W");
+  fx.merge("feat/bad-a", { "BROKEN_A.txt": "x\n" });
+  const thief = stepVerifier(fx, { onCall: ({ n }) => n === 1 && writeFileSync(join(fx.root, "s2.json.lock"), JSON.stringify({ holder: "thr_T", run: "run_T", claimed_at: Date.now() })) });
+  assert.throws(() => runTick(opts(fx, { lastGreen: sh(fx.runner, "rev-parse", "HEAD") }), { git, board, state: st, verify: thief }), /state lock lost/);
+  assert.equal(board.writes.filter((w) => w.post || w.reply).length, 0);
+  assert.equal(JSON.parse(readFileSync(join(fx.root, "s2.json.lock"), "utf8")).holder, "thr_T");
+});
+
+test("BoardState incidents: inc.<slug> labels within the hub's limits; a write replaces the set; slugs", () => {
+  const board = new MockBoard();
+  const st = new BoardState(board, board.state, "thr_W");
+  st.acquire("run_1");
+  const sha = "a".repeat(40);
+  assert.equal(st.write({ incidents: { "rust-pill-workspace-nextest": { seq: 16500, kind: "regression", culprit: sha, revert: "b".repeat(40) }, "e2e-build": { seq: 16501, kind: "base-red" } } }).ok, true);
+  const labels = board.labels(board.state);
+  assert.equal(labels["inc.rust-pill-workspace-nextest"], `16500|regression|${sha}|${"b".repeat(40)}`);
+  assert.equal(labels["inc.e2e-build"], "16501|base-red||");
+  for (const [k, v] of Object.entries(labels)) {
+    assert.match(k, /^[a-z][a-z0-9_.-]{0,63}$/, k);
+    assert.ok(Buffer.byteLength(v) <= 256, k);
+  }
+  assert.ok(Object.keys(labels).length <= 32);
+  assert.deepEqual(st.read().incidents["e2e-build"], { seq: 16501, kind: "base-red", culprit: null, revert: null });
+  assert.equal(st.write({ incidents: { "e2e-build": { seq: 16501, kind: "base-red" } } }).ok, true);
+  assert.equal(board.labels(board.state)["inc.rust-pill-workspace-nextest"], undefined, "an incident left out is unset");
+  assert.equal(slugOf("rust: pill workspace nextest"), "rust-pill-workspace-nextest");
+  assert.equal(slugOf("client/app: npm test (Chrome)"), "client-app-npm-test-chrome");
+  assert.match(slugOf("1st step"), /^s-1st-step-[0-9a-f]{6}$/, "sanitized: a hash keeps it apart");
+  assert.ok(`inc.${slugOf("x".repeat(200))}`.length <= 64);
+  assert.equal(decodeIncident("nope|x"), null);
+  assert.deepEqual(legacyOf({}), { incident: null, red_step: null, culprit: null, revert: null });
+  assert.deepEqual(legacyOf({ b: { seq: 2, kind: "flaky", culprit: sha, revert: "r" }, a: { seq: 1, kind: "no-baseline", culprit: "unknown" } }, ["a", "b"]), { incident: 1, red_step: "a", culprit: null, revert: null });
+  assert.deepEqual(legacyOf({ a: { seq: 3, kind: "candidates", culprit: sha, revert: null } }, ["a"]), { incident: 3, red_step: "a", culprit: null, revert: null }, "an unpinned culprit is never mirrored");
+  assert.deepEqual(decodeIncident(`3|candidates|${sha}|`), { seq: 3, kind: "candidates", culprit: sha, revert: null });
+});
+
+test("Minors: --interval / --step-timeout must be positive; USAGE warns about --reclaim-own with --once; bisect copy counts probes and the confirm run", (t) => {
+  assert.throws(() => parseArgs(["--holder", "h", "--state-seq", "1", "--interval", "0"], {}), /--interval is at least 1 second/);
+  assert.throws(() => parseArgs(["--holder", "h", "--state-seq", "1", "--interval", "-5"], {}), /--interval is at least 1 second/);
+  assert.throws(() => parseArgs(["--holder", "h", "--state-seq", "1", "--step-timeout", "0"], {}), /--step-timeout is at least 1 second/);
+  const help = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
+  assert.match(help.stdout, /Never pass --reclaim-own to scheduled or overlapping --once ticks/);
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  fx.merge("feat/x", { "x.txt": "x\n" });
+  fx.merge("feat/bad-a", { "BROKEN_A.txt": "x\n" });
+  const s = tick(stepVerifier(fx));
+  assert.match(incidentsOf(board)[0].body, new RegExp(`${s.bisect.tested.length} bisect probes? \\+ 1 confirm run`));
+});
+
+test("CLI: a live --once run whose incident post comes back with no seq exits 1 and does not mark the head handled", (t) => {
+  const fx = fixture(t);
+  const hub = fakeHub(t);
+  const state = join(fx.root, "watch-state.json");
+  const live = () => spawnSync(process.execPath, [SCRIPT, "--once", "--json", "--holder", "thr_LIVE", "--state-file", state, "--verify-cmd", "test ! -e BROKEN.txt", "--log-dir", join(fx.root, "logs")], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_HUB_BIN: hub.bin } });
+  assert.equal(live().status, 0);
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  hub.noSeq();
+  const r = live();
+  assert.equal(r.status, 1, r.stderr);
+  const s = JSON.parse(r.stdout.trim());
+  assert.equal(s.boardWriteFailed, true);
+  assert.match(s.notes.join("\n"), /board\.post returned no seq/);
+  const disk = JSON.parse(readFileSync(state, "utf8"));
+  assert.equal(disk.red_head, null);
+  assert.deepEqual(disk.incidents, {});
+  hub.noSeq(false);
+  const ok = live();
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout.trim()).incident, 31337);
+  assert.equal(JSON.parse(readFileSync(state, "utf8")).incidents["verify-cmd"].seq, 31337);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2.4 follow-up: R1 (per-step infra retry), Review 2 notes 1-6, Minors #2 and #7
+
+/**
+ * Steps with `needs`, as makeSuiteVerifier runs them: step `x` is red while a
+ * top-level file BROKEN_<X>* is in the tree. The whole suite and `onlySteps`
+ * run every step, skipping one whose need did not pass; `onlyStep` runs it
+ * with its needs and stops at the first red. `kill({ tip, step, onlyStep,
+ * onlySteps, n })` true kills a step (infra) on that run.
+ */
+function depVerifier(fx, { steps = [{ name: "build" }, { name: "app", needs: ["build"] }, { name: "e2e", needs: ["build"] }], kill = () => false, onCall = null } = {}) {
+  const git = makeGit(fx.runner);
+  const calls = [];
+  const verify = ({ tip, onlyStep = null, onlySteps = null }) => {
+    const n = calls.push({ tip, onlyStep, onlySteps });
+    if (onCall) onCall({ tip, onlyStep, onlySteps, n });
+    const names = git(["ls-tree", "--name-only", tip]).split("\n");
+    const plan = onlyStep ? stepsFor(steps, onlyStep) : onlySteps ? stepsFor(steps, onlySteps) : steps;
+    const failures = [];
+    const skipped = [];
+    const notPassed = new Set();
+    for (const step of plan) {
+      if ((step.needs || []).some((d) => notPassed.has(d))) {
+        skipped.push(step.name);
+        notPassed.add(step.name);
+        continue;
+      }
+      if (kill({ tip, step: step.name, onlyStep, onlySteps, n })) failures.push({ step: step.name, tail: "killed", infra: true, code: 137, signal: "SIGKILL" });
+      else if (names.some((f) => f.startsWith(`BROKEN_${step.name.toUpperCase()}`))) failures.push({ step: step.name, tail: `${step.name} red at ${tip.slice(0, 7)}`, infra: false, code: 1 });
+      else continue;
+      notPassed.add(step.name);
+      if (onlyStep) break;
+    }
+    const out = { ok: failures.length === 0, steps: plan, failures, skipped };
+    return failures.length ? { ...out, failed: failures[0].step, tail: failures[0].tail, infra: failures[0].infra } : out;
+  };
+  verify.calls = calls;
+  return verify;
+}
+
+test("R1(a) a killed step that passes on its retry: the steps skipped behind it run again with it and are judged; never still-red with nothing red", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  fx.merge("feat/x", { "x.txt": "x\n" });
+  const head = fx.originMain();
+  // e2e: build is killed on the full suite only: app and e2e are skipped behind it.
+  const v = depVerifier(fx, { kill: ({ step, onlyStep, onlySteps }) => step === "build" && !onlyStep && !onlySteps });
+  const s = tick(v);
+  assert.deepEqual(v.calls[1].onlySteps, ["build", "app", "e2e"], "one retry run: the killed step and what was skipped behind it");
+  assert.equal(v.calls.length, 2);
+  assert.equal(s.status, "green", "everything passed in the end");
+  assert.equal(board.labels(board.state).last_green, head);
+  assert.equal(board.labels(board.state).red_head, undefined);
+
+  // Killed on the full suite, and app is red on the retry: app is judged (bisected and filed), not left skipped.
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  const v2 = depVerifier(fx, { kill: ({ tip, step, onlyStep, onlySteps }) => tip === bad.sha && step === "build" && !onlyStep && !onlySteps });
+  const s2 = tick(v2);
+  assert.equal(s2.status, "red");
+  assert.equal(s2.culprit, bad.sha);
+  assert.deepEqual(s2.results.map((r) => [r.step, r.outcome]), [["app", "red"]]);
+  assert.equal(board.labels(board.state).red_head, bad.sha, "every step judged: the head is on record");
+
+  // Killed twice: build is infra, app and e2e never ran. Nothing red: infra-error, never still-red, no red_head.
+  fx.merge("fix/app", { "BROKEN_APP.txt": null });
+  const v3 = depVerifier(fx, { kill: ({ step }) => step === "build" });
+  const s3 = tick(v3);
+  assert.equal(s3.status, "infra-error");
+  assert.deepEqual(s3.results.map((r) => [r.step, r.outcome]), [["build", "infra-error"], ["app", "skipped"], ["e2e", "skipped"]]);
+  const st = board.labels(board.state);
+  assert.equal(st.red_head, undefined, "skipped behind a killed step: not judged, the head is looked at again");
+  assert.equal(st.last_checked, fx.originMain());
+  assert.ok(st["inc.app"], "app's incident stays open: app was not seen passing");
+});
+
+test("R1(a) recorded only when every skipped step sits behind a really red step", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const bad = fx.merge("feat/bad-build", { "BROKEN_BUILD.txt": "x\n" });
+  const s = tick(depVerifier(fx));
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.deepEqual(s.results.map((r) => [r.step, r.outcome]), [["app", "skipped"], ["e2e", "skipped"], ["build", "red"]]);
+  assert.equal(board.labels(board.state).red_head, bad.sha, "app and e2e are behind a red build: judged enough");
+});
+
+test("R1(b) a killed step whose retry fails in one of its needs stays unknown: its incident stays open, the need is not blamed, red_head waits", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  tick(depVerifier(fx));
+  const incApp = incidentsOf(board).find((i) => i.labels.step === "app");
+  assert.equal(incApp.labels.culprit, bad.sha);
+  fx.merge("fix/app", { "BROKEN_APP.txt": null });
+  // app is killed on the full suite; on its retry build (which passed on the full suite) fails, so app is skipped.
+  const inner = depVerifier(fx, { kill: ({ step, onlyStep, onlySteps }) => step === "app" && !onlyStep && !onlySteps });
+  const flip = (args) => {
+    const r = inner(args);
+    if (!args.onlySteps) return r;
+    return { ok: false, steps: r.steps, failures: [{ step: "build", tail: "build red on the retry", infra: false, code: 1 }], skipped: ["app"], failed: "build", tail: "build red on the retry" };
+  };
+  const s = tick(flip);
+  assert.equal(incApp.labels.status, "open", "app was never seen passing: its incident is not resolved");
+  assert.deepEqual(s.results.map((r) => [r.step, r.outcome]).sort(), [["app", "skipped"], ["build", "infra-error"]].sort());
+  assert.equal(s.status, "infra-error", "nothing red: never still-red");
+  assert.equal(incidentsOf(board).length, 1, "build is not bisected or filed on a single flipped run");
+  assert.match(s.notes.join("\n"), /`build` passed on the full suite and failed when run again/);
+  const st = board.labels(board.state);
+  assert.equal(st.red_head, undefined);
+  assert.ok(st["inc.app"]);
+  // Next tick, all green: app's incident resolves then.
+  assert.equal(tick(depVerifier(fx)).status, "recovered");
+  assert.equal(incApp.labels.status, "resolved");
+});
+
+test("Note 2: a bisect probe where a step it needs fails is skipped, not red: the right culprit, not the build break before it", (t) => {
+  const { fx, tick } = setup(t);
+  tick(depVerifier(fx));
+  fx.merge("feat/n0", { "n0.txt": "x\n" });
+  fx.merge("feat/n1", { "n1.txt": "x\n" });
+  const buildBreak = fx.merge("feat/build-break", { "BROKEN_BUILD.txt": "x\n" });
+  fx.merge("fix/build", { "BROKEN_BUILD.txt": null });
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  fx.merge("feat/n5", { "n5.txt": "x\n" });
+  const s = tick(depVerifier(fx));
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha, `not the build break ${buildBreak.sha.slice(0, 7)}`);
+  assert.deepEqual(s.bisect.skipped, [buildBreak.sha]);
+  assert.ok(s.bisect.tested.some((p) => p.sha === buildBreak.sha && p.red === null));
+});
+
+test("Note 2: a culprit not pinned to one commit (all before it skipped) names its candidates and is never reverted", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const before = fx.originMain();
+  const buildBreak = fx.merge("feat/build-break", { "BROKEN_BUILD.txt": "x\n" });
+  const bad = fx.merge("feat/bad-app-and-fix", { "BROKEN_BUILD.txt": null, "BROKEN_APP.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged" });
+  fx.merge("feat/n", { "n.txt": "x\n" });
+  const s = tick(depVerifier(fx), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.deepEqual(s.bisect.candidates, [buildBreak.sha, bad.sha]);
+  const [inc] = incidentsOf(board);
+  assert.equal(inc.labels.candidates, [buildBreak.sha, bad.sha].map((c) => c.slice(0, 10)).join(","));
+  assert.match(inc.body, /one of 2 commits/);
+  assert.match(inc.body, /Nothing reverted/);
+  assert.notEqual(sh(fx.origin, "rev-parse", "main^"), before, "sanity");
+  assert.ok(fx.has("main", "BROKEN_APP.txt"), "nothing reverted on main");
+  assert.equal(board.msgs.get(bad.seq).replies.length, 0, "no merge blamed for sure: no reply on its root");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+  // Minor 2: an unpinned culprit is its own kind: no `culprit` mirrored onto the state, no "not reverted yet" later.
+  const st = board.labels(board.state);
+  assert.equal(st["inc.app"], `${inc.seq}|candidates|${bad.sha}|`);
+  assert.equal(st.incident, String(inc.seq));
+  assert.equal(st.culprit, undefined, "the culprit is not known: nothing mirrored");
+  assert.equal(st.revert, undefined);
+  fx.merge("feat/m", { "m.txt": "x\n" });
+  const s2 = tick(depVerifier(fx), { revert: "main" });
+  assert.equal(s2.status, "still-red");
+  assert.equal(s2.culprit, undefined, "a still-red unpinned incident names no culprit");
+  assert.match(inc.replies.at(-1), /still red.*culprit not pinned to one commit \(first seen red on `[0-9a-f]{10}`\): nothing reverted/);
+  assert.doesNotMatch(inc.replies.at(-1), /not reverted yet/);
+  assert.equal(board.labels(board.state).culprit, undefined);
+});
+
+/** A check of `app` on `target` where its need `build` fails, the first `times` confirm-style runs (onlyStep there). */
+function needFails(inner, target, times) {
+  let n = 0;
+  const verify = (args) => {
+    const r = inner(args);
+    if (!(args.onlyStep === "app" && args.tip === target) || n >= times) return r;
+    n++;
+    return { ok: false, steps: r.steps, failures: [{ step: "build", tail: "build red on the confirm run", infra: false, code: 1 }], skipped: ["app"], failed: "build", tail: "build red on the confirm run" };
+  };
+  verify.calls = inner.calls;
+  return verify;
+}
+
+test("Minor 1: a confirm run where a step it needs fails settles nothing: run once more; red then is a regression (reverted)", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged" });
+  const inner = depVerifier(fx);
+  const s = tick(needFails(inner, bad.sha, 1), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bad.sha);
+  assert.equal(s.bisect.candidates, undefined);
+  assert.equal(inner.calls.filter((c) => c.tip === bad.sha && c.onlyStep === "app").length >= 2, true, "confirmed on a second confirm run");
+  const [inc] = incidentsOf(board);
+  assert.match(inc.body, /\+ 2 confirm runs/);
+  assert.equal(s.revert.pushed, "main", "red twice on the step itself: reverted");
+  assert.equal(board.labels(board.state)["inc.app"].split("|")[1], "regression");
+});
+
+test("Minor 1: a confirm run that passes once more after a need failed is a flake: P1, nothing reverted", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged" });
+  const inner = depVerifier(fx);
+  let confirms = 0;
+  const v = (args) => {
+    if (!(args.onlyStep === "app" && args.tip === bad.sha)) return inner(args);
+    confirms++;
+    if (confirms === 1) return { ok: false, steps: [], failures: [{ step: "build", tail: "build red", infra: false, code: 1 }], skipped: ["app"], failed: "build", tail: "build red" };
+    return { ok: true, steps: [], failures: [], skipped: [] };
+  };
+  const s = tick(v, { revert: "main" });
+  assert.equal(confirms, 2);
+  assert.equal(s.status, "flaky");
+  assert.ok(fx.has("main", "BROKEN_APP.txt"), "flaky: nothing reverted");
+  const [inc] = incidentsOf(board);
+  assert.equal(inc.labels.severity, "p1");
+  assert.equal(inc.labels.flaky, "true");
+  assert.match(inc.body, /\+ 2 confirm runs/);
+});
+
+test("Minor 1: a need failing on both confirm runs files the culprit unpinned (kind candidates), P0, never reverted", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(depVerifier(fx));
+  const bad = fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged" });
+  const s = tick(needFails(depVerifier(fx), bad.sha, 2), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.deepEqual(s.bisect.candidates, [bad.sha]);
+  assert.equal(s.bisect.unconfirmed, true);
+  assert.equal(s.revert, null, "never reverted");
+  assert.ok(fx.has("main", "BROKEN_APP.txt"), "nothing reverted on main");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+  const [inc] = incidentsOf(board);
+  assert.equal(inc.labels.severity, "p0");
+  assert.equal(inc.labels.unconfirmed, "true");
+  assert.equal(inc.labels.candidates, bad.sha.slice(0, 10));
+  assert.match(inc.body, /not confirmed there \(a step it needs failed on 2 confirm runs\)/);
+  assert.match(inc.body, /`build`, which `app` needs, failed there/);
+  assert.match(inc.body, /Nothing reverted/);
+  assert.equal(board.msgs.get(bad.seq).replies.length, 0, "no merge blamed for sure");
+  const st = board.labels(board.state);
+  assert.equal(st["inc.app"], `${inc.seq}|candidates|${bad.sha}|`);
+  assert.equal(st.culprit, undefined);
+  assert.equal(st.red_head, bad.sha, "every step judged: on record");
+});
+
+test("Note 1: one culprit breaking two steps: the second probes the known culprit and its parent, no second bisect; its incident names the step the revert was checked on", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(stepVerifier(fx));
+  for (let i = 0; i < 6; i++) fx.merge(`feat/ok-${i}`, { [`ok-${i}.txt`]: "x\n" });
+  const bad = fx.merge("feat/bad-both", { "BROKEN_A.txt": "x\n", "BROKEN_B.txt": "x\n" });
+  board.addRoot(bad.seq, { status: "merged" });
+  fx.merge("feat/after", { "after.txt": "x\n" });
+  const v = stepVerifier(fx);
+  const s = tick(v, { revert: "main" });
+  assert.deepEqual(s.results.map((r) => [r.step, r.outcome, r.culprit]), [["a", "red", bad.sha], ["b", "red", bad.sha]]);
+  const b = s.results[1];
+  assert.equal(b.bisect.known, true);
+  assert.equal(b.bisect.tested.length, 2, "the culprit and its parent");
+  // b: last green check, culprit, its parent, confirm. No revert check on b (one revert per culprit).
+  assert.equal(v.calls.filter((c) => c.onlyStep === "b").length, 4);
+  const [incA, incB] = incidentsOf(board);
+  assert.match(incA.replies.at(-1), /Reverted on main in .*\(`a` green on it/);
+  assert.match(incB.replies.at(-1), /\(`a` green on it.*It was checked on `a` \(#\d+\), the step this culprit broke first; `b` was not run on it/);
+  assert.match(incB.body, new RegExp(`The same culprit broke another step this tick: #${incA.seq}`));
+  assert.match(incB.body, /a culprit already found this tick, and its parent/);
+  assert.equal(board.msgs.get(bad.seq).replies.length, 1, "one reply on the merge's root");
+});
+
+test("Note 3: --revert main with main moving on every push: 3 pushes, the revert made again twice, never a third time it could not push", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(mockVerifier(fx));
+  fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const revertChecks = [];
+  let n = 0;
+  const v = mockVerifier(fx, {
+    onCall: ({ tip }) => {
+      if (spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status === 0) return;
+      revertChecks.push(tip);
+      fx.land({ [`lane-${++n}.txt`]: "o\n" });
+    },
+  });
+  const pushes = [];
+  const s = runTick(opts(fx, { revert: "main" }), {
+    git: (() => {
+      const g = makeGit(fx.runner);
+      const wrapped = (args, o) => g(args, o);
+      wrapped.repo = g.repo;
+      wrapped.try = (args, o) => {
+        if (args[0] === "push") pushes.push(args.at(-1));
+        return g.try(args, o);
+      };
+      return wrapped;
+    })(),
+    board,
+    state: new BoardState(board, board.state, "thr_WATCH"),
+    verify: v,
+    log: () => {},
+    sleep: () => {},
+  });
+  assert.equal(s.revert.pushed, undefined);
+  assert.match(s.revert.reason, /main kept moving \(3 pushes refused\)/);
+  assert.equal(pushes.length, 3);
+  assert.equal(revertChecks.length, 3, "the first revert and two re-made ones: no fourth made after the last refused push");
+  assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
+});
+
+test("Note 4: main-push release is tried again on a refusal while it is ours; not ours any more is nothing to let go", () => {
+  const board = new MockBoard();
+  const seq = LOCKS["main-push"];
+  board.label(seq, { set: { lock: "claimed", holder: "thr_W", run: "run_1", claimed_at: "1" } });
+  const label = board.label.bind(board);
+  let refuse = 2;
+  board.label = (s, change) => (s === seq && change.set?.lock === "free" && refuse-- > 0 ? { ok: false, error: "hub busy" } : label(s, change));
+  const slept = [];
+  const r = releaseMainPush(board, seq, "thr_W", "abc", "run_1", { sleep: (ms) => slept.push(ms) });
+  assert.deepEqual([r.ok, r.tries], [true, 3]);
+  assert.deepEqual(slept, [1000, 2000]);
+  assert.equal(board.labels(seq).lock, "free");
+  assert.equal(board.labels(seq).head, "abc");
+  // Always refused: a note, and the lock is said to stay claimed.
+  board.label = label;
+  board.label(seq, { set: { lock: "claimed", holder: "thr_W", run: "run_2" } });
+  board.label = (s, change) => (s === seq && change.set?.lock === "free" ? { ok: false, error: "hub down" } : label(s, change));
+  const summary = { notes: [] };
+  const bad = releaseMainPush(board, seq, "thr_W", null, "run_2", { summary });
+  assert.equal(bad.ok, false);
+  assert.match(summary.notes[0], /release refused 3 times \(hub down\)/);
+  // Broken as stale by someone else meanwhile: not ours, no retry.
+  board.label = label;
+  board.label(seq, { set: { lock: "claimed", holder: "thr_TRAIN", run: "run_9" } });
+  const notOurs = releaseMainPush(board, seq, "thr_W", null, "run_2", { summary: { notes: [] } });
+  assert.deepEqual([notOurs.ok, notOurs.notOurs, notOurs.tries], [true, true, 1]);
+  assert.equal(board.labels(seq).holder, "thr_TRAIN");
+});
+
+test("Note 5: a no-baseline step skipped behind a red step is rebisected once per baseline and head, not every tick", (t) => {
+  const { fx, board, tick } = setup(t);
+  fx.merge("feat/ok", { "ok.txt": "1\n" });
+  const green = fx.originMain();
+  fx.merge("feat/bad-app", { "BROKEN_APP.txt": "x\n" });
+  assert.equal(tick(depVerifier(fx)).status, "no-baseline-red");
+  const [nb] = incidentsOf(board);
+  assert.equal(nb.labels.step, "app");
+  // build breaks too: app is skipped behind it from now on, so it cannot be bisected at this head.
+  const bb = fx.merge("feat/bad-build", { "BROKEN_BUILD.txt": "x\n" });
+  const v = depVerifier(fx);
+  const s = tick(v, { lastGreen: green });
+  assert.equal(s.status, "red");
+  assert.equal(s.culprit, bb.sha);
+  let st = board.labels(board.state);
+  assert.equal(st.red_head, bb.sha, "app sits behind a red build: on record");
+  assert.equal(st.rebisect_at, `${green}..${bb.sha}`);
+  assert.equal(st["inc.app"].split("|")[1], "no-baseline", "still open, still no-baseline");
+  v.calls.length = 0;
+  const again = tick(v);
+  assert.equal(again.status, "still-red");
+  assert.equal(v.calls.length, 0, "the same baseline and head: nothing run again");
+  // build is fixed and app is red: the no-baseline incident is bisected and superseded.
+  fx.merge("fix/build", { "BROKEN_BUILD.txt": null });
+  const s2 = tick(v);
+  assert.equal(s2.status, "red");
+  assert.equal(nb.labels.status, "superseded");
+  st = board.labels(board.state);
+  assert.equal(st.rebisect_at, undefined);
+});
+
+test("Note 6: custom --step names that collide under sanitizing or truncation get their own slugs; built-in slugs stay plain", () => {
+  assert.notEqual(slugOf("lint: web"), slugOf("lint web"));
+  assert.notEqual(slugOf("lint: web"), slugOf("lint-web"));
+  assert.equal(slugOf("lint-web"), "lint-web", "a name that is its own slug stays plain");
+  const long = "x".repeat(80);
+  assert.notEqual(slugOf(`${long}-one`), slugOf(`${long}-two`), "same 56-char prefix, different steps");
+  for (const n of [`${long}-one`, "lint: web", "Ünïcode step", "1st step"]) assert.match(`inc.${slugOf(n)}`, /^[a-z][a-z0-9_.-]{0,63}$/, n);
+  assert.equal(slugOf("rust: pill workspace nextest"), "rust-pill-workspace-nextest");
+  assert.equal(slugOf("e2e: build"), "e2e-build");
+  assert.equal(slugOf("verify-cmd"), "verify-cmd");
+  assert.notEqual(slugOf("e2e-build"), slugOf("e2e: build"), "a custom name on a built-in's slug is kept apart");
+  assert.equal(slugOf("lint: web"), slugOf("lint: web"), "stable");
+});
+
+test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc tests", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs", "pill/crates/node/Cargo.toml"]));
+  assert.deepEqual(steps.map((s) => s.name), ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: hub gateway end-to-end", "rust: pill-node workspace nextest", "rust: pill-node workspace doc tests"]);
+  assert.match(steps[2].cmd, /cargo build --locked -p pill-gateway && cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1$/);
+  assert.equal(steps[2].cwd, "pill");
+  assert.match(steps[4].cmd, /boat-rust-env\.sh .*&& cargo test --doc --locked$/);
+  assert.equal(steps[4].cwd, "pill/crates/node");
+  assert.deepEqual(fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs"]), { suite: ["rust-node"] }), [], "--suite picks");
+  for (const s of steps) assert.equal(slugOf(s.name), s.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""), "built-in: plain slugs");
+  assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
+});
+
+test("Minor #7: loop mode prunes verify logs past --log-keep or a week old; other files untouched", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gmw-logs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  for (let i = 0; i < 6; i++) {
+    const f = join(dir, `verify-${String(i).padStart(2, "0")}-abc.log`);
+    writeFileSync(f, "x");
+    const at = (now - (6 - i) * 60_000) / 1000;
+    utimesSync(f, at, at);
+  }
+  const old = join(dir, "verify-99-old.log");
+  writeFileSync(old, "x");
+  utimesSync(old, (now - 8 * 24 * 3600_000) / 1000, (now - 8 * 24 * 3600_000) / 1000);
+  writeFileSync(join(dir, "keep-me.txt"), "x");
+  mkdirSync(join(dir, "wt-abc"));
+  const removed = pruneLogs(dir, { keep: 4, now });
+  assert.deepEqual(removed.sort(), ["verify-00-abc.log", "verify-01-abc.log", "verify-99-old.log"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["keep-me.txt", "verify-02-abc.log", "verify-03-abc.log", "verify-04-abc.log", "verify-05-abc.log", "wt-abc"]);
+  assert.deepEqual(pruneLogs(join(dir, "missing")), []);
+  assert.equal(parseArgs(["--dry-run", "--log-keep", "5"], {}).logKeep, 5);
+  assert.throws(() => parseArgs(["--dry-run", "--log-keep", "0"], {}), /--log-keep is at least 1/);
+});
+
+test("Nit 4: loop-mode pruning that throws (EPERM/EBUSY) is a note, never the end of the watcher", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gmw-logs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  for (let i = 0; i < 3; i++) {
+    const f = join(dir, `verify-${i}.log`);
+    writeFileSync(f, "x");
+    utimesSync(f, (now - (3 - i) * 60_000) / 1000, (now - (3 - i) * 60_000) / 1000);
+  }
+  const lines = [];
+  const eperm = () => {
+    throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  };
+  assert.throws(() => pruneLogs(dir, { keep: 1, now, rm: eperm }), /EPERM/, "pruneLogs itself still throws");
+  assert.deepEqual(pruneLoopLogs(dir, { keep: 1, now, rm: eperm, log: (l) => lines.push(l) }), []);
+  assert.match(lines.join("\n"), /note: pruning old logs in .* failed \(EPERM\); the watcher keeps going/);
+  assert.equal(readdirSync(dir).length, 3, "nothing removed");
+  lines.length = 0;
+  assert.deepEqual(pruneLoopLogs(dir, { keep: 1, now, log: (l) => lines.push(l) }).sort(), ["verify-0.log", "verify-1.log"]);
+  assert.match(lines[0], /pruned 2 old log files/);
+});

@@ -1,0 +1,126 @@
+{
+  "folder": "~",
+  "at": "/info/time/created",
+  "folder_at": [
+    {
+      "at": "/info/directory"
+    }
+  ],
+  "title_at": [
+    {
+      "at": "/info/title"
+    }
+  ],
+  "lines": [
+    {
+      "when": {
+        "/info/role": "user"
+      },
+      "each": "/parts",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "person",
+            "text": "/text"
+          }
+        }
+      ]
+    },
+    {
+      "when": {
+        "/info/role": "assistant"
+      },
+      "each": "/parts",
+      "parts": [
+        {
+          "when": {
+            "/type": "text"
+          },
+          "entry": {
+            "from": "agent",
+            "text": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "reasoning"
+          },
+          "entry": {
+            "from": "agent",
+            "thinking": "/text"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool",
+            "/state/status": "error"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/tool",
+            "action": "/state/title",
+            "input": "/state/input",
+            "output": "/state/error"
+          }
+        },
+        {
+          "when": {
+            "/type": "tool"
+          },
+          "entry": {
+            "from": "agent",
+            "tool": "/tool",
+            "action": "/state/title",
+            "input": "/state/input",
+            "output": "/state/output"
+          }
+        }
+      ]
+    }
+  ],
+  "commands": {
+    "list": [
+      "opencode",
+      "session",
+      "list",
+      "--format",
+      "json",
+      "--max-count",
+      "{count}"
+    ],
+    "id_at": "/id",
+    "title_at": "/title",
+    "began_at": "/created",
+    "changed_at": "/updated",
+    "folder_at": "/directory",
+    "read": [
+      "opencode",
+      "export",
+      "{id}"
+    ],
+    "lines_at": "/messages",
+    "every_s": 10,
+    "import": [
+      "opencode",
+      "import",
+      "{file}"
+    ],
+    "fresh_ids": {
+      "prefixes": [
+        "ses_",
+        "msg_",
+        "prt_"
+      ],
+      "keep": 12
+    },
+    "delete": [
+      "opencode",
+      "session",
+      "delete",
+      "{id}"
+    ]
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "forge": "github",
+  "cli": "gh",
+  "places": ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+  "accounts": {
+    "args": ["auth", "status", "--no-refresh"],
+    "pattern": "Logged in to (?P<host>\\S+) (?:account|as) (?P<login>[^\\s(]+)"
+  },
+  "calls": {
+    "pr": {
+      "args": ["pr", "view", "{pr}", "--repo", "{host}/{slug}", "--json", "number,title,url,state,headRefName,baseRefName,isDraft,mergeable,headRefOid,isCrossRepository"],
+      "fields": { "number": "number", "title": "title", "url": "url", "state": "state", "head": "headRefName", "base": "baseRefName", "draft": "isDraft", "mergeable": "mergeable", "head_sha": "headRefOid", "fork": "isCrossRepository" }
+    },
+    "checks": {
+      "args": ["pr", "checks", "{pr}", "--repo", "{host}/{slug}", "--json", "name,state,link,description,workflow"],
+      "each": "",
+      "fields": { "name": "name", "state": "state", "link": "link", "summary": "description", "group": "workflow" }
+    },
+    "comments": {
+      "args": ["api", "--hostname", "{host}", "repos/{slug}/pulls/{pr}/comments?per_page=100"],
+      "each": "",
+      "fields": { "author": "user.login", "body": "body", "path": "path", "line": "line", "start": "start_line", "url": "html_url", "at": "created_at" }
+    },
+    "reviews": {
+      "args": ["pr", "view", "{pr}", "--repo", "{host}/{slug}", "--json", "reviews"],
+      "each": "reviews",
+      "fields": { "author": "author.login", "body": "body", "verdict": "state", "at": "submittedAt" }
+    },
+    "token": {
+      "args": ["auth", "status", "--json", "hosts", "--show-token", "--hostname", "{host}"],
+      "fields": { "hosts": "hosts" }
+    }
+  },
+  "api": {
+    "base": "{base_url}/api/v3",
+    "hosts": { "github.com": "https://api.github.com" },
+    "header": "authorization",
+    "auth": "Bearer {token}",
+    "calls": {
+      "user": { "path": "/user", "fields": { "login": "login" } },
+      "pr": {
+        "path": "/repos/{slug}/pulls/{pr}",
+        "fields": { "number": "number", "title": "title", "url": "html_url", "state": "state", "merged": "merged", "draft": "draft", "head": "head.ref", "head_sha": "head.sha", "head_repo": "head.repo.id", "base_repo": "base.repo.id" }
+      },
+      "checks": {
+        "path": "/repos/{slug}/commits/{head_sha}/check-runs?per_page=100",
+        "each": "check_runs",
+        "fields": { "name": "name", "state": "conclusion", "status": "status", "link": "html_url", "summary": "output.title" }
+      },
+      "comments": {
+        "path": "/repos/{slug}/pulls/{pr}/comments?per_page=100",
+        "each": "",
+        "fields": { "author": "user.login", "body": "body", "path": "path", "line": "line", "start": "start_line", "url": "html_url", "at": "created_at" }
+      },
+      "reviews": {
+        "path": "/repos/{slug}/pulls/{pr}/reviews?per_page=100",
+        "each": "",
+        "fields": { "author": "user.login", "body": "body", "verdict": "state", "at": "submitted_at" }
+      }
+    }
+  }
+}

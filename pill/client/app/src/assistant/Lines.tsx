@@ -1,0 +1,1285 @@
+// Channels and routines (section 7.8): the Assistant's own list of channels and routines, and the page each row
+// opens. Plugins have no list here: "Attach a plugin" and "Create a plugin with an agent" are ways on from "Add a
+// channel" (the wizard's step 1), and a channel's page links to its plugin's. A channel is the one channel row (R1,
+// ruling 22): its icon, name, a second line and one state word; a half-made one ("Finish setting up") resumes the
+// channel setup wizard (ruling 1), every other opens its own page (Assistant 1, ruling 2), which is the page the
+// shipped Settings form became: each row saves by itself, there is no save bar, and a channel at fault says why with
+// one button that names what mends it (never "Fix"). A plugin opens its own page (Assistant 2): its facts, its
+// channels with "Add a channel", and "Remove plugin" or why it stays (Delta 4); "Attach a plugin" and "Create a plugin
+// with an agent" keep their pages at their addresses. A routine opens its page, with its own threads, its Latest and
+// History, as they open from Routines. A channel a plugin runs waits as its plugin declares (`channels.catalog`):
+// shown, never set here. Only a channel with no plugin keeps a debounce of its own.
+
+import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Switch as Toggle } from "@ui-sdk/solid/switch";
+import type { Row } from "@pill/sync";
+import { ASSISTANT_NAME, Ic, cap, str } from "../ui";
+import { isInAppChannel } from "../chat/inApp";
+import { cardsOnHub } from "../chat/cardsData";
+import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME, SHARING_SEL } from "../chat/SharedLinks";
+import { discussBrief, go } from "../route";
+import type { Brief } from "../route";
+import { targetOf, targetWords } from "../runs/target";
+import { RunThreads, ownsThreads } from "../runs/Runs";
+import { current, useAs } from "./Assistant";
+import { act } from "./data";
+import type { AssistantData } from "./data";
+import { DEBOUNCE_OPTIONS, POLICY_MODES, channelKind, lineIcon, modeName, scheduleWords, when } from "./logic";
+import { Badge, ChannelRow, Sel, say } from "./parts";
+import { addChannel, setupOf, useCatalog } from "../settings/Channels";
+import type { Catalog, CatalogPlugin } from "../settings/Channels";
+import { AttachPlugin, Said } from "../settings/AttachPlugin";
+import { OutLink, siteName } from "../settings/DetailParts";
+import { ReachSection } from "../settings/Reach";
+import { newChannelPlugin } from "../settings/briefs";
+import { runsOnPlaces, stoppedWords } from "../settings/placesWords";
+import {
+  LINES_SEL,
+  attachedByHand,
+  channelHolders,
+  channelRowSel,
+  channelSecond,
+  channelState,
+  dashboardName,
+  declared,
+  faultAction,
+  featureOf,
+  isSelfOnly,
+  linesTarget,
+  pageStateWord,
+  placedAway,
+  pluginStays,
+  providerName,
+  removable,
+  shipsWithPill,
+  shownAddress,
+  viaOf,
+  waitsValue,
+  wordsOf,
+} from "../settings/channelPlugins";
+import type { Declared, FaultAction } from "../settings/channelPlugins";
+import { resumeCheck } from "./setup/setupModel";
+import { emptyField } from "./setup/setupWords";
+import { status, useHealth, useRows, useRowsLoaded } from "../sync";
+import { StyleField } from "../chat/StyleField";
+import { DEFAULT_STYLE, ownOn, styleOf } from "../chat/chat";
+import type { Style } from "../chat/chat";
+import { Confirm, Field, Sheet, StateWord } from "../kit";
+
+/** A style as a command sends it: left out, the default holds. */
+const sentStyle = (s: Style | null) => (s ? (s.instructions ? { preset: s.preset, instructions: s.instructions } : { preset: s.preset }) : undefined);
+
+const MIN = 60_000;
+
+/**
+ * The channel catalog (`channels.catalog`), read once for the whole Channels view, however many channels are picked.
+ * Null outside that view (Approved, Pre-approve): a context with no provider and no default throws.
+ */
+const CatalogContext = createContext<ReturnType<typeof useCatalog> | null>(null);
+export function LinesCatalog(props: { children: JSX.Element }): JSX.Element {
+  const catalog = useCatalog();
+  return <CatalogContext value={catalog}>{props.children}</CatalogContext>;
+}
+
+/**
+ * Whether a channel reaches only you (WhatsApp's agent line): no contact is reached on it, and your own account there
+ * is learned from your first message, so no handle is ever asked for it. Read from the catalog when the Channels view
+ * has read it, else its plugin's row, else the built-in's own word.
+ */
+export function useSelfOnly(): (line: string) => boolean {
+  const ctx = useAs();
+  const plugins = useRows("plugin", () => ({ kind: "plugin" }));
+  const catalog = useContext(CatalogContext);
+  return (line) => {
+    const c = ctx.line(line);
+    if (!c) return false;
+    const id = str(c.plugin ?? c.kind);
+    return isSelfOnly(plugins().find((p) => str(p.id) === id) ?? { id }, catalog?.());
+  };
+}
+
+/** A channel's own address as it may be shown: never a provider's opaque id (Telegram's bot id, WhatsApp's `user:…`). */
+const ownShown = (c: Row) => shownAddress(c.own_address as Row | undefined);
+
+const LINE_KEY = LINES_SEL.channel;
+export function linesFirst(d: AssistantData): string | null {
+  const c = d.channels().find((x) => x.setting_up !== true);
+  return c ? LINE_KEY(str(c.name)) : str(d.routines()[0]?.id) || null;
+}
+const on = (r: Row) => str(r.state) === "on";
+/** No line to the hub (7.8, States: offline): "Add a channel" and "On" are off, and what was read stays. */
+export const offline = () => status()?.line === "offline";
+
+/** A channel's health check, kept by the hub once something is wrong with it. */
+function useChecks(): (name: string) => Row | undefined {
+  const health = useHealth();
+  return (name) => ((health()?.checks as Row[] | undefined) ?? []).find((h) => (h.of as Row | undefined)?.kind === "channel" && (h.of as Row).channel === name);
+}
+
+/** The plugin a channel runs on, by id: as the catalog has it, else its own row. */
+const pluginIdOf = (c: Row, catalog: Catalog | null | undefined) => catalog?.channels.get(str(c.name))?.plugin || str(c.plugin ?? c.kind);
+
+/** A catalog entry's name in a list: the service, with its provider when another entry offers the same service. */
+function entryName(p: CatalogPlugin, all: readonly CatalogPlugin[]): string {
+  const shared = all.filter((o) => o.name.toLowerCase() === p.name.toLowerCase()).length > 1;
+  return providerName(p.name, p.via, shared);
+}
+
+/** A routine's one owner: You, or the contact it was made for (their agent's routines are theirs too). */
+function Owner(props: { r: Row }): JSX.Element {
+  const ctx = useAs();
+  const contact = () => str((props.r.assistant as Row | undefined)?.contact);
+  const ownerId = () => str(ctx.owner()?.id);
+  const name = () => (!contact() || contact() === ownerId() ? "You" : ctx.contactName(contact()) || "You");
+  return (
+    <Badge kind="who" icon={name() === "You" ? "i-key" : "i-user"}>
+      {name()}
+    </Badge>
+  );
+}
+
+/** A list's way on at its foot ("Add a channel"): a quiet button on the list's start edge. */
+function ListAction(props: { icon: string; label: string; onClick: () => void; disabled?: boolean }): JSX.Element {
+  return (
+    <li class="lna">
+      <button type="button" class="u-btn quiet" disabled={props.disabled} onClick={() => props.onClick()}>
+        <Ic i={props.icon} class="u-ic" />
+        <span>{props.label}</span>
+      </button>
+    </li>
+  );
+}
+
+export function LinesList(): JSX.Element {
+  const ctx = useAs();
+  const checkOf = useChecks();
+  const plugins = useRows("plugin", () => ({ kind: "plugin" }));
+  const catalog = useContext(CatalogContext);
+  /** The provider a channel goes through, said while it is being set up: as the catalog has it, else its plugin's row. */
+  const providerOf = (c: Row) => {
+    const id = pluginIdOf(c, catalog?.());
+    const listed = catalog?.()?.plugins.find((p) => p.id === id);
+    const row = plugins().find((p) => str(p.id) === id);
+    return listed?.via || (row ? viaOf(row) : "") || listed?.name || str(row?.name);
+  };
+  return (
+    <>
+      <div class="alg">
+        <h2 class="alab">
+          Channels<span class="rc num">{ctx.d.channels().length}</span>
+        </h2>
+        <ul>
+          <Show when={ctx.d.channels().length > 0} fallback={<li class="aempty"><bdi>No channels yet.</bdi></li>}>
+            <For each={ctx.d.channels()} keyed={(c) => str(c.name)}>
+              {(c) => (
+                <li>
+                  <ChannelRow
+                    icon={lineIcon(channelKind(c()), str(c().name))}
+                    name={ctx.label(str(c().name))}
+                    second={channelSecond(c(), providerOf(c()))}
+                    state={channelState(c(), checkOf(str(c().name)))}
+                    dataId={LINE_KEY(str(c().name))}
+                    current={current(ctx, channelRowSel(c()))}
+                    onOpen={() => ctx.pick("lines", channelRowSel(c()))}
+                  />
+                </li>
+              )}
+            </For>
+          </Show>
+          {/* "Add a channel" opens the wizard (section 7.7, W9): the one way to add a channel. */}
+          <ListAction icon="i-plus" label="Add a channel" disabled={offline()} onClick={() => addChannel()} />
+        </ul>
+      </div>
+      <div class="alg">
+        <h2 class="alab">
+          Routines<span class="rc num">{ctx.d.routines().length}</span>
+        </h2>
+        <ul>
+          <Show when={ctx.d.routines().length > 0} fallback={<li class="aempty"><bdi>No routines yet.</bdi></li>}>
+            <For each={ctx.d.routines()} keyed={(r) => str(r.id)}>
+              {(r) => (
+                <li>
+                  <button type="button" class="ait" data-id={str(r().id)} aria-current={current(ctx, str(r().id))} onClick={() => ctx.pick("lines", str(r().id))}>
+                    <span class="apic aplg" aria-hidden="true">
+                      <Ic i="i-loop" class="ic s" />
+                    </span>
+                    <span class="al1">
+                      <span class="anm">{str(r().name)}</span>
+                    </span>
+                    <span class="aat">{on(r()) ? "On" : "Off"}</span>
+                    <span class="al2">{scheduleWords(r().when)}</span>
+                    <span class="al3">
+                      <Owner r={r()} />
+                      <span>{ctx.label(str((r().assistant as Row | undefined)?.line))}</span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </For>
+          </Show>
+          <ListAction icon="i-loop" label="All routines" onClick={() => go({ project: null, screen: { kind: "runs" } })} />
+        </ul>
+      </div>
+      {/* PC-3: the Assistant's public pill.link shares (blanket approval) and its open links, one page; only on a hub with cards on. */}
+      <Show when={cardsOnHub()}>
+        <div class="alg">
+          <h2 class="alab">Sharing</h2>
+          <ul>
+            <li>
+              <button type="button" class="ait" data-id={SHARING_SEL} aria-current={current(ctx, SHARING_SEL)} onClick={() => ctx.pick("lines", SHARING_SEL)}>
+                <span class="apic aplg" aria-hidden="true">
+                  <Ic i="i-link" class="ic s" />
+                </span>
+                <span class="al1">
+                  <span class="anm">Shared links</span>
+                </span>
+                <span class="aat">{publicOn(ctx.d) ? "Always allowed" : "Ask first"}</span>
+                <span class="al2">{PUBLIC_LINKS_NAME}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+/** Whether the Assistant shares public pill.link cards without asking (`AssistantSettings.allow_public_pill_links`). */
+const publicOn = (d: AssistantData): boolean => ((d.workspace()?.assistant as Row | undefined)?.allow_public_pill_links ?? false) === true;
+
+/** The Assistant's Sharing page: its blanket approval for public pill.link shares, then its open links. */
+function SharingPage(): JSX.Element {
+  const ctx = useAs();
+  const [sent, setSent] = createSignal<boolean | null>(null, { ownedWrite: true });
+  createEffect(
+    () => publicOn(ctx.d),
+    () => {
+      setSent(null);
+    },
+  );
+  const on = () => sent() ?? publicOn(ctx.d);
+  const flip = async (v: boolean) => {
+    setSent(v);
+    const out = await act("card.set_public_links", { allow: v });
+    if (!out.ok) {
+      setSent(null);
+      say(out.reason);
+    }
+  };
+  return (
+    <>
+      <Head icon="i-link" name="Shared links" />
+      <LSec>
+        <LRow name={PUBLIC_LINKS_NAME} sub={PUBLIC_LINKS_HINT}>
+          <Toggle class="u-switch" checked={on()} disabled={offline()} aria-label={PUBLIC_LINKS_NAME} onCheckedChange={(v: boolean) => void flip(v)}>
+            <i />
+          </Toggle>
+        </LRow>
+      </LSec>
+      <section class="ads lns">
+        <ActiveLinks scope={{ assistant: true }} class="ln-shl" />
+      </section>
+    </>
+  );
+}
+
+export function LinesDetail(props: { sel: string }): JSX.Element {
+  const ctx = useAs();
+  const target = createMemo(() => linesTarget(props.sel));
+  const line = createMemo(() => {
+    const t = target();
+    return t.kind === "channel" ? ctx.d.channels().find((c) => str(c.name) === t.name) : undefined;
+  });
+  const routine = createMemo(() => {
+    const t = target();
+    return t.kind === "routine" ? ctx.d.routines().find((r) => str(r.id) === t.id) : undefined;
+  });
+  const pluginId = () => {
+    const t = target();
+    return t.kind === "plugin" ? t.id : null;
+  };
+  // Read once for the Channels view (`LinesCatalog`): never again for each channel picked. Outside one, read here.
+  const catalog = useContext(CatalogContext) ?? useCatalog();
+  return (
+    <Switch fallback={<p class="aempty">{ctx.stack() ? "Nothing here" : "Nothing picked"}</p>}>
+      <Match when={props.sel === SHARING_SEL && cardsOnHub()}>
+        <SharingPage />
+      </Match>
+      <Match when={line() && isInAppChannel(line())}>
+        <InAppPage c={line()!} />
+      </Match>
+      <Match when={line()}>{(c) => <ChannelPage c={c()} catalog={catalog} />}</Match>
+      <Match when={pluginId()}>{(id) => <PluginPage id={id()} catalog={catalog} />}</Match>
+      <Match when={target().kind === "attach"}>
+        <AttachPage />
+      </Match>
+      <Match when={target().kind === "create"}>
+        <CreatePage />
+      </Match>
+      <Match when={routine()}>{(r) => <Routine r={r()} />}</Match>
+    </Switch>
+  );
+}
+
+async function toggle(r: Row, v: boolean) {
+  const out = await act("assistant.routine.toggle", { routine: str(r.id), on: v });
+  if (!out.ok) say(out.reason);
+}
+
+/**
+ * A page's head: its icon and its name, which a pick moves the focus to (ruling 11), a line under the name when there
+ * is one, and a state at its end (a channel's one state word) — never a second row that names the page again.
+ */
+function Head(props: { icon: string; name: string; class?: string; status?: JSX.Element; children?: JSX.Element }): JSX.Element {
+  return (
+    <div class={props.class ? `adh lnh ${props.class}` : "adh lnh"}>
+      <span class="apic apxl" aria-hidden="true">
+        <Ic i={props.icon} class="ic s" />
+      </span>
+      <div class="lnk">
+        <h2 tabindex="-1">{props.name}</h2>
+        {props.children}
+      </div>
+      <Show when={props.status}>{(s) => <div class="lnhs">{s() as JSX.Element}</div>}</Show>
+    </div>
+  );
+}
+
+/** One row of a ledger page: its name (and a line under it), then its value or control at its end. */
+function LRow(props: { name: string; sub?: string; id?: string; children: JSX.Element }): JSX.Element {
+  return (
+    <div class="lnr">
+      <span class="lnk" id={props.id}>
+        {props.name}
+        <Show when={props.sub}>
+          <span class="aq"><bdi>{props.sub}</bdi></span>
+        </Show>
+      </span>
+      <span class="lnv">{props.children}</span>
+    </div>
+  );
+}
+
+/** A section of a ledger page, with its heading. */
+function LSec(props: { title?: string; children: JSX.Element }): JSX.Element {
+  return (
+    <section class="ads lns">
+      <Show when={props.title}>
+        <h3>{props.title}</h3>
+      </Show>
+      <div class="lnl">{props.children}</div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------ Assistant 1: a channel's page
+
+/** What `channel.check` said, as a channel's page reads it: never a key. */
+interface PageCheck {
+  ok: boolean;
+  error_kind?: string;
+  reason?: string;
+  missing?: string[];
+  invalid?: string[];
+  conflict?: { kind?: string; channel?: string } | null;
+  account_label?: string;
+  tier?: Row | null;
+}
+
+const checkOfOutput = (o: Record<string, unknown>): PageCheck => ({
+  ok: o.ok === true && !str(o.error_kind),
+  error_kind: str(o.error_kind) || undefined,
+  reason: str(o.reason) || undefined,
+  missing: Array.isArray(o.missing) ? o.missing.map(str) : [],
+  invalid: Array.isArray(o.invalid) ? o.invalid.map(str) : [],
+  conflict: (o.conflict as PageCheck["conflict"]) ?? null,
+  account_label: str(o.account_label) || undefined,
+  tier: (o.tier as Row | null | undefined) ?? null,
+});
+
+/** The sheet a key's or a setting's row opens: one field, Cancel and Save. A key is pasted, sent once, never shown. */
+function FieldSheet(props: { open: boolean; field: Declared | null; which: "key" | "setting"; value: string; channel: string; onClose: () => void; onSave: (v: string) => Promise<string | null> }): JSX.Element {
+  const [v, setV] = createSignal("");
+  const [why, setWhy] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const keyId = `lnk-${Math.random().toString(36).slice(2, 8)}`;
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) {
+        setV(props.which === "key" ? "" : props.value);
+        setWhy("");
+      }
+    },
+  );
+  const save = async () => {
+    if (busy()) return;
+    if (props.which === "key" && !v().trim()) return void setWhy(`Paste the ${(props.field?.label ?? "key").toLowerCase()} first.`);
+    // A setting its plugin declares required is never saved empty (as the wizard's Connect refuses it, `emptyField`).
+    if (props.which === "setting" && props.field?.required && !v().trim()) return void setWhy(emptyField(props.field));
+    setBusy(true);
+    const refused = await props.onSave(v().trim());
+    setBusy(false);
+    if (refused) setWhy(refused);
+    else {
+      setV("");
+      props.onClose();
+    }
+  };
+  return (
+    <Sheet
+      open={props.open}
+      title={props.field?.label ?? ""}
+      label={`${props.field?.label ?? ""} on ${props.channel}`}
+      onClose={() => {
+        setV("");
+        props.onClose();
+      }}
+      initialFocus="input"
+      foot={
+        <>
+          <button
+            type="button"
+            class="u-btn"
+            onClick={() => {
+              // A key typed and not saved goes with the sheet: never kept for the next time it opens.
+              setV("");
+              props.onClose();
+            }}
+          >
+            Cancel
+          </button>
+          <button type="button" class="u-btn pri" aria-disabled={busy() ? "true" : undefined} onClick={() => void save()}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <Show
+          when={props.which === "key"}
+          fallback={<Field label={props.field?.label ?? ""} value={v()} onInput={setV} placeholder={props.field?.default ?? ""} error={why()} />}
+        >
+          {/* A key: discs, and nothing a browser or a password manager offers to keep (as the wizard's KeyField). */}
+          <div class="u-field" data-state={why() ? "error" : undefined}>
+            <label for={keyId}>{props.field?.label ?? ""}</label>
+            <input
+              id={keyId}
+              class="u-input mono"
+              type="password"
+              value={v()}
+              onInput={(e) => setV(e.currentTarget.value)}
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              data-1p-ignore=""
+              data-lpignore="true"
+              data-form-type="other"
+              aria-invalid={why() ? "true" : undefined}
+              aria-describedby={`${keyId}-h`}
+            />
+            <p class="u-field-h" id={`${keyId}-h`} role={why() ? "alert" : undefined}>
+              {why() || "Pasted once and kept by the hub. It is never shown again."}
+            </p>
+          </div>
+        </Show>
+      </form>
+    </Sheet>
+  );
+}
+
+/**
+ * What the plan can do (7.8, Plan & capabilities): each line "Available", or "Not on this plan" with why under its name.
+ * A plugin that reports no plan has no section at all: never one that only says there is nothing to say.
+ */
+function Plan(props: { tier: Row | null | undefined }): JSX.Element {
+  const t = () => (props.tier && typeof props.tier === "object" ? props.tier : null);
+  const pending = () => str(t()?.id) === "unknown";
+  const available = () => ((t()?.available as unknown[] | undefined) ?? []).map(str).filter(Boolean);
+  const missing = () => ((t()?.unavailable as Row[] | undefined) ?? []).map((u) => ({ label: str(u.label) || featureOf(str(u.feature)), reason: str(u.reason) })).filter((u) => u.label);
+  return (
+    <Show when={t()}>
+      <LSec title="Plan & capabilities">
+        <Show when={!pending()} fallback={<p class="aq">{str(t()!.label) && str(t()!.label) !== "unknown" ? str(t()!.label) : "Plan pending detection"}</p>}>
+          <LRow name="Plan">
+            <b>{str(t()!.label) || str(t()!.id)}</b>
+          </LRow>
+          <For each={available()}>
+            {(f) => (
+              <LRow name={featureOf(f)}>
+                <span>Available</span>
+              </LRow>
+            )}
+          </For>
+          <For each={missing()}>
+            {(u) => (
+              <LRow name={u.label} sub={u.reason}>
+                <span class="aq">Not on this plan</span>
+              </LRow>
+            )}
+          </For>
+        </Show>
+      </LSec>
+    </Show>
+  );
+}
+
+/**
+ * The In-app channel's page: the member texting their assistant inside Pill. No keys, no account and no address to
+ * show: its head with Open (the chat), then whether it is on, where it stands at Home, and what it shows (notifications,
+ * the three dots while the assistant writes, tapbacks). Remove takes it off Home.
+ */
+function InAppPage(props: { c: Row }): JSX.Element {
+  const ctx = useAs();
+  const name = () => str(props.c.name);
+  const assistant = () => str(ctx.d.workspace()?.assistant_name) || ASSISTANT_NAME;
+  const line = () => (props.c.line ?? {}) as Row;
+  const settings = () => (props.c.settings ?? {}) as Row;
+  const on = (key: "notifications" | "typing_indicators" | "reactions") => settings()[key] !== false;
+  const [removing, setRemoving] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const pause = async (v: boolean) => {
+    const out = await act("assistant.line.update", { line: name(), paused: !v });
+    if (!out.ok) say(out.reason);
+  };
+  const flip = async (key: "notifications" | "typing_indicators" | "reactions", v: boolean) => {
+    const kept: Record<string, unknown> = Object.fromEntries(Object.entries(settings()).filter(([k]) => k !== "assistant_name"));
+    const out = await act("channel.update", { channel: name(), settings: { ...kept, [key]: v } });
+    if (!out.ok) say(out.reason);
+  };
+  const remove = async () => {
+    setBusy(true);
+    const out = await act("channel.remove", { channel: name() });
+    setBusy(false);
+    setRemoving(false);
+    if (!out.ok) return say(out.reason);
+    go({ project: null, screen: { kind: "assistant", tab: "lines" } }, { replace: true });
+  };
+  return (
+    <>
+      <Head
+        icon="i-bubble"
+        name={ctx.label(name())}
+        class="lnst"
+        status={
+          <button type="button" class="u-btn pri" onClick={() => go({ project: null, screen: { kind: "in-app" } })}>
+            <span>Open {assistant()}</span>
+          </button>
+        }
+      />
+      <LSec>
+        <LRow name="Channel">
+          <span class="lnv-t">
+            <span class="aq">{line().paused ? "Paused" : "On"}</span>
+            <Toggle class="u-switch" checked={!line().paused} disabled={offline()} aria-label={`${name()} on`} onCheckedChange={(v: boolean) => void pause(v)}>
+              <i />
+            </Toggle>
+          </span>
+        </LRow>
+        <LRow name="Home sidebar">
+          <span>{assistant()}</span>
+        </LRow>
+      </LSec>
+      <LSec title="In the chat">
+        <LRow name="Notifications">
+          <Toggle class="u-switch" checked={on("notifications")} disabled={offline()} aria-label="Notifications" onCheckedChange={(v: boolean) => void flip("notifications", v)}>
+            <i />
+          </Toggle>
+        </LRow>
+        <LRow name="Typing indicators">
+          <Toggle class="u-switch" checked={on("typing_indicators")} disabled={offline()} aria-label="Typing indicators" onCheckedChange={(v: boolean) => void flip("typing_indicators", v)}>
+            <i />
+          </Toggle>
+        </LRow>
+        <LRow name="Reactions">
+          <Toggle class="u-switch" checked={on("reactions")} disabled={offline()} aria-label="Reactions" onCheckedChange={(v: boolean) => void flip("reactions", v)}>
+            <i />
+          </Toggle>
+        </LRow>
+      </LSec>
+      <div class="ads lns lnrm">
+        <button type="button" class="u-btn danger" onClick={() => setRemoving(true)}>
+          <span>Remove In-app</span>
+        </button>
+      </div>
+      <Confirm open={removing()} title="Remove In-app?" lead={`${assistant()} leaves Home. The conversation stays in its thread.`} ok="Remove" danger busy={busy()} onOk={() => void remove()} onCancel={() => setRemoving(false)} />
+    </>
+  );
+}
+
+function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }): JSX.Element {
+  const ctx = useAs();
+  const checkOf = useChecks();
+  const plugins = useRows("plugin", () => ({ kind: "plugin" }));
+  const places = useRows("place", () => ({ kind: "place", order: [{ field: "name" }] }));
+  const name = () => str(props.c.name);
+  const label = () => ctx.label(name());
+  const line = () => (props.c.line ?? {}) as Row;
+  const settings = () => (props.c.settings ?? {}) as Row;
+  const traffic = () => (props.c.traffic ?? {}) as Row;
+  const mode = () => str(((ctx.d.workspace()?.assistant as Row | undefined)?.unknown as Row | undefined)?.mode) || "notify_owner_line";
+  const routines = createMemo(() => ctx.d.routines().filter((r) => str((r.assistant as Row | undefined)?.line) === name()));
+  const declaredWaits = () => props.catalog()?.channels.get(name());
+  const pluginId = () => pluginIdOf(props.c, props.catalog());
+  const entry = () => props.catalog()?.plugins.find((p) => p.id === pluginId());
+  const pluginRow = () => plugins().find((p) => str(p.id) === pluginId());
+  /** A channel plugin runs it: it waits as the plugin declares, and its debounce is never sent from here. */
+  const byPlugin = () => !!str(props.c.plugin) || !!declaredWaits()?.plugin;
+  const waits = () => declaredWaits()?.waits ?? "";
+  // The keys and settings its plugin declares: as the catalog says, else its plugin's row, else the built-in's.
+  const fields = createMemo(() => {
+    const e = entry();
+    if (e && (e.auth.length || e.settings.length)) return { auth: e.auth, settings: e.settings };
+    const d = declared(pluginRow() ?? (pluginId() ? { id: pluginId() } : undefined));
+    return { auth: d.auth.filter((f) => f.kind === "secret" || f.kind === "oauth" || !f.kind), settings: d.settings };
+  });
+  const kept = () => ((props.c.secrets as Row[] | undefined) ?? []).map((x) => ({ name: str(x.name), secret_ref: str(x.secret_ref) })).filter((x) => x.name);
+  const keyRows = (): Declared[] => (fields().auth.length ? fields().auth : kept().map((k) => ({ name: k.name, label: wordsOf(k.name), kind: "secret" })));
+  const setup = () => setupOf(pluginRow() ?? (pluginId() ? { id: pluginId() } : undefined), props.catalog());
+  const health = () => checkOf(name());
+  // What `channel.check` said since the page opened, and whether one is out (ruling 48: "Checking").
+  const [checked, setChecked] = createSignal<PageCheck | null>(null, { ownedWrite: true });
+  const [checking, setChecking] = createSignal(false);
+  /** Set to a place, where nothing runs it: that is its fault whatever a check says, and the hub is what mends it. */
+  const away = () => placedAway(props.c);
+  /** The state as the page reads it: a check that passed since it opened wins over a fault the hub still keeps. */
+  const atFault = () => away() || (checked() ? !checked()!.ok : channelState(props.c, health()).fault);
+  const stateWord = () => (checked()?.ok && !away() && !line().paused && props.c.setting_up !== true ? "Connected" : pageStateWord(props.c, checked() && !checked()!.ok ? { state: "down" } : health(), checking()));
+  const faultKind = () => checked()?.error_kind ?? (str(health()?.error_kind) || undefined);
+  const faultReason = () => (away() ? stoppedWords(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)) : checked()?.reason ?? str(health()?.reason));
+  const fault = createMemo<FaultAction>(() => (away() ? { label: "Run on the hub", field: null, which: null } : faultAction(faultKind(), fields(), checked())));
+  const check = async (quiet: boolean) => {
+    const plugin = pluginId();
+    if (!plugin || checking() || away()) return;
+    setChecking(true);
+    const { args } = resumeCheck({ name: name(), plugin }, settings());
+    const out = await act("channel.check", args);
+    setChecking(false);
+    if (!out.ok) {
+      if (!quiet) say("The check did not pass.");
+      return;
+    }
+    const got = checkOfOutput(out.output);
+    setChecked(got);
+    if (!got.ok && !quiet) say("The check did not pass.");
+  };
+  // A page that opens on a channel at fault reads `missing`, `invalid` and `conflict` from `channel.check`, sent with no
+  // secrets as the wizard sends it when it resumes (8.2): the Health row names neither the field nor the other channel.
+  onSettled(() => {
+    if (channelState(props.c, health()).fault) void check(true);
+  });
+  const update = async (patch: Row) => {
+    const out = await act("assistant.line.update", { line: name(), ...patch });
+    if (!out.ok) say(out.reason);
+    return out.ok;
+  };
+  const run = async (command: string, args: Record<string, unknown>) => {
+    const out = await act(command, args);
+    if (!out.ok) say(out.reason);
+    return out.ok;
+  };
+  /** The channel's settings with `patch` applied (a blank value removes one): a sent `settings` replaces the whole. */
+  const settingsWith = (patch: Record<string, string | number | null>) => {
+    const out: Record<string, unknown> = Object.fromEntries(Object.entries(settings()).filter(([k]) => k !== "assistant_name"));
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === "") delete out[k];
+      else out[k] = v;
+    }
+    return out;
+  };
+  /** A save on a channel at fault checks it again by itself. */
+  const afterSave = () => {
+    if (atFault()) void check(false);
+  };
+  const saveSetting = async (f: Declared, v: string): Promise<string | null> => {
+    const out = await act("channel.update", { channel: name(), settings: settingsWith({ [f.name]: v }) });
+    if (!out.ok) return out.reason;
+    afterSave();
+    return null;
+  };
+  // A sent `secrets` names every key the channel keeps: a kept one by the name the hub keeps it under, the new one by value.
+  const saveKey = async (f: Declared, v: string): Promise<string | null> => {
+    const names = [...new Set([...keyRows().map((k) => k.name), ...kept().map((k) => k.name)])];
+    const secrets = names.flatMap((n): Row[] => (n === f.name ? [{ name: n, value: v }] : kept().filter((k) => k.name === n && k.secret_ref)));
+    const out = await act("channel.update", { channel: name(), secrets });
+    if (!out.ok) return out.reason;
+    afterSave();
+    return null;
+  };
+  const [sheet, setSheet] = createSignal<{ field: Declared; which: "key" | "setting" } | null>(null);
+  const openField = (name: string, which: "key" | "setting") => {
+    const f = (which === "key" ? keyRows() : fields().settings).find((x) => x.name === name);
+    if (f) setSheet({ field: f, which });
+  };
+  // "Run on the hub" waits for the hub's answer, and is off with no line to it, as the On switch is.
+  const [moving, setMoving] = createSignal(false);
+  const toHub = async () => {
+    setMoving(true);
+    try {
+      await run("channel.update", { channel: name(), clear_place: true });
+    } finally {
+      setMoving(false);
+    }
+  };
+  const mendOff = () => checking() || (away() && (offline() || moving()));
+  const mend = () => {
+    if (away()) return void toHub();
+    const a = fault();
+    if (a.field && a.which) openField(a.field, a.which);
+    else void check(false);
+  };
+  const style = () => styleOf(props.c.style);
+  // The owner's own style here, over the channel's, when the owner has an address on it.
+  const owner = () => ctx.owner();
+  const ownerHere = () => ((owner()?.addresses as Row[] | undefined) ?? []).some((a) => str(a.channel) === name());
+  const fresh = () => (settings().fresh_after ? Math.round(Number(settings().fresh_after) / MIN) : null);
+  const runsOn = createMemo(() => runsOnPlaces(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)));
+  const account = () => checked()?.account_label ?? "";
+  /** What the head says under the name: the account's label, then the channel's own address, each once and never the name. */
+  const idLines = createMemo(() => [...new Set([account(), ownShown(props.c)].map((s) => (s ?? "").trim()).filter((s) => s && s !== label()))]);
+  const tier = () => (checked()?.tier ?? (health()?.tier as Row | null | undefined)) || null;
+  const [removing, setRemoving] = createSignal<"ask" | "held" | null>(null);
+  const [removeWhy, setRemoveWhy] = createSignal("");
+  const [removeBusy, setRemoveBusy] = createSignal(false);
+  const holders = createMemo(() => channelHolders(name(), ctx.d.routines(), ctx.d.contacts()));
+  const remove = async () => {
+    // Taken before it goes: the plugin it ran on, whether that was attached by hand, and the channels left after it.
+    const pid = pluginId();
+    const byHand = attachedByHand(entry(), pluginRow());
+    const others = ctx.d.channels().filter((r) => str(r.name) !== name());
+    const lastOnIt = !!pid && !others.some((r) => pluginIdOf(r, props.catalog()) === pid);
+    setRemoveBusy(true);
+    setRemoveWhy("");
+    const out = await act("channel.remove", { channel: name() });
+    setRemoveBusy(false);
+    setRemoving(null);
+    if (!out.ok) return setRemoveWhy(out.reason);
+    // The last channel on a plugin attached by hand: its page, where "Remove plugin" now shows (P1-1). With no channel
+    // left at all the first visit takes the screen, so the list it is.
+    if (byHand && lastOnIt && others.length > 0) ctx.pick("lines", LINES_SEL.plugin(pid), { replace: true });
+    else ctx.pick("lines", null, { replace: true });
+  };
+  // An id is one token: a channel's name may hold a space ("Telegram desk"), which would split an aria reference in two.
+  const idKey = name().replace(/[^\w-]+/g, "_");
+  const ids = { fresh: `lnf-${idKey}`, runs: `lnr-${idKey}`, unit: `lnu-${idKey}` };
+  // Whether the Fresh after field holds minutes (saved, or being typed): only then does "min" follow them.
+  const [freshTyped, setFreshTyped] = createSignal(fresh() != null, { ownedWrite: true });
+  createEffect(fresh, (f) => {
+    setFreshTyped(f != null);
+  });
+  return (
+    <>
+      {/* The head holds the state: the channel's name, under it the account's label and its own address when either says
+          more than the name, and at its end one state word. No row under it names the channel again. */}
+      <Head
+        icon={lineIcon(channelKind(props.c), name())}
+        name={label()}
+        class="lnst"
+        status={
+          <span class="lnv" role="status">
+            <StateWord word={stateWord()} stands={atFault()} fault={atFault() && !checking()} />
+          </span>
+        }
+      >
+        <Show when={idLines().length > 0}>
+          <div class="ameta">
+            <For each={idLines()}>{(s) => <span>{s}</span>}</For>
+          </div>
+        </Show>
+      </Head>
+      {/* A channel at fault: the hub's reason, and one filled button that names what mends it. Never "Fix". */}
+      <Show when={atFault() && !line().paused}>
+        <div class="ads lnfb">
+          <div class="lnfault">
+            <Show when={faultReason()}>
+              <p>{faultReason()}</p>
+            </Show>
+            <button type="button" class="u-btn pri" aria-disabled={mendOff() ? "true" : undefined} onClick={() => !mendOff() && mend()}>
+              <span>{fault().label}</span>
+            </button>
+          </div>
+        </div>
+      </Show>
+      <LSec>
+        <LRow name="On">
+          <Toggle class="u-switch" checked={!line().paused} disabled={offline()} aria-label={`${label()} on`} onCheckedChange={(v: boolean) => void update({ paused: !v })}>
+            <i />
+          </Toggle>
+        </LRow>
+        <LRow name="Messages">
+          <span class="num">
+            <bdi>
+              {Number(traffic().inbound ?? 0)} in, {Number(traffic().outbound ?? 0)} out
+            </bdi>
+          </span>
+        </LRow>
+        <Show when={pluginId()}>
+          <LRow name="Plugin">
+            <button type="button" class="u-btn quiet lnlink" onClick={() => ctx.pick("lines", LINES_SEL.plugin(pluginId()))}>
+              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(pluginRow()?.name) || pluginId()}</span>
+              <Ic i="i-chev" class="u-ic" />
+            </button>
+          </LRow>
+        </Show>
+      </LSec>
+      <LSec title="How it answers">
+        <LRow name="New senders">
+          <Sel
+            value={str(line().unknown)}
+            options={[["", `As every channel (${modeName(mode())})`] as const, ...POLICY_MODES.map((m) => [m.mode, m.name] as const)]}
+            label={`New senders on ${label()}`}
+            onChange={(v) => update({ unknown: v || null })}
+          />
+        </LRow>
+        <Show
+          when={byPlugin()}
+          fallback={
+            <LRow name="Debounce">
+              <Sel value={str(line().debounce) || "typing2000"} options={DEBOUNCE_OPTIONS} label={`Debounce on ${label()}`} onChange={(v) => update({ debounce: v })} />
+            </LRow>
+          }
+        >
+          <Show when={waits()}>
+            <LRow name="Waits">
+              <span data-debounce="declared">{waitsValue(waits())}</span>
+            </LRow>
+          </Show>
+        </Show>
+        <div class="lnr lnsty">
+          <StyleField label="How it writes" of={label()} value={style()} onChange={(st) => void run("channel.style_set", { channel: name(), style: sentStyle(st) })} />
+        </div>
+        <Show when={ownerHere() && owner()}>
+          {(o) => (
+            <div class="lnr lnsty">
+              <StyleField
+                label="How it writes to you"
+                of={`you on ${label()}`}
+                value={ownOn(o(), name()).style}
+                inherits={style() ?? DEFAULT_STYLE}
+                onChange={(st) => void run("contact_channel.style_set", { contact: str(o().id), channel: name(), style: sentStyle(st) })}
+              />
+            </div>
+          )}
+        </Show>
+        <LRow name="Fresh after" sub="A conversation quiet this long starts fresh next time." id={ids.fresh}>
+          {/* One pill: the minutes, and "min" after them only once there are some (never "Never min"). The unit is in
+              the field's description for a screen reader either way. */}
+          <span class="lnnum">
+            <input
+              class="u-input"
+              type="number"
+              min="1"
+              inputmode="numeric"
+              placeholder="Never"
+              aria-labelledby={ids.fresh}
+              aria-describedby={ids.unit}
+              value={fresh() ?? ""}
+              onInput={(e) => setFreshTyped(e.currentTarget.value.trim() !== "")}
+              onChange={(e) => {
+                const n = Math.round(Number(e.currentTarget.value));
+                const el = e.currentTarget;
+                if (!(n > 0)) {
+                  // 0, a negative or no number is sent as Never: the field says so at once, never "0 min" while it saves.
+                  el.value = "";
+                  setFreshTyped(false);
+                }
+                void act("channel.update", { channel: name(), settings: settingsWith({ fresh_after: n > 0 ? n * MIN : null }) }).then((out) => {
+                  if (!out.ok) {
+                    say(out.reason);
+                    el.value = fresh() == null ? "" : String(fresh());
+                    setFreshTyped(fresh() != null);
+                  }
+                });
+              }}
+            />
+            <Show when={freshTyped()}>
+              <span class="aq" aria-hidden="true">
+                min
+              </span>
+            </Show>
+            <span class="sr" id={ids.unit}>
+              Minutes
+            </span>
+          </span>
+        </LRow>
+      </LSec>
+      <LSec title="Setup">
+        <Show when={runsOn().length > 0}>
+          <LRow name="Runs on">
+            <Sel
+              value={str(props.c.place)}
+              options={[["", "The hub"] as const, ...runsOn().map((p) => [p.id, p.name] as const)]}
+              label={`${label()} runs on`}
+              onChange={(v) => run("channel.update", v ? { channel: name(), place: v } : { channel: name(), clear_place: true })}
+            />
+          </LRow>
+        </Show>
+        <LRow name="Message your assistant here" sub="What you send on this channel goes to your assistant, and it can write to you here.">
+          <Toggle class="u-switch" checked={!!props.c.assistant} aria-label={`Message your assistant on ${label()}`} onCheckedChange={(v: boolean) => void run("channel.update", { channel: name(), assistant: v })}>
+            <i />
+          </Toggle>
+        </LRow>
+        <For each={fields().settings}>
+          {(f) => (
+            <LRow name={f.label}>
+              <span class="lnval">{str(settings()[f.name]) || f.default || "Not set"}</span>
+              <button type="button" class="u-btn quiet" aria-label={`Change ${f.label}`} onClick={() => openField(f.name, "setting")}>
+                <span>Change</span>
+              </button>
+            </LRow>
+          )}
+        </For>
+        <For each={keyRows()}>
+          {(f) => {
+            const saved = () => kept().some((k) => k.name === f.name);
+            return (
+              <LRow name={f.label}>
+                <span class="lnval">{saved() ? "Saved" : "Not saved"}</span>
+                <button type="button" class="u-btn quiet" aria-label={`${saved() ? "Change" : "Add"} ${f.label}`} onClick={() => openField(f.name, "key")}>
+                  <span>{saved() ? "Change" : "Add"}</span>
+                </button>
+              </LRow>
+            );
+          }}
+        </For>
+        <Show when={setup().url}>
+          <LRow name="Provider">
+            <OutLink href={setup().url} class="u-btn quiet lnlink">
+              <span>{dashboardName(siteName(setup().url))}</span>
+            </OutLink>
+          </LRow>
+        </Show>
+      </LSec>
+      <Plan tier={tier()} />
+      <div class="ads lnacc">
+        {/* The channel page's Access is section 7.12's own part (spec 7.8): each row holds at once, tap-sized under a
+            finger, never the shipped section with its Save bar. */}
+        <ReachSection target={{ kind: "channel", channel: name() }} row={props.c} name={name()} />
+      </div>
+      <LSec title="Routines on this channel">
+        <Show when={routines().length > 0} fallback={<p class="aq"><bdi>None yet.</bdi></p>}>
+          <For each={routines()} keyed={(r) => str(r.id)}>
+            {(r) => (
+              <LRow name={str(r().name)} sub={scheduleWords(r().when)}>
+                <Toggle class="u-switch" checked={on(r())} aria-label={str(r().name)} onCheckedChange={(v: boolean) => void toggle(r(), v)}>
+                  <i />
+                </Toggle>
+              </LRow>
+            )}
+          </For>
+        </Show>
+      </LSec>
+      <div class="ads lns lnrm">
+        <button
+          type="button"
+          class="u-btn danger"
+          onClick={() => {
+            const h = holders();
+            setRemoveWhy("");
+            setRemoving(h.routines.length || h.people.length ? "held" : "ask");
+          }}
+        >
+          <span>Remove channel</span>
+        </button>
+        <Show when={removeWhy()}>
+          <p class="lnwhy" role="alert">
+            {removeWhy()}
+          </p>
+        </Show>
+      </div>
+      <FieldSheet
+        open={!!sheet()}
+        field={sheet()?.field ?? null}
+        which={sheet()?.which ?? "setting"}
+        value={sheet() ? str(settings()[sheet()!.field.name]) : ""}
+        channel={label()}
+        onClose={() => setSheet(null)}
+        onSave={(v) => (sheet()!.which === "key" ? saveKey(sheet()!.field, v) : saveSetting(sheet()!.field, v))}
+      />
+      <Confirm
+        open={removing() === "ask"}
+        title={`Remove ${label()}?`}
+        lead="People stop reaching the assistant on it."
+        ok="Remove channel"
+        danger
+        busy={removeBusy()}
+        onOk={() => void remove()}
+        onCancel={() => setRemoving(null)}
+      />
+      {/* A channel in use is not asked a question whose answer is no: what holds it, and Close. */}
+      <Sheet
+        open={removing() === "held"}
+        title={`${label()} is in use`}
+        onClose={() => setRemoving(null)}
+        foot={
+          <button type="button" class="u-btn" onClick={() => setRemoving(null)}>
+            Close
+          </button>
+        }
+      >
+        <div class="lnheld">
+          <Show when={holders().routines.length}>
+            <h3>Routines</h3>
+            <ul>
+              <For each={holders().routines}>{(r) => <li>{r}</li>}</For>
+            </ul>
+          </Show>
+          <Show when={holders().people.length}>
+            <h3>People reached on it</h3>
+            <ul>
+              <For each={holders().people}>{(p) => <li>{p}</li>}</For>
+            </ul>
+          </Show>
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+// ------------------------------------------------------------ Assistant 2: the plugin pages
+
+function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> }): JSX.Element {
+  const ctx = useAs();
+  const checkOf = useChecks();
+  const plugins = useRows("plugin", () => ({ kind: "plugin" }));
+  const entry = () => props.catalog()?.plugins.find((p) => p.id === props.id);
+  const row = () => plugins().find((p) => str(p.id) === props.id);
+  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(row()?.name) || props.id);
+  const channels = createMemo(() => ctx.d.channels().filter((c) => pluginIdOf(c, props.catalog()) === props.id));
+  const bundled = () => shipsWithPill(entry(), row());
+  const setup = () => setupOf(row() ?? { id: props.id }, props.catalog());
+  const via = () => entry()?.via || (row() ? viaOf(row()!) : "");
+  const version = () => entry()?.version || str(row()?.version);
+  const [asking, setAsking] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  const remove = async () => {
+    setBusy(true);
+    const out = await act("plugin.remove", { plugin: props.id });
+    setBusy(false);
+    setAsking(false);
+    if (out.ok) ctx.pick("lines", null, { replace: true });
+    else setWhy(out.reason);
+  };
+  return (
+    <Show when={entry() || row()} fallback={<p class="aempty">{ctx.stack() ? "Nothing here" : "Nothing picked"}</p>}>
+      <Head icon="i-plug" name={name()} />
+      <LSec>
+        <Show when={entry()?.summary}>
+          <p class="aq"><bdi>{entry()!.summary}</bdi></p>
+        </Show>
+        <Show when={via()}>
+          <LRow name="Provider">
+            <span>{via()}</span>
+          </LRow>
+        </Show>
+        <Show when={version()}>
+          <LRow name="Version">
+            <span class="num"><bdi>{version()}</bdi></span>
+          </LRow>
+        </Show>
+        <LRow name="Source">
+          <span>{bundled() ? "Ships with Pill" : "Attached by hand"}</span>
+        </LRow>
+        <Show when={entry()?.waits}>
+          <LRow name="Waits">
+            <span>{waitsValue(entry()!.waits)}</span>
+          </LRow>
+        </Show>
+        <Show when={setup().url}>
+          <div class="lnr">
+            <OutLink href={setup().url}>{dashboardName(siteName(setup().url))}</OutLink>
+          </div>
+        </Show>
+      </LSec>
+      <section class="ads lns">
+        <h3>Channels</h3>
+        <ul class="lnl">
+          <For each={channels()} keyed={(c) => str(c.name)}>
+            {(c) => (
+              <li>
+                <ChannelRow
+                  icon={lineIcon(channelKind(c()), str(c().name))}
+                  name={ctx.label(str(c().name))}
+                  second={channelSecond(c(), via())}
+                  state={channelState(c(), checkOf(str(c().name)))}
+                  onOpen={() => ctx.pick("lines", channelRowSel(c()))}
+                />
+              </li>
+            )}
+          </For>
+          <ListAction icon="i-plus" label="Add a channel" disabled={offline()} onClick={() => addChannel(props.id)} />
+        </ul>
+      </section>
+      <div class="ads lns lnrm">
+        <Show when={removable(row() ?? { id: props.id }, bundled(), channels().length)} fallback={<p class="aq"><bdi>{pluginStays(bundled(), channels().length)}</bdi></p>}>
+          <button type="button" class="u-btn danger" onClick={() => (setWhy(""), setAsking(true))}>
+            <span>Remove plugin</span>
+          </button>
+        </Show>
+        <Show when={why()}>
+          <p class="lnwhy" role="alert">
+            {why()}
+          </p>
+        </Show>
+      </div>
+      <Confirm open={asking()} title={`Remove ${name()}?`} lead="Pill stops loading it. You can attach it again later." ok="Remove plugin" danger busy={busy()} onOk={() => void remove()} onCancel={() => setAsking(false)} />
+    </Show>
+  );
+}
+
+/**
+ * "Attach a plugin" as a page (the shipped form, `settings/AttachPlugin.tsx`): attached, the new plugin's page takes the
+ * form's place, and a toast says "{name} attached"; Cancel goes back to the list.
+ */
+function AttachPage(): JSX.Element {
+  const ctx = useAs();
+  const { rows: plugins, loaded } = useRowsLoaded("plugin", () => ({ kind: "plugin" }));
+  // The plugins there before this attach, taken once their rows are read: opened by its address before they are, an
+  // empty set would take the first plugin already there for the new one.
+  let before: Set<string> | null = null;
+  createEffect(loaded, (l) => {
+    if (l && !before) before = new Set(plugins().map((p) => str(p.id)));
+  });
+  const [waiting, setWaiting] = createSignal(false);
+  // The new plugin's row may arrive a moment after the hub's yes: its page opens once it does.
+  createEffect(
+    () => (waiting() && loaded() && before ? plugins().find((p) => !before!.has(str(p.id))) : undefined),
+    (fresh) => {
+      if (!fresh) return;
+      setWaiting(false);
+      ctx.pick("lines", LINES_SEL.plugin(str(fresh.id)));
+    },
+  );
+  return (
+    <>
+      <Head icon="i-plug" name="Attach a plugin" />
+      <div class="ads lns lnattach">
+        <AttachPlugin
+          kind="channel"
+          done={(attached) => {
+            if (attached === undefined) return ctx.pick("lines", null);
+            say(`${attached || "The plugin"} attached`);
+            setWaiting(true);
+          }}
+        />
+      </div>
+    </>
+  );
+}
+
+/**
+ * "Create a plugin with an agent" (A15; ruled 13 December): what the agent is asked, in plain words (the shipped brief,
+ * `settings/briefs.ts`), one field, and "Open in a new thread": a new thread's composer carrying the brief with the
+ * service named ("Not sent"), where the member adds anything, picks the model and presses Start. Nothing is made or
+ * sent from this page.
+ */
+function channelPluginBrief(service: string): Brief {
+  const base = newChannelPlugin();
+  const named = service.trim();
+  return { ...base, facts: [["Service", named]], instruction: `The service: ${named}\n\n${base.instruction}`, prompt: "Anything else the plugin should do?" };
+}
+
+function CreatePage(): JSX.Element {
+  const brief = newChannelPlugin();
+  const [answer, setAnswer] = createSignal("");
+  const [why, setWhy] = createSignal("");
+  const start = () => {
+    if (!answer().trim()) return void setWhy("Name the service first.");
+    setWhy("");
+    discussBrief(channelPluginBrief(answer()));
+  };
+  return (
+    <>
+      <Head icon="i-compose" name="Create a plugin with an agent" />
+      <section class="ads lns">
+        <h3>What the agent is asked</h3>
+        <Said class="lnbrief" text={brief.instruction} />
+      </section>
+      <form
+        class="ads lns"
+        onSubmit={(e) => {
+          e.preventDefault();
+          start();
+        }}
+      >
+        <Field label={brief.prompt ?? "Which service do people write to you on?"} value={answer()} onInput={setAnswer} error={why()} />
+        <div class="lnact">
+          <button type="submit" class="u-btn pri">
+            <span>Open in a new thread</span>
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}
+
+// ------------------------------------------------------------ a routine's page
+
+function Routine(props: { r: Row }): JSX.Element {
+  const ctx = useAs();
+  const last = () => Number(props.r.last_started ?? 0);
+  const does = () => (props.r.does ?? {}) as Row;
+  return (
+    <>
+      <div class="adh">
+        <span class="apic apxl" aria-hidden="true">
+          <Ic i="i-loop" class="ic s" />
+        </span>
+        <div>
+          <h2 tabindex="-1">{str(props.r.name)}</h2>
+          <div class="ameta">
+            <Owner r={props.r} />
+            <span>{scheduleWords(props.r.when)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="ads">
+        <div class="akv">
+          <div>
+            <span class="ak">On</span>
+            <span class="av">
+              <Toggle class="u-switch" checked={on(props.r)} aria-label={str(props.r.name)} onCheckedChange={(v: boolean) => void toggle(props.r, v)}>
+                <i />
+              </Toggle>
+            </span>
+          </div>
+          <div>
+            <span class="ak">Last run</span>
+            <span class="av">
+              <b class="num"><bdi>{last() ? when(last()) : "Not yet"}</bdi></b>
+            </span>
+          </div>
+          <div>
+            <span class="ak">Replies on</span>
+            <span class="av">
+              <b>{ctx.label(str((props.r.assistant as Row | undefined)?.line))}</b>
+            </span>
+          </div>
+          <Show when={str(does().model)}>
+            <div>
+              <span class="ak">Runs on</span>
+              <span class="av">
+                <b>{str(does().effort) ? `${str(does().model)}, ${cap(str(does().effort))}` : str(does().model)}</b>
+              </span>
+            </div>
+          </Show>
+          <div>
+            <span class="ak">Goes to</span>
+            <span class="av">
+              <b>{targetWords(targetOf(props.r.does), false, () => "")}</b>
+            </span>
+          </div>
+        </div>
+      </div>
+      <RunThreads routine={str(props.r.id)} owns={ownsThreads(props.r)} class="ads" />
+    </>
+  );
+}

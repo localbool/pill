@@ -1,0 +1,325 @@
+{
+  "spec": 1,
+  "id": "dev.pill.stripe-link",
+  "name": "Stripe Link",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Pay with your Link wallet, one approved card at a time",
+  "about": "Every purchase waits for your approval in the Link app, and each card number works only once.",
+  "tags": [
+    "link",
+    "wallet",
+    "payments",
+    "virtual-card",
+    "checkout",
+    "agent-payments"
+  ],
+  "setup_url": "https://app.link.com/wallet",
+  "setup_note": "Sign in with the phrase the CLI shows, then approve each purchase in the Link app.",
+  "category": "business_finance",
+  "subcategory": "payments_shops",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/stripe/link-cli",
+  "binary_name": "link-cli",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.7.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-macos-arm64",
+      "linux_x86_64": "https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-linux-x64",
+      "linux_arm64": "https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-linux-arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "afe68a4f2e9f6ed8079a3c17731d63f24e7cdca662a65c1dd3e52297eae00033",
+      "linux_x86_64": "0a9bdee17fdb74b2aeca5cf0fd400f44725fc1308dbb4e9eadef7072335a2124",
+      "linux_arm64": "88c41010c00903d05895822a15931b5d6480160584ed5a45b75fc4fad9f30b6e"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "link-cli",
+    "env_overrides": {
+      "NO_UPDATE_NOTIFIER": "1"
+    },
+    "blocked_subcommands": [
+      ["serve"],
+      ["mcp"],
+      ["skills"],
+      ["skill"],
+      ["identity"],
+      ["demo"],
+      ["onboard"],
+      ["test-helpers"],
+      ["auth", "login"],
+      ["auth", "logout"],
+      ["auth", "upgrade"],
+      ["payment-methods", "add"],
+      ["spend-request", "simulate"]
+    ],
+    "blocked_flags": [
+      { "flag": "--auth" },
+      { "flag": "--verbose" },
+      { "flag": "--mcp" },
+      { "flag": "--update" },
+      { "flag": "--incur-update-check" },
+      { "flag": "--incur-binary-apply" },
+      { "flag": "--approve" },
+      { "flag": "--use-approval-policy" },
+      { "flag": "--useApprovalPolicy" },
+      { "flag": "--approval-detail" },
+      { "flag": "--approvalDetail" },
+      { "flag": "--completion-callback-url" },
+      { "flag": "--completionCallbackUrl" },
+      { "flag": "--nonce" },
+      { "flag": "--token-offset" },
+      { "flag": "--token-limit" },
+      { "flag": "--full-output" },
+      { "subcommand": ["spend-request", "retrieve"], "flag": "--include", "tier": "read_only" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["auth", "status"],
+        ["user-info", "retrieve"],
+        ["payment-methods", "list"],
+        ["payment-methods", "retrieve"],
+        ["shipping-address", "list"],
+        ["approval-policy", "retrieve"],
+        ["spend-request", "list"],
+        ["spend-request", "retrieve"],
+        ["sources", "list"],
+        ["transactions", "list"],
+        ["balances", "list"],
+        ["insights", "list"],
+        ["insights", "list-available-types"],
+        ["mpp", "decode"],
+        ["ucp", "catalog", "search"],
+        ["ucp", "checkout", "retrieve"]
+      ],
+      "standard": [
+        ["auth", "status"],
+        ["user-info", "retrieve"],
+        ["payment-methods", "list"],
+        ["payment-methods", "retrieve"],
+        ["shipping-address", "list"],
+        ["approval-policy", "retrieve"],
+        ["spend-request", "list"],
+        ["sources", "list"],
+        ["transactions", "list"],
+        ["balances", "list"],
+        ["insights", "list"],
+        ["insights", "list-available-types"],
+        ["mpp", "decode"],
+        ["ucp", "catalog", "search"],
+        ["ucp", "checkout", "retrieve"],
+        ["spend-request", "retrieve"],
+        ["spend-request", "create"],
+        ["spend-request", "update"],
+        ["spend-request", "request-approval"],
+        ["spend-request", "cancel"],
+        ["mpp", "pay"],
+        ["ucp", "checkout", "create"],
+        ["ucp", "checkout", "update"],
+        ["ucp", "checkout", "complete"],
+        ["ucp", "checkout", "cancel"],
+        ["report"]
+      ],
+      "admin": [
+        ["auth", "status"],
+        ["user-info", "retrieve"],
+        ["payment-methods", "list"],
+        ["payment-methods", "retrieve"],
+        ["shipping-address", "list"],
+        ["approval-policy", "retrieve"],
+        ["spend-request", "list"],
+        ["sources", "list"],
+        ["transactions", "list"],
+        ["balances", "list"],
+        ["insights", "list"],
+        ["insights", "list-available-types"],
+        ["mpp", "decode"],
+        ["ucp", "catalog", "search"],
+        ["ucp", "checkout", "retrieve"],
+        ["spend-request", "retrieve"],
+        ["spend-request", "create"],
+        ["spend-request", "update"],
+        ["spend-request", "request-approval"],
+        ["spend-request", "cancel"],
+        ["mpp", "pay"],
+        ["ucp", "checkout", "create"],
+        ["ucp", "checkout", "update"],
+        ["ucp", "checkout", "complete"],
+        ["ucp", "checkout", "cancel"],
+        ["report"],
+        ["payment-methods", "update"]
+      ]
+    },
+    "output_redaction": {
+      "presets": ["payment_card"]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "file_envs": {
+      "LINK_AUTH_FILE": "link-cli/session.json"
+    }
+  },
+  "auth": {
+    "providers_label": "What agents may use",
+    "providers": [
+      {
+        "id": "payments",
+        "name": "Payments",
+        "note": "One-time cards and machine payments, each approved in the Link app",
+        "flow": "device_code",
+        "login_args": [
+          "auth",
+          "login",
+          "--client-name",
+          "Pill",
+          "--no-financial-insights",
+          "--interval",
+          "2",
+          "--max-attempts",
+          "150",
+          "--format",
+          "jsonl"
+        ],
+        "test_args": [
+          "auth",
+          "status",
+          "--format",
+          "json"
+        ],
+        "test_json_match": {
+          "0.authenticated": true
+        },
+        "logout_args": [
+          "auth",
+          "logout",
+          "--format",
+          "json"
+        ]
+      },
+      {
+        "id": "payments_insights",
+        "name": "Payments and insights",
+        "note": "Also balances, transactions and spending insights",
+        "flow": "device_code",
+        "login_args": [
+          "auth",
+          "login",
+          "--client-name",
+          "Pill",
+          "--interval",
+          "2",
+          "--max-attempts",
+          "150",
+          "--format",
+          "jsonl"
+        ],
+        "test_args": [
+          "auth",
+          "status",
+          "--format",
+          "json"
+        ],
+        "test_json_match": {
+          "0.authenticated": true
+        },
+        "logout_args": [
+          "auth",
+          "logout",
+          "--format",
+          "json"
+        ]
+      },
+      {
+        "id": "insights",
+        "name": "Insights only",
+        "note": "Balances, transactions and spending insights; no payments",
+        "flow": "device_code",
+        "login_args": [
+          "auth",
+          "login",
+          "--client-name",
+          "Pill",
+          "--no-agentic-payments",
+          "--interval",
+          "2",
+          "--max-attempts",
+          "150",
+          "--format",
+          "jsonl"
+        ],
+        "test_args": [
+          "auth",
+          "status",
+          "--format",
+          "json"
+        ],
+        "test_json_match": {
+          "0.authenticated": true
+        },
+        "logout_args": [
+          "auth",
+          "logout",
+          "--format",
+          "json"
+        ]
+      }
+    ]
+  },
+  "agent_hints": {
+    "recommend_when": "Use when the member wants to pay merchants, create spend requests, or manage saved cards via Stripe Link Agent Wallet across one or more Link accounts. Not for Stripe merchant billing/payouts or accounting ledgers.",
+    "summary_line": "Stripe Link wallet: pay with one-time cards or machine payments, each approved in the Link app.",
+    "capability_tags": [
+      "payments",
+      "virtual-cards",
+      "wallet",
+      "checkout",
+      "machine-payments",
+      "spending-insights"
+    ],
+    "quick_examples": [
+      "link-cli payment-methods list --format json",
+      "link-cli spend-request create --payment-method-id csmrpd_... --merchant-name \"Example Shop\" --merchant-url https://shop.example.com --amount 2500 --currency usd --context \"...\" --format json",
+      "link-cli spend-request retrieve lsrq_... --interval 5 --timeout 100 --format json",
+      "link-cli spend-request retrieve lsrq_... --include card --output-file /private/folder/from/mktemp-d/card.json --format json",
+      "link-cli mpp pay https://api.example.com/paid --context \"...\" --format json",
+      "link-cli payment-methods update csmrpd_... --nickname \"Travel\" --is-default true --format json"
+    ],
+    "safety_notes": [
+      "Card numbers never go in the chat. On your own machine: make a private folder in your shell (d=$(mktemp -d)), retrieve with --include card --output-file \"$d/card.json\" --format json (an absolute path, never the profile folder; stdout then shows brand, last4 and expiry only), use the fields only by command substitution inside the command that fills the checkout (e.g. $(jq -r .card.number \"$d/card.json\")), never read, cat or print the file into the conversation, and rm -rf \"$d\" right after.",
+      "From another machine or a sandbox, card checkout (--include card) is not supported yet: the file would land in a folder deleted when the run ends. Pay there with mpp pay or ucp checkout complete, which use a payment token and no card number.",
+      "At read-only, spend-request retrieve shows a request's status only: --include needs the standard level. As a second line of defence, card numbers and security codes are scrubbed from what a run prints in its JSON, YAML, TOON and Markdown output; never rely on it to show a card.",
+      "Waiting for approval: poll with --interval 5 --timeout 100 (or --max-attempts 20) so a run ends before Pill's 120-second limit, then poll again if the member has not approved yet.",
+      "Every spend request moves real money once the member approves it in the Link app: give an honest --context (at least 100 characters), the exact merchant and amount, and show the member the approval_url. An agent never approves its own request (--approve, --use-approval-policy and --approval-detail are blocked).",
+      "Each Link account is its own profile; pick a card inside an account with --payment-method-id (payment-methods list shows nicknames and the default).",
+      "Signing in, signing out and widening access are the member's, in Pill's integration settings: auth login, logout and upgrade are blocked for agents, as are serve, mcp, skills, identity, demo, onboard, payment-methods add and spend-request simulate."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.link.com",
+      "login.link.com",
+      "app.link.com"
+    ]
+  }
+}

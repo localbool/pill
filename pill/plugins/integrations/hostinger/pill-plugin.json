@@ -1,0 +1,113 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hostinger",
+  "name": "Hostinger",
+  "aliases": ["hPanel"],
+  "version": "0.1.2",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "VPS, web hosting, domains and DNS",
+  "about": "Manages VPS machines, websites, domains and WordPress; buying a new VPS plan always asks you first.",
+  "tags": ["cloud", "servers", "hostinger", "vps", "hosting", "domains", "dns", "wordpress", "firewalls"],
+  "setup_url": "https://hpanel.hostinger.com/profile/api",
+  "setup_note": "In hPanel, open Account, API and generate a new API token.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/hostinger/api-cli",
+  "binary_name": "hostinger",
+  "install": {
+    "strategy": "github_release",
+    "version": "9.14.3",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-darwin-amd64.tar.gz",
+      "linux_x86_64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "b67fe67cd69cdb392987b5f828b434cb0fcc8f25c41b2a350d6253ec6926c178",
+      "darwin_x86_64": "c4eedd227c652ae2bac1e6f8d1155b3b3206ea232aa39da75f1f90799a647ae7",
+      "linux_x86_64": "60fae492a9ff37b7d1452ed51814f07f8e7a6d6a59e457b09cf3da9226f89c32",
+      "linux_arm64": "63a3bbe7336e8db7c379b638cf60d65b11e0a287e2869b3479a1a7903397b7f2"
+    },
+    "asset_pattern": "hostinger",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "hostinger",
+    "args": ["--config=/dev/null/none"],
+    "blocked_subcommands": [
+      ["auth", "login"],
+      ["auth", "logout"],
+      ["config", "set"],
+      ["config", "unset"],
+      ["completion", "install"],
+      ["preview"]
+    ],
+    "blocked_flags": [
+      { "flag": "--config" },
+      { "subcommand": ["link"], "flag": "--global" },
+      { "subcommand": ["unlink"], "flag": "--global" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "HOSTINGER_API_TOKEN",
+        "label": "API token",
+        "create_url": "https://hpanel.hostinger.com/profile/api",
+        "create_note": "Account, API: choose Generate token, pick an expiry, and copy it once.",
+        "hint": "A Hostinger API token reaches the whole account: VPS, hosting, domains and billing."
+      }
+    ],
+    "test_args": ["vps", "data-centers", "list", "--format", "json", "--no-input"]
+  },
+  "agent_hints": {
+    "summary_line": "Hostinger: VPS machines, firewalls and snapshots, web hosting sites, domains, DNS zones and WordPress deploys.",
+    "recommend_when": "Use for Hostinger: set up, start, stop, snapshot and firewall VPS machines, manage web hosting sites, domains, DNS zones and WordPress, and deploy a folder with hostinger up. VPS plans bill by term, so a purchase needs the owner's yes. Not for Hetzner, Vultr or Linode.",
+    "capability_tags": ["cloud", "servers", "vps", "hosting", "domains", "dns"],
+    "quick_examples": ["hostinger vps virtual-machines list --format json", "hostinger dns records list <domain> --format json", "hostinger domains portfolio list --format json"],
+    "safety_notes": [
+      "purchase, recreate, stop, restore and subscription changes are billable or destructive: confirm with the member first.",
+      "hostinger up overwrites a website's files: confirm the domain first.",
+      "preview (a public tunnel to a local or LAN web server) is blocked: never expose a local service.",
+      "auth login (a local OAuth callback), config set|unset, completion install, --config and link|unlink --global are blocked; --config is pinned to /dev/null/none, so the node user's ~/.hostinger.yaml is never read and no config is ever written."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "provisioning_steps": [
+        "Never buy a VPS without the owner's yes: a plan bills for a whole term. Reuse a free machine from hostinger vps virtual-machines list --format json, or, once approved, hostinger vps virtual-machines purchase --item-id <price item from hostinger billing catalog list> --setup '<setup JSON>' --yes (the JSON itself, inline).",
+        "Pick a template and data center: hostinger vps templates list --format json and hostinger vps data-centers list --format json.",
+        "Store the first-boot shell script (Hostinger runs it once after install; it is not cloud-init): hostinger vps post-install-scripts create --name pill-node-<label> --content '<script>', and note its id.",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one).",
+        "Set it up with that key: hostinger vps virtual-machines setup <vm-id> --data-center-id <id> --template-id <id> --hostname <label> --ssh-keys '<hub_ssh_public_key>' --post-install-script-id <script-id>",
+        "Poll hostinger vps virtual-machines get <vm-id> --format json until its state is running, read its IPv4 address, then wait until port 22 answers.",
+        "Attach it with agent_node_attach: integration_id hostinger, this profile, transport ssh_tunnel, ssh.host <ipv4>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and pass it to setup --ssh-keys (or register it once per project with hostinger vps public-keys create --name pill-<project> --key '<hub_ssh_public_key>', reusing the entry hostinger vps public-keys list --format json shows with the same key). Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys, and keep a shared entry at teardown.",
+      "firewall_guidance": "hostinger vps firewall create --name pill-node-<label>, then hostinger vps firewall create-rule <firewall-id> --protocol SSH --port 22 --source custom --source-detail <hub egress IP>, the workload's own ports (HTTP, HTTPS), and hostinger vps firewall activate <firewall-id> <vm-id>. ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "Hostinger machines are bought by the month or year, so they suit long-lived servers: a dedicated agent session on the node deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "hostinger vps virtual-machines stop <vm-id> --yes, hostinger billing subscriptions disable-auto-renewal <subscription-id> --yes (a VPS bills by term), then delete what it made: hostinger vps post-install-scripts delete <script-id> --yes, hostinger vps firewall delete <firewall-id> --yes (keep the project's shared public key)"
+    }
+  },
+  "permissions": {
+    "network": ["developers.hostinger.com", "*.hstgr.io"]
+  }
+}

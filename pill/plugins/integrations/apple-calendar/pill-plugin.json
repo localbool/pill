@@ -1,0 +1,254 @@
+{
+  "spec": 1,
+  "id": "dev.pill.apple-calendar",
+  "name": "Apple Calendar",
+  "aliases": [
+    "Calendar.app",
+    "macOS Calendar",
+    "EventKit"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Events in Calendar on a Mac: read, add and change",
+  "tags": [
+    "calendar",
+    "events",
+    "apple",
+    "mac",
+    "macos",
+    "schedule",
+    "meetings",
+    "appointments",
+    "eventkit",
+    "invitations",
+    "availability"
+  ],
+  "setup_url": "https://support.apple.com/guide/mac-help/control-access-to-calendars-on-mac-mchl6d8fd5f8/mac",
+  "setup_note": "Allow Pill to use your calendars on this Mac. Every account Calendar syncs is included.",
+  "setup_steps": [
+    {
+      "text": "Add your calendar accounts (iCloud, Google, Exchange and others) to Calendar on this Mac."
+    },
+    {
+      "text": "The first time Pill reads your calendars, macOS asks whether it may. Allow it, or turn Pill on in System Settings, Privacy & Security, Calendars."
+    }
+  ],
+  "tips": [
+    {
+      "title": "What each level can do",
+      "text": "Read-only lists calendars and events, searches them and checks availability. Standard also adds, changes and deletes events and answers invitations."
+    },
+    {
+      "title": "Every account at once",
+      "text": "It reads the calendars Calendar shows on this Mac, whichever account they come from. To reach a calendar server from another machine, use Calendar & Contacts instead."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "mail_calendar",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/BRO3886/ical",
+  "binary_name": "ical",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.14.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/BRO3886/ical/releases/download/v0.14.1/ical-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/BRO3886/ical/releases/download/v0.14.1/ical-darwin-amd64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "d399c6ced5dd76cb5f27d1e4c54ef29275813928bc701554e02465213a33235b",
+      "darwin_x86_64": "a8c8f9a971fab8ab4d9efa1502a5b17d80b2497b6a5d625e1de25be7313387d4"
+    },
+    "asset_pattern": "ical",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "ical",
+    "env_overrides": {
+      "ICAL_NO_UPDATE_CHECK": "1",
+      "ICAL_SESSION": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "skills"
+      ],
+      [
+        "join"
+      ],
+      [
+        "completion"
+      ],
+      [
+        "calendars",
+        "delete"
+      ],
+      [
+        "calendars",
+        "rm"
+      ],
+      [
+        "calendars",
+        "remove"
+      ],
+      [
+        "cals",
+        "delete"
+      ],
+      [
+        "cals",
+        "rm"
+      ],
+      [
+        "cals",
+        "remove"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--interactive"
+      },
+      {
+        "flag": "-i"
+      },
+      {
+        "subcommand": [
+          "export"
+        ],
+        "flag": "--output-file",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": [
+      "macos"
+    ],
+    "execution_locality": "macos_node_only",
+    "per_machine": true,
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "calendars",
+          "list"
+        ],
+        [
+          "calendars",
+          "ls"
+        ],
+        [
+          "cals",
+          "list"
+        ],
+        [
+          "cals",
+          "ls"
+        ],
+        [
+          "list"
+        ],
+        [
+          "ls"
+        ],
+        [
+          "events"
+        ],
+        [
+          "today"
+        ],
+        [
+          "upcoming"
+        ],
+        [
+          "next"
+        ],
+        [
+          "soon"
+        ],
+        [
+          "show"
+        ],
+        [
+          "get"
+        ],
+        [
+          "info"
+        ],
+        [
+          "search"
+        ],
+        [
+          "find"
+        ],
+        [
+          "inbox"
+        ],
+        [
+          "free"
+        ],
+        [
+          "export"
+        ],
+        [
+          "version"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "local_permission",
+    "os_permissions": [
+      "calendars"
+    ],
+    "test_args": [
+      "calendars",
+      "list",
+      "-o",
+      "json"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Apple Calendar (ical, macOS EventKit): list, search, add, change and delete events in every calendar the Mac syncs.",
+    "recommend_when": "Use on a Mac to read or change the member's calendar: today's and upcoming events, search, free time, invitations, and adding, moving or deleting events across iCloud, Google and Exchange. Not for a calendar server from another machine.",
+    "capability_tags": [
+      "calendar",
+      "events",
+      "schedule",
+      "meetings",
+      "availability",
+      "invitations"
+    ],
+    "quick_examples": [
+      "ical today -o json",
+      "ical upcoming --days 7 -o json",
+      "ical search \"dentist\" -o json",
+      "ical add \"Team sync\" -s \"tomorrow 10am\" -e \"tomorrow 10:30am\" -c Work -o json",
+      "ical show --id <event-id> -o json",
+      "ical update --id <event-id> -s \"friday 3pm\" -o json",
+      "ical delete --id <event-id> --force"
+    ],
+    "safety_notes": [
+      "Standard adds, changes and deletes events in the member's real calendars, and they sync to every device. Show the event, its calendar and the time first.",
+      "delete and update of a repeating event can change one occurrence or the whole series: say which before running it.",
+      "rsvp answers an invitation, which tells its organizer, and add or update with --invite emails an invitation to each attendee: confirm who first.",
+      "Always act on an event by its full id (--id <id>, from -o json), never by a row number: row numbers come from the last listing any Pill run made on this Mac, so another thread may have replaced them. Interactive mode (-i) and the event picker need a terminal, and delete needs --force.",
+      "Blocked: skills (writes agent files), join (opens a browser), completion, and deleting whole calendars."
+    ]
+  },
+  "permissions": {
+    "os_permissions": [
+      "calendars"
+    ]
+  }
+}

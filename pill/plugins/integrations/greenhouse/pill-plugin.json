@@ -1,0 +1,116 @@
+{
+  "spec": 1,
+  "id": "dev.pill.greenhouse",
+  "name": "Greenhouse",
+  "aliases": [
+    "Greenhouse Recruiting",
+    "applicant tracking system"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Candidates, applications, jobs and scorecards",
+  "about": "Reads candidates, applications, jobs and scorecards in Greenhouse Recruiting, within the access your company turns on.",
+  "tags": [
+    "applicant-tracking",
+    "recruiting",
+    "candidates",
+    "scorecards",
+    "interview-stages",
+    "job-applications"
+  ],
+  "setup_url": "https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools",
+  "setup_note": "A Site Admin adds Pill under Dev Center, MCP Access, with the redirect pattern below; then sign in to Greenhouse.",
+  "setup_steps": [
+    {
+      "text": "Greenhouse's MCP server is in open beta on the Core, Plus and Pro tiers, and a Site Admin sets it up."
+    },
+    {
+      "text": "A Site Admin opens Dev Center, MCP Access, Clients, chooses Add client, names it Pill and enters this redirect URL pattern: ^http://127\\.0\\.0\\.1:51132/callback$"
+    },
+    {
+      "text": "On the same page the Site Admin picks what connected tools may reach. Greenhouse's default is read-only: applications, candidates, jobs, interview stages, rejection reasons, scorecards and users."
+    },
+    {
+      "text": "Press Connect and sign in to Greenhouse in the browser with your own account. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Greenhouse runs this server itself. What an agent reads or changes through it goes through Greenhouse, as it would in Greenhouse's own apps."
+    },
+    {
+      "title": "Your Site Admin sets the ceiling",
+      "text": "What a Site Admin turns on under MCP Access is the most any connection reaches, and each person sees only what their own Greenhouse account can. After a change there, sign in again."
+    },
+    {
+      "title": "US hosting",
+      "text": "Greenhouse hosts its MCP server in the US."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.greenhouse.io/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "redirect_uri": "http://127.0.0.1:51132/callback",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Greenhouse (hosted): candidates, applications, jobs, interview stages and scorecards; stage moves where allowed.",
+    "recommend_when": "Use for hiring data in Greenhouse Recruiting: find candidates and applications, read jobs, interview stages, rejection reasons and scorecards. Not for Ashby or Workable, and not for HR records after hire (HiBob, Personio).",
+    "capability_tags": [
+      "candidates",
+      "applications",
+      "scorecards",
+      "interview-stages",
+      "recruiting"
+    ],
+    "quick_examples": [
+      "List the open applications for one job and their current stages",
+      "Read the submitted scorecards for a candidate before a debrief",
+      "Find a candidate by name or email and show their applications"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Greenhouse's servers, as it would from Greenhouse's own apps.",
+      "Moving an application to another stage, rejecting or hiring, editing a candidate, adding notes and submitting scorecards act as the member, and a rejection can email the candidate: show what will change and confirm each first.",
+      "Candidate records (resumes, contact details, scorecards and notes) hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Greenhouse permissions: an empty answer can mean no access, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.greenhouse.io",
+      "auth.greenhouse.io"
+    ]
+  }
+}

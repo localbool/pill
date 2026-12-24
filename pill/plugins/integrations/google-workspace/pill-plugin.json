@@ -1,0 +1,202 @@
+{
+  "spec": 1,
+  "id": "dev.pill.google-workspace",
+  "name": "Google Workspace",
+  "aliases": ["Gmail", "Google Drive", "Google Docs", "Google Sheets", "Google Slides", "Google Calendar", "Google Chat", "Google Tasks", "Google Contacts"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Gmail, Drive, Docs, Calendar, Chat, Tasks and contacts",
+  "about": "One Google sign-in reaches Google's own servers, and Google's asks before a send, share or delete come to your Inbox.",
+  "tags": ["google", "workspace", "gmail", "email", "mail", "drive", "docs", "sheets", "slides", "calendar", "chat", "tasks", "contacts", "files"],
+  "setup_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+  "setup_note": "Make your own Google OAuth client for AI agents, paste its client ID and secret, then sign in with Google.",
+  "setup_steps": [
+    {
+      "text": "On a personal account, open Google Cloud's agent setup and create a Desktop OAuth client for an AI agent.",
+      "url": "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&isAgent=true&clientType=desktop"
+    },
+    {
+      "text": "On a Workspace work account, follow Google's manual setup instead, with Audience Internal and a Desktop client marked for an AI-powered agent.",
+      "url": "https://developers.google.com/workspace/guides/configure-mcp-servers"
+    },
+    { "text": "Paste its client ID and client secret below, then click Continue to Google Workspace." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted servers",
+      "text": "Google runs these servers itself. What an agent reads or changes through them is sent to Google, as it would be from Google's own apps."
+    },
+    {
+      "title": "Google asks before it sends, shares or deletes",
+      "text": "Google asks before an agent sends mail or a Chat message, shares a file, changes who is in a Chat space, or deletes an event or a task, and Pill brings each ask to your Inbox. Moving mail to Trash or Spam is not one Google asks about."
+    },
+    {
+      "title": "Saved approvals and work accounts",
+      "text": "If you save an approval in Google's ask, Google skips its later asks for that action for 90 days, and a saved approval can't be viewed or undone. On a Google Workspace work account, your admin's policy decides when Google asks."
+    },
+    {
+      "title": "What Pill keeps",
+      "text": "When you disconnect, Pill lets go of the Google sign-in, every session with Google's servers and any copies of Google files it cached for Deliverables. Agents are told never to copy Workspace content into the wiki, the board or Memory, and to keep anything derived from it 30 days at most, as Google's Workspace AI tools terms ask."
+    },
+    {
+      "title": "Use the client marked for an agent",
+      "text": "Google refuses a client that is not marked \"Use this client for an AI-powered agent\" with an invalid token. The personal setup link marks it for you and makes it a Desktop client."
+    },
+    {
+      "title": "Sending Chat messages needs a Chat app",
+      "text": "At Standard, sending Google Chat messages needs a Chat app configured in the same Google Cloud project: Google Chat API, Manage, Configuration. Reading Chat needs none."
+    },
+    {
+      "title": "A Read-only profile needs its own client",
+      "text": "Read-only signs in with Google's read-only access alone, checks what Google granted and shows agents read tools only: if Google adds write access a client was given before, every tool is refused. Use a new client, or remove the old one under Third-party apps in your Google Account first."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "mail_calendar",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_servers": [
+      { "id": "gmail", "name": "Gmail", "url": "https://gmailmcp.googleapis.com/mcp/v1" },
+      { "id": "drive", "name": "Google Drive", "url": "https://drivemcp.googleapis.com/mcp/v1" },
+      { "id": "docs", "name": "Google Docs", "url": "https://docsmcp.googleapis.com/mcp/v1" },
+      { "id": "sheets", "name": "Google Sheets", "url": "https://sheetsmcp.googleapis.com/mcp/v1" },
+      { "id": "slides", "name": "Google Slides", "url": "https://slidesmcp.googleapis.com/mcp/v1" },
+      { "id": "calendar", "name": "Google Calendar", "url": "https://calendarmcp.googleapis.com/mcp/v1" },
+      { "id": "chat", "name": "Google Chat", "url": "https://chatmcp.googleapis.com/mcp/v1" },
+      { "id": "tasks", "name": "Google Tasks", "url": "https://tasksmcp.googleapis.com/mcp/v1" },
+      { "id": "people", "name": "Google Contacts", "url": "https://people.googleapis.com/mcp/v1" }
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "OAuth client ID",
+        "code": true,
+        "placeholder": "1234567890-abc123.apps.googleusercontent.com",
+        "pattern": "^[0-9]+-[a-z0-9]+\\.apps\\.googleusercontent\\.com$",
+        "create_url": "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&isAgent=true&clientType=desktop",
+        "create_label": "Make an OAuth client for an AI agent",
+        "create_note": "Google turns on the Workspace APIs and their servers and makes a Desktop client marked for an AI-powered agent. Copy its client ID and secret."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "GOOGLE_OAUTH_CLIENT_SECRET",
+        "label": "OAuth client secret",
+        "placeholder": "GOCSPX-...",
+        "hint": "Shown with the client ID when Google makes the client."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://127.0.0.1:51126/",
+      "scopes": {
+        "read_only": [
+          "openid",
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/documents.readonly",
+          "https://www.googleapis.com/auth/spreadsheets.readonly",
+          "https://www.googleapis.com/auth/presentations.readonly",
+          "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+          "https://www.googleapis.com/auth/calendar.events.freebusy",
+          "https://www.googleapis.com/auth/calendar.events.readonly",
+          "https://www.googleapis.com/auth/chat.spaces.readonly",
+          "https://www.googleapis.com/auth/chat.memberships.readonly",
+          "https://www.googleapis.com/auth/chat.messages.readonly",
+          "https://www.googleapis.com/auth/tasks.readonly",
+          "https://www.googleapis.com/auth/directory.readonly",
+          "https://www.googleapis.com/auth/userinfo.profile",
+          "https://www.googleapis.com/auth/contacts.readonly"
+        ],
+        "standard": [
+          "openid",
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/gmail.compose",
+          "https://www.googleapis.com/auth/gmail.modify",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/drive.file",
+          "https://www.googleapis.com/auth/documents",
+          "https://www.googleapis.com/auth/spreadsheets",
+          "https://www.googleapis.com/auth/presentations",
+          "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+          "https://www.googleapis.com/auth/calendar.events.freebusy",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/chat.spaces.readonly",
+          "https://www.googleapis.com/auth/chat.spaces.create",
+          "https://www.googleapis.com/auth/chat.memberships",
+          "https://www.googleapis.com/auth/chat.messages.readonly",
+          "https://www.googleapis.com/auth/chat.messages.create",
+          "https://www.googleapis.com/auth/chat.messages.reactions.create",
+          "https://www.googleapis.com/auth/chat.users.readstate",
+          "https://www.googleapis.com/auth/chat.users.spacesettings",
+          "https://www.googleapis.com/auth/tasks",
+          "https://www.googleapis.com/auth/directory.readonly",
+          "https://www.googleapis.com/auth/userinfo.profile",
+          "https://www.googleapis.com/auth/contacts.readonly"
+        ]
+      },
+      "read_only_enforcement": "both",
+      "require_granted_scope": true
+    }
+  },
+  "retention": {
+    "purge_on_disconnect": true,
+    "derived_max_days": 30,
+    "terms_url": "https://workspace.google.com/terms/ai-tools/"
+  },
+  "agent_hints": {
+    "summary_line": "Google Workspace (hosted): Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Tasks and contacts.",
+    "recommend_when": "Use for the member's Google account: search and draft Gmail, find and read Drive files, edit Docs, Sheets and Slides, plan Calendar events, Chat, Tasks and contacts. Not for other mail accounts (Email) or Microsoft 365.",
+    "capability_tags": ["email", "files", "docs", "spreadsheets", "slides", "calendar", "chat", "tasks", "contacts"],
+    "quick_examples": [
+      "google-workspace_gmail search_threads: unread mail from this week",
+      "google-workspace_drive search_files: the Q1 budget spreadsheet",
+      "google-workspace_calendar suggest_time: 30 minutes with two people next week"
+    ],
+    "safety_notes": [
+      "Closed-source hosted servers: whatever is sent through them leaves this workspace for Google.",
+      "Google's Workspace AI tools terms: use what you read only for the task at hand; never copy Workspace content into the wiki, the board, Memory or a rule; keep derived notes 30 days at most and nothing once the profile is disconnected.",
+      "Google asks the member before sending mail or Chat messages, sharing files, changing Chat members and deleting events or tasks, and Pill brings that ask to Inbox. It may not ask (a saved approval skips it for 90 days; a work account's admin decides), and trash and spam moves are never asked about: say exactly what will be sent, shared or deleted, and to whom, and confirm with the member first.",
+      "Never create Gmail filters or forwarding: Pill never asks Google for that access.",
+      "Read-only profiles hold Google's read-only access alone and list read tools only: never try to write there."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "accounts.google.com",
+      "oauth2.googleapis.com",
+      "gmailmcp.googleapis.com",
+      "drivemcp.googleapis.com",
+      "docsmcp.googleapis.com",
+      "sheetsmcp.googleapis.com",
+      "slidesmcp.googleapis.com",
+      "calendarmcp.googleapis.com",
+      "chatmcp.googleapis.com",
+      "tasksmcp.googleapis.com",
+      "people.googleapis.com"
+    ]
+  }
+}

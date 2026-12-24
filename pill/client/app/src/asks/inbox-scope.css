@@ -1,0 +1,98 @@
+/* The Inbox's scope picker (`InboxScopePicker.tsx`): the pill and the list are the new thread's place picker's (`.ntp-*`,
+   design/in-app.css), one drawing for both. Here is what the Inbox adds: a count of the asks waiting on each scope, and
+   the desktop's head holding the pill beside its title. The phone's bar is mobile-inbox.css's. */
+
+/* A row's end: the tick, then the count. The counts alone keep the edge, one under the other whatever is picked, their
+   last figures in line (the same inset in each capsule, tabular figures); a tick with no count after it stands on the
+   middle of a one-figure count. */
+.isp .ntp-l .ntp-o:not(:has(> .isp-cnt)) > .ntp-c {
+  margin-inline-end: 3px;
+}
+/* A scope's asks waiting: the sidebar's own count (`.np`), a capsule in the member's colour, figures alone. */
+.isp .isp-cnt {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--u-r-pill);
+  background: var(--yours);
+  color: var(--on-yours);
+  font: 600 12px/20px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.isp-sheet .isp .isp-cnt {
+  min-width: 22px;
+  height: 22px;
+  font: 600 13px/22px var(--u-sans);
+}
+
+/* ── The Inbox's head on the desktop and the tablet ────────────────────────────────────────────────────────────
+   Its name and the scope beside it (one block), then the sync's words, History and Quick review at the end, on one
+   line. The pill alone gives way (its name cut); the title, the words, History and Quick review never do. */
+.bd .main.akn > .mh {
+  flex-wrap: nowrap;
+  /* The pane is a grid of one track of no set width: the head's whole name would widen it past the pane. */
+  min-width: 0;
+}
+.bd .main.akn > .mh > .akn-who {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  /* The head's one push to the end (below). */
+  margin-inline-end: auto;
+}
+.bd .main.akn > .mh > .akn-who > h1.tt {
+  flex: none;
+}
+.bd .main.akn > .mh > .akn-who > .isp-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.bd .main.akn > .mh > .sy-st {
+  flex: none;
+}
+.bd .main.akn > .mh > .rq-go {
+  flex: none;
+}
+/* One push to the end, whatever the head holds: the title block takes it (above), so the live sessions' pill (the
+   sidebar put away), the sync's words (shown, or kept hidden for another slot), History and Quick review stand together
+   at the end, the head's 8px apart. Each carries a push of its own elsewhere (`session-chrome-pill.css`, `sync.css`,
+   `inbox-history.css`, `review-queue.css`, a head's `.btn`); here none does, so two never split the free space. */
+.bd .main.akn > .mh > .akn-who ~ :is(.sy-st, .mh-hist, .rq-go, .btn),
+.bd .main.akn > .mh > .akn-who ~ .scp-at > .scp {
+  /* Both sides: an older head's `.btn` pushes with a physical left, an inline end in right to left. */
+  margin-inline: 0;
+}
+/* The narrowest pane (a small window, the sidebar open): History is its clock alone, as on the phone (its name stays in
+   its label and its tip), so it and Quick review keep the title's line. The sync's words, and a live session's pill, go
+   on lines of their own under it: nothing moves as they come and go, and nothing runs past the pane. */
+.bd .main.akn[data-pw~="le460"] > .mh {
+  flex-wrap: wrap;
+}
+.bd .main.akn[data-pw~="le460"] > .mh > .akn-who {
+  /* From less than what the two controls leave it, or Quick review would wrap; it grows to the rest. */
+  flex: 1 1 120px;
+}
+.bd .main.akn[data-pw~="le460"] > .mh > .mh-hist {
+  width: var(--u-tap);
+  min-width: var(--u-tap);
+  padding: 0;
+}
+.bd .main.akn[data-pw~="le460"] > .mh > .mh-hist > span {
+  display: none;
+}
+.bd .main.akn[data-pw~="le460"] > .mh > .scp-at > .scp {
+  order: 1;
+  flex: 1 0 100%;
+  max-width: 100%;
+}
+.bd .main.akn[data-pw~="le460"] > .mh > .sy-st {
+  order: 1;
+  flex: 1 0 100%;
+  max-width: none;
+  margin-inline: 0;
+}

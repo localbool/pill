@@ -1,0 +1,94 @@
+{
+  "spec": 1,
+  "id": "dev.pill.help-scout",
+  "name": "Help Scout",
+  "aliases": ["HelpScout", "shared inbox", "help desk"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Support conversations, customers and reports",
+  "about": "Finds and summarizes support conversations, customer history, reports and help articles, without changing anything.",
+  "tags": [
+    "support",
+    "customer-support",
+    "customer-service",
+    "conversations",
+    "inbox",
+    "shared-inbox",
+    "customers",
+    "reports",
+    "help-center",
+    "articles",
+    "helpdesk"
+  ],
+  "setup_url": "https://docs.helpscout.com/article/1779-connect-your-ai-agent-with-help-scout-to-search-conversations-and-pull-reports",
+  "setup_note": "Sign in with your own Help Scout user and approve access. Your account needs API access.",
+  "setup_steps": [
+    { "text": "Press Connect and sign in to Help Scout in the browser with your own user. Light users and the Free plan can't connect." },
+    { "text": "To search help articles too, paste a Docs API key into Help Scout's own authorization page (Your Profile, Authentication, Docs API Keys). Leave it empty otherwise." },
+    { "text": "Approve access. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Help Scout runs this server itself. What an agent reads through it is sent to Help Scout, as it would be from Help Scout's own apps."
+    },
+    {
+      "title": "Read-only by design",
+      "text": "Help Scout's server reads and never writes: agents can't reply to customers, add notes or change tags through it. Agents draft replies for you to send from Help Scout."
+    },
+    {
+      "title": "Reports and help articles",
+      "text": "Report tools return data on the Plus and Pro plans only. Help article tools need the Docs API key given at sign-in."
+    },
+    {
+      "title": "What you can see",
+      "text": "The server reaches only the inboxes and customers your own Help Scout user can see."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.helpscout.net/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth"
+  },
+  "agent_hints": {
+    "summary_line": "Help Scout (hosted, read-only): search and read conversations, customers, inboxes, saved replies, reports and Docs.",
+    "recommend_when": "Use to research support in Help Scout: search and summarize conversations, read a customer's history, browse saved replies, pull reports and search Docs. It can't reply or change anything. Not for Intercom, Front, Plain, Pylon or Zoho Desk.",
+    "capability_tags": ["support", "conversations", "customers", "reports", "saved-replies", "docs"],
+    "quick_examples": [
+      "Search conversations that mention a refund in the last 30 days and group them by cause",
+      "Read a customer's profile and conversation history, then draft a reply for the member to send",
+      "Pull this month's happiness report and the conversations behind low ratings"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read through it leaves this workspace for Help Scout.",
+      "Customer replies are draft-only: nothing here sends one. Write the reply in this conversation for the member to send from Help Scout, and never claim a reply was sent.",
+      "Read-only: Pill lists and calls only the tools Help Scout marks as read-only, even on an account that kept write tools from Help Scout's beta.",
+      "Conversations hold whatever customers wrote, passwords and card numbers included: quote only what the task needs, and never copy customer data into the wiki, the board or Memory.",
+      "Report tools return no data on the Standard plan, and help article tools need the Docs API key given at sign-in: say so rather than retrying."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.helpscout.net"]
+  }
+}

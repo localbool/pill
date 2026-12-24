@@ -1,0 +1,87 @@
+{
+  "spec": 1,
+  "id": "dev.pill.ocrmypdf",
+  "name": "OCRmyPDF",
+  "display_name": "Searchable PDFs",
+  "aliases": [
+    "OCR",
+    "Tesseract"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Lets you search and copy text in scanned PDFs",
+  "about": "Adds a hidden text layer in many languages, and straightens and rotates crooked pages along the way.",
+  "tags": [
+    "pdf",
+    "ocr",
+    "scans",
+    "documents",
+    "scan",
+    "text-recognition",
+    "searchable",
+    "extract-text",
+    "deskew"
+  ],
+  "setup_url": "https://ocrmypdf.readthedocs.io/en/latest/installation.html",
+  "setup_note": "Needs Tesseract and Ghostscript on the node; the install guide lists the packages.",
+  "category": "files_documents",
+  "subcategory": "pdfs_conversion",
+  "tier": "open_source_cli",
+  "license": "MPL-2.0",
+  "upstream_repo": "https://github.com/ocrmypdf/OCRmyPDF",
+  "binary_name": "ocrmypdf",
+  "install": {
+    "strategy": "uv",
+    "version": "17.15.1",
+    "package_spec": "ocrmypdf",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "ocrmypdf",
+    "blocked_flags": [
+      { "flag": "--plugin" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "OCRmyPDF: OCR scanned PDFs into searchable PDF/A, deskew and rotate pages, extract text.",
+    "recommend_when": "Use when a PDF is a scan or photo whose text cannot be searched or copied: adds a text layer (many languages), deskews and rotates pages, writes PDF/A and extracts the text. Not for splitting or merging PDFs (QPDF).",
+    "capability_tags": [
+      "ocr",
+      "pdf",
+      "pdfa",
+      "scans",
+      "extract-text",
+      "deskew"
+    ],
+    "quick_examples": [
+      "ocrmypdf --deskew --rotate-pages in.pdf out.pdf",
+      "ocrmypdf -l eng+ara --sidecar out.txt in.pdf out.pdf",
+      "ocrmypdf --skip-text in.pdf out.pdf"
+    ],
+    "safety_notes": [
+      "Write to a new output file; never overwrite the original scan.",
+      "Never pass --plugin: it loads Python code into the run."
+    ]
+  }
+}

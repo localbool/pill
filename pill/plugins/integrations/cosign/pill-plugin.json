@@ -1,0 +1,167 @@
+{
+  "spec": 1,
+  "id": "dev.pill.cosign",
+  "name": "Cosign",
+  "aliases": ["Sigstore", "container signing", "signature verification", "SLSA provenance"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Proves who built your containers and files",
+  "about": "Verifies and makes signatures and attestations for container images and files, keyed or keyless.",
+  "tags": [
+    "security",
+    "signing",
+    "signatures",
+    "verification",
+    "sigstore",
+    "supply-chain",
+    "containers",
+    "attestations",
+    "provenance",
+    "sbom",
+    "slsa"
+  ],
+  "setup_url": "https://docs.sigstore.dev/cosign/",
+  "setup_note": "Nothing to sign in to for checking signatures. Keyless signing asks you to approve a one-time code in your browser.",
+  "setup_steps": [
+    { "text": "Checking signatures needs nothing: connect and verify public images and files right away." },
+    { "text": "To sign, either let an agent make a key pair in a folder you choose, or approve keyless signing with the one-time code it shows you; keyless signatures record your email in the public Sigstore log.", "url": "https://docs.sigstore.dev/cosign/signing/overview/" }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/sigstore/cosign",
+  "binary_name": "cosign",
+  "install": {
+    "strategy": "github_release",
+    "version": "3.1.7",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-darwin-arm64",
+      "darwin_x86_64": "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-darwin-amd64",
+      "linux_x86_64": "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64",
+      "linux_arm64": "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-arm64"
+    },
+    "sha256": {
+      "darwin_arm64": "b631fe3891235e5359c0564b789b958862b36cb16ef476954caac7e57c150522",
+      "darwin_x86_64": "95e7b4de8ede9874d7e3550e80ba792341490fa6ad33b8dd704dec9fa86943b6",
+      "linux_x86_64": "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
+      "linux_arm64": "c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "cosign",
+    "blocked_flags": [
+      { "flag": "--fulcio-auth-flow" },
+      { "flag": "--oidc-redirect-url" },
+      { "flag": "--allow-insecure-registry" },
+      { "flag": "--allow-http-registry" },
+      { "flag": "--insecure-skip-verify" },
+      { "flag": "--show-sensitive-values" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["verify"],
+        ["verify-attestation"],
+        ["verify-blob"],
+        ["verify-blob-attestation"],
+        ["triangulate"],
+        ["tree"],
+        ["download", "signature"],
+        ["download", "sbom"],
+        ["download", "attestation"],
+        ["dockerfile", "verify"],
+        ["manifest", "verify"],
+        ["bundle", "inspect"],
+        ["public-key"],
+        ["generate"],
+        ["env"],
+        ["version"]
+      ],
+      "standard": [
+        ["verify"],
+        ["verify-attestation"],
+        ["verify-blob"],
+        ["verify-blob-attestation"],
+        ["triangulate"],
+        ["tree"],
+        ["download", "signature"],
+        ["download", "sbom"],
+        ["download", "attestation"],
+        ["dockerfile", "verify"],
+        ["manifest", "verify"],
+        ["bundle", "inspect"],
+        ["public-key"],
+        ["generate"],
+        ["env"],
+        ["version"],
+        ["sign"],
+        ["sign-blob"],
+        ["attest"],
+        ["attest-blob"],
+        ["attach", "signature"],
+        ["attach", "sbom"],
+        ["attach", "attestation"],
+        ["upload", "blob"],
+        ["upload", "wasm"],
+        ["bundle", "create"],
+        ["bundle", "create-from-container"],
+        ["bundle", "upgrade"],
+        ["generate-key-pair"],
+        ["import-key-pair"],
+        ["save"],
+        ["trusted-root", "create"],
+        ["signing-config", "create"],
+        ["login"]
+      ]
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "TUF_ROOT": "cache/sigstore",
+      "DOCKER_CONFIG": "config/docker"
+    }
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Cosign: verify and make Sigstore signatures and attestations for container images and files.",
+    "recommend_when": "Use to check that a container image, release file or SBOM was signed by who it claims (keyed or keyless Sigstore), read its attestations or provenance, or to sign and attest your own builds. Not for finding vulnerabilities (Trivy, OSV-Scanner).",
+    "capability_tags": ["signing", "verification", "sigstore", "supply-chain", "attestations", "provenance", "containers"],
+    "quick_examples": [
+      "cosign verify --certificate-identity-regexp '^https://github.com/sigstore/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/sigstore/cosign/cosign:v3.1.7",
+      "cosign verify-blob --bundle file.sigstore.json --certificate-identity you@example.com --certificate-oidc-issuer https://github.com/login/oauth file",
+      "cosign verify-blob --key cosign.pub --bundle file.bundle file",
+      "cosign tree ghcr.io/org/app:1.0"
+    ],
+    "safety_notes": [
+      "Read-only runs only verify, inspect and download signatures; signing, attesting, uploading and key making need Standard, and clean, copy, load and initialize need Admin.",
+      "Keyless signing always uses the one-time-code (device) sign-in: no browser is opened and nothing listens on the machine. It publishes the signer's identity to the public Rekor log; never sign keyless without the member's consent.",
+      "Never pass --insecure-ignore-tlog or --insecure-ignore-sct when verifying something the member relies on: they skip transparency checks."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "tuf-repo-cdn.sigstore.dev",
+      "rekor.sigstore.dev",
+      "fulcio.sigstore.dev",
+      "oauth2.sigstore.dev",
+      "timestamp.sigstore.dev",
+      "ghcr.io",
+      "index.docker.io",
+      "registry-1.docker.io",
+      "auth.docker.io"
+    ]
+  }
+}

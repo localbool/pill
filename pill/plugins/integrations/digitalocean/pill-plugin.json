@@ -1,0 +1,174 @@
+{
+  "spec": 1,
+  "id": "dev.pill.digitalocean",
+  "name": "DigitalOcean",
+  "aliases": ["Droplets"],
+  "version": "0.3.2",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, apps and managed databases",
+  "about": "Creates, resizes or removes cloud servers, and runs Kubernetes clusters, Spaces storage, load balancers and DNS.",
+  "tags": ["cloud", "droplets", "kubernetes", "digitalocean", "spaces", "app-platform", "databases", "servers", "dns"],
+  "setup_url": "https://cloud.digitalocean.com/account/api/tokens",
+  "setup_note": "Generate a personal access token with the scopes this profile needs.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/digitalocean/doctl",
+  "binary_name": "doctl",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.17.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-darwin-amd64.tar.gz",
+      "linux_x86_64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "be8edb079c037f67b08efe247dc2adf58047f34b144b821cc57941137c30db73",
+      "darwin_x86_64": "c43c0146c2637a3d55ed592a43a406deeff0e2070e7decc4c33a23ad1d99e651",
+      "linux_x86_64": "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de",
+      "linux_arm64": "d1605b496bcf0ee3a34e3188f931f6b3e616621a872f8000d7d20b94f8939b90"
+    },
+    "asset_pattern": "doctl",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "doctl",
+    "env_overrides": {
+      "DOCTL_DISABLE_DEVICE_ID": "1"
+    },
+    "blocked_subcommands": [
+      ["version"],
+      ["auth", "init"],
+      ["auth", "login"],
+      ["serverless", "install"],
+      ["serverless", "upgrade"],
+      ["sandbox", "install"],
+      ["sandbox", "upgrade"],
+      ["sbx", "install"],
+      ["sbx", "upgrade"],
+      ["sls", "install"],
+      ["sls", "upgrade"],
+      ["harness-runtime"],
+      ["hr"],
+      ["agent"],
+      ["agents"],
+      ["ohr"],
+      ["auth", "token"],
+      ["auth", "switch"],
+      ["compute", "ssh"],
+      ["compute", "microvm", "port-forward"],
+      ["spaces", "keys", "create"],
+      ["spaces", "k", "create"],
+      ["sp", "keys", "create"],
+      ["sp", "k", "create"],
+      ["compute", "microvm", "access-token", "create"],
+      ["compute", "microvm", "access-tokens", "create"],
+      ["compute", "microvm", "access-token", "c"],
+      ["compute", "microvm", "access-tokens", "c"],
+      ["registry", "login"],
+      ["registry", "docker-config"],
+      ["registry", "kubernetes-manifest"],
+      ["registries", "login"],
+      ["registries", "docker-config"],
+      ["registries", "kubernetes-manifest"],
+      ["reg", "login"],
+      ["reg", "docker-config"],
+      ["reg", "kubernetes-manifest"],
+      ["r", "login"],
+      ["r", "docker-config"],
+      ["r", "kubernetes-manifest"],
+      ["regs", "login"],
+      ["regs", "docker-config"],
+      ["regs", "kubernetes-manifest"],
+      ["rs", "login"],
+      ["rs", "docker-config"],
+      ["rs", "kubernetes-manifest"],
+      ["registry", "config"],
+      ["registry", "k8s"],
+      ["registries", "config"],
+      ["registries", "k8s"],
+      ["reg", "config"],
+      ["reg", "k8s"],
+      ["r", "config"],
+      ["r", "k8s"],
+      ["regs", "config"],
+      ["regs", "k8s"],
+      ["rs", "config"],
+      ["rs", "k8s"]
+    ],
+    "blocked_flags": [
+      { "flag": "--config" },
+      { "flag": "-c" },
+      { "flag": "--context" },
+      { "flag": "--api-url" },
+      { "flag": "-u" },
+      { "flag": "--access-token" },
+      { "flag": "-t" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "DIGITALOCEAN_ACCESS_TOKEN",
+        "label": "Personal access token",
+        "create_url": "https://cloud.digitalocean.com/account/api/tokens",
+        "permissions": {
+          "read_only": ["Read Only"],
+          "standard": ["Custom Scopes, with update for what agents manage"],
+          "admin": ["Full Access"]
+        },
+        "placeholder": "dop_v1_...",
+        "pattern": "^dop_v1_[a-f0-9]{64}$"
+      }
+    ],
+    "test_args": ["account", "get", "--output", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "DigitalOcean: manage Droplets, Kubernetes, managed databases, App Platform, Spaces and DNS.",
+    "recommend_when": "Use for DigitalOcean: create, resize or destroy Droplets, run Kubernetes clusters, managed databases, App Platform apps, Spaces object storage, load balancers and DNS. Not for AWS, Azure or Hetzner.",
+    "capability_tags": ["cloud", "droplets", "kubernetes", "databases", "dns", "apps", "storage"],
+    "quick_examples": ["doctl compute droplet list --output json", "doctl apps list --output json", "doctl kubernetes cluster list --output json"],
+    "safety_notes": [
+      "delete, resize and power actions are destructive or billable: confirm with the member first.",
+      "auth init, auth login and the harness-runtime family (port-forward tunnels, local proxies, skill publishing) are blocked.",
+      "Credential printers and minters are blocked: registry login, docker-config (config) and kubernetes-manifest (k8s) under every registry alias (registry, registries, reg, r, regs, rs), spaces keys create (sp, k) and compute microvm access-token(s) create (c). databases get, connection and user commands still print passwords: share them only with the member."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "cloud_init_flag": "--user-data",
+      "provisioning_steps": [
+        "Pick a size, image and region: doctl compute size list -o json, doctl compute image list-distribution -o json and doctl compute region list -o json.",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one). Reuse its entry when doctl compute ssh-key list -o json shows the same public key or fingerprint; else register it once: doctl compute ssh-key create pill-<project> --public-key '<hub_ssh_public_key>' -o json. Note its fingerprint.",
+        "Create the Droplet; the user data is its text, as a run reads no file: doctl compute droplet create <label> --size <slug> --image ubuntu-24-04-x64 --region <region> --ssh-keys <fingerprint> --user-data '<cloud-init text>' --tag-names pill-managed --wait -o json",
+        "Read its public IPv4 (networks.v4, type public) from doctl compute droplet get <droplet-id> -o json, then wait until port 22 answers and cloud-init has finished.",
+        "Attach it with agent_node_attach: integration_id digitalocean, this profile, transport ssh_tunnel, ssh.host <ipv4>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and register it once per project (doctl compute ssh-key create --public-key), then reuse that entry, found by its fingerprint, for every later Droplet: DigitalOcean refuses the same key twice. Pass no key and no key path to agent_node_attach; the hub dials with the project's own key. Never use the owner's own keys, and keep the shared entry at teardown.",
+      "firewall_guidance": "doctl compute firewall create --name pill-node-<label> --tag-names pill-managed --inbound-rules 'protocol:tcp,ports:22,address:<hub egress IP>/32' plus the workload's own ports, and outbound rules for tcp and udp to 0.0.0.0/0. ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "doctl compute droplet delete <droplet-id> --force (then doctl compute firewall delete <firewall-id> --force; keep the project's shared SSH key for its other Droplets)"
+    }
+  },
+  "permissions": {
+    "network": ["api.digitalocean.com"]
+  }
+}

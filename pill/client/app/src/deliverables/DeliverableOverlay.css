@@ -1,0 +1,29 @@
+/* The Deliverable Overlay (`DeliverableOverlay.tsx`): the file over the whole window, the screen it came from inert
+   behind it. Its frame is the surface's own (Expanded, or the phone's layout); only the box it stands in and its foot
+   are drawn here. The ask's pin box (`.akp-file`, ask-view.css) is overridden in full: the overlay never takes its
+   column height or its rounded border. */
+.dlo{position:fixed;inset:var(--vv-top,0px) 0 auto 0;z-index:60;height:var(--app-h,min(100%,100dvh));background:var(--u-ground);color:var(--u-text)}
+.dlo>.akp-file,.dlo>.akp-file[data-placement]{position:absolute;inset:0;z-index:auto;width:100%;height:100%;min-width:0;border:0;border-radius:0;overflow:hidden;background:var(--u-ground)}
+/* `inset:0` stands inside the overlay's box, never inside its padding: the file's box itself keeps the bar clear of the
+   status bar and the Dynamic Island, and its sides clear of a phone's cutout (an iPad, a notched phone, a standalone
+   PWA). A phone's surface is fixed and clears the top itself (`.dlv[data-placement=mobile]`): nothing more under it. */
+.dlo>.akp-file:is([data-placement="compare"],[data-placement="fullpage"]){box-sizing:border-box;padding:var(--u-safe-t,0px) var(--u-safe-r,0px) 0 var(--u-safe-l,0px)}
+.dlo>.akp-file:is([data-placement="compare"],[data-placement="fullpage"]):has([data-placement="mobile"]){padding:0}
+
+/* The foot: the notes' count and the gallery's place as tokens, Done at the end. One row, never wrapping into prose. */
+.dlo-foot{display:flex;align-items:center;gap:8px;min-height:var(--u-tap);min-width:0}
+.dlo-nav{display:inline-flex;align-items:center;gap:2px;flex:none}
+.dlo-tok{display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dlo-nav .dlo-tok{background:none;padding:0 6px;color:var(--u-text-2)}
+.dlo-count[data-zero]{background:none;color:var(--u-text-2)}
+.dlo-gap{flex:1 1 auto;min-width:0}
+.dlo-done{flex:none}
+/* Done clears the home indicator wherever there is one: a phone, and an iPad Expanded. */
+.dlo .dlv-host-foot{padding-bottom:max(8px,var(--u-safe-b,0px))}
+/* Focus comes to the overlay itself as it opens: it draws no ring of its own (its controls do). */
+.dlo:focus{outline:none}
+
+/* A finger on a tablet or a phone: every control in the foot 44px. */
+@media (pointer:coarse){
+  .dlo-foot :is(button,.u-btn,.u-ib){min-height:44px;min-width:44px}
+}

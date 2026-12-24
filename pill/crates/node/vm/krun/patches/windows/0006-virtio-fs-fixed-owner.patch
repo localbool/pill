@@ -1,0 +1,123 @@
+Pill patch 0006 for libkrun v2.0.0 (Windows only; build-windows.sh): a
+Windows share may report one fixed owner, so its guest may cache attributes.
+
+libkrun's simplified permissions report each file as owned by whoever asks,
+which no guest may cache; its mode with a fixed owner (the same answer for
+every asker, cached for the time given) was macOS's and Linux's alone. The
+Windows passthrough reports it with patch 0003 (`Config::fixed_owner`); here
+the device takes it on Windows too, and upstream's tests of it run there.
+Nothing else changes: on macOS and Linux it is as it was.
+
+diff --git a/src/devices/src/virtio/fs/device.rs b/src/devices/src/virtio/fs/device.rs
+index 75720dd..13c1ef8 100644
+--- a/src/devices/src/virtio/fs/device.rs
++++ b/src/devices/src/virtio/fs/device.rs
+@@ -228,7 +228,7 @@ impl Fs {
+         if cfg!(target_os = "linux") && matches!(semantics, PermissionSemantics::LinuxSimplified) {
+             return false;
+         }
+-        if cfg!(not(any(target_os = "macos", target_os = "linux")))
++        if cfg!(not(any(target_os = "macos", target_os = "linux", windows)))
+             && matches!(semantics, PermissionSemantics::LinuxSimplifiedFixedOwner)
+         {
+             return false;
+@@ -245,7 +245,7 @@ impl Fs {
+             self.cached_attr_timeout
+         };
+         cfg.xattr = complete;
+-        #[cfg(any(target_os = "macos", target_os = "linux"))]
++        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+         {
+             cfg.fixed_owner = None;
+         }
+@@ -255,7 +255,7 @@ impl Fs {
+ 
+     /// Sets the owner that `LinuxSimplifiedFixedOwner` reports; fails in any other mode.
+     pub fn set_fixed_owner(&mut self, uid: u32, gid: u32) -> bool {
+-        #[cfg(any(target_os = "macos", target_os = "linux"))]
++        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+         if let Some(cfg) = self.passthrough_cfg.as_mut()
+             && matches!(
+                 cfg.semantics,
+@@ -271,7 +271,7 @@ impl Fs {
+ 
+     /// Whether the device is in `LinuxSimplifiedFixedOwner` mode with no owner set.
+     pub fn lacks_fixed_owner(&self) -> bool {
+-        #[cfg(any(target_os = "macos", target_os = "linux"))]
++        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+         if let Some(cfg) = self.passthrough_cfg.as_ref() {
+             return matches!(
+                 cfg.semantics,
+@@ -581,7 +581,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(any(target_os = "macos", target_os = "linux"))]
++    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+     fn fixed_owner_semantics_keep_attributes_cacheable() {
+         let mut fs = filesystem(Some("/".into()));
+         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
+@@ -596,7 +596,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(any(target_os = "macos", target_os = "linux"))]
++    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+     fn fixed_owner_is_rejected_in_other_semantics() {
+         let mut fs = filesystem(Some("/".into()));
+         let other_semantics: &[PermissionSemantics] = if cfg!(target_os = "linux") {
+@@ -616,7 +616,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(any(target_os = "macos", target_os = "linux"))]
++    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+     fn changing_semantics_clears_the_fixed_owner() {
+         let mut fs = filesystem(Some("/".into()));
+         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
+@@ -627,8 +627,8 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+-    fn fixed_owner_semantics_are_rejected_off_macos_and_linux() {
++    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
++    fn fixed_owner_semantics_are_rejected_elsewhere() {
+         let mut fs = filesystem(Some("/".into()));
+         assert!(!fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
+         assert!(!fs.set_fixed_owner(1234, 5678));
+@@ -725,7 +725,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", windows))]
+     fn fixed_owner_semantics_use_the_cache_timeouts() {
+         let mut fs = filesystem(Some("/".into()));
+         let attr_timeout = Duration::from_millis(123);
+diff --git a/src/devices/src/virtio/fs/mod.rs b/src/devices/src/virtio/fs/mod.rs
+index bac6fa3..cf61549 100644
+--- a/src/devices/src/virtio/fs/mod.rs
++++ b/src/devices/src/virtio/fs/mod.rs
+@@ -104,7 +104,7 @@ pub enum PermissionSemantics {
+     LinuxSimplified = 1,
+     /// As `LinuxSimplified`, but report ownership as the uid and gid set with
+     /// `set_fixed_owner`, so attributes are the same for every caller and stay cacheable.
+-    /// Supported on macOS and Linux hosts only.
++    /// Supported on macOS, Linux and Windows hosts.
+     LinuxSimplifiedFixedOwner = 2,
+ }
+ 
+diff --git a/src/libkrun/src/api/device_builders.rs b/src/libkrun/src/api/device_builders.rs
+index 2f9dd87..498f494 100644
+--- a/src/libkrun/src/api/device_builders.rs
++++ b/src/libkrun/src/api/device_builders.rs
+@@ -762,7 +762,7 @@ impl<'vmm> FsDevice<'vmm> {
+     /// `LinuxSimplifiedFixedOwner` also disables xattrs and idmaps, but keeps attribute
+     /// caching, and needs an owner from [`set_fixed_owner`](Self::set_fixed_owner).
+     /// Selecting `LinuxSimplified` on a Linux host, or `LinuxSimplifiedFixedOwner` on a host
+-    /// other than macOS or Linux, returns `ConfigurationError::InvalidArg` without changing the device configuration.
++    /// other than macOS, Linux or Windows, returns `ConfigurationError::InvalidArg` without changing the device configuration.
+     /// Selecting the semantics again clears the fixed owner.
+     /// A NullFs device has no host permission semantics and returns `ConfigurationError::InvalidArg`.
+     pub fn set_permission_semantics(

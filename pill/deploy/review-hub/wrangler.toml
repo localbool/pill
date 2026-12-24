@@ -1,0 +1,37 @@
+# The review hub's Worker and container (README.md). Not deployed by anything in this repository: deploying it is
+# the owner's call (`npx wrangler deploy` from this folder, once the steps in README.md are done).
+name = "pill-review-hub"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+# Reached at its own address (README.md, "Address"); workers.dev stays off so there is one way in.
+workers_dev = false
+# routes = [{ pattern = "review-hub.pill.dev", custom_domain = true }]
+
+[[containers]]
+class_name = "ReviewHub"
+# Built from pill/ (two folders up), as the Dockerfile says.
+image = "./Dockerfile"
+image_build_context = "../.."
+# pill-hub, its stand-in node and the realistic workspace: 4 GiB of memory is ample.
+instance_type = "standard-1"
+# One review hub: every screen reaches the same instance and the same workspace.
+max_instances = 1
+
+[[durable_objects.bindings]]
+name = "REVIEW_HUB"
+class_name = "ReviewHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReviewHub"]
+
+[vars]
+# The hub's https address, which its pairing links name. Required: until it is set, the Worker starts nothing.
+REVIEW_HUB_URL = ""
+# Minutes with no request and no screen connected before the container stops (5 to 360, Cloudflare's most).
+SLEEP_AFTER_MINUTES = "30"
+# The reviewer link: its days (1-90), how many screens it lets in (1-500), and the member it pairs them as.
+PILL_HUB_REVIEW_DAYS = "90"
+PILL_HUB_REVIEW_MAX_USES = "50"
+PILL_HUB_REVIEW_MEMBER = "App Review"
+# PILL_HUB_REVIEW_TOKEN is a secret, never here: `npx wrangler secret put PILL_HUB_REVIEW_TOKEN`.

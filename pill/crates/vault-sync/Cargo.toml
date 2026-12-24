@@ -1,0 +1,46 @@
+# Password manager sync (VS-1): the adapter every manager implements, the
+# registry the hub and the node dispatch through, and the pure pieces both
+# need (an item's keyed fingerprint, URLs and domains normalized, the
+# namespaced vault names synced items are kept under).
+#
+# No SQLite binding: the node's workspace (`crates/node`) and the main one
+# (`pill/`) each link a different `rusqlite`, and both link this crate.
+[package]
+name = "pill-vault-sync"
+description = "Password manager sync: the adapter trait, provider registry, item fingerprints, domains and namespaced vault keys."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pill_vault_sync"
+path = "src/lib.rs"
+
+[dependencies]
+pill-proto = { path = "../proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zeroize = "1.8"
+thiserror = "2"
+# The whole Public Suffix List (ICANN and PRIVATE sections), compiled in:
+# where a login's registrable domain ends (`domain::extract_etld_plus_one`).
+psl = "2"
+async-trait = "0.1"
+# The adapters' shared runtime (VS-1R): a manager's CLI run with a bound on
+# its time and output (`cli::SystemCommandRunner`), files read and written.
+tokio = { version = "1", features = ["process", "io-util", "time", "rt", "fs", "sync", "macros"] }
+# Attachments, keys and blobs some managers' CLIs speak in base64.
+base64 = "0.22"
+# KeePassXC databases (VS-2G), read and written in pure Rust: `.kdbx` v3
+# and v4, no CLI and no C library.
+keepass = { version = "0.8", features = ["save_kdbx4"] }
+
+# A manager's CLI and all it starts, ended as one (`process::windows`): npm's
+# run under `cmd.exe`, their `node` a child of it.
+[target.'cfg(windows)'.dependencies]
+pill-platform = { path = "../platform" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

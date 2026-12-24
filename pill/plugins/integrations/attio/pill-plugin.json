@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.attio",
+  "name": "Attio",
+  "aliases": [
+    "Attio CRM"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "People, companies, deals and lists in your workspace",
+  "about": "Finds people and companies, reviews deals and list entries, and adds notes or updates records after you approve.",
+  "tags": [
+    "attio",
+    "crm",
+    "sales",
+    "people",
+    "companies",
+    "deals",
+    "lists",
+    "notes",
+    "pipeline",
+    "investing"
+  ],
+  "setup_url": "https://docs.attio.com/mcp/overview",
+  "setup_note": "Sign in with Attio and pick the workspace Pill may reach.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with Attio in the browser."
+    },
+    {
+      "text": "Choose the workspace and approve access. Add a profile for each other workspace."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Attio runs this server itself. What an agent reads or changes through it goes to Attio, as it would from Attio's own apps."
+    },
+    {
+      "title": "Your Attio permissions apply",
+      "text": "The connection acts as you: it reaches only the records and lists your Attio member can access."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Attio grants one level of access, so Pill holds Read-only by listing only the tools Attio marks read-only. Standard can also create and update records, lists, notes, tasks and views, and change the data model, after you approve each change."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.attio.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Attio (hosted): search and read people, companies, deals, lists, notes and tasks; create and update them on Standard.",
+    "recommend_when": "Use when the member's CRM is Attio: find a person or company, review deals or list entries such as a fundraising or deal-flow pipeline, read notes, or add a note or task. Not for HubSpot, Salesforce or Close CRM.",
+    "capability_tags": [
+      "crm",
+      "people",
+      "companies",
+      "deals",
+      "lists",
+      "notes",
+      "tasks"
+    ],
+    "quick_examples": [
+      "list-records on companies filtered by domain, then get-note-body for its recent notes",
+      "List entries in a pipeline list grouped by stage",
+      "On Standard, add a meeting note to a person after the member confirms"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Attio.",
+      "Creating or updating records, list entries, notes or tasks changes the member's shared workspace: say what will change and confirm first.",
+      "update-data-model changes the workspace's objects and attributes for everyone, and deleting tasks or views can't be undone: confirm each one with the member.",
+      "On a Read-only grant, only search and read; Pill refuses tools Attio does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.attio.com",
+      "app.attio.com"
+    ]
+  }
+}

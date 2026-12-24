@@ -1,0 +1,695 @@
+// A device that holds a working set (`workingSet`): the hello says `working_set` and the welcome says whether the hub
+// holds one; a copy kept in the other mode is let go before the line is dialled, and a working set kept from a hub
+// that no longer holds one is taken whole from nothing; rows read on demand (a page, threads by id, a thread opened
+// that the copy lacks) are taken in without overwriting a newer row or moving what the copy is caught up to. Then the
+// same against the real hub (the stand-in), cold and warm.
+
+import "fake-indexeddb/auto";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { Copy } from "../src/copy.js";
+import { IdbDisk } from "../src/disk.js";
+import { Engine, threadsPageFilters } from "../src/engine.js";
+import type { AnyRow, ClientFrame, Row } from "../src/frames.js";
+import { THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE } from "../src/frames.js";
+import { startLocal } from "../src/local.js";
+import type { ToPage } from "../src/protocol.js";
+import { StandIn, until } from "./hub.js";
+
+const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000, saveEvery: 20, locks: null };
+const MEMBER = "mem_01JD0000000000000000000003";
+const KEY = "hpk_0123456789abcdef0123";
+
+const threadRow = (n: number, rev = 100 + n, more: Row = {}): Row => ({
+  id: `thr_01JD000000000000000${String(n).padStart(7, "0")}`,
+  project: null,
+  title: `Thread ${n}`,
+  state: "asleep",
+  origin: { kind: "member", member: MEMBER },
+  pinned: false,
+  last_at: 1_794_873_600_000 + n,
+  rev,
+  created_rev: 10 + n,
+  ...more,
+});
+
+/** One line to a played hub: the frames it hears, and what it answers. */
+interface Played {
+  hellos: Array<Extract<ClientFrame, { t: "hello" }>>;
+  gets: Array<Extract<ClientFrame, { t: "get" }>>;
+}
+
+/**
+ * A hub played in this process. Each line it is dialled on (`n` from 0) is answered by `script` once the hello comes,
+ * a frame per task; a `get` by `answer`.
+ */
+function playedHub(script: (n: number, hello: Extract<ClientFrame, { t: "hello" }>) => object[], answer: (get: Extract<ClientFrame, { t: "get" }>) => object[] = () => []) {
+  const played: Played = { hellos: [], gets: [] };
+  let lines = 0;
+  const socket = class {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSING = 2;
+    static readonly CLOSED = 3;
+    readyState = 0;
+    binaryType = "arraybuffer";
+    bufferedAmount = 0;
+    onopen: ((e: unknown) => void) | null = null;
+    onmessage: ((e: unknown) => void) | null = null;
+    onclose: ((e: unknown) => void) | null = null;
+    onerror: ((e: unknown) => void) | null = null;
+    private n = lines++;
+    private queue: object[] = [];
+    constructor(readonly url: string) {
+      setImmediate(() => {
+        this.readyState = 1;
+        this.onopen?.({ type: "open" });
+      });
+    }
+    private play(frames: object[]) {
+      const start = this.queue.length === 0;
+      this.queue.push(...frames);
+      if (!start) return;
+      const next = () => {
+        const frame = this.queue.shift();
+        if (!frame || this.readyState !== 1) return;
+        const body = new TextEncoder().encode(JSON.stringify(frame));
+        const out = new Uint8Array(body.length + 2);
+        out[0] = 1;
+        out.set(body, 2);
+        this.onmessage?.({ data: out.buffer });
+        if (this.queue.length) setImmediate(next);
+      };
+      setImmediate(next);
+    }
+    send(data: Uint8Array) {
+      if (data[1] !== 0) return;
+      const frame = JSON.parse(new TextDecoder().decode(data.subarray(2))) as ClientFrame;
+      if (frame.t === "hello") {
+        played.hellos.push(frame);
+        this.play(script(this.n, frame));
+      } else if (frame.t === "get") {
+        played.gets.push(frame);
+        this.play(answer(frame));
+      }
+    }
+    close() {
+      if (this.readyState >= 2) return;
+      this.readyState = 3;
+      setImmediate(() => this.onclose?.({ type: "close", code: 1000, reason: "" }));
+    }
+  } as unknown as typeof WebSocket;
+  return { socket, played };
+}
+
+const welcome = (rev: number, workingSet: boolean) => ({
+  t: "welcome",
+  member: MEMBER,
+  rev,
+  batch_ms: 100,
+  screenful: 400,
+  warm_most: 64,
+  version: 1,
+  features: workingSet ? ["catch_up_parts", WORKING_SET_FEATURE] : ["catch_up_parts"],
+  hub_key: KEY,
+});
+
+/** A whole catch-up at `rev` of these threads. */
+const whole = (rev: number, threads: Row[]) => [
+  { t: "rows", reset: ["core"], changes: [{ change: "put", row: { kind: "workspace", row: { name: "Played", rev: 1 } } }] },
+  { t: "caught_up", rev, part: "core" },
+  { t: "rows", reset: ["threads"], changes: threads.map((row) => ({ change: "put", row: { kind: "thread", row } })), slim: true },
+  { t: "rows", reset: ["open"], changes: [] },
+  { t: "caught_up", rev, part: "first" },
+  { t: "caught_up", rev, part: "threads" },
+  { t: "caught_up", rev },
+];
+
+function engineOn(socket: typeof WebSocket, name: string, workingSet: boolean, posted: ToPage[] = []) {
+  return new Engine({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk(name), socket, post: (m) => posted.push(m), workingSet, ...quick });
+}
+
+async function caughtUp(engine: Engine) {
+  await until(() => engine.caughtUp, 10_000, "caught up");
+}
+
+test("the hello says working_set only when asked; the welcome says whether the hub holds one", async () => {
+  for (const [asked, holds] of [[true, true], [true, false], [false, false]] as const) {
+    const { socket, played } = playedHub(() => [welcome(50, holds), ...whole(50, [threadRow(1)])]);
+    const posted: ToPage[] = [];
+    const engine = engineOn(socket, `ws-hello-${asked}-${holds}`, asked, posted);
+    await engine.start();
+    await caughtUp(engine);
+    assert.equal(played.hellos[0]!.features?.includes(WORKING_SET_FEATURE), asked);
+    assert.equal(engine.workingSetActive, holds);
+    const last = posted.filter((m) => m.op === "status").at(-1);
+    assert.equal(last?.op === "status" && last.status.workingSetActive, holds);
+    engine.stop();
+    await engine.saveNow();
+  }
+});
+
+test("a copy kept in the other mode is let go before the line is dialled, both ways", async () => {
+  const rows = Array.from({ length: 300 }, (_, n) => threadRow(n));
+  // Kept with every row.
+  const first = playedHub(() => [welcome(500, false), ...whole(500, rows)]);
+  const a = engineOn(first.socket, "ws-mode", false);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+
+  // Started with a working set: nothing of it is built on, and the hello says so.
+  const second = playedHub(() => [welcome(600, true), ...whole(600, rows.slice(0, 20))]);
+  const b = engineOn(second.socket, "ws-mode", true);
+  await b.start();
+  assert.equal(b.counts.modeReset, 1);
+  await caughtUp(b);
+  assert.deepEqual(second.played.hellos[0]!.have, { core: 0, open: 0, threads: 0 }, "the copy kept without a working set is not built on");
+  assert.equal(b.copy.kind("thread").size, 20);
+  b.stop();
+  await b.saveNow();
+
+  // Read back: the working set alone is on the device; built on with a working set.
+  const third = playedHub(() => [welcome(700, true), { t: "caught_up", rev: 700, part: "core" }, { t: "caught_up", rev: 700, part: "first" }, { t: "caught_up", rev: 700, part: "threads" }, { t: "caught_up", rev: 700 }]);
+  const c = engineOn(third.socket, "ws-mode", true);
+  await c.start();
+  assert.equal(c.counts.modeReset, 0);
+  assert.equal(c.copy.kind("thread").size, 20, "the 300 rows kept before are gone from the device");
+  await caughtUp(c);
+  assert.deepEqual(third.played.hellos[0]!.have, { core: 600, open: 600, threads: 600 });
+  c.stop();
+  await c.saveNow();
+
+  // And back to every row: the working set is let go.
+  const fourth = playedHub(() => [welcome(800, false), ...whole(800, rows)]);
+  const d = engineOn(fourth.socket, "ws-mode", false);
+  await d.start();
+  assert.equal(d.counts.modeReset, 1);
+  await caughtUp(d);
+  assert.deepEqual(fourth.played.hellos[0]!.have, { core: 0, open: 0, threads: 0 });
+  assert.equal(d.copy.kind("thread").size, 300);
+  d.stop();
+  await d.saveNow();
+});
+
+test("a working set kept, from a hub that holds none, is let go and taken whole from nothing", async () => {
+  const rows = Array.from({ length: 50 }, (_, n) => threadRow(n));
+  const kept = playedHub(() => [welcome(500, true), ...whole(500, rows.slice(0, 10))]);
+  const a = engineOn(kept.socket, "ws-legacy", true);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+
+  // An older hub: the first line says no working set; the copy is let go and the next hello has nothing.
+  const older = playedHub((n) => (n === 0 ? [welcome(900, false), { t: "caught_up", rev: 900, part: "core" }] : [welcome(900, false), ...whole(900, rows)]));
+  const b = engineOn(older.socket, "ws-legacy", true);
+  await b.start();
+  await caughtUp(b);
+  assert.equal(older.played.hellos.length, 2);
+  assert.deepEqual(older.played.hellos[0]!.have, { core: 500, open: 500, threads: 500 });
+  assert.deepEqual(older.played.hellos[1]!.have, { core: 0, open: 0, threads: 0 }, "the partial copy is never taken for every row");
+  assert.equal(b.counts.modeReset, 1);
+  assert.equal(b.workingSetActive, false);
+  assert.equal(b.copy.kind("thread").size, 50);
+  b.stop();
+  await b.saveNow();
+
+  // Read back: every row now, and not let go again by the same hub.
+  const again = playedHub(() => [welcome(950, false), { t: "caught_up", rev: 950, part: "core" }, { t: "caught_up", rev: 950, part: "first" }, { t: "caught_up", rev: 950, part: "threads" }, { t: "caught_up", rev: 950 }]);
+  const c = engineOn(again.socket, "ws-legacy", true);
+  await c.start();
+  await caughtUp(c);
+  assert.equal(again.played.hellos.length, 1);
+  assert.deepEqual(again.played.hellos[0]!.have, { core: 900, open: 900, threads: 900 });
+  assert.equal(c.counts.modeReset, 0);
+  c.stop();
+  await c.saveNow();
+});
+
+test("rows read on demand never overwrite a newer row, never cut a whole one, and never move what the copy has", () => {
+  const copy = new Copy();
+  copy.beginCatchUp();
+  copy.applyRows({ t: "rows", reset: ["threads"], changes: [{ change: "put", row: { kind: "thread", row: threadRow(1, 500, { title: "Whole" }) } }] });
+  copy.caughtUp(500);
+  const have = { ...copy.have };
+  const page = (row: Row): AnyRow[] => [{ kind: "thread", row }];
+  copy.ingest(page(threadRow(1, 400, { title: "Older" })), true);
+  assert.equal(copy.get("thread", threadRow(1).id as string)?.title, "Whole", "an older row is not taken");
+  copy.ingest(page(threadRow(1, 500, { title: "Cut" })), true);
+  assert.equal(copy.get("thread", threadRow(1).id as string)?.title, "Whole", "a whole row is never cut again");
+  assert.equal(copy.slim.has(threadRow(1).id as string), false);
+  const out = copy.ingest([...page(threadRow(1, 600, { title: "Newer" })), ...page(threadRow(2, 300)), { kind: "seen", row: { member: MEMBER, row: { kind: "thread", id: threadRow(2).id as string }, seen_rev: 290, rev: 301 } }], true);
+  assert.equal(copy.get("thread", threadRow(1).id as string)?.title, "Newer");
+  assert.equal(copy.slim.has(threadRow(2).id as string), true, "a page's rows are held cut, and filled when opened");
+  assert.equal(out.changed.size, 3);
+  // Whole, at the same revision: the cut row is made whole.
+  copy.ingest(page(threadRow(2, 300, { title: "Whole now" })), false);
+  assert.equal(copy.slim.has(threadRow(2).id as string), false);
+  assert.deepEqual(copy.have, have, "what the copy is caught up to is never moved by a page");
+  // Read at a revision the copy is past: a batch after it may have taken a row away; none is taken.
+  copy.ingest(page(threadRow(3, 450)), true, 499);
+  assert.equal(copy.get("thread", threadRow(3).id as string), undefined, "a page older than the copy is not taken");
+  // Not held, made after the copy's revision: the batch that made it brings it.
+  copy.ingest(page(threadRow(4, 510, { created_rev: 505 })), true, 510);
+  assert.equal(copy.get("thread", threadRow(4).id as string), undefined, "a row made after the copy's revision is not taken");
+  copy.ingest(page(threadRow(5, 480, { created_rev: 470 })), true, 500);
+  assert.ok(copy.get("thread", threadRow(5).id as string), "one read at the copy's revision is");
+  assert.deepEqual(copy.have, have);
+});
+
+/** The device's own database, read as it is: its `meta` store. */
+async function metaOf(name: string): Promise<Record<string, unknown>> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(`pill-sync:${name}`);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const tx = db.transaction("meta", "readonly");
+  const store = tx.objectStore("meta");
+  const keys = await new Promise<IDBValidKey[]>((resolve) => {
+    const r = store.getAllKeys();
+    r.onsuccess = () => resolve(r.result);
+  });
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    out[String(key)] = await new Promise((resolve) => {
+      const r = store.get(key);
+      r.onsuccess = () => resolve(r.result);
+    });
+  }
+  db.close();
+  return out;
+}
+
+test("a working set's revisions are kept apart, so a client from before working sets never builds on it", async () => {
+  const ws = playedHub(() => [welcome(500, true), ...whole(500, [threadRow(1)])]);
+  const a = engineOn(ws.socket, "ws-rollback", true);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+  const kept = await metaOf("ws-rollback");
+  assert.equal(kept.have, undefined, "no `have` an older client would read");
+  assert.equal((kept.wsHave as { threads: number }).threads, 500);
+  assert.equal(kept.partial, true);
+
+  const full = playedHub(() => [welcome(600, false), ...whole(600, [threadRow(1), threadRow(2)])]);
+  const b = engineOn(full.socket, "ws-rollback", false);
+  await b.start();
+  await caughtUp(b);
+  b.stop();
+  await b.saveNow();
+  const after = await metaOf("ws-rollback");
+  assert.equal((after.have as { threads: number }).threads, 600);
+  assert.equal(after.wsHave, undefined);
+  assert.equal(after.partial, false);
+});
+
+test("a working set grown past its bound is taken afresh at the start; a copy of every row is compacted when the hub holds working sets", async () => {
+  const many = Array.from({ length: 1_600 }, (_, n) => threadRow(n));
+  // Grown: a working set of 20 threads, grown by batches to 1,600 (past twice what it started from, and 1,500).
+  const grown = playedHub(() => [
+    welcome(500, true),
+    ...whole(500, many.slice(0, 20)),
+    { t: "rows", from: 500, to: 501, changes: many.slice(20).map((row) => ({ change: "put", row: { kind: "thread", row: { ...row, rev: 501 } } })) },
+  ]);
+  const a = engineOn(grown.socket, "ws-grown", true);
+  await a.start();
+  await caughtUp(a);
+  await until(() => a.copy.have.threads === 501, 5_000, "the batch");
+  a.stop();
+  await a.saveNow();
+  const again = playedHub(() => [welcome(600, true), ...whole(600, many.slice(0, 20))]);
+  const b = engineOn(again.socket, "ws-grown", true);
+  await b.start();
+  assert.equal(b.counts.modeReset, 1);
+  await caughtUp(b);
+  assert.deepEqual(again.played.hellos[0]!.have, { core: 0, open: 0, threads: 0 });
+  assert.equal(b.copy.kind("thread").size, 20);
+  b.stop();
+  await b.saveNow();
+
+  // Every row, kept from a hub without working sets; the hub upgrades.
+  const older = playedHub(() => [welcome(500, false), ...whole(500, many)]);
+  const c = engineOn(older.socket, "ws-upgrade", true);
+  await c.start();
+  await caughtUp(c);
+  assert.equal(c.workingSetActive, false);
+  c.stop();
+  await c.saveNow();
+  const upgraded = playedHub((n) => (n === 0 ? [welcome(700, true), { t: "caught_up", rev: 700, part: "core" }] : [welcome(700, true), ...whole(700, many.slice(0, 30))]));
+  const d = engineOn(upgraded.socket, "ws-upgrade", true);
+  await d.start();
+  await caughtUp(d);
+  assert.equal(upgraded.played.hellos.length, 2);
+  assert.deepEqual(upgraded.played.hellos[0]!.have, { core: 500, open: 500, threads: 500 });
+  assert.deepEqual(upgraded.played.hellos[1]!.have, { core: 0, open: 0, threads: 0 }, "compacted: taken as a working set from nothing");
+  assert.equal(d.counts.modeReset, 1);
+  assert.equal(d.workingSetActive, true);
+  assert.equal(d.copy.kind("thread").size, 30);
+  d.stop();
+  await d.saveNow();
+});
+
+test("a working set that is large from the start is not taken afresh: its bound is twice what it started from", async () => {
+  const many = Array.from({ length: 1_600 }, (_, n) => threadRow(n));
+  const first = playedHub(() => [welcome(500, true), ...whole(500, many)]);
+  const a = engineOn(first.socket, "ws-large", true);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+  assert.equal((await metaOf("ws-large")).wsSeedThreads, 1_600);
+  const again = playedHub(() => [welcome(600, true), { t: "caught_up", rev: 600, part: "core" }, { t: "caught_up", rev: 600, part: "first" }, { t: "caught_up", rev: 600, part: "threads" }, { t: "caught_up", rev: 600 }]);
+  const b = engineOn(again.socket, "ws-large", true);
+  await b.start();
+  assert.equal(b.counts.modeReset, 0, "1,600 is under twice 1,600");
+  await caughtUp(b);
+  assert.deepEqual(again.played.hellos[0]!.have, { core: 500, open: 500, threads: 500 });
+  b.stop();
+  await b.saveNow();
+});
+
+test("a copy kept by a client from before working sets after a rollback (both revisions kept) is every row again", async () => {
+  const ws = playedHub(() => [welcome(500, true), ...whole(500, [threadRow(1)])]);
+  const a = engineOn(ws.socket, "ws-reupgrade", true);
+  await a.start();
+  await caughtUp(a);
+  a.stop();
+  await a.saveNow();
+  assert.equal((await new IdbDisk("ws-reupgrade").loadFirst())?.partial, true);
+  // The older client wrote `have` over a copy of every row; `wsHave` and `partial` it never knew stay.
+  const meta = await metaOf("ws-reupgrade");
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const open = indexedDB.open("pill-sync:ws-reupgrade");
+    open.onsuccess = () => resolve(open.result);
+  });
+  await new Promise<void>((resolve) => {
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").put({ ...(meta.wsHave as object), threads: 700, core: 700, open: 700 }, "have");
+    tx.oncomplete = () => resolve();
+  });
+  db.close();
+  const read = await new IdbDisk("ws-reupgrade").loadFirst();
+  assert.equal(read?.partial, false, "built on as every row");
+  assert.equal(read?.have.threads, 700, "by the revisions the older client kept");
+});
+
+test("a page read before a batch that took its row away, or holding a row made after the copy's revision, is not taken", async () => {
+  const gone = "ntc_01JD0000000000000000000031";
+  const notice = (id: string, rev: number, created: number) => ({ id, from: { kind: "hub" }, text: "A notice.", at: 7, rev, created_rev: created });
+  let pageRev = 900;
+  let rows: object[] = [];
+  const answer = (get: Extract<ClientFrame, { t: "get" }>) => [{ t: get.what === "items_page" ? "items_page" : "notices_page", req: get.req, rev: pageRev, rows, total: rows.length, has_more: false }];
+  const { socket } = playedHub(
+    () => [
+      welcome(900, true),
+      ...whole(900, [threadRow(1)]),
+      // Dismissed after the page below was read: the batch says it went, and comes first.
+      { t: "rows", from: 900, to: 901, changes: [{ change: "gone", row: { kind: "notice", id: gone }, rev: 901 }] },
+    ],
+    answer,
+  );
+  const local = await startLocal({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk("ws-stale-page"), socket, workingSet: true, ...quick });
+  try {
+    await until(() => local.engine.caughtUp && local.engine.copy.have.open === 901, 5_000, "the batch");
+    rows = [{ kind: "notice", row: notice(gone, 850, 850) }];
+    const stale = await local.pill.noticesPage({});
+    assert.equal(stale.rows.length, 1, "the caller is told what the page held");
+    assert.equal(stale.held, false, "and that the copy did not take it");
+    assert.equal(local.engine.copy.get("notice", gone), undefined, "a row the batch took away never comes back");
+    pageRev = 905;
+    rows = [{ kind: "notice", row: notice("ntc_01JD0000000000000000000032", 903, 903) }];
+    await local.pill.noticesPage({});
+    assert.equal(local.engine.copy.get("notice", "ntc_01JD0000000000000000000032"), undefined, "made after the copy's revision: its batch brings it");
+    rows = [{ kind: "notice", row: notice("ntc_01JD0000000000000000000033", 880, 880) }];
+    assert.equal((await local.pill.noticesPage({})).held, true);
+    assert.ok(local.engine.copy.get("notice", "ntc_01JD0000000000000000000033"), "read at or after the copy's revision, made before it: taken");
+    // Items, the same way.
+    rows = [{ kind: "item", row: { id: "itm_01JD0000000000000000000041", project: null, title: "An item", rank: "000001", state: "open", rev: 700, created_rev: 700 } }];
+    pageRev = 901;
+    const items = await local.pill.itemsPage({ project: "prj_01JD0000000000000000000002" });
+    assert.equal(items.total, 1);
+    assert.ok(local.engine.copy.get("item", "itm_01JD0000000000000000000041"));
+  } finally {
+    await local.close();
+  }
+});
+
+test("pages, threads by id and a thread opened that the copy lacks are asked for and taken into the copy", async () => {
+  const pageRows = [threadRow(10, 50), threadRow(11, 51)];
+  const answer = (get: Extract<ClientFrame, { t: "get" }>) => {
+    if (get.what === "threads_page") return [{ t: "threads_page", req: get.req, rev: 900, rows: pageRows.map((row) => ({ kind: "thread", row })), total: 2, has_more: false }];
+    if (get.what === "notices_page") {
+      const notice = { id: "ntc_01JD0000000000000000000020", from: { kind: "thread", thread: threadRow(12).id }, text: "Ready.", at: 5, rev: 60, created_rev: 60 };
+      return [{ t: "notices_page", req: get.req, rev: 900, rows: [{ kind: "notice", row: notice }, { kind: "thread", row: threadRow(12, 52) }], total: 9, has_more: true, next_cursor: "[5,60,\"ntc_01JD0000000000000000000020\"]" }];
+    }
+    if (get.what === "items_page") return [{ t: "items_page", req: get.req, rev: 900, rows: [{ kind: "item", row: { id: "itm_01JD0000000000000000000040", project: "prj_01JD0000000000000000000002", title: "Wire it", rank: "000001", state: "open", rev: 80, created_rev: 80 } }], total: 1, has_more: false }];
+    if (get.what === "items") return [{ t: "got", req: get.req, rev: 900, rows: [{ kind: "item", row: { id: get.items[0], project: null, title: "By id", rank: "000002", state: "open", rev: 81, created_rev: 81 } }, { kind: "item_thing", row: { item: get.items[0], thing: "thg_01JD0000000000000000000050", relation: "about", rev: 82, created_rev: 82 } }] }];
+    if (get.what === "threads") return [{ t: "got", req: get.req, rev: 900, rows: get.threads.map((id) => ({ kind: "thread", row: { ...threadRow(Number(id.slice(-7))), id, rev: 70 } })) }];
+    return [{ t: "failed", req: get.req, reason: "not played" }];
+  };
+  const { socket, played } = playedHub(() => [welcome(900, true), ...whole(900, [threadRow(1)])], answer);
+  const local = await startLocal({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk("ws-pages"), socket, workingSet: true, ...quick });
+  try {
+    await caughtUp(local.engine);
+    await until(() => local.pill.workingSetActive, 5_000, "the page hears the working set");
+    const threads = await local.pill.threadsPage({ project: "prj_01JD0000000000000000000002", bucket: "settled", limit: 500 });
+    assert.equal(threads.total, 2);
+    assert.equal(threads.hasMore, false);
+    assert.equal(threads.nextCursor, null);
+    assert.ok(local.engine.copy.get("thread", threadRow(10).id as string), "a page's rows are taken into the copy");
+    const sent = played.gets.find((g) => g.what === "threads_page");
+    assert.deepEqual(sent, { t: "get", req: sent!.req, what: "threads_page", project: "prj_01JD0000000000000000000002", bucket: "settled", limit: 500 });
+
+    const notices = await local.pill.noticesPage({ homeOnly: true });
+    assert.equal(notices.nextCursor, "[5,60,\"ntc_01JD0000000000000000000020\"]");
+    assert.ok(local.engine.copy.get("notice", "ntc_01JD0000000000000000000020"));
+    assert.ok(local.engine.copy.get("thread", threadRow(12).id as string), "with its poster");
+    assert.equal(local.engine.copy.have.threads, 900, "and what the copy has stands");
+
+    const items = await local.pill.itemsPage({ project: "prj_01JD0000000000000000000002", outcome: "out_01JD0000000000000000000021", limit: 20 });
+    assert.equal(items.total, 1);
+    assert.ok(local.engine.copy.get("item", "itm_01JD0000000000000000000040"), "a page of items is taken into the copy");
+    assert.deepEqual(played.gets.find((g) => g.what === "items_page"), { t: "get", req: played.gets.find((g) => g.what === "items_page")!.req, what: "items_page", project: "prj_01JD0000000000000000000002", outcome: "out_01JD0000000000000000000021", limit: 20 });
+
+    const byId = await local.pill.fetchItems(["itm_01JD0000000000000000000045"]);
+    assert.equal(byId.length, 2);
+    assert.ok(local.engine.copy.get("item", "itm_01JD0000000000000000000045"), "items by id are taken into the copy");
+    assert.equal(local.engine.copy.kind("item_thing").size, 1, "with their links");
+    assert.deepEqual(played.gets.find((g) => g.what === "items"), { t: "get", req: played.gets.find((g) => g.what === "items")!.req, what: "items", items: ["itm_01JD0000000000000000000045"] });
+
+    const fetched = await local.pill.fetchThreads([threadRow(13).id as string]);
+    assert.equal(fetched.length, 1);
+    assert.equal(local.engine.copy.get("thread", threadRow(13).id as string)?.rev, 70);
+
+    // Opened, not held: asked for by id once, however often it is watched.
+    const missing = threadRow(14).id as string;
+    const stops = [local.pill.watchThread(missing, () => {}), local.pill.watchThread(missing, () => {})];
+    await until(() => local.engine.copy.get("thread", missing) !== undefined, 5_000, "the thread opened is taken in");
+    assert.equal(played.gets.filter((g) => g.what === "threads" && g.threads.includes(missing)).length, 1);
+    for (const s of stops) s.stop();
+  } finally {
+    await local.close();
+  }
+});
+
+test("a page's rows reach a watched list before its answer: a row it settled never stands where it was as the answer lands", async () => {
+  // The member opens Settled a moment after another device (or an agent) settled a thread: the page gives the thread,
+  // settled, before its change reaches the device. Answered first, a screen counting from the page (`foldCount`) would
+  // see the page's id held still in play and take it as restored, its fold closing for that moment.
+  const settledRow = threadRow(20, 950, { state: "archived" });
+  const answer = (get: Extract<ClientFrame, { t: "get" }>) => {
+    if (get.what === "threads_page") return [{ t: "threads_page", req: get.req, rev: 950, rows: [{ kind: "thread", row: settledRow }], total: 1, has_more: false }];
+    if (get.what === "threads") return [{ t: "got", req: get.req, rev: 950, rows: get.threads.map((id) => ({ kind: "thread", row: { ...threadRow(21, 951, { state: "archived" }), id } })) }];
+    return [{ t: "failed", req: get.req, reason: "not played" }];
+  };
+  const { socket } = playedHub(() => [welcome(900, true), ...whole(900, [threadRow(1), threadRow(20, 120), threadRow(21, 121)])], answer);
+  const local = await startLocal({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk("ws-page-order"), socket, workingSet: true, ...quick });
+  try {
+    await caughtUp(local.engine);
+    await until(() => local.pill.workingSetActive, 5_000, "the page hears the working set");
+    const spec = { kind: "thread", order: [{ field: "last_at", desc: true }, { field: "created_rev", desc: true }] };
+    const fields = ["state"];
+    const stateOf = (id: unknown) => local.pill.picks(spec, fields)?.picked[id as string]?.state;
+    const stop = local.pill.watchPicks(spec, fields, () => {});
+    try {
+      await until(() => stateOf(settledRow.id) === "asleep", 5_000, "the list holds it in play");
+      const page = await local.pill.threadsPage({ bucket: "settled", homeOnly: true });
+      assert.equal(page.held, true);
+      assert.equal(stateOf(settledRow.id), "archived", "the list says it settled as the answer lands, not a moment after");
+      // Threads by id, the same way.
+      const byId = threadRow(21).id as string;
+      assert.equal(stateOf(byId), "asleep");
+      await local.pill.fetchThreads([byId]);
+      assert.equal(stateOf(byId), "archived", "a row read by id reaches the list before its answer");
+    } finally {
+      stop();
+    }
+  } finally {
+    await local.close();
+  }
+});
+
+test("a page's filters go only to a hub that narrows pages, snake_case and only when given; the status says it", async () => {
+  for (const narrows of [true, false]) {
+    const answer = (get: Extract<ClientFrame, { t: "get" }>) =>
+      get.what === "threads_page" ? [{ t: "threads_page", req: get.req, rev: 900, rows: [], total: 0, has_more: false }] : [{ t: "failed", req: get.req, reason: "not played" }];
+    const greet = { ...welcome(900, true), features: ["catch_up_parts", WORKING_SET_FEATURE, ...(narrows ? [THREADS_PAGE_FILTERS] : [])] };
+    const { socket, played } = playedHub(() => [greet, ...whole(900, [threadRow(1)])], answer);
+    const local = await startLocal({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk(`ws-filters-${narrows}`), socket, workingSet: true, ...quick });
+    try {
+      await caughtUp(local.engine);
+      await until(() => local.pill.workingSetActive, 5_000, "the page hears the working set");
+      assert.ok(played.hellos[0]!.features?.includes(THREADS_PAGE_FILTERS), "the hello says it");
+      assert.equal(local.pill.threadsPageFilters, narrows);
+      assert.equal(local.pill.status.threadsPageFilters, narrows);
+      await local.pill.threadsPage({ homeOnly: true, bucket: "listed", query: "Launch plan", hiddenHub: false, contact: "ctc_01JD0000000000000000000023", channel: "telegram", routine: "rtn_01JD0000000000000000000024", originThread: "thr_01JD0000000000000000000001" });
+      await local.pill.threadsPage({ homeOnly: true, bucket: "agent" });
+      const [filtered, plain] = played.gets.filter((g) => g.what === "threads_page");
+      assert.deepEqual(filtered, {
+        t: "get",
+        req: filtered!.req,
+        what: "threads_page",
+        home_only: true,
+        bucket: "listed",
+        query: "Launch plan",
+        hidden_hub: false,
+        contact: "ctc_01JD0000000000000000000023",
+        channel: "telegram",
+        routine: "rtn_01JD0000000000000000000024",
+        origin_thread: "thr_01JD0000000000000000000001",
+      });
+      assert.deepEqual(plain, { t: "get", req: plain!.req, what: "threads_page", home_only: true, bucket: "agent" }, "none given, none sent");
+    } finally {
+      await local.close();
+    }
+  }
+  assert.deepEqual(threadsPageFilters({ hiddenHub: true, query: "" }), { query: "", hidden_hub: true });
+  assert.deepEqual(threadsPageFilters({ project: "prj_1" }), {});
+});
+
+test("a page's scopes go only as asked, snake_case; the status says a hub scopes pages only when it said so", async () => {
+  // A hub of S3c says `threads_page_filters` alone: it reads no scope, so the screen never trusts one there.
+  for (const scopes of [true, false]) {
+    const answer = (get: Extract<ClientFrame, { t: "get" }>) =>
+      get.what === "threads_page" ? [{ t: "threads_page", req: get.req, rev: 900, rows: [], total: 0, has_more: false }] : [{ t: "failed", req: get.req, reason: "not played" }];
+    const greet = { ...welcome(900, true), features: ["catch_up_parts", WORKING_SET_FEATURE, THREADS_PAGE_FILTERS, ...(scopes ? [THREADS_PAGE_SCOPES] : [])] };
+    const { socket, played } = playedHub(() => [greet, ...whole(900, [threadRow(1)])], answer);
+    const local = await startLocal({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk(`ws-scopes-${scopes}`), socket, workingSet: true, ...quick });
+    try {
+      await caughtUp(local.engine);
+      await until(() => local.pill.workingSetActive, 5_000, "the page hears the working set");
+      assert.ok(played.hellos[0]!.features?.includes(THREADS_PAGE_SCOPES), "the hello says it");
+      assert.equal(local.pill.threadsPageFilters, true);
+      assert.equal(local.pill.threadsPageScopes, scopes);
+      assert.equal(local.pill.status.threadsPageScopes, scopes);
+      await local.pill.threadsPage({ project: "prj_01JD0000000000000000000002", bucket: "agent", hiddenHub: true, outcome: "out_01JD0000000000000000000021" });
+      await local.pill.threadsPage({ project: "prj_01JD0000000000000000000002", bucket: "settled", query: "plan", searchKind: "discussions" });
+      const [outcome, kind] = played.gets.filter((g) => g.what === "threads_page");
+      assert.deepEqual(outcome, {
+        t: "get",
+        req: outcome!.req,
+        what: "threads_page",
+        project: "prj_01JD0000000000000000000002",
+        bucket: "agent",
+        outcome: "out_01JD0000000000000000000021",
+        hidden_hub: true,
+      });
+      assert.deepEqual(kind, { t: "get", req: kind!.req, what: "threads_page", project: "prj_01JD0000000000000000000002", bucket: "settled", query: "plan", search_kind: "discussions" });
+    } finally {
+      await local.close();
+    }
+  }
+  assert.deepEqual(threadsPageFilters({ outcome: "out_1", searchKind: "threads" }), { outcome: "out_1", search_kind: "threads" });
+  assert.deepEqual(threadsPageFilters({ project: "prj_1", bucket: "agent" }), {}, "none given, none sent");
+});
+
+test("a working set from the real hub: cold, pages, a thread opened, warm, and every row again without it", async () => {
+  const hub = await StandIn.start();
+  try {
+    const world = await hub.ask("world", { threads: 2_000, items: 40, outcomes: 10, asks: 10 });
+    const projects = world.projects as string[];
+    const copy = await hub.ask("copy");
+    const all = (copy.rows.threads as Array<{ kind: string; row: Row }>).filter((r) => r.kind === "thread").map((r) => r.row);
+    const elsewhere = all.filter((t) => t.project === projects[1] && (t.origin as Row).kind === "member").map((t) => t.id as string);
+    const archived = elsewhere.slice(0, 30);
+    for (const thread of archived) await hub.cmd("thread.archive", { thread });
+
+    const disk = () => new IdbDisk("ws-real");
+    const cold = await startLocal({ url: hub.url, token: hub.token, project: projects[0], disk: disk(), workingSet: true, ...quick });
+    let held = 0;
+    try {
+      await caughtUp(cold.engine);
+      assert.equal(cold.engine.workingSetActive, true);
+      held = cold.engine.copy.kind("thread").size;
+      assert.ok(held < all.length / 2, `a working set: ${held} of ${all.length} threads`);
+      for (const thread of archived) assert.equal(cold.engine.copy.get("thread", thread), undefined, "an archived discussion nothing names is left out");
+      const inOther = [...cold.engine.copy.kind("thread").values()].filter((t) => t.project === projects[1] && t.state !== "archived").length;
+      assert.ok(inOther <= 25 + 10, `another place's discussions are bounded: ${inOther}`);
+
+      // Its archived discussions, a page at a time.
+      const first = await cold.pill.threadsPage({ project: projects[1], bucket: "settled", limit: 20 });
+      assert.equal(first.total, 30);
+      assert.equal(first.hasMore, true);
+      const second = await cold.pill.threadsPage({ project: projects[1], bucket: "settled", after: first.nextCursor!, limit: 20 });
+      assert.equal(second.hasMore, false);
+      const paged = [...first.rows, ...second.rows].filter((r) => r.kind === "thread").map((r) => r.row.id as string);
+      assert.deepEqual([...new Set(paged)].sort(), [...archived].sort());
+      for (const thread of archived) assert.ok(cold.engine.copy.get("thread", thread), "taken into the copy");
+
+      // Narrowed by a title's words, case aside (`threads_page_filters`).
+      await until(() => cold.pill.threadsPageFilters, 5_000, "the hub narrows pages");
+      const title = String(cold.engine.copy.get("thread", archived[0]!)?.title ?? "");
+      const narrowed = await cold.pill.threadsPage({ project: projects[1], bucket: "settled", query: title.toUpperCase(), limit: 50 });
+      const hits = narrowed.rows.filter((r) => r.kind === "thread").map((r) => r.row);
+      assert.ok(narrowed.total >= 1 && hits.some((t) => t.id === archived[0]), `the titled thread is found: ${narrowed.total}`);
+      assert.ok(hits.every((t) => String(t.title).toLowerCase().includes(title.toLowerCase())), "every hit holds the words");
+      await assert.rejects(cold.pill.threadsPage({ project: projects[1], query: "x".repeat(501) }), "a query past 500 characters is refused");
+
+      // One left out, opened: asked for by itself.
+      const notHeld = elsewhere.find((t) => cold.engine.copy.get("thread", t) === undefined);
+      if (notHeld) {
+        const watch = cold.pill.watchThread(notHeld, () => {});
+        await until(() => cold.engine.copy.get("thread", notHeld) !== undefined, 10_000, "the thread opened");
+        watch.stop();
+      }
+      const fetched = await cold.pill.fetchThreads([all[all.length - 1]!.id as string]);
+      assert.equal(fetched.length, 1);
+      await cold.engine.saveNow();
+    } finally {
+      await cold.close();
+    }
+
+    // Warm: built on, nothing let go, and the rows paged in kept.
+    await hub.cmd("thread.rename", { thread: archived[0]!, title: "Renamed while away" });
+    const warm = await startLocal({ url: hub.url, token: hub.token, project: projects[0], disk: disk(), workingSet: true, offline: true, ...quick });
+    try {
+      assert.equal(warm.engine.counts.modeReset, 0);
+      assert.ok(warm.engine.copy.have.threads > 0);
+      warm.engine.handle({ op: "online" });
+      await caughtUp(warm.engine);
+      assert.equal(warm.engine.copy.resets, 0, "nothing sent whole");
+      assert.equal(warm.engine.copy.get("thread", archived[0]!)?.title, "Renamed while away", "a row held is never left stale");
+      assert.ok(warm.engine.copy.kind("thread").size >= held + 30);
+    } finally {
+      await warm.close();
+    }
+
+    // Without a working set: the copy is let go, and every row comes.
+    const full = await startLocal({ url: hub.url, token: hub.token, project: projects[0], disk: disk(), ...quick });
+    try {
+      assert.equal(full.engine.counts.modeReset, 1);
+      await caughtUp(full.engine);
+      assert.equal(full.engine.workingSetActive, false);
+      assert.equal(full.engine.copy.kind("thread").size, all.length);
+    } finally {
+      await full.close();
+    }
+  } finally {
+    await hub.stop();
+  }
+});

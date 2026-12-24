@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Home screen widgets (Wave N7b, wiki ux/widgets §6): names and descriptions as the widget picker lists them. -->
+    <string name="widget_inbox_name">Inbox</string>
+    <string name="widget_inbox_description">Asks waiting on you, and the one on top.</string>
+    <string name="widget_running_name">Running threads</string>
+    <string name="widget_running_description">Threads at work across your projects.</string>
+    <string name="widget_capture_name">Quick capture</string>
+    <string name="widget_capture_description">Speak or type a new thread in a project you choose.</string>
+
+    <!-- A widget's settings (WidgetConfigActivity). -->
+    <string name="widget_config_project">Project</string>
+    <string name="widget_config_done">Done</string>
+</resources>

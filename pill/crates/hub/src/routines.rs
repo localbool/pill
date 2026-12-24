@@ -1,0 +1,3003 @@
+//! Routines' programs on nodes, and the record events that set routines off.
+//!
+//! The record decides; this runs what it decided on the nodes, and tells it
+//! what came of it. One task, fed in order: every event the record appends
+//! ([`crate::record::Record::subscribe`], beside the runner), each paired
+//! node that comes and goes, what nodes' watchers and runs say, and a tick.
+//!
+//! - **Where a program runs.** A watcher, a gate and a script each say where
+//!   (`RoutineRunsOn`), apart from one another and from where the routine's
+//!   agent turn runs (`settings.place` / `settings.target`): a node that is
+//!   paired, not revoked, running (not paused or off), connected, says it
+//!   runs routines' scripts ([`CAP_ROUTINE_SCRIPTS`]), is no provider's
+//!   sandbox, and serves the routine's work as its places say (a sealed
+//!   compartment's work only where it is named). `node` is that node or
+//!   none (it waits; never another); `place` the node of that place while
+//!   it is on; `kind` and `project_default` the lowest id among those that
+//!   fit, or, for a watcher, the node it already runs on while that still
+//!   fits, so a node joining never moves it. A node or place gone, revoked
+//!   or that never serves the work is broken for good.
+//! - **Secrets.** The names a program is given (`env_keys`) are read from
+//!   the hub's keys right before it is sent, never kept or said: only names
+//!   any program may have, none the hub keeps for itself, and only secrets
+//!   the routine's work may reach (as a thread doing that work would). One
+//!   missing or out of reach fails it, by name: it never runs without.
+//! - **Watchers.** Every node that runs scripts is told all the watchers it
+//!   is to run (`RoutineWatchSync`) whenever that changes, and afresh each
+//!   time it connects (it stopped them when it went away). A watcher whose
+//!   node goes moves to another that fits, unless pinned. What a node says
+//!   of a watcher is taken only from the node it was sent to; its lines are
+//!   taken once each, by `(routine, node, instance, seq)`, and only for the
+//!   watcher the routine has now (`fingerprint`), and set the routine off
+//!   (`hub.routine_trigger_event`). A node that gave up on a crashing one
+//!   (`parked`) crashes it in the record at once; one refused for room on
+//!   its node is no crash. Turned on or put in test again, it starts afresh
+//!   (`restart_nonce`).
+//! - **Gates and scripts.** A run the record says is due
+//!   (`routine.gate_due`, `routine.script_due`, or one left waiting by a
+//!   hub that stopped) is sent to its node with what set it off; its end
+//!   goes back to the record (`hub.routine_gate_finished`,
+//!   `hub.routine_script_finished`). One with nowhere to run after a short
+//!   wait, one its node never answers (past its timeout and a grace), and
+//!   one whose node went away and did not say how it ended fail, saying
+//!   why. A routine turned off while its program runs has it cancelled.
+//! - **Record events.** An `on` routine is set off by the record event it
+//!   names when its filter matches: never by an event about a run or a
+//!   routine, or made by one (invariant 9; the record checks again, with
+//!   its reach, debounce, quiet hours and the rest).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pill_proto::command::{RoutineGateFinished, RoutineScriptFinished, RoutineTriggerEvent, RoutineWatchStateChanged};
+use pill_proto::fleet::NodeUpdateState;
+use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+use pill_proto::wire::{
+    HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
+    RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE,
+};
+use pill_proto::{
+    bounded_payload, debounce_or_default, evaluate_gate_result, truncate_utf8, Actor, Command, Compartment, CompartmentId, Event, EventKind,
+    GateEvaluation, GateMode, Millis, Node, NodeId, Place, PlaceState, Project, ProjectId, ProjectReach, ProjectState, Reach, RoutineDoes, RoutineEventFilter,
+    RoutineId, RoutineRunsOn, RoutineState, RoutineWatch, RoutineWatchReport, RoutineWhen, RowKind, Run, RunId, RunStage, RunTrigger, Scope,
+    ThreadReach, ROUTINE_ERROR_MAX, ROUTINE_PAYLOAD_MAX,
+};
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::clock::Clock;
+use crate::connections::{self, Serving};
+use crate::files::IntegrationCallError;
+use crate::keys::Keys;
+use crate::nodes::{NodeNow, Nodes};
+use crate::record::Record;
+
+/// How long a due gate or script waits for a node that may run it before
+/// its run fails.
+pub const DISPATCH_WAIT_MS: Millis = 30_000;
+/// How long past its own timeout a node may take to answer a gate or a
+/// script before its run fails.
+pub const ANSWER_GRACE_MS: Millis = 30_000;
+/// How long after its node went away a run waits to hear how it ended
+/// (the node says so once it is back) before it fails.
+pub const DISCONNECT_GRACE_MS: Millis = 5_000;
+/// The most a program's environment holds in all, names and values.
+pub const ENV_MAX: usize = 16_384;
+/// How long, after the hub starts (or a node connects soon after), a gate
+/// or script a stopped hub left running waits to hear how it ended from
+/// the node that ran it, before its run fails. It is never sent again: a
+/// script run twice would do what it does twice.
+pub const RECOVERY_GRACE_MS: Millis = 10_000;
+/// How long after its start the hub keeps giving recovered runs more time
+/// as nodes come back.
+pub const RECOVERY_WINDOW_MS: Millis = 60_000;
+
+/// What the routines' task is told, in order.
+pub(crate) enum Msg {
+    Events(Vec<Event>),
+    /// A node was welcomed: whichever it is, its connection's `welcomes`
+    /// says whether it was told its watchers yet.
+    NodeUp,
+    NodeDown(NodeId),
+    WatchEvent(NodeId, RoutineWatchEventFrame),
+    WatchState(NodeId, RoutineWatchStateFrame),
+    ScriptResult(NodeId, RoutineScriptResultFrame),
+    /// Time to look at what waits on time: runs with nowhere to go, runs
+    /// past their deadline, runs whose node went away.
+    Tick,
+    /// A secret was kept, changed or let go (by its name; none: any):
+    /// watchers given it are given the new one, or stop, at once.
+    SecretsChanged(Option<String>),
+    /// Answered once everything before it is dealt with.
+    Settle(oneshot::Sender<()>),
+    /// A gate's integration call ended, on the node that keeps it.
+    PollDone(RunId, PollEnd),
+    /// Views' leases changed (opened, closed, rebound, let go): their
+    /// refresh watches are worked out again.
+    ViewWatchesChanged,
+}
+
+/// How a gate's integration call ended: what it printed (scrubbed on its
+/// node), or why it failed; where it ran and for how long.
+pub(crate) struct PollEnd {
+    host: NodeId,
+    /// Where the gate's script was placed when the call was planned.
+    gate_node: NodeId,
+    integration: RoutineScriptIntegration,
+    ms: u64,
+    result: Result<String, PollFailed>,
+}
+
+/// Why a gate's integration call failed, in words. `infra`: it never ran
+/// because its machine was away, went away or did not answer, nothing the
+/// call or the routine did; such a failure holds nothing against the
+/// routine. A machine from before, a refusal, a non-zero exit or a cut
+/// answer is the routine's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PollFailed {
+    why: String,
+    infra: bool,
+}
+
+impl PollFailed {
+    fn own(why: String) -> Self {
+        Self { why, infra: false }
+    }
+}
+
+/// What a gate's integration call printed, kept until its script is sent,
+/// with the node that script was placed on when the call was planned.
+#[derive(Clone, Debug)]
+struct Polled {
+    stdout: String,
+    gate_node: NodeId,
+    integration: RoutineScriptIntegration,
+}
+
+/// The hub's side of routines' programs.
+pub struct Routines {
+    tx: mpsc::UnboundedSender<Msg>,
+}
+
+impl Routines {
+    /// Starts the task, told of every event the record appends from now on
+    /// and of nodes through `nodes`; it looks over what the record holds
+    /// once at its start (watchers to run, runs left waiting on a gate or a
+    /// script), and at what waits on time every `every`.
+    ///
+    /// With `views` (the hub's Views' typed data and the members' lines),
+    /// it runs each refresh trigger a live lease's adapter names beside the
+    /// routines' own watchers ([`Worker::view_refresh`]), each event letting
+    /// that provider's snapshots go and telling its leases to list again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, plugins: Arc<crate::custom_plugins::CustomPlugins>, every: Duration, views: Option<(Arc<crate::view_contracts::ViewContracts>, crate::clients::Lines)>) -> (Arc<Routines>, Vec<JoinHandle<()>>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let told = tx.clone();
+        record.subscribe(move |events| {
+            let _ = told.send(Msg::Events(events.to_vec()));
+        });
+        nodes.set_routines(tx.clone());
+        let secrets = tx.clone();
+        keys.on_secret_change(move |name| {
+            let _ = secrets.send(Msg::SecretsChanged(Some(name.to_owned())));
+        });
+        // What the record holds as this hub starts, before its tick can
+        // stage anything: only runs staged by then were left by a stopped
+        // hub.
+        let start_rev = record.revision();
+        let mut worker = Worker::new(record, nodes, keys, clock, start_rev);
+        worker.tx = Some(tx.clone());
+        worker.plugins = plugins;
+        if let Some((contracts, feed)) = views {
+            let woken = tx.clone();
+            contracts.on_leases_changed(Arc::new(move || {
+                let _ = woken.send(Msg::ViewWatchesChanged);
+            }));
+            worker.view_contracts = Some(contracts);
+            worker.feed = Some(feed);
+        }
+        let running = tokio::spawn(worker.run(rx));
+        let ticking = {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(every);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    if tx.send(Msg::Tick).is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        (Arc::new(Routines { tx }), vec![running, ticking])
+    }
+
+    /// One that runs nothing: on a copy of the hub a move left behind.
+    pub(crate) fn idle() -> Arc<Routines> {
+        let (tx, _) = mpsc::unbounded_channel();
+        Arc::new(Routines { tx })
+    }
+
+    /// Whether its task runs: false for [`Routines::idle`] (a copy a move
+    /// left, a shadow hub).
+    pub fn running(&self) -> bool {
+        !self.tx.is_closed()
+    }
+
+    /// Returns once everything told before this is dealt with, the
+    /// commands it led to committed.
+    pub async fn settle(&self) {
+        let (done, wait) = oneshot::channel();
+        if self.tx.send(Msg::Settle(done)).is_ok() {
+            let _ = wait.await;
+        }
+    }
+
+    /// Looks at what waits on time now, by the hub's clock.
+    pub fn tick(&self) {
+        let _ = self.tx.send(Msg::Tick);
+    }
+
+    /// Views' leases changed: their refresh watches are worked out again.
+    /// [`crate::view_contracts::ViewContracts`] says so by itself once the
+    /// task was started with it.
+    pub fn view_watches_changed(&self) {
+        let _ = self.tx.send(Msg::ViewWatchesChanged);
+    }
+
+    /// Secrets changed: every watcher is given its secrets afresh (or is
+    /// stopped, when one is gone or out of reach). The hub's keys say so by
+    /// themselves on every put and drop ([`Keys::on_secret_change`]).
+    pub fn secrets_changed(&self) {
+        let _ = self.tx.send(Msg::SecretsChanged(None));
+    }
+}
+
+/// Where a program runs, as worked out now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Placed {
+    Node(NodeId),
+    /// Nowhere now; it may be later: why, and the node it waits for when
+    /// it is pinned to one.
+    Wait(String, Option<NodeId>),
+    /// Pinned to a node connected now that cannot run it as it connected
+    /// (too old to run routines' programs, or a cloud thread sandbox): a
+    /// watcher waits for it to come back updated, a one-shot gate or script
+    /// fails at once rather than wait for nothing.
+    Unsupported(String, Option<NodeId>),
+    /// Nowhere ever, as it stands: the node it names (when it names one).
+    Broken(String, Option<NodeId>),
+}
+
+/// The rows a choice of node is made from.
+#[derive(Default)]
+struct Rows {
+    nodes: Vec<Node>,
+    places: Vec<Place>,
+    projects: Vec<Project>,
+    compartments: Vec<Compartment>,
+    project_compartments: Vec<(ProjectId, Option<CompartmentId>)>,
+}
+
+impl Rows {
+    fn of(&self) -> connections::Rows<'_> {
+        connections::Rows { nodes: &self.nodes, places: &self.places, projects: &self.project_compartments, compartments: &self.compartments, threads: &[] }
+    }
+
+    fn project(&self, id: &ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| &p.id == id)
+    }
+}
+
+/// The work a routine does, as a reach: its project, or outside projects.
+fn work_of(scope: &Scope) -> Reach {
+    match scope {
+        Scope::Project { project } => Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() },
+        Scope::Workspace => Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, lines: Vec::new(), except: Vec::new() },
+    }
+}
+
+/// Why a routine may not run its programs now: off or only proposed, or
+/// its project paused (unless it keeps this routine), stopped or archived.
+/// As the record's own check (`may_not_go_on`).
+fn not_live(row: &pill_proto::Routine, rows: &Rows) -> Option<String> {
+    if !matches!(row.state, RoutineState::On | RoutineState::Test) {
+        return Some("it was turned off".into());
+    }
+    if let Scope::Project { project } = &row.scope {
+        let Some(project) = rows.project(project) else { return Some("its project is gone".into()) };
+        match (&project.state, &project.pause) {
+            (ProjectState::Active, _) => {}
+            (ProjectState::Archived, _) => return Some("its project was archived".into()),
+            (_, Some(pause)) if pause.keep.routines.contains(&row.id) => {}
+            _ => return Some("its project was paused".into()),
+        }
+    }
+    None
+}
+
+/// Whether a node connected now may be given a routine's program at all:
+/// it says it runs them, and is no cloud thread sandbox or provider's.
+fn runs_scripts(now: &NodeNow) -> bool {
+    now.capabilities.iter().chain(&now.features).any(|c| c == CAP_ROUTINE_SCRIPTS) && now.sandbox.is_none()
+}
+
+/// Whether a node connected now may be sent an integration's trigger: it
+/// runs routines' programs, says it runs triggers, and, for one held in
+/// its sandbox (`confined`), can hold it there, its network included
+/// ([`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]).
+fn runs_triggers(now: &NodeNow, confined: bool) -> bool {
+    let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
+    runs_scripts(now) && says(INTEGRATION_TRIGGERS_FEATURE) && (!confined || (says(INTEGRATION_SANDBOX_FEATURE) && says(INTEGRATION_EGRESS_CONFINEMENT_FEATURE)))
+}
+
+/// Why a trigger's run waits for its machine to be updated, if it does: it
+/// carries what a machine from before would drop without a word, as the
+/// machine `says` its features. A profile's file variables and an output
+/// redaction need `integration_runtime_v3`; a secret config file needs
+/// `integration_secret_config_file` (an older machine would drop it, and
+/// the tool would read its owner's own config in its place).
+fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if run.needs_runtime_v3_feature() && !says(pill_proto::integrations_exec::INTEGRATION_RUNTIME_V3_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before its session files and output redaction: update it");
+    }
+    if run.needs_secret_config_file_feature() && !says(pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations' private config files: update it");
+    }
+    None
+}
+
+/// Where an integration trigger goes now.
+enum TriggerPlaced {
+    /// To this node, as this watcher.
+    Sent(NodeId, Box<RoutineWatchSpec>),
+    /// Nowhere yet: why, and the node it waits for.
+    Wait(String, Option<NodeId>),
+    /// Nowhere until something changes (its grant, its manifest, its
+    /// machine's pairing): why.
+    Refused(String),
+}
+
+/// An integration trigger's fingerprint: the routine's trigger and the run
+/// planned for it (its profile, its arguments, its reset), so an event of
+/// an older one is told apart and a change starts it afresh.
+pub fn trigger_fingerprint(trigger: &pill_proto::IntegrationTriggerWatch, run: &pill_proto::wire::IntegrationTriggerRun) -> String {
+    let text = format!("{}\n{}", serde_json::to_string(trigger).unwrap_or_default(), serde_json::to_string(run).unwrap_or_default());
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A gate's integration call, as its node answered it: what it printed
+/// (scrubbed there), or why it failed, in words and never longer than an
+/// error is kept, and whether that was its machine's absence alone
+/// ([`PollFailed::infra`]).
+fn poll_result(answer: Result<IntegrationResult, IntegrationCallError>) -> Result<String, PollFailed> {
+    match answer {
+        Err(err) => {
+            let infra = err.is_transport();
+            Err(PollFailed { why: format!("its integration call did not run: {}", err.into_message()), infra })
+        }
+        Ok(ran) => poll_output(ran).map_err(PollFailed::own),
+    }
+}
+
+/// What a node's answer to a gate's integration call came to.
+fn poll_output(answer: IntegrationResult) -> Result<String, String> {
+    match answer {
+        IntegrationResult::Ran(out) if out.exit_code == Some(0) && !out.truncated => Ok(out.stdout),
+        // Cut: the node marks it so whichever stream ran over, and also
+        // where a reading stopped short dropped a cut-off piece at its end
+        // (a character, a secret, a redaction's edge) or scrubbing shrank
+        // what ran over. Only a stream at the cap is blamed for its length;
+        // otherwise the output is told as cut, not as too long.
+        IntegrationResult::Ran(out) if out.exit_code == Some(0) => Err(if out.stdout.len() >= ROUTINE_PAYLOAD_MAX {
+            format!("its integration call printed more than {ROUTINE_PAYLOAD_MAX} bytes: narrow what it asks for")
+        } else if out.stderr.len() >= ROUTINE_PAYLOAD_MAX {
+            format!("its integration call's error output ran past {ROUTINE_PAYLOAD_MAX} bytes, so what it printed may not be whole: {}", tail_of(out.stderr.trim(), ROUTINE_ERROR_MAX / 2))
+        } else if out.stderr.trim().is_empty() {
+            format!("its integration call's output was truncated or incomplete (limit {ROUTINE_PAYLOAD_MAX} bytes), so what it printed may not be whole")
+        } else {
+            format!("its integration call's output was truncated or incomplete (limit {ROUTINE_PAYLOAD_MAX} bytes), so what it printed may not be whole: {}", tail_of(out.stderr.trim(), ROUTINE_ERROR_MAX / 2))
+        }),
+        IntegrationResult::Ran(out) => {
+            let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            let code = out.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}"));
+            Err(format!("its integration call exited with {code}: {}", tail_of(said, ROUTINE_ERROR_MAX / 2)))
+        }
+        IntegrationResult::Refused { reason } => Err(format!("its integration call was refused: {reason}")),
+        _ => Err("its integration's machine answered something else".into()),
+    }
+}
+
+/// Whether a node connected now is draining for, or swapping in, an update:
+/// a one-shot gate or script sent there now would be cut short by it.
+fn updating(now: &NodeNow) -> bool {
+    now.update_report.as_ref().is_some_and(|report| matches!(report.state, NodeUpdateState::Draining | NodeUpdateState::Swapping))
+}
+
+/// Where a program that runs `runs_on` for work `scope` goes now, among the
+/// nodes connected. `sticky`: the node it runs on now, kept while it fits.
+/// `one_shot`: a gate or script, never sent to a node that is updating (it
+/// waits, or goes to another that fits); a watcher (`false`) is left where
+/// it runs, so a drain never churns it.
+fn place(runs_on: &RoutineRunsOn, scope: &Scope, rows: &Rows, connected: &[(NodeId, NodeNow)], sticky: Option<&NodeId>, one_shot: bool) -> Placed {
+    let work = work_of(scope);
+    let of = rows.of();
+    let usable = |id: &NodeId| -> Result<(), Placed> {
+        let Some(row) = rows.nodes.iter().find(|n| &n.id == id) else {
+            return Err(Placed::Broken("the node it runs on is no longer paired".into(), Some(id.clone())));
+        };
+        if row.revoked {
+            return Err(Placed::Broken(format!("{} is revoked", row.name), Some(id.clone())));
+        }
+        if row.sandbox.is_some() {
+            return Err(Placed::Broken(format!("{} is a provider's sandbox", row.name), Some(id.clone())));
+        }
+        // An Agent-Managed server is a project's own, never a machine a
+        // routine's program (and the secrets it runs with) goes to.
+        if !row.is_machine() {
+            return Err(Placed::Broken(format!("{} is an Agent-Managed server, not a machine of the workspace's", row.name), Some(id.clone())));
+        }
+        match connections::serving(id, &work, &of) {
+            Serving::No => return Err(Placed::Broken(format!("{} does not serve this routine's work", row.name), Some(id.clone()))),
+            Serving::Off => return Err(Placed::Wait(format!("{}'s place for this work is off", row.name), Some(id.clone()))),
+            Serving::Yes => {}
+        }
+        if !row.state.takes_work() {
+            return Err(Placed::Wait(format!("{} is paused", row.name), Some(id.clone())));
+        }
+        match connected.iter().find(|(n, _)| n == id) {
+            None => Err(Placed::Wait(format!("{} is not connected", row.name), Some(id.clone()))),
+            Some((_, now)) if one_shot && updating(now) => Err(Placed::Wait(format!("{} is updating", row.name), Some(id.clone()))),
+            Some((_, now)) if now.sandbox.is_some() => {
+                Err(Placed::Unsupported(format!("{} is connected as a cloud thread sandbox, not a machine of its own", row.name), Some(id.clone())))
+            }
+            Some((_, now)) if !runs_scripts(now) => {
+                Err(Placed::Unsupported(format!("{} runs a version of pill.dev that does not run routines' programs", row.name), Some(id.clone())))
+            }
+            Some(_) => Ok(()),
+        }
+    };
+    match runs_on {
+        RoutineRunsOn::Node { node } => match usable(node) {
+            Ok(()) => Placed::Node(node.clone()),
+            Err(placed) => placed,
+        },
+        RoutineRunsOn::Place { place } => {
+            let Some(row) = rows.places.iter().find(|p| &p.id == place) else {
+                return Placed::Broken("the place it runs at is gone".into(), None);
+            };
+            // A place no machine has joined yet (as the record lets one be
+            // named) waits for one.
+            let Some(node) = &row.node else {
+                return Placed::Wait(format!("no machine has joined {} yet", row.name), None);
+            };
+            if !connections::covers(&row.reach, &work, &of) {
+                return Placed::Broken(format!("{} does not serve this routine's work", row.name), Some(node.clone()));
+            }
+            if row.state != PlaceState::On {
+                return Placed::Wait(format!("{} is off", row.name), Some(node.clone()));
+            }
+            match usable(node) {
+                Ok(()) => Placed::Node(node.clone()),
+                Err(placed) => placed,
+            }
+        }
+        RoutineRunsOn::Kind { .. } | RoutineRunsOn::ProjectDefault => {
+            let mut fit: Vec<&NodeId> = Vec::new();
+            // One that would fit but for an update under way: what the
+            // run waits on, when nothing else fits.
+            let mut held: Option<Placed> = None;
+            for (id, now) in connected {
+                let kind_fits = match runs_on {
+                    RoutineRunsOn::Kind { node_kind } => rows.nodes.iter().find(|n| &n.id == id).is_some_and(|row| connections::of_kind(node_kind, row, now)),
+                    _ => true,
+                };
+                if !kind_fits {
+                    continue;
+                }
+                match usable(id) {
+                    Ok(()) => fit.push(id),
+                    Err(placed @ Placed::Wait(..)) if one_shot && updating(now) => {
+                        held.get_or_insert(placed);
+                    }
+                    Err(_) => {}
+                }
+            }
+            fit.sort();
+            match sticky.filter(|node| fit.contains(node)).or_else(|| fit.first().copied()) {
+                Some(node) => Placed::Node(node.clone()),
+                None => held.unwrap_or_else(|| {
+                    Placed::Wait(
+                        match runs_on {
+                            RoutineRunsOn::Kind { node_kind } => format!("no {node_kind} machine that serves its work is connected"),
+                            _ => "no machine that serves its work is connected".into(),
+                        },
+                        None,
+                    )
+                }),
+            }
+        }
+    }
+}
+
+/// A watcher's fingerprint: what it runs and how, so a line or a state
+/// said of an older one is told apart.
+pub fn watch_fingerprint(watch: &RoutineWatch) -> String {
+    let text = serde_json::to_string(watch).unwrap_or_default();
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a watcher's lines carry together, one per line, oldest first,
+/// within [`ROUTINE_PAYLOAD_MAX`], with how many were left out.
+pub fn watch_payload(payloads: &[String], dropped: u32) -> Option<String> {
+    let note = |n: u32| format!("[{n} more line{} left out]", if n == 1 { "" } else { "s" });
+    let mut kept: Vec<&str> = Vec::new();
+    let mut size = 0;
+    let mut dropped = dropped;
+    for line in payloads {
+        // Room for the note, should one be needed.
+        if size + line.len() + 1 + 40 > ROUTINE_PAYLOAD_MAX {
+            dropped += 1;
+            continue;
+        }
+        size += line.len() + 1;
+        kept.push(line);
+    }
+    let mut text = kept.join("\n");
+    if dropped > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&note(dropped));
+    }
+    let (text, _) = truncate_utf8(&text, ROUTINE_PAYLOAD_MAX);
+    (!text.trim().is_empty()).then(|| text.to_owned())
+}
+
+/// What an event's structured parts are, for an `on` routine's filter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventParts {
+    pub channel: Option<String>,
+    pub labels: Vec<String>,
+    pub state: Option<String>,
+    pub actor_kind: Option<String>,
+}
+
+impl EventParts {
+    pub fn matches(&self, filter: Option<&RoutineEventFilter>) -> bool {
+        filter.is_none_or(|f| f.matches(self.channel.as_deref(), &self.labels, self.state.as_deref(), self.actor_kind.as_deref()))
+    }
+}
+
+/// An actor's kind as a filter names it; none for a routine, which never
+/// sets one off.
+pub fn actor_kind(actor: &Actor) -> Option<&'static str> {
+    match actor {
+        Actor::Member { .. } => Some("member"),
+        Actor::Thread { .. } => Some("thread"),
+        Actor::Hub => Some("hub"),
+        Actor::Outside { .. } => Some("outside"),
+        Actor::Page { .. } => Some("page"),
+        Actor::Routine { .. } => None,
+    }
+}
+
+/// Labels as a filter matches them: each key, and each `key=value`.
+fn labels_of(labels: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, value) in labels {
+        out.push(key.clone());
+        if !value.is_empty() {
+            out.push(format!("{key}={value}"));
+        }
+    }
+    out
+}
+
+/// A value's words, for a state: a string, or a tagged object's tag.
+fn state_words(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Object(map) => ["state", "kind"].iter().find_map(|k| map.get(*k).and_then(|v| v.as_str()).map(str::to_owned)),
+        _ => None,
+    }
+}
+
+/// A routine an event may set off.
+#[derive(Clone, Debug)]
+struct OnRoutine {
+    id: RoutineId,
+    event: String,
+    filter: Option<RoutineEventFilter>,
+}
+
+/// Whether an event is the record's own bookkeeping of a thing moving to
+/// its compartment's wall (`"rewalled": true`): no routine is set off by
+/// it, so an upgrade's burst of them starts nothing.
+fn rewalled(ev: &Event) -> bool {
+    ev.detail.get("rewalled").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Whether an event is a deliverable there already linked to (or moved
+/// to) an outcome (`deliverable.registered` with `"linked": true`): no
+/// bytes changed and nothing new was registered, so no routine on
+/// `deliverable.registered` is set off by it.
+fn linked(ev: &Event) -> bool {
+    ev.kind == EventKind::DeliverableRegistered && ev.detail.get("linked").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
+    norm(a) == norm(b)
+}
+
+/// What each work's secrets are, read once: by project, or none for work
+/// outside projects.
+pub(crate) type Reached = HashMap<Option<ProjectId>, (HashMap<String, bool>, bool)>;
+
+/// A watcher sent to a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Assigned {
+    node: NodeId,
+    fingerprint: String,
+    /// The event its lines are, for an integration's trigger (its id);
+    /// none for a watcher (`watch`).
+    event: Option<String>,
+}
+
+/// A gate or script sent to a node, until it answers.
+#[derive(Clone, Debug)]
+struct InFlight {
+    routine: RoutineId,
+    node: NodeId,
+    stage: RunStage,
+    mode: GateMode,
+    sent_at: Millis,
+    deadline: Millis,
+    /// When its node went away, while it is away.
+    down_since: Option<Millis>,
+    /// Why the hub cancelled it, when it did.
+    cancelled: Option<String>,
+}
+
+/// A due gate or script with nowhere to run yet.
+#[derive(Clone, Debug)]
+struct Waiting {
+    stage: RunStage,
+    since: Millis,
+    why: String,
+}
+
+struct Worker {
+    record: Record,
+    nodes: Nodes,
+    keys: Arc<Keys>,
+    clock: Arc<dyn Clock>,
+    /// The owner's own plugins: a trigger or a gate's call runs on an
+    /// approved one as on a built-in, never on one in test.
+    plugins: Arc<crate::custom_plugins::CustomPlugins>,
+    /// Command ids of this start, so none repeats one an earlier start sent.
+    boot: String,
+    n: u64,
+    /// `on` routines that run, kept from the record.
+    on: Vec<OnRoutine>,
+    /// Watchers and the node each is sent to.
+    watchers: HashMap<RoutineId, Assigned>,
+    /// The node a routine's watcher was last sent to, once it runs nowhere:
+    /// its stop is still taken from there.
+    last_node: HashMap<RoutineId, NodeId>,
+    /// What each node was last told to run, as a digest, under the welcome
+    /// (`NodeNow::welcomes`) of the connection it was told on: a newer
+    /// welcome is a connection that was told nothing yet, so it is told
+    /// afresh; the same one is never told the same twice ([`sync_due`]).
+    synced: HashMap<NodeId, (u64, String)>,
+    /// Raised to start a watcher afresh.
+    nonces: HashMap<RoutineId, u64>,
+    /// A watcher said broken (or its secrets refused), by what was said, so
+    /// it is said once.
+    said_broken: HashMap<RoutineId, String>,
+    /// A watcher said waiting for a node, by why.
+    said_waiting: HashMap<RoutineId, String>,
+    /// The newest line taken of each watcher on each node: its instance and
+    /// its seq.
+    lines: HashMap<(RoutineId, NodeId), (u64, u64)>,
+    /// The newest instance whose state was taken, on each node.
+    states: HashMap<(RoutineId, NodeId), u64>,
+    in_flight: HashMap<RunId, InFlight>,
+    waiting: HashMap<RunId, Waiting>,
+    /// Gates and scripts a stopped hub left running: never sent again, and
+    /// ended by what their node says of them, else failed once
+    /// `recovered_until` passes.
+    recovered: HashMap<RunId, Recovered>,
+    /// The record's revision as the hub started, before its tick ran.
+    start_rev: pill_proto::Revision,
+    /// When the hub started, and when recovered runs stop waiting.
+    started: Millis,
+    recovered_until: Millis,
+    /// Each watcher's environment as last read, by its fingerprint: read
+    /// again when secrets or what they reach change.
+    envs: HashMap<RoutineId, (String, EnvRead)>,
+    /// A gate's or script's end the record refused only because it was
+    /// frozen for a hub move, by its command id: sent again on each tick
+    /// once it thaws, so the run is never left to be cut.
+    pending_finishes: HashMap<String, Command>,
+    /// The task's own line, for what it starts off it (a gate's integration
+    /// call) to say how it ended.
+    tx: Option<mpsc::UnboundedSender<Msg>>,
+    /// Gates whose integration call runs now, since when.
+    polling: HashMap<RunId, Millis>,
+    /// Gates whose integration call ended, its output waiting for the
+    /// gate's script to be sent.
+    polled: HashMap<RunId, Polled>,
+    /// The node each routine's integration trigger was last sent to: told
+    /// to forget its cursor and seen items when the routine is removed.
+    trigger_hosts: HashMap<RoutineId, NodeId>,
+    /// Views' typed data, where the hub runs them: their leases' refresh
+    /// watches run beside the routines' own.
+    view_contracts: Option<Arc<crate::view_contracts::ViewContracts>>,
+    /// The members' lines, where a View's slot is told to list again.
+    feed: Option<crate::clients::Lines>,
+    /// Views' refresh watches sent now, by their own id (never a routine's,
+    /// [`view_watch_id`]): kept apart from `watchers`, so none is ever
+    /// said to the record.
+    view_watches: HashMap<RoutineId, ViewWatch>,
+    /// Every id a View's refresh watch was sent under since the hub
+    /// started: a word on one let go since is dropped, never the record's.
+    view_known: HashSet<RoutineId>,
+}
+
+/// A View's refresh watch: where it runs, as what, and the provider whose
+/// leases each of its events tells to list again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ViewWatch {
+    node: NodeId,
+    fingerprint: String,
+    provider_ref: String,
+}
+
+/// The cursor epoch every View's refresh watch is planned under.
+const VIEW_REFRESH_EPOCH: &str = "view-contract-refresh-v1";
+
+/// A View's refresh watch's own id: the same for the same machine,
+/// provider and trigger on every start (so two Views on one provider share
+/// one), and none a routine is ever given (those begin with the time they
+/// were made): `rtn_` and the first 16 bytes of
+/// `SHA-256("view-contract-refresh-v1|<host>|<provider_ref>|<trigger>")` in
+/// Crockford base 32.
+pub(crate) fn view_watch_id(host: &NodeId, provider_ref: &str, trigger: &str) -> RoutineId {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let digest = Sha256::digest(format!("{VIEW_REFRESH_EPOCH}|{host}|{provider_ref}|{trigger}").as_bytes());
+    let mut first = [0u8; 16];
+    first.copy_from_slice(&digest[..16]);
+    let value = u128::from_be_bytes(first);
+    let text: String = (0..26).map(|at| ALPHABET[((value >> (5 * (25 - at))) & 0x1f) as usize] as char).collect();
+    RoutineId::parse(&format!("{}{text}", RoutineId::PREFIX)).expect("26 Crockford characters, the first of 3 bits, are a ULID")
+}
+
+/// A program's environment as read, or why it could not be.
+type EnvRead = Result<BTreeMap<String, String>, String>;
+
+/// A gate or script a stopped hub left running.
+#[derive(Clone, Debug)]
+struct Recovered {
+    routine: RoutineId,
+    stage: RunStage,
+    mode: GateMode,
+}
+
+/// This hub's boot: when it started and this process's nonce
+/// ([`crate::files::process_nonce`]), never its process id, which a hub
+/// started again (as PID 1 in a container) would repeat.
+fn boot_id(now: Millis) -> String {
+    format!("{now:x}.{}", crate::files::process_nonce())
+}
+
+/// A command's id: what it is, this hub's boot ([`boot_id`]) and its count.
+fn command_id(boot: &str, what: &str, n: u64) -> String {
+    format!("routines:{what}:{boot}:{n}")
+}
+
+impl Worker {
+    fn new(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, start_rev: pill_proto::Revision) -> Worker {
+        let boot = boot_id(clock.now());
+        Worker {
+            record,
+            nodes,
+            keys,
+            clock,
+            boot,
+            n: 0,
+            on: Vec::new(),
+            watchers: HashMap::new(),
+            last_node: HashMap::new(),
+            synced: HashMap::new(),
+            nonces: HashMap::new(),
+            said_broken: HashMap::new(),
+            said_waiting: HashMap::new(),
+            lines: HashMap::new(),
+            states: HashMap::new(),
+            in_flight: HashMap::new(),
+            waiting: HashMap::new(),
+            recovered: HashMap::new(),
+            start_rev,
+            started: 0,
+            recovered_until: 0,
+            envs: HashMap::new(),
+            pending_finishes: HashMap::new(),
+            tx: None,
+            polling: HashMap::new(),
+            polled: HashMap::new(),
+            trigger_hosts: HashMap::new(),
+            plugins: Arc::new(crate::custom_plugins::CustomPlugins::in_memory()),
+            view_contracts: None,
+            feed: None,
+            view_watches: HashMap::new(),
+            view_known: HashSet::new(),
+        }
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
+        // What the record holds now: the `on` routines, the watchers to run
+        // on the nodes already here, and runs a stopped hub left waiting on
+        // a gate or a script.
+        self.reload_on().await;
+        self.recover().await;
+        self.reconcile().await;
+        while let Some(msg) = rx.recv().await {
+            match msg {
+                Msg::Events(events) => self.events(events).await,
+                Msg::NodeUp => self.node_up().await,
+                Msg::NodeDown(node) => self.node_down(node).await,
+                Msg::WatchEvent(node, frame) => self.watch_event(node, frame).await,
+                Msg::WatchState(node, frame) => self.watch_state(node, frame).await,
+                Msg::ScriptResult(node, frame) => self.script_result(node, frame).await,
+                Msg::Tick => self.tick().await,
+                Msg::SecretsChanged(name) => self.secrets_changed(name).await,
+                Msg::Settle(done) => {
+                    let _ = done.send(());
+                }
+                Msg::PollDone(run, end) => self.poll_done(run, end).await,
+                Msg::ViewWatchesChanged => self.reconcile().await,
+            }
+        }
+    }
+
+    fn id(&mut self, what: &str) -> String {
+        self.n += 1;
+        command_id(&self.boot, what, self.n)
+    }
+
+    /// Commits a command of the hub's. A refusal is said, never a secret:
+    /// no command here carries one.
+    async fn commit(&self, id: String, command: Command) -> Option<pill_proto::Applied> {
+        let name = command.name();
+        match self.record.hub(id, command).await {
+            Ok(applied) => Some(applied),
+            Err(refused) => {
+                // Invariant 9 and an event out of a routine's reach are the
+                // record's to refuse, quietly; so is a word on a watcher its
+                // routine no longer runs.
+                let quiet = match name {
+                    "hub.routine_trigger_event" => matches!(refused, pill_proto::Rejected::NotAllowed { .. } | pill_proto::Rejected::Invalid { .. }),
+                    // A late word on a watcher its routine no longer runs,
+                    // or of a routine since removed.
+                    "hub.routine_watch_state_changed" => matches!(refused, pill_proto::Rejected::Conflict { .. } | pill_proto::Rejected::NotFound { .. }),
+                    _ => false,
+                };
+                if !quiet {
+                    eprintln!("pill-hub: routines: {name} was refused: {refused}");
+                }
+                None
+            }
+        }
+    }
+
+    /// Commits a gate's or script's end. One refused only because the
+    /// record is frozen for a hub move is kept and sent again once it thaws
+    /// (its id is the run's own, so it ends the run once whoever says it);
+    /// any other refusal is said, as [`Worker::commit`].
+    async fn commit_finish(&mut self, id: String, command: Command) {
+        let name = command.name();
+        match self.record.hub(id.clone(), command.clone()).await {
+            Ok(_) => {
+                self.pending_finishes.remove(&id);
+            }
+            Err(refused) if crate::record::is_frozen_out(&refused) => {
+                if self.pending_finishes.insert(id, command).is_none() {
+                    eprintln!("pill-hub: routines: {name} waits for the record to thaw: {refused}");
+                }
+            }
+            Err(refused) => {
+                self.pending_finishes.remove(&id);
+                eprintln!("pill-hub: routines: {name} was refused: {refused}");
+            }
+        }
+    }
+
+    /// Ends kept while the record was frozen, sent again now it is not.
+    async fn retry_finishes(&mut self) {
+        if self.pending_finishes.is_empty() || self.record.is_frozen() {
+            return;
+        }
+        let pending: Vec<(String, Command)> = self.pending_finishes.drain().collect();
+        for (id, command) in pending {
+            self.commit_finish(id, command).await;
+        }
+    }
+
+    async fn rows(&self) -> Option<(Vec<pill_proto::Routine>, Rows)> {
+        let read = self
+            .record
+            .read(|store| {
+                let routines = store.all::<pill_proto::Routine>()?;
+                let projects = store.all::<Project>()?;
+                let project_compartments = projects.iter().map(|p| (p.id.clone(), p.compartment.clone())).collect();
+                Ok((
+                    routines,
+                    Rows { nodes: store.all::<Node>()?, places: store.all::<Place>()?, projects, compartments: store.all::<Compartment>()?, project_compartments },
+                ))
+            })
+            .await;
+        match read {
+            Ok(rows) => Some(rows),
+            Err(err) => {
+                eprintln!("pill-hub: routines: the record could not be read: {err}");
+                None
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ events
+
+    async fn events(&mut self, events: Vec<Event>) {
+        let mut watchers_changed = false;
+        let mut placement_changed = false;
+        let mut bumped: HashSet<RoutineId> = HashSet::new();
+        let mut removed: Vec<RoutineId> = Vec::new();
+        let mut due: Vec<(RunId, RunStage)> = Vec::new();
+        let mut ended: Vec<RunId> = Vec::new();
+        for ev in &events {
+            // Only what changes the watchers wanted, or where they may run:
+            // never a run's own comings and goings, nor a watcher's word.
+            if changes_watchers(ev.kind) {
+                watchers_changed = true;
+            }
+            if places_programs(ev.kind) || answers_secret(ev) {
+                placement_changed = true;
+                if reaches_secrets(ev.kind) || answers_secret(ev) {
+                    self.envs.clear();
+                }
+            }
+            match ev.kind {
+                // Turned on again: a watcher its node gave up on starts
+                // afresh.
+                EventKind::RoutineTurnedOn => {
+                    if let Some(routine) = routine_of(ev) {
+                        bumped.insert(routine);
+                    }
+                }
+                // Changed: whether it waits, and why, is said afresh.
+                EventKind::RoutineUpdated => {
+                    if let Some(routine) = routine_of(ev) {
+                        self.said_waiting.remove(&routine);
+                    }
+                }
+                EventKind::RoutineRemoved => removed.extend(routine_of(ev)),
+                EventKind::RoutineGateDue | EventKind::RoutineScriptDue => {
+                    let Some(run) = ev.detail.get("run").and_then(|r| r.as_str()).and_then(|r| RunId::parse(r).ok()) else { continue };
+                    let stage = if ev.kind == EventKind::RoutineGateDue { RunStage::Gate } else { RunStage::Script };
+                    due.push((run, stage));
+                }
+                // The record ended a run (cut, abandoned, ended at once): what
+                // the hub still runs of it is no longer wanted.
+                EventKind::RunEnded | EventKind::RunMissed | EventKind::RunSkipped if ev.row.kind == RowKind::Run => {
+                    ended.extend(RunId::parse(&ev.row.id).ok());
+                }
+                _ => {}
+            }
+        }
+        for run in ended {
+            self.forget_run(&run);
+        }
+        for routine in bumped {
+            *self.nonces.entry(routine.clone()).or_default() += 1;
+            self.said_broken.remove(&routine);
+            // Turned on again its health starts afresh (`Stopped`): a wait is
+            // said again, even for the same reason.
+            self.said_waiting.remove(&routine);
+            self.envs.remove(&routine);
+        }
+        if watchers_changed {
+            self.reload_on().await;
+        }
+        // Record events that set `on` routines off, before anything this
+        // commits adds more.
+        self.dispatch_on(&events).await;
+        for (run, stage) in due {
+            self.due(run, stage).await;
+        }
+        if watchers_changed || placement_changed {
+            self.cancel_unwanted().await;
+            self.reconcile().await;
+        }
+        for routine in removed {
+            if let Some(host) = self.trigger_hosts.remove(&routine) {
+                self.clear_trigger_state(host, &routine);
+            }
+            self.prune(&routine);
+        }
+    }
+
+    /// A removed routine's integration trigger: its node forgets the cursor
+    /// and the seen items it kept for it. Said once, off the task; a node
+    /// away now forgets them itself once they have gone unused long enough.
+    fn clear_trigger_state(&self, host: NodeId, routine: &RoutineId) {
+        let files = self.nodes.files();
+        let op = IntegrationOp::TriggerStateClear { routine: routine.to_string() };
+        tokio::spawn(async move {
+            // Away, or older: it forgets them itself once unused long enough.
+            let _ = files.integration(&host, op, Duration::from_secs(15)).await;
+        });
+    }
+
+    /// A run the record ended: cancelled on the node that runs it, and
+    /// tracked no more.
+    fn forget_run(&mut self, run: &RunId) {
+        if let Some(flight) = self.in_flight.remove(run) {
+            self.nodes.outbox().send(&flight.node, &HubFrame::RoutineScriptCancel(RoutineScriptCancel { run: run.clone() }));
+        }
+        self.waiting.remove(run);
+        self.recovered.remove(run);
+        self.polling.remove(run);
+        self.polled.remove(run);
+        // Ended by the record already: an end still to be sent is moot.
+        for stage in [RunStage::Gate, RunStage::Script] {
+            self.pending_finishes.remove(&finished_id(run, stage));
+        }
+    }
+
+    /// What was kept of a routine that is gone.
+    fn prune(&mut self, routine: &RoutineId) {
+        self.nonces.remove(routine);
+        self.said_broken.remove(routine);
+        self.said_waiting.remove(routine);
+        self.envs.remove(routine);
+        self.lines.retain(|(r, _), _| r != routine);
+        self.states.retain(|(r, _), _| r != routine);
+        self.on.retain(|r| &r.id != routine);
+        // Its stop is still taken, quietly, from the node it ran on.
+    }
+
+    /// Secrets changed: watchers given the one named (or any, for none)
+    /// read theirs afresh and are said again where that changed it. A name
+    /// no program may be given (one the hub keeps for itself, an account's
+    /// sign-in) changes none; any other may be given under its own name or
+    /// another's (`env_secrets`), so every one is read again.
+    async fn secrets_changed(&mut self, name: Option<String>) {
+        if let Some(name) = &name {
+            if !pill_proto::ask::secret_name_ok(name) || crate::way_in::hub_keeps(&self.keys, name) {
+                return;
+            }
+        }
+        self.envs.clear();
+        self.reconcile().await;
+    }
+
+    async fn reload_on(&mut self) {
+        let read = self.record.read(|store| store.all::<pill_proto::Routine>()).await;
+        let Ok(routines) = read else { return };
+        self.on = routines
+            .into_iter()
+            .filter(|r| matches!(r.state, RoutineState::On | RoutineState::Test) && r.does.runs_here())
+            .filter_map(|r| match &r.when {
+                RoutineWhen::On { event, filter, .. } => Some(OnRoutine { id: r.id.clone(), event: event.clone(), filter: filter.clone() }),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// Sets off each `on` routine whose event this is and whose filter
+    /// matches it. Never for an event about a run or a routine, nor one a
+    /// routine made (invariant 9); the record checks that again, and
+    /// everything else.
+    async fn dispatch_on(&mut self, events: &[Event]) {
+        if self.on.is_empty() {
+            return;
+        }
+        for ev in events {
+            let kind = ev.kind.as_str();
+            if kind.starts_with("run.") || kind.starts_with("routine.") || rewalled(ev) || linked(ev) {
+                continue;
+            }
+            let Some(actor) = actor_kind(&ev.actor) else { continue };
+            let named: Vec<OnRoutine> = self.on.iter().filter(|r| same_name(&r.event, kind)).cloned().collect();
+            if named.is_empty() {
+                continue;
+            }
+            let (parts, payload) = self.parts_of(ev, actor).await;
+            for routine in named {
+                if !parts.matches(routine.filter.as_ref()) {
+                    continue;
+                }
+                let trigger = RoutineTriggerEvent {
+                    routine: routine.id.clone(),
+                    event: kind.to_owned(),
+                    payload: payload.clone(),
+                    cause: Some(ev.seq),
+                    origin_is_routine: false,
+                    channel: parts.channel.clone(),
+                    labels: parts.labels.clone(),
+                    state: parts.state.clone(),
+                    actor_kind: parts.actor_kind.clone(),
+                };
+                self.commit(format!("routine-on:{}:{}", routine.id, ev.seq), Command::HubRoutineTriggerEvent(trigger)).await;
+            }
+        }
+    }
+
+    /// An event's parts a filter matches, and what the routine is given of
+    /// it: the event, the row it is about and its detail, with a board
+    /// post's words or an item's title, within [`ROUTINE_PAYLOAD_MAX`].
+    async fn parts_of(&self, ev: &Event, actor: &str) -> (EventParts, Option<String>) {
+        let mut parts = EventParts { actor_kind: Some(actor.to_owned()), ..EventParts::default() };
+        let detail = &ev.detail;
+        let text = |key: &str| detail.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        parts.channel = text("path").or_else(|| text("channel")).or_else(|| text("via"));
+        parts.state = detail.get("state").and_then(state_words);
+        match detail.get("labels").or_else(|| detail.get("set")) {
+            Some(serde_json::Value::Object(map)) => {
+                let labels: BTreeMap<String, String> = map.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect();
+                parts.labels = labels_of(&labels);
+            }
+            Some(serde_json::Value::Array(list)) => parts.labels = list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            _ => {}
+        }
+        let mut extra = serde_json::Map::new();
+        let id = ev.row.id.clone();
+        match ev.row.kind {
+            RowKind::BoardPost => {
+                if let Ok(Some(post)) = self.record.read(move |store| store.find::<pill_proto::BoardPost>(&id)).await {
+                    parts.channel = Some(post.path.clone());
+                    let mut labels = labels_of(&post.labels);
+                    labels.append(&mut parts.labels);
+                    labels.sort();
+                    labels.dedup();
+                    parts.labels = labels;
+                    if let Some(task) = &post.task {
+                        parts.state = serde_json::to_value(task.state).ok().as_ref().and_then(state_words).or(parts.state.take());
+                    }
+                    extra.insert("body".into(), serde_json::Value::String(truncate_utf8(&post.body, 16_384).0.to_owned()));
+                    extra.insert("labels".into(), serde_json::to_value(&post.labels).unwrap_or_default());
+                }
+            }
+            RowKind::Item => {
+                if let Ok(Some(item)) = self.record.read(move |store| store.find::<pill_proto::Item>(&id)).await {
+                    if parts.state.is_none() {
+                        parts.state = serde_json::to_value(item.state).ok().as_ref().and_then(state_words);
+                    }
+                    extra.insert("title".into(), serde_json::Value::String(item.title.clone()));
+                }
+            }
+            RowKind::Ask => {
+                if let Ok(Some(ask)) = self.record.read(move |store| store.find::<pill_proto::Ask>(&id)).await {
+                    if parts.state.is_none() {
+                        parts.state = serde_json::to_value(ask.state).ok().as_ref().and_then(state_words);
+                    }
+                    extra.insert("title".into(), serde_json::Value::String(ask.title.clone()));
+                }
+            }
+            _ => {}
+        }
+        let mut detail_text = serde_json::to_string(detail).unwrap_or_default();
+        if detail_text.len() > 16_384 {
+            detail_text = truncate_utf8(&detail_text, 16_384).0.to_owned();
+        }
+        let mut payload = serde_json::json!({
+            "event": ev.kind.as_str(),
+            "seq": ev.seq,
+            "row": { "kind": ev.row.kind, "id": ev.row.id },
+            "actor": parts.actor_kind,
+            "channel": parts.channel,
+            "labels": parts.labels,
+            "state": parts.state,
+        });
+        if let Some(fields) = payload.as_object_mut() {
+            match serde_json::from_str::<serde_json::Value>(&detail_text) {
+                Ok(detail) => fields.insert("detail".into(), detail),
+                Err(_) => fields.insert("detail".into(), serde_json::Value::String(detail_text)),
+            };
+            fields.extend(extra);
+        }
+        let (payload, _) = bounded_payload(&payload.to_string());
+        (parts, Some(payload))
+    }
+
+    // ----------------------------------------------------------- watchers
+
+    async fn node_up(&mut self) {
+        // A node back soon after the hub started may be the one that ran
+        // what a stopped hub left running: its word is waited for a little
+        // longer (never past the recovery window).
+        let now = self.clock.now();
+        if !self.recovered.is_empty() && now < self.started + RECOVERY_WINDOW_MS {
+            self.recovered_until = self.recovered_until.max((now + RECOVERY_GRACE_MS).min(self.started + RECOVERY_WINDOW_MS));
+        }
+        // What waited for a node may go now.
+        self.retry_waiting().await;
+        // Its connection is told what it is to run unless a reconcile since
+        // its welcome told it already (its `welcomes` is that of the one
+        // told): `NodeUp` comes a moment after the node shows connected.
+        self.reconcile().await;
+    }
+
+    async fn node_down(&mut self, node: NodeId) {
+        let now = self.clock.now();
+        for flight in self.in_flight.values_mut().filter(|f| f.node == node) {
+            flight.down_since.get_or_insert(now);
+        }
+        self.synced.remove(&node);
+        self.reconcile().await;
+    }
+
+    /// Tells every node that runs scripts the watchers it is to run, where
+    /// that changed or its connection was welcomed since it was last told
+    /// ([`sync_due`]), and keeps the record's word on watchers that run
+    /// nowhere.
+    async fn reconcile(&mut self) {
+        let Some((routines, rows)) = self.rows().await else { return };
+        let connected = self.nodes.connected_now();
+        let mut want: BTreeMap<NodeId, Vec<RoutineWatchSpec>> = BTreeMap::new();
+        let mut reached: Reached = HashMap::new();
+        let mut assigned: HashMap<RoutineId, Assigned> = HashMap::new();
+        let mut waits: Vec<(RoutineId, Option<NodeId>, String)> = Vec::new();
+        let mut broken: Vec<(RoutineId, Option<NodeId>, String)> = Vec::new();
+        // What each live integration trigger's place may do with its
+        // profile now, read once: never sent where it is not given.
+        let Some(uses) = self.trigger_uses(&routines, &rows).await else { return };
+        for routine in &routines {
+            if let RoutineWhen::IntegrationTrigger(trigger) = &routine.when {
+                if routine.state != RoutineState::On || not_live(routine, &rows).is_some() {
+                    // Not to run: no reason the hub holds for it stands.
+                    self.said_waiting.remove(&routine.id);
+                    self.said_broken.remove(&routine.id);
+                    continue;
+                }
+                let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).and_then(Option::as_ref), &rows, &connected);
+                match placed {
+                    TriggerPlaced::Sent(node, spec) => {
+                        self.said_waiting.remove(&routine.id);
+                        self.said_broken.remove(&routine.id);
+                        self.trigger_hosts.insert(routine.id.clone(), node.clone());
+                        assigned.insert(routine.id.clone(), Assigned { node: node.clone(), fingerprint: spec.fingerprint.clone(), event: Some(trigger.trigger_id.clone()) });
+                        want.entry(node).or_default().push(*spec);
+                    }
+                    TriggerPlaced::Wait(why, node) => {
+                        if self.said_waiting.get(&routine.id) != Some(&why) {
+                            self.said_waiting.insert(routine.id.clone(), why.clone());
+                            waits.push((routine.id.clone(), node, why));
+                        }
+                    }
+                    // Not given, not in the catalog, refused by its manifest:
+                    // it waits, said once, and runs again once that changes.
+                    TriggerPlaced::Refused(why) => broken.push((routine.id.clone(), None, format!("its integration trigger does not run: {why}"))),
+                }
+                continue;
+            }
+            let RoutineWhen::Watch(watch) = &routine.when else { continue };
+            // Only a routine that is on runs its watcher: one in test
+            // changes nothing, and never starts a program.
+            if routine.state != RoutineState::On || not_live(routine, &rows).is_some() {
+                // Not to run: a wait said before is over.
+                self.said_waiting.remove(&routine.id);
+                continue;
+            }
+            let fingerprint = watch_fingerprint(watch);
+            let sticky = self.watchers.get(&routine.id).map(|a| a.node.clone());
+            match place(&watch.runs_on, &routine.scope, &rows, &connected, sticky.as_ref(), false) {
+                Placed::Node(node) => {
+                    let env = match self.envs.get(&routine.id).filter(|(fp, _)| fp == &fingerprint) {
+                        Some((_, env)) => env.clone(),
+                        None => {
+                            let env = self.env_cached(routine, &watch.env_keys, &watch.env_secrets, &mut reached).await;
+                            self.envs.insert(routine.id.clone(), (fingerprint.clone(), env.clone()));
+                            env
+                        }
+                    };
+                    let env = match env {
+                        Ok(env) => env,
+                        Err(why) => {
+                            broken.push((routine.id.clone(), Some(node), format!("its watcher was not started: {why}")));
+                            continue;
+                        }
+                    };
+                    self.said_waiting.remove(&routine.id);
+                    want.entry(node.clone()).or_default().push(RoutineWatchSpec {
+                        routine: routine.id.clone(),
+                        script: watch.script.clone(),
+                        fingerprint: fingerprint.clone(),
+                        content_sha256: watch.script.content_sha256(),
+                        debounce_ms: debounce_or_default(watch.debounce_ms),
+                        coalesce: watch.coalesce,
+                        env,
+                        restart_nonce: self.nonces.get(&routine.id).copied().unwrap_or_default(),
+                        integration: None,
+                    });
+                    assigned.insert(routine.id.clone(), Assigned { node, fingerprint, event: None });
+                }
+                // Waiting for a node (once per why), whether it ran before
+                // or never started: no failure, and nothing to back off. A
+                // pinned node connected too old (or as a sandbox) is waited
+                // for the same: it may come back updated.
+                Placed::Wait(why, node) | Placed::Unsupported(why, node) => {
+                    if self.said_waiting.get(&routine.id) != Some(&why) {
+                        self.said_waiting.insert(routine.id.clone(), why.clone());
+                        waits.push((routine.id.clone(), node, why));
+                    }
+                }
+                Placed::Broken(why, node) => broken.push((routine.id.clone(), node, format!("its watcher can never run where it is pinned: {why}"))),
+            }
+        }
+        // Views' refresh watches, beside the routines' own: one per
+        // machine, provider and trigger, whatever leases read it.
+        for (node, spec) in self.view_refresh(&rows, &connected).await {
+            want.entry(node).or_default().push(spec);
+        }
+        // Each node that runs scripts is told all it is to run, if that
+        // changed (an empty list stops what it runs).
+        for (node, now) in &connected {
+            if !now.capabilities.iter().chain(&now.features).any(|c| c == CAP_ROUTINE_SCRIPTS) {
+                continue;
+            }
+            let mut watches = want.remove(node).unwrap_or_default();
+            watches.sort_by(|a, b| a.routine.cmp(&b.routine));
+            let digest = sync_digest(&watches);
+            if sync_due(&self.synced, node, now.welcomes, &digest) {
+                if self.nodes.outbox().send(node, &HubFrame::RoutineWatchSync(RoutineWatchSync { watches })) {
+                    self.synced.insert(node.clone(), (now.welcomes, digest));
+                } else {
+                    self.synced.remove(node);
+                }
+            }
+        }
+        let online: HashSet<&NodeId> = connected.iter().map(|(id, _)| id).collect();
+        self.synced.retain(|node, _| online.contains(node));
+        // A watcher no longer sent anywhere is still heard stopping from the
+        // node it ran on.
+        for (routine, was) in &self.watchers {
+            if !assigned.contains_key(routine) {
+                self.last_node.insert(routine.clone(), was.node.clone());
+            }
+        }
+        for routine in assigned.keys() {
+            self.last_node.remove(routine);
+        }
+        self.watchers = assigned;
+        for (routine, node, reason) in waits {
+            let id = self.id("watch-waiting");
+            self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report: RoutineWatchReport::Waiting { node, reason } })).await;
+        }
+        for (routine, node, why) in broken {
+            if self.said_broken.get(&routine) == Some(&why) {
+                continue;
+            }
+            self.said_broken.insert(routine.clone(), why.clone());
+            let report = match node {
+                // It can never run as it is set up: taken as a crash at
+                // once, so the routine turns off and the member is asked,
+                // with why (never as though it had kept crashing).
+                Some(node) => RoutineWatchReport::Failed { node, error: why, parked: true },
+                None => RoutineWatchReport::Waiting { node: None, reason: why },
+            };
+            let id = self.id("watch-broken");
+            self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report })).await;
+        }
+    }
+
+    /// Views' refresh watches to send now, by node: each integration
+    /// binding a live lease reads whose adapter names a `refresh` trigger,
+    /// held again to its adapter's approved digest and to its View's
+    /// place's access now ([`crate::view_contracts::adapter::options_in`]),
+    /// planned as a routine's trigger is ([`crate::integrations::plan_trigger`])
+    /// but always held in its machine's sandbox (`proxied`, the path check
+    /// passed), its `stream` where it has one and it runs, else its `poll`.
+    /// One per machine, provider and trigger however many leases read it;
+    /// none once the last lease reading it lets go.
+    async fn view_refresh(&mut self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<(NodeId, RoutineWatchSpec)> {
+        let Some(contracts) = self.view_contracts.clone() else { return Vec::new() };
+        let catalog = contracts.adapter_catalog(&self.plugins);
+        let refreshed = |lease: &crate::view_contracts::RefreshLease| {
+            let integration = lease.provider_ref.split_once('|').map_or(lease.provider_ref.as_str(), |(i, _)| i);
+            catalog.get(integration).and_then(|entry| entry.manifest.adapters.get(lease.contract)).is_some_and(|adapter| adapter.refresh.is_some())
+        };
+        let leases: Vec<crate::view_contracts::RefreshLease> = contracts.refresh_watches().into_iter().filter(refreshed).collect();
+        if leases.is_empty() {
+            self.view_watches.clear();
+            return Vec::new();
+        }
+        let now = self.clock.now();
+        let found = {
+            let catalog = catalog.clone();
+            self.record
+                .read(move |store| {
+                    let mut found = Vec::new();
+                    for lease in &leases {
+                        let Some(spec) = pill_proto::view_contracts::contract_spec(lease.contract) else { continue };
+                        // A refresh trigger is never a remote MCP server's:
+                        // no sign-in is read.
+                        let (options, _) = crate::view_contracts::adapter::options_in(store, &catalog, lease.project.as_ref(), spec, pill_proto::ViewContractMode::ReadOnly, now, None)?;
+                        found.extend(options.into_iter().find(|o| o.provider_ref() == lease.provider_ref && o.adapter.digest() == lease.digest));
+                    }
+                    Ok(found)
+                })
+                .await
+        };
+        let options = match found {
+            Ok(options) => options,
+            Err(err) => {
+                eprintln!("pill-hub: routines: Views' refresh watches could not be read: {err}");
+                self.view_watches.clear();
+                return Vec::new();
+            }
+        };
+        let says = |now: &NodeNow, feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
+        let mut planned: BTreeMap<(NodeId, String, String), (pill_proto::IntegrationTriggerWatch, pill_proto::wire::IntegrationTriggerRun)> = BTreeMap::new();
+        for option in options {
+            let (Some(refresh), Some(host)) = (option.adapter.refresh.clone(), option.host.clone()) else { continue };
+            let provider_ref = option.provider_ref();
+            // Its machine paired, here, and able to hold a trigger's run in
+            // its own sandbox: else it waits for the next sync.
+            let Some(hosting) = rows.nodes.iter().find(|n| n.id == host && !n.revoked) else {
+                continue;
+            };
+            let Some((_, node_now)) = connected.iter().find(|(id, _)| id == &host) else { continue };
+            if !runs_triggers(node_now, true) {
+                continue;
+            }
+            // At the View's own level, as its reads run.
+            let mut access = option.access.clone();
+            access.capability_tier = option.tier;
+            let used = crate::integrations::RoutineUse { profile: option.profile.clone(), access, owner_proxy: Some(option.proxy_allowed) };
+            let profile_id = option.profile.as_ref().map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+            for trigger_id in [refresh.stream.clone(), refresh.poll.clone()].into_iter().flatten() {
+                let key = (host.clone(), provider_ref.clone(), trigger_id.clone());
+                if planned.contains_key(&key) {
+                    break;
+                }
+                let watch = pill_proto::IntegrationTriggerWatch { integration_id: option.entry.id.clone(), profile_id: profile_id.clone(), trigger_id, poll_interval_secs: None, debounce_ms: None, coalesce: true };
+                let Ok((at, mut run)) = crate::integrations::plan_trigger(&option.entry, &watch, &used, false, VIEW_REFRESH_EPOCH) else { continue };
+                if at != host {
+                    continue;
+                }
+                // A View's caller is elsewhere: always held in its
+                // machine's sandbox, its words held to its own folder.
+                run.run.proxied = true;
+                // On its machine's own system: a drive-relative `C:x` or a
+                // bare `%NAME%` where it is Windows.
+                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_update_wait(&run.run, |feature| says(node_now, feature)).is_some() {
+                    continue;
+                }
+                planned.insert(key, (watch, run));
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        let mut next = HashMap::new();
+        for ((host, provider_ref, trigger_id), (watch, run)) in planned {
+            let routine = view_watch_id(&host, &provider_ref, &trigger_id);
+            let fingerprint = trigger_fingerprint(&watch, &run);
+            self.view_known.insert(routine.clone());
+            next.insert(routine.clone(), ViewWatch { node: host.clone(), fingerprint: fingerprint.clone(), provider_ref });
+            out.push((
+                host,
+                RoutineWatchSpec {
+                    routine,
+                    script: RoutineWatchSpec::trigger_placeholder(),
+                    fingerprint,
+                    content_sha256: None,
+                    debounce_ms: debounce_or_default(None),
+                    coalesce: true,
+                    env: BTreeMap::new(),
+                    restart_nonce: 0,
+                    integration: Some(run),
+                },
+            ));
+        }
+        self.view_watches = next;
+        out
+    }
+
+    /// Whether a node may speak of a routine's watcher: the node it is sent
+    /// to, or, once it runs nowhere, the one it ran on last.
+    fn speaks_for(&self, routine: &RoutineId, node: &NodeId) -> bool {
+        match self.watchers.get(routine) {
+            Some(assigned) => &assigned.node == node,
+            None => self.last_node.get(routine) == Some(node),
+        }
+    }
+
+    async fn watch_event(&mut self, node: NodeId, frame: RoutineWatchEventFrame) {
+        // A View's refresh watch: its event lets its provider's snapshots
+        // go and tells its leases to list again. Nothing of it (its
+        // payload, its line) reaches the record or a View.
+        if let Some(view) = self.view_watches.get(&frame.routine) {
+            if view.node != node || view.fingerprint != frame.fingerprint {
+                return;
+            }
+            let key = (frame.routine.clone(), node.clone());
+            if let Some((instance, seq)) = self.lines.get(&key) {
+                if frame.instance < *instance || (frame.instance == *instance && frame.seq <= *seq) {
+                    return;
+                }
+            }
+            self.lines.insert(key, (frame.instance, frame.seq));
+            if let Some(contracts) = &self.view_contracts {
+                contracts.refresh_triggered(self.feed.as_ref(), &view.provider_ref);
+            }
+            return;
+        }
+        if self.view_known.contains(&frame.routine) {
+            return;
+        }
+        // Only from the node it runs on, and only for the watcher it has
+        // now: a line of one since changed or moved is dropped.
+        let Some(assigned) = self.watchers.get(&frame.routine) else { return };
+        if assigned.node != node || assigned.fingerprint != frame.fingerprint {
+            return;
+        }
+        // A watcher's lines are `watch`; an integration trigger's events its
+        // own id, each line one event as routines are given it.
+        let event = assigned.event.clone().unwrap_or_else(|| "watch".into());
+        // Each line once, in order: never by the state said last, which
+        // overtakes lines on the node's lane.
+        let key = (frame.routine.clone(), node.clone());
+        if let Some((instance, seq)) = self.lines.get(&key) {
+            if frame.instance < *instance || (frame.instance == *instance && frame.seq <= *seq) {
+                return;
+            }
+        }
+        self.lines.insert(key, (frame.instance, frame.seq));
+        let trigger = RoutineTriggerEvent {
+            routine: frame.routine.clone(),
+            event,
+            payload: watch_payload(&frame.payloads, frame.dropped),
+            cause: None,
+            origin_is_routine: false,
+            channel: None,
+            labels: Vec::new(),
+            state: None,
+            actor_kind: None,
+        };
+        self.commit(format!("routine-watch-line:{}:{}:{}:{}", frame.routine, node, frame.instance, frame.seq), Command::HubRoutineTriggerEvent(trigger)).await;
+    }
+
+    async fn watch_state(&mut self, node: NodeId, frame: RoutineWatchStateFrame) {
+        // A View's refresh watch is never the record's to hear of.
+        if self.view_known.contains(&frame.routine) {
+            return;
+        }
+        if !self.speaks_for(&frame.routine, &node) {
+            return;
+        }
+        if let Some(assigned) = self.watchers.get(&frame.routine) {
+            if assigned.fingerprint != frame.fingerprint {
+                return;
+            }
+        }
+        // Stopped by the node because the hub took it off while the routine
+        // stays on (its profile no longer given, its machine away): the
+        // reason the hub said stands, never overwritten by a bare stop.
+        let held = self.said_broken.contains_key(&frame.routine) || self.said_waiting.contains_key(&frame.routine);
+        if matches!(frame.report, RoutineWatchReport::Stopped { .. }) && !self.watchers.contains_key(&frame.routine) && held {
+            return;
+        }
+        let key = (frame.routine.clone(), node.clone());
+        if self.states.get(&key).is_some_and(|newest| frame.instance < *newest) {
+            return;
+        }
+        self.states.insert(key, frame.instance);
+        // Said by the node it came from, whatever node the report names.
+        let report = match frame.report {
+            // Refused for room on its node: no crash, and nothing to back
+            // off from; it waits, and is tried again with its next sync.
+            RoutineWatchReport::Failed { error, .. } if frame.capacity_limit && !frame.parked => RoutineWatchReport::Waiting { node: Some(node.clone()), reason: error },
+            RoutineWatchReport::Failed { error, parked, .. } => RoutineWatchReport::Failed { node: node.clone(), error, parked: parked || frame.parked },
+            RoutineWatchReport::Starting { .. } => RoutineWatchReport::Starting { node: node.clone() },
+            RoutineWatchReport::Running { started_at, .. } => RoutineWatchReport::Running { node: node.clone(), started_at },
+            RoutineWatchReport::Waiting { reason, .. } => RoutineWatchReport::Waiting { node: Some(node.clone()), reason },
+            stopped @ RoutineWatchReport::Stopped { .. } => stopped,
+        };
+        if matches!(report, RoutineWatchReport::Waiting { .. }) {
+            self.said_waiting.remove(&frame.routine);
+        }
+        let id = self.id("watch-state");
+        self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine: frame.routine, report })).await;
+    }
+
+    // ------------------------------------------------------ gates, scripts
+
+    /// Gates and scripts a stopped hub left running. Each is never sent
+    /// again (a script run twice would do twice what it does): the node
+    /// that ran it says how it ended once it is back (it cancelled it when
+    /// the hub went, and says so, or had finished it), and is waited for
+    /// [`RECOVERY_GRACE_MS`]; else the run fails, saying the hub restarted.
+    async fn recover(&mut self) {
+        let now = self.clock.now();
+        self.started = now;
+        self.recovered_until = now + RECOVERY_GRACE_MS;
+        // Each staged routine with its run, read together.
+        let read = self
+            .record
+            .read(|store| {
+                let mut staged = Vec::new();
+                for routine in store.all::<pill_proto::Routine>()? {
+                    let Some(open) = &routine.running else { continue };
+                    if open.stage.is_none() {
+                        continue;
+                    }
+                    let run = store.find::<Run>(open.run.as_str())?;
+                    staged.push((routine, run));
+                }
+                Ok(staged)
+            })
+            .await;
+        let staged = match read {
+            Ok(staged) => staged,
+            Err(err) => {
+                eprintln!("pill-hub: routines: runs a stopped hub left running could not be read: {err}");
+                return;
+            }
+        };
+        self.recovered.extend(left_running(staged, self.start_rev));
+    }
+
+    /// A run's gate or script is due: sent to its node, kept until it
+    /// answers.
+    async fn due(&mut self, run: RunId, stage: RunStage) {
+        if self.in_flight.contains_key(&run) || self.recovered.contains_key(&run) || self.polling.contains_key(&run) {
+            return;
+        }
+        let of = run.clone();
+        let read = self
+            .record
+            .read(move |store| {
+                let Some(row) = store.find::<Run>(of.as_str())? else { return Ok(None) };
+                let routine = store.find::<pill_proto::Routine>(row.routine.as_str())?;
+                Ok(routine.map(|routine| (row, routine)))
+            })
+            .await;
+        let (row, routine) = match read {
+            Ok(Some(found)) => found,
+            // Gone: nothing to send.
+            Ok(None) => {
+                self.waiting.remove(&run);
+                return;
+            }
+            // Not read this time: tried again on the next tick, and failed
+            // after the wait should the record stay unreadable.
+            Err(err) => {
+                eprintln!("pill-hub: routines: the run {run} could not be read: {err}");
+                return self.unread(run, stage);
+            }
+        };
+        // Only the run going, at this stage.
+        let Some(open) = routine.running.as_ref().filter(|open| open.run == run && open.stage == Some(stage)) else {
+            self.waiting.remove(&run);
+            return;
+        };
+        if row.ended.is_some() {
+            self.waiting.remove(&run);
+            return;
+        }
+        // Never sent once it may not go on (the record ends it with nothing
+        // done), nor once it has waited past what a node could still finish
+        // in time (the record cuts it).
+        let Some((_, rows)) = self.rows().await else { return self.unread(run, stage) };
+        if let Some(why) = not_live(&routine, &rows) {
+            return self.fail(&run, stage, GateMode::default(), format!("{} never ran: {why}", what(stage)), None, 0, false).await;
+        }
+        // A gate whose integration call has come back already waited on
+        // that call, not for a node.
+        let waited = self.clock.now() - open.stage_since.unwrap_or(open.started);
+        if waited > DISPATCH_WAIT_MS + DISCONNECT_GRACE_MS && !self.polled.contains_key(&run) {
+            return self.fail(&run, stage, GateMode::default(), format!("{} waited too long to start", what(stage)), None, 0, true).await;
+        }
+        let (runs_on, script, timeout_ms, (env_keys, env_secrets), mode, given) = match stage {
+            RunStage::Gate => {
+                let Some(gate) = &routine.gate else {
+                    self.waiting.remove(&run);
+                    return self.fail(&run, stage, GateMode::default(), "it has no gate to run".into(), None, 0, false).await;
+                };
+                (gate.runs_on.clone(), gate.script.clone(), gate.timeout(), (gate.env_keys.clone(), gate.env_secrets.clone()), gate.mode, row.trigger.as_ref().and_then(RunTrigger::given))
+            }
+            RunStage::Script => {
+                let RoutineDoes::Script { script, runs_on, timeout_ms, env_keys, env_secrets, .. } = &routine.does else {
+                    self.waiting.remove(&run);
+                    return self.fail(&run, stage, GateMode::default(), "its script is not configured".into(), None, 0, false).await;
+                };
+                let given = row.gate_output.clone().or_else(|| row.trigger.as_ref().and_then(RunTrigger::given));
+                (runs_on.clone(), script.clone(), timeout_ms.unwrap_or(pill_proto::SCRIPT_TIMEOUT_DEFAULT_MS), (env_keys.clone(), env_secrets.clone()), GateMode::default(), given)
+            }
+        };
+        let connected = self.nodes.connected_now();
+        let node = match place(&runs_on, &routine.scope, &rows, &connected, None, true) {
+            Placed::Node(node) => node,
+            Placed::Wait(why, _) => {
+                let now = self.clock.now();
+                let since = self.waiting.get(&run).map_or(now, |w| w.since);
+                self.waiting.insert(run, Waiting { stage, since, why });
+                return;
+            }
+            // Its node is here and says it cannot run it: waiting would
+            // only end the same way, later.
+            Placed::Unsupported(why, node) => {
+                self.waiting.remove(&run);
+                return self.fail(&run, stage, mode, format!("{} cannot run on that node: {why}", what(stage)), node, 0, false).await;
+            }
+            Placed::Broken(why, _) => {
+                self.waiting.remove(&run);
+                return self.fail(&run, stage, mode, format!("{} may not run there: {why}", what(stage)), None, 0, false).await;
+            }
+        };
+        // A gate that calls an integration first: the call, then its
+        // script with what the call printed, on the node placed for it.
+        let mut given = given;
+        let mut integration = None;
+        if let Some(poll) = routine.gate.as_ref().and_then(|gate| gate.integration_poll.clone()).filter(|_| stage == RunStage::Gate) {
+            match self.polled.get(&run).cloned() {
+                None => return self.start_poll(run, &routine, poll, node, timeout_ms).await,
+                Some(polled) if polled.gate_node != node => {
+                    self.polled.remove(&run);
+                    let why = "its gate's machine changed while its integration was called: it runs on the next run".to_owned();
+                    return self.fail(&run, stage, mode, why, Some(node), 0, true).await;
+                }
+                Some(polled) => {
+                    given = Some(polled.stdout);
+                    integration = Some(polled.integration);
+                }
+            }
+        }
+        let env = match self.env_of(&routine, &env_keys, &env_secrets).await {
+            Ok(env) => env,
+            Err(why) => {
+                self.waiting.remove(&run);
+                self.polled.remove(&run);
+                return self.fail(&run, stage, mode, format!("{} was not run: {why}", what(stage)), Some(node), 0, false).await;
+            }
+        };
+        // What set it off, cut at a character so the node never cuts it.
+        let given = given.map(|g| bounded_payload(&g).0);
+        let frame = HubFrame::RoutineScriptRun(RoutineScriptRun {
+            run: run.clone(),
+            routine: routine.id.clone(),
+            stage: match stage {
+                RunStage::Gate => RoutineScriptStage::Gate { mode },
+                RunStage::Script => RoutineScriptStage::Script,
+            },
+            content_sha256: script.content_sha256(),
+            script,
+            timeout_ms,
+            given,
+            env,
+            integration,
+        });
+        if !self.nodes.outbox().send(&node, &frame) {
+            let now = self.clock.now();
+            let since = self.waiting.get(&run).map_or(now, |w| w.since);
+            self.waiting.insert(run, Waiting { stage, since, why: "its node went away before it was sent".into() });
+            return;
+        }
+        self.waiting.remove(&run);
+        self.polled.remove(&run);
+        let now = self.clock.now();
+        self.in_flight.insert(
+            run,
+            InFlight {
+                routine: routine.id.clone(),
+                node,
+                stage,
+                mode,
+                sent_at: now,
+                deadline: now + timeout_ms as Millis + ANSWER_GRACE_MS,
+                down_since: None,
+                cancelled: None,
+            },
+        );
+    }
+
+    /// A due run the record could not be read for: kept waiting (since when
+    /// it first waited), so the tick tries it again and fails it once it has
+    /// waited [`DISPATCH_WAIT_MS`], never lost until the record cuts it.
+    fn unread(&mut self, run: RunId, stage: RunStage) {
+        let now = self.clock.now();
+        let since = self.waiting.get(&run).map_or(now, |w| w.since);
+        self.waiting.insert(run, Waiting { stage, since, why: "the record could not be read yet".into() });
+    }
+
+    async fn retry_waiting(&mut self) {
+        let waiting: Vec<(RunId, RunStage)> = self.waiting.iter().map(|(run, w)| (run.clone(), w.stage)).collect();
+        for (run, stage) in waiting {
+            self.due(run, stage).await;
+        }
+    }
+
+    /// Ends a run's gate or script as failed, saying why. `infra`: it failed
+    /// for its node's or the hub's sake (updating, away, gone silent, a
+    /// restart), never its own: the record keeps the run's failure but holds
+    /// it against the routine in no way.
+    #[allow(clippy::too_many_arguments)]
+    async fn fail(&mut self, run: &RunId, stage: RunStage, _mode: GateMode, why: String, node: Option<NodeId>, ms: u64, infra: bool) {
+        self.in_flight.remove(run);
+        self.waiting.remove(run);
+        let why = truncate_utf8(&why, ROUTINE_ERROR_MAX).0.to_owned();
+        let command = match stage {
+            RunStage::Gate => Command::HubRoutineGateFinished(RoutineGateFinished { run: run.clone(), evaluation: GateEvaluation::Error { message: why }, gate_ms: ms, node, infra }),
+            RunStage::Script => Command::HubRoutineScriptFinished(RoutineScriptFinished {
+                run: run.clone(),
+                exit_code: None,
+                timed_out: false,
+                duration_ms: ms,
+                summary: None,
+                error: Some(why),
+                node,
+                infra,
+            }),
+        };
+        self.commit_finish(finished_id(run, stage), command).await;
+    }
+
+    async fn script_result(&mut self, node: NodeId, frame: RoutineScriptResultFrame) {
+        let stage = match frame.stage {
+            RoutineScriptStage::Gate { .. } => RunStage::Gate,
+            RoutineScriptStage::Script => RunStage::Script,
+        };
+        // One a stopped hub left running: what its node says of it from
+        // before, taken from whichever node ran it (this hub never sent it);
+        // cancelled, it was cut short by the restart, and is not run again.
+        if let Some(left) = self.recovered.get(&frame.run) {
+            if left.stage != stage || left.routine != frame.routine {
+                return;
+            }
+            // Only from a node that may have run it: paired, not revoked,
+            // and serving the routine's work.
+            let Some((routines, rows)) = self.rows().await else { return };
+            let Some(routine) = routines.iter().find(|r| r.id == frame.routine) else { return };
+            let may_have_run = rows.nodes.iter().any(|n| n.id == node && !n.revoked)
+                && connections::serving(&node, &work_of(&routine.scope), &rows.of()) != Serving::No;
+            if !may_have_run {
+                return;
+            }
+            let Some(left) = self.recovered.remove(&frame.run) else { return };
+            let cancelled = format!("the hub restarted while {} was running: it is not run again", what(stage));
+            let command = finished(&frame, node, left.mode, &cancelled);
+            self.commit_finish(finished_id(&frame.run, stage), command).await;
+            return;
+        }
+        // Only the node it was sent to answers it, at its stage.
+        let Some(flight) = self.in_flight.get(&frame.run) else { return };
+        if flight.node != node || flight.stage != stage || flight.routine != frame.routine {
+            return;
+        }
+        let Some(flight) = self.in_flight.remove(&frame.run) else { return };
+        // Cut short on its node: in its node's own words when it gave any
+        // (`not run: the node is stopping`).
+        let cancelled = match (&flight.cancelled, frame.error.as_deref().map(str::trim).filter(|e| !e.is_empty())) {
+            (Some(why), _) => format!("cancelled: {why}"),
+            (None, Some(said)) => format!("cancelled on its node: {said}"),
+            (None, None) => "cancelled on its node: the node went away or stopped while it ran".to_owned(),
+        };
+        let command = finished(&frame, node, flight.mode, &cancelled);
+        self.commit_finish(finished_id(&frame.run, stage), command).await;
+    }
+
+    /// Cancels the programs of routines that may no longer go on (turned
+    /// off, their project paused or archived), and fails those still
+    /// waiting for a node.
+    async fn cancel_unwanted(&mut self) {
+        if self.in_flight.is_empty() && self.waiting.is_empty() {
+            return;
+        }
+        let Some((routines, rows)) = self.rows().await else { return };
+        let why_not = |id: &RoutineId| -> Option<String> {
+            match routines.iter().find(|r| &r.id == id) {
+                Some(row) => not_live(row, &rows),
+                None => Some("it was removed".into()),
+            }
+        };
+        for (run, flight) in self.in_flight.iter_mut() {
+            if flight.cancelled.is_some() {
+                continue;
+            }
+            if let Some(why) = why_not(&flight.routine) {
+                self.nodes.outbox().send(&flight.node, &HubFrame::RoutineScriptCancel(RoutineScriptCancel { run: run.clone() }));
+                flight.cancelled = Some(why);
+            }
+        }
+        let gone: Vec<(RunId, RunStage, String)> = self
+            .waiting
+            .iter()
+            .filter_map(|(run, w)| {
+                let routine = routines.iter().find(|r| r.running.as_ref().is_some_and(|open| &open.run == run))?;
+                Some((run.clone(), w.stage, not_live(routine, &rows)?))
+            })
+            .collect();
+        for (run, stage, why) in gone {
+            self.fail(&run, stage, GateMode::default(), format!("{} never ran: {why}", what(stage)), None, 0, false).await;
+        }
+    }
+
+    async fn tick(&mut self) {
+        // Ends a frozen record refused, first: once it thaws they land
+        // before anything else here could end the same run.
+        self.retry_finishes().await;
+        let now = self.clock.now();
+        // What a stopped hub left running, unheard of: it fails, and is not
+        // run again.
+        if now >= self.recovered_until && !self.recovered.is_empty() {
+            let left: Vec<(RunId, Recovered)> = self.recovered.drain().collect();
+            for (run, left) in left {
+                let why = format!("the hub restarted while {} was running, and its node never said how it ended: it is not run again", what(left.stage));
+                self.fail(&run, left.stage, left.mode, why, None, 0, true).await;
+            }
+        }
+        // Runs with nowhere to go: tried again, and failed once they have
+        // waited long enough.
+        let expired: Vec<(RunId, RunStage, String)> =
+            self.waiting.iter().filter(|(_, w)| now - w.since >= DISPATCH_WAIT_MS).map(|(run, w)| (run.clone(), w.stage, w.why.clone())).collect();
+        for (run, stage, why) in expired {
+            self.fail(&run, stage, GateMode::default(), format!("{} had nowhere to run: {why}", what(stage)), None, 0, true).await;
+        }
+        if !self.waiting.is_empty() {
+            self.retry_waiting().await;
+        }
+        // Runs a node never answered, or whose node went away.
+        let mut late: Vec<(RunId, InFlight, String)> = Vec::new();
+        for (run, flight) in &self.in_flight {
+            if let Some(down) = flight.down_since {
+                if now - down >= DISCONNECT_GRACE_MS {
+                    late.push((run.clone(), flight.clone(), "its node disconnected while it was running".into()));
+                    continue;
+                }
+            }
+            if now >= flight.deadline {
+                late.push((run.clone(), flight.clone(), format!("its node never said how it ended within {} seconds", (flight.deadline - flight.sent_at) / 1_000)));
+            }
+        }
+        for (run, flight, why) in late {
+            self.nodes.outbox().send(&flight.node, &HubFrame::RoutineScriptCancel(RoutineScriptCancel { run: run.clone() }));
+            // Cancelled by the hub (the routine may not go on, and the record
+            // ends it so), or its node went away or silent: no fault of its
+            // own either way, as a node's own cancel is (`finished`), and the
+            // record words it ("its gate failed: ...").
+            let why = match &flight.cancelled {
+                Some(cancelled) => format!("cancelled: {cancelled}"),
+                None => why,
+            };
+            self.fail(&run, flight.stage, flight.mode, why, Some(flight.node.clone()), (now - flight.sent_at).max(0) as u64, true).await;
+        }
+    }
+
+
+    // ------------------------------------------------ integration triggers
+
+    /// What each live integration trigger's place may do with its profile
+    /// now, read at once; none when the record could not be read (then
+    /// nothing changes this time).
+    async fn trigger_uses(&self, routines: &[pill_proto::Routine], rows: &Rows) -> Option<HashMap<RoutineId, Option<crate::integrations::RoutineUse>>> {
+        let asked: Vec<(RoutineId, Scope, String, String)> = routines
+            .iter()
+            .filter(|r| r.state == RoutineState::On && not_live(r, rows).is_none())
+            .filter_map(|r| r.when.integration_trigger().map(|t| (r.id.clone(), r.scope.clone(), t.integration_id.clone(), t.profile_id.clone())))
+            .collect();
+        if asked.is_empty() {
+            return Some(HashMap::new());
+        }
+        let now = self.clock.now();
+        let read = self
+            .record
+            .read(move |store| {
+                let mut out = HashMap::new();
+                for (id, scope, integration, profile) in asked {
+                    out.insert(id, crate::integrations::routine_use(store, &scope, &integration, &profile, None, now)?);
+                }
+                Ok(out)
+            })
+            .await;
+        match read {
+            Ok(uses) => Some(uses),
+            Err(err) => {
+                eprintln!("pill-hub: routines: integration triggers' access could not be read: {err}");
+                None
+            }
+        }
+    }
+
+    /// Where a live routine's integration trigger runs now: on the node
+    /// that keeps its profile, as the catalog's manifest and its place's
+    /// access plan it, while that node is here and runs triggers held in
+    /// its own sandbox.
+    fn place_trigger(&self, routine: &pill_proto::Routine, trigger: &pill_proto::IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+        let Some(used) = used else { return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()) };
+        // The built-ins and the owner's approved plugins: a routine is never
+        // set off one in test.
+        let known = self.plugins.for_agents();
+        let Some(entry) = known.get(&trigger.integration_id) else {
+            return TriggerPlaced::Refused(format!("no integration `{}` in the catalog", trigger.integration_id));
+        };
+        let epoch = routine.position.clone().unwrap_or_default();
+        let (host, run) = match crate::integrations::plan_trigger(entry, trigger, used, routine.gate.is_some(), &epoch) {
+            Ok(planned) => planned,
+            Err(why) => return TriggerPlaced::Refused(why),
+        };
+        if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) {
+            return TriggerPlaced::Refused("the machine that keeps its integration is no longer paired".into());
+        }
+        let Some((_, now)) = connected.iter().find(|(id, _)| id == &host) else {
+            return TriggerPlaced::Wait("the machine that keeps its integration is away".into(), Some(host));
+        };
+        if !runs_triggers(now, run.run.proxied) {
+            let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
+            let why = if !says(INTEGRATION_TRIGGERS_FEATURE) || !runs_scripts(now) {
+                "the machine that keeps its integration runs a pill.dev from before integration triggers: update it"
+            } else if says(INTEGRATION_SANDBOX_FEATURE) {
+                "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it"
+            } else {
+                "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one"
+            };
+            return TriggerPlaced::Wait(why.into(), Some(host));
+        }
+        if let Some(why) = trigger_update_wait(&run.run, |feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature)) {
+            return TriggerPlaced::Wait(why.into(), Some(host));
+        }
+        let fingerprint = trigger_fingerprint(trigger, &run);
+        let spec = RoutineWatchSpec {
+            routine: routine.id.clone(),
+            script: RoutineWatchSpec::trigger_placeholder(),
+            fingerprint,
+            content_sha256: None,
+            debounce_ms: debounce_or_default(trigger.debounce_ms),
+            coalesce: trigger.coalesce,
+            env: BTreeMap::new(),
+            restart_nonce: self.nonces.get(&routine.id).copied().unwrap_or_default(),
+            integration: Some(run),
+        };
+        TriggerPlaced::Sent(host, Box::new(spec))
+    }
+
+    // ------------------------------------------- a gate's integration call
+
+    /// A gate that calls an integration first (`integration_poll`): the
+    /// call is planned for the routine's place and run on the node that
+    /// keeps the profile, off this task; its end comes back as
+    /// [`Msg::PollDone`].
+    async fn start_poll(&mut self, run: RunId, routine: &pill_proto::Routine, poll: pill_proto::IntegrationPollSpec, gate_node: NodeId, timeout_ms: u64) {
+        let (scope, now) = (routine.scope.clone(), self.clock.now());
+        let (integration, profile) = (poll.integration_id.clone(), poll.profile_id.clone());
+        let at = pill_proto::EffectiveRuntime::Node { node: gate_node.clone() };
+        let read = self.record.read(move |store| crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)).await;
+        let used = match read {
+            Ok(Some(used)) => used,
+            Ok(None) => {
+                let why = format!("its integration call may not run: {}", crate::integrations::ROUTINE_NOT_GIVEN);
+                return self.fail(&run, RunStage::Gate, GateMode::Output, why, None, 0, false).await;
+            }
+            Err(err) => {
+                eprintln!("pill-hub: routines: a gate's integration could not be read: {err}");
+                return self.unread(run, RunStage::Gate);
+            }
+        };
+        let known = self.plugins.for_agents();
+        let Some(entry) = known.get(&poll.integration_id) else {
+            let why = format!("its integration call may not run: no integration `{}` in the catalog", poll.integration_id);
+            return self.fail(&run, RunStage::Gate, GateMode::Output, why, None, 0, false).await;
+        };
+        let (host, spec) = match crate::integrations::plan_routine_poll(entry, &poll, &used, &gate_node) {
+            Ok(planned) => planned,
+            Err(why) => return self.fail(&run, RunStage::Gate, GateMode::Output, format!("its integration call may not run: {why}"), None, 0, false).await,
+        };
+        // Held again on the hosting machine's own system (`#51068` N2): a
+        // drive-relative `C:x` or a bare `%NAME%` where it is Windows. A
+        // record not read leaves it to the node, which checks again.
+        if spec.proxied {
+            let asked = host.clone();
+            let host_os = self.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.map(|node| node.os))).await.ok().flatten();
+            if let Err(why) = crate::integrations::proxied_path_check_for_os(&spec, host_os.as_deref()) {
+                return self.fail(&run, RunStage::Gate, GateMode::Output, format!("its integration call may not run: {why}"), None, 0, false).await;
+            }
+        }
+        let Some(tx) = self.tx.clone() else {
+            return self.fail(&run, RunStage::Gate, GateMode::Output, "its integration call may not run: the hub's routines are not running".into(), None, 0, false).await;
+        };
+        self.waiting.remove(&run);
+        self.polling.insert(run.clone(), self.clock.now());
+        let integration = RoutineScriptIntegration { integration_id: poll.integration_id.clone(), profile_id: poll.profile_id.clone() };
+        let files = self.nodes.files();
+        tokio::spawn(async move {
+            let began = std::time::Instant::now();
+            let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+            let answer = files.integration_checked(&host, op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
+            let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let _ = tx.send(Msg::PollDone(run, PollEnd { host, gate_node, integration, ms, result: poll_result(answer) }));
+        });
+    }
+
+    /// A gate's integration call ended: a failure fails the run's gate
+    /// (loudly, as a gate's own failure does); nothing printed skips it
+    /// with no script run and no agent woken; else what it printed goes to
+    /// the gate's script, on the node it was placed on.
+    async fn poll_done(&mut self, run: RunId, end: PollEnd) {
+        // Ended by the record meanwhile: nothing more to do.
+        if self.polling.remove(&run).is_none() {
+            return;
+        }
+        let stdout = match end.result {
+            Ok(stdout) => stdout,
+            // Its machine away, gone or silent: no failure of the routine's.
+            Err(PollFailed { why, infra }) => return self.fail(&run, RunStage::Gate, GateMode::Output, why, Some(end.host), end.ms, infra).await,
+        };
+        if stdout.trim().is_empty() {
+            let command = Command::HubRoutineGateFinished(RoutineGateFinished {
+                run: run.clone(),
+                evaluation: GateEvaluation::Skipped { reason: Some("its integration call found nothing".into()) },
+                gate_ms: end.ms,
+                node: Some(end.host),
+                infra: false,
+            });
+            return self.commit_finish(finished_id(&run, RunStage::Gate), command).await;
+        }
+        self.polled.insert(run.clone(), Polled { stdout, gate_node: end.gate_node, integration: end.integration });
+        self.due(run, RunStage::Gate).await;
+    }
+
+    // ------------------------------------------------------------ secrets
+
+    /// The environment a routine's program is given: each name's secret,
+    /// read from the hub's keys now, under its own name (`env_keys`) or
+    /// under a variable of another name (`env_secrets`). Refused, by name,
+    /// for a name no program may have, a secret the hub keeps for itself,
+    /// one the routine's work may not reach, or one not kept; never run
+    /// without.
+    async fn env_of(&self, routine: &pill_proto::Routine, names: &[String], aliased: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+        self.env_cached(routine, names, aliased, &mut HashMap::new()).await
+    }
+
+    /// As [`Worker::env_of`], what each work reaches read once per `seen`.
+    async fn env_cached(&self, routine: &pill_proto::Routine, names: &[String], aliased: &BTreeMap<String, String>, seen: &mut Reached) -> Result<BTreeMap<String, String>, String> {
+        if names.is_empty() && aliased.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let project = match &routine.scope {
+            Scope::Project { project } => Some(project.clone()),
+            Scope::Workspace => None,
+        };
+        if !seen.contains_key(&project) {
+            let reached = crate::reads::secret_uses_of_work(&self.record, &self.keys, project.as_ref()).await?;
+            seen.insert(project.clone(), reached);
+        }
+        let Some(reached) = seen.get(&project) else { return Err("its secrets could not be read".into()) };
+        secret_env(&self.keys, reached, names, aliased, None)
+    }
+}
+
+/// The environment kept secrets make for a work that reaches `reached`
+/// (each secret's name with whether the work reaches it, and whether it
+/// reaches the workspace's own: `reads::secret_uses_of_work` for a routine,
+/// `reads::secret_uses_of_thread` for a job): each secret named in `names`
+/// under its own name, and each in `aliased` under its variable's name,
+/// read from the hub's keys now. A routine's programs and a job are given
+/// theirs so, by the same rules: every variable's name one a program may
+/// have ([`pill_proto::validate_env_secrets`]); never a secret the hub keeps
+/// for itself (`way_in::hub_keeps`: by its name, a provider's, a channel's,
+/// a Git account's or an MCP server's key it chose the name of, or a
+/// sign-in it holds); each within the work's reach, kept and readable, with
+/// no NUL, and all of them within [`ENV_MAX`]. Refused by the secret's name
+/// alone, never with a value; one out of the work's reach is refused as one
+/// not kept is, so no work learns a name a wall keeps from it.
+///
+/// With a Vault password on, each is given only as `unlocked` has it: what
+/// the owner unlocked for this one job (`crate::vault_unlock`). What runs
+/// with no owner's unlock of its own (a routine's programs, a View's
+/// actions, a check) names none, and is given none.
+pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), names: &[String], aliased: &BTreeMap<String, String>, unlocked: Option<&crate::vault_unlock::JobUnlocks>) -> Result<BTreeMap<String, String>, String> {
+    let mut env = BTreeMap::new();
+    if names.is_empty() && aliased.is_empty() {
+        return Ok(env);
+    }
+    pill_proto::validate_env_secrets(names, aliased)?;
+    let pairs: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), name.as_str())).chain(aliased.iter().map(|(var, name)| (var.as_str(), name.as_str()))).collect();
+    let hub_own = |name: &str| format!("`{name}` is a secret the hub keeps for itself: it is never given to a job or a routine");
+    let not_kept = |name: &str| format!("no secret `{name}` is kept");
+    // The hub's own by name alone: refused whatever is kept.
+    for (_, name) in &pairs {
+        if crate::way_in::hub_reserved_name(name) {
+            return Err(hub_own(name));
+        }
+    }
+    let (uses, unowned) = reached;
+    let vault_locked = keys.vault_lock_on();
+    let mut size = 0;
+    for (var, name) in pairs {
+        if !uses.get(name).copied().unwrap_or(*unowned) {
+            return Err(not_kept(name));
+        }
+        // Kept by the hub for a provider, a channel, a Git account or an
+        // MCP server, or a sign-in it holds: within reach, it is said so.
+        if crate::way_in::hub_keeps(keys, name) {
+            return Err(hub_own(name));
+        }
+        // A vaulted card, password, TOTP key or custom secret (VC-1) is
+        // never a variable: it is used through the vault alone.
+        if let Some(why) = keys.typed_refusal(name) {
+            return Err(why);
+        }
+        let value = match unlocked {
+            _ if !vault_locked => match keys.try_secret(name) {
+                Ok(Some((value, _))) => value,
+                Ok(None) => return Err(not_kept(name)),
+                Err(_) => return Err(format!("the secret `{name}` could not be read")),
+            },
+            _ if keys.secret_typed(name).is_none() => return Err(not_kept(name)),
+            Some(unlocked) => unlocked.value(name).map(str::to_owned).ok_or_else(|| crate::keys::vault_lock::vault_locked_err(name))?,
+            None => return Err(format!("{}: `{name}` is given only to the one job the owner unlocks it for, never to what runs by itself", crate::keys::vault_lock::VAULT_LOCKED)),
+        };
+        if value.contains('\0') {
+            return Err(format!("the secret `{name}` holds a NUL, which no environment can"));
+        }
+        size += var.len() + value.len() + 2;
+        if size > ENV_MAX {
+            return Err(format!(
+                "its secrets come to more than {} KiB: a job or a routine is given at most {} KiB of secrets in all, so a larger one (a secret may be kept up to {} KiB) cannot be given as a variable",
+                ENV_MAX / 1024,
+                ENV_MAX / 1024,
+                pill_proto::ask::SECRET_VALUE_MOST / 1024
+            ));
+        }
+        env.insert(var.to_owned(), value);
+    }
+    Ok(env)
+}
+
+/// Of the routines staged on a gate or script (each with its run, as read
+/// together), those a stopped hub left running: the run still there and
+/// open, and staged by the record as it stood when this hub started
+/// (`start_rev`). One staged since is this hub's own, sent by its due
+/// event. Told by the run's revision (written in the very commit that
+/// makes its gate or script due), never the routine's: anything else
+/// changing the routine since (an update, a trigger folded into it) leaves
+/// its run as it was, and must not leave it to be cut.
+fn left_running(staged: Vec<(pill_proto::Routine, Option<Run>)>, start_rev: pill_proto::Revision) -> Vec<(RunId, Recovered)> {
+    let mut left = Vec::new();
+    for (routine, run) in staged {
+        let Some(open) = &routine.running else { continue };
+        let Some(stage) = open.stage else { continue };
+        let Some(run) = run.filter(|run| run.id == open.run && run.ended.is_none()) else { continue };
+        if run.rev > start_rev {
+            continue;
+        }
+        let mode = routine.gate.as_ref().map(|g| g.mode).unwrap_or_default();
+        left.push((open.run.clone(), Recovered { routine: routine.id.clone(), stage, mode }));
+    }
+    left
+}
+
+/// Whether an event changes the watchers wanted: a routine made, changed,
+/// turned on or off, put in test or removed.
+fn changes_watchers(kind: EventKind) -> bool {
+    use EventKind as K;
+    matches!(kind, K::RoutineCreated | K::RoutineUpdated | K::RoutineTurnedOn | K::RoutineTurnedOff | K::RoutineInTest | K::RoutineRemoved | K::RoutinePositionReset)
+}
+
+/// Whether an event changes which secrets a routine's work reaches: a
+/// project's credentials, a reach, a compartment, or a row that names a
+/// secret (an account, a connection, a channel, a Git account).
+fn reaches_secrets(kind: EventKind) -> bool {
+    use EventKind as K;
+    matches!(
+        kind,
+        K::ReachSet
+            | K::CompartmentCreated
+            | K::CompartmentUpdated
+            | K::CompartmentRemoved
+            | K::ProjectCompartmentSet
+            | K::ProjectSentSet
+            | K::AccountAdded
+            | K::AccountUpdated
+            | K::AccountRemoved
+            | K::ConnectionMade
+            | K::ConnectionUpdated
+            | K::ConnectionRemoved
+            | K::ChannelAdded
+            | K::ChannelUpdated
+            | K::ChannelRemoved
+            | K::GitAccountAdded
+            | K::GitAccountUpdated
+            | K::GitAccountRemoved
+    )
+}
+
+/// Whether an event is a `secret` part's answer, or its taking back, that
+/// names a kept secret (B28; the record marks it `secret`): the project
+/// that asked reaches that secret from then on, or no longer through it.
+/// Any other answer changes no reach, so it re-reads nothing.
+fn answers_secret(ev: &Event) -> bool {
+    matches!(ev.kind, EventKind::AskPartAnswered | EventKind::AskTakenBack) && ev.detail.get("secret").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Whether an event may change where a routine's programs run, whether
+/// they may run at all, or the secrets they reach.
+fn places_programs(kind: EventKind) -> bool {
+    use EventKind as K;
+    reaches_secrets(kind)
+        || matches!(
+            kind,
+            K::NodePaired
+                | K::NodeRenamed
+                | K::NodeRevoked
+                | K::NodeStateSet
+                | K::NodeJoined
+                | K::PlaceAdded
+                | K::PlaceUpdated
+                | K::PlaceRemoved
+                | K::ProjectPaused
+                | K::ProjectResumed
+                | K::ProjectStopped
+                | K::ProjectStarted
+                | K::ProjectArchived
+                // Who may use an integration's profile, and where it runs:
+                // what an integration trigger is sent by.
+                | K::IntegrationConnected
+                | K::IntegrationUpdated
+                | K::IntegrationDisconnected
+                | K::IntegrationProfileAdded
+                | K::IntegrationProfileUpdated
+                | K::IntegrationProfileRemoved
+                // A profile signed out (or back in): its triggers stop (or
+                // start again) at once.
+                | K::IntegrationProfileChecked
+                | K::IntegrationAccessSet
+        )
+}
+
+fn routine_of(ev: &Event) -> Option<RoutineId> {
+    (ev.row.kind == RowKind::Routine).then(|| RoutineId::parse(&ev.row.id).ok()).flatten()
+}
+
+fn what(stage: RunStage) -> &'static str {
+    match stage {
+        RunStage::Gate => "its gate",
+        RunStage::Script => "its script",
+    }
+}
+
+/// The record's word on how a gate or script ended, from its node's
+/// answer: `cancelled` says why, should the node have cut it short. One cut
+/// short is `infra`: its node stopped or restarted under it, or the hub did
+/// (a routine turned off or paused meanwhile is ended by the record so).
+fn finished(frame: &RoutineScriptResultFrame, node: NodeId, mode: GateMode, cancelled: &str) -> Command {
+    match frame.stage {
+        RoutineScriptStage::Gate { .. } => {
+            let evaluation = if frame.cancelled {
+                GateEvaluation::Error { message: cancelled.to_owned() }
+            } else if let (Some(error), None) = (&frame.error, &frame.gate) {
+                GateEvaluation::Error { message: format!("its node did not run it: {error}") }
+            } else {
+                frame.gate.clone().unwrap_or_else(|| evaluate_gate_result(mode, frame.exit_code, frame.timed_out, &frame.stdout, &frame.stderr))
+            };
+            Command::HubRoutineGateFinished(RoutineGateFinished { run: frame.run.clone(), evaluation, gate_ms: frame.duration_ms, node: Some(node), infra: frame.cancelled })
+        }
+        RoutineScriptStage::Script => {
+            let (exit_code, error) = if frame.cancelled {
+                (None, Some(cancelled.to_owned()))
+            } else if let Some(err) = frame.error.as_deref().map(str::trim).filter(|e| !e.is_empty() && frame.exit_code.is_none() && !frame.timed_out) {
+                // Its node refused it or could not start it: no signal ended
+                // it, so it is said as its node's words, never as a kill.
+                let err = if err.starts_with("its script ") { err.to_owned() } else { format!("its script failed on its machine: {err}") };
+                (None, Some(err))
+            } else {
+                let said = frame.error.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).or_else(|| {
+                    let tail = if frame.stderr.trim().is_empty() { frame.stdout.trim() } else { frame.stderr.trim() };
+                    (!tail.is_empty()).then(|| tail_of(tail, ROUTINE_ERROR_MAX))
+                });
+                (frame.exit_code, said)
+            };
+            let summary = frame.stdout.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| truncate_utf8(l, 240).0.to_owned());
+            Command::HubRoutineScriptFinished(RoutineScriptFinished {
+                run: frame.run.clone(),
+                exit_code,
+                timed_out: frame.timed_out,
+                duration_ms: frame.duration_ms,
+                summary,
+                error: if exit_code == Some(0) && !frame.timed_out { None } else { error },
+                node: Some(node),
+                infra: frame.cancelled,
+            })
+        }
+    }
+}
+
+/// One id for a run's end at a stage, whoever says it first: a node's
+/// answer and the hub's own deadline never both end it.
+fn finished_id(run: &RunId, stage: RunStage) -> String {
+    match stage {
+        RunStage::Gate => format!("routine-gate-finished:{run}"),
+        RunStage::Script => format!("routine-script-finished:{run}"),
+    }
+}
+
+/// The last `max` bytes of a text, at a character.
+fn tail_of(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut at = text.len() - max;
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    format!("...{}", &text[at..])
+}
+
+/// Whether `node`, on the connection of its `welcomes`-th welcome, is to be
+/// told `digest`: unless that same connection was told it already. Its line
+/// is put in before `welcomes` is raised, so one told under an older count
+/// was told on this line or the one before; either way it is told again
+/// (once) under the newer, never left untold.
+fn sync_due(synced: &HashMap<NodeId, (u64, String)>, node: &NodeId, welcomes: u64, digest: &str) -> bool {
+    synced.get(node).is_none_or(|(told, said)| *told != welcomes || said != digest)
+}
+
+/// A digest of a node's watchers, values and all: kept in memory only, to
+/// tell whether a sync is new.
+fn sync_digest(watches: &[RoutineWatchSpec]) -> String {
+    let mut hasher = Sha256::new();
+    for spec in watches {
+        hasher.update(spec.routine.as_str().as_bytes());
+        hasher.update(spec.fingerprint.as_bytes());
+        hasher.update(spec.restart_nonce.to_le_bytes());
+        for (name, value) in &spec.env {
+            hasher.update(name.as_bytes());
+            hasher.update([0]);
+            hasher.update(value.as_bytes());
+            hasher.update([0]);
+        }
+        hasher.update([1]);
+    }
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::{NodeState, RoutineScript};
+
+    /// A connection is told its watchers once: a `NodeUp` that comes after
+    /// a reconcile already told the same welcome the same digest sends
+    /// nothing, while a newer welcome (a reconnect, or a connection that
+    /// took the place of another without the node going away) or a new
+    /// digest is told.
+    #[test]
+    fn a_sync_is_due_once_per_welcome_and_digest() {
+        let node = NodeId::parse("nod_01M97EWDP5QCEZDEZM20FGYDE3").unwrap();
+        let other = NodeId::parse("nod_01M97EWDP5QCEZDEZM20FGYDE4").unwrap();
+        let mut synced: HashMap<NodeId, (u64, String)> = HashMap::new();
+        assert!(sync_due(&synced, &node, 1, "a"), "never told: told");
+        synced.insert(node.clone(), (1, "a".to_owned()));
+        assert!(!sync_due(&synced, &node, 1, "a"), "the same welcome, told the same: never again");
+        assert!(sync_due(&synced, &node, 1, "b"), "the same welcome, a new digest: told");
+        assert!(sync_due(&synced, &node, 2, "a"), "a newer welcome, the same digest: told afresh");
+        assert!(sync_due(&synced, &other, 1, "a"), "another node is its own");
+    }
+
+    /// VC-1 Review 1 P1-1: a vaulted card, password, TOTP key or custom
+    /// secret is never a job's or a routine's variable, whatever reaches
+    /// it; a plain one (`generic`, `api_key`) is given as before.
+    #[test]
+    fn a_vaulted_typed_secret_is_never_a_variable() {
+        use crate::keys::Typed;
+        use pill_proto::vault::SecretKind;
+        let dir = std::env::temp_dir().join(format!("pill-hub-routines-vault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let typed = |kind| Typed { kind, label: None, meta: None };
+        keys.put_typed_secret("CARD", r#"{"v":1,"kind":"card","number":"4242424242424242","cvv":"987"}"#, 1, None, &typed(SecretKind::Card), false).unwrap();
+        keys.put_typed_secret("OTP", r#"{"v":1,"kind":"totp","secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}"#, 1, None, &typed(SecretKind::Totp), false).unwrap();
+        keys.put_typed_secret("API", "sk-plain-0123456789", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        keys.put_secret("OLD", "old-plain-0123456789", 1).unwrap();
+        let reached = (HashMap::new(), true);
+        for name in ["CARD", "OTP"] {
+            let refused = secret_env(&keys, &reached, &[name.to_owned()], &BTreeMap::new(), None).unwrap_err();
+            assert!(refused.contains("vaulted") && refused.contains("secret_card_fill") && !refused.contains("4242") && !refused.contains("GEZDG"), "{refused}");
+            let aliased = BTreeMap::from([("C".to_owned(), name.to_owned())]);
+            assert!(secret_env(&keys, &reached, &[], &aliased, None).is_err(), "{name} under another variable");
+            assert!(keys.try_secret(name).is_err() && keys.secret(name).is_none(), "{name} is no consumer's value");
+            assert!(keys.try_secret_raw(name).unwrap().is_some(), "the vault still reads {name}");
+        }
+        let env = secret_env(&keys, &reached, &["API".to_owned(), "OLD".to_owned()], &BTreeMap::new(), None).unwrap();
+        assert_eq!(env.get("API").map(String::as_str), Some("sk-plain-0123456789"));
+        assert_eq!(env.get("OLD").map(String::as_str), Some("old-plain-0123456789"));
+        // A card written over by a plain value is plain again (M8).
+        keys.put_secret("CARD", "now-plain-0123456789", 2).unwrap();
+        assert_eq!(keys.secret_typed("CARD").map(|t| t.kind), Some(SecretKind::Generic));
+        assert!(secret_env(&keys, &reached, &["CARD".to_owned()], &BTreeMap::new(), None).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave AMN-1b (Review 1 M5): a trigger whose run carries a secret
+    /// config file waits for a machine that says
+    /// `integration_secret_config_file`, a `runtime_v3` one included, and is
+    /// placed on one that does; a run without one waits for nothing new.
+    #[test]
+    fn a_trigger_with_a_secret_config_file_waits_for_a_machine_that_writes_one() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, SecretConfigFileSpec, SecretConfigValue, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE};
+        let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "work".into(), program: "cntb".into(), secret_envs: vec!["CNTB_OAUTH2_PASSWORD".into()], ..IntegrationRunSpec::default() };
+        let config = SecretConfigFileSpec { flag: "--config".into(), entries: [("oauth2-password".to_owned(), SecretConfigValue::SecretEnv("CNTB_OAUTH2_PASSWORD".into()))].into(), ..SecretConfigFileSpec::default() };
+        let filed = IntegrationRunSpec { secret_config_file: Some(config), ..plain.clone() };
+        fn saying(features: &'static [&'static str]) -> impl Fn(&str) -> bool {
+            move |feature| features.contains(&feature)
+        }
+        for older in [&[][..], &[INTEGRATION_RUNTIME_V3_FEATURE]] {
+            let why = trigger_update_wait(&filed, saying(older)).expect("it waits");
+            assert!(why.contains("private config files") && why.ends_with("update it"), "{why}");
+        }
+        assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "placed");
+        assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "it needs nothing of runtime_v3's");
+        assert_eq!(trigger_update_wait(&plain, saying(&[])), None, "a run with no file waits for nothing new");
+    }
+
+    /// Its command ids carry this process's nonce, never its process id.
+    #[test]
+    fn command_ids_carry_this_processs_nonce_never_its_pid() {
+        let nonce = crate::files::process_nonce();
+        let boot = boot_id(0x2a);
+        assert_eq!(boot, format!("2a.{nonce}"));
+        let (first, second) = (command_id(&boot, "gate", 1), command_id(&boot, "gate", 2));
+        assert_ne!(first, second);
+        for id in [&first, &second] {
+            assert!(id.starts_with(&format!("routines:gate:2a.{nonce}:")), "{id}");
+            // By segment, not by substring: the nonce's own trailing count
+            // may read like a PID and must not make this flake.
+            let boot_seg = id.split(':').nth(2);
+            assert_eq!(boot_seg, Some(boot.as_str()), "{id}");
+            assert_eq!(boot_seg.and_then(|seg| seg.strip_prefix("2a.")), Some(nonce), "{id}");
+        }
+    }
+
+    /// A thing's link moved to its wall by the record sets off no `on`
+    /// routine; an ordinary link does.
+    #[test]
+    fn a_rewalled_event_sets_off_no_routine() {
+        let event = |detail: serde_json::Value| Event {
+            seq: 1,
+            rev: pill_proto::Revision(1),
+            at: 0,
+            actor: Actor::Hub,
+            cause: pill_proto::Cause::Tick,
+            kind: EventKind::ThingLinked,
+            row: pill_proto::RowRef::new(RowKind::ItemThing, "i:t"),
+            detail,
+        };
+        assert!(rewalled(&event(serde_json::json!({ "item": "i", "thing": "t", "rewalled": true }))));
+        assert!(!rewalled(&event(serde_json::json!({ "item": "i", "thing": "t" }))));
+        assert!(!rewalled(&event(serde_json::json!({ "rewalled": "true" }))));
+        assert!(!rewalled(&event(serde_json::Value::Null)));
+    }
+
+    /// A deliverable there already linked to an outcome sets off no `on`
+    /// routine; a registration does, and so does a `linked` flag on any
+    /// other kind (only a deliverable's registration is told that way).
+    #[test]
+    fn a_deliverable_linked_to_an_outcome_sets_off_no_routine() {
+        let event = |kind: EventKind, detail: serde_json::Value| Event {
+            seq: 1,
+            rev: pill_proto::Revision(1),
+            at: 0,
+            actor: Actor::Hub,
+            cause: pill_proto::Cause::Tick,
+            kind,
+            row: pill_proto::RowRef::new(RowKind::Deliverable, "del_1"),
+            detail,
+        };
+        let registered = EventKind::DeliverableRegistered;
+        assert!(linked(&event(registered, serde_json::json!({ "deliverable": "del_1", "outcome": "out_1", "linked": true }))));
+        assert!(!linked(&event(registered, serde_json::json!({ "deliverable": "del_1", "source": "artifact" }))));
+        assert!(!linked(&event(registered, serde_json::json!({ "linked": false }))));
+        assert!(!linked(&event(registered, serde_json::json!({ "linked": "true" }))));
+        assert!(!linked(&event(registered, serde_json::Value::Null)));
+        assert!(!linked(&event(EventKind::ThingLinked, serde_json::json!({ "linked": true }))));
+    }
+
+    /// B28: a `secret` part's answer, and its taking back, change the
+    /// secrets a routine reaches (its cached env is read again); any other
+    /// answer does not.
+    #[test]
+    fn a_secret_answer_or_its_taking_back_reaches_secrets_and_no_other_answer_does() {
+        let event = |kind: EventKind, detail: serde_json::Value| Event {
+            seq: 1,
+            rev: pill_proto::Revision(1),
+            at: 0,
+            actor: Actor::Hub,
+            cause: pill_proto::Cause::Tick,
+            kind,
+            row: pill_proto::RowRef::new(RowKind::Ask, "ask_1"),
+            detail,
+        };
+        for kind in [EventKind::AskPartAnswered, EventKind::AskTakenBack] {
+            assert!(answers_secret(&event(kind, serde_json::json!({ "part": "token", "secret": true }))), "{kind:?}");
+            assert!(!answers_secret(&event(kind, serde_json::json!({ "part": "token" }))), "{kind:?}");
+            assert!(!answers_secret(&event(kind, serde_json::json!({ "part": "token", "secret": "true" }))), "{kind:?}");
+        }
+        assert!(!answers_secret(&event(EventKind::AskAnswered, serde_json::json!({ "secret": true }))));
+    }
+
+    fn id<T: std::str::FromStr>(text: &str) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        text.parse().unwrap()
+    }
+
+    const A: &str = "nod_01J00000000000000000000001";
+    const B: &str = "nod_01J00000000000000000000002";
+    const C: &str = "nod_01J00000000000000000000003";
+    const P: &str = "prj_01J00000000000000000000001";
+    const Q: &str = "prj_01J00000000000000000000002";
+
+    fn node(id_: &str, name: &str, os: &str) -> Node {
+        serde_json::from_value(serde_json::json!({ "id": id_, "name": name, "public_key": "k", "os": os, "revoked": false, "rev": 1, "created_rev": 1 })).unwrap()
+    }
+
+    fn now(caps: &[&str]) -> NodeNow {
+        NodeNow { connected: true, capabilities: caps.iter().map(|c| (*c).to_owned()).collect(), ..NodeNow::default() }
+    }
+
+    fn rows(nodes: Vec<Node>, places: Vec<Place>) -> Rows {
+        Rows { nodes, places, projects: Vec::new(), compartments: Vec::new(), project_compartments: vec![(id(P), None), (id(Q), None)] }
+    }
+
+    fn in_p() -> Scope {
+        Scope::Project { project: id(P) }
+    }
+
+    #[test]
+    fn a_program_goes_to_the_lowest_node_that_fits_and_a_watcher_stays_put() {
+        let rows = rows(vec![node(A, "Laptop", "macos"), node(B, "Server", "linux"), node(C, "Old", "linux")], Vec::new());
+        let connected = vec![(id::<NodeId>(B), now(&[CAP_ROUTINE_SCRIPTS])), (id(A), now(&[CAP_ROUTINE_SCRIPTS])), (id(C), now(&[]))];
+        assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &connected, None, false), Placed::Node(id(A)));
+        assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &connected, Some(&id(B)), false), Placed::Node(id(B)), "kept where it runs");
+        assert_eq!(place(&RoutineRunsOn::Kind { node_kind: "linux".into() }, &in_p(), &rows, &connected, None, false), Placed::Node(id(B)), "C runs no scripts");
+        assert_eq!(
+            place(&RoutineRunsOn::Kind { node_kind: "windows".into() }, &in_p(), &rows, &connected, None, false),
+            Placed::Wait("no windows machine that serves its work is connected".into(), None),
+            "a wait says machine, never node"
+        );
+        // Pinned to one connected too old: never moved, and said apart from
+        // a wait (a gate fails at once; a watcher waits for an update).
+        assert_eq!(
+            place(&RoutineRunsOn::Node { node: id(C) }, &in_p(), &rows, &connected, None, false),
+            Placed::Unsupported("Old runs a version of pill.dev that does not run routines' programs".into(), Some(id(C)))
+        );
+        // Pinned to one offline: it waits, never moves.
+        let without_a = vec![(id::<NodeId>(B), now(&[CAP_ROUTINE_SCRIPTS]))];
+        assert_eq!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &without_a, None, false), Placed::Wait("Laptop is not connected".into(), Some(id(A))));
+        // Gone, a node pinned to is broken.
+        let unknown: NodeId = id("nod_01J00000000000000000000009");
+        assert!(matches!(place(&RoutineRunsOn::Node { node: unknown }, &in_p(), &rows, &connected, None, false), Placed::Broken(..)));
+    }
+
+    /// A node draining for, or swapping in, an update is given no gate or
+    /// script: another that fits takes it, else it waits on that node. A
+    /// watcher is left where it runs.
+    #[test]
+    fn a_gate_or_script_waits_out_a_nodes_update_and_a_watcher_stays_put() {
+        let rows = rows(vec![node(A, "Laptop", "macos"), node(B, "Server", "linux")], Vec::new());
+        let updating = |state: NodeUpdateState| {
+            let report = pill_proto::fleet::UpdateReport { id: "upd_1".into(), version: "9.9.9".into(), state, error: None, code: None, progress: None };
+            NodeNow { update_report: Some(report), ..now(&[CAP_ROUTINE_SCRIPTS]) }
+        };
+        for state in [NodeUpdateState::Draining, NodeUpdateState::Swapping] {
+            let both = vec![(id::<NodeId>(A), updating(state)), (id(B), now(&[CAP_ROUTINE_SCRIPTS]))];
+            assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &both, None, true), Placed::Node(id(B)), "{state:?}: another that fits");
+            assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &both, None, false), Placed::Node(id(A)), "{state:?}: a watcher is not moved");
+            assert_eq!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &both, None, true), Placed::Wait("Laptop is updating".into(), Some(id(A))), "{state:?}: pinned");
+            assert_eq!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &both, None, false), Placed::Node(id(A)), "{state:?}");
+            let alone = vec![(id::<NodeId>(A), updating(state))];
+            assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &alone, None, true), Placed::Wait("Laptop is updating".into(), Some(id(A))), "{state:?}: alone");
+            assert_eq!(place(&RoutineRunsOn::Kind { node_kind: "macos".into() }, &in_p(), &rows, &alone, None, true), Placed::Wait("Laptop is updating".into(), Some(id(A))));
+        }
+        // Staging, or done: it runs there as ever.
+        for state in [NodeUpdateState::Staging, NodeUpdateState::Current, NodeUpdateState::Done] {
+            let alone = vec![(id::<NodeId>(A), updating(state))];
+            assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &alone, None, true), Placed::Node(id(A)), "{state:?}");
+        }
+    }
+
+    /// An Agent-Managed server is never where a routine's program (and the
+    /// secrets it runs with) goes: not as a kind it is named like, not as a
+    /// project's default even as the only one connected, not pinned.
+    #[test]
+    fn an_agent_managed_server_never_runs_a_routines_program() {
+        let mut vps = node(B, "linux", "linux");
+        vps.agent_managed = Some(serde_json::from_value(serde_json::json!({
+            "integration_id": "hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01J00000000000000000000001",
+            "label": "linux", "owner_project": P, "created_at": 1,
+        })).unwrap());
+        let rows = rows(vec![node(A, "Laptop", "macos"), vps], Vec::new());
+        let both = vec![(id::<NodeId>(A), now(&[CAP_ROUTINE_SCRIPTS])), (id(B), now(&[CAP_ROUTINE_SCRIPTS]))];
+        assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &both, None, false), Placed::Node(id(A)));
+        assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &both, Some(&id(B)), false), Placed::Node(id(A)), "never kept there either");
+        assert!(matches!(place(&RoutineRunsOn::Kind { node_kind: "linux".into() }, &in_p(), &rows, &both, None, false), Placed::Wait(..)), "named like its kind and its os, still never");
+        let alone = vec![(id::<NodeId>(B), now(&[CAP_ROUTINE_SCRIPTS]))];
+        assert!(matches!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &alone, None, false), Placed::Wait(..)), "the only one connected");
+        assert!(matches!(place(&RoutineRunsOn::ProjectDefault, &Scope::Workspace, &rows, &alone, None, false), Placed::Wait(..)), "nor the workspace's");
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(B) }, &in_p(), &rows, &both, None, false), Placed::Broken(..)), "pinned");
+    }
+
+    #[test]
+    fn a_revoked_paused_or_sandboxed_node_never_runs_a_program() {
+        let mut revoked = node(A, "Laptop", "macos");
+        revoked.revoked = true;
+        let mut paused = node(B, "Server", "linux");
+        paused.state = NodeState::Paused;
+        let mut sandboxed = node(C, "Cloud", "linux");
+        sandboxed.sandbox = Some(id("sbx_01J00000000000000000000001"));
+        let rows = rows(vec![revoked, paused, sandboxed], Vec::new());
+        let connected = vec![(id::<NodeId>(A), now(&[CAP_ROUTINE_SCRIPTS])), (id(B), now(&[CAP_ROUTINE_SCRIPTS])), (id(C), now(&[CAP_ROUTINE_SCRIPTS]))];
+        assert_eq!(
+            place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &connected, None, false),
+            Placed::Wait("no machine that serves its work is connected".into(), None),
+            "a wait says machine, never node"
+        );
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &connected, None, false), Placed::Broken(..)));
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(B) }, &in_p(), &rows, &connected, None, false), Placed::Wait(..)));
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(C) }, &in_p(), &rows, &connected, None, false), Placed::Broken(..)));
+        // A thread's cloud sandbox, connected as a node: never one.
+        let rows = super::tests::rows(vec![node(A, "Laptop", "macos")], Vec::new());
+        let in_sandbox = vec![(id::<NodeId>(A), NodeNow { sandbox: Some("provider".into()), ..now(&[CAP_ROUTINE_SCRIPTS]) })];
+        assert!(matches!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &in_sandbox, None, false), Placed::Wait(..)));
+        // Pinned to it while it is connected as one: it cannot run there now.
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &in_sandbox, None, false), Placed::Unsupported(_, Some(n)) if n == id::<NodeId>(A)));
+    }
+
+    /// A routine staged before the hub started, then changed by anything
+    /// else (its revision past the start's), is still left over: told by
+    /// its run's revision, never the routine's. One its run says was staged
+    /// since is this hub's own; one ended or gone is nothing.
+    #[test]
+    fn a_run_left_running_is_told_by_its_own_revision_not_its_routines() {
+        let routine = |n: u8, run: &str, stage: &str, rev: u64| -> pill_proto::Routine {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("rtn_01J000000000000000000000{n:02}"),
+                "scope": { "kind": "workspace" },
+                "name": "r",
+                "state": "on",
+                "when": { "kind": "manual" },
+                "does": { "kind": "turn", "text": "Go." },
+                "running": { "run": run, "started": 1, "stage": stage, "stage_since": 1 },
+                "rev": rev,
+                "created_rev": 1,
+            }))
+            .unwrap_or_else(|err| panic!("a routine: {err}"))
+        };
+        let run = |n: u8, run: &str, rev: u64, ended: Option<i64>| -> Run {
+            serde_json::from_value(serde_json::json!({
+                "id": run,
+                "routine": format!("rtn_01J000000000000000000000{n:02}"),
+                "started": 1,
+                "ended": ended,
+                "rev": rev,
+                "created_rev": rev,
+            }))
+            .unwrap_or_else(|err| panic!("a run: {err}"))
+        };
+        const R1: &str = "run_01J00000000000000000000001";
+        const R2: &str = "run_01J00000000000000000000002";
+        const R3: &str = "run_01J00000000000000000000003";
+        const R4: &str = "run_01J00000000000000000000004";
+        let start = pill_proto::Revision(10);
+        let staged = vec![
+            // Staged before the start; its routine updated since: left over.
+            (routine(1, R1, "gate", 12), Some(run(1, R1, 8, None))),
+            // Staged since the start by this hub's own tick: not.
+            (routine(2, R2, "script", 12), Some(run(2, R2, 11, None))),
+            // Ended already: not.
+            (routine(3, R3, "gate", 5), Some(run(3, R3, 5, Some(2)))),
+            // Its run gone: not.
+            (routine(4, R4, "gate", 5), None),
+        ];
+        let left = left_running(staged, start);
+        assert_eq!(left.iter().map(|(run, _)| run.as_str()).collect::<Vec<_>>(), vec![R1], "{left:?}");
+        assert_eq!(left[0].1.stage, RunStage::Gate);
+    }
+
+    #[test]
+    fn a_node_whose_places_serve_other_work_never_runs_this_routines_program() {
+        let place_of = |node: &str, project: &str| -> Place {
+            let mut place: Place = serde_json::from_value(serde_json::json!({
+                "id": format!("plc_01J0000000000000000000000{}", &node[node.len() - 1..]),
+                "name": "p", "where": "here", "at_once": 1, "when_full": { "then": "queue" }, "state": "on", "rev": 1, "created_rev": 1
+            }))
+            .unwrap_or_else(|err| panic!("a place: {err}"));
+            place.node = Some(id(node));
+            place.reach = Reach { projects: ProjectReach::Only { projects: vec![id(project)] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+            place
+        };
+        let rows = rows(vec![node(A, "Laptop", "macos"), node(B, "Server", "linux")], vec![place_of(A, Q), place_of(B, P)]);
+        let connected = vec![(id::<NodeId>(A), now(&[CAP_ROUTINE_SCRIPTS])), (id(B), now(&[CAP_ROUTINE_SCRIPTS]))];
+        assert_eq!(place(&RoutineRunsOn::ProjectDefault, &in_p(), &rows, &connected, None, false), Placed::Node(id(B)), "A serves only Q");
+        assert!(matches!(place(&RoutineRunsOn::Node { node: id(A) }, &in_p(), &rows, &connected, None, false), Placed::Broken(..)));
+        assert!(matches!(place(&RoutineRunsOn::ProjectDefault, &Scope::Workspace, &rows, &connected, None, false), Placed::Wait(..)), "neither serves work outside projects");
+    }
+
+    #[test]
+    fn a_watchers_lines_are_given_together_within_bounds_with_what_was_left_out() {
+        assert_eq!(watch_payload(&["a".into(), "b".into()], 0).as_deref(), Some("a\nb"));
+        assert_eq!(watch_payload(&["a".into()], 3).as_deref(), Some("a\n[3 more lines left out]"));
+        assert_eq!(watch_payload(&[], 0), None);
+        let big = "x".repeat(ROUTINE_PAYLOAD_MAX - 10);
+        let text = watch_payload(&[big, "y".into()], 0).unwrap();
+        assert!(text.len() <= ROUTINE_PAYLOAD_MAX);
+        assert!(text.ends_with("[2 more lines left out]") || text.ends_with("[1 more line left out]"), "{}", &text[text.len() - 40..]);
+    }
+
+    #[test]
+    fn an_events_parts_match_a_filter_by_each_part_given() {
+        let filter = RoutineEventFilter { channel: Some("dev/ops".into()), labels: vec!["kind=bug".into()], state: None, actor_kind: Some("thread".into()) };
+        let parts = EventParts {
+            channel: Some("dev/ops".into()),
+            labels: labels_of(&BTreeMap::from([("kind".to_owned(), "bug".to_owned()), ("sev".to_owned(), "p1".to_owned())])),
+            state: None,
+            actor_kind: Some("thread".into()),
+        };
+        assert!(parts.matches(Some(&filter)));
+        assert!(parts.matches(None));
+        assert!(!EventParts { channel: Some("dev/other".into()), ..parts.clone() }.matches(Some(&filter)));
+        assert!(!EventParts { labels: vec!["kind".into()], ..parts.clone() }.matches(Some(&filter)));
+        assert_eq!(actor_kind(&Actor::Routine { routine: id("rtn_01J00000000000000000000001") }), None, "a routine never sets one off");
+    }
+
+    /// Track 3 (Review 1 P1-1, P2-5): the resolver jobs and routines share
+    /// never gives a secret the hub keeps for itself (by its name, one it
+    /// chose the name of, a sign-in it holds), and says one out of reach as
+    /// it says one not kept.
+    #[test]
+    fn the_shared_resolver_never_gives_the_hubs_own_and_hides_what_is_walled() {
+        let dir = std::env::temp_dir().join(format!("pill-routines-secret-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap();
+        for name in ["sandbox:boat.dev", "channel:old-line:token", "git:github.com:octo", "mcp/srv_1/api-key"] {
+            keys.put_hub_secret(name, "hub-owned-value-0123456789", 1).unwrap();
+        }
+        keys.put_secret("claude-max", &serde_json::json!({ "pill_sign_in": 1, "access": "ya29.held" }).to_string(), 1).unwrap();
+        keys.put_secret("github-token", "ghp_given-0123456789", 1).unwrap();
+        keys.put_secret("walled-token", "walled-value-0123456789", 1).unwrap();
+        let reached: (HashMap<String, bool>, bool) = ([("walled-token".to_owned(), false)].into_iter().collect(), true);
+        let one = |name: &str| secret_env(&keys, &reached, &[], &[("K".to_owned(), name.to_owned())].into_iter().collect(), None);
+        for name in ["sandbox:boat.dev", "channel:old-line:token", "git:github.com:octo", "mcp/srv_1/api-key", "claude-max", "api:openrouter", "signin:claude", "dictation:openai"] {
+            let why = one(name).unwrap_err();
+            assert!(why.contains(&format!("`{name}` is a secret the hub keeps for itself")), "{name}: {why}");
+        }
+        assert_eq!(one("walled-token").unwrap_err(), "no secret `walled-token` is kept", "out of reach reads as not kept");
+        assert_eq!(one("never-kept").unwrap_err(), "no secret `never-kept` is kept");
+        assert_eq!(one("github-token").unwrap().get("K").map(String::as_str), Some("ghp_given-0123456789"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_views_refresh_watch_id_is_stable_and_never_a_routines() {
+        let host: NodeId = "nod_01JD0000000000000000000031".parse().unwrap();
+        let other: NodeId = "nod_01JD0000000000000000000032".parse().unwrap();
+        let id = view_watch_id(&host, "github|prf_1", "issues.created");
+        assert_eq!(id, view_watch_id(&host, "github|prf_1", "issues.created"), "the same on every start");
+        assert_eq!(RoutineId::parse(id.as_str()), Ok(id.clone()));
+        for differs in [view_watch_id(&other, "github|prf_1", "issues.created"), view_watch_id(&host, "github|prf_2", "issues.created"), view_watch_id(&host, "github|prf_1", "prs.opened")] {
+            assert_ne!(id, differs);
+        }
+    }
+
+    #[test]
+    fn a_watchers_fingerprint_changes_with_what_it_runs() {
+        let watch = RoutineWatch {
+            script: RoutineScript::Argv { program: "/usr/bin/tail".into(), args: vec!["-F".into()], cwd: None },
+            runs_on: RoutineRunsOn::ProjectDefault,
+            debounce_ms: None,
+            coalesce: true,
+            env_keys: Vec::new(),
+            env_secrets: BTreeMap::new(),
+        };
+        let again = watch.clone();
+        assert_eq!(watch_fingerprint(&watch), watch_fingerprint(&again));
+        assert_ne!(watch_fingerprint(&watch), watch_fingerprint(&RoutineWatch { env_keys: vec!["TOKEN".into()], ..again.clone() }));
+        // Track 3: a secret given under another name changes it too, by the
+        // variable and by the secret it names.
+        let aliased = RoutineWatch { env_secrets: [("GH_TOKEN".to_owned(), "github-token".to_owned())].into_iter().collect(), ..again.clone() };
+        assert_ne!(watch_fingerprint(&watch), watch_fingerprint(&aliased));
+        let other = RoutineWatch { env_secrets: [("GH_TOKEN".to_owned(), "other-token".to_owned())].into_iter().collect(), ..again };
+        assert_ne!(watch_fingerprint(&aliased), watch_fingerprint(&other));
+    }
+
+    /// A gate's integration call that exited 0 but was cut: only a stream
+    /// at the cap is blamed for its length; a cut with neither at the cap
+    /// (a reading that stopped short, a piece dropped at its end, scrubbing
+    /// that shrank what ran over) is told as cut output, never as too long.
+    #[test]
+    fn a_cut_gate_call_blames_only_a_stream_at_the_cap() {
+        let ran = |stdout: String, stderr: String, truncated: bool| {
+            IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), stdout, stdout_base64: None, stderr, truncated, duration_ms: 1, live_view_url: None })
+        };
+        assert_eq!(poll_output(ran("ok".into(), "warn".into(), false)), Ok("ok".to_owned()), "not cut: what it printed");
+        let big = "x".repeat(ROUTINE_PAYLOAD_MAX);
+        let why = poll_output(ran(big.clone(), "warn".into(), true)).unwrap_err();
+        assert_eq!(why, format!("its integration call printed more than {ROUTINE_PAYLOAD_MAX} bytes: narrow what it asks for"));
+        let mut err = "e".repeat(ROUTINE_PAYLOAD_MAX - 4);
+        err.push_str("last");
+        let why = poll_output(ran("partial".into(), err, true)).unwrap_err();
+        assert!(why.starts_with(&format!("its integration call's error output ran past {ROUTINE_PAYLOAD_MAX} bytes, so what it printed may not be whole: ")), "{why}");
+        assert!(why.ends_with("last") && why.len() < ROUTINE_ERROR_MAX, "{}", why.len());
+        let why = poll_output(ran("partial".into(), "  \n".into(), true)).unwrap_err();
+        assert_eq!(why, format!("its integration call's output was truncated or incomplete (limit {ROUTINE_PAYLOAD_MAX} bytes), so what it printed may not be whole"));
+        let why = poll_output(ran("partial".into(), " token expired soon\n".into(), true)).unwrap_err();
+        assert_eq!(why, format!("its integration call's output was truncated or incomplete (limit {ROUTINE_PAYLOAD_MAX} bytes), so what it printed may not be whole: token expired soon"));
+        // Cut on a character's boundary just short of the cap: not at it.
+        let why = poll_output(ran("x".repeat(ROUTINE_PAYLOAD_MAX - 1), String::new(), true)).unwrap_err();
+        assert_eq!(why, format!("its integration call's output was truncated or incomplete (limit {ROUTINE_PAYLOAD_MAX} bytes), so what it printed may not be whole"));
+        for why in [poll_output(ran("partial".into(), String::new(), true)).unwrap_err(), poll_output(ran("partial".into(), "w".into(), true)).unwrap_err()] {
+            assert!(!why.contains("printed more than") && !why.contains("error output ran past"), "{why}");
+        }
+    }
+
+    /// A gate's integration call that never ran because its machine was
+    /// away, went away or did not answer is `infra`; one refused, from
+    /// before, answered oddly or that failed on its own is the routine's.
+    #[test]
+    fn a_gate_calls_transport_failure_is_infra_and_the_rest_its_own() {
+        for why in ["Studio is away", "the machine went away", "the machine did not answer"] {
+            let failed = poll_result(Err(IntegrationCallError::Transport(why.into()))).unwrap_err();
+            assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {why}"), infra: true });
+        }
+        let older = "Studio runs a pill.dev from before integrations run for other machines: update this machine's pill.dev, then retry";
+        let failed = poll_result(Err(IntegrationCallError::Other(older.into()))).unwrap_err();
+        assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {older}"), infra: false });
+        let refused = poll_result(Ok(IntegrationResult::Refused { reason: "not granted".into() })).unwrap_err();
+        assert_eq!(refused, PollFailed { why: "its integration call was refused: not granted".into(), infra: false });
+        let exit = IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(2), stdout: String::new(), stdout_base64: None, stderr: "bad flag".into(), truncated: false, duration_ms: 1, live_view_url: None });
+        let failed = poll_result(Ok(exit)).unwrap_err();
+        assert_eq!(failed, PollFailed { why: "its integration call exited with code 2: bad flag".into(), infra: false });
+        assert!(IntegrationCallError::Transport("x".into()).is_transport() && !IntegrationCallError::Other("x".into()).is_transport());
+    }
+    /// How a script's end is told to the record from its node's answer: one
+    /// cut short is `infra`; one its node refused or could not start says so
+    /// as its machine's words, never as a signal; a real signal keeps what
+    /// the program printed; an empty error is no error.
+    #[test]
+    fn a_scripts_end_is_said_as_its_node_answered_it() {
+        let frame = |cancelled: bool, error: Option<&str>, stderr: &str| RoutineScriptResultFrame {
+            run: id("run_01J00000000000000000000001"),
+            routine: id("rtn_01J00000000000000000000001"),
+            stage: RoutineScriptStage::Script,
+            duration_ms: 5,
+            exit_code: None,
+            timed_out: false,
+            cancelled,
+            stdout: String::new(),
+            stderr: stderr.into(),
+            gate: None,
+            error: error.map(str::to_owned),
+        };
+        let said = |f: &RoutineScriptResultFrame| match finished(f, id(A), GateMode::default(), "cancelled on its node: it went away") {
+            Command::HubRoutineScriptFinished(end) => (end.error, end.infra, end.exit_code),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(&frame(true, Some("not run"), "")), (Some("cancelled on its node: it went away".into()), true, None), "cut short: infra");
+        assert_eq!(
+            said(&frame(false, Some("  could not start bash: No such file  "), "")),
+            (Some("its script failed on its machine: could not start bash: No such file".into()), false, None),
+            "refused on its node: its own failure"
+        );
+        assert_eq!(said(&frame(false, Some("its script cannot run here"), "")), (Some("its script cannot run here".into()), false, None), "never said twice");
+        assert_eq!(said(&frame(false, None, "Killed\n")), (Some("Killed".into()), false, None), "a real signal keeps what it printed");
+        assert_eq!(said(&frame(false, Some("  \n "), "Segmentation fault\n")), (Some("Segmentation fault".into()), false, None), "an empty error is no error");
+    }
+}

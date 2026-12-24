@@ -1,0 +1,72 @@
+{
+  "harness": "codex-security",
+  "env": {
+    "PILL_MODEL_KEY": "{token}",
+    "DO_NOT_TRACK": "1",
+    "OTEL_SDK_DISABLED": "1",
+    "CODEX_SECURITY_TELEMETRY": "0",
+    "CODEX_SECURITY_NO_UPDATE_NOTICE": "1",
+    "NO_UPDATE_NOTIFIER": "1"
+  },
+  "model_in_run": true,
+  "home": {
+    "env": {
+      "CODEX_HOME": "{home}",
+      "CODEX_SECURITY_STATE_DIR": "{home}/state"
+    },
+    "dirs": [
+      "sessions",
+      "skills",
+      "state"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/config.toml",
+      "body": "model_provider = \"pill\"\nservice_tier = \"default\"\ncheck_for_update_on_startup = false\n\n[analytics]\nenabled = false\n\n[feedback]\nenabled = false\n\n[otel]\nexporter = \"none\"\nlog_user_prompt = false\n\n[features]\ngoals = false\nmemories = false\ntool_suggest = false\n\n[memories]\ngenerate_memories = false\nuse_memories = false\n\n[plugins.\"visualize@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"visualize@openai-bundled\"]\nenabled = false\n\n[plugins.\"sites@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"sites@openai-bundled\"]\nenabled = false\n\n[plugins.\"pages@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"work-pets@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"plugin-management@openai-curated-remote\"]\nenabled = false\n\n[apps.connector_openai_visualize]\nenabled = false\n\n[apps.connector_20205bf7d4e99a89d7154bb849718324]\nenabled = false\n\n[apps.connector_openai_pages]\nenabled = false\n\n[apps.connector_openai_chatgpt_pets]\nenabled = false\n\n[apps.connector_openai_plugin_management]\nenabled = false\n\n[model_providers.pill]\nname = \"OpenAI\"\nbase_url = \"{address}/v1\"\nenv_key = \"PILL_MODEL_KEY\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nsupports_websockets = false\nrequest_max_retries = 0\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "PILL_MODEL_KEY"
+    ],
+    "files": [
+      {
+        "path": "{home}/config.toml",
+        "body": "model_provider = \"openai\"\ncli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nservice_tier = \"default\"\ncheck_for_update_on_startup = false\n\n[analytics]\nenabled = false\n\n[feedback]\nenabled = false\n\n[otel]\nexporter = \"none\"\nlog_user_prompt = false\n\n[features]\ngoals = false\nmemories = false\ntool_suggest = false\n\n[memories]\ngenerate_memories = false\nuse_memories = false\n\n[plugins.\"visualize@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"visualize@openai-bundled\"]\nenabled = false\n\n[plugins.\"sites@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"sites@openai-bundled\"]\nenabled = false\n\n[plugins.\"pages@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"work-pets@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"plugin-management@openai-curated-remote\"]\nenabled = false\n\n[apps.connector_openai_visualize]\nenabled = false\n\n[apps.connector_20205bf7d4e99a89d7154bb849718324]\nenabled = false\n\n[apps.connector_openai_pages]\nenabled = false\n\n[apps.connector_openai_chatgpt_pets]\nenabled = false\n\n[apps.connector_openai_plugin_management]\nenabled = false\n"
+      }
+    ]
+  },
+  "tools": {
+    "skills": "{home}/skills",
+    "project_skills": ".agents/skills",
+    "mcp": {
+      "path": "{home}/config.toml",
+      "format": "toml",
+      "at": "mcp_servers",
+      "stdio": {
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "url": "{url}"
+      }
+    }
+  },
+  "setup": {
+    "command": "codex-security",
+    "places": [
+      "~/.npm-global/bin",
+      "/opt/homebrew/bin",
+      "/usr/local/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness codex-security",
+      "run_version": "\"${PILL_NODE:-pill-node}\" install-harness codex-security --version {version}",
+      "timeout_s": 900
+    }
+  }
+}

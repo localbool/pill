@@ -1,0 +1,1 @@
+{"t":"dictation_result","req":21,"ok":true,"text":"I want to buy bananas.","raw_text":"I want to buy eggs and bananas, wait no, eggs just bananas","cleaned_text":"I want to buy bananas.","used_cleanup":true,"cleanup_warning":"slow","provider":"openrouter","model":"google/gemini-2.5-flash","duration_ms":1840,"error":"none","needs_setup":false}

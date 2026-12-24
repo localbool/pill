@@ -1,0 +1,30 @@
+/* Settings, Notifications (IM-2, wiki architecture/in-app-messaging-mode §3): a device's one-tap presets. One row of
+   the ledger holding the chips alone (the section names them): Standard, Messaging mode, Quiet, each a pill that is
+   pressed while the device's choices are exactly it, and Custom (a word, not a control) while they are its own. Ink on the
+   pressed one, as the kit's primary; never a colour of its own. They wrap onto a second line where the column is
+   narrow, from the row's start edge. */
+.us-row.nt-pre {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.us-row.nt-pre > .u-btn.nt-chip {
+  min-width: 0;
+  padding: 0 14px;
+}
+.us-row.nt-pre > .u-btn.nt-chip[aria-pressed="true"] {
+  background: var(--u-button);
+  color: var(--u-on-button);
+}
+.us-row.nt-pre[aria-busy="true"] > .u-btn.nt-chip {
+  cursor: default;
+}
+.us-row.nt-pre > .u-chip.nt-custom {
+  height: var(--u-tap);
+  padding: 0 14px;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}

@@ -1,0 +1,2441 @@
+//! Jobs: a command run for a thread on its machine, in its folder (a Play
+//! on a command block, or the terminal), or with `sandbox` in a sandbox
+//! provider's sandbox. The record keeps how each stands; the hub sends it
+//! to the thread's node, or runs it in the sandbox, and keeps what it
+//! printed.
+//!
+//! `job.start` is the member's: a thread's is asked of him with the
+//! command, and runs on his yes. A thread's own job in a new sandbox, that
+//! sends a folder it may send (any a task may name but a whole volume or a
+//! folder of logins, for a thread of the owner's; its own, for anyone),
+//! runs unasked when the
+//! thread may do as much itself (it reads and writes, and its approvals ask
+//! nothing first: [`sandbox_unasked`]); a project's Hive runs such a job
+//! for a thread under it so too. A thread under a Hive that may asks Hive
+//! instead of the member for such a job (`setting::asks_member`).
+//! `job.stop` is the member's, the thread's it runs for, or a thread's over
+//! that one. `hub.job_state` is the hub's word of what the node or the
+//! sandbox did.
+
+use pill_proto::command::{JobObserved, JobStart, JobStateSet, OnJob, SandboxDestroying};
+use pill_proto::*;
+use rusqlite::types::Value as Sql;
+use serde_json::json;
+
+use super::created;
+use crate::ctx::{self, conflict, invalid, not_allowed, Ctx, R};
+
+/// How many jobs of each thread the feed sends: its newest.
+pub const JOBS_HELD: i64 = 20;
+
+/// How many of each thread's newest jobs the record keeps: well past what
+/// the feed sends ([`JOBS_HELD`]), so a job a device holds, or the one a
+/// new job pushes out, is always kept. An older job that has ended is let
+/// go of ([`retire`]); one still queued or running never is. A job let go
+/// of is a removal marker: read by its id (`job_output`, `job_stop`), it
+/// is not there (`None`).
+pub const JOBS_RETAINED: i64 = 100;
+const _: () = assert!(JOBS_RETAINED > JOBS_HELD);
+
+/// The jobs the record lets go of, at most `?2`, oldest first: those that
+/// have ended past each thread's newest `?1` ([`JOBS_RETAINED`]), counted
+/// newest first as the feed counts them (`feed::condition`). Letting go of
+/// rows past the newest only, it never moves a job the feed holds out of
+/// what it holds. Never one that still keeps the sandbox it made at `?3`,
+/// as [`Job::keeps_sandbox_at`] says it in the record's terms (it made and
+/// kept one, not run in another's; not destroyed; its time to live, from
+/// when it started else was asked, not run out, or none set): who owns
+/// that sandbox, and which provider it is on, is read from that job alone
+/// ([`kept_sandbox_jobs`], [`resolve_kept_provider`]), so it goes once its
+/// time to live ran out or the sandbox is destroyed, however many newer
+/// jobs its thread ran.
+pub(crate) const RETIRED: &str = "SELECT id FROM (SELECT id, body, json_extract(body, '$.state') AS state, \
+     ROW_NUMBER() OVER (PARTITION BY json_extract(body, '$.thread') \
+     ORDER BY json_extract(body, '$.at') DESC, id DESC) AS rn FROM r_job WHERE gone = 0) \
+     WHERE rn > ?1 AND state IN ('done', 'failed', 'stopped') AND NOT (\
+     json_extract(body, '$.sandbox_id') IS NOT NULL \
+     AND json_extract(body, '$.sandbox.keep') = 1 \
+     AND json_extract(body, '$.sandbox.sandbox') IS NULL \
+     AND COALESCE(json_extract(body, '$.sandbox_destroyed'), 0) = 0 \
+     AND (json_extract(body, '$.sandbox.ttl_s') IS NULL \
+          OR COALESCE(json_extract(body, '$.started'), json_extract(body, '$.at')) + json_extract(body, '$.sandbox.ttl_s') * 1000 > ?3)) \
+     ORDER BY rn DESC, id LIMIT ?2";
+
+/// Lets go of the jobs [`RETIRED`] names, at most `at_most`: each is
+/// marked removed at the revision it already has, its body cut to what
+/// names it (its thread, time and state), so it no longer takes the room
+/// of what it printed and asked. The change feed says of it exactly what
+/// it said before (it left the feed when a newer job pushed it out, at
+/// that revision), so a device catching up from any revision is told the
+/// same, and the record's revision does not move. Returns how many.
+pub(crate) fn retire(conn: &rusqlite::Connection, now: Millis, at_most: usize) -> rusqlite::Result<u64> {
+    let sql = format!(
+        "UPDATE r_job SET gone = 1, body = json_object('id', id, 'thread', json_extract(body, '$.thread'), \
+         'at', json_extract(body, '$.at'), 'state', json_extract(body, '$.state')) \
+         WHERE gone = 0 AND id IN ({RETIRED})"
+    );
+    let retired = conn.prepare_cached(&sql)?.execute(rusqlite::params![JOBS_RETAINED, at_most as i64, now])?;
+    Ok(retired as u64)
+}
+
+/// The most characters of a job's command: `job_start`'s schema says the
+/// same (`maxLength`).
+pub const COMMAND_MOST: usize = pill_proto::command::JOB_COMMAND_MOST;
+
+/// Why a command over [`COMMAND_MOST`] characters is refused, in the words
+/// of `job_start`'s schema and with its remedy, for a harness that drops a
+/// field's description: "A command is at most 8,000 characters; put a
+/// longer script in a file the command runs".
+pub(crate) fn too_long() -> String {
+    let digits = COMMAND_MOST.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("A command is at most {grouped} characters; put a longer script in a file the command runs")
+}
+
+/// Why a job for a thread that runs in an Isolated VM is refused: its
+/// commands run only in its VM, never on the machine.
+pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM";
+
+/// What a job must be, checked before the member is asked of one and again
+/// when it is taken: a command of some words, not too long, with no NUL;
+/// for a thread there, not archived, that runs on its machine; and for a
+/// thread asking, one it answers for (any other is not there at all).
+pub(crate) fn check(ctx: &Ctx, a: &JobStart) -> R<Thread> {
+    Ok(checked(ctx, a)?.0)
+}
+
+/// [`check`], with the machine a remote command runs on
+/// ([`super::remote::target`]): none for a job in a sandbox or on its
+/// thread's own machine.
+pub(crate) fn checked(ctx: &Ctx, a: &JobStart) -> R<(Thread, Option<Node>)> {
+    check_as(ctx, a, None)
+}
+
+/// [`checked`], for a job started on the yes to `approved` when it is: a
+/// sandbox a job kept, named with no provider, is looked up as the thread
+/// that asked ([`kept_provider_as`]).
+fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Option<Node>)> {
+    let command = a.command.trim();
+    if command.is_empty() {
+        return invalid("A command can't be empty");
+    }
+    if command.chars().count() > COMMAND_MOST {
+        return invalid(too_long());
+    }
+    if command.contains('\0') {
+        return invalid("A command can't hold a NUL character");
+    }
+    // The secrets it is given, by their names alone: each variable's name
+    // as a routine's are checked, each secret's as a kept one's is, never
+    // one the hub keeps for itself. Whether the job's work reaches each,
+    // and its value, are the hub's to check when it runs.
+    if let Err(why) = pill_proto::validate_job_secrets(&a.secrets) {
+        return invalid(format!("`secrets`: {why}"));
+    }
+    // A machine and a folder are for a command on a machine, never one in
+    // a sandbox (which names its own folder to send).
+    if a.sandbox.is_some() && (a.node.is_some() || a.folder.is_some()) {
+        return invalid("`node` and `folder` are for a command on a machine: leave them out with `sandbox`");
+    }
+    if let Some(folder) = &a.folder {
+        if let Err(why) = super::remote::folder_ok(folder) {
+            return invalid(why);
+        }
+    }
+    let Some(thread) = ctx.get::<Thread>(a.thread.as_str())? else {
+        return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Thread, a.thread.as_str()) });
+    };
+    if let Actor::Thread { .. } = &ctx.actor {
+        if !super::registry::answers_for(ctx, &thread)? {
+            return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Thread, a.thread.as_str()) });
+        }
+    }
+    if thread.state == ThreadState::Archived {
+        return conflict("The thread is archived");
+    }
+    // A sandbox job that sends no folder and brings nothing back touches no
+    // machine of the member's; one that does reads or writes the thread's
+    // folder on its machine, which a thread in an Isolated VM never has
+    // done there. The wall is the caller's as much as the thread's: a
+    // caller in an Isolated VM starts nothing on a machine, not even for a
+    // thread outside it that it answers for (its Hive's worker, a helper
+    // it started before it was moved in), on the thread's own machine or
+    // another's alike.
+    let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
+    let target = super::targets::effective_target(ctx, &thread)?;
+    if on_machine && (super::targets::placed_in_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
+        return not_allowed(ISOLATED);
+    }
+    if let Some(place) = &a.place {
+        check_place(ctx, a, &thread, target.as_ref(), place)?;
+    }
+    // A command on another machine: its walls, each failing closed.
+    let remote = super::remote::target(ctx, a, &thread)?;
+    if let Some(sandbox) = &a.sandbox {
+        // The folder it sends may be inside the thread's own folder in
+        // Pill's state (`~/.pill/node/threads/<thread>`), as the pack on its
+        // machine lets it (`sandbox_jobs::pack_line`); never another's.
+        if let Err(why) = sandbox.check_for(Some(thread.id.as_str())) {
+            return invalid(why);
+        }
+        // Files brought back with no folder named land in the folder the
+        // thread works in: held to the same never-written rules.
+        // A thread at no folder in a cloud sandbox of its own works in that
+        // sandbox's workspace ([`turn_workspace`]): held there the same.
+        let given = thread.folder.clone().filter(|f| !f.trim().is_empty());
+        let works_in = match given {
+            Some(folder) => Some(folder),
+            None => turn_workspace(ctx, &thread)?,
+        };
+        // A folder a cloud sandbox loses as it sleeps would be gone by the
+        // time its pack is read (its thread may sleep while the job waits
+        // its turn to upload): refused now, never after that wait. With none
+        // named, the sandbox's workspace is packed, never the folder the
+        // thread was given (`hub::runner`'s `made_in`): that is a machine's.
+        if sandbox.upload && thread_in_cloud_sandbox(ctx, &thread)? {
+            let workspace = turn_workspace(ctx, &thread)?;
+            if let Some(folder) = sandbox.folder.as_deref().or(workspace.as_deref()).filter(|f| pill_proto::cloud_sandbox_ephemeral_path(f)) {
+                return invalid(ephemeral_upload(folder, workspace.as_deref()));
+            }
+        }
+        if let (Some(pull), None, Some(folder)) = (&sandbox.pull, sandbox.pull_to(), works_in.as_deref()) {
+            if let Some(why) = pill_proto::sandbox_jobs::pull_dest_refused(folder, &pull.paths) {
+                return invalid(why);
+            }
+        }
+        let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+        // A sandbox a job kept, named with no provider, runs on the one it
+        // was kept on, as the caller may see it ([`kept_provider_as`]); a
+        // provider named always wins.
+        let kept = match (&sandbox.sandbox, &sandbox.provider) {
+            (Some(id), None) => kept_provider_as(ctx, &providers, id, approved)?,
+            _ => KeptProvider::None,
+        };
+        // The provider it runs on: the one named, else the one its kept
+        // sandbox resolved to; none when it resolved to none.
+        let on: Option<SandboxProviderId> = match &kept {
+            KeptProvider::Found(provider) => Some(provider.id.clone()),
+            _ => sandbox.provider.clone(),
+        };
+        // A sandbox its caller's own job kept and Pill saw destroyed (and
+        // no job the caller may see keeps it live there): refused, saying
+        // so, never asked of the member for a sandbox that is gone. Only
+        // keepers the caller may see count ([`kept_destroyed`]): another
+        // project's thread, or a contact's conversation, is told nothing of
+        // it and is asked as before. A job on the member's yes (`approved`)
+        // runs as that yes said.
+        if let (Some(id), None) = (&sandbox.sandbox, approved) {
+            let destroyed = match kept_caller(ctx, None)? {
+                KeptCaller::Any => kept_destroyed(ctx, &providers, None, on.as_ref(), id)?,
+                KeptCaller::Thread(me) => kept_destroyed(ctx, &providers, Some(me.as_ref()), on.as_ref(), id)?,
+                KeptCaller::Nobody => false,
+            };
+            if destroyed {
+                return conflict(format!("the sandbox `{id}` was already destroyed: run the job in a new sandbox"));
+            }
+        }
+        // The job's thread, as a provider's reach weighs it (as the hub
+        // weighs it again when it runs it, `sandbox_jobs::job_providers_for`):
+        // a provider whose reach leaves its work out is refused now, never
+        // asked of the member first nor failed later at the hub.
+        let reaching = super::reach::reaching(ctx, &thread)?;
+        match kept {
+            KeptProvider::Found(provider) => {
+                if !pill_proto::targets::provider_covers(Some(&reaching), &provider) {
+                    let id = sandbox.sandbox.as_deref().unwrap_or_default();
+                    return conflict(pill_proto::sandbox_jobs::kept_unreached(id));
+                }
+                if let Err(why) = provider.check_job_request(sandbox) {
+                    return conflict(why);
+                }
+            }
+            KeptProvider::Ambiguous(n) => {
+                let id = sandbox.sandbox.as_deref().unwrap_or_default();
+                return conflict(format!("`{id}` is kept on {n} providers: name its `provider`"));
+            }
+            KeptProvider::None => {
+                if let Err(why) = pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(&reaching)) {
+                    return conflict(why);
+                }
+            }
+        }
+        // A job in a sandbox a job kept for a bounded time never outlives
+        // it: the provider ends the sandbox at its time to live, whatever
+        // runs in it, so a job it would cut short is refused, never run to
+        // lose its work ([`kept_time_left`], [`JobSandbox::reuse_needs_s`]).
+        // Only keepers the caller may see count: one that may not (another
+        // project's thread) is told nothing of the sandbox, and its job is
+        // asked as before.
+        if let Some(id) = &sandbox.sandbox {
+            let refusal = match kept_caller(ctx, approved)? {
+                KeptCaller::Any => outlives_kept(ctx, &providers, None, on.as_ref(), sandbox, id)?,
+                KeptCaller::Thread(me) => outlives_kept(ctx, &providers, Some(me.as_ref()), on.as_ref(), sandbox, id)?,
+                KeptCaller::Nobody => None,
+            };
+            if let Some(why) = refusal {
+                return conflict(why);
+            }
+            // A sandbox the hub is destroying now (`sandbox_destroy`, its
+            // provider asked or about to be): never started in, so no job's
+            // command is cut off by a destroy already under way
+            // ([`kept_destroying`]). A job on the member's yes weighs every
+            // keeper (the member saw what it runs in); a thread's own word
+            // only the keepers it may see, so another project's thread is
+            // told nothing of the sandbox and is asked as before. With no
+            // caller to weigh it as, every keeper counts (fail closed).
+            let destroying = match approved {
+                Some(_) => kept_destroying(ctx, &providers, None, on.as_ref(), id)?,
+                None => match kept_caller(ctx, None)? {
+                    KeptCaller::Thread(me) => kept_destroying(ctx, &providers, Some(me.as_ref()), on.as_ref(), id)?,
+                    KeptCaller::Any | KeptCaller::Nobody => kept_destroying(ctx, &providers, None, on.as_ref(), id)?,
+                },
+            };
+            if destroying {
+                return conflict(format!("the sandbox `{id}` is being destroyed (`sandbox_destroy`): run the job in a new sandbox"));
+            }
+        }
+    }
+    Ok((thread, remote))
+}
+
+/// Why a job that uploads `folder` from a cloud sandbox is refused, naming
+/// where to put it instead: its sandbox's `workspace` ([`turn_workspace`]),
+/// when that is known and not lost as the sandbox sleeps too. Never the
+/// folder the thread was given, which may be a machine's.
+fn ephemeral_upload(folder: &str, workspace: Option<&str>) -> String {
+    let folder = pill_proto::normal_path(folder).unwrap_or_else(|| folder.to_owned());
+    let under = match workspace.filter(|w| !pill_proto::cloud_sandbox_ephemeral_path(w)) {
+        Some(workspace) => format!("`{workspace}`"),
+        None => "the sandbox's persistent workspace (for example `/workspace` or `~/workspace`)".to_owned(),
+    };
+    format!("the folder sent to a sandbox (`{folder}`) is in temporary storage that is cleared if this thread's cloud sandbox sleeps while waiting for an upload slot: move it under {under} and retry")
+}
+
+/// Whether the folders `thread` names are a cloud sandbox's: it lives in
+/// one, its turn runs in one, or, on no machine yet, it runs in one next
+/// ([`super::targets::placed_target`]). One on a machine whose target was
+/// moved to a sandbox is on that machine until a turn runs in the sandbox:
+/// its folders are packed there. Or it is a helper its harness started
+/// (`ParentAs::Helper`, `helper_of_turn`) in a turn of such a thread that
+/// still runs, on no machine of its own, looked up at most
+/// [`HELPER_WALK_LIMIT`] parents ([`turn_sandbox`] walks the same chain, for
+/// what may be written).
+fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let in_one = |row: &Thread| -> R<bool> {
+        Ok(row.sandbox_provider.is_some()
+            || row.turn_in_sandbox
+            || (row.node.is_none() && row.place.is_none() && super::targets::placed_target(ctx, row)?.is_some_and(|t| t.kind() == TargetKind::Sandbox)))
+    };
+    if in_one(thread)? {
+        return Ok(true);
+    }
+    let mut at = thread.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        // One on a machine of its own has its folders there, whoever it helps.
+        if at.node.is_some() || at.place.is_some() {
+            return Ok(false);
+        }
+        let (Some(of_turn), Some(parent)) = (&at.helper_of_turn, at.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper)) else {
+            return Ok(false);
+        };
+        let Some(up) = ctx.get::<Thread>(parent.thread.as_str())? else {
+            return Ok(false);
+        };
+        if up.state != ThreadState::Running || up.turn.as_ref() != Some(of_turn) {
+            return Ok(false);
+        }
+        if in_one(&up)? {
+            return Ok(true);
+        }
+        at = up;
+    }
+    Ok(false)
+}
+
+/// The milliseconds left, now, of the sandbox `id` jobs kept for a bounded
+/// time, counting only the keepers `caller` may see ([`keeper_visible`]:
+/// none for a contact's conversation; with no caller, the member's or the
+/// hub's, any) and only on the provider `on` the job runs on (any, when it
+/// resolved to none), not destroyed: the most any of them has left (0 once
+/// every one ran out). None when no such job keeps it, or one keeps it with
+/// no time to live (it runs until destroyed).
+pub(crate) fn kept_time_left(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thread>, on: Option<&SandboxProviderId>, id: &str) -> R<Option<Millis>> {
+    if caller.is_some_and(Thread::contact_conversation) {
+        return Ok(None);
+    }
+    let hive = match caller {
+        Some(me) => is_hive(ctx, me)?,
+        None => false,
+    };
+    let mut left: Option<Millis> = None;
+    for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
+        let Some(at) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
+        if on.is_some_and(|named| *named != at) || !providers.iter().any(|p| p.id == at) || !job.keeps_sandbox(&at, id) {
+            continue;
+        }
+        if !keeper_visible(ctx, caller, hive, &job)? {
+            continue;
+        }
+        match job.sandbox_remaining_ms(ctx.now) {
+            None => return Ok(None),
+            Some(ms) => left = Some(left.map_or(ms, |l| l.max(ms))),
+        }
+    }
+    Ok(left)
+}
+
+/// Whether the sandbox `id` is known destroyed to `caller`: of the jobs
+/// that kept it on `on` (any provider of the workspace's, when none) that
+/// `caller` may see ([`keeper_visible`]; none for a contact's
+/// conversation), none keeps it live now ([`Job::keeps_sandbox_at`]) and
+/// one was told it was destroyed. Keepers it may not see change nothing,
+/// either way: nothing of another's sandbox is ever told by a refusal.
+fn kept_destroyed(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thread>, on: Option<&SandboxProviderId>, id: &str) -> R<bool> {
+    if caller.is_some_and(Thread::contact_conversation) {
+        return Ok(false);
+    }
+    let hive = match caller {
+        Some(me) => is_hive(ctx, me)?,
+        None => false,
+    };
+    let mut destroyed = false;
+    for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
+        let Some(at) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
+        if on.is_some_and(|named| *named != at) || !providers.iter().any(|p| p.id == at) || !job.kept_sandbox(&at, id) {
+            continue;
+        }
+        if !keeper_visible(ctx, caller, hive, &job)? {
+            continue;
+        }
+        if job.keeps_sandbox_at(&at, id, ctx.now) {
+            return Ok(false);
+        }
+        destroyed |= job.sandbox_destroyed;
+    }
+    Ok(destroyed)
+}
+
+/// Why a job in the kept sandbox `id` would outlive it, if it would: the
+/// sandbox's time to live ran out, or what is left of it (as `caller` sees
+/// it, on `on`: [`kept_time_left`]) is less than the job needs
+/// ([`JobSandbox::kept_reuse_refusal`]).
+fn outlives_kept(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thread>, on: Option<&SandboxProviderId>, sandbox: &JobSandbox, id: &str) -> R<Option<String>> {
+    Ok(kept_time_left(ctx, providers, caller, on, id)?.and_then(|left| sandbox.kept_reuse_refusal(id, left)))
+}
+
+/// Whether the hub is destroying the sandbox `id` on `on` (any provider of
+/// the workspace's, when none) now, as `caller` sees it: a job that kept it
+/// there, one `caller` may see ([`keeper_visible`]; with no caller, the
+/// member's or the hub's, any; none for a contact's conversation), is
+/// marked so ([`Job::sandbox_destroying_at`]). Keepers it may not see
+/// change nothing: nothing of another's sandbox is ever told by a refusal.
+fn kept_destroying(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thread>, on: Option<&SandboxProviderId>, id: &str) -> R<bool> {
+    if caller.is_some_and(Thread::contact_conversation) {
+        return Ok(false);
+    }
+    let hive = match caller {
+        Some(me) => is_hive(ctx, me)?,
+        None => false,
+    };
+    for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
+        let Some(at) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
+        if on.is_some_and(|named| *named != at) || !providers.iter().any(|p| p.id == at) || !job.kept_sandbox(&at, id) {
+            continue;
+        }
+        if !keeper_visible(ctx, caller, hive, &job)? {
+            continue;
+        }
+        if job.sandbox_destroying_at(ctx.now) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Why a job naming a place no machine of its thread's holds is refused:
+/// a job without `sandbox` runs on its thread's own machine alone (the hub
+/// sends it to the node or sandbox link that holds the thread), so a place
+/// never moves it elsewhere. Said before anyone is asked, so an approval
+/// never names a place the job would not run at.
+pub const PLACE_IN_SANDBOX: &str = "A non-sandbox job runs only on its thread's own machine; this thread runs in a cloud sandbox, not at that place. Start a thread at that place (`thread_create` with `place`/`target`), leave out `place` (it runs in this sandbox), or run with `sandbox: {}` and no `place`.";
+pub const PLACE_ELSEWHERE: &str = "A non-sandbox job runs only on its thread's own machine; this thread is at another place. Start a thread at that place (`thread_create` with `place`/`target`) instead.";
+pub const PLACE_OTHER_MACHINE: &str = "A non-sandbox job runs only on its thread's own machine; this thread is on another machine than that place. Start a thread at that place (`thread_create` with `place`/`target`) instead.";
+pub const PLACE_WITH_SANDBOX: &str = "`place` can't be set on a sandbox job: a sandbox job runs on a sandbox provider, not at a place";
+
+/// A job's `place`, checked for [`check_as`]: never with `sandbox`; a place
+/// there is (one walled off from a thread is not there for it, as
+/// `setting` refuses it first); and, for a thread that runs somewhere, the
+/// place it runs at: never one in a cloud sandbox, at another place, or on
+/// another machine than the place's. A thread that has run nowhere yet is
+/// taken, and the hub checks again where it runs when it sends the job
+/// (`hub::jobs`). The place's name is never said.
+fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTarget>, place_id: &PlaceId) -> R<()> {
+    if a.sandbox.is_some() {
+        return invalid(PLACE_WITH_SANDBOX);
+    }
+    let Some(place) = ctx.get::<Place>(place_id.as_str())? else {
+        return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Place, place_id.as_str()) });
+    };
+    if thread.sandbox_provider.is_some() || target.is_some_and(|t| t.kind() == TargetKind::Sandbox) {
+        return conflict(PLACE_IN_SANDBOX);
+    }
+    if thread.place.as_ref().is_some_and(|p| p != place_id) || thread.pinned_place.as_ref().is_some_and(|p| p != place_id) {
+        return conflict(PLACE_ELSEWHERE);
+    }
+    if let Some(place_node) = &place.node {
+        let targeted_elsewhere = matches!(target, Some(ExecTarget::Node { node }) if node != place_node);
+        if thread.node.as_ref().is_some_and(|n| n != place_node) || targeted_elsewhere {
+            return conflict(PLACE_OTHER_MACHINE);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `caller`'s job in a sandbox runs without asking the member. It
+/// runs on no machine of his, but it runs commands and sends a folder over
+/// the network with the provider's key, so it runs unasked only when it
+/// does no more than the caller could do itself: neither the caller nor
+/// the thread it runs for is a contact's conversation, and neither only
+/// reads; the job makes a sandbox of its own and lets it be destroyed once
+/// it ends, or keeps it bounded (`ttl_s` of eight hours at most, on
+/// providers each known to end it then, [`kept_bounded`]: one kept with
+/// none runs on, and bills, until someone destroys it); or it runs in a
+/// sandbox a job kept that the caller owns ([`owns_kept_sandbox`]), never
+/// one of another thread's or project's; the folder it sends, and the one
+/// it brings files back to, are ones it may send
+/// ([`folder_sent_for_target`]); and the caller's approvals (its role's,
+/// else System > Approvals) ask nothing first ([`asks_nothing_first`]).
+/// The job is the caller's own, or, for a project's Hive, which decides
+/// such jobs for the threads under it, one of a thread under it (one it
+/// answers for, `check`). Anything else is asked, naming what the job
+/// would do.
+pub(crate) fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox: &JobSandbox) -> R<bool> {
+    if caller.contact_conversation() {
+        return Ok(false);
+    }
+    let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else {
+        return Ok(false);
+    };
+    if sandbox.keep && !kept_bounded(ctx, sandbox, &super::reach::reaching(ctx, &target)?)? {
+        return Ok(false);
+    }
+    if let Some(id) = &sandbox.sandbox {
+        if !owns_kept_sandbox(ctx, caller, sandbox, id)? {
+            return Ok(false);
+        }
+        // Never unasked in a kept sandbox it would outlive (`check` refuses
+        // it outright), on the provider it runs on.
+        let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+        let on = match &sandbox.provider {
+            Some(named) => Some(named.clone()),
+            None => match resolve_kept_provider(ctx, Some(caller), &providers, id)? {
+                KeptProvider::Found(provider) => Some(provider.id),
+                _ => None,
+            },
+        };
+        if outlives_kept(ctx, &providers, Some(caller), on.as_ref(), sandbox, id)?.is_some() {
+            return Ok(false);
+        }
+    }
+    if target.contact_conversation() {
+        return Ok(false);
+    }
+    let own = a.thread == caller.id;
+    if !own && !is_hive(ctx, caller)? {
+        return Ok(false);
+    }
+    if super::ask::reads_only(ctx, &caller.id)? || (!own && super::ask::reads_only(ctx, &target.id)?) {
+        return Ok(false);
+    }
+    if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
+        if !folder_sent_for_target(ctx, caller, &target, folder)? {
+            return Ok(false);
+        }
+    }
+    // Files brought back are written on the thread's machine: unasked only
+    // where the thread may write ([`pull_lands_unasked`]).
+    if sandbox.pull.is_some() && !pull_lands_unasked(ctx, &target, sandbox)? {
+        return Ok(false);
+    }
+    asks_nothing_first(ctx, caller)
+}
+
+/// Whether the files a job of `target`'s brings back land, unasked, where
+/// `target` may write, as a save of a file is held (`hub::file_write`):
+/// its own folder in Pill's state, or the folder it works in when that is
+/// one it was given ([`trusted_folder`]); a folder inside either. Never
+/// one it names itself or may only read (its task's paths, its items',
+/// its project's shared folders): those are asked. A thread given no folder
+/// that runs its turn in a cloud sandbox of its own may write the workspace
+/// the hub recorded for that sandbox too ([`turn_workspace`]); a folder it
+/// was given is never widened by it. The folder is `pull.to`, else the
+/// folder sent, else the one it works in.
+pub(crate) fn pull_lands_unasked(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox) -> R<bool> {
+    let workspace = turn_workspace(ctx, target)?;
+    pull_lands_unasked_in(ctx, target, sandbox, workspace)
+}
+
+/// [`pull_lands_unasked`], with the sandbox workspace `target` may write
+/// given: the one its turn runs in now, or one an ask to Hive kept from
+/// such a turn ([`Ask::for_hive_sandbox`], `setting::hive_may_start`).
+pub(crate) fn pull_lands_unasked_in(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox, workspace: Option<String>) -> R<bool> {
+    let trusted = trusted_folder(ctx, target, 0)?;
+    Ok(match sandbox.pull_to() {
+        Some(to) => {
+            pill_proto::own_thread_workspace_path(to, target.id.as_str())
+                || trusted.is_some_and(|folder| pill_proto::path_within(to, &[folder]))
+                || workspace.is_some_and(|w| pill_proto::path_within(to, &[w]))
+        }
+        // The folder it works in: its own in Pill's state where it names
+        // none, else one it was given.
+        None => target.folder.as_deref().is_none_or(|f| f.trim().is_empty()) || trusted.is_some(),
+    })
+}
+
+/// The workspace of the cloud sandbox `row`'s turn runs in now, when the
+/// thread may write it as its own folder ([`turn_sandbox`]).
+pub(crate) fn turn_workspace(ctx: &Ctx, row: &Thread) -> R<Option<String>> {
+    Ok(turn_sandbox(ctx, row)?.map(|s| s.workspace))
+}
+
+/// Whether `row` may take a cloud sandbox's workspace as its own folder at
+/// all: given no folder (one it was given is never widened), at no node or
+/// place, and not a contact's conversation.
+fn takes_sandbox_workspace(row: &Thread) -> bool {
+    row.folder.as_deref().is_none_or(|f| f.trim().is_empty()) && row.node.is_none() && row.place.is_none() && !row.contact_conversation()
+}
+
+/// The cloud sandbox `row`'s turn runs in now, and its workspace, when the
+/// thread may write that workspace as its own folder
+/// ([`takes_sandbox_workspace`]), walked up its helper chain at most
+/// [`HELPER_WALK_LIMIT`] deep (past that, none):
+///
+/// - a thread whose turn runs in a sandbox of a provider it may run in has
+///   the workspace the hub recorded for that turn
+///   (`Thread::turn_sandbox_workspace`, gone when the turn ends); a turn
+///   recorded with none, or with one that is not a folder a task may name,
+///   has none, and a parent's never stands in for it;
+/// - a helper its harness started in its parent's turn (`ParentAs::Helper`,
+///   `helper_of_turn`) has a workspace only while that very turn of its
+///   parent still runs, whether the hub recorded one for the helper's own
+///   turn or not: trust ends when the parent's turn ends. Its parent is then
+///   held to the same rules, and every recorded workspace on the way must
+///   be the same sandbox's;
+/// - a thread that helps no running turn (a root thread, or one started to
+///   help with `thread_create`, `helper_of_turn` unset) has its own turn's,
+///   whether its parent still runs or not.
+///
+/// Held again to a folder a task may name that is never a home, system
+/// folder, volume, folder of secrets or one nothing is written to
+/// ([`pill_proto::sandbox_workspace_ok`]).
+pub(crate) fn turn_sandbox(ctx: &Ctx, row: &Thread) -> R<Option<HiveSandbox>> {
+    let mut at = row.clone();
+    let mut expected: Option<HiveSandbox> = None;
+    for _ in 0..HELPER_WALK_LIMIT {
+        if !takes_sandbox_workspace(&at) {
+            return Ok(None);
+        }
+        if at.turn_in_sandbox {
+            let found = match (&at.turn_sandbox_provider, at.turn_sandbox_workspace.as_deref()) {
+                (Some(provider), Some(workspace)) => pill_proto::sandbox_workspace_ok(workspace).map(|workspace| HiveSandbox { provider: provider.clone(), workspace }),
+                _ => None,
+            };
+            // Fail closed: a turn the hub recorded with no workspace, or a
+            // bad one, is never given its parent's instead.
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            if expected.as_ref().is_some_and(|exp| *exp != found) {
+                return Ok(None);
+            }
+            expected = Some(found);
+        }
+        // A helper its harness started in its parent's turn has a workspace
+        // only while that very turn runs.
+        let Some(of_turn) = &at.helper_of_turn else {
+            return Ok(if at.turn_in_sandbox { expected } else { None });
+        };
+        let Some(parent) = at.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper) else {
+            return Ok(None);
+        };
+        let Some(up) = ctx.get::<Thread>(parent.thread.as_str())? else {
+            return Ok(None);
+        };
+        if up.state != ThreadState::Running || up.turn.as_ref() != Some(of_turn) {
+            return Ok(None);
+        }
+        at = up;
+    }
+    Ok(None)
+}
+
+/// Whether `row` may still run in a sandbox of `provider`: it may itself
+/// ([`crate::hub::cloud_sandbox_providers`]), or, for a helper its harness
+/// started, a parent it helps may, looked up at most [`HELPER_WALK_LIMIT`]
+/// deep.
+pub(crate) fn may_run_in(ctx: &Ctx, row: &Thread, provider: &SandboxProviderId) -> R<bool> {
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        if crate::hub::cloud_sandbox_providers(ctx, &at)?.contains(provider) {
+            return Ok(true);
+        }
+        let Some(parent) = at.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper) else {
+            return Ok(false);
+        };
+        let Some(up) = ctx.get::<Thread>(parent.thread.as_str())? else {
+            return Ok(false);
+        };
+        at = up;
+    }
+    Ok(false)
+}
+
+/// The folder `row` works in, when it may write it: one the member or the
+/// hub gave it (a thread they started), or its project's Hive did (a
+/// thread Hive started); else one inside a folder the thread that started
+/// it may write, looked up its starters at most [`HELPER_WALK_LIMIT`] deep
+/// (past that, none: fail closed). Never one a thread widened. The record's
+/// side of `hub::file_write::trusted_folder`, by the same rules.
+fn trusted_folder(ctx: &Ctx, row: &Thread, depth: usize) -> R<Option<String>> {
+    let Some(folder) = row.folder.as_deref().filter(|f| !f.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let Some(folder) = pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(row.id.as_str())).ok().and_then(|mut v| v.pop()) else {
+        return Ok(None);
+    };
+    if depth >= HELPER_WALK_LIMIT {
+        return Ok(None);
+    }
+    let trusted = match &row.origin {
+        ThreadOrigin::Member { .. } | ThreadOrigin::Hub { .. } => true,
+        ThreadOrigin::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
+            None => false,
+            Some(starter) if starter.project.is_some() && starter.project == row.project && is_hive(ctx, &starter)? => true,
+            Some(starter) => trusted_folder(ctx, &starter, depth + 1)?.is_some_and(|theirs| pill_proto::path_within(&folder, &[theirs])),
+        },
+        _ => false,
+    };
+    Ok(trusted.then_some(folder))
+}
+
+/// Whether a sandbox a job keeps is bounded: it is set a time to live
+/// (`ttl_s`, eight hours at most, [`JobSandbox::check`]) and every provider
+/// the job may run on is known to end its sandboxes when it runs out
+/// ([`SandboxProvider::sets_ttl`]), so a failover never keeps one unbounded.
+/// `reaching`: its thread's work, so a provider whose reach leaves it out,
+/// which the job never runs on, never makes it asked.
+fn kept_bounded(ctx: &Ctx, sandbox: &JobSandbox, reaching: &Reaching) -> R<bool> {
+    let Some(ttl) = sandbox.ttl_s else {
+        return Ok(false);
+    };
+    if ttl > pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S {
+        return Ok(false);
+    }
+    let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    Ok(match pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(reaching)) {
+        Ok(found) => found.iter().all(|p| p.sets_ttl()),
+        Err(_) => false,
+    })
+}
+
+/// The jobs that made and kept the sandbox `id`, not destroyed and not past
+/// the time to live they kept it for ([`Job::keeps_sandbox_at`]), on the
+/// provider a job naming it runs on (`sandbox_jobs::job_provider`).
+fn kept_sandbox_jobs(ctx: &Ctx, sandbox: &JobSandbox, id: &str) -> R<Vec<Job>> {
+    let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    let Ok(provider) = pill_proto::sandbox_jobs::job_provider(&providers, sandbox) else {
+        return Ok(Vec::new());
+    };
+    let jobs = ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])?;
+    Ok(jobs.into_iter().filter(|job| job.keeps_sandbox_at(&provider.id, id, ctx.now)).collect())
+}
+
+/// The jobs whose kept sandbox is `?`, as a condition `ctx::list` reads.
+pub(crate) const KEPT_SANDBOX: &str = "json_extract(body, '$.sandbox_id') = ?";
+
+/// Whether `caller` owns the sandbox `id` a job kept, to run in it again
+/// unasked: a job of its own made and kept it, or, as its project's Hive,
+/// a job of a thread in its project that it sees did ([`keeper_visible`]);
+/// it is not destroyed, and on the provider the job names, else the one
+/// provider it resolves to among those the caller owns it on
+/// ([`resolve_kept_provider`]). Never another project's, nor one across a
+/// sealed wall, nor one a job did not make (a thread's own cloud sandbox,
+/// or any other the provider holds).
+pub(crate) fn owns_kept_sandbox(ctx: &Ctx, caller: &Thread, sandbox: &JobSandbox, id: &str) -> R<bool> {
+    // Named with no provider: owned only where it resolves to one alone
+    // among those the caller owns; none, or several, is asked.
+    if sandbox.provider.is_none() {
+        let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+        return Ok(matches!(resolve_kept_provider(ctx, Some(caller), &providers, id)?, KeptProvider::Found(_)));
+    }
+    let hive = is_hive(ctx, caller)?;
+    for job in kept_sandbox_jobs(ctx, sandbox, id)? {
+        if keeper_visible(ctx, Some(caller), hive, &job)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Which provider the sandbox `id` a job kept is on, for a job that names
+/// it with no provider (`sandbox: <id>`, `provider` left out).
+#[derive(Debug, Clone)]
+pub(crate) enum KeptProvider {
+    /// Kept, not destroyed, on this provider alone among those the caller
+    /// owns it on.
+    Found(Box<SandboxProvider>),
+    /// Kept on this many providers the caller owns it on: it must name one.
+    Ambiguous(usize),
+    /// Kept on none the caller owns (or none at all).
+    None,
+}
+
+/// The provider the sandbox `id` a job kept is on, among the workspace's
+/// providers (any of them, heavy jobs or not), as `caller` may see it: a
+/// job of its own kept it, or, as its project's Hive, a job of a thread in
+/// its project that it sees (never a contact's conversation, never one
+/// across a sealed wall: [`keeper_visible`]) did; a contact's conversation
+/// owns none. With no caller (the member, or the hub), any
+/// job's in the workspace. Not destroyed, whether the job that kept it
+/// ended done or failed. Providers are counted once each.
+pub(crate) fn resolve_kept_provider(ctx: &Ctx, caller: Option<&Thread>, providers: &[SandboxProvider], id: &str) -> R<KeptProvider> {
+    if caller.is_some_and(Thread::contact_conversation) {
+        return Ok(KeptProvider::None);
+    }
+    let hive = match caller {
+        Some(me) => is_hive(ctx, me)?,
+        None => false,
+    };
+    let mut found: Vec<&SandboxProvider> = Vec::new();
+    for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
+        let Some(provider) = job.placement.as_ref().and_then(|on| providers.iter().find(|p| p.id == on.provider)) else {
+            continue;
+        };
+        if !job.keeps_sandbox_at(&provider.id, id, ctx.now) || found.iter().any(|p| p.id == provider.id) {
+            continue;
+        }
+        if keeper_visible(ctx, caller, hive, &job)? {
+            found.push(provider);
+        }
+    }
+    Ok(match found.as_slice() {
+        [] => KeptProvider::None,
+        [one] => KeptProvider::Found(Box::new((*one).clone())),
+        many => KeptProvider::Ambiguous(many.len()),
+    })
+}
+
+/// Whether `caller` may see the job `job` that keeps a sandbox: its own,
+/// or, as its project's Hive (`hive`), a thread's in its project that it
+/// sees ([`hive_sees_keeper`]); with no caller (the member, or the hub),
+/// any job's. The one rule every read of a kept sandbox goes by: whose it
+/// is ([`owns_kept_sandbox`]), where it is ([`resolve_kept_provider`]), how
+/// long it has left ([`kept_time_left`]) and whether it is gone
+/// ([`kept_destroyed`]).
+fn keeper_visible(ctx: &Ctx, caller: Option<&Thread>, hive: bool, job: &Job) -> R<bool> {
+    match caller {
+        None => Ok(true),
+        Some(me) if job.thread == me.id => Ok(true),
+        Some(me) if hive => hive_sees_keeper(ctx, me, &job.thread),
+        Some(_) => Ok(false),
+    }
+}
+
+/// Whether the project's Hive `me` sees the thread `keeper` whose job kept
+/// a sandbox: a thread of its own project, no contact's conversation, that
+/// its sight takes in ([`Viewer::sees_other`]: across no sealed wall either
+/// way, and not one the assistant holds from it). A thread of its project
+/// under a sealed parent is across the wall; so is every other thread for a
+/// Hive that straddles one. A thread that is gone is not seen.
+///
+/// [`Viewer::sees_other`]: super::sight::Viewer::sees_other
+fn hive_sees_keeper(ctx: &Ctx, me: &Thread, keeper: &ThreadId) -> R<bool> {
+    let Some(keeper) = ctx.get::<Thread>(keeper.as_str())? else {
+        return Ok(false);
+    };
+    if keeper.project.is_none() || keeper.project != me.project || keeper.contact_conversation() {
+        return Ok(false);
+    }
+    super::sight::Viewer::thread(ctx, me)?.sees_other(ctx, &keeper)
+}
+
+/// The thread a command is weighed as: the thread sending it, or the one
+/// the member's direct word acts for (`Ctx::directed`). None for the
+/// member's own word, the hub's, or anyone else's.
+pub(crate) fn acting_thread(ctx: &Ctx) -> R<Option<Thread>> {
+    let id = match (&ctx.actor, &ctx.directed) {
+        (Actor::Thread { thread }, _) | (Actor::Member { .. }, Some((thread, _))) => thread,
+        _ => return Ok(None),
+    };
+    ctx.get::<Thread>(id.as_str())
+}
+
+/// [`resolve_kept_provider`] as the caller of the command being weighed:
+///
+/// - a job started on the member's yes to `approved`: the thread that
+///   asked (the ask's thread, else the thread that raised it, as
+///   `setting::hive_may_start` reads it), so it runs where its ask said;
+///   one not there, an ask that names no thread, or one no longer there
+///   resolves none;
+/// - a thread's word, or the member's direct word a thread's turn acts on
+///   (`Ctx::directed`): that thread ([`acting_thread`]);
+/// - the member's own word (`Actor::Member`, not directed): any job's in
+///   the workspace;
+/// - anyone else, the hub included, or a thread not there: none (fail
+///   closed).
+fn kept_provider_as(ctx: &Ctx, providers: &[SandboxProvider], id: &str, approved: Option<&AskId>) -> R<KeptProvider> {
+    match kept_caller(ctx, approved)? {
+        KeptCaller::Any => resolve_kept_provider(ctx, None, providers, id),
+        KeptCaller::Thread(me) => resolve_kept_provider(ctx, Some(me.as_ref()), providers, id),
+        KeptCaller::Nobody => Ok(KeptProvider::None),
+    }
+}
+
+/// Whose view of the sandboxes jobs kept a command is weighed in
+/// ([`kept_provider_as`]'s rules): any job's, one thread's, or none.
+enum KeptCaller {
+    /// The member's own word: any job's in the workspace.
+    Any,
+    /// A thread's: its own jobs', or, as its project's Hive, those of the
+    /// threads in its project it sees ([`keeper_visible`]).
+    Thread(Box<Thread>),
+    /// Anyone else, the hub included, or a thread not there: none (fail
+    /// closed).
+    Nobody,
+}
+
+/// The caller a command is weighed as, for a sandbox a job kept, as
+/// [`kept_provider_as`] says.
+fn kept_caller(ctx: &Ctx, approved: Option<&AskId>) -> R<KeptCaller> {
+    // Started on a yes: it runs where its ask said, and nowhere else. An
+    // ask that names no thread asking (nor is there any more) never falls
+    // through to whoever's word started it (Hive's, on the member's yes).
+    if let Some(ask) = approved {
+        let asker = ctx.get::<Ask>(ask.as_str())?.and_then(|ask| {
+            ask.thread.or(match ask.raised.by {
+                Actor::Thread { thread } => Some(thread),
+                _ => None,
+            })
+        });
+        let Some(asker) = asker else {
+            return Ok(KeptCaller::Nobody);
+        };
+        return Ok(match ctx.get::<Thread>(asker.as_str())? {
+            Some(row) => KeptCaller::Thread(Box::new(row)),
+            None => KeptCaller::Nobody,
+        });
+    }
+    Ok(match (&ctx.actor, &ctx.directed) {
+        (Actor::Thread { .. }, _) | (Actor::Member { .. }, Some(_)) => match acting_thread(ctx)? {
+            Some(me) => KeptCaller::Thread(Box::new(me)),
+            None => KeptCaller::Nobody,
+        },
+        (Actor::Member { .. }, None) => KeptCaller::Any,
+        _ => KeptCaller::Nobody,
+    })
+}
+
+/// Whether `thread` is its project's Hive.
+pub(crate) fn is_hive(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let Some(project) = &thread.project else {
+        return Ok(false);
+    };
+    match ctx.get::<Project>(project.as_str())? {
+        Some(project) => crate::may::hive(ctx, &project, thread),
+        None => Ok(false),
+    }
+}
+
+/// Whether `thread`'s approvals (its role's, else System > Approvals) ask
+/// nothing first.
+pub(crate) fn asks_nothing_first(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let role = crate::may::role_of(ctx, thread)?;
+    let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.asks_first).unwrap_or_default();
+    Ok(role.and_then(|r| r.asks_first).unwrap_or(workspace) == AsksFirst::Nothing)
+}
+
+/// Whether `caller` sends `folder` to a sandbox without asking. Its own
+/// folder in Pill's state it always does. A thread of the owner's sends
+/// any folder a task may name, as it reads any file on any node
+/// (`files.read_from_node`, unrestricted); [`check`] refuses the rest (a
+/// whole machine, home or system folder, a folder of keys or logins,
+/// another thread's folder in Pill's state). A whole volume, or a folder
+/// that holds a login named in several parts (`~/.codex`, `~/.config`),
+/// is still asked ([`pill_proto::folder_sent_only_when_asked`]). That, and
+/// anything a contact's conversation sends, goes unasked only when it is
+/// one of its own folders ([`own_paths`]).
+pub(crate) fn folder_sent_unasked(ctx: &Ctx, caller: &Thread, folder: &str) -> R<bool> {
+    if pill_proto::own_thread_workspace_path(folder, caller.id.as_str()) {
+        return Ok(true);
+    }
+    let any_task_names = pill_proto::thread_workspace_of(folder).is_none() && pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(caller.id.as_str())).is_ok();
+    if !caller.contact_conversation() && any_task_names && !pill_proto::folder_sent_only_when_asked(folder) {
+        return Ok(true);
+    }
+    Ok(pill_proto::path_within(folder, &own_paths(ctx, caller)?))
+}
+
+/// Whether `caller` sends `folder` to a sandbox without asking for a job of
+/// `target`: one `caller` sends unasked ([`folder_sent_unasked`]), or, for
+/// a job of another thread, one inside that thread's own folder in Pill's
+/// state or its own paths ([`own_paths`]), as `check` lets it; never
+/// another's.
+pub(crate) fn folder_sent_for_target(ctx: &Ctx, caller: &Thread, target: &Thread, folder: &str) -> R<bool> {
+    if folder_sent_unasked(ctx, caller, folder)? {
+        return Ok(true);
+    }
+    if target.id == caller.id {
+        return Ok(false);
+    }
+    Ok(pill_proto::own_thread_workspace_path(folder, target.id.as_str()) || pill_proto::path_within(folder, &own_paths(ctx, target)?))
+}
+
+/// A thread's own folders, which it sends without asking whatever they
+/// are (a whole volume or a folder of logins the member gave it), and the
+/// only ones a contact's conversation sends unasked: the one it works in, its
+/// task's paths (which hold every item's it has claimed: a claim gives the
+/// thread the item's paths to keep, `item::task_reaches`, so they outlive
+/// the item), those of the open items it holds a claim on, and what its
+/// project sends with its work. Any a task may not name is left out.
+fn own_paths(ctx: &Ctx, thread: &Thread) -> R<Vec<String>> {
+    // The folder it works in may be its own in Pill's state
+    // (`~/.pill/node/threads/<thread>`); its task's paths may hold a folder
+    // there its line gave it, never another's (`item::held_paths`).
+    let mut paths: Vec<String> = pill_proto::task_paths_kept_for(thread.folder.as_slice(), Some(thread.id.as_str()));
+    paths.extend(super::item::held_paths(ctx, thread)?);
+    // Only the items it claims, by the index on their holder.
+    for item in ctx.list::<Item>("claim_thread = ?", &[Sql::Text(thread.id.to_string())])? {
+        if item.state.owed() && item.claim.as_ref().is_some_and(|claim| claim.thread == thread.id) {
+            paths.extend(pill_proto::task_paths_kept(&item.paths));
+        }
+    }
+    if let Some(project) = &thread.project {
+        if let Some(project) = ctx.get::<Project>(project.as_str())? {
+            paths.extend(pill_proto::sent_folder_paths(&project.settings.sent.folders));
+        }
+    }
+    Ok(paths)
+}
+
+/// What the member is told of the secrets a job is given, if any: each
+/// variable with the kept secret it is set from, by name alone.
+pub(crate) fn secrets_words(secrets: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    if secrets.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = secrets.iter().map(|(env, name)| if env == name { format!("`{env}`") } else { format!("`{env}` from `{name}`") }).collect();
+    Some(format!("Given kept secrets as {}", each.join(", ")))
+}
+
+/// What the member is asked of a sandbox job, line by line: where it runs
+/// (each provider it may fail over to, in order), what it sends, what
+/// becomes of the sandbox, and how long it may run. `reaching`: its
+/// thread's work, so only a provider whose reach covers it is named (as
+/// the hub runs it, `sandbox_jobs::job_providers_for`); none names any.
+pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&Reaching>) -> R<Vec<String>> {
+    let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    // A sandbox a job kept, named with no provider: the one it was kept on,
+    // as the caller may see it alone (its own, or its project's for its
+    // Hive; anyone's for the member), never another's provider named to it.
+    // The hub's word names none: as asked, as before ([`kept_provider_as`]).
+    let kept = match (&sandbox.sandbox, &sandbox.provider) {
+        (Some(id), None) => kept_provider_as(ctx, &providers, id, None)?,
+        _ => KeptProvider::None,
+    };
+    // Empty where none may be named: one out of reach, or none it runs on.
+    let names: Vec<String> = match kept {
+        KeptProvider::Found(provider) if pill_proto::targets::provider_covers(reaching, &provider) => vec![provider.name],
+        KeptProvider::Found(_) => Vec::new(),
+        _ => pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, reaching).map(|found| found.into_iter().map(|p| p.name.clone()).collect()).unwrap_or_default(),
+    };
+    let mut lines = vec![match (&sandbox.sandbox, names.as_slice()) {
+        (Some(id), []) => format!("Runs in the sandbox {id}, already running"),
+        (Some(id), [on, ..]) => format!("Runs in the {on} sandbox {id}, already running"),
+        (None, []) => "Runs in a new sandbox".into(),
+        (None, [on]) => format!("Runs in a new {on} sandbox"),
+        (None, [on, rest @ ..]) => format!("Runs in a new {on} sandbox (or {} if unavailable)", rest.join(", ")),
+    }];
+    if let Some(from) = &sandbox.from {
+        lines.push(format!("Starts from the warm base {from}"));
+    }
+    lines.push(match (sandbox.upload, sandbox.folder.as_deref()) {
+        (false, _) => "Sends no folder".into(),
+        (true, Some(folder)) => format!("Sends {folder}"),
+        (true, None) => "Sends the thread's folder".into(),
+    });
+    if let Some(pull) = &sandbox.pull {
+        let to = sandbox.pull_to().unwrap_or("the thread's folder");
+        lines.push(format!("Brings back to {to}: {}", pulled_words(&pull.paths)));
+    }
+    if sandbox.sandbox.is_none() {
+        lines.push(match (sandbox.keep, sandbox.ttl_s) {
+            (true, Some(ttl)) => format!("Keeps the sandbox afterwards, for up to {} from when it is made", spoken_ttl(ttl)),
+            (true, None) => "Keeps the sandbox afterwards: it runs until it is destroyed, unless its provider ends it".into(),
+            (false, _) => "Destroys the sandbox afterwards".into(),
+        });
+    }
+    let minutes = sandbox.timeout().div_ceil(60);
+    lines.push(format!("Stops after {minutes} minute{}", if minutes == 1 { "" } else { "s" }));
+    Ok(lines)
+}
+
+/// The paths a pull names, as the member reads them: each quoted, on one
+/// line, and no more than [`PULLED_WORDS_MOST`] characters of them, with
+/// how many more there are.
+fn pulled_words(paths: &[String]) -> String {
+    let mut said = String::new();
+    let mut shown = 0;
+    for path in paths {
+        let quoted = format!("\"{}\"", path.chars().filter(|c| !c.is_control()).take(PULLED_WORDS_MOST).collect::<String>().replace('\\', "\\\\").replace('"', "\\\""));
+        if shown > 0 && said.chars().count() + quoted.chars().count() + 2 > PULLED_WORDS_MOST {
+            break;
+        }
+        if shown > 0 {
+            said.push_str(", ");
+        }
+        said.push_str(&quoted);
+        shown += 1;
+    }
+    match paths.len() - shown {
+        0 => said,
+        more => format!("{said} and {more} more"),
+    }
+}
+
+/// The most characters of pulled paths the member is shown.
+const PULLED_WORDS_MOST: usize = 200;
+
+/// A time to live as the member reads it: whole hours, else minutes.
+fn spoken_ttl(seconds: u32) -> String {
+    let plural = |n: u32, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if seconds.is_multiple_of(3_600) { plural(seconds / 3_600, "hour") } else { plural(seconds.div_ceil(60), "minute") }
+}
+
+/// A job started as the caller: a routine's run's when the caller's doing
+/// is (`routine::routine_mark`), or, sent again as the member on his yes
+/// (`setting-approved:<ask>:<part>`), when the ask it answers was raised
+/// on such a run's doing (`setting::member_approved_job_routine`).
+pub(crate) fn start(ctx: &mut Ctx, a: &JobStart) -> R<Output> {
+    let approved = match (&ctx.actor, &ctx.acting_for, &ctx.cause) {
+        (Actor::Member { .. }, None, Cause::Command { id }) => {
+            let id = id.clone();
+            super::setting::member_approved_job_routine(ctx, &id, a)?
+        }
+        _ => None,
+    };
+    let from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?.or(approved.as_ref().and_then(|(_, routine)| routine.clone()));
+    start_with(ctx, a, None, approved.map(|(ask, _)| ask), from_routine)
+}
+
+/// [`start`], under `minted` when the record minted the job's id and
+/// checked it free already: a job Hive said yes to, started as that Hive
+/// thread (`setting::hive_approved_job`), whose own `Ctx::new_id` would
+/// refuse an id it names. Else under the caller's id or a fresh one.
+/// `approved` is the ask whose yes starts it, and `from_routine` the
+/// routine whose run it is (invariant 9), settled by the caller: kept on
+/// the job and said on its `job.asked`, never read again from the turn the
+/// thread it is started as is on now.
+pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, approved: Option<AskId>, from_routine: Option<RoutineId>) -> R<Output> {
+    let (thread, remote) = check_as(ctx, a, approved.as_ref())?;
+    let command = a.command.trim();
+    // A sandbox a job kept, named with no provider, is pinned to the one it
+    // resolves to, as [`check_as`] weighed it (its reach covering the
+    // thread's work), so the hub runs it there, weighing that reach again
+    // (`sandbox_jobs::job_providers_for`), and its `job.asked` says so.
+    let mut sandbox = a.sandbox.clone();
+    if let Some(sbx) = sandbox.as_mut().filter(|s| s.provider.is_none()) {
+        if let Some(id) = sbx.sandbox.clone() {
+            let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+            if let KeptProvider::Found(provider) = kept_provider_as(ctx, &providers, &id, approved.as_ref())? {
+                sbx.provider = Some(provider.id);
+            }
+        }
+    }
+    // Who its end wakes, once: by default a thread's own job (its caller)
+    // and one started on a yes (the thread that asked), never a member's
+    // Play or terminal; `notify_on_end` says otherwise either way.
+    let asker = match &approved {
+        Some(ask) => ctx.get::<Ask>(ask.as_str())?.and_then(|ask| ask.thread),
+        None => None,
+    };
+    // A thread's setting applied as the member on his direct word
+    // (`setting::by_thread`): the thread is its caller, as its own job's.
+    let directing = match &ctx.actor {
+        Actor::Member { .. } => ctx.directed.clone(),
+        _ => None,
+    };
+    let caller = match &ctx.actor {
+        Actor::Thread { thread } => Some(thread.clone()),
+        _ => directing.as_ref().map(|(thread, _)| thread.clone()),
+    };
+    let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
+    let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
+    let place = a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone());
+    // The machine it runs on when that is not the thread's own, and the
+    // folder it runs in when named: read once, for a retry and the job.
+    let node = remote.as_ref().map(|n| n.id.clone());
+    let folder = a.folder.as_deref().map(str::trim).map(str::to_owned);
+    // A thread's blind retry of the job it just started (its call timed
+    // out while the record kept it): the job, still queued or running,
+    // comes back, and nothing is written or told again.
+    if a.id.is_none() && minted.is_none() && approved.is_none() && matches!(ctx.actor, Actor::Thread { .. }) {
+        let same = |job: &Job| {
+            matches!(job.state, JobState::Queued | JobState::Running)
+                // One its own thread stopped is ending: started again, it
+                // is a new run, never the dying one (its stop wakes nobody).
+                && !job.self_stopped
+                && job.by.as_ref() == Some(&ctx.actor)
+                && job.thread == thread.id
+                && job.command == command
+                && job.place == place
+                // As it is kept: a kept sandbox named with no provider is
+                // pinned to the one it resolves to above.
+                && job.sandbox == sandbox
+                && job.node == node
+                && job.folder == folder
+                && job.secrets == a.secrets
+                && job.notify_on_end == notify_on_end
+                && job.notify_thread == notify_thread
+                && job.from_routine == from_routine
+        };
+        if let Some(job) = recent_jobs(ctx, &thread.id)?.into_iter().find(same) {
+            return Ok(created(&job));
+        }
+    }
+    let id: JobId = match minted {
+        Some(id) => id,
+        None => ctx.new_id(RowKind::Job, &a.id)?,
+    };
+    // The member's word the starting turn acts on, told back with the
+    // job's end to the thread its end wakes alone (`notify_thread`: the
+    // thread that started it, or asked for it), never one only watching
+    // it; never a routine's run's, nor a job whose end wakes nobody.
+    // A job a yes started carries what that yes said alone
+    // ([`super::direct::of_approved_job`]): the member's word only when he
+    // said it himself, never the word of the turn starting it (the Hive's,
+    // on his message, or his assistant's yes finished as him).
+    let directed_by = match (&from_routine, &approved, &ctx.actor, &notify_thread) {
+        (Some(_), _, _, _) | (_, _, _, None) => None,
+        (None, Some(ask), _, Some(to)) => super::direct::of_approved_job(ctx, ask, a, to)?,
+        (None, None, Actor::Thread { thread: by }, _) => match ctx.get::<Thread>(by.as_str())? {
+            Some(row) => super::direct::effective_direct_auth(ctx, &row)?,
+            None => None,
+        },
+        (None, None, Actor::Member { member }, _) => match directing {
+            Some((_, auth)) => Some(auth),
+            None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }),
+        },
+        _ => None,
+    };
+    let mut job = Job {
+        id: id.clone(),
+        thread: thread.id.clone(),
+        command: command.to_owned(),
+        place,
+        sandbox,
+        node,
+        folder,
+        placement: None,
+        secrets: a.secrets.clone(),
+        state: JobState::Queued,
+        exit_code: None,
+        log: None,
+        produced: Vec::new(),
+        by: Some(ctx.actor.clone()),
+        at: ctx.now,
+        started: None,
+        ended: None,
+        from_routine: from_routine.clone(),
+        notify_on_end,
+        notify_thread,
+        output_bytes: 0,
+        output_tail: None,
+        notified_threads: Vec::new(),
+        self_stopped: false,
+        stopped_by: None,
+        stopped_by_routine: None,
+        sandbox_id: None,
+        sandbox_destroyed: false,
+        sandbox_destroying: None,
+        rev: Revision::ZERO,
+        created_rev: Revision::ZERO,
+        directed_by,
+    };
+    ctx.put(&mut job)?;
+    // What it runs, as a thread reading the job is told it (the hub's
+    // `scrub_job`): the command with the user part of every address in it
+    // cut, and never the secrets it is given, not even by name. The
+    // event's detail reaches the routines it sets off (`on: job.asked`),
+    // whose turns are told it word for word.
+    let mut detail = json!({ "thread": thread.id, "command": pill_proto::userinfo::redact(&job.command), "sandbox": job.sandbox });
+    // Who asked for it, only where the job's own thread sees them: the
+    // event's detail reaches the routines it sets off (`on: job.asked`),
+    // which may stand behind a wall from the asker (a Home thread over a
+    // sealed project's worker, which the start's own sight check refuses
+    // today: this holds should another way in ever let one through). The
+    // row (`by`, scrubbed as it is read) and the event's actor keep it.
+    if actor_visible_to_job(ctx, &job, &ctx.actor)? {
+        detail["by"] = json!(ctx.actor);
+    }
+    if let Some(node) = &job.node {
+        detail["node"] = json!(node);
+    }
+    if let Some(folder) = &job.folder {
+        detail["folder"] = json!(folder);
+    }
+    // Whose doing it is, settled as it starts: a routine's run's says so,
+    // so it never sets a routine off whoever started it (invariant 9); one
+    // started on a yes names the ask.
+    if let Some(routine) = &from_routine {
+        detail["routine"] = json!(routine);
+    }
+    if let Some(ask) = &approved {
+        detail["ask"] = json!(ask);
+    }
+    ctx.emit(EventKind::JobAsked, ctx::row_ref(&job), detail);
+    // The job this pushes out of the thread's newest the devices hold is
+    // written again, so a device catching up is told it is gone.
+    for mut older in ctx.list::<Job>(&pushed_out(), &[Sql::Text(thread.id.to_string())])? {
+        ctx.put(&mut older)?;
+    }
+    Ok(created(&job))
+}
+
+/// How long after a thread starts a job the very same job started again
+/// by it is taken for a retry of the first: twice the 30 s a call waits
+/// before it times out, and short, so a run started again on purpose
+/// after a quick fix is not taken for one.
+const THREAD_RETRY_DEDUP_WINDOW_MS: Millis = 60_000;
+
+/// A thread's jobs started within `THREAD_RETRY_DEDUP_WINDOW_MS`, newest
+/// first, read through `schema::JOB_THREAD_AT`'s index.
+fn recent_jobs(ctx: &Ctx, thread: &ThreadId) -> R<Vec<Job>> {
+    let mut jobs = ctx.list::<Job>(
+        "json_extract(body, '$.thread') = ? AND json_extract(body, '$.at') >= ? AND json_extract(body, '$.at') <= ?",
+        &[Sql::Text(thread.as_str().to_owned()), Sql::Integer(ctx.now - THREAD_RETRY_DEDUP_WINDOW_MS), Sql::Integer(ctx.now)],
+    )?;
+    jobs.sort_by(|x, y| (y.at, y.id.as_str()).cmp(&(x.at, x.id.as_str())));
+    Ok(jobs)
+}
+
+/// The job a thread's new one pushes out of the newest the devices hold,
+/// as a condition `ctx::list` reads: through `schema::JOB_THREAD_AT`'s
+/// index, written exactly as it is, read in its order from the newest.
+pub(crate) fn pushed_out() -> String {
+    format!(
+        "id = (SELECT id FROM r_job WHERE gone = 0 AND json_extract(body, '$.thread') = ? \
+         ORDER BY json_extract(body, '$.at') DESC, id DESC LIMIT 1 OFFSET {JOBS_HELD})"
+    )
+}
+
+/// Why a routine, a View or an outside caller may not stop a job.
+const STOP_REFUSED: &str = "only the member, the hub, the job's thread, or a thread over it may stop a job";
+
+pub(crate) fn stop(ctx: &mut Ctx, a: &OnJob) -> R<Output> {
+    // Only the member, the hub or a thread stops a job: a routine (its run
+    // may not, `routine::may_act`), a View or an outside caller never,
+    // refused before the job is read, so the answer is the same whether
+    // it is there or not.
+    if matches!(&ctx.actor, Actor::Routine { .. } | Actor::Outside { .. } | Actor::Page { .. }) {
+        return not_allowed(STOP_REFUSED);
+    }
+    let mut job: Job = ctx.need(a.job.as_str())?;
+    // A thread stops its own jobs, those of a thread under it, or as its
+    // project's Hive its project's. Any other, there or not, in a sealed
+    // compartment or not, is no job at all: the answer says nothing of it.
+    match &ctx.actor {
+        Actor::Member { .. } | Actor::Hub => {}
+        Actor::Thread { .. } => {
+            let thread: Option<Thread> = ctx.get(job.thread.as_str())?;
+            let answers = match &thread {
+                Some(thread) => super::registry::answers_for(ctx, thread)?,
+                None => false,
+            };
+            if !answers {
+                return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Job, a.job.as_str()) });
+            }
+        }
+        Actor::Routine { .. } | Actor::Outside { .. } | Actor::Page { .. } => {
+            return not_allowed(STOP_REFUSED);
+        }
+    }
+    if job.state.ended() {
+        return Ok(Output::Skipped { reason: "the job has ended".into() });
+    }
+    // The thread its end would wake, stopping it itself, knows its stop.
+    // Not started yet, the stop is its end: it is counted told at once.
+    // Running, the stop may reach its node after it ended on its own: it
+    // is marked as the stopper (`self_stopped`). An end that is that stop
+    // (`Stopped`) then never wakes it on its own nor counts it told, so a
+    // wake it set on the job itself still tells it; an end that came first
+    // is told as any end is (`job_ended_reached`). Anyone else's stop (the
+    // member's, Hive's, a thread over it) still wakes it.
+    let stopped_by_its_own = ctx.actor.thread().filter(|me| job.notify_thread.as_ref() == Some(*me)).cloned();
+    // Not started yet: it never will. Running: the hub stops it on its
+    // node, and the node's word ends it.
+    if job.state == JobState::Queued {
+        if let Some(me) = stopped_by_its_own {
+            if !job.notified_threads.contains(&me) {
+                job.notified_threads.push(me);
+            }
+        }
+        job.state = JobState::Stopped;
+        job.ended = Some(ctx.now);
+        job.stopped_by = Some(ctx.actor.clone());
+        job.stopped_by_routine = super::routine::routine_mark(ctx, &ctx.actor)?;
+        job.log = Some(stop_reason(ctx, "stopped before it started", &job)?);
+        ctx.put(&mut job)?;
+        let detail = ended_detail(ctx, &job)?;
+        ctx.emit(EventKind::JobEnded, ctx::row_ref(&job), detail);
+    } else {
+        // Running: who asked first is who stopped it, told with its end
+        // (`Stopped`); a later stop while the first is on its way leaves it.
+        // Whether that stop is a routine's run's doing is settled now, as
+        // the job's own `from_routine` is as it starts: its end comes later,
+        // written as the hub, when the stopper may be on another turn.
+        let mut changed = false;
+        if job.stopped_by.is_none() {
+            job.stopped_by = Some(ctx.actor.clone());
+            job.stopped_by_routine = super::routine::routine_mark(ctx, &ctx.actor)?;
+            changed = true;
+        }
+        if stopped_by_its_own.is_some() && !job.self_stopped {
+            job.self_stopped = true;
+            changed = true;
+        }
+        if changed {
+            ctx.put(&mut job)?;
+        }
+    }
+    Ok(Output::Done)
+}
+
+/// The most characters a job's `log` keeps.
+const JOB_LOG_MOST: usize = 500;
+
+/// The most characters of a stopping thread's handle a stop's reason names.
+const STOPPER_HANDLE_MOST: usize = 64;
+
+/// Why a job stopped, in words, naming who stopped it (`stopped_by`) after
+/// `base`: `"Stopped by thread thr_… (hive-x1)"`, so a thread its end wakes
+/// never mistakes another's stop for its sandbox or node failing. A stop
+/// with no recorded caller is `base` alone. At most [`JOB_LOG_MOST`]
+/// characters, as `log` keeps.
+///
+/// Whoever reads the job's `log` (its end's wake, `job_output`, its row)
+/// is held only to seeing the job's own thread, while a thread over it may
+/// stand across a sealed wall or be a conversation held from it: a thread
+/// or routine is named only when the job's thread sees it, else in neutral
+/// words ("a thread over it", "a routine"). A job whose thread is gone
+/// names neither (it fails closed). "Its own thread" is said only when the
+/// thread its end wakes is that thread too; else that thread is named.
+fn stop_reason(ctx: &Ctx, base: &str, job: &Job) -> R<String> {
+    let Some(by) = &job.stopped_by else {
+        return Ok(base.to_owned());
+    };
+    let seen = actor_visible_to_job(ctx, job, by)?;
+    let who = match by {
+        Actor::Member { .. } => "the member".to_owned(),
+        Actor::Page { .. } => "the member via a View".to_owned(),
+        Actor::Thread { thread } if *thread == job.thread && job.notify_thread.as_ref().is_none_or(|n| n == thread) => "its own thread".to_owned(),
+        Actor::Thread { thread } if seen => {
+            let handle: String = ctx
+                .get::<Thread>(thread.as_str())?
+                .map(|row| row.handle.trim().chars().filter(|c| !c.is_control()).take(STOPPER_HANDLE_MOST).collect::<String>())
+                .unwrap_or_default();
+            let handle = handle.trim();
+            if handle.is_empty() {
+                format!("thread {thread}")
+            } else {
+                format!("thread {thread} ({handle})")
+            }
+        }
+        Actor::Thread { .. } => "a thread over it".to_owned(),
+        Actor::Routine { routine } if seen => format!("routine {routine}"),
+        Actor::Routine { .. } => "a routine".to_owned(),
+        Actor::Hub => "the hub".to_owned(),
+        Actor::Outside { .. } => "an external caller".to_owned(),
+    };
+    Ok(format!("{base} by {who}").chars().take(JOB_LOG_MOST).collect())
+}
+
+/// Whether the job's own thread sees `by` (who asked for it, who stopped
+/// it), so it may be named to whatever is told of the job (its `log`, its
+/// end's wake, its `job.asked` and `job.ended` events and the routines
+/// those events set off): the job's
+/// thread itself; another thread or a routine only as that thread's
+/// `Viewer` sees it, failing closed when the job's thread or the routine
+/// is gone. The member, the hub, a View and an outside caller name no work.
+fn actor_visible_to_job(ctx: &Ctx, job: &Job, by: &Actor) -> R<bool> {
+    let viewer = || -> R<Option<super::sight::Viewer>> {
+        match ctx.get::<Thread>(job.thread.as_str())? {
+            Some(row) => Ok(Some(super::sight::Viewer::thread(ctx, &row)?)),
+            None => Ok(None),
+        }
+    };
+    match by {
+        Actor::Member { .. } | Actor::Hub | Actor::Outside { .. } | Actor::Page { .. } => Ok(true),
+        Actor::Thread { thread } if *thread == job.thread => Ok(true),
+        Actor::Thread { thread } => match viewer()? {
+            Some(viewer) => viewer.sees_thread_id(ctx, thread),
+            None => Ok(false),
+        },
+        Actor::Routine { routine } => match (viewer()?, ctx.get::<Routine>(routine.as_str())?) {
+            (Some(viewer), Some(row)) => viewer.sees_routine(ctx, &row),
+            _ => Ok(false),
+        },
+    }
+}
+
+/// Whether the hub's reason for a `Stopped` end says nothing more than that
+/// it stopped: none, blank, or `Stopped` itself.
+fn generic_stop(reason: Option<&str>) -> bool {
+    reason.is_none_or(|r| r.trim().is_empty() || r.trim().eq_ignore_ascii_case("stopped"))
+}
+
+/// What a job's `job.ended` event says: how it ended and how much it
+/// printed (`next` reads on from there), and why, whenever that is known.
+fn ended_detail(ctx: &Ctx, job: &Job) -> R<serde_json::Value> {
+    let mut detail = json!({
+        "thread": job.thread,
+        "state": job.state,
+        "exit_code": job.exit_code,
+        // Its end's words with no user part in an address, as a thread
+        // reading the job is told them (`scrub_job`'s `log`).
+        "reason": job.log.as_deref().map(pill_proto::userinfo::redact),
+        "output_bytes": job.output_bytes,
+        "notify_on_end": job.notify_on_end,
+    });
+    // Who stopped it, only where the job's own thread sees them: the
+    // event's detail reaches the routines it sets off (`on: job.ended`).
+    if let Some(by) = &job.stopped_by {
+        if actor_visible_to_job(ctx, job, by)? {
+            detail["stopped_by"] = json!(by);
+        }
+    }
+    Ok(detail)
+}
+
+pub(crate) fn state(ctx: &mut Ctx, a: &JobStateSet) -> R<Output> {
+    let mut job: Job = ctx.need(a.job.as_str())?;
+    if job.state.ended() {
+        // The sandbox it kept, destroyed after it ended (or as it ended,
+        // the hub having read it running): marked so, and nothing else of
+        // an ended job changes, whatever state the word says.
+        if a.sandbox_destroyed && job.sandbox_id.is_some() && !job.sandbox_destroyed {
+            job.sandbox_destroyed = true;
+            job.sandbox_destroying = None;
+            ctx.put(&mut job)?;
+            return Ok(Output::Done);
+        }
+        return Ok(Output::Skipped { reason: "the job has ended".into() });
+    }
+    // The sandbox it kept, once made; and whether it is destroyed.
+    let kept = |job: &mut Job| {
+        let mut changed = false;
+        if a.sandbox_id.is_some() && job.sandbox_id.is_none() && job.sandbox.as_ref().is_some_and(|s| s.keep) {
+            job.sandbox_id = a.sandbox_id.clone();
+            changed = true;
+        }
+        if a.sandbox_destroyed && job.sandbox_id.is_some() && !job.sandbox_destroyed {
+            job.sandbox_destroyed = true;
+            job.sandbox_destroying = None;
+            changed = true;
+        }
+        changed
+    };
+    match a.state {
+        JobState::Queued => return invalid("a job is not put back in the queue"),
+        JobState::Running => {
+            if job.state == JobState::Running {
+                // A sandbox job that moved to another provider says where,
+                // and one that made the sandbox it keeps says which.
+                let moved = a.placement.is_some() && a.placement != job.placement;
+                if moved {
+                    job.placement = a.placement.clone();
+                }
+                if kept(&mut job) || moved {
+                    ctx.put(&mut job)?;
+                    return Ok(Output::Done);
+                }
+                return Ok(Output::Skipped { reason: "it is already so".into() });
+            }
+            kept(&mut job);
+            job.state = JobState::Running;
+            job.started = Some(ctx.now);
+            if a.placement.is_some() {
+                job.placement = a.placement.clone();
+            }
+            ctx.put(&mut job)?;
+            ctx.emit(EventKind::JobStarted, ctx::row_ref(&job), json!({ "thread": job.thread, "placement": job.placement }));
+        }
+        ended => {
+            job.state = ended;
+            if a.placement.is_some() {
+                job.placement = a.placement.clone();
+            }
+            kept(&mut job);
+            job.exit_code = a.exit_code;
+            // Stopped, a reason that says only that is told with who
+            // stopped it; any other end was not that stop (it finished
+            // before the stop reached it), so no one stopped it.
+            if ended == JobState::Stopped && job.stopped_by.is_some() && generic_stop(a.reason.as_deref()) {
+                job.log = Some(stop_reason(ctx, "Stopped", &job)?);
+            } else {
+                job.log = a.reason.as_ref().map(|r| r.chars().take(JOB_LOG_MOST).collect());
+            }
+            if ended != JobState::Stopped {
+                job.stopped_by = None;
+                job.stopped_by_routine = None;
+            }
+            job.started.get_or_insert(ctx.now);
+            job.ended = Some(ctx.now);
+            job.output_bytes = a.output_bytes;
+            // Only a failure carries the last of what it printed, never
+            // more than its ceiling, whatever the hub sent.
+            job.output_tail = match ended {
+                JobState::Failed => a
+                    .output_tail
+                    .as_deref()
+                    .map(|tail| pill_proto::tail_on_char(tail, JOB_ENDED_TAIL_BYTES).to_owned())
+                    .filter(|tail| !tail.is_empty()),
+                _ => None,
+            };
+            ctx.put(&mut job)?;
+            let detail = ended_detail(ctx, &job)?;
+            ctx.emit(EventKind::JobEnded, ctx::row_ref(&job), detail);
+        }
+    }
+    Ok(Output::Done)
+}
+
+/// `hub.sandbox_destroying`: the hub marks the sandbox `job` kept as being
+/// destroyed before it asks the provider (`destroying`), or clears that
+/// mark once the provider refused and the sandbox is still there. Marking
+/// is refused while a job is queued or running in that sandbox on its
+/// provider ([`sandbox_jobs_active`]), or while another destroy holds it:
+/// weighed in the record's one writer with every `job.start`, which is
+/// refused in a sandbox marked so, no job ever starts in a sandbox between
+/// its destroy's last check and the provider's destroy. A sandbox already
+/// said destroyed, or past its time to live, is marked no more (destroying
+/// it again is harmless).
+pub(crate) fn sandbox_destroying(ctx: &mut Ctx, a: &SandboxDestroying) -> R<Output> {
+    let mut job: Job = ctx.need(a.job.as_str())?;
+    let (Some(sandbox), Some(provider)) = (job.sandbox_id.clone(), job.placement.as_ref().map(|p| p.provider.clone())) else {
+        return invalid("the job keeps no sandbox");
+    };
+    if !job.kept_sandbox(&provider, &sandbox) {
+        return invalid("the job keeps no sandbox");
+    }
+    if !a.destroying {
+        if job.sandbox_destroying.is_none() {
+            return Ok(Output::Skipped { reason: "it is not being destroyed".into() });
+        }
+        job.sandbox_destroying = None;
+        ctx.put(&mut job)?;
+        return Ok(Output::Done);
+    }
+    if job.sandbox_destroyed {
+        return Ok(Output::Skipped { reason: "the sandbox was destroyed".into() });
+    }
+    // Past its time to live, its provider ended it: nothing runs in it to
+    // hold, and nothing is started in it again (`outlives_kept`).
+    if job.sandbox_lapsed(ctx.now) {
+        return Ok(Output::Skipped { reason: "the sandbox reached its time to live".into() });
+    }
+    if job.sandbox_destroying_at(ctx.now) {
+        return conflict(format!("`{sandbox}` is being destroyed already: wait for that destroy's end"));
+    }
+    let active = sandbox_jobs_active(ctx, &provider, &sandbox)?;
+    if let Some(why) = in_use_refusal(&sandbox, &active) {
+        return conflict(why);
+    }
+    job.sandbox_destroying = Some(ctx.now);
+    ctx.put(&mut job)?;
+    Ok(Output::Done)
+}
+
+/// The jobs queued or running in the sandbox `sandbox` on `provider`, oldest
+/// first: placed there, or, still queued and placed nowhere, naming it on
+/// that provider or on none. The job that made it, while it runs, too.
+/// The one read both the record's mark and the hub's check before it make
+/// (`SqliteStore::active_jobs_in_sandbox`), so they never weigh it apart.
+pub(crate) fn sandbox_jobs_active(ctx: &Ctx, provider: &SandboxProviderId, sandbox: &str) -> R<Vec<Job>> {
+    sandbox_jobs_active_in(ctx.conn, provider, sandbox)
+}
+
+/// [`sandbox_jobs_active`], on a connection.
+pub(crate) fn sandbox_jobs_active_in(conn: &rusqlite::Connection, provider: &SandboxProviderId, sandbox: &str) -> R<Vec<Job>> {
+    let cond = format!("({}) = 1 AND (json_extract(body, '$.sandbox.sandbox') = ?1 OR json_extract(body, '$.sandbox_id') = ?1)", crate::schema::JOB_ACTIVE);
+    let mut active: Vec<Job> = ctx::list::<Job>(conn, &cond, &[Sql::Text(sandbox.to_owned())])?.into_iter().filter(|job| job_on_provider(job, provider)).collect();
+    active.sort_by_key(|job| job.at);
+    Ok(active)
+}
+
+/// Whether `job` runs on `provider`: placed there, or, still queued and
+/// placed nowhere, naming it or none.
+pub(crate) fn job_on_provider(job: &Job, provider: &SandboxProviderId) -> bool {
+    match &job.placement {
+        Some(p) => &p.provider == provider,
+        None => job.sandbox.as_ref().is_none_or(|s| s.provider.as_ref().is_none_or(|named| named == provider)),
+    }
+}
+
+/// Why the sandbox `sandbox` is not destroyed while `active` (queued or
+/// running in it, oldest first) run there, if any do: each named (three at
+/// most), with its thread and whether it is queued, running, or stopping
+/// (`job_stop` asked, its end not yet in). A stop's end comes in a moment
+/// later: destroyed before, the job's command would be cut off with its
+/// sandbox gone (`404 not_found`) rather than end as stopped.
+pub fn in_use_refusal(sandbox: &str, active: &[Job]) -> Option<String> {
+    if active.is_empty() {
+        return None;
+    }
+    let stopping = |job: &Job| job.state == JobState::Running && job.stopped_by.is_some();
+    let named: Vec<String> = active
+        .iter()
+        .take(3)
+        .map(|job| {
+            let state = match job.state {
+                JobState::Queued => "queued",
+                _ if stopping(job) => "stopping",
+                _ => "running",
+            };
+            format!("`{}` (thread `{}`, {state})", job.id, job.thread)
+        })
+        .collect();
+    let more = active.len().saturating_sub(named.len());
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    let then = if active.iter().all(stopping) {
+        "Its stop (`job_stop`) was asked and its end is not in yet: destroy the sandbox once it has ended (its end wakes the thread that started it, or `job_output` says so)"
+    } else {
+        "Wait for its end, or stop it (`job_stop`) and destroy the sandbox once it has ended"
+    };
+    Some(format!("`{sandbox}` is in use: job {}{more} runs in it now. {then}", named.join(", ")))
+}
+
+/// `hub.job_observed`: a thread read what an ended job printed
+/// (`job_output`). It counts as told of that end: it is never woken for
+/// it again, a pending wake of its own on `job.ended:<job>` is let go, and
+/// the job leaves any `job-ended:` message still waiting in its queue (the
+/// message goes when no other job is left in it). A job not ended yet is
+/// left as it is: reading it while it runs never stops its end's wake.
+pub(crate) fn observed(ctx: &mut Ctx, a: &JobObserved) -> R<Output> {
+    let Some(mut job) = ctx.get::<Job>(a.job.as_str())? else {
+        return Ok(Output::Skipped { reason: "no such job".into() });
+    };
+    if !job.state.ended() {
+        return Ok(Output::Skipped { reason: "the job has not ended".into() });
+    }
+    let fresh = !job.notified_threads.contains(&a.thread);
+    if fresh {
+        job.notified_threads.push(a.thread.clone());
+        ctx.put(&mut job)?;
+    }
+    let let_go = crate::hub::suppress_job_ended_for_thread(ctx, &job, &a.thread)?;
+    if !fresh && !let_go {
+        return Ok(Output::Skipped { reason: "it was told already".into() });
+    }
+    Ok(Output::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    //! B98, past the contact guard: `contact_thread_guard` refuses a
+    //! contact's conversation every `item.file`, `thread.create` and
+    //! `job.start` before any reducer runs, so these call the checks
+    //! behind it straight, on a row tagged as a contact's.
+
+    use pill_proto::command::ThreadCreate;
+    use pill_proto::*;
+
+    use super::folder_sent_unasked;
+    use crate::ctx::{Ctx, Stop};
+    use crate::reduce::item::paths_the_caller_holds;
+    use crate::{RecordStore, SqliteStore};
+
+    fn tag(tier: Tier) -> AssistantSession {
+        AssistantSession {
+            session_context: SessionContext::MessageAssistant,
+            contact_id: ContactId::parse("ctc_01JD0000000000000000000001").unwrap(),
+            contact_name: "Maya".into(),
+            contact_tier: tier,
+            line: "imessage".into(),
+            agent: false,
+            stored: false,
+            reads: false,
+        }
+    }
+
+    /// A store with one thread the member made, working in `folder` with
+    /// `paths` its task's.
+    fn store_with_thread(folder: &str, paths: &[&str]) -> (SqliteStore, ThreadId) {
+        let (store, thread, _) = owned_store_with_thread(folder, paths);
+        (store, thread)
+    }
+
+    /// As [`store_with_thread`], with the member who owns it.
+    fn owned_store_with_thread(folder: &str, paths: &[&str]) -> (SqliteStore, ThreadId, MemberId) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1_000).unwrap();
+        let create = ThreadCreate {
+            target: None,
+            id: None,
+            project: None,
+            title: "Build".into(),
+            ask: None,
+            role: None,
+            model: None,
+            harness: None,
+            place: None,
+            anywhere: false,
+            paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            origin: None,
+            parent: None,
+            outcomes: Vec::new(),
+            short_desc: None,
+            focus_paths: Vec::new(),
+            folder: Some(folder.into()),
+            effort: None,
+            claim_item: None,
+            claim_lease_ms: None,
+            expected_holder_role: None,
+            first_message: None,
+            speed: None,
+            source: None,
+        };
+        let applied = store.apply(&Envelope::new(String::from("c1"), Actor::Member { member: owner.clone() }, Command::ThreadCreate(create)), 1_000).unwrap();
+        let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
+        (store, ThreadId::parse(&row.id).unwrap(), owner)
+    }
+
+    fn retag(ctx: &mut Ctx, thread: &ThreadId, tier: Option<Tier>) -> Thread {
+        let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+        row.assistant = tier.map(tag);
+        ctx.put(&mut row).unwrap();
+        row
+    }
+
+    fn paths(given: &[&str]) -> Vec<String> {
+        given.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    fn refused_with(out: Result<(), Stop>) -> String {
+        match out {
+            Err(Stop::No(Rejected::NotAllowed { reason })) => reason,
+            other => panic!("not refused: {:?}", other.map_err(Stop::into_rejected)),
+        }
+    }
+
+    #[test]
+    fn an_owners_thread_names_and_sends_any_task_path_a_contacts_only_its_own() {
+        let (mut store, thread) = store_with_thread("/srv/work/app", &["/srv/data"]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                for tier in [None, Some(Tier::Owner)] {
+                    let row = retag(ctx, &thread, tier);
+                    assert!(!row.contact_conversation());
+                    paths_the_caller_holds(ctx, &paths(&["/mnt/archive", "/srv/data/x", "/Volumes/External/pill"])).unwrap();
+                    for (folder, unasked) in [
+                        ("/mnt/archive", true),
+                        ("/srv/work/app", true),
+                        ("/Volumes/External/pill-wt-b98", true),
+                        ("/Volumes/External", false),
+                        ("/System/Volumes/Data", false),
+                        ("~/.codex", false),
+                        ("~/.config", false),
+                        ("~/.local/share", false),
+                        ("~/Library/Application Support", false),
+                        ("/srv/elsewhere/.config", false),
+                        // Inside its own task's paths: its own, sent unasked.
+                        ("/srv/data/.config", true),
+                    ] {
+                        assert_eq!(folder_sent_unasked(ctx, &row, folder).unwrap(), unasked, "{tier:?} {folder}");
+                    }
+                    // Another thread's folder in Pill's state: never passed on.
+                    let why = refused_with(paths_the_caller_holds(ctx, &paths(&["~/.pill/node/threads/thr_01JD0000000000000000000002/repo"])));
+                    assert!(why.contains("a folder its line gave it is passed on"), "{why}");
+                }
+
+                // Tagged as a contact's conversation: only what it holds.
+                let row = retag(ctx, &thread, Some(Tier::Trusted));
+                assert!(row.contact_conversation());
+                paths_the_caller_holds(ctx, &paths(&["/srv/data", "/srv/data/x"])).unwrap();
+                for wider in ["/mnt/archive", "/srv/work/app", "/Volumes/External/pill"] {
+                    let why = refused_with(paths_the_caller_holds(ctx, &paths(&[wider])));
+                    assert!(why.contains("a contact's conversation passes on only the file paths it already has"), "{wider}: {why}");
+                }
+                for (folder, unasked) in [("/srv/work/app", true), ("/srv/work/app/src", true), ("/srv/data/x", true), ("/mnt/archive", false), ("/Volumes/External/pill", false)] {
+                    assert_eq!(folder_sent_unasked(ctx, &row, folder).unwrap(), unasked, "contact {folder}");
+                }
+                // Its own folder in Pill's state is; one only shaped like a
+                // node's, its own id in it, is asked as any other folder.
+                assert!(folder_sent_unasked(ctx, &row, &format!("~/.pill/node/threads/{thread}")).unwrap());
+                for lead in ["/Users/victim/.codex", "/Users/ana/Documents", "/srv/pill-hub-data/uploads"] {
+                    let folder = format!("{lead}/local-node/data/threads/{thread}");
+                    assert!(!folder_sent_unasked(ctx, &row, &folder).unwrap(), "contact {folder}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A volume or a folder of logins the member gave a thread is its own,
+    /// sent unasked like any of its folders.
+    #[test]
+    fn a_volume_the_member_gave_a_thread_is_its_own_to_send() {
+        let (mut store, thread) = store_with_thread("/Volumes/External", &[]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let row: Thread = ctx.need(thread.as_str()).unwrap();
+                assert!(folder_sent_unasked(ctx, &row, "/Volumes/External").unwrap());
+                assert!(!folder_sent_unasked(ctx, &row, "/System/Volumes/Data").unwrap());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Spec 5 and the rules behind `pull_lands_unasked`, past the contact
+    /// guard: a thread at no folder whose turn runs in a cloud sandbox of
+    /// its own may pull into that sandbox's recorded workspace unasked; a
+    /// contact's conversation never runs one unasked; the workspace is gone
+    /// once the thread leaves running.
+    #[test]
+    fn a_sandbox_workspace_is_trusted_for_its_turn_alone_and_never_for_a_contact() {
+        use super::{pull_lands_unasked, sandbox_unasked, turn_workspace};
+        use pill_proto::command::JobStart;
+        use pill_proto::sandbox_jobs::JobPull;
+
+        let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
+        let pull_to = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["dist".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
+        let job = |sandbox: &JobSandbox| JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.folder = None;
+                row.state = ThreadState::Running;
+                row.running_since = Some(1_000);
+                row.turn_in_sandbox = true;
+                row.turn_sandbox_provider = Some(SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap());
+                row.turn_sandbox_workspace = Some("/srv/custom-sbx/workspace".into());
+                ctx.put(&mut row).unwrap();
+                let row: Thread = ctx.need(thread.as_str()).unwrap();
+                assert_eq!(turn_workspace(ctx, &row).unwrap().as_deref(), Some("/srv/custom-sbx/workspace"));
+                let inside = pull_to(Some("/srv/custom-sbx/workspace/out"));
+                let outside = pull_to(Some("/srv/custom-sbx/other"));
+                assert!(pull_lands_unasked(ctx, &row, &inside).unwrap());
+                assert!(!pull_lands_unasked(ctx, &row, &outside).unwrap());
+                assert!(sandbox_unasked(ctx, &row, &job(&inside), &inside).unwrap(), "the owner's");
+                assert!(!sandbox_unasked(ctx, &row, &job(&outside), &outside).unwrap());
+
+                // A real node, or a place: never.
+                let mut on_node = row.clone();
+                on_node.node = Some(NodeId::parse("nod_01JD0000000000000000000001").unwrap());
+                assert_eq!(turn_workspace(ctx, &on_node).unwrap(), None);
+
+                // A contact's conversation: fail closed, inside too.
+                let contact = retag(ctx, &thread, Some(Tier::Trusted));
+                assert!(contact.contact_conversation());
+                assert!(!sandbox_unasked(ctx, &contact, &job(&inside), &inside).unwrap());
+                retag(ctx, &thread, None);
+
+                // Out of running: the row keeps no workspace, trusted no more.
+                let mut idle: Thread = ctx.need(thread.as_str()).unwrap();
+                idle.state = ThreadState::Asleep;
+                ctx.put(&mut idle).unwrap();
+                let idle: Thread = ctx.need(thread.as_str()).unwrap();
+                assert_eq!((idle.turn_in_sandbox, idle.turn_sandbox_workspace.clone()), (false, None));
+                assert!(!pull_lands_unasked(ctx, &idle, &inside).unwrap());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Each word that a thread is in a cloud sandbox stands on its own; a
+    /// machine, a VM or nothing at all is none. A sandbox it is only
+    /// targeted at counts on no machine alone, and as a contact's pin has it.
+    #[test]
+    fn a_thread_is_in_a_cloud_sandbox_by_any_one_word_of_it() {
+        use super::thread_in_cloud_sandbox;
+        use pill_proto::assistant::RunsAt;
+        let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let row: Thread = ctx.need(thread.as_str()).unwrap();
+                let provider = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+                let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+                let place = PlaceId::parse("plc_01JD0000000000000000000001").unwrap();
+                let is = |row: &Thread| thread_in_cloud_sandbox(ctx, row).unwrap();
+                for target in [None, Some(ExecTarget::Node { node: node.clone() }), Some(ExecTarget::Vm { node: node.clone() })] {
+                    let row = Thread { target, ..row.clone() };
+                    assert!(!is(&row), "{:?}", row.target);
+                    assert!(is(&Thread { sandbox_provider: Some(provider.clone()), ..row.clone() }), "lives in one: {:?}", row.target);
+                    assert!(is(&Thread { turn_in_sandbox: true, ..row.clone() }), "its turn runs in one: {:?}", row.target);
+                }
+                for target in [ExecTarget::SandboxAuto, ExecTarget::Sandbox { provider: provider.clone() }, ExecTarget::SandboxChain { providers: vec![provider.clone()] }] {
+                    let row = Thread { target: Some(target), ..row.clone() };
+                    assert!(is(&row), "{:?}", row.target);
+                    assert!(!is(&Thread { node: Some(node.clone()), ..row.clone() }), "still on its machine: {:?}", row.target);
+                    assert!(!is(&Thread { place: Some(place.clone()), ..row.clone() }), "still at its place: {:?}", row.target);
+                    // A contact's conversation: where its contact is pinned.
+                    let contact = Thread { assistant: Some(tag(Tier::Trusted)), ..row.clone() };
+                    assert!(!is(&contact), "pinned nowhere: {:?}", row.target);
+                    assert!(is(&Thread { target: None, runs_at: Some(RunsAt::Sandbox(provider.clone())), ..contact }));
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A helper with nothing of its own to say where it runs is where the
+    /// parent whose turn it helps is: on the machine that parent is still
+    /// on, though the parent's target was moved to a sandbox.
+    #[test]
+    fn a_helper_is_on_the_machine_its_retargeted_parent_is_still_on() {
+        use super::thread_in_cloud_sandbox;
+        let (mut store, parent, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let create: Command = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "Scout" } })).unwrap();
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("c2"), Actor::Member { member: owner }, create), 1_000).unwrap().output else { panic!("no thread was made") };
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let turn = TurnId::parse("trn_01JD0000000000000000000001").unwrap();
+                let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+                let place = PlaceId::parse("plc_01JD0000000000000000000001").unwrap();
+                let helper = Thread { parent: Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper }), helper_of_turn: Some(turn.clone()), ..ctx.need::<Thread>(&row.id).unwrap() };
+                assert_eq!((&helper.node, &helper.place, &helper.target), (&None, &None, &None), "nothing of its own says so");
+                for (node, place, sandboxed) in [(None, None, true), (Some(node), None, false), (None, Some(place), false)] {
+                    let mut up: Thread = ctx.need(parent.as_str()).unwrap();
+                    up.state = ThreadState::Running;
+                    up.turn = Some(turn.clone());
+                    up.target = Some(ExecTarget::SandboxAuto);
+                    up.node = node;
+                    up.place = place;
+                    ctx.put(&mut up).unwrap();
+                    assert_eq!(thread_in_cloud_sandbox(ctx, &helper).unwrap(), sandboxed, "{:?} {:?}", up.node, up.place);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A sandbox job's ask says the time it may run as it was given
+    /// (`timeout_s` inside `sandbox`), in whole minutes, and the default
+    /// hour when it gives none.
+    #[test]
+    fn a_sandbox_jobs_ask_says_the_time_it_may_run_as_given() {
+        let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let words = |timeout_s: Option<u32>| super::sandbox_words(ctx, &JobSandbox { timeout_s, ..JobSandbox::default() }, None).unwrap();
+                let given = words(Some(7_200));
+                assert!(given.iter().any(|l| l == "Stops after 120 minutes"), "{given:?}");
+                let default = words(None);
+                assert!(default.iter().any(|l| l == "Stops after 60 minutes"), "{default:?}");
+                assert!(words(Some(60)).iter().any(|l| l == "Stops after 1 minute"));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// #48850 m2/m5: where no provider may be named (the one a sandbox was
+    /// kept on is out of reach, or none in reach takes the job), the words
+    /// name none, and read as a sentence.
+    #[test]
+    fn a_sandbox_jobs_words_name_no_provider_out_of_its_reach() {
+        use pill_proto::command::{JobStart, JobStateSet, ReachSet, SandboxProviderAdd};
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, actor: Actor, command: Command| {
+            n += 1;
+            store.apply(&Envelope::new(format!("w{n}"), actor, command), 1_000 + n).unwrap().output
+        };
+        apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
+        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
+        let kept = JobStateSet {
+            job: JobId::parse(&row.id).unwrap(),
+            state: JobState::Running,
+            exit_code: None,
+            reason: None,
+            placement: Some(JobPlacement { provider: provider.clone(), reason: PlacementReason::Primary }),
+            output_bytes: 0,
+            output_tail: None,
+            sandbox_id: Some("sb-9".into()),
+            sandbox_destroyed: false,
+        };
+        apply(&mut store, Actor::Hub, Command::HubJobState(kept));
+        let first = |store: &mut SqliteStore, sandbox: JobSandbox| {
+            store
+                .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                    let row: Thread = ctx.need(thread.as_str()).unwrap();
+                    let reaching = super::super::reach::reaching(ctx, &row).unwrap();
+                    Ok(super::sandbox_words(ctx, &sandbox, Some(&reaching)).unwrap().remove(0))
+                })
+                .unwrap()
+        };
+        let again = || JobSandbox { sandbox: Some("sb-9".into()), ..JobSandbox::default() };
+        assert_eq!(first(&mut store, again()), "Runs in the boat.dev sandbox sb-9, already running");
+        assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new boat.dev sandbox");
+        apply(&mut store, member, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider }, reach: Some(Reach::nowhere()), force: true, inherit: false }));
+        assert_eq!(first(&mut store, again()), "Runs in the sandbox sb-9, already running");
+        assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new sandbox");
+    }
+
+    /// A sandbox its own job kept, destroyed since: known so to the thread
+    /// whose job kept it, so a job naming it is refused rather than asked;
+    /// a contact's conversation on that same thread is told nothing of it.
+    #[test]
+    fn a_destroyed_kept_sandbox_is_known_to_its_owner_and_never_to_a_contact() {
+        use pill_proto::command::{JobStart, JobStateSet, SandboxProviderAdd};
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+        store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
+        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let applied = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap();
+        let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
+        let job = JobId::parse(&row.id).unwrap();
+        let said = |n: u32, state: JobState, placement: bool, sandbox: Option<&str>, destroyed: bool| {
+            let set = JobStateSet {
+                job: job.clone(),
+                state,
+                exit_code: state.ended().then_some(0),
+                reason: None,
+                placement: placement.then(|| JobPlacement { provider: provider.clone(), reason: PlacementReason::Primary }),
+                output_bytes: 0,
+                output_tail: None,
+                sandbox_id: sandbox.map(str::to_owned),
+                sandbox_destroyed: destroyed,
+            };
+            Envelope::new(format!("s{n}"), Actor::Hub, Command::HubJobState(set))
+        };
+        store.apply(&said(1, JobState::Running, true, None, false), 1_100).unwrap();
+        store.apply(&said(2, JobState::Running, false, Some("sb-gone"), false), 1_200).unwrap();
+        store.apply(&said(3, JobState::Done, false, None, false), 1_300).unwrap();
+        let providers = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let row: Thread = ctx.need(thread.as_str()).unwrap();
+                assert!(!super::kept_destroyed(ctx, &providers, Some(&row), None, "sb-gone").unwrap(), "kept live: not destroyed");
+                Ok(())
+            })
+            .unwrap();
+        store.apply(&said(4, JobState::Done, false, None, true), 1_400).unwrap();
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let row = retag(ctx, &thread, None);
+                assert!(super::kept_destroyed(ctx, &providers, Some(&row), None, "sb-gone").unwrap(), "its owner knows it is gone");
+                assert!(super::kept_destroyed(ctx, &providers, Some(&row), Some(&provider), "sb-gone").unwrap());
+                assert!(super::kept_destroyed(ctx, &providers, None, None, "sb-gone").unwrap(), "the member's own word sees every keeper");
+                assert!(!super::kept_destroyed(ctx, &providers, Some(&row), None, "sb-never").unwrap(), "no job kept it");
+                for tier in [Tier::Trusted, Tier::ReadOnly] {
+                    let contact = retag(ctx, &thread, Some(tier));
+                    assert!(contact.contact_conversation());
+                    assert!(!super::kept_destroyed(ctx, &providers, Some(&contact), None, "sb-gone").unwrap(), "a contact is told nothing: {tier:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A record with an open project (`web`) and a sealed one (`client`),
+    /// each with its Hive, a worker its Hive started, and a thread of the
+    /// project under the other's Hive: of the Hive's own project, but
+    /// across the sealed wall from it. Two providers: `lab` for heavy jobs
+    /// (the default) and `rack` for none.
+    struct Walls {
+        store: SqliteStore,
+        member: Actor,
+        n: u32,
+        lab: SandboxProviderId,
+        rack: SandboxProviderId,
+        client: ProjectId,
+        web_hive: ThreadId,
+        web_worker: ThreadId,
+        web_walled: ThreadId,
+        client_hive: ThreadId,
+        client_worker: ThreadId,
+        client_walled: ThreadId,
+    }
+
+    impl Walls {
+        /// The walls up from the start.
+        fn new() -> Walls {
+            let mut w = Walls::unsealed();
+            w.seal();
+            w
+        }
+
+        /// As [`Walls::new`], before `client` is sealed: no wall yet.
+        fn unsealed() -> Walls {
+            let mut store = SqliteStore::in_memory().unwrap();
+            let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+            let mut n = 0;
+            let mut made = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> String {
+                n += 1;
+                let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+                match store.apply(&Envelope::new(format!("w{n}"), actor.clone(), command), 1_000).unwrap().output {
+                    Output::Created { row } => row.id,
+                    _ => String::new(),
+                }
+            };
+            for (name, heavy) in [("Lab", true), ("Rack", false)] {
+                made(&mut store, &member, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": format!("/opt/pill-sandbox-{name}"), "name": name, "fields": {}, "use_for_heavy_jobs": heavy }));
+            }
+            let providers = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+            let id_of = |name: &str| providers.iter().find(|p| p.name == name).unwrap().id.clone();
+            let mut project = |store: &mut SqliteStore, name: &str| -> (ProjectId, ThreadId, ThreadId) {
+                let project: ProjectId = made(store, &member, "project.create", serde_json::json!({ "name": name })).parse().unwrap();
+                let hive: ThreadId = made(store, &member, "thread.create", serde_json::json!({ "project": project, "title": "Hive" })).parse().unwrap();
+                let role = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: project.clone() }).unwrap().id;
+                let worker = made(store, &Actor::Thread { thread: hive.clone() }, "thread.create", serde_json::json!({ "project": project, "title": "Worker", "role": role }));
+                (project, hive, worker.parse().unwrap())
+            };
+            let (web, web_hive, web_worker) = project(&mut store, "Web");
+            let (client, client_hive, client_worker) = project(&mut store, "Client A");
+            let mut under = |store: &mut SqliteStore, project: &ProjectId, parent: &ThreadId| -> ThreadId {
+                made(store, &member, "thread.create", serde_json::json!({ "project": project, "title": "Across", "parent": { "thread": parent, "as": "helper" } })).parse().unwrap()
+            };
+            let web_walled = under(&mut store, &web, &client_hive);
+            let client_walled = under(&mut store, &client, &web_hive);
+            let (lab, rack) = (id_of("Lab"), id_of("Rack"));
+            Walls { store, member, n, lab, rack, client, web_hive, web_worker, web_walled, client_hive, client_worker, client_walled }
+        }
+
+        fn seal(&mut self) {
+            let member = self.member.clone();
+            let Output::Created { row } = self.apply(&member, "compartment.create", serde_json::json!({ "name": "Clients", "sealed": true })) else { panic!("no compartment") };
+            let client = self.client.clone();
+            self.apply(&member, "project.set_compartment", serde_json::json!({ "project": client, "compartment": row.id }));
+        }
+
+        fn tried(&mut self, actor: &Actor, name: &str, args: serde_json::Value) -> Result<Output, Rejected> {
+            self.n += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            self.store.apply(&Envelope::new(format!("t{}", self.n), actor.clone(), command), 1_000).map(|applied| applied.output)
+        }
+
+        fn apply(&mut self, actor: &Actor, name: &str, args: serde_json::Value) -> Output {
+            self.tried(actor, name, args).unwrap_or_else(|why| panic!("{name}: {why:?}"))
+        }
+
+        /// A job of `of` that kept `sandbox` on `on` for `ttl_s`, ended.
+        fn kept(&mut self, of: &ThreadId, on: &SandboxProviderId, sandbox: &str, ttl_s: u32) -> JobId {
+            let member = self.member.clone();
+            let Output::Created { row } = self.apply(&member, "job.start", serde_json::json!({ "thread": of, "command": "make", "sandbox": { "keep": true, "ttl_s": ttl_s } })) else { panic!("no job") };
+            let placement = serde_json::json!({ "provider": on, "reason": "primary" });
+            self.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": row.id, "state": "running", "placement": placement, "sandbox_id": sandbox }));
+            self.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": row.id, "state": "done", "exit_code": 0 }));
+            row.id.parse().unwrap()
+        }
+
+        /// How `by`'s own job in `sandbox` comes out: `ran on <provider>`,
+        /// `asked: <what the member is asked>` or `refused: <why>`.
+        fn runs(&mut self, by: &ThreadId, sandbox: &str, on: Option<&SandboxProviderId>, timeout_s: Option<u32>) -> String {
+            let mut asked = serde_json::json!({ "sandbox": sandbox, "upload": false });
+            if let Some(on) = on {
+                asked["provider"] = serde_json::json!(on);
+            }
+            if let Some(timeout_s) = timeout_s {
+                asked["timeout_s"] = serde_json::json!(timeout_s);
+            }
+            match self.tried(&Actor::Thread { thread: by.clone() }, "job.start", serde_json::json!({ "thread": by, "command": "make test", "sandbox": asked })) {
+                Ok(Output::Created { row }) => {
+                    let job = self.store.find::<Job>(&row.id).unwrap().unwrap();
+                    format!("ran on {}", job.sandbox.and_then(|s| s.provider).expect("pinned"))
+                }
+                Ok(Output::Raised { ask }) => match &ask.parts[0].spec {
+                    PartSpec::Change { after, .. } => format!("asked: {after}"),
+                    other => panic!("{other:?}"),
+                },
+                Err(Rejected::Conflict { reason } | Rejected::Invalid { reason }) => format!("refused: {reason}"),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// What `by` is told of `sandbox` by each read of a kept one:
+        /// whether it owns it (named on `on`, else resolved), the provider
+        /// it resolves to (`Err(n)`: on `n`, ambiguous), and its time left.
+        fn told(&mut self, by: Option<&ThreadId>, sandbox: &str, on: Option<&SandboxProviderId>) -> (Option<bool>, Result<Option<SandboxProviderId>, usize>, Option<Millis>) {
+            let providers = self.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+            self.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let me = by.map(|by| ctx.need::<Thread>(by.as_str())).transpose()?;
+                    let asked = JobSandbox { sandbox: Some(sandbox.into()), provider: on.cloned(), upload: false, ..JobSandbox::default() };
+                    let owns = me.as_ref().map(|me| super::owns_kept_sandbox(ctx, me, &asked, sandbox)).transpose()?;
+                    let found = match super::resolve_kept_provider(ctx, me.as_ref(), &providers, sandbox)? {
+                        super::KeptProvider::Found(provider) => Ok(Some(provider.id)),
+                        super::KeptProvider::Ambiguous(n) => Err(n),
+                        super::KeptProvider::None => Ok(None),
+                    };
+                    Ok((owns, found, super::kept_time_left(ctx, &providers, me.as_ref(), on, sandbox)?))
+                })
+                .unwrap()
+        }
+    }
+
+    /// A sandbox kept by a thread of a Hive's own project across a sealed
+    /// wall, either way round, is no sandbox of the Hive's: its job there is
+    /// asked of the member, never run, in the very words of a sandbox no job
+    /// kept, its provider named or not, one it would outlive and one already
+    /// destroyed alike; and no read of a kept sandbox tells it anything.
+    #[test]
+    fn a_kept_sandbox_across_a_sealed_wall_is_not_its_projects_hives_to_run_in() {
+        let mut w = Walls::new();
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_walled.clone(), "sb-web"), (w.client_hive.clone(), w.client_walled.clone(), "sb-client")];
+        for (hive, walled, sandbox) in sides {
+            // The premise: its project's Hive, and a thread of that project.
+            w.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let (me, keeper): (Thread, Thread) = (ctx.need(hive.as_str())?, ctx.need(walled.as_str())?);
+                    assert!(super::is_hive(ctx, &me)?);
+                    assert_eq!(me.project, keeper.project);
+                    Ok(())
+                })
+                .unwrap();
+            // On the provider no job goes to by itself, so naming it to the
+            // Hive would show.
+            let kept = w.kept(&walled, &rack, sandbox, 7_200);
+            // `timeout_s` past its time to live: refused to who may see it.
+            for timeout_s in [None, Some(10_800)] {
+                for on in [None, Some(&rack), Some(&lab)] {
+                    let said = w.runs(&hive, sandbox, on, timeout_s);
+                    assert!(said.starts_with("asked: "), "{sandbox} {on:?}: {said}");
+                    assert_eq!(said, w.runs(&hive, "sb-none", on, timeout_s).replace("sb-none", sandbox), "{on:?}: as one that is not there");
+                }
+            }
+            for on in [None, Some(&rack)] {
+                assert_eq!(w.told(Some(&hive), sandbox, on), (Some(false), Ok(None), None), "{sandbox} {on:?}");
+            }
+            // Its keeper and the member (no caller): as before.
+            assert_eq!(w.told(Some(&walled), sandbox, None), (Some(true), Ok(Some(rack.clone())), Some(7_200_000)));
+            assert_eq!(w.told(None, sandbox, None), (None, Ok(Some(rack.clone())), Some(7_200_000)));
+            assert!(w.runs(&walled, sandbox, None, Some(10_800)).starts_with("refused: "));
+            assert_eq!(w.runs(&walled, sandbox, None, None), format!("ran on {rack}"));
+
+            // Destroyed: its keeper is told so, the Hive still nothing.
+            w.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": kept, "state": "done", "exit_code": 0, "sandbox_destroyed": true }));
+            assert!(w.runs(&walled, sandbox, None, None).contains("already destroyed"));
+            for on in [None, Some(&rack)] {
+                let said = w.runs(&hive, sandbox, on, None);
+                assert!(said.starts_with("asked: "), "{said}");
+                assert_eq!(said, w.runs(&hive, "sb-none", on, None).replace("sb-none", sandbox));
+            }
+        }
+    }
+
+    /// One id kept on both sides of a sealed wall is, to the Hive, the one
+    /// on its own side alone: never ambiguous, nor lasting as long as the
+    /// other, nor reached by naming the other's provider. The member's own
+    /// word still finds both.
+    #[test]
+    fn one_id_kept_on_both_sides_of_a_sealed_wall_is_the_hives_own_sides() {
+        let mut w = Walls::new();
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone(), "sb-web"), (w.client_hive.clone(), w.client_worker.clone(), w.client_walled.clone(), "sb-client")];
+        for (hive, worker, walled, sandbox) in sides {
+            w.kept(&worker, &lab, sandbox, 7_200);
+            w.kept(&walled, &rack, sandbox, 14_400);
+            assert_eq!(w.told(None, sandbox, None), (None, Err(2), Some(14_400_000)), "the premise");
+            assert_eq!(w.told(Some(&hive), sandbox, None), (Some(true), Ok(Some(lab.clone())), Some(7_200_000)));
+            assert_eq!(w.told(Some(&hive), sandbox, Some(&rack)), (Some(false), Ok(Some(lab.clone())), None));
+            assert_eq!(w.runs(&hive, sandbox, None, None), format!("ran on {lab}"));
+            let said = w.runs(&hive, sandbox, Some(&rack), None);
+            assert!(said.starts_with("asked: "), "{said}");
+        }
+    }
+
+    /// On its own side of the wall a Hive runs in its workers' kept
+    /// sandboxes as before, in an open project and inside a sealed one; a
+    /// worker of its never in another's, and a contact's conversation in its
+    /// project is still kept from it.
+    #[test]
+    fn a_hive_still_runs_in_the_sandboxes_its_own_workers_kept() {
+        let mut w = Walls::new();
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_worker.clone(), "sb-web"), (w.client_hive.clone(), w.client_worker.clone(), "sb-client")];
+        for (hive, worker, sandbox) in sides {
+            w.kept(&worker, &rack, sandbox, 7_200);
+            for on in [None, Some(&rack)] {
+                assert_eq!(w.told(Some(&hive), sandbox, on), (Some(true), Ok(Some(rack.clone())), Some(7_200_000)), "{sandbox} {on:?}");
+                assert_eq!(w.runs(&hive, sandbox, on, None), format!("ran on {rack}"), "{sandbox} {on:?}");
+            }
+            assert!(w.runs(&hive, sandbox, None, Some(10_800)).starts_with("refused: "), "it would outlive it");
+            // A worker is told nothing of its Hive's.
+            let hives = format!("{sandbox}-hive");
+            w.kept(&hive, &lab, &hives, 7_200);
+            assert_eq!(w.told(Some(&worker), &hives, None), (Some(false), Ok(None), None));
+
+            // The worker's thread a contact's conversation: kept from Hive.
+            w.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let providers = ctx.need::<Workspace>(WORKSPACE_KEY)?.sandbox_providers;
+                    assert!(retag(ctx, &worker, Some(Tier::Trusted)).contact_conversation());
+                    let me: Thread = ctx.need(hive.as_str())?;
+                    for on in [None, Some(rack.clone())] {
+                        let asked = JobSandbox { sandbox: Some(sandbox.into()), provider: on, ..JobSandbox::default() };
+                        assert!(!super::owns_kept_sandbox(ctx, &me, &asked, sandbox)?);
+                    }
+                    assert!(matches!(super::resolve_kept_provider(ctx, Some(&me), &providers, sandbox)?, super::KeptProvider::None));
+                    assert_eq!(super::kept_time_left(ctx, &providers, Some(&me), None, sandbox)?, None);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// A start the record took before the wall went up stays as it was: the
+    /// same command sent again answers with its first result, reduced no
+    /// more, and its job's row is untouched. A start sent anew is weighed by
+    /// the wall, as is one asked before it and said yes to after: it is
+    /// pinned to no provider the asker no longer sees.
+    #[test]
+    fn a_start_taken_before_the_wall_is_answered_as_it_was_and_a_new_one_by_the_wall() {
+        let mut w = Walls::unsealed();
+        let (hive, walled, rack) = (w.web_hive.clone(), w.web_walled.clone(), w.rack.clone());
+        let member = w.member.clone();
+        w.kept(&walled, &rack, "sb-1", 7_200);
+        let start = |id: &str, pull: bool| {
+            let mut sandbox = serde_json::json!({ "sandbox": "sb-1", "upload": false });
+            if pull {
+                sandbox["pull"] = serde_json::json!({ "paths": ["out"], "to": "/srv/out" });
+            }
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": "job.start", "args": { "thread": hive, "command": "make test", "sandbox": sandbox } })).unwrap();
+            Envelope::new(id.to_owned(), Actor::Thread { thread: hive.clone() }, command)
+        };
+        let first = w.store.apply(&start("before", false), 1_000).unwrap();
+        let Output::Created { row } = &first.output else { panic!("ran with no wall: {:?}", first.output) };
+        let job = w.store.find::<Job>(&row.id).unwrap().unwrap();
+        assert_eq!(job.sandbox.as_ref().and_then(|s| s.provider.clone()), Some(rack));
+        // Asked while there is no wall (it brings files back where the Hive
+        // may not write), and left waiting.
+        let Output::Raised { ask } = w.store.apply(&start("asked", true), 1_000).unwrap().output else { panic!("not asked") };
+
+        w.seal();
+        let again = w.store.apply(&start("before", false), 1_000).unwrap();
+        assert!(again.replayed);
+        assert_eq!((again.revision, &again.output), (first.revision, &first.output));
+        assert_eq!(w.store.find::<Job>(&row.id).unwrap().unwrap(), job, "its job as it was");
+        let Output::Raised { .. } = w.store.apply(&start("after", false), 1_000).unwrap().output else { panic!("a new one is asked") };
+
+        // The yes to what was asked before the wall.
+        let part = ask.parts[0].id.clone();
+        w.apply(&member, "ask.answer", serde_json::json!({ "ask": ask.id, "part": part, "value": { "kind": "yes" }, "through": "the app" }));
+        let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("no job asked") };
+        let done = w.store.apply(&Envelope::new(format!("setting-approved:{}:{part}", ask.id), member, (**command).clone()), 1_000).unwrap();
+        let Output::Created { row } = done.output else { panic!("{:?}", done.output) };
+        assert_eq!(w.store.find::<Job>(&row.id).unwrap().unwrap().sandbox.and_then(|s| s.provider), None, "never pinned across the wall");
+    }
+}

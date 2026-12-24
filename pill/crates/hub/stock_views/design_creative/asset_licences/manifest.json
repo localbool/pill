@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "design_creative.asset_licences",
+  "template_version": "1.0.0",
+  "niche": "design_creative",
+  "title": "Asset Licences",
+  "icon": "file-text",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "register",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "design_creative.rights_audit",
+  "summary": "Rights register: missing proof, expiring grants and uses outside a grant, beside every deliverable that uses the asset."
+}

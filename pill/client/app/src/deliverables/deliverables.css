@@ -1,0 +1,1290 @@
+/* The Deliverable Surface (DELIVERABLES_UNIFIED_SPEC 3 to 11), on the Unified UX tokens (`design/unified.css`, --u-*):
+   chrome has no colour, the state is a word (no dots, no mid-dots), and paper stays true white unless Dim paper is on.
+   Every breakpoint is the surface's own width (a container query), never the window's. Touch targets are 44px on
+   coarse pointers, inputs 16px. */
+
+/* ------------------------------------------------------------------------------------- the layout rule (3.1) */
+/* Every region is placed by name, never by its order among its siblings: a region that is not rendered leaves its own
+   track at nothing, so the body always keeps the one track that stretches, and the navigator and the foot the end. */
+.dlv{--dlv-paper:#FFFFFF;--dlv-ink:#121311;
+  /* One shape for every control (rul_01MACWFTBZBF11Q0BDW97AMY11): the kit's pill (--u-r-pill), so a glyph's is a disc
+     and a word's a capsule; what floats or holds several rows is a soft panel (--u-r-panel, --u-r-window). A control is
+     its glyph or its word until pointed at or pressed. No local radius, and no line round anything: tone alone.
+     - Pressed (a toggle, a tab): --dlv-on, a step up from pointed at (--dlv-over), never ringed.
+     - What a value or words are put in (a size, a page of its count, a search): a well, the ground's tone in a band.
+     - A track of choices and the chosen one's thumb on it, as Notes' own segmented control is.
+     The last two are set again below for what stands on the ground itself, where a well of the ground would not show. */
+  --dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control));--dlv-over:var(--u-control);
+  --dlv-well:var(--u-ground);--dlv-track:var(--u-ground);--dlv-thumb:var(--u-control);
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr) auto auto;
+  grid-template-areas:"bar" "row" "banner" "body" "nav" "foot";
+  height:100%;min-width:0;min-height:0;overflow:hidden;container-type:inline-size;container-name:dlv;
+  background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
+html[data-mode="paper"] .dlv{--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground));--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-track:color-mix(in srgb,var(--u-text) 7%,transparent);--dlv-thumb:var(--u-ground)}
+/* A phone's foot is the ground: its wells and its track are the panel's tone, so in Dark a track's thumb stands a step
+   higher too, as far from its track as on a band. */
+.dlv-bottom{--dlv-well:var(--u-panel);--dlv-track:var(--u-panel);--dlv-thumb:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
+html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 9%,transparent);--dlv-thumb:var(--u-ground)}
+/* A press is drawn by the control, as the kit's are (unified.css `.u-ib`, `.u-btn`), never by the browser's grey flash:
+   pointed at, a step up, only where a pointer hovers (a finger's tap leaves no hover stuck on a control); pressed, under
+   a finger or a mouse, that same step, and a pill gives a little while it is held. The menus and the lists the surface
+   opens stand on the page's body, outside it. */
+.dlv,.dlv-state-shell,.dlv-menu,.dlv-cap-pop{-webkit-tap-highlight-color:transparent}
+.dlv>.dlv-bar{grid-area:bar}
+.dlv>.dlv-row{grid-area:row}
+.dlv>.dlv-banner-stack{grid-area:banner}
+.dlv>.dlv-body{grid-area:body;min-height:0}
+.dlv>.dlv-nav{grid-area:nav}
+.dlv>.dlv-foot{grid-area:foot}
+/* In a thread's card nothing but the file is drawn: one track, one area. */
+.dlv[data-placement=inline]{grid-template-rows:minmax(0,1fr);grid-template-areas:"body";height:auto;max-height:440px;border-radius:var(--u-r-panel)}
+/* The card's crop is a picture of the file: no tools, no formula bar, no sheet tabs, and nothing in it scrolls (11.1). */
+.dlv[data-placement=inline] :is(.dlv-formula,.dlv-sheet-foot){display:none}
+.dlv[data-placement=inline] :is(.dlv-canvas,.dlv-grid-wrap,.dlv-filmstrip,.dlv-stage){overflow:hidden}
+
+/* ------------------------------------------------------------------------------------------- the bar (5) */
+/* One row: the name takes every pixel the actions leave it; the middle holds the file's tools only while it has some (an
+   empty middle draws nothing, so it never squeezes the name); the actions sit at the end. A slim 44px bar: 6px above and
+   below a 32px control, the bar's 1px rule under it, the gutter the same at both edges (50px under a finger).
+   The slots are .dlv-bar-slot, never .dlv-slot: the shared surface's host slot is display:contents and once took
+   these three apart. */
+.dlv-bar{display:flex;align-items:center;gap:12px;box-sizing:border-box;min-width:0;
+  min-height:calc(44px + 1px);padding:6px var(--u-gutter);border-bottom:1px solid var(--u-rule);background:var(--u-ground)}
+.dlv-bar-slot{display:flex;align-items:center;min-width:0}
+.dlv-bar-slot[data-slot=left]{gap:8px;flex:1 1 0}
+.dlv-bar-slot[data-slot=center]{gap:4px;flex:0 1 auto;justify-content:center;overflow-x:auto;scrollbar-width:none}
+/* Empty is what it shows, not what it holds: an adapter's toolbar is portaled in even with no tool to give (a read-only
+   DOCX or XLSX with no tool of its own), and an empty .dlv-tools would still take the slot and a 12px gap (#18388 M1). */
+.dlv-bar-slot[data-slot=center]:not(:has(.dlv-tools>*,.dlv-find,.dlv-stepper)){display:none}
+.dlv-bar-slot[data-slot=center]::-webkit-scrollbar{display:none}
+.dlv-bar-slot[data-slot=right]{gap:4px;flex:none;justify-content:flex-end;margin-inline-start:auto}
+/* A word's pill keeps a little more room from the icons after it than the icons keep from each other. */
+.dlv-bar-slot[data-slot=right]>.dlv-btn{margin-inline-end:4px}
+/* At the end of the row it keeps none: the bar's gutter is the same at both edges. */
+.dlv-bar-slot[data-slot=right]>.dlv-btn:last-child{margin-inline-end:0}
+@container dlv (max-width:519px){
+  .dlv-bar{gap:8px}
+}
+.dlv-title{flex:0 1 auto;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+/* The name in two parts: the stem gives way to an ellipsis, the extension after it stays whole. */
+.dlv-title:has(>.dlv-title-stem){display:flex}
+.dlv-title-stem{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.dlv-title-ext{flex:none;white-space:pre}
+.dlv[data-placement=fullpage] .dlv-title,.dlv[data-placement=compare] .dlv-title{font:var(--u-t-title)}
+.dlv-title:focus{outline:0}
+/* The surface's icons: the sprite's outline at 16px (18px under a finger), in the ink of the control that holds one;
+   in the bar, quieter than the name until pointed at or pressed. */
+.dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-chip-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-bar .dlv-icon-btn{color:var(--u-text-2)}
+.dlv-bar .dlv-icon-btn:is(:active,[aria-expanded=true],[aria-pressed=true]){color:var(--u-text)}
+@media (hover:hover){.dlv-bar .dlv-icon-btn:hover{color:var(--u-text)}}
+.dlv-bar :is(.dlv-icon-btn,.dlv-btn)[aria-pressed=true]{background-color:var(--dlv-on);box-shadow:none}
+/* Back's arrow stands on the gutter, as the name under it would: the button reaches out by the room around its icon. */
+.dlv-back{margin-inline-start:calc((16px - var(--u-tap)) / 2)}
+/* The name gives way first: the revision's pill never shrinks for it, so a short "Rev 2" is never cut to "Re…" in a
+   Side Panel (#20466 m2). A long one ("Viewing rev 1, latest is 2", "Proposed rev 3") may take all of the slot but 8em
+   (the back button and a few letters of the name), and never less than half of it; past that it ellipsizes (it says
+   itself whole in its title), so it never runs under the bar's right-hand controls on a phone. */
+.dlv-rev{flex:none;min-width:0;display:inline-block;box-sizing:border-box;max-width:max(50%,100% - 8em);height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The state word is never cut: the name gives way (it ellipsizes, and says itself whole in its title). */
+.dlv-save{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-save:is(.is-conflict,.is-error){color:var(--u-text);font-weight:500}
+.dlv-save.is-error{color:var(--u-fault)}
+/* A failed save's Retry (instant auto-save, #43660): the notice's one action, a pill on a tone step, never a bare link a
+   finger can miss or a box outline. */
+.dlv-retry{display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:28px;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background-color:var(--u-control);color:var(--u-text);font:500 var(--u-t-ui,13px/18px var(--u-sans));white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.dlv-retry:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}}
+.dlv-retry:disabled{opacity:.52;cursor:default}
+@media (pointer:coarse){.dlv-retry{min-height:44px;padding:0 18px}}
+/* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
+   drawn, so it is never cut to a letter; it stays the live region, read out as before. A word that needs the member
+   (Conflict, Save failed) is always drawn. Every edit saves itself: nothing is said while one waits or lands. */
+@container dlv (max-width:560px){
+  .dlv-save:not(.is-error):not(.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+}
+
+.dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-film,.dlv-note-head,.dlv-marker,.dlv-chip-x,.dlv-chip,.dlv-tray-summary{font:inherit;color:inherit;cursor:pointer}
+/* At rest a control takes the step of what it sits on (--u-step: the ground's quiet pill, a panel's control); hovered,
+   a step up; pressed, a further step (--dlv-on), never ringed. Never the other way round: in Light --u-control is the ground
+   itself, and in Dark it is brighter than --u-step, so a resting pill on it read as the pressed one. */
+.dlv-btn,.dlv-tool,.dlv-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--u-tap);padding:0 12px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);white-space:nowrap}
+/* A control the surface draws on the page's body (a list's Reset, in a popover) is outside `.dlv` and its steps: there
+   the kit's own hover stands in. */
+@media (hover:hover){.dlv-btn:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tool:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over,var(--u-hover))}}
+.dlv-btn[aria-pressed=true],.dlv-tool[aria-pressed=true],.dlv-tab[aria-selected=true]{background-color:var(--dlv-on);color:var(--u-text)}
+/* What rests on a panel inside the surface steps up from the panel, as the kit's .u-on-panel says, and its hover and
+   pressed steps up again from there (in Dark --u-control is the ground's own step up). Light keeps its own steps. */
+.dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+html[data-mode="paper"] .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+/* The segmented controls (Notes' Open and Resolved, Compare's revision, a provider's view): a pill as wide as its
+   words, never stretched, the chosen segment a pill inside it. */
+.dlv .seg.dlv-seg{display:inline-flex;flex:none;align-items:center;gap:2px;width:fit-content;max-width:100%;padding:3px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--u-panel)}
+.dlv .seg.dlv-seg>:is(button,[data-slot=segmented-control-item]){position:relative;display:inline-grid;place-items:center;min-width:0;height:28px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+@media (hover:hover){.dlv .seg.dlv-seg>:is(button,[data-slot=segmented-control-item]):hover{color:var(--u-text)}}
+/* Pill geometry, flat tone steps (rul_01MACWFTBZBF11Q0BDW97AMY11): the chosen segment is a thumb a step up from its
+   track, never ringed. */
+.dlv .seg.dlv-seg>:is(button,[data-slot=segmented-control-item])[aria-checked=true]{background:var(--u-control);box-shadow:none;color:var(--u-text);font:var(--u-t-name)}
+html[data-mode="paper"] .dlv .seg.dlv-seg>:is(button,[data-slot=segmented-control-item])[aria-checked=true]{background:var(--u-ground)}
+.dlv .seg.dlv-seg [data-slot=segmented-control-indicator]{display:none}
+/* Notes: the icon, with how many notes there are beside it once there are some (its tip and its label say Notes). As
+   quiet as the bar's other icons at any count (Find, Download, More): no face at rest, never a filled pill or circle;
+   the count a tight figure beside the glyph in the second colour. Pointed at, a pill's tint; pressed or
+   open, the next step, as a pressed toggle's. */
+.dlv-notes-btn{flex:none;width:auto;min-width:var(--u-tap);padding:0 6px;gap:3px;background-color:transparent;color:var(--u-text-2)}
+.dlv-notes-btn:active:not([aria-pressed=true]){background-color:var(--dlv-over);color:var(--u-text)}
+@media (hover:hover){.dlv-notes-btn:hover:not([aria-pressed=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-notes-btn[aria-pressed=true]{color:var(--u-text)}
+.dlv-notes-i{position:relative;display:inline-grid;flex:none}
+.dlv-notes-n{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-notes-btn:is([aria-pressed=true],:active) .dlv-notes-n{color:var(--u-text)}
+@media (hover:hover){.dlv-notes-btn:hover .dlv-notes-n{color:var(--u-text)}}
+/* Compare keeps its word wherever the bar can hold it (no glyph says "two revisions side by side" as plainly, and a
+   finger gets no tip): only under 440px of surface is it its glyph alone, named by its label. */
+.dlv-compare-btn{flex:none;padding:0 10px;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dlv-compare-btn:hover:not([aria-pressed=true]){color:var(--u-text)}}
+.dlv-compare-btn[aria-pressed=true]{color:var(--u-text)}
+.dlv-compare-btn>.ic{display:none}
+@container dlv (max-width:439px){
+  .dlv-compare-btn{min-width:var(--u-tap);padding:0 8px}
+  .dlv-compare-btn>.ic{display:block}
+  .dlv-compare-word{display:none}
+}
+.dlv-btn.is-primary,.dlv-tool.is-primary{background-color:var(--u-button);color:var(--u-on-button)}
+.dlv-btn:disabled,.dlv-tool:disabled,.dlv-tab:disabled{opacity:.52;cursor:default}
+.dlv-icon-btn{display:inline-grid;place-items:center;min-width:var(--u-tap);min-height:var(--u-tap);border:0;border-radius:var(--u-r-pill);background-color:transparent;font-size:18px;line-height:1}
+/* The small × of a chip in Notes: a pill as the layer's other controls are. */
+.dlv-notes .dlv-chip-x{border-radius:var(--u-r-pill)}
+.dlv-icon-btn:active:not(:disabled,[aria-pressed=true]){background-color:var(--dlv-over,var(--u-hover))}
+@media (hover:hover){.dlv-icon-btn:hover:not([aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-over,var(--u-hover))}}
+.dlv-link{border:0;padding:4px 0;background:none;color:var(--u-text-2);text-decoration:underline;text-underline-offset:3px}
+.dlv-tools{display:flex;align-items:center;gap:2px;min-width:0}
+.dlv-tool{min-width:32px;padding:0 8px}
+/* A tool drawn as its icon (ChromeTools.tsx `IconTool`): no face at rest, so a row of them reads as glyphs, not as a
+   row of pills; pointed at, the step up; pressed (a format in force, a drawer open), a further step. The one tool
+   that matters now (Save, with edits to save) takes the surface's primary fill: that fill is the sign, never a dot. */
+.dlv-tool.is-icon{width:var(--u-tap);min-width:var(--u-tap);padding:0;background-color:transparent;color:var(--u-text-2)}
+@media (hover:hover){.dlv-tool.is-icon:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv-tool.is-icon:is([aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-on);color:var(--u-text)}
+.dlv-tool.is-icon.is-primary,.dlv-tool.is-icon.is-primary:hover:not(:disabled){background-color:var(--u-button);color:var(--u-on-button)}
+/* Pressed (the note at the top of this file): the step a hover shows, on a control that is not already pressed or the
+   primary one; an icon in the text's own colour. A pill, and the primary tool, give a little while held, and are back
+   at once when let go: nothing is still moving when the press has done its work. A segment of a two-view track is
+   chosen, not pushed: it never gives. */
+:is(.dlv-btn,.dlv-tool,.dlv-tab):active:not(:disabled,.is-primary,[aria-pressed=true],[aria-selected=true],[aria-expanded=true]){background-color:var(--dlv-over,var(--u-hover))}
+.dlv-tool.is-icon:active:not(:disabled,.is-primary){color:var(--u-text)}
+@media (prefers-reduced-motion:no-preference){
+  :is(.dlv-btn,.dlv-tool:not(.is-icon),.dlv-tool.is-primary):active:not(:disabled,.dlv-office-viewswitch>.dlv-tool){transform:scale(.97);transition:transform 80ms var(--u-ease-out)}
+}
+/* Tools that belong together sit 2px apart; a 1px rule, with room either side, parts one group from the next. */
+.dlv-tool-group{display:inline-flex;flex:none;align-items:center;gap:2px}
+.dlv-tool-sep{flex:none;align-self:center;width:1px;height:16px;margin:0 6px;background-color:var(--u-rule)}
+/* A tool a file keeps in the bar at any width (ChromeTools.tsx `kept`: a PDF's Edit) stands at its toolbar's anchored
+   end, the one the tools that come and go beside it never move: last in the top bar, whose slot ends against the bar's
+   own actions; first in a phone's bottom bar, which fills from its start. A rule parts it from the others while they
+   are there. First on a phone, it is also never over the tray's Send updates, which arrives at the foot's end. */
+.dlv-tools-kept{display:inline-flex;flex:none;align-items:center;gap:2px}
+.dlv-tools-kept:not(:first-child)::before,.dlv-tools-kept:first-child:not(:last-child)::after{content:"";flex:none;align-self:center;width:1px;height:16px;margin:0 6px;background:var(--u-rule)}
+/* Under 600px of surface a document's and a sheet's strips are one line that scrolls, as a deck's is, and keep their
+   rules; Find takes less of a narrow strip. */
+/* (A narrow strip's Find widths are sheet.css's, after its own width there.) */
+.dlv-tool-word{color:var(--u-text-2);white-space:nowrap}
+/* A number a tool row says (a zoom, a page, a count): small, in the second colour, its digits one width. */
+.dlv-readout{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dlv-menu{min-width:200px}
+
+/* Find in file (5.8): the middle slot becomes one field. */
+.dlv-find{display:flex;align-items:center;gap:2px;min-width:0}
+.dlv-find>.dlv-readout{margin-inline:6px 2px}
+.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+.dlv-find-input{width:min(280px,40cqi)}
+.dlv-input.dlv-find-input{padding-inline:14px;border-radius:var(--u-r-pill)}
+/* Find's one tint (unified.css `--u-find-*`), as a thread's and a Wiki doc's; findInFile.ts FIND_SHADOW_CSS says the same, verbatim. */
+::highlight(dlv-find){background-color:var(--u-find-bg)}
+::highlight(dlv-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}
+/* A PDF's page is white paper in Dark and in Light, its words drawn on the canvas under a see-through text layer: Find's
+   tint is the page's own ink (`--dla-mark`, adapters.css) laid over it, see-through, so the drawn glyphs stay crisp under
+   a match (20%) and the current one (45%), never covered by an opaque fill or lost white on white. Said on the page (the
+   tokens) and on its highlights by name, as a highlight takes its custom properties from where it is painted. */
+.dla-pdf-page{--u-find-bg:color-mix(in srgb,var(--dla-mark,#121311) 20%,transparent);--u-find-current-bg:color-mix(in srgb,var(--dla-mark,#121311) 45%,transparent);--u-find-current-fg:transparent}
+.dla-pdf-page ::highlight(dlv-find){background-color:color-mix(in srgb,var(--dla-mark,#121311) 20%,transparent)}
+.dla-pdf-page ::highlight(dlv-find-current){background-color:color-mix(in srgb,var(--dla-mark,#121311) 45%,transparent);color:transparent}
+
+/* -------------------------------------------------------------------------------------- the row and banner */
+.dlv-row{display:flex;flex-direction:column;min-width:0}
+.dlv-row>*{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:calc(var(--u-tap) + 8px);padding:0 8px;border-bottom:1px solid var(--u-rule)}
+/* Under 880px of surface the file's tools take this row (5.5); it is drawn only while it holds a tool, and scrolls
+   sideways rather than squeezing a tool to nothing. */
+.dlv-tool-row{justify-content:flex-start;overflow-x:auto;scrollbar-width:thin}
+.dlv-tool-row:not(:has(.dlv-tools>*,.dlv-find)){display:none}
+.dlv-tool-row .dlv-tools,.dlv-tool-row .dlv-find{flex:none;margin-inline:0 auto}
+/* A phone's find row: the field takes the row's width, its steps and its close at the end. It is the bar's own second
+   line, edge to edge under the bar's rule, so the field is one element upright and on its side (`findBar`). */
+.dlv[data-placement=mobile]>.dlv-bar:has(>.dlv-find-row){flex-wrap:wrap;row-gap:0;padding-bottom:0}
+.dlv-bar>.dlv-find-row{position:relative;display:flex;flex:0 0 calc(100% + 2*var(--u-gutter));align-items:center;box-sizing:border-box;min-width:0;min-height:calc(var(--u-tap) + 8px);margin:3px calc(-1*var(--u-gutter)) 0;padding:1px 8px 0}
+.dlv-bar>.dlv-find-row::before{content:"";position:absolute;inset-inline:0;top:0;height:1px;background:var(--u-rule)}
+.dlv-find-row .dlv-find{flex:1 1 auto;margin:0}
+.dlv-find-row .dlv-find-input{flex:1 1 0;width:auto;min-width:0}
+.dlv-find-line{display:contents}
+.dlv-find-line>.dlv-readout{margin-inline:6px 2px}
+.dlv-own-row{justify-content:flex-start}
+/* Compare's row under 1100px: the bar's gutter, room above and below a wrapped line, and Next under Compare (the bar's
+   right slot insets its last button 4px). The stepper takes what Rev 1 | Rev 2 leaves while 260px are left, else its
+   own line; its pill gives way first. */
+.dlv-cmp-row{justify-content:space-between;flex-wrap:wrap;gap:6px 8px;padding:6px var(--u-gutter)}
+.dlv-cmp-row>.dlv-stepper{flex:1 1 260px;justify-content:flex-end}
+.dlv-cmp-row>.dlv-stepper>.dlv-tool:last-child{margin-inline-end:4px}
+.dlv-cmp-row>.dlv-stepper .dlv-step-pill{max-width:none}
+.dlv-banner-stack{display:grid}
+.dlv-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;min-height:calc(var(--u-tap) + 12px);margin:0;padding:6px 8px 6px 12px;background:var(--u-panel)}
+.dlv-banner-actions{display:inline-flex;flex-wrap:wrap;gap:8px}
+/* A notice's actions stay together as one group: beside its words when they fit, else on their own line under them. */
+.dlv-notice-actions{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
+/* A proposal in view (Iter 1.6): one compact 36px strip, tokens and no sentence. `Proposal`, the agent's summary cut to
+   its one line, `Stale` where its base moved, then Edit Rev H and the decisions at the end. */
+.dlv-banner.dlv-proposal{flex-wrap:nowrap;gap:8px;min-height:36px;padding:2px 4px 2px 12px}
+.dlv-proposal-words{display:flex;flex:1 1 auto;flex-wrap:nowrap;align-items:center;gap:8px;margin:0;min-width:0;overflow:hidden}
+.dlv-proposal-head{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-small);font-weight:600;white-space:nowrap}
+.dlv-proposal-sum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-proposal-stale{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-proposal.is-stale .dlv-proposal-stale{color:var(--u-text);background:var(--dlv-on);font-weight:600}
+.dlv-proposal-actions{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;flex:none}
+.dlv-archived{font:var(--u-t-name)}
+/* The archived line sits on the surface's gutter, as its bar's title does (#22269). */
+.dlv-banner.dlv-archived{padding-inline:var(--u-gutter)}
+.dlv-error{margin:4px 0;color:var(--u-text);font:var(--u-t-name)}
+.dlv-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+
+/* ---------------------------------------------------------------------------------------------------- body */
+/* Only the body stretches; min-height:0 holds from the body to the box that scrolls. Notes beside the file is placed
+   by name in the body's second column; as a sheet it is out of the flow, at the body's end, and the body clips it. */
+.dlv-body{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"main";min-height:0;overflow:clip}
+.dlv-main{grid-area:main;display:flex;min-width:0;min-height:0}
+.dlv-side{display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-areas:"head" "canvas";flex:1 1 0;min-width:0;min-height:0}
+.dlv-side>.dlv-cmp-head{grid-area:head}
+.dlv-side>.dlv-canvas{grid-area:canvas}
+/* The canvas is its area's height, said outright: an adapter's `height:100%` (a video's stage among them) never resolves
+   against an auto height, as WebKit can leave a stretched grid area's child. A card's crop sizes its own (below). */
+.dlv:not([data-placement=inline]) .dlv-side>.dlv-canvas{height:100%}
+.dlv-canvas{position:relative;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:var(--u-ground)}
+/* A sheet and a deck scroll inside themselves (the grid, the filmstrip, the stage): the canvas around them never draws a
+   second scrollbar. A document still scrolls on the canvas. */
+.dlv-canvas:has(>.dlv-office :is(.dlv-sheet,.dlv-deck)){overflow:hidden}
+/* The bars stand out from the ground and from a card's panel alike, in Dark and in Light; they pulse only where motion
+   is welcome, each a beat after the one above. */
+.dlv-skel{display:block;height:12px;border-radius:6px;background:color-mix(in srgb,var(--u-text) 16%,var(--u-panel))}
+.dlv-skel:nth-child(2n){width:80%}
+.dlv-skel:nth-child(3n){width:60%}
+@media (prefers-reduced-motion:no-preference){
+  .dlv-skel{animation:dlv-skel-pulse 1.6s ease-in-out infinite}
+  .dlv-skel:nth-child(2){animation-delay:.16s}
+  .dlv-skel:nth-child(3){animation-delay:.32s}
+  .dlv-skel:nth-child(4){animation-delay:.48s}
+  .dlv-skel:nth-child(5){animation-delay:.64s}
+}
+@keyframes dlv-skel-pulse{50%{opacity:.6}}
+
+/* True paper: white by default, even in dark chrome; Dim paper only darkens it, never inverts it. */
+.dlv-paper{background:var(--dlv-paper);color:var(--dlv-ink);color-scheme:light}
+.dlv-paper[data-paper=dim]{filter:brightness(.82)}
+
+/* Office: sheet */
+/* A column, never a 3-row grid: read-only, the formula bar is not drawn, and the grid must still take the stretch while
+   the sheet tabs keep their own height at the end. */
+.dlv-sheet{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0}
+.dlv-formula,.dlv-sheet-foot{flex:none}
+.dlv-formula{display:flex;gap:8px;align-items:center;padding:6px 8px;background:var(--u-panel)}
+.dlv-formula-at{display:inline-grid;place-items:center;flex:none;min-width:56px;min-height:28px;padding:0 6px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--dlv-well);color:var(--u-text-2);font:var(--u-t-code)}
+/* The cell's contents read as a field on the panel, not as more panel. */
+.dlv-formula .dlv-input{border-radius:calc(var(--u-tap)/2);background:var(--dlv-well)}
+.dlv-grid-wrap{flex:1 1 0;min-height:0;overflow:auto}
+.dlv-grid{border-collapse:collapse;font:13px/18px var(--u-sans);table-layout:fixed}
+.dlv-grid th{position:sticky;top:0;z-index:1;min-width:40px;padding:2px 6px;background:#EFEFEA;color:#44463F;font-weight:500;border:1px solid #D6D6CF}
+.dlv-grid tbody th{left:0;top:auto;z-index:1}
+.dlv-grid .dlv-corner{left:0;z-index:2}
+.dlv-grid td{position:relative;min-width:72px;max-width:240px;height:24px;padding:1px 6px;border:1px solid #E4E4DE;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:cell}
+/* A cell's words stand at its bottom unless its format says otherwise: Excel's default, which the engine's own
+   alignment says too (`alignItems: flex-end`, so a cell given only Align left came down to the bottom while its
+   unformatted neighbours stayed in the middle: #46857 Minor 4), and what the Vertical align tool shows for both. The
+   bottom padding is half the row's room past one line (23px inside the gridlines less a line of 18px, or of 1.3em in a
+   larger font), so at a row's own height the words sit exactly where Middle puts them, on the marker's line; a taller
+   row shows them at its foot as Excel does. Only for one line with room to spare: `--cell-foot` says the plain 1px
+   instead for a cell aligned top or middle (so Top lifts and Middle centres) or wrapped (`cellStyle`), and for a row
+   with a height of its own (`sizeCss`, SpreadsheetEditor.tsx), so neither grows for it (#55880 P2-2). A variable, never
+   an inline padding: a cell being edited keeps its 0 (sheet.css). Every cell of the grid takes this rule, and an Enter
+   styles and lays them out again: no `lh` here, nor a selector that reads each cell's style (#52189). */
+.dlv-grid td{vertical-align:bottom;padding-bottom:var(--cell-foot,clamp(1px,11.5px - .65em,2.5px))}
+/* A press, a Shift+click or a drag over the cells (the fill handle's too) never draws the browser's own text selection
+   across them, nor a finger's callout; a cell typed in selects its text as ever (WebKit leaves a field in an
+   unselectable cell unselectable unless it is said again). Cmd/Ctrl+C copies the selected
+   cells' values as tab-separated text, never a text selection. */
+.dlv-grid td{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.dlv-grid td.is-editing,.dlv-grid .dlv-cell-input{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+.dlv-grid td.is-num{text-align:right}
+/* A cell's text in its own box, clipped there. */
+.dlv-grid .dlv-cell-v{display:block;overflow:hidden;text-overflow:ellipsis;white-space:inherit}
+.dlv-grid td[aria-selected=true]{background:#DCE7F7;outline:1px solid #3A6DB8;outline-offset:-1px}
+.dlv-grid td.is-noted{outline:2px solid #121311;outline-offset:-2px}
+.dlv-sheet-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:var(--u-panel)}
+.dlv-tabs{display:flex;gap:4px;overflow-x:auto;padding:6px 8px;border-top:1px solid var(--u-rule);min-height:calc(var(--u-tap) + 8px);align-items:center}
+.dlv-sheet-foot .dlv-tabs{padding:0;border:0}
+
+/* Office: document */
+.dlv-doc{max-width:820px;margin:16px auto;padding:56px 64px;border-radius:4px;font:15px/1.6 Georgia,"Times New Roman",serif}
+.dlv-para{position:relative;margin:0 0 .6em;white-space:pre-wrap}
+.dlv-para.is-h1{font-size:1.6em;font-weight:700;margin-top:.8em}
+.dlv-para.is-h2{font-size:1.3em;font-weight:700;margin-top:.7em}
+.dlv-para.is-h3,.dlv-para.is-h4,.dlv-para.is-h5,.dlv-para.is-h6{font-weight:700}
+.dlv-doc-table{border-collapse:collapse;margin:0 0 1em;width:100%}
+.dlv-doc-table td{border:1px solid #C9CAC3;padding:4px 8px;vertical-align:top}
+
+/* Office: deck */
+.dlv-deck{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1 1 0;height:100%;min-height:0}
+.dlv-filmstrip{margin:0;padding:8px;list-style:none;overflow:auto;background:var(--u-panel)}
+.dlv-film{display:flex;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:var(--u-r-hover);background:none;text-align:left}
+.dlv-film[aria-current=true]{background:var(--u-step)}
+.dlv-film-n{color:var(--u-text-2);min-width:2ch}
+.dlv-film-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-stage{position:relative;display:grid;place-items:center;padding:16px;min-height:0;overflow:auto}
+.dlv-slide-markers{position:absolute;top:24px;right:24px;display:flex;gap:4px}
+
+/* Office */
+.dlv-office{display:flex;flex-direction:column;height:100%;min-height:0}
+.dlv-office>:last-child{flex:1 1 0;min-height:0}
+
+/* Note markers: a number, never a dot. A draft's is hollow until it is sent. */
+/* The class twice: a marker sits under a screen (`.scr`), whose `.scr button{color:inherit}` (0,1,1) would otherwise
+   paint its number in the cell's own ink, #121311 on #121311 (Film 2 capture). A draft's and a selected one's rules name
+   the class once (0,2,0, over `.scr button` too): the same weight, so a selected draft takes the selected ring by source
+   order. The base rule places a marker outside a sheet; a sheet's cell places its own below. */
+.dlv-marker.dlv-marker{position:absolute;top:2px;inset-inline-end:2px;min-width:18px;height:18px;padding:0 4px;border:0;border-radius:9px;background:#121311;color:#FFFFFF;font:600 11px/18px var(--u-sans);text-align:center}
+/* In a sheet's cell: centred on the row (24px, 36px under a finger, so an 18px or 28px badge keeps 1px or more inside a
+   noted cell's own 2px inset ring), 3px in from the end corner, and the cell keeps that corner for it (30px: room for a
+   three-digit number), so it never sits over the cell's words. */
+/* A sheet cell's marker keeps 3px a side round its count (#film2 :435): a 3-digit count clears the right-aligned words
+   beside it in a fixed 76px column, LTR and RTL; a 1-digit one stays an 18px circle (its min-width). */
+.dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px}
+.dlv-grid td.has-note:not(.is-editing){padding-inline-end:30px}
+/* A number stands right-aligned on its column's edge, noted or not: its marker rides the cell's left corner and the
+   cell keeps that corner instead, so a noted 42000 lines up with the 25000 under it (Film 2 Layer 3 craft). Physical
+   left, as a number's right alignment is physical: right to left, the number still ends at the right. A list cell keeps
+   its list button's 24px at the end (sheet-po2b.css), noted or not, so its digits stay clear of the button and in line
+   with the unnoted list cells under it. */
+.dlv-grid td.is-num>.dlv-marker.dlv-marker{inset-inline:auto;left:3px}
+.dlv-grid td.is-num.has-note:not(.is-editing){padding-inline-end:6px;padding-left:30px}
+.dlv-grid td.is-num.has-note.has-list:not(.is-editing){padding-inline-end:24px}
+/* At rest, a noted number with a list rule (`has-list-rule`, below) keeps the 18px its button will take at the end on its
+   marker's side instead: the digits stay in line with the unnoted numbers under them, and the press that shows the
+   button moves the room across, never the column's width. */
+.dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:48px}
+/* Right to left, a list cell's button rides the left corner: the marker steps in past it (1px + 20px + 3px). By the
+   `dir` attribute, on the cell or above it: the build lowers `:dir()` to language lists that never match it. */
+:where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker.dlv-marker{left:24px}
+:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:51px}
+/* A text cell's list button rides its end corner, as a number's does right to left: its marker steps in past it the
+   same way (1px + 20px + 3px), never under or over the button, and the cell keeps the marker's room in from it (N1).
+   A noted cell with a list rule (`has-list-rule`, SpreadsheetEditor.tsx) keeps that room and its marker's place at
+   rest, not only while selected (`has-list`, which draws the button): a press that shows the button never widens the
+   column, nor moves the columns beside it or the marker (#46857 Minor 1). Only in a column that sizes itself to its
+   cells: one with a width of its own never moves, so its cells keep that room for their words. */
+.dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker.dlv-marker{inset-inline-end:24px}
+.dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:51px}
+/* Right to left, a cell aligned left (its own format: physical, as a number's right) has its words at the left edge,
+   where the end corner is: its marker rides the right corner instead, and the cell keeps that corner, so the words
+   never stand under the marker nor indented from their unnoted neighbours (#46857 Minor 3). So do English words with no
+   alignment of their own, which the editor draws `dir=auto` (`is-left`, `standsLeft`). A list button stays at the end
+   corner (the left): the two take opposite corners, and at rest its room is kept on the marker's side, as a number's
+   is. `cellStyle` writes the alignment in lower case. */
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker{inset-inline:auto;right:3px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-left:6px;padding-right:30px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing){padding-left:24px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:6px;padding-right:48px}
+.dlv-para .dlv-marker{position:static;margin-left:6px;vertical-align:super}
+/* A slide's own notes stand on the stage, not on the paper: their numbers take the theme's ink, or in Dark the disc is the
+   colour behind it. */
+.dlv-slide-markers .dlv-marker{position:static;background:var(--u-text);color:var(--u-ground)}
+.dlv-marker.is-draft{background:#FFFFFF;color:#121311;outline:1.5px solid #121311;outline-offset:-1.5px}
+/* The selected ring inside the badge, a 1px rim of white between it and the face: it never reaches the cell's gridlines
+   or a noted cell's own inset ring (Film 2 Layer 3 craft). An outline still, so forced colors keep it. */
+.dlv-marker.is-selected{outline:2px solid #3A6DB8;outline-offset:-2px;box-shadow:inset 0 0 0 3px #FFFFFF}
+.dlv-slide-markers .dlv-marker.is-draft{background:var(--u-ground);color:var(--u-text);outline-color:var(--u-text)}
+.dlv-slide-markers .dlv-marker.is-selected{outline-color:#3A6DB8;box-shadow:inset 0 0 0 3px var(--u-ground)}
+/* Focused from the keyboard, the same rings in the same place: a screen's `.scr :focus-visible{outline-offset:2px}`
+   (board9c.css, @scope (.bd)) weighs as much as the two above and wins them by scope proximity; these outweigh it. */
+.dlv .dlv-marker.is-draft:is(:focus,:focus-visible){outline-offset:-1.5px}
+.dlv .dlv-marker.is-selected:is(:focus,:focus-visible){outline-offset:-2px}
+
+/* ------------------------------------------------------------------------------------------------ Notes (8) */
+/* From 720px of surface: a rail at the end, --u-ctx wide, a rule at its start. Under it: a sheet over the foot. */
+.dlv-notes{grid-area:notes;display:flex;flex-direction:column;min-height:0;width:var(--u-ctx);border-inline-start:1px solid var(--u-rule);background:var(--u-ground)}
+.dlv[data-notes=open] .dlv-body{grid-template-columns:minmax(0,1fr) var(--u-ctx);grid-template-areas:"main notes"}
+.dlv-notes .dlv-sheet-handle{display:none}
+@container dlv (max-width:719px){
+  .dlv[data-notes=open] .dlv-body{grid-template-columns:minmax(0,1fr);grid-template-areas:"main"}
+  /* Out of the flow and out of the grid: an area the one-column body has not would leave the sheet no width. It is a
+     sheet from the foot as the kit's are (unified.css `--_sheet-*`: its corners, its top edge, its grab), at one of two
+     heights: half (`--dlv-sheet-half` of the body) and whole (all but `--dlv-sheet-top`, the body's: the file reads it
+     too). Pulled up by its grab it grows by as much as the finger goes (`--u-lift`, kit/sheetDrag.ts), never past
+     whole. */
+  .dlv-body{--dlv-sheet-top:8px}
+  .dlv-notes{grid-area:auto;position:absolute;inset:auto 0 0 0;--dlv-sheet-half:56%;width:auto;height:calc(var(--dlv-sheet-half) + var(--u-lift,0px));max-height:calc(100% - var(--dlv-sheet-top));z-index:3;border:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;background:var(--u-panel);box-shadow:var(--_sheet-edge,0 0 0 transparent),var(--u-shadow-float)} /* taste-skill-ignore: the Notes sheet is a real overlay */
+  .dlv-notes[data-detent=full]{height:calc(100% - var(--dlv-sheet-top))}
+  /* Writing a note with the keys up: the sheet takes what is left above them, its field never squeezed under half. */
+  html[data-u-kb] .dlv[data-placement=mobile] .dlv-notes:focus-within{height:calc(100% - var(--dlv-sheet-top))}
+  /* What a whole sheet leaves clear at the body's top is the surface's own ground, never the top edge of the file's
+     tools: the file is cut to under the sheet's corners while the sheet stands whole (by its grab, or held whole by
+     the keys), so the gap and the two corners show nothing of it (a scrollbar's end stood in one). It is itself again
+     the moment a finger takes the sheet (`data-settled`): a sheet pulled down uncovers a file drawn whole. And it is
+     cut only once the sheet is there: eased up by a press (`data-rising`, DeliverableSurface.tsx), its top edge is
+     still on its way over the tools. */
+  .dlv-body:has(>.dlv-notes[data-detent=full]:not([data-settled],[data-rising]))>.dlv-main{clip-path:inset(calc(var(--dlv-sheet-top) + var(--_sheet-r,20px)) 0 0 0)}
+  html[data-u-kb] .dlv[data-placement=mobile] .dlv-body:has(>.dlv-notes:focus-within:not([data-settled]))>.dlv-main{clip-path:inset(calc(var(--dlv-sheet-top) + var(--_sheet-r,20px)) 0 0 0)}
+  .dlv-notes .dlv-sheet-handle{display:block}
+  .dlv-notes{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+  html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+  /* On the sheet's panel the segmented track and the edits card are a step the other way, on the ground. */
+  .dlv-notes .seg.dlv-seg{background:var(--u-ground)}
+  html[data-mode="paper"] .dlv-notes .seg.dlv-seg{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+  .dlv-notes .dlv-note.is-edits{background:var(--u-ground)}
+  /* A selected note on the sheet takes the sheet's step: its buttons rest a step the other way, on the panel. */
+  .dlv-notes .dlv-note.is-selected .dlv-btn{--u-step:var(--u-panel)}
+  /* The sheet is the panel's colour: its fields sit in composers that take the ground (notes-rail.css), never ringed. */
+}
+/* The sheet's handle is its whole top edge under a finger, the kit's grab drawn at its middle: pressed, it steps the
+   sheet between half and whole; dragged, the sheet follows the finger (kit/sheetDrag.ts, wired in
+   DeliverableSurface.tsx). The move is the handle's own: the page takes no scroll from it. */
+.dlv-sheet-handle{flex:none;align-self:stretch;height:24px;padding:0;border:0;background:none;position:relative;touch-action:none}
+.dlv-sheet-handle::after{content:"";position:absolute;left:calc(50% - 18px);width:36px;top:8px;height:4px;border-radius:2px;background:var(--_sheet-grab,var(--u-text-2))}
+/* The sheet rises as the kit's do, and a press on its grab eases it to its other height. Not while a finger holds it
+   (`data-settled`), and never while a note is being written (a field of its own in focus, the keys up with the focus
+   in it): the height it takes for that comes with the keyboard's own slide (shell/viewport.ts), which leaves alone
+   whatever moves by itself, and a press on its grab then steps it at once. These two are all that ease its height: a
+   rail's is its row's. Let go with the keys still up, it eases back to its own height ahead of their way out, as it
+   always has: nothing slides it then, and with no ease it would drop from whole to half in one frame. */
+@media (prefers-reduced-motion:no-preference){
+  @container dlv (max-width:719px){
+    .dlv-notes:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}
+    html:not([data-u-kb]) .dlv-notes:not(:has(:is(textarea,input,[contenteditable]):focus)){transition:height var(--_sheet-t,320ms) var(--u-ease-nav)}
+    html[data-u-kb] .dlv-notes:not(:focus-within){transition:height var(--u-move) var(--u-ease)}
+  }
+}
+.dlv-notes-list{display:flex;flex-direction:column;min-height:0;flex:1 1 0}
+.dlv-notes-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 8px 8px 12px}
+.dlv-notes-hide{color:var(--u-text-2)}
+@media (hover:hover){.dlv-notes-hide:hover{color:var(--u-text)}}
+.dlv-notes-scroll{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 8px 8px}
+.dlv-notes-field{flex:none;padding:8px 12px;border-top:1px solid var(--u-rule)}
+.dlv-sec{margin:12px 4px 6px;font:var(--u-t-small);color:var(--u-text-2)}
+.dlv-note-rows,.dlv-replies{margin:0;padding:0;list-style:none;display:grid;gap:2px}
+.dlv-note{padding:6px 4px;border-radius:var(--u-r-panel)}
+.dlv-note.is-selected{background:var(--u-step)}
+/* A selected note's fill is a resting button's: its buttons (Reply, a draft's Save) step up, so they keep their pill. */
+.dlv-note.is-selected .dlv-btn{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
+html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground))}
+.dlv-note-head{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--u-row);padding:0 4px;border:0;border-radius:var(--u-r-hover);background:none;text-align:left}
+.dlv-num{display:inline-grid;place-items:center;flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button);font:var(--u-t-small)}
+.dlv-num.is-draft{background:transparent;color:var(--u-text);box-shadow:inset 0 0 0 1.5px var(--u-text)}
+.dlv-place{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-code)}
+.dlv-place.is-lost{text-decoration:line-through}
+/* A note on a picture: its name gives way (to a few letters) and its region (`Box (35%, 61% · 29%×6%)`) never does. */
+.dlv-place.has-token{display:inline-flex;flex:0 1 auto;align-items:baseline;min-width:0;text-overflow:clip}
+.dlv-place-n{flex:0 1 auto;min-width:4ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-place-t{flex:none;white-space:pre}
+.dlv-badge{margin-inline-start:auto;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-badge.is-loud{color:var(--u-text);font:var(--u-t-name)}
+.dlv-note[data-badge=resolved]{opacity:.7}
+.dlv-note-body,.dlv-note-by{margin-block:4px 0;margin-inline:30px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.dlv-note-by{color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-replies{margin-block:6px 0;margin-inline:30px 0;padding-inline-start:8px;border-inline-start:1px solid var(--u-rule)}
+.dlv-replies .dlv-note-body,.dlv-replies .dlv-note-by{margin-inline-start:0}
+.dlv-row-actions{display:flex;gap:16px;margin-block:6px 0;margin-inline:30px 0}
+/* What a person wrote (a note, a reply, and the field it is written in) is its own text, each paragraph in its own
+   direction (`plaintext`): `Picture note 1.` keeps its full stop at its end in a right-to-left app, an Arabic note
+   reads right to left in a left-to-right one, and neither turns the row around it (its indent stays the app's). */
+.dlv-note-body,.dlv-reply>span:not(.dlv-note-by),.dlv-notes textarea.dlv-input{unicode-bidi:plaintext}
+/* Notes' lines stand on the app's start side (the screen's `.scr{text-align:left}` held them left, right to left too); a
+   person's words align with the column they sit in, whichever direction each paragraph reads in. Said by side and by
+   the dir attribute: `start` under `plaintext` is each paragraph's own start, and Chrome computes `match-parent` to it. */
+.dlv-notes{text-align:start}
+.dlv-note-body,.dlv-reply>span:not(.dlv-note-by){text-align:left}
+.dlv-note-body:is([dir=rtl],[dir=rtl] *),.dlv-reply>span:not(.dlv-note-by):is([dir=rtl],[dir=rtl] *){text-align:right}
+.dlv-empty{display:grid;gap:4px;margin:24px 12px;color:var(--u-text-2)}
+.dlv-empty p{margin:0}
+.dlv-empty-t{color:var(--u-text);font:var(--u-t-name)}
+.dlv-compose{display:grid;gap:6px}
+.dlv-compose-at{margin:0;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-input{width:100%;box-sizing:border-box;min-height:var(--u-tap);padding:6px 12px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:inherit;font:inherit;resize:vertical}
+/* A note, a reply or the words with Send are of any length (#37386): the field stops growing at a bounded height and
+   scrolls inside itself, never past the rail's width. */
+textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+/* A search field's clear is the sprite's own cross in the field's ink, never the browser's (a blue cross in Light, no
+   part of the kit; the kit's search field draws its own too). A filter list's field stands on the page's body. */
+:is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin:0 0 0 6px;background:currentColor;opacity:.6;cursor:pointer;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat}
+
+/* ------------------------------------------------------------------------------------------------ the foot (7) */
+.dlv-foot{border-top:1px solid var(--u-rule);background:var(--u-ground)}
+.dlv-tray-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 8px 8px 12px}
+.dlv-tray-summary{min-width:0;padding:0;border:0;background:none;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Whatever ends the phone's surface keeps clear of the home bar: a host's own foot (an ask's
+   answers, a notice's actions, with the tray beside them when a notice sends back to its thread), what waits to send,
+   or the file's tools with nothing under them. `--u-safe-b` is 0 while the keys are up (unified.css). A tray inside a
+   host's foot takes none of its own: the foot around it has it once. */
+.dlv[data-placement=mobile]>.dlv-host-foot{padding-bottom:max(8px,var(--u-safe-b))}
+.dlv[data-placement=mobile]>.dlv-foot:not(.dlv-host-foot)>.dlv-tray-foot{padding-bottom:max(8px,var(--u-safe-b))}
+.dlv[data-placement=mobile]:not(:has(>.dlv-foot))>.dlv-bottom{padding-bottom:max(6px,var(--u-safe-b))}
+/* Nothing at the foot at all (no tray, no host foot, no bottom tools: a file only read): the surface itself keeps its
+   end, and the Notes sheet laid on it, clear of the home bar. */
+.dlv[data-placement=mobile]:not(:has(>.dlv-foot,>.dlv-bottom:not(:empty))){padding-bottom:var(--u-safe-b)}
+.dlv-chip{display:inline-flex;align-items:center;gap:2px;box-sizing:border-box;max-width:40%;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background:var(--u-step);font:var(--u-t-small)}
+.dlv-chip-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-chip-x{display:inline-grid;place-items:center;min-width:24px;min-height:24px;padding:0;border:0;border-radius:12px;background:none;color:var(--u-text-2)}
+.dlv-chip-x:active{color:var(--u-text)}
+@media (hover:hover){.dlv-chip-x:hover{color:var(--u-text)}}
+.dlv-chip-x>.ic{width:12px;height:12px;stroke-width:2}
+/* Every chip is one 28px pill, a × or none (Whole file, Region ×, S!A1 ×; #38404): the ×'s mark 6px after the
+   words and 10px in from the chip's end (its centre); its press reaches back over the words' last 2px, never past the
+   chip's end. Under a finger the press is 44 by 44 inside the same pill (touch, below). */
+.dlv-chip:has(>.dlv-chip-x){padding-inline-end:0}
+.dlv-chip>.dlv-chip-x{box-sizing:border-box;width:24px;height:24px;margin-inline:-4px 0;padding-block:0;padding-inline:0 4px;justify-items:end}
+.dlv-decide{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:8px var(--u-gutter) 12px}
+.dlv-decide-words{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;min-width:0}
+/* The proposal's decisions (the strip under the bar, Compare's foot) are pills like every other control. */
+.dlv-proposal-actions .dlv-btn{border-radius:var(--u-r-pill)}
+.dlv-decide .dlv-btn{padding-inline:14px}
+@media not (pointer:coarse){.dlv-decide .dlv-proposal-actions{gap:8px}}
+.dlv-host-foot{padding:8px 12px}
+/* A notice's file Expanded with what waits (Notice Focus from a thread): the tray, its one send, then the notice's own
+   actions, on one line where there is room; the actions wrap under the tray on a phone. */
+.dlv-host-foot.has-tray{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.dlv-host-foot.has-tray>.dlv-tray-foot{flex:1 1 280px;min-width:0;padding:0}
+.dlv-host-foot.has-tray>:not(.dlv-tray-foot){flex:none}
+.dlv-nav{border-top:1px solid var(--u-rule)}
+.dlv-bottom{display:flex;overflow-x:auto;padding:6px 8px;background:var(--u-ground)}
+
+/* ---------------------------------------------------------------------------------------------- Compare (10) */
+/* Side by side from 1100px of surface (two equal columns, a rule between); one at a time under it (2.4, 10). */
+.dlv-cmp-head{display:flex;gap:8px;align-items:baseline;margin:0;padding:6px var(--u-gutter);border-bottom:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-cmp-head strong{color:var(--u-text);font:var(--u-t-name)}
+.dlv-compare>.dlv-side+.dlv-side{border-inline-start:1px solid var(--u-rule)}
+.dlv-compare[data-show=after]>.dlv-side[data-side=before],.dlv-compare[data-show=before]>.dlv-side[data-side=main]{display:none}
+/* Notes stand aside in Compare: no quoted-note chips over one side only, so both sides' words start on one line. */
+.dlv-compare .dla-quotes{display:none}
+.dlv-compare>.dlv-side>.dlv-cmp-head{display:none}
+@container dlv (min-width:1100px){
+  .dlv-compare>.dlv-side{display:grid!important}
+  .dlv-compare>.dlv-side>.dlv-cmp-head{display:flex}
+  .dlv-cmp-row{display:none}
+}
+.dlv-stepper{display:flex;flex:0 1 auto;align-items:center;gap:2px;min-width:0}
+.dlv-stepper>:is(.dlv-btn,.dlv-tool){flex:none}
+.dlv-stepper .dlv-step-pill{flex:0 1 auto;min-width:0;max-width:min(40cqi,100%);overflow:hidden}
+.dlv-step-where{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--u-text-2)}
+
+/* ----------------------------------------------------------------------------------------------- fallback */
+/* Opening and not opened (DeliverableView, before the surface mounts; .dlv-skel's bars above). A state sits at the top of
+   whatever holds it, at its own height: a host's full-height grid row never stretches it, nor splits that height among
+   its words and a button (the Retry drawn as a pane-wide oval). One rule (#18388 M6). */
+.dlv-state{display:grid;gap:10px;align-self:start;align-content:start;box-sizing:border-box;margin:0;padding:24px var(--u-gutter)}
+.dlv-state.dlv-trouble{justify-items:start}
+/* The bar a host that can close the file gets while it opens or after it failed: the surface's own bar, then the state. */
+.dlv-state-shell{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0;container-type:inline-size;container-name:dlv;
+  background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
+.dlv-state-shell>.dlv-bar>.dlv-bar-slot[data-slot=right]:empty{display:none}
+.dlv-state-shell[data-placement=mobile]{position:fixed;top:var(--vv-top,0px);right:0;bottom:auto;left:0;height:var(--app-h,min(100%,100dvh));z-index:40;box-sizing:border-box;padding-right:var(--u-safe-r,0px);padding-left:var(--u-safe-l,0px);padding-top:var(--u-safe-t)}
+/* The phone's bar is the surface's own height on any pointer, so the file never moves the bar down as it opens. */
+.dlv-state-shell[data-placement=mobile] .dlv-bar{min-height:calc(50px + 1px);padding-block:3px}
+.dlv-state-shell[data-placement=mobile] .dlv-title{font:var(--u-t-bar)}
+.dlv-state-shell[data-placement=fullpage] .dlv-title,.dlv-state-shell[data-placement=compare] .dlv-title{font:var(--u-t-title)}
+.dlv-fallback{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;justify-items:start;align-content:start;align-self:start;width:min(520px,calc(100% - 2*var(--u-gutter)));max-width:520px;margin:24px auto;padding:20px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+/* The file's glyph stands beside what the card says; its kind, size and Download line up under those words. */
+.dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-fallback>:not(.dlv-fallback-i){grid-column:2}
+.dlv-fallback-meta{display:flex;gap:0;margin:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-fallback-meta>span+span::before{content:"·";margin-inline:6px}
+.dlv-fallback-why{margin:0;font:var(--u-t-name)}
+/* An Office file that never opens says why and what to do, on the same card in the editor's place: its own height, never
+   the editor's (`.dlv-office>:last-child` fills). */
+.dlv-fallback-said{display:grid;gap:4px}
+.dlv-fallback-next{margin:0;color:var(--u-text-2);text-wrap:pretty}
+.dlv-office>.dlv-fallback{flex:none;align-self:stretch}
+.dlv-fallback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.dlv-fallback-actions .dlv-btn{text-decoration:none}
+/* Loading, or a Download reading over the line: dimmed, still focusable, as Load more is. */
+:is(.dlv-fallback-actions .dlv-btn,.dlv-download-btn)[aria-disabled="true"]{opacity:var(--u-dim,.45);cursor:progress}
+/* The primary one: the step's fill and the second colour, legible in both modes (as places.css's Continue). */
+.dlv-fallback-actions .dlv-btn.is-primary[aria-disabled="true"]{opacity:1;background-color:var(--u-step);color:var(--u-text-2)}
+/* On a card's crop (a picture of the file, or in a thread a 72px strip, `.dlc[data-bare]`; nothing in it pressed): what it is, centred on one flat tone step, so
+   its words stand in the preview's place and never loose on the thread's ground; the card's Open is the way in. */
+.dlv[data-placement=inline] .dlv-canvas:has(>.dlv-fallback){display:grid;align-content:center;background:var(--u-panel)}
+.dlv[data-placement=inline] .dlv-office:has(>.dlv-fallback){justify-content:center;background:var(--u-panel)}
+.dlv[data-placement=inline] .dlv-fallback{align-self:auto;width:auto;max-width:none;margin:0;padding:16px;border-radius:0;background:none}
+.dlv[data-placement=inline] .dlv-fallback-actions{display:none}
+.dlv[data-placement=inline] .dlv-fallback>.dlv-fallback-why{font:var(--u-t-ui)}
+
+/* ------------------------------------------------------------------------------------------------ placements */
+.dlv[data-placement=inline] .dlv-canvas{min-height:152px;max-height:440px}
+/* A card's crop whose words (a grid's rows, a page) run on past its foot: faded over its last line of reading text
+   (24px), never ended cut through a line. `data-cut` is set only while something is cut (DeliverableSurface,
+   inlineClip.ts) and never on a picture's, a player's or a frame's crop: a short file and an audio or video card's own
+   marks at its foot (`#22912` P2-1) stay whole. */
+.dlv[data-placement=inline] .dlv-canvas[data-cut]{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent)} /* taste-skill-ignore: an alpha mask that fades the cut words, no colour fill (as .ask>.alead.fade) */
+/* The phone's full screen is what the keyboard leaves (shell/viewport.ts: `--vv-top` where the visual viewport starts,
+   `--app-h` its height): its Notes and its foot stand on the keys, slid there with the composer's slide. Its ground is
+   edge to edge; on a phone on its side its bar, canvas, Notes and foot clear the notch or camera by the side insets
+   (`--u-safe-l/r`, physical sides: the hardware's, whatever the direction; 0 upright). */
+.dlv[data-placement=mobile]{position:fixed;top:var(--vv-top,0px);right:0;bottom:auto;left:0;height:var(--app-h,min(100%,100dvh));z-index:40;box-sizing:border-box;padding-right:var(--u-safe-r,0px);padding-left:var(--u-safe-l,0px);padding-top:var(--u-safe-t)}
+/* A native navigation bar: 50px, Back, the name and its revision, then the file's Undo and Redo while there is a step
+   to walk, Notes and More; the file's tools stand at the foot (its formatting strip), never a menu bar up here. */
+.dlv[data-placement=mobile] .dlv-bar{min-height:calc(50px + 1px);padding-block:3px}
+.dlv-nav-tools{display:contents}
+.dlv-nav-tools .dlv-tool-group{gap:0}
+.dlv[data-placement=mobile] .dlv-title{font:var(--u-t-bar)}
+.dlv[data-placement=mobile] .dlv-deck{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+.dlv[data-placement=mobile] .dlv-filmstrip{display:flex}
+
+/* ------------------------------------------------------------------------- a cloud provider's document (DL-4) */
+/* The provider's row sits in the tool row (Direction B): one whisper-quiet 32px strip (44px under a finger, its faces
+   32px) that never wraps and draws no box at rest. Its product a plain label ruled off from the mode, the mode one
+   inline switcher (Synced copy ▾), the sync word a quiet word, the action the state leads with crisp text in the ink,
+   a hairline, then ghost glyphs. Its first and last letters stand on the bar's gutter, under the name above it. Words
+   only, no dots; only the error line drops below. Never the background shorthand in any of its rules: it would reset a
+   finger's padding-box clip and paint a fill over the 44px target. Its buttons are named under the row (two classes):
+   a screen's own `.scr button{color:inherit}` outranks one class, and took Conflict's fault ink on a phone. */
+.dlv-row>.dlv-prov-row{position:relative;box-sizing:border-box;justify-content:flex-start;flex-wrap:nowrap;gap:8px;min-height:32px;padding-block:0;padding-inline:var(--u-gutter)}
+.dlv-row>.dlv-prov-row:has(>.dlv-prov-error){flex-wrap:wrap;row-gap:4px;padding-block-end:6px}
+/* Push, Pull and Open: one cluster at the row's end, held on the row (#27452 V1); the last glyph on the gutter. */
+.dlv-prov-actions{display:flex;flex:none;flex-wrap:nowrap;align-items:center;gap:2px;margin-inline:auto -6px}
+.dlv-btn.is-blocked{opacity:var(--u-dim,.45);cursor:default}
+.dlv-prov-badge{flex:none;display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+/* In the row the product is a label, not a pill: said once, ruled off from the mode by the surface's one hairline. */
+.dlv-prov-row>.dlv-prov-badge{gap:8px;height:auto;padding:0;border-radius:0;background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);font-weight:500}
+.dlv-prov-row[data-syncs]>.dlv-prov-badge::after{content:"";flex:none;width:1px;height:12px;background-color:var(--u-rule)}
+.dlv-prov-word{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+/* Conflict: the fault's one small glyph and one word (unified.css: --u-fault on an icon or a word, never a border or a
+   fill), no box. As a button it pulls the latest; pointed at, the surface's own step. */
+.dlv-prov-row .dlv-prov-word.is-conflict:not(.is-busy){color:var(--u-fault);font-weight:500}
+.dlv-prov-row .dlv-prov-conflict{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-fault);box-shadow:none;font:var(--u-t-small);font-weight:500;cursor:pointer}
+@media (hover:hover){.dlv-prov-row .dlv-prov-conflict:hover{background-color:var(--dlv-over)}}
+.dlv-prov-row .dlv-prov-conflict:active{background-color:var(--dlv-on)}
+.dlv-prov-row .ic{flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-prov-row .dlv-prov-conflict>.ic{width:14px;height:14px}
+.dlv-prov-error{flex-basis:100%;margin:0;color:var(--u-text);font:var(--u-t-small)}
+/* The mode: one inline switcher, its words in the ink and a quiet chevron, no box at rest. Its words stand where the
+   row's first letter would (the hover's pill breathes 6px past them); open, the pressed pill. */
+.dlv-prov-row .dlv-prov-mode{flex:none;display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;height:28px;margin-inline-start:-8px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-small);font-weight:500;white-space:nowrap;cursor:pointer}
+.dlv-prov-row .dlv-prov-mode>.ic{width:14px;height:14px;color:var(--u-text-2)}
+@media (hover:hover){.dlv-prov-row .dlv-prov-mode:hover:not([aria-expanded=true]){background-color:var(--dlv-over)}}
+.dlv-prov-row .dlv-prov-mode[aria-expanded=true]{background-color:var(--dlv-on)}
+.dlv-prov-mode-row{display:flex;align-items:center;gap:8px}
+/* The actions: never underlined, never a filled brick. The one the state leads with is crisp text in the ink; the
+   rest are ghosts in the second ink; any of them lights on the surface's own step when pointed at. */
+.dlv-prov-row .dlv-btn{box-sizing:border-box;gap:5px;height:28px;min-height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text-2);font:var(--u-t-small);font-weight:500;text-decoration:none}
+.dlv-prov-row .dlv-btn>.ic{width:15px;height:15px}
+.dlv-prov-row .dlv-btn.is-primary{padding:0 6px;background-color:transparent;color:var(--u-text);font-weight:600}
+.dlv-prov-row .dlv-btn.is-primary>.ic{width:14px;height:14px}
+.dlv-prov-row .dlv-btn.is-blocked{background-color:transparent;color:var(--u-text-2);font-weight:500}
+.dlv-prov-row .dlv-btn[aria-disabled=true]{cursor:default}
+@media (hover:hover){
+  .dlv-prov-row .dlv-btn:not(.is-blocked):hover:not(:disabled,[aria-disabled=true]){background-color:var(--dlv-over);color:var(--u-text)}
+  .dlv-prov-row .dlv-btn.is-blocked:hover{background-color:transparent}
+}
+.dlv-prov-row .dlv-btn:active:not(:disabled,[aria-disabled=true],.is-blocked){background-color:var(--dlv-on)}
+/* Focused from the keys, any of them takes the step a pointed-at one does: at (0,3,0) the leading and blocked rules
+   above outweigh the provider's shared step, so the row says it again after them. The blocked Push, dimmed and still
+   reachable to say why it is off, lifts its ink too (the step alone under its dim reads at about 1.1:1), even when
+   pointed at as well. */
+.dlv-prov-row .dlv-btn:focus-visible{background-color:var(--dlv-over)}
+.dlv-prov-row .dlv-btn.is-blocked:focus-visible{background-color:var(--dlv-over);color:var(--u-text)}
+/* A hairline between the action the state leads with and the ghost glyphs after it; drawn only when both are. */
+.dlv-prov-sep{flex:none;width:1px;height:12px;margin-inline:2px;background-color:var(--u-rule)}
+/* A narrow surface (a Side Panel, a phone): the product is said by the toolbar's label and Open's; a ghost Pull and a
+   syncing provider's Open are their glyphs alone, named by their labels; in Conflict the blocked Push gives way (Pull
+   leads, so the hairline stays after it, never dangling). A link-only provider (Notion) keeps its product and its
+   Open in … words at any width. */
+@container dlv (max-width:679px){
+  .dlv-prov-row[data-syncs]>.dlv-prov-badge{display:none}
+  .dlv-prov-row[data-conflict] .dlv-prov-push{display:none}
+  .dlv-prov-row .dlv-prov-pull:not(.is-primary),.dlv-prov-row[data-syncs] .dlv-prov-open{width:28px;min-width:28px;padding:0}
+  .dlv-prov-pull:not(.is-primary)>.dlv-prov-lbl,.dlv-prov-row[data-syncs] .dlv-prov-open>.dlv-prov-lbl{display:none}
+}
+/* A word at rest (Synced, Edited in Pill, Removed, Not pulled) is not drawn where the row is short of room, as the bar's
+   own state word is not (.dlv-save): it stays the live region, read out as before. Conflict (as a button or a word) and
+   a sync under way (Pulling, Pushing) are always drawn. */
+@container dlv (max-width:560px){
+  .dlv-prov-word:not(.dlv-prov-conflict,.is-busy,.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+}
+/* A phone in Conflict: Pull says Pull, its word alone, so Conflict, the mode, Pull and Open hold one row at 360px. A
+   Side Panel (about 440px) has the room for Pull latest and keeps it. */
+@container dlv (max-width:419px){
+  .dlv-prov-row[data-conflict] .dlv-prov-pull>.ic,.dlv-prov-row[data-conflict] .dlv-prov-more{display:none}
+}
+/* Past every step above (a 320px phone, a host's own words in a narrow pane), the row scrolls rather than clips or
+   wraps: its controls stay whole and reachable. The error line's row wraps instead. */
+.dlv-row>.dlv-prov-row:not(:has(>.dlv-prov-error)){overflow-x:auto;scrollbar-width:none}
+.dlv-row>.dlv-prov-row::-webkit-scrollbar{display:none}
+/* Under a finger: every control a 44px target whose face is a 32px pill inside it, as the bar above it is (Iter
+   1.6): a transparent 6px border holds the face in and every state paints only the face. Two targets side by side
+   leave 12px between their faces, so the cluster keeps no gap of its own; the mode's words and the last glyph still
+   stand on the gutter. */
+@media (pointer:coarse){
+  .dlv-row>.dlv-prov-row{min-height:44px}
+  .dlv-prov-actions{gap:0;margin-inline-end:-14px}
+  .dlv-prov-row .dlv-btn{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-prov-row .dlv-btn>.ic,.dlv-prov-row .dlv-btn.is-primary>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-conflict{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-prov-row .dlv-prov-conflict>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-mode{height:44px;min-height:44px;margin-inline-start:-14px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-prov-row .dlv-prov-mode>.ic{width:16px;height:16px}
+  @container dlv (max-width:679px){
+    .dlv-prov-row .dlv-prov-pull:not(.is-primary),.dlv-prov-row[data-syncs] .dlv-prov-open{width:44px;min-width:44px}
+  }
+}
+/* The live frame fills the canvas; the honest panel stands in its place, centred. */
+.dlv-prov{position:relative;display:grid;width:100%;height:100%;min-height:320px;background:var(--u-ground)}
+/* In a thread's card the panel fits the crop (152px, 132px on a phone), never past it: two quiet lines, no button. */
+.dlv[data-placement=inline] .dlv-prov{min-height:0;height:100%;background-color:var(--u-panel)}
+.dlv[data-placement=inline] .dlv-prov-panel{gap:4px;padding:12px 16px}
+.dlv-prov:has(.dlv-prov-hint){grid-template-rows:minmax(0,1fr) auto}
+.dlv-prov-frame{display:block;width:100%;height:100%;min-height:0;border:0;background:var(--dlv-paper)}
+.dlv-prov-hint{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0;padding:6px 12px;border-top:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-prov-hint[data-slow]{color:var(--u-text)}
+.dlv-prov-panel{align-self:center;justify-self:center;display:grid;gap:8px;max-width:44ch;padding:24px;text-align:center}
+.dlv-prov-panel-title{margin:0;font:var(--u-t-name)}
+.dlv-prov-panel-body{margin:0;color:var(--u-text-2)}
+.dlv-prov-panel-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:8px}
+.dlv-prov-panel-actions .dlv-btn{text-decoration:none}
+/* No focus rings in the provider's chrome: a focused control is drawn as a pointed-at one is. */
+:is(.dlv-prov-row,.dlv-prov-panel) :focus-visible{outline:0;background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+/* No ring drawn as a shadow either (no-focus-outline-static.test.mjs): in the row the step marks the focus (the row's
+   own buttons say it again after their leading and blocked rules, above) and Conflict keeps its fault ink; the panel's
+   primary focused is drawn as pointed at, its fill a shade toward the ground, never the grey step under its ink. */
+.dlv-prov-row .dlv-prov-conflict:focus-visible{color:var(--u-fault)}
+.dlv-prov-panel .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground));color:var(--u-on-button)}
+/* Pointed at, the panel's primary stays the kit's button, a shade toward the ground: the surface's grey step under its
+   ink would read at about 1.2:1. */
+@media (hover:hover){.dlv-prov-panel .dlv-btn.is-primary:hover:not(:disabled){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground));color:var(--u-on-button)}}
+.dlv-prov-frame:focus,.dlv-prov-frame:focus-visible{outline:0}
+
+/* -------------------------------------------------------------- one Notes drawer, returning edits (#19158) */
+.dlv-vh{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* A place picked while Notes is closed: a dot on the toggle, never a second button. */
+.dlv-notes-btn{position:relative}
+.dlv-notes-dot{position:absolute;top:-3px;right:-4px;width:7px;height:7px;border-radius:50%;background:var(--u-text);box-shadow:0 0 0 2px var(--u-ground);pointer-events:none}
+/* The field's target: a chip (Whole file, at 0:12, Sales!B3) with its × and the kind's hint beside it. */
+.dlv-compose-at{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
+.dlv-compose-at .dlv-target{max-width:100%;background:var(--u-step);color:var(--u-text)}
+.dlv-compose-hint{min-width:0;color:var(--u-text-2);font:var(--u-t-small);overflow-wrap:anywhere}
+/* The edits not yet returned: one line atop Ready to send, its tokens and a ×. */
+.dlv-note.is-edits{padding:8px 8px 8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+.dlv-edits-line{display:flex;align-items:center;gap:8px;min-width:0}
+.dlv-edits-word{flex:1;min-width:0;color:var(--u-text);font:var(--u-t-name);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-edits-count{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-edits-x{flex:none}
+/* "Send updates to thread": " to thread" folds away where the tray would be squeezed (a phone, a narrow pane). */
+.dlv[data-placement=mobile] .dlv-send-to,.dlv[data-narrow] .dlv-send-to{display:none}
+/* Send updates to thread is the notice's footer buttons' own pill (`.btn.pri`, board9a.css): the same height, padding,
+   radius, type and press as Dismiss, Start new thread and Comment beside it wherever the tray is drawn (the notice's
+   column, Expanded, the phone's), a finger's 44px under one, and 44px in a phone-sized window with a mouse as the
+   footer's buttons are there. Its hover dims as theirs does, never washed to the quiet buttons' hover; its press is
+   theirs, a 1px drop at once (never the tools' eased scale). */
+.dlv-tray-foot .dlv-btn.is-primary{height:32px;min-height:32px;padding:0 12px;border-radius:var(--u-r-pill,999px);background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);white-space:nowrap;flex:none}
+@media (hover:hover){.dlv-tray-foot .dlv-btn.is-primary:hover:not(:disabled){background-color:var(--u-button);opacity:.84}}
+.dlv-tray-foot .dlv-btn.is-primary.is-primary:active:not(:disabled){transform:translateY(1px);transition:none}
+@media (pointer:coarse){.dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}}
+.dlv[data-placement=mobile] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}
+html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}
+/* While updates wait, Send updates to thread is the one primary: the notice's Dismiss beside it steps back (saved edits
+   or not; NoticeView only knows the saved ones). Expanded here; the notice's column and the phone's in ask-view.css. */
+.dlv-host-foot.has-tray .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text)}
+/* Notes open as a sheet (under 720px of surface): the file keeps the room above it, so a film's controls, a slide, a
+   picture or code lines stay in view and in reach while a note is written (#19158 V4). */
+@container dlv (max-width:719px){
+  .dlv[data-sheet=half] .dlv-body>.dlv-main{align-self:start;height:44%}
+  /* A phone's half sheet is taller (60%), so a queued note and its Edit / Discard show without a scroll (#19158 V3). */
+  .dlv[data-placement=mobile] .dlv-notes{--dlv-sheet-half:60%}
+  .dlv[data-placement=mobile][data-sheet=half] .dlv-body>.dlv-main{height:40%}
+}
+/* A phone's half sheet shows what is ready to send above a compact field: the target on a line, then a one-row field
+   with Add note beside it, every target still a finger's size (#19158 V3). */
+.dlv[data-placement=mobile] .dlv-notes-field{grid-template-columns:minmax(0,1fr);gap:4px 8px;padding:6px 12px}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-at{grid-column:1 / -1}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-input{flex:1 1 0;min-width:0;min-height:36px;max-height:96px;padding:8px 0;resize:none}
+/* A phone's new note is one capsule: the words, the mic and Add note in a row inside it, on the sheet's ground. */
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-box{display:flex;align-items:flex-end;gap:4px;padding:4px 4px 4px 14px;border-radius:24px;background-color:var(--u-ground);box-shadow:none}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-box>.dlv-compose-acts{flex:none;flex-wrap:nowrap;gap:4px;padding:0}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-box>.dlv-compose-acts>.vb{margin-inline-start:0}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-box:has(.vbw){padding-bottom:38px}
+.dlv[data-placement=mobile] .dlv-notes-field .dlv-compose-box .vb>.vbw{inset-inline:14px auto;max-width:calc(100% - 28px)}
+.dlv[data-placement=mobile] .dlv-notes-head{padding:2px 12px}
+.dlv[data-placement=mobile] .dlv-sec{margin:4px 4px 4px}
+.dlv[data-placement=mobile] .dlv-note{padding:2px 4px}
+.dlv[data-placement=mobile] .dlv-note.is-edits{padding:2px 4px 2px 10px}
+.dlv[data-placement=mobile] .dlv-note-by{margin-top:0}
+.dlv[data-placement=mobile] .dlv-note-body{margin-top:2px}
+.dlv[data-placement=mobile] .dlv-row-actions{margin-top:0}
+/* The mic (Dictation's own, Open point 12): beside a note's field, a reply's and a draft's edit.
+   A quiet icon button in the surface's own tokens, 44px under a finger; recording, its timer, its × and the stop
+   filled. The new note's Add note keeps the row's width beside it. */
+.dlv-compose-acts{display:flex;align-items:center;gap:6px;min-width:0}
+.dlv-compose-acts>.dlv-btn{flex:1 1 auto}
+.dlv-row-actions.has-mic{align-items:center;gap:12px}
+.dlv-row-actions.has-mic>.vb{margin-inline-start:-6px}
+.dlv .vb{position:relative;display:inline-flex;align-items:center;gap:2px;flex:none;min-width:0}
+.dlv .vb>.ib{display:inline-grid;place-items:center;flex:none;width:var(--u-tap);height:var(--u-tap);min-width:var(--u-tap);padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2);cursor:pointer}
+@media (hover:hover){.dlv .vb>.ib:hover{background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
+.dlv .vb>.ib:active:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+.dlv .vb>.ib:disabled{opacity:.52;cursor:default}
+.dlv .vb .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv .vb .ic.s{width:14px;height:14px;stroke-width:2}
+.dlv .vb .ic.sq{fill:currentColor;stroke:none}
+.dlv .vb.on>.ib:last-of-type{background:var(--u-text);color:var(--u-ground)}
+.dlv .vb.busy>.ib{opacity:.55}
+.dlv .vb>.vbt{min-width:34px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:right}
+.dlv .vb>.vbw{position:absolute;right:0;bottom:calc(100% + 6px);z-index:3;width:max-content;max-width:min(280px,calc(100vw - 24px));padding:4px 8px;border-radius:var(--u-r-panel);background:var(--u-panel);box-shadow:var(--u-shadow-pop);color:var(--u-text-2);font:var(--u-t-small);white-space:normal;overflow-wrap:anywhere}
+/* In Notes the mic stands at the start of its row (a draft's Edit, a Reply, Add note): what it says (why nothing came)
+   hangs from the row's start and is never wider than the row, so the column's own edges (its scroll, the sheet, the
+   body) never cut it. On a phone Add note's mic stands in the field's right column: there it hangs from the field's
+   end, inside its padding. */
+.dlv-notes .vb{position:static}
+.dlv-notes .dlv-row-actions.has-mic,.dlv-notes .dlv-compose-acts{position:relative}
+.dlv-notes .vb>.vbw{left:0;right:auto;max-width:100%;box-sizing:border-box;padding:4px 10px;border:0;border-radius:var(--u-r-pill);background:var(--dlv-on);box-shadow:none;color:var(--u-text)}
+.dlv[data-placement=mobile] .vb>.ib{width:44px;height:44px;min-width:44px}
+
+/* ---------------------------------------------------------------------------------------------------- touch */
+@media (pointer:coarse){
+  .dlv-bar{min-height:calc(50px + 1px);padding-block:3px}
+  .dlv-btn,.dlv-tool,.dlv-tab,.dlv-icon-btn,.dlv-film,.dlv-note-head,.dlv-chip-x,.dlv-link,.dlv .seg [role=radio],.dlv .seg button{min-height:44px;min-width:44px}
+  .dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab)>.ic{width:18px;height:18px}
+  .dlv-tool.is-icon{width:44px}
+  /* A finger's Back is 44px wide whatever --u-tap says: its arrow (18px here) still stands on the gutter. */
+  .dlv-back{margin-inline-start:-13px}
+  /* The tray's words, the sheet's handle and More's rows are pressed too (#19158 V2). */
+  .dlv-tray-summary,.dlv-sheet-handle,.dlv-menu .mi{min-height:44px}
+  /* A chip keeps the 28px pill a mouse sees, never a 44px blob (#38404). Its × is a 44 square laid inside the pill (as
+     a mention's, mentions.css): flush with the chip's end, its mark 10px in from it, reaching back over the words and
+     8px above and below the face; the words keep 12px, so even a short label (Pin, A1) never lets it hang past the
+     chip's start. A standalone × (the edits line's) keeps its own 44 square. */
+  .dlv-chip>.dlv-chip-x{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-8px;margin-inline:-24px 0;border-radius:0}
+  .dlv-chip:has(>.dlv-chip-x)>.dlv-chip-text{min-width:12px}
+  /* What reaches 8px past a chip's face meets no field: 10px between the chips and the words under them (WebKit takes a
+     press up to 2px above a textarea's own box as the textarea's). */
+  .dlv-notes-field{row-gap:10px}
+  /* A kind's hint wrapped under the field's chip (a PDF's, a film's) starts below the ×'s square, never over its foot. */
+  .dlv-compose-at{row-gap:8px}
+  .dlv[data-placement=mobile] .dlv-notes-field{row-gap:10px;padding-top:8px}
+  /* The mic, its × and its stop: a finger's size wherever they are drawn (Open point 12). */
+  .dlv .vb>.ib{width:44px;height:44px;min-width:44px}
+  .dlv-sheet-handle{min-width:44px}
+  .dlv-prov-panel-actions .dlv-btn,.dlv-prov-row .dlv-btn,.dlv-prov-row .dlv-prov-conflict{min-height:44px}
+  /* A host's own foot (an ask's answers, a notice's actions) is a finger's size too, Expanded on a tablet included. */
+  .dlv-host-foot :is(.btn,button){min-height:44px;min-width:44px}
+  .dlv-marker.dlv-marker{min-width:28px;height:28px;border-radius:14px;line-height:28px;z-index:2}
+  /* The cell keeps the marker's whole 44px touch area clear of its words, never only the badge (#35138 Note 1): a press
+     on the words selects the cell, never the note. Centred on a 28px badge 3px in: 3 + 14 + 22 = 39. Beside a list
+     button (a text cell's, a number's right to left): its area from the midpoint 22.5px in, 44 across, so 67. Column
+     A's number: its area from the cell's own edge, so 44 (below, with its touch area). */
+  .dlv-grid td.has-note:not(.is-editing){padding-inline-end:39px}
+  .dlv-grid td.is-num.has-note:not(.is-editing){padding-left:39px}
+  /* A number's list button's 18px kept on its marker's side at rest: 39 + 18, and column A's 44 + 18. Before the right to
+     left rule under them, of the same weight, whose 67 already holds both. */
+  .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:57px}
+  .dlv-grid :where(tbody th)+td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:62px}
+  :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:67px}
+  .dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:67px}
+  /* Right to left, words at the left edge: their marker's whole area kept clear of them at the right corner (39), and at
+     rest a list button's 18px with it (57). */
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:39px}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:57px}
+  .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 14px);padding:0 4px}
+  /* A marker's badge stays 28px; a finger's press on it is 44 by 44 (#29450): its touch area reaches past the cell's
+     edge, so a noted cell lets it out, and the cell's text clips in its own box (.dlv-cell-v) instead. */
+  .dlv-para .dlv-marker,.dlv-slide-markers .dlv-marker{position:relative;inset:auto}
+  /* Side by side, two markers' touch areas never reach the next badge; a slide's stay in tree order, under the deck's
+     own selection, handles and text box. */
+  .dlv-slide-markers{gap:16px}
+  .dlv-para .dlv-marker{margin-left:16px}
+  .dlv-slide-markers .dlv-marker{z-index:auto}
+  .dlv-grid td.has-note{overflow:visible}
+  .dlv-marker::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
+  /* Where a marker shares its corner with a list button (a text cell's, or a number's right to left), their touch areas
+     meet halfway across the 3px between the two, never over each other (N1, N2): the marker's 44 by 44 runs from there
+     into its cell; the button's from there out to 11px past the cell's edge, as before, 44 tall (both offsets from its
+     own edge). */
+  .dlv-grid td:not(.is-num).has-list>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker::after,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker::after,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker::after,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker::after{inset-inline:auto -1.5px;transform:translateY(-50%)}
+  .dlv-grid td:not(.is-num).has-note.has-list .dlv-list-btn::after,:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list .dlv-list-btn::after,.dlv-grid td.is-num.has-note.has-list[dir=rtl] .dlv-list-btn::after{inset-inline:-1.5px -12px;inline-size:auto;transform:translateY(-50%)}
+  /* Right to left, words at the left edge: the marker and the list button at opposite corners, each area centred on its
+     own face again; column A's (beside the row head, at the right) from the cell's own right edge (M2). */
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% auto auto 50%;transform:translate(-50%,-50%)}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after{inset:50% auto auto 50%;inline-size:44px;transform:translate(-50%,-50%)}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% -3px auto auto;transform:translateY(-50%)}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:62px}
+  /* Column A's number: its marker's touch area starts at the cell's own left edge, never under the sticky row head
+     beside it, which lies over it (M2). Right to left, the row head stands at the other side. */
+  .dlv-grid tbody th+td.is-num>.dlv-marker::after{left:-3px;transform:translateY(-50%)}
+  :where([dir=rtl]) .dlv-grid tbody th+td.is-num>.dlv-marker::after{left:50%;transform:translate(-50%,-50%)}
+  /* Its digits start past that area: 44px (#35138 Note 1). Right to left, centred again: 39. Column A's number with a
+     list rule in a column under 77px: its marker's area and the button's still meet over the gap between their faces
+     (up to 6px of it in a 71px cell), the marker's on top; both faces stay their own (locked, #35138 Note 1). */
+  .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:39px}
+  /* Over the next cells, under the sheet's own sticky heads (a row scrolled under them never shows its marker over
+     them), and all of it inside the grid: the Notes sheet still lies over the whole grid. */
+  .dlv-grid-wrap{isolation:isolate}
+  .dlv-grid th,.dlv-grid tbody th{z-index:3}
+  .dlv-grid .dlv-corner{z-index:4}
+  .dlv-input,.dlv textarea,.dlv input{font-size:16px}
+  /* A finger's clear: the same cross, with more of the field's end to press. */
+  :is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{width:32px;height:32px;margin:0 -6px 0 2px;-webkit-mask-size:18px;mask-size:18px}
+  .dlv-grid td{height:36px}
+  .dlv-grid td{padding-bottom:var(--cell-foot,clamp(1px,17.5px - .65em,8.5px))}
+  /* Chrome is pressed, never selected: a held finger opens no selection and no callout on the bar, a tool row, the
+     sheet tabs, the filmstrip or a sheet's handle. A field in one is still typed in and selected, and the file itself
+     (a page, a cell, a line of code) stays selectable. */
+  .dlv :is(.dlv-bar,.dlv-row,.dlv-nav,.dlv-office-tools,.dla-tools,.dla-review,.dlv-tabs,.dlv-filmstrip,.dlv-sheet-handle){-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  .dlv :is(.dlv-bar,.dlv-row,.dlv-nav,.dlv-office-tools,.dla-tools,.dla-review,.dlv-tabs,.dlv-filmstrip) :is(input,textarea){-webkit-user-select:text;user-select:text}
+}
+@media (prefers-reduced-motion:no-preference){
+  .dlv-save{transition:opacity var(--u-move) linear}
+}
+
+/* ------------------------------------------------------------------------------- the pane is the file (2.1) */
+.dlv-page{display:grid;grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;height:100%}
+.dlv-page>.dlv{border-radius:0}
+/* Edge to edge (#42252): the pane takes none of the shell's own insets around the file (board9c's `.main` 12px over
+   it and 16px before it, app.css's 24px under it and the iPad's home-indicator room, `--u-safe-b`, and the phone's
+   gutters): the bar's top meets the sidebar's head, its start the window's edge or the column's rule, and the sheet's
+   tabs, a document's or a deck's foot the frame's foot (on an iPad too: its sidebar foot keeps no room there either,
+   sidebar-ux.css). The bar and the file keep their own gutters. As specific as the shell's rules, so it is no :where. */
+.bd .app.r27>.main.dlv-page{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:0;align-content:stretch;height:100%;min-width:0;min-height:0;padding:0;margin:0;overflow:hidden}
+.bd .app.r27.phn>.main.dlv-page{flex:1 1 auto;align-self:stretch;min-height:0;padding:0;margin:0;overflow:hidden}
+/* An Android tablet or foldable draws its 3-button bar or taskbar (48dp) over the frame's foot, as the sidebar's foot
+   keeps room for (sidebar-ux.css `.sft`): the file's foot stands above it, never under it. */
+html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bottom:var(--u-safe-b,0px)}
+
+/* ------------------------------------------------------------ the revision switcher: Version history (1F) */
+/* `Rev N ▾` in the bar: a quiet pill trigger beside the name (no face at rest), pressed open as Version history. A control's height beside the name
+   (--u-tap: 32px, 44px under a finger), its words cut before its chevron and never the chevron, its figures one width
+   so `Rev 9` and `Rev 10` leave the state word where it stood. Pressed open, it is a toggle pressed; focused by the keys,
+   a step up, as the bar's other pills (no ring). */
+.dlv-rev.dlv-rev-btn{display:inline-flex;align-items:center;gap:2px;height:var(--u-tap);padding-block:0;padding-inline:10px 6px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);line-height:normal;font-variant-numeric:tabular-nums;cursor:pointer;overflow:visible}
+.dlv-rev-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;flex:none}
+.dlv-rev-btn:is([aria-expanded=true],:active){background-color:var(--dlv-on);box-shadow:none;color:var(--u-text)}
+@media (hover:hover){.dlv-rev-btn:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
+.dlv .dlv-rev-btn:focus-visible{outline:0;background-color:var(--dlv-over);color:var(--u-text)}
+@media (pointer:coarse){
+  .dlv-rev.dlv-rev-btn{min-height:44px;padding-inline:12px 8px}
+  .dlv-bar .dlv-rev-btn>.ic{width:16px;height:16px}
+}
+/* The list: held inside the window and scrolled inside itself, never past the screen's foot; each row one line (the
+   check, `Rev N`, its state word, then who and when at the end in the second colour). A proposal that was rejected or
+   gave way is listed in the second colour and opens nothing. */
+.dlv-rev-menu{min-width:264px;max-width:min(360px,calc(100vw - 16px));max-height:min(65vh,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;overscroll-behavior:contain}
+.dlv-rev-menu .mi.dlv-rev-row{display:flex;align-items:center;gap:8px;min-width:0;padding-inline:8px 12px}
+.dlv-rev-menu .mi.dlv-rev-row:focus-visible{outline:0}
+.dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-rev-row>.ic{color:var(--u-text-2)}
+/* Back to latest points back along the line of reading: the other way in right to left. */
+.dlv-rev-back>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+.dlv-rev-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px}
+.dlv-rev-check:not([data-checked]) .ic{visibility:hidden}
+.dlv-rev-seq{flex:none;font-variant-numeric:tabular-nums}
+.dlv-rev-row[aria-checked=true] .dlv-rev-seq{font:var(--u-t-name)}
+/* A state word's pill is the ink over whatever the row stands on (the list's ground, or a row pointed at or reached by
+   the keys a step up), so it keeps its face in Dark and in Light, highlighted or not. */
+.dlv-rev-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding-block:0;padding-inline:8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 9%,transparent);color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-rev-row[data-highlighted] .dlv-rev-tag{background:color-mix(in srgb,var(--u-text) 15%,transparent);color:var(--u-text)}
+.dlv-rev-meta{display:flex;align-items:center;gap:8px;min-width:0;margin-inline-start:auto;padding-inline-start:12px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-rev-who{min-width:0;max-width:14ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-rev-at{flex:none;white-space:nowrap}
+.dlv-rev-row:is([data-disabled],[aria-disabled=true]){color:var(--u-text-2);cursor:default}
+.dlv-rev-row:is([data-disabled],[aria-disabled=true]) .dlv-rev-tag{background:none;padding-inline:0;color:var(--u-text-2)}
+@media (pointer:coarse){.dlv-rev-menu .mi.dlv-rev-row{min-height:44px}}
+
+/* The header as one block: the save word's figures one width beside `Rev N` (`Uploading 42%` never jitters), and a row
+   region that holds nothing (an adapter's own row with nothing to say) takes no height and draws no second rule. */
+.dlv-save{font-variant-numeric:tabular-nums}
+.dlv-row>:empty{display:none}
+
+/* ------------------------------------------------------------- one flat strip, native under a finger (Iter 1.5) */
+/* An editor's one strip of tools (`[data-strip]`: a document's, a workbook's): one line that never wraps, whatever the
+   width. It scrolls sideways under a finger with the platform's momentum, held inside itself, and fades at an end while
+   there is more past it (`data-more`, `data-scrolled`, ChromeTools.tsx `watchScrollEnds`). Its tools have no face at
+   rest, words included (a style, a zoom, a number format): pointed at, a pill's tint; pressed, the
+   next step. Undo, Redo and Save lead it; no second row of the surface's stacks over it. */
+.dlv [data-strip]{--_fade-l:0px;--_fade-r:0px;contain:inline-size;min-width:0;background:transparent;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent)}
+.dlv [data-strip]::-webkit-scrollbar{display:none}
+/* A tool the keys take is brought in whole, clear of the end's fade: Chrome leaves one that is partly in view where it is,
+   so the room is the fade and the widest of a finger's glyphs or words after it (Pages: 61px). */
+.dlv [data-strip]{scroll-padding-inline:88px 96px}
+.dlv [data-strip]>*{flex:none}
+.dlv [data-strip][data-more]{--_fade-r:32px}
+.dlv [data-strip][data-scrolled]{--_fade-l:24px}
+.dlv [data-strip]:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent)}
+.dlv [data-strip] .dlv-tool:not(.is-icon,.is-primary,[aria-pressed=true],[aria-expanded=true]){background-color:transparent}
+@media (hover:hover){.dlv [data-strip] .dlv-tool:not(.is-icon,.is-primary,[aria-pressed=true],[aria-expanded=true]):hover:not(:disabled){background-color:var(--dlv-over)}}
+.dlv [data-strip] .dlv-tool:not(.is-icon,.is-primary,[aria-pressed=true],[aria-expanded=true]):active:not(:disabled){background-color:var(--dlv-over)}
+.dlv [data-strip] .dlv-tool:not(.is-icon)[aria-expanded=true]{background-color:var(--dlv-on)}
+/* The strip's band is its head's (the panel under a document's or a workbook's menus, the ground at a phone's foot):
+   the fade dims the tools at the strip's ends, never cuts a notch out of the band. */
+.dlv-sheet-chrome{background:var(--u-panel)}
+/* UX-02: (never the primary Save's, whose glyph is the button ink on its fill) a strip's glyphs in the text's own colour (as a PDF's, Docs' and Sheets'), so a resting or a disabled one
+   (.52) still reads at 3:1 and more on Dark and on Light. */
+.dlv [data-strip] .dlv-tool.is-icon:not(.is-primary){color:var(--u-text)}
+/* A disabled glyph anywhere (a PDF's Undo before an edit, a page or zoom at its end, a phone's top bar) in the text's own
+   colour too: at .52 it still reads at 3.5:1 and more on Light and 5:1 on Dark, never the second colour dimmed again. */
+:is(.dlv-tool,.dla-tool).is-icon:disabled:not(.is-primary){color:var(--u-text)}
+/* Find where the bar has none of its own: the bar's Find stands from 880px of an Expanded surface. */
+.dlv[data-placement=fullpage]:not([data-narrow]) .dlv-strip-find{display:none}
+/* A track of choices (Edit | Pages, Preview | Source) or a value between its two steps (a text's size, a page of its count, a zoom): one
+   capsule at most 32px tall under any pointer, a flat step from its band, drawn under what it holds (its own layer, so
+   it never paints over a word). */
+.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size{position:relative;isolation:isolate;background:none}
+:is(.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size)::before{content:"";position:absolute;z-index:-1;inset-inline:0;top:50%;height:min(100%,32px);transform:translateY(-50%);border-radius:var(--u-r-pill);background:var(--dlv-well);pointer-events:none}
+:is(.dlv-office-viewswitch,.dla-seg)::before{background:var(--dlv-track)}
+/* A tool the keys are on, an editor's or a view's own: the step a pointer on it shows, never a ring (no-focus-outline.css
+   takes every one off). One that is pressed, chosen, open or a primary (Slides' Present is one by its own class) goes a
+   step on from its own fill, so it still reads as what it is. The first rule's lists grow inside its three `:not()`s,
+   never by a fourth: it would then outrank a track's, below, and the unchosen half would outshine the chosen one. */
+.dlv :is(.dlv-tool,.dla-tool):focus-visible:not(.is-primary,.dlv-sp-present-btn):not([aria-pressed=true],[aria-checked=true]):not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}
+.dlv :is(.dlv-tool,.dla-tool):focus-visible:is([aria-pressed=true],[aria-checked=true],[aria-expanded=true]):not(.is-primary){background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on))}
+.dlv .dlv-tool:is(.is-primary,.dlv-sp-present-btn):focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* On a track (Edit | Pages, Preview | Source) the chosen half stays the brightest, wherever the keys are. The other half
+   is the same step laid over the track, not --dlv-over: half way to the thumb in Dark, away from it in Light. The chosen
+   one steps up from its thumb: in Light to white, as the words' colour laid over it would sink it into the track. */
+.dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-tool):focus-visible:not(.is-primary):not([aria-pressed=true]){background-color:color-mix(in srgb,var(--u-text) 6%,transparent)}
+.dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-tool)[aria-pressed=true]:focus-visible:not(.is-primary){background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-thumb))}
+html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-tool)[aria-pressed=true]:focus-visible:not(.is-primary){background-color:#FFFFFF}
+/* A native picker: the platform's list, the layer's face. Its arrow stands clear of the pill's round end. */
+.dlv .dlv-pick{position:relative}
+.dlv .dlv-pick>select{-webkit-appearance:none;appearance:none;padding-inline:14px 34px;cursor:pointer}
+.dlv .dlv-pick::after{content:"";position:absolute;inset-block-start:calc(50% - 5px);inset-inline-end:16px;box-sizing:border-box;inline-size:7px;block-size:7px;border:solid var(--u-text-2);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
+/* Read only (a proposal, an older revision, no right to edit): said once, a quiet token, never a sentence or a pill. */
+.dlv-view-only{flex:none;display:inline-flex;align-items:center;height:24px;margin-inline:auto 4px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-view-only+*{margin-inline-start:4px}
+/* A phone's foot: the editor's strip is its formatting bar, the full width over the keys, clear of the home bar (the
+   bottom bar's own inset), its ground the surface's. */
+.dlv-bottom:has([data-strip]){padding:0}
+.dlv-bottom [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:3px 4px;border:0}
+.dlv[data-placement=mobile]:not(:has(>.dlv-foot))>.dlv-bottom:has([data-strip],.pdfe-bar){padding-bottom:var(--u-safe-b)}
+/* A bottom bar with nothing in it (a phone's PDF only read: Edit is in its top bar) is not drawn, a foot under it or not. */
+.dlv-bottom:empty{display:none}
+/* A phone held upright: an Office file's Find takes the top bar whole while it is open (`host.findBarMount`), as a
+   phone's Docs does, and its Replace row stands in place of the bottom tools, over the keys (`host.findFootMount`).
+   Empty, neither is drawn and both bars are as they were. On a short, wide surface any file's Find is there, the
+   surface's own too (the last section). */
+.dlv-bar-find{display:flex;align-items:center;flex:1 1 auto;min-width:0}
+.dlv-bar-find:empty{display:none}
+.dlv>.dlv-bar:has(>.dlv-bar-find:not(:empty)){gap:0;padding-inline:4px}
+.dlv>.dlv-bar:has(>.dlv-bar-find:not(:empty))>.dlv-bar-slot{display:none}
+.dlv:has(>.dlv-bottom-find:not(:empty))>.dlv-bottom:not(.dlv-bottom-find){display:none}
+
+/* ------------------------------------------------------------------------ Iter 1.6 · canvas first */
+
+/* Expanded's sidebar toggle, at the bar's start: pressed while the app's sidebar is out. */
+.dlv-bar .dlv-sb-toggle{flex:none}
+/* Proposals waiting behind the head: one pill beside `Rev N ▾`, a 32px plate (a finger's 44px target round it). */
+.dlv-proposal-pill{flex:none;display:inline-flex;align-items:center;min-height:var(--u-tap);margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-small);white-space:nowrap;cursor:pointer}
+.dlv-proposal-pill.is-static{cursor:default}
+.dlv-pill-plate{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
+.dlv-pill-dot{flex:none;width:6px;height:6px;border-radius:var(--u-r-pill);background:currentColor}
+.dlv-pill-review{color:var(--u-text-2)}
+@media (hover:hover){.dlv-proposal-pill:not(.is-static):hover>.dlv-pill-plate{background-color:var(--dlv-over)}}
+.dlv-proposal-pill:not(.is-static):active>.dlv-pill-plate{background-color:var(--dlv-on)}
+.dlv-pill-n{display:none}
+/* The keys' place: the plate tinted as pressed, as the revision's trigger is (a ring is taken off app-wide). */
+.dlv .dlv-proposal-pill:focus-visible{outline:0}
+.dlv .dlv-proposal-pill:focus-visible>.dlv-pill-plate{background-color:var(--dlv-on);color:var(--u-text)}
+/* Edit Rev H in the bar (an older revision in view): words and its glyph, quiet until pointed at. */
+.dlv-bar .dlv-head-btn{flex:none;gap:6px;padding-inline:8px 10px;background-color:var(--u-step);box-shadow:none;color:var(--u-text);font:var(--u-t-small)}
+@media (hover:hover){.dlv-bar .dlv-head-btn:hover{background-color:var(--dlv-over)}}
+/* A narrow surface (a phone, a Side Panel, a small window): the pill is its plate, the dot and the count, its words in
+   its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
+   hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight). */
+@container dlv (max-width:599px){
+  .dlv-pill-word,.dlv-pill-review,.dlv-proposal-sum{display:none}
+  .dlv-pill-n{display:inline;font-weight:600}
+  .dlv-pill-plate{padding:0 8px}
+  .dlv-bar .dlv-sb-toggle{display:none}
+  .dlv-bar .dlv-head-btn{padding-inline:8px}
+  .dlv-bar .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* A phone: the bar's chip already says Proposed rev N, so the strip is its decisions on one row (a stale proposal's five
+   may wrap; its Stale token stays). */
+@container dlv (max-width:479px){
+  .dlv-banner.dlv-proposal{flex-wrap:wrap;row-gap:0;padding-inline-start:8px}
+  .dlv-proposal-head{display:none}
+  .dlv-proposal-words{flex:0 1 auto}
+  .dlv-proposal-words:empty,.dlv-proposal-words:not(:has(.dlv-proposal-stale)){display:none}
+  .dlv-proposal-actions{flex:1 1 auto;justify-content:flex-end}
+}
+
+/* Under a finger: a 44px target whose face is a 32px pill inside it (iPadOS, Pages, Docs), never a 44px blob. The
+   target keeps its 44px; a transparent 6px border holds the face in, and every state of the layer (pointed at,
+   pressed, the primary Save, reached by the keys) paints only the pill inside it. (No menu bar is drawn under a finger:
+   each folds into its strip's Menus button.) */
+@media (pointer:coarse){
+  .dlv-bar :is(.dlv-icon-btn,.dlv-btn,.dlv-tool),.dlv-bar .dlv-rev.dlv-rev-btn,.dlv :is(.dlv-tools,[data-strip],.dlv-office-tools,.dlv-office-viewswitch,.pdfe-bar) :is(.dlv-tool,.dlv-btn),.dlv-sheet-foot .dlv-tab,.dlv .dlv-sheet-stat-pick{
+    box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-bar .dlv-btn{padding-inline:6px}
+  .dlv-bar .dlv-rev.dlv-rev-btn{padding-inline:6px 2px}
+  .dlv-bar .dlv-notes-btn{padding-inline:4px}
+  /* Compare's word, where the bar has room for it: the pill's face keeps 12px either side of the word. */
+  @container dlv (min-width:440px){.dlv-bar .dlv-compare-btn{padding-inline:12px}}
+  .dlv :is(.dlv-tools,[data-strip],.dlv-office-tools) .dlv-tool:not(.is-icon){padding-inline:6px}
+  /* A choice on a track (Edit | Pages): its thumb is 28px, 2px clear of the 32px track on every side, as a mouse's is. The
+     clear edge is 8px over and under it and 2px beside it, so the corner is said for each, or the thumb's ends are ovals. */
+  .dlv :is([data-strip],.dlv-office-tools) .dlv-office-viewswitch>.dlv-tool{border-block:8px solid transparent;border-inline:2px solid transparent;border-radius:16px/22px;padding-inline:10px}
+  /* Side by side, two targets' borders leave 12px between their faces: the strip keeps no gap of its own. */
+  .dlv :is([data-strip],.dlv-office-deck .dlv-office-tools){gap:0}
+  /* A finger's targets, faces 32px inside them: the pill, the strip's decisions and Edit Rev H. */
+  .dlv-proposal-pill{min-height:44px}
+  .dlv-pill-plate{height:32px}
+  .dlv-banner.dlv-proposal{min-height:44px;padding-block:0;padding-inline-end:0}
+  .dlv-proposal-actions{gap:0}
+  .dlv-proposal-actions .dlv-btn{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box;padding-inline:8px}
+  .dlv-decide .dlv-btn{padding-inline:12px}
+  .dlv-bar .dlv-head-btn{box-shadow:none;background-color:var(--u-step)}
+}
+
+/* ---------------------------------------------------------------- the title bar, quiet (Track 3F) */
+/* The file's name in a composed medium weight, a step under a screen's own title; beside it the revision and the save
+   state small and quiet; the editing session's tools set apart from the document's own; a pressed tool a tone, no box. */
+.dlv .dlv-title,.dlv-state-shell .dlv-title{font:500 13.5px/18px var(--u-sans);letter-spacing:-.005em}
+.dlv:is([data-placement=fullpage],[data-placement=compare]) .dlv-title,.dlv-state-shell:is([data-placement=fullpage],[data-placement=compare]) .dlv-title{font:500 15px/20px var(--u-sans);letter-spacing:-.01em}
+.dlv[data-placement=mobile] .dlv-title,.dlv-state-shell[data-placement=mobile] .dlv-title{font:500 14px/20px var(--u-sans);letter-spacing:-.01em}
+.dlv-bar .dlv-title+:is(.dlv-rev,.dlv-proposal-pill,.dlv-save){margin-inline-start:4px}
+.dlv-bar .dlv-rev:not(.dlv-rev-btn){height:20px;padding:0 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 6%,transparent);font:500 11.5px/20px var(--u-sans);letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.dlv-bar .dlv-save{font:400 12px/16px var(--u-sans);font-variant-numeric:tabular-nums;color:var(--u-text-2)}
+.dlv-bar .dlv-save:is(.is-conflict,.is-error){font-weight:500;color:var(--u-text)}
+.dlv-bar .dlv-save.is-error{color:var(--u-fault)}
+.dlv-bar>.dlv-bar-slot[data-slot=right]{gap:6px}
+.dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-tools:not(:last-child){margin-inline-end:10px}
+.dlv-bar :is(.dlv-tool,.dlv-icon-btn)[aria-pressed=true]{box-shadow:none}
+@container dlv (max-width:440px){
+  .dlv-bar>.dlv-bar-slot[data-slot=left]{gap:6px}
+  .dlv-bar .dlv-title+:is(.dlv-rev,.dlv-proposal-pill,.dlv-save){margin-inline-start:0}
+  .dlv-bar .dlv-rev:not(.dlv-rev-btn){padding:0 6px;font-size:11px}
+  .dlv-bar>.dlv-bar-slot[data-slot=right]{gap:4px}
+  .dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-tools:not(:last-child){margin-inline-end:4px}
+}
+
+/* -------------------------------------------------------------------------------- working assets (NI-W7) */
+/* A working asset's banner: what it is and the Deliverable it was made for. On the surface's gutter, as the archived
+   line is; the words give way (the parent's name is cut), never the bar's slots. */
+.dlv-banner.dlv-wa{padding-inline:var(--u-gutter)}
+.dlv-wa-words{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;flex:1 1 auto;min-width:0}
+.dlv-wa-k{flex:none;font:var(--u-t-name)}
+.dlv-wa-kv{display:inline-flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}
+.dlv-wa-l{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-wa-v{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-link.dlv-wa-v{color:var(--u-text)}
+/* A Deliverable's working assets: one folded line under its bar; opened, a row each with Preview. */
+.dlv-banner.dlv-was{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:0;padding:0}
+.dlv-was-h{display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-tap) + 12px);padding:0 var(--u-gutter);border:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;cursor:pointer}
+.dlv-was-chv{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6;transition:transform var(--u-fast) var(--u-ease-out)}
+.dlv-was[data-open] .dlv-was-chv{transform:rotate(90deg)}
+.dlv-was-n{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+@media (hover:hover){.dlv-was-h:hover{background:var(--dlv-over,var(--u-hover))}}
+.dlv-was-l{display:grid;gap:2px;margin:0;padding:0 8px 8px;list-style:none}
+.dlv-was-r{display:flex;align-items:center;gap:12px;min-width:0;min-height:calc(var(--u-tap) + 8px);padding:4px 0 4px 8px}
+.dlv-was-i{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6}
+.dlv-was-t{display:flex;align-items:baseline;gap:12px;flex:1 1 auto;min-width:0}
+.dlv-was-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-was-kind{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-was-a{display:inline-flex;flex:none;gap:8px}
+/* A narrow surface: the two actions go under the name, on the name's own edge. */
+@container dlv (max-width:519px){
+  .dlv-was-r{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;column-gap:12px;row-gap:4px}
+  .dlv-was-a{grid-column:2}
+}
+@media (pointer:coarse){
+  .dlv-was-h{min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){.dlv-was-chv{transition:none}}
+
+/* ------------------------------------------------------------------------------- short and wide: one bar */
+/* A phone on its side, a low split of a window (`data-short-wide`, surfaceModel.ts `isShortWide`: 500px tall or less and
+   wider than a phone held upright). Every row of chrome is a tenth of the file's height there, so there is one: 44px, a
+   32px face in it with 6px over and under, as the desktop's bar is; a finger's target is the bar's whole height. */
+.dlv[data-short-wide=true] .dlv-bar{min-height:calc(44px + 1px);padding-block:0}
+/* A phone's tools fold into the bar (`barModel`): the bottom bar's own wells and tracks, as both stand on the ground. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar{--dlv-well:var(--u-panel);--dlv-track:var(--u-panel);--dlv-thumb:color-mix(in srgb,var(--u-text) 6%,var(--u-control));gap:8px}
+html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar{--dlv-track:color-mix(in srgb,var(--u-text) 9%,transparent);--dlv-thumb:var(--u-ground)}
+/* The name keeps a third of the bar; tools past the rest scroll from their first, never cut at both ends. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar>.dlv-bar-slot[data-slot=left]{min-width:30%}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar>.dlv-bar-slot[data-slot=center]{justify-content:flex-start;overscroll-behavior-x:contain}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar>.dlv-bar-slot[data-slot=center]>.dlv-tools{flex:none}
+/* An editor's strip, and a PDF's bar, scroll inside themselves: they take what the name and the actions leave. The name's
+   slot is as wide as what it holds, so none of it is ever under a tool: the name alone is cut, at a fifth of the bar
+   (less beside Edit Rev H) and never under 112px. */
+.dlv-bar-slot[data-slot=center]:has([data-strip],.pdfe-bar){display:flex}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]{flex:none;min-width:0}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=center]{flex:1 1 0}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:max(112px,20cqi)}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]:has(>.dlv-head-btn)>.dlv-title{max-width:max(112px,14cqi)}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]>.dlv-rev{max-width:none}
+.dlv-bar-slot [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:0;border:0}
+/* A PDF's tools and the chosen tool's own share the line, each scrolling, a rule between them where one fades out and the
+   other starts. The tool's own take what they need and at most half: the tools have the rest. A tool's word is its
+   label's alone. */
+.dlv-bar-slot .pdfe-bar{display:flex;flex:1 1 auto;align-items:center;gap:0;min-width:0;padding:0;background-color:transparent}
+.dlv-bar-slot .pdfe-bar>:is(.pdfe-groups,.pdfe-sub){flex:1 1 0;padding-block:0}
+.dlv-bar-slot .pdfe-bar>.pdfe-sub{order:1;flex:0 1 auto;max-width:50%}
+.dlv-bar-slot .pdfe-bar:has(>.pdfe-sub)::after{content:"";flex:none;width:1px;height:16px;margin-inline:6px;background:var(--u-rule)}
+/* Where the keys are among them: the step a pointer shows, and on a pressed or chosen one a step on from its own fill. */
+.dlv-bar-slot .pdfe-bar :is(.pdfe-tool,.pdfe-chip):focus-visible:not([aria-pressed=true],[aria-checked=true]){background-color:var(--dlv-over)}
+.dlv-bar-slot .pdfe-bar :is(.pdfe-tool,.pdfe-chip):focus-visible:is([aria-pressed=true],[aria-checked=true]){background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on))}
+.dlv-bar-slot .pdfe-chip:not(.pdfe-apply-redactions)>.pdfe-tool-word{display:none}
+/* Its text size is bare in its stepper's pill, as at a phone's foot (pdf-editor.css says so for `.dla` and `.dlv-bottom`). */
+.dlv-bar-slot .pdfe-size-pick select{appearance:none;-webkit-appearance:none;box-sizing:border-box;height:100%;width:auto;min-width:64px;margin:0;padding:0 28px 0 10px;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;cursor:pointer}
+/* A rule parts the tools from the file's own actions, Notes and More: a strip that goes on fades out against it, and
+   where the fade falls between two tools the row still ends somewhere. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=right]::before{content:"";flex:none;width:1px;height:16px;background:var(--u-rule)}
+/* Whatever tools the bar holds (an editor's strip, a deck's few), the name keeps its room: the proposals' pill is its dot
+   and its count, as in any narrow bar. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-pill-word,.dlv-pill-review){display:none}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-pill-n{display:inline;font-weight:600}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-proposal-pill{justify-content:center;min-width:44px}
+/* So is Edit Rev H its glyph (its words are its name), and a word at rest (Read-only: `Rev 1 of 2` beside it
+   says why) is only read out. Conflict and Save failed are always drawn. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-head-btn{min-width:44px;padding-inline:8px}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict)){position:absolute;width:1px;height:1px;padding:0;margin:-1px;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* And Some parts view only is its eye (its words are its name, and head the list it opens). A file that is View only as a
+   whole keeps the words: with Read-only read out, they alone say it. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([aria-label^="View only"]){width:var(--u-tap);gap:0;padding:0}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([aria-label^="View only"])>.dlv-cap-word{display:none}
+/* The surface's own Find as the whole bar, laid out as an Office file's (office.css `.dlv-mfind`): ✕, the field with its
+   count inside it, the previous and next match. The field's face is 32px in the bar's height, a press on all of it. */
+.dlv-bar-find>.dlv-find{flex:1 1 auto;gap:0}
+.dlv-find-well{display:flex;flex:1 1 auto;align-items:center;box-sizing:border-box;min-width:0;height:44px;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;cursor:text}
+.dlv-find-well>.dlv-input.dlv-find-input{flex:1 1 auto;width:auto;min-width:0;height:32px;min-height:0;padding:0;border-radius:0;background:transparent;font-size:16px}
+.dlv-find-well>.dlv-readout{margin-inline-start:8px;unicode-bidi:plaintext}
+.dlv-find-well>.dlv-readout:empty{display:none}
+.dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+.dlv-find-well:focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}
+/* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
+.dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}
+/* What waits to send, on one 44px line: its one send a 32px pill, a finger's target round it. */
+.dlv[data-short-wide=true]>.dlv-foot:not(.dlv-host-foot)>.dlv-tray-foot:not(.is-refused){padding-block:6px}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-foot:not(.dlv-host-foot)>.dlv-tray-foot:not(.is-refused){padding-block:0 var(--u-safe-b,0px);padding-inline-start:var(--u-gutter)}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-foot .dlv-btn.is-primary{border:6px solid transparent;background-clip:padding-box}
+.dlv[data-short-wide=true]>.dlv-foot .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* The one row a file keeps under the bar (a workbook's formula, a PDF's page and zoom) is a 44px line of 32px faces under
+   a finger, as the bar and a deck's tools are, and starts and ends on their edges: 14px in. */
+@media (pointer:coarse){
+  .dlv[data-short-wide=true] .dlv-formula{min-height:44px;padding-block:0;padding-inline-start:14px}
+  .dlv[data-short-wide=true] .dlv-formula>.dlv-formula-at{min-height:32px}
+  .dlv[data-short-wide=true] .dlv-formula>.dlv-input{margin-inline-start:-6px;padding-block:0;border:6px solid transparent;background-clip:padding-box}
+  .dlv[data-short-wide=true] .dla .dla-tools{min-height:44px;padding-block:0}
+  /* The Find a workbook keeps at its strip's end, folded into the bar with it: its glyph 10px inside the face. */
+  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input{padding-block:0;border:6px solid transparent;background-clip:padding-box}
+  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+  .dlv-bar-slot [data-strip] .dlv-sheet-find>.dlv-sheet-find-i{inset-inline-start:24px;margin-top:-9px}
+  .dlv[data-short-wide=true] .dla .dla-tools>.dla-stepper:first-child{margin-inline-start:6px}
+}
+@media not (pointer:coarse){
+  .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:8px}
+}

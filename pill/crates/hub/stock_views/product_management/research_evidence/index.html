@@ -1,0 +1,661 @@
+<main class="u-page re" id="re" data-layout="full">
+<header class="re-top">
+<div class="re-study"><span class="re-name" id="re-name"></span><span class="re-toks" id="re-toks"></span></div>
+<button type="button" class="u-btn quiet" id="re-csv">Export CSV</button>
+</header>
+<div class="re-split" id="re-split">
+<section class="u-split-list re-list" id="re-list" aria-label="Claims by interview">
+<div class="re-tool"><div id="re-filter"></div></div>
+<div class="re-body" id="re-body"></div>
+</section>
+<aside class="u-split-detail u-insp re-insp" id="re-insp" aria-label="Selected claim"></aside>
+</div>
+</main>
+<style>
+/* Research Evidence: claims down, interviews across; a cell opens the passages behind it. Direction A, tokens only.
+   Stance is said in type, never in a box: a challenge in full ink, a support a step quieter, nothing coded quieter
+   still. One filled control on the screen, Discuss. */
+.u-page.re { gap: 0; padding-bottom: 0; }
+.re-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 0 10px 4px; border-bottom: 1px solid var(--u-rule); }
+.re-study { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; min-width: 0; }
+.re-name { font: 600 15px/20px var(--u-sans); color: var(--u-text); }
+.re-toks { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.re-toks > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.re-toks b { color: var(--u-text); font-weight: 500; }
+.re-top > .u-btn { margin-inline: auto -12px; color: var(--u-text-2); }
+.re-top > .u-btn:hover { color: var(--u-text); }
+
+/* The list pane measures itself: tabs and search share a line while both fit. */
+.re-list { container: re-list / inline-size; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 16px; }
+.re-tool { position: sticky; top: 0; z-index: 2; padding: 10px 0 8px; background: var(--u-ground); }
+.re-tool .u-filterbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 0; }
+.re-tool .u-filterbar-tabs { grid-column: 1; grid-row: 1; padding-inline-start: 4px; }
+.re-tool .u-filterbar-q { grid-column: 2; grid-row: 1; justify-self: end; width: calc(100% - 20px); max-width: 280px; }
+.re-tool .u-filterbar-clear { grid-column: 3; grid-row: 1; margin-inline-start: 4px; }
+.re-tool .u-filterbar-count { display: none; }
+.re-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.re-tool .u-filterbar-q > .u-input:hover, .re-tool .u-filterbar-q > .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.re-tool .u-filterbar-kbd { border-color: transparent; }
+.re-tool .u-input:not(:placeholder-shown) ~ .u-filterbar-kbd { display: none; }
+@container re-list (max-width: 600px) {
+  .re-tool .u-filterbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .re-tool .u-filterbar-tabs { grid-column: 1 / -1; }
+  .re-tool .u-filterbar-q { grid-column: 1; grid-row: 2; width: 100%; max-width: none; }
+  .re-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
+}
+
+/* The matrix: a real table. Waves rule off their own interviews; rows part by space alone. */
+.re-mx { width: 100%; border-collapse: separate; border-spacing: 0 2px; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.re-mx th, .re-mx td { padding: 0; text-align: center; vertical-align: middle; }
+.re-mx thead th { color: var(--u-text-2); font-weight: 400; font-size: 12px; line-height: 16px; }
+.re-mx .re-wave th { padding: 6px 0 0 12px; }
+.re-wn { display: block; padding-bottom: 6px; border-bottom: 1px solid var(--u-rule); }
+.re-mx .re-ivh th { padding: 8px 0 6px; vertical-align: bottom; }
+.re-mx .re-ivh th:first-child { padding-inline-start: 12px; text-align: start; }
+.re-mx .re-w1, .re-mx .re-ivh .re-w1 { padding-inline-start: 12px; }
+.re-ivn { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px; }
+.re-ivid { display: block; font: 400 11.5px/16px var(--u-mono); }
+.re-ivh th[data-on="true"] > span { color: var(--u-text); }
+.re-ivh th[data-on="true"] > .re-ivn { font-weight: 600; }
+.re-mx tbody th { text-align: start; padding: 11px 12px; font-weight: 400; cursor: pointer; border-radius: 12px 0 0 12px; }
+.re-mx tbody td:last-child { border-radius: 0 12px 12px 0; }
+.re-mx tbody tr:hover > th, .re-mx tbody tr:hover > td { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.re-mx tbody tr[aria-selected="true"] > th, .re-mx tbody tr[aria-selected="true"] > td { background: var(--u-panel); }
+.re-ct { display: block; color: var(--u-text); font: 600 13.5px/1.35 var(--u-sans); overflow-wrap: break-word; text-wrap: pretty; }
+.re-cs { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.re-cs > span { white-space: nowrap; }
+.re-cs > .u-mono { font-size: 11.5px; }
+.re-cs > .re-flag { color: var(--u-text); }
+.re-cell { display: inline-flex; align-items: center; justify-content: center; width: 100%; max-width: 48px; height: 32px; padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: color-mix(in srgb, var(--u-text) 70%, var(--u-text-2)); font: 400 13.5px/1 var(--u-mono); font-variant-numeric: tabular-nums; cursor: pointer; }
+.re-cell[data-k="against"], .re-cell[data-k="mixed"] { color: var(--u-text); font-weight: 700; }
+.re-cell[data-k="none"] { color: var(--u-text-2); font-weight: 300; }
+.re-cell:hover, .re-cell:focus-visible { background: var(--u-step); }
+.re-cell[aria-current="true"] { background: var(--u-step); color: var(--u-text); }
+html[data-pointer="coarse"] .re-cell { height: 44px; }
+.re-key { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 14px 12px 20px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.re-key > span { white-space: nowrap; }
+.re-key b { font: 400 12px/16px var(--u-mono); }
+.re-key b[data-k="against"] { color: var(--u-text); font-weight: 700; }
+.re-none { color: var(--u-text-2); padding: 24px 12px; }
+
+/* Phone, or more interviews than the pane has room for: claims as two-line rows, their standing in plain words. */
+.re-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.re-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 64px; padding: 12px; border-radius: 12px; cursor: pointer; }
+.re-row:hover, .re-row:focus-visible { background: var(--u-step); }
+.re-row[aria-selected="true"] { background: var(--u-panel); }
+.re-side { display: flex; align-items: center; gap: 10px; }
+.re:not([data-narrow]) .re-chev { display: none; }
+.re-chev { margin-top: -4px; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+
+/* Standing and stance: words alone, their weight the only mark. */
+.re-st { flex: none; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.re-st[data-k="against"] { color: var(--u-text); font-weight: 600; }
+
+/* The inspector: hairline sections, no boxes inside boxes; its title and actions stay as the evidence reads down. */
+.re-insp { padding: 0 16px 24px 24px; }
+.re-insp .u-insp-meta { font-family: var(--u-sans); }
+.re-insp .re-id { font: 400 11.5px/16px var(--u-mono); }
+.re-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; padding: 18px 0 16px; background: var(--u-ground); }
+.re-insp > .u-insp-head + .u-insp-sec { padding-top: 16px; }
+.re-call { display: flex; flex-direction: column; gap: 4px; margin: 0 0 20px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-text-2); }
+.re-call-h { font-weight: 600; color: var(--u-text); }
+.re-call-f { color: var(--u-text); font-weight: 400; overflow-wrap: anywhere; }
+.re-call-t { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.re-call-t > .re-flag { color: var(--u-text); }
+.re-call-a { display: flex; flex-wrap: wrap; margin-block: 2px -4px; margin-inline-start: -12px; }
+.re-call-a > .u-btn { padding: 0 12px; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--u-text-2) 60%, var(--u-ground)); text-underline-offset: 4px; }
+.re-call-a > .u-btn:hover { text-decoration-color: transparent; }
+.re-ivs { list-style: none; margin: 0 -12px; padding: 0; display: flex; flex-direction: column; }
+.re-iv { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; width: 100%; min-height: max(36px, var(--u-tap)); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.re-iv:hover, .re-iv:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.re-iv[aria-pressed="true"] { background: var(--u-panel); }
+.re-iv-id { font: 400 11.5px/16px var(--u-mono); color: var(--u-text-2); }
+.re-iv-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.re-iv-n > span { margin-inline-start: 6px; color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.re-iv[data-coded="false"], .re-iv[data-coded="false"] .re-st { color: var(--u-text-2); font-weight: 400; }
+/* What was said, set to be read: larger, lighter, no rule beside it. */
+.re-ps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
+.re-p { display: flex; flex-direction: column; gap: 10px; }
+.re-q { margin: 0; color: var(--u-text); font: 400 15px/1.55 var(--u-sans); overflow-wrap: break-word; text-wrap: pretty; }
+.re-q[data-said]::before { content: "\201C"; margin-inline-start: -0.45em; }
+.re-q[data-said]::after { content: "\201D"; }
+.re-pm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.re-pm > .u-seg { margin-inline-start: auto; }
+html:not([data-pointer="coarse"]) .re-pm > .u-seg > button { min-height: 26px; font-size: 12px; }
+.re-empty { color: var(--u-text-2); }
+
+/* Phone: the claim on its own screen, a bar at the top and the action at the foot. */
+.re-pbar, .re-pfoot { display: none; }
+.re[data-narrow] .re-top { padding-inline-start: 0; }
+.re[data-narrow] .re-top > .u-btn { display: none; }
+.re[data-narrow] .re-list { padding-inline-end: 0; }
+.re[data-narrow] .u-filterbar-tabs { display: flex; gap: 24px; width: 100%; padding: 0; }
+html[data-frame="phone"] .re .u-filterbar-tabs { justify-content: space-between; gap: 8px; }
+.re[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
+.re[data-narrow] .re-rows { margin-inline: -12px; }
+.u-page.re[data-narrow][data-detail] { padding-top: 0; }
+.re[data-narrow][data-detail] .re-top { display: none; }
+.re[data-narrow] .re-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+/* As tall as the screen at least (`fit`), so the bar at the foot sits at the foot however little there is to read. */
+.re[data-narrow] .re-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.re[data-narrow] .re-pfoot { margin-top: auto; }
+.re[data-narrow] .re-insp > .u-insp-head { position: static; padding: 18px 0; }
+.re[data-narrow] .u-insp-acts, .re[data-narrow] .re-id { display: none; }
+.re[data-narrow] .re-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.re[data-narrow] .re-pbar > :first-child { justify-self: start; }
+.re[data-narrow] .re-pbar > :last-child { justify-self: end; }
+.re[data-narrow] .re-pid { font: 600 13px/1 var(--u-mono); }
+.re[data-narrow] .re-pfoot { display: flex; }
+.re[data-narrow] .re-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.re[data-narrow] .re-pfoot > .u-btn { flex: 0 0 auto; }
+.re[data-narrow] .re-pm > .u-seg { margin-inline-start: 0; width: 100%; }
+.re[data-narrow] .re-pm > .u-seg > button { flex: 1 1 0; min-height: 44px; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"study":{"name":"Invite recovery","wave":2,"updated":"Dec 18"},"interviews":[{"id":"I01","alias":"Rosa","role":"Team admin","wave":1,"date":"Nov 24","anchor":"time","consent":"analysis"},{"id":"I02","alias":"Malik","role":"Invitee","wave":1,"date":"Nov 25","anchor":"time","consent":"analysis"},{"id":"I03","alias":"Hana","role":"Invitee","wave":1,"date":"Nov 27","anchor":"time","consent":"analysis"},{"id":"I04","alias":"Teo","role":"Team admin","wave":2,"date":"Dec 9","anchor":"paragraph","consent":"analysis"},{"id":"I05","alias":"Priya","role":"Invitee","wave":2,"date":"Dec 10","anchor":"time","consent":"analysis"},{"id":"I06","alias":"Jonas","role":"Team admin","wave":2,"date":"Dec 12","anchor":"time","consent":"analysis"},{"id":"I07","alias":"Withdrawn","role":"Invitee","wave":2,"date":"Dec 13","anchor":"time","consent":"withdrawn"}],"claims":[{"id":"C1","title":"Expired invite links are why invitees never join","theme":"Invitations","since":"Wave 1","finding":"Expired links block most invitees"},{"id":"C2","title":"Admins resend invites instead of fixing roles","theme":"Permissions","since":"Wave 1","finding":""},{"id":"C3","title":"The invite email reads as spam","theme":"Invitations","since":"Wave 1","finding":""},{"id":"C4","title":"Invitees cannot tell which workspace invited them","theme":"Invitations","since":"Wave 1","finding":""},{"id":"C5","title":"Admins want to set how long an invite lasts","theme":"Permissions","since":"Wave 2","finding":""},{"id":"C6","title":"Invitees expect to join from their phone","theme":"Access","since":"Wave 2","finding":""},{"id":"C7","title":"SSO-only workspaces turn invitees away silently","theme":"Access","since":"Wave 2","finding":""}],"passages":[{"id":"P01","claim":"C1","interview":"I02","stance":"supports","anchor":"06:40–07:02","quote":"By the time I clicked it the link said it had expired, so I just gave up and asked them to send it again."},{"id":"P02","claim":"C1","interview":"I03","stance":"supports","anchor":"04:12–04:34","quote":"It was a week old. The page only said the invitation is no longer valid, nothing about what to do next."},{"id":"P03","claim":"C1","interview":"I01","stance":"supports","anchor":"12:05–12:31","quote":"Half the people I invite never show up, and when I chase them it is always the link that ran out."},{"id":"P04","claim":"C1","interview":"I05","stance":"challenges","anchor":"02:10–02:31","quote":"The link opened fine. It let me in and then told me I didn't have permission to see anything, so I closed it."},{"id":"P05","claim":"C1","interview":"I06","stance":"challenges","anchor":"09:48–10:15","quote":"Ours never expire, we turned that off. People still don't join because they land on an empty project with no role."},{"id":"P06","claim":"C2","interview":"I01","stance":"supports","anchor":"14:20–14:44","quote":"Honestly I just send another invite. Finding where the roles live takes longer than that."},{"id":"P07","claim":"C2","interview":"I04","stance":"supports","anchor":"¶ 7","quote":"Resends the invite three times before checking the member's role; role was Viewer on a private project."},{"id":"P08","claim":"C2","interview":"I06","stance":"supports","anchor":"11:02–11:20","quote":"Resending is the button I can see. The role menu is two screens away."},{"id":"P09","claim":"C3","interview":"I02","stance":"supports","anchor":"03:15–03:33","quote":"It went to my promotions folder. I only found it because my manager told me to look."},{"id":"P10","claim":"C3","interview":"I04","stance":"challenges","anchor":"¶ 3","quote":"All six invitees received the email in their inbox within a minute; none reported filtering."},{"id":"P11","claim":"C4","interview":"I03","stance":"supports","anchor":"05:01–05:19","quote":"It said someone invited me to Cobalt. I didn't know what Cobalt was, it's our client's code name."},{"id":"P12","claim":"C4","interview":"I05","stance":"supports","anchor":"01:22–01:40","quote":"I wasn't sure it was for work. There was no name I recognised in it."},{"id":"P13","claim":"C4","interview":"I02","stance":"supports","anchor":"02:44–03:02","quote":"I thought it was another tool trying to get me to sign up."},{"id":"P14","claim":"C5","interview":"I06","stance":"supports","anchor":"08:30–08:52","quote":"Give me a setting. Contractors should get a day, the team should get a month."},{"id":"P15","claim":"C5","interview":"I04","stance":"supports","anchor":"¶ 9","quote":"Asked whether invite length could follow the workspace's guest policy."},{"id":"P16","claim":"C6","interview":"I05","stance":"supports","anchor":"00:48–01:05","quote":"I opened it on my phone on the train. It wanted me to download something before I could even see the project."},{"id":"P17","claim":"C7","interview":"I06","stance":"supports","anchor":"15:10–15:38","quote":"If they aren't in our identity provider yet, the invite just loops back to the sign-in page. No message."},{"id":"P18","claim":"C7","interview":"I01","stance":"challenges","anchor":"16:02–16:20","quote":"We use SSO and guests come in fine, they get the email login instead."}],"links":{"discussion":"Invite recovery research","outcome":"Invite recovery"}}/*sample:end*/;
+var D = JSON.parse(JSON.stringify(SAMPLE));
+var STORE_KEY = "research_evidence_v2";
+var KIND_PREFIX = "research_evidence.";
+var live = false, truncated = false;
+var state = { q: "", tab: "all", claim: "C1", iv: null, codes: {}, decisions: {}, undo: [], links: {} };
+/* What pill.discuss takes at most (DISCUSS_MOST): longer is clipped here, never refused there. */
+var MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+/* A list reads 100 rows a page; at most this many pages, then the View says it shows the first of them. */
+var PAGE = 100, PAGES = 10;
+var TABS = [["all", "All"], ["disputed", "Disputed"], ["consistent", "Consistent"], ["thin", "Thin"]];
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var clip = function (v, n) { v = String(v == null ? "" : v); return v.length <= n ? v : v.slice(0, n - 1) + "\u2026"; };
+var briefOf = function (b) {
+  var o = { title: clip(b.title || "Untitled", MOST.title) };
+  if (b.subject) o.subject = clip(b.subject, MOST.subject);
+  if (b.kind) o.kind = clip(b.kind, MOST.kind);
+  if (b.facts) o.facts = b.facts.filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, MOST.facts).map(function (f) { return [clip(f[0], MOST.fact), clip(f[1], MOST.fact)]; });
+  if (b.instruction) o.instruction = clip(b.instruction, MOST.instruction);
+  if (b.prompt) o.prompt = clip(b.prompt, MOST.prompt);
+  return o;
+};
+/* A brief's facts with as many of `rows` after them as it holds; past that the last one says how many it left out. */
+var withRows = function (facts, rows) {
+  facts = facts.filter(function (f) { return f[1] != null && String(f[1]) !== ""; });
+  var room = Math.max(1, MOST.facts - facts.length);
+  return rows.length <= room ? facts.concat(rows) : facts.concat(rows.slice(0, room - 1), [["More", rows.length - room + 1 + " not listed"]]);
+};
+/* Every page of a slot, following `next`, up to PAGES: `{ items, truncated }`, or `{ err }` saying why it failed. */
+var readAll = function (slot) {
+  var items = [];
+  var page = function (cursor, n) {
+    return Promise.resolve(pill.contract.call(slot, "list", cursor ? { limit: PAGE, cursor: cursor } : { limit: PAGE })).then(function (res) {
+      // A failed page is a failed read, whichever page it is: never a partial set shown as the whole.
+      if (!(res && res.ok && res.data)) { var err = res || { code: "unavailable" }; return { err: { code: err.code, retryAfterMs: err.retryAfterMs, partial: n > 0 } }; }
+      items = items.concat(res.data.items || []);
+      var next = res.data.next || null;
+      return next && n + 1 < PAGES ? page(next, n + 1) : { items: items, truncated: !!next };
+    });
+  };
+  return page(null, 0).catch(function () { return { err: { code: "unavailable", partial: false } }; });
+};
+/* One read in flight and one queued, the newest winning. A failed read keeps what is shown (the View never falls back
+   to its sample, nor to part of its rows) and tries again with a bounded backoff: when rate-limited as told, and when
+   unavailable or cut off mid-way while there are live rows to keep current. */
+var RETRIES = 5;
+var follow = function (slot, apply, isLive) {
+  var busy = false, again = false, seq = 0, tries = 0;
+  var run = function () {
+    if (busy) { again = true; return; }
+    busy = true; var mine = ++seq;
+    readAll(slot).then(function (got) {
+      if (!got.err) { tries = 0; if (mine === seq) apply(got); return; }
+      var e = got.err;
+      var worth = e.code === "rate_limited" || ((e.code === "unavailable" || e.partial) && (e.partial || (isLive && isLive())));
+      if (worth && tries < RETRIES) { var wait = e.code === "rate_limited" && +e.retryAfterMs ? +e.retryAfterMs : 500 * Math.pow(2, tries); tries++; setTimeout(run, Math.max(250, wait)); }
+    }).catch(function () {}).then(function () { busy = false; if (again) { again = false; run(); } });
+  };
+  try { if (pill.contract.subscribe) pill.contract.subscribe(slot, function () { run(); }); } catch (e) {}
+  return run;
+};
+/* A moment as it happened (ISO), and as it reads. */
+var nowIso = function () { return new Date().toISOString(); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var atOf = function (iso) { var d = new Date(iso); return isNaN(d) ? "" : MON[d.getMonth()] + " " + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+var UNDO_MOST = 50;
+var pushUndo = function (list, step) { list.push(step); if (list.length > UNDO_MOST) list.shift(); };
+/* A row's cells, then the store's own id and rev (a cell can never stand in for them). */
+var rowOf = function (r) { return Object.assign({}, r && r.cells, { id: r && r.id, rev: r && r.rev }); };
+var LOOKUP_FAILED = { failed: true };
+/* A thread or outcome of this project by its exact title, read a few pages at a time; null when none is. */
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var page = function (cursor, n) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+    return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = Array.isArray(a) ? a : (a && (a.rows || a.items)) || [];
+      for (var i = 0; i < rows.length; i++) { var r = rows[i] && rows[i].row ? rows[i].row : rows[i]; if (r && String(r.title || r.name || "") === title) return { id: r.id, title: title }; }
+      var next = a && (a.next_cursor || a.next);
+      return next && n < 20 ? page(next, n + 1) : null;
+    });
+  };
+  return page(null, 0).catch(function () { return LOOKUP_FAILED; });
+};
+var said = function (text, k) { var t = el("span", "re-st", text); if (k) t.setAttribute("data-k", k); return t; };
+
+/* ---- the evidence, as it stands after consent and the member's own codes ---- */
+var ivs = function () { return D.interviews.filter(function (i) { return i.consent !== "withdrawn"; }); };
+var withdrawn = function () { return D.interviews.filter(function (i) { return i.consent === "withdrawn"; }); };
+var ivOf = function (id) { return D.interviews.filter(function (i) { return i.id === id; })[0] || null; };
+var claimOf = function (id) { return D.claims.filter(function (c) { return c.id === id; })[0] || null; };
+var stanceOf = function (p) { return state.codes[p.id] || p.stance; };
+var passages = function () {
+  var ok = {}; ivs().forEach(function (i) { ok[i.id] = true; });
+  return D.passages.filter(function (p) { return ok[p.interview]; });
+};
+var cellOf = function (c, i) {
+  var ps = passages().filter(function (p) { return p.claim === c && p.interview === i; });
+  var s = ps.filter(function (p) { return stanceOf(p) === "supports"; }).length;
+  return { ps: ps, s: s, a: ps.length - s };
+};
+var tally = function (c) {
+  var out = { s: [], a: [], n: 0 };
+  ivs().forEach(function (i) { var x = cellOf(c, i.id); out.n += x.ps.length; if (x.s) out.s.push(i.id); if (x.a) out.a.push(i.id); });
+  return out;
+};
+var kind = function (c) { var t = tally(c); if (t.a.length && t.s.length) return "disputed"; var k = {}; t.s.concat(t.a).forEach(function (i) { k[i] = 1; }); return Object.keys(k).length <= 1 ? "thin" : "consistent"; };
+var KIND = { disputed: "Disputed", consistent: "Consistent", thin: "Thin" };
+var count = function (t) { return D.claims.filter(function (c) { return t === "all" || kind(c.id) === t; }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return D.claims.filter(function (c) {
+    if (state.tab !== "all" && kind(c.id) !== state.tab) return false;
+    if (!q) return true;
+    var text = c.id + " " + c.title + " " + c.theme + " " + passages().filter(function (p) { return p.claim === c.id; }).map(function (p) { return p.quote; }).join(" ");
+    return text.toLowerCase().indexOf(q) >= 0;
+  });
+};
+var firstIv = function (c) { var t = tally(c); return t.a[0] || t.s[0] || (ivs()[0] && ivs()[0].id); };
+
+/* ---- the summary line ---- */
+var drawTop = function () {
+  var st = D.study || {};
+  var name = document.getElementById("re-name"); name.textContent = st.name || ""; name.hidden = !st.name;
+  var toks = document.getElementById("re-toks"); toks.textContent = "";
+  var add = function (n, label) { var s = el("span"); if (n !== null) s.append(el("b", null, String(n)), document.createTextNode(" ")); s.append(document.createTextNode(label)); toks.append(s); };
+  if (st.wave != null && st.wave !== "") add(null, "Wave " + st.wave);
+  add(ivs().length, ivs().length === 1 ? "interview" : "interviews");
+  add(passages().length, passages().length === 1 ? "passage" : "passages");
+  if (withdrawn().length) add(withdrawn().length, "withdrawn, excluded");
+  if (st.updated) add(null, "Updated " + st.updated);
+  if (truncated) add(truncated, "rows shown, more not read");
+};
+
+/* ---- the matrix (desk) and the rows (narrow) ---- */
+var body = document.getElementById("re-body");
+var cellText = function (x) { if (!x.ps.length) return "\u2014"; return (x.s ? "+" + x.s : "") + (x.s && x.a ? " " : "") + (x.a ? "\u2212" + x.a : ""); };
+var cellKind = function (x) { return !x.ps.length ? "none" : x.a && x.s ? "mixed" : x.a ? "against" : "for"; };
+var cellLabel = function (c, i, x) { var v = ivOf(i); return c + " with " + i + " " + v.alias + ": " + (x.ps.length ? word(x.s, "supporting", "supporting") + ", " + word(x.a, "challenging passage", "challenging passages") : "not coded"); };
+var drawMatrix = function () {
+  var rows = shown();
+  body.textContent = "";
+  if (!rows.length) { body.append(el("p", "re-none", "No claims match")); return; }
+  var t = el("table", "re-mx"); t.setAttribute("role", "grid"); t.setAttribute("aria-label", "Claims by interview");
+  var cg = el("colgroup"); var c0 = el("col", "re-claimcol"); c0.style.width = claimWidth() + "px"; cg.append(c0); ivs().forEach(function () { cg.append(el("col")); }); t.append(cg);
+  var head = el("thead");
+  var w = el("tr", "re-wave"); w.append(el("th"));
+  var waves = []; ivs().forEach(function (i) { var l = waves[waves.length - 1]; if (l && l.wave === i.wave) l.n++; else waves.push({ wave: i.wave, n: 1 }); });
+  waves.forEach(function (x) { var th = el("th"); th.append(el("span", "re-wn", x.wave != null && x.wave !== "" ? "Wave " + x.wave : "\u00a0")); th.colSpan = x.n; th.scope = "colgroup"; w.append(th); });
+  var hr = el("tr", "re-ivh"); var h0 = el("th", null, "Claim"); h0.scope = "col"; hr.append(h0);
+  var prev = null;
+  ivs().forEach(function (i) { var th = el("th"); th.scope = "col"; if (prev !== i.wave) th.className = "re-w1"; prev = i.wave; th.title = i.alias + " · " + i.role + " · " + i.date; th.setAttribute("data-iv", i.id); th.setAttribute("data-on", String(i.id === state.iv)); th.append(el("span", "re-ivn", i.alias), el("span", "re-ivid", i.id)); hr.append(th); });
+  head.append(w, hr); t.append(head);
+  var tb = el("tbody");
+  rows.forEach(function (c) {
+    var tr = el("tr"); tr.setAttribute("data-id", c.id); tr.setAttribute("aria-selected", String(c.id === state.claim));
+    var th = el("th"); th.scope = "row";
+    var sub = el("span", "re-cs"); sub.append(el("span", "u-mono", c.id), el("span", null, c.theme)); var k = kind(c.id); if (k !== "consistent") sub.append(el("span", k === "disputed" ? "re-flag" : null, KIND[k]));
+    th.append(el("span", "re-ct", c.title), sub);
+    th.addEventListener("click", function () { select(c.id, state.claim === c.id && state.iv ? state.iv : firstIv(c.id), true); });
+    tr.append(th);
+    var prevW = null;
+    ivs().forEach(function (i) {
+      var td = el("td"); if (prevW !== i.wave) td.className = "re-w1"; prevW = i.wave;
+      var x = cellOf(c.id, i.id);
+      var b = el("button", "re-cell", cellText(x)); b.type = "button";
+      b.setAttribute("data-k", cellKind(x)); b.setAttribute("data-c", c.id); b.setAttribute("data-i", i.id);
+      b.setAttribute("aria-label", cellLabel(c.id, i.id, x));
+      var on = c.id === state.claim && i.id === state.iv;
+      b.setAttribute("aria-current", String(on)); b.tabIndex = on ? 0 : -1;
+      b.addEventListener("click", function () { select(c.id, i.id, true); });
+      td.append(b); tr.append(td);
+    });
+    tb.append(tr);
+  });
+  t.append(tb);
+  tb.addEventListener("keydown", gridKeys);
+  body.append(t);
+  if (!body.querySelector('.re-cell[tabindex="0"]')) { var f = body.querySelector(".re-cell"); if (f) f.tabIndex = 0; }
+  var key = el("p", "re-key");
+  [["+n", "supporting passages", "for"], ["\u2212n", "challenging passages", "against"], ["\u2014", "not coded", "none"]].forEach(function (k) { var s = el("span"), b = el("b", null, k[0]); b.setAttribute("data-k", k[2]); s.append(b, document.createTextNode(" " + k[1])); key.append(s); });
+  body.append(key);
+};
+var gridKeys = function (e) {
+  var t = e.target; if (!t.classList || !t.classList.contains("re-cell")) return;
+  var cells = Array.prototype.slice.call(body.querySelectorAll(".re-cell"));
+  var per = ivs().length, at = cells.indexOf(t), to = at;
+  if (e.key === "ArrowRight") to = at + 1; else if (e.key === "ArrowLeft") to = at - 1;
+  else if (e.key === "ArrowDown") to = at + per; else if (e.key === "ArrowUp") to = at - per;
+  else if (e.key === "Home") to = at - (at % per); else if (e.key === "End") to = at - (at % per) + per - 1;
+  else return;
+  e.preventDefault();
+  to = Math.max(0, Math.min(cells.length - 1, to));
+  var n = cells[to]; select(n.getAttribute("data-c"), n.getAttribute("data-i"), false);
+  var now = body.querySelector('.re-cell[data-c="' + state.claim + '"][data-i="' + state.iv + '"]'); if (now) now.focus();
+};
+var drawRows = function () {
+  var rows = shown();
+  body.textContent = "";
+  if (!rows.length) { body.append(el("p", "re-none", "No claims match")); return; }
+  var ul = el("ul", "re-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Claims");
+  rows.forEach(function (c) {
+    var t = tally(c.id), k = kind(c.id);
+    var li = el("li", "re-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", c.id); li.tabIndex = 0;
+    li.setAttribute("aria-selected", String(c.id === state.claim));
+    var main = el("div"); var sub = el("span", "re-cs");
+    sub.append(el("span", "u-mono", c.id)); if (t.s.length) sub.append(el("span", null, "Supports " + t.s.length)); if (t.a.length) sub.append(el("span", null, "Challenges " + t.a.length)); if (!t.n) sub.append(el("span", null, "Not coded"));
+    main.append(el("span", "re-ct", c.title), sub);
+    var side = el("span", "re-side");
+    if (k !== "consistent") side.append(said(KIND[k], k === "disputed" ? "against" : null));
+    side.append(el("span", "re-chev", "\u203a"));
+    li.append(main, side);
+    li.addEventListener("click", function () { select(c.id, firstIv(c.id), true); });
+    li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(c.id, firstIv(c.id), true); } });
+    ul.append(li);
+  });
+  body.append(ul);
+};
+/* The matrix needs a readable claim and 44px an interview (12px more where a wave starts): the claim takes up to two
+   fifths of the pane, less when interviews are many, and past that the claims are rows. Measured on the pane's outer
+   width, which its own scrollbar never changes. */
+var CLAIM_LEAST = 168;
+var waveCount = function () { return ivs().filter(function (i, at, all) { return !at || all[at - 1].wave !== i.wave; }).length; };
+var claimWidth = function () { var w = document.getElementById("re-list").offsetWidth - 28; return Math.floor(Math.min(w * 0.4, w - 44 * ivs().length - 12 * waveCount())); };
+var shape = function () { return narrow() ? "narrow" : claimWidth() >= CLAIM_LEAST ? "matrix" : "rows"; };
+var drawList = function () { if (shape() === "matrix") drawMatrix(); else drawRows(); };
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("re-insp");
+var aliasList = function (ids) { return ids.map(function (i) { var v = ivOf(i); return i + " " + (v ? v.alias : ""); }).join(", "); };
+var discuss = function (c) {
+  var t = tally(c.id), k = kind(c.id), ps = passages().filter(function (p) { return p.claim === c.id; });
+  var facts = [["Claim", c.id + " " + c.title], ["Theme", c.theme], ["Standing", KIND[k]], ["Supports", t.s.length ? aliasList(t.s) : "None"], ["Challenges", t.a.length ? aliasList(t.a) : "None"]];
+  if (withdrawn().length) facts.push(["Consent", word(withdrawn().length, "interview withdrawn", "interviews withdrawn") + ", excluded"]);
+  if (c.finding) facts.push(["Earlier finding", c.finding + (c.since ? " (" + c.since + ")" : "")]);
+  // The passages themselves, those that challenge first: all the brief carries is what the member reads in it.
+  var order = function (p) { return stanceOf(p) === "supports" ? 1 : 0; };
+  var quotes = ps.slice().sort(function (a, b) { return order(a) - order(b); }).map(function (p) { return [p.interview + " " + ivOf(p.interview).alias + " " + p.anchor + (order(p) ? " supports" : " challenges"), p.quote]; });
+  var brief = {
+    title: c.id + " " + c.title, subject: c.id + " · " + c.title, kind: "Research claim", facts: withRows(facts, quotes),
+    instruction: k === "disputed"
+      ? "Help me decide whether " + c.id + " still holds. Reread the challenging passages against the supporting ones, say whether to keep, narrow or revise the claim, and what to ask in the next wave to settle it."
+      : "Help me judge how well " + c.id + " is supported: check the passages, name what is missing, and what to ask in the next wave.",
+    prompt: "Anything to add about " + c.id + "?"
+  };
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {}
+};
+/* The member's own codes and decisions: kept in their store alone, one record per source of passages, overlaid on
+   the shared stance and saved after every change. The shared rows are never written. */
+var storeKey = function () { return STORE_KEY + (live ? ":live" : ":sample"); };
+/* A record is written only once it has been read: a change made before that waits, then lands on what was kept. */
+var loaded = {}, dirty = {}, misses = 0;
+var write = function () {
+  try { Promise.resolve(pill.store.set(storeKey(), { codes: state.codes, decisions: state.decisions }, { scope: "member" })).catch(function () {}); } catch (e) {}
+};
+var save = function () { var key = storeKey(); if (!loaded[key]) { dirty[key] = true; return; } write(); };
+var loadCodes = function () {
+  var key = storeKey();
+  var land = function (v) {
+    if (key !== storeKey()) return;
+    loaded[key] = true;
+    var codes = (v && v.codes) || {}, decisions = (v && v.decisions) || {};
+    if (dirty[key]) { state.codes = Object.assign({}, codes, state.codes); state.decisions = Object.assign({}, decisions, state.decisions); dirty[key] = false; write(); }
+    else { state.codes = codes; state.decisions = decisions; }
+    redraw();
+  };
+  // Not read: stay unwritten and read again, a few times at most (a write now would drop what the member kept).
+  Promise.resolve(pill.store.get(key, { scope: "member" })).then(function (got) { misses = 0; land(got && got.value); }, function () {
+    if (key !== storeKey()) return;
+    misses++;
+    if (misses <= 5) setTimeout(loadCodes, 500 * Math.pow(2, misses - 1));
+  });
+};
+var recode = function (p, to, quiet) {
+  var from = stanceOf(p); if (from === to) return;
+  if (to === p.stance) delete state.codes[p.id]; else state.codes[p.id] = to;
+  if (!quiet) pushUndo(state.undo, { kind: "code", id: p.id, to: from });
+  save(); redraw();
+  if (!quiet) pill.toast(p.interview + " " + p.anchor + " · " + (to === "supports" ? "Supports" : "Challenges"));
+};
+var decide = function (c, how) {
+  pushUndo(state.undo, { kind: "decision", id: c.id, to: state.decisions[c.id] || null });
+  state.decisions[c.id] = { how: how, at: nowIso() };
+  save(); redraw(); pill.toast(c.id + " · " + (how === "kept" ? "Finding kept" : "Marked for revision"));
+};
+var undo = function () {
+  var u = state.undo.pop(); if (!u) return;
+  if (u.kind === "code") { var p = D.passages.filter(function (x) { return x.id === u.id; })[0]; if (p) recode(p, u.to, true); }
+  else { if (u.to) state.decisions[u.id] = u.to; else delete state.decisions[u.id]; save(); redraw(); }
+  pill.toast("Undone");
+};
+var exportCsv = function (claims, name) {
+  var head = ["Claim", "Title", "Theme", "Interview", "Alias", "Role", "Wave", "Anchor", "Stance", "Passage"];
+  var rows = [];
+  claims.forEach(function (c) { passages().filter(function (p) { return p.claim === c.id; }).forEach(function (p) { var v = ivOf(p.interview); rows.push([c.id, c.title, c.theme, p.interview, v.alias, v.role, v.wave, p.anchor, stanceOf(p), p.quote]); }); });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (c) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy claim summary" }, { id: "csv", label: "Export claim CSV" }, { id: "undo", label: "Undo last change", disabled: !state.undo.length }])).then(function (id) {
+    var t = tally(c.id);
+    if (id === "copy") Promise.resolve(pill.clipboard.write(c.id + " · " + c.title + " · " + KIND[kind(c.id)] + " · supports " + (aliasList(t.s) || "none") + " · challenges " + (aliasList(t.a) || "none"))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv([c], c.id.toLowerCase() + "-passages.csv");
+    else if (id === "undo") undo();
+  }).catch(function () {});
+};
+var linkRows = function () {
+  var rows = [["Discussion", state.links.thread], ["Outcome", state.links.outcome]].filter(function (l) { return l[1]; });
+  if (!rows.length) return null;
+  var sec = el("section", "u-insp-sec"); var sh = el("div", "u-insp-sec-h"); sh.append(el("span", "u-insp-lab", "Linked in Pill")); sec.append(sh);
+  var box = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", null, l[0]), el("span", null, l[1].title), el("span", null, "\u203a"));
+    b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[0] === "Discussion" ? "thread" : "outcome", id: l[1].id })).catch(function () {}); });
+    box.append(b);
+  });
+  sec.append(box); return sec;
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var c = claimOf(state.claim);
+  if (!c) { insp.append(el("p", "re-empty", "Pick a claim")); return; }
+  var t = tally(c.id), k = kind(c.id);
+  var bar = el("div", "re-pbar");
+  var more1 = button("\u22ef", "quiet", function () { moreMenu(c); }); more1.setAttribute("aria-label", "More for " + c.id);
+  bar.append(button("\u2039 All claims", "quiet", function () { back(); }), el("span", "re-pid", c.id), more1);
+  var head = el("header", "u-insp-head");
+  var meta = el("div", "u-insp-meta");
+  meta.append(el("span", "re-id", c.id)); if (c.theme) meta.append(el("span", null, c.theme)); meta.append(el("span", null, KIND[k]));
+  var acts = el("div", "u-insp-acts");
+  var un = button("Undo", "quiet", function () { undo(); }); un.hidden = !state.undo.length;
+  var more = button("\u22ef", "quiet", function () { moreMenu(c); }); more.setAttribute("aria-label", "More for " + c.id);
+  acts.append(button("Discuss", "pri", function () { discuss(c); }, "message"), more, un);
+  head.append(meta, el("h2", "u-insp-title", c.title), acts);
+  insp.append(bar, head);
+
+  if (k === "disputed") {
+    var call = el("section", "re-call");
+    var dec = state.decisions[c.id];
+    call.append(el("div", "re-call-h", c.finding ? (c.since ? c.since + " finding challenged" : "Finding challenged") : "Interviews disagree"));
+    if (c.finding) call.append(el("div", "re-call-f", c.finding));
+    var ct = el("div", "re-call-t"); ct.append(el("span", null, "Supports " + t.s.length), el("span", null, "Challenges " + t.a.length));
+    if (dec) ct.append(el("span", "re-flag", (dec.how === "kept" ? "Kept" : "Revise") + (atOf(dec.at) ? " " + atOf(dec.at) : "")));
+    call.append(ct);
+    if (c.finding && !dec) {
+      var ca = el("div", "re-call-a");
+      ca.append(button("Keep finding", "quiet", function () { decide(c, "kept"); }), button("Revise finding", "quiet", function () { decide(c, "revise"); }));
+      call.append(ca);
+    }
+    insp.append(call);
+  }
+
+  var is = el("section", "u-insp-sec");
+  var ih = el("div", "u-insp-sec-h"); ih.append(el("span", "u-insp-lab", "Interviews"), el("span", "u-insp-lab", (t.s.length + t.a.length - t.s.filter(function (i) { return t.a.indexOf(i) >= 0; }).length) + " of " + ivs().length + " coded"));
+  is.append(ih);
+  var list = el("ul", "re-ivs");
+  // Challenges first, then supports, then what is not coded: the order says as much as the words.
+  var against = [], forIt = [], rest = [];
+  ivs().forEach(function (i) { var x = cellOf(c.id, i.id); (!x.ps.length ? rest : x.a ? against : forIt).push(i); });
+  against.concat(forIt, rest).forEach(function (i) {
+    var x = cellOf(c.id, i.id);
+    var li = el("li"); var b = el("button", "re-iv"); b.type = "button";
+    b.setAttribute("aria-pressed", String(i.id === state.iv)); b.setAttribute("data-coded", String(!!x.ps.length));
+    var n = el("span", "re-iv-n"); n.append(document.createTextNode(i.alias + " "), el("span", null, [i.role, i.wave != null && i.wave !== "" ? "Wave " + i.wave : ""].filter(Boolean).join(" · ")));
+    var many = function (word, n) { return n > 1 ? word + " " + n : word; };
+    var s = !x.ps.length ? said("Not coded") : x.a && x.s ? said("Mixed +" + x.s + " \u2212" + x.a, "against") : x.a ? said(many("Challenges", x.a), "against") : said(many("Supports", x.s), "for");
+    b.append(el("span", "re-iv-id", i.id), n, s);
+    b.addEventListener("click", function () { select(c.id, i.id, false); });
+    li.append(b); list.append(li);
+  });
+  is.append(list); insp.append(is);
+
+  var v = ivOf(state.iv);
+  var ps = cellOf(c.id, state.iv).ps;
+  var pss = el("section", "u-insp-sec");
+  var ph = el("div", "u-insp-sec-h"); ph.append(el("span", "u-insp-lab", v ? v.alias + " · " + state.iv : "Passages"), el("span", "u-insp-lab", v ? [v.date, v.anchor === "paragraph" ? "Notes" : "Recording"].filter(Boolean).join(" · ") : ""));
+  pss.append(ph);
+  if (!ps.length) pss.append(el("p", "re-empty", "Not coded for this claim"));
+  else {
+    var ul = el("ul", "re-ps");
+    ps.forEach(function (p) {
+      var li = el("li", "re-p");
+      // Words said on a recording take quotation marks; an interviewer's notes do not.
+      var q = el("blockquote", "re-q", p.quote); if (v && v.anchor !== "paragraph") q.setAttribute("data-said", "");
+      var m = el("div", "re-pm"); m.append(el("span", "u-mono", p.anchor));
+      var seg = el("div", "u-seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Code " + p.interview + " " + p.anchor);
+      [["supports", "Supports"], ["challenges", "Challenges"]].forEach(function (o) {
+        var b = el("button", null, o[1]); b.type = "button"; b.setAttribute("aria-pressed", String(stanceOf(p) === o[0]));
+        b.addEventListener("click", function () { recode(p, o[0]); });
+        seg.append(b);
+      });
+      m.append(seg); li.append(q, m); ul.append(li);
+    });
+    pss.append(ul);
+  }
+  insp.append(pss);
+
+  var lk = linkRows(); if (lk) insp.append(lk);
+
+  var fs = el("section", "u-insp-sec");
+  var fh = el("div", "u-insp-sec-h"); fh.append(el("span", "u-insp-lab", "Details")); fs.append(fh);
+  var kv = el("dl", "u-insp-kv");
+  [["Since", c.since ? String(c.since) : "\u2014"], ["Passages", String(t.n)], ["Consent", ivs().length + " in analysis" + (withdrawn().length ? " · " + withdrawn().length + " withdrawn" : "")], ["Codes", "Private to you"]].forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); kv.append(w); });
+  fs.append(kv); insp.append(fs);
+
+  var foot = el("div", "u-actionbar re-pfoot");
+  var un2 = button("Undo", "quiet", function () { undo(); }); un2.hidden = !state.undo.length;
+  foot.append(button("Discuss", "pri", function () { discuss(c); }, "message"), un2);
+  insp.append(foot);
+};
+
+/* ---- the frame ---- */
+var page = document.getElementById("re");
+var splitEl = document.getElementById("re-split");
+var split = pill.ui.splitPane(splitEl, { label: "Claims by interview", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var was = null;
+/* On a phone the open detail is at least the screen tall. */
+var fit = function () { insp.style.minHeight = narrow() && page.hasAttribute("data-detail") ? innerHeight + "px" : ""; };
+var markNarrow = function () {
+  if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
+  var now = shape(), col = body.querySelector(".re-claimcol");
+  if (was !== null && was !== now) drawList(); else if (col) col.style.width = claimWidth() + "px";
+  was = now; fit();
+};
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = body.querySelector('.re-row[data-id="' + (window.CSS && CSS.escape ? CSS.escape(String(state.claim)) : state.claim) + '"]'); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var select = function (c, i, openIt) {
+  state.claim = c; state.iv = i || firstIv(c);
+  Array.prototype.forEach.call(body.querySelectorAll("tbody tr, .re-row"), function (r) { r.setAttribute("aria-selected", String(r.getAttribute("data-id") === c)); });
+  if (!narrow()) {
+    Array.prototype.forEach.call(body.querySelectorAll(".re-ivh th[data-iv]"), function (h) { h.setAttribute("data-on", String(h.getAttribute("data-iv") === state.iv)); });
+    Array.prototype.forEach.call(body.querySelectorAll(".re-cell"), function (b) { var on = b.getAttribute("data-c") === c && b.getAttribute("data-i") === state.iv; b.setAttribute("aria-current", String(on)); b.tabIndex = on ? 0 : -1; });
+  }
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); fit(); }
+};
+var bar = pill.ui.filterBar(document.getElementById("re-filter"), {
+  label: "Claims", placeholder: "Search claims and passages\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+document.getElementById("re-csv").addEventListener("click", function () { exportCsv(shown(), "research-evidence.csv"); });
+var redraw = function () {
+  if (!claimOf(state.claim)) state.claim = D.claims[0] ? D.claims[0].id : null;
+  if (state.claim && !ivOf(state.iv)) state.iv = firstIv(state.claim);
+  if (state.iv && ivOf(state.iv) && ivOf(state.iv).consent === "withdrawn") state.iv = firstIv(state.claim);
+  bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) });
+  drawTop(); drawList(); drawInsp(); split.update({}); markNarrow();
+};
+addEventListener("resize", markNarrow);
+// The pane resized by its separator, or by the app around it.
+if (window.ResizeObserver) new ResizeObserver(markNarrow).observe(document.getElementById("re-list"));
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  var list = shown(), at = list.findIndex(function (c) { return c.id === state.claim; });
+  if (e.key === "j" && list.length) { e.preventDefault(); var n = list[Math.min(list.length - 1, at + 1)]; select(n.id, firstIv(n.id), false); }
+  else if (e.key === "k" && list.length) { e.preventDefault(); var p = list[Math.max(0, at - 1)]; select(p.id, firstIv(p.id), false); }
+  else if (e.key === "d") { var c = claimOf(state.claim); if (c) { e.preventDefault(); discuss(c); } }
+});
+state.iv = firstIv(state.claim);
+redraw();
+pill.ready();
+
+/* ---- what Pill holds: the member's codes, the slot's rows (this View's kinds only), links by exact title ---- */
+loadCodes();
+var linkSeq = 0, linkSig = null;
+var findLinks = function (titles) {
+  titles = titles || {};
+  var sig = JSON.stringify([titles.discussion || "", titles.outcome || ""]);
+  if (sig === linkSig) return;
+  linkSig = sig;
+  var mine = ++linkSeq;
+  Promise.all([findTitled("threads", titles.discussion), findTitled("outcomes", titles.outcome)]).then(function (got) {
+    if (mine !== linkSeq) return;
+    // A lookup that failed is tried again next time; only an answer (found or not) is kept.
+    if (got[0] === LOOKUP_FAILED || got[1] === LOOKUP_FAILED) { linkSig = null; got = got.map(function (x) { return x === LOOKUP_FAILED ? null : x; }); }
+    state.links = { thread: got[0], outcome: got[1] };
+    drawInsp();
+  });
+};
+findLinks(SAMPLE.links);
+follow("passages", function (got) {
+  var rows = got.items.map(rowOf);
+  var of = function (k) { return rows.filter(function (r) { return r.kind === KIND_PREFIX + k; }); };
+  var cl = of("claim"), iv = of("interview"), ps = of("passage"), st = of("study")[0] || null;
+  // Live once claims and the interviews they rest on are read (consent is judged against live interviews alone); from
+  // then on every read is shown as it is, empty included, never the sample again.
+  if (!live && (!cl.length || !iv.length)) return;
+  var first = !live;
+  D = { study: st ? { name: st.name, wave: st.wave, updated: st.updated } : null, interviews: iv, claims: cl, passages: ps };
+  live = true; truncated = got.truncated ? got.items.length : 0;
+  if (first) { state.codes = {}; state.decisions = {}; state.undo = []; }
+  if (!claimOf(state.claim)) { state.claim = cl[0] ? cl[0].id : null; state.iv = state.claim ? firstIv(state.claim) : null; }
+  redraw();
+  if (first) loadCodes();
+  findLinks(st ? { discussion: st.discussion, outcome: st.outcome } : {});
+}, function () { return live; })();
+})();
+</script>

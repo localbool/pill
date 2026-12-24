@@ -1,0 +1,130 @@
+//! The hub's skills on a node, against a stand-in hub that serves their
+//! files a piece at a time (`architecture/centralized-skills-and-mcp`,
+//! Slice 2): a turn's skills are fetched into the node's cache once and
+//! laid out in the thread's own folder where every harness reads them; the
+//! next turn's skills replace them, a skill no longer given is gone, a
+//! skill the hub will not serve is left out without stopping the turn; and
+//! the node lists its own skill folders for the hub, changing nothing.
+//!
+//! Run with `cargo test -p pill-node --test hub_skills`.
+
+// Its stand-in hub serving skills is used by a Unix-only test alone.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+mod common;
+
+#[cfg(unix)]
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
+use pill_proto::wire::{HubFrame, HUB_SKILLS_FEATURE};
+use pill_proto::{skill_bundle_hash, DetectLocalSkills, ResolvedSkill, SkillFileEntry};
+
+const STAND_IN: &str = "mock";
+const SOON: Duration = Duration::from_secs(60);
+
+/// A skill the stand-in hub serves: its files kept by their hash.
+fn served(hub: &Hub, id: &str, slug: &str, files: &[(&str, &[u8], bool)]) -> ResolvedSkill {
+    let files: Vec<SkillFileEntry> = files.iter().map(|(path, bytes, executable)| SkillFileEntry { path: (*path).into(), sha256: hub.keep_skill_blob(bytes), size: bytes.len() as u64, executable: *executable }).collect();
+    ResolvedSkill { id: id.parse().unwrap(), slug: slug.into(), bundle_hash: skill_bundle_hash(&files), files }
+}
+
+/// A turn given `skills`, as the hub sends one.
+async fn turn_with(hub: &Hub, thread: &pill_proto::ThreadId, words: &str, skills: &[ResolvedSkill]) {
+    let (id, frame) = hub.turn_frame(thread, words, None);
+    let HubFrame::StartTurn(mut turn) = frame else { panic!("a turn") };
+    turn.skills = skills.to_vec();
+    let applied = hub.order(&id, &HubFrame::StartTurn(turn)).await;
+    assert!(applied.ok, "the turn was not taken: {:?}", applied.error);
+}
+
+#[cfg(unix)]
+fn runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_skills_are_fetched_once_and_laid_out_for_it_alone() {
+    let scratch = Scratch::new("hub-skills");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    assert!(hub.seen(|seen| seen.hellos[0].features.iter().any(|f| f == HUB_SKILLS_FEATURE)), "the node says it takes the hub's skills");
+    let thread = hub.create("Write the docs", STAND_IN).await;
+    let own = std::fs::canonicalize(node.data.join("threads").join(thread.as_str())).expect("the thread's own folder");
+
+    let big: Vec<u8> = (0..(pill_proto::SKILL_BLOB_PIECE_MOST as usize + 99)).map(|n| (n % 239) as u8).collect();
+    let notes = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F01", "notes", &[("SKILL.md", b"---\nname: notes\n---\n# Notes v1\n", false), ("scripts/tidy.sh", b"#!/bin/sh\necho tidy\n", true), ("references/data.bin", &big, false)]);
+    let kit = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F02", "kit", &[("SKILL.md", b"# Kit\n", false)]);
+    turn_with(&hub, &thread, "Start", &[kit.clone(), notes.clone()]).await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    // In the running harness's folder of skills alone (the stand-in names
+    // none of its own: `.agents/skills`).
+    let at = own.join(".agents/skills");
+    assert_eq!(std::fs::read(at.join("notes/references/data.bin")).unwrap(), big);
+    assert!(runnable(&at.join("notes/scripts/tidy.sh")));
+    assert!(at.join("kit/SKILL.md").is_file());
+    for other in [".claude/skills", ".gemini/skills"] {
+        assert!(!own.join(other).exists(), "{other}: never every harness's folder");
+    }
+    let reads = hub.seen(|seen| seen.skill_reads.len());
+    assert_eq!(reads, 5, "each file once, the big one in two pieces");
+    let cached = node.data.join("skill_cache").join(pill_proto::skill_cache_name(&notes.bundle_hash).unwrap());
+    assert!(cached.join("SKILL.md").is_file(), "kept by its content");
+
+    // The next turn, given the same: nothing fetched again.
+    turn_with(&hub, &thread, "Again", &[kit.clone(), notes.clone()]).await;
+    hub.turns_ended(&thread, 2, SOON).await;
+    assert_eq!(hub.seen(|seen| seen.skill_reads.len()), reads, "a cache hit");
+
+    // A new version of one, the other taken away on the hub: the new laid
+    // out, the other gone.
+    let notes2 = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F01", "notes", &[("SKILL.md", b"---\nname: notes\n---\n# Notes v2\n", false)]);
+    turn_with(&hub, &thread, "Updated", std::slice::from_ref(&notes2)).await;
+    hub.turns_ended(&thread, 3, SOON).await;
+    assert!(std::fs::read_to_string(own.join(".agents/skills/notes/SKILL.md")).unwrap().contains("v2"));
+    assert!(!own.join(".agents/skills/notes/scripts").exists(), "the old version's files go with it");
+    assert!(!own.join(".agents/skills/kit").exists());
+
+    // One the hub will not serve: left out, and the turn still runs.
+    let refused = ResolvedSkill { id: "skl_01ARZ3NDEKTSV4RRFFQ69G5F03".parse().unwrap(), slug: "secret".into(), bundle_hash: String::new(), files: vec![SkillFileEntry { path: "SKILL.md".into(), sha256: "0".repeat(64), size: 3, executable: false }] };
+    let refused = ResolvedSkill { bundle_hash: skill_bundle_hash(&refused.files), ..refused };
+    turn_with(&hub, &thread, "And this", &[notes2.clone(), refused]).await;
+    hub.turns_ended(&thread, 4, SOON).await;
+    assert!(!own.join(".agents/skills/secret").exists());
+    assert!(own.join(".agents/skills/notes/SKILL.md").is_file());
+
+    // None given: none laid out.
+    turn_with(&hub, &thread, "Bare", &[]).await;
+    hub.turns_ended(&thread, 5, SOON).await;
+    assert!(!own.join(".agents/skills/notes").exists());
+    node.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_node_lists_its_own_skill_folders_for_the_hub_and_changes_nothing() {
+    let scratch = Scratch::new("hub-skills-detect");
+    let home = scratch.dir.join("home");
+    std::fs::create_dir_all(home.join(".claude/skills/review-kit/scripts")).unwrap();
+    std::fs::write(home.join(".claude/skills/review-kit/SKILL.md"), "---\nname: review-kit\n---\n").unwrap();
+    std::fs::write(home.join(".claude/skills/review-kit/scripts/run.sh"), "echo\n").unwrap();
+    std::fs::create_dir_all(home.join(".agents/skills/loose")).unwrap();
+    std::fs::write(home.join(".agents/skills/loose/notes.md"), "x").unwrap();
+    let hub = Hub::start().await;
+    let real_home = home.to_string_lossy().into_owned();
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PILL_NODE_REAL_HOME", real_home.as_str())]);
+    hub.hellos(1, SOON).await;
+    assert!(hub.send(&HubFrame::DetectLocalSkills(DetectLocalSkills { id: "skills:1".into() })));
+    let found = hub.wait("the node's skill folders", SOON, |seen| seen.local_skills.first().cloned()).await;
+    assert_eq!((found.id.as_str(), found.error.as_deref()), ("skills:1", None));
+    let review = found.skills.iter().find(|skill| skill.slug == "review-kit").expect("its own skill folder");
+    assert!(review.has_skill_md && review.file_count == 2 && !review.already_on_hub, "{review:?}");
+    assert!(review.path.ends_with(".claude/skills/review-kit"), "{}", review.path);
+    let loose = found.skills.iter().find(|skill| skill.slug == "loose").expect("a folder with no SKILL.md, listed as such");
+    assert!(!loose.has_skill_md);
+    assert!(home.join(".claude/skills/review-kit/SKILL.md").is_file(), "left as it was");
+    node.stop();
+}

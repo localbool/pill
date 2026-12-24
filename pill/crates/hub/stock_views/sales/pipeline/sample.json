@@ -1,0 +1,574 @@
+{
+ "as_of": "2026-12-21",
+ "owners": [
+  "P. Raman",
+  "T. Okafor",
+  "M. Ruiz",
+  "A. Lindqvist",
+  "J. Mensah"
+ ],
+ "deals": [
+  {
+   "id": "DL-1021",
+   "title": "Tidewater Clinics · Scheduling",
+   "account": "Tidewater Clinics",
+   "owner": "J. Mensah",
+   "stage_id": "qualify",
+   "amount_minor": "2400000",
+   "currency": "USD",
+   "close": "2027-03-31",
+   "next": {
+    "what": "Discovery call",
+    "due": "2026-12-23"
+   },
+   "last_activity": "2026-12-18",
+   "signer": null,
+   "stage_since": "2026-12-15",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1024",
+   "title": "Brightline Rail · Depot pilot",
+   "account": "Brightline Rail",
+   "owner": "A. Lindqvist",
+   "stage_id": "qualify",
+   "amount_minor": "1850000",
+   "currency": "EUR",
+   "close": null,
+   "next": null,
+   "last_activity": "2026-11-28",
+   "signer": null,
+   "stage_since": "2026-11-20",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1029",
+   "title": "Mosaic Learning · District rollout",
+   "account": "Mosaic Learning",
+   "owner": "T. Okafor",
+   "stage_id": "qualify",
+   "amount_minor": "3600000",
+   "currency": "USD",
+   "close": "2027-04-15",
+   "next": {
+    "what": "Send ROI sheet",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-17",
+   "signer": null,
+   "stage_since": "2026-12-10",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1047",
+   "title": "Kestrel Analytics · Team plan",
+   "account": "Kestrel Analytics",
+   "owner": "J. Mensah",
+   "stage_id": "qualify",
+   "amount_minor": "900000",
+   "currency": "USD",
+   "close": "2027-02-26",
+   "next": {
+    "what": "Qualify budget",
+    "due": "2026-12-29"
+   },
+   "last_activity": "2026-12-20",
+   "signer": null,
+   "stage_since": "2026-12-19",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1050",
+   "title": "Ferro Metals · Plant monitoring",
+   "account": "Ferro Metals",
+   "owner": "A. Lindqvist",
+   "stage_id": "qualify",
+   "amount_minor": "2750000",
+   "currency": "EUR",
+   "close": "2027-05-28",
+   "next": null,
+   "last_activity": "2026-12-01",
+   "signer": null,
+   "stage_since": "2026-11-30",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1019",
+   "title": "Orchard Health · Patient intake",
+   "account": "Orchard Health",
+   "owner": "P. Raman",
+   "stage_id": "discovery",
+   "amount_minor": "6200000",
+   "currency": "USD",
+   "close": "2027-02-26",
+   "next": {
+    "what": "Workflow demo",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-19",
+   "signer": null,
+   "stage_since": "2026-12-04",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1031",
+   "title": "Northwind Logistics · Platform",
+   "account": "Northwind Logistics",
+   "owner": "M. Ruiz",
+   "stage_id": "discovery",
+   "amount_minor": "4400000",
+   "currency": "USD",
+   "close": "2027-03-12",
+   "next": {
+    "what": "Map approvers",
+    "due": "2027-01-06"
+   },
+   "last_activity": "2026-12-15",
+   "signer": null,
+   "stage_since": "2026-12-01",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1044",
+   "title": "Northwind Logistics · Platform",
+   "account": "Northwind Logistics",
+   "owner": "J. Mensah",
+   "stage_id": "discovery",
+   "amount_minor": "4400000",
+   "currency": "USD",
+   "close": null,
+   "next": null,
+   "last_activity": "2026-12-02",
+   "signer": null,
+   "stage_since": "2026-12-02",
+   "source": "CSV import",
+   "duplicate_of": "DL-1031",
+   "history": [
+    {
+     "at": "Dec 2",
+     "title": "Imported from a CSV",
+     "detail": "Same name as DL-1031"
+    }
+   ]
+  },
+  {
+   "id": "DL-1035",
+   "title": "Ostrava Energie · Grid analytics",
+   "account": "Ostrava Energie",
+   "owner": "A. Lindqvist",
+   "stage_id": "discovery",
+   "amount_minor": "5100000",
+   "currency": "EUR",
+   "close": "2027-03-31",
+   "next": {
+    "what": "Data sample review",
+    "due": "2026-12-23"
+   },
+   "last_activity": "2026-12-16",
+   "signer": null,
+   "stage_since": "2026-12-08",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1052",
+   "title": "Lumen Studios · Asset library",
+   "account": "Lumen Studios",
+   "owner": "T. Okafor",
+   "stage_id": "discovery",
+   "amount_minor": "1200000",
+   "currency": "USD",
+   "close": "2027-02-12",
+   "next": {
+    "what": "Second discovery call",
+    "due": "2026-12-28"
+   },
+   "last_activity": "2026-12-18",
+   "signer": null,
+   "stage_since": "2026-12-14",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1027",
+   "title": "Calder Insurance · Claims desk",
+   "account": "Calder Insurance",
+   "owner": "P. Raman",
+   "stage_id": "proposal",
+   "amount_minor": "8900000",
+   "currency": "USD",
+   "close": "2027-01-29",
+   "next": {
+    "what": "Pricing review",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-19",
+   "signer": null,
+   "stage_since": "2026-12-09",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1037",
+   "title": "Vantage Retail · Store operations",
+   "account": "Vantage Retail",
+   "owner": "M. Ruiz",
+   "stage_id": "proposal",
+   "amount_minor": "5200000",
+   "currency": "USD",
+   "close": "2027-02-12",
+   "next": {
+    "what": "Revise quote",
+    "due": "2026-12-23"
+   },
+   "last_activity": "2026-12-20",
+   "signer": null,
+   "stage_since": "2026-12-11",
+   "source": "CRM import",
+   "conflict": {
+    "by": "M. Ruiz in the CRM",
+    "at": "Dec 20 16:42",
+    "fields": [
+     {
+      "field": "amount_minor",
+      "label": "Amount",
+      "mine": "4850000",
+      "theirs": "5200000"
+     },
+     {
+      "field": "close",
+      "label": "Close date",
+      "mine": "2027-02-26",
+      "theirs": "2027-02-12"
+     }
+    ],
+    "source": "CRM"
+   },
+   "history": [
+    {
+     "at": "Dec 3",
+     "title": "Imported from CRM",
+     "detail": "Discovery · USD 45,000"
+    },
+    {
+     "at": "Dec 11",
+     "title": "Moved to Proposal",
+     "detail": "M. Ruiz"
+    },
+    {
+     "at": "Dec 19",
+     "title": "Quote v2 sent for review",
+     "detail": "USD 48,500"
+    },
+    {
+     "at": "Dec 20",
+     "title": "Edited in CRM",
+     "detail": "Amount and close date"
+    }
+   ]
+  },
+  {
+   "id": "DL-1039",
+   "title": "Hanse Logistik · Yard planning",
+   "account": "Hanse Logistik",
+   "owner": "A. Lindqvist",
+   "stage_id": "proposal",
+   "amount_minor": "3900000",
+   "currency": "EUR",
+   "close": "2027-01-29",
+   "next": {
+    "what": "Proposal walkthrough",
+    "due": "2027-01-07"
+   },
+   "last_activity": "2026-12-03",
+   "signer": null,
+   "stage_since": "2026-11-26",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1041",
+   "title": "Seabright Foods · QA suite",
+   "account": "Seabright Foods",
+   "owner": "J. Mensah",
+   "stage_id": "proposal",
+   "amount_minor": "2600000",
+   "currency": "USD",
+   "close": null,
+   "next": {
+    "what": "Confirm decision date",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-14",
+   "signer": null,
+   "stage_since": "2026-12-07",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1048",
+   "title": "Pinecrest Credit Union · Member app",
+   "account": "Pinecrest Credit Union",
+   "owner": "T. Okafor",
+   "stage_id": "proposal",
+   "amount_minor": "3300000",
+   "currency": "USD",
+   "close": "2027-02-26",
+   "next": {
+    "what": "Send security packet",
+    "due": "2027-01-05"
+   },
+   "last_activity": "2026-12-17",
+   "signer": null,
+   "stage_since": "2026-12-12",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1033",
+   "title": "Arden Biotech · Lab records",
+   "account": "Arden Biotech",
+   "owner": "P. Raman",
+   "stage_id": "negotiate",
+   "amount_minor": "7400000",
+   "currency": "USD",
+   "close": "2027-01-15",
+   "next": {
+    "what": "Redlines back",
+    "due": "2026-12-23"
+   },
+   "last_activity": "2026-12-18",
+   "signer": null,
+   "stage_since": "2026-12-08",
+   "source": "CRM import",
+   "note": "Signer not named yet",
+   "history": [
+    {
+     "at": "Nov 28",
+     "title": "Imported from CRM",
+     "detail": "Discovery"
+    },
+    {
+     "at": "Dec 8",
+     "title": "Moved to Negotiate",
+     "detail": "P. Raman"
+    },
+    {
+     "at": "Dec 18",
+     "title": "Redlines sent",
+     "detail": "Order form v3"
+    }
+   ]
+  },
+  {
+   "id": "DL-1042",
+   "title": "Halvorsen Freight · Fleet telematics",
+   "account": "Halvorsen Freight",
+   "owner": "P. Raman",
+   "stage_id": "negotiate",
+   "amount_minor": "18600000",
+   "currency": "USD",
+   "close": "2027-01-29",
+   "next": {
+    "what": "Security review call",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-19",
+   "signer": "I. Halvorsen",
+   "stage_since": "2026-12-09",
+   "source": "CRM import",
+   "history": [
+    {
+     "at": "Dec 2",
+     "title": "Imported from CRM",
+     "detail": "Discovery · USD 160,000"
+    },
+    {
+     "at": "Dec 4",
+     "title": "Moved to Proposal",
+     "detail": "P. Raman"
+    },
+    {
+     "at": "Dec 9",
+     "title": "Moved to Negotiate",
+     "detail": "Security review booked"
+    },
+    {
+     "at": "Dec 16",
+     "title": "Amount changed",
+     "detail": "USD 160,000 → USD 186,000"
+    },
+    {
+     "at": "Dec 19",
+     "title": "Signer named",
+     "detail": "I. Halvorsen, COO"
+    }
+   ]
+  },
+  {
+   "id": "DL-1036",
+   "title": "Delft Water · Sensor network",
+   "account": "Delft Water",
+   "owner": "A. Lindqvist",
+   "stage_id": "negotiate",
+   "amount_minor": "6100000",
+   "currency": "EUR",
+   "close": "2027-01-22",
+   "next": {
+    "what": "Legal call",
+    "due": "2026-12-28"
+   },
+   "last_activity": "2026-12-05",
+   "signer": "M. de Vries",
+   "stage_since": "2026-11-24",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1045",
+   "title": "Summit Dental · Practice suite",
+   "account": "Summit Dental",
+   "owner": "M. Ruiz",
+   "stage_id": "negotiate",
+   "amount_minor": "2100000",
+   "currency": "USD",
+   "close": "2027-01-08",
+   "next": {
+    "what": "Final pricing",
+    "due": "2026-12-22"
+   },
+   "last_activity": "2026-12-18",
+   "signer": "R. Patel",
+   "stage_since": "2026-12-12",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1023",
+   "title": "Granite Bank · Branch analytics",
+   "account": "Granite Bank",
+   "owner": "P. Raman",
+   "stage_id": "commit",
+   "amount_minor": "12500000",
+   "currency": "USD",
+   "close": "2026-12-30",
+   "next": {
+    "what": "Countersign",
+    "due": "2026-12-23"
+   },
+   "last_activity": "2026-12-20",
+   "signer": "L. Okoro",
+   "stage_since": "2026-12-16",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1030",
+   "title": "Rhein Chemie · Safety audits",
+   "account": "Rhein Chemie",
+   "owner": "A. Lindqvist",
+   "stage_id": "commit",
+   "amount_minor": "4500000",
+   "currency": "EUR",
+   "close": "2027-01-12",
+   "next": {
+    "what": "PO number",
+    "due": "2027-01-05"
+   },
+   "last_activity": "2026-12-18",
+   "signer": "K. Weber",
+   "stage_since": "2026-12-14",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1046",
+   "title": "Bluewater Hotels · Guest operations",
+   "account": "Bluewater Hotels",
+   "owner": "T. Okafor",
+   "stage_id": "commit",
+   "amount_minor": "3800000",
+   "currency": "USD",
+   "close": "2026-12-31",
+   "next": {
+    "what": "Signature",
+    "due": "2026-12-24"
+   },
+   "last_activity": "2026-12-19",
+   "signer": "D. Amari",
+   "stage_since": "2026-12-17",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1012",
+   "title": "Coastal Transit · Fare data",
+   "account": "Coastal Transit",
+   "owner": "T. Okafor",
+   "stage_id": "won",
+   "amount_minor": "2900000",
+   "currency": "USD",
+   "close": "2026-12-12",
+   "next": null,
+   "last_activity": "2026-12-12",
+   "signer": "S. Ito",
+   "stage_since": "2026-12-12",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1015",
+   "title": "Nordlys Media · Archive",
+   "account": "Nordlys Media",
+   "owner": "A. Lindqvist",
+   "stage_id": "won",
+   "amount_minor": "2200000",
+   "currency": "EUR",
+   "close": "2026-12-09",
+   "next": null,
+   "last_activity": "2026-12-09",
+   "signer": "E. Berg",
+   "stage_since": "2026-12-09",
+   "source": "Manual"
+  },
+  {
+   "id": "DL-1018",
+   "title": "Peak Outdoor · Inventory",
+   "account": "Peak Outdoor",
+   "owner": "J. Mensah",
+   "stage_id": "won",
+   "amount_minor": "1600000",
+   "currency": "USD",
+   "close": "2026-12-16",
+   "next": null,
+   "last_activity": "2026-12-16",
+   "signer": "C. Hale",
+   "stage_since": "2026-12-16",
+   "source": "CRM import"
+  },
+  {
+   "id": "DL-1014",
+   "title": "Ironwood Legal · Matter hub",
+   "account": "Ironwood Legal",
+   "owner": "M. Ruiz",
+   "stage_id": "lost",
+   "amount_minor": "3100000",
+   "currency": "USD",
+   "close": "2026-12-05",
+   "next": null,
+   "last_activity": "2026-12-05",
+   "signer": null,
+   "stage_since": "2026-12-05",
+   "source": "CRM import",
+   "reason": "No budget this year"
+  },
+  {
+   "id": "DL-1017",
+   "title": "Saar Steel · Maintenance",
+   "account": "Saar Steel",
+   "owner": "A. Lindqvist",
+   "stage_id": "lost",
+   "amount_minor": "2400000",
+   "currency": "EUR",
+   "close": "2026-12-11",
+   "next": null,
+   "last_activity": "2026-12-11",
+   "signer": null,
+   "stage_since": "2026-12-11",
+   "source": "Manual",
+   "reason": "Chose the incumbent"
+  }
+ ],
+ "links": {
+  "discussion": "Weekly pipeline review",
+  "outcome": "Q1 revenue plan"
+ }
+}

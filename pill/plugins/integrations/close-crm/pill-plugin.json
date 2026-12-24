@@ -1,0 +1,134 @@
+{
+  "spec": 1,
+  "id": "dev.pill.close-crm",
+  "name": "Close CRM",
+  "aliases": [
+    "Close.com",
+    "Close.io"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Leads, opportunities, calls and emails in your CRM",
+  "about": "Finds leads and opportunities, reads call and email history, and logs activity or updates records after you approve.",
+  "tags": [
+    "close-crm",
+    "crm",
+    "sales",
+    "leads",
+    "contacts",
+    "opportunities",
+    "pipeline",
+    "calls",
+    "emails",
+    "sequences"
+  ],
+  "setup_url": "https://help.close.com/integrations/close-mcp-server",
+  "setup_note": "Sign in with Close; Pill asks only for the access the profile's level needs.",
+  "setup_steps": [
+    {
+      "text": "Pick Read-only, Standard or Admin, then press Connect and sign in with Close in the browser."
+    },
+    {
+      "text": "Choose the organization and approve the access Close shows. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Close runs this server itself. What an agent reads or changes through it goes to Close, as it would from Close's own apps."
+    },
+    {
+      "title": "Three levels, held by Close",
+      "text": "Read-only signs in with Close's read access alone. Standard adds changes that can be undone, such as creating or updating leads and logging activity. Admin adds destructive changes such as deletes. Close itself refuses anything beyond what was granted."
+    },
+    {
+      "title": "Your Close permissions apply",
+      "text": "The connection acts as you: it reaches only what your Close user can see and change."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.close.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "mcp.read",
+          "offline_access"
+        ],
+        "standard": [
+          "mcp.read",
+          "mcp.write_safe",
+          "offline_access"
+        ],
+        "admin": [
+          "mcp.read",
+          "mcp.write_safe",
+          "mcp.write_destructive",
+          "offline_access"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Close (hosted): leads, contacts, opportunities, calls and emails; log and update on Standard, delete on Admin.",
+    "recommend_when": "Use when the member's sales CRM is Close: find a lead or opportunity, read call notes and email history, review the pipeline, or log activity. Not for HubSpot, Attio or Salesforce.",
+    "capability_tags": [
+      "crm",
+      "leads",
+      "opportunities",
+      "pipeline",
+      "calls",
+      "emails",
+      "activities"
+    ],
+    "quick_examples": [
+      "Search leads by company name, then read the lead's contacts and recent activity",
+      "List opportunities in a status and sum their value",
+      "On Standard, log a call note on a lead after the member confirms"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Close.",
+      "Creating or updating leads, opportunities or activities changes the member's shared CRM: say what will change and confirm first.",
+      "Deleting or merging records needs an Admin grant and cannot be undone: always confirm each one with the member.",
+      "On a Read-only grant, only search and read; Close grants read access alone and Pill also refuses tools not marked read-only."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.close.com",
+      "api.close.com",
+      "app.close.com"
+    ]
+  }
+}

@@ -1,0 +1,565 @@
+/* pill-kit.css, kit: 2. The native kit the app puts in every Page's frame, ahead of the Page's own styles.
+   Tokens are pushed by the app live (--u-*); the values here are only what a frame starts with before the first push.
+   Density and type switch on html[data-frame] and html[data-pointer], never on width; container queries reflow
+   columns only. Warm monochrome: no signal hue, no shadows, no gradients, at most two tone steps. */
+
+:root {
+  --u-ground: #121311; --u-panel: #1D1E1B; --u-step: #2A2B27; --u-rule: #2A2B27;
+  --u-text: #F4F4F1; --u-text-2: #9FA197; --u-fault: #FF5C6C; --u-ok: #2E9E5B;
+  --u-focus: #F4F4F1; --u-select: rgba(244, 244, 241, 0.22);
+  --u-safe-b: 0px; --u-kb: 0px; --u-gutter: 16px; --u-row: 36px; --u-tap: 32px;
+  --u-fs: 13px; --u-fs-input: 13px;
+  --u-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --u-mono: "JetBrains Mono", ui-monospace, monospace;
+  --u-r: 12px; --u-r-s: 6px; --u-r-pill: 999px;
+  /* The kit's own, not a Page's: the one hairline, quieter than --u-rule, and the scrollbar's thumb. */
+  --_hair: color-mix(in srgb, var(--u-text) 7%, transparent); --_thumb: color-mix(in srgb, var(--u-text) 20%, transparent);
+  /* A control's track inside a panel, as the app's own --u-control: a step up in Dark, the paper in Light. */
+  --_ctl: var(--u-step);
+  /* What a row or a segmented control sits on, and one tone step up from it: said once by each surface below. */
+  --_surf: var(--u-ground); --_up: var(--u-panel);
+  /* A row in focus: past --u-step, which is a chosen row's own tone in a Dark panel. What stands on one there is cut back
+     to the panel, as on the app's own .u-on-float, and lights further under the pointer to clear the row's tone. */
+  --_lit: color-mix(in srgb, var(--u-text) 6%, var(--u-step)); --_cut: var(--u-panel); --_cut-hov: 14%;
+  /* What stands on a row pointed at in a panel: past --u-step in Dark, which that row's own tone has come close to. */
+  --_over: color-mix(in srgb, var(--u-text) 4%, var(--u-step)); --_over-fault: color-mix(in srgb, var(--u-fault) 80%, var(--u-text));
+  /* How much ink a control takes under the pointer; how far a row's words stand in from its tone's ends. A field takes
+     less, for its placeholder to read on it (4.5); a fault's ink is lifted there, to read too. */
+  --_hov: 9%; --_in: 12px;
+  --_hov-f: 4%; --_cut-hov-f: 11%; --_fault-hov: color-mix(in srgb, var(--u-fault) 60%, var(--u-text));
+  color-scheme: dark;
+}
+html[data-mode="light"] {
+  --u-ground: #F4F4F1; --u-panel: #E7E7E2; --u-step: #DCDCD6; --u-rule: #D6D6D0;
+  --u-text: #121311; --u-text-2: #5A5C54; --u-fault: #B81528; --u-ok: #22894B;
+  --u-focus: #121311; --u-select: rgba(18, 19, 17, 0.18);
+  --_ctl: var(--u-ground); --_lit: color-mix(in srgb, var(--u-text) 4%, var(--u-step)); --_cut: var(--u-step); --_cut-hov: 9%;
+  --_over: var(--u-step); --_over-fault: var(--u-fault);
+  --_cut-hov-f: 4%; --_fault-hov: color-mix(in srgb, var(--u-fault) 80%, var(--u-text));
+  color-scheme: light;
+}
+html[data-frame="phone"] { --u-row: 52px; --u-tap: 44px; --u-fs: 15px; --u-fs-input: 16px; }
+html[data-pointer="coarse"] { --u-tap: 44px; --u-fs-input: 16px; }
+html[data-pointer="coarse"][data-frame="desk"] { --u-row: 44px; }
+
+/* Base: one vertical scroll container (the document), the ground edge to edge. */
+*, *::before, *::after { box-sizing: border-box; }
+html {
+  background: var(--u-ground); color: var(--u-text);
+  font: 500 var(--u-fs)/1.54 var(--u-sans);
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  overflow-x: hidden; overflow-y: auto;
+}
+body { margin: 0; min-height: 100%; background: var(--u-ground); color: var(--u-text); }
+h2, h3, h4, p, ul, ol, figure { margin: 0; }
+h1 { font: inherit; margin: 0; } /* the host bar owns the Page's title; lint refuses <h1> */
+img, svg, canvas { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; }
+/* Every form control, classed or not, is 16px or more on a phone or a touch screen: iOS zooms into anything smaller. */
+input, select, textarea { font-size: var(--u-fs-input); }
+[hidden] { display: none !important; }
+
+/* OS accent reset: nothing of the macOS / iOS system accent leaks into a Page. */
+html { accent-color: var(--u-text); caret-color: var(--u-text); scrollbar-width: thin; scrollbar-color: var(--_thumb) transparent; -webkit-tap-highlight-color: transparent; }
+::selection { background: var(--u-select); color: var(--u-text); }
+/* Native: no focus ring, from the keyboard or not. A field shows its focus by its caret and its line,
+   drawn only then; a control, by the tone it takes under the pointer. */
+:focus, :focus-visible, :focus::before, :focus::after, :focus-visible::before, :focus-visible::after { outline: none !important; }
+a { color: var(--u-text); text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 2px; }
+a:hover { text-decoration-color: var(--u-text); }
+a:visited, a:active { color: var(--u-text); }
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus,
+textarea:-webkit-autofill, select:-webkit-autofill {
+  -webkit-text-fill-color: var(--u-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--u-panel) inset; /* the only way to repaint autofill; the kit's own, not a Page's */
+  caret-color: var(--u-text);
+  transition: background-color 9999s;
+}
+input[type="checkbox"], input[type="radio"], input[type="range"], progress, meter { accent-color: var(--u-text); }
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+
+/* Page: the gutter and the width. reading 760 (a form inside 560), wide 960, full edge to edge. */
+.u-page {
+  container-type: inline-size; container-name: u-page;
+  width: 100%; margin: 0 auto;
+  padding: var(--u-gutter) var(--u-gutter) calc(var(--u-gutter) + var(--u-safe-b));
+  max-width: calc(760px + 2 * var(--u-gutter));
+  display: flex; flex-direction: column; gap: 24px;
+}
+.u-page[data-layout="wide"] { max-width: calc(960px + 2 * var(--u-gutter)); }
+.u-page[data-layout="full"] { max-width: none; }
+.u-page[data-layout="reading"] form, .u-page form.u-form { max-width: 560px; }
+
+/* Sections, headings, notes */
+.u-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.u-h2 { font: 600 var(--u-fs)/1.54 var(--u-sans); color: var(--u-text); margin: 0; }
+html[data-frame="phone"] .u-h2 { font-size: 15px; }
+.u-sub, .u-note { color: var(--u-text-2); }
+.u-note { font-size: 12px; line-height: 16px; }
+
+/* Panel: one tone step above the ground. Never a panel inside a panel: the inner one goes flat. */
+.u-panel { background: var(--u-panel); border-radius: var(--u-r); padding: 12px; min-width: 0; }
+/* Each surface says what is under its controls, and the step up from it (--_surf, --_up above). */
+.u-panel, .u-kcol { --_surf: var(--u-panel); --_up: var(--_ctl); }
+.u-kcard { --_surf: var(--u-ground); --_up: var(--u-panel); }
+/* A row chosen is a surface too: a panel's tones on the page and on a board's card; on a panel, the next step's. */
+.u-row[data-on="true"], .u-dgrid tr[aria-selected="true"] { --_surf: var(--u-panel); --_up: var(--_ctl); }
+:is(.u-panel, .u-kcol) :is(.u-row[data-on="true"], .u-dgrid tr[aria-selected="true"]):not(.u-kcard *) { --_surf: var(--_ctl); --_up: var(--u-panel); }
+/* A row pointed at there is most of the way to --u-step: its controls go past it, so none fades as the pointer nears,
+   and a fault's ink is lifted with them, to read (4.5). Neither in High Contrast: there a button straight in the row has
+   the system's own colours for these tokens, and this, which weighs more, would put the app's under its words. */
+@media (forced-colors: none) {
+  :is(.u-panel, .u-kcol) :is(.u-row[data-on="true"], .u-dgrid tr[aria-selected="true"]):not(.u-kcard *) > * { --u-step: var(--_cut); --_hov: var(--_cut-hov); --_hov-f: var(--_cut-hov-f); }
+  :is(.u-panel, .u-kcol) :is(.u-row:where(a, button), .u-table tbody tr, .u-vt-row):hover:not(:focus-visible, [data-on="true"], [aria-selected="true"], .u-kcard *) > * { --u-step: var(--_over); --u-fault: var(--_over-fault); --_hov-f: 2%; }
+}
+.u-panel .u-panel { background: transparent; padding: 0; border-radius: 0; }
+.u-panel .u-step, .u-step { background: var(--u-step); }
+
+/* Grid: columns reflow by the page's width (container), never by the frame. */
+.u-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+.u-grid[data-cols="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.u-grid[data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.u-grid[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container u-page (max-width: 720px) { .u-grid[data-cols="3"], .u-grid[data-cols="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container u-page (max-width: 480px) { .u-grid[data-cols] { grid-template-columns: minmax(0, 1fr); } }
+
+/* Rows and lists: as Pill's own rows (design/unified.css). A row that can take a tone (pressed, picked, chosen) is a
+   pill, a soft 12px once it holds two lines; a plain one has no shape of its own, so a line a Page draws under it stays
+   straight. `:where()` keeps the shape light: a Page's own radius or padding wins, on two lines too. */
+.u-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.u-row {
+  display: flex; align-items: center; gap: 12px; min-height: var(--u-row); min-width: 0;
+  padding: 0 var(--_in); color: var(--u-text); text-decoration: none;
+}
+.u-row:where(a, button, [role="button"], [role="option"], [tabindex], [data-on]) { border-radius: var(--u-r-pill); }
+.u-row:where(a, button, [role="button"], [role="option"], [tabindex], [data-on]):where(:has(> .u-two)) { border-radius: 12px; }
+/* Under a finger a control is as tall as the row: the row stands clear of it, chosen or not, so choosing one moves nothing. */
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-row:where(:has(.u-btn, .u-seg, .u-input, .u-select)) { padding-block: 4px; }
+.u-row:where(:has(> .u-two)) { padding-block: 6px; }
+.u-row > .u-grow, .u-row > .u-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-row > .u-two { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.u-row .u-sub { font-size: 12px; line-height: 16px; }
+/* The row chosen is one tone step up, as the app's own, and keeps it under the pointer; a row pointed at is a part of
+   that step. In focus it is the stronger tone, chosen, pointed at or neither: a Page draws no focus ring. */
+.u-row:where(a, button):hover { background: color-mix(in srgb, var(--_up) 60%, transparent); }
+.u-row[data-on="true"], .u-row[data-on="true"]:hover { background: var(--_surf); }
+.u-row:where(a, button, [role="button"], [role="option"], [tabindex]):focus-visible, .u-row[data-on="true"]:focus-visible { background: var(--_lit); }
+.u-list > .u-row + .u-row { position: relative; }
+/* The hairline between a list's rows is inset to the words, never a box's edge, and stands aside for a row's tone. */
+.u-list > .u-row + .u-row::before { content: ""; position: absolute; top: 0; inset-inline: var(--_in); height: 1px; background: var(--_hair); pointer-events: none; }
+.u-list > :is(.u-row:where(a, button):hover, .u-row:where(a, button, [role="button"], [role="option"], [tabindex]):focus-visible, .u-row[data-on="true"])::before,
+.u-list > :is(.u-row:where(a, button):hover, .u-row:where(a, button, [role="button"], [role="option"], [tabindex]):focus-visible, .u-row[data-on="true"]) + .u-row::before { background: transparent; }
+button.u-row { border: 0; background: none; text-align: start; cursor: pointer; }
+.u-row:where(button) { width: 100%; }
+/* A list's words line up with the heading over them, and a row's tone reaches 8px past them: to 8px from the page's edge,
+   or 4px from a panel's, as the app's own. Only in a plain list straight on the page or a panel: elsewhere the tone could
+   be cut off or meet its neighbour's, and a list with a class or a style of its own may be a card or a box that scrolls. */
+:where(:is(.u-page, .u-page > .u-sec, .u-panel, .u-panel > .u-sec) > .u-list[class="u-list"]:not([style])) > .u-row { --_in: 8px; width: auto; margin-inline: calc(-1 * var(--_in)); }
+
+/* Numbers: mono, tabular, to the end. The minus is a true minus (pill.ui.num). No red, no green. */
+.u-num { font-family: var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.u-stat { display: flex; flex-direction: column; gap: 2px; }
+.u-stat > .u-num { text-align: start; font-size: 20px; line-height: 28px; font-weight: 500; }
+
+/* Chip: text only, on a tone step or none. No dots, no outlines: `outline` is the fainter step, a fault is its word. */
+.u-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text);
+  font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.u-chip[data-tone="outline"] { background: var(--u-panel); }
+.u-chip[data-tone="quiet"] { background: transparent; color: var(--u-text-2); }
+.u-chip[data-tone="fault"] { background: transparent; padding: 0; color: var(--u-fault); }
+
+/* Buttons: quiet by default (a tone step); one primary, filled with the text colour. Every control is a pill. */
+.u-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: var(--u-tap); padding: 0 14px; border: 1px solid transparent; border-radius: var(--u-r-pill);
+  background: var(--u-step); color: var(--u-text); font: 500 var(--u-fs)/1 var(--u-sans);
+  font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; text-decoration: none;
+  transition: background-color 0.12s ease-out, color 0.12s ease-out;
+}
+.u-btn:hover, .u-btn:focus-visible { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+.u-btn:active { background: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+.u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { background: var(--u-text); color: var(--u-ground); }
+.u-btn.pri:hover, .u-btn[data-kind="pri"]:hover, .u-btn[data-kind="primary"]:hover, .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):focus-visible { background: color-mix(in srgb, var(--u-text) 86%, var(--u-ground)); }
+.u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):active { background: color-mix(in srgb, var(--u-text) 76%, var(--u-ground)); }
+.u-btn.quiet, .u-btn[data-kind="quiet"] { background: transparent; }
+.u-btn.quiet:hover, .u-btn[data-kind="quiet"]:hover, .u-btn:is(.quiet, [data-kind="quiet"]):focus-visible { background: var(--u-step); }
+.u-btn.danger, .u-btn[data-kind="danger"] { background: var(--u-panel); color: var(--u-fault); }
+.u-btn.danger:hover, .u-btn[data-kind="danger"]:hover, .u-btn:is(.danger, [data-kind="danger"]):focus-visible { background: var(--u-step); color: var(--_fault-hov); }
+.u-btn:disabled, .u-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.u-btn > pill-icon { width: 16px; height: 16px; }
+/* A quiet button has no fill at rest, so where one starts a line its words are the edge the eye reads: they line up with
+   the text over them and its tone reaches 8px past, as a list row's. Only where the kit knows it leads: an inspector's
+   actions, a split pane's Back, an empty state. Not in a row of a Page's own: bare words before it are no element, so
+   `:first-child` would count it first and pull it onto them. */
+.u-btn:where(.quiet, [data-kind="quiet"]):where(.u-insp-acts > :first-child, .u-split > .u-split-back, :is(.u-page, .u-page > .u-sec, .u-panel, .u-panel > .u-sec) > .u-empty > *) {
+  flex-shrink: 0; min-width: var(--u-tap); margin-inline-start: -8px; padding-inline: 7px;
+}
+/* To a mouse a button in a row, a list's or a table's, is 28px, so it stands 4px clear of a 36px row's edges. A switch
+   and a field there are too, below. */
+:where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) .u-btn { min-height: calc(var(--u-tap) - 4px); }
+/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
+   every rule above through the button's own tokens, on the edge it always has. */
+@media (forced-colors: active) {
+  .u-btn {
+    forced-color-adjust: none; border-color: ButtonBorder;
+    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
+  }
+  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
+  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
+  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
+  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
+  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
+}
+
+/* Segmented control. One too wide for the page scrolls inside its track, with no bar drawn in it: an end fades while there
+   is more past it, as the app's own strips, and a choice pressed comes to the middle (switches.ts marks the ends and
+   moves it). The gradient is the fade's mask alone: it paints nothing. */
+.u-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--u-r-pill); background: var(--_up); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.u-seg:is([data-more], [data-scrolled]) {
+  --_fade-l: 0px; --_fade-r: 0px;
+  -webkit-mask-image: linear-gradient(to right, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
+  mask-image: linear-gradient(to right, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
+}
+.u-seg[data-more] { --_fade-r: 32px; }
+.u-seg[data-scrolled] { --_fade-l: 24px; }
+.u-seg:is([data-more], [data-scrolled]):is([dir=rtl], [dir=rtl] *) {
+  -webkit-mask-image: linear-gradient(to left, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
+  mask-image: linear-gradient(to left, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
+}
+.u-seg > button, .u-seg > [role="tab"], .u-seg > [role="radio"] {
+  display: inline-flex; align-items: center; justify-content: center;
+  /* Never narrower than a finger, for a word of one letter; nor squeezed under its words, which that alone would allow. */
+  flex-shrink: 0; min-width: var(--u-tap);
+  min-height: calc(var(--u-tap) - 4px); padding: 0 12px; border: 0; border-radius: var(--u-r-pill);
+  background: transparent; color: var(--u-text-2); font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap;
+  transition: background-color 0.12s ease-out, color 0.12s ease-out;
+}
+/* Straight in a column of things it keeps its own width: stretched, its choices would leave the track half empty. */
+:where(.u-page, .u-sec, .u-kcol) > .u-seg { align-self: flex-start; }
+/* Under a finger (the phone's frame, or a coarse pointer on any frame) a choice is itself a whole --u-tap high (44px,
+   WCAG 2.5.5), not 4 under it: what measures as the target is the choice's own box, so the track grows 4px round it,
+   as the app's own (design/unified.css). A mouse on the desk frame keeps its 28px choice on a 32px track. */
+html[data-frame="phone"] .u-seg > button, html[data-frame="phone"] .u-seg > [role="tab"], html[data-frame="phone"] .u-seg > [role="radio"],
+html[data-pointer="coarse"] .u-seg > button, html[data-pointer="coarse"] .u-seg > [role="tab"], html[data-pointer="coarse"] .u-seg > [role="radio"] { min-height: var(--u-tap); }
+/* To a mouse, in a row: a 28px track, 4px clear of the row's edges, as a button. */
+:where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) .u-seg > button, :where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) .u-seg > [role="tab"], :where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) .u-seg > [role="radio"] { min-height: calc(var(--u-tap) - 8px); }
+.u-seg > button:hover, .u-seg > [role="tab"]:hover, .u-seg > [role="radio"]:hover, .u-seg > :focus-visible { color: var(--u-text); }
+/* The choice made is cut from the track in the tone under it, as the app's own: the ground on the page and on a board's
+   card, the panel in one and in a board's column. */
+.u-seg > [aria-pressed="true"], .u-seg > [aria-selected="true"], .u-seg > [aria-checked="true"], .u-seg > [data-on="true"] { background: var(--_surf); color: var(--u-text); }
+/* In High Contrast the track has an edge, its 1px taken from the padding, and the choice made is the system's selection.
+   Each says its ink as the tokens too: the pointer's and the focus's rule above weighs more and reads them, and so does
+   a word a View sets inside a choice in the second colour or the fault's. */
+@media (forced-colors: active) {
+  .u-seg { --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; forced-color-adjust: none; padding: 1px; border: 1px solid ButtonBorder; background: Canvas; }
+  .u-seg > button, .u-seg > [role="tab"] { color: ButtonText; }
+  .u-seg > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-on="true"]) { --u-text: HighlightText; --u-text-2: HighlightText; --u-fault: HighlightText; background: Highlight; color: HighlightText; }
+  .u-seg:is([data-more], [data-scrolled]), .u-seg:is([data-more], [data-scrolled]):is([dir=rtl], [dir=rtl] *) { -webkit-mask-image: none; mask-image: none; } /* its edge says where it ends */
+  .u-seg > :is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; color: GrayText; }
+  .u-seg > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-on="true"]):is(:disabled, [aria-disabled="true"]) { --u-text: Canvas; --u-text-2: Canvas; --u-fault: Canvas; background: GrayText; color: Canvas; }
+}
+
+/* Fields: one flat tone step, a step more inside a panel. No line round them at rest; in focus or at
+   fault, one. */
+.u-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.u-field > label, .u-field > .u-label { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.u-field > .u-hint { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.u-field[data-fault="true"] > .u-hint { color: var(--u-fault); }
+.u-input, .u-select, textarea.u-input {
+  width: 100%; min-height: var(--u-tap); padding: 6px 14px; border: 1px solid transparent; border-radius: var(--u-r-pill);
+  background: var(--u-panel); color: var(--u-text); font: 400 var(--u-fs-input)/1.4 var(--u-sans);
+  transition: background-color 0.12s ease-out;
+}
+textarea.u-input { min-height: 88px; padding: 10px 14px; border-radius: 12px; resize: vertical; }
+/* On a panel, and on a row chosen or pointed at (a surface as a panel is). */
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) :is(.u-input, .u-select) { background: var(--u-step); }
+.u-input:hover, .u-select:hover { background: color-mix(in srgb, var(--u-step) 55%, var(--u-panel)); }
+.u-input:focus-visible, .u-select:focus-visible { border-color: var(--u-text-2); }
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) :is(.u-input, .u-select):hover { background: color-mix(in srgb, var(--u-text) var(--_hov-f), var(--u-step)); }
+.u-input::placeholder { color: var(--u-text-2); opacity: 1; }
+.u-field[data-fault="true"] .u-input { border-color: var(--u-fault); }
+.u-select { appearance: none; -webkit-appearance: none; padding-inline-end: 28px; background-image: none; }
+/* To a mouse, in a row: 28px, 4px clear of its edges, as a button. A box of several lines keeps its own height. */
+:where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) :is(.u-input, .u-select) { min-height: calc(var(--u-tap) - 4px); padding-block: 3px; }
+.u-check { display: inline-flex; align-items: center; gap: 8px; min-height: var(--u-tap); }
+
+/* Fold */
+.u-fold > summary { display: flex; align-items: center; gap: 8px; min-height: var(--u-row); color: var(--u-text-2); }
+.u-fold > summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 0.12s; }
+.u-fold[open] > summary::before { transform: rotate(45deg); }
+.u-fold > .u-fold-body { padding: 4px 0 8px; }
+
+/* Empty, fault, skeleton */
+.u-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 24px 0; color: var(--u-text-2); }
+.u-fail { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--u-panel); color: var(--u-text); }
+.u-fail > :first-child { color: var(--u-fault); }
+.u-sk { border-radius: var(--u-r-s); background: var(--u-panel); min-height: 12px; animation: u-sk 1.4s ease-in-out infinite; }
+.u-sk[data-h="row"] { min-height: var(--u-row); }
+@keyframes u-sk { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .u-sk { animation: none; } .u-btn, .u-input, .u-select, .u-seg > *, .u-split-sep::after { transition: none; } }
+
+/* Action bar: sticky at the bottom of the one scroll container, above the safe area and the keyboard.
+   Never fixed positioning, never a full-viewport height: the app tells the frame where the bottom is (--u-safe-b, --u-kb). */
+.u-actionbar {
+  position: sticky; bottom: 0; z-index: 2;
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+  margin: 0 calc(-1 * var(--u-gutter)) calc(-1 * (var(--u-gutter) + var(--u-safe-b)));
+  padding: 8px var(--u-gutter) calc(8px + max(var(--u-safe-b), var(--u-kb)));
+  background: var(--u-ground); border-top: 1px solid var(--_hair);
+}
+html[data-frame="phone"] .u-actionbar > .u-btn { flex: 1 1 0; }
+
+/* Tables: columns by priority. data-prio="1" always shows, "2" goes under 720px of page, "3" under 960px.
+   On a narrow page or a phone frame each row becomes a two-line row card.
+   A row's tone is a list row's (pointed at, chosen, in focus), soft at its ends, drawn behind the cells and over the
+   hairline above; its own stands aside (--_line). The first cell draws it, against the row: a row's own ::before would
+   be given a cell and push the columns along. Straight on the page the first and last words line up with the heading
+   (--_pad) and the tone reaches past them (--_out), as a list's; anywhere else (a pane, a box that scrolls) the tone ends
+   with the table. A grid's or a long table's own element with a class or a style may be that box: it keeps its tone in.
+   An empty style (`style.display` set and cleared leaves one) is none. */
+.u-table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.u-table, .u-vt { --_out: 0px; --_pad: 12px; }
+.u-table:where(.u-page > *, .u-page > .u-sec > *), .u-vt:where(:is(.u-page, .u-page > .u-sec) > [class="u-vt"]:where(:not([style]), [style=""])), .u-dgrid-wrap:where(:is(.u-page, .u-page > .u-sec) > [class="u-dgrid-wrap"]:where(:not([style]), [style=""])) > .u-table { --_out: 8px; --_pad: 0px; }
+.u-table th, .u-table td { height: var(--u-row); padding: 0 12px; text-align: start; border-bottom: 1px solid var(--_line, var(--_hair)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+.u-table th { color: var(--u-text-2); font-weight: 500; font-size: 12px; position: sticky; top: 0; background: var(--_surf); z-index: 1; }
+.u-table :is(th, td):where(:first-child) { padding-inline-start: var(--_pad); }
+.u-table :is(th, td):where(:last-child) { padding-inline-end: var(--_pad); }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-table td:where(:has(.u-btn, .u-seg, .u-input, .u-select)) { padding-block: 4px; }
+.u-table td.u-num, .u-table th.u-num { text-align: end; }
+.u-table tbody tr, .u-vt-row { --_tone: transparent; --_line: var(--_hair); }
+.u-table tbody tr { position: relative; z-index: 0; }
+.u-table tbody td:first-of-type::before, .u-vt-row::before { content: ""; position: absolute; z-index: -1; inset: -1px calc(-1 * var(--_out)); border-radius: 12px; background: var(--_tone); pointer-events: none; }
+.u-table tbody tr:first-child td:first-of-type::before { top: 0; } /* the head keeps its line */
+/* Nothing hangs under the last row: in a box that scrolls sideways, 1px would be a scrollbar. Nor has it a line, as a list. */
+.u-table tbody tr:last-child td:first-of-type::before, .u-vt-row:last-child::before { bottom: 0; }
+.u-table tbody:last-child > tr:last-child, .u-vt-row:last-child { --_line: transparent; }
+.u-table tbody tr:hover, .u-vt-row:hover { --_tone: color-mix(in srgb, var(--_up) 60%, var(--_surf)); --_line: transparent; }
+.u-table tbody tr:focus-visible, .u-vt-row:focus-visible { --_tone: var(--_lit); --_line: transparent; }
+/* The line over a row that takes a tone stands aside too, as a list's: it would end beside the tone's soft corners. */
+.u-table tbody tr:has(+ :is(tr:hover, tr:focus-visible, .u-dgrid tr[aria-selected="true"])), .u-vt-row:has(+ .u-vt-row:is(:hover, :focus-visible)) { --_line: transparent; }
+@container u-page (max-width: 960px) { .u-table [data-prio="3"] { display: none; } }
+@container u-page (max-width: 720px) { .u-table [data-prio="2"] { display: none; } }
+@container u-page (max-width: 560px) {
+  .u-table thead { display: none; }
+  .u-table, .u-table tbody { display: block; }
+  .u-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
+  .u-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; }
+  .u-table td:first-child { font-weight: 600; }
+  .u-table td:not(:first-child):not(.u-num) { grid-column: 1; color: var(--u-text-2); font-size: 12px; }
+  .u-table td.u-num { grid-column: 2; grid-row: 1; }
+}
+html[data-frame="phone"] .u-table [data-prio="2"], html[data-frame="phone"] .u-table [data-prio="3"] { display: none; }
+html[data-frame="phone"] .u-table thead { display: none; }
+html[data-frame="phone"] .u-table, html[data-frame="phone"] .u-table tbody { display: block; }
+html[data-frame="phone"] .u-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
+html[data-frame="phone"] .u-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; }
+html[data-frame="phone"] .u-table td:first-child { font-weight: 600; }
+html[data-frame="phone"] .u-table td:not(:first-child):not(.u-num) { grid-column: 1; color: var(--u-text-2); font-size: 12px; }
+html[data-frame="phone"] .u-table td.u-num { grid-column: 2; grid-row: 1; }
+
+/* Virtual table (pill.ui.virtualTable): rows of one height, drawn only near the screen. Its script draws only the
+   columns its width shows (priority as .u-table), so no rule here hides a cell. */
+.u-vt { position: relative; width: 100%; }
+.u-vt-head, .u-vt-row { display: grid; align-items: center; column-gap: 12px; padding: 0 var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
+.u-vt-head { position: sticky; top: 0; z-index: 1; height: var(--u-row); background: var(--_surf); color: var(--u-text-2); font-size: 12px; }
+.u-vt-body { position: relative; }
+.u-vt-row { position: absolute; z-index: 0; inset-inline: 0; padding-top: 1px; } /* as its line under it: what it holds stands midway */
+/* Its rows are one height, which the script reads here. Under a finger on the desk frame, with a control drawn in one
+   ([data-held], the script's), that is the control's 44px and 4px over and under it; the head stays. A phone's is so already. */
+:where(html[data-pointer="coarse"][data-frame="desk"]) .u-vt:where([data-held]) { --u-row: 52px; }
+:where(html[data-pointer="coarse"][data-frame="desk"] .u-vt[data-held]) > .u-vt-head { height: var(--u-tap); }
+.u-vt-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Kanban: fixed-width columns on a desk; on a phone one column at a time, switched by a .u-seg. */
+.u-kanban { display: grid; grid-auto-flow: column; grid-auto-columns: 280px; gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px; }
+.u-kcol { display: flex; flex-direction: column; gap: 8px; min-height: 120px; padding: 8px; border-radius: var(--u-r); background: var(--u-panel); }
+.u-kcol > header { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 10px; color: var(--u-text-2); font-size: 12px; } /* its words over its cards' */
+.u-kcard { padding: 8px 10px; border-radius: var(--u-r); background: var(--u-ground); cursor: grab; }
+.u-kcard[aria-grabbed="true"], .u-kcard[data-dragging="true"] { opacity: 0.5; }
+.u-kcol[data-drop="true"] { background: var(--u-step); }
+.u-kanban-seg { display: none; }
+html[data-frame="phone"] .u-kanban-seg { display: inline-flex; }
+html[data-frame="phone"] .u-kanban { grid-auto-flow: row; grid-auto-columns: auto; overflow: visible; }
+html[data-frame="phone"] .u-kanban > .u-kcol:not([data-active="true"]) { display: none; }
+
+/* Charts (pill.charts): the readout line sits above the plot; nothing floats. */
+.u-chart { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.u-chart-readout { min-height: 20px; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--u-text-2); font: 400 12px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.u-chart-readout > b { color: var(--u-text); font-weight: 500; }
+.u-chart-plot { position: relative; width: 100%; touch-action: pan-y; }
+.u-chart svg text { font: 400 11px var(--u-mono); fill: var(--u-text-2); }
+.u-chart svg text.u-chart-label { font-family: var(--u-sans); fill: var(--u-text); }
+.u-spark { display: inline-block; vertical-align: middle; }
+
+/* Icons */
+pill-icon { display: inline-flex; width: 16px; height: 16px; flex: none; color: inherit; }
+pill-icon[size="20"] { width: 20px; height: 20px; }
+pill-icon[size="24"] { width: 24px; height: 24px; }
+pill-icon > svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Text helpers */
+.u-mono { font-family: var(--u-mono); }
+.u-muted { color: var(--u-text-2); }
+.u-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-sr { position: absolute; inset-inline-start: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ── Kit 2 (pill.ui.filterBar / dataGrid / splitPane / diffViewer / timeline). Same floors as kit 1: tokens only, two
+   tone steps, no dots, no shadows; labelled counts; one Tab stop per widget; nothing drag-only. */
+
+/* Filter bar: a labelled search box, state tabs with their counts, the live result count and Clear. */
+.u-filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.u-filterbar-q { position: relative; display: flex; align-items: center; flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.u-filterbar-q > pill-icon { position: absolute; inset-inline-start: 12px; color: var(--u-text-2); pointer-events: none; }
+.u-filterbar-q > .u-input { padding-inline: 36px 38px; }
+.u-filterbar-q > .u-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+/* The key that reaches it: a keycap on the field's end, gone once the field has the caret. */
+.u-filterbar-q > .u-filterbar-kbd {
+  position: absolute; inset-inline-end: 8px; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 5px; border: 0; border-radius: var(--u-r-s); background: var(--u-step);
+  color: var(--u-text-2); font: 500 11px/1 var(--u-mono); pointer-events: none;
+}
+.u-filterbar-q:focus-within > .u-filterbar-kbd { visibility: hidden; }
+html[data-pointer="coarse"] .u-filterbar-q > .u-filterbar-kbd { display: none; }
+html[data-pointer="coarse"] .u-filterbar-q > .u-input { padding-inline-end: 14px; }
+/* State tabs: words with their counts, the chosen one underlined in ink. */
+.u-filterbar-tabs { display: inline-flex; align-items: stretch; gap: 18px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.u-filterbar-tab {
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--u-tap); padding: 0 1px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--u-text-2);
+  cursor: pointer; white-space: nowrap;
+}
+/* Under a finger a short word's target reaches into the gap after it (never past the last, which would scroll the strip). */
+html[data-pointer="coarse"] .u-filterbar-tab { position: relative; }
+html[data-pointer="coarse"] .u-filterbar-tab:not(:last-child)::before { content: ""; position: absolute; inset: 0; inset-inline-end: -8px; }
+.u-filterbar-tab > .u-num { font-size: 12px; color: var(--u-text-2); }
+.u-filterbar-tab:hover { color: var(--u-text); }
+.u-filterbar-tab[aria-selected="true"] { color: var(--u-text); border-bottom-color: var(--u-text); }
+.u-filterbar-tab[aria-selected="true"] > .u-num { color: var(--u-text); }
+.u-filterbar-tab:focus-visible { border-radius: var(--u-r-pill); background: var(--u-panel); color: var(--u-text); }
+html[data-frame="phone"] .u-filterbar-tabs { max-width: 100%; }
+html[data-frame="phone"] .u-filterbar-tabs { gap: 16px; }
+.u-filterbar-count { margin-inline-start: auto; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Data grid: a semantic table (.u-table's priority columns and phone row cards), one Tab stop, a selected row. */
+.u-dgrid-wrap { min-width: 0; }
+.u-dgrid tbody tr[data-key] { cursor: pointer; }
+.u-dgrid tbody tr[aria-selected="true"], .u-dgrid tbody tr[aria-selected="true"]:hover { --_tone: var(--_surf); --_line: transparent; }
+.u-dgrid tbody tr[aria-selected="true"]:focus-visible { --_tone: var(--_lit); }
+/* High Contrast drops the tone: there an edge says which row is chosen. */
+@media (forced-colors: active) { .u-dgrid tbody tr[aria-selected="true"] > td:first-child { border-inline-start: 2px solid Highlight; } }
+.u-dgrid td.u-dgrid-two { white-space: normal; }
+.u-dgrid-t, .u-dgrid-s { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-dgrid-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.u-dgrid-empty td { color: var(--u-text-2); }
+html[data-frame="phone"] .u-tl-ev { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+
+/* Split pane: a list and its inspector, a named adjustable separator between them on a desk; one at a time on a phone,
+   the inspector with Back. */
+.u-split {
+  display: grid; align-items: start; min-width: 0;
+  grid-template-columns: minmax(0, var(--u-split, 40%)) 1px minmax(0, 1fr);
+  grid-template-areas: "list sep detail";
+}
+.u-split > .u-split-list { grid-area: list; min-width: 0; overflow-x: clip; }
+.u-split > .u-split-detail { grid-area: detail; min-width: 0; position: sticky; top: 0; }
+/* Beside the seam its words stand clear of it, and so does the list's own tone, its lines and its words on the other side.
+   Of no weight: any padding a Page gives either wins. */
+:where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-list) { padding-inline-end: 12px; }
+:where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-detail) { padding-inline-start: 24px; }
+/* The seam: one hairline, there to be found rather than seen, with 13px to take hold of. Held, it says so in ink. */
+.u-split > .u-split-sep { grid-area: sep; align-self: stretch; position: relative; width: 1px; min-height: 100%; background: transparent; cursor: col-resize; touch-action: none; }
+.u-split > .u-split-sep::before { content: ""; position: absolute; inset: 0 -6px; }
+.u-split > .u-split-sep::after { content: ""; position: absolute; inset: 0; background: var(--_hair); transition: background-color 0.12s ease-out; }
+.u-split > .u-split-sep:hover::after, .u-split > .u-split-sep:focus-visible::after, .u-split > .u-split-sep:active::after { background: var(--u-text-2); }
+.u-split > .u-split-back { display: none; }
+.u-split[data-detail] { grid-template-columns: minmax(0, 1fr) 1px var(--u-split-detail, 420px); }
+.u-split[data-fill] { align-items: stretch; }
+/* A page that ends in a filling split is the frame's height and scrolls in its panes alone, whatever stands over them. */
+html:has(.u-page > .u-split[data-fill]:not([data-stack])), html:has(.u-page > .u-split[data-fill]:not([data-stack])) body { height: 100%; }
+.u-page:has(> .u-split[data-fill]:not([data-stack])) { height: 100%; padding-bottom: 0; }
+.u-page > .u-split[data-fill]:not([data-stack]) { flex: 1 1 0; min-height: 240px; }
+.u-split[data-fill]:not([data-stack]) { grid-template-rows: minmax(0, 1fr); }
+/* Each pane scrolls on its own. Its bar keeps its room but is drawn only while the pane is pointed at or has the focus,
+   and the list's stands clear of the seam, so the two never read as a pair of tracks. Each holds what is placed in it
+   (a hidden word for a screen reader), so nothing lengthens the page behind them. */
+.u-split[data-fill] > .u-split-list, .u-split[data-fill] > .u-split-detail {
+  position: relative; height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: transparent transparent;
+}
+.u-split[data-fill] > :is(.u-split-list, .u-split-detail):is(:hover, :focus-within) { scrollbar-color: var(--_thumb) transparent; }
+.u-split[data-fill] > .u-split-list { margin-inline-end: 6px; }
+.u-split[data-fill] > .u-insp { overflow-x: hidden; } /* its words wrap; its link rows reach past its padding */
+html[data-frame="phone"] .u-split, .u-split[data-stack] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "list"; }
+html[data-frame="phone"] .u-split > .u-split-sep, .u-split[data-stack] > .u-split-sep { display: none; }
+html[data-frame="phone"] .u-split > .u-split-detail, .u-split[data-stack] > .u-split-detail { position: static; }
+html[data-frame="phone"] .u-split[data-fill] > .u-split-list, html[data-frame="phone"] .u-split[data-fill] > .u-split-detail,
+.u-split[data-stack][data-fill] > .u-split-list, .u-split[data-stack][data-fill] > .u-split-detail { height: auto; margin: 0; overflow: visible; }
+html[data-frame="phone"] .u-split[data-show="list"] > .u-split-detail, .u-split[data-stack][data-show="list"] > .u-split-detail { display: none; }
+html[data-frame="phone"] .u-split[data-show="detail"], .u-split[data-stack][data-show="detail"] { grid-template-areas: "back" "detail"; row-gap: 8px; }
+html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-list, .u-split[data-stack][data-show="detail"] > .u-split-list { display: none; }
+html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[data-stack][data-show="detail"] > .u-split-back { display: inline-flex; grid-area: back; justify-self: start; }
+
+/* Diff viewer: two texts, escaped, line beside line; Removed and Added said in words and by their sign, never by hue:
+   what changed is in ink, what did not recedes, and no line is boxed. Unified when narrow. */
+.u-diff {
+  container-type: inline-size; container-name: u-diff;
+  display: flex; flex-direction: column; min-width: 0; padding: 10px 6px;
+  border-radius: var(--u-r-panel, 12px); background: var(--u-panel);
+  font: 400 12px/18px var(--u-mono); font-variant-numeric: tabular-nums;
+}
+.u-diff-head, .u-diff-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.u-diff-head { padding-bottom: 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.u-diff-a, .u-diff-b { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 3px 10px; }
+.u-diff-line { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.u-diff-g { flex: none; width: 1ch; color: var(--u-text-2); text-align: center; }
+.u-diff-row[data-kind="same"] { color: var(--u-text-2); }
+.u-diff-row[data-kind="same"] .u-diff-g { visibility: hidden; }
+.u-diff-row:not([data-kind="same"]) { border-radius: var(--u-r-s); color: var(--u-text); font-weight: 500; }
+.u-diff-row:focus-visible { background: var(--u-step); }
+@container u-diff (max-width: 440px) {
+  .u-diff-head, .u-diff-row { grid-template-columns: minmax(0, 1fr); }
+  .u-diff-head { display: flex; flex-wrap: wrap; gap: 0 8px; }
+  .u-diff-row[data-kind="same"] > .u-diff-b, .u-diff [data-blank] { display: none; }
+}
+
+/* Inspector: a split pane's detail, open and unboxed. Sections part on a hairline with room between them, never as
+   cards; facts are a borderless two-column ledger, links plain rows, actions one strong and the rest quiet. */
+.u-insp { display: flex; flex-direction: column; min-width: 0; }
+.u-insp-head { display: flex; flex-direction: column; gap: 12px; padding-bottom: 24px; }
+.u-insp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
+.u-insp-title { margin: 0; color: var(--u-text); font: 600 18px/1.3 var(--u-sans); letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: break-word; }
+.u-insp-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 2px; }
+.u-insp-acts > .u-btn.quiet { color: var(--u-text-2); }
+.u-insp-acts > .u-btn.quiet:hover { color: var(--u-text); }
+.u-insp-sec { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 24px 0; border-top: 1px solid var(--_hair); }
+.u-insp-sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.u-insp-lab { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.u-insp-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 0; }
+.u-insp-kv > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.u-insp-kv dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.u-insp-kv dd { margin: 0; min-width: 0; color: var(--u-text); font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.u-insp-links { display: flex; flex-direction: column; margin: -4px -12px; }
+.u-insp-link { display: grid; grid-template-columns: 10ch minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: var(--u-tap); padding: 0 12px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text); font: inherit; text-align: start; cursor: pointer; }
+.u-insp-link:hover, .u-insp-link:focus-visible { background: var(--u-panel); }
+.u-insp-link > :first-child { color: var(--u-text-2); font-size: 12px; }
+.u-insp-link > :nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-insp-link > :last-child { color: var(--u-text-2); }
+/* A soft action: one tone step below a button, no outline (`line` is its older name). */
+.u-btn.soft, .u-btn[data-kind="soft"], .u-btn.line, .u-btn[data-kind="line"] { background: var(--u-panel); }
+.u-btn.soft:hover, .u-btn[data-kind="soft"]:hover, .u-btn.line:hover, .u-btn[data-kind="line"]:hover, .u-btn:is(.soft, .line, [data-kind="soft"], [data-kind="line"]):focus-visible { background: var(--u-step); }
+
+/* On a panel, or a row chosen or pointed at, what is one step over the ground is one step over that. */
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]), :is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-chip[data-tone="outline"] { background: var(--u-step); }
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible) { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+.u-panel .u-fail { padding: 0; background: transparent; }
+
+/* Timeline: ordered events, each its tabular time and its words. The column of times is the line: nothing is drawn. */
+.u-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.u-tl-ev { display: grid; grid-template-columns: 12ch minmax(0, 1fr); column-gap: 12px; }
+.u-tl-at { text-align: start; color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.u-tl-w { display: flex; flex-direction: column; min-width: 0; line-height: 20px; }
+.u-tl-d { color: var(--u-text-2); font-size: 12px; line-height: 16px; }

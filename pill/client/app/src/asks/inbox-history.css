@@ -1,0 +1,761 @@
+/* Inbox History (`InboxHistory.tsx`) and the Inbox's way to it (`HistoryLink.tsx`). Tokens only; logical properties
+   only, so right to left reads the same; no colour of its own (the logo's capsule keeps the one hue); no ring on focus
+   (`no-focus-outline.css`), the keyboard's row tinted as the mouse's is. A finger's press, and every press on the phone,
+   is 44px tall. */
+
+/* ---- The Inbox's History press ---- */
+.ih-link {
+  flex: none;
+  white-space: nowrap;
+}
+/* The desktop's and the tablet's head: at its end, beside Quick review. */
+.bd .main.akn > .mh > .mh-hist {
+  margin-inline-start: auto;
+  min-height: 32px;
+}
+.bd .main.akn > .mh > .sy-st + .mh-hist,
+.bd .main.akn > .mh > .mh-hist + .rq-go {
+  margin-inline-start: 0;
+}
+@media (pointer: coarse), (any-hover: none) {
+  .bd .main.akn > .mh > .mh-hist {
+    min-height: 44px;
+  }
+}
+/* The phone's bar: a 44px press, its clock alone, opposite Back. */
+.mbi-page .u-bar-tools > .mbi-hist {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+
+/* ---- The page: its tabs and its tools stand still, the list scrolls under them ---- */
+/* The pane: the kit's page fills it and only the list's own body scrolls (as the phone's Inbox, Usage's and Routines'). */
+.bd .app.r27 > .main.ih {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.bd .app.r27.phn > .main.ih {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+}
+/* The page's own measure (a list's), and the one edge its tabs, its tools and its rows start and end on. */
+.ih .ih-page {
+  --u-measure: var(--u-wide);
+  --ih-edge: max(var(--u-gutter), calc((100% - var(--u-wide)) / 2));
+}
+/* One rule under the head: the tabs', never the bar's too. */
+.ih .ih-page > .u-bar {
+  border-bottom-color: transparent;
+}
+.ih .ih-body,
+.ih .ih-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.ih .ih-scroll {
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+/* The rows on the page's own edges whatever the scrollbar takes: a mouse's stands in the gutter (the pane is a query
+   container, so `100cqi` is its width and what is missing of it here is the bar's), and a row's time ends where the
+   count and the tools over it do. */
+.ih .ih-scroll > .u-col {
+  --ih-at: max(var(--u-gutter), calc((100cqi - var(--u-wide)) / 2));
+  max-width: none;
+  padding-block-start: 0;
+  padding-inline: var(--ih-at) max(0px, calc(var(--ih-at) - (100cqi - 100%)));
+}
+
+/* The tabs, as the phone's Inbox draws its own: words on one rule, the picked one underlined in the text's ink; what
+   matches counted at their end. */
+.ih .ih-tabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding-inline: var(--ih-edge);
+  border-block-end: 1px solid var(--u-rule);
+}
+.ih .ih-tabl {
+  display: flex;
+  flex: none;
+  gap: 24px;
+}
+.ih .ih-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 40px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ih .ih-tab[aria-selected="true"],
+.ih .ih-tab:focus-visible {
+  color: var(--u-text);
+}
+@media (any-hover: hover) {
+  .ih .ih-tab:hover {
+    color: var(--u-text);
+  }
+}
+.ih .ih-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--u-text);
+}
+/* A finger's tabs, on the phone and a tablet: each at least 44px each way by its own padding, half the gap between two,
+   so the words stand evenly, the first on the page's edge, and the line is as wide as its word. The padding past the
+   last is no room of the row's: what stands after it is as far from the word as the row's gap says. */
+html[data-u-at="phone"] .ih .ih-tabl {
+  gap: 0;
+  margin-inline: -14px;
+}
+html[data-u-at="phone"] .ih .ih-tab {
+  min-height: 44px;
+  padding-inline: 14px;
+}
+html[data-u-at="phone"] .ih .ih-tab[aria-selected="true"]::after {
+  inset-inline: 14px;
+}
+@media (pointer: coarse) {
+  .ih .ih-tabl {
+    gap: 0;
+    margin-inline: -14px;
+  }
+  .ih .ih-tab {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+  .ih .ih-tab[aria-selected="true"]::after {
+    inset-inline: 14px;
+  }
+}
+/* The narrowest phones: the words 18px apart, still even, so Not updated and Retry stand whole beside them, and further
+   from Notices than a tab is, never read as a fourth. All, the shortest, takes the page's gutter and a little of Asks'
+   room into its press, which keeps it 44px wide. */
+@media (max-width: 359px) {
+  html[data-u-at="phone"] .ih .ih-tabl {
+    margin-inline: calc(-1 * var(--u-gutter)) -10px;
+  }
+  html[data-u-at="phone"] .ih .ih-tab {
+    --ih-s: 10px;
+    --ih-e: 10px;
+    min-width: 44px;
+    padding-inline: var(--ih-s) var(--ih-e);
+  }
+  html[data-u-at="phone"] .ih .ih-tab:first-child {
+    --ih-s: var(--u-gutter);
+    --ih-e: 11px;
+  }
+  html[data-u-at="phone"] .ih .ih-tab:nth-child(2) {
+    --ih-s: 7px;
+    --ih-e: 8px;
+  }
+  html[data-u-at="phone"] .ih .ih-tab[aria-selected="true"]::after {
+    inset-inline: var(--ih-s) var(--ih-e);
+  }
+}
+.ih .ih-n {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The list is not what the hub has: said in the text's own ink, and why after it in the count's. Read again, the words
+   go quiet as Retry dims. */
+.ih .ih-n[data-stale] > .ih-nw {
+  color: var(--u-text);
+}
+.ih .ih-n > .ih-why:not(.u-sr) {
+  margin-inline-start: 4px;
+}
+
+/* Retry, by the count's place while the list could not be read again: a flat pill, its end on the page's edge. A finger's
+   press is the tabs' whole 44px, painted 32 inside it, so it stands clear of their rule; its corners are 16 across and 22
+   down, which less the 6 not painted leaves the pill's own round ends. */
+.ih .ih-tabs > .u-btn.ih-retry {
+  height: 28px;
+  min-width: 0;
+  margin-inline-start: -6px;
+  padding-inline: 12px;
+}
+/* The keyboard on it: a step up in tone, as no ring is drawn anywhere. */
+.ih .ih-tabs > .u-btn.ih-retry:focus-visible {
+  background-color: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+/* While it reads, dimmed under a mouse too: the kit's hover fade weighs more than its dim, and would keep it lit. */
+.ih .ih-tabs > .u-btn.ih-retry[aria-disabled="true"] {
+  opacity: var(--u-dim);
+  cursor: progress;
+}
+/* The list's own two, by a failure and at its end, as the one by the count: the keyboard's tone, and the dim. */
+.ih .ih-scroll :is(.u-fail, .ih-more) > .u-btn:focus-visible {
+  background-color: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.ih .ih-scroll :is(.u-fail, .ih-more) > .u-btn[aria-disabled="true"] {
+  opacity: var(--u-dim);
+  cursor: progress;
+}
+/* A list not read at all, being read again: its line goes quiet with its Retry, as the words by the count do. */
+.ih .ih-scroll .u-fail:has(> .u-btn[aria-busy="true"]),
+.ih .ih-scroll .u-fail:has(> .u-btn[aria-busy="true"]) > .u-ic {
+  color: var(--u-text-2);
+}
+.ih .ih-scroll .u-fail:has(> .u-btn[aria-busy="true"]) > .u-btn {
+  color: var(--u-text);
+}
+/* On a narrow page its words break evenly, never one alone on the second line. */
+.ih .ih-scroll .u-fail > p {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+html[data-u-at="phone"] .ih .ih-tabs > .u-btn.ih-retry {
+  height: 44px;
+  border-block: 6px solid transparent;
+  border-radius: 16px / 22px;
+  background-clip: padding-box;
+}
+@media (pointer: coarse) {
+  .ih .ih-tabs > .u-btn.ih-retry {
+    height: 44px;
+    border-block: 6px solid transparent;
+    border-radius: 16px / 22px;
+    background-clip: padding-box;
+  }
+}
+
+@media (max-width: 359px) {
+  html[data-u-at="phone"] .ih .ih-tabs > .u-btn.ih-retry {
+    margin-inline-start: -8px;
+  }
+}
+
+/* The tools: the search, and the filters beside it. Their rule comes once the list is under them. */
+.ih .ih-tools {
+  min-width: 0;
+  padding-block: 12px;
+  padding-inline: var(--ih-edge);
+  border-block-end: 1px solid transparent;
+  transition: border-color var(--u-fast) linear;
+}
+.ih .ih-tools[data-under] {
+  border-block-end-color: var(--u-rule);
+}
+/* A narrow page's why, under Not updated and Retry and ending where they do; a long one takes the lines it needs. */
+.ih .ih-said {
+  margin: 0 0 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-align: end;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.ih .ih-find {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+/* The search paints its whole height: 40px under a mouse, 44 on the phone and under a finger. The kit's own finger
+   search (`unified.css`, #26945) paints 36 inside its 44, which is a Settings field's measure, not this page's. */
+:root .ih .ih-find > .ih-search.u-search {
+  box-sizing: border-box;
+  flex: 1 1 200px;
+  min-width: 176px;
+  height: 40px;
+  padding-inline-start: 14px;
+  border-block: 0;
+  border-radius: var(--u-r-pill);
+  background-clip: border-box;
+}
+:root .ih .ih-find > .ih-search > .u-search-in {
+  height: 100%;
+  margin-block: 0;
+}
+html[data-u-at="phone"] .ih .ih-find > .ih-search.u-search {
+  height: 44px;
+  padding-inline-start: 16px;
+}
+@media (pointer: coarse) {
+  :root .ih .ih-find > .ih-search.u-search {
+    height: 44px;
+  }
+}
+
+/* The filters are words, not pills: no fill at rest, a tint under the mouse or the keyboard, quiet until they narrow
+   something. The shared select reads its fill from `--step`; the weights here pass its finger rules (`r5c-polish.css`).
+   Long values give way (cut) before the line would break. */
+.ih .ih-filters {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* The last chevron stands on the page's edge, as a row's time does. */
+  margin-inline-end: -8px;
+}
+:is(.ih, .ih-sheet) .ih-sel {
+  --step: transparent;
+}
+@media (any-hover: hover) {
+  :is(.ih, .ih-sheet) .ih-sel:hover {
+    --step: var(--u-hover);
+  }
+}
+/* The sheet floats outside the page, so it is named beside it: no ring is drawn anywhere (`no-focus-outline.css`). */
+:is(.ih, .ih-sheet) .ih-sel:has(> select:focus-visible) {
+  --step: var(--u-hover);
+}
+.ih .ih-filters > .ih-sel.sel.pd-sel.pd-sel {
+  flex: 0 1 auto;
+  max-width: 200px;
+}
+:root .ih .ih-filters > .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) > :is(select, .sel-v) {
+  padding-inline: 8px 26px;
+}
+:root :is(.ih, .ih-sheet) .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) > :is(select, .sel-v) {
+  color: var(--u-text-2);
+}
+:root :is(.ih, .ih-sheet) .ih-sel.on.sel.pd-sel.pd-sel.pd-sel:not(.asel) > :is(select, .sel-v) {
+  color: var(--u-text);
+}
+:root .ih .ih-filters > .ih-sel.sel.pd-sel.pd-sel > .ic {
+  inset-inline: auto 8px;
+}
+/* Clear: a quiet word at rest, never as loud as the values it clears. */
+.ih .ih-tools .u-btn.ih-clear {
+  flex: none;
+  min-width: 44px;
+  padding-inline: 8px;
+  color: var(--u-text-2);
+}
+.ih .ih-tools .u-btn.ih-clear:is(:active, :focus-visible) {
+  color: var(--u-text);
+}
+@media (any-hover: hover) {
+  .ih .ih-tools .u-btn.ih-clear:hover {
+    color: var(--u-text);
+  }
+}
+
+/* A narrow page's Filter: the funnel alone, how many are on beside it, as tall as the search and its ink on the page's
+   edge. */
+.ih .ih-find > .ih-fb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-width: 40px;
+  height: 40px;
+  margin-inline: -12px -8px;
+  padding-inline: 8px;
+  color: var(--u-text-2);
+}
+.ih .ih-fn {
+  color: var(--u-text);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.ih .ih-find > .ih-fb:has(> .ih-fn) {
+  color: var(--u-text);
+}
+.ih .ih-find > .ih-fb:focus-visible {
+  background: var(--u-step);
+}
+@media (any-hover: hover) {
+  .ih .ih-find > .ih-fb:hover {
+    color: var(--u-text);
+  }
+}
+/* What is on, in words, and its Clear: one type on one line, its middle as far from the search as from the list. */
+.ih .ih-on {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 32px;
+  margin-block: 4px -8px;
+}
+.ih .ih-on-w {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Between two values: quieter than they are, and with more air than the typeface's own narrow space. */
+.ih .ih-dot {
+  margin-inline: 3px;
+  color: var(--u-text-2);
+}
+/* Its last letter on the page's edge, so it takes no fill of its own under a mouse: the ink alone answers. */
+.ih .ih-tools .ih-on > .u-btn.ih-clear {
+  justify-content: flex-end;
+  padding-inline: 12px 0;
+}
+@media (any-hover: hover) {
+  .ih .ih-tools .ih-on > .u-btn.ih-clear:hover {
+    background: none;
+  }
+}
+/* A finger's: the press and the line 44px tall. */
+html[data-u-at="phone"] .ih .ih-find > .ih-fb {
+  min-width: 44px;
+  height: 44px;
+  margin-inline: -12px -13px;
+  padding-inline: 13px;
+}
+/* So near the screen's edge a finger's press and its open sheet take no fill: the ink alone answers. */
+html[data-u-at="phone"] .ih .ih-find > .ih-fb:is(:active, [aria-expanded="true"]) {
+  background: none;
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .ih .ih-on {
+  min-height: 44px;
+  margin-block: 0 -12px;
+}
+html[data-u-at="phone"] .ih .ih-on > .u-btn.ih-clear {
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  .ih .ih-find > .ih-fb {
+    min-width: 44px;
+    height: 44px;
+    margin-inline: -12px -13px;
+    padding-inline: 13px;
+  }
+  .ih .ih-find > .ih-fb:is(:active, [aria-expanded="true"]) {
+    background: none;
+    color: var(--u-text);
+  }
+  .ih .ih-on {
+    min-height: 44px;
+    margin-block: 0 -12px;
+  }
+  .ih .ih-on > .u-btn.ih-clear {
+    min-height: 44px;
+  }
+}
+
+/* ---- A narrow page's filter sheet: a row each, its name at the start and its value at the end ---- */
+.ih-sheet .ih-f {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+}
+.ih-sheet .ih-f + .ih-f {
+  border-block-start: 1px solid var(--u-rule);
+}
+.ih-sheet .ih-fl {
+  flex: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* The value's chevron on the sheet's edge; the tint of a mouse or the keyboard stands 8px past it. */
+.ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel {
+  min-width: 0;
+  margin-inline: auto -8px;
+}
+:root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) > :is(select, .sel-v) {
+  padding-inline: 12px 28px;
+}
+:root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel > .ic {
+  inset-inline: auto 8px;
+}
+/* Under a finger the whole row opens the picker: the select lies over it and 12px past each end, so its tint keeps clear
+   of the row's words; its value drawn at the row's end. */
+@media (pointer: coarse) {
+  :root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) {
+    position: absolute;
+    inset: 0 -12px;
+    /* The whole row's width: the kit's own `start` would leave it as wide as its words. */
+    justify-self: stretch;
+    width: auto;
+    max-width: none;
+    margin: 0;
+  }
+  :root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) > select {
+    height: 100%;
+    border-radius: 22px/26px;
+  }
+  :root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel.pd-sel:not(.asel) > .sel-v {
+    padding-inline: 108px 32px;
+    text-align: end;
+  }
+  :root .ih-sheet .ih-f > .ih-sel.sel.pd-sel.pd-sel > .ic {
+    inset-inline: auto 12px;
+  }
+}
+/* Clear and Done side by side: two short words, one line. */
+html[data-u-at="phone"] .ih-sheet .u-sheet-f {
+  flex-direction: row;
+}
+html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
+  flex: 1 1 0;
+  width: auto;
+}
+
+/* ---- The list: three lines a row while narrow ---- */
+.ih .ih-list {
+  container-type: inline-size;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ih .ih-li {
+  border-block-end: 1px solid var(--u-rule);
+}
+.ih .ih-li:last-child {
+  border-block-end: 0;
+}
+.ih .ih-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  box-sizing: border-box;
+  /* The tint stands 8px past the words each way; the words keep the page's edge, under the tabs' and the search's. */
+  width: calc(100% + 16px);
+  min-height: 44px;
+  margin-inline: -8px;
+  padding: 12px 8px;
+  border: 0;
+  border-radius: var(--u-r-hover);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+@media (any-hover: hover) {
+  .ih .ih-row:hover {
+    background: var(--u-hover);
+  }
+}
+.ih .ih-row:focus-visible {
+  background: var(--u-hover);
+}
+.ih .ih-main {
+  display: contents;
+}
+.ih .ih-mark {
+  order: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.ih .ih-mark .mbi-pi,
+.ih .ih-mark .mbi-pi > :is(.ic, .pic, .akp-i) {
+  display: inline-flex;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.ih .ih-mark .mbi-pi > .pic {
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--u-r-hover) / 2);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-weight: 600;
+  line-height: var(--u-ic-s);
+}
+/* A letter's tile. Never a capsule's: it is drawn by its own background, which this painted over. --u-control-g, a step off
+   the page in both modes (--u-control is the page's own tone in Light, and the tile was not to be seen). */
+.ih .ih-mark .mbi-pi > .pic.ltr {
+  background: var(--u-control-g);
+}
+.ih .ih-who {
+  order: 2;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ih .ih-at {
+  order: 3;
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ih .ih-title {
+  order: 4;
+  display: -webkit-box;
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* How it stands and what it is, as words that read on ("Answered Ask"): what still waits is the one in the text's own
+   ink and weight, so it is found down a list of what is done. */
+.ih .ih-state {
+  order: 5;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.ih .ih-status:is([data-status="open"], [data-status="active"]) {
+  color: var(--u-text);
+  font-weight: 600;
+}
+/* A hairline between the words that are always there and the entry's own. */
+.ih .ih-pre {
+  order: 7;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--u-line);
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ih .ih-file {
+  color: var(--u-text);
+}
+.ih .ih-file + .ih-pv::before {
+  content: ", ";
+}
+
+/* ---- Wide: a calm ledger of columns ---- */
+@container (min-width: 760px) {
+  .ih .ih-row {
+    display: grid;
+    grid-template-columns: var(--u-ic-s) minmax(0, 1fr) minmax(120px, 200px) 136px 72px;
+    gap: 0 16px;
+    min-height: 0;
+    padding: 10px 8px;
+  }
+  /* The columns stand in the row's own order. */
+  .ih .ih-row > * {
+    order: 0;
+  }
+  /* A grid of its two lines, never a column of flex items: the narrow row's flex sizes (the title's whole line, the
+     preview's `flex: 1 1 0`) would size them as heights here and squash the preview to nothing. */
+  .ih .ih-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    min-width: 0;
+  }
+  /* Its two words each in a column of their own, down the whole list. */
+  .ih .ih-state {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    min-width: 0;
+  }
+  .ih .ih-pre {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+  .ih .ih-mark {
+    align-self: start;
+    margin-block-start: 2px;
+  }
+  .ih .ih-title {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+  .ih .ih-at {
+    text-align: end;
+  }
+}
+
+/* A finger's row is 44px tall there too, one with no second line among them: by its padding, a narrow row's own, so its
+   mark stays on its title's line. */
+@media (pointer: coarse) {
+  @container (min-width: 760px) {
+    .ih .ih-row {
+      padding-block: 12px;
+    }
+  }
+}
+
+/* ---- Waiting: the bars on the rows' own edge, and only once a read takes a moment, never a flash between two lists ---- */
+.ih .ih-scroll .u-sk {
+  padding: 16px 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ih .ih-scroll .u-sk {
+    animation: u-fade 120ms 80ms linear both;
+  }
+}
+
+/* ---- Load more; or, the next page refused, Retry in its place and why under it ---- */
+/* The button on the list's middle whatever it says; a line's room under it, there while there is nothing to say too, so
+   nothing moves as why comes, as it reads and as it goes. */
+.ih .ih-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block-start: 16px;
+}
+.ih .ih-more > .u-btn {
+  flex: none;
+}
+.ih .ih-more-n {
+  box-sizing: border-box;
+  max-width: min(100%, 360px);
+  min-height: 24px;
+  padding-block-start: 8px;
+}
+.ih .ih-more-w {
+  display: block;
+  color: var(--u-text);
+  font: var(--u-t-small);
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.ih .ih-more-w[data-reading] {
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .ih .ih-more > .u-btn {
+  min-height: 44px;
+}

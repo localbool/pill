@@ -1,0 +1,1831 @@
+// How a harness gets in, in the system window's Harnesses tab: the one
+// official account a harness signs in with (Claude Code to Claude, Codex to
+// OpenAI, Antigravity to Google), and the API providers the hub holds by key
+// (Anthropic API, OpenAI API, OpenRouter, OpenCode Zen, or any other base
+// URL), each with its models (found by its harness or added by hand, each on
+// or off) and its upkeep. One sign-in a provider: signing in again signs the
+// same account in again.
+//
+// A sign-in goes the way its provider offers (`providers.list`
+// `sign_in_ways`, `lands_on`, and the `sign_in` row's own `shape`): the
+// provider's page in the browser, then the code it shows or the address the
+// browser landed on pasted back; a device code entered on the provider's
+// page while the hub waits; or, tucked away, a token or auth file pasted.
+// It needs no node: the hub runs it. An API provider's key is pasted once
+// with `api_provider.add`: the hub tries it first and keeps it under a name
+// of its own, never in a row.
+//
+// Every change is a record command (`account.*`, `api_provider.*`,
+// `harness.set_auth`), so an agent changes the same things as tools.
+
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { Provider, Row } from "@pill/sync";
+import { Switch as Toggle } from "@ui-sdk/solid/switch";
+import { reachOf, resetsOf } from "@pill/sync";
+import { plainWords } from "../shell/refusals";
+import { link as hubLine, send, the, useRow, useRows } from "../sync";
+import { hasFeature } from "../features";
+import { useModel } from "../model";
+import { Select } from "../Select";
+import { Ic, now, str } from "../ui";
+import { FormRow, Picks, SelectIn, Sheet, TextIn, Why, uid, useAct } from "./Form";
+import { Btn } from "../kit/Button";
+import { Row as LRow, Sec } from "../kit/Row";
+import { Confirm } from "./Overlay";
+import { closeDetail, openDetail } from "./detail";
+import { place, replacePlace, settingsAt } from "../route";
+import { ReachSection, ReachSheet, useReachRows } from "./Reach";
+import { toast } from "../kit/Toast";
+import {
+  API_PRESETS,
+  SCOPE_HARNESSES,
+  WIRES,
+  addedByHand,
+  baseUrlProblem,
+  DOES_CAPS,
+  capsEdit,
+  capsTags,
+  contextTyped,
+  inputCaps,
+  mediaCapsTaken,
+  catalogOf,
+  deviceWords,
+  discoveryWords,
+  harnessName,
+  idsOf,
+  modelLabels,
+  modelsMapOf,
+  parseContext,
+  providerRefusal,
+  refusedWords,
+  signInMode,
+  sourceWords,
+  testedWords,
+} from "./authModel";
+import type { ApiPresetInfo, ApiWire, CatalogEntry, ModelCapsPatch, ProviderField, ProviderInfo, ProvidersList, SignInMode, SignInWay } from "./authModel";
+import { copyText } from "../clipboard";
+import { LEASED_WORDS, accountProviderOf, authKey, authOf, hadSignIn, isApiProvider, isLeased, keptAnswers, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
+import type { Auth, HubAuth, KeptAnswer } from "./harnessAuth";
+import "../design/accounts.css";
+import "../design/r5b-accounts-usage.css";
+
+// ------------------------------------------------------------ the ledger's rows (section 7.12, "A page is a ledger")
+
+/**
+ * One fact on a page of Models: its name on the column's start edge and what it is at the end, in the second colour
+ * (the fault colour on a fault), one line; `code` sets the value in the code face. `trail` is what the row ends with
+ * instead (a value with its button, a switch). Every row draws its own `li`, a hairline between it and the next.
+ */
+export function Fact(props: { name: JSX.Element; value?: JSX.Element; fault?: boolean; code?: boolean; second?: JSX.Element; trail?: JSX.Element; title?: string; class?: string }): JSX.Element {
+  const cls = () => ["u-set-v", props.fault ? "fault" : "", props.code ? "cd" : ""].filter(Boolean).join(" ");
+  return (
+    <li class={props.class}>
+      <LRow
+        name={props.name}
+        second={props.second}
+        trail={
+          props.trail ?? (
+            <span class={cls()} title={props.title}>
+              {props.value}
+            </span>
+          )
+        }
+      />
+    </li>
+  );
+}
+
+/** A switch at a row's end: the kit's switch, named for a screen reader by `label`, never a row of its own words. */
+export function RowSwitch(props: { label: string; checked: boolean; disabled?: boolean; describedBy?: string; onCheckedChange: (on: boolean) => void }): JSX.Element {
+  return (
+    <Toggle class="u-switch" checked={props.checked} aria-label={props.label} aria-describedby={props.describedBy} disabled={props.disabled} onCheckedChange={(on: boolean) => props.onCheckedChange(on)}>
+      <i />
+    </Toggle>
+  );
+}
+
+// ------------------------------------------------------------ what can be added
+
+export interface Sub {
+  /** The hub's id for the provider (`providers.list`). */
+  id: string;
+  name: string;
+  /** What an account of it names as its provider: the hub's id, or a name it knows the provider by. */
+  provider: string;
+  /** Other names an account may give for it. */
+  aliases?: string[];
+  plans: string[];
+  format: string;
+  address: string;
+  /** The harness it is mainly used from: its usual name first, then names it goes by. */
+  harness: string[];
+  /** Where its token, or the auth file holding it, comes from. */
+  paste: string;
+  /** What pasting it shares with the machine it came from, said beside the token. */
+  shares?: string;
+  /** How an older hub said it signs in: `oauth`, its own page in the browser; `paste`, a token pasted back. */
+  signIn?: "oauth" | "paste";
+  /** How it signs in (R4B): the browser, a device code, a pasted token. */
+  ways?: SignInWay[];
+  /** Where a browser sign-in lands: a page showing a code, or an address on the person's machine. */
+  landsOn?: string;
+  /** Where its models come from: its harness lists them, or they are named by hand. */
+  source?: string;
+}
+
+/**
+ * Subscriptions until the hub says its own list. The hub holds each and reaches it its provider's own way. An empty
+ * `address` is the hub's to fill: the provider's own endpoint lives only in the hub's descriptor
+ * (`providers/<id>.json`, sent by `providers.list`), and `account.add` with no address takes it from there.
+ */
+export const SUBSCRIPTIONS: Sub[] = [
+  {
+    id: "claude",
+    name: "Claude",
+    provider: "anthropic",
+    aliases: ["claude"],
+    plans: ["Pro", "Max"],
+    format: "messages",
+    address: "https://api.anthropic.com",
+    harness: ["claude-code", "claude"],
+    paste: "Run claude setup-token and paste the token it prints.",
+    shares: "A pasted credentials file shares its sign-in with Claude Code there. Renewing it here signs that one out.",
+    signIn: "paste",
+  },
+  {
+    id: "codex",
+    name: "OpenAI / Codex",
+    provider: "openai",
+    aliases: ["codex", "chatgpt"],
+    plans: ["Plus", "Pro"],
+    format: "responses",
+    address: "",
+    harness: ["codex", "codex-security"],
+    paste: "Paste ~/.codex/auth.json.",
+    shares: "Shares its sign-in with Codex and Codex Security on that machine. Renewing it here signs them out.",
+    signIn: "paste",
+  },
+  {
+    id: "google-antigravity",
+    name: "Antigravity",
+    provider: "google-antigravity",
+    aliases: ["antigravity"],
+    plans: ["Free", "Pro", "Ultra"],
+    format: "gemini",
+    address: "",
+    harness: ["antigravity"],
+    paste: "Paste the token file Antigravity saved.",
+    signIn: "oauth",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    provider: "opencode",
+    aliases: ["opencode-go", "opencode-zen"],
+    plans: ["Free", "Go"],
+    format: "responses",
+    address: "https://opencode.ai/zen/v1",
+    harness: ["opencode"],
+    paste: "",
+    signIn: "oauth",
+    ways: ["device"],
+    source: "discovered",
+  },
+];
+
+/** The hub's own lists (`providers.list`), once it has answered, and the line it came on. */
+const [hubList, setHubList] = createSignal<{ link: number; list: ProvidersList } | null>(null, { ownedWrite: true });
+/** The line an ask is out on: one ask a line, however many screens read the list. */
+let askingOn = -1;
+
+/** Asks the hub for its providers, once a line, until it answers: an older hub, or one offline, leaves the static list. */
+function askProviders(wait = 500): void {
+  const on = hubLine();
+  if (hubList()?.link === on || askingOn === on) return;
+  let p: ReturnType<typeof the>;
+  try {
+    p = the();
+  } catch {
+    return;
+  }
+  askingOn = on;
+  const asked: Promise<ProvidersList> = p
+    .read<ProvidersList>("providers.list", {})
+    .then((got) => (Array.isArray(got?.providers) ? got : Promise.reject(new Error("does not answer"))))
+    .catch(() => p.providers().then((providers) => ({ providers: providers as unknown as ProviderInfo[] })));
+  asked
+    .then((list) => {
+      if (hubLine() === on) setHubList(() => ({ link: on, list }));
+    })
+    .catch((e: unknown) => {
+      // A hub that does not answer this ask never will: the static list stands.
+      if (/does not answer|does not know/.test(String((e as { message?: unknown })?.message ?? e))) return;
+      setTimeout(() => {
+        if (askingOn === on) askingOn = -1;
+        if (hubLine() === on) askProviders(Math.min(wait * 2, 10_000));
+      }, wait);
+    });
+}
+
+/** The provider's own entry made a subscription: its static one's harness and words, the hub's endpoint, plans and ways in. */
+export function subscriptionsFrom(list: Array<Provider | ProviderInfo> | null): Sub[] {
+  if (!list?.length) return SUBSCRIPTIONS;
+  const named = (sub: Sub, p: { id: string }) => [sub.id, sub.provider, ...(sub.aliases ?? [])].some((n) => squash(n) === squash(p.id));
+  const fromHub = list.map((raw): Sub => {
+    const p = raw as Provider & ProviderInfo;
+    const known = SUBSCRIPTIONS.find((sub) => named(sub, p));
+    return {
+      ...(known ?? { id: p.id, provider: p.id, harness: [], paste: "" }),
+      id: p.id,
+      name: known?.name ?? str(p.name),
+      format: str(p.format),
+      address: str(p.address),
+      plans: p.plans?.length ? p.plans.map((plan) => plan.name) : (known?.plans ?? []),
+      signIn: p.sign_in === "oauth" ? "oauth" : "paste",
+      ...(Array.isArray(p.sign_in_ways) ? { ways: p.sign_in_ways } : {}),
+      ...(p.lands_on ? { landsOn: p.lands_on } : {}),
+      ...(p.model_source ? { source: p.model_source } : {}),
+    };
+  });
+  // What the static list knows and the hub's does not yet name stays on offer.
+  const rest = SUBSCRIPTIONS.filter((sub) => !list.some((p) => named(sub, p)));
+  return [...fromHub, ...rest];
+}
+
+/**
+ * Whether the hub signs in `provider` itself: it lists it in `providers.list`. Muse Code is in no static list, so an
+ * older hub (which holds no Muse Code account) never shows account controls that would not work.
+ */
+export function hubSignsIn(provider: string): boolean {
+  askProviders();
+  return (hubList()?.list.providers ?? []).some((p) => str((p as { id?: unknown }).id) === provider);
+}
+
+/** The subscriptions on offer: the hub's list once it has answered, the static one until then. */
+export function subscriptions(): Sub[] {
+  askProviders();
+  return subscriptionsFrom(hubList()?.list.providers ?? null);
+}
+
+/** The API presets on offer: the hub's once it has answered, the static ones until then. */
+function apiPresets(): ApiPresetInfo[] {
+  askProviders();
+  const own = hubList()?.list.api_presets;
+  return own?.length ? own : API_PRESETS;
+}
+
+/** A preset's name on its tile and sheet: `Custom` for the one with no fixed base URL. */
+const presetName = (p: ApiPresetInfo) => (p.preset === "custom" ? "Custom" : p.label);
+
+// ------------------------------------------------------------ the hub's accounts read
+
+interface AccountsRead {
+  accounts?: Array<Row & { model_source?: string }>;
+  /** What the member chose for each harness (`routing.harnesses`). */
+  routing?: unknown;
+  /** How each harness runs now, as the hub decides it. */
+  harness_auth?: Record<string, HubAuth>;
+}
+const [hubAccounts, setHubAccounts] = createSignal<{ got: AccountsRead; key: string | null } | null>(null, { ownedWrite: true });
+let readsAsked = 0;
+let readShown = 0;
+let lastKey: string | null = null;
+/**
+ * The hub's latest answer for each set of rows it was asked for (a few kept, each with its read's number): every
+ * reader of the auth (the pickers, the composer's @ list, Settings) asks with its own rows' key, one reader's read
+ * never hides another's answer, and a late answer never replaces a newer one (`keptAnswers`).
+ */
+const [hubByKey, setHubByKey] = createSignal<ReadonlyMap<string | null, KeptAnswer<AccountsRead>>>(new Map(), { ownedWrite: true });
+/**
+ * Reads `accounts.list` again: catalogs, model sources and each harness's auth. A late answer never replaces a newer
+ * one. `key` is what the rows were when it was asked (`authKey`), the last one asked when none is given: the harness
+ * auth it gives is shown for those rows only.
+ */
+export function readAccounts(asked?: string | null): Promise<void> {
+  // Asked with no key: a read again after a change the rows may not show, whose answer outdates every other kept.
+  const again = asked === undefined;
+  const key = again ? lastKey : asked;
+  lastKey = key;
+  const n = ++readsAsked;
+  let p: ReturnType<typeof the>;
+  try {
+    p = the();
+  } catch {
+    return Promise.resolve();
+  }
+  return p.read<AccountsRead>("accounts.list", {})
+    .then((got) => {
+      if (n > readShown) (readShown = n, setHubAccounts(() => ({ got, key })));
+      setHubByKey((was) => keptAnswers(was, key, got, n, again));
+    })
+    .catch(() => {
+      // An older hub: the rows alone stand.
+    });
+}
+
+/**
+ * Each harness's auth, the hub's own answer while it is current for these rows, else worked out from them as the hub
+ * would. Rows that change ask the hub again, the workspace's pill-router among them (`pillRouter`); `refresh` asks
+ * after a change the rows don't show.
+ */
+export function useAuthOf(accounts: () => readonly Row[], routing: () => unknown, pillRouter: () => Row | null = () => null): { authOf: (harness: string) => Auth; refresh: () => void } {
+  const key = createMemo(() => authKey(accounts(), routing(), pillRouter()));
+  createEffect(key, (k) => {
+    void readAccounts(k);
+  });
+  const hub = () => hubByKey().get(key())?.got ?? null;
+  return {
+    authOf: (harness) => {
+      const h = hub();
+      return authOf(harness, accounts(), h?.routing ?? routing(), h?.harness_auth ?? null);
+    },
+    refresh: () => void readAccounts(key()),
+  };
+}
+
+// ------------------------------------------------------------ words
+
+/** How long until a time, as the boards write it: `40 min`, `2 h 10 min`, `3 d`. */
+export function until(at: number, from: number): string {
+  const m = Math.max(0, Math.round((at - from) / 60_000));
+  if (m < 1) return "now";
+  if (m < 60) return `${m} min`;
+  if (m < 24 * 60) return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+  return `${Math.round(m / (24 * 60))} d`;
+}
+
+const pct = (share: unknown) => Math.round(Math.min(1, Math.max(0, Number(share ?? 0))) * 100);
+
+/** The standard windows by the names a person reads (`five_hour` is `5-hour`). Maps, so `constructor` is no window. */
+const WINDOW_NAMES: ReadonlyMap<string, string> = new Map([
+  ["five_hour", "5-hour"],
+  ["seven_day", "Weekly"],
+  ["monthly", "Monthly"],
+]);
+/** A window kept to a model or family as the hubs name it: `seven_day_opus` (Claude's own), `fable-week` and `3p-week`
+ * (`quota/claude.rs`, `quota/antigravity.rs`), `gemini-5h`, `gemini-3.8-flash-day`; each by its span and its scope. */
+const SCOPED_WINDOWS: ReadonlyArray<{ re: RegExp; span: string }> = [
+  { re: /^five_hour_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "5-hour" },
+  { re: /^seven_day_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "Weekly" },
+  { re: /^monthly_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "Monthly" },
+  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-5h$/i, span: "5-hour" },
+  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-week$/i, span: "Weekly" },
+  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-day$/i, span: "Daily" },
+];
+/** A model's own quota (`gemini-4-neon-high-quota`): its model, then quota. */
+const QUOTA_WINDOW = /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-quota$/i;
+/** What a window is kept to, where a plain capital would read wrong: whole, then word by word. */
+const SCOPE_NAMES: ReadonlyMap<string, string> = new Map([["oauth_apps", "OAuth apps"]]);
+const SCOPE_WORDS: ReadonlyMap<string, string> = new Map([
+  ["3p", "3P"],
+  ["oauth", "OAuth"],
+]);
+const scopeWords = (scope: string): string =>
+  SCOPE_NAMES.get(scope.toLowerCase()) ??
+  scope
+    .split(/[_-]/)
+    .map((w) => SCOPE_WORDS.get(w.toLowerCase()) ?? w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+/**
+ * A window by the name a person reads: a standard one by its words (`seven_day` is `Weekly`), one kept to a model or
+ * family by both (`seven_day_opus` is `Weekly (Opus)`, `fable-week` is `Weekly (Fable)`, `gemini-5h` is `5-hour
+ * (Gemini)`), a model's quota by its model (`gemini-3.8-flash-quota` is `Gemini 3.8 Flash quota`); any other as named.
+ */
+export function windowName(name: string): string {
+  const plain = WINDOW_NAMES.get(name);
+  if (plain !== undefined) return plain;
+  for (const { re, span } of SCOPED_WINDOWS) {
+    const m = re.exec(name);
+    if (m?.[1]) return `${span} (${scopeWords(m[1])})`;
+  }
+  const quota = QUOTA_WINDOW.exec(name);
+  if (quota?.[1]) return `${scopeWords(quota[1])} quota`;
+  return name;
+}
+
+/** Where an account's models come from, as the hub's read says. */
+export const modelSourceOf = (name: string) => str(hubAccounts()?.got.accounts?.find((a) => str(a.name) === name)?.model_source);
+
+/** The models a window limits: none for a whole-account window. */
+const modelsOf = (w: Row) => {
+  const k = (w.kind ?? {}) as Row;
+  return k.kind === "scoped" ? ((k.models as string[] | undefined) ?? []) : [];
+};
+
+/** A window's scope in words: the models it limits, or none for a whole-account window. */
+const scopeOf = (w: Row) => modelsOf(w).join(", ");
+
+/**
+ * A window's scope as its row says it: a few models by name, a family (`gemini-5h` over a dozen models) by how many,
+ * and nothing where the window's own name already is its one model (`gemini-3.8-flash-day`).
+ */
+export function scopeShown(w: Row): string {
+  const models = modelsOf(w);
+  const name = str(w.name);
+  if (!models.length || (models.length === 1 && name.startsWith(models[0]!))) return "";
+  return models.length <= 3 ? models.join(", ") : `${models.length} models`;
+}
+
+// ------------------------------------------------------------ the sign-in links
+
+/**
+ * The sign-in addresses the hub sent this device (`sign_in_link`, or the answer to `account.sign_in`), by account:
+ * the page to open, and the code to enter there. Held for this session only: the account's `sign_in` row says how
+ * the sign-in stands.
+ */
+export const [links, setLinks] = createSignal<Record<string, { link: string; code?: string }>>({});
+
+/** Forgets the page and code kept for an account removed here. */
+function forgetLink(account: string): void {
+  const { [account]: _gone, ...rest } = links();
+  setLinks(rest);
+}
+
+/** Starts (or starts again) an account's sign-in, keeping the page and code its answer carries for this device. */
+export async function startSignIn(account: string, shape?: string): Promise<string> {
+  try {
+    const a = await send("account.sign_in", { account, ...(shape ? { shape } : {}) }).answer;
+    if (!a.ok) return plainWords((a as { reason?: unknown }).reason, "Not signed in") || "Not signed in";
+    const out = (a.output ?? {}) as Row;
+    if (str(out.link)) setLinks({ ...links(), [account]: { link: str(out.link), ...(str(out.code) ? { code: str(out.code) } : {}) } });
+    return "";
+  } catch {
+    return "Couldn't reach your hub. Try again.";
+  }
+}
+
+// ------------------------------------------------------------ signing in
+
+/** A name as providers are matched: `Claude Code`, `claude-code` and `claude_code` are one. */
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** An Antigravity sign-in as an older record kept it (Google in `acp`, or at antigravity.google): the hub adopts it. */
+export function legacyAntigravity(a: Row): boolean {
+  const p = str(a.provider).trim().toLowerCase();
+  if (p === "google-antigravity") return false;
+  const google = p === "google" || p === "antigravity";
+  return (google && str(a.format).trim().toLowerCase() === "acp") || str(a.address).toLowerCase().includes("antigravity.google");
+}
+
+/** The subscription an account was added from: by its provider (any name it goes by), else by its address. */
+export function subOf(a: Row, subs: Sub[] = subscriptions()): Sub | undefined {
+  const p = squash(legacyAntigravity(a) ? "google-antigravity" : str(a.provider));
+  return (
+    (p ? subs.find((s) => [s.id, s.provider, ...(s.aliases ?? [])].some((n) => squash(n) === p)) : undefined) ??
+    (str(a.address) ? subs.find((s) => !!s.address && s.address === str(a.address)) : undefined)
+  );
+}
+
+/** The words on the button that opens a provider's own sign-in page. */
+const openWords = (sub: Sub | undefined) => (sub?.id.startsWith("google-") ? "Open Google sign-in" : "Open the sign-in page");
+
+/** How an account's waiting sign-in finishes here. */
+export function modeOf(sub: Sub | undefined, row: Row | undefined, code: string | undefined): SignInMode {
+  return signInMode({ ways: sub?.ways, landsOn: sub?.landsOn, shape: str(row?.shape), code, oauth: sub?.signIn === "oauth" });
+}
+
+/**
+ * A waiting sign-in, finished the way its provider offers. A device code is shown large, with the page to enter it
+ * on and how it stands; nothing is pasted. A browser sign-in opens the provider's page, then takes the code it shows
+ * or the address the browser landed on. A token or auth file is the fallback, tucked away (or the only way, for a
+ * provider with no other). Cancel calls the sign-in off. What is typed goes to the hub, which keeps it in no row.
+ */
+export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Row }): JSX.Element {
+  const name = () => str(props.account.name);
+  // What the member signs in to, as they know it: the provider, never the name the account is kept under.
+  const shown = () => props.sub?.name ?? name();
+  const link = () => links()[name()];
+  const mode = () => modeOf(props.sub, props.row, link()?.code);
+  const [landed, setLanded] = createSignal("");
+  const [file, setFile] = createSignal("");
+  const [refresh, setRefresh] = createSignal("");
+  const [tokenUrl, setTokenUrl] = createSignal("");
+  const [byFile, setByFile] = createSignal(false);
+  const [again, setAgain] = createSignal({ busy: false, why: "" });
+  const { why, busy, act } = useAct("Not signed in", (r) => plainWords(r, ""));
+  const off = useAct("Not called off", (r) => plainWords(r, ""));
+  const id = uid("si");
+  // Copy says Copied for a moment once the code is on the clipboard (the app's own copy, with its fallback for a plain
+  // http hub and the webviews), never before; a copy that failed says nothing.
+  const [copied, setCopied] = createSignal(false);
+  let copiedFor: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(copiedFor));
+  const copy = (code: string) =>
+    void copyText(code).then((ok) => {
+      if (ok !== true) return;
+      setCopied(true);
+      clearTimeout(copiedFor);
+      copiedFor = setTimeout(() => setCopied(false), COPIED_MS);
+    });
+  const paste = () => mode() === "paste";
+  const pasted = () => (paste() || byFile() ? file() : landed()).trim();
+  const clear = () => (setLanded(""), setFile(""), setRefresh(""), setTokenUrl(""));
+  const save = async () => {
+    const args: Record<string, unknown> = { account: name(), pasted: pasted() };
+    if ((paste() || byFile()) && refresh().trim()) args.refresh_token = refresh().trim();
+    if (paste() && tokenUrl().trim()) args.token_url = tokenUrl().trim();
+    if (await act("account.finish_sign_in", args)) clear();
+  };
+  // Cancel calls the sign-in off; a first one (nothing signed in before) takes its account with it, so no row is left
+  // standing that was never signed in.
+  const cancel = () => {
+    clear();
+    const first = !hadSignIn(props.account);
+    void off.act("account.cancel_sign_in", { account: name() }).then((ok) => {
+      if (!ok || !first) return;
+      // The row as it stands now: one signed in meanwhile (at the provider, on another device) is kept, and the hub
+      // removes this one only while it is still at this revision.
+      const row = props.account;
+      if (!row || hadSignIn(row)) return;
+      const was = str(row.name);
+      void send("account.remove", { account: was }, { expect: [{ row: { kind: "account", id: was }, rev: Number(row.rev ?? 0) }] })
+        .answer.catch(() => null)
+        .then(() => (forgetLink(was), readAccounts()));
+    });
+  };
+  // No page on this device (another device started it, or the page was loaded since): the hub sends a new one.
+  const fresh = async (shape?: string) => {
+    setAgain({ busy: true, why: "" });
+    setAgain({ busy: false, why: await startSignIn(name(), shape) });
+  };
+  const token = () => (
+    <>
+      <FormRow label={paste() ? "Token" : "Token file"} id={`${id}-t`} help={props.sub?.paste || "A token, or the auth file holding it"}>
+        <TextIn id={`${id}-t`} type="password" value={file()} onInput={setFile} placeholder="Token or auth file" code required={paste()} />
+      </FormRow>
+      <Show when={paste() && props.sub?.shares}>
+        <p class="q">{props.sub!.shares}</p>
+      </Show>
+      <FormRow label="Refresh token" id={`${id}-r`}>
+        <TextIn id={`${id}-r`} type="password" value={refresh()} onInput={setRefresh} placeholder="Optional" code />
+      </FormRow>
+    </>
+  );
+  return (
+    <Show
+      when={mode() !== "device"}
+      fallback={
+        <div class="stf acx-dev" role="group" aria-label={`Finish signing in to ${shown()}`}>
+          <Show
+            when={link()?.code}
+            fallback={
+              <button type="button" class="btn pri acx-go" disabled={again().busy} onClick={() => void fresh("device_code")}>
+                Get a code
+              </button>
+            }
+          >
+            {(code) => (
+              <>
+                <span class="kl" id={`${id}-c`}>
+                  Enter this code on the sign-in page
+                </span>
+                <div class="acx-code-row">
+                  <output class="acx-code num" aria-labelledby={`${id}-c`}>
+                    {code()}
+                  </output>
+                  <button type="button" class="btn ton acx-cp" aria-label={`Copy the code ${code()}`} onClick={() => copy(code())}>
+                    <Ic i={copied() ? "i-check" : "i-copy"} class="ic s" />
+                    <span aria-hidden="true">{copied() ? "Copied" : "Copy"}</span>
+                  </button>
+                  {/* Said once to a screen reader as it is copied; going back to Copy says nothing. */}
+                  <span class="sr" role="status" aria-live="polite">
+                    {copied() ? "Code copied" : ""}
+                  </span>
+                </div>
+                <a class="btn pri acx-go" href={link()!.link} target="_blank" rel="noreferrer noopener">
+                  {openWords(props.sub)}
+                </a>
+              </>
+            )}
+          </Show>
+          <p class={props.row.state === "failed" ? "q acx-dst bad" : "q acx-dst"} role="status" aria-live="polite">
+            {deviceWords(props.row.state, props.row.cause)}
+          </p>
+          <Why why={again().why || off.why()} />
+          <div class="set stfa">
+            <button type="button" class="btn ton" disabled={off.busy() || props.row.state === "checking"} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <Sheet label={`Finish signing in to ${shown()}`} ok="Sign in" why={why() || again().why || off.why()} busy={busy() || off.busy()} can={!!pasted()} onSubmit={() => void save()} onCancel={cancel}>
+        <Show when={!paste()} fallback={token()}>
+          <Show when={!byFile()}>
+            <div class="acx-open">
+              <Show
+                when={link()}
+                fallback={
+                  <button type="button" class={pasted() ? "btn acx-go" : "btn pri acx-go"} disabled={again().busy} onClick={() => void fresh()}>
+                    {openWords(props.sub)}
+                  </button>
+                }
+              >
+                {(l) => (
+                  <a class={pasted() ? "btn acx-go" : "btn pri acx-go"} href={l().link} target="_blank" rel="noreferrer noopener">
+                    {openWords(props.sub)}
+                  </a>
+                )}
+              </Show>
+              <span class="sr" id={`${id}-a`}>
+                {mode() === "browser_code" ? "Code from the sign-in page" : "Address you land on"}
+              </span>
+              <TextIn
+                id={`${id}-a`}
+                inputMode={mode() === "browser_code" ? "text" : "url"}
+                value={landed()}
+                onInput={setLanded}
+                placeholder={mode() === "browser_code" ? "Paste the code" : "Paste the address you land on"}
+                code
+              />
+            </div>
+          </Show>
+          <details class="psx" onToggle={(e) => setByFile(e.currentTarget.open)}>
+            <summary>
+              <Ic i="i-chev" class="ic s" />
+              Paste a token or auth file instead
+            </summary>
+            <div class="psxb">{token()}</div>
+          </details>
+        </Show>
+        <Show when={paste()}>
+          <details class="psx">
+            <summary>
+              <Ic i="i-chev" class="ic s" />
+              Renewal
+            </summary>
+            <div class="psxb">
+              <FormRow label="Token URL" id={`${id}-u`}>
+                <TextIn id={`${id}-u`} type="url" value={tokenUrl()} onInput={setTokenUrl} placeholder="Optional" code />
+              </FormRow>
+            </div>
+          </details>
+        </Show>
+      </Sheet>
+    </Show>
+  );
+}
+
+// ------------------------------------------------------------ adding
+
+/** A field's refusal, said under it. */
+function FieldWhy(props: { why: string }): JSX.Element {
+  return (
+    <Show when={props.why}>
+      <p class="why acx-fw" role="alert">
+        {props.why}
+      </p>
+    </Show>
+  );
+}
+
+/** Whether the hub keeps a member's word on PDFs, audio and video (`mediaCapsTaken`), as Settings reads its record. */
+const [mediaCaps, setMediaCaps] = createSignal(false, { ownedWrite: true });
+export const readSettingsRecord = (rows: Row[] | null) => void setMediaCaps(mediaCapsTaken(rows));
+
+/**
+ * What each model can do, as typed: what it does and what it takes beside text, a row each on the same columns, then its
+ * context window. A capability is its switch and its name, either one pressed.
+ */
+function CapsFields(props: { id: string; caps: ModelCapsPatch; context: string; onCaps: (c: ModelCapsPatch) => void; onContext: (v: string) => void }): JSX.Element {
+  type Cap = (typeof DOES_CAPS)[number] | ReturnType<typeof inputCaps>[number];
+  // PDFs, audio and video only where the hub offers them and keeps what is said of them.
+  const inputs = () => inputCaps(hasFeature("multimodal_input_controls") && mediaCaps());
+  const switches = (caps: () => readonly Cap[]) => (
+    <div class="acx-capw">
+      <div class="acx-caps">
+        <For each={caps()}>
+          {(c) => {
+            const fid = `${props.id}-${c.key}`;
+            return (
+              <label class="acx-cap">
+                <Toggle class="u-switch" checked={!!props.caps[c.key]} aria-labelledby={fid} onCheckedChange={(on: boolean) => props.onCaps({ ...props.caps, [c.key]: on })}>
+                  <i />
+                </Toggle>
+                <span class="kl" id={fid}>
+                  {c.name}
+                </span>
+              </label>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+  return (
+    <>
+      <FormRow label="Supports" id={`${props.id}-s`}>
+        {switches(() => DOES_CAPS)}
+      </FormRow>
+      <FormRow label="Input" id={`${props.id}-n`}>
+        {switches(inputs)}
+      </FormRow>
+      <FormRow label="Context window" id={`${props.id}-w`} help="The most tokens the model reads at once.">
+        <label class="fld num acx-ctx">
+          <input type="text" inputmode="numeric" autocorrect="off" spellcheck="false" placeholder="200K" value={props.context} aria-labelledby={`${props.id}-w`} onInput={(e) => props.onContext(e.currentTarget.value)} />
+        </label>
+      </FormRow>
+    </>
+  );
+}
+
+/** The caps as sent: only what was set, with a context window parsed (`0` forgets it). */
+function capsPatchOf(caps: ModelCapsPatch, context: string): ModelCapsPatch | null {
+  const out: ModelCapsPatch = { ...caps };
+  const ctx = parseContext(context);
+  if (ctx === null) return null;
+  if (context.trim()) out.context_window = ctx;
+  return out;
+}
+
+/**
+ * An API provider added with its key (`api_provider.add`, `verify: true`). A preset fixes its base URL; a custom
+ * one names its own and its wire. The hub tries the key first and keeps it, under a name of its own, only when the
+ * provider takes it. Refused, the field it is about says why.
+ */
+function ApiProviderSheet(props: { preset: ApiPresetInfo; done: () => void }): JSX.Element {
+  const p = props.preset;
+  const custom = p.preset === "custom";
+  const [name, setName] = createSignal(custom ? "" : p.label);
+  const [address, setAddress] = createSignal("");
+  const [wire, setWire] = createSignal<ApiWire>(p.wires[0]?.wire ?? "openai_compatible");
+  const [key, setKey] = createSignal("");
+  const suggested = (w: ApiWire) => p.models.filter((m) => m.wire === w).map((m) => m.id).join(", ");
+  const [models, setModels] = createSignal(suggested(wire()));
+  const [modelsTouched, setModelsTouched] = createSignal(false);
+  const [harnesses, setHarnesses] = createSignal<string[]>([...p.harnesses]);
+  const [caps, setCaps] = createSignal<ModelCapsPatch>({});
+  const [context, setContext] = createSignal("");
+  const [trying, setTrying] = createSignal<"" | "trying" | "works">("");
+  const [err, setErr] = createSignal<{ field: ProviderField; words: string } | null>(null);
+  const id = uid("ap");
+  const at = (f: ProviderField) => (err()?.field === f ? err()!.words : "");
+  const base = () => (custom ? address().trim() : (p.wires.find((w) => w.wire === wire())?.base_url ?? ""));
+  const pickWire = (w: string) => {
+    setWire(w as ApiWire);
+    setHarnesses((hs) => hs.filter((h) => speaks(h, w)));
+    if (!modelsTouched()) setModels(suggested(w as ApiWire));
+  };
+  const can = () => !!name().trim() && !!key().trim() && (!custom || !!address().trim()) && !trying();
+  const save = async () => {
+    setErr(null);
+    if (custom) {
+      const bad = baseUrlProblem(address());
+      if (bad) return void setErr({ field: "address", words: bad });
+    }
+    const served = modelsMapOf(idsOf(models()));
+    const names = Object.keys(served);
+    const patch = capsPatchOf(caps(), context());
+    if (patch === null) return void setErr({ field: "models", words: "Write the context window as tokens, like 200K" });
+    setTrying("trying");
+    const args: Record<string, unknown> = {
+      name: name().trim(),
+      preset: p.preset,
+      wire: wire(),
+      models: served,
+      harnesses: scopedHarnesses(asRow(), harnesses()),
+      verify: true,
+      key: key().trim(),
+      ...(custom ? { base_url: base() } : {}),
+      ...(Object.keys(patch).length && names.length ? { caps: Object.fromEntries(names.map((m) => [m, patch])) } : {}),
+    };
+    try {
+      const a = await send("api_provider.add", args).answer;
+      if (a.ok) {
+        setKey("");
+        setTrying("works");
+        readAccounts();
+        setTimeout(props.done, 900);
+        return;
+      }
+      setTrying("");
+      setErr(providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown }));
+    } catch {
+      setTrying("");
+      setErr({ field: "form", words: "Couldn't reach your hub. Try again." });
+    }
+  };
+  // Codex Security is never offered to an Antigravity or Google provider (the owner's anti-ban rule), by its name too.
+  const asRow = () => ({ name: name().trim(), provider: p.preset, api: { wire: wire(), base_url: base() } });
+  const scope = () => scopedHarnesses(asRow(), (p.harnesses.length ? p.harnesses : SCOPE_HARNESSES).filter((h) => speaks(h, wire()))).map((h) => ({ value: h, name: harnessName(h) }));
+  return (
+    <Sheet title={presetName(p)} label={`Add ${presetName(p)}`} ok="Add" why={at("form")} busy={!!trying()} can={can()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label="Name" id={`${id}-n`}>
+        <TextIn id={`${id}-n`} value={name()} onInput={(v) => (setName(v), setErr(null))} placeholder="My provider" required />
+      </FormRow>
+      <FieldWhy why={at("name")} />
+      <Show
+        when={custom}
+        fallback={
+          <FormRow label="Base URL" id={`${id}-u`}>
+            <span class="vt cd acx-url">{base()}</span>
+          </FormRow>
+        }
+      >
+        <FormRow label="Base URL" id={`${id}-u`}>
+          <TextIn id={`${id}-u`} type="url" value={address()} onInput={(v) => (setAddress(v), setErr(null))} placeholder="https://api.example.com" code required /> {/* taste-skill-ignore: the shape of a base URL, not data */}
+        </FormRow>
+      </Show>
+      <FieldWhy why={at("address")} />
+      <Show when={custom || p.wires.length > 1}>
+        <FormRow label="Format" id={`${id}-f`} help={wire() === "openai_compatible" ? "OpenAI-compatible servers must offer /v1/responses." : wire() === "gemini" ? "Gemini-compatible servers must offer /v1beta/models." : undefined}>
+          <SelectIn id={`${id}-f`} value={wire()} options={custom ? WIRES : WIRES.filter((w) => p.wires.some((x) => x.wire === w.value))} onChange={pickWire} />
+        </FormRow>
+      </Show>
+      <FormRow label="API key" id={`${id}-k`}>
+        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setErr(null))} placeholder="Paste the key" code required />
+        <Show when={p.keys_at}>
+          <a class="u-btn quiet acx-keys" href={p.keys_at!} target="_blank" rel="noreferrer noopener">
+            <span>Get a key</span>
+          </a>
+        </Show>
+      </FormRow>
+      <FieldWhy why={at("key")} />
+      <FormRow label="Models" id={`${id}-m`} help="Model IDs at the provider, separated by commas.">
+        <TextIn id={`${id}-m`} value={models()} onInput={(v) => (setModels(v), setModelsTouched(true), setErr(null))} placeholder="Optional" code />
+      </FormRow>
+      <FieldWhy why={at("models")} />
+      <Show when={custom}>
+        <details class="psx acx-capsx">
+          <summary>
+            <Ic i="i-chev" class="ic s" />
+            Capabilities
+          </summary>
+          <div class="psxb">
+            <CapsFields id={`${id}-cp`} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
+          </div>
+        </details>
+      </Show>
+      <FormRow label="Harnesses" id={`${id}-h`} help={custom ? "None picked: any harness." : undefined}>
+        <Picks label="Harnesses" options={scope()} value={harnesses()} onChange={setHarnesses} />
+      </FormRow>
+      <p class={trying() === "works" ? "q acx-try ok" : "q acx-try"} role="status" aria-live="polite">
+        {trying() === "trying" ? "Trying the key…" : trying() === "works" ? "Key works" : ""}
+      </p>
+    </Sheet>
+  );
+}
+
+/**
+ * Adding an API provider from a preset, or a custom one by its base URL (`Add a provider`): a ledger like every page of
+ * Models (section 7.12, "A page is a ledger"), a row a preset with where it lands, then Cancel; the preset's sheet takes
+ * the page's place once one is picked. Onboarding draws the same flow. With `onPillRouter` (pill-router not connected
+ * yet), pill-router is offered first, above the presets: the one way in that serves every harness.
+ */
+export function AddProviderFlow(props: { done: () => void; onPillRouter?: () => void }): JSX.Element {
+  const [preset, setPreset] = createSignal<ApiPresetInfo | null>(null);
+  const id = uid("apl");
+  return (
+    <div class="u-set-col u-set-models acx acx-add">
+      <Show
+        when={preset()}
+        fallback={
+          <>
+            <Show when={props.onPillRouter}>
+              {(go) => (
+                <Sec title="Router" id={`${id}-r`} class="u-set-sec acx-router">
+                  <ul class="u-list acx-rows" aria-labelledby={`${id}-r`}>
+                    <li class="acx-pr">
+                      <LRow name="pill-router" second="Local or remote" trail={<span class="u-set-v">Not connected</span>} chevron onClick={() => go()()} />
+                    </li>
+                  </ul>
+                </Sec>
+              )}
+            </Show>
+            <Sec title="API providers" id={id} class="u-set-sec">
+              <ul class="u-list acx-rows" aria-label="API providers">
+                <For each={apiPresets()}>
+                  {(p) => (
+                    <li class="acx-preset">
+                      <LRow name={presetName(p)} second={p.wires[0]?.base_url.replace(/^https?:\/\//, "") || "Any base URL"} chevron onClick={() => setPreset(p)} />
+                    </li>
+                  )}
+                </For>
+              </ul>
+              <div class="u-set-foot">
+                <Btn onClick={props.done}>Cancel</Btn>
+              </div>
+            </Sec>
+          </>
+        }
+      >
+        {(p) => <ApiProviderSheet preset={p()} done={props.done} />}
+      </Show>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ an account's parts
+
+/**
+ * Its windows: how much is used, and when each resets. A row a window (the caller's `u-list` holds them): its name over
+ * when it resets (and what it covers, or that it is not current), the meter and its share at the row's end.
+ */
+export function UsageWindows(props: { account: Row }): JSX.Element {
+  const windows = () => (props.account.windows as Row[] | undefined) ?? [];
+  return (
+    <For each={windows()}>
+      {(w) => {
+        const scope = () => scopeShown(w);
+        const second = () => [w.resets_at ? `Resets in ${until(Number(w.resets_at), now())}` : "", scope(), str(w.error) ? "Not current" : ""].filter(Boolean).join(", ");
+        const title = () => [scope() ? scopeOf(w) : "", str(w.error)].filter(Boolean).join("\n");
+        const named = () => windowName(str(w.name));
+        return (
+          <li class="acx-uw">
+            <LRow
+              name={named()}
+              second={second() ? <span title={title() || undefined}>{second()}</span> : undefined}
+              trail={
+                <span class="acx-meter">
+                  <span class="ub" role="meter" aria-label={`${named()} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct(w.used)}>
+                    <i style={{ width: `${pct(w.used)}%` }} />
+                  </span>
+                  <span class="u-set-v num">{pct(w.used)}%</span>
+                </span>
+              }
+            />
+          </li>
+        );
+      }}
+    </For>
+  );
+}
+
+/**
+ * A listed model's capabilities, changed in place under its row (`account.set_model` with `caps`): as they stand now,
+ * and only what was changed is sent. The hub keeps a member's word through every refresh.
+ */
+function CapsEditor(props: { account: string; model: CatalogEntry; label: string; done: () => void }): JSX.Element {
+  // As it stood when opened: a refresh meanwhile never moves what is being changed.
+  const now = props.model.caps ?? {};
+  const [caps, setCaps] = createSignal<ModelCapsPatch>({ ...now });
+  const [context, setContext] = createSignal(contextTyped(now.context_window));
+  const { why, busy, act, setWhy } = useAct("Not changed", (r) => plainWords(r, ""));
+  const id = uid("ce");
+  // Closed while its save was on its way (another model's editor opened), its answer closes nothing.
+  let here = true;
+  onCleanup(() => (here = false));
+  const save = async () => {
+    const patch = capsEdit(now, caps(), context());
+    if (patch === null) return void setWhy("Write the context window as tokens, like 200K");
+    if (Object.keys(patch).length && !(await act("account.set_model", { account: props.account, model: props.model.name, caps: patch }))) return;
+    void readAccounts();
+    if (here) props.done();
+  };
+  return (
+    <Sheet class="acx-edit" label={`Capabilities of ${props.label}`} ok="Save" why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
+      <CapsFields id={id} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
+    </Sheet>
+  );
+}
+
+/** The harness a subscription's models come from, by name: `Claude Code` for a Claude sign-in. */
+function fromWords(sub: Sub | undefined): string {
+  const h = sub?.harness[0];
+  return h ? harnessName(h) : (sub?.name ?? "");
+}
+
+/**
+ * Its models, from its catalog: each on or off, where it came from, what it can do. A subscription's harness lists
+ * its own (refreshed on demand); an API provider's listed models are offered off; a model added by hand carries the
+ * capabilities typed for it and is the only kind removed.
+ */
+export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discovers: boolean; /** The heading of the Models section it stands in (an account's or an API provider's page): the panel draws none of its own. */ labelledBy: string }): JSX.Element {
+  const name = () => str(props.account.name);
+  const shown = () => props.sub?.name ?? name();
+  const api = () => !!props.account.api;
+  const cat = createMemo(() => catalogOf(props.account));
+  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const look = useAct("Couldn't look", (r) => plainWords(r, ""));
+  const id = uid("mx");
+  const [adding, setAdding] = createSignal("");
+  /** The model whose removal is being asked about: removing asks first (section 7.12, Models: "Remove {model}?"). */
+  const [removing, setRemoving] = createSignal<{ model: string; label: string } | null>(null);
+  const removeModel = (r: { model: string; label: string }) =>
+    void act("account.remove_model", { account: name(), model: r.model }).then((ok) => {
+      setRemoving(null);
+      void readAccounts();
+      if (ok) toast(`${r.label} removed`);
+    });
+  const [modelId, setModelId] = createSignal("");
+  const [display, setDisplay] = createSignal("");
+  const [caps, setCaps] = createSignal<ModelCapsPatch>({});
+  const [context, setContext] = createSignal("");
+  const [addWhy, setAddWhy] = createSignal("");
+  const found = () => discoveryWords(cat().discovery, now());
+  // Its models can be asked for once it holds a credential (signed in, or a key pasted); until then the button waits,
+  // and the line beside it says why, in place, so the list under it never moves.
+  const ready = () => !!str(props.account.credential).trim() && props.account.state !== "sign_in";
+  const status = () => (look.busy() ? "Looking…" : look.why() || (ready() ? (found()?.words ?? "") : api() ? "Add its key to list its models" : "Sign in to list its models"));
+  const add = async () => {
+    const model = adding().trim();
+    if (!model) return;
+    const at = (modelId().trim() || model).trim();
+    if (/\s/.test(at)) return void setAddWhy(modelId().trim() ? "IDs have no spaces" : "Add its ID at the provider, with no spaces");
+    const patch = capsPatchOf(caps(), context());
+    if (patch === null) return void setAddWhy("Write the context window as tokens, like 200K");
+    setAddWhy("");
+    const ok = await act("account.set_model", {
+      account: name(),
+      model,
+      ...(modelId().trim() ? { id: modelId().trim() } : {}),
+      ...(display().trim() ? { display_name: display().trim() } : {}),
+      ...(Object.keys(patch).length ? { caps: patch } : {}),
+      enabled: true,
+    });
+    if (ok) (setAdding(""), setModelId(""), setDisplay(""), setCaps({}), setContext(""), readAccounts());
+  };
+  const labels = createMemo(() => modelLabels(cat().models));
+  /** The model whose capabilities are open to change, under its row. */
+  const [changing, setChanging] = createSignal("");
+  // Closed for good where the hub stops offering them: offered again on the same page, it does not open by itself.
+  createEffect(
+    () => hasFeature("multimodal_input_controls"),
+    (offered) => {
+      if (!offered) setChanging("");
+    },
+  );
+  const row = (m: () => CatalogEntry) => {
+    const label = () => labels().get(m().name) ?? m().name;
+    const refused = () => refusedWords(m());
+    const whyId = uid("mr");
+    const editId = uid("me");
+    const open = () => hasFeature("multimodal_input_controls") && changing() === m().name;
+    // A row a model: its name over where it came from and what it can do (and why the provider refuses it, in the
+    // fault colour), its switch and the button that removes it at the row's end.
+    return (
+      <li class="acx-m">
+        <LRow
+          name={<span title={label() !== m().name ? (m().id !== m().name ? `${m().name} (${m().id})` : m().name) : m().id !== m().name ? m().id : undefined}>{label()}</span>}
+          second={
+            <>
+              <span class="acx-mt">
+                <span class={addedByHand(m()) ? "tag acx-src own" : "tag acx-src"}>{sourceWords(m(), fromWords(props.sub), api())}</span>
+                {/* Open to change, what its switches say is not said twice. */}
+                <For each={open() ? [] : capsTags(m(), hasFeature("multimodal_input_controls"))}>{(t) => <span class="tag">{t}</span>}</For>
+              </span>
+              <Show when={refused()}>
+                <span class="acx-why fault" id={whyId}>
+                  {refused()}
+                </span>
+              </Show>
+            </>
+          }
+          trail={
+            <span class="u-set-acts acx-mx">
+              <Show when={hasFeature("multimodal_input_controls")}>
+                <button type="button" id={`${editId}-b`} class="u-ib" aria-label={`Capabilities of ${label()}`} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
+                  <Ic i="i-edit" class="u-ic" />
+                </button>
+              </Show>
+              <RowSwitch
+                checked={m().enabled}
+                label={`${label()} on`}
+                describedBy={refused() ? whyId : undefined}
+                disabled={busy()}
+                onCheckedChange={(on: boolean) => void act("account.set_model", { account: name(), model: m().name, enabled: on }).then(() => readAccounts())}
+              />
+              <Show when={addedByHand(m()) || api()} fallback={<span class="acx-nb" aria-hidden="true" />}>
+                <button type="button" class="u-ib" aria-label={`Remove ${label()} from ${shown()}`} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
+                  <Ic i="i-x" class="u-ic" />
+                </button>
+              </Show>
+            </span>
+          }
+        />
+        <Show when={open()}>
+          <div id={editId}>
+            <CapsEditor account={name()} model={m()} label={label()} done={() => (setChanging(""), document.getElementById(`${editId}-b`)?.focus())} />
+          </div>
+        </Show>
+      </li>
+    );
+  };
+  return (
+    <div class="acx-models" role="group" aria-labelledby={props.labelledBy}>
+      <Show when={props.discovers}>
+        <div class="acx-mh">
+          <span class={(found()?.bad && ready()) || look.why() ? "q bad" : "q"} role="status" aria-live="polite" title={status() || undefined}>
+            {status()}
+          </span>
+          <Btn class="acx-rf" disabled={look.busy() || !ready()} onClick={() => void look.act("account.discover_models", { account: name() }).then(() => readAccounts())}>
+            Refresh models
+          </Btn>
+        </div>
+      </Show>
+      <ul class="u-list acx-rows acx-ml" aria-labelledby={props.labelledBy}>
+        <For each={cat().models} keyed={(m) => m.name}>
+          {(m) => row(m)}
+        </For>
+        <li class="acx-addrow">
+          <form
+            class="acx-addm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void add();
+            }}
+          >
+            <div class="acx-ar">
+              <label class="acx-af">
+                <span class="sr">A model {shown()} serves</span>
+                <input class="u-input" type="text" placeholder="Add a model" autocorrect="off" spellcheck="false" value={adding()} onInput={(e) => (setAdding(e.currentTarget.value), setAddWhy(""))} />
+              </label>
+              <Btn type="submit" disabled={!adding().trim() || busy()}>
+                Add
+              </Btn>
+            </div>
+            <Show when={adding().trim()}>
+              <details class="psx acx-more">
+                <summary>
+                  <Ic i="i-chev" class="ic s" />
+                  ID and capabilities
+                </summary>
+                <div class="psxb">
+                  <FormRow label="ID at the provider" id={`${id}-i`}>
+                    <TextIn id={`${id}-i`} value={modelId()} onInput={setModelId} placeholder={adding().trim()} code />
+                  </FormRow>
+                  <FormRow label="Display name" id={`${id}-d`}>
+                    <TextIn id={`${id}-d`} value={display()} onInput={setDisplay} placeholder="Optional" />
+                  </FormRow>
+                  <CapsFields id={`${id}-c`} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
+                </div>
+              </details>
+            </Show>
+            <FieldWhy why={addWhy()} />
+          </form>
+        </li>
+      </ul>
+      <Show when={!removing()}>
+        <Why why={why()} />
+      </Show>
+      <Confirm
+        open={!!removing()}
+        title={`Remove ${removing()?.label ?? ""}?`}
+        lead="It goes from every harness that has it on."
+        ok="Remove"
+        strong
+        busy={busy()}
+        why={removing() ? why() : ""}
+        onCancel={() => setRemoving(null)}
+        onOk={() => removing() && removeModel(removing()!)}
+      />
+    </div>
+  );
+}
+
+/** An API provider's label and harnesses (`api_provider.update`). */
+function ApiEditSheet(props: { account: Row; done: () => void }): JSX.Element {
+  const api = (props.account.api ?? {}) as Row;
+  const name = str(props.account.name);
+  const [label, setLabel] = createSignal(str(api.label));
+  const [harnesses, setHarnesses] = createSignal<string[]>([...((api.harnesses as string[] | undefined) ?? [])]);
+  const { why, busy, act } = useAct("Not saved", (r) => providerRefusal({ rejected: undefined, reason: r }).words);
+  const id = uid("ax");
+  const preset = () => apiPresets().find((p) => p.preset === str(api.preset));
+  const options = () =>
+    scopedHarnesses(props.account, [...new Set([...(preset()?.harnesses.length ? preset()!.harnesses : SCOPE_HARNESSES).filter((h) => speaks(h, api.wire)), ...harnesses()])]).map((h) => ({ value: h, name: harnessName(h) }));
+  const save = async () => {
+    if (await act("api_provider.update", { name, label: label().trim(), harnesses: scopedHarnesses(props.account, harnesses()), verify: false })) (readAccounts(), props.done());
+  };
+  return (
+    <Sheet label={`Change ${name}`} ok="Save" why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label="Label" id={`${id}-l`}>
+        <TextIn id={`${id}-l`} value={label()} onInput={setLabel} placeholder={str(api.label)} />
+      </FormRow>
+      <FormRow label="Harnesses" id={`${id}-h`} help="None picked: any harness.">
+        <Picks label="Harnesses" options={options()} value={harnesses()} onChange={setHarnesses} />
+      </FormRow>
+    </Sheet>
+  );
+}
+
+/** A new key for an API provider (`api_provider.update { key }`): tried first, then kept in place of the old one. */
+function RotateKeySheet(props: { account: Row; done: () => void }): JSX.Element {
+  const name = str(props.account.name);
+  const [key, setKey] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  const id = uid("rk");
+  const save = async () => {
+    setBusy(true);
+    setWhy("");
+    try {
+      const a = await send("api_provider.update", { name, key: key().trim(), verify: true }).answer;
+      if (a.ok) return void (setKey(""), readAccounts(), props.done());
+      setWhy(providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown }).words);
+    } catch {
+      setWhy("Couldn't reach your hub. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet label={`New key for ${name}`} ok="Save key" why={why()} busy={busy()} can={!!key().trim()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label="API key" id={`${id}-k`}>
+        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setWhy(""))} placeholder="Paste the new key" code required />
+      </FormRow>
+    </Sheet>
+  );
+}
+
+// ------------------------------------------------------------ what uses it
+
+/** What the line of a sign-in the hub cannot use says: the hub's own cause when it is plain words. */
+/** Where a press inside Models goes. While the area Models is on screen its own `go` takes it, else the window's
+ *  detail as shipped. A detail key maps onto the area's path: a harness, `api:<name>` a provider, `pr:` pill-router,
+ *  `pr:connect` connecting it. */
+type ModelsAt = (path: string[], opts?: { replace?: boolean }) => void;
+const [modelsGoOf, setModelsGoOf] = createSignal<ModelsAt | null>(null, { ownedWrite: true });
+export const setModelsGo = (go: ModelsAt | null): void => void setModelsGoOf(() => go);
+/** Whether the area Models is on screen: its pages draw the ledger's own sections where the window draws a sheet. */
+export const inModelsArea = (): boolean => modelsGoOf() !== null;
+export function modelsPathOf(key: string): string[] {
+  if (key === "pr:connect") return ["provider", "add", "router"];
+  if (key === "pr:") return ["provider", "router"];
+  if (key.startsWith("api:")) return ["provider", key.slice(4)];
+  return [key];
+}
+export function openModels(key: string, title: string): void {
+  const modelsGo = modelsGoOf();
+  if (modelsGo) modelsGo(modelsPathOf(key));
+  else openDetail("Harnesses", key, title);
+}
+/** As `openModels`, but in place of the page on screen: a step that hands on by itself (Connect, once connected) is
+ *  left out of the history, so Back from where it went goes where the step came from, never to a step that sends it
+ *  on again. */
+export function swapModels(key: string, title: string): void {
+  const at = place().screen;
+  if (modelsGoOf() && at.kind === "settings-page" && at.area === "models") replacePlace(settingsAt("models", ...modelsPathOf(key)));
+  else openModels(key, title);
+}
+/** Back to the page Models. `replace`: in place of the page on screen, for a page that is gone (a provider removed), so
+ *  Back from Models never lands on it to be sent on to Models again. */
+export function closeModels(opts?: { replace?: boolean }): void {
+  const modelsGo = modelsGoOf();
+  if (modelsGo) modelsGo([], opts);
+  else closeDetail();
+}
+
+export const SIGN_IN_AGAIN = "Sign in again so the hub can use this account";
+
+/** How long Copy says Copied once a device code is on the clipboard. */
+export const COPIED_MS = 1500;
+
+/** The models an account serves, by name. */
+const servedBy = (a: Row) => Object.keys((a.models as Record<string, string> | undefined) ?? {});
+
+/** Whether a model setting (`{model, harness}`, or a bare name) names one of these models. */
+const names = (setting: unknown, models: Set<string>) => {
+  const m = typeof setting === "string" ? setting : str((setting as Row | null | undefined)?.model);
+  return !!m && models.has(m);
+};
+
+/**
+ * What uses an account, in plain words: the roles whose model (or a fallback) it serves, each with its project's
+ * name when a project's own; the Assistant and Home threads when their model is one of its; Dictation when its
+ * cleanup runs on one. Never an id.
+ */
+export function usedByWords(account: Row, of: { roles: Row[]; workspace: Row | undefined; dictation: Row | null | undefined; project: (id: string) => string }): string[] {
+  const models = new Set(servedBy(account));
+  if (!models.size) return [];
+  const out: string[] = [];
+  for (const r of of.roles) {
+    const fallbacks = (r.fallbacks as Row[] | undefined) ?? [];
+    if (!names(r.model, models) && !fallbacks.some((f) => names(f, models))) continue;
+    const scope = (r.scope ?? {}) as Row;
+    const role = str(r.name) || "A role";
+    out.push(scope.kind === "project" && str(scope.project) ? `${role} in ${of.project(str(scope.project))}` : role);
+  }
+  const ws = of.workspace;
+  if (ws && names(ws.assistant_model ?? ws.default_model, models)) out.push("Assistant");
+  if (ws && names(ws.default_model, models)) out.push("Home threads");
+  const cleanup = (of.dictation?.cleanup ?? {}) as Row;
+  if (cleanup.enabled && names(cleanup.model, models)) out.push("Dictation");
+  return [...new Set(out)];
+}
+
+/** What uses an account, short: two names at most, then how many more (all of them in its title). */
+export function usedShort(used: string[]): string {
+  if (!used.length) return "Nothing yet";
+  if (used.length <= 2) return used.join(" and ");
+  return `${used.slice(0, 2).join(", ")} and ${used.length - 2} more`;
+}
+
+/** Which projects may use an account, in plain words, as its reach says (no mid-dots, no ids). */
+export function projectsWords(row: Row, name: { project: (id: string) => string; compartment: (id: string) => string }): string {
+  const reach = reachOf(row);
+  const p = reach.projects;
+  const parts: string[] = [];
+  if (p.kind === "all") parts.push(reach.except?.length ? `All projects but ${reach.except.map(name.project).join(", ")}` : "All projects");
+  if (p.kind === "only") parts.push(p.projects.length ? p.projects.map(name.project).join(", ") : "No project");
+  if (p.kind === "compartments") parts.push(p.compartments.map(name.compartment).join(", "));
+  if (p.kind === "none") parts.push("No project");
+  if (reach.threads.kind === "none" && p.kind === "none") return "Nothing";
+  return parts.join(", ");
+}
+
+
+// ------------------------------------------------------------ a harness's account
+
+/** The subscription a provider's sign-in is made from, by the provider's id. */
+export function subFor(provider: string): Sub | undefined {
+  return subscriptions().find((x) => x.id === provider) ?? subOf({ provider });
+}
+
+/** Running threads on an account, by its name. */
+function useRunningOn(): (account: string) => number {
+  const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
+  return (account) => running().filter((t) => str((t.account as Row | undefined)?.name) === account).length;
+}
+
+/** Whether an account's models are discovered (Refresh models), by the hub's word or its provider's: `AccountPage`'s Models section reads it. */
+export function accountDiscovers(account: Row): boolean {
+  return modelSourceOf(str(account.name)) === "discovered" || subFor(providerOf(account))?.source === "discovered";
+}
+
+/**
+ * A harness's one sign-in. With none, Sign in adds it under the provider's name and starts it, on the hub, so it needs
+ * no node. With one, how it stands, the sign-in waiting on the member, and Sign in again or Sign out: signing in again
+ * signs the same account in again, never a second one. Its models are never listed here: the harness's page has its own
+ * Models section, and the account's page its own (`AccountPage`), so a page never shows two model lists.
+ */
+export function AccountPanel(props: {
+  harness: string;
+  label: string;
+  accounts: Row[];
+  /** The account itself, by name: the panel acts on it alone, never on the harness's sign-in (an account's own page; review 2 of U5-B, R2-4). */
+  account?: string;
+  /** Opens the account's own page (its models, usage and resets): a harness's page passes it; the account's page and onboarding do not. */
+  onManageAccount?: (accountName: string) => void;
+}): JSX.Element {
+  const named = () => (props.account !== undefined ? (props.accounts.find((a) => str(a.name) === props.account) ?? null) : null);
+  const provider = () => (props.account !== undefined ? (named() ? providerOf(named()!) : "") : (accountProviderOf(props.harness) ?? ""));
+  const sub = () => subFor(provider());
+  const account = () => (props.account !== undefined ? (named() ?? undefined) : signInOf(props.harness, props.accounts));
+  const name = () => str(account()?.name);
+  const signIns = useRows("sign_in", () => ({ kind: "sign_in" }));
+  // The harnesses added: a sign-in two of them share says so when it is signed out (`signOutWords`).
+  const harnessRows = useRows("harness", () => ({ kind: "harness" }));
+  const outWords = () => signOutWords(props.label, provider(), banked(), harnessRows().filter((h) => h.state !== "available").map((h) => str(h.name)));
+  const runningOn = useRunningOn();
+  const [starting, setStarting] = createSignal({ busy: false, why: "" });
+  const [tried, setTried] = createSignal(false);
+  const [asking, setAsking] = createSignal(false);
+  const add = useAct("Not signed in", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct("Not signed out", (r) => plainWords(r, ""));
+  const onOff = useAct("Not changed", (r) => plainWords(r, ""));
+  const switchTo = (on: boolean) => {
+    const a = account();
+    if (!a) return;
+    const { name: command, args } = onOffArgs(a, on);
+    void onOff.act(command, args).then(() => readAccounts());
+  };
+  const waiting = () => signIns().find((x) => x.account === name() && (x.state === "waiting" || x.state === "checking"));
+  // The latest sign-in that ended: an older failure is not what the account is now.
+  const ended = () =>
+    signIns()
+      .filter((x) => x.account === name() && ["done", "failed", "lapsed"].includes(str(x.state)))
+      .reduce<Row | undefined>((x, y) => (!x || Number(y.created_rev ?? 0) > Number(x.created_rev ?? 0) ? y : x), undefined);
+  const link = () => links()[name()];
+  const mode = () => modeOf(sub(), waiting(), link()?.code);
+  // The sign-in added here, until its row comes back: pressed again before then, it is signed in, not added twice. Once
+  // its row is in it is forgotten, so a row removed after (Remove, a first sign-in called off) is added again.
+  let added = "";
+  let hadRow = false;
+  createEffect(account, (a) => {
+    // In: forgotten. Gone again (Cancel, Remove, elsewhere): forgotten too, so the next Sign in adds it again.
+    if (a || hadRow) added = "";
+    hadRow = !!a;
+  });
+  // A press while one is on its way does nothing: checked as plain state, so two presses in one tick are one too.
+  let pressing = false;
+  const start = async () => {
+    if (pressing || starting().busy) return;
+    pressing = true;
+    try {
+      await startNow();
+    } finally {
+      pressing = false;
+    }
+  };
+  const startNow = async () => {
+    setTried(true);
+    setStarting({ busy: true, why: "" });
+    const s = sub();
+    let target = "";
+    // An account's own page signs that account in again, never the harness's first sign-in, nor a new one.
+    const steps =
+      props.account !== undefined
+        ? [{ name: "account.sign_in", args: { account: props.account } }]
+        : added && !account()
+          ? [{ name: "account.sign_in", args: { account: added } }]
+          : signInSteps(props.harness, props.accounts, { id: provider(), format: s?.format ?? "", address: s?.address ?? "" });
+    for (const step of steps) {
+      if (step.name !== "account.add") {
+        target = str(step.args.account);
+        continue;
+      }
+      if (await add.act(step.name, step.args)) added = str(step.args.name);
+      // Added already, elsewhere or by a press whose answer was lost: signed in all the same.
+      else if (add.rejected() !== "exists") return void setStarting({ busy: false, why: add.why() });
+    }
+    setStarting({ busy: false, why: await startSignIn(target) });
+  };
+  const signOut = async () => {
+    if (await act("account.remove", { account: name() })) {
+      setAsking(false);
+      void readAccounts();
+    }
+  };
+  // A first sign-in that never finished: removed at once, nothing to ask (no sign-in, models or resets go with it).
+  // Removed only while it is still at this revision: never one whose sign-in just finished at the provider or elsewhere.
+  const rm = useAct("Couldn't remove sign-in", (r) => plainWords(r, ""));
+  const removeFirst = async () => {
+    const a = account();
+    if (!a) return;
+    const was = name();
+    setTried(false);
+    added = "";
+    if (await rm.act("account.remove", { account: was }, { kind: "account", row: a })) (forgetLink(was), void readAccounts());
+  };
+  // What signing out takes with it, said before it is done.
+  const banked = () => {
+    const a = account();
+    return a ? resetsOf(a, now()).length : 0;
+  };
+  // How the last sign-in ended: shown after one started here, and otherwise only while it failed.
+  const result = () => {
+    if (waiting()) return undefined;
+    const e = ended();
+    // A sign-in the member called off is no result to say, whether or not this device started it.
+    if (e && /called off/i.test(str(e.cause))) return undefined;
+    if (link()) return e;
+    return e && e.state !== "done" && (account()?.state === "sign_in" || tried()) ? e : undefined;
+  };
+  const signInButton = (label: string, strong = false) => (
+    <Btn kind={strong ? "pri" : undefined} class="acx-go" aria-label={`${label}: ${props.label}`} disabled={starting().busy} onClick={() => void start()}>
+      {label}
+    </Btn>
+  );
+  const line = (): { line: string; bad?: boolean; act?: JSX.Element } => {
+    const a = account();
+    if (starting().why) return { line: starting().why, bad: true, act: signInButton(a ? "Try again" : "Sign in", !a) };
+    if (!a) return { line: "Not signed in", act: signInButton("Sign in", true) };
+    // Leased from pill-router's grant broker: nothing to sign in to here.
+    if (isLeased(a)) return { line: a.state === "off" ? "Off" : LEASED_WORDS };
+    const w = waiting();
+    // Checking never traps it: a wedged or lapsed check can always be started over.
+    if (w && w.state === "checking")
+      return Number(w.lapses_at ?? 0) > 0 && Number(w.lapses_at) <= now() ? { line: "The sign-in lapsed", bad: true, act: signInButton("Sign in") } : { line: "Signing in…", act: signInButton("Try again") };
+    // A device code is shown large under it: the row says what to do, never the code again.
+    if (w) return { line: mode() === "device" ? (link()?.code ? "Finish signing in" : "Waiting for the code") : mode() === "paste" ? "Paste the token" : "Finish signing in" };
+    const r = result();
+    if (r?.state === "done") return { line: "Signed in" };
+    if (r) return { line: r.state === "lapsed" ? "The sign-in lapsed" : plainWords(r.cause, "The sign-in failed"), bad: true, act: signInButton(signedIn(a) ? "Try again" : "Sign in") };
+    // Never signed in: not signed in, its cause where it has one, never "Sign in again".
+    if (!signedIn(a) && !hadSignIn(a)) return { line: plainWords(a.cause, "Not signed in"), bad: !!str(a.cause).trim(), act: signInButton("Sign in", !str(a.cause).trim()) };
+    if (!signedIn(a)) return { line: plainWords(a.cause, SIGN_IN_AGAIN), bad: true, act: signInButton("Sign in") };
+    if (a.state === "limited") return { line: a.until ? `Limited for ${until(Number(a.until), now())}` : "Limited" };
+    if (a.state === "off") return { line: "Off" };
+    return { line: "Signed in" };
+  };
+  const manage = (label: string) => (
+    <Btn class="acx-manage" aria-label={`Manage account: ${label}`} onClick={() => props.onManageAccount?.(name())}>
+      Manage account
+    </Btn>
+  );
+  // The sign-in is flat rows of the page it stands on (section 7.12, "A page is a ledger"): the provider over its plan,
+  // how it stands at the row's end with the one thing to press now, the sign-in waiting on the member under it, then
+  // Manage account, Sign in again and Sign out under them. Nothing is boxed.
+  return (
+    <div class="acx-panel acx-acct" role="group" aria-label={sub()?.name ?? props.label}>
+      <ul class="u-list acx-rows">
+        <Fact
+          class="acx-state"
+          name={sub()?.name ?? props.label}
+          second={str(account()?.plan) || undefined}
+          trail={
+            <span class="u-set-acts">
+              <Show when={line().line}>
+                <span class={line().bad ? "u-set-v fault" : "u-set-v"} role="status">
+                  {line().line}
+                </span>
+              </Show>
+              {line().act}
+            </span>
+          }
+        />
+        <Show when={account() && isLeased(account()!) ? account() : undefined}>
+          {(a) => <Fact name="On" trail={<RowSwitch checked={a().state !== "off"} label={`${props.label} on`} disabled={onOff.busy()} onCheckedChange={(on: boolean) => switchTo(on)} />} />}
+        </Show>
+      </ul>
+      <Show when={account() && waiting()?.state === "waiting" ? waiting() : undefined}>
+        {(w) => <SignInPanel account={account()!} sub={sub()} row={w()} />}
+      </Show>
+      <Show when={account()}>
+        {(a) => (
+          <>
+            <Show when={isLeased(a())}>
+              <Why why={onOff.why()} />
+              {/* A leased account has nothing to sign in to here: Manage account is its one way to its own page. */}
+              <Show when={props.onManageAccount}>
+                <div class="u-set-foot acx-acts">{manage(props.label)}</div>
+              </Show>
+            </Show>
+            <Show when={!asking()}>
+              <Why why={why()} />
+            </Show>
+            {/* Sign out where there is a sign-in to leave (one that lapsed keeps it): never on a first sign-in still
+                waiting or failed, where Cancel, Sign in or Try again is the way. */}
+            <Show when={!isLeased(a()) && hadSignIn(a())}>
+              <div class="u-set-foot acx-acts">
+                {/* Its models, usage and resets are the account's own page: one tap there, never a second list here. */}
+                <Show when={props.onManageAccount && !waiting() && signedIn(a())}>{manage(props.label)}</Show>
+                <Show when={!waiting() && signedIn(a())}>
+                  <Btn aria-label={`Sign in again: ${props.label}`} onClick={() => void start()}>
+                    Sign in again
+                  </Btn>
+                </Show>
+                <Btn aria-label={outWords().name} onClick={() => setAsking(true)}>
+                  Sign out
+                </Btn>
+              </div>
+            </Show>
+            {/* A first sign-in that ended (failed, lapsed, called off) leaves nothing to sign out of: Remove takes the row. */}
+            <Show when={!isLeased(a()) && !hadSignIn(a()) && !waiting() && !starting().busy}>
+              <div class="u-set-foot acx-acts">
+                <Btn aria-label={`Remove sign-in: ${props.label}`} disabled={rm.busy()} onClick={() => void removeFirst()}>
+                  Remove sign-in
+                </Btn>
+              </div>
+              <Why why={rm.why()} />
+            </Show>
+            <Confirm
+              open={asking()}
+              title={outWords().title}
+              lead={outWords().lead}
+              ok="Sign out"
+              strong
+              busy={busy()}
+              why={asking() ? why() : ""}
+              onCancel={() => setAsking(false)}
+              onOk={() => void signOut()}
+            >
+              <Show when={runningOn(name())}>
+                <div class="stp-b hnpf">
+                  <section class="stp-g">
+                    <h2>
+                      Running threads <span class="num">{runningOn(name())}</span>
+                    </h2>
+                  </section>
+                </div>
+              </Show>
+            </Confirm>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ API providers
+
+/** How an API provider stands, for its row and its page: off, or a failed connection test. */
+export function providerLine(a: Row): { line: string; bad: boolean } {
+  if (a.state === "off") return { line: "Off", bad: false };
+  const t = testedWords(((a.api ?? {}) as Row).tested as Parameters<typeof testedWords>[0], now());
+  return t?.bad ? { line: t.words, bad: true } : { line: "", bad: false };
+}
+
+/**
+ * An API provider's own page (`api:<name>` on Harnesses): its address, wire, the harnesses running on it, its
+ * connection, models and upkeep, and removing it. `harnesses`: those running on it now, by their labels.
+ */
+export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: string[] }): JSX.Element {
+  const a = () => props.accounts.find((x) => str(x.name) === props.name) ?? ({ name: props.name } as Row);
+  const name = props.name;
+  const api = () => (a().api ?? {}) as Row;
+  const roles = useRows("role", () => ({ kind: "role", order: [{ field: "name" }] }));
+  const dictation = useRow("dictation", () => "dictation");
+  const reachNames = useReachRows().name;
+  const m = useModel();
+  const runningOn = useRunningOn();
+  const [panel, setPanel] = createSignal<"" | "edit" | "reach" | "rotate">("");
+  const [asking, setAsking] = createSignal(false);
+  /** Turning it off asks first (section 7.12, Models: "Turn off {provider}?"), with what runs on it. */
+  const [turningOff, setTurningOff] = createSignal(false);
+  const turnOff = () => void act("account.turn_off", { account: name }).then(() => setTurningOff(false));
+  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const test = useAct("Not tested", (r) => plainWords(r, ""));
+  const used = createMemo(() => usedByWords(a(), { roles: roles(), workspace: m.workspace(), dictation: dictation(), project: reachNames.project }));
+  const tested = () => testedWords(api().tested as Parameters<typeof testedWords>[0], now());
+  const remove = async () => {
+    if (await act("api_provider.remove", { name })) {
+      setAsking(false);
+      void readAccounts();
+      closeModels({ replace: true });
+    }
+  };
+  const label = () => (providerLabel(a()) !== name ? providerLabel(a()) : "");
+  const line = () => providerLine(a());
+  const running = () => runningOn(name);
+  const ids = { p: uid("pp"), m: uid("pm") };
+  // A ledger like every page of Models (section 7.12, "A page is a ledger"): the provider's facts, its models, who may
+  // use it, and Remove last, alone. A sheet open (Edit, Change key, Change projects) takes the page's place.
+  return (
+    <div class="u-set-col u-set-models acx">
+      <Show
+        when={panel() === ""}
+        fallback={
+          panel() === "reach" ? (
+            <ReachSheet target={{ kind: "account", account: name }} row={a()} name={name} done={() => setPanel("")} />
+          ) : panel() === "rotate" ? (
+            <RotateKeySheet account={a()} done={() => setPanel("")} />
+          ) : (
+            <ApiEditSheet account={a()} done={() => setPanel("")} />
+          )
+        }
+      >
+        <Sec title="Provider" id={ids.p} class="u-set-sec acx-prov">
+          <div class="u-set-head-act u-set-acts">
+            <Btn aria-label={`Change ${name}`} onClick={() => setPanel("edit")}>
+              Edit
+            </Btn>
+            <Show when={!inModelsArea()}>
+              <Btn aria-label={`Change projects for ${name}`} onClick={() => setPanel("reach")}>
+                Change projects
+              </Btn>
+            </Show>
+            <Btn aria-label={`New key for ${name}`} onClick={() => setPanel("rotate")}>
+              Change key
+            </Btn>
+          </div>
+          <ul class="u-list acx-rows" aria-labelledby={ids.p}>
+            {/* How it stands, said once: not while On says it is off, nor when Connection says the same failure. */}
+            <Show when={line().line && a().state !== "off" && !(tested()?.bad && line().line === tested()?.words)}>
+              <Fact name="State" value={line().line} fault={line().bad} />
+            </Show>
+            <Show when={label()}>
+              <Fact name="Label" value={label()} />
+            </Show>
+            <Fact name="Base URL" value={str(a().address)} code title={str(a().address)} />
+            <Fact name="Format" value={WIRES.find((w) => w.value === api().wire)?.name ?? ""} />
+            <Fact class="acx-wrap" name="Harnesses" value={props.harnesses.length ? props.harnesses.join(", ") : "None"} title={props.harnesses.join(", ") || undefined} />
+            <Fact
+              class="acx-conn"
+              name="Connection"
+              trail={
+                <span class="u-set-acts">
+                  <span class={tested()?.bad ? "u-set-v fault" : "u-set-v"} role="status" aria-live="polite">
+                    {test.busy() ? "Testing…" : (tested()?.words ?? "Not tested yet")}
+                  </span>
+                  <Btn disabled={test.busy()} onClick={() => void test.act("api_provider.test", { name }).then(() => readAccounts())}>
+                    Test connection
+                  </Btn>
+                </span>
+              }
+            />
+            <Fact class="acx-used" name="Used by" value={usedShort(used())} title={used().length > 2 ? used().join(", ") : undefined} />
+            <Show when={!inModelsArea()}>
+              <Fact name="Projects" value={projectsWords(a(), reachNames)} />
+            </Show>
+            <Fact
+              name="On"
+              trail={<RowSwitch checked={a().state !== "off"} label={`${name} on`} onCheckedChange={(on: boolean) => (on ? void act("account.turn_on", { account: name }) : setTurningOff(true))} />}
+            />
+          </ul>
+          <Why why={test.why()} />
+          <Show when={!asking()}>
+            <Why why={why()} />
+          </Show>
+        </Sec>
+        <Sec title="Models" id={ids.m} class="u-set-sec acx-models-sec">
+          <ModelsPanel account={a()} sub={undefined} discovers labelledBy={ids.m} />
+        </Sec>
+        <Show when={inModelsArea()}>
+          <ReachSection target={{ kind: "account", account: name }} row={a()} name={name} />
+        </Show>
+        <div class="u-set-danger acx-danger">
+          <Btn kind="danger" disabled={busy()} onClick={() => setAsking(true)}>
+            {`Remove ${name}`}
+          </Btn>
+        </div>
+      </Show>
+      <Confirm
+        open={turningOff()}
+        title={`Turn off ${name}?`}
+        lead={props.harnesses.length ? "The harnesses on it stop running until it is on again or you choose another provider." : "Nothing runs on it until it is on again."}
+        ok="Turn off"
+        strong
+        busy={busy()}
+        why={turningOff() ? why() : ""}
+        onCancel={() => setTurningOff(false)}
+        onOk={turnOff}
+      >
+        <Show when={props.harnesses.length || running()}>
+          <div class="stp-b hnpf">
+            <Show when={props.harnesses.length}>
+              <section class="stp-g">
+                <h2>Harnesses on it</h2>
+                <ul>
+                  <For each={props.harnesses}>{(h) => <li>{h}</li>}</For>
+                </ul>
+              </section>
+            </Show>
+            <Show when={running()}>
+              <section class="stp-g">
+                <h2>
+                  Running threads <span class="num">{running()}</span>
+                </h2>
+              </section>
+            </Show>
+          </div>
+        </Show>
+      </Confirm>
+      <Confirm
+        open={asking()}
+        title={`Remove ${name}?`}
+        lead={props.harnesses.length ? "The harnesses on it stop running until you choose another provider for them." : "Its key is deleted from the hub."}
+        ok="Remove"
+        strong
+        busy={busy()}
+        why={asking() ? why() : ""}
+        onCancel={() => setAsking(false)}
+        onOk={() => void remove()}
+      >
+        <Show when={props.harnesses.length || running()}>
+          <div class="stp-b hnpf">
+            <Show when={props.harnesses.length}>
+              <section class="stp-g">
+                <h2>Harnesses on it</h2>
+                <ul>
+                  <For each={props.harnesses}>{(h) => <li>{h}</li>}</For>
+                </ul>
+              </section>
+            </Show>
+            <Show when={running()}>
+              <section class="stp-g">
+                <h2>
+                  Running threads <span class="num">{running()}</span>
+                </h2>
+              </section>
+            </Show>
+          </div>
+        </Show>
+      </Confirm>
+    </div>
+  );
+}
+
+/**
+ * The API provider a harness runs on: one of the hub's that can serve it (Claude Code's speak Anthropic, Codex's
+ * OpenAI's Responses), picked with `harness.set_auth`. With none yet, the way to add one.
+ */
+export function ApiPicker(props: { harness: string; label: string; options: Row[]; current: string; onPick: (provider: string) => Promise<boolean>; onAdd: () => void }): JSX.Element {
+  const [asked, setAsked] = createSignal<string | null>(null);
+  const value = () => asked() ?? props.current;
+  const listed = () => props.options.some((o) => str(o.name) === value());
+  const chosen = () => props.options.find((o) => str(o.name) === value());
+  const labels = createMemo(() => providerNames(props.options));
+  const tested = () => testedWords((chosen()?.api as Row | undefined)?.tested as Parameters<typeof testedWords>[0], now());
+  const pick = async (name: string) => {
+    if (!name || name === props.current) return;
+    setAsked(name);
+    await props.onPick(name);
+    setAsked(null);
+  };
+  // Flat rows of the page it stands on: the provider picked (a pill at the row's end) and how it answered last, then
+  // the way to add another under them.
+  return (
+    <div class="acx-panel hx-api" role="group" aria-label={`API provider for ${props.label}`}>
+      <Show when={props.options.length} fallback={<p class="u-set-none">No API provider yet</p>}>
+        <ul class="u-list acx-rows">
+          <Fact
+            class="u-set-choice"
+            name="Provider"
+            trail={
+              <Select
+                class="hx-sel"
+                aria-label={`API provider for ${props.label}`}
+                value={listed() ? value() : ""}
+                placeholder={!listed() ? "Choose a provider" : undefined}
+                disabled={!!asked()}
+                options={props.options.map((o) => ({ value: str(o.name), name: labels().get(str(o.name)) ?? str(o.name) }))}
+                onChange={(v) => void pick(v)}
+              />
+            }
+          />
+          {/* Not while the provider is off: its last check is stale. Whoever draws the picker says how it stands above it:
+              the harness's page in Settings (its off cue and Open provider settings) and the guide's Harnesses step
+              (its own off cue), as pill-router's panel hides its Connection while off. */}
+          <Show when={chosen()?.state !== "off" && chosen() && tested()}>{(t) => <Fact name="Connection" value={t().words} fault={t().bad} />}</Show>
+        </ul>
+      </Show>
+      <div class="u-set-foot">
+        <Btn onClick={props.onAdd}>Add a provider</Btn>
+      </div>
+    </div>
+  );
+}

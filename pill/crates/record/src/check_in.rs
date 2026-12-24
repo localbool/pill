@@ -1,0 +1,5887 @@
+//! Hive Check-In v2: the digest a project's periodic check-in opens with,
+//! the ledger Hive carries from one check-in to the next, and the
+//! scorecard the hub keeps of each check-in turn.
+//!
+//! The digest is the record's own count of what a check-in decides on
+//! (role room, board and review queues, what changed since the last
+//! check-in, stalled claims, open asks and what is due, stale items, the
+//! ready items in priority order, the ledger and the last scorecards), so
+//! Hive acts on it in a few reads rather than finding it out. It is the
+//! same for the same record and time, bounded to [`DIGEST_MOST_BYTES`],
+//! and names no role, channel or project of its own: every name in it is
+//! the project's.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use pill_proto::command::{CheckInEfficiencyMarkInput, CheckInScored, ProjectSetCheckInLedger};
+use pill_proto::*;
+use rusqlite::types::Value as Sql;
+use rusqlite::OptionalExtension;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, R};
+use crate::reduce::setting;
+use crate::{hub, may};
+
+/// A check-in's digest's first line, whole: the told line whose first
+/// line is exactly this is standing, never news to tell on
+/// (`hub::standing_line`). A routine whose name only starts the same way
+/// ("Check-in digest weekly failed 3 runs in a row") is news.
+pub const DIGEST_HEAD: &str = "Check-in digest, counted by the hub as this check-in opened (decide from it; read further only to settle a specific decision):";
+
+/// Whether a told line is a check-in's digest: its first line is
+/// [`DIGEST_HEAD`], whole.
+pub(crate) fn is_digest(line: &str) -> bool {
+    line.split('\n').next() == Some(DIGEST_HEAD)
+}
+
+/// The most bytes of UTF-8 a digest takes, its every line included.
+pub const DIGEST_MOST_BYTES: usize = 6_500;
+
+/// The most ready items it names.
+const READY_MOST: usize = 24;
+/// The most of the ready line's first, placeable items ([`ReadyItem::actionable`])
+/// that fitting the digest to its bytes never cuts while another line
+/// can give up an entry instead.
+const READY_FLOOR_MOST: usize = 8;
+/// The most ready items `project.check_in_state` pages at once.
+const READY_PAGE_MOST: u32 = 50;
+/// The most stalled claims it names, failed ones aside.
+const STALLED_MOST: usize = 10;
+/// The most failed claims it names: never crowded out by healthy ones.
+const FAILED_MOST: usize = 15;
+/// The most stuck items it names.
+const STUCK_MOST: usize = 10;
+/// The most items needing recovery (a claim lapsed or taken back, the hub
+/// not starting them again) it names.
+const RECOVERY_MOST: usize = 15;
+/// The most asks of each kind, and due things, it names.
+const ASKS_MOST: usize = 10;
+/// The label of the digest's line of items an agent left on a member
+/// with no ask: held for a member, an item sits in On you and tells them
+/// nothing.
+pub const UNASKED_ON_MEMBER_LABEL: &str = "On you with no ask (the owner is not told: raise one with `ask_raise`, or re-place it)";
+/// The most stale items it names.
+const STALE_MOST: usize = 8;
+/// The most rows of each kind of change it names since the last check-in.
+const DELTA_NAMED: usize = 6;
+/// The most characters of a title it says.
+const TITLE_CHARS: usize = 72;
+
+/// The label of the digest's ready line: placeable items first, the
+/// bounded roles with room taking turns with the rest, then those that say
+/// a hold note, then those held back ([`ordered_ready`]); how many say a
+/// note, and a filtered page, are said after its entries.
+pub const READY_LINE: &str = "Ready, unclaimed, placeable first, roles with room in turn";
+/// The most characters of a hold's words, a commitment or a note it says.
+const WORDS_CHARS: usize = 120;
+/// The last scorecards it says.
+const SCORECARDS_SHOWN: usize = 3;
+/// A day, in ms: an item untouched `stale_item_days` of them nobody has is
+/// a stale candidate.
+const DAY_MS: Millis = 24 * 60 * 60 * 1000;
+/// How long after the last Horizon check an active project's periodic
+/// check-in carries the next one.
+pub const HORIZON_ACTIVE_MS: Millis = 4 * 60 * 60 * 1000;
+/// How long a quiet project with open outcomes or commitments sleeps before
+/// it is woken for a Horizon check; also how long after its first beat a
+/// project never checked in with is due one.
+pub const HORIZON_QUIET_MS: Millis = 24 * 60 * 60 * 1000;
+/// The most a quiet project's daily Horizon wake is put off past
+/// [`HORIZON_QUIET_MS`], by an offset its id picks: quiet projects woken
+/// together never wake together again.
+pub const HORIZON_SPREAD_MS: Millis = 2 * 60 * 60 * 1000;
+/// The most member discussions the digest names.
+const MEMBER_DISCUSSIONS_MOST: usize = 6;
+/// The most lanes the digest names.
+const LANES_MOST: usize = 12;
+/// Claimed items in one lane the policy does not limit past which the
+/// digest names it (`lane used/unlimited`).
+const UNLIMITED_LANE_BUSY: u32 = 2;
+/// The most board channels the digest's recent posts name.
+const BOARD_ACTIVITY_MOST: usize = 6;
+/// The newest board posts it reads for them: the rest are older.
+const BOARD_POSTS_READ: i64 = 500;
+/// The most characters of a channel's latest post it says.
+const BOARD_POST_CHARS: usize = 96;
+/// The most authors of one channel it names.
+const BOARD_AUTHORS_MOST: usize = 2;
+/// The most characters of each named author's latest post, when a channel
+/// names more than one.
+const BOARD_AUTHOR_CHARS: usize = 64;
+/// The most connections needing attention it names.
+const CONNECTIONS_MOST: usize = 6;
+/// The most characters of a connection's last reason it says.
+const CONNECTION_REASON_CHARS: usize = 96;
+/// The most coordinators of one outcome it names.
+const COORDINATORS_MOST: usize = 3;
+/// The most active outcomes it names.
+const ACTIVE_OUTCOMES_MOST: usize = 6;
+/// A routine that runs within this long is due.
+const ROUTINE_DUE_WITHIN_MS: Millis = 60 * 60 * 1000;
+/// The most failed routines and ready outcomes the digest names.
+const FAILED_ROUTINES_MOST: usize = 10;
+const READY_OUTCOMES_MOST: usize = 10;
+/// The most of a project's playbooks the digest names, and the most step
+/// titles it says of each (`+N more` past them).
+const PLAYBOOKS_MOST: usize = 4;
+const PLAYBOOK_STEPS_MOST: usize = 6;
+/// The most bytes of the project's `rules` wiki page (trimmed) the digest
+/// says whole ([`DigestRulesPage`]): a longer one is left to `wiki_read`.
+pub const RULES_INLINE_MOST_BYTES: usize = 1_200;
+/// The slug of the project's standing rules page.
+const RULES_SLUG: &str = "rules";
+/// The most characters of a routine's last error the digest says.
+const ERROR_CHARS: usize = 160;
+/// The newest scorecards the digest's friction reads.
+const FRICTION_CARDS: usize = 3;
+/// Free slots left idle that count as idle capacity.
+const FRICTION_FREE_SLOTS: u32 = 2;
+/// Reads in one check-in turn past which, placing nothing, it churned.
+const FRICTION_READS: u32 = 10;
+/// Reads per placement past which check-ins that read over
+/// [`FRICTION_READS`] times churn though they placed some.
+const FRICTION_READS_PER_DISPATCH: u32 = 5;
+/// Free slots after a check-in past which placing under a third of the
+/// placeable ready items is partial idle capacity.
+const FRICTION_PARTIAL_FREE_SLOTS: u32 = 10;
+/// The fewest placeable ready items for partial idle capacity.
+const FRICTION_PARTIAL_ACTIONABLE: usize = 5;
+/// Stalled claims that, together, pile up.
+const FRICTION_STALLED: usize = 3;
+/// Check-ins one claim stays stalled through before it is friction.
+const FRICTION_STALLED_CHECK_INS: u32 = 3;
+/// Threads marked ready in one board channel that build up.
+const FRICTION_BOARD_READY: u32 = 6;
+/// Open board tasks that build up beside free slots.
+const FRICTION_BOARD_OPEN: i64 = 15;
+/// The most characters of a waiting reason the friction names.
+const FRICTION_LABEL_CHARS: usize = 60;
+/// Ready items one `touches` conflict on a broad path blocks, or more,
+/// that are friction: a broad touch stalling the queue, whatever the
+/// check-ins placed.
+const FRICTION_TOUCH_FANOUT: usize = 5;
+/// The most `touches` conflicts the fan-out friction names, the widest
+/// first.
+const FRICTION_TOUCH_FANOUT_MOST: usize = 3;
+/// The most declined efficiency marks a digest names, newest first: the
+/// rest are counted in the line's `+N more` (each still refused reopening
+/// on write), so up to [`CHECK_IN_DECLINED_MARKS_MOST`] keys never crowd
+/// the digest.
+const DECLINED_MARKS_SHOWN: usize = 8;
+
+/// One role's room, as the digest counts it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RoleRoom {
+    pub role: RoleId,
+    pub name: String,
+    /// What `at_once` counts (`hub::role_used`): threads running, waiting
+    /// for room, or between turns with an open claim and started by the hub
+    /// and not yet through a turn, at work without one (a live job,
+    /// background work, a helper at work), or about to be woken by what
+    /// waits in its queue. Never one idle with its claim: that is a stalled
+    /// claim.
+    pub active: i64,
+    pub at_once: Option<u32>,
+    /// None for a role with no `at_once`.
+    pub free: Option<i64>,
+    /// Ready, unclaimed items held for it, room or not.
+    pub ready: u32,
+    /// Of `ready`, those nothing holds back: under an open outcome, with
+    /// no open ask, placing thread, live ledger hold, conflict (the hub's
+    /// own holds among them), undecided overlap or hold note
+    /// but a worker's own ([`ReadyItem::noted`]). Room aside, as `ready`:
+    /// a role with none still counts what it would take.
+    pub actionable: u32,
+}
+
+/// The board's queues: tasks by state, threads marked ready by channel,
+/// and live leases.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct BoardDepth {
+    /// Tasks waiting or ready to be claimed.
+    pub open: i64,
+    pub claimed: i64,
+    pub blocked: i64,
+    /// Board threads labeled `status=ready`, by channel path.
+    pub ready_threads: Vec<(String, u32)>,
+    pub leases: i64,
+}
+
+/// What changed since the last periodic check-in opened.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Delta {
+    pub since_rev: u64,
+    pub closed: Vec<String>,
+    pub closed_count: usize,
+    pub asks_raised: Vec<String>,
+    pub asks_raised_count: usize,
+    pub asks_answered: Vec<String>,
+    pub asks_answered_count: usize,
+    pub unblocked: Vec<String>,
+    pub unblocked_count: usize,
+    /// Free role slots when the last check-in turn ended, if one was scored.
+    pub free_slots_was: Option<u32>,
+    /// Turns of the project's threads that failed.
+    pub failed_turns: usize,
+    /// Items whose claim's lease lapsed.
+    pub claims_lapsed: usize,
+    /// Items whose claim was taken back (by the hub or by hand).
+    pub claims_reclaimed: usize,
+    /// Items said to be stuck.
+    pub items_stuck: usize,
+}
+
+/// A claim whose thread runs nothing and holds no background work; or,
+/// redacted and sorted after every governed one, a claim the project's
+/// check-in does not govern (`ungoverned`: its thread is another
+/// project's work, across a sealed wall, one of the assistant's
+/// conversations, gone, or hidden from the caller), named with nothing of
+/// its thread (no thread, role, idle time or state) whatever that thread
+/// does, running or not: it runs to its lease.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StalledClaim {
+    pub item: ItemId,
+    pub title: String,
+    pub role: Option<String>,
+    /// None for an ungoverned claim.
+    pub thread: Option<ThreadId>,
+    /// The project's check-in does not govern it: nothing of its thread is
+    /// said.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ungoverned: bool,
+    pub idle_ms: Option<Millis>,
+    pub lease_left_ms: Millis,
+    /// The hub nudged its thread already (`nudged_at`).
+    pub nudged: bool,
+    /// Periodic check-ins it stayed stalled through.
+    pub idle_check_ins: u32,
+    /// Its thread's last turn failed and it runs nothing since
+    /// (`check_in_ops::failed_turn`): a dead claim, named first.
+    pub failed: bool,
+    /// How long ago that turn failed.
+    pub failed_ms: Option<Millis>,
+    /// Why it failed, cut short.
+    pub failure_reason: Option<String>,
+    /// Messages waiting in its thread's queue. 0 for an ungoverned claim.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub queued_count: usize,
+    /// With messages waiting, how long ago its thread's last turn was
+    /// interrupted (its cloud sandbox did not wake for now, say, and the
+    /// hub tries again): not `failed`, since it is still being tried, but
+    /// never said to be healthy either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_ms: Option<Millis>,
+    /// Why it was interrupted, cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_reason: Option<String>,
+    /// The hub's idle sweep may take it back (`check_in_ops::idle`, and it
+    /// waits on nothing on purpose): a claim Hive holds, one blocked on an
+    /// ask, stuck or waiting is never said due for a reclaim. Not on the
+    /// wire.
+    #[serde(skip)]
+    pub(crate) sweep_eligible: bool,
+}
+
+/// An open item said to be stuck.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StuckItem {
+    pub item: ItemId,
+    pub title: String,
+    /// The role it is held for, or its claim's thread's role.
+    pub role: Option<String>,
+    pub reason: String,
+    /// How long ago it was said stuck.
+    pub age_ms: Millis,
+}
+
+/// An open, unclaimed item whose last claim lapsed or was taken back and
+/// that the hub will not start again on its own: Hive re-places it, or
+/// holds it in the ledger with a reason.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecoveryItem {
+    pub item: ItemId,
+    pub title: String,
+    pub role: Option<String>,
+    /// `lapsed` or `reclaimed`.
+    pub how: &'static str,
+    /// How long ago its claim ended.
+    pub ended_ms: Millis,
+    pub outcome_place: Option<u32>,
+    /// Its last claimer may still be at it (running, queued, holding
+    /// background work, or warm in a fresh hand-off window), as
+    /// `hub::active_last_claimer_words` says it: only one the digest's
+    /// reader sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_claimer: Option<String>,
+}
+
+/// An open ask in the project.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OpenAsk {
+    pub ask: AskId,
+    pub title: String,
+    pub age_ms: Millis,
+}
+
+/// An open item held for a member (On you, which notifies nobody) that an
+/// agent filed or handed on, waiting on nothing, with no open ask to the
+/// owner about it, none answered since it last changed, and no hold in the
+/// ledger: Hive raises one (`ask_raise`) or places it elsewhere.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UnaskedOnMember {
+    pub item: ItemId,
+    pub title: String,
+}
+
+/// An open item nobody has touched for a long time.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StaleItem {
+    pub item: ItemId,
+    pub title: String,
+    pub has_outcome: bool,
+}
+
+/// A ready, unclaimed item, as the digest ranks it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReadyItem {
+    pub item: ItemId,
+    pub title: String,
+    pub outcome_rank: Option<String>,
+    /// Where its outcome stands among the project's outcomes by rank, the
+    /// first 1: what the digest says of `outcome_rank`.
+    pub outcome_place: Option<u32>,
+    pub role: Option<String>,
+    pub behind: u32,
+    /// `auto_dispatch` (the hub starts it once its role has room),
+    /// `held_for_hive` (Hive places it) or `overlap_undecided` (an overlap
+    /// with `overlaps` nobody decided holds it: `item.decide_overlap`
+    /// decides it). Never `overlap_conflict`: that is a dispatch's
+    /// refusal for an overlap decided with claimed work.
+    pub tag: &'static str,
+    pub overlaps: Option<ItemId>,
+    pub held: Option<String>,
+    /// The role whose run last handed it on away from that role, and how
+    /// long ago (`workhorse 12m`): it is not started there again without
+    /// handing it back (`hub::handed_back`). The role is named only when
+    /// the digest sees that run's thread and the role is this project's;
+    /// else `a worker`. Read for the rows kept alone (the first
+    /// [`READY_MOST`], or a filtered read's page of at most
+    /// [`READY_PAGE_MOST`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handed_back: Option<String>,
+    /// The note it was last handed on with, when the hub does not start it
+    /// (`hub::hub_starts`, or an overlap nobody decided: any `tag` but
+    /// `auto_dispatch`), whether its `auto_dispatch` is on or off, and no
+    /// ledger hold says why (`held`): why it waits for Hive. Read for the
+    /// rows kept alone, as `handed_back`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_note: Option<String>,
+    /// It is Hive's to place and was handed on with a note the item keeps
+    /// (`Item::held_note`), no ledger hold saying why (`held`): in review,
+    /// in the merge queue, waiting on a sign-off. Not one whose note is a
+    /// worker's ([`Notes::a_workers`]): its next step is nobody's yet.
+    /// Known for every ready item; `hold_note` says the words, a worker's
+    /// too.
+    #[serde(skip)]
+    pub noted: bool,
+    /// The lanes it is in.
+    pub lanes: Vec<String>,
+    /// Why it may not start beside what is under way now (a claimed
+    /// overlap, paths or touches under way, a full lane), in words.
+    pub conflict: Option<String>,
+}
+
+impl ReadyItem {
+    /// Whether nothing the digest names holds it back: no live ledger hold,
+    /// no conflict with what is under way, no undecided overlap, and no
+    /// note it was handed on with but a worker's own (`noted`).
+    pub fn actionable(&self) -> bool {
+        !self.noted && self.unblocked()
+    }
+
+    /// Whether its hold note alone keeps it from being
+    /// [`ReadyItem::actionable`]: what `ready_noted_count` counts.
+    pub fn noted_alone(&self) -> bool {
+        self.noted && self.unblocked()
+    }
+
+    fn unblocked(&self) -> bool {
+        self.held.is_none() && self.conflict.is_none() && self.overlaps.is_none()
+    }
+}
+
+/// Which of the ready items a read of the check-in state pages through
+/// (`project.check_in_state`): every other count is the whole digest's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadyFilter {
+    /// Only items held for this role of the project (its own, or a shared
+    /// one of the workspace): its id, or its name in any case and spacing.
+    /// One that names none of them is refused; a blank one asks for no
+    /// role at all.
+    pub role: Option<String>,
+    /// Only items nothing holds back ([`ReadyItem::actionable`]): those
+    /// noted ([`ReadyItem::noted`]) are left out.
+    pub actionable_only: bool,
+    /// At most this many (1 to [`READY_PAGE_MOST`]; none: [`READY_MOST`]).
+    pub limit: Option<u32>,
+    /// Skipping this many first.
+    pub offset: Option<u32>,
+}
+
+impl From<&pill_proto::reads::CheckInStateArgs> for ReadyFilter {
+    fn from(asked: &pill_proto::reads::CheckInStateArgs) -> ReadyFilter {
+        ReadyFilter { role: asked_role(asked.role.as_deref()), actionable_only: asked.actionable_only, limit: asked.ready_limit, offset: asked.ready_offset }
+    }
+}
+
+/// The role a filter asks for, trimmed: a blank one (empty or only
+/// whitespace) asks for none, so it is never refused as a role no one has.
+fn asked_role(role: Option<&str>) -> Option<String> {
+    role.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+impl ReadyFilter {
+    /// The role it asks for, blank taken as none ([`asked_role`]).
+    fn role_asked(&self) -> Option<String> {
+        asked_role(self.role.as_deref())
+    }
+}
+
+/// Where a filtered read's page of ready items stands
+/// ([`ReadyFilter`]): how many match, and the page's place among them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReadyPage {
+    pub ready_total_matching: usize,
+    pub ready_offset: usize,
+    pub ready_limit: usize,
+    pub ready_has_more: bool,
+}
+
+/// A routine of the project that is failing: runs failed in a row, its
+/// watcher crashed, or its newest run failed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FailedRoutine {
+    pub id: RoutineId,
+    pub name: String,
+    pub state: RoutineState,
+    /// Runs failed in a row.
+    pub failures: u32,
+    /// Its watcher's state, when it has one that is not running cleanly.
+    pub watch_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_started: Option<Millis>,
+}
+
+/// An open outcome with nothing left owed under it, that has done
+/// something (offered, or an item under it settled): Hive closes it, or
+/// files what is still missing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReadyOutcome {
+    pub id: OutcomeId,
+    pub title: String,
+    pub rank: Rank,
+    pub offered: bool,
+    pub closed_items: usize,
+    pub dropped_items: usize,
+    /// Its parts ready too, said with it rather than on their own.
+    pub parts: usize,
+    /// The newest of its own revision and its settled items'.
+    #[serde(skip)]
+    pub rev: Revision,
+}
+
+/// A lane the project's policy limits, and how full it is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LaneLoad {
+    pub lane: String,
+    pub used: u32,
+    pub limit: u32,
+}
+
+/// A board channel posted in since the last check-in (else the last day):
+/// how many posts and replies, and who wrote them: the busiest author
+/// first, then the newest other (at most [`BOARD_AUTHORS_MOST`]), each with
+/// its count and its newest post's words, cut.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BoardActivity {
+    pub path: String,
+    pub posts: usize,
+    pub latest_at: Millis,
+    pub authors: Vec<BoardAuthor>,
+    /// Authors who posted there too, not named.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_authors: usize,
+}
+
+/// One author's posts in a channel since: a thread by id, anyone else by
+/// handle; how many, and the newest's words, cut.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BoardAuthor {
+    pub by: String,
+    pub posts: usize,
+    pub latest_at: Millis,
+    pub latest: String,
+}
+
+/// An open outcome a check-in should see whole: coordinated by more than
+/// one thread, by one, or with no open item under it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ActiveOutcome {
+    pub id: OutcomeId,
+    pub title: String,
+    #[serde(skip)]
+    pub rank: Rank,
+    /// The live threads coordinating it: its keeper, and each of the
+    /// project's top-level Hive threads linked to it that has been used;
+    /// at most [`COORDINATORS_MOST`], the keeper first. A member's
+    /// discussion is one only while it is the outcome's keeper.
+    pub coordinators: Vec<Coordinator>,
+    /// How many threads coordinate it in all, those not named too.
+    pub coordinator_count: usize,
+    /// Open items under it, at any depth, that the digest sees.
+    pub open_items: usize,
+    /// Items under it put off until later, at any depth, that it sees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub later_items: usize,
+}
+
+/// A thread coordinating an outcome: its title, and whether it is the
+/// outcome's keeper.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Coordinator {
+    pub thread: ThreadId,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeper: bool,
+    /// Its thread's state, said when more than one thread coordinates the
+    /// outcome, so a split can be told apart (which runs, which sits warm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ThreadState>,
+}
+
+/// A playbook of the project's own as the digest names it: its name and
+/// its first step titles, with how many more steps it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DigestPlaybook {
+    pub name: String,
+    pub steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_steps: usize,
+}
+
+/// The project's `rules` wiki page as the digest says it whole: its
+/// version and its body, trimmed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DigestRulesPage {
+    pub version: u64,
+    pub body: String,
+}
+
+impl ActiveOutcome {
+    /// Split between coordinators first, then untracked, then coordinated.
+    fn order(&self) -> u8 {
+        match (self.coordinator_count, self.open_items) {
+            (n, _) if n >= 2 => 0,
+            (_, 0) => 1,
+            _ => 2,
+        }
+    }
+}
+
+/// A connection the project's work may use that needs attention: its
+/// state said plainly, and its last reason, cut.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConnectionAttention {
+    pub id: ConnectionId,
+    pub name: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What a project's periodic check-in is told, counted by the record.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CheckInDigest {
+    pub project: Option<ProjectId>,
+    pub at: Millis,
+    pub roles: Vec<RoleRoom>,
+    /// Free slots across the project's bounded roles, Hive aside.
+    pub free_slots: u32,
+    pub board: BoardDepth,
+    pub delta: Option<Delta>,
+    /// Failed claims first (at most [`FAILED_MOST`]), then healthy ones (at
+    /// most [`STALLED_MOST`]): governed stalled claims, then the redacted
+    /// claims the project does not govern (`StalledClaim::ungoverned`),
+    /// sorted last so they never crowd a governed one out.
+    pub stalled: Vec<StalledClaim>,
+    /// Every stalled claim on an item the digest sees
+    /// ([`BehindSight::sees`]), failed ones and redacted ungoverned ones
+    /// included: never one on an item it does not.
+    pub stalled_count: usize,
+    /// The stalled claims whose thread's last turn failed.
+    pub failed_count: usize,
+    pub stuck: Vec<StuckItem>,
+    pub stuck_count: usize,
+    pub needs_recovery: Vec<RecoveryItem>,
+    pub needs_recovery_count: usize,
+    pub asks_for_hive: Vec<OpenAsk>,
+    pub asks_for_hive_count: usize,
+    pub member_asks: Vec<OpenAsk>,
+    pub member_asks_count: usize,
+    /// Open items an agent left on a member with no open ask to the owner
+    /// about them, none answered since they last changed, and no hold in
+    /// the ledger (at most [`ASKS_MOST`]): left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unasked_on_member: Vec<UnaskedOnMember>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unasked_on_member_count: usize,
+    pub due: Vec<String>,
+    pub due_count: usize,
+    pub stale: Vec<StaleItem>,
+    pub stale_count: usize,
+    /// Days untouched before an item is stale (`stale_item_days`); 0: none is.
+    pub stale_days: u32,
+    /// The lanes the project's policy limits, by name; then the lanes it
+    /// does not limit with [`UNLIMITED_LANE_BUSY`] or more claimed (limit 0).
+    pub lanes: Vec<LaneLoad>,
+    /// Placeable ready items first ([`ReadyItem::actionable`], the bounded
+    /// roles with room taking turns), then those that say a hold note
+    /// ([`ReadyItem::noted_alone`]), then those held back: at most
+    /// [`READY_MOST`], or the page a [`ReadyFilter`] asked for.
+    pub ready: Vec<ReadyItem>,
+    pub ready_count: usize,
+    /// Of every ready item the digest sees: those nothing holds back,
+    /// those only the note they were handed on with does
+    /// ([`ReadyItem::noted_alone`]), those a live ledger hold holds, and
+    /// those that conflict with what is under way or overlap an owed item
+    /// undecided (one held and in conflict is counted in both).
+    pub ready_actionable_count: usize,
+    pub ready_noted_count: usize,
+    pub ready_held_count: usize,
+    pub ready_conflicted_count: usize,
+    /// Where a filtered read's page of ready items stands ([`ReadyFilter`]):
+    /// none for an unfiltered digest. Said beside the digest, not in it.
+    #[serde(skip)]
+    pub ready_page: Option<ReadyPage>,
+    pub failed_routines: Vec<FailedRoutine>,
+    pub failed_routines_count: usize,
+    pub outcomes_ready: Vec<ReadyOutcome>,
+    pub outcomes_ready_count: usize,
+    pub ledger: CheckInLedger,
+    /// The state of each seen hold's `release_item`, for the `Held:` line
+    /// to say whether it closed, was dropped or is still to come. Only
+    /// `release_item`s the digest kept (seen); not on the wire.
+    #[serde(skip)]
+    pub(crate) release_item_states: HashMap<ItemId, ItemState>,
+    pub scorecards: Vec<CheckInScorecard>,
+    /// Systemic friction the record counts from what the digest read
+    /// ([`friction`]): idle capacity behind conflicts or holds, failing or
+    /// churning check-ins, a stalled-claim pileup, a board queue building
+    /// up. Left out while there is none: a healthy digest is not a byte
+    /// longer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub friction: Vec<String>,
+    /// The project's discussions a member wrote in since the last periodic
+    /// check-in, newest first (at most [`MEMBER_DISCUSSIONS_MOST`]), each
+    /// named with its id; hidden check-ins and Wiki reviews aside, and only
+    /// those the project's work and the caller see. Left out while there
+    /// are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_discussions: Vec<String>,
+    /// How many such discussions there are, named or not (past
+    /// [`MEMBER_DISCUSSIONS_MOST`], the rest is `+N more`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub member_discussions_count: usize,
+    /// A Horizon check is due: how long since the last one (else since the
+    /// last check-in or beat). Left out on every other check-in, and, read
+    /// as `project.check_in_state`, while no periodic check-in would open
+    /// to carry it (`hub::periodic_would_open`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon_check: Option<Millis>,
+    /// How long idle a claim may be before its thread is nudged
+    /// (`check_in_ops::stalled_after`): a governed claim idle less, never
+    /// nudged nor stalled through a check-in, is healthy.
+    #[serde(default, skip_serializing_if = "is_zero_millis")]
+    pub nudge_after_ms: Millis,
+    /// The project's nudges are off (`nudge_idle_mins` 0): `nudge_after_ms`
+    /// is then the idle timer a claim is stalled past, and none is nudged.
+    #[serde(skip)]
+    pub nudges_off: bool,
+    /// Stalled periodic check-ins before a claim is reclaimed
+    /// (`reclaim_after_check_ins`; 0: never by count).
+    #[serde(skip)]
+    pub reclaim_after_check_ins: u32,
+    /// How long idle before a claim is reclaimed (`reclaim_idle_mins`; 0:
+    /// never by time).
+    #[serde(skip)]
+    pub reclaim_idle_ms: Millis,
+    /// The connections the project's work may use that need attention
+    /// (signed out, broken or failing; at most [`CONNECTIONS_MOST`]). Left
+    /// out while every one is healthy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<ConnectionAttention>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub connections_count: usize,
+    /// The board channels posted in since the last check-in (else the last
+    /// day), most posts first (at most [`BOARD_ACTIVITY_MOST`]): only posts
+    /// and replies (no tasks, notices or deleted ones), each by an author
+    /// the project's work and the caller see. Left out while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board_activity: Vec<BoardActivity>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub board_activity_count: usize,
+    /// Open outcomes not ready to close that more than one thread
+    /// coordinates, that one does, or with no open item under them (at
+    /// most [`ACTIVE_OUTCOMES_MOST`], splits first): only threads and items
+    /// the project's work and the caller see. Left out while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_outcomes: Vec<ActiveOutcome>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub active_outcomes_count: usize,
+    /// The project's own playbooks (scoped to it, not the workspace's), by
+    /// name then id (at most [`PLAYBOOKS_MOST`]), with their first steps, so
+    /// a check-in can inspect a legacy playbook's steps and fold a fix into
+    /// the `playbooks/` wiki pages or a rule (`rule_add`). Left out while
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbooks: Vec<DigestPlaybook>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub playbooks_count: usize,
+    /// The project's live `rules` wiki page whole, so a check-in never
+    /// spends a turn reading it: on every check-in, while it is compact
+    /// (trimmed, not empty, at most [`RULES_INLINE_MOST_BYTES`]) and the
+    /// reader may read the project's wiki (`wiki::scope_to_read`, as
+    /// `wiki_read` weighs it). Left out otherwise (0 B). Rendered whole or
+    /// not at all ([`render`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_page: Option<DigestRulesPage>,
+}
+
+// ------------------------------------------------------------------ roles
+
+/// The project's roles that take handovers, Hive aside, by name then id.
+fn project_roles(ctx: &Ctx, project: &ProjectId) -> R<Vec<Role>> {
+    let of_project = format!("{} = ?", crate::schema::SCOPE_PROJECT);
+    let mut roles: Vec<Role> = ctx
+        .list::<Role>(&of_project, &[Sql::Text(project.to_string())])?
+        .into_iter()
+        .filter(|role| {
+            matches!(&role.scope, Scope::Project { project: of } if of == project)
+                && role.takes_handovers()
+                && role.project_role != Some(ProjectRole::Hive)
+        })
+        .collect();
+    roles.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    Ok(roles)
+}
+
+/// The free slots across a project's bounded roles that take handovers,
+/// Hive aside: each role's `at_once` less what it counts as taken.
+pub(crate) fn free_slots(ctx: &Ctx, project: &ProjectId) -> R<u32> {
+    let mut free = 0i64;
+    for role in project_roles(ctx, project)? {
+        if let Some(limit) = role.at_once {
+            free += i64::from(limit).saturating_sub(hub::role_used(ctx, &role)?).max(0);
+        }
+    }
+    Ok(u32::try_from(free).unwrap_or(u32::MAX))
+}
+
+/// The free slots of the roles [`role_rooms`] read: each bounded role's
+/// free room summed, as [`free_slots`] counts it.
+fn slots_free(roles: &[RoleRoom]) -> u32 {
+    let free: i64 = roles.iter().filter_map(|role| role.free).sum();
+    u32::try_from(free).unwrap_or(u32::MAX)
+}
+
+/// Each of the project's roles that take handovers with its room, and how
+/// many ready items held for it the digest sees (`behind_seen`): one it
+/// does not see is never counted, nor is one an open ask holds back (a
+/// blocking one, or any about a gated item: `hub::project_ask_blocked`),
+/// nor one under an outcome that is not open (`hub::outcome_open`), as the
+/// digest's ready items leave it out. Of those, `actionable` counts the
+/// ones that may be placed now: no Hive thread placing it, the hub not
+/// holding it back, no live hold in `ledger`, nothing under way it
+/// conflicts with (`busy`), no undecided overlap with a seen owed item and
+/// no note that says it was placed ([`Notes::noted`]).
+/// `ledger` and `busy` are the digest's own, read once; each outcome and
+/// placing thread is read once a pass.
+fn role_rooms(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, busy: &hub::Busy, behind_seen: &mut BehindSight<'_>, notes: &mut Notes<'_>) -> R<Vec<RoleRoom>> {
+    // Ready items held for each role, room or not, and those placeable now.
+    let mut ready: BTreeMap<RoleId, (u32, u32)> = BTreeMap::new();
+    let mut blocked: Option<hub::AskBlocked> = None;
+    let mut open = OpenOutcomes::default();
+    let mut placers = hub::Placers::default();
+    for item in ctx.list::<Item>(
+        "project = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND holder_kind = 'agent'",
+        &[Sql::Text(project.to_string())],
+    )? {
+        if let (true, Holder::Agent { role: Some(role) }) = (hub::placeable(&item, false), &item.holder) {
+            if !open.of(ctx, &item)? {
+                continue;
+            }
+            if blocked.is_none() {
+                blocked = Some(hub::project_ask_blocked(ctx, project, &mut behind_seen.work)?);
+            }
+            if blocked.as_ref().is_some_and(|b| b.blocks(&item, true)) {
+                continue;
+            }
+            if !behind_seen.sees(ctx, &item)? {
+                continue;
+            }
+            let counts = ready.entry(role.clone()).or_default();
+            counts.0 += 1;
+            // Placed by a Hive thread now, or about to be by its own
+            // worker (`hub::Placers::being_placed`): not this check-in's to place.
+            let placing_now = placers.being_placed(ctx, &item)?;
+            // What the hub holds back as its own (`hub::hub_holds`) is one
+            // `busy` blocks, so `conflict_reason` below counts it out too.
+            let actionable = !placing_now
+                && !ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0)
+                && busy.conflict_reason(&item).is_none()
+                && seen_overlap(ctx, &item, behind_seen)?.is_none()
+                && !notes.noted(ctx, &item)?;
+            if actionable {
+                counts.1 += 1;
+            }
+        }
+    }
+    let mut rooms = Vec::new();
+    for role in project_roles(ctx, project)? {
+        let active = hub::role_used(ctx, &role)?;
+        let (ready, actionable) = ready.get(&role.id).copied().unwrap_or((0, 0));
+        rooms.push(RoleRoom {
+            free: role.at_once.map(|limit| i64::from(limit).saturating_sub(active).max(0)),
+            ready,
+            actionable,
+            name: flat(&role.name),
+            role: role.id,
+            active,
+            at_once: role.at_once,
+        });
+    }
+    Ok(rooms)
+}
+
+/// Whether each outcome an item is under is open ([`hub::outcome_open`]),
+/// read once an outcome for a pass: nothing is written between.
+#[derive(Default)]
+struct OpenOutcomes(HashMap<OutcomeId, bool>);
+
+impl OpenOutcomes {
+    fn of(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        let Some(outcome) = &item.outcome else { return Ok(true) };
+        if let Some(open) = self.0.get(outcome) {
+            return Ok(*open);
+        }
+        let open = hub::outcome_open(ctx, item)?;
+        self.0.insert(outcome.clone(), open);
+        Ok(open)
+    }
+}
+
+/// The first owed item `item` has an undecided overlap with that the
+/// digest sees. One across a sealed wall, or on a work item naming an item
+/// an assistant's conversation held from work owes, is kept only by a
+/// record from before (a rewall and the upgrade pass drop it, and
+/// `item.file` writes none on the work item): never named.
+fn seen_overlap(ctx: &Ctx, item: &Item, behind_seen: &mut BehindSight<'_>) -> R<Option<ItemId>> {
+    for overlap in item.overlaps.iter().filter(|o| o.decision == Decision::Undecided) {
+        if let Some(other) = ctx.get::<Item>(overlap.other.as_str())? {
+            if other.state.owed() && behind_seen.sees(ctx, &other)? {
+                return Ok(Some(overlap.other.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// ------------------------------------------------------------------ board
+
+/// The board's queues as `gate` lets its reader see them: tasks by state,
+/// threads marked ready by channel and live leases, each counted only in a
+/// channel the gate allows (a reader no channel is held from is counted
+/// by the indexes alone).
+fn board_depth(ctx: &Ctx, project: &ProjectId, gate: &crate::board::ReadGate) -> R<BoardDepth> {
+    let of = [Sql::Text(project.to_string())];
+    // Each channel's path, once, and whether it is archived: none for one
+    // the gate does not allow (or not the project's).
+    let mut allowed: HashMap<BoardChannelId, Option<(bool, String)>> = HashMap::new();
+    let mut path_of = |channel: &BoardChannelId| -> R<Option<(bool, String)>> {
+        if !allowed.contains_key(channel) {
+            let path = ctx.get::<BoardChannel>(channel.as_str())?.filter(|c| c.project == *project && gate.allows(&c.path)).map(|c| (c.archived, flat(&c.path)));
+            allowed.insert(channel.clone(), path);
+        }
+        Ok(allowed.get(channel).cloned().flatten())
+    };
+    let mut by_channel: BTreeMap<BoardChannelId, u32> = BTreeMap::new();
+    for label in ctx.list::<BoardLabel>("project = ? AND key = 'status' AND value = 'ready' AND post = root", &of)? {
+        *by_channel.entry(label.channel).or_default() += 1;
+    }
+    let mut ready_threads = Vec::new();
+    for (channel, n) in by_channel {
+        if let Some((false, path)) = path_of(&channel)? {
+            ready_threads.push((path, n));
+        }
+    }
+    // Most first, then by path: the deepest queue leads.
+    ready_threads.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let leases_sql = "project = ? AND state = 'live' AND until > ?";
+    // No channel held back (a member, the hub, or a seat no grant narrows):
+    // counted by the indexes alone.
+    if gate.allows_every_channel() {
+        let count = |states: &str| ctx.count(RowKind::BoardPost, &format!("project = ? AND task_state IN ({states})"), &of);
+        return Ok(BoardDepth {
+            open: count("'ready', 'waiting'")?,
+            claimed: count("'claimed'")?,
+            blocked: count("'blocked'")?,
+            ready_threads,
+            leases: ctx.count(RowKind::BoardClaim, leases_sql, &[of[0].clone(), Sql::Integer(ctx.now)])?,
+        });
+    }
+    // Held to the gate: the open tasks by channel and state, counted down
+    // the index on a task's state, and the live leases by channel, each
+    // channel's path read once.
+    let mut depth = BoardDepth { ready_threads, ..BoardDepth::default() };
+    let mut tasks: Vec<(BoardChannelId, String)> = Vec::new();
+    {
+        let mut stmt = ctx.conn.prepare_cached(&open_tasks_sql())?;
+        let mut rows = stmt.query([project.as_str()])?;
+        while let Some(row) = rows.next()? {
+            let (Ok(channel), Ok(state)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else { continue };
+            if let Ok(channel) = channel.parse::<BoardChannelId>() {
+                tasks.push((channel, state));
+            }
+        }
+    }
+    for (channel, state) in tasks {
+        if path_of(&channel)?.is_none() {
+            continue;
+        }
+        match state.as_str() {
+            "ready" | "waiting" => depth.open += 1,
+            "claimed" => depth.claimed += 1,
+            _ => depth.blocked += 1,
+        }
+    }
+    for lease in ctx.list::<BoardClaim>(leases_sql, &[of[0].clone(), Sql::Integer(ctx.now)])? {
+        if path_of(&lease.channel)?.is_some() {
+            depth.leases += 1;
+        }
+    }
+    Ok(depth)
+}
+
+// ------------------------------------------------------------------ delta
+
+fn named(title: &str, id: &str) -> String {
+    format!("{} `{id}`", cut(title, TITLE_CHARS))
+}
+
+/// Of the rows `candidates` of `row`, those an event of these kinds was
+/// written for after `since`: each once, in the order the first of those
+/// events was written, this command's own as well as the record's. Each
+/// row's events are read by the row (`events_row`), never the history
+/// whole; a row with such an event was written after `since`, so the
+/// candidates are read from the rows written since.
+fn written_after(ctx: &Ctx, since: Revision, row: RowKind, candidates: Vec<String>, kinds: &[EventKind]) -> R<Vec<String>> {
+    let mut first = ctx.conn.prepare_cached(&first_event_sql(kinds))?;
+    let mut firsts: Vec<(u64, String)> = Vec::new();
+    for id in candidates {
+        let kept: Option<i64> = first.query_row(rusqlite::params![row.as_str(), id, since.0 as i64], |r| r.get(0))?;
+        // This command's own come after every event the record keeps.
+        let own = ctx.events.iter().filter(|e| e.row.id == id && kinds.contains(&e.kind)).map(|e| e.seq).min();
+        if let Some(seq) = kept.map(|seq| seq as u64).or(own) {
+            firsts.push((seq, id));
+        }
+    }
+    firsts.sort();
+    Ok(firsts.into_iter().map(|(_, id)| id).collect())
+}
+
+/// What [`written_after`] reads a row's first event of these kinds with.
+pub(crate) fn first_event_sql(kinds: &[EventKind]) -> String {
+    let named: Vec<String> = kinds.iter().map(|kind| format!("'{}'", kind.as_str())).collect();
+    format!("SELECT MIN(seq) FROM events WHERE row_kind = ?1 AND row_id = ?2 AND rev > ?3 AND kind IN ({})", named.join(", "))
+}
+
+/// A project's (`?1`) items closed or dropped, written after a revision
+/// (`?2`): read down the index on `project, state`.
+pub(crate) const CLOSED_SINCE: &str = "SELECT id FROM r_item WHERE gone = 0 AND project = ?1 AND state IN ('closed', 'dropped') AND rev > ?2";
+/// A project's (`?1`) asks answered, written after a revision (`?2`): read
+/// down an index on `state`.
+pub(crate) const ANSWERED_SINCE: &str = "SELECT id FROM r_ask WHERE gone = 0 AND state = 'answered' AND rev > ?2 AND json_extract(body, '$.project') = ?1";
+
+/// The ids `sql` reads.
+fn ids_where(ctx: &Ctx, sql: &str, params: &[Sql]) -> R<Vec<String>> {
+    let mut stmt = ctx.conn.prepare_cached(sql)?;
+    let ids = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(ids)
+}
+
+/// When revision `since` was written: the time of its first event, or of
+/// the first after it (none: nothing has been written since).
+pub(crate) fn time_of(ctx: &Ctx, since: Revision) -> R<Option<Millis>> {
+    Ok(ctx
+        .conn
+        .prepare_cached("SELECT at FROM events WHERE rev >= ? ORDER BY rev LIMIT 1")?
+        .query_row([since.0 as i64], |r| r.get(0))
+        .optional()?
+        .or_else(|| ctx.events.first().map(|e| e.at)))
+}
+
+/// What changed since the last periodic check-in opened at `since`, each
+/// counted once by what happened rather than by its row being written
+/// again: items closed or dropped and asks answered by their events after
+/// it, asks raised by when they were made, and items unblocked by when
+/// their last wait was resolved. Asks the project's work does not see
+/// (`seen`) are not counted, nor are items the digest does not see
+/// (`behind_seen`): closed, unblocked, lapsed, reclaimed or said stuck,
+/// one it does not see is neither named nor counted.
+fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Delta> {
+    let rev = Sql::Integer(since.0 as i64);
+    let of = Sql::Text(project.id.to_string());
+    let mut closed = Vec::new();
+    let candidates = ids_where(ctx, CLOSED_SINCE, &[of.clone(), rev.clone()])?;
+    for id in written_after(ctx, since, RowKind::Item, candidates, &[EventKind::ItemClosed, EventKind::ItemDropped])? {
+        if let Some(item) = ctx.get::<Item>(&id)?.filter(|i| i.project.as_ref() == Some(&project.id) && matches!(i.state, ItemState::Closed | ItemState::Dropped)) {
+            if behind_seen.sees(ctx, &item)? {
+                closed.push(item);
+            }
+        }
+    }
+    let mut raised = Vec::new();
+    for ask in ctx.list::<Ask>("created_rev > ? AND json_extract(body, '$.project') = ?", &[rev.clone(), of.clone()])? {
+        if seen.sees(ctx, &ask)? {
+            raised.push(ask);
+        }
+    }
+    raised.sort_by(|a, b| a.created_rev.cmp(&b.created_rev).then_with(|| a.id.cmp(&b.id)));
+    let mut answered = Vec::new();
+    let candidates = ids_where(ctx, ANSWERED_SINCE, &[of.clone(), rev.clone()])?;
+    for id in written_after(ctx, since, RowKind::Ask, candidates, &[EventKind::AskAnswered])? {
+        if let Some(ask) = ctx.get::<Ask>(&id)?.filter(|a| a.project.as_ref() == Some(&project.id) && a.state == AskState::Answered) {
+            if seen.sees(ctx, &ask)? {
+                answered.push(ask);
+            }
+        }
+    }
+    // Ready now, and its last wait resolved since: written again for any
+    // other reason (reserved, released, a new item behind it, a hold), an
+    // item ready long before is never counted again.
+    let mut unblocked: Vec<Item> = Vec::new();
+    if let Some(from) = time_of(ctx, since)? {
+        for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND rev > ?", &[of, rev])? {
+            let freed = item.open_waits().next().is_none() && item.waits_on.iter().filter_map(|w| w.resolved.as_ref().map(|r| r.at)).max().is_some_and(|at| at >= from);
+            if freed && behind_seen.sees(ctx, &item)? {
+                unblocked.push(item);
+            }
+        }
+    }
+    unblocked.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let items = |rows: &[Item]| rows.iter().take(DELTA_NAMED).map(|i| named(&i.title, i.id.as_str())).collect::<Vec<_>>();
+    let asks = |rows: &[Ask]| rows.iter().take(DELTA_NAMED).map(|a| named(&a.title, a.id.as_str())).collect::<Vec<_>>();
+    let lost = item_events(ctx, &project.id, since, &[EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemStuck], behind_seen)?;
+    let of = |kind: EventKind| lost.get(&kind).copied().unwrap_or(0);
+    Ok(Delta {
+        failed_turns: failed_turns(ctx, &project.id, since)?,
+        claims_lapsed: of(EventKind::ItemLeaseLapsed),
+        claims_reclaimed: of(EventKind::ItemClaimReclaimed),
+        items_stuck: of(EventKind::ItemStuck),
+        since_rev: since.0,
+        closed: items(&closed),
+        closed_count: closed.len(),
+        asks_raised: asks(&raised),
+        asks_raised_count: raised.len(),
+        asks_answered: asks(&answered),
+        asks_answered_count: answered.len(),
+        unblocked: items(&unblocked),
+        unblocked_count: unblocked.len(),
+        free_slots_was: project.check_in_scorecards.last().map(|card| card.free_slots_after),
+    })
+}
+
+/// What [`item_events`] reads a project's items' events of these kinds
+/// written after a revision with (`?1` the revision, `?2` the row kind,
+/// `?3` the project).
+///
+/// Read from the events after the revision (`events_rev`), each joined to
+/// its item by id: `CROSS JOIN` keeps the events the outer loop, and the
+/// unary `+` on `row_kind` keeps SQLite from reading every item event the
+/// history ever held down `events_row` (`row_kind = ?`) instead, the plan
+/// it otherwise picks.
+pub(crate) fn item_events_sql(kinds: &[EventKind]) -> String {
+    let named: Vec<String> = kinds.iter().map(|kind| format!("'{}'", kind.as_str())).collect();
+    format!(
+        "SELECT DISTINCT e.kind, e.row_id FROM events e CROSS JOIN {} i ON i.id = e.row_id \
+         WHERE e.rev > ?1 AND +e.row_kind = ?2 AND e.kind IN ({}) AND i.project = ?3",
+        crate::schema::table(RowKind::Item),
+        named.join(", ")
+    )
+}
+
+/// How many of the project's items each of `kinds` of event names after
+/// `since`, each item once per kind, in one read of the record's events
+/// (joined to the project's items) and those of this command's own. Only
+/// items the digest sees (`behind_seen`) count: one no longer there cannot
+/// be told whose it was, and counts nowhere.
+fn item_events(ctx: &Ctx, project: &ProjectId, since: Revision, kinds: &[EventKind], behind_seen: &mut BehindSight<'_>) -> R<HashMap<EventKind, usize>> {
+    let sql = item_events_sql(kinds);
+    let mut seen: std::collections::HashSet<(EventKind, String)> = std::collections::HashSet::new();
+    {
+        let mut stmt = ctx.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params![since.0 as i64, RowKind::Item.as_str(), project.as_str()])?;
+        while let Some(row) = rows.next()? {
+            if let Some(kind) = EventKind::parse(&row.get::<_, String>(0)?) {
+                seen.insert((kind, row.get(1)?));
+            }
+        }
+    }
+    for event in ctx.events.iter().filter(|e| kinds.contains(&e.kind) && e.row.kind == RowKind::Item) {
+        if ctx.get::<Item>(&event.row.id)?.is_some_and(|i| i.project.as_ref() == Some(project)) {
+            seen.insert((event.kind, event.row.id.clone()));
+        }
+    }
+    let mut counts = HashMap::new();
+    for (kind, id) in seen {
+        let Some(item) = ctx.get::<Item>(&id)? else { continue };
+        if behind_seen.sees(ctx, &item)? {
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    Ok(counts)
+}
+
+/// What [`failed_turns`] holds the events after its revision to (`?2` the
+/// turn-ended kind), read with [`crate::store::read_events_since_where`].
+pub(crate) const FAILED_TURNS_WHERE: &str = "kind = ?2 AND json_extract(detail, '$.how') = 'failed'";
+
+/// How many turns of the project's threads failed after `since`, each
+/// counted once, those of this command's own as well as the record's.
+fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision) -> R<usize> {
+    let mut events = crate::store::read_events_since_where(ctx.conn, since, FAILED_TURNS_WHERE, &[Sql::Text(EventKind::TurnEnded.as_str().to_owned())])?;
+    events.extend(ctx.events.iter().filter(|e| e.kind == EventKind::TurnEnded && e.detail["how"] == "failed").cloned());
+    let mut of: HashMap<String, bool> = HashMap::new();
+    let mut n = 0;
+    for event in events {
+        let ours = match of.get(&event.row.id) {
+            Some(ours) => *ours,
+            None => {
+                let ours = ctx.get::<Thread>(&event.row.id)?.is_some_and(|t| t.project.as_ref() == Some(project));
+                of.insert(event.row.id.clone(), ours);
+                ours
+            }
+        };
+        if ours {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Which asks a project's digest names: those the project's own work
+/// sees whole, as a Hive thread of it finds an ask named by its id
+/// (`setting::Viewer::sees_ask`, as `setting::hive_sees_ask` reads it):
+/// across no sealed wall either way, not raised, merged or on an item in
+/// any of the assistant's conversations, and nothing a setting or sign-in
+/// it names kept from that work. Every thread it was asked or merged from
+/// is there and seen (one that is gone fails closed, whose it was cannot be
+/// told), every item it names (its own, a merged draft's, the one a draft
+/// closes once sent) is there; and, read for a caller (`caller`), the
+/// caller sees every one of those threads and each live thread that owes
+/// one of those items too.
+pub(crate) struct AskSight<'a> {
+    project: ProjectId,
+    viewer: Option<crate::reduce::sight::Viewer>,
+    caller: Option<&'a dyn Fn(&ThreadId) -> bool>,
+    threads: HashMap<ThreadId, bool>,
+    known: HashMap<AskId, bool>,
+}
+
+impl<'a> AskSight<'a> {
+    pub(crate) fn new(project: &ProjectId, caller: Option<&'a dyn Fn(&ThreadId) -> bool>) -> AskSight<'a> {
+        AskSight { project: project.clone(), viewer: None, caller, threads: HashMap::new(), known: HashMap::new() }
+    }
+
+    pub(crate) fn sees(&mut self, ctx: &Ctx, ask: &Ask) -> R<bool> {
+        if let Some(seen) = self.known.get(&ask.id) {
+            return Ok(*seen);
+        }
+        let seen = self.ask_seen(ctx, ask)?;
+        self.known.insert(ask.id.clone(), seen);
+        Ok(seen)
+    }
+
+    fn ask_seen(&mut self, ctx: &Ctx, ask: &Ask) -> R<bool> {
+        // The thread that asked and every thread a draft was merged from.
+        for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
+            if !self.thread_seen(ctx, thread)? {
+                return Ok(false);
+            }
+        }
+        // Every item it names: one that is gone cannot be told whose it
+        // was. A live thread that owes one is the caller's to see too; one
+        // that is gone is left to the item's project (`Viewer::sees_item`).
+        for id in crate::reduce::setting::ask_items(ask) {
+            let Some(item) = ctx.get::<Item>(id.as_str())? else { return Ok(false) };
+            if let (Some(sees), Some(owner)) = (self.caller, &item.thread) {
+                if !sees(owner) && ctx.get::<Thread>(owner.as_str())?.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        // The whole of it, as the project's work reads an ask.
+        self.viewer(ctx)?.sees_ask(ctx, ask)
+    }
+
+    fn viewer(&mut self, ctx: &Ctx) -> R<&crate::reduce::sight::Viewer> {
+        if self.viewer.is_none() {
+            self.viewer = Some(crate::reduce::sight::Viewer::work(ctx, Some(&self.project))?);
+        }
+        Ok(self.viewer.as_ref().expect("made above"))
+    }
+
+    fn thread_seen(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+        if let Some(seen) = self.threads.get(thread) {
+            return Ok(*seen);
+        }
+        let seen = self.thread_seen_now(ctx, thread)?;
+        self.threads.insert(thread.clone(), seen);
+        Ok(seen)
+    }
+
+    fn thread_seen_now(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+        if self.caller.is_some_and(|sees| !sees(thread)) {
+            return Ok(false);
+        }
+        // A thread that is gone: what it was cannot be told.
+        let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(false) };
+        if crate::reduce::assistant::held_from_work(ctx.conn, &row)? {
+            return Ok(false);
+        }
+        let viewer = self.viewer(ctx)?;
+        crate::reduce::ask::walls_seen(ctx, &viewer.mine, &row)
+    }
+
+    /// The thread claiming `item`, when the project's check-in governs its
+    /// claim and may say anything of it: the caller (if any) sees it, it is
+    /// there, none of the assistant's conversations and across no sealed
+    /// wall from the project's work ([`Self::thread_seen`]), and it is not
+    /// another project's work and still sees the item
+    /// (`check_in_ops::claim_governed_by_project`). Else None, the same for
+    /// every such reason.
+    pub(crate) fn governed_claim_thread(&mut self, ctx: &Ctx, item: &Item, thread_id: &ThreadId) -> R<Option<Thread>> {
+        if !self.thread_seen(ctx, thread_id)? {
+            return Ok(None);
+        }
+        let Some(thread) = ctx.get::<Thread>(thread_id.as_str())? else { return Ok(None) };
+        if !crate::check_in_ops::claim_governed_by_project(ctx, &self.project, item, &thread)? {
+            return Ok(None);
+        }
+        Ok(Some(thread))
+    }
+}
+
+// -------------------------------------------------------- stalled claims
+
+fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
+    let mut out = Vec::new();
+    for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &[Sql::Text(project.to_string())])? {
+        // An item not seen is not named at all, nor counted: one owed by no
+        // thread always is, however far its claim's thread went.
+        if !behind_seen.sees(ctx, &item)? {
+            continue;
+        }
+        let Some(claim) = &item.claim else { continue };
+        // A claim the check-in does not govern, before anything of its
+        // thread is read: named the same whatever that thread does (running
+        // or not, gone or not), so its presence says nothing either.
+        let Some(thread) = seen.governed_claim_thread(ctx, &item, &claim.thread)? else {
+            out.push(StalledClaim {
+                item: item.id.clone(),
+                title: cut(&item.title, TITLE_CHARS),
+                role: None,
+                thread: None,
+                ungoverned: true,
+                idle_ms: None,
+                lease_left_ms: claim.lease_until.saturating_sub(ctx.now),
+                nudged: false,
+                idle_check_ins: 0,
+                failed: false,
+                failed_ms: None,
+                failure_reason: None,
+                queued_count: 0,
+                interrupted_ms: None,
+                interrupted_reason: None,
+                sweep_eligible: false,
+            });
+            continue;
+        };
+        // Running, waiting for room, holding background work, or at work
+        // through a live job, a helper or a peer it waits on: moving.
+        if crate::check_in_ops::thread_active_work(ctx, &thread)?.is_some() {
+            continue;
+        }
+        // Idle by the hub's own sweep clock (`check_in_ops::last_active`):
+        // once nudged, from its activity frozen then, whatever turns its
+        // thread took since, so a claim nearest its reclaim sorts first.
+        let last = crate::check_in_ops::last_active(ctx, claim, &thread)?;
+        let role = match &thread.role {
+            Some(role) => ctx.get::<Role>(role.as_str())?.map(|r| flat(&r.name)),
+            None => None,
+        };
+        let failed = crate::check_in_ops::failed_turn(&thread);
+        let queued_count = thread.queued.len();
+        // Interrupted with messages still waiting: at rest, but not done.
+        let interrupted = (failed.is_none() && queued_count > 0 && matches!(thread.state, ThreadState::Warm | ThreadState::Asleep))
+            .then_some(thread.last_turn.as_ref())
+            .flatten()
+            .filter(|turn| turn.how == HowEnded::Interrupted);
+        // What the sweep skips is never said due: the same checks it makes.
+        // Its work was read above: none under way.
+        let sweep_eligible = !crate::check_in_ops::waits_on_purpose(&item) && crate::check_in_ops::idle_but_for_work(ctx, &thread)?;
+        out.push(StalledClaim {
+            sweep_eligible,
+            failed: failed.is_some(),
+            failed_ms: failed.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
+            failure_reason: failed.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
+            queued_count,
+            interrupted_ms: interrupted.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
+            interrupted_reason: interrupted.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
+            title: cut(&item.title, TITLE_CHARS),
+            item: item.id.clone(),
+            role,
+            thread: Some(thread.id.clone()),
+            ungoverned: false,
+            idle_ms: last.map(|at| ctx.now.saturating_sub(at).max(0)),
+            lease_left_ms: claim.lease_until.saturating_sub(ctx.now),
+            nudged: claim.nudged_at.is_some(),
+            idle_check_ins: claim.idle_check_ins,
+        });
+    }
+    // Governed claims first: failed first, the longest failed first; then
+    // those interrupted with messages waiting; then oldest idle first, a
+    // thread that never did anything idlest. Then the
+    // ungoverned ones, nearest their lease's end first: never crowding a
+    // governed claim out past the cap.
+    out.sort_by(|a, b| {
+        a.ungoverned.cmp(&b.ungoverned).then_with(|| {
+            if a.ungoverned {
+                a.lease_left_ms.cmp(&b.lease_left_ms).then_with(|| a.item.cmp(&b.item))
+            } else {
+                b.failed
+                    .cmp(&a.failed)
+                    .then_with(|| b.interrupted_ms.is_some().cmp(&a.interrupted_ms.is_some()))
+                    .then_with(|| b.failed_ms.cmp(&a.failed_ms))
+                    .then_with(|| b.idle_ms.unwrap_or(Millis::MAX).cmp(&a.idle_ms.unwrap_or(Millis::MAX)))
+                    .then_with(|| a.item.cmp(&b.item))
+            }
+        })
+    });
+    Ok(out)
+}
+
+/// A role's name by its id, read once.
+fn role_name(ctx: &Ctx, roles: &mut HashMap<RoleId, Option<String>>, id: &RoleId) -> R<Option<String>> {
+    if let Some(name) = roles.get(id) {
+        return Ok(name.clone());
+    }
+    let name = ctx.get::<Role>(id.as_str())?.map(|r| flat(&r.name));
+    roles.insert(id.clone(), name.clone());
+    Ok(name)
+}
+
+/// The role an item is held for (never another project's role, as an
+/// item from before moves re-placed their holder may keep), or else its
+/// claim's thread's role, only when the project's check-in governs that
+/// claim (`seen`, [`AskSight::governed_claim_thread`]): a far side's role
+/// is never said.
+fn item_role(ctx: &Ctx, roles: &mut HashMap<RoleId, Option<String>>, item: &Item, seen: &mut AskSight<'_>) -> R<Option<String>> {
+    if let Holder::Agent { role: Some(id) } = &item.holder {
+        // An item from before moves re-placed their holder may still be
+        // held for another project's role: its name is never said here.
+        let foreign = ctx.get::<Role>(id.as_str())?.is_some_and(|r| matches!(&r.scope, Scope::Project { project: of } if of != &seen.project));
+        if foreign {
+            return Ok(None);
+        }
+        return role_name(ctx, roles, id);
+    }
+    let thread = match &item.claim {
+        Some(claim) => seen.governed_claim_thread(ctx, item, &claim.thread)?,
+        None => None,
+    };
+    match thread.and_then(|t| t.role) {
+        Some(id) => role_name(ctx, roles, &id),
+        None => Ok(None),
+    }
+}
+
+// ------------------------------------------------------------------ stuck
+
+/// The project's open items said to be stuck that it sees (`behind_seen`),
+/// longest stuck first: out of every ready list and the idle sweep, so
+/// named here or nowhere.
+fn stuck(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StuckItem>> {
+    let mut roles = HashMap::new();
+    let mut out = Vec::new();
+    for item in ctx.list::<Item>("project = ? AND state = 'open' AND IFNULL(said_stuck, 0) <> 0", &[Sql::Text(project.to_string())])? {
+        if !behind_seen.sees(ctx, &item)? {
+            continue;
+        }
+        let Some(said) = &item.stuck else { continue };
+        out.push(StuckItem {
+            role: item_role(ctx, &mut roles, &item, seen)?,
+            reason: cut(&said.reason, WORDS_CHARS),
+            age_ms: ctx.now.saturating_sub(said.at).max(0),
+            title: cut(&item.title, TITLE_CHARS),
+            item: item.id.clone(),
+        });
+    }
+    out.sort_by(|a, b| b.age_ms.cmp(&a.age_ms).then_with(|| a.item.cmp(&b.item)));
+    Ok(out)
+}
+
+// -------------------------------------------------------- needs recovery
+
+/// How an item's last claim ended, if it lapsed (`lapsed`) or was taken
+/// back from its thread (`reclaimed`, its thread fenced off), and when.
+fn claim_lost(item: &Item) -> Option<(&'static str, Millis)> {
+    let last = item.past_claims.last()?;
+    let fenced = item.fenced.as_ref().is_some_and(|f| f.thread == last.thread);
+    match last.ended_how {
+        ClaimEndReason::TimedOut if fenced => Some(("reclaimed", last.ended_at)),
+        ClaimEndReason::TimedOut => Some(("lapsed", last.ended_at)),
+        ClaimEndReason::Stopped if fenced => Some(("reclaimed", last.ended_at)),
+        _ => None,
+    }
+}
+
+/// The project's open, unclaimed items it sees (`behind_seen`), not stuck
+/// and waiting on nothing, whose last claim lapsed or was taken back and
+/// that the hub will not start again on its own (`auto_dispatch` off),
+/// unless the ledger holds them now or an open ask holds them back (a
+/// blocking one, or any about a gated item: `hub::project_ask_blocked`,
+/// as the ready items leave them out): by outcome rank, then rank. Named
+/// apart from the ready list, so a long backlog never hides them. As the
+/// ready items and the role rooms leave them out, so are those under an
+/// outcome that is not open (`hub::outcome_open`) and those a Hive thread
+/// places now or their own worker is about to (`hub::Placers::being_placed`:
+/// the worker a lapse or a reclaim opened places it, never a check-in
+/// beside it). One whose last claimer may still be at it says so
+/// (`hub::active_last_claimer_words`), when the reader sees that thread.
+/// The first [`RECOVERY_MOST`] alone are worked out in full (their role,
+/// their last claimer), with how many there are in all.
+fn needs_recovery(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<(Vec<RecoveryItem>, usize)> {
+    let mut by_rank = ctx.list::<Outcome>("project = ?", &[Sql::Text(project.to_string())])?;
+    by_rank.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let places: HashMap<OutcomeId, u32> = by_rank.into_iter().enumerate().map(|(at, o)| (o.id, u32::try_from(at + 1).unwrap_or(u32::MAX))).collect();
+    let mut roles = HashMap::new();
+    let mut found = Vec::new();
+    // The project's open asks, read once and only when an item is found.
+    let mut blocked: Option<hub::AskBlocked> = None;
+    let mut open = OpenOutcomes::default();
+    let mut placers = hub::Placers::default();
+    for item in ctx.list::<Item>(
+        "project = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND IFNULL(said_stuck, 0) = 0 \
+         AND holder_kind IN ('agent', 'none') AND IFNULL(json_extract(body, '$.auto_dispatch'), 0) = 0 \
+         AND IFNULL(json_array_length(body, '$.past_claims'), 0) > 0",
+        &[Sql::Text(project.to_string())],
+    )? {
+        if item.auto_dispatch || item.stuck.is_some() || item.open_waits().next().is_some() {
+            continue;
+        }
+        let Some((how, at)) = claim_lost(&item) else { continue };
+        if !open.of(ctx, &item)? {
+            continue;
+        }
+        if !behind_seen.sees(ctx, &item)? {
+            continue;
+        }
+        if ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0) {
+            continue;
+        }
+        if placers.being_placed(ctx, &item)? {
+            continue;
+        }
+        if blocked.is_none() {
+            blocked = Some(hub::project_ask_blocked(ctx, project, &mut behind_seen.work)?);
+        }
+        if blocked.as_ref().is_some_and(|b| b.blocks(&item, true)) {
+            continue;
+        }
+        let place = item.outcome.as_ref().and_then(|o| places.get(o).copied());
+        found.push((place, item, how, at));
+    }
+    // A higher outcome's items first; items under no outcome last; then
+    // the item's rank, then its id.
+    found.sort_by(|(a_place, a, ..), (b_place, b, ..)| {
+        (a_place.is_none(), *a_place).cmp(&(b_place.is_none(), *b_place)).then_with(|| a.rank.cmp(&b.rank)).then_with(|| a.id.cmp(&b.id))
+    });
+    let count = found.len();
+    found.truncate(RECOVERY_MOST);
+    let mut out = Vec::with_capacity(found.len());
+    if !found.is_empty() && behind_seen.work.is_none() {
+        behind_seen.work = Some(crate::reduce::sight::Viewer::work(ctx, Some(project))?);
+    }
+    for (place, item, how, at) in found {
+        let active_claimer = match &behind_seen.work {
+            Some(work) => hub::active_last_claimer_words(ctx, work, behind_seen.caller, &item)?,
+            None => None,
+        };
+        out.push(RecoveryItem {
+            active_claimer,
+            role: item_role(ctx, &mut roles, &item, seen)?,
+            title: cut(&item.title, TITLE_CHARS),
+            how,
+            ended_ms: ctx.now.saturating_sub(at).max(0),
+            outcome_place: place,
+            item: item.id,
+        });
+    }
+    Ok((out, count))
+}
+
+/// When a claim was made: its own `claimed_at`, else (a claim from before
+/// that was kept) the time its epoch was written.
+pub(crate) fn claimed_at(ctx: &Ctx, claim: &Claim) -> R<Option<Millis>> {
+    if claim.claimed_at.is_some() {
+        return Ok(claim.claimed_at);
+    }
+    if claim.epoch > 0 {
+        return time_of(ctx, Revision(claim.epoch));
+    }
+    Ok(None)
+}
+
+// ------------------------------------------------------------ asks & due
+
+/// The project's open asks the digest sees: those raised to Hive, those
+/// to the member, and every item the latter are about
+/// (`setting::ask_items`: the ask's own, a merged draft's, a draft's
+/// `then`). An ask it does not see is as if it were not there.
+fn open_asks(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>) -> R<(Vec<OpenAsk>, Vec<OpenAsk>, HashSet<ItemId>)> {
+    let mut asks = ctx.list::<Ask>("state = 'open' AND json_extract(body, '$.project') = ?", &[Sql::Text(project.to_string())])?;
+    asks.sort_by(|a, b| a.raised.at.cmp(&b.raised.at).then_with(|| a.id.cmp(&b.id)));
+    let (mut hive, mut member, mut asked) = (Vec::new(), Vec::new(), HashSet::new());
+    for ask in asks {
+        if !seen.sees(ctx, &ask)? {
+            continue;
+        }
+        let open = OpenAsk { title: cut(&ask.title, TITLE_CHARS), age_ms: ctx.now.saturating_sub(ask.raised.at).max(0), ask: ask.id.clone() };
+        if ask.for_hive.is_some() {
+            hive.push(open);
+        } else {
+            asked.extend(setting::ask_items(&ask).cloned());
+            member.push(open);
+        }
+    }
+    Ok((hive, member, asked))
+}
+
+/// Whether a count is zero: said in the digest's state only when not.
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// The project's open items held for a member (On you, which notifies
+/// nobody) that wait on nothing and that no ask to the owner the digest
+/// sees is about (`asked`, from [`open_asks`]), by id: an ask raised to
+/// Hive (`for_hive`) never told the owner. Only those an agent placed or
+/// touched (filed by anyone but a member, or claimed once): a member's own
+/// untouched to-do is theirs, never a slip. One the ledger holds now is
+/// Hive's known, as in [`needs_recovery`]; and one an ask to the owner,
+/// seen, was answered about since it last changed has told them already
+/// (an answer moves no item), while an answer from before an agent put it
+/// on them never does. Only items the digest sees (`behind_seen`), with
+/// the ledger's seen holds (a hold is seen exactly when its item is), so
+/// an unseen item is never named, and its absence hints at no hold.
+fn unasked_on_member(
+    ctx: &Ctx,
+    project: &ProjectId,
+    ledger: &CheckInLedger,
+    asked: &HashSet<ItemId>,
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+) -> R<Vec<UnaskedOnMember>> {
+    let mut items: Vec<Item> = Vec::new();
+    for item in ctx.list::<Item>("project = ? AND state = 'open' AND holder_kind = 'member' AND IFNULL(waits_open, 0) = 0", &[Sql::Text(project.to_string())])? {
+        let slipped = matches!(item.holder, Holder::Member { .. })
+            && item.open_waits().next().is_none()
+            && (item.past_count > 0 || item.sources.iter().any(|source| !matches!(source.from, SourceOf::Member { .. })));
+        if slipped && behind_seen.sees(ctx, &item)? {
+            items.push(item);
+        }
+    }
+    items.retain(|item| !asked.contains(&item.id) && !ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0));
+    // Each item as of its own last write (`Item::own_revision`): the
+    // record recounting what waits behind it, across a wall, is no change
+    // the owner was not told of.
+    let Some(since) = items.iter().map(Item::own_revision).min() else { return Ok(Vec::new()) };
+    // The newest answer to a seen ask to the owner about each item, by the
+    // revision it was answered at (its `AskAnswered`), never the ask's own:
+    // a later write to an answered ask (its answer used, a draft's `then`
+    // done) tells the owner nothing new. Read only as far back as the oldest
+    // item left last changed (an ask's revision is never below its answer's).
+    // Answered by the same command as the item (`>=`): an `item_hold` onto
+    // the member after it is always a later revision.
+    let candidates: HashSet<&ItemId> = items.iter().map(|item| &item.id).collect();
+    let mut answered: HashMap<ItemId, Revision> = HashMap::new();
+    for ask in ctx.list::<Ask>(
+        "state = 'answered' AND json_extract(body, '$.project') = ? AND rev >= ?",
+        &[Sql::Text(project.to_string()), Sql::Integer(i64::try_from(since.0).unwrap_or(i64::MAX))],
+    )? {
+        if ask.for_hive.is_some() || !setting::ask_items(&ask).any(|item| candidates.contains(item)) || !seen.sees(ctx, &ask)? {
+            continue;
+        }
+        // No answer on record (its events compacted): it quiets nothing.
+        let Some(at) = answered_rev(ctx, &ask.id)? else { continue };
+        for item in setting::ask_items(&ask) {
+            let newest = answered.entry(item.clone()).or_insert(at);
+            *newest = (*newest).max(at);
+        }
+    }
+    items.retain(|item| !answered.get(&item.id).is_some_and(|rev| *rev >= item.own_revision()));
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(items.into_iter().map(|item| UnaskedOnMember { title: cut(&item.title, TITLE_CHARS), item: item.id }).collect())
+}
+
+/// The revision an ask was last answered at: its newest `AskAnswered`,
+/// this command's own included. None when none is on record.
+fn answered_rev(ctx: &Ctx, ask: &AskId) -> R<Option<Revision>> {
+    let stored: Option<i64> = ctx
+        .conn
+        .prepare_cached("SELECT MAX(rev) FROM events WHERE row_kind = ? AND row_id = ? AND kind = ?")?
+        .query_row([RowKind::Ask.as_str(), ask.as_str(), EventKind::AskAnswered.as_str()], |row| row.get(0))?;
+    let pending = ctx
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::AskAnswered && e.row.kind == RowKind::Ask && e.row.id == ask.as_str())
+        .map(|e| e.rev);
+    Ok(stored.and_then(|rev| u64::try_from(rev).ok()).map(Revision).into_iter().chain(pending).max())
+}
+
+/// What is due: the project's overdue board schedules, its routines due
+/// within the hour, and overdue wakes on what the digest sees: an item
+/// only when `behind_seen` sees it, a thread only when `seen` does (there,
+/// none of the assistant's conversations, across no sealed wall, and seen
+/// by the caller); a wake on one gone is never said.
+fn due(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<String>> {
+    let mut due: Vec<(Millis, String)> = Vec::new();
+    for schedule in ctx.list::<BoardSchedule>("project = ? AND state = 'live' AND next_at <= ?", &[Sql::Text(project.to_string()), Sql::Integer(ctx.now)])? {
+        due.push((schedule.next_at, format!("board schedule in `{}` {} overdue", flat(&schedule.path), span(ctx.now - schedule.next_at))));
+    }
+    // The project's routines that run now or within the hour.
+    for routine in ctx.list::<Routine>(
+        &format!("{} = ? AND json_extract(body, '$.state') IN ('on', 'test') AND json_extract(body, '$.next_at') <= ?", crate::schema::SCOPE_PROJECT),
+        &[Sql::Text(project.to_string()), Sql::Integer(ctx.now.saturating_add(ROUTINE_DUE_WITHIN_MS))],
+    )? {
+        let Some(at) = routine.next_at else { continue };
+        let when = if at <= ctx.now { format!("{} overdue", span(ctx.now - at)) } else { format!("due in {}", span(at - ctx.now)) };
+        due.push((at, format!("routine {} `{}` {when}", cut(&routine.name, TITLE_CHARS), routine.id)));
+    }
+    for wake in ctx.list::<Wake>("state = 'pending' AND due_at IS NOT NULL AND due_at <= ?", &[Sql::Integer(ctx.now)])? {
+        let ours = match &wake.target {
+            WakeTarget::Item { item } => match ctx.get::<Item>(item.as_str())?.filter(|i| i.project.as_ref() == Some(project)) {
+                Some(item) => behind_seen.sees(ctx, &item)?,
+                None => false,
+            },
+            WakeTarget::Thread { thread } => {
+                ctx.get::<Thread>(thread.as_str())?.is_some_and(|t| t.project.as_ref() == Some(project)) && seen.thread_seen(ctx, thread)?
+            }
+        };
+        if let (true, Some(at)) = (ours, wake.due_at) {
+            let on = match &wake.target {
+                WakeTarget::Item { item } => item.to_string(),
+                WakeTarget::Thread { thread } => thread.to_string(),
+            };
+            due.push((at, format!("wake for `{on}` {} overdue", span(ctx.now - at))));
+        }
+    }
+    due.sort();
+    Ok(due.into_iter().map(|(_, line)| line).collect())
+}
+
+// ------------------------------------------------ failing routines, outcomes
+
+/// A run's id, start, end and result (`ok`, `failed`, ...), read by
+/// columns.
+pub(crate) struct RunTimes {
+    pub(crate) id: String,
+    pub(crate) started: Option<Millis>,
+    pub(crate) ended: Option<Millis>,
+    pub(crate) result: Option<String>,
+    /// It failed only for its node's or the hub's sake (`Run::infra`).
+    pub(crate) infra: bool,
+}
+
+/// A routine's newest run, by its columns alone (never `gate_output`):
+/// which it is, when it started, when it ended, how, and whether it failed
+/// only for its node's or the hub's sake. One indexed lookup.
+pub(crate) fn newest_run_times(ctx: &Ctx, routine: &str) -> R<Option<RunTimes>> {
+    let sql = format!(
+        "SELECT id, json_extract(body, '$.started'), json_extract(body, '$.ended'), json_extract(body, '$.result'), \
+         IFNULL(json_extract(body, '$.infra'), 0) FROM {} \
+         WHERE gone = 0 AND json_extract(body, '$.routine') = ?1 ORDER BY json_extract(body, '$.started') DESC LIMIT 1",
+        crate::schema::table(RowKind::Run)
+    );
+    Ok(ctx
+        .conn
+        .prepare_cached(&sql)?
+        .query_row([routine], |row| {
+            Ok(RunTimes {
+                id: row.get(0)?,
+                started: row.get_ref(1)?.as_i64().ok(),
+                ended: row.get_ref(2)?.as_i64().ok(),
+                result: row.get_ref(3)?.as_str().ok().map(str::to_owned),
+                infra: row.get_ref(4)?.as_i64().is_ok_and(|v| v != 0),
+            })
+        })
+        .optional()?)
+}
+
+/// When a routine's newest failed run ended (or started, if it never did).
+fn last_failed_at(ctx: &Ctx, routine: &RoutineId) -> R<Option<Millis>> {
+    let sql = format!(
+        "SELECT IFNULL(json_extract(body, '$.ended'), json_extract(body, '$.started')) FROM {} WHERE gone = 0 \
+         AND json_extract(body, '$.routine') = ?1 AND json_extract(body, '$.result') = 'failed' \
+         ORDER BY json_extract(body, '$.started') DESC LIMIT 1",
+        crate::schema::table(RowKind::Run)
+    );
+    Ok(ctx.conn.prepare_cached(&sql)?.query_row([routine.as_str()], |row| Ok(row.get_ref(0)?.as_i64().ok())).optional()?.flatten())
+}
+
+/// The project's failing routines, most failures first, then by name and
+/// id: runs failed in a row, a watcher crashed or backing off, or a newest
+/// run that failed. One turned off (by Hive, or by the hub after failing
+/// too often) is said only while its failure is newer than the last
+/// check-in (`since_at`; none: always), so it is said once, not at every
+/// check-in after it was dealt with.
+pub(crate) fn failed_routines(ctx: &Ctx, project: &ProjectId, since_at: Option<Millis>) -> R<Vec<FailedRoutine>> {
+    let mut failing = Vec::new();
+    for r in ctx.list::<Routine>(&format!("{} = ?", crate::schema::SCOPE_PROJECT), &[Sql::Text(project.to_string())])? {
+        let (watch_status, watch_error) = match r.watch.as_ref().map(|w| &w.status) {
+            Some(RoutineWatchStatus::Crashed { last_error, .. }) => (Some("crashed"), Some(last_error.clone())),
+            Some(RoutineWatchStatus::Backoff { last_error, .. }) => (Some("backing off"), Some(last_error.clone())),
+            _ => (None, None),
+        };
+        let newest_failed = newest_run_times(ctx, r.id.as_str())?.is_some_and(|run| run.result.as_deref() == Some("failed"));
+        if r.failures == 0 && watch_status.is_none() && !newest_failed {
+            continue;
+        }
+        if r.state == RoutineState::Off {
+            if let Some(since) = since_at {
+                let watched = watch_status.and(r.watch.as_ref().map(|w| w.updated_at));
+                let failed_at = watched.into_iter().chain(last_failed_at(ctx, &r.id)?).max();
+                if failed_at.is_none_or(|at| at <= since) {
+                    continue;
+                }
+            }
+        }
+        let last_error = match watch_error {
+            Some(error) => Some(error),
+            None if newest_failed => crate::reduce::routine::newest_run(ctx, &r.id)?.and_then(|run| run.error),
+            None => None,
+        }
+        .map(|e| cut(&e, ERROR_CHARS))
+        .filter(|e| !e.is_empty());
+        failing.push(FailedRoutine {
+            id: r.id,
+            name: cut(&r.name, TITLE_CHARS),
+            state: r.state,
+            failures: r.failures,
+            watch_status: watch_status.map(str::to_owned),
+            last_error,
+            last_started: r.last_started,
+        });
+    }
+    failing.sort_by(|a, b| b.failures.cmp(&a.failures).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
+    Ok(failing)
+}
+
+/// The project's open outcomes ready to close, by rank then id: nothing
+/// left open or for later under it, and offered or with an item under it
+/// closed or dropped (a new, empty outcome is not ready). A part whose
+/// outcome is ready itself is said with it (counted in its `parts`), not
+/// again. With `since_rev`, only those that became ready after it: the
+/// outcome written, or an item under it closed or dropped, since. Reads the
+/// outcomes' columns, never their whole rows, and skips one it cannot
+/// read: the tick asks this of every idle project, and one bad row never
+/// holds the tick up.
+pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<Vec<ReadyOutcome>> {
+    let sql = format!(
+        "SELECT id, rev, parent, json_extract(body, '$.offered'), json_extract(body, '$.title'), json_extract(body, '$.rank') \
+         FROM {} WHERE gone = 0 AND project = ?1 AND state = 'open'",
+        crate::schema::table(RowKind::Outcome)
+    );
+    let mut open: Vec<(OutcomeId, Revision, Option<OutcomeId>, bool, String, Rank)> = Vec::new();
+    {
+        let mut stmt = ctx.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query([project.as_str()])?;
+        while let Some(row) = rows.next()? {
+            let text = |n: usize| -> R<Option<String>> { Ok(row.get_ref(n)?.as_str().ok().map(str::to_owned)) };
+            let Some(Ok(id)) = text(0)?.map(|id| id.parse::<OutcomeId>()) else { continue };
+            let Some(Ok(rank)) = text(5)?.map(|rank| Rank::parse(&rank)) else { continue };
+            let Ok(rev) = row.get_ref(1)?.as_i64() else { continue };
+            let parent = text(2)?.and_then(|p| p.parse::<OutcomeId>().ok());
+            let offered = row.get_ref(3)?.as_i64().is_ok_and(|on| on != 0);
+            let title = text(4)?.unwrap_or_default();
+            open.push((id, Revision(u64::try_from(rev).unwrap_or(0)), parent, offered, title, rank));
+        }
+    }
+    open.sort_by(|a, b| a.5.cmp(&b.5).then_with(|| a.0.cmp(&b.0)));
+    let mut ready: Vec<(Option<OutcomeId>, ReadyOutcome)> = Vec::new();
+    for (id, rev, parent, offered, title, rank) in open {
+        if crate::derive::owed_under(ctx.conn, &id)? {
+            continue;
+        }
+        let (closed_items, dropped_items, settled_rev) = crate::derive::settled_under(ctx.conn, &id)?;
+        if !offered && closed_items + dropped_items == 0 {
+            continue;
+        }
+        let rev = settled_rev.map_or(rev, |settled| rev.max(settled));
+        ready.push((parent, ReadyOutcome { id, title: cut(&title, TITLE_CHARS), rank, offered, closed_items, dropped_items, parts: 0, rev }));
+    }
+    // A ready part is said with its ready outcome, and counted there.
+    let listed: std::collections::HashSet<OutcomeId> = ready.iter().map(|(_, o)| o.id.clone()).collect();
+    let mut parts: HashMap<OutcomeId, usize> = HashMap::new();
+    let mut top: Vec<ReadyOutcome> = Vec::new();
+    for (parent, outcome) in ready {
+        match parent.filter(|p| listed.contains(p)) {
+            Some(parent) => *parts.entry(parent).or_default() += 1,
+            None => top.push(outcome),
+        }
+    }
+    for outcome in &mut top {
+        outcome.parts = parts.get(&outcome.id).copied().unwrap_or(0);
+    }
+    if let Some(since) = since_rev {
+        top.retain(|o| o.rev > since);
+    }
+    Ok(top)
+}
+
+// ------------------------------------------------------------------ stale
+
+/// The newest revision written at or before `at`, found by its events
+/// (`retention::command_floor`, a search on their sequence, never a read
+/// of every event). None when no event is that old: none written yet, or
+/// all of them let go of.
+pub(crate) fn rev_at_or_before(conn: &rusqlite::Connection, at: Millis) -> R<Option<u64>> {
+    // `command_floor` finds the newest strictly before its cutoff.
+    Ok(crate::retention::command_floor(conn, at.saturating_add(1))?.map(|rev: i64| rev as u64))
+}
+
+/// The project's open, unclaimed items untouched `days` that wait on
+/// nothing and that the digest sees (`behind_seen`), oldest first.
+fn stale(ctx: &Ctx, project: &ProjectId, days: u32, behind_seen: &mut BehindSight<'_>) -> R<Vec<StaleItem>> {
+    if days == 0 {
+        return Ok(Vec::new());
+    }
+    let Some(before) = stale_floor(ctx, days)? else { return Ok(Vec::new()) };
+    // Untouched as of each item's own last write (`Item::own_revision`),
+    // never the record's recount of what waits behind it: a waiter across
+    // a wall coming or going moves no item in or out of Stale. Made at or
+    // before the floor in SQL (its own revision is never below that), the
+    // rest by its own revision here; and only items the digest sees.
+    let mut items = Vec::new();
+    for item in ctx.list::<Item>(
+        "project = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND created_rev <= ?",
+        &[Sql::Text(project.to_string()), Sql::Integer(before as i64)],
+    )? {
+        if item.own_revision().0 <= before && behind_seen.sees(ctx, &item)? {
+            items.push(item);
+        }
+    }
+    items.sort_by(|a, b| a.own_revision().cmp(&b.own_revision()).then_with(|| a.id.cmp(&b.id)));
+    Ok(items.into_iter().map(|item| StaleItem { title: cut(&item.title, TITLE_CHARS), has_outcome: item.outcome.is_some(), item: item.id }).collect())
+}
+
+/// The newest revision an item last written at or before it is stale at,
+/// `days` untouched: none while no event is that old.
+pub(crate) fn stale_floor(ctx: &Ctx, days: u32) -> R<Option<u64>> {
+    let age = Millis::from(days).saturating_mul(DAY_MS);
+    rev_at_or_before(ctx.conn, ctx.now.saturating_sub(age))
+}
+
+// ------------------------------------------------------------------ ready
+
+/// Which items a digest may tell of ([`BehindSight::sees`]): those the
+/// project's own work sees, and, read for a caller (`caller`, as
+/// [`AskSight`] has it), whose owing thread the caller sees too or is gone.
+/// It weighs the ledger's holds, a ready item's overlaps, the stalled
+/// claims, the stuck items and the items that need recovery so, and counts
+/// how many items wait behind a ready item: the owed items waiting on it,
+/// directly or behind an active hold it releases, and on those in turn, as
+/// the record counts `behind` (`derive::behind`), walking only through
+/// what is seen. A hold is walked only when every item it holds (each that
+/// waits or waited on it, and the one that releases it) is seen, as
+/// `setting::Viewer::sees_hold` has it; a waiter not seen is neither
+/// counted nor walked through. So nothing behind a sealed compartment's
+/// wall, in one of the assistant's conversations held from work, or behind
+/// either, is counted.
+pub(crate) struct BehindSight<'a> {
+    project: ProjectId,
+    work: Option<crate::reduce::sight::Viewer>,
+    caller: Option<&'a dyn Fn(&ThreadId) -> bool>,
+    known: HashMap<ItemId, bool>,
+    /// Each hold worked out once ([`BehindSight::sees_hold`]).
+    known_holds: HashMap<HoldId, bool>,
+}
+
+impl<'a> BehindSight<'a> {
+    pub(crate) fn new(project: &ProjectId, caller: Option<&'a dyn Fn(&ThreadId) -> bool>) -> BehindSight<'a> {
+        BehindSight { project: project.clone(), work: None, caller, known: HashMap::new(), known_holds: HashMap::new() }
+    }
+
+    /// Whether an item is seen: by the project's work
+    /// ([`hub::seen_by_project_work`]: one of `self.project`'s own owed by
+    /// no thread with no read; any other, of this project or not, as
+    /// `Viewer::work` sees it),
+    /// and by the caller through the thread that owes it. One whose owing
+    /// thread is gone is left to the project's work, as [`AskSight`] and
+    /// `Viewer::sees_item` leave it: a caller that sees live threads only
+    /// still sees the project's own.
+    pub(crate) fn sees(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        if let Some(seen) = self.known.get(&item.id) {
+            return Ok(*seen);
+        }
+        let caller_sees = match (&self.caller, &item.thread) {
+            (Some(sees), Some(owner)) => sees(owner) || ctx.get::<Thread>(owner.as_str())?.is_none(),
+            _ => true,
+        };
+        let seen = caller_sees && hub::seen_by_project_work(ctx, &self.project, item, &mut self.work)?;
+        self.known.insert(item.id.clone(), seen);
+        Ok(seen)
+    }
+
+    /// Whether a hold `releasing` releases is seen: every item that waits
+    /// or waited on it (open and resolved waits alike) and `releasing`.
+    /// Worked out once per hold: its releasing item is always `releasing`
+    /// (found by `release_item`), and nothing changes while a digest reads.
+    fn sees_hold(&mut self, ctx: &Ctx, hold: &Hold, releasing: &Item) -> R<bool> {
+        if let Some(seen) = self.known_holds.get(&hold.id) {
+            return Ok(*seen);
+        }
+        let seen = self.hold_seen(ctx, hold, releasing)?;
+        self.known_holds.insert(hold.id.clone(), seen);
+        Ok(seen)
+    }
+
+    fn hold_seen(&mut self, ctx: &Ctx, hold: &Hold, releasing: &Item) -> R<bool> {
+        if !self.sees(ctx, releasing)? {
+            return Ok(false);
+        }
+        let held = ctx.list::<Item>(
+            "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
+             WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)",
+            &[Sql::Text(hold.id.to_string())],
+        )?;
+        for item in &held {
+            if !self.sees(ctx, item)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// How many items wait behind `item` that are seen.
+    fn behind(&mut self, ctx: &Ctx, item: &Item) -> R<u32> {
+        // Never more than the record counts: none there, none here.
+        if item.behind == 0 || !item.state.owed() {
+            return Ok(0);
+        }
+        let waiting_on = |kind: &str, on: &str| -> R<Vec<Item>> {
+            ctx.list::<Item>(
+                "id IN (SELECT item FROM wait_edge WHERE on_kind = ? AND on_id = ?)",
+                &[Sql::Text(kind.to_owned()), Sql::Text(on.to_owned())],
+            )
+        };
+        let mut walked: std::collections::HashSet<ItemId> = std::collections::HashSet::from([item.id.clone()]);
+        let mut frontier: std::collections::VecDeque<Item> = std::collections::VecDeque::from([item.clone()]);
+        let mut count = 0u32;
+        while let Some(current) = frontier.pop_front() {
+            let mut next = waiting_on("item", current.id.as_str())?;
+            let holds = ctx.list::<Hold>("state = 'active' AND release_item = ?", &[Sql::Text(current.id.to_string())])?;
+            for hold in holds {
+                if hold.state == HoldState::Active && self.sees_hold(ctx, &hold, &current)? {
+                    next.extend(waiting_on("hold", hold.id.as_str())?);
+                }
+            }
+            for waiter in next {
+                if walked.contains(&waiter.id) || !waiter.state.owed() || !self.sees(ctx, &waiter)? {
+                    continue;
+                }
+                walked.insert(waiter.id.clone());
+                count = count.saturating_add(1);
+                frontier.push_back(waiter);
+            }
+        }
+        Ok(count)
+    }
+}
+
+/// Whether an item keeps words it was handed on with (`Item::held_note`).
+fn says_note(item: &Item) -> bool {
+    // The kept note alone, never the events ([`kept_ready`] reads those,
+    // for the rows it keeps): a few items from before notes were kept show
+    // a `[HOLD NOTE: …]` and still count as un-noted. Each is right once
+    // handed on again, so they are not worth an event read an un-noted item.
+    item.held_note.as_deref().is_some_and(|note| !note.trim().is_empty())
+}
+
+/// Which ready items of a project their note says were placed
+/// ([`ReadyItem::noted`], a ledger hold aside). Each item, and each thread
+/// that wrote a note, is read once a digest: its role counts and its ready
+/// items ask of the same ones, and nothing is written between.
+struct Notes<'a> {
+    project: &'a ProjectId,
+    noted: HashMap<ItemId, bool>,
+    workers: HashMap<ThreadId, bool>,
+}
+
+impl<'a> Notes<'a> {
+    fn new(project: &'a ProjectId) -> Notes<'a> {
+        Notes { project, noted: HashMap::new(), workers: HashMap::new() }
+    }
+
+    /// Whether the item says a note, the hub does not start it itself, and
+    /// the note is not a worker's ([`Notes::a_workers`]).
+    fn noted(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        if !says_note(item) {
+            return Ok(false);
+        }
+        if let Some(noted) = self.noted.get(&item.id) {
+            return Ok(*noted);
+        }
+        let noted = !hub_starts(ctx, item)? && !self.a_workers(ctx, item)?;
+        self.noted.insert(item.id.clone(), noted);
+        Ok(noted)
+    }
+
+    /// Whether the note an item keeps is a worker's ("Step 1 done, needs a
+    /// review"): its next step waits for Hive, whoever it is held for, and
+    /// however the worker's claim ended. Told by who handed it on last, as
+    /// every hand-on sets the note anew: a thread that is not this
+    /// project's Hive. Hive's own, the member's, and one whose hand-on is
+    /// no longer in the history say it was placed. Read only for an item
+    /// that says a note.
+    fn a_workers(&mut self, ctx: &Ctx, item: &Item) -> R<bool> {
+        let Some(Actor::Thread { thread }) = last_handed_on_by(ctx, &item.id)? else { return Ok(false) };
+        if let Some(worker) = self.workers.get(&thread) {
+            return Ok(*worker);
+        }
+        // Removed or not: a check-in's thread is removed once it ages out,
+        // and what it noted is Hive's still.
+        let worker = match crate::reduce::registry::any_thread(ctx.conn, thread.as_str())? {
+            Some(by) => {
+                let hives = may::role_of(ctx, &by)?.is_some_and(|role| role.project_role == Some(ProjectRole::Hive));
+                !(hives && by.project.as_ref() == Some(self.project))
+            }
+            None => false,
+        };
+        self.workers.insert(thread, worker);
+        Ok(worker)
+    }
+}
+
+/// Who handed an item on last (its newest `item.held`, of this change or an
+/// earlier one).
+fn last_handed_on_by(ctx: &Ctx, item: &ItemId) -> R<Option<Actor>> {
+    if let Some(event) = ctx.events.iter().rev().find(|e| e.kind == EventKind::ItemHeld && e.row.id == item.as_str()) {
+        return Ok(Some(event.actor.clone()));
+    }
+    let mut statement = ctx.conn.prepare_cached("SELECT actor FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")?;
+    let newest: Option<String> = statement
+        .query_row(rusqlite::params![RowKind::Item.as_str(), item.as_str(), EventKind::ItemHeld.as_str()], |row| row.get(0))
+        .optional()?;
+    Ok(newest.map(|by| serde_json::from_str(&by)).transpose()?)
+}
+
+/// Whether the hub starts a ready item itself, so any note on it holds
+/// nothing: `hub::hub_starts`, its outcome known to be open (what is ready
+/// leaves out work under one that is not), so that is not read again.
+fn hub_starts(ctx: &Ctx, item: &Item) -> R<bool> {
+    Ok(hub::auto_dispatchable(item) && hub::dispatch_role(ctx, item)?.is_some())
+}
+
+/// A ready item as [`ranked_ready`] orders it: the item, its row (who
+/// handed it on, its hold note and what waits behind it not yet read:
+/// [`kept_ready`] reads them for what is kept), and the role it is held for.
+struct RankedReady {
+    item: Item,
+    row: ReadyItem,
+    role: Option<RoleId>,
+    /// Its conflict (`row.conflict`) is paths or touches meeting on a broad
+    /// path (`hub::ConflictReason::is_broad_touch`), judged before its words
+    /// were cut and before an anchored touch read as an absolute folder:
+    /// what [`touch_fanout`] weighs.
+    broad_touch_conflict: bool,
+}
+
+/// The ready items ([`hub::ready_now`], only those the project's work
+/// sees) the digest sees (`behind_seen`), placeable ones first
+/// ([`ReadyItem::actionable`]; [`ordered_ready`]), then those that say a
+/// hold note, then those held back, a higher outcome's first within each.
+/// Nothing here reads who handed an item on or what waits behind it, but
+/// for an item that says a note, whether a worker's ([`Notes::a_workers`]):
+/// [`kept_ready`] reads those for the rows kept alone.
+/// What is ready is `known` when the caller read it in this change already,
+/// else read here against `busy`, the project's [`hub::Busy`] the digest
+/// read once for this and its lanes alike. `turns` are the bounded roles,
+/// each with its free room (0: full): the most turns it takes.
+#[allow(clippy::too_many_arguments)]
+fn ranked_ready(
+    ctx: &Ctx,
+    project: &ProjectId,
+    ledger: &CheckInLedger,
+    behind_seen: &mut BehindSight<'_>,
+    notes: &mut Notes<'_>,
+    busy: &hub::Busy,
+    known: Option<&[Item]>,
+    turns: &HashMap<RoleId, u32>,
+) -> R<Vec<RankedReady>> {
+    // Each outcome's place among the project's by rank, the first 1.
+    let mut by_rank = ctx.list::<Outcome>("project = ?", &[Sql::Text(project.to_string())])?;
+    by_rank.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let places: HashMap<OutcomeId, u32> = by_rank.into_iter().enumerate().map(|(at, o)| (o.id, u32::try_from(at + 1).unwrap_or(u32::MAX))).collect();
+    let mut outcomes: HashMap<OutcomeId, Option<Rank>> = HashMap::new();
+    let mut roles: HashMap<RoleId, Option<String>> = HashMap::new();
+    let mut ranked = Vec::new();
+    let read;
+    let items: &[Item] = match known {
+        Some(items) => items,
+        None => {
+            read = hub::ready_now_with_busy(ctx, project, Some(busy))?;
+            &read
+        }
+    };
+    for item in items.iter().cloned() {
+        if !behind_seen.sees(ctx, &item)? {
+            continue;
+        }
+        let outcome_rank = match &item.outcome {
+            Some(id) => match outcomes.get(id) {
+                Some(rank) => rank.clone(),
+                None => {
+                    let rank = ctx.get::<Outcome>(id.as_str())?.map(|o| o.rank);
+                    outcomes.insert(id.clone(), rank.clone());
+                    rank
+                }
+            },
+            None => None,
+        };
+        ranked.push((outcome_rank, item));
+    }
+    // A higher outcome's items first, whatever their own rank; items under
+    // no outcome last; then the item's rank, then its id.
+    ranked.sort_by(|(a_rank, a), (b_rank, b)| {
+        let key = |rank: &Option<Rank>| (rank.is_none(), rank.clone());
+        key(a_rank).cmp(&key(b_rank)).then_with(|| a.rank.cmp(&b.rank)).then_with(|| a.id.cmp(&b.id))
+    });
+    let mut out = Vec::with_capacity(ranked.len());
+    for (outcome_rank, item) in ranked {
+        let role_id = match &item.holder {
+            Holder::Agent { role: Some(id) } => Some(id.clone()),
+            _ => None,
+        };
+        let role = match &role_id {
+            Some(id) => match roles.get(id) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = ctx.get::<Role>(id.as_str())?.map(|r| flat(&r.name));
+                    roles.insert(id.clone(), name.clone());
+                    name
+                }
+            },
+            None => None,
+        };
+        let overlaps = seen_overlap(ctx, &item, behind_seen)?;
+        let hub_starts = hub_starts(ctx, &item)?;
+        let tag = if overlaps.is_some() {
+            "overlap_undecided"
+        } else if hub_starts {
+            "auto_dispatch"
+        } else {
+            "held_for_hive"
+        };
+        // An expired hold holds nothing: the Held section says so.
+        let held = ledger.holds.iter().find(|hold| hold.item == item.id && hold.remaining_check_ins > 0).map(|hold| cut(&hold.reason, WORDS_CHARS));
+        let noted = held.is_none() && notes.noted(ctx, &item)?;
+        let conflict = busy.conflict_reason(&item);
+        let broad_touch_conflict = conflict.as_ref().is_some_and(hub::ConflictReason::is_broad_touch);
+        let row = ReadyItem {
+            title: cut(&item.title, TITLE_CHARS),
+            outcome_rank: outcome_rank.map(|rank| rank.to_string()),
+            outcome_place: item.outcome.as_ref().and_then(|o| places.get(o).copied()),
+            role,
+            behind: 0,
+            tag,
+            overlaps,
+            held,
+            handed_back: None,
+            hold_note: None,
+            noted,
+            lanes: item.lanes.clone(),
+            conflict: conflict.map(|why| cut(&why.words(), WORDS_CHARS)),
+            item: item.id.clone(),
+        };
+        out.push(RankedReady { item, row, role: role_id, broad_touch_conflict });
+    }
+    Ok(ordered_ready(out, turns))
+}
+
+/// Ready items in rank order (`ranked`), as the digest names them: first
+/// the placeable ones ([`ReadyItem::actionable`]), then those only their
+/// hold note keeps from it ([`ReadyItem::noted_alone`]: in review, in the
+/// merge queue), each of the two in turns ([`in_turns`]), the second with
+/// the room the first left; then those held back, in rank order. So an
+/// item nobody has looked at is never past one Hive already placed
+/// somewhere, however high that one's outcome ranks. `turns` is each
+/// bounded role's free room, 0 for a full one (what is ready leaves out
+/// what is held for a full role: `hub::ready_now`).
+fn ordered_ready(ranked: Vec<RankedReady>, turns: &HashMap<RoleId, u32>) -> Vec<RankedReady> {
+    let mut room = turns.clone();
+    let (placeable, rest): (Vec<RankedReady>, Vec<RankedReady>) = ranked.into_iter().partition(|r| r.row.actionable());
+    let (noted, waiting): (Vec<RankedReady>, Vec<RankedReady>) = rest.into_iter().partition(|r| r.row.noted_alone());
+    let mut out = in_turns(placeable, &mut room);
+    out.extend(in_turns(noted, &mut room));
+    out.extend(waiting);
+    out
+}
+
+/// `ranked` (in rank order) in rounds, each bounded role with free room
+/// (`room`, taken from as it goes) taking one a round (the role whose best
+/// item ranks first going first) until it has none left, then each of the
+/// rest taking one a round: each role with no bound (the workspace's and
+/// Hive's too), and the items held for no role (Hive's to place) together
+/// as one, in the order each's best item ranks; then the bounded roles'
+/// items past their room, a full role's every one, in rank order. So no
+/// one role's backlog, bounded or not, crowds any other role or the
+/// role-less items out of what the digest keeps, and a role with no room
+/// left takes no turn from one with some.
+fn in_turns(ranked: Vec<RankedReady>, room: &mut HashMap<RoleId, u32>) -> Vec<RankedReady> {
+    use std::collections::VecDeque;
+    let mut out = Vec::with_capacity(ranked.len());
+    // Each bounded role, in the order its best item ranks, with its items
+    // in rank order, each with its place in that order.
+    let mut queues: Vec<(RoleId, VecDeque<(usize, RankedReady)>)> = Vec::new();
+    // The rest, one queue each (each role, and none for the role-less), in
+    // the order each's best item ranks: never a map's order.
+    let mut rest_queues: Vec<(Option<RoleId>, VecDeque<RankedReady>)> = Vec::new();
+    for (at, ready) in ranked.into_iter().enumerate() {
+        match ready.role.clone().filter(|role| room.contains_key(role)) {
+            Some(role) => match queues.iter_mut().find(|(key, _)| *key == role) {
+                Some((_, queue)) => queue.push_back((at, ready)),
+                None => queues.push((role, VecDeque::from([(at, ready)]))),
+            },
+            None => match rest_queues.iter_mut().find(|(key, _)| key == &ready.role) {
+                Some((_, queue)) => queue.push_back(ready),
+                None => rest_queues.push((ready.role.clone(), VecDeque::from([ready]))),
+            },
+        }
+    }
+    loop {
+        let mut took = false;
+        for (role, queue) in &mut queues {
+            let Some(free) = room.get_mut(role).filter(|free| **free > 0) else { continue };
+            if let Some((_, ready)) = queue.pop_front() {
+                out.push(ready);
+                *free -= 1;
+                took = true;
+            }
+        }
+        for (_, queue) in &mut rest_queues {
+            if let Some(ready) = queue.pop_front() {
+                out.push(ready);
+                took = true;
+            }
+        }
+        if !took {
+            break;
+        }
+    }
+    let mut past_room: Vec<(usize, RankedReady)> = queues.into_iter().flat_map(|(_, queue)| queue).collect();
+    past_room.sort_by_key(|(at, _)| *at);
+    out.extend(past_room.into_iter().map(|(_, ready)| ready));
+    out
+}
+
+/// The rows of the ready items a digest keeps, with who handed each on
+/// (named through `seen`), the note it was held back with and what waits
+/// behind it: read for these alone, never for one left out.
+fn kept_ready(ctx: &Ctx, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>, kept: Vec<RankedReady>) -> R<Vec<ReadyItem>> {
+    let mut out = Vec::with_capacity(kept.len());
+    for RankedReady { item, mut row, .. } in kept {
+        row.behind = behind_seen.behind(ctx, &item)?;
+        row.handed_back = match hub::handed_back(ctx, &item)? {
+            Some(back) => Some(format!("{} {}", handed_back_by(ctx, seen, &back)?, span(ctx.now.saturating_sub(back.at).max(0)))),
+            None => None,
+        };
+        // One the hub starts itself says no note; any other is Hive's to
+        // place, `auto_dispatch` on or not (gated, for any role or Hive's,
+        // a role the hub may not start, sent back, an overlap Hive must
+        // decide first), and says why it was handed on.
+        row.hold_note = if row.held.is_none() && row.tag != "auto_dispatch" {
+            // This round's alone ([`hub::current_held_note`]): never one a
+            // run since took, nor the last round's on a reopened item. On
+            // one line as outside text is ([`hub::as_data`]: no format
+            // marks or control characters), and no `]` to close the
+            // `[HOLD NOTE: …]` it is shown in early.
+            hub::current_held_note(ctx, &item)?.map(|note| cut(&hub::as_data(&note).replace(']', ")"), WORDS_CHARS)).filter(|note| !note.is_empty())
+        } else {
+            None
+        };
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// The ids of the roles in the project's scope `asked` names: its own, and
+/// the workspace's shared ones (never a built-in system job's); by id, or
+/// by name in any case and spacing. One that names none of them is
+/// refused, naming those roles alone, so a role of another project or a
+/// system job's is never matched nor told, and a misspelt one never reads
+/// as an empty page.
+fn roles_named(ctx: &Ctx, project: &ProjectId, asked: &str) -> R<HashSet<RoleId>> {
+    let asked = asked.trim();
+    let lower = flat(asked).to_lowercase();
+    let in_scope = format!("{scope} = ? OR {scope} IS NULL", scope = crate::schema::SCOPE_PROJECT);
+    let own: Vec<Role> = ctx
+        .list::<Role>(&in_scope, &[Sql::Text(project.to_string())])?
+        .into_iter()
+        .filter(|role| match &role.scope {
+            Scope::Project { project: of } => of == project,
+            Scope::Workspace => role.built_in.is_none(),
+        })
+        .collect();
+    let named: HashSet<RoleId> = own.iter().filter(|role| role.id.as_str() == asked || flat(&role.name).to_lowercase() == lower).map(|role| role.id.clone()).collect();
+    if named.is_empty() {
+        let mut names: Vec<String> = own.iter().map(|role| flat(&role.name)).collect();
+        names.sort();
+        names.dedup();
+        let names = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+        return invalid(format!("no role `{}` in this project; its roles: {names}", cut(&flat(asked), TITLE_CHARS)));
+    }
+    Ok(named)
+}
+
+/// Who handed a ready item on ([`hub::handed_back`]), as the digest says
+/// it: the role's name only when the digest sees that run's thread
+/// (`seen`) and the role is this project's own; else `a worker`, so no
+/// unseen thread's role nor another project's or the workspace's is told.
+fn handed_back_by(ctx: &Ctx, seen: &mut AskSight<'_>, back: &hub::HandedBack) -> R<String> {
+    let unnamed = || Ok("a worker".to_owned());
+    let Some(id) = &back.role else { return unnamed() };
+    if !seen.thread_seen(ctx, &back.thread)? {
+        return unnamed();
+    }
+    match ctx.get::<Role>(id.as_str())? {
+        Some(role) if matches!(&role.scope, Scope::Project { project: of } if of == &seen.project) => Ok(flat(&role.name)),
+        _ => unnamed(),
+    }
+}
+
+// ------------------------------------------------------------------ digest
+
+/// A project's digest as it stands now, `since` the revision its last
+/// periodic check-in opened at (none: no delta is said). Reads only. Its
+/// asks, open, changed since and waited on in the ledger alike, are those
+/// the project's own work sees, and, read for a caller, whose threads the
+/// caller sees too (`caller`, [`AskSight`]). The holds its ledger keeps
+/// (`ledger.holds`, the `Held` section and each ready item's `held`) are
+/// those on items the project's own work sees, and, read for a caller,
+/// whose owing thread the caller sees too (`caller`, [`BehindSight::sees`]):
+/// none on an item one of the assistant's conversations owes, nor one
+/// owed across a sealed wall, nor one no longer there. Its stalled claims,
+/// stuck items and items that need recovery (and their counts) are of
+/// items seen so too: none owed across a sealed wall, by a straddling
+/// helper, by one of the assistant's conversations, or by a live thread
+/// the caller does not see; one owed by no thread always is. So are the
+/// items On you with no ask, the stale and the ready ones, each role's
+/// ready count, the delta's closed, unblocked, lapsed, reclaimed and stuck
+/// items, and the overdue wakes on items and threads: each named and
+/// counted only when seen. What it says of the board (its queues, threads
+/// marked ready, recent posts) is held to `board`, the reader's read gate
+/// (`board::read_gate`, or the Hive seat's for the periodic check-in): only
+/// channels it allows are counted, and with none nothing of the board is.
+pub(crate) fn digest(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    digest_reaching(ctx, project, since, since_at, caller, board, None, sees_rules)
+}
+
+/// [`digest`], the connections it names held to those that reach the
+/// caller too (`reaches`, as a read of connections holds them: none for
+/// the member and the hub's own check-in, reached by them all).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn digest_reaching(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    reaches: Option<&dyn Fn(&Reach) -> bool>,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    digest_with_ready(ctx, project, since, since_at, caller, board, reaches, None, None, sees_rules)
+}
+
+/// [`digest_reaching`], given the project's ready items
+/// ([`hub::ready_now`]) when its caller read them in this change already,
+/// nothing written since (a periodic check-in opening): those items are
+/// not read again. Here the project's [`hub::Busy`] is read once, and that
+/// one read serves both [`ranked_ready`] and [`lane_loads_of`] (a caller giving
+/// `known_ready` may have read a `Busy` of its own to find them); its
+/// roles' room is read once for the roles and the free slots.
+///
+/// `counted`: the claims this check-in counts one more check-in of
+/// (`check_in_ops::stalled_to_count`), when they are not written yet: each
+/// is said as it will stand.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn digest_with_ready(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    reaches: Option<&dyn Fn(&Reach) -> bool>,
+    known_ready: Option<&[Item]>,
+    counted: Option<&HashSet<ItemId>>,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, known_ready, counted, None, sees_rules)
+}
+
+/// [`digest_reaching`], its ready items paged through `filter`
+/// (`project.check_in_state`): only those it matches, past its offset and
+/// up to its limit, each read only after the digest sees it; who handed
+/// one on and its hold note read for the page alone. Every other count,
+/// the friction and each role's room are the whole digest's, and
+/// `ready_page` says where the page stands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn digest_filtered(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    reaches: Option<&dyn Fn(&Reach) -> bool>,
+    filter: &ReadyFilter,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, None, Some(filter), sees_rules)
+}
+
+/// A digest that takes this long, in milliseconds, or longer says where its
+/// time went.
+const SLOW_DIGEST_MS: u128 = 250;
+
+/// Where a digest's time went, step by step: names and numbers alone.
+struct Laps {
+    began: std::time::Instant,
+    at: std::time::Instant,
+    spent: Vec<(&'static str, u128)>,
+}
+
+impl Laps {
+    fn start() -> Laps {
+        let now = std::time::Instant::now();
+        Laps { began: now, at: now, spent: Vec::new() }
+    }
+
+    /// The step `name` ended now; the next begins.
+    fn end(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.spent.push((name, now.duration_since(self.at).as_millis()));
+        self.at = now;
+    }
+
+    fn line(&self, project: &ProjectId) -> Option<String> {
+        let run_ms = self.began.elapsed().as_millis();
+        if run_ms < SLOW_DIGEST_MS {
+            return None;
+        }
+        let steps: Vec<String> = self.spent.iter().filter(|(_, ms)| *ms > 0).map(|(name, ms)| format!("{name}={ms}ms")).collect();
+        Some(format!("pill-record: slow check-in digest: project={project} run_ms={run_ms} phases=[{}]", steps.join(" ")))
+    }
+
+    fn say(&self, project: &ProjectId) {
+        if let Some(line) = self.line(project) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn digest_inner(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    reaches: Option<&dyn Fn(&Reach) -> bool>,
+    known_ready: Option<&[Item]>,
+    counted: Option<&HashSet<ItemId>>,
+    filter: Option<&ReadyFilter>,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    let id = &project.id;
+    let mut laps = Laps::start();
+    // The role a filter asks for, checked before anything else is read: a
+    // blank one asks for none, and one naming no role in scope is refused
+    // at once.
+    let roles_asked = match filter.and_then(ReadyFilter::role_asked) {
+        Some(asked) => Some(roles_named(ctx, id, &asked)?),
+        None => None,
+    };
+    let mut seen = AskSight::new(id, caller);
+    let mut behind_seen = BehindSight::new(id, caller);
+    // The asks the ledger waits on, as its open asks are: only those seen
+    // (`seen`), one no longer there never. The project's own row keeps
+    // them all (the member's too), for `open_periodic` to prune.
+    let mut ledger = project.check_in_ledger.clone();
+    let mut waiting = Vec::with_capacity(ledger.pending_asks.len());
+    for pending in std::mem::take(&mut ledger.pending_asks) {
+        if let Some(ask) = ctx.get::<Ask>(pending.ask.as_str())? {
+            if seen.sees(ctx, &ask)? {
+                waiting.push(pending);
+            }
+        }
+    }
+    ledger.pending_asks = waiting;
+    // The holds the ledger keeps, alike: only those on an item seen
+    // (`behind_seen`), one no longer there never, so no unseen item's id,
+    // reason or recheck condition is told. The project's own row keeps
+    // them all (the member's too), for `open_periodic` to count down and
+    // prune. The lists below that a hold keeps an item out of
+    // (`needs_recovery`, `unasked_on_member`) read these seen holds: they
+    // name only seen items, and a hold is seen exactly when its item is
+    // (one cache), so hiding a hold never puts its item there.
+    // A kept hold names the item whose close ends it (`release_item`) only
+    // when that item is seen the same way: one held from the work or the
+    // caller is left out, the hold told without it.
+    let mut held = Vec::with_capacity(ledger.holds.len());
+    let mut release_item_states = HashMap::new();
+    for mut hold in std::mem::take(&mut ledger.holds) {
+        if let Some(item) = ctx.get::<Item>(hold.item.as_str())? {
+            if behind_seen.sees(ctx, &item)? {
+                if let Some(release) = &hold.release_item {
+                    let seen = match ctx.get::<Item>(release.as_str())? {
+                        Some(releasing) if behind_seen.sees(ctx, &releasing)? => Some(releasing.state),
+                        _ => None,
+                    };
+                    match seen {
+                        Some(state) => {
+                            release_item_states.insert(release.clone(), state);
+                        }
+                        None => hold.release_item = None,
+                    }
+                }
+                held.push(hold);
+            }
+        }
+    }
+    ledger.holds = held;
+    laps.end("ledger");
+    let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, id, &mut seen)?;
+    let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
+    laps.end("asks");
+    let mut stalled = stalled(ctx, id, &mut seen, &mut behind_seen)?;
+    if let Some(counted) = counted {
+        for claim in stalled.iter_mut().filter(|claim| !claim.ungoverned && counted.contains(&claim.item)) {
+            claim.idle_check_ins = claim.idle_check_ins.saturating_add(1);
+        }
+    }
+    laps.end("stalled");
+    let stalled_count = stalled.len();
+    let policy = &project.check_in_policy;
+    let nudge_after_ms = crate::check_in_ops::stalled_after(policy);
+    let (stalled_governed, stalled_longest) = stalled_governed(&stalled, nudge_after_ms);
+    let failed_count = stalled.iter().filter(|s| s.failed).count();
+    // Failed claims first, never crowded out by healthy ones past their cap.
+    let (failed, healthy): (Vec<StalledClaim>, Vec<StalledClaim>) = stalled.into_iter().partition(|s| s.failed);
+    let stalled: Vec<StalledClaim> = failed.into_iter().take(FAILED_MOST).chain(healthy.into_iter().take(STALLED_MOST)).collect();
+    let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
+    let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
+    laps.end("recovery");
+    let due = due(ctx, id, &mut seen, &mut behind_seen)?;
+    let stale_days = project.check_in_policy.stale_days();
+    let stale = stale(ctx, id, stale_days, &mut behind_seen)?;
+    laps.end("due");
+    let busy = hub::Busy::of(ctx, id)?;
+    laps.end("busy");
+    // Each role's room, read once: the free slots are its bounded roles'
+    // free room summed, as [`free_slots`] counts them, and the bounded
+    // roles take turns among the placeable ready items, as many as their
+    // room: a full one none, never as if it had no bound.
+    let mut notes = Notes::new(id);
+    let roles = role_rooms(ctx, id, &ledger, &busy, &mut behind_seen, &mut notes)?;
+    laps.end("roles");
+    let free_slots = slots_free(&roles);
+    let turns: HashMap<RoleId, u32> = roles
+        .iter()
+        .filter(|r| r.at_once.is_some())
+        .filter_map(|r| r.free.map(|free| (r.role.clone(), u32::try_from(free.max(0)).unwrap_or(u32::MAX))))
+        .collect();
+    // Each ready item's `held` from the seen holds alone (`ledger`).
+    let ranked = ranked_ready(ctx, id, &ledger, &mut behind_seen, &mut notes, &busy, known_ready, &turns)?;
+    laps.end("ready");
+    let ready_count = ranked.len();
+    let ready_actionable_count = ranked.iter().filter(|r| r.row.actionable()).count();
+    let ready_noted_count = ranked.iter().filter(|r| r.row.noted_alone()).count();
+    let ready_held_count = ranked.iter().filter(|r| r.row.held.is_some()).count();
+    let ready_conflicted_count = ranked.iter().filter(|r| r.row.conflict.is_some() || r.row.overlaps.is_some()).count();
+    let board_gate = board;
+    let board = match board_gate {
+        Some(gate) => board_depth(ctx, id, gate)?,
+        None => BoardDepth::default(),
+    };
+    laps.end("board_depth");
+    // Counted from every ready item, borrowed before the page takes them.
+    let friction = {
+        let all_ready: Vec<&ReadyItem> = ranked.iter().map(|r| &r.row).collect();
+        let broad_touch: Vec<&str> = ranked.iter().filter(|r| r.broad_touch_conflict).filter_map(|r| r.row.conflict.as_deref()).collect();
+        friction(&Friction {
+            cards: &project.check_in_scorecards,
+            ready: &all_ready,
+            broad_touch: &broad_touch,
+            ready_actionable_count,
+            free_slots,
+            stalled_governed,
+            stalled_longest,
+            board: &board,
+        })
+    };
+    let (ready, ready_page) = match filter {
+        None => (kept_ready(ctx, &mut seen, &mut behind_seen, ranked.into_iter().take(READY_MOST).collect())?, None),
+        Some(filter) => {
+            let matching: Vec<RankedReady> = ranked
+                .into_iter()
+                .filter(|r| !filter.actionable_only || r.row.actionable())
+                .filter(|r| roles_asked.as_ref().is_none_or(|ids| r.role.as_ref().is_some_and(|role| ids.contains(role))))
+                .collect();
+            let total = matching.len();
+            let offset = usize::try_from(filter.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+            let limit = filter.limit.map_or(READY_MOST, |n| usize::try_from(n.clamp(1, READY_PAGE_MOST)).unwrap_or(READY_MOST));
+            let rows: Vec<RankedReady> = matching.into_iter().skip(offset).take(limit).collect();
+            let page = ReadyPage { ready_total_matching: total, ready_offset: offset, ready_limit: limit, ready_has_more: offset.saturating_add(rows.len()) < total };
+            (kept_ready(ctx, &mut seen, &mut behind_seen, rows)?, Some(page))
+        }
+    };
+    let failed = failed_routines(ctx, id, since_at)?;
+    laps.end("ready_page");
+    let outcomes_ready = ready_outcomes(ctx, id, None)?;
+    laps.end("outcomes_ready");
+    // A project's first check-in reads the last day's, as the board's
+    // recent posts do.
+    let (member_discussions, member_discussions_count) = member_discussions(ctx, id, since_at.unwrap_or_else(|| ctx.now.saturating_sub(DAY_MS)), caller)?;
+    laps.end("discussions");
+    let board_activity = match board_gate {
+        Some(gate) => board_activity(ctx, id, since, gate, &mut seen)?,
+        None => Vec::new(),
+    };
+    laps.end("board_activity");
+    let active_outcomes = active_outcomes(ctx, project, &mut seen, &mut behind_seen)?;
+    laps.end("active_outcomes");
+    let connections = connections_needing_attention(ctx, id, reaches)?;
+    let (playbooks, playbooks_count) = project_playbooks(ctx, id)?;
+    // Only for a reader the project's wiki is open to (`sees_rules`).
+    let rules_page = if sees_rules { rules_page(ctx, id)? } else { None };
+    laps.end("wiki");
+    let delta = match since {
+        Some(since) => Some(delta(ctx, project, since, &mut seen, &mut behind_seen)?),
+        None => None,
+    };
+    laps.end("delta");
+    let lanes = lane_loads_of(ctx, project, &busy, Some(&mut behind_seen))?;
+    laps.end("lanes");
+    laps.say(id);
+    Ok(CheckInDigest {
+        project: Some(id.clone()),
+        at: ctx.now,
+        roles,
+        free_slots,
+        board,
+        delta,
+        stalled_count,
+        failed_count,
+        stalled,
+        stuck_count: stuck.len(),
+        stuck: stuck.into_iter().take(STUCK_MOST).collect(),
+        needs_recovery_count,
+        needs_recovery,
+        asks_for_hive_count: asks_for_hive.len(),
+        asks_for_hive: asks_for_hive.into_iter().take(ASKS_MOST).collect(),
+        member_asks_count: member_asks.len(),
+        member_asks: member_asks.into_iter().take(ASKS_MOST).collect(),
+        unasked_on_member_count: unasked_on_member.len(),
+        unasked_on_member: unasked_on_member.into_iter().take(ASKS_MOST).collect(),
+        due_count: due.len(),
+        due: due.into_iter().take(ASKS_MOST).collect(),
+        stale_count: stale.len(),
+        stale: stale.into_iter().take(STALE_MOST).collect(),
+        stale_days,
+        lanes,
+        ready_count,
+        ready,
+        ready_actionable_count,
+        ready_noted_count,
+        ready_held_count,
+        ready_conflicted_count,
+        ready_page,
+        failed_routines_count: failed.len(),
+        failed_routines: failed.into_iter().take(FAILED_ROUTINES_MOST).collect(),
+        outcomes_ready_count: outcomes_ready.len(),
+        outcomes_ready: outcomes_ready.into_iter().take(READY_OUTCOMES_MOST).collect(),
+        ledger,
+        release_item_states,
+        scorecards: project.check_in_scorecards.iter().rev().take(SCORECARDS_SHOWN).rev().cloned().collect(),
+        friction,
+        member_discussions,
+        member_discussions_count,
+        // The periodic check-in opening sets its own (the row's was just
+        // stamped, so this reads nothing there).
+        horizon_check: match horizon_due_since(project, ctx.now) {
+            Some(at) if hub::periodic_would_open(ctx, project)? => Some(ctx.now.saturating_sub(at)),
+            _ => None,
+        },
+        nudge_after_ms,
+        nudges_off: policy.nudge_mins() == 0,
+        reclaim_after_check_ins: policy.reclaim_check_ins(),
+        reclaim_idle_ms: Millis::from(policy.reclaim_mins()).saturating_mul(60_000),
+        connections_count: connections.len(),
+        connections: connections.into_iter().take(CONNECTIONS_MOST).collect(),
+        board_activity_count: board_activity.len(),
+        board_activity: board_activity.into_iter().take(BOARD_ACTIVITY_MOST).collect(),
+        active_outcomes_count: active_outcomes.len(),
+        active_outcomes: active_outcomes.into_iter().take(ACTIVE_OUTCOMES_MOST).collect(),
+        playbooks,
+        playbooks_count,
+        rules_page,
+    })
+}
+
+/// The project's `rules` wiki page whole ([`CheckInDigest::rules_page`]):
+/// live (not archived), of the project's own wiki, and its trimmed body
+/// not empty and at most [`RULES_INLINE_MOST_BYTES`]. Said on every
+/// check-in, repeat ones too: a rule is never left to memory.
+pub(crate) fn rules_page(ctx: &Ctx, project: &ProjectId) -> R<Option<DigestRulesPage>> {
+    let Some(page) = ctx.list::<WikiPage>("project = ? AND slug = ?", &[Sql::Text(project.to_string()), Sql::Text(RULES_SLUG.to_owned())])?.into_iter().next() else {
+        return Ok(None);
+    };
+    if page.archived || page.project.as_ref() != Some(project) {
+        return Ok(None);
+    }
+    let body = page.body.trim();
+    if body.is_empty() || body.len() > RULES_INLINE_MOST_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(DigestRulesPage { version: u64::from(page.version), body: body.to_owned() }))
+}
+
+/// The project's own playbooks (scoped to it), by name then id, at most
+/// [`PLAYBOOKS_MOST`] named, each with at most [`PLAYBOOK_STEPS_MOST`]
+/// step titles, and how many there are: read through the index on scope.
+fn project_playbooks(ctx: &Ctx, project: &ProjectId) -> R<(Vec<DigestPlaybook>, usize)> {
+    let mut all = ctx.list::<Playbook>(&format!("{} = ?", crate::schema::SCOPE_PROJECT), &[Sql::Text(project.to_string())])?;
+    all.retain(|p| matches!(&p.scope, Scope::Project { project: of } if of == project));
+    all.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    let count = all.len();
+    let kept = all
+        .iter()
+        .take(PLAYBOOKS_MOST)
+        .map(|p| DigestPlaybook {
+            name: cut(&p.name, TITLE_CHARS),
+            steps: p.steps.iter().take(PLAYBOOK_STEPS_MOST).map(|s| cut(&s.title, TITLE_CHARS)).collect(),
+            more_steps: p.steps.len().saturating_sub(PLAYBOOK_STEPS_MOST),
+        })
+        .collect();
+    Ok((kept, count))
+}
+
+/// A playbook as the digest's Playbooks line says it: its name, then its
+/// steps in order (`+N more` past those named).
+fn playbook_entry(p: &DigestPlaybook) -> String {
+    if p.steps.is_empty() {
+        return p.name.clone();
+    }
+    let mut steps = p.steps.join(" -> ");
+    if p.more_steps > 0 {
+        steps.push_str(&format!(" -> +{} more", p.more_steps));
+    }
+    format!("{} ({steps})", p.name)
+}
+
+fn is_zero_millis(ms: &Millis) -> bool {
+    *ms == 0
+}
+
+/// The project's board channels posted in after `since` (else in the last
+/// day), most posts first, then the newest, then by path: posts and replies
+/// alone (a task's brief or a notice the hub wrote is bookkeeping), none
+/// deleted, in a channel not archived that `gate` allows (filtered before
+/// anything is counted or capped), by an author the project's work and
+/// the caller see (`AskSight`: a thread across a sealed wall, one of the
+/// assistant's conversations, one gone or hidden from the caller is left
+/// out, its post never counted). Each channel's posts are counted by
+/// author too, so one author's run of posts is never masked by another's
+/// newer one. Reads the newest [`BOARD_POSTS_READ`] written since, by the
+/// board's own revision index, projecting only the fields it says.
+fn board_activity(ctx: &Ctx, project: &ProjectId, since: Option<Revision>, gate: &crate::board::ReadGate, seen: &mut AskSight<'_>) -> R<Vec<BoardActivity>> {
+    let (floor, at_least) = match since {
+        Some(since) => (i64::try_from(since.0).unwrap_or(i64::MAX), Millis::MIN),
+        None => {
+            let from = ctx.now.saturating_sub(DAY_MS);
+            (hub::written_floor(ctx, from)?, from)
+        }
+    };
+    let mut posts: Vec<RecentPost> = Vec::new();
+    {
+        let mut stmt = ctx.conn.prepare_cached(&recent_posts_sql())?;
+        let mut rows = stmt.query(rusqlite::params![project.as_str(), floor, at_least, BOARD_POSTS_READ])?;
+        while let Some(row) = rows.next()? {
+            let text = |n: usize| -> R<Option<String>> { Ok(row.get_ref(n)?.as_str().ok().map(str::to_owned)) };
+            // One row it cannot read is left out, never the whole digest.
+            let Some(Ok(channel)) = text(0)?.map(|c| c.parse::<BoardChannelId>()) else { continue };
+            let thread = match text(1)?.as_deref() {
+                Some("thread") => match text(2)?.map(|t| t.parse::<ThreadId>()) {
+                    Some(Ok(thread)) => Some(thread),
+                    _ => continue,
+                },
+                _ => None,
+            };
+            let at = row.get_ref(4)?.as_i64().unwrap_or(Millis::MIN);
+            posts.push(RecentPost { channel, thread, handle: text(3)?.unwrap_or_default(), at, body: text(5)?.unwrap_or_default() });
+        }
+    }
+    let mut channels: HashMap<BoardChannelId, Option<String>> = HashMap::new();
+    // Each channel's authors, newest post first (rows come newest first).
+    let mut by_path: BTreeMap<String, Vec<BoardAuthor>> = BTreeMap::new();
+    for post in posts {
+        if !channels.contains_key(&post.channel) {
+            let path = ctx
+                .get::<BoardChannel>(post.channel.as_str())?
+                .filter(|c| !c.archived && c.project == *project && gate.allows(&c.path))
+                .map(|c| flat(&c.path));
+            channels.insert(post.channel.clone(), path);
+        }
+        let Some(Some(path)) = channels.get(&post.channel) else { continue };
+        if let Some(thread) = &post.thread {
+            if !seen.thread_seen(ctx, thread)? {
+                continue;
+            }
+        }
+        let by = match &post.thread {
+            Some(thread) => thread.to_string(),
+            None if post.handle.is_empty() => "member".to_owned(),
+            None => flat(&post.handle),
+        };
+        let authors = by_path.entry(path.clone()).or_default();
+        match authors.iter_mut().find(|a| a.by == by) {
+            Some(author) => author.posts += 1,
+            None => authors.push(BoardAuthor { by, posts: 1, latest_at: post.at, latest: post.body }),
+        }
+    }
+    let mut out: Vec<BoardActivity> = by_path
+        .into_iter()
+        .map(|(path, authors)| {
+            let posts = authors.iter().map(|a| a.posts).sum();
+            let latest_at = authors.iter().map(|a| a.latest_at).max().unwrap_or(Millis::MIN);
+            let more_authors = authors.len().saturating_sub(BOARD_AUTHORS_MOST);
+            BoardActivity { path, posts, latest_at, authors: said_authors(authors), more_authors }
+        })
+        .collect();
+    out.sort_by(|a, b| b.posts.cmp(&a.posts).then_with(|| b.latest_at.cmp(&a.latest_at)).then_with(|| a.path.cmp(&b.path)));
+    Ok(out)
+}
+
+/// What [`board_depth`] reads for a reader held to its grants: a project's
+/// (`?1`) open tasks, each one's channel and state alone.
+pub(crate) fn open_tasks_sql() -> String {
+    format!(
+        "SELECT channel, task_state FROM {} WHERE gone = 0 AND project = ?1 AND task_state IN ('ready', 'waiting', 'claimed', 'blocked')",
+        crate::schema::table(RowKind::BoardPost)
+    )
+}
+
+/// One post [`board_activity`] reads: its channel, its author (a thread,
+/// else its handle), when, and its words.
+struct RecentPost {
+    channel: BoardChannelId,
+    thread: Option<ThreadId>,
+    handle: String,
+    at: Millis,
+    body: String,
+}
+
+/// What [`board_activity`] reads: a project's (`?1`) posts and replies
+/// written after a revision (`?2`), at or after a time (`?3`), newest
+/// first, at most `?4`; only the fields it says, never the whole body.
+pub(crate) fn recent_posts_sql() -> String {
+    format!(
+        "SELECT channel, json_extract(body, '$.by.kind'), json_extract(body, '$.by.thread'), json_extract(body, '$.handle'), \
+         json_extract(body, '$.at'), json_extract(body, '$.body') FROM {} \
+         WHERE gone = 0 AND project = ?1 AND rev > ?2 AND created_rev > ?2 \
+         AND json_extract(body, '$.kind') = 'post' AND IFNULL(json_extract(body, '$.deleted'), 0) = 0 \
+         AND json_extract(body, '$.at') >= ?3 ORDER BY seq DESC LIMIT ?4",
+        crate::schema::table(RowKind::BoardPost)
+    )
+}
+
+/// The authors a channel's line names (`authors` newest post first): the
+/// busiest (ties to the newest), then the newest other, each latest post
+/// cut; a lone author's post is cut longer.
+fn said_authors(authors: Vec<BoardAuthor>) -> Vec<BoardAuthor> {
+    let Some(busiest) = authors.iter().enumerate().max_by(|(ai, a), (bi, b)| a.posts.cmp(&b.posts).then_with(|| bi.cmp(ai))).map(|(at, _)| at) else {
+        return Vec::new();
+    };
+    let most = if authors.len() == 1 { BOARD_POST_CHARS } else { BOARD_AUTHOR_CHARS };
+    let mut said: Vec<BoardAuthor> = Vec::with_capacity(BOARD_AUTHORS_MOST);
+    let mut authors: Vec<Option<BoardAuthor>> = authors.into_iter().map(Some).collect();
+    said.extend(authors[busiest].take());
+    // The newest other: the first left, as they are newest first.
+    said.extend(authors.into_iter().flatten().take(BOARD_AUTHORS_MOST - 1));
+    for author in &mut said {
+        author.latest = cut(&author.latest, most);
+    }
+    said
+}
+
+/// The project's open outcomes a check-in should see whole, not ready to
+/// close (`ready_outcomes`' own test: nothing owed under it, and offered or
+/// something settled): those more than one live thread coordinates, those
+/// with no open item under them, and those one thread coordinates. A
+/// coordinator is the outcome's keeper, or a top-level Hive thread of the
+/// project linked to it that has been used (it has spoken, ended a turn,
+/// runs one or has a message waiting): never a worker, a helper, a
+/// member-started discussion (Hive's by default) unless it is the keeper,
+/// nor a Hive seat linked and never used. Each is
+/// live (not archived), never one the hub hid, and only those the
+/// project's work and the caller see (`AskSight`). Open and later items
+/// are counted only when seen (`BehindSight`): one not seen is never said,
+/// nor an outcome told apart by it. Splits first, then untracked ones,
+/// then coordinated ones; each by rank, then id.
+fn active_outcomes(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<ActiveOutcome>> {
+    let id = &project.id;
+    let sql = format!(
+        "SELECT id, json_extract(body, '$.offered'), json_extract(body, '$.title'), json_extract(body, '$.rank'), json_extract(body, '$.keeper') \
+         FROM {} WHERE gone = 0 AND project = ?1 AND state = 'open'",
+        crate::schema::table(RowKind::Outcome)
+    );
+    let mut open: Vec<(OutcomeId, bool, String, Rank, Option<ThreadId>)> = Vec::new();
+    {
+        let mut stmt = ctx.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query([id.as_str()])?;
+        while let Some(row) = rows.next()? {
+            let text = |n: usize| -> R<Option<String>> { Ok(row.get_ref(n)?.as_str().ok().map(str::to_owned)) };
+            let Some(Ok(outcome)) = text(0)?.map(|id| id.parse::<OutcomeId>()) else { continue };
+            let Some(Ok(rank)) = text(3)?.map(|rank| Rank::parse(&rank)) else { continue };
+            let offered = row.get_ref(1)?.as_i64().is_ok_and(|on| on != 0);
+            let keeper = text(4)?.and_then(|k| k.parse::<ThreadId>().ok());
+            open.push((outcome, offered, text(2)?.unwrap_or_default(), rank, keeper));
+        }
+    }
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A live, shown thread of the project the digest sees.
+    let mut shown = |ctx: &Ctx, thread: &Thread| -> R<bool> {
+        Ok(thread.project.as_ref() == Some(id) && thread.state != ThreadState::Archived && !thread.origin.is_hidden_hub() && seen.thread_seen(ctx, &thread.id)?)
+    };
+    let hive = may::project_role(ctx, id, ProjectRole::Hive)?;
+    let mut coordinators: HashMap<OutcomeId, Vec<Coordinator>> = HashMap::new();
+    if hive.is_some() {
+        let linked = ctx.list::<Thread>("project = ? AND state != 'archived' AND IFNULL(json_array_length(body, '$.outcomes'), 0) > 0", &[Sql::Text(id.to_string())])?;
+        for thread in linked {
+            // A top-level Hive thread that has been used: a seat linked and
+            // never used coordinates nothing yet.
+            let used = thread.last_at.is_some() || thread.last_turn.is_some() || thread.state == ThreadState::Running || !thread.queued.is_empty();
+            // A member's discussion is Hive's too, but no coordinator unless
+            // it keeps the outcome (added with the keeper below): an outcome
+            // accepted from a discussion and handed to one thread is never
+            // split between them.
+            if matches!(thread.origin, ThreadOrigin::Member { .. }) || thread.parent.is_some() || !used || !crate::derive::is_hive(project, &thread, hive.as_ref()) {
+                continue;
+            }
+            if !thread.outcomes.iter().any(|o| open.iter().any(|(id, ..)| id == o)) || !shown(ctx, &thread)? {
+                continue;
+            }
+            for outcome in &thread.outcomes {
+                coordinators.entry(outcome.clone()).or_default().push(Coordinator { thread: thread.id.clone(), title: cut(&thread.title, TITLE_CHARS), keeper: false, state: Some(thread.state) });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (outcome, offered, title, rank, keeper) in open {
+        if !crate::derive::owed_under(ctx.conn, &outcome)? {
+            let (closed, dropped, _) = crate::derive::settled_under(ctx.conn, &outcome)?;
+            if offered || closed + dropped > 0 {
+                // Ready to close: said with the outcomes ready, not here.
+                continue;
+            }
+        }
+        let mut by: Vec<Coordinator> = coordinators.remove(&outcome).unwrap_or_default();
+        if let Some(keeper) = keeper {
+            match by.iter_mut().find(|c| c.thread == keeper) {
+                Some(found) => found.keeper = true,
+                None => {
+                    if let Some(thread) = ctx.get::<Thread>(keeper.as_str())? {
+                        if shown(ctx, &thread)? {
+                            by.push(Coordinator { thread: keeper, title: cut(&thread.title, TITLE_CHARS), keeper: true, state: Some(thread.state) });
+                        }
+                    }
+                }
+            }
+        }
+        // The keeper first, then by id.
+        by.sort_by(|a, b| b.keeper.cmp(&a.keeper).then_with(|| a.thread.cmp(&b.thread)));
+        by.dedup_by(|a, b| a.thread == b.thread);
+        let mut counted = |state: ItemState| -> R<usize> {
+            let mut n = 0;
+            for item in crate::derive::items_under(ctx.conn, &outcome, state)? {
+                if let Some(item) = ctx.get::<Item>(&item)? {
+                    if behind_seen.sees(ctx, &item)? {
+                        n += 1;
+                    }
+                }
+            }
+            Ok(n)
+        };
+        let open_items = counted(ItemState::Open)?;
+        if by.is_empty() && open_items > 0 {
+            continue;
+        }
+        let later_items = counted(ItemState::Later)?;
+        let coordinator_count = by.len();
+        // A state is said only for a split: one coordinator reads, in words
+        // and JSON, exactly as before.
+        if coordinator_count < 2 {
+            for c in &mut by {
+                c.state = None;
+            }
+        }
+        by.truncate(COORDINATORS_MOST);
+        out.push(ActiveOutcome { id: outcome, title: cut(&title, TITLE_CHARS), rank, coordinators: by, coordinator_count, open_items, later_items });
+    }
+    out.sort_by(|a, b| a.order().cmp(&b.order()).then_with(|| a.rank.cmp(&b.rank)).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// The connections the project's work may use (`Reaching::covers`, so
+/// none across a sealed wall either way) that need attention: waiting on a
+/// sign-in, broken, or failing; by state (sign-in, broken, failing), then
+/// name. For a caller, only those that reach it too (`reaches`): another
+/// project's Hive reading this one is never told of a connection only
+/// this project reaches. None while every one is healthy or in test.
+fn connections_needing_attention(ctx: &Ctx, project: &ProjectId, reaches: Option<&dyn Fn(&Reach) -> bool>) -> R<Vec<ConnectionAttention>> {
+    // A workspace keeps few connections: read whole, as its other readers do.
+    let found: Vec<Connection> = ctx.list::<Connection>("1", &[])?.into_iter().filter(|c| !matches!(c.state, ConnectionState::Ok | ConnectionState::Test)).collect();
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let look = crate::registry::Look(ctx.conn);
+    let work = Reaching::work(reach_ctx_of(Some(project), &look)?);
+    let mut out = Vec::new();
+    for connection in found {
+        let state = match &connection.state {
+            ConnectionState::SignIn => "needs sign-in".to_owned(),
+            ConnectionState::Broken => "broken".to_owned(),
+            ConnectionState::Failing { since } => format!("failing {}", span(ctx.now.saturating_sub(*since).max(0))),
+            ConnectionState::Ok | ConnectionState::Test => continue,
+        };
+        if !work.covers(&connection.reach) || reaches.is_some_and(|reaches| !reaches(&connection.reach)) {
+            continue;
+        }
+        let order = match connection.state {
+            ConnectionState::SignIn => 0,
+            ConnectionState::Broken => 1,
+            _ => 2,
+        };
+        out.push((
+            order,
+            ConnectionAttention {
+                id: connection.id,
+                name: cut(&connection.name, TITLE_CHARS),
+                state,
+                reason: connection.last_reason.as_deref().map(|r| cut(r, CONNECTION_REASON_CHARS)).filter(|r| !r.is_empty()),
+            },
+        ));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)).then_with(|| a.1.id.cmp(&b.1.id)));
+    Ok(out.into_iter().map(|(_, c)| c).collect())
+}
+
+// ------------------------------------------------------- horizon checks
+
+/// Whether the project's next periodic check-in carries a Horizon check,
+/// and what it counts from: [`HORIZON_ACTIVE_MS`] after the last one (else
+/// the last check-in); a project never checked in with, [`HORIZON_QUIET_MS`]
+/// after its last beat. None: not due.
+pub(crate) fn horizon_due_since(project: &Project, now: Millis) -> Option<Millis> {
+    match project.last_horizon_check_at.or(project.last_check_in_at) {
+        Some(at) => (now.saturating_sub(at) >= HORIZON_ACTIVE_MS).then_some(at),
+        None => project.hive_beat_at.filter(|at| now.saturating_sub(*at) >= HORIZON_QUIET_MS),
+    }
+}
+
+/// The project's discussions a member wrote in after `since`, newest
+/// first, at most [`MEMBER_DISCUSSIONS_MOST`] named, and how many there
+/// are: when a member last wrote (`last_member_at`, which a member's turn
+/// moves on as it ends, else `joined_at`). One whose member turn is still
+/// running or waits to run is left out until that turn ends, then named at
+/// the next check-in, so the check-in never acts on it beside its own Hive
+/// turn and never loses it. The hub's hidden check-ins and Wiki reviews
+/// aside, and only those the project's work sees (never across a sealed
+/// wall) and the caller does. Rows are read among those written since
+/// (`hub::written_floor`), filtered on their JSON in SQL.
+fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<(Vec<String>, usize)> {
+    let threads = ctx.list::<Thread>(
+        "project = ? AND rev > ? \
+         AND COALESCE(json_extract(body, '$.last_member_at'), json_extract(body, '$.joined_at'), 0) > ? \
+         AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
+         OR json_extract(body, '$.origin.why') = ?))",
+        &[Sql::Text(project.to_string()), Sql::Integer(hub::written_floor(ctx, since)?), Sql::Integer(since), Sql::Text(WIKI_REVIEW_WHY.to_owned())],
+    )?;
+    if threads.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let wiki_last = ctx.get::<WikiReviewSchedule>(project.as_str())?.and_then(|s| s.last_thread);
+    let work = crate::reduce::sight::Viewer::work(ctx, Some(project))?;
+    let mut seen: Vec<Thread> = Vec::with_capacity(threads.len());
+    for thread in threads {
+        // A member's turn under way, or a member's message waiting: said
+        // once it ends. A thread said to run with no turn runs nothing.
+        let in_flight = (thread.state == ThreadState::Running && thread.turn.is_some() && hub::members_turn(&thread)) || thread.queued.iter().any(|m| matches!(m.by, Actor::Member { .. }));
+        if in_flight || hub::is_wiki_review(&thread, wiki_last.as_ref()) || caller.is_some_and(|sees| !sees(&thread.id)) || !work.sees_other(ctx, &thread)? {
+            continue;
+        }
+        seen.push(thread);
+    }
+    let at = |t: &Thread| t.last_member_at.or(t.joined_at).unwrap_or(0);
+    seen.sort_by(|a, b| at(b).cmp(&at(a)).then_with(|| b.id.cmp(&a.id)));
+    let count = seen.len();
+    Ok((seen.iter().take(MEMBER_DISCUSSIONS_MOST).map(|t| named(&t.title, t.id.as_str())).collect(), count))
+}
+
+/// What a check-in carrying a Horizon check is told, `elapsed` since the
+/// last one.
+pub(crate) fn horizon_line(elapsed: Millis) -> String {
+    format!(
+        "  {HORIZON_LABEL}: due ({} since last) — sweep open outcomes, rules, wiki, recent member discussions and Memory for overdue, due or unprepared obligations not yet tracked; file/dispatch work or ask, and capture recurring needs as commitments or routines.",
+        span(elapsed)
+    )
+}
+
+/// How the digest's Horizon check line starts.
+pub const HORIZON_LABEL: &str = "Horizon check";
+
+/// How the digest's member discussions line starts.
+pub const MEMBER_DISCUSSIONS_LABEL: &str = "Member discussions since last check-in";
+
+/// How the digest's recent board posts line starts.
+pub const BOARD_ACTIVITY_LABEL: &str = "Recent board posts";
+
+/// How the digest's active outcomes line starts.
+pub const ACTIVE_OUTCOMES_LABEL: &str = "Active outcomes";
+
+/// How many periodic check-ins a governed claim stayed stalled through,
+/// against how many reclaim it (`stalled 1/2 check-ins`; with none set,
+/// the count alone). Nothing while it stayed stalled through none.
+fn stalled_through(s: &StalledClaim, digest: &CheckInDigest) -> String {
+    match (s.idle_check_ins, digest.reclaim_after_check_ins) {
+        (0, _) => String::new(),
+        (n, 0) => format!(", stalled {n} check-in{}", if n == 1 { "" } else { "s" }),
+        (n, of) => format!(", stalled {n}/{of} check-in{}", if of == 1 { "" } else { "s" }),
+    }
+}
+
+/// Where a governed claim stands against its idle timer, while nothing
+/// else (a nudge, a stalled check-in, a lapsed lease) says so: within it
+/// (healthy), or past it. The nudge timer while nudges are on, else the
+/// idle timer a claim is stalled past. Nothing for one interrupted with
+/// messages waiting, which says that instead and is not healthy.
+fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
+    if s.queued_count > 0 && s.interrupted_ms.is_some() {
+        return String::new();
+    }
+    if s.lease_left_ms <= 0 || s.nudged || s.idle_check_ins > 0 || digest.nudge_after_ms <= 0 {
+        return String::new();
+    }
+    let timer = span(digest.nudge_after_ms);
+    match (s.idle_ms.is_some_and(|ms| ms < digest.nudge_after_ms), digest.nudges_off) {
+        (true, false) => format!(", within {timer} timer (healthy)"),
+        (true, true) => format!(", within {timer} idle timer (healthy)"),
+        (false, false) => format!(", past {timer} nudge timer"),
+        (false, true) => format!(", past {timer} idle timer"),
+    }
+}
+
+/// What the hub's sweep does to a governed claim next: `[hub reclaims
+/// next]` once it stayed stalled through `reclaim_after_check_ins` or sat
+/// idle `reclaim_idle_ms`, and only when the sweep may take it back
+/// (`sweep_eligible`). Never a nudge due: the sweep nudges on its own,
+/// and a check-in that read one would nudge it a second time.
+fn claim_due(s: &StalledClaim, digest: &CheckInDigest) -> &'static str {
+    if !s.sweep_eligible {
+        return "";
+    }
+    let by_count = digest.reclaim_after_check_ins > 0 && s.idle_check_ins >= digest.reclaim_after_check_ins;
+    let by_time = digest.reclaim_idle_ms > 0 && s.idle_ms.is_some_and(|ms| ms >= digest.reclaim_idle_ms);
+    if by_count || by_time {
+        " [hub reclaims next]"
+    } else {
+        ""
+    }
+}
+
+/// How the digest's line of connections needing attention starts.
+pub const CONNECTIONS_LABEL: &str = "Connections needing attention";
+
+/// A board channel as the digest says it: its posts, then its one
+/// author's latest words, or each named author's count and latest words
+/// (the busiest first) and how many more posted.
+fn board_entry(b: &BoardActivity) -> String {
+    let posts = format!("`{}` {} post{}", b.path, b.posts, if b.posts == 1 { "" } else { "s" });
+    match b.authors.as_slice() {
+        [] => posts,
+        [only] if b.more_authors == 0 => format!("{posts} (latest: \"{}\")", only.latest),
+        authors => {
+            let mut said: Vec<String> = authors.iter().map(|a| format!("{}x `{}`: \"{}\"", a.posts, a.by, a.latest)).collect();
+            if b.more_authors > 0 {
+                said.push(format!("+{} author{}", b.more_authors, if b.more_authors == 1 { "" } else { "s" }));
+            }
+            format!("{posts} ({})", said.join("; "))
+        }
+    }
+}
+
+/// An active outcome as the digest says it: its coordinators (the keeper
+/// marked, at most [`COORDINATORS_MOST`], then how many more), then its
+/// open and later items.
+fn outcome_entry(o: &ActiveOutcome) -> String {
+    let items = match (o.open_items, o.later_items) {
+        (0, 0) => "0 open items".to_owned(),
+        (open, 0) => format!("{open} open"),
+        (open, later) => format!("{open} open, {later} later"),
+    };
+    let said = match o.coordinator_count.max(o.coordinators.len()) {
+        0 => items,
+        n => {
+            let mut named_ones: Vec<String> = o.coordinators.iter().take(COORDINATORS_MOST).map(|c| {
+                    let who = if c.title.is_empty() { format!("`{}`", c.thread) } else { named(&c.title, c.thread.as_str()) };
+                    // One coordinator is said as before; a split says each
+                    // one's state beside its keeper mark.
+                    let state = if n == 1 { None } else { c.state.map(|s| s.as_str()) };
+                    let tags: Vec<&str> = c.keeper.then_some("keeper").into_iter().chain(state).collect();
+                    if tags.is_empty() { who } else { format!("{who} [{}]", tags.join(", ")) }
+                }).collect();
+            if n > COORDINATORS_MOST {
+                named_ones.push(format!("+{} more", n - COORDINATORS_MOST));
+            }
+            let head = if n == 1 { "coordinator".to_owned() } else { format!("{n} coordinators [split]") };
+            format!("{head}: {}; {items}", named_ones.join(", "))
+        }
+    };
+    format!("{} ({said})", named(&o.title, o.id.as_str()))
+}
+
+/// What [`friction`] reads: what the digest read already, nothing more.
+pub(crate) struct Friction<'a> {
+    /// The project's scorecards, oldest first.
+    pub cards: &'a [CheckInScorecard],
+    /// Every ready item the digest sees, before its cap.
+    pub ready: &'a [&'a ReadyItem],
+    /// Of `ready`, the conflicts (each item's, in words) that are paths or
+    /// touches meeting on a broad path, as the hub judged them
+    /// (`hub::ConflictReason::is_broad_touch`): what [`touch_fanout`]
+    /// weighs, never re-judged from the words.
+    pub broad_touch: &'a [&'a str],
+    /// Of `ready`, those nothing holds back ([`ReadyItem::actionable`]).
+    pub ready_actionable_count: usize,
+    pub free_slots: u32,
+    /// The stalled claims the project's check-in governs
+    /// ([`stalled_governed`]): never one it does not, which runs to its
+    /// lease whatever Hive does.
+    pub stalled_governed: usize,
+    /// The most check-ins a governed stalled claim stayed stalled through.
+    pub stalled_longest: u32,
+    pub board: &'a BoardDepth,
+}
+
+/// Of stalled claims, those the project's check-in governs (never one it
+/// does not: `StalledClaim::ungoverned`) and should act on, and the most
+/// check-ins one of them stayed stalled through. One is acted on when it
+/// failed, was nudged, stayed stalled through a check-in, ran out its
+/// lease, or sat idle `nudge_after_ms` or more (or since it was claimed):
+/// a claim idle a while within its timer is healthy, no friction.
+pub(crate) fn stalled_governed(stalled: &[StalledClaim], nudge_after_ms: Millis) -> (usize, u32) {
+    let governed = stalled.iter().filter(|s| !s.ungoverned && actionable(s, nudge_after_ms));
+    (governed.clone().count(), governed.map(|s| s.idle_check_ins).max().unwrap_or(0))
+}
+
+/// Whether a governed claim is past its healthy idle time
+/// ([`stalled_governed`]).
+fn actionable(s: &StalledClaim, nudge_after_ms: Millis) -> bool {
+    s.failed || s.nudged || s.idle_check_ins > 0 || s.lease_left_ms <= 0 || s.idle_ms.is_none_or(|ms| ms >= nudge_after_ms)
+}
+
+/// The systemic friction a check-in should look past single items for,
+/// counted the same for the same record: free capacity idle across the
+/// last check-ins while ready items wait on conflicts or holds, or many
+/// slots free while well under the placeable ready items were placed;
+/// check-ins failing, or reading much and placing nothing or little;
+/// stalled claims piling up; a board queue building up beside free slots.
+/// None when healthy.
+pub(crate) fn friction(f: &Friction<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    let newest: Vec<&CheckInScorecard> = f.cards.iter().rev().take(FRICTION_CARDS).collect();
+    // Idle capacity: the newest check-ins in a row left slots free and
+    // placed nothing, while most ready items wait on a conflict or a hold.
+    let idle = newest.iter().take_while(|c| c.free_slots_after >= FRICTION_FREE_SLOTS && c.dispatches == 0).count();
+    let mut idle_said = false;
+    if idle >= 2 && !f.ready.is_empty() {
+        let mut reasons: Vec<(String, usize)> = Vec::new();
+        for item in f.ready {
+            let why = match (&item.conflict, &item.held) {
+                (Some(conflict), _) => cut(conflict, FRICTION_LABEL_CHARS),
+                (None, Some(_)) => "held in the ledger".to_owned(),
+                (None, None) => continue,
+            };
+            match reasons.iter_mut().find(|(said, _)| *said == why) {
+                Some((_, n)) => *n += 1,
+                None => reasons.push((why, 1)),
+            }
+        }
+        let waiting: usize = reasons.iter().map(|(_, n)| n).sum();
+        if waiting >= 3 || waiting * 2 >= f.ready.len() {
+            // The most common reason, the first named on a tie: said only
+            // when it recurs, so one item's words never read as a pattern.
+            let mut top: Option<&(String, usize)> = None;
+            for reason in &reasons {
+                if top.is_none_or(|(_, n)| reason.1 > *n) {
+                    top = Some(reason);
+                }
+            }
+            let free = newest.first().map_or(f.free_slots, |c| c.free_slots_after);
+            let top = top.filter(|(_, n)| *n >= 2).map_or_else(String::new, |(why, _)| format!(", most: {why}"));
+            out.push(format!("idle capacity {idle} check-ins running ({free} free, none placed) while {waiting}/{} ready wait{top}", f.ready.len()));
+            idle_said = true;
+        }
+    }
+    // Partial idle capacity: the newest check-ins in a row left many slots
+    // free while placing well under what was placeable.
+    if !idle_said && f.ready_actionable_count >= FRICTION_PARTIAL_ACTIONABLE {
+        let partial = newest
+            .iter()
+            .take_while(|c| c.free_slots_after >= FRICTION_PARTIAL_FREE_SLOTS && (c.dispatches as usize).saturating_mul(3) < f.ready_actionable_count)
+            .count();
+        if partial >= 2 {
+            let free = newest.first().map_or(f.free_slots, |c| c.free_slots_after);
+            out.push(format!("partial idle capacity {partial} check-ins running ({free} free, {} actionable ready)", f.ready_actionable_count));
+        }
+    }
+    let failed = newest.iter().filter(|c| c.outcome == "failed" || c.outcome == "interrupted").count();
+    if failed >= 2 {
+        out.push(format!("{failed} of the last {} check-ins failed or were interrupted", newest.len()));
+    }
+    if newest.len() >= 2 {
+        let churned = newest.iter().filter(|c| c.read_calls > FRICTION_READS && c.dispatches == 0).count();
+        if churned >= 2 {
+            out.push(format!("{churned} of the last {} check-ins read over {FRICTION_READS} times and placed nothing", newest.len()));
+        } else {
+            // Partial churn: the newest check-ins in a row read far more
+            // than they placed, though they placed some.
+            let partial = newest.iter().take_while(|c| c.read_calls > FRICTION_READS && c.read_calls >= c.dispatches.max(1).saturating_mul(FRICTION_READS_PER_DISPATCH)).count();
+            if partial >= 2 {
+                out.push(format!("{partial} consecutive check-ins read over {FRICTION_READS} times (>={FRICTION_READS_PER_DISPATCH}x dispatches)"));
+            }
+        }
+    }
+    if f.stalled_governed >= FRICTION_STALLED || f.stalled_longest >= FRICTION_STALLED_CHECK_INS {
+        let mut said = format!("{} stalled claim{}", f.stalled_governed, if f.stalled_governed == 1 { "" } else { "s" });
+        if f.stalled_longest > 0 {
+            said.push_str(&format!(", longest {} check-in{}", f.stalled_longest, if f.stalled_longest == 1 { "" } else { "s" }));
+        }
+        out.push(said);
+    }
+    for (path, n) in &f.board.ready_threads {
+        if *n >= FRICTION_BOARD_READY {
+            out.push(format!("`{path}` {n} status=ready building up"));
+        }
+    }
+    if f.board.open >= FRICTION_BOARD_OPEN && f.free_slots >= FRICTION_FREE_SLOTS {
+        out.push(format!("{} open board tasks beside {} free slots", f.board.open, f.free_slots));
+    }
+    out.extend(touch_fanout(f.broad_touch));
+    out
+}
+
+/// The `touches` conflicts on a broad path (`broad`, each ready item's
+/// conflict the hub judged broad: one an item's `touches` would refuse
+/// now, kept from before, or another item's `paths` or a thread's focus
+/// path; an anchored touch judged by the touch itself) that each block
+/// [`FRICTION_TOUCH_FANOUT`] or more ready items, whatever the check-ins
+/// placed: at most [`FRICTION_TOUCH_FANOUT_MOST`], the most blocked first,
+/// then by the conflict's words. A conflict on a specific file or a nested
+/// leaf folder (anchored under a read grant or not) is real contention,
+/// never friction, and is never in `broad`; one whose path was cut (no
+/// closing backtick) is not weighed, as distinct paths could read alike.
+fn touch_fanout(broad: &[&str]) -> Vec<String> {
+    let whole = |conflict: &str| conflict.strip_prefix("touches `").and_then(|rest| rest.split_once('`')).is_some();
+    let mut blocked: BTreeMap<&str, usize> = BTreeMap::new();
+    for conflict in broad.iter().copied().filter(|c| whole(c)) {
+        *blocked.entry(conflict).or_default() += 1;
+    }
+    let mut wide: Vec<(&str, usize)> = blocked.into_iter().filter(|(_, n)| *n >= FRICTION_TOUCH_FANOUT).collect();
+    wide.sort_by(|(a, an), (b, bn)| bn.cmp(an).then_with(|| a.cmp(b)));
+    wide.into_iter()
+        .take(FRICTION_TOUCH_FANOUT_MOST)
+        .map(|(why, n)| format!("{n} ready items blocked on {} — narrow to leaf files", cut(why, FRICTION_LABEL_CHARS)))
+        .collect()
+}
+
+/// The lanes a project's policy limits, each with its claimed items now;
+/// then, by name, each lane it does not limit with
+/// [`UNLIMITED_LANE_BUSY`] or more claimed items (limit 0: unlimited),
+/// counting only claimed items the project's work sees (`busy`, read once
+/// by the caller for what is ready too) and, with `seen`, the digest's
+/// caller too.
+pub(crate) fn lane_loads_of(ctx: &Ctx, project: &Project, busy: &hub::Busy, seen: Option<&mut BehindSight<'_>>) -> R<Vec<LaneLoad>> {
+    debug_assert_eq!(busy.project, project.id, "a project's lanes counted from another's `Busy`");
+    let limits = &project.check_in_policy.lane_limits;
+    let mut out: Vec<LaneLoad> = limits.iter().map(|(lane, limit)| LaneLoad { lane: lane.clone(), used: busy.lane_counts.get(lane).copied().unwrap_or(0), limit: *limit }).collect();
+    let mut unlimited: BTreeMap<String, u32> = BTreeMap::new();
+    let mut seen = seen;
+    for item in &busy.claimed {
+        if item.lanes.iter().all(|lane| limits.contains_key(lane)) {
+            continue;
+        }
+        if let Some(seen) = seen.as_deref_mut() {
+            if !seen.sees(ctx, item)? {
+                continue;
+            }
+        }
+        for lane in item.lanes.iter().filter(|lane| !limits.contains_key(*lane)) {
+            *unlimited.entry(lane.clone()).or_insert(0) += 1;
+        }
+    }
+    out.extend(unlimited.into_iter().filter(|(_, used)| *used >= UNLIMITED_LANE_BUSY).map(|(lane, used)| LaneLoad { lane, used, limit: 0 }));
+    Ok(out)
+}
+
+/// Lanes as a digest says them: `lane used/limit`, a full one marked
+/// `FULL` and one past its limit `OVER LIMIT`; one the policy does not
+/// limit (limit 0) `lane used/unlimited`.
+pub(crate) fn lane_entries(lanes: &[LaneLoad]) -> Vec<String> {
+    lanes
+        .iter()
+        .map(|l| match l.limit {
+            0 => format!("{} {}/unlimited", l.lane, l.used),
+            limit => format!(
+                "{} {}/{limit}{}",
+                l.lane,
+                l.used,
+                match l.used.cmp(&limit) {
+                    std::cmp::Ordering::Greater => " OVER LIMIT",
+                    std::cmp::Ordering::Equal => " FULL",
+                    std::cmp::Ordering::Less => "",
+                }
+            ),
+        })
+        .collect()
+}
+
+/// One line of the digest: its label, its entries, and how many more
+/// there are than it names.
+pub(crate) struct Line {
+    label: std::borrow::Cow<'static, str>,
+    entries: Vec<String>,
+    more: usize,
+    /// Said after the entries, never cut.
+    tail: Option<String>,
+    /// The entries [`fit_lines`] keeps while another line can give one up.
+    floor: usize,
+}
+
+impl Line {
+    pub(crate) fn of(label: impl Into<std::borrow::Cow<'static, str>>, entries: Vec<String>, total: usize) -> Line {
+        let more = total.saturating_sub(entries.len());
+        Line { label: label.into(), entries, more, tail: None, floor: 0 }
+    }
+
+    /// This line, its first `floor` entries given up only once no other
+    /// line has one past its own floor to give.
+    pub(crate) fn with_floor(mut self, floor: usize) -> Line {
+        self.floor = floor;
+        self
+    }
+
+    fn render(&self) -> String {
+        let mut parts = self.entries.clone();
+        if self.more > 0 {
+            parts.push(format!("+{} more", self.more));
+        }
+        let mut text = format!("  {}: {}", self.label, if parts.is_empty() { "none".to_owned() } else { parts.join("; ") });
+        if let Some(tail) = &self.tail {
+            text.push_str(tail);
+        }
+        text
+    }
+}
+
+/// The most characters of the live sandbox queue's line a digest says.
+const QUEUE_LINE_CHARS: usize = 600;
+
+/// The digest as a check-in is told it: one standing line, then one
+/// indented line per section, at most [`DIGEST_MOST_BYTES`]. Past that, the
+/// longest section gives up its last entry (counted in its `+N more`)
+/// until it fits.
+pub fn render(digest: &CheckInDigest) -> String {
+    render_with(digest, None)
+}
+
+/// The digest as `project.check_in_state` gives it: [`render`] with the
+/// live sandbox queue's line last, within the same [`DIGEST_MOST_BYTES`]
+/// (the sections give up entries for it; the line is never cut past
+/// [`QUEUE_LINE_CHARS`]).
+pub fn with_queue_line(digest: &CheckInDigest, queue: &str) -> String {
+    with_hub_lines(digest, &[queue])
+}
+
+/// [`render`] with the hub's own live lines last (the sandbox queue, the
+/// project's token use), each cut past [`QUEUE_LINE_CHARS`], within the
+/// same [`DIGEST_MOST_BYTES`]: the sections give up entries for them. An
+/// empty line is left out; none, and it is [`render`].
+pub fn with_hub_lines(digest: &CheckInDigest, lines: &[&str]) -> String {
+    let said: Vec<String> = lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).map(|line| format!("  {}", cut(line, QUEUE_LINE_CHARS))).collect();
+    if said.is_empty() {
+        return render(digest);
+    }
+    render_with(digest, Some(&said.join("\n")))
+}
+
+/// A role's ready items as the Roles line says them: how many placeable
+/// beside how many there are, said only while any is ready.
+fn ready_of(r: &RoleRoom) -> String {
+    match r.ready {
+        0 => "0 ready".to_owned(),
+        n => format!("{n} ready ({} actionable)", r.actionable),
+    }
+}
+
+fn render_with(digest: &CheckInDigest, last: Option<&str>) -> String {
+    let head = DIGEST_HEAD.to_owned();
+    let mut lines: Vec<Line> = Vec::new();
+
+    let roles: Vec<String> = digest
+        .roles
+        .iter()
+        .map(|r| match (r.at_once, r.free) {
+            (Some(limit), Some(free)) => format!("{} {}/{} ({free} free), {}", r.name, r.active, limit, ready_of(r)),
+            _ => format!("{} {}/unlimited, {}", r.name, r.active, ready_of(r)),
+        })
+        .collect();
+    let total = roles.len();
+    let mut line = Line::of("Roles", roles, total);
+    line.tail = Some(format!(". Free slots: {}", digest.free_slots));
+    lines.push(line);
+
+    let b = &digest.board;
+    let mut board = vec![format!("tasks {} open, {} claimed, {} blocked", b.open, b.claimed, b.blocked), format!("{} live leases", b.leases)];
+    board.extend(b.ready_threads.iter().map(|(path, n)| format!("`{path}` {n} status=ready")));
+    let total = board.len();
+    lines.push(Line::of("Board", board, total));
+
+    match &digest.delta {
+        Some(d) => {
+            let part = |what: &str, named: &[String], count: usize| -> String {
+                let mut text = format!("{count} {what}");
+                if !named.is_empty() {
+                    let more = count.saturating_sub(named.len());
+                    text.push_str(&format!(" ({}{})", named.join(", "), if more > 0 { format!(", +{more} more") } else { String::new() }));
+                }
+                text
+            };
+            let mut delta = vec![
+                part("closed or dropped", &d.closed, d.closed_count),
+                part("asks raised", &d.asks_raised, d.asks_raised_count),
+                part("asks answered", &d.asks_answered, d.asks_answered_count),
+                part("unblocked", &d.unblocked, d.unblocked_count),
+            ];
+            for (n, one, many) in [
+                (d.failed_turns, "failed turn", "failed turns"),
+                (d.claims_lapsed, "claim lapsed", "claims lapsed"),
+                (d.claims_reclaimed, "claim reclaimed", "claims reclaimed"),
+                (d.items_stuck, "item said stuck", "items said stuck"),
+            ] {
+                if n > 0 {
+                    delta.push(format!("{n} {}", if n == 1 { one } else { many }));
+                }
+            }
+            delta.push(match d.free_slots_was {
+                Some(was) => format!("free slots {} (was {was} as the last check-in ended)", digest.free_slots),
+                None => format!("free slots {}", digest.free_slots),
+            });
+            let total = delta.len();
+            lines.push(Line::of("Since the last check-in", delta, total));
+        }
+        None => lines.push(Line::of("Since the last check-in", vec!["first digest: no delta".to_owned()], 1)),
+    }
+    // Said only when there is some: a healthy digest is not a byte longer.
+    if !digest.friction.is_empty() {
+        lines.push(Line::of("Friction", digest.friction.clone(), digest.friction.len()));
+    }
+    // Said only when a member wrote somewhere since: 0 B otherwise.
+    if digest.member_discussions_count > 0 {
+        lines.push(Line::of(MEMBER_DISCUSSIONS_LABEL, digest.member_discussions.clone(), digest.member_discussions_count));
+    }
+    // Said only when someone posted on the board since: 0 B otherwise.
+    if digest.board_activity_count > 0 {
+        let posts = digest.board_activity.iter().map(board_entry).collect();
+        lines.push(Line::of(BOARD_ACTIVITY_LABEL, posts, digest.board_activity_count));
+    }
+    // Said only when an outcome is split, untracked or coordinated: 0 B otherwise.
+    if digest.active_outcomes_count > 0 {
+        let outcomes = digest.active_outcomes.iter().map(outcome_entry).collect();
+        lines.push(Line::of(ACTIVE_OUTCOMES_LABEL, outcomes, digest.active_outcomes_count));
+    }
+
+    if digest.failed_count > 0 {
+        let failed = digest
+            .stalled
+            .iter()
+            .filter(|s| s.failed)
+            .map(|s| {
+                format!(
+                    "{} `{}` ({}, {}, lease {}) [FAILED {} ago{}]",
+                    s.title,
+                    s.item,
+                    s.role.as_deref().unwrap_or("no role"),
+                    s.thread.as_ref().map_or_else(|| "no thread".to_owned(), |t| format!("`{t}`")),
+                    if s.lease_left_ms > 0 { format!("{} left", span(s.lease_left_ms)) } else { "lapsed".to_owned() },
+                    s.failed_ms.map_or_else(|| "?".to_owned(), span),
+                    s.failure_reason.as_deref().map_or_else(String::new, |r| format!(": {r}"))
+                )
+            })
+            .collect();
+        lines.push(Line::of("Failed claims, longest failed first (resume, or reclaim and re-place)", failed, digest.failed_count));
+    }
+    if digest.stuck_count > 0 {
+        let stuck = digest
+            .stuck
+            .iter()
+            .map(|s| format!("{} `{}` ({}, stuck {}): {}", s.title, s.item, s.role.as_deref().unwrap_or("any role"), span(s.age_ms), s.reason))
+            .collect();
+        lines.push(Line::of("Stuck (unblock or escalate)", stuck, digest.stuck_count));
+    }
+    if digest.needs_recovery_count > 0 {
+        let recovery = digest
+            .needs_recovery
+            .iter()
+            .map(|r| {
+                // A last claimer still at it is said within the entry's
+                // own parentheses: entries are joined with "; ".
+                let active = r.active_claimer.as_deref().map(|active| format!("; {active}")).unwrap_or_default();
+                format!(
+                    "{} `{}` ({}; {}; {} {} ago{active})",
+                    r.title,
+                    r.item,
+                    r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")),
+                    r.role.as_deref().unwrap_or("any role"),
+                    r.how,
+                    span(r.ended_ms)
+                )
+            })
+            .collect();
+        lines.push(Line::of("Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)", recovery, digest.needs_recovery_count));
+    }
+    if digest.stalled_count > digest.failed_count {
+        let stalled = digest
+            .stalled
+            .iter()
+            .filter(|s| !s.failed)
+            .map(|s| {
+                let lease = if s.lease_left_ms > 0 { format!("{} left", span(s.lease_left_ms)) } else { "lapsed".to_owned() };
+                let Some(thread) = s.thread.as_ref().filter(|_| !s.ungoverned) else {
+                    return format!("{} `{}` (not governed here; lease {lease})", s.title, s.item);
+                };
+                let (queued, interrupted) = match (s.queued_count, s.interrupted_ms) {
+                    (0, _) => (String::new(), String::new()),
+                    (n, None) => (format!(", {n} queued"), String::new()),
+                    (n, Some(ms)) => {
+                        let why = s.interrupted_reason.as_deref().map_or_else(String::new, |r| format!(": {r}"));
+                        (String::new(), format!(" [{n} queued, interrupted {} ago{why}]", span(ms)))
+                    }
+                };
+                format!(
+                    "{} `{}` ({}, `{}`, idle {}, lease {}{queued}{}{}{}){interrupted}{}",
+                    s.title,
+                    s.item,
+                    s.role.as_deref().unwrap_or("no role"),
+                    thread,
+                    s.idle_ms.map_or_else(|| "since claimed".to_owned(), span),
+                    lease,
+                    if s.nudged { ", nudged" } else { "" },
+                    stalled_through(s, digest),
+                    against_timer(s, digest),
+                    claim_due(s, digest),
+                )
+            })
+            .collect();
+        lines.push(Line::of("Stalled or warm claims, oldest idle first", stalled, digest.stalled_count - digest.failed_count));
+    }
+    let asks = |list: &[OpenAsk]| list.iter().map(|a| format!("`{}` {} old: {}", a.ask, span(a.age_ms), a.title)).collect::<Vec<_>>();
+    if digest.asks_for_hive_count > 0 {
+        lines.push(Line::of("Asks for Hive (first)", asks(&digest.asks_for_hive), digest.asks_for_hive_count));
+    }
+    if digest.member_asks_count > 0 {
+        lines.push(Line::of("Asks for the owner", asks(&digest.member_asks), digest.member_asks_count));
+    }
+    // Said only when there is one: a clean digest is not a byte longer.
+    if digest.unasked_on_member_count > 0 {
+        let items = digest.unasked_on_member.iter().map(|u| format!("{} `{}`", u.title, u.item)).collect();
+        lines.push(Line::of(UNASKED_ON_MEMBER_LABEL, items, digest.unasked_on_member_count));
+    }
+    if digest.due_count > 0 {
+        lines.push(Line::of("Due", digest.due.clone(), digest.due_count));
+    }
+    if digest.stale_count > 0 {
+        let stale = digest.stale.iter().map(|s| format!("{} `{}`{}", s.title, s.item, if s.has_outcome { "" } else { " (no outcome)" })).collect();
+        if digest.stale_days == DEFAULT_STALE_ITEM_DAYS {
+            lines.push(Line::of("Stale, untouched 30+ days", stale, digest.stale_count));
+        } else {
+            let mut line = Line::of("Stale, untouched past the project's stale age", stale, digest.stale_count);
+            line.tail = Some(format!(" ({}+ days)", digest.stale_days));
+            lines.push(line);
+        }
+    }
+    let ready: Vec<String> = digest
+        .ready
+        .iter()
+        .map(|r| {
+            let mut text = format!("{} `{}` ({}", r.title, r.item, r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")));
+            text.push_str(&format!("; {}; {}", r.role.as_deref().unwrap_or("any role"), r.tag));
+            if let Some(other) = &r.overlaps {
+                text.push_str(&format!(" with `{other}`, `item_decide_overlap` decides it"));
+            }
+            if let Some(back) = &r.handed_back {
+                text.push_str(&format!("; handed back by {back} ago"));
+            }
+            if r.behind > 0 {
+                text.push_str(&format!("; {} behind", r.behind));
+            }
+            if !r.lanes.is_empty() {
+                text.push_str(&format!("; lanes {}", r.lanes.join(",")));
+            }
+            if let Some(why) = &r.conflict {
+                text.push_str(&format!("; waits: {why}"));
+            }
+            text.push(')');
+            // Why is said once, in the Held section.
+            if r.held.is_some() {
+                text.push_str(" [HELD]");
+            }
+            if let Some(why) = &r.hold_note {
+                text.push_str(&format!(" [HOLD NOTE: {why}]"));
+            }
+            text
+        })
+        .collect();
+    if !digest.lanes.is_empty() {
+        let lanes: Vec<String> = lane_entries(&digest.lanes).into_iter().take(LANES_MOST).collect();
+        lines.push(Line::of("Lanes", lanes, digest.lanes.len()));
+    }
+    // The placeable items come first: the first of them are kept while
+    // any other line can give up an entry instead. A page of a filtered
+    // read counts only what matches past it.
+    let floor = digest.ready.iter().take_while(|r| r.actionable()).count().min(READY_FLOOR_MOST);
+    // A filtered page says so, and how many of all the ready match: an
+    // empty page is never read as nothing ready.
+    let total = digest.ready_page.as_ref().map_or(digest.ready_count, |page| page.ready_total_matching.saturating_sub(page.ready_offset));
+    let mut ready = Line::of(READY_LINE, ready, total).with_floor(floor);
+    // How many of all the ready say a hold note, said only while any does:
+    // they come after the placeable, so may be past what is named. In
+    // parentheses, so it never reads as the end of a `[HOLD NOTE: …]`.
+    let mut tail = String::new();
+    if digest.ready_noted_count > 0 {
+        tail.push_str(&format!(" (noted: {} of {} ready, after the placeable)", digest.ready_noted_count, digest.ready_count));
+    }
+    if let Some(page) = &digest.ready_page {
+        tail.push_str(&format!(" [filtered: {} of {} ready match; from {}]", page.ready_total_matching, digest.ready_count, page.ready_offset));
+    }
+    ready.tail = (!tail.is_empty()).then_some(tail);
+    lines.push(ready);
+    if digest.failed_routines_count > 0 {
+        let failed = digest
+            .failed_routines
+            .iter()
+            .map(|r| {
+                let mut text = format!("{} `{}` ({}", r.name, r.id, routine_state_words(r.state));
+                if r.failures > 0 {
+                    text.push_str(&format!(", {} failed in a row", r.failures));
+                }
+                if let Some(watch) = &r.watch_status {
+                    text.push_str(&format!(", watcher {watch}"));
+                }
+                if let Some(at) = r.last_started {
+                    text.push_str(&format!(", last ran {} ago", span(digest.at.saturating_sub(at))));
+                }
+                text.push(')');
+                if let Some(error) = &r.last_error {
+                    text.push_str(&format!(": {error}"));
+                }
+                text
+            })
+            .collect();
+        lines.push(Line::of("Failed routines", failed, digest.failed_routines_count));
+    }
+    // Said only when a connection the work uses is signed out, broken or
+    // failing: 0 B otherwise.
+    if digest.connections_count > 0 {
+        let connections = digest
+            .connections
+            .iter()
+            .map(|c| format!("{} `{}` ({}{})", c.name, c.id, c.state, c.reason.as_ref().map_or_else(String::new, |r| format!(": {r}"))))
+            .collect();
+        lines.push(Line::of(CONNECTIONS_LABEL, connections, digest.connections_count));
+    }
+    if digest.outcomes_ready_count > 0 {
+        let ready = digest
+            .outcomes_ready
+            .iter()
+            .map(|o| {
+                let mut said = Vec::new();
+                if o.offered {
+                    said.push("offered".to_owned());
+                }
+                if o.closed_items > 0 {
+                    said.push(format!("{} closed", o.closed_items));
+                }
+                if o.dropped_items > 0 {
+                    said.push(format!("{} dropped", o.dropped_items));
+                }
+                if o.parts > 0 {
+                    said.push(format!("+{} part{}", o.parts, if o.parts == 1 { "" } else { "s" }));
+                }
+                format!("{} `{}` ({})", o.title, o.id, said.join(", "))
+            })
+            .collect();
+        lines.push(Line::of("Outcomes ready to close", ready, digest.outcomes_ready_count));
+    }
+    // Said only when the project keeps playbooks of its own: 0 B otherwise.
+    if digest.playbooks_count > 0 {
+        let playbooks = digest.playbooks.iter().map(playbook_entry).collect();
+        lines.push(Line::of("Playbooks", playbooks, digest.playbooks_count));
+    }
+    // Said whole or not at all, right after Playbooks: its label says no
+    // `wiki_read` is needed, so it is never cut to `+N more`. Placed below
+    // once the rest is known to leave room for it.
+    let rules_line = digest.rules_page.as_ref().and_then(|rules| {
+        let entries: Vec<String> = rules.body.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        let total = entries.len();
+        (total > 0).then(|| (lines.len(), Line::of(format!("Rules (wiki `{RULES_SLUG}` v{}, loaded here; no `wiki_read` needed)", rules.version), entries, total)))
+    });
+
+    let ledger = &digest.ledger;
+    if !ledger.holds.is_empty() {
+        let holds = ledger
+            .holds
+            .iter()
+            .map(|h| {
+                let left = match h.remaining_check_ins {
+                    0 => "EXPIRED: place it, or hold it again with new words".to_owned(),
+                    1 => "1 check-in left".to_owned(),
+                    n => format!("{n} check-ins left"),
+                };
+                // The item whose close ends it, as it stands: closed (the
+                // hold ends at the next check-in), dropped (it never will),
+                // or still to come.
+                let release = match &h.release_item {
+                    None => String::new(),
+                    Some(rel) => match digest.release_item_states.get(rel) {
+                        Some(ItemState::Closed) => format!(" [RELEASED: `{rel}` closed]"),
+                        Some(ItemState::Dropped) => format!(" [release item `{rel}` dropped]"),
+                        _ => format!("; releases on `{rel}`"),
+                    },
+                };
+                format!("`{}` because {}; until {} ({left}){release}", h.item, cut(&h.reason, WORDS_CHARS), cut(&h.recheck_condition, WORDS_CHARS))
+            })
+            .collect();
+        lines.push(Line::of("Held", holds, ledger.holds.len()));
+    }
+    if !ledger.commitments.is_empty() {
+        let said = ledger.commitments.iter().map(|c| cut(c, WORDS_CHARS)).collect();
+        lines.push(Line::of("Commitments", said, ledger.commitments.len()));
+    }
+    if !ledger.pending_asks.is_empty() {
+        let tracked = ledger
+            .pending_asks
+            .iter()
+            .map(|p| if p.note.is_empty() { format!("`{}`", p.ask) } else { format!("`{}` {}", p.ask, cut(&p.note, WORDS_CHARS)) })
+            .collect();
+        lines.push(Line::of("Waiting on asks", tracked, ledger.pending_asks.len()));
+    }
+    if !ledger.efficiency_marks.is_empty() {
+        // The active marks first, each with its time left and note; then the
+        // newest [`DECLINED_MARKS_SHOWN`] declined ones by key alone (the
+        // rest counted in `+N more`), so many never crowd an active one or
+        // another section out. One expired since the last check-in opened
+        // (pruned as the next opens or a ledger write carrying
+        // `efficiency_marks` next lands) is not said: never `1h left` on a
+        // mark already gone.
+        let declined = |m: &&CheckInEfficiencyMark| m.status == CheckInEfficiencyStatus::Declined;
+        let active = ledger.efficiency_marks.iter().filter(|m| !declined(m) && m.expires_at.is_none_or(|at| at > digest.at)).map(|m| {
+            let mut text = format!("{} ({}", m.key, m.status.as_str());
+            if let Some(at) = m.expires_at {
+                text.push_str(&format!(", {} left", time_left(at.saturating_sub(digest.at))));
+            }
+            if !m.note.is_empty() {
+                text.push_str(&format!(": {}", cut(&m.note, WORDS_CHARS)));
+            }
+            text.push(')');
+            text
+        });
+        // Newest first, a tie the reverse of how they are kept: eviction
+        // drops the first kept of a tie (`set_efficiency_marks`), so the
+        // ones said are the last to go, as with distinct times.
+        let mut refused: Vec<&CheckInEfficiencyMark> = ledger.efficiency_marks.iter().rev().filter(declined).collect();
+        refused.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        let marks: Vec<String> = active.chain(refused.iter().take(DECLINED_MARKS_SHOWN).map(|m| format!("{} (declined)", m.key))).collect();
+        let total = marks.len() + refused.len().saturating_sub(DECLINED_MARKS_SHOWN);
+        if total > 0 {
+            lines.push(Line::of("Efficiency marks", marks, total));
+        }
+    }
+    if !digest.scorecards.is_empty() {
+        let cards = digest
+            .scorecards
+            .iter()
+            .rev()
+            .map(|c| {
+                format!(
+                    "{} ago | {} | {} calls ({} reads) | free {}->{} | placed {}, released {}, closed {}, asked {} | {}",
+                    span(digest.at.saturating_sub(c.at).max(0)),
+                    span(c.duration_ms as Millis),
+                    c.tool_calls,
+                    c.read_calls,
+                    c.free_slots_before,
+                    c.free_slots_after,
+                    c.dispatches,
+                    c.reclaims,
+                    c.closes,
+                    c.asks_raised,
+                    c.outcome
+                )
+            })
+            .collect();
+        lines.push(Line::of("Last check-ins, newest first", cards, digest.scorecards.len()));
+    }
+
+    // A Horizon check is said last, never cut for the sections: 0 B on any
+    // check-in that carries none.
+    let horizon = digest.horizon_check.map(horizon_line);
+    let last = match (horizon, last) {
+        (Some(horizon), Some(last)) => Some(format!("{horizon}\n{last}")),
+        (Some(horizon), None) => Some(horizon),
+        (None, last) => last.map(str::to_owned),
+    };
+    // The rules line whole, only while every other section fits with it
+    // uncut: a tight digest leaves it out (the check-in reads `rules`
+    // with `wiki_read`), never crushing the others to make room.
+    if let Some((at, rules)) = rules_line {
+        // Fitting as it stands, nothing past it gives up an entry, so it
+        // is said whole.
+        if lines_size(&head, &lines, last.as_deref()) + 1 + rules.render().len() <= DIGEST_MOST_BYTES {
+            lines.insert(at, rules);
+        }
+    }
+    fit_lines(&head, lines, last.as_deref(), DIGEST_MOST_BYTES)
+}
+
+/// Time left on an efficiency mark, in its one largest unit rounded up:
+/// `23h`, `3d`; under a day in hours, so a mark never reads as gone early.
+fn time_left(ms: Millis) -> String {
+    const HOUR: Millis = 60 * 60 * 1000;
+    let hours = (ms.max(0) + HOUR - 1) / HOUR;
+    if hours >= 48 {
+        format!("{}d", (hours + 23) / 24)
+    } else {
+        format!("{}h", hours.max(1))
+    }
+}
+
+/// A routine's state, as the digest says it.
+fn routine_state_words(state: RoutineState) -> &'static str {
+    match state {
+        RoutineState::Proposed => "proposed",
+        RoutineState::On => "on",
+        RoutineState::Off => "off",
+        RoutineState::Test => "in test",
+    }
+}
+
+/// The bytes `head`, then each line, then `last` come to, each on a line
+/// of its own: what [`fit_lines`] holds to its most.
+fn lines_size(head: &str, lines: &[Line], last: Option<&str>) -> usize {
+    head.len() + last.map_or(0, |line| 1 + line.len()) + lines.iter().map(|l| 1 + l.render().len()).sum::<usize>()
+}
+
+/// `head`, then each line, then `last`, at most `most` bytes of UTF-8: past
+/// that, the longest line with entries past its floor ([`Line::with_floor`])
+/// gives up its last entry (counted in its `+N more`) until it fits; once
+/// none has, the longest line with any; and whatever is left over a single
+/// line's own words is cut on a character.
+pub(crate) fn fit_lines(head: &str, mut lines: Vec<Line>, last: Option<&str>, most: usize) -> String {
+    let size = |lines: &[Line]| lines_size(head, lines, last);
+    while size(&lines) > most {
+        let past_floor = lines.iter().enumerate().filter(|(_, l)| l.entries.len() > l.floor).max_by_key(|(_, l)| l.render().len()).map(|(at, _)| at);
+        let at = match past_floor {
+            Some(at) => at,
+            None => match lines.iter().enumerate().filter(|(_, l)| !l.entries.is_empty()).max_by_key(|(_, l)| l.render().len()) {
+                Some((at, _)) => at,
+                None => break,
+            },
+        };
+        let longest = &mut lines[at];
+        longest.entries.pop();
+        longest.more += 1;
+    }
+    let mut text = head.to_owned();
+    for line in &lines {
+        text.push('\n');
+        text.push_str(&line.render());
+    }
+    if let Some(line) = last {
+        text.push('\n');
+        text.push_str(line);
+    }
+    // Whatever is left over a single line's own words: cut on a character.
+    if text.len() > most {
+        let mut end = most;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// A length of time in its two largest units: `3d4h`, `5h12m`, `3m10s`, `40s`.
+pub(crate) fn span(ms: Millis) -> String {
+    let s = ms.max(0) / 1000;
+    let (d, h, m, sec) = (s / 86_400, s / 3_600 % 24, s / 60 % 60, s % 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{sec}s"),
+        (0, 0, _) => format!("{m}m{sec:02}s"),
+        (0, _, _) => format!("{h}h{m:02}m"),
+        _ => format!("{d}d{h}h"),
+    }
+}
+
+/// `text` on one line: every run of whitespace (a line break among them)
+/// one space, so a name never starts a told line of its own.
+pub(crate) fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` at most `most` characters, ellipsis included, on one line.
+pub(crate) fn cut(text: &str, most: usize) -> String {
+    let one = flat(text);
+    if one.chars().count() <= most {
+        return one;
+    }
+    let mut out: String = one.chars().take(most.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+// ------------------------------------------------- a periodic check-in opens
+
+/// A project's periodic check-in opens: the ledger is pruned (holds on
+/// items no longer ready to place, expired holds, asks no longer open),
+/// each remaining hold has one check-in fewer (2, then 1, then expired:
+/// shown once more as such, then gone), and the project remembers this
+/// revision and time for the next one's delta. Answers the revision and
+/// time the last one opened at, and whether it carries a Horizon check
+/// ([`horizon_due_since`]: stamped `last_horizon_check_at` then, as the
+/// first periodic check-in seeds it).
+pub(crate) fn open_periodic(ctx: &mut Ctx, project: &ProjectId) -> R<OpenedPeriodic> {
+    open_periodic_with(ctx, project, true, true)
+}
+
+/// What a periodic check-in opened from ([`open_periodic`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct OpenedPeriodic {
+    /// The revision the last one opened at: its delta's baseline.
+    pub since: Option<Revision>,
+    /// The time the last one opened at.
+    pub since_at: Option<Millis>,
+    /// A Horizon check is due, counted from this time.
+    pub horizon_since: Option<Millis>,
+}
+
+/// [`open_periodic`], counting the holds down only with `count_down`: a
+/// check-in that retries one whose turn failed (Hive never saw it) prunes
+/// only holds that mean nothing now and asks no longer open, an expired
+/// hold still shown once more. With `horizon` false (a retry that keeps
+/// the Horizon check it failed with), none is worked out or stamped.
+pub(crate) fn open_periodic_with(ctx: &mut Ctx, project: &ProjectId, count_down: bool, horizon: bool) -> R<OpenedPeriodic> {
+    let row: Project = ctx.need(project.as_str())?;
+    let (mut row, since, pruned) = opened_row(ctx, row, count_down, horizon)?;
+    if pruned {
+        ctx.emit(
+            EventKind::ProjectCheckInLedgerSet,
+            ctx::row_ref(&row),
+            json!({ "holds": row.check_in_ledger.holds.len(), "commitments": row.check_in_ledger.commitments.len(), "pending_asks": row.check_in_ledger.pending_asks.len(), "by": Actor::Hub, "pruned": true }),
+        );
+    }
+    ctx.put(&mut row)?;
+    Ok(since)
+}
+
+/// The project's row as [`open_periodic_with`] leaves it, what it opened
+/// from, and whether its ledger changed. Reads only: a check-in prepared
+/// beside the writer (`hub::prepare_check_in`) tells what this row says.
+pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon: bool) -> R<(Project, OpenedPeriodic, bool)> {
+    let project = &row.id.clone();
+    // Worked out before this check-in counts as the last one.
+    let horizon_since = if horizon { horizon_due_since(&row, ctx.now) } else { None };
+    if horizon && (row.last_horizon_check_at.is_none() || horizon_since.is_some()) {
+        row.last_horizon_check_at = Some(ctx.now);
+    }
+    let since = OpenedPeriodic { since: row.last_check_in_rev, since_at: row.last_check_in_at, horizon_since };
+    let before = row.check_in_ledger.clone();
+    let mut holds = Vec::new();
+    let mut work = None;
+    let mut released = Vec::new();
+    for mut hold in std::mem::take(&mut row.check_in_ledger.holds) {
+        if (count_down && hold.remaining_check_ins == 0) || !still_held(ctx, project, &hold.item)? {
+            continue;
+        }
+        // Its `release_item` closed where the close could not end it (held
+        // from the work then): it ends now, its item shown again.
+        if released_by_close(ctx, project, &hold, &mut work)? {
+            released.push(hold.item.clone());
+            continue;
+        }
+        if count_down {
+            hold.remaining_check_ins -= 1;
+        }
+        holds.push(hold);
+    }
+    row.check_in_ledger.holds = holds;
+    row.check_in_shown.retain(|shown| !released.contains(shown));
+    let mut asks = Vec::new();
+    for pending in std::mem::take(&mut row.check_in_ledger.pending_asks) {
+        if ctx.get::<Ask>(pending.ask.as_str())?.is_some_and(|ask| ask.state == AskState::Open) {
+            asks.push(pending);
+        }
+    }
+    row.check_in_ledger.pending_asks = asks;
+    // Each efficiency mark lasts its time, then goes, however many
+    // check-ins pass (a retried one too); a declined one never expires.
+    let now = ctx.now;
+    row.check_in_ledger.efficiency_marks.retain(|mark| mark.expires_at.is_none_or(|at| at > now));
+    row.last_check_in_rev = Some(ctx.rev);
+    row.last_check_in_at = Some(ctx.now);
+    let pruned = row.check_in_ledger != before;
+    Ok((row, since, pruned))
+}
+
+/// Whether a hold's `release_item` is closed and seen by the project's
+/// work, as `hub::end_check_in_holds` ends one: a dropped one ends nothing,
+/// and one held from the work is never read.
+fn released_by_close(ctx: &Ctx, project: &ProjectId, hold: &CheckInHold, work: &mut Option<crate::reduce::sight::Viewer>) -> R<bool> {
+    let Some(release) = &hold.release_item else { return Ok(false) };
+    let Some(releasing) = ctx.get::<Item>(release.as_str())? else { return Ok(false) };
+    Ok(releasing.state == ItemState::Closed && crate::hub::seen_by_project_work(ctx, project, &releasing, work)?)
+}
+
+/// Whether a hold on `item` still means anything: it is the project's,
+/// open and nobody has claimed it.
+fn still_held(ctx: &Ctx, project: &ProjectId, item: &ItemId) -> R<bool> {
+    Ok(ctx.get::<Item>(item.as_str())?.is_some_and(|i| i.project.as_ref() == Some(project) && i.state == ItemState::Open && i.claim.is_none()))
+}
+
+// -------------------------------------------------------------- commands
+
+/// The project a ledger or a check-in state is about: the one named, else
+/// the calling thread's own.
+///
+/// A straddler (`setting::straddles`) leaving its own project implicit is
+/// refused as `setting::guard` refuses it naming it: the project reads word
+/// for word as one that is not there, ahead of every other check.
+pub(crate) fn project_named(ctx: &Ctx, named: Option<&ProjectId>) -> R<Project> {
+    let id = match (named, &ctx.actor) {
+        (Some(id), _) => id.clone(),
+        (None, Actor::Thread { thread }) => match ctx.get::<Thread>(thread.as_str())? {
+            Some(row) => match &row.project {
+                Some(project) if crate::reduce::reach::straddles_at(&row, ctx)? => {
+                    return no(Rejected::NotFound { row: RowRef::new(RowKind::Project, project.as_str()) });
+                }
+                Some(project) => project.clone(),
+                None => return invalid("name the project: this thread is in none"),
+            },
+            None => return invalid("name the project: this thread is in none"),
+        },
+        (None, _) => return invalid("name the project"),
+    };
+    ctx.need(id.as_str())
+}
+
+/// Trimmed words, refused empty or past `most` characters.
+pub(crate) fn words(what: &str, text: &str, most: usize) -> R<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return invalid(format!("{what} is empty: name it"));
+    }
+    if text.chars().count() > most {
+        return invalid(format!("{what} is over {most} characters"));
+    }
+    Ok(text.to_owned())
+}
+
+/// `project.set_check_in_ledger`: the member, or the project's own Hive.
+pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output> {
+    let mut project = project_named(ctx, a.project.as_ref())?;
+    // The Hive thread that keeps it, or none for the member.
+    let caller: Option<Thread> = match ctx.actor.clone() {
+        Actor::Member { .. } => None,
+        Actor::Thread { thread } => {
+            let by: Thread = ctx.need(thread.as_str())?;
+            if !may::hive(ctx, &project, &by)? {
+                return not_allowed("a project's check-in ledger is kept by the member or the project's own Hive");
+            }
+            Some(by)
+        }
+        _ => return not_allowed("a project's check-in ledger is kept by the member or the project's own Hive"),
+    };
+    // A call naming no field would change nothing: refused, after who may
+    // keep the ledger is settled, so a stranger is told only that. `[]`
+    // names a field (it clears it).
+    if a.upsert_holds.is_none() && a.remove_holds.is_none() && a.commitments.is_none() && a.pending_asks.is_none() && a.efficiency_marks.is_none() {
+        return invalid("name at least one ledger field to update: `upsert_holds`, `remove_holds`, `commitments`, `pending_asks`, or `efficiency_marks`");
+    }
+    // Let go of and held again in one call would renew a hold in the same
+    // words: never both.
+    if let Some(both) = a.remove_holds.iter().flatten().find(|item| a.upsert_holds.iter().flatten().any(|hold| &hold.item == *item)) {
+        return invalid(format!("{both} is both in `remove_holds` and in `upsert_holds`: name it in one"));
+    }
+    // A Hive keeps only the holds it sees: those on an item it sees
+    // (`Viewer::sees_item`) that its digest names too (`hold_seen`). One
+    // the member placed on an item it is kept from (owed by one of the
+    // assistant's conversations, or across a sealed wall) it can neither
+    // name, let go of nor count. The member sees every hold.
+    let viewer = match &caller {
+        Some(by) => Some(crate::reduce::sight::Viewer::thread(ctx, by)?),
+        None => None,
+    };
+    let mut work = viewer.as_ref().map(|_| BehindSight::new(&project.id, None));
+    let mut ledger = project.check_in_ledger.clone();
+    for item in a.remove_holds.iter().flatten() {
+        // A hold on an item it does not see stays as the member left it:
+        // the call goes on as for an item nobody holds, refusing nothing.
+        if let (Some(viewer), Some(work)) = (&viewer, work.as_mut()) {
+            if !hold_seen(ctx, viewer, work, item)? {
+                continue;
+            }
+        }
+        ledger.holds.retain(|hold| &hold.item != item);
+    }
+    for input in a.upsert_holds.iter().flatten() {
+        let reason = words("a hold's `reason`", &input.reason, CHECK_IN_HOLD_WORDS_MOST)?;
+        let recheck = words("a hold's `recheck_condition`", &input.recheck_condition, CHECK_IN_HOLD_WORDS_MOST)?;
+        // An item it does not see is refused as a ghost is, word for word,
+        // ahead of whether it is this project's, open and unclaimed, or
+        // held already in the same words: none of those is told of it.
+        if let (Some(viewer), Some(work)) = (&viewer, work.as_mut()) {
+            if !hold_seen(ctx, viewer, work, &input.item)? {
+                return no(Rejected::NotFound { row: RowRef::new(RowKind::Item, input.item.as_str()) });
+            }
+        }
+        let Some(item) = ctx.get::<Item>(input.item.as_str())?.filter(|i| i.project.as_ref() == Some(&project.id)) else {
+            return invalid(format!("{} is no item of this project", input.item));
+        };
+        if item.state != ItemState::Open || item.claim.is_some() {
+            return invalid(format!("{} is not open and unclaimed: there is nothing to hold", item.id));
+        }
+        // The item whose close ends the hold: seen as the held item is
+        // (one it does not see is refused as a ghost, word for word), and
+        // an owed item of this project other than the one held.
+        if let Some(release) = &input.release_item {
+            if let (Some(viewer), Some(work)) = (&viewer, work.as_mut()) {
+                if !hold_seen(ctx, viewer, work, release)? {
+                    return no(Rejected::NotFound { row: RowRef::new(RowKind::Item, release.as_str()) });
+                }
+            }
+            let Some(releasing) = ctx.get::<Item>(release.as_str())? else {
+                return no(Rejected::NotFound { row: RowRef::new(RowKind::Item, release.as_str()) });
+            };
+            if releasing.project.as_ref() != Some(&project.id) {
+                return invalid(format!("{release} is no item of this project: a hold ends only on one of its own"));
+            }
+            if releasing.id == item.id {
+                return invalid(format!("{release} is the item held: a hold ends on another item's close"));
+            }
+            if !releasing.state.owed() {
+                return invalid(format!("{release} is {} already: it will not close to end the hold", releasing.state.as_str()));
+            }
+        }
+        match ledger.holds.iter_mut().find(|hold| hold.item == item.id) {
+            // The same words with a new `release_item`: that alone changes,
+            // and the hold lasts no longer for it.
+            Some(hold)
+                if hold.reason == reason
+                    && hold.recheck_condition == recheck
+                    && input.release_item.as_ref().is_some_and(|release| hold.release_item.as_ref() != Some(release)) =>
+            {
+                hold.release_item = input.release_item.clone();
+                hold.updated_at = ctx.now;
+            }
+            Some(hold) if hold.reason == reason && hold.recheck_condition == recheck => {
+                return conflict(format!(
+                    "{} is held already for the same reason and until the same condition: place it, or hold it again only with a new reason or recheck condition",
+                    item.id
+                ));
+            }
+            Some(hold) => {
+                hold.reason = reason;
+                hold.recheck_condition = recheck;
+                hold.remaining_check_ins = CHECK_IN_HOLD_CHECK_INS;
+                hold.updated_at = ctx.now;
+                if input.release_item.is_some() {
+                    hold.release_item = input.release_item.clone();
+                }
+            }
+            None => ledger.holds.push(CheckInHold {
+                item: item.id,
+                reason,
+                recheck_condition: recheck,
+                remaining_check_ins: CHECK_IN_HOLD_CHECK_INS,
+                updated_at: ctx.now,
+                release_item: input.release_item.clone(),
+            }),
+        }
+    }
+    // Bounded by the holds the caller sees, never by those it is kept
+    // from: a count of both would tell a Hive of those, so the stored
+    // list may hold more than the most. A call that leaves no more holds
+    // than there were is never refused for the most, so neither the
+    // member nor a Hive is stuck behind holds the other placed.
+    let (before, after) = match (&viewer, work.as_mut()) {
+        (Some(viewer), Some(work)) => (seen_holds(ctx, viewer, work, &project.check_in_ledger.holds)?, seen_holds(ctx, viewer, work, &ledger.holds)?),
+        _ => (project.check_in_ledger.holds.len(), ledger.holds.len()),
+    };
+    if after > CHECK_IN_HOLDS_MOST && after > before {
+        return invalid(format!("at most {CHECK_IN_HOLDS_MOST} holds: place or release some first"));
+    }
+    if let Some(commitments) = &a.commitments {
+        if commitments.len() > CHECK_IN_COMMITMENTS_MOST {
+            return invalid(format!("at most {CHECK_IN_COMMITMENTS_MOST} commitments"));
+        }
+        ledger.commitments = commitments.iter().map(|c| words("a commitment", c, CHECK_IN_COMMITMENT_MOST)).collect::<R<_>>()?;
+    }
+    if let Some(pending) = &a.pending_asks {
+        if pending.len() > CHECK_IN_PENDING_ASKS_MOST {
+            return invalid(format!("at most {CHECK_IN_PENDING_ASKS_MOST} asks tracked"));
+        }
+        // A Hive tracks only an ask it sees, as every ask named by its id
+        // is seen (`setting::Viewer::ask_seen`): one raised in a
+        // conversation the assistant holds from it (the owner's assistant,
+        // a helper of it, a contact's), merged from one, or on an item it
+        // does not see is refused as a ghost is, word for word, ahead of
+        // whether it is this project's (#9052 L2). The member sees every
+        // ask; one not there is no ask for him either. One its digest
+        // leaves out (`AskSight`: a draft merged from a thread that is gone,
+        // say) is refused the same way, so what a Hive may name and what
+        // its digest names always agree. Bounded by what the caller names,
+        // never by what it is kept from: a count of both would tell it of
+        // those.
+        let mut sight = viewer.as_ref().map(|_| AskSight::new(&project.id, None));
+        let mut tracked = Vec::new();
+        for input in pending {
+            match (&viewer, sight.as_mut()) {
+                (Some(viewer), Some(sight)) => {
+                    viewer.ask_seen(ctx, &input.ask)?;
+                    let digested = match ctx.get::<Ask>(input.ask.as_str())? {
+                        Some(ask) => sight.sees(ctx, &ask)?,
+                        None => false,
+                    };
+                    if !digested {
+                        return no(Rejected::NotFound { row: RowRef::new(RowKind::Ask, input.ask.as_str()) });
+                    }
+                }
+                _ => {
+                    ctx.need::<Ask>(input.ask.as_str())?;
+                }
+            }
+            let ours = ctx.get::<Ask>(input.ask.as_str())?.is_some_and(|ask| ask.project.as_ref() == Some(&project.id));
+            if !ours {
+                return invalid(format!("{} is no ask of this project", input.ask));
+            }
+            let note = input.note.trim();
+            if note.chars().count() > CHECK_IN_ASK_NOTE_MOST {
+                return invalid(format!("an ask's note is over {CHECK_IN_ASK_NOTE_MOST} characters"));
+            }
+            if tracked.iter().any(|t: &CheckInPendingAsk| t.ask == input.ask) {
+                continue;
+            }
+            let recorded_at = ledger.pending_asks.iter().find(|p| p.ask == input.ask).map_or(ctx.now, |p| p.recorded_at);
+            tracked.push(CheckInPendingAsk { ask: input.ask.clone(), note: note.to_owned(), recorded_at });
+        }
+        // A Hive replaces only what it sees: an ask the member tracks that
+        // it is kept from (refused it when named, or left out of its
+        // digest) stays as the member left it, its note and time too. The
+        // member replaces the whole list.
+        if let (Some(viewer), Some(sight)) = (&viewer, sight.as_mut()) {
+            for existing in &ledger.pending_asks {
+                if tracked.iter().any(|t| t.ask == existing.ask) {
+                    continue;
+                }
+                let Some(ask) = ctx.get::<Ask>(existing.ask.as_str())? else { continue };
+                if !viewer.sees_ask(ctx, &ask)? || !sight.sees(ctx, &ask)? {
+                    tracked.push(existing.clone());
+                }
+            }
+        }
+        ledger.pending_asks = tracked;
+    }
+    if let Some(marks) = &a.efficiency_marks {
+        set_efficiency_marks(ctx, &mut ledger, marks, caller.is_none())?;
+    }
+    ledger.updated_at = Some(ctx.now);
+    project.check_in_ledger = ledger;
+    ctx.put(&mut project)?;
+    let l = &project.check_in_ledger;
+    ctx.emit(
+        EventKind::ProjectCheckInLedgerSet,
+        ctx::row_ref(&project),
+        json!({ "holds": l.holds.len(), "commitments": l.commitments.len(), "pending_asks": l.pending_asks.len(), "by": ctx.actor }),
+    );
+    Ok(Output::Done)
+}
+
+/// An efficiency mark's key: `[a-z0-9._/-]`, 1 to
+/// [`CHECK_IN_EFFICIENCY_KEY_MOST`] characters.
+fn mark_key(key: &str) -> R<String> {
+    let key = key.trim();
+    let fits = (1..=CHECK_IN_EFFICIENCY_KEY_MOST).contains(&key.chars().count());
+    if !fits || !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '/' | '-')) {
+        return invalid(format!("an efficiency mark's `key` is 1 to {CHECK_IN_EFFICIENCY_KEY_MOST} of `[a-z0-9._/-]`"));
+    }
+    Ok(key.to_owned())
+}
+
+/// `efficiency_marks` of `project.set_check_in_ledger`: each upserted by
+/// its key, lasting as its status does from now (the same status and note
+/// sent again change nothing, its time left included); `[]` clears them. An
+/// idea the owner declined stays declined for a Hive: it may neither reopen
+/// it (investigating, proposed or applied) nor clear it, so a fresh check-in
+/// never raises it again. The member may do either. Active marks are
+/// bounded apart from declined ones, so declined ideas never keep a Hive
+/// from marking a new one: past [`CHECK_IN_DECLINED_MARKS_MOST`], the one
+/// declined longest ago goes.
+fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInEfficiencyMarkInput], member: bool) -> R<()> {
+    // Expired marks go first, as the next periodic check-in would prune
+    // them: one the digest no longer says never counts against the cap.
+    ledger.efficiency_marks.retain(|mark| mark.expires_at.is_none_or(|at| at > ctx.now));
+    let is_active = |mark: &CheckInEfficiencyMark| mark.status != CheckInEfficiencyStatus::Declined;
+    let active_before = ledger.efficiency_marks.iter().filter(|m| is_active(m)).count();
+    if marks.is_empty() {
+        ledger.efficiency_marks.retain(|mark| !member && !is_active(mark));
+        return Ok(());
+    }
+    for input in marks {
+        let key = mark_key(&input.key)?;
+        let note = input.note.trim();
+        if note.chars().count() > CHECK_IN_EFFICIENCY_NOTE_MOST {
+            return invalid(format!("an efficiency mark's note is over {CHECK_IN_EFFICIENCY_NOTE_MOST} characters"));
+        }
+        let mark = CheckInEfficiencyMark {
+            key,
+            status: input.status,
+            note: note.to_owned(),
+            expires_at: input.status.lasts_ms().map(|lasts| ctx.now.saturating_add(lasts)),
+            updated_at: ctx.now,
+        };
+        match ledger.efficiency_marks.iter_mut().find(|m| m.key == mark.key) {
+            Some(was) if was.status == CheckInEfficiencyStatus::Declined && mark.status != CheckInEfficiencyStatus::Declined && !member => {
+                return conflict(format!("`{}` was declined: only the member reopens it", mark.key));
+            }
+            // Sent again unchanged while it lasts: it lasts no longer for it.
+            // Once expired, it was pruned above and is set afresh.
+            Some(was) if was.status == mark.status && was.note == mark.note => {}
+            Some(was) => *was = mark,
+            None => ledger.efficiency_marks.push(mark),
+        }
+    }
+    let active_after = ledger.efficiency_marks.iter().filter(|m| is_active(m)).count();
+    if active_after > CHECK_IN_EFFICIENCY_MARKS_MOST && active_after > active_before {
+        return invalid(format!("at most {CHECK_IN_EFFICIENCY_MARKS_MOST} active efficiency marks: let some expire, or clear them (`[]` keeps declined ones) and mark again those still open"));
+    }
+    // The declined ideas past their most: the one declined longest ago goes
+    // (the first kept, on a tie).
+    while ledger.efficiency_marks.iter().filter(|m| !is_active(m)).count() > CHECK_IN_DECLINED_MARKS_MOST {
+        let oldest = ledger
+            .efficiency_marks
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !is_active(m))
+            .min_by_key(|(at, m)| (m.updated_at, *at))
+            .map(|(at, _)| at);
+        match oldest {
+            Some(at) => {
+                ledger.efficiency_marks.remove(at);
+            }
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+/// Whether a Hive (`viewer`) sees a hold on the item of this id: the item
+/// is there, it sees it (`Viewer::sees_item`), and its project's digest
+/// names a hold on it (`work`, read for no caller, as [`digest`] keeps
+/// `ledger.holds`). So what a Hive may name, let go of or count and what
+/// its digest tells always agree, here and in `item.batch`'s `hold`
+/// (`check_in_ops`).
+pub(crate) fn hold_seen(ctx: &Ctx, viewer: &crate::reduce::sight::Viewer, work: &mut BehindSight<'_>, item: &ItemId) -> R<bool> {
+    let Some(item) = ctx.get::<Item>(item.as_str())? else { return Ok(false) };
+    Ok(viewer.sees_item(ctx, &item)? && work.sees(ctx, &item)?)
+}
+
+/// How many of `holds` a Hive sees ([`hold_seen`]).
+pub(crate) fn seen_holds(ctx: &Ctx, viewer: &crate::reduce::sight::Viewer, work: &mut BehindSight<'_>, holds: &[CheckInHold]) -> R<usize> {
+    let mut seen = 0;
+    for hold in holds {
+        if hold_seen(ctx, viewer, work, &hold.item)? {
+            seen += 1;
+        }
+    }
+    Ok(seen)
+}
+
+/// What a check-in turn did, counted from its thread's events.
+#[derive(Debug, Default, PartialEq)]
+struct Done {
+    dispatches: u32,
+    reclaims: u32,
+    closes: u32,
+    asks_raised: u32,
+}
+
+/// Whether a holder is one of the project's roles that takes handed work,
+/// not its Hive: an item held for it is placed.
+fn placed_with(ctx: &Ctx, project: &ProjectId, holder: &serde_json::Value, roles: &mut HashMap<String, bool>) -> R<bool> {
+    let Ok(Holder::Agent { role: Some(role) }) = serde_json::from_value::<Holder>(holder.clone()) else { return Ok(false) };
+    if let Some(known) = roles.get(role.as_str()) {
+        return Ok(*known);
+    }
+    let worker = ctx.get::<Role>(role.as_str())?.is_some_and(|r| {
+        matches!(&r.scope, Scope::Project { project: of } if of == project) && r.project_role != Some(ProjectRole::Hive) && r.takes_handovers()
+    });
+    roles.insert(role.to_string(), worker);
+    Ok(worker)
+}
+
+/// What [`done_by`] holds the events after its revision to (`?2` the
+/// thread), read with [`crate::store::read_events_since_where`].
+pub(crate) const DONE_BY_WHERE: &str = "json_extract(actor, '$.thread') = ?2";
+
+/// What `thread` did after `start_rev`, by the record's events:
+/// - placed (each item once): an item it claimed for a worker it started, one it filed or
+///   held for a worker role the hub may start (`auto_dispatch` not
+///   false); never one held back to Hive, the member, a time or nobody;
+/// - released: a claim it let go of, or another thread's claim its hold
+///   cleared;
+/// - closed: an item closed or dropped;
+/// - asked: an ask raised.
+fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) -> R<Done> {
+    let events = crate::store::read_events_since_where(ctx.conn, Revision(start_rev), DONE_BY_WHERE, &[Sql::Text(thread.to_string())])?;
+    let mut roles = HashMap::new();
+    // Each item placed once, however many of its events say so (filed for
+    // a role, then claimed for the worker the thread started).
+    let mut placed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut done = Done::default();
+    for event in &events {
+        let d = &event.detail;
+        match event.kind {
+            // Claimed for a worker it started, or started by its
+            // `item.batch` (the dispatch is the thread's own).
+            EventKind::ItemClaimed | EventKind::ItemDispatched => {
+                placed.insert(&event.row.id);
+            }
+            EventKind::ItemFiled => {
+                if d["auto_dispatch"] != false && placed_with(ctx, project, &d["holder"], &mut roles)? {
+                    placed.insert(&event.row.id);
+                }
+            }
+            EventKind::ItemHeld => {
+                if d["auto_dispatch"] != false && placed_with(ctx, project, &d["to"], &mut roles)? {
+                    placed.insert(&event.row.id);
+                }
+                if d["cleared"]["thread"].as_str().is_some_and(|by| by != thread.as_str()) {
+                    done.reclaims += 1;
+                }
+            }
+            EventKind::ItemReleased | EventKind::ItemClaimReclaimed => done.reclaims += 1,
+            EventKind::ItemClosed | EventKind::ItemDropped => done.closes += 1,
+            EventKind::AskRaised => done.asks_raised += 1,
+            _ => {}
+        }
+    }
+    done.dispatches = u32::try_from(placed.len()).unwrap_or(u32::MAX);
+    Ok(done)
+}
+
+/// `hub.check_in_scored`: a project's check-in turn ended. What its thread
+/// did after `start_rev` is counted from the record's events ([`done_by`]),
+/// its free slots after are read now, and the scorecard is kept, the last
+/// [`CHECK_IN_SCORECARDS_KEPT`].
+pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
+    if !["completed", "failed", "interrupted"].contains(&a.outcome.as_str()) {
+        return invalid(format!("`{}` is no way a turn ends", a.outcome));
+    }
+    let Some(mut project) = ctx.get::<Project>(a.project.as_str())? else {
+        return Ok(Output::Skipped { reason: "the project is gone".into() });
+    };
+    // The project's own check-in: hidden as it began, or shown since its
+    // turn set a lasting watch or schedule (`show_lasting_worker` keeps it
+    // the hub's, with no scope), never an item's or an outcome's worker.
+    let is_its_check_in = ctx.get::<Thread>(a.thread.as_str())?.is_some_and(|t| {
+        t.project.as_ref() == Some(&project.id) && matches!(&t.origin, ThreadOrigin::Hub { why, .. } if why == hub::CHECK_IN) && matches!(t.origin.hub_scope(), None | Some(ReactionScope::Project { .. }))
+    });
+    if !is_its_check_in {
+        return Ok(Output::Skipped { reason: "not the project's check-in".into() });
+    }
+    let done = done_by(ctx, &project.id, &a.thread, a.start_rev)?;
+    let card = CheckInScorecard {
+        thread: a.thread.clone(),
+        at: ctx.now,
+        duration_ms: ctx.now.saturating_sub(a.started_at).max(0) as u64,
+        tool_calls: a.tool_calls,
+        read_calls: a.read_calls.min(a.tool_calls),
+        free_slots_before: a.free_slots_before,
+        free_slots_after: free_slots(ctx, &project.id)?,
+        dispatches: done.dispatches,
+        reclaims: done.reclaims,
+        closes: done.closes,
+        asks_raised: done.asks_raised,
+        outcome: a.outcome.clone(),
+    };
+    project.check_in_scorecards.push(card.clone());
+    let over = project.check_in_scorecards.len().saturating_sub(CHECK_IN_SCORECARDS_KEPT);
+    project.check_in_scorecards.drain(..over);
+    ctx.put(&mut project)?;
+    ctx.emit(EventKind::ProjectCheckInScored, ctx::row_ref(&project), serde_json::to_value(&card).unwrap_or_default());
+    Ok(Output::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{answered_rev, cut, rev_at_or_before, span};
+
+    /// When an ask was last answered: none with no `AskAnswered` on record
+    /// for it (another kind, or another row's, counts for nothing); else
+    /// the newest stored one, unless this change's own answer is newer.
+    #[test]
+    fn an_asks_answering_revision_is_its_newest_answer_this_change_included() {
+        use pill_proto::{Actor, AskId, EventKind, Revision, RowKind, RowRef};
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let ask: AskId = "ask_01JD0000000000000000000001".parse().unwrap();
+        let other: AskId = "ask_01JD0000000000000000000002".parse().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                let store_event = |seq: i64, rev: i64, kind: EventKind, row_kind: RowKind, row_id: &str| {
+                    ctx.conn
+                        .execute(
+                            "INSERT INTO events (seq, rev, at, actor, cause, kind, row_kind, row_id, detail) \
+                             VALUES (?1, ?2, 0, '\"hub\"', NULL, ?3, ?4, ?5, '{}')",
+                            rusqlite::params![seq, rev, kind.as_str(), row_kind.as_str(), row_id],
+                        )
+                        .unwrap();
+                };
+                // Nothing answered yet: only another kind of event about the
+                // ask, and another ask's answer.
+                store_event(9_001, 3, EventKind::AskRaised, RowKind::Ask, ask.as_str());
+                store_event(9_002, 9, EventKind::AskAnswered, RowKind::Ask, other.as_str());
+                store_event(9_003, 10, EventKind::AskAnswered, RowKind::Item, ask.as_str());
+                assert_eq!(answered_rev(ctx, &ask).unwrap(), None);
+
+                // Answered twice (taken back between): the newer counts.
+                store_event(9_004, 5, EventKind::AskAnswered, RowKind::Ask, ask.as_str());
+                store_event(9_005, 7, EventKind::AskAnswered, RowKind::Ask, ask.as_str());
+                store_event(9_006, 8, EventKind::AnswerUsed, RowKind::Ask, ask.as_str());
+                assert_eq!(answered_rev(ctx, &ask).unwrap(), Some(Revision(7)));
+
+                // This change's own events: only its answer to this ask counts.
+                ctx.rev = Revision(12);
+                ctx.emit(EventKind::AnswerUsed, RowRef { kind: RowKind::Ask, id: ask.to_string() }, serde_json::json!({}));
+                ctx.emit(EventKind::AskAnswered, RowRef { kind: RowKind::Ask, id: other.to_string() }, serde_json::json!({}));
+                assert_eq!(answered_rev(ctx, &ask).unwrap(), Some(Revision(7)), "nothing of this change answers it");
+                ctx.emit(EventKind::AskAnswered, RowRef { kind: RowKind::Ask, id: ask.to_string() }, serde_json::json!({}));
+                assert_eq!(answered_rev(ctx, &ask).unwrap(), Some(Revision(12)), "this change's answer is newer");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Stale is counted from the newest revision written at or before the
+    /// cutoff: none while no event is that old, an empty history or one
+    /// whose older events were let go of alike.
+    #[test]
+    fn the_stale_floor_is_none_with_no_event_that_old() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE events (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, rev INTEGER NOT NULL)").unwrap();
+        assert_eq!(rev_at_or_before(&conn, 1_000).unwrap(), None, "no events at all");
+        // Seq 1 and 2 let go of: the history starts at 3.
+        conn.execute_batch("INSERT INTO events (seq, at, rev) VALUES (3, 100, 7), (4, 200, 8), (6, 300, 9)").unwrap();
+        assert_eq!(rev_at_or_before(&conn, 50).unwrap(), None, "every event left is newer");
+        assert_eq!(rev_at_or_before(&conn, 100).unwrap(), Some(7), "at the cutoff counts");
+        assert_eq!(rev_at_or_before(&conn, 250).unwrap(), Some(8));
+        assert_eq!(rev_at_or_before(&conn, 10_000).unwrap(), Some(9));
+    }
+
+    /// Failed routines and outcomes ready to close each read as one line,
+    /// under their caps, with what makes each so; none, no line.
+    #[test]
+    fn failed_routines_and_ready_outcomes_read_as_lines() {
+        use super::{render, CheckInDigest, FailedRoutine, ReadyOutcome};
+        use pill_proto::{Rank, Revision, RoutineState};
+        let quiet = render(&CheckInDigest::default());
+        assert!(!quiet.contains("Failed routines") && !quiet.contains("Outcomes ready to close"), "{quiet}");
+        let crashed = FailedRoutine {
+            id: "rtn_01JD0000000000000000000001".parse().unwrap(),
+            name: "Inbox watch".into(),
+            state: RoutineState::On,
+            failures: 0,
+            watch_status: Some("crashed".into()),
+            last_error: Some("exit 1: token expired".into()),
+            last_started: None,
+        };
+        let failing = FailedRoutine { id: "rtn_01JD0000000000000000000002".parse().unwrap(), name: "Nightly sync".into(), failures: 3, watch_status: None, last_error: None, last_started: Some(1_000), state: RoutineState::Off };
+        let ready = ReadyOutcome { id: "out_01JD0000000000000000000001".parse().unwrap(), title: "The press kit".into(), rank: Rank::first(), offered: true, closed_items: 2, dropped_items: 1, parts: 2, rev: Revision::ZERO };
+        let digest = CheckInDigest {
+            at: 1_000 + 120_000,
+            failed_routines: vec![failing, crashed],
+            failed_routines_count: 12,
+            outcomes_ready: vec![ready],
+            outcomes_ready_count: 1,
+            ..CheckInDigest::default()
+        };
+        let text = render(&digest);
+        assert!(
+            text.contains("  Failed routines: Nightly sync `rtn_01JD0000000000000000000002` (off, 3 failed in a row, last ran 2m00s ago); Inbox watch `rtn_01JD0000000000000000000001` (on, watcher crashed): exit 1: token expired; +10 more"),
+            "{text}"
+        );
+        assert!(text.contains("  Outcomes ready to close: The press kit `out_01JD0000000000000000000001` (offered, 2 closed, 1 dropped, +2 parts)"), "{text}");
+    }
+
+    fn card(free_after: u32, dispatches: u32, reads: u32, outcome: &str) -> pill_proto::CheckInScorecard {
+        pill_proto::CheckInScorecard {
+            thread: "thr_01JD0000000000000000000001".parse().unwrap(),
+            at: 0,
+            duration_ms: 60_000,
+            tool_calls: reads + 2,
+            read_calls: reads,
+            free_slots_before: free_after,
+            free_slots_after: free_after,
+            dispatches,
+            reclaims: 0,
+            closes: 0,
+            asks_raised: 0,
+            outcome: outcome.into(),
+        }
+    }
+
+    fn waiting(n: u64, conflict: Option<&str>, held: Option<&str>) -> super::ReadyItem {
+        super::ReadyItem {
+            item: format!("itm_01JD00000000000000000000{n:02}").parse().unwrap(),
+            title: format!("Item {n}"),
+            outcome_rank: None,
+            outcome_place: None,
+            role: None,
+            behind: 0,
+            tag: "held_for_hive",
+            overlaps: None,
+            held: held.map(str::to_owned),
+            handed_back: None,
+            hold_note: None,
+            noted: false,
+            lanes: Vec::new(),
+            conflict: conflict.map(str::to_owned),
+        }
+    }
+
+    /// Partial starvation: check-ins in a row that read far more than they
+    /// placed, or left many slots free while placing under a third of the
+    /// placeable ready items, are friction though they placed some; one
+    /// such check-in, or a healthy run, is none.
+    #[test]
+    fn check_in_friction_counts_partial_starvation_and_never_when_healthy() {
+        use super::{friction, BoardDepth, Friction};
+        let board = BoardDepth::default();
+        let of = |cards: &[pill_proto::CheckInScorecard], actionable: usize, free: u32| {
+            friction(&Friction { cards, ready: &[], broad_touch: &[], ready_actionable_count: actionable, free_slots: free, stalled_governed: 0, stalled_longest: 0, board: &board })
+        };
+        // Reading over ten times and five times what was placed, twice running.
+        let churn = [card(0, 2, 4, "completed"), card(0, 2, 14, "completed"), card(0, 3, 16, "completed")];
+        assert_eq!(of(&churn, 0, 0), ["2 consecutive check-ins read over 10 times (>=5x dispatches)"]);
+        // Not running: the newest read little.
+        let broken = [card(0, 2, 14, "completed"), card(0, 3, 16, "completed"), card(0, 2, 4, "completed")];
+        assert!(of(&broken, 0, 0).is_empty(), "{:?}", of(&broken, 0, 0));
+        // Reading much but placing in step with it is no churn.
+        let busy = [card(0, 4, 14, "completed"), card(0, 4, 16, "completed")];
+        assert!(of(&busy, 0, 0).is_empty());
+        // Placing nothing is said by the rule for that alone, never twice.
+        let none = [card(0, 0, 14, "completed"), card(0, 0, 16, "completed")];
+        assert_eq!(of(&none, 0, 0), ["2 of the last 2 check-ins read over 10 times and placed nothing"]);
+
+        // Ten or more slots free twice running, placing under a third of
+        // the placeable ready items.
+        let partial = [card(4, 3, 4, "completed"), card(12, 2, 4, "completed"), card(11, 3, 4, "completed")];
+        assert_eq!(of(&partial, 12, 11), ["partial idle capacity 2 check-ins running (11 free, 12 actionable ready)"]);
+        // Too few placeable, placing a third or more, few slots free, or once: none.
+        assert!(of(&partial, 4, 11).is_empty());
+        assert!(of(&partial, 9, 11).is_empty(), "three placed of nine is a third");
+        assert!(of(&[card(9, 1, 4, "completed"), card(9, 1, 4, "completed")], 12, 9).is_empty());
+        assert!(of(&partial[1..2], 12, 11).is_empty(), "one is no pattern");
+        // Placing nothing beside free slots and placeable items is partial
+        // idle capacity too, where the idle rule finds nothing waiting.
+        let idle = [card(10, 0, 4, "completed"), card(10, 0, 4, "completed")];
+        assert_eq!(of(&idle, 6, 10), ["partial idle capacity 2 check-ins running (10 free, 6 actionable ready)"]);
+        // When the idle rule speaks, it alone does.
+        let waiting = [&waiting(1, Some("lane hub full"), None), &waiting(2, Some("lane hub full"), None), &waiting(3, None, Some("x"))];
+        let said = friction(&Friction { cards: &idle, ready: &waiting, broad_touch: &[], ready_actionable_count: 6, free_slots: 10, stalled_governed: 0, stalled_longest: 0, board: &board });
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("idle capacity 2 check-ins running"), "{said:?}");
+    }
+
+    /// A `touches` conflict the hub judged broad (`Friction::broad_touch`)
+    /// blocking five or more ready items is friction whatever the check-ins
+    /// placed; four is not, nor is a conflict it did not judge broad (a
+    /// specific file, or a nested leaf folder, anchored under a read grant
+    /// as an absolute folder or not: real contention), nor any other
+    /// conflict, nor one whose path was cut; at most three are named, the
+    /// widest first, ties by words. The words are never judged again.
+    #[test]
+    fn a_broad_touch_blocking_five_ready_items_is_friction() {
+        use super::{friction, BoardDepth, Friction};
+        let board = BoardDepth::default();
+        let of = |ready: &[&super::ReadyItem], broad: &[&str]| {
+            friction(&Friction { cards: &[], ready, broad_touch: broad, ready_actionable_count: 0, free_slots: 0, stalled_governed: 0, stalled_longest: 0, board: &board })
+        };
+        let blocked = |from: u64, n: u64, why: &str| (from..from + n).map(|i| waiting(i, Some(why), None)).collect::<Vec<_>>();
+        fn all(items: &[super::ReadyItem]) -> Vec<&super::ReadyItem> {
+            items.iter().collect()
+        }
+        // Every conflict of `ready`, as the hub judging each broad says them.
+        fn judged<'a>(ready: &[&'a super::ReadyItem]) -> Vec<&'a str> {
+            ready.iter().filter_map(|r| r.conflict.as_deref()).collect()
+        }
+        let said_for = |path: &str, n: usize| format!("{n} ready items blocked on touches `{path}` under way — narrow to leaf files");
+
+        // Broad paths fire: a crate, a feature folder right under `src`, a
+        // mount, a legacy broad touch anchored under a repo grant.
+        for broad in ["pill/crates/hub", "pill/client/app/src/asks", "/Volumes/ExternalSSD/pill", "/srv/pill/pill/crates/hub"] {
+            let five = blocked(1, 5, &format!("touches `{broad}` under way"));
+            let ready = all(&five);
+            assert_eq!(of(&ready, &judged(&ready)), [said_for(broad, 5)], "{broad}");
+            // Four is silent.
+            assert!(of(&ready[..4], &judged(&ready[..4])).is_empty(), "{broad}");
+        }
+        // An empty broad list is silent, however many ready items wait on
+        // conflicts (whether a specific file or a nested leaf folder, even
+        // one an anchored touch makes absolute, is judged broad is the
+        // hub's: `hub::paths_meet_tests` and the end-to-end tests).
+        for leaf in [
+            "pill/crates/hub/src/runner/mod.rs",
+            "pill/client/app/src/asks/new-drawer",
+            "/srv/repo/crates/hub/src/runner.rs",
+            "/Volumes/ExternalSSD/pill/pill/client/app/src/asks/new-drawer",
+        ] {
+            let many = blocked(1, 8, &format!("touches `{leaf}` under way"));
+            assert!(of(&all(&many), &[]).is_empty(), "{leaf}");
+        }
+        // A conflict cut before its closing backtick (a long path cut to
+        // the conflict's words) is never weighed, though judged broad.
+        let cut_short = format!("touches `pill/client/app/src/{}…", "a".repeat(80));
+        let cut_ready = blocked(1, 6, &cut_short);
+        let ready = all(&cut_ready);
+        assert!(of(&ready, &judged(&ready)).is_empty());
+        // A conflict that is no touch is never weighed, even passed as broad.
+        let five = blocked(1, 5, "touches `pill/crates/hub` under way");
+        let lanes = blocked(10, 6, "lane hub full");
+        let ready = all(&lanes);
+        assert!(of(&ready, &judged(&ready)).is_empty(), "a lane conflict is not a touch");
+        // Four touches and lanes, all passed as broad: still four, silent.
+        let mixed: Vec<&super::ReadyItem> = five[..4].iter().chain(lanes.iter()).collect();
+        assert!(of(&mixed, &judged(&mixed)).is_empty(), "a lane conflict never makes up a touch's five");
+        // Fires beside healthy check-ins that placed work.
+        let busy = [card(0, 4, 3, "completed"), card(0, 5, 3, "completed")];
+        let ready = all(&five);
+        let broad = judged(&ready);
+        let said = friction(&Friction { cards: &busy, ready: &ready, broad_touch: &broad, ready_actionable_count: 0, free_slots: 0, stalled_governed: 0, stalled_longest: 0, board: &board });
+        assert_eq!(said.len(), 1, "{said:?}");
+        // At most three, the most blocked first, ties by the conflict's words.
+        let groups = [
+            blocked(20, 5, "touches `d` under way"),
+            blocked(30, 7, "touches `c` under way"),
+            blocked(40, 5, "touches `a` under way"),
+            blocked(50, 5, "touches `b` under way"),
+        ];
+        let ready: Vec<&super::ReadyItem> = groups.iter().flatten().collect();
+        let said = of(&ready, &judged(&ready));
+        assert_eq!(said, [said_for("c", 7), said_for("a", 5), said_for("b", 5)]);
+        // The same, whatever order the ready items come in.
+        let reversed: Vec<&super::ReadyItem> = ready.iter().rev().copied().collect();
+        assert_eq!(of(&reversed, &judged(&reversed)), said);
+        // A long broad path, whole in the conflict, fires cut to the label's length.
+        let long = format!("touches `/srv/{}/repo` under way", "a".repeat(60));
+        let long_ready = blocked(60, 5, &long);
+        let ready = all(&long_ready);
+        let said = of(&ready, &judged(&ready));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("5 ready items blocked on touches `/srv/aaa") && said[0].contains('…') && !said[0].contains(&long), "{said:?}");
+        assert!(said[0].ends_with(" — narrow to leaf files"), "{said:?}");
+    }
+
+    /// Fitting a digest to its bytes cuts the longest line past its floor
+    /// first, so a line's first entries outlast longer lines; once every
+    /// line is at its floor, the longest gives up entries still.
+    #[test]
+    fn fitting_lines_keeps_a_lines_floor_while_another_can_give() {
+        use super::{fit_lines, Line};
+        let entries = |what: &str, n: usize, width: usize| (0..n).map(|i| format!("{what} {i:02} {}", "x".repeat(width))).collect::<Vec<_>>();
+        let lines = || vec![Line::of("Kept", entries("kept", 10, 40), 10).with_floor(8), Line::of("Other", entries("other", 6, 20), 6)];
+        // Room for the floor and little else: the other line gives first.
+        let text = fit_lines("Head", lines(), None, 600);
+        assert!(text.len() <= 600, "{}", text.len());
+        let kept = text.lines().find(|l| l.starts_with("  Kept: ")).unwrap();
+        assert!((0..8).all(|i| kept.contains(&format!("kept {i:02} "))), "the floor kept: {text}");
+        let other = text.lines().find(|l| l.starts_with("  Other: ")).unwrap();
+        assert!(other.contains("more"), "{text}");
+        // With no floor, the longest line gives first, as before.
+        let text = fit_lines("Head", vec![Line::of("Kept", entries("kept", 10, 40), 10), Line::of("Other", entries("other", 6, 20), 6)], None, 600);
+        assert!(!text.contains("kept 07 "), "{text}");
+        // Too little room even for the floor: it gives too, within the bytes.
+        let text = fit_lines("Head", lines(), None, 250);
+        assert!(text.len() <= 250, "{}", text.len());
+        assert!(text.lines().find(|l| l.starts_with("  Kept: ")).unwrap().contains("more"), "{text}");
+    }
+
+    /// Each of the five frictions fires on what the digest read, and only
+    /// past its bar; a healthy project has none.
+    #[test]
+    fn check_in_friction_fires_on_each_systemic_signal_and_never_when_healthy() {
+        use super::{friction, BoardDepth, Friction};
+        let board = BoardDepth::default();
+        let quiet = Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 4, stalled_governed: 0, stalled_longest: 0, board: &board };
+        assert!(friction(&quiet).is_empty());
+        let healthy = [card(3, 2, 4, "completed"), card(1, 1, 12, "completed"), card(0, 3, 3, "failed")];
+        let ready = [&waiting(1, None, None), &waiting(2, Some("lane hub full"), None)];
+        assert!(friction(&Friction { cards: &healthy, ready: &ready, broad_touch: &[], ready_actionable_count: 0, free_slots: 1, stalled_governed: 2, stalled_longest: 2, board: &board }).is_empty());
+
+        // 1. Free capacity idle two check-ins running, most ready items
+        // waiting on a conflict or a hold: the most common reason named.
+        let idle = [card(3, 2, 4, "completed"), card(3, 0, 4, "completed"), card(2, 0, 4, "completed")];
+        let ready = [&waiting(1, Some("lane hub full"), None), &waiting(2, Some("lane hub full"), None), &waiting(3, None, Some("waits on the owner")), &waiting(4, None, None)];
+        let said = friction(&Friction { cards: &idle, ready: &ready, broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &board });
+        assert_eq!(said, ["idle capacity 2 check-ins running (2 free, none placed) while 3/4 ready wait, most: lane hub full"]);
+        // One idle check-in is no stall; nor are ready items that wait on nothing.
+        assert!(friction(&Friction { cards: &idle[..2], ready: &ready, broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &board }).is_empty());
+        let free = [&waiting(1, None, None), &waiting(2, None, None), &waiting(3, Some("lane hub full"), None)];
+        assert!(friction(&Friction { cards: &idle, ready: &free, broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &board }).is_empty());
+        // A reason that does not recur is not named as the most common.
+        let mixed = [&waiting(1, Some("lane hub full"), None), &waiting(2, Some("touches docs/"), None), &waiting(3, None, Some("waits on the owner"))];
+        let said = friction(&Friction { cards: &idle, ready: &mixed, broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &board });
+        assert_eq!(said, ["idle capacity 2 check-ins running (2 free, none placed) while 3/3 ready wait"]);
+
+        // 2. Check-ins failing in a row.
+        let failing = [card(0, 1, 2, "completed"), card(0, 1, 2, "failed"), card(0, 1, 2, "interrupted")];
+        assert_eq!(friction(&Friction { cards: &failing, ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: 0, stalled_longest: 0, board: &board }), ["2 of the last 3 check-ins failed or were interrupted"]);
+
+        // 3. Check-ins reading much and placing nothing.
+        let churn = [card(0, 0, 11, "completed"), card(0, 0, 25, "completed")];
+        assert_eq!(friction(&Friction { cards: &churn, ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: 0, stalled_longest: 0, board: &board }), ["2 of the last 2 check-ins read over 10 times and placed nothing"]);
+        assert!(friction(&Friction { cards: &churn[..1], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: 0, stalled_longest: 0, board: &board }).is_empty(), "one is no pattern");
+
+        // 4. Stalled claims piling up, or one stalled long.
+        assert_eq!(friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: 3, stalled_longest: 0, board: &board }), ["3 stalled claims"]);
+        assert_eq!(friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: 1, stalled_longest: 3, board: &board }), ["1 stalled claim, longest 3 check-ins"]);
+        // Claims the check-in does not govern run to their lease whatever
+        // Hive does: three of them are no pileup; three governed ones are.
+        let claim = |n: u64, ungoverned: bool| super::StalledClaim {
+            item: format!("itm_01JD00000000000000000000{n:02}").parse().unwrap(),
+            title: format!("Claim {n}"),
+            role: None,
+            thread: (!ungoverned).then(|| "thr_01JD0000000000000000000001".parse().unwrap()),
+            ungoverned,
+            idle_ms: None,
+            lease_left_ms: 60_000,
+            nudged: false,
+            idle_check_ins: if ungoverned { 9 } else { 1 },
+            failed: false,
+            failed_ms: None,
+            failure_reason: None,
+            queued_count: 0,
+            interrupted_ms: None,
+            interrupted_reason: None,
+            sweep_eligible: true,
+        };
+        let walled: Vec<_> = (1..=3).map(|n| claim(n, true)).collect();
+        let (governed, longest) = super::stalled_governed(&walled, 60_000);
+        assert_eq!((governed, longest), (0, 0));
+        assert!(friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: governed, stalled_longest: longest, board: &board }).is_empty());
+        let ours: Vec<_> = (1..=3).map(|n| claim(n, false)).chain(walled).collect();
+        let (governed, longest) = super::stalled_governed(&ours, 60_000);
+        assert_eq!(friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 0, stalled_governed: governed, stalled_longest: longest, board: &board }), ["3 stalled claims, longest 1 check-in"]);
+
+        // 5. A board queue building up.
+        let piled = BoardDepth { open: 15, ready_threads: vec![("reviews/ready".into(), 6), ("ship/queue".into(), 5)], ..BoardDepth::default() };
+        assert_eq!(
+            friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 2, stalled_governed: 0, stalled_longest: 0, board: &piled }),
+            ["`reviews/ready` 6 status=ready building up", "15 open board tasks beside 2 free slots"]
+        );
+        assert_eq!(friction(&Friction { cards: &[], ready: &[], broad_touch: &[], ready_actionable_count: 0, free_slots: 1, stalled_governed: 0, stalled_longest: 0, board: &piled }).len(), 1, "open tasks with no room are no buildup");
+    }
+
+    /// Friction and efficiency marks are said only when there are some, and
+    /// the hub's live lines (each only when said) fit within the digest's
+    /// bytes, the sections giving up entries for them.
+    #[test]
+    fn check_in_friction_marks_and_hub_lines_are_said_only_when_there_are_some() {
+        use super::{render, with_hub_lines, with_queue_line, CheckInDigest, DIGEST_MOST_BYTES};
+        use pill_proto::{CheckInEfficiencyMark, CheckInEfficiencyStatus};
+        let quiet = CheckInDigest::default();
+        let text = render(&quiet);
+        assert!(!text.contains("Friction") && !text.contains("Efficiency marks"), "{text}");
+        assert_eq!(with_hub_lines(&quiet, &[]), text);
+        assert_eq!(with_hub_lines(&quiet, &["", "  "]), text, "an empty line is not said");
+        assert_eq!(with_queue_line(&quiet, "Sandbox queue: 0 waiting"), with_hub_lines(&quiet, &["Sandbox queue: 0 waiting"]));
+        let both = with_hub_lines(&quiet, &["Sandbox queue: 0 waiting", "Usage friction: 24h token cache hit 12% (900k tokens)"]);
+        assert!(both.ends_with("\n  Sandbox queue: 0 waiting\n  Usage friction: 24h token cache hit 12% (900k tokens)"), "{both}");
+
+        let mut digest = CheckInDigest { friction: vec!["3 stalled claims".into()], ..CheckInDigest::default() };
+        digest.ledger.efficiency_marks.push(CheckInEfficiencyMark { key: "cache".into(), status: CheckInEfficiencyStatus::Proposed, note: "ask raised".into(), expires_at: Some(5 * 24 * 60 * 60 * 1000), updated_at: 0 });
+        let text = render(&digest);
+        assert!(text.contains("\n  Friction: 3 stalled claims\n"), "{text}");
+        assert!(text.ends_with("\n  Efficiency marks: cache (proposed, 5d left: ask raised)"), "{text}");
+        // Expired and not yet pruned: not said, nor its line when it was the only one.
+        let mut gone = CheckInDigest { at: 10 * 24 * 60 * 60 * 1000, ..CheckInDigest::default() };
+        gone.ledger.efficiency_marks = digest.ledger.efficiency_marks.clone();
+        assert!(!render(&gone).contains("Efficiency marks"), "{}", render(&gone));
+
+        // Many declined ideas: the newest few by key, the rest counted, so
+        // they never crowd the digest; the active mark still said first.
+        let mut refused = digest.clone();
+        for i in 0..20u32 {
+            refused.ledger.efficiency_marks.push(CheckInEfficiencyMark { key: format!("no{i}"), status: CheckInEfficiencyStatus::Declined, note: String::new(), expires_at: None, updated_at: i64::from(i) });
+        }
+        let text = render(&refused);
+        let line = text.lines().find_map(|l| l.strip_prefix("  Efficiency marks: ")).expect("the marks' line");
+        let newest: Vec<String> = (12..20u32).rev().map(|i| format!("no{i} (declined)")).collect();
+        assert_eq!(line, format!("cache (proposed, 5d left: ask raised); {}; +12 more", newest.join("; ")));
+        // Declined ones alone: still said, bounded the same.
+        let mut only = CheckInDigest::default();
+        only.ledger.efficiency_marks = refused.ledger.efficiency_marks[1..].to_vec();
+        assert!(render(&only).ends_with("\n  Efficiency marks: no19 (declined); no18 (declined); no17 (declined); no16 (declined); no15 (declined); no14 (declined); no13 (declined); no12 (declined); +12 more"), "{}", render(&only));
+
+        // Crowded: every line still fits, the hub's lines whole.
+        digest.friction = (0..200).map(|i| format!("friction number {i} with some words to it")).collect();
+        let long = "Usage friction: ".to_owned() + &"x".repeat(500);
+        let text = with_hub_lines(&digest, &["Sandbox queue: 9 waiting", &long]);
+        assert!(text.len() <= DIGEST_MOST_BYTES, "{}", text.len());
+        assert!(text.ends_with(&long) && text.contains("+") && text.contains("more"), "{text}");
+    }
+
+    #[test]
+    fn spans_and_cuts_read_short() {
+        assert_eq!(span(40_000), "40s");
+        assert_eq!(span(190_000), "3m10s");
+        assert_eq!(span(5 * 3_600_000 + 12 * 60_000), "5h12m");
+        assert_eq!(span(3 * 86_400_000 + 4 * 3_600_000), "3d4h");
+        assert_eq!(cut("a  b\nc", 10), "a b c");
+        assert_eq!(cut("abcdefghij", 5).chars().count(), 5);
+    }
+
+    /// A governed claim idle within its nudge timer is healthy: named so,
+    /// never friction. One past it, nudged, stalled through a check-in,
+    /// failed, lapsed or idle since claimed is acted on.
+    #[test]
+    fn healthy_claims_are_no_friction_and_say_where_they_stand() {
+        use super::{render, stalled_governed, CheckInDigest, StalledClaim};
+        const TIMER: pill_proto::Millis = 4 * 60 * 60 * 1000;
+        let claim = |n: u64, idle_ms: Option<pill_proto::Millis>| StalledClaim {
+            item: format!("itm_01JD00000000000000000000{n:02}").parse().unwrap(),
+            title: format!("Claim {n}"),
+            role: Some("workhorse".into()),
+            thread: Some(format!("thr_01JD00000000000000000000{n:02}").parse().unwrap()),
+            ungoverned: false,
+            idle_ms,
+            lease_left_ms: 60 * 60 * 1000,
+            nudged: false,
+            idle_check_ins: 0,
+            failed: false,
+            failed_ms: None,
+            failure_reason: None,
+            queued_count: 0,
+            interrupted_ms: None,
+            interrupted_reason: None,
+            sweep_eligible: true,
+        };
+        let healthy: Vec<StalledClaim> = [15, 20, 25].iter().enumerate().map(|(n, mins)| claim(n as u64 + 1, Some(mins * 60_000))).collect();
+        assert_eq!(stalled_governed(&healthy, TIMER), (0, 0), "three claims idle 15m-25m under a 4h timer are healthy");
+        let digest = CheckInDigest { stalled_count: 3, stalled: healthy.clone(), nudge_after_ms: TIMER, ..Default::default() };
+        let text = render(&digest);
+        assert_eq!(text.matches(", within 4h00m timer (healthy))").count(), 3, "{text}");
+        assert!(text.contains("  Stalled or warm claims, oldest idle first: Claim 1 "), "{text}");
+
+        // Each reason a claim needs acting on counts it.
+        let mut acted = vec![claim(4, Some(TIMER)), claim(5, None), claim(6, Some(60_000)), claim(7, Some(60_000)), claim(8, Some(60_000)), claim(9, Some(60_000))];
+        acted[2].nudged = true;
+        acted[3].idle_check_ins = 2;
+        acted[4].lease_left_ms = 0;
+        acted[5].failed = true;
+        assert_eq!(stalled_governed(&acted, TIMER), (6, 2));
+        let mut all = healthy;
+        all.extend(acted[..5].iter().cloned());
+        let digest = CheckInDigest { stalled_count: 8, stalled: all, nudge_after_ms: TIMER, ..Default::default() };
+        let text = render(&digest);
+        assert_eq!(text.matches("(healthy)").count(), 3, "{text}");
+        // Past the timer, or idle since claimed: said so; nudged, stalled or
+        // lapsed say so themselves.
+        assert_eq!(text.matches(", past 4h00m nudge timer)").count(), 2, "{text}");
+        // No timer said with none known.
+        let digest = CheckInDigest { stalled_count: 1, stalled: vec![claim(1, Some(60_000))], ..Default::default() };
+        let text = render(&digest);
+        assert!(!text.contains("timer"), "{text}");
+        assert!(!serde_json::to_string(&digest).unwrap().contains("nudge_after_ms"), "0 B when unset");
+    }
+
+    /// Recent board posts and active outcomes each read as one line, 0 B
+    /// with none; a lane no policy limits reads `used/unlimited`.
+    #[test]
+    fn board_posts_active_outcomes_and_unlimited_lanes_read_as_lines() {
+        use super::{lane_entries, render, ActiveOutcome, BoardActivity, BoardAuthor, CheckInDigest, Coordinator, LaneLoad, ACTIVE_OUTCOMES_LABEL, BOARD_ACTIVITY_LABEL, DIGEST_MOST_BYTES};
+        let empty = render(&CheckInDigest::default());
+        assert!(!empty.contains(BOARD_ACTIVITY_LABEL) && !empty.contains(ACTIVE_OUTCOMES_LABEL) && !empty.contains("Lanes"), "{empty}");
+        let json = serde_json::to_string(&CheckInDigest::default()).unwrap();
+        for key in ["board_activity", "active_outcomes", "connections"] {
+            assert!(!json.contains(key), "{key}: {json}");
+        }
+
+        let thread = |n: u8| -> pill_proto::ThreadId { format!("thr_01JD00000000000000000000{n:02}").parse().unwrap() };
+        let outcome = |n: u8| -> pill_proto::OutcomeId { format!("out_01JD00000000000000000000{n:02}").parse().unwrap() };
+        let author = |by: &str, posts: usize, latest: &str| BoardAuthor { by: by.into(), posts, latest_at: 1, latest: latest.into() };
+        let coordinator = |n: u8, title: &str, keeper: bool| Coordinator { thread: thread(n), title: title.into(), keeper, state: None };
+        let in_state = |c: Coordinator, state: pill_proto::ThreadState| Coordinator { state: Some(state), ..c };
+        let digest = CheckInDigest {
+            board_activity: vec![
+                BoardActivity { path: "dev/hub".into(), posts: 3, latest_at: 2, authors: vec![author("thr_a", 3, "Plan")], more_authors: 0 },
+                BoardActivity { path: "work".into(), posts: 6, latest_at: 2, authors: vec![author("thr_a", 4, "Failed again"), author("thr_b", 1, "Fine")], more_authors: 1 },
+            ],
+            board_activity_count: 3,
+            active_outcomes: vec![
+                ActiveOutcome { id: outcome(1), title: "Split".into(), rank: pill_proto::Rank::first(), coordinators: vec![in_state(coordinator(1, "Lead", true), pill_proto::ThreadState::Warm), in_state(coordinator(2, "Other", false), pill_proto::ThreadState::Running)], coordinator_count: 2, open_items: 1, later_items: 0 },
+                ActiveOutcome { id: outcome(2), title: "Untracked".into(), rank: pill_proto::Rank::first(), coordinators: Vec::new(), coordinator_count: 0, open_items: 0, later_items: 0 },
+                ActiveOutcome { id: outcome(3), title: "Led".into(), rank: pill_proto::Rank::first(), coordinators: vec![in_state(coordinator(3, "", false), pill_proto::ThreadState::Warm)], coordinator_count: 1, open_items: 2, later_items: 1 },
+                ActiveOutcome { id: outcome(4), title: "Parked".into(), rank: pill_proto::Rank::first(), coordinators: Vec::new(), coordinator_count: 0, open_items: 0, later_items: 2 },
+                ActiveOutcome {
+                    id: outcome(5),
+                    title: "Crowded".into(),
+                    rank: pill_proto::Rank::first(),
+                    // Bounded as the digest bounds it: the JSON names at most
+                    // three, the count says how many in all.
+                    coordinators: (6..=8).map(|n| coordinator(n, &format!("Seat {n}"), false)).collect(),
+                    coordinator_count: 5,
+                    open_items: 1,
+                    later_items: 0,
+                },
+            ],
+            active_outcomes_count: 5,
+            ..Default::default()
+        };
+        let text = render(&digest);
+        assert!(
+            text.contains("\n  Recent board posts: `dev/hub` 3 posts (latest: \"Plan\"); `work` 6 posts (4x `thr_a`: \"Failed again\"; 1x `thr_b`: \"Fine\"; +1 author); +1 more\n"),
+            "{text}"
+        );
+        let line = text.lines().find_map(|l| l.strip_prefix("  Active outcomes: ")).expect("named");
+        assert_eq!(
+            line,
+            format!(
+                "Split `{}` (2 coordinators [split]: Lead `{}` [keeper, warm], Other `{}` [running]; 1 open); Untracked `{}` (0 open items); Led `{}` (coordinator: `{}`; 2 open, 1 later); Parked `{}` (0 open, 2 later); Crowded `{}` (5 coordinators [split]: Seat 6 `{}`, Seat 7 `{}`, Seat 8 `{}`, +2 more; 1 open)",
+                outcome(1),
+                thread(1),
+                thread(2),
+                outcome(2),
+                outcome(3),
+                thread(3),
+                outcome(4),
+                outcome(5),
+                thread(6),
+                thread(7),
+                thread(8)
+            ),
+            "{text}"
+        );
+        assert!(text.len() <= DIGEST_MOST_BYTES);
+        // Its JSON bounded as its text: three named, the count in all.
+        let json = serde_json::to_value(&digest).unwrap();
+        let crowded = &json["active_outcomes"][4];
+        assert_eq!((crowded["coordinators"].as_array().map(Vec::len), crowded["coordinator_count"].as_u64()), (Some(3), Some(5)), "{crowded}");
+
+        let lanes = [LaneLoad { lane: "review".into(), used: 3, limit: 3 }, LaneLoad { lane: "hot".into(), used: 2, limit: 0 }];
+        assert_eq!(lane_entries(&lanes), ["review 3/3 FULL", "hot 2/unlimited"]);
+        // Past its limit (lowered under claims already made), said apart
+        // from a lane merely full; under it, nothing.
+        let lanes = [LaneLoad { lane: "review".into(), used: 4, limit: 3 }, LaneLoad { lane: "deploy".into(), used: 1, limit: 2 }];
+        assert_eq!(lane_entries(&lanes), ["review 4/3 OVER LIMIT", "deploy 1/2"]);
+    }
+
+    /// A channel's busiest author leads, then the newest other: one late
+    /// post by another never masks a run of posts by the first.
+    #[test]
+    fn a_channels_authors_name_the_busiest_then_the_newest_other() {
+        use super::{said_authors, BoardAuthor};
+        // Newest post first, as the digest reads them.
+        let author = |by: &str, posts: usize, at: pill_proto::Millis| BoardAuthor { by: by.into(), posts, latest_at: at, latest: "x".repeat(200) };
+        let said = said_authors(vec![author("b", 1, 9), author("c", 1, 8), author("a", 4, 7)]);
+        assert_eq!(said.iter().map(|a| (a.by.as_str(), a.posts)).collect::<Vec<_>>(), [("a", 4), ("b", 1)]);
+        assert!(said.iter().all(|a| a.latest.chars().count() <= super::BOARD_AUTHOR_CHARS));
+        // Tied: the newer first.
+        let said = said_authors(vec![author("b", 2, 9), author("a", 2, 7)]);
+        assert_eq!(said.iter().map(|a| a.by.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        // One author alone keeps the longer cut.
+        let said = said_authors(vec![author("a", 3, 9)]);
+        assert_eq!(said[0].latest.chars().count(), super::BOARD_POST_CHARS);
+        assert!(said_authors(Vec::new()).is_empty());
+    }
+
+    /// A governed stalled claim says how many check-ins it stayed stalled
+    /// through against the reclaim threshold, and what the hub does next:
+    /// `[hub reclaims next]` at the threshold or past the reclaim idle time.
+    /// Never a nudge due (the sweep nudges; a check-in reading one would
+    /// nudge twice). With nudges off, the timer is the idle timer.
+    #[test]
+    fn stalled_claims_say_their_threshold_and_what_is_due() {
+        use super::{render, CheckInDigest, StalledClaim};
+        const TIMER: pill_proto::Millis = 4 * 60 * 60 * 1000;
+        const RECLAIM: pill_proto::Millis = 24 * 60 * 60 * 1000;
+        let claim = |idle_ms: pill_proto::Millis, nudged: bool, idle_check_ins: u32| StalledClaim {
+            item: "itm_01JD0000000000000000000001".parse().unwrap(),
+            title: "Claim".into(),
+            role: Some("workhorse".into()),
+            thread: Some("thr_01JD0000000000000000000001".parse().unwrap()),
+            ungoverned: false,
+            idle_ms: Some(idle_ms),
+            lease_left_ms: 60 * 60 * 1000,
+            nudged,
+            idle_check_ins,
+            failed: false,
+            failed_ms: None,
+            failure_reason: None,
+            queued_count: 0,
+            interrupted_ms: None,
+            interrupted_reason: None,
+            sweep_eligible: true,
+        };
+        let said = |s: StalledClaim, nudges_off: bool| {
+            let digest = CheckInDigest { stalled_count: 1, stalled: vec![s], nudge_after_ms: TIMER, nudges_off, reclaim_after_check_ins: 2, reclaim_idle_ms: RECLAIM, ..Default::default() };
+            let text = render(&digest);
+            text.lines().find_map(|l| l.strip_prefix("  Stalled or warm claims, oldest idle first: ")).expect("named").to_owned()
+        };
+        // Below the timer: healthy, nothing due.
+        let below = said(claim(20 * 60 * 1000, false, 0), false);
+        assert!(below.ends_with(", within 4h00m timer (healthy))"), "{below}");
+        assert!(!below.contains(" ["), "{below}");
+        // Past the nudge timer, not nudged: past it, nothing said due (the
+        // hub's sweep nudges it).
+        let nudge = said(claim(5 * 60 * 60 * 1000, false, 0), false);
+        assert!(nudge.ends_with(", past 4h00m nudge timer)"), "{nudge}");
+        // Nudged, stalled through one of two check-ins: nothing due yet.
+        let one = said(claim(5 * 60 * 60 * 1000, true, 1), false);
+        assert!(one.ends_with(", nudged, stalled 1/2 check-ins)"), "{one}");
+        // Through both: a reclaim is due.
+        let two = said(claim(5 * 60 * 60 * 1000, true, 2), false);
+        assert!(two.ends_with(", nudged, stalled 2/2 check-ins) [hub reclaims next]"), "{two}");
+        // Idle past the reclaim time: due too, whatever the count.
+        let long = said(claim(RECLAIM, true, 0), false);
+        assert!(long.ends_with(" [hub reclaims next]"), "{long}");
+        // One the sweep skips (Hive's, blocked on an ask, stuck, waiting)
+        // is never said due, however long or often it stalled.
+        let skipped = said(StalledClaim { sweep_eligible: false, ..claim(RECLAIM, true, 2) }, false);
+        assert!(skipped.ends_with(", nudged, stalled 2/2 check-ins)") && !skipped.contains("[hub reclaims next]"), "{skipped}");
+        // Nudges off: the idle timer, never a nudge due.
+        let off = said(claim(20 * 60 * 1000, false, 0), true);
+        assert!(off.ends_with(", within 4h00m idle timer (healthy))"), "{off}");
+        let off = said(claim(5 * 60 * 60 * 1000, false, 0), true);
+        assert!(off.ends_with(", past 4h00m idle timer)"), "{off}");
+        // Messages waiting, its last turn not interrupted: counted within
+        // the parentheses, its standing said as before. None: 0 B.
+        let queued = said(StalledClaim { queued_count: 2, ..claim(20 * 60 * 1000, false, 0) }, false);
+        assert_eq!(queued, below.replace(" left, within", " left, 2 queued, within"));
+        assert!(!serde_json::to_string(&claim(1, false, 0)).unwrap().contains("queued"), "0 B when none");
+        // Interrupted with messages waiting: said so with why, before what
+        // is due, never healthy; no reason known, none said.
+        let cut_off = StalledClaim { queued_count: 1, interrupted_ms: Some(87_000), interrupted_reason: Some("no answer".into()), ..claim(RECLAIM, true, 2) };
+        let interrupted = said(cut_off.clone(), false);
+        assert!(interrupted.ends_with(", nudged, stalled 2/2 check-ins) [1 queued, interrupted 1m27s ago: no answer] [hub reclaims next]"), "{interrupted}");
+        let unsaid = said(StalledClaim { interrupted_reason: None, nudged: false, idle_check_ins: 0, idle_ms: Some(87_000), ..cut_off }, false);
+        assert!(unsaid.ends_with(" left) [1 queued, interrupted 1m27s ago]"), "{unsaid}");
+    }
+}
+
+/// What the digest says of a claim whose thread's last turn was interrupted
+/// with messages still waiting (its cloud sandbox did not wake for now and
+/// the hub tries again), as the record holds it.
+#[cfg(test)]
+mod interrupted_claim_tests {
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::{Actor, HowEnded, Item, ItemId, Millis, Output, Project, ProjectId, ProjectRole, Role, Scope, Thread, ThreadId, ThreadState, TurnOver};
+    use serde_json::json;
+
+    use crate::{RecordStore, SqliteStore};
+
+    const CLAIMED: Millis = 2_000;
+    const NOW: Millis = CLAIMED + 60 * 60 * 1000;
+    const WHY: &str = "resume: boat.dev could not be reached: no answer within 25 s";
+
+    /// A project, another, and in the first an item each of `titles`,
+    /// claimed by a workhorse thread of its own with one message waiting.
+    fn scene(titles: &[&str]) -> (SqliteStore, ProjectId, ProjectId, Vec<(ItemId, ThreadId)>) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut made = |store: &mut SqliteStore, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), CLAIMED).unwrap_or_else(|e| panic!("{name}: {e:?}")).output {
+                Output::Created { row } => row.id.to_string(),
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = made(&mut store, "project.create", json!({ "name": "Launch" }));
+        let other = made(&mut store, "project.create", json!({ "name": "Elsewhere" }));
+        let outcome = made(&mut store, "outcome.create", json!({ "project": project, "title": "The kit" }));
+        let claims: Vec<(ItemId, ThreadId)> = titles
+            .iter()
+            .map(|title| {
+                let thread = made(&mut store, "thread.create", json!({ "project": project, "title": title }));
+                let item = made(&mut store, "item.file", json!({ "outcome": outcome, "title": title, "auto_dispatch": false, "claim": { "thread": thread, "lease": 6 * 60 * 60 * 1000 } }));
+                made(&mut store, "thread.send", json!({ "thread": thread, "text": "Check the run" }));
+                (item.parse().unwrap(), thread.parse().unwrap())
+            })
+            .collect();
+        let project: ProjectId = project.parse().unwrap();
+        let workhorse = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: project.clone() }).expect("its workhorse").id;
+        store
+            .with_ctx(Actor::Hub, CLAIMED, |ctx| {
+                for (item, thread) in &claims {
+                    let mut row: Thread = ctx.need(thread.as_str())?;
+                    assert_eq!(row.queued.len(), 1, "the premise: one message waits");
+                    (row.role, row.state) = (Some(workhorse.clone()), ThreadState::Warm);
+                    ctx.put(&mut row)?;
+                    let row: Item = ctx.need(item.as_str())?;
+                    assert_eq!(row.claim.map(|c| c.thread).as_ref(), Some(thread), "the premise: claimed");
+                }
+                Ok(())
+            })
+            .unwrap();
+        (store, project, other.parse().unwrap(), claims)
+    }
+
+    fn over(how: HowEnded, at: Millis) -> Option<TurnOver> {
+        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: Some(WHY.into()), at })
+    }
+
+    /// Named before claims idle far longer, with how many messages wait and
+    /// why it was interrupted; never failed nor healthy. With nothing
+    /// waiting, or its last turn ended otherwise, none of that is said.
+    #[test]
+    fn a_check_in_names_a_claim_interrupted_with_messages_waiting_before_idle_ones() {
+        let (mut store, project, _, claims) = scene(&["Idle long", "Cut off", "Emptied"]);
+        store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                let [(_, idle), (cut, cut_by), (emptied, emptied_by)] = &claims[..] else { unreachable!() };
+                let mut row: Thread = ctx.need(idle.as_str())?;
+                row.queued.clear();
+                ctx.put(&mut row)?;
+                let mut row: Thread = ctx.need(emptied_by.as_str())?;
+                row.queued.clear();
+                row.last_turn = over(HowEnded::Interrupted, NOW - 87_000);
+                ctx.put(&mut row)?;
+                for state in [ThreadState::Warm, ThreadState::Asleep] {
+                    let mut row: Thread = ctx.need(cut_by.as_str())?;
+                    (row.state, row.last_turn) = (state, over(HowEnded::Interrupted, NOW - 87_000));
+                    ctx.put(&mut row)?;
+                    let row: Project = ctx.need(project.as_str())?;
+                    let digest = super::digest(ctx, &row, None, None, None, None, false)?;
+                    let first = &digest.stalled[0];
+                    assert_eq!(&first.item, cut, "before the claims idle longer: {:?}", digest.stalled);
+                    assert_eq!((first.failed, first.queued_count, first.interrupted_ms, first.interrupted_reason.as_deref()), (false, 1, Some(87_000), Some(WHY)), "{state:?}");
+                    assert_eq!((digest.stalled_count, digest.failed_count), (3, 0));
+                    assert!(digest.friction.is_empty(), "a passing retry is no friction: {:?}", digest.friction);
+                    let text = super::render(&digest);
+                    let line = text.lines().find_map(|l| l.strip_prefix("  Stalled or warm claims, oldest idle first: ")).expect("named");
+                    let entry = line.split("; ").next().unwrap();
+                    assert!(entry.starts_with("Cut off ") && entry.ends_with(&format!(") [1 queued, interrupted 1m27s ago: {WHY}]")), "{line}");
+                    assert!(!entry.contains("(healthy)"), "{entry}");
+                    assert_eq!(line.matches("(healthy)").count(), 2, "the others as before: {line}");
+                    let rest = digest.stalled.iter().find(|s| &s.item == emptied).expect("named");
+                    assert_eq!((rest.queued_count, rest.interrupted_ms, rest.interrupted_reason.as_deref()), (0, None, None), "nothing waits: nothing said");
+                    assert!(!serde_json::to_string(rest).unwrap().contains("interrupted"), "0 B when unset");
+                }
+                // Ended otherwise: the messages counted, no interruption.
+                for how in [HowEnded::Completed, HowEnded::Failed] {
+                    let mut row: Thread = ctx.need(cut_by.as_str())?;
+                    row.last_turn = over(how, NOW - 87_000);
+                    ctx.put(&mut row)?;
+                    let row: Project = ctx.need(project.as_str())?;
+                    let digest = super::digest(ctx, &row, None, None, None, None, false)?;
+                    let said = digest.stalled.iter().find(|s| &s.item == cut).expect("named");
+                    assert_eq!((said.failed, said.queued_count, said.interrupted_ms, said.interrupted_reason.as_deref()), (how == HowEnded::Failed, 1, None, None), "{how:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A claim the project does not govern (its thread another project's)
+    /// says nothing of its thread's queue nor of its interrupted turn.
+    #[test]
+    fn a_check_in_says_nothing_of_an_ungoverned_claims_queue_or_interruption() {
+        let (mut store, project, other, claims) = scene(&["Cut off"]);
+        store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                let mut row: Thread = ctx.need(claims[0].1.as_str())?;
+                (row.project, row.last_turn) = (Some(other.clone()), over(HowEnded::Interrupted, NOW - 87_000));
+                ctx.put(&mut row)?;
+                let row: Project = ctx.need(project.as_str())?;
+                let digest = super::digest(ctx, &row, None, None, None, None, false)?;
+                let said = &digest.stalled[0];
+                assert!(said.ungoverned, "the premise: another project's thread: {said:?}");
+                assert_eq!((said.queued_count, said.interrupted_ms, said.interrupted_reason.as_deref()), (0, None, None));
+                let (json, text) = (serde_json::to_string(said).unwrap(), super::render(&digest));
+                assert!(!json.contains("queued") && !json.contains("interrupted"), "{json}");
+                assert!(!text.contains("interrupted") && !text.contains(WHY), "{text}");
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+/// The check-in's reads of the history after a revision (`failed_turns`,
+/// `done_by`, `item_events`) walk `events_rev` from that revision on,
+/// never every event the record ever kept: on a live hub's record
+/// (millions of events) each was a full scan of `events` (or of every item
+/// event, down `events_row`) on the writer, seconds a turn end. Held to
+/// that before and after `ANALYZE`, and to the same events as before.
+#[cfg(test)]
+mod events_index_tests {
+    use pill_proto::{Actor, EventKind, Revision, RowKind, ThreadId};
+    use rusqlite::types::Value as Sql;
+    use rusqlite::Connection;
+
+    use super::{item_events_sql, DONE_BY_WHERE, FAILED_TURNS_WHERE};
+    use crate::store::{events_since_where_sql, read_events_since, read_events_since_where};
+
+    const PROJECT: &str = "prj_01JD0000000000000000000001";
+    const OTHER: &str = "prj_01JD0000000000000000000002";
+    const REVS: i64 = 1_500;
+
+    fn thread(n: i64) -> ThreadId {
+        format!("thr_01JD00000000000000000000{:02}", n % 4).parse().unwrap()
+    }
+
+    fn item(n: i64) -> String {
+        format!("itm_01JD0000000000000000{:06}", n % 200)
+    }
+
+    /// A long history: every revision a change of several events (a turn
+    /// ended, failed or not, an item's event of one of the delta's kinds or
+    /// another, an ask's), by threads and by the hub, over 200 items of two
+    /// projects.
+    fn seed(conn: &Connection) {
+        let items = crate::schema::table(RowKind::Item);
+        for n in 0..200 {
+            let project = if n % 3 == 0 { OTHER } else { PROJECT };
+            conn.execute(&format!("INSERT INTO {items} (id, rev, created_rev, body, project, state) VALUES (?1, 1, 1, '{{}}', ?2, 'ready')"), rusqlite::params![item(n), project]).unwrap();
+        }
+        let hub = serde_json::to_string(&Actor::Hub).unwrap();
+        let mut insert = conn
+            .prepare("INSERT INTO events (seq, rev, at, actor, cause, kind, row_kind, row_id, detail) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)")
+            .unwrap();
+        let mut seq = 0_i64;
+        let item_kinds = [EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemStuck, EventKind::ItemClaimed, EventKind::ItemFiled, EventKind::ItemClosed];
+        for rev in 1..=REVS {
+            let by = serde_json::to_string(&Actor::Thread { thread: thread(rev) }).unwrap();
+            let how = if rev % 7 == 0 { "failed" } else { "done" };
+            let mut put = |actor: &str, kind: EventKind, row_kind: RowKind, row_id: String, detail: serde_json::Value| {
+                seq += 1;
+                insert.execute(rusqlite::params![seq, rev, rev * 1_000, actor, kind.as_str(), row_kind.as_str(), row_id, detail.to_string()]).unwrap();
+            };
+            put(&by, EventKind::TurnEnded, RowKind::Thread, thread(rev).to_string(), serde_json::json!({ "how": how }));
+            put(&by, item_kinds[(rev % 6) as usize], RowKind::Item, item(rev), serde_json::json!({}));
+            if rev % 2 == 0 {
+                put(&hub, item_kinds[(rev % 5) as usize], RowKind::Item, item(rev * 7), serde_json::json!({}));
+            }
+            if rev % 3 == 0 {
+                put(&by, EventKind::AskRaised, RowKind::Ask, format!("ask_01JD0000000000000000{rev:06}"), serde_json::json!({}));
+            }
+        }
+    }
+
+    /// SQLite's plan for `sql` with these values bound (so an analyzed
+    /// record plans for them, as it does live), one step a line.
+    fn plan(conn: &Connection, sql: &str, values: &[Sql]) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| row.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    /// A walk of `events_rev` from the revision on (as `table`, `events` or
+    /// its alias): no scan of the events, no sort of them, and nothing read
+    /// down `events_row` by its row kind alone.
+    fn walks_the_revision_index(what: &str, steps: &[String], table: &str) {
+        let all = steps.join("; ");
+        eprintln!("{what}: {all}");
+        assert!(steps.iter().any(|s| s.starts_with(&format!("SEARCH {table} USING INDEX events_rev (rev>?)"))), "{what}: {all}");
+        assert!(!steps.iter().any(|s| s.starts_with(&format!("SCAN {table}"))), "{what}: {all}");
+        assert!(!all.contains("events_row"), "{what}: {all}");
+    }
+
+    fn the_three_plans(conn: &Connection, since: i64) {
+        let thread = Sql::Text(thread(1).to_string());
+        let turn_ended = Sql::Text(EventKind::TurnEnded.as_str().to_owned());
+        let failed = plan(conn, &events_since_where_sql(FAILED_TURNS_WHERE), &[Sql::Integer(since), turn_ended]);
+        walks_the_revision_index("failed_turns", &failed, "events");
+        assert!(!failed.join("; ").contains("TEMP B-TREE"), "failed_turns: {failed:?}");
+        let done = plan(conn, &events_since_where_sql(DONE_BY_WHERE), &[Sql::Integer(since), thread]);
+        walks_the_revision_index("done_by", &done, "events");
+        assert!(!done.join("; ").contains("TEMP B-TREE"), "done_by: {done:?}");
+        let sql = item_events_sql(&[EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemStuck]);
+        let items = plan(conn, &sql, &[Sql::Integer(since), Sql::Text(RowKind::Item.as_str().to_owned()), Sql::Text(PROJECT.to_owned())]);
+        walks_the_revision_index("item_events", &items, "e");
+        // The events lead; each item is found by its id.
+        assert!(items.iter().position(|s| s.starts_with("SEARCH e ")) < items.iter().position(|s| s.starts_with("SEARCH i ")), "item_events: {items:?}");
+        assert!(items.iter().any(|s| s.starts_with("SEARCH i USING PRIMARY KEY (id=?)")), "item_events: {items:?}");
+        assert!(!items.iter().any(|s| s.starts_with("SCAN i")), "item_events: {items:?}");
+    }
+
+    #[test]
+    fn the_check_in_reads_walk_the_revision_index_before_and_after_analyze() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                seed(ctx.conn);
+                // Without statistics (as every live record runs), from a
+                // recent revision and from the start.
+                for since in [REVS - 20, 0] {
+                    the_three_plans(ctx.conn, since);
+                }
+                ctx.conn.execute_batch("ANALYZE").unwrap();
+                // With them: SQLite plans for the revision bound.
+                // SQLite planner canary: `REVS / 2` (half the history) is where a newer planner could flip to scan + sort.
+                for since in [REVS - 20, REVS - 1, REVS / 2] {
+                    the_three_plans(ctx.conn, since);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// What they read before, `ORDER BY seq` and an ungoverned join, is the
+    /// scan this replaces: kept here so the trap stays named.
+    // SQLite planner canary: if an upgrade stops scanning here, the trap (not this fix) changed.
+    #[test]
+    fn the_old_reads_scanned_the_history() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                seed(ctx.conn);
+                let old = "SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE rev > ? AND json_extract(actor, '$.thread') = ? ORDER BY seq";
+                let steps = plan(ctx.conn, old, &[Sql::Integer(REVS - 20), Sql::Text(thread(1).to_string())]);
+                eprintln!("done_by before: {}", steps.join("; "));
+                assert!(steps.iter().any(|s| s.starts_with("SCAN events")), "{steps:?}");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The same events as the reads they replace, in the same order (`seq`'s,
+    /// many to a revision), from the start, the middle and the end.
+    #[test]
+    fn the_reads_hold_the_same_events_as_before() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                seed(ctx.conn);
+                let all = read_events_since(ctx.conn, Revision::ZERO).unwrap();
+                assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
+                for since in [0, 1, REVS / 2, REVS - 1, REVS] {
+                    let from = Revision(since as u64);
+                    let seqs = |events: Vec<pill_proto::Event>| events.into_iter().map(|e| e.seq).collect::<Vec<_>>();
+
+                    let failed = read_events_since_where(ctx.conn, from, FAILED_TURNS_WHERE, &[Sql::Text(EventKind::TurnEnded.as_str().to_owned())]).unwrap();
+                    let want: Vec<u64> = all.iter().filter(|e| e.rev > from && e.kind == EventKind::TurnEnded && e.detail["how"] == "failed").map(|e| e.seq).collect();
+                    assert_eq!(seqs(failed), want, "failed turns after {since}");
+
+                    let by = thread(1);
+                    let done = read_events_since_where(ctx.conn, from, DONE_BY_WHERE, &[Sql::Text(by.to_string())]).unwrap();
+                    let want: Vec<u64> = all.iter().filter(|e| e.rev > from && e.actor == Actor::Thread { thread: by.clone() }).map(|e| e.seq).collect();
+                    assert_eq!(seqs(done), want, "done by after {since}");
+
+                    let kinds = [EventKind::ItemLeaseLapsed, EventKind::ItemClaimReclaimed, EventKind::ItemStuck];
+                    let rows = |sql: &str| {
+                        let mut stmt = ctx.conn.prepare(sql).unwrap();
+                        let mut got: Vec<(String, String)> = stmt
+                            .query_map(rusqlite::params![since, RowKind::Item.as_str(), PROJECT], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .unwrap()
+                            .collect::<Result<_, _>>()
+                            .unwrap();
+                        got.sort();
+                        got
+                    };
+                    let before = format!(
+                        "SELECT DISTINCT e.kind, e.row_id FROM events e JOIN {} i ON i.id = e.row_id WHERE e.rev > ?1 AND e.row_kind = ?2 AND e.kind IN ('item.lease_lapsed', 'item.claim_reclaimed', 'item.stuck') AND i.project = ?3",
+                        crate::schema::table(RowKind::Item)
+                    );
+                    let now = rows(&item_events_sql(&kinds));
+                    assert_eq!(now, rows(&before), "item events after {since}");
+                    if since < REVS - 10 {
+                        assert!(!now.is_empty(), "item events after {since}");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod member_discussion_tests {
+    //! A discussion said to run with no turn runs nothing: it is never left
+    //! out of the member discussions as under way.
+
+    use pill_proto::command::*;
+    use pill_proto::*;
+    use serde_json::json;
+
+    use crate::{RecordStore, SqliteStore};
+
+    #[test]
+    fn a_discussion_said_to_run_with_no_turn_is_no_turn_under_way() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner.clone() };
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, command: serde_json::Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(command).unwrap();
+            match store.apply(&Envelope::new(format!("c{n}"), member.clone(), command), 1).unwrap_or_else(|why| panic!("{why:?}")).output {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let project: ProjectId = apply(&mut store, json!({ "name": "project.create", "args": { "name": "Office" } })).parse().unwrap();
+        let thread: ThreadId = apply(&mut store, json!({ "name": "thread.create", "args": { "project": project, "title": "Venue" } })).parse().unwrap();
+        store
+            .in_test_ctx(member.clone(), |ctx| {
+                let mut row: Thread = ctx.need(thread.as_str())?;
+                row.state = ThreadState::Running;
+                row.turn = None;
+                row.turn_by = Some(member.clone());
+                row.queued.clear();
+                row.last_member_at = Some(500);
+                ctx.put(&mut row)?;
+                let (named, count) = super::member_discussions(ctx, &project, 0, None)?;
+                assert_eq!((named, count), (vec![format!("Venue `{thread}`")], 1), "a turn of nothing is not under way");
+                // A member's turn that runs is under way: said once it ends.
+                row.turn = Some("trn_01JD0000000000000000000001".parse().unwrap());
+                ctx.put(&mut row)?;
+                let (named, count) = super::member_discussions(ctx, &project, 0, None)?;
+                assert!(named.is_empty() && count == 0, "{named:?}");
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+/// A hold whose `release_item` closed where the close could not end it
+/// (held from the work then) ends as the next periodic check-in opens, and
+/// its item is no longer counted as shown (`check_in_shown`); one whose
+/// `release_item` was dropped ends nothing and stays as it was.
+#[cfg(test)]
+mod release_prune_tests {
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::{Actor, Item, ItemId, ItemState, Output, Project, ProjectId};
+    use serde_json::json;
+
+    use crate::RecordStore;
+
+    #[test]
+    fn a_closed_release_item_ends_its_hold_and_unshows_its_item_as_the_periodic_check_in_opens() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1_000).unwrap();
+        let member = Actor::Member { member: owner };
+        let mut sent = 0;
+        let mut ok = |store: &mut crate::SqliteStore, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 2_000).unwrap_or_else(|e| panic!("{name}: {e} ({e:?})"));
+            match applied.output {
+                Output::Created { row } => row.id.to_string(),
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = ok(&mut store, "project.create", json!({ "name": "Launch" }));
+        let outcome = ok(&mut store, "outcome.create", json!({ "project": project, "title": "The kit" }));
+        let file = |title: &str| json!({ "outcome": outcome, "title": title, "auto_dispatch": false });
+        let closed_held: ItemId = ok(&mut store, "item.file", file("Print the kit")).parse().unwrap();
+        let dropped_held: ItemId = ok(&mut store, "item.file", file("Ship the kit")).parse().unwrap();
+        let closes: ItemId = ok(&mut store, "item.file", file("Book the venue")).parse().unwrap();
+        let drops: ItemId = ok(&mut store, "item.file", file("Hire a band")).parse().unwrap();
+        for (held, release) in [(&closed_held, &closes), (&dropped_held, &drops)] {
+            ok(
+                &mut store,
+                "project.set_check_in_ledger",
+                json!({ "project": project, "upsert_holds": [{ "item": held, "reason": "it waits on another item", "recheck_condition": "that item closes", "release_item": release }] }),
+            );
+        }
+        let project: ProjectId = project.parse().unwrap();
+
+        store
+            .with_ctx(Actor::Hub, 3_000, |ctx| {
+                // Settled where no close or drop could end a hold, both items
+                // shown to the last check-in.
+                for (id, state) in [(&closes, ItemState::Closed), (&drops, ItemState::Dropped)] {
+                    let mut item: Item = ctx.need(id.as_str())?;
+                    item.state = state;
+                    ctx.put(&mut item)?;
+                }
+                let mut row: Project = ctx.need(project.as_str())?;
+                assert_eq!(row.check_in_ledger.holds.len(), 2, "the premise: both held");
+                row.check_in_shown = vec![closed_held.clone(), dropped_held.clone()];
+                ctx.put(&mut row)?;
+
+                super::open_periodic_with(ctx, &project, true, false)?;
+                let row: Project = ctx.need(project.as_str())?;
+                let held: Vec<ItemId> = row.check_in_ledger.holds.iter().map(|h| h.item.clone()).collect();
+                assert_eq!(held, std::slice::from_ref(&dropped_held), "only the closed release item's hold ends");
+                assert_eq!(row.check_in_shown, std::slice::from_ref(&dropped_held), "its item is no longer shown; the other stays");
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+/// What [`ordered_ready`] and the counts make of items as the record holds
+/// them, set here as no command leaves them for long.
+#[cfg(test)]
+mod ready_order_tests {
+    use std::collections::HashMap;
+
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::{Actor, Holder, Item, ItemId, Output, Project, ProjectId, ProjectRole, Role, RoleId, Scope};
+    use serde_json::json;
+
+    use crate::{RecordStore, SqliteStore};
+
+    /// A project with an outcome's items filed by the member, held for no
+    /// role and off for the hub, in rank order; and its workhorse.
+    fn scene(titles: &[&str]) -> (SqliteStore, ProjectId, RoleId, Vec<ItemId>) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut made = |store: &mut SqliteStore, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 2_000).unwrap_or_else(|e| panic!("{name}: {e:?}")).output {
+                Output::Created { row } => row.id.to_string(),
+                Output::Filed { item, .. } => item.to_string(),
+                other => panic!("{name} gave {other:?}"),
+            }
+        };
+        let project = made(&mut store, "project.create", json!({ "name": "Launch" }));
+        let outcome = made(&mut store, "outcome.create", json!({ "project": project, "title": "The kit" }));
+        let items = titles.iter().map(|title| made(&mut store, "item.file", json!({ "outcome": outcome, "title": title, "auto_dispatch": false })).parse().unwrap()).collect();
+        let project: ProjectId = project.parse().unwrap();
+        let workhorse = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: project.clone() }).expect("its workhorse").id;
+        (store, project, workhorse, items)
+    }
+
+    /// A note on an item the hub starts itself holds nothing back: it is
+    /// placeable, in its role's count too; off for the hub, or its note
+    /// blank, it is as its note says.
+    #[test]
+    fn a_note_demotes_only_an_item_the_hub_does_not_start() {
+        let (mut store, project, workhorse, items) = scene(&["Fix the two nits"]);
+        store
+            .with_ctx(Actor::Hub, 3_000, |ctx| {
+                for (auto_dispatch, note, tag, counts) in [
+                    (true, "Fix the two nits", "auto_dispatch", (1, 0)),
+                    (false, "Fix the two nits", "held_for_hive", (0, 1)),
+                    (false, " \n ", "held_for_hive", (1, 0)),
+                ] {
+                    let mut item: Item = ctx.need(items[0].as_str())?;
+                    (item.auto_dispatch, item.held_note, item.placing) = (auto_dispatch, Some(note.into()), None);
+                    item.holder = Holder::Agent { role: Some(workhorse.clone()) };
+                    ctx.put(&mut item)?;
+                    let row: Project = ctx.need(project.as_str())?;
+                    let digest = super::digest(ctx, &row, None, None, None, None, false)?;
+                    assert_eq!(digest.ready.iter().map(|r| r.tag).collect::<Vec<_>>(), [tag], "{note:?}");
+                    assert_eq!((digest.ready_actionable_count, digest.ready_noted_count), counts, "{tag} {note:?}");
+                    let room = digest.roles.iter().find(|r| r.role == workhorse).unwrap();
+                    assert_eq!((room.ready, room.actionable as usize), (1, counts.0), "{tag} {note:?}");
+                    assert_eq!(super::render(&digest).contains("(noted: "), counts.1 > 0, "{tag} {note:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A full bounded role takes no turn: its items, though ranked first,
+    /// follow the role-less ones. With no bound it takes its turns.
+    #[test]
+    fn a_full_bounded_roles_items_come_past_the_rest() {
+        let (mut store, project, workhorse, items) = scene(&["A", "B", "C", "D"]);
+        store
+            .with_ctx(Actor::Hub, 3_000, |ctx| {
+                // The first two for the workhorse, the rest for no role.
+                for (at, id) in items.iter().enumerate() {
+                    let mut item: Item = ctx.need(id.as_str())?;
+                    item.placing = None;
+                    item.holder = Holder::Agent { role: (at < 2).then(|| workhorse.clone()) };
+                    ctx.put(&mut item)?;
+                }
+                let busy = crate::hub::Busy::of(ctx, &project)?;
+                let order = |turns: &[(RoleId, u32)]| -> crate::ctx::R<Vec<ItemId>> {
+                    let turns: HashMap<RoleId, u32> = turns.iter().cloned().collect();
+                    let mut sight = super::BehindSight::new(&project, None);
+                    let ranked = super::ranked_ready(ctx, &project, &Default::default(), &mut sight, &mut super::Notes::new(&project), &busy, None, &turns)?;
+                    Ok(ranked.into_iter().map(|r| r.row.item).collect())
+                };
+                let by = |at: [usize; 4]| at.map(|i| items[i].clone()).to_vec();
+                assert_eq!(order(&[(workhorse.clone(), 0)])?, by([2, 3, 0, 1]), "full");
+                assert_eq!(order(&[(workhorse.clone(), 1)])?, by([0, 2, 3, 1]), "room for one");
+                assert_eq!(order(&[])?, by([0, 2, 1, 3]), "no bound");
+                Ok(())
+            })
+            .unwrap();
+    }
+}

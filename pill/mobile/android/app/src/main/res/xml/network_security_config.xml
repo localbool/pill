@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is allowed at the socket level, since Android's config cannot name address ranges. Where it may
+     actually go (this machine, the local network, the tailnet's 100.64.0.0/10 and fd7a:115c:a1e0::/48) is decided by
+     AllowedCleartextHosts, at both places the app opens a connection:
+     - the web view: CleartextGuardClient checks every request and answers anything else with a 403;
+     - native code: PillNativePlugin's streamUrl() refuses any other plain http address, for the first fetch and
+       every redirect.
+     TLS trusts the system's CAs only, never a user-installed one. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

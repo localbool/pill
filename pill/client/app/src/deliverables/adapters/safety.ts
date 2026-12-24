@@ -1,0 +1,336 @@
+// The safety rules the adapters draw by, in one place the tests read: untrusted HTML only in the app's one interactive
+// frame (`viz/HtmlView`: scripts alone, an origin of its own, nothing loaded from anywhere), SVG only ever as a picture from a `data:`
+// address (the app's own rule, `md/imageRef`: never `blob:`, whose origin is the app's), Mermaid only at
+// `securityLevel: "strict"`, a 3D view only where WebGL starts, and every read bounded by what the main thread can
+// carry. Pure, no page.
+
+import { SVG, SVG_MOST, sniff } from "../../md/imageRef";
+
+export { SVG, SVG_MOST };
+
+/**
+ * What runs first in a web page shown from a file, before any of its own script. Such a page was written for a browser
+ * and knows nothing of the app, and the frame it runs in (`viz/HtmlView`, `sandbox="allow-scripts"`, an opaque origin)
+ * takes from it what a browser gives, each of which would leave it blank, unreadable or dead:
+ *
+ * - `localStorage`, `sessionStorage` and `document.cookie` throw there, so a page that reads its state in its first line
+ *   stops at it. Each is stood in for, in the frame's memory: nothing is kept, and nothing of the app's is reached.
+ * - A form's `submit` is never said (`allow-forms` is not given, and is not here either). The press, or Enter, says it to
+ *   the page's own listener; the form itself is never sent anywhere. One that closes its dialog (`method="dialog"`)
+ *   closes it.
+ * - A link to another page takes the frame there, and the view closes for it (`viz/view.ts`, `leave`). One press on an
+ *   ordinary link does nothing instead; a link within the page (`#pricing`) works, and so does one the page's own script
+ *   answers. A page that sends itself elsewhere by script is still closed.
+ * - The view's own first style is for a view an agent wrote for the app (its ink, its 14px, no margin, and stronger than
+ *   a page's own `html {}` rule). It is taken out for the browser's own defaults, on the ground of the theme it is seen
+ *   in. The ground stands on `body`, where a page's own rule always beats it, and is let go of while the page grounds
+ *   its `html` instead. The scrollbar is thin, its track `Canvas`: the theme's own white or black, as in a browser, not
+ *   the page's colour (beside a cream page it is a white strip). A clear track would show the app's ground through it,
+ *   dark beside a light page.
+ *
+ * It opens nothing: every line works inside the frame, on the page's own window, and nothing here is a wall. The walls are
+ * the frame's origin (no reach into the app, its storage, its cookies or the hub) and its policy (nothing fetched, loaded
+ * or sent). One way out is not the policy's to close: WebRTC, which `connect-src` does not cover. The host page's
+ * `Connection-Allowlist: ()` closes it in Chrome and Edge; Safari, the Apple apps' web views and Firefox have no such
+ * header, so there a page may still reach a server of its own with what is in it or typed in it, never with the app's.
+ */
+const PAGE_START = `(() => {
+  const me = document.currentScript;
+  if (me) me.remove();
+  const root = document.documentElement;
+  const base = document.querySelector("style");
+  const mode = root.dataset.mode === "dark" ? "dark" : "light";
+  const lay = (own) => { if (base) base.textContent = ":where(html){color-scheme:" + mode + ";scrollbar-width:thin;scrollbar-color:" + (mode === "dark" ? "rgba(244,244,241,.22)" : "rgba(18,19,17,.22)") + " Canvas}" + (own ? "" : ":where(body){background:Canvas}"); };
+  const ground = () => { const s = getComputedStyle(root); lay(s.backgroundImage !== "none" || !/^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(s.backgroundColor)); };
+  lay(false);
+  addEventListener("DOMContentLoaded", ground);
+  addEventListener("load", ground);
+  new MutationObserver(ground).observe(root, { attributes: true });
+  const store = () => {
+    const kept = new Map();
+    const api = {
+      getItem: (k) => (kept.has(String(k)) ? kept.get(String(k)) : null),
+      setItem: (k, v) => void kept.set(String(k), String(v)),
+      removeItem: (k) => void kept.delete(String(k)),
+      clear: () => kept.clear(),
+      key: (i) => [...kept.keys()][i] ?? null,
+      get length() { return kept.size; },
+    };
+    return new Proxy(api, {
+      get: (t, k) => (k in t ? t[k] : kept.get(k)),
+      set: (t, k, v) => (kept.set(String(k), String(v)), true),
+      has: (t, k) => k in t || kept.has(k),
+      deleteProperty: (t, k) => (kept.delete(String(k)), true),
+      ownKeys: () => [...kept.keys()],
+      getOwnPropertyDescriptor: (t, k) => (kept.has(k) ? { value: kept.get(k), writable: true, enumerable: true, configurable: true } : undefined),
+    });
+  };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try { void window[name]; } catch { Object.defineProperty(window, name, { value: store(), configurable: true }); }
+  }
+  try { void document.cookie; } catch { Object.defineProperty(document, "cookie", { get: () => "", set: () => {}, configurable: true }); }
+  const submit = (form, by) => {
+    if (!form.hasAttribute("novalidate") && !(by && by.formNoValidate) && !HTMLFormElement.prototype.reportValidity.call(form)) return;
+    const goes = form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: by || null }));
+    const how = (by && by.getAttribute("formmethod")) || form.getAttribute("method") || "";
+    const box = goes && how.toLowerCase() === "dialog" ? form.closest("dialog") : null;
+    if (box) by && by.hasAttribute("value") ? box.close(by.value) : box.close();
+  };
+  const SENDS = "button:not([type=button i],[type=reset i]),input[type=submit i],input[type=image i]";
+  addEventListener("click", (e) => {
+    const link = e.defaultPrevented ? null : e.composedPath().find((n) => n instanceof Element && /^(a|area)$/i.test(n.localName) && (n.hasAttribute("href") || n.hasAttribute("xlink:href")));
+    if (link && !/^\\s*(#|javascript:)/i.test(link.getAttribute("href") ?? link.getAttribute("xlink:href"))) return e.preventDefault();
+    const by = !e.defaultPrevented && e.target instanceof Element ? e.target.closest(SENDS) : null;
+    if (!by || by.disabled || !by.form) return;
+    e.preventDefault();
+    submit(by.form, by);
+  });
+  addEventListener("keydown", (e) => {
+    const at = e.target;
+    if (e.key !== "Enter" || e.defaultPrevented || e.isComposing || !(at instanceof HTMLInputElement) || !at.form || at.matches("[type=button i],[type=reset i],[type=submit i],[type=image i]")) return;
+    if (![...at.form.elements].some((x) => x.matches(SENDS))) submit(at.form, null);
+  });
+  HTMLFormElement.prototype.requestSubmit = function (by) { submit(this, by); };
+})();`;
+
+/** A page's own doctype, taken off: the one written before it is the document's. */
+const DOCTYPE = /^\s*<!doctype\b[^>]*>/i;
+
+/**
+ * A web page read from a file, as `viz/HtmlView` is handed it: one whole document, `PAGE_START` first and the page after
+ * it as written. The view puts its policy and its bridge before all of it (`viz/view.ts` `viewPage`, `POLICY`), and the
+ * parser folds the page's own `<html>` and `<head>` into the open head they stand in. So the policy never waits on
+ * finding a `<head>` in the page's own words (one in a comment or a string would do), and no doctype is written twice.
+ */
+export function previewDoc(html: string): string {
+  return `<!doctype html><script>${PAGE_START}</script>${html.replace(DOCTYPE, "")}`;
+}
+
+/**
+ * A module script's `import` or `export … from`, whatever it names: an address, a path, or a bare name (`"react"`),
+ * which nothing in the frame resolves. Read where a statement starts, so `Array.from("a")` and a sentence with "from" in
+ * it are not one, and only with `from` (or nothing) right before the name, so a key `import: "Import CSV"` is not either.
+ * A comment in the clause is passed over whole, whatever it holds. A clause, and a comment in it, ends at the next
+ * `import` or `export`, so many never closed are read once, not once each.
+ */
+const IMPORTS =
+  /(?:^|[;}\n]|\*\/)[^\S\n]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)(?:[^"'`;=/]|\/\/(?:(?!\b(?:im|ex)port\b).)*\n|\/\*(?:(?!\*\/|\b(?:im|ex)port\b)[^])*\*\/))*\bfrom\s*)["']/;
+/** The same asked for as it runs: `import("react")`, its name in any quotes. */
+const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*["'`]/;
+
+/** Where a tag begun before `at` ends (its `>`, never one inside a quoted value); -1 when it never does. */
+function tagEnd(html: string, at: number): number {
+  let quote = "";
+  for (let i = at; i < html.length; i++) {
+    const c = html[i]!;
+    if (quote) quote = c === quote ? "" : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === ">") return i;
+  }
+  return -1;
+}
+
+/**
+ * Whether a page asks for a script that is not in it: `<script src>`, an import map, or a module that imports anything
+ * (an address, a path or a bare name). None loads in the frame, so a page drawn by one (a dev server's `index.html`,
+ * one built on a CDN's library) stays blank, and the surface says why. Only what the reader is told hangs on it, never
+ * what may run. The page is read end to end in one pass, so none is slow to read however it is written.
+ */
+export function linksScripts(html: string): boolean {
+  const next = /<!--|<script(?=[\s/>])/gi;
+  const close = /<\/script/gi;
+  for (let m = next.exec(html); m; m = next.exec(html)) {
+    if (m[0] === "<!--") {
+      const end = html.indexOf("-->", next.lastIndex);
+      if (end < 0) return false;
+      next.lastIndex = end + 3;
+      continue;
+    }
+    const end = tagEnd(html, next.lastIndex);
+    if (end < 0) return false;
+    const tag = html.slice(next.lastIndex, end);
+    if (/(?:^|[\s/"'])src\s*=/i.test(tag)) return true;
+    const type = /(?:^|[\s/"'])type\s*=\s*(?:["']\s*)?(module|importmap)\b/i.exec(tag)?.[1]?.toLowerCase();
+    if (type === "importmap") return true;
+    close.lastIndex = end;
+    const shut = close.exec(html)?.index ?? html.length;
+    if (type === "module") {
+      const body = html.slice(end + 1, shut);
+      if (IMPORTS.test(body) || IMPORT_CALL.test(body)) return true;
+    }
+    next.lastIndex = shut;
+  }
+  return false;
+}
+
+/**
+ * Mermaid's settings: strict, so labels are plain text and click handlers and HTML labels never run. The adapters draw
+ * diagrams through the app's sandboxed diagram frame (`wiki/Mermaid.tsx`), which sets these same values and locks the
+ * ones a diagram's own front matter could change.
+ */
+export const MERMAID_CONFIG = Object.freeze({ securityLevel: "strict", startOnLoad: false, htmlLabels: false } as const);
+
+/** The MIME type a picture's bytes are shown as. SVG is always `image/svg+xml`, so `<img>` draws it script-free. */
+export function imageMime(ext: string, mime: string): string {
+  const e = ext.toLowerCase();
+  if (e === "svg" || e === "svgz") return SVG;
+  const m = mime.toLowerCase();
+  if (m.startsWith("image/")) return m;
+  const by: Record<string, string> = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+    avif: "image/avif",
+    bmp: "image/bmp",
+    ico: "image/x-icon",
+  };
+  return by[e] ?? "application/octet-stream";
+}
+
+/**
+ * How a picture is shown: always as an `<img>` source, never as markup. A raster image streams straight from its own
+ * address. An SVG is read (at most `SVG_MOST` bytes, after un-gzipping an `.svgz` within the same bound), told to be
+ * an SVG by its own bytes, and shown from a `data:` address (`md/imageRef` `fileUrl`), never a `blob:` one.
+ */
+export type ImagePlan = { via: "url" } | { via: "data"; gz: boolean };
+export function imagePlan(ext: string, mime: string): ImagePlan {
+  if (imageMime(ext, mime) !== SVG) return { via: "url" };
+  return { via: "data", gz: ext.toLowerCase() === "svgz" || mime.toLowerCase().includes("gzip") };
+}
+
+/** Whether bytes are an SVG drawing, told by the bytes themselves (`md/imageRef` `sniff`), never by a name. */
+export const isSvgBytes = (bytes: Uint8Array): boolean => sniff(bytes) === SVG;
+
+/** Whether bytes are gzipped (`1f 8b`). */
+export const isGzip = (bytes: Uint8Array): boolean => bytes[0] === 0x1f && bytes[1] === 0x8b;
+
+/** Gzipped bytes un-gzipped, stopping (and failing) once more than `most` bytes come out: a gzip bomb never fills memory. */
+export async function gunzipBounded(bytes: Uint8Array, most: number): Promise<Uint8Array> {
+  const DS = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
+  if (!DS) throw new Error("This browser can’t open compressed SVG");
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DS("gzip"));
+  const reader = stream.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > most) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("Too large to show");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
+/**
+ * A `data:` address's bytes, decoded here (base64 or percent-encoded), at most `most` of them. A 3D model's embedded
+ * buffers are read this way rather than fetched: the app's `connect-src` allows neither `data:` nor `blob:`.
+ */
+export function decodeDataUri(uri: string, most: number): Uint8Array {
+  const comma = uri.indexOf(",");
+  if (!uri.startsWith("data:") || comma < 0) throw new Error("Not a data: address");
+  const head = uri.slice(5, comma);
+  const body = uri.slice(comma + 1);
+  if (/;base64$/i.test(head)) {
+    // Base64 is 4 characters for 3 bytes: refused before decoding when it could be larger than `most`.
+    if (Math.floor((body.length * 3) / 4) > most + 3) throw new Error("Too large to open");
+    const bin = atob(body.replace(/\s+/g, ""));
+    if (bin.length > most) throw new Error("Too large to open");
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const out = new TextEncoder().encode(decodeURIComponent(body));
+  if (out.byteLength > most) throw new Error("Too large to open");
+  return out;
+}
+
+/** Something that can make a canvas, for WebGL detection (a page's `document`, or a test's stand-in). */
+export interface CanvasMaker {
+  createElement(tag: "canvas"): { getContext(kind: string, opts?: unknown): unknown };
+}
+
+/** Whether WebGL starts here: a WebGL 2 (or 1) context can be made. Never throws. */
+export function webglAvailable(doc: CanvasMaker | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    const c = doc.createElement("canvas");
+    const gl = (c.getContext("webgl2") ?? c.getContext("webgl")) as { getExtension?: (n: string) => { loseContext?: () => void } | null } | null;
+    if (!gl) return false;
+    // The probe's own context is let go at once: browsers cap how many live at a time.
+    gl.getExtension?.("WEBGL_lose_context")?.loseContext?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type Model3dState =
+  | { s: "nowebgl" }
+  | { s: "unsupported" }
+  | { s: "load"; format: "glb" | "gltf" | "stl" | "obj" | "ply" };
+
+const MESH = new Set(["glb", "gltf", "stl", "obj", "ply"]);
+
+/**
+ * What a 3D view does with a file: WebGL first (none, and it says so, never a blank canvas), then the loader by format.
+ * CAD files never come here (`routing.ts`): the fallback card has them.
+ */
+export function model3dState(ext: string, webgl: boolean): Model3dState {
+  if (!webgl) return { s: "nowebgl" };
+  const e = ext.toLowerCase();
+  if (MESH.has(e)) return { s: "load", format: e as "glb" | "gltf" | "stl" | "obj" | "ply" };
+  return { s: "unsupported" };
+}
+
+/** The most bytes a code file, a Markdown document, a diff or an HTML page is read on this device. */
+export const TEXT_MOST = 4 << 20;
+/** Text past this many characters is shown plain: highlighting it whole would hold the main thread too long. */
+export const HIGHLIGHT_MOST = 2 << 20;
+/**
+ * A Markdown document past this many characters opens on its Source (plain), its Preview drawn only when the reader asks
+ * for it: drawing one that large whole holds the main thread too long to do unasked. An HTML page past it still opens on
+ * its Preview (the browser's own parser draws it, and its size is mostly pictures written in it); its Source is plain.
+ */
+export const PREVIEW_MOST = 1 << 20;
+/** The most bytes of an HTML page whose Preview loads unasked; past it, one press (Load preview). Its own, never `TEXT_MOST`. */
+export const HTML_PREVIEW_AUTO_MOST = 4 << 20;
+/**
+ * The most bytes an HTML page's Preview is read: past `HTML_PREVIEW_AUTO_MOST` only once the reader asks, past this
+ * never. Twice what a commit takes (`deliverable_commit`, 16 MiB), so every page an agent hands over can be seen.
+ */
+export const HTML_MOST = 32 << 20;
+/** The most bytes a picture read over the line, not by the browser from its address, is read whole. */
+export const PICTURE_MOST = 32 << 20;
+/** The most bytes a data file is read (the cell cap, `tabular.ts` `CELLS_MOST`, bounds what is kept of it). */
+export const DATA_MOST = 32 << 20;
+/** The most bytes a 3D model is read, and its embedded `data:` buffers together. */
+export const MODEL_MOST = 192 << 20;
+/** The most bytes an audio file is downloaded whole for its waveform. */
+export const WAVEFORM_DECODE_MOST = 24 << 20;
+/** The waveform is decoded at this rate: plenty for bars, a fraction of the PCM a 44.1 kHz decode makes. */
+export const WAVEFORM_RATE = 8000;
+/** The most PCM bytes a waveform decode may make (duration × rate × channels × 4). */
+export const PCM_MOST = 32 << 20;
+/** The most pixels a PDF page's canvas holds; past it the page is drawn smaller and scaled up by CSS (iOS caps ~16.7 MP). */
+export const MAX_CANVAS_PIXELS = 12_000_000;
+
+/**
+ * Whether a recording's waveform may be decoded: its duration is known, and the PCM a decode at `WAVEFORM_RATE` makes
+ * (counted for two channels, as the channel count is not known before decoding) stays within `PCM_MOST`.
+ */
+export function waveformFits(durationS: number, channels = 2): boolean {
+  if (!Number.isFinite(durationS) || durationS <= 0) return false;
+  return durationS * WAVEFORM_RATE * channels * 4 <= PCM_MOST;
+}

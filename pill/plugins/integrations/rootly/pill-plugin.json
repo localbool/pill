@@ -1,0 +1,72 @@
+{
+  "spec": 1,
+  "id": "dev.pill.rootly",
+  "name": "Rootly",
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Incidents, on-call schedules, alerts and retrospectives",
+  "about": "Pulls up an incident's timeline, who is on call and similar past incidents, then updates or resolves it.",
+  "tags": ["incidents", "on-call", "alerts", "paging", "schedules", "escalations", "retrospectives", "postmortems", "status-pages", "sre", "rootly"],
+  "setup_url": "https://docs.rootly.com/integrations/mcp-server",
+  "setup_note": "Create a Rootly API key (a personal or team key with the access agents should have) and paste it below.",
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "open_source_mcp",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/rootlyhq/rootly-mcp-server",
+  "binary_name": "rootly-mcp-server",
+  "install": {
+    "strategy": "uv",
+    "package_spec": "rootly-mcp-server",
+    "version": "3.0.0",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "rootly-mcp-server",
+    "args": ["--transport", "stdio"],
+    "env_overrides": {
+      "ROOTLY_TOOL_USAGE_LOGGING": "false",
+      "FASTMCP_SHOW_SERVER_BANNER": "false",
+      "FASTMCP_CHECK_FOR_UPDATES": "off"
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "ROOTLY_API_TOKEN",
+        "label": "API key",
+        "create_url": "https://rootly.com/account/api-keys",
+        "create_note": "Under Organization Settings, API Keys, create a key. A team key with read access suits Read-only.",
+        "hint": "A Rootly API key. What agents may change follows the key's own role."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "get_current_user",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Rootly (MCP): incidents, alerts, on-call schedules, escalations, services and retrospectives.",
+    "recommend_when": "Use for incident response on Rootly: read an incident and its timeline, find similar past incidents, see who is on call and their load, read alerts, services and retrospectives, and create, update or resolve incidents. Not for PagerDuty or Better Stack.",
+    "capability_tags": ["incidents", "on-call", "alerts", "schedules", "escalations", "retrospectives", "services"],
+    "quick_examples": ["get_current_user: check the key and see who it acts as", "collect_incidents for open incidents, then get_incident on one", "find_related_incidents for an incident, to see how similar ones were fixed", "get_oncall_schedule_summary for who is on call this week"],
+    "safety_notes": ["Creating, updating or resolving incidents and alerts notifies responders and may page people: confirm with the member first.", "Changing schedules, overrides, escalation policies or alert routes changes who gets paged: confirm first.", "Incident timelines, meeting transcripts and retrospectives may hold sensitive details: quote only what is asked for."]
+  },
+  "permissions": {
+    "network": ["api.rootly.com"]
+  }
+}

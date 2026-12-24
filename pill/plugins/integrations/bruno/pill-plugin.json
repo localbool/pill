@@ -1,0 +1,58 @@
+{
+  "spec": 1,
+  "id": "dev.pill.bruno",
+  "name": "Bruno",
+  "aliases": ["Postman"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Runs saved API requests and checks the responses",
+  "about": "Collections live as plain files beside your code, and runs can export JSON or JUnit reports.",
+  "tags": ["api", "testing", "http", "requests", "api-testing", "rest", "graphql", "postman", "smoke-tests", "endpoints"],
+  "setup_url": "https://docs.usebruno.com/bru-cli/overview",
+  "setup_note": "Nothing to sign in to: collections carry their own environments.",
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/usebruno/bruno",
+  "binary_name": "bru",
+  "install": {
+    "strategy": "npm",
+    "version": "4.4.0",
+    "package_spec": "@usebruno/cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bru",
+    "blocked_flags": [
+      { "flag": "--sandbox" },
+      { "flag": "--no-sandbox" }
+    ],
+    "block_dotted_flags": true,
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Bruno: run API request collections and their tests, with JSON or JUnit reports.",
+    "recommend_when": "Use to run saved API request collections and their assertions from the shell, e.g. smoke-test REST or GraphQL endpoints locally or in CI, with JSON or JUnit reports; an open Postman alternative. Not for browser UI tests (Playwright).",
+    "capability_tags": ["api", "testing", "http", "collections", "assertions", "reports"],
+    "quick_examples": ["bru run --env staging --reporter-json results.json", "bru run requests/users --env local"],
+    "safety_notes": [
+      "Collections send real requests: check the environment before running against production.",
+      "--sandbox=developer lets collection scripts use Node and the file system; keep the default safe sandbox. Never pass --sandbox or --no-sandbox in any form, including dotted forms (--sandbox.<x>, --no-sandbox.<x>)."
+    ]
+  }
+}

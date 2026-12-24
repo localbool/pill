@@ -1,0 +1,667 @@
+<main class="u-page sb" id="sb" data-layout="full">
+<header class="sb-top">
+<div class="sb-kpis" id="sb-kpis" role="group" aria-label="Filter by summary"></div>
+<div class="sb-src"><span id="sb-sum"></span><button type="button" class="u-btn quiet" id="sb-csv">Export CSV</button></div>
+</header>
+<div class="sb-split" id="sb-split">
+<section class="u-split-list sb-list" aria-label="Submission board"><div class="sb-tool"><div id="sb-filter"></div></div><div id="sb-board"></div></section>
+<aside class="u-split-detail u-insp sb-insp" id="sb-insp" aria-label="Selected piece"></aside>
+</div>
+</main>
+<style>
+/* Submission Board: grant and manuscript packets, piece by piece. Direction A: warm monochrome, words not dots, tone steps not boxes, pills for every control. */
+/* Frame: the counts are the filter, on one hairline; the register and its inspector fill the rest. Two edges only:
+   surfaces start at the gutter, words 14px in from it. */
+.u-page.sb { gap: 0; padding-bottom: 0; }
+.sb-top { display: flex; align-items: center; gap: 0 24px; padding: 0 14px; border-bottom: 1px solid var(--u-rule); }
+.sb-kpis { display: flex; flex: none; gap: 0 28px; margin-bottom: -1px; }
+.sb-kpi { display: inline-flex; align-items: baseline; gap: 7px; min-height: 44px; padding: 7px 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); cursor: pointer; }
+.sb-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; }
+.sb-kpi:hover, .sb-kpi[aria-pressed="true"] { color: var(--u-text); }
+.sb-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); }
+.sb-kpi:focus-visible { background: var(--u-step); }
+.sb-src { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 0; min-width: 0; margin-inline-end: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sb-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-src > .u-btn { flex: none; color: var(--u-text-2); }
+.sb-src > .u-btn:hover { color: var(--u-text); }
+.sb-mark { display: inline-flex; align-items: center; height: 20px; margin-inline-end: 8px; padding: 0 8px; border-radius: var(--u-r-pill); background: var(--u-step); color: var(--u-text); font: 500 11.5px/1 var(--u-sans); vertical-align: middle; }
+.sb-mark:last-child { margin-inline: 8px 0; }
+.sb-gap { display: none; }
+
+.sb-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; padding-bottom: 24px; }
+.sb-tool { position: sticky; top: 0; z-index: 2; padding: 12px 0 6px; background: var(--u-ground); }
+.sb-tool .u-filterbar { display: flex; flex-wrap: nowrap; gap: 8px; }
+.sb-tool .u-filterbar-tabs, .sb-tool .u-filterbar-count { display: none; }
+.sb-tool .u-filterbar-q { flex: 1 1 0; max-width: none; }
+.sb-tool .u-btn { flex: none; }
+/* Search: one soft field, a tone step on the ground, never an outline. */
+.sb-tool .u-input { min-height: max(36px, var(--u-tap)); padding: 0 44px 0 38px; border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.sb-tool .u-input:hover, .sb-tool .u-input:focus-visible { background: var(--u-step); }
+.sb-tool .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.sb-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 12px; border: 0; background: none; }
+.sb-tool .u-btn.quiet { min-height: max(36px, var(--u-tap)); color: var(--u-text-2); }
+.sb-tool .u-btn.quiet:hover { color: var(--u-text); }
+.sb-none { padding: 24px 14px; color: var(--u-text-2); }
+.sb-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+
+/* Inspector: open and unboxed, its one tone field kept for a decision that waits. */
+.sb-insp { padding: 0 14px 32px 24px; }
+.sb-ih { position: sticky; top: 0; z-index: 2; gap: 0; padding: 10px 0 18px; background: var(--u-ground); }
+.sb-ihl { flex-wrap: nowrap; justify-content: space-between; font-family: var(--u-sans); }
+.sb-ihl > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-more { flex: none; width: max(32px, var(--u-tap)); padding: 0; margin-inline-end: -8px; }
+.sb-it { font-size: 18px; line-height: 1.3; letter-spacing: -0.01em; text-wrap: pretty; }
+.sb-by { margin-top: 8px; font-weight: 400; line-height: 20px; }
+.sb-by + .sb-by { margin-top: 0; }
+.sb-by-2 { color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sb-acts { margin-top: 14px; }
+.sb-lab { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.sb-field { display: flex; flex-direction: column; margin: 0 -14px 20px; padding: 14px 14px 0; border-radius: 12px; background: var(--u-panel); }
+.sb-field:not([data-acts]) { padding-bottom: 16px; }
+.u-page .sb-field + .u-insp-sec { padding-top: 4px; border-top: 0; }
+.sb-field-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 14px; color: var(--u-text); font-weight: 600; }
+.sb-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sb-pair > div { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 14px; }
+.sb-pair > div + div { padding-inline: 14px 0; border-inline-start: 1px solid var(--u-rule); }
+.sb-pair-w { color: var(--u-text); font: 500 20px/28px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.sb-pair-s { color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.sb-say { font-weight: 400; line-height: 20px; }
+/* What can be done about it sits under a hairline, each answer below the side it keeps. */
+.sb-field-a { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; padding: 4px 0; border-top: 1px solid var(--u-rule); }
+.sb-field-a > .u-btn { justify-self: start; margin-inline-start: -15px; }
+.sb-field-a > .u-btn + .u-btn { margin-inline-start: 0; }
+
+/* Stacked (a tablet, a narrow window, a phone): the list alone; a row opens on its own screen, a bar on top and its
+   actions at the foot, its words in one column. */
+.sb-pbar, .sb-pfoot { display: none; }
+.sb[data-narrow] .sb-src > .u-btn { display: none; }
+.u-page.sb[data-narrow][data-detail] { padding-top: 0; padding-bottom: calc(var(--u-gutter) + var(--u-safe-b)); }
+.sb[data-narrow][data-detail] .sb-top { display: none; }
+.sb[data-narrow] .sb-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.sb[data-narrow] .sb-list { padding-inline-end: 0; }
+.sb[data-narrow] .sb-insp { padding: 0; }
+.sb[data-narrow] .sb-insp > :not(.sb-pbar):not(.sb-pfoot) { width: 100%; max-width: 640px; margin-inline: auto; }
+.sb[data-narrow] .sb-ih { position: static; padding: 16px 0 20px; }
+.sb[data-narrow] .sb-ih .u-insp-meta, .sb[data-narrow] .sb-ih .u-insp-acts { display: none; }
+.sb[data-narrow] .sb-it { font-size: 20px; }
+.sb[data-narrow] .sb-by-2 { font-size: 13px; }
+.sb[data-narrow] .sb-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.sb[data-narrow] .sb-pbar > .sb-pid { font: 600 13px/1 var(--u-sans); font-variant-numeric: tabular-nums; }
+.sb[data-narrow] .sb-pbar > :first-child { justify-self: start; }
+.sb[data-narrow] .sb-pbar > :last-child { justify-self: end; margin: 0; }
+.sb[data-narrow] .sb-pfoot { display: flex; flex-wrap: nowrap; justify-content: center; }
+/* A short record still fills its screen, so its actions stand at the foot, never partway up. */
+html:has(.sb[data-detail]) { height: 100%; }
+html:has(.sb[data-detail]) > body { display: flex; flex-direction: column; min-height: 100%; }
+.sb[data-narrow][data-detail], .sb[data-narrow][data-detail] > .sb-split { flex: 1 0 auto; }
+.sb[data-narrow] .sb-pfoot { margin-top: auto; }
+.sb[data-narrow] .sb-pfoot > .u-btn { flex: 0 0 auto; }
+.sb[data-narrow] .sb-pfoot > .u-btn.pri { flex: 0 1 320px; }
+/* Small: the counts become a two-by-two of soft tiles, the sort its one word. */
+@container u-page (max-width: 600px) {
+  .sb .sb-top { display: block; padding: 0 0 8px; }
+  .sb .sb-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0; }
+  .sb .sb-kpi { align-items: center; padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+  .sb .sb-kpi > .u-num { font-size: 18px; line-height: 24px; }
+  .sb .sb-kpi[aria-pressed="true"] { background: var(--u-step); }
+  .sb .sb-src { justify-content: flex-start; margin: 10px 0 0; }
+  .sb .sb-chev { display: inline; }
+  .sb[data-narrow] .sb-pfoot > .u-btn.pri { flex: 1 1 auto; }
+}
+
+/* Submission Board: each submission is one line of the calendar, nearest deadline first: the days left, its name and
+   date, how far it has come, and its pieces under it. A piece is its word and its revision: ink where someone must act. */
+.sb-mx, .sb-mx thead, .sb-mx tbody { display: block; }
+.sb-mx tr { display: grid; grid-template-columns: repeat(var(--sb-n), minmax(0, 1fr)); }
+.sb-mx th { padding: 0; font: inherit; text-align: start; }
+.sb-mx td { min-width: 0; padding: 0; }
+.sb-mx thead th { min-width: 0; padding: 8px 4px 8px 14px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-mx tbody tr { padding: 14px 0 10px; border-top: 1px solid var(--u-rule); }
+.sb-mx tbody th { grid-column: 1 / -1; padding: 0 14px 6px; }
+.sb-hd { display: grid; grid-template-columns: 62px auto minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; }
+.sb-left { display: flex; align-items: baseline; gap: 5px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); }
+.sb-left > .u-num { color: var(--u-text); font-size: 20px; line-height: 24px; font-weight: 500; letter-spacing: -0.03em; }
+.sb-left[data-late] > :last-child { color: var(--u-fault); font-weight: 500; }
+.sb-sn { display: block; color: var(--u-text); font: 600 14px/20px var(--u-sans); }
+.sb-sd { display: block; color: var(--u-text-2); font: 400 12px/17px var(--u-sans); font-variant-numeric: tabular-nums; }
+.sb-cell { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; width: 100%; min-width: 0; min-height: max(48px, var(--u-tap)); padding: 6px 4px 6px 14px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sb-cell:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sb-cell[aria-pressed="true"] { background: var(--u-panel); }
+.sb-cell:focus-visible { background: var(--u-step); }
+.sb-cell[data-dim] { opacity: 0.6; }
+.sb-cell[data-dim] .sb-cw { color: var(--u-text-2); font-weight: 400; }
+.sb-cw, .sb-cr { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-cw { font: 500 12.5px/18px var(--u-sans); }
+.sb-cr { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); word-spacing: -0.12em; }
+.sb-cell[data-st="approved"] .sb-cw { color: var(--u-text-2); font-weight: 400; }
+.sb-cell[data-st="superseded"] .sb-cw { color: var(--u-fault); }
+.sb-cell[data-st="superseded"] .sb-cr { color: var(--u-text); }
+.sb-cell[data-st="missing"] .sb-cr { font-family: var(--u-sans); font-size: 12px; word-spacing: 0; }
+.sb-na { display: block; padding: 7px 0 0 14px; color: var(--u-text-2); font: 400 12.5px/18px var(--u-sans); }
+
+.sb-gh { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 12px; padding: 26px 14px 8px; }
+.sb-gh > :nth-child(even) { text-align: end; }
+.sb-gh > :nth-child(2) { color: var(--u-text); font-weight: 500; }
+.sb-next-h { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; padding: 22px 14px 6px; border-top: 1px solid var(--u-rule); color: var(--u-text); font: 600 12px/16px var(--u-sans); }
+.sb-next-h > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.sb-next { display: grid; grid-template-columns: 62px 72px minmax(0, 0.72fr) minmax(0, 1.6fr) 84px; align-items: center; column-gap: 12px; width: 100%; min-height: max(36px, var(--u-tap)); padding: 0 14px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font: 400 12.5px/18px var(--u-sans); text-align: start; cursor: pointer; }
+.sb-next > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-next > :first-child { font-size: 12px; font-variant-numeric: tabular-nums; }
+.sb-next > :nth-child(2) { color: var(--u-text); font-weight: 600; }
+.sb-next > :nth-child(4) { color: var(--u-text); }
+.sb-next > :last-child { text-align: end; }
+.sb-next:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sb-next[aria-current="true"] { background: var(--u-panel); }
+.sb-next:focus-visible { background: var(--u-step); }
+
+.sb-grp { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; min-height: 56px; padding: 8px 14px; border-radius: 12px; cursor: pointer; }
+.sb-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.sb-row[aria-selected="true"] { background: var(--u-panel); }
+.sb-row:focus-visible { background: var(--u-step); }
+.sb-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sb-rt { color: var(--u-text); font: 600 15px/20px var(--u-sans); }
+.sb-rs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); font: 400 13px/18px var(--u-sans); font-variant-numeric: tabular-nums; }
+.sb-tok { color: var(--u-text); font: 500 13px/18px var(--u-sans); white-space: nowrap; }
+.sb-tok[data-tok="approved"] { color: var(--u-text-2); font-weight: 400; }
+.sb-tok[data-tok="superseded"] { color: var(--u-fault); }
+.sb-pair-w[data-rev] { font-family: var(--u-mono); }
+
+.sb[data-narrow] .sb-gh .sb-sn { font-size: 17px; line-height: 24px; }
+.sb[data-narrow] .sb-gh .sb-sd { font-size: 13px; line-height: 18px; }
+.sb[data-narrow] .sb-grps > .sb-gh:first-child { padding-top: 12px; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"links":{"discussion":"January submissions","outcome":"Winter grant round"},"meta":{"as_of":"2026-12-21T09:00:00+00:00","pieces":["Budget","Narrative","Biosketch","Letters","Data plan","Figures"],"reviewers":["A. Ilunga","R. Haas","M. Sørensen"]},"requirements":{"items":[{"id":"s1-budget","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Budget","decision":"approved","file":"budget-shared.xlsx","file_rev":"v3","reviewed_rev":"v2","reviewer":"A. Ilunga","decided_at":"2026-12-09T14:12:00Z","note":"Indirect rate 52%","shared":true,"history":"[{\"at\": \"Dec 6 10:00\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v2\"}, {\"at\": \"Dec 9 14:12\", \"title\": \"Approved by A. Ilunga\", \"detail\": \"v2\"}, {\"at\": \"Dec 19 16:20\", \"title\": \"File replaced\", \"detail\": \"budget-shared.xlsx v2 \\u2192 v3\"}]"}},{"id":"s1-narrative","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Narrative","decision":"approved","file":"career-narrative.docx","file_rev":"v7","reviewed_rev":"v7","reviewer":"R. Haas","decided_at":"2026-12-18T11:30:00Z","history":"[{\"at\": \"Dec 18 11:30\", \"title\": \"Approved by R. Haas\", \"detail\": \"v7\"}]"}},{"id":"s1-biosketch","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Biosketch","decision":"approved","file":"biosketch-nsf.pdf","file_rev":"v2","reviewed_rev":"v2","reviewer":"R. Haas","decided_at":"2026-12-12T09:05:00Z","history":"[{\"at\": \"Dec 12 09:05\", \"title\": \"Approved by R. Haas\", \"detail\": \"v2\"}]"}},{"id":"s1-letters","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Letters","decision":"pending","file":"letters-collab.pdf","file_rev":"v1","reviewer":"A. Ilunga","note":"2 of 3 letters received","history":"[{\"at\": \"Dec 20 15:40\", \"title\": \"Attached\", \"detail\": \"letters-collab.pdf v1\"}]"}},{"id":"s1-data-plan","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Data plan","decision":"changes","file":"data-plan-nsf.docx","file_rev":"v3","reviewed_rev":"v3","reviewer":"M. Sørensen","decided_at":"2026-12-17T13:02:00Z","note":"Name the repository and embargo","history":"[{\"at\": \"Dec 17 13:02\", \"title\": \"Changes requested by M. S\\u00f8rensen\", \"detail\": \"Name the repository and embargo\"}]"}},{"id":"s1-figures","rev":"1","cells":{"sub":"S1","submission":"NSF CAREER","title":"Coastal sediment transport under storm surge","round":"Resubmission","due":"2027-01-14T17:00:00-05:00","zone":"EST","requirement":"Figures","decision":"approved","file":"fig-3-transport.pdf","file_rev":"v5","reviewed_rev":"v5","reviewer":"R. Haas","decided_at":"2026-12-20T10:15:00Z","shared":true,"history":"[{\"at\": \"Dec 20 10:15\", \"title\": \"Approved by R. Haas\", \"detail\": \"v5\"}]"}},{"id":"s2-budget","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Budget","decision":"approved","file":"budget-shared.xlsx","file_rev":"v3","reviewed_rev":"v2","reviewer":"A. Ilunga","decided_at":"2026-12-10T16:45:00Z","note":"Converted to EUR","shared":true,"history":"[{\"at\": \"Dec 7 09:30\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v2\"}, {\"at\": \"Dec 10 16:45\", \"title\": \"Approved by A. Ilunga\", \"detail\": \"v2\"}, {\"at\": \"Dec 19 16:20\", \"title\": \"File replaced\", \"detail\": \"budget-shared.xlsx v2 \\u2192 v3\"}]"}},{"id":"s2-narrative","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Narrative","decision":"pending","file":"erc-b1.docx","file_rev":"v4","reviewer":"R. Haas","history":"[{\"at\": \"Dec 19 18:20\", \"title\": \"Attached\", \"detail\": \"erc-b1.docx v4\"}]"}},{"id":"s2-biosketch","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Biosketch","decision":"missing","note":"ERC CV template"}},{"id":"s2-letters","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Letters","decision":"na"}},{"id":"s2-data-plan","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Data plan","decision":"approved","file":"dmp-erc.pdf","file_rev":"v2","reviewed_rev":"v2","reviewer":"M. Sørensen","decided_at":"2026-12-15T12:20:00Z","history":"[{\"at\": \"Dec 15 12:20\", \"title\": \"Approved by M. S\\u00f8rensen\", \"detail\": \"v2\"}]"}},{"id":"s2-figures","rev":"1","cells":{"sub":"S2","submission":"ERC Starting Grant","title":"Storm-driven sediment budgets","round":"Step 1","due":"2027-01-22T17:00:00+01:00","zone":"CET","requirement":"Figures","decision":"na"}},{"id":"s3-budget","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Budget","decision":"na"}},{"id":"s3-narrative","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Narrative","decision":"pending","file":"response-to-reviewers.docx","file_rev":"v2","reviewer":"R. Haas","note":"Response to reviewers","history":"[{\"at\": \"Dec 18 17:05\", \"title\": \"Attached\", \"detail\": \"response-to-reviewers.docx v2\"}]"}},{"id":"s3-biosketch","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Biosketch","decision":"na"}},{"id":"s3-letters","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Letters","decision":"na"}},{"id":"s3-data-plan","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Data plan","decision":"approved","file":"data-availability.md","file_rev":"v1","reviewed_rev":"v1","reviewer":"M. Sørensen","decided_at":"2026-12-11T10:40:00Z","history":"[{\"at\": \"Dec 11 10:40\", \"title\": \"Approved by M. S\\u00f8rensen\", \"detail\": \"v1\"}]"}},{"id":"s3-figures","rev":"1","cells":{"sub":"S3","submission":"JGR Earth Surface","title":"Manuscript: bedload pulses in tidal inlets","round":"Revision 2","due":"2027-01-08T23:59:00+00:00","zone":"UTC","requirement":"Figures","decision":"approved","file":"fig-3-transport.pdf","file_rev":"v5","reviewed_rev":"v4","reviewer":"R. Haas","decided_at":"2026-12-14T09:50:00Z","shared":true,"history":"[{\"at\": \"Dec 14 09:50\", \"title\": \"Approved by R. Haas\", \"detail\": \"v4\"}, {\"at\": \"Dec 20 09:58\", \"title\": \"File replaced\", \"detail\": \"fig-3-transport.pdf v4 \\u2192 v5\"}]"}},{"id":"s4-budget","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Budget","decision":"pending","file":"budget-shared.xlsx","file_rev":"v3","reviewer":"A. Ilunga","shared":true,"history":"[{\"at\": \"Dec 19 16:25\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v3\"}]"}},{"id":"s4-narrative","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Narrative","decision":"missing","note":"Two pages"}},{"id":"s4-biosketch","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Biosketch","decision":"approved","file":"biosketch-short.pdf","file_rev":"v1","reviewed_rev":"v1","reviewer":"R. Haas","decided_at":"2026-12-16T14:00:00Z","history":"[{\"at\": \"Dec 16 14:00\", \"title\": \"Approved by R. Haas\", \"detail\": \"v1\"}]"}},{"id":"s4-letters","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Letters","decision":"missing","note":"Head of department"}},{"id":"s4-data-plan","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Data plan","decision":"na"}},{"id":"s4-figures","rev":"1","cells":{"sub":"S4","submission":"Seed fund","title":"Field sensors for inlet monitoring","round":"Spring call","due":"2027-02-03T12:00:00+00:00","zone":"GMT","requirement":"Figures","decision":"na"}}]},"tasks":{"items":[{"id":"t-1","rev":"1","title":"S1 Budget Review budget v3","state":"open"},{"id":"t-2","rev":"1","title":"S2 Biosketch Fill the ERC CV template","state":"in_progress"},{"id":"t-3","rev":"1","title":"S4 Letters Ask the head of department","state":"open"}]}}/*sample:end*/;
+/* ---- shared: briefs held to the bridge's caps, fresh write keys, real times, bounded history, paged slots, links ---- */
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+var nowIso = function () { return new Date().toISOString(); };
+/* A recorded instant as people read it; anything that is not an ISO instant is shown as written. */
+var when = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+var day = function (at) { if (!ISO.test(String(at || ""))) return String(at || ""); var d = new Date(Date.parse(at)); return MON[d.getMonth()] + " " + d.getDate(); };
+var clip = function (s, n) { s = String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1).replace(/\s+$/, "") + "\u2026" : s; };
+var clipBlock = function (s, n) { s = String(s === null || s === undefined ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* The bridge refuses an over-cap or empty field rather than cutting it: every field is cut here, empty facts dropped.
+   All a brief says is in what the member reads before it is sent: no hidden context. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  out.facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction) out.instruction = clipBlock(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var openDiscussion = function (b) { try { Promise.resolve(pill.discuss(briefOf(b))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {} };
+/* One key per write intent; an identical retry passes the same key again, a new edit never does. */
+var freshKey = function () {
+  var s = "";
+  try { var u = new Uint32Array(4); crypto.getRandomValues(u); for (var i = 0; i < u.length; i++) s += u[i].toString(36); } catch (e) { s = Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+  return "w-" + s;
+};
+/* A row's history lives in its own `history` cell: newest last, at most HIST_MOST events and under a cell's 4 KiB. */
+var HIST_MOST = 40;
+var histOf = function (r) { try { var h = JSON.parse(r.history || "[]"); return Array.isArray(h) ? h : []; } catch (e) { return []; } };
+var withEvent = function (r, events) {
+  var h = histOf(r).concat(events).slice(-HIST_MOST);
+  var text = JSON.stringify(h);
+  while (h.length > 1 && text.length > 3800) { h = h.slice(1); text = JSON.stringify(h); }
+  return text;
+};
+var timeline = function (r) { return histOf(r).map(function (h, i) { return { id: r.id + "-h" + i, at: when(h.at), title: String(h.title || ""), detail: String(h.detail || "") }; }); };
+/* Rows from a storage.table@1 slot: each row's fields are its cells. */
+var fromTable = function (items) { return (items || []).filter(function (it) { return it && it.id; }).map(function (it) { var c = it.cells || {}; var r = {}; Object.keys(c).forEach(function (k) { r[k] = c[k]; }); r.id = String(it.id); r.rev = it.rev === undefined || it.rev === null ? null : String(it.rev); return r; }); };
+/* Every page of a slot, 100 at a time, at most PAGES_MOST pages; `partial` when it stopped short. */
+var PAGES_MOST = 20;
+var listAll = function (slot) {
+  var got = [], pages = 0;
+  var one = function (cursor) {
+    var input = cursor ? { limit: 100, cursor: cursor } : { limit: 100 };
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "list", input)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (!res || !res.ok) return pages ? { ok: true, items: got, partial: true } : { ok: false, code: res && res.code, retryAfterMs: res && res.retryAfterMs };
+      var items = res.data && Array.isArray(res.data.items) ? res.data.items : [];
+      got = got.concat(items); pages++;
+      var next = res.data && res.data.next;
+      if (next && pages < PAGES_MOST) return one(next);
+      return { ok: true, items: got, partial: !!next };
+    });
+  };
+  return one(null);
+};
+/* A write: the row's id in the input, a fresh key, the row's revision. Says how it went, never more. */
+var writeRow = function (slot, r, cells, label, done) {
+  /* On the sample nothing is sent or stored: the edit lives in this preview alone. */
+  if (!state.live) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); done(); return; }
+  var key = freshKey();
+  var send = function () {
+    var asked;
+    try { asked = Promise.resolve(pill.contract.call(slot, "patch", { id: r.id, cells: cells }, { key: key, expectedRev: r.rev || "0" })); } catch (e) { asked = Promise.resolve(null); }
+    return asked.catch(function () { return null; }).then(function (res) {
+      if (res && res.ok) { Object.keys(cells).forEach(function (k) { r[k] = cells[k]; }); r.rev = res.rev === undefined || res.rev === null ? r.rev : String(res.rev); done(); return; }
+      var code = res && res.code;
+      if (code === "conflict") { pill.toast(label + " changed elsewhere · reloaded"); reload(); return; }
+      if (code === "unknown_outcome") { pill.toast(label + " may have saved · reloading"); reload(); return; }
+      if (code === "rate_limited") { setTimeout(send, Math.max(250, (res && res.retryAfterMs) || 250)); return; }
+      pill.toast(label + " not saved · " + (code ? String(code).replace(/_/g, " ") : "unavailable"));
+    });
+  };
+  send();
+};
+/* The discussion and outcome a View belongs to, found by title in its project (no id is ever baked in). */
+var findTitled = function (collection, title) {
+  if (!title || !pill.call) return Promise.resolve(null);
+  var want = String(title).toLowerCase(), pages = 0;
+  var one = function (cursor) {
+    var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+    if (cursor) args.cursor = cursor;
+    var asked;
+    try { asked = Promise.resolve(pill.call("record.rows", args)); } catch (e) { asked = Promise.resolve(null); }
+    return asked.then(function (res) {
+      var a = res && res.answer ? res.answer : res;
+      var rows = a && Array.isArray(a.rows) ? a.rows.map(function (x) { return x && x.row ? x.row : x; }) : [];
+      var hit = rows.filter(function (x) { return x && String(x.title || x.name || "").toLowerCase() === want; })[0];
+      if (hit) return { id: String(hit.id), title: String(hit.title || hit.name) };
+      pages++;
+      return a && a.next_cursor && pages < 10 ? one(a.next_cursor) : null;
+    }).catch(function () { return null; });
+  };
+  return one(null);
+};
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+var findLinks = function (want) {
+  want = want || {};
+  return Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS.thread = got[0] ? got[0].id : null; LINKS.threadTitle = got[0] ? got[0].title : "";
+    LINKS.outcome = got[1] ? got[1].id : null; LINKS.outcomeTitle = got[1] ? got[1].title : "";
+    return !!(got[0] || got[1]);
+  });
+};
+/* Who a decision is recorded for, chosen by the member from the people the data names; none named, unattributed. */
+var askWho = function (title, people) {
+  if (!people.length) return Promise.resolve("");
+  return Promise.resolve(pill.select({ title: title, options: people.map(function (p) { return { id: p, label: p }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var who = typeof one === "string" ? one : one && one.id;
+    return who || null;
+  }).catch(function () { return null; });
+};
+/* Reloads coalesced: one in flight, one queued. */
+var loading = null, again = false;
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = load().then(function () { loading = null; if (again) { again = false; return reload(); } }, function () { loading = null; });
+  return loading;
+};
+var followed = false;
+var follow = function (slot) {
+  if (followed || !pill.contract || !pill.contract.subscribe) return;
+  followed = true;
+  try { pill.contract.subscribe(slot, function (ev) { if (ev && ev.kind !== "unavailable") reload(); }); } catch (e) {}
+};
+var page = document.getElementById("sb");
+var state = { q: "", tab: "all", sel: null, live: false, partial: false };
+var CELLS = [];
+var TASKS = [];
+var PIECES = SAMPLE.meta.pieces;
+var WORD = { approved: "Approved", awaiting: "Awaiting", changes: "Changes", missing: "Missing", superseded: "Superseded", na: "Not required" };
+var CHANGES = ["Wrong revision", "Missing signature", "Over the page limit", "Numbers disagree"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = el("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(el("span", null, label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var parse = function (t, d) { try { return JSON.parse(t || ""); } catch (e) { return d; } };
+var st = function (c) {
+  if (c.decision === "na") return "na";
+  if (!c.file) return "missing";
+  var fresh = !c.reviewed_rev || c.reviewed_rev === c.file_rev;
+  if (c.decision === "approved") return fresh ? "approved" : "superseded";
+  if (c.decision === "changes") return fresh ? "changes" : "awaiting";
+  return "awaiting";
+};
+/* A deadline in its own zone, as written: the clock never moves to the viewer's. */
+var dueLabel = function (c) { var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(c.due || ""); return m ? MON[Number(m[2]) - 1] + " " + Number(m[3]) + " · " + m[4] + ":" + m[5] + " " + (c.zone || "") : "No deadline"; };
+var asOf = function () { return state.live ? Date.now() : Date.parse(SAMPLE.meta.as_of); };
+var daysLeft = function (c) { var t = Date.parse(c.due || ""); if (!isFinite(t)) return null; return Math.ceil((t - asOf()) / 86400000); };
+var leftLabel = function (c) { var d = daysLeft(c); return d === null ? "" : d < 0 ? "Overdue by " + -d + (d === -1 ? " day" : " days") : d === 0 ? "Due today" : d + (d === 1 ? " day" : " days"); };
+var required = function () { return CELLS.filter(function (c) { return st(c) !== "na"; }); };
+var inTab = function (c, t) { var s = st(c); return s !== "na" && (t === "all" || s === t); };
+var count = function (t) { return CELLS.filter(function (c) { return inTab(c, t); }).length; };
+var match = function (c) { var q = state.q.trim().toLowerCase(); return !q || [c.submission, c.title, c.round, c.requirement, c.file || "", c.reviewer || ""].join(" ").toLowerCase().indexOf(q) >= 0; };
+var row = function (id) { return CELLS.filter(function (c) { return c.id === id; })[0] || null; };
+var at = function (sub, piece) { return CELLS.filter(function (c) { return c.sub === sub && c.requirement === piece; })[0] || null; };
+var subs = function () { var seen = {}; var out = []; CELLS.forEach(function (c) { if (!seen[c.sub]) { seen[c.sub] = 1; out.push(c); } }); return out.sort(function (a, b) { return Date.parse(a.due) - Date.parse(b.due); }); };
+var sameFile = function (c) { return c.file ? CELLS.filter(function (x) { return x.id !== c.id && x.file === c.file; }) : []; };
+var tasksOf = function (c) { var p = c.sub + " " + c.requirement + " "; return TASKS.filter(function (t) { return String(t.title || "").indexOf(p) === 0; }); };
+var shownCells = function () { return CELLS.filter(function (c) { return inTab(c, state.tab) && match(c); }); };
+
+var people = function () { var seen = {}; CELLS.forEach(function (c) { if (c.reviewer) seen[c.reviewer] = 1; }); return Object.keys(seen).sort(); };
+var doneWord = function (c) { return c.decision === "approved" ? "Approved " + (c.reviewed_rev || "") : c.decision === "changes" ? "Changes requested on " + (c.reviewed_rev || "") : ""; };
+/* A decision names who made it and when; the one it replaces goes to the row's history in the same write. */
+var decideCell = function (c, cells, title, detail, toast, ask) {
+  askWho(ask, people()).then(function (who) {
+    if (who === null) return;
+    var at = nowIso(), events = [];
+    if (c.decision === "approved" || c.decision === "changes") events.push({ at: c.decided_at || at, title: "Earlier · " + doneWord(c).trim(), detail: [c.reviewer, day(c.decided_at)].filter(Boolean).join(" · ") });
+    events.push({ at: at, title: title + (who ? " · " + who : ""), detail: detail || "" });
+    cells.reviewer = who || null; cells.decided_at = at; cells.history = withEvent(c, events);
+    writeRow("requirements", c, cells, c.requirement, function () { redraw(); pill.toast(toast); });
+  });
+};
+/* ---- summary strip ---- */
+var kpis = document.getElementById("sb-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", count("all"), "Required"], ["missing", count("missing"), "Missing"], ["awaiting", count("awaiting"), "Awaiting"], ["superseded", count("superseded"), "Superseded"]].forEach(function (k) {
+    var b = el("button", "sb-kpi"); b.type = "button"; b.setAttribute("data-tab", k[0]); b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+  var ok = required().filter(function (c) { return st(c) === "approved"; }).length;
+  var first = subs()[0];
+  var says = document.getElementById("sb-sum"); says.textContent = "";
+  /* Made-up data and a short read say so on a mark; the dots between are for a reader that hears the line. */
+  if (!state.live) says.append(el("span", "sb-mark", "Sample"), el("span", "sb-gap", " \u00b7 "));
+  if (state.partial) says.append(el("span", "sb-mark", "Partial"), el("span", "sb-gap", " \u00b7 "));
+  says.append(el("span", null, subs().length + " submissions \u00b7 " + ok + " of " + required().length + " approved" + (first ? " \u00b7 Next due " + first.submission + " " + dueLabel(first) : "")));
+};
+
+/* ---- the board: a matrix on a desk, packets grouped one under another on a phone ---- */
+var board = document.getElementById("sb-board");
+var cellBtn = function (c) {
+  var s = st(c);
+  if (s === "na") { var n = el("span", "sb-na", "\u2013"); n.setAttribute("aria-label", c.requirement + " not required"); n.title = "Not required"; return n; }
+  var b = el("button", "sb-cell"); b.type = "button";
+  b.setAttribute("data-id", c.id); b.setAttribute("data-st", s);
+  b.setAttribute("aria-pressed", String(c.id === state.sel));
+  b.setAttribute("aria-label", c.submission + " " + c.requirement + ": " + WORD[s]);
+  if (!(inTab(c, state.tab) && match(c))) b.setAttribute("data-dim", "");
+  b.append(el("span", "sb-cw", WORD[s]));
+  b.append(el("span", "sb-cr", s === "superseded" ? c.reviewed_rev + " \u2192 " + c.file_rev : c.file_rev || (s === "missing" ? "No file" : "")));
+  b.addEventListener("click", function () { select(c.id, true); });
+  return b;
+};
+var tokOf = function (c) { var s = st(c); var t = el("span", "sb-tok", WORD[s]); t.setAttribute("data-tok", s); return t; };
+/* A submission's days left, standing at the head of its row; past its deadline the word says so. */
+var leftOf = function (c) {
+  var d = daysLeft(c), n = el("span", "sb-left"); if (d === null) return n;
+  if (d < 0) n.setAttribute("data-late", "");
+  n.append(el("span", "u-num", String(Math.abs(d))), el("span", null, d < 0 ? "d late" : d === 1 ? "day" : "days"));
+  return n;
+};
+var clearedOf = function (c) { var mine = required().filter(function (x) { return x.sub === c.sub; }); return mine.filter(function (x) { return st(x) === "approved"; }).length + " of " + mine.length + " approved"; };
+var drawMatrix = function () {
+  /* Laid out as a grid, so its table roles are said rather than left to its tags. */
+  var as = function (tag, role, cls, text) { var x = el(tag, cls, text); x.setAttribute("role", role); return x; };
+  var t = as("table", "table", "sb-mx"); t.setAttribute("aria-label", "Submissions by required piece"); t.setAttribute("style", "--sb-n:" + Math.max(1, PIECES.length));
+  var hr = as("tr", "row"); hr.append(as("th", "columnheader", "u-sr", "Submission"));
+  PIECES.forEach(function (p) { var th = as("th", "columnheader", null, p); th.scope = "col"; hr.append(th); });
+  var thead = as("thead", "rowgroup"); thead.append(hr); t.append(thead);
+  var tb = as("tbody", "rowgroup");
+  subs().forEach(function (s) {
+    var tr = as("tr", "row");
+    var th = as("th", "rowheader"), hd = el("div", "sb-hd"); th.scope = "row";
+    hd.append(leftOf(s), el("span", "sb-sn", s.submission), el("span", "sb-sd", [s.round, dueLabel(s)].filter(Boolean).join(" \u00b7 ")), el("span", "sb-sd", clearedOf(s)));
+    th.append(hd); tr.append(th);
+    PIECES.forEach(function (p) { var td = as("td", "cell"); var c = at(s.sub, p); td.append(c ? cellBtn(c) : el("span", "sb-na", "\u2013")); tr.append(td); });
+    tb.append(tr);
+  });
+  t.append(tb); board.append(t);
+};
+/* What is still open, nearest deadline first, each with the one thing to do about it. */
+var toDo = function (c) {
+  var s = st(c);
+  if (s === "superseded") return "Review " + c.file_rev + ", approved on " + c.reviewed_rev;
+  if (s === "missing") return "Attach" + (c.note ? ": " + c.note : " a file");
+  if (s === "changes") return "Revise" + (c.note ? ": " + c.note : " " + c.file_rev);
+  return "Review " + c.file_rev;
+};
+var URGENT = { superseded: 0, missing: 1, changes: 2, awaiting: 3 };
+var drawNext = function () {
+  var open = shownCells().filter(function (c) { return st(c) !== "approved"; }).sort(function (a, b) { return (Date.parse(a.due) || Infinity) - (Date.parse(b.due) || Infinity) || URGENT[st(a)] - URGENT[st(b)] || PIECES.indexOf(a.requirement) - PIECES.indexOf(b.requirement); });
+  var h = el("div", "sb-next-h"); h.append(el("span", null, "Open, by deadline"), el("span", "u-num", String(open.length))); board.append(h);
+  if (!open.length) { board.append(el("p", "sb-none", shownCells().length ? "Nothing open" : "No pieces match")); return; }
+  open.forEach(function (c) {
+    var d = daysLeft(c), b = el("button", "sb-next"); b.type = "button"; b.setAttribute("data-next", c.id);
+    b.setAttribute("aria-current", String(c.id === state.sel));
+    b.append(el("span", null, d === null ? "\u2013" : d < 0 ? -d + " d late" : d + (d === 1 ? " day" : " days")), el("span", null, c.requirement), el("span", null, c.submission), el("span", null, toDo(c)), el("span", null, st(c) === "missing" ? "" : c.reviewer || ""));
+    b.addEventListener("click", function () { select(c.id, true); });
+    board.append(b);
+  });
+};
+var drawGroups = function () {
+  var wrap = el("div", "sb-grps");
+  var any = false;
+  subs().forEach(function (s) {
+    var cs = CELLS.filter(function (c) { return c.sub === s.sub && inTab(c, state.tab) && match(c); });
+    if (!cs.length) return;
+    any = true;
+    var gh = el("div", "sb-gh"); gh.append(el("span", "sb-sn", s.submission), el("span", "sb-sd", leftLabel(s)), el("span", "sb-sd", [s.round, dueLabel(s)].filter(Boolean).join(" \u00b7 ")), el("span", "sb-sd", clearedOf(s)));
+    var ul = el("ul", "sb-grp"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", s.submission + " pieces");
+    cs.forEach(function (c) {
+      var li = el("li", "sb-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", c.id);
+      li.setAttribute("aria-selected", String(c.id === state.sel));
+      var main = el("div", "sb-rm"); main.append(el("span", "sb-rt", c.requirement), el("span", "sb-rs", c.file ? c.file + " · " + c.file_rev : c.note || "No file"));
+      var side = el("div", "sb-rc"); side.append(tokOf(c));
+      li.append(main, side, el("span", "sb-chev", "\u203a"));
+      li.addEventListener("click", function () { select(c.id, true); });
+      ul.append(li);
+    });
+    wrap.append(gh, ul);
+  });
+  if (!any) wrap.append(el("p", "sb-none", "No pieces match"));
+  board.append(wrap);
+};
+var drawBoard = function () {
+  board.textContent = "";
+  var vis = shownCells();
+  /* The picked row filtered out: the first one left takes its place, here and in the inspector. */
+  if (!narrow() && vis.length && !vis.some(function (c) { return c.id === state.sel; })) { state.sel = vis[0].id; drawInsp(); }
+  if (tight()) drawGroups(); else { drawMatrix(); drawNext(); }
+  setStop();
+};
+var focusables = function () { return Array.prototype.slice.call(board.querySelectorAll(".sb-cell, .sb-row")); };
+/* The board's one Tab stop: a piece just picked, dimmed or not; as a filter is set, the picked one if it keeps it, else the first it keeps. */
+var setStop = function (picked) {
+  var all = focusables(), kept = all.filter(function (x) { return !x.hasAttribute("data-dim"); }), of = function (xs) { return xs.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0]; };
+  var on = of(picked ? all : kept) || kept[0] || of(all) || all[0]; all.forEach(function (x) { x.tabIndex = x === on ? 0 : -1; });
+};
+/* The piece a key was pressed on, if it was pressed on one. */
+var keyRow = function (e) { var x = e.target && e.target.closest ? e.target.closest("[data-id]") : null; return x ? x.getAttribute("data-id") : null; };
+/* The piece Discuss is about: the one the inspector shows; in a stacked board the one under the key, else, once something was picked, the Tab stop. */
+var active = function (e) {
+  if (!narrow() || page.hasAttribute("data-detail")) return row(state.sel);
+  var stop = focusables().filter(function (x) { return x.tabIndex === 0; })[0];
+  return row(keyRow(e) || (state.sel && stop ? stop.getAttribute("data-id") : null));
+};
+board.addEventListener("keydown", function (e) {
+  if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-next")) return;
+  var cur = row(keyRow(e)) || row(state.sel); if (!cur) return;
+  var go = null;
+  if (tight()) {
+    var all = focusables(); var i = all.findIndex(function (x) { return x.getAttribute("data-id") === cur.id; });
+    if (e.key === "ArrowDown" && i < all.length - 1) go = all[i + 1].getAttribute("data-id");
+    if (e.key === "ArrowUp" && i > 0) go = all[i - 1].getAttribute("data-id");
+  } else {
+    var S = subs().map(function (s) { return s.sub; }); var si = S.indexOf(cur.sub); var pi = PIECES.indexOf(cur.requirement);
+    var find = function (ds, dp) { var a = si + ds, b = pi + dp; while (a >= 0 && a < S.length && b >= 0 && b < PIECES.length) { var c = at(S[a], PIECES[b]); if (c && st(c) !== "na") return c.id; a += ds; b += dp; } return null; };
+    if (e.key === "ArrowRight") go = find(0, 1); if (e.key === "ArrowLeft") go = find(0, -1);
+    if (e.key === "ArrowDown") go = find(1, 0); if (e.key === "ArrowUp") go = find(-1, 0);
+  }
+  if (e.key === "Enter") { e.preventDefault(); select(cur.id, true); return; }
+  if (/^Arrow/.test(e.key)) { e.preventDefault(); if (go) { select(go, false); var n = board.querySelector('[data-id="' + go + '"]'); if (n) { n.focus(); n.scrollIntoView({ block: "nearest" }); } } }
+});
+
+/* ---- actions ---- */
+var discuss = function (c) {
+  var s = st(c);
+  var facts = [["Submission", c.submission + " · " + c.round], ["Piece", c.requirement], ["State", WORD[s]], ["Due", dueLabel(c) + (leftLabel(c) ? " · " + leftLabel(c) : "")]];
+  if (c.file) facts.push(["File", c.file + " · " + c.file_rev]);
+  if (c.reviewed_rev) facts.push(["Reviewed", [c.reviewed_rev, day(c.decided_at), c.reviewer].filter(Boolean).join(" · ")]);
+  if (c.note) facts.push(["Note", c.note]);
+  var others = sameFile(c);
+  if (others.length) facts.push(["Same file in", others.map(function (x) { return x.submission + " " + x.requirement + " (" + WORD[st(x)].toLowerCase() + ")"; }).join(", ")]);
+  var ask = s === "superseded"
+    ? "The " + c.requirement.toLowerCase() + " for " + c.submission + " was approved on " + c.reviewed_rev + ", and " + c.file + " is now " + c.file_rev + ". Compare the two revisions, list what changed for this submission and whether it needs a fresh decision. Keep the earlier approval on record."
+    : s === "missing"
+    ? "Help me get the " + c.requirement.toLowerCase() + " for " + c.submission + " done before " + dueLabel(c) + ": what it must contain, who should provide it and what to reuse."
+    : "Help me review the " + c.requirement.toLowerCase() + " for " + c.submission + " (" + c.file + " " + c.file_rev + ") against the call's requirements before " + dueLabel(c) + ".";
+  openDiscussion({ title: c.submission + " " + c.requirement, subject: c.submission + " · " + c.requirement, kind: "Submission piece", facts: facts, instruction: ask, prompt: "Anything to add about " + c.requirement.toLowerCase() + "?" });
+};
+var approve = function (c) {
+  var was = c.reviewed_rev;
+  decideCell(c, { decision: "approved", reviewed_rev: c.file_rev, note: null }, "Approved " + c.file_rev, was && was !== c.file_rev ? "Replaces review of " + was : "", c.requirement + " · approved " + c.file_rev, "Approve " + c.file_rev + " as");
+};
+var changes = function (c) {
+  Promise.resolve(pill.select({ title: "Request changes to " + c.requirement.toLowerCase(), options: CHANGES.map(function (x) { return { id: x, label: x }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var why = typeof one === "string" ? one : one && one.id; if (!why) return;
+    decideCell(c, { decision: "changes", reviewed_rev: c.file_rev, note: why }, "Changes requested on " + c.file_rev, why, c.requirement + " · changes requested", "Request changes as");
+  }).catch(function () {});
+};
+var decideMenu = function (c) {
+  if (!c.file) { pill.toast("Attach a file before deciding"); return; }
+  Promise.resolve(pill.menu([{ id: "ok", label: "Approve " + c.file_rev, disabled: st(c) === "approved" }, { id: "ch", label: "Request changes\u2026" }])).then(function (id) { if (id === "ok") approve(c); else if (id === "ch") changes(c); }).catch(function () {});
+};
+var openFile = function (c) { if (c.file_ref) Promise.resolve(pill.open({ kind: "deliverable", id: c.file_ref })).catch(function () {}); else pill.toast(c.file + " · not linked in this preview"); };
+var exportCsv = function (cs, name) {
+  var head = ["Submission", "Title", "Round", "Due", "Zone", "Piece", "State", "File", "File revision", "Reviewed revision", "Reviewer", "Decided", "Note"];
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(cs.map(function (c) { return [c.submission, c.title, c.round, c.due, c.zone, c.requirement, WORD[st(c)], c.file || "", c.file_rev || "", c.reviewed_rev || "", c.reviewer || "", c.decided_at || "", c.note || ""]; })) })).catch(function () {});
+};
+var moreMenu = function (c) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy piece summary" }, { id: "csv", label: "Export submission CSV" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(c.submission + " · " + c.requirement + " · " + WORD[st(c)] + " · " + (c.file ? c.file + " " + c.file_rev : "no file") + " · due " + dueLabel(c))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv(CELLS.filter(function (x) { return x.sub === c.sub; }), c.submission.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv");
+  }).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("sb-insp");
+var section = function (label) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); s.append(h); return s; };
+/* The one tone field: a decision that waits, the two revisions it is between, and what can be done about it. */
+var field = function (title, note) { var x = el("section", "sb-field"); var h = el("div", "sb-field-h"); h.append(el("span", null, title)); if (note) h.append(el("span", "sb-lab", note)); x.append(h); return x; };
+var pair = function (sides) { var p = el("div", "sb-pair"); sides.forEach(function (x) { var d = el("div"), w = el("span", "sb-pair-w", x[1]); if (x[3]) w.setAttribute("data-rev", ""); d.append(el("span", "sb-lab", x[0]), w); if (x[2]) d.append(el("span", "sb-pair-s", x[2])); p.append(d); }); return p; };
+var say = function (x, over, words) { if (over) x.append(el("span", "sb-lab", over)); x.append(el("p", "sb-say", words)); };
+var drawInsp = function () {
+  insp.textContent = "";
+  var c = row(state.sel);
+  if (!c) { insp.append(el("p", "sb-none", "Pick a piece")); return; }
+  var s = st(c);
+  var bar = el("div", "sb-pbar");
+  var pmore = button("\u22ef", "quiet sb-more", function () { moreMenu(c); }); pmore.setAttribute("aria-label", "More for " + c.requirement);
+  bar.append(button("\u2039 All pieces", "quiet", function () { back(); }), el("span", "sb-pid", c.submission), pmore);
+  var head = el("header", "u-insp-head sb-ih");
+  var line = el("div", "u-insp-meta sb-ihl");
+  line.append(el("span", null, [c.submission, c.round].filter(Boolean).join(" · ")));
+  var more = button("\u22ef", "quiet sb-more", function () { moreMenu(c); }); more.setAttribute("aria-label", "More for " + c.requirement);
+  line.append(more);
+  var acts = el("div", "u-insp-acts sb-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(c); }, "message"));
+  /* A piece that waits carries its two answers below; any other is decided again from here. */
+  var waits = s === "superseded" || s === "awaiting";
+  if (c.file && s !== "na" && !waits) acts.append(button("Decide \u25be", "quiet", function () { decideMenu(c); }));
+  head.append(line, el("h2", "u-insp-title sb-it", c.requirement));
+  if (c.title) head.append(el("p", "sb-by", c.title));
+  head.append(el("p", "sb-by sb-by-2", ["Due " + dueLabel(c), leftLabel(c)].filter(Boolean).join(" \u00b7 ").replace("Due No deadline", "No deadline")), acts);
+  insp.append(bar, head);
+
+  if (waits) {
+    var k = s === "superseded" ? field("Reviewed revision replaced", "Fresh review needed") : field("Awaiting review", c.reviewed_rev ? "Revised since" : "");
+    if (c.reviewed_rev) k.append(pair([["Reviewed", c.reviewed_rev, [doneWord(c).replace(" " + c.reviewed_rev, "").replace(" on", ""), day(c.decided_at), String(c.reviewer || "").replace(/ /g, "\u00a0")].filter(Boolean).join(" · "), true], ["Now", c.file_rev || "\u2013", "No review yet", true]]));
+    else k.append(pair([["Now", c.file_rev || "\u2013", "No review yet", true], ["Reviewer", c.reviewer || "Not assigned", c.note || ""]]));
+    var ka = el("div", "sb-field-a"); ka.append(button("Approve " + c.file_rev, "quiet", function () { approve(c); }), button("Request changes", "quiet", function () { changes(c); }));
+    k.setAttribute("data-acts", ""); k.append(ka); insp.append(k);
+  } else if (s === "missing") {
+    var m = field("No file attached", ""); say(m, c.note ? "Needed" : "", c.note || "Nothing noted about what it needs"); insp.append(m);
+  } else if (s === "changes") {
+    var ch = field("Changes requested", c.file_rev); say(ch, [c.reviewer, day(c.decided_at)].filter(Boolean).join(" · "), c.note || "No reason noted"); insp.append(ch);
+  }
+
+  var ls = section("Linked in Pill");
+  var links = el("div", "u-insp-links");
+  var add = function (k2, v, run) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", "sb-link-k", k2), el("span", "sb-link-v", v), el("span", "sb-link-c", "\u203a")); b.addEventListener("click", run); links.append(b); };
+  if (c.file) add("File", c.file, function () { openFile(c); });
+  sameFile(c).forEach(function (x) { add("Same file", x.submission + " · " + WORD[st(x)], function () { select(x.id, true); }); });
+  tasksOf(c).forEach(function (t) { add("Task", String(t.title).slice((c.sub + " " + c.requirement + " ").length) + " · " + String(t.state).replace(/_/g, " "), function () { pill.toast(t.title); }); });
+  if (LINKS.thread) add("Discussion", LINKS.threadTitle, function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+  if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+  if (links.children.length) { ls.append(links); insp.append(ls); }
+
+  var md = section("Details");
+  var meta = el("dl", "u-insp-kv");
+  /* What the field above has said is not said again. */
+  (waits || s === "changes" ? [["State", WORD[s]], ["Round", c.round], ["Note", s === "superseded" || (waits && c.reviewed_rev) ? c.note : null]] : [["State", WORD[s]], ["Round", c.round], ["Reviewer", c.reviewer], ["Revision", c.file_rev], ["Reviewed revision", c.reviewed_rev], ["Decided", day(c.decided_at)], ["Note", s === "missing" ? null : c.note]]).forEach(function (p) {
+    if (!p[1]) return; var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); meta.append(w);
+  });
+  md.append(meta); insp.append(md);
+  var ev = timeline(c);
+  if (ev.length) { var hs = section("History"); var tl = el("div"); hs.append(tl); insp.append(hs); pill.ui.timeline(tl, { label: "History of " + c.submission + " " + c.requirement, events: ev }); }
+  var foot = el("div", "u-actionbar sb-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(c); }, "message"));
+  if (c.file) foot.append(button("Decide \u25be", "quiet", function () { decideMenu(c); }));
+  insp.append(foot);
+};
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("sb-split"), { label: "Submission board", detail: 380, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("sb-split").hasAttribute("data-stack"); };
+/* The table while its words fit, beside the inspector or alone; pieces one under another only on a small screen. */
+var tight = function () { return narrow() && innerWidth < 632; };
+var wasTight = null;
+var markNarrow = function () { var n = narrow(); if (n) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); var t = tight(); if (wasTight !== null && wasTight !== t) drawBoard(); wasTight = t; };
+markNarrow();
+addEventListener("resize", markNarrow);
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = board.querySelector('[data-id="' + state.sel + '"]'); if (s) s.focus(); };
+var select = function (id, openIt) {
+  state.sel = id;
+  Array.prototype.forEach.call(board.querySelectorAll(".sb-next"), function (x) { x.setAttribute("aria-current", String(x.getAttribute("data-next") === id)); });
+  focusables().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute(x.classList.contains("sb-cell") ? "aria-pressed" : "aria-selected", String(on)); });
+  setStop(true);
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+/* The counts above are the one filter by state, so the bar carries the search alone. */
+pill.ui.filterBar(document.getElementById("sb-filter"), {
+  label: "Pieces", placeholder: narrow() ? "Search pieces" : "Search submission, piece, file\u2026", shortcut: "/",
+  onChange: function (s) { state.q = s.query; drawBoard(); }
+});
+var setTab = function (t) { state.tab = t; Array.prototype.forEach.call(kpis.querySelectorAll(".sb-kpi"), function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-tab") === t)); }); drawBoard(); };
+document.getElementById("sb-csv").addEventListener("click", function () { exportCsv(shownCells(), "submission-board.csv"); });
+var redraw = function () { drawKpis(); drawBoard(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "d") { var c = active(e); if (c) { e.preventDefault(); discuss(c); } }
+});
+
+/* ---- data: the slot once it has rows (and from then on), the sample until then, said so; edits on the sample stay in this preview ---- */
+var load = function () {
+  return Promise.all([listAll("requirements"), listAll("tasks")]).then(function (got) {
+    var res = got[0], tk = got[1];
+    if (res.ok) follow("requirements");
+    if (res.ok && (res.items.length || state.live)) {
+      var wasLive = state.live;
+      state.live = true; state.partial = res.partial;
+      CELLS = fromTable(res.items);
+      TASKS = tk.ok ? tk.items : wasLive ? TASKS : [];
+      var seen = {}; PIECES = []; CELLS.forEach(function (c) { if (c.requirement && !seen[c.requirement]) { seen[c.requirement] = 1; PIECES.push(c.requirement); } });
+    } else if (!state.live) {
+      CELLS = fromTable(SAMPLE.requirements.items); TASKS = SAMPLE.tasks.items; PIECES = SAMPLE.meta.pieces; state.partial = false;
+    } else if (res.code === "rate_limited") {
+      setTimeout(reload, Math.max(250, res.retryAfterMs || 250));
+    }
+    if (!row(state.sel)) state.sel = null;
+    redraw();
+  });
+};
+var linkTitles = function () { if (!state.live) return SAMPLE.links; var r = CELLS.filter(function (x) { return x.discussion || x.outcome_title; })[0]; return r ? { discussion: r.discussion, outcome: r.outcome_title } : null; };
+CELLS = fromTable(SAMPLE.requirements.items); TASKS = SAMPLE.tasks.items;
+redraw();
+pill.ready();
+reload().then(function () { return findLinks(linkTitles()); }).then(function (any) { if (any) drawInsp(); });
+})();
+</script>

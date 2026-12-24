@@ -1,0 +1,133 @@
+{
+  "spec": 1,
+  "id": "dev.pill.asana",
+  "name": "Asana",
+  "aliases": ["work management", "team tasks"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Team tasks, projects and status updates",
+  "about": "Finds what is due or blocked, sums up how a project or portfolio is going, and makes changes after you approve.",
+  "tags": [
+    "asana",
+    "project-management",
+    "work-management",
+    "team-tasks",
+    "projects",
+    "portfolios",
+    "status-updates"
+  ],
+  "setup_url": "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
+  "setup_note": "Asana asks for your own MCP app: create one with Pill's redirect URL, allow your workspace, then copy its Client ID and Client secret and sign in.",
+  "setup_steps": [
+    {
+      "text": "Open https://app.asana.com/0/my-apps and choose Create new app. Pick MCP app as the type, not API app."
+    },
+    {
+      "text": "Under OAuth, add this redirect URL: http://localhost:51137/callback"
+    },
+    {
+      "text": "Under Manage distribution, choose Specific workspaces and add yours, or choose Any workspace. Save changes. Without this, Asana says the app is not available to your workspace."
+    },
+    {
+      "text": "Copy the app's Client ID and Client secret into Pill."
+    },
+    {
+      "text": "Press Connect, pick your workspace and approve. If the browser then lands on a localhost page that does not load, copy its whole address and paste it into Pill."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Asana runs this server itself. What an agent reads or changes through it goes to Asana, as it would from Asana's own apps."
+    },
+    {
+      "title": "Your Asana permissions apply",
+      "text": "The connection acts as you: it reaches only the projects and tasks you can already open, and its changes show under your name."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Asana has no read-only sign-in, so Pill holds that level itself: Read-only lists and calls only the tools Asana marks read-only. Standard can also create, update and delete tasks, comment and post status updates. Agents are told to confirm each change with you first."
+    },
+    {
+      "title": "One profile per workspace",
+      "text": "Asana ties each sign-in to the workspace you pick. Add a profile for each workspace you use."
+    }
+  ],
+  "category": "projects_tasks",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.asana.com/v2/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "create_url": "https://app.asana.com/0/my-apps",
+        "create_label": "Create an MCP app in Asana",
+        "create_note": "Create new app, then MCP app. Under Manage distribution, allow your workspace and save. Under OAuth, add the redirect URL http://localhost:51137/callback and copy both values."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "ASANA_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://app.asana.com/0/my-apps",
+        "create_label": "Copy the app's Client secret",
+        "create_note": "Open the app, then OAuth. The Client secret is beside the Client ID."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51137/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Asana (hosted): search and read tasks, projects and portfolios; update, comment and post status on Standard.",
+    "recommend_when": "Use when the team's work is in Asana: find tasks by assignee, project or due date, read a project's status and comments, or update tasks and post status updates. Not for Linear, Jira, Todoist or Zoho Projects.",
+    "capability_tags": ["projects", "portfolios", "project-management", "status-updates"],
+    "exclude_terms": ["outage", "incident", "status page"],
+    "quick_examples": [
+      "get_my_tasks: the member's incomplete tasks",
+      "search_objects: find a project by name, then get_tasks: its open tasks",
+      "get_status_overview: where an initiative stands across its projects"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Asana.",
+      "Calls act as the signed-in Asana user, in the one workspace picked at sign-in.",
+      "Creating, assigning or updating tasks, commenting, @mentions and status updates are seen by teammates and can notify them: say what will change and confirm first.",
+      "create_tasks and update_tasks take up to 50 tasks and apply at once, with no preview: confirm the whole list, and check for partial failures before retrying.",
+      "update_project can add members, make a project public or change its default access: say who gains access and confirm before any of these.",
+      "delete_task also deletes subtasks that are in no other project, and delete_record is permanent: name what goes and confirm each time.",
+      "search_tasks needs a paid Asana plan: where it is refused, use get_tasks.",
+      "On a Read-only grant, only search and read; Pill refuses tools Asana does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.asana.com", "app.asana.com"]
+  }
+}

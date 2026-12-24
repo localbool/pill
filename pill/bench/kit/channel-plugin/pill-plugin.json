@@ -1,0 +1,121 @@
+{
+  "spec": 2,
+  "min_version": 1,
+  "id": "dev.example.bench.channel",
+  "name": "PillBench channel",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "PillBench",
+  "icon": "icon.svg",
+  "setup_url": "https://example.com/developers",
+  "setup_note": "A synthetic inbound-only test line for PillBench worlds: it reaches no provider.",
+  "run": {
+    "command": "node",
+    "args": [
+      "main.mjs"
+    ]
+  },
+  "capabilities": {
+    "addresses": [
+      {
+        "kind": "username",
+        "pattern": "@?[A-Za-z0-9_]{3,32}",
+        "example": "@someone"
+      },
+      {
+        "kind": "group_id",
+        "pattern": "group:[A-Za-z0-9_-]{1,64}",
+        "example": "group:team"
+      }
+    ],
+    "conversations": [
+      "direct",
+      "group"
+    ],
+    "features": {
+      "direct": [
+        "typing",
+        "reply_to"
+      ],
+      "group": [
+        "reply_to"
+      ]
+    },
+    "send": [
+      "text",
+      "typing",
+      "image",
+      "file",
+      "speech"
+    ],
+    "voices": true,
+    "receive": [
+      "text",
+      "image",
+      "file"
+    ],
+    "emits": [
+      "typing"
+    ],
+    "inbound": "webhook",
+    "debounce": {
+      "quiet_ms": 2000,
+      "triggers": [
+        "typing"
+      ],
+      "typing_stale_ms": 8000,
+      "max_hold_ms": 90000,
+      "fallback": {
+        "when": [
+          "group"
+        ],
+        "quiet_ms": 4000,
+        "triggers": []
+      },
+      "skip_for": [
+        "reaction"
+      ]
+    },
+    "check_only": true,
+    "limits": {
+      "per_minute": 30,
+      "burst_per_second": 5,
+      "text_length": 4096,
+      "media_bytes": 26214400,
+      "media_mimes": [
+        "image/*",
+        "application/pdf"
+      ]
+    }
+  },
+  "auth": [
+    {
+      "name": "token",
+      "kind": "secret",
+      "label": "API token"
+    },
+    {
+      "name": "webhook",
+      "kind": "webhook_secret",
+      "label": "Webhook secret",
+      "verify": {
+        "header": "x-secret",
+        "scheme": "equals"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "name": "base_url",
+      "label": "The provider's address",
+      "kind": "url",
+      "default": "https://api.example.com"
+    }
+  ],
+  "permissions": {
+    "network": [
+      "api.example.com"
+    ],
+    "public_webhook": true
+  }
+}

@@ -1,0 +1,60 @@
+[package]
+name = "pill-gateway"
+description = "The gateway every model request goes through: the token, the account, the answer streamed back."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pill-gateway"
+path = "src/main.rs"
+
+[dependencies]
+pill-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The async runtime, the same one the engine uses.
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util", "signal"] }
+# HTTP/1.1, as the server agent programs call and as the client that calls an account.
+hyper = { version = "1", features = ["http1", "server", "client"] }
+# The pooled client and the adapters between hyper and tokio.
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# Body types: a whole body, a body with a size limit.
+http-body-util = "0.1"
+# TLS to an account's address: rustls with the `ring` provider, never the
+# system's OpenSSL (src/tls.rs). Trusts the system's certificates, else the
+# built-in Mozilla roots where the system has none.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+# Closing a socket from a thread that does not own it, and TCP keep-alive.
+socket2 = { version = "0.6", features = ["all"] }
+# The trait a connector must have to be wrapped.
+tower-service = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# Raising the limit on open files when the program starts, the drain
+# signal, and the spool's lock.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The link's pipe and files, made for their owner alone (an owner-only
+# DACL), and the pipe's random name; a loopback connect refused at once
+# (src/connect.rs: WinSock's SIO_TCP_INITIAL_RTO).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "process"] }
+# The stand-in provider's side of TLS in the tests. Already built: the TLS
+# client above is made of it.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+# The tests' certificates, made in the test itself on any machine (no
+# `openssl` program): ECDSA keys with ring, the provider the TLS above uses.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Ctrl+Break to the program's own process group, as the watchdog stops
+# it (tests/process.rs).
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }

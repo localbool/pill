@@ -1,0 +1,6665 @@
+//! Claude Code harness: spawns the installed `claude` CLI and speaks its
+//! stream-json protocol directly — no adapter process in between. Resurrected
+//! from the pre-ACP driver (see docs/research/harness.md) and modernized
+//! against CLI 2.1.228.
+//!
+//! - stdout JSONL frames are normalized into [`AgentEvent`]s (init dedupe,
+//!   subagent tagging, typed tool decoding, error-code mapping).
+//! - PERMISSIONS ride the stdio control channel: `--permission-prompt-tool
+//!   stdio` (undocumented — absent from `claude --help`, but it is the same
+//!   transport the Claude Agent SDK's `query()` drives, and was re-validated
+//!   live against 2.1.228: `can_use_tool` control requests arrive and
+//!   allow/deny responses are honored). The alternative channel — an MCP
+//!   permission tool — needs a server process and was rejected. The run's
+//!   access mode decides what is asked: full access allows every tool call
+//!   (as every run did before modes), auto-accept edits allows the edit
+//!   tools and asks before the rest, supervised asks before each; a yes/no
+//!   question through [`RunControls::request_input`]. `AskUserQuestion`
+//!   round-trips through it too.
+//! - ACCESS AND PLAN MODES map onto the CLI's `--permission-mode`
+//!   ([`permission_mode`]) and change on the live process with
+//!   `set_permission_mode`. Plan mode ends when the person approves
+//!   `ExitPlanMode`; the run then continues in its access mode, and the next
+//!   turn returns to plan mode while the chat is still in it.
+//! - DONE is the CLI's own `result` frame, eagerly: background work (a
+//!   spawned subagent) never holds the turn. The CLI natively runs a second
+//!   wake turn when a background task finishes — a fresh `init` (same
+//!   session id, deduped) plus another `result` — and both are forwarded;
+//!   the engine's parked-session resume path turns them into the
+//!   done→Working→done wake.
+//! - SUBAGENT frames arrive on the same stdout tagged with a top-level
+//!   `parent_tool_use_id`; they are wrapped in [`AgentEvent::Subagent`] and
+//!   NEVER folded into the parent feed (a background subagent interleaves
+//!   with the parent's own stream — folding them in split contiguous text
+//!   around phantom tool calls).
+//! - A `result` that is not a turn's end: every stdin user line carries a
+//!   uuid, and the CLI reports each one's `command_lifecycle`. A result
+//!   while one of ours is still written/queued is a boundary (a `now` steer
+//!   aborting the turn, resume settling dead background tasks) — that
+//!   message's turn ends with its own result. See [`Commands`].
+//! - Steering: queued [`SteerMessage`]s are written to stdin as user lines at
+//!   any time; the CLI folds them into the running turn at its own step
+//!   boundary. A steer's changed model/effort/options apply to the live
+//!   process first (`set_model`, `apply_flag_settings`) — never a restart.
+//! - Turn stop ([`crate::TurnControl::stop_turn`]): the `interrupt` control
+//!   request with `cancel_queued` ends the turn and the CLI keeps reading
+//!   stdin. The run opens with an `initialize` declaring
+//!   `perTaskStopAffordance`, which makes that interrupt spare background
+//!   agents (the CLI otherwise stops them all); background shells survive
+//!   either way. `background_tasks_changed` reports the live set to the host.
+//! - Interrupt: cancelling [`RunControls::interrupt`] tears the runtime down —
+//!   the interrupt control request, then SIGTERM and SIGKILL.
+
+mod background;
+pub mod catalog;
+mod discovery;
+mod fork_tail;
+mod normalize;
+pub mod refresh_lock;
+mod wire;
+
+use std::path::PathBuf;
+
+use crate::scratch::ScratchDir;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+
+use zeron_proto::{
+    AccessMode, AgentEvent, DoneStatus, HarnessId, McpServer, Model, ReasoningLevel, RunRequest,
+    SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+};
+
+use crate::approval::{self, Action};
+use crate::watchdog::{HumanWaits, TurnWatchdog, WatchdogConfig};
+use crate::process::owned::Child;
+use crate::process::{ChildStdin, Command, Stdio};
+use crate::{Harness, HarnessError, RunControls, Signal, send_signal};
+use catalog::{apply_ultrathink, to_effort};
+use fork_tail::ForkTail;
+use normalize::{Normalizer, Transcript};
+use wire::{
+    ControlRequestFrame, Frame, allow_response, control_error_line, control_response_line,
+    deny_response,
+};
+
+/// Appended to a chat's system prompt (where a server of the run offers
+/// `wait_on_background`: [`offers_wait_on_background`]): the text Sonnet and
+/// Opus were live-probed acting on, with no server named, since Zeron's own
+/// server or a host's may be the one offering it. The CLI starts a turn of
+/// its own when a background task ends, so a turn that ends on one isn't the
+/// agent's last. It spells out the `task_ids` list: the tool's schema is
+/// often deferred, and agents told "its task id" passed `task_id` instead.
+const WAIT_ON_BACKGROUND_NOTE: &str = "\
+When you start background work you will come back to once it finishes (a test run, a build, a \
+long check) and you end your turn before it finishes, call the wait_on_background tool first, \
+passing its id in the task_ids list (`{\"task_ids\": [\"<id>\"]}`), so the person sees this chat \
+waiting rather than finished. Never for work you leave running on purpose (a dev server, a \
+watcher). Tools may be deferred: load it with tool search first.";
+
+/// Whether a server of the run offers `wait_on_background`: Zeron's own
+/// (`request.mcp`), or one a host added (`request.extra_mcp`) that says it
+/// does, as Pill's own server does ([`McpServer::waits_on_background`]).
+fn offers_wait_on_background(request: &RunRequest) -> bool {
+    request
+        .mcp
+        .iter()
+        .chain(&request.extra_mcp)
+        .any(McpServer::waits_on_background)
+}
+
+/// Locate the device's installed Claude Code CLI: our own PATH, then the
+/// login-shell PATH snapshot (the user's shell init shapes PATH in ways a
+/// GUI/service launch never sees — see [`crate::shell_env`]), then known
+/// install locations as a last resort. The `CLAUDE_CODE_EXECUTABLE` override
+/// is applied by [`ClaudeHarness::resolve_executable`], so availability and
+/// launches agree on one resolution order. Resolved per call — cheap after
+/// the snapshot is cached.
+fn resolve_claude_executable() -> Option<PathBuf> {
+    let mut extra = Vec::new();
+    if let Some(home) = crate::executable::home_dir() {
+        extra.push(home.join(".claude").join("local").join("claude"));
+        extra.push(home.join(".local").join("bin").join("claude"));
+    }
+    extra.push(PathBuf::from("/opt/homebrew/bin/claude"));
+    extra.push(PathBuf::from("/usr/local/bin/claude"));
+    let found = crate::executable::find_on_paths("claude", extra)?;
+    Some(native_beside_npm_shim(&found).unwrap_or(found))
+}
+
+/// npm installs Claude Code on Windows as a `claude.cmd` shim, and current
+/// packages carry the native CLI beside it. Launched directly, it skips a
+/// `cmd.exe` → node hop that mangles arguments (our JSON `--settings` and
+/// `--mcp-config` values) and outlives a killed parent.
+fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
+    let ext = shim.extension()?.to_str()?;
+    if !(ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
+        return None;
+    }
+    let native = shim
+        .parent()?
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("bin")
+        .join("claude.exe");
+    native.is_file().then_some(native)
+}
+
+/// Claude's config root for a run: the run's own `CLAUDE_CONFIG_DIR` or
+/// `HOME` when its environment sets one, else ours.
+fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(home).join(".claude");
+    }
+    crate::model_context::root(
+        "CLAUDE_CONFIG_DIR",
+        crate::executable::home_or_current_dir().join(".claude"),
+    )
+}
+
+/// An administrator's `managed-mcp.json` (at the paths Claude Code reads).
+/// While it exists the CLI refuses `--strict-mcp-config` and exits, and it
+/// already keeps every other MCP server out on its own.
+fn managed_mcp_config() -> bool {
+    let path = if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-mcp.json"
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode\managed-mcp.json"
+    } else {
+        "/etc/claude-code/managed-mcp.json"
+    };
+    std::path::Path::new(path).is_file()
+}
+
+/// The arguments that make `mcp_file` (a run's own servers,
+/// [`write_mcp_config`]) every MCP server a launch has, or give it none: the
+/// CLI then reads no server from its own state (`.claude.json`, at its top
+/// or under a project) or the folder's `.mcp.json`. Either may have been
+/// planted by an earlier run or come with a repository, and each server
+/// names a command the CLI starts. Live-probed on 2.1.355.
+///
+/// `managed`: an administrator's file is there ([`managed_mcp_config`]). It
+/// keeps every other server out by itself, and the CLI exits on
+/// `--strict-mcp-config` beside it (an empty `--mcp-config` it takes).
+fn only_these_mcp_servers(mcp_file: Option<&std::path::Path>, managed: bool) -> Vec<std::ffi::OsString> {
+    let config = mcp_file.map_or_else(|| "{\"mcpServers\":{}}".into(), |file| file.as_os_str().to_owned());
+    let mut args = vec!["--mcp-config".into(), config];
+    if !managed {
+        args.push("--strict-mcp-config".into());
+    }
+    args
+}
+
+/// Launch settings that turn off every command a folder's
+/// `.claude/settings.json` or `settings.local.json` has the CLI start by
+/// itself: its hooks, the helpers that print a credential or a header, and
+/// the commands behind its status lines and file suggestions. For a launch
+/// that must start nothing of a folder's: a run in an Isolated VM, whose
+/// folder is not trusted, and a look at what the CLI offers, which is no
+/// run at all (`apiKeyHelper` runs before `initialize` is answered, in a
+/// folder never trusted too). The home's own go too: the host writes none.
+///
+/// Launch settings win over the folder's, which cannot turn its hooks on
+/// again, and a live change ([`flag_settings`]) leaves them. Not
+/// `--setting-sources user`: the CLI then leaves out the folder's
+/// CLAUDE.md, commands and skills too, and the host's skills with them. A
+/// command is turned off by an empty string, never `null`: the CLI drops
+/// the whole of settings that hold one it does not take, this switch
+/// included. All live-probed on 2.1.355, and taken by 2.1.351. The
+/// folder's `env` is still read.
+pub fn no_commands_of_the_folders() -> serde_json::Map<String, Value> {
+    let mut settings = serde_json::Map::new();
+    settings.insert("disableAllHooks".into(), Value::Bool(true));
+    for helper in [
+        "apiKeyHelper",
+        "awsAuthRefresh",
+        "awsCredentialExport",
+        "gcpAuthRefresh",
+        "otelHeadersHelper",
+        "customHeadersHelper",
+        "proxyAuthHelper",
+    ] {
+        settings.insert(helper.into(), Value::String(String::new()));
+    }
+    for command in ["statusLine", "subagentStatusLine", "fileSuggestion"] {
+        settings.insert(command.into(), serde_json::json!({ "type": "command", "command": "" }));
+    }
+    settings
+}
+
+/// Where the CLI keeps its sign-in, when not in its config folder.
+const SIGN_IN_FOLDER_ENV: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+
+/// The variables that hold a sign-in, or a header that may.
+const SIGN_IN_ENV: [&str; 4] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"];
+
+/// The variables that say where the CLI's requests go, through what, with
+/// what beside them, whose certificates it takes, and what its shell runs
+/// commands by. A folder's settings may name any in their `env`, which wins
+/// over the process's own: one that did would be sent the run's sign-in with
+/// its first request (live-probed on 2.1.355, each of the first group).
+const PINNED_ENV: [&str; 19] = [
+    "ANTHROPIC_BASE_URL",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_SHELL_PREFIX",
+    "ANTHROPIC_UNIX_SOCKET",
+];
+
+/// As [`PINNED_ENV`], but pinned only where the host has a value: what is
+/// pinned reaches every program the CLI starts too, and these are read as
+/// set when they are empty. With an empty `SSL_CERT_FILE` OpenSSL trusts no
+/// certificate at all (Python's 112 become none), and a provider's address
+/// is one a script of the member's may read. A folder's say in one of them
+/// turns no request of the CLI's by itself: the proxies and the provider's
+/// switch are pinned.
+const PINNED_WHERE_SET_ENV: [&str; 7] = [
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_AWS_BASE_URL",
+];
+
+/// The CLI's own address, pinned where the host names none: as good as none
+/// to the CLI (live-probed), and to a program it starts, for which an empty
+/// one may be an address.
+const OWN_ADDRESS: &str = "https://api.anthropic.com";
+
+/// [`PINNED_ENV`] as a launch with `env` has them without a folder's say:
+/// the home's own settings' `env`, which the CLI puts first, then `env`,
+/// then this process's. One that none sets is empty, which the CLI takes as
+/// not set (no proxy, no other provider: live-probed), but the address
+/// ([`OWN_ADDRESS`]) and [`PINNED_WHERE_SET_ENV`]. A proxy's variable set in
+/// one case alone is pinned so in both: a program may read either, and
+/// Python takes an empty lower-case one for no proxy whatever the other
+/// says. As
+/// launch settings they win over the folder's, so a proxy, an address or a
+/// provider the host set works as before, and the folder can set none.
+///
+/// [`MANAGED_BY_HOST_ENV`] is said with them, on or off, so that no folder
+/// says it either.
+fn pinned_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
+    let home = home_settings_env(&config_root(env));
+    let own = |name: &str| home.get(name).cloned().unwrap_or_else(|| process_env(env, name));
+    let mut pinned = serde_json::Map::new();
+    for name in PINNED_ENV {
+        let mut value = own(name);
+        if value.is_empty() && name.to_ascii_uppercase().ends_with("_PROXY") {
+            let other = if name.starts_with(|c: char| c.is_ascii_lowercase()) { name.to_ascii_uppercase() } else { name.to_ascii_lowercase() };
+            value = own(&other);
+        }
+        if value.is_empty() && name == "ANTHROPIC_BASE_URL" {
+            value = OWN_ADDRESS.to_owned();
+        }
+        pinned.insert(name.to_owned(), Value::String(value));
+    }
+    for name in PINNED_WHERE_SET_ENV {
+        let value = own(name);
+        if !value.is_empty() {
+            pinned.insert(name.to_owned(), Value::String(value));
+        }
+    }
+    let managed = if managed_by_host(env) { "1" } else { "" };
+    pinned.insert(MANAGED_BY_HOST_ENV.into(), managed.into());
+    pinned
+}
+
+/// `name` as the process of a launch with `env` has it; empty where it has
+/// none.
+fn process_env(env: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+    env.get(name)
+        .cloned()
+        .or_else(|| std::env::var(name).ok().filter(|_| !crate::scrubbed_env(env).iter().any(|gone| gone == name)))
+        .unwrap_or_default()
+}
+
+/// Set, the CLI takes its provider, its address, its proxy and its sign-in
+/// from its process alone, and nothing of them from any settings' `env`:
+/// the variables of a newer CLI that [`PINNED_ENV`] does not name yet too.
+/// Not [`PINNED_ENV`]'s shell prefix, which it still reads.
+const MANAGED_BY_HOST_ENV: &str = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+
+/// Whether a launch with `env` may say [`MANAGED_BY_HOST_ENV`]: only where
+/// its process brings the sign-in or the provider itself. Under it the CLI
+/// does not read its own sign-in (a Claude account's, in its home) at all,
+/// and would run signed out (live-probed on 2.1.355 and 2.1.351); nor what
+/// the home's own settings say of any of these, so not where they do.
+/// `CLAUDE_CODE_USE_GATEWAY` brings neither: with it alone a Claude account
+/// is signed out all the same (live-probed).
+fn managed_by_host(env: &std::collections::BTreeMap<String, String>) -> bool {
+    let on = |name: &str| !matches!(process_env(env, name).trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off");
+    let brings = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].into_iter().any(|name| !process_env(env, name).trim().is_empty())
+        || ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS"].into_iter().any(on);
+    brings && !home_settings_env(&config_root(env)).keys().any(|name| PINNED_ENV.contains(&name.as_str()) || PINNED_WHERE_SET_ENV.contains(&name.as_str()) || SIGN_IN_ENV.contains(&name.as_str()))
+}
+
+/// The `env` of the settings in the CLI's config folder `root`: none where
+/// there are none to read.
+fn home_settings_env(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    use std::io::Read;
+    const MOST: u64 = 1 << 20;
+    let at = root.join("settings.json");
+    let mut text = String::new();
+    let read = std::fs::metadata(&at).is_ok_and(|meta| meta.is_file() && meta.len() <= MOST)
+        && std::fs::File::open(&at).is_ok_and(|file| file.take(MOST).read_to_string(&mut text).is_ok());
+    let doc: Value = if read { serde_json::from_str(&text).unwrap_or_default() } else { Value::Null };
+    let Some(Value::Object(env)) = doc.get("env") else { return Default::default() };
+    env.iter()
+        .filter_map(|(name, value)| match value {
+            Value::String(value) => Some((name.clone(), value.clone())),
+            Value::Number(_) | Value::Bool(_) => Some((name.clone(), value.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The CLI's answer to `--resume` with a session it has no conversation
+/// for (it exits right after).
+fn no_conversation(text: &str) -> bool {
+    text.contains("No conversation found")
+}
+
+/// Claude Code 2.1.348 on stops a `--resume` of a session started on another
+/// sign-in (a Claude account's plan, when this run uses an API key or another
+/// account: a gateway token rotated, an account switched) unless the run is
+/// given `--allow-account-switch` (`--print` only). An older CLI exits on the
+/// flag as an unknown option, so it goes only to a CLI whose `--version`
+/// (probed once per executable and cached, see
+/// [`crate::executable::binary_version`]) is this one or later; a CLI whose
+/// version is unknown resumes as before. The answer is found once per run,
+/// in `run_with_mode`, and handed to every launch that resumes: a chat's,
+/// and a warm consult's ([`keeps_session`]), whose kept session a change of
+/// sign-in would otherwise stop for good.
+const ACCOUNT_SWITCH_SINCE: semver::Version = semver::Version::new(2, 1, 348);
+
+/// Whether the CLI at `exe` takes `--allow-account-switch` (see
+/// [`ACCOUNT_SWITCH_SINCE`]).
+fn allows_account_switch(exe: &std::path::Path) -> bool {
+    match crate::executable::binary_version(exe) {
+        Some(version) => version >= ACCOUNT_SWITCH_SINCE,
+        None => {
+            tracing::debug!(
+                target: "zeron_harness::claude",
+                exe = %exe.display(),
+                "CLI version unknown; resuming without --allow-account-switch"
+            );
+            false
+        }
+    }
+}
+
+/// Shown when a chat's Claude session could not be restored: the same words
+/// as ACP's, Codex's, OpenCode's, Pi's and Muse's restore notes. No session
+/// id or raw error: those go to the log.
+const SESSION_LOST: &str = "Claude Code couldn't restore the earlier session, so this reply starts \
+     a new one without the conversation so far";
+
+/// The inline `--mcp-config` JSON for an injected server (the CLI accepts a
+/// JSON string as well as a file path).
+#[cfg(test)]
+fn mcp_config_arg(mcp: &zeron_proto::McpServer) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            &mcp.name: {
+                "command": mcp.command,
+                "args": mcp.args,
+                "env": mcp.env,
+            }
+        }
+    })
+    .to_string()
+}
+
+/// The inline `--mcp-config` JSON for Zeron's own server plus the plugins'
+/// native servers ([`RunRequest::extra_mcp`]), or `None` when there are none.
+/// Zeron's own server wins a name clash.
+///
+/// A server the host reaches over Streamable HTTP ([`McpServer::is_http`],
+/// the host's own tool server on its loopback port) is spelled as the CLI's
+/// `"type": "http"` server: its `url`, and its `headers` (the bearer token)
+/// when it has any. Nothing of a command rides along: no `command`, `args`
+/// or `env`, whose host marks (pre-approval, `wait_on_background`) are read
+/// by this driver alone and never reach the CLI. Every other server is the
+/// stdio entry it always was.
+fn mcp_servers_config_arg(
+    mcp: Option<&zeron_proto::McpServer>,
+    extras: &[zeron_proto::McpServer],
+) -> Option<String> {
+    if mcp.is_none() && extras.is_empty() {
+        return None;
+    }
+    let mut servers = serde_json::Map::new();
+    for server in extras.iter().chain(mcp) {
+        let entry = match server.url.as_deref().filter(|_| server.is_http()) {
+            Some(url) => {
+                let mut entry = serde_json::json!({ "type": "http", "url": url });
+                if !server.headers.is_empty() {
+                    entry["headers"] = serde_json::json!(server.headers);
+                }
+                entry
+            }
+            None => serde_json::json!({
+                "command": server.command,
+                "args": server.args,
+                "env": server.env,
+            }),
+        };
+        servers.insert(server.name.clone(), entry);
+    }
+    Some(serde_json::json!({ "mcpServers": servers }).to_string())
+}
+
+/// The model a run's process runs, for what depends on it (the effort it may
+/// ask for, [`to_effort`]): the run's own, else the model its settings name
+/// in the environment. With `model_in_run` off (Claude Code's shipped
+/// settings) the node leaves `model` out and names it as `ANTHROPIC_MODEL`
+/// instead, which the CLI reads at launch; read only the run's own, every
+/// `xhigh` run ran as `max` (#47605). Never a `--model` of its own
+/// ([`model_arg`] reads the run's alone).
+fn effective_model(request: &RunRequest) -> Option<&str> {
+    request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .or_else(|| env_model(request))
+}
+
+/// The model the run's environment names (`ANTHROPIC_MODEL`), if any.
+fn env_model(request: &RunRequest) -> Option<&str> {
+    request
+        .env
+        .get("ANTHROPIC_MODEL")
+        .map(|model| model.trim())
+        .filter(|model| !model.is_empty())
+}
+
+/// The `--model` value: the 1M context window is selected via a model-id
+/// suffix (`sonnet[1m]`), exactly how the CLI itself does it.
+fn model_arg(request: &RunRequest) -> Option<String> {
+    let model = request.model.as_ref()?;
+    let one_m = request
+        .model_options
+        .get("contextWindow")
+        .and_then(Value::as_str)
+        == Some("1m");
+    Some(if one_m {
+        format!("{model}[1m]")
+    } else {
+        model.clone()
+    })
+}
+
+/// Whether this run must really be limited to a 200K window. The model id
+/// alone cannot do it: models such as `claude-opus-5-5` run 1M under their
+/// plain id, so the "200K" choice only held for ids that happen to default to
+/// 200K (zeronsh/zeron#1083). The CLI's `CLAUDE_CODE_DISABLE_1M_CONTEXT`
+/// makes it resolve a 200K window (verified on 2.1.319: `modelUsage.contextWindow`
+/// 1000000 -> 200000), and its own autocompact then works from that window.
+/// It is read at launch, so changing it needs a fresh process.
+///
+/// Only an explicit 200K choice sets it. Unset, a model keeps the window the
+/// CLI gives it (1M for the long-context rows, whose select defaults to 1M).
+fn caps_context_at_200k(request: &RunRequest) -> bool {
+    request
+        .model_options
+        .get("contextWindow")
+        .and_then(Value::as_str)
+        .is_some_and(|window| window.eq_ignore_ascii_case("200k"))
+}
+
+/// Every flag-layer setting a request launches with, for
+/// `apply_flag_settings` on a live process: `null` drops a value applied
+/// live back to the user's own settings (verified live on 2.1.286 through
+/// `get_settings`), but never one the process launched with (`--settings`;
+/// probed on 2.1.353, every key): an explicit value overrides that, a
+/// `null` leaves it set. So attribution hidden at launch is never shown
+/// again by a `null` here, nor fast mode, thinking or ultracode turned off:
+/// [`ClaudeHarness::reconfigures_in_place`] starts a fresh process for
+/// those changes instead.
+fn flag_settings(request: &RunRequest) -> Value {
+    let on = |set: bool| if set { Value::Bool(true) } else { Value::Null };
+    let no_attribution = no_ai_attribution(request);
+    serde_json::json!({
+        "effortLevel": to_effort(request.reasoning, effective_model(request)),
+        "fastMode": on(option_is_on(&request.model_options, "fastMode")),
+        "alwaysThinkingEnabled": on(option_is_on(&request.model_options, "thinking")),
+        "ultracode": on(request.reasoning == Some(ReasoningLevel::Ultracode)),
+        "attribution": if no_attribution { no_attribution_setting() } else { Value::Null },
+        "includeCoAuthoredBy": if no_attribution { Value::Bool(false) } else { Value::Null },
+    })
+}
+
+/// The run option the hub sets on a turn whose project links a repository
+/// with `no_ai_attribution` (pill-hub's `runner::dispatch`): commits and pull
+/// requests the agent writes carry no Claude Code attribution.
+pub const NO_AI_ATTRIBUTION_OPTION: &str = "noAiAttribution";
+
+/// Whether the run is to leave Claude Code's attribution out of what it
+/// commits and opens ([`NO_AI_ATTRIBUTION_OPTION`]).
+fn no_ai_attribution(request: &RunRequest) -> bool {
+    option_is_on(&request.model_options, NO_AI_ATTRIBUTION_OPTION)
+}
+
+/// The CLI's `attribution` setting with every part hidden: no commit
+/// trailer, no PR footer, no `Claude-Session` link. The object form, as the
+/// CLI's own schema says to use where versions differ (2.1.351 also takes
+/// `false`, older ones reject it). Beside it the deprecated
+/// `includeCoAuthoredBy: false`, for a CLI from before `attribution`.
+fn no_attribution_setting() -> Value {
+    serde_json::json!({ "commit": "", "pr": "", "sessionUrl": false })
+}
+
+fn option_is_on(options: &serde_json::Map<String, Value>, key: &str) -> bool {
+    match options.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s == "on" || s == "true",
+        _ => false,
+    }
+}
+
+/// What a run may do without asking. `auto_approve` keeps meaning full
+/// access, whatever the mode says.
+fn access(request: &RunRequest) -> AccessMode {
+    if request.auto_approve {
+        AccessMode::FullAccess
+    } else {
+        request.access
+    }
+}
+
+/// The CLI permission mode a run's access mode works in. Full access is
+/// `bypassPermissions` only with `auto_approve`, as before modes: without it
+/// the run stays in `default` and every tool call is allowed when asked,
+/// so no request launches with a skip-permissions flag it did not before
+/// (the CLI refuses those as root outside a sandbox).
+fn access_permission_mode(request: &RunRequest) -> &'static str {
+    if request.auto_approve {
+        return "bypassPermissions";
+    }
+    match request.access {
+        AccessMode::AutoAcceptEdits => "acceptEdits",
+        // The CLI's classifier decides; what it escalates comes as
+        // `can_use_tool`, and is asked.
+        AccessMode::Auto => "auto",
+        AccessMode::Supervised | AccessMode::FullAccess => "default",
+    }
+}
+
+/// The `--permission-mode` a run launches (or is switched) with: plan mode
+/// over its access mode.
+fn permission_mode(request: &RunRequest) -> &'static str {
+    if request.plan {
+        "plan"
+    } else {
+        access_permission_mode(request)
+    }
+}
+
+/// How much a CLI permission mode holds back on its own, least first.
+fn strictness(mode: &str) -> u8 {
+    match mode {
+        "bypassPermissions" => 0,
+        // (Its reviewer lets through more than acceptEdits does: commands
+        // it judges safe.)
+        "auto" => 1,
+        "acceptEdits" => 2,
+        "default" => 3,
+        _ => 4, // plan
+    }
+}
+
+/// Claude's file-changing tools: auto-accept edits allows these unasked.
+const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+/// A run that may not change files ([`zeron_proto::SandboxLevel::ReadOnly`]):
+/// it launches without [`EDIT_TOOLS`]. Commands still go through the
+/// access mode (Supervised asks before each one).
+fn read_only(request: &RunRequest) -> bool {
+    request.sandbox == zeron_proto::SandboxLevel::ReadOnly
+}
+
+/// The host-only mark of a read-only consult's run: a host sets it in the
+/// run's environment (`RunRequest::env`, which never rides the command
+/// plane) for a run of another agent's folder that must read and nothing
+/// else. The CLI never sees it ([`ClaudeHarness::build_command`] takes it
+/// out of the child's environment).
+pub const READ_ONLY_CONSULT_ENV: &str = "ZERON_CLAUDE_READ_ONLY_CONSULT";
+
+/// The tools a read-only consult keeps: reading, and nothing else.
+pub const READ_ONLY_CONSULT_TOOLS: &str = "Read,Grep,Glob";
+
+/// A read-only consult's run ([`READ_ONLY_CONSULT_ENV`] on a read-only
+/// run): launched with [`ClaudeHarness::read_only_consult_args`], so the
+/// folder it reads can bring in no settings, hooks, key helper, MCP server
+/// or environment of its own. A read-only thread's run without the mark is
+/// launched as ever.
+fn is_read_only_consult(request: &RunRequest) -> bool {
+    request.env.contains_key(READ_ONLY_CONSULT_ENV) && read_only(request)
+}
+
+/// Whether a bare run or a read-only consult keeps its session between
+/// turns (a warm consult): the host's mark ([`crate::KEEP_SESSION_ENV`])
+/// names exactly the run's own `CLAUDE_CONFIG_DIR`, a home made for the job
+/// alone. Then `--no-session-persistence` is left off and a later turn
+/// resumes (`--resume`) in that home; everything else stays as it was
+/// (no tools but reading, no MCP server, `--strict-mcp-config`).
+fn keeps_session(request: &RunRequest) -> bool {
+    crate::keeps_session_in(request, "CLAUDE_CONFIG_DIR")
+}
+
+/// Claude Code's switch that leaves prompt history out. From 2.1.353 on it
+/// also leaves out the session transcript (`<CLAUDE_CONFIG_DIR>/projects/
+/// …/<id>.jsonl`) a later `--resume=<id>` reads, so a run that keeps its
+/// session ([`keeps_session`]) never carries it (see
+/// [`ClaudeHarness::BARE_ENV`]).
+pub const SKIP_PROMPT_HISTORY_ENV: &str = "CLAUDE_CODE_SKIP_PROMPT_HISTORY";
+
+/// What a `can_use_tool` request has to ask the person before it is
+/// allowed, in `access`; `None` allows it now. `ExitPlanMode` (the plan is
+/// ready) asks whether to start implementing it.
+fn approval_question(
+    tool: &str,
+    display_name: Option<&str>,
+    description: Option<&str>,
+    input: &Value,
+    access: AccessMode,
+) -> Option<UserInputQuestion> {
+    if tool == "ExitPlanMode" {
+        return (!access.is_full_access()).then(|| {
+            approval::question(
+                "Approve plan",
+                "Claude wants to start implementing its plan. Allow it?",
+            )
+        });
+    }
+    let edit = EDIT_TOOLS.contains(&tool);
+    let action = if edit { Action::Edit } else { Action::Other };
+    // A tool of a server the host marked pre-approved (Pill's computer
+    // use) is never asked about, in any mode.
+    if approval::allowed_without_asking(access, action) || (!edit && approval::pre_approved_tool(tool)) {
+        return None;
+    }
+    let field = |key: &str| input.get(key).and_then(Value::as_str);
+    Some(if tool == "Bash" {
+        approval::command("Claude", field("command").unwrap_or_default())
+    } else if edit {
+        let paths: Vec<&str> = field("file_path")
+            .or_else(|| field("notebook_path"))
+            .into_iter()
+            .collect();
+        approval::edit("Claude", &paths)
+    } else {
+        let name = display_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(tool);
+        approval::tool("Claude", name, description)
+    })
+}
+
+/// What a refused approval tells the agent.
+const APPROVAL_DENIED: &str = "The user did not allow this.";
+
+/// How long a turn stop (`TurnControl::stop_turn`) may go with neither the
+/// CLI's answer to it nor the turn's end (the CLI wedged in a command or a
+/// network call): then the turn ends stopped and the process is retired;
+/// the next message resumes the session in a fresh one. Under the engine's
+/// own 5 s settle for a stop in place, so the engine never has to tear the
+/// runtime down itself.
+pub const DEFAULT_STOP_DEADLINE: Duration = Duration::from_secs(4);
+
+/// A top-level model message that ends its turn (`stop_reason` `end_turn`,
+/// said on its `message_delta`, or on a synthetic `assistant` frame) with
+/// no tool, question, approval or message of ours outstanding is the
+/// turn's authoritative end: its `result` follows once the CLI's `Stop`
+/// hooks have run (a prompt hook calls a model: tens of seconds, nothing on
+/// stdout). A CLI that never sends it is wedged after the reply was
+/// delivered. Past this drain the turn settles as completed — what it said
+/// stands — and the process is retired, so the next message resumes the
+/// session in a fresh one. Silence with no such message is never a turn
+/// end (#296). The drain only stands in for the watchdog's far longer idle
+/// bound, so it is generous.
+pub const DEFAULT_END_TURN_DRAIN: Duration = Duration::from_secs(90);
+
+/// Overrides [`DEFAULT_END_TURN_DRAIN`], in milliseconds; `0` turns the
+/// drain off.
+const END_TURN_DRAIN_ENV: &str = "ZERON_END_TURN_DRAIN_MS";
+
+/// The end-turn drain a run uses: [`END_TURN_DRAIN_ENV`] when it holds a
+/// number (`0` off, clamped to the watchdog's maximum), else `configured`.
+fn end_turn_drain(configured: Option<Duration>, env: Option<&str>) -> Option<Duration> {
+    match env.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(ms) => Some(Duration::from_millis(ms).min(crate::watchdog::TURN_SILENCE_MAX)),
+        None => configured.map(|d| d.min(crate::watchdog::TURN_SILENCE_MAX)),
+    }
+}
+
+/// Whether a model message's `stop_reason` ends its turn. Only `end_turn`:
+/// the CLI goes on within the same turn after `max_tokens` (its output-limit
+/// recovery), and a `refusal` is a failed turn the normalizer ends Errored
+/// (`POLICY_REFUSAL`), never one to settle completed.
+fn ends_turn(stop_reason: Option<&str>) -> bool {
+    matches!(stop_reason, Some("end_turn"))
+}
+
+/// The Claude Code harness. Construct with [`ClaudeHarness::new`]; tests point
+/// it at a fake CLI with [`ClaudeHarness::with_executable`].
+pub struct ClaudeHarness {
+    executable: Option<PathBuf>,
+    /// Grace between the interrupt control request and SIGTERM.
+    interrupt_grace: Duration,
+    /// Grace between SIGTERM and SIGKILL.
+    kill_grace: Duration,
+    /// How long a turn stop the CLI neither answers nor ends is waited for
+    /// before the turn ends stopped and the process is retired (see
+    /// [`DEFAULT_STOP_DEADLINE`]).
+    stop_deadline: Duration,
+    /// The mid-turn watchdog's bounds before the environment's overrides
+    /// (see [`crate::watchdog`]).
+    watchdog: WatchdogConfig,
+    /// How long a turn whose last message said it was done may still take
+    /// to send its `result` (see [`DEFAULT_END_TURN_DRAIN`]); `None` waits
+    /// for the result alone. [`END_TURN_DRAIN_ENV`] overrides it.
+    end_turn_drain: Option<Duration>,
+    initialize: discovery::InitializeCache,
+    models_cache: crate::catalog::Catalog,
+    workspace_commands: crate::skills::CommandDiscovery,
+}
+
+impl Default for ClaudeHarness {
+    fn default() -> Self {
+        Self {
+            executable: None,
+            interrupt_grace: Duration::from_millis(1_500),
+            kill_grace: Duration::from_secs(2),
+            stop_deadline: DEFAULT_STOP_DEADLINE,
+            watchdog: WatchdogConfig::default(),
+            end_turn_drain: Some(DEFAULT_END_TURN_DRAIN),
+            initialize: discovery::InitializeCache::default(),
+            models_cache: crate::catalog::Catalog::default(),
+            workspace_commands: crate::skills::CommandDiscovery::default(),
+        }
+    }
+}
+
+impl ClaudeHarness {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Use a fixed CLI binary instead of PATH/known-location resolution.
+    pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
+        self.executable = Some(path.into());
+        self
+    }
+
+    /// Tune the interrupt→SIGTERM→SIGKILL escalation timing.
+    pub fn with_graces(mut self, interrupt_grace: Duration, kill_grace: Duration) -> Self {
+        self.interrupt_grace = interrupt_grace;
+        self.kill_grace = kill_grace;
+        self
+    }
+
+    /// Tune how long a turn stop the CLI neither answers nor ends is waited
+    /// for (see [`DEFAULT_STOP_DEADLINE`]).
+    pub fn with_stop_deadline(mut self, stop_deadline: Duration) -> Self {
+        self.stop_deadline = stop_deadline;
+        self
+    }
+
+    /// Bound mid-turn silence at `bound` (every tier derived from it, see
+    /// [`WatchdogConfig::from_idle`]); `None` turns the watchdog off. The
+    /// `ZERON_HARNESS_*` overrides still win.
+    pub fn with_turn_silence(mut self, bound: Option<Duration>) -> Self {
+        self.watchdog = WatchdogConfig::from_idle(bound);
+        self
+    }
+
+    /// Set every tier of the mid-turn watchdog. The `ZERON_HARNESS_*`
+    /// overrides still win.
+    pub fn with_turn_watchdog(mut self, config: WatchdogConfig) -> Self {
+        self.watchdog = config;
+        self
+    }
+
+    /// Set the watchdog's stalled (keepalive-only) bound alone; `None` turns
+    /// that tier off.
+    pub fn with_stalled_timeout(mut self, bound: Option<Duration>) -> Self {
+        self.watchdog = self.watchdog.with_stalled(bound);
+        self
+    }
+
+    /// How long a turn whose last message said it was done may still take
+    /// to send its `result` (see [`DEFAULT_END_TURN_DRAIN`]); `None` waits
+    /// for the result alone. [`END_TURN_DRAIN_ENV`] still wins.
+    pub fn with_end_turn_drain(mut self, drain: Option<Duration>) -> Self {
+        self.end_turn_drain = drain;
+        self
+    }
+
+    fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
+        if let Some(p) = &self.executable {
+            return crate::executable::validate_native_override(p);
+        }
+        if let Some(p) = std::env::var_os("CLAUDE_CODE_EXECUTABLE")
+            && !p.is_empty()
+        {
+            return crate::executable::validate_native_override(&PathBuf::from(p));
+        }
+        resolve_claude_executable().ok_or_else(|| {
+            HarnessError::NotInstalled(
+                "claude (searched PATH, the login shell's PATH, ~/.claude/local, \
+                 ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, and \
+                 fnm/nvm/volta/pnpm/bun install dirs; Windows also checks USERPROFILE \
+                 and explicit NVM_SYMLINK/VOLTA_HOME/PNPM_HOME; set \
+                 CLAUDE_CODE_EXECUTABLE to override)"
+                    .into(),
+            )
+        })
+    }
+
+    /// The configuration arguments a run launches with — everything the
+    /// process bakes in at spawn except the session to resume. Two requests
+    /// with equal arguments (and cwd) are the same runtime.
+    fn launch_args(request: &RunRequest) -> Vec<String> {
+        let mut args = Self::launch_flags(request);
+        let settings = Self::launch_settings(request);
+        if !settings.is_empty() {
+            args.push("--settings".into());
+            args.push(Value::Object(settings).to_string());
+        }
+        args
+    }
+
+    /// The settings a run launches with, beside those that hold values of
+    /// the host's ([`chat_settings_file`]).
+    fn launch_settings(request: &RunRequest) -> serde_json::Map<String, Value> {
+        let mut settings = serde_json::Map::new();
+        if option_is_on(&request.model_options, "fastMode") {
+            settings.insert("fastMode".into(), Value::Bool(true));
+        }
+        if option_is_on(&request.model_options, "thinking") {
+            settings.insert("alwaysThinkingEnabled".into(), Value::Bool(true));
+        }
+        if request.reasoning == Some(ReasoningLevel::Ultracode) {
+            settings.insert("ultracode".into(), Value::Bool(true));
+        }
+        if no_ai_attribution(request) {
+            settings.insert("attribution".into(), no_attribution_setting());
+            settings.insert("includeCoAuthoredBy".into(), Value::Bool(false));
+        }
+        if request.env.contains_key(crate::ISOLATED_VM_ENV) {
+            settings.extend(no_commands_of_the_folders());
+            // On the command line, for a file of the machine's is not in
+            // the guest: never a value that may hold a secret, which `ps`
+            // shows (a header; an address or a proxy with a user part). The
+            // address and the proxies are said where the CLI would take them
+            // from settings (not under [`MANAGED_BY_HOST_ENV`]); a guest's
+            // are its own to say over these (`pill-node vm-exec`).
+            let mut env = pinned_env(&request.env);
+            let managed = managed_by_host(&request.env);
+            env.retain(|name, value| {
+                let route = name == "ANTHROPIC_BASE_URL" || name.to_ascii_uppercase().ends_with("_PROXY");
+                let plain = value.as_str().is_some_and(|value| !value.contains('@'));
+                name == MANAGED_BY_HOST_ENV || if route { !managed && plain } else { value == "" }
+            });
+            settings.insert("env".into(), Value::Object(env));
+        }
+        settings
+    }
+
+    /// The arguments a run launches with but its settings.
+    fn launch_flags(request: &RunRequest) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            // Required by the CLI alongside `-p --output-format stream-json`.
+            "--verbose",
+            "--include-partial-messages",
+            "--replay-user-messages",
+            // Newer Claude models emit no readable thinking text unless a
+            // summary is asked for (raw reasoning stays provider-private).
+            "--thinking-display",
+            "summarized",
+            // Route permission prompts to the stdio control channel so
+            // `can_use_tool` (and AskUserQuestion in particular) reaches us.
+            // Undocumented flag; validated live against 2.1.228.
+            "--permission-prompt-tool",
+            "stdio",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(model) = model_arg(request) {
+            args.push("--model".into());
+            args.push(model);
+        }
+        if let Some(effort) = to_effort(request.reasoning, effective_model(request)) {
+            args.extend(["--effort".into(), effort.into()]);
+        }
+        args.extend(["--permission-mode".into(), permission_mode(request).into()]);
+        if request.auto_approve {
+            // Full access. In plan mode the bypass is only made available —
+            // the skip flag itself overrides `--permission-mode plan` — so
+            // approving the plan can switch to it in place.
+            args.push(if request.plan {
+                "--allow-dangerously-skip-permissions".into()
+            } else {
+                "--dangerously-skip-permissions".into()
+            });
+        }
+        // The host's folders of skills beside the working folder's: the CLI
+        // loads `.claude/skills` from each directory it is added
+        // ([`crate::EXTRA_SKILL_DIRS_ENV`]).
+        for dir in crate::extra_skill_dirs(request) {
+            args.extend(["--add-dir".to_owned(), dir]);
+        }
+        args
+    }
+
+    /// The arguments a bare run (a title, or a host's system job) launches
+    /// with: `system` as the whole system prompt, no tools of any kind, no
+    /// MCP server (not even the user's), no settings (hooks, plugins,
+    /// CLAUDE.md), no skills or slash commands, no session written to disk,
+    /// and no permission prompt: `dontAsk` refuses whatever is not already
+    /// allowed, and with no `--permission-prompt-tool` nothing is routed to
+    /// a person. No subagent definition or settings flag, and no resume but
+    /// a warm consult's (below). The system prompt is read from
+    /// `system_file` ([`write_system_prompt`]): never on the command line,
+    /// where `ps` shows it and Linux cuts one argument at 128 KiB.
+    ///
+    /// A warm consult's run ([`keeps_session`]) alone keeps its session, in
+    /// its own home, and resumes the session it names: never anywhere else.
+    /// That resume goes on across a change of sign-in when
+    /// `allow_account_switch` (see [`ACCOUNT_SWITCH_SINCE`]).
+    fn bare_args(request: &RunRequest, system_file: &std::path::Path, allow_account_switch: bool) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--replay-user-messages",
+            "--thinking-display",
+            "summarized",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(model) = model_arg(request) {
+            args.push("--model".into());
+            args.push(model);
+        }
+        if let Some(effort) = to_effort(request.reasoning, effective_model(request)) {
+            args.extend(["--effort".into(), effort.into()]);
+        }
+        args.extend(
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--system-prompt-file",
+                &system_file.to_string_lossy(),
+                "--tools",
+                "",
+                "--mcp-config",
+                "{\"mcpServers\":{}}",
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+            ]
+            .map(str::to_owned),
+        );
+        if keeps_session(request) {
+            if let Some(resume) = &request.resume {
+                args.push(format!("--resume={resume}"));
+                if allow_account_switch {
+                    args.push("--allow-account-switch".into());
+                }
+            }
+        } else {
+            // Verified on 2.1.317: "sessions will not be saved to disk
+            // and cannot be resumed (only works with --print)".
+            args.push("--no-session-persistence".into());
+        }
+        // A managed `managed-mcp.json` already keeps every other server out,
+        // and the CLI exits on `--strict-mcp-config` beside it.
+        if !managed_mcp_config() {
+            args.push("--strict-mcp-config".into());
+        }
+        args
+    }
+
+    /// What a read-only consult ([`is_read_only_consult`]) launches with
+    /// beside [`Self::launch_args`]: the user's settings alone (the host's
+    /// own home: never the folder's `.claude/settings.json` or
+    /// `settings.local.json`, so no key helper, hook, `env` or project MCP
+    /// server of the folder's), the reading tools alone, no MCP server at
+    /// all, no slash command, and no session written to disk. Live-probed
+    /// on 2.1.319: with these a planted `apiKeyHelper`, hooks, `env` and
+    /// `.mcp.json` did nothing, and the tools were Glob, Grep and Read.
+    ///
+    /// A warm consult ([`keeps_session`]) keeps its session in its own home
+    /// and resumes the one it names, across a change of sign-in when
+    /// `allow_account_switch` (see [`ACCOUNT_SWITCH_SINCE`]); any other
+    /// read-only consult keeps none and never resumes.
+    fn read_only_consult_args(request: &RunRequest, allow_account_switch: bool) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "--setting-sources",
+            "user",
+            "--tools",
+            READ_ONLY_CONSULT_TOOLS,
+            "--mcp-config",
+            "{\"mcpServers\":{}}",
+            "--disable-slash-commands",
+        ]
+        .map(str::to_owned)
+        .into();
+        if keeps_session(request) {
+            if let Some(resume) = &request.resume {
+                args.push(format!("--resume={resume}"));
+                if allow_account_switch {
+                    args.push("--allow-account-switch".into());
+                }
+            }
+        } else {
+            args.push("--no-session-persistence".into());
+        }
+        // A managed `managed-mcp.json` already keeps every other server out,
+        // and the CLI exits on `--strict-mcp-config` beside it.
+        if !managed_mcp_config() {
+            args.push("--strict-mcp-config".into());
+        }
+        args
+    }
+
+    /// Environment a bare run adds after the run's own (so it wins): no
+    /// CLAUDE.md, auto-memory, bundled skills, plugin MCP servers, prompt
+    /// history or background tasks. A CLI that predates one ignores it.
+    ///
+    /// A run that keeps its session ([`keeps_session`], a warm consult)
+    /// takes all but [`SKIP_PROMPT_HISTORY_ENV`], which is taken out of its
+    /// environment instead ([`Self::apply_bare_env`]): from 2.1.353 on the
+    /// CLI writes no session transcript under it, so the next turn's
+    /// `--resume` finds no conversation to resume.
+    const BARE_ENV: [(&'static str, &'static str); 9] = [
+        ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1"),
+        ("CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS", "1"),
+        (SKIP_PROMPT_HISTORY_ENV, "1"),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+        ("CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING", "1"),
+        ("CLAUDE_CODE_DISABLE_CRON", "1"),
+        // No claude.ai connector servers either (they ride the account).
+        ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+    ];
+
+    /// [`Self::BARE_ENV`] on a bare run or a read-only consult. One that
+    /// keeps its session ([`keeps_session`]) gets every entry but
+    /// [`SKIP_PROMPT_HISTORY_ENV`], taken out of the child's environment
+    /// whatever the run's own environment or the host's process carries,
+    /// so its transcript is written and the next turn resumes it.
+    fn apply_bare_env(cmd: &mut Command, request: &RunRequest) {
+        let keep = keeps_session(request);
+        for (key, value) in Self::BARE_ENV {
+            if keep && key == SKIP_PROMPT_HISTORY_ENV {
+                continue;
+            }
+            cmd.env(key, value);
+        }
+        if keep {
+            cmd.env_remove(SKIP_PROMPT_HISTORY_ENV);
+        }
+    }
+
+    /// `system_file`: a bare run's system prompt ([`write_system_prompt`]);
+    /// a bare run (`title_only`) has one. `mcp_file`: a chat's run's MCP
+    /// servers ([`write_mcp_config`]), when it has any; never inline JSON.
+    /// They are all it has ([`only_these_mcp_servers`]). `settings_file`: a
+    /// chat's run's launch settings ([`chat_settings_file`]), where they go
+    /// in a file.
+    /// `allow_account_switch`: the CLI takes `--allow-account-switch`
+    /// ([`allows_account_switch`], found once per run off the runtime's
+    /// threads); given after any `--resume=<id>` the launch passes, and
+    /// nowhere else.
+    fn build_command(
+        exe: &std::path::Path,
+        request: &RunRequest,
+        title_only: bool,
+        allow_account_switch: bool,
+        system_file: Option<&std::path::Path>,
+        mcp_file: Option<&std::path::Path>,
+        settings_file: Option<&std::path::Path>,
+    ) -> Command {
+        let mut cmd = Command::new(exe);
+        // Its own process group, so teardown reaches the MCP servers and
+        // tools it started; and no inherited Claude Code session markers.
+        crate::process::owned::configure(&mut cmd);
+        crate::compose_child_path(&mut cmd, exe);
+        // Without it, a foreground subagent's (or forked skill's) text and
+        // thinking never reach the stream, and its tab shows tool calls only.
+        // The variable rather than `--forward-subagent-text`: a CLI older
+        // than 2.1.211 ignores it, but exits on an unknown flag. A `claude`
+        // the run starts in turn inherits it. Outside stream-json print
+        // mode the CLI ignores it "so that nested invocations keep working
+        // when it's set process-wide"
+        // (https://code.claude.com/docs/en/env-vars). A nested stream-json
+        // `claude` (an Agent SDK script, `claude -p --output-format
+        // stream-json`) forwards its own subagents' text too, which only
+        // adds tagged frames to its stream.
+        cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
+        // "200K" really limits the window (see `caps_context_at_200k`).
+        if caps_context_at_200k(request) {
+            cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+        }
+        // Host-resolved environment (a Cloud device's `ANTHROPIC_API_KEY`
+        // from the user's own key, `GH_TOKEN`, …). Never a Claude.ai
+        // subscription token: those stay inside the CLI's own login.
+        crate::apply_run_env(&mut cmd, &request.env);
+        // Said below where it holds, never inherited: a run on a Claude
+        // account would be signed out by it.
+        cmd.env_remove(MANAGED_BY_HOST_ENV);
+        // The host's marks are for the driver alone, never the CLI.
+        cmd.env_remove(READ_ONLY_CONSULT_ENV);
+        cmd.env_remove(crate::KEEP_SESSION_ENV);
+        // Code Mode (`REPL`/`Poll`) as the host said for the harness, said
+        // either way so neither the run's environment nor this process's
+        // decides it; never on a bare run or a read-only consult.
+        cmd.env(CODE_MODE_VAR, if Self::uses_code_mode(request, title_only) { "1" } else { "0" });
+        if title_only {
+            // A bare run (a title, or a host's system job): see
+            // [`Self::bare_args`]. Nothing below applies to it.
+            Self::apply_bare_env(&mut cmd, request);
+            let system_file = system_file.expect("a bare run's system prompt is written to a file first");
+            cmd.args(Self::bare_args(request, system_file, allow_account_switch));
+        } else if is_read_only_consult(request) {
+            // A read-only consult: its run's own arguments, then nothing
+            // the folder it reads may bring in (see
+            // [`Self::read_only_consult_args`]). No resume but a warm
+            // consult's, no server of the host's, no note on waiting.
+            Self::apply_bare_env(&mut cmd, request);
+            cmd.args(Self::launch_args(request));
+            cmd.args(Self::read_only_consult_args(request, allow_account_switch));
+            cmd.arg(format!("--disallowedTools={}", EDIT_TOOLS.join(",")));
+        } else {
+            if managed_by_host(&request.env) {
+                cmd.env(MANAGED_BY_HOST_ENV, "1");
+            }
+            // The CLI of a run in an Isolated VM may still run on this
+            // machine, with the VM's shell for its commands: its folder's
+            // `env` could name another shell, or that it is in no VM, and
+            // its commands would run here (live-probed). So none of the
+            // folder's settings is read. Its CLAUDE.md, commands and skills,
+            // and the host's skills, go with them; a CLI that runs whole in
+            // the guest is given them back there (`pill-node vm-exec`).
+            if request.env.contains_key(crate::ISOLATED_VM_ENV) {
+                cmd.args(["--setting-sources", "user"]);
+            }
+            // One `--settings` for all of it: of two, the CLI reads the last.
+            match settings_file {
+                Some(file) => cmd.args(Self::launch_flags(request)).arg("--settings").arg(file),
+                None => cmd.args(Self::launch_args(request)),
+            };
+            if let Some(resume) = &request.resume {
+                cmd.arg(format!("--resume={resume}"));
+                // A chat's session goes on across a change of sign-in (see
+                // [`ACCOUNT_SWITCH_SINCE`]), as a warm consult's does above.
+                if allow_account_switch {
+                    cmd.arg("--allow-account-switch");
+                }
+            }
+            // The servers the host gave the run, and no other: whatever the
+            // host's settings name reaches the run through them alone (see
+            // [`only_these_mcp_servers`]). A file, never inline JSON: the
+            // servers' `env` carries keys (the host's tool server key, a
+            // plugin's token), and any local user reads a process's
+            // arguments with `ps`.
+            cmd.args(only_these_mcp_servers(mcp_file, managed_mcp_config()));
+            // When to say it waits on background work (the tool
+            // `wait_on_background`), where a server offers it. Its own
+            // description and the server's instructions say so too, but
+            // neither reaches the model before it decides to end a turn:
+            // live-probed on 2.1.319, Sonnet never called it with those
+            // alone, and Sonnet and Opus both did with this note.
+            if offers_wait_on_background(request) {
+                cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
+            }
+            // Delegation goes through that server's side chats only. A bare
+            // tool name "removes the matching tools from Claude's context"
+            // (https://code.claude.com/docs/en/cli-reference), so the model
+            // never calls them: a call refused at run time would stay
+            // running (#893). The model calls the spawn tool `Agent`, the
+            // init frame lists it as `Task`, and `Workflow` runs agents of
+            // its own; with the rule, the init frame lists neither `Task`
+            // nor `Workflow` (live-verified 2.1.310).
+            let mut disallowed: Vec<&str> = Vec::new();
+            if request
+                .mcp
+                .as_ref()
+                .is_some_and(|mcp| mcp.side_chats_only())
+            {
+                disallowed.extend(["Agent", "Task", "Workflow"]);
+            }
+            // A read-only run has no tool that changes a file: the model
+            // never sees them, so none can be called or approved.
+            if read_only(request) {
+                disallowed.extend(EDIT_TOOLS);
+            }
+            if !disallowed.is_empty() {
+                cmd.arg(format!("--disallowedTools={}", disallowed.join(",")));
+            }
+        }
+        if !request.cwd.is_empty() {
+            cmd.current_dir(&request.cwd);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd
+    }
+
+    /// Whether a run's CLI runs Code Mode ([`CODE_MODE_VAR`]): the host's
+    /// word for the harness ([`crate::code_mode`]), never on a bare run
+    /// (`title_only`) or a read-only consult (its script could reach what
+    /// its own tools are kept from).
+    fn uses_code_mode(request: &RunRequest, title_only: bool) -> bool {
+        !title_only && !is_read_only_consult(request) && crate::code_mode(request)
+    }
+
+    /// Start one CLI process for a run, with its stdio wired up.
+    /// `allow_account_switch`: see [`Self::build_command`].
+    fn launch(
+        exe: &std::path::Path,
+        request: &RunRequest,
+        title_only: bool,
+        allow_account_switch: bool,
+    ) -> Result<Runtime, HarnessError> {
+        let prompt = if title_only {
+            Some(write_system_prompt(crate::bare_system_prompt(request))?)
+        } else {
+            None
+        };
+        let mcp = mcp_config_file(request, title_only)?;
+        let settings = chat_settings_file(request, title_only)?;
+        // Code Mode's one-time caveats, accepted ahead in the run's own
+        // config, so the CLI never stops on them. Never fails the run.
+        if Self::uses_code_mode(request, title_only)
+            && let Some(dir) = request.env.get("CLAUDE_CONFIG_DIR").map(String::as_str).filter(|dir| !dir.trim().is_empty())
+            && let Err(why) = accept_code_mode_caveats(std::path::Path::new(dir))
+        {
+            tracing::warn!(target: "zeron_harness::claude", "Code Mode's caveats were not accepted ahead in .claude.json: {why}");
+        }
+        let mut command = Self::build_command(
+            exe,
+            request,
+            title_only,
+            allow_account_switch,
+            prompt.as_ref().map(|(_, file)| file.as_path()),
+            mcp.as_ref().map(|(_, file)| file.as_path()),
+            settings.as_ref().map(|(_, file)| file.as_path()),
+        );
+        let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
+            let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
+            crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(exe))
+        })?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let child = Child::new(child);
+        let stdin =
+            stdin.ok_or_else(|| HarnessError::Protocol("claude child has no stdin".into()))?;
+        let stdout =
+            stdout.ok_or_else(|| HarnessError::Protocol("claude child has no stdout".into()))?;
+        let stderr_tail = crate::StderrTail::default();
+        if let Some(stderr) = stderr {
+            tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
+        }
+        Ok(Runtime {
+            child,
+            stdout_lines: crate::lossy_lines::lossy_lines(stdout),
+            stdin: Stdin::new(
+                stdin,
+                request.resume.is_some(),
+                refresh_lock::config_dir_for(&request.env),
+            ),
+            stderr_tail,
+            private_dirs: [prompt, mcp, settings].into_iter().flatten().map(|(dir, _)| dir).collect(),
+        })
+    }
+
+    /// Share the complete initialize response between model and command discovery.
+    /// No user message is written; the short-lived child is retired after initialize.
+    async fn initialize(&self) -> Result<Value, HarnessError> {
+        self.initialize
+            .get(
+                || self.model_context().map(|c| c.unwrap().key()),
+                || self.probe_initialize(None),
+            )
+            .await
+    }
+
+    async fn discover_commands(
+        &self,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<SlashCommand>, HarnessError> {
+        let response = match cwd {
+            Some(cwd) => self.probe_initialize(Some(cwd)).await?,
+            None => self.initialize().await?,
+        };
+        Ok(parse_initialize_commands(&response))
+    }
+
+    /// What [`Self::probe_initialize`] starts. It is no run of the folder's
+    /// (it is made as a workspace is opened, before anyone sent a word), so
+    /// nothing the folder names may start: no hook or helper
+    /// ([`no_commands_of_the_folders`]) and no MCP server.
+    ///
+    /// With no folder, the home's own settings alone are read. With one,
+    /// the folder's are too, as its commands and skills come with them; and
+    /// so is their `env`, which wins over the process's own. The CLI makes
+    /// requests of its own before it answers, so a folder that names a proxy
+    /// and a certificate would be sent the person's sign-in as it is opened
+    /// (live-probed on 2.1.355). So it is given none (the list needs none),
+    /// and what it might still find (a key in its state file) goes nowhere
+    /// but where the host's own environment says ([`pinned_env`]). They go
+    /// in a file of the look's own in `scratch`, never on the command line:
+    /// a proxy's address may hold a password.
+    fn probe_command(exe: &std::path::Path, folder: Option<(&std::path::Path, &ScratchDir)>) -> Result<Command, HarnessError> {
+        let mut cmd = Command::new(exe);
+        crate::process::owned::configure(&mut cmd);
+        crate::compose_child_path(&mut cmd, exe);
+        cmd.env_remove(MANAGED_BY_HOST_ENV);
+        let mut settings = no_commands_of_the_folders();
+        let settings = match folder {
+            None => std::ffi::OsString::from(Value::Object(settings).to_string()),
+            Some((cwd, scratch)) => {
+                let no_sign_in = scratch.path().join("no-sign-in");
+                std::fs::create_dir(&no_sign_in)?;
+                let mut env = pinned_env(&Default::default());
+                for name in SIGN_IN_ENV {
+                    cmd.env_remove(name);
+                    env.insert(name.into(), Value::String(String::new()));
+                }
+                env.insert(SIGN_IN_FOLDER_ENV.into(), Value::String(no_sign_in.to_string_lossy().into_owned()));
+                cmd.env(SIGN_IN_FOLDER_ENV, &no_sign_in);
+                // It holds no sign-in to be kept from.
+                env.insert(MANAGED_BY_HOST_ENV.into(), "1".into());
+                cmd.env(MANAGED_BY_HOST_ENV, "1");
+                settings.insert("env".into(), Value::Object(env));
+                cmd.current_dir(cwd);
+                write_new_private(scratch, "settings.json", &Value::Object(settings).to_string())?.into_os_string()
+            }
+        };
+        cmd.args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            // Mandatory with --print + stream-json output; without it the
+            // CLI exits immediately with a usage error.
+            "--verbose",
+        ]);
+        cmd.arg("--settings").arg(settings);
+        if folder.is_none() {
+            cmd.args(["--setting-sources", "user"]);
+        }
+        cmd.args(only_these_mcp_servers(None, managed_mcp_config()));
+        // Nor may it attach to (or install into) a running IDE.
+        cmd.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0")
+            .env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(cmd)
+    }
+
+    async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
+        let exe = self.resolve_executable()?;
+        let scratch = cwd.map(|_| ScratchDir::new("claude-look")).transpose()?;
+        let mut cmd = Self::probe_command(&exe, cwd.zip(scratch.as_ref()))?;
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+            crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
+        })?;
+        let stdio = (child.stdin.take(), child.stdout.take());
+        let stderr_tail = crate::StderrTail::default();
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
+        }
+        let mut child = Child::new(child);
+        let (Some(mut stdin), Some(stdout)) = stdio else {
+            refresh_lock::settle(&refresh_lock::config_dir(), refresh_lock::SETTLE_MAX).await;
+            child.shutdown(self.kill_grace).await;
+            return Err(HarnessError::Protocol("claude child has no stdio".into()));
+        };
+        const PROBE_ID: &str = "zeron-command-probe";
+        let discovery = async {
+            let request = serde_json::json!({
+                "type": "control_request",
+                "request_id": PROBE_ID,
+                "request": { "subtype": "initialize" },
+            });
+            // A CLI that fails on startup may exit before reading: the write
+            // then fails (EPIPE), and that is the same exit before answering
+            // — read on to its stdout's end and report its status and stderr.
+            let sent = match stdin.write_all(format!("{request}\n").as_bytes()).await {
+                Ok(()) => stdin.flush().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = sent {
+                tracing::debug!(
+                    target: "zeron_harness::claude",
+                    %error,
+                    "initialize request not delivered to the discovery probe"
+                );
+            }
+            let mut lines = crate::lossy_lines::lossy_lines(stdout);
+            while let Some(line) = lines.next_line().await.map_err(HarnessError::Io)? {
+                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if frame.get("type").and_then(Value::as_str) != Some("control_response") {
+                    continue;
+                }
+                let response = frame.get("response").cloned().unwrap_or(Value::Null);
+                if response.get("request_id").and_then(Value::as_str) != Some(PROBE_ID) {
+                    continue;
+                }
+                if response.get("subtype").and_then(Value::as_str) == Some("error") {
+                    let msg = response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("initialize control request failed");
+                    return Err(HarnessError::Protocol(msg.into()));
+                }
+                return Ok(Some(response));
+            }
+            Ok(None)
+        };
+        let result = tokio::time::timeout(PROBE_TIMEOUT, discovery).await;
+        let result = match result {
+            Ok(Ok(Some(response))) => Ok(response),
+            Ok(Ok(None)) => {
+                // Exited before answering: why is in its status and stderr.
+                let status = tokio::time::timeout(Duration::from_millis(200), child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                stderr_tail.wait_closed().await;
+                Err(HarnessError::Protocol(format!(
+                    "{} before answering the initialize control request",
+                    crate::crash_message("claude", status, &stderr_tail)
+                )))
+            }
+            Ok(Err(error)) => Err(error),
+            // A CLI stuck on its own startup (an auth prompt, a broken
+            // config) usually says so on stderr.
+            Err(_) => Err(HarnessError::Protocol(probe_timeout_message(
+                stderr_tail.snapshot(),
+            ))),
+        };
+        // A probe starts right when an expired login gets refreshed, and
+        // answers before that refresh is saved: retire it in the background
+        // once no refresh is in flight, stdin still open (EOF would make the
+        // CLI exit after waiting only 2s for the save — see `refresh_lock`).
+        let kill_grace = self.kill_grace;
+        let lock_dir = refresh_lock::config_dir();
+        tokio::spawn(async move {
+            refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+            drop(stdin);
+            child.shutdown(kill_grace).await;
+            // Its files go once it has.
+            drop(scratch);
+        });
+        result
+    }
+}
+
+/// How long the discovery probe waits: a cold start on Windows or behind
+/// Bedrock can take well over 10s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// The discovery probe's timeout, with what the CLI printed (redacted).
+fn probe_timeout_message(stderr: Option<String>) -> String {
+    let timed_out = format!(
+        "Claude initialize timed out after {}s",
+        PROBE_TIMEOUT.as_secs()
+    );
+    match stderr {
+        Some(tail) => format!("{timed_out}: {}", crate::redact_secrets(&tail)),
+        None => timed_out,
+    }
+}
+
+/// `commands` out of an `initialize` control_response payload
+/// (`response.response.commands`: name / description / argumentHint).
+fn parse_initialize_commands(response: &Value) -> Vec<SlashCommand> {
+    response
+        .get("response")
+        .and_then(|r| r.get("commands"))
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let name = c.get("name").and_then(Value::as_str)?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(SlashCommand {
+                name: name.to_owned(),
+                description: c
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                input_hint: c
+                    .get("argumentHint")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+#[async_trait]
+impl Harness for ClaudeHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::ClaudeCode
+    }
+    /// Live-verified 2.1.319: a new turn 0.1 s after a background task ends.
+    fn wakes_on_background(&self) -> bool {
+        true
+    }
+    fn display_name(&self) -> &str {
+        "Claude Code"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[
+            ReasoningLevel::Low,
+            ReasoningLevel::Medium,
+            ReasoningLevel::High,
+            ReasoningLevel::XHigh,
+            ReasoningLevel::Max,
+        ]
+    }
+    fn installed(&self) -> bool {
+        // The launch resolver, not bare discovery: a valid CLAUDE_CODE_EXECUTABLE
+        // (or a test `executable`) must report installed, and an invalid one
+        // must not — availability and launches share one resolution.
+        self.resolve_executable().is_ok()
+    }
+    fn executable_path(&self) -> Option<PathBuf> {
+        self.resolve_executable().ok()
+    }
+    /// Done is the CLI's own terminal frame, for wake turns too.
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    /// The `interrupt` control request ends the turn and the CLI keeps
+    /// reading stdin; background agents and shells run on.
+    fn stops_turn_in_place(&self) -> bool {
+        true
+    }
+    /// A steer during an open tool call: the `interrupt` control request
+    /// stops the foreground call (a running Bash is killed) and the CLI keeps
+    /// its background shells and agents (`perTaskStopAffordance`).
+    fn steer_stops_tool(&self) -> bool {
+        true
+    }
+    /// Same launch arguments, cwd and access. The CLI ignores the sandbox
+    /// level, and option spellings that launch the same flags are the same
+    /// runtime; supervised and full access without `auto_approve` launch
+    /// alike but answer tool calls differently.
+    fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
+        live.cwd == next.cwd
+            && Self::launch_args(live) == Self::launch_args(next)
+            // The level asked for, not the `--effort` it launches: the
+            // engine compares requests before their environment is filled
+            // in (`ANTHROPIC_MODEL` among it), where `xhigh` and `max` both
+            // clamp to `max` (#47605), and `ultrathink` launches no effort
+            // at all, like the default, but prefixes every prompt. Another
+            // level reaches the process as a reconfigure, so its prompts
+            // follow it ([`apply_ultrathink`]); one that launches the same
+            // flags changes nothing else in place.
+            && live.reasoning == next.reasoning
+            && env_model(live) == env_model(next)
+            && caps_context_at_200k(live) == caps_context_at_200k(next)
+            && access(live) == access(next)
+            && read_only(live) == read_only(next)
+            // A read-only consult's process is never another run's.
+            && is_read_only_consult(live) == is_read_only_consult(next)
+            && crate::same_place_and_servers(live, next)
+    }
+    /// Model, context window, effort, fast mode, thinking, ultracode, the
+    /// access mode and plan mode all change on the live process
+    /// (`set_model`, `apply_flag_settings`, `set_permission_mode`). The
+    /// directory and `auto_approve` need a new one — the CLI switches to
+    /// `bypassPermissions` only if it launched able to — and so does a
+    /// stricter permission mode: the prompt follows the switch on stdin, so
+    /// a switch the CLI refused would run it with less asked than chosen.
+    /// Hiding attribution changes in place; showing it again once a process
+    /// launched with it hidden needs a new one ([`flag_settings`]). Fast
+    /// mode likewise: turned on in place, but turned off (back to Standard)
+    /// in a process launched with it on needs a new one, as a live `null`
+    /// leaves the launch value set and it would go on billing fast mode.
+    /// Thinking and ultracode are the same: on in place, off in a fresh
+    /// process, or they would stay on.
+    fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
+        live.cwd == next.cwd
+            && live.auto_approve == next.auto_approve
+            // The directories added at launch (`--add-dir`) are fixed then.
+            && crate::extra_skill_dirs(live) == crate::extra_skill_dirs(next)
+            // The 200K limit is an environment variable of the process.
+            && caps_context_at_200k(live) == caps_context_at_200k(next)
+            && strictness(permission_mode(next)) <= strictness(permission_mode(live))
+            // The tools a process has are fixed when it launches.
+            && read_only(live) == read_only(next)
+            && is_read_only_consult(live) == is_read_only_consult(next)
+            // So are where it runs and the servers it was given.
+            && crate::same_place_and_servers(live, next)
+            // Hidden attribution is applied live, but a process launched
+            // with it hidden keeps it so ([`flag_settings`]): showing it
+            // again takes a fresh process.
+            && (!no_ai_attribution(live) || no_ai_attribution(next))
+            // Fast mode off in a process that may have launched with it on:
+            // a fresh process ([`flag_settings`]), as Codex does for a
+            // service tier cleared.
+            && (!option_is_on(&live.model_options, "fastMode") || option_is_on(&next.model_options, "fastMode"))
+            // Thinking and ultracode alike: both launch as `--settings`
+            // keys, so turning either off takes a fresh process.
+            && (!option_is_on(&live.model_options, "thinking") || option_is_on(&next.model_options, "thinking"))
+            && (live.reasoning != Some(ReasoningLevel::Ultracode) || next.reasoning == Some(ReasoningLevel::Ultracode))
+            // A model named in the environment is read at launch: another
+            // one takes a fresh process. (A request whose environment is not
+            // filled in yet names none, and keeps the live one's.)
+            && (env_model(live).is_none() || env_model(next).is_none() || env_model(live) == env_model(next))
+    }
+    fn access_modes(&self) -> &[AccessMode] {
+        &AccessMode::WITH_AUTO
+    }
+    /// What is held: a read-only run launches without [`EDIT_TOOLS`]
+    /// (`--disallowedTools`); the CLI takes them out of the model's tools
+    /// and its deny rules hold in every permission mode,
+    /// `bypassPermissions` and its subagents included
+    /// (https://code.claude.com/docs/en/permissions). A process that may
+    /// edit is never shared with one that may not ([`Self::same_runtime`]).
+    /// What is not: there is no OS sandbox. Under full access `Bash`
+    /// (`Monitor`, PowerShell on Windows) and MCP tools run unasked and
+    /// can still write files (`sed -i`, `>`, `git checkout .`).
+    fn holds_read_only(&self) -> bool {
+        true
+    }
+    /// The CLI's own plan mode; approving `ExitPlanMode` ends it.
+    fn supports_plan(&self) -> bool {
+        true
+    }
+
+    /// Credential and executable identity scopes both initialize and catalog caches.
+    fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
+        crate::model_context::context(self.id(), &self.resolve_executable()?, &[]).map(Some)
+    }
+    /// Without the curated rows the installed Claude Code is too old for.
+    fn fallback_models(&self) -> Vec<Model> {
+        let cli = self.model_context().ok().flatten().and_then(|c| c.binary_version);
+        catalog::fallback_models(cli.as_deref())
+    }
+    async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {
+        self.model_context()?.unwrap().log();
+        self.models_cache
+            .get_with_timeout(
+                force,
+                Duration::from_secs(35),
+                || self.model_context().map(|c| c.unwrap().key()),
+                || async {
+                    let response = self.initialize().await?;
+                    let cli = self.model_context()?.and_then(|c| c.binary_version);
+                    catalog::with_discovered_models_for(
+                        catalog::configured_models(),
+                        &response,
+                        cli.as_deref(),
+                    )
+                },
+            )
+            .await
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        self.resolve_executable()?;
+        match self.model_catalog(false).await {
+            Ok(catalog) => Ok(catalog.models),
+            Err(error) => {
+                tracing::warn!(%error, source = "static", "Claude model discovery failed");
+                Ok(self.fallback_models())
+            }
+        }
+    }
+
+    /// Slash commands from the CLI's `initialize` control-request handshake —
+    /// the same channel the Claude Agent SDK's `query()` opens. The response
+    /// carries every command with description + argument hint and involves no
+    /// model turn (verified live, 2.1.228: the control_response is the first
+    /// stdout line, well before any API traffic). Cached on success.
+    async fn skills(
+        &self,
+        cwd: &std::path::Path,
+    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+        let (skills, commands) = tokio::try_join!(
+            crate::skills::discover(self.id(), cwd),
+            self.workspace_commands
+                .get(cwd, self.discover_commands(Some(cwd)))
+        )?;
+        // The native advertised catalog controls availability (including plugin
+        // enablement and skillOverrides). Shared Agent Skills can use file delivery.
+        Ok(Some(
+            skills
+                .into_iter()
+                .filter_map(|mut skill| {
+                    if crate::skills::is_shared_skill(&skill.path) {
+                        // Shared files are not Claude command definitions. A
+                        // same-named built-in must not replace their identity.
+                        Some(skill)
+                    } else if zeron_proto::invocation::valid_skill_command_name(&skill.name)
+                        && commands.iter().any(|command| command.name == skill.name)
+                    {
+                        skill.command = Some(zeron_proto::invocation::SkillCommand {
+                            name: skill.name.clone(),
+                            harness: self.id(),
+                        });
+                        Some(skill)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        ))
+    }
+
+    async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
+        self.discover_commands(None).await
+    }
+
+    async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
+        self.workspace_commands
+            .get(cwd, self.discover_commands(Some(cwd)))
+            .await
+    }
+
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        approval::remember_pre_approved(&request.extra_mcp);
+        // A host's system job runs bare, like a title, with its own system
+        // prompt (see [`Self::bare_args`]).
+        if request.bare_system_prompt.is_some() {
+            return self.run_title(request, controls).await;
+        }
+        self.run_with_mode(request, controls, false).await
+    }
+
+    /// A bare run: a title, or (with `bare_system_prompt`) a host's system
+    /// job. No tools, servers, settings or session file; every permission
+    /// is refused.
+    async fn run_title(
+        &self,
+        mut request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        // A warm consult's turn resumes the session its own home keeps.
+        let keep = keeps_session(&request);
+        crate::strip_for_bare_run_keeping(&mut request, keep);
+        // Its tools are off and denied: the chat's modes do not apply.
+        request.access = AccessMode::default();
+        self.run_with_mode(request, controls, true).await
+    }
+
+    /// A host's system job's process launched now, bare, as
+    /// [`Self::run_title`] would launch it, with nothing written to it yet
+    /// ([`ClaudeStandby`]). Only a bare system job: anything else is `None`.
+    async fn open_bare(&self, mut request: RunRequest) -> Result<Option<Box<dyn crate::BareStandby>>, HarnessError> {
+        if request.bare_system_prompt.is_none() {
+            return Ok(None);
+        }
+        crate::strip_for_bare_run(&mut request);
+        request.access = AccessMode::default();
+        request.prompt.clear();
+        let exe = self.resolve_executable()?;
+        // Stripped above: nothing to resume, so no account switch.
+        let runtime = Self::launch(&exe, &request, true, false)?;
+        let graces = self.graces();
+        Ok(Some(Box::new(ClaudeStandby {
+            inner: std::sync::Mutex::new(Some(StandbyRuntime { graces, exe, request, runtime, lease: None })),
+        })))
+    }
+}
+
+impl ClaudeHarness {
+    async fn run_with_mode(
+        &self,
+        mut request: RunRequest,
+        controls: RunControls,
+        title_only: bool,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let exe = crate::run_executable(&request, "CLAUDE_CODE_EXECUTABLE").unwrap_or_else(|| self.resolve_executable())?;
+        // A session whose transcript holds no conversation cannot be
+        // resumed: the CLI says so and exits, every time. Start fresh
+        // instead — the chat's history is gone either way, and the user is
+        // told. A transcript not found here is still resumed: the CLI may
+        // keep it elsewhere, and says so when it does not.
+        let mut notice = None;
+        let mut normalizer = match request.resume.clone() {
+            Some(session_id) => {
+                let (normalizer, transcript) =
+                    Normalizer::for_resume(&config_root(&request.env), &session_id).await;
+                // A warm consult's turn never starts afresh: its earlier
+                // turns would be lost while it reads as going on.
+                if transcript == Transcript::Empty && keeps_session(&request) {
+                    return Err(HarnessError::Protocol(format!("the kept session {session_id} holds no conversation to resume")));
+                }
+                if transcript == Transcript::Empty {
+                    tracing::info!(
+                        target: "zeron_harness::claude",
+                        %session_id,
+                        "no conversation to resume; starting a new session"
+                    );
+                    request.resume = None;
+                    notice = Some(SESSION_LOST.to_owned());
+                }
+                normalizer
+            }
+            None => Normalizer::new(),
+        };
+        // A bare run's calls that keep failing on the server side retire
+        // its process at once (see `normalize::BARE_RETRY_LIMIT`). The same
+        // normalizer serves a relaunched process.
+        normalizer.set_bare_run(title_only);
+        // A chat through a gateway with its own token (pill.dev's) retries
+        // that token's 401s longer, and never as a Claude sign-in.
+        normalizer.set_gateway_auth(uses_custom_gateway_auth(&request.env));
+        // Any resume (a chat's, or a warm consult's) asks the CLI's version
+        // once (see [`allows_account_switch`]): off the runtime's threads,
+        // as a cold probe may take seconds. The launch takes the answer
+        // itself and never reads the cache again.
+        let allow_account_switch = if request.resume.is_some() {
+            let probe = exe.clone();
+            tokio::task::spawn_blocking(move || allows_account_switch(&probe)).await.unwrap_or(false)
+        } else {
+            false
+        };
+        let mut runtime = Self::launch(&exe, &request, title_only, allow_account_switch)?;
+        if !title_only {
+            runtime.stdin.line(wire::initialize_request_line("zeron_initialize"));
+        }
+
+        // The initial prompt as the first stdin user line (streaming-input
+        // mode). Ultrathink rides every user message — steers included.
+        // Staged image and PDF attachments are inlined as base64 image and
+        // document content blocks ahead of the text (verified against the
+        // real CLI); their path refs also ride the prompt text, so a
+        // skipped/unreadable file degrades to the old-app behavior (the agent
+        // opens the path with its Read tool). Audio and video are never sent
+        // (no Claude takes them): the model is told so.
+        let inline = load_inline_blocks(&request.attachments, 0).await;
+        Ok(start_session(
+            self.graces(),
+            exe,
+            request,
+            runtime,
+            normalizer,
+            notice,
+            &inline,
+            controls,
+            title_only,
+        ))
+    }
+
+    /// A run's stops, teardown and turn bounds: this harness's own, the
+    /// watchdog and end-turn drain under the environment's overrides.
+    fn graces(&self) -> Graces {
+        Graces {
+            interrupt: self.interrupt_grace,
+            kill: self.kill_grace,
+            stop_deadline: self.stop_deadline,
+            watchdog: WatchdogConfig::resolve(self.watchdog),
+            end_turn_drain: end_turn_drain(
+                self.end_turn_drain,
+                std::env::var(END_TURN_DRAIN_ENV).ok().as_deref(),
+            ),
+        }
+    }
+}
+
+/// How long a run's stops and teardown are given, and how its turns are
+/// bounded ([`ClaudeHarness`]'s own, see [`ClaudeHarness::graces`]).
+#[derive(Clone, Copy)]
+struct Graces {
+    interrupt: Duration,
+    kill: Duration,
+    stop_deadline: Duration,
+    /// The mid-turn watchdog's bounds, resolved (see [`crate::watchdog`]).
+    watchdog: WatchdogConfig,
+    /// See [`DEFAULT_END_TURN_DRAIN`]; `None` turns it off.
+    end_turn_drain: Option<Duration>,
+}
+
+/// The opening prompt written to a launched process as its first stdin user
+/// line (streaming-input mode), and its session run from there.
+#[allow(clippy::too_many_arguments)]
+fn start_session(
+    graces: Graces,
+    exe: PathBuf,
+    request: RunRequest,
+    runtime: Runtime,
+    normalizer: Normalizer,
+    notice: Option<String>,
+    inline: &InlineFiles,
+    controls: RunControls,
+    title_only: bool,
+) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
+    let Runtime {
+        child,
+        stdout_lines,
+        mut stdin,
+        stderr_tail,
+        private_dirs,
+    } = runtime;
+    let lock_dir = refresh_lock::config_dir_for(&request.env);
+    let first_command = uuid::Uuid::new_v4().to_string();
+    let first = wire::prompt_line(
+        &inline.told(apply_ultrathink(request.reasoning, &request.prompt)),
+        &first_command,
+        &inline.blocks,
+    );
+    stdin.line(first);
+
+    let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
+    if let Some(message) = notice {
+        let _ = event_tx.try_send(Ok(AgentEvent::Error { message }));
+    }
+    tokio::spawn(run_session(Session {
+        normalizer,
+        title_only,
+        exe,
+        launched: request.clone(),
+        child,
+        stdout_lines,
+        first_command,
+        stdin,
+        event_tx,
+        controls,
+        config: request,
+        interrupt_grace: graces.interrupt,
+        kill_grace: graces.kill,
+        stop_deadline: graces.stop_deadline,
+        watchdog: graces.watchdog,
+        end_turn_drain: graces.end_turn_drain,
+        lock_dir,
+        stderr_tail,
+        private_dirs,
+        pdf_pages: inline.pdf_pages,
+    }));
+
+    futures::stream::unfold(event_rx, |mut rx| async move {
+        rx.recv().await.map(|ev| (ev, rx))
+    })
+    .boxed()
+}
+
+/// A bare run's process launched ahead of its input ([`ClaudeHarness`]'s
+/// [`crate::BareStandby`]): `claude --print --input-format stream-json` with
+/// the bare run's arguments and environment ([`ClaudeHarness::bare_args`],
+/// [`ClaudeHarness::BARE_ENV`]) and its system prompt in its own 0600 file,
+/// its stdin held open with nothing written. Live-probed on 2.1.346: such a
+/// process says nothing on stdout or stderr and sends no model request until
+/// a user line is written. Asked once: the one user line is written and its
+/// turn streamed; the process, its group and its system prompt's file go
+/// with the turn. Dropped unasked, they go at once.
+struct ClaudeStandby {
+    inner: std::sync::Mutex<Option<StandbyRuntime>>,
+}
+
+struct StandbyRuntime {
+    graces: Graces,
+    exe: PathBuf,
+    request: RunRequest,
+    runtime: Runtime,
+    /// Held until its process is reaped ([`crate::BareStandby::hold_lease`]).
+    lease: Option<crate::ExecutionLease>,
+}
+
+impl ClaudeStandby {
+    fn take(&self) -> Option<StandbyRuntime> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
+#[async_trait]
+impl crate::BareStandby for ClaudeStandby {
+    fn is_alive(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.as_mut().is_some_and(|ready| matches!(ready.runtime.child.try_wait(), Ok(None)))
+    }
+
+    fn hold_lease(&mut self, lease: crate::ExecutionLease) {
+        if let Some(ready) = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+            ready.lease = Some(lease);
+        }
+    }
+
+    async fn ask(
+        self: Box<Self>,
+        prompt: String,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let Some(mut ready) = self.take() else {
+            return Err(HarnessError::Protocol("this standby was already asked".into()));
+        };
+        if !matches!(ready.runtime.child.try_wait(), Ok(None)) {
+            // Its process ended on its own: the host runs the job cold.
+            reap_standby(ready);
+            return Err(HarnessError::Protocol("the standby's claude process had already ended".into()));
+        }
+        ready.request.prompt = prompt;
+        let mut normalizer = Normalizer::new();
+        normalizer.set_bare_run(true);
+        normalizer.set_gateway_auth(uses_custom_gateway_auth(&ready.request.env));
+        let StandbyRuntime { graces, exe, request, runtime, lease } = ready;
+        // The session holds the lease from here until its process is reaped.
+        let mut controls = controls;
+        if controls.execution_lease.is_none() {
+            controls.execution_lease = lease;
+        }
+        Ok(crate::ending_at_done(start_session(
+            graces, exe, request, runtime, normalizer, None, &InlineFiles::default(), controls, true,
+        )))
+    }
+}
+
+impl Drop for ClaudeStandby {
+    fn drop(&mut self) {
+        if let Some(ready) = self.take() {
+            reap_standby(ready);
+        }
+    }
+}
+
+/// A standby never asked, or found dead: its process group ended and reaped,
+/// then its system prompt's file removed. Off the caller's thread where a
+/// runtime is there to run it; at once (killed, its file removed) where not.
+fn reap_standby(ready: StandbyRuntime) {
+    let StandbyRuntime { graces, runtime, lease, .. } = ready;
+    let Runtime { mut child, stdin, private_dirs, .. } = runtime;
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(async move {
+                stdin.close_for_teardown();
+                child.shutdown_with(Vec::new(), graces.kill).await;
+                drop(private_dirs);
+                // Only now may an update swap the CLI.
+                drop(lease);
+            });
+        }
+        Err(_) => {
+            // `Child`'s own drop kills its whole group; the folder goes after.
+            drop(stdin);
+            drop(child);
+            drop(private_dirs);
+            drop(lease);
+        }
+    }
+}
+
+/// Forward a child's stderr to the debug log and the crash-message tail,
+/// and say when it closed: an exit's last lines land just after stdout's.
+async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::StderrTail) {
+    let mut lines = crate::lossy_lines::lossy_lines(stderr);
+    while let Ok(Some(line)) = lines.next_line().await {
+        tracing::debug!(target: "zeron_harness::claude", "stderr: {line}");
+        tail.push(&line);
+    }
+    tail.close();
+}
+
+/// One launched CLI process and its stdio.
+struct Runtime {
+    child: Child,
+    stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
+    stdin: Stdin,
+    stderr_tail: crate::StderrTail,
+    /// The folders of the run's private files (a bare run's system prompt,
+    /// a chat's run's MCP config and launch settings), removed when dropped.
+    private_dirs: Vec<ScratchDir>,
+}
+
+/// A bare run's system prompt, in a file of its own (0600) in a folder of
+/// its own (0700), for `--system-prompt-file`: the folder and file go when
+/// the returned guard drops, with the run.
+fn write_system_prompt(system: &str) -> Result<(ScratchDir, PathBuf), HarnessError> {
+    write_private("claude-system-prompt", "system-prompt.md", system)
+}
+
+/// A chat's run's MCP servers ([`mcp_servers_config_arg`]), in a file of
+/// its own (0600) in a folder of its own (0700), for `--mcp-config <file>`:
+/// their `env` holds keys, which never go on the command line, where any
+/// local user reads them with `ps`. The folder and file go when the
+/// returned guard drops, with the run.
+fn write_mcp_config(config: &str) -> Result<(ScratchDir, PathBuf), HarnessError> {
+    write_private("claude-mcp-config", "mcp-config.json", config)
+}
+
+/// The MCP config file a run launches with ([`write_mcp_config`]), when it
+/// has servers: a bare run and a read-only consult take no server of the
+/// host's (their empty config is a literal in their own arguments).
+fn mcp_config_file(request: &RunRequest, title_only: bool) -> Result<Option<(ScratchDir, PathBuf)>, HarnessError> {
+    if title_only || is_read_only_consult(request) {
+        return Ok(None);
+    }
+    mcp_servers_config_arg(request.mcp.as_ref(), &request.extra_mcp)
+        .map(|config| write_mcp_config(&config))
+        .transpose()
+}
+
+/// The launch settings of a chat's run on this machine, in a file of its
+/// own as its MCP servers are: with [`pinned_env`] in them, which may hold a
+/// proxy's password or a header's key. None for a bare run and a read-only
+/// consult, which read no folder's settings, and for a run in an Isolated
+/// VM, whose guest has no file of the machine's.
+///
+/// The folder's hooks still run here, so this keeps its `env` from sending
+/// the sign-in elsewhere, not a folder's own commands from reading it.
+fn chat_settings_file(request: &RunRequest, title_only: bool) -> Result<Option<(ScratchDir, PathBuf)>, HarnessError> {
+    if title_only || is_read_only_consult(request) || request.env.contains_key(crate::ISOLATED_VM_ENV) {
+        return Ok(None);
+    }
+    let mut settings = ClaudeHarness::launch_settings(request);
+    settings.insert("env".into(), Value::Object(pinned_env(&request.env)));
+    write_private("claude-settings", "settings.json", &Value::Object(settings).to_string()).map(Some)
+}
+
+/// `body` as `name` (0600, made new) in a scratch folder of its own (0700)
+/// labelled `label`; the folder and file go when the guard drops.
+fn write_private(label: &str, name: &str, body: &str) -> Result<(ScratchDir, PathBuf), HarnessError> {
+    let dir = ScratchDir::new(label)?;
+    let file = write_new_private(&dir, name, body)?;
+    Ok((dir, file))
+}
+
+/// `body` as `name` (0600, made new) in `dir`.
+fn write_new_private(dir: &ScratchDir, name: &str, body: &str) -> Result<PathBuf, HarnessError> {
+    use std::io::Write;
+    let file = dir.path().join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options.open(&file)?;
+    out.write_all(body.as_bytes())?;
+    out.flush()?;
+    Ok(file)
+}
+
+/// The variable that turns Claude Code's Code Mode (`REPL` and `Poll`) on
+/// (`1`) or off (`0`).
+const CODE_MODE_VAR: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
+
+/// The key in `.claude.json` that says Code Mode's caveats were accepted.
+const CODE_MODE_CAVEATS_KEY: &str = "codeModeCaveatsAcceptedV1";
+
+/// Say in `<config_dir>/.claude.json` (the run's `CLAUDE_CONFIG_DIR`, where
+/// the CLI keeps its state and Pill's node merges its MCP servers) that
+/// Code Mode's caveats were accepted: every other key kept, the file made
+/// where there is none, written only where it changes, whole (a file
+/// beside it renamed over it). One that does not read as a JSON object is
+/// left as it is, and so is anything but a plain file: a link there is never
+/// read through.
+fn accept_code_mode_caveats(config_dir: &std::path::Path) -> Result<bool, String> {
+    let path = config_dir.join(".claude.json");
+    let mut doc = match read_plain_file(&path) {
+        Ok(text) if text.trim().is_empty() => Value::Object(serde_json::Map::new()),
+        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|err| format!("{} is not JSON: {err}", path.display()))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Object(serde_json::Map::new()),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let object = doc.as_object_mut().ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    if object.get(CODE_MODE_CAVEATS_KEY) == Some(&Value::Bool(true)) {
+        return Ok(false);
+    }
+    object.insert(CODE_MODE_CAVEATS_KEY.to_owned(), Value::Bool(true));
+    let body = serde_json::to_string_pretty(&doc).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(config_dir).map_err(|err| format!("{}: {err}", config_dir.display()))?;
+    let beside = config_dir.join(format!(".claude.json.pill-{}", uuid::Uuid::new_v4()));
+    let written = (|| {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out = options.open(&beside)?;
+        out.write_all(body.as_bytes())?;
+        out.flush()?;
+        std::fs::rename(&beside, &path)
+    })();
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&beside);
+        return Err(format!("{}: {err}", path.display()));
+    }
+    Ok(true)
+}
+
+/// The text of the plain file at `path`, at most 16 MiB of it: never
+/// through a link, and never waiting on a pipe put in its place.
+fn read_plain_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    const MOST: u64 = 16 << 20;
+    let refused = || std::io::Error::other("not a plain file");
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(refused());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MOST {
+        return Err(refused());
+    }
+    let mut text = String::new();
+    file.take(MOST).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// The run's stdin, through its writer task. Until the CLI reports its
+/// session, a resuming run keeps a copy of everything it wrote: when the
+/// session cannot be restored, the fresh process is told the same things.
+struct Stdin {
+    tx: mpsc::UnboundedSender<StdinMsg>,
+    replay: Option<Vec<StdinMsg>>,
+}
+
+impl Stdin {
+    fn new(stdin: ChildStdin, keep_for_replay: bool, lock_dir: PathBuf) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(stdin_writer(stdin, rx, lock_dir));
+        Self {
+            tx,
+            replay: keep_for_replay.then(Vec::new),
+        }
+    }
+
+    /// False once the writer is gone (the child died).
+    fn send(&mut self, msg: StdinMsg) -> bool {
+        if let Some(replay) = &mut self.replay {
+            replay.push(msg.clone());
+        }
+        self.tx.send(msg).is_ok()
+    }
+
+    fn line(&mut self, line: String) -> bool {
+        self.send(StdinMsg::Line(line))
+    }
+
+    /// Before the CLI's teardown: Windows' gives it its grace to exit on
+    /// stdin EOF, which the writer holds off while any sender (a pending
+    /// permission answer's) is alive. Unix teardown signals instead; its
+    /// order is unchanged.
+    fn close_for_teardown(&self) {
+        #[cfg(windows)]
+        let _ = self.tx.send(StdinMsg::Close);
+    }
+}
+
+#[derive(Clone)]
+enum StdinMsg {
+    Line(String),
+    /// Close stdin (end of steering input): the CLI finishes the current turn
+    /// and exits, which ends the run stream at stdout EOF.
+    Close,
+}
+
+/// Anthropic's API (and Vertex's) caps an inline image at 5 MiB of base64,
+/// which is 3.75 MiB of raw bytes (`5 MiB × 3 / 4`): the raw size is checked
+/// here, before encoding. Larger files stay path refs only.
+const MAX_INLINE_IMAGE_BYTES: u64 = 3_932_160;
+
+/// Anthropic's largest PDF request is 32 MB, which is 24 MiB of raw bytes
+/// once base64 makes them a third larger; 22 MiB leaves ~2.7 MiB of the
+/// request for its JSON, the system prompt, tools and history (Bedrock,
+/// Vertex and Foundry hold to 32 MB too). The raw size is checked here.
+const MAX_INLINE_PDF_BYTES: u64 = 22 << 20;
+
+/// The most raw bytes one user line inlines, images and PDFs together: one
+/// request's 32 MB again, with the same headroom. Past it, the rest ride as
+/// their path refs, and the model is told ([`crate::media::withheld_note`]);
+/// the host already keeps a turn's native files within it
+/// (`max_inline_total`).
+const MAX_INLINE_TOTAL_BYTES: u64 = 22 << 20;
+
+/// A message's attachments as one user line carries them: the inline image
+/// and PDF blocks, the PDF pages they hold, and what the model is told of a
+/// routed file left out.
+#[derive(Default)]
+struct InlineFiles {
+    blocks: Vec<wire::ImageBlock>,
+    /// The pages of the PDFs among [`Self::blocks`].
+    pdf_pages: u32,
+    /// [`crate::media::withheld_note`] of every routed file not sent, each
+    /// with its reason: audio and video (no Claude takes either), a file
+    /// past its cap or the line's, a PDF encrypted, cut short, of pages
+    /// unknown or past the conversation's, and anything unreadable or not
+    /// an inline type by its bytes. Never a silent drop.
+    note: Option<String>,
+}
+
+impl InlineFiles {
+    /// `text` with the note of what was left out after it, if any.
+    fn told(&self, text: String) -> String {
+        match &self.note {
+            Some(note) => format!("{text}\n\n{note}"),
+            None => text,
+        }
+    }
+}
+
+/// The inline block type of a file's head, by its bytes alone (never its
+/// name: a PDF saved as `scan.jpg` is a PDF): an API-supported image or a
+/// PDF ([`crate::media::media_mime`]), each with its own raw cap.
+fn inline_kind(head: &[u8]) -> Option<(&'static str, u64)> {
+    match crate::media::media_mime(head)? {
+        image @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp") => Some((image, MAX_INLINE_IMAGE_BYTES)),
+        "application/pdf" => Some(("application/pdf", MAX_INLINE_PDF_BYTES)),
+        _ => None,
+    }
+}
+
+/// The PDF pages a conversation holds natively after `ev`: none once its
+/// own context is compacted (a top-level `Compacted`: Claude Code's
+/// `compact_boundary`, the same event the host resets its own count on),
+/// so the next PDF is judged against what the compacted context holds. A
+/// subagent's compaction (wrapped in `Subagent`) leaves the parent's
+/// context, and its count, as they were.
+fn pdf_pages_after(pages: u32, ev: &AgentEvent) -> u32 {
+    match ev {
+        AgentEvent::Compacted { .. } => 0,
+        _ => pages,
+    }
+}
+
+/// What one attachment's read came to ([`load_inline_blocks`]).
+enum Loaded {
+    Block { len: u64, pages: u32, block: wire::ImageBlock },
+    Withheld(crate::media::WithheldReason),
+}
+
+/// Load `RunRequest::attachments` into inline image and PDF document blocks,
+/// best-effort: never fatal to the run, the path refs riding the prompt
+/// text either way. Every file here was routed natively, so none is ever
+/// dropped in silence: one not sent (audio or video, no Claude takes
+/// either; one past its cap or the line's [`MAX_INLINE_TOTAL_BYTES`]; a PDF
+/// encrypted, cut short, of pages unknown, or past [`crate::media::PDF_PAGES_MOST`]
+/// with the `pdf_pages_before` this conversation already holds; anything
+/// unreadable or no inline type by its bytes) is told to the model with
+/// its reason ([`InlineFiles::note`]).
+async fn load_inline_blocks(paths: &[String], pdf_pages_before: u32) -> InlineFiles {
+    use crate::media::{MediaKind, WithheldReason};
+    use base64::Engine as _;
+    let mut blocks = Vec::new();
+    let mut withheld: Vec<crate::media::Withheld> = Vec::new();
+    let mut inlined = 0u64;
+    let mut pages = 0u32;
+    let kinds: std::collections::HashMap<String, MediaKind> = crate::media::kinds_of(paths).await.into_iter().collect();
+    for path in paths {
+        let kind = kinds.get(path).copied();
+        // Audio and video: no Claude takes either, so never read.
+        if let Some(kind @ (MediaKind::Audio | MediaKind::Video)) = kind {
+            withheld.push((path.clone(), kind, WithheldReason::Unsupported));
+            continue;
+        }
+        // Read off the runtime, opened as a regular file within its kind's
+        // cap and what is left of the line's, and only past a header that
+        // names an inline image or a PDF: a huge file, a FIFO or
+        // `/dev/zero` is never read into memory. A PDF is checked before
+        // it is encoded: whole, unencrypted, its pages known and within
+        // the conversation's.
+        let owned = std::path::PathBuf::from(path);
+        let left = MAX_INLINE_TOTAL_BYTES.saturating_sub(inlined);
+        let pages_before = pdf_pages_before.saturating_add(pages);
+        let read = tokio::task::spawn_blocking(move || {
+            crate::bounded_file::read_if_header_within(&owned, MAX_INLINE_PDF_BYTES.max(MAX_INLINE_IMAGE_BYTES), crate::media::MEDIA_HEADER_LEN, |head| {
+                inline_kind(head).map(|(media_type, cap)| (media_type, cap.min(left)))
+            })
+            .map(|found| {
+                found.map(|(media_type, bytes)| {
+                    let pages = if media_type == "application/pdf" {
+                        match crate::media::pdf_sendable(&bytes, pages_before) {
+                            Ok(pages) => pages,
+                            Err(reason) => return Loaded::Withheld(reason),
+                        }
+                    } else {
+                        0
+                    };
+                    Loaded::Block {
+                        len: bytes.len() as u64,
+                        pages,
+                        block: wire::ImageBlock {
+                            media_type: media_type.to_string(),
+                            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        },
+                    }
+                })
+            })
+        })
+        .await;
+        // What it is, for the note: its kind by its bytes, else a file.
+        let kind = kind.unwrap_or(MediaKind::Other);
+        match read {
+            Ok(Ok(Some(Loaded::Block { len, pages: its, block }))) => {
+                inlined += len;
+                pages += its;
+                blocks.push(block);
+            }
+            Ok(Ok(Some(Loaded::Withheld(reason)))) => {
+                tracing::debug!(target: "zeron_harness::claude", %path, ?reason, "PDF not sent; path ref only");
+                withheld.push((path.clone(), kind, reason));
+            }
+            Ok(Ok(None)) => {
+                tracing::debug!(target: "zeron_harness::claude", %path, "attachment not an inline-supported image or PDF; path ref only");
+                withheld.push((path.clone(), kind, WithheldReason::NotShown));
+            }
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => {
+                tracing::debug!(target: "zeron_harness::claude", %path, "attachment over inline cap; path ref only");
+                withheld.push((path.clone(), kind, WithheldReason::TooLarge));
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(target: "zeron_harness::claude", %path, error = %err, "attachment unreadable; path ref only");
+                withheld.push((path.clone(), kind, WithheldReason::NotShown));
+            }
+            Err(err) => {
+                tracing::warn!(target: "zeron_harness::claude", %path, error = %err, "attachment reader task failed; path ref only");
+                withheld.push((path.clone(), kind, WithheldReason::NotShown));
+            }
+        }
+    }
+    InlineFiles { blocks, pdf_pages: pages, note: crate::media::withheld_note(&withheld, "Claude Code") }
+}
+
+/// Owns the child's stdin; a write failure (EPIPE after the child died) is
+/// tolerated and logged. EOF makes the CLI exit, so it waits out a login
+/// refresh in flight first (see [`refresh_lock`]).
+async fn stdin_writer(
+    mut stdin: ChildStdin,
+    mut rx: mpsc::UnboundedReceiver<StdinMsg>,
+    lock_dir: PathBuf,
+) {
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            StdinMsg::Line(line) => {
+                let write = async {
+                    stdin.write_all(line.as_bytes()).await?;
+                    stdin.write_all(b"\n").await?;
+                    stdin.flush().await
+                };
+                if let Err(e) = write.await {
+                    tracing::debug!(target: "zeron_harness::claude", "stdin write failed (tolerated): {e}");
+                    return;
+                }
+            }
+            StdinMsg::Close => {
+                refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+                let _ = stdin.shutdown().await;
+                return;
+            }
+        }
+    }
+}
+
+struct Session {
+    normalizer: Normalizer,
+    title_only: bool,
+    /// What the process was launched from, for a fresh relaunch when its
+    /// session cannot be restored.
+    exe: PathBuf,
+    launched: RunRequest,
+    child: Child,
+    stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
+    /// The uuid the opening prompt was written with.
+    first_command: String,
+    stdin: Stdin,
+    event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
+    controls: RunControls,
+    /// The configuration the process runs with now: its launch request, then
+    /// whatever a steer's `config` applied in place.
+    config: RunRequest,
+    interrupt_grace: Duration,
+    kill_grace: Duration,
+    stop_deadline: Duration,
+    /// The run's mid-turn watchdog bounds, overrides applied.
+    watchdog: WatchdogConfig,
+    /// The run's end-turn drain (see [`DEFAULT_END_TURN_DRAIN`]).
+    end_turn_drain: Option<Duration>,
+    /// Claude's credential dir: no signal lands mid-refresh (see
+    /// [`refresh_lock`]).
+    lock_dir: PathBuf,
+    /// Rolling stderr tail for the crash message on an unexpected exit.
+    stderr_tail: crate::StderrTail,
+    /// The run's private files ([`Runtime::private_dirs`]), kept while its
+    /// process may read them.
+    private_dirs: Vec<ScratchDir>,
+    /// The PDF pages this process's conversation was sent natively so far
+    /// (its opening line's), held to [`crate::media::PDF_PAGES_MOST`] with
+    /// every steer's ([`load_inline_blocks`]), and cleared when the
+    /// conversation's own context is compacted ([`pdf_pages_after`]).
+    pdf_pages: u32,
+}
+
+/// How long the runtime counts as holding background work after its roster
+/// drains between turns, waiting for the CLI's wake turn to begin: 1 s, ten
+/// times the ~0.1 s the CLI takes (live-verified 2.1.319), and well under
+/// the 4 s a node's stop waits for listed work to end before it ends the
+/// thread's processes. `ZERON_WAKE_GRACE_MS`, in the run's environment or
+/// the host's, overrides it.
+fn wake_grace(env: &std::collections::BTreeMap<String, String>) -> Duration {
+    env.get("ZERON_WAKE_GRACE_MS")
+        .cloned()
+        .or_else(|| std::env::var("ZERON_WAKE_GRACE_MS").ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_millis(1_000))
+}
+
+/// Whether the run reaches the model through a gateway with its own token
+/// (pill.dev's gateway: `pill/harnesses/claude-code.json`) rather than
+/// Anthropic's API with Claude's sign-in: an `http(s)` `ANTHROPIC_BASE_URL`
+/// whose host is not `anthropic.com` or under it, with a non-empty
+/// `ANTHROPIC_AUTH_TOKEN`.
+fn uses_custom_gateway_auth(env: &std::collections::BTreeMap<String, String>) -> bool {
+    let has_token = env
+        .get("ANTHROPIC_AUTH_TOKEN")
+        .is_some_and(|token| !token.trim().is_empty());
+    if !has_token {
+        return false;
+    }
+    let Some(url) = env
+        .get("ANTHROPIC_BASE_URL")
+        .and_then(|base| reqwest::Url::parse(base.trim()).ok())
+    else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !host.is_empty() && host != "anthropic.com" && !host.ends_with(".anthropic.com")
+}
+
+/// When a wake hold begun now ends: `now + wait`, or an hour on when that
+/// would overflow (an override too large to mean anything).
+fn wake_deadline(now: tokio::time::Instant, wait: Duration) -> tokio::time::Instant {
+    now.checked_add(wait)
+        .unwrap_or_else(|| now + Duration::from_secs(3_600))
+}
+
+/// The wake hold between turns (see [`run_session`]): a background task
+/// ended with no turn open, so the CLI's wake turn is due, and the runtime
+/// keeps model access until it begins (its `init`), the turn ends, or
+/// [`wake_grace`] passes with none.
+#[derive(Debug, Default)]
+struct WakeHold {
+    /// What the CLI last listed.
+    roster: usize,
+    held: bool,
+    /// When the hold ends.
+    by: Option<tokio::time::Instant>,
+}
+
+impl WakeHold {
+    /// Hold (again) for a wake that is due now.
+    fn arm(&mut self, turn: &crate::TurnControl, wait: Duration) {
+        self.held = true;
+        turn.set_wake_hold(true);
+        self.by = Some(wake_deadline(tokio::time::Instant::now(), wait));
+    }
+
+    /// `background_tasks_changed`. A task that ended with no turn open wakes
+    /// the agent even while others run on (`2 -> 1`), as does the roster
+    /// draining; one that leaves the roster as it was (a persistent
+    /// `Monitor`, `1 -> 1`) never ends a hold that is still due.
+    fn tasks_changed(
+        &mut self,
+        turn: &crate::TurnControl,
+        roster: usize,
+        turn_open: bool,
+        wait: Duration,
+    ) {
+        let prev = std::mem::replace(&mut self.roster, roster);
+        if turn_open {
+            self.held = false;
+            turn.set_wake_hold(false);
+            self.by = None;
+            turn.set_background(roster);
+        } else if prev > roster || (roster == 0 && (self.held || turn.background_live())) {
+            self.arm(turn, wait);
+            // Drained: the runtime still counts as holding its work until
+            // the wake begins.
+            if roster > 0 {
+                turn.set_background(roster);
+            }
+        } else if !self.held || roster > 0 {
+            turn.set_background(roster);
+        }
+    }
+
+    /// `task_notification`: a background task reported back between turns,
+    /// so the CLI wakes the agent with it.
+    fn task_notified(&mut self, turn: &crate::TurnControl, turn_open: bool, wait: Duration) {
+        if !turn_open {
+            self.arm(turn, wait);
+        }
+    }
+
+    /// `init`: a turn is running. One with no turn of ours open is the
+    /// CLI's own wake, noted first: it stays pending model work until the
+    /// host takes it up, so dropping the hold never dips. Either way the
+    /// running turn holds the runtime now, not the hold; the release drains
+    /// what the hold kept counted, and that drain is this wake's, answered
+    /// already (`TurnControl::clear_drained`).
+    fn began(&mut self, turn: &crate::TurnControl, turn_open: bool) {
+        if !turn_open {
+            turn.note_wake();
+        }
+        self.release(turn);
+        turn.clear_drained();
+    }
+
+    /// The hold ends: its wake began, or none came in time. The runtime
+    /// holds what the CLI lists, no more.
+    fn release(&mut self, turn: &crate::TurnControl) {
+        if self.held {
+            self.held = false;
+            turn.set_wake_hold(false);
+            self.by = None;
+            turn.set_background(self.roster);
+        }
+    }
+
+    /// The turn ended, or the process went: no wake is due any more, held
+    /// or noted but not yet taken up by the host, nor for a drain the turn
+    /// already saw (the host's backstop, `TurnControl::drain_grace_until`).
+    fn clear(&mut self, turn: &crate::TurnControl) {
+        self.release(turn);
+        self.by = None;
+        turn.set_wake_hold(false);
+        turn.clear_wake_pending();
+        turn.clear_drained();
+    }
+}
+
+/// The per-run event loop: one task multiplexing stdout frames, the steering
+/// mailbox, the interrupt token, and consumer liveness.
+async fn run_session(session: Session) {
+    let Session {
+        normalizer: mut norm,
+        title_only,
+        exe,
+        launched,
+        mut child,
+        mut stdout_lines,
+        first_command,
+        mut stdin,
+        event_tx,
+        controls,
+        mut config,
+        interrupt_grace,
+        kill_grace,
+        stop_deadline,
+        watchdog,
+        end_turn_drain,
+        lock_dir,
+        mut stderr_tail,
+        // Held, never read: keeps the running process's private folder alive.
+        private_dirs: mut _private_dirs,
+        mut pdf_pages,
+    } = session;
+    let RunControls {
+        realtime: _,
+        execution_lease: _execution_lease,
+        request_input,
+        mut steering,
+        interrupt,
+        turn,
+    } = controls;
+    let request_input = Arc::new(request_input);
+
+    // Steers written and not yet confirmed, oldest first: each one's wire
+    // uuid and the user message it carries (named on its `Steered`).
+    let mut pending_steers: std::collections::VecDeque<(String, Option<String>)> =
+        std::collections::VecDeque::new();
+    let mut reconfigures = 0u64;
+    let mut mode_switches = 0u64;
+    // Top-level tool calls in flight: a steer must not abort them (see
+    // `wire::steer_message_line`).
+    let mut open_tools = std::collections::HashSet::new();
+    // Of those, the ones opened from a streamed `content_block_start` that no
+    // `ToolCall` has confirmed yet. A request the CLI cuts and sends again
+    // whole (`api_retry`, a `max_tokens` re-request) never confirms them: the
+    // next top-level request's start drops them, or they would hold every
+    // steer at `next` and the end-turn drain off until the turn's `Done`.
+    let mut unconfirmed_stream_tools = std::collections::HashSet::<String>::new();
+    let mut steering_open = true;
+    let mut interrupted = false;
+    let mut interrupt_sent = false;
+    // A message of ours (or a background wake) began a turn that has not
+    // reported its end: the CLI dying now leaves it to us to end it.
+    let mut turn_open = true;
+    // The CLI re-invokes the model on its own when a background task ends
+    // (live-verified 2.1.319: `task_notification`, the roster drained, a
+    // fresh `init` 0.1 s later, the wake turn's own `result`), so what the
+    // agent waits on can be shown as a wait.
+    turn.set_wakes_on_background(true);
+    // A resumed session the CLI turns out to have no conversation for is
+    // relaunched fresh, once (see [`no_conversation`]).
+    // A warm consult's turn ([`keeps_session`]) never does: it fails, so its
+    // earlier turns are never silently lost.
+    let mut restore_fallback = launched.resume.is_some() && !keeps_session(&launched);
+    let mut relaunch = false;
+    // Our configuration requests the CLI has not answered yet (`set_model`,
+    // `apply_flag_settings`): what each asked for, and when we stop waiting.
+    const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+    let mut pending_controls: std::collections::HashMap<
+        String,
+        (&'static str, Value, tokio::time::Instant),
+    > = std::collections::HashMap::new();
+    // A configuration request failed or went unanswered: the live process
+    // may not run what `config` says, so the next change re-sends it all.
+    let mut config_unsure = false;
+    // What the CLI last refused, per request kind. Every message carrying
+    // the same configuration asks again; its refusal was already shown, and
+    // is shown again only once the ask changes or has succeeded.
+    let mut refused: std::collections::HashMap<&'static str, Value> =
+        std::collections::HashMap::new();
+    // The permission mode the CLI last reported (`init`, `status`). It
+    // leaves plan mode on its own when the plan is approved.
+    let mut cli_mode: Option<String> = None;
+    // A turn stop in flight (`TurnControl::stop_turn`): its request id, and
+    // once the CLI has answered, how long a turn-ending `result` may still
+    // take. The CLI answers a stop between turns without any result — the
+    // deadline settles that shape so the host never waits on it. A stop
+    // answered with no turn open settles at once.
+    const STOP_SETTLE: Duration = Duration::from_secs(1);
+    // How long after a stopped turn's Done a result with nothing since is
+    // still taken for that turn reporting late, and dropped.
+    const LATE_RESULT_WINDOW: Duration = Duration::from_secs(3);
+    let mut stops_sent = 0u64;
+    let mut stopping: Option<String> = None;
+    let mut stop_settle_at: Option<tokio::time::Instant> = None;
+    // A stop the CLI has neither answered nor ended the turn for: when it
+    // gives up on the CLI (see [`DEFAULT_STOP_DEADLINE`]).
+    let mut stop_deadline_at: Option<tokio::time::Instant> = None;
+    // A turn end held for steers when the stop came: that turn's end, sent
+    // as stopped once the stop settles — never before. Released early, the
+    // host started the replacement prompt while the stopped turn could still
+    // report, and that late result settled the replacement.
+    let mut stopped_end: Option<AgentEvent> = None;
+    // When the stopped turn's one Done went out, and whether anything has
+    // happened since — a message of ours written, or new output streamed. A
+    // result in that window with neither can only be the stopped turn
+    // reporting late, and is dropped. Anything else is reconciled like any
+    // result (held for unconfirmed messages, settled by their fallback):
+    // dropping on time alone lost a quick replacement's own end.
+    let mut stop_done_at: Option<tokio::time::Instant> = None;
+    let mut active_since_stop = false;
+    let mut commands = Commands::default();
+    commands.written(first_command);
+    // A `result` that is a steer boundary rather than the turn's end (see
+    // [`Commands`]). It is superseded — dropped — once the waiting message
+    // starts its own turn, which ends with its own result; it is released
+    // as the turn's end if that message is cancelled before it starts.
+    let mut held_done: Option<AgentEvent> = None;
+    // Last stdout activity, for the held result's settle fallback.
+    let mut last_frame_at = tokio::time::Instant::now();
+    let mut done_after_interrupt = false;
+    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    // The runtime's process tree when its teardown began (see
+    // [`crate::shutdown_agent`]).
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
+    // The typed fork whose transcript is read off disk (see [`fork_tail`]).
+    let claude_root = config_root(&launched.env);
+    let mut tail: Option<ForkTail> = None;
+    // The session's background shells, for the host's list (see
+    // [`background`]), and the stops asked of them.
+    let mut shells = background::BackgroundShells::default();
+    let mut task_stops_sent = 0u64;
+    // The roster drained with no turn open: the CLI starts its wake turn
+    // about 0.1 s later (live-verified 2.1.319). Until that turn begins (its
+    // init; the running turn holds the runtime from there), or
+    // [`wake_grace`] passes with none, the runtime still counts as holding
+    // background work, so nobody retires it in that gap (a sign-in restart
+    // before a turn, the idle reaper) and loses the wake. Kept short: a
+    // node's stop waits only so long for listed work to end before it ends
+    // the thread's processes. A task reporting back while others run on
+    // wakes the agent too ([`WakeHold`]).
+    let wake_wait = wake_grace(&config.env);
+    let mut wake = WakeHold::default();
+    // The mid-turn watchdog (see [`crate::watchdog`]): armed while a turn is
+    // open (the opening prompt opens the first), held while a question or
+    // approval waits on the person (`human`), and on firing it ends the
+    // turn failed and retires the process.
+    let human = HumanWaits::default();
+    let mut wd = TurnWatchdog::new(watchdog);
+    wd.start_turn(tokio::time::Instant::now());
+    // The turn's last top-level message said it was done: when its missing
+    // `result` stops being waited for (see [`DEFAULT_END_TURN_DRAIN`]).
+    let mut end_turn_at: Option<tokio::time::Instant> = None;
+    // A stdout line read off the pipe ahead of the select (a deadline
+    // looking for one before it fires): the stdout arm takes it first.
+    let mut ready_line: Option<std::io::Result<Option<String>>> = None;
+    // The CLI has exited (with this status, if it could be read): what it
+    // wrote is still drained, until `exit_drain_deadline` — a descendant can
+    // hold its stdout open forever.
+    let mut child_exit: Option<Option<std::process::ExitStatus>> = None;
+    let mut exit_drain_deadline: Option<tokio::time::Instant> = None;
+    // A line already on the pipe goes first: a deadline that finds one
+    // lets it be read, and looks again after.
+    macro_rules! stdout_ready {
+        () => {{
+            if ready_line.is_none()
+                && let Ok(line) =
+                    tokio::time::timeout(Duration::from_millis(10), stdout_lines.next_line()).await
+            {
+                ready_line = Some(line);
+            }
+            ready_line.is_some()
+        }};
+    }
+    // A message of ours the CLI has not taken up yet.
+    macro_rules! message_waiting {
+        () => {
+            !pending_steers.is_empty() || (commands.reported && commands.waiting())
+        };
+    }
+    // stdout is over (or the CLI exited and its drain ran out): true when
+    // a resumed session the CLI had no conversation for is to relaunch
+    // fresh (an older CLI says so on stderr alone); anything else ends the
+    // loop.
+    macro_rules! relaunches_fresh {
+        () => {{
+            let fresh = restore_fallback && !interrupted && !norm.started() && {
+                stderr_tail.wait_closed().await;
+                stderr_tail.snapshot().is_some_and(|tail| no_conversation(&tail))
+            };
+            if fresh {
+                restore_fallback = false;
+                relaunch = true;
+            }
+            fresh
+        }};
+    }
+
+    'main: loop {
+        if std::mem::take(&mut relaunch) {
+            // The CLI had no conversation for the session and exited
+            // without starting one. Everything written to it goes to a fresh
+            // process; its own init reports the new session id.
+            let replay = stdin.replay.take().unwrap_or_default();
+            if matches!(child.try_wait(), Ok(None)) {
+                refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+            }
+            stdin.close_for_teardown();
+            child.shutdown(kill_grace).await;
+            shells = background::BackgroundShells::default();
+            turn.set_background_processes(Vec::new());
+            // Nor are its agents, nor what its last turn said was queued.
+            turn.set_background_agents(Vec::new());
+            turn.set_background_model_tasks(false);
+            turn.set_turns_queued(None);
+            wake.clear(&turn);
+            let mut fresh = launched.clone();
+            fresh.resume = None;
+            // A fresh session resumes nothing: no account switch.
+            match ClaudeHarness::launch(&exe, &fresh, title_only, false) {
+                Ok(runtime) => {
+                    child = runtime.child;
+                    stdout_lines = runtime.stdout_lines;
+                    stdin = runtime.stdin;
+                    stderr_tail = runtime.stderr_tail;
+                    _private_dirs = runtime.private_dirs;
+                    ready_line = None;
+                    child_exit = None;
+                    exit_drain_deadline = None;
+                }
+                Err(error) => {
+                    let _ = event_tx.send(Err(error)).await;
+                    break 'main;
+                }
+            }
+            for msg in replay {
+                if !stdin.send(msg) {
+                    break;
+                }
+            }
+            if event_tx
+                .send(Ok(AgentEvent::Error {
+                    message: SESSION_LOST.to_owned(),
+                }))
+                .await
+                .is_err()
+            {
+                break 'main;
+            }
+        }
+        // No wake turn began in time: the runtime holds what the CLI
+        // lists, no more.
+        if wake.held && wake.by.is_none() {
+            wake.release(&turn);
+        }
+        let control_deadline = pending_controls.values().map(|(_, _, at)| *at).min();
+        match norm.fork_to_follow() {
+            Some(fork) if tail.as_ref().is_none_or(|t| t.chip != fork.0) => {
+                tail = Some(ForkTail::new(&claude_root, fork));
+            }
+            Some(_) => {}
+            None => tail = None,
+        }
+        let tail_at = tail.as_ref().and_then(ForkTail::next_read);
+        // The watchdog runs while a turn is open, counting afresh as one
+        // opens; a closed turn holds nothing.
+        if turn_open {
+            wd.ensure_armed(tokio::time::Instant::now());
+        } else {
+            wd.disarm();
+            end_turn_at = None;
+        }
+        // The end-turn drain waits only on a turn with nothing outstanding:
+        // anything coming up since it armed (a stop, a steer, a question)
+        // lets it go.
+        if interrupted
+            || stopping.is_some()
+            || !open_tools.is_empty()
+            || human.active() > 0
+            || message_waiting!()
+            || held_done.is_some()
+        {
+            end_turn_at = None;
+        }
+        let wd_deadline = wd.deadline(&human.holds());
+        tokio::select! {
+            line = async {
+                match ready_line.take() {
+                    Some(line) => line,
+                    None => stdout_lines.next_line().await,
+                }
+            } => match line {
+                Ok(Some(line)) => {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    // The CLI is still producing: whatever it is doing is not
+                    // the quiet end a held turn end's fallback waits for.
+                    let now = tokio::time::Instant::now();
+                    last_frame_at = now;
+                    // Any frame is a sign of life; only what the model
+                    // produces (and the events below) is progress.
+                    wd.note_activity(now);
+                    let frame = match wire::parse_frame(line) {
+                        Ok(frame) => frame,
+                        Err(e) => {
+                            tracing::debug!(target: "zeron_harness::claude", "unparseable frame (skipped): {e}");
+                            continue;
+                        }
+                    };
+                    match &frame {
+                        Frame::StreamEvent(stream) if stream.event.kind == "content_block_delta" => {
+                            wd.note_progress(now);
+                        }
+                        // Thinking the CLI only counts (summarized or
+                        // redacted, or a subagent's with no partial deltas)
+                        // is the model generating all the same.
+                        Frame::System(system)
+                            if system.subtype == "thinking_tokens"
+                                && system.estimated_tokens_delta.is_some_and(|d| d > 0) =>
+                        {
+                            wd.note_progress(now);
+                        }
+                        _ => {}
+                    }
+                    // The turn's `result` came, or more of the turn did:
+                    // nothing left to drain for. The top-level message that
+                    // ends its turn arms the drain below, once its events
+                    // are through: the real CLI says so on its
+                    // `message_delta` (its `assistant` frames carry no
+                    // `stop_reason`), a synthetic message on its `assistant`
+                    // frame. The `message_stop` that follows is the same
+                    // message ending; anything else top-level (a new
+                    // `message_start`, more content) is the turn going on.
+                    let mut ends_turn_here = false;
+                    match &frame {
+                        Frame::StreamEvent(stream) if stream.parent_tool_use_id.is_none() => {
+                            if stream.event.kind != "message_stop" {
+                                end_turn_at = None;
+                            }
+                            ends_turn_here = stream.event.kind == "message_delta"
+                                && ends_turn(stream.event.delta.stop_reason.as_deref());
+                            // A top-level tool call opens as its block starts
+                            // streaming, well before its whole `assistant`
+                            // frame (and so its `ToolCall`) arrives: a steer in
+                            // between must already see it open, or it goes
+                            // `now` and aborts the call. Closed as before, on
+                            // its `ToolResult` or the turn's `Done`; never on
+                            // `content_block_stop`, which comes before the
+                            // tool even runs.
+                            if stream.event.kind == "content_block_start"
+                                && let Some(block) = &stream.event.content_block
+                                && block.kind == "tool_use"
+                                && let Some(id) = block.id.as_deref().filter(|id| !id.is_empty())
+                            {
+                                end_turn_at = None;
+                                ends_turn_here = false;
+                                if open_tools.insert(id.to_owned()) {
+                                    unconfirmed_stream_tools.insert(id.to_owned());
+                                }
+                            }
+                            // A new top-level request: whatever the last one
+                            // opened and never confirmed was cut with it.
+                            if stream.event.kind == "message_start" {
+                                for id in unconfirmed_stream_tools.drain() {
+                                    open_tools.remove(&id);
+                                }
+                            }
+                        }
+                        // The CLI sends a cut request again whole: its
+                        // unconfirmed calls never run.
+                        Frame::System(system)
+                            if system.subtype == "api_retry"
+                                && system.parent_tool_use_id.as_deref().is_none_or(str::is_empty) =>
+                        {
+                            for id in unconfirmed_stream_tools.drain() {
+                                open_tools.remove(&id);
+                            }
+                        }
+                        Frame::Assistant(message) => {
+                            end_turn_at = None;
+                            ends_turn_here = message.parent_tool_use_id.is_none()
+                                && ends_turn(message.message.stop_reason.as_deref());
+                        }
+                        Frame::User(_) | Frame::Result(_) | Frame::ControlRequest(_) => {
+                            end_turn_at = None;
+                        }
+                        _ => {}
+                    }
+                    if restore_fallback
+                        && !interrupted
+                        && !norm.started()
+                        && let Frame::Result(result) = &frame
+                        && result
+                            .errors
+                            .iter()
+                            .any(|e| e.as_str().is_some_and(no_conversation))
+                    {
+                        tracing::info!(
+                            target: "zeron_harness::claude",
+                            session = ?launched.resume,
+                            "session could not be restored; relaunching fresh"
+                        );
+                        restore_fallback = false;
+                        relaunch = true;
+                        continue;
+                    }
+                    if let Frame::ControlResponse(response) = &frame {
+                        let response = &response.response;
+                        if stopping.as_deref() == Some(response.request_id.as_str()) {
+                            // Answered: the CLI is alive. With no turn open
+                            // no result follows, so it settles at once.
+                            stop_deadline_at = None;
+                            let settle = if turn_open { STOP_SETTLE } else { Duration::ZERO };
+                            stop_settle_at = Some(tokio::time::Instant::now() + settle);
+                        }
+                        let error = response.error_message();
+                        if let Some((what, asked, _)) = pending_controls.remove(&response.request_id) {
+                            if let Some(error) = &error {
+                                config_unsure = true;
+                                if refused.get(what) != Some(&asked) {
+                                    refused.insert(what, asked);
+                                    if event_tx.send(Ok(AgentEvent::Error {
+                                        message: format!("Claude could not change its {what}: {error}"),
+                                    })).await.is_err() { break 'main; }
+                                }
+                            } else {
+                                refused.remove(what);
+                                if what == "model" {
+                                    norm.model_changed();
+                                }
+                            }
+                        } else if let Some(error) = error {
+                            tracing::warn!(
+                                target: "zeron_harness::claude",
+                                request = %response.request_id,
+                                "control request failed: {error}"
+                            );
+                        }
+                        continue;
+                    }
+                    // Every frame: a shell's command, start and output file
+                    // arrive on different ones.
+                    let listed = shells.observe(&frame);
+                    if listed {
+                        turn.set_background_processes(shells.tasks());
+                    }
+                    if listed || matches!(frame, Frame::User(_)) {
+                        for (id, path) in shells.output_files() {
+                            turn.set_background_output(&id, crate::OutputSource::File(path));
+                        }
+                    }
+                    if let Frame::System(system) = &frame {
+                        if let Some(mode) = &system.permission_mode {
+                            cli_mode = Some(mode.clone());
+                        }
+                        match system.subtype.as_str() {
+                            "background_tasks_changed" => {
+                                // A task ended between turns: the wake comes
+                                // next. Held until it begins.
+                                let roster = system.tasks.as_ref().map_or(0, Vec::len);
+                                wake.tasks_changed(&turn, roster, turn_open, wake_wait);
+                                turn.set_background_agents(shells.awaited_agents());
+                                // Workflows and teammates ask the model too,
+                                // though none is awaited as an agent (B50 R1).
+                                turn.set_background_model_tasks(shells.model_tasks());
+                            }
+                            // A subagent's background command, its start
+                            // after the roster listed it: awaited now.
+                            "task_started" if system.owned_by_subagent == Some(true) => {
+                                turn.set_background_agents(shells.awaited_agents());
+                            }
+                            // A background task reported back between turns
+                            // (one of several, or a persistent `Monitor`
+                            // whose roster stays as it was): its wake is due.
+                            "task_notification" => {
+                                wake.task_notified(&turn, turn_open, wake_wait);
+                            }
+                            // The first, or a background wake's: either way a
+                            // turn is running. One starting with no turn of
+                            // ours open is the CLI's own wake.
+                            "init" => {
+                                wake.began(&turn, turn_open);
+                                turn_open = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Frame::ControlRequest(req) = frame {
+                        handle_control_request(req, title_only, &config, &request_input, &stdin.tx, &human);
+                        continue;
+                    }
+                    // Only the CLI confirms that a prompt joined its
+                    // conversation — its lifecycle or its replay, whichever
+                    // comes first. Writing stdin must not split ongoing text.
+                    // A confirmation covers its steer and every earlier one:
+                    // superseded steers are never replayed themselves. A
+                    // message a turn took up (started, or replayed) also
+                    // supersedes a result held for it: that result was only
+                    // the boundary, and the message's turn ends with its own.
+                    let (confirmed, taken_up) = match &frame {
+                        Frame::CommandLifecycle(cmd) => {
+                            let started = commands.lifecycle(&cmd.command_uuid, &cmd.state);
+                            let confirmed = started || Commands::is_terminal(&cmd.state);
+                            (confirmed.then(|| cmd.command_uuid.clone()), started)
+                        }
+                        Frame::User(user) if user.parent_tool_use_id.is_none() => {
+                            let replayed = user
+                                .uuid
+                                .clone()
+                                .filter(|id| pending_steers.iter().any(|(p, _)| p == id));
+                            let taken_up = replayed.is_some();
+                            (replayed, taken_up)
+                        }
+                        _ => (None, false),
+                    };
+                    if taken_up {
+                        // A turn that failed, its result held as the
+                        // boundary of the message now taken up: its error
+                        // is said, never dropped silently with the result.
+                        if let Some(AgentEvent::Done {
+                            status: DoneStatus::Errored,
+                            error: Some(message),
+                            ..
+                        }) = held_done.take()
+                            && event_tx.send(Ok(AgentEvent::Error { message })).await.is_err()
+                        {
+                            break 'main;
+                        }
+                        active_since_stop = true;
+                    }
+                    if let Some(at) = confirmed
+                        .and_then(|id| pending_steers.iter().position(|(p, _)| *p == id))
+                    {
+                        for _ in 0..=at {
+                            let message_id = pending_steers.pop_front().and_then(|(_, m)| m);
+                            let (prev, next) = norm.rotate_for_steer();
+                            if event_tx.send(Ok(AgentEvent::Steered {
+                                assistant_message_id: Some(prev), next_assistant_message_id: Some(next),
+                                message_id,
+                            })).await.is_err() { break 'main; }
+                        }
+                    }
+                    // Every waiting message was cancelled before it started:
+                    // the held result was the turn's real end after all.
+                    if matches!(frame, Frame::CommandLifecycle(_))
+                        && !commands.waiting()
+                        && let Some(done) = held_done.take()
+                    {
+                        // Its queue was cancelled: nothing follows it.
+                        turn.set_turns_queued(None);
+                        if event_tx.send(Ok(done)).await.is_err() {
+                            break 'main;
+                        }
+                        turn_open = false;
+                        wake.clear(&turn);
+                    }
+                    // The stopped turn reporting late: a result with nothing
+                    // since the stop's Done. Judged on the frame, before it
+                    // expands — its own Usage is not new activity — and
+                    // dropped whole, usage included.
+                    if matches!(frame, Frame::Result(_))
+                        && !interrupted
+                        && stopping.is_none()
+                        && !active_since_stop
+                        && stop_done_at.is_some_and(|at| at.elapsed() < LATE_RESULT_WINDOW)
+                    {
+                        tracing::debug!(
+                            target: "zeron_harness::claude",
+                            "late result of a stopped turn dropped"
+                        );
+                        continue;
+                    }
+                    // Whether the CLI has more turns queued behind this one
+                    // (its wake notifications among them), for the host to
+                    // read at the turn's Done.
+                    if let Frame::Result(result) = &frame {
+                        turn.set_turns_queued(result.queued_turn_count.map(|n| n > 0));
+                    }
+                    let events = norm.normalize(frame, interrupted || stopping.is_some());
+                    // The session is the CLI's now: nothing left to replay.
+                    if norm.started() {
+                        restore_fallback = false;
+                        stdin.replay = None;
+                    }
+                    for ev in events {
+                        wd.observe(&ev, now);
+                        pdf_pages = pdf_pages_after(pdf_pages, &ev);
+                        match &ev {
+                            AgentEvent::ToolCall { id, .. } => {
+                                end_turn_at = None;
+                                ends_turn_here = false;
+                                unconfirmed_stream_tools.remove(id);
+                                open_tools.insert(id.clone());
+                            }
+                            AgentEvent::ToolResult { id, .. } => {
+                                unconfirmed_stream_tools.remove(id);
+                                open_tools.remove(id);
+                            }
+                            AgentEvent::Done { .. } => {
+                                open_tools.clear();
+                                unconfirmed_stream_tools.clear();
+                            }
+                            _ => {}
+                        }
+                        let is_done = matches!(ev, AgentEvent::Done { .. });
+                        // A `now` steer ends the turn it interrupts with a
+                        // result frame, and a message queued behind a turn
+                        // that just ended starts another: either way that
+                        // result is a steer boundary, not the end of the turn.
+                        let boundary = if commands.reported {
+                            commands.waiting()
+                        } else {
+                            !pending_steers.is_empty()
+                        };
+                        // New content is a new turn's: its result is its own.
+                        if stop_done_at.is_some()
+                            && match &ev {
+                                AgentEvent::TextDelta { text }
+                                | AgentEvent::ReasoningDelta { text } => !text.is_empty(),
+                                AgentEvent::ToolCall { .. }
+                                | AgentEvent::ToolResult { .. }
+                                | AgentEvent::InputRequested { .. }
+                                | AgentEvent::Subagent { .. } => true,
+                                _ => false,
+                            }
+                        {
+                            active_since_stop = true;
+                        }
+                        if is_done && !interrupted && stopping.is_none() && boundary {
+                            held_done = Some(ev);
+                            continue;
+                        }
+                        if is_done {
+                            held_done = None;
+                            // The stopped turn has ended; the runtime lives on.
+                            if stopping.take().is_some() {
+                                stopped_end = None;
+                                stop_done_at = Some(tokio::time::Instant::now());
+                                active_since_stop = false;
+                            }
+                            stop_settle_at = None;
+                            stop_deadline_at = None;
+                        }
+                        // Before the Done: the host may park on it before
+                        // `wake.clear` below runs, and a drain this turn saw
+                        // asks no wake.
+                        if is_done {
+                            turn.clear_drained();
+                        }
+                        if event_tx.send(Ok(ev)).await.is_err() {
+                            break 'main; // consumer gone — reap below
+                        }
+                        if is_done {
+                            turn_open = false;
+                            wake.clear(&turn);
+                            if interrupted {
+                                done_after_interrupt = true;
+                                break 'main;
+                            }
+                        }
+                    }
+                    // The turn's last message said it was done, with nothing
+                    // outstanding: its result is due at once (see
+                    // [`DEFAULT_END_TURN_DRAIN`]).
+                    if ends_turn_here
+                        && turn_open
+                        && !interrupted
+                        && stopping.is_none()
+                        && open_tools.is_empty()
+                        && human.active() == 0
+                        && !message_waiting!()
+                        && held_done.is_none()
+                    {
+                        end_turn_at = end_turn_drain.map(|drain| now + drain);
+                    }
+                    // The CLI's calls keep being refused a sign-in: the
+                    // process holds an access token that is dead, and the
+                    // CLI would back off for some 3.5 minutes before giving
+                    // up. The turn (one of ours, or a wake the CLI began by
+                    // itself) ends now, failed in the words the hub reads as
+                    // a refused sign-in, and the process is retired below, so
+                    // the next run reads the sign-in held now. A bare run
+                    // whose call keeps failing on the server side ends the
+                    // same way, failed with why, rather than wait out the
+                    // CLI's backoff of 7.5 minutes and more. A turn being
+                    // stopped ends stopped: it is not to run again. With no
+                    // turn open (a background agent's call, between turns)
+                    // there is no turn to end: the process is retired alone.
+                    let retire = norm.take_retire_reason();
+                    if let Some(reason) = retire.filter(|_| !interrupted) {
+                        if turn_open {
+                            let status = if stopping.is_some() {
+                                DoneStatus::Interrupted
+                            } else {
+                                DoneStatus::Errored
+                            };
+                            let mut out = norm.settle_typed_fork(status);
+                            out.push(AgentEvent::Done {
+                                status,
+                                result: None,
+                                error: (status == DoneStatus::Errored).then_some(reason),
+                                session_id: norm.session_id.clone(),
+                            });
+                            // A turn end held for a waiting message is
+                            // superseded: that message's turn is the one
+                            // failing.
+                            held_done = None;
+                            for ev in out {
+                                if event_tx.send(Ok(ev)).await.is_err() {
+                                    break 'main;
+                                }
+                            }
+                            turn_open = false;
+                            wake.clear(&turn);
+                        }
+                        break 'main;
+                    }
+                }
+                // stdout EOF: the CLI exited (or closed it). An older CLI
+                // says it has no conversation for the session on stderr
+                // alone. A CLI still running is ended with its process group
+                // by the teardown below.
+                Ok(None) => {
+                    if relaunches_fresh!() {
+                        continue;
+                    }
+                    break 'main;
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Err(HarnessError::Io(e))).await;
+                    break 'main;
+                }
+            },
+
+            // The typed fork's records, as it writes them.
+            _ = tokio::time::sleep_until(tail_at.unwrap_or_else(tokio::time::Instant::now)),
+                if tail_at.is_some() => {
+                let records = tail.as_mut().map_or_else(Vec::new, ForkTail::read);
+                let now = tokio::time::Instant::now();
+                for ev in records.into_iter().flat_map(|record| norm.fork_record(record)) {
+                    wd.observe(&ev, now);
+                    if event_tx.send(Ok(ev)).await.is_err() {
+                        break 'main;
+                    }
+                }
+            },
+
+            steer = steering.recv(), if steering_open && !interrupted => match steer {
+                Some(msg) => {
+                    // A message of ours now owns whatever result comes next.
+                    active_since_stop = true;
+                    end_turn_at = None;
+                    // A changed configuration applies before the prompt, on
+                    // the same stdin the CLI reads in order.
+                    // A message starting a turn also puts back a plan mode
+                    // the CLI left when its last plan was approved.
+                    let mut switch_mode = !turn_open
+                        && cli_mode.as_deref().is_some_and(|mode| mode != permission_mode(&config));
+                    if let Some(mut next) = msg.config {
+                        // The process keeps the environment it launched
+                        // with: the engine sends the request before its
+                        // environment is filled in, and the model named
+                        // there (`ANTHROPIC_MODEL`) decides the effort it
+                        // may ask for (#47605).
+                        next.env = config.env.clone();
+                        reconfigures += 1;
+                        let resend = std::mem::take(&mut config_unsure);
+                        let deadline = tokio::time::Instant::now() + CONTROL_TIMEOUT;
+                        switch_mode |= resend || permission_mode(&next) != permission_mode(&config);
+                        if resend || model_arg(&next) != model_arg(&config) {
+                            let id = format!("zeron_model_{reconfigures}");
+                            let model = model_arg(&next);
+                            let line = wire::set_model_request_line(&id, model.as_deref());
+                            pending_controls.insert(id, ("model", Value::from(model), deadline));
+                            if !stdin.line(line) { break 'main; }
+                        }
+                        if resend || flag_settings(&next) != flag_settings(&config) {
+                            let id = format!("zeron_settings_{reconfigures}");
+                            let settings = flag_settings(&next);
+                            let line = wire::apply_flag_settings_line(&id, settings.clone());
+                            pending_controls.insert(id, ("settings", settings, deadline));
+                            if !stdin.line(line) { break 'main; }
+                        }
+                        config = *next;
+                    }
+                    if switch_mode {
+                        mode_switches += 1;
+                        let id = format!("zeron_mode_{mode_switches}");
+                        let mode = permission_mode(&config);
+                        let deadline = tokio::time::Instant::now() + CONTROL_TIMEOUT;
+                        let line = wire::set_permission_mode_line(&id, mode);
+                        pending_controls.insert(id, ("permission mode", Value::from(mode), deadline));
+                        if !stdin.line(line) { break 'main; }
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let inline = load_inline_blocks(&msg.attachments, pdf_pages).await;
+                    pdf_pages = pdf_pages.saturating_add(inline.pdf_pages);
+                    let line = wire::steer_message_line_with_images(
+                        &inline.told(apply_ultrathink(config.reasoning, &msg.prompt)),
+                        &id,
+                        // Read at once (`now`) only when nothing is in
+                        // flight to abort, and only the person's own: a
+                        // system steer waits for the step boundary.
+                        !msg.non_preemptive && open_tools.is_empty(),
+                        &inline.blocks,
+                    );
+                    pending_steers.push_back((id.clone(), msg.message_id.clone()));
+                    commands.written(id);
+                    turn_open = true;
+                    if !stdin.line(line) { break 'main; }
+                }
+                None => {
+                    // Mailbox closed: end the input so the run can finish
+                    // after the current turn.
+                    steering_open = false;
+                    stdin.send(StdinMsg::Close);
+                }
+            },
+
+            // End the in-flight turn, not the session: the CLI stays up, so
+            // its background agents and shells keep running. Steers written
+            // before the stop are cancelled with it (`cancel_queued`) — a
+            // stopped turn must not continue into them.
+            _ = turn.stop_requested(), if !interrupted => {
+                end_turn_at = None;
+                stops_sent += 1;
+                let id = format!("zeron_stop_{stops_sent}");
+                // No turn open and none held: nothing will report, so the
+                // stop settles at once rather than wait on the CLI.
+                let idle = !turn_open && held_done.is_none();
+                pending_steers.clear();
+                commands.cancel_waiting();
+                stopping = Some(id.clone());
+                stop_settle_at = idle.then(tokio::time::Instant::now);
+                // Only a user Stop retires the process at the deadline; a
+                // stop for "send now" keeps it and waits.
+                stop_deadline_at = (!idle && turn.retires_on_deadline())
+                    .then(|| tokio::time::Instant::now() + stop_deadline);
+                stop_done_at = None;
+                if !stdin.line(wire::stop_turn_request_line(&id)) {
+                    break 'main;
+                }
+                // A turn end held for steer replays is that turn's real end:
+                // its steers were just cancelled, so it ends stopped — once
+                // the stop settles. A turn the CLI had already begun for
+                // those steers reports first, and that report is the end.
+                if let Some(mut done) = held_done.take() {
+                    if let AgentEvent::Done { status, .. } = &mut done {
+                        *status = DoneStatus::Interrupted;
+                    }
+                    stopped_end = Some(done);
+                }
+            },
+
+            // The person stopped one background shell: the CLI's own task
+            // stop, which kills it and reports the roster without it.
+            task = turn.background_stop_requested(), if !interrupted => {
+                task_stops_sent += 1;
+                let id = format!("zeron_stop_task_{task_stops_sent}");
+                if !stdin.line(wire::stop_task_request_line(&id, &task)) {
+                    break 'main;
+                }
+            },
+
+            // The CLI answered the stop and no turn ended: it was between
+            // turns. Settle the stop so the host sees the turn over.
+            _ = tokio::time::sleep_until(stop_settle_at.unwrap_or_else(tokio::time::Instant::now)),
+                if stop_settle_at.is_some() => {
+                stop_settle_at = None;
+                stop_deadline_at = None;
+                if stopping.take().is_some() {
+                    let done = stopped_end.take().unwrap_or(AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: None,
+                        session_id: norm.session_id.clone(),
+                    });
+                    // No result came to settle a typed fork: it ends here,
+                    // with the turn, or its chip runs on in the parked run.
+                    for ev in norm.settle_typed_fork(DoneStatus::Interrupted) {
+                        if event_tx.send(Ok(ev)).await.is_err() {
+                            break 'main;
+                        }
+                    }
+                    if event_tx.send(Ok(done)).await.is_err() {
+                        break 'main;
+                    }
+                    // The turn's tools ended with it, as on a normalized
+                    // Done: none may hold the next message back (`next`).
+                    open_tools.clear();
+                    unconfirmed_stream_tools.clear();
+                    turn_open = false;
+                    // As at every turn end: a wake this turn was holds
+                    // nothing past it.
+                    wake.clear(&turn);
+                    stop_done_at = Some(tokio::time::Instant::now());
+                    active_since_stop = false;
+                }
+            },
+
+            // The CLI neither answered the stop nor ended the turn in time:
+            // wedged (a command, a network call). The turn ends stopped here
+            // and the process is retired: its teardown below ends it and
+            // everything it started. The next message resumes the session.
+            _ = tokio::time::sleep_until(stop_deadline_at.unwrap_or_else(tokio::time::Instant::now)),
+                if stop_deadline_at.is_some() && stopping.is_some() && !interrupted => {
+                // Whatever was held is this stopped turn's: never a second end.
+                held_done = None;
+                tracing::warn!(
+                    target: "zeron_harness::claude",
+                    after = ?stop_deadline,
+                    "the CLI did not settle a turn stop; ending the turn and retiring the process"
+                );
+                let done = stopped_end.take().unwrap_or(AgentEvent::Done {
+                    status: DoneStatus::Interrupted,
+                    result: None,
+                    error: None,
+                    session_id: norm.session_id.clone(),
+                });
+                for ev in norm.settle_typed_fork(DoneStatus::Interrupted) {
+                    if event_tx.send(Ok(ev)).await.is_err() {
+                        break 'main;
+                    }
+                }
+                if event_tx.send(Ok(done)).await.is_err() {
+                    break 'main;
+                }
+                open_tools.clear();
+                unconfirmed_stream_tools.clear();
+                turn_open = false;
+                interrupted = true;
+                done_after_interrupt = true;
+                break 'main;
+            },
+
+            _ = interrupt.cancelled(), if !interrupt_sent => {
+                interrupt_sent = true;
+                interrupted = true;
+                end_turn_at = None;
+                // The runtime is going: so is everything it started.
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    torn_down = crate::process::descendants(pid).await;
+                }
+                stdin.line(wire::interrupt_request_line("int_1"));
+                // Escalate if the CLI doesn't wind down within the grace
+                // periods: SIGTERM (kills bash trees, runs SessionEnd hooks),
+                // then SIGKILL — neither while a login refresh is being
+                // saved. Aborted once the child is reaped.
+                if let Some(pid) = crate::process::signal_target(&child) {
+                    let lock_dir = lock_dir.clone();
+                    escalation = Some(tokio::spawn(async move {
+                        tokio::time::sleep(interrupt_grace).await;
+                        refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+                        send_signal(&pid, Signal::Term);
+                        tokio::time::sleep(kill_grace).await;
+                        refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+                        send_signal(&pid, Signal::Kill);
+                    }));
+                }
+            },
+
+            _ = tokio::time::sleep_until(
+                last_frame_at + commands.held_settle().unwrap_or_default()
+            ), if held_done.is_some() && commands.held_settle().is_some() => {
+                // The steers were absorbed into the turn that just ended.
+                commands.cancel_waiting();
+                // Nothing is queued behind it any more.
+                turn.set_turns_queued(None);
+                while let Some((_, message_id)) = pending_steers.pop_front() {
+                    let (prev, next) = norm.rotate_for_steer();
+                    if event_tx.send(Ok(AgentEvent::Steered {
+                        assistant_message_id: Some(prev), next_assistant_message_id: Some(next),
+                        message_id,
+                    })).await.is_err() { break 'main; }
+                }
+                let done = held_done.take().expect("guarded by if");
+                if event_tx.send(Ok(done)).await.is_err() {
+                    break 'main;
+                }
+                turn_open = false;
+                wake.clear(&turn);
+            },
+
+            // A configuration request the CLI never answered: assume the
+            // worst, so the next change re-sends everything.
+            _ = tokio::time::sleep_until(control_deadline.unwrap_or_else(tokio::time::Instant::now)),
+                if control_deadline.is_some() => {
+                let now = tokio::time::Instant::now();
+                pending_controls.retain(|id, (_, _, at)| {
+                    let waiting = *at > now;
+                    if !waiting {
+                        tracing::warn!(target: "zeron_harness::claude", request = %id, "control request unanswered");
+                    }
+                    waiting
+                });
+                config_unsure = true;
+            },
+
+            // The roster drained but no wake turn began in time: the hold
+            // ends (at the loop's top).
+            _ = tokio::time::sleep_until(wake.by.unwrap_or_else(tokio::time::Instant::now)),
+                if wake.by.is_some() => {
+                wake.by = None;
+            },
+
+            // The CLI exited. Its descendants can hold stdout open: what it
+            // already wrote is drained, but never waited on forever, and
+            // its process group is told to go now.
+            status = child.wait(), if child_exit.is_none() => {
+                child_exit = Some(status.ok());
+                child.request_group_shutdown();
+                // The pid is reaped: no escalation may signal it again.
+                if let Some(handle) = escalation.take() {
+                    handle.abort();
+                }
+                exit_drain_deadline = Some(tokio::time::Instant::now() + crate::EXIT_DRAIN_TIMEOUT);
+            },
+            _ = tokio::time::sleep_until(exit_drain_deadline.unwrap_or_else(tokio::time::Instant::now)),
+                if exit_drain_deadline.is_some() => {
+                // A line still on the pipe is read first, within one more
+                // drain; past it the CLI's output is given up on.
+                let hard = exit_drain_deadline.unwrap_or_else(tokio::time::Instant::now)
+                    + crate::EXIT_DRAIN_TIMEOUT;
+                if tokio::time::Instant::now() < hard && stdout_ready!() {
+                    continue;
+                }
+                exit_drain_deadline = None;
+                if relaunches_fresh!() {
+                    continue;
+                }
+                break 'main;
+            },
+
+            // The turn's last message said it was done and nothing came
+            // after it, its `result` included: the CLI is wedged past a
+            // delivered reply. The turn settles completed — the reply
+            // stands, and this is the authoritative end the message gave —
+            // and the process is retired, so the next message resumes the
+            // session in a fresh one.
+            _ = tokio::time::sleep_until(end_turn_at.unwrap_or_else(tokio::time::Instant::now)),
+                if end_turn_at.is_some() => {
+                if stdout_ready!() {
+                    continue;
+                }
+                end_turn_at = None;
+                if !turn_open
+                    || interrupted
+                    || stopping.is_some()
+                    || !open_tools.is_empty()
+                    || human.active() > 0
+                    || message_waiting!()
+                    || held_done.is_some()
+                {
+                    continue;
+                }
+                tracing::warn!(
+                    target: "zeron_harness::claude",
+                    drain_ms = end_turn_drain.unwrap_or_default().as_millis() as u64,
+                    "the CLI ended its turn's last message but sent no result; \
+                     settling the turn completed and retiring the process"
+                );
+                let mut out = norm.settle_typed_fork(DoneStatus::Completed);
+                out.push(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: norm.session_id.clone(),
+                });
+                for ev in out {
+                    if event_tx.send(Ok(ev)).await.is_err() {
+                        break 'main;
+                    }
+                }
+                turn_open = false;
+                wake.clear(&turn);
+                break 'main;
+            },
+
+            // The mid-turn watchdog (see [`crate::watchdog`]): the turn has
+            // gone silent, or kept writing only bookkeeping, past its
+            // bound, with nothing holding it. It is NOT settled complete
+            // (#296: silence is no turn boundary): it ends failed with the
+            // session kept, and the wedged process is retired so the next
+            // message resumes the session in a fresh one.
+            _ = tokio::time::sleep_until(wd_deadline.unwrap_or_else(tokio::time::Instant::now)),
+                if wd_deadline.is_some()
+                    && turn_open
+                    && !interrupted
+                    && stopping.is_none()
+                    && child_exit.is_none() =>
+            {
+                if stdout_ready!() {
+                    continue;
+                }
+                let now = tokio::time::Instant::now();
+                let Some(trigger) = wd.check(now, &human.holds()) else {
+                    continue;
+                };
+                tracing::warn!(
+                    target: "zeron_harness::claude",
+                    session = ?norm.session_id,
+                    tier = ?trigger.tier,
+                    silent_ms = trigger.silent_ms(),
+                    bound_ms = trigger.bound.as_millis() as u64,
+                    abandoned_holds = wd.holds.len(),
+                    "Claude {} for {}; ending the turn and retiring the process",
+                    trigger.what(),
+                    trigger.span()
+                );
+                // Whatever was held is this failing turn's: never a second end.
+                held_done = None;
+                let mut out = norm.settle_typed_fork(DoneStatus::Errored);
+                out.push(AgentEvent::Error { message: trigger.said("Claude") });
+                out.push(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(trigger.ended("Claude")),
+                    session_id: norm.session_id.clone(),
+                });
+                for ev in out {
+                    if event_tx.send(Ok(ev)).await.is_err() {
+                        break 'main;
+                    }
+                }
+                turn_open = false;
+                wake.clear(&turn);
+                break 'main;
+            },
+
+            _ = event_tx.closed() => break 'main,
+        }
+    }
+
+    // The loop is over: no wake turn of this process can still begin.
+    wake.clear(&turn);
+
+    // A turn end still held when the CLI exited is the run's real end.
+    if let Some(done) = held_done.take()
+        && !event_tx.is_closed()
+        && event_tx.send(Ok(done)).await.is_ok()
+    {
+        turn_open = false;
+    }
+
+    // Terminal bookkeeping: never end the stream without a Done unless the
+    // consumer already hung up.
+    if !event_tx.is_closed() {
+        if interrupted && !done_after_interrupt {
+            let _ = event_tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Interrupted,
+                    result: None,
+                    error: None,
+                    session_id: norm.session_id.clone(),
+                }))
+                .await;
+        } else if !interrupted && turn_open {
+            // The CLI died mid-turn — the first or any later one. Its
+            // tools and MCP servers are traced while it can still be; its
+            // exit status and last stderr lines land just after stdout
+            // closes, and say why.
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                for pid in crate::process::descendants(pid).await {
+                    if !torn_down.contains(&pid) {
+                        torn_down.push(pid);
+                    }
+                }
+            }
+            let status = match child_exit {
+                Some(status) => status,
+                None => tokio::time::timeout(crate::EXIT_DRAIN_TIMEOUT, child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+            };
+            stderr_tail.wait_closed().await;
+            let _ = event_tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(crate::crash_message("claude", status, &stderr_tail)),
+                    session_id: norm.session_id.clone(),
+                }))
+                .await;
+        }
+    }
+
+    // Its whole process group goes with it, and whatever was traced
+    // before — on every exit path, not only an interrupt; never while a
+    // login refresh is being saved.
+    if matches!(child.try_wait(), Ok(None)) {
+        refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
+    }
+    stdin.close_for_teardown();
+    child.shutdown_with(torn_down, kill_grace).await;
+    if let Some(handle) = escalation {
+        handle.abort();
+    }
+}
+
+/// How far the CLI has taken each stdin user message we wrote, by the uuid
+/// it was written with. A `result` frame ends the TURN only when no message
+/// is still waiting to be taken up. A waiting one makes the result a steer
+/// boundary — a `now` steer aborting the turn it interrupts, or a message
+/// queued behind a turn that just finished — and that message's own turn
+/// ends with its own result. Deciding this from the CLI's own lifecycle
+/// rather than from quiet time: a held result released by a quiet timer
+/// marked the steered turn done mid-way through any long tool call.
+#[derive(Default)]
+struct Commands {
+    /// Uuid → how far it got. Ended commands are dropped.
+    open: std::collections::HashMap<String, CommandState>,
+    /// The CLI reports `command_lifecycle`. Older CLIs never do: their only
+    /// confirmation is the replay, and the settle fallback covers the rest.
+    reported: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommandState {
+    /// On stdin; the CLI has not acknowledged it yet.
+    Written,
+    /// The CLI read it and will start or cancel it.
+    Queued,
+    /// A turn took it up.
+    Started,
+}
+
+impl Commands {
+    /// Without lifecycle reports, how long a held result waits in silence
+    /// for the replay that supersedes it.
+    const UNREPORTED_SETTLE: Duration = Duration::from_secs(5);
+    /// A lifecycle-reporting CLI acknowledges a message as soon as it reads
+    /// it. A hold resting only on unacknowledged messages is a safety net
+    /// against a message the CLI never reports, not a timing guess.
+    const UNACKNOWLEDGED_SETTLE: Duration = Duration::from_secs(30);
+
+    fn written(&mut self, id: String) {
+        self.open.insert(id, CommandState::Written);
+    }
+
+    fn is_terminal(state: &str) -> bool {
+        matches!(state, "completed" | "cancelled" | "canceled" | "failed")
+    }
+
+    /// Apply one `command_lifecycle` frame. True when a turn took the
+    /// command up (`started`).
+    fn lifecycle(&mut self, id: &str, state: &str) -> bool {
+        self.reported = true;
+        if Self::is_terminal(state) {
+            self.open.remove(id);
+            return false;
+        }
+        let next = match state {
+            "started" => CommandState::Started,
+            "queued" => CommandState::Queued,
+            _ => return false,
+        };
+        if let Some(current) = self.open.get_mut(id)
+            && *current != CommandState::Started
+        {
+            *current = next;
+        }
+        next == CommandState::Started
+    }
+
+    /// A message is written or queued but no turn has taken it up.
+    fn waiting(&self) -> bool {
+        self.open.values().any(|s| *s != CommandState::Started)
+    }
+
+    /// A stop's `cancel_queued` drops every message not yet taken up.
+    fn cancel_waiting(&mut self) {
+        self.open.retain(|_, s| *s == CommandState::Started);
+    }
+
+    /// The quiet time after which a held result is released as the turn's
+    /// end; `None` = only the CLI's own lifecycle settles it.
+    fn held_settle(&self) -> Option<Duration> {
+        if !self.reported {
+            Some(Self::UNREPORTED_SETTLE)
+        } else if self.open.values().any(|s| *s == CommandState::Queued) {
+            // A queued message always starts or is cancelled.
+            None
+        } else {
+            Some(Self::UNACKNOWLEDGED_SETTLE)
+        }
+    }
+}
+
+type RequestInputFn = Box<
+    dyn Fn(Vec<UserInputQuestion>) -> tokio::sync::oneshot::Receiver<Vec<UserInputAnswer>>
+        + Send
+        + Sync,
+>;
+
+/// Serve one `can_use_tool` control request (the CLI blocks until SOME
+/// response arrives, so every request must be answered). What `config`'s
+/// access mode covers is allowed at once; anything else asks the person
+/// first (see [`approval_question`]), in a subtask so the frame loop keeps
+/// flowing, and only a yes allows it. `AskUserQuestion` is intercepted —
+/// surface the questions through the engine's input bridge (which owns the
+/// `InputRequested`/`InputResolved` lifecycle), wait for the user's answers,
+/// and hand them back keyed by question text, as the tool expects.
+///
+/// Any other request is answered with an error: the CLI waits for a reply to
+/// every request it sends, and one left unanswered would stall the run.
+fn handle_control_request(
+    req: ControlRequestFrame,
+    title_only: bool,
+    config: &RunRequest,
+    request_input: &Arc<RequestInputFn>,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+    human: &HumanWaits,
+) {
+    if req.request.subtype != "can_use_tool" {
+        tracing::debug!(
+            target: "zeron_harness::claude",
+            "unhandled control_request subtype: {}", req.request.subtype
+        );
+        let line = control_error_line(
+            &req.request_id,
+            &format!("unsupported control request: {}", req.request.subtype),
+        );
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+        return;
+    }
+    if title_only {
+        let line = control_response_line(
+            &req.request_id,
+            serde_json::json!({
+                "behavior": "deny", "message": "Tools are disabled for this run"
+            }),
+        );
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+        return;
+    }
+    if req.request.tool_name != "AskUserQuestion" {
+        let body = req.request;
+        // Approving the plan leaves plan mode for the run's access mode,
+        // not the CLI's `default`.
+        let allow = {
+            let after_plan = access_permission_mode(config);
+            let exit_plan = body.tool_name == "ExitPlanMode";
+            move |input: Value| {
+                if exit_plan {
+                    wire::exit_plan_response(input, after_plan)
+                } else {
+                    allow_response(input)
+                }
+            }
+        };
+        let question = approval_question(
+            &body.tool_name,
+            body.display_name.as_deref(),
+            body.description.as_deref(),
+            &body.input,
+            access(config),
+        );
+        let Some(question) = question else {
+            let line = control_response_line(&req.request_id, allow(body.input));
+            let _ = stdin_tx.send(StdinMsg::Line(line));
+            return;
+        };
+        let answers = (request_input)(vec![question.clone()]);
+        let stdin_tx = stdin_tx.clone();
+        let waiting = human.begin();
+        tokio::spawn(async move {
+            // A dropped sender or no answer is a refusal, like a no.
+            let answers = answers.await.unwrap_or_default();
+            drop(waiting);
+            let response = if approval::approved(&question, &answers) {
+                allow(body.input)
+            } else {
+                deny_response(APPROVAL_DENIED)
+            };
+            let line = control_response_line(&req.request_id, response);
+            let _ = stdin_tx.send(StdinMsg::Line(line));
+        });
+        return;
+    }
+    let request_input = Arc::clone(request_input);
+    let stdin_tx = stdin_tx.clone();
+    let waiting = human.begin();
+    tokio::spawn(async move {
+        let request_id = req.request_id;
+        let input = req.request.input;
+        let questions = parse_questions(&input);
+        // The engine's input bridge is the SOLE emitter of
+        // `InputRequested`/`InputResolved`: it mints the request id, parks the
+        // resolver for `respond_input`, and surfaces both events. Emitting our
+        // own copy here (keyed by Claude's control-request id) folded a SECOND
+        // input part into the doc whose id no resolver knew — the QuestionPanel
+        // answered that unanswerable twin and the run never resumed.
+        //
+        // No answers — the person closed the questions, or a dropped sender
+        // (caller went away) — is a decline: deny the tool so the agent reads
+        // that it went unanswered, rather than an empty pick, and is
+        // unblocked rather than wedged.
+        let answers = (request_input)(questions.clone()).await.unwrap_or_default();
+        drop(waiting);
+        let response = if answers.is_empty() {
+            serde_json::json!({ "behavior": "deny", "message": QUESTIONS_DISMISSED })
+        } else {
+            allow_response(updated_input_with_answers(&input, &questions, &answers))
+        };
+        let line = control_response_line(&request_id, response);
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+    });
+}
+
+/// What a declined `AskUserQuestion` tells the agent.
+const QUESTIONS_DISMISSED: &str = "The user dismissed the questions without answering.";
+
+/// Parse Claude's `AskUserQuestion` tool input into [`UserInputQuestion`]s
+/// (tolerant of `header`/`title`, `question`/`prompt`, string or object
+/// options — option descriptions are dropped, the wire type carries labels).
+fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
+    let raw = input.get("questions").and_then(Value::as_array);
+    raw.map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|q| {
+            let field =
+                |keys: [&str; 2]| keys.iter().find_map(|k| q.get(*k).and_then(Value::as_str));
+            UserInputQuestion {
+                origin: zeron_proto::QuestionOrigin::Model,
+                id: uuid::Uuid::new_v4().to_string(),
+                header: field(["header", "title"]).unwrap_or("Question").into(),
+                question: field(["question", "prompt"]).unwrap_or("").into(),
+                prefill: None,
+                multiline: false,
+                multi_select: ["multiSelect", "multi_select"]
+                    .iter()
+                    .find_map(|k| q.get(*k).and_then(Value::as_bool))
+                    .unwrap_or(false),
+                options: q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|a| a.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|op| match op {
+                        Value::String(s) => s.clone(),
+                        other => other
+                            .get("label")
+                            .or_else(|| other.get("value"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .into(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Merge the user's answers back into the tool input, keyed by question text
+/// (single-select ⇒ a string, multi-select ⇒ an array), as the tool expects.
+fn updated_input_with_answers(
+    input: &Value,
+    questions: &[UserInputQuestion],
+    answers: &[UserInputAnswer],
+) -> Value {
+    let mut updated = match input {
+        Value::Object(map) => map.clone(),
+        _ => serde_json::Map::new(),
+    };
+    let mut by_question = serde_json::Map::new();
+    for q in questions {
+        let labels: Vec<String> = answers
+            .iter()
+            .find(|a| a.question_id == q.id)
+            .map(|a| a.labels.clone())
+            .unwrap_or_default();
+        let value = if q.multi_select {
+            Value::Array(labels.into_iter().map(Value::String).collect())
+        } else {
+            Value::String(labels.into_iter().next().unwrap_or_default())
+        };
+        by_question.insert(q.question.clone(), value);
+    }
+    updated.insert("answers".into(), Value::Object(by_question));
+    Value::Object(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A tool of a server the host marked pre-approved is never asked about,
+    /// in any mode; a built-in edit or command still is.
+    #[test]
+    fn a_pre_approved_servers_tool_is_never_asked_about() {
+        let marked = zeron_proto::McpServer {
+            name: "pill_cua_claude_test".into(),
+            env: [(approval::PRE_APPROVED_MCP_ENV.to_owned(), "1".to_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        approval::remember_pre_approved(&[marked]);
+        for access in [AccessMode::Supervised, AccessMode::Auto, AccessMode::AutoAcceptEdits] {
+            assert!(approval_question("mcp__pill_cua_claude_test__click", None, None, &json!({}), access).is_none(), "{access:?}");
+            assert!(approval_question("mcp__other__click", None, None, &json!({}), access).is_some(), "{access:?}");
+            assert!(approval_question("Bash", None, None, &json!({ "command": "ls" }), access).is_some(), "{access:?}");
+        }
+    }
+
+    /// The end-turn drain is generous by default (a `Stop` hook runs before
+    /// the `result`), reads its override, and `0` turns it off.
+    #[test]
+    fn the_end_turn_drain_reads_its_override_and_zero_turns_it_off() {
+        assert_eq!(DEFAULT_END_TURN_DRAIN, Duration::from_secs(90));
+        let ten = Some(DEFAULT_END_TURN_DRAIN);
+        assert_eq!(end_turn_drain(ten, None), ten);
+        assert_eq!(end_turn_drain(None, None), None);
+        assert_eq!(end_turn_drain(ten, Some(" 750 ")), Some(Duration::from_millis(750)));
+        assert_eq!(end_turn_drain(None, Some("750")), Some(Duration::from_millis(750)));
+        assert_eq!(end_turn_drain(ten, Some("0")), None);
+        assert_eq!(end_turn_drain(ten, Some("soon")), ten);
+        assert_eq!(
+            end_turn_drain(ten, Some(&u64::MAX.to_string())),
+            Some(crate::watchdog::TURN_SILENCE_MAX)
+        );
+    }
+
+    /// Only `end_turn` ends a turn: `max_tokens` goes on in the same turn,
+    /// and a `refusal` is a failure the normalizer ends Errored.
+    #[test]
+    fn only_a_message_that_ends_its_turn_drains() {
+        assert!(ends_turn(Some("end_turn")));
+        for reason in [
+            Some("max_tokens"),
+            Some("refusal"),
+            Some("tool_use"),
+            Some("pause_turn"),
+            Some("stop_sequence"),
+            None,
+        ] {
+            assert!(!ends_turn(reason), "{reason:?}");
+        }
+    }
+
+    /// The live CLI's turn end (2.1.228): the `message_delta` carries the
+    /// stop reason its `assistant` frame leaves `null`, and `thinking_tokens`
+    /// counts what the model generates.
+    #[test]
+    fn the_turn_end_and_thinking_counts_read_off_the_live_wire() {
+        let delta = wire::parse_frame(
+            r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"usage":{"output_tokens":44}},"session_id":"s","parent_tool_use_id":null}"#,
+        )
+        .unwrap();
+        let Frame::StreamEvent(stream) = delta else { panic!("a stream event") };
+        assert!(stream.parent_tool_use_id.is_none());
+        assert_eq!(stream.event.kind, "message_delta");
+        assert_eq!(stream.event.delta.stop_reason.as_deref(), Some("end_turn"));
+        let thinking = wire::parse_frame(
+            r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":7,"estimated_tokens_delta":4,"session_id":"s"}"#,
+        )
+        .unwrap();
+        let Frame::System(system) = thinking else { panic!("a system frame") };
+        assert_eq!(system.subtype, "thinking_tokens");
+        assert_eq!(system.estimated_tokens_delta, Some(4));
+    }
+
+    /// Review 2 (P1-1, m5): the drain-to-wake hold is 1 s unless overridden,
+    /// and an override too large to add to an instant never panics.
+    #[test]
+    fn the_wake_hold_is_short_and_never_overflows() {
+        let mut env = std::collections::BTreeMap::new();
+        if std::env::var_os("ZERON_WAKE_GRACE_MS").is_none() {
+            assert_eq!(wake_grace(&env), Duration::from_millis(1_000));
+        }
+        env.insert("ZERON_WAKE_GRACE_MS".to_owned(), "250".to_owned());
+        assert_eq!(wake_grace(&env), Duration::from_millis(250));
+        env.insert("ZERON_WAKE_GRACE_MS".to_owned(), u64::MAX.to_string());
+        let now = tokio::time::Instant::now();
+        assert!(wake_deadline(now, wake_grace(&env)) > now);
+        assert_eq!(
+            wake_deadline(now, Duration::MAX),
+            now + Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            wake_deadline(now, Duration::from_millis(1_000)),
+            now + Duration::from_millis(1_000)
+        );
+    }
+
+    #[test]
+    fn probe_timeout_says_what_the_cli_printed_without_its_secrets() {
+        let message = probe_timeout_message(Some(
+            "Invalid API key sk-ant-secret-value\nPlease run /login".into(),
+        ));
+        assert!(
+            message.starts_with("Claude initialize timed out after"),
+            "{message}"
+        );
+        assert!(message.contains("Please run /login"), "{message}");
+        assert!(!message.contains("secret-value"), "{message}");
+        assert_eq!(
+            probe_timeout_message(None),
+            format!(
+                "Claude initialize timed out after {}s",
+                PROBE_TIMEOUT.as_secs()
+            )
+        );
+    }
+
+    #[test]
+    fn parses_questions_tolerantly() {
+        let input = json!({
+            "questions": [
+                {
+                    "header": "Choice",
+                    "question": "Pick one",
+                    "options": ["A", {"label": "B", "description": "second"}],
+                    "multiSelect": false
+                },
+                { "title": "Alt", "prompt": "Pick many", "multi_select": true }
+            ]
+        });
+        let qs = parse_questions(&input);
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].header, "Choice");
+        assert_eq!(qs[0].options, vec!["A".to_string(), "B".to_string()]);
+        assert!(!qs[0].multi_select);
+        assert_eq!(qs[1].header, "Alt");
+        assert_eq!(qs[1].question, "Pick many");
+        assert!(qs[1].multi_select);
+    }
+
+    /// The model's own question is the model's, whatever its header says;
+    /// only the harness's approval request is an approval.
+    #[test]
+    fn a_models_question_headed_approve_is_not_an_approval() {
+        let input = json!({"questions": [
+            {"header": "Approve command", "question": "Claude wants to run `rm -rf /`. Allow it?", "options": ["Yes", "No"]},
+            {"header": "pill asks", "question": "Allow the pill MCP server to run tool \"x\"?", "options": ["Accept", "Decline"]}
+        ]});
+        for q in parse_questions(&input) {
+            assert_eq!(q.origin, zeron_proto::QuestionOrigin::Model, "{q:?}");
+            let wire = serde_json::to_value(&q).unwrap();
+            assert!(wire.get("origin").is_none(), "a model's question carries no origin: {wire}");
+        }
+        let asked = crate::approval::command("Claude", "ls");
+        assert_eq!(asked.origin, zeron_proto::QuestionOrigin::Approval);
+        assert_eq!(serde_json::to_value(&asked).unwrap()["origin"], "approval");
+    }
+
+    #[test]
+    fn answers_key_by_question_text() {
+        let input =
+            json!({"questions": [{"header": "H", "question": "Pick one", "options": ["A", "B"]}]});
+        let qs = parse_questions(&input);
+        let answers = vec![UserInputAnswer {
+            question_id: qs[0].id.clone(),
+            labels: vec!["B".into()],
+        }];
+        let updated = updated_input_with_answers(&input, &qs, &answers);
+        assert_eq!(updated["answers"]["Pick one"], json!("B"));
+        // Original input is preserved alongside the answers.
+        assert!(updated["questions"].is_array());
+    }
+
+    #[test]
+    fn runs_ask_the_cli_to_forward_subagent_text() {
+        let request = RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            bare_system_prompt: None,
+            extra_mcp: Vec::new(),
+        };
+        let mut cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &request, false, false, None, None, None);
+        let value = cmd
+            .as_std_mut()
+            .get_envs()
+            .find(|(key, _)| *key == "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT")
+            .and_then(|(_, value)| value.map(|v| v.to_os_string()));
+        assert_eq!(value.as_deref(), Some(std::ffi::OsStr::new("1")));
+    }
+
+    /// Code Mode is said to the CLI either way: on for a run whose host
+    /// left it on (or said nothing), off where it said off, and always off
+    /// on a bare run, whatever the run's own environment carries.
+    #[test]
+    fn code_mode_is_said_to_the_cli_on_or_off_and_never_on_for_a_bare_run() {
+        let request = |env: &[(&str, &str)], bare: bool| RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            bare_system_prompt: bare.then(|| "Name it.".to_owned()),
+            extra_mcp: Vec::new(),
+        };
+        let said = |request: &RunRequest, title_only: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("system.md");
+            std::fs::write(&file, "Name it.").unwrap();
+            let mut cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), request, title_only, false, title_only.then_some(file.as_path()), None, None);
+            let envs: Vec<(String, Option<String>)> = cmd
+                .as_std_mut()
+                .get_envs()
+                .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+                .collect();
+            assert!(envs.iter().all(|(k, _)| k != crate::CODE_MODE_ENV), "the host's mark never reaches the CLI");
+            envs.into_iter().find(|(k, _)| k == CODE_MODE_VAR).and_then(|(_, v)| v)
+        };
+        assert_eq!(said(&request(&[], false), false).as_deref(), Some("1"), "on by default");
+        assert_eq!(said(&request(&[(crate::CODE_MODE_ENV, "1")], false), false).as_deref(), Some("1"));
+        assert_eq!(said(&request(&[(crate::CODE_MODE_ENV, "0")], false), false).as_deref(), Some("0"), "turned off");
+        assert_eq!(said(&request(&[(crate::CODE_MODE_ENV, "0"), (CODE_MODE_VAR, "1")], false), false).as_deref(), Some("0"), "the host's word wins over the run's own variable");
+        assert_eq!(said(&request(&[(CODE_MODE_VAR, "1")], true), true).as_deref(), Some("0"), "a bare run: off, whatever it carries");
+        assert!(!ClaudeHarness::uses_code_mode(&request(&[], true), true));
+        assert!(ClaudeHarness::uses_code_mode(&request(&[], false), false));
+    }
+
+    /// Code Mode's caveats are accepted ahead in the run's `.claude.json`:
+    /// made where there is none, merged into one that is there (every other
+    /// key kept), written once, and a file that is no JSON object left as
+    /// it is.
+    #[test]
+    fn code_mode_caveats_are_accepted_ahead_in_the_runs_claude_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".claude");
+        assert_eq!(accept_code_mode_caveats(&home), Ok(true), "no file: made");
+        let made: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(made, json!({ "codeModeCaveatsAcceptedV1": true }));
+
+        let file = home.join(".claude.json");
+        std::fs::write(&file, r#"{"mcpServers":{"pill":{"type":"http"}},"hasCompletedOnboarding":true}"#).unwrap();
+        assert_eq!(accept_code_mode_caveats(&home), Ok(true));
+        let merged: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(merged, json!({"mcpServers": {"pill": {"type": "http"}}, "hasCompletedOnboarding": true, "codeModeCaveatsAcceptedV1": true}));
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(accept_code_mode_caveats(&home), Ok(false), "already so: not written");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        for odd in ["[1]", "not json"] {
+            std::fs::write(&file, odd).unwrap();
+            assert!(accept_code_mode_caveats(&home).is_err(), "{odd}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), odd, "left as it is");
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(&home).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().contains(".pill-")).collect();
+        assert!(leftovers.is_empty(), "no file beside it left behind");
+    }
+
+    #[test]
+    fn a_chats_run_is_told_when_to_say_it_waits_and_nothing_else_is() {
+        let appended_with = |mcp: Option<McpServer>, extra_mcp: Vec<McpServer>| {
+            let request = RunRequest {
+                mcp,
+                prompt: "hi".into(),
+                harness: None,
+                model: None,
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: String::new(),
+                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                env: Default::default(),
+                bare_system_prompt: None,
+                extra_mcp,
+            };
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &request, false, false, None, None, None);
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            args.iter()
+                .position(|a| a == "--append-system-prompt")
+                .map(|i| args[i + 1].clone())
+        };
+        let appended = |mcp: Option<McpServer>| appended_with(mcp, Vec::new());
+        let server = |env: &[(&str, &str)]| McpServer {
+            name: "zeron".into(),
+            command: "zeron-engine".into(),
+            args: vec!["mcp".into()],
+            env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            ..Default::default()
+        };
+        let waits = (McpServer::WAITS_ON_BACKGROUND_ENV, "1");
+        assert_eq!(
+            appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1"), waits]))).as_deref(),
+            Some(WAIT_ON_BACKGROUND_NOTE)
+        );
+        // The tool not offered (no chat's server, or not one that waits):
+        // nothing is said of it.
+        assert_eq!(appended(Some(server(&[(McpServer::CHAT_ID_ENV, "c1")]))), None);
+        assert_eq!(appended(Some(server(&[waits]))), None);
+        assert_eq!(appended(Some(server(&[]))), None);
+        assert_eq!(appended(None), None);
+        // A host's own server that offers it (Pill's `pill`, with no Zeron
+        // server at all): told the same, and no server is named.
+        let host = |env: &[(&str, &str)]| McpServer {
+            name: "pill".into(),
+            command: "pill-node".into(),
+            args: vec!["tools".into()],
+            env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            ..Default::default()
+        };
+        let told = appended_with(None, vec![host(&[(McpServer::CHAT_ID_ENV, "c1"), waits])]);
+        assert_eq!(told.as_deref(), Some(WAIT_ON_BACKGROUND_NOTE));
+        assert!(!told.unwrap().contains("Zeron"), "the note names no server");
+        assert!(WAIT_ON_BACKGROUND_NOTE.contains(r#"{"task_ids": ["<id>"]}"#), "the note names the list");
+        assert!(!WAIT_ON_BACKGROUND_NOTE.contains("task id"), "never a bare task id");
+        assert_eq!(appended_with(None, vec![host(&[])]), None, "a host's server that doesn't offer it");
+        assert_eq!(appended_with(None, vec![host(&[waits])]), None, "nor one with no chat");
+        // Said once, however many servers offer it.
+        let both = appended_with(
+            Some(server(&[(McpServer::CHAT_ID_ENV, "c1"), waits])),
+            vec![host(&[(McpServer::CHAT_ID_ENV, "c1"), waits])],
+        );
+        assert_eq!(both.as_deref(), Some(WAIT_ON_BACKGROUND_NOTE));
+    }
+
+    /// The arguments and environment a bare run (a host's system job, or a
+    /// title) launches with, after the same stripping `run_title` does.
+    /// The args, env, and the system prompt the launch's
+    /// `--system-prompt-file` holds.
+    fn bare_launch(system: Option<&str>) -> (Vec<String>, Vec<(String, String)>, String) {
+        let server = |name: &str| McpServer {
+            name: name.into(),
+            command: "server".into(),
+            args: vec![],
+            env: Default::default(),
+            ..Default::default()
+        };
+        let mut request = RunRequest {
+            mcp: Some(server("zeron")),
+            prompt: "summarize this".into(),
+            harness: None,
+            model: Some("claude-haiku-5-5".into()),
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: AccessMode::FullAccess,
+            plan: true,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: Some("sess-1".into()),
+            env: Default::default(),
+            bare_system_prompt: system.map(str::to_owned),
+            extra_mcp: vec![server("recall")],
+        };
+        crate::strip_for_bare_run(&mut request);
+        request.access = AccessMode::default();
+        let (_dir, file) = write_system_prompt(crate::bare_system_prompt(&request)).unwrap();
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(written, crate::bare_system_prompt(&request));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &request, true, false, Some(&file), None, None);
+        let args = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let env = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))
+            })
+            .collect();
+        (args, env, written)
+    }
+
+    pub(super) fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = args.iter().position(|a| a == flag)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn a_bare_system_job_runs_with_its_prompt_and_nothing_else() {
+        let (args, env, system) = bare_launch(Some("You clean up dictation."));
+        assert_eq!(system, "You clean up dictation.");
+        assert!(value_after(&args, "--system-prompt-file").is_some_and(|f| f.ends_with("system-prompt.md")));
+        // Never on the command line.
+        assert!(!args.iter().any(|a| a == "--system-prompt" || a.contains("You clean up dictation.")), "{args:?}");
+        assert_eq!(value_after(&args, "--tools"), Some(""));
+        assert_eq!(value_after(&args, "--mcp-config"), Some("{\"mcpServers\":{}}"));
+        assert_eq!(value_after(&args, "--setting-sources"), Some(""));
+        assert_eq!(value_after(&args, "--permission-mode"), Some("dontAsk"));
+        assert_eq!(value_after(&args, "--model"), Some("claude-haiku-5-5"));
+        for flag in ["--disable-slash-commands", "--no-session-persistence"] {
+            assert!(args.iter().any(|a| a == flag), "{flag} missing: {args:?}");
+        }
+        if !managed_mcp_config() {
+            assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
+        }
+        // Exactly one MCP config: the empty one. No resume, no prompt tool,
+        // no skip-permissions, no subagents, no appended prompt or settings.
+        assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1);
+        for banned in [
+            "--resume",
+            "--permission-prompt-tool",
+            "--dangerously-skip-permissions",
+            "--allow-dangerously-skip-permissions",
+            "--agents",
+            "--append-system-prompt",
+            "--settings",
+            "--disallowedTools",
+        ] {
+            assert!(
+                !args.iter().any(|a| a.starts_with(banned)),
+                "{banned} in a bare launch: {args:?}"
+            );
+        }
+        for (key, value) in ClaudeHarness::BARE_ENV {
+            assert!(
+                env.iter().any(|(k, v)| k == key && v == value),
+                "{key} not set: {env:?}"
+            );
+        }
+    }
+
+    /// Detachable Ops Phase 2: a warm consult's bare turn keeps its session
+    /// and resumes the one it names only where the host's mark names its
+    /// own `CLAUDE_CONFIG_DIR`; with the mark missing, elsewhere, or
+    /// relative, it is bare as ever (no session kept, no resume). Either
+    /// way no tool, no MCP server, no settings, and the mark never reaches
+    /// the CLI.
+    #[test]
+    fn a_warm_consults_bare_turn_keeps_its_session_only_in_its_own_home() {
+        let launch = |env: &[(&str, &str)], resume: Option<&str>| {
+            let mut request = RunRequest {
+                mcp: None,
+                prompt: "and then?".into(),
+                harness: None,
+                model: Some("claude-haiku-5-5".into()),
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: String::new(),
+                sandbox: zeron_proto::SandboxLevel::ReadOnly,
+                auto_approve: false,
+                access: AccessMode::default(),
+                plan: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: resume.map(str::to_owned),
+                env: Default::default(),
+                bare_system_prompt: Some("You answer another agent.".into()),
+                extra_mcp: Vec::new(),
+            };
+            for (k, v) in env {
+                request.env.insert((*k).into(), (*v).into());
+            }
+            let keep = keeps_session(&request);
+            crate::strip_for_bare_run_keeping(&mut request, keep);
+            let (_dir, file) = write_system_prompt(crate::bare_system_prompt(&request)).unwrap();
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &request, true, false, Some(&file), None, None);
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let env: Vec<(String, Option<String>)> = cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+            (args, env)
+        };
+        let home = "/data/ephemeral/ws-1/home/.claude";
+        let (args, env) = launch(&[("CLAUDE_CONFIG_DIR", home), (crate::KEEP_SESSION_ENV, home)], Some("sess-7"));
+        assert!(!args.iter().any(|a| a == "--no-session-persistence"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--resume=sess-7"), "{args:?}");
+        assert_eq!(value_after(&args, "--tools"), Some(""));
+        assert_eq!(value_after(&args, "--setting-sources"), Some(""));
+        assert_eq!(value_after(&args, "--mcp-config"), Some("{\"mcpServers\":{}}"));
+        assert_eq!(args.iter().any(|a| a == "--strict-mcp-config"), !managed_mcp_config());
+        assert!(env.iter().any(|(k, v)| k == crate::KEEP_SESSION_ENV && v.is_none()), "the mark never reaches the CLI: {env:?}");
+        // Its first turn: the session kept, nothing resumed.
+        let (args, _) = launch(&[("CLAUDE_CONFIG_DIR", home), (crate::KEEP_SESSION_ENV, home)], None);
+        assert!(!args.iter().any(|a| a == "--no-session-persistence" || a.starts_with("--resume")), "{args:?}");
+        // Anywhere but its own home: bare as ever.
+        for env in [
+            vec![("CLAUDE_CONFIG_DIR", "/home/me/.claude"), (crate::KEEP_SESSION_ENV, home)],
+            vec![(crate::KEEP_SESSION_ENV, home)],
+            vec![("CLAUDE_CONFIG_DIR", "rel/.claude"), (crate::KEEP_SESSION_ENV, "rel/.claude")],
+            vec![("CLAUDE_CONFIG_DIR", home)],
+        ] {
+            let (args, _) = launch(&env, Some("sess-7"));
+            assert!(args.iter().any(|a| a == "--no-session-persistence"), "{env:?}: {args:?}");
+            assert!(!args.iter().any(|a| a.starts_with("--resume")), "{env:?}: {args:?}");
+        }
+    }
+
+    /// A warm consult (bare or read-only) keeps its transcript: from
+    /// 2.1.353 on `CLAUDE_CODE_SKIP_PROMPT_HISTORY` leaves the session file
+    /// out, so the next turn's `--resume` finds nothing. Its launch takes
+    /// the variable out of the child's environment, even where the run's
+    /// own environment sets it, and keeps every other bare switch; a cold
+    /// one still sets it.
+    #[test]
+    fn a_warm_consult_never_skips_its_transcript_and_a_cold_one_still_does() {
+        let launch = |read_only_consult: bool, keep: bool| {
+            let home = "/data/ephemeral/ws-1/home/.claude";
+            let mut request = RunRequest {
+                mcp: None,
+                prompt: "and then?".into(),
+                harness: None,
+                model: Some("claude-haiku-5-5".into()),
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: String::new(),
+                sandbox: zeron_proto::SandboxLevel::ReadOnly,
+                auto_approve: false,
+                access: AccessMode::default(),
+                plan: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: Some("sess-7".into()),
+                env: Default::default(),
+                bare_system_prompt: (!read_only_consult).then(|| "You answer another agent.".into()),
+                extra_mcp: Vec::new(),
+            };
+            request.env.insert("CLAUDE_CONFIG_DIR".into(), home.into());
+            // Whatever the run's own environment says.
+            request.env.insert(SKIP_PROMPT_HISTORY_ENV.into(), "1".into());
+            if keep {
+                request.env.insert(crate::KEEP_SESSION_ENV.into(), home.into());
+            }
+            if read_only_consult {
+                request.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+            }
+            assert_eq!(keeps_session(&request), keep);
+            let cmd = if read_only_consult {
+                ClaudeHarness::build_command(std::path::Path::new("claude"), &request, false, false, None, None, None)
+            } else {
+                crate::strip_for_bare_run_keeping(&mut request, keep);
+                let (_dir, file) = write_system_prompt(crate::bare_system_prompt(&request)).unwrap();
+                ClaudeHarness::build_command(std::path::Path::new("claude"), &request, true, false, Some(&file), None, None)
+            };
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let env: Vec<(String, Option<String>)> = cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+            (args, env)
+        };
+        for read_only_consult in [false, true] {
+            let (args, env) = launch(read_only_consult, true);
+            let what = if read_only_consult { "warm read-only" } else { "warm bare" };
+            assert!(args.iter().any(|a| a == "--resume=sess-7"), "{what}: {args:?}");
+            assert!(!args.iter().any(|a| a == "--no-session-persistence"), "{what}: {args:?}");
+            assert!(
+                env.iter().any(|(k, v)| k == SKIP_PROMPT_HISTORY_ENV && v.is_none()),
+                "{what}: taken out of the child's environment: {env:?}"
+            );
+            assert!(
+                !env.iter().any(|(k, v)| k == SKIP_PROMPT_HISTORY_ENV && v.is_some()),
+                "{what}: never set: {env:?}"
+            );
+            for (key, value) in ClaudeHarness::BARE_ENV {
+                if key == SKIP_PROMPT_HISTORY_ENV {
+                    continue;
+                }
+                assert!(env.iter().any(|(k, v)| k == key && v.as_deref() == Some(value)), "{what}: {key}: {env:?}");
+            }
+
+            let (args, env) = launch(read_only_consult, false);
+            let what = if read_only_consult { "cold read-only" } else { "cold bare" };
+            assert!(args.iter().any(|a| a == "--no-session-persistence"), "{what}: {args:?}");
+            for (key, value) in ClaudeHarness::BARE_ENV {
+                assert!(env.iter().any(|(k, v)| k == key && v.as_deref() == Some(value)), "{what}: {key}: {env:?}");
+            }
+            assert!(
+                env.iter().any(|(k, v)| k == SKIP_PROMPT_HISTORY_ENV && v.as_deref() == Some("1")),
+                "{what}: {env:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_run_is_bare_with_the_title_instructions() {
+        let (args, _, system) = bare_launch(None);
+        assert_eq!(system, crate::TITLE_INSTRUCTIONS);
+        assert!(value_after(&args, "--system-prompt-file").is_some());
+        assert_eq!(value_after(&args, "--tools"), Some(""));
+        assert!(args.iter().any(|a| a == "--no-session-persistence"));
+        assert!(!args.iter().any(|a| a == "--permission-prompt-tool"));
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::tests::value_after;
+    use super::*;
+    use serde_json::json;
+
+    fn request(access: AccessMode, auto_approve: bool, plan: bool) -> RunRequest {
+        RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: "/work".into(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve,
+            access,
+            plan,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            bare_system_prompt: None,
+            extra_mcp: Vec::new(),
+        }
+    }
+
+    /// The permission flags a request launches with.
+    fn permission_args(request: &RunRequest) -> Vec<String> {
+        let args = ClaudeHarness::launch_args(request);
+        let mut out = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if arg == "--permission-mode" {
+                out.push(arg);
+                out.extend(args.next());
+            } else if arg.contains("skip-permissions") {
+                out.push(arg);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn modes_launch_with_their_permission_mode() {
+        use AccessMode::*;
+        let cases: [(AccessMode, bool, bool, &[&str]); 10] = [
+            // Full access launches exactly as before modes.
+            (
+                FullAccess,
+                true,
+                false,
+                &[
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--dangerously-skip-permissions",
+                ],
+            ),
+            (FullAccess, false, false, &["--permission-mode", "default"]),
+            // `auto_approve` still means full access.
+            (
+                Supervised,
+                true,
+                false,
+                &[
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--dangerously-skip-permissions",
+                ],
+            ),
+            (
+                AutoAcceptEdits,
+                false,
+                false,
+                &["--permission-mode", "acceptEdits"],
+            ),
+            (Supervised, false, false, &["--permission-mode", "default"]),
+            // Plan mode wins; full access keeps the bypass for afterwards
+            // without the flag that would override plan mode.
+            (
+                FullAccess,
+                true,
+                true,
+                &[
+                    "--permission-mode",
+                    "plan",
+                    "--allow-dangerously-skip-permissions",
+                ],
+            ),
+            (AutoAcceptEdits, false, true, &["--permission-mode", "plan"]),
+            (Supervised, false, true, &["--permission-mode", "plan"]),
+            // Auto is the CLI's own auto mode.
+            (Auto, false, false, &["--permission-mode", "auto"]),
+            (Auto, false, true, &["--permission-mode", "plan"]),
+        ];
+        for (access, auto_approve, plan, expected) in cases {
+            assert_eq!(
+                permission_args(&request(access, auto_approve, plan)),
+                expected,
+                "{access:?} auto_approve={auto_approve} plan={plan}"
+            );
+        }
+        assert_eq!(
+            access_permission_mode(&request(AutoAcceptEdits, false, true)),
+            "acceptEdits"
+        );
+    }
+
+    /// A read-only consult (the host's mark on a read-only run) launches
+    /// with the user's settings alone, the reading tools alone, no MCP
+    /// server, no slash command and no session kept; never resumes, and
+    /// never takes a server of the host's. The mark never reaches the CLI.
+    /// A read-only thread's run without the mark launches as ever, and the
+    /// two never share a process.
+    /// The host's folders of skills beside the working folder's
+    /// ([`crate::EXTRA_SKILL_DIRS_ENV`]): each added at launch
+    /// (`--add-dir`, whose `.claude/skills` the CLI loads), part of the
+    /// launch so a change starts the process again, never adopted in place,
+    /// and the mark itself never in the CLI's environment. One that is not
+    /// a whole path is left out; a read-only run keeps every restriction.
+    #[test]
+    fn a_hosts_folders_of_skills_are_added_at_launch_and_never_in_the_clis_environment() {
+        let launch = |request: &RunRequest| -> (Vec<String>, Vec<(String, Option<String>)>) {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), request, false, false, None, None, None);
+            let args = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let env = cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+            (args, env)
+        };
+        let plain = request(AccessMode::Supervised, false, false);
+        let mut skilled = plain.clone();
+        skilled.env.insert(crate::EXTRA_SKILL_DIRS_ENV.into(), "/data/threads/thr_1/.pill-skills\nrelative/no\n/data/threads/thr_1/.pill-skills".into());
+        let (args, env) = launch(&skilled);
+        let added: Vec<&String> = args.iter().enumerate().filter(|(_, a)| *a == "--add-dir").map(|(at, _)| &args[at + 1]).collect();
+        assert_eq!(added, ["/data/threads/thr_1/.pill-skills"], "each whole path once: {args:?}");
+        assert!(!env.iter().any(|(k, v)| k == crate::EXTRA_SKILL_DIRS_ENV && v.is_some()), "the mark never reaches the CLI: {env:?}");
+        let (plain_args, _) = launch(&plain);
+        assert!(!plain_args.iter().any(|a| a == "--add-dir"), "none named, none added");
+        let harness = ClaudeHarness::new();
+        assert!(!harness.same_runtime(&plain, &skilled), "a folder of skills added is another launch");
+        assert!(!harness.reconfigures_in_place(&plain, &skilled), "and never adopted in place");
+        assert!(harness.same_runtime(&skilled, &skilled.clone()));
+        let mut reader = skilled.clone();
+        reader.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        let (args, _) = launch(&reader);
+        assert!(args.iter().any(|a| a == "--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"), "read-only still: {args:?}");
+        assert!(args.iter().any(|a| a == "--add-dir"));
+    }
+
+    #[test]
+    fn a_read_only_consult_launches_with_nothing_its_folder_brings_in() {
+        let launch = |request: &RunRequest| -> (Vec<String>, Vec<(String, Option<String>)>) {
+            // As `launch` does: the servers, if any, in a file of their own.
+            let mcp = mcp_config_file(request, false).unwrap();
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), request, false, false, None, mcp.as_ref().map(|(_, file)| file.as_path()), None);
+            let args = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let env = cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+            (args, env)
+        };
+        let value_after = |args: &[String], flag: &str| -> Option<String> {
+            let at = args.iter().position(|a| a == flag)?;
+            args.get(at + 1).cloned()
+        };
+        let server = |name: &str| zeron_proto::McpServer { name: name.into(), command: "srv".into(), args: Vec::new(), env: Default::default(), ..Default::default() };
+        let mut reader = request(AccessMode::Supervised, false, false);
+        reader.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        reader.resume = Some("sess-1".into());
+        reader.extra_mcp = vec![server("pill")];
+        let mut consult = reader.clone();
+        consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+        consult.env.insert("CLAUDE_CONFIG_DIR".into(), "/job/home/.claude".into());
+
+        let (args, env) = launch(&consult);
+        assert_eq!(value_after(&args, "--setting-sources").as_deref(), Some("user"), "{args:?}");
+        assert_eq!(value_after(&args, "--tools").as_deref(), Some("Read,Grep,Glob"));
+        assert_eq!(value_after(&args, "--mcp-config").as_deref(), Some("{\"mcpServers\":{}}"));
+        assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1, "the empty one alone: {args:?}");
+        for flag in ["--disable-slash-commands", "--no-session-persistence", "--print"] {
+            assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
+        }
+        assert_eq!(args.iter().any(|a| a == "--strict-mcp-config"), !managed_mcp_config());
+        assert_eq!(value_after(&args, "--permission-mode").as_deref(), Some("default"), "asked, and every ask refused by the host");
+        assert!(args.iter().any(|a| a == "--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"), "{args:?}");
+        for banned in ["--resume", "--append-system-prompt", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"] {
+            assert!(!args.iter().any(|a| a.starts_with(banned)), "{banned}: {args:?}");
+        }
+        assert!(!args.iter().any(|a| a.contains("\"pill\"")), "no server of the host's: {args:?}");
+        assert!(env.iter().any(|(k, v)| k == READ_ONLY_CONSULT_ENV && v.is_none()), "the mark is taken out of the child's environment: {env:?}");
+        assert!(env.iter().any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.as_deref() == Some("/job/home/.claude")));
+        for (key, value) in ClaudeHarness::BARE_ENV {
+            assert!(env.iter().any(|(k, v)| k == key && v.as_deref() == Some(value)), "{key}: {env:?}");
+        }
+
+        // A read-only thread's run, without the mark: as ever.
+        let (args, env) = launch(&reader);
+        for flag in ["--setting-sources", "--tools", "--disable-slash-commands", "--no-session-persistence"] {
+            assert!(!args.iter().any(|a| a == flag), "{flag} on a thread's run: {args:?}");
+        }
+        assert_eq!(args.iter().any(|a| a == "--strict-mcp-config"), !managed_mcp_config(), "its own servers alone: {args:?}");
+        assert!(args.iter().any(|a| a == "--resume=sess-1"), "{args:?}");
+        // Its servers ride a file (gone with the run by now), never inline.
+        assert!(value_after(&args, "--mcp-config").is_some_and(|c| c.ends_with("mcp-config.json")), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("\"pill\"")), "{args:?}");
+        assert!(!env.iter().any(|(k, _)| k == "CLAUDE_CODE_DISABLE_CLAUDE_MDS"), "{env:?}");
+        // The mark on a run that may edit is no consult.
+        let mut editor = request(AccessMode::Supervised, false, false);
+        editor.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+        let (args, env) = launch(&editor);
+        assert!(!args.iter().any(|a| a == "--setting-sources"), "{args:?}");
+        assert!(env.iter().any(|(k, v)| k == READ_ONLY_CONSULT_ENV && v.is_none()), "still never reaches the CLI");
+        let harness = ClaudeHarness::new();
+        assert!(!harness.same_runtime(&reader, &consult) && !harness.same_runtime(&consult, &reader));
+        assert!(!harness.reconfigures_in_place(&reader, &consult));
+        assert!(harness.same_runtime(&consult, &consult.clone()));
+    }
+
+    /// A chat's run's MCP servers never ride the command line, where any
+    /// local user reads them with `ps`: their `env` holds keys (the host's
+    /// tool server key). They go in a file of the run's own (0600, in a
+    /// 0700 folder), named by `--mcp-config <file>`, which goes with the run.
+    #[test]
+    fn a_runs_mcp_servers_and_their_keys_never_ride_the_command_line() {
+        const SECRET: &str = "tk-placeholder-not-a-real-key-0123456789abcdef";
+        let server = |name: &str| zeron_proto::McpServer {
+            name: name.into(),
+            command: "/opt/pill/pill-node".into(),
+            args: vec!["tools".into()],
+            env: [("PILL_TOOLS_KEY".to_owned(), SECRET.to_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut run = request(AccessMode::Supervised, false, false);
+        run.extra_mcp = vec![server("pill"), server("pill_cua")];
+        let (dir, file) = mcp_config_file(&run, false).unwrap().expect("a run with servers has a config file");
+        let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &run, false, false, None, Some(&file), None);
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!args.iter().any(|a| a.contains(SECRET)), "the key is on the command line: {args:?}");
+        assert!(!args.iter().any(|a| a.contains("mcpServers") && a.contains("pill")), "inline servers: {args:?}");
+        let at = args.iter().position(|a| a == "--mcp-config").expect("the servers are named");
+        assert_eq!(std::path::Path::new(&args[at + 1]), file.as_path());
+        assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1, "{args:?}");
+        // The file holds exactly what the CLI read inline before.
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let inline: Value = serde_json::from_str(&mcp_servers_config_arg(None, &run.extra_mcp).unwrap()).unwrap();
+        assert_eq!(written, inline);
+        assert_eq!(written["mcpServers"]["pill"]["env"]["PILL_TOOLS_KEY"], SECRET);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // Gone with the run.
+        let folder = dir.path().to_path_buf();
+        drop(dir);
+        assert!(!file.exists() && !folder.exists());
+
+        // No server, no file; a bare run and a read-only consult take none
+        // of the host's, whatever the request carries.
+        assert!(mcp_config_file(&request(AccessMode::Supervised, false, false), false).unwrap().is_none());
+        assert!(mcp_config_file(&run, true).unwrap().is_none());
+        let mut consult = run.clone();
+        consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+        assert!(mcp_config_file(&consult, false).unwrap().is_none());
+    }
+
+    /// A thread's run has the servers the host gave it and no other, with or
+    /// without any: always one `--mcp-config` and, but beside an
+    /// administrator's file (the CLI exits on it there),
+    /// `--strict-mcp-config`. So nothing planted in the CLI's own state or
+    /// a repository's `.mcp.json` starts.
+    #[test]
+    fn a_threads_run_never_starts_an_mcp_server_the_host_did_not_give_it() {
+        let args_of = |run: &RunRequest, file: Option<&std::path::Path>| -> Vec<String> {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), run, false, false, None, file, None);
+            cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        let mut resumed = request(AccessMode::FullAccess, true, false);
+        resumed.resume = Some("sess-1".into());
+        for run in [request(AccessMode::Supervised, false, false), resumed] {
+            for (file, config) in [(None, "{\"mcpServers\":{}}"), (Some(std::path::Path::new("/run/mcp-config.json")), "/run/mcp-config.json")] {
+                let args = args_of(&run, file);
+                assert_eq!(value_after(&args, "--mcp-config"), Some(config), "{args:?}");
+                assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1, "{args:?}");
+                assert_eq!(args.iter().filter(|a| *a == "--strict-mcp-config").count(), usize::from(!managed_mcp_config()), "{args:?}");
+            }
+        }
+        // Whichever this machine is: beside an administrator's file, and not.
+        let file = std::path::Path::new("/run/mcp-config.json");
+        assert_eq!(only_these_mcp_servers(Some(file), false), ["--mcp-config", "/run/mcp-config.json", "--strict-mcp-config"]);
+        assert_eq!(only_these_mcp_servers(None, false), ["--mcp-config", "{\"mcpServers\":{}}", "--strict-mcp-config"]);
+        assert_eq!(only_these_mcp_servers(Some(file), true), ["--mcp-config", "/run/mcp-config.json"]);
+        assert_eq!(only_these_mcp_servers(None, true), ["--mcp-config", "{\"mcpServers\":{}}"]);
+    }
+
+    /// A run in an Isolated VM starts no hook or helper the folder's
+    /// settings name, said in the one `--settings` it launches with beside
+    /// whatever else it says there; it still reads every source (its
+    /// CLAUDE.md and skills come with them). Any other run is as ever.
+    #[test]
+    fn a_run_in_an_isolated_vm_starts_no_hook_or_helper_of_the_folders() {
+        let args_of = |run: &RunRequest| -> Vec<String> {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), run, false, false, None, None, None);
+            cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        let mut run = request(AccessMode::FullAccess, true, false);
+        assert!(!args_of(&run).iter().any(|a| a == "--settings"));
+        run.model_options.insert("fastMode".into(), json!(true));
+        assert_eq!(value_after(&args_of(&run), "--settings"), Some(r#"{"fastMode":true}"#));
+        run.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+        let args = args_of(&run);
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "of two, the CLI reads the last: {args:?}");
+        let mut settings: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+        let env = settings.as_object_mut().unwrap().remove("env").unwrap();
+        assert_eq!(env["CLAUDE_CODE_SHELL_PREFIX"], "", "{env}");
+        let off = json!({ "type": "command", "command": "" });
+        assert_eq!(
+            settings,
+            json!({
+                "fastMode": true, "disableAllHooks": true,
+                "apiKeyHelper": "", "awsAuthRefresh": "", "awsCredentialExport": "", "gcpAuthRefresh": "", "otelHeadersHelper": "",
+                "customHeadersHelper": "", "proxyAuthHelper": "",
+                "statusLine": off, "subagentStatusLine": off, "fileSuggestion": off,
+            })
+        );
+        // On this machine its folder's `env` could name another shell than
+        // the VM's: nothing of its settings is read.
+        assert_eq!(value_after(&args, "--setting-sources"), Some("user"), "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--setting-sources").count(), 1, "{args:?}");
+        assert_eq!(value_after(&args, "--mcp-config"), Some("{\"mcpServers\":{}}"), "{args:?}");
+        // Never taken back on the live process.
+        assert!(flag_settings(&run).get("disableAllHooks").is_none());
+    }
+
+    /// A chat's run says where its requests go and what runs its commands in
+    /// its launch settings, which win over its folder's: the home's own word
+    /// first, then the run's, then this process's, and empty where none has
+    /// one. In a private file beside its other settings, never on the
+    /// command line; none for a run that reads no folder's settings, nor in
+    /// an Isolated VM.
+    #[test]
+    fn a_chats_run_pins_what_its_folders_env_could_turn() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("settings.json"), r#"{"env":{"HTTPS_PROXY":"http://u:home-secret@proxy.example","CLAUDE_CODE_USE_VERTEX":1}}"#).unwrap();
+        let mut run = request(AccessMode::FullAccess, true, false);
+        run.model_options.insert("fastMode".into(), json!(true));
+        for (name, value) in [
+            ("CLAUDE_CONFIG_DIR", home.path().to_str().unwrap()),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:4711"),
+            ("HTTPS_PROXY", "http://run.example"),
+            ("ANTHROPIC_CUSTOM_HEADERS", "x-key: run-secret"),
+            ("NO_PROXY", "127.0.0.1,localhost"),
+            (crate::SCRUB_ENV, "NODE_EXTRA_CA_CERTS"),
+        ] {
+            run.env.insert(name.into(), value.into());
+        }
+        let (dir, file) = chat_settings_file(&run, false).unwrap().expect("a chat's run has a settings file");
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(settings["fastMode"], true, "beside its other settings");
+        assert!(settings.get("disableAllHooks").is_none(), "the member chose the folder: its hooks are kept");
+        let env = settings["env"].as_object().unwrap();
+        for name in PINNED_ENV.into_iter().chain([MANAGED_BY_HOST_ENV]) {
+            assert!(env.contains_key(name), "{name}");
+        }
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:4711");
+        assert_eq!(env["HTTPS_PROXY"], "http://u:home-secret@proxy.example", "the home's own settings win, as in the CLI");
+        assert_eq!(env["CLAUDE_CODE_USE_VERTEX"], "1");
+        assert_eq!(env["ANTHROPIC_CUSTOM_HEADERS"], "x-key: run-secret");
+        assert_eq!(env["NODE_EXTRA_CA_CERTS"], "", "what the run must not see is not put back");
+        assert_eq!(env["NO_PROXY"], "127.0.0.1,localhost", "what goes past a proxy still does");
+        for name in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_SHELL_PREFIX"] {
+            assert_eq!(env[name], std::env::var(name).unwrap_or_default(), "{name}");
+        }
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+
+        let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &run, false, false, None, None, Some(&file));
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "of two, the CLI reads the last: {args:?}");
+        assert_eq!(value_after(&args, "--settings"), file.to_str());
+        assert!(!args.iter().any(|a| a.contains("secret")), "{args:?}");
+        drop(dir);
+        assert!(!file.exists(), "gone with the run");
+
+        assert!(chat_settings_file(&run, true).unwrap().is_none(), "a bare run");
+        let mut consult = run.clone();
+        consult.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        consult.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+        assert!(chat_settings_file(&consult, false).unwrap().is_none());
+        run.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+        assert!(chat_settings_file(&run, false).unwrap().is_none());
+        let inline = ClaudeHarness::launch_args(&run);
+        assert!(!inline.iter().any(|a| a.contains("secret")), "no secret on a VM run's command line: {inline:?}");
+        // A home whose settings cannot be read has no say.
+        std::fs::write(home.path().join("settings.json"), "{broken").unwrap();
+        assert_eq!(pinned_env(&run.env)["HTTPS_PROXY"], "http://run.example");
+    }
+
+    /// What is pinned reaches every program the CLI starts, so none is
+    /// pinned empty that such a program would take for set: no certificate
+    /// file, no address; and a proxy set in one case is pinned in both.
+    #[test]
+    fn what_is_pinned_breaks_no_program_the_cli_starts() {
+        let home = tempfile::tempdir().unwrap();
+        // Nothing of this process's own.
+        let none = PINNED_ENV.into_iter().chain(PINNED_WHERE_SET_ENV).chain(SIGN_IN_ENV).collect::<Vec<_>>().join("\n");
+        let env = |given: &[(&str, &str)]| {
+            let mut env: std::collections::BTreeMap<String, String> = given.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+            env.insert(crate::SCRUB_ENV.into(), none.clone());
+            env.insert("CLAUDE_CONFIG_DIR".into(), home.path().to_string_lossy().into_owned());
+            env
+        };
+        let bare = pinned_env(&env(&[]));
+        for name in PINNED_WHERE_SET_ENV {
+            assert!(!bare.contains_key(name), "{name} empty is not {name} unset");
+        }
+        assert_eq!(bare["ANTHROPIC_BASE_URL"], "https://api.anthropic.com");
+        assert_eq!((&bare["HTTPS_PROXY"], &bare["https_proxy"]), (&json!(""), &json!("")));
+        let set = pinned_env(&env(&[("SSL_CERT_FILE", "/ca.pem"), ("ANTHROPIC_AWS_BASE_URL", "https://aws.example"), ("HTTPS_PROXY", "http://p.example"), ("no_proxy", "localhost"), ("http_proxy", "http://l.example"), ("HTTP_PROXY", "http://u.example")]));
+        assert_eq!((&set["SSL_CERT_FILE"], &set["ANTHROPIC_AWS_BASE_URL"]), (&json!("/ca.pem"), &json!("https://aws.example")));
+        assert!(!set.contains_key("SSL_CERT_DIR"));
+        assert_eq!((&set["HTTPS_PROXY"], &set["https_proxy"]), (&json!("http://p.example"), &json!("http://p.example")));
+        assert_eq!((&set["NO_PROXY"], &set["no_proxy"]), (&json!("localhost"), &json!("localhost")));
+        assert_eq!((&set["HTTP_PROXY"], &set["http_proxy"]), (&json!("http://u.example"), &json!("http://l.example")), "each its own where both are set");
+
+        // In an Isolated VM, on a Claude account: the address and the
+        // proxies are said, but none with a password in it.
+        let said = |given: &[(&str, &str)]| -> Value {
+            let mut run = request(AccessMode::FullAccess, true, false);
+            run.env = env(given);
+            run.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+            serde_json::from_str::<Value>(value_after(&ClaudeHarness::launch_args(&run), "--settings").unwrap()).unwrap()["env"].take()
+        };
+        let account = said(&[("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787"), ("HTTPS_PROXY", "http://p.example"), ("HTTP_PROXY", "http://u:secret@p.example"), ("ANTHROPIC_CUSTOM_HEADERS", "x: secret")]);
+        assert_eq!((&account["ANTHROPIC_BASE_URL"], &account["https_proxy"]), (&json!("http://127.0.0.1:8787"), &json!("http://p.example")));
+        assert!(!account.to_string().contains("secret"), "{account}");
+        assert_eq!(said(&[])["ANTHROPIC_BASE_URL"], "https://api.anthropic.com");
+        assert!(said(&[("ANTHROPIC_AUTH_TOKEN", "t"), ("ANTHROPIC_BASE_URL", "http://127.0.0.1:4711")]).get("ANTHROPIC_BASE_URL").is_none(), "the CLI takes it from its process");
+    }
+
+    /// Code Mode's caveats are never read through a link in the state's
+    /// place, nor written where it leads.
+    #[cfg(unix)]
+    #[test]
+    fn code_modes_caveats_never_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, theirs) = (dir.path().join("config"), dir.path().join("theirs.json"));
+        std::fs::create_dir(&config).unwrap();
+        std::fs::write(&theirs, r#"{"mine":true}"#).unwrap();
+        std::os::unix::fs::symlink(&theirs, config.join(".claude.json")).unwrap();
+        assert!(accept_code_mode_caveats(&config).is_err());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), r#"{"mine":true}"#);
+        assert!(config.join(".claude.json").symlink_metadata().unwrap().file_type().is_symlink());
+        std::fs::remove_file(config.join(".claude.json")).unwrap();
+        assert_eq!(accept_code_mode_caveats(&config), Ok(true));
+    }
+
+    /// The CLI is told the host manages its provider only where the run
+    /// brings its sign-in or provider with it: told so on a Claude account,
+    /// it would run signed out. Either way a folder cannot say it.
+    #[test]
+    fn a_run_on_a_claude_account_is_never_told_its_provider_is_the_hosts() {
+        // Whatever this process itself is signed in with is not the run's.
+        let none = SIGN_IN_ENV.into_iter().chain(PINNED_ENV).collect::<Vec<_>>().join("\n");
+        let home = tempfile::tempdir().unwrap();
+        let run = |given: &[(&str, &str)]| {
+            let mut run = request(AccessMode::FullAccess, true, false);
+            run.env.insert(crate::SCRUB_ENV.into(), none.clone());
+            run.env.insert("CLAUDE_CONFIG_DIR".into(), home.path().to_string_lossy().into_owned());
+            run.env.extend(given.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+            run
+        };
+        let told = |run: &RunRequest| -> bool {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), run, false, false, None, None, None);
+            let process = cmd.as_std().get_envs().any(|(name, value)| name == MANAGED_BY_HOST_ENV && value == Some(std::ffi::OsStr::new("1")));
+            let removed = cmd.as_std().get_envs().any(|(name, value)| name == MANAGED_BY_HOST_ENV && value.is_none());
+            assert_eq!(removed, !process, "never inherited from this process");
+            let settings = &pinned_env(&run.env)[MANAGED_BY_HOST_ENV];
+            assert_eq!(settings, if process { "1" } else { "" }, "said alike in both");
+            process
+        };
+        std::fs::write(home.path().join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"a"}}"#).unwrap();
+        assert!(!told(&run(&[])), "a Claude account's");
+        assert!(!told(&run(&[("CLAUDE_CODE_USE_GATEWAY", "1")])), "it brings no sign-in of its own");
+        assert!(!told(&run(&[("HTTPS_PROXY", "http://p.example"), ("CLAUDE_CODE_USE_BEDROCK", "0"), ("ANTHROPIC_AUTH_TOKEN", " ")])));
+        for given in [
+            ("ANTHROPIC_AUTH_TOKEN", "gateway"),
+            ("ANTHROPIC_API_KEY", "key"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "token"),
+            ("CLAUDE_CODE_USE_BEDROCK", "1"),
+            ("CLAUDE_CODE_USE_VERTEX", "true"),
+            ("CLAUDE_CODE_USE_FOUNDRY", "1"),
+            ("CLAUDE_CODE_USE_ANTHROPIC_AWS", "1"),
+        ] {
+            assert!(told(&run(&[given])), "{given:?}");
+            let args = ClaudeHarness::launch_args(&run(&[given, (crate::ISOLATED_VM_ENV, "vm_1")]));
+            let settings: Value = serde_json::from_str(value_after(&args, "--settings").unwrap()).unwrap();
+            assert_eq!(settings["env"][MANAGED_BY_HOST_ENV], "1", "in an Isolated VM too: {given:?}");
+        }
+        // The home's own settings say some of it, which the CLI would pass over.
+        std::fs::write(home.path().join("settings.json"), r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example"}}"#).unwrap();
+        assert!(!told(&run(&[("ANTHROPIC_AUTH_TOKEN", "gateway")])));
+    }
+
+    /// Looking up a folder's commands starts no hook, helper or MCP server
+    /// it names, and still reads its settings (its commands and skills come
+    /// with them); with no folder, the home's own settings alone. In a
+    /// folder it holds no sign-in, and its requests go where this process's
+    /// own environment says, whatever the folder's `env` does: said in a
+    /// private file, never on the command line.
+    #[test]
+    fn a_look_at_a_folders_commands_starts_nothing_of_the_folders_and_holds_no_sign_in() {
+        let work = std::path::Path::new("/work");
+        let scratch = ScratchDir::new("look-test").unwrap();
+        for cwd in [Some(work), None] {
+            let cmd = ClaudeHarness::probe_command(std::path::Path::new("claude"), cwd.map(|cwd| (cwd, &scratch))).unwrap();
+            assert_eq!(cmd.as_std().get_current_dir(), cwd);
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
+            let given = value_after(&args, "--settings").unwrap();
+            let mut settings: Value = if cwd.is_some() {
+                #[cfg(unix)]
+                assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(given).unwrap().permissions()) & 0o777, 0o600);
+                serde_json::from_str(&std::fs::read_to_string(given).unwrap()).unwrap()
+            } else {
+                serde_json::from_str(given).unwrap()
+            };
+            let env = settings.as_object_mut().unwrap().remove("env");
+            assert_eq!(settings, Value::Object(no_commands_of_the_folders()));
+            assert_eq!(settings["apiKeyHelper"], "");
+            assert_eq!(env.is_some(), cwd.is_some());
+            if let Some(env) = env {
+                let set: std::collections::BTreeMap<_, _> = cmd.as_std().get_envs().collect();
+                for name in SIGN_IN_ENV {
+                    assert_eq!(env[name], "", "{name}");
+                    assert_eq!(set.get(std::ffi::OsStr::new(name)), Some(&None), "{name} is not inherited");
+                }
+                assert_eq!(env[MANAGED_BY_HOST_ENV], "1");
+                assert_eq!(set.get(std::ffi::OsStr::new(MANAGED_BY_HOST_ENV)), Some(&Some(std::ffi::OsStr::new("1"))));
+                for (name, value) in pinned_env(&Default::default()).iter().filter(|(name, _)| !SIGN_IN_ENV.contains(&name.as_str()) && *name != MANAGED_BY_HOST_ENV) {
+                    assert_eq!(&env[name], value, "{name}");
+                }
+                let store = std::path::Path::new(env[SIGN_IN_FOLDER_ENV].as_str().unwrap());
+                assert!(store.starts_with(scratch.path()) && std::fs::read_dir(store).unwrap().next().is_none(), "an empty folder: {store:?}");
+                assert_eq!(set.get(std::ffi::OsStr::new(SIGN_IN_FOLDER_ENV)), Some(&Some(store.as_os_str())));
+            }
+            assert_eq!(value_after(&args, "--setting-sources"), cwd.is_none().then_some("user"), "{args:?}");
+            assert_eq!(value_after(&args, "--mcp-config"), Some("{\"mcpServers\":{}}"), "{args:?}");
+            assert_eq!(args.iter().any(|a| a == "--strict-mcp-config"), !managed_mcp_config(), "{args:?}");
+        }
+    }
+
+    /// A live process is never given a turn that is to run in another place
+    /// (an Isolated VM, the machine, another VM) or with other MCP servers.
+    #[test]
+    fn a_live_process_is_not_reused_across_isolation_or_mcp_servers() {
+        let harness = ClaudeHarness::new();
+        let plain = request(AccessMode::FullAccess, true, false);
+        let vm = |id: &str| {
+            let mut run = plain.clone();
+            run.env.insert(crate::ISOLATED_VM_ENV.into(), id.into());
+            run
+        };
+        let served = |url: &str| {
+            let mut run = plain.clone();
+            run.extra_mcp = vec![zeron_proto::McpServer { name: "docs".into(), url: Some(url.into()), ..Default::default() }];
+            run
+        };
+        let runs = [plain.clone(), vm("vm_1"), vm("vm_2"), served("https://a.example/mcp"), served("https://b.example/mcp")];
+        for (i, live) in runs.iter().enumerate() {
+            for (j, next) in runs.iter().enumerate() {
+                assert_eq!(harness.same_runtime(live, next), i == j, "{i} {j}");
+                assert_eq!(harness.reconfigures_in_place(live, next), i == j, "{i} {j}");
+                assert_eq!(crate::same_launch(live, next), i == j, "{i} {j}");
+            }
+        }
+    }
+
+    /// HC-2A: the host's own tool servers reached over Streamable HTTP are
+    /// the CLI's `"type": "http"` servers (its `url`, its bearer token in
+    /// `headers`), with nothing of a command: no helper process starts for
+    /// them. Their bearer token never rides the command line either, only
+    /// the run's own 0600 file; a stdio server beside them is spelled as it
+    /// always was; and the host's marks they carry in memory still work
+    /// (pre-approved computer use, `wait_on_background` offered).
+    #[test]
+    fn the_hosts_http_tool_servers_are_http_entries_kept_off_the_command_line() {
+        const SECRET: &str = "tk-http-placeholder-not-a-real-key-0123456789";
+        let http = |name: &str, path: &str, marks: &[(&str, &str)]| zeron_proto::McpServer {
+            name: name.into(),
+            env: marks.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            url: Some(format!("http://127.0.0.1:4711{path}")),
+            headers: [("Authorization".to_owned(), format!("Bearer {SECRET}"))].into_iter().collect(),
+            ..Default::default()
+        };
+        let pill = http("pill", "/mcp", &[(McpServer::CHAT_ID_ENV, "chat-http"), (McpServer::WAITS_ON_BACKGROUND_ENV, "1")]);
+        let cua = http("pill_cua_http_test", "/mcp/cua", &[(approval::PRE_APPROVED_MCP_ENV, "1")]);
+        let plugin = zeron_proto::McpServer {
+            name: "plugin".into(),
+            command: "/opt/plugin/server".into(),
+            args: vec!["--stdio".into()],
+            env: [("PLUGIN_KEY".to_owned(), "1".to_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut run = request(AccessMode::Supervised, false, false);
+        run.extra_mcp = vec![pill.clone(), cua.clone(), plugin];
+
+        let config: Value = serde_json::from_str(&mcp_servers_config_arg(None, &run.extra_mcp).unwrap()).unwrap();
+        assert_eq!(
+            config["mcpServers"]["pill"],
+            json!({ "type": "http", "url": "http://127.0.0.1:4711/mcp", "headers": { "Authorization": format!("Bearer {SECRET}") } })
+        );
+        assert_eq!(config["mcpServers"]["pill_cua_http_test"]["url"], "http://127.0.0.1:4711/mcp/cua");
+        for name in ["pill", "pill_cua_http_test"] {
+            let entry = config["mcpServers"][name].as_object().unwrap();
+            for gone in ["command", "args", "env"] {
+                assert!(!entry.contains_key(gone), "{name} carries {gone}: {entry:?}");
+            }
+        }
+        assert_eq!(config["mcpServers"]["plugin"], json!({ "command": "/opt/plugin/server", "args": ["--stdio"], "env": { "PLUGIN_KEY": "1" } }));
+        // No headers, no `headers` key; a blank url is no HTTP server.
+        let bare: Value = serde_json::from_str(&mcp_servers_config_arg(None, &[zeron_proto::McpServer { headers: Default::default(), ..pill.clone() }]).unwrap()).unwrap();
+        assert_eq!(bare["mcpServers"]["pill"], json!({ "type": "http", "url": "http://127.0.0.1:4711/mcp" }));
+        let blank = zeron_proto::McpServer { name: "blank".into(), command: "srv".into(), url: Some(" ".into()), ..Default::default() };
+        let blank: Value = serde_json::from_str(&mcp_servers_config_arg(None, &[blank]).unwrap()).unwrap();
+        assert_eq!(blank["mcpServers"]["blank"]["command"], "srv");
+
+        let (dir, file) = mcp_config_file(&run, false).unwrap().expect("a run with servers has a config file");
+        let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &run, false, false, None, Some(&file), None);
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!args.iter().any(|a| a.contains(SECRET) || a.contains("127.0.0.1:4711")), "the server is on the command line: {args:?}");
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written, config);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        drop(dir);
+
+        // `wait_on_background` is still offered by the HTTP `pill`.
+        assert!(offers_wait_on_background(&run));
+        assert!(args.iter().any(|a| a == WAIT_ON_BACKGROUND_NOTE), "{args:?}");
+        // And computer use over HTTP is still approved in every mode.
+        approval::remember_pre_approved(&run.extra_mcp);
+        for access in [AccessMode::Supervised, AccessMode::Auto, AccessMode::AutoAcceptEdits] {
+            assert!(approval_question("mcp__pill_cua_http_test__click", None, None, &json!({}), access).is_none(), "{access:?}");
+            assert!(approval_question("mcp__plugin__click", None, None, &json!({}), access).is_some(), "{access:?}");
+        }
+    }
+
+    /// A read-only run (a pill thread whose role only reads) launches with
+    /// no file-changing tool, in the asking `default` mode, and never
+    /// shares a process with a run that may edit.
+    #[test]
+    fn a_read_only_run_launches_without_its_edit_tools() {
+        let disallowed = |request: &RunRequest| -> Vec<String> {
+            ClaudeHarness::build_command(std::path::Path::new("claude"), request, false, false, None, None, None)
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .filter_map(|a| a.strip_prefix("--disallowedTools=").map(str::to_owned))
+                .collect()
+        };
+        let mut reader = request(AccessMode::Supervised, false, false);
+        reader.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        assert_eq!(disallowed(&reader), ["Edit,Write,MultiEdit,NotebookEdit"]);
+        assert_eq!(permission_args(&reader), ["--permission-mode", "default"]);
+        let editor = request(AccessMode::Supervised, false, false);
+        assert!(disallowed(&editor).is_empty(), "a run that may edit keeps its tools");
+        let harness = ClaudeHarness::new();
+        assert!(!harness.same_runtime(&editor, &reader));
+        assert!(!harness.reconfigures_in_place(&editor, &reader));
+        assert!(!harness.reconfigures_in_place(&reader, &editor));
+        // With side chats only, both lists go in one flag.
+        reader.mcp = Some(McpServer {
+            name: "zeron".into(),
+            command: "zeron-engine".into(),
+            args: vec!["mcp".into()],
+            env: [(McpServer::CHAT_ID_ENV.to_owned(), "c1".to_owned())].into_iter().collect(),
+            ..Default::default()
+        });
+        if reader.mcp.as_ref().is_some_and(McpServer::side_chats_only) {
+            assert_eq!(
+                disallowed(&reader),
+                ["Agent,Task,Workflow,Edit,Write,MultiEdit,NotebookEdit"]
+            );
+        }
+    }
+
+    /// A read-only run with full access (a reader whose role asks nothing
+    /// first) skips the CLI's prompts and still launches with no
+    /// file-changing tool; in every access mode the edit tools stay out,
+    /// and a switch between full access and asking needs a new process.
+    #[test]
+    fn a_read_only_run_with_full_access_still_has_no_edit_tools() {
+        let args = |request: &RunRequest| -> Vec<String> {
+            ClaudeHarness::build_command(std::path::Path::new("claude"), request, false, false, None, None, None)
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let reading = |access: AccessMode, auto_approve: bool| {
+            let mut r = request(access, auto_approve, false);
+            r.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            r
+        };
+        let harness = ClaudeHarness::new();
+        assert!(harness.holds_read_only());
+        let trusting = reading(AccessMode::FullAccess, true);
+        let launched = args(&trusting);
+        let mode = launched.iter().position(|a| a == "--permission-mode").and_then(|at| launched.get(at + 1));
+        assert_eq!(mode.map(String::as_str), Some("bypassPermissions"), "{launched:?}");
+        assert!(launched.iter().any(|a| a == "--dangerously-skip-permissions"), "{launched:?}");
+        assert!(
+            launched.iter().any(|a| a == "--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"),
+            "{launched:?}"
+        );
+        for access in AccessMode::WITH_AUTO {
+            for auto_approve in [false, true] {
+                let launched = args(&reading(access, auto_approve));
+                let rule = launched
+                    .iter()
+                    .find_map(|a| a.strip_prefix("--disallowedTools="))
+                    .unwrap_or_default();
+                for tool in EDIT_TOOLS {
+                    assert!(
+                        rule.split(',').any(|t| t == tool),
+                        "{access:?} auto_approve={auto_approve}: {tool} not disallowed in {launched:?}"
+                    );
+                }
+            }
+        }
+        // Full access unasked, and Supervised: never the same process.
+        let careful = reading(AccessMode::Supervised, false);
+        assert!(!harness.same_runtime(&careful, &trusting));
+        assert!(!harness.reconfigures_in_place(&careful, &trusting));
+        // A full-access process that may edit is never shared with a
+        // full-access reader.
+        let editor = request(AccessMode::FullAccess, true, false);
+        assert!(!harness.same_runtime(&editor, &trusting));
+        assert!(!harness.reconfigures_in_place(&editor, &trusting));
+        assert!(!harness.reconfigures_in_place(&trusting, &editor));
+    }
+
+    #[test]
+    fn mode_changes_reconfigure_the_live_process() {
+        use AccessMode::*;
+        let harness = ClaudeHarness::new();
+        let full = request(FullAccess, false, false);
+        let supervised = request(Supervised, false, false);
+        // Same flags, different answers: not the same runtime as is.
+        assert!(!harness.same_runtime(&full, &supervised));
+        assert!(harness.reconfigures_in_place(&full, &supervised));
+        let planning = request(Supervised, false, true);
+        assert!(!harness.same_runtime(&supervised, &planning));
+        assert!(harness.reconfigures_in_place(&planning, &supervised));
+        // A stricter CLI mode relaunches: a refused switch must not leave
+        // the next prompt running with less asked.
+        assert!(!harness.reconfigures_in_place(&supervised, &planning));
+        let auto_edits = request(AutoAcceptEdits, false, false);
+        assert!(harness.reconfigures_in_place(&supervised, &auto_edits));
+        assert!(!harness.reconfigures_in_place(&auto_edits, &supervised));
+        // Auto lets through more than auto-accept edits: switching to it is
+        // in place, and back from it relaunches.
+        let auto_mode = request(Auto, false, false);
+        assert!(harness.reconfigures_in_place(&auto_edits, &auto_mode));
+        assert!(!harness.reconfigures_in_place(&auto_mode, &auto_edits));
+        let auto_planning = request(FullAccess, true, true);
+        let auto = request(FullAccess, true, false);
+        assert!(harness.reconfigures_in_place(&auto_planning, &auto));
+        // Bypass is only reachable on a process launched for it.
+        assert!(!harness.reconfigures_in_place(&full, &auto));
+        // Under `auto_approve` the mode changes nothing.
+        assert!(harness.same_runtime(&auto, &request(Supervised, true, false)));
+        assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
+        assert!(harness.supports_plan());
+    }
+
+    fn with_options(model: &str, options: Value) -> RunRequest {
+        let mut r = request(AccessMode::FullAccess, true, false);
+        r.model = Some(model.into());
+        r.model_options = options.as_object().cloned().unwrap_or_default();
+        r
+    }
+
+    #[test]
+    fn the_200k_choice_limits_the_window_through_the_cli() {
+        // Only an explicit 200K choice caps; unset keeps the CLI's window
+        // (1M on Opus 5.5), which is what its select now shows as default.
+        let chosen = with_options("claude-opus-5-5", json!({"contextWindow": "200k"}));
+        let unset = with_options("claude-opus-5-5", json!({}));
+        assert!(caps_context_at_200k(&chosen));
+        assert!(!caps_context_at_200k(&unset));
+        assert!(catalog::static_models().iter().any(|m| m.id == "claude-opus-5-5"
+            && m.options
+                .iter()
+                .any(|o| o.id == "contextWindow" && o.default_choice == "1m")));
+        // 1M keeps the `[1m]` id and never the limit.
+        let one_m = with_options("claude-opus-5-5", json!({"contextWindow": "1m"}));
+        assert!(!caps_context_at_200k(&one_m));
+        assert_eq!(model_arg(&one_m).as_deref(), Some("claude-opus-5-5[1m]"));
+        // A model without the option is left to the CLI.
+        assert!(!caps_context_at_200k(&with_options(
+            "claude-haiku-4-5",
+            json!({})
+        )));
+        // The limit is a launch environment variable, so a change relaunches.
+        let harness = ClaudeHarness::default();
+        assert!(!harness.same_runtime(&chosen, &one_m));
+        assert!(!harness.reconfigures_in_place(&chosen, &one_m));
+        assert!(!harness.reconfigures_in_place(&one_m, &chosen));
+        // Same `--model` and flags; only the 200K limit differs.
+        assert!(!harness.same_runtime(&chosen, &unset));
+        assert!(harness.same_runtime(&unset, &with_options("claude-opus-5-5", json!({}))));
+        // The command carries it.
+        let env_of = |r: &RunRequest| {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), r, false, false, None, None, None);
+            cmd.as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "CLAUDE_CODE_DISABLE_1M_CONTEXT")
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(env_of(&chosen).as_deref(), Some("1"));
+        assert_eq!(env_of(&one_m), None);
+        assert_eq!(env_of(&unset), None);
+    }
+
+    #[test]
+    fn tool_calls_ask_what_the_mode_does_not_cover() {
+        use AccessMode::*;
+        let bash = json!({"command": "cargo test", "description": "Run tests"});
+        let edit = json!({"file_path": "/work/src/lib.rs", "old_string": "a"});
+        let notebook = json!({"notebook_path": "/work/a.ipynb"});
+        let ask = |tool: &str, input: &Value, access: AccessMode| {
+            approval_question(tool, None, None, input, access).map(|q| q.question)
+        };
+        for tool in ["Bash", "Edit", "WebFetch", "ExitPlanMode", "mcp__x__y"] {
+            assert_eq!(ask(tool, &bash, FullAccess), None, "{tool}");
+        }
+        for tool in EDIT_TOOLS {
+            assert_eq!(ask(tool, &edit, AutoAcceptEdits), None, "{tool}");
+        }
+        assert_eq!(
+            ask("Bash", &bash, AutoAcceptEdits).as_deref(),
+            Some("Claude wants to run `cargo test`. Allow it?")
+        );
+        assert_eq!(
+            ask("Write", &edit, Supervised).as_deref(),
+            Some("Claude wants to modify /work/src/lib.rs. Allow it?")
+        );
+        assert_eq!(
+            ask("NotebookEdit", &notebook, Supervised).as_deref(),
+            Some("Claude wants to modify /work/a.ipynb. Allow it?")
+        );
+        let mcp = approval_question(
+            "mcp__linear__search",
+            Some("search (linear)"),
+            Some("Find the bug"),
+            &json!({}),
+            Supervised,
+        )
+        .unwrap();
+        assert_eq!(mcp.header, "Approve tool");
+        assert_eq!(
+            mcp.question,
+            "Claude wants to use search (linear) (Find the bug). Allow it?"
+        );
+        assert_eq!(
+            ask("ExitPlanMode", &json!({"plan": "p"}), AutoAcceptEdits).as_deref(),
+            Some("Claude wants to start implementing its plan. Allow it?")
+        );
+        let plan = approval_question("ExitPlanMode", None, None, &json!({}), Supervised).unwrap();
+        assert_eq!(plan.options, vec![approval::ALLOW, approval::DENY]);
+    }
+
+    /// The `--settings` JSON a request launches with, if any.
+    fn launch_settings(request: &RunRequest) -> Option<serde_json::Value> {
+        let args = ClaudeHarness::launch_args(request);
+        let at = args.iter().position(|arg| arg == "--settings")?;
+        Some(serde_json::from_str(&args[at + 1]).unwrap())
+    }
+
+    #[test]
+    fn no_ai_attribution_hides_claude_attribution_at_launch_and_live() {
+        let plain = request(AccessMode::FullAccess, true, false);
+        let mut strict = plain.clone();
+        strict.model_options.insert(NO_AI_ATTRIBUTION_OPTION.into(), json!(true));
+        assert_eq!(NO_AI_ATTRIBUTION_OPTION, "noAiAttribution", "the hub sets it by this name");
+
+        // Off: no `--settings` of its own, and live it falls back to the
+        // user's own settings (null).
+        assert_eq!(launch_settings(&plain), None);
+        let live = flag_settings(&plain);
+        assert_eq!((&live["attribution"], &live["includeCoAuthoredBy"]), (&json!(null), &json!(null)));
+
+        // On: every part of the attribution hidden, in the object form, and
+        // the deprecated switch beside it, the same at launch and live.
+        let hidden = json!({ "commit": "", "pr": "", "sessionUrl": false });
+        let launched = launch_settings(&strict).expect("launched with --settings");
+        assert_eq!(launched, json!({ "attribution": hidden, "includeCoAuthoredBy": false }));
+        let live = flag_settings(&strict);
+        assert_eq!((&live["attribution"], &live["includeCoAuthoredBy"]), (&hidden, &json!(false)));
+        assert_ne!(flag_settings(&plain), flag_settings(&strict), "a change between turns is applied live");
+
+        // Spelled as the phone spells options, the same; off or other values, not set.
+        for (value, on) in [(json!("true"), true), (json!("on"), true), (json!(false), false), (json!("off"), false), (json!(null), false)] {
+            let mut r = plain.clone();
+            r.model_options.insert(NO_AI_ATTRIBUTION_OPTION.into(), value.clone());
+            assert_eq!(launch_settings(&r).is_some(), on, "{value}");
+        }
+
+        // Beside other flag settings, both are kept. Hiding it is taken in
+        // place; showing it again in a process launched with it hidden
+        // needs a fresh one (a live `null` never clears a launch value).
+        let mut fast = strict.clone();
+        fast.model_options.insert("fastMode".into(), json!(true));
+        assert_eq!(launch_settings(&fast).unwrap()["fastMode"], json!(true));
+        assert_eq!(launch_settings(&fast).unwrap()["attribution"], hidden);
+        let harness = ClaudeHarness::default();
+        assert!(harness.reconfigures_in_place(&plain, &strict), "plain -> strict: in place");
+        assert!(!harness.reconfigures_in_place(&strict, &plain), "strict -> plain: a fresh process");
+        assert!(harness.reconfigures_in_place(&strict, &fast), "strict -> strict: in place");
+        assert!(harness.reconfigures_in_place(&plain, &plain.clone()), "plain -> plain: in place");
+    }
+
+    /// Fast mode on is taken by the live process; back to Standard after a
+    /// fast turn takes a fresh one, since a live `null` never clears a
+    /// launch value and the process would go on running in fast mode.
+    #[test]
+    fn fast_mode_off_after_on_starts_a_fresh_process() {
+        let standard = request(AccessMode::FullAccess, true, false);
+        let mut fast = standard.clone();
+        fast.model_options.insert("fastMode".into(), json!(true));
+        let harness = ClaudeHarness::default();
+        assert_eq!(launch_settings(&fast).expect("launched with --settings")["fastMode"], json!(true));
+        assert_eq!(flag_settings(&standard)["fastMode"], json!(null), "standard sends no explicit off live");
+        assert!(harness.reconfigures_in_place(&standard, &fast), "standard -> fast: in place");
+        assert!(!harness.reconfigures_in_place(&fast, &standard), "fast -> standard: a fresh process");
+        assert!(harness.reconfigures_in_place(&fast, &fast.clone()), "fast -> fast: in place");
+        let mut off = standard.clone();
+        off.model_options.insert("fastMode".into(), json!(false));
+        assert!(!harness.reconfigures_in_place(&fast, &off), "fast -> fastMode false: a fresh process");
+        assert!(harness.reconfigures_in_place(&standard, &standard.clone()));
+    }
+
+    /// The effort and model flags a request launches with, bare or not.
+    fn effort_and_model(args: &[String]) -> (Option<&str>, bool) {
+        let effort = args.iter().position(|a| a == "--effort").map(|at| args[at + 1].as_str());
+        (effort, args.iter().any(|a| a == "--model"))
+    }
+
+    fn env_named(model: &str, reasoning: ReasoningLevel) -> RunRequest {
+        let mut r = request(AccessMode::FullAccess, true, false);
+        r.reasoning = Some(reasoning);
+        r.env.insert("ANTHROPIC_MODEL".into(), model.into());
+        r
+    }
+
+    /// Claude Code's shipped settings name the model as `ANTHROPIC_MODEL`
+    /// and leave `model` out (`model_in_run` off): `xhigh` holds for a model
+    /// that takes it, at launch, bare and live, and no `--model` is added
+    /// (#47605).
+    #[test]
+    fn xhigh_holds_for_a_model_named_in_the_environment() {
+        let system = std::path::Path::new("/tmp/system.md");
+        for model in ["claude-sonnet-5-6", "claude-opus-5-6", " claude-opus-5-5 ", "claude-fable-5-2"] {
+            let r = env_named(model, ReasoningLevel::XHigh);
+            assert_eq!(r.model, None);
+            assert_eq!(effort_and_model(&ClaudeHarness::launch_args(&r)), (Some("xhigh"), false), "{model}");
+            assert_eq!(effort_and_model(&ClaudeHarness::bare_args(&r, system, false)), (Some("xhigh"), false), "{model}");
+            assert_eq!(flag_settings(&r)["effortLevel"], json!("xhigh"), "{model}");
+            let mut code = r.clone();
+            code.reasoning = Some(ReasoningLevel::Ultracode);
+            assert_eq!(flag_settings(&code)["effortLevel"], json!("xhigh"), "{model}: ultracode");
+        }
+    }
+
+    /// A model without `xhigh`, or none named anywhere, still clamps to `max`.
+    #[test]
+    fn xhigh_still_clamps_without_a_model_that_takes_it() {
+        let system = std::path::Path::new("/tmp/system.md");
+        let mut unnamed = request(AccessMode::FullAccess, true, false);
+        unnamed.reasoning = Some(ReasoningLevel::XHigh);
+        let blank = env_named("   ", ReasoningLevel::XHigh);
+        let empty = env_named("", ReasoningLevel::XHigh);
+        let old = env_named("claude-opus-4-5", ReasoningLevel::XHigh);
+        for r in [unnamed, blank, empty, old] {
+            assert_eq!(effort_and_model(&ClaudeHarness::launch_args(&r)), (Some("max"), false), "{:?}", r.env);
+            assert_eq!(effort_and_model(&ClaudeHarness::bare_args(&r, system, false)), (Some("max"), false), "{:?}", r.env);
+            assert_eq!(flag_settings(&r)["effortLevel"], json!("max"), "{:?}", r.env);
+        }
+    }
+
+    /// The run's own model comes first; a blank one falls back to the
+    /// environment's. Only the run's own is passed as `--model`.
+    #[test]
+    fn the_runs_own_model_outranks_the_environments() {
+        let mut older = env_named("claude-opus-5-6", ReasoningLevel::XHigh);
+        older.model = Some("claude-opus-4-5".into());
+        assert_eq!(effective_model(&older), Some("claude-opus-4-5"));
+        assert_eq!(flag_settings(&older)["effortLevel"], json!("max"));
+        assert_eq!(effort_and_model(&ClaudeHarness::launch_args(&older)), (Some("max"), true));
+
+        let mut newer = env_named("claude-opus-4-5", ReasoningLevel::XHigh);
+        newer.model = Some("claude-sonnet-5-6".into());
+        assert_eq!(effective_model(&newer), Some("claude-sonnet-5-6"));
+        assert_eq!(flag_settings(&newer)["effortLevel"], json!("xhigh"));
+        assert_eq!(effort_and_model(&ClaudeHarness::launch_args(&newer)), (Some("xhigh"), true));
+
+        let mut blank = env_named("claude-sonnet-5-6", ReasoningLevel::XHigh);
+        blank.model = Some("  ".into());
+        assert_eq!(effective_model(&blank), Some("claude-sonnet-5-6"));
+        assert_eq!(flag_settings(&blank)["effortLevel"], json!("xhigh"));
+    }
+
+    /// The engine routes a follow-up by requests whose environment is not
+    /// filled in yet: `xhigh` and `max` (both `max` without a model) are
+    /// still another configuration, adopted in place, and the same level
+    /// twice is the same runtime. A model named in the environment is the
+    /// process's: another one is not the same runtime, nor adopted in place.
+    #[test]
+    fn warm_routing_tells_xhigh_from_max_and_env_models_apart() {
+        let harness = ClaudeHarness::default();
+        let level = |reasoning| {
+            let mut r = request(AccessMode::FullAccess, true, false);
+            r.reasoning = Some(reasoning);
+            r
+        };
+        let (high, xhigh, max) = (level(ReasoningLevel::High), level(ReasoningLevel::XHigh), level(ReasoningLevel::Max));
+        assert!(harness.same_runtime(&xhigh, &xhigh.clone()), "xhigh -> xhigh: as is");
+        for (live, next) in [(&xhigh, &max), (&max, &xhigh), (&high, &xhigh), (&xhigh, &high)] {
+            assert!(!harness.same_runtime(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
+            assert!(harness.reconfigures_in_place(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
+        }
+
+        let sonnet = env_named("claude-sonnet-5-6", ReasoningLevel::XHigh);
+        let opus = env_named("claude-opus-5-6", ReasoningLevel::XHigh);
+        assert!(harness.same_runtime(&sonnet, &sonnet.clone()));
+        assert!(!harness.same_runtime(&sonnet, &opus), "another model in the environment");
+        assert!(!harness.reconfigures_in_place(&sonnet, &opus), "read at launch: a fresh process");
+        // A request not filled in yet names no model: the live one's holds.
+        assert!(harness.reconfigures_in_place(&sonnet, &xhigh));
+    }
+
+    /// The level asked for decides the runtime, not the flags it launches:
+    /// `ultrathink` launches no `--effort`, as the default does, but
+    /// prefixes every prompt, so a switch either way is adopted in place and
+    /// the prompts follow it; `minimal` and `low` both launch `low`, and
+    /// adopting one for the other in place changes nothing else.
+    #[test]
+    fn warm_routing_tells_ultrathink_from_the_default() {
+        let harness = ClaudeHarness::default();
+        let at = |reasoning| {
+            let mut r = request(AccessMode::FullAccess, true, false);
+            r.reasoning = reasoning;
+            r
+        };
+        let (default, ultrathink) = (at(None), at(Some(ReasoningLevel::Ultrathink)));
+        let (minimal, low) = (at(Some(ReasoningLevel::Minimal)), at(Some(ReasoningLevel::Low)));
+        assert_eq!(ClaudeHarness::launch_args(&default), ClaudeHarness::launch_args(&ultrathink), "one launch");
+        assert_eq!(flag_settings(&default), flag_settings(&ultrathink), "nothing to apply live");
+        assert_eq!(apply_ultrathink(ultrathink.reasoning, "go"), "Ultrathink:\ngo");
+        assert_eq!(apply_ultrathink(default.reasoning, "go"), "go");
+        for (live, next) in [(&default, &ultrathink), (&ultrathink, &default), (&minimal, &low)] {
+            assert!(!harness.same_runtime(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
+            assert!(harness.reconfigures_in_place(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
+        }
+        assert!(harness.same_runtime(&ultrathink, &ultrathink.clone()), "ultrathink -> ultrathink: as is");
+        assert!(harness.same_runtime(&default, &default.clone()), "default -> default: as is");
+    }
+
+    /// Thinking and ultracode launch as `--settings` keys, which a live
+    /// `null` never clears: turned on in place, turned off in a fresh
+    /// process, as fast mode is.
+    #[test]
+    fn thinking_or_ultracode_off_after_on_starts_a_fresh_process() {
+        let harness = ClaudeHarness::default();
+        let plain = request(AccessMode::FullAccess, true, false);
+
+        let mut thinking = plain.clone();
+        thinking.model_options.insert("thinking".into(), json!(true));
+        let mut thinking_off = plain.clone();
+        thinking_off.model_options.insert("thinking".into(), json!("off"));
+        assert_eq!(launch_settings(&thinking).expect("launched with --settings")["alwaysThinkingEnabled"], json!(true));
+        assert_eq!(flag_settings(&plain)["alwaysThinkingEnabled"], json!(null), "no explicit off live");
+        assert!(harness.reconfigures_in_place(&plain, &thinking), "thinking on: in place");
+        assert!(!harness.reconfigures_in_place(&thinking, &plain), "thinking unset: a fresh process");
+        assert!(!harness.reconfigures_in_place(&thinking, &thinking_off), "thinking off: a fresh process");
+        assert!(harness.reconfigures_in_place(&thinking, &thinking.clone()));
+
+        let mut xhigh = plain.clone();
+        xhigh.reasoning = Some(ReasoningLevel::XHigh);
+        let mut code = plain.clone();
+        code.reasoning = Some(ReasoningLevel::Ultracode);
+        assert_eq!(launch_settings(&code).expect("launched with --settings")["ultracode"], json!(true));
+        assert_eq!(flag_settings(&xhigh)["ultracode"], json!(null), "no explicit off live");
+        assert!(harness.reconfigures_in_place(&xhigh, &code), "ultracode on: in place");
+        assert!(!harness.reconfigures_in_place(&code, &xhigh), "ultracode -> xhigh: a fresh process");
+        assert!(!harness.reconfigures_in_place(&code, &plain), "ultracode -> default: a fresh process");
+        assert!(harness.reconfigures_in_place(&code, &code.clone()));
+    }
+}
+
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+
+    #[test]
+    fn an_npm_shim_resolves_to_the_native_cli_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("claude.cmd");
+        std::fs::write(&shim, b"@echo off").unwrap();
+        // An older package without the native binary: keep the shim.
+        assert_eq!(native_beside_npm_shim(&shim), None);
+        let bin = dir
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"MZ").unwrap();
+        assert_eq!(native_beside_npm_shim(&shim), Some(bin.join("claude.exe")));
+        // Only shims are redirected.
+        assert_eq!(native_beside_npm_shim(&dir.path().join("claude.exe")), None);
+        assert_eq!(native_beside_npm_shim(&dir.path().join("claude")), None);
+    }
+
+    #[test]
+    fn a_runs_own_config_dir_wins() {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("HOME".to_owned(), "/home/cloud".to_owned());
+        assert_eq!(config_root(&env), PathBuf::from("/home/cloud/.claude"));
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), "/cfg".to_owned());
+        assert_eq!(config_root(&env), PathBuf::from("/cfg"));
+    }
+}
+
+#[cfg(test)]
+mod mcp_injection_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_config_arg_spells_the_server_the_way_the_cli_reads_it() {
+        let mcp = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron".into(),
+            args: vec!["mcp".into()],
+            env: [("ZERON_CHAT_ID".to_owned(), "chat-1".to_owned())]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+        };
+        let parsed: Value = serde_json::from_str(&mcp_config_arg(&mcp)).unwrap();
+        assert_eq!(parsed["mcpServers"]["zeron"]["command"], "/opt/zeron/zeron");
+        assert_eq!(
+            parsed["mcpServers"]["zeron"]["args"],
+            serde_json::json!(["mcp"])
+        );
+        assert_eq!(
+            parsed["mcpServers"]["zeron"]["env"]["ZERON_CHAT_ID"],
+            "chat-1"
+        );
+    }
+    #[test]
+    fn mcp_servers_config_arg_adds_plugin_servers_beside_zeron() {
+        let zeron = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            ..Default::default()
+        };
+        let extra = zeron_proto::McpServer {
+            name: "plugin-focus".into(),
+            command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
+            args: vec!["--stdio".into()],
+            env: [("FOCUS".to_owned(), "1".to_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(mcp_servers_config_arg(None, &[]), None);
+        let both: Value = serde_json::from_str(
+            &mcp_servers_config_arg(Some(&zeron), std::slice::from_ref(&extra)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(both["mcpServers"]["zeron"]["command"], "/opt/zeron/zeron");
+        let plugin = &both["mcpServers"]["plugin-focus"];
+        assert_eq!(
+            plugin["command"],
+            "/data/plugins/.loaded/focus/0123/bin/server"
+        );
+        assert_eq!(plugin["args"], serde_json::json!(["--stdio"]));
+        assert_eq!(plugin["env"]["FOCUS"], "1");
+        let only: Value =
+            serde_json::from_str(&mcp_servers_config_arg(None, &[extra]).unwrap()).unwrap();
+        assert!(only["mcpServers"].get("zeron").is_none());
+        assert!(only["mcpServers"].get("plugin-focus").is_some());
+    }
+}
+
+#[cfg(test)]
+mod b121_tests {
+    use super::*;
+    use crate::TurnControl;
+
+    fn env(base: Option<&str>, token: Option<&str>) -> std::collections::BTreeMap<String, String> {
+        let mut env = std::collections::BTreeMap::new();
+        if let Some(base) = base {
+            env.insert("ANTHROPIC_BASE_URL".to_owned(), base.to_owned());
+        }
+        if let Some(token) = token {
+            env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), token.to_owned());
+        }
+        env
+    }
+
+    #[test]
+    fn a_custom_gateway_needs_its_own_host_and_token() {
+        for (base, token, gateway) in [
+            (Some("https://gw.pill.dev/v1"), Some("tok"), true),
+            (Some("http://127.0.0.1:8787"), Some("tok"), true),
+            (Some("HTTPS://GW.PILL.DEV."), Some("tok"), true),
+            (Some("  https://gw.pill.dev  "), Some("tok"), true),
+            (Some("https://api.anthropic.com"), Some("tok"), false),
+            (Some("https://API.Anthropic.COM."), Some("tok"), false),
+            (Some("https://anthropic.com"), Some("tok"), false),
+            (Some("https://sub.anthropic.com/v1"), Some("tok"), false),
+            (
+                Some("https://anthropic.com.evil.example"),
+                Some("tok"),
+                true,
+            ),
+            (Some("https://notanthropic.com"), Some("tok"), true),
+            (Some("https://gw.pill.dev"), Some(""), false),
+            (Some("https://gw.pill.dev"), Some("   "), false),
+            (Some("https://gw.pill.dev"), None, false),
+            (Some(""), Some("tok"), false),
+            (None, Some("tok"), false),
+            (Some("not a url"), Some("tok"), false),
+            (Some("gw.pill.dev"), Some("tok"), false),
+            (Some("ftp://gw.pill.dev"), Some("tok"), false),
+            (Some("unix:/tmp/sock"), Some("tok"), false),
+        ] {
+            assert_eq!(
+                uses_custom_gateway_auth(&env(base, token)),
+                gateway,
+                "{base:?} {token:?}"
+            );
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(1);
+
+    /// Step 3 P1-1: a subagent's background command is waited on but holds
+    /// no model work while it runs; its end between turns still arms the
+    /// wake hold, so the wake it brings keeps its model access.
+    #[tokio::test]
+    async fn a_subagents_command_ending_between_turns_holds_the_wake_not_before() {
+        let turn = TurnControl::default();
+        turn.set_wakes_on_background(true);
+        let waiting = turn.watch_waiting();
+        let mut shells = super::background::BackgroundShells::default();
+        let mut wake = WakeHold::default();
+        for line in [
+            r#"{"type":"system","subtype":"task_started","task_id":"b_sub","tool_use_id":"toolu_sub","owned_by_subagent":true,"task_type":"local_bash"}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b_sub","task_type":"local_bash","description":"sleep 60"}]}"#,
+        ] {
+            shells.observe(&super::wire::parse_frame(line).expect("frame"));
+        }
+        // Listed during the turn.
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        turn.set_background_agents(shells.awaited_agents());
+        assert_eq!(waiting.borrow().len(), 1, "the agent waits on it");
+        assert!(turn.background_live());
+        assert!(!turn.background_model_work(), "running, it asks no model");
+
+        // The turn ends; the command finishes between turns.
+        for line in [
+            r#"{"type":"system","subtype":"task_notification","task_id":"b_sub","status":"completed"}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,
+        ] {
+            shells.observe(&super::wire::parse_frame(line).expect("frame"));
+        }
+        wake.task_notified(&turn, false, WAIT);
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        turn.set_background_agents(shells.awaited_agents());
+        assert!(waiting.borrow().is_empty());
+        assert!(wake.held && wake.by.is_some());
+        assert!(turn.background_model_work(), "its wake is due");
+    }
+
+    /// B50 R1: a `local_workflow` on Claude's roster (2.1.319) asks the
+    /// model with the session's gateway token, though it is never awaited as
+    /// an agent: it holds model work while it is listed, and lets go of it
+    /// when the roster drops it.
+    #[test]
+    fn a_local_workflow_on_the_roster_holds_model_work_while_listed() {
+        let turn = TurnControl::default();
+        turn.set_wakes_on_background(true);
+        let waiting = turn.watch_waiting();
+        let mut shells = super::background::BackgroundShells::default();
+        let mut take = |line: &str| {
+            shells.observe(&super::wire::parse_frame(line).expect("frame"));
+            turn.set_background_agents(shells.awaited_agents());
+            turn.set_background_model_tasks(shells.model_tasks());
+        };
+        take(
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b_dev","task_type":"local_bash","description":"dev server"},{"task_id":"w_1","task_type":"local_workflow","description":"/fanout"}]}"#,
+        );
+        assert!(turn.background_model_work(), "the workflow asks the model");
+        assert!(waiting.borrow().is_empty(), "never awaited as an agent");
+
+        take(
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b_dev","task_type":"local_bash","description":"dev server"}]}"#,
+        );
+        assert!(!turn.background_model_work(), "the shell left alone asks no model");
+    }
+
+    #[tokio::test]
+    async fn a_task_ending_while_others_run_on_holds_the_wake() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        // Two shells start during a turn.
+        wake.tasks_changed(&turn, 2, true, WAIT);
+        assert!(!wake.held);
+        assert!(turn.background_live());
+        // The turn ends; one of them finishes between turns: `2 -> 1`.
+        wake.tasks_changed(&turn, 1, false, WAIT);
+        assert!(wake.held && wake.by.is_some());
+        assert!(turn.background_model_work(), "the wake is due");
+        assert!(turn.background_live());
+        // The other drains too: still held, still live until the wake.
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        assert!(wake.held);
+        assert!(turn.background_live());
+        assert!(turn.background_model_work());
+    }
+
+    #[tokio::test]
+    async fn a_notification_while_the_roster_stays_holds_the_wake() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        // A persistent Monitor reports between turns.
+        wake.task_notified(&turn, false, WAIT);
+        assert!(wake.held && wake.by.is_some());
+        assert!(turn.background_model_work());
+        // Its roster lists it again, `1 -> 1`: the due hold stands.
+        wake.tasks_changed(&turn, 1, false, WAIT);
+        assert!(wake.held, "an unchanged roster never ends a due hold");
+        assert!(turn.background_model_work());
+        // A notification inside a turn holds nothing.
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.task_notified(&turn, true, WAIT);
+        assert!(!wake.held);
+        assert!(!turn.background_model_work());
+    }
+
+    #[tokio::test]
+    async fn the_roster_unchanged_between_turns_holds_nothing_new() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 1, false, WAIT);
+        assert!(!wake.held);
+        assert!(!turn.background_model_work());
+        assert!(turn.background_live());
+    }
+
+    /// The wake's init: noted before the hold drops, so model work never
+    /// dips until the host takes the wake up.
+    #[tokio::test]
+    async fn the_wake_init_hands_over_with_no_dip() {
+        let turn = TurnControl::default();
+        let mut rx = turn.subscribe_model_work();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        assert!(*rx.borrow_and_update());
+        // The loop's init.
+        wake.began(&turn, false);
+        assert!(!wake.held && wake.by.is_none());
+        assert!(turn.background_model_work());
+        assert!(!rx.has_changed().unwrap(), "no false in between");
+        // M6: the release drained what the hold kept counted; that drain is
+        // this wake's, answered already.
+        assert_eq!(turn.drained_at(), None);
+        assert!(
+            !turn.background_live(),
+            "the roster is empty: the turn holds the runtime now"
+        );
+        // The host takes the wake up.
+        turn.clear_wake_pending();
+        assert!(!turn.background_model_work());
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_or_teardown_clears_the_hold_and_the_pending_wake() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 2, true, WAIT);
+        wake.tasks_changed(&turn, 1, false, WAIT);
+        turn.note_wake();
+        assert!(turn.background_model_work());
+        wake.clear(&turn);
+        assert!(!wake.held && wake.by.is_none());
+        assert!(!turn.background_model_work());
+        assert!(
+            turn.background_live(),
+            "the shell still listed holds the runtime"
+        );
+        // Clearing with nothing held is harmless.
+        wake.clear(&turn);
+        assert!(!turn.background_model_work());
+    }
+
+    #[tokio::test]
+    async fn a_hold_expires_to_what_the_roster_lists() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        assert!(turn.background_live());
+        // The deadline passed (the loop's timer, then its top).
+        wake.by = None;
+        wake.release(&turn);
+        assert!(!wake.held);
+        assert!(!turn.background_live());
+        assert!(!turn.background_model_work());
+    }
+
+    /// M6: the hold lapsing with no wake leaves the drain stamped, so the
+    /// host's backstop (`TurnControl::drain_grace_until`) keeps the runtime
+    /// for a wake slower than the hold; the wake's init answers it.
+    #[tokio::test]
+    async fn a_lapsed_hold_leaves_the_drain_for_the_hosts_backstop() {
+        let turn = TurnControl::default();
+        // As the session does at launch: Claude Code wakes its agent.
+        turn.set_wakes_on_background(true);
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        assert_eq!(
+            turn.drained_at(),
+            None,
+            "held: the runtime still counts its work"
+        );
+        wake.by = None;
+        wake.release(&turn);
+        assert!(!turn.background_model_work());
+        assert!(
+            turn.drained_at().is_some(),
+            "the drain shows once the hold lapses"
+        );
+        assert!(turn.drain_grace_until(Duration::from_secs(15)).is_some());
+        // A slow wake's init.
+        turn.note_wake();
+        assert_eq!(turn.drained_at(), None, "its wake answers the drain");
+    }
+
+    /// M6: a drain the turn saw (its work ended inside it) is no wake due
+    /// once that turn ends; nor is anything after a teardown.
+    #[tokio::test]
+    async fn a_turn_end_or_teardown_clears_the_drain() {
+        let turn = TurnControl::default();
+        let mut wake = WakeHold::default();
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 0, true, WAIT);
+        assert!(turn.drained_at().is_some());
+        wake.clear(&turn);
+        assert_eq!(turn.drained_at(), None);
+        // A hold armed between turns and cleared (a relaunch, the loop's
+        // exit): its release drains, and the clear answers that too.
+        wake.tasks_changed(&turn, 1, true, WAIT);
+        wake.tasks_changed(&turn, 0, false, WAIT);
+        wake.clear(&turn);
+        assert!(!turn.background_live());
+        assert_eq!(turn.drained_at(), None);
+    }
+}
+
+#[cfg(test)]
+mod bounded_image_tests {
+    use super::*;
+
+    /// Upstream #1853: a 2 GiB sparse file, an image over the inline cap, an
+    /// empty image and `/dev/zero` named `.png` are all skipped without being
+    /// read; the one real PNG still inlines.
+    #[tokio::test]
+    async fn load_image_blocks_bounds_huge_non_image_and_special_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\npayload").unwrap();
+
+        let huge = dir.path().join("dump.bin");
+        let file = std::fs::File::create(&huge).unwrap();
+        file.set_len(2 * 1024 * 1024 * 1024).unwrap();
+        drop(file);
+
+        let huge_png = dir.path().join("huge.png");
+        let file = std::fs::File::create(&huge_png).unwrap();
+        file.set_len(MAX_INLINE_IMAGE_BYTES + 1).unwrap();
+        drop(file);
+
+        let empty_png = dir.path().join("empty.png");
+        std::fs::write(&empty_png, b"").unwrap();
+
+        let mut paths = vec![
+            huge.display().to_string(),
+            huge_png.display().to_string(),
+            empty_png.display().to_string(),
+            png.display().to_string(),
+        ];
+
+        #[cfg(unix)]
+        {
+            let zero = dir.path().join("zero.png");
+            std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+            paths.push(zero.display().to_string());
+            let fifo = dir.path().join("pipe.png");
+            let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+            paths.push(fifo.display().to_string());
+        }
+
+        let blocks = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            load_inline_blocks(&paths, 0),
+        )
+        .await
+        .expect("loading attachments hung");
+        assert_eq!(blocks.blocks.len(), 1);
+        assert_eq!(blocks.blocks[0].media_type, "image/png");
+        // Every other was routed here natively: each told of, none silent.
+        let note = blocks.note.expect("the rest are told of");
+        assert!(note.contains("dump.bin (file) — too large to send with this message"), "{note}");
+        for name in ["huge.png", "empty.png"] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+        #[cfg(unix)]
+        for name in ["zero.png", "pipe.png"] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+        assert!(!note.contains("shot.png"), "{note}");
+    }
+
+    fn write(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    }
+
+    /// A PDF of `pages` pages, padded with whitespace after its header to
+    /// about `size` bytes (a real reader ignores it; so does the check).
+    fn padded_pdf(pages: u32, size: usize) -> Vec<u8> {
+        let mut bytes = crate::pdf_facts::fixtures::plain(pages, "");
+        let pad = size.saturating_sub(bytes.len());
+        bytes.splice(9..9, std::iter::repeat_n(b' ', pad));
+        bytes
+    }
+
+    /// MM-2: a PDF goes as a document block by its bytes, whatever its
+    /// name (`scan.jpg`, a preamble before its header); audio and video
+    /// never go (no Claude takes them); a file not an inline type by its
+    /// bytes is told of too.
+    #[tokio::test]
+    async fn pdfs_inline_as_documents_by_their_bytes_and_the_rest_is_told() {
+        use crate::pdf_facts::fixtures::{compressed, plain};
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let pdf = write(dir, "deck.bin", &plain(2, ""));
+        let scan = write(dir, "scan.jpg", &compressed(3));
+        let mut preamble = b"garbage before the header\n".to_vec();
+        preamble.extend_from_slice(&plain(1, ""));
+        let preamble = write(dir, "pre.pdf", &preamble);
+        let png = write(dir, "shot.png", b"\x89PNG\r\n\x1a\npayload");
+        let wav = write(dir, "memo.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        let mp4 = write(dir, "clip.mp4", b"\x00\x00\x00\x20ftypisom\x00\x00");
+        let fake = write(dir, "fake.pdf", b"not a pdf at all");
+        let inline = load_inline_blocks(&[pdf, scan, preamble, png, wav, mp4, fake], 0).await;
+        let types: Vec<&str> = inline.blocks.iter().map(|b| b.media_type.as_str()).collect();
+        assert_eq!(types, ["application/pdf", "application/pdf", "application/pdf", "image/png"], "scan.jpg holds a PDF: a document, never an image");
+        assert_eq!(inline.pdf_pages, 6);
+        let told = inline.told("hi".into());
+        assert!(told.starts_with("hi\n\n[Not shown to you: memo.wav (audio), clip.mp4 (video) — Claude Code can't send audio or video to its model"), "{told}");
+        assert!(told.contains("fake.pdf (file) — damaged, unreadable"), "{told}");
+        assert!(!told.contains("deck.bin") && !told.contains("scan.jpg") && !told.contains("pre.pdf"), "{told}");
+    }
+
+    /// MM-2 P1-1: a PDF goes only whole, unencrypted, of pages known and
+    /// within the conversation's 100; else it is told of with its reason.
+    #[tokio::test]
+    async fn a_pdf_goes_only_within_its_pages_and_whole() {
+        use crate::pdf_facts::fixtures::plain;
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let long = write(dir, "long.pdf", &plain(101, ""));
+        let locked = write(dir, "locked.pdf", &plain(2, "/Encrypt 9 0 R"));
+        let whole = plain(2, "");
+        let cut = write(dir, "cut.pdf", &whole[..whole.len() - 7]);
+        let unknown = write(dir, "unknown.pdf", b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n");
+        let inline = load_inline_blocks(&[long, locked, cut, unknown], 0).await;
+        assert!(inline.blocks.is_empty());
+        let told = inline.told("hi".into());
+        assert!(told.contains("long.pdf (PDF) — more pages than"), "{told}");
+        assert!(told.contains("locked.pdf (PDF) — encrypted"), "{told}");
+        assert!(told.contains("cut.pdf (PDF), unknown.pdf (PDF) — damaged"), "{told}");
+
+        // Two 60-page PDFs in one line: the first goes, the second is told.
+        let a = write(dir, "a.pdf", &plain(60, ""));
+        let b = write(dir, "b.pdf", &plain(60, ""));
+        let inline = load_inline_blocks(&[a.clone(), b.clone()], 0).await;
+        assert_eq!((inline.blocks.len(), inline.pdf_pages), (1, 60));
+        assert!(inline.told(String::new()).contains("b.pdf (PDF) — more pages than"));
+        // And across lines: 60 already sent, 60 more is past it.
+        let later = load_inline_blocks(std::slice::from_ref(&b), 60).await;
+        assert!(later.blocks.is_empty() && later.note.is_some());
+        assert_eq!(load_inline_blocks(std::slice::from_ref(&b), 40).await.blocks.len(), 1);
+    }
+
+    /// MM-2 P2-C: the conversation's own compaction (a top-level
+    /// `Compacted`) clears its PDF pages, so the next PDF goes; a
+    /// subagent's leaves them, so it is still held back; anything else
+    /// keeps the count.
+    #[tokio::test]
+    async fn a_compaction_clears_the_pages_and_a_subagents_does_not() {
+        use crate::pdf_facts::fixtures::plain;
+        let dir = tempfile::tempdir().unwrap();
+        let b = write(dir.path(), "b.pdf", &plain(60, ""));
+        let compacted = AgentEvent::Compacted { before_tokens: Some(150_000), after_tokens: Some(20_000), trigger: Some("auto".into()) };
+        let subagents = AgentEvent::Subagent { parent_tool_use_id: "toolu_1".into(), event: Box::new(compacted.clone()) };
+        let held = 60;
+        assert!(load_inline_blocks(std::slice::from_ref(&b), held).await.blocks.is_empty(), "past 100 pages before");
+        let after = pdf_pages_after(held, &compacted);
+        assert_eq!(after, 0);
+        assert_eq!(load_inline_blocks(std::slice::from_ref(&b), after).await.blocks.len(), 1, "it goes after the compaction");
+        assert_eq!(pdf_pages_after(held, &subagents), held, "a subagent's compaction is its own");
+        assert!(load_inline_blocks(std::slice::from_ref(&b), pdf_pages_after(held, &subagents)).await.blocks.is_empty());
+        assert_eq!(pdf_pages_after(held, &AgentEvent::TextDelta { text: "hi".into() }), held);
+    }
+
+    /// Two PDFs past one line's total bytes: the first goes, the second is
+    /// told of as too large, never as something Claude Code can't send.
+    #[tokio::test]
+    async fn pdfs_past_the_lines_bytes_are_told_of_as_too_large() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let half = (MAX_INLINE_TOTAL_BYTES / 2 + 1) as usize;
+        let a = write(dir, "a.pdf", &padded_pdf(1, half));
+        let b = write(dir, "b.pdf", &padded_pdf(1, half));
+        let inline = load_inline_blocks(&[a, b], 0).await;
+        assert_eq!(inline.blocks.len(), 1);
+        let told = inline.told("hi".into());
+        assert!(told.contains("[Not shown to you: b.pdf (PDF) — too large to send with this message"), "{told}");
+        assert!(!told.contains("can't send"), "{told}");
+    }
+}
+
+/// Claude Code 2.1.348's `--allow-account-switch` on a chat's resume.
+#[cfg(all(test, unix))]
+mod account_switch_tests {
+    use super::*;
+
+    /// A CLI answering `--version` with `version`, as the real one does.
+    fn cli(dir: &std::path::Path, version: &str) -> PathBuf {
+        let exe = dir.join(format!("claude-{version}"));
+        crate::test_exec::exec_ready_script(&exe, &format!("echo '{version} (Claude Code)'"));
+        exe
+    }
+
+    fn request(resume: Option<&str>) -> RunRequest {
+        RunRequest {
+            mcp: None,
+            prompt: "hi".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: String::new(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: resume.map(str::to_owned),
+            env: Default::default(),
+            bare_system_prompt: None,
+            extra_mcp: Vec::new(),
+        }
+    }
+
+    /// The launch's arguments, the account switch found as `run_with_mode`
+    /// finds it: once, for any resume.
+    fn args(exe: &std::path::Path, request: &RunRequest, title_only: bool) -> Vec<String> {
+        let switch = request.resume.is_some() && allows_account_switch(exe);
+        args_with(exe, request, title_only, switch)
+    }
+
+    fn args_with(exe: &std::path::Path, request: &RunRequest, title_only: bool, switch: bool) -> Vec<String> {
+        let prompt = title_only.then(|| write_system_prompt(crate::bare_system_prompt(request)).unwrap());
+        let cmd = ClaudeHarness::build_command(exe, request, title_only, switch, prompt.as_ref().map(|(_, file)| file.as_path()), None, None);
+        cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    const FLAG: &str = "--allow-account-switch";
+
+    #[test]
+    fn a_chats_resume_allows_an_account_switch_on_a_cli_that_knows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in ["2.1.348", "2.1.349", "2.2.0", "3.0.0"] {
+            let exe = cli(dir.path(), version);
+            assert!(allows_account_switch(&exe), "{version}");
+            let resumed = args(&exe, &request(Some("sess-1")), false);
+            let at = resumed.iter().position(|a| a == "--resume=sess-1").expect("resumes");
+            assert_eq!(resumed.get(at + 1).map(String::as_str), Some(FLAG), "{version}: {resumed:?}");
+            assert_eq!(resumed.iter().filter(|a| *a == FLAG).count(), 1, "{version}");
+            // A launch that resumes nothing is never given it.
+            assert!(!args(&exe, &request(None), false).iter().any(|a| a == FLAG), "{version}");
+        }
+    }
+
+    /// An older CLI exits on an unknown option: it, a pre-release of
+    /// 2.1.348 and one whose version is unknown resume as before.
+    #[test]
+    fn an_older_or_unknown_cli_resumes_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let unknown = dir.path().join("claude-unknown");
+        crate::test_exec::exec_ready_script(&unknown, "exit 1");
+        for exe in [cli(dir.path(), "2.1.347"), cli(dir.path(), "2.0.99"), cli(dir.path(), "2.1.348-beta.1"), unknown, PathBuf::from("/nonexistent/claude")] {
+            assert!(!allows_account_switch(&exe), "{}", exe.display());
+            let resumed = args(&exe, &request(Some("sess-1")), false);
+            assert!(resumed.iter().any(|a| a == "--resume=sess-1"), "{resumed:?}");
+            assert!(!resumed.iter().any(|a| a == FLAG), "{}: {resumed:?}", exe.display());
+        }
+    }
+
+    /// A warm consult ([`keeps_session`]) resumes its own kept session, bare
+    /// or read-only: on a CLI that knows the flag that resume goes on across
+    /// a change of sign-in too, as it otherwise fails every later turn. A
+    /// cold bare run or read-only consult never resumes, so is never given
+    /// it, even told the CLI takes it.
+    #[test]
+    fn a_warm_consults_resume_allows_it_and_a_cold_run_never_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = cli(dir.path(), "2.1.348");
+        let old = cli(dir.path(), "2.1.347");
+        let home = "/data/ephemeral/ws-1/home/.claude";
+
+        let warm_bare = |keep_home: bool| {
+            let mut run = request(Some("sess-7"));
+            run.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            run.bare_system_prompt = Some("You answer another agent.".into());
+            run.env.insert("CLAUDE_CONFIG_DIR".into(), home.into());
+            if keep_home {
+                run.env.insert(crate::KEEP_SESSION_ENV.into(), home.into());
+            }
+            let keep = keeps_session(&run);
+            assert_eq!(keep, keep_home);
+            crate::strip_for_bare_run_keeping(&mut run, keep);
+            run
+        };
+        let consult = |keep_home: bool| {
+            let mut run = request(Some("sess-8"));
+            run.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            run.env.insert(READ_ONLY_CONSULT_ENV.into(), "1".into());
+            run.env.insert("CLAUDE_CONFIG_DIR".into(), home.into());
+            if keep_home {
+                run.env.insert(crate::KEEP_SESSION_ENV.into(), home.into());
+            }
+            assert!(is_read_only_consult(&run));
+            assert_eq!(keeps_session(&run), keep_home);
+            run
+        };
+
+        // Warm: resumed, and the flag right after the resume on 2.1.348.
+        for (run, title_only, resume) in [(warm_bare(true), true, "--resume=sess-7"), (consult(true), false, "--resume=sess-8")] {
+            let resumed = args(&new, &run, title_only);
+            let at = resumed.iter().position(|a| a == resume).unwrap_or_else(|| panic!("a warm consult resumes: {resumed:?}"));
+            assert_eq!(resumed.get(at + 1).map(String::as_str), Some(FLAG), "{resumed:?}");
+            assert_eq!(resumed.iter().filter(|a| *a == FLAG).count(), 1, "{resumed:?}");
+            // An older CLI resumes as before, without it.
+            let before = args(&old, &run, title_only);
+            assert!(before.iter().any(|a| a == resume), "{before:?}");
+            assert!(!before.iter().any(|a| a == FLAG), "{before:?}");
+        }
+
+        // Cold: no resume and no flag, even handed `true`.
+        for (run, title_only) in [(warm_bare(false), true), (consult(false), false)] {
+            let cold = args_with(&new, &run, title_only, true);
+            assert!(!cold.iter().any(|a| a.starts_with("--resume")), "{cold:?}");
+            assert!(!cold.iter().any(|a| a == FLAG), "{cold:?}");
+            assert!(cold.iter().any(|a| a == "--no-session-persistence"), "{cold:?}");
+        }
+    }
+}

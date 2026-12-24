@@ -1,0 +1,660 @@
+/* Usage (#/usage; UNIFIED_SPEC 7.13, slice S11): one wide page on the one geometry, drawn from the kit's tokens.
+   A lane of the chart is told apart by where it sits, by the key beside it (in the order of the stack) and by one of
+   four steps of the text colour, never a hue: no bar is orange, on the page or on the card. Everything starts on the
+   column's start edge and ends on its end edge: a table's first cell has nothing before it and its last nothing after
+   it. The page answers to its own column's width (ruling 4), never the window's; the phone hangs on the frame's
+   attribute (`html[data-u-at="phone"]`). Imported by `usage/Usage.tsx`; the old `.uz` rules of `app.css` draw
+   nothing here. */
+
+/* The pane: the kit's page fills it, its body scrolls. */
+.bd .app.r27 > .main.uu-host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+/* The phone's frame is a flex column (9c's `.phn`), where the pane is as tall as what it holds: it takes the column
+   instead, so a short range still ends at the dock or the screen's foot. */
+.bd .app.r27.phn > .main.uu-host {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+}
+
+.uu {
+  --us-1: var(--u-text);
+  --us-2: color-mix(in srgb, var(--u-text) 50%, var(--u-text-2));
+  --us-3: var(--u-text-2);
+  --us-4: color-mix(in srgb, var(--u-text) 38%, var(--u-surf));
+  --us-axis: color-mix(in srgb, var(--u-text) 24%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+html[data-mode="paper"] .uu,
+.scr[data-mode="paper"] .uu {
+  --us-4: color-mix(in srgb, var(--u-text) 50%, var(--u-surf));
+}
+.uu > .u-body > .u-col {
+  container: uu / inline-size;
+}
+/* The page is a kit page and nothing more: an older list's cell of the same name (board9c.css `.uu`, a usage row's
+   figure: column 2, end-aligned, the second text colour from 600px of a container) never places, aligns or colours it. */
+.u-page.uu {
+  grid-column: auto;
+  grid-row: auto;
+  color: var(--u-text);
+  text-align: inherit;
+}
+
+/* ── The range, the figure, the totals ─────────────────────────────────────────────────────────────────────────── */
+/* A row of controls: the first one's box starts on the column's edge, under the head that names what it scopes. */
+.uu-range,
+.uu-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.uu-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 28px;
+}
+.uu-fig {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 12px;
+}
+.uu-num {
+  color: var(--u-text);
+  font: var(--u-t-page);
+  white-space: nowrap;
+}
+.uu-num.tick {
+  animation: uu-tick 0.9s var(--u-ease-out);
+}
+@keyframes uu-tick {
+  from {
+    opacity: 0.35;
+  }
+}
+.uu-cents {
+  color: var(--u-text-2);
+}
+.uu-what,
+.uu-state {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uu-state {
+  color: var(--u-text);
+}
+/* The five stats: equal columns across the whole column. */
+.uu-stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px 24px;
+}
+.uu-stats > div {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+}
+.uu-stats dt,
+.uu-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uu-v {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.uu-notes {
+  margin-top: 16px;
+}
+.uu-nb {
+  white-space: nowrap;
+}
+.uu-link {
+  color: var(--u-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* Under a finger, a way to Settings is a box a finger can hit: a control's height, and that wide at least. */
+@media (pointer: coarse) {
+  html[data-u-at="desk"] .uu-link {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--u-tap);
+    min-height: 44px;
+    white-space: nowrap;
+  }
+  html[data-u-at="desk"] .uu-set .u-facts > div {
+    align-items: center;
+  }
+}
+html[data-u-at="phone"] .uu-notes .uu-link {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: var(--u-tap);
+  margin-bottom: calc((1lh - var(--u-tap)) / 2);
+}
+.uu-none {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+
+/* ── Over time ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uu-time {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.uu-chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 224px;
+  gap: 40px;
+  align-items: start;
+  margin-top: 8px;
+}
+.uu-plot {
+  min-width: 0;
+  cursor: crosshair;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: 4px;
+}
+.uu-plot:focus-visible,
+.uu-rh-grid:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 4px;
+}
+.uu-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.uu-grid {
+  stroke: var(--u-rule);
+}
+.uu-base {
+  stroke: var(--us-axis);
+}
+.uu-tick,
+.uu-peak {
+  color: var(--u-text-2);
+  fill: currentColor;
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.uu-peak {
+  color: var(--u-text);
+}
+.uu-bar,
+.uu-sw {
+  fill: var(--us-1);
+  background: var(--us-1);
+}
+:is(.uu-bar, .uu-sw)[data-tone="2"] {
+  fill: var(--us-2);
+  background: var(--us-2);
+}
+:is(.uu-bar, .uu-sw)[data-tone="3"] {
+  fill: var(--us-3);
+  background: var(--us-3);
+}
+:is(.uu-bar, .uu-sw)[data-tone="4"] {
+  fill: var(--us-4);
+  background: var(--us-4);
+}
+.uu-col {
+  transition: opacity var(--u-fast) var(--u-ease);
+}
+.uu-svg[data-pick] .uu-col:not([data-on]) {
+  opacity: 0.32;
+}
+.uu-sw {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+}
+/* The key: the range, or the bar picked, top to bottom as a bar is stacked; "Total" under a rule. Its values end on
+   the column's end edge. */
+.uu-key {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  align-content: start;
+  padding-top: 18px;
+}
+.uu-key ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.uu-key li,
+.uu-key > .uu-key-t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+.uu-key-h {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uu-key-n {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uu-key-v {
+  color: var(--u-text);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.uu-key > .uu-key-t {
+  padding-top: 4px;
+  border-top: 1px solid var(--u-rule);
+}
+.uu-key-t > .uu-key-n {
+  padding-inline-start: 18px;
+}
+
+/* ── A table that starts and ends on the column's edges ───────────────────────────────────────────────────────── */
+.uu-t {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.uu-t :is(th, td) {
+  height: var(--u-row);
+  padding: 0 12px;
+  font: inherit;
+  text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.uu-t :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.uu-t :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.uu-t thead :is(th, td) {
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uu-t tbody tr + tr > * {
+  border-top: 1px solid var(--u-rule);
+}
+.uu-t tfoot > tr > * {
+  border-top: 1px solid var(--us-axis);
+  font: var(--u-t-name);
+}
+/* A column of figures is as wide as its figures, aligned to its end; the names, or the drawing beside them, take the rest. */
+.uu-t .num {
+  width: 1%;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.uu-t th.num {
+  min-width: 72px;
+}
+.uu-twin .uu-t th.num {
+  min-width: 104px;
+}
+.uu-nm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.uu-bd .who {
+  width: 1%;
+  max-width: 320px;
+  padding-inline-end: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A table wider than its column (long names, every figure shown) moves inside its own box, never the page, at any width. */
+html[data-u-at="desk"] :is(.uu-split, .uu-twin:not(.u-sr)) {
+  position: relative;
+  min-width: 0;
+  overflow-x: auto;
+}
+.uu-bd .bar {
+  min-width: 96px;
+}
+.uu-bd .sum {
+  display: none;
+}
+/* Square where it starts, so every bar starts on one line and a small share is a stub, never a dot. */
+.uu-share {
+  display: block;
+  height: 4px;
+  border-start-end-radius: var(--u-r-pill);
+  border-end-end-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.uu-share > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--u-text);
+}
+.uu-over[data-table] > .uu-twin {
+  margin-top: 8px;
+}
+
+/* ── Rhythm ────────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uu-rh {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px 48px;
+  align-items: start;
+}
+.uu-rh-map {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.uu-rh-grid {
+  justify-self: start;
+  cursor: crosshair;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: 4px;
+}
+.uu-rh-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.uu-rh-say,
+.uu-rh-scale {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.uu-rh-scale {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+.uu-rh-scale > i {
+  width: 10px;
+  height: 10px;
+}
+.uu-rh-scale > i:first-of-type {
+  margin-inline-start: 5px;
+}
+.uu-rh-scale > i:last-of-type {
+  margin-inline-end: 5px;
+}
+.uu-day,
+.uu-rh-scale > i {
+  fill: color-mix(in srgb, var(--u-text) 9%, var(--u-surf));
+  background: color-mix(in srgb, var(--u-text) 9%, var(--u-surf));
+}
+:is(.uu-day, .uu-rh-scale > i)[data-l="1"] {
+  fill: color-mix(in srgb, var(--u-text) 28%, var(--u-surf));
+  background: color-mix(in srgb, var(--u-text) 28%, var(--u-surf));
+}
+:is(.uu-day, .uu-rh-scale > i)[data-l="2"] {
+  fill: color-mix(in srgb, var(--u-text) 50%, var(--u-surf));
+  background: color-mix(in srgb, var(--u-text) 50%, var(--u-surf));
+}
+:is(.uu-day, .uu-rh-scale > i)[data-l="3"] {
+  fill: color-mix(in srgb, var(--u-text) 74%, var(--u-surf));
+  background: color-mix(in srgb, var(--u-text) 74%, var(--u-surf));
+}
+:is(.uu-day, .uu-rh-scale > i)[data-l="4"] {
+  fill: var(--u-text);
+  background: var(--u-text);
+}
+.uu-day[data-today] {
+  outline: 1px solid var(--u-text);
+  outline-offset: 2px;
+}
+.uu-day[data-on] {
+  outline: 2px solid var(--u-text);
+  outline-offset: 1px;
+}
+.uu-rh-facts {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* ── Settings ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+.uu-set .u-facts dd {
+  color: var(--u-text-2);
+}
+
+/* ── The share card: the picture, and beside it what shapes it; under it where the sheet is too narrow ───────── */
+.uu-sharing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 24px;
+}
+.uu-card {
+  flex: 1 1 400px;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.uu-card > svg {
+  display: block;
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  max-height: 56vh;
+  border-radius: var(--u-r-panel);
+}
+.uu-opts {
+  flex: 1 1 160px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+.uu-field {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.uu-field-h {
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.uu-why {
+  flex: 1 1 100%;
+}
+
+/* ── A narrow column: the bars of the breakdown go, then the key goes under the plot, then a table drops columns, so
+   its rows still end on the column's edge ── */
+@container uu (max-width: 1000px) {
+  html[data-u-at="desk"] .uu-chart {
+    gap: 24px;
+  }
+  html[data-u-at="desk"] .uu-bd .bar {
+    display: none;
+  }
+  /* With the bar gone the name sits beside a figure, so its gap is a cell's own, not the bar's 32px. */
+  html[data-u-at="desk"] .uu-bd .who {
+    width: auto;
+    padding-inline-end: 12px;
+  }
+}
+@container uu (max-width: 760px) {
+  html[data-u-at="desk"] .uu-chart {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  html[data-u-at="desk"] .uu-key {
+    padding-top: 0;
+  }
+  html[data-u-at="desk"] .uu-lead > .uu-stats {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  html[data-u-at="desk"] .uu-rh {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* A table wider than the column (a long name) moves inside its own box, never the page. */
+  html[data-u-at="desk"] :is(.uu-split, .uu-twin:not(.u-sr)) {
+    position: relative;
+    overflow-x: auto;
+  }
+  /* Every figure is as wide as its figure or its heading, so the ledger's four kinds still end on the column's edge. */
+  html[data-u-at="desk"] :is(.uu-twin .uu-t, .uu-t.uu-bd) th.num {
+    min-width: 0;
+  }
+}
+@container uu (max-width: 640px) {
+  html[data-u-at="desk"] .uu-bd .kind,
+  html[data-u-at="desk"] .uu-twin:not(.u-sr) :is(th, td):not(:first-child, :last-child) {
+    display: none;
+  }
+  html[data-u-at="desk"] .uu-bd .sum {
+    display: table-cell;
+  }
+  /* The figure as on the phone: its state word beside it, what it counts under both. */
+  html[data-u-at="desk"] .uu-fig {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  html[data-u-at="desk"] .uu-what {
+    grid-area: 2 / 1 / auto / -1;
+  }
+  html[data-u-at="desk"] .uu-state {
+    grid-area: 1 / 2;
+  }
+}
+@container uu (max-width: 440px) {
+  html[data-u-at="desk"] .uu-bd .sum {
+    display: none;
+  }
+  html[data-u-at="desk"] .uu-lead > .uu-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* The name gives way to the figures beside it. */
+  html[data-u-at="desk"] .uu-bd .who {
+    max-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* ── The phone: one gutter (16 to 374 at 390), the type roles, rows ───────────────────────────────────────────── */
+html[data-u-at="phone"] {
+  .uu-range > .u-seg,
+  .uu-by > .u-seg {
+    flex: 1;
+  }
+  .uu-fig {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .uu-what {
+    grid-area: 2 / 1 / auto / -1;
+  }
+  .uu-state {
+    grid-area: 1 / 2;
+  }
+  .uu-notes {
+    margin-top: 12px;
+  }
+  .uu-chart {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .uu-key {
+    padding-top: 0;
+  }
+  .uu-key li,
+  .uu-key > .uu-key-t {
+    min-height: 24px;
+  }
+  .uu-key-n,
+  .uu-key-v,
+  .uu-v {
+    font: var(--u-t-val);
+  }
+  /* The plot and its key, then the two rows that shape them; as a table the rows stand over it, so the switch stays
+     where the thumb left it and the chart gives way. */
+  .uu-time > .uu-overw {
+    order: 3;
+  }
+  .uu-time > .uu-view {
+    order: 4;
+  }
+  .uu-time[data-table] > .uu-view {
+    order: 3;
+  }
+  .uu-time[data-table] > .uu-overw {
+    order: 4;
+  }
+  /* Lists run edge to edge, as the kit's do when they sit straight in a section. */
+  :is(.uu-split, .uu-twin, .uu-totals, .uu-rh) > .u-list,
+  .uu-time > .uu-view {
+    margin-inline: calc(var(--u-gutter) * -1);
+  }
+  .uu-measure {
+    justify-content: space-between;
+  }
+  .uu-measure > .u-row-e {
+    color: var(--u-text-2);
+  }
+  .uu-view .u-toggle {
+    padding-inline: var(--u-gutter);
+  }
+  .uu-rh {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .uu-rh-grid {
+    justify-self: stretch;
+  }
+  .uu-field {
+    justify-items: stretch;
+  }
+  .uu-field > .u-seg {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uu-num.tick {
+    animation: none;
+  }
+  .uu-col {
+    transition: none;
+  }
+}
+
+/* A new range or grouping on its way: what depends on it stays where it is, quieter, until its reply comes (P1-1). */
+.uu [data-pending] {
+  opacity: 0.55;
+  transition: opacity var(--u-fast) var(--u-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .uu [data-pending] {
+    transition: none;
+  }
+}

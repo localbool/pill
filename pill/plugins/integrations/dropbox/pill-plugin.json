@@ -1,0 +1,108 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dropbox",
+  "name": "Dropbox",
+  "aliases": ["Dropbox Paper"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Files, folders, shared links and file requests",
+  "about": "Finds, reads and organizes files, brings back earlier versions, and collects files other people send you.",
+  "tags": [
+    "dropbox",
+    "files",
+    "folders",
+    "cloud-storage",
+    "file-sharing",
+    "shared-links",
+    "file-requests",
+    "documents"
+  ],
+  "setup_url": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+  "setup_note": "Sign in with your Dropbox account and approve access.",
+  "setup_steps": [
+    { "text": "Press Connect, sign in to Dropbox in the browser and approve access." },
+    { "text": "Dropbox then sends the browser to an address on 127.0.0.1 that doesn't load. Copy that whole address from the address bar and paste it back into Pill. Pill keeps the tokens for this profile only." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Dropbox runs this server itself, and calls it a beta. What an agent reads or changes through it is sent to Dropbox, as it would be from Dropbox's own apps."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only asks Dropbox for read permissions alone, and Pill offers only the tools Dropbox marks as read-only. Standard can also create, move, delete and restore files, share links and open file requests."
+    },
+    {
+      "title": "Dropbox teams",
+      "text": "A team admin can control which apps members connect. If Dropbox refuses the sign-in, ask your admin."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.dropbox.com/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "redirect_uri": "http://127.0.0.1:51136/callback",
+      "extra_params": { "token_access_type": "offline" },
+      "scopes": {
+        "read_only": ["account_info.read", "file_requests.read", "files.content.read", "files.metadata.read", "sharing.read"],
+        "standard": [
+          "account_info.read",
+          "file_requests.read",
+          "file_requests.write",
+          "files.content.read",
+          "files.content.write",
+          "files.metadata.read",
+          "files.metadata.write",
+          "sharing.read",
+          "sharing.write"
+        ]
+      },
+      "read_only_enforcement": "both",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Dropbox (hosted): find, read, organize and share files and folders, and collect files with file requests.",
+    "recommend_when": "Use when the member's files are in Dropbox: find and read files or Paper docs, organize folders, make shared links, open file requests, or restore an earlier version. Not for Google Drive, Nextcloud or Zoho WorkDrive, and not for signature requests.",
+    "capability_tags": ["files", "folders", "cloud-storage", "file-sharing", "file-requests"],
+    "quick_examples": [
+      "Search for a file by name or content, then GetFileContent to read it",
+      "ListFolder on a folder's path, then Move files into subfolders on Standard",
+      "ListFileRevisions for a file, then RestoreFileRevision once the member picks a version"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is read or written through it leaves this workspace for Dropbox.",
+      "CreateSharedLink can open a file or folder to other people and invite them by email: show what is shared and with whom, and confirm first.",
+      "Move, Delete, RestoreFileRevision and RestoreFolder change files for everyone they are shared with: list the paths and confirm first. RestoreFolder rewinds everything inside the folder. Deleted files can be restored only within the plan's recovery window.",
+      "A file request lets other people upload into the member's folder: confirm the folder and deadline before CreateFileRequest.",
+      "Large copies, moves, deletes and folder restores run in the background: call CheckJobStatus before saying one is done.",
+      "The server may also list Dropbox Sign tools. Never send, remind about or cancel a signature request through this integration."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.dropbox.com", "www.dropbox.com", "api.dropboxapi.com"]
+  }
+}

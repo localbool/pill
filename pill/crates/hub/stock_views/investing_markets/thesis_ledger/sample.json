@@ -1,0 +1,720 @@
+{
+  "source": {
+    "label": "Sample data",
+    "revision": "rev 6",
+    "coverage": "9 positions",
+    "as_of": "Dec 21 09:40 UTC",
+    "today": "2026-12-21"
+  },
+  "theses": [
+    {
+      "id": "THS-104",
+      "subject": "Halden Freight",
+      "code": "HLDF",
+      "stance": "Long",
+      "horizon": "18 mo",
+      "state": "Under review",
+      "owner": "M. Chen",
+      "confidence": "Medium",
+      "frozen": {
+        "version": 1,
+        "on": "2026-09-12",
+        "case": "Rail-to-truck conversion lifts intermodal share; contract pricing holds through the freight cycle."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Intermodal is 41% of revenue (FY25 annual report, p. 38)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Intermodal volume grows 6% a year through FY27"
+        },
+        {
+          "type": "Opinion",
+          "text": "Management keeps price discipline in a soft quarter"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Intermodal volume under +4% y/y for two quarters",
+          "state": "Tripped",
+          "latest": "Q2 +2.6% · Q3 +1.8%",
+          "on": "2026-10-28"
+        },
+        {
+          "text": "Operating ratio above 64%",
+          "state": "Intact",
+          "latest": "Q3 61.9%"
+        },
+        {
+          "text": "Contract renewals under 95%",
+          "state": "Watching",
+          "latest": "Next read Feb 11"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Intermodal volume y/y",
+          "unit": "%",
+          "entry": 6.4,
+          "latest": 1.8,
+          "basis": "Reported · Q3 FY26"
+        },
+        {
+          "name": "Operating ratio",
+          "unit": "%",
+          "entry": 60.8,
+          "latest": 61.9,
+          "basis": "Reported · Q3 FY26"
+        },
+        {
+          "name": "Contract renewals",
+          "unit": "%",
+          "entry": 97,
+          "latest": 96,
+          "basis": "Company estimate · Q3 FY26"
+        }
+      ],
+      "next_review": "2026-12-23",
+      "opened": "2026-09-12",
+      "evidence": 7,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Halden Q3 read-through"
+        },
+        {
+          "kind": "outcome",
+          "title": "Q1 portfolio review"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Sep 12",
+          "title": "Thesis frozen as v1",
+          "detail": "3 falsifiers · 3 metrics"
+        },
+        {
+          "id": "h2",
+          "at": "Oct 28",
+          "title": "Q3 results logged",
+          "detail": "Intermodal +1.8% y/y"
+        },
+        {
+          "id": "h3",
+          "at": "Oct 28",
+          "title": "Falsifier tripped",
+          "detail": "Two quarters under +4%"
+        },
+        {
+          "id": "h4",
+          "at": "Nov 4",
+          "title": "Review opened",
+          "detail": "M. Chen"
+        }
+      ]
+    },
+    {
+      "id": "THS-107",
+      "subject": "Corvane Systems",
+      "code": "CRVN",
+      "stance": "Long",
+      "horizon": "24 mo",
+      "state": "Holding",
+      "owner": "P. Nair",
+      "confidence": "High",
+      "frozen": {
+        "version": 1,
+        "on": "2026-06-03",
+        "case": "Platform consolidation keeps net retention above 115% while gross margin expands."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Net revenue retention 118% at entry (Q1 FY26 letter)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Gross margin reaches 76% by FY27"
+        },
+        {
+          "type": "Opinion",
+          "text": "Bundled pricing slows churn in the mid-market"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Net revenue retention under 110%",
+          "state": "Intact",
+          "latest": "Q3 121%"
+        },
+        {
+          "text": "Gross margin under 72% for a year",
+          "state": "Intact",
+          "latest": "Q3 75.0%"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Net revenue retention",
+          "unit": "%",
+          "entry": 118,
+          "latest": 121,
+          "basis": "Reported · Q3 FY26"
+        },
+        {
+          "name": "Gross margin",
+          "unit": "%",
+          "entry": 74.2,
+          "latest": 75,
+          "basis": "Reported · Q3 FY26"
+        },
+        {
+          "name": "Free cash flow margin",
+          "unit": "%",
+          "entry": 9,
+          "latest": 12,
+          "basis": "Reported · Q3 FY26"
+        }
+      ],
+      "next_review": "2027-01-28",
+      "opened": "2026-06-03",
+      "evidence": 5,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Corvane retention check"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Jun 3",
+          "title": "Thesis frozen as v1",
+          "detail": "2 falsifiers · 3 metrics"
+        },
+        {
+          "id": "h2",
+          "at": "Nov 6",
+          "title": "Q3 results logged",
+          "detail": "Retention 121%"
+        }
+      ]
+    },
+    {
+      "id": "THS-109",
+      "subject": "Ostrava Grid",
+      "code": "OSTG",
+      "stance": "Long",
+      "horizon": "36 mo",
+      "state": "Weakened",
+      "owner": "T. Mansour",
+      "confidence": "Medium",
+      "frozen": {
+        "version": 1,
+        "on": "2026-04-22",
+        "case": "A constructive rate case and faster interconnect approvals support 8% rate-base growth."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Rate base 14.2 bn EUR at entry (2025 regulatory filing)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Allowed return on equity of 9.8% in the 2027 case"
+        },
+        {
+          "type": "Opinion",
+          "text": "The regulator favours grid investment over tariff relief"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Allowed return on equity under 9.5%",
+          "state": "At risk",
+          "latest": "Proposed 9.3% · final due Jan 20",
+          "on": "2026-12-16"
+        },
+        {
+          "text": "Interconnect approvals slip past Q2 2027",
+          "state": "Watching",
+          "latest": "Queue on schedule"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Proposed return on equity",
+          "unit": "%",
+          "entry": 9.8,
+          "latest": 9.3,
+          "basis": "Estimate → proposed decision"
+        },
+        {
+          "name": "Rate base growth",
+          "unit": "%",
+          "entry": 8,
+          "latest": 7.4,
+          "basis": "Company guidance"
+        }
+      ],
+      "next_review": "2027-01-20",
+      "opened": "2026-04-22",
+      "evidence": 6,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Ostrava rate case"
+        },
+        {
+          "kind": "outcome",
+          "title": "Q1 portfolio review"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Apr 22",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Dec 16",
+          "title": "Proposed decision logged",
+          "detail": "ROE 9.3%"
+        },
+        {
+          "id": "h3",
+          "at": "Dec 16",
+          "title": "Falsifier at risk",
+          "detail": "Final decision Jan 20"
+        }
+      ]
+    },
+    {
+      "id": "THS-111",
+      "subject": "Quillmark Health",
+      "code": "QLMK",
+      "stance": "Short",
+      "horizon": "12 mo",
+      "state": "Holding",
+      "owner": "D. Park",
+      "confidence": "Medium",
+      "frozen": {
+        "version": 1,
+        "on": "2026-08-19",
+        "case": "Clinic visits keep shrinking as payers steer patients to virtual care."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Same-store visits fell 1.2% at entry (Q2 FY26 report)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Visits fall another 2% over the next year"
+        },
+        {
+          "type": "Opinion",
+          "text": "Payer contracts renew on worse terms"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Same-store visits grow above 3% for two quarters",
+          "state": "Intact",
+          "latest": "Q3 −0.8%"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Same-store visits y/y",
+          "unit": "%",
+          "entry": -1.2,
+          "latest": -0.8,
+          "basis": "Reported · Q3 FY26"
+        },
+        {
+          "name": "Payer mix, commercial",
+          "unit": "%",
+          "entry": 54,
+          "latest": 53,
+          "basis": "Reported · Q3 FY26"
+        }
+      ],
+      "next_review": "2027-02-09",
+      "opened": "2026-08-19",
+      "evidence": 4,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Aug 19",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 10",
+          "title": "Q3 results logged",
+          "detail": "Visits −0.8%"
+        }
+      ]
+    },
+    {
+      "id": "THS-112",
+      "subject": "Lumen Ridge Bio",
+      "code": "LMRB",
+      "stance": "Watch",
+      "horizon": "9 mo",
+      "state": "Holding",
+      "owner": "E. Novak",
+      "confidence": "Low",
+      "frozen": {
+        "version": 1,
+        "on": "2026-10-05",
+        "case": "A positive phase 2 readout re-rates the lead asset before partnering."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Cash covers trials into Q4 2027 (Q3 report)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Readout in March 2027"
+        },
+        {
+          "type": "Opinion",
+          "text": "An advisory committee supports the endpoint"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Phase 2 misses its primary endpoint",
+          "state": "Watching",
+          "latest": "Readout Mar 2027"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Cash runway",
+          "unit": "mo",
+          "entry": 14,
+          "latest": 12,
+          "basis": "Reported · Q3 FY26"
+        }
+      ],
+      "next_review": "2027-01-08",
+      "opened": "2026-10-05",
+      "evidence": 3,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Lumen Ridge readout prep"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Oct 5",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "THS-114",
+      "subject": "Vantor Payments",
+      "code": "VNTR",
+      "stance": "Long",
+      "horizon": "18 mo",
+      "state": "Holding",
+      "owner": "M. Chen",
+      "confidence": "Medium",
+      "frozen": {
+        "version": 1,
+        "on": "2026-07-14",
+        "case": "Merchant wins and lower loss rates lift take rate after the lockup clears."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Take rate 2.31% at entry (Q2 FY26 letter)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Loss rate falls under 0.10% by mid-2027"
+        },
+        {
+          "type": "Opinion",
+          "text": "The lockup expiry is already priced in"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Take rate under 2.20% for two quarters",
+          "state": "Intact",
+          "latest": "Q3 2.34%"
+        },
+        {
+          "text": "Loss rate above 0.15%",
+          "state": "Watching",
+          "latest": "Q3 0.13%"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Take rate",
+          "unit": "%",
+          "entry": 2.31,
+          "latest": 2.34,
+          "basis": "Reported · Q3 FY26",
+          "dp": 2
+        },
+        {
+          "name": "Loss rate",
+          "unit": "%",
+          "entry": 0.12,
+          "latest": 0.13,
+          "basis": "Reported · Q3 FY26",
+          "dp": 2
+        }
+      ],
+      "next_review": "2026-12-27",
+      "opened": "2026-07-14",
+      "evidence": 5,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Vantor lockup plan"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Jul 14",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 12",
+          "title": "Q3 results logged",
+          "detail": "Take rate 2.34%"
+        }
+      ]
+    },
+    {
+      "id": "THS-115",
+      "subject": "Saltire Robotics",
+      "code": "SLTR",
+      "stance": "Long",
+      "horizon": "24 mo",
+      "state": "Weakened",
+      "owner": "J. Reyes",
+      "confidence": "Medium",
+      "frozen": {
+        "version": 1,
+        "on": "2026-05-11",
+        "case": "Warehouse automation backlog converts at 85% or better as pilots roll out."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Backlog 1.9 bn EUR at entry (Q1 report)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Backlog converts at 85% within a year"
+        },
+        {
+          "type": "Opinion",
+          "text": "Pilot customers expand to full sites"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Backlog conversion under 80%",
+          "state": "At risk",
+          "latest": "Q3 81%",
+          "on": "2026-11-03"
+        },
+        {
+          "text": "Two pilot customers churn",
+          "state": "Intact",
+          "latest": "0 churned"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Backlog conversion",
+          "unit": "%",
+          "entry": 86,
+          "latest": 81,
+          "basis": "Company estimate · Q3"
+        },
+        {
+          "name": "Backlog",
+          "unit": "bn EUR",
+          "entry": 1.9,
+          "latest": 2.1,
+          "basis": "Reported · Q3",
+          "dp": 1
+        }
+      ],
+      "next_review": "2027-01-14",
+      "opened": "2026-05-11",
+      "evidence": 6,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Saltire investor day prep"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "May 11",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 3",
+          "title": "Falsifier at risk",
+          "detail": "Conversion 81%"
+        }
+      ]
+    },
+    {
+      "id": "THS-116",
+      "subject": "Brackwater Foods",
+      "code": "BRKW",
+      "stance": "Short",
+      "horizon": "12 mo",
+      "state": "Holding",
+      "owner": "D. Park",
+      "confidence": "Low",
+      "frozen": {
+        "version": 1,
+        "on": "2026-09-30",
+        "case": "Input-cost inflation compresses margins faster than price increases land."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Gross margin 31.4% at entry (Q1 FY27 report)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Gross margin under 29% by Q4 FY27"
+        },
+        {
+          "type": "Opinion",
+          "text": "Retailers resist the next list-price increase"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Gross margin above 32% for two quarters",
+          "state": "Intact",
+          "latest": "Q1 31.4%"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Gross margin",
+          "unit": "%",
+          "entry": 31.4,
+          "latest": 31.4,
+          "basis": "Reported · Q1 FY27"
+        }
+      ],
+      "next_review": "2027-03-03",
+      "opened": "2026-09-30",
+      "evidence": 2,
+      "links": [],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Sep 30",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "id": "THS-098",
+      "subject": "Tessaline",
+      "code": "TSLN",
+      "stance": "Long",
+      "horizon": "12 mo",
+      "state": "Closed",
+      "owner": "P. Nair",
+      "confidence": "High",
+      "frozen": {
+        "version": 1,
+        "on": "2025-11-17",
+        "case": "Supply recovery restores unit margins above 20% within a year."
+      },
+      "claims": [
+        {
+          "type": "Fact",
+          "text": "Unit margin 14% at entry (FY25 Q3 report)"
+        },
+        {
+          "type": "Estimate",
+          "text": "Unit margin above 20% by Q3 2026"
+        },
+        {
+          "type": "Opinion",
+          "text": "Competitors stay capacity-constrained"
+        }
+      ],
+      "falsifiers": [
+        {
+          "text": "Unit margin under 16% by mid-2026",
+          "state": "Intact",
+          "latest": "Q3 22%"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "Unit margin",
+          "unit": "%",
+          "entry": 14,
+          "latest": 22,
+          "basis": "Reported · Q3 2026"
+        }
+      ],
+      "next_review": null,
+      "opened": "2025-11-17",
+      "closed": "2026-11-18",
+      "evidence": 9,
+      "links": [
+        {
+          "kind": "thread",
+          "title": "Tessaline exit review"
+        }
+      ],
+      "history": [
+        {
+          "id": "h1",
+          "at": "Nov 17 2025",
+          "title": "Thesis frozen as v1",
+          "detail": ""
+        },
+        {
+          "id": "h2",
+          "at": "Nov 18",
+          "title": "Closed",
+          "detail": "Case played out"
+        }
+      ]
+    }
+  ]
+}

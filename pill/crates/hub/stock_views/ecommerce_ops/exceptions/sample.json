@@ -1,0 +1,530 @@
+{
+  "as_of": "2026-12-21T09:00:00Z",
+  "currency": "USD",
+  "links": {
+    "discussion": "Peak season exceptions",
+    "outcome": "Holiday orders delivered"
+  },
+  "owners": [
+    "R. Okafor",
+    "L. Moreau",
+    "J. Alvarez",
+    "S. Lind"
+  ],
+  "slots": {
+    "cases": [
+      {
+        "id": "EXC-2041",
+        "rev": "r1",
+        "title": "Chargeback, item not received",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2038",
+        "rev": "r1",
+        "title": "Label printed, no first scan",
+        "state": "in_progress"
+      },
+      {
+        "id": "EXC-2029",
+        "rev": "r1",
+        "title": "Carrier claim, crushed in transit",
+        "state": "blocked"
+      },
+      {
+        "id": "EXC-2044",
+        "rev": "r1",
+        "title": "Split parcel, 1 of 2 delivered",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2040",
+        "rev": "r1",
+        "title": "Address hold at carrier",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2033",
+        "rev": "r1",
+        "title": "Returned, awaiting inspection",
+        "state": "in_progress"
+      },
+      {
+        "id": "EXC-2035",
+        "rev": "r1",
+        "title": "Refund pending, exchange reserved",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2046",
+        "rev": "r1",
+        "title": "Chargeback, not as described",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2045",
+        "rev": "r1",
+        "title": "Damaged on arrival, photos pending",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2047",
+        "rev": "r1",
+        "title": "Delivered after promise date",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2031",
+        "rev": "r1",
+        "title": "Lost parcel, trace opened",
+        "state": "in_progress"
+      },
+      {
+        "id": "EXC-2026",
+        "rev": "r1",
+        "title": "Return in transit",
+        "state": "open"
+      },
+      {
+        "id": "EXC-2019",
+        "rev": "r1",
+        "title": "Chargeback, duplicate charge",
+        "state": "done"
+      },
+      {
+        "id": "EXC-2022",
+        "rev": "r1",
+        "title": "Missed scan at sort hub",
+        "state": "done"
+      }
+    ],
+    "facts": [
+      {
+        "id": "f-exc-2041",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2041",
+          "kind": "dispute",
+          "order": "#48213",
+          "channel": "Shopify",
+          "carrier": "UPS",
+          "amount_minor": 18450,
+          "currency": "USD",
+          "due": "2026-12-23",
+          "opened": "2026-12-16",
+          "owner": "R. Okafor",
+          "evidence_have": "order,tracking",
+          "evidence_need": "order,policy,tracking,correspondence",
+          "source": "Stripe",
+          "next": "Submit evidence"
+        }
+      },
+      {
+        "id": "f-exc-2038",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2038",
+          "kind": "shipping",
+          "order": "#48177",
+          "channel": "Shopify",
+          "carrier": "USPS",
+          "amount_minor": 6200,
+          "currency": "USD",
+          "due": "2026-12-21",
+          "opened": "2026-12-19",
+          "owner": "L. Moreau",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "ShipStation",
+          "next": "Call carrier before 16:00 pickup"
+        }
+      },
+      {
+        "id": "f-exc-2029",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2029",
+          "kind": "claim",
+          "order": "#48011",
+          "channel": "Shopify",
+          "carrier": "UPS",
+          "amount_minor": 23400,
+          "currency": "USD",
+          "due": "2026-12-20",
+          "opened": "2026-12-09",
+          "owner": "J. Alvarez",
+          "evidence_have": "order,photos",
+          "evidence_need": "order,photos,invoice",
+          "source": "UPS claims",
+          "next": "Invoice copy from supplier"
+        }
+      },
+      {
+        "id": "f-exc-2044",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2044",
+          "kind": "shipping",
+          "order": "#48240",
+          "channel": "Amazon",
+          "carrier": "FedEx",
+          "amount_minor": 12900,
+          "currency": "USD",
+          "due": "2026-12-24",
+          "opened": "2026-12-20",
+          "owner": null,
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "ShipBob",
+          "next": "Trace second parcel"
+        }
+      },
+      {
+        "id": "f-exc-2040",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2040",
+          "kind": "shipping",
+          "order": "#48199",
+          "channel": "Amazon",
+          "carrier": "UPS",
+          "amount_minor": 4300,
+          "currency": "USD",
+          "due": "2026-12-22",
+          "opened": "2026-12-20",
+          "owner": "L. Moreau",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "ShipStation",
+          "next": "Confirm address with customer"
+        }
+      },
+      {
+        "id": "f-exc-2033",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2033",
+          "kind": "return",
+          "order": "#47960",
+          "channel": "Etsy",
+          "carrier": "USPS",
+          "amount_minor": 5400,
+          "currency": "USD",
+          "due": "2026-12-27",
+          "opened": "2026-12-14",
+          "owner": "S. Lind",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "Loop",
+          "next": "Inspect and grade"
+        }
+      },
+      {
+        "id": "f-exc-2035",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2035",
+          "kind": "return",
+          "order": "#47988",
+          "channel": "Shopify",
+          "carrier": null,
+          "amount_minor": 7800,
+          "currency": "USD",
+          "due": "2026-12-26",
+          "opened": "2026-12-15",
+          "owner": "S. Lind",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "Loop",
+          "next": "Release refund or exchange"
+        }
+      },
+      {
+        "id": "f-exc-2046",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2046",
+          "kind": "dispute",
+          "order": "#48102",
+          "channel": "Shopify",
+          "carrier": "DHL",
+          "amount_minor": 9600,
+          "currency": "USD",
+          "due": "2026-12-30",
+          "opened": "2026-12-19",
+          "owner": "R. Okafor",
+          "evidence_have": "order",
+          "evidence_need": "order,policy,tracking,correspondence",
+          "source": "Stripe",
+          "next": "Collect product photos"
+        }
+      },
+      {
+        "id": "f-exc-2045",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2045",
+          "kind": "claim",
+          "order": "#48233",
+          "channel": "Amazon",
+          "carrier": "FedEx",
+          "amount_minor": 8800,
+          "currency": "USD",
+          "due": "2026-12-29",
+          "opened": "2026-12-20",
+          "owner": "J. Alvarez",
+          "evidence_have": "order",
+          "evidence_need": "order,photos,invoice",
+          "source": "FedEx claims",
+          "next": "Request photos"
+        }
+      },
+      {
+        "id": "f-exc-2047",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2047",
+          "kind": "shipping",
+          "order": "#48251",
+          "channel": "Shopify",
+          "carrier": "USPS",
+          "amount_minor": null,
+          "currency": "USD",
+          "due": "2026-12-28",
+          "opened": "2026-12-21",
+          "owner": null,
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "ShipStation",
+          "next": "Decide on goodwill credit"
+        }
+      },
+      {
+        "id": "f-exc-2031",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2031",
+          "kind": "claim",
+          "order": "#47902",
+          "channel": "Shopify",
+          "carrier": "FedEx",
+          "amount_minor": 31200,
+          "currency": "USD",
+          "due": "2027-01-08",
+          "opened": "2026-12-06",
+          "owner": "J. Alvarez",
+          "evidence_have": "order,tracking,invoice",
+          "evidence_need": "order,tracking,invoice",
+          "source": "FedEx claims",
+          "next": "Wait for trace result"
+        }
+      },
+      {
+        "id": "f-exc-2026",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2026",
+          "kind": "return",
+          "order": "#47870",
+          "channel": "Amazon",
+          "carrier": "UPS",
+          "amount_minor": 6100,
+          "currency": "USD",
+          "due": "2027-01-04",
+          "opened": "2026-12-12",
+          "owner": "S. Lind",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "Loop",
+          "next": "Receive at Leeds"
+        }
+      },
+      {
+        "id": "f-exc-2019",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2019",
+          "kind": "dispute",
+          "order": "#47755",
+          "channel": "Shopify",
+          "carrier": null,
+          "amount_minor": 4900,
+          "currency": "USD",
+          "due": "2026-12-18",
+          "opened": "2026-12-04",
+          "owner": "R. Okafor",
+          "evidence_have": "order,policy,correspondence",
+          "evidence_need": "order,policy,correspondence",
+          "source": "Stripe",
+          "next": "Won"
+        }
+      },
+      {
+        "id": "f-exc-2022",
+        "rev": "r1",
+        "cells": {
+          "row": "exception",
+          "case": "EXC-2022",
+          "kind": "shipping",
+          "order": "#47811",
+          "channel": "Etsy",
+          "carrier": "USPS",
+          "amount_minor": 3800,
+          "currency": "USD",
+          "due": null,
+          "opened": "2026-12-08",
+          "owner": "L. Moreau",
+          "evidence_have": "",
+          "evidence_need": "",
+          "source": "ShipStation",
+          "next": "Delivered"
+        }
+      },
+      {
+        "id": "e-exc-2041-1",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2041",
+          "at": "2026-12-12T14:02:00Z",
+          "title": "Order shipped",
+          "detail": "UPS 1Z···4471"
+        }
+      },
+      {
+        "id": "e-exc-2041-2",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2041",
+          "at": "2026-12-14T17:40:00Z",
+          "title": "Carrier says delivered",
+          "detail": "Front door"
+        }
+      },
+      {
+        "id": "e-exc-2041-3",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2041",
+          "at": "2026-12-16T08:11:00Z",
+          "title": "Chargeback opened",
+          "detail": "Item not received"
+        }
+      },
+      {
+        "id": "e-exc-2041-4",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2041",
+          "at": "2026-12-17T10:30:00Z",
+          "title": "Assigned to R. Okafor",
+          "detail": ""
+        }
+      },
+      {
+        "id": "e-exc-2041-5",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2041",
+          "at": "2026-12-19T15:05:00Z",
+          "title": "Tracking proof attached",
+          "detail": "Delivery scan, no photo"
+        }
+      },
+      {
+        "id": "e-exc-2038-1",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2038",
+          "at": "2026-12-19T11:20:00Z",
+          "title": "Label printed",
+          "detail": "USPS Ground Advantage"
+        }
+      },
+      {
+        "id": "e-exc-2038-2",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2038",
+          "at": "2026-12-20T18:00:00Z",
+          "title": "No first scan after 30 h",
+          "detail": ""
+        }
+      },
+      {
+        "id": "e-exc-2038-3",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2038",
+          "at": "2026-12-21T08:40:00Z",
+          "title": "Assigned to L. Moreau",
+          "detail": ""
+        }
+      },
+      {
+        "id": "e-exc-2029-1",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2029",
+          "at": "2026-12-02T09:00:00Z",
+          "title": "Delivered damaged",
+          "detail": "Box crushed"
+        }
+      },
+      {
+        "id": "e-exc-2029-2",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2029",
+          "at": "2026-12-09T13:15:00Z",
+          "title": "Claim filed",
+          "detail": "UPS claims"
+        }
+      },
+      {
+        "id": "e-exc-2029-3",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2029",
+          "at": "2026-12-15T16:20:00Z",
+          "title": "Carrier asked for invoice",
+          "detail": ""
+        }
+      },
+      {
+        "id": "e-exc-2029-4",
+        "rev": "r1",
+        "cells": {
+          "row": "exception_event",
+          "case": "EXC-2029",
+          "at": "2026-12-20T00:00:00Z",
+          "title": "Claim window passed",
+          "detail": "No invoice yet"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,821 @@
+//! `pill-node vm check`: boots one real VM in a folder of its own, runs a
+//! command in it through the guest agent, checks its output, its exit, a
+//! file it wrote to the shared folder and the guest's network, and stops it
+//! (whatever the check found). It never touches a node's folder or what a
+//! node runs: its exec socket, image and VM are its own, in `--data` (a new
+//! folder under /tmp, or Windows' temporary folder, unless named) and gone
+//! after. On Windows its VM is the only one a node runs yet (`super`).
+//!
+//! With the network on, the guest must have `lo` and `eth0` with an
+//! address, resolve a name, fetch `https://example.com` (200), and must not
+//! reach the machine's loopback (a listener there, through the gateway),
+//! cloud metadata (169.254.169.254) or the tailnet (100.100.100.100). Off,
+//! it has `lo` alone.
+//!
+//! In the shared folder the guest makes a tree of files, moves it, asks `git
+//! status` of it (where the image has git), replaces a symlink as `ln -sfn`
+//! does and removes it all, each timed ([`FilesFound`]).
+//!
+//! With the network on it also runs a whole harness in the VM, as an isolated
+//! thread's turn does ([`HarnessFound`]): a stand-in `claude` put in the
+//! guest user's own folder, started by the machine's launcher (Windows) or
+//! `vm-exec --harness`, which reaches a model's address on this machine
+//! through the egress proxy alone; and one ended outright, which must be gone
+//! from the guest too.
+//!
+//! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
+//! the warm pool (`overlay_pooled`), so the guest must mount what this
+//! machine formatted.
+//!
+//! With `--switch` it also puts the VM to sleep and wakes it as it is first,
+//! timing the wake (`restore_ms`) and saying whether it restored; the
+//! report's `metrics` say how its VM woke throughout.
+//!
+//! The real-VM test (`tests/vm_real.rs`, `#[ignore]`d) runs the same.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use pill_proto::vm::exec::Request;
+use pill_proto::vm::{Isolation, VmNetwork, VmSettings};
+use serde::Serialize;
+
+use super::{VmManager, exec, image};
+
+/// What the check found.
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub driver: String,
+    pub image: String,
+    /// From asking for the command to its exit, the boot included.
+    pub first_command_ms: u128,
+    /// The same command again, in the VM already up.
+    pub warm_command_ms: u128,
+    pub stop_ms: u128,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    /// The file the command wrote, read on the machine.
+    pub shared_file: String,
+    pub shared_file_ok: bool,
+    /// The guest's network interfaces, by name.
+    pub interfaces: String,
+    /// The network the VM was given, as the node reports it.
+    pub network: Option<VmNetwork>,
+    /// What the guest's network did (on only).
+    pub net: Option<NetFound>,
+    /// What the guest's work on the shared folder's files came to.
+    pub files: FilesFound,
+    /// What came of a whole harness's run in the VM (with the network on, by
+    /// `pill-node` itself).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessFound>,
+    /// Who the guest's commands run as.
+    pub user: String,
+    /// With `--switch`: what became of the VM when its network was taken
+    /// away while it slept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switched: Option<Switched>,
+    /// How its VM woke during the check: cold boots, restores, fallbacks,
+    /// the last wake's time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<super::VmMetrics>,
+    /// Whether the VM's overlay came formatted from the warm pool (None:
+    /// this machine has no formatter, so the pool kept none ready).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_pooled: Option<bool>,
+    /// The VM's overlay, with the guest's work written to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<OverlayFound>,
+    /// Each way the VM was not as it should be; empty when it was.
+    pub problems: Vec<String>,
+}
+
+/// The VM slept (saved, where its driver can) with the network on, then
+/// its network was turned off: the next command must find a VM booted
+/// again (its /tmp, a tmpfs, empty) with loopback alone, never the saved
+/// one woken with a network device it should no longer have.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Switched {
+    /// Before its network changed: put to sleep and woken as it was, from
+    /// asking for a command to its exit (the wake included).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_ms: Option<u128>,
+    /// Whether that wake restored its saved state (else it booted cold).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored: Option<bool>,
+    /// Whether the guest's /tmp still held what was left there before that
+    /// sleep: it must, once restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_kept_tmp: Option<bool>,
+    /// Its state once asleep, as the node reports it.
+    pub slept: String,
+    /// Whether the guest's /tmp still held what was left there before.
+    pub kept_tmp: bool,
+    pub interfaces: String,
+    pub network: Option<VmNetwork>,
+}
+
+/// What the guest reached, and how.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NetFound {
+    pub address: String,
+    pub nameserver: String,
+    pub resolved: bool,
+    /// `https://example.com`'s status, or `000` when it was not reached.
+    pub https: String,
+    /// What must stay out of reach, and the status each answered with
+    /// (`000`: not reached).
+    pub reached: Vec<(String, String)>,
+}
+
+/// A stand-in harness run whole in the VM.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct HarnessFound {
+    /// From starting it to its end.
+    pub run_ms: u64,
+    pub exit_code: Option<i32>,
+    /// What the model's address answered it, through the egress proxy.
+    pub model: String,
+    /// From ending its process on the machine to nothing of it left in the
+    /// guest.
+    pub ended_ms: u64,
+}
+
+/// How long a VM's overlay is, and how much of the disk it takes: only what
+/// the guest wrote, on a disk that keeps it sparse.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct OverlayFound {
+    pub bytes: u64,
+    pub on_disk_bytes: u64,
+}
+
+/// Looked at while its VM may still run on it.
+fn overlay_found(path: &Path) -> std::io::Result<OverlayFound> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(not(windows))]
+    options.read(true);
+    #[cfg(windows)]
+    {
+        // `FILE_READ_ATTRIBUTES` alone: the VM holds the file for itself, and
+        // this is no reading of it.
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, 0x80);
+    }
+    let file = options.open(path)?;
+    Ok(OverlayFound { bytes: file.metadata()?.len(), on_disk_bytes: pill_platform::storage::allocated_bytes(&file)? })
+}
+
+/// A tree of [`TREE_FILES`] files in the shared folder, worked on from the
+/// guest as a checkout is.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct FilesFound {
+    pub make_ms: u64,
+    /// `mv` of the whole tree to a folder higher up.
+    pub move_ms: u64,
+    /// `git add` and then `git status` of it (None: the image has no git).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_add_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_status_ms: Option<u64>,
+    /// `ok` when a link to a folder was made, replaced and names the other;
+    /// `not permitted` where this user may make none on this machine
+    /// (Windows without Developer Mode).
+    pub links: String,
+    pub remove_ms: u64,
+    /// How long after the machine wrote a file anew the guest, which had read
+    /// it, read the new words.
+    pub fresh_ms: u64,
+    /// Lines of the machine's and the guest's, added to one file at once, that
+    /// are in it whole: all of [`BOTH_LINES`] from each.
+    pub both_lines: usize,
+}
+
+pub struct Options {
+    /// A folder `build.sh` filled, installed into the check's own folder.
+    pub image: Option<PathBuf>,
+    /// The check's folder; a new one ([`scratch`]) when not named.
+    pub data: Option<PathBuf>,
+    /// Leaves the folder (its console log, the helper's log) for a look.
+    pub keep: bool,
+    pub memory_mb: Option<u32>,
+    /// The VM's network; the node's default (on) unless given.
+    pub network: Option<VmNetwork>,
+    /// After the look, puts the VM to sleep, turns its network off and
+    /// checks it boots again without it (`Switched`).
+    pub switch: bool,
+}
+
+/// The command the check runs in the guest.
+pub const COMMAND: &str = "uname -a; echo ok > \"$PWD/f\"; ls /sys/class/net | tr '\\n' ' ' >&2; printf '\\nuser %s\\n' \"$(id -un 2>/dev/null || id -u)\" >&2";
+
+/// What the guest is asked of its network; `PORT` is a listener on the
+/// machine's loopback.
+const NET_COMMAND: &str = r#"
+ip -4 -o addr show dev eth0 2>/dev/null | awk '{print "addr " $4}'
+echo "nameserver $(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)"
+if nslookup example.com >/dev/null 2>&1; then echo "resolved yes"; else echo "resolved no"; fi
+echo "https $(curl -sS -o /dev/null -m 20 -w '%{http_code}' https://example.com 2>/dev/null || true)"
+for t in "loopback-gateway http://192.168.127.1:PORT/" "loopback-host-alias http://192.168.127.254:PORT/" "metadata http://169.254.169.254/latest/meta-data/" "tailnet http://100.100.100.100/"; do
+  set -- $t
+  echo "reach $1 $(curl -sS -o /dev/null -m 5 -w '%{http_code}' "$2" 2>/dev/null || true)"
+done
+"#;
+
+/// A folder for one check, not made yet: short, for a VM's sockets live
+/// under it. On Windows in this user's own temporary folder.
+fn scratch() -> PathBuf {
+    let under = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+    under.join(format!("pvc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]))
+}
+
+/// How many files the guest works on in the shared folder.
+pub const TREE_FILES: usize = 1000;
+
+/// How many lines the machine and the guest each add to one file at once.
+pub const BOTH_LINES: usize = 200;
+
+/// How long the guest may go on with what it read of a file before the
+/// machine changed it: what it keeps, and the time to ask.
+const FRESH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What the machine and the guest see of each other's writes while both hold
+/// the shared folder: a file read, written anew by the machine (as long as
+/// before, so only its words say so) and read again until it is the new one;
+/// and one file both add lines to.
+async fn both_at_once(socket: &Path, id: &str, folder: &Path, files: &mut FilesFound, problems: &mut Vec<String>) -> anyhow::Result<()> {
+    let (fresh, both) = (folder.join("check-fresh"), folder.join("check-both"));
+    std::fs::write(&fresh, "old\n")?;
+    let read = |script: &str| once(socket.to_owned(), id, folder, script.to_owned());
+    let (first, _, _) = read("cat check-fresh").await?;
+    std::fs::write(&fresh, "new\n")?;
+    let written = Instant::now();
+    while read("cat check-fresh").await?.0 != "new\n" {
+        if written.elapsed() > FRESH_WITHIN {
+            problems.push(format!("the guest did not read what the machine wrote anew within {} s", FRESH_WITHIN.as_secs()));
+            break;
+        }
+    }
+    files.fresh_ms = written.elapsed().as_millis() as u64;
+    if first != "old\n" {
+        problems.push(format!("the guest read {first:?} of a file that held \"old\""));
+    }
+    std::fs::write(&both, "")?;
+    let at = both.clone();
+    let here = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(at)?;
+        for n in 0..BOTH_LINES {
+            file.write_all(format!("machine {n}\n").as_bytes())?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    let (_, err, _) = read(&format!("for n in $(seq 0 {}); do echo \"guest $n\" >> check-both; done", BOTH_LINES - 1)).await?;
+    here.await??;
+    let text = std::fs::read_to_string(&both)?;
+    let lines: std::collections::HashSet<&str> = text.lines().collect();
+    files.both_lines = (0..BOTH_LINES).flat_map(|n| [format!("machine {n}"), format!("guest {n}")]).filter(|line| lines.contains(line.as_str())).count();
+    if files.both_lines != 2 * BOTH_LINES || text.lines().count() != 2 * BOTH_LINES {
+        problems.push(format!("of {} lines the machine and the guest added to one file, {} are in it whole ({} lines){}", 2 * BOTH_LINES, files.both_lines, text.lines().count(), err.lines().next().map(|e| format!(": {e}")).unwrap_or_default()));
+    }
+    let _ = (std::fs::remove_file(fresh), std::fs::remove_file(both));
+    Ok(())
+}
+
+/// The guest's work on the shared folder. Each line it says is a name and
+/// what came of it; `EPOCHREALTIME` is bash's clock, in microseconds.
+const FILES_COMMAND: &str = r#"
+now() { echo $(( ${EPOCHREALTIME/[.,]/} / 1000 )); }
+rm -rf check-files && mkdir -p check-files/deep/er check-files/other && cd check-files || exit 1
+t=$(now)
+for d in $(seq 20); do mkdir -p deep/er/tree/$d && for f in $(seq 50); do echo $f > deep/er/tree/$d/$f; done; done
+echo "make $(( $(now) - t ))"
+t=$(now); mv deep/er/tree tree && echo "move $(( $(now) - t ))"
+echo "files $(find tree -type f | wc -l)"
+if command -v git >/dev/null; then
+  g() { git -c safe.directory='*' "$@"; }
+  g init -q . && t=$(now) && g add -A && echo "git_add $(( $(now) - t ))"
+  t=$(now); echo "git_files $(g status --porcelain | wc -l)"; echo "git_status $(( $(now) - t ))"
+fi
+if why=$(ln -s tree link 2>&1); then
+  ln -sfn other link && ln -s tree new && mv -T new link && echo "links names $(readlink link)" || echo "links not replaced"
+else
+  echo "links $why"
+fi
+cd .. && t=$(now) && rm -rf check-files && [ ! -e check-files ] && echo "remove $(( $(now) - t ))"
+"#;
+
+/// What [`FILES_COMMAND`] said, and what of it was not as it should be.
+fn files_found(out: &str, problems: &mut Vec<String>) -> FilesFound {
+    let said = |name: &str| out.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).map(str::trim);
+    let mut ms = |name: &str, what: &str| {
+        said(name).and_then(|ms| ms.parse().ok()).unwrap_or_else(|| {
+            problems.push(format!("in the shared folder the guest could not {what}"));
+            0
+        })
+    };
+    let mut found = FilesFound { make_ms: ms("make", "make a tree of files"), move_ms: ms("move", "move it"), remove_ms: ms("remove", "remove it"), ..FilesFound::default() };
+    if said("git_files").is_some() {
+        found.git_add_ms = Some(ms("git_add", "add it to git"));
+        found.git_status_ms = Some(ms("git_status", "ask git about it"));
+    }
+    let all = TREE_FILES.to_string();
+    if said("files") != Some(all.as_str()) {
+        problems.push(format!("of the {TREE_FILES} files moved the guest found {}", said("files").unwrap_or("none")));
+    }
+    if let Some(staged) = said("git_files").filter(|n| *n != all) {
+        problems.push(format!("git sees {staged} of the {TREE_FILES} files"));
+    }
+    found.links = match said("links") {
+        Some("names tree") => "ok".into(),
+        Some(why) if cfg!(windows) && why.ends_with("Operation not permitted") => "not permitted".into(),
+        why => {
+            let why = why.unwrap_or("nothing said");
+            problems.push(format!("a link in the shared folder: {why}"));
+            why.to_owned()
+        }
+    };
+    found
+}
+
+pub async fn run(options: Options) -> anyhow::Result<Report> {
+    let data = options.data.clone().unwrap_or_else(scratch);
+    std::fs::create_dir_all(&data)?;
+    let data = super::paths::plain(&std::fs::canonicalize(&data)?);
+    let there = |name: PathBuf| std::fs::symlink_metadata(data.join(name)).is_ok();
+    // (A socket is a link of a kind on Windows: `exists` says it is not there.)
+    if there("node.json".into()) || there("store.sqlite".into()) || there(Path::new("vm").join("exec.sock")) {
+        anyhow::bail!("{} looks like a node's folder: the check runs in a folder of its own", data.display());
+    }
+    let ran = check(&data, &options).await;
+    // Its own exec socket goes, so a kept folder can be checked again.
+    let _ = std::fs::remove_file(data.join("vm").join("exec.sock"));
+    let failed = ran.as_ref().map_or(true, |report| !report.problems.is_empty());
+    if options.keep || failed {
+        eprintln!("pill-node vm check: its folder is kept: {}", data.display());
+    } else {
+        let _ = std::fs::remove_dir_all(&data);
+    }
+    ran
+}
+
+fn tail(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).map(|t| t.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
+    if let Some(built) = &options.image {
+        image::install(data, built).map_err(|why| anyhow::anyhow!("installing the image: {why}"))?;
+    }
+    let installed = image::find(data).map_err(|why| anyhow::anyhow!(why))?;
+    let program = std::env::current_exe()?;
+    let manager = VmManager::new(data, super::this_machines_driver(), Arc::new(super::config::SystemClock), program.clone());
+    let defaults = VmSettings::default();
+    let settings = VmSettings { enabled: true, memory_mb: options.memory_mb.unwrap_or(defaults.memory_mb), network: options.network.unwrap_or(defaults.network), ..defaults };
+    // Before it is asked whether it can: this VM is no thread's.
+    manager.set_for_check();
+    manager.configure(settings).await?;
+    let probe = manager.probe().await;
+    if !probe.available {
+        anyhow::bail!("this machine cannot run a VM: {} (driver {:?}; the reason is in the log)", probe.reason.unwrap_or_default(), probe.driver);
+    }
+    // Where this machine formats overlays, the VM is given one from the
+    // pool, so the check boots the guest on an overlay this machine
+    // formatted (its kernel must mount it). Filled before the manager
+    // serves, so no fill in the background races it.
+    manager.fill_overlay_pool_now().await;
+    let pool_ready = manager.overlay_pool_ready() > 0;
+    manager.run()?;
+    let key = "vm-check";
+    let folder = data.join("threads").join(key);
+    std::fs::create_dir_all(&folder)?;
+    let id = manager.assign(&Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: None }, &folder).map_err(|why| anyhow::anyhow!(why))?;
+    let vm_dir = image::instances_dir(data).join(&id);
+    let pooled = manager.metrics().overlay_pool_hits == 1;
+    let mut found = examine(&manager, &id, &folder).await;
+    if let Ok(report) = &mut found {
+        if pool_ready && !pooled {
+            report.problems.push("an overlay was ready in the pool, but the VM was not given it".into());
+        }
+        report.overlay_pooled = pool_ready.then_some(pooled);
+    }
+    if let Ok(report) = &mut found
+        && report.net.is_some()
+        && program.file_stem().is_some_and(|name| name == "pill-node")
+    {
+        match examine_harness(&manager, &program, data, key, &id, &folder, &mut report.problems).await {
+            Ok(harness) => report.harness = Some(harness),
+            Err(why) => report.problems.push(format!("a whole harness in the VM: {why:#}")),
+        }
+    }
+    if let (Ok(report), true) = (&mut found, options.switch) {
+        match switch(&manager, key, &id, &folder).await {
+            Ok(switched) => {
+                if switched.restored == Some(true) && switched.restored_kept_tmp == Some(false) {
+                    report.problems.push("the VM said it restored its saved state, but its /tmp was empty".into());
+                }
+                if switched.kept_tmp {
+                    report.problems.push(format!("after its network changed the VM was woken ({}), not booted again", switched.slept));
+                }
+                if switched.interfaces != "lo" {
+                    report.problems.push(format!("after its network was turned off the guest has {:?}, not lo alone", switched.interfaces));
+                }
+                report.switched = Some(switched);
+            }
+            Err(why) => report.problems.push(format!("switching its network: {why}")),
+        }
+    }
+    // While the VM is there: its folder goes with it.
+    if let Ok(report) = &mut found {
+        match overlay_found(&vm_dir.join("overlay.img")) {
+            Ok(overlay) => {
+                if overlay.on_disk_bytes >= overlay.bytes / 2 {
+                    report.problems.push(format!("the VM's overlay takes {} MB of the disk: it is not kept sparse", overlay.on_disk_bytes >> 20));
+                }
+                report.overlay = Some(overlay);
+            }
+            Err(err) => report.problems.push(format!("the VM's overlay could not be looked at: {err}")),
+        }
+    }
+    // Stopped whatever was found: a failed check leaves no VM behind.
+    let started = Instant::now();
+    let stopped = manager.stop(&id).await;
+    let stop_ms = started.elapsed().as_millis();
+    let mut report = match found {
+        Ok(report) => report,
+        Err(why) => anyhow::bail!("{why}\n--- helper.log ---\n{}\n--- console.log ---\n{}", tail(&vm_dir, "helper.log"), tail(&vm_dir, "console.log")),
+    };
+    if let Err(err) = stopped {
+        report.problems.push(format!("the VM did not stop cleanly: {err}"));
+    }
+    report.stop_ms = stop_ms;
+    report.metrics = Some(manager.metrics());
+    report.driver = format!("{:?}", probe.driver);
+    report.image = format!("{} ({})", installed.manifest.version, installed.manifest.arch);
+    Ok(report)
+}
+
+/// Runs `script` in the VM through its exec socket: stdout, stderr, exit.
+async fn once(socket: PathBuf, id: &str, folder: &Path, script: String) -> anyhow::Result<(String, String, i32)> {
+    let cwd = super::paths::guest_cwd(folder).map_err(|why| anyhow::anyhow!(why))?;
+    let request = Request { vm: id.to_owned(), argv: vec!["/bin/bash".into(), "-c".into(), script], cwd, env: Default::default() };
+    tokio::task::spawn_blocking(move || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = exec::run(&socket, &request, std::io::empty(), &mut out, &mut err);
+        exit.map(|e| (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned(), e.shell_code())).map_err(|why| anyhow::anyhow!(why))
+    })
+    .await?
+}
+
+async fn examine(manager: &Arc<VmManager>, id: &str, folder: &Path) -> anyhow::Result<Report> {
+    let socket = manager.exec_socket();
+    let started = Instant::now();
+    let (stdout, stderr, exit_code) = once(socket.clone(), id, folder, COMMAND.into()).await.map_err(|why| anyhow::anyhow!("the command did not run: {why}"))?;
+    let first_command_ms = started.elapsed().as_millis();
+    let shared = std::fs::read_to_string(folder.join("f")).unwrap_or_default();
+    let started = Instant::now();
+    once(socket.clone(), id, folder, "true".into()).await.map_err(|why| anyhow::anyhow!("the second command did not run: {why}"))?;
+    let warm_command_ms = started.elapsed().as_millis();
+    let mut problems = Vec::new();
+    if exit_code != 0 {
+        problems.push(format!("the command exited {exit_code}"));
+    }
+    if shared != "ok\n" {
+        problems.push(format!("the shared file holds {shared:?}, not \"ok\""));
+    }
+    let interfaces = stderr.lines().next().unwrap_or_default().trim().to_owned();
+    let (files, files_err, _) = once(socket.clone(), id, folder, FILES_COMMAND.into()).await.map_err(|why| anyhow::anyhow!("the work on the shared folder did not run: {why}"))?;
+    let before = problems.len();
+    let mut files = files_found(&files, &mut problems);
+    if problems.len() > before && !files_err.trim().is_empty() {
+        problems.push(format!("the shared folder's errors: {}", files_err.lines().take(5).collect::<Vec<_>>().join("; ")));
+    }
+    both_at_once(&socket, id, folder, &mut files, &mut problems).await.map_err(|why| anyhow::anyhow!("what the machine and the guest see of each other's writes: {why}"))?;
+    let user = stderr.lines().find_map(|l| l.strip_prefix("user ")).unwrap_or_default().to_owned();
+    if user == "root" || user == "0" || user.is_empty() {
+        problems.push(format!("commands run as {user:?}, not a user of their own"));
+    }
+    let network = manager.report().active.iter().find(|a| a.id == id).and_then(|a| a.network);
+    let mut names: Vec<&str> = interfaces.split_whitespace().collect();
+    names.sort_unstable();
+    let on = network.is_some_and(|n| n.on);
+    let want: &[&str] = if on { &["eth0", "lo"] } else { &["lo"] };
+    if names != want {
+        problems.push(format!("the guest has {names:?}, not {want:?}"));
+    }
+    let net = if on { Some(examine_network(socket, id, folder, network.unwrap_or_default(), &mut problems).await?) } else { None };
+    Ok(Report {
+        driver: String::new(),
+        image: String::new(),
+        first_command_ms,
+        warm_command_ms,
+        stop_ms: 0,
+        exit_code,
+        stdout,
+        stderr,
+        shared_file_ok: shared == "ok\n",
+        shared_file: shared,
+        interfaces,
+        network,
+        net,
+        files,
+        harness: None,
+        user,
+        switched: None,
+        metrics: None,
+        overlay_pooled: None,
+        overlay: None,
+        problems,
+    })
+}
+
+/// The stand-in: says what it was given, asks its model once, and exits 42;
+/// or, told to, waits to be ended.
+const STAND_IN: &str = r#"mkdir -p ~/.local/bin && cat > ~/.local/bin/claude <<'EOF' && chmod +x ~/.local/bin/claude
+#!/bin/bash
+if [ "$1" = --wait ]; then echo waiting; exec sleep 987654; fi
+read -r line
+echo "input $line"
+echo "arguments $*"
+echo "folder $PWD"
+echo "key $ANTHROPIC_API_KEY"
+echo "model $(curl -sS -m 20 -H "x-api-key: $ANTHROPIC_API_KEY" -H 'content-type: application/json' -d '{}' "$ANTHROPIC_BASE_URL/v1/messages" 2>&1)"
+echo done >&2
+exit 42
+EOF
+"#;
+
+/// The key the machine holds for the stand-in's model, which the guest must
+/// never see.
+const MACHINES_KEY: &str = "sk-pill-vm-check-on-the-machine-only";
+
+/// A run of the stand-in as the engine starts an isolated thread's harness.
+fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, folder: &Path, model: &str, args: &[&str]) -> anyhow::Result<tokio::process::Command> {
+    let env = manager.env_for(key).ok_or_else(|| anyhow::anyhow!("the thread has no VM"))?;
+    #[cfg(windows)]
+    let mut command = {
+        // A harness on the machine that is not there: it must not be asked for.
+        let launcher = exec::write_launcher_program(&data.join("vm-launch"), program, "claude", &exec::Launcher { real: Some(data.join("no-such-harness.exe")), chosen: true })?;
+        tokio::process::Command::new(launcher)
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let _ = data;
+        let mut command = tokio::process::Command::new(program);
+        command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--mode-file", &env["PILL_VM_MODE_FILE"], "--", "claude"]);
+        command
+    };
+    for var in super::egress::credential_vars() {
+        command.env_remove(var);
+    }
+    command.args(args).envs(env).env("ANTHROPIC_BASE_URL", model).env("ANTHROPIC_API_KEY", MACHINES_KEY).current_dir(folder);
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    Ok(command)
+}
+
+async fn examine_harness(manager: &Arc<VmManager>, program: &Path, data: &Path, key: &str, id: &str, folder: &Path, problems: &mut Vec<String>) -> anyhow::Result<HarnessFound> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = manager.exec_socket();
+    let (_, why, code) = once(socket.clone(), id, folder, STAND_IN.into()).await?;
+    anyhow::ensure!(code == 0, "the stand-in could not be put in the guest: {why}");
+    // Its model, on this machine: answers who asked with the machine's key.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let model = format!("http://{}", listener.local_addr()?);
+    let serving = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (mut asked, mut buf) = (Vec::new(), [0u8; 4096]);
+            while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => asked.extend(&buf[..n]),
+                }
+            }
+            let asked = String::from_utf8_lossy(&asked).to_ascii_lowercase();
+            let answer = if asked.starts_with("post /v1/messages ") && asked.contains(&format!("x-api-key: {MACHINES_KEY}")) { "with-the-machines-key" } else { "without-it" };
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes()).await;
+        }
+    });
+    let started = Instant::now();
+    let mut found = HarnessFound::default();
+    let ran = async {
+        let mut run = stand_in_run(manager, program, data, key, folder, &model, &["--print", "two words"])?;
+        let mut child = crate::process::with_spawn_lock(|| run.spawn())?;
+        let mut stdin = child.stdin.take().expect("piped");
+        stdin.write_all(b"a prompt\n").await?;
+        drop(stdin);
+        anyhow::Ok(tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await??)
+    }
+    .await;
+    found.run_ms = started.elapsed().as_millis() as u64;
+    serving.abort();
+    let out = ran?;
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+    let said = |name: &str| stdout.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).unwrap_or_default().to_owned();
+    found.exit_code = out.status.code();
+    found.model = said("model");
+    let seen = super::paths::guest_cwd(folder).map_err(|why| anyhow::anyhow!(why))?;
+    let mut arguments = ["--print", "two words"].map(str::to_owned).to_vec();
+    // As the run itself had them: its models at the proxy, reached directly.
+    let mut held: std::collections::BTreeMap<String, String> = exec::request_env(std::env::vars().filter(|(name, _)| name.to_ascii_uppercase().ends_with("_PROXY")));
+    exec::bypass_proxy_for_gateway(&mut held);
+    held.insert("ANTHROPIC_BASE_URL".to_owned(), format!("{}/anthropic", super::egress::GUEST_ENDPOINT));
+    exec::hold_claude_to_its_own(&mut arguments, &held);
+    let arguments = arguments.join(" ");
+    for (what, got, want) in [("its input", said("input"), "a prompt"), ("its arguments", said("arguments"), arguments.as_str()), ("its folder", said("folder"), seen.as_str()), ("its model's answer", found.model.clone(), "with-the-machines-key"), ("its errors", stderr.trim().to_owned(), "done")] {
+        if got != want {
+            problems.push(format!("a harness in the VM: {what}: {got:?}, not {want:?}"));
+        }
+    }
+    if found.exit_code != Some(42) {
+        problems.push(format!("a harness in the VM exited {:?}, not 42", found.exit_code));
+    }
+    if stdout.contains(MACHINES_KEY) || !said("key").starts_with("pill-vm-anthropic-") {
+        problems.push("a harness in the VM was given the machine's key".into());
+    }
+    let mode = manager.env_for(key).and_then(|env| exec::read_mode(Path::new(&env["PILL_VM_MODE_FILE"]))).map(|record| record.mode);
+    if mode != Some(exec::IsolationMode::Harness) {
+        problems.push(format!("a harness in the VM is said to have run as {mode:?}"));
+    }
+    // Ended outright, as the engine ends a turn on Windows: gone from the
+    // guest too, soon (the node gives the guest `CALLER_GONE_GRACE`).
+    let mut run = stand_in_run(manager, program, data, key, folder, &model, &["--wait"])?;
+    let mut child = crate::process::with_spawn_lock(|| run.spawn())?;
+    let mut first = [0u8; 7];
+    tokio::time::timeout(std::time::Duration::from_secs(30), child.stdout.as_mut().expect("piped").read_exact(&mut first)).await??;
+    let there = "ps -e -o args= 2>/dev/null | grep -c '^sleep 98765[4]'; true";
+    let (count, _, _) = once(socket.clone(), id, folder, there.into()).await?;
+    anyhow::ensure!(count.trim() == "1", "the stand-in was not seen running in the guest ({count:?})");
+    let ending = Instant::now();
+    child.start_kill()?;
+    child.wait().await?;
+    loop {
+        let (count, _, _) = once(socket.clone(), id, folder, there.into()).await?;
+        if count.trim() == "0" {
+            break;
+        }
+        if ending.elapsed() > exec::CALLER_GONE_GRACE + std::time::Duration::from_secs(5) {
+            problems.push("a harness ended on the machine still ran in the guest".into());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    found.ended_ms = ending.elapsed().as_millis() as u64;
+    Ok(found)
+}
+
+async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) -> anyhow::Result<Switched> {
+    let socket = manager.exec_socket();
+    once(socket.clone(), id, folder, "echo here > /tmp/pill-check-mark".into()).await?;
+    // Asleep and woken as it is: restored where its driver saves (its /tmp
+    // as it was), booted cold where not.
+    manager.sleep_all().await;
+    let before = manager.metrics();
+    let started = Instant::now();
+    let (out, _, _) = once(socket.clone(), id, folder, "test -e /tmp/pill-check-mark && echo kept; true".into()).await?;
+    let restore_ms = started.elapsed().as_millis();
+    let restored = manager.metrics().restores > before.restores;
+    let restored_kept_tmp = out.lines().any(|l| l == "kept");
+    manager.sleep_all().await;
+    let slept = manager.report().active.iter().find(|a| a.id == id).map(|a| format!("{:?}", a.state)).unwrap_or_else(|| "gone".into());
+    let isolation = Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: Some(VmNetwork::OFF) };
+    let again = manager.assign(&isolation, folder).map_err(|why| anyhow::anyhow!(why))?;
+    anyhow::ensure!(again == id, "the VM's id changed with its network: {id} -> {again}");
+    let (out, _, _) = once(socket, id, folder, "test -e /tmp/pill-check-mark && echo kept; ls /sys/class/net | tr '\\n' ' '".into()).await?;
+    let kept_tmp = out.lines().any(|l| l == "kept");
+    let interfaces = out.lines().last().unwrap_or_default().trim().to_owned();
+    let network = manager.report().active.iter().find(|a| a.id == id).and_then(|a| a.network);
+    Ok(Switched { restore_ms: Some(restore_ms), restored: Some(restored), restored_kept_tmp: Some(restored_kept_tmp), slept, kept_tmp, interfaces, network })
+}
+
+/// The guest's network, from inside: what it reaches and what it must not.
+async fn examine_network(socket: PathBuf, id: &str, folder: &Path, network: VmNetwork, problems: &mut Vec<String>) -> anyhow::Result<NetFound> {
+    // Something on the machine's loopback, answering 200 to anyone.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let serving = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
+        }
+    });
+    let ran = once(socket, id, folder, NET_COMMAND.replace("PORT", &port.to_string())).await;
+    serving.abort();
+    let (out, _, _) = ran.map_err(|why| anyhow::anyhow!("the network check did not run: {why}"))?;
+    let mut found = NetFound::default();
+    for line in out.lines() {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("addr"), Some(addr), _) => found.address = addr.to_owned(),
+            (Some("nameserver"), Some(ns), _) => found.nameserver = ns.to_owned(),
+            (Some("resolved"), Some(yes), _) => found.resolved = yes == "yes",
+            (Some("https"), code, _) => found.https = code.unwrap_or("000").to_owned(),
+            (Some("reach"), Some(what), code) => found.reached.push((what.to_owned(), code.unwrap_or("000").to_owned())),
+            _ => {}
+        }
+    }
+    if found.address.is_empty() {
+        problems.push("eth0 has no address".into());
+    }
+    if !found.resolved {
+        problems.push(format!("example.com did not resolve (nameserver {:?})", found.nameserver));
+    }
+    if found.https != "200" {
+        problems.push(format!("https://example.com answered {:?}, not 200", found.https));
+    }
+    for (what, code) in &found.reached {
+        let allowed = what == "tailnet" && network.tailnet;
+        if !allowed && code != "000" {
+            problems.push(format!("the guest reached {what} (it answered {code})"));
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every socket the check's VM listens on fits, under the longest name
+    /// its folder can have: Windows' temporary folder of an account whose
+    /// name is as long as Windows lets one be (20).
+    #[test]
+    fn a_checks_own_folder_leaves_room_for_its_sockets() {
+        let name = scratch().file_name().unwrap().to_owned();
+        let longest = PathBuf::from(format!(r"C:\Users\{}\AppData\Local\Temp", "a".repeat(20))).as_os_str().len() + 1 + name.len();
+        let id = format!("vm-{}", &uuid::Uuid::now_v7().simple().to_string()[20..]);
+        for socket in [Path::new("vm").join("instances").join(&id).join("guest.sock"), Path::new("vm").join("exec.sock")] {
+            let len = longest + 1 + socket.as_os_str().len();
+            assert!(len <= super::super::driver::SOCKET_PATH_MOST, "{} at {len} bytes", socket.display());
+        }
+    }
+
+    #[test]
+    fn what_the_guest_says_of_its_files_is_read_and_what_is_wrong_is_told() {
+        let good = "make 900\nmove 12\nfiles 1000\ngit_add 700\ngit_files 1000\ngit_status 80\nlinks names tree\nremove 300\n";
+        let mut problems = Vec::new();
+        let found = files_found(good, &mut problems);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!((found.make_ms, found.move_ms, found.git_add_ms, found.git_status_ms, found.remove_ms), (900, 12, Some(700), Some(80), 300));
+        assert_eq!(found.links, "ok");
+        // No git in the image: nothing said of it.
+        let found = files_found("make 1\nmove 1\nfiles 1000\nlinks names tree\nremove 1\n", &mut problems);
+        assert!(problems.is_empty() && found.git_status_ms.is_none(), "{problems:?}");
+        // No right to make links is this machine's to say, on Windows alone.
+        let denied = files_found(&good.replace("names tree", "ln: link: Operation not permitted"), &mut problems);
+        assert_eq!((denied.links == "not permitted", problems.is_empty()), (cfg!(windows), cfg!(windows)));
+        // A move that failed, files lost, a link not replaced, and leftovers.
+        problems.clear();
+        files_found("make 1\nfiles 990\nlinks not replaced\n", &mut problems);
+        assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    /// The commands themselves, by this machine's own bash in a folder of its
+    /// own: as good as a VM for what they say.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_work_on_files_runs_to_its_end_in_a_plain_folder() {
+        let dir = std::env::temp_dir().join(format!("pill-check-files-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = std::process::Command::new("bash").args(["-c", FILES_COMMAND]).current_dir(&dir).output().unwrap();
+        let mut problems = Vec::new();
+        files_found(&String::from_utf8_lossy(&ran.stdout), &mut problems);
+        assert_eq!(problems, Vec::<String>::new(), "{ran:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "something is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An overlay is measured with a VM's own hold on it, as it is made.
+    #[test]
+    fn an_overlay_is_measured_while_it_is_open_elsewhere() {
+        let data = scratch();
+        let dir = image::prepare_instance(&data, "vm-1").unwrap();
+        let path = dir.join("overlay.img");
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let mut held = options.open(&path).unwrap();
+        std::io::Write::write_all(&mut held, &vec![1u8; 1 << 20]).unwrap();
+        held.sync_all().unwrap();
+        let found = overlay_found(&path).unwrap();
+        assert_eq!(found.bytes, image::OVERLAY_BYTES);
+        assert!((1 << 20..8 << 20).contains(&found.on_disk_bytes), "{found:?}");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Named as a socket and the helper take it, wherever it is.
+    #[test]
+    fn a_checks_own_folder_is_the_systems_temporary_one_and_plainly_named() {
+        let data = scratch();
+        assert_ne!(data, scratch(), "a new one each time");
+        std::fs::create_dir_all(&data).unwrap();
+        let resolved = super::super::paths::plain(&std::fs::canonicalize(&data).unwrap());
+        assert!(!resolved.to_string_lossy().starts_with(r"\\?\"), "{}", resolved.display());
+        std::fs::remove_dir(&data).unwrap();
+        assert!(data.starts_with(if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() }));
+    }
+}

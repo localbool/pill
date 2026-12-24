@@ -1,0 +1,202 @@
+{
+  "spec": 1,
+  "id": "dev.pill.jira",
+  "name": "Jira",
+  "aliases": [
+    "Atlassian"
+  ],
+  "version": "0.4.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Issues, boards and sprints",
+  "about": "Finds, creates and moves issues, gathers them under epics, lists the sprints on your board and checks each release.",
+  "tags": [
+    "issues",
+    "tickets",
+    "sprints",
+    "agile",
+    "atlassian",
+    "bugs",
+    "epics",
+    "scrum",
+    "kanban",
+    "project-management",
+    "jira"
+  ],
+  "setup_url": "https://id.atlassian.com/manage-profile/security/api-tokens",
+  "setup_note": "Enter your Atlassian site, the email you sign in with and, if you like, a default project key and board, then paste an API token. The profile's config is written from them: no jira init by hand.",
+  "category": "projects_tasks",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/ankitpokhrel/jira-cli",
+  "binary_name": "jira",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.7.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_macOS_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_macOS_x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_linux_x86_64.tar.gz",
+      "linux_arm64": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "f9c75d1b242a4cbd78fc49c00c9854c3856f1bd421bdf196c567b3bb71ccf527",
+      "darwin_x86_64": "c2cb2f6b440522ec73439ec9a10f4a194b78e4c409341d18da3f91dfef59d090",
+      "linux_x86_64": "b5e0ba4804f3f11f92c483d9a6ea9ebccec1c735cd2e12b0440cab9d7afd626a",
+      "linux_arm64": "80aa3cc02790892b29e1580a8e49eb49a6550815b362c5ef8c05aea1dee73a95"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "jira",
+    "blocked_flags": [
+      { "flag": "--server" },
+      { "flag": "--insecure" },
+      { "flag": "--config" },
+      { "flag": "-c" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "seed_files": [
+      {
+        "path": "config/.jira/.config.yml",
+        "mode": "template",
+        "overwrite": true,
+        "content": "# Written by pill.dev from this profile's sign-in, again before every run: edits here are replaced.\n# The API token is never in this file: jira reads it from JIRA_API_TOKEN.\ninstallation: Cloud\nserver: \"https://{{field.site}}\"\nlogin: \"{{field.email}}\"\nauth_type: basic\nproject:\n  key: \"{{field.project}}\"\nboard:\n  id: {{field.board}}\n"
+      }
+    ]
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "site",
+        "label": "Site",
+        "type": "host",
+        "placeholder": "your-team.atlassian.net",
+        "hint": "Your Atlassian site, without https://.",
+        "pattern": "[A-Za-z0-9.-]+(:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+      },
+      {
+        "name": "email",
+        "label": "Email",
+        "type": "email",
+        "placeholder": "you@example.com",
+        "hint": "The email you sign in to Atlassian with.",
+        "pattern": "[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,8}"
+      },
+      {
+        "name": "project",
+        "label": "Default project key",
+        "placeholder": "PROJ",
+        "hint": "The project jira looks in when none is named, and the one new issues are watched in.",
+        "required": false,
+        "pattern": "[A-Z][A-Z0-9_]{1,99}"
+      },
+      {
+        "name": "board",
+        "label": "Default board ID",
+        "placeholder": "12",
+        "hint": "The number after /boards/ in your board's address. Sprint commands read it.",
+        "required": false,
+        "pattern": "[1-9][0-9]{0,17}"
+      }
+    ],
+    "secrets": [
+      {
+        "name": "api_token",
+        "env": "JIRA_API_TOKEN",
+        "label": "API token",
+        "create_url": "https://id.atlassian.com/manage-profile/security/api-tokens",
+        "hint": "Atlassian tokens expire. Make a new one when this one does."
+      }
+    ],
+    "test_args": [
+      "me"
+    ]
+  },
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "issues.created",
+      "name": "Issue created",
+      "description": "Issues created in the default project; looks back 15 minutes each poll and passes on each issue key once.",
+      "command_args": [
+        "issue",
+        "list",
+        "--created",
+        "-15m",
+        "--order-by",
+        "created",
+        "--paginate",
+        "0:50",
+        "--raw"
+      ],
+      "poll_interval_secs": 60,
+      "cursor_field": "fields.created",
+      "empty_exit": {
+        "code": 1,
+        "stderr_contains": "No result found"
+      },
+      "dedupe_key": "key",
+      "event_schema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "Jira: list, view, create and move issues; epics, a board's sprints, boards and releases (jira-cli).",
+    "recommend_when": "Use for work tracked in Jira: find, create, update and transition issues, gather them under epics, list sprints on the profile's board, check boards and releases. Not for Linear, GitLab or GitHub issues.",
+    "capability_tags": [
+      "issues",
+      "epics",
+      "sprints",
+      "boards",
+      "releases",
+      "tickets"
+    ],
+    "quick_examples": [
+      "jira issue list --plain --no-headers --columns key,status,summary",
+      "jira issue list -q \"assignee = currentUser() AND resolution = Unresolved\" --raw",
+      "jira issue view PROJ-123 --plain",
+      "jira issue create -tBug -s\"Login fails\" -b\"Steps...\" --no-input"
+    ],
+    "safety_notes": [
+      "Interactive views need a terminal: pass --plain or --raw.",
+      "Sprint commands read the board ID from the profile's sign-in; with none set they fail: ask the member to add it.",
+      "Put an issue under an epic with `jira epic add EPIC-1 PROJ-2`: `issue create -P` with an epic is dropped silently (a sub-task's parent is kept).",
+      "Moving, assigning, deleting or editing issues changes the team's board: confirm with the member first."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "*.atlassian.net",
+      "api.atlassian.com"
+    ]
+  }
+}

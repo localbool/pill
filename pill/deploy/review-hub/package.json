@@ -1,0 +1,21 @@
+{
+  "name": "@pill/review-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The review hub for App Store and Google Play reviewers: pill-hub of made-up data in Cloudflare Containers.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.mjs",
+    "link": "node pair-link.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.176.0"
+  }
+}

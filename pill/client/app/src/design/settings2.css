@@ -1,0 +1,1528 @@
+/* Settings, reconciled (R2): a project's places and its roles on live stages; the modal
+   window is retired (Settings 1, R12). Brand tokens only (board9c's --text, --panel, --control, --step, --line, --fault). */
+
+/* ---- the pane on the phone: the kit's page is the whole screen, its own gutters inside it (the phone's legacy .main
+   padding is a window's screens', and set a Settings page 16px in from each edge). */
+.bd .app.r27.phn > .main.us-main {
+  padding: 0;
+}
+
+/* ---- the page's column is the container every Settings part folds by (`@container sdb`: Places' nodes and devices as
+   cards, the narrow forms' stacks). It was the retired window's body (app.css `.dlw .dc>.db`); without it no page
+   folded and Places scrolled sideways on a phone. */
+.us-page>.u-body>.u-col{container:sdb/inline-size}
+
+/* ---- a find of "Search settings", marked a moment on its page (the window and its own search are retired) */
+[data-found]{border-radius:12px;background:color-mix(in srgb,var(--text) 8%,transparent);transition:background .6s cubic-bezier(.2,.7,.2,1)}
+@media (prefers-reduced-motion:reduce){[data-found]{transition:none}}
+
+/* ---- the one info tip (ui-sdk popover) */
+.tipp{z-index:30;width:max-content;max-width:min(300px,calc(100vw - 16px));max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:8px 12px;border:0;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;text-wrap:pretty;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tip is an overlay, shadowed as a menu's pop is */
+.tipp:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+/* ---- System */
+.thm{flex-wrap:wrap}
+
+/* ---- Harnesses */
+.hn-top>.pg,.hn-top>.ic.pg{flex:none;width:20px;height:20px}
+
+/* ---- a project's places: one list */
+.ppu{display:grid;gap:0;margin:0;padding:0;list-style:none}
+.ppu>.ppr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;min-height:52px;padding:6px 4px}
+.ppu>.ppr+.ppr{border-top:1px solid var(--line)}
+.ppr.off .ppn b{color:var(--text-2)}
+.ppn{display:grid;gap:2px;min-width:0}
+.ppn b{font:var(--t-name)}
+.ppst{font:var(--t-meta,var(--t-ui));color:var(--text-2)}
+.ppst.bad{color:var(--fault)}
+.ppb{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-meta,var(--t-ui));white-space:nowrap}
+.ppr .pmv{display:inline-flex;align-items:center;gap:2px}
+.ppr .pmv .ib{color:var(--text-2)}
+.ppr .pmv .ib[disabled]{opacity:.35}
+@media (max-width:600px){.ppu>.ppr{grid-template-columns:minmax(0,1fr) auto;row-gap:4px}.ppr .ppb{grid-row:2;justify-self:start}.ppr .pmv{grid-row:1/3;grid-column:2}}
+
+/* ---- a brief that is not sent yet */
+.brc .brn{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-meta,var(--t-ui))}
+
+/* ---- before setup: the draft stays, and what to connect is said above it */
+.sub-setup{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 8px;padding:10px 12px;border-radius:12px;background:var(--control);color:var(--text)}
+.sub-setup>span{flex:1 1 200px;min-width:0}
+
+/* ---- Appearance: Dark, Light, System (a segmented control, as the boards draw one) */
+.thm[data-slot=segmented-control],.thm{display:inline-flex;flex:none;flex-wrap:wrap;max-width:100%;padding:2px;gap:2px;border-radius:999px;background:var(--step)}
+.thm>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.thm>[data-slot=segmented-control-item]:hover{color:var(--text)}
+.thm>[data-slot=segmented-control-item]:is([data-checked],[aria-checked=true]){background:var(--surf);color:var(--text);font:var(--t-name)}
+.thm>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.phw .thm>[data-slot=segmented-control-item],.phn .thm>[data-slot=segmented-control-item]{height:38px}
+.snd-start{height:32px;padding:0 16px}
+.phn .snd-start{height:44px}
+
+/* ---- pill-router (Settings, Harnesses): its card, connect test line, and a harness's models on it */
+.pr-card .pr-row .rl-desc{margin:0}
+.pr .pr-test .stfv{align-items:flex-start}
+.pr .pr-test .q{min-width:0;padding-top:6px;overflow-wrap:anywhere}
+.pr .pr-hint{margin:0;color:var(--text-2)}
+.hx-pr .pr-hm{display:grid;gap:2px;min-width:0}
+.hx-pr .pr-hm .q{color:var(--text-2);overflow-wrap:anywhere}
+.pr .pr-why{flex-basis:100%;margin:0;overflow-wrap:anywhere}
+/* A disabled button on pill-router's pages reads as one (the Sheet's OK, Test connection), in Ink and Paper. `.s10g`
+   and `.pr` sit on one element, which out-ranks the board's `.btn.pri` and `.btn.ton` there. */
+.s10g.pr .btn.pri:disabled{background:var(--ctl,var(--control));color:var(--text-2);cursor:default}
+.s10g.pr .btn.pri:disabled:hover{opacity:1}
+.s10g.pr .btn.ton:disabled{opacity:.5;cursor:default}
+.s10g.pr .btn.ton:disabled:hover{opacity:.5}
+/* A field with its problem under it: the label stays level with the field, not centred on the pair. */
+.pr .stfr:has(>.stfv>.pr-why)>.ilb{align-self:start;min-height:32px;display:flex;align-items:center}
+
+/* ---- Auto-settle (System): a preset, or a custom amount and its unit beside it; wraps under itself on a phone */
+.aset{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.aset>.sel{flex:none;max-width:100%}
+.db .aset>.fld.num.aset-amt,.dlw.phw .db .aset>.fld.num.aset-amt{flex:none;width:88px;max-width:88px}
+.aset>.why{flex-basis:100%}
+
+/* ==== Unified Wave U5-A, Settings 2: the ledger (UNIFIED_SPEC 7.12, "A page is a ledger"; the lab's
+   lab/public/more/set.css). One grammar on both frames: a page is one column; a section is a name over a hairline;
+   its rows are flat, a hairline between them, words on the column's start edge and the one thing a row ends with on
+   its end edge. Nothing has a fill of its own but a control. Type is named by role only (--u-t-*), on the tokens
+   alone. The phone hangs on html[data-u-at="phone"], never a width query of this file's own. The parts are
+   settings/DetailParts.tsx (LPage, LSection, LRows, LRow, LEmpty, LActs, LDanger) and settings/Form.tsx (LText,
+   LChoice, LLongChoice, LSwitch, LCount, LSubset, LCode, SwitchIn); the confirm's list of what stops is Overlay.tsx. */
+
+/* The column: 760 wide at most (the reading measure), centred in what holds it. */
+.us-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  width: 100%;
+  max-width: var(--u-read);
+  min-width: 0;
+  margin-inline: auto;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  /* What the column holds starts by the words' direction, never the physical `left` the frame (board9c.css's `.scr`)
+     hands down: right to left, an empty page's line and a release's notes stood at the column's far end. */
+  text-align: start;
+}
+/* A list or a table: the 1200 measure (ruling 25). */
+.us-col[data-wide] {
+  max-width: var(--u-wide);
+}
+.us-lead {
+  max-width: 64ch;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.us-none {
+  margin: 0;
+  padding: 14px 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.us-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.us-col > * + .us-acts {
+  margin-top: 32px;
+}
+.us-sec > .us-none + .us-acts {
+  margin-top: 2px;
+}
+/* A page that is one line and its one action: the two are read together, never a section's room apart. */
+.us-col > .us-none + .us-acts:not(.us-danger) {
+  margin-top: 12px;
+}
+.us-sec > .us-rows + .us-acts {
+  margin-top: 12px;
+}
+.us-acts > .why {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* ── a section: its name over a hairline, a note beside it, one action at the head's end ─────────────────────── */
+.us-sec {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.us-col > * + .us-sec {
+  margin-top: 32px;
+}
+.us-col > .us-lead + .us-sec {
+  margin-top: 20px;
+}
+/* An older part's section (`.sec`: Places' Where new runs start and Nodes, an integration's When to use and Access, a
+   project's Integrations and Places) keeps the column's rhythm too, never butting the one above it. */
+.us-col > * + .sec,
+.pjc > * + .sec {
+  margin-top: 32px;
+}
+html[data-u-at="phone"] :is(.us-col, .pjc) > * + .sec {
+  margin-top: 28px;
+}
+.us-sec-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 41px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--u-rule);
+  box-sizing: border-box;
+}
+.us-sec-h > h2 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  letter-spacing: normal;
+}
+.us-sec-note {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.us-sec-a {
+  margin-inline-start: auto;
+}
+/* The action is the head's button; on the phone one that adds is the section's last row (below). */
+.us-sec > .us-row.us-add {
+  display: none;
+}
+
+/* ── rows ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+.us-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.us-rows > li {
+  min-width: 0;
+}
+.us-rows > li + li {
+  border-top: 1px solid var(--u-rule);
+}
+.us-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: var(--u-row-2);
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+button.us-row,
+a.us-row {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* A row that leads out of the app (`LLink`): a link, drawn as every other row. */
+a.us-row {
+  text-decoration: none;
+}
+:is(button, a).us-row:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+  border-radius: var(--u-r-hover);
+}
+/* K21 and ruling 48: a row or a control that cannot be pressed now, or that waits for what it sent, is dimmed from the
+   one token; a waiting one keeps the focus (aria-disabled), and a press on it does nothing. */
+button.us-row:is(:disabled, [aria-disabled="true"]),
+.us-row > .us-row-e > .sel.us-wait,
+.us-sec-a[aria-disabled="true"] {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+.us-row-l {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-width: 16px;
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+  font-variant-numeric: tabular-nums;
+}
+.us-row-l > :is(.pg, .ic) {
+  width: 20px;
+  height: 20px;
+}
+.us-row-t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+/* A row's name and its second line wrap and are never cut, on both frames (A20, settled for Settings). */
+.us-row-nb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.us-row-n {
+  margin: 0;
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.us-row-s {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.us-row-s.fault {
+  color: var(--u-fault);
+}
+/* A sentence of the member's own under the row's name (LText, sentence): three lines of it at most. */
+.us-row-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font: var(--u-t-val);
+}
+/* The one thing a row ends with: on the column's end edge, at most 62 of each 100 of the row (`--u-row-e-cap`, unified.css). */
+.us-row-e {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: var(--u-row-e-cap);
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+}
+/* A long address or path a row ends with (a profile's MCP server URL): cut short with an ellipsis inside the end's
+   share of the row, never spilling back over the row's name on a phone or a tablet. The whole value is its title. */
+.us-row-e > code {
+  font: var(--u-t-code);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.us-row-v {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.us-row-v.fault {
+  color: var(--u-fault);
+}
+/* A fact whose value reads on its name's line, its note under the name (a connection from before integrations: Remote
+   access): the row's words and its end meet on their first baseline, never centred on the two lines. */
+.us-row-lvl > .us-row {
+  align-items: first baseline;
+}
+/* On the phone the chevron's ink ends on the column's end edge (its glyph starts and ends 0.2 in): its box stays in the
+   row and only what it draws is moved, so no row, list or section is ever wider than its column (a phone scrolled
+   sideways by it). On the desktop and the tablet it stands where a choice's pill keeps its own (below, #20397). */
+.us-row-e > .ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+}
+.us-row-e > .ic > use {
+  translate: 4px;
+}
+.us-row-e > .ic:is([dir=rtl],[dir=rtl] *) > use {
+  translate: -4px;
+}
+.us-row-e > :is(.u-btn, .btn):not(.pri, .danger) {
+  color: var(--u-text);
+}
+.us-row-e > .sel {
+  max-width: 100%;
+}
+/* The choice in words is the phone's (the row is the control there); the desktop's pill says it. */
+.us-pick-v,
+.us-pick-c {
+  display: none;
+}
+/* A row whose rest opens a page beside its help mark (LRow with help and onOpen). */
+.us-row.us-press {
+  cursor: pointer;
+}
+.us-row-go {
+  flex: none;
+  color: var(--u-text-2);
+}
+/* Its chevron's ink on the column's end edge, as a row's own: drawn 8 nearer the edge, its box (the press) in the row. */
+.us-row-go > .ic {
+  overflow: visible;
+}
+.us-row-go > .ic > use {
+  translate: 8px;
+}
+.us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
+  translate: -8px;
+}
+/* Right to left a row's chevron points the words' way, as a folded part's does (places2.css): the glyph is turned about
+   its own middle, so where it stands is as the rules around it say. The chevron alone: a check, a choice's arrow and
+   the open mark read the same either way. */
+:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) > use[href="#i-chev"] {
+  transform-origin: center;
+  scale: -1 1;
+}
+/* A row's end mark lines up with a choice's pill on the frames that draw one (the phone draws none: there each mark
+   keeps the column's edge, as above). The pill is 12 | words | 32, its 14 mark centred 18 in from its end: a row that
+   opens a sheet or a page ends the same way, its value where the pill's words end and its 14 mark where the pill's is,
+   so values and marks read down one column whatever ends a row. Lists of ticks keep their checks on the edge. */
+html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {
+  width: 14px;
+  height: 14px;
+  margin-inline: -1px 11px;
+}
+html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic > use {
+  translate: none;
+}
+/* A row with a help mark ends in its own button (`.us-row-go`, a tap wide): drawn into the row's end so its value and
+   its mark land where a plain row's do (above on the desktop and the tablet; on the phone, the edge's 24 and 4). The
+   button keeps its whole tap; what it lies over is the row's own words, whose press is the same. */
+html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go {
+  margin-inline-start: calc(16px - var(--u-tap));
+}
+html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic {
+  width: 14px;
+  height: 14px;
+}
+html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic > use {
+  translate: calc(var(--u-tap) / 2 - 18px);
+}
+html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
+  translate: calc(18px - var(--u-tap) / 2);
+}
+html[data-u-at="phone"] .us-row.us-press > .us-row-go {
+  margin-inline-start: calc(8px - var(--u-tap));
+}
+html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic {
+  width: 16px;
+  height: 16px;
+}
+html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic > use {
+  translate: calc(var(--u-tap) / 2 - 4px);
+}
+html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
+  translate: calc(4px - var(--u-tap) / 2);
+}
+
+@media (hover: hover) {
+  button.us-row:hover:not(:disabled) .us-row-e,
+  a.us-row:hover .us-row-e {
+    color: var(--u-text);
+  }
+  button.us-row:hover .us-row-v.fault {
+    color: var(--u-fault);
+  }
+}
+.us-rows > li.us-why > .why {
+  margin: 0 0 8px;
+}
+/* A key shows as discs while it is not being typed (LText, key). */
+.us-secret:not(:focus):not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+
+/* ── the help mark: drawn 24 across with a 16 icon; what takes the press is a control's whole measure ──────────── */
+.us-row-nb > .inf.us-help {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+}
+.us-row-nb > .inf.us-help::before {
+  content: "";
+  position: absolute;
+  inset: calc((24px - var(--u-tap)) / 2);
+}
+.us-row-nb > .inf.us-help > .ic {
+  width: 16px;
+  height: 16px;
+}
+.us-row-nb > .inf.us-help:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 0;
+}
+.us-tip.tipp {
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: var(--u-r-panel);
+  /* The menus' float tone: in Light the frame's --control (#DEDED9), never the page's own paper. */
+  background: var(--control, var(--u-panel));
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  user-select: text;
+}
+
+/* ── a switch's row: a press on the row but its mark is the switch's ──────────────────────────────────────────── */
+.us-tog {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── a count: one pill that holds the two presses and the number between them ─────────────────────────────────── */
+.us-step {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: var(--u-tap);
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.us-step > .u-ib {
+  background: none;
+}
+/* The presses' glyphs at the stepper's own 14, never a row icon's 18 (stepper.css draws At once's the same). */
+.us-step > .u-ib > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+/* The number as wide as what it holds (waves/active #26945): "60" taut between its presses, five digits (a job count
+   of 10000, "1,500") never clipped. Where a box cannot size to its content (iOS 17-26.1, Firefox before 152) it is
+   five digits wide and its 2px either side. */
+.us-step > .us-step-n {
+  width: calc(5ch + 4px);
+  min-width: 36px;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+@supports (field-sizing: content) {
+  .us-step > .us-step-n {
+    width: auto;
+    min-width: 3ch;
+    max-width: 7ch;
+    field-sizing: content;
+  }
+}
+/* The number as read while the box is not typed in: the finger's only (below). A mouse reads the box itself. */
+.us-step > .us-step-v {
+  display: none;
+}
+/* High Contrast: the pill is the field, so the edge a field has there (unified.css) is the pill's, once, never a square
+   round its number. Its presses stay the system's to paint. */
+@media (forced-colors: active) {
+  .us-step {
+    --u-step: Field;
+    --u-text: FieldText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .us-step:has(> .us-step-n:disabled) {
+    box-shadow: inset 0 0 0 1px GrayText;
+  }
+  .us-step > .u-ib {
+    forced-color-adjust: auto;
+  }
+  .us-step > .us-step-n.us-step-n {
+    box-shadow: none;
+  }
+}
+
+/* ── Under a finger, and on the phone: the count paints a 36px pill inside the 44px boxes that take the taps, as a
+   Settings button does (#19458): a clear 4px border above and below (`border-block`), the fill kept off it, its ends
+   18px/22px round. The −, the number and the + are each a 44 square at least, side by side and never over one
+   another, and the pill is as wide as its three boxes ("60": 132 painted). No side border and no negative margin, so
+   the painted pill ends flush on the column's edge with the switches and choices above and below it, with zero
+   overhang past the row (sandbox-lifecycle-ui: nothing runs past the phone's width). ─────── */
+@media (pointer: coarse) {
+  .us-step {
+    box-sizing: border-box;
+    height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+  /* A press's fill (`.u-ib:active`, held under a finger) kept to its middle 36, inside the pill, never 4px past it. */
+  :root .us-step > .u-ib {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin-block: -4px;
+    padding: 4px;
+    background-clip: content-box;
+  }
+  /* The kit's `.u-ib:active:not(:disabled)` and `:hover` (unified.css, 0,3,0) say `background`, whose shorthand puts
+     the clip back to the border box; which sheet comes later in the bundle is not this one's to count on, so the clip
+     is said again on those states, heavier (0,5,0). */
+  :root .us-step > .u-ib:is(:hover, :active):not(:disabled) {
+    background-clip: content-box;
+  }
+  .us-step > .us-step-n {
+    box-sizing: border-box;
+    width: calc(5ch + 4px);
+    min-width: 44px;
+    height: 44px;
+    margin-block: -4px;
+    padding: 0;
+  }
+  @supports (field-sizing: content) {
+    .us-step > .us-step-n {
+      width: auto;
+      max-width: 7ch;
+    }
+  }
+  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px. At rest its digits are drawn in the
+     interface's 13px over it (as a choice's `.sel-v`, #19458); typed into, the box's own digits and caret show. */
+  .us-step > .us-step-n:not(:focus) {
+    -webkit-text-fill-color: transparent;
+  }
+  .us-step > .us-step-v {
+    position: absolute;
+    inset: 0 44px;
+    display: grid;
+    place-items: center;
+    overflow: visible;
+    color: var(--u-text);
+    font: var(--u-t-ui);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .us-step > .us-step-n:focus + .us-step-v {
+    display: none;
+  }
+  .us-step > .us-step-n:disabled + .us-step-v {
+    opacity: var(--u-dim, 0.45);
+  }
+}
+html[data-u-at="phone"] .us-step {
+  box-sizing: border-box;
+  height: 44px;
+  border-block: 4px solid transparent;
+  border-radius: 18px/22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .us-step > .u-ib {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  margin-block: -4px;
+  padding: 4px;
+  background-clip: content-box;
+}
+html[data-u-at="phone"] .us-step > .u-ib:is(:hover, :active):not(:disabled) {
+  background-clip: content-box;
+}
+/* The phone keeps the kit's 16px for a field typed into (iOS zooms on less): only the box is the count's. */
+html[data-u-at="phone"] .us-step > .us-step-n {
+  box-sizing: border-box;
+  width: calc(5ch + 4px);
+  min-width: 44px;
+  height: 44px;
+  margin-block: -4px;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+@supports (field-sizing: content) {
+  html[data-u-at="phone"] .us-step > .us-step-n {
+    width: auto;
+    max-width: 7ch;
+  }
+}
+
+/* ── a code line: the code face on a flat step, Copy at its end ────────────────────────────────────────────────── */
+.us-code {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding-inline-start: 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.us-code > code {
+  flex: 1;
+  min-width: 0;
+  /* Its first line on Copy's middle: Copy is --u-tap square (32 to a mouse, 44 to a finger), the line 20. */
+  padding: calc((var(--u-tap) - 20px) / 2) 0;
+  font: var(--u-t-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ── a sheet's list: the ledger's rows, a check at the end of a chosen one ─────────────────────────────────────── */
+.us-checks .us-row-e {
+  color: var(--u-text);
+}
+.us-checks [aria-checked="false"] > .us-row-e {
+  visibility: hidden;
+}
+/* The search field stays at the list's top as it scrolls, on a band of the sheet's own surface the rows pass under; the
+   field itself is drawn on the control's step (a field the eye finds, never the sheet's own tone). The band is its
+   ::before and the field its ::after, both under its words: a stacking context paints its own background first. */
+.u-sheet-b > .u-search {
+  position: sticky;
+  top: 4px;
+  z-index: 1;
+  margin-block: 4px;
+  background: none;
+}
+.u-sheet-b > .u-search::before,
+.u-sheet-b > .u-search::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.u-sheet-b > .u-search::before {
+  inset: -4px 0;
+  background: var(--u-surf);
+}
+.u-sheet-b > .u-search::after {
+  inset: 0;
+  border-radius: inherit;
+  background: var(--u-step);
+}
+/* Under a finger and on the phone the field paints 36 inside its 44 (unified.css, #26945): its own step is the ::after
+   on its padding box, a true 18px round, and the band reaches 8px past it, over the 4px clear border and the margin. */
+@media (pointer: coarse) {
+  .u-sheet-b > .u-search::before {
+    inset: -8px 0;
+  }
+  .u-sheet-b > .u-search::after {
+    border-radius: 18px;
+  }
+}
+html[data-u-at="phone"] .u-sheet-b > .u-search::before {
+  inset: -8px 0;
+}
+html[data-u-at="phone"] .u-sheet-b > .u-search::after {
+  border-radius: 18px;
+}
+.u-sheet-b > .us-solo {
+  padding-top: 4px;
+}
+.u-sheet-b textarea.us-area {
+  min-height: calc(6lh + 16px);
+  max-height: min(480px, 50dvh);
+}
+
+/* ── the danger style: what removes the page's thing, alone at its foot ────────────────────────────────────────── */
+.us-col > .us-danger {
+  margin-top: 32px;
+}
+
+/* ── an address that names nothing ─────────────────────────────────────────────────────────────────────────────── */
+.us-gone > .us-row-n {
+  padding-top: 14px;
+  font: var(--u-t-name);
+}
+
+/* ── a confirm's list of what stops ────────────────────────────────────────────────────────────────────────────── */
+.us-stops {
+  margin: 8px 0 0;
+}
+.us-stops-wait {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.us-stops-wait > .u-sk {
+  display: block;
+  height: 16px;
+  border-radius: var(--u-r-hover);
+  background: var(--u-step);
+}
+
+/* ── General before its first answers: the kit's flat bars on the column's own start edge, on every frame ──────── */
+.us-gen-wait > .u-sk {
+  padding-inline: 0;
+}
+
+/* ── the phone: the same ledger on one gutter, in the same type. A row is 44 high, 56 with a second line, 52 where
+   it ends in a button or a count; a pressed row's tone runs edge to edge; buttons are as wide as the column. ───── */
+html[data-u-at="phone"] {
+  .us-none {
+    padding: 12px 0;
+  }
+  .us-acts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .us-col > * + .us-acts,
+  .us-col > * + .us-sec,
+  .us-col > .us-danger {
+    margin-top: 28px;
+  }
+  .us-col > .us-none + .us-acts:not(.us-danger) {
+    margin-top: 4px;
+  }
+  .us-col > .us-lead + .us-sec {
+    margin-top: 16px;
+  }
+  .us-sec-h {
+    min-height: 0;
+    padding-top: 8px;
+  }
+  .us-sec-note {
+    margin-inline-start: auto;
+    font: var(--u-t-small);
+  }
+  .us-sec-a {
+    display: none;
+  }
+  .us-sec > .us-row.us-add {
+    display: flex;
+    gap: 12px;
+    min-height: var(--u-row);
+    border-top: 1px solid var(--u-rule);
+    color: var(--u-text);
+  }
+  /* An action that adds nothing (Replace files, Look again, Update, Expand all) has no plus to lead a row with, and as
+     bare words under the panel it read as the next section's name: it stays the head's button. The name and its note
+     keep together at the start; what is too long for the line is cut in the button, never past the edge. Vault's
+     sections keep theirs at the foot (vault.css). */
+  .us-sec[data-sec-action="head"]:not(.vt-sec) {
+    /* Never narrower than its longest word: at 0 a long action pushed "Files" over its own note. */
+    > .us-sec-h > h2 {
+      flex: 0 1 auto;
+      min-width: min-content;
+    }
+    > .us-sec-h > .us-sec-note {
+      flex: 0 1 auto;
+      min-width: 0;
+      margin-inline-start: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    > .us-sec-h > .us-sec-a {
+      display: inline-flex;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+    > .us-sec-h > .us-sec-a > .us-sec-al {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    > .us-row.us-add {
+      display: none;
+    }
+  }
+  .us-row {
+    min-height: var(--u-row);
+  }
+  .us-row:has(> .us-row-e > :is(.u-btn, .btn, .us-step)) {
+    min-height: 52px;
+  }
+  /* A second line makes a row 56, whatever it ends with (R4): after the rule above, so it wins. */
+  .us-row:has(.us-row-s) {
+    min-height: var(--u-row-2);
+  }
+  /* A choice: the whole row is the control (section 7.12). It says the choice and a chevron; the app's native select
+     (ruling 41) lies over the row and opens the system's own list. The help mark stays a control of its own. */
+  .us-row.us-pick {
+    position: relative;
+  }
+  .us-pick-v,
+  .us-pick-c {
+    display: block;
+  }
+  .us-row.us-pick > .us-row-e > .sel {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    opacity: 0;
+  }
+  .us-row.us-pick > .us-row-e > .sel > select {
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+  .us-row.us-pick .inf.us-help {
+    z-index: 1;
+  }
+  .us-row.us-pick:has(select:focus-visible) {
+    outline: 2px solid var(--u-text);
+    outline-offset: -2px;
+    border-radius: var(--u-r-hover);
+  }
+  .us-row-nb > .inf.us-help > .ic {
+    width: 18px;
+    height: 18px;
+  }
+  .u-sheet-b .us-row {
+    min-height: var(--u-row);
+  }
+}
+
+/* ── Settings 1, U5-A's half: the list of areas as the sidebar's body (desktop). Its head is Back, "Settings" in the
+   title role and "Search settings"; the areas are rows 32 high with fully rounded ends and no fill, the pointer's on
+   the hover tone and the open one on one tone step; Workspace and System are parted by 20 of space and heard by name;
+   "Projects" has a head with "New project" at its end. ─────────────────────────────────────────────────────────── */
+.us-side {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  min-width: 0;
+  padding: 0 8px 16px;
+}
+.us-side-top {
+  display: grid;
+  gap: 8px;
+}
+.us-side-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--u-bar);
+}
+/* With no Back of its own (the sidebar's header has it), the name starts where the rows' words do. */
+.us-side-name:not(:has(> .u-ib)) {
+  padding-inline-start: 12px;
+}
+.us-side-name > h2 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-title);
+}
+.us-side-g {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.us-side-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  margin: 0;
+  padding-inline-start: 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.us-side-h > h3 {
+  margin: 0;
+  font: inherit;
+}
+.us-side-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--u-row);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.us-side-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.us-side-row[aria-current="page"] {
+  background: var(--u-step);
+}
+.us-side-row:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .us-side-row:hover:not([aria-current="page"]) {
+    background: var(--u-hover);
+  }
+}
+/* What waits there: a count in the fault colour, as the phone's row says it (UX-14), small, tabular. */
+.us-side-n {
+  flex: none;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+/* Windows' High Contrast drops the tone the page shown stands on: there it is the system's selection. */
+@media (forced-colors: active) {
+  .us-side-row[aria-current="page"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .us-side-row[aria-current="page"] .us-side-n {
+    color: HighlightText;
+  }
+}
+/* The phone's root: the field, then the sections. */
+.us-root .u-col > .u-search + * {
+  margin-top: 24px;
+}
+
+/* ── a table on the ground (desktop; on the phone the same things are rows) ───────────────────────────────────── */
+.us-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--u-t-ui);
+}
+.us-table :is(th, td) {
+  height: 44px;
+  padding: 0;
+  padding-inline-end: 16px;
+  border-bottom: 1px solid var(--u-rule);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+.us-table thead :is(th, td) {
+  height: 32px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.us-table tbody tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+.us-table tbody td {
+  color: var(--u-text-2);
+}
+.us-table :is(th, td).num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.us-table :is(th, td):first-child {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.us-table :is(th, td).end {
+  width: 16px;
+  padding: 0;
+  text-align: end;
+}
+.us-table.plain :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.us-table td.fault {
+  color: var(--u-fault);
+}
+.us-table tbody tr {
+  position: relative;
+}
+/* The row's name is its button; the press reaches over the whole row. */
+.us-table-b {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: inherit;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.us-table-b::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.us-table-b:focus-visible {
+  outline: 0;
+}
+.us-table tr:has(.us-table-b:focus-visible) {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+
+/* ── a list's pages under a Settings page (Overlay.tsx `Pager`): one row under a hairline, the range at its start and
+   Previous, the pages and Next at its end. Held to `.us-page`: the app's older `.ppn` (a project's place's name, a
+   grid) and `.ppl li` (a board's list rows, spread apart) would otherwise stack the pager's parts one under another.
+   The page shown is the ground's step, never a colour; a finger's and a phone's targets are 44, and on the phone
+   Previous and Next are their arrows alone (their words stay for a screen reader). ───────────────────────────── */
+.us-page .ppg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--u-rule);
+}
+.us-page .ppg > .q {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.us-page .ppg > :not(.q) {
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.us-page .ppg .ppl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.us-page .ppg .ppl > li {
+  display: contents;
+}
+.us-page .ppg .ppn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--u-tap);
+  height: var(--u-tap);
+  min-height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* Previous or Next with nowhere to go: a ghost, its outline a hairline, its ink the second colour; never the page's
+   own fill, so it is never taken for the page shown. The hairline is an inset shadow round the painted pill, never a
+   border: under a finger a Settings button's clear 4px border above and below (#19458) turned a coloured border into
+   two side arcs, "( < )" (#26945). Inset, it follows the 36px pill a finger sees and the mouse's whole 32px one. */
+.us-page .ppg .ppn:is([aria-disabled="true"], [data-disabled], :disabled) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--u-rule);
+  color: var(--u-text-2);
+  cursor: default;
+}
+/* Forced colours drop the shadow: the system's disabled ink draws the hairline instead (as inline-rename.css's). */
+@media (forced-colors: active) {
+  .us-page .ppg .ppn:is([aria-disabled="true"], [data-disabled], :disabled) {
+    outline: 1px solid GrayText;
+    outline-offset: -1px;
+  }
+}
+.us-page .ppg .ppi {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--u-tap);
+  height: var(--u-tap);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* The page shown: the button's own fill (ink on paper, paper on ink), as strong as a press gets. */
+.us-page .ppg .ppi[aria-current="page"] {
+  background: var(--u-button);
+  color: var(--u-on-button);
+  font: var(--u-t-name);
+}
+@media (forced-colors: active) {
+  .us-page .ppg .ppi[aria-current="page"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+.us-page .ppg .ppe {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: var(--u-tap);
+  color: var(--u-text-2);
+}
+.us-page .ppg :is(.ppi, .ppn):focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .us-page .ppg .ppi:hover:not([aria-current="page"]) {
+    background: var(--u-hover);
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .us-page .ppg :is(.ppi, .ppn) {
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .us-page .ppg .ppe {
+    height: 44px;
+  }
+}
+html[data-u-at="phone"] .us-page .ppg :is(.ppi, .ppn) {
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+/* Where it stands on a phone: "Page 12 of 25", only there (the desktop's range and page numbers say it). */
+.ppg > .ppc {
+  display: none;
+}
+/* The phone: one row however long the list, the page it stands on at the start and Previous and Next at the end, each
+   a 44 square (their words kept for a screen reader). The range and the page numbers are the desktop's: seven 44s
+   and the range never fit 358. */
+html[data-u-at="phone"] .us-page .ppg {
+  flex-wrap: nowrap;
+}
+html[data-u-at="phone"] .us-page .ppg > .q,
+html[data-u-at="phone"] .us-page .ppg :is(.ppi, .ppe) {
+  display: none;
+}
+html[data-u-at="phone"] .us-page .ppg > .ppc {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-u-at="phone"] .us-page .ppg .ppl {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+html[data-u-at="phone"] .us-page .ppg .ppn {
+  padding: 0;
+}
+html[data-u-at="phone"] .us-page .ppg .ppw {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Under a finger (a tablet) the same: seven 44 squares, Previous, Next and the range never fit a tablet's settings
+   column on one row. The desktop's mouse keeps the page numbers. */
+@media (pointer: coarse) {
+  .us-page .ppg {
+    flex-wrap: nowrap;
+  }
+  .us-page .ppg > .q,
+  .us-page .ppg :is(.ppi, .ppe) {
+    display: none;
+  }
+  .us-page .ppg > .ppc {
+    display: block;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--u-text-2);
+    font: var(--u-t-small);
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .us-page .ppg .ppl {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .us-page .ppg .ppn {
+    padding: 0;
+  }
+  .us-page .ppg .ppw {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* ── the model row: the picker's chip at the row's end on both frames, 44 high on the phone like any row. ──────── */
+.us-row.us-model > .us-row-e {
+  min-width: 0;
+}
+
+/* ---- under a finger (spec 3.4: a primary pointer that is coarse, as on an iPad; a touch laptop's mouse stays its
+   primary pointer, so it keeps the desktop's measure, as `--u-tap` does in unified.css): a Settings page's older
+   controls take the tap measure the kit's own take (`--u-tap`), as they do on a phone. A Settings area's page
+   (`.us-page`), a project's (`.pjp`) and its Roles page (`.rlp`: each row's Edit and More). The window these lived in
+   was a modal at desktop size; as pages beside the sidebar they meet the same finger. */
+@media (pointer:coarse){
+  :is(.us-page,.pjp,.rlp) :is(.btn,.chip.pkc,.chip.ich){height:44px;min-height:44px}
+  :is(.us-page,.pjp,.rlp) :is(.lk,.an){display:inline-flex;align-items:center;min-width:44px;min-height:44px}
+  :is(.us-page,.pjp,.rlp) .ib{width:44px;height:44px}
+  :is(.us-page,.pjp,.rlp) input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.u-input){height:44px}
+  :is(.us-page,.pjp,.rlp) :is(input.num,input.us-step-n){min-width:44px}
+  /* A switch's 20px track takes 44 by a hit area around it, as the app's own switches do; its box keeps its start edge. */
+  :is(.us-page,.pjp,.rlp) .u-switch{position:relative}
+  /* A switch outside a kit Toggle row: its hit area. In a Toggle row the switch is its own 44px box (unified.css), and
+     a hit area around it would lie over the next row's switch. */
+  :is(.us-page,.pjp,.rlp) :not(.u-toggle) > .u-switch::before{content:"";position:absolute;inset:-12px -6px}
+}
+/* On the phone a ledger's rows stand 44 apart and its switch draws 24 high: its hit area is the phone's own 44
+   (unified.css), never the 48 above, which lay 4px over the next row's switch (Hide settled sections' three rows). */
+html[data-u-at="phone"] :is(.us-page,.pjp) :not(.u-toggle) > .u-switch::before{inset:-10px -6px}
+/* The older parts those rules do not outweigh, under a finger as on a phone: an account's models (each row's Remove a
+   44 square in a 44 column, the add row's fields 44 tall), and Settings' list in the sidebar (Back clear of the wordmark's box above it, so the whole of
+   its 44 takes the tap). */
+@media (pointer:coarse){
+  .us-page .s10g.acx .acx-ml>.ntr.acx-m{grid-template-columns:minmax(0,1fr) auto 44px}
+  .us-page .acx .acx-m>:is(.ib,.acx-nb){width:44px;height:44px}
+  .us-page .acx .acx-ar>.fld,.us-page .s10g.acx .fld.num.acx-ctx{height:44px}
+  .us-side>.us-side-top{padding-top:8px}
+}
+
+/* ── Mobile button proportions (waves/active #19458, Part C). Under a finger a Settings page's buttons were 44px
+   capsules round 13px words. Each now paints a 36px pill (14px either side of its words, 56 at least) inside the same
+   44px box that takes the tap: a clear 4px border above and below, the fill kept off it (as tablet-touch.css's chips),
+   so the box a finger meets (and every check of it) is still 44. The radius is 18 across and 22 down, so the painted
+   part's corners are true 18px circles. A button the width of its column (the phone's actions, a danger at the page's
+   foot, a sheet's foot, the kit's `wide`) paints 40. Model and place chips keep their own. On the desk frame a mouse
+   is unchanged; the phone's frame (600px of window or less) takes the same pills under a mouse too. ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+@media (pointer:coarse){
+  :root :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn{border-block-width:2px;border-radius:20px/22px}
+/* Vault's action at a section's foot (Reset to source default, vault.css) is a row by its markup and such a button by its look. */
+html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
+
+/* ── Field proportions (waves/active #26945): the buttons' 36-in-44 for the fields beside them. Under a finger a
+   Settings page's one-line fields (a kit field, `.u-input`; an older pill, `.fld`: a search, a place's max, a name)
+   were 44px slabs round 16px words, heavier than every button and choice on the page. Each now paints a 36px pill
+   inside the same 44px box that takes the tap, as a button does: a clear 4px border above and below, the fill kept
+   off it; the field inside an older pill is the whole 44 still. Its typed words stay 16px (app.css: iOS zooms on
+   less); its placeholder reads in the interface's 13px. A text area, LCount's number and a kit field drawn inside a
+   pill of its own (Assistant's Fresh after, `.lnnum`: the pill is the target) keep their own, and so do New project's
+   name (one height with its icon, its placeholder the title's: new-project.css) and a code field's placeholder (the
+   code face, `.fld.cd`). ───────── */
+:is(.us-page,.plc,.pjp,.rlp) .fld:not(.cd) input::placeholder{font:var(--u-t-ui,var(--t-ui))}
+@media (pointer:coarse){
+  :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  :is(.us-page,.plc,.pjp,.rlp) .fld:not(:has(textarea)){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  /* No `.fld` holds both a textarea and an input, so its input needs no `:has()` left of it (one re-runs for every node
+     a streaming reply appends: css-has-perf.test.mjs); `:not(textarea)` keeps the weight the `:not(:has(textarea))` had. */
+  :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){height:44px;margin-block:-4px}
+}
+html[data-u-at="phone"] :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld:not(:has(textarea)){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){height:44px;margin-block:-4px}
+
+/* ── A row's other actions on the phone (#19458, Part D, the owner's "detail page and a menu"): the row opens its
+   page, and a quiet More (…) at its end opens the actions as a sheet from the foot. Its 44 square sits beside the row's
+   own press, never inside it. ─────────────────────────────────────────────────────────────────────────────────────── */
+.us-rows>li.us-more-r{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4px}
+.us-rows>li.us-more-r>.us-row{min-width:0}
+.us-more.u-ib{flex:none;color:var(--u-text-2)}
+/* Its dots' ink nearer the column's end edge, as a row's chevron's is: only what it draws moves, its box stays in the row. */
+.us-more.u-ib>.u-ic{translate:4px}
+.us-more.u-ib:is([dir=rtl],[dir=rtl] *)>.u-ic{translate:-4px}
+.u-list>li.us-more-r{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4px}
+.u-list>li.us-more-r>.u-row{min-width:0}
+
+/* A choice that cannot be changed now (Release track during an update, a choice that waits) dims as its pill did. */
+html[data-u-at="phone"] .us-row.us-pick:has(select:disabled) :is(.us-pick-v,.us-pick-c){opacity:var(--u-dim,.45)}
+
+/* The feet of a sheet and of a Settings confirm, drawn in the top layer outside the page: under a finger their buttons
+   paint 36 inside the 44 box that takes the tap, as the page's own buttons and the sheet's fields above them do
+   (#26945, Hive's ruling); on the phone, where they span the foot, 40, as the page's own full-width buttons do
+   (#19458, Hive's ruling; the phone's rule is heavier and comes after). */
+@media (pointer:coarse){
+  :root :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
+
+/* ── At once's stepper in a ledger row (Places, waves/active #20397) ────────────────────────────────────────────────
+   ui-sdk's NumberInput (`.nst`, kept for its keys and its sends) drawn as the ledger's count (`LCount`, `.us-step`):
+   one pill of the control's step, presses a tap wide in the text's own ink with 14px glyphs, its number as wide as
+   what it holds in the interface type, so a page's two counts read as one control (#26945). Weighted over stepper.css
+   (later in the bundle, `:is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst-b` at 0,3,0). */
+.us-rows .us-row > .us-row-e > .nst {
+  height: var(--u-tap);
+  padding: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  display: inline-flex;
+  align-items: center;
+}
+.us-rows .us-row > .us-row-e > .nst .nst-g {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.us-rows .us-row > .us-row-e > .nst .nst-b {
+  width: var(--u-tap);
+  height: var(--u-tap);
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+}
+.us-rows .us-row > .us-row-e > .nst .nst-b > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.us-rows .us-row > .us-row-e > .nst .nst-b[data-disabled] {
+  opacity: var(--u-dim);
+}
+@media (hover: hover) {
+  .us-rows .us-row > .us-row-e > .nst .nst-b:hover:not([data-disabled]) {
+    background: var(--u-step);
+    color: var(--u-text);
+  }
+}
+.us-rows .us-row > .us-row-e > .nst input {
+  width: calc(5ch + 4px);
+  min-width: 36px;
+  max-width: none;
+  height: var(--u-tap);
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  field-sizing: fixed;
+}
+@supports (field-sizing: content) {
+  .us-rows .us-row > .us-row-e > .nst input {
+    width: auto;
+    min-width: 3ch;
+    max-width: 7ch;
+    field-sizing: content;
+  }
+}
+.us-rows .us-row > .us-row-e > .nst .nst-v {
+  display: none;
+}
+/* Under a finger and on the phone: LCount's 36px pill in 44px boxes (above), the number drawn at 13px at rest. */
+@media (pointer: coarse) {
+  .us-rows .us-row > .us-row-e > .nst {
+    box-sizing: border-box;
+    height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+  .us-rows .us-row > .us-row-e > .nst .nst-g {
+    margin-block: -4px;
+  }
+  .us-rows .us-row > .us-row-e > .nst .nst-b {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    padding: 4px;
+    background-clip: content-box;
+  }
+  /* The hover fill's `background` shorthand (above) would put the clip back to the border box. */
+  .us-rows .us-row > .us-row-e > .nst .nst-b:hover:not([data-disabled]) {
+    background-clip: content-box;
+  }
+  .us-rows .us-row > .us-row-e > .nst input {
+    box-sizing: border-box;
+    width: calc(5ch + 4px);
+    min-width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  @supports (field-sizing: content) {
+    .us-rows .us-row > .us-row-e > .nst input {
+      width: auto;
+      max-width: 7ch;
+    }
+  }
+  .us-rows .us-row > .us-row-e > .nst input:not(:focus) {
+    -webkit-text-fill-color: transparent;
+  }
+  .us-rows .us-row > .us-row-e > .nst .nst-v {
+    position: absolute;
+    inset: 0 44px;
+    display: grid;
+    place-items: center;
+    color: var(--u-text);
+    font: var(--u-t-ui);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .us-rows .us-row > .us-row-e > .nst .nst-g:has(input:focus) > .nst-v {
+    display: none;
+  }
+}
+html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst {
+  box-sizing: border-box;
+  height: 44px;
+  border-block: 4px solid transparent;
+  border-radius: 18px/22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst .nst-g {
+  margin-block: -4px;
+}
+html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst .nst-b {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 4px;
+  background-clip: content-box;
+}
+html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst .nst-b:hover:not([data-disabled]) {
+  background-clip: content-box;
+}
+html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst input {
+  box-sizing: border-box;
+  width: calc(5ch + 4px);
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+}
+@supports (field-sizing: content) {
+  html[data-u-at="phone"] .us-rows .us-row > .us-row-e > .nst input {
+    width: auto;
+    max-width: 7ch;
+  }
+}

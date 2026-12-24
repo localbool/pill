@@ -1,0 +1,129 @@
+{
+  "spec": 1,
+  "id": "dev.pill.betterleaks",
+  "name": "Betterleaks",
+  "aliases": ["secret scanning", "leaked credentials", "API keys", "Gitleaks successor"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Finds leaked passwords, tokens and keys in your code",
+  "about": "Scans folders, git history, piped text and images for leaked credentials, and verifies them live only when allowed.",
+  "tags": [
+    "security",
+    "secrets",
+    "secret-scanner",
+    "credentials",
+    "api-keys",
+    "tokens",
+    "git-history",
+    "leaks",
+    "passwords",
+    "hardcoded",
+    "redaction",
+    "audit"
+  ],
+  "setup_url": "https://github.com/betterleaks/betterleaks/blob/main/docs/scanning.md",
+  "setup_note": "Nothing to sign in to. Scans run on this machine; found credentials are only checked with their provider at Standard.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/betterleaks/betterleaks",
+  "binary_name": "betterleaks",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.0.3",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_darwin_x64.tar.gz",
+      "linux_x86_64": "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_x64.tar.gz",
+      "linux_arm64": "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_arm64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "66b4ee570aeb0a8183503c89f39c5f619a526756ddc07ceaf67e7903754b7fce",
+      "darwin_x86_64": "3a6dd8b2ccef0d6afedb5cffa32b5fcdafd19dda249f4df6a7366ab3f3c364a4",
+      "linux_x86_64": "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac",
+      "linux_arm64": "8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927"
+    },
+    "asset_pattern": "betterleaks",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "betterleaks",
+    "env_overrides": {
+      "BETTERLEAKS_VALIDATE": "false",
+      "BETTERLEAKS_ANALYZE": "false"
+    },
+    "blocked_subcommands": [
+      ["revoke"]
+    ],
+    "blocked_flags": [
+      { "flag": "--provider-env-vars" },
+      { "flag": "--diagnostics" },
+      { "flag": "--daemon" },
+      { "flag": "--daemon-host" },
+      { "flag": "--credential-helpers" },
+      { "flag": "--plain-http" },
+      { "flag": "-a", "tier": "read_only" },
+      { "flag": "--analyze", "tier": "read_only" },
+      { "flag": "-v", "tier": "read_only" },
+      { "flag": "--validate", "tier": "read_only" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["auto"],
+        ["filesystem"],
+        ["fs"],
+        ["git"],
+        ["url"],
+        ["github"],
+        ["gitlab"],
+        ["huggingface"],
+        ["hf"],
+        ["s3"],
+        ["container"],
+        ["docker"],
+        ["stdin"],
+        ["redact"],
+        ["fingerprint"],
+        ["config"],
+        ["version"]
+      ]
+    },
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"],
+    "allow_read_only_stdin": true
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Betterleaks: find leaked API keys, tokens and passwords in folders, git history, piped text and container images.",
+    "recommend_when": "Use to find leaked API keys, tokens or passwords in a folder, a repo's git history, piped text or a container image, or to redact them from logs; Standard can also verify whether a found credential is live. For CVEs and misconfigurations use Trivy.",
+    "capability_tags": ["security", "secrets", "credentials", "api-keys", "git-history", "redaction"],
+    "quick_examples": [
+      "betterleaks fs --no-banner -o report.json .",
+      "betterleaks git --no-banner -o history.json .",
+      "betterleaks container --no-banner -o image.json alpine:3.20",
+      "betterleaks redact < app.log"
+    ],
+    "safety_notes": [
+      "Exit code 1 means leaks were found, not that the scan failed; read the report's findings.",
+      "Read-only never sends a found credential anywhere: --validate/-v and --analyze/-a, and the validate and analyze commands, need Standard, and contact each credential's own provider.",
+      "revoke is blocked at every level: it invalidates a live credential and cannot be undone. Ask the member to rotate it at its provider.",
+      "--provider-env-vars, --diagnostics (a local profiling server), --daemon/--daemon-host, --credential-helpers and --plain-http are blocked."
+    ]
+  },
+  "permissions": {
+    "network": ["github.com", "api.github.com", "gitlab.com", "huggingface.co", "*.amazonaws.com", "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "ghcr.io", "pkg-containers.githubusercontent.com"]
+  }
+}

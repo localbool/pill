@@ -1,0 +1,1559 @@
+//! The owner's own plugins (`architecture/integrations` §5.3, §7.3): a
+//! `pill-plugin.json` of the integration kind on one of the owner's
+//! machines, read there ([`pill_proto::integrations_exec::IntegrationOp::PluginCheck`]),
+//! checked again here in full, and kept by the hub.
+//!
+//! - **Kept by the hub, not the record.** `<data>/integrations/custom_plugins.json`,
+//!   `0600`, written whole to a file beside it and moved into place. Each
+//!   plugin is kept with the exact text that passed its checks
+//!   ([`StoredCustomPlugin::manifest_json`]) and its hash: every run is
+//!   planned from that snapshot, never from the file on the machine, so an
+//!   edit there after it was approved changes nothing until it is added
+//!   again. The text is checked again whenever it is read back or written;
+//!   one that no longer passes (or no longer reads) is left out and said,
+//!   and the hub starts all the same.
+//! - **In test until approved.** A plugin added is `test`: no agent may
+//!   run it, find it, ask for it or set a routine off it
+//!   ([`CustomPlugins::for_agents`] holds only `ok` ones). The owner's own
+//!   setup (a profile's secrets, its check, an install) sees it either way
+//!   ([`CustomPlugins::for_owner`]).
+//! - **Never a built-in's.** `dev.pill` or an id starting `dev.pill.`, one a built-in
+//!   integration already uses, one that says it is built in or wears a
+//!   badge only pill ships, an install with scripts on, and an install
+//!   whose program would take a built-in's name in Pill's one `bin/` folder
+//!   (or another plugin's, when added) are refused ([`custom_entry`],
+//!   [`crate::integrations::bin_collision`]).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use pill_plugin::integration::{IntegrationManifest, RuntimeMode};
+use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
+use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginTriggerRun};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::integrations::{catalog, Catalog, Entry};
+
+/// The file the hub keeps them in, in its own `integrations` folder.
+pub const FILE: &str = "custom_plugins.json";
+/// The shape of that file.
+const VERSION: u32 = 1;
+
+/// Where a plugin stands: in test (no agent may use it), or approved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomPluginState {
+    Test,
+    Ok,
+}
+
+impl CustomPluginState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CustomPluginState::Test => "test",
+            CustomPluginState::Ok => "ok",
+        }
+    }
+}
+
+/// One of the owner's plugins, as the hub keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCustomPlugin {
+    /// Its manifest's id, exactly: also its id in the catalog and the
+    /// record (`com.example.weatherdesk`).
+    pub id: String,
+    /// The machine its file is on, and where it runs.
+    pub node: NodeId,
+    /// Its file's real path on that machine.
+    pub file: String,
+    pub state: CustomPluginState,
+    /// Where it came from: `file`, or the agent that wrote it.
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_by: Option<String>,
+    /// `sha256:` of [`Self::manifest_json`].
+    pub manifest_sha256: String,
+    /// The text that passed its checks, as read on its machine.
+    pub manifest_json: String,
+    /// The SVG its `icon` named, read on its machine when it was added
+    /// and held to [`pill_proto::integrations_exec::plugin_icon_svg_check`]:
+    /// pinned with the manifest, never read again. None for a plugin that
+    /// names no icon (screens show the default one) or kept before icons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    pub added_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+}
+
+impl StoredCustomPlugin {
+    /// Its entry, from its kept text, checked again in full
+    /// ([`custom_entry`]) as a plugin kept already: its safety notes made
+    /// one line each first ([`Leniency::Kept`]), so one kept before they
+    /// had to be still loads. A new one is held to [`StoredCustomPlugin::new_entry`].
+    pub fn entry(&self, built_ins: &Catalog) -> Result<Entry, String> {
+        self.entry_as(built_ins, Leniency::Kept)
+    }
+
+    /// Its entry as a plugin being added: every check as written
+    /// ([`custom_entry`]), a safety note of several lines refused.
+    pub fn new_entry(&self, built_ins: &Catalog) -> Result<Entry, String> {
+        self.entry_as(built_ins, Leniency::New)
+    }
+
+    fn entry_as(&self, built_ins: &Catalog, leniency: Leniency) -> Result<Entry, String> {
+        // The hash is of the text as kept, before any note is made one line.
+        if sha256_of(&self.manifest_json) != self.manifest_sha256 {
+            return Err(format!("{}'s kept manifest does not match its hash", self.id));
+        }
+        let mut entry = custom_entry_as(&self.manifest_json, built_ins, leniency)?;
+        if entry.id != self.id {
+            return Err(format!("{}'s kept manifest names another id, {}", self.id, entry.id));
+        }
+        entry.package_dir = package_dir_of(&self.file);
+        Ok(entry)
+    }
+}
+
+/// The folder a kept plugin's file is in, on its own machine (`file` is its
+/// real path there, as that machine read it): where its pinned `./script`
+/// is. None for a file with no folder of its own.
+pub fn package_dir_of(file: &str) -> Option<String> {
+    let (dir, _) = file.rsplit_once(['/', '\\'])?;
+    let dir = if dir.is_empty() { &file[..1] } else { dir };
+    (dir != "/" && dir != "\\").then(|| dir.to_owned())
+}
+
+/// `sha256:<hex>` of a manifest's text.
+pub fn sha256_of(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+/// Whether `pinned` (a `manifest_sha256` from `integration.plugin_check`,
+/// `sha256:<hex>` or the bare hex, any case) is the hash of `text`.
+pub fn pin_matches(pinned: &str, text: &str) -> bool {
+    let pinned = pinned.trim().to_ascii_lowercase();
+    let pinned = pinned.strip_prefix("sha256:").unwrap_or(&pinned);
+    sha256_of(text).strip_prefix("sha256:") == Some(pinned)
+}
+
+/// An enum the manifest writes as one word, as it writes it.
+fn word<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value).ok().and_then(|said| said.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// Its setup steps, each way in's in turn: sign-in, check and its cleanup,
+/// sign-out, a vault's unlock, an extension's steps and an MCP server's
+/// check tool. Each list the manifest leaves empty is left out.
+fn setup_of(manifest: &IntegrationManifest) -> Vec<PluginSetupStep> {
+    let mut steps = Vec::new();
+    for way in manifest.auth.ways() {
+        let provider = way.provider.map(str::to_owned);
+        let mut push = |step: &str, args: &[String]| {
+            if !args.is_empty() {
+                steps.push(PluginSetupStep { step: step.to_owned(), provider: provider.clone(), args: args.to_vec(), mcp_tool: None });
+            }
+        };
+        push("login", way.login_args);
+        push("test", way.test_args);
+        push("test_cleanup", way.test_cleanup_args);
+        push("logout", way.logout_args);
+        if let Some(vault) = way.vault {
+            push("vault_unlock", &vault.unlock_args);
+        }
+        if let Some(pair) = way.extension_pair {
+            for (step, args) in [
+                ("extension_daemon", &pair.daemon_args),
+                ("extension_stop", &pair.stop_args),
+                ("extension_pair", &pair.pair_args),
+                ("extension_pair_replace", &pair.pair_replace_args),
+                ("extension_verify", &pair.verify_args),
+                ("extension_browsers", &pair.browsers_args),
+                ("extension_smoke_test", &pair.smoke_test_args),
+                ("extension_smoke_cleanup", &pair.smoke_cleanup_args),
+                ("extension_revoke", &pair.revoke_args),
+                ("extension_revoke_one", &pair.revoke_one_args),
+            ] {
+                push(step, args);
+            }
+        }
+        if let Some(tool) = way.test_mcp_tool {
+            let args = if tool.arguments.is_empty() { Vec::new() } else { vec![Value::Object(tool.arguments.clone()).to_string()] };
+            steps.push(PluginSetupStep { step: "test".to_owned(), provider: provider.clone(), args, mcp_tool: Some(tool.name.clone()) });
+        }
+    }
+    steps
+}
+
+/// The variables a run is given beyond `runtime.env_overrides` that hold
+/// no secret, by name: the profile's own (its folder, its namespace or
+/// token folder, its other folders and files) and each field's (and its
+/// port's), every way's, once each, sorted. Never a preset's keys: those
+/// are input names (`imap_port`), whose variables are their fields'. Its
+/// `profile_env_var` only where its isolation sets it (`keychain_namespace`,
+/// `oauth_token_set`), as the runner and the hub do.
+fn extra_envs_of(manifest: &IntegrationManifest) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Some(profiles) = &manifest.profiles {
+        names.extend(profiles.config_dir_env.iter().cloned());
+        if profiles.isolation.sets_profile_env_var() {
+            names.extend(profiles.profile_env_var.iter().cloned());
+        }
+        names.extend(profiles.extra_dir_envs.keys().cloned());
+        names.extend(profiles.file_envs.keys().cloned());
+        names.extend(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()));
+    }
+    names.extend(manifest.field_envs());
+    names.into_iter().collect()
+}
+
+/// The files each profile is seeded with, by path, in the manifest's order.
+/// Files for different ways in may share a path: it is listed once.
+fn seed_paths_of(manifest: &IntegrationManifest) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for seed in manifest.profiles.iter().flat_map(|profiles| &profiles.seed_files) {
+        if !paths.contains(&seed.path) {
+            paths.push(seed.path.clone());
+        }
+    }
+    paths
+}
+
+/// What a plugin runs, from its checked manifest: its program and fixed
+/// arguments, the variables set on every run, whether other machines may
+/// call it and which hosts they may reach, what installing it downloads or
+/// installs, each trigger's arguments, its setup steps, what each
+/// profile adds (seed files, more variables) and the variables its secrets
+/// reach it in (names alone). Shown to the owner before it
+/// is added and approved.
+pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
+    let runtime = &manifest.runtime;
+    let install = manifest.install.as_ref().map(|install| PluginInstallPlan {
+        strategy: word(&install.strategy),
+        version: install.version.clone(),
+        package: install.package_spec.clone(),
+        downloads: install.download_urls.iter().map(|(platform, url)| PluginDownload { platform: word(platform), url: url.clone(), sha256: install.sha256.get(platform).cloned() }).collect(),
+        constraints: install.constraints.clone(),
+    });
+    PluginExecution {
+        mode: word(&runtime.mode),
+        command: runtime.command.clone(),
+        args: runtime.args.clone(),
+        remote_mcp_url: runtime.remote_mcp_url.clone().or_else(|| runtime.remote_mcp_servers.first().map(|server| server.url.clone())),
+        remote_mcp_servers: runtime.remote_mcp_servers.iter().map(|server| server.url.clone()).collect(),
+        env_overrides: runtime.env_overrides.clone(),
+        proxy_allowed: runtime.proxy_allowed(),
+        local_host_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::LocalHostOnly,
+        network_hosts: manifest.permissions.network.clone(),
+        install,
+        triggers: manifest
+            .triggers
+            .iter()
+            .map(|trigger| PluginTriggerRun { id: trigger.id.clone(), name: trigger.name.clone(), kind: word(&trigger.kind), args: trigger.command_args.clone(), every_secs: trigger.poll_interval_secs })
+            .collect(),
+        setup: setup_of(manifest),
+        seed_files: seed_paths_of(manifest),
+        extra_envs: extra_envs_of(manifest),
+        secret_envs: manifest.secret_envs().into_iter().collect(),
+    }
+}
+
+/// What kind of plugin it is, as the screens say it: an MCP server
+/// (`mcp`) or a command-line tool (`cli`).
+pub fn plugin_kind(manifest: &IntegrationManifest) -> &'static str {
+    match manifest.runtime.mode {
+        RuntimeMode::StdioMcp | RuntimeMode::RemoteMcp => "mcp",
+        _ => "cli",
+    }
+}
+
+/// A custom plugin's manifest text, checked as the hub keeps one: no
+/// bigger than [`MAX_PLUGIN_MANIFEST_BYTES`], read by the plugin's own
+/// reader, passing every check a custom manifest is held to
+/// (`IntegrationManifest::check(None, false)`: reverse-DNS id, the
+/// integration kind, not built in, the `custom` tier, no install scripts,
+/// no shell or unpinned interpreter, safe variables, sign-ins, profiles
+/// and triggers), its id one of the owner's (never `dev.pill.`, never a
+/// built-in's). A manifest that offers no level is held to the levels its
+/// `tier_subcommands` lists, else to `standard`.
+pub fn custom_entry(text: &str, built_ins: &Catalog) -> Result<Entry, String> {
+    custom_entry_as(text, built_ins, Leniency::New)
+}
+
+/// How a custom plugin's manifest is read: one being added ([`Leniency::New`])
+/// is held to every check as written; one kept already ([`Leniency::Kept`],
+/// read again at every start and change) has its `agent_hints.safety_notes`
+/// made one line each ([`pill_proto::mcp_safety_note_line`], blank ones
+/// dropped) before its checks, so a plugin kept before they had to be one
+/// line (itm_01MABXYEQEFM9C7ABS5ZA7N9M2) is never let go as broken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leniency {
+    New,
+    Kept,
+}
+
+/// [`custom_entry`], read as `leniency` says.
+pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> Result<Entry, String> {
+    if text.len() as u64 > MAX_PLUGIN_MANIFEST_BYTES {
+        return Err(format!("the plugin's file is bigger than {} KiB", MAX_PLUGIN_MANIFEST_BYTES / 1024));
+    }
+    let raw: Value = serde_json::from_str(text).map_err(|err| format!("the plugin's file is not JSON: {err}"))?;
+    if !raw.is_object() {
+        return Err("the plugin's file is not a JSON object".into());
+    }
+    let mut manifest = IntegrationManifest::from_json(text).map_err(|why| format!("the plugin's file does not read: {why}"))?;
+    if leniency == Leniency::Kept {
+        let notes = std::mem::take(&mut manifest.agent_hints.safety_notes);
+        manifest.agent_hints.safety_notes = notes.iter().filter_map(|note| pill_proto::mcp_safety_note_line(note)).collect();
+    }
+    manifest.check(None, false).map_err(|wrong| format!("the plugin does not pass its checks: {}", wrong.join("; ")))?;
+    let id = pill_proto::integration_id_check(&manifest.id)?;
+    if id != manifest.id {
+        return Err(format!("{:?} is not an id of its own: no spaces around it", manifest.id));
+    }
+    if is_reserved_built_in_id(&id) {
+        return Err(reserved_id_refused());
+    }
+    if manifest.built_in || raw.get("built_in").and_then(Value::as_bool) == Some(true) {
+        return Err(format!("{id} says it is built in, and only a package pill ships may"));
+    }
+    if manifest.tier != pill_plugin::integration::IntegrationTier::Custom {
+        return Err("a plugin of your own is of the custom tier".into());
+    }
+    if manifest.install.as_ref().is_some_and(|install| install.allow_scripts) {
+        return Err("install.allow_scripts is only for audited packages pill ships: a plugin of your own installs with scripts off".into());
+    }
+    if built_ins.get(&id).is_some() || built_ins.iter().any(|entry| entry.manifest.id == id) {
+        return Err(format!("{id} is a built-in integration's id: give your plugin an id of its own"));
+    }
+    // Never a built-in's program in Pill's one `bin/` folder (N1, #33296):
+    // its install would re-point the built-in at the plugin's file.
+    if let Some(why) = crate::integrations::bin_collision(&manifest, built_ins.iter()) {
+        return Err(why);
+    }
+    // No level offered: the levels its `tier_subcommands` lists, and no
+    // other (a manifest that lists only `read_only` is never also run at an
+    // unrestricted level); neither said: `standard`, never any.
+    if manifest.runtime.capability_tiers.is_empty() {
+        manifest.runtime.capability_tiers = match &manifest.runtime.tier_subcommands {
+            Some(levels) => pill_plugin::integration::CapabilityTier::ALL.into_iter().filter(|tier| levels.given(*tier).is_some()).collect(),
+            None => vec![pill_plugin::integration::CapabilityTier::Standard],
+        };
+        if manifest.runtime.capability_tiers.is_empty() {
+            return Err("runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)".into());
+        }
+    }
+    Ok(Entry { id, manifest, raw, package_dir: None })
+}
+
+/// The catalog as one surface sees it: the built-ins alone (none of the
+/// owner's plugins kept, or none of them for this surface), or joined with
+/// the owner's.
+#[derive(Clone)]
+pub enum Known {
+    BuiltIn,
+    Joined(Arc<Catalog>),
+}
+
+impl std::ops::Deref for Known {
+    type Target = Catalog;
+
+    fn deref(&self) -> &Catalog {
+        match self {
+            Known::BuiltIn => catalog(),
+            Known::Joined(joined) => joined,
+        }
+    }
+}
+
+/// What the hub keeps of the owner's plugins, and the catalogs read from
+/// them.
+pub struct CustomPlugins {
+    /// The file they are kept in; none: kept in memory alone (tests).
+    path: Option<PathBuf>,
+    inner: RwLock<Inner>,
+    /// One change at a time, from reading what is kept to writing it.
+    changing: std::sync::Mutex<()>,
+    /// One owner's step at a time (`integration.plugin_add`, `.plugin_approve`,
+    /// `.plugin_remove`), across the record commands each sends: an approve
+    /// and a remove never interleave to leave a connection behind.
+    pub(crate) steps: tokio::sync::Mutex<()>,
+    /// The file did not read as a whole when the hub started: it is moved
+    /// aside, never written over, before the first write.
+    corrupt: std::sync::Mutex<bool>,
+    /// Told the id of each plugin added, changed or removed, once it is kept
+    /// and after the change's turn is let go (the hub's: Views' leases on
+    /// it let go, `ViewContracts::integration_changed`).
+    on_change: std::sync::OnceLock<OnChange>,
+}
+
+/// What [`CustomPlugins::set_on_change`] is told: a plugin's id.
+pub type OnChange = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What is kept, and what is read from it.
+#[derive(Clone, Default)]
+struct Kept {
+    /// The plugins that pass their checks, by id.
+    stored: BTreeMap<String, StoredCustomPlugin>,
+    /// Each one's entry, checked once.
+    entries: BTreeMap<String, Entry>,
+    /// What is kept that does not read or no longer passes its checks: kept
+    /// as it was written, written back unchanged, used by nothing but the
+    /// owner's list (to remove it).
+    broken: Vec<Broken>,
+}
+
+/// One kept plugin that does not read or no longer passes its checks.
+#[derive(Clone, Debug)]
+struct Broken {
+    /// As it was written.
+    raw: Value,
+    /// Its id, where it names one that is an id at all.
+    id: Option<String>,
+    /// Why it is not used.
+    error: String,
+}
+
+impl Broken {
+    fn of(raw: Value, error: String) -> Broken {
+        let id = raw.get("id").and_then(Value::as_str).and_then(|id| pill_proto::integration_id_check(&id.to_lowercase()).ok());
+        Broken { raw, id, error }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    kept: Kept,
+    /// The built-ins and the approved ones: what agents see.
+    approved: Option<Arc<Catalog>>,
+    /// The built-ins and every one that passes: what the owner's setup sees.
+    installed: Option<Arc<Catalog>>,
+}
+
+/// The file's shape: each plugin read on its own, so one that does not
+/// read never takes the others with it.
+#[derive(Default, Serialize, Deserialize)]
+struct File {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    plugins: Vec<Value>,
+}
+
+/// An id as the store keys it.
+fn key(id: &str) -> String {
+    id.trim().to_lowercase()
+}
+
+impl CustomPlugins {
+    fn with_path(path: Option<PathBuf>) -> CustomPlugins {
+        CustomPlugins { path, inner: RwLock::new(Inner::default()), changing: std::sync::Mutex::new(()), steps: tokio::sync::Mutex::new(()), corrupt: std::sync::Mutex::new(false), on_change: std::sync::OnceLock::new() }
+    }
+
+    /// Tells `hook` the id of every plugin added, changed or removed from
+    /// now on, once it is kept: set once (the hub's start); a second is
+    /// refused (false).
+    pub fn set_on_change(&self, hook: OnChange) -> bool {
+        self.on_change.set(hook).is_ok()
+    }
+
+    /// The change hook told `id`, outside the change's turn.
+    fn changed(&self, id: &str) {
+        if let Some(hook) = self.on_change.get() {
+            hook(id);
+        }
+    }
+
+    /// None kept, and nowhere to keep any (tests).
+    pub fn in_memory() -> CustomPlugins {
+        CustomPlugins::with_path(None)
+    }
+
+    /// The plugins kept in `<data>/integrations/custom_plugins.json`, each
+    /// read on its own and checked again against the built-ins: one that
+    /// does not read or pass is kept as it is and said, used by nothing, and
+    /// never the hub's start stopped. A file that does not read as a whole
+    /// is moved aside before the hub first writes one.
+    pub fn open(data: &Path) -> CustomPlugins {
+        let path = data.join(crate::integrations::FOLDER).join(FILE);
+        let plugins = CustomPlugins::with_path(Some(path.clone()));
+        let file: File = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(file) => file,
+                Err(err) => {
+                    eprintln!("pill-hub: the owner's plugins ({}) do not read, none is used; the file is moved aside before the next is written: {err}", path.display());
+                    *plugins.corrupt.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                    return plugins;
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return plugins,
+            Err(err) => {
+                eprintln!("pill-hub: the owner's plugins ({}) cannot be read, none is used; the file is moved aside before the next is written: {err}", path.display());
+                *plugins.corrupt.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                return plugins;
+            }
+        };
+        let mut kept = Kept::default();
+        for raw in file.plugins {
+            let plugin = match serde_json::from_value::<StoredCustomPlugin>(raw.clone()) {
+                Ok(plugin) => plugin,
+                Err(err) => {
+                    let broken = Broken::of(raw, format!("it does not read: {err}"));
+                    eprintln!("pill-hub: the owner's plugin {} is not used: {}", broken.id.as_deref().unwrap_or("(no id)"), broken.error);
+                    kept.broken.push(broken);
+                    continue;
+                }
+            };
+            let checked = if kept.stored.contains_key(&key(&plugin.id)) { Err(format!("{} is kept twice: the first is used", plugin.id)) } else { plugin.entry(catalog()) };
+            match checked {
+                Ok(entry) => {
+                    kept.entries.insert(key(&plugin.id), entry);
+                    kept.stored.insert(key(&plugin.id), plugin);
+                }
+                Err(why) => {
+                    eprintln!("pill-hub: the owner's plugin {} is not used: {why}", plugin.id);
+                    kept.broken.push(Broken::of(raw, why));
+                }
+            }
+        }
+        plugins.publish(kept);
+        plugins
+    }
+
+    fn kept(&self) -> Kept {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).kept.clone()
+    }
+
+    /// Every plugin kept that passes its checks, by id.
+    pub fn list(&self) -> Vec<StoredCustomPlugin> {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).kept.stored.values().cloned().collect()
+    }
+
+    /// A plugin kept that passes its checks.
+    pub fn get(&self, id: &str) -> Option<StoredCustomPlugin> {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).kept.stored.get(&key(id)).cloned()
+    }
+
+    /// Whether anything is kept under `id`, passing or not; and why it is
+    /// not used, where it is not.
+    pub fn kept_as(&self, id: &str) -> Option<Result<StoredCustomPlugin, String>> {
+        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = key(id);
+        if let Some(plugin) = inner.kept.stored.get(&id) {
+            return Some(Ok(plugin.clone()));
+        }
+        inner.kept.broken.iter().find(|broken| broken.id.as_deref() == Some(id.as_str())).map(|broken| Err(broken.error.clone()))
+    }
+
+    /// What agents see: the built-ins and the approved plugins alone. A
+    /// plugin in test is never run, found, asked for or set a routine off.
+    pub fn for_agents(&self) -> Known {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).approved.clone().map_or(Known::BuiltIn, Known::Joined)
+    }
+
+    /// What the owner's own setup sees: the built-ins and every plugin
+    /// kept that passes its checks, in test or approved.
+    pub fn for_owner(&self) -> Known {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).installed.clone().map_or(Known::BuiltIn, Known::Joined)
+    }
+
+    /// `integration.catalog`'s `plugins[]`, from each entry checked once:
+    /// for the owner, every plugin kept (one that no longer passes as
+    /// `state: "error"`, with why, so it can be removed); for anyone else,
+    /// the approved ones alone, with no path on the owner's machine.
+    pub fn rows(&self, owner: bool) -> Vec<Value> {
+        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = &inner.kept;
+        let mut rows: Vec<Value> = kept
+            .stored
+            .iter()
+            .filter(|(_, plugin)| owner || plugin.state == CustomPluginState::Ok)
+            .filter_map(|(id, plugin)| kept.entries.get(id).map(|entry| plugin_row(plugin, entry, owner)))
+            .collect();
+        if owner {
+            let mut seen: Vec<&str> = kept.stored.keys().map(String::as_str).collect();
+            for broken in &kept.broken {
+                let Some(id) = broken.id.as_deref().filter(|id| !seen.contains(id)) else { continue };
+                seen.push(id);
+                rows.push(broken_row(broken, id));
+            }
+        }
+        rows
+    }
+
+    /// Why `manifest`'s install may not link its program into Pill's
+    /// installs beside the owner's kept plugins (one of them links or looks
+    /// for that name there), if it may not; never itself
+    /// ([`crate::integrations::bin_collision`]).
+    pub fn program_taken(&self, manifest: &IntegrationManifest) -> Option<String> {
+        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::integrations::bin_collision(manifest, inner.kept.entries.values())
+    }
+
+    /// Keeps a new plugin, checked again first; refused when one of that
+    /// id is kept already.
+    pub fn add(&self, plugin: StoredCustomPlugin) -> Result<(), String> {
+        let id = {
+            let _turn = self.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = plugin.new_entry(catalog())?;
+            if let Some(svg) = &plugin.icon_svg {
+                pill_proto::integrations_exec::plugin_icon_svg_check(svg).map_err(|why| format!("{}'s icon: {why}", entry.name()))?;
+            }
+            let mut kept = self.kept();
+            let id = key(&plugin.id);
+            if kept.stored.contains_key(&id) || kept.broken.iter().any(|broken| broken.id.as_deref() == Some(id.as_str())) {
+                return Err(format!("{} is already added", entry.name()));
+            }
+            // Nor another of the owner's plugins' program (N1, #33296): the
+            // second install would re-point the first's runs at its file.
+            if let Some(why) = crate::integrations::bin_collision(&entry.manifest, kept.entries.values()) {
+                return Err(why);
+            }
+            kept.entries.insert(id.clone(), entry);
+            kept.stored.insert(id.clone(), plugin);
+            self.keep(kept)?;
+            id
+        };
+        self.changed(&id);
+        Ok(())
+    }
+
+    /// Changes one kept plugin with `change` (its answer passed back), and
+    /// keeps them all; none of that id: `None`.
+    pub fn update<T>(&self, id: &str, change: impl FnOnce(&mut StoredCustomPlugin) -> T) -> Result<Option<(StoredCustomPlugin, T)>, String> {
+        let (id, changed, said, before) = {
+            let _turn = self.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut kept = self.kept();
+            let id = key(id);
+            let Some(plugin) = kept.stored.get_mut(&id) else { return Ok(None) };
+            let before = plugin.clone();
+            let said = change(plugin);
+            let entry = plugin.entry(catalog())?;
+            let changed = plugin.clone();
+            kept.entries.insert(id.clone(), entry);
+            self.keep(kept)?;
+            (id, changed, said, before)
+        };
+        // Changed in nothing (an approved plugin approved again): no View's
+        // lease on it goes for it.
+        if changed != before {
+            self.changed(&id);
+        }
+        Ok(Some((changed, said)))
+    }
+
+    /// Forgets everything kept under `id`, passing or not: the plugin that
+    /// passes, if one does.
+    pub fn remove(&self, id: &str) -> Result<Option<StoredCustomPlugin>, String> {
+        let (id, gone) = {
+            let _turn = self.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut kept = self.kept();
+            let id = key(id);
+            let gone = kept.stored.remove(&id);
+            kept.entries.remove(&id);
+            let before = kept.broken.len();
+            kept.broken.retain(|broken| broken.id.as_deref() != Some(id.as_str()));
+            if gone.is_none() && kept.broken.len() == before {
+                return Ok(None);
+            }
+            self.keep(kept)?;
+            (id, gone)
+        };
+        self.changed(&id);
+        Ok(gone)
+    }
+
+    /// Writes `kept` whole (what does not pass written back as it was),
+    /// then uses it. A file that did not read is moved aside first, never
+    /// written over.
+    fn keep(&self, kept: Kept) -> Result<(), String> {
+        if let Some(path) = &self.path {
+            let mut corrupt = self.corrupt.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *corrupt {
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+                let aside = path.with_file_name(format!("{FILE}.corrupt.{at}"));
+                match std::fs::rename(path, &aside) {
+                    Ok(()) => eprintln!("pill-hub: the owner's plugins that did not read are kept aside at {}", aside.display()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(format!("the owner's plugins that did not read could not be moved aside, so nothing is written over them: {err}")),
+                }
+                *corrupt = false;
+            }
+            let mut plugins = Vec::new();
+            for plugin in kept.stored.values() {
+                plugins.push(serde_json::to_value(plugin).map_err(|err| err.to_string())?);
+            }
+            plugins.extend(kept.broken.iter().map(|broken| broken.raw.clone()));
+            let bytes = serde_json::to_vec_pretty(&File { version: VERSION, plugins }).map_err(|err| err.to_string())?;
+            write_private(path, &bytes).map_err(|err| format!("the owner's plugins could not be kept: {err}"))?;
+        }
+        self.publish(kept);
+        Ok(())
+    }
+
+    /// Uses `kept`: the catalogs each surface reads, made again from each
+    /// plugin's entry checked once.
+    fn publish(&self, kept: Kept) {
+        let built_ins = catalog();
+        let mut approved = Vec::new();
+        let mut installed = Vec::new();
+        for (id, plugin) in &kept.stored {
+            let Some(entry) = kept.entries.get(id) else { continue };
+            if plugin.state == CustomPluginState::Ok {
+                approved.push(entry.clone());
+            }
+            installed.push(entry.clone());
+        }
+        let joined = |entries: Vec<Entry>| (!entries.is_empty()).then(|| Arc::new(built_ins.joined(entries)));
+        let (approved, installed) = (joined(approved), joined(installed));
+        let mut inner = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.approved = approved;
+        inner.installed = installed;
+        inner.kept = kept;
+    }
+}
+
+/// Writes `bytes` to `path` whole: to a file beside it (`0600` on Unix),
+/// synced, then moved into place, so a crash leaves the old file or the new
+/// one, never half of either.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    static FRESH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fresh = dir.join(format!(".{FILE}.{}.{n}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = (|| {
+        let mut file = options.open(&fresh)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&fresh, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    written
+}
+
+/// One plugin as `integration.catalog`'s `plugins[]` gives it, as Settings
+/// reads it (`PluginRow`): its words from its kept manifest, where it is,
+/// how it stands, and the levels it offers.
+pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Value {
+    let manifest = &entry.manifest;
+    let raw = &entry.raw;
+    let levels: Vec<&'static str> = entry.offered_tiers().iter().map(|tier| tier.as_str()).collect();
+    let most = entry.offered_tiers().into_iter().max_by_key(|tier| match tier {
+        CapabilityTier::ReadOnly => 0,
+        CapabilityTier::Standard => 1,
+        CapabilityTier::Admin => 2,
+    });
+    let mut row = json!({
+        "id": plugin.id,
+        "name": manifest.name,
+        "line": entry.summary(),
+        "cat": raw.get("category").cloned().unwrap_or(Value::Null),
+        "group": raw.get("subcategory").cloned().unwrap_or(Value::Null),
+        "aliases": raw.get("aliases").cloned().unwrap_or_else(|| json!([])),
+        "type": plugin_kind(manifest),
+        "program": manifest.binary_name.clone().or_else(|| manifest.runtime.command.clone()),
+        "file": plugin.file,
+        "node": plugin.node,
+        "state": plugin.state.as_str(),
+        "from": plugin.from,
+        "levels": levels,
+    });
+    if let Some(by) = &plugin.written_by {
+        row["written_by"] = json!(by);
+    }
+    // Its icon, for everyone who sees it (threads show it beside its
+    // actions): only one that still passes the hub's check.
+    if let Some(svg) = plugin.icon_svg.as_deref().filter(|svg| pill_proto::integrations_exec::plugin_icon_svg_check(svg).is_ok()) {
+        row["icon_svg"] = json!(svg);
+    }
+    if let Some(most) = most {
+        row["level"] = json!(most.as_str());
+    }
+    // Where the file is on the owner's machine, and what it runs, are the
+    // owner's alone: read on the plugin's page before it is approved.
+    if owner {
+        row["manifest_sha256"] = json!(plugin.manifest_sha256);
+        row["execution"] = serde_json::to_value(execution_of(manifest)).unwrap_or(Value::Null);
+    } else if let Some(fields) = row.as_object_mut() {
+        fields.remove("file");
+    }
+    row
+}
+
+/// A kept plugin that does not read or no longer passes its checks, as the
+/// owner's list gives it: `state: "error"` and why, so it can be removed.
+fn broken_row(broken: &Broken, id: &str) -> Value {
+    let said = |field: &str| broken.raw.get(field).and_then(Value::as_str).map(str::to_owned);
+    let manifest = broken.raw.get("manifest_json").and_then(Value::as_str).and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let name = manifest.as_ref().and_then(|manifest| manifest.get("name").and_then(Value::as_str).map(str::to_owned));
+    // Its kind as its kept text says it, where that still reads: an MCP
+    // server is never listed as a command-line tool.
+    let mode = manifest.as_ref().and_then(|manifest| manifest.pointer("/runtime/mode").and_then(Value::as_str).map(str::to_owned));
+    let kind = if matches!(mode.as_deref(), Some("stdio_mcp" | "remote_mcp")) { "mcp" } else { "cli" };
+    let mut row = json!({
+        "id": id,
+        "name": name.unwrap_or_else(|| id.to_owned()),
+        "line": "",
+        "aliases": [],
+        "type": kind,
+        "state": "error",
+        "error": broken.error,
+        "from": said("from").unwrap_or_else(|| "file".to_owned()),
+        "levels": [],
+    });
+    for field in ["node", "file"] {
+        if let Some(value) = said(field) {
+            row[field] = json!(value);
+        }
+    }
+    row
+}
+
+/// Why a custom-tier connection with no plugin kept under its id is listed
+/// ([`orphan_row`]).
+pub const ORPHAN_SAYS: &str = "no plugin of this id is kept by the hub, only its connection (a plugins file lost or unreadable leaves one): remove it, then add the plugin again";
+
+/// A custom-tier connection the record keeps whose plugin the hub does not
+/// (its whole file lost or unreadable), as the owner's list gives it:
+/// `state: "error"`, so its connection, profiles and access can be removed.
+pub fn orphan_row(id: &str, node: Option<&NodeId>) -> Value {
+    let mut row = json!({
+        "id": id,
+        "name": id,
+        "line": "",
+        "aliases": [],
+        "type": "cli",
+        "state": "error",
+        "error": ORPHAN_SAYS,
+        "from": "file",
+        "levels": [],
+    });
+    if let Some(node) = node {
+        row["node"] = json!(node);
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_plugin::integration::ProfileIsolationStrategy;
+
+    fn node() -> NodeId {
+        "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap()
+    }
+
+    /// A custom plugin's manifest that passes every check: the template
+    /// pill ships for one (`plugins/template-integration`), under `id`.
+    pub(crate) fn manifest(id: &str) -> Value {
+        let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        manifest["id"] = json!(id);
+        manifest["name"] = json!("Weatherdesk");
+        manifest["subcategory"] = json!("code");
+        manifest["summary"] = json!("Forecasts from the weather desk");
+        manifest["agent_hints"]["summary_line"] = json!("Weatherdesk: today's forecast and this week's.");
+        manifest
+    }
+
+    /// A stdio MCP server of the owner's: Perplexity's manifest, made a
+    /// custom one under `id`, its program a name of its own (never the
+    /// built-in's `perplexity-mcp` in Pill's installs, N1).
+    pub(crate) fn mcp_manifest(id: &str) -> Value {
+        let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/perplexity/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        manifest["id"] = json!(id);
+        manifest["binary_name"] = json!("askdesk-mcp");
+        manifest["runtime"]["command"] = json!("askdesk-mcp");
+        manifest["tier"] = json!("custom");
+        manifest["publisher"] = json!("Example");
+        manifest.as_object_mut().unwrap().remove("built_in");
+        manifest
+    }
+
+    fn stored(id: &str, text: &str) -> StoredCustomPlugin {
+        StoredCustomPlugin {
+            id: id.into(),
+            node: node(),
+            file: "/home/sam/weatherdesk/pill-plugin.json".into(),
+            state: CustomPluginState::Test,
+            from: "file".into(),
+            written_by: None,
+            manifest_sha256: sha256_of(text),
+            manifest_json: text.into(),
+            icon_svg: None,
+            added_at: 1,
+            approved_at: None,
+        }
+    }
+
+    #[test]
+    fn a_plugin_of_the_owners_passes_its_checks_and_a_built_ins_never_does() {
+        let built_ins = Catalog::default();
+        let good = manifest("com.example.weatherdesk");
+        let entry = custom_entry(&good.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(entry.id, "com.example.weatherdesk");
+        assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin]);
+        let mut unlevelled = good.clone();
+        unlevelled["runtime"].as_object_mut().unwrap().remove("capability_tiers");
+        let held = custom_entry(&unlevelled.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(held.offered_tiers(), vec![CapabilityTier::Standard], "no level said: standard, never any");
+        assert_eq!(plugin_kind(&entry.manifest), "cli");
+
+        let mcp = custom_entry(&mcp_manifest("com.example.askdesk").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(plugin_kind(&mcp.manifest), "mcp");
+
+        let refused = |m: &Value| custom_entry(&m.to_string(), &built_ins).unwrap_err();
+        assert!(refused(&manifest("dev.pill.github")).contains("pill's own") || refused(&manifest("dev.pill.github")).contains("built"));
+        // `#27644` P2-1: pill's bare namespace too.
+        for id in ["dev.pill", "dev.pill.github"] {
+            let why = refused(&manifest(id));
+            assert!(why.contains(&pill_proto::integrations_exec::reserved_id_refused()), "{id}: {why}");
+        }
+        let mut built_in = good.clone();
+        built_in["built_in"] = json!(true);
+        assert!(refused(&built_in).contains("built in"), "{}", refused(&built_in));
+        let mut badge = good.clone();
+        badge["tier"] = json!("open_source_cli");
+        assert!(!refused(&badge).is_empty());
+        let mut scripts = good.clone();
+        scripts["install"] = json!({ "strategy": "npm", "package_spec": "weatherdesk", "version": "1.0.0", "allow_scripts": true, "no_auto_update": true });
+        assert!(refused(&scripts).contains("allow_scripts"), "{}", refused(&scripts));
+        // A release's own caps are an audited built-in's alone: a plugin of
+        // the owner's keeps a machine's defaults, however modest its ask.
+        for (field, bytes) in [("max_download_bytes", 768u64 * 1024 * 1024), ("max_unpacked_bytes", 2048 * 1024 * 1024)] {
+            let mut caps = good.clone();
+            caps["install"] = json!({
+                "strategy": "github_release", "version": "1.0.0", "no_auto_update": true,
+                "download_urls": { "linux_x86_64": "https://github.com/example/weatherdesk/releases/download/v1.0.0/weatherdesk-linux.tar.gz" },
+                "sha256": { "linux_x86_64": "a".repeat(64) },
+                field: bytes,
+            });
+            assert!(refused(&caps).contains(pill_plugin::installer::RELEASE_CAPS_BUILT_IN_ONLY), "{field}: {}", refused(&caps));
+        }
+        let mut shell = good.clone();
+        shell["binary_name"] = json!("bash");
+        assert!(!refused(&shell).is_empty());
+        assert!(custom_entry("[]", &built_ins).unwrap_err().contains("not a JSON object"));
+        assert!(custom_entry(&" ".repeat(MAX_PLUGIN_MANIFEST_BYTES as usize + 1), &built_ins).unwrap_err().contains("bigger than"));
+
+        // A built-in's id, by its catalog id or its manifest's.
+        let built_ins = Catalog::of([Entry { id: "com.example.weatherdesk".into(), manifest: entry.manifest.clone(), raw: good.clone(), package_dir: None }]);
+        assert!(custom_entry(&good.to_string(), &built_ins).unwrap_err().contains("built-in integration's id"));
+    }
+
+    /// A hosted MCP server of the owner's: Notion's manifest, made a
+    /// custom one under `id`.
+    fn remote_manifest(id: &str) -> Value {
+        let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+        manifest["id"] = json!(id);
+        manifest["tier"] = json!("custom");
+        manifest["publisher"] = json!("Example");
+        manifest.as_object_mut().unwrap().remove("built_in");
+        manifest
+    }
+
+    /// A plugin of the owner's own names one hosted server, never a bundle
+    /// behind one sign-in (`runtime.remote_mcp_servers`): its approval does
+    /// not list every host that sign-in would be sent to (Step 3 P1-2).
+    #[test]
+    fn a_plugin_of_the_owners_never_names_a_bundle_of_hosted_servers() {
+        let built_ins = Catalog::default();
+        let one = remote_manifest("com.example.notes");
+        let entry = custom_entry(&one.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(plugin_kind(&entry.manifest), "mcp");
+        let mut bundle = one.clone();
+        bundle["runtime"].as_object_mut().unwrap().remove("remote_mcp_url");
+        bundle["runtime"]["remote_mcp_servers"] = json!([
+            { "id": "notes", "url": "https://mcp.notion.com/mcp" },
+            { "id": "mail", "url": "https://mail.example.org/mcp" }
+        ]);
+        bundle["permissions"]["network"] = json!(["mcp.notion.com", "mail.example.org"]);
+        let refused = custom_entry(&bundle.to_string(), &built_ins).unwrap_err();
+        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_SERVERS_REFUSED), "{refused}");
+    }
+
+    /// itm_01MABXYEQEFM9C7ABS5ZA7N9M2 (Review 1 P2-1): a plugin kept
+    /// before safety notes had to be one line still loads at the next
+    /// start (never let go as broken for it), its notes made one line
+    /// each, its kept text and hash as they were; a new plugin with such a
+    /// note is refused, added or checked.
+    #[test]
+    fn a_kept_plugins_multi_line_safety_note_is_made_one_line_and_a_new_ones_is_refused() {
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-notes-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        plugins.add(stored("com.example.weatherdesk", &manifest("com.example.weatherdesk").to_string())).unwrap();
+        plugins.update("com.example.weatherdesk", |p| p.state = CustomPluginState::Ok).unwrap().unwrap();
+
+        // Kept as an earlier hub kept it: a note of two lines, a tab, a
+        // blank one; its hash of that very text.
+        let mut old = manifest("com.example.weatherdesk");
+        old["agent_hints"]["safety_notes"] = json!(["Ask before\nposting.", "Never\tdelete forecasts.", " \n "]);
+        let text = old.to_string();
+        let path = dir.join("integrations").join(FILE);
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        kept["plugins"][0]["manifest_json"] = json!(text);
+        kept["plugins"][0]["manifest_sha256"] = json!(sha256_of(&text));
+        std::fs::write(&path, kept.to_string()).unwrap();
+
+        let again = CustomPlugins::open(&dir);
+        assert!(matches!(again.kept_as("com.example.weatherdesk"), Some(Ok(_))), "not broken: {:?}", again.kept_as("com.example.weatherdesk"));
+        let known = again.for_agents();
+        let entry = known.get("com.example.weatherdesk").expect("still the agents'");
+        assert_eq!(entry.manifest.agent_hints.safety_notes, ["Ask before posting.", "Never delete forecasts."]);
+        assert_eq!(again.get("com.example.weatherdesk").unwrap().manifest_json, text, "its kept text untouched");
+
+        // New: refused, whether checked or added.
+        let refused = custom_entry(&text, &Catalog::default()).unwrap_err();
+        assert!(refused.contains("safety_notes entries are one line each"), "{refused}");
+        let mut new = old.clone();
+        new["id"] = json!("com.example.otherdesk");
+        let refused = again.add(stored("com.example.otherdesk", &new.to_string())).unwrap_err();
+        assert!(refused.contains("safety_notes entries are one line each"), "{refused}");
+        assert!(again.kept_as("com.example.otherdesk").is_none(), "nothing kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugins_are_kept_privately_read_back_checked_and_only_approved_ones_are_the_agents() {
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let text = manifest("com.example.weatherdesk").to_string();
+        let plugins = CustomPlugins::open(&dir);
+        assert!(plugins.list().is_empty());
+        assert!(plugins.for_agents().get("com.example.weatherdesk").is_none());
+
+        plugins.add(stored("com.example.weatherdesk", &text)).unwrap();
+        assert!(plugins.add(stored("com.example.weatherdesk", &text)).unwrap_err().contains("already added"));
+        assert!(plugins.for_owner().get("com.example.weatherdesk").is_some(), "the owner's setup sees it in test");
+        assert!(plugins.for_agents().get("com.example.weatherdesk").is_none(), "agents never do");
+        let path = dir.join("integrations").join(FILE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let (approved, ()) = plugins.update("com.example.weatherdesk", |p| {
+            p.state = CustomPluginState::Ok;
+            p.approved_at = Some(2);
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(approved.state, CustomPluginState::Ok);
+        assert!(plugins.for_agents().get("com.example.weatherdesk").is_some());
+
+        // Read back as kept, by a hub started again.
+        let again = CustomPlugins::open(&dir);
+        assert_eq!(again.list(), plugins.list());
+        assert!(again.for_agents().get("com.example.weatherdesk").is_some());
+
+        // A kept snapshot changed behind the hub's back no longer matches
+        // its hash: left out, and the hub starts.
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        kept["plugins"][0]["manifest_json"] = json!(text.replace("Weatherdesk", "Weatherdesk Admin"));
+        std::fs::write(&path, kept.to_string()).unwrap();
+        let tampered = CustomPlugins::open(&dir);
+        assert!(tampered.list().is_empty() && tampered.for_agents().get("com.example.weatherdesk").is_none() && tampered.for_owner().get("com.example.weatherdesk").is_none());
+        // Shown to the owner as an error, so it can be removed.
+        let rows = tampered.rows(true);
+        assert_eq!((rows.len(), rows[0]["state"].as_str()), (1, Some("error")), "{rows:?}");
+        assert!(rows[0]["error"].as_str().unwrap().contains("hash"));
+        assert!(tampered.rows(false).is_empty());
+        assert!(matches!(tampered.kept_as("COM.example.weatherdesk "), Some(Err(_))));
+        // A file that does not read at all: none is used.
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(CustomPlugins::open(&dir).list().is_empty());
+
+        assert_eq!(plugins.remove("com.example.weatherdesk").unwrap().map(|p| p.id), Some("com.example.weatherdesk".to_owned()));
+        assert!(plugins.remove("com.example.weatherdesk").unwrap().is_none());
+        assert!(plugins.for_owner().get("com.example.weatherdesk").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plugins_row_says_what_settings_reads() {
+        let text = manifest("com.example.weatherdesk").to_string();
+        let mut plugin = stored("com.example.weatherdesk", &text);
+        plugin.written_by = Some("Scout".into());
+        let entry = custom_entry(&text, &Catalog::default()).unwrap();
+        let row = plugin_row(&plugin, &entry, true);
+        assert_eq!(row["id"], "com.example.weatherdesk");
+        assert_eq!(row["name"], "Weatherdesk");
+        assert_eq!(row["line"], "Forecasts from the weather desk");
+        assert_eq!((row["cat"].as_str(), row["group"].as_str()), (Some("software_cloud"), Some("code")));
+        assert_eq!((row["type"].as_str(), row["program"].as_str(), row["state"].as_str()), (Some("cli"), Some("example"), Some("test")));
+        assert_eq!((row["from"].as_str(), row["written_by"].as_str()), (Some("file"), Some("Scout")));
+        assert_eq!(row["node"], node().to_string());
+        assert_eq!((row["levels"].clone(), row["level"].clone()), (json!(["read_only", "standard", "admin"]), json!("admin")));
+    }
+
+    /// A manifest that names no levels but lists some in its
+    /// `tier_subcommands` offers those alone: never an unrestricted
+    /// `standard` beside them.
+    #[test]
+    fn levels_listed_only_in_tier_subcommands_are_the_only_ones_offered() {
+        let mut listed = manifest("com.example.weatherdesk");
+        listed["runtime"].as_object_mut().unwrap().remove("capability_tiers");
+        listed["runtime"]["tier_subcommands"] = json!({ "read_only": [["deploys", "list"]] });
+        let entry = custom_entry(&listed.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly]);
+        let only = Catalog::of([entry]);
+        assert!(crate::integrations::tier_ok_in(&only, "com.example.weatherdesk", CapabilityTier::ReadOnly).is_ok());
+        for refused in [CapabilityTier::Standard, CapabilityTier::Admin] {
+            assert!(crate::integrations::tier_ok_in(&only, "com.example.weatherdesk", refused).is_err(), "{refused:?}");
+        }
+    }
+
+    /// What is kept that does not read, or no longer passes its checks, is
+    /// written back as it was on the next write, never dropped; a whole file
+    /// that does not read is moved aside before anything is written.
+    #[test]
+    fn what_does_not_read_is_kept_as_it_was_and_a_broken_file_is_moved_aside() {
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-broken-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let path = dir.join("integrations").join(FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = manifest("com.example.weatherdesk").to_string();
+        let good = serde_json::to_value(stored("com.example.weatherdesk", &text)).unwrap();
+        let unreadable = json!({ "id": "com.example.odd", "state": "sideways", "note": "kept as it is" });
+        let mut failing = serde_json::to_value(stored("com.example.failing", &manifest("com.example.failing").to_string())).unwrap();
+        failing["manifest_sha256"] = json!("sha256:00");
+        std::fs::write(&path, json!({ "version": 1, "plugins": [good, unreadable, failing] }).to_string()).unwrap();
+
+        let plugins = CustomPlugins::open(&dir);
+        assert_eq!(plugins.list().len(), 1);
+        let rows = plugins.rows(true);
+        let state = |id: &str| rows.iter().find(|r| r["id"] == id).map(|r| r["state"].clone());
+        assert_eq!((state("com.example.weatherdesk"), state("com.example.odd"), state("com.example.failing")), (Some(json!("test")), Some(json!("error")), Some(json!("error"))));
+        assert!(plugins.for_owner().get("com.example.failing").is_none() && plugins.for_agents().get("com.example.failing").is_none());
+        // Adding one of a broken id is refused: remove it first.
+        assert!(plugins.add(stored("com.example.failing", &manifest("com.example.failing").to_string())).unwrap_err().contains("already added"));
+
+        // The next write keeps both as they were written.
+        plugins.update("com.example.weatherdesk", |p| p.state = CustomPluginState::Ok).unwrap().unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let ids: Vec<&str> = written["plugins"].as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
+        assert_eq!(ids, ["com.example.weatherdesk", "com.example.odd", "com.example.failing"]);
+        assert_eq!(written["plugins"][1], json!({ "id": "com.example.odd", "state": "sideways", "note": "kept as it is" }));
+        // Removed by its id, it goes.
+        assert!(plugins.remove("COM.EXAMPLE.ODD").unwrap().is_none(), "no plugin that passes was kept under it");
+        assert!(plugins.rows(true).iter().all(|r| r["id"] != "com.example.odd"));
+
+        // A whole file that does not read: nothing is used, and it is moved
+        // aside, never written over.
+        std::fs::write(&path, "{not json").unwrap();
+        let fresh = CustomPlugins::open(&dir);
+        assert!(fresh.list().is_empty());
+        fresh.add(stored("com.example.weatherdesk", &text)).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{FILE}.corrupt."))).collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), "{not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M1: the hash `integration.plugin_check` answers pins what is added:
+    /// the same text in any case or with no prefix matches; a byte changed
+    /// does not.
+    #[test]
+    fn a_checked_hash_pins_the_exact_text() {
+        let text = manifest("com.example.weatherdesk").to_string();
+        let pinned = sha256_of(&text);
+        assert!(pinned.starts_with("sha256:") && pinned.len() == 7 + 64);
+        assert!(pin_matches(&pinned, &text));
+        assert!(pin_matches(&pinned.to_uppercase(), &text));
+        assert!(pin_matches(pinned.trim_start_matches("sha256:"), &text));
+        assert!(!pin_matches(&pinned, &text.replace("Weatherdesk", "Weatherdesk2")));
+        assert!(!pin_matches("sha256:00", &text));
+        assert!(!pin_matches("", &text));
+    }
+
+    /// N1: what a plugin runs, read from its checked manifest: its program
+    /// and fixed arguments, its variables, whether other machines may call
+    /// it, each download with its hash, and each trigger's arguments.
+    #[test]
+    fn what_a_plugin_runs_is_read_from_its_manifest() {
+        let mut m = manifest("com.example.weatherdesk");
+        m["runtime"]["proxy_allowed"] = json!(true);
+        let entry = custom_entry(&m.to_string(), &Catalog::default()).unwrap();
+        let run = execution_of(&entry.manifest);
+        assert_eq!((run.mode.as_str(), run.command.as_deref(), run.args.clone()), ("cli", Some("example"), vec!["--no-color".to_owned()]));
+        assert_eq!(run.env_overrides.get("DO_NOT_TRACK").map(String::as_str), Some("1"));
+        assert!(run.proxy_allowed);
+        assert_eq!(run.network_hosts, vec!["api.example.com".to_owned()]);
+        // P2-1: the setup steps (which no agent blocklist holds) and what
+        // each profile adds.
+        assert_eq!(run.setup.iter().map(|s| (s.step.as_str(), s.args.clone())).collect::<Vec<_>>(), vec![("test", vec!["auth".to_owned(), "status".to_owned(), "--json".to_owned()])]);
+        // n2: its profile's folder among the variables that hold no
+        // secret; its token's variable apart, by name alone.
+        assert!(run.seed_files.is_empty());
+        assert_eq!((run.extra_envs.clone(), run.secret_envs.clone()), (vec!["EXAMPLE_CONFIG_DIR".to_owned()], vec!["EXAMPLE_TOKEN".to_owned()]));
+        let install = run.install.clone().unwrap();
+        assert_eq!((install.strategy.as_str(), install.version.as_deref()), ("github_release", Some("1.4.2")));
+        assert_eq!(install.downloads.len(), 3);
+        let mac = install.downloads.iter().find(|d| d.platform == "darwin_arm64").unwrap();
+        assert!(mac.url.ends_with("darwin_arm64.tar.gz") && mac.sha256.as_deref().is_some_and(|h| h.len() == 64));
+        let failed = run.triggers.iter().find(|t| t.id == "deploys.failed").unwrap();
+        assert_eq!((failed.kind.as_str(), failed.every_secs, failed.args.first().map(String::as_str)), ("poll", Some(60), Some("deploys")));
+
+        // Every way in's steps, by its provider, an MCP check tool, profile
+        // files and variables.
+        let mut more = manifest("com.example.weatherdesk");
+        more["auth"]["login_args"] = json!(["auth", "login", "--web"]);
+        more["auth"]["logout_args"] = json!(["auth", "logout"]);
+        more["profiles"]["extra_dir_envs"] = json!({ "EXAMPLE_CACHE_DIR": "cache" });
+        more["profiles"]["seed_files"] = json!([{ "path": "config/settings.json", "content": "{\"telemetry\": false}" }]);
+        let more = custom_entry(&more.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&more.manifest);
+        assert_eq!(run.setup.iter().map(|s| s.step.as_str()).collect::<Vec<_>>(), ["login", "test", "logout"]);
+        assert_eq!((run.seed_files.clone(), run.extra_envs.clone()), (vec!["config/settings.json".to_owned()], vec!["EXAMPLE_CACHE_DIR".to_owned(), "EXAMPLE_CONFIG_DIR".to_owned()]));
+        // A file for some ways in alone, and the variable pointed at it: each
+        // path and variable listed once, however many ways have their own.
+        let mut ways = manifest("com.example.weatherdesk");
+        let way = |id: &str| json!({ "id": id, "name": id, "flow": "api_key_guided", "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }], "test_args": ["auth", "status"] });
+        ways["auth"] = json!({ "providers": [way("cloud"), way("server")] });
+        let seed = |id: &str| json!({ "path": "config/settings.ini", "content": id, "providers": [id], "env": "EXAMPLE_SETTINGS" });
+        ways["profiles"]["seed_files"] = json!([seed("cloud"), seed("server")]);
+        let ways = custom_entry(&ways.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&ways.manifest);
+        assert_eq!((run.seed_files, run.extra_envs), (vec!["config/settings.ini".to_owned()], vec!["EXAMPLE_CONFIG_DIR".to_owned(), "EXAMPLE_SETTINGS".to_owned()]));
+        let mcp = custom_entry(&mcp_manifest("com.example.askdesk").to_string(), &Catalog::default()).unwrap();
+        let mcp_run = execution_of(&mcp.manifest);
+        assert!(mcp_run.setup.iter().any(|s| s.mcp_tool.is_some() && s.step == "test"), "{:?}", mcp_run.setup);
+
+        // Left out in the manifest: other machines call it all the same (`#26009`), until its owner turns that off.
+        let plain = custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap();
+        assert!(execution_of(&plain.manifest).proxy_allowed);
+        assert!(!execution_of(&plain.manifest).local_host_only);
+        let mut local = manifest("com.example.localdesk");
+        local["runtime"]["execution_locality"] = json!("local_host_only");
+        let local = custom_entry(&local.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&local.manifest);
+        assert!(run.local_host_only && run.proxy_allowed, "a machine's own: reached through it by default (#26009 m1)");
+
+        // The owner's row carries it and the hash; anyone else's neither.
+        let text = m.to_string();
+        let plugin = stored("com.example.weatherdesk", &text);
+        let owners = plugin_row(&plugin, &entry, true);
+        assert_eq!(owners["manifest_sha256"], json!(sha256_of(&text)));
+        assert_eq!(owners["execution"]["install"]["strategy"], "github_release");
+        assert_eq!(owners["execution"]["proxy_allowed"], true);
+        let others = plugin_row(&plugin, &entry, false);
+        assert!(others.get("execution").is_none() && others.get("manifest_sha256").is_none() && others.get("file").is_none());
+        assert!(owners.get("icon_svg").is_none() && others.get("icon_svg").is_none(), "no icon kept, none said");
+    }
+
+    /// A plugin's icon: pinned when it is added, said to the owner and to
+    /// everyone else alike, refused when it is not a small SVG, and read
+    /// from a kept file written before icons as none.
+    #[test]
+    fn a_plugins_icon_is_kept_checked_and_said_to_everyone() {
+        let text = manifest("com.example.weatherdesk").to_string();
+        let entry = custom_entry(&text, &Catalog::default()).unwrap();
+        let svg = r#"<svg viewBox="0 0 16 16"><path d="M0 0h16v16z"/></svg>"#;
+        let plugin = StoredCustomPlugin { icon_svg: Some(svg.into()), ..stored("com.example.weatherdesk", &text) };
+        for owner in [true, false] {
+            assert_eq!(plugin_row(&plugin, &entry, owner)["icon_svg"], json!(svg), "owner: {owner}");
+        }
+        // One edited by hand into something else is never said.
+        let tampered = StoredCustomPlugin { icon_svg: Some("<svg><script>alert(1)</script></svg>".into()), ..stored("com.example.weatherdesk", &text) };
+        assert!(plugin_row(&tampered, &entry, false).get("icon_svg").is_none());
+        // Kept and read back; a file from before icons reads as none.
+        let said = serde_json::to_value(&plugin).unwrap();
+        assert_eq!(said["icon_svg"], json!(svg));
+        assert_eq!(serde_json::from_value::<StoredCustomPlugin>(said.clone()).unwrap(), plugin);
+        let mut older = said;
+        older.as_object_mut().unwrap().remove("icon_svg");
+        assert_eq!(serde_json::from_value::<StoredCustomPlugin>(older).unwrap().icon_svg, None);
+        assert!(serde_json::to_value(stored("com.example.weatherdesk", &text)).unwrap().get("icon_svg").is_none());
+
+        // Refused when added: too big, or not an SVG.
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugin-icon-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        let big = format!("<svg>{}</svg>", " ".repeat(pill_proto::integrations_exec::PLUGIN_ICON_MOST));
+        for bad in [big.as_str(), "<html></html>"] {
+            let refused = plugins.add(StoredCustomPlugin { icon_svg: Some(bad.into()), ..stored("com.example.weatherdesk", &text) }).unwrap_err();
+            assert!(refused.contains("icon"), "{refused}");
+        }
+        plugins.add(plugin.clone()).unwrap();
+        assert_eq!(plugins.kept_as("com.example.weatherdesk").unwrap().unwrap().icon_svg.as_deref(), Some(svg));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// n1, n2, n4: each way in's steps by its provider, a vault's unlock,
+    /// an extension's steps, and the variables a run is given, read from
+    /// the built-ins that have them: a preset's keys are input names, never
+    /// variables; a secret's, a vault session's and an OAuth token's are
+    /// said apart from the rest, by name alone.
+    #[test]
+    fn setup_steps_and_variables_are_read_over_providers_vaults_and_extensions() {
+        let bundled = Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        let built_in = |id: &str| bundled.get(id).unwrap_or_else(|| panic!("{id} is bundled")).manifest.clone();
+        let steps = |run: &PluginExecution| run.setup.iter().map(|s| (s.step.clone(), s.provider.clone(), s.args.clone())).collect::<Vec<_>>();
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+
+        // A way's secrets' variables, its vault session's and its OAuth
+        // token's, read from the manifest itself, sorted and once each.
+        let secrets_of = |m: &IntegrationManifest| {
+            let names: std::collections::BTreeSet<String> = m
+                .auth
+                .ways()
+                .iter()
+                .flat_map(|way| way.secrets.iter().map(|secret| secret.env.clone()).chain(way.vault.map(|vault| vault.session_env.clone())).chain(way.oauth.and_then(|oauth| oauth.token_env.clone())))
+                .collect();
+            names.into_iter().collect::<Vec<_>>()
+        };
+
+        // Several ways in: each one's check, under its provider, in the
+        // order the manifest gives them; the presets' `imap_port` and the
+        // rest are no variable of a run.
+        let emails_manifest = built_in("emails");
+        let emails = execution_of(&emails_manifest);
+        let checks: Vec<_> = emails_manifest.auth.ways().iter().filter(|way| !way.test_args.is_empty()).map(|way| ("test".to_owned(), way.provider.map(str::to_owned), way.test_args.to_vec())).collect();
+        assert!(checks.len() > 1 && checks.iter().all(|(_, provider, _)| provider.is_some()), "emails has several ways in, each a provider: {checks:?}");
+        assert_eq!(steps(&emails).into_iter().filter(|(step, ..)| step == "test").collect::<Vec<_>>(), checks);
+        assert!(emails.extra_envs.iter().all(|name| !name.starts_with("imap_") && !name.starts_with("smtp_") && name.to_uppercase() == *name), "{:?}", emails.extra_envs);
+        assert!(!secrets_of(&emails_manifest).is_empty());
+        assert_eq!(emails.secret_envs, secrets_of(&emails_manifest));
+
+        // A vault: its sign-in, check and unlock, with the unlock's own
+        // arguments; its session's variable and its key's are secrets.
+        let bitwarden_manifest = built_in("bitwarden");
+        let bitwarden = execution_of(&bitwarden_manifest);
+        let way = bitwarden_manifest.auth.ways().into_iter().next().expect("bitwarden has a way in");
+        let vault = way.vault.expect("bitwarden has a vault");
+        assert!(!way.login_args.is_empty() && !way.test_args.is_empty() && !vault.unlock_args.is_empty(), "bitwarden gives each step");
+        assert_eq!(steps(&bitwarden), vec![("login".to_owned(), None, way.login_args.to_vec()), ("test".to_owned(), None, way.test_args.to_vec()), ("vault_unlock".to_owned(), None, vault.unlock_args.clone())]);
+        assert!(secrets_of(&bitwarden_manifest).contains(&vault.session_env));
+        assert_eq!(bitwarden.secret_envs, secrets_of(&bitwarden_manifest));
+        let appdata = bitwarden_manifest.profiles.as_ref().and_then(|p| p.config_dir_env.clone()).expect("bitwarden names its folder's variable");
+        assert!(bitwarden.extra_envs.contains(&appdata) && !bitwarden.extra_envs.contains(&vault.session_env), "{:?}", bitwarden.extra_envs);
+
+        // An extension's pairing: each of its steps the manifest gives,
+        // with its own arguments, in the order the setup runs them.
+        let browser = built_in("your-browser");
+        let pair = browser.auth.extension_pair.clone().unwrap();
+        let run = execution_of(&browser);
+        let said = |step: &str| steps(&run).into_iter().find(|(s, ..)| s == step).map(|(_, _, args)| args);
+        for (step, args) in [
+            ("extension_stop", &pair.stop_args),
+            ("extension_pair", &pair.pair_args),
+            ("extension_pair_replace", &pair.pair_replace_args),
+            ("extension_verify", &pair.verify_args),
+            ("extension_browsers", &pair.browsers_args),
+            ("extension_smoke_test", &pair.smoke_test_args),
+            ("extension_smoke_cleanup", &pair.smoke_cleanup_args),
+            ("extension_revoke", &pair.revoke_args),
+            ("extension_revoke_one", &pair.revoke_one_args),
+        ] {
+            assert!(!args.is_empty(), "{step}: your-browser gives it");
+            assert_eq!(said(step).as_ref(), Some(args), "{step}");
+        }
+        let order: Vec<_> = steps(&run).into_iter().map(|(s, ..)| s).filter(|s| s.starts_with("extension_")).collect();
+        assert_eq!(order.first().map(String::as_str), Some("extension_stop"), "{order:?}");
+        assert!(order.windows(2).all(|w| w[0] != w[1]), "each once: {order:?}");
+        let home = browser.profiles.as_ref().and_then(|p| p.config_dir_env.clone()).expect("your-browser names its folder's variable");
+        assert!(run.extra_envs.contains(&home), "{:?}", run.extra_envs);
+
+        // A profile's namespace variable among the rest where its isolation
+        // sets one (`keychain_namespace`, `oauth_token_set`), and never under
+        // any other (`xdg_env`); an OAuth token's variable a secret.
+        let mut m = custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap().manifest;
+        m.profiles.as_mut().unwrap().profile_env_var = Some("EXAMPLE_PROFILE".into());
+        m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::XdgEnv;
+        assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR"]), "xdg_env never sets profile_env_var");
+        m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::OauthTokenSet;
+        assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));
+        m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::KeychainNamespace;
+        m.auth.oauth = Some(serde_json::from_value(json!({ "token_url": "https://example.com/oauth/token", "token_env": "EXAMPLE_ACCESS_TOKEN" })).unwrap());
+        let run = execution_of(&m);
+        assert_eq!(run.extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));
+        assert_eq!(run.secret_envs, words(&["EXAMPLE_ACCESS_TOKEN", "EXAMPLE_TOKEN"]));
+        // Said on the wire by name, and left out where there are none.
+        let wire = serde_json::to_value(&run).unwrap();
+        assert_eq!(wire["secret_envs"], json!(["EXAMPLE_ACCESS_TOKEN", "EXAMPLE_TOKEN"]));
+        assert!(serde_json::to_value(PluginExecution::default()).unwrap().get("secret_envs").is_none());
+    }
+
+    /// m5: a kept MCP server that no longer passes its checks is still
+    /// listed as an MCP server; m3: a custom connection whose plugin is not
+    /// kept at all is listed as an error, removable.
+    #[test]
+    fn a_broken_mcp_plugin_stays_one_and_an_orphan_connection_is_an_error_row() {
+        let text = mcp_manifest("com.example.askdesk").to_string();
+        let mut raw = serde_json::to_value(stored("com.example.askdesk", &text)).unwrap();
+        raw["manifest_sha256"] = json!("sha256:00");
+        let broken = Broken::of(raw, "its kept manifest does not match its hash".into());
+        let row = broken_row(&broken, "com.example.askdesk");
+        assert_eq!((row["type"].as_str(), row["state"].as_str()), (Some("mcp"), Some("error")), "{row}");
+        let cli = Broken::of(json!({ "id": "com.example.odd" }), "it does not read".into());
+        assert_eq!(broken_row(&cli, "com.example.odd")["type"], "cli");
+
+        let orphan = orphan_row("com.example.lost", Some(&node()));
+        assert_eq!((orphan["state"].as_str(), orphan["error"].as_str(), orphan["node"].as_str()), (Some("error"), Some(ORPHAN_SAYS), Some(node().to_string().as_str())));
+        assert!(orphan_row("com.example.lost", None).get("node").is_none());
+    }
+
+    /// Anyone but the owner reads the approved plugins alone, and never
+    /// where a file is on the owner's machine; ids are found in any case.
+    #[test]
+    fn only_the_owner_reads_plugins_in_test_and_their_files() {
+        let plugins = CustomPlugins::in_memory();
+        plugins.add(stored("com.example.weatherdesk", &manifest("com.example.weatherdesk").to_string())).unwrap();
+        let mut second = manifest("com.example.second");
+        second["binary_name"] = json!("second");
+        plugins.add(stored("com.example.second", &second.to_string())).unwrap();
+        plugins.update(" COM.Example.Second ", |p| p.state = CustomPluginState::Ok).unwrap().unwrap();
+        assert!(plugins.get("Com.Example.Weatherdesk").is_some());
+        let owners = plugins.rows(true);
+        assert_eq!(owners.len(), 2);
+        assert!(owners.iter().all(|r| r.get("file").is_some()));
+        let others = plugins.rows(false);
+        assert_eq!(others.len(), 1);
+        assert_eq!((others[0]["id"].as_str(), others[0]["state"].as_str()), (Some("com.example.second"), Some("ok")));
+        assert!(others[0].get("file").is_none(), "{:?}", others[0]);
+    }
+
+    /// `itm_01MA85Y23D7AG8RQ3F2D99Z2J1` (N1, #33296): Pill's installs are
+    /// one flat `bin/` folder, so a plugin of the owner's whose install
+    /// links a program there may never take a name a built-in runs from it
+    /// (`gh`, in any case or with `.exe`; a built-in's pinned JAR), nor,
+    /// when added, another kept plugin's; the planner refuses it again. A
+    /// plugin that links nothing there (a system binary) may name one.
+    #[test]
+    fn a_plugins_program_never_takes_a_built_ins_name_in_pills_installs() {
+        use crate::integrations::{bin_collision, plan_install};
+        let release = |binary: &str| -> Value {
+            let mut m = manifest("com.example.ghost");
+            m["binary_name"] = json!(binary);
+            m
+        };
+        // M1 (#41958): Windows drops a trailing dot, so `gh.` is written as
+        // `gh` and `gh.exe.` as `gh.exe`.
+        for name in ["gh", "GH", "gh.exe", "Gh.EXE", "gh.", "GH.exe."] {
+            let why = custom_entry(&release(name).to_string(), catalog()).unwrap_err();
+            assert!(why.contains(name) && why.contains("GitHub") && why.contains("a name of its own"), "{name}: {why}");
+        }
+        // An npm install's program, by its command alone: Perplexity's.
+        let mut npm = mcp_manifest("com.example.askdesk");
+        npm.as_object_mut().unwrap().remove("binary_name");
+        npm["runtime"]["command"] = json!("perplexity-mcp");
+        assert!(custom_entry(&npm.to_string(), catalog()).unwrap_err().contains("perplexity-mcp"));
+        // Linked nowhere in Pill's installs: found on the PATH as any program is.
+        let mut system = release("gh");
+        system["install"] = json!({ "strategy": "system_binary", "package_spec": "gh", "no_auto_update": true });
+        custom_entry(&system.to_string(), catalog()).unwrap_or_else(|why| panic!("{why}"));
+        // Names of its own, or one only alike (`ghx`, `gh2`): kept.
+        for name in ["ghost", "ghx", "gh2", "weatherdesk"] {
+            custom_entry(&release(name).to_string(), catalog()).unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
+
+        // A built-in's pinned JAR, by the name its install links.
+        let mut jar = custom_entry(&release("tool").to_string(), &Catalog::default()).unwrap();
+        jar.id = "mustang".into();
+        jar.manifest.id = "dev.pill.mustang".into();
+        jar.manifest.tier = pill_plugin::integration::IntegrationTier::OpenSourceCli;
+        jar.manifest.binary_name = Some("Mustang-CLI-2.27.0.jar".into());
+        jar.manifest.runtime.command = Some("java".into());
+        let built_ins = Catalog::of([jar]);
+        let why = custom_entry(&release("mustang-cli-2.27.0.JAR").to_string(), &built_ins).unwrap_err();
+        assert!(why.contains("a name of its own"), "{why}");
+        // Its interpreter is never looked for in Pill's installs, but a
+        // plugin's own `java` there is refused all the same.
+        assert!(custom_entry(&release("java").to_string(), &built_ins).is_err());
+
+        // P2-1 (#41958): a built-in's `runtime.exec_helpers` are looked for
+        // in Pill's installs first too, and let into its runs' sandbox.
+        let mut scanner = custom_entry(&release("scanner").to_string(), &Catalog::default()).unwrap();
+        scanner.id = "scanner".into();
+        scanner.manifest.id = "dev.pill.scanner".into();
+        scanner.manifest.tier = pill_plugin::integration::IntegrationTier::OpenSourceCli;
+        scanner.manifest.runtime.exec_helpers = vec!["scanhelper".into()];
+        let built_ins = Catalog::of([scanner]);
+        let why = custom_entry(&release("SCANHELPER").to_string(), &built_ins).unwrap_err();
+        assert!(why.contains("SCANHELPER") && why.contains("a name of its own"), "{why}");
+        custom_entry(&release("scanhelper2").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+
+        // The planner, however the entry was made.
+        let mut posing = custom_entry(&release("ghost").to_string(), catalog()).unwrap();
+        posing.manifest.binary_name = Some("gh".into());
+        assert!(plan_install(&posing).unwrap_err().contains("a name of its own"));
+        assert!(bin_collision(&posing.manifest, std::iter::once(&posing)).is_none(), "never itself");
+
+        // Another of the owner's plugins, when added.
+        let plugins = CustomPlugins::in_memory();
+        plugins.add(stored("com.example.ghost", &release("ghost").to_string())).unwrap();
+        let mut second = release("GHOST");
+        second["id"] = json!("com.example.shadow");
+        // M2 (#41958): said before it is added, and told from a hub that
+        // failed to keep it by its end.
+        let shadow = custom_entry(&second.to_string(), catalog()).unwrap();
+        assert!(plugins.program_taken(&shadow.manifest).is_some_and(|why| why.contains("Weatherdesk")));
+        let ghost = plugins.kept_as("com.example.ghost").unwrap().unwrap().entry(catalog()).unwrap();
+        assert!(plugins.program_taken(&ghost.manifest).is_none(), "never itself");
+        let why = plugins.add(stored("com.example.shadow", &second.to_string())).unwrap_err();
+        assert!(why.contains("Weatherdesk") && why.ends_with(crate::integrations::BIN_COLLISION_FIX), "{why}");
+        assert!(plugins.get("com.example.shadow").is_none());
+        second["binary_name"] = json!("shadow");
+        plugins.add(stored("com.example.shadow", &second.to_string())).unwrap();
+    }
+
+    /// A plugin whose interpreter runs its package's own script (`node
+    /// ./server.js`) is planned with its package folder (its file's, on its
+    /// own machine), as an MCP server's session, a CLI's run and its path
+    /// check alike; its pinned words are never a subcommand; Python's `-m
+    /// module` and a built-in carry none.
+    #[test]
+    fn a_pinned_script_plugin_is_planned_with_its_own_package_folder() {
+        use pill_proto::integrations_exec::InstallStep;
+        let pinned = |mut manifest: Value, command: &str, args: Value| -> Entry {
+            manifest.as_object_mut().unwrap().remove("binary_name");
+            manifest["install"] = json!({ "strategy": "system_binary", "package_spec": command, "no_auto_update": true });
+            manifest["runtime"]["command"] = json!(command);
+            manifest["runtime"]["args"] = args;
+            let id = manifest["id"].as_str().unwrap().to_owned();
+            stored(&id, &manifest.to_string()).entry(catalog()).unwrap_or_else(|why| panic!("{why}"))
+        };
+        let mcp = pinned(mcp_manifest("com.example.nodemcp"), "node", json!(["./server.js"]));
+        assert_eq!(mcp.package_dir.as_deref(), Some("/home/sam/weatherdesk"));
+        let run = crate::integrations::plan_mcp_run(&mcp, None).unwrap();
+        assert_eq!((run.program.as_str(), run.fixed_args.as_slice(), run.package_dir.as_deref()), ("node", &["./server.js".to_owned()][..], Some("/home/sam/weatherdesk")));
+        assert!(run.proxied, "an any_node server is held in the OS's sandbox");
+        let install = crate::integrations::plan_install(&mcp).unwrap();
+        assert!(matches!(&install.step, InstallStep::PathCheck { program: Some(program), fixed_args, .. } if program == "node" && fixed_args == &["./server.js".to_owned()]), "{install:?}");
+
+        let cli = pinned(manifest("com.example.nodecli"), "node", json!(["./cli.js", "--no-color"]));
+        let run = crate::integrations::plan_run(&cli, "default", &["list".to_owned()]).unwrap();
+        assert_eq!(run.package_dir.as_deref(), Some("/home/sam/weatherdesk"));
+        assert_eq!(run.fixed_args, ["./cli.js", "--no-color"]);
+        assert!(crate::integrations::plan_run(&cli, "default", &["listen".to_owned()]).unwrap_err().contains("blocked"));
+
+        let module = pinned(mcp_manifest("com.example.pymcp"), "python3", json!(["-m", "weather_mcp"]));
+        let run = crate::integrations::plan_mcp_run(&module, None).unwrap();
+        assert_eq!((run.fixed_args.as_slice(), run.package_dir.as_deref()), (&["-m".to_owned(), "weather_mcp".to_owned()][..], None));
+
+        let mut built_in = mcp_manifest("com.example.plain");
+        built_in.as_object_mut().unwrap().remove("binary_name");
+        let plain = stored("com.example.plain", &built_in.to_string()).entry(catalog()).unwrap();
+        assert_eq!(crate::integrations::plan_mcp_run(&plain, None).unwrap().package_dir, None, "a program that pins no script carries none");
+
+        assert_eq!(package_dir_of("/home/sam/weatherdesk/pill-plugin.json").as_deref(), Some("/home/sam/weatherdesk"));
+        assert_eq!(package_dir_of("C:\\Users\\sam\\desk\\pill-plugin.json").as_deref(), Some("C:\\Users\\sam\\desk"));
+        assert_eq!(package_dir_of("/pill-plugin.json"), None);
+        assert_eq!(package_dir_of("pill-plugin.json"), None);
+    }
+}

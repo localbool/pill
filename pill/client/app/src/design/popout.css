@@ -1,0 +1,43 @@
+/* Pop-out windows (Wave N3, `?popout=1`, shell/popout.ts). A pop-out is one surface under one bar: no sidebar, rail,
+   column, foot or dock (App.tsx draws none of them), on the window's own ground, Ink or Paper. The system's own title
+   bar is above it, so the bar holds no title and no close: what it shows as tokens, and Open in main. */
+.bd .app.r27.popout,.bd .app.r27.popout.phn,.bd .app.r27.popout.rd{grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);grid-template-areas:"pob" "main";column-gap:0;min-width:0;padding:0;background:var(--u-ground)}
+.bd .app.r27.popout>:is(.main,.th){grid-area:main;grid-row:2;grid-column:1;min-height:0;max-width:none}
+.bd .app.r27.popout>.pob{grid-area:pob;grid-row:1;grid-column:1;display:flex;align-items:center;gap:8px;box-sizing:border-box;min-width:0;height:36px;margin:0;padding-block:0;padding-inline:12px 8px;border-bottom:1px solid var(--u-line);background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
+.pob>.pob-ctx{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;overflow:hidden}
+.pob .pob-tok{display:inline-flex;align-items:center;gap:6px;flex:none;box-sizing:border-box;height:22px;padding-inline:8px;border:1px solid var(--u-line);border-radius:var(--u-r-pill);background:var(--u-control);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.pob .pob-tok:first-child{color:var(--u-text)}
+.pob .pob-prj{flex:0 1 auto;min-width:0;max-width:240px}
+.pob .pob-prj>.one{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pob .pob-pi{flex:none;width:14px;height:14px}
+.pob>.pob-main{display:inline-flex;align-items:center;gap:6px;flex:none;height:28px;min-height:0;padding-inline:10px;white-space:nowrap}
+/* A finger's window (an iPad's pop-out in a browser): the bar grows to 48px so its one button is a finger's 44. */
+@media (any-hover:none),(pointer:coarse){
+  .bd .app.r27.popout,.bd .app.r27.popout.phn,.bd .app.r27.popout.rd{grid-template-rows:48px minmax(0,1fr)}
+  .bd .app.r27.popout>.pob{height:48px}
+  .pob>.pob-main{height:44px;min-height:44px}
+}
+
+/* "Open in new window" beside a card's own button (thread/DeliverableCard.tsx): an icon button, the action after it. */
+.dlc-head>.dlc-pop{flex:none;margin-inline-start:auto;color:var(--u-text-2)}
+.dlc-head>.dlc-pop:hover{color:var(--u-text)}
+.dlc-head>.dlc-pop+.dlc-act{margin-inline-start:0}
+@media (any-hover:none),(pointer:coarse){.dlc-head>.dlc-pop{min-width:44px;min-height:44px}}
+
+/* An Inbox row's Open in new window (asks/NeedsYou.tsx), first in its action strip beside Snooze: the strip's column
+   takes both. A mouse sees it on the row's hover or with the focus in the row; a finger, always. */
+/* Every row of an Inbox that offers it takes the wider column, notices and settled rows too: the Inbox's rows keep
+   one set of columns (the mark, who and when stand where every other row's do). */
+.bd .app .main.akn:has(ul.al.akrl>li>.ra>.akr-pop) ul.al.akrl>li:is(.akr,.akno){grid-template-columns:minmax(0,1fr) calc(var(--u-tap) * 2) var(--u-tap)}
+.bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra>.akr-pop{flex:none}
+/* Swiped open (settle-touch.css), the row's rail holds its own actions alone: Open in new window is no swipe action. */
+.bd .app li[data-sw]>.ra.ra>.akr-pop.ib.ib{display:none}
+@media (any-hover:hover){
+  .bd .app ul.al.akrl>li.akr:not(.akd-st)>.ra>.akr-pop{opacity:0;transition:opacity var(--u-fast,120ms) var(--u-ease,ease)}
+  .bd .app ul.al.akrl>li.akr:not(.akd-st):is(:hover,:focus-within)>.ra>.akr-pop{opacity:1}
+}
+
+/* A closed or answered ask's Open in new window (asks/AskView.tsx), with its meta line's buttons. */
+.akv-m>.akv-pop{flex:none;color:var(--u-text-2)}
+.akv-m>.akv-pop:hover{color:var(--u-text)}
+@media (any-hover:none),(pointer:coarse){.akv-m>.akv-pop{min-width:44px;min-height:44px}}

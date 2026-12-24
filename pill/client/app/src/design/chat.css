@@ -1,0 +1,164 @@
+/* Board 10k, a channel conversation (channel-chat), v2 "Every part opens its thread" (signed off 23 Nov, owner note 111).
+   Its rules, scoped to the screen's root (.s10k, the main pane); the board's .phn.chat.c (the phone) is .phn .s10k here,
+   since the app's phone class sits on the window. Type: 16a's scale (--t-title, --t-read, 13 for the interface,
+   --t-time). Colour: the role tokens. What the board draws and the record does not say (read marks, a voice note's
+   sound, a reply that did not go out) is left out, and so are its rules. */
+
+/* ---- the pane (section 7.8, The chat; R4, R5): the bar, then the transcript and, from 880px of the pane, the contact ---- */
+/* One reading column of 760px (--u-read), centred in what the contact column leaves. The bar holds the pane's own edges,
+   as every page's bar does on the desktop frame (unified.css): Back 8px off the pane's start, the name 4px after it (0
+   under a finger, whose 44px box already leaves air), the tools ending 16px off the pane's end, over the contact column
+   when it is open. The pane is measured on the screen itself (ChannelChat `beside`), so the sidebar's width counts as the
+   window's does. */
+.bd .app.r27>.main.s10k,.bd .app.r27.phn>.main.s10k{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);gap:0;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
+.s10k .ccbar{--cc-back-gap:4px;display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:8px var(--u-gutter);border-bottom:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
+@media (pointer:coarse){.s10k .ccbar{--cc-back-gap:0px}}
+/* Back's box 8px off the pane's start; only Back to what follows it closes to --cc-back-gap (a contact's name, or a
+   group's icon before its name, or the field renaming either), the bar's 8px gap stays elsewhere (a group's icon to its name) */
+.s10k .ccbar>.ccback{flex:none;margin-inline-start:0;margin-inline-end:calc(var(--cc-back-gap) - 8px)}
+/* No Back of its own beside the sidebar's (#38479): the contact's name (or a group's icon) starts on the pane's gutter,
+   as a unified bar's title does (`.u-bar`). */
+.s10k .ccbar:not(:has(>.ccback)){padding-inline-start:var(--u-gutter)}
+.s10k .ccbar>.ccg{flex:none;width:var(--u-ic);height:var(--u-ic);color:var(--u-text-2)}
+.s10k .ccwho{display:grid;gap:1px;min-width:0;flex:1}
+.s10k .ccwho h1{margin:0;min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap;outline:0}
+.s10k .ccwho .sub{display:flex;align-items:center;gap:6px;min-width:0;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s10k .ccwho .sub .bm{width:12px;height:12px;flex:none}
+.s10k .cctools{display:flex;align-items:center;gap:4px;flex:none;margin-inline-start:auto}
+.s10k .cctools:empty{display:none}
+/* the field that takes the name's place, and why a save was refused */
+.s10k .ccrn{display:block;min-width:0}
+.s10k .ccrn>.u-input{width:100%;max-width:360px}
+/* Renaming, the name's place keeps a field's room (150) beside Cancel and the bar's tools. */
+.s10k .ccwho:has(>.ccrn){min-width:min(150px,100%)}
+/* While it renames, the bar's other tools step aside for the field (main's S2 rule: the picture, People and Full thread
+   came back once it closed); Cancel stays beside it. A wide bar has room for all of them. The bar says it renames
+   (`data-renaming`, ChannelChat.tsx): a `:has(.ccrn)` here re-ran for every node a streaming reply appended. */
+@media (max-width:1199.98px){.s10k .ccbar[data-renaming] .cctools>:not([aria-label="Cancel"]){display:none}}
+.s10k .ccwhy{margin:0;color:var(--u-fault);font:var(--u-t-small)}
+.s10k .ccwhy.cctop{padding:8px var(--u-gutter);border-bottom:1px solid var(--u-rule)}
+
+/* ---- the transcript and its foot, the only scroller: it opens at its foot ---- */
+.s10k .ccbody{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;grid-row:3}
+.s10k.ccw .ccbody{grid-template-columns:minmax(0,1fr) 288px}
+.s10k .cctr{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+/* What was on screen is kept by the chat itself (chatScroll.ts): the browser's own anchoring is off, as WebKit has none */
+.s10k .trx{min-width:0;min-height:0;padding:20px var(--u-gutter) 24px;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:thin}
+.s10k .trx:focus-visible{outline-offset:-2px}
+.s10k .cccol{position:relative;display:flex;flex-direction:column;gap:0;width:100%;max-width:var(--u-read);min-height:100%;margin-inline:auto}
+/* the messages gather at the bottom, where the next one will come */
+.s10k .cccol::before{content:"";flex:1 0 0}
+/* Older messages come in as this 1px line at the column's top nears the screen; out of flow, it takes no room */
+.s10k .cc-top{position:absolute;inset-block-start:0;inset-inline:0;height:1px;pointer-events:none}
+/* Loading earlier, or a page that failed: a quiet pill over the transcript's top, outside its flow (nothing moves) */
+.s10k .cc-hud{position:absolute;inset-block-start:10px;inset-inline:0;z-index:2;display:flex;justify-content:center;pointer-events:none}
+.s10k .cctr[data-tf-open]>.cc-hud{inset-block-start:calc(var(--tf-top,8px) + var(--tf-h,52px) + 8px)}
+.s10k .cc-hud>p{display:flex;align-items:center;gap:4px 10px;margin:0;padding:4px 12px;border:1px solid var(--u-line);border-radius:999px;background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-small)}
+.s10k .cc-more{animation:cc-wait 1.2s ease-in-out infinite alternate}
+@keyframes cc-wait{from{opacity:1}to{opacity:.55}}
+@media (prefers-reduced-motion:reduce){.s10k .cc-more{animation:none}}
+.s10k .cc-err{pointer-events:auto}
+.s10k .cc-err>button{min-height:24px;padding:0 2px;border:0;background:none;cursor:pointer;color:var(--u-text);font:var(--u-t-small);text-decoration:underline;text-underline-offset:3px;pointer-events:auto}
+.s10k .cc-err>button[aria-busy=true]{opacity:.6;cursor:progress}
+@media (pointer:coarse){.s10k .cc-err>button{min-height:44px;margin-block:-10px}}
+.s10k .emp{margin:0;color:var(--u-text-2);font:var(--u-t-read)}
+/* 14px between one speaker's cluster and the next; 2px between the runs of one cluster (ChannelChat `head`) */
+.s10k .cccol>*+*{margin-top:14px}
+.s10k .cccol>.rn[data-cont]{margin-top:2px}
+.s10k .dy,.s10k .tm{margin:14px 0 4px;color:var(--u-text-2);font:var(--u-t-small);text-align:center}
+.s10k .cccol>:is(.dy,.tm)+.rn{margin-top:4px}
+
+/* Bubbles, as Pill's own In-app chat draws them (in-app.css): the reader's own side in the accessible iMessage blue
+   (white words at 4.8:1 or more: #006ee6 on Ink, #0068db on Paper), the other side in the quiet in-tone; solid, no line. */
+.s10k{--cc-out:#006ee6;--cc-on-out:#ffffff;--cc-in:#232421;--cc-on-in:var(--u-text)}
+html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
+/* a run: one sender's messages without a break; 2px between its bubbles */
+.s10k .rn{position:relative;display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:2px;min-width:0;margin:0}
+/* the reader's side (`data-side`): the end side is what the reader's side sent, as on a phone */
+.s10k .rn[data-side=out]{justify-items:end}
+.s10k .bu{position:relative;max-width:min(72%,520px);margin:0;padding:8px 14px;border-radius:18px;background:var(--cc-in);color:var(--cc-on-in);font:var(--u-t-read);overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
+.s10k .rn[data-side=out] .bu{background:var(--cc-out);color:var(--cc-on-out)}
+.s10k .rn[data-side=out] .bu::selection,.s10k .rn[data-side=out] .bu ::selection{background:rgba(255,255,255,.34)}
+/* a cluster's corners: tight on its side between its bubbles (logical, so a right-to-left page mirrors them) */
+.s10k .rn[data-side=out] .bu:is([data-pos=first],[data-pos=mid]){border-end-end-radius:6px}
+.s10k .rn[data-side=out] .bu:is([data-pos=mid],[data-pos=last]){border-start-end-radius:6px}
+.s10k .rn[data-side=in] .bu:is([data-pos=first],[data-pos=mid]){border-end-start-radius:6px}
+.s10k .rn[data-side=in] .bu:is([data-pos=mid],[data-pos=last]){border-start-start-radius:6px}
+/* the tail, on a cluster's last bubble, in its ground: drawn for the end side, mirrored for the start side */
+.s10k .cctail{position:absolute;bottom:0;inset-inline-start:-5px;width:11px;height:16px;color:var(--cc-in);transform:scaleX(-1);pointer-events:none}
+.s10k .rn[data-side=out] .cctail{inset-inline-start:auto;inset-inline-end:-5px;color:var(--cc-out);transform:none}
+.s10k .rn[data-side=in] .cctail:is([dir=rtl] *){transform:none}
+.s10k .rn[data-side=out] .cctail:is([dir=rtl] *){transform:scaleX(-1)}
+/* in a group, who wrote the run, once, over its first bubble; a run going on the same member's cluster keeps it for a reader only */
+.s10k .rn>.by{max-width:min(72%,520px);margin:0;padding-inline-start:14px;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);text-overflow:ellipsis;white-space:nowrap}
+.s10k .rn[data-cont]>.by{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+/* the owner, writing in the group from their own phone: still on the people's side, set apart by weight */
+.s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:600}
+.s10k .bu.fl{display:inline-flex;align-items:center;gap:8px}
+.s10k .bu.fl .ic{width:16px;height:16px;flex:none;color:inherit;opacity:.85}
+/* the assistant writing: a pill of three soft dots that breathe, still where motion is asked to be less */
+.s10k .bu.wt{padding:12px 15px}
+.s10k .ty{display:flex;align-items:center;gap:5px}
+.s10k .ty i{display:block;width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.4;animation:cc-dot 1.2s ease-in-out infinite}
+.s10k .ty i:nth-child(2){animation-delay:.16s}
+.s10k .ty i:nth-child(3){animation-delay:.32s}
+@keyframes cc-dot{0%,60%,100%{opacity:.4;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}
+@media (prefers-reduced-motion:reduce){.s10k .ty i{animation:none}.s10k .ty i:nth-child(2){opacity:.6}.s10k .ty i:nth-child(3){opacity:.8}}
+
+/* the foot, where a box to write in would be: read only, and the way to the full thread */
+/* its own box is the transcript's width (no contact column in it): its edges are the column's */
+.s10k .ccfoot{display:flex;align-items:center;gap:10px;min-width:0;padding:8px max(var(--u-gutter),calc((100% - var(--u-read)) / 2));border-top:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
+.s10k .ccfoot>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2);opacity:.8}
+.s10k .ccfoot>p{flex:1;min-width:0;margin:0;color:var(--u-text-2);font:var(--u-t-small)}
+.s10k .ccfoot>.u-btn{flex:none;margin-inline-start:auto;padding:0 14px;background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+.s10k .ccfoot>.u-btn.u-btn{font:var(--u-t-small)}
+
+/* no chat to open, loading, a failed load: on the reading column's edges, as the transcript is */
+.s10k .ccnone{grid-row:3;min-width:0;min-height:0;padding:24px max(var(--u-gutter),calc((100% - var(--u-read)) / 2));overflow-y:auto}
+
+/* ---- the contact column (from 880px of the pane), and the same card in a sheet under that ---- */
+.s10k .ccx{display:grid;align-content:start;min-width:0;min-height:0;padding:24px var(--u-gutter) 32px;overflow-y:auto;overscroll-behavior:contain;border-inline-start:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
+/* its facts as the phone's About sheet reads them: the name at the start, what it is at the end, on one line where it fits
+   (an address never breaks: its column is taken first, the name's words wrap) */
+:is(.s10k .ccx,html[data-u-at="desk"] .ccsheet) .u-facts>div{grid-template-columns:minmax(min-content,1fr) auto;column-gap:12px;align-items:baseline}
+:is(.s10k .ccx,html[data-u-at="desk"] .ccsheet) .u-facts dt{color:var(--u-text)}
+:is(.s10k .ccx,html[data-u-at="desk"] .ccsheet) .u-facts dd{color:var(--u-text-2);text-align:end;font-variant-numeric:tabular-nums}
+:is(.s10k,.ccsheet) .cccard{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;min-width:0}
+:is(.s10k,.ccsheet) .cchint{margin:0 0 8px;color:var(--u-text-2);font:var(--u-t-small)}
+:is(.s10k,.ccsheet) .ccmemf{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px;min-width:0;padding:4px 0}
+:is(.s10k,.ccsheet) .ccmemf>.cchand,:is(.s10k,.ccsheet) .ccmemf>.ccwhy{grid-column:1/-1;margin:0;font:var(--u-t-small)}
+:is(.s10k,.ccsheet) .ccmemf>.cchand{color:var(--u-text-2)}
+:is(.s10k,.ccsheet) .ccmemf .ccwhy{color:var(--u-fault)}
+:is(.s10k,.ccsheet) .ccmemf .u-input{width:100%}
+
+/* ---- the phone: the bar is the screen's one name between Back and its tools; the foot stays above the dock ---- */
+html[data-u-at="phone"] .s10k .ccnone,.phn .s10k .ccnone{padding:24px var(--u-gutter)}
+html[data-u-at="phone"] .s10k .ccbar,.phn .s10k .ccbar{padding:calc(4px + var(--u-safe-t, 0px)) 0 4px;min-height:calc(var(--u-bar) + var(--u-safe-t, 0px))}
+html[data-u-at="phone"] .s10k .ccbar>.ccback,.phn .s10k .ccbar>.ccback{margin-inline-start:0;margin-inline-end:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * 0.3);justify-content:start}
+html[data-u-at="phone"] .s10k .ccwho h1,.phn .s10k .ccwho h1{font:var(--u-t-bar)}
+html[data-u-at="phone"] .s10k .trx,.phn .s10k .trx{padding:16px var(--u-gutter)}
+html[data-u-at="phone"] .s10k .bu,html[data-u-at="phone"] .s10k .rn>.by,.phn .s10k .bu{max-width:82%}
+html[data-u-at="phone"] .s10k .ccfoot,.phn .s10k .ccfoot{padding:8px var(--u-gutter)}
+html[data-u-at="phone"] .s10k .ccfoot>p,.phn .s10k .ccfoot>p{font:var(--u-t-small);text-wrap:balance}
+
+/* ---- in the system window (10g's lists): a Style row and a contact's channel rows take the details' two columns ---- */
+.s10g .lv>:is(.styf,.ccr),.s10g .ccr>:is(.styf,.kv){display:grid;grid-column:1/-1;grid-template-columns:subgrid;column-gap:20px;min-width:0}
+.s10g .ccr{row-gap:0;padding-bottom:8px}
+.s10g .ccv{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;min-height:32px}
+.s10g .srcadd{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.s10g .srcadd .ilb{display:grid;min-width:0}
+.s10g .srcf{display:grid;gap:4px;max-width:440px}
+.s10g .srcf h2{margin:0 0 4px;font:var(--t-name)}
+.s10g .srcf>.kv{display:grid;grid-template-columns:72px minmax(0,1fr);column-gap:16px;align-items:center;min-height:32px}
+.s10g .srcf>.kv>.chip{justify-self:start}
+.s10g .srcf>.set{justify-content:flex-end;margin-top:8px}
+.s10g .why{grid-column:1/-1;margin:4px 0 0;color:var(--fault)}
+
+/* Times (ui.tsx: Stamp): a quiet line under a cluster (its last message's time; each bubble says its own on hover), so
+   nothing sits outside the conversation's width, and never between the bubbles of one cluster (ChannelChat `foot`).
+   Where a pointer hovers it is shown on hover or focus, laid in the room under the cluster so it takes none at rest;
+   where nothing hovers it is always shown, in the flow, close under the cluster. */
+.s10k .chts{opacity:0}
+.s10k .rn>.chts{padding-inline:14px}
+@media (any-hover:hover){.s10k .rn>.chts{position:absolute;inset-block-start:calc(100% + 1px);inset-inline-start:0;font-size:11px;line-height:13px}.s10k .rn[data-side=out]>.chts{inset-inline-start:auto;inset-inline-end:0}.s10k .rn:is(:hover,:focus-within)>.chts{opacity:1}}
+@media (any-hover:none){.s10k .chts{opacity:1}.s10k .rn>.chts{margin-top:2px}}

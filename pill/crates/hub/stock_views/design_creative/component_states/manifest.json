@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "design_creative.component_states",
+  "template_version": "1.0.0",
+  "niche": "design_creative",
+  "title": "Component States",
+  "icon": "layout-dashboard",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "coverage",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "design_creative.state_coverage",
+  "summary": "Each component's states across themes and sizes: absent and outdated proofs, with intentional omissions kept apart."
+}

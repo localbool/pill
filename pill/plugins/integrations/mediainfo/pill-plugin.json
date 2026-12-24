@@ -1,0 +1,146 @@
+{
+  "spec": 1,
+  "id": "dev.pill.mediainfo",
+  "name": "MediaInfo",
+  "display_name": "Media File Inspector",
+  "aliases": [
+    "codec info",
+    "stream info",
+    "media QC"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Shows codecs, frame rates, color tags and audio tracks",
+  "about": "Reads a video or audio file's every stream and tag, as text or JSON, without decoding or changing a frame.",
+  "tags": [
+    "video",
+    "audio",
+    "media",
+    "codec",
+    "metadata",
+    "qc",
+    "frame-rate",
+    "color",
+    "hdr",
+    "streams",
+    "container",
+    "delivery",
+    "inspect"
+  ],
+  "setup_url": "https://mediaarea.net/en/MediaInfo/Support/Formats",
+  "setup_note": "Nothing to sign in to. Pill installs Homebrew's media-info build, so Linux nodes need Homebrew.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "BSD-2-Clause",
+  "upstream_repo": "https://github.com/MediaArea/MediaInfo",
+  "binary_name": "mediainfo",
+  "install": {
+    "strategy": "brew_fallback",
+    "version": "26.12",
+    "package_spec": "media-info",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "mediainfo",
+    "blocked_flags": [
+      {
+        "flag": "--LogFile"
+      },
+      {
+        "flag": "--File_Duplicate"
+      },
+      {
+        "flag": "--Ssl_IgnoreSecurity"
+      },
+      {
+        "flag": "--Ssh_IgnoreSecurity"
+      },
+      {
+        "flag": "--Ssh_KnownHostsFileName"
+      },
+      {
+        "flag": "--Ssh_PrivateKeyFileName"
+      },
+      {
+        "flag": "--Ssh_PublicKeyFileName"
+      },
+      {
+        "flag": "--Ssl_CertificateAuthorityFileName"
+      },
+      {
+        "flag": "--Ssl_CertificateAuthorityPath"
+      },
+      {
+        "flag": "--Ssl_CertificateRevocationListFileName"
+      },
+      {
+        "flag": "--Ssl_CertificateFileName"
+      },
+      {
+        "flag": "--Ssl_PrivateKeyFileName"
+      }
+    ],
+    "block_coder_paths": true,
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node",
+    "blocked_arg_prefixes": [
+      "http://",
+      "https://",
+      "ftp://",
+      "ftps://",
+      "sftp://",
+      "scp://",
+      "file://",
+      "rtmp://",
+      "rtsp://",
+      "mms://",
+      "gopher://",
+      "dict://"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "MediaInfo: container, codec, bitrate, frame rate, resolution, color, HDR and audio-channel details as text, JSON or XML.",
+    "recommend_when": "Use to check a deliverable before handoff or upload: codec, profile, frame rate (constant or variable), resolution, color primaries and transfer, HDR, audio channels and loudness tags, duration, as text or JSON. Not for converting or fixing files (FFmpeg).",
+    "capability_tags": [
+      "media-qc",
+      "codecs",
+      "frame-rate",
+      "color-tags",
+      "streams",
+      "metadata"
+    ],
+    "quick_examples": [
+      "mediainfo master.mov",
+      "mediainfo --Output=JSON master.mov",
+      "mediainfo --Inform=\"Video;%Width%x%Height% %FrameRate_Mode% %FrameRate% %colour_primaries% %transfer_characteristics%\" master.mov"
+    ],
+    "safety_notes": [
+      "It only reads: the report goes to stdout. --LogFile and --File_Duplicate, which would write files, are refused at every level.",
+      "Tags report what the file declares, not what a decoder sees: decode with FFmpeg to prove frames.",
+      "URL arguments (http, ftp, sftp and the like) are refused, as are the TLS and SSH trust and key options (--Ssl_*, --Ssh_*); a local playlist or reference file can still name URLs that MediaInfo opens."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

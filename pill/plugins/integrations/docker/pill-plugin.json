@@ -1,0 +1,110 @@
+{
+  "spec": 1,
+  "id": "dev.pill.docker",
+  "name": "Docker",
+  "aliases": ["Docker Compose"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Containers and images on one machine",
+  "about": "Builds, runs and cleans up containers and Compose stacks on a machine where Docker is installed.",
+  "tags": ["docker", "containers", "images", "volumes", "devops", "dockerfile", "container-logs"],
+  "setup_url": "https://docs.docker.com/get-started/get-docker/",
+  "setup_note": "Needs Docker Engine or Docker Desktop running on this node; there is nothing to sign in to.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/docker/cli",
+  "binary_name": "docker",
+  "install": {
+    "strategy": "github_release",
+    "version": "29.10.2",
+    "download_urls": {
+      "darwin_arm64": "https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz",
+      "darwin_x86_64": "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz",
+      "linux_x86_64": "https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz",
+      "linux_arm64": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz"
+    },
+    "sha256": {
+      "darwin_arm64": "d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6",
+      "darwin_x86_64": "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d",
+      "linux_x86_64": "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9",
+      "linux_arm64": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f"
+    },
+    "asset_pattern": "docker/docker",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "docker",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "DOCKER_CLI_HINTS": "false",
+      "DOCKER_CLI_HOOKS": "false",
+      "DOCKER_SCOUT_NEW_VERSION_WARN": "false"
+    },
+    "blocked_subcommands": [
+      ["plugin", "install"],
+      ["plugin", "upgrade"],
+      ["plugin", "create"],
+      ["plugin", "enable"],
+      ["plugin", "set"],
+      ["context", "create"],
+      ["context", "use"],
+      ["context", "update"],
+      ["context", "import"],
+      ["swarm", "init"],
+      ["swarm", "join"],
+      ["extension"],
+      ["mcp"],
+      ["model"],
+      ["ai"],
+      ["sandbox"],
+      ["offload"],
+      ["desktop"],
+      ["login"],
+      ["logout"]
+    ],
+    "blocked_flags": [
+      { "flag": "-H" },
+      { "flag": "--host" },
+      { "flag": "--context" },
+      { "flag": "--config" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "local_host_only",
+    "requires_socket_gate": true,
+    "proxy_allowed": false,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "DOCKER_CONFIG",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": ["version", "--format", "json"]
+  },
+  "agent_hints": {
+    "summary_line": "Docker on this node: list, run, build, inspect and clean up containers, images, volumes and networks.",
+    "recommend_when": "Use for containers on this machine: list, run, stop, build and inspect containers and images, read container logs, run Compose stacks and prune disk space; runs only where Docker is installed. Not for Kubernetes clusters (Helm) or image security scans (Trivy).",
+    "capability_tags": ["containers", "images", "volumes", "networks", "logs", "build"],
+    "quick_examples": ["docker ps --all --format json", "docker images --format json", "docker logs --tail 200 CONTAINER", "docker inspect CONTAINER", "docker system df"],
+    "safety_notes": [
+      "Destructive: docker rm -f, docker rmi, docker volume rm, docker volume prune, docker network rm, docker image prune -a and docker system prune -a --volumes delete containers, images and data for good.",
+      "docker stop, kill and restart interrupt running services on this node.",
+      "docker run with --privileged, --pid host, --network host, -v /:/host or the Docker socket mounted gives the container control of the host.",
+      "docker run -p / --publish binds ports on all interfaces by default (0.0.0.0): publish to 127.0.0.1 unless exposure is intended.",
+      "docker push and docker login send images or credentials to a registry; check the target first.",
+      "Any single-dash word holding a capital H (docker -H) is refused anywhere in a call, including inside a container command: use long forms there (curl --header, grep --with-filename)."
+    ]
+  },
+  "permissions": {
+    "network": ["login.docker.com", "hub.docker.com", "index.docker.io", "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"]
+  }
+}

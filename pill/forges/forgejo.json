@@ -1,0 +1,41 @@
+{
+  "forge": "forgejo",
+  "cli": "fj",
+  "places": ["~/.local/bin", "~/.cargo/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+  "accounts": {
+    "args": ["auth", "list"],
+    "pattern": "(?m)^(?P<host>[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?::\\d+)?)\\s*$"
+  },
+  "login": {
+    "args": ["--host", "{host}", "whoami"],
+    "pattern": "(?P<login>[A-Za-z0-9_.-]+)@"
+  },
+  "calls": {},
+  "api": {
+    "base": "{base_url}/api/v1",
+    "header": "authorization",
+    "auth": "token {token}",
+    "calls": {
+      "user": { "path": "/user", "fields": { "login": "login" } },
+      "pr": {
+        "path": "/repos/{slug}/pulls/{pr}",
+        "fields": { "number": "number", "title": "title", "url": "html_url", "state": "state", "merged": "merged", "draft": "draft", "head": "head.ref", "head_sha": "head.sha", "head_repo": "head.repo_id", "base_repo": "base.repo_id" }
+      },
+      "checks": {
+        "path": "/repos/{slug}/commits/{head_sha}/statuses",
+        "each": "",
+        "fields": { "name": "context", "state": "status", "link": "target_url", "summary": "description" }
+      },
+      "comments": {
+        "path": "/repos/{slug}/issues/{pr}/comments",
+        "each": "",
+        "fields": { "author": "user.login", "body": "body", "url": "html_url", "at": "created_at" }
+      },
+      "reviews": {
+        "path": "/repos/{slug}/pulls/{pr}/reviews",
+        "each": "",
+        "fields": { "author": "user.login", "body": "body", "verdict": "state", "at": "submitted_at" }
+      }
+    }
+  }
+}

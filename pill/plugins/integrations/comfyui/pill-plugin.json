@@ -1,0 +1,301 @@
+{
+  "spec": 1,
+  "id": "dev.pill.comfyui",
+  "name": "Comfy CLI",
+  "display_name": "ComfyUI",
+  "aliases": [
+    "Comfy",
+    "comfy-cli",
+    "Stable Diffusion",
+    "Image Generation",
+    "Video Generation"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Runs image and video workflows on your ComfyUI server",
+  "about": "Runs text-to-image, image-to-video and upscaling workflows on your own GPU, then brings the finished files back.",
+  "tags": [
+    "comfyui",
+    "image-generation",
+    "video-generation",
+    "stable-diffusion",
+    "workflows",
+    "media",
+    "self-hosted",
+    "text-to-image",
+    "image-to-video",
+    "upscaling",
+    "gpu",
+    "ai",
+    "video",
+    "images"
+  ],
+  "setup_url": "https://docs.comfy.org/comfy-cli/getting-started",
+  "setup_note": "Start ComfyUI yourself first; Pill connects to it and never installs, launches or updates it. Enter its address, e.g. http://127.0.0.1:8188. The address is plain http, so for a server on another machine use a private network such as Tailscale. A Comfy API key is only needed for workflows with paid partner nodes.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0-only",
+  "upstream_repo": "https://github.com/Comfy-Org/comfy-cli",
+  "binary_name": "comfy",
+  "install": {
+    "strategy": "uv",
+    "version": "1.32.0",
+    "package_spec": "comfy-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "comfy",
+    "args": [
+      "--where=local",
+      "--json"
+    ],
+    "env_overrides": {
+      "COMFY_NO_TELEMETRY": "1",
+      "COMFY_NO_UPDATE_CHECK": "1",
+      "COMFY_CLI_NO_REMOTE_REFRESH": "1",
+      "COMFY_NO_WATCH": "1",
+      "COMFY_CLI_NO_MODEL_ASSET_LOOKUP": "1",
+      "COMFY_KNOWLEDGE_DISABLE": "1"
+    },
+    "blocked_subcommands": [
+      ["install"],
+      ["update"],
+      ["launch"],
+      ["stop"],
+      ["node"],
+      ["manager"],
+      ["standalone"],
+      ["dependency"],
+      ["set-default"],
+      ["setup"],
+      ["cloud"],
+      ["deploy"],
+      ["storage"],
+      ["build"],
+      ["assets"],
+      ["auth"],
+      ["agent"],
+      ["extension"],
+      ["tracking"],
+      ["feedback"],
+      ["agent-review"],
+      ["skills"],
+      ["skill"],
+      ["pr-cache"],
+      ["run-cli"],
+      ["_watch"],
+      ["generate"],
+      ["project"],
+      ["knowledge"],
+      ["code-search"],
+      ["code-search-context"],
+      ["cs"],
+      ["model", "download"],
+      ["model", "_download-worker"],
+      ["model", "remove"],
+      ["model", "upload"],
+      ["templates", "_refresh-cache"]
+    ],
+    "blocked_flags": [
+      { "flag": "--where" },
+      { "flag": "--host" },
+      { "flag": "--port" },
+      { "flag": "--api-key" },
+      { "flag": "--notify" },
+      { "flag": "--cloud-project" },
+      { "flag": "--cloud-project-none" },
+      { "flag": "--workspace" },
+      { "flag": "--recent" },
+      { "flag": "--here" },
+      { "flag": "--install-completion" },
+      { "flag": "--show-completion" }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["which"],
+        ["system-stats"],
+        ["discover"],
+        ["jobs", "ls"],
+        ["jobs", "status"],
+        ["jobs", "wait"],
+        ["jobs", "watch"],
+        ["nodes", "categories"],
+        ["nodes", "downstream"],
+        ["nodes", "ls"],
+        ["nodes", "path"],
+        ["nodes", "search"],
+        ["nodes", "show"],
+        ["nodes", "types"],
+        ["nodes", "upstream"],
+        ["nodes", "widget-catalog"],
+        ["model", "list-folders"],
+        ["model", "list-folder"],
+        ["model", "search"],
+        ["model", "show"],
+        ["templates", "ls"],
+        ["templates", "show"],
+        ["templates", "check"],
+        ["workflow", "validate"],
+        ["workflow", "ls-nodes"],
+        ["workflow", "notes"],
+        ["workflow", "print"],
+        ["workflow", "slots"],
+        ["workflow", "models"],
+        ["workflow", "list"]
+      ],
+      "standard": [
+        ["which"],
+        ["system-stats"],
+        ["discover"],
+        ["jobs", "ls"],
+        ["jobs", "status"],
+        ["jobs", "wait"],
+        ["jobs", "watch"],
+        ["nodes", "categories"],
+        ["nodes", "downstream"],
+        ["nodes", "ls"],
+        ["nodes", "path"],
+        ["nodes", "search"],
+        ["nodes", "show"],
+        ["nodes", "types"],
+        ["nodes", "upstream"],
+        ["nodes", "widget-catalog"],
+        ["model", "list-folders"],
+        ["model", "list-folder"],
+        ["model", "search"],
+        ["model", "show"],
+        ["templates", "ls"],
+        ["templates", "show"],
+        ["templates", "check"],
+        ["workflow", "validate"],
+        ["workflow", "ls-nodes"],
+        ["workflow", "notes"],
+        ["workflow", "print"],
+        ["workflow", "slots"],
+        ["workflow", "models"],
+        ["workflow", "list"],
+        ["run"],
+        ["run-template"],
+        ["upload"],
+        ["download"],
+        ["free"],
+        ["preview"],
+        ["jobs", "cancel"],
+        ["templates", "fetch"],
+        ["templates", "get"],
+        ["templates", "refresh"],
+        ["workflow", "add-node"],
+        ["workflow", "apply"],
+        ["workflow", "capture"],
+        ["workflow", "clear"],
+        ["workflow", "compose"],
+        ["workflow", "connect"],
+        ["workflow", "decompose"],
+        ["workflow", "define-subgraph"],
+        ["workflow", "delete"],
+        ["workflow", "delete-node"],
+        ["workflow", "delete-nodes"],
+        ["workflow", "disconnect"],
+        ["workflow", "foreach"],
+        ["workflow", "fragment"],
+        ["workflow", "get"],
+        ["workflow", "insert-workflow"],
+        ["workflow", "reset-doc"],
+        ["workflow", "save"],
+        ["workflow", "set-node-field"],
+        ["workflow", "set-slot"],
+        ["workflow", "set-widget"],
+        ["workflow", "vary"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "COMFY_SECRETS_PATH": "comfy-cli/secrets.json"
+    }
+  },
+  "auth": {
+    "flow": "none",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Server address",
+        "env": "COMFY_LOCAL_URL",
+        "default": "http://127.0.0.1:8188",
+        "placeholder": "http://127.0.0.1:8188",
+        "hint": "Where ComfyUI is running: http://, a host and a port.",
+        "pattern": "http://([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))/?"
+      }
+    ],
+    "secrets": [
+      {
+        "name": "api_key",
+        "label": "Comfy API key",
+        "env": "COMFY_API_KEY",
+        "required": false,
+        "create_url": "https://platform.comfy.org/profile/api-keys",
+        "create_note": "Only for workflows with paid partner nodes (Flux Pro, Kling, and others). Leave empty otherwise."
+      }
+    ],
+    "test_args": [
+      "system-stats"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "ComfyUI (comfy-cli, JSON, the member's own server): run image and video workflows, watch jobs, fetch outputs.",
+    "recommend_when": "Use for AI image or video generation on the member's own ComfyUI server: text-to-image, image-to-video, upscaling and other workflows or official templates, watching jobs and downloading outputs, on their GPU. Not for cloud runs with no server (Replicate) or 3D scenes (Blender).",
+    "capability_tags": [
+      "image-generation",
+      "video-generation",
+      "comfyui",
+      "workflows",
+      "media",
+      "upscaling",
+      "templates"
+    ],
+    "quick_examples": [
+      "system-stats: check the server is up and see its GPU memory",
+      "run --workflow txt2img_api.json --wait: queue an API-format workflow and wait for it",
+      "run --prompt \"a red fox at dusk\" --set checkpoint=sd_xl_base_1.0.safetensors --wait: text to image with the built-in default workflow",
+      "download <prompt_id> --out-dir renders/: save a finished job's images or videos",
+      "templates ls --type video: browse the official workflow templates (add --refresh to re-fetch the gallery now, in the call, rather than in the background)",
+      "templates get -w type=video -w model=wan: filter the gallery with -w key=value (the long form --where is refused)",
+      "run --workflow wan_video_api.json: for a long video run, submit without --wait, then jobs wait <prompt_id> --timeout 100 until it reports completed, so no single call outlives the 120 s call timeout",
+      "nodes search upscale: find node classes installed on the server"
+    ],
+    "safety_notes": [
+      "Workflows run on the member's ComfyUI server and use its GPU. run --allow-spend lets partner nodes spend the member's Comfy credits: pass it only when the member asked for that model.",
+      "upload sends local files to the ComfyUI server's input folder; workflow delete and save --replace change the server's saved workflows; free unloads its models.",
+      "Always pass download --out-dir: without it, outputs go to a comfy.yaml project's outputs folder above the working folder. download fetches the URLs saved in the job's record.",
+      "Templates come from the Comfy-Org/workflow_templates main branch on GitHub, and may need custom nodes or models the server does not have. Check them with templates check first.",
+      "Pill never installs, launches, stops or updates ComfyUI or its custom nodes, and never signs in to Comfy Cloud: those commands are blocked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "raw.githubusercontent.com"
+    ],
+    "files": [
+      "~/Library/Application Support/comfy-cli",
+      "%LOCALAPPDATA%\\comfy-cli"
+    ]
+  }
+}

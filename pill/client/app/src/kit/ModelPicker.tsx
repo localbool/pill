@@ -1,0 +1,1098 @@
+// The unified model picker (spec 5.4; ruling 41): one part wherever a model is chosen. It chooses three things in one
+// place, the harness, the model and the effort, and applies every change at once: there is no button to confirm.
+//
+// Two makes of the same four parts. Desktop: the library's Popover from the control that opened it, 344 wide, 4 under
+// the control (or above it, by the library's own collision rule), its start on the control's start. Phone: the same
+// Popover presented as a sheet from the foot, titled "Model" with Close; the field does not take the focus there, or
+// the keyboard would cover the list.
+//
+//   1. Search: "Search models", over the name only, across every harness. While there is text the strip is set aside.
+//   2. The strip: Favourites (a star), one mark per harness, then a plus, the link "Add models".
+//   3. The list: a row is one model under one harness. On the desktop a row under the pointer or the keys shows its
+//      effort's name, one bar per effort, and its star; a press on a bar chooses the model with that effort and closes.
+//      On the phone the chosen row says its effort in a chip, and every row ends in its star.
+//   4. The dock: the chosen model's effort slider, and its harness switch where more than one harness runs it; under
+//      the slider, where the model is offered at more than one speed, the speed control (Standard, Fast, Ultra Fast).
+//      Standard is always first and the default: nothing here ever picks a faster speed on its own.
+//
+// The box is sized to the view it shows (a harness's rows, or Favourites), as it opens and on a change of view, and
+// kept while a search narrows the list, so nothing jumps as one types. Favourites
+// ride on the member's interface preferences (`Member.ui_prefs.favorite_models`, `member.set_ui_prefs`), so they are
+// the same on every device; a screen may give its own store (`favs`). The view, the search and the scroll are not kept.
+//
+// Screens reach it through `thread/Picker.tsx`, which draws where a thread runs as a chip of its own beside it; the
+// new project sheet mounts it directly. Either way the screen gives it the shared catalogue (`thread/pickerData.ts`,
+// worked out once for every picker on the screen): its rows, their lookups (`index`), the stars and the pictures.
+
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { favoriteModelKey, resolveMemberUiPrefs, toggleFavoriteModel } from "@pill/sync";
+import type { FavoriteModel } from "@pill/sync";
+import { status, the, useRow } from "../sync";
+import { Ic, Pg, markOf as markIdOf } from "../ui";
+import { hapticTick } from "../platform/haptics";
+import { afterFonts } from "../md/codeStop";
+import { onAddressChange, phone } from "./frame";
+import { useLeaving } from "./leaving";
+import {
+  ADD_MODELS,
+  DOCK_ROOM,
+  FAVS,
+  PICK_WORDS as W,
+  SPEED_LABELS,
+  barHeight,
+  chipFaceOf,
+  cycleKey,
+  dockKind,
+  effortFor,
+  effortWord,
+  emptyWords,
+  favKey,
+  fillShare,
+  harnessName,
+  harnessesOf,
+  keptEffort,
+  openChange,
+  mostRows,
+  openScroll,
+  openingView,
+  viewRows,
+  readValue,
+  rowLabel,
+  rowIn,
+  rowName,
+  rowOf,
+  rowSpeeds,
+  sameValue,
+  shownRows,
+  speedBolts,
+  speedFor,
+  speedOn,
+  stateIsFault,
+  stopIndex,
+  stopKey,
+  stopNamesShown,
+  stopsOf,
+  swapHarness,
+  tabStopOf,
+  twinsOf,
+} from "./modelPick";
+import type { DockKind, PickRow, PickValue, RowIndex } from "./modelPick";
+import "./model-picker.css";
+
+export type { PickRow, PickValue, RowIndex };
+
+/** Where the stars are kept: `has` may be reactive; `toggle` turns one on or off. */
+export interface Favs {
+  has(key: string): boolean;
+  toggle(key: string): void;
+}
+
+/**
+ * The member's own stars (`Member.ui_prefs.favorite_models`), the same on every device. A star turns at once on this
+ * screen and is sent with `member.set_ui_prefs`; the member row's answer takes its place when it comes.
+ */
+export function useMemberFavs(): Favs {
+  const me = useRow("member", () => status()?.member ?? null);
+  const [mine, setMine] = createSignal<FavoriteModel[] | null>(null);
+  createEffect(me, () => {
+    setMine(null);
+  });
+  const prefs = createMemo(() => {
+    const p = resolveMemberUiPrefs(me() ?? null);
+    const m = mine();
+    return m ? { ...p, favoriteModels: m } : p;
+  });
+  // The stars as a set of keys, made once per change of them: every row of every open asks `has`, and a walk of the
+  // member's list for each would be rows times stars.
+  const stars = createMemo(() => favSet(prefs().favoriteModels));
+  const split = (key: string): [string, string] => {
+    const at = key.indexOf("\u0001");
+    return at < 0 ? [key, ""] : [key.slice(0, at), key.slice(at + 1)];
+  };
+  return {
+    has: (key) => stars().has(key),
+    toggle: (key) => {
+      const [harness, model] = split(key);
+      const next = toggleFavoriteModel(prefs(), { harness, model });
+      setMine(next);
+      try {
+        the().setMemberUiPrefs({ favorite_models: next });
+      } catch {
+        // No hub yet: the star holds on this screen only.
+      }
+    },
+  };
+}
+
+/**
+ * The member's stars as a set of `favKey`s, the same as `isFavoriteModel` answers one by one (the sync package's
+ * `favoriteModelKey`: harness and model, as saved).
+ */
+export function favSet(list: readonly FavoriteModel[] | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const f of list ?? []) if (f) out.add(favoriteModelKey(f));
+  return out;
+}
+
+/** A harness's own picture (`harness.set_icon`) by its id, where it has one. */
+export type IconOf = (harness: string | null | undefined) => string | null;
+
+/**
+ * A harness's mark, by its id or its name: its own picture where the screen gives one (`icon`), else the app's own
+ * marks (`Pg`), the server for one it has none for.
+ */
+export function HarnessMark(props: { harness: string | null | undefined; icon?: string | null; small?: boolean }): JSX.Element {
+  return (
+    <span class={props.small ? "u-mp-mk s" : "u-mp-mk"} aria-hidden="true">
+      <Pg harness={props.harness} icon={props.icon ?? null} />
+    </span>
+  );
+}
+
+/**
+ * The speed's mark: one bolt for Fast, two for Ultra Fast (the sprite's bolt, twice side by side), so the tier reads
+ * where its word has no room.
+ */
+export function Bolts(props: { n: 1 | 2; class?: string }): JSX.Element {
+  const d = "M13 3.5 5.5 13.5H11l-1 7 7.5-10H12l1-7Z";
+  return (
+    <svg class={[props.class ?? "u-ic", props.n === 2 ? "u-mp-2" : ""].filter(Boolean).join(" ")} viewBox={props.n === 2 ? "0 0 36 24" : "0 0 24 24"} aria-hidden="true">
+      <path d={d} />
+      <Show when={props.n === 2}>
+        <path d={d} transform="translate(12 0)" />
+      </Show>
+    </svg>
+  );
+}
+
+/** A row's mark: by its harness's name (the app's marks know both), with the picture its harness id has. */
+const markOf = (r: PickRow, iconOf: IconOf | undefined, small?: boolean): JSX.Element => <HarnessMark harness={r.harnessName ?? r.harness} icon={iconOf?.(r.harness)} small={small} />;
+
+export interface ModelPickerProps {
+  /** The catalogue: one entry a row. A function is read as the picker opens. */
+  rows: readonly PickRow[] | (() => readonly PickRow[]);
+  value: Partial<PickValue> | null | undefined;
+  /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
+  onChange: (v: PickValue) => void;
+  /** The chip's words with no model: "Choose a model", "Auto", "Default model", "Add". */
+  none?: string;
+  /** The words of a first row that picks no model ("Auto", "Default model"). Left out, there is no such row. */
+  clear?: string;
+  /** The word of a first stop that clears the effort. Left out, there is no such stop. */
+  unset?: string;
+  /** The box's name, and the chip's. A function of the value and its row on the chip. */
+  label?: string | ((v: PickValue, row: PickRow | null) => string);
+  favs?: Favs;
+  /** Where the plus goes. Left out, Settings, Models. */
+  add?: string;
+  /** The screen is stopped until a model is chosen: with none, the chip's words are in the fault colour. */
+  fault?: boolean;
+  disabled?: boolean;
+  /** Where it opens: under the control unless it sits low on the screen, as a composer's chip does ("top"). */
+  side?: "top" | "bottom";
+  onClose?: () => void;
+  /** Handed the picker's own open, for a caller that opens it without a press on its chip (the composer's `/model`). */
+  opener?: (open: () => boolean) => void;
+  class?: string;
+  /** A harness's own picture (`harness.set_icon`), by its id: on the chip, the strip, the rows and the dock. */
+  iconOf?: IconOf;
+  /**
+   * The catalogue's lookups (`indexRows`), kept by the screen with its rows: a shut chip finds its row through them
+   * and never reads the catalogue. Left out, a shut chip walks `rows`.
+   */
+  index?: () => RowIndex;
+  /**
+   * Whether a speed (service tier) may be picked here. Left out, yes: a model offered at more than one speed shows the
+   * speed control, and the chip says a speed faster than Standard. False where the hub takes none (Dictation's and
+   * Memory's cleanup, a project a thread proposes): no control, nothing on the chip, and the value names no speed.
+   */
+  allowSpeed?: boolean;
+}
+
+/** The chip that opens the picker, and the picker. */
+export function ModelPicker(props: ModelPickerProps): JSX.Element {
+  const favs = props.favs ?? useMemberFavs();
+  const [open, setOpen] = createSignal(false);
+  const rowsNow = () => (typeof props.rows === "function" ? props.rows() : props.rows) ?? [];
+  // The catalogue as it was when the picker opened: the box is sized to it, and a row never moves under the pointer.
+  const [rows, setRows] = createSignal<readonly PickRow[]>([]);
+  const speeds = () => props.allowSpeed !== false;
+  const value = createMemo(() => {
+    const v = readValue(props.value);
+    if (!speeds()) delete v.speed;
+    return v;
+  });
+  // Shut, the chip reads only its own row: through the screen's lookups where it has them (a map read), else a walk.
+  // Open, the row in what it offers; a saved model it does not offer (a narrower picker's) keeps the row the shut chip
+  // showed, so the chip's mark does not change as it opens.
+  const face = createMemo(() => {
+    const v = value();
+    const shared = () => (props.index ? rowIn(props.index(), v) : null);
+    const row = open() ? (rowOf(rows(), v) ?? shared()) : props.index ? shared() : rowOf(rowsNow(), v);
+    return chipFaceOf(row, v, props.none, props.label, speeds());
+  });
+  // The chip's mark, where there is one to draw: a model asked for by name alone has no harness, and keeps no room for one.
+  const chipHarness = () => (face().row ? (face().row!.harnessName ?? face().row!.harness) : value().harness);
+  const chipIcon = () => props.iconOf?.(face().row?.harness ?? value().harness) ?? null;
+  const boxLabel = () => (typeof props.label === "string" ? props.label : props.label ? face().label : W.title);
+  let box: HTMLElement | undefined;
+  // The view the panel shows: the one it opens on (PickPanel's own `openingView`), then each the strip picks. And
+  // what its dock holds (the chosen model's efforts, speeds or second harness): the box holds the dock's room only then.
+  let at: string | null = null;
+  let docked: DockKind | null = null;
+  // A search's results (across every harness), and the most rows the box has grown to for it: while there is text the
+  // box grows to show them, up to the longest view, and never shrinks as the words narrow them; cleared, or another
+  // view, it is the view's height again.
+  let found: number | null = null;
+  let grown = 0;
+  const size = () => {
+    if (!box) return;
+    const rs = rows();
+    const stars = rs.filter((r) => favs.has(favKey(r.harness, r.model))).length;
+    const view = at ?? openingView(rs, untrack(value), (k) => favs.has(k));
+    let n = viewRows(rs, view, stars, !!props.clear);
+    if (found !== null) n = grown = Math.max(grown, n, Math.min(found, mostRows(rs, stars, !!props.clear)));
+    box.style.setProperty("--u-mp-rows", String(n));
+    // The dock takes room only while it shows: a chosen model with no effort, one speed and no second harness (or none
+    // chosen) leaves no blank band under the rows. Choosing one with efforts keeps the picker open and brings the dock
+    // in; the speed control adds its row only for a model offered at more than one speed (Standard-only: +0px).
+    const room = DOCK_ROOM[docked ?? dockKind(rs, rowOf(rs, untrack(value)), speeds())];
+    if (room === null) box.style.removeProperty("--u-mp-dock");
+    else box.style.setProperty("--u-mp-dock", room);
+  };
+  const shut = (o: boolean) => {
+    const change = openChange(untrack(open), o);
+    if (!change) return;
+    if (change === "open") {
+      at = null;
+      docked = null;
+      found = null;
+      grown = 0;
+      // Opened again while it is still going (the same box, its exit not done), the room its last placement left would
+      // hold it as ui-sdk measures it afresh: a chip lower down would keep that squeezed box below it instead of
+      // flipping it above. The placement writes the room again as it places it.
+      box?.style.removeProperty("--available-height");
+      box?.style.removeProperty("--available-width");
+      setRows(untrack(rowsNow));
+    }
+    setOpen(o);
+    if (change === "close") props.onClose?.();
+  };
+  // Opened by its caller (`/model`): as a press on its chip would, never while it is turned off.
+  untrack(() => props.opener)?.(() => {
+    if (props.disabled) return false;
+    shut(true);
+    return true;
+  });
+  // Sized to the rows it opened on, whenever they are set while it is open: the box may be made (`ref`) before the
+  // rows it shows have come, and a sheet measures its box as it springs up.
+  createEffect(
+    () => (open() ? rows() : null),
+    (rs) => {
+      if (rs) size();
+    },
+  );
+  // K18: it closes when the address changes under it.
+  onAddressChange(() => untrack(open) && shut(false));
+  // Beside its chip, it is seen going back toward it (its rows go as it closes, so its picture does). The phone's sheet
+  // is the library's, with its own way out.
+  useLeaving(
+    open,
+    () => (phone() ? null : box),
+    () => "pop",
+  );
+  return (
+    // The phone's sheet is modal (the page behind inert and held still, behind the kit's scrim); the desktop's popover
+    // keeps the focus inside it and leaves the page live (Review 1, M6).
+    <Popover open={open()} onOpenChange={shut} modal={phone() ? true : "trap-focus"} presentation={phone() ? "sheet" : "popover"}>
+      <PopoverTrigger
+        class={["u-btn u-mp-chip", props.fault && !value().model ? "u-mp-fault" : "", props.class ?? ""].filter(Boolean).join(" ")}
+        aria-label={face().label}
+        aria-haspopup="dialog"
+        disabled={props.disabled}
+      >
+        <Show when={value().model && (markIdOf(chipHarness()) || chipIcon())}>
+          <HarnessMark harness={chipHarness()} icon={chipIcon()} />
+        </Show>
+        <span class="u-mp-chip-n">{face().name}</span>
+        <Show when={face().effort}>
+          <span class="u-mp-chip-e">{face().effort}</span>
+        </Show>
+        {/* Standard adds nothing; Fast and Ultra Fast a bolt or two and the word (the word leaves on a narrow line). */}
+        <Show when={face().bolts && face().speed}>
+          <span class="u-mp-chip-s">
+            <Bolts n={face().bolts as 1 | 2} class="u-mp-bolt" />
+            <span>{face().speed}</span>
+          </span>
+        </Show>
+        <Ic i="i-down" class="u-ic" />
+      </PopoverTrigger>
+      <PopoverContent
+        class={phone() ? "u-mp u-mp-sheet u-on-float u-kit" : "u-mp u-on-float u-kit"}
+        side={props.side ?? "bottom"}
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+        initialFocus={phone() ? "content" : ".u-mp-q"}
+        aria-label={boxLabel()}
+        ref={(el: HTMLElement) => {
+          box = el;
+          size();
+        }}
+      >
+        <Show when={phone()}>
+          <div class="u-mp-sheet-h">
+            <h2>{W.title}</h2>
+            <PopoverClose class="u-ib" aria-label={W.close} title={W.close}>
+              <Ic i="i-x" class="u-ic" />
+            </PopoverClose>
+          </div>
+        </Show>
+        <Show when={open()}>
+          <PickPanel
+            rows={rows()}
+            value={value()}
+            onChange={props.onChange}
+            clear={props.clear}
+            unset={props.unset}
+            speeds={speeds()}
+            favs={favs}
+            add={props.add ?? ADD_MODELS}
+            close={() => shut(false)}
+            iconOf={props.iconOf}
+            onView={(id) => {
+              at = id;
+              grown = 0;
+              size();
+            }}
+            onFind={(n) => {
+              if (n === found) return;
+              if (n === null) grown = 0;
+              found = n;
+              size();
+            }}
+            onDock={(kind) => {
+              if (kind === docked) return;
+              docked = kind;
+              size();
+            }}
+          />
+        </Show>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+interface PanelProps {
+  rows: readonly PickRow[];
+  value: PickValue;
+  onChange: (v: PickValue) => void;
+  clear?: string;
+  unset?: string;
+  /** A speed may be picked (`ModelPicker`'s `allowSpeed`). Left out, yes. */
+  speeds?: boolean;
+  favs: Favs;
+  add: string;
+  close: () => void;
+  iconOf?: IconOf;
+  /** The strip chose a view: the box takes that view's height. */
+  onView?: (view: string) => void;
+  /** What the dock holds changed (the chosen model's efforts, speeds or second harness): the box takes its room. */
+  onDock?: (kind: DockKind) => void;
+  /** A search's results across every harness, or `null` with no text: the box grows to show them, never shrinks. */
+  onFind?: (n: number | null) => void;
+}
+
+/** The four parts: search, the strip, the list, the dock. The same node on both frames. */
+export function PickPanel(props: PanelProps): JSX.Element {
+  const rows = () => props.rows;
+  const [v, setV] = createSignal<PickValue>(untrack(() => props.value));
+  // A value given from outside is drawn, and calls nothing.
+  createEffect(
+    () => props.value,
+    (nv) => {
+      if (!sameValue(nv, untrack(v))) setV(nv);
+    },
+  );
+  const cur = createMemo(() => rowOf(rows(), v()));
+  const [starred, setStarred] = createSignal(0);
+  const isFav = (key: string) => (starred(), props.favs.has(key));
+  const [q, setQ] = createSignal("");
+  const [view, setView] = createSignal(untrack(() => openingView(rows(), v(), isFav)));
+  // The list is drawn again on a change of view, typing, a choice, a change of effort or of harness: a star turned off
+  // in Favourites stays until then, so a slip can be put right.
+  const [drawn, setDrawn] = createSignal(0);
+  const redraw = () => setDrawn((n) => n + 1);
+  const shown = createMemo(() => {
+    drawn();
+    const text = q();
+    const at = view();
+    return untrack(() => shownRows(rows(), at, text, isFav));
+  });
+  // While there is text the search looks across every harness: the box hears how many it found (none while empty).
+  createEffect(
+    () => (q().trim() ? shown().length : null),
+    (n) => {
+      props.onFind?.(n);
+    },
+  );
+  // The last thing done was a key: a row walked to shows what a pointed one does.
+  const [kb, setKb] = createSignal<string | null>(null);
+  const [stop, setStop] = createSignal<string | null>(null);
+  let field: HTMLInputElement | undefined;
+  let list: HTMLDivElement | undefined;
+  let wrap: HTMLDivElement | undefined;
+  let inn: HTMLDivElement | undefined;
+  let foot: HTMLDivElement | undefined;
+  const isPhone = () => phone();
+  const speeds = () => props.speeds !== false;
+
+  // It opens with the chosen row in sight. Until a person does anything in it, each size its placement gives the list
+  // (the room above or below the chip, an iPad's keys coming up) places it again; from then on the scroll is theirs.
+  // Only the list scrolls: never the panel, whose search stays in sight, nor the page (as `scrollIntoView` would).
+  let touched = false;
+  const touch = () => {
+    touched = true;
+  };
+  const place = () => {
+    const c = untrack(cur);
+    if (!c || !wrap || !list) return;
+    const row = rowEls().find((el) => el.dataset.k === keyOf(c));
+    if (row) wrap.scrollTop = openScroll(row.offsetTop - list.offsetTop, row.offsetHeight, wrap.clientHeight, wrap.scrollHeight - wrap.clientHeight);
+  };
+  const reveal = () => {
+    if (!touched) place();
+  };
+
+  const emit = (nv: PickValue) => {
+    // A model, a harness's twin, an effort or a speed chosen clicks under the finger, as a picker's wheel does.
+    hapticTick();
+    touch();
+    // Standard is said by naming no speed (`readValue`); a screen that offers none never names one.
+    const out = readValue(nv);
+    if (!speeds()) delete out.speed;
+    setV(out);
+    props.onChange({ ...out });
+  };
+  const show = (id: string) => {
+    setView(id);
+    props.onView?.(id);
+    touch();
+    setQ("");
+    if (field) field.value = "";
+    redraw();
+    if (wrap) wrap.scrollTop = 0;
+  };
+  /** The strip's own choice of view (a press, or an arrow key): it clicks under the finger, as a picker's wheel does. */
+  const pickView = (id: string) => {
+    if (id !== untrack(view)) hapticTick();
+    show(id);
+  };
+  /**
+   * Chooses a row's model. `shut`: the press was on a bar, or Enter in the field: model, harness and effort in one. A
+   * speed goes with the model it was picked for: another model starts at Standard (a bar's press closes the picker at
+   * once, so nothing unseen is ever carried to it); the same model keeps it as far as this row offers it.
+   */
+  const choose = (r: PickRow, effort: string | null, shut: boolean) => {
+    emit({ model: r.model, harness: r.harness, effort: effort ?? null, speed: r.model === v().model ? speedOn(r, v().speed, speeds()) : null });
+    // A model with efforts or speeds keeps the picker open: the dock is then right for it.
+    if (shut || !((r.efforts?.length ?? 0) || rowSpeeds(r, speeds()).length)) return props.close();
+    redraw();
+  };
+  const swap = (r: PickRow) => {
+    const c = cur();
+    if (!c || r === c) return;
+    // The list follows to the new harness when it was showing the old one's.
+    const follow = !q().trim() && view() === c.harness;
+    emit(swapHarness(r, v().effort, v().speed ?? null, speeds()));
+    if (follow) {
+      setView(r.harness);
+      // The box takes the new harness's height, as the strip's own change of view does.
+      props.onView?.(r.harness);
+    }
+    redraw();
+    // Another harness's list, the chosen row elsewhere in it: brought into sight, as on opening.
+    if (follow) {
+      flush();
+      place();
+    }
+  };
+
+  // ---- the strip -------------------------------------------------------------------------------------------------
+  const harnesses = createMemo(() => harnessesOf(rows()));
+  const views = () => [FAVS, ...harnesses().map((x) => x.id)];
+  const stripKeys = (e: KeyboardEvent) => {
+    const all = views();
+    const to = cycleKey(e.key, all.indexOf(view()), all.length);
+    if (to === null) return;
+    e.preventDefault();
+    pickView(all[to]!);
+    (e.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-view="${CSS.escape(all[to]!)}"]`)?.focus();
+  };
+
+  // ---- the list: one tab stop, the arrows do the rest ------------------------------------------------------------
+  const keyOf = (r: PickRow) => favKey(r.harness, r.model);
+  // The shown rows' keys, once per list; the stop, once per change of it. Every row reads the stop for its tabindex,
+  // so it is a memo: read, it walks nothing (a plain function here was every row times every row, on each redraw).
+  const shownKeys = createMemo(() => new Set(shown().map(keyOf)));
+  const tabStop = createMemo(() => {
+    const c = cur();
+    const first = shown()[0];
+    return tabStopOf(shownKeys(), first ? keyOf(first) : null, stop(), c ? keyOf(c) : null, !!props.clear && !q().trim());
+  });
+  const rowEls = () => [...(list?.querySelectorAll<HTMLElement>(":scope > .u-mp-row") ?? [])];
+  const ctrls = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>("button")];
+  const focusIn = (row: HTMLElement, c = "pick", j = 0) => {
+    const bars = [...row.querySelectorAll<HTMLButtonElement>(".u-mp-bar")];
+    const to = c === "bar" && bars.length ? bars[Math.max(0, Math.min(bars.length - 1, j))] : c === "star" ? row.querySelector<HTMLElement>(".u-mp-star") : null;
+    setKb(row.dataset.k ?? null);
+    (to ?? row.querySelector<HTMLElement>(".u-mp-pick"))?.focus();
+  };
+  const listKeys = (e: KeyboardEvent) => {
+    const b = (e.target as HTMLElement).closest("button");
+    const row = b?.closest<HTMLElement>(".u-mp-row");
+    if (!b || !row) return;
+    const all = rowEls();
+    const i = all.indexOf(row);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      if (e.key === "ArrowUp" && i === 0) return field?.focus();
+      const to = e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : Math.max(0, Math.min(all.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+      const bars = [...row.querySelectorAll(".u-mp-bar")];
+      focusIn(all[to]!, b.dataset.c, bars.indexOf(b));
+    } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const cs = ctrls(row);
+      const to = cs[cs.indexOf(b) + (e.key === "ArrowRight" ? 1 : -1)];
+      if (!to) return;
+      e.preventDefault();
+      setKb(row.dataset.k ?? null);
+      to.focus();
+    }
+  };
+  const fieldKeys = (e: KeyboardEvent) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      // Enter takes the first match once something is typed, and the picker is done.
+      const first = shown()[0];
+      if (q().trim() && first) choose(first, keptEffort(v().effort, first.efforts ?? []), true);
+    } else if (e.key === "ArrowDown") {
+      // With nothing typed, the row Tab goes to (the chosen one, which the list opened on); else the first match.
+      const all = rowEls();
+      const to = (!q().trim() && all.find((el) => el.dataset.k === tabStop())) || all[0];
+      if (!to) return;
+      e.preventDefault();
+      focusIn(to);
+    }
+  };
+
+  // ---- a row -----------------------------------------------------------------------------------------------------
+  const Row = (rp: { r: PickRow }): JSX.Element => {
+    const r = rp.r;
+    const k = keyOf(r);
+    const es = r.efforts ?? [];
+    const on = () => cur() === r;
+    const [lit, setLit] = createSignal<number | null>(null);
+    // At rest the bars show the effort the row would get: the one chosen now, where this model offers it.
+    const rest = () => {
+      const e = keptEffort(v().effort, es);
+      return e == null ? -1 : es.indexOf(e);
+    };
+    const upTo = () => lit() ?? rest();
+    const fav = () => isFav(k);
+    return (
+      <div class={{ "u-mp-row": true, "u-mp-kb": kb() === k }} role="listitem" data-k={k} onClick={() => choose(r, keptEffort(v().effort, es), false)}>
+        <button
+          type="button"
+          class="u-mp-pick"
+          data-c="pick"
+          tabindex={tabStop() === k ? 0 : -1}
+          aria-label={rowLabel(r, on())}
+          aria-current={on() ? "true" : undefined}
+          onFocus={() => setStop(k)}
+          onClick={(e) => {
+            e.stopPropagation();
+            choose(r, keptEffort(v().effort, es), false);
+          }}
+        >
+          {markOf(r, props.iconOf)}
+          <span class="u-mp-n">{rowName(r)}</span>
+          <Show when={on()}>
+            <Ic i="i-check" class="u-ic s u-mp-ck" />
+          </Show>
+          <Show when={r.provider}>
+            <span class="u-mp-p">{r.provider}</span>
+          </Show>
+        </button>
+        <span class="u-mp-end">
+          <Show when={r.state}>
+            <span class={stateIsFault(r.state) ? "u-mp-state" : "u-mp-state u-mp-quiet"}>{r.state}</span>
+          </Show>
+          <Show when={!isPhone() && es.length > 0}>
+            <span class="u-mp-eff" aria-hidden="true">
+              {upTo() < 0 ? "" : effortWord(es[upTo()])}
+            </span>
+            <span class="u-mp-bars" onPointerLeave={() => setLit(null)}>
+              <For each={es}>
+                {(e, i) => (
+                  <button
+                    type="button"
+                    class={{ "u-mp-bar": true, "u-mp-lit": i() <= upTo() }}
+                    data-c="bar"
+                    tabindex={-1}
+                    aria-label={`${effortFor(rowName(r))}: ${effortWord(e)}`}
+                    style={{ "--u-mp-bh": `${barHeight(i(), es.length)}px` }}
+                    onPointerEnter={() => setLit(i())}
+                    onFocus={() => setLit(i())}
+                    onBlur={() => setLit(null)}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      choose(r, e, true);
+                    }}
+                  />
+                )}
+              </For>
+            </span>
+          </Show>
+          <Show when={isPhone() && on() && keptEffort(v().effort, es)}>
+            {(e) => <span class="u-chip">{effortWord(e())}</span>}
+          </Show>
+          <button
+            type="button"
+            class="u-mp-star"
+            data-c="star"
+            tabindex={-1}
+            aria-label={W.fav}
+            title={W.fav}
+            aria-pressed={fav() ? "true" : "false"}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              hapticTick();
+              props.favs.toggle(k);
+              setStarred((n) => n + 1);
+            }}
+          >
+            <Ic i="i-star" class={isPhone() ? "u-ic" : "u-ic s"} />
+          </button>
+        </span>
+      </div>
+    );
+  };
+
+  /** The first row of a screen that may have no model: it picks none, and closes. */
+  const ClearRow = (): JSX.Element => {
+    const on = () => !v().model;
+    const pick = () => {
+      emit({ model: null, harness: null, effort: null, speed: null });
+      props.close();
+    };
+    return (
+      <div class="u-mp-row" role="listitem" data-k="" onClick={pick}>
+        <button
+          type="button"
+          class="u-mp-pick"
+          data-c="pick"
+          tabindex={tabStop() === "" ? 0 : -1}
+          aria-label={on() ? `${props.clear}, ${W.chosen}` : props.clear}
+          aria-current={on() ? "true" : undefined}
+          onFocus={() => setStop("")}
+          onClick={(e) => {
+            e.stopPropagation();
+            pick();
+          }}
+        >
+          <span class="u-mp-gap" />
+          <span class="u-mp-n">{props.clear}</span>
+          <Show when={on()}>
+            <Ic i="i-check" class="u-ic s u-mp-ck" />
+          </Show>
+        </button>
+      </div>
+    );
+  };
+
+  // ---- the dock --------------------------------------------------------------------------------------------------
+  const twins = createMemo(() => (cur() ? twinsOf(rows(), cur()!.model) : []));
+  const dock = createMemo(() => dockKind(rows(), cur(), speeds()));
+  const dockOn = () => dock() !== "none";
+  createEffect(dock, (kind) => {
+    props.onDock?.(kind);
+  });
+  // A room too short for the list's two rows and the dock: the panel scrolls whole, and says so (`data-short`), so the
+  // list gives up its own bar and hands the scroll on to the panel at its ends (model-picker.css). Looked at again as
+  // the box, the list or the dock change size (a window resized, the keys coming up, the dock coming in).
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      inn?.toggleAttribute("data-short", inn.scrollHeight > inn.clientHeight + 1);
+      reveal();
+    });
+    queueMicrotask(() => [inn, wrap, foot].forEach((el) => el && ro.observe(el)));
+    onCleanup(() => ro.disconnect());
+  }
+
+  return (
+    <div
+      class="u-mp-in"
+      ref={(el) => {
+        inn = el;
+        // Only listened to: passive, so a wheel over the rows never waits on it.
+        el.addEventListener("wheel", touch, { passive: true });
+      }}
+      onKeyDown={(e) => {
+        touch();
+        if (e.key !== "Tab") setKb(null);
+      }}
+      onPointerDown={() => {
+        touch();
+        setKb(null);
+      }}
+    >
+      <label class="u-mp-find">
+        <Ic i="i-search" class="u-ic s" />
+        <input
+          ref={(el) => (field = el)}
+          class="u-mp-q"
+          type="search"
+          placeholder={W.find}
+          aria-label={W.find}
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="go"
+          onInput={(e) => {
+            touch();
+            setQ(e.currentTarget.value);
+            setStop(null);
+            if (wrap) wrap.scrollTop = 0;
+          }}
+          onKeyDown={fieldKeys}
+        />
+      </label>
+      <div class={{ "u-mp-strip": true, "u-mp-aside": !!q().trim() }}>
+        <div class="u-mp-views" role="radiogroup" aria-label={W.show} onKeyDown={stripKeys}>
+          <button type="button" class="u-mp-view" role="radio" data-view={FAVS} aria-label={W.favs} title={W.favs} aria-checked={view() === FAVS ? "true" : "false"} tabindex={view() === FAVS ? 0 : -1} onClick={() => pickView(FAVS)}>
+            <Ic i="i-star" class="u-ic u-mp-st" />
+          </button>
+          <For each={harnesses()}>
+            {(x) => (
+              <button type="button" class="u-mp-view" role="radio" data-view={x.id} aria-label={x.name} title={x.name} aria-checked={view() === x.id ? "true" : "false"} tabindex={view() === x.id ? 0 : -1} onClick={() => pickView(x.id)}>
+                {markOf(x.row, props.iconOf)}
+              </button>
+            )}
+          </For>
+        </div>
+        <a
+          class="u-mp-add"
+          href={props.add}
+          aria-label={W.add}
+          title={W.add}
+          onClick={(e) => {
+            // A modified press is the browser's: a tab of its own. A plain one closes the picker and goes.
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+            props.close();
+          }}
+        >
+          <Ic i="i-plus" class="u-ic" />
+        </a>
+      </div>
+      <div class="u-mp-list" ref={(el) => (wrap = el)}>
+        <div
+          class="u-mp-rows"
+          role="list"
+          aria-label={W.models}
+          ref={(el) => (list = el)}
+          onKeyDown={listKeys}
+          onFocusOut={(e) => {
+            const row = (e.target as HTMLElement).closest?.(".u-mp-row");
+            if (row && !row.contains(e.relatedTarget as Node | null)) setKb(null);
+          }}
+        >
+          <Show when={props.clear && !q().trim()}>
+            <ClearRow />
+          </Show>
+          <For each={shown()}>{(r) => <Row r={r} />}</For>
+        </div>
+        <div class="u-mp-none" role="status">
+          {shown().length ? "" : emptyWords(rows(), view(), q())}
+        </div>
+      </div>
+      <div class="u-mp-dock" ref={(el) => (foot = el)} hidden={!dockOn()}>
+        <Show when={dockOn() && cur()}>
+          {(c) => (
+            <>
+              <div class="u-mp-dock-h">
+                <span class="u-mp-dock-n">
+                  {markOf(c(), props.iconOf, true)}
+                  <span>{rowName(c())}</span>
+                </span>
+                <Show when={twins().length > 1}>
+                  <HarnessSwitch rows={twins()} cur={c()} onPick={swap} iconOf={props.iconOf} />
+                </Show>
+              </div>
+              <Show when={(c().efforts?.length ?? 0) > 0}>
+                <EffortSlider
+                  row={c()}
+                  effort={v().effort}
+                  unset={props.unset}
+                  onSet={(e) => {
+                    // A saved speed its model or harness no longer offers is never sent again with the effort.
+                    emit({ model: c().model, harness: c().harness, effort: e, speed: speedOn(c(), v().speed, speeds()) });
+                    redraw();
+                  }}
+                />
+              </Show>
+              <Show when={rowSpeeds(c(), speeds()).length > 0}>
+                <SpeedStrip
+                  row={c()}
+                  speeds={rowSpeeds(c(), speeds())}
+                  speed={v().speed ?? null}
+                  onSet={(s) => {
+                    emit({ model: c().model, harness: c().harness, effort: v().effort, speed: s });
+                    redraw();
+                  }}
+                />
+              </Show>
+            </>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+/** One small mark for each harness that runs the chosen model, one on: a radio group named "Harness". */
+function HarnessSwitch(props: { rows: readonly PickRow[]; cur: PickRow; onPick: (r: PickRow) => void; iconOf?: IconOf }): JSX.Element {
+  let group: HTMLDivElement | undefined;
+  return (
+    <div
+      class="u-mp-hs"
+      role="radiogroup"
+      aria-label={W.harness}
+      ref={(el) => (group = el)}
+      onKeyDown={(e) => {
+        const i = props.rows.indexOf(props.cur);
+        const to = cycleKey(e.key, i, props.rows.length);
+        if (to === null) return;
+        e.preventDefault();
+        props.onPick(props.rows[to]!);
+        requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+      }}
+    >
+      <For each={props.rows}>
+        {(r) => (
+          <button
+            type="button"
+            class="u-mp-h"
+            role="radio"
+            aria-checked={r === props.cur ? "true" : "false"}
+            aria-label={harnessName(r)}
+            title={harnessName(r)}
+            tabindex={r === props.cur ? 0 : -1}
+            onClick={() => props.onPick(r)}
+          >
+            {markOf(r, props.iconOf, true)}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/**
+ * The speed control (Option A, owner sign-off): one segment per speed the model is offered at, Standard always first,
+ * then Fast (a bolt) and Ultra Fast (two). A radio group named for the model: the arrows move the choice (the ends
+ * wrap), Space and Enter choose the focused one. The chosen segment is the slider's own ink, so it reads the same on a
+ * popover and a sheet.
+ */
+function SpeedStrip(props: { row: PickRow; speeds: readonly string[]; speed: string | null; onSet: (speed: string | null) => void }): JSX.Element {
+  let group: HTMLDivElement | undefined;
+  // Standard is the pick of none; a speed the model is not offered (or `flex`, never shown) lights no segment.
+  const on = () => props.speed ?? "standard";
+  const focusable = () => (props.speeds.includes(on()) ? on() : props.speeds[0]);
+  const set = (s: string) => {
+    const next = s === "standard" ? null : s;
+    if (next !== (props.speed ?? null)) props.onSet(next);
+  };
+  return (
+    <div
+      class="u-mp-spd"
+      role="radiogroup"
+      aria-label={speedFor(rowName(props.row))}
+      ref={(el) => (group = el)}
+      onKeyDown={(e) => {
+        const all = props.speeds;
+        const to = cycleKey(e.key, Math.max(0, all.indexOf(on())), all.length);
+        if (to === null) return;
+        e.preventDefault();
+        set(all[to]!);
+        requestAnimationFrame(() => group?.querySelector<HTMLElement>(`[data-speed="${all[to]}"]`)?.focus());
+      }}
+    >
+      <For each={props.speeds}>
+        {(s) => (
+          <button type="button" class="u-mp-spd-o" role="radio" data-speed={s} aria-checked={on() === s ? "true" : "false"} tabindex={focusable() === s ? 0 : -1} onClick={() => set(s)}>
+            <Show when={speedBolts(s)}>{(n) => <Bolts n={n() as 1 | 2} />}</Show>
+            <span>{SPEED_LABELS[s] ?? s}</span>
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/**
+ * The effort slider: only the stops the model offers, low to high; with `unset`, a first stop that clears the effort.
+ * The track is filled up to the thumb in the text's colour, deeper with every stop; no hue. A drag follows the pointer
+ * and settles on release as one change; a drag that is cancelled goes back. With no effort set there is no thumb.
+ */
+function EffortSlider(props: { row: PickRow; effort: string | null; unset?: string; onSet: (effort: string | null) => void }): JSX.Element {
+  const es = () => props.row.efforts ?? [];
+  const stops = () => stopsOf(es(), props.unset);
+  const last = () => stops().length - 1;
+  const now = () => stopIndex(stops(), es(), props.effort);
+  const said = (s: string | null) => (s == null ? (props.unset ?? "") : effortWord(s));
+  const [drag, setDrag] = createSignal<{ id: number; k: number; x: number } | null>(null);
+  const at = () => drag()?.k ?? now();
+  let track: HTMLDivElement | undefined;
+  let names: HTMLDivElement | undefined;
+  const setAt = (k: number) => {
+    if (k === now()) return;
+    props.onSet(stops()[k] ?? null);
+  };
+  const where = (x: number) => {
+    const b = track!.getBoundingClientRect();
+    // The first and last dots' inset: half the thumb and 2 (model-picker.css, --u-mp-pad).
+    const pad = b.height / 2 + 6;
+    const n = Math.max(1, last());
+    const px = Math.max(pad, Math.min(b.width - pad, x - b.left));
+    const k = Math.max(0, Math.min(last(), Math.round(((x - b.left - pad) / Math.max(1, b.width - 2 * pad)) * n)));
+    return { x: px, k };
+  };
+  // A name is centred under its dot, and moved in only as far as the track's own ends. Where a ladder is crowded (seven
+  // or eight stops, a phone) a name that would touch its neighbour yields (`stopNamesShown`): the chosen stop and the
+  // two ends are named first. Measured again whenever the chosen stop changes (its name is bolder, so wider), the box
+  // changes size, or the font comes.
+  // Fitted once already (the ResizeObserver's first call, after layout): only then does a face coming in fit them again.
+  let fitted = typeof ResizeObserver === "undefined";
+  const fit = () => {
+    if (!names) return;
+    const g = names.getBoundingClientRect();
+    if (!g.width) return;
+    fitted = true;
+    const els = [...(names.children as unknown as Iterable<HTMLElement>)];
+    const widths: number[] = [];
+    const centres: number[] = [];
+    for (const el of els) {
+      el.style.transform = "";
+      el.classList.remove("u-mp-hide");
+      const b = el.getBoundingClientRect();
+      widths.push(b.width);
+      centres.push(b.left + b.width / 2 - g.left);
+    }
+    const shown = stopNamesShown(widths, centres, g.width, at());
+    els.forEach((el, k) => {
+      const w = widths[k]!;
+      const left = centres[k]! - w / 2;
+      const by = left < 0 ? -left : left + w > g.width ? g.width - (left + w) : 0;
+      if (by) el.style.transform = `translateX(calc(-50% + ${by}px))`;
+      el.classList.toggle("u-mp-hide", !shown[k]);
+    });
+  };
+  // Gone before its names were drawn: neither microtask below arms anything, as its cleanup has already run.
+  let left = false;
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(fit);
+    queueMicrotask(() => {
+      if (left) return;
+      if (names) ro.observe(names);
+    });
+    onCleanup(() => ro.disconnect());
+  }
+  // A web font that comes after the first fit changes the names' widths, not the box's: fitted again once the faces are
+  // in, and as any face loads later (`ready` may have settled before the names' own face started, #51924 m1). Armed
+  // once the names are drawn, and never before the first fit: a `ready` long settled forces no layout as it opens.
+  let faces: (() => void) | undefined;
+  queueMicrotask(() => {
+    if (names && !left) faces = afterFonts(names, () => fitted && fit());
+  });
+  onCleanup(() => {
+    left = true;
+    faces?.();
+  });
+  // The chosen stop (or the one a drag is on) moved, or the ladder changed: the names are fitted again once drawn. Not
+  // as it opens: the ResizeObserver's first call fits them then, after layout, never forcing one in the open's script.
+  createEffect(
+    () => `${at()}:${stops().length}`,
+    (now, was) => {
+      if (was !== undefined && now !== was) queueMicrotask(fit);
+    },
+  );
+  const style = (): Record<string, string> => {
+    const k = at();
+    const d = drag();
+    return {
+      "--u-mp-n": String(Math.max(1, last())),
+      "--u-mp-i": String(Math.max(0, k)),
+      "--u-mp-sh": `${k < 0 ? 0 : fillShare(stops()[k] ?? null, es())}%`,
+      ...(d ? { "--u-mp-x": `${d.x}px` } : {}),
+    };
+  };
+  return (
+    <>
+      <div
+        class={{ "u-mp-sl": true, "u-mp-off": at() < 0, "u-mp-drag": !!drag() }}
+        role="slider"
+        tabindex={0}
+        aria-label={effortFor(rowName(props.row))}
+        aria-orientation="horizontal"
+        aria-valuemin={0}
+        aria-valuemax={last()}
+        aria-valuenow={Math.max(0, at())}
+        aria-valuetext={at() < 0 ? W.notSet : said(stops()[at()] ?? null)}
+        style={style()}
+        onPointerDown={(e) => {
+          if (e.button) return;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          const w = where(e.clientX);
+          setDrag({ id: e.pointerId, k: w.k, x: w.x });
+        }}
+        onPointerMove={(e) => {
+          const d = drag();
+          if (!d || e.pointerId !== d.id) return;
+          const w = where(e.clientX);
+          setDrag({ id: d.id, k: w.k, x: w.x });
+        }}
+        onPointerUp={(e) => {
+          const d = drag();
+          if (!d || e.pointerId !== d.id) return;
+          setDrag(null);
+          setAt(d.k);
+        }}
+        onPointerCancel={() => setDrag(null)}
+        onKeyDown={(e) => {
+          const to = stopKey(e.key, now(), last());
+          if (to === null) return;
+          e.preventDefault();
+          setAt(to);
+        }}
+      >
+        <div class="u-mp-track" ref={(el) => (track = el)}>
+          <div class="u-mp-fill" />
+          <For each={stops()}>{(_, k) => <span class="u-mp-dot" style={{ "--u-mp-k": String(k()) }} />}</For>
+        </div>
+        <div class="u-mp-thumb" />
+      </div>
+      <div class="u-mp-stops" aria-hidden="true" ref={(el) => (names = el)} style={{ "--u-mp-n": String(Math.max(1, last())) }}>
+        <For each={stops()}>
+          {(s, k) => (
+            <span class={{ "u-mp-stop": true, "u-mp-on": k() === at() }} style={{ "--u-mp-k": String(k()) }} onClick={() => setAt(k())}>
+              {said(s)}
+            </span>
+          )}
+        </For>
+      </div>
+    </>
+  );
+}

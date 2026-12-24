@@ -1,0 +1,1170 @@
+//! The hub's end of the pill.link relay (`vendor/pill-link`,
+//! `docs/places.md`).
+//!
+//! Screens anywhere reach the hub with no open port and no tailnet: the hub
+//! dials out to the relay and keeps one connection open, screens dial in to
+//! the relay, and the relay joins them. Everything between a screen and the
+//! hub is encrypted end to end with keys the relay never sees, and the
+//! screen checks the hub's Ed25519 key, from its pairing link, itself.
+//!
+//! - The hub is its Ed25519 key, made once and kept sealed in `keys.db`
+//!   under the hub's master key. It moves only inside `keys.db` when the
+//!   hub moves, and the machine left behind lets it go.
+//! - Off (`connection.relay.on`, the default), nothing here dials anything:
+//!   the hub makes no connection to any relay. [`Relay::run`] follows the
+//!   record and connects when the owner turns it on, to `pill.link` or the
+//!   owner's own relay, and lets go when it is turned off, its address
+//!   changes, or the hub is demoted by a move.
+//! - Each stream a screen opens is the same line to the feed a WebSocket
+//!   is: the bridge hands it to [`crate::clients::Clients::serve_io`], so
+//!   `pair`, `hello`, `get`, commands and everything after go through the
+//!   one code path, one JSON frame per tunnel message.
+//! - A stream that says nothing is closed: a screen has
+//!   [`UNAUTH_TUNNEL_TIMEOUT`] in all, from when its stream is taken, to
+//!   finish the end-to-end handshake and send its first frame (`pair` or
+//!   `hello`), which the feed checks at once. Anyone who knows the hub's
+//!   id can open streams; none of them holds one of the hub's slots for
+//!   longer than that, save one whose `pair` names a pairing link that is
+//!   good, which keeps its slot while the owner is asked to approve it.
+//! - How the connection is right now (connecting, connected, …) is kept in
+//!   memory ([`Relay::status`]) and read live, never written to the
+//!   record: a flaky network does not fill the event log.
+//! - The hub also answers its cards (`/c/{hub_id}/{token}`) on the same
+//!   connection: plain HTTP the relay passes on, answered by
+//!   [`crate::cards::Cards::serve`] ([`serve_card`]). A card is not end to
+//!   end encrypted: it is for whoever holds its link.
+//! - And its download links (`/d/{hub_id}/{token}[/{filename}]`,
+//!   `files.download_link`), on the card queue too, told apart by their
+//!   path and answered by [`crate::file_downloads::serve_download`]: a
+//!   file streamed to whoever holds the link, once (or as many times as
+//!   it allows), never end to end encrypted either.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use pill_link_client::{Accepted, CardResponseHead, HubConnection, HubIdentity, HubOptions, PendingStream, SecureStream};
+use pill_proto::{Millis, Workspace, WORKSPACE_KEY};
+use serde::Serialize;
+use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::cards::Cards;
+use crate::clients::Clients;
+use crate::keys::Keys;
+use crate::record::Record;
+
+/// Where an earlier build kept the hub's Ed25519 seed, beside `keys.db`.
+/// It is read once into `keys.db` (sealed) and removed; nothing writes it.
+pub const LEGACY_IDENTITY_FILE: &str = "relay-identity.key";
+
+/// How long a screen has, once its stream is taken, to finish the
+/// end-to-end handshake and send its first frame, a `pair` or a `hello`:
+/// one deadline for both, so the first frame has only what the handshake
+/// left. Past it the stream is closed.
+pub const UNAUTH_TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How many screens may be proving themselves at once (their end-to-end
+/// handshake, then their first frame, until the feed welcomes them): more
+/// are turned away at once, before any handshake, so streams from anyone
+/// who knows the hub's id cannot pile up tasks or memory.
+pub const UNAUTH_TUNNEL_LIMIT: usize = 32;
+/// The most screens still proving themselves `PILL_HUB_RELAY_UNAUTH_LIMIT`
+/// may let in at once.
+pub const UNAUTH_TUNNEL_LIMIT_MOST: usize = 10_000;
+
+/// When a stream taken now must have proved itself by: `unauth` from now,
+/// or 30 years from now when the clock cannot say that far (a bound set
+/// absurdly large is no bound, never a panic).
+pub(crate) fn deadline_after(unauth: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(unauth).unwrap_or_else(|| now + Duration::from_secs(60 * 60 * 24 * 365 * 30))
+}
+
+/// The unauthenticated tunnels let in at once: `PILL_HUB_RELAY_UNAUTH_LIMIT`
+/// held to `1..=UNAUTH_TUNNEL_LIMIT_MOST`, else [`UNAUTH_TUNNEL_LIMIT`].
+pub fn unauth_limit(set: Option<u64>) -> usize {
+    match set {
+        Some(n) => usize::try_from(n).unwrap_or(usize::MAX).clamp(1, UNAUTH_TUNNEL_LIMIT_MOST),
+        None => UNAUTH_TUNNEL_LIMIT,
+    }
+}
+
+/// How long a stop waits for the screens through the relay to be told the
+/// hub is stopping before their streams are cut.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// How long the feed's side of a tunnel's line may take to open.
+const LINE_OPEN: Duration = Duration::from_secs(10);
+
+/// The pipe between a relay tunnel and the feed: how many bytes may wait in
+/// it. As much as a relay lets a stream have in flight (pill.link's 8 MiB
+/// window), so the pipe never ends up the narrowest part of a long leg.
+pub(crate) const RELAY_PIPE: usize = 8 * 1024 * 1024;
+/// The pipe of a line straight to the hub (`/e2e`): no relay window to fill,
+/// so it stays at Phase 2's 4 MiB (8 MiB here ran LAN 10 MiB reads slower).
+pub(crate) const DIRECT_PIPE: usize = 4 * 1024 * 1024;
+
+/// How long a card request may take to be answered, up to its head: past
+/// it the request is ended and its caller is told the hub failed.
+pub const CARD_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most card requests one connection answers at once.
+pub const CARD_TASKS_MOST: usize = 64;
+
+/// How many card requests one connection answers at once: a quarter of the
+/// streams the relay lets the hub have open (`max_streams`, from its
+/// welcome), held to `1..=CARD_TASKS_MOST`, as the relay itself bounds a
+/// hub's open cards. More are turned away at once.
+pub fn card_tasks(max_streams: u32) -> usize {
+    (usize::try_from(max_streams).unwrap_or(usize::MAX) / 4).clamp(1, CARD_TASKS_MOST)
+}
+
+/// The waits between tries to reach the relay.
+const BACKOFF_FIRST: Duration = Duration::from_millis(250);
+const BACKOFF_MOST: Duration = Duration::from_secs(30);
+
+/// The hub's relay key, kept sealed in `keys.db` ([`Keys::relay_identity_seed`])
+/// and made the first time. A seed an earlier build left in its own file
+/// beside it is taken into `keys.db` once and the file removed.
+pub fn load_identity(keys: &Keys, data: &Path) -> Result<HubIdentity, String> {
+    let legacy = data.join(LEGACY_IDENTITY_FILE);
+    if let Ok(bytes) = std::fs::read(&legacy) {
+        let bytes = zeroize::Zeroizing::new(bytes);
+        if let Ok(seed) = <[u8; 32]>::try_from(bytes.as_slice()) {
+            let seed = zeroize::Zeroizing::new(seed);
+            keys.keep_relay_seed(&seed)?;
+        }
+        remove_legacy(data);
+    }
+    let seed = keys.relay_identity_seed()?;
+    Ok(HubIdentity::from_secret_bytes(&seed))
+}
+
+/// Removes a seed file an earlier build kept, if any.
+pub fn remove_legacy(data: &Path) {
+    let legacy = data.join(LEGACY_IDENTITY_FILE);
+    match std::fs::remove_file(&legacy) {
+        Ok(()) => {
+            if let Ok(dir) = std::fs::File::open(data) {
+                let _ = dir.sync_all();
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("pill-hub: {}: {err}", legacy.display()),
+    }
+}
+
+/// How the hub's connection to the relay is now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayState {
+    /// The owner keeps it off: the hub dials no relay.
+    #[default]
+    Off,
+    /// Dialling the relay, or proving the hub's key to it.
+    Connecting,
+    /// Connected: screens reach the hub through it.
+    Connected,
+    /// The connection dropped; the hub dials again shortly.
+    Disconnected,
+    /// Another process with this hub's key took the hub's place at the
+    /// relay, again and again: this one stopped trying. Turn the relay off
+    /// and on to try again.
+    Replaced,
+    /// It could not connect, or the hub cannot use a relay: `error` says
+    /// why.
+    Error,
+}
+
+/// What [`Relay::status`] answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RelayStatus {
+    pub state: RelayState,
+    /// The relay's origin, while on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+    /// The hub's id at the relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
+    /// When it came to be in this state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Millis>,
+    /// While connected: since when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected_since: Option<Millis>,
+    /// The last thing that went wrong, in a few words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Screens connected through it now.
+    pub tunnels: u64,
+}
+
+/// The hub's end of the relay: its key, the connection while the owner
+/// keeps it on, and how that connection is.
+pub struct Relay {
+    identity: Option<Arc<HubIdentity>>,
+    status: Mutex<RelayStatus>,
+    /// The screens through it: lines open to the feed, and those welcomed.
+    counts: Arc<Counts>,
+    /// Slots for screens still proving themselves ([`UNAUTH_TUNNEL_LIMIT`]).
+    unauth_slots: Arc<Semaphore>,
+    /// How long a stream may say nothing.
+    unauth: Duration,
+    /// The largest message a screen may send before the feed welcomes it,
+    /// and after.
+    limits: Limits,
+    options: HubOptions,
+    /// The owner keeps the relay on (and the hub is not demoted), as the
+    /// record said last: `/pill.json` names the relay key only then.
+    on: Arc<AtomicBool>,
+    /// The hub's cards, which answer card requests ([`Relay::set_cards`]).
+    /// Unset, every card request is turned away.
+    cards: OnceLock<Arc<Cards>>,
+    /// The hub's download links, which answer download requests
+    /// ([`Relay::set_downloads`]). Unset, every one is turned away.
+    downloads: OnceLock<Arc<crate::file_downloads::FileDownloads>>,
+}
+
+/// The screens connected through the relay now.
+#[derive(Default)]
+pub(crate) struct Counts {
+    /// Streams with a line open to the feed, welcomed or not yet.
+    lines: AtomicU64,
+    /// Screens the feed welcomed: what `relay_status.tunnels` says.
+    welcomed: AtomicU64,
+}
+
+/// How large a message from a screen may be: before its `hello` is
+/// answered, as the feed takes a hello (`hello_most`), and after, as the
+/// feed takes any message (`inbound_most`), so a dictation through the
+/// relay is as large as one over a socket.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub before: usize,
+    pub after: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        let feed = pill_sync::Config::default();
+        Limits { before: feed.hello_most, after: feed.inbound_most }
+    }
+}
+
+/// One more on a count while held.
+struct Held(Arc<Counts>, fn(&Counts) -> &AtomicU64);
+
+impl Held {
+    fn new(counts: &Arc<Counts>, which: fn(&Counts) -> &AtomicU64) -> Held {
+        which(counts).fetch_add(1, Ordering::Relaxed);
+        Held(counts.clone(), which)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        (self.1)(&self.0).fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Stops a relay session when dropped: when [`Relay::run`] ends or is
+/// aborted, the session and its connection go with it.
+struct Session {
+    key: Wanted,
+    stop: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    /// Stops it, giving it a while to say goodbye to the relay first.
+    async fn end(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            let abort = task.abort_handle();
+            if tokio::time::timeout(Duration::from_secs(5), task).await.is_err() {
+                abort.abort();
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Relay {
+    /// `identity` is None when the hub's key could not be read or made: the
+    /// relay is then unavailable, and says so when turned on. At most
+    /// `unauth_limit` screens may be proving themselves at once.
+    pub fn new(identity: Option<Arc<HubIdentity>>, unauth: Duration, unauth_limit: usize) -> Arc<Relay> {
+        let limits = Limits::default();
+        // Before a screen is welcomed nothing larger than a hello is taken
+        // from it; the bridge raises the bound once the feed welcomes it.
+        // The relay is told what runs it as `releases.pill.dev` is
+        // (`pill-hub/<version>`): the release alone, never a commit or
+        // anything naming the hub. It dials with `?cards=1&downloads=1`:
+        // card and download requests come on the same connection, answered
+        // by the hub's cards and download links once they are set.
+        let options = HubOptions {
+            handshake_timeout: unauth,
+            max_message: limits.before,
+            user_agent: Some(crate::release::release_user_agent(crate::config::VERSION)),
+            cards: true,
+            downloads: true,
+            ..HubOptions::default()
+        };
+        let hub_id = identity.as_ref().map(|i| i.hub_id().to_string());
+        Arc::new(Relay {
+            identity,
+            status: Mutex::new(RelayStatus { hub_id, since: Some(crate::now_ms()), ..RelayStatus::default() }),
+            counts: Arc::new(Counts::default()),
+            unauth_slots: Arc::new(Semaphore::new(unauth_limit.max(1))),
+            unauth,
+            limits,
+            options,
+            on: Arc::new(AtomicBool::new(false)),
+            cards: OnceLock::new(),
+            downloads: OnceLock::new(),
+        })
+    }
+
+    /// Gives the relay the hub's cards, which answer the card requests that
+    /// come through it from then on. Set once; a second call is ignored.
+    pub fn set_cards(&self, cards: Arc<Cards>) {
+        let _ = self.cards.set(cards);
+    }
+
+    /// Gives the relay the hub's download links (`files.download_link`),
+    /// which answer the download requests that come through it from then
+    /// on. Set once; a second call is ignored.
+    pub fn set_downloads(&self, downloads: Arc<crate::file_downloads::FileDownloads>) {
+        let _ = self.downloads.set(downloads);
+    }
+
+    /// Marks it connected to `origin`, for tests of what reads its status.
+    #[cfg(test)]
+    pub(crate) fn connected_for_test(&self, origin: &str) {
+        self.set(RelayState::Connected, Some(origin), None);
+    }
+
+    /// Whether download requests through it are answered: its links set.
+    pub fn serves_downloads(&self) -> bool {
+        self.downloads.get().is_some()
+    }
+
+    /// Whether the owner keeps the relay on now, kept current while
+    /// [`Relay::run`] follows the record.
+    pub fn on_flag(&self) -> Arc<AtomicBool> {
+        self.on.clone()
+    }
+
+    /// Waits, for a stop, until every screen through the relay was told the
+    /// hub is stopping and its line ended, or [`SETTLE`] passed. Call it
+    /// after the feed was stopped and before the relay task is ended.
+    pub async fn settle(&self) {
+        let end = Instant::now() + SETTLE;
+        while self.counts.lines.load(Ordering::Relaxed) > 0 && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// How the connection is now.
+    pub fn status(&self) -> RelayStatus {
+        let mut status = self.lock().clone();
+        status.tunnels = self.counts.welcomed.load(Ordering::Relaxed);
+        status
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RelayStatus> {
+        self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Moves to `state`, with what went wrong last (kept while it dials
+    /// again), cleared once connected or off.
+    fn set(&self, state: RelayState, relay: Option<&str>, error: Option<String>) {
+        let mut status = self.lock();
+        let now = crate::now_ms();
+        if status.state != state {
+            status.since = Some(now);
+        }
+        status.connected_since = match state {
+            RelayState::Connected if status.state == RelayState::Connected => status.connected_since,
+            RelayState::Connected => Some(now),
+            _ => None,
+        };
+        status.state = state;
+        status.relay = relay.map(str::to_owned);
+        status.error = match state {
+            RelayState::Connected | RelayState::Off => None,
+            _ => error,
+        };
+    }
+
+    /// Follows the record: connected to the relay while the owner keeps it
+    /// on and the hub is not demoted, and to the relay they named; nothing
+    /// otherwise. `clients` is the feed a screen's stream is handed to. A
+    /// new relay address, or the relay turned off and on again (however
+    /// quickly: the record counts each turn on), starts a fresh connection.
+    pub fn run(self: Arc<Self>, record: Record, clients: Option<Arc<Clients>>, mut demoted: watch::Receiver<bool>) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut follow = record.follow();
+            // The relay connected to now; dropped, it stops.
+            let mut current: Option<Session> = None;
+            // Whether anyone may still demote the hub.
+            let mut demotable = true;
+            loop {
+                let _ = follow.borrow_and_update();
+                let want = if *demoted.borrow() { None } else { wanted(&record).await };
+                self.on.store(want.is_some(), Ordering::Relaxed);
+                if current.as_ref().map(|c| &c.key) != want.as_ref() {
+                    if let Some(session) = current.take() {
+                        session.end().await;
+                    }
+                    match (&want, &self.identity, &clients) {
+                        (None, _, _) => self.set(RelayState::Off, None, None),
+                        (Some(want), None, _) => self.set(RelayState::Error, Some(&want.origin), Some("the hub's relay key could not be read or made".into())),
+                        (Some(want), _, None) => self.set(RelayState::Error, Some(&want.origin), Some("this hub serves no screens (PILL_HUB_CLIENTS)".into())),
+                        (Some(want), Some(identity), Some(clients)) => {
+                            let (stop, stopped) = watch::channel(false);
+                            let task = tokio::spawn(self.clone().session(want.origin.clone(), identity.clone(), clients.clone(), stopped));
+                            current = Some(Session { key: want.clone(), stop, task: Some(task) });
+                        }
+                    }
+                }
+                tokio::select! {
+                    changed = follow.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        // Changes come in runs: they are taken together.
+                        // An off and on again inside one is still seen (the
+                        // record counts each turn on).
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    changed = demoted.changed(), if demotable => {
+                        // Nobody will demote the hub any more: only the
+                        // record is followed from here.
+                        demotable = changed.is_ok();
+                    }
+                }
+            }
+            drop(current.take());
+            self.on.store(false, Ordering::Relaxed);
+            self.set(RelayState::Off, None, None);
+        })
+    }
+
+    /// One relay, connected to and connected to again, until `stop`.
+    async fn session(self: Arc<Self>, origin: String, identity: Arc<HubIdentity>, clients: Arc<Clients>, mut stop: watch::Receiver<bool>) {
+        let mut backoff = BACKOFF_FIRST;
+        let mut replaced = 0u32;
+        let most_replaced = self.options.stop_after_replaced.max(1);
+        let mut last_error: Option<String> = None;
+        loop {
+            if *stop.borrow() {
+                return;
+            }
+            self.set(RelayState::Connecting, Some(&origin), last_error.take());
+            let attempt = tokio::select! {
+                attempt = HubConnection::connect_with(&origin, identity.clone(), self.options.clone()) => attempt,
+                _ = stop.changed() => return,
+            };
+            match attempt {
+                Ok(mut connection) => {
+                    let since = Instant::now();
+                    self.set(RelayState::Connected, Some(&origin), None);
+                    // Card requests answered at once on this connection.
+                    let card_slots = Arc::new(Semaphore::new(card_tasks(connection.welcome().limits.max_streams)));
+                    // Cards (and downloads, on the same queue) are waited
+                    // for only while their queue may still give one: it
+                    // ends with the connection, as the streams do.
+                    let mut taking_cards = self.options.cards || self.options.downloads;
+                    loop {
+                        tokio::select! {
+                            next = connection.next_any(taking_cards) => match next {
+                                Some(Accepted::Stream(pending)) => match self.unauth_slots.clone().try_acquire_owned() {
+                                    Ok(slot) => {
+                                        // Its one deadline starts as the
+                                        // slot is taken, not when the task
+                                        // first runs.
+                                        let deadline = deadline_after(self.unauth);
+                                        tokio::spawn(self.clone().tunnel(pending, clients.clone(), slot, deadline));
+                                    }
+                                    // Too many screens proving themselves
+                                    // now: this one is turned away before
+                                    // any handshake, and may try again.
+                                    Err(_) => {
+                                        let _ = tokio::time::timeout(Duration::from_secs(1), pending.reject(pill_link_protocol::close::LIMIT, "too many screens connecting: try again shortly")).await;
+                                    }
+                                },
+                                // A download (`/d`) first: its own link store,
+                                // never the cards, under the same slots.
+                                Some(Accepted::Card(request)) if request.head.is_download() => match (self.downloads.get(), card_slots.clone().try_acquire_owned()) {
+                                    (None, _) => request.reply.abort("this hub serves no downloads"),
+                                    (Some(_), Err(_)) => request.reply.abort("too many download requests"),
+                                    (Some(downloads), Ok(slot)) => {
+                                        let downloads = downloads.clone();
+                                        tokio::spawn(async move {
+                                            crate::file_downloads::serve_download(downloads, request).await;
+                                            drop(slot);
+                                        });
+                                    }
+                                },
+                                Some(Accepted::Card(card)) => match (self.cards.get(), card_slots.clone().try_acquire_owned()) {
+                                    (None, _) => card.reply.abort("this hub serves no cards"),
+                                    // As many as the relay keeps open for
+                                    // the hub are being answered: this one
+                                    // is turned away at once.
+                                    (Some(_), Err(_)) => card.reply.abort("too many card requests"),
+                                    (Some(cards), Ok(slot)) => {
+                                        let cards = cards.clone();
+                                        tokio::spawn(async move {
+                                            serve_card(cards, card).await;
+                                            drop(slot);
+                                        });
+                                    }
+                                },
+                                Some(Accepted::CardsDone) => taking_cards = false,
+                                None => break,
+                            },
+                            _ = stop.changed() => {
+                                connection.close().await;
+                                return;
+                            }
+                        }
+                    }
+                    let why = connection.disconnect();
+                    if why.as_ref().is_some_and(|d| d.code == pill_link_protocol::close::REPLACED) {
+                        replaced = if since.elapsed() >= self.options.replaced_reset_after { 1 } else { replaced.saturating_add(1) };
+                        let said = "another process with this hub's key took its place at the relay".to_owned();
+                        if replaced >= most_replaced {
+                            self.set(RelayState::Replaced, Some(&origin), Some(said));
+                            // Stays so until the owner turns it off (or
+                            // names another relay), which stops this.
+                            let _ = stop.changed().await;
+                            return;
+                        }
+                        self.set(RelayState::Disconnected, Some(&origin), Some(said));
+                        tokio::select! {
+                            _ = tokio::time::sleep(self.options.replaced_backoff) => {}
+                            _ = stop.changed() => return,
+                        }
+                        continue;
+                    }
+                    replaced = 0;
+                    if since.elapsed() > Duration::from_secs(60) {
+                        backoff = BACKOFF_FIRST;
+                    }
+                    let said = why.map(|d| if d.reason.is_empty() { format!("closed ({})", d.code) } else { format!("{} ({})", d.reason, d.code) }).unwrap_or_else(|| "the connection dropped".into());
+                    self.set(RelayState::Disconnected, Some(&origin), Some(said.clone()));
+                    last_error = Some(said);
+                }
+                Err(err) => {
+                    let said = err.to_string();
+                    self.set(RelayState::Error, Some(&origin), Some(said.clone()));
+                    last_error = Some(said);
+                }
+            }
+            // Somewhere between half the wait and all of it, so hubs that
+            // lost the relay together do not all dial at one moment.
+            let half = backoff / 2;
+            let jitter = Duration::from_millis(u64::from(rand_u16()) % (half.as_millis() as u64).max(1));
+            tokio::select! {
+                _ = tokio::time::sleep(half + jitter) => {}
+                _ = stop.changed() => return,
+            }
+            backoff = (backoff * 2).min(BACKOFF_MOST);
+        }
+    }
+
+    /// One stream a screen opened: its end-to-end handshake, then its line
+    /// to the feed. `slot` is one of the slots for screens proving
+    /// themselves, given back once the feed welcomes it or it ends;
+    /// `deadline`, set as it was taken, bounds the handshake and the first
+    /// frame together.
+    async fn tunnel(self: Arc<Self>, pending: PendingStream, clients: Arc<Clients>, slot: OwnedSemaphorePermit, deadline: tokio::time::Instant) {
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), pipe: RELAY_PIPE };
+        handshake_then_bridge(pending.handshake(), |io| clients.serve_io(io, None), bridging).await;
+    }
+}
+
+/// Answers one card request with the hub's cards: the request as
+/// [`Cards::serve`] takes it, then the answer's head, then its body as it is
+/// read, in the relay's frames. Up to the head it has
+/// [`CARD_ANSWER_TIMEOUT`]. A `HEAD`, or a 204, 205 or 304, sends the head
+/// alone. A body that fails to be read is cut off, so its caller never
+/// takes it for whole; a caller that went away ends it too.
+#[doc(hidden)]
+pub async fn serve_card(cards: Arc<Cards>, card: pill_link_client::CardRequest) {
+    let pill_link_client::CardRequest { head, body, mut reply } = card;
+    let bodiless = head.method.eq_ignore_ascii_case("HEAD");
+    let request = crate::cards::http::CardRequest { method: head.method, token: head.token, path: head.path, query: head.query, origin: head.origin, headers: head.headers, body: body.to_vec() };
+    let deadline = tokio::time::Instant::now() + CARD_ANSWER_TIMEOUT;
+    let Ok(answer) = tokio::time::timeout_at(deadline, cards.serve(request)).await else {
+        reply.abort("timed out");
+        return;
+    };
+    let crate::cards::http::CardResponse { status, headers, body } = answer;
+    match tokio::time::timeout_at(deadline, reply.head(status, &CardResponseHead { headers })).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            reply.abort("the answer's head was not sent");
+            return;
+        }
+        Err(_) => {
+            reply.abort("timed out");
+            return;
+        }
+    }
+    if bodiless || matches!(status, 204 | 205 | 304) || body.is_empty() {
+        reply.finish();
+        return;
+    }
+    let mut chunks = body.into_chunks();
+    while let Some(chunk) = chunks.recv().await {
+        match chunk {
+            Ok(bytes) => {
+                // The relay ended the stream (the caller went away, or a
+                // limit): nothing more to send.
+                if reply.body(&bytes).await.is_err() {
+                    reply.abort("the card's stream ended");
+                    return;
+                }
+            }
+            Err(_) => {
+                reply.abort("read failed");
+                return;
+            }
+        }
+    }
+    reply.finish();
+}
+
+/// What the relay wants now: an origin, and which turn on of the relay
+/// (a new one is a fresh connection).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Wanted {
+    origin: String,
+    turn: u64,
+}
+
+/// The relay the owner wants the hub connected to now, if any: whenever
+/// they keep it on, whether or not this hub can use one (when it cannot,
+/// the status says why rather than reading off).
+async fn wanted(record: &Record) -> Option<Wanted> {
+    let ws = record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.ok().flatten()?;
+    let relay = &ws.connection.relay;
+    relay.on.then(|| Wanted { origin: relay.origin().to_owned(), turn: relay.turns_on })
+}
+
+/// A few random bits for the backoff's jitter.
+fn rand_u16() -> u16 {
+    let mut bytes = [0u8; 2];
+    let _ = getrandom::fill(&mut bytes);
+    u16::from_le_bytes(bytes)
+}
+
+/// What a bridge is given beside its stream and the feed.
+pub(crate) struct Bridging {
+    /// When the screen must have sent its first frame by: the same
+    /// deadline its handshake had, so both together take no longer than
+    /// [`UNAUTH_TUNNEL_TIMEOUT`] (or the hub's own bound).
+    pub deadline: tokio::time::Instant,
+    pub limits: Limits,
+    /// A slot for a screen proving itself: given back once the feed
+    /// welcomes it (or the bridge ends).
+    pub slot: Option<OwnedSemaphorePermit>,
+    pub counts: Arc<Counts>,
+    /// How many bytes may wait between the stream and the feed:
+    /// [`RELAY_PIPE`] through a relay, [`DIRECT_PIPE`] straight to the hub.
+    pub pipe: usize,
+}
+
+/// Whether a message from the feed is its welcome: a frame whose `t` is
+/// `welcome`. Only frames before the welcome are looked at, and those are
+/// small.
+fn is_welcome(message: &[u8], most: usize) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Tag<'a> {
+        #[serde(borrow)]
+        t: std::borrow::Cow<'a, str>,
+    }
+    pill_sync::codec::unpack(message, most).ok().and_then(|json| serde_json::from_slice::<Tag>(&json).ok().map(|tag| tag.t == "welcome")).unwrap_or(false)
+}
+
+/// The reason the screen is given in the stream's own close: the feed's
+/// close code first when it is not a plain close (`4001 …` for a device
+/// whose token no longer opens the hub), so the screen acts on it as it
+/// would on a socket's close code.
+fn close_reason(code: u16, reason: &str) -> String {
+    if code == 1000 || code == 1005 {
+        reason.to_owned()
+    } else if reason.is_empty() {
+        code.to_string()
+    } else {
+        format!("{code} {reason}")
+    }
+}
+
+/// Waits for `handshake` until `bridging.deadline`, then [`bridge`]s the
+/// stream it gives, whose first frame must come by that same deadline. A
+/// handshake that fails or is not done in time ends here, and the slot in
+/// `bridging` is given back with it.
+pub(crate) async fn handshake_then_bridge<H>(handshake: H, serve: impl FnOnce(tokio::io::DuplexStream), bridging: Bridging)
+where
+    H: std::future::Future<Output = Result<SecureStream, pill_link_client::ClientError>>,
+{
+    let Ok(Ok(stream)) = tokio::time::timeout_at(bridging.deadline, handshake).await else { return };
+    bridge(stream, serve, bridging).await;
+}
+
+/// Joins one end-to-end stream to the feed, as a line of its own.
+///
+/// The screen's first message must come by `bridging.deadline`, what is
+/// left of the time its handshake had; nothing reaches the feed before
+/// it, and a stream whose deadline already passed is closed at once.
+/// Then the feed is given one end of a pipe and speaks its WebSocket on
+/// it, as it does with any screen, and this side of the pipe passes each
+/// binary message to the stream and each message from the stream back,
+/// one for one. Until the feed welcomes the screen,
+/// nothing larger than a hello is taken from it; once welcomed, as large
+/// as the feed takes from any screen, and its slot among the screens
+/// proving themselves is given back. Either end closing closes the other:
+/// the feed's close code and reason go to the screen in the stream's own
+/// close. A stream closed before it was welcomed gives its slot back before
+/// it is told, so a screen that sees the close finds room again at once.
+pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::DuplexStream), bridging: Bridging) {
+    let Bridging { deadline, limits, mut slot, counts, pipe } = bridging;
+    let (mut to_screen, mut from_screen) = stream.split();
+    from_screen.set_max_message(limits.before);
+    // A frame already waiting is not taken past the deadline either.
+    if tokio::time::Instant::now() >= deadline {
+        slot.take();
+        let _ = to_screen.close("no pair or hello came in time").await;
+        return;
+    }
+    let first = match tokio::time::timeout_at(deadline, from_screen.recv()).await {
+        Ok(Ok(Some(first))) => first,
+        Ok(_) => return,
+        Err(_) => {
+            slot.take();
+            let _ = to_screen.close("no pair or hello came in time").await;
+            return;
+        }
+    };
+    let (feed_end, our_end) = tokio::io::duplex(pipe);
+    serve(feed_end);
+    let _line = Held::new(&counts, |c| &c.lines);
+    // The hub's own output, over memory: no bound but the feed's.
+    let config = WebSocketConfig { max_message_size: None, max_frame_size: None, ..Default::default() };
+    let opened = tokio::time::timeout(LINE_OPEN, tokio_tungstenite::client_async_with_config("ws://relay.pill.link/", our_end, Some(config))).await;
+    let Ok(Ok((socket, _))) = opened else {
+        slot.take();
+        let _ = to_screen.close("the hub is not taking screens now").await;
+        return;
+    };
+    let (mut to_feed, mut from_feed) = socket.split();
+    if to_feed.send(Message::Binary(first)).await.is_err() {
+        slot.take();
+        let _ = to_screen.close("the hub is not taking screens now").await;
+        return;
+    }
+    // Told once the feed welcomed the screen, before the screen hears it.
+    let (raise, mut raised) = oneshot::channel::<()>();
+    let up = async {
+        let mut waiting = true;
+        loop {
+            let got = if waiting {
+                tokio::select! {
+                    biased;
+                    welcomed = &mut raised => {
+                        waiting = false;
+                        if welcomed.is_ok() {
+                            from_screen.set_max_message(limits.after);
+                        }
+                        continue;
+                    }
+                    got = from_screen.recv() => got,
+                }
+            } else {
+                from_screen.recv().await
+            };
+            match got {
+                Ok(Some(message)) => {
+                    if to_feed.send(Message::Binary(message)).await.is_err() {
+                        break;
+                    }
+                }
+                // Closed on purpose, cut short, too large, or tampered with.
+                Ok(None) | Err(_) => break,
+            }
+        }
+        let _ = to_feed.close().await;
+    };
+    let down = async {
+        let mut raise = Some(raise);
+        let mut welcomed: Option<Held> = None;
+        let mut reason = String::new();
+        loop {
+            match from_feed.next().await {
+                Some(Ok(Message::Binary(message))) => {
+                    if raise.is_some() && is_welcome(&message, limits.before) {
+                        if let Some(raise) = raise.take() {
+                            let _ = raise.send(());
+                        }
+                        slot.take();
+                        welcomed = Some(Held::new(&counts, |c| &c.welcomed));
+                    }
+                    if to_screen.send(&message).await.is_err() {
+                        return;
+                    }
+                }
+                Some(Ok(Message::Close(frame))) => {
+                    reason = frame.map(|f| close_reason(u16::from(f.code), &f.reason)).unwrap_or_default();
+                    break;
+                }
+                // Pings are the feed asking whether the line is there: the
+                // WebSocket answers them by itself. The screen's own
+                // liveness is the relay's and the stream's to tell.
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => break,
+            }
+        }
+        drop(welcomed);
+        // Refused or let go of before its welcome: still held.
+        slot.take();
+        let _ = to_screen.close(&reason).await;
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_relay_is_sent_the_release_user_agent_alone() {
+        let identity = Arc::new(HubIdentity::generate());
+        for relay in [Relay::new(Some(identity.clone()), Duration::from_secs(5), 4), Relay::new(None, Duration::from_secs(5), 4)] {
+            let agent = relay.options.user_agent.clone().expect("a user agent");
+            assert_eq!(agent, crate::release::release_user_agent(crate::config::VERSION));
+            assert!(agent == "pill-hub" || agent.starts_with("pill-hub/"), "{agent}");
+            assert!(!agent.contains('+'), "no build metadata: {agent}");
+            assert!(!agent.contains(&identity.hub_id().to_string()), "never the hub's id: {agent}");
+            let commit = env!("PILL_GIT_SHA");
+            if commit.len() >= 7 {
+                assert!(!agent.contains(&commit[..7]), "never the commit: {agent}");
+            }
+        }
+    }
+
+    fn keys_in(dir: &Path) -> Keys {
+        Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_hubs_key_is_made_once_kept_sealed_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("pill-relay-identity-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = keys_in(&dir);
+        let made = load_identity(&keys, &dir).unwrap();
+        let again = load_identity(&keys, &dir).unwrap();
+        assert_eq!(made.hub_key(), again.hub_key());
+        // No file of its own: it is in keys.db.
+        assert!(!dir.join(LEGACY_IDENTITY_FILE).exists());
+        // The id is the relay's form of it: 32 characters of a-z2-7; the
+        // key 43 of base64url.
+        assert_eq!(made.hub_id().to_string().len(), 32);
+        assert_eq!(made.hub_key().to_string().len(), 43);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_seed_an_earlier_build_left_in_a_file_is_taken_in_once_and_the_file_removed() {
+        let dir = std::env::temp_dir().join(format!("pill-relay-legacy-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let earlier = HubIdentity::generate();
+        std::fs::write(dir.join(LEGACY_IDENTITY_FILE), earlier.secret_bytes().as_ref()).unwrap();
+        let keys = keys_in(&dir);
+        assert_eq!(load_identity(&keys, &dir).unwrap().hub_key(), earlier.hub_key(), "the same hub key as before");
+        assert!(!dir.join(LEGACY_IDENTITY_FILE).exists(), "the plain file is gone");
+        assert_eq!(load_identity(&keys, &dir).unwrap().hub_key(), earlier.hub_key());
+        // A file that is not a seed is removed; the key kept stays.
+        std::fs::write(dir.join(LEGACY_IDENTITY_FILE), b"short").unwrap();
+        assert_eq!(load_identity(&keys, &dir).unwrap().hub_key(), earlier.hub_key());
+        assert!(!dir.join(LEGACY_IDENTITY_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_welcome_is_told_from_any_other_frame_plain_or_deflated() {
+        use pill_proto::client::{FeedFrame, Ping};
+        use pill_sync::codec::{encode, pack, Packing};
+        let welcome = format!(r#"{{"t":"welcome","rev":12,"batch_ms":100,"screenful":400,"features":[],"pad":"{}"}}"#, "w".repeat(2000));
+        let most = Limits::default().before;
+        assert!(is_welcome(&pack(welcome.as_bytes(), Packing { deflate_over: usize::MAX, level: 1 }), most));
+        assert!(is_welcome(&pack(welcome.as_bytes(), Packing { deflate_over: 1, level: 9 }), most), "deflated too");
+        assert!(!is_welcome(&encode(&FeedFrame::Pong(Ping { n: 1 }), Packing::default()), most));
+        // A field named like it elsewhere, or no frame at all, is not one.
+        assert!(!is_welcome(&pack(br#"{"t":"pong","x":{"t":"welcome"}}"#, Packing::default()), most));
+        assert!(!is_welcome(b"", most));
+        assert!(!is_welcome(b"\x01\x00not json", most));
+    }
+
+    #[test]
+    fn the_feeds_close_code_leads_the_reason_unless_it_is_a_plain_close() {
+        assert_eq!(close_reason(4001, "the device is not paired"), "4001 the device is not paired");
+        assert_eq!(close_reason(4001, ""), "4001");
+        assert_eq!(close_reason(1001, "the hub is stopping"), "1001 the hub is stopping");
+        assert_eq!(close_reason(1000, "paired"), "paired");
+        assert_eq!(close_reason(1005, ""), "");
+    }
+
+    #[test]
+    fn the_status_says_since_when_and_why_and_forgets_the_error_once_connected() {
+        let relay = Relay::new(Some(Arc::new(HubIdentity::generate())), UNAUTH_TUNNEL_TIMEOUT, UNAUTH_TUNNEL_LIMIT);
+        assert_eq!(relay.status().state, RelayState::Off);
+        assert!(relay.status().since.is_some(), "off says since when, from the start");
+        assert_eq!(relay.status().hub_id.as_ref().map(String::len), Some(32));
+        relay.set(RelayState::Error, Some("https://pill.link"), Some("refused".into()));
+        assert_eq!(relay.status().error.as_deref(), Some("refused"));
+        relay.set(RelayState::Connecting, Some("https://pill.link"), Some("refused".into()));
+        assert_eq!(relay.status().error.as_deref(), Some("refused"), "the last error stays while it tries again");
+        relay.set(RelayState::Connected, Some("https://pill.link"), None);
+        let status = relay.status();
+        assert_eq!((status.state, status.error.as_deref()), (RelayState::Connected, None));
+        assert!(status.connected_since.is_some());
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["state"], "connected");
+        assert_eq!(json["relay"], "https://pill.link");
+        relay.set(RelayState::Off, None, None);
+        assert_eq!(relay.status().connected_since, None);
+        assert_eq!(UNAUTH_TUNNEL_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(unauth_limit(None), UNAUTH_TUNNEL_LIMIT);
+        assert_eq!((unauth_limit(Some(0)), unauth_limit(Some(64)), unauth_limit(Some(u64::MAX))), (1, 64, UNAUTH_TUNNEL_LIMIT_MOST));
+    }
+
+    #[test]
+    fn card_tasks_are_a_quarter_of_the_relays_streams_held_to_one_to_sixty_four() {
+        // pill.link's 256 streams a hub: as many cards as the relay keeps open for it.
+        assert_eq!(card_tasks(256), 64);
+        assert_eq!((card_tasks(8), card_tasks(3), card_tasks(0)), (2, 1, 1));
+        assert_eq!(card_tasks(u32::MAX), CARD_TASKS_MOST);
+    }
+
+    #[test]
+    fn a_relay_pipe_holds_a_relay_window_and_a_direct_one_stays_at_phase_2s() {
+        // pill.link's stream window (8 MiB) fits the relay pipe; a line straight to the hub keeps 4 MiB.
+        assert_eq!(RELAY_PIPE, 8 * 1024 * 1024);
+        assert_eq!(DIRECT_PIPE, 4 * 1024 * 1024);
+        const { assert!(DIRECT_PIPE < RELAY_PIPE); }
+    }
+
+    use pill_link_client::{accept_direct, connect_device_url, ClientError, DeviceOptions, DirectOptions};
+
+    /// A bridging with one of `slots` taken, due by `deadline`.
+    fn bridging(deadline: tokio::time::Instant, slots: &Arc<Semaphore>) -> Bridging {
+        Bridging { deadline, limits: Limits::default(), slot: Some(slots.clone().try_acquire_owned().unwrap()), counts: Arc::new(Counts::default()), pipe: RELAY_PIPE }
+    }
+
+    /// A local address a device can open one direct stream to.
+    async fn listener() -> (tokio::net::TcpListener, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/e2e", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    /// A device that opens a stream, sends `first` if any (saying so on
+    /// `sent`), and then waits for the hub to close it.
+    fn device(url: String, key: pill_link_client::HubKey, first: Option<&'static [u8]>, sent: Option<oneshot::Sender<()>>) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut stream = connect_device_url(&url, &key, DeviceOptions::default()).await.unwrap();
+            if let Some(first) = first {
+                stream.send(first).await.unwrap();
+            }
+            if let Some(sent) = sent {
+                let _ = sent.send(());
+            }
+            while let Ok(Some(_)) = stream.recv().await {}
+        })
+    }
+
+    #[test]
+    fn a_deadline_set_absurdly_far_is_no_bound_never_a_panic() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(async {
+            let now = tokio::time::Instant::now();
+            assert!(deadline_after(Duration::from_secs(15)) - now >= Duration::from_secs(15));
+            assert!(deadline_after(Duration::from_millis(u64::MAX)) > now + Duration::from_secs(60 * 60 * 24 * 365));
+            assert!(deadline_after(Duration::MAX) > now + Duration::from_secs(60 * 60 * 24 * 365));
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_never_ends_is_cut_at_the_one_deadline_and_its_slot_given_back() {
+        let slots = Arc::new(Semaphore::new(1));
+        let start = tokio::time::Instant::now();
+        let mut served = false;
+        let never = std::future::pending::<Result<SecureStream, ClientError>>();
+        // Bounded itself, so a deadline that stopped working fails here
+        // rather than hanging.
+        tokio::time::timeout(2 * UNAUTH_TUNNEL_TIMEOUT, handshake_then_bridge(never, |_| served = true, bridging(deadline_after(UNAUTH_TUNNEL_TIMEOUT), &slots))).await.expect("cut by its own deadline");
+        assert_eq!(start.elapsed(), UNAUTH_TUNNEL_TIMEOUT, "cut exactly at the deadline");
+        assert!(!served, "nothing reached the feed");
+        assert_eq!(slots.available_permits(), 1, "the slot is given back");
+    }
+
+    #[tokio::test]
+    async fn the_first_frame_has_only_what_the_handshake_left() {
+        // The handshake takes most of the bound, then the screen says
+        // nothing: the stream is closed when the one bound is up, not a
+        // whole bound after the handshake.
+        // Real time, with room to spare on a busy machine: the old
+        // behaviour (a whole bound again after the handshake) would take
+        // at least stall + unauth = 4.5 s.
+        let unauth = Duration::from_millis(3000);
+        let stall = Duration::from_millis(1500);
+        let identity = HubIdentity::generate();
+        let (listener, url) = listener().await;
+        let device = device(url, identity.hub_key(), None, None);
+        let (tcp, _) = listener.accept().await.unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let start = tokio::time::Instant::now();
+        let deadline = deadline_after(unauth);
+        let mut shook = false;
+        let slow = async {
+            tokio::time::sleep(stall).await;
+            let done = accept_direct(tcp, &identity, DirectOptions { handshake_timeout: unauth, max_message: Limits::default().before }).await;
+            shook = done.is_ok();
+            done
+        };
+        let mut served = false;
+        handshake_then_bridge(slow, |_| served = true, bridging(deadline, &slots)).await;
+        let took = start.elapsed();
+        // The handshake did finish, after its stall, so what ended the
+        // stream was the first frame's wait, on what the handshake left.
+        assert!(shook, "the handshake finished");
+        assert!(took >= stall, "the handshake took its stall first: {took:?}");
+        assert!(took < unauth + Duration::from_millis(800), "handshake and first frame together within the one bound, not {stall:?} more: {took:?}");
+        assert!(!served, "nothing reached the feed");
+        assert_eq!(slots.available_permits(), 1, "the slot is given back");
+        tokio::time::timeout(Duration::from_secs(5), device).await.expect("the device's stream was closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_first_frame_waiting_past_the_deadline_is_not_taken() {
+        let identity = HubIdentity::generate();
+        let (listener, url) = listener().await;
+        let (sent, was_sent) = oneshot::channel();
+        let device = device(url, identity.hub_key(), Some(br#"{"t":"hello","token":"x"}"#), Some(sent));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let deadline = deadline_after(Duration::from_millis(200));
+        let secure = accept_direct(tcp, &identity, DirectOptions::default()).await.unwrap();
+        was_sent.await.unwrap();
+        tokio::time::sleep_until(deadline + Duration::from_millis(100)).await;
+        let slots = Arc::new(Semaphore::new(1));
+        let mut served = false;
+        let start = tokio::time::Instant::now();
+        bridge(secure, |_| served = true, bridging(deadline, &slots)).await;
+        assert!(start.elapsed() < Duration::from_secs(1), "closed at once");
+        assert!(!served, "a frame that came in but was not read by the deadline does not reach the feed");
+        assert_eq!(slots.available_permits(), 1);
+        tokio::time::timeout(Duration::from_secs(5), device).await.expect("the device's stream was closed").unwrap();
+    }
+
+    /// A stream the hub closes before welcoming it gives its slot back
+    /// before the screen is told: one that sees the close finds room again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stream_closed_unwelcomed_gives_its_slot_back_before_the_screen_hears_it() {
+        let identity = HubIdentity::generate();
+        // Past its deadline already; silent until it; and one whose feed lets
+        // go of the line at once.
+        for (wait, first) in [(0, None), (100, None), (5_000, Some(br#"{"t":"hello","token":"x"}"#.as_slice()))] {
+            let (listener, url) = listener().await;
+            let slots = Arc::new(Semaphore::new(1));
+            let (key, seen) = (identity.hub_key(), slots.clone());
+            let screen = tokio::spawn(async move {
+                let mut stream = connect_device_url(&url, &key, DeviceOptions::default()).await.unwrap();
+                if let Some(first) = first {
+                    stream.send(first).await.unwrap();
+                }
+                let end = stream.recv().await;
+                (matches!(end, Ok(None)), seen.available_permits())
+            });
+            let (tcp, _) = listener.accept().await.unwrap();
+            let secure = accept_direct(tcp, &identity, DirectOptions::default()).await.unwrap();
+            bridge(secure, drop, bridging(deadline_after(Duration::from_millis(wait)), &slots)).await;
+            let (closed, free) = tokio::time::timeout(Duration::from_secs(5), screen).await.expect("the stream was closed").unwrap();
+            assert!(closed, "closed on purpose, after {wait} ms");
+            assert_eq!(free, 1, "its slot free as the screen hears it, after {wait} ms");
+        }
+    }
+
+    /// A screen the feed takes the first frame of and then refuses, its
+    /// close code said and no welcome, gives its slot back before it is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_screen_the_feed_refuses_gives_its_slot_back_before_it_hears_the_close() {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        const HELLO: &[u8] = br#"{"t":"hello","token":"x"}"#;
+        let identity = HubIdentity::generate();
+        let (listener, url) = listener().await;
+        let slots = Arc::new(Semaphore::new(1));
+        let (key, seen) = (identity.hub_key(), slots.clone());
+        let screen = tokio::spawn(async move {
+            let mut stream = connect_device_url(&url, &key, DeviceOptions::default()).await.unwrap();
+            stream.send(HELLO).await.unwrap();
+            let end = stream.recv().await;
+            (matches!(end, Ok(None)), seen.available_permits())
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let secure = accept_direct(tcp, &identity, DirectOptions::default()).await.unwrap();
+        let mut feed = None;
+        let serve = |line: tokio::io::DuplexStream| {
+            feed = Some(tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(line).await.unwrap();
+                let first = socket.next().await.unwrap().unwrap();
+                socket.close(Some(CloseFrame { code: CloseCode::from(4001), reason: "the device is not paired".into() })).await.unwrap();
+                // Holds the line until the bridge lets go of it.
+                while let Some(Ok(_)) = socket.next().await {}
+                first
+            }));
+        };
+        let bridging = bridging(deadline_after(Duration::from_secs(5)), &slots);
+        let counts = bridging.counts.clone();
+        tokio::time::timeout(Duration::from_secs(10), bridge(secure, serve, bridging)).await.expect("ended by the feed's close");
+        let (closed, free) = tokio::time::timeout(Duration::from_secs(5), screen).await.expect("the stream was closed").unwrap();
+        assert!(closed, "closed on purpose");
+        assert_eq!(free, 1, "its slot free as the screen hears it");
+        let first = tokio::time::timeout(Duration::from_secs(5), feed.expect("the feed was given the line")).await.expect("the line was let go of").unwrap();
+        assert_eq!(first, Message::Binary(HELLO.to_vec()), "the feed had read its first frame");
+        assert_eq!(counts.welcomed.load(Ordering::Relaxed), 0, "never welcomed");
+    }
+
+    #[tokio::test]
+    async fn a_first_frame_in_time_reaches_the_feed() {
+        let identity = HubIdentity::generate();
+        let (listener, url) = listener().await;
+        let device = device(url, identity.hub_key(), Some(br#"{"t":"hello","token":"x"}"#), None);
+        let (tcp, _) = listener.accept().await.unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let handshake = accept_direct(tcp, &identity, DirectOptions::default());
+        let mut served = false;
+        // The feed here takes the line and lets it go at once.
+        handshake_then_bridge(handshake, |_| served = true, bridging(deadline_after(Duration::from_secs(5)), &slots)).await;
+        assert!(served, "the first frame reached the feed");
+        assert_eq!(slots.available_permits(), 1);
+        tokio::time::timeout(Duration::from_secs(5), device).await.expect("the device's stream was closed").unwrap();
+    }
+}

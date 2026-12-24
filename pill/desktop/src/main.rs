@@ -1,0 +1,1045 @@
+//! Pill for the desktop. On launch it starts this machine's hub (and the
+//! hub's own node) on loopback under `pill-watchdog`, waits until the hub is
+//! healthy, pairs this machine once, and opens one window on the app the hub
+//! serves at `http://127.0.0.1:<port>/`. The app updates with the hub; the
+//! shell itself updates rarely (see `update`). On quit the hub is stopped
+//! cleanly. The first launch of a new shell is on probation: when its hub
+//! does not come up, the old shell is put back and started instead.
+//!
+//! The hub's page gets native notifications (`notify`): it may show them,
+//! set the badge and hear when the window is focused or a notification is
+//! clicked, and no other page may. It may also tell that it runs on this
+//! machine (Ruling 44, `host_proof`): which machine this is, and the host
+//! proof of the hub's own node, read afresh on each ask.
+//!
+//! It may also have a sign-in's return caught on loopback (`oauth_capture`),
+//! so no address is copied out of a browser.
+//!
+//! The Menu Bar companion and the global quick-capture shortcut (`tray`,
+//! `hotkey`) are off until the person turns them on; with them off the shell
+//! behaves as it always did (closing the window quits).
+//!
+//! One copy runs at a time (`single_instance`): opening Pill again brings the
+//! running copy's window forward, and a copy opened while one quits waits for
+//! it and starts in its place.
+//!
+//! Nothing the shell shows names a hub, a node or a device: the window is
+//! "Pill", and when the hub cannot start the one page says so with a way to
+//! try again.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(any(windows, test))]
+mod console_peers;
+mod downloads;
+mod files_native;
+mod host_proof;
+mod hotkey;
+mod hub;
+mod media_proxy;
+mod notify;
+mod oauth_capture;
+mod permissions;
+mod port;
+mod script;
+mod single_instance;
+mod tray;
+mod update;
+mod windows;
+#[cfg(windows)]
+mod win_os;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+
+struct Shell {
+    data: PathBuf,
+    /// The app's resource folder: the web app (`app/`) and the built-in
+    /// plugins (`plugins/`) the hub is given.
+    resources: Option<PathBuf>,
+    hub: Mutex<Option<hub::Running>>,
+    /// Whether the hub is being started now, and who waits for that to end.
+    boot: Arc<Mutex<BootState>>,
+    /// Set on quit: a probation still running is left for the next launch.
+    quitting: AtomicBool,
+    /// This copy's hold on being the one copy (`single_instance`); `None`
+    /// when no lock could be had, or once let go on the way out.
+    instance: Mutex<Option<single_instance::Guard>>,
+}
+
+/// A start of the hub under way: `starting` from the moment it is decided
+/// until what it opens (the main window, or the page saying Pill could not
+/// start) has been shown on the main thread, and who waits for that.
+#[derive(Debug, Default)]
+struct BootState {
+    starting: bool,
+    waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// Ends a start of the hub when dropped: `starting` goes back to false and
+/// every waiter is woken, however the start ended (shown, failed, quit,
+/// or a closure for the main thread that never ran).
+#[derive(Debug)]
+#[must_use = "the start ends when this is dropped"]
+struct FinishBoot {
+    boot: Arc<Mutex<BootState>>,
+}
+
+impl Drop for FinishBoot {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut boot = self.boot.lock().unwrap_or_else(|e| e.into_inner());
+            boot.starting = false;
+            std::mem::take(&mut boot.waiters)
+        };
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
+    }
+}
+
+/// Begins a start of the hub, unless one is under way: `Some` for the caller
+/// to run it (and drop the `FinishBoot` once done), `None` when it joins the
+/// one running. `waiter`, when given, hears when the start that is running
+/// now (its own or the one joined) has ended.
+fn try_begin(boot: &Arc<Mutex<BootState>>, waiter: Option<tokio::sync::oneshot::Sender<()>>) -> Option<FinishBoot> {
+    let mut state = boot.lock().unwrap_or_else(|e| e.into_inner());
+    state.waiters.extend(waiter);
+    if state.starting {
+        return None;
+    }
+    state.starting = true;
+    Some(FinishBoot { boot: boot.clone() })
+}
+
+/// From the page shown when Pill could not start: start the hub again, and
+/// answer once that start has ended (the page re-enables its button then).
+///
+/// The page is hidden, never closed, while the hub starts: it may be the only
+/// window, and closing the last one asks the app to exit (`ExitRequested`),
+/// which would quit Pill instead of trying again. It is closed once the main
+/// window is up (`show_app`), or shown again if the start fails again
+/// (`show_failure`).
+#[tauri::command]
+async fn retry(app: AppHandle) {
+    let boot = {
+        let shell = app.state::<Shell>();
+        if shell.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        shell.boot.clone()
+    };
+    let (done, ended) = tokio::sync::oneshot::channel();
+    let begun = begin_retry(&boot, done, || {
+        if let Some(window) = app.get_webview_window("failure") {
+            let _ = window.hide();
+        }
+    });
+    if let Some(finish) = begun {
+        boot_in_background(app, finish);
+    }
+    let _ = ended.await;
+}
+
+/// "Try again"'s start of the hub: `try_begin`, then `hide` (the failure
+/// page) only when this ask began the start. `starting` is already true when
+/// the page hides, so an activation in between (`activation_target`) never
+/// brings it back for the start; an ask that joins a start under way leaves
+/// the window as it is.
+fn begin_retry(boot: &Arc<Mutex<BootState>>, done: tokio::sync::oneshot::Sender<()>, hide: impl FnOnce()) -> Option<FinishBoot> {
+    let finish = try_begin(boot, Some(done))?;
+    hide();
+    Some(finish)
+}
+
+/// From the hub's page in the main window (Ruling 44): the host proof the
+/// hub's own node holds now, so a step that needs the owner's screen here can
+/// show it was taken here. Read afresh on every call (the node mints a new
+/// one each time it starts), off the main thread, for the `main` window on
+/// the exact origin of the hub, and only while:
+/// - the process this app started for it still runs (`Running::alive`: the
+///   watchdog, or the hub alone), and
+/// - the port still answers as that hub, serving, with this machine's node
+///   running under it (`hub::HubSelf::still_with_node`): the same `hpk_`
+///   key it said once healthy, and `/healthz`'s `local_node`. Not the
+///   watchdog holding the port while the hub starts again, nor another hub,
+///   nor a hub whose node a demotion ended or a revoke dropped.
+///
+/// That second check catches stale state and mistakes, not an impostor:
+/// the `hpk_` key is public (`/pill.json`), so a program on the port that
+/// replays it and `local_node: true` passes it. What bounds that is the
+/// first check (the process this app started still runs, so still holds
+/// the port) and the caller's (only the `main` window, on the hub's exact
+/// origin). The first check bounds only a hub this app started: for one
+/// adopted from another copy of the app there is no child, and
+/// `Running::alive` is always true.
+///
+/// Anything else, or a proof that cannot be read safely, is `None`. The
+/// proof is never logged; a hub that could not say which it is at the start
+/// is said once (`hub::boot`'s line, and here the first time a page
+/// asks), with no value.
+#[tauri::command]
+async fn host_proof(window: tauri::WebviewWindow, app: AppHandle) -> Option<String> {
+    let (port, data, at_start) = {
+        let shell = app.state::<Shell>();
+        let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
+        let running = hub.as_mut()?;
+        if !running.alive() {
+            return None;
+        }
+        let Some(at_start) = running.at_start.clone() else {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| hub::say(&shell.data, "a page asked for this machine's host proof, but the hub did not say which hub it is at its start; refused until Pill is opened again"));
+            return None;
+        };
+        (running.port, shell.data.clone(), at_start)
+    };
+    let url = window.url().ok()?;
+    if !host_proof::is_allowed_caller(window.label(), &url, port) {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let now = hub::hub_self(port)?;
+        at_start.still_with_node(&now).then(|| host_proof::read_host_proof(&data)).flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// From the hub's page in the main window: where this app's loopback media
+/// proxy listens and its token (`media_proxy`), started on the first ask.
+/// The page streams a file it reads over the relay through it, so the
+/// WebView's player gets `206` ranges from a plain URL. Only for the `main`
+/// window or a pop-out (`windows`) on the hub's exact origin.
+#[tauri::command]
+async fn media_proxy_info(window: tauri::WebviewWindow, app: AppHandle) -> Result<media_proxy::Info, String> {
+    let port = {
+        let shell = app.state::<Shell>();
+        let hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
+        hub.as_ref().map(|running| running.port).ok_or_else(|| "Pill is not running".to_owned())?
+    };
+    let url = window.url().map_err(|_| "no page".to_owned())?;
+    if !windows::is_allowed_caller(window.label(), &url, port) {
+        return Err("not allowed".to_owned());
+    }
+    media_proxy::shared().await.map_err(|e| format!("the media proxy: {e}"))
+}
+
+/// Starts the hub, unless a start is under way.
+fn start(app: AppHandle) {
+    let boot = app.state::<Shell>().boot.clone();
+    if let Some(finish) = try_begin(&boot, None) {
+        boot_in_background(app, finish);
+    }
+}
+
+/// Starts the hub off the main thread and shows what came of it. `finish`
+/// is dropped once that has been shown on the main thread (or nothing is
+/// shown: Pill quits meanwhile), so `starting` holds until then.
+fn boot_in_background(app: AppHandle, finish: FinishBoot) {
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        // The first launch of a new shell, the old one kept beside it.
+        let probation = update::swap_target().filter(|target| update::on_probation(target).is_some());
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref())));
+        let handle = app.clone();
+        match booted {
+            Ok(running) => {
+                let (port, token) = (running.port, running.token.clone());
+                // The hub writes its node's id before it reports healthy, so
+                // it is there now, for a hub started here or one adopted.
+                // Read only while the hub says it runs that node: a hub that
+                // runs none (standalone, demoted, revoked, no `pill-node`)
+                // leaves the last id on disk, and a page offered it would
+                // show a dead node's proof instead of "open Pill there".
+                let here = running.at_start.as_ref().filter(|hub| hub.local_node).and_then(|_| host_proof::read_local_node_id(&shell.data));
+                {
+                    // Decided under `shell.hub`, as the quit's `stop_hub` takes it: either the quit
+                    // finds this hub there and stops it, or it is stopped here, never left running.
+                    let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
+                    if shell.quitting.load(Ordering::SeqCst) {
+                        // Pill quit while the hub started: no window opens.
+                        running.stop();
+                        return;
+                    }
+                    *hub = Some(running);
+                }
+                let _ = app.run_on_main_thread(move || {
+                    show_app(&handle, port, &token, here.as_deref());
+                    drop(finish);
+                });
+                match probation {
+                    Some(target) => settle_after_probation(app.clone(), target),
+                    None => update::check_in_background(shell.data.clone()),
+                }
+            }
+            Err(err) => {
+                eprintln!("pill-desktop: {err}");
+                if shell.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(target) = probation {
+                    put_back(&app, &target, Some(finish));
+                    return;
+                }
+                let _ = app.run_on_main_thread(move || {
+                    show_failure(&handle);
+                    drop(finish);
+                });
+            }
+        }
+    });
+}
+
+/// How long a new shell's hub may stay on the watchdog's probation.
+const PROBATION_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Waits for the watchdog to end the hub's probation (its
+/// `upgrade/pending.json` gone): the old shell is dropped if the hub is
+/// still up then, put back if the hub went away.
+fn settle_after_probation(app: AppHandle, target: PathBuf) {
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let pending = shell.data.join("hub").join("upgrade").join("pending.json");
+        let alive = || shell.hub.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(hub::Running::alive);
+        let until = std::time::Instant::now() + PROBATION_FOR;
+        while pending.exists() && alive() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if shell.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        if !alive() {
+            eprintln!("pill-desktop: the hub of this new version did not stay up");
+            put_back(&app, &target, None);
+        } else if !pending.exists() {
+            if let Err(err) = update::settle(&target, true) {
+                eprintln!("pill-desktop: dropping the old app: {err}");
+            }
+            update::check_in_background(shell.data.clone());
+        }
+    });
+}
+
+/// Puts the old shell back and starts it in place of this one. This copy
+/// stops its hub and lets the single-instance lock go first, so the old
+/// shell (whatever its version) starts as the one copy and its own hub.
+/// `finish`, from a start that failed, ends that start once the page saying
+/// Pill could not start is shown (or this copy exits).
+fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot>) {
+    let shell = app.state::<Shell>();
+    if shell.quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    let relaunched = update::settle(target, false).and_then(|()| {
+        begin_shutdown(&shell);
+        stop_hub(&shell);
+        release_instance(&shell);
+        update::relaunch(target)
+    });
+    match relaunched {
+        Ok(()) => {
+            tray::quitting(app);
+            shell.quitting.store(true, Ordering::SeqCst);
+            eprintln!("pill-desktop: the previous version is back");
+            app.exit(0);
+        }
+        Err(err) => {
+            eprintln!("pill-desktop: putting the previous version back: {err}");
+            // The lock was let go before the relaunch: taken again, never with
+            // `shell.instance` held while `acquire` waits.
+            let need_reacquire = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+            if need_reacquire && !shell.quitting.load(Ordering::SeqCst) {
+                let handle = app.clone();
+                match single_instance::acquire(&shell.data, move || activate_existing(&handle)) {
+                    single_instance::Outcome::Primary(guard) => {
+                        let mut instance = shell.instance.lock().unwrap_or_else(|e| e.into_inner());
+                        if shell.quitting.load(Ordering::SeqCst) || instance.is_some() {
+                            drop(instance);
+                            guard.release();
+                        } else {
+                            *instance = Some(guard);
+                        }
+                    }
+                    single_instance::Outcome::Secondary { activated: true } => {
+                        // Another copy started meanwhile and was brought forward: it is the one copy now.
+                        eprintln!("pill-desktop: another copy of Pill started meanwhile; this one ends");
+                        tray::quitting(app);
+                        shell.quitting.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                        return;
+                    }
+                    single_instance::Outcome::Secondary { activated: false } => eprintln!("pill-desktop: another copy of Pill holds the single-instance lock but did not answer"),
+                    single_instance::Outcome::Unavailable => {}
+                }
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                show_failure(&handle);
+                drop(finish);
+            });
+        }
+    }
+}
+
+/// From now on a copy opened is told this one is quitting, and waits for it.
+fn begin_shutdown(shell: &Shell) {
+    if let Some(guard) = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        guard.begin_shutdown();
+    }
+}
+
+/// Stops the hub, holding `shell.hub` while it drains (up to `hub::DRAIN_FOR`):
+/// a `put_back` and a quit at the same time are serialized here, so neither
+/// lets the single-instance lock go (`release_instance`, after this) before
+/// the hub has finished draining.
+fn stop_hub(shell: &Shell) {
+    let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(running) = hub.take() {
+        running.stop();
+    }
+    drop(hub);
+}
+
+/// Lets the single-instance lock go: `desktop-instance.json` removed, then the lock.
+fn release_instance(shell: &Shell) {
+    let guard = shell.instance.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(guard) = guard {
+        guard.release();
+    }
+}
+
+/// What another copy of Pill being opened brings forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivationTarget {
+    /// The main window.
+    ShowMain,
+    /// The page saying Pill could not start.
+    ShowFailure,
+    /// The app alone (on macOS): no main window and no failure page to show.
+    /// Usually the hub still starts, and what it opens takes focus when it is
+    /// up; but with neither window and no start under way (e.g. the failure
+    /// page could not be created) it is this too, and nothing opens.
+    AppOnly,
+}
+
+/// The main window when there is one; else, once no start is under way, the
+/// page saying Pill could not start. While the hub starts (at launch, or again
+/// from "Try again" with that page hidden) the page is never brought back.
+fn activation_target(has_main: bool, has_failure: bool, starting: bool) -> ActivationTarget {
+    if has_main {
+        ActivationTarget::ShowMain
+    } else if has_failure && !starting {
+        ActivationTarget::ShowFailure
+    } else {
+        ActivationTarget::AppOnly
+    }
+}
+
+/// Another copy of Pill was opened: this one's window comes forward
+/// (`activation_target`). Called on the single-instance listener's thread:
+/// the work is the main thread's.
+fn activate_existing(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // Before `setup` there is no shell yet: as good as starting.
+        let starting = handle.try_state::<Shell>().is_none_or(|shell| shell.boot.lock().unwrap_or_else(|e| e.into_inner()).starting);
+        // A pop-out keeping the app running with `main` closed (`windows`) counts as `main`: `tray::show_main` opens
+        // it again.
+        let has_main = handle.get_webview_window(notify::MAIN).is_some() || windows::has_popouts(&handle);
+        let has_failure = handle.get_webview_window("failure").is_some();
+        match activation_target(has_main, has_failure, starting) {
+            ActivationTarget::ShowMain => tray::show_main(&handle, None),
+            ActivationTarget::ShowFailure => show_failure(&handle),
+            ActivationTarget::AppOnly => {
+                #[cfg(target_os = "macos")]
+                let _ = handle.show();
+            }
+        }
+    });
+}
+
+/// The page saying Pill could not start, closed once the main window is up
+/// (the main window keeps the app from being asked to exit as it closes).
+fn close_failure(app: &AppHandle) {
+    if let Some(failure) = app.get_webview_window("failure") {
+        let _ = failure.close();
+    }
+}
+
+fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>) {
+    if let Some(window) = app.get_webview_window(notify::MAIN) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        close_failure(app);
+        return;
+    }
+    let origin = script::origin(port);
+    // Opened again from a pop-out (`windows`): on the route it asked for.
+    let Ok(url) = Url::parse(&format!("{origin}/{}", windows::take_main_hash(app))) else {
+        show_failure(app);
+        return;
+    };
+    if let Err(err) = notify::allow_ipc(app, port) {
+        // The app still runs; it shows no native notifications.
+        eprintln!("pill-desktop: {err}");
+    }
+    if let Err(err) = media_proxy::allow_ipc(app, port) {
+        // The app still runs; media over the relay is read whole instead.
+        eprintln!("pill-desktop: {err}");
+    }
+    if let Err(err) = files_native::allow_ipc(app, port) {
+        // The app still runs; files are shown through the hub and not dragged out.
+        eprintln!("pill-desktop: {err}");
+    }
+    if let Err(err) = windows::allow_ipc(app, port) {
+        // The app still runs; nothing opens in a window of its own.
+        eprintln!("pill-desktop: {err}");
+    }
+    if let Err(err) = oauth_capture::allow_ipc(app, port) {
+        // The app still runs; a sign-in's address is pasted instead.
+        eprintln!("pill-desktop: {err}");
+    }
+    // The proof's IPC only when the page is offered the hooks that use it.
+    // The Menu Bar popover's page and the companion's settings (never the host proof).
+    tray::hub_ready(app, port, token);
+    let here_machine = here_machine.filter(|_| match host_proof::allow_ipc(app, port) {
+        Ok(()) => true,
+        Err(err) => {
+            // The app still runs; steps that need this machine's screen say so.
+            hub::say(&app.state::<Shell>().data, &err);
+            false
+        }
+    });
+    let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
+        .title("Pill")
+        .inner_size(1280.0, 840.0)
+        .min_inner_size(390.0, 600.0)
+        // The page's own drag and drop (references, putting rows in order): on Windows the webview would take every
+        // drop for itself otherwise.
+        .disable_drag_drop_handler()
+        .initialization_script(script::init_script(port, token, here_machine))
+        .on_navigation(move |url| match allow_navigation(url, port, cfg!(target_os = "linux")) {
+            NavAction::Allow => true,
+            NavAction::OpenOutside => {
+                open_outside(url.as_str());
+                false
+            }
+            NavAction::Block => false,
+        })
+        .on_page_load(|window, load| oauth_capture::on_page_load(window.app_handle(), load.event()));
+    let builder = permissions::attach(builder, port);
+    match downloads::attach(builder, port).build() {
+        Ok(window) => {
+            notify::watch_focus(&window);
+            tray::watch_main_close(&window);
+            oauth_capture::watch_main_gone(&window);
+            close_failure(app);
+        }
+        Err(err) => {
+            eprintln!("pill-desktop: the window: {err}");
+            show_failure(app);
+        }
+    }
+}
+
+/// What the window does with a navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavAction {
+    /// The hub's own page, or (on Linux) a `blob:` it made, so its `<a download>` saves.
+    Allow,
+    /// A link off the hub's origin: the person's own browser.
+    OpenOutside,
+    /// Anything else (`file:`, `data:`, `javascript:`, another origin's `blob:`, `blob:null`): nowhere.
+    Block,
+}
+
+/// Whether an address is on the hub's own origin: `http://127.0.0.1:<port>`, no user or password.
+fn is_hub_page(url: &Url, port: u16) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(port) && url.username().is_empty() && url.password().is_none()
+}
+
+/// Where a navigation in the window may go: the hub's origin (`http://127.0.0.1:<port>`, no user or password) stays;
+/// `http`, `https` and `mailto` elsewhere open outside; nothing else goes anywhere.
+///
+/// `allow_same_origin_blob` lets the `blob:` addresses the hub's origin made stay too. Only Linux needs it (and gets
+/// it, `cfg!(target_os = "linux")`): WebKitGTK asks `on_navigation` before an `<a download>` of a `blob:` saves, so
+/// refusing it there cancels the download. On macOS 11.3+ wry hands such a link to WKWebView's download
+/// (`shouldPerformDownload`) without asking `on_navigation`; macOS 11.0–11.2 has no such download and would load
+/// the `blob:` in the main window (an HTML or SVG file running as the hub's page), and Windows' WebView2 downloads
+/// apart from navigation: there a `blob:` navigation is refused as before. What a download may save, and where, is
+/// `downloads`' to say (macOS and Windows).
+fn allow_navigation(url: &Url, port: u16, allow_same_origin_blob: bool) -> NavAction {
+    match url.scheme() {
+        _ if is_hub_page(url, port) => NavAction::Allow,
+        // `blob:<origin>/<uuid>`: the origin that made it is its path, parsed as an address of its own.
+        "blob" if allow_same_origin_blob => match Url::parse(url.path()) {
+            Ok(inner) if is_hub_page(&inner, port) => NavAction::Allow,
+            _ => NavAction::Block,
+        },
+        "http" | "https" | "mailto" => NavAction::OpenOutside,
+        _ => NavAction::Block,
+    }
+}
+
+/// The page saying Pill could not start, opened, or brought back (hidden
+/// while "Try again" started the hub, or minimized) and focused.
+fn show_failure(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("failure") {
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = permissions::refuse_all(failure);
+    if let Err(err) = downloads::refuse_all(failure).build() {
+        eprintln!("pill-desktop: the window: {err}");
+    }
+}
+
+/// A link off the hub's origin opens in the person's own browser.
+fn open_outside(url: &str) {
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let _ = cmd.arg(url).spawn();
+}
+
+/// Whether an `ExitRequested` begins the shutdown (R2-N1): only when the exit
+/// was not prevented.
+fn should_begin_shutdown_on_exit_requested(prevented: bool) -> bool {
+    !prevented
+}
+
+fn main() {
+    // Filled once the single-instance lock is taken, between `build` and
+    // `run`: Tauri runs `setup` inside `run` (on the event loop's `Ready`).
+    let instance: Arc<Mutex<Option<single_instance::Guard>>> = Arc::default();
+    let for_setup = instance.clone();
+    let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            retry,
+            host_proof,
+            media_proxy_info,
+            notify::pill_notify_permission,
+            notify::pill_notify_request_permission,
+            notify::pill_notify_show,
+            notify::pill_notify_dismiss,
+            notify::pill_notify_set_badge,
+            notify::pill_window_is_focused,
+            notify::pill_notify_quick_replies,
+            notify::pill_notify_quick_replies_done,
+            files_native::pill_files_reveal,
+            files_native::pill_files_open_default,
+            files_native::pill_files_stage_drag,
+            files_native::pill_files_start_drag,
+            tray::pill_companion_get_state,
+            tray::pill_companion_set_tray,
+            tray::pill_companion_set_close_to_tray,
+            tray::pill_companion_set_hotkey,
+            tray::pill_hotkey_set_recording,
+            tray::pill_hotkey_open_permissions,
+            tray::pill_tray_set_status,
+            tray::pill_tray_open_main,
+            tray::pill_tray_hide,
+            tray::pill_app_quit,
+            windows::pill_window_open,
+            windows::pill_window_focus_main,
+            windows::pill_window_close,
+            windows::pill_window_set_theme,
+            windows::pill_window_list,
+            oauth_capture::oauth_capture_start,
+            oauth_capture::oauth_capture_cancel,
+        ])
+        // The Menu Bar's menu, heard once here (a tray built again would add its handler again).
+        .on_menu_event(tray::on_menu_event)
+        .setup(move |app| {
+            notify::init(app.handle());
+            files_native::init();
+            let data = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data)?;
+            let resources = app.path().resource_dir().ok();
+            // Off by default: the tray goes up and the shortcut in only when the person turned them on.
+            tray::init(app.handle(), &data);
+            let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
+            app.manage(Shell { data, resources, hub: Mutex::new(None), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance) });
+            app.manage(windows::PopoutState::new(app.handle()));
+            app.manage(oauth_capture::for_app(app.handle()));
+            start(app.handle().clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("the app");
+    // One copy at a time, decided before anything starts (no tray, shortcut,
+    // notifications or hub): another copy already running is brought
+    // forward and this one ends, its event loop never run.
+    let outcome = match app.path().app_data_dir() {
+        Ok(data) => match std::fs::create_dir_all(&data) {
+            Ok(()) => {
+                let handle = app.handle().clone();
+                single_instance::acquire(&data, move || activate_existing(&handle))
+            }
+            Err(err) => {
+                eprintln!("pill-desktop: {}: {err}", data.display());
+                single_instance::Outcome::Unavailable
+            }
+        },
+        Err(err) => {
+            eprintln!("pill-desktop: the app's data folder: {err}");
+            single_instance::Outcome::Unavailable
+        }
+    };
+    match outcome {
+        single_instance::Outcome::Secondary { activated } => {
+            if activated {
+                eprintln!("pill-desktop: Pill is already running; its window was brought forward");
+            }
+            return;
+        }
+        single_instance::Outcome::Primary(guard) => *instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard),
+        single_instance::Outcome::Unavailable => {}
+    }
+    app.run(move |app, event| match event {
+        RunEvent::ExitRequested { .. } => {
+            // R2-N1: the Menu Bar is told Pill quits and the single-instance guard says `EXITING` only when the
+            // exit goes ahead. The one `api.prevent_exit()` is decided first (`windows`): the last pop-out closing
+            // with `main` gone opens `main` again instead, so closing `main` may still hide it to the Menu Bar and a
+            // copy opened next still brings this one forward. ("Try again" never gets here: it hides the page rather
+            // than closing the last window.)
+            let prevented = windows::on_run_event(app, &event);
+            if should_begin_shutdown_on_exit_requested(prevented) {
+                tray::quitting(app);
+                // A copy opened from now on waits rather than bringing this one forward.
+                if let Some(shell) = app.try_state::<Shell>() {
+                    begin_shutdown(&shell);
+                }
+            }
+        }
+        // The Dock icon with the window hidden to the Menu Bar: the window comes back.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app, None),
+        RunEvent::Exit => {
+            tray::quitting(app);
+            if let Some(captures) = app.try_state::<oauth_capture::Captures>() {
+                captures.shutdown();
+            }
+            if let Some(shell) = app.try_state::<Shell>() {
+                shell.quitting.store(true, Ordering::SeqCst);
+                // A copy opened while the hub drains waits for this one rather than bringing it forward.
+                begin_shutdown(&shell);
+                stop_hub(&shell);
+                release_instance(&shell);
+                update::apply_on_quit(&shell.data);
+            }
+            // Setup never ran: the lock taken before it is let go here.
+            drop(instance.lock().unwrap_or_else(|e| e.into_inner()).take());
+            files_native::cleanup_on_exit();
+        }
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::{activation_target, begin_retry, should_begin_shutdown_on_exit_requested, try_begin, ActivationTarget, BootState};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::oneshot::{self, error::TryRecvError};
+
+    fn starting(boot: &Arc<Mutex<BootState>>) -> bool {
+        boot.lock().unwrap().starting
+    }
+
+    fn waiters(boot: &Arc<Mutex<BootState>>) -> usize {
+        boot.lock().unwrap().waiters.len()
+    }
+
+    #[test]
+    fn a_start_begins_once_and_later_asks_join_it() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        assert!(!starting(&boot));
+        let finish = try_begin(&boot, None).expect("the first ask starts the hub");
+        assert!(starting(&boot));
+        let (one, mut heard_one) = oneshot::channel();
+        let (two, mut heard_two) = oneshot::channel();
+        assert!(try_begin(&boot, Some(one)).is_none(), "a second ask never starts a second hub");
+        assert!(try_begin(&boot, Some(two)).is_none());
+        assert!(try_begin(&boot, None).is_none());
+        assert_eq!(waiters(&boot), 2);
+        assert_eq!(heard_one.try_recv(), Err(TryRecvError::Empty), "nobody hears before the start ends");
+        drop(finish);
+        assert!(!starting(&boot));
+        assert_eq!(heard_one.try_recv(), Ok(()));
+        assert_eq!(heard_two.try_recv(), Ok(()));
+        assert_eq!(waiters(&boot), 0);
+    }
+
+    #[test]
+    fn a_start_that_ends_at_once_still_wakes_its_own_waiter() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        let (done, mut heard) = oneshot::channel();
+        let finish = try_begin(&boot, Some(done)).expect("starts");
+        drop(finish);
+        assert!(!starting(&boot));
+        assert_eq!(heard.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn try_again_works_again_and_again() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        for round in 0..5 {
+            let (mine, mut heard_mine) = oneshot::channel();
+            let finish = try_begin(&boot, Some(mine)).unwrap_or_else(|| panic!("round {round}: the last start ended, so this one starts"));
+            let (joined, mut heard_joined) = oneshot::channel();
+            assert!(try_begin(&boot, Some(joined)).is_none(), "round {round}");
+            assert_eq!(heard_mine.try_recv(), Err(TryRecvError::Empty), "round {round}");
+            drop(finish);
+            assert_eq!(heard_mine.try_recv(), Ok(()), "round {round}");
+            assert_eq!(heard_joined.try_recv(), Ok(()), "round {round}");
+            assert!(!starting(&boot), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_waiter_that_went_away_keeps_no_one_else_waiting() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        let finish = try_begin(&boot, None).expect("starts");
+        let (gone, heard_gone) = oneshot::channel();
+        let (kept, mut heard_kept) = oneshot::channel();
+        assert!(try_begin(&boot, Some(gone)).is_none());
+        assert!(try_begin(&boot, Some(kept)).is_none());
+        drop(heard_gone);
+        drop(finish);
+        assert_eq!(heard_kept.try_recv(), Ok(()));
+        assert!(!starting(&boot));
+    }
+
+    /// As the closure handed to the main thread: the start holds until it has run there, wherever it is dropped.
+    #[test]
+    fn the_start_holds_until_dropped_on_another_thread() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        let (done, heard) = oneshot::channel();
+        let finish = try_begin(&boot, Some(done)).expect("starts");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            wait.recv().unwrap();
+            drop(finish);
+        });
+        assert!(starting(&boot), "still starting until the main thread has shown what came of it");
+        go.send(()).unwrap();
+        assert_eq!(heard.blocking_recv(), Ok(()));
+        main.join().unwrap();
+        assert!(!starting(&boot));
+    }
+
+    #[test]
+    fn the_main_window_always_comes_forward_first() {
+        for (has_failure, starting) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(activation_target(true, has_failure, starting), ActivationTarget::ShowMain, "{has_failure} {starting}");
+        }
+    }
+
+    #[test]
+    fn the_hidden_failure_page_stays_hidden_while_try_again_starts_the_hub() {
+        assert_eq!(activation_target(false, true, true), ActivationTarget::AppOnly);
+    }
+
+    #[test]
+    fn the_failure_page_comes_forward_once_the_start_failed() {
+        assert_eq!(activation_target(false, true, false), ActivationTarget::ShowFailure);
+    }
+
+    #[test]
+    fn with_no_window_yet_the_app_alone_comes_forward() {
+        assert_eq!(activation_target(false, false, true), ActivationTarget::AppOnly);
+        assert_eq!(activation_target(false, false, false), ActivationTarget::AppOnly);
+    }
+
+    /// M1 (#46158): "Try again" hides the failure page only once its own start has begun, so an activation in
+    /// between sees `starting` and never brings the page back; a retry that joins a start never hides it.
+    #[test]
+    fn try_again_hides_the_page_only_after_its_start_began() {
+        let boot = Arc::<Mutex<BootState>>::default();
+        let (done, mut heard) = oneshot::channel();
+        let mut seen = None;
+        let finish = begin_retry(&boot, done, || {
+            seen = Some(boot.lock().unwrap().starting);
+            assert_eq!(activation_target(false, true, true), ActivationTarget::AppOnly);
+        })
+        .expect("no start under way: this retry starts the hub");
+        assert_eq!(seen, Some(true), "the page hides with `starting` already true");
+
+        let (joined, mut heard_joined) = oneshot::channel();
+        let mut hid = false;
+        assert!(begin_retry(&boot, joined, || hid = true).is_none(), "a second retry joins the start");
+        assert!(!hid, "a retry that joins never hides the window");
+
+        drop(finish);
+        assert_eq!(heard.try_recv(), Ok(()));
+        assert_eq!(heard_joined.try_recv(), Ok(()));
+        assert!(!starting(&boot));
+    }
+
+    /// R2-N1: a prevented exit never tells the single-instance guard Pill is quitting.
+    #[test]
+    fn only_an_exit_that_goes_ahead_begins_the_shutdown() {
+        assert!(should_begin_shutdown_on_exit_requested(false));
+        assert!(!should_begin_shutdown_on_exit_requested(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{allow_navigation, NavAction};
+    use tauri::Url;
+
+    const PORT: u16 = 47821;
+    const OWN_BLOB: &str = "blob:http://127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc";
+
+    /// As Linux decides (a `blob:` the hub's page made may stay), and as macOS and Windows do (it may not).
+    fn linux(url: &str) -> NavAction {
+        allow_navigation(&Url::parse(url).expect(url), PORT, true)
+    }
+    fn elsewhere(url: &str) -> NavAction {
+        allow_navigation(&Url::parse(url).expect(url), PORT, false)
+    }
+    /// The same on every system.
+    fn both(url: &str) -> NavAction {
+        let (l, e) = (linux(url), elsewhere(url));
+        assert_eq!(l, e, "{url}");
+        l
+    }
+
+    #[test]
+    fn the_hubs_own_page_stays() {
+        assert_eq!(both("http://127.0.0.1:47821/"), NavAction::Allow);
+        assert_eq!(both("http://127.0.0.1:47821/p/x?y=1#z"), NavAction::Allow);
+    }
+
+    #[test]
+    fn a_blob_the_hubs_page_made_stays_on_linux_alone() {
+        assert_eq!(linux(OWN_BLOB), NavAction::Allow, "WebKitGTK asks here before the download");
+        assert_eq!(elsewhere(OWN_BLOB), NavAction::Block, "never loaded in the main window on macOS or Windows");
+    }
+
+    #[test]
+    fn a_blob_from_anywhere_else_goes_nowhere() {
+        for url in [
+            "blob:https://evil.example/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:null/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:http://127.0.0.1:47822/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:https://127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:http://localhost:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:http://127.0.0.1/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:http://user@127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:http://user:pw@127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:file:///tmp/x",
+        ] {
+            assert_eq!(both(url), NavAction::Block, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_hub_with_a_user_or_password_is_not_the_hubs_page() {
+        assert_eq!(both("http://user@127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(both("http://user:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(both("http://:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
+    }
+
+    #[test]
+    fn the_hub_on_another_port_or_host_opens_outside() {
+        assert_eq!(both("http://127.0.0.1:47822/"), NavAction::OpenOutside);
+        assert_eq!(both("https://127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(both("http://localhost:47821/"), NavAction::OpenOutside);
+    }
+
+    #[test]
+    fn links_off_the_hub_open_outside() {
+        assert_eq!(both("https://pill.dev/docs"), NavAction::OpenOutside);
+        assert_eq!(both("http://example.com/"), NavAction::OpenOutside);
+        assert_eq!(both("mailto:someone@example.com"), NavAction::OpenOutside);
+    }
+
+    #[test]
+    fn everything_else_goes_nowhere() {
+        for url in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<p>x</p>", "about:blank", "ftp://example.com/x"] {
+            assert_eq!(both(url), NavAction::Block, "{url}");
+        }
+    }
+}
+
+/// The private Windows bundle (`tauri.windows.conf.json`), read as data on
+/// every OS: what it carries, and what it never does.
+#[cfg(test)]
+mod windows_bundle_tests {
+    use serde_json::Value;
+
+    fn read(text: &str) -> Value {
+        serde_json::from_str(text).expect("valid JSON")
+    }
+
+    fn strings(value: &Value) -> Vec<String> {
+        value.as_array().expect("an array").iter().map(|v| v.as_str().expect("a string").to_owned()).collect()
+    }
+
+    #[test]
+    fn the_windows_bundle_is_private_whole_and_installs_per_user() {
+        let text = include_str!("../tauri.windows.conf.json");
+        let (base, win) = (read(include_str!("../tauri.conf.json")), read(text));
+        assert!(!text.contains("updater") && !text.contains("releases.pill.dev") && !text.contains("pubkey"), "no updater, no public feed");
+        assert_eq!(strings(&win["bundle"]["targets"]), ["nsis", "msi"]);
+        // Installed and run as Pill.exe on Windows alone: the base, macOS
+        // and Linux configs keep the crate's own name (pill-desktop).
+        assert_eq!(win["mainBinaryName"], "Pill");
+        for other in [&base, &read(include_str!("../tauri.macos.conf.json")), &read(include_str!("../tauri.linux.conf.json"))] {
+            assert!(other.get("mainBinaryName").is_none(), "mainBinaryName is Windows' alone");
+        }
+        assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
+        assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
+        // Every program the base bundle carries (the 21 sidecars and Cua
+        // Driver's two), and the Isolated VM's two.
+        let mut want = strings(&base["bundle"]["externalBin"]);
+        want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
+        let mut have = strings(&win["bundle"]["externalBin"]);
+        want.sort();
+        have.sort();
+        assert_eq!(have, want);
+        assert_eq!(have.len(), 25);
+        // The placeholders script makes each one for a Windows triple.
+        let script = include_str!("../scripts/placeholders.sh");
+        for bin in &have {
+            assert!(script.contains(bin.trim_start_matches("binaries/")), "{bin}: no placeholder");
+        }
+        let resources = win["bundle"]["resources"].as_object().expect("resources");
+        for (from, to) in [("resources/app/", "app/"), ("resources/plugins/", "plugins/"), ("lib/krun.dll", "krun.dll"), ("lib/libkrunfw.dll", "libkrunfw.dll")] {
+            assert_eq!(resources[from], to, "{from}");
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (from, to) in resources {
+            let to = to.as_str().expect("a target");
+            if !["resources/app/", "resources/plugins/", "lib/krun.dll", "lib/libkrunfw.dll"].contains(&from.as_str()) {
+                assert!(to.starts_with("notices/"), "{from} -> {to}: a notice goes under notices/");
+            }
+            // What the repository holds is there; lib/ and resources/ are
+            // staged (placeholders.sh, the release workflow). Checked where
+            // the tests were built (a test binary run on another machine,
+            // as on a Windows test host, has no source tree beside it).
+            if dir.is_dir() && !from.starts_with("lib/") && !from.starts_with("resources/") {
+                assert!(dir.join(from).is_file(), "{from} is missing");
+            }
+        }
+    }
+}
+

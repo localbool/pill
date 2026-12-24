@@ -1,0 +1,2277 @@
+//! What a call from elsewhere may reach on the network, and what it may run
+//! (`#17089`): every proxied integration run ([`IntegrationRunSpec::proxied`])
+//! reaches only the hosts its manifest and profile name
+//! ([`IntegrationRunSpec::allowed_hosts`]), through a proxy of its own, and
+//! runs only its own program and that program's interpreter.
+//!
+//! - **The proxy** ([`Egress`]): one per run, on a loopback port, started
+//!   only when the run names hosts (an offline CLI gets none, and every
+//!   connection it makes is denied). HTTP/1.1 `CONNECT host:port`, plain
+//!   `http://` requests, and absolute-form `https://` ones (axios's way: the
+//!   proxy makes the TLS connection itself, verified against the web's
+//!   roots, its SNI the checked host) alone; `CONNECT` on 443 alone, its
+//!   tunnel carrying TLS alone (a client's first bytes not a TLS handshake
+//!   record end it, nothing sent on: Node's `fetch` tunnels plain `http://`
+//!   too, so such a request gets no answer), a
+//!   request on 80 or 443, and a plain `http://` one carrying a credential
+//!   header (`Authorization`, `Cookie`, `*-Token`, `*-Api-Key`...) refused
+//!   before any lookup ([`credential_header`]); a host on the run's
+//!   list alone ([`host_matches_allowlist`]), never an address; its name
+//!   resolved once on the node, every address it gives public
+//!   ([`ip_is_public`]), and the connection made to those very addresses
+//!   (pinned: a rebinding name is never asked again). A plain request's
+//!   `Host` must name the host it is sent to, and a redirect is passed back,
+//!   never followed. At most [`CONNECTIONS_MOST`] at once; ten seconds for
+//!   a request's head, a name and a connection. Nothing of a request (its
+//!   host, path, query, headers or body) is ever logged. It stops, and every
+//!   tunnel through it ends, when its run's [`Egress`] is dropped.
+//! - **The OS denies every other connection.** macOS: Seatbelt denies all
+//!   network but the proxy's port on `localhost` ([`seatbelt_rules`]), and
+//!   the DNS and Keychain services' Mach ports. Linux: preferably a user and
+//!   network namespace of the run's own ([`Net::UserNetns`]: no interface
+//!   but its own loopback, where the proxy's listening socket is made and
+//!   handed to the node), else Landlock's TCP rules (ABI 4, Linux 6.7) that
+//!   let it connect to the proxy's port alone ([`Net::LandlockTcp`]); both
+//!   with a seccomp filter (no UDP, raw, packet or netlink socket, no
+//!   `AF_UNIX` socket of its own nor datagram pair, no `listen`, `accept` or
+//!   `accept4`, no `MSG_FASTOPEN` send, no `setsockopt(SOL_TCP, TCP_ULP)`, no
+//!   namespaces, `ptrace`, mounts, keyrings, `bpf` or `io_uring`) and every
+//!   inherited descriptor closed on exec. A kernel that can do neither cannot hold a call
+//!   from elsewhere ([`net`] is `None`): the node says so and runs none.
+//! - **Only its own program runs** ([`exec_allow`]): the program, its `#!`
+//!   interpreter (two hops, `/usr/bin/env`'s target included), on Linux the
+//!   dynamic loader those name, on macOS what the system's re-exec shims
+//!   among them run in turn (`/bin/sh`'s selected shell, and the tool
+//!   `xcrun` names for an Xcode shim in `/usr/bin`, [`shim_targets`]), and
+//!   the dedicated folder a package was installed in (pill's own install, a
+//!   Homebrew keg, a virtualenv, an npm package, a macOS framework's
+//!   `.framework/Versions/<version>`); and the helpers its manifest names
+//!   (`runtime.exec_helpers`: a Node-based CLI's `node`), each found on the node's
+//!   own `PATH` ([`find_on_path`]) and held to the same rules, refused
+//!   when its `#!` line runs a shell or a launcher ([`helpers_found`]),
+//!   and never given `/bin/sh`'s shell. Never a
+//!   folder it writes, a temporary folder, or a shared `bin` whole
+//!   (`/usr/bin`, `/bin`, `/opt/homebrew/bin`, pill's own `bin`, any on its
+//!   `PATH`): `ssh`, a shell, `curl` or a script it wrote are refused.
+//!
+//! What is left (`SECURITY.md`), said plainly:
+//! - Under [`Net::LandlockTcp`] Landlock knows ports, not addresses, and
+//!   the run is told its proxy's port (`HTTPS_PROXY`): code running inside
+//!   a run (a script its interpreter runs, a plugin) may connect to any
+//!   remote address on that one port number, a server of an attacker's
+//!   listening on every port included. A namespace ([`Net::UserNetns`]) has
+//!   no such gap. Ubuntu 24.04 and later restrict unprivileged user
+//!   namespaces with AppArmor by default, so they get [`Net::LandlockTcp`].
+//! - On Linux Landlock cannot take a folder back out of one it allows: the
+//!   folders a program reads its libraries from (`/usr/lib`, `/opt`,
+//!   `/nix/store`, `/snap`) stay readable whole, `bin` folders under them
+//!   included.
+//! - [`exec_allow`] bounds what is `execve`d, not what code runs: the CLI's
+//!   own interpreter runs whatever it is given, and the dynamic loader a
+//!   program names (allowed to run) may map any ELF file the run can read,
+//!   one it wrote into its own folders included. The kernel's network
+//!   confinement holds whatever runs.
+//! - An npm CLI runs from its own package (`node_modules/<pkg>`) or pill's
+//!   own install of it; a native helper in a sibling package (a pnpm, bun or
+//!   yarn global install) is refused, so a Node CLI opted in for other
+//!   machines is installed by pill.
+
+use std::ffi::OsString;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use pill_proto::integrations_exec::{exec_helper_check, host_matches_allowlist, ip_is_public, network_host_check};
+use tokio::net::TcpStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+
+/// The only ports the proxy connects to.
+pub(crate) const PROXY_PORTS: [u16; 2] = [80, 443];
+/// The most connections one run's proxy holds at once.
+const CONNECTIONS_MOST: usize = 64;
+/// How long a request's head, a name's resolution and a connection may take.
+const WAIT: Duration = Duration::from_secs(10);
+/// The variables a proxied run's proxy is named in.
+pub(crate) const PROXY_ENV: [&str; 6] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"];
+/// The variables that would exempt a host from it: cleared from a proxied
+/// run's environment and never set, not even empty (`#42419`: a set but
+/// empty variable lets a CLI that expands `$NAME` in its arguments turn
+/// `.$NO_PROXY.` into `..`). Unset reads as empty to every client that
+/// reads them (curl, Go, Python, Node's undici, reqwest): none falls back to
+/// a bypass list of its own.
+pub(crate) const NO_PROXY_ENV: [&str; 2] = ["NO_PROXY", "no_proxy"];
+/// Node's switch for its built-in `fetch` (undici) to read [`PROXY_ENV`]:
+/// on for a run with a proxy, never set for one without.
+pub(crate) const NODE_PROXY_ENV: (&str, &str) = ("NODE_USE_ENV_PROXY", "1");
+
+/// How the OS holds a proxied run's network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // each OS builds the others' too, for its tests
+pub(crate) enum Net {
+    /// macOS: Seatbelt denies every connection but the proxy's port on
+    /// `localhost`; the proxy listens on the host's loopback.
+    Seatbelt,
+    /// Linux: a user and network namespace of the run's own. The run makes
+    /// the proxy's listening socket on its own loopback and hands it to the
+    /// node, which dials out from the host's.
+    UserNetns,
+    /// Linux without user namespaces: the proxy on the host's loopback,
+    /// Landlock (ABI 4) letting the run connect to its port alone, and no
+    /// socket but a TCP one.
+    LandlockTcp,
+    /// Windows (Phase 3A): an AppContainer with no network capability
+    /// (`pill_platform::appcontainer`), loopback included: the offline tier
+    /// (W0, [`w0`]). A run that names hosts is held by the proxied tier (W1,
+    /// [`w1`]: the install's broker on a loopback port, which the filters of
+    /// a one-time administrator setup let its package SID reach and nothing
+    /// else), and refused where that setup is not whole
+    /// ([`proxied_capability`]). [`net`] says this only on a Windows build
+    /// the live N1–N16 matrix passed on ([`offline_capability`]).
+    AppContainer,
+}
+
+impl Net {
+    /// The feature a node says of it in its hello, beside egress
+    /// confinement (`#17876` N5): read by the hub alone.
+    pub(crate) fn feature(self) -> &'static str {
+        match self {
+            Net::Seatbelt => pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
+            Net::UserNetns => pill_proto::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE,
+            Net::LandlockTcp => pill_proto::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
+            Net::AppContainer => pill_proto::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
+        }
+    }
+}
+
+/// How this machine holds a proxied run's network, if it can: `None`, and
+/// it holds no call from elsewhere at all.
+pub(crate) fn net() -> Option<Net> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::setup::runnable(Path::new("/usr/bin/sandbox-exec")).then_some(Net::Seatbelt)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let abi = linux::abi();
+        if abi < 1 {
+            None
+        } else if linux::userns_works() {
+            Some(Net::UserNetns)
+        } else if abi >= 4 {
+            Some(Net::LandlockTcp)
+        } else {
+            None
+        }
+    }
+    #[cfg(windows)]
+    {
+        // The offline tier (W0), on a Windows build its live bypass tests
+        // passed on ([`offline_capability`]). A run that names a host is
+        // held only where the proxied tier's (W1) setup is whole too, asked
+        // for each run ([`w1::plan`]).
+        offline_capability().is_available().then_some(Net::AppContainer)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+/// The Windows builds the offline tier (W0) has passed its live N1-N16
+/// bypass matrix on (wiki `architecture/windows/phase3a/appcontainer-live-matrix`
+/// §3: Windows 11 26H2, build 26300, interactive and SSH logons, as a
+/// standard user). Another build holds no call from elsewhere until the
+/// matrix passes on it too and it is added here.
+pub const W0_VERIFIED_BUILDS: &[u32] = &[26300];
+
+/// The offline tier (W0) on a Windows build `build` (`None`: unread):
+/// [`pill_platform::PlatformCapability::Available`] on a verified build
+/// ([`W0_VERIFIED_BUILDS`]), else blocked, saying why. The proxied tier
+/// (W1) needs its administrator setup besides ([`proxied_capability`]).
+pub fn offline_capability_on(build: Option<u32>) -> pill_platform::PlatformCapability {
+    match build {
+        Some(build) if W0_VERIFIED_BUILDS.contains(&build) => pill_platform::PlatformCapability::Available,
+        Some(build) => pill_platform::PlatformCapability::blocked(format!(
+            "AppContainer confinement has not passed its live bypass tests (N1-N16) on Windows build {build} (passed on: {})",
+            W0_VERIFIED_BUILDS.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+        )),
+        None => pill_platform::PlatformCapability::blocked("this Windows build cannot be read, so whether AppContainer confinement holds on it is not known"),
+    }
+}
+
+/// The offline tier (W0) on this machine: [`offline_capability_on`] its
+/// Windows build. Blocked off Windows (there the OS's own sandboxes hold a
+/// call, [`net`]).
+pub fn offline_capability() -> pill_platform::PlatformCapability {
+    #[cfg(windows)]
+    {
+        offline_capability_on(windows_build())
+    }
+    #[cfg(not(windows))]
+    {
+        pill_platform::PlatformCapability::blocked("AppContainer confinement is Windows'")
+    }
+}
+
+/// The proxied tier (W1) on this machine, for the node whose data folder is
+/// `data`: held on a build the offline tier is ([`offline_capability`]: W1
+/// is that container plus one way out) where the one-time administrator
+/// setup is whole now (`pill_platform::appcontainer::pool::capability`: its
+/// manifest, every slot's exemption, every filter), else
+/// [`pill_platform::PlatformCapability::RequiresAdministratorSetup`]. The
+/// offline tier needs none of it.
+pub fn proxied_capability(data: &Path) -> pill_platform::PlatformCapability {
+    let offline = offline_capability();
+    #[cfg(windows)]
+    if offline.is_available() {
+        return pill_platform::appcontainer::pool::capability(data);
+    }
+    let _ = data;
+    offline
+}
+
+/// This Windows build's number (`RtlGetVersion`: the real one, never a
+/// compatibility shim's).
+#[cfg(windows)]
+fn windows_build() -> Option<u32> {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+    let mut info = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: a structure of the size it says, filled by the call.
+    (unsafe { RtlGetVersion(&mut info) } >= 0 && info.build > 0).then_some(info.build)
+}
+
+/// Why this machine cannot hold a proxied run's network (`net` is `None`).
+fn cannot_confine() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if linux::abi() < 1 {
+            return "this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a call from another machine or a sandbox is never run unconfined".into();
+        }
+        "this machine's kernel can hold a call's network in neither a namespace of its own (user namespaces are not allowed here) nor Landlock's TCP rules (Linux 6.7 or later): a call from another machine or a sandbox is never run unconfined".into()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "this Mac has no sandbox-exec: a call from another machine or a sandbox is never run unconfined".into()
+    }
+    #[cfg(windows)]
+    {
+        let offline = offline_capability();
+        format!(
+            "this Windows machine cannot hold a call from another machine yet ({}; one with network access also needs a one-time administrator setup): it is never run unconfined",
+            offline.reason().unwrap_or("AppContainer confinement is not turned on")
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        "this system has no sandbox pill can hold a call from another machine in: it is never run unconfined".into()
+    }
+}
+
+/// The run's hosts, each checked again here ([`network_host_check`]):
+/// one that is not as the check says it refuses the run (fail closed).
+pub(crate) fn hosts_checked(hosts: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for host in hosts {
+        let checked = network_host_check(host)?;
+        if checked != *host {
+            return Err(format!("{checked} was sent written another way: a call from elsewhere is never run with a host the node did not check"));
+        }
+        if !out.contains(&checked) {
+            out.push(checked);
+        }
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------ the run's proxy
+
+/// One proxied run's network: the hosts it may reach, the port its proxy
+/// is named at (none for a run that names no host), and the proxy itself
+/// once started ([`Egress::started`]). Dropped, its proxy stops accepting
+/// and every connection through it ends.
+pub(crate) struct Egress {
+    hosts: Arc<[String]>,
+    port: Option<u16>,
+    net: Net,
+    /// The proxy's listening socket on the host's loopback, until served.
+    listener: Mutex<Option<std::net::TcpListener>>,
+    /// The node's and the child's ends of the socket the child's own
+    /// listening socket comes back on ([`Net::UserNetns`]), until spawned.
+    #[cfg(target_os = "linux")]
+    armed: Mutex<Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)>>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    stop: watch::Sender<()>,
+    permits: Arc<Semaphore>,
+    /// The install's broker and this run's credential, for a run held by
+    /// the proxied tier on Windows ([`w1`]): it has no proxy of its own.
+    #[cfg(windows)]
+    proxied: Option<w1::Proxied>,
+    #[cfg(test)]
+    test: Option<Arc<TestNet>>,
+}
+
+impl std::fmt::Debug for Egress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Egress").field("hosts", &self.hosts.len()).field("port", &self.port).field("net", &self.net).finish_non_exhaustive()
+    }
+}
+
+impl Drop for Egress {
+    fn drop(&mut self) {
+        for task in self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+            task.abort();
+        }
+        // `stop` goes with `self`: every connection's `changed()` ends.
+    }
+}
+
+impl Egress {
+    /// A proxied run's network as this machine holds it, its hosts checked
+    /// again; its proxy's socket bound where it listens on the host's
+    /// loopback (on Windows the broker of the node whose data folder is
+    /// `install`, [`w1::plan`]). Fails closed: a machine that cannot hold
+    /// it, a host not as checked, a socket that cannot be bound, and the run
+    /// does not run.
+    pub(crate) fn plan(hosts: &[String], install: &Path) -> Result<Egress, String> {
+        let net = net().ok_or_else(cannot_confine)?;
+        #[cfg(windows)]
+        if !hosts.is_empty() {
+            return w1::plan(hosts, install);
+        }
+        let _ = install;
+        Egress::plan_with(hosts, net)
+    }
+
+    /// [`Egress::plan`], held as `net` says.
+    pub(crate) fn plan_with(hosts: &[String], net: Net) -> Result<Egress, String> {
+        let hosts = hosts_checked(hosts)?;
+        if net == Net::AppContainer && !hosts.is_empty() {
+            // Held by the install's broker alone ([`w1::plan`]), never by a
+            // proxy on a port of its own that no filter holds the run to.
+            return Err("a call from another machine that reaches the network is held on Windows by the proxied tier alone: it is never run unconfined".into());
+        }
+        let (port, listener) = if hosts.is_empty() {
+            (None, None)
+        } else if net == Net::UserNetns {
+            // Free in a namespace made for this run alone.
+            (Some(49152 + (uuid::Uuid::new_v4().as_u128() % (65000 - 49152 + 1)) as u16), None)
+        } else {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|err| format!("the run's network proxy could not listen: {err}"))?;
+            listener.set_nonblocking(true).map_err(|err| format!("the run's network proxy could not listen: {err}"))?;
+            let port = listener.local_addr().map_err(|err| format!("the run's network proxy could not listen: {err}"))?.port();
+            (Some(port), Some(listener))
+        };
+        let (stop, _) = watch::channel(());
+        Ok(Egress {
+            hosts: hosts.into(),
+            port,
+            net,
+            listener: Mutex::new(listener),
+            #[cfg(target_os = "linux")]
+            armed: Mutex::new(None),
+            tasks: Mutex::new(Vec::new()),
+            stop,
+            permits: Arc::new(Semaphore::new(CONNECTIONS_MOST)),
+            #[cfg(windows)]
+            proxied: None,
+            #[cfg(test)]
+            test: None,
+        })
+    }
+
+    /// The port its proxy is named at: none for a run that names no host.
+    pub(crate) fn port(&self) -> Option<u16> {
+        self.port
+    }
+
+    /// How the OS holds its network.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn net(&self) -> Net {
+        self.net
+    }
+
+    /// The variables its program is given, set after every other and never
+    /// overridden: the proxy, for every scheme, and nothing exempt from it
+    /// ([`NO_PROXY_ENV`] is left unset, never empty). None, and none of
+    /// them set, for a run that names no host.
+    pub(crate) fn env(&self) -> Vec<(&'static str, String)> {
+        let Some(port) = self.port else { return Vec::new() };
+        let url = format!("http://127.0.0.1:{port}");
+        // The broker tells runs apart by a credential each.
+        #[cfg(windows)]
+        let url = self.proxied.as_ref().map_or(url, |proxied| proxied.url(port));
+        PROXY_ENV.iter().map(|name| (*name, url.clone())).chain([(NODE_PROXY_ENV.0, NODE_PROXY_ENV.1.to_owned())]).collect()
+    }
+
+    /// The child's end of a new socket its own listening socket comes back
+    /// on ([`Net::UserNetns`] with a proxy): handed over between fork and
+    /// exec, received by [`Egress::started`]. None otherwise.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn arm(&self) -> Result<Option<std::os::fd::RawFd>, String> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        if self.net != Net::UserNetns || self.port.is_none() {
+            return Ok(None);
+        }
+        let mut fds = [0i32; 2];
+        // SAFETY: socketpair(2) fills two descriptors, owned below.
+        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) } != 0 {
+            return Err(format!("the run's network could not be made: {}", std::io::Error::last_os_error()));
+        }
+        // SAFETY: both were just made, and are owned here alone.
+        let (parent, child) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let raw = child.as_raw_fd();
+        *self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((parent, child));
+        Ok(Some(raw))
+    }
+
+    /// Starts its proxy once its child is spawned: on the host's loopback,
+    /// or on the listening socket the child made in its own namespace and
+    /// handed back. A run that names no host starts none. Fails closed: the
+    /// caller drops (and so kills) the child.
+    pub(crate) fn started(&self) -> Result<(), String> {
+        let Some(_) = self.port else { return Ok(()) };
+        let listener = self.listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        #[cfg(target_os = "linux")]
+        let listener = match (listener, self.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) {
+            (Some(listener), _) => Some(listener),
+            (None, Some((parent, child))) => {
+                drop(child);
+                Some(linux::received_listener(&parent).map_err(|err| format!("the run's network proxy did not start: {err}"))?)
+            }
+            (None, None) => None,
+        };
+        let Some(listener) = listener else { return Ok(()) };
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| "the run's network proxy has no runtime to run on".to_owned())?;
+        let _entered = runtime.enter();
+        listener.set_nonblocking(true).map_err(|err| format!("the run's network proxy did not start: {err}"))?;
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(|err| format!("the run's network proxy did not start: {err}"))?;
+        let task = runtime.spawn(serve(listener, self.policy()));
+        self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(task.abort_handle());
+        Ok(())
+    }
+
+    /// What its proxy holds every connection to.
+    fn policy(&self) -> Policy {
+        Policy {
+            hosts: self.hosts.clone(),
+            permits: self.permits.clone(),
+            stop: self.stop.subscribe(),
+            gate: None,
+            #[cfg(test)]
+            test: self.test.clone(),
+        }
+    }
+
+    /// What starting the run in the proxied tier takes ([`w0::start`]):
+    /// none for a run held any other way.
+    #[cfg(windows)]
+    pub(crate) fn ticket(&self) -> Option<w1::Ticket> {
+        self.proxied.as_ref().map(|proxied| proxied.ticket(self.policy()))
+    }
+
+    /// Resolves and dials as `test` says, for an offline test.
+    #[cfg(test)]
+    pub(crate) fn with_test_net(mut self, test: Arc<TestNet>) -> Egress {
+        self.test = Some(test);
+        self
+    }
+}
+
+/// A test's own network: what a name resolves to, where a pinned address
+/// is really dialed, and every address it was asked to dial.
+#[cfg(test)]
+pub(crate) struct TestNet {
+    pub resolve: Resolve,
+    pub dial: Box<dyn Fn(SocketAddr) -> SocketAddr + Send + Sync>,
+    pub lookups: std::sync::atomic::AtomicUsize,
+    pub dialed: Mutex<Vec<SocketAddr>>,
+}
+
+/// A test's resolver: a name to the addresses it gives.
+#[cfg(test)]
+pub(crate) type Resolve = Box<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
+
+/// What one run's proxy holds every connection to.
+#[derive(Clone)]
+struct Policy {
+    hosts: Arc<[String]>,
+    permits: Arc<Semaphore>,
+    stop: watch::Receiver<()>,
+    /// Who may use it, asked for every request where runs share one broker
+    /// ([`w1`]); none for a proxy one run alone can reach.
+    gate: Option<Gate>,
+    #[cfg(test)]
+    test: Option<Arc<TestNet>>,
+}
+
+/// Whether a request carrying this `Proxy-Authorization` may pass.
+type Gate = Arc<dyn Fn(Option<&str>) -> Result<(), Refusal> + Send + Sync>;
+
+type Body = BoxBody<Bytes, hyper::Error>;
+
+/// A refusal: a status and a reason that names nothing of the request.
+type Refusal = (StatusCode, &'static str);
+
+fn said(status: StatusCode, why: &'static str) -> Response<Body> {
+    let mut response = Response::new(Full::new(Bytes::from_static(why.as_bytes())).map_err(|never| match never {}).boxed());
+    *response.status_mut() = status;
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+impl Policy {
+    /// `host` resolved once.
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
+        #[cfg(test)]
+        if let Some(test) = &self.test {
+            test.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok((test.resolve)(host).into_iter().map(|ip| SocketAddr::new(ip, port)).collect());
+        }
+        match tokio::time::timeout(WAIT, tokio::net::lookup_host((host, port))).await {
+            Ok(Ok(found)) => Ok(found.collect()),
+            Ok(Err(_)) => Err((StatusCode::BAD_GATEWAY, "pill: the host's name does not resolve\n")),
+            Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "pill: the host's name did not resolve in time\n")),
+        }
+    }
+
+    /// Where `host:port` may be reached, or why not: a port of
+    /// [`PROXY_PORTS`], a host of the run's (never an address), resolved
+    /// once, every address it gives public.
+    async fn target(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
+        if !PROXY_PORTS.contains(&port) {
+            return Err((StatusCode::FORBIDDEN, "pill: only ports 80 and 443 are reached\n"));
+        }
+        if host.starts_with('[') || host.parse::<IpAddr>().is_ok() {
+            return Err((StatusCode::FORBIDDEN, "pill: an address is never reached, only a host the integration names\n"));
+        }
+        if !host_matches_allowlist(host, &self.hosts) {
+            return Err((StatusCode::FORBIDDEN, "pill: this host is not one the integration may reach\n"));
+        }
+        let found = self.resolve(host, port).await?;
+        if found.is_empty() {
+            return Err((StatusCode::BAD_GATEWAY, "pill: the host's name does not resolve\n"));
+        }
+        if found.iter().any(|addr| !ip_is_public(addr.ip())) {
+            return Err((StatusCode::FORBIDDEN, "pill: the host resolves to a private, loopback or link-local address\n"));
+        }
+        Ok(found)
+    }
+
+    /// A connection to one of `found`, the addresses checked: never a name
+    /// resolved again.
+    async fn dial(&self, found: &[SocketAddr]) -> Result<TcpStream, Refusal> {
+        let attempt = async {
+            for addr in found {
+                #[cfg(test)]
+                let addr = &match &self.test {
+                    Some(test) => {
+                        test.dialed.lock().unwrap().push(*addr);
+                        (test.dial)(*addr)
+                    }
+                    None => *addr,
+                };
+                if let Ok(stream) = TcpStream::connect(addr).await {
+                    let _ = stream.set_nodelay(true);
+                    return Some(stream);
+                }
+            }
+            None
+        };
+        match tokio::time::timeout(WAIT, attempt).await {
+            Ok(Some(stream)) => Ok(stream),
+            Ok(None) => Err((StatusCode::BAD_GATEWAY, "pill: the host could not be reached\n")),
+            Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "pill: the host could not be reached in time\n")),
+        }
+    }
+}
+
+/// Accepts the run's connections, at most [`CONNECTIONS_MOST`] at once.
+async fn serve(listener: tokio::net::TcpListener, policy: Policy) {
+    loop {
+        let Ok(permit) = policy.permits.clone().acquire_owned().await else { return };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let mut stop = policy.stop.clone();
+        let connection = connection(stream, policy.clone(), Arc::new(permit));
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = connection => {}
+                _ = stop.changed() => {}
+            }
+        });
+    }
+}
+
+/// One client connection: HTTP/1.1, its head read within [`WAIT`].
+async fn connection(stream: TcpStream, policy: Policy, permit: Arc<OwnedSemaphorePermit>) {
+    let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+        let (policy, permit) = (policy.clone(), permit.clone());
+        async move { Ok::<_, std::convert::Infallible>(answer(request, policy, permit).await) }
+    });
+    let _ = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(WAIT).serve_connection(TokioIo::new(stream), service).with_upgrades().await;
+}
+
+async fn answer(mut request: Request<Incoming>, policy: Policy, permit: Arc<OwnedSemaphorePermit>) -> Response<Body> {
+    if let Some(gate) = &policy.gate {
+        // Asked before anything of the request is looked at. The credential
+        // is this hop's: taken off here, so it is neither sent on nor taken
+        // for one going out in cleartext ([`credential_header`]).
+        let mut given = request.headers().get_all(header::PROXY_AUTHORIZATION).iter();
+        let one = match (given.next(), given.next()) {
+            (Some(value), None) => value.to_str().ok(),
+            _ => None,
+        };
+        if let Err((status, why)) = gate(one) {
+            let mut refused = said(status, why);
+            if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                refused.headers_mut().insert(header::PROXY_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"pill\""));
+            }
+            return refused;
+        }
+        request.headers_mut().remove(header::PROXY_AUTHORIZATION);
+    }
+    let answered = if request.method() == Method::CONNECT { tunnel(request, &policy, permit).await } else { forward(request, &policy, permit).await };
+    answered.unwrap_or_else(|(status, why)| said(status, why))
+}
+
+/// `CONNECT host:port`: checked, dialed, then the bytes both ways until
+/// either side ends or the run's proxy stops.
+async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSemaphorePermit>) -> Result<Response<Body>, Refusal> {
+    let uri = request.uri();
+    let bad = (StatusCode::BAD_REQUEST, "pill: CONNECT takes host:port\n");
+    let authority = uri.authority().filter(|_| uri.scheme().is_none() && uri.path_and_query().is_none_or(|p| p.as_str().is_empty() || p.as_str() == "/")).ok_or(bad)?;
+    if authority.as_str().contains('@') {
+        return Err(bad);
+    }
+    let port = authority.port_u16().ok_or(bad)?;
+    // An opaque tunnel on 80 would carry cleartext `Authorization` past
+    // [`forward`]'s plain-HTTP check (`#19020` P1-3).
+    if port != 443 {
+        return Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443\n"));
+    }
+    let found = policy.target(authority.host(), port).await?;
+    let mut upstream = policy.dial(&found).await?;
+    let upgrading = hyper::upgrade::on(request);
+    let mut stop = policy.stop.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let work = async move {
+            let Ok(upgraded) = upgrading.await else { return };
+            let mut client = TokioIo::new(upgraded);
+            // TLS alone goes through (`#20890` R1 P2-1): Node's `fetch`
+            // tunnels a plain `http://` request too (undici's `ProxyAgent`),
+            // so a tunnel on 443 would carry a cleartext `Authorization`.
+            // The client's first record must be a TLS handshake's; anything
+            // else ends the tunnel with nothing sent on.
+            let mut head = [0u8; 3];
+            let first = tokio::time::timeout(WAIT, tokio::io::AsyncReadExt::read_exact(&mut client, &mut head)).await;
+            if !matches!(first, Ok(Ok(_))) || !tls_handshake_record(&head) {
+                return;
+            }
+            if tokio::io::AsyncWriteExt::write_all(&mut upstream, &head).await.is_err() {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        };
+        tokio::select! {
+            _ = work => {}
+            _ = stop.changed() => {}
+        }
+    });
+    Ok(Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed()))
+}
+
+/// Whether `head` starts a TLS handshake record: content type 22
+/// (handshake), protocol major version 3, minor 0 (SSL 3.0) to 4 (as a
+/// record names TLS 1.0 to 1.3).
+fn tls_handshake_record(head: &[u8; 3]) -> bool {
+    head[0] == 0x16 && head[1] == 0x03 && head[2] <= 0x04
+}
+
+/// The headers that are one connection's, never passed on: those named in
+/// `Connection`, and the standard hop-by-hop ones.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(',').map(str::trim).filter(|name| !name.is_empty()).filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok()).collect::<Vec<_>>())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in ["connection", "proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade"] {
+        headers.remove(name);
+    }
+}
+
+/// A plain `http://` request, or an absolute-form `https://` one (axios
+/// sends HTTPS to an `http://` proxy so, never with `CONNECT`): checked (its
+/// `Host` the host it is sent to), dialed, its TLS made here for `https`
+/// (the web's roots, SNI the checked host, HTTP/1.1 alone), sent on in
+/// origin form without the hops' headers, and its answer passed back as it
+/// is: a redirect is the client's, never followed here.
+async fn forward(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSemaphorePermit>) -> Result<Response<Body>, Refusal> {
+    let uri = request.uri().clone();
+    let secure = match uri.scheme_str() {
+        Some("http") => false,
+        Some("https") => true,
+        _ => return Err((StatusCode::BAD_REQUEST, "pill: only http:// and https:// requests are forwarded\n")),
+    };
+    let authority = uri.authority().ok_or((StatusCode::BAD_REQUEST, "pill: the request names no host\n"))?.clone();
+    if authority.as_str().contains('@') {
+        return Err((StatusCode::FORBIDDEN, "pill: an address with a user in it is never forwarded\n"));
+    }
+    let default_port = if secure { 443 } else { 80 };
+    let port = authority.port_u16().unwrap_or(default_port);
+    if let Some(value) = request.headers().get(header::HOST) {
+        let named = value.to_str().ok().and_then(|text| text.parse::<hyper::http::uri::Authority>().ok());
+        if !named.is_some_and(|named| named.host().eq_ignore_ascii_case(authority.host()) && named.port_u16().unwrap_or(default_port) == port && !named.as_str().contains('@')) {
+            return Err((StatusCode::BAD_REQUEST, "pill: the request's Host names another host than it is sent to\n"));
+        }
+    }
+    // A credential never goes out in cleartext (`#19020` P1-3): refused
+    // before any lookup or connection.
+    if !secure && request.headers().keys().any(credential_header) {
+        return Err((StatusCode::FORBIDDEN, "pill: credential headers are never sent over plain HTTP\n"));
+    }
+    let found = policy.target(authority.host(), port).await?;
+    let upstream = policy.dial(&found).await?;
+    let (mut parts, body) = request.into_parts();
+    strip_hop_by_hop(&mut parts.headers);
+    parts.headers.insert(header::HOST, HeaderValue::from_str(authority.as_str()).map_err(|_| (StatusCode::BAD_REQUEST, "pill: the request names no host\n"))?);
+    parts.uri = uri.path_and_query().map_or("/", |path| path.as_str()).parse().map_err(|_| (StatusCode::BAD_REQUEST, "pill: the request's path is not one\n"))?;
+    parts.version = hyper::Version::HTTP_11;
+    let request = Request::from_parts(parts, body);
+    if secure {
+        let tls = tls_to(authority.host(), upstream).await?;
+        send_on(tls, request, policy, permit).await
+    } else {
+        send_on(upstream, request, policy, permit).await
+    }
+}
+
+/// The headers that carry a credential: never sent over plain `http://`
+/// ([`forward`]). Bare `token`, Honeycomb's team key and JFrog's API key
+/// by name (`#21275` Minor 2). Each written with `-`: a name is read with
+/// its `_` as `-` ([`credential_header`]), so `api_key` is `api-key`.
+const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization", "proxy-authorization", "x-authorization", "authentication", "cookie", "private-token", "apikey", "api-key", "token", "ocp-apim-subscription-key", "x-sentry-auth", "x-csrf-token", "x-xsrf-token", "dd-api-key", "dd-application-key", "xi-api-key",
+    "x-goog-api-key", "x-github-token", "x-supabase-api-key", "x-honeycomb-team", "x-jfrog-art-api", "x-amz-security-token", "x-amz-credential",
+];
+
+/// The endings of a header's name that carry a credential
+/// (`x-api-key`, `x-vault-token`, `x-client-secret`).
+const CREDENTIAL_HEADER_ENDINGS: &[&str] = &["-token", "-api-key", "-apikey", "-auth", "-secret", "-password", "-credential", "-credentials", "-key"];
+
+/// Ending as a credential does, yet none: a request's own id, WebSocket's
+/// handshake nonce.
+const NOT_CREDENTIAL_HEADERS: &[&str] = &["idempotency-key", "x-idempotency-key", "sec-websocket-key"];
+
+/// Whether a header carries a credential: one of [`CREDENTIAL_HEADERS`],
+/// or a name ending as one does ([`CREDENTIAL_HEADER_ENDINGS`]) but
+/// [`NOT_CREDENTIAL_HEADERS`]. `HeaderName`s are lowercase; each `_` is
+/// read as `-` (`access_token`, `x_api_key` as `access-token`,
+/// `x-api-key`; `idempotency_key` as `idempotency-key`, `#22128` Minor 3).
+fn credential_header(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    let dashed;
+    let name = if name.contains('_') {
+        dashed = name.replace('_', "-");
+        dashed.as_str()
+    } else {
+        name
+    };
+    CREDENTIAL_HEADERS.contains(&name) || (!NOT_CREDENTIAL_HEADERS.contains(&name) && CREDENTIAL_HEADER_ENDINGS.iter().any(|end| name.ends_with(end)))
+}
+
+/// `request` sent over `io` (the pinned connection, or TLS over it), and
+/// its answer, the hops' headers left out.
+async fn send_on<S>(io: S, request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSemaphorePermit>) -> Result<Response<Body>, Refusal>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sender, link) = hyper::client::conn::http1::handshake::<_, Incoming>(TokioIo::new(io)).await.map_err(|_| (StatusCode::BAD_GATEWAY, "pill: the host could not be reached\n"))?;
+    let mut stop = policy.stop.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        tokio::select! {
+            _ = link => {}
+            _ = stop.changed() => {}
+        }
+    });
+    let answered = sender.send_request(request).await.map_err(|_| (StatusCode::BAD_GATEWAY, "pill: the host did not answer\n"))?;
+    let (mut parts, body) = answered.into_parts();
+    strip_hop_by_hop(&mut parts.headers);
+    Ok(Response::from_parts(parts, body.boxed()))
+}
+
+/// The TLS the proxy makes for an absolute-form `https://` request: the
+/// web's roots (`webpki-roots`, never the machine's own store or a caller's
+/// word), TLS 1.2 and 1.3, HTTP/1.1 alone, and no session resumed: no
+/// ticket or session one run's handshake made is ever offered for
+/// another's.
+pub(crate) fn tls_config() -> Arc<tokio_rustls::rustls::ClientConfig> {
+    static CONFIG: std::sync::OnceLock<Arc<tokio_rustls::rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            use tokio_rustls::rustls;
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("ring's default protocol versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            // One config serves every run and profile: none resumes a
+            // session another's handshake made (`#17876` m4).
+            config.resumption = rustls::client::Resumption::disabled();
+            Arc::new(config)
+        })
+        .clone()
+}
+
+/// TLS to `host` over the pinned connection `upstream`: its certificate
+/// verified for `host`, within [`WAIT`].
+async fn tls_to(host: &str, upstream: TcpStream) -> Result<tokio_rustls::client::TlsStream<TcpStream>, Refusal> {
+    let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| (StatusCode::BAD_REQUEST, "pill: the request names no host\n"))?;
+    let connector = tokio_rustls::TlsConnector::from(tls_config());
+    match tokio::time::timeout(WAIT, connector.connect(name, upstream)).await {
+        Ok(Ok(tls)) => Ok(tls),
+        Ok(Err(_)) => Err((StatusCode::BAD_GATEWAY, "pill: the host's TLS could not be verified\n")),
+        Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "pill: the host's TLS did not finish in time\n")),
+    }
+}
+
+// --------------------------------------------------------- what it may run
+
+/// The programs a proxied run may run ([`exec_allow`]): files, and the
+/// dedicated folders packages were installed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExecAllow {
+    pub files: Vec<PathBuf>,
+    pub dirs: Vec<PathBuf>,
+}
+
+/// Each path as given and as the system names it (links followed), once.
+fn named_both_ways(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        for one in [std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()), path] {
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+    }
+    out
+}
+
+/// The shared `bin` folders: never run from, nor (on Linux) read, by a
+/// proxied run. The system's, Homebrew's, pill's own installs' links, the
+/// person's own (`~/.local/bin`, `~/.cargo/bin`, `~/bin`), and every one on
+/// its `PATH`; each as given and with links followed.
+pub(crate) fn shared_bin_dirs(data: &Path, path: &OsString, home: Option<&Path>) -> Vec<PathBuf> {
+    let system = ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/home/linuxbrew/.linuxbrew/bin", "/home/linuxbrew/.linuxbrew/sbin", "/snap/bin"].map(PathBuf::from);
+    let own = [data.join(crate::integrations::DIR).join(crate::integrations::BIN)];
+    let personal: Vec<PathBuf> = home.map(|home| [".local/bin", ".cargo/bin", "bin"].iter().map(|sub| home.join(sub)).collect()).unwrap_or_default();
+    let on_path = std::env::split_paths(path).filter(|dir| dir.is_absolute() && dir.parent().is_some());
+    named_both_ways(system.into_iter().chain(own).chain(personal).chain(on_path))
+}
+
+/// The folders a proxied run never runs from however it is installed: the
+/// temporary ones.
+const TEMPORARY: &[&str] = &["/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/run/user"];
+
+/// How long a program's first line is waited on ([`shebang_parts`]).
+const SHEBANG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The interpreter a script's `#!` line names, and the program
+/// `/usr/bin/env` is told to run (found on `path`) where it names env.
+///
+/// Its first line is read off the caller's thread and waited on at most
+/// [`SHEBANG_WAIT`] ([`crate::fs_probe`]): a script on a disk macOS holds
+/// behind its privacy prompt is an error, never waited out, and never taken
+/// as naming no interpreter (each caller fails closed on it).
+fn shebang_parts(program: &Path, path: &OsString) -> Result<Option<(PathBuf, Option<PathBuf>)>, crate::fs_probe::ProbeTimedOut> {
+    shebang_parts_within(program, path, SHEBANG_WAIT)
+}
+
+/// [`shebang_parts`], its read waited on at most `wait`.
+fn shebang_parts_within(program: &Path, path: &OsString, wait: std::time::Duration) -> Result<Option<(PathBuf, Option<PathBuf>)>, crate::fs_probe::ProbeTimedOut> {
+    let reading = program.to_owned();
+    let head = crate::fs_probe::probe_bounded(program, wait, move || {
+        use std::io::Read;
+        let mut head = [0u8; 256];
+        let read = std::fs::File::open(&reading).and_then(|mut file| file.read(&mut head)).ok()?;
+        Some(head[..read].to_vec())
+    })?;
+    Ok(head.and_then(|head| shebang_of(&head, path)))
+}
+
+/// The interpreter (and `env`'s program) a file's first bytes name.
+fn shebang_of(head: &[u8], path: &OsString) -> Option<(PathBuf, Option<PathBuf>)> {
+    let line = head.strip_prefix(b"#!")?;
+    let line = String::from_utf8_lossy(line.split(|b| *b == b'\n').next()?).into_owned();
+    let mut words = line.split_whitespace();
+    let first = PathBuf::from(words.next()?);
+    if !first.is_absolute() {
+        return None;
+    }
+    if first.file_name().is_some_and(|name| name == "env") {
+        let (name, alt_path) = env_command(words);
+        let search = alt_path.map_or_else(|| path.clone(), OsString::from);
+        let target = name.and_then(|name| {
+            if name.contains('/') {
+                Some(PathBuf::from(name)).filter(|path| path.is_absolute())
+            } else {
+                std::env::split_paths(&search).filter(|dir| dir.is_absolute()).find_map(|dir| crate::setup::runnable_as(dir.join(&name)))
+            }
+        });
+        return Some((first, target));
+    }
+    Some((first, None))
+}
+
+/// The command `env` runs, as it reads its words (`#19150` Minor 3): its
+/// options skipped with the value each takes (`-C`/`--chdir`,
+/// `-u`/`--unset`, BSD `-P`, attached or the next word; long ones however
+/// shortened), none after `--`, and the `NAME=VALUE` settings before the
+/// command. `-S`/`--split-string`'s value is read again as more of `env`'s
+/// words, as `env` does (`#!/usr/bin/env -S python3 -u` runs `python3`);
+/// `--default-signal`-like ones take a value only after `=`. Also the
+/// folders BSD `-P` names to find it on in place of `PATH`.
+fn env_command<'a>(words: impl Iterator<Item = &'a str>) -> (Option<String>, Option<String>) {
+    let mut pending: std::collections::VecDeque<String> = words.map(str::to_owned).collect();
+    let mut alt_path = None;
+    let mut options = true;
+    while let Some(word) = pending.pop_front() {
+        if options && word == "--" {
+            options = false;
+            continue;
+        }
+        if let Some(long) = word.strip_prefix("--").filter(|_| options) {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (long, None),
+            };
+            let shortened = |full: &str| !name.is_empty() && full.starts_with(name);
+            if shortened("split-string") {
+                if let Some(value) = value {
+                    pending.push_front(value);
+                }
+            } else if (shortened("chdir") || shortened("unset")) && value.is_none() {
+                pending.pop_front();
+            }
+            continue;
+        }
+        if options && word.starts_with('-') {
+            // A cluster (`-iu FOO`, `-C/opt`): the first that takes a value
+            // ends it, with the rest of the word or the next one.
+            for (at, flag) in word.char_indices().skip(1) {
+                if !matches!(flag, 'C' | 'u' | 'S' | 'P') {
+                    continue;
+                }
+                let attached = &word[at + flag.len_utf8()..];
+                let value = if attached.is_empty() {
+                    if flag == 'S' { None } else { pending.pop_front() }
+                } else {
+                    Some(attached.to_owned())
+                };
+                match flag {
+                    'S' => {
+                        if let Some(value) = value {
+                            pending.push_front(value);
+                        }
+                    }
+                    'P' => alt_path = value,
+                    _ => {}
+                }
+                break;
+            }
+            continue;
+        }
+        if word.contains('=') {
+            // A setting; options end at the first word that is none.
+            options = false;
+            continue;
+        }
+        return (Some(word), alt_path);
+    }
+    (None, alt_path)
+}
+
+/// The dynamic loader an ELF program names (`PT_INTERP`): `Ok(None)` for
+/// one with none (static) or a file that is no ELF program; `Err` for an
+/// ELF program that cannot be read as one.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn elf_interpreter(file: &Path) -> Result<Option<PathBuf>, ()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(file).map_err(|_| ())?;
+    let mut head = [0u8; 64];
+    let read = f.read(&mut head).map_err(|_| ())?;
+    if read < 4 || head[..4] != *b"\x7fELF" {
+        return Ok(None);
+    }
+    if read < 52 {
+        return Err(());
+    }
+    let wide = match head[4] {
+        1 => false,
+        2 => true,
+        _ => return Err(()),
+    };
+    let little = match head[5] {
+        1 => true,
+        2 => false,
+        _ => return Err(()),
+    };
+    let u16_at = |b: &[u8], at: usize| -> u64 {
+        let pair = [b[at], b[at + 1]];
+        u64::from(if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) })
+    };
+    let u32_at = |b: &[u8], at: usize| -> u64 {
+        let quad = [b[at], b[at + 1], b[at + 2], b[at + 3]];
+        u64::from(if little { u32::from_le_bytes(quad) } else { u32::from_be_bytes(quad) })
+    };
+    let u64_at = |b: &[u8], at: usize| -> u64 {
+        let mut eight = [0u8; 8];
+        eight.copy_from_slice(&b[at..at + 8]);
+        if little { u64::from_le_bytes(eight) } else { u64::from_be_bytes(eight) }
+    };
+    if wide && read < 64 {
+        return Err(());
+    }
+    let (phoff, phentsize, phnum) = if wide { (u64_at(&head, 0x20), u16_at(&head, 0x36), u16_at(&head, 0x38)) } else { (u32_at(&head, 0x1c), u16_at(&head, 0x2a), u16_at(&head, 0x2c)) };
+    let least = if wide { 56 } else { 32 };
+    if phentsize < least || phnum > 512 {
+        return Err(());
+    }
+    let mut table = vec![0u8; (phentsize * phnum) as usize];
+    f.seek(SeekFrom::Start(phoff)).map_err(|_| ())?;
+    f.read_exact(&mut table).map_err(|_| ())?;
+    for entry in table.chunks_exact(phentsize as usize) {
+        if u32_at(entry, 0) != 3 {
+            continue;
+        }
+        let (offset, size) = if wide { (u64_at(entry, 8), u64_at(entry, 32)) } else { (u32_at(entry, 4), u32_at(entry, 16)) };
+        if size == 0 || size > 4096 {
+            return Err(());
+        }
+        let mut name = vec![0u8; size as usize];
+        f.seek(SeekFrom::Start(offset)).map_err(|_| ())?;
+        f.read_exact(&mut name).map_err(|_| ())?;
+        let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+        let text = std::str::from_utf8(&name[..end]).map_err(|_| ())?;
+        let path = PathBuf::from(text);
+        return if path.is_absolute() { Ok(Some(path)) } else { Err(()) };
+    }
+    Ok(None)
+}
+
+/// The system's dynamic loaders, for an ELF program whose own could not be
+/// read (`/lib*/ld-linux*.so*`, `/lib*/ld-musl*.so*`).
+#[cfg(target_os = "linux")]
+fn system_loaders() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in ["/lib", "/lib64", "/lib32", "/libx32", "/usr/lib", "/usr/lib64"] {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if (name.starts_with("ld-linux") || name.starts_with("ld-musl")) && name.contains(".so") {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}
+
+/// Where macOS's `/bin/sh` finds the shell it runs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SELECT_SH: &str = "/private/var/select/sh";
+
+/// What macOS's re-exec shims among `files` run in turn, each refused under
+/// `(deny process-exec*)` unless allowed too: `/bin/sh`'s shell (the one
+/// `select_sh` links to, else `/bin/bash`) where the program's own chain
+/// (`program_chain`) names `/bin/sh`, and for an Xcode shim (a file
+/// right in `/usr/bin`, no link out of it) the tool `xcrun` names for it.
+/// Never `xcrun` itself, nor anything `xcrun` says is in `/usr/bin` again.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn shim_targets(program_chain: &[PathBuf], files: &[PathBuf], select_sh: &Path, xcrun: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let usr_bin = Path::new("/usr/bin");
+    let mut out: Vec<PathBuf> = Vec::new();
+    // `/bin/sh`'s shell only for the program's own chain: never a helper's
+    // (`#18273` R1 P2-1; a helper whose `#!` names a shell is refused).
+    if program_chain.iter().any(|file| file == Path::new("/bin/sh")) {
+        out.push(std::fs::canonicalize(select_sh).unwrap_or_else(|_| PathBuf::from("/bin/bash")));
+    }
+    for file in files {
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else { continue };
+        if file.parent() != Some(usr_bin) || name == "xcrun" {
+            continue;
+        }
+        if std::fs::canonicalize(file).ok().is_some_and(|real| real.parent() != Some(usr_bin)) {
+            continue;
+        }
+        if let Some(tool) = xcrun(name).filter(|tool| tool.is_absolute() && tool.parent() != Some(usr_bin) && tool.file_name().is_some_and(|n| n != "xcrun"))
+            && !out.contains(&tool)
+        {
+            out.push(tool);
+        }
+    }
+    out
+}
+
+/// Programs right in macOS's `/usr/bin` that are never an Xcode shim:
+/// `xcrun` is never asked for them (`#17876` m1). One left out is only
+/// asked; one wrongly here is refused its target (fail closed).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const NOT_SHIMS: &[&str] = &[
+    "env", "true", "false", "basename", "dirname", "id", "uname", "which", "printenv", "sandbox-exec", "xcrun", "xcode-select", "sw_vers", "security", "osascript", "open", "ssh", "scp", "sftp", "curl", "login", "sudo", "su", "nohup", "xargs", "tr", "head", "tail", "wc", "sort", "uniq", "tee", "touch",
+    "mktemp", "stat", "readlink", "realpath", "sleep", "test", "expr", "getconf", "locale", "logger", "ditto", "plutil", "defaults", "codesign", "pbcopy", "pbpaste",
+];
+
+/// How long `xcrun -f` may take before it is given up (and killed): its
+/// tool then runs nowhere (`#17876` m1).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const XCRUN_WAIT: Duration = Duration::from_secs(2);
+
+/// What `command` printed when it ends well within `wait` (`Ok(Some)`),
+/// `Ok(None)` when it ends otherwise; `Err` when it cannot start or does
+/// not end in time (it is killed).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn stdout_within(mut command: std::process::Command, wait: Duration) -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read;
+    command.stdout(std::process::Stdio::piped());
+    let mut child = crate::process::spawn_std(&mut command).map_err(|_| ())?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = Vec::new();
+                child.stdout.take().ok_or(())?.take(64 * 1024).read_to_end(&mut out).map_err(|_| ())?;
+                return Ok(status.success().then_some(out));
+            }
+            Ok(None) if started.elapsed() < wait => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+        }
+    }
+}
+
+/// What `xcrun` said of each tool, by developer folder and tool: asked
+/// once per node, never on every call from elsewhere (`#17876` m1). A tool
+/// `xcrun` did not answer for in time is not kept, and is asked again.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xcrun_cached(developer: &Path, tool: &str, ask: impl FnOnce() -> Result<Option<PathBuf>, ()>) -> Option<PathBuf> {
+    type Kept = std::collections::HashMap<(PathBuf, String), Option<PathBuf>>;
+    static KEPT: std::sync::OnceLock<Mutex<Kept>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(Mutex::default);
+    let key = (developer.to_path_buf(), tool.to_owned());
+    if let Some(found) = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return found.clone();
+    }
+    let found = ask().ok()?;
+    kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, found.clone());
+    found
+}
+
+/// The tool `xcrun -f <tool>` names, asked only where a developer folder
+/// is there (with none, `xcrun` would offer to install one), never for a
+/// program that is no shim ([`NOT_SHIMS`]), kept by developer folder and
+/// tool ([`xcrun_cached`]) and given [`XCRUN_WAIT`] to answer.
+#[cfg(target_os = "macos")]
+fn macos_xcrun(tool: &str) -> Option<PathBuf> {
+    if NOT_SHIMS.contains(&tool) {
+        return None;
+    }
+    let developer = std::env::var_os("DEVELOPER_DIR").map(PathBuf::from).or_else(|| std::fs::read_link("/var/db/xcode_select_link").ok()).unwrap_or_else(|| PathBuf::from("/Library/Developer/CommandLineTools"));
+    if !developer.is_dir() {
+        return None;
+    }
+    xcrun_cached(&developer, tool, || {
+        let mut command = std::process::Command::new("/usr/bin/xcrun");
+        command.args(["-f", tool]).env_clear().env("PATH", "/usr/bin:/bin").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Some(dir) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", dir);
+        }
+        // Not answered in time: not kept, asked again next time.
+        let Some(out) = stdout_within(command, XCRUN_WAIT)? else { return Ok(None) };
+        let found = PathBuf::from(String::from_utf8_lossy(&out).trim());
+        Ok((found.is_absolute() && found.exists()).then_some(found))
+    })
+}
+
+/// The dedicated folder a package was installed in, holding `file`: pill's
+/// own install (`<data>/integrations/installs/<id>/<version>`), a Homebrew
+/// keg (`Cellar/<name>/<version>`), a virtualenv (its `pyvenv.cfg`'s
+/// folder) or an npm package (`node_modules/<name>`, `@scope/name`).
+fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
+    if let Ok(rest) = file.strip_prefix(installs) {
+        let mut parts = rest.components();
+        if let (Some(id), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
+            return Some(installs.join(id).join(version));
+        }
+        return None;
+    }
+    let parts: Vec<_> = file.components().collect();
+    if let Some(at) = parts.iter().rposition(|part| part.as_os_str() == "Cellar")
+        && parts.len() > at + 3
+    {
+        return Some(parts[..at + 3].iter().collect());
+    }
+    // A macOS framework's version (`Python3.framework/Versions/3.9`): its
+    // `Resources/Python.app` is run by the program beside it.
+    if let Some(at) = parts.iter().rposition(|part| part.as_os_str().to_string_lossy().ends_with(".framework"))
+        && parts.get(at + 1).is_some_and(|part| part.as_os_str() == "Versions")
+        && parts.len() > at + 3
+    {
+        return Some(parts[..at + 3].iter().collect());
+    }
+    if let Some(at) = parts.iter().rposition(|part| part.as_os_str() == "node_modules") {
+        let scoped = parts.get(at + 1).is_some_and(|part| part.as_os_str().to_string_lossy().starts_with('@'));
+        let end = at + if scoped { 3 } else { 2 };
+        if parts.len() > end {
+            return Some(parts[..end].iter().collect());
+        }
+    }
+    file.ancestors().skip(1).take(4).find(|dir| dir.join("pyvenv.cfg").is_file()).map(Path::to_path_buf)
+}
+
+/// What a proxied run may run: its program (found, links followed), the
+/// interpreter its `#!` line names and, for `/usr/bin/env`, the program it
+/// runs (two hops), on Linux the dynamic loader each names; and the
+/// dedicated folder a package holding one of them was installed in
+/// ([`package_dir`]). Never a folder it writes (`writable`), a temporary
+/// folder, a shared `bin` ([`shared_bin_dirs`]), the person's home or a
+/// folder directly in it, nor one that holds any of those or pill's data.
+///
+/// Each of `helpers` (the manifest's `runtime.exec_helpers`, found by
+/// [`helpers_found`]) is held as the program is: the file, its `#!`
+/// interpreter, its loader and shim targets, and its package's folder
+/// under the same rules; only the program itself is ever run from a folder
+/// it writes.
+pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, data: &Path, home: Option<&Path>, writable: &[PathBuf]) -> ExecAllow {
+    let shared = shared_bin_dirs(data, path, home);
+    let homes: Vec<PathBuf> = home.map(|home| named_both_ways([home.to_path_buf()])).unwrap_or_default();
+    let datas = named_both_ways([data.to_path_buf()]);
+    let kept: Vec<PathBuf> = named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
+    let under_kept = |p: &Path| kept.iter().any(|dir| p.starts_with(dir));
+    // A program's chain: itself, its `#!` interpreter and, for
+    // `/usr/bin/env`, the program it runs (two hops).
+    let chain_of = |root: &Path| {
+        let mut chain = vec![root.to_path_buf()];
+        let mut current = root.to_path_buf();
+        for _ in 0..2 {
+            // Not read in time: its interpreter is not let run, so the run
+            // fails closed rather than running unconfined.
+            let parts = shebang_parts(&current, path).unwrap_or_else(|held| {
+                tracing::warn!(program = %current.display(), error = %held, "a program's first line was not read in time: its interpreter is not let run");
+                None
+            });
+            let Some((interpreter, target)) = parts else { break };
+            chain.push(interpreter.clone());
+            current = match target {
+                Some(target) => {
+                    chain.push(target.clone());
+                    target
+                }
+                None => interpreter,
+            };
+        }
+        chain
+    };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    let program_chain = chain_of(program);
+    let mut files: Vec<PathBuf> = program_chain.clone();
+    for helper in helpers {
+        files.extend(chain_of(helper));
+    }
+    // macOS's re-exec shims: `/bin/sh` runs the shell `/private/var/select/sh`
+    // names, an Xcode shim in `/usr/bin` the tool `xcrun` finds.
+    #[cfg(target_os = "macos")]
+    {
+        let shims = shim_targets(&program_chain, &files, Path::new(SELECT_SH), &macos_xcrun);
+        files.extend(shims);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut loaders = Vec::new();
+        let mut unread = false;
+        for file in &files {
+            match elf_interpreter(&std::fs::canonicalize(file).unwrap_or_else(|_| file.clone())) {
+                Ok(Some(loader)) => loaders.push(loader),
+                Ok(None) => {}
+                Err(()) => unread = true,
+            }
+        }
+        if unread {
+            loaders.extend(system_loaders());
+        }
+        files.extend(loaders);
+    }
+    // The program itself, wherever it was found (`Runner::find` keeps it
+    // apart from the profiles); anything it names, never from a folder
+    // written or a temporary one.
+    let own = named_both_ways([program.to_path_buf()]);
+    // Regular files alone (`#19150` Minor 3): a folder never enters
+    // Landlock's `EXECUTE` nor Seatbelt's `process-exec`.
+    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && (own.contains(file) || !under_kept(file))).collect();
+    let installs = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()).join(crate::integrations::DIR).join(crate::integrations::INSTALLS);
+    let dir_ok = |dir: &Path| {
+        dir.is_absolute()
+            && dir.parent().is_some()
+            && !under_kept(dir)
+            && !shared.iter().any(|bin| bin.starts_with(dir))
+            && !kept.iter().any(|w| w.starts_with(dir))
+            && !homes.iter().any(|home| home.starts_with(dir) || dir.parent() == Some(home.as_path()))
+            && !datas.iter().any(|data| data.starts_with(dir))
+            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for file in &files {
+        let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
+        if let Some(dir) = package_dir(&real, &installs).filter(|dir| dir_ok(dir))
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
+    }
+    ExecAllow { files, dirs }
+}
+
+/// Where `name` is found as a run's helper program, as the node finds its
+/// program: the node's own install (`own_bin`), else the first runnable
+/// one on its `PATH` (absolute folders alone), as named.
+pub(crate) fn find_on_path(name: &str, own_bin: &Path, path: &OsString) -> Option<PathBuf> {
+    std::iter::once(own_bin.to_path_buf()).chain(std::env::split_paths(path).filter(|dir| dir.is_absolute())).find_map(|dir| crate::setup::runnable_as(dir.join(name)))
+}
+
+/// A call from elsewhere's helper programs (`runtime.exec_helpers`), each
+/// checked again ([`exec_helper_check`]: the hub's word is never taken),
+/// found on the node ([`find_on_path`]), and with links followed still a
+/// helper ([`exec_helper_check`] on its real name: `node` linked to a
+/// shell is refused), never in a folder the run writes, a temporary one
+/// or `guarded` (pill's profiles, secrets and runs). Any that is not
+/// refuses the run (fail closed); each once, as named.
+pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString, writable: &[PathBuf], guarded: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if helpers.len() > pill_proto::integrations_exec::EXEC_HELPERS_MOST {
+        return Err(format!("a call from elsewhere names more than {} helper programs: it is never run", pill_proto::integrations_exec::EXEC_HELPERS_MOST));
+    }
+    let kept: Vec<PathBuf> = named_both_ways(writable.iter().chain(guarded).cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for name in helpers {
+        exec_helper_check(name)?;
+        let Some(found) = find_on_path(name, own_bin, path) else {
+            return Err(format!("{name}, a helper program this integration runs, is not installed on this machine"));
+        };
+        let real = std::fs::canonicalize(&found).map_err(|err| format!("{name}: {err}"))?;
+        let real_name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Err(why) = exec_helper_check(&real_name) {
+            return Err(format!("{name} is {}: {why}", real.display()));
+        }
+        if [&found, &real].iter().any(|file| kept.iter().any(|dir| file.starts_with(dir))) {
+            return Err(format!("{name} is in a folder a run writes, a temporary one or pill's own: a helper is never run from there"));
+        }
+        // A helper that is a script (an asdf or pyenv shim, a `#!/bin/sh`
+        // wrapper): what its `#!` line runs is held as the helper is, two
+        // hops, `/usr/bin/env`'s target included; a shell or a launcher
+        // there refuses the run (`#18273` R1 P2-1).
+        let mut current = real.clone();
+        for _ in 0..2 {
+            // Not read in time: refused, never taken as no script
+            // (`#18273`'s shell and launcher checks are never skipped).
+            let parts = shebang_parts(&current, path).map_err(|held| format!("{name} could not be checked: {held}"))?;
+            let Some((interpreter, target)) = parts else { break };
+            let is_env = interpreter.file_name().is_some_and(|n| n == "env");
+            let next = if is_env {
+                let Some(target) = target else {
+                    return Err(format!("{name} is a script whose `#!` line names /usr/bin/env without a program found here: a helper is never run that way"));
+                };
+                target
+            } else {
+                interpreter
+            };
+            let next_real = std::fs::canonicalize(&next).unwrap_or_else(|_| next.clone());
+            for one in [&next, &next_real] {
+                let one_name = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if let Err(why) = exec_helper_check(&one_name) {
+                    return Err(format!("{name} is a script run by {}: {why}", one.display()));
+                }
+                if kept.iter().any(|dir| one.starts_with(dir)) {
+                    return Err(format!("{name} is a script run from a folder a run writes, a temporary one or pill's own: a helper is never run that way"));
+                }
+            }
+            current = next_real;
+        }
+        if !out.contains(&found) {
+            out.push(found);
+        }
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ Seatbelt
+
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The Keychain's Mach services, never looked up by a proxied run
+/// (`com.apple.trustd` stays, for TLS).
+pub(crate) const KEYCHAIN_SERVICES: &[&str] = &["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.secd", "com.apple.security.agent", "com.apple.security.authhost", "com.apple.security.KeychainStoring", "com.apple.ctkd.token-client"];
+/// The resolver's Mach services: a proxied run resolves no name itself.
+pub(crate) const DNS_SERVICES: &[&str] = &["com.apple.dnssd.service", "com.apple.mDNSResponder", "com.apple.mDNSResponderHelper"];
+
+/// The Seatbelt rules for a proxied run's network and programs, after its
+/// files' ([`crate::integrations`]'s `seatbelt_profile`): no connection in
+/// or out and nothing bound, save its proxy's port on `localhost` when it
+/// has one; no lookup of the Keychain's or the resolver's services; no
+/// program run but `exec`'s (the last matching rule wins).
+pub(crate) fn seatbelt_rules(proxy_port: Option<u16>, exec: &ExecAllow) -> String {
+    let mut rules = String::from("(deny network-outbound)\n(deny network-inbound)\n(deny network-bind)\n");
+    if let Some(port) = proxy_port {
+        rules.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
+    }
+    let names = |services: &[&str]| services.iter().map(|name| format!("(global-name \"{name}\")")).collect::<Vec<_>>().join(" ");
+    rules.push_str(&format!("(deny mach-lookup {})\n", names(KEYCHAIN_SERVICES)));
+    rules.push_str(&format!("(deny mach-lookup {})\n", names(DNS_SERVICES)));
+    rules.push_str("(deny process-exec*)\n");
+    let allowed: Vec<String> = named_both_ways(exec.files.iter().cloned())
+        .iter()
+        .map(|file| format!("(literal {})", quoted(file)))
+        .chain(named_both_ways(exec.dirs.iter().cloned()).iter().map(|dir| format!("(subpath {})", quoted(dir))))
+        .collect();
+    if !allowed.is_empty() {
+        rules.push_str(&format!("(allow process-exec* {})\n", allowed.join(" ")));
+    }
+    rules
+}
+
+// --------------------------------------------------------------------- Linux
+
+/// Linux: Landlock (files, TCP from ABI 4, scopes from ABI 6), a seccomp
+/// filter, and a user and network namespace of the run's own where the
+/// kernel allows one. Made ready in the node ([`child_plan`]), applied in
+/// the child between fork and exec ([`enter`]): system calls alone, on
+/// data made before the fork.
+#[cfg(target_os = "linux")]
+pub(crate) mod linux {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    use super::{Egress, Net};
+    use crate::integrations::Confine;
+
+    const CREATE_RULESET_VERSION: u32 = 1;
+    const RULE_PATH_BENEATH: u32 = 1;
+    const RULE_NET_PORT: u32 = 2;
+    const EXECUTE: u64 = 1 << 0;
+    const WRITE_FILE: u64 = 1 << 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const REMOVE_DIR: u64 = 1 << 4;
+    const REMOVE_FILE: u64 = 1 << 5;
+    const MAKE_CHAR: u64 = 1 << 6;
+    const MAKE_DIR: u64 = 1 << 7;
+    const MAKE_REG: u64 = 1 << 8;
+    const MAKE_SOCK: u64 = 1 << 9;
+    const MAKE_FIFO: u64 = 1 << 10;
+    const MAKE_BLOCK: u64 = 1 << 11;
+    const MAKE_SYM: u64 = 1 << 12;
+    const REFER: u64 = 1 << 13; // ABI 2
+    const TRUNCATE: u64 = 1 << 14; // ABI 3
+    const IOCTL_DEV: u64 = 1 << 15; // ABI 5
+    const NET_BIND_TCP: u64 = 1 << 0; // ABI 4
+    const NET_CONNECT_TCP: u64 = 1 << 1;
+    const SCOPE_ABSTRACT_UNIX: u64 = 1 << 0; // ABI 6
+    const SCOPE_SIGNAL: u64 = 1 << 1;
+    /// What a rule on a file (not a folder) may hold.
+    const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
+    /// Read, never run.
+    const READ_DATA: u64 = READ_FILE | READ_DIR;
+    /// Everything a folder's owner does in it but running programs and
+    /// making device nodes.
+    const WRITE_NO_EXEC: u64 = READ_DATA | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE;
+
+    /// The system's own folders, read and never run from (no shared `bin`:
+    /// a loader given `/usr/bin/ssh` cannot read it), and the few files of
+    /// `/proc` a runtime reads to count its processors. Homebrew on Linux
+    /// by its parts, never its `bin`: its `lib` links into its `Cellar`,
+    /// which is read whole (Landlock cannot take a keg's `bin` back out).
+    pub(crate) const SYSTEM: &[&str] = &[
+        "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libx32", "/usr/share", "/usr/local/lib", "/usr/local/share", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix/store", "/snap", "/home/linuxbrew/.linuxbrew/lib", "/home/linuxbrew/.linuxbrew/share", "/home/linuxbrew/.linuxbrew/etc", "/home/linuxbrew/.linuxbrew/Cellar", "/run/systemd/resolve",
+        "/sys/devices/system/cpu", "/sys/fs/cgroup", "/proc/cpuinfo", "/proc/stat",
+    ];
+    /// The devices a program reads and writes: never the rest of `/dev`.
+    const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/random", "/dev/urandom"];
+
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneath {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    #[repr(C)]
+    struct NetPort {
+        allowed_access: u64,
+        port: u64,
+    }
+
+    /// One rule: a path, opened in the child, and what it may do there.
+    pub(crate) struct Rule {
+        path: CString,
+        access: u64,
+    }
+
+    /// A Landlock ruleset, made ready before the fork.
+    pub(crate) struct Plan {
+        fs: u64,
+        net: u64,
+        scoped: u64,
+        size: usize,
+        rules: Vec<Rule>,
+        /// The ports it may connect to (the proxy's alone).
+        connect: Vec<u64>,
+    }
+
+    /// The Landlock ABI this kernel speaks, 0 when it has none.
+    pub(crate) fn abi() -> i64 {
+        // SAFETY: the version query takes no attribute.
+        let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<RulesetAttr>(), 0usize, CREATE_RULESET_VERSION) };
+        abi.max(0)
+    }
+
+    fn handled_fs(abi: i64) -> u64 {
+        let mut fs = EXECUTE | WRITE_FILE | READ_FILE | READ_DIR | REMOVE_DIR | REMOVE_FILE | MAKE_CHAR | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_BLOCK | MAKE_SYM;
+        if abi >= 2 {
+            fs |= REFER;
+        }
+        if abi >= 3 {
+            fs |= TRUNCATE;
+        }
+        if abi >= 5 {
+            fs |= IOCTL_DEV;
+        }
+        fs
+    }
+
+    fn rule(path: &Path, access: u64, handled: u64) -> Result<Rule, String> {
+        let is_dir = std::fs::metadata(path).map(|meta| meta.is_dir()).unwrap_or(false);
+        let access = access & handled & if is_dir { u64::MAX } else { FILE_RIGHTS };
+        let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", path.display()))?;
+        Ok(Rule { path, access })
+    }
+
+    /// The ruleset for `confine`, its network held as `net` says: the
+    /// system's folders and the program's read, never run; its own folders
+    /// written, never run from; only `exec_files` and `exec_dirs` run; its
+    /// own process's `/proc` entry read; TCP connections to `port` alone
+    /// (ABI 4: none at all without one, nothing bound); no abstract socket
+    /// or signal outside it (ABI 6). [`Net::LandlockTcp`] needs ABI 4.
+    pub(crate) fn plan(confine: &Confine, net: Net, port: Option<u16>) -> Result<Plan, String> {
+        let abi = abi();
+        if abi < 1 {
+            return Err("this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a call from another machine or a sandbox is never run unconfined".into());
+        }
+        if net == Net::LandlockTcp && abi < 4 {
+            return Err("this machine's kernel has no Landlock TCP rules (Linux 6.7 or later) and no user namespaces: a call from another machine or a sandbox is never run unconfined".into());
+        }
+        let fs = handled_fs(abi);
+        let net_rights = if abi >= 4 { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 };
+        let scoped = if abi >= 6 { SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL } else { 0 };
+        let size = match abi {
+            1..=3 => 8,
+            4 | 5 => 16,
+            _ => std::mem::size_of::<RulesetAttr>(),
+        };
+        let mut rules = Vec::new();
+        // Read, never under (or above) a shared `bin`.
+        let read = confine.read.iter().filter(|dir| !confine.no_read.iter().any(|bin| bin.starts_with(dir))).cloned();
+        for path in SYSTEM.iter().map(PathBuf::from).chain(read).filter(|path| path.exists()) {
+            rules.push(rule(&path, READ_DATA, fs)?);
+        }
+        for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
+            rules.push(rule(path, READ_FILE | WRITE_FILE, fs)?);
+        }
+        for path in confine.write.iter().filter(|path| path.exists()) {
+            rules.push(rule(path, WRITE_NO_EXEC, fs)?);
+        }
+        for path in confine.exec_files.iter().filter(|path| path.exists()) {
+            rules.push(rule(path, READ_FILE | EXECUTE, fs)?);
+        }
+        for path in confine.exec_dirs.iter().filter(|path| path.exists()) {
+            rules.push(rule(path, READ_DATA | EXECUTE, fs)?);
+        }
+        // Opened in the child, so it is the child's own.
+        rules.push(Rule { path: CString::new("/proc/self").map_err(|_| "a NUL")?, access: READ_DATA & fs });
+        let connect = if net_rights != 0 { port.map(u64::from).into_iter().collect() } else { Vec::new() };
+        Ok(Plan { fs, net: net_rights, scoped, size, rules, connect })
+    }
+
+    /// Applies `plan` to the calling process, for good: only system calls,
+    /// so it may run between fork and exec. A path gone since the plan was
+    /// made is left out (fewer rights, never more).
+    pub(crate) fn apply(plan: &Plan) -> std::io::Result<()> {
+        let attr = RulesetAttr { handled_access_fs: plan.fs, handled_access_net: plan.net, scoped: plan.scoped };
+        // SAFETY: the attribute is read by the kernel during the call, `size` bytes of it.
+        let ruleset = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, plan.size, 0u32) };
+        if ruleset < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ruleset = ruleset as i32;
+        let close = |fd: i32| {
+            // SAFETY: closing a descriptor this function opened.
+            unsafe { libc::close(fd) };
+        };
+        for rule in &plan.rules {
+            // SAFETY: open(2) of a NUL-terminated path made before the fork.
+            let fd = unsafe { libc::open(rule.path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if fd < 0 {
+                continue;
+            }
+            let beneath = PathBeneath { allowed_access: rule.access, parent_fd: fd };
+            // SAFETY: a path-beneath rule read by the kernel during the call.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, RULE_PATH_BENEATH, &beneath as *const PathBeneath, 0u32) };
+            let err = std::io::Error::last_os_error();
+            close(fd);
+            if rc != 0 {
+                close(ruleset);
+                return Err(err);
+            }
+        }
+        for port in &plan.connect {
+            let rule = NetPort { allowed_access: NET_CONNECT_TCP, port: *port };
+            // SAFETY: a net-port rule read by the kernel during the call.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, RULE_NET_PORT, &rule as *const NetPort, 0u32) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                close(ruleset);
+                return Err(err);
+            }
+        }
+        // SAFETY: prctl and landlock_restrict_self on this process, with the
+        // ruleset made above.
+        let restricted = unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        close(ruleset);
+        restricted
+    }
+
+    // seccomp (linux/seccomp.h, linux/filter.h, linux/audit.h), as the VM
+    // helper's (`vm/krun/src/confine.rs`).
+    const SECCOMP_SET_MODE_FILTER: u32 = 1;
+    pub(crate) const RET_KILL_PROCESS: u32 = 0x8000_0000;
+    pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
+    pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
+    const LD_W_ABS: u16 = 0x20;
+    const ALU_AND_K: u16 = 0x54;
+    const JEQ_K: u16 = 0x15;
+    const JSET_K: u16 = 0x45;
+    const RET_K: u16 = 0x06;
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) const ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) const ARCH: u32 = 0xc000_00b7;
+    /// seccomp_data: nr at 0, arch at 4, each argument's low half at 16 + 8n.
+    const NR: u32 = 0;
+    const ARCH_AT: u32 = 4;
+    const ARG0: u32 = 16;
+    const ARG1: u32 = 24;
+    const ARG2: u32 = 32;
+    const ARG3: u32 = 40;
+    const CLONE_NEW: u32 = 0x7e02_0080;
+    /// `SOCK_TYPE_MASK`: a socket's type without `SOCK_NONBLOCK`/`SOCK_CLOEXEC`.
+    const SOCK_TYPE_MASK: u32 = 0xf;
+    /// `TCP_ULP`: attaches an upper-layer protocol to a TCP socket (kTLS,
+    /// espintcp), or a ULP that changes a socket's protocol after `socket()`
+    /// (such as SMC's fallback via `kernel_connect()` without an LSM hook).
+    pub(crate) const TCP_ULP: u32 = libc::TCP_ULP as u32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct Insn {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+
+    #[repr(C)]
+    struct Prog {
+        len: u16,
+        filter: *const Insn,
+    }
+
+    /// System calls a proxied run never makes: refused with EPERM.
+    ///
+    /// `listen`/`accept`/`accept4`: a proxied CLI only ever connects out (to
+    /// its proxy); it serves nothing. A `listen()` without `bind()` autobinds
+    /// an ephemeral port, which Landlock's `BIND_TCP` never sees; in a
+    /// namespace of its own before Landlock ABI 4 a bind is not held at all.
+    /// The proxy's own listener in a namespace is made before the filter
+    /// ([`enter`]) and accepted on the node, outside it.
+    fn refused() -> Vec<libc::c_long> {
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+        let mut nrs = vec![
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
+            libc::SYS_process_madvise,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_kexec_load,
+            libc::SYS_kexec_file_load,
+            libc::SYS_reboot,
+            libc::SYS_mount,
+            libc::SYS_umount2,
+            libc::SYS_pivot_root,
+            libc::SYS_chroot,
+            libc::SYS_open_tree,
+            libc::SYS_move_mount,
+            libc::SYS_fsopen,
+            libc::SYS_fsconfig,
+            libc::SYS_fsmount,
+            libc::SYS_fspick,
+            libc::SYS_mount_setattr,
+            libc::SYS_unshare,
+            libc::SYS_setns,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_userfaultfd,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
+            libc::SYS_init_module,
+            libc::SYS_finit_module,
+            libc::SYS_delete_module,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_name_to_handle_at,
+            libc::SYS_swapon,
+            libc::SYS_swapoff,
+            libc::SYS_acct,
+            libc::SYS_quotactl,
+            libc::SYS_fanotify_init,
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+            libc::SYS_settimeofday,
+            libc::SYS_clock_settime,
+            libc::SYS_clock_adjtime,
+            libc::SYS_adjtimex,
+            libc::SYS_sethostname,
+            libc::SYS_setdomainname,
+            libc::SYS_listen,
+            libc::SYS_accept,
+            libc::SYS_accept4,
+        ];
+        #[cfg(target_arch = "x86_64")]
+        nrs.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt, libc::SYS_uselib]);
+        nrs
+    }
+
+    /// A filter written with labels; every jump forward, resolved at the end.
+    struct Asm {
+        code: Vec<Insn>,
+        jumps: Vec<(usize, &'static str, bool)>,
+        labels: Vec<(&'static str, usize)>,
+    }
+
+    impl Asm {
+        fn op(&mut self, code: u16, k: u32) {
+            self.code.push(Insn { code, jt: 0, jf: 0, k });
+        }
+        /// A conditional jump to `to` when it holds (`when_true`), else on.
+        fn jump(&mut self, code: u16, k: u32, to: &'static str, when_true: bool) {
+            self.jumps.push((self.code.len(), to, when_true));
+            self.code.push(Insn { code, jt: 0, jf: 0, k });
+        }
+        fn label(&mut self, name: &'static str) {
+            self.labels.push((name, self.code.len()));
+        }
+        fn done(mut self) -> Vec<Insn> {
+            for (at, to, when_true) in self.jumps {
+                let target = self.labels.iter().find(|(name, _)| *name == to).map(|(_, at)| *at).expect("a label jumped to");
+                let offset = u8::try_from(target - at - 1).expect("a jump of at most 255");
+                if when_true {
+                    self.code[at].jt = offset;
+                } else {
+                    self.code[at].jf = offset;
+                }
+            }
+            self.code
+        }
+    }
+
+    /// The filter. In order:
+    ///   not this architecture (or x32)          -> kill
+    ///   a refused call                           -> EPERM (listen/accept/accept4 among them)
+    ///   clone3                                   -> ENOSYS (glibc then uses clone)
+    ///   clone with a CLONE_NEW* flag             -> EPERM
+    ///   socket: AF_INET/AF_INET6 TCP stream      -> allowed
+    ///           AF_INET/AF_INET6 anything else   -> EPERM (UDP, raw, SCTP, MPTCP)
+    ///           any other family                 -> EAFNOSUPPORT (AF_UNIX, netlink, packet, vsock)
+    ///   socketpair not AF_UNIX                   -> EAFNOSUPPORT
+    ///   socketpair AF_UNIX not stream/seqpacket  -> EPERM (a datagram pair)
+    ///   sendto/sendmsg/sendmmsg with MSG_FASTOPEN -> EOPNOTSUPP (implicit connect bypasses Landlock on unpatched kernels)
+    ///   setsockopt(SOL_TCP, TCP_ULP)             -> EPERM (no kTLS/ULP attached to a socket)
+    ///   anything else                            -> allowed
+    pub(crate) fn filter() -> Vec<Insn> {
+        let mut a = Asm { code: Vec::new(), jumps: Vec::new(), labels: Vec::new() };
+        a.op(LD_W_ABS, ARCH_AT);
+        a.jump(JEQ_K, ARCH, "kill", false);
+        a.op(LD_W_ABS, NR);
+        #[cfg(target_arch = "x86_64")]
+        a.jump(JSET_K, 0x4000_0000, "kill", true);
+        for nr in refused() {
+            a.jump(JEQ_K, nr as u32, "eperm", true);
+        }
+        a.jump(JEQ_K, libc::SYS_clone3 as u32, "enosys", true);
+        a.jump(JEQ_K, libc::SYS_clone as u32, "clone", true);
+        a.jump(JEQ_K, libc::SYS_socket as u32, "socket", true);
+        a.jump(JEQ_K, libc::SYS_socketpair as u32, "socketpair", true);
+        a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
+        a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
+        a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
+        a.jump(JEQ_K, libc::SYS_setsockopt as u32, "setsockopt", true);
+        a.op(RET_K, RET_ALLOW);
+        a.label("clone");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JSET_K, CLONE_NEW, "eperm", true);
+        a.op(RET_K, RET_ALLOW);
+        a.label("socket");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JEQ_K, libc::AF_INET as u32, "inet", true);
+        a.jump(JEQ_K, libc::AF_INET6 as u32, "inet", true);
+        a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
+        a.label("inet");
+        a.op(LD_W_ABS, ARG1);
+        a.op(ALU_AND_K, SOCK_TYPE_MASK);
+        a.jump(JEQ_K, libc::SOCK_STREAM as u32, "eperm", false);
+        a.op(LD_W_ABS, ARG2);
+        a.jump(JEQ_K, 0, "allow", true);
+        a.jump(JEQ_K, libc::IPPROTO_TCP as u32, "allow", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        a.label("socketpair");
+        a.op(LD_W_ABS, ARG0);
+        a.jump(JEQ_K, libc::AF_UNIX as u32, "unixpair", true);
+        a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
+        // A datagram pair could `sendto()` any pathname socket on the host
+        // (Landlock mediates no UNIX send): stream and seqpacket alone,
+        // which answer an addressed send with EISCONN or drop its address.
+        a.label("unixpair");
+        a.op(LD_W_ABS, ARG1);
+        a.op(ALU_AND_K, SOCK_TYPE_MASK);
+        a.jump(JEQ_K, libc::SOCK_STREAM as u32, "allow", true);
+        a.jump(JEQ_K, libc::SOCK_SEQPACKET as u32, "allow", true);
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        // Linux kernels prior to the Landlock TFO fix (7.2-rc4 / 6.18.54 / 6.12.112)
+        // perform an implicit connect inside `tcp_sendmsg_fastopen()` without
+        // invoking `security_socket_connect()`, bypassing `Net::LandlockTcp`.
+        // Rejecting `MSG_FASTOPEN` with EOPNOTSUPP closes the bypass on all kernels
+        // and lets clients fall back to `connect(2)`, which Landlock mediates.
+        a.label("fastopen_arg3");
+        a.op(LD_W_ABS, ARG3);
+        a.jump(JSET_K, libc::MSG_FASTOPEN as u32, "eopnotsupp", true);
+        a.op(RET_K, RET_ALLOW);
+        a.label("fastopen_arg2");
+        a.op(LD_W_ABS, ARG2);
+        a.jump(JSET_K, libc::MSG_FASTOPEN as u32, "eopnotsupp", true);
+        a.op(RET_K, RET_ALLOW);
+        // Defense in depth: a ULP (kTLS, espintcp) moves a socket's sends and
+        // receives into other kernel code, and one may change a socket's
+        // protocol after `socket()` (such as SMC's fallback via
+        // `kernel_connect()` without an LSM hook); a proxied run needs none. `level`
+        // and `optname` are `int`s, so their arguments' low halves alone.
+        a.label("setsockopt");
+        a.op(LD_W_ABS, ARG1);
+        a.jump(JEQ_K, libc::IPPROTO_TCP as u32, "allow", false);
+        a.op(LD_W_ABS, ARG2);
+        a.jump(JEQ_K, TCP_ULP, "eperm", true);
+        a.op(RET_K, RET_ALLOW);
+        a.label("allow");
+        a.op(RET_K, RET_ALLOW);
+        a.label("enosys");
+        a.op(RET_K, RET_ERRNO | libc::ENOSYS as u32);
+        a.label("eopnotsupp");
+        a.op(RET_K, RET_ERRNO | libc::EOPNOTSUPP as u32);
+        a.label("eperm");
+        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
+        a.label("kill");
+        a.op(RET_K, RET_KILL_PROCESS);
+        a.done()
+    }
+
+    fn seccomp(filter: &[Insn]) -> std::io::Result<()> {
+        let prog = Prog { len: filter.len() as u16, filter: filter.as_ptr() };
+        // SAFETY: the program is read by the kernel during the call; no_new_privs
+        // is set by Landlock's apply already, and again here in case.
+        unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            if libc::syscall(libc::SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0u32, &prog as *const Prog) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_filter(filter: &[Insn], arch: u32, nr: u32, args: [u32; 4]) -> u32 {
+        let mut pc = 0usize;
+        let mut acc = 0u32;
+        loop {
+            let i = filter[pc];
+            match i.code {
+                LD_W_ABS => {
+                    acc = match i.k {
+                        NR => nr,
+                        ARCH_AT => arch,
+                        ARG0 => args[0],
+                        ARG1 => args[1],
+                        ARG2 => args[2],
+                        ARG3 => args[3],
+                        k => panic!("loads {k}"),
+                    };
+                    pc += 1;
+                }
+                ALU_AND_K => {
+                    acc &= i.k;
+                    pc += 1;
+                }
+                JEQ_K => pc += 1 + if acc == i.k { i.jt } else { i.jf } as usize,
+                JSET_K => pc += 1 + if acc & i.k != 0 { i.jt } else { i.jf } as usize,
+                RET_K => return i.k,
+                code => panic!("op {code:#x}"),
+            }
+        }
+    }
+
+    /// A user and network namespace of the run's own, as made in the child.
+    struct UserNs {
+        uid_map: Vec<u8>,
+        gid_map: Vec<u8>,
+        /// The proxy's port on its own loopback, and the socket its
+        /// listening socket goes back to the node on.
+        listen: Option<(u16, RawFd)>,
+    }
+
+    /// Everything the child applies to itself before it runs its program.
+    pub(crate) struct ChildPlan {
+        landlock: Plan,
+        filter: Vec<Insn>,
+        userns: Option<UserNs>,
+    }
+
+    fn maps() -> (Vec<u8>, Vec<u8>) {
+        // SAFETY: getuid and getgid cannot fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        (format!("{uid} {uid} 1\n").into_bytes(), format!("{gid} {gid} 1\n").into_bytes())
+    }
+
+    /// The plan for a proxied run held as `egress` says. For a namespace
+    /// with a proxy, the socket its listening socket comes back on is made
+    /// now ([`Egress::arm`]).
+    pub(crate) fn child_plan(confine: &Confine, egress: &Egress) -> Result<ChildPlan, String> {
+        let landlock = plan(confine, egress.net(), egress.port())?;
+        let userns = match egress.net() {
+            Net::UserNetns => {
+                let (uid_map, gid_map) = maps();
+                let listen = match (egress.port(), egress.arm()?) {
+                    (Some(port), Some(sock)) => Some((port, sock)),
+                    _ => None,
+                };
+                Some(UserNs { uid_map, gid_map, listen })
+            }
+            Net::LandlockTcp => None,
+            Net::Seatbelt => return Err("Seatbelt is macOS's: a call from elsewhere is never run unconfined".into()),
+            Net::AppContainer => return Err("AppContainer is Windows': a call from elsewhere is never run unconfined".into()),
+        };
+        Ok(ChildPlan { landlock, filter: filter(), userns })
+    }
+
+    fn check(rc: libc::c_int) -> std::io::Result<()> {
+        if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// Writes `bytes` to the file at `path` (NUL-terminated): system calls alone.
+    fn write_file(path: &std::ffi::CStr, bytes: &[u8]) -> std::io::Result<()> {
+        // SAFETY: open(2), write(2) and close(2) of a static path and bytes made before the fork.
+        unsafe {
+            let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            check(fd)?;
+            let wrote = libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+            let err = std::io::Error::last_os_error();
+            libc::close(fd);
+            if wrote != bytes.len() as isize {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// `ifreq` as `SIOCGIFFLAGS` reads it: a name and its flags.
+    #[repr(C)]
+    struct IfFlags {
+        name: [u8; 16],
+        flags: libc::c_short,
+        _rest: [u8; 22],
+    }
+
+    /// The namespace's own loopback, up.
+    fn loopback_up() -> std::io::Result<()> {
+        // SAFETY: a socket, two ioctls on a struct on the stack, and close.
+        unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+            check(fd)?;
+            let mut ifr = IfFlags { name: [0; 16], flags: 0, _rest: [0; 22] };
+            ifr.name[..2].copy_from_slice(b"lo");
+            let mut rc = libc::ioctl(fd, libc::SIOCGIFFLAGS as _, &mut ifr as *mut IfFlags);
+            if rc == 0 {
+                ifr.flags |= libc::IFF_UP as libc::c_short;
+                rc = libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &mut ifr as *mut IfFlags);
+            }
+            let err = std::io::Error::last_os_error();
+            libc::close(fd);
+            if rc != 0 {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// A user and network namespace, the caller's own ids mapped in it.
+    fn unshare_net(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
+        // SAFETY: unshare(2) of this (single-threaded, forked) process.
+        check(unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) })?;
+        write_file(c"/proc/self/setgroups", b"deny")?;
+        write_file(c"/proc/self/uid_map", uid_map)?;
+        write_file(c"/proc/self/gid_map", gid_map)
+    }
+
+    /// The proxy's listening socket on `127.0.0.1:port` in this namespace,
+    /// sent to the node on `sock` without waiting (the kernel holds any
+    /// early connection in its backlog until the node accepts), then closed
+    /// here with `sock`.
+    fn listen_and_send(port: u16, sock: RawFd) -> std::io::Result<()> {
+        // SAFETY: socket, bind, listen, sendmsg and close on data on the stack.
+        unsafe {
+            let ln = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            check(ln)?;
+            let addr = libc::sockaddr_in { sin_family: libc::AF_INET as libc::sa_family_t, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_be_bytes([127, 0, 0, 1]).to_be() }, sin_zero: [0; 8] };
+            let mut rc = libc::bind(ln, (&addr as *const libc::sockaddr_in).cast(), std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t);
+            if rc == 0 {
+                rc = libc::listen(ln, 64);
+            }
+            if rc == 0 {
+                let mut byte = [0u8; 1];
+                let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+                let mut space = [0u64; 4];
+                let mut msg: libc::msghdr = std::mem::zeroed();
+                msg.msg_iov = &mut iov;
+                msg.msg_iovlen = 1;
+                msg.msg_control = space.as_mut_ptr().cast();
+                msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as _;
+                let cmsg = libc::CMSG_FIRSTHDR(&msg);
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
+                std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>(), ln);
+                rc = if libc::sendmsg(sock, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) == 1 { 0 } else { -1 };
+            }
+            let err = std::io::Error::last_os_error();
+            libc::close(ln);
+            libc::close(sock);
+            if rc != 0 {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// No capability left to gain on exec (a run as root keeps none).
+    fn drop_capabilities() {
+        // SAFETY: prctl on this process; a capability it cannot drop (not
+        // root, none to drop) is left as it is.
+        unsafe {
+            for cap in 0..64 {
+                libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0);
+            }
+            libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+        }
+    }
+
+    /// Applies `plan` to this process between fork and exec: its namespace
+    /// (its loopback up and the proxy's socket sent to the node), its
+    /// capabilities dropped, Landlock, then the seccomp filter. System
+    /// calls alone, on data made before the fork; any failure and the
+    /// program never runs.
+    pub(crate) fn enter(plan: &ChildPlan) -> std::io::Result<()> {
+        if let Some(ns) = &plan.userns {
+            unshare_net(&ns.uid_map, &ns.gid_map)?;
+            if let Some((port, sock)) = ns.listen {
+                loopback_up()?;
+                listen_and_send(port, sock)?;
+            }
+        }
+        drop_capabilities();
+        apply(&plan.landlock)?;
+        close_inherited();
+        seccomp(&plan.filter)
+    }
+
+    /// Every descriptor but stdio closed on exec: one the node inherited
+    /// without `O_CLOEXEC` (an `AF_UNIX` one above all) never reaches the
+    /// program around the `socket()` refusal. A kernel before 5.11 has no
+    /// `CLOSE_RANGE_CLOEXEC`: left as it is.
+    fn close_inherited() {
+        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+        // SAFETY: close_range(2) on this process's own descriptor table.
+        unsafe {
+            libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+        }
+    }
+
+    /// The listening socket a child made in its own namespace, as it sent
+    /// it on `sock` before it ran its program.
+    pub(crate) fn received_listener(sock: &OwnedFd) -> std::io::Result<std::net::TcpListener> {
+        let mut byte = [0u8; 1];
+        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut space = [0u64; 4];
+        // SAFETY: recvmsg into buffers on the stack; a descriptor received
+        // is owned below.
+        unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = space.as_mut_ptr().cast();
+            msg.msg_controllen = std::mem::size_of_val(&space) as _;
+            if libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC) < 1 {
+                return Err(std::io::Error::other("the run sent no listening socket"));
+            }
+            let cmsg = libc::CMSG_FIRSTHDR(&msg);
+            if cmsg.is_null() || (*cmsg).cmsg_level != libc::SOL_SOCKET || (*cmsg).cmsg_type != libc::SCM_RIGHTS {
+                return Err(std::io::Error::other("the run sent no listening socket"));
+            }
+            let fd = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>());
+            if fd < 0 {
+                return Err(std::io::Error::other("the run sent no listening socket"));
+            }
+            Ok(std::net::TcpListener::from(OwnedFd::from_raw_fd(fd)))
+        }
+    }
+
+    /// Whether this kernel gives an unprivileged process a user and
+    /// network namespace whose loopback it can bring up: tried once, in a
+    /// child forked for it alone.
+    pub(crate) fn userns_works() -> bool {
+        static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *WORKS.get_or_init(|| {
+            let (uid_map, gid_map) = maps();
+            // SAFETY: the child makes system calls alone and leaves with
+            // _exit; the parent waits for it by its pid.
+            unsafe {
+                match libc::fork() {
+                    -1 => false,
+                    0 => {
+                        let ok = unshare_net(&uid_map, &gid_map).and_then(|()| loopback_up()).is_ok();
+                        libc::_exit(if ok { 0 } else { 1 });
+                    }
+                    pid => {
+                        let mut status = 0;
+                        loop {
+                            if libc::waitpid(pid, &mut status, 0) == pid {
+                                break libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+                            }
+                            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                                break false;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// The command a proxied run starts on Linux: its program, its child
+    /// confined as [`enter`] says before it runs it.
+    pub(crate) fn command(program: &Path, args: &[String], confine: &Confine, egress: &Egress) -> Result<tokio::process::Command, String> {
+        let plan = child_plan(confine, egress)?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        // SAFETY: the closure runs in the child between fork and exec, and
+        // makes only system calls on data made before the fork: no
+        // allocation, no lock.
+        unsafe {
+            command.pre_exec(move || enter(&plan));
+        }
+        Ok(command)
+    }
+
+    /// The rules `plan` holds, for a test: each path and what it may do.
+    #[cfg(test)]
+    pub(crate) fn rules_of(plan: &Plan) -> Vec<(PathBuf, u64)> {
+        plan.rules.iter().map(|rule| (PathBuf::from(std::ffi::OsStr::from_bytes(rule.path.as_bytes())), rule.access)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) const RIGHTS: (u64, u64, u64) = (EXECUTE, READ_FILE, WRITE_FILE);
+
+    /// The ports `plan` lets it connect to, and whether TCP is held at all.
+    #[cfg(test)]
+    pub(crate) fn ports_of(plan: &Plan) -> (Vec<u64>, bool) {
+        (plan.connect.clone(), plan.net != 0)
+    }
+}
+
+/// Windows' offline tier (W0): a call from elsewhere that names no host,
+/// held in an AppContainer of its own ([`w0`]).
+pub mod w0;
+/// Windows' proxied tier (W1): one that names hosts, held in the same
+/// container with the install's broker its one way out ([`w1`]).
+pub mod w1;
+
+#[cfg(test)]
+mod tests;

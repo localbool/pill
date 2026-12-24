@@ -1,0 +1,273 @@
+# Firebase — integration audit
+
+Base for source links: `https://github.com/firebase/firebase-tools/blob/v15.39.0/` (written `F/` below).
+
+## Upstream
+
+- Repository: https://github.com/firebase/firebase-tools
+- License: MIT. GitHub's license API reports `MIT`, and npm `firebase-tools@15.39.0` declares `"license": "MIT"`. License file: https://github.com/firebase/firebase-tools/blob/v15.39.0/LICENSE
+- Binary: `firebase`. npm `bin: {"firebase": "lib/bin/firebase.js"}`, a Node script with a `#!/usr/bin/env node` shebang (F/src/bin/firebase.ts#L1). It needs Node `>=20` (npm `engines.node`, enforced at F/src/bin/firebase.ts#L24-L30).
+- Maintainer: Google (Firebase team, `firebase` GitHub organization)
+
+## Pinned release
+
+- Version: `15.39.0`. npm `dist-tags.latest` was `15.39.0` on 2026-12-13; published 2026-12-10T00:49:27Z; `gitHead` `de4da09cdbbc8538491e893a194e8d4b303e1199`; Git tag `v15.39.0`.
+- Package: https://registry.npmjs.org/firebase-tools/-/firebase-tools-15.39.0.tgz
+- Integrity (npm registry `dist.integrity`): `sha512-1bCRGT/oAt/NI3ltPJaTFe0PjEx/ZvE54Icac9f2IO4n8rD6bfwaIeHfgpC3xOTIcrJignNaBogjo9WQE0czzA==`. The npm strategy relies on the registry's integrity check, so no SHA-256 is pinned in the manifest.
+- Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). The registry's record for `firebase-tools@15.39.0` was fetched again: license `MIT`, repository `github.com/firebase/firebase-tools`, `dist.integrity` `sha512-1bCRGT/oAt/NI3ltPJaTFe0PjEx/ZvE54Icac9f2IO4n8rD6bfwaIeHfgpC3xOTIcrJignNaBogjo9WQE0czzA==`, no install scripts, no npm provenance attestation. The manifest also passes the integration manifest schema (python-jsonschema and ajv, Draft 2020-12) and `IntegrationManifest::from_json` + `check(None, allow_built_in = true)`. This check predates the hardening fixes; their re-verification is in the Hardening fixes section below.
+
+## Install strategy
+
+`npm`, with `package_spec` `firebase-tools` at exactly `15.39.0` and `allow_scripts: false`.
+
+- The published `package.json` for 15.39.0 has no `scripts` and no `hasInstallScript` flag (https://registry.npmjs.org/firebase-tools/15.39.0). The package needs no install script.
+- Google's standalone "firepit" binary is not used. That build bundles Node and self-updates (`FIREPIT_VERSION`, F/src/bin/cli.ts#L128-L129).
+
+## Telemetry & self-update
+
+| Override | Why | Citation |
+|---|---|---|
+| `NO_UPDATE_NOTIFIER=1` | The CLI runs `update-notifier-cjs` on every command (`updateNotifier.notify`), which checks the npm registry for a newer version. That library disables itself when `NO_UPDATE_NOTIFIER` is **present** in the environment, or when `NODE_ENV=test`, `--no-update-notifier` is given, or `is-ci` is true. This is a Pill baseline variable, included with `"1"`. | F/src/bin/cli.ts#L1, #L61, #L142; update-notifier-cjs v5.1.7 `index.js#L43-L46` (https://github.com/ryanblock/update-notifier-cjs/blob/v5.1.7/index.js#L43-L46), version range `^5.1.6` from npm `dependencies` |
+| `CI=true` | `fetchMOTD()` runs at every start and fetches `https://firebase-public.firebaseio.com/cli.json`. The cached reply can carry a `minVersion` that makes the CLI **exit with an error** ("CLI is out of date") when the pinned version is older. That is a remote version gate, and `process.env.CI` being set is its only off switch. `CI` also makes `is-ci` true, a second update-notifier opt-out. Other `CI` readers are emulator code, blocked here, and an extensions warning (F/src/extensions/warnings.ts#L103-L108). `CI` does not change interactive detection (F/src/command.ts#L317-L323). | F/src/bin/cli.ts#L97, F/src/fetchMOTD.ts#L17-L36, #L48-L50 |
+| `DO_NOT_TRACK=1` | The baseline. firebase-tools does not read it: a code search for `DO_NOT_TRACK` finds nothing. | — |
+
+Usage analytics: GA4 Measurement Protocol (`https://www.google-analytics.com/mp/collect`) sends only when `usageEnabled()` holds: `IS_FIREBASE_CLI` (which the CLI always sets itself) **and** the configstore key `usage` is truthy (F/src/track.ts#L68-L70, #L224, #L336-L342; F/src/bin/cli.ts#L70). `usage` is set only by the interactive consent prompt in `firebase login`. The non-interactive login path that Pill uses returns before that prompt (F/src/commands/login.ts#L66-L95 vs #L104-L125). Each Pill profile starts with an empty configstore, so analytics stays off. No environment variable forces it off; see Known gaps.
+
+No pager variable exists.
+
+Blocked subcommands. firebase-tools command names are single colon-joined words (F/src/commands/index.ts).
+
+| Entry | Why |
+|---|---|
+| `["emulators:start"]` | Starts the local emulator suite: HTTP and gRPC listeners and the Emulator UI (F/src/commands/emulators-start.ts#L19-L22). |
+| `["emulators:exec"]` | Starts the emulators and runs a user script against them (F/src/commands/emulators-exec.ts#L5-L8). |
+| `["serve"]` | "start a local server for your static assets" (F/src/commands/serve.ts#L25-L26). |
+| `["functions:shell"]` | Starts the functions emulator with a Node REPL, a local listener (F/src/commands/functions-shell.ts#L7-L8). |
+| `["login:ci"]` | Prints a long-lived refresh token to stdout. That token is not a declared secret, so Pill's scrubber would not redact it and it would reach agent transcripts (F/src/commands/login-ci.ts#L9-L10). |
+| `["experiments:enable"]` | Turns on experimental features "on this machine", including gated commands such as `functions:kits:install`, which installs arbitrary npm packages as function kits (F/src/commands/experiments-enable.ts#L9-L10, F/src/commands/functions-kits-install.ts#L16-L25, F/src/commands/index.ts#L219). |
+| `["setup:emulators:database"]`, `firestore`, `pubsub`, `storage`, `ui`, `dataconnect` | Download unpinned emulator JARs and binaries outside the pinned install (F/src/commands/setup-emulators-ui.ts#L7-L8; registered at F/src/commands/index.ts#L323-L331). |
+
+The npm build has no self-update command. Aliases: none of the blocked commands has one. The only `.alias(` among the commands checked is `mcp` → `experimental:mcp` (F/src/commands/mcp.ts#L4-L6). It opens no network listener, but both names are blocked since 2026-12-22: its tools sign the account in and out (see [Blocked for agents](#blocked-for-agents)).
+
+## Webhooks
+
+None. The CLI has no webhook receiver. The local-server commands are blocked.
+
+`firebase login` in a TTY opens a short-lived `http://localhost:<port>` OAuth redirect listener (F/src/auth.ts#L285-L290, #L665-L675). Pill runs without a TTY, so the CLI takes the non-interactive branch, which opens no listener (F/src/command.ts#L317-L323, F/src/commands/login.ts#L66-L95). `--no-localhost` is also passed.
+
+## Network egress
+
+| Host | Why |
+|---|---|
+| `*.googleapis.com` | Every Firebase and Google Cloud API the CLI calls: `firebase.googleapis.com`, `firestore.googleapis.com`, `firebasehosting.googleapis.com`, `cloudfunctions.googleapis.com`, `cloudresourcemanager.googleapis.com` and others. Also `www.googleapis.com/oauth2/v3/token` for token refresh, and `oauth2.googleapis.com` for google-auth-library (default origins in F/src/api.ts; refresh at F/src/auth.ts#L785-L800). |
+| `accounts.google.com` | OAuth authorize and code exchange (`authOrigin`, F/src/api.ts#L59-L60; F/src/auth.ts#L302-L315, #L336-L345) |
+| `auth.firebase.tools` | Firebase's auth proxy used by the non-interactive (remote) PKCE login (F/src/api.ts#L8-L9; F/src/auth.ts#L481-L520) |
+| `*.firebaseio.com` | Realtime Database instances (`realtimeOrigin` `https://firebaseio.com`, F/src/api.ts#L121-L122) |
+| `*.firebasedatabase.app` | Regional Realtime Database instance URLs (F/src/mcp/tools/realtime_database/get_data.ts) |
+| `metadata-dot-firebase-prod.appspot.com` | RTDB rules/metadata origin (F/src/api.ts#L125-L126) |
+
+Not listed:
+- `firebase-public.firebaseio.com`: the MOTD, turned off by `CI`. Note that `*.firebaseio.com` would match it anyway.
+- `registry.npmjs.org`: the update check, turned off.
+- `www.google-analytics.com`: analytics, off by consent.
+
+## Sign-in & secrets
+
+> **Superseded (see [Google account sign-in](#google-account-sign-in-2026-12-23)):** the two-step login is back, finished by `login_complete_args`, and is the one way in; the service account key described here was removed on 2026-12-23. Then, sign-in was `api_key_guided` with a service account key, passed as `GOOGLE_APPLICATION_CREDENTIALS`. The `oauth_pkce` block and the two-step `login --no-localhost` below were removed: the second step (`firebase login <code>`) cannot be expressed in `login_args`, and the PKCE exchange needs a client secret that is not copied.
+
+- Flow: `oauth_pkce`.
+  - `authorize_url` `https://accounts.google.com/o/oauth2/auth`: `authOrigin()` (F/src/api.ts#L59-L60) plus `/o/oauth2/auth` (F/src/auth.ts#L302-L315).
+  - `token_url` `https://accounts.google.com/o/oauth2/token`: the code exchange `POST /o/oauth2/token` on `authOrigin()` (F/src/auth.ts#L317-L345). `oauth2.googleapis.com/token` was considered, but the CLI's source uses `accounts.google.com/o/oauth2/token`.
+  - `client_id` `563584335869-fgrhgmd47bqnekij5i8b5pr03ho849e6.apps.googleusercontent.com`, the hard-coded default of `clientId()` (F/src/api.ts#L12-L16).
+  - Scopes `email`, `openid`, `.../auth/cloudplatformprojects.readonly`, `.../auth/firebase`, `.../auth/cloud-platform`: the CLI's login `SCOPES` (F/src/auth.ts#L271-L277; constants F/src/scopes.ts#L2-L10).
+  - The CLI also hard-codes a `clientSecret()` (F/src/api.ts#L17-L18) and sends it on code exchange and refresh (F/src/auth.ts#L320-L326, #L785-L791). It is **not** copied here.
+- `login_args`: `["login","--no-localhost"]`. `--no-localhost` exists (F/src/commands/login.ts#L26-L29). Without a TTY the command is non-interactive (F/src/command.ts#L317-L323). It then prints a session ID and a login URL on `auth.firebase.tools` (PKCE `code_challenge`), saves the verifier in configstore, and exits. The member finishes with `firebase login <authorizationCode>` (F/src/commands/login.ts#L31-L64, #L66-L95; F/src/auth.ts#L481-L520).
+- `test_args`: `["projects:list","--json"]`. It is read-only and needs auth (F/src/commands/projects-list.ts). `-j, --json` is a global option (F/src/index.ts#L16).
+- Where tokens live: in configstore, keys `user`, `tokens`, `additionalAccounts` and `activeAccounts` (F/src/auth.ts#L48-L49, #L471-L478), in `$XDG_CONFIG_HOME/configstore/firebase-tools.json` (see Profiles). `FIREBASE_TOKEN` and `--token` are deprecated alternatives (F/src/requireAuth.ts#L125-L137).
+
+## Profiles
+
+> **Updated (see Hardening fixes):** `profiles.config_dir_env` is now `CLOUDSDK_CONFIG`, so Application Default Credentials are looked up in the profile's own folder rather than the node owner's gcloud folder (`google-auth-library` reads `$CLOUDSDK_CONFIG/application_default_credentials.json`, `googleauth.js#L347`), and `METADATA_SERVER_DETECTION=none` stops the fallback to a GCE metadata server.
+
+`xdg_env`, with no `config_dir_env`. The tokens and all CLI state (`usage`, `motd`, `activeAccounts`) are in a `configstore` instance named after the package (F/src/configstore.ts#L1-L6).
+
+- configstore `^5.0.1` puts it at `path.join(xdgBasedir.config, 'configstore', '<id>.json')` (https://github.com/yeoman/configstore/blob/v5.0.1/index.js#L11-L22).
+- `xdgBasedir.config` is `env.XDG_CONFIG_HOME || ~/.config` (https://github.com/sindresorhus/xdg-basedir/blob/v4.0.0/index.js#L11-L12).
+
+So a per-profile `XDG_CONFIG_HOME` fully separates accounts. update-notifier-cjs keeps its own state in configstore too, so that is also per profile.
+
+## Triggers
+
+None assigned.
+
+## Agent safety
+
+Named in `safety_notes`:
+- `deploy` and `hosting:channel:deploy`
+- `firestore:delete`, `firestore:bulkdelete` and `firestore:databases:delete`
+- `database:remove`, `database:set`, `database:update` and `database:push`
+- `functions:delete`, `hosting:disable`, `hosting:sites:delete`, `apphosting:backends:delete` and `functions:secrets:destroy`
+- `auth:export`, which writes password hashes to a file
+- `remoteconfig:rollback`
+
+Local-server commands are blocked.
+
+## Known gaps
+
+- (2026-12-14; superseded by [Google account sign-in](#google-account-sign-in-2026-12-23).) Sign-in is a service account key file (see Hardening fixes below). The three gaps listed here in the first audit (Pill-native
+  `oauth_pkce` needing the client secret, the two-step `login --no-localhost`, and the ADC fallback across profiles) no longer
+  apply: `oauth`/`login_args` are gone, and `CLOUDSDK_CONFIG` + `METADATA_SERVER_DETECTION=none` close the fallback.
+- No env opt-out exists for GA4 usage analytics. It is off only because consent is never recorded in Pill's flow (see Telemetry).
+- `CI=true` is a broad variable. Its effects were checked above, and none touches auth or interactive detection.
+- (Closed 2026-12-22.) `firebase mcp` and `experimental:mcp` were not blocked. They are now; see [Blocked for agents](#blocked-for-agents).
+
+## Hardening fixes
+
+| Blocked | Why |
+|---|---|
+| `crashlytics:symbols:upload`, `crashlytics:mappingfile:upload`, `crashlytics:mappingfile:generateid` | Fetch a JAR from `dl.google.com` into `~/.cache` and run it with `java -jar` (firebase-tools 15.39.0 `lib/crashlytics/buildToolsJarHelper.js#L14-L39`). |
+| `dataconnect:sdk:generate`, `dataconnect:compile` | Download the Data Connect toolkit (`downloadIfNecessary`, no CI gate) and run it. |
+| `init` | Downloads emulators (`init/features/emulators.js#L87`), and `init aitools` writes `.mcp.json`, `CLAUDE.md`, `.cursor/` and `.gemini/extensions`. |
+| `studio:export` | Writes `~/.gemini/antigravity/mcp_config.json` and looks for `agy` (`studio-export.js#L22`, `#L91`, `#L271`). |
+
+- Sign-in: `api_key_guided` with one value, `GOOGLE_APPLICATION_CREDENTIALS`: the absolute path to a service
+  account's JSON key file on the node. firebase-tools 15.39.0 tells users to do exactly this: its `--token` and
+  `FIREBASE_TOKEN` paths warn "Instead, use a service account key with `GOOGLE_APPLICATION_CREDENTIALS`"
+  (`src/requireAuth.ts#L128-L136`), and with no signed-in user `requireAuth` falls through to `autoAuth`, which uses
+  `google-auth-library`'s `GoogleAuth` and so Application Default Credentials (`#L46-L63`). `FIREBASE_TOKEN` was not used:
+  it is deprecated and needs `login:ci`, which stays blocked because it prints a long-lived token.
+  - The value is a path, because the runner only passes variables; the key file itself lives outside the profile folder,
+    with whatever permissions the member gives it. A `pattern` requires an absolute `.json` path.
+  - An earlier draft named `firebase-tools@15.17.1`; the pin is 15.39.0, and the behaviour above was checked at 15.39.0.
+- Profiles: `config_dir_env: CLOUDSDK_CONFIG` and `METADATA_SERVER_DETECTION=none` close the fallback to the node
+  owner's gcloud ADC and to a GCE metadata server.
+- `CI=true` inheritance: firebase-tools passes its environment to predeploy hooks and to child builds (functions and
+  framework builds, `npm`/`next build` and the like), so those also run with `CI=true`. Most build tools then disable
+  prompts, colours and their own telemetry, and some (Next.js, Create React App) treat warnings as errors. That is
+  acceptable for agent runs and is noted here so a failing predeploy is not a surprise.
+- Verification (commit `3c070a770`, against `main` at `39ef832b1`): in a clean cloud sandbox, the manifest validated against the Draft 2020-12 schema (python-jsonschema and ajv strict) and every pinned file was re-downloaded (0 SHA-256 mismatches). A second sandbox run passed `from_json` + `check(None, true)`, saw `check(None, false)` refuse it, refused every blocked entry bare, behind flags, with a flag between its words and upper-case, refused every attack command from the security review, and ran one normal call and `test_args` unblocked.
+- Verification (clean cloud sandbox, against `main` at `39ef832b1`): Draft 2020-12 13/13 (python-jsonschema, ajv strict); `check(None, true)` 13/13 pass and `check(None, false)` 13/13 refused; 1,708 blocked-entry forms and 117 attack commands refused, including `go-migrate`, `sandbox cp`, `migrations squash` and Netlify `login`/`logout`/`switch`; normal calls and `test_args` run; `PLANETSCALE_ORG` no longer declared.
+
+## Service account key caveats
+
+> **History:** no service account key is taken since 2026-12-23 (see [Google account sign-in](#google-account-sign-in-2026-12-23)).
+
+`GOOGLE_APPLICATION_CREDENTIALS` was accepted as a workable interim. Its snags are stated in `setup_note`,
+in two member-facing `tips`, and here:
+- **The real secret sits outside Pill.** The private key is a plaintext file at a path the member chooses. It is outside
+  Pill's keystore and the profile's 0700 folder, and any process of the node user can read it. Pill holds only the path, so
+  the integration works only on the node that has the file, which departs from the runner's "never on disk" model.
+- **The path is treated as a secret.** It is scrubbed from output, and an argv containing it is refused (cosmetic).
+- **Many members can't create a key.** Newer Google Cloud organizations enforce `iam.disableServiceAccountKeyCreation` by
+  default; personal or no-organization projects can still create keys.
+- **Any ADC JSON is accepted.** That includes `external_account` configs that fetch tokens from a URL or a file named inside
+  the JSON, so whoever can write the file chooses the credential source. Executable-sourced credentials stay off, because
+  `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES` is never passed.
+- Follow-up: a `file` secret kind (hub-held, written per run into the profile's 0700 folder,
+  path exported, removed afterwards, contents scrubbed) and non-secret settings fields.
+
+## Sign-in sheet (2026-12-14)
+
+> **History:** removed with the key on 2026-12-23.
+
+The key file is now a sealed `file` secret (`service_account_key`, `kind: "file"`, `GOOGLE_APPLICATION_CREDENTIALS`): kept with the other secrets and written to a private file only for a run, instead of a path typed by the member. The keystore key changed with it (`service_account_key_path` held a path, not a key), so a profile made before this signs in once more. Materializing the file is the node runner's job.
+
+## Google account sign-in (2026-12-23)
+
+One way in, `auth.flow` `oauth_pkce`, read again in the published `firebase-tools@15.39.0` package (`lib/commands/login.js`, `lib/auth.js`, `lib/command.js`).
+
+The client is Google's own, the one built into firebase-tools: none of Pill's, and no secret of it copied here (the first audit's reason to drop it). No `oauth` block is declared: the program brings its own.
+
+1. `login_args` `login --no-localhost`. With no TTY, `command.js` sets `nonInteractive`, and `login` takes the branch that returns before both consent questions (Gemini, usage analytics), so `usage` is never set and analytics stays off. `loginRemotelyStart` prints a session ID (the first five characters of a UUID) and an `https://auth.firebase.tools/login?code_challenge=...` page, keeps `{ sessionId, codeVerifier }` as `tempLoginState` in the profile's configstore, and exits 0. Nothing listens.
+2. `login_complete_args` `login {code}`. `login [auth_code]` reads that state first, exchanges the code with the stored verifier, keeps `user` and `tokens` in the same file, deletes `tempLoginState`, and exits 0. A wrong code deletes the state too and exits 1: the sign-in starts again from the first step.
+
+- The setup sheet shows the session ID beside the code field, as Google's page does, so the member sees both are the same sign-in.
+- The code is an argument, the only way firebase-tools takes one. It is filled in on the profile's machine as the program starts, never sent back, logged or recorded, and scrubbed from what it prints. While that one command runs (a second or two), other processes of the machine can read it in the process list; it works once, and only with the verifier in the profile's own folder. One that starts with `-` is refused, so it is never read as a flag.
+- The sign-in is kept in `$XDG_CONFIG_HOME/configstore/firebase-tools.json`, the profile's own: readable by the node's user, not sealed by Pill.
+- `logout_args` `logout`: revokes the refresh token and removes the account.
+- It acts as the member, with all of the member's own roles on every project. A Read-only profile is held by Pill alone (see [Read-only](#read-only)).
+
+**No key of the member's own.** The service account key was removed on the owner's decision: a Google account alone. A profile that signed in with a key before then is read as a Google account's: its key is given to no run, stays sealed on its machine until the profile is removed, and its owner signs in once with an account.
+
+### No Pill server in the sign-in or data path
+
+Hard invariant (owner, 2026-12-22): Pill Technologies OÜ runs nothing that takes part in this sign-in or
+in the calls made with it, and has no way to see the member's Firebase sign-in or data.
+
+- **No Pill redirect, client, broker or proxy.** No `pill.dev` or `pill.link` address is a redirect URI,
+  and there is no OAuth client of Pill's, no token broker and no server-side proxy. The client is Google's
+  own public one, inside `firebase`; the page that shows the code is Google's (`auth.firebase.tools`).
+- **Sign-in.** The member approves on Google's page in their own browser and pastes its code into Pill. The
+  code goes over the member's own hub to their own machine, once. There `firebase` exchanges it with Google
+  directly (`accounts.google.com`). The hub is the member's, self-hosted; it hands the code on and keeps it nowhere.
+- **What is kept.** The sign-in stays on that machine, in the profile's own folder (`$XDG_CONFIG_HOME/configstore`). It is
+  never sent to the hub, nor to Pill.
+- **Data.** `firebase` calls Google's APIs from that machine. What a command prints goes to the member's own hub
+  and to the thread that asked for it, so to the model provider the member chose for that thread; never to Pill.
+- **The one Pill service that may carry traffic.** With the optional `pill.link` relay on (off by default), a
+  remote screen reaches the member's hub through it, a pasted code and a thread's text included. That traffic
+  is end-to-end encrypted between screen and hub with keys the relay never has: it passes ciphertext it
+  cannot read (`SECURITY.md`, "Remote relay").
+
+`google_cloud_and_firebase_sign_in_with_a_google_account_alone` (`crates/plugin/tests/integration_manifest.rs`)
+fails if either manifest gains an OAuth client of its own or names a Pill host.
+
+### Blocked for agents
+
+| Blocked for agents | Why |
+|---|---|
+| `login`, `login:add`, `login:use`, `login:list`, `logout` | Sign another account in, change which one a profile uses, list them, or sign it out. The owner's own steps are held to no blocked list. |
+| `mcp`, `experimental:mcp` | The program's own MCP server, on standard input and output. Its core tools are always loaded and include `firebase_logout` and `firebase_login` (`lib/mcp/tools/core/index.js`), so a call that piped it input could sign the owner out or start another sign-in past the entries above; its other tools deploy and write, past the Read-only list. `lib/bin/firebase.js` starts it for exactly these two words. |
+| `--token`, `--account` | Run a call as another account than the profile's. |
+
+## Read-only
+
+A Google account carries all of the member's own roles, so nothing at Google holds a Read-only profile to reading: Pill does.
+`runtime.tier_subcommands.read_only` holds a Read-only grant or profile to these commands, the command first
+with no flag before it: `projects:list`, `apps:list`, `apps:sdkconfig`, `apps:android:sha:list`, `functions:list`, `functions:log`, `functions:kits:list`, `firestore:databases:list`, `firestore:databases:get`, `firestore:indexes`, `firestore:locations`, `firestore:operations:list`, `firestore:operations:describe`, `firestore:backups:list`, `firestore:backups:get`, `firestore:backups:schedules:list`, `database:instances:list`, `database:get`, `database:settings:get`, `remoteconfig:get`, `remoteconfig:versions:list`, `crashlytics:issues:get`, `crashlytics:events:list`, `crashlytics:events:get`, `crashlytics:reports:list`, `crashlytics:reports:get`, `crashlytics:heapdumps:status`, `ailogic:config:get`, `ailogic:providers:list`, `ailogic:templates:list`, `ailogic:templates:get`, `ext:dev:list`, `ext:dev:usage`, `target`, `experiments:list`, `experiments:describe`, `help`.
+
+Read in the published `firebase-tools@15.39.0` package (2026-12-22): the commands registered in `lib/commands/index.js` with its default
+experiments, then each listed command's own file, its helpers and the API calls they make. Each one only reads, but for the project lookup
+under [the limits](#what-the-list-cannot-hold).
+
+At Read-only these flags are refused too (`blocked_flags` with `tier: "read_only"`):
+
+- `-o`, `--output` (`database:get`, `remoteconfig:get`, `crashlytics:*`) and `--out` (`apps:sdkconfig`): write a file anywhere the node's
+  user may write. The same commands print their answer without them. `-o` is also read inside a group of short flags, so a project is
+  named with `--project <id>`, not `-P<id>`.
+- `--open` (`functions:log`): opens a browser on the machine.
+
+Left to Standard on purpose, though each reads by name:
+
+- **They can turn an API on for the project first** (`ensureApiEnabled.ensure`, a `services:enable` call where it is off):
+  `hosting:sites:list`, `hosting:sites:get`, `hosting:channel:list`, `apphosting:backends:list`, `apphosting:backends:get`,
+  `apphosting:secrets:describe`, `functions:secrets:get`, `functions:secrets:describe`, `ext:list`, `ext:info`, `dataconnect:services:list`,
+  `dataconnect:sql:diff`, `developerknowledge:*`.
+- **They look up the project's number first, which can turn on the Cloud Resource Manager API** (`needProjectNumber` in
+  `lib/projectUtils.js`, then `getProject` in `lib/management/projects.js`, which calls `ensureApiEnabled.bestEffortEnsure`):
+  `remoteconfig:rollouts:list`, `remoteconfig:rollouts:get`, `remoteconfig:experiments:list`, `remoteconfig:experiments:get`,
+  `appdistribution:testers:list`, `appdistribution:groups:list`.
+- **They print or save secrets or accounts**: `functions:secrets:access`, `apphosting:secrets:access`, `functions:config:get`,
+  `functions:config:export`, `auth:export` (password hashes), `appcheck:debugtokens:list` (`--local` prints the tokens kept on the machine).
+- **They run or write project files**: `functions:lifecycle:list` (loads the codebase, so runs its code), `ext:export`,
+  `appdistribution:testcases:export`, `emulators:export`, `use` (changes the active project), `database:profile` (asks for permission to
+  change the database).
+- `ext` alone prints each installed extension's parameters; `open` and `hosting:channel:open` open a browser.
+
+### What the list cannot hold
+
+- The same project lookup, and so the Cloud Resource Manager API turned on where it is off, is still reached two ways a list of commands
+  cannot see: any listed command given a project by its number (`--project 123456789`, `lib/command.js#L262`), and `database:get` or
+  `database:settings:get` with no `--instance` when Firebase answers 404 for the project (`getFirebaseProject` falls back to
+  `getProject`). It turns on that one API, for an account allowed to, and changes nothing else. Name a project by its ID, and an instance.
+- It is by command. A listed command reads whatever the account may read, in every project it reaches, live Realtime Database data
+  (`database:get`) and crash reports included.
+- `database:get` runs only on the machine that keeps the profile. firebase-tools wants its path to start with `/`, and a call from another
+  machine or a sandbox may name no such path, at any level.
+- `functions:list --json` includes each function's plain environment variables, as `gcloud functions describe` does. A value kept in
+  Secret Manager shows as its name alone; one written into a plain variable is shown.
+- A Read-only profile made before this list ran any command its service account's roles allowed. It is now held to the list as well.
+- A command Google adds later is refused at Read-only until it is read and listed. The list is re-checked with each new pin.
+
+`a_read_only_firebase_account_runs_its_reads_alone` (`crates/hub/tests/integrations_proxy.rs`) and
+`firebase_reads_alone_at_read_only` (`crates/plugin/tests/builtin_blocked_flags.rs`) hold it.

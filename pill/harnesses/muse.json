@@ -1,0 +1,77 @@
+{
+  "harness": "muse",
+  "env": {
+    "DO_NOT_TRACK": "1",
+    "META_API_KEY": "{token}",
+    "MUSE_WEB_SEARCH_MODE": "off",
+    "TBH_DISABLE_TELEMETRY": "1",
+    "MUSE_CONTRIBUTOR_MODE": "0"
+  },
+  "home": {
+    "env": {
+      "XDG_CONFIG_HOME": "{home}/xdg/config",
+      "XDG_DATA_HOME": "{home}/xdg/data",
+      "XDG_STATE_HOME": "{home}/xdg/state",
+      "XDG_CACHE_HOME": "{home}/xdg/cache",
+      "TBH_CREDENTIAL_BACKEND": "file",
+      "MUSE_NO_AUTO_UPDATE": "1"
+    },
+    "dirs": [
+      "xdg/config/muse/skills",
+      "xdg/data",
+      "xdg/state",
+      "xdg/cache"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/xdg/config/muse/settings.json",
+      "body": "{\n  \"schema_version\": 1,\n  \"endpoint_transport\": {\n    \"base_url\": \"{address}/v1\",\n    \"auth\": \"bearer\"\n  }\n}\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "META_API_KEY",
+      "MUSE_WEB_SEARCH_MODE"
+    ],
+    "files": [
+      {
+        "path": "{home}/xdg/config/muse/settings.json",
+        "body": "{\n  \"schema_version\": 1\n}\n"
+      }
+    ]
+  },
+  "tools": {
+    "skills": "{home}/xdg/config/muse/skills",
+    "project_skills": ".agents/skills",
+    "mcp": {
+      "path": "{home}/xdg/config/muse/settings.json",
+      "format": "json",
+      "at": "mcpServers",
+      "stdio": {
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "type": "streamable-http",
+        "url": "{url}"
+      },
+      "defaults": {
+        "schema_version": 1
+      }
+    }
+  },
+  "setup": {
+    "command": "muse",
+    "places": [
+      "~/.local/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness muse",
+      "timeout_s": 900
+    }
+  }
+}

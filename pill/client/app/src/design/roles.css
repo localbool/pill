@@ -1,0 +1,301 @@
+/* A project's Roles page (roles/Roles.tsx): a flat ledger on the page's ground. A strip of tokens says the fleet at a
+   glance; then one hairline row per role, no card and no tile: the pal stands on the ground beside who it is, and its
+   controls (a model, a place, a count) are flat tone-stepped pills at rest, a step firmer under a pointer, in focus or
+   open: no ring, no invisible box. Each pill's painted edge is its column's start edge (no pull into the gutter), and
+   the heads stand on that same edge. Laid out by the list's own width (its container, `rlpl`), never the window's:
+   beside the open sidebar an iPad's 1376 leaves the list about 1000.
+     980 and wider  five columns under their heads: Role, Model, Runs on, Capacity, then Edit and More.
+     601 to 979     two bands on one set of columns every row shares: who it is, up to its actions; then the model and
+                    the place as wide as the widest, and capacity on one line (from 829 beside them, narrower under them).
+     under 601      the pal, the name and the actions on one band; then when to use it, the controls and capacity
+                    full width, every one on the row's start edge (the pal's, the page's rail).
+   Ink only: the fault colour on one word (turns waiting), never a fill or a border. The same tones in Ink and Paper:
+   every quiet fill is the text's own colour, thinned, so it reads alike on either ground. */
+
+.app>.main.rlp>.mh{height:auto;gap:8px 12px}
+/* The title keeps its words: the actions wrap under it, never squeeze it. */
+.rlp>.mh>h1{flex:none}
+.rlp .rlp-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.rlp>.rlp-bar{display:flex}
+.rlp>.rlp-bar .rlp-acts{margin-left:0}
+/* The page keeps a measure on a wide screen: the title's bar and the ledger end on one edge. */
+.app>.main.rlp>:is(.mh,.rlp-sec){box-sizing:border-box;width:100%;max-width:1160px}
+
+/* The page reads by its own direction: the board's frame (`.scr`, board9c.css) said `text-align:left`, which every word
+   here inherited right to left too, until it said `start` itself. And a phone's gutter is one measure on both sides:
+   the board's start margin (screens.css) is only taken back on the left there. */
+.main.rlp{text-align:start}
+.bd .app.r27.phn>.main.rlp{margin-inline:0}
+
+/* The page's quiet fills, its band (the height a row's first line of controls stands in: a mouse's 32, a finger's 44,
+   its 36 painted inside) and what of a finger's box stays clear round the paint, above and below. */
+.rlp{--rl-clear:0px;--rl-tint:color-mix(in srgb,var(--u-text) 6%,transparent);--rl-tint-2:color-mix(in srgb,var(--u-text) 10%,transparent);--rl-tint-3:color-mix(in srgb,var(--u-text) 14%,transparent);--rl-band:32px}
+@media (pointer:coarse){.rlp{--rl-band:44px;--rl-clear:4px}}
+:is(.phn,.phw) .rlp{--rl-band:44px;--rl-clear:4px}
+
+/* Discuss with Hive and Add manually: two equals, one flat quiet fill (the ledger's own, no ring), a step firmer under a
+   pointer and firmer again in keyboard focus (the app's rings are off, so the fill alone says it). */
+.rlp .rlp-acts>.btn.btn{background-color:var(--rl-tint);color:var(--u-text);box-shadow:none}
+.rlp .rlp-acts>.btn.btn:hover{opacity:1;background-color:var(--rl-tint-2)}
+.rlp .rlp-acts>.btn.btn:focus-visible{opacity:1;background-color:var(--rl-tint-3)}
+
+/* The list is its own container: its width says which shape a row takes. */
+.rlp>.rlp-sec{min-width:0;container:rlpl/inline-size}
+
+/* ---------- the strip: the fleet at a glance, where a role runs that names no place, said once ---------- */
+.rlp .rl-sum{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 24px;margin:4px 0 28px;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-ui)}
+/* A count and its word keep their own order (`7 roles`) whichever way the page reads. */
+.rlp .rl-sum>li{min-width:0;margin:0;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.rlp .rl-sum>.rl-sum-at{display:inline-flex;flex-wrap:wrap;align-items:baseline;column-gap:8px}
+/* Where they run, an order of providers: the first, then how many stand behind it, kept together. */
+.rlp .rl-sum .rl-sum-ch{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.rlp .rl-sum b{color:var(--u-text);font:var(--u-t-name);font-variant-numeric:tabular-nums}
+.rlp .rl-sum>.rl-sum-wait,.rlp .rl-sum>.rl-sum-wait>b{color:var(--u-fault)}
+@container rlpl (width < 601px){.rlp .rl-sum{column-gap:20px;margin-bottom:16px}.rlp .rl-sum>.rl-sum-at{flex-basis:100%}}
+
+/* ---------- the ledger ---------- */
+.rlp .rl-led{--rl-gap:20px;--rl-act:92px;--rl-step:164px;min-width:0}
+@media (pointer:coarse){.rlp .rl-led{--rl-act:104px;--rl-step:206px}}
+:is(.phn,.phw) .rlp .rl-led{--rl-act:104px;--rl-step:206px}
+.rlp .rl-hd{display:none}
+.rlp .rlg{display:grid;grid-template-columns:minmax(0,1fr);margin:0;padding:0;list-style:none}
+
+/* A row. Stacked, the default (a phone's): the pal, the name and the actions on one band, then when to use it, the
+   controls and capacity full width under it, each on the row's start edge, so no gutter is left empty under the pal.
+   The pal's track is its drawn width, so a name stands beside its pal, not a column away: 30 for Roles.tsx's PAL_NARROW
+   (44 tall), 36 for its PAL (54 tall, drawn 37), by pillPal/cut.ts's window. Change one there, change it here. The band keeps 12 clear round its words, so a row's head takes 12 over it and its foot 20: the
+   air over the pal and under the stepper reads the same. */
+.rlp .rlg>.rlc{display:grid;grid-template-columns:var(--rl-pal,30px) minmax(0,1fr) auto;grid-template-areas:"pal head act" "desc desc desc" "ctl ctl ctl" "cap cap cap";column-gap:12px;row-gap:8px;align-items:start;min-width:0;margin:0;padding:12px 0 20px;border:0;border-radius:0;background:none}
+.rlp .rlg>.rlc+.rlc{border-top:1px solid var(--u-rule)}
+.rlp .rlc>.rls{grid-area:pal}
+.rlp .rlc>.rlb{grid-area:body}
+/* Narrow: model and place side by side while they fit, the place under the model, on the same edge, when they don't.
+   6 apart, the longest everyday pair (Sonnet 5.5 Medium, Workspace default: 191 and 160) is one line in a 390 phone's 358. */
+.rlp .rlc>.rl-ctl{grid-area:ctl;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
+.rlp .rlc>.rl-cap{grid-area:cap}
+.rlp .rlc>.rla{grid-area:act}
+/* Narrow: who it is opens into the row's own cells (the DOM keeps `.rlb .rlh`), the name centred on the pal's band. */
+@container rlpl (width < 601px){
+  .rlp .rlg>.rlc>.rlb{display:contents}
+  .rlp .rlb>.rlh{grid-area:head;align-self:center;min-height:var(--rl-band)}
+  .rlp .rlb>.rl-when{grid-area:desc;margin-top:-4px}
+  .rlp .rlc>:is(.rls,.rla){align-self:center}
+  /* No words on when to use it: no empty row (and its second gap) between the name and the controls. */
+  .rlp .rlg>.rlc:not(:has(>.rlb>.rl-when)){grid-template-areas:"pal head act" "ctl ctl ctl" "cap cap cap"}
+  /* The first row has no rule over it: the strip's own gap is its air. */
+  .rlp .rlg>.rlc:first-child{padding-top:4px}
+}
+
+/* From 601 up: the row's two controls are its own cells, and the pal's middle stands on its first band's, with the name
+   and Edit (54 is Roles.tsx's PAL; its 37 drawn stands a little past its 36 track). */
+@container rlpl (width >= 601px){
+  .rlp .rlg>.rlc{--rl-pal:36px;--rl-pal-y:calc((var(--rl-band) - 54px) / 2);column-gap:var(--rl-gap)}
+  .rlp .rlc>.rl-ctl{display:contents}
+  .rlp .rl-ctl>.rlm{grid-area:model}
+  .rlp .rl-ctl>.rl-at{grid-area:where}
+  .rlp .rlc>.rls{margin-inline-end:-4px}
+  .rlp .rlc>.rl-why{grid-column:2/-1}
+}
+/* Medium: two bands. The list holds the columns and every row takes them (`subgrid`), so the edges line up down the page
+   whatever a row holds: the model's as wide as the widest pill (one past 260 ends in an ellipsis), the place right beside
+   it, never a column's void away. Who it is runs right up to the actions, whose track is their own. Capacity is one line
+   (at this file's foot), under the controls, its meter taking the room. */
+@container rlpl (601px <= width < 980px){
+  .rlp .rl-led{--rl-gap:12px}
+  .rlp .rlg{grid-template-columns:36px fit-content(260px) minmax(0,1fr) var(--rl-act);column-gap:var(--rl-gap)}
+  .rlp .rlg>.rlc{grid-column:1/-1;grid-template-columns:subgrid;grid-template-areas:"pal body body act" "pal model where where" "pal cap cap cap";row-gap:calc(12px - var(--rl-clear));padding-block:calc(20px - var(--rl-clear))}
+  /* No heads and no rule over the first row: the strip's own gap is its air. */
+  .rlp .rlg>.rlc:first-child{padding-top:4px}
+}
+/* From 829 capacity stands beside them, to the row's end. That is a finger's row whole: the pal's 36, a model id at Extra
+   high (241), Workspace default (160), capacity's least (344: 8 more than the pills keep between them, `30 / 30` and
+   `12 waiting` in 118, 12, the stepper's 206) and four 12px gaps. */
+@container rlpl (829px <= width < 980px){
+  .rlp .rlg{grid-template-columns:36px fit-content(260px) minmax(0,1fr) minmax(calc(var(--rl-step) + 138px - var(--rl-act) - var(--rl-gap)),1fr) var(--rl-act)}
+  .rlp .rlg>.rlc{grid-template-areas:"pal body body body act" "pal model where cap cap"}
+}
+/* Wide: five columns under their heads. Every track's size is the list's width alone, never a row's words, so the heads
+   and every row share one set of edges. The Role column is the pal and its words together. The tracks' least (36, 164,
+   244, 168, 160, a finger's 104 and five 20px gaps) is 976, under the 980 this starts at: a model known by its id is
+   whole (`claude-opus-5-5` at Extra high, 241), and so is what a role says at rest of where it runs (`Workspace default`,
+   160 with its chevron) and a finger's `No limit` stepper (158). Narrower, two bands say it all whole instead. */
+@container rlpl (width >= 980px){
+  .rlp .rl-led{--rl-cols:36px minmax(164px,1.3fr) minmax(244px,1.2fr) minmax(168px,1fr) minmax(160px,.9fr) var(--rl-act)}
+  .rlp .rl-hd{display:grid;grid-template-columns:var(--rl-cols);column-gap:var(--rl-gap);padding:0 0 10px;border-bottom:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
+  .rlp .rl-hd>.rl-hd-r{grid-column:1/span 2}
+  .rlp .rlg>.rlc{grid-template-columns:var(--rl-cols);grid-template-areas:"pal body model where cap act";row-gap:0;padding:calc(20px - var(--rl-clear)) 0 20px}
+  /* The column's head says what the stepper is. */
+  .rlp .rlc .rl-ao>.q{display:none}
+}
+
+/* The pal's stage sizes to the pal (`.rls` elsewhere is a container, which would collapse it); a drag spins it. No tile:
+   it stands on the ground, in the open. So its middle, not its feet, is what lines up with the name: the capsule it
+   shows until it is drawn (or with no WebGL) is centred in the same box (`.ab-av` puts one on its floor), and the
+   figure takes back the drop that stands it on an edge (r5d-pals-desk.css) and the air its window keeps for a hat. */
+.rlp .rlc>.rls{display:block;width:auto;height:auto;margin-block:var(--rl-pal-y,0px);overflow:visible;border-radius:0;background:none;line-height:0;container-type:normal;touch-action:none}
+.rlp .rls>:is(.pps,.ab-av){display:inline-grid;place-items:center;background:none;vertical-align:bottom}
+.rlp .rls>:is(.pps,.ab-av)>*{grid-area:1/1}
+.rlp .rls>:is(.pps,.ab-av)[data-win=A]>:is(.pps-cv,.ab-pal){translate:0 calc(-3% / var(--pps-hr,1))}
+
+/* Who it is: the name centred on the band the controls beside it stand in, then when to use it. */
+.rlp .rlc>.rlb{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0;align-content:start;padding-top:calc((var(--rl-band) - 20px) / 2)}
+.rlp .rlh{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+.rlp .rlh>b{min-width:0;color:var(--u-text);font:var(--u-t-name);overflow-wrap:anywhere}
+.rlp .rl-tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;background:var(--rl-tint);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+
+/* When to use it: two lines, then More, quiet. */
+.rlp .rl-when{display:grid;justify-items:start;gap:0;min-width:0}
+.rlp .rl-desc{margin:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere;text-wrap:pretty;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.rlp .rl-desc[data-open]{display:block;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
+/* Right to left it stands on the page's edge, its words in their own order (an English one keeps its full stop at its
+   end). A cut English line's "…" is then drawn past its last word, so the box reaches 16 into the clear gutter there:
+   it hangs in it, never clipped. */
+.rlp .rl-desc:is([dir=rtl],[dir=rtl] *){margin-right:-16px;padding-right:16px;text-align:right;unicode-bidi:plaintext}
+.rlp .rl-more{min-height:24px;padding:0;border:0;background:none;color:var(--u-text-2);font:var(--u-t-small);text-decoration:none;cursor:pointer}
+.rlp .rl-more:hover{color:var(--u-text);text-decoration:underline;text-decoration-color:var(--u-rule);text-underline-offset:3px}
+.rlp .rl-more:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
+/* A finger's target: 44 square, its words on the description's start edge and just under it, the rest of the 44 below.
+   Its foot gives 20 of that back to what follows (the box keeps its 44 and nothing lands on its middle), so no void is
+   left under the word. */
+:is(.phn,.phw) .rlp .rl-more{display:inline-flex;align-items:flex-start;min-width:44px;min-height:44px;margin-bottom:-20px;padding-top:4px;text-align:start}
+@media (pointer:coarse){.rlp .rl-more{display:inline-flex;align-items:flex-start;min-width:44px;min-height:44px;margin-bottom:-20px;padding-top:4px;text-align:start}}
+
+/* ---------- the controls at rest: flat quiet pills on the column's edge ---------- */
+/* Each control's painted pill stands on the column's start edge, never pulled into the gutter, its words 12px in: the
+   fill shows at rest (the pill is the touch target the eye finds), a step firmer under a pointer, in focus or open. */
+
+/* What it runs on: the kit's model chip on the quiet fill. */
+.rlp .rl-ctl>.rlm{display:flex;min-width:0;max-width:100%}
+.rlp .rlm>.cr{display:flex;min-width:0;max-width:100%}
+.rlp .rlm .u-btn.u-mp-chip.u-mp-chip{box-sizing:border-box;min-width:0;max-width:100%;height:var(--rl-band);margin-inline-start:0;padding-inline:12px 10px;border:0;border-radius:999px;background:var(--rl-tint);background-clip:padding-box;box-shadow:none;color:var(--u-text)}
+.rlp .rlm .u-btn.u-mp-chip.u-mp-chip:is(:hover,[aria-expanded=true],[data-state=open],[data-expanded]){background-color:var(--rl-tint-2)}
+/* Keyboard focus two steps up: the app's rings are off, so the fill alone says it. */
+.rlp .rlm .u-btn.u-mp-chip.u-mp-chip:focus-visible{background-color:var(--rl-tint-3)}
+.rlp .rlm .u-btn.u-mp-chip>.u-ic{color:var(--u-text-2)}
+/* The harness's mark at one size on every surface (the picker's own rows draw it 20 on a phone). */
+.rlp .rlm .u-btn.u-mp-chip>.u-mp-mk{width:18px;height:18px}
+/* A finger's: 36 painted inside the 44 that takes the tap. */
+@media (pointer:coarse){.rlp .rlm .u-btn.u-mp-chip.u-mp-chip{border-block:4px solid transparent;border-radius:18px/22px}}
+:is(.phn,.phw) .rlp .rlm .u-btn.u-mp-chip.u-mp-chip{border-block:4px solid transparent;border-radius:18px/22px}
+
+/* Where its threads run (the place picker; places.css draws the select): as wide as its words, never wider than its
+   column; why a change was refused under it. Inheriting, the quiet word on the quiet fill; a place of its own, in ink
+   on a firmer step, so an override stands out without raising its voice. */
+.rlp .rl-ctl>.rl-at{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;max-width:100%;margin:0}
+:is(.rlp,.rl-sh) .rl-at>.ptkw{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;max-width:100%}
+:is(.rlp,.rl-sh) .rl-at :is(.ptkn,.rl-atn){color:var(--u-text-2);font:var(--u-t-ui);text-wrap:pretty}
+.rlp .rl-atn{flex-basis:100%}
+/* One pill, the shared select's look pinned here, so the boards' generic `.sel select` (a transparent border, a negative
+   margin, a taller finger height) never draws a second shape around it. */
+:is(.rlp,.rl-sh) .rl-at .sel.pd-sel.pd-sel{display:inline-flex;min-width:0;max-width:100%;height:auto;margin:0;padding:0;border:0;background:none;box-shadow:none}
+:is(.rlp,.rl-sh) .rl-at .sel.pd-sel.pd-sel::after{content:none}
+:is(.rlp,.rl-sh) .rl-at .sel.pd-sel.pd-sel>select{box-sizing:border-box;min-width:0;max-width:100%;height:32px;margin:0;padding-block:0;padding-inline:12px 32px;overflow:hidden;border:0;border-radius:999px;background:var(--u-step);background-clip:border-box;box-shadow:none;text-overflow:ellipsis;field-sizing:content}
+/* The chevron at the pill's end, by the words' own direction (`inset-inline`), so right to left it is at the start-side
+   end, in the 32px the select and `.sel-v` leave it, never over the words: whether a `dir` attribute or the page's CSS
+   `direction` turns it (a `[dir=rtl]` rule sees only the first). Above every page's physical `right` on a Select's chevron. */
+.rl-sh .rl-at .sel.pd-sel.pd-sel>.ic,.rlp .rl-at .sel.pd-sel.pd-sel>.ic{top:50%;inset-inline:auto 11px;translate:0 -50%}
+/* The phone's frame under a mouse (a narrow window): the pill is every Select's, 36 painted in its 44 box, never a
+   solid 44. The sheet is a portal outside the app's frame (kit/Sheet), so it reads the phone from `html[data-u-at]`.
+   Under a finger r5c-polish.css's coarse rule (more specific) draws it and its 13px words size it. */
+:is(.phn,.phw) .rlp .rl-at .sel.pd-sel.pd-sel>select,html[data-u-at="phone"] .rl-sh .rl-at .sel.pd-sel.pd-sel>select{height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+/* In the ledger: its pill on the column's edge; inheriting on the quiet fill, a place of its own a step firmer. */
+.rlp .rl-ctl>.rl-at>.ptkw{max-width:100%;margin-inline-start:0}
+.rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel>select{background-color:var(--rl-tint-2)}
+.rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel>select{background-color:var(--rl-tint)}
+/* Its words quiet by the ink the select reads (`--text`, `.sel-v`'s `--u-text`), never a colour of its own over the
+   fault rule's: a place no longer offered still says so in the fault ink. */
+.rlp .rl-ctl>.rl-at[data-inherit]{--text:var(--u-text-2);--u-text:var(--u-text-2)}
+.rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel:is(:hover,:focus-within)>select{background-color:var(--rl-tint-3)}
+.rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+.rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:focus-within>select{background-color:var(--rl-tint-3)}
+.rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel>.ic{color:var(--u-text-2)}
+
+/* ---------- capacity: the figures, a 2px meter, then the stepper on the same edge ---------- */
+.rlp .rlc>.rl-cap{display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch;gap:8px;min-width:0;padding-top:calc((var(--rl-band) - 20px) / 2)}
+.rlp .rl-ld{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px;margin:0;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+/* `2 active` and `1 waiting` keep their own order right to left; `0 / 4` says its direction itself (`dir`, Roles.tsx). */
+.rlp .rl-ld>:not([dir]){unicode-bidi:plaintext}
+.rlp .rl-ld>:first-child{font:var(--u-t-name);font-variant-numeric:tabular-nums}
+.rlp .rl-wait{color:var(--u-fault);font:var(--u-t-ui);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rlp .rl-bar{display:block;min-width:0}
+.rlp .rl-tr{display:block;height:2px;border-radius:999px;background:var(--u-rule);overflow:hidden}
+.rlp .rl-in{height:100%;border-radius:inherit;background:var(--u-text-2);transition:width .24s cubic-bezier(.16,1,.3,1)}
+.rlp .rl-load[data-full] .rl-in{background:var(--u-text)}
+/* No limit: a hairline, no fill, so every role keeps one rhythm. */
+.rlp .rl-tr.rl-open{height:1px;margin-block:.5px;background:var(--u-rule)}
+@media (prefers-reduced-motion:reduce){.rlp .rl-in{transition:none}}
+
+/* The stepper (kit/AtOnceStepper, stepper.css): a flat quiet pill on the meter's start edge, − and + muted until a
+   pointer or a focus finds them; a finger's presses keep their 44 by the box, 36 painted in it (stepper.css), the
+   box's clear 4px given back above and below so the paint keeps the capacity's 8px rhythm. */
+.rlp .rlc .rl-ao.nst{justify-self:start;background-color:var(--rl-tint);box-shadow:none;margin-inline-start:0}
+.rlp .rlc .rl-ao.nst>.q{color:var(--u-text-2)}
+.rlp .rlc .rl-ao .nst-b{color:var(--u-text-2)}
+.rlp .rlc .rl-ao .nst-b:is(:hover,:focus-visible):not([data-disabled]){color:var(--u-text);background:var(--rl-tint-2)}
+.rlp .rlc .rl-ao .nst-b[data-disabled]{opacity:.35}
+.rlp .rlc .rl-ao input{color:var(--u-text)}
+@media (pointer:coarse){.rlp .rlc .rl-ao.nst{margin-block:-4px}}
+:is(.phn,.phw) .rlp .rlc .rl-ao.nst{margin-block:-4px}
+
+/* ---------- Edit and More: quiet, at the row's end ---------- */
+.rlp .rlc>.rla{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
+.rlp .rla>.btn.rl-edit.rl-edit{min-width:0;background-color:transparent;color:var(--u-text-2)}
+/* A keyboard's or a trackpad's focus shows as the pointer's quiet fill (the app's rings are off), and More's while its
+   menu is open. */
+.rlp .rla>.btn.rl-edit.rl-edit:is(:hover,:focus-visible){opacity:1;background-color:var(--rl-tint);color:var(--u-text)}
+.rlp .rla>.ib{color:var(--u-text-2)}
+.rlp .rla>.ib:is(:hover,:focus-visible,[aria-expanded=true],[data-state=open]){background-color:var(--rl-tint);color:var(--u-text)}
+/* Why a removal was refused: a line of its own under the row, to the row's end (from its start edge stacked, from the
+   name's wider), so its words never widen the actions' column (a stacked phone row's `auto` track). */
+.rlp .rlc>.rl-why{grid-column:1/-1;min-width:0;margin:8px 0 0;color:var(--u-fault);font:var(--u-t-small);text-align:start;overflow-wrap:anywhere}
+/* A finger's Edit: 44 tall and 56 wide by the box (settings2.css), its paint none at rest, 36 when pressed or in focus
+   (the fill is a colour alone, so the box's clear edge stays clear), and More's the same 36 round. */
+@media (pointer:coarse){
+  .rlp .rla>.btn.rl-edit.rl-edit{min-width:56px}
+  .rlp .rla>.ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}
+}
+:is(.phn,.phw) .rlp .rla>.btn.rl-edit.rl-edit{min-width:56px}
+:is(.phn,.phw) .rlp .rla>.ib{box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
+
+/* The sidebar's Roles row while a role is starved: the layers mark in ink, beside the turns waiting. */
+:is(.col,.srl) li>.row>.mk.lyr{color:var(--text)}
+
+/* ---------- the sheet: Add a role, Edit a role (kit/Sheet; a portal, outside the page) ---------- */
+.rl-sh .rl-shf{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;padding-block:4px}
+.rl-sh .rl-shr{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:8px;min-width:0}
+.rl-sh .rl-shk{color:var(--u-text);font:var(--u-t-name)}
+.rl-sh .u-field textarea.u-input{min-height:88px;max-height:240px;field-sizing:content}
+.rl-sh .rl-shp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 24px;min-width:0}
+.rl-sh .rl-shp .cr.mc{display:flex;min-width:0;max-width:100%}
+.rl-sh .rl-at{display:flex;min-width:0;max-width:100%}
+/* The field's label over it already says At once: the stepper's own suffix is left out here, and the room kept for it. */
+.rl-sh .nst>.q{display:none}
+.rl-sh.rl-sh .nst:has(>.q){padding-inline-end:2px}
+/* Under a finger the model's pill is its neighbours' (the place, the count, the name): 36 painted in its 44, its words 12
+   in, and a label sits 4 over the box, 8 over the paint, as the kit's fields do. */
+.rl-sh .rl-shr .u-btn.u-mp-chip.u-mp-chip{padding-inline:12px 10px}
+@media (pointer:coarse){
+  .rl-sh .rl-shr{gap:4px}
+  .rl-sh .rl-shr .u-btn.u-mp-chip.u-mp-chip{box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+html[data-u-at="phone"] .rl-sh .rl-shr{gap:4px}
+html[data-u-at="phone"] .rl-sh .rl-shr .u-btn.u-mp-chip.u-mp-chip{box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] .rl-sh .rl-shp{grid-template-columns:minmax(0,1fr)}
+/* On a phone the body scrolls clear of the actions under it: its last row (Read only) is never under Save. */
+html[data-u-at="phone"] .rl-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-padding-bottom:28px}
+/* Narrow: the figures sit close under the controls (the row's 8px gap), not a band's height down. */
+@container rlpl (width < 601px){.rlp .rlc>.rl-cap{padding-top:0}}
+/* Medium: capacity on one line, the pills' own. The figures stand on the pills' midline with the meter at their painted
+   foot, then the stepper, one width in every row (its number takes the slack), so both its edges line up down the page.
+   Under the pills the meter runs the line's whole length, so with no limit it is left out: a bare hairline there would
+   read as a second rule over the row's own. */
+@container rlpl (601px <= width < 980px){
+  .rlp .rlc>.rl-cap{grid-template-columns:minmax(0,1fr) var(--rl-step);align-items:center;gap:0 12px;min-height:var(--rl-band);padding-top:0}
+  .rlp .rl-cap>.rl-ld{grid-area:1/1;flex-wrap:nowrap;column-gap:8px;white-space:nowrap}
+  .rlp .rl-cap>:is(.rl-bar,.rl-tr){grid-area:1/1;align-self:end;margin-block:0 var(--rl-clear)}
+  .rlp .rlc>.rl-cap>.rl-ao.nst{grid-area:1/2;justify-self:stretch;margin-block:0}
+  .rlp .rlc .rl-ao>.nst-g{flex:1;min-width:0}
+  .rlp.rlp .rlc .rl-ao>.nst-g>input{flex:1;width:auto;max-width:none}
+}
+@container rlpl (601px <= width < 829px){.rlp .rl-cap>.rl-tr.rl-open{display:none}}
+@container rlpl (829px <= width < 980px){.rlp .rlc>.rl-cap{padding-inline-start:8px}}

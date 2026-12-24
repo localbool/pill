@@ -1,0 +1,26 @@
+# Release connect-matrix gate: the tracked baseline of known breaches
+# (scripts/release-connect-matrix-gate.sh --known-waivers pill/e2e/lib/integration-matrix/known-waivers.txt).
+#
+# One `id:kind` (Tier 1, integration-connect-matrix.mjs) or `id:code` (Tier 2, integration-connect-ui-matrix.mjs)
+# a line; `#` starts a comment. A line waives that breach in every cell. An id is a manifest's, never `*` (no glob;
+# a line with `*` in its id is refused, exit 2). Only open product bugs belong here, grouped under the item that
+# fixes them: when that item ships, its lines go (gate.json lists `unused_waivers`). Never a check that did not
+# run: harness_crash, profile_row_unreadable, harness and rows-unreadable are refused (exit 2).
+#
+# Baseline: job_01MAD05QP7E3145MGAS42YXEN5 (boat.dev, --force, Tier 1 Linux 229 + Tier 2 229 x 6 cells), 463 breaches:
+# Tier 1 167, Tier 2 296.
+# First trim (Wave 3C, itm_01MADKNKJFSXZZNETB2NE6GHYY), 466 -> 7: job_01MAE9ZDQT68P0P10ZNTCC89GT (boat.dev, --force,
+# Tier 1 Linux 230 + Tier 2 230 x 6 cells, citeurl included) on origin/main 5960fd4, after Wave 2A (01b8c644) and the
+# WhatsApp P1 (a231620): 456 of its 463 lines unused and removed: Wave 2A 5, WhatsApp P1 Tier 1 146 and Tier 2 296,
+# and Wave 2C's 9. Wave 2C (itm_01MAC1E0ACFXVD8M65Z8SXX5MB) is still open: its lines went unused only because the
+# WhatsApp P1 starts every new profile unchecked, so a failed first check no longer reads as Connected. Rebased onto
+# origin/main f4eea9d (231 manifests): fal-ai's 3 WhatsApp P1 lines (#231, a remote_mcp_oauth way in, which also
+# starts unchecked) go too. 7 left, all Tier 1. Re-verified: job_01MAEDJPS469K145TZ818S47J8 (230, 0 new, 0 unused).
+# No unwaivable breach, no harness crash, no unreadable row.
+# Second trim (Wave 3D, itm_01MAFFEZ6MMGSNKDYZS7WW1SHY), 7 -> 0: every waived breach is fixed, so no line is left.
+# Wave 2E (b610d7ea50, itm_01MACB9229BH0KEWE2195EDQSG) merged hub-side probes for keys the CLI's test_args cannot
+# check: figma, figma-code-connect, jira, resend, vdirsyncer and zotero go. Verified: job_01MAFS52T2VJXJ83WGX5CFV514
+# (231, 0 new, 0 unused). Flighty's one-click sign-in (e0493f8e) checks the token with a live sync_account call
+# instead of --help: flighty goes. Verified: job_01MAFX6SHB1HX8QZHNES4M3G92 (--only flighty, 0 new, its line unused).
+#
+# No known breach: 0 waivers.

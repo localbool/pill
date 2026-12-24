@@ -1,0 +1,74 @@
+/* A row swiped right on a touch screen (kit/swipeRow.ts, `data-sw-dir=right`, `--sx` positive): its leading actions
+   (`.sw-lead`, kit/SwipeLead.tsx: Pin, then Unread or Read) slide in whole from the row's start as the row's face moves
+   aside with the finger, and a long swipe (`data-sw-full`) gives Pin the whole room. Swiped left, the row is as
+   settle-touch.css draws it. Never drawn on a row a mouse hovers: only a finger or a pen swipes. Each action is a 44px
+   target at least, its pill drawn inside it, 8px clear of the row's start. Loaded after settle-touch.css, whose tray it
+   mirrors. Tokens only. */
+
+.sw-lead{display:none}
+
+/* Swiped right: the face (and whatever the row holds beside it) moves aside with the finger, under the row's clip. The
+   trailing tray stays out of sight. */
+.bd .app li[data-sw-dir=right]>:not(.ra,.sw-lead){translate:var(--sx,0px) 0}
+.bd .app li[data-sw-dir=right]:is([data-sw=open],[data-sw=close])>:not(.ra,.sw-lead){transition:translate .22s cubic-bezier(.16,1,.3,1)}
+.bd .app li[data-sw-dir=right]>.ra.ra{visibility:hidden}
+/* Agent Activity's two-line rows have no face of their own (`.ags-a` is a link): swiped left, the row itself gives up
+   room at its end as the tray comes (never less than it keeps at rest: the phone's gutter), so the title stays at the
+   start edge, cut with an ellipsis, and the state word stands before the tray, never under it. Nor ever more than the
+   row has past its own start padding (`--swf`, its width as the swipe began): dragged right across, it would grow wider
+   than the list, and the swipe with it (kit/swipeRow.ts holds the finger to the row's width). */
+.bd .app li.ags-r2[data-sw-dir=left]{padding-inline-end:max(var(--_ags-end,0px),min(calc(var(--swf,100%) - var(--_ags-start,8px)),calc(-1 * var(--sx,0px))))}
+html[data-u-at="phone"] .bd .app li.ags-r2[data-sw-dir=left]{--_ags-start:var(--u-gutter);--_ags-end:var(--u-gutter)}
+.bd .app li.ags-r2[data-sw-dir=left]:is([data-sw=open],[data-sw=close]){transition:padding-inline-end .22s cubic-bezier(.16,1,.3,1),background-color .22s ease-out}
+/* A long swipe takes most of the row: the state word and Pin (a narrow pane's, an iPad's in portrait) give their columns
+   up to the title, one column then, as a column row's mark does; and the time gives its room to who started it, so the
+   second line ends in one ellipsis. */
+.bd .app li.ags-r2[data-sw-dir=left][data-sw-full]{grid-template-columns:minmax(0,1fr)}
+.bd .app li.ags-r2[data-sw-dir=left][data-sw-full]>:is(.ags-w,.ags-pin),.bd .app li.ags-r2[data-sw-dir=left][data-sw-full] .ags-at{display:none}
+
+/* The leading tray: it slides out from behind the row's start, clipped by what is not yet shown, so nothing of it ever
+   passes that edge. */
+.bd .app li[data-sw-dir=right]>.sw-lead.sw-lead{position:absolute;inset:0 auto 0 0;z-index:2;display:flex;align-items:stretch;gap:4px;padding:0 6px 0 8px;transform:translateX(min(0px,calc(var(--sx,0px) - 100%)));clip-path:inset(0 0 0 max(0px,calc(100% - var(--sx,0px))))}
+.bd .app li[data-sw-dir=right]:is([data-sw=open],[data-sw=close])>.sw-lead.sw-lead{transition:transform .22s cubic-bezier(.16,1,.3,1),clip-path .22s cubic-bezier(.16,1,.3,1)}
+.bd .app li[data-sw]>.sw-lead .ib.ib{position:relative;isolation:isolate;display:flex;flex-direction:row;align-items:center;justify-content:center;gap:4px;width:auto;min-width:44px;height:auto;min-height:44px;padding:0 10px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--text)}
+/* Full capsules on a flat tone step, no outline, their labels 10px inside the round ends (settle-touch.css's tray). */
+.bd .app li[data-sw]>.sw-lead .ib.ib::before{content:"";position:absolute;top:50%;right:0;left:0;z-index:-1;height:min(36px,calc(100% - 8px));translate:0 -50%;border:0;border-radius:var(--u-r-pill,999px);background:var(--control)}
+/* Pin is the main action, drawn as one (as Settle is at the row's end). */
+.bd .app li[data-sw]>.sw-lead .swl-pin.ib{min-width:58px;color:var(--ground)}
+.bd .app li[data-sw]>.sw-lead .swl-pin.ib::before{background:var(--text)}
+.bd .app li[data-sw]>.sw-lead .ral{display:block;font:var(--t-time);line-height:14px;white-space:nowrap}
+/* Rows under 44px (a tablet's column) show the icon alone, as the trailing tray does. */
+.bd .app:not(.phn) .col li.trw[data-sw]>.sw-lead .ral{display:none}
+.bd .app:not(.phn) .col li.trw[data-sw]>.sw-lead .ib.ib{min-width:48px}
+.bd .app:not(.phn) .col li.trw[data-sw]:not([data-sw-full])>.sw-lead .ib.ib{padding-inline:6px}
+
+/* A long swipe right: the first action (Pin, or Unread where the list keeps no pins) takes the whole room, and is done
+   when let go; the other steps aside. */
+.bd .app li[data-sw-dir=right][data-sw-full]>.sw-lead.sw-lead{right:max(0px,calc(100% - var(--sx,0px)));transform:none;clip-path:none}
+.bd .app li[data-sw-dir=right][data-sw-full]>.sw-lead>.ib.ib:first-child{flex:1;justify-content:flex-end;padding-right:20px}
+.bd .app li[data-sw-dir=right][data-sw-full]>.sw-lead>.ib.ib:not(:first-child){display:none}
+
+/* An open ask's row swiped left shows Snooze alone (it never settles its thread): a long swipe there snoozes by the
+   first preset, Snooze taking the whole room as Settle would. */
+.bd .app li[data-sw-full]>.ra.ra:not(:has(.stl,.rst)) [data-slot=menu-trigger].ib.ib{display:flex;flex:1;justify-content:flex-start;padding-inline-start:20px}
+
+/* Agent Activity's two-line rows: the trailing tray (`ThreadActions`) is a swiped row's alone; a mouse keeps Pin. */
+.bd .app li.ags-r2.swr{position:relative}
+.bd .app li.ags-r2:not([data-sw])>.ra.ra.ra{display:none}
+@media (any-hover:none){
+  .bd .app li.ags-r2.swr:not([data-sw])>.ra.ra.ra.ra{display:flex}
+}
+
+/* Right to left: each tray on the mirrored side, sliding the mirrored way (`--sx` is toward the row's end either way).
+   The trailing tray's side and its 6px/8px are settle-touch.css's, by the words' direction already: only its slide and
+   clip turn here. */
+.bd .app li[data-sw]:is([dir=rtl],[dir=rtl] *)>.ra.ra.ra.ra.ra.ra{transform:translateX(min(0px,calc(-100% - var(--sx,0px))));clip-path:inset(0 0 0 max(0px,calc(100% + var(--sx,0px))))}
+.bd .app li[data-sw-full]:is([dir=rtl],[dir=rtl] *)>.ra.ra.ra.ra.ra.ra{left:0;right:max(0px,calc(100% + var(--sx,0px)));transform:none}
+.bd .app li[data-sw-dir=right]:is([dir=rtl],[dir=rtl] *)>:not(.ra,.sw-lead){translate:calc(-1 * var(--sx,0px)) 0}
+.bd .app li[data-sw-dir=right]:is([dir=rtl],[dir=rtl] *)>.sw-lead.sw-lead.sw-lead{inset:0 0 0 auto;padding:0 8px 0 6px;transform:translateX(max(0px,calc(100% - var(--sx,0px))));clip-path:inset(0 max(0px,calc(100% - var(--sx,0px))) 0 0)}
+.bd .app li[data-sw-dir=right][data-sw-full]:is([dir=rtl],[dir=rtl] *)>.sw-lead.sw-lead.sw-lead{right:0;left:max(0px,calc(100% - var(--sx,0px)));transform:none;clip-path:none}
+.bd .app li[data-sw-dir=right][data-sw-full]:is([dir=rtl],[dir=rtl] *)>.sw-lead>.ib.ib:first-child{padding-right:10px;padding-left:20px}
+
+@media (prefers-reduced-motion:reduce){
+  .bd .app li[data-sw]>:not(.ra,.sw-lead),.bd .app li[data-sw]>.sw-lead.sw-lead,.bd .app li.ags-r2[data-sw][data-sw-dir=left]{transition:none}
+}

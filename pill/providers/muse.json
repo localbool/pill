@@ -1,0 +1,33 @@
+{
+  "id": "muse",
+  "aliases": [
+    "muse",
+    "muse-code",
+    "meta"
+  ],
+  "name": "Muse Code",
+  "format": "responses",
+  "address": "https://api.meta.ai",
+  "sign_in": "oauth",
+  "allow_paste": false,
+  "oauth": {
+    "token_url": "https://auth.meta.com/oidc/device/token/",
+    "client_id": "1031625952748946",
+    "scopes": [],
+    "pkce": false,
+    "device": {
+      "authorization_url": "https://auth.meta.com/oidc/device/authorization/"
+    },
+    "renews": false,
+    "mint_url": "https://api.meta.ai/muse-code/key",
+    "send_user_agent": true
+  },
+  "identity": {
+    "user_agent": "muse-code/{version}",
+    "version": "1.4.28"
+  },
+  "quota": {
+    "kind": "muse",
+    "models": "/muse-code/models"
+  }
+}

@@ -1,0 +1,899 @@
+{
+  "spec": 1,
+  "id": "dev.pill.prowler",
+  "name": "Prowler",
+  "aliases": [
+    "CSPM",
+    "CIS Benchmarks",
+    "OCSF",
+    "cloud posture"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks your cloud accounts for risky settings",
+  "about": "Checks AWS, Azure, Google Cloud, Kubernetes and more against CIS, NIST and ISO; uploads and fixes need more access.",
+  "tags": [
+    "security",
+    "cloud",
+    "cspm",
+    "compliance",
+    "cis",
+    "ocsf",
+    "misconfigurations",
+    "audit"
+  ],
+  "setup_url": "https://docs.prowler.com/getting-started/basic-usage/prowler-cli",
+  "setup_note": "Nothing to sign in to here. Scans use the machine's own cloud sign-in (AWS profile, Azure CLI, gcloud, kubeconfig), so give it a read-only role.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/prowler-cloud/prowler",
+  "binary_name": "prowler",
+  "install": {
+    "strategy": "uv",
+    "version": "5.55.0",
+    "package_spec": "prowler",
+    "no_auto_update": true,
+    "allow_scripts": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "prowler",
+    "env_overrides": {
+      "PROWLER_NO_PROMOTIONS": "1",
+      "TRIVY_DISABLE_TELEMETRY": "true",
+      "TRIVY_SKIP_VERSION_CHECK": "true"
+    },
+    "blocked_subcommands": [
+      [
+        "dashboard"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--checks-fo"
+      },
+      {
+        "flag": "--checks-fol"
+      },
+      {
+        "flag": "--checks-fold"
+      },
+      {
+        "flag": "--checks-folde"
+      },
+      {
+        "flag": "--checks-folder"
+      },
+      {
+        "flag": "--in"
+      },
+      {
+        "flag": "--ini"
+      },
+      {
+        "flag": "--init"
+      },
+      {
+        "flag": "--init-"
+      },
+      {
+        "flag": "--init-m"
+      },
+      {
+        "flag": "--init-mo"
+      },
+      {
+        "flag": "--init-mod"
+      },
+      {
+        "flag": "--init-modu"
+      },
+      {
+        "flag": "--init-modul"
+      },
+      {
+        "flag": "--init-module"
+      },
+      {
+        "flag": "--init-modules"
+      },
+      {
+        "flag": "--registry-i"
+      },
+      {
+        "flag": "--registry-in"
+      },
+      {
+        "flag": "--registry-ins"
+      },
+      {
+        "flag": "--registry-inse"
+      },
+      {
+        "flag": "--registry-insec"
+      },
+      {
+        "flag": "--registry-insecu"
+      },
+      {
+        "flag": "--registry-insecur"
+      },
+      {
+        "flag": "--registry-insecure"
+      },
+      {
+        "flag": "--fixer",
+        "tier": "standard"
+      },
+      {
+        "flag": "--k",
+        "tier": "standard"
+      },
+      {
+        "flag": "--ku",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kub",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kube",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubec",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeco",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubecon",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconf",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfi",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig-",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig-f",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig-fi",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig-fil",
+        "tier": "standard"
+      },
+      {
+        "flag": "--kubeconfig-file",
+        "tier": "standard"
+      },
+      {
+        "flag": "--output-bucket",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-n",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-a",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-as",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-ass",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-assu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-assum",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output-bucket-no-assume",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--p",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--pu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--pus",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-t",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-c",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-cl",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-clo",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-clou",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--push-to-cloud",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sc",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sca",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-s",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-se",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-sec",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secr",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secre",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secret",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-v",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-va",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-val",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-vali",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-valid",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-valida",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-validat",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--scan-secrets-validate",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sec",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--secu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--secur",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--securi",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--securit",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--security",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--security-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--security-h",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--security-hu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--security-hub",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sen",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-s",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-on",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-onl",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-f",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-fa",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-fai",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-fail",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--send-sh-only-fails",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sh",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sho",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--shod",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--shoda",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--shodan",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sl",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--sla",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--slac",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--slack",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--m",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mut",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mute",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutel",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--muteli",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelis",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist-f",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist-fi",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist-fil",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--mutelist-file",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-B",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-D",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-N",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-S",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-w",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-x"
+      }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "alibabacloud"
+        ],
+        [
+          "aws"
+        ],
+        [
+          "azure"
+        ],
+        [
+          "cloudflare"
+        ],
+        [
+          "e2enetworks"
+        ],
+        [
+          "gcp"
+        ],
+        [
+          "github"
+        ],
+        [
+          "googleworkspace"
+        ],
+        [
+          "huaweicloud"
+        ],
+        [
+          "iac"
+        ],
+        [
+          "image"
+        ],
+        [
+          "kubernetes"
+        ],
+        [
+          "linode"
+        ],
+        [
+          "llm"
+        ],
+        [
+          "m365"
+        ],
+        [
+          "microsoft365"
+        ],
+        [
+          "mongodbatlas"
+        ],
+        [
+          "nhn"
+        ],
+        [
+          "oci"
+        ],
+        [
+          "okta"
+        ],
+        [
+          "openstack"
+        ],
+        [
+          "oraclecloud"
+        ],
+        [
+          "scaleway"
+        ],
+        [
+          "stackit"
+        ],
+        [
+          "vercel"
+        ]
+      ],
+      "standard": [
+        [
+          "alibabacloud"
+        ],
+        [
+          "aws"
+        ],
+        [
+          "azure"
+        ],
+        [
+          "cloudflare"
+        ],
+        [
+          "e2enetworks"
+        ],
+        [
+          "gcp"
+        ],
+        [
+          "github"
+        ],
+        [
+          "googleworkspace"
+        ],
+        [
+          "huaweicloud"
+        ],
+        [
+          "iac"
+        ],
+        [
+          "image"
+        ],
+        [
+          "kubernetes"
+        ],
+        [
+          "linode"
+        ],
+        [
+          "llm"
+        ],
+        [
+          "m365"
+        ],
+        [
+          "microsoft365"
+        ],
+        [
+          "mongodbatlas"
+        ],
+        [
+          "nhn"
+        ],
+        [
+          "oci"
+        ],
+        [
+          "okta"
+        ],
+        [
+          "openstack"
+        ],
+        [
+          "oraclecloud"
+        ],
+        [
+          "scaleway"
+        ],
+        [
+          "stackit"
+        ],
+        [
+          "vercel"
+        ]
+      ],
+      "admin": [
+        [
+          "alibabacloud"
+        ],
+        [
+          "aws"
+        ],
+        [
+          "azure"
+        ],
+        [
+          "cloudflare"
+        ],
+        [
+          "e2enetworks"
+        ],
+        [
+          "gcp"
+        ],
+        [
+          "github"
+        ],
+        [
+          "googleworkspace"
+        ],
+        [
+          "huaweicloud"
+        ],
+        [
+          "iac"
+        ],
+        [
+          "image"
+        ],
+        [
+          "kubernetes"
+        ],
+        [
+          "linode"
+        ],
+        [
+          "llm"
+        ],
+        [
+          "m365"
+        ],
+        [
+          "microsoft365"
+        ],
+        [
+          "mongodbatlas"
+        ],
+        [
+          "nhn"
+        ],
+        [
+          "oci"
+        ],
+        [
+          "okta"
+        ],
+        [
+          "openstack"
+        ],
+        [
+          "oraclecloud"
+        ],
+        [
+          "scaleway"
+        ],
+        [
+          "stackit"
+        ],
+        [
+          "vercel"
+        ]
+      ]
+    },
+    "exec_helpers": [
+      "trivy"
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Prowler: read-only cloud, Kubernetes and IaC security checks mapped to compliance controls, OCSF output.",
+    "recommend_when": "Use to audit a cloud account, cluster or IaC folder for risky settings and compliance gaps (CIS, NIST, ISO 27001, SOC 2, PCI), with findings as OCSF JSON. Not for CVEs in images or packages (Trivy).",
+    "capability_tags": [
+      "security",
+      "cloud",
+      "compliance",
+      "cspm",
+      "cis",
+      "ocsf",
+      "iac"
+    ],
+    "quick_examples": [
+      "prowler aws --profile audit --compliance cis_4.0_aws --output-formats json-ocsf -o ./prowler-out --no-banner",
+      "prowler aws --list-compliance",
+      "prowler kubernetes --context prod --severity critical high --output-formats json-ocsf --no-banner",
+      "prowler iac --scan-path ./infra --output-formats json-ocsf -o ./prowler-out --no-banner"
+    ],
+    "safety_notes": [
+      "Scans read cloud APIs with the machine's own credentials: use a read-only audit role (AWS SecurityAudit + ViewOnlyAccess, Azure Reader, GCP Viewer).",
+      "A full scan can take a long time: narrow it with --service, --check, --compliance or --region and give it a long timeout.",
+      "Read-only callers cannot send findings anywhere (Security Hub, S3, Slack, Prowler Cloud, Shodan), validate found secrets or load a mutelist (-w; an AWS Lambda ARN mutelist invokes the function); --fixer (changes resources) and --kubeconfig-file (a kubeconfig can run commands) are admin only.",
+      "Exit code 3 means checks failed (findings), not that the run broke.",
+      "The iac and image providers need Trivy on the PATH; the dashboard and custom check folders are blocked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "*.amazonaws.com",
+      "*.api.aws",
+      "login.microsoftonline.com",
+      "management.azure.com",
+      "graph.microsoft.com",
+      "outlook.office365.com",
+      "*.googleapis.com",
+      "api.github.com",
+      "github.com",
+      "api.cloudflare.com",
+      "api.linode.com",
+      "api.vercel.com",
+      "api.scaleway.com",
+      "api.e2enetworks.com",
+      "cloud.mongodb.com",
+      "*.okta.com",
+      "*.oraclecloud.com",
+      "*.aliyuncs.com",
+      "*.myhuaweicloud.com",
+      "*.nhncloudservice.com",
+      "*.stackit.cloud",
+      "mirror.gcr.io",
+      "ghcr.io",
+      "pkg-containers.githubusercontent.com",
+      "registry-1.docker.io",
+      "auth.docker.io",
+      "api.shodan.io",
+      "slack.com",
+      "api.prowler.com"
+    ]
+  }
+}

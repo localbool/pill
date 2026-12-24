@@ -1,0 +1,228 @@
+Pill patch 0008 for libkrun v2.0.0 (Windows only; build-windows.sh): statfs(2)
+in a share is answered through the entry's own handle, not by the root of the
+volume it is on.
+
+The passthrough asked GetDiskFreeSpaceExW of the volume's root (`C:\`), which
+it opens. pill-vm-krun's VMM is an AppContainer that is let into the folders it
+shares and not into `C:\`, so each statfs of a share was EACCES in the guest:
+`df`, an installer's check for space, and Codex, which asks what file system its
+databases are on before it opens them (its app-server ended with "failed to
+open state DB at .../state_5.sqlite: Permission denied", though it might write
+there).
+
+- NtQueryVolumeInformationFile (FileFsFullSizeInformation) on `open_entry`'s
+  handle: what GetDiskFreeSpaceExW itself asks, of a file as of a folder, and
+  it needs no right on the volume. Below a volume mounted in the share it is
+  that volume's space.
+- No path is followed for it: an entry the host deleted or replaced is ESTALE,
+  as for all else (patch 0007), where the volume's space was given before. Of a
+  folder a volume is mounted on it is the space of the volume the folder is on.
+- The wide copy of each inode's path was kept for this alone, and goes.
+- The numbers are as they were: total, free, and free to this user.
+
+diff --git a/src/devices/Cargo.toml b/src/devices/Cargo.toml
+index 4e049f4..722a859 100644
+--- a/src/devices/Cargo.toml
++++ b/src/devices/Cargo.toml
+@@ -80,6 +80,7 @@ windows-sys = { version = "0.61.2", features = [
+     "Win32_UI_Input_KeyboardAndMouse",
+     "Wdk_Foundation",
+     "Wdk_Storage_FileSystem",
++    "Wdk_System_SystemServices",
+ ] }
+ 
+ [dev-dependencies]
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index b7c068c..f8d8472 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -32,9 +32,10 @@ use windows_sys::Wdk::Storage::FileSystem::{
+     FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
+     FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+     LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+-    NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile,
+-    NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
++    FileFsFullSizeInformation, NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName,
++    NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
+ };
++use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+     ERROR_FILENAME_EXCED_RANGE, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
+@@ -50,8 +51,8 @@ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_END_OF_FILE_INFO,
+     FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+     FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo,
+-    FileEndOfFileInfo, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+-    GetVolumeInformationByHandleW, GetVolumePathNameW, SetFileInformationByHandle,
++    FileEndOfFileInfo, FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
++    GetVolumeInformationByHandleW, SetFileInformationByHandle,
+     VOLUME_NAME_NONE, VOLUME_NAME_NT,
+ };
+ use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+@@ -192,6 +193,39 @@ fn nt_status_to_io_error(status: NTSTATUS) -> io::Error {
+     io::Error::from_raw_os_error(win32_err as i32)
+ }
+ 
++/// The bytes of a volume: all, free, and free to this user (under a quota, fewer).
++struct Space {
++    total: u64,
++    total_free: u64,
++    free_avail: u64,
++}
++
++/// The space of the volume that holds what `handle` is open on, a file or a directory: what
++/// GetDiskFreeSpaceExW asks of a directory it opens, and no right on the volume is needed.
++fn space_by_handle(handle: HANDLE) -> io::Result<Space> {
++    let mut size = FILE_FS_FULL_SIZE_INFORMATION::default();
++    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
++    let status = unsafe {
++        NtQueryVolumeInformationFile(
++            handle,
++            &mut iosb,
++            &mut size as *mut FILE_FS_FULL_SIZE_INFORMATION as *mut c_void,
++            mem::size_of::<FILE_FS_FULL_SIZE_INFORMATION>() as u32,
++            FileFsFullSizeInformation,
++        )
++    };
++    if status < 0 {
++        return Err(nt_status_to_io_error(status));
++    }
++    let unit = u64::from(size.SectorsPerAllocationUnit) * u64::from(size.BytesPerSector);
++    let bytes = |units: i64| u64::try_from(units).unwrap_or(0).saturating_mul(unit);
++    Ok(Space {
++        total: bytes(size.TotalAllocationUnits),
++        total_free: bytes(size.ActualAvailableAllocationUnits),
++        free_avail: bytes(size.CallerAvailableAllocationUnits),
++    })
++}
++
+ type Inode = u64;
+ type Handle = u64;
+ 
+@@ -216,7 +250,6 @@ struct InodeData {
+     // (`PassthroughFs::do_open`).
+     told_gone: AtomicBool,
+     path: RwLock<Arc<PathBuf>>,
+-    wide_path: RwLock<Arc<Vec<u16>>>,
+     refcount: AtomicU64,
+     // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
+     // guest's kill-priv flag on every later write costs no host I/O. Only this server
+@@ -253,14 +286,9 @@ impl InodeData {
+         Arc::clone(&self.path.read().unwrap())
+     }
+ 
+-    fn get_wide_path(&self) -> Arc<Vec<u16>> {
+-        Arc::clone(&self.wide_path.read().unwrap())
+-    }
+-
+     fn update_path_if_changed(&self, new_path: &Path) {
+         if **self.path.read().unwrap() != *new_path {
+             *self.path.write().unwrap() = Arc::new(new_path.to_path_buf());
+-            *self.wide_path.write().unwrap() = Arc::new(path_to_wide(new_path));
+         }
+     }
+ }
+@@ -361,6 +389,7 @@ impl Default for Config {
+     }
+ }
+ 
++#[cfg(test)]
+ fn path_to_wide(p: &Path) -> Vec<u16> {
+     p.as_os_str()
+         .encode_wide()
+@@ -3166,7 +3195,6 @@ impl PassthroughFs {
+                                 || file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT),
+                         told_gone: AtomicBool::new(false),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
+-                        wide_path: RwLock::new(Arc::new(path_to_wide(child_path))),
+                         refcount: AtomicU64::new(1),
+                         privs_dropped: AtomicBool::new(false),
+                         override_stat: Mutex::new(None),
+@@ -3493,7 +3521,6 @@ impl FileSystem for PassthroughFs {
+                 is_directory: true,
+                 told_gone: AtomicBool::new(false),
+                 path: RwLock::new(Arc::new(root_path.clone())),
+-                wide_path: RwLock::new(Arc::new(path_to_wide(&root_path))),
+                 refcount: AtomicU64::new(2),
+                 privs_dropped: AtomicBool::new(false),
+                 override_stat: Mutex::new(None),
+@@ -3533,38 +3560,11 @@ impl FileSystem for PassthroughFs {
+ 
+     fn statfs(&self, _ctx: Context, inode: Inode) -> io::Result<bindings::statvfs64> {
+         let data = self.inode_data(inode)?;
+-        let wide_path = data.get_wide_path();
+-
+-        // Dynamically size the buffer based on the input path.
+-        // Add +1 to safely handle cases like "C:" expanding to "C:\"
+-        let mut volume_root = vec![0u16; wide_path.len() + 1];
+-        // Resolve any input path down to its absolute host volume
+-        // GetDiskFreeSpaceExW only expects a directory but on linux we could
+-        // execute commands on simple files (e.g. df -h file)
+-        // which would fail if we directly call GetDiskFreeSpaceExW
+-        let vol_ok = unsafe {
+-            GetVolumePathNameW(
+-                wide_path.as_ptr(),
+-                volume_root.as_mut_ptr(),
+-                volume_root.len() as u32,
+-            )
+-        };
+-
+-        let fallback_buffer;
+-        let path_to_query = if vol_ok != 0 {
+-            volume_root.as_ptr()
+-        } else {
+-            fallback_buffer = path_to_wide(&self.cfg.root_dir);
+-            fallback_buffer.as_ptr()
+-        };
+-
+-        let (mut free_avail, mut total, mut total_free) = (0u64, 0u64, 0u64);
+-        let ok = unsafe {
+-            GetDiskFreeSpaceExW(path_to_query, &mut free_avail, &mut total, &mut total_free)
+-        };
+-        if ok == 0 {
+-            return Err(win_err_to_linux(io::Error::last_os_error()));
+-        }
++        // Asked through the entry's own handle, never of the volume's root: a confined VMM (an
++        // AppContainer) may open what it shares and not `C:\`, and the guest would be told EACCES.
++        let entry = self.open_entry(&data, 0).map_err(win_err_to_linux)?;
++        let Space { total, total_free, free_avail } =
++            space_by_handle(entry.as_raw()).map_err(win_err_to_linux)?;
+ 
+         let bsize: u64 = 4096;
+         Ok(bindings::statvfs64 {
+@@ -7467,6 +7467,7 @@ mod tests {
+             estale(),
+             &format!("{what}: link"),
+         );
++        refused(fs.statfs(CTX, inode).map(|_| ()), estale(), &format!("{what}: statfs"));
+     }
+ 
+     /// A file the host deleted since the guest looked it up is ESTALE to the inode the guest
+@@ -8643,6 +8644,26 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_space_of_a_share_is_its_volumes_asked_of_a_file_or_a_folder() {
++        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
++
++        let share = Share::new("statfs");
++        let fs = share.served();
++        let file = inside(&fs);
++        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
++        let root = path_to_wide(&share.root);
++        let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) };
++        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
++
++        for inode in [fuse::ROOT_ID, file] {
++            let said = fs.statfs(CTX, inode).unwrap();
++            assert_eq!(said.f_blocks, total / said.f_bsize);
++            assert!(said.f_bfree > 0 && said.f_bfree <= said.f_blocks);
++            assert!(said.f_bavail > 0 && said.f_bavail <= said.f_bfree);
++        }
++    }
++
+     #[test]
+     fn xattrs_round_trip_through_the_packed_blob() {
+         let xattrs = vec![

@@ -1,0 +1,63 @@
+[package]
+name = "pill-platform"
+description = "The OS contracts Pill runs on (private files, process trees, sealed folders, local transport, terminals, execution, confinement, desktop, VMs, lifecycle) and what each can do on this machine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Lean on purpose: the node, the hub and the shim all link this, so it takes
+# nothing heavier than the wire types, the C library's constants and, on
+# Windows, the system's own calls. tokio (the async waits on a process tree,
+# which the node and the hub already run on) comes with the `async` feature,
+# on by default; the shim links this with `default-features = false`.
+[features]
+default = ["async"]
+async = ["dep:tokio"]
+
+[dependencies]
+pill-proto.workspace = true
+tokio = { version = "1", features = ["process", "signal", "time"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The process seam's calls (W1d), the sealed-folder walker's handle-relative
+# opens (`NtCreateFile`, `NtSetInformationFile`) and file identities
+# (`FileIdInfo`) (W1c), and owner-only access lists and atomic replace
+# (storage.rs, lifted from the hub's keys/os_store.rs) (W1b). AppContainer
+# confinement (Phase 3A, appcontainer.rs): profiles and capability SIDs
+# (Security_Isolation), a window station and desktop of the child's own
+# (StationsAndDesktops, whose CreateDesktopW takes Gdi's DEVMODEW), the
+# profile sweep (Registry), the broker's owner check and loopback exemption
+# (IpHelper, WindowsFirewall, WinSock), the proxied tier's filters
+# (WindowsFilteringPlatform, whose engine opens with Rpc's types), tokens
+# (Cryptography), where Windows keeps a user's and every user's program data
+# (Shell); and the
+# bypass probes' own calls (Dns, WinHttp, Com_Urlmon, Credentials,
+# DataExchange, WindowsAndMessaging, Memory, ToolHelp).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_WindowsFirewall", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials",
+    "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_Urlmon", "Win32_System_Console", "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Rpc", "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+# The AppContainer bypass matrix (tests/windows_appcontainer.rs) is a
+# program of its own: it starts itself again inside the container.
+[[test]]
+name = "windows_appcontainer"
+harness = false
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "io-util"] }
+
+# The Windows tests' process checks (`OpenProcess`, a ToolHelp snapshot of
+# children): no `tasklist` or WMI, which a network logon may not reach.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }

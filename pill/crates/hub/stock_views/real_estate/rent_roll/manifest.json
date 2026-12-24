@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.rent_roll",
+  "template_version": "1.0.0",
+  "niche": "real_estate",
+  "title": "Rent Roll",
+  "icon": "wallet",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "units",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "real_estate.close_the_month",
+  "summary": "Signed rent after amendments against billed and received, unit by unit and month by month, with open exceptions carried forward."
+}

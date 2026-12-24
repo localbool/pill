@@ -1,0 +1,161 @@
+{
+  "spec": 1,
+  "id": "dev.pill.pandadoc",
+  "name": "PandaDoc",
+  "aliases": [
+    "e-signature",
+    "contracts",
+    "agreements"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Proposals, contracts and e-signatures",
+  "about": "Drafts documents from your templates, sends them for signature and tracks who has opened and signed them.",
+  "tags": [
+    "pandadoc",
+    "esignature",
+    "agreements",
+    "sales",
+    "sales-proposals",
+    "sales-quotes",
+    "document-templates",
+    "document-signing"
+  ],
+  "setup_url": "https://www.pandadoc.com/mcp/",
+  "setup_note": "Pick the region your PandaDoc account is in, then sign in with PandaDoc and allow access.",
+  "setup_steps": [
+    {
+      "text": "Pick your region: Global if you sign in at app.pandadoc.com, Europe if you sign in at app.pandadoc.eu. An account works only in its own region."
+    },
+    {
+      "text": "In your browser, open the PandaDoc workspace you want to use. Each profile reaches that one workspace."
+    },
+    {
+      "text": "Press Connect, sign in to PandaDoc and allow access. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "PandaDoc runs this server itself. What an agent reads or sends through it goes to PandaDoc, as it would from PandaDoc's own apps."
+    },
+    {
+      "title": "Signatures are binding",
+      "text": "A document sent for signature is a real request to real people, and can be legally binding once signed."
+    },
+    {
+      "title": "Read-only asks for read access only",
+      "text": "A Read-only profile asks only for PandaDoc's read permissions, and Pill exposes only tools PandaDoc marks read-only."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.mcp}/v1/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where you sign in to PandaDoc. First, open the workspace you want to connect.",
+        "options": [
+          {
+            "value": "us",
+            "label": "Global (app.pandadoc.com)",
+            "vars": {
+              "mcp": "mcp.pandadoc.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe (app.pandadoc.eu)",
+            "vars": {
+              "mcp": "mcp.pandadoc.eu"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "read",
+          "documents:read"
+        ],
+        "standard": [
+          "read",
+          "write",
+          "documents:read",
+          "documents:edit",
+          "documents:send"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "PandaDoc (hosted): search documents; draft proposals and contracts from templates; send for signature; track status.",
+    "recommend_when": "Use when the member's proposals, quotes or contracts live in PandaDoc: drafting from a template, sending for signature, or checking who has viewed or signed. Not for Docusign envelopes or local PDF editing.",
+    "exclude_terms": [
+      "smart contract"
+    ],
+    "capability_tags": [
+      "esignature",
+      "agreements",
+      "sales-proposals",
+      "sales-quotes",
+      "document-templates",
+      "document-signing"
+    ],
+    "quick_examples": [
+      "documents_list: documents sent this month that nobody has signed yet",
+      "templates_list_v2, then documents_create: a draft NDA for Acme from the standard template",
+      "documents_audit_trail_get: who opened the Northfield proposal, and when"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for PandaDoc.",
+      "Never send a document for signature without the member's explicit approval in this conversation. Show the document, every recipient and the message first, and leave it as a draft when unsure. A sent document reaches real people and can be legally binding once signed.",
+      "Sending or scheduling reminders, changing a document's status, adding, editing, reassigning or removing recipients (a CC gets a copy), archiving documents, and deleting templates or catalog items reach other people or can't be undone: confirm each first.",
+      "Confirm before changing a template's approval workflow (templates_approval_workflow_update): it decides who must approve a document before it can be sent. Confirm before replacing quote sections or line items (quotes_update) or a template's roles (templates_update) too: a new list replaces the old one, and anything left out is removed.",
+      "Each profile reaches one PandaDoc workspace in one region. Call whoami and say which workspace before creating or sending anything.",
+      "Read-only signs in with PandaDoc's read permissions alone, and Pill lists only tools PandaDoc marks read-only: it never creates, changes or sends anything."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.pandadoc.com",
+      "app.pandadoc.com",
+      "mcp.pandadoc.eu",
+      "app.pandadoc.eu"
+    ]
+  }
+}

@@ -1,0 +1,198 @@
+{
+  "harness": "codex",
+  "env": {
+    "PILL_MODEL_KEY": "{token}",
+    "DO_NOT_TRACK": "1"
+  },
+  "model_in_run": true,
+  "home": {
+    "env": {
+      "CODEX_HOME": "{home}"
+    },
+    "dirs": [
+      "sessions",
+      "skills"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/config.toml",
+      "body": "model_provider = \"pill\"\nservice_tier = \"default\"\ncheck_for_update_on_startup = false\n\n[analytics]\nenabled = false\n\n[feedback]\nenabled = false\n\n[otel]\nexporter = \"none\"\nlog_user_prompt = false\n\n[features]\ngoals = false\nmemories = false\ntool_suggest = false\npets = false\npets_creation = false\nexternal_agent_memory_import = false\nstatsig_gates = false\n\n[memories]\ngenerate_memories = false\nuse_memories = false\n\n[plugins.\"visualize@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"visualize@openai-bundled\"]\nenabled = false\n\n[plugins.\"sites@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"sites@openai-bundled\"]\nenabled = false\n\n[plugins.\"pages@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"work-pets@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"plugin-management@openai-curated-remote\"]\nenabled = false\n\n[apps.connector_openai_visualize]\nenabled = false\n\n[apps.connector_20205bf7d4e99a89d7154bb849718324]\nenabled = false\n\n[apps.connector_openai_pages]\nenabled = false\n\n[apps.connector_openai_chatgpt_pets]\nenabled = false\n\n[apps.connector_openai_plugin_management]\nenabled = false\n\n[model_providers.pill]\nname = \"OpenAI\"\nbase_url = \"{address}/v1\"\nenv_key = \"PILL_MODEL_KEY\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nsupports_websockets = false\nrequest_max_retries = 0\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "PILL_MODEL_KEY"
+    ],
+    "files": [
+      {
+        "path": "{home}/config.toml",
+        "body": "model_provider = \"openai\"\ncli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nservice_tier = \"default\"\ncheck_for_update_on_startup = false\n\n[analytics]\nenabled = false\n\n[feedback]\nenabled = false\n\n[otel]\nexporter = \"none\"\nlog_user_prompt = false\n\n[features]\ngoals = false\nmemories = false\ntool_suggest = false\npets = false\npets_creation = false\nexternal_agent_memory_import = false\nstatsig_gates = false\n\n[memories]\ngenerate_memories = false\nuse_memories = false\n\n[plugins.\"visualize@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"visualize@openai-bundled\"]\nenabled = false\n\n[plugins.\"sites@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"sites@openai-bundled\"]\nenabled = false\n\n[plugins.\"pages@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"work-pets@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"plugin-management@openai-curated-remote\"]\nenabled = false\n\n[apps.connector_openai_visualize]\nenabled = false\n\n[apps.connector_20205bf7d4e99a89d7154bb849718324]\nenabled = false\n\n[apps.connector_openai_pages]\nenabled = false\n\n[apps.connector_openai_chatgpt_pets]\nenabled = false\n\n[apps.connector_openai_plugin_management]\nenabled = false\n"
+      }
+    ]
+  },
+  "tools": {
+    "skills": "{home}/skills",
+    "project_skills": ".agents/skills",
+    "mcp": {
+      "path": "{home}/config.toml",
+      "format": "toml",
+      "at": "mcp_servers",
+      "stdio": {
+        "command": "{command}",
+        "args": "{args}"
+      },
+      "http": {
+        "url": "{url}"
+      }
+    }
+  },
+  "sessions": {
+    "folder": "~/.codex/sessions",
+    "place_in": "{home}/sessions",
+    "files": "*/*/*/rollout-????-??-??T??-??-??-{id}.jsonl",
+    "at": "/timestamp",
+    "folder_at": [
+      {
+        "when": {
+          "/type": "session_meta"
+        },
+        "at": "/payload/cwd"
+      }
+    ],
+    "lines": [
+      {
+        "when": {
+          "/type": "event_msg",
+          "/payload/type": "user_message"
+        },
+        "entry": {
+          "from": "person",
+          "text": "/payload/message"
+        }
+      },
+      {
+        "when": {
+          "/type": "event_msg",
+          "/payload/type": "item_completed",
+          "/payload/item/type": "UserMessage"
+        },
+        "each": "/payload/item/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "person",
+              "text": "/text"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "message",
+          "/payload/role": "assistant"
+        },
+        "each": "/payload/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "output_text"
+            },
+            "entry": {
+              "from": "agent",
+              "text": "/text"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "reasoning"
+        },
+        "each": "/payload/summary",
+        "parts": [
+          {
+            "entry": {
+              "from": "agent",
+              "thinking": "/text"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "function_call"
+        },
+        "entry": {
+          "from": "agent",
+          "tool": "/payload/name",
+          "input": "/payload/arguments",
+          "call": "/payload/call_id"
+        }
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "function_call_output"
+        },
+        "entry": {
+          "output_of": "/payload/call_id",
+          "output": "/payload/output"
+        }
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "custom_tool_call"
+        },
+        "entry": {
+          "from": "agent",
+          "tool": "/payload/name",
+          "input": "/payload/input",
+          "call": "/payload/call_id"
+        }
+      },
+      {
+        "when": {
+          "/type": "response_item",
+          "/payload/type": "custom_tool_call_output"
+        },
+        "entry": {
+          "output_of": "/payload/call_id",
+          "output": "/payload/output"
+        }
+      },
+      {
+        "when": {
+          "/type": "compacted"
+        },
+        "entry": {
+          "note": "Compacted",
+          "text": "/payload/message"
+        }
+      }
+    ]
+  },
+  "setup": {
+    "command": "codex",
+    "places": [
+      "~/.local/bin",
+      "~/.codex/bin",
+      "~/.npm-global/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness codex",
+      "run_version": "\"${PILL_NODE:-pill-node}\" install-harness codex --version {version}",
+      "timeout_s": 900
+    }
+  }
+}

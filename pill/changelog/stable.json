@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "releases": [
+    {
+      "version": "1.0.0",
+      "released_at": "2026-12-24",
+      "title": "Welcome to Pill v1.0",
+      "summary": "Pill v1.0 is our first public open-source release: a self-hosted workspace where every project is its own hive mind, letting you steer parallel threads while agents coordinate, build, co-edit Deliverables, and ship end to end. Install the desktop app, CLI, or always-on Hub on macOS and Linux, connect from web, iOS, iPadOS, and Android, and keep your data, credentials, and tools under your own control.",
+      "highlights": [
+        {
+          "id": "one-hive-mind-per-project",
+          "title": "One hive mind per project across parallel threads",
+          "description": "Open five, twenty, or a hundred Discussions inside a project without losing shared context. Every thread draws from the same project Recall, living Wiki docs, live repository state, and Agent board, so parallel workstreams coordinate timing and carry Outcomes and Tasks from plan to release while separate projects stay cleanly isolated."
+        },
+        {
+          "id": "seven-agent-harnesses",
+          "title": "Seven agent harnesses with automatic setup and smart model fallback",
+          "description": "Run Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi, and Muse Code in isolated workspaces, pairing each role with the model, reasoning effort, and speed tier that fit the job. Fresh machines install harnesses automatically (even without Node.js pre-installed), automatic last-used model fallback keeps new threads and channels running smoothly when no default is set, you can switch harnesses or models mid-thread without losing context, and Harness Code Mode turns every script step into a clear action row."
+        },
+        {
+          "id": "calm-inbox-and-deliverables",
+          "title": "Calm full-screen Inbox triage and co-editable Deliverables",
+          "description": "Steer in Discussions and Overview briefings while worker threads run quietly in Agent Activity, and handle approvals, visual reviews, outbound drafts, and masked secret requests in Inbox with full-screen Asks on their own screen and keyboard-first Quick review. Agents hand back real Deliverables — Word, Excel, and PowerPoint files via built-in Pill Office, PDFs, 3D models, safe interactive HTML previews, media, data grids, and code — with instant auto-save, threaded anchored notes, voice dictation, revisions, and side-by-side Compare."
+        },
+        {
+          "id": "places-isolated-vms-and-cloud-sandboxes",
+          "title": "Connected machines, full Isolated VM harness parity, and Cloud Sandboxes",
+          "description": "Keep workspace state on your self-hosted Hub while work runs on connected macOS and Linux machines, Isolated VMs (now running all seven supported harnesses with host-proxied egress so credentials never enter the guest), or nine built-in Cloud Sandbox providers (including GPU tiers and Apple Silicon macOS sandboxes where enabled). Bind project folders to specific machines, move active threads between Places mid-conversation, run approved remote commands across reachable machines, and sync centralized Hub Skills across every harness."
+        },
+        {
+          "id": "audited-integrations-and-plugins",
+          "title": "Over 230 audited built-in integrations and custom plugins",
+          "description": "Enable only what each project needs from over 230 version-pinned, audited built-in integrations spanning open-source CLIs, local MCP servers, and official hosted MCP servers — all with zero telemetry, zero inbound webhooks, full-color brand logos, native macOS permission prompts through Pill Node, and verified connection health checks. Connected integrations reach your other machines and Cloud Sandboxes by default while credentials stay sealed on the host machine, and you can add, test, and approve your own custom integration, channel, and sandbox plugins."
+        },
+        {
+          "id": "remote-access-and-companion-apps",
+          "title": "Encrypted remote access across web, iOS, iPadOS, and Android",
+          "description": "Use Pill across desktop, iPad, and phone browsers — plus the iOS, iPadOS, and Android companion apps — with zero-delay phone taps, native push, pop, and edge-swipe Back transitions, and dark or light themes over Tailscale, your own TLS address, or opt-in end-to-end encrypted pill.link relays (with open-source relay software you can self-host). Pairing secrets clear from the address bar on load, and media, large PDFs, and download links stream on demand."
+        },
+        {
+          "id": "desktop-cli-hub-and-signed-releases",
+          "title": "Desktop app, CLI, always-on Hub, and signed releases",
+          "description": "Run locally with the native desktop app for macOS (.dmg or Homebrew on Apple Silicon and Intel) and Linux (.deb, .rpm, and .AppImage on x86_64 and ARM64), or install the CLI and Hub binaries on macOS and Linux with one-line scripts from pill.dev (including optional always-on Hub service setup). Every release is cryptographically signed and checksum-verified before it runs, with reproducible builds and snapshot-backed Hub updates that roll back automatically if startup checks fail."
+        }
+      ],
+      "sections": [
+        {
+          "id": "projects-and-coordination",
+          "title": "Projects, hive mind & coordination",
+          "items": [
+            {
+              "id": "shared-recall-wiki-and-board",
+              "title": "Shared Recall, Project Wiki, and Agent board",
+              "description": "Each project keeps searchable exact-word Recall (including imported agent CLI sessions), living Wiki docs with sidebar pins, scoped in-page Find, and playbooks, live repository and worktree state, and an Agent board tracking active tasks, claims, and results."
+            },
+            {
+              "id": "outcomes-tasks-and-routines",
+              "title": "Outcomes, Tasks, guided Project Setup, and scheduled Routines",
+              "description": "Create a new project in one step and jump straight into a focused Project Setup discussion with Hive, while agent-requested projects arrive as pre-filled Inbox Asks with Hive and Workhorse models ready for one-click approval. Rank work by the Outcome it serves so your usage goes to what matters most — Outcomes stay open until every owed Task is complete, and scheduled or event-triggered Routines handle recurring checks automatically."
+            },
+            {
+              "id": "parallel-discussions-and-inline-consults",
+              "title": "Parallel Discussions, split panes, Agent Activity, and inline consults",
+              "description": "Open parallel Discussions, place two threads side by side in resizable split panes on wide displays, fork threads safely from any reply, protect key threads with Don't auto settle, and keep background worker runs organized in Agent Activity. Follow inline second-opinion model consults live with pause, resume, and stop controls alongside direct peer Q&A between agents."
+            },
+            {
+              "id": "overview-briefings-and-inbox",
+              "title": "Overview briefings, full-screen Asks, Quick review, and notifications",
+              "description": "Scan waiting Asks, active agent work, and recent Notices from Home and project Overview briefings with safe inline answers. Open any Ask on its own full screen for uncluttered multi-part prompts and approvals with atomic Deliverables attached right on arrival, preserve optional answers across secret prompts, step through queues with keyboard-first Quick review, switch project scope with Cmd+J, customize per-project autonomy controls, and receive browser or desktop notifications that respect quiet hours."
+            },
+            {
+              "id": "inbox-history",
+              "title": "Searchable Inbox History",
+              "description": "Browse, search, and filter past Asks and Notices in Inbox History (also reachable from the Cmd+K Command Palette) with clean Back navigation, scroll restoration, calm Retry controls if loading fails, and undoable dismissals."
+            },
+            {
+              "id": "project-capsules",
+              "title": "Project Capsules",
+              "description": "Every new project receives a distinctive visual Capsule icon, accompanied by matching Capsule visuals during first sync and when a project ships an Outcome."
+            },
+            {
+              "id": "home-and-personal-assistant",
+              "title": "Home threads, In-app Assistant chat, and Personal Messaging Assistant",
+              "description": "Keep personal chats separate from project hive minds with direct Home threads, a built-in In-app Assistant chat with Messaging mode (synced unread badges, custom sounds, and quiet-hours presets), and a Personal Messaging Assistant on iMessage (through Sendblue, Linq, or Photon), WhatsApp (with live QR linking), and Telegram — complete with per-contact trust tiers, contact wikis, group chat awareness with real member names in People lists, optional Assistant profile pictures synced across surfaces and channels, and draft review in Inbox."
+            }
+          ]
+        },
+        {
+          "id": "deliverables-views-and-files",
+          "title": "Deliverables, Pill Office, Views & Files",
+          "items": [
+            {
+              "id": "pill-office-word-excel-powerpoint",
+              "title": "Built-in Pill Office for Word, Excel, and PowerPoint",
+              "description": "Open and edit .docx, .xlsx, and .pptx files right in the browser with no office server or container to install. Documents supports formatting, tables, inline picture editing (select, corner resize, alt text, delete, and touch-friendly Insert image), Cmd+K links, and Find & Replace; Spreadsheets supports formulas with clickable color-coded references, drag fill handle, borders, filters, and workbook Find & Replace; and Presentations supports multi-slide editing, slide layouts, shapes, inline image insertion, deck-wide Find & Replace, and Present mode — with reliable shared Undo while preserving untouched charts, macros, comments, and media."
+            },
+            {
+              "id": "native-pdf-html-3d-media-and-code",
+              "title": "Native PDF editing, interactive HTML previews, 3D, media, data, and code",
+              "description": "Annotate, sign, redact, and fill PDFs (including Arabic, Cyrillic, and Greek form text, touch Fill sheets, and trackpad swiping), open HTML Deliverables in a safe interactive sandboxed preview (network and WebRTC blocked) alongside a scrollable Source view, inspect 3D models (glTF, GLB, STL, OBJ, and PLY) with clear no-preview Download cards for unsupported CAD formats, scrub audio and video on a shared timeline, expand and pinch-zoom images, load large Deliverables cleanly over relays with direct Download on size limits, edit CSV and text files inline, and view syntax-highlighted code, diffs, and Mermaid diagrams — with full right-to-left support in the side panel, Expanded, or Full screen."
+            },
+            {
+              "id": "autosave-threaded-notes-and-compare",
+              "title": "Instant auto-save, live cross-surface sync, threaded notes, and Compare",
+              "description": "Every Deliverable auto-saves changes continuously with zero Save buttons, keeps revisions live across threads, Inbox, Files, and pop-out windows, and lets you compare revisions side by side. Pin threaded notes to exact cells, paragraphs, slides, image regions, 3D points, or timeline moments with file attachments and spoken voice dictation."
+            },
+            {
+              "id": "live-media-and-3d-renders",
+              "title": "Live media and 3D render tracking",
+              "description": "Follow Blender, Runway, Replicate, and ElevenLabs renders right inside your thread with pre-flight cost previews, Approve and Cancel controls, live stage-by-stage progress, and automatic Deliverable creation as soon as each render completes."
+            },
+            {
+              "id": "unified-files-and-safe-saves",
+              "title": "Unified Files explorer, per-machine folder bindings, Quick Go-To, and safe saves",
+              "description": "Browse and edit folders across every connected machine from one view, bind individual project folders to specific machines (or leave them open to any machine) under Project Settings → Folders so Files, project proposals, and Cloud Sandboxes always target the right local path, jump anywhere with Quick Go-To search, stream video, audio, and large PDFs on demand, save Deliverables or attachments straight into a thread's working folder, and commit edits atomically with conflict detection and version recovery while agent reads stay confined to granted folders."
+            },
+            {
+              "id": "custom-sidebar-views-and-pins",
+              "title": "Agent-created sidebar Views and pinned items",
+              "description": "Ask an agent to build and publish a custom dashboard, tracker, or form to a project or Home sidebar. Each View runs in an isolated frame with per-member state, automatic crash fallback, and sealed sign-ins, and any Deliverable or Wiki doc can be pinned beside it."
+            },
+            {
+              "id": "builtin-views-and-data-sources",
+              "title": "Built-In Views and live Data Sources",
+              "description": "Add from 56 optional Built-In Views across 16 domains — with zero sidebar clutter until offered or enabled — complete with copy-on-write customization, one-click prefilled discussion handoffs, and Data Sources binding to Kept in Pill project storage or connected sources such as GitHub, Linear, and Sentry with confirmation or Inbox approval before writes."
+            }
+          ]
+        },
+        {
+          "id": "integrations-plugins-and-channels",
+          "title": "Integrations, plugins & channels",
+          "items": [
+            {
+              "id": "audited-builtin-integrations",
+              "title": "Over 230 audited, opt-in built-in integrations with honest health checks",
+              "description": "Enable integrations on demand across software, cloud, and databases (GitHub, GitLab, AWS, Azure, Cloudflare with one-click browser sign-in, Vercel, Docker, Datadog, PostHog, Neon, Linear, Sentry, Supabase, Better Stack), projects, docs, messaging, and productivity (Airtable, monday.com, ClickUp, Trello, Asana, Todoist, Slack, Notion, Dropbox, Box, Email with Google and Microsoft 365 OAuth, Apple Calendar, Apple Notes, Apple Reminders, Nextcloud Files, Dia Browser), business, CRM, support, HR, and finance (Stripe, Stripe Link, Shopify, Pipedrive, PandaDoc, Zendesk, Gusto, Rippling, hledger, offline E-Invoice Validator, offline CiteURL), security (Bitwarden, OpenBao, Tailscale, Trivy), and design, media, and research (Figma, Blender, FFmpeg, Typst, Quarto, Hugging Face, Exa). Every built-in features full-color brand logos, SHA-256 verification on local installs, automatic updates to newer pinned versions, zero telemetry, descriptive privacy-safe action labels, and verified post-auth health checks."
+            },
+            {
+              "id": "google-cloud-and-firebase-sign-in",
+              "title": "Google Cloud and Firebase Google-account browser sign-in",
+              "description": "Connect Google Cloud and Firebase directly with your Google account through their official browser sign-in flows — with zero Pill servers in the authentication or data path, verified read-only command allowlists, and multi-profile support."
+            },
+            {
+              "id": "macos-native-permissions-and-oauth-setup",
+              "title": "Native macOS permission prompts and streamlined OAuth setup",
+              "description": "Integrations that need macOS permissions (such as Calendars, Reminders, Full Disk Access, or Automation) check and request access directly through Pill Node, with a one-click button in the setup sheet to open the exact Privacy & Security pane on your Mac. OAuth and hosted sign-in sheets also include inline steps, copyable redirect URIs, and automatic normalization for pasted redirect URLs."
+            },
+            {
+              "id": "profiles-project-access-and-cross-machine",
+              "title": "Named profiles, access-only project permissions, and cross-machine reach",
+              "description": "Set up named profiles (such as work and personal accounts) and grant each project only the access level it needs (Read-only, Standard, or Admin) — with direct permission upgrades and clear Retired Disconnect rows when older connections retire. Connected local CLI and hosted integrations work across your other machines and Cloud Sandboxes by default while keeping keys sealed on the host machine, with a per-connection toggle to stay host-only."
+            },
+            {
+              "id": "live-browser-and-simulator-streaming",
+              "title": "Live Browser Use Cloud and Run Cloud simulator streaming",
+              "description": "Watch Browser Use Cloud browser sessions (including agent-browser runs) and Run Cloud iOS simulators or Android emulators live inside a docked or floating picture-in-picture viewer with audio toggle, in-app Take over for logins or verifications, a compact session countdown pill with one-tap Stop, and automatic idle cleanup."
+            },
+            {
+              "id": "telegram-in-app-sign-in",
+              "title": "In-app Telegram QR code and phone sign-in",
+              "description": "Connect Telegram directly inside Pill by scanning a QR code or signing in with your phone number and two-step verification password, with your session kept in a sealed file on the machine running that profile."
+            },
+            {
+              "id": "outbound-event-triggers",
+              "title": "Outbound event triggers with zero inbound webhooks",
+              "description": "Wake Routines from integrations and messaging channels using outbound streams and timed polls with deduplication and pre-wake filtering, so your Hub never needs a public inbound port and never spends tokens on noise."
+            },
+            {
+              "id": "custom-plugins",
+              "title": "Custom integration, channel, and sandbox plugins",
+              "description": "Add your own integration plugins in Settings under Integrations from a manifest on a connected machine (including optional custom SVG icons) — schema-checked and held in test mode until you approve them on the plugin's page — or attach custom messaging channel and Cloud Sandbox provider plugins (with Inbox approval when an agent builds one for you) using the same open schema."
+            }
+          ]
+        },
+        {
+          "id": "places-harnesses-and-interface",
+          "title": "Places, Sandboxes, harnesses & interface",
+          "items": [
+            {
+              "id": "multi-harness-models-and-handoff",
+              "title": "Multi-harness support, automatic setup, model fallback, and mid-thread handoff",
+              "description": "Onboard smoothly with Claude Code and Codex suggested up front and automatic harness installation on fresh machines even without Node.js pre-installed. Pair roles across Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi, and Muse Code with Standard, Fast, or Ultra Fast speed tiers where supported, lean on automatic last-used runnable model fallback and inline no-model send guards, send PDFs natively to Claude Code, track per-machine CLI versions with on-demand updates, configure single-step pill-router routing, and switch harnesses, models, or reasoning effort mid-thread with adaptive context handoff."
+            },
+            {
+              "id": "harness-code-mode",
+              "title": "Harness Code Mode with step-by-step action cards",
+              "description": "See every inner script step as its own clear action row with integration brand logos, clickable file and item chips, inline Deliverable and Integration cards, folded internal steps, and an expandable detail drawer — with a per-harness toggle in Settings under Models."
+            },
+            {
+              "id": "background-context-compaction",
+              "title": "Automatic background context compaction",
+              "description": "Long conversations stay fast and responsive with automatic background context compaction across Claude Code, Codex, and OpenCode 2.3.1+, clear hairline compaction dividers showing token savings in the thread, and a per-harness Background auto-compact toggle in Settings under Models."
+            },
+            {
+              "id": "machines-isolated-vms-and-sandboxes",
+              "title": "Connected machines, full Isolated VM harness parity, Cloud Sandboxes, and remote commands",
+              "description": "Attach macOS and Linux laptops, build servers, Isolated VMs — now running all seven supported harnesses (Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi, and Muse Code) on an updated Debian guest with host-proxied egress so credentials never enter the guest — or nine built-in Cloud Sandbox providers with configurable sizes, GPU support, Apple Silicon macOS sandboxes, automatic sleep Git checkpoints, and restart-resilient job reattach. Move active threads between Places mid-conversation and run opt-in remote commands with standing approvals on reachable machines."
+            },
+            {
+              "id": "skills-voice-and-computer-use",
+              "title": "Centralized Hub Skills, local voice dictation, and built-in computer use",
+              "description": "Store multi-file Skills once on the Hub and sync them automatically to every harness without touching Git. Dictate across composers and Deliverable notes with local speech models, instant first-frame monochrome waveforms, Skip short dictations, and press-hold-swipe-up quick voice send, and let agents drive browsers and desktops through built-in computer use with guided permission requests."
+            },
+            {
+              "id": "navigation-shortcuts-and-touch",
+              "title": "Command palette, instant phone navigation, Turn Outline, pop-out windows, and touch gestures",
+              "description": "Jump anywhere or start a thread from the actionable Cmd+K (Ctrl+K) Command Palette, search inside any conversation with Cmd+F (Ctrl+F), navigate long threads with Turn Outline and Turn Scrubber, insert inline quote chips for interleaved replies, and open Deliverables, Asks, or Threads in pop-out windows. Enjoy zero-delay phone taps with native push, pop, and edge-swipe Back transitions, no syncing flash on brief mobile glances, app-wide right-to-left alignment and chevron polish, layout-aware toast Undo, desktop context menus, send-while-uploading, and row swipes and bottom sheets across desktop, iPad, and phone."
+            },
+            {
+              "id": "usage-and-hub-migration",
+              "title": "Usage dashboards and portable Hub migration",
+              "description": "Track token and cost usage across models, threads, outcomes, and time windows in wide Usage dashboards, see live rate-limit context in Account-Wait cards, and move your entire Hub to another machine anytime using checksum-verified snapshots."
+            }
+          ]
+        },
+        {
+          "id": "security-privacy-and-updates",
+          "title": "Security, privacy & updates",
+          "items": [
+            {
+              "id": "self-hosted-zero-telemetry",
+              "title": "Self-hosted by design with zero telemetry and sealed compartments",
+              "description": "Your record, transcripts, and imported sessions stay on your own Hub with zero analytics, zero crash reporting, and no unconfigured outbound calls, while sealed compartments wall sensitive projects off in both directions across host files, machine metadata, cross-machine actions, and kept Cloud Sandboxes."
+            },
+            {
+              "id": "vault-cards-and-masked-asks",
+              "title": "Sealed Vault for typed secrets, payment cards, spend policies, and masked asks",
+              "description": "Store API keys, logins, TOTP keys, notes, and payment cards encrypted in the Hub Vault backed by your OS key store (macOS Keychain or Linux Secret Service). Agents request credentials through masked Inbox fields (keeping secret-looking pastes out of local device storage) or single-use encrypted forms at secrets.pill.link, secret values and repository tokens are automatically redacted from command output and error messages, and payment cards obey per-project spend policies with Inbox spend approvals and owner-machine-only safe auto-fill."
+            },
+            {
+              "id": "approval-gates-and-confinement",
+              "title": "Hard approval floors, strict harness and Git confinement, and streaming download links",
+              "description": "Direct instructions strictly enforce your approvals dial, VM and sandbox containment, and standing safety rules as a hard floor, and agents can never approve their own actions. Claude Code enforces strict per-run MCP configuration so repository files cannot plant unauthorized servers or hijack sign-in tokens, host Git commands are hardened against malicious repository hooks and configs, Read-only allowlists and the built-in integration namespace are strictly enforced, interactive Views run inside isolated frames with no inline scripts in the main app, pairing secrets strip from the URL on load, and workspace attachments share cleanly through expiring streaming download links over pill.link."
+            },
+            {
+              "id": "signed-installers-and-rollback",
+              "title": "Signed macOS and Linux installers, live update progress, and automatic rollback",
+              "description": "Install via the macOS (.dmg or Homebrew on Apple Silicon and Intel) or Linux (.deb, .rpm, .AppImage on x86_64 and ARM64) desktop app, or one-line scripts on macOS and Linux. Every release is cryptographically signed and checksum-verified, updates show live per-stage and byte-level progress alongside incoming What's New notes with opt-in automatic updates, and Hub upgrades snapshot first and roll back automatically if startup health checks fail."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

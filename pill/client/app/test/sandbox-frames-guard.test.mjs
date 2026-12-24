@@ -1,0 +1,497 @@
+// An html-view's frame (viz/view.ts) and the wiki's diagram frame (wiki/diagramFrame.ts): their own document, vouched for
+// (shell/frameGuard.ts), as a Sidebar View's is (sidebar-pages/frame.ts). `document.open()` wipes a frame's document and
+// every listener on it and its window (its leave guard with them), so a page could wipe itself and navigate before its
+// own load and have its new document taken for the frame's second load. Each frame's bridge now runs a guard that vouches
+// for the second load over the frame's port (its own window's trusted `load` heard, its document never reset) and says
+// `reset` at once as a `MutationObserver` on the document, its getters taken before the page ran, sees the wipe. The app
+// counts the second load only once it is vouched for (`watchLoads`), and an html-view says its token once, in its
+// `hello`, then speaks only over its port (`linkView`). Run on the TypeScript as the tests compile it and on Vite's
+// minified production build, so serializing the guard by `toString` survives the bundler. (What a real browser does with
+// a real wipe is proved in sandbox-frames-browser.test.mjs.)
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadMany } from "./ts.mjs";
+import { Doc, Target, FakeEvent, fakeClock, flush } from "./sidebar-pages-dom.mjs";
+import { FakeChannel, FakePort } from "./sidebar-pages-port.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TOKEN = "7c".repeat(12);
+const DTOKEN = "3e".repeat(16);
+const NONCE = "9a".repeat(16);
+
+/** A `MutationObserver` stand-in, with the record and list getters a page might later replace. */
+function observerKit() {
+  class NodeList {
+    constructor(n) {
+      this.n = n;
+    }
+    get length() {
+      return this.n.length;
+    }
+  }
+  class MutationRecord {
+    constructor(removed) {
+      this.removed = removed;
+    }
+    get removedNodes() {
+      return new NodeList(this.removed);
+    }
+  }
+  const made = [];
+  class MutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      made.push(this);
+    }
+    observe(target, opts) {
+      this.target = target;
+      this.opts = opts;
+    }
+  }
+  return { made, MutationObserver, MutationRecord, NodeList };
+}
+
+/**
+ * A `MessageEvent` stand-in: its `data` and `target` are getters on its prototype, as the browser's are, so a page can
+ * put its own `data` in place and be handed the event (and through `target`, the port it came over).
+ */
+class MessageEvent {
+  #data;
+  #target;
+  constructor(data, target) {
+    this.#data = data;
+    this.#target = target;
+  }
+  get data() {
+    return this.#data;
+  }
+  get target() {
+    return this.#target;
+  }
+}
+
+/** A frame's world: its window (the global), its document with the bridge as its current script, its parent. */
+function frameWorld({ observer = false } = {}) {
+  const doc = new Doc();
+  const script = doc.createElement("script");
+  doc.documentElement.append(script);
+  doc.currentScript = script;
+  const windowPosts = [];
+  const parent = { postMessage: (m, o, transfer) => windowPosts.push({ m: structuredClone(m), o, transfer }) };
+  const events = new Target();
+  const kit = observer ? observerKit() : null;
+  const g = {
+    document: doc,
+    parent,
+    CSS: { escape: (s) => s },
+    MessageChannel: FakeChannel,
+    MessagePort: FakePort,
+    MessageEvent,
+    addEventListener: (t, f, o) => events.addEventListener(t, f, o),
+    removeEventListener: (t, f) => events.removeEventListener(t, f),
+    dispatchEvent: (e) => events.dispatchEvent(e),
+    setTimeout,
+    clearTimeout,
+    structuredClone,
+    ...(kit ? { MutationObserver: kit.MutationObserver, MutationRecord: kit.MutationRecord, NodeList: kit.NodeList } : {}),
+  };
+  const ctx = vm.createContext(g);
+  vm.runInContext("window = globalThis;", ctx);
+  const fire = (type, init) => events.dispatchEvent(new FakeEvent(type, init));
+  return { ctx, doc, script, windowPosts, events, fire, kit };
+}
+
+/** A later task: after any the bridge queued with its own `setTimeout` (0 ms) before it. */
+const nextTask = () => new Promise((r) => setTimeout(r, 5));
+
+/** The inline scripts of a page, in order. */
+const scriptsOf = (page) => Array.from(page.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi), (m) => m[1]);
+
+async function suite(label, M) {
+  // ------------------------------------------------------------ the guard itself
+
+  const guarded = ({ observer = false } = {}) => {
+    const w = frameWorld({ observer });
+    const said = [];
+    w.ctx.__say = (word) => said.push(word);
+    const vouch = vm.runInContext(`(${M.guardSource()})((w) => __say(w))`, w.ctx);
+    return { ...w, said, vouch };
+  };
+
+  test(`${label}: the guard vouches only once its own window's trusted load is heard; asked before it, or after a synthetic one, reset`, () => {
+    const early = guarded();
+    early.fire("load", { isTrusted: false });
+    early.vouch();
+    assert.deepEqual(early.said, ["reset"], "a load of the page's own (never trusted) vouches for nothing");
+    early.fire("load", { isTrusted: true });
+    early.vouch();
+    assert.deepEqual(early.said, ["reset"], "reset once, and never vouched for after it");
+    const v = guarded();
+    vm.runInContext('addEventListener("load", (e) => e.stopImmediatePropagation(), true);', v.ctx);
+    v.fire("load", { isTrusted: true });
+    v.vouch();
+    v.vouch();
+    assert.deepEqual(v.said, ["loaded", "loaded"], "the guard's listener comes before any of the page's; asked again, it answers again");
+  });
+
+  test(`${label}: the guard tells a wipe of its document at once, with getters taken before the page ran; additions are no wipe`, () => {
+    const w = guarded({ observer: true });
+    assert.equal(w.kit.made.length, 1, "one watch");
+    assert.equal(w.kit.made[0].target, w.doc, "on the document itself");
+    assert.deepEqual({ ...w.kit.made[0].opts }, { childList: true });
+    w.kit.made[0].cb([new w.kit.MutationRecord([])]);
+    assert.deepEqual(w.said, [], "a node added at the document's own level is not a wipe");
+    vm.runInContext('Object.defineProperty(MutationRecord.prototype, "removedNodes", { get() { return { length: 0 }; } }); Object.defineProperty(NodeList.prototype, "length", { get() { return 0; } });', w.ctx);
+    w.kit.made[0].cb([new w.kit.MutationRecord([]), new w.kit.MutationRecord([w.doc.documentElement])]);
+    assert.deepEqual(w.said, ["reset"], "told at once, before a navigation it queued can load");
+    w.kit.made[0].cb([new w.kit.MutationRecord([w.doc.documentElement])]);
+    w.fire("load", { isTrusted: true });
+    w.vouch();
+    assert.deepEqual(w.said, ["reset"], "told once; and never vouched for after it, asked or not");
+  });
+
+  test(`${label}: the guard's source names nothing outside itself and cannot end or comment out a <script>`, () => {
+    const src = M.guardSource();
+    assert.ok(!/<\/script|<!--|<script/i.test(src));
+    // Runs where nothing of the module is in scope: only the frame's own globals.
+    const w = frameWorld();
+    assert.doesNotThrow(() => vm.runInContext(`(${src})(() => {})`, w.ctx));
+  });
+
+  // ------------------------------------------------------------ an html-view's bridge
+
+  const view = ({ observer = false, before, after } = {}) => {
+    const w = frameWorld({ observer });
+    if (before) before(w);
+    const page = M.viewPage({ id: "v", html: "<p>hi</p>", height: 200 }, { n: 1 }, TOKEN, true);
+    const [bridge] = scriptsOf(page);
+    vm.runInContext(bridge, w.ctx);
+    // The agent's own script, run after the bridge, as in the page.
+    if (after) vm.runInContext(after, w.ctx);
+    const pill = vm.runInContext("window.pill", w.ctx);
+    const hello = w.windowPosts[0];
+    const appPort = hello?.transfer?.[0];
+    const framePort = appPort?.other;
+    const posted = [];
+    if (framePort) framePort.sent = { push: (d) => posted.push(d) };
+    // What the app says over the port, as the browser hands it: a `MessageEvent` whose target is the frame's end.
+    const fromApp = (data) => framePort.onmessage(new MessageEvent(structuredClone(data), framePort));
+    return { ...w, page, pill, hello, appPort, framePort, posted, fromApp };
+  };
+
+  test(`${label}: an html-view's bridge takes its script out, says its token once in a hello with a port, then speaks only over the port`, () => {
+    // A page that would read the token off a prototype setter or Object.assign, were the bridge to use them.
+    const w = view({ before: (x) => vm.runInContext('window.__seen = []; Object.defineProperty(Object.prototype, "pill", { configurable: true, set(v) { __seen.push(v); } }); const OA = Object.assign; Object.assign = (...a) => (__seen.push(JSON.stringify(a)), OA(...a));', x.ctx) });
+    assert.equal(w.script.parentElement, null, "the token is in its text: the script is taken out");
+    assert.equal(w.windowPosts.length, 1);
+    assert.deepEqual(w.hello.m, { pill: TOKEN, t: "hello" });
+    assert.equal(w.hello.o, "*");
+    assert.equal(w.hello.transfer.length, 1);
+    assert.ok(w.appPort instanceof FakePort, "the app is handed one end of a channel");
+    w.pill.save({ a: 1 });
+    w.pill.send("chose", 2);
+    w.pill.resize(300);
+    w.fire("pagehide", {});
+    assert.deepEqual(w.posted, [{ t: "save", state: { a: 1 } }, { t: "send", event: "chose", data: 2 }, { t: "resize", height: 300 }, { t: "leave" }]);
+    assert.equal(w.windowPosts.length, 1, "nothing more on the app's window, ever");
+    assert.ok(!JSON.stringify(w.posted).includes(TOKEN), "the token never goes over the port");
+    assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(__seen)", w.ctx)), [], "nothing the page put in place saw the token");
+    assert.equal(w.page.split(TOKEN).length - 1, 1, "the token is written once");
+    assert.equal(w.events.count("message"), 0, "the window's messages are never heard: pick comes over the port");
+  });
+
+  test(`${label}: an html-view's bridge picks only when the app asks over the port, and vouches for its document there`, async () => {
+    const w = view({ observer: true });
+    w.fromApp({ t: "pick", on: true });
+    await nextTask();
+    assert.equal(w.doc.documentElement.style.cursor, "crosshair");
+    w.fromApp({ t: "pick", on: false });
+    await nextTask();
+    assert.equal(w.doc.documentElement.style.cursor, "");
+    w.fromApp({ t: "vouch" });
+    assert.deepEqual(w.posted, [{ t: "reset" }], "asked before its own load: not its own finished document");
+    const v = view({ observer: true });
+    v.fire("load", { isTrusted: true });
+    v.fromApp({ t: "vouch" });
+    assert.deepEqual(v.posted, [{ t: "loaded" }]);
+    // The wipe, as `document.open()` makes it: `<html>` taken away.
+    v.kit.made[0].cb([new v.kit.MutationRecord([v.doc.documentElement])]);
+    assert.deepEqual(v.posted, [{ t: "loaded" }, { t: "reset" }], "the wipe told at once, unasked");
+    await flush();
+  });
+
+  test(`${label}: an html-view's bridge hears the app with MessageEvent's own data getter: a page's in its place never sees the event or the port`, async () => {
+    // The agent's script, after the bridge: a \`data\` getter of its own that keeps every event (and its port) it is handed.
+    const TRAP = 'window.__trapped = []; { const real = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get; Object.defineProperty(MessageEvent.prototype, "data", { configurable: true, get() { __trapped.push(this.target); return Reflect.apply(real, this, []); } }); }';
+    const w = view({ observer: true, after: TRAP });
+    // The trap is in place and works for anyone who reads \`data\` the ordinary way.
+    assert.deepEqual(new w.ctx.MessageEvent({ x: 1 }, null).data, { x: 1 });
+    vm.runInContext("__trapped.length = 0", w.ctx);
+    w.fromApp({ t: "pick", on: true });
+    await nextTask();
+    assert.equal(w.doc.documentElement.style.cursor, "crosshair", "pick heard");
+    w.fire("load", { isTrusted: true });
+    w.fromApp({ t: "vouch" });
+    assert.deepEqual(w.posted, [{ t: "loaded" }], "vouch heard and answered");
+    assert.equal(vm.runInContext("__trapped.length", w.ctx), 0, "the page's getter never ran: no event, no port");
+    // A wipe after it is still told at once.
+    w.kit.made[0].cb([new w.kit.MutationRecord([w.doc.documentElement])]);
+    assert.deepEqual(w.posted, [{ t: "loaded" }, { t: "reset" }]);
+    await flush();
+  });
+
+  test(`${label}: an html-view's bridge does Pick's DOM work in a later task, never inside the app's message, with the setTimeout it took at boot`, async () => {
+    // While the port's handler runs (and its microtasks after it) the browser's \`window.event\` is the app's message, its
+    // target the port: the page's own getters and observers must not run then. Its script, after the bridge, puts its
+    // own setTimeout in place too.
+    const w = view({ after: "window.__timers = 0; setTimeout = () => { __timers++; }; window.setTimeout = setTimeout;" });
+    const root = w.doc.documentElement;
+    const real = root.style;
+    let during = false;
+    const touched = [];
+    Object.defineProperty(root, "style", { configurable: true, get: () => (touched.push(during), real) });
+    const say = (m) => {
+      during = true;
+      w.fromApp(m);
+      during = false;
+    };
+    say({ t: "pick", on: true });
+    await Promise.resolve();
+    assert.deepEqual(touched, [], "nothing of the page's touched inside the app's message or its microtasks");
+    await nextTask();
+    assert.ok(touched.length > 0 && touched.every((d) => d === false), "touched only in a later task");
+    assert.equal(real.cursor, "crosshair", "Pick on, all the same");
+    touched.length = 0;
+    say({ t: "pick", on: false });
+    assert.deepEqual(touched, []);
+    await nextTask();
+    assert.ok(touched.length > 0 && touched.every((d) => d === false));
+    assert.equal(real.cursor, "", "Pick off");
+    say({ t: "pick", on: "yes" });
+    await nextTask();
+    assert.equal(real.cursor, "", "only `on: true` turns it on");
+    assert.equal(vm.runInContext("__timers", w.ctx), 0, "the page's setTimeout was never used");
+  });
+
+  // ------------------------------------------------------------ the diagram frame's bridge
+
+  const MERMAID = 'window.mermaid = { initialize() {}, render: async (id) => ({ svg: "<svg/>" }) };';
+  const diagram = ({ observer = false } = {}) => {
+    const w = frameWorld({ observer });
+    const page = M.framePage(MERMAID, DTOKEN, NONCE);
+    for (const s of scriptsOf(page)) vm.runInContext(s, w.ctx);
+    const ready = w.windowPosts[0];
+    const appPort = ready?.transfer?.[0];
+    const framePort = appPort?.other;
+    const posted = [];
+    if (framePort) framePort.sent = { push: (d) => posted.push(d) };
+    const fromApp = (data) => framePort.onmessage({ data: structuredClone(data) });
+    return { ...w, ready, posted, fromApp };
+  };
+
+  test(`${label}: the diagram frame's guard vouches over its port, with its token, and tells a wipe at once`, () => {
+    const w = diagram({ observer: true });
+    assert.deepEqual(w.ready.m, { token: DTOKEN, t: "ready", ok: true });
+    w.fromApp({ t: "vouch" });
+    w.fromApp({ token: "nope", t: "vouch" });
+    assert.deepEqual(w.posted, [], "only its own token's vouch is heard");
+    w.fromApp({ token: DTOKEN, t: "vouch" });
+    assert.deepEqual(w.posted, [{ token: DTOKEN, t: "reset" }], "asked before its own load");
+    const v = diagram({ observer: true });
+    v.fire("load", { isTrusted: true });
+    v.fromApp({ token: DTOKEN, t: "vouch" });
+    assert.deepEqual(v.posted, [{ token: DTOKEN, t: "loaded" }]);
+    v.kit.made[0].cb([new v.kit.MutationRecord([v.doc.documentElement])]);
+    assert.deepEqual(v.posted, [{ token: DTOKEN, t: "loaded" }, { token: DTOKEN, t: "reset" }]);
+    assert.deepEqual(M.readReply({ token: DTOKEN, t: "loaded" }, DTOKEN), { t: "loaded" });
+    assert.deepEqual(M.readReply({ token: DTOKEN, t: "reset" }, DTOKEN), { t: "reset" });
+    assert.equal(M.readReply({ token: "x", t: "reset" }, DTOKEN), null);
+  });
+}
+
+// ------------------------------------------------------------ the app's side (pure, run once)
+
+const compiled = await loadMany(["shell/frameGuard", "viz/view", "wiki/diagramFrame"]);
+const [G, V, F] = compiled;
+
+test("watchLoads: the second load counts once vouched for; a third, a reset or no answer in time ends the frame, once", () => {
+  const run = ({ open = true, ms } = {}) => {
+    const clock = fakeClock();
+    const asked = [];
+    const ends = [];
+    let port = open;
+    const w = G.watchLoads({ ask: () => (port ? (asked.push(clock.now()), true) : false), end: (d) => ends.push(d), clock, ...(ms ? { ms } : {}) });
+    return { w, clock, asked, ends, openPort: () => ((port = true), w.opened()) };
+  };
+  const a = run();
+  a.w.load();
+  assert.equal(a.asked.length, 0, "nothing to vouch for at the host page's load");
+  a.w.heard("loaded");
+  a.w.load();
+  assert.equal(a.asked.length, 1, "asked at the second");
+  a.clock.advance(G.LOADED_MS - 1);
+  assert.deepEqual(a.ends, [], "alive a tick short of the wait");
+  a.w.heard("loaded");
+  a.clock.advance(G.LOADED_MS * 2);
+  assert.deepEqual(a.ends, [], "vouched for: never ended by the wait (a loaded before the ask was not taken for it)");
+  a.w.load();
+  assert.deepEqual(a.ends, [G.LOAD_ENDS.another]);
+  a.w.load();
+  a.w.heard("reset");
+  assert.deepEqual(a.ends, [G.LOAD_ENDS.another], "ended once");
+
+  const b = run({ ms: 500 });
+  b.w.load();
+  b.w.load();
+  b.clock.advance(500);
+  assert.deepEqual(b.ends, [G.LOAD_ENDS.unvouched], "no answer in its own wait");
+
+  const c = run({ open: false });
+  c.w.load();
+  c.w.load();
+  assert.equal(c.asked.length, 0, "no port yet");
+  c.openPort();
+  assert.equal(c.asked.length, 1, "asked as the port opens");
+  c.w.opened();
+  assert.equal(c.asked.length, 1, "asked once");
+  c.w.heard("reset");
+  assert.deepEqual(c.ends, [G.LOAD_ENDS.reset], "reset ends it, asked or not");
+  assert.equal(c.clock.pending, 0, "its wait cleared");
+
+  const d = run();
+  d.w.heard("reset");
+  assert.deepEqual(d.ends, [G.LOAD_ENDS.reset], "a wipe before the second load ends it too");
+  const e = run();
+  e.w.load();
+  e.w.load();
+  e.w.stop();
+  e.clock.advance(G.LOADED_MS);
+  e.w.load();
+  e.w.heard("reset");
+  assert.deepEqual(e.ends, [], "stopped: hears no more");
+});
+
+test("linkView: one hello from its own frame with its token and a port; then only the port; its loads vouched for there", async () => {
+  const mk = (opts = {}) => {
+    const clock = fakeClock();
+    const ear = new Target();
+    const frame = new Target();
+    frame.contentWindow = { id: "frame" };
+    const said = [];
+    const ends = [];
+    const link = V.linkView({ frame, token: TOKEN, ear, onMessage: (m) => said.push(m), onEnd: (d) => ends.push(d), clock, ...opts });
+    const ch = new FakeChannel();
+    const got = [];
+    ch.port1.onmessage = (e) => got.push(e.data);
+    const hello = (data = { pill: TOKEN, t: "hello" }, source = frame.contentWindow, ports = [ch.port2]) => ear.dispatchEvent(new FakeEvent("message", { source, data, ports }));
+    const load = () => frame.dispatchEvent(new FakeEvent("load"));
+    const say = (m) => ch.port1.postMessage(m);
+    return { clock, ear, frame, said, ends, link, ch, got, hello, load, say };
+  };
+  const a = mk();
+  a.link.pick(true);
+  a.load();
+  a.hello({ pill: "wrong", t: "hello" });
+  a.hello(undefined, { id: "another window" });
+  a.hello(undefined, undefined, []);
+  assert.equal(a.ear.count("message"), 1, "still waiting for its hello");
+  a.hello();
+  assert.equal(a.ear.count("message"), 0, "one hello, then the window is never heard again");
+  await flush();
+  assert.deepEqual(a.got, [{ t: "pick", on: true }], "a Pick asked before the port opened, sent as it opens");
+  a.load();
+  await flush();
+  assert.deepEqual(a.got.at(-1), { t: "vouch" }, "asked to vouch at the second load");
+  a.say({ t: "loaded" });
+  a.say({ t: "save", state: { a: 1 } });
+  a.say({ t: "send", event: "chose", data: 2 });
+  a.say({ t: "bogus" });
+  await flush();
+  a.clock.advance(G.LOADED_MS * 2);
+  assert.deepEqual(a.ends, [], "vouched for");
+  assert.deepEqual(a.said, [{ t: "save", state: { a: 1 } }, { t: "send", event: "chose", data: 2 }]);
+  a.link.pick(false);
+  await flush();
+  assert.deepEqual(a.got.at(-1), { t: "pick", on: false });
+  a.say({ t: "leave" });
+  await flush();
+  assert.deepEqual(a.ends, [V.LEFT]);
+  assert.equal(a.ch.port2.closed, true, "its port closed");
+  assert.equal(a.frame.count("load"), 0, "its loads no longer heard");
+
+  // The wipe: told at once by the bridge, whether or not the second load came.
+  const b = mk();
+  b.load();
+  b.hello();
+  b.say({ t: "save", state: 1 });
+  b.say({ t: "reset" });
+  b.say({ t: "save", state: 2 });
+  await flush();
+  assert.deepEqual(b.ends, [G.LOAD_ENDS.reset]);
+  assert.deepEqual(b.said, [{ t: "save", state: 1 }], "nothing heard after it");
+
+  // A second load nothing vouches for (its document wiped and navigated away before its own load): ended at the wait.
+  const c = mk({ loadedMs: 1000 });
+  c.load();
+  c.hello();
+  c.load();
+  await flush();
+  c.clock.advance(999);
+  assert.deepEqual(c.ends, []);
+  c.clock.advance(1);
+  assert.deepEqual(c.ends, [G.LOAD_ENDS.unvouched]);
+
+  // A third load, at once; a `loaded` before it was asked for is not taken for the vouch.
+  const d = mk({ loadedMs: 1000 });
+  d.hello();
+  d.say({ t: "loaded" });
+  await flush();
+  d.load();
+  d.load();
+  d.clock.advance(1000);
+  assert.deepEqual(d.ends, [G.LOAD_ENDS.unvouched], "an unasked loaded vouches for nothing");
+  const e = mk();
+  e.load();
+  e.load();
+  e.load();
+  assert.deepEqual(e.ends, [G.LOAD_ENDS.another]);
+
+  // Stopped by the app (a new frame, the view gone): its port closed, nothing more heard or ended.
+  const f = mk();
+  f.hello();
+  f.link.stop();
+  f.load();
+  f.load();
+  f.say({ t: "save", state: 3 });
+  await flush();
+  f.clock.advance(G.LOADED_MS);
+  assert.deepEqual([f.ends, f.said], [[], []]);
+  assert.equal(f.ch.port2.closed, true);
+});
+
+await suite("compiled", { guardSource: G.guardSource, viewPage: V.viewPage, framePage: F.framePage, readReply: F.readReply });
+
+// The same, from the bundle the app ships: Vite's production build, minified.
+const dir = mkdtempSync(join(tmpdir(), "pill-guard-min-"));
+const entry = join(dir, "entry.ts");
+const src = (p) => JSON.stringify(resolve(HERE, "../src", p));
+writeFileSync(entry, `export { guardSource } from ${src("shell/frameGuard.ts")};\nexport { viewPage } from ${src("viz/view.ts")};\nexport { framePage, readReply } from ${src("wiki/diagramFrame.ts")};\n`);
+const { build } = await import("vite");
+const out = await build({
+  configFile: false,
+  logLevel: "silent",
+  root: resolve(HERE, ".."),
+  build: { write: false, minify: true, target: "es2022", lib: { entry, formats: ["es"], fileName: "guard" } },
+});
+const chunk = (Array.isArray(out) ? out[0] : out).output.find((o) => o.type === "chunk");
+const file = join(dir, "guard.mjs");
+writeFileSync(file, chunk.code);
+const min = await import(pathToFileURL(file).href);
+assert.equal(typeof min.guardSource, "function");
+await suite("minified build", min);

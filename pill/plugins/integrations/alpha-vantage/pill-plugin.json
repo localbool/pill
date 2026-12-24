@@ -1,0 +1,125 @@
+{
+  "spec": 1,
+  "id": "dev.pill.alpha-vantage",
+  "name": "Alpha Vantage",
+  "aliases": [
+    "AlphaVantage",
+    "stock prices",
+    "market data",
+    "stock quotes",
+    "technical indicators",
+    "forex rates",
+    "company fundamentals"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Stock, forex and crypto prices, fundamentals, indicators",
+  "about": "Reads quotes, price history, options, fundamentals, earnings, news sentiment and technical indicators, with no trading.",
+  "tags": [
+    "stocks",
+    "market-data",
+    "quotes",
+    "forex",
+    "crypto",
+    "fundamentals",
+    "earnings",
+    "options",
+    "technical-indicators",
+    "investing",
+    "commodities"
+  ],
+  "setup_url": "https://www.alphavantage.co/support/#api-key",
+  "setup_note": "Get a free Alpha Vantage API key, then press Connect and enter it on Alpha Vantage's own sign-in page.",
+  "setup_steps": [
+    {
+      "text": "Claim a free API key on Alpha Vantage's site, or use a premium key you already have."
+    },
+    {
+      "text": "Press Connect. Alpha Vantage opens its own page in the browser: enter the key there and allow access."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Alpha Vantage runs this server itself. Symbols and requests go to Alpha Vantage, as they would from its own API."
+    },
+    {
+      "title": "Your key's request limits",
+      "text": "Every call counts against your Alpha Vantage key. The free key allows only a small number of requests a day; premium plans allow more."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.alphavantage.co/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "alphavantage:read"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Alpha Vantage (hosted): stock, forex, crypto and commodity prices, fundamentals, options, indicators; no trading",
+    "recommend_when": "Use for market data: stock quotes and history, fundamentals, earnings, options chains, forex, crypto and commodity prices, news sentiment and technical indicators. Research only: it places no orders. Not for macro series in depth (FRED) or SEC filings (EdgarTools).",
+    "capability_tags": [
+      "stocks",
+      "quotes",
+      "time-series",
+      "fundamentals",
+      "earnings",
+      "options",
+      "forex",
+      "crypto",
+      "commodities",
+      "technical-indicators",
+      "news"
+    ],
+    "quick_examples": [
+      "SYMBOL_SEARCH: keywords \"tesla\"",
+      "GLOBAL_QUOTE: symbol AAPL",
+      "TIME_SERIES_DAILY: symbol MSFT, outputsize compact",
+      "COMPANY_OVERVIEW then INCOME_STATEMENT: symbol NVDA",
+      "RSI: symbol SPY, interval daily, time_period 14, series_type close"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: symbols and queries go to Alpha Vantage.",
+      "Research and data only: no brokerage or order tools. Never present its output as advice to buy or sell.",
+      "Each call uses the member's Alpha Vantage request allowance (small on the free key): batch symbols with REALTIME_BULK_QUOTES where the plan allows, and don't loop over large lists."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.alphavantage.co"
+    ]
+  }
+}

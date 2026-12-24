@@ -1,0 +1,160 @@
+{
+  "spec": 1,
+  "id": "dev.pill.seqkit",
+  "name": "SeqKit",
+  "aliases": [
+    "FASTA",
+    "FASTQ",
+    "sequences",
+    "bioinformatics"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Fast FASTA and FASTQ sequence filtering and stats",
+  "about": "Filters, deduplicates, samples and converts sequencing reads, even in files too big to open.",
+  "tags": [
+    "fasta",
+    "fastq",
+    "sequences",
+    "bioinformatics",
+    "genomics",
+    "reads",
+    "dna"
+  ],
+  "setup_url": "https://bioinf.shenwei.me/seqkit/",
+  "setup_note": "Nothing to sign in to: SeqKit works on sequence files on the machine it runs on.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/shenwei356/seqkit",
+  "binary_name": "seqkit",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.14.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_windows_amd64.exe.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "7b3a6a7c9be07a06c5b308d1aad769c09762b36b387690eed8b91b00d01503b7",
+      "darwin_x86_64": "1187a538c2afc99b1d7e559ac094669319f3fbc3edf266fb74902637c3d913c7",
+      "linux_x86_64": "3d664ffb48438d1fbd3f3cfc060c71d00368a26435f1c876944aea7fcdff86b5",
+      "linux_arm64": "f0f68f3b595c9fa2ef7185a93a6f16a83d7411f9027318e8987031b8646d56bf",
+      "windows_x86_64": "f4501cff43292059d8a49b93289a365cd433626cac6d5a704541f080ad56773f"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "seqkit",
+    "blocked_subcommands": [
+      [
+        "genautocomplete"
+      ],
+      [
+        "scat"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--infile-list"
+      },
+      {
+        "flag": "-X"
+      },
+      {
+        "subcommand": [
+          "version"
+        ],
+        "flag": "--check-update"
+      },
+      {
+        "subcommand": [
+          "version"
+        ],
+        "flag": "-u"
+      },
+      {
+        "subcommand": [
+          "bam"
+        ],
+        "flag": "--exec-before"
+      },
+      {
+        "subcommand": [
+          "bam"
+        ],
+        "flag": "-E"
+      },
+      {
+        "subcommand": [
+          "bam"
+        ],
+        "flag": "--exec-after"
+      },
+      {
+        "subcommand": [
+          "bam"
+        ],
+        "flag": "-e"
+      }
+    ],
+    "blocked_arg_prefixes": [
+      "|",
+      "http://",
+      "https://"
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "recommend_when": "Use when the member wants to inspect, filter, deduplicate, convert, or compute stats on FASTA or FASTQ biological sequence files. Strictly for bioinformatics sequence data; not for general CSV, JSON, or text processing.",
+    "summary_line": "SeqKit: stats, filter, search, subsequence, convert, sort, sample and dedupe FASTA/FASTQ files.",
+    "capability_tags": [
+      "fasta",
+      "fastq",
+      "sequences",
+      "genomics",
+      "bioinformatics"
+    ],
+    "quick_examples": [
+      "seqkit stats -a -T reads.fq.gz",
+      "seqkit seq -m 1000 contigs.fa -o long.fa",
+      "seqkit grep -r -p '^chr[0-9]+$' genome.fa -o chroms.fa",
+      "seqkit fx2tab -n -g -l genome.fa"
+    ],
+    "safety_notes": [
+      "Write results to a new file with -o; `split`, `split2` and `faidx` write files beside the input: confirm the output folder first.",
+      "Pass inputs and list files as plain file names: Pill refuses any argument starting with `|`, `http://` or `https://`, and `--infile-list` (-X), because SeqKit would run it as a command or fetch it.",
+      "`scat` is blocked: it follows files in real time and never returns on its own; use `seqkit seq` or `concat` to join files.",
+      "`bam -E/--exec-before` and `bam -e/--exec-after` are blocked: SeqKit runs their value as a shell command (`bash -c`).",
+      "`split`, `split2`, `pair` and `rename` with `-O <dir> --force` delete everything already in `<dir>` first: give `-O` a new, empty folder, and never pass `--force` with a folder that holds anything else."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

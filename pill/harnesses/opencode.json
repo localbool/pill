@@ -1,0 +1,352 @@
+{
+  "harness": "opencode",
+  "env": {
+    "PILL_MODEL_KEY": "{token}",
+    "PILL_MODEL": "{model}",
+    "PILL_MODEL_PROVIDER": "{model_provider}",
+    "DO_NOT_TRACK": "1",
+    "OPENCODE_DISABLE_AUTOUPDATE": "1",
+    "OPENCODE_DISABLE_CLAUDE_CODE": "1"
+  },
+  "home": {
+    "env": {
+      "XDG_CONFIG_HOME": "{home}/xdg/config",
+      "XDG_DATA_HOME": "{home}/xdg/data",
+      "XDG_STATE_HOME": "{home}/xdg/state",
+      "XDG_CACHE_HOME": "{home}/xdg/cache",
+      "OPENCODE_CONFIG": "{home}/xdg/config/opencode/opencode.json"
+    },
+    "dirs": [
+      "xdg/config/opencode/skill",
+      "xdg/data/opencode",
+      "xdg/state",
+      "xdg/cache"
+    ]
+  },
+  "files": [
+    {
+      "path": "{home}/xdg/config/opencode/opencode.json",
+      "body": "{\"$schema\":\"https://opencode.ai/config.json\",\"model\":\"{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}\",\"small_model\":\"{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}\",\"autoupdate\":false,\"share\":\"disabled\",\"provider\":{\"pill\":{\"name\":\"pill\",\"npm\":\"@ai-sdk/anthropic\",\"options\":{\"baseURL\":\"{address}/v1\",\"apiKey\":\"{env:PILL_MODEL_KEY}\"},\"models\":{\"{env:PILL_MODEL}\":{\"name\":\"{env:PILL_MODEL}\"}}},\"pill-google\":{\"name\":\"pill (Google)\",\"npm\":\"@ai-sdk/google\",\"options\":{\"baseURL\":\"{address}/v1beta\",\"apiKey\":\"{env:PILL_MODEL_KEY}\"},\"models\":{\"{env:PILL_MODEL}\":{\"name\":\"{env:PILL_MODEL}\"}}},\"pill-openai\":{\"name\":\"pill (OpenAI)\",\"npm\":\"@ai-sdk/openai\",\"options\":{\"baseURL\":\"{address}/v1\",\"apiKey\":\"{env:PILL_MODEL_KEY}\"},\"models\":{\"{env:PILL_MODEL}\":{\"name\":\"{env:PILL_MODEL}\"}}},\"pill-chat\":{\"name\":\"pill (chat completions)\",\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"{address}/v1\",\"apiKey\":\"{env:PILL_MODEL_KEY}\"},\"models\":{\"{env:PILL_MODEL}\":{\"name\":\"{env:PILL_MODEL}\"}}}},\"agent\":{\"build\":{\"model\":\"{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}\"},\"plan\":{\"model\":\"{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}\"}}}\n"
+    }
+  ],
+  "account": {
+    "drop_env": [
+      "PILL_MODEL_KEY",
+      "PILL_MODEL",
+      "PILL_MODEL_PROVIDER"
+    ],
+    "files": [
+      {
+        "path": "{home}/xdg/config/opencode/opencode.json",
+        "body": "{\"$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\"}\n"
+      }
+    ]
+  },
+  "tools": {
+    "skills": "{home}/xdg/config/opencode/skill",
+    "project_skills": ".opencode/skills",
+    "mcp": {
+      "path": "{home}/xdg/config/opencode/opencode.json",
+      "format": "json",
+      "at": "mcp",
+      "stdio": {
+        "type": "local",
+        "command": "{command_line}",
+        "enabled": true
+      },
+      "http": {
+        "type": "remote",
+        "url": "{url}",
+        "enabled": true
+      }
+    }
+  },
+  "sessions": {
+    "folder": "~",
+    "at": "/info/time/created",
+    "at_else": [
+      "/time/created"
+    ],
+    "folder_at": [
+      {
+        "when": {
+          "/info/role": null,
+          "/parts": null
+        },
+        "at": "/info/location/directory"
+      },
+      {
+        "when": {
+          "/info/role": null,
+          "/parts": null
+        },
+        "at": "/info/directory"
+      }
+    ],
+    "title_at": [
+      {
+        "when": {
+          "/info/role": null,
+          "/parts": null
+        },
+        "at": "/info/title"
+      }
+    ],
+    "parent_at": [
+      {
+        "when": {
+          "/info/role": null,
+          "/parts": null
+        },
+        "at": "/info/parentID"
+      }
+    ],
+    "lines": [
+      {
+        "when": {
+          "/type": "user"
+        },
+        "entry": {
+          "from": "person",
+          "text": "/text"
+        }
+      },
+      {
+        "when": {
+          "/type": "shell"
+        },
+        "entry": {
+          "from": "person",
+          "tool": "/type",
+          "input": "/command",
+          "output": "/output/output"
+        }
+      },
+      {
+        "when": {
+          "/type": "assistant"
+        },
+        "each": "/content",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "agent",
+              "text": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "reasoning"
+            },
+            "entry": {
+              "from": "agent",
+              "thinking": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool",
+              "/state/status": "error"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/name",
+              "input": "/state/input",
+              "output": "/state/error/message"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/name",
+              "input": "/state/input",
+              "output": "/state/content"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/type": "compaction"
+        },
+        "entry": {
+          "note": "Compacted",
+          "text": "/summary"
+        }
+      },
+      {
+        "when": {
+          "/info/role": "user"
+        },
+        "each": "/parts",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "person",
+              "text": "/text"
+            }
+          }
+        ]
+      },
+      {
+        "when": {
+          "/info/role": "assistant"
+        },
+        "each": "/parts",
+        "parts": [
+          {
+            "when": {
+              "/type": "text"
+            },
+            "entry": {
+              "from": "agent",
+              "text": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "reasoning"
+            },
+            "entry": {
+              "from": "agent",
+              "thinking": "/text"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool",
+              "/state/status": "error"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/tool",
+              "action": "/state/title",
+              "input": "/state/input",
+              "output": "/state/error"
+            }
+          },
+          {
+            "when": {
+              "/type": "tool"
+            },
+            "entry": {
+              "from": "agent",
+              "tool": "/tool",
+              "action": "/state/title",
+              "input": "/state/input",
+              "output": "/state/output"
+            }
+          }
+        ]
+      }
+    ],
+    "commands": {
+      "list": [
+        "opencode",
+        "api",
+        "session.list",
+        "--standalone",
+        "--param",
+        "limit={count}",
+        "--param",
+        "parentID=null"
+      ],
+      "list_at": "/data",
+      "id_at": "/id",
+      "title_at": "/title",
+      "began_at": "/time/created",
+      "changed_at": "/time/updated",
+      "folder_at": "/location/directory",
+      "read": [
+        "opencode",
+        "session",
+        "export",
+        "--standalone",
+        "{id}"
+      ],
+      "lines_at": "/messages",
+      "every_s": 30,
+      "read_home": [
+        "opencode",
+        "session",
+        "export",
+        "--standalone",
+        "{id}"
+      ],
+      "import": [
+        "opencode",
+        "session",
+        "import",
+        "--standalone",
+        "--directory",
+        "{folder}",
+        "{file}"
+      ],
+      "fresh_ids": {
+        "prefixes": [
+          "ses_",
+          "msg_"
+        ],
+        "keep": 12
+      },
+      "delete": [
+        "opencode",
+        "session",
+        "delete",
+        "--standalone",
+        "{id}"
+      ],
+      "stored": {
+        "folder": "~/.local/share/opencode/storage",
+        "sessions": "session/*/{id}.json",
+        "messages": "message/{id}",
+        "parts": "part/{id}",
+        "message_id_at": "/id",
+        "title_at": "/title",
+        "began_at": "/time/created",
+        "changed_at": "/time/updated",
+        "folder_at": "/directory",
+        "parent_at": "/parentID"
+      }
+    }
+  },
+  "setup": {
+    "command": "opencode",
+    "places": [
+      "~/.opencode/bin",
+      "~/.local/bin"
+    ],
+    "version": [
+      "--version"
+    ],
+    "install": {
+      "run": "\"${PILL_NODE:-pill-node}\" install-harness opencode",
+      "run_version": "\"${PILL_NODE:-pill-node}\" install-harness opencode --version {version}",
+      "timeout_s": 900
+    },
+    "unsupported": {
+      "versions": [
+        "0.*",
+        "1.*",
+        "2.0.*",
+        "2.1.*",
+        "2.2.*",
+        "2.3.0"
+      ],
+      "except": [
+        "0.0.0-*"
+      ],
+      "why": "OpenCode 2.3.1 or later is required, and {path} is OpenCode {version}. Install the latest from Settings (`pill-node install-harness opencode`), or remove the earlier OpenCode found first.",
+      "homebrew": "That one is Homebrew's: `brew upgrade opencode` (or `brew uninstall opencode`)."
+    }
+  }
+}

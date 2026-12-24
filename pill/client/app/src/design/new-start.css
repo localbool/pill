@@ -1,0 +1,25 @@
+/* A new thread, a new discussion: one composition, not a composer at the foot of an empty pane. The title with where it
+   starts (the picker lists every project), then the composer as it is everywhere: the same at Home and in a project.
+   Only while nothing else stands there: an ask, a brief or a value shown once (`data-calm` off) keeps the thread's own
+   layout, and a phone keeps its composer on the keys. */
+
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]{justify-content:center;padding-block-end:10vh}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.msgs{flex:none;height:0;min-height:0;padding-block:0;overflow:hidden}
+/* Its bar is no box of its own here. No Back of its own off a phone (#53300). */
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh{position:static;justify-content:center;min-height:0;padding-block:0 20px;border:0}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.nt-who{flex:0 1 auto;gap:12px}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.nt-who>h1{font:var(--u-t-page);letter-spacing:-.015em}
+/* The sync's words and the live sessions' pill at the pane's end corner: their own auto margins would take
+   the row's free space and push the title off the middle. Both at once: the pill, the words under it. */
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.sy-st,
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.scp-at>.scp{position:absolute;inset-block-start:12px;inset-inline-end:var(--th-g,16px);margin:0}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.sy-st{line-height:var(--u-tap,32px)}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.scp-at:has(>.scp)+.sy-st{inset-block-start:calc(12px + var(--u-tap,32px))}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp{padding-block-end:0}
+/* With no strip over the box it keeps its height; with one (attached chips, tags), the strip gives up height first
+   (app.css), so a short window never pushes the title out of the pane. */
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp:not(:has(>:is(.qs,.acs,.mns))){flex:none}
+/* A short window: no room to centre in. The composer goes back to the pane's foot. */
+@media (max-height:520px){
+  .bd .app.r27:not(.phn)>.th.fresh[data-calm]{justify-content:flex-end;padding-block-end:var(--u-gutter,16px)}
+}

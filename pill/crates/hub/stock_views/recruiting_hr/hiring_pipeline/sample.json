@@ -1,0 +1,1142 @@
+{
+  "as_of": "2026-12-21",
+  "roles": [
+    {
+      "ref": "ENG-14",
+      "title": "Senior Backend Engineer",
+      "owner": "M. Chen"
+    },
+    {
+      "ref": "DES-03",
+      "title": "Product Designer",
+      "owner": "P. Nair"
+    },
+    {
+      "ref": "SUP-02",
+      "title": "Support Lead",
+      "owner": "D. Park"
+    },
+    {
+      "ref": "DAT-05",
+      "title": "Data Analyst",
+      "owner": "J. Reyes"
+    }
+  ],
+  "proposals": [
+    {
+      "application": "app-a-113",
+      "to": "debrief",
+      "rev": "4",
+      "at": "2026-12-20",
+      "by": "M. Chen"
+    }
+  ],
+  "applications": [
+    {
+      "id": "app-a-101",
+      "rev": "3",
+      "cells": {
+        "alias": "A-101",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "applied",
+        "person": "P-11",
+        "owner": "M. Chen",
+        "entered": "2026-12-14",
+        "applied": "2026-12-14",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-102",
+      "rev": "2",
+      "cells": {
+        "alias": "A-102",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "applied",
+        "person": "P-12",
+        "owner": "M. Chen",
+        "entered": "2026-12-10",
+        "applied": "2026-12-10",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-103",
+      "rev": "2",
+      "cells": {
+        "alias": "A-103",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "applied",
+        "person": "P-13",
+        "owner": "M. Chen",
+        "entered": "2026-12-16",
+        "applied": "2026-12-16",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-104",
+      "rev": "4",
+      "cells": {
+        "alias": "A-104",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "applied",
+        "person": "P-14",
+        "owner": "M. Chen",
+        "entered": "2026-12-20",
+        "applied": "2026-12-20",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-105",
+      "rev": "2",
+      "cells": {
+        "alias": "A-105",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "applied",
+        "person": "P-15",
+        "owner": "M. Chen",
+        "entered": "2026-12-19",
+        "applied": "2026-12-19",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-106",
+      "rev": "2",
+      "cells": {
+        "alias": "A-106",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "screen",
+        "person": "P-16",
+        "owner": "M. Chen",
+        "entered": "2026-12-11",
+        "applied": "2026-12-06",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-107",
+      "rev": "3",
+      "cells": {
+        "alias": "A-107",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "screen",
+        "person": "P-17",
+        "owner": "M. Chen",
+        "entered": "2026-12-10",
+        "applied": "2026-12-02",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-108",
+      "rev": "3",
+      "cells": {
+        "alias": "A-108",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "screen",
+        "person": "P-18",
+        "owner": "M. Chen",
+        "entered": "2026-12-15",
+        "applied": "2026-12-07",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-109",
+      "rev": "4",
+      "cells": {
+        "alias": "A-109",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "screen",
+        "person": "P-19",
+        "owner": "M. Chen",
+        "entered": "2026-12-15",
+        "applied": "2026-12-10",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-110",
+      "rev": "3",
+      "cells": {
+        "alias": "A-110",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "interview",
+        "person": "P-20",
+        "owner": "M. Chen",
+        "entered": "2026-12-16",
+        "applied": "2026-12-08",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-111",
+      "rev": "4",
+      "cells": {
+        "alias": "A-111",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "interview",
+        "person": "P-21",
+        "owner": "M. Chen",
+        "entered": "2026-12-11",
+        "applied": "2026-11-25",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-112",
+      "rev": "2",
+      "cells": {
+        "alias": "A-112",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "interview",
+        "person": "P-22",
+        "owner": "M. Chen",
+        "entered": "2026-12-10",
+        "applied": "2026-12-02",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-113",
+      "rev": "5",
+      "cells": {
+        "alias": "A-113",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "interview",
+        "person": "P-23",
+        "owner": "M. Chen",
+        "entered": "2026-12-20",
+        "applied": "2026-11-28",
+        "source": "Sourced",
+        "contact": "ok",
+        "changed": "Panel moved to Dec 23"
+      }
+    },
+    {
+      "id": "app-a-114",
+      "rev": "4",
+      "cells": {
+        "alias": "A-114",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "debrief",
+        "person": "P-24",
+        "owner": "M. Chen",
+        "entered": "2026-12-19",
+        "applied": "2026-12-06",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-115",
+      "rev": "3",
+      "cells": {
+        "alias": "A-115",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "debrief",
+        "person": "P-25",
+        "owner": "M. Chen",
+        "entered": "2026-12-13",
+        "applied": "2026-11-28",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-116",
+      "rev": "2",
+      "cells": {
+        "alias": "A-116",
+        "role": "Senior Backend Engineer",
+        "opening": "ENG-14",
+        "stage": "offer",
+        "person": "P-26",
+        "owner": "M. Chen",
+        "entered": "2026-12-16",
+        "applied": "2026-11-14",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-117",
+      "rev": "5",
+      "cells": {
+        "alias": "A-117",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "applied",
+        "person": "P-27",
+        "owner": "P. Nair",
+        "entered": "2026-12-13",
+        "applied": "2026-12-13",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-118",
+      "rev": "5",
+      "cells": {
+        "alias": "A-118",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "applied",
+        "person": "P-28",
+        "owner": "P. Nair",
+        "entered": "2026-12-15",
+        "applied": "2026-12-15",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-119",
+      "rev": "3",
+      "cells": {
+        "alias": "A-119",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "applied",
+        "person": "P-29",
+        "owner": "P. Nair",
+        "entered": "2026-12-11",
+        "applied": "2026-12-11",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-120",
+      "rev": "3",
+      "cells": {
+        "alias": "A-120",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "screen",
+        "person": "P-30",
+        "owner": "P. Nair",
+        "entered": "2026-12-17",
+        "applied": "2026-12-13",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-121",
+      "rev": "3",
+      "cells": {
+        "alias": "A-121",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "screen",
+        "person": "P-31",
+        "owner": "P. Nair",
+        "entered": "2026-12-13",
+        "applied": "2026-12-09",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-122",
+      "rev": "4",
+      "cells": {
+        "alias": "A-122",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "screen",
+        "person": "P-32",
+        "owner": "P. Nair",
+        "entered": "2026-12-17",
+        "applied": "2026-12-13",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-123",
+      "rev": "5",
+      "cells": {
+        "alias": "A-123",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "interview",
+        "person": "P-33",
+        "owner": "P. Nair",
+        "entered": "2026-12-19",
+        "applied": "2026-12-09",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-124",
+      "rev": "3",
+      "cells": {
+        "alias": "A-124",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "interview",
+        "person": "P-34",
+        "owner": "P. Nair",
+        "entered": "2026-12-06",
+        "applied": "2026-11-20",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-125",
+      "rev": "5",
+      "cells": {
+        "alias": "A-125",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "interview",
+        "person": "P-35",
+        "owner": "P. Nair",
+        "entered": "2026-12-11",
+        "applied": "2026-11-29",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-126",
+      "rev": "5",
+      "cells": {
+        "alias": "A-126",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "debrief",
+        "person": "P-36",
+        "owner": "P. Nair",
+        "entered": "2026-12-13",
+        "applied": "2026-12-01",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-127",
+      "rev": "5",
+      "cells": {
+        "alias": "A-127",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "offer",
+        "person": "P-37",
+        "owner": "P. Nair",
+        "entered": "2026-12-20",
+        "applied": "2026-11-22",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-128",
+      "rev": "2",
+      "cells": {
+        "alias": "A-128",
+        "role": "Product Designer",
+        "opening": "DES-03",
+        "stage": "offer",
+        "person": "P-38",
+        "owner": "P. Nair",
+        "entered": "2026-12-16",
+        "applied": "2026-11-26",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-129",
+      "rev": "2",
+      "cells": {
+        "alias": "A-129",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "applied",
+        "person": "P-39",
+        "owner": "D. Park",
+        "entered": "2026-12-13",
+        "applied": "2026-12-13",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-130",
+      "rev": "4",
+      "cells": {
+        "alias": "A-130",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "applied",
+        "person": "P-40",
+        "owner": "D. Park",
+        "entered": "2026-12-20",
+        "applied": "2026-12-20",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-131",
+      "rev": "3",
+      "cells": {
+        "alias": "A-131",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "applied",
+        "person": "P-41",
+        "owner": "D. Park",
+        "entered": "2026-12-19",
+        "applied": "2026-12-19",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-132",
+      "rev": "3",
+      "cells": {
+        "alias": "A-132",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "screen",
+        "person": "P-42",
+        "owner": "D. Park",
+        "entered": "2026-12-16",
+        "applied": "2026-12-10",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-133",
+      "rev": "5",
+      "cells": {
+        "alias": "A-133",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "screen",
+        "person": "P-43",
+        "owner": "D. Park",
+        "entered": "2026-12-17",
+        "applied": "2026-12-10",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-134",
+      "rev": "2",
+      "cells": {
+        "alias": "A-134",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "screen",
+        "person": "P-44",
+        "owner": "D. Park",
+        "entered": "2026-12-20",
+        "applied": "2026-12-15",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-135",
+      "rev": "4",
+      "cells": {
+        "alias": "A-135",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "interview",
+        "person": "P-34",
+        "owner": "D. Park",
+        "entered": "2026-12-07",
+        "applied": "2026-11-21",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-136",
+      "rev": "5",
+      "cells": {
+        "alias": "A-136",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "interview",
+        "person": "P-46",
+        "owner": "D. Park",
+        "entered": "2026-12-12",
+        "applied": "2026-11-26",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-137",
+      "rev": "3",
+      "cells": {
+        "alias": "A-137",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "debrief",
+        "person": "P-47",
+        "owner": "D. Park",
+        "entered": "2026-12-12",
+        "applied": "2026-11-18",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-138",
+      "rev": "4",
+      "cells": {
+        "alias": "A-138",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "debrief",
+        "person": "P-48",
+        "owner": "D. Park",
+        "entered": "2026-12-20",
+        "applied": "2026-12-08",
+        "source": "Careers page",
+        "contact": "opted_out"
+      }
+    },
+    {
+      "id": "app-a-139",
+      "rev": "5",
+      "cells": {
+        "alias": "A-139",
+        "role": "Support Lead",
+        "opening": "SUP-02",
+        "stage": "offer",
+        "person": "P-49",
+        "owner": "D. Park",
+        "entered": "2026-12-11",
+        "applied": "2026-11-25",
+        "source": "Sourced",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-140",
+      "rev": "2",
+      "cells": {
+        "alias": "A-140",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "applied",
+        "person": "P-50",
+        "owner": "J. Reyes",
+        "entered": "2026-12-17",
+        "applied": "2026-12-17",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-141",
+      "rev": "4",
+      "cells": {
+        "alias": "A-141",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "applied",
+        "person": "P-51",
+        "owner": "J. Reyes",
+        "entered": "2026-12-11",
+        "applied": "2026-12-11",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-142",
+      "rev": "2",
+      "cells": {
+        "alias": "A-142",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "applied",
+        "person": "P-52",
+        "owner": "J. Reyes",
+        "entered": "2026-12-18",
+        "applied": "2026-12-18",
+        "source": "Referral"
+      }
+    },
+    {
+      "id": "app-a-143",
+      "rev": "4",
+      "cells": {
+        "alias": "A-143",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "screen",
+        "person": "P-53",
+        "owner": "J. Reyes",
+        "entered": "2026-12-14",
+        "applied": "2026-12-06",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-144",
+      "rev": "2",
+      "cells": {
+        "alias": "A-144",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "screen",
+        "person": "P-54",
+        "owner": "J. Reyes",
+        "entered": "2026-12-19",
+        "applied": "2026-12-13",
+        "source": "Job board",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-145",
+      "rev": "5",
+      "cells": {
+        "alias": "A-145",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "interview",
+        "person": "P-55",
+        "owner": "J. Reyes",
+        "entered": "2026-12-08",
+        "applied": "2026-11-24",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-146",
+      "rev": "4",
+      "cells": {
+        "alias": "A-146",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "interview",
+        "person": "P-56",
+        "owner": "J. Reyes",
+        "entered": "2026-12-10",
+        "applied": "2026-11-28",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-147",
+      "rev": "5",
+      "cells": {
+        "alias": "A-147",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "debrief",
+        "person": "P-57",
+        "owner": "J. Reyes",
+        "entered": "2026-12-13",
+        "applied": "2026-12-01",
+        "source": "Referral",
+        "contact": "ok"
+      }
+    },
+    {
+      "id": "app-a-148",
+      "rev": "2",
+      "cells": {
+        "alias": "A-148",
+        "role": "Data Analyst",
+        "opening": "DAT-05",
+        "stage": "offer",
+        "person": "P-14",
+        "owner": "J. Reyes",
+        "entered": "2026-12-19",
+        "applied": "2026-12-03",
+        "source": "Careers page",
+        "contact": "ok"
+      }
+    }
+  ],
+  "next_steps": [
+    {
+      "id": "step-a-101",
+      "rev": "1",
+      "title": "A-101 · Review portfolio link",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-102",
+      "rev": "1",
+      "title": "A-102 · Check work authorisation answer",
+      "state": "in_progress",
+      "due": "2026-12-19"
+    },
+    {
+      "id": "step-a-103",
+      "rev": "1",
+      "title": "A-103 · Check work authorisation answer",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-104",
+      "rev": "1",
+      "title": "A-104 · Review application",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-105",
+      "rev": "1",
+      "title": "A-105 · Check work authorisation answer",
+      "state": "open",
+      "due": "2026-12-24"
+    },
+    {
+      "id": "step-a-106",
+      "rev": "1",
+      "title": "A-106 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-107",
+      "rev": "1",
+      "title": "A-107 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-19"
+    },
+    {
+      "id": "step-a-108",
+      "rev": "1",
+      "title": "A-108 · Write screen notes",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-109",
+      "rev": "1",
+      "title": "A-109 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-110",
+      "rev": "1",
+      "title": "A-110 · Schedule panel",
+      "state": "open",
+      "due": "2026-12-19"
+    },
+    {
+      "id": "step-a-111",
+      "rev": "1",
+      "title": "A-111 · Collect scorecards",
+      "state": "open",
+      "due": "2026-12-21"
+    },
+    {
+      "id": "step-a-112",
+      "rev": "1",
+      "title": "A-112 · Schedule panel",
+      "state": "open",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-113",
+      "rev": "1",
+      "title": "A-113 · Schedule panel",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-114",
+      "rev": "1",
+      "title": "A-114 · Hold debrief",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-115",
+      "rev": "1",
+      "title": "A-115 · Hold debrief",
+      "state": "in_progress",
+      "due": "2026-12-24"
+    },
+    {
+      "id": "step-a-116",
+      "rev": "1",
+      "title": "A-116 · Verify level and band reference",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-117",
+      "rev": "1",
+      "title": "A-117 · Review portfolio link",
+      "state": "open",
+      "due": "2026-12-21"
+    },
+    {
+      "id": "step-a-118",
+      "rev": "1",
+      "title": "A-118 · Review portfolio link",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-119",
+      "rev": "1",
+      "title": "A-119 · Check work authorisation answer",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-120",
+      "rev": "1",
+      "title": "A-120 · Write screen notes",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-121",
+      "rev": "1",
+      "title": "A-121 · Write screen notes",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-122",
+      "rev": "1",
+      "title": "A-122 · Hold recruiter screen",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-123",
+      "rev": "1",
+      "title": "A-123 · Collect scorecards",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-124",
+      "rev": "1",
+      "title": "A-124 · Collect scorecards",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-125",
+      "rev": "1",
+      "title": "A-125 · Collect scorecards",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-126",
+      "rev": "1",
+      "title": "A-126 · Hold debrief",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-127",
+      "rev": "1",
+      "title": "A-127 · Verify level and band reference",
+      "state": "open",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-128",
+      "rev": "1",
+      "title": "A-128 · Verify level and band reference",
+      "state": "open",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-129",
+      "rev": "1",
+      "title": "A-129 · Review application",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-130",
+      "rev": "1",
+      "title": "A-130 · Review application",
+      "state": "in_progress",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-131",
+      "rev": "1",
+      "title": "A-131 · Review application",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-132",
+      "rev": "1",
+      "title": "A-132 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-133",
+      "rev": "1",
+      "title": "A-133 · Write screen notes",
+      "state": "open",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-134",
+      "rev": "1",
+      "title": "A-134 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-135",
+      "rev": "1",
+      "title": "A-135 · Collect scorecards",
+      "state": "open",
+      "due": "2026-12-19"
+    },
+    {
+      "id": "step-a-136",
+      "rev": "1",
+      "title": "A-136 · Confirm interview accommodations",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-137",
+      "rev": "1",
+      "title": "A-137 · Release scorecards for debrief",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-138",
+      "rev": "1",
+      "title": "A-138 · Record decision without outreach",
+      "state": "in_progress",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-139",
+      "rev": "1",
+      "title": "A-139 · Verify level and band reference",
+      "state": "in_progress",
+      "due": "2026-12-18"
+    },
+    {
+      "id": "step-a-140",
+      "rev": "1",
+      "title": "A-140 · Check work authorisation answer",
+      "state": "open",
+      "due": "2026-12-24"
+    },
+    {
+      "id": "step-a-141",
+      "rev": "1",
+      "title": "A-141 · Review portfolio link",
+      "state": "in_progress",
+      "due": "2026-12-22"
+    },
+    {
+      "id": "step-a-142",
+      "rev": "1",
+      "title": "A-142 · Review portfolio link",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-143",
+      "rev": "1",
+      "title": "A-143 · Send screen slots",
+      "state": "open",
+      "due": "2026-12-25"
+    },
+    {
+      "id": "step-a-144",
+      "rev": "1",
+      "title": "A-144 · Hold recruiter screen",
+      "state": "open",
+      "due": "2026-12-23"
+    },
+    {
+      "id": "step-a-145",
+      "rev": "1",
+      "title": "A-145 · Schedule panel",
+      "state": "open",
+      "due": "2026-12-21"
+    },
+    {
+      "id": "step-a-146",
+      "rev": "1",
+      "title": "A-146 · Schedule panel",
+      "state": "in_progress",
+      "due": "2026-12-19"
+    },
+    {
+      "id": "step-a-147",
+      "rev": "1",
+      "title": "A-147 · Release scorecards for debrief",
+      "state": "open",
+      "due": "2026-12-20"
+    },
+    {
+      "id": "step-a-148",
+      "rev": "1",
+      "title": "A-148 · Verify level and band reference",
+      "state": "open",
+      "due": "2026-12-20"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "id": "opencode",
+  "aliases": ["opencode", "opencode-go", "opencode-zen"],
+  "name": "OpenCode",
+  "format": "responses",
+  "address": "https://opencode.ai/zen/v1",
+  "sign_in": "oauth",
+  "allow_paste": false,
+  "oauth": {
+    "token_url": "https://opencode.ai/console/auth/device/token",
+    "userinfo_url": "https://opencode.ai/console/api/user",
+    "client_id": "opencode-cli",
+    "scopes": [],
+    "pkce": false,
+    "refresh_body": "json",
+    "send_user_agent": true,
+    "device": {
+      "authorization_url": "https://opencode.ai/console/auth/device/code",
+      "body": "json",
+      "extra": { "supports_org_scope": true }
+    }
+  },
+  "identity": {
+    "user_agent": "opencode/{version}",
+    "version": "2.0.22"
+  },
+  "quota": {
+    "kind": "opencode",
+    "summary": "/zen/go/v1/usage",
+    "models": "/console/api/v2/config",
+    "profile": "/console/api/orgs",
+    "every_ms": 300000
+  },
+  "plans": [
+    { "name": "Go", "worth": 1, "tiers": ["opencode-go"] },
+    { "name": "Free", "worth": 0.25, "tiers": ["opencode"] }
+  ]
+}

@@ -1,0 +1,651 @@
+// Settings → Integrations: one profile's page (INTEGRATIONS_UNIFIED_SPEC 7.2; the preview's `int-4-profile.js`).
+//
+// - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting): the account, the way in it took, its
+//   server, what was typed that is not secret, and its state; the fix as the section's action. A password vault
+//   (Bitwarden, OpenBao) says `Locked` and `Unlocks per lease in Inbox` on a Vault row, with Lock now (NI-W4).
+// - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
+//   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
+//   sign-in has answered. Lowering it applies at once, but for a hosted MCP server's sign-in, which the hub lets go
+//   as the level drops: that is asked first, and the profile then says Signed out with "Sign in again". Then "Add a limit", and what the level lets it do. A place it is
+//   held lower in is set in Access, where every place is: it is not said twice.
+// - Access: each place, and the level this profile has there; where a place uses the whole integration, it says so.
+// - Git, for a GitHub or GitLab profile: how it clones, its SSH key, whether it may open pull requests, its server,
+//   and where it came from when the hub moved it in from the Git settings. Pill makes no SSH key: SSH clones with the
+//   key the machine already has, and says so.
+// - Remove (or "Revoke pairing" for a browser): the pairing revoked, the sign-in's secrets forgotten on its machine,
+//   then the profile. Removing the last profile disconnects the integration, and its confirm says so.
+
+import { For, Show, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Confirm, Menu, Seg, Spin, toast } from "../../kit";
+import { Ic, str } from "../../ui";
+import { LChoice, LSwitch, LWords } from "../Form";
+import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
+import type { GoTo } from "../areaPage";
+import { gitLabel, gitRows } from "../Git";
+import { hasFeature } from "../../features";
+import { plainWords } from "../../shell/refusals";
+import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
+import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn } from "./catalog";
+import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay } from "./types";
+import { openIntegrations, openSetup } from "./launch";
+import { ErrorDetailsRow, Scopes, scopesFor } from "./parts";
+import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
+import type { PlaceRef } from "./AccessSheet";
+import { AUTO_REAUTH, StopsRows, VaultRow, againWords, testedSays, useWakes } from "./Detail";
+import { StripeLinkProfileWallet } from "./StripeLinkWallet";
+import { LINK_ID } from "./stripeLink";
+
+// ------------------------------------------------------------------ words (pure: the unit tests read them)
+
+/** The level control's choices: the levels the integration offers, and no other (#11966). */
+export const levelChoices = (e: Pick<Entry, "levels">): Array<{ value: Level; name: string }> => offeredLevels(e).map((l) => ({ value: l, name: LEVEL_WORD[l] }));
+
+/** What a change of level does: a raise asks for a sign-in first; a lower one applies at once. */
+export const levelChange = (from: Level | undefined, to: Level): "sign-in" | "now" | "same" => (from === to ? "same" : raisingNeedsSignIn(from, to) ? "sign-in" : "now");
+
+/** The confirm before a raise. */
+export function raiseSays(e: Pick<Entry, "name">, p: Pick<ProfileRow, "name">, to: Level): { title: string; lead: string; ok: string } {
+  return {
+    title: `Raise ${p.name} to ${levelWord(to)}?`,
+    lead: `${e.name} must grant more, so ${p.name} signs in again. The level rises once the sign-in has answered.`,
+    ok: "Sign in again",
+  };
+}
+
+/** The way in this profile took: one of several where the integration has them, else its one. */
+export const wayOf = (e: Pick<Entry, "setup">, p: Pick<ProfileRow, "provider">): RawWay => {
+  // A profile from before the integration's ways in were given signs in the one way it did then.
+  const id = p.provider || e.setup.legacy_provider;
+  return (id ? e.setup.providers?.find((w) => w.id === id) : undefined) ?? e.setup;
+};
+
+/**
+ * Whether lowering this profile's level signs it out: a hosted MCP server's sign-in (`remote_mcp_oauth`) was granted at
+ * the level it had, so the hub lets it go and the profile signs in again at the narrower one.
+ */
+export const lowerSignsOut = (e: Pick<Entry, "setup">, p: Pick<ProfileRow, "provider">): boolean =>
+  String(wayOf(e, p).flow ?? e.setup.flow ?? "") === "remote_mcp_oauth" || hubSignIn(wayOf(e, p));
+
+/** Whether the profile signs in through the hub's own hosted MCP sign-in, by the way it took (`wayOf`). */
+const hostedSignIn = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p: Pick<ProfileRow, "provider">): boolean =>
+  e.setup ? String(wayOf({ setup: e.setup }, p).flow ?? e.setup.flow ?? "") === "remote_mcp_oauth" : e.auth === "remote_mcp_oauth";
+
+/**
+ * What the hub itself says when it lets a program's own sign-in go (`oauth_pkce::SIGNED_OUT_REASON`, `NARROWED_REASON`):
+ * the only reasons of such a profile ever shown. A test's output kept as its reason (a probe's stderr) never is.
+ */
+export const HUB_SIGN_OUT_REASONS = ["Sign-in ended, sign in again", "Level lowered, sign in again"];
+
+/** The reason an expired profile's row may show: a hosted sign-in's own, or the hub's word for a program's sign-in. */
+const shownReason = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p: Pick<ProfileRow, "provider" | "auth_reason">): string => {
+  const reason = str(p.auth_reason).trim();
+  if (hostedSignIn(e, p)) return reason;
+  return e.setup && hubSignIn(wayOf({ setup: e.setup }, p)) && HUB_SIGN_OUT_REASONS.includes(reason) ? reason : "";
+};
+
+/** The confirm before a level is lowered where that signs the profile out. */
+export function lowerSays(p: Pick<ProfileRow, "name">, to: Level): { title: string; lead: string; ok: string } {
+  return {
+    title: `Lower ${p.name} to ${levelWord(to)}?`,
+    lead: `Its sign-in ends. Sign in again at ${lowLevel(to)}.`,
+    ok: "Lower",
+  };
+}
+
+/**
+ * What was typed that is not secret, as facts: the way's own fields that the profile kept. Never a secret: a name the
+ * way lists among its secrets is never shown, whatever the profile holds under it.
+ */
+export function fieldFacts(way: RawWay, kept: Readonly<Record<string, string>> | undefined): Array<{ name: string; value: string; code: boolean }> {
+  if (!kept) return [];
+  const secret = new Set((way.secrets ?? []).map((s) => s.name));
+  return (way.fields ?? [])
+    .filter((f) => !secret.has(f.name) && typeof kept[f.name] === "string" && kept[f.name] !== "")
+    .map((f) => {
+      const v = kept[f.name]!;
+      const label = f.options?.find((o) => o.value === v)?.label;
+      return { name: f.label ?? f.name, value: label ?? v, code: !label && (!!f.code || f.type === "url" || f.type === "host") };
+    });
+}
+
+/** The section's name: a browser's pairing, a machine's permission, or a sign-in. */
+export const signInTitle = (e: Pick<Entry, "auth">): string => (e.auth === "extension_pair" ? "Pairing" : e.auth === "local_permission" ? "Permission" : "Sign-in");
+
+/**
+ * A profile's sign-in, in words: its state, why, and the fix where one is the member's to make. `perLease`: the hub
+ * offers a vault's unlock per lease (`vault_lease`), so one signed in reads `Connected`, as its integration does, and
+ * its Vault row alone says it is `Locked` and how it unlocks.
+ */
+export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "setup">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; why: string; fault: boolean; fix?: string } {
+  const [fix, gone] = againWords(e);
+  const at = profileMachine(k, p);
+  const m = machines.find((x) => x.id === at);
+  const pair = e.auth === "extension_pair";
+  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: "Not answering", why: `${m.name} is not connected.`, fault: true };
+  if (pair && online === false) return { word: "Not answering", why: `${p.name} is closed, or its extension is off.`, fault: true };
+  if (p.auth_state === "expired") {
+    // A hosted MCP server's sign-in run by the hub says why, where it says more than the word ("Level lowered, sign
+    // in again"); any other kind's reason (a probe's own output) is never shown here.
+    const reason = shownReason(e, p);
+    return { word: gone, why: reason && reason !== gone ? reason : "", fault: true, fix: pair ? `Pair ${p.name} again` : fix };
+  }
+  if (perLease && isLeaseVault(e) && (p.auth_state === "locked" || authStateOf(p) === "ok")) return { word: "Connected", why: "", fault: false };
+  if (p.auth_state === "locked") return { word: VAULT_LOCKED.word, why: `${VAULT_CANNOT}.`, fault: false };
+  if (p.auth_state === "permission_revoked") return { word: "Not allowed", why: "", fault: true, fix: "Allow again" };
+  // Not installed, Unreachable, Unchecked (IH-1): each its own word, never "Signed in". Test connection is the way on;
+  // an Unchecked one whose way signs in (a setup left before it finished) is offered its sign-in too, as the
+  // integration's Health offers it (Review 1 note 5).
+  const st = authStateOf(p);
+  if (st === "unchecked" && signsIn(e, k)) return { word: AUTH_STATE_WORD[st], why: "", fault: false, fix: pair ? `Pair ${p.name} again` : notYetWords(flowOf(e, k)).fix };
+  if (st !== "ok") return { word: AUTH_STATE_WORD[st], why: "", fault: authTone(st) === "fault" };
+  return { word: pair ? "Paired" : e.auth === "local_permission" ? "Allowed" : "Signed in", why: "", fault: false };
+}
+
+/** Assistant auto re-sign-in on a profile's page: on for the whole integration, for this profile alone, or off. */
+export function autoReauthSays(at: "integration" | "profile" | "off"): { value: string; line?: string } {
+  if (at === "integration") return { value: "On", line: "All profiles" };
+  if (at === "profile") return { value: "On", line: "This profile" };
+  return { value: "Off" };
+}
+
+/** The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. */
+export function removeSays(e: Pick<Entry, "auth" | "name">, p: Pick<ProfileRow, "name">, last: boolean, here: string): { title: string; lead: string; ok: string } {
+  const stays = "The extension stays in the browser until you remove it there.";
+  if (e.auth === "extension_pair")
+    return {
+      title: last ? `Disconnect ${e.name}?` : `Revoke ${p.name}'s pairing?`,
+      lead: `${last ? `${p.name} is its only browser. ` : ""}Agents can no longer use ${p.name} on ${here}, and work they have open there stops. ${stays}`,
+      ok: last ? "Disconnect" : "Revoke",
+    };
+  if (last) return { title: `Disconnect ${e.name}?`, lead: `${p.name} is its only profile. Its sign-in is removed from ${here}.`, ok: "Disconnect" };
+  return { title: `Remove the ${p.name} profile?`, lead: `Its sign-in is removed from ${here}. Other ${e.name} profiles stay.`, ok: "Remove" };
+}
+
+/** A vendor's own name for a permission (`read:org`): shown as the code it is. */
+const RAW = /^[a-z0-9_.:-]+$/;
+
+// ------------------------------------------------------------------ parts
+
+/**
+ * A row that ends in a segmented choice. The choice shown is the saved one: a choice the page puts off (a raise that
+ * waits for a sign-in) goes back to it as soon as the change has been handled.
+ */
+function SegRow<T extends string>(props: { name: string; line?: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => unknown; disabled?: boolean }): JSX.Element {
+  const [shown, setShown] = createSignal<T | null>(null);
+  const pick = (v: T) => {
+    setShown(() => v);
+    void Promise.resolve(props.onChange(v)).finally(() => setShown(null));
+  };
+  return (
+    <li>
+      <div class="us-row um-int-segrow">
+        <LWords name={props.name} line={props.line} />
+        <span class="us-row-e">
+          <Seg label={props.name} value={shown() ?? props.value} options={props.options} onChange={pick} disabled={props.disabled} />
+        </span>
+      </div>
+    </li>
+  );
+}
+
+// ------------------------------------------------------------------ Agent-managed sandboxes
+
+/** The profile's choice for servers its agents make: asked first, else attached at once on a granted thread. */
+export type AgentSandboxes = "ask" | "auto";
+
+/** "Agent-managed sandboxes"' two choices, in order: asking first is the profile's own until changed. */
+export const AGENT_SANDBOX_CHOICES: ReadonlyArray<{ value: AgentSandboxes; name: string }> = [
+  { value: "ask", name: "Ask first" },
+  { value: "auto", name: "Auto-allow" },
+];
+
+/** The choice a profile stands at: `Auto-allow` only where it says so outright. */
+export const agentSandboxesOf = (p: Pick<ProfileRow, "allow_agent_managed_nodes">): AgentSandboxes => (p.allow_agent_managed_nodes === true ? "auto" : "ask");
+
+/** Whether a profile's page offers the choice: only an integration whose agents may attach servers they make. */
+export const offersAgentSandboxes = (e: Pick<Entry, "agentManagedNode">): boolean => e.agentManagedNode === true;
+
+/** "Agent-managed sandboxes": whether servers this profile's agents make attach at once or are asked first. */
+function AgentSandboxesRow(props: { p: ProfileRow }): JSX.Element {
+  const value = () => agentSandboxesOf(props.p);
+  const change = async (v: AgentSandboxes) => {
+    if (v === value()) return;
+    const w = wroteOf(await profileUpdate({ profile: props.p.id, allow_agent_managed_nodes: v === "auto" }));
+    if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
+  };
+  return (
+    <LSection name="Servers" id="int-servers">
+      <LRows label="Servers">
+        <SegRow name="Agent-managed sandboxes" line="Skip the prompt when attaching servers agents create." value={value()} options={AGENT_SANDBOX_CHOICES} onChange={(v) => change(v)} />
+      </LRows>
+    </LSection>
+  );
+}
+
+// ------------------------------------------------------------------ the page
+
+/** One profile's page. */
+export function ProfilePage(props: { id: string; profile: string; go: GoTo }): JSX.Element {
+  const catalog = useCatalog();
+  const rows = integrationRows();
+  const entry = createMemo(() => entryOf(catalog(), props.id));
+  const profile = createMemo(() => (entry() ? profileBySlug(rows.profiles(), entry()!.id, props.profile) : undefined));
+  return (
+    <Show
+      when={entry() && profile()}
+      fallback={
+        <Show when={!entry() || rows.loaded()}>
+          <LPage>
+            <LEmpty text={entry() ? "This profile is no longer here." : "Nothing at this address"} />
+          </LPage>
+        </Show>
+      }
+    >
+      <Page entry={entry()!} p={profile()!} go={props.go} />
+    </Show>
+  );
+}
+
+function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
+  const rows = integrationRows();
+  const machines = useMachines();
+  const places = usePlaces();
+  const e = () => props.entry;
+  const p = () => props.p;
+  const k = () => connectionOf(rows.connections(), e().id);
+  const here = () => machineIn(machines(), profileMachine(k(), p()));
+  const git = () => isGitForge(e().id) || !!p().git_config;
+  return (
+    <LPage>
+      <SignIn entry={e()} k={k()} p={p()} />
+      <Show when={e().id === LINK_ID}>
+        <StripeLinkProfileWallet k={k()} p={p()} />
+      </Show>
+      <Show when={offeredLevels(e()).length}>
+        <CanDo entry={e()} p={p()} places={places()} />
+      </Show>
+      <Access entry={e()} p={p()} places={places()} />
+      <Show when={offersAgentSandboxes(e())}>
+        <AgentSandboxesRow p={p()} />
+      </Show>
+      <Show when={git()}>
+        <Git entry={e()} p={p()} here={here()} />
+      </Show>
+      <Remove entry={e()} k={k()} p={p()} here={here()} places={places()} go={props.go} />
+    </LPage>
+  );
+}
+
+/** Sign-in: who it is, how it got in, and whether it still is. */
+function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRow }): JSX.Element {
+  const machines = useMachines();
+  const pair = () => props.entry.auth === "extension_pair";
+  // A browser's page asks its machine once whether the browser answers: the row never says it.
+  if (pair()) void pairPoll(props.entry.id, props.p.id);
+  const way = () => wayOf(props.entry, props.p);
+  const provider = () => {
+    const id = props.p.provider || props.entry.setup.legacy_provider;
+    return id ? props.entry.setup.providers?.find((w) => w.id === id)?.name : undefined;
+  };
+  const s = () => signInState(props.entry, props.k, props.p, machines(), pair() ? browserOnline(props.entry.id, props.p) : undefined, hasFeature("vault_lease"));
+  const browser = () => {
+    const app = browserAppOf(props.p).toLowerCase();
+    const stores = props.entry.setup.extension_pair?.stores ?? [];
+    return (app && stores.find((q) => app === q.browser.toLowerCase() || app === q.name.toLowerCase() || app.includes(q.browser.toLowerCase()))?.name) || props.p.fields?.browser_name || props.p.name;
+  };
+  // With nothing to fix, the section's action tests this profile (every runtime; a hosted server's by the hub). A
+  // paired browser is tested on the integration's page, each browser in turn.
+  const [testing, setTesting] = createSignal(false);
+  const test = async () => {
+    if (testing()) return;
+    setTesting(true);
+    const failed = await testProfiles(props.entry, props.k, [props.p]);
+    setTesting(false);
+    const told = testedSays([props.p], failed);
+    if (told.fault) toast({ text: told.text, tone: "fault" });
+    else toast(told.text);
+  };
+  const action = () => {
+    const fix = s().fix;
+    if (fix) return { label: fix, onPress: () => openSetup({ integration: props.entry.id, again: props.p.id }) };
+    if (pair()) return undefined;
+    return { label: "Test connection", busy: testing() ? "Testing" : undefined, onPress: () => void test() };
+  };
+  const testToo = () => authStateOf(props.p) === "unchecked" && !!s().fix && !pair();
+  const checked = () => checkedSays(lastTested(`${props.entry.id}/${props.p.id}`, checkedAt(props.p)));
+  const err = () => healthError(props.p);
+  const rules = useRules();
+  const reauth = () => autoReauthSays(autoReauthOf(rules.rows(), props.entry.id, props.p.slug));
+  return (
+    <LSection name={signInTitle(props.entry)} id="int-sign-in" action={action()}>
+      <LRows label={signInTitle(props.entry)}>
+        <Show
+          when={pair()}
+          fallback={
+            <Show when={props.p.account_label}>
+              <LRow name="Account" value={props.p.account_label} />
+            </Show>
+          }
+        >
+          <LRow name={props.entry.setup.extension_pair?.stores_label ?? "Browser"} value={browser()} />
+          <LRow name="Machine" value={machineName(machines(), profileMachine(props.k, props.p))} />
+        </Show>
+        <Show when={provider()}>{(n) => <LRow name="Signs in with" value={n()} />}</Show>
+        <Show when={props.p.host}>{(h) => <LRow name="Server" end={<code title={h()}>{h()}</code>} />}</Show>
+        <For each={fieldFacts(way(), props.p.fields)}>{(f) => <LRow name={f.name} end={f.code ? <code title={f.value}>{f.value}</code> : undefined} value={f.code ? undefined : f.value} />}</For>
+        <LRow
+          name="Status"
+          line={s().why || undefined}
+          lineFault={s().fault && !!s().why}
+          value={testing() ? <Spin label="Testing" /> : s().word}
+          fault={!testing() && s().fault}
+          end={
+            // Unchecked with its sign-in as the section's action: Test connection stays here, for one that is fine.
+            testToo() && !testing() ? (
+              <button type="button" class="u-btn" onClick={() => void test()}>
+                Test connection
+              </button>
+            ) : undefined
+          }
+        />
+        <LRow name="Last checked" value={testing() ? undefined : checked()} />
+        <Show when={!testing() && err()}>
+          {(e) => (
+            <>
+              <LRow name="Last error" line={e()} class="um-int-err" />
+              <ErrorDetailsRow details={healthErrorDetails(props.p)} />
+            </>
+          )}
+        </Show>
+        <Show when={hasFeature("vault_lease") && isLeaseVault(props.entry)}>
+          <VaultRow integration={props.entry.id} profiles={[props.p]} />
+        </Show>
+        <Show when={autoReauthEligible(props.entry)}>
+          <LRow name={AUTO_REAUTH.name} line={rules.loaded() ? reauth().line : undefined} value={rules.loaded() ? reauth().value : undefined} label={rules.loaded() ? `${AUTO_REAUTH.name}: ${reauth().value}` : AUTO_REAUTH.name} onOpen={() => openIntegrations(props.entry.id)} />
+        </Show>
+      </LRows>
+    </LSection>
+  );
+}
+
+/** Can do: the level, the places it is held lower in, and what the level lets it do. */
+function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[] }): JSX.Element {
+  const rows = integrationRows();
+  const offered = () => offeredLevels(props.entry);
+  // A kept profile without a level reads as the hub's serde default (`standard`), never raised to the highest offered.
+  const own = () => (props.p.capability_tier ?? clampLevel(props.entry, "standard") ?? "standard") as Level;
+  const lower = () => offered().filter((l) => rankOf(l) < rankOf(own()));
+  /** The one level offered, where this profile is kept under it: agents can run nothing on it until it is raised. */
+  const raiseTo = () => (offered().length === 1 && rankOf(own()) < rankOf(offered()[0]!) ? offered()[0]! : null);
+  const policy = (pl: PlaceRef) => policyFor(rows.policies(), pl.place, props.entry.id);
+  // The places that name this profile, and the ones of those where it is held lower.
+  const named = () => props.places.filter((pl) => !policy(pl)?.all_profiles && namedLevel(policy(pl), props.p, offered()) !== NONE);
+  const limited = () => named().filter((pl) => rankOf(namedLevel(policy(pl), props.p, offered()) as Level) < rankOf(own()));
+  const free = () => named().filter((pl) => !limited().includes(pl));
+
+  const [raise, setRaise] = createSignal<Level | null>(null);
+  const [lowering, setLowering] = createSignal<Level | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  const lowerNow = async (to: Level): Promise<string> => {
+    const a = await profileUpdate({ profile: props.p.id, capability_tier: to });
+    return a.ok ? "" : plainWords(a.reason, "Not saved") || "Not saved";
+  };
+  const change = async (to: Level) => {
+    const how = levelChange(own(), to);
+    if (how === "same") return;
+    // A raise waits for a sign-in: the choice goes back, and the level rises only once the sign-in has answered.
+    if (how === "sign-in") return void setRaise(to);
+    // A hosted MCP server's sign-in is let go as the level is lowered: asked first, the choice goes back meanwhile.
+    if (lowerSignsOut(props.entry, props.p)) {
+      setWhy("");
+      return void setLowering(to);
+    }
+    const said = await lowerNow(to);
+    if (said) toast({ text: said, tone: "fault" });
+  };
+  const confirmLower = async () => {
+    const to = lowering();
+    if (!to || busy()) return;
+    setBusy(true);
+    const said = await lowerNow(to);
+    setBusy(false);
+    if (said) return void setWhy(said);
+    setLowering(null);
+    toast(`${props.p.name} lowered to ${levelWord(to)}`);
+  };
+  const signIn = () => {
+    const to = raise();
+    setRaise(null);
+    if (!to) return;
+    // The sign-in is at the level asked for; the record's level rises only once it has answered.
+    openSetup({ integration: props.entry.id, again: props.p.id, level: to, onDone: () => void profileUpdate({ profile: props.p.id, capability_tier: to }) });
+  };
+  const limit = (pl: PlaceRef, v: string) => setProfileAccess(props.entry.id, pl.place, policy(pl), props.p, v === FULL ? own() : (v as Level), offered(), profilesOf(rows.profiles(), props.entry.id)).then((a) => wroteOf(a));
+  const addLimit = (key: string) => {
+    const pl = free().find((x) => x.key === key);
+    const to = lower()[0];
+    if (pl && to) void limit(pl, to).then((w) => w !== true && toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" }));
+  };
+  const lines = () => scopesFor(wayOf(props.entry, props.p), own());
+  return (
+    <LSection name="Can do" id="int-can">
+      <LRows label="Can do">
+        {/* One level is said, not chosen; but a profile kept under it says so, with the way up. */}
+        <Show
+          when={offered().length > 1}
+          fallback={
+            <LRow
+              name="Level"
+              value={raiseTo() ? undefined : levelWord(own())}
+              line={raiseTo() ? `${levelWord(own())} is no longer offered. Agents cannot use this profile until you raise it.` : undefined}
+              end={raiseTo() ? <button type="button" class="u-btn" onClick={() => void change(raiseTo()!)}>{`Raise to ${levelWord(raiseTo()!)}`}</button> : undefined}
+            />
+          }
+        >
+          <SegRow name="Level" value={own()} options={levelChoices(props.entry)} onChange={(v) => change(v)} />
+        </Show>
+      </LRows>
+      <Show when={limited().length}>
+        <p class="um-int-say um-int-after">{`Held lower in ${said(limited().map((pl) => pl.name))}. Change it under Access.`}</p>
+      </Show>
+      <Scopes lines={lines()} code={lines().every((l) => RAW.test(l))} label={`What ${lowLevel(own())} lets it do`} />
+      <Show when={lower().length && free().length}>
+        <LActs>
+          <Menu
+            label="Add a limit in"
+            triggerClass="u-btn"
+            trigger={
+              <>
+                <Ic i="i-plus" class="u-ic" />
+                <span>Add a limit</span>
+              </>
+            }
+            items={free().map((pl) => ({ value: pl.key, label: pl.name }))}
+            onSelect={addLimit}
+          />
+        </LActs>
+      </Show>
+      <Confirm
+        open={!!raise()}
+        title={raise() ? raiseSays(props.entry, props.p, raise()!).title : ""}
+        lead={raise() ? raiseSays(props.entry, props.p, raise()!).lead : ""}
+        ok="Sign in again"
+        onOk={signIn}
+        onCancel={() => setRaise(null)}
+      />
+      <Confirm
+        open={!!lowering()}
+        title={lowering() ? lowerSays(props.p, lowering()!).title : ""}
+        lead={lowering() ? lowerSays(props.p, lowering()!).lead : ""}
+        ok="Lower"
+        busy={busy()}
+        why={why()}
+        onOk={() => void confirmLower()}
+        onCancel={() => setLowering(null)}
+      />
+    </LSection>
+  );
+}
+
+/** Access: the places this profile reaches, and its level in each. */
+function Access(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[] }): JSX.Element {
+  const rows = integrationRows();
+  const offered = () => offeredLevels(props.entry);
+  const policy = (pl: PlaceRef) => policyFor(rows.policies(), pl.place, props.entry.id);
+  const whole = () => props.places.filter((pl) => policy(pl)?.all_profiles);
+  const options = () => {
+    const up = levelsUpTo(offered(), props.p.capability_tier);
+    // "Can use" only where it offers no levels at all: a profile whose own level is under every offered one may be
+    // given nothing here (the hub would refuse it, and the resolver gives it nothing).
+    const can = offered().length ? [] : [{ value: props.p.capability_tier ?? "standard", name: "Can use" }];
+    return [{ value: NONE, name: "No access" }, ...(up.length ? up.map(levelOption) : can)];
+  };
+  const value = (pl: PlaceRef) => {
+    const v = namedLevel(policy(pl), props.p, offered());
+    return v !== NONE && !offered().length ? (props.p.capability_tier ?? "standard") : v;
+  };
+  return (
+    <LSection name="Access" id="int-reach">
+      <LRows label={`Who may use ${props.p.name}`}>
+        <For each={[...props.places]} keyed={(pl) => pl.key}>
+          {(pl) => (
+            <Show
+              when={!policy(pl())?.all_profiles}
+              fallback={<LRow name={pl().name} value={`Every profile, ${lowLevel(accessOf(policy(pl()), [props.p])[0]?.level ?? policy(pl())?.max_capability_tier ?? "standard")}`} />}
+            >
+              <LChoice name={pl().name} value={value(pl())} options={options()} onChange={(v) => setProfileAccess(props.entry.id, pl().place, policy(pl()), props.p, v as Level | typeof NONE, offered(), profilesOf(rows.profiles(), props.entry.id)).then((a) => wroteOf(a))} />
+            </Show>
+          )}
+        </For>
+      </LRows>
+      <Show when={whole().length}>
+        <p class="um-int-say um-int-after">{`${said(whole().map((pl) => pl.name))} ${whole().length === 1 ? "uses" : "use"} every ${props.entry.name} profile, this one too.`}</p>
+      </Show>
+    </LSection>
+  );
+}
+
+/** Git: how it clones, its key, pull requests, its server, and where it came from. */
+function Git(props: { entry: Entry; p: ProfileRow; here: string }): JSX.Element {
+  const accounts = gitRows();
+  const git = (): GitProfileConfig => props.p.git_config ?? { forge: props.entry.id };
+  const account = () => props.p.account_label || props.p.name;
+  const readOnly = () => props.p.capability_tier === "read_only";
+  const legacy = () => {
+    const id = git().legacy_git_account;
+    return id ? accounts.accounts().find((g) => str(g.id) === id) : undefined;
+  };
+  const save = (next: Partial<GitProfileConfig>) => profileUpdate({ profile: props.p.id, git: { ...git(), ...next } });
+  const [askSsh, setAskSsh] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  const clone = async (how: "https" | "ssh") => {
+    if (how === (git().clone_mode ?? "https")) return;
+    // SSH asks first where there is no key known yet: the choice goes back until it is agreed.
+    if (how === "ssh" && !git().ssh_key_summary) {
+      setWhy("");
+      return void setAskSsh(true);
+    }
+    const a = await save({ clone_mode: how });
+    if (!a.ok) toast({ text: plainWords(a.reason, "Not saved") || "Not saved", tone: "fault" });
+  };
+  /** SSH with the key the machine already has: Pill makes none, and says only what it did. */
+  const useSsh = async () => {
+    setBusy(true);
+    const a = await save({ clone_mode: "ssh" });
+    setBusy(false);
+    if (!a.ok) return void setWhy(plainWords(a.reason, "Not saved") || "Not saved");
+    setAskSsh(false);
+    toast("Clones with SSH");
+  };
+  return (
+    <LSection name="Git" id="int-git">
+      <LRows label="Git">
+        <SegRow
+          name="Clone with"
+          value={git().clone_mode ?? "https"}
+          options={[
+            { value: "https", name: "HTTPS" },
+            { value: "ssh", name: "SSH" },
+          ]}
+          onChange={(v) => clone(v)}
+        />
+        <Show when={git().clone_mode === "ssh"}>
+          <LRow name="SSH key" line={`On ${props.here}`} value={git().ssh_key_summary || "The machine's own"} />
+        </Show>
+        <LSwitch
+          name="Pull requests"
+          line={readOnly() ? "Read-only cannot open them." : undefined}
+          checked={!readOnly() && !!git().prs_enabled}
+          disabled={readOnly()}
+          onChange={async (on) => wroteOf(await save({ prs_enabled: on }))}
+        />
+        <Show when={git().base_url}>{(u) => <LRow name="Server" end={<code>{u()}</code>} />}</Show>
+        <Show when={legacy()}>{(g) => <LRow name="Git account" line="From Git settings" value={gitLabel(g())} />}</Show>
+      </LRows>
+      <Confirm
+        open={askSsh()}
+        title="Clone with SSH?"
+        lead={`${cap(props.here)} clones with its own SSH key for ${account()}. Pill cannot make one for it, so add a key to ${account()} on ${props.here} first if it has none.`}
+        ok="Use SSH"
+        busy={busy()}
+        why={why()}
+        onOk={() => void useSsh()}
+        onCancel={() => setAskSsh(false)}
+      />
+    </LSection>
+  );
+}
+
+/** Remove (or revoke a browser's pairing), last: the last profile's confirm disconnects the integration. */
+function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRow; here: string; places: readonly PlaceRef[]; go: GoTo }): JSX.Element {
+  const rows = integrationRows();
+  const wakes = useWakes(() => props.entry);
+  const [asking, setAsking] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [why, setWhy] = createSignal("");
+  const pair = () => props.entry.auth === "extension_pair";
+  const last = () => profilesOf(rows.profiles(), props.entry.id).length <= 1;
+  const says = () => removeSays(props.entry, props.p, last(), props.here);
+  const uses = () =>
+    props.places
+      .filter((pl) => {
+        const pol = policyFor(rows.policies(), pl.place, props.entry.id);
+        return !!pol && (pol.all_profiles || accessOf(pol, [props.p]).length > 0);
+      })
+      .map((pl) => pl.name);
+  const groups = () => [
+    { name: "Places", items: uses() },
+    { name: "Routines", items: last() ? wakes().map((w) => str(w.routine.name)).filter(Boolean) : [] },
+  ];
+  const go = async () => {
+    // Read before the call: the profiles change under the page as soon as it is answered.
+    const wasLast = last();
+    setBusy(true);
+    const node = profileMachine(props.k, props.p);
+    // The pairing revoked and the sign-in's secrets forgotten on its machine first, then the row (P1-2).
+    const a = wasLast && props.k ? await disconnectAll(props.entry.id, props.k.id, [props.p], { pair: pair(), node }) : await removeProfile(props.entry.id, props.p, { pair: pair(), node });
+    setBusy(false);
+    if (!a.ok) return void setWhy(plainWords(a.reason, "Not removed") || "Not removed");
+    setAsking(false);
+    const done = wasLast ? `${props.entry.name} disconnected` : pair() ? `${props.p.name}'s pairing revoked` : `${props.p.name} removed`;
+    toast(a.left ? `${done}.${leftSays(a, props.here, true)}` : done);
+    props.go("integrations", wasLast ? [] : [props.entry.id]);
+  };
+  return (
+    <>
+      <LDanger
+        label={pair() ? "Revoke pairing" : `Remove ${props.p.name}`}
+        onPress={() => {
+          setWhy("");
+          setAsking(true);
+        }}
+      />
+      <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} danger busy={busy()} why={why()} onOk={() => void go()} onCancel={() => setAsking(false)}>
+        <StopsRows groups={groups()} />
+      </Confirm>
+    </>
+  );
+}

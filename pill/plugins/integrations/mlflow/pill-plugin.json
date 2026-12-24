@@ -1,0 +1,393 @@
+{
+  "spec": 1,
+  "id": "dev.pill.mlflow",
+  "name": "MLflow",
+  "aliases": [
+    "experiment tracking",
+    "ML experiments",
+    "model registry"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Compare machine learning runs, metrics and traces",
+  "about": "Reads experiments, runs, metrics and traces from your tracking server or a local store, and fetches run artifacts.",
+  "tags": [
+    "machine-learning",
+    "experiments",
+    "metrics",
+    "runs",
+    "model-tracking",
+    "traces",
+    "mlops",
+    "artifacts",
+    "evaluation"
+  ],
+  "setup_url": "https://mlflow.org/docs/latest/ml/tracking/",
+  "setup_note": "Give your tracking server's address. Left empty, MLflow uses the local store in the folder an agent works in, and creates mlflow.db there if none exists.",
+  "category": "research_data",
+  "subcategory": "notebooks_data",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/mlflow/mlflow",
+  "binary_name": "mlflow",
+  "install": {
+    "strategy": "uv",
+    "version": "3.18.2",
+    "package_spec": "mlflow",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "mlflow",
+    "env_overrides": {
+      "MLFLOW_DISABLE_TELEMETRY": "true"
+    },
+    "blocked_subcommands": [
+      [
+        "server"
+      ],
+      [
+        "ui"
+      ],
+      [
+        "demo"
+      ],
+      [
+        "mcp"
+      ],
+      [
+        "run"
+      ],
+      [
+        "gc"
+      ],
+      [
+        "db"
+      ],
+      [
+        "migrate-filestore"
+      ],
+      [
+        "sagemaker"
+      ],
+      [
+        "deployments"
+      ],
+      [
+        "models"
+      ],
+      [
+        "agent"
+      ],
+      [
+        "assistant"
+      ],
+      [
+        "autolog"
+      ],
+      [
+        "crypto"
+      ],
+      [
+        "doctor"
+      ],
+      [
+        "skills"
+      ],
+      [
+        "ai-commands",
+        "run"
+      ],
+      [
+        "scorers",
+        "register-llm-judge"
+      ],
+      [
+        "traces",
+        "evaluate"
+      ],
+      [
+        "gateway"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--env-file"
+      },
+      {
+        "flag": "--backend-store-uri"
+      },
+      {
+        "subcommand": [
+          "artifacts",
+          "download"
+        ],
+        "flag": "--artifact-uri"
+      },
+      {
+        "subcommand": [
+          "artifacts",
+          "download"
+        ],
+        "flag": "-u"
+      },
+      {
+        "subcommand": [
+          "experiments",
+          "create"
+        ],
+        "flag": "--artifact-location",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "experiments",
+          "create"
+        ],
+        "flag": "-l",
+        "tier": "standard"
+      },
+      {
+        "subcommand": [
+          "experiments",
+          "csv"
+        ],
+        "flag": "--filename",
+        "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "experiments",
+          "csv"
+        ],
+        "flag": "-o",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "experiments",
+          "search"
+        ],
+        [
+          "experiments",
+          "get"
+        ],
+        [
+          "experiments",
+          "csv"
+        ],
+        [
+          "runs",
+          "list"
+        ],
+        [
+          "runs",
+          "describe"
+        ],
+        [
+          "artifacts",
+          "list"
+        ],
+        [
+          "traces",
+          "search"
+        ],
+        [
+          "traces",
+          "get"
+        ],
+        [
+          "traces",
+          "get-assessment"
+        ],
+        [
+          "datasets",
+          "list"
+        ],
+        [
+          "scorers",
+          "list"
+        ],
+        [
+          "ai-commands",
+          "list"
+        ],
+        [
+          "ai-commands",
+          "get"
+        ]
+      ],
+      "standard": [
+        [
+          "experiments",
+          "search"
+        ],
+        [
+          "experiments",
+          "get"
+        ],
+        [
+          "experiments",
+          "csv"
+        ],
+        [
+          "runs",
+          "list"
+        ],
+        [
+          "runs",
+          "describe"
+        ],
+        [
+          "artifacts",
+          "list"
+        ],
+        [
+          "artifacts",
+          "download"
+        ],
+        [
+          "traces",
+          "search"
+        ],
+        [
+          "traces",
+          "get"
+        ],
+        [
+          "traces",
+          "get-assessment"
+        ],
+        [
+          "datasets",
+          "list"
+        ],
+        [
+          "scorers",
+          "list"
+        ],
+        [
+          "ai-commands",
+          "list"
+        ],
+        [
+          "ai-commands",
+          "get"
+        ],
+        [
+          "experiments",
+          "create"
+        ],
+        [
+          "experiments",
+          "rename"
+        ],
+        [
+          "runs",
+          "create"
+        ],
+        [
+          "runs",
+          "link-traces"
+        ],
+        [
+          "artifacts",
+          "log-artifact"
+        ],
+        [
+          "artifacts",
+          "log-artifacts"
+        ],
+        [
+          "traces",
+          "set-tag"
+        ],
+        [
+          "traces",
+          "log-feedback"
+        ],
+        [
+          "traces",
+          "log-expectation"
+        ],
+        [
+          "traces",
+          "update-assessment"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "fields": [
+      {
+        "name": "tracking_uri",
+        "label": "Tracking server",
+        "env": "MLFLOW_TRACKING_URI",
+        "required": false,
+        "placeholder": "https://mlflow.example.com",
+        "hint": "Your MLflow tracking server's address. Empty: the local store in the folder an agent works in (mlflow.db, created there if missing, or mlruns).",
+        "pattern": "^(https?://[A-Za-z0-9.-]+(:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s]*)?|file:///[^\\s]+|sqlite:///[^\\s]+)$",
+        "code": true
+      }
+    ],
+    "secrets": [
+      {
+        "name": "token",
+        "label": "Access token",
+        "env": "MLFLOW_TRACKING_TOKEN",
+        "required": false,
+        "create_note": "Only for a tracking server that asks for a bearer token. Leave empty otherwise."
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "MLflow: search experiments, list and describe runs, compare metrics, search traces, download run artifacts.",
+    "recommend_when": "Use for ML experiment tracking in MLflow: find experiments, list and compare runs by metric, read a run's params, metrics and tags, search GenAI traces, and download run artifacts. Not for training models or serving them.",
+    "capability_tags": [
+      "experiments",
+      "runs",
+      "metrics",
+      "traces",
+      "artifacts",
+      "mlops"
+    ],
+    "quick_examples": [
+      "mlflow experiments search --view all",
+      "mlflow runs list --experiment-id 1",
+      "mlflow runs describe --run-id <run_id>",
+      "mlflow experiments csv --experiment-id 1",
+      "mlflow traces search --experiment-id 1 --max-results 20"
+    ],
+    "safety_notes": [
+      "Read-only searches, lists, describes and prints (experiments csv prints to the screen; -o/--filename is Standard). Standard adds downloading artifacts to disk, writing a csv, creating experiments and runs, logging artifacts and tagging or scoring traces. Deleting or restoring experiments, runs and traces is Admin; agents are told to ask the member first.",
+      "Artifacts come only from the configured tracking server, by run id: artifacts download -u/--artifact-uri is refused at every level (it would send the access token to any address), and experiments create --artifact-location/-l is Admin only.",
+      "Tracking servers, the UI, the gateway, the MCP server, model serving, deployments, projects (`run`), database tools, `gc` (permanent deletion), skills, autolog and agent setup are refused, as are --env-file and --backend-store-uri.",
+      "With no tracking server set, the first call in a folder creates mlflow.db there.",
+      "Telemetry is off: MLFLOW_DISABLE_TELEMETRY=true. MLflow does not read DO_NOT_TRACK=1 as a no."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

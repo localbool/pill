@@ -1,0 +1,306 @@
+{
+  "version": "2026-12-21.2",
+  "fetched": "2026-12-21",
+  "sources": {
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    "openai": "https://developers.openai.com/api/docs/pricing",
+    "google": "https://aistudio.google.com/docs/pricing"
+  },
+  "about": "API list prices, USD per million tokens. tier 0 standard, 1 long context (prompt above tier_over), 2 fast mode, 3 batch. write_short is the 5 m (Anthropic) or 30 m (OpenAI) cache write, write_long the 1 h or 12 h one; a missing write is billed at the input rate. from is the provider's own effective date. geo_us multiplies every rate of a US-only request. aliases are other names of the same model (router and harness spellings); provider prefixes, dates, effort suffixes and Bedrock/Vertex/OpenRouter forms are normalised in code. plans are the built-in subscription and pay-as-you-go plans of the supported harnesses, usd_month list price per seat.",
+  "models": [
+    { "id": "claude-fable-5-2", "name": "Claude Fable 5.2", "provider": "anthropic", "geo_us": 1.1, "aliases": ["fable", "claude-fable"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 8, "out": 40, "read": 0.20, "write_short": 10, "write_long": 16 },
+      { "tier": 2, "from": "2000-01-01", "in": 16, "out": 80 } ] },
+    { "id": "claude-fable-5-1", "name": "Claude Fable 5.1", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 0.25, "write_short": 12.5, "write_long": 20 } ] },
+    { "id": "claude-opus-5-6", "name": "Claude Opus 5.6", "provider": "anthropic", "geo_us": 1.1, "aliases": ["opus", "claude-opus"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 8 } ] },
+    { "id": "claude-opus-5-5", "name": "Claude Opus 5.5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 8 },
+      { "tier": 2, "from": "2000-01-01", "in": 8, "out": 40 } ] },
+    { "id": "claude-opus-5", "name": "Claude Opus 5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 10 },
+      { "tier": 2, "from": "2000-01-01", "in": 10, "out": 50 } ] },
+    { "id": "claude-opus-4-8", "name": "Claude Opus 4.8", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 10 },
+      { "tier": 2, "from": "2000-01-01", "in": 10, "out": 50 } ] },
+    { "id": "claude-opus-4-7", "name": "Claude Opus 4.7", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 10 } ] },
+    { "id": "claude-opus-4-6", "name": "Claude Opus 4.6", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 10 } ] },
+    { "id": "claude-opus-4-5", "name": "Claude Opus 4.5", "provider": "anthropic", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 10 } ] },
+    { "id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "provider": "anthropic", "geo_us": 1.1, "aliases": ["sonnet", "claude-sonnet"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10, "write_short": 2.5, "write_long": 4 } ] },
+    { "id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10, "write_short": 2.5, "write_long": 4 } ] },
+    { "id": "claude-sonnet-5", "name": "Claude Sonnet 5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.20, "write_short": 2.5, "write_long": 4 } ] },
+    { "id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.30, "write_short": 3.75, "write_long": 6 } ] },
+    { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "provider": "anthropic", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.30, "write_short": 3.75, "write_long": 6 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 200000, "in": 6, "out": 22.5, "read": 0.60, "write_short": 7.5, "write_long": 12 } ] },
+    { "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "provider": "anthropic", "geo_us": 1.1, "aliases": ["haiku", "claude-haiku"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.50, "read": 0.01, "write_short": 0.125, "write_long": 0.20 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 100000, "in": 0.50, "out": 2.50, "read": 0.05, "write_short": 0.625, "write_long": 1 } ] },
+    { "id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "provider": "anthropic", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.10, "write_short": 1.25, "write_long": 2 } ] },
+    { "id": "claude-fable-5", "name": "Claude Fable 5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 1.00, "write_short": 12.5, "write_long": 20 } ] },
+    { "id": "claude-mythos-5-2", "name": "Claude Mythos 5.2", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 8, "out": 40, "read": 0.20, "write_short": 10, "write_long": 16 },
+      { "tier": 2, "from": "2000-01-01", "in": 16, "out": 80 } ] },
+    { "id": "claude-mythos-5-1", "name": "Claude Mythos 5.1", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 0.25, "write_short": 12.5, "write_long": 20 } ] },
+    { "id": "claude-mythos-5", "name": "Claude Mythos 5", "provider": "anthropic", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 1.00, "write_short": 12.5, "write_long": 20 } ] },
+    { "id": "claude-mythos-preview", "name": "Claude Mythos Preview", "provider": "anthropic", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 25, "out": 125, "read": 2.50, "write_short": 31.25, "write_long": 50 } ] },
+    { "id": "claude-opus-4-1", "name": "Claude Opus 4.1", "provider": "anthropic", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 15, "out": 75, "read": 1.50, "write_short": 18.75, "write_long": 30 } ] },
+    { "id": "claude-opus-4", "name": "Claude Opus 4", "provider": "anthropic", "aliases": ["claude-opus-4-0"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 15, "out": 75, "read": 1.50, "write_short": 18.75, "write_long": 30 } ] },
+    { "id": "claude-sonnet-4", "name": "Claude Sonnet 4", "provider": "anthropic", "aliases": ["claude-sonnet-4-0"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.30, "write_short": 3.75, "write_long": 6 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 200000, "in": 6, "out": 22.5, "read": 0.60, "write_short": 7.5, "write_long": 12 } ] },
+    { "id": "claude-3-7-sonnet", "name": "Claude Sonnet 3.7", "provider": "anthropic", "aliases": ["claude-sonnet-3-7"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.30, "write_short": 3.75, "write_long": 6 } ] },
+    { "id": "claude-3-5-sonnet", "name": "Claude Sonnet 3.5", "provider": "anthropic", "aliases": ["claude-sonnet-3-5"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.30, "write_short": 3.75, "write_long": 6 } ] },
+    { "id": "claude-3-5-haiku", "name": "Claude Haiku 3.5", "provider": "anthropic", "aliases": ["claude-haiku-3-5"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.80, "out": 4, "read": 0.08, "write_short": 1, "write_long": 1.6 } ] },
+    { "id": "claude-3-opus", "name": "Claude Opus 3", "provider": "anthropic", "aliases": ["claude-opus-3"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 15, "out": 75, "read": 1.50, "write_short": 18.75, "write_long": 30 } ] },
+    { "id": "claude-3-sonnet", "name": "Claude Sonnet 3", "provider": "anthropic", "aliases": ["claude-sonnet-3"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15 } ] },
+    { "id": "claude-3-haiku", "name": "Claude Haiku 3", "provider": "anthropic", "aliases": ["claude-haiku-3"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.25, "out": 1.25, "read": 0.03, "write_short": 0.30, "write_long": 0.50 } ] },
+
+    { "id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "provider": "openai", "geo_us": 1.1, "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 8, "out": 40, "read": 0.40, "write_short": 10, "write_long": 20 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 16, "out": 60, "read": 0.80, "write_short": 20, "write_long": 40 },
+      { "tier": 2, "from": "2000-01-01", "in": 16, "out": 80, "read": 0.80, "write_short": 20, "write_long": 40 },
+      { "tier": 3, "from": "2000-01-01", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 10 } ] },
+    { "id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 8, "out": 40, "read": 0.40, "write_short": 10, "write_long": 20 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 16, "out": 60, "read": 0.80, "write_short": 20, "write_long": 40 },
+      { "tier": 3, "from": "2000-01-01", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 10 } ] },
+    { "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10, "write_short": 2.5, "write_long": 5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 4, "out": 15, "read": 0.20, "write_short": 5, "write_long": 10 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.05, "write_short": 1.25, "write_long": 2.5 } ] },
+    { "id": "gpt-6-astra", "name": "GPT-6 Astra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 1.00, "write_short": 12.5, "write_long": 25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 20, "out": 75, "read": 2.00, "write_short": 25, "write_long": 50 },
+      { "tier": 3, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 12.5 } ] },
+    { "id": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10, "write_short": 2.5, "write_long": 5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 4, "out": 15, "read": 0.20, "write_short": 5, "write_long": 10 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.05, "write_short": 1.25, "write_long": 2.5 } ] },
+    { "id": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.05, "write_short": 1.25, "write_long": 2.5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 2, "out": 7.5, "read": 0.10, "write_short": 2.5, "write_long": 5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.5, "out": 2.5, "read": 0.025, "write_short": 0.625, "write_long": 1.25 } ] },
+    { "id": "gpt-6-sol", "name": "GPT-6 Sol", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.20, "write_short": 2.5, "write_long": 5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 4, "out": 15, "read": 0.40, "write_short": 5, "write_long": 10 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.10, "write_short": 1.25, "write_long": 2.5 } ] },
+    { "id": "gpt-6-luna", "name": "GPT-6 Luna", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.50, "read": 0.01, "write_short": 0.125, "write_long": 0.25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 0.20, "out": 0.75, "read": 0.02, "write_short": 0.25, "write_long": 0.5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.05, "out": 0.25, "read": 0.005, "write_short": 0.0625, "write_long": 0.125 } ] },
+    { "id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 4, "out": 20, "read": 0.40, "write_short": 5, "write_long": 10 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 8, "out": 30, "read": 0.80, "write_short": 10, "write_long": 20 },
+      { "tier": 3, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.20, "write_short": 2.5, "write_long": 5 } ] },
+    { "id": "gpt-5.6-terra", "name": "GPT-5.6 Terra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 12, "read": 0.20, "write_short": 2.5, "write_long": 5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 4, "out": 18, "read": 0.40, "write_short": 5, "write_long": 10 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 6, "read": 0.10, "write_short": 1.25, "write_long": 2.5 } ] },
+    { "id": "gpt-5.5", "name": "GPT-5.5", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 5, "out": 30, "read": 0.50 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 10, "out": 45, "read": 1.00 },
+      { "tier": 3, "from": "2000-01-01", "in": 2.5, "out": 15, "read": 0.25 } ] },
+    { "id": "gpt-5.4", "name": "GPT-5.4", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2.5, "out": 15, "read": 0.25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 5, "out": 22.5, "read": 0.50 },
+      { "tier": 3, "from": "2000-01-01", "in": 1.25, "out": 7.5, "read": 0.125 } ] },
+    { "id": "gpt-5.3-codex", "name": "GPT-5.3 Codex", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.75, "out": 14, "read": 0.175 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.875, "out": 7, "read": 0.0875 } ] },
+    { "id": "gpt-5.2", "name": "GPT-5.2", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.75, "out": 14, "read": 0.175 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.875, "out": 7, "read": 0.0875 } ] },
+    { "id": "o3", "name": "o3", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 8, "read": 0.50 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 4, "read": 0.25 } ] },
+    { "id": "gpt-6.2-terra", "name": "GPT-6.2 Terra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.05, "write_short": 1.25, "write_long": 2.5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 2, "out": 7.5, "read": 0.10, "write_short": 2.5, "write_long": 5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.5, "out": 2.5, "read": 0.025, "write_short": 0.625, "write_long": 1.25 } ] },
+    { "id": "gpt-6.2-luna", "name": "GPT-6.2 Luna", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.50, "read": 0.01, "write_short": 0.125, "write_long": 0.25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 0.20, "out": 0.75, "read": 0.02, "write_short": 0.25, "write_long": 0.5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.05, "out": 0.25, "read": 0.005, "write_short": 0.0625, "write_long": 0.125 } ] },
+    { "id": "gpt-6.1-astra", "name": "GPT-6.1 Astra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 10, "out": 50, "read": 1.00, "write_short": 12.5, "write_long": 25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 20, "out": 75, "read": 2.00, "write_short": 25, "write_long": 50 },
+      { "tier": 3, "from": "2000-01-01", "in": 5, "out": 25, "read": 0.50, "write_short": 6.25, "write_long": 12.5 } ] },
+    { "id": "gpt-6.1-luna", "name": "GPT-6.1 Luna", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.50, "read": 0.01, "write_short": 0.125, "write_long": 0.25 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 0.20, "out": 0.75, "read": 0.02, "write_short": 0.25, "write_long": 0.5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.05, "out": 0.25, "read": 0.005, "write_short": 0.0625, "write_long": 0.125 } ] },
+    { "id": "gpt-6-terra", "name": "GPT-6 Terra", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1, "out": 5, "read": 0.05, "write_short": 1.25, "write_long": 2.5 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 272000, "in": 2, "out": 7.5, "read": 0.10, "write_short": 2.5, "write_long": 5 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.5, "out": 2.5, "read": 0.025, "write_short": 0.625, "write_long": 1.25 } ] },
+    { "id": "gpt-5.2-codex", "name": "GPT-5.2 Codex", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.75, "out": 14, "read": 0.175 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.875, "out": 7, "read": 0.0875 } ] },
+    { "id": "gpt-5.1", "name": "GPT-5.1", "provider": "openai", "aliases": ["gpt-5.1-chat"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.625, "out": 5, "read": 0.0625 } ] },
+    { "id": "gpt-5.1-codex", "name": "GPT-5.1 Codex", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.625, "out": 5, "read": 0.0625 } ] },
+    { "id": "gpt-5.1-codex-max", "name": "GPT-5.1 Codex Max", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.625, "out": 5, "read": 0.0625 } ] },
+    { "id": "gpt-5.1-codex-mini", "name": "GPT-5.1 Codex Mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.25, "out": 2, "read": 0.025 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.125, "out": 1, "read": 0.0125 } ] },
+    { "id": "gpt-5", "name": "GPT-5", "provider": "openai", "aliases": ["gpt-5-chat"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.625, "out": 5, "read": 0.0625 } ] },
+    { "id": "gpt-5-codex", "name": "GPT-5 Codex", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.625, "out": 5, "read": 0.0625 } ] },
+    { "id": "gpt-5-codex-mini", "name": "GPT-5 Codex Mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.25, "out": 2, "read": 0.025 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.125, "out": 1, "read": 0.0125 } ] },
+    { "id": "gpt-5-mini", "name": "GPT-5 mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.25, "out": 2, "read": 0.025 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.125, "out": 1, "read": 0.0125 } ] },
+    { "id": "gpt-5-nano", "name": "GPT-5 nano", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.05, "out": 0.40, "read": 0.005 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.025, "out": 0.20, "read": 0.0025 } ] },
+    { "id": "gpt-5-pro", "name": "GPT-5 pro", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 15, "out": 120 },
+      { "tier": 3, "from": "2000-01-01", "in": 7.5, "out": 60 } ] },
+    { "id": "gpt-4.1", "name": "GPT-4.1", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 8, "read": 0.50 },
+      { "tier": 3, "from": "2000-01-01", "in": 1, "out": 4, "read": 0.25 } ] },
+    { "id": "gpt-4.1-mini", "name": "GPT-4.1 mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.40, "out": 1.60, "read": 0.10 } ] },
+    { "id": "gpt-4.1-nano", "name": "GPT-4.1 nano", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.40, "read": 0.025 } ] },
+    { "id": "gpt-4o", "name": "GPT-4o", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2.5, "out": 10, "read": 1.25 },
+      { "tier": 3, "from": "2000-01-01", "in": 1.25, "out": 5, "read": 0.625 } ] },
+    { "id": "gpt-4o-mini", "name": "GPT-4o mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.15, "out": 0.60, "read": 0.075 } ] },
+    { "id": "o3-pro", "name": "o3-pro", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 20, "out": 80 },
+      { "tier": 3, "from": "2000-01-01", "in": 10, "out": 40 } ] },
+    { "id": "o3-mini", "name": "o3-mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.10, "out": 4.40, "read": 0.55 } ] },
+    { "id": "o4-mini", "name": "o4-mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.10, "out": 4.40, "read": 0.275 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.55, "out": 2.20, "read": 0.1375 } ] },
+    { "id": "o1", "name": "o1", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 15, "out": 60, "read": 7.50 } ] },
+    { "id": "o1-mini", "name": "o1-mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.10, "out": 4.40, "read": 0.55 } ] },
+    { "id": "codex-mini", "name": "codex-mini", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.50, "out": 6, "read": 0.375 } ] },
+    { "id": "gpt-oss-120b", "name": "gpt-oss-120b", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.15, "out": 0.60 } ] },
+    { "id": "gpt-oss-20b", "name": "gpt-oss-20b", "provider": "openai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.05, "out": 0.20 } ] },
+
+    { "id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10 },
+      { "tier": 0, "from": "2026-12-01", "in": 4, "out": 20, "read": 0.20 },
+      { "tier": 0, "from": "2027-01-12", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 5 } ] },
+    { "id": "gemini-4-argon", "name": "Gemini 4 Argon", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 10, "read": 0.10 },
+      { "tier": 0, "from": "2026-12-01", "in": 4, "out": 20, "read": 0.20 },
+      { "tier": 0, "from": "2027-01-12", "in": 4, "out": 20, "read": 0.20, "write_short": 5, "write_long": 5 } ] },
+    { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.15 },
+      { "tier": 0, "from": "2027-01-12", "in": 3, "out": 15, "read": 0.15, "write_short": 3.75, "write_long": 3.75 } ] },
+    { "id": "gemini-4-neon-control", "name": "Gemini 4 Neon Control", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.15 },
+      { "tier": 0, "from": "2027-01-12", "in": 3, "out": 15, "read": 0.15, "write_short": 3.75, "write_long": 3.75 } ] },
+    { "id": "gemini-helium", "name": "Gemini Helium", "provider": "google", "aliases": ["gemini-4-helium"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.5, "out": 7.5, "read": 0.075 },
+      { "tier": 2, "from": "2000-01-01", "in": 2.7, "out": 13.5, "read": 0.135 },
+      { "tier": 3, "from": "2000-01-01", "in": 0.75, "out": 3.75, "read": 0.0375 } ] },
+    { "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.5, "out": 7.5, "read": 0.075 },
+      { "tier": 0, "from": "2027-01-12", "in": 1.5, "out": 7.5, "read": 0.075, "write_short": 1.875, "write_long": 1.875 } ] },
+    { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.75, "out": 3.75, "read": 0.075 },
+      { "tier": 0, "from": "2027-01-01", "in": 1.5, "out": 7.5, "read": 0.15 } ] },
+    { "id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.75, "out": 3.75, "read": 0.075 },
+      { "tier": 0, "from": "2027-01-01", "in": 1.5, "out": 7.5, "read": 0.15 } ] },
+    { "id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.30, "out": 2.50, "read": 0.03 } ] },
+    { "id": "gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview", "provider": "google", "aliases": ["gemini-3.1-pro"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 12, "read": 0.20 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 200000, "in": 4, "out": 18, "read": 0.40 } ] },
+    { "id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.75, "out": 3.75, "read": 0.075 } ] },
+    { "id": "gemini-3-pro-preview", "name": "Gemini 3 Pro Preview", "provider": "google", "aliases": ["gemini-3-pro"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 2, "out": 12, "read": 0.20 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 200000, "in": 4, "out": 18, "read": 0.40 } ] },
+    { "id": "gemini-3-flash-preview", "name": "Gemini 3 Flash Preview", "provider": "google", "aliases": ["gemini-3-flash"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.50, "out": 3, "read": 0.05 } ] },
+    { "id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "provider": "google", "aliases": ["gemini-2.5-pro-preview"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 10, "read": 0.125 },
+      { "tier": 1, "from": "2000-01-01", "tier_over": 200000, "in": 2.5, "out": 15, "read": 0.25 } ] },
+    { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.30, "out": 2.50, "read": 0.03 } ] },
+    { "id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.40, "read": 0.01 } ] },
+    { "id": "gemini-2.0-flash", "name": "Gemini 2.0 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.10, "out": 0.40, "read": 0.025 } ] },
+    { "id": "gemini-2.0-flash-lite", "name": "Gemini 2.0 Flash-Lite", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.075, "out": 0.30 } ] },
+    { "id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 1.25, "out": 5, "read": 0.3125 } ] },
+    { "id": "gemini-1.5-flash", "name": "Gemini 1.5 Flash", "provider": "google", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.075, "out": 0.30, "read": 0.01875 } ] },
+
+    { "id": "grok-4", "name": "Grok 4", "provider": "xai", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 3, "out": 15, "read": 0.75 } ] },
+    { "id": "grok-code-fast-1", "name": "Grok Code Fast 1", "provider": "xai", "aliases": ["grok-code", "grok-code-fast"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.20, "out": 1.50, "read": 0.02 } ] },
+    { "id": "kimi-k2", "name": "Kimi K2", "provider": "moonshot", "aliases": ["kimi-k2-instruct", "kimi-k2-0905"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.60, "out": 2.50, "read": 0.15 } ] },
+    { "id": "glm-4.6", "name": "GLM 4.6", "provider": "zhipu", "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.60, "out": 2.20, "read": 0.11 } ] },
+    { "id": "qwen3-coder", "name": "Qwen3 Coder", "provider": "alibaba", "aliases": ["qwen3-coder-480b-a35b-instruct"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.22, "out": 0.95 } ] },
+    { "id": "deepseek-v3.2", "name": "DeepSeek V3.2", "provider": "deepseek", "aliases": ["deepseek-chat", "deepseek-reasoner"], "rates": [
+      { "tier": 0, "from": "2000-01-01", "in": 0.28, "out": 0.42, "read": 0.028 } ] }
+  ],
+  "plans": [
+    { "id": "claude-pro", "name": "Claude Pro", "harness": "claude-code", "provider": "anthropic", "usd_month": 20, "kind": "subscription" },
+    { "id": "claude-max-5x", "name": "Claude Max 5x", "harness": "claude-code", "provider": "anthropic", "usd_month": 100, "kind": "subscription" },
+    { "id": "claude-max-20x", "name": "Claude Max 20x", "harness": "claude-code", "provider": "anthropic", "usd_month": 200, "kind": "subscription" },
+    { "id": "claude-team", "name": "Claude Team", "harness": "claude-code", "provider": "anthropic", "usd_month": 30, "kind": "subscription" },
+    { "id": "anthropic-api", "name": "Anthropic API", "harness": "claude-code", "harnesses": ["claude-code", "opencode"], "provider": "anthropic", "usd_month": 0, "kind": "payg" },
+    { "id": "chatgpt-plus", "name": "ChatGPT Plus", "harness": "codex", "provider": "openai", "usd_month": 20, "kind": "subscription" },
+    { "id": "chatgpt-pro", "name": "ChatGPT Pro", "harness": "codex", "provider": "openai", "usd_month": 200, "kind": "subscription" },
+    { "id": "chatgpt-business", "name": "ChatGPT Business", "harness": "codex", "provider": "openai", "usd_month": 30, "kind": "subscription" },
+    { "id": "openai-api", "name": "OpenAI API", "harness": "codex", "harnesses": ["codex", "opencode"], "provider": "openai", "usd_month": 0, "kind": "payg" },
+    { "id": "google-ai-pro", "name": "Google AI Pro", "harness": "antigravity", "provider": "google", "usd_month": 19.99, "kind": "subscription" },
+    { "id": "google-ai-ultra", "name": "Google AI Ultra", "harness": "antigravity", "provider": "google", "usd_month": 249.99, "kind": "subscription" },
+    { "id": "gemini-api", "name": "Gemini API", "harness": "opencode", "provider": "google", "usd_month": 0, "kind": "payg" },
+    { "id": "opencode-zen", "name": "OpenCode Zen", "harness": "opencode", "provider": "opencode", "usd_month": 0, "kind": "payg" },
+    { "id": "openrouter", "name": "OpenRouter", "harness": "opencode", "provider": "openrouter", "usd_month": 0, "kind": "payg" }
+  ]
+}

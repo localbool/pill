@@ -1,0 +1,5 @@
+{"expect":"initialize","bind":{"$ID:init":["id"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:init","result":{"serverInfo":{"name":"muse","version":"1.4.3"},"schema":{"version":1,"fingerprint":"sha256:fake"},"grantedCapabilities":["sessionMcp"]}}}
+{"expect":"initialized"}
+{"expect":"session/start"}
+{"sleep":30000}

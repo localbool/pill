@@ -1,0 +1,77 @@
+{
+  "spec": 1,
+  "id": "dev.pill.perplexity",
+  "name": "Perplexity",
+  "aliases": ["pplx", "web search", "deep research"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Web answers with sources, and deep research",
+  "about": "Every answer cites its sources, and deep research gathers many of them into one report.",
+  "tags": ["search", "research", "web", "answers", "citations", "news", "fact-check", "deep-research", "sources", "current-events", "papers"],
+  "setup_url": "https://console.perplexity.ai/project/keys",
+  "setup_note": "Create an API key in the Perplexity API console. Calls are billed to that API account. Setup checks the key with one small search, billed as one Search API request.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/perplexityai/modelcontextprotocol",
+  "binary_name": "perplexity-mcp",
+  "install": {
+    "strategy": "npm",
+    "version": "1.5.0",
+    "package_spec": "@perplexity-ai/mcp-server",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "perplexity-mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "test_metered": true,
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "PERPLEXITY_API_KEY",
+        "label": "API key",
+        "create_url": "https://console.perplexity.ai/project/keys",
+        "create_note": "Open API Keys and generate a new key. Add credit to the API account first.",
+        "placeholder": "pplx-...",
+        "hint": "An API key, not a Perplexity Pro subscription: API calls are billed separately."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "perplexity_search",
+      "arguments": { "query": "Perplexity API", "max_results": 1, "max_tokens_per_page": 256 }
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Perplexity (read-only MCP): web search, cited answers, step-by-step reasoning and multi-source deep research.",
+    "recommend_when": "Use for recent web research: find quick cited answers, the latest news, recent papers, fact checks and multi-source deep research reports with sources; read-only. Not for one web page (Web Browser) or biomedical papers (BioMCP).",
+    "capability_tags": ["search", "research", "web", "citations", "news", "deep-research", "fact-check"],
+    "quick_examples": [
+      "perplexity_search: latest news on a topic, with a recency filter",
+      "perplexity_ask: a quick question answered with citations",
+      "perplexity_research: an in-depth report (slow, can take minutes; this version leaves out its source list)"
+    ],
+    "safety_notes": [
+      "Every call is billed to the member's Perplexity API account; perplexity_research and perplexity_reason cost the most, so use perplexity_search or perplexity_ask first.",
+      "Questions are sent to Perplexity: keep secrets and private personal data out of them unless the member asks.",
+      "perplexity_research in this pinned version returns [web:N] markers without its Citations list: use perplexity_ask or perplexity_search when the answer needs source URLs."
+    ]
+  },
+  "permissions": {
+    "network": ["api.perplexity.ai"]
+  }
+}

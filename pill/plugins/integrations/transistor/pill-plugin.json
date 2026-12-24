@@ -1,0 +1,80 @@
+{
+  "spec": 1,
+  "id": "dev.pill.transistor",
+  "name": "Transistor",
+  "aliases": ["Transistor.fm", "podcast hosting"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Podcast episodes, transcripts and download stats",
+  "about": "Drafts and schedules episodes, edits a whole back catalog at once, and pulls quotes from transcripts and downloads.",
+  "tags": ["podcast", "podcasts", "episodes", "shows", "transcripts", "show-notes", "chapters", "downloads", "analytics", "audio", "publishing", "rss"],
+  "setup_url": "https://support.transistor.fm/en/article/does-transistor-have-an-mcp-server-1ou45uk/",
+  "setup_note": "Sign in with Transistor and grant access. Read-only asks for reading alone; included on every Transistor plan.",
+  "setup_steps": [
+    { "text": "Press Connect and sign in to Transistor in the browser." },
+    { "text": "Check what is asked for, then choose Grant access. Read-only access never asks to make changes." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Transistor runs this server itself. What an agent reads or writes through it goes to Transistor, as it would from Transistor's dashboard."
+    },
+    {
+      "title": "Transcripts use credits",
+      "text": "Ordering a transcript uses your Transistor transcription credits, one per minute of audio."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.transistor.fm/",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": ["mcp"],
+        "standard": ["mcp", "mcp:write"]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Transistor (hosted): podcast shows and episodes, drafts, scheduling, bulk edits, transcripts, summaries and downloads.",
+    "recommend_when": "Use when the member's podcast is hosted on Transistor: list shows and episodes, draft or schedule an episode, bulk-edit show notes or numbering, read transcripts for quotes and chapters, compare downloads. Not for editing audio (FFmpeg) or local transcripts (whisper.cpp).",
+    "capability_tags": ["podcast", "episodes", "transcripts", "show-notes", "scheduling", "downloads", "analytics"],
+    "quick_examples": [
+      "List my shows, then the last 10 published episodes of one",
+      "Read an episode's transcript and draft chapters and show notes",
+      "Compare daily downloads of the last 5 episodes"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Transistor.",
+      "Read-only signs in with the read scope alone (`mcp`), so the server itself refuses changes.",
+      "Publishing, scheduling and unpublishing reach every subscriber: confirm the episode and time first. New episodes are always drafts until published.",
+      "Bulk edits change up to 500 episodes at once: show what will change and confirm first.",
+      "Ordering a transcript uses the member's transcription credits."
+    ]
+  },
+  "permissions": {
+    "network": ["mcp.transistor.fm", "dashboard.transistor.fm"]
+  }
+}

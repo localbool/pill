@@ -1,0 +1,4756 @@
+//! Git branch handoffs between places, through the system's `git`.
+//!
+//! A thread's committed branch is handed to another thread wherever it
+//! runs (a cloud sandbox, a Mac, a Linux node) through the hub, never
+//! through `origin`:
+//!
+//! - **Export** ([`Git::export`], on the publisher's node): the branch's
+//!   delta since its base, `<base_commit>..refs/heads/<branch>`, as a Git
+//!   bundle, with its SHA-256 and what it holds.
+//! - **Checkpoint list** ([`Git::list_checkpoint_candidates`], on a cloud
+//!   sandbox's node): every local branch and detached worktree HEAD with
+//!   commits origin lacks, each exported as above for the hub to keep.
+//! - **Base check** ([`Git::check_prerequisites`], on the receiver's node):
+//!   whether the receiver holds the bundle's base commit and each other
+//!   commit its header needs (a merge's older parent), and its shallow
+//!   boundary.
+//! - **Bridge** ([`Git::build_bridge_for`], on the hub): for a receiver
+//!   (a `--depth=1` sandbox) whose history lacks the base or another commit
+//!   the bundle needs, a pack of the history up to each of them, cut from
+//!   the hub's own cache of `origin`,
+//!   and how the receiver's shallow boundary moves, so both
+//!   `git diff <base>..<commit>` and `git merge-base` work there.
+//! - **Apply** ([`Git::apply`], on the receiver's node): the bundle and any
+//!   bridge checked against their digests, the bridge installed, the bundle
+//!   verified and fetched onto a handoff ref, its commit checked.
+//! - **Push** ([`Git::push_fast_forward`], on the hub): a handoff pushed to
+//!   `origin` as a fast-forward alone, never forced, with the key on the
+//!   hub only ([`Remote`], [`Auth`]); for a repository whose project set
+//!   `no_ai_attribution` ([`PushOptions`]), only when none of its own
+//!   commits carries AI attribution ([`Git::no_ai_attribution`]).
+//! - **Replace or delete a branch** ([`Git::push_with_lease`],
+//!   [`Git::delete_branch`], [`Git::delete_branches`], on the hub): any
+//!   branch but a protected one ([`wip::is_protected_branch`]: `main`, a
+//!   release, origin's own default branch, read from origin first and
+//!   refused when it cannot be), only while origin's branch is still at the
+//!   commit leased (`--force-with-lease=<ref>:<sha>`, checked by origin
+//!   itself), never a bare `--force` or a `+` refspec.
+//! - **Read and fetch origin** ([`Git::ls_remote`],
+//!   [`Git::fetch_origin_ref`], [`Git::bundle_commit`], on the hub): its
+//!   default branch, branches and tags; a branch or tag taken into the
+//!   hub's cache and bundled for a receiver, bridged as a handoff is.
+//! - **Tags** ([`Git::push_tag`], [`Git::delete_tag`], on the hub): a new
+//!   tag alone, never one origin has; a deletion leased to what it is at.
+//!
+//! Every name handed to Git is checked first
+//! ([`pill_proto::wire::check_git_ref_name`],
+//! [`pill_proto::wire::check_commit_sha`]): never an option, a range or a
+//! reflog. Every command runs with no terminal to ask on, within a time,
+//! and its key (when it has one) only ever in a file of the hub's user's
+//! that Git reads through a one-shot askpass for its own forge alone.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
+use sha2::{Digest, Sha256};
+
+pub mod wip;
+
+pub use wip::{is_protected_branch, is_protected_tag};
+
+/// Git's all-zero commit id: no commit. The hub's push ledger keeps it as
+/// a deleted branch's new commit.
+pub const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+
+/// How long one git command may take by default.
+pub const GIT_WAIT: Duration = Duration::from_secs(120);
+/// How long a read of origin (or a fast-forward to it) that failed for a
+/// while (a 5xx, 408 or 429, a connection cut) is waited on before each
+/// try again ([`is_transient_remote_error`]), at most.
+pub const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+/// The most time a read of origin spends on its tries again, all told: a
+/// wait that would end past it is never begun.
+pub const RETRY_BUDGET: Duration = Duration::from_secs(60);
+/// Below how many bytes a second curl counts a listing of origin's refs as
+/// stalled ([`LS_REMOTE_STALL_SECS`]).
+const LOW_SPEED_BYTES: u32 = 1000;
+/// How long a listing of origin's refs may stall before curl gives its
+/// connection up, for a try again on a new one: one small answer. Never
+/// said of a fetch or a push: run `--quiet`, origin may say nothing for
+/// minutes as it packs or runs its hooks, and a push cut off then may have
+/// landed all the same. Those are bounded by their run's wait alone.
+const LS_REMOTE_STALL_SECS: u32 = 15;
+/// How often a wait before a try again looks for a cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(25);
+/// The least that must be left of a whole wait ([`Git::with_total_wait`])
+/// for a try again to be begun: with less it could only run out too.
+const RETRY_LEAST: Duration = Duration::from_secs(1);
+/// What a run ended for its time says of itself ([`timed_out`]).
+const TOOK_LONGER: &str = " took longer than ";
+/// How many commits a bridge may carry at most.
+pub const BRIDGE_COMMITS_MOST: usize = 1000;
+/// How many commits an unshallowing bridge ([`Git::build_unshallow_bridge`])
+/// may carry at most: a checkout's whole history, its pack still held to
+/// the bridge's bytes and git's wait.
+pub const UNSHALLOW_COMMITS_MOST: usize = 50_000;
+/// How many commits a full checkout reports it shares with origin.
+pub const KNOWN_COMMITS_MOST: usize = pill_proto::wire::GIT_HANDOFF_KNOWN_COMMITS_MOST;
+/// Why a full checkout that shares no commit with the hub's cache is not
+/// bridged: it is never made shallow instead.
+pub const FULL_UNKNOWN: &str = "this full checkout shares no fetched origin commit with the hub; run git fetch origin and retry branch_fetch";
+/// The most a command's output is read into memory.
+const OUTPUT_MOST: usize = 256 << 20;
+/// The most of a command's error output kept.
+const ERR_MOST: usize = 64 << 10;
+/// The most `.git/shallow` lines a base check looks at for the
+/// [`GIT_HANDOFF_SHALLOW_ROOTS_MOST`] it reports.
+const SHALLOW_LINES_MOST: usize = GIT_HANDOFF_SHALLOW_ROOTS_MOST * 4;
+/// The most of a bundle's header read before its pack.
+const BUNDLE_HEADER_MOST: u64 = 1 << 20;
+
+/// What a pack of no object takes: its header and its trailing digest.
+const EMPTY_PACK_BYTES: u64 = 32;
+
+/// Set on every `git bundle create`. Its `pack-objects --thin`, given a
+/// reachability bitmap (`repack -b`, a bare repository's `gc`, or a
+/// multi-pack-index one), takes everything reachable from a prerequisite,
+/// all its ancestors too, as held by the receiver. A shallow or new
+/// receiver bridged with the prerequisite alone holds none of those
+/// ancestors, so the bundle would carry deltas against objects it lacks
+/// (`pack has N unresolved deltas`) and omit what the bundled commits
+/// restore from below the prerequisite (`bad tree object`). Without the
+/// bitmap the walk takes only the prerequisites' own trees as held.
+const BUNDLE_NO_BITMAPS: &str = "pack.useBitmaps=false";
+
+/// Answers Git's questions on the hub, for the forge `$PILL_GIT_ORIGIN`
+/// alone: its user, and the key read from its file. Any other question,
+/// or one for another address, gets nothing. (As the seeding's own,
+/// `pill-hub::sandbox_git`.)
+pub const ASKPASS: &str = r#"#!/bin/sh
+case "$1" in
+  *"://$PILL_GIT_ORIGIN'"*|*"@$PILL_GIT_ORIGIN'"*) ;;
+  *) exit 1 ;;
+esac
+case "$1" in
+  [Uu]sername*) printf '%s\n' "$PILL_GIT_USER" ;;
+  [Pp]assword*) cat "$PILL_GIT_KEY" ;;
+  *) exit 1 ;;
+esac
+"#;
+
+/// The system's `git`, run within a time.
+#[derive(Clone, Debug)]
+pub struct Git {
+    bin: PathBuf,
+    wait: Duration,
+    /// The waits before each try again of a read of origin (or a
+    /// fast-forward) that failed for a while ([`RETRY_DELAYS`]).
+    retry_delays: Vec<Duration>,
+    /// The most all of them take ([`RETRY_BUDGET`]).
+    retry_budget: Duration,
+    /// The most one command against origin takes with every try again
+    /// ([`Git::with_total_wait`]); none: only each run is bounded.
+    total_wait: Option<Duration>,
+    /// Set by whoever no longer waits for it ([`Git::with_cancel`]).
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Default for Git {
+    fn default() -> Git {
+        Git::new("git")
+    }
+}
+
+/// Whether what origin (or the way to it) said of a failed read or push
+/// is a failure for a while, worth trying again: an HTTP 5xx, 408 or 429,
+/// or the connection cut, timed out or refused (TLS and DNS too). Never a
+/// refusal that would say the same again: any other 4xx, a sign-in that
+/// failed, a repository or ref not found, or a push refused as not a
+/// fast-forward or by a hook.
+pub fn is_transient_remote_error(said: &str) -> bool {
+    const REFUSED: [&str; 15] = [
+        "non-fast-forward",
+        "not a fast-forward",
+        "rejected",
+        "fetch first",
+        "stale info",
+        "hook declined",
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "repository not found",
+        "permission denied",
+        "denied to",
+        "couldn't find remote ref",
+        "could not find remote ref",
+        "access denied",
+    ];
+    const CUT: [&str; 21] = [
+        "rpc failed",
+        "the remote end hung up unexpectedly",
+        "connection reset by peer",
+        "connection timed out",
+        "operation timed out",
+        "failed to connect",
+        "couldn't connect to server",
+        "could not resolve host",
+        "ssl_error_syscall",
+        "gnutls recv error",
+        "empty reply from server",
+        "recv failure",
+        "transfer closed with outstanding read data",
+        "early eof",
+        "connection refused",
+        "operation too slow",
+        "curl 28 ",
+        "http/2 stream",
+        "ssl connection timeout",
+        "tls connect error",
+        "server aborted the ssl handshake",
+    ];
+    let text = said.to_ascii_lowercase();
+    if REFUSED.iter().any(|word| text.contains(word)) {
+        return false;
+    }
+    let codes = http_codes(&text);
+    if codes.iter().any(|code| (400..500).contains(code) && !matches!(code, 408 | 429)) {
+        return false;
+    }
+    codes.iter().any(|code| (500..600).contains(code) || matches!(code, 408 | 429)) || CUT.iter().any(|word| text.contains(word))
+}
+
+/// Whether a run failed for its own time alone ([`Git::run`]): never for a
+/// cancel, nor for anything git said.
+fn timed_out(why: &str) -> bool {
+    why.starts_with("git ") && why.contains(TOOK_LONGER)
+}
+
+/// A time as a person reads it: whole seconds as such, else to a tenth.
+fn seconds(wait: Duration) -> String {
+    format!("{} s", (wait.as_secs_f64() * 10.0).round() / 10.0)
+}
+
+/// The HTTP statuses `text` (lowercased) names as git and curl say them:
+/// `returned error: <code>`, `http <code>`, `http/<v> <code>`.
+fn http_codes(text: &str) -> Vec<u16> {
+    let mut codes = Vec::new();
+    for marker in ["returned error: ", "http ", "http/1.1 ", "http/2 "] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(marker) {
+            let start = from + at + marker.len();
+            let digits: String = text[start..].chars().take_while(char::is_ascii_digit).collect();
+            if digits.len() == 3 {
+                if let Ok(code) = digits.parse::<u16>() {
+                    codes.push(code);
+                }
+            }
+            from = start;
+        }
+    }
+    codes
+}
+
+/// What a push's run said: its error output and its porcelain lines.
+fn push_said(ran: &Ran) -> String {
+    format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)))
+}
+
+/// Whether origin refused a leased push or deletion because its branch
+/// moved: the lease no longer held (`stale info`), or the update was not a
+/// fast-forward of what it holds now. Any other refusal (a ruleset, a
+/// protected branch, a hook) is origin's own, said as such.
+fn lease_lost(why: &str) -> bool {
+    why.contains("stale info") || why.contains("non-fast-forward") || why.contains("fetch first")
+}
+
+/// What a command's standard input is.
+enum Input<'a> {
+    Null,
+    Bytes(Vec<u8>),
+    File(&'a Path),
+    /// A file from a byte on, streamed: never read into memory.
+    FileAt(&'a Path, u64),
+}
+
+/// What a command's standard output goes to.
+enum Output<'a> {
+    Capture,
+    File(&'a Path),
+    /// A file never written past so many bytes: past them the command is
+    /// ended at once, the file left short of them, and its run said to
+    /// have overflowed ([`Ran::overflowed`]).
+    FileMost(&'a Path, u64),
+}
+
+/// A file for a command's output: made new or emptied, its owner's alone.
+fn create_private(path: &Path) -> Result<std::fs::File, String> {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    open.open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// How a command ended.
+struct Ran {
+    ok: bool,
+    stdout: Vec<u8>,
+    stderr: String,
+    /// Its output went past an [`Output::FileMost`] cap, and it was ended.
+    overflowed: bool,
+}
+
+impl Ran {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    fn line(&self) -> String {
+        self.text().trim().to_owned()
+    }
+}
+
+/// Where a remote is reached from the hub, and the key for it.
+#[derive(Clone)]
+pub struct Remote {
+    /// A plain `https://` address with no user or key in it.
+    pub url: String,
+    pub auth: Option<Auth>,
+    /// Tests alone: a `file://` or local path remote is taken.
+    pub allow_local: bool,
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Remote").field("url", &self.url).field("auth", &self.auth.as_ref().map(|auth| auth.user.as_str())).field("allow_local", &self.allow_local).finish()
+    }
+}
+
+/// A forge's user and key: used on the hub alone, never kept or logged.
+#[derive(Clone)]
+pub struct Auth {
+    pub user: String,
+    pub token: String,
+}
+
+/// A repository found from a folder.
+#[derive(Clone, Debug)]
+pub struct RepoInfo {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+    pub is_shallow: bool,
+}
+
+/// What a bundle is made from.
+#[derive(Clone, Debug)]
+pub struct ExportRequest<'a> {
+    pub folder: &'a Path,
+    pub branch: Option<&'a str>,
+    /// Bundle this commit as `branch`, a name no ref here need have: a
+    /// detached HEAD. The repository's own refs are never written.
+    pub commit: Option<&'a str>,
+    pub base: Option<&'a str>,
+    pub max_bytes: u64,
+    /// Where the bundle is written.
+    pub out: &'a Path,
+}
+
+/// What a checkpoint of a repository keeps
+/// ([`Git::list_checkpoint_candidates`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckpointCandidates {
+    /// At most [`GIT_CHECKPOINT_BRANCHES_MOST`], the first to keep first.
+    pub branches: Vec<GitCheckpointBranch>,
+    /// Others with commits origin lacks (or that cannot be read), not
+    /// listed: at most
+    /// [`GIT_CHECKPOINT_OMITTED_MOST`].
+    pub omitted: Vec<String>,
+    /// More were left out than `omitted` names.
+    pub partial: bool,
+    pub origin_url: Option<String>,
+}
+
+impl CheckpointCandidates {
+    /// Names `branch` as one not listed, so an earlier checkpoint of it
+    /// still stands.
+    fn leave_out(&mut self, branch: &str) {
+        if self.omitted.len() < GIT_CHECKPOINT_OMITTED_MOST {
+            self.omitted.push(branch.to_owned());
+        } else {
+            self.partial = true;
+        }
+    }
+}
+
+/// Which of some commits hold history not reached from elsewhere
+/// ([`Git::not_reached`]).
+#[derive(Debug, Default)]
+struct Walked {
+    /// Those, each with its committer's time.
+    past: HashMap<String, i64>,
+    /// Those whose history cannot be read.
+    damaged: HashSet<String>,
+}
+
+/// One working tree of a repository, as `git worktree list` says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Worktree {
+    path: PathBuf,
+    head: String,
+    /// Its branch (no `refs/heads/`); none: its HEAD is detached.
+    branch: Option<String>,
+}
+
+/// The longest all of a checkpoint list's looks for uncommitted changes
+/// take: past it the rest are said clean, so a large worktree never holds
+/// up the list itself.
+const CHECKPOINT_DIRTY_WAIT: Duration = Duration::from_secs(3);
+
+/// The folder a detached commit is bundled from
+/// ([`Git::bundle_detached`]), beside the bundle: one a node that stopped
+/// midway left is swept with the bundles there.
+pub const DETACHED_SCRATCH_PREFIX: &str = "detached-gh-";
+
+/// What a receiver said of its repository.
+#[derive(Clone, Debug, Default)]
+pub struct BaseCheck {
+    pub has_base: bool,
+    pub head_commit: Option<String>,
+    pub is_shallow: bool,
+    pub shallow_roots: Vec<String>,
+    /// Commits a full checkout holds with all their history that origin
+    /// has too (its `refs/remotes/origin/*` tips, and where its HEAD meets
+    /// origin's), at most [`KNOWN_COMMITS_MOST`]: what a bridge for it is
+    /// thinned against when its HEAD is its own.
+    pub known_commits: Vec<String>,
+    /// The prerequisites asked of it ([`Git::check_prerequisites`]) it does
+    /// not hold as connected commits; empty when none were asked or none
+    /// are missing.
+    pub missing_prerequisites: Vec<String>,
+    pub origin_url: Option<String>,
+    pub root_dir: String,
+}
+
+/// A bridge pack built on the hub for a receiver.
+#[derive(Clone, Debug, Default)]
+pub struct BridgePlan {
+    pub new_shallow_roots: Vec<String>,
+    pub drop_shallow_roots: Vec<String>,
+    pub commits: usize,
+    pub bytes: u64,
+    pub sha256: String,
+    /// The base is an ancestor of what the receiver holds (its history
+    /// drifted past the base): the whole way between them is carried.
+    pub ancestor: bool,
+}
+
+/// A bridge pack to install on the receiver before its bundle.
+#[derive(Clone, Debug)]
+pub struct BridgeFiles<'a> {
+    pub pack: &'a Path,
+    pub sha256: &'a str,
+    pub new_shallow_roots: &'a [String],
+    pub drop_shallow_roots: &'a [String],
+}
+
+/// A handoff to fetch into a repository.
+#[derive(Clone, Debug)]
+pub struct ApplyRequest<'a> {
+    pub folder: &'a Path,
+    pub branch: &'a str,
+    pub bundle: &'a Path,
+    pub bundle_sha256: &'a str,
+    pub bridge: Option<BridgeFiles<'a>>,
+    pub target_ref: &'a str,
+    pub expected_commit: &'a str,
+    pub checkout: bool,
+    /// The thread only reads: it is never checked out for it.
+    pub reads_only: bool,
+}
+
+/// What [`ApplyRequest::precheck`] found sound before any repository was
+/// touched: the files it hashed, with the digests they matched. Made by it
+/// alone, so [`Git::apply_prechecked`] never takes an unhashed file.
+#[derive(Clone, Debug)]
+pub struct Prechecked {
+    bundle: PathBuf,
+    bundle_sha256: String,
+    bridge: Option<(PathBuf, String)>,
+}
+
+impl ApplyRequest<'_> {
+    /// Every refusal that needs no repository: the names and commits it
+    /// gives, a reader asking to check out, and the bundle's and bridge
+    /// pack's digests. A caller that makes a repository for a handoff
+    /// (`branch_fetch` into a new folder) asks this first, so a request
+    /// sure to be refused never touches the disk.
+    pub fn precheck(&self) -> Result<Prechecked, String> {
+        self.check_names()?;
+        if sha256_file(self.bundle)? != self.bundle_sha256 {
+            return Err("the bundle's digest does not match what was published: it was changed on the way, and nothing was fetched".into());
+        }
+        let bridge = match &self.bridge {
+            Some(bridge) => {
+                if sha256_file(bridge.pack)? != bridge.sha256 {
+                    return Err("the bridge pack's digest does not match what the hub sent: nothing was fetched".into());
+                }
+                Some((bridge.pack.to_path_buf(), bridge.sha256.to_owned()))
+            }
+            None => None,
+        };
+        Ok(Prechecked { bundle: self.bundle.to_path_buf(), bundle_sha256: self.bundle_sha256.to_owned(), bridge })
+    }
+
+    /// The names and commits a request gives, and the reader rule: cheap,
+    /// no file read.
+    fn check_names(&self) -> Result<(), String> {
+        check_git_ref_name(self.branch)?;
+        check_handoff_target_ref(self.target_ref)?;
+        check_commit_sha(self.expected_commit)?;
+        check_sha256_hex(self.bundle_sha256)?;
+        if self.checkout && self.reads_only {
+            return Err("this thread only reads: a handoff is fetched for it, never checked out (leave `checkout` off)".into());
+        }
+        if let Some(bridge) = &self.bridge {
+            check_sha256_hex(bridge.sha256)?;
+            for root in bridge.new_shallow_roots.iter().chain(bridge.drop_shallow_roots) {
+                check_commit_sha(root)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `checked` is this request's own: the same files, with the
+    /// same digests.
+    fn is_prechecked_by(&self, checked: &Prechecked) -> bool {
+        let bridge = match (&self.bridge, &checked.bridge) {
+            (None, None) => true,
+            (Some(bridge), Some((pack, sha256))) => bridge.pack == pack.as_path() && bridge.sha256 == sha256,
+            _ => false,
+        };
+        bridge && self.bundle == checked.bundle.as_path() && self.bundle_sha256 == checked.bundle_sha256
+    }
+}
+
+/// How a handoff was fetched.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub target_ref: String,
+    pub commit: String,
+    pub checked_out: bool,
+    pub bridged: bool,
+    pub root_dir: String,
+}
+
+/// How a push went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pushed {
+    /// What the remote branch was before: none, it was made.
+    pub old: Option<String>,
+    pub new: String,
+    /// False: the remote branch was at the commit already.
+    pub pushed: bool,
+}
+
+/// How a deletion went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Deleted {
+    /// What the remote branch was at: none, it was not there.
+    pub old: Option<String>,
+    /// False: there was no such branch, and nothing was asked of origin.
+    pub deleted: bool,
+}
+
+/// Whether `sha` may be a lease: a full commit id (40 lowercase hex),
+/// never the all-zero one.
+pub fn check_lease(sha: &str) -> Result<(), String> {
+    check_commit_sha(sha).map_err(|why| format!("a lease is a full commit id: {why}"))?;
+    if sha == ZERO_OID {
+        return Err("a lease is a commit, never the all-zero id".into());
+    }
+    Ok(())
+}
+
+/// The most branches one batch deletion takes ([`Git::delete_branches`]).
+pub const DELETE_BATCH_MOST: usize = 50;
+/// The longest annotated tag message ([`Git::push_tag`]): 16 KiB.
+pub const TAG_MESSAGE_MOST: usize = 16 << 10;
+
+/// `remote_branch` (`<name>` or `refs/heads/<name>`) as a branch name, its
+/// syntax alone: never an option, a range, a tag, another ref, a
+/// remote-tracking name or a forced refspec. Read before origin is asked
+/// anything; [`rewritable_branch`] then holds it to origin's protected
+/// branches.
+pub fn named_branch(remote_branch: &str) -> Result<String, String> {
+    let named = remote_branch.trim();
+    if named.starts_with('+') {
+        return Err(format!("`{named}` is a forced refspec: name the branch alone, never `+`"));
+    }
+    check_git_ref_name(named)?;
+    if named.starts_with("refs/") && !named.starts_with("refs/heads/") {
+        return Err(format!("`{named}` is not a branch"));
+    }
+    let short = named.strip_prefix("refs/heads/").unwrap_or(named);
+    check_git_ref_name(short)?;
+    check_git_ref_name(&format!("refs/heads/{short}"))?;
+    // Without case, as git's own lookup of a short name (`heads/main` is
+    // `refs/heads/main`) and a case-folding filesystem read them.
+    let lower = short.to_ascii_lowercase();
+    if ["tags/", "origin/", "remotes/", "refs/", "heads/"].iter().any(|prefix| lower.starts_with(prefix)) {
+        return Err(format!("`{short}` reads as a tag, another ref or a remote-tracking ref: name the branch itself"));
+    }
+    if let Some(slug) = short.strip_prefix("wip/") {
+        // A wip branch is held to `wip-push.sh`'s slug rules.
+        return Ok(wip::wip_slug(&format!("wip/{slug}"))?.branch());
+    }
+    Ok(short.to_owned())
+}
+
+/// `branch` (`<name>` or `refs/heads/<name>`) as a branch of origin's to
+/// read ([`Git::fetch_origin_ref`]): any name git takes as a branch, as
+/// origin lists it (`wip/Feat`, `wip/v1`, `origin/x`), never an option, a
+/// range, another ref or a forced refspec. A write names its branch with
+/// [`named_branch`], held to more.
+pub fn origin_branch(branch: &str) -> Result<String, String> {
+    let named = branch.trim();
+    if named.starts_with('+') {
+        return Err(format!("`{named}` is a forced refspec: name the branch alone, never `+`"));
+    }
+    if named.starts_with("refs/") && !named.starts_with("refs/heads/") {
+        return Err(format!("`{named}` is not a branch"));
+    }
+    let short = named.strip_prefix("refs/heads/").unwrap_or(named);
+    check_git_ref_name(short)?;
+    check_git_ref_name(&format!("refs/heads/{short}"))?;
+    Ok(short.to_owned())
+}
+
+/// `remote_branch` as a branch a lease-guarded push or a deletion may
+/// touch: any [`named_branch`] but a protected one ([`wip::is_protected_branch`]:
+/// `main`, a release, and origin's own default branch `default_branch`,
+/// as origin said it just now). Whoever asks: the Hive's call too.
+pub fn rewritable_branch(remote_branch: &str, default_branch: Option<&str>) -> Result<String, String> {
+    let branch = named_branch(remote_branch)?;
+    if wip::is_protected_branch(&branch, default_branch) {
+        let why = match default_branch {
+            Some(default) if default.eq_ignore_ascii_case(&branch) => "origin's default branch",
+            _ => "a protected branch (main, master, trunk, develop, gh-pages or a release)",
+        };
+        return Err(format!("`{branch}` is {why}: it is never replaced or deleted through Pill, the Hive's call too"));
+    }
+    Ok(branch)
+}
+
+/// A ref on origin, as `git ls-remote` says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRef {
+    /// The full ref: `refs/heads/<branch>` or `refs/tags/<tag>`.
+    pub name: String,
+    /// What it points at: a commit, or an annotated tag's own object.
+    pub sha: String,
+    /// An annotated tag's commit (`<ref>^{}`), when it is one.
+    pub peeled: Option<String>,
+}
+
+impl RemoteRef {
+    /// The branch or tag name, without its `refs/heads/` or `refs/tags/`.
+    pub fn short(&self) -> &str {
+        self.name.strip_prefix("refs/heads/").or_else(|| self.name.strip_prefix("refs/tags/")).unwrap_or(&self.name)
+    }
+
+    /// Whether it is a tag.
+    pub fn is_tag(&self) -> bool {
+        self.name.starts_with("refs/tags/")
+    }
+
+    /// The commit it names: the peeled one for an annotated tag.
+    pub fn commit(&self) -> &str {
+        self.peeled.as_deref().unwrap_or(&self.sha)
+    }
+}
+
+/// What origin says of itself (`git ls-remote --symref`): its default
+/// branch, the commit its `HEAD` is at, and its branches and tags, each
+/// once, sorted by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteRefs {
+    pub default_branch: Option<String>,
+    pub head: Option<String>,
+    pub refs: Vec<RemoteRef>,
+}
+
+impl RemoteRefs {
+    /// The ref named in full (`refs/heads/<b>`, `refs/tags/<t>`), if origin has it.
+    pub fn get(&self, name: &str) -> Option<&RemoteRef> {
+        self.refs.iter().find(|r| r.name == name)
+    }
+}
+
+/// `git ls-remote --symref` output, read: only the branches (`heads`) and
+/// tags (`tags`) asked for, each a safe ref name with a full object id;
+/// a tag's peeled line (`<ref>^{}`) folded into its own row.
+pub fn parse_ls_remote(text: &str, heads: bool, tags: bool) -> RemoteRefs {
+    let mut out = RemoteRefs::default();
+    let mut peeled: HashMap<String, String> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("ref: ") {
+            if let Some((target, name)) = rest.split_once('\t') {
+                if name.trim() == "HEAD" {
+                    out.default_branch = target.trim().strip_prefix("refs/heads/").filter(|b| check_git_ref_name(b).is_ok()).map(str::to_owned);
+                }
+            }
+            continue;
+        }
+        let Some((sha, name)) = line.split_once('\t') else { continue };
+        let (sha, name) = (sha.trim(), name.trim());
+        if check_commit_sha(sha).is_err() {
+            continue;
+        }
+        if name == "HEAD" {
+            out.head = Some(sha.to_owned());
+        } else if let Some(tag) = name.strip_suffix("^{}") {
+            peeled.insert(tag.to_owned(), sha.to_owned());
+        } else if ((heads && name.starts_with("refs/heads/")) || (tags && name.starts_with("refs/tags/"))) && check_git_ref_name(name).is_ok() && seen.insert(name.to_owned()) {
+            out.refs.push(RemoteRef { name: name.to_owned(), sha: sha.to_owned(), peeled: None });
+        }
+    }
+    for r in &mut out.refs {
+        r.peeled = peeled.remove(&r.name).filter(|p| *p != r.sha);
+    }
+    out.refs.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Origin's default branch as `refs` say it: none for an empty repository
+/// (no `HEAD` at all), and an error when its `HEAD` is at a commit but
+/// names no branch (a detached `HEAD`, or a server that sends no symref),
+/// so whatever must know it (a replace, a deletion, a worker's push)
+/// refuses rather than guesses.
+pub fn known_default(refs: &RemoteRefs) -> Result<Option<String>, String> {
+    match (&refs.default_branch, &refs.head) {
+        (None, Some(_)) => Err("remote default branch could not be determined: origin's HEAD names no branch (a detached HEAD?), so nothing is replaced, deleted or pushed by a worker".into()),
+        (default, _) => Ok(default.clone()),
+    }
+}
+
+/// How a batch deletion went ([`Git::delete_branches`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchDeleted {
+    /// Each branch deleted, with the commit it was at.
+    pub deleted: Vec<(String, String)>,
+    /// Each branch origin did not have: nothing asked of it.
+    pub already_absent: Vec<String>,
+    /// Each branch left as it was, and why (its lease did not hold, or
+    /// origin refused it).
+    pub failed: Vec<(String, String)>,
+}
+
+/// An origin ref fetched into the hub's cache ([`Git::fetch_origin_ref`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedRef {
+    /// Origin's ref: `refs/heads/<branch>` or `refs/tags/<tag>`.
+    pub remote_ref: String,
+    /// Where the cache holds it: `refs/pill/origin/heads/<branch>` or
+    /// `refs/pill/origin/tags/<tag>`.
+    pub cache_ref: String,
+    /// The commit it names (an annotated tag's, peeled).
+    pub commit: String,
+}
+
+/// How a tag push went ([`Git::push_tag`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagPushed {
+    pub tag: String,
+    /// What `refs/tags/<tag>` points at now: the commit, or the annotated
+    /// tag's own object.
+    pub object: String,
+    pub commit: String,
+    pub annotated: bool,
+}
+
+/// How a tag deletion went ([`Git::delete_tag`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagDeleted {
+    /// What `refs/tags/<tag>` pointed at; none: it was not there.
+    pub old: Option<String>,
+    pub deleted: bool,
+}
+
+/// `tag` as a tag name Pill hands to git: `<tag>` or `refs/tags/<tag>`,
+/// never an option, a range or another ref.
+pub fn named_tag(tag: &str) -> Result<String, String> {
+    let named = tag.trim();
+    if named.starts_with('+') {
+        return Err(format!("`{named}` is a forced refspec: name the tag alone"));
+    }
+    check_git_ref_name(named)?;
+    if named.starts_with("refs/") && !named.starts_with("refs/tags/") {
+        return Err(format!("`{named}` is not a tag"));
+    }
+    let short = named.strip_prefix("refs/tags/").unwrap_or(named);
+    check_git_ref_name(short)?;
+    check_git_ref_name(&format!("refs/tags/{short}"))?;
+    Ok(short.to_owned())
+}
+
+/// Why a release tag ([`wip::is_protected_tag`]) is refused: never
+/// `what` (pushed, deleted) through Pill, whoever asks.
+pub fn release_tag_refused(tag: &str, what: &str) -> String {
+    format!("`{tag}` is a release tag (v and a digit, not a -redpill. build's): it is never {what} through Pill, the Hive's call too; a stable release is tagged and signed by a maintainer")
+}
+
+/// `tag` as a tag Pill may push ([`named_tag`]): never a release tag
+/// ([`wip::is_protected_tag`]), nor one named as a protected branch
+/// ([`wip::is_protected_branch`]), which it would shadow. Origin's own
+/// branches are checked when the push reads origin ([`Git::push_tag`]).
+pub fn pushable_tag(tag: &str) -> Result<String, String> {
+    let tag = named_tag(tag)?;
+    if wip::is_protected_tag(&tag) {
+        return Err(release_tag_refused(&tag, "pushed"));
+    }
+    if wip::is_protected_branch(&tag, None) {
+        return Err(format!("`{tag}` is a protected branch's name: a tag never takes it (it would shadow the branch); name the tag otherwise"));
+    }
+    Ok(tag)
+}
+
+/// What a push holds its commits to, beyond a fast-forward: the
+/// repository's own settings. The default holds them to nothing more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PushOptions {
+    /// Refuse a push when a commit of its own carries an AI trailer, author
+    /// or committer ([`Git::no_ai_attribution`]), on any branch: the
+    /// project's `no_ai_attribution` for the repository.
+    pub no_ai_attribution: bool,
+}
+
+/// A bundle's prerequisites as a base check takes them: each once, in the
+/// order first named, every one a commit, at most
+/// [`GIT_HANDOFF_PREREQUISITES_MOST`]. Shared by [`Git::check_prerequisites`]
+/// and a node's check of a folder with no repository yet.
+pub fn checked_prerequisites(prerequisites: &[String]) -> Result<Vec<String>, String> {
+    let wanted = unique(prerequisites);
+    if wanted.len() > GIT_HANDOFF_PREREQUISITES_MOST {
+        return Err(format!("a bundle names {} prerequisite commits, past the {GIT_HANDOFF_PREREQUISITES_MOST} a base check takes", wanted.len()));
+    }
+    for sha in &wanted {
+        check_commit_sha(sha)?;
+    }
+    Ok(wanted)
+}
+
+/// The SHA-256 of a file, as 64 lowercase hex.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Bytes as lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A name no other call in this process makes: for files and folders of
+/// one's own (never a secret).
+pub fn unique_name(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{prefix}:{}:{nanos}:{n}:{:p}", std::process::id(), &NEXT).as_bytes());
+    format!("{prefix}{}", &hex(&hasher.finalize())[..24])
+}
+
+/// Text with every key it might hold hidden, and any user or key in an
+/// address taken out.
+pub fn redact(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets.iter().map(|s| s.trim()).filter(|s| s.len() >= 4) {
+        out = out.replace(secret, "[redacted]");
+    }
+    // `https://user:key@host` anywhere in it.
+    let mut cleaned = String::with_capacity(out.len());
+    for word in out.split_inclusive(char::is_whitespace) {
+        let trimmed = word.trim_end();
+        if trimmed.contains("://") && trimmed.contains('@') {
+            cleaned.push_str(&git_url_without_credentials(trimmed));
+            cleaned.push_str(&word[trimmed.len()..]);
+        } else {
+            cleaned.push_str(word);
+        }
+    }
+    cleaned
+}
+
+/// The last words of a command's error output, short.
+fn said(stderr: &str) -> String {
+    let words: String = stderr.trim().lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" / ");
+    words.chars().take(400).collect()
+}
+
+/// A fetch's failure, with why the shallow recovery after it failed too.
+fn recovery_failed(failed: &str, why: &str) -> String {
+    format!("{failed} (shallow hidden-parent recovery failed: {why})")
+}
+
+/// Writes a file that must not be there yet, with `mode` from the start;
+/// removed again when it was made but could not be written whole.
+pub fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = open.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Made here (never one that was there): taken out unless written whole.
+    let mut made = LockFile(Some(path.to_path_buf()));
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    std::mem::drop(file);
+    written.map_err(|e| format!("{}: {e}", path.display()))?;
+    made.0 = None;
+    Ok(())
+}
+
+/// Makes a folder only this user reads (0700), and its parents.
+pub fn private_dir(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// A folder removed with everything in it when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A lock file of one's own, removed when dropped unless it was renamed
+/// into place (`None` then).
+struct LockFile(Option<PathBuf>);
+
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// An `https://` address's authority (`host[:port]`), or none.
+fn https_authority(url: &str) -> Option<&str> {
+    let rest = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
+/// Whether a remote's address may be reached from the hub: `https://`, no
+/// user or key in it, no space or control character; or, for tests, a
+/// local one.
+fn check_remote(remote: &Remote) -> Result<(), String> {
+    let url = remote.url.as_str();
+    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("a remote's address is plain: no space, no leading `-`".into());
+    }
+    match https_authority(url) {
+        Some(authority) if !authority.is_empty() && !authority.contains('@') => Ok(()),
+        Some(_) => Err("a remote's address names no user or key".into()),
+        None if remote.allow_local && (url.starts_with("file://") || url.starts_with('/')) => Ok(()),
+        None => Err("a remote is reached over https:// alone".into()),
+    }
+}
+
+/// Network URL schemes a remote's address may name.
+const NETWORK_SCHEMES: [&str; 6] = ["https", "http", "ssh", "git", "git+ssh", "ssh+git"];
+
+/// A URL's scheme, when it names one (`scheme://...`): letters first, then
+/// letters, digits, `+`, `-` or `.`.
+fn url_scheme(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    (first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))).then_some((scheme, rest))
+}
+
+/// Whether a repository's `origin` address is a local one, not a network
+/// remote: anything but a known network scheme with a host (`https://`,
+/// `http://`, `ssh://`, `git://`, `git+ssh://`, `ssh+git://`) or the
+/// SCP-like `[user@]host:path`. A path (absolute, relative, `~/`), a
+/// `file://` address, a Windows drive path, and an empty one are local.
+pub fn is_local_origin_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return true;
+    }
+    if let Some((scheme, rest)) = url_scheme(url) {
+        let network = NETWORK_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme));
+        let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+        return !(network && !authority.is_empty() && !rest.starts_with('/'));
+    }
+    if url.contains("://") {
+        return true;
+    }
+    // SCP-like: `host:path` or `user@host:path`, never `C:` (a drive) nor a
+    // path with a `/` or `\` before its `:`.
+    let Some((host, path)) = url.split_once(':') else { return true };
+    let drive = host.len() == 1 && host.chars().all(|c| c.is_ascii_alphabetic());
+    let scp = !host.is_empty() && !host.contains(['/', '\\']) && !drive && !path.is_empty() && !path.starts_with("//");
+    !scp
+}
+
+/// Percent-decodes `%XX` octets (a stray `%` stays as it is); none when one
+/// decodes to NUL.
+fn percent_decoded(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex_at = |j: usize| bytes.get(j).and_then(|b| (*b as char).to_digit(16));
+        match (bytes[i], hex_at(i + 1), hex_at(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                let byte = (hi * 16 + lo) as u8;
+                if byte == 0 {
+                    return None;
+                }
+                out.push(byte);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn path_of_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+#[cfg(not(unix))]
+fn path_of_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// The folder a local `origin` address ([`is_local_origin_url`]) names: a
+/// `file://` address on this host (`file:///...`, `file://localhost/...`,
+/// percent-decoded), an absolute path as it is, or a relative one under
+/// `repo_root`. None for a network remote, an empty address, one with a
+/// control character, another host's `file://`, or any other scheme.
+pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
+    let url = url.trim();
+    if !is_local_origin_url(url) || url.is_empty() || url.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some((scheme, rest)) = url_scheme(url) {
+        if !scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+        let path = if rest.starts_with('/') {
+            rest
+        } else {
+            let host = rest.get(..10).filter(|h| h.eq_ignore_ascii_case("localhost/"))?;
+            &rest[host.len() - 1..]
+        };
+        let path = path_of_bytes(percent_decoded(path)?)?;
+        return path.is_absolute().then_some(path);
+    }
+    let path = Path::new(url);
+    Some(if path.is_absolute() { path.to_path_buf() } else { repo_root.join(path) })
+}
+
+impl Git {
+    pub fn new(bin: impl Into<PathBuf>) -> Git {
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None }
+    }
+
+    pub fn with_wait(mut self, wait: Duration) -> Git {
+        self.wait = wait;
+        self
+    }
+
+    /// Each run's wait held to at most `most`: a shorter one stands.
+    pub fn with_wait_at_most(mut self, most: Duration) -> Git {
+        self.wait = self.wait.min(most);
+        self
+    }
+
+    /// The waits before each try again of a read of origin, or a
+    /// fast-forward, that failed for a while: none, no try again.
+    pub fn with_retry_delays(mut self, delays: impl Into<Vec<Duration>>) -> Git {
+        self.retry_delays = delays.into();
+        self
+    }
+
+    /// The most the tries again of one read of origin wait, all told.
+    pub fn with_retry_budget(mut self, budget: Duration) -> Git {
+        self.retry_budget = budget;
+        self
+    }
+
+    /// The most one command against origin takes, every try again and the
+    /// waits between them included: each run's own wait is cut to what is
+    /// left of it.
+    pub fn with_total_wait(mut self, total: Duration) -> Git {
+        self.total_wait = Some(total);
+        self
+    }
+
+    /// Ends what git runs, with every helper it started, once `cancel` is
+    /// set, and starts nothing more: for a caller that no longer waits.
+    /// What it writes to the hub's cache itself is let finish
+    /// ([`Git::uncancelled`]).
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Git {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// The same git, let finish whatever it was given to cancel it: for a
+    /// quick local write that, ended partway, would leave the hub's cache
+    /// half made or a ref's `.lock` behind.
+    fn uncancelled(&self) -> Git {
+        Git { cancel: None, ..self.clone() }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Acquire))
+    }
+
+    /// Waits `delay`, or until it is cancelled: whether it was.
+    fn sleep_or_cancelled(&self, delay: Duration) -> bool {
+        let until = Instant::now() + delay;
+        loop {
+            if self.cancelled() {
+                return true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(if self.cancel.is_some() { left.min(CANCEL_POLL) } else { left });
+        }
+    }
+
+    /// Runs git with `args` in `cwd`: no terminal to ask on, none of the
+    /// caller's `GIT_DIR`-like variables, in the C locale, within the time,
+    /// and until it is cancelled ([`Git::with_cancel`]).
+    fn run(&self, cwd: Option<&Path>, args: &[OsString], input: Input<'_>, output: Output<'_>, env: &[(OsString, OsString)], isolated: bool) -> Result<Ran, String> {
+        // Named by its command: never by the path a `--git-dir` or a
+        // `--shallow-file` names.
+        let mut after_path_flag = false;
+        let what = args
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .find(|arg| {
+                let skip = std::mem::replace(&mut after_path_flag, arg == "--git-dir" || arg == "--shallow-file");
+                !skip && !arg.starts_with('-') && arg != "-c" && !arg.contains('=')
+            })
+            .map(|arg| arg.into_owned())
+            .unwrap_or_else(|| "git".into());
+        if self.cancelled() {
+            return Err(format!("git {what} was cancelled"));
+        }
+        // In a repository of someone else's (a thread's folder, which an
+        // Isolated VM's guest may write), git is kept from its config, which
+        // may name programs to run. (`isolated`: the hub's own cache.)
+        let held = match cwd {
+            Some(dir) if !isolated => Some(pill_git_confine::hold(&self.bin, dir, args).map_err(|e| format!("git {what}: {e}"))?),
+            _ => None,
+        };
+        let mut command = Command::new(&self.bin);
+        command.args(held.as_ref().map_or(args, |held| &held.args));
+        if isolated {
+            command.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        }
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_ASKPASS", "SSH_ASKPASS"] {
+            command.env_remove(var);
+        }
+        command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0");
+        for (key, value) in held.iter().flat_map(|held| &held.env) {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        // A group of its own: a run that runs out of time is ended with
+        // every helper it started (`git-remote-https`, `index-pack`).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        command.stdin(match &input {
+            Input::Null => Stdio::null(),
+            Input::Bytes(_) => Stdio::piped(),
+            Input::File(path) => Stdio::from(std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?),
+            Input::FileAt(path, offset) => {
+                let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                file.seek(SeekFrom::Start(*offset)).map_err(|e| format!("{}: {e}", path.display()))?;
+                Stdio::from(file)
+            }
+        });
+        // A capped file is written here, never by git: so it never holds
+        // a byte past its cap.
+        let mut capped = None;
+        command.stdout(match &output {
+            Output::Capture => Stdio::piped(),
+            Output::File(path) => Stdio::from(create_private(path)?),
+            Output::FileMost(path, most) => {
+                capped = Some((create_private(path)?, *most));
+                Stdio::piped()
+            }
+        });
+        command.stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| format!("git could not be run ({}): {e}", self.bin.display()))?;
+        let writer = match input {
+            Input::Bytes(bytes) => {
+                let mut stdin = child.stdin.take();
+                Some(std::thread::spawn(move || {
+                    if let Some(stdin) = stdin.as_mut() {
+                        let _ = stdin.write_all(&bytes);
+                    }
+                }))
+            }
+            _ => None,
+        };
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let out_reader = child.stdout.take().map(|mut out| {
+            let overflowed = Arc::clone(&overflowed);
+            std::thread::spawn(move || -> Result<Vec<u8>, String> {
+                if let Some((mut file, most)) = capped {
+                    let mut chunk = vec![0u8; 64 << 10];
+                    let mut written = 0u64;
+                    loop {
+                        let n = match out.read(&mut chunk) {
+                            Ok(0) => return Ok(Vec::new()),
+                            Ok(n) => n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(e.to_string()),
+                        };
+                        // Past the cap: nothing more written, and the pipe
+                        // dropped as the command is ended.
+                        if written.saturating_add(n as u64) > most {
+                            overflowed.store(true, Ordering::SeqCst);
+                            return Ok(Vec::new());
+                        }
+                        file.write_all(&chunk[..n]).map_err(|e| e.to_string())?;
+                        written += n as u64;
+                    }
+                }
+                let mut buf = Vec::new();
+                let _ = (&mut out).take(OUTPUT_MOST as u64 + 1).read_to_end(&mut buf);
+                // Whatever is past the limit is drained, so git never blocks.
+                let _ = std::io::copy(&mut out, &mut std::io::sink());
+                Ok(buf)
+            })
+        });
+        let err_reader = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = (&mut err).take(ERR_MOST as u64).read_to_end(&mut buf);
+                let _ = std::io::copy(&mut err, &mut std::io::sink());
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+        // Ends the command and every helper it started.
+        let end = |child: &mut std::process::Child| {
+            #[cfg(unix)]
+            if let Ok(pid) = i32::try_from(child.id()) {
+                // SAFETY: killpg takes a group id and a signal and touches no memory.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        };
+        let deadline = Instant::now() + self.wait;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                // Past its cap: ended now, never left to run to its end.
+                Ok(None) if overflowed.load(Ordering::SeqCst) => {
+                    end(&mut child);
+                    break None;
+                }
+                Ok(None) if self.cancelled() => {
+                    end(&mut child);
+                    return Err(format!("git {what} was cancelled"));
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    end(&mut child);
+                    return Err(format!("git {what}{TOOK_LONGER}{}", seconds(self.wait)));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => return Err(format!("git {what}: {e}")),
+            }
+        };
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+        let stdout = match out_reader.map(|r| r.join().unwrap_or_else(|_| Err("its reader stopped".into()))) {
+            Some(Ok(stdout)) => stdout,
+            Some(Err(e)) => return Err(format!("git {what}: its output could not be kept: {e}")),
+            None => Vec::new(),
+        };
+        if stdout.len() > OUTPUT_MOST {
+            return Err(format!("git {what} said more than {} MiB", OUTPUT_MOST >> 20));
+        }
+        let stderr = err_reader.map(|r| r.join().unwrap_or_default()).unwrap_or_default();
+        let (stdout, stderr) = match &held {
+            Some(held) => (held.answer(stdout), held.finish(&stderr).map_err(|e| format!("git {what}: {e}"))?),
+            None => (stdout, stderr),
+        };
+        // It may have ended by itself just as its cap was passed: overflowed
+        // all the same.
+        let overflowed = overflowed.load(Ordering::SeqCst);
+        Ok(Ran { ok: !overflowed && status.is_some_and(|status| status.success()), stdout, stderr, overflowed })
+    }
+
+    /// Runs git in `dir` (a working tree or a bare repository), its output
+    /// captured.
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<Ran, String> {
+        self.run(Some(dir), &os(args), Input::Null, Output::Capture, &[], false)
+    }
+
+    /// As [`Git::git`], failing on a non-zero exit with git's own words.
+    fn git_ok(&self, dir: &Path, args: &[&str]) -> Result<Ran, String> {
+        let ran = self.git(dir, args)?;
+        if ran.ok {
+            Ok(ran)
+        } else {
+            Err(format!("git {} failed: {}", args.iter().find(|a| !a.starts_with('-') && **a != "-c" && !a.contains('=')).copied().unwrap_or("git"), said(&ran.stderr)))
+        }
+    }
+
+    // ------------------------------------------------------------ reading
+
+    /// The repository a folder is in.
+    pub fn repo_info(&self, folder: &Path) -> Result<RepoInfo, String> {
+        if !folder.is_dir() {
+            return Err(format!("{} is not a folder", folder.display()));
+        }
+        let top = self.git(folder, &["rev-parse", "--show-toplevel"])?;
+        if !top.ok {
+            return Err(format!("{} is in no Git working tree", folder.display()));
+        }
+        let root = PathBuf::from(top.line());
+        let git_dir = PathBuf::from(self.git_ok(&root, &["rev-parse", "--absolute-git-dir"])?.line());
+        let is_shallow = self.git_ok(&root, &["rev-parse", "--is-shallow-repository"])?.line() == "true";
+        Ok(RepoInfo { root, git_dir, is_shallow })
+    }
+
+    /// The top of the working tree `dir` is in; none when it is in none.
+    /// Refused only when git could not be run.
+    pub fn toplevel(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
+        let top = self.git(dir, &["rev-parse", "--show-toplevel"])?;
+        Ok(top.ok.then(|| PathBuf::from(top.line())).filter(|p| !p.as_os_str().is_empty()))
+    }
+
+    /// The Git folder the working trees of `dir`'s repository share
+    /// (`--git-common-dir`: its objects, refs and `shallow`), absolute;
+    /// none when it is in none, or git is too old to say it absolute
+    /// (before 2.31 it echoes `--path-format=absolute` back). Refused only
+    /// when git could not be run.
+    pub fn common_dir(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
+        let ran = self.git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        Ok(ran.ok.then(|| PathBuf::from(ran.line())).filter(|p| p.is_absolute()))
+    }
+
+    /// Whether `dir` is in a repository at all: a working tree, or a
+    /// repository's own Git folder.
+    pub fn in_repository(&self, dir: &Path) -> Result<bool, String> {
+        Ok(self.git(dir, &["rev-parse", "--git-dir"])?.ok)
+    }
+
+    /// Makes `dir` (an existing folder) a new, empty repository.
+    pub fn init(&self, dir: &Path) -> Result<(), String> {
+        self.git_ok(dir, &["init", "--quiet"]).map(drop)
+    }
+
+    /// A revision's commit, 40 hex; none when it names none.
+    pub fn resolve(&self, dir: &Path, rev: &str) -> Option<String> {
+        let ran = self.git(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok()?;
+        let sha = ran.line();
+        (ran.ok && check_commit_sha(&sha).is_ok()).then_some(sha)
+    }
+
+    /// Whether the repository holds the commit itself.
+    pub fn has_commit(&self, dir: &Path, sha: &str) -> bool {
+        check_commit_sha(sha).is_ok() && self.git(dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok_and(|ran| ran.ok)
+    }
+
+    /// Whether `a` is an ancestor of (or is) `b`.
+    pub fn is_ancestor(&self, dir: &Path, a: &str, b: &str) -> bool {
+        self.git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok_and(|ran| ran.ok)
+    }
+
+    /// The best common ancestor of two commits, if they have one here.
+    pub fn merge_base(&self, dir: &Path, a: &str, b: &str) -> Option<String> {
+        let ran = self.git(dir, &["merge-base", a, b]).ok()?;
+        let sha = ran.line();
+        (ran.ok && check_commit_sha(&sha).is_ok()).then_some(sha)
+    }
+
+    /// Every best common ancestor of `shas` (`git merge-base --all`; of
+    /// them all at once with `octopus`): none when they share no history
+    /// here.
+    fn merge_bases(&self, dir: &Path, shas: &[&str], octopus: bool) -> Result<Vec<String>, String> {
+        let mut args = vec!["merge-base", "--all"];
+        if octopus {
+            args.push("--octopus");
+        }
+        args.extend_from_slice(shas);
+        let ran = self.git(dir, &args)?;
+        if !ran.ok {
+            // Exit 1, said nothing: no common ancestor. Anything else failed.
+            return if ran.stderr.trim().is_empty() { Ok(Vec::new()) } else { Err(format!("git merge-base failed: {}", said(&ran.stderr))) };
+        }
+        let mut bases: Vec<String> = Vec::new();
+        for sha in ran.text().lines().map(str::trim).filter(|sha| !sha.is_empty()) {
+            check_commit_sha(sha)?;
+            if !bases.iter().any(|b| b == sha) {
+                bases.push(sha.to_owned());
+            }
+        }
+        Ok(bases)
+    }
+
+    /// A commit's parents.
+    fn parents(&self, dir: &Path, sha: &str) -> Result<Vec<String>, String> {
+        let line = self.git_ok(dir, &["rev-list", "--parents", "-n", "1", sha])?.line();
+        Ok(line.split_whitespace().skip(1).map(str::to_owned).collect())
+    }
+
+    /// The file git keeps a repository's shallow boundary in.
+    pub fn shallow_file(&self, root: &Path) -> Result<PathBuf, String> {
+        let said = self.git_ok(root, &["rev-parse", "--git-path", "shallow"])?.line();
+        let path = PathBuf::from(said);
+        Ok(if path.is_absolute() { path } else { root.join(path) })
+    }
+
+    /// Whether the repository at `root` holds no commit at all (a fresh
+    /// `git init`): its HEAD names none and no ref reaches one. A repository
+    /// on an unborn (`--orphan`) branch whose other refs hold commits is not
+    /// empty, so it is never made shallow.
+    pub fn is_empty_repo(&self, root: &Path) -> Result<bool, String> {
+        if self.resolve(root, "HEAD").is_some() {
+            return Ok(false);
+        }
+        let ran = self.git(root, &["rev-list", "--all", "--max-count=1"])?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+        }
+        Ok(ran.text().trim().is_empty())
+    }
+
+    /// The commits of a repository's shallow boundary.
+    pub fn shallow_roots(&self, root: &Path) -> Result<Vec<String>, String> {
+        let file = self.shallow_file(root)?;
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        Ok(text.lines().map(str::trim).filter(|l| check_commit_sha(l).is_ok()).map(str::to_owned).collect())
+    }
+
+    /// The repository's own Git folder `dir` is in (`rev-parse
+    /// --absolute-git-dir`: a working tree's, or a bare repository's
+    /// itself); none when it is in none.
+    pub fn absolute_git_dir(&self, dir: &Path) -> Option<PathBuf> {
+        let ran = self.git(dir, &["rev-parse", "--absolute-git-dir"]).ok()?;
+        let line = ran.line();
+        (ran.ok && !line.is_empty()).then(|| PathBuf::from(line))
+    }
+
+    /// The repository's common Git folder `dir` is in (`rev-parse
+    /// --git-common-dir`, where its config, objects and refs are kept: a
+    /// linked worktree's or a `commondir` file's main one), resolved
+    /// against `dir` when git says it relative; none when it is in none.
+    pub fn git_common_dir(&self, dir: &Path) -> Option<PathBuf> {
+        let ran = self.git(dir, &["rev-parse", "--git-common-dir"]).ok()?;
+        let line = ran.line();
+        if !ran.ok || line.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(line);
+        Some(if path.is_absolute() { path } else { dir.join(path) })
+    }
+
+    /// `origin`'s address as the repository's own config file says it,
+    /// never through an `[include]` (which may name a file anywhere) nor
+    /// the user's or system's config; with no user or key in it.
+    pub fn origin_url_no_includes(&self, root: &Path) -> Option<String> {
+        let ran = self.git(root, &["config", "--no-includes", "--local", "--get", "remote.origin.url"]).ok()?;
+        let url = ran.line();
+        (ran.ok && !url.is_empty()).then(|| git_url_without_credentials(&url))
+    }
+
+    /// `origin`'s address, with no user or key in it: the repository's own
+    /// (never through an `[include]`), else the member's.
+    pub fn origin_url(&self, root: &Path) -> Option<String> {
+        let ran = self.git(root, &["config", "--get", "remote.origin.url"]).ok()?;
+        let url = ran.line();
+        (ran.ok && !url.is_empty()).then(|| git_url_without_credentials(&url))
+    }
+
+    /// Whether the working tree has changes to tracked files.
+    pub fn dirty(&self, root: &Path) -> Result<bool, String> {
+        Ok(!self.git_ok(root, &["status", "--porcelain", "--untracked-files=no"])?.text().trim().is_empty())
+    }
+
+    // ------------------------------------------------------------- export
+
+    /// Bundles a branch's commits since its base into `req.out`, and says
+    /// what it holds. Refused for a branch with no commits past its base,
+    /// or a bundle larger than `req.max_bytes` (removed then).
+    pub fn export(&self, req: &ExportRequest<'_>) -> Result<GitExportInfo, String> {
+        if let Some(branch) = req.branch {
+            check_git_ref_name(branch)?;
+        }
+        if let Some(base) = req.base {
+            check_git_ref_name(base).map_err(|why| why.replace("branch name", "base"))?;
+        }
+        if let Some(commit) = req.commit {
+            check_commit_sha(commit)?;
+            if req.branch.is_none() {
+                return Err("a commit is bundled as a `branch`: name it".into());
+            }
+        }
+        let repo = self.repo_info(req.folder)?;
+        let root = repo.root.as_path();
+        let branch = match req.branch {
+            Some(branch) => branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned(),
+            None => {
+                let ran = self.git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+                if !ran.ok {
+                    return Err("HEAD is detached here: name the `branch` to publish".into());
+                }
+                ran.line()
+            }
+        };
+        check_git_ref_name(&branch)?;
+        let head = match req.commit {
+            Some(commit) if self.has_commit(root, commit) => commit.to_owned(),
+            Some(commit) => return Err(format!("the commit {commit} is not held here")),
+            None => self.resolve(root, &format!("refs/heads/{branch}")).ok_or_else(|| format!("there is no branch `{branch}` here"))?,
+        };
+        let (base_commit, base_ref) = self.base_of(root, &branch, &head, req.base)?;
+        let count: u64 = self.git_ok(root, &["rev-list", "--count", &format!("{base_commit}..{head}")])?.line().parse().map_err(|_| "git rev-list --count said no number".to_owned())?;
+        if count == 0 || head == base_commit {
+            return Err(format!("`{branch}` has no commits past its base ({base_ref} at {}): commit first", &base_commit[..12]));
+        }
+        let _ = std::fs::remove_file(req.out);
+        let out = req.out.to_string_lossy().into_owned();
+        // No reachability bitmap (see `BUNDLE_NO_BITMAPS`): a publisher
+        // checkout repacked with one would otherwise bundle a pack a
+        // receiver holding the base alone cannot index or connect.
+        let made = match req.commit {
+            Some(commit) => self.bundle_detached(root, &branch, commit, &base_commit, req.out),
+            None => self.git(root, &["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &out, &format!("refs/heads/{branch}"), &format!("^{base_commit}")]),
+        };
+        let made = match made {
+            Ok(made) if made.ok => made,
+            Ok(made) => {
+                let _ = std::fs::remove_file(req.out);
+                return Err(format!("git bundle create failed: {}", said(&made.stderr)));
+            }
+            Err(why) => {
+                let _ = std::fs::remove_file(req.out);
+                return Err(why);
+            }
+        };
+        drop(made);
+        let bytes = std::fs::metadata(req.out).map(|m| m.len()).map_err(|e| format!("the bundle: {e}"))?;
+        if bytes > req.max_bytes {
+            let _ = std::fs::remove_file(req.out);
+            return Err(format!("the bundle of `{branch}` is {} MiB, past the {} MiB a handoff carries: publish fewer or smaller commits", bytes.div_ceil(1 << 20), req.max_bytes >> 20));
+        }
+        let bundle_sha256 = sha256_file(req.out)?;
+        let range = format!("{base_commit}..{head}");
+        let subjects = self.git_ok(root, &["log", "--format=%s", "-n", &GIT_HANDOFF_SUBJECTS_MOST.to_string(), &range])?.text().lines().map(|s| s.chars().take(200).collect()).collect();
+        let files_changed = self.git_ok(root, &["diff", "--name-only", "--no-renames", &base_commit, &head])?.text().lines().take(GIT_HANDOFF_FILES_MOST).map(str::to_owned).collect();
+        Ok(GitExportInfo {
+            branch,
+            commit: head,
+            base_commit,
+            base_ref,
+            origin_url: self.origin_url(root),
+            commit_count: count,
+            subjects,
+            files_changed,
+            dirty: self.dirty(root).unwrap_or(false),
+            is_shallow: repo.is_shallow,
+            bundle_bytes: bytes,
+            bundle_sha256,
+        })
+    }
+
+    /// Bundles `commit` as `refs/heads/<branch>` past `base` into `out`,
+    /// from a bare repository made for it beside `out` that borrows the
+    /// objects at `root` (and its shallow boundary) and holds that one ref:
+    /// nothing is written in the repository itself.
+    fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, out: &Path) -> Result<Ran, String> {
+        let common = self.common_dir(root)?.or_else(|| self.git_common_dir(root)).ok_or("the repository's Git folder was not found")?;
+        let objects = common.join("objects");
+        let borrowed = objects.to_str().filter(|path| !path.contains('\n')).ok_or("the repository's objects are in a folder Git cannot borrow from")?;
+        let bare = out.parent().ok_or("a bundle is written in a folder")?.join(unique_name(DETACHED_SCRATCH_PREFIX));
+        let _made = Scratch(bare.clone());
+        private_dir(&bare)?;
+        self.git_ok(&bare, &["init", "--quiet", "--bare", "--template="])?;
+        std::fs::create_dir_all(bare.join("objects/info")).map_err(|e| format!("{}: {e}", bare.display()))?;
+        write_private(&bare.join("objects/info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
+        let shallow = self.shallow_file(root)?;
+        if shallow.is_file() {
+            std::fs::copy(&shallow, bare.join("shallow")).map_err(|e| format!("{}: {e}", shallow.display()))?;
+        }
+        let name = format!("refs/heads/{branch}");
+        // By no one's config but its own, which is ours: none of the user's
+        // hooks (`reference-transaction`) for it. (It borrows objects, which a
+        // repository of someone else's may not.)
+        let own = |args: &[&str]| self.run(Some(&bare), &os(args), Input::Null, Output::Capture, &[], true);
+        let made = own(&["-c", "core.hooksPath=/dev/null", "update-ref", &name, commit])?;
+        if !made.ok {
+            return Err(format!("git update-ref failed: {}", said(&made.stderr)));
+        }
+        own(&["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &out.to_string_lossy(), &name, &format!("^{base}")])
+    }
+
+    // --------------------------------------------------- checkpoint list
+
+    /// Every local branch of the repository `folder` is in, and every
+    /// working tree's detached HEAD, with commits its origin lacks: what a
+    /// checkpoint keeps, those checked out first, then the newest. Read
+    /// only.
+    ///
+    /// On origin is reached from a `refs/remotes/origin/*`, or at a shallow
+    /// boundary (a commit only a fetch cuts there). With no such ref, a
+    /// branch past its base ([`Git::base_of`]) is listed. A detached HEAD a
+    /// local branch reaches is that branch's.
+    ///
+    /// Nothing outside `own` (the thread's own folder) is looked in: a
+    /// working tree there is listed by the refs and HEAD kept in the
+    /// repository itself, said clean; a repository whose Git folder is
+    /// itself outside has the HEAD of `folder` listed alone.
+    ///
+    /// A branch whose history is damaged is left out by name, the others
+    /// listed all the same; the list is said partial where one cannot even
+    /// be named.
+    pub fn list_checkpoint_candidates(&self, folder: &Path, own: &Path) -> Result<CheckpointCandidates, String> {
+        struct Found {
+            branch: String,
+            commit: String,
+            at: i64,
+            checked_out: Option<PathBuf>,
+            detached: bool,
+        }
+        let own = own.canonicalize().map_err(|e| format!("{}: {e}", own.display()))?;
+        let root = self.repo_info(folder)?.root;
+        let common = self.common_dir(&root)?.or_else(|| self.git_common_dir(&root)).and_then(|dir| dir.canonicalize().ok()).ok_or("the repository's Git folder was not found")?;
+        let whole = common.starts_with(&own);
+        let trees = if whole {
+            parse_worktrees(&self.git_ok(&root, &["worktree", "list", "--porcelain"])?.text())
+        } else {
+            let branch = self.git(&root, &["symbolic-ref", "--quiet", "HEAD"])?;
+            let branch = branch.ok.then(|| branch.line().strip_prefix("refs/heads/").map(str::to_owned)).flatten();
+            self.resolve(&root, "HEAD").map(|head| Worktree { path: root.clone(), head, branch }).into_iter().collect()
+        };
+        let mut listed = CheckpointCandidates { origin_url: self.origin_url(&root), ..CheckpointCandidates::default() };
+        // A HEAD that names no commit held here: unborn, or damaged.
+        listed.partial = !whole && trees.is_empty();
+        let mut found: Vec<Found> = Vec::new();
+        let mut names: HashSet<String> = HashSet::new();
+        let mut tips: BTreeSet<String> = BTreeSet::new();
+        // Its commits' dates are read below, one that is damaged apart: here
+        // one missing would fail them all.
+        let refs = self.git_ok(&root, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"])?;
+        // A ref whose file is unreadable is left out with a warning alone.
+        listed.partial |= !refs.stderr.trim().is_empty();
+        for line in refs.text().lines() {
+            let Some((name, commit)) = line.split_once(' ').and_then(|(name, commit)| Some((name.strip_prefix("refs/heads/")?, commit))) else { continue };
+            names.insert(name.to_owned());
+            if check_commit_sha(commit).is_err() {
+                listed.partial = true;
+                continue;
+            }
+            let checked_out = trees.iter().find(|tree| tree.branch.as_deref() == Some(name)).map(|tree| tree.path.clone());
+            if !whole && checked_out.is_none() {
+                continue;
+            }
+            tips.insert(commit.to_owned());
+            // A name Pill never hands to Git is one no export takes.
+            if check_git_ref_name(name).is_err() {
+                listed.partial = true;
+                continue;
+            }
+            found.push(Found { branch: name.to_owned(), commit: commit.to_owned(), at: 0, checked_out, detached: false });
+        }
+        let has_origin = !self.git_ok(&root, &["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin/"])?.text().trim().is_empty();
+        let mut cuts: Vec<String> = self.shallow_roots(&root)?.into_iter().take(SHALLOW_LINES_MOST).collect();
+        // With no origin each is measured from its base below: only looked
+        // at here, its history not walked.
+        let walked = if has_origin { self.not_reached(&root, &tips, &cuts, &["--remotes=origin"])? } else { self.not_reached(&root, &tips, &[], &["--no-walk"])? };
+        found.retain_mut(|f| {
+            if walked.damaged.contains(&f.commit) {
+                listed.leave_out(&f.branch);
+            }
+            walked.past.get(&f.commit).is_some_and(|at| {
+                f.at = *at;
+                true
+            })
+        });
+        let loose: BTreeMap<String, &Worktree> = trees.iter().rev().filter(|tree| tree.branch.is_none()).map(|tree| (tree.head.clone(), tree)).collect();
+        if !loose.is_empty() {
+            if whole {
+                cuts.extend(tips.into_iter().filter(|tip| !walked.damaged.contains(tip)));
+            }
+            let known: &[&str] = if has_origin { &["--remotes=origin"] } else { &[] };
+            let walked = self.not_reached(&root, &loose.keys().cloned().collect(), &cuts, known)?;
+            for (commit, tree) in loose {
+                let short = format!("detached-{}", &commit[..12]);
+                let branch = if names.contains(&short) { format!("detached-{commit}") } else { short };
+                if walked.damaged.contains(&commit) {
+                    listed.leave_out(&branch);
+                } else if let Some(at) = walked.past.get(&commit) {
+                    found.push(Found { branch, at: *at, checked_out: Some(tree.path.clone()), detached: true, commit });
+                }
+            }
+        }
+        found.sort_by(|a, b| b.checked_out.is_some().cmp(&a.checked_out.is_some()).then(b.at.cmp(&a.at)).then_with(|| a.branch.cmp(&b.branch)));
+        let until = Instant::now() + CHECKPOINT_DIRTY_WAIT;
+        for f in found {
+            let base = if listed.branches.len() < GIT_CHECKPOINT_BRANCHES_MOST { Some(self.base_of(&root, &f.branch, &f.commit, None)) } else { None };
+            match base {
+                Some(Ok((base_commit, _))) => {
+                    let dirty = f.checked_out.is_some_and(|path| self.dirty_inside(&path, &own, &common, until));
+                    listed.branches.push(GitCheckpointBranch { branch: f.branch, commit: f.commit, base_commit, detached: f.detached, dirty });
+                }
+                // With no origin to be past, a branch level with its base
+                // has nothing to keep.
+                Some(Err(why)) if !has_origin && why.contains("has no commits past its base") => {}
+                _ => listed.leave_out(&f.branch),
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Of `tips`, those reached neither from `known` (`rev-list`'s own
+    /// `--remotes=…`) nor from `cuts`, and those whose history cannot be
+    /// read (a commit missing or corrupt), told apart so that one never
+    /// hides the others. Refused when what they are measured from is what
+    /// cannot be read.
+    fn not_reached(&self, root: &Path, tips: &BTreeSet<String>, cuts: &[String], known: &[&str]) -> Result<Walked, String> {
+        let mut walked = Walked::default();
+        if tips.is_empty() {
+            return Ok(walked);
+        }
+        // A tip not held is passed over by the walk itself, as if reached.
+        let lines: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let ran = self.run(Some(root), &os(&["cat-file", "--batch-check=%(objectname) %(objecttype)"]), Input::Bytes(lines.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("git cat-file failed: {}", said(&ran.stderr)));
+        }
+        let held: HashSet<String> = ran.text().lines().filter_map(|line| line.strip_suffix(" commit")).map(str::to_owned).collect();
+        let (whole, gone): (Vec<&String>, Vec<&String>) = tips.iter().partition(|tip| held.contains(*tip));
+        walked.damaged.extend(gone.into_iter().cloned());
+        let excluded: String = cuts.iter().map(|cut| format!("^{cut}\n")).collect();
+        // A cut or a ref whose commit is not held is passed over.
+        let mut args = vec!["rev-list", "--timestamp", "--ignore-missing", "--stdin", "--not"];
+        args.extend_from_slice(known);
+        let walk = |some: &[&String]| {
+            let input = some.iter().map(|tip| format!("{tip}\n")).collect::<String>() + &excluded;
+            self.run(Some(root), &os(&args), Input::Bytes(input.into_bytes()), Output::Capture, &[], false)
+        };
+        // All at once; when that fails, by halves down to those it fails for.
+        let mut shared_read = false;
+        let mut left: Vec<&[&String]> = vec![whole.as_slice()];
+        while let Some(some) = left.pop().filter(|some| !some.is_empty()) {
+            let ran = walk(some)?;
+            if ran.ok {
+                walked.past.extend(ran.text().lines().filter_map(|line| line.split_once(' ')).filter(|(_, sha)| tips.contains(*sha)).map(|(at, sha)| (sha.to_owned(), at.parse().unwrap_or(0))));
+                continue;
+            }
+            if !std::mem::replace(&mut shared_read, true) {
+                let shared = walk(&[])?;
+                if !shared.ok {
+                    return Err(format!("git rev-list failed: {}", said(&shared.stderr)));
+                }
+            }
+            match some {
+                [one] => {
+                    walked.damaged.insert((*one).clone());
+                }
+                _ => {
+                    let (first, second) = some.split_at(some.len() / 2);
+                    left.extend([second, first]);
+                }
+            }
+        }
+        Ok(walked)
+    }
+
+    /// Whether the working tree at `path` has changes not committed, by
+    /// `until`. False for one outside `own` once every link is followed,
+    /// not there, or no longer of the repository whose Git folder is
+    /// `common`: none is looked in.
+    fn dirty_inside(&self, path: &Path, own: &Path, common: &Path, until: Instant) -> bool {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let Some(real) = path.canonicalize().ok().filter(|real| real.starts_with(own) && real.is_dir()) else { return false };
+        let git = self.clone().with_wait(left);
+        let of = git.common_dir(&real).ok().flatten().or_else(|| git.git_common_dir(&real)).and_then(|dir| dir.canonicalize().ok());
+        of.as_deref() == Some(common) && git.dirty(&real).unwrap_or(false)
+    }
+
+    /// Where a branch is measured from: the merge base with `base` when
+    /// given; else with the first of `origin/HEAD`, `origin/main`,
+    /// `origin/master`, `main`, `master` that has one short of the head;
+    /// else the shallow root under the head.
+    fn base_of(&self, root: &Path, branch: &str, head: &str, base: Option<&str>) -> Result<(String, String), String> {
+        if let Some(base) = base {
+            let at = self.resolve(root, base).ok_or_else(|| format!("`{base}` names no commit here"))?;
+            let merge = self.merge_base(root, &at, head).ok_or_else(|| format!("`{branch}` and `{base}` share no history here"))?;
+            return Ok((merge, base.to_owned()));
+        }
+        let own = format!("refs/heads/{branch}");
+        // A base the branch is not past: said as such if nothing better is found.
+        let mut level: Option<String> = None;
+        let candidates = [("origin/HEAD", "refs/remotes/origin/HEAD"), ("origin/main", "refs/remotes/origin/main"), ("origin/master", "refs/remotes/origin/master"), ("main", "refs/heads/main"), ("master", "refs/heads/master")];
+        for (label, name) in candidates {
+            if name == own {
+                continue;
+            }
+            let Some(at) = self.resolve(root, name) else { continue };
+            match self.merge_base(root, &at, head) {
+                Some(merge) if merge != head => return Ok((merge, label.to_owned())),
+                Some(_) => level = level.or_else(|| Some(label.to_owned())),
+                None => {}
+            }
+        }
+        for shallow in self.shallow_roots(root)? {
+            if shallow != head && self.is_ancestor(root, &shallow, head) {
+                return Ok((shallow, "shallow".to_owned()));
+            }
+        }
+        if let Some(label) = level {
+            return Err(format!("`{branch}` has no commits past its base ({label}): commit first"));
+        }
+        Err(format!("found nothing `{branch}` is measured from (no origin/main, main or shallow root under it): give `base`"))
+    }
+
+    // --------------------------------------------------------- base check
+
+    /// Whether the repository at `folder` holds `base_commit`, and what
+    /// else the hub needs to bridge it when not.
+    pub fn check_base(&self, folder: &Path, base_commit: &str) -> Result<BaseCheck, String> {
+        self.check_prerequisites(folder, base_commit, &[])
+    }
+
+    /// [`Git::check_base`], and which of a bundle's `prerequisites` (its
+    /// header's `-<sha>` lines, at most [`GIT_HANDOFF_PREREQUISITES_MOST`])
+    /// the repository lacks as connected commits: a bundle may need commits
+    /// older than, or beside, its base (a merge's second parent), and the
+    /// hub bridges every one missing, not the base alone.
+    pub fn check_prerequisites(&self, folder: &Path, base_commit: &str, prerequisites: &[String]) -> Result<BaseCheck, String> {
+        check_commit_sha(base_commit)?;
+        let wanted = checked_prerequisites(prerequisites)?;
+        let repo = self.repo_info(folder)?;
+        // Only boundary commits the repository can walk are said to be
+        // held: one an interrupted bridge or a hand edit left in
+        // `.git/shallow` without its objects is bridged again, never
+        // counted on. Each is a few git runs: no more are asked than are
+        // said, and a boundary file of stray lines is read only so far.
+        let roots: Vec<String> = self.shallow_roots(&repo.root)?.into_iter().take(SHALLOW_LINES_MOST).filter(|sha| self.has_connected_commit(&repo.root, sha)).take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).collect();
+        let head_commit = self.resolve(&repo.root, "HEAD");
+        let has_base = self.has_connected_commit(&repo.root, base_commit);
+        let missing_prerequisites = wanted.into_iter().filter(|sha| if sha == base_commit { !has_base } else { !self.has_connected_commit(&repo.root, sha) }).collect();
+        // A repository with no commit at all (a fresh `git init`) has no
+        // history to keep whole: it is bridged as a shallow one, from
+        // nothing.
+        let empty_repo = !repo.is_shallow && head_commit.is_none() && self.is_empty_repo(&repo.root)?;
+        let is_shallow = repo.is_shallow || empty_repo;
+        Ok(BaseCheck {
+            has_base,
+            known_commits: if is_shallow { Vec::new() } else { self.known_commits(&repo.root, head_commit.as_deref())? },
+            missing_prerequisites,
+            head_commit,
+            is_shallow,
+            shallow_roots: roots,
+            origin_url: self.origin_url(&repo.root),
+            root_dir: repo.root.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// Whether the repository holds `sha` as a commit it can walk: the
+    /// commit, its tree, and its parents (or its being a shallow root). A
+    /// commit an interrupted bridge left disconnected (its pack in, its
+    /// shallow boundary not) reads as missing, so it is bridged again.
+    pub fn has_connected_commit(&self, dir: &Path, sha: &str) -> bool {
+        self.has_commit(dir, sha)
+            && self.git(dir, &["cat-file", "-e", &format!("{sha}^{{tree}}")]).is_ok_and(|ran| ran.ok)
+            && self.git(dir, &["rev-list", "-n", "2", sha]).is_ok_and(|ran| ran.ok && ran.stderr.trim().is_empty())
+    }
+
+    /// The commits a full checkout shares with origin: its
+    /// `refs/remotes/origin/*` tips, and where its HEAD meets `origin/HEAD`
+    /// (or the first of them), at most [`KNOWN_COMMITS_MOST`].
+    fn known_commits(&self, root: &Path, head: Option<&str>) -> Result<Vec<String>, String> {
+        let tips = self.git_ok(root, &["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"])?.text();
+        let mut known: Vec<String> = Vec::new();
+        for sha in tips.lines().map(str::trim).filter(|sha| check_commit_sha(sha).is_ok()) {
+            if !known.iter().any(|k| k == sha) {
+                known.push(sha.to_owned());
+            }
+        }
+        if let Some(head) = head {
+            let meet = self.resolve(root, "refs/remotes/origin/HEAD").or_else(|| known.first().cloned());
+            if let Some(merge) = meet.and_then(|tip| self.merge_base(root, &tip, head)) {
+                // Where HEAD meets origin is the likeliest shared commit:
+                // always first, so a cut to the most never drops it.
+                known.retain(|sha| *sha != merge);
+                known.insert(0, merge);
+            }
+        }
+        known.truncate(KNOWN_COMMITS_MOST);
+        Ok(known)
+    }
+
+    // -------------------------------------------------------------- apply
+
+    /// Fetches a verified handoff bundle into the repository at
+    /// `req.folder`, a bridge pack installed first when one comes, and
+    /// checks its commit; checks it out when asked (never for a thread
+    /// that only reads, nor over changes).
+    ///
+    /// A bundle from a shallow repository can carry commits whose own
+    /// parents lie below its publisher's boundary: its header never names
+    /// them, so they are bridged by no one. A shallow receiver (or one with
+    /// no commit at all) whose fetch fails for them has them cut off as
+    /// new shallow roots ([`Git::hidden_parent_cuts`]) and fetches again,
+    /// its boundary put back as it was if that fails too. A full checkout
+    /// is never made shallow: its failure is said as it is.
+    ///
+    /// A shallow receiver whose boundary cuts through the bundle's own
+    /// history (an earlier handoff's base bridged alone, or a tip fetched
+    /// before its parents) has that boundary deepened past it from the
+    /// bundle's commits (`deepen_shallow_from_bundle`): `git fetch`
+    /// alone never moves it, and skips the pack when the tip is held.
+    pub fn apply(&self, req: &ApplyRequest<'_>) -> Result<Applied, String> {
+        let checked = req.precheck()?;
+        self.apply_prechecked(req, &checked)
+    }
+
+    /// [`Git::apply`] for a request [`ApplyRequest::precheck`] passed
+    /// already (`checked` its own): its files are not hashed again.
+    pub fn apply_prechecked(&self, req: &ApplyRequest<'_>, checked: &Prechecked) -> Result<Applied, String> {
+        req.check_names()?;
+        if !req.is_prechecked_by(checked) {
+            return Err("the handoff's files are not the ones checked: nothing was fetched".into());
+        }
+        let repo = self.repo_info(req.folder)?;
+        let root = repo.root.as_path();
+        let current = self.git(root, &["symbolic-ref", "--quiet", "HEAD"])?.line();
+        if current == req.target_ref {
+            return Err(format!("`{}` is checked out here: fetch the handoff onto another ref (`ref_name`)", req.target_ref));
+        }
+        if req.checkout && self.dirty(root)? {
+            return Err("this working tree has changes: commit or stash them before a handoff is checked out".into());
+        }
+        // Whether this repository may be given shallow roots: a shallow one,
+        // or one with no commit at all (a fresh `git init`), bridged from
+        // nothing. Asked of git only when it matters: a full checkout's thin
+        // bridge, or its fetch, never spawns the question.
+        let mut can_shallow = repo.is_shallow;
+        let mut bridged = false;
+        if let Some(bridge) = &req.bridge {
+            // A full checkout is never made shallow, whatever a bridge says.
+            let moves_boundary = !bridge.new_shallow_roots.is_empty() || !bridge.drop_shallow_roots.is_empty();
+            if moves_boundary && !can_shallow {
+                if !self.is_empty_repo(root)? {
+                    return Err("refused: this checkout is full and a bridge may not make it shallow; nothing was fetched".into());
+                }
+                can_shallow = true;
+            }
+            let ran = self.run(Some(root), &os(&["index-pack", "--stdin", "--fix-thin"]), Input::File(bridge.pack), Output::Capture, &[], false)?;
+            if !ran.ok {
+                return Err(format!("the bridge pack could not be installed: {}", said(&ran.stderr)));
+            }
+            let new_roots = self.roots_not_held_below(root, bridge.new_shallow_roots);
+            self.move_shallow(root, &new_roots, bridge.drop_shallow_roots)?;
+            bridged = true;
+        }
+        let bundle = req.bundle.to_string_lossy().into_owned();
+        let verified = self.git(root, &["bundle", "verify", &bundle])?;
+        if !verified.ok {
+            return Err(format!("the bundle does not fit this repository: {}", said(&verified.stderr)));
+        }
+        let heads = self.git_ok(root, &["bundle", "list-heads", &bundle])?.text();
+        let wanted = format!("refs/heads/{}", req.branch);
+        let carried = heads.lines().filter_map(|line| line.split_once(' ')).find(|(_, name)| name.trim() == wanted).map(|(sha, _)| sha.trim().to_owned());
+        match carried {
+            Some(sha) if sha == req.expected_commit => {}
+            Some(sha) => return Err(format!("the bundle carries `{}` at {}, not {}", req.branch, &sha[..sha.len().min(12)], &req.expected_commit[..12])),
+            None => return Err(format!("the bundle does not carry `{}`", req.branch)),
+        }
+        // A handoff ref is the publisher's to move (a fix round may rewrite
+        // it), and a remote-tracking ref is origin's, as `git fetch` moves
+        // one; a branch of the receiver's own only ever fast-forwards, and a
+        // tag it holds is never moved (`git fetch` refuses to clobber it).
+        let force = if req.target_ref.starts_with(GIT_HANDOFF_REF_PREFIX) || req.target_ref.starts_with("refs/remotes/") { "+" } else { "" };
+        let refspec = format!("{force}{wanted}:{}", req.target_ref);
+        let fetched = self.fetch_bundle(root, &bundle, &refspec)?;
+        let mut just_cut: Vec<String> = Vec::new();
+        if !fetched.ok {
+            let failed = format!("the handoff could not be fetched: {}", said(&fetched.stderr));
+            if !can_shallow && !bridged {
+                can_shallow = self.is_empty_repo(root)?;
+            }
+            if !can_shallow {
+                return Err(failed);
+            }
+            just_cut = self.fetch_past_hidden_parents(root, req, &bundle, &refspec, failed)?;
+        }
+        let landed = self.resolve(root, req.target_ref).ok_or("the handoff ref is not there after the fetch")?;
+        if landed != req.expected_commit {
+            return Err(format!("`{}` is at {}, not the handoff's {}", req.target_ref, &landed[..12], &req.expected_commit[..12]));
+        }
+        // A full checkout has no boundary to deepen: never asked. The roots
+        // just cut for hidden parents lack them: never deepened.
+        if can_shallow {
+            self.deepen_shallow_from_bundle(root, req.bundle, req.expected_commit, &just_cut).map_err(|why| format!("the handoff was fetched onto `{}`, but the shallow history under it could not be deepened: {why}", req.target_ref))?;
+        }
+        let mut checked_out = false;
+        if req.checkout {
+            let ran = match req.target_ref.strip_prefix("refs/heads/") {
+                Some(short) => {
+                    // The short name is a branch, never an option.
+                    check_git_ref_name(short)?;
+                    self.git(root, &["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", short, "--"])?
+                }
+                None => self.git(root, &["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", req.expected_commit, "--"])?,
+            };
+            if !ran.ok {
+                return Err(format!("the handoff was fetched onto `{}` but could not be checked out: {}", req.target_ref, said(&ran.stderr)));
+            }
+            checked_out = true;
+        }
+        Ok(Applied { target_ref: req.target_ref.to_owned(), commit: landed, checked_out, bridged, root_dir: root.to_string_lossy().into_owned() })
+    }
+
+    /// Fetches `refspec` from a bundle (a file, which git fetches from only
+    /// when told it may: `bundle` is a path of ours, never one the repository
+    /// names): no hook run, and no submodule
+    /// fetched (one that fails after the ref moved would fail the fetch).
+    fn fetch_bundle(&self, root: &Path, bundle: &str, refspec: &str) -> Result<Ran, String> {
+        self.git(root, &["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", bundle, refspec])
+    }
+
+    /// After a fetch into a repository that may be shallow failed
+    /// (`failed`, what it said): the bundle's commits whose parents neither
+    /// it nor the repository holds are made new shallow roots, and the
+    /// bundle fetched again. `failed` is said unchanged when there is
+    /// nothing to cut (the fetch failed for another reason), and with why
+    /// when the cut could not be worked out or made. When the fetch fails
+    /// again, the boundary is put back as it was, unless the handoff's ref
+    /// landed at its commit all the same: that commit needs the new roots.
+    /// Says the roots it put in when the fetch went through.
+    fn fetch_past_hidden_parents(&self, root: &Path, req: &ApplyRequest<'_>, bundle: &str, refspec: &str, failed: String) -> Result<Vec<String>, String> {
+        let cuts = self.hidden_parent_cuts(root, req.bundle, req.expected_commit).map_err(|why| recovery_failed(&failed, &why))?;
+        let held: HashSet<String> = self.shallow_roots(root).map_err(|why| recovery_failed(&failed, &why))?.into_iter().collect();
+        let to_add: Vec<String> = cuts.into_iter().filter(|sha| !held.contains(sha)).collect();
+        if to_add.is_empty() {
+            return Err(failed);
+        }
+        self.move_shallow(root, &to_add, &[]).map_err(|why| recovery_failed(&failed, &why))?;
+        let why = match self.fetch_bundle(root, bundle, refspec) {
+            Ok(ran) if ran.ok => return Ok(to_add),
+            Ok(ran) => format!("the handoff could not be fetched, even with the parents its publisher's shallow history left out cut off: {}", said(&ran.stderr)),
+            Err(why) => why,
+        };
+        if self.resolve(root, req.target_ref).as_deref() != Some(req.expected_commit) {
+            // Only the roots put in are taken out: the boundary is as it was.
+            let _ = self.move_shallow(root, &[], &to_add);
+        }
+        Err(why)
+    }
+
+    /// The commits of a bundle, reached from `tip` through its own commits
+    /// (never past its prerequisites), that have a parent neither the
+    /// bundle nor the repository at `root` holds: where its publisher's
+    /// shallow history cut off. Read from the bundle's pack indexed into a
+    /// private bare repository of its own (removed however it ends), its
+    /// thin deltas resolved against `root`'s objects; nothing in `root` is
+    /// written. Refused when the pack does not hold `tip`.
+    ///
+    /// The repository's own objects say whether it holds a parent, never a
+    /// bundle commit: a failed fetch leaves the bundle's pack in it.
+    pub fn hidden_parent_cuts(&self, root: &Path, bundle: &Path, tip: &str) -> Result<Vec<String>, String> {
+        let BundlePack { prerequisites, commits, parents, .. } = self.inspect_bundle_pack(root, bundle, tip)?;
+        // Which parents outside the bundle (and beside its prerequisites,
+        // which `git bundle verify` found here) the repository holds.
+        let outside: BTreeSet<&str> = parents.values().flatten().map(String::as_str).filter(|p| !commits.contains(*p) && !prerequisites.contains(*p)).collect();
+        let held = self.commits_held(root, &outside)?;
+        let mut cuts: BTreeSet<String> = BTreeSet::new();
+        let mut seen: HashSet<&str> = HashSet::from([tip]);
+        let mut queue: VecDeque<&str> = VecDeque::from([tip]);
+        while let Some(c) = queue.pop_front() {
+            for p in parents.get(c).into_iter().flatten() {
+                if prerequisites.contains(p) {
+                    continue;
+                }
+                if commits.contains(p) {
+                    if seen.insert(p.as_str()) {
+                        queue.push_back(p.as_str());
+                    }
+                } else if !held.contains(p.as_str()) {
+                    cuts.insert(c.to_owned());
+                }
+            }
+        }
+        Ok(cuts.into_iter().collect())
+    }
+
+    /// After a bundle was fetched into the shallow repository at `root`
+    /// (its ref at `tip`): every shallow root of `root` that is one of the
+    /// bundle's own commits under `tip` (never a prerequisite, nor one of
+    /// `skip`: the roots just cut for its hidden parents) is taken out of
+    /// the boundary when the bundle carries the history under it, so
+    /// `git merge-base` and `git log` walk past it. Those that the bundle's
+    /// commits connect to its prerequisites, or to commits `root` holds
+    /// connected, are dropped, and so is any lower root met on the way that
+    /// is connected likewise; a commit on the way whose parent neither the
+    /// bundle nor `root` holds (its shallow publisher's own cut) becomes a
+    /// new shallow root in its place. When `root` lacks any commit or tree
+    /// of that way, or of a root on it that stays (a fetch skips the pack
+    /// when its tip is held already), the bundle's pack is indexed into
+    /// `root` first; the boundary moves only after, at once, and is left as
+    /// it was when anything fails.
+    ///
+    /// Trusts the bundle's prerequisites as connected: only after
+    /// `git bundle verify` found them in `root` ([`Git::apply`]).
+    ///
+    /// Cheap when there is nothing to do: no boundary (a full checkout), or
+    /// no root among the commits `tip` reaches past the prerequisites (one
+    /// `git rev-list`), reads no pack.
+    fn deepen_shallow_from_bundle(&self, root: &Path, bundle: &Path, tip: &str, skip: &[String]) -> Result<(), String> {
+        check_commit_sha(tip)?;
+        let roots = self.shallow_roots(root)?;
+        let open: HashSet<&str> = roots.iter().map(String::as_str).filter(|s| !skip.iter().any(|k| k == s)).collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        // The roots `tip` reaches past the bundle's prerequisites: those
+        // below a prerequisite are never the bundle's own commits.
+        let (needs, _) = bundle_header(bundle)?;
+        let mut args = vec!["rev-list", tip, "--not"];
+        args.extend(needs.iter().map(String::as_str));
+        let reached = self.git_ok(root, &args)?.text();
+        let candidates: Vec<&str> = reached.lines().map(str::trim).filter_map(|c| open.get(c).copied()).collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let BundlePack { prerequisites, commits, parents, offset } = self.inspect_bundle_pack(root, bundle, tip)?;
+        let no_parents: Vec<String> = Vec::new();
+        let parents_of = |c: &str| parents.get(c).unwrap_or(&no_parents);
+        // Parents outside the bundle that `root` holds walkable: its
+        // prerequisites (`git bundle verify` found them), or any commit
+        // `root` holds connected. A disconnected object is never counted on.
+        let outside: BTreeSet<&str> = parents.values().flatten().map(String::as_str).filter(|p| !commits.contains(*p)).collect();
+        let connected: HashSet<&str> = outside.into_iter().filter(|p| prerequisites.contains(*p) || self.has_connected_commit(root, p)).collect();
+        // A bundle commit whose every parent the bundle or `root` holds.
+        let droppable = |c: &str| !parents_of(c).is_empty() && parents_of(c).iter().all(|p| commits.contains(p) || connected.contains(p.as_str()));
+        let mut to_drop: Vec<&str> = candidates.into_iter().filter(|s| commits.contains(*s) && droppable(s)).collect();
+        if to_drop.is_empty() {
+            return Ok(());
+        }
+        // The way under the roots dropped, through the bundle's commits,
+        // down to its prerequisites, commits held connected, or a root that
+        // stays; a lower root met on it that the bundle connects is dropped
+        // too, and walked on from.
+        let mut stays: HashSet<&str> = roots.iter().map(String::as_str).filter(|r| !to_drop.contains(r)).collect();
+        let mut needed: BTreeSet<&str> = to_drop.iter().copied().collect();
+        let mut queue: VecDeque<&str> = to_drop.iter().copied().collect();
+        let mut to_add: Vec<String> = Vec::new();
+        while let Some(c) = queue.pop_front() {
+            if !to_drop.contains(&c) && parents_of(c).iter().any(|p| !commits.contains(p) && !connected.contains(p.as_str())) {
+                // Its shallow publisher's own cut: a new root, walked no
+                // further.
+                to_add.push(c.to_owned());
+                continue;
+            }
+            for p in parents_of(c).iter().map(String::as_str) {
+                if !commits.contains(p) {
+                    continue;
+                }
+                if stays.contains(p) {
+                    // A lower root: held whole either way, before the one
+                    // above it goes.
+                    needed.insert(p);
+                    if droppable(p) {
+                        stays.remove(p);
+                        to_drop.push(p);
+                        queue.push_back(p);
+                    }
+                } else if needed.insert(p) {
+                    queue.push_back(p);
+                }
+            }
+        }
+        if !self.commits_and_trees_held(root, &needed)? {
+            let ran = self.run(Some(root), &os(&["index-pack", "--stdin", "--fix-thin"]), Input::FileAt(bundle, offset), Output::Capture, &[], false)?;
+            if !ran.ok {
+                return Err(format!("the bundle's pack could not be installed: {}", said(&ran.stderr)));
+            }
+            if !self.commits_and_trees_held(root, &needed)? {
+                return Err("the bundle's pack does not hold the history under its shallow root".into());
+            }
+        }
+        let to_drop: Vec<String> = to_drop.into_iter().map(str::to_owned).collect();
+        self.move_shallow(root, &to_add, &to_drop)
+    }
+
+    /// Whether the repository at `root` holds every one of `commits` and
+    /// its tree, asked in one `cat-file --batch-check`.
+    fn commits_and_trees_held(&self, root: &Path, commits: &BTreeSet<&str>) -> Result<bool, String> {
+        if commits.is_empty() {
+            return Ok(true);
+        }
+        let asked: String = commits.iter().map(|c| format!("{c}\n{c}^{{tree}}\n")).collect();
+        let ran = self.run(Some(root), &os(&["cat-file", "--batch-check=%(objecttype)"]), Input::Bytes(asked.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("git cat-file failed: {}", said(&ran.stderr)));
+        }
+        let text = ran.text();
+        let kinds: Vec<&str> = text.lines().map(str::trim).collect();
+        Ok(kinds.len() == commits.len() * 2 && kinds.chunks(2).all(|pair| pair == ["commit", "tree"]))
+    }
+
+    /// What a bundle's pack holds, looked into without writing to `root`:
+    /// its prerequisites (its header's `-<sha>` lines), its commits, each
+    /// one's raw parents, and where its pack starts. The pack is indexed
+    /// into a private bare repository of its own (removed however it
+    /// ends), its thin deltas resolved against `root`'s objects. Refused
+    /// when the pack does not hold `tip`.
+    fn inspect_bundle_pack(&self, root: &Path, bundle: &Path, tip: &str) -> Result<BundlePack, String> {
+        check_commit_sha(tip)?;
+        let (needs, _) = bundle_header(bundle)?;
+        let prerequisites: HashSet<String> = needs.into_iter().collect();
+        let offset = bundle_pack_offset(bundle)?;
+        let scratch = Scratch(std::env::temp_dir().join(unique_name("pill-gh-inspect-")));
+        private_dir(&scratch.0)?;
+        let made = self.run(None, &[OsString::from("init"), OsString::from("--bare"), OsString::from("--quiet"), scratch.0.as_os_str().to_owned()], Input::Null, Output::Capture, &[], true)?;
+        if !made.ok {
+            return Err(format!("a bundle's pack could not be looked into: {}", said(&made.stderr)));
+        }
+        let pack = scratch.0.join("objects").join("pack").join("bundle.pack");
+        let mut index = vec![OsString::from("index-pack"), OsString::from("--stdin"), OsString::from("--fix-thin")];
+        index.push(pack.as_os_str().to_owned());
+        let indexed = self.run(Some(root), &index, Input::FileAt(bundle, offset), Output::Capture, &[], false)?;
+        if !indexed.ok {
+            return Err(format!("a bundle's pack could not be indexed: {}", said(&indexed.stderr)));
+        }
+        let idx = pack.with_extension("idx");
+        let listed = self.run(Some(&scratch.0), &[OsString::from("verify-pack"), OsString::from("-v"), idx.into_os_string()], Input::Null, Output::Capture, &[], false)?;
+        if !listed.ok {
+            return Err(format!("a bundle's pack could not be read: {}", said(&listed.stderr)));
+        }
+        let commits: BTreeSet<String> = listed
+            .text()
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let (oid, kind) = (words.next()?, words.next()?);
+                (kind == "commit" && check_commit_sha(oid).is_ok()).then(|| oid.to_owned())
+            })
+            .collect();
+        if !commits.contains(tip) {
+            return Err("the bundle's pack does not hold its commit".into());
+        }
+        let parents = self.commit_parents(&scratch.0, &commits)?;
+        Ok(BundlePack { prerequisites, commits, parents, offset })
+    }
+
+    /// Each commit's raw parents (its `parent` lines), read in one
+    /// `cat-file --batch` in `dir`.
+    fn commit_parents(&self, dir: &Path, commits: &BTreeSet<String>) -> Result<HashMap<String, Vec<String>>, String> {
+        let asked: String = commits.iter().map(|c| format!("{c}\n")).collect();
+        let ran = self.run(Some(dir), &os(&["cat-file", "--batch"]), Input::Bytes(asked.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("a bundle's commits could not be read: {}", said(&ran.stderr)));
+        }
+        let mut out = HashMap::new();
+        let mut rest = ran.stdout.as_slice();
+        while !rest.is_empty() {
+            // `<oid> <type> <size>\n<body>\n`, or `<name> missing\n`.
+            let end = rest.iter().position(|b| *b == b'\n').ok_or("git cat-file said a line with no end")?;
+            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+            rest = &rest[end + 1..];
+            let words: Vec<&str> = head.split_whitespace().collect();
+            let [oid, kind, size] = words[..] else { return Err(format!("git cat-file said `{}`", head.chars().take(80).collect::<String>())) };
+            let size: usize = size.parse().map_err(|_| "git cat-file said no size".to_owned())?;
+            let body = rest.get(..size).ok_or("git cat-file said less than it sized")?;
+            rest = rest.get(size + 1..).unwrap_or_default();
+            if kind != "commit" {
+                continue;
+            }
+            let mut parents = Vec::new();
+            for line in body.split(|b| *b == b'\n') {
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(sha) = line.strip_prefix(b"parent ").and_then(|sha| std::str::from_utf8(sha).ok()) {
+                    check_commit_sha(sha)?;
+                    parents.push(sha.to_owned());
+                }
+            }
+            out.insert(oid.to_owned(), parents);
+        }
+        Ok(out)
+    }
+
+    /// Which of `shas` the repository at `root` holds as commits, asked in
+    /// one `cat-file --batch-check`.
+    fn commits_held<'s>(&self, root: &Path, shas: &BTreeSet<&'s str>) -> Result<HashSet<&'s str>, String> {
+        if shas.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let asked: String = shas.iter().map(|sha| format!("{sha}\n")).collect();
+        let ran = self.run(Some(root), &os(&["cat-file", "--batch-check=%(objectname) %(objecttype)"]), Input::Bytes(asked.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("git cat-file failed: {}", said(&ran.stderr)));
+        }
+        let text = ran.text();
+        let commits: HashSet<&str> = text.lines().filter_map(|line| line.split_once(' ')).filter(|(_, kind)| kind.trim() == "commit").map(|(oid, _)| oid.trim()).collect();
+        Ok(shas.iter().copied().filter(|sha| commits.contains(sha)).collect())
+    }
+
+    /// Of a bridge's new shallow roots (`roots`), each the repository
+    /// still needs: all but one whose every parent its refs or HEAD
+    /// already reach (its own commits, which the hub never saw, can hold
+    /// them), as cutting there would hide history it has. Only what a ref
+    /// or HEAD reaches is sure to be whole below it: a commit an earlier
+    /// bridge or a failed fetch left dangling can stand on a missing
+    /// history however many commits down, so it holds nothing here. A root
+    /// with no parents, or one git cannot judge, is kept.
+    fn roots_not_held_below(&self, root: &Path, roots: &[String]) -> Vec<String> {
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        let Ok(parents_of) = self.commit_parents(root, &roots.iter().cloned().collect()) else { return roots.to_vec() };
+        let below: BTreeSet<&str> = parents_of.values().flatten().map(String::as_str).collect();
+        let Ok(present) = self.commits_held(root, &below) else { return roots.to_vec() };
+        let held = self.reached_from_refs(root, &present);
+        roots
+            .iter()
+            .filter(|r| match parents_of.get(r.as_str()) {
+                Some(ps) if !ps.is_empty() => !ps.iter().all(|p| held.contains(p.as_str())),
+                _ => true,
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Which of `commits` (held here) the repository's refs or its HEAD
+    /// reach, with all their history (as git keeps it for what a ref
+    /// reaches): one walk for them all; when that one fails (a commit over
+    /// a missing one stops it), each walked alone, so one broken commit
+    /// never costs another its answer. One whose walk fails, or that the
+    /// walk lists, is not reached.
+    fn reached_from_refs<'s>(&self, root: &Path, commits: &HashSet<&'s str>) -> HashSet<&'s str> {
+        if commits.is_empty() {
+            return HashSet::new();
+        }
+        let head = self.git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok_and(|ran| ran.ok);
+        let mut args = os(&["rev-list", "--stdin", "--not", "--all"]);
+        if head {
+            args.push(OsString::from("HEAD"));
+        }
+        // Listed: past every ref and HEAD; else (on a walk that ended well)
+        // reached.
+        let walk = |asked: &[&str]| -> Option<HashSet<String>> {
+            let revs: String = asked.iter().map(|sha| format!("{sha}\n")).collect();
+            let ran = self.run(Some(root), &args, Input::Bytes(revs.into_bytes()), Output::Capture, &[], false).ok()?;
+            ran.ok.then(|| ran.text().lines().map(|line| line.trim().to_owned()).collect())
+        };
+        let asked: Vec<&'s str> = commits.iter().copied().collect();
+        if let Some(listed) = walk(&asked) {
+            return asked.into_iter().filter(|sha| !listed.contains(*sha)).collect();
+        }
+        asked.into_iter().filter(|sha| walk(&[*sha]).is_some_and(|listed| listed.is_empty())).collect()
+    }
+
+    /// Moves a repository's shallow boundary: `add` put in, `drop` taken
+    /// out, written whole through `shallow.lock` as git itself does. The
+    /// lock is taken before the boundary is read, so no other git moves it
+    /// in between; it is removed however this ends.
+    fn move_shallow(&self, root: &Path, add: &[String], drop: &[String]) -> Result<(), String> {
+        let file = self.shallow_file(root)?;
+        let lock = file.with_file_name("shallow.lock");
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o644);
+        }
+        let mut out = open.open(&lock).map_err(|why| format!("another git is changing this repository's shallow boundary ({}: {why})", lock.display()))?;
+        let mut held = LockFile(Some(lock.clone()));
+        let mut roots: BTreeSet<String> = self.shallow_roots(root)?.into_iter().collect();
+        for sha in drop {
+            roots.remove(sha);
+        }
+        for sha in add {
+            roots.insert(sha.clone());
+        }
+        if roots.is_empty() {
+            std::mem::drop(out);
+            return match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+                _ => Ok(()),
+            };
+        }
+        let text: String = roots.iter().map(|sha| format!("{sha}\n")).collect();
+        out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).map_err(|e| format!("{}: {e}", lock.display()))?;
+        std::mem::drop(out);
+        std::fs::rename(&lock, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+        // Renamed into place: nothing is left to remove.
+        held.0 = None;
+        Ok(())
+    }
+
+    // ------------------------------------------------------- hub's cache
+
+    /// Makes a bare cache repository at `cache` if there is none, only the
+    /// hub's user's. Never cancelled: one ended partway could keep a `HEAD`
+    /// and no objects, and be taken for made from then on.
+    pub fn ensure_cache(&self, cache: &Path) -> Result<(), String> {
+        if cache.join("HEAD").is_file() {
+            return Ok(());
+        }
+        if let Some(parent) = cache.parent() {
+            private_dir(parent)?;
+        }
+        private_dir(cache)?;
+        let ran = self.uncancelled().run(None, &[OsString::from("init"), OsString::from("--bare"), OsString::from("--quiet"), cache.as_os_str().to_owned()], Input::Null, Output::Capture, &[], true)?;
+        if !ran.ok {
+            return Err(format!("the hub's cache could not be made: {}", said(&ran.stderr)));
+        }
+        Ok(())
+    }
+
+    /// Runs git against `remote` from the hub's cache: none of anyone's
+    /// settings or credential helpers, redirects off, `https` alone, a
+    /// stalled listing given up ([`LS_REMOTE_STALL_SECS`]), and the key (if
+    /// any) through a one-shot askpass for the remote's own address, its
+    /// file removed as soon as git is done.
+    fn with_remote(&self, cache: &Path, remote: &Remote, args: &[&str]) -> Result<Ran, String> {
+        check_remote(remote)?;
+        let scratch = Scratch(cache.with_file_name(unique_name(".pill-askpass-")));
+        private_dir(&scratch.0)?;
+        let mut full: Vec<OsString> = Vec::new();
+        full.push("--git-dir".into());
+        full.push(cache.as_os_str().to_owned());
+        for setting in ["credential.helper=", "http.followRedirects=false", "protocol.allow=never", "protocol.https.allow=always", "core.hooksPath=/dev/null", "core.askPass="] {
+            full.push("-c".into());
+            full.push(setting.into());
+        }
+        if args.first() == Some(&"ls-remote") {
+            for setting in [format!("http.lowSpeedLimit={LOW_SPEED_BYTES}"), format!("http.lowSpeedTime={LS_REMOTE_STALL_SECS}")] {
+                full.push("-c".into());
+                full.push(setting.into());
+            }
+        }
+        if remote.allow_local {
+            full.push("-c".into());
+            full.push("protocol.file.allow=always".into());
+        }
+        full.extend(args.iter().map(OsString::from));
+        let mut env: Vec<(OsString, OsString)> = vec![
+            ("HOME".into(), scratch.0.clone().into_os_string()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ];
+        let mut secrets: Vec<&str> = Vec::new();
+        if let Some(auth) = &remote.auth {
+            let origin = https_authority(&remote.url).ok_or("a key goes over https:// alone")?;
+            if auth.token.trim().is_empty() || auth.token.chars().any(char::is_control) || auth.user.chars().any(char::is_control) {
+                return Err("the key kept for this repository is not one".into());
+            }
+            let (askpass, key) = (scratch.0.join("askpass"), scratch.0.join("key"));
+            write_private(&key, auth.token.trim().as_bytes(), 0o600)?;
+            write_private(&askpass, ASKPASS.as_bytes(), 0o700)?;
+            env.push(("GIT_ASKPASS".into(), askpass.into_os_string()));
+            env.push(("PILL_GIT_KEY".into(), key.into_os_string()));
+            env.push(("PILL_GIT_USER".into(), auth.user.clone().into()));
+            env.push(("PILL_GIT_ORIGIN".into(), origin.into()));
+            secrets.push(auth.token.as_str());
+        }
+        let ran = self.run(None, &full, Input::Null, Output::Capture, &env, true);
+        drop(scratch);
+        let mut ran = ran.map_err(|why| redact(&why, &secrets))?;
+        ran.stderr = redact(&ran.stderr, &secrets);
+        Ok(ran)
+    }
+
+    /// [`Git::with_remote`], tried again after each of the retry delays
+    /// while it fails and `again` holds of how, within the retry budget (a
+    /// wait that would end past it is never begun) and the whole wait
+    /// ([`Git::with_total_wait`]: each run's own wait cut to what is left).
+    /// Each try is a run of its own: its key's file made and removed, its
+    /// words redacted. Says the last run and how many tries again there were.
+    fn with_remote_retried(&self, cache: &Path, remote: &Remote, args: &[&str], again: impl Fn(&Result<Ran, String>) -> bool) -> Result<(Ran, usize), String> {
+        let started = Instant::now();
+        let left = || self.total_wait.map(|total| total.saturating_sub(started.elapsed()));
+        let mut tried = 0;
+        loop {
+            let ran = match left() {
+                Some(left) => Git { wait: self.wait.min(left), ..self.clone() }.with_remote(cache, remote, args),
+                None => self.with_remote(cache, remote, args),
+            };
+            let delay = match &ran {
+                Ok(ran) if ran.ok => None,
+                failed if again(failed) => self.retry_delays.get(tried).copied(),
+                _ => None,
+            };
+            let Some(delay) = delay.filter(|delay| started.elapsed() + *delay <= self.retry_budget && left().is_none_or(|left| left >= *delay + RETRY_LEAST)) else {
+                return match ran {
+                    Ok(ran) => Ok((ran, tried)),
+                    Err(why) if tried > 0 && timed_out(&why) => Err(format!("{why} (tried {} times in {})", tried + 1, seconds(started.elapsed()))),
+                    Err(why) => Err(why),
+                };
+            };
+            if self.sleep_or_cancelled(delay) {
+                return Err(format!("git {} was cancelled", args.first().copied().unwrap_or("git")));
+            }
+            tried += 1;
+        }
+    }
+
+    /// [`Git::with_remote_retried`] for a read: tried again while what it
+    /// said is a failure for a while ([`is_transient_remote_error`]), or it
+    /// ran out of its own time. A read alone is: a push or a deletion ended
+    /// for its time may have landed.
+    fn read_remote(&self, cache: &Path, remote: &Remote, args: &[&str]) -> Result<Ran, String> {
+        let again = |ran: &Result<Ran, String>| match ran {
+            Ok(ran) => is_transient_remote_error(&ran.stderr),
+            Err(why) => timed_out(why),
+        };
+        self.with_remote_retried(cache, remote, args, again).map(|(ran, _)| ran)
+    }
+
+    /// Brings the hub's cache up to `remote`'s branches
+    /// (`refs/remotes/origin/*`).
+    pub fn sync_cache(&self, cache: &Path, remote: &Remote) -> Result<(), String> {
+        self.ensure_cache(cache)?;
+        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--prune", "--quiet", "--", &remote.url, "+refs/heads/*:refs/remotes/origin/*"])?;
+        if !ran.ok {
+            return Err(format!("the hub could not fetch {}: {}", git_url_without_credentials(&remote.url), said(&ran.stderr)));
+        }
+        Ok(())
+    }
+
+    /// Takes a stored handoff bundle into the hub's cache, onto `into_ref`,
+    /// checking it carries `branch` at `expected`.
+    pub fn import_bundle(&self, cache: &Path, bundle: &Path, branch: &str, into_ref: &str, expected: &str) -> Result<(), String> {
+        check_git_ref_name(branch)?;
+        check_git_ref_name(into_ref)?;
+        check_commit_sha(expected)?;
+        let bundle = bundle.to_string_lossy().into_owned();
+        let verified = self.hub_git(cache, &["bundle", "verify", &bundle])?;
+        if !verified.ok {
+            return Err(format!("the handoff's base is not on origin, so it cannot be pushed from the hub: {}", said(&verified.stderr)));
+        }
+        let fetched = self.hub_git(cache, &["fetch", "--no-tags", "--quiet", &bundle, &format!("+refs/heads/{branch}:{into_ref}")])?;
+        if !fetched.ok {
+            return Err(format!("the handoff could not be taken into the hub's cache: {}", said(&fetched.stderr)));
+        }
+        match self.resolve(cache, into_ref) {
+            Some(sha) if sha == expected => Ok(()),
+            _ => Err("the handoff's bundle does not carry its commit".into()),
+        }
+    }
+
+    /// Takes a ref out of the hub's cache (a handoff taken in to push).
+    pub fn delete_ref(&self, cache: &Path, name: &str) -> Result<(), String> {
+        check_git_ref_name(name)?;
+        let ran = self.hub_git(cache, &["update-ref", "-d", name])?;
+        if ran.ok {
+            Ok(())
+        } else {
+            Err(format!("git update-ref failed: {}", said(&ran.stderr)))
+        }
+    }
+
+    /// Runs git in the hub's cache as its remote runs are: none of anyone's
+    /// settings, hooks or credential helpers.
+    fn hub_git(&self, cache: &Path, args: &[&str]) -> Result<Ran, String> {
+        self.hub_git_with(cache, args, Input::Null)
+    }
+
+    /// [`Git::hub_git`], its standard input `input`.
+    fn hub_git_with(&self, cache: &Path, args: &[&str], input: Input<'_>) -> Result<Ran, String> {
+        let mut full: Vec<OsString> = Vec::new();
+        for setting in ["credential.helper=", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.file.allow=always"] {
+            full.push("-c".into());
+            full.push(setting.into());
+        }
+        full.extend(args.iter().map(OsString::from));
+        let env: Vec<(OsString, OsString)> = vec![
+            ("HOME".into(), cache.as_os_str().to_owned()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ];
+        self.run(Some(cache), &full, input, Output::Capture, &env, true)
+    }
+
+    /// The commit `remote`'s branch is at, asked of the remote itself.
+    pub fn remote_head(&self, cache: &Path, remote: &Remote, branch: &str) -> Result<Option<String>, String> {
+        check_git_ref_name(branch)?;
+        self.ensure_cache(cache)?;
+        let wanted = format!("refs/heads/{branch}");
+        let ran = self.read_remote(cache, remote, &["ls-remote", "--heads", "--", &remote.url, &wanted])?;
+        if !ran.ok {
+            return Err(format!("the hub could not read {}: {}", git_url_without_credentials(&remote.url), said(&ran.stderr)));
+        }
+        Ok(ran.text().lines().filter_map(|line| line.split_once('\t')).find(|(_, name)| name.trim() == wanted).map(|(sha, _)| sha.trim().to_owned()).filter(|sha| check_commit_sha(sha).is_ok()))
+    }
+
+    /// Pushes `commit` (in the cache) to `remote`'s `remote_branch` as a
+    /// fast-forward alone: refused when the branch is not an ancestor of
+    /// it, and never forced, so the remote refuses it too if the branch
+    /// moved meanwhile. Holds the commits to nothing more
+    /// ([`PushOptions::default`]); see [`Git::push_fast_forward_with`].
+    pub fn push_fast_forward(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str) -> Result<Pushed, String> {
+        self.push_fast_forward_with(cache, remote, commit, remote_branch, PushOptions::default())
+    }
+
+    /// [`Git::push_fast_forward`], with the repository's `options`: with
+    /// `no_ai_attribution`, refused (nothing pushed, nothing changed) when
+    /// a commit of its own carries AI attribution.
+    pub fn push_fast_forward_with(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, options: PushOptions) -> Result<Pushed, String> {
+        check_commit_sha(commit)?;
+        check_git_ref_name(remote_branch)?;
+        let remote_branch = remote_branch.strip_prefix("refs/heads/").unwrap_or(remote_branch);
+        check_git_ref_name(remote_branch)?;
+        if !self.has_commit(cache, commit) {
+            return Err("the hub does not hold the handoff's commit".into());
+        }
+        // The repository's own rule, whoever pushes and to whichever
+        // branch: no AI trailer, author or committer on its own commits.
+        if options.no_ai_attribution {
+            self.no_ai_attribution(cache, commit, remote_branch)?;
+        }
+        let old = self.remote_head(cache, remote, remote_branch)?;
+        self.push_seen(cache, remote, commit, remote_branch, old)
+    }
+
+    /// [`Git::push_fast_forward_with`], origin's `remote_branch` read just
+    /// now as at `old` (none: origin has no such branch), so origin is not
+    /// asked again ([`Git::remote_branch_state`] read it).
+    pub fn push_fast_forward_seen(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, old: Option<String>, options: PushOptions) -> Result<Pushed, String> {
+        check_commit_sha(commit)?;
+        check_git_ref_name(remote_branch)?;
+        let remote_branch = remote_branch.strip_prefix("refs/heads/").unwrap_or(remote_branch);
+        check_git_ref_name(remote_branch)?;
+        if let Some(old) = &old {
+            check_commit_sha(old)?;
+        }
+        if !self.has_commit(cache, commit) {
+            return Err("the hub does not hold the handoff's commit".into());
+        }
+        if options.no_ai_attribution {
+            self.no_ai_attribution(cache, commit, remote_branch)?;
+        }
+        self.push_seen(cache, remote, commit, remote_branch, old)
+    }
+
+    /// The fast-forward itself, origin's branch at `old`. A branch origin
+    /// did not have is made leased as absent
+    /// (`--force-with-lease=refs/heads/<branch>:`), so one made meanwhile
+    /// (even at an ancestor of `commit`) is refused by origin rather than
+    /// moved on and taken; one it had is pushed unforced, so origin refuses
+    /// it if it moved.
+    fn push_seen(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, old: Option<String>) -> Result<Pushed, String> {
+        if let Some(old) = &old {
+            if old == commit {
+                return Ok(Pushed { old: Some(old.clone()), new: commit.to_owned(), pushed: false });
+            }
+            if !self.has_commit(cache, old) {
+                self.sync_cache(cache, remote)?;
+            }
+            if !self.has_commit(cache, old) || !self.is_ancestor(cache, old, commit) {
+                let replace = if !wip::is_protected_branch(remote_branch, None) { format!(" (or, rewritten on purpose, replace it: force_with_lease {old})") } else { String::new() };
+                return Err(format!("not a fast-forward: origin's `{remote_branch}` is at {}, which {} is not built on; merge or rebase onto it, publish, and push again{replace}", &old[..12], &commit[..12]));
+            }
+        }
+        let refspec = format!("{commit}:refs/heads/{remote_branch}");
+        let absent = format!("--force-with-lease=refs/heads/{remote_branch}:");
+        let mut args = vec!["push", "--porcelain", "--no-verify", "--quiet"];
+        if old.is_none() {
+            args.push(absent.as_str());
+        }
+        args.extend(["--", remote.url.as_str(), refspec.as_str()]);
+        // A fast-forward is tried again only while origin failed for a
+        // while, never once it refused it; one that landed before origin
+        // failed to say so is found there after. Neither for one that failed
+        // past the retry budget or ran out of its own time: what happened is
+        // said, and it may have landed.
+        let (ran, tried) = self.with_remote_retried(cache, remote, &args, |ran| {
+            let Ok(ran) = ran else { return false };
+            let all = format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
+            !all.contains("non-fast-forward") && !all.contains("rejected") && !all.contains("fetch first") && is_transient_remote_error(&all)
+        })?;
+        if !ran.ok && tried > 0 && self.remote_head(cache, remote, remote_branch).ok().flatten().as_deref() == Some(commit) {
+            return Ok(Pushed { old, new: commit.to_owned(), pushed: true });
+        }
+        if !ran.ok {
+            let why = format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)));
+            return Err(if old.is_none() && why.contains("stale info") {
+                format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own")
+            } else if why.contains("non-fast-forward") || why.contains("rejected") || why.contains("fetch first") {
+                format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim())
+            } else {
+                format!("the push failed: {}", why.trim())
+            });
+        }
+        Ok(Pushed { old, new: commit.to_owned(), pushed: true })
+    }
+
+    /// Replaces origin's `remote_branch` (any branch but a protected one:
+    /// [`rewritable_branch`], origin's default branch read from origin
+    /// first and refused when it cannot be, never guessed) with `commit`,
+    /// whatever their history, only while origin's branch is at `expected`
+    /// (a full commit id): read first, and leased to origin
+    /// (`--force-with-lease=refs/heads/<branch>:<expected>`) so a branch
+    /// moved meanwhile is refused by origin itself. Never makes a branch,
+    /// never a bare `--force`. With `no_ai_attribution`, every commit of
+    /// its own not on the base is checked, origin's branch tip no
+    /// exception (it is being replaced). Origin already at `commit`, as
+    /// leased: nothing to do.
+    pub fn push_with_lease(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, expected: &str, options: PushOptions) -> Result<Pushed, String> {
+        check_commit_sha(commit)?;
+        check_lease(expected)?;
+        named_branch(remote_branch)?;
+        if !self.has_commit(cache, commit) {
+            return Err("the hub does not hold the handoff's commit".into());
+        }
+        // Origin's own default branch, asked of origin: fail-closed.
+        let default = self.remote_default_branch(cache, remote)?;
+        let remote_branch = rewritable_branch(remote_branch, default.as_deref())?;
+        if options.no_ai_attribution {
+            self.no_ai_attribution_with(cache, commit, &remote_branch, false)?;
+        }
+        let actual = match self.remote_head(cache, remote, &remote_branch)? {
+            None => return Err(format!("lease mismatch: origin has no branch `{remote_branch}`, so there is nothing to replace; push it without force_with_lease to make it")),
+            Some(actual) if actual != expected => {
+                return Err(format!("lease mismatch: origin's `{remote_branch}` is at {}, not the expected {}; nothing was pushed", &actual[..12], &expected[..12]));
+            }
+            Some(actual) => actual,
+        };
+        if actual == commit {
+            return Ok(Pushed { old: Some(actual), new: commit.to_owned(), pushed: false });
+        }
+        let lease = format!("--force-with-lease=refs/heads/{remote_branch}:{expected}");
+        let refspec = format!("{commit}:refs/heads/{remote_branch}");
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &lease, "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            let why = push_said(&ran);
+            return Err(if lease_lost(&why) {
+                format!("lease mismatch: origin refused the replace (its `{remote_branch}` moved off {}): {}", &expected[..12], why.trim())
+            } else if why.contains("rejected") {
+                format!("origin refused the replace of `{remote_branch}`: {}", why.trim())
+            } else {
+                format!("the push failed: {}", why.trim())
+            });
+        }
+        Ok(Pushed { old: Some(actual), new: commit.to_owned(), pushed: true })
+    }
+
+    /// Deletes origin's `remote_branch` (any branch but a protected one,
+    /// as [`Git::push_with_lease`] holds it, origin's default branch read
+    /// first, fail-closed), always leased to the commit it is at (`lease`
+    /// when given, else the one just read), so a branch moved meanwhile is
+    /// refused by origin. A branch already gone: nothing to do when
+    /// `missing_ok`, else (a lease the caller named) refused. The hub's
+    /// cache forgets the branch too.
+    pub fn delete_branch(&self, cache: &Path, remote: &Remote, remote_branch: &str, lease: Option<&str>, missing_ok: bool) -> Result<Deleted, String> {
+        named_branch(remote_branch)?;
+        if let Some(lease) = lease {
+            check_lease(lease)?;
+        }
+        let default = self.remote_default_branch(cache, remote)?;
+        let remote_branch = rewritable_branch(remote_branch, default.as_deref())?;
+        let Some(actual) = self.remote_head(cache, remote, &remote_branch)? else {
+            return match lease {
+                Some(lease) if !missing_ok => Err(format!("lease mismatch: origin has no branch `{remote_branch}` (expected at {})", &lease[..12])),
+                _ => Ok(Deleted { old: None, deleted: false }),
+            };
+        };
+        if let Some(lease) = lease.filter(|lease| *lease != actual) {
+            return Err(format!("lease mismatch: origin's `{remote_branch}` is at {}, not the expected {}; nothing was deleted", &actual[..12], &lease[..12]));
+        }
+        let leased = format!("--force-with-lease=refs/heads/{remote_branch}:{actual}");
+        let refspec = format!(":refs/heads/{remote_branch}");
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            let why = push_said(&ran);
+            return Err(if lease_lost(&why) {
+                format!("lease mismatch: origin refused the deletion (its `{remote_branch}` moved off {}): {}", &actual[..12], why.trim())
+            } else if why.contains("rejected") {
+                format!("origin refused the deletion of `{remote_branch}`: {}", why.trim())
+            } else {
+                format!("the deletion failed: {}", why.trim())
+            });
+        }
+        // The cache's copies of it go too (best effort).
+        self.forget_branch(cache, &remote_branch, &actual);
+        Ok(Deleted { old: Some(actual), deleted: true })
+    }
+
+    /// Deletes each of `branches` (a branch, and the commit the caller
+    /// leases it at, if any) on origin in one push, every one leased to the
+    /// commit it is at. The whole batch is checked before origin is changed
+    /// at all: 1 to [`DELETE_BATCH_MOST`] distinct names, each a branch
+    /// ([`named_branch`]), none protected nor origin's default branch (read
+    /// from origin in the same one `ls-remote` that reads every tip,
+    /// fail-closed): one that is, and nothing is deleted. A branch origin
+    /// does not have is `already_absent` (refused, `failed`, when the
+    /// caller leased it and `missing_ok` is off); one whose lease does not
+    /// hold is `failed` and left as it is; the rest go in one push, each
+    /// said as origin answered it. The hub's cache forgets each deleted.
+    pub fn delete_branches(&self, cache: &Path, remote: &Remote, branches: &[(String, Option<String>)], missing_ok: bool) -> Result<BatchDeleted, String> {
+        if branches.is_empty() || branches.len() > DELETE_BATCH_MOST {
+            return Err(format!("a batch deletion names 1 to {DELETE_BATCH_MOST} branches, not {}", branches.len()));
+        }
+        let mut named: Vec<(String, Option<String>)> = Vec::with_capacity(branches.len());
+        for (branch, lease) in branches {
+            let branch = named_branch(branch)?;
+            if let Some(lease) = lease {
+                check_lease(lease).map_err(|why| format!("`{branch}`: {why}"))?;
+            }
+            if named.iter().any(|(seen, _)| *seen == branch) {
+                return Err(format!("`{branch}` is named twice: name each branch once"));
+            }
+            named.push((branch, lease.clone()));
+        }
+        let refs = self.ls_remote(cache, remote, true, false)?;
+        let default = known_default(&refs).map_err(|why| format!("nothing was deleted: {why}"))?;
+        for (branch, _) in &named {
+            rewritable_branch(branch, default.as_deref()).map_err(|why| format!("nothing was deleted: {why}"))?;
+        }
+        let mut out = BatchDeleted::default();
+        let mut planned: Vec<(String, String)> = Vec::new();
+        for (branch, lease) in named {
+            match (refs.get(&format!("refs/heads/{branch}")).map(|r| r.sha.clone()), lease) {
+                (None, Some(lease)) if !missing_ok => out.failed.push((branch.clone(), format!("lease mismatch: origin has no branch `{branch}` (expected at {})", &lease[..12]))),
+                (None, _) => out.already_absent.push(branch),
+                (Some(actual), Some(lease)) if lease != actual => {
+                    out.failed.push((branch.clone(), format!("lease mismatch: origin's `{branch}` is at {}, not the expected {}; it was not deleted", &actual[..12], &lease[..12])));
+                }
+                (Some(actual), _) => planned.push((branch, actual)),
+            }
+        }
+        if planned.is_empty() {
+            return Ok(out);
+        }
+        // Never `--quiet`: it drops the porcelain lines when every ref goes,
+        // and each one's outcome is read from them.
+        let mut args: Vec<String> = ["push", "--porcelain", "--no-verify"].iter().map(|a| (*a).to_owned()).collect();
+        args.extend(planned.iter().map(|(branch, actual)| format!("--force-with-lease=refs/heads/{branch}:{actual}")));
+        args.push("--".into());
+        args.push(remote.url.clone());
+        args.extend(planned.iter().map(|(branch, _)| format!(":refs/heads/{branch}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ran = self.with_remote(cache, remote, &args)?;
+        // `<flag>\t<from>:<to>\t<summary>`, one line per ref pushed.
+        let said_of: HashMap<String, (char, String)> = ran
+            .text()
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let flag = parts.next()?.chars().next()?;
+                let to = parts.next()?.rsplit(':').next()?.to_owned();
+                Some((to, (flag, parts.next().unwrap_or_default().trim().to_owned())))
+            })
+            .collect();
+        for (branch, actual) in planned {
+            match said_of.get(&format!("refs/heads/{branch}")) {
+                Some(('-', _)) => {
+                    self.forget_branch(cache, &branch, &actual);
+                    out.deleted.push((branch, actual));
+                }
+                Some((_, summary)) if lease_lost(summary) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {summary}", &actual[..12]))),
+                Some((_, summary)) => out.failed.push((branch.clone(), format!("origin refused the deletion of `{branch}`: {summary}"))),
+                None if ran.ok => out.failed.push((branch.clone(), format!("origin said nothing of `{branch}`: check it with git_remote_refs"))),
+                None => out.failed.push((branch.clone(), format!("the deletion failed: {}", push_said(&ran).trim()))),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Forgets a branch deleted on origin in the hub's cache (best effort):
+    /// its tracking ref, at the commit it was, and its `git_fetch` copy
+    /// (`refs/pill/origin/heads/<branch>`), wherever that was.
+    fn forget_branch(&self, cache: &Path, branch: &str, was: &str) {
+        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/remotes/origin/{branch}"), was]);
+        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/pill/origin/heads/{branch}")]);
+    }
+
+    /// What origin says of itself ([`RemoteRefs`]), asked of origin with
+    /// one `git ls-remote --symref` (its key through the one-shot askpass):
+    /// its default branch and `HEAD` always, its branches with `heads`, its
+    /// tags with `tags`. Its pull-request and other refs are never asked.
+    pub fn ls_remote(&self, cache: &Path, remote: &Remote, heads: bool, tags: bool) -> Result<RemoteRefs, String> {
+        self.ensure_cache(cache)?;
+        let mut args = vec!["ls-remote", "--symref", "--", remote.url.as_str(), "HEAD"];
+        if heads {
+            args.push("refs/heads/*");
+        }
+        if tags {
+            args.push("refs/tags/*");
+        }
+        let ran = self.read_remote(cache, remote, &args)?;
+        if !ran.ok {
+            return Err(format!("the hub could not read {}: {}", git_url_without_credentials(&remote.url), said(&ran.stderr)));
+        }
+        let refs = parse_ls_remote(&ran.text(), heads, tags);
+        self.remember_default_branch(cache, refs.default_branch.as_deref());
+        Ok(refs)
+    }
+
+    /// Keeps origin's default branch, as origin just named it, in the
+    /// hub's cache (`refs/remotes/origin/HEAD`), for
+    /// [`Git::cached_default_branch`] when origin cannot be read (best
+    /// effort). Written from reads that hold no cache lock (the hub's
+    /// `git_remote_refs`) on purpose: one `symbolic-ref` is atomic under
+    /// git's own ref lock, and a race leaves whichever write lands last
+    /// (not always the newer answer): the next read of origin writes it
+    /// again. Never cancelled: a `symbolic-ref` ended partway could leave its
+    /// `HEAD.lock` and refuse every write after it.
+    fn remember_default_branch(&self, cache: &Path, branch: Option<&str>) {
+        let Some(branch) = branch.and_then(|b| origin_branch(b).ok()) else { return };
+        let target = format!("refs/remotes/origin/{branch}");
+        let git = self.uncancelled();
+        if check_git_ref_name(&target).is_ok() && git.cached_default_branch(cache).as_deref() != Some(branch.as_str()) {
+            let _ = git.hub_git(cache, &["symbolic-ref", "refs/remotes/origin/HEAD", &target]);
+        }
+    }
+
+    /// Origin's default branch (what its `HEAD` names), asked of origin
+    /// itself: an error when origin cannot be read, so a caller that
+    /// rewrites or deletes refuses rather than guesses; none when origin
+    /// names none (an empty repository).
+    pub fn remote_default_branch(&self, cache: &Path, remote: &Remote) -> Result<Option<String>, String> {
+        let refs = self.ls_remote(cache, remote, false, false).map_err(|why| format!("{why} (origin's default branch must be known before a branch is replaced or deleted)"))?;
+        known_default(&refs)
+    }
+
+    /// Origin's default branch (as [`Git::remote_default_branch`] reads
+    /// it, fail-closed) and the commit its `branch` is at (none: origin has
+    /// no such branch), both from one `git ls-remote --symref -- <url> HEAD
+    /// refs/heads/<branch>`: what a worker's fast-forward reads of origin
+    /// before it pushes.
+    pub fn remote_branch_state(&self, cache: &Path, remote: &Remote, branch: &str) -> Result<(Option<String>, Option<String>), String> {
+        let wanted = format!("refs/heads/{branch}");
+        check_git_ref_name(&wanted)?;
+        self.ensure_cache(cache)?;
+        let ran = self.read_remote(cache, remote, &["ls-remote", "--symref", "--", &remote.url, "HEAD", &wanted])?;
+        if !ran.ok {
+            return Err(format!("the hub could not read {}: {} (origin's default branch must be known before a worker pushes)", git_url_without_credentials(&remote.url), said(&ran.stderr)));
+        }
+        let refs = parse_ls_remote(&ran.text(), true, false);
+        self.remember_default_branch(cache, refs.default_branch.as_deref());
+        Ok((known_default(&refs)?, refs.get(&wanted).map(|r| r.sha.clone())))
+    }
+
+    /// Fetches origin's `branch` or `tag` (one alone) into the hub's cache
+    /// (`+refs/heads/<b>:refs/pill/origin/heads/<b>`,
+    /// `+refs/tags/<t>:refs/pill/origin/tags/<t>`), and says the commit it
+    /// names. Never another ref, and never into `refs/remotes/origin/*`
+    /// (what [`Git::sync_cache`] keeps).
+    pub fn fetch_origin_ref(&self, cache: &Path, remote: &Remote, branch: Option<&str>, tag: Option<&str>) -> Result<FetchedRef, String> {
+        let (remote_ref, cache_ref, what) = match (branch, tag) {
+            (Some(branch), None) => {
+                let branch = origin_branch(branch)?;
+                (format!("refs/heads/{branch}"), format!("refs/pill/origin/heads/{branch}"), format!("branch `{branch}`"))
+            }
+            (None, Some(tag)) => {
+                let tag = named_tag(tag)?;
+                (format!("refs/tags/{tag}"), format!("refs/pill/origin/tags/{tag}"), format!("tag `{tag}`"))
+            }
+            _ => return Err("name a branch or a tag, one alone".into()),
+        };
+        check_git_ref_name(&cache_ref)?;
+        self.ensure_cache(cache)?;
+        let refspec = format!("+{remote_ref}:{cache_ref}");
+        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            let why = said(&ran.stderr);
+            return Err(if why.contains("couldn't find remote ref") || why.contains("could not find remote ref") {
+                format!("origin has no {what}")
+            } else {
+                format!("the hub could not fetch {what} from {}: {why}", git_url_without_credentials(&remote.url))
+            });
+        }
+        let commit = self.resolve(cache, &cache_ref).ok_or_else(|| format!("origin's {what} names no commit"))?;
+        Ok(FetchedRef { remote_ref, cache_ref, commit })
+    }
+
+    /// Origin's default branch as the hub's cache last heard it from origin
+    /// (`refs/remotes/origin/HEAD`, kept by [`Git::ls_remote`]): none when
+    /// it never did, or names no branch a read takes.
+    pub fn cached_default_branch(&self, cache: &Path) -> Option<String> {
+        if !cache.join("HEAD").is_file() {
+            return None;
+        }
+        let ran = self.hub_git(cache, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).ok()?;
+        let line = ran.line();
+        let branch = line.strip_prefix("refs/remotes/origin/").filter(|_| ran.ok)?;
+        origin_branch(branch).ok()
+    }
+
+    /// The commit the hub's cache last held of origin's `branch`, for a
+    /// read served from it when origin cannot be reached: the newer of its
+    /// `git_fetch` copy (`refs/pill/origin/heads/<branch>`) and its synced
+    /// tracking ref (`refs/remotes/origin/<branch>`): the one built on the
+    /// other, else the later committed (the `git_fetch` copy on a tie).
+    /// Says the ref origin names it by (`refs/heads/<branch>`) and its
+    /// commit; none when the cache holds neither (or is none).
+    pub fn cached_branch_commit(&self, cache: &Path, branch: &str) -> Result<Option<(String, String)>, String> {
+        let branch = origin_branch(branch)?;
+        if !cache.join("HEAD").is_file() {
+            return Ok(None);
+        }
+        let fetched = self.resolve(cache, &format!("refs/pill/origin/heads/{branch}"));
+        let synced = self.resolve(cache, &format!("refs/remotes/origin/{branch}"));
+        let commit = match (fetched, synced) {
+            (None, None) => return Ok(None),
+            (Some(one), None) | (None, Some(one)) => one,
+            (Some(fetched), Some(synced)) if fetched == synced => fetched,
+            (Some(fetched), Some(synced)) => {
+                let synced_newer = if self.is_ancestor(cache, &synced, &fetched) {
+                    false
+                } else {
+                    self.is_ancestor(cache, &fetched, &synced) || self.committed_at(cache, &synced)? > self.committed_at(cache, &fetched)?
+                };
+                if synced_newer {
+                    synced
+                } else {
+                    fetched
+                }
+            }
+        };
+        Ok(Some((format!("refs/heads/{branch}"), commit)))
+    }
+
+    /// When a commit was committed (`%ct`, seconds).
+    fn committed_at(&self, dir: &Path, sha: &str) -> Result<i64, String> {
+        check_commit_sha(sha)?;
+        let line = self.hub_git(dir, &["show", "-s", "--format=%ct", sha]).and_then(|ran| if ran.ok { Ok(ran.line()) } else { Err(format!("git show failed: {}", said(&ran.stderr))) })?;
+        line.parse().map_err(|_| format!("git show said no time for {}", &sha[..12]))
+    }
+
+    /// Bundles `commit` (in the hub's cache) for a receiver as
+    /// `refs/heads/<branch>`, cut at its parents: the commit alone, its
+    /// parents the bundle's prerequisites (none for a root commit), so
+    /// whatever history the receiver lacks goes to it as a bridge
+    /// ([`Git::build_bridge_for`]). The ref it is bundled under is the
+    /// cache's for the moment it takes, and goes however it ends. Says the
+    /// commit the bundle is measured from: its first parent, else itself.
+    pub fn bundle_commit(&self, cache: &Path, commit: &str, branch: &str, out: &Path) -> Result<String, String> {
+        check_commit_sha(commit)?;
+        check_git_ref_name(branch)?;
+        let name = format!("refs/heads/{branch}");
+        check_git_ref_name(&name)?;
+        if !self.has_commit(cache, commit) {
+            return Err("the hub does not hold that commit".into());
+        }
+        let parents = self.parents(cache, commit)?;
+        let made = self.hub_git(cache, &["update-ref", &name, commit, ""])?;
+        if !made.ok {
+            return Err(format!("git update-ref failed: {}", said(&made.stderr)));
+        }
+        // No reachability bitmap (see `BUNDLE_NO_BITMAPS`): the cache is
+        // bare, so `git gc` writes one by default.
+        let mut args: Vec<String> = vec!["-c".into(), BUNDLE_NO_BITMAPS.into(), "bundle".into(), "create".into(), "--quiet".into(), out.to_string_lossy().into_owned(), name.clone()];
+        args.extend(parents.iter().map(|p| format!("^{p}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let _ = std::fs::remove_file(out);
+        let bundled = self.hub_git(cache, &args);
+        let _ = self.hub_git(cache, &["update-ref", "-d", &name, commit]);
+        let bundled = bundled?;
+        if !bundled.ok {
+            let _ = std::fs::remove_file(out);
+            return Err(format!("the commit could not be bundled: {}", said(&bundled.stderr)));
+        }
+        Ok(parents.first().cloned().unwrap_or_else(|| commit.to_owned()))
+    }
+
+    /// Pushes a new tag `tag` to origin at `commit` (in the cache):
+    /// lightweight, or annotated with `message` (tagged by the commit's own
+    /// committer). Never over a tag origin has (delete it first), and, with
+    /// `no_ai_attribution`, never for a commit whose history (not on the
+    /// base) or a message that carries AI attribution. Origin refuses a tag
+    /// made meanwhile itself (no `+`, no `--force`).
+    pub fn push_tag(&self, cache: &Path, remote: &Remote, tag: &str, commit: &str, message: Option<&str>, options: PushOptions) -> Result<TagPushed, String> {
+        let tag = pushable_tag(tag)?;
+        check_commit_sha(commit)?;
+        if !self.has_commit(cache, commit) {
+            return Err("the hub does not hold that commit: publish it, or name one on origin".into());
+        }
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
+        if let Some(message) = message {
+            if message.len() > TAG_MESSAGE_MOST || message.contains('\0') {
+                return Err(format!("a tag's message is at most {} KiB of text", TAG_MESSAGE_MOST >> 10));
+            }
+        }
+        if options.no_ai_attribution {
+            if let Some(line) = message.and_then(|m| m.lines().find(|line| wip::ai_trailer(line))) {
+                return Err(format!(
+                    "refused: the tag's message carries AI attribution (`{}`), and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed",
+                    line.trim().chars().take(120).collect::<String>()
+                ));
+            }
+            self.no_ai_attribution_with(cache, commit, &format!("tags/{tag}"), false)?;
+        }
+        let remote_ref = format!("refs/tags/{tag}");
+        let refs = self.ls_remote(cache, remote, true, true)?;
+        if let Some(there) = refs.get(&remote_ref) {
+            return Err(format!("origin has tag `{tag}` already (at {}): a tag is never overwritten; delete it first (git_tag action delete), then push it again", &there.commit()[..12]));
+        }
+        // Never a tag that would shadow a branch in every clone that
+        // fetches tags (`git log main` reading `refs/tags/main`).
+        if refs.get(&format!("refs/heads/{tag}")).is_some() || wip::is_protected_branch(&tag, refs.default_branch.as_deref()) {
+            return Err(format!("`{tag}` names a branch on origin (or a protected one): a tag never takes a branch's name; name the tag otherwise"));
+        }
+        let object = match message {
+            None => commit.to_owned(),
+            Some(message) => {
+                let who = self.hub_git(cache, &["log", "-1", "--no-show-signature", "--format=%cn%x00%ce", commit, "--"])?;
+                if !who.ok {
+                    return Err(format!("the commit's committer could not be read: {}", said(&who.stderr)));
+                }
+                let who = who.line();
+                let (name, email) = who.split_once('\0').ok_or("the commit's committer could not be read")?;
+                if name.trim().is_empty() || name.contains(['<', '>', '\n']) || email.contains(['<', '>', '\n']) {
+                    return Err("the commit's committer cannot tag it: name it plainly".into());
+                }
+                if options.no_ai_attribution && wip::ai_identity(name, email) {
+                    return Err("refused: the commit's committer, who would tag it, is an AI identity, and this repository has `no_ai_attribution` enabled; nothing was pushed".into());
+                }
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let body = format!("object {commit}\ntype commit\ntag {tag}\ntagger {name} <{email}> {at} +0000\n\n{message}\n");
+                let made = self.hub_git_with(cache, &["mktag"], Input::Bytes(body.into_bytes()))?;
+                let sha = made.line();
+                if !made.ok || check_commit_sha(&sha).is_err() {
+                    return Err(format!("the tag could not be made: {}", said(&made.stderr)));
+                }
+                sha
+            }
+        };
+        let refspec = format!("{object}:{remote_ref}");
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            let why = push_said(&ran);
+            return Err(if why.contains("already exists") || why.contains("rejected") {
+                format!("origin refused tag `{tag}` (made meanwhile, or held by a rule): {}", why.trim())
+            } else {
+                format!("the push failed: {}", why.trim())
+            });
+        }
+        Ok(TagPushed { tag, object, commit: commit.to_owned(), annotated: message.is_some() })
+    }
+
+    /// Deletes origin's tag `tag`, leased to what it points at: `expected`
+    /// when given (its own object, or for an annotated tag the commit it
+    /// names), else what was just read, so a tag moved meanwhile is refused
+    /// by origin. A tag already gone: nothing to do unless `expected` was
+    /// named (refused then).
+    pub fn delete_tag(&self, cache: &Path, remote: &Remote, tag: &str, expected: Option<&str>) -> Result<TagDeleted, String> {
+        let tag = named_tag(tag)?;
+        if wip::is_protected_tag(&tag) {
+            return Err(release_tag_refused(&tag, "deleted"));
+        }
+        if let Some(expected) = expected {
+            check_lease(expected)?;
+        }
+        let remote_ref = format!("refs/tags/{tag}");
+        let refs = self.ls_remote(cache, remote, false, true)?;
+        let Some(there) = refs.get(&remote_ref).cloned() else {
+            return match expected {
+                Some(expected) => Err(format!("lease mismatch: origin has no tag `{tag}` (expected at {})", &expected[..12])),
+                None => Ok(TagDeleted { old: None, deleted: false }),
+            };
+        };
+        if let Some(expected) = expected.filter(|e| *e != there.sha && Some(*e) != there.peeled.as_deref()) {
+            return Err(format!("lease mismatch: origin's tag `{tag}` is at {}, not the expected {}; nothing was deleted", &there.commit()[..12], &expected[..12]));
+        }
+        let leased = format!("--force-with-lease={remote_ref}:{}", there.sha);
+        let refspec = format!(":{remote_ref}");
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
+        if !ran.ok {
+            let why = push_said(&ran);
+            return Err(if lease_lost(&why) {
+                format!("lease mismatch: origin refused the deletion (its tag `{tag}` moved): {}", why.trim())
+            } else if why.contains("rejected") {
+                format!("origin refused the deletion of tag `{tag}`: {}", why.trim())
+            } else {
+                format!("the deletion failed: {}", why.trim())
+            });
+        }
+        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/pill/origin/tags/{tag}")]);
+        Ok(TagDeleted { old: Some(there.sha), deleted: true })
+    }
+
+    // ------------------------------------------------------------- bridge
+
+    /// Builds, in `cache` (a full repository holding `base`), a pack that
+    /// gives a receiver lacking `base` the history it needs for a handoff
+    /// based on it, and says how the receiver's shallow boundary moves:
+    /// [`Git::build_bridge_for`] with `base` its one target.
+    pub fn build_bridge(&self, cache: &Path, base: &str, receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        self.build_bridge_for(cache, &[base.to_owned()], Some(base), receiver, max_commits, max_bytes, out)
+    }
+
+    /// Builds, in `cache` (a full repository holding every target), a pack
+    /// that gives a receiver every commit of `targets` (the prerequisites
+    /// of a handoff's bundle it lacks; `primary_base` the handoff's base,
+    /// when it is among them), and says how the receiver's shallow
+    /// boundary moves. For each target `t`:
+    ///
+    /// - A shallow receiver whose boundary `R` descends from `t` (its
+    ///   history drifted past it): every commit from `t` to `R`, with `t`'s
+    ///   parents cut off, so `git merge-base R <commit>` is `t`.
+    /// - A shallow receiver behind `t`: every commit from its boundary up
+    ///   to `t`.
+    /// - A shallow receiver whose boundary is neither (`t` on a branch
+    ///   beside it, such as a pushed `wip/*` branch): every commit from `t`
+    ///   and from one boundary commit `R` down to where they meet (their
+    ///   merge bases, whose parents are cut off), so `git merge-base t R`
+    ///   works there and `t`'s own history is never severed. Of several
+    ///   boundary commits, one whose way fits the budget first (with a
+    ///   slot for each later target it does not hold), then one under the
+    ///   receiver's HEAD, then the fewest commits added, as
+    ///   [`Git::diverged_way`] ranks them. The base this way past
+    ///   `max_commits` is refused; a prerequisite beside it comes alone, as
+    ///   the budget below says.
+    /// - A shallow receiver whose boundary shares no history with `t` (an
+    ///   orphan branch, or no boundary at all: a fresh `git init`): `t`
+    ///   alone, as a new shallow root.
+    /// - A full receiver: every commit since what it shares with the cache
+    ///   (its head, else its `known_commits`), as a thin pack, never a
+    ///   shallow root; refused ([`FULL_UNKNOWN`]) when it shares none.
+    ///
+    /// Every target's commits go in one pack, the primary base's first; a
+    /// target an earlier one's commits hold already is skipped. A target
+    /// other than the primary base whose commits would take the bridge past
+    /// `max_commits` (an old merge parent far below the boundary), less a
+    /// slot kept for each later target not yet held, comes alone instead,
+    /// as a new shallow root. Refused past `max_commits` (all targets
+    /// together) or `max_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_bridge_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        let targets = unique(targets);
+        if targets.is_empty() {
+            return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+        }
+        for t in &targets {
+            check_commit_sha(t)?;
+            if !self.has_commit(cache, t) {
+                return Err(if primary_base == Some(t.as_str()) {
+                    format!("the handoff's base {} is not on origin, so the hub cannot bridge it", &t[..12])
+                } else {
+                    format!("the handoff's prerequisite {} is not on origin, so the hub cannot bridge it", &t[..12])
+                });
+            }
+        }
+        if !receiver.is_shallow {
+            // A full checkout is never made shallow: the bridge is every
+            // commit since what it shares with the cache, thin against it,
+            // and its boundary is left alone.
+            let mut against: Vec<String> = Vec::new();
+            for sha in receiver.head_commit.iter().chain(receiver.known_commits.iter().take(KNOWN_COMMITS_MOST)) {
+                if check_commit_sha(sha).is_ok() && !against.contains(sha) && self.has_commit(cache, sha) {
+                    against.push(sha.clone());
+                }
+            }
+            if against.is_empty() {
+                return Err(FULL_UNKNOWN.to_owned());
+            }
+            let mut args = vec!["rev-list".to_owned(), "--parents".to_owned()];
+            args.extend(targets.iter().cloned());
+            args.extend(against.iter().map(|sha| format!("^{sha}")));
+            let set = self.commits_of(cache, &args, max_commits, true)?;
+            let revs: String = targets.iter().map(|t| format!("{t}\n")).chain(against.iter().map(|sha| format!("^{sha}\n"))).collect();
+            let _ = std::fs::remove_file(out);
+            let packed = self.run(Some(cache), &os(&["pack-objects", "--revs", "--thin", "--stdout", "-q"]), Input::Bytes(revs.into_bytes()), Output::File(out), &[], false)?;
+            if !packed.ok {
+                let _ = std::fs::remove_file(out);
+                return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+            }
+            return self.finish_bridge(out, max_bytes, Vec::new(), Vec::new(), set.len(), false);
+        }
+        // A boundary commit the receiver names but is itself asked for (a
+        // target), or the base it says it lacks, is not held: an older node
+        // reports `.git/shallow` raw, and one left there without its objects
+        // must not strip the bridge of the very tree it needs.
+        let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
+        let held: Vec<String> = receiver
+            .shallow_roots
+            .iter()
+            .take(GIT_HANDOFF_SHALLOW_ROOTS_MOST)
+            .filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
+            .filter(|sha| !(target_set.contains(sha.as_str()) || (primary_base == Some(sha.as_str()) && !receiver.has_base)))
+            .cloned()
+            .collect();
+        let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut ancestor = false;
+        // The primary base first: it has the budget's first claim, and only
+        // the prerequisites beside it give way.
+        let is_primary = |t: &str| primary_base == Some(t);
+        // The receiver's HEAD, when the cache knows it: a way beside it
+        // goes through the boundary under it first.
+        let head = receiver.head_commit.as_deref().filter(|h| check_commit_sha(h).is_ok() && self.has_commit(cache, h));
+        let ordered: Vec<&String> = targets.iter().filter(|t| is_primary(t)).chain(targets.iter().filter(|t| !is_primary(t))).collect();
+        for (i, &t) in ordered.iter().enumerate() {
+            if merged.contains_key(t.as_str()) {
+                // An earlier target's commits hold it, connected already.
+                continue;
+            }
+            let tips: Vec<String> = held.iter().filter(|r| self.is_ancestor(cache, t, r)).cloned().collect();
+            let drifted = !tips.is_empty();
+            let mut beside = false;
+            let set = if drifted {
+                // The receiver's history drifted past `t`: the whole way
+                // from `t` up to its boundary, `t`'s parents cut off.
+                let mut args = vec!["rev-list".to_owned(), "--parents".to_owned()];
+                args.extend(tips);
+                args.extend(self.parents(cache, t)?.iter().map(|p| format!("^{p}")));
+                self.rev_list(cache, &args)?
+            } else if held.iter().any(|r| self.is_ancestor(cache, r, t)) {
+                let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), t.clone()];
+                args.extend(held.iter().map(|r| format!("^{r}")));
+                self.rev_list(cache, &args)?
+            } else if let Some(set) = self.diverged_way(cache, t, &held, head, &merged, &ordered[i + 1..], max_commits)? {
+                beside = true;
+                set
+            } else {
+                self.rev_list(cache, &one_commit(t))?
+            };
+            // A slot kept for each target after this one that neither the
+            // bridge nor this target's commits hold yet: what it needs at
+            // the least (itself, alone).
+            let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
+            let remaining = ordered[i + 1..].iter().filter(|u| !merged.contains_key(u.as_str()) && !set.iter().any(|(c, _)| c.as_str() == u.as_str())).count();
+            let mut alone = false;
+            let part = if is_primary(t) {
+                if beside && set.len() > max_commits {
+                    // Listed no further than one past the most: its count
+                    // is a floor, and a newer checkout only moves further.
+                    return Err(too_far_beside(max_commits));
+                }
+                within(set, max_commits, false)?
+            } else if max_commits >= 1 && merged.len() + added + remaining > max_commits {
+                // A prerequisite beside the base that would take the bridge
+                // past what it carries (an old merge parent, far below the
+                // boundary), or leave a later one no room even alone, comes
+                // alone, as a new shallow root: the bundle still verifies
+                // and fetches.
+                alone = true;
+                within(self.rev_list(cache, &one_commit(t))?, max_commits, false)?
+            } else if set.is_empty() {
+                return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+            } else {
+                set
+            };
+            if drifted && !alone {
+                ancestor = true;
+            }
+            merged.extend(part);
+        }
+        if merged.len() > max_commits {
+            return Err(too_far(merged.len(), max_commits, false));
+        }
+        let in_set: HashSet<&str> = merged.keys().map(String::as_str).collect();
+        let held_set: HashSet<&str> = held.iter().map(String::as_str).collect();
+        let new_roots: Vec<String> = merged.iter().filter(|(_, parents)| parents.iter().any(|p| !in_set.contains(p.as_str()) && !held_set.contains(p.as_str()))).map(|(c, _)| c.clone()).collect();
+        let mut drop_roots = Vec::new();
+        for r in &held {
+            if in_set.contains(r.as_str()) && !new_roots.contains(r) && self.parents(cache, r)?.iter().all(|p| in_set.contains(p.as_str()) || held_set.contains(p.as_str())) {
+                drop_roots.push(r.clone());
+            }
+        }
+        // Every object of the set's commits, but those the receiver holds
+        // already: its boundary commits and their whole trees.
+        let listed = self.run(Some(cache), &os(&["rev-list", "--objects", "--no-walk", "--stdin"]), Input::Bytes(merged.keys().map(|c| format!("{c}\n")).collect::<String>().into_bytes()), Output::Capture, &[], false)?;
+        if !listed.ok {
+            return Err(format!("the bridge's objects could not be listed: {}", said(&listed.stderr)));
+        }
+        let mut owned: HashSet<String> = HashSet::new();
+        for r in &held {
+            owned.insert(r.clone());
+            if let Some(tree) = self.git(cache, &["rev-parse", &format!("{r}^{{tree}}")]).ok().filter(|ran| ran.ok).map(|ran| ran.line()) {
+                owned.insert(tree);
+            }
+            let tree = self.git_ok(cache, &["ls-tree", "-r", "-t", "--full-tree", "--object-only", r]).or_else(|_| self.git_ok(cache, &["ls-tree", "-r", "-t", "--full-tree", r]))?;
+            for line in tree.text().lines() {
+                // `<mode> <type> <oid>\t<path>`, or the oid alone.
+                let oid = line.split('\t').next().unwrap_or_default().split_whitespace().last().unwrap_or_default();
+                if !oid.is_empty() {
+                    owned.insert(oid.to_owned());
+                }
+            }
+        }
+        let wanted: String = listed.text().lines().filter(|line| line.split_whitespace().next().is_some_and(|oid| !owned.contains(oid))).map(|line| format!("{line}\n")).collect();
+        let _ = std::fs::remove_file(out);
+        let packed = self.run(Some(cache), &os(&["pack-objects", "--stdout", "-q"]), Input::Bytes(wanted.into_bytes()), Output::File(out), &[], false)?;
+        if !packed.ok {
+            let _ = std::fs::remove_file(out);
+            return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+        }
+        self.finish_bridge(out, max_bytes, new_roots, drop_roots, merged.len(), ancestor)
+    }
+
+    /// For a target `t` beside every boundary commit of a shallow receiver
+    /// (neither under nor over any of `held`): the way from `t` and from
+    /// one boundary commit `r` down to their merge bases, those bases'
+    /// parents cut off, with each commit's parents. Of every `r` sharing
+    /// history with `t`, one whose way fits the budget first (`merged`, the
+    /// commits it adds and a slot for each target `after` it that neither
+    /// holds, within `max_commits`, as [`Git::build_bridge_for`] counts
+    /// them), then one whose way fits without those slots (`merged` and
+    /// what it adds alone), then one under the receiver's `head` (its own
+    /// line of work kept whole before a side root's), then the one adding
+    /// the fewest commits `merged` lacks, then the smallest way, then the
+    /// first in `held`. So a nearer side root that fits is taken over a
+    /// `head` whose way would not, rather than refusing the base or bringing
+    /// a prerequisite alone; and the primary base, though it never comes
+    /// alone, takes a way that leaves its later targets room when one does.
+    /// The later slots rank ways only: the primary base is still refused by
+    /// its own way alone. Several merge bases (a criss-cross merge) are cut
+    /// below their own common floor (`git merge-base --octopus`, again
+    /// while more than one is left), so a recursive merge finds the virtual
+    /// base it builds from them. Listed no further
+    /// than one past what the budget could take (`max_commits` beyond
+    /// `merged`), so a far fork never lists its whole history, while a way
+    /// within the budget is counted exactly. None when no `r` shares
+    /// history with `t`.
+    #[allow(clippy::too_many_arguments)]
+    fn diverged_way(&self, cache: &Path, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Option<Commits>, String> {
+        let most = max_commits.saturating_add(merged.len()).saturating_add(1);
+        // Lower ranks first: past the budget with later slots, past it
+        // alone, off `head`, commits added, the way's size.
+        type Rank = (bool, bool, bool, usize, usize);
+        let mut best: Option<(Rank, Commits)> = None;
+        for r in held {
+            let bases = self.merge_bases(cache, &[t, r], false)?;
+            if bases.is_empty() {
+                continue;
+            }
+            let mut floor = bases;
+            while floor.len() > 1 {
+                let shas: Vec<&str> = floor.iter().map(String::as_str).collect();
+                let next = self.merge_bases(cache, &shas, true)?;
+                // None in common: each base is its own floor, as a full
+                // checkout's merge finds them.
+                if next.is_empty() || next == floor {
+                    break;
+                }
+                floor = next;
+            }
+            let mut cut: Vec<String> = Vec::new();
+            for m in &floor {
+                for p in self.parents(cache, m)? {
+                    if !cut.contains(&p) {
+                        cut.push(p);
+                    }
+                }
+            }
+            let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), format!("--max-count={most}"), t.to_owned(), r.clone()];
+            args.extend(cut.iter().map(|p| format!("^{p}")));
+            let set = self.rev_list(cache, &args)?;
+            let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
+            let remaining = after.iter().filter(|u| !merged.contains_key(u.as_str()) && !set.iter().any(|(c, _)| c.as_str() == u.as_str())).count();
+            let fits_alone = merged.len().saturating_add(added) <= max_commits;
+            let fits = fits_alone && merged.len().saturating_add(added).saturating_add(remaining) <= max_commits;
+            let off_head = head.is_some_and(|h| !self.is_ancestor(cache, r, h));
+            let key = (!fits, !fits_alone, off_head, added, set.len());
+            if best.as_ref().is_none_or(|(least, _)| key < *least) {
+                best = Some((key, set));
+            }
+        }
+        Ok(best.map(|(_, set)| set))
+    }
+
+    /// Whether the hub's cache already holds all a bridge for `receiver` is
+    /// cut from, so origin need not be asked first: every one of `targets`
+    /// and `primary_base`, and what the receiver holds is known to it: for
+    /// a shallow receiver each of its boundary commits (none, a new or
+    /// empty one), for a full one at least one commit it shares with
+    /// origin (its HEAD or one of its `known_commits`).
+    pub fn cache_holds_bridge_inputs_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck) -> bool {
+        if !self.cache_holds_targets(cache, targets, primary_base) {
+            return false;
+        }
+        if receiver.is_shallow {
+            receiver.shallow_roots.iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).all(|root| check_commit_sha(root).is_ok() && self.has_commit(cache, root))
+        } else {
+            self.cache_shares_with(cache, receiver)
+        }
+    }
+
+    /// Whether a bridge for `receiver` can still be cut from what the hub's
+    /// cache holds when origin cannot be reached: every one of `targets` and
+    /// `primary_base` held, and a full receiver sharing a commit with it
+    /// (never cut blind, as [`FULL_UNKNOWN`] holds); a shallow one's
+    /// boundary commits the cache lacks are bridged past, as when it drifted.
+    pub fn cache_can_build_bridge_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck) -> bool {
+        self.cache_holds_targets(cache, targets, primary_base) && (receiver.is_shallow || self.cache_shares_with(cache, receiver))
+    }
+
+    fn cache_holds_targets(&self, cache: &Path, targets: &[String], primary_base: Option<&str>) -> bool {
+        cache.join("HEAD").is_file() && !targets.is_empty() && targets.iter().map(String::as_str).chain(primary_base).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
+    }
+
+    /// Whether the hub's cache holds all an unshallowing bridge for
+    /// `receiver` is cut from ([`Git::build_unshallow_bridge`]): every one
+    /// of `targets` (none at all, when the receiver holds the fetched
+    /// commit's parents and lacks only what lies below its boundary) and
+    /// every one of its boundary commits.
+    pub fn cache_holds_unshallow_inputs(&self, cache: &Path, targets: &[String], receiver: &BaseCheck) -> bool {
+        let held = |sha: &String| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha);
+        cache.join("HEAD").is_file() && targets.iter().all(held) && receiver.shallow_roots.iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).all(held)
+    }
+
+    /// Builds, in `cache` (a full repository holding every target and every
+    /// boundary commit of a shallow `receiver`), a self-contained pack of
+    /// the whole history of `targets` and of what lies below each boundary
+    /// commit, and drops every one of those boundary commits: the receiver
+    /// ends with no shallow boundary at all (`.git/shallow` gone). A
+    /// boundary commit the cache lacks is refused, never dropped blind; a
+    /// receiver with commits that names no boundary commit is refused too.
+    /// Never a thin pack: whole, it installs whatever the receiver already
+    /// has.
+    ///
+    /// A history past `max_commits`, or past `max_bytes` (its objects on
+    /// disk past twice that, or its pack the moment it would pass it: git
+    /// ended, the file gone), is deepened a window at a time instead
+    /// ([`Git::deepen_unshallow`]): every target and, under as many boundary
+    /// commits as fit, their parents and as much below as fits, less what
+    /// the receiver holds; the window's lowest commits become its new
+    /// boundary, and each call deepens on until none is left. Refused only
+    /// when not even one boundary commit's parents fit beside the targets.
+    pub fn build_unshallow_bridge(&self, cache: &Path, targets: &[String], receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        self.build_unshallow_bridge_from(cache, targets, receiver, None, max_commits, max_bytes, out)
+    }
+
+    /// [`Git::build_unshallow_bridge`] for a bundle cut at `base`: when the
+    /// receiver holds it connected (`receiver.has_base`), what it reaches
+    /// is held as what its HEAD reaches is, so no window is ever cut there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_unshallow_bridge_from(&self, cache: &Path, targets: &[String], receiver: &BaseCheck, base: Option<&str>, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        if !receiver.is_shallow {
+            return Err("this checkout is not shallow: it has no boundary to unshallow".into());
+        }
+        let targets = unique(targets);
+        for t in &targets {
+            check_commit_sha(t)?;
+            if !self.has_commit(cache, t) {
+                return Err(format!("the handoff's prerequisite {} is not on origin, so the hub cannot unshallow it", &t[..12]));
+            }
+        }
+        let held = unique(&receiver.shallow_roots.iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).cloned().collect::<Vec<_>>());
+        for r in &held {
+            check_commit_sha(r)?;
+            if !self.has_commit(cache, r) {
+                return Err(format!("cannot unshallow: shallow root {} is not on origin", &r[..12]));
+            }
+        }
+        // A checkout with commits always has a boundary under them: one
+        // that names none is never trusted to be made whole. A fresh `git
+        // init` (no commit, nothing held) takes the whole history.
+        if held.is_empty() && (receiver.head_commit.is_some() || receiver.has_base) {
+            return Err("cannot unshallow: this shallow checkout has no connected boundary commits (stale entries in .git/shallow?); inspect .git/shallow or re-clone".into());
+        }
+        // Every target, and below each boundary commit its parents (itself,
+        // when asked for): a root commit adds none, though its line in
+        // `.git/shallow` still goes.
+        let mut tips = targets.clone();
+        for r in &held {
+            if targets.contains(r) {
+                tips.push(r.clone());
+            } else {
+                tips.extend(self.parents(cache, r)?);
+            }
+        }
+        let tips = unique(&tips);
+        let revs: String = tips.iter().map(|t| format!("{t}\n")).collect();
+        // Whole, in one pack, when it fits: counted, sized on disk, then
+        // packed under the cap. Past any of them, deepened a window at a
+        // time instead ([`Git::deepen_unshallow`]).
+        let count = if tips.is_empty() {
+            0
+        } else {
+            let counted = self.run(Some(cache), &[OsString::from("rev-list"), OsString::from("--count"), OsString::from(format!("--max-count={}", max_commits.saturating_add(1))), OsString::from("--stdin")], Input::Bytes(revs.clone().into_bytes()), Output::Capture, &[], false)?;
+            if !counted.ok {
+                return Err(format!("the history to unshallow could not be counted: {}", said(&counted.stderr)));
+            }
+            counted.line().parse::<usize>().map_err(|_| format!("git rev-list counted no commits: {}", counted.line()))?
+        };
+        if count <= max_commits {
+            // Sized first, in a moment, from what the cache holds on disk: a
+            // history far past the bytes the hub carries is never packed
+            // whole under the cache's lock. Twice the cap, so loose objects
+            // never gathered into a pack never pass over what fits. An older
+            // git that cannot say leaves it to the cap on the pack itself.
+            let disk = if max_bytes > 0 && !tips.is_empty() { self.disk_usage(cache, &revs) } else { None };
+            if disk.is_none_or(|disk| disk <= max_bytes.saturating_mul(2)) {
+                let _ = std::fs::remove_file(out);
+                // Never written past the bytes the hub carries: git is ended
+                // the moment its pack would pass them.
+                let packed = match self.run(Some(cache), &os(&["pack-objects", "--revs", "--stdout", "-q"]), Input::Bytes(revs.into_bytes()), Output::FileMost(out, max_bytes), &[], false) {
+                    Ok(packed) => packed,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(out);
+                        return Err(e);
+                    }
+                };
+                if !packed.ok && !packed.overflowed {
+                    let _ = std::fs::remove_file(out);
+                    return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+                }
+                let fits = !packed.overflowed && std::fs::metadata(out).is_ok_and(|m| m.len() <= max_bytes);
+                if fits {
+                    return self.finish_bridge(out, max_bytes, Vec::new(), held, count, false);
+                }
+                let _ = std::fs::remove_file(out);
+            }
+        }
+        // Counted from here: the boundary's parents are judged under the
+        // cache's lock too, before any pack is cut.
+        self.deepen_unshallow(cache, &targets, &held, receiver, base, max_commits, max_bytes, out, Tries::new(self.wait))
+    }
+
+    /// What a history's objects take on disk in `cache`, from `revs` (one
+    /// commit a line): through its bitmap when it has one, else walked;
+    /// none when git cannot say (older than `--disk-usage`).
+    fn disk_usage(&self, cache: &Path, revs: &str) -> Option<u64> {
+        let sized = |args: &[&str]| -> Option<u64> {
+            let ran = self.run(Some(cache), &os(args), Input::Bytes(revs.as_bytes().to_vec()), Output::Capture, &[], false).ok()?;
+            ran.ok.then(|| ran.line().parse::<u64>().ok()).flatten()
+        };
+        sized(&["rev-list", "--objects", "--disk-usage", "--use-bitmap-index", "--stdin"]).or_else(|| sized(&["rev-list", "--objects", "--disk-usage", "--stdin"]))
+    }
+
+    /// An unshallowing bridge for a history past what one carries
+    /// (`max_commits`, `max_bytes`): every one of `targets`, and under as
+    /// many boundary commits (`held`) as fit, whole, their parents and as
+    /// much of the history below as fits, oldest last. What the receiver
+    /// holds is never carried nor cut: the objects of each boundary commit
+    /// that is not a target, and every commit it holds as it sees its own
+    /// history ([`ReceiverView`]). The window's commits with a parent it
+    /// neither carries nor holds are its new boundary; the boundary commits
+    /// whose parents it carries or holds are dropped. Asked again, it
+    /// deepens on until the receiver has no boundary left. Refused when no
+    /// boundary commit's parents fit beside `targets`, in commits or in
+    /// bytes, or when no window is cut within [`DEEPEN_PACK_TRIES_MOST`]
+    /// packs and the git's own wait (`tries`, counted from before the
+    /// boundary commits' parents are judged).
+    #[allow(clippy::too_many_arguments)]
+    fn deepen_unshallow(&self, cache: &Path, targets: &[String], held: &[String], receiver: &BaseCheck, base: Option<&str>, max_commits: usize, max_bytes: u64, out: &Path, mut tries: Tries) -> Result<BridgePlan, String> {
+        let too_many = || format!("unshallowing this repository would carry more than {max_commits} commits (the hub's bridge limit); clone with full history where origin's key is (e.g., CI fetch-depth: 0)");
+        let carried = max_bytes >> 20;
+        if targets.len() > max_commits {
+            return Err(too_many());
+        }
+        let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
+        // A boundary commit the receiver says it lacks (a target) holds
+        // nothing to leave out.
+        let owned_roots: Vec<String> = held.iter().filter(|r| !target_set.contains(r.as_str())).cloned().collect();
+        let owned = self.objects_of(cache, &owned_roots)?;
+        let parents_of = self.commit_parents(cache, &held.iter().cloned().collect())?;
+        let parents = |sha: &str| parents_of.get(sha).cloned().unwrap_or_default();
+        let view = ReceiverView::new(self, cache, receiver, held, &owned_roots, base, out)?;
+        // Every boundary commit's parents judged held or not in one walk,
+        // not one walk each: through `--shallow-file` git reads no
+        // commit-graph, so each walk is slow on a long history.
+        let below: Vec<String> = unique(&owned_roots.iter().flat_map(|r| parents(r)).collect::<Vec<_>>());
+        view.judge(&below, max_commits);
+        // Each boundary commit with all its parents the receiver lacks,
+        // beside the targets, within the most commits; in the order the
+        // receiver named them.
+        let mut groups: Vec<&String> = Vec::new();
+        let mut seeded: HashSet<String> = targets.iter().cloned().collect();
+        for r in &owned_roots {
+            let fresh: BTreeSet<String> = parents(r).into_iter().filter(|p| !seeded.contains(p) && !view.is_held(p)).collect();
+            if seeded.len() + fresh.len() <= max_commits {
+                seeded.extend(fresh);
+                groups.push(r);
+            }
+        }
+        if !owned_roots.is_empty() && groups.is_empty() {
+            return Err(too_many());
+        }
+        // As many groups as fit in bytes: all first, then fewer.
+        let mut take = groups.len();
+        loop {
+            let disk = match self.deepen_window(cache, targets, held, &groups[..take], &parents, &owned, &view, max_commits, max_bytes, out, &mut tries)? {
+                Ok(plan) => return Ok(plan),
+                Err(disk) => disk,
+            };
+            if tries.out {
+                let _ = std::fs::remove_file(out);
+                return Err(format!("unshallowing this repository would take more than the hub spends on one fetch (at most {DEEPEN_PACK_TRIES_MOST} packs in {} s, judging its history included), and no window within the {carried} MiB it carries was cut in that: unshallow where origin's key is (e.g., CI fetch-depth: 0)", self.wait.as_secs()));
+            }
+            if take <= 1 {
+                let _ = std::fs::remove_file(out);
+                return Err(match disk {
+                    Some(disk) if disk > max_bytes.saturating_mul(2) => format!("unshallowing this repository would exceed the {carried} MiB the hub carries (\u{2248}{} MiB on disk): unshallow where origin's key is (e.g., CI fetch-depth: 0)", disk.div_ceil(1 << 20)),
+                    _ => format!("unshallowing this repository would exceed the {carried} MiB the hub carries: unshallow where origin's key is (e.g., CI fetch-depth: 0)"),
+                });
+            }
+            take /= 2;
+        }
+    }
+
+    /// One try of [`Git::deepen_unshallow`] with the boundary commits of
+    /// `groups` deepened: the bridge (`Ok(Ok)`), or, when even its least
+    /// window (every target and every parent of `groups` the receiver
+    /// lacks) passes `max_bytes`, or `tries` run out first, what that window
+    /// takes on disk where git said (`Ok(Err)`).
+    #[allow(clippy::too_many_arguments)]
+    fn deepen_window(
+        &self,
+        cache: &Path,
+        targets: &[String],
+        held: &[String],
+        groups: &[&String],
+        parents: &dyn Fn(&str) -> Vec<String>,
+        owned: &HashSet<String>,
+        view: &ReceiverView<'_>,
+        max_commits: usize,
+        max_bytes: u64,
+        out: &Path,
+        tries: &mut Tries,
+    ) -> Result<Result<BridgePlan, Option<u64>>, String> {
+        // First every target, then every parent of each group's boundary
+        // commit the receiver lacks: any window at least this long carries
+        // them all.
+        let mut seed: Vec<String> = targets.to_vec();
+        for r in groups {
+            for p in parents(r) {
+                if !seed.contains(&p) && !view.is_held(&p) {
+                    seed.push(p);
+                }
+            }
+        }
+        let least = seed.len();
+        let mut window: Commits = Vec::new();
+        // Every commit below the seed the receiver lacks, when the walk
+        // ended within the most (`whole`): a parent of the window that is
+        // not one is held.
+        let mut lacked: HashSet<String> = HashSet::new();
+        let mut whole = false;
+        if !seed.is_empty() {
+            let seeded = self.commit_parents(cache, &seed.iter().cloned().collect())?;
+            for c in &seed {
+                window.push((c.clone(), seeded.get(c).cloned().ok_or_else(|| format!("the commit {} could not be read", &c[..12]))?));
+            }
+            // Then the history below them, newest first, past what the
+            // receiver holds as it sees it.
+            let listed = view.walk(&seed, max_commits.saturating_add(1))?;
+            whole = listed.len() <= max_commits;
+            let mut seen: HashSet<String> = seed.iter().cloned().collect();
+            for (c, ps) in listed {
+                lacked.insert(c.clone());
+                if window.len() < max_commits && seen.insert(c.clone()) {
+                    window.push((c, ps));
+                }
+            }
+        }
+        // Each commit's objects, after the first commit to name them, less
+        // what the receiver holds; sized from the cache's disk.
+        let sized = self.window_objects(cache, &window, owned)?;
+        let (mut k, least_disk) = match &sized {
+            Some((_, cumulative)) => {
+                let at = |k: usize| if k == 0 { 0 } else { cumulative[k - 1] };
+                let least_disk = at(least);
+                if least_disk > max_bytes.saturating_mul(2) {
+                    return Ok(Err(Some(least_disk)));
+                }
+                // The longest window whose objects fit on disk, at least the
+                // least one.
+                let mut k = least;
+                while k < window.len() && at(k + 1).saturating_add(EMPTY_PACK_BYTES) <= max_bytes {
+                    k += 1;
+                }
+                (k, Some(least_disk))
+            }
+            None => (window.len(), None),
+        };
+        let lines = sized.map(|(lines, _)| lines);
+        loop {
+            let _ = std::fs::remove_file(out);
+            if !tries.take() {
+                return Ok(Err(least_disk));
+            }
+            // Sized: the objects the first `k` commits name; else listed
+            // afresh for them, fewer commits when that listing fails.
+            let input: String = match &lines {
+                Some(lines) => lines.iter().filter(|(at, _)| *at < k).map(|(_, line)| format!("{line}\n")).collect(),
+                None => match self.window_lines(cache, &window[..k], owned) {
+                    Ok(listed) => listed.iter().map(|line| format!("{line}\n")).collect(),
+                    Err(_) if k > least => {
+                        k = least + (k - least) / 2;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            // A pack of its own objects alone (never thin), never written
+            // past the bytes the hub carries.
+            let packed = match self.run(Some(cache), &os(&["pack-objects", "--stdout", "-q"]), Input::Bytes(input.into_bytes()), Output::FileMost(out, max_bytes), &[], false) {
+                Ok(packed) => packed,
+                Err(e) => {
+                    let _ = std::fs::remove_file(out);
+                    return Err(e);
+                }
+            };
+            if !packed.ok && !packed.overflowed {
+                let _ = std::fs::remove_file(out);
+                return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+            }
+            if !packed.overflowed && std::fs::metadata(out).is_ok_and(|m| m.len() <= max_bytes) {
+                break;
+            }
+            let _ = std::fs::remove_file(out);
+            if k <= least {
+                return Ok(Err(least_disk));
+            }
+            k = least + (k - least) / 2;
+        }
+        let window = &window[..k];
+        let in_window: HashSet<&str> = window.iter().map(|(c, _)| c.as_str()).collect();
+        // Carried, or held: a boundary commit of its own, or (past the
+        // window's own walk, when it ended whole) any commit it holds.
+        let reached = |p: &String, below_seed: bool| {
+            in_window.contains(p.as_str()) || view.owns(p) || (!lacked.contains(p) && ((whole && below_seed) || view.is_held(p)))
+        };
+        let grouped: HashSet<&str> = groups.iter().map(|r| r.as_str()).collect();
+        let new_shallow_roots: Vec<String> = window.iter().filter(|(_, ps)| !ps.iter().all(|p| reached(p, true))).map(|(c, _)| c.clone()).collect();
+        let drop_shallow_roots: Vec<String> = held.iter().filter(|r| !new_shallow_roots.contains(r) && parents(r).iter().all(|p| reached(p, grouped.contains(r.as_str())))).cloned().collect();
+        self.finish_bridge(out, max_bytes, new_shallow_roots, drop_shallow_roots, window.len(), false).map(Ok)
+    }
+
+    /// Every object of `commits` (each commit and its whole tree, no
+    /// history), in one `rev-list`.
+    fn objects_of(&self, cache: &Path, commits: &[String]) -> Result<HashSet<String>, String> {
+        if commits.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let revs: String = commits.iter().map(|c| format!("{c}\n")).collect();
+        let ran = self.run(Some(cache), &os(&["rev-list", "--objects", "--no-walk", "--stdin"]), Input::Bytes(revs.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("what the receiver holds could not be listed: {}", said(&ran.stderr)));
+        }
+        Ok(ran.text().lines().filter_map(|line| line.split(' ').next()).filter(|oid| is_object_id(oid)).map(str::to_owned).collect())
+    }
+
+    /// Each object `window`'s commits carry the receiver lacks (`owned` left
+    /// out), as `pack-objects` reads it (`<oid> <path>`), with the index of
+    /// the first commit to name it; and the bytes they would take in a pack
+    /// up to each commit, from what they take on disk: an object kept as a
+    /// delta on a base the pack will not hold by then (one the receiver
+    /// holds, or one a later commit names) counted at no less than half its
+    /// whole size, as it will be stored afresh. None when this git cannot
+    /// say (older than `--in-commit-order`, or `%(objectsize:disk)`).
+    #[allow(clippy::type_complexity)]
+    fn window_objects(&self, cache: &Path, window: &[(String, Vec<String>)], owned: &HashSet<String>) -> Result<Option<(Vec<(usize, String)>, Vec<u64>)>, String> {
+        if window.is_empty() {
+            return Ok(Some((Vec::new(), Vec::new())));
+        }
+        let at: HashMap<&str, usize> = window.iter().enumerate().map(|(i, (c, _))| (c.as_str(), i)).collect();
+        let revs: String = window.iter().map(|(c, _)| format!("{c}\n")).collect();
+        let Ok(ran) = self.run(Some(cache), &os(&["rev-list", "--objects", "--in-commit-order", "--no-walk=unsorted", "--stdin"]), Input::Bytes(revs.into_bytes()), Output::Capture, &[], false) else { return Ok(None) };
+        if !ran.ok {
+            return Ok(None);
+        }
+        let mut lines: Vec<(usize, String)> = Vec::new();
+        let mut current: Option<usize> = None;
+        for line in ran.text().lines() {
+            let oid = line.split(' ').next().unwrap_or_default();
+            // A path git printed with a line break in it: its tail names no
+            // object.
+            if !is_object_id(oid) {
+                continue;
+            }
+            if !line.contains(' ') {
+                if let Some(&i) = at.get(oid) {
+                    // In the order asked, or this git cannot be read so.
+                    if current.is_some_and(|c| i != c + 1) || (current.is_none() && i != 0) {
+                        return Ok(None);
+                    }
+                    current = Some(i);
+                    if !owned.contains(oid) {
+                        lines.push((i, line.to_owned()));
+                    }
+                    continue;
+                }
+            }
+            let Some(i) = current else { return Ok(None) };
+            if !owned.contains(oid) {
+                lines.push((i, line.to_owned()));
+            }
+        }
+        if current != Some(window.len() - 1) {
+            return Ok(None);
+        }
+        let first: HashMap<&str, usize> = lines.iter().map(|(i, line)| (line.split(' ').next().unwrap_or_default(), *i)).collect();
+        let asked: String = first.keys().map(|oid| format!("{oid}\n")).collect();
+        // `<oid> <disk> <size> <delta base>`, or (an older git) `<oid> <disk>`.
+        let sized = |format: &str| -> Option<String> {
+            let ran = self.run(Some(cache), &[OsString::from("cat-file"), OsString::from(format!("--batch-check={format}"))], Input::Bytes(asked.clone().into_bytes()), Output::Capture, &[], false).ok()?;
+            ran.ok.then(|| ran.text())
+        };
+        let Some(text) = sized("%(objectname) %(objectsize:disk) %(objectsize) %(deltabase)").or_else(|| sized("%(objectname) %(objectsize:disk)")) else { return Ok(None) };
+        let mut sizes: HashMap<&str, u64> = HashMap::new();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            let (Some(oid), Some(disk)) = (words.first().and_then(|oid| first.get_key_value(oid)), words.get(1).and_then(|disk| disk.parse::<u64>().ok())) else { continue };
+            let (oid, at) = (*oid.0, *oid.1);
+            let size = match (words.get(2).and_then(|size| size.parse::<u64>().ok()), words.get(3)) {
+                // Its base in the pack, by the time it is: its delta carries.
+                (Some(_), Some(base)) if base.bytes().all(|b| b == b'0') || first.get(base).is_some_and(|b| *b <= at) => disk,
+                (Some(whole), Some(_)) => disk.max(whole / 2),
+                _ => disk,
+            };
+            sizes.insert(oid, size);
+        }
+        let mut cumulative = vec![0u64; window.len()];
+        for (i, line) in &lines {
+            let oid = line.split(' ').next().unwrap_or_default();
+            let Some(size) = sizes.get(oid) else { return Ok(None) };
+            cumulative[*i] = cumulative[*i].saturating_add(*size);
+        }
+        let mut sum = 0u64;
+        for at in cumulative.iter_mut() {
+            sum = sum.saturating_add(*at);
+            *at = sum;
+        }
+        Ok(Some((lines, cumulative)))
+    }
+
+    /// The objects `window`'s commits name (each commit and its whole
+    /// tree), less `owned`, as `pack-objects` reads them: for a git that
+    /// cannot size them by commit ([`Git::window_objects`]).
+    fn window_lines(&self, cache: &Path, window: &[(String, Vec<String>)], owned: &HashSet<String>) -> Result<Vec<String>, String> {
+        if window.is_empty() {
+            return Ok(Vec::new());
+        }
+        let revs: String = window.iter().map(|(c, _)| format!("{c}\n")).collect();
+        let ran = self.run(Some(cache), &os(&["rev-list", "--objects", "--no-walk", "--stdin"]), Input::Bytes(revs.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("the history to unshallow could not be listed: {}", said(&ran.stderr)));
+        }
+        Ok(ran.text().lines().filter(|line| line.split(' ').next().is_some_and(|oid| is_object_id(oid) && !owned.contains(oid))).map(str::to_owned).collect())
+    }
+
+    fn cache_shares_with(&self, cache: &Path, receiver: &BaseCheck) -> bool {
+        receiver.head_commit.iter().chain(receiver.known_commits.iter().take(KNOWN_COMMITS_MOST)).any(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
+    }
+
+    /// Which of a bundle's prerequisites (`needs`) a receiver lacks when
+    /// its node answered the base check from before prerequisites were
+    /// asked (it said `has_base` alone), judged in `cache` from what it
+    /// did say:
+    ///
+    /// - The base is missing exactly when the receiver said it lacks it.
+    /// - A full receiver holds every ancestor of what it shares with the
+    ///   cache (its head, the base it holds, its `known_commits`); anything
+    ///   else is missing.
+    /// - A shallow receiver holds its boundary commits and what its HEAD or
+    ///   the base it holds reaches above its boundary; a prerequisite below
+    ///   its boundary, or under neither, is missing.
+    ///
+    /// In doubt, a prerequisite reads as missing, so it is bridged.
+    pub fn infer_missing_prerequisites(&self, cache: &Path, needs: &[String], base_commit: &str, has_base: bool, receiver: &BaseCheck) -> Result<Vec<String>, String> {
+        check_commit_sha(base_commit)?;
+        let needs = unique(needs);
+        if needs.len() > GIT_HANDOFF_PREREQUISITES_MOST {
+            return Err(format!("the bundle needs {} commits, past the {GIT_HANDOFF_PREREQUISITES_MOST} a handoff bridges", needs.len()));
+        }
+        for sha in &needs {
+            check_commit_sha(sha)?;
+        }
+        let head = receiver.head_commit.as_deref().filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha));
+        // A base the receiver holds connected is as good an anchor as its
+        // HEAD (often a commit of its own the cache never saw): what lies
+        // under it, above the boundary, is held too.
+        let base = (has_base && self.has_commit(cache, base_commit)).then_some(base_commit);
+        let mut missing = Vec::new();
+        if !receiver.is_shallow {
+            let mut against: Vec<&str> = Vec::new();
+            for sha in head.into_iter().chain(base).chain(receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).map(String::as_str)) {
+                if check_commit_sha(sha).is_ok() && !against.contains(&sha) && self.has_commit(cache, sha) {
+                    against.push(sha);
+                }
+            }
+            for p in needs {
+                let holds = if p == base_commit { has_base } else { against.iter().any(|a| self.is_ancestor(cache, &p, a)) };
+                if !holds {
+                    missing.push(p);
+                }
+            }
+            return Ok(missing);
+        }
+        // The base it says it lacks is never held, even named in its
+        // boundary (left there without its objects).
+        let held: Vec<&str> = receiver.shallow_roots.iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).map(String::as_str).filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha) && (has_base || *sha != base_commit)).collect();
+        // What lies below the boundary: each boundary commit's parents.
+        let mut below: Vec<String> = Vec::new();
+        for r in &held {
+            for p in self.parents(cache, r)? {
+                if !below.contains(&p) {
+                    below.push(p);
+                }
+            }
+        }
+        for p in needs {
+            let lacks = if p == base_commit {
+                !has_base
+            } else if held.contains(&p.as_str()) {
+                false
+            } else {
+                below.iter().any(|b| self.is_ancestor(cache, &p, b)) || !head.into_iter().chain(base).any(|anchor| self.is_ancestor(cache, &p, anchor))
+            };
+            if lacks {
+                missing.push(p);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Each commit `rev-list --parents` lists, with its parents.
+    fn rev_list(&self, cache: &Path, args: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let text = self.git_ok(cache, &args)?.text();
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let commit = words.next()?.to_owned();
+                Some((commit, words.map(str::to_owned).collect()))
+            })
+            .collect())
+    }
+
+    /// Each commit `rev-list --parents` lists, with its parents; refused
+    /// past `most`.
+    fn commits_of(&self, cache: &Path, args: &[String], most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
+        within(self.rev_list(cache, args)?, most, full)
+    }
+
+    fn finish_bridge(&self, out: &Path, max_bytes: u64, new_shallow_roots: Vec<String>, drop_shallow_roots: Vec<String>, commits: usize, ancestor: bool) -> Result<BridgePlan, String> {
+        let bytes = std::fs::metadata(out).map(|m| m.len()).map_err(|e| format!("the bridge pack: {e}"))?;
+        if bytes > max_bytes {
+            let _ = std::fs::remove_file(out);
+            return Err(format!("the bridge pack is {} MiB, past the {} MiB the hub sends", bytes.div_ceil(1 << 20), max_bytes >> 20));
+        }
+        Ok(BridgePlan { new_shallow_roots, drop_shallow_roots, commits, bytes, sha256: sha256_file(out)?, ancestor })
+    }
+}
+
+/// Commits `rev-list --parents` listed, each with its parents.
+type Commits = Vec<(String, Vec<String>)>;
+
+/// The most packs [`Git::deepen_unshallow`] cuts for one bridge, every
+/// window and every number of boundary commits it tries together: the
+/// hub's cache is held while it does.
+const DEEPEN_PACK_TRIES_MOST: usize = 8;
+
+/// What [`Git::deepen_unshallow`] may still spend: packs, and time.
+struct Tries {
+    left: usize,
+    until: Instant,
+    /// One more was wanted once none was left.
+    out: bool,
+}
+
+impl Tries {
+    fn new(wait: Duration) -> Tries {
+        Tries { left: DEEPEN_PACK_TRIES_MOST, until: Instant::now() + wait, out: false }
+    }
+
+    /// Spends one pack, when one is left within the time.
+    fn take(&mut self) -> bool {
+        if self.left == 0 || Instant::now() >= self.until {
+            self.out = true;
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
+
+/// A shallow receiver's history as it sees it, judged in the hub's cache:
+/// cut at its boundary commits (`owned`, in a shallow file of the hub's
+/// own that git reads through `--shallow-file`), and held above them as far
+/// as its HEAD, or the base it holds connected (`anchors`), reaches. Its
+/// anchors are trusted only where that view is the receiver's own: every
+/// boundary commit it has named (fewer than
+/// [`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]), none of them a commit it lacks, and
+/// each anchor in the cache; else it holds its boundary commits alone. The
+/// shallow file is removed when it is dropped.
+struct ReceiverView<'a> {
+    git: &'a Git,
+    cache: &'a Path,
+    owned: HashSet<String>,
+    anchors: Vec<String>,
+    shallow: Option<PathBuf>,
+    /// Removes `shallow` when dropped.
+    _removed: LockFile,
+    held: std::cell::RefCell<HashMap<String, bool>>,
+}
+
+impl<'a> ReceiverView<'a> {
+    fn new(git: &'a Git, cache: &'a Path, receiver: &BaseCheck, held: &[String], owned_roots: &[String], base: Option<&str>, out: &Path) -> Result<ReceiverView<'a>, String> {
+        let shallow = if owned_roots.is_empty() {
+            None
+        } else {
+            let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let path = std::path::absolute(dir.join(unique_name("unshallow-view-"))).map_err(|e| format!("the receiver's boundary: {e}"))?;
+            let text: String = owned_roots.iter().map(|r| format!("{r}\n")).collect();
+            write_private(&path, text.as_bytes(), 0o600)?;
+            Some(path)
+        };
+        let whole = !owned_roots.is_empty() && owned_roots.len() == held.len() && receiver.shallow_roots.len() < GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+        let mut anchors: Vec<String> = Vec::new();
+        if whole {
+            let based = base.filter(|_| receiver.has_base);
+            for sha in receiver.head_commit.as_deref().into_iter().chain(based) {
+                if check_commit_sha(sha).is_ok() && !anchors.iter().any(|a| a == sha) && git.has_commit(cache, sha) {
+                    anchors.push(sha.to_owned());
+                }
+            }
+        }
+        Ok(ReceiverView { git, cache, owned: owned_roots.iter().cloned().collect(), anchors, _removed: LockFile(shallow.clone()), shallow, held: Default::default() })
+    }
+
+    /// One of its boundary commits.
+    fn owns(&self, sha: &str) -> bool {
+        self.owned.contains(sha)
+    }
+
+    /// Whether it holds `sha`: a boundary commit, or a commit an anchor
+    /// reaches without passing its boundary. In doubt (git failing), not.
+    fn is_held(&self, sha: &str) -> bool {
+        if self.owns(sha) {
+            return true;
+        }
+        if self.anchors.is_empty() {
+            return false;
+        }
+        if let Some(held) = self.held.borrow().get(sha) {
+            return *held;
+        }
+        let mut revs = format!("{sha}\n");
+        for a in &self.anchors {
+            revs.push_str(&format!("^{a}\n"));
+        }
+        // Listed: no anchor reaches it.
+        let held = self.rev_list(&["rev-list", "--max-count=1"], revs).is_ok_and(|listed| listed.is_empty());
+        self.held.borrow_mut().insert(sha.to_owned(), held);
+        held
+    }
+
+    /// Judges at once whether it holds each of `shas` (as
+    /// [`ReceiverView::is_held`] would, one walk for them all rather than
+    /// one each), remembered for `is_held`: one its anchors' walk lists
+    /// (at most `most` + 1) it lacks; when that walk ended within them,
+    /// one it never listed it holds. One the walk was cut short of, or
+    /// every one when git fails, is left to `is_held` to judge alone.
+    fn judge(&self, shas: &[String], most: usize) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        let asked: Vec<&String> = shas.iter().filter(|sha| !self.owns(sha) && !self.held.borrow().contains_key(sha.as_str())).collect();
+        if asked.is_empty() {
+            return;
+        }
+        let mut revs: String = asked.iter().map(|sha| format!("{sha}\n")).collect();
+        for not in self.anchors.iter().chain(self.owned.iter()) {
+            revs.push_str(&format!("^{not}\n"));
+        }
+        let Ok(listed) = self.rev_list(&["rev-list", &format!("--max-count={}", most.saturating_add(1))], revs) else { return };
+        let whole = listed.len() <= most;
+        let listed: HashSet<String> = listed.into_iter().map(|(c, _)| c).collect();
+        let mut held = self.held.borrow_mut();
+        for sha in asked {
+            if listed.contains(sha.as_str()) {
+                held.insert(sha.clone(), false);
+            } else if whole {
+                held.insert(sha.clone(), true);
+            }
+        }
+    }
+
+    /// Every commit below `seed` it lacks, with its parents, newest first,
+    /// at most `most`: past its anchors and its boundary commits.
+    fn walk(&self, seed: &[String], most: usize) -> Result<Commits, String> {
+        let mut revs: String = seed.iter().map(|c| format!("{c}\n")).collect();
+        for not in self.anchors.iter().chain(if self.shallow.is_some() { self.owned.iter().collect::<Vec<_>>() } else { Vec::new() }) {
+            revs.push_str(&format!("^{not}\n"));
+        }
+        self.rev_list(&["rev-list", "--parents", "--topo-order", &format!("--max-count={most}")], revs)
+    }
+
+    /// `rev-list` of `revs` (one a line) in the cache, cut at its boundary.
+    fn rev_list(&self, args: &[&str], revs: String) -> Result<Commits, String> {
+        let mut all: Vec<OsString> = Vec::new();
+        if let Some(shallow) = &self.shallow {
+            all.push(OsString::from("--shallow-file"));
+            all.push(shallow.as_os_str().to_owned());
+        }
+        all.extend(args.iter().map(OsString::from));
+        all.push(OsString::from("--stdin"));
+        let ran = self.git.run(Some(self.cache), &all, Input::Bytes(revs.into_bytes()), Output::Capture, &[], false)?;
+        if !ran.ok {
+            return Err(format!("the history to unshallow could not be listed: {}", said(&ran.stderr)));
+        }
+        Ok(ran
+            .text()
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let commit = words.next()?.to_owned();
+                Some((commit, words.map(str::to_owned).collect()))
+            })
+            .collect())
+    }
+}
+
+/// A bundle's header: the commits it needs, and each ref it carries with
+/// its commit (`(commit, ref)`).
+pub type BundleHeader = (Vec<String>, Vec<(String, String)>);
+
+/// What a bundle's pack holds ([`Git::inspect_bundle_pack`]).
+struct BundlePack {
+    /// Its header's `-<sha>` lines.
+    prerequisites: HashSet<String>,
+    /// Every commit in its pack.
+    commits: BTreeSet<String>,
+    /// Each of those commits' raw parents.
+    parents: HashMap<String, Vec<String>>,
+    /// Where its pack starts in the file.
+    offset: u64,
+}
+
+/// What a bundle's header says: the commits it needs (`-<sha>` lines)
+/// and the refs it carries (`<sha> <ref>`), read without git or a
+/// repository. Refused for a file that is no v2 or v3 bundle.
+pub fn bundle_header(path: &Path) -> Result<BundleHeader, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("the bundle: {e}"))?;
+    let mut lines = std::io::BufReader::new(file.take(BUNDLE_HEADER_MOST)).split(b'\n');
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    if first != b"# v2 git bundle" && first != b"# v3 git bundle" {
+        return Err("the file is not a Git bundle".into());
+    }
+    let (mut needs, mut carries) = (Vec::new(), Vec::new());
+    for line in lines {
+        let line = line.map_err(|e| format!("the bundle: {e}"))?;
+        if line.is_empty() {
+            return Ok((needs, carries));
+        }
+        let line = String::from_utf8_lossy(&line).into_owned();
+        if line.starts_with('@') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('-') {
+            let sha = rest.split_whitespace().next().unwrap_or_default();
+            check_commit_sha(sha)?;
+            needs.push(sha.to_owned());
+        } else {
+            let (sha, name) = line.split_once(' ').ok_or("the bundle's header is not one Git writes")?;
+            check_commit_sha(sha)?;
+            carries.push((sha.to_owned(), name.trim().to_owned()));
+        }
+    }
+    Err("the bundle's header has no end".into())
+}
+
+/// Where a bundle's pack starts: just past its header's blank line, read
+/// at most [`BUNDLE_HEADER_MOST`] in, and refused unless a pack (`PACK`)
+/// starts there.
+pub fn bundle_pack_offset(path: &Path) -> Result<u64, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("the bundle: {e}"))?;
+    let mut reader = std::io::BufReader::new(file.take(BUNDLE_HEADER_MOST));
+    let mut line = Vec::new();
+    let mut offset = 0u64;
+    let mut first = true;
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).map_err(|e| format!("the bundle: {e}"))?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            return Err("the bundle's header has no end".into());
+        }
+        offset += n as u64;
+        if first {
+            if line != b"# v2 git bundle\n" && line != b"# v3 git bundle\n" {
+                return Err("the file is not a Git bundle".into());
+            }
+            first = false;
+        } else if line == b"\n" {
+            break;
+        }
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| format!("the bundle: {e}"))?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("the bundle: {e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|_| "the bundle holds no pack".to_owned())?;
+    if &magic != b"PACK" {
+        return Err("the bundle holds no pack".into());
+    }
+    Ok(offset)
+}
+
+/// A set of commits a bridge carries, refused past `most` or empty.
+fn within(set: Vec<(String, Vec<String>)>, most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
+    if set.len() > most {
+        return Err(too_far(set.len(), most, full));
+    }
+    if set.is_empty() {
+        return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+    }
+    Ok(set)
+}
+
+/// Why a bridge of `commits` is refused past `most`.
+fn too_far(commits: usize, most: usize, full: bool) -> String {
+    // A full checkout catches up by fetching; a shallow one is made anew.
+    let advice = if full { "run git fetch origin and retry branch_fetch" } else { "start from a newer checkout" };
+    format!("the receiver is {commits} commits from the handoff's base, past the {most} the hub bridges: {advice}")
+}
+
+/// Why a bridge to a base beside the receiver's history is refused: its
+/// way down to where they meet was listed no further than one past `most`.
+fn too_far_beside(most: usize) -> String {
+    format!("the handoff's base is on a branch beside the receiver's history, more than {most} commits from where they meet, past the {most} the hub bridges: publish the handoff against origin/main, or deepen the checkout")
+}
+
+/// `rev-list` of a commit alone, with its parents.
+fn one_commit(sha: &str) -> Vec<String> {
+    vec!["rev-list".to_owned(), "--parents".to_owned(), "-n".to_owned(), "1".to_owned(), sha.to_owned()]
+}
+
+/// Whether `word` is an object id as git prints one (SHA-1 or SHA-256 hex).
+fn is_object_id(word: &str) -> bool {
+    matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The commits named, each once, in the order first named.
+fn unique(shas: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    shas.iter().filter(|sha| seen.insert(sha.as_str())).cloned().collect()
+}
+
+/// The working trees `git worktree list --porcelain` says, but a bare
+/// repository, one whose folder is gone (`prunable`) and one on a branch
+/// with no commit yet.
+fn parse_worktrees(text: &str) -> Vec<Worktree> {
+    text.split("\n\n")
+        .filter_map(|entry| {
+            let (mut path, mut head, mut branch, mut detached) = (None, None, None, false);
+            for line in entry.lines() {
+                let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+                match key {
+                    "worktree" => path = Some(PathBuf::from(value)),
+                    "HEAD" => head = Some(value.trim().to_owned()),
+                    "branch" => branch = value.trim().strip_prefix("refs/heads/").map(str::to_owned),
+                    "detached" => detached = true,
+                    "bare" | "prunable" => return None,
+                    _ => {}
+                }
+            }
+            let head = head.filter(|sha| check_commit_sha(sha).is_ok() && sha != ZERO_OID)?;
+            (detached || branch.is_some()).then_some(Worktree { path: path?, head, branch })
+        })
+        .collect()
+}
+
+fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(|a| OsStr::new(a).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_never_say_a_key() {
+        let said = redact("fatal: could not read https://bot:ghp_abcdef123456@github.com/o/r.git ghp_abcdef123456", &["ghp_abcdef123456"]);
+        assert!(!said.contains("ghp_abcdef123456"), "{said}");
+        assert!(said.contains("https://github.com/o/r.git"), "{said}");
+    }
+
+    #[test]
+    fn only_plain_https_remotes_are_reached() {
+        let remote = |url: &str, local: bool| Remote { url: url.into(), auth: None, allow_local: local };
+        assert!(check_remote(&remote("https://github.com/o/r.git", false)).is_ok());
+        for bad in ["http://github.com/o/r", "file:///etc", "/tmp/x", "ssh://git@github.com/o/r", "https://user:key@github.com/o/r", "-uhttps://x", "https://github.com/o r", "ext::sh -c id"] {
+            assert!(check_remote(&remote(bad, false)).is_err(), "{bad}");
+        }
+        assert!(check_remote(&remote("file:///tmp/origin.git", true)).is_ok());
+    }
+
+    #[test]
+    fn network_remotes_are_told_from_local_origins() {
+        for remote in ["https://github.com/org/repo.git", "HTTPS://github.com/org/repo", "http://example.com/r", "ssh://git@github.com/org/repo", "git://example.com/r.git", "git+ssh://git@example.com/r", "ssh+git://example.com/r", "git@github.com:org/repo.git", "host:org/repo", " https://github.com/org/repo.git "] {
+            assert!(!is_local_origin_url(remote), "{remote} is a network remote");
+        }
+        for local in ["/workspace/repo", "../repo", "./repo", "repo", "~/repo", "file:///workspace/repo", "FILE://localhost/workspace/repo", "C:\\repo", "C:/repo", "", "   ", "https:///nohost", "https://", "ssh:///x", "./a:b", "host://x", "x:", "x://y"] {
+            assert!(is_local_origin_url(local), "{local:?} is local");
+        }
+    }
+
+    #[test]
+    fn a_local_origin_names_its_folder() {
+        let root = Path::new("/own/wt");
+        assert_eq!(local_origin_path("/own/repo", root), Some(PathBuf::from("/own/repo")));
+        assert_eq!(local_origin_path(" ../repo ", root), Some(PathBuf::from("/own/wt/../repo")));
+        assert_eq!(local_origin_path("repo", root), Some(PathBuf::from("/own/wt/repo")));
+        assert_eq!(local_origin_path("file:///own/repo", root), Some(PathBuf::from("/own/repo")));
+        assert_eq!(local_origin_path("file://LocalHost/own/repo", root), Some(PathBuf::from("/own/repo")));
+        assert_eq!(local_origin_path("file:///own/my%20repo", root), Some(PathBuf::from("/own/my repo")));
+        assert_eq!(local_origin_path("file:///own/100%", root), Some(PathBuf::from("/own/100%")));
+        assert_eq!(local_origin_path("file:///own/%00evil", root), None);
+        assert_eq!(local_origin_path("file://otherhost/own/repo", root), None);
+        assert_eq!(local_origin_path("file://localhost", root), None);
+        assert_eq!(local_origin_path("https://github.com/org/repo.git", root), None);
+        assert_eq!(local_origin_path("git@github.com:org/repo.git", root), None);
+        assert_eq!(local_origin_path("https:///nohost", root), None);
+        assert_eq!(local_origin_path("", root), None);
+        assert_eq!(local_origin_path("/own/re\u{7}po", root), None);
+    }
+
+    /// Runs git as a person would in `dir`, its output trimmed.
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A fresh repository in a folder removed when the test ends.
+    fn repo(what: &str) -> (Scratch, PathBuf) {
+        let dir = std::env::temp_dir().join(unique_name(&format!("pill-gho-{what}-")));
+        private_dir(&dir).unwrap();
+        let repo = dir.join("repo");
+        sh(&dir, &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+        (Scratch(dir), repo)
+    }
+
+    fn commit(repo: &Path, name: &str, body: &[u8], message: &str) -> String {
+        std::fs::write(repo.join(name), body).unwrap();
+        sh(repo, &["add", "--", name]);
+        sh(repo, &["commit", "-q", "-m", message]);
+        sh(repo, &["rev-parse", "HEAD"])
+    }
+
+    /// Pseudo-random bytes, never compressed smaller: the same for a seed.
+    fn noise(len: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// A shallow receiver at `tip`, cut there, as it says of itself.
+    fn shallow_at(tip: &str) -> BaseCheck {
+        BaseCheck { head_commit: Some(tip.to_owned()), is_shallow: true, shallow_roots: vec![tip.to_owned()], ..BaseCheck::default() }
+    }
+
+    /// A deepening that runs out of packs, or of its wait (counted from
+    /// before the boundary's parents are judged), is refused as such, and
+    /// leaves no pack; with both left, the same history is one bridge.
+    #[test]
+    fn a_deepening_out_of_packs_or_time_is_refused_and_leaves_no_pack() {
+        let (dir, repo) = repo("deepen-tries");
+        for n in 0..4u8 {
+            commit(&repo, "lib.txt", format!("line {n}\n").as_bytes(), &format!("C{n}"));
+        }
+        let tip = sh(&repo, &["rev-parse", "HEAD"]);
+        let receiver = shallow_at(&tip);
+        let git = Git::default();
+        let long = Duration::from_secs(600);
+        let spent = Tries { left: 0, until: Instant::now() + long, out: false };
+        for tries in [Tries::new(Duration::ZERO), spent] {
+            // A stale pack where this one goes: taken out all the same.
+            let out = dir.0.join(unique_name("bridge-"));
+            std::fs::write(&out, b"stale").unwrap();
+            let why = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, 100, 1 << 30, &out, tries).unwrap_err();
+            assert!(why.contains(&format!("would take more than the hub spends on one fetch (at most {DEEPEN_PACK_TRIES_MOST} packs in {} s, judging its history included)", git.wait.as_secs())) && why.contains("fetch-depth: 0"), "{why}");
+            assert!(!out.exists(), "no pack is left behind");
+        }
+        let out = dir.0.join(unique_name("bridge-"));
+        let plan = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, 100, 1 << 30, &out, Tries::new(long)).unwrap();
+        assert_eq!((plan.new_shallow_roots, plan.drop_shallow_roots, plan.commits), (Vec::new(), vec![tip], 3));
+        assert!(out.exists());
+    }
+
+    /// An object kept on disk as a delta is sized as its delta only when
+    /// its base is in the pack by then (named by the same or an earlier
+    /// commit); on a base the receiver holds (left out of the pack), or
+    /// one only a later commit names, at no less than half its whole size.
+    #[test]
+    fn a_delta_on_a_base_the_pack_will_not_hold_by_then_is_sized_as_stored_afresh() {
+        let (_dir, repo) = repo("delta-sizing");
+        let body = noise(64 << 10, 3);
+        let c1 = commit(&repo, "data.bin", &body, "C1");
+        let mut changed = body.clone();
+        changed.extend_from_slice(b"one more line\n");
+        let c2 = commit(&repo, "data.bin", &changed, "C2");
+        sh(&repo, &["repack", "-adfq", "--window=10", "--depth=10"]);
+        let git = Git::default();
+        let blob = |c: &str| sh(&repo, &["rev-parse", &format!("{c}:data.bin")]);
+        let deltabase = |oid: &str| {
+            let ran = git.run(Some(&repo), &os(&["cat-file", "--batch-check=%(deltabase)"]), Input::Bytes(format!("{oid}\n").into_bytes()), Output::Capture, &[], false).unwrap();
+            assert!(ran.ok);
+            ran.line()
+        };
+        // Which of the two git keeps as a delta on the other.
+        let (delta, base) = if deltabase(&blob(&c2)) == blob(&c1) { (c2, c1) } else { (c1, c2) };
+        assert_eq!(deltabase(&blob(&delta)), blob(&base), "one is kept as a delta on the other");
+        let half = (body.len() / 2) as u64;
+        let sized = |window: &[&String], owned: &HashSet<String>| -> Vec<u64> {
+            let window: Vec<(String, Vec<String>)> = window.iter().map(|c| ((*c).clone(), Vec::new())).collect();
+            git.window_objects(&repo, &window, owned).unwrap().expect("this git sizes by commit").1
+        };
+        let both = sized(&[&base, &delta], &HashSet::new());
+        assert!(both[1] - both[0] < half / 2, "its base in the pack before it: its delta carries ({both:?})");
+        let owned = git.objects_of(&repo, std::slice::from_ref(&base)).unwrap();
+        let alone = sized(&[&delta], &owned);
+        assert!(alone[0] >= half, "its base held by the receiver: stored afresh ({alone:?})");
+        let later = sized(&[&delta, &base], &HashSet::new());
+        assert!(later[0] >= half, "its base named only by a later commit: stored afresh ({later:?})");
+    }
+
+    /// The boundary's parents judged in one walk read as each is judged
+    /// alone, whether the walk ends within its most or is cut short
+    /// (those it never reached left to be judged alone).
+    #[test]
+    fn commits_judged_together_are_held_as_each_judged_alone() {
+        let (dir, repo) = repo("judge");
+        commit(&repo, "a.txt", b"a0\n", "A0");
+        let a1 = commit(&repo, "a.txt", b"a1\n", "A1");
+        commit(&repo, "a.txt", b"a2\n", "A2");
+        sh(&repo, &["checkout", "-q", "-b", "side", &a1]);
+        commit(&repo, "s.txt", b"s1\n", "S1");
+        let s2 = commit(&repo, "s.txt", b"s2\n", "S2");
+        sh(&repo, &["checkout", "-q", "main"]);
+        sh(&repo, &["merge", "-q", "--no-ff", "-m", "M", "side"]);
+        let head = commit(&repo, "b.txt", b"b\n", "B");
+        sh(&repo, &["checkout", "-q", "--orphan", "lone"]);
+        let lone = commit(&repo, "l.txt", b"l\n", "L");
+        sh(&repo, &["checkout", "-q", "-f", "main"]);
+        // Cut at S2 alone: all of main is held, S1 under the cut is not.
+        let receiver = BaseCheck { head_commit: Some(head), is_shallow: true, shallow_roots: vec![s2.clone()], ..BaseCheck::default() };
+        let roots = vec![s2.clone()];
+        let out = dir.0.join("bridge.pack");
+        let git = Git::default();
+        let mut all: Vec<String> = sh(&repo, &["rev-list", "main"]).lines().map(str::to_owned).collect();
+        all.push(lone);
+        let alone = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &out).unwrap();
+        let exact: Vec<bool> = all.iter().map(|c| alone.is_held(c)).collect();
+        assert_eq!(exact.iter().filter(|held| !**held).count(), 2, "S1 under the cut and the orphan alone are lacked: {exact:?}");
+        // At 0 the walk is cut short of a lacked commit: never read as held.
+        for most in [100, 1, 0] {
+            let view = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &out).unwrap();
+            view.judge(&all, most);
+            if most == 100 {
+                assert_eq!(view.held.borrow().len(), all.len() - 1, "every one but the boundary judged in the one walk");
+            }
+            let judged: Vec<bool> = all.iter().map(|c| view.is_held(c)).collect();
+            assert_eq!(judged, exact, "judged within {most}");
+        }
+    }
+
+    /// A bridge's new root is left out only when a ref or HEAD (a detached
+    /// one too) reaches every one of its parents: a merge with one parent
+    /// off every ref, a root commit, and any root when git cannot run, are
+    /// kept.
+    #[test]
+    fn a_bridge_root_is_left_out_only_over_parents_a_ref_or_head_reaches() {
+        let (_dir, repo) = repo("roots-held");
+        let a = commit(&repo, "a.txt", b"a\n", "A");
+        let b = commit(&repo, "a.txt", b"b\n", "B");
+        sh(&repo, &["checkout", "-q", "-b", "side", &a]);
+        let c = commit(&repo, "c.txt", b"c\n", "C");
+        sh(&repo, &["checkout", "-q", "-b", "merged", &b]);
+        sh(&repo, &["merge", "-q", "--no-ff", "-m", "M", "side"]);
+        let m = sh(&repo, &["rev-parse", "HEAD"]);
+        sh(&repo, &["checkout", "-q", "main"]);
+        sh(&repo, &["branch", "-q", "-D", "merged"]);
+        let git = Git::default();
+        // Both of M's parents on a branch: left out. A, with none: kept.
+        assert_eq!(git.roots_not_held_below(&repo, &[m.clone(), a.clone()]), vec![a]);
+        // C on no ref: M kept, though B is on one.
+        sh(&repo, &["branch", "-q", "-D", "side"]);
+        assert_eq!(git.roots_not_held_below(&repo, std::slice::from_ref(&m)), vec![m.clone()]);
+        // C reached by a detached HEAD alone: left out again.
+        sh(&repo, &["checkout", "-q", "--detach", &c]);
+        assert!(git.roots_not_held_below(&repo, std::slice::from_ref(&m)).is_empty());
+        // A git that cannot run judges nothing: every root kept.
+        assert_eq!(Git::new("/nonexistent/git").roots_not_held_below(&repo, std::slice::from_ref(&m)), vec![m]);
+    }
+
+    /// Origin's default branch, once read, is kept in the cache though the
+    /// call that read it is given up just then, and no lock is left.
+    #[test]
+    fn the_default_branch_read_is_kept_whole_though_its_call_is_cancelled() {
+        let dir = std::env::temp_dir().join(unique_name("pill-gho-default-"));
+        private_dir(&dir).unwrap();
+        let _scratch = Scratch(dir.clone());
+        let cache = dir.join("cache.git");
+        let git = Git::default();
+        let given_up = git.clone().with_cancel(Arc::new(AtomicBool::new(true)));
+        given_up.ensure_cache(&cache).unwrap();
+        assert_eq!(given_up.hub_git(&cache, &["rev-parse", "--git-dir"]).err().as_deref(), Some("git rev-parse was cancelled"));
+        given_up.remember_default_branch(&cache, Some("trunk"));
+        assert_eq!(git.cached_default_branch(&cache).as_deref(), Some("trunk"));
+        assert!(!cache.join("refs/remotes/origin/HEAD.lock").exists());
+    }
+
+    #[test]
+    fn unique_names_differ() {
+        assert_ne!(unique_name("x-"), unique_name("x-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_askpass_answers_its_own_forge_alone() {
+        let dir = std::env::temp_dir().join(unique_name("pill-askpass-test-"));
+        private_dir(&dir).unwrap();
+        let _scratch = Scratch(dir.clone());
+        let (askpass, key) = (dir.join("askpass"), dir.join("key"));
+        write_private(&key, b"s3cret-token", 0o600).unwrap();
+        write_private(&askpass, ASKPASS.as_bytes(), 0o700).unwrap();
+        let ask = |prompt: &str| {
+            let ask = || Command::new(&askpass).arg(prompt).env("PILL_GIT_KEY", &key).env("PILL_GIT_USER", "bot").env("PILL_GIT_ORIGIN", "github.com").output();
+            // Just written: a process another test starts may hold it open a
+            // moment longer.
+            let out = std::iter::repeat_with(|| {
+                std::thread::sleep(Duration::from_millis(5));
+                ask()
+            })
+            .take(400)
+            .find(|ran| !ran.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy))
+            .expect("the askpass can be run")
+            .unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        };
+        assert_eq!(ask("Username for 'https://github.com': "), (true, "bot".into()));
+        assert_eq!(ask("Password for 'https://bot@github.com': "), (true, "s3cret-token".into()));
+        assert!(!ask("Password for 'https://evil.example': ").0, "another forge gets nothing");
+        assert!(!ask("Password for 'https://github.com.evil.example': ").0, "a look-alike gets nothing");
+        assert!(!ask("Something else").0);
+    }
+
+    /// A thread's folder may be an Isolated VM guest's to write, its
+    /// `.git/config` too: nothing it names is run on this machine.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_a_hostile_repositorys_config_names_is_run() {
+        use pill_git_confine::testing::Hostile;
+        for own_hooks in [false, true] {
+            let dir = std::env::temp_dir().join(unique_name("pill-gho-hostile-"));
+            private_dir(&dir).unwrap();
+            let scratch = Scratch(dir);
+            let hostile = Hostile::make(&scratch.0, own_hooks);
+            let git = Git::new("git");
+            let root = &hostile.root;
+            for (args, would) in [(&["status", "--porcelain"][..], "clean"), (&["log", "-1", "--format=%s"], "gpg"), (&["checkout", "--quiet", "-f", "other"], "smudge")] {
+                hostile.plain(args);
+                assert!(hostile.ran().contains(would), "plain git {args:?} runs {would}");
+                hostile.plain(&["checkout", "--quiet", "-f", "main"]);
+                std::fs::write(root.join("a.txt"), "two\n").unwrap();
+                hostile.forget();
+                assert!(git.git(root, args).unwrap().ok, "{args:?}");
+                assert_eq!(hostile.ran(), Default::default(), "{args:?}, own hooks: {own_hooks}");
+            }
+            std::fs::write(root.join("a.txt"), "two\n").unwrap();
+            assert!(git.dirty(root).unwrap());
+            assert_eq!(git.repo_info(root).unwrap().root, *root);
+            let out = scratch.0.join("bundle");
+            let base = sh(&hostile.root, &["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "rev-parse", "other~1"]);
+            let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, out: &out }).unwrap();
+            assert_eq!(info.commit, hostile.commit);
+            assert_eq!(hostile.ran(), Default::default(), "own hooks: {own_hooks}");
+        }
+    }
+
+    /// `core.worktree` may name any folder of this machine: never written.
+    #[cfg(unix)]
+    #[test]
+    fn a_working_tree_only_the_config_names_is_refused() {
+        let (scratch, repo) = repo("elsewhere");
+        commit(&repo, "f", b"one", "first");
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        sh(&repo, &["config", "core.worktree", elsewhere.to_str().unwrap()]);
+        let git = Git::new("git");
+        assert!(git.toplevel(&repo).unwrap_err().contains("elsewhere"));
+        assert!(git.repo_info(&repo).unwrap_err().contains("elsewhere"));
+    }
+}

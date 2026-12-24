@@ -1,0 +1,5208 @@
+//! The gateway for model requests: started, fed and restarted by the hub.
+//!
+//! `pill-gateway` is a program of its own. Every model request of every
+//! thread goes through it, and it keeps nothing that must outlive it: it
+//! asks the hub for six things over one local socket, the link. This module
+//! is the hub's half.
+//!
+//! [`Feed`] answers the six, from memory, and keeps that memory fresh from
+//! the record:
+//!
+//! - whose a token is: the thread's, while the record has a turn open for
+//!   it ([`crate::tokens`]);
+//! - the accounts as they are now, from the record's `account` rows, and
+//!   which one a thread is bound to, from its row. A binding the gateway
+//!   makes is held here at once and then written to the record
+//!   (`hub.thread_bound`), as is what an answer showed about an account
+//!   (`hub.account_learned`);
+//! - an account's credential: the secret kept under the name its row
+//!   gives, in the hub's own store. A key is renewed by a member putting a
+//!   newer one under the same name. A sign-in the hub holds
+//!   ([`crate::signed_in`]) is renewed here with its refresh token, before
+//!   it lapses and when its provider refuses it, and kept as a newer
+//!   version; one with nothing to renew it is answered with "sign-in
+//!   needed" once it lapses or is refused;
+//! - a secret by its name, from the same store;
+//! - where a model's state is reported (`hub.model_state`) and where an
+//!   arriving answer is: kept here, by thread, for whoever shows the thread;
+//! - where its records are written: [`crate::usage`].
+//!
+//! [`Kept`] is the process. The hub starts it, and starts it again when it
+//! exits. It is not the hub's to end: a gateway goes on serving the threads
+//! it knows while the hub is away, so that the hub can be restarted without
+//! cutting an answer. A hub that starts and finds the gateway of an earlier
+//! life still running takes it as its own. `pill-hub gateway stop` ends it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use pill_gateway::hub::{
+    AccountView, Accounts, Arriving, Away, Binding, Credential, CredentialError, Credentials, Fut, Hub as Six, Learned, ModelState,
+    Reports, RequestRecord, Secret, Secrets, Threads, Usage, Whose, Why,
+};
+use pill_gateway::link::{BoundListeners, HubLink, HubLinkView};
+#[cfg(unix)]
+use pill_gateway::link::DRAIN_SIGNAL;
+use pill_gateway::FailedListener;
+use pill_proto::command::{AccountLearned, ModelStateSet, NoticePost, ThreadBound};
+use pill_proto::{AccountKind, Command, Millis, Thread, ThreadId, ThreadState};
+use pill_record::RecordStore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::clock::Clock;
+use crate::keys::Keys;
+use crate::record::Record;
+use crate::signed_in::{Held, Renewer, Unrenewed};
+use crate::tokens::Tokens;
+use crate::usage::{Requests, RequestsView};
+
+/// What the gateway told the hub that the record is to hear of.
+enum Tell {
+    Bound(Binding),
+    Learned { account: String, what: Learned, at: Millis },
+    Model { model: String, state: ModelState, at: Millis },
+    Replaced { worker: usize, stuck_for_ms: u64, at: Millis },
+}
+
+/// An answer on its way to a thread, as the gateway last said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Arrives {
+    pub account: String,
+    pub model: String,
+    pub bytes: u64,
+    pub pieces: u64,
+    pub for_ms: u64,
+    /// When the hub was told.
+    pub at: Millis,
+}
+
+/// An arriving answer is forgotten when nothing more was said of it for
+/// this long: its request has ended.
+const ARRIVING_FOR_MS: i64 = 5_000;
+
+/// The six things the gateway asks for, answered from memory.
+pub struct Feed {
+    tokens: Arc<Tokens>,
+    keys: Arc<Keys>,
+    clock: Arc<dyn Clock>,
+    accounts: RwLock<Arc<[AccountView]>>,
+    bound: RwLock<HashMap<ThreadId, String>>,
+    arriving: Mutex<HashMap<ThreadId, Arrives>>,
+    models: Mutex<BTreeMap<String, ModelState>>,
+    requests: Arc<Requests>,
+    tell: mpsc::UnboundedSender<Tell>,
+    replaced: AtomicU64,
+    /// Renews the sign-ins the hub holds, at their providers.
+    renewer: Renewer,
+    /// One renewal at a time for each credential name, and the version
+    /// each last renewal kept, and when.
+    #[allow(clippy::type_complexity)]
+    renewing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<(u64, Millis)>>>>>,
+    /// The keys the hub mints with a sign-in (Muse Code's): when each
+    /// credential may be minted again after a failed mint, and who is told
+    /// a new key was kept.
+    minting: MintState,
+    /// Where the accounts' upkeep is told what the gateway saw: limits to
+    /// read again, a project to find again.
+    upkeep: Mutex<Option<mpsc::UnboundedSender<Upkeep>>>,
+}
+
+/// What the gateway saw that the accounts' upkeep acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Upkeep {
+    /// Its provider said "try later": read its limits again soon.
+    QuotaStale(String),
+    /// Its provider refused its Cloud Code project: find it again.
+    Rediscover(String),
+    /// Its models are to be asked of its subscription now (None: every
+    /// account's, as when a harness is added or upgraded).
+    Discover(Option<String>),
+    /// A saved reset of its was spent in the record: claim it at its
+    /// provider. `spend` names the spend, so one spend is one claim;
+    /// `left` is what the record left of it.
+    Claim { account: String, reset_id: String, spend: String, left: Option<u32> },
+}
+
+/// How a renewal its provider refused begins: the one refusal that says a
+/// sign-in is over, whatever asked.
+pub const RENEWAL_REFUSED: &str = "its sign-in could not be renewed";
+
+/// A credential renewed this recently and refused at once is not renewed
+/// again: the provider will not take what it hands out, and the account
+/// needs signing in again rather than a renewal on every request.
+const RENEWED_LATELY_MS: Millis = 60_000;
+
+fn why_in_words(why: &Why) -> String {
+    match why {
+        Why::Bound => "it was already there".into(),
+        Why::Explore => "the account's usage was not known, and it had no thread".into(),
+        Why::Share => "its unused share was the closest to being lost".into(),
+        Why::Unlock => "more use unlocks a saved reset it holds".into(),
+        Why::Learning => "its usage is still not known, and nothing better was left".into(),
+        Why::ByUse => "it is billed by use, and nothing else was left".into(),
+        Why::Locked { until } => format!("the account it was on is locked until {until}"),
+        Why::Limited => "the account it was on is limited, with no end known".into(),
+        Why::SignIn => "the account it was on needs signing in again".into(),
+        Why::Off => "the account it was on is switched off".into(),
+        Why::Gone => "the account it was on is gone, or no longer serves the model".into(),
+        Why::Unreachable => "the address of the account it was on is not answering".into(),
+        Why::Format => "its requests now come in a format the account it was on does not speak".into(),
+        Why::Back => "a sign-in that serves it has room again, so it left the API provider it fell back to".into(),
+    }
+}
+
+/// What each model an account serves can do, as far as it is known, by
+/// its name here: from the account's catalog (what its provider listed, or
+/// a member set), else what its id suggests, and the workspace's model row
+/// (its efforts, what it takes). Whether it reasons, sees or calls tools is
+/// said as false only where a provider or member said so, or its family is
+/// known not to: a member who set only its context window said nothing of
+/// those, and a model of no known family is never said not to reason or
+/// not to take pictures. That is left unknown, and the harness keeps its
+/// own default.
+pub fn model_caps_of(row: &pill_proto::Account, models: &HashMap<&str, &pill_proto::Model>) -> BTreeMap<String, pill_proto::GatewayModelCaps> {
+    use pill_proto::catalog;
+    let mut out = BTreeMap::new();
+    for (name, there) in &row.models {
+        let id = if there.trim().is_empty() { name.as_str() } else { there.as_str() };
+        let entry = row.catalog.models.get(name);
+        let model_row = models.get(name.as_str()).copied();
+        let mut caps = match entry {
+            Some(e) => e.caps,
+            None => catalog::default_caps(&row.format, id).0,
+        };
+        // A catalog written before the hub knew a family's limits: what it
+        // lacks from the id, so an older model is never asked past its
+        // ceiling. What a provider said, and what a member set (a limit
+        // forgotten with 0 too), stays.
+        if entry.is_some_and(|e| !e.caps_set) && (caps.context_window.is_none() || caps.max_output_tokens.is_none()) {
+            let by_id = catalog::default_caps(&row.format, id).0;
+            caps.context_window = caps.context_window.or(by_id.context_window);
+            caps.max_output_tokens = caps.max_output_tokens.or(by_id.max_output_tokens);
+        }
+        let not_chat = catalog::not_chat(id);
+        // A provider's or member's word first, then a family known not to
+        // think (though its name says `sonnet` or `pro`), then what its id
+        // or its model row suggests.
+        let supports_reasoning = if entry.is_some_and(|e| e.reasoning_known) {
+            Some(caps.supports_reasoning)
+        } else if catalog::known_non_reasoning(id) {
+            Some(false)
+        } else if caps.supports_reasoning || model_row.is_some_and(|m| !m.efforts.is_empty()) {
+            Some(true)
+        } else {
+            None
+        };
+        let supports_vision = if entry.is_some_and(|e| e.vision_known) {
+            Some(caps.supports_vision)
+        } else if caps.supports_vision || model_row.is_some_and(|m| m.input.as_ref().is_some_and(|i| i.image.is_some())) {
+            Some(true)
+        } else if not_chat {
+            Some(false)
+        } else {
+            None
+        };
+        let supports_tools = if entry.is_some_and(|e| e.tools_known) {
+            Some(caps.supports_tools)
+        } else if !caps.supports_tools {
+            Some(false)
+        } else {
+            None
+        };
+        // PDFs, audio and video: only a provider's or member's word, or the
+        // model row's own input (never guessed).
+        let row_input = model_row.and_then(|m| m.input.as_ref());
+        let medium = |known: bool, on: bool, row: bool| if known { Some(on) } else { row.then_some(true) };
+        let supports_pdf = medium(entry.is_some_and(|e| e.pdf_known), caps.supports_pdf, row_input.is_some_and(|i| i.pdf.is_some()));
+        let supports_audio = medium(entry.is_some_and(|e| e.audio_known), caps.supports_audio, row_input.is_some_and(|i| i.audio.is_some()));
+        let supports_video = medium(entry.is_some_and(|e| e.video_known), caps.supports_video, row_input.is_some_and(|i| i.video.is_some()));
+        let known = pill_proto::GatewayModelCaps {
+            context_window: caps.context_window,
+            max_output_tokens: caps.max_output_tokens,
+            supports_reasoning,
+            supports_vision,
+            supports_tools,
+            supports_pdf,
+            supports_audio,
+            supports_video,
+        };
+        if !known.is_empty() {
+            out.insert(name.clone(), known);
+        }
+    }
+    out
+}
+
+/// One type to the other, where both are written the same way: the gateway
+/// keeps types of its own for what the record also has.
+fn same<T: Serialize, U: serde::de::DeserializeOwned>(value: &T) -> Option<U> {
+    serde_json::to_value(value).ok().and_then(|value| serde_json::from_value(value).ok())
+}
+
+impl Feed {
+    /// Opens the store of request records and starts the task that writes
+    /// to the record what the gateway tells.
+    pub fn start(
+        tokens: Arc<Tokens>,
+        keys: Arc<Keys>,
+        clock: Arc<dyn Clock>,
+        record: Record,
+        requests: Arc<Requests>,
+        trusted: Vec<PathBuf>,
+    ) -> (Arc<Feed>, tokio::task::JoinHandle<()>) {
+        let (tell, told) = mpsc::unbounded_channel();
+        let feed = Arc::new(Feed {
+            tokens,
+            keys,
+            clock,
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests,
+            tell,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(trusted),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+            upkeep: Mutex::new(None),
+        });
+        let task = tokio::spawn(telling(record, told));
+        (feed, task)
+    }
+
+    /// Reads the accounts again from the record. `true` when they changed:
+    /// the gateway is then sent them.
+    pub async fn reread(&self, record: &Record) -> bool {
+        let read = record.read(|store| Ok((store.accounts()?, store.all::<pill_proto::Account>()?, store.all::<pill_proto::Model>()?))).await;
+        let Ok((rows, accounts, models)) = read else { return false };
+        let models: HashMap<&str, &pill_proto::Model> = models.iter().map(|m| (m.name.as_str(), m)).collect();
+        let accounts: HashMap<&str, &pill_proto::Account> = accounts.iter().map(|a| (a.name.as_str(), a)).collect();
+        let providers = crate::providers::registry();
+        let views: Vec<AccountView> = rows
+            .iter()
+            .filter_map(same::<_, AccountView>)
+            .map(|mut view| {
+                // What the provider's descriptor says of how its accounts
+                // are reached, renewed and weighed.
+                if let Some(descriptor) = providers.find(&view.provider) {
+                    if view.kind == AccountKind::SignIn {
+                        view.renew_lead_ms = descriptor.renew_lead_ms.map(|lead| lead.max(60_000));
+                    }
+                }
+                // What each of its models can do, told to a harness on
+                // `GET /v1/models`.
+                if let Some(row) = accounts.get(view.name.as_str()) {
+                    view.model_caps = model_caps_of(row, &models);
+                }
+                view
+            })
+            .collect();
+        self.prune_renewing(&views);
+        let mut held = self.accounts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.as_ref() == views.as_slice() {
+            return false;
+        }
+        *held = views.into();
+        true
+    }
+
+    /// Lets go of the renewal locks of credential names no account names
+    /// now, that no renewal holds or waits on: they would only pile up.
+    fn prune_renewing(&self, accounts: &[AccountView]) {
+        let mut all = self.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|name, turn| Arc::strong_count(turn) > 1 || accounts.iter().any(|a| a.credential == *name));
+        drop(all);
+        self.minting.prune(accounts);
+    }
+
+    /// How many credential names have a renewal lock kept.
+    pub fn renewal_locks(&self) -> usize {
+        self.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
+
+    /// A thread's row changed. Gives the account it is bound to when that
+    /// is not what was held here: the hub put it there, and the gateway is
+    /// told.
+    pub fn seat(&self, row: &Thread) -> Option<String> {
+        let mut bound = self.bound.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if row.state == ThreadState::Archived {
+            bound.remove(&row.id);
+            return None;
+        }
+        let now = row.account.as_ref().map(|account| account.name.clone())?;
+        if bound.get(&row.id) == Some(&now) {
+            return None;
+        }
+        bound.insert(row.id.clone(), now.clone());
+        Some(now)
+    }
+
+    /// The account a thread is bound to, as held here.
+    pub fn account_of(&self, thread: &ThreadId) -> Option<String> {
+        self.bound.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned()
+    }
+
+    /// The answer arriving for a thread now, if one is.
+    pub fn arriving_for(&self, thread: &ThreadId) -> Option<Arrives> {
+        let now = self.clock.now();
+        let mut arriving = self.arriving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match arriving.get(thread) {
+            Some(arrives) if now - arrives.at <= ARRIVING_FOR_MS => Some(arrives.clone()),
+            Some(_) => {
+                arriving.remove(thread);
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub fn requests(&self) -> &Requests {
+        &self.requests
+    }
+
+    /// Where the accounts' upkeep is told what the gateway saw.
+    pub fn tell_upkeep(&self, to: mpsc::UnboundedSender<Upkeep>) {
+        *self.upkeep.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(to);
+    }
+
+    /// Tells the upkeep; false where none listens.
+    fn upkeep(&self, what: Upkeep) -> bool {
+        match self.upkeep.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            Some(to) => to.send(what).is_ok(),
+            None => false,
+        }
+    }
+
+    /// An account's models (None: every account's) asked of its
+    /// subscription at once by the accounts' upkeep.
+    pub fn discover_models(&self, account: Option<&str>) -> bool {
+        self.upkeep(Upkeep::Discover(account.map(str::to_owned)))
+    }
+
+    /// A saved reset was spent in the record: the accounts' upkeep claims it.
+    /// Where none listens now, the upkeep finds the spend in the record
+    /// when it starts, and claims it then.
+    pub fn claim_reset(&self, account: &str, reset_id: &str, spend: &str, left: Option<u32>) {
+        if !self.upkeep(Upkeep::Claim { account: account.to_owned(), reset_id: reset_id.to_owned(), spend: spend.to_owned(), left }) {
+            eprintln!("pill-hub: the saved reset `{reset_id}` of `{account}` was spent while no upkeep runs: it is claimed once one does");
+        }
+    }
+
+    /// The accounts as the gateway is given them now.
+    pub fn accounts_now(&self) -> Arc<[AccountView]> {
+        self.accounts.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The hub's store.
+    pub fn keys(&self) -> &Arc<Keys> {
+        &self.keys
+    }
+
+    /// What renews sign-ins, and its HTTPS client.
+    pub fn renewer(&self) -> &Renewer {
+        &self.renewer
+    }
+
+    /// Renews a held sign-in whose token lapses within `within_ms`, ahead of
+    /// time, as a request would. `Ok(true)` when it was renewed.
+    ///
+    /// A sign-in whose provider trades its token for an API key (Muse
+    /// Code's) is never renewed: its key is minted again here when it
+    /// lapses within `within_ms` (or none is held), while the token is
+    /// good; once the token has lapsed it needs signing in again.
+    pub async fn renew_ahead(&self, account: &AccountView, within_ms: Millis) -> Result<bool, CredentialError> {
+        let (held, version) = self.kept_held(account)?;
+        let now = self.clock.now();
+        if let Some(descriptor) = minting(&held, account) {
+            if held.lapsed(now) {
+                return Err(CredentialError::SignIn(format!("its {} sign-in has lapsed: sign in again", descriptor.name)));
+            }
+            if !key_due(&held, now, within_ms) {
+                return Ok(false);
+            }
+            return self.remint(account, Some(version), None).await;
+        }
+        if !held.renewable() || held.expires_at.is_none_or(|at| at - now >= within_ms) {
+            return Ok(false);
+        }
+        self.renew(account, version, false).await.map(|fresh| fresh.version > version)
+    }
+
+    /// A turn on the key minted for `account` (Muse Code's) was refused
+    /// with it (`rejected`: [`pill_proto::wire::TurnGrant::token_digest_of`]
+    /// of the key): minted again, once. Never where the key held now is no
+    /// longer that one (another turn's refusal minted a new one already),
+    /// nor within [`MINTED_LATELY_MS`] of the last mint: concurrent turns
+    /// never mint more than one. `Ok(true)` when a new key is kept.
+    pub async fn key_rejected(&self, account: &AccountView, rejected: &str) -> Result<bool, CredentialError> {
+        self.remint(account, None, Some(rejected)).await
+    }
+
+    /// Mints the key of a held sign-in again (Muse Code's), at the hub
+    /// alone, and keeps it as a newer version over `version` (any, where
+    /// none is given). One mint runs for a credential at a time, on the
+    /// same turns its renewals take.
+    async fn remint(&self, account: &AccountView, version: Option<u64>, rejected: Option<&str>) -> Result<bool, CredentialError> {
+        self.remint_with(account, version, rejected, |access, descriptor, now| async move {
+            let client = self.renewer.client().await.map_err(crate::oauth::Unminted::Later)?;
+            let secret = crate::oauth::person_secret(&self.keys).map_err(crate::oauth::Unminted::Later)?;
+            crate::oauth::mint_key(client, &descriptor, &access, &secret[..], now).await
+        })
+        .await
+    }
+
+    /// Who is told a new key was kept ([`Feed::remint`]): the grants' upkeep,
+    /// so every node holding the old one is sent the new one at once. The
+    /// first one set stands.
+    pub fn on_new_key(&self, told: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.minting.on_new_key.set(told);
+    }
+
+    /// [`Feed::remint`] with the mint given (`mint`: the sign-in's token,
+    /// its provider and now). Never where the credential was kept anew
+    /// meanwhile, where a refused key is no longer the one held or was
+    /// minted a moment ago, or within the wait a failed mint earned
+    /// ([`MINT_BACKOFF_MS`], doubling up to [`MINT_BACKOFF_MOST_MS`]). A mint
+    /// that gives back the key that was refused, a key already lapsed, or
+    /// the same key as before lapsing no later, is no new key: the sign-in
+    /// needs signing in again, rather than being minted again and again; and
+    /// is never minted again with that same credential (the version it was
+    /// refused at), however many turns or upkeeps ask, until it is kept
+    /// anew (signed in again).
+    async fn remint_with<M, MF>(&self, account: &AccountView, version: Option<u64>, rejected: Option<&str>, mint: M) -> Result<bool, CredentialError>
+    where
+        M: FnOnce(String, Arc<crate::providers::Descriptor>, Millis) -> MF,
+        MF: std::future::Future<Output = Result<crate::oauth::Minted, crate::oauth::Unminted>>,
+    {
+        use pill_proto::wire::TurnGrant;
+        let turn = self.renewing(&account.credential);
+        let _one = turn.lock().await;
+        let (mut held, kept) = self.kept_held(account)?;
+        let Some(descriptor) = minting(&held, account) else { return Ok(false) };
+        let now = self.clock.now();
+        // Kept anew while this one waited (a sign-in, or another mint).
+        if version.is_some_and(|v| v != kept) {
+            return Ok(false);
+        }
+        let before = held.api_key.as_deref().map(TurnGrant::token_digest_of);
+        if let Some(rejected) = rejected {
+            if before.as_deref() != Some(rejected) {
+                return Ok(false);
+            }
+            if held.key_minted_at_ms.is_some_and(|at| now - at < MINTED_LATELY_MS) {
+                eprintln!("pill-hub: the key of `{}` was refused just after it was minted; it is not minted again yet", account.name);
+                return Ok(false);
+            }
+        }
+        if held.lapsed(now) {
+            return Err(CredentialError::SignIn(format!("its {} sign-in has lapsed: sign in again", descriptor.name)));
+        }
+        // Refused already with this very credential: never minted again
+        // until it is kept anew.
+        if let Some(cause) = self.minting.refused_at(&account.credential, kept) {
+            return Err(CredentialError::SignIn(cause));
+        }
+        if let Some(until) = self.minting.waiting(&account.credential, now) {
+            return Err(CredentialError::Later(format!("its key is minted again after a failed mint, in {} s", (until - now + 999) / 1000)));
+        }
+        let minted = match mint(held.access.clone(), descriptor.clone(), now).await {
+            Ok(minted) => minted,
+            Err(crate::oauth::Unminted::Later(why)) => {
+                let wait = self.minting.failed(&account.credential, now);
+                return Err(CredentialError::Later(format!("its key could not be minted now ({why}); tried again in {} s", wait / 1000)));
+            }
+            Err(crate::oauth::Unminted::Refused(why) | crate::oauth::Unminted::Plan(why)) => {
+                self.minting.cleared(&account.credential);
+                self.minting.refused(&account.credential, kept, &why);
+                return Err(CredentialError::SignIn(why));
+            }
+        };
+        self.minting.cleared(&account.credential);
+        let after = TurnGrant::token_digest_of(&minted.api_key);
+        let lapsed = minted.expires_at.is_some_and(|at| at <= now);
+        let same = before.as_deref() == Some(after.as_str()) && (rejected.is_some() || minted.expires_at.is_none_or(|at| held.key_expires_at.is_some_and(|was| at <= was)));
+        if lapsed || same {
+            let why = format!("{} gave no new key ({}): sign in again", descriptor.name, if lapsed { "it has lapsed already" } else { "it gave the same one back" });
+            self.minting.refused(&account.credential, kept, &why);
+            return Err(CredentialError::SignIn(why));
+        }
+        held.take_minted(&minted, now);
+        match self.keys.put_secret_if(&account.credential, &held.to_secret(), kept, now) {
+            Ok(Some(_)) => {
+                self.minting.forgive(&account.credential);
+                if let Some(told) = self.minting.on_new_key.get() {
+                    told();
+                }
+                Ok(true)
+            }
+            // Put in its place meanwhile: that one stands.
+            Ok(None) => Ok(false),
+            Err(err) => Err(CredentialError::Later(format!("its new key could not be kept: {err}"))),
+        }
+    }
+
+    /// Renews a held sign-in whose provider refused its token, once.
+    pub async fn renew_refused(&self, account: &AccountView) -> Result<Credential, CredentialError> {
+        let (_, version) = self.kept(account)?;
+        self.renew(account, version, true).await
+    }
+
+    /// The held sign-in of an account, and its version. None for a bare
+    /// value, and for a sign-in held for another provider than the
+    /// account's ([`Feed::kept_held`]).
+    pub fn held_of(&self, account: &AccountView) -> Option<(Held, u64)> {
+        let (value, version) = self.kept(account).ok()?;
+        if !Held::is_held(&value) {
+            return None;
+        }
+        Self::held_for(account, &value).ok().map(|held| (held, version))
+    }
+
+    pub fn view(&self) -> FeedView {
+        FeedView {
+            accounts: self.accounts.read().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            bound: self.bound.read().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+            models: self.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+            workers_replaced: self.replaced.load(Ordering::Relaxed),
+            requests: self.requests.view(),
+        }
+    }
+}
+
+/// What the feed says about itself. Counts and states: no secret.
+#[derive(Clone, Debug, Serialize)]
+pub struct FeedView {
+    pub accounts: usize,
+    /// Threads held as bound to an account.
+    pub bound: usize,
+    /// Each model's state, as the gateway last reported it.
+    pub models: BTreeMap<String, ModelState>,
+    pub workers_replaced: u64,
+    pub requests: RequestsView,
+}
+
+/// Writes to the record what the gateway told, in the order it was told.
+async fn telling(record: Record, mut told: mpsc::UnboundedReceiver<Tell>) {
+    while let Some(tell) = told.recv().await {
+        let (id, command) = match tell {
+            Tell::Bound(binding) => (
+                format!("bound:{}:{}:{}", binding.thread, binding.account, binding.at),
+                Command::HubThreadBound(ThreadBound {
+                    thread: binding.thread,
+                    account: binding.account,
+                    from: binding.from,
+                    why: why_in_words(&binding.why),
+                }),
+            ),
+            Tell::Learned { account, what, at } => {
+                let Some(learned) = same::<Learned, pill_proto::Learned>(&what) else { continue };
+                let kind = match &what {
+                    Learned::Locked { model, .. } => format!("locked:{model}"),
+                    Learned::Limited { .. } => "limited".into(),
+                    Learned::SignIn { .. } => "sign-in".into(),
+                };
+                (format!("learned:{account}:{kind}:{at}"), Command::HubAccountLearned(AccountLearned { account, learned }))
+            }
+            Tell::Model { model, state, at } => {
+                let Some(state) = same::<ModelState, pill_proto::ModelState>(&state) else { continue };
+                (format!("model-state:{model}:{at}"), Command::HubModelState(ModelStateSet { model, state }))
+            }
+            Tell::Replaced { worker, stuck_for_ms, at } => {
+                let key = format!("gateway-worker:{worker}:{at}");
+                let text = format!(
+                    "A worker of the gateway for model requests stopped running for {stuck_for_ms} ms and was replaced. The requests it carried were cut."
+                );
+                (format!("notice:{key}"), Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key), project: None, thread: None, supersedes: Vec::new() }))
+            }
+        };
+        if let Err(err) = record.hub(id.clone(), command).await {
+            eprintln!("pill-hub: what the gateway told ({id}) could not be written: {err}");
+        }
+    }
+}
+
+impl Threads for Feed {
+    fn whose<'a>(&'a self, token: &'a str) -> Fut<'a, Whose> {
+        Box::pin(std::future::ready(self.tokens.whose_asks(token)))
+    }
+}
+
+impl Accounts for Feed {
+    fn copy<'a>(&'a self) -> Fut<'a, Arc<[AccountView]>> {
+        Box::pin(std::future::ready(self.accounts.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()))
+    }
+
+    fn bound<'a>(&'a self, thread: &'a ThreadId) -> Fut<'a, Option<String>> {
+        Box::pin(std::future::ready(self.account_of(thread)))
+    }
+
+    fn bind<'a>(&'a self, binding: Binding) -> Fut<'a, Result<(), Away>> {
+        // Held here before this returns: the request goes out next. The
+        // record hears of it from the task that writes.
+        // A system job's seat has no row: what it is bound to is held here
+        // for as long as it runs, and never written to the record. A note
+        // that comes after its seat went (sent before) is let go.
+        if self.tokens.was_ephemeral(&binding.thread) {
+            if self.tokens.is_ephemeral(&binding.thread) {
+                self.bound.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(binding.thread.clone(), binding.account.clone());
+            }
+            return Box::pin(std::future::ready(Ok(())));
+        }
+        // A view of the workspace's pill-router too: the record writes it on
+        // the thread's row (`hub.thread_bound` takes a view's name), so no
+        // account the thread was on before is left there to be put back.
+        self.bound.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(binding.thread.clone(), binding.account.clone());
+        let kept = self.tell.send(Tell::Bound(binding)).map_err(|_| Away);
+        Box::pin(std::future::ready(kept))
+    }
+
+    fn learned<'a>(&'a self, account: &'a str, what: Learned, at: Millis) -> Fut<'a, ()> {
+        // Shown in the next copy at once; the record's row follows.
+        {
+            let mut held = self.accounts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut views = held.to_vec();
+            if let Some(view) = views.iter_mut().find(|view| view.name == account) {
+                pill_gateway::hub::learn(view, &what, at);
+            }
+            *held = views.into();
+        }
+        // pill-router's views have no row in the record to learn on: what
+        // was learned stays in the copy here until the views are made again.
+        if !pill_proto::api::pill_router_view_name(account) {
+            let _ = self.tell.send(Tell::Learned { account: account.to_owned(), what, at });
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[cfg(test)]
+impl Feed {
+    /// A feed over `keys` with `accounts`, for the hub's own tests: nothing
+    /// it tells goes anywhere.
+    pub(crate) fn for_tests(dir: &Path, keys: Arc<Keys>, clock: Arc<dyn Clock>, accounts: Vec<AccountView>) -> Arc<Feed> {
+        let tokens = Arc::new(Tokens::load(keys.clone()).expect("tokens"));
+        let (tell, _told) = mpsc::unbounded_channel();
+        Arc::new(Feed {
+            tokens,
+            keys,
+            clock,
+            accounts: RwLock::new(Arc::from(accounts)),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), crate::usage::Keep::default()).expect("requests")),
+            tell,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+            upkeep: Mutex::new(None),
+        })
+    }
+
+    /// The accounts as the record would give them anew (a sign-in done, its
+    /// state back to ok), for the hub's own tests.
+    pub(crate) fn set_accounts_for_tests(&self, accounts: Vec<AccountView>) {
+        *self.accounts.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::from(accounts);
+    }
+}
+
+/// A key minted again within this long of the last is not minted again
+/// for a refusal: the refusal came from a turn on the one before, or the
+/// provider refuses every key, and minting would only go round.
+pub const MINTED_LATELY_MS: Millis = 60_000;
+
+/// The least wait before a key is minted again after a mint that failed
+/// for now, doubling with each failure in a row up to
+/// [`MINT_BACKOFF_MOST_MS`]: as a broker's lease is leased again
+/// (`grants::RENEW_BACKOFF_MS`), so a provider that is down never holds up
+/// the grants' upkeep, which looks at every grant out in turn.
+pub const MINT_BACKOFF_MS: Millis = 60_000;
+pub const MINT_BACKOFF_MOST_MS: Millis = 8 * 60_000;
+
+/// What [`Feed`] keeps of the keys it mints.
+#[derive(Default)]
+struct MintState {
+    /// By credential name: not minted again before then, and how many
+    /// mints in a row failed.
+    backoff: Mutex<HashMap<String, (Millis, u32)>>,
+    /// By credential name: the version of it whose mint was refused for
+    /// good (or gave no new key), and why. Never minted again at that
+    /// version; a version kept anew (signed in again) mints again.
+    refused: Mutex<HashMap<String, (u64, String)>>,
+    on_new_key: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl MintState {
+    /// When `credential` may be minted again, where that is after `now`.
+    fn waiting(&self, credential: &str, now: Millis) -> Option<Millis> {
+        self.backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(credential).map(|(until, _)| *until).filter(|until| *until > now)
+    }
+
+    /// A mint of `credential` failed for now: the wait it earned.
+    fn failed(&self, credential: &str, now: Millis) -> Millis {
+        let mut all = self.backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let failures = all.get(credential).map_or(0, |(_, n)| *n);
+        let wait = MINT_BACKOFF_MS.saturating_mul(1 << failures.min(8)).min(MINT_BACKOFF_MOST_MS);
+        all.insert(credential.to_owned(), (now + wait, failures.saturating_add(1)));
+        wait
+    }
+
+    fn cleared(&self, credential: &str) {
+        self.backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(credential);
+    }
+
+    /// A mint of `credential` at `version` was refused for good, or gave no
+    /// new key (`why`): not minted again at that version.
+    fn refused(&self, credential: &str, version: u64, why: &str) {
+        self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(credential.to_owned(), (version, why.to_owned()));
+    }
+
+    /// Why `credential` is not minted again at `version`, where its mint
+    /// was refused at that very version. One refused at another version
+    /// (kept anew since) is forgotten.
+    fn refused_at(&self, credential: &str, version: u64) -> Option<String> {
+        let mut all = self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match all.get(credential) {
+            Some((at, why)) if *at == version => Some(why.clone()),
+            Some(_) => {
+                all.remove(credential);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// A new key of `credential` was kept: whatever refusal is forgotten.
+    fn forgive(&self, credential: &str) {
+        self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(credential);
+    }
+
+    /// Lets go of the refusals of credential names no account names now.
+    fn prune(&self, accounts: &[AccountView]) {
+        self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|name, _| accounts.iter().any(|a| a.credential == *name));
+    }
+}
+
+/// Whether the key minted with `held` is to be minted again by `now`: none
+/// held or usable, or it lapses within `within_ms`, but never sooner than
+/// half its life (a key that lives for minutes is not minted again on
+/// every look).
+pub(crate) fn key_due(held: &Held, now: Millis, within_ms: Millis) -> bool {
+    if held.usable_key(now).is_none() {
+        return true;
+    }
+    let Some(at) = held.key_expires_at else { return false };
+    let half = held.key_minted_at_ms.map_or(within_ms, |minted| ((at - minted) / 2).max(0));
+    at - now < within_ms.min(half)
+}
+
+/// The provider of a held sign-in whose token is traded for an API key at
+/// the hub (Muse Code's), where it is one.
+fn minting(held: &Held, account: &AccountView) -> Option<Arc<crate::providers::Descriptor>> {
+    let providers = crate::providers::registry();
+    let descriptor = held.provider.as_deref().and_then(|p| providers.find(p)).or_else(|| providers.find(&account.provider))?;
+    descriptor.mint_url().is_some().then_some(descriptor)
+}
+
+/// Whether `account` is a view of a pill-router whose model endpoints take
+/// no key: a key account of pill-router's, which the hub made, sending none.
+fn keyless_pill_router(account: &AccountView) -> bool {
+    account.kind == AccountKind::Key && account.key_in == Some(pill_proto::KeyIn::None) && account.provider == pill_proto::api::PILL_ROUTER_PROVIDER
+}
+
+impl Feed {
+    /// The secret under the account's credential name, and its version.
+    fn kept(&self, account: &AccountView) -> Result<(String, u64), CredentialError> {
+        // Leased from the grant broker: nothing is held to read or renew,
+        // and that is never a sign-in needed (`Later` asks nobody to sign in).
+        if account.leased {
+            return Err(CredentialError::Later(format!("`{}` is leased from pill-router's grant broker: the hub holds no credential of it", account.name)));
+        }
+        if account.credential.trim().is_empty() {
+            return Err(CredentialError::SignIn(match account.kind {
+                AccountKind::Key => "the account names no key".into(),
+                AccountKind::SignIn => "the account has not been signed in yet: sign in and paste what the provider shows".into(),
+            }));
+        }
+        // One kept that does not open is logged for the operator, and the
+        // member is told so: never passed off as nothing kept, and never
+        // with the store's own words or a value.
+        match self.keys.try_secret(&account.credential) {
+            Ok(Some(secret)) => Ok(secret),
+            Ok(None) => Err(CredentialError::SignIn(format!("nothing is kept under the name `{}`", account.credential))),
+            Err(why) => {
+                eprintln!("pill-hub: {why}");
+                Err(CredentialError::SignIn(format!("the secret kept under `{}` could not be read: name the account's credential otherwise", account.credential)))
+            }
+        }
+    }
+
+    /// The sign-in kept under the account's credential name, and its
+    /// version: never one held for another provider than the account's
+    /// (however the account came to name it), whose token would go to the
+    /// account's provider. One that names no provider (kept before it was
+    /// noted, a bare token) is the account's.
+    fn kept_held(&self, account: &AccountView) -> Result<(Held, u64), CredentialError> {
+        let (value, version) = self.kept(account)?;
+        Ok((Self::held_for(account, &value)?, version))
+    }
+
+    /// What is kept under the account's credential name, read as a sign-in
+    /// it may send ([`Feed::kept_held`]). Shared with the readers that go
+    /// without the gateway's feed ([`crate::decisions::kept_credential`]).
+    pub(crate) fn held_for(account: &AccountView, value: &str) -> Result<Held, CredentialError> {
+        let held = Held::from_secret(value);
+        if Held::is_held(value) {
+            if let Some(theirs) = held.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                if !crate::signed_in::provider_matches(theirs, &account.provider) {
+                    return Err(CredentialError::SignIn(format!(
+                        "`{}` holds {}: sign in again",
+                        account.credential,
+                        crate::signed_in::foreign_sign_in(theirs, &account.provider)
+                    )));
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// A key account's credential: its key. `newer_than` is the version
+    /// that was refused. Never a sign-in the hub holds: its tokens would go
+    /// wherever the key account's address says, whatever let the account
+    /// name it.
+    fn key(&self, account: &AccountView, newer_than: Option<u64>) -> Result<Credential, CredentialError> {
+        // A view of a pill-router whose model endpoints take no key: nothing
+        // is sent (`KeyIn::None`), so there is nothing to read. Refused once
+        // (it asks for a key after all), there is no newer one to try: the
+        // member is told to add one, and the request never goes round.
+        if keyless_pill_router(account) {
+            if newer_than.is_some() {
+                return Err(CredentialError::SignIn("pill-router requires an API key — add one in Settings → Harnesses".into()));
+            }
+            return Ok(Credential { secret: Secret::new(String::new()), version: 1, expires_at: None, account_id: None, project: None });
+        }
+        let (value, version) = self.kept(account)?;
+        if Held::is_held(&value) {
+            return Err(CredentialError::SignIn(format!("`{}` holds a sign-in: a key account names a key", account.credential)));
+        }
+        match newer_than {
+            Some(stale) if version <= stale => Err(CredentialError::SignIn("its key was refused, and no newer one has been put in its place".into())),
+            _ => Ok(Credential { secret: Secret::new(value), version, expires_at: None, account_id: None, project: None }),
+        }
+    }
+
+    /// A held sign-in as the gateway is given it. It is told when the
+    /// token lapses only if it can be renewed here: one that cannot is
+    /// used to the end, and refused after.
+    fn held(held: &Held, version: u64) -> Credential {
+        Credential {
+            secret: Secret::new(held.access.clone()),
+            version,
+            expires_at: held.expires_at.filter(|_| held.renewable()),
+            account_id: held.account_id.clone(),
+            project: held.project.clone(),
+        }
+    }
+
+    /// The lock one credential name's renewals take turns on.
+    fn renewing(&self, name: &str) -> Arc<tokio::sync::Mutex<Option<(u64, Millis)>>> {
+        let mut all = self.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.entry(name.to_owned()).or_default().clone()
+    }
+
+    /// Renews a held sign-in at its provider and keeps the renewal as a
+    /// newer version. `refused` says the provider refused `version`, rather
+    /// than it lapsing. One renewal runs for a credential at a time: one
+    /// that waited its turn takes what the one before kept. A sign-in put in
+    /// its place meanwhile wins, and the renewal is kept only over the
+    /// version it renewed.
+    async fn renew(&self, account: &AccountView, version: u64, refused: bool) -> Result<Credential, CredentialError> {
+        let turn = self.renewing(&account.credential);
+        let mut last = turn.lock().await;
+        // Whatever was kept while this one waited.
+        let (held, kept) = self.kept_held(account)?;
+        if kept != version && (refused || !held.lapsed(self.clock.now())) {
+            return Ok(Self::held(&held, kept));
+        }
+        if !held.renewable() {
+            let lapsed = held.lapsed(self.clock.now());
+            return Err(CredentialError::SignIn(format!(
+                "{}, and {}: sign in again",
+                if lapsed { "its token has lapsed" } else { "its token was refused" },
+                held.why_not_renewable()
+            )));
+        }
+        // Renewed a moment ago, and refused at once: renewing again would
+        // only go round.
+        if refused && matches!(*last, Some((renewed, at)) if renewed == kept && self.clock.now() - at < RENEWED_LATELY_MS) {
+            return Err(CredentialError::SignIn("its provider refused a token it had just renewed: sign in again".into()));
+        }
+        let fresh = match self.renewer.renew(&held, self.clock.now()).await {
+            Ok(fresh) => fresh,
+            Err(Unrenewed::Refused(why)) => {
+                // Signed in again, or renewed elsewhere, while this one
+                // asked: that one stands.
+                if let Ok((now_held, now_kept)) = self.kept_held(account) {
+                    if now_kept != kept {
+                        return Ok(Self::held(&now_held, now_kept));
+                    }
+                }
+                return Err(CredentialError::SignIn(format!("{RENEWAL_REFUSED} ({why}): sign in again")));
+            }
+            Err(Unrenewed::Later(why)) => return Err(CredentialError::Later(format!("its sign-in could not be renewed now: {why}"))),
+        };
+        let now = self.clock.now();
+        match self.keys.put_secret_if(&account.credential, &fresh.to_secret(), kept, now) {
+            Ok(Some(newer)) => {
+                *last = Some((newer, now));
+                Ok(Self::held(&fresh, newer))
+            }
+            // Put in its place meanwhile: that one stands.
+            Ok(None) => {
+                let (now_held, now_kept) = self.kept_held(account)?;
+                Ok(Self::held(&now_held, now_kept))
+            }
+            Err(err) => Err(CredentialError::Later(format!("its renewed sign-in could not be kept: {err}"))),
+        }
+    }
+
+    /// A sign-in account's credential, from what the hub holds for it.
+    /// `newer_than` is the version that was refused or is about to lapse.
+    fn signed_in<'a>(&'a self, account: &'a AccountView, newer_than: Option<u64>) -> Fut<'a, Result<Credential, CredentialError>> {
+        Box::pin(async move {
+            let (held, version) = self.kept_held(account)?;
+            match newer_than {
+                // A newer one was kept since: a member signed in again, or
+                // another renewal won.
+                Some(stale) if version > stale => Ok(Self::held(&held, version)),
+                // Refused while it had a while left: the provider would not
+                // take it. Close to lapsing, it is renewed ahead of time.
+                Some(_) => {
+                    let refused = held.expires_at.is_none_or(|at| at - self.clock.now() > RENEWED_LATELY_MS * 2);
+                    self.renew(account, version, refused).await
+                }
+                None if held.lapsed(self.clock.now()) => self.renew(account, version, false).await,
+                None => Ok(Self::held(&held, version)),
+            }
+        })
+    }
+}
+
+impl Credentials for Feed {
+    fn current<'a>(&'a self, account: &'a AccountView) -> Fut<'a, Result<Credential, CredentialError>> {
+        match account.kind {
+            AccountKind::Key => Box::pin(std::future::ready(self.key(account, None))),
+            AccountKind::SignIn => self.signed_in(account, None),
+        }
+    }
+
+    fn refresh<'a>(&'a self, account: &'a AccountView, stale: &'a Credential) -> Fut<'a, Result<Credential, CredentialError>> {
+        match account.kind {
+            AccountKind::Key => Box::pin(std::future::ready(self.key(account, Some(stale.version)))),
+            AccountKind::SignIn => self.signed_in(account, Some(stale.version)),
+        }
+    }
+}
+
+impl Secrets for Feed {
+    fn get(&self, name: &str) -> Option<Secret> {
+        self.keys.secret(name).map(|(value, _)| Secret::new(value))
+    }
+}
+
+impl Reports for Feed {
+    fn model_state(&self, model: &str, state: &ModelState) {
+        self.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(model.to_owned(), state.clone());
+        let _ = self.tell.send(Tell::Model { model: model.to_owned(), state: state.clone(), at: self.clock.now() });
+    }
+
+    fn arriving(&self, so_far: &Arriving) {
+        let arrives = Arrives {
+            account: so_far.account.clone(),
+            model: so_far.model.clone(),
+            bytes: so_far.bytes,
+            pieces: so_far.pieces,
+            for_ms: so_far.for_ms,
+            at: self.clock.now(),
+        };
+        self.arriving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(so_far.thread.clone(), arrives);
+    }
+
+    fn worker_replaced(&self, worker: usize, stuck_for_ms: u64) {
+        self.replaced.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tell.send(Tell::Replaced { worker, stuck_for_ms, at: self.clock.now() });
+    }
+
+    fn quota_stale(&self, account: &str) {
+        let _ = self.upkeep(Upkeep::QuotaStale(account.to_owned()));
+    }
+}
+
+impl Usage for Feed {
+    fn write(&self, batch: &[RequestRecord]) {
+        self.requests.write(batch, self.clock.now());
+    }
+
+    fn lost(&self, count: u64) {
+        self.requests.lost(count);
+    }
+}
+
+// --------------------------------------------------------------- the process
+
+/// How the gateway's process is kept.
+#[derive(Clone, Debug)]
+pub struct Keeping {
+    /// The gateway's program.
+    pub program: PathBuf,
+    /// The hub's folder: the link's socket, the setup and the log are here.
+    pub data: PathBuf,
+    /// Where it takes model requests. Port 0: a free port, chosen once and
+    /// kept for the hub's later lives.
+    pub listen: String,
+    /// More of the gateway's own settings, as a JSON object in a file:
+    /// its waits, its picker's set times, certificates it trusts.
+    pub more: Option<PathBuf>,
+    /// The most a gateway found running from another program file than
+    /// `program` is now is given to finish what is under way before it is
+    /// stopped ([`DRAIN_MOST`]).
+    pub drain_most: Duration,
+    /// The most such a gateway is left as it is while the hub runs on
+    /// probation after an update ([`PROBATION_MOST`]).
+    pub probation_most: Duration,
+}
+
+pub const LINK_SOCKET: &str = "gateway.sock";
+pub const SETUP_FILE: &str = "gateway.json";
+pub const PID_FILE: &str = "gateway.pid";
+pub const LOG_FILE: &str = "gateway.log";
+pub const ADDRESS_FILE: &str = "models.addr";
+/// The loopback address a gateway on one non-loopback IP also listens on,
+/// where the same port there is taken by something else: chosen once, kept.
+pub const TUNNEL_ADDRESS_FILE: &str = "models-tunnel.addr";
+pub const SPOOL_FILE: &str = "gateway.spool";
+/// Which program file the running gateway was started from: its process id
+/// and the file's identity as it was just before the start.
+pub const PROGRAM_FILE: &str = "gateway.program";
+
+/// The most a gateway running an older program file than the one on disk is
+/// given to finish the answers under way (a gateway that drains), before it
+/// is stopped all the same and the answers left are cut.
+pub const DRAIN_MOST: Duration = Duration::from_secs(120);
+/// How long a hub waits for an earlier gateway to say hello on its link, to
+/// learn whether it drains. Its link is tried again every second at most.
+const HELLO_WAIT: Duration = Duration::from_secs(5);
+/// How long a gateway told to stop is given before it is killed.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+/// The watchdog's file of an update on probation, under the hub's folder:
+/// while it is there, the hub that runs may yet be rolled back.
+pub const PENDING_FILE: &str = "upgrade/pending.json";
+/// The `stage` of [`PENDING_FILE`] in which the watchdog has seen the new
+/// hub through its own probation and watches the gateway's replacement:
+/// a gateway on another program file may be replaced now. Any other stage,
+/// or none (a watchdog from before the stages), is the hub's own probation.
+pub const PENDING_STAGE_GATEWAY: &str = "gateway";
+
+/// Whether an update's probation ([`PENDING_FILE`] at `pending`) still holds
+/// a gateway on another program file as it is: the file is there and its
+/// `stage` is not [`PENDING_STAGE_GATEWAY`]. One that cannot be read, or
+/// read whole, holds (a watchdog writes it whole, by a rename); one that is
+/// not there does not.
+pub(crate) fn probation_holds(pending: &Path) -> bool {
+    match std::fs::read(pending) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).map_or(true, |p| p["stage"] != PENDING_STAGE_GATEWAY),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether the watchdog has moved an update's probation ([`PENDING_FILE`]
+/// at `pending`) on to the gateway's stage, now or before a reload or a
+/// restart of its own: its `stage` is [`PENDING_STAGE_GATEWAY`], or it says
+/// `gateway_entered`. A gateway on the program file on disk, or one started
+/// fresh, may then be one the update started, not yet seen to come up: it
+/// is watched as a replacement is.
+pub(crate) fn pending_gateway_entered(pending: &Path) -> bool {
+    std::fs::read(pending)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|p| p["stage"] == PENDING_STAGE_GATEWAY || p["gateway_entered"] == true)
+}
+
+/// Where the replacement of a gateway on another program file is, as
+/// `/healthz` says it to anyone (`gateway_upgrade`): a word, never a
+/// process, a path or an error. The watchdog reads it to see an update
+/// through the gateway's replacement and roll it back if that fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Upgrade {
+    /// Nothing to replace: the gateway runs the program file on disk, or
+    /// there is none.
+    #[default]
+    None,
+    /// One found running is being looked at, or one on another program
+    /// file is left as it is while the hub is on probation.
+    Waiting,
+    /// That one is making way: it drains, or is stopped.
+    Draining,
+    /// One started from the file on disk in its place has not said hello
+    /// on the link yet.
+    Starting,
+    /// It has.
+    Ready,
+    /// It is in trouble: it never said hello, or keeps exiting.
+    Degraded,
+}
+
+impl Upgrade {
+    pub fn name(self) -> &'static str {
+        match self {
+            Upgrade::None => "none",
+            Upgrade::Waiting => "waiting",
+            Upgrade::Draining => "draining",
+            Upgrade::Starting => "starting",
+            Upgrade::Ready => "ready",
+            Upgrade::Degraded => "degraded",
+        }
+    }
+}
+
+/// The keeper whose gateway `/healthz` speaks for: the hub's own, once it
+/// is published ([`Kept::publish`]).
+static PUBLISHED: Mutex<Option<std::sync::Weak<Mutex<Process>>>> = Mutex::new(None);
+
+/// Where the hub's gateway replacement is ([`Upgrade`]), for `/healthz`:
+/// [`Upgrade::None`] with no gateway kept.
+pub fn upgrade_now() -> Upgrade {
+    let published = PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade);
+    published.map_or(Upgrade::None, |process| process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).upgrade())
+}
+/// The most a gateway on another program file is left as it is while an
+/// update is on probation. Probation is over in well under this.
+pub const PROBATION_MOST: Duration = Duration::from_secs(600);
+/// How long a gateway started in place of one on another program file has
+/// to say hello on the link before the keeper says it is in trouble.
+const REPLACEMENT_HELLO: Duration = Duration::from_secs(30);
+/// How many times in a row such a gateway may exit before it ran well
+/// before the keeper says it is in trouble.
+const REPLACEMENT_EXITS: u32 = 3;
+
+/// The gateway's log is begun again when it is this large; one older log is
+/// kept beside it.
+const LOG_MOST: u64 = 4 * 1024 * 1024;
+
+/// The first wait before a gateway that exited is started again, and the
+/// longest. A gateway that ran for a minute starts from the first again.
+const AGAIN_FIRST: Duration = Duration::from_millis(100);
+const AGAIN_MOST: Duration = Duration::from_secs(5);
+const RAN_WELL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Process {
+    pid: Option<u32>,
+    /// Times the hub started it.
+    starts: u64,
+    /// It was running when the hub started, and was taken as it was.
+    adopted: bool,
+    /// How it last exited.
+    last_exit: Option<String>,
+    /// Times a gateway found running from another program file than the
+    /// one on disk was stopped, and one started from the file on disk.
+    recycled: u64,
+    /// Why the last one was.
+    last_recycle: Option<String>,
+    /// The gateway running now runs another program file than the one on
+    /// disk, and is to be replaced (it waits for probation, or drains).
+    stale: Option<String>,
+    /// A gateway was started in place of one on another program file and
+    /// has not yet run well: watched for trouble.
+    replacing: bool,
+    /// Times in a row that gateway exited before it ran well.
+    quick_exits: u32,
+    /// What went wrong with it, while it is so.
+    recycle_degraded: Option<String>,
+    /// Where replacing a gateway on another program file is; trouble
+    /// (`recycle_degraded`) is said over it ([`Process::upgrade`]).
+    upgrade: Upgrade,
+}
+
+impl Process {
+    fn upgrade(&self) -> Upgrade {
+        match self.recycle_degraded {
+            Some(_) => Upgrade::Degraded,
+            None => self.upgrade,
+        }
+    }
+}
+
+/// What the keeper says about the gateway. No secret.
+#[derive(Clone, Debug, Serialize)]
+pub struct KeptView {
+    /// Where model requests are taken.
+    pub address: String,
+    /// Where on this machine's loopback it takes them too: what cloud
+    /// sandboxes' tunnelled requests are sent to. None: they cannot be.
+    pub tunnel_address: Option<String>,
+    pub pid: Option<u32>,
+    pub starts: u64,
+    pub adopted: bool,
+    pub last_exit: Option<String>,
+    /// Times a gateway running an older program file than the one on disk
+    /// was replaced by one started from it.
+    pub recycled: u64,
+    pub last_recycle: Option<String>,
+    /// The running gateway runs another program file than the one on disk
+    /// and is to be replaced: why, while it is so.
+    pub stale: Option<String>,
+    /// The gateway started in its place is in trouble (it never said hello,
+    /// or keeps exiting): what, until it runs well.
+    pub recycle_degraded: Option<String>,
+    /// Where replacing a gateway on another program file is: what
+    /// `/healthz` says as `gateway_upgrade`.
+    pub upgrade: Upgrade,
+    pub link: HubLinkView,
+    /// The addresses the gateway was to listen on where it could, and
+    /// could not, as it last said.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_optional: Vec<FailedListener>,
+    /// Why cloud sandboxes' tunnelled requests are not sent to
+    /// [`KeptView::tunnel_address`] now, while they are not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_error: Option<String>,
+}
+
+/// Told whether cloud sandboxes' tunnelled model requests may go to the
+/// gateway, and where: `Ok(base)`, or why not.
+type OnTunnel = Arc<dyn Fn(Result<String, String>) + Send + Sync>;
+
+/// Whether cloud sandboxes' tunnelled model requests may go to the gateway
+/// now, by what it last said of where it listens.
+struct TunnelState {
+    /// `Ok("http://<loopback>:<port>")`, or why not.
+    status: Result<String, String>,
+    /// What the gateway said it could not listen on, where it could not.
+    failed_optional: Vec<FailedListener>,
+    /// Told each time the gateway says where it listens.
+    observers: Vec<OnTunnel>,
+}
+
+/// Changes the tunnel's state with `change`, then tells every observer the
+/// status as it is now. Observers are told one at a time and in order
+/// (`notify` is held throughout), with `state` let go of first: an observer
+/// may read the keeper (`Kept::tunnel_status`, `Kept::view`), but must not
+/// add an observer (`Kept::on_tunnel_status`).
+fn tell_tunnel(notify: &Mutex<()>, state: &Mutex<TunnelState>, change: impl FnOnce(&mut TunnelState)) {
+    let _one = notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (status, observers) = {
+        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        change(&mut state);
+        (state.status.clone(), state.observers.clone())
+    };
+    for observer in &observers {
+        observer(status.clone());
+    }
+}
+
+/// The gateway's process and the link to it.
+pub struct Kept {
+    feed: Arc<Feed>,
+    link: Arc<HubLink>,
+    /// The hub's folder, where the gateway's setup and process id are.
+    data: PathBuf,
+    address: SocketAddr,
+    /// See [`Kept::tunnel_address`].
+    tunnel: Option<SocketAddr>,
+    /// See [`Kept::on_tunnel_status`]. Never held while an observer is told.
+    tunnel_state: Arc<Mutex<TunnelState>>,
+    /// Held while observers are told ([`tell_tunnel`]), so they are told one
+    /// at a time and in order. Taken before `tunnel_state`, never after.
+    tunnel_notify: Arc<Mutex<()>>,
+    process: Arc<Mutex<Process>>,
+    stopping: Arc<AtomicBool>,
+    /// The hub's start failed: a gateway the keeper starts from now on is
+    /// stopped at once (see [`Kept::abandon`]).
+    abandoned: Arc<AtomicBool>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// What stops the gateway at once (it writes out what it recorded first),
+/// and what kills it.
+#[cfg(unix)]
+const TERMINATE: libc::c_int = libc::SIGTERM;
+#[cfg(unix)]
+const KILL: libc::c_int = libc::SIGKILL;
+
+/// Windows has no signals: [`tell`] maps these. Nor a drain: a gateway on
+/// Windows never says it drains (`pill_gateway::link::FEATURES`), so this
+/// is never sent.
+#[cfg(windows)]
+const DRAIN_SIGNAL: i32 = -1;
+#[cfg(windows)]
+const TERMINATE: i32 = 15;
+#[cfg(windows)]
+const KILL: i32 = 9;
+
+/// The gateway's program, as Windows names a running process's image.
+#[cfg(windows)]
+const GATEWAY_IMAGE: &str = "pill-gateway.exe";
+
+#[cfg(windows)]
+fn private(path: &Path, text: &str) -> Result<(), String> {
+    crate::win_os::write_private(path, text).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+#[cfg(unix)]
+fn private(path: &Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|err| format!("{}: {err}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// The address the gateway listens on: as it is set, with a free port
+/// chosen once and kept where none is named.
+fn address(keeping: &Keeping) -> Result<SocketAddr, String> {
+    let wanted: SocketAddr = keeping.listen.parse().map_err(|_| format!("`{}` is not an address to listen on", keeping.listen))?;
+    if wanted.port() != 0 {
+        return Ok(wanted);
+    }
+    let kept = keeping.data.join(ADDRESS_FILE);
+    if let Some(before) = std::fs::read_to_string(&kept).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()) {
+        if before.ip() == wanted.ip() {
+            return Ok(before);
+        }
+    }
+    let free = std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
+    private(&kept, &free.to_string())?;
+    Ok(free)
+}
+
+/// Where the gateway listens, and the loopback address on this machine that
+/// cloud sandboxes' tunnelled model requests are sent to
+/// ([`crate::gateway_tunnel`], which takes nothing but loopback).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Listening {
+    /// Where it must listen: it does not start without these.
+    listen: Vec<SocketAddr>,
+    /// Where it listens too where it can: the loopback listener beside one
+    /// non-loopback IP. One another program has taken is passed over, and
+    /// the gateway serves on `listen` all the same; sandboxes are then sent
+    /// nothing there ([`Kept::on_tunnel_status`]).
+    listen_optional: Vec<SocketAddr>,
+    tunnel: Option<SocketAddr>,
+}
+
+/// The listeners for a gateway at `address`:
+/// - on loopback, that alone, which is the tunnel's too;
+/// - on a wildcard (`0.0.0.0`, `[::]`), that alone: it takes loopback
+///   connections already, and a loopback listener on the same port beside
+///   it would not bind. The tunnel goes to the same family's loopback;
+/// - on one other IP, which takes no loopback connection, a second
+///   listener, optional, on the same family's loopback: the same port where it is
+///   free (or held by `held`, the gateway that is running now), else one
+///   chosen once and kept in [`TUNNEL_ADDRESS_FILE`]. A kept one the
+///   running gateway already listens on stays, even once the same port
+///   is free again: moving it would restart the gateway for nothing.
+///
+/// None for the tunnel where no loopback port could be had: said loudly,
+/// and the gateway still listens where it was asked to.
+fn listening(data: &Path, address: SocketAddr, held: &dyn Fn(SocketAddr) -> bool) -> Listening {
+    let ip = address.ip();
+    if ip.is_loopback() {
+        return Listening { listen: vec![address], listen_optional: Vec::new(), tunnel: Some(address) };
+    }
+    let loopback = crate::gateway_tunnel::loopback_of(ip);
+    if ip.is_unspecified() {
+        return Listening { listen: vec![address], listen_optional: Vec::new(), tunnel: Some(SocketAddr::new(loopback, address.port())) };
+    }
+    let usable = |at: SocketAddr| held(at) || std::net::TcpListener::bind(at).is_ok();
+    let same = SocketAddr::new(loopback, address.port());
+    let kept_at = data.join(TUNNEL_ADDRESS_FILE);
+    let kept = std::fs::read_to_string(&kept_at).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()).filter(|at| at.ip() == loopback && at.port() != 0);
+    let tunnel = if let Some(at) = kept.filter(|at| *at != same && held(*at)) {
+        Some(at)
+    } else if usable(same) {
+        Some(same)
+    } else {
+        match kept.filter(|at| usable(*at)) {
+            Some(at) => Some(at),
+            None => match std::net::TcpListener::bind(SocketAddr::new(loopback, 0)).and_then(|listener| listener.local_addr()) {
+                Ok(free) => {
+                    eprintln!("pill-hub: {same} is taken by another program: the gateway also listens on {free} for cloud sandboxes' model requests");
+                    if let Err(why) = private(&kept_at, &free.to_string()) {
+                        eprintln!("pill-hub: where the gateway listens for cloud sandboxes could not be kept, and may change at the next start: {why}");
+                    }
+                    Some(free)
+                }
+                Err(err) => {
+                    eprintln!("pill-hub: WARNING: the gateway listens on {address} alone, and no port on {loopback} could be had beside it ({err}): threads in cloud sandboxes will have no model access");
+                    None
+                }
+            },
+        }
+    };
+    Listening { listen: vec![address], listen_optional: tunnel.into_iter().collect(), tunnel }
+}
+
+/// Where the setup a gateway was started with has it listen, as written:
+/// its own addresses (`listen`) and those it listens on where it can
+/// (`listen_optional`), together. A gateway of a hub from before the two
+/// were told apart has both among its own, and is the same. None where
+/// there is no such setup or it says nothing of it.
+fn listened(setup: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(setup).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let listen = value["gateway"]["listen"].as_array()?;
+    let optional = value["gateway"]["listen_optional"].as_array().map(Vec::as_slice).unwrap_or_default();
+    listen.iter().chain(optional).map(|at| at.as_str().map(str::to_owned)).collect()
+}
+
+/// What sandboxes' tunnelled model requests may be sent to, by what the
+/// gateway said of where it listens: `aux`, the loopback listener it takes
+/// beside its own address only where it can. Only `aux` is looked at, and
+/// only where it is loopback: nothing the gateway says of another address
+/// sends a request anywhere.
+fn tunnel_status_of(address: SocketAddr, aux: SocketAddr, bound: &BoundListeners) -> Result<String, String> {
+    if !aux.ip().is_loopback() {
+        return Err(format!("the gateway's second listener {aux} is not on loopback"));
+    }
+    let failed = bound.failed_optional.iter().find(|failed| failed.addr == aux);
+    match failed {
+        None if bound.addrs.contains(&aux) => Ok(format!("http://{aux}")),
+        Some(failed) => Err(format!("the gateway could not listen on {aux} ({}): another program may hold it, and is sent nothing; the gateway serves on {address} all the same", failed.error)),
+        None => Err(format!("the gateway has not said it listens on {aux}; it serves on {address}")),
+    }
+}
+
+/// Whether the gateway running now, listening on `listen`, holds `at`:
+/// that address itself, or a wildcard of its family on its port (which,
+/// on Linux, keeps any other socket from binding it).
+fn held_by(listen: &[String], at: SocketAddr) -> bool {
+    listen
+        .iter()
+        .filter_map(|was| was.parse::<SocketAddr>().ok())
+        .any(|was| was == at || (was.ip().is_unspecified() && was.port() == at.port() && was.is_ipv4() == at.is_ipv4()))
+}
+
+/// Whether two lists of listeners are the same, in any order.
+fn same_listeners(a: &[String], b: &[String]) -> bool {
+    let set = |list: &[String]| list.iter().map(|at| at.parse::<SocketAddr>().map(|at| at.to_string()).unwrap_or_else(|_| at.clone())).collect::<std::collections::BTreeSet<_>>();
+    set(a) == set(b)
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing; it asks only whether the process is there.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    crate::win_os::is_alive(pid)
+}
+
+/// The certificates the gateway's own settings trust besides the system's.
+pub(crate) fn trusted_of(settings: Option<&Path>) -> Vec<PathBuf> {
+    let Some(path) = settings else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    settings["trusted_certificates"]
+        .as_array()
+        .map(|paths| paths.iter().filter_map(|path| path.as_str()).map(PathBuf::from).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a process is the gateway this hub's setup started, and is still
+/// running. A process that has exited and has not been collected yet has no
+/// command any more, and is not.
+#[cfg(unix)]
+fn is_ours(pid: u32, setup: &Path) -> bool {
+    if !alive(pid) {
+        return false;
+    }
+    let wanted = setup.to_string_lossy();
+    // Where the system shows a process's command as a file, that is read.
+    if Path::new("/proc/self/cmdline").exists() {
+        return std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|command| String::from_utf8_lossy(&command).split('\0').any(|word| word == wanted));
+    }
+    let Ok(out) = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output() else { return false };
+    String::from_utf8_lossy(&out.stdout).contains(&*wanted)
+}
+
+/// Whether a process is the gateway this hub's setup started, and is still
+/// running: on Windows, one running `pill-gateway.exe` whose command line
+/// names `setup` (`NtQueryInformationProcess`, as `pill-watchdog` reads
+/// it), as Unix reads `/proc/<pid>/cmdline`. Another program in that id, or
+/// another Pill's gateway, is not ours.
+#[cfg(windows)]
+fn is_ours(pid: u32, setup: &Path) -> bool {
+    crate::win_os::is_process_of(pid, GATEWAY_IMAGE, &setup.to_string_lossy())
+}
+
+/// Tells a gateway to stop, the way a service manager does. `true` when one
+/// was running. Used by `pill-hub gateway stop`.
+pub fn stop_process(data: &Path) -> Result<bool, String> {
+    let pid_file = data.join(PID_FILE);
+    let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|text| text.trim().parse::<u32>().ok()) else {
+        return Ok(false);
+    };
+    stop_pid(data, pid)
+}
+
+/// Tells the gateway running as `pid` to stop, when it is the one this
+/// hub's setup started, and waits a while for it to go. `true` when it was
+/// running.
+fn stop_pid(data: &Path, pid: u32) -> Result<bool, String> {
+    let setup = data.join(SETUP_FILE);
+    // The files are removed only while they still name that process: a
+    // running hub starts another gateway, and writes its own there.
+    let forget = || forget_pid(data, pid);
+    if !is_ours(pid, &setup) {
+        forget();
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    // SAFETY: a signal to a process that was just seen to be the gateway.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
+        return Err(format!("the gateway (process {pid}) could not be told to stop"));
+    }
+    // A CTRL_BREAK reaches it on this console (its group's leader, seen to
+    // be the gateway just now); else it is terminated, still this setup's
+    // gateway, checked through the handle that ends it.
+    #[cfg(windows)]
+    if !crate::win_os::send_ctrl_break(pid) && !crate::win_os::terminate_if_ours(pid, GATEWAY_IMAGE, &setup.to_string_lossy()) {
+        return Err(format!("the gateway (process {pid}) could not be told to stop"));
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while is_ours(pid, &setup) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    forget();
+    Ok(true)
+}
+
+/// The process id file and the program record are removed, each only while
+/// it still names `pid`: a running hub starts another gateway, and writes
+/// its own there.
+fn forget_pid(data: &Path, pid: u32) {
+    let pid_file = data.join(PID_FILE);
+    if std::fs::read_to_string(&pid_file).is_ok_and(|text| text.trim() == pid.to_string()) {
+        let _ = std::fs::remove_file(&pid_file);
+    }
+    let program_file = data.join(PROGRAM_FILE);
+    if read_program_record(&program_file).is_some_and(|record| record.pid == pid) {
+        let _ = std::fs::remove_file(&program_file);
+    }
+}
+
+/// What tells one program file from another: the device and inode it is
+/// (an update puts a new file in place by a rename, so a new build is a new
+/// inode), its size and the time it was written; and, where it was read,
+/// what it holds (SHA-256), so a release that puts the same build in place
+/// again is known for the same program. Read through a link to the file it
+/// names, as a process runs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ProgramId {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+}
+
+impl ProgramId {
+    /// The file's identity, with no look at what it holds. On Windows its
+    /// volume and file index stand for the device and inode, and its last
+    /// write (100 ns ticks) for the time.
+    #[cfg(windows)]
+    fn of(path: &Path) -> Option<ProgramId> {
+        let info = crate::win_os::FileInfo::following(path).ok()?;
+        Some(ProgramId { dev: u64::from(info.volume_serial), ino: info.file_index, size: info.size, mtime: info.modified as i64, mtime_nsec: 0, sha256: None })
+    }
+
+    /// The file's identity, with no look at what it holds.
+    #[cfg(unix)]
+    fn of(path: &Path) -> Option<ProgramId> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some(ProgramId { dev: meta.dev(), ino: meta.ino(), size: meta.len(), mtime: meta.mtime(), mtime_nsec: meta.mtime_nsec(), sha256: None })
+    }
+
+    /// The file's identity and what it holds.
+    fn read(path: &Path) -> Option<ProgramId> {
+        let mut id = ProgramId::of(path)?;
+        id.sha256 = sha256_of(path);
+        Some(id)
+    }
+
+    /// The same file, as it was: nothing it holds needs reading.
+    fn same_file(&self, other: &ProgramId) -> bool {
+        (self.dev, self.ino, self.size, self.mtime, self.mtime_nsec) == (other.dev, other.ino, other.size, other.mtime, other.mtime_nsec)
+    }
+}
+
+/// What a file holds, as a SHA-256 in hex, read a piece at a time.
+fn sha256_of(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(crate::keys::hex(&hash.finalize()))
+}
+
+/// The program file a gateway was started from, as the hub that started it
+/// wrote down ([`PROGRAM_FILE`]).
+#[derive(Debug, Serialize, Deserialize)]
+struct ProgramRecord {
+    pid: u32,
+    program: ProgramId,
+}
+
+fn read_program_record(path: &Path) -> Option<ProgramRecord> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Writes down that the gateway running as `pid` runs `program`.
+fn write_program_record(data: &Path, pid: u32, program: ProgramId) -> Result<(), String> {
+    let record = serde_json::to_string(&ProgramRecord { pid, program }).map_err(|err| err.to_string())?;
+    private(&data.join(PROGRAM_FILE), &record)
+}
+
+/// Whether the gateway running as `pid` runs the program file on disk now.
+#[derive(Debug, PartialEq, Eq)]
+enum Runs {
+    /// The file on disk now, or one that holds the same.
+    Current,
+    /// Another file: one an update moved aside (`pill-gateway.prev`),
+    /// replaced or removed, or one a rollback took away. Says which, as it
+    /// is known.
+    Other(String),
+    /// It cannot be told: it is taken as it is.
+    Unknown(String),
+}
+
+/// Whether the gateway running as `pid` runs `program` as it is on disk
+/// now. Reads files, and may read the whole program: run off the runtime.
+///
+/// What the hub that started it wrote down is read first, on every system:
+/// the same file is current at once; another file is current only if it
+/// holds the same (a release that put the same build in place again), and
+/// the record then names the file on disk. A gateway started by a hub from
+/// before that is asked of the system (`/proc/<pid>/exe` on Linux, which
+/// reaches the file it runs even renamed or removed; on macOS where the
+/// system says that file is now), and once it is seen to be current, the
+/// record is written so later hubs need not ask.
+fn runs(data: &Path, pid: u32, program: &Path) -> Runs {
+    let Some(on_disk) = ProgramId::of(program) else {
+        return Runs::Unknown(format!("{} cannot be read", program.display()));
+    };
+    if let Some(record) = read_program_record(&data.join(PROGRAM_FILE)).filter(|record| record.pid == pid) {
+        if record.program.same_file(&on_disk) {
+            return Runs::Current;
+        }
+        let Some(held) = record.program.sha256.as_deref() else {
+            return Runs::Other("the file that was there before it was replaced".into());
+        };
+        return match ProgramId::read(program) {
+            Some(now) if now.sha256.as_deref() == Some(held) => {
+                eprintln!("pill-hub: {} was put in place again with the same build: the gateway (process {pid}) runs it already", program.display());
+                if let Err(why) = write_program_record(data, pid, now) {
+                    eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
+                }
+                Runs::Current
+            }
+            _ => Runs::Other("the file that was there before it was replaced".into()),
+        };
+    }
+    let said = runs_as_the_system_says(pid, program, &on_disk);
+    if said == Runs::Current {
+        if let Some(now) = ProgramId::read(program) {
+            if let Err(why) = write_program_record(data, pid, now) {
+                eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
+            }
+        }
+    }
+    said
+}
+
+/// Whether two files hold the same, read whole.
+fn same_content(a: &Path, b: &Path) -> bool {
+    matches!((sha256_of(a), sha256_of(b)), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(target_os = "linux")]
+fn runs_as_the_system_says(pid: u32, program: &Path, on_disk: &ProgramId) -> Runs {
+    let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+    let Some(running) = ProgramId::of(&exe) else {
+        return Runs::Unknown(format!("{} cannot be read", exe.display()));
+    };
+    if running.same_file(on_disk) || same_content(&exe, program) {
+        return Runs::Current;
+    }
+    let named = std::fs::read_link(&exe).map(|path| path.display().to_string()).unwrap_or_else(|_| "another file".into());
+    Runs::Other(named)
+}
+
+#[cfg(target_os = "macos")]
+fn runs_as_the_system_says(pid: u32, program: &Path, on_disk: &ProgramId) -> Runs {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as it is said to be, and only read up
+    // to the length the call gives back.
+    let len = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        // The system says so of a process whose program file was removed;
+        // this one was just seen to be the gateway.
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            return Runs::Other("its program file, which was removed".into());
+        }
+        return Runs::Unknown(format!("where process {pid} runs from cannot be read"));
+    }
+    buf.truncate(len as usize);
+    let running = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(buf));
+    // A file renamed after it started is said under its new name (an
+    // update's `pill-gateway.prev`). One put in place of it by a rename may
+    // still be said under the old name: then it is taken as current, as
+    // before; every gateway a hub starts from now on is told by its record.
+    let same_name = std::fs::canonicalize(program).is_ok_and(|real| real == running);
+    if same_name && ProgramId::of(&running).is_some_and(|id| id.same_file(on_disk)) {
+        return Runs::Current;
+    }
+    // Under another name and holding the same: the same build.
+    if !same_name && same_content(&running, program) {
+        return Runs::Current;
+    }
+    Runs::Other(running.display().to_string())
+}
+
+/// Windows says where a process's program is (`QueryFullProcessImageNameW`).
+#[cfg(windows)]
+fn runs_as_the_system_says(pid: u32, program: &Path, on_disk: &ProgramId) -> Runs {
+    let Some(running) = crate::win_os::process_image_path(pid) else {
+        return Runs::Unknown(format!("where process {pid} runs from cannot be read"));
+    };
+    if ProgramId::of(&running).is_some_and(|id| id.same_file(on_disk)) || same_content(&running, program) {
+        return Runs::Current;
+    }
+    Runs::Other(running.display().to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn runs_as_the_system_says(_pid: u32, _program: &Path, _on_disk: &ProgramId) -> Runs {
+    Runs::Unknown("this system does not say which file a process runs".into())
+}
+
+impl Kept {
+    /// Serves the link, writes the gateway's setup and keeps its process
+    /// running from now on.
+    pub fn start(keeping: Keeping, feed: Arc<Feed>) -> Result<Arc<Kept>, String> {
+        let address = address(&keeping)?;
+        let setup = keeping.data.join(SETUP_FILE);
+        // The gateway of an earlier start, if one is running, and where the
+        // setup it was started with has it listen: read before the setup
+        // is written again.
+        let running = std::fs::read_to_string(keeping.data.join(PID_FILE)).ok().and_then(|text| text.trim().parse::<u32>().ok()).filter(|pid| is_ours(*pid, &setup));
+        let before = running.and_then(|_| listened(&setup));
+        // A port it listens on now is its, not another program's.
+        let held = |at: SocketAddr| before.as_deref().is_some_and(|listen| held_by(listen, at));
+        // Where none could be had, `listening` said why, and the hub says
+        // that sandboxes have no model access as it starts them.
+        let Listening { listen, listen_optional, tunnel } = listening(&keeping.data, address, &held);
+        // The loopback listener the gateway takes beside its own address
+        // where it can: sandboxes are sent requests there only once the
+        // gateway says it has it.
+        let expected_aux = listen_optional.iter().copied().find(|at| at.ip().is_loopback() && Some(*at) == tunnel);
+        let listen: Vec<String> = listen.iter().map(SocketAddr::to_string).collect();
+        let listen_optional: Vec<String> = listen_optional.iter().map(SocketAddr::to_string).collect();
+        let wanted: Vec<String> = listen.iter().chain(&listen_optional).cloned().collect();
+        // Running, but listening elsewhere than it now must (a hub from
+        // before the loopback listener, or `--models-listen` changed): it
+        // is stopped and started again, never taken as it is. One that
+        // listens on the same addresses, its own and optional told apart or
+        // not (a hub from before they were), is taken as it is.
+        let stale = match (running, &before) {
+            (Some(pid), Some(was)) if !same_listeners(was, &wanted) => Some(Stale { pid, was: was.join(", "), now: wanted.join(", ") }),
+            _ => None,
+        };
+        let socket = keeping.data.join(LINK_SOCKET);
+        let six = Six {
+            threads: feed.clone(),
+            accounts: feed.clone(),
+            credentials: feed.clone(),
+            secrets: feed.clone(),
+            reports: feed.clone(),
+            usage: feed.clone(),
+        };
+        let link = Arc::new(HubLink::serve(&socket, six).map_err(|err| format!("{}: {err}", socket.display()))?);
+        // Where cloud sandboxes' tunnelled requests go, as the gateway says
+        // where it listens: a gateway that could not have its loopback
+        // listener (another program holds the port) is sent nothing there,
+        // and one started again that has it is sent requests again.
+        let tunnel_state = Arc::new(Mutex::new(TunnelState {
+            status: match tunnel {
+                Some(at) => Ok(format!("http://{at}")),
+                None => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
+            },
+            failed_optional: Vec::new(),
+            observers: Vec::new(),
+        }));
+        let tunnel_notify = Arc::new(Mutex::new(()));
+        {
+            let (state, notify) = (tunnel_state.clone(), tunnel_notify.clone());
+            link.on_listeners(move |bound| {
+                tell_tunnel(&notify, &state, |state| {
+                    if let Some(aux) = expected_aux {
+                        state.status = tunnel_status_of(address, aux, &bound);
+                    }
+                    // Said loudly where sandboxes are told (`SandboxLinks::set_tunnel`).
+                    state.failed_optional = bound.failed_optional;
+                });
+            });
+        }
+
+        // The setup: where it listens and where the hub is. Everything else
+        // it asks for over the link, so the file holds no account and no key.
+        let mut gateway = match &keeping.more {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+                serde_json::from_str::<serde_json::Value>(&text).map_err(|err| format!("{}: {err}", path.display()))?
+            }
+            None => json!({}),
+        };
+        if !gateway.is_object() {
+            return Err("the gateway's own settings are a JSON object".into());
+        }
+        gateway["listen"] = json!(listen);
+        if listen_optional.is_empty() {
+            if let Some(object) = gateway.as_object_mut() {
+                object.remove("listen_optional");
+            }
+        } else {
+            gateway["listen_optional"] = json!(listen_optional);
+        }
+        // Records the hub has not taken yet are kept in a file as well, so a
+        // gateway that is killed sends them when it is back.
+        let link_settings = json!({ "path": socket, "spool": keeping.data.join(SPOOL_FILE) });
+        private(&setup, &json!({ "gateway": gateway, "link": link_settings }).to_string())?;
+
+        let process = Arc::new(Mutex::new(Process::default()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let data = keeping.data.clone();
+        let task = tokio::spawn(keep(keeping, setup, stale, link.clone(), process.clone(), stopping.clone(), abandoned.clone()));
+        Ok(Arc::new(Kept { feed, link, data, address, tunnel, tunnel_state, process, stopping, abandoned, tunnel_notify, task: Mutex::new(Some(task)) }))
+    }
+
+    /// Where model requests are taken.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Where on this machine's loopback the gateway takes model requests
+    /// too: the address itself where it is loopback, the same family's
+    /// loopback where it is a wildcard, else a second listener's. What
+    /// cloud sandboxes' tunnelled requests go to. None: no loopback port
+    /// could be had, and they cannot reach it.
+    pub fn tunnel_address(&self) -> Option<SocketAddr> {
+        self.tunnel
+    }
+
+    /// Whether cloud sandboxes' tunnelled model requests may be sent to the
+    /// gateway now: `Ok("http://<loopback>:<port>")`, or why not. Where the
+    /// gateway listens on one non-loopback IP, its loopback listener beside
+    /// it is taken only where it can be had: until the gateway says it has
+    /// it, and while it says it could not, requests are sent nowhere.
+    pub fn tunnel_status(&self) -> Result<String, String> {
+        self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status.clone()
+    }
+
+    /// `f` is told [`Kept::tunnel_status`] now, and again each time the
+    /// gateway says where it listens. Called one at a time, in order, with
+    /// none of the keeper's state locked: `f` may read the keeper, but must
+    /// not add an observer.
+    pub fn on_tunnel_status(&self, f: impl Fn(Result<String, String>) + Send + Sync + 'static) {
+        let f: OnTunnel = Arc::new(f);
+        let _one = self.tunnel_notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = {
+            let mut state = self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.observers.push(f.clone());
+            state.status.clone()
+        };
+        f(status);
+    }
+
+    /// What answers the gateway.
+    pub fn feed(&self) -> &Arc<Feed> {
+        &self.feed
+    }
+
+    /// The record's accounts changed: the gateway is sent them as they are.
+    pub async fn accounts_changed(&self, record: &Record) {
+        if self.feed.reread(record).await {
+            self.link.accounts_changed();
+        }
+    }
+
+    /// What a model request with a thread's token is answered has changed:
+    /// a turn of the thread began or ended. The gateway lets go of what it
+    /// held of the token and asks when it next sees it. Called once the
+    /// change is in what the gateway is answered from.
+    pub fn ask_again(&self, thread: &ThreadId) {
+        self.link.ask_again(thread);
+    }
+
+    /// A system job's seat is gone: here and at the gateway, what it was
+    /// bound to is forgotten, and its token ends as an ended thread's does
+    /// (the gateway lets go of its binding, made or on its way, too), so
+    /// nothing is left behind of one system job.
+    pub fn ephemeral_gone(&self, thread: &ThreadId) {
+        self.feed.bound.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread);
+        self.link.thread_ended(thread);
+    }
+
+    /// A thread is gone from the record (removed): as an archived one, its
+    /// token ends at the gateway, and what it was bound to is forgotten.
+    pub fn thread_gone(&self, thread: &ThreadId) {
+        self.feed.bound.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread);
+        self.link.thread_ended(thread);
+    }
+
+    /// A thread's row changed. `asks` says that what a model request with
+    /// its token is answered changed with it.
+    pub fn thread_changed(&self, row: &Thread, asks: bool) {
+        if row.state == ThreadState::Archived {
+            self.feed.seat(row);
+            self.link.thread_ended(&row.id);
+            return;
+        }
+        if asks {
+            self.link.ask_again(&row.id);
+        }
+        // Bound by the hub, not by the gateway: the gateway is told.
+        if let Some(account) = self.feed.seat(row) {
+            self.link.bound(&row.id, &account);
+        }
+    }
+
+    pub fn view(&self) -> KeptView {
+        // Read under one lock, let go of before the rest is: a guard held in
+        // the view's own expression would still be held at a second lock of
+        // the same state, which never returns.
+        let (failed_optional, tunnel_error) = {
+            let tunnel = self.tunnel_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (tunnel.failed_optional.clone(), tunnel.status.clone().err())
+        };
+        let process = self.process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        KeptView {
+            address: self.address.to_string(),
+            tunnel_address: self.tunnel.map(|at| at.to_string()),
+            pid: process.pid,
+            starts: process.starts,
+            adopted: process.adopted,
+            last_exit: process.last_exit.clone(),
+            recycled: process.recycled,
+            last_recycle: process.last_recycle.clone(),
+            stale: process.stale.clone(),
+            recycle_degraded: process.recycle_degraded.clone(),
+            upgrade: process.upgrade(),
+            link: self.link.view(),
+            failed_optional,
+            tunnel_error,
+        }
+    }
+
+    /// Makes this the gateway `/healthz` speaks for ([`upgrade_now`]): the
+    /// hub's own, once it has started it.
+    pub fn publish(&self) {
+        *PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&self.process));
+    }
+
+    /// The hub's start failed after the gateway was begun: nothing keeps it
+    /// any more, and a gateway this start started is stopped again, so none
+    /// is left running with no hub. One found running from an earlier start
+    /// (adopted) is left as it is, as [`Kept::stop`] leaves it.
+    ///
+    /// The keeper may be between starting a gateway and noting its process
+    /// id, where aborting it does not reach it: so `abandoned` is set before
+    /// the id is read, and the keeper, which notes the id before it looks at
+    /// `abandoned`, stops a gateway it started once it sees it set. One of
+    /// the two always stops it.
+    pub fn abandon(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(task) = self.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            task.abort();
+        }
+        self.link.stop();
+        let (pid, adopted) = {
+            let process = self.process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (process.pid, process.adopted)
+        };
+        if let (Some(pid), false) = (pid, adopted) {
+            match stop_pid(&self.data, pid) {
+                Ok(true) => eprintln!("pill-hub: the gateway this start began (process {pid}) was stopped again"),
+                Ok(false) => {}
+                Err(why) => eprintln!("pill-hub: {why}"),
+            }
+        }
+    }
+
+    /// The hub is stopping. The link ends; the gateway's process is left
+    /// running, and serves what it knows until a hub is back.
+    pub async fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        let task = self.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.link.stop();
+    }
+}
+
+/// A gateway of an earlier start still running, but listening elsewhere
+/// than this start has it listen.
+#[derive(Clone, Debug)]
+struct Stale {
+    pid: u32,
+    was: String,
+    now: String,
+}
+
+/// Keeps a gateway running: the one found running, or one started here, and
+/// another whenever that one exits. One found running that is `stale`
+/// (listening elsewhere than it now must) is stopped first, and one started
+/// in its place.
+///
+/// One found running is taken as it is when it runs the program file on
+/// disk now, or one that holds the same: a hub restarted with nothing new,
+/// or a release that put the same gateway in place again, cuts nothing.
+/// One that runs another (an update put a new `pill-gateway` in place and
+/// the old one aside, or a rollback put the old one back) is replaced by
+/// one started from the file on disk, so the gateway runs what was
+/// installed with the hub (see [`recycle`]). While an update is on the hub's
+/// own probation ([`PENDING_FILE`], [`probation_holds`]) it is left as it
+/// is, at most `probation_most`: a hub that is rolled back finds it
+/// untouched. Once the watchdog has seen the hub through and moves the
+/// probation on to the gateway ([`PENDING_STAGE_GATEWAY`]), or it is over,
+/// it is replaced. The one started in its place is watched until it runs
+/// well, and said to be in trouble (`recycle_degraded`) when it never says
+/// hello on the link or keeps exiting. Where all this is ([`Upgrade`]) is
+/// what `/healthz` says, for the watchdog to roll the update back by.
+async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, abandoned: Arc<AtomicBool>) {
+    let pid_file = keeping.data.join(PID_FILE);
+    let pending = keeping.data.join(PENDING_FILE);
+    let set = |change: &dyn Fn(&mut Process)| change(&mut process.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let mut wait = AGAIN_FIRST;
+    let mut first = true;
+    while !stopping.load(Ordering::Relaxed) {
+        // The gateway of an earlier life of the hub, still serving.
+        let before = std::fs::read_to_string(&pid_file).ok().and_then(|text| text.trim().parse::<u32>().ok());
+        let began = Instant::now();
+        let mut found = before.filter(|pid| first && is_ours(*pid, &setup));
+        // The first gateway this keeper starts, with none running before it
+        // (not one stopped for listening elsewhere).
+        let fresh = first && found.is_none();
+        if let (Some(pid), Some(stale)) = (found, stale.as_ref().filter(|stale| first && Some(stale.pid) == found)) {
+            eprintln!("pill-hub: the gateway of an earlier start (process {pid}) listens on {}, and must listen on {}: it is stopped and started again", stale.was, stale.now);
+            let data = keeping.data.clone();
+            match tokio::task::spawn_blocking(move || stop_pid(&data, pid)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(why)) => eprintln!("pill-hub: {why}"),
+                Err(err) => eprintln!("pill-hub: the earlier gateway (process {pid}) could not be stopped: {err}"),
+            }
+            if is_ours(pid, &setup) {
+                eprintln!("pill-hub: the earlier gateway (process {pid}) is still running: the new one may find its ports taken until it goes");
+            }
+            found = None;
+        }
+        if let Some(pid) = found {
+            // Looked at before the hub is healthy: until it is known, the
+            // watchdog does not take the update for one with nothing to
+            // replace.
+            set(&|now| now.upgrade = Upgrade::Waiting);
+            let (data, program) = (keeping.data.clone(), keeping.program.clone());
+            let said = tokio::task::spawn_blocking(move || runs(&data, pid, &program)).await.unwrap_or_else(|err| Runs::Unknown(err.to_string()));
+            if !matches!(said, Runs::Other(_)) {
+                set(&|now| now.upgrade = Upgrade::None);
+            }
+            match said {
+                Runs::Current if pending_gateway_entered(&pending) => {
+                    // The update's gateway, started by the hub before a
+                    // reload or a restart of the watchdog in the gateway's
+                    // stage: it has not been seen to come up yet, and is
+                    // watched as the replacement it is.
+                    eprintln!("pill-hub: the gateway of an earlier start (process {pid}) runs the program file on disk, started on the update's probation: it is watched until it runs well");
+                    set(&|now| {
+                        now.replacing = true;
+                        now.quick_exits = 0;
+                        now.recycle_degraded = None;
+                        now.upgrade = Upgrade::Starting;
+                    });
+                }
+                Runs::Current => {}
+                Runs::Unknown(why) => eprintln!("pill-hub: which program file the gateway of an earlier start (process {pid}) runs is not known ({why}): it is taken as it is"),
+                Runs::Other(runs) => {
+                    let why = format!("process {pid} runs {runs}, not {} as it is on disk now", keeping.program.display());
+                    eprintln!("pill-hub: the gateway of an earlier start runs another program file than the one on disk ({why}): it is replaced by one started from that file");
+                    set(&|now| {
+                        now.pid = Some(pid);
+                        now.adopted = true;
+                        now.stale = Some(why.clone());
+                    });
+                    if probation_holds(&pending) {
+                        eprintln!(
+                            "pill-hub: an update is on probation ({}): the gateway on the other program file is left as it is until the hub is through it, at most {} s",
+                            pending.display(),
+                            keeping.probation_most.as_secs()
+                        );
+                        let until = Instant::now() + keeping.probation_most;
+                        while probation_holds(&pending) && Instant::now() < until {
+                            if gone(pid, &setup, Some(Duration::from_millis(500))).await {
+                                break;
+                            }
+                        }
+                        if !is_ours(pid, &setup) {
+                            eprintln!("pill-hub: the gateway on the other program file (process {pid}) exited while it waited; starting {}", keeping.program.display());
+                            forget_pid(&keeping.data, pid);
+                            set(&|now| {
+                                now.pid = None;
+                                now.adopted = false;
+                                now.stale = None;
+                                now.last_exit = Some("it exited".into());
+                                // Watched as one started in its place by
+                                // a recycle is.
+                                now.replacing = true;
+                                now.quick_exits = 0;
+                                now.recycle_degraded = None;
+                                now.upgrade = Upgrade::Starting;
+                            });
+                            first = false;
+                            continue;
+                        }
+                        match (pending.exists(), probation_holds(&pending)) {
+                            (_, true) => eprintln!("pill-hub: the update is still on probation after {} s: the gateway is replaced all the same", keeping.probation_most.as_secs()),
+                            (true, false) => eprintln!("pill-hub: the hub is through the update's probation, and the gateway's replacement is on it: the gateway is replaced now"),
+                            (false, false) => eprintln!("pill-hub: the update's probation is over: the gateway is replaced now"),
+                        }
+                    }
+                    set(&|now| now.upgrade = Upgrade::Draining);
+                    let how = recycle(&keeping.data, &setup, pid, &link, keeping.drain_most).await;
+                    eprintln!("pill-hub: the gateway on the other program file (process {pid}) {how}; starting {}", keeping.program.display());
+                    set(&|now| {
+                        now.pid = None;
+                        now.adopted = false;
+                        now.recycled += 1;
+                        now.last_recycle = Some(format!("{why}; it {how}"));
+                        now.stale = None;
+                        now.replacing = true;
+                        now.quick_exits = 0;
+                        now.recycle_degraded = None;
+                        now.upgrade = Upgrade::Starting;
+                    });
+                    // Started from the file on disk at once: no wait, and
+                    // never taken again.
+                    first = false;
+                    continue;
+                }
+            }
+        }
+        let exit = match found {
+            Some(pid) => {
+                eprintln!("pill-hub: the gateway of an earlier start is still running (process {pid}): taken as it is");
+                let replacing = {
+                    let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    now.pid = Some(pid);
+                    now.adopted = true;
+                    now.replacing
+                };
+                if replacing {
+                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                }
+                // Not this process's child, so it cannot be waited for: it
+                // is looked at.
+                gone(pid, &setup, None).await;
+                "it exited".to_owned()
+            }
+            None => {
+                if fresh && pending.exists() {
+                    // Started on an update's probation with none running
+                    // before it (the old one drained before this hub looked,
+                    // or was stopped with the app): watched as a
+                    // replacement is, so it is seen to come up.
+                    set(&|now| {
+                        now.replacing = true;
+                        now.quick_exits = 0;
+                        now.recycle_degraded = None;
+                        now.upgrade = Upgrade::Starting;
+                    });
+                }
+                let log = keeping.data.join(LOG_FILE);
+                if std::fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_MOST) {
+                    let _ = std::fs::rename(&log, keeping.data.join(format!("{LOG_FILE}.1")));
+                }
+                let opened = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|out| Ok((out.try_clone()?, out)));
+                let (out, err) = match opened {
+                    Ok(both) => both,
+                    Err(error) => {
+                        eprintln!("pill-hub: the gateway's log, {}, could not be opened: {error}", log.display());
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(AGAIN_MOST);
+                        continue;
+                    }
+                };
+                let mut command = gateway_command(&keeping.program, &setup);
+                command.stdout(out).stderr(err);
+                // Read before the start: a file put in place meanwhile is
+                // then taken for another than this gateway's, and it is
+                // replaced at the next start, never the other way round.
+                let program = keeping.program.clone();
+                let started_from = tokio::task::spawn_blocking(move || ProgramId::read(&program)).await.ok().flatten();
+                // The hub's start failed: no gateway is begun for it.
+                if abandoned.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mut child = match tokio::process::Command::from(command).spawn() {
+                    Ok(child) => child,
+                    Err(err) => {
+                        let degraded = {
+                            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            now.last_exit = Some(format!("it could not be started: {err}"));
+                            // A new program file that cannot be run at all is
+                            // a replacement in trouble as one that keeps
+                            // exiting is, and is said so as soon.
+                            if now.replacing {
+                                now.quick_exits += 1;
+                                if now.quick_exits >= REPLACEMENT_EXITS && now.recycle_degraded.is_none() {
+                                    let why = format!("the gateway from the new program file could not be started {} times in a row (last: {err})", now.quick_exits);
+                                    now.recycle_degraded = Some(why.clone());
+                                    Some(why)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        eprintln!("pill-hub: the gateway, {}, could not be started: {err}", keeping.program.display());
+                        if let Some(why) = degraded {
+                            eprintln!("pill-hub: ERROR: {why}; model requests may be failing");
+                        }
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(AGAIN_MOST);
+                        continue;
+                    }
+                };
+                let pid = child.id();
+                if let Some(pid) = pid {
+                    let _ = private(&pid_file, &pid.to_string());
+                    let written = match started_from.clone() {
+                        Some(program) => write_program_record(&keeping.data, pid, program),
+                        None => std::fs::remove_file(keeping.data.join(PROGRAM_FILE)).or_else(|err| match err.kind() {
+                            std::io::ErrorKind::NotFound => Ok(()),
+                            _ => Err(err),
+                        }).map_err(|err| err.to_string()),
+                    };
+                    if let Err(why) = written {
+                        eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
+                    }
+                }
+                let replacing = {
+                    let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    now.pid = pid;
+                    now.adopted = false;
+                    now.starts += 1;
+                    if now.replacing {
+                        // Started again after it exited: not ready until
+                        // this one says hello.
+                        now.upgrade = Upgrade::Starting;
+                    }
+                    now.replacing
+                };
+                // Nothing is awaited between the start and here. Abandoned
+                // meanwhile ([`Kept::abandon`] may have read no process id
+                // yet): this gateway is stopped again, and its id forgotten.
+                if abandoned.load(Ordering::SeqCst) {
+                    let _ = child.start_kill();
+                    if let Some(pid) = pid {
+                        forget_pid(&keeping.data, pid);
+                    }
+                    eprintln!("pill-hub: the gateway this start began was stopped again");
+                    let _ = child.wait().await;
+                    return;
+                }
+                if let (true, Some(pid)) = (replacing, pid) {
+                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                }
+                match child.wait().await {
+                    Ok(status) => format!("{status}"),
+                    Err(err) => format!("it could not be waited for: {err}"),
+                }
+            }
+        };
+        first = false;
+        if stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let ran_well = began.elapsed() >= RAN_WELL;
+        let degraded = {
+            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            now.pid = None;
+            now.last_exit = Some(exit.clone());
+            match (now.replacing, ran_well) {
+                (true, false) => {
+                    now.quick_exits += 1;
+                    if now.quick_exits >= REPLACEMENT_EXITS {
+                        let why = format!("the gateway started from the new program file exited {} times in a row before it ran well (last: {exit})", now.quick_exits);
+                        now.recycle_degraded = Some(why.clone());
+                        Some(why)
+                    } else {
+                        None
+                    }
+                }
+                (true, true) => {
+                    now.replacing = false;
+                    now.quick_exits = 0;
+                    now.recycle_degraded = None;
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(why) = degraded {
+            eprintln!("pill-hub: ERROR: {why}; model requests may be failing. It is started again; see {}", keeping.data.join(LOG_FILE).display());
+        }
+        eprintln!("pill-hub: the gateway exited ({exit}); it is started again");
+        if ran_well {
+            wait = AGAIN_FIRST;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(AGAIN_MOST);
+    }
+}
+
+/// Watches the gateway started in place of one on another program file
+/// until it runs well: it says hello on the link within
+/// [`REPLACEMENT_HELLO`] and keeps running for [`RAN_WELL`]. One that does
+/// not say hello is said to be in trouble; one that then runs well is
+/// trouble no more. Its exits are counted where they are seen, in [`keep`].
+async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
+    let started = Instant::now();
+    let still = || process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pid == Some(pid);
+    let mut said = false;
+    loop {
+        if stopping.load(Ordering::Relaxed) || !still() {
+            return;
+        }
+        let view = link.view();
+        if view.connected && view.instance.as_deref().is_some_and(|instance| instance.starts_with(&format!("{pid}-"))) {
+            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if now.pid == Some(pid) {
+                now.upgrade = Upgrade::Ready;
+            }
+            break;
+        }
+        if !said && started.elapsed() >= REPLACEMENT_HELLO {
+            said = true;
+            let why = format!("the gateway started from the new program file (process {pid}) has not said hello on the link in {} s", REPLACEMENT_HELLO.as_secs());
+            eprintln!("pill-hub: ERROR: {why}; model requests may be failing");
+            process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recycle_degraded = Some(why);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    while started.elapsed() < RAN_WELL {
+        if stopping.load(Ordering::Relaxed) || !still() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if now.pid == Some(pid) {
+        if now.recycle_degraded.take().is_some() {
+            eprintln!("pill-hub: the gateway started from the new program file (process {pid}) runs well now");
+        }
+        now.replacing = false;
+        now.quick_exits = 0;
+    }
+}
+
+/// Waits until the gateway running as `pid` is gone, at most `within` (none:
+/// for as long as it takes). True when it is gone. Asks whether the process
+/// is there often, which costs nothing, and whether it is the gateway (its
+/// command) about once a second: a process that ended and is not collected
+/// yet, or another that took its id, is gone too.
+async fn gone(pid: u32, setup: &Path, within: Option<Duration>) -> bool {
+    let by = within.map(|within| Instant::now() + within);
+    let mut looks = 0u32;
+    loop {
+        if !alive(pid) || (looks.is_multiple_of(8) && !is_ours(pid, setup)) {
+            return true;
+        }
+        if by.is_some_and(|by| Instant::now() >= by) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(125)).await;
+        looks += 1;
+    }
+}
+
+/// Sends `signal` to the gateway running as `pid`, once it is seen to be
+/// the gateway still. `Ok(false)`: it is gone already.
+#[cfg(unix)]
+fn tell(pid: u32, setup: &Path, signal: libc::c_int) -> Result<bool, String> {
+    if !is_ours(pid, setup) {
+        return Ok(false);
+    }
+    // SAFETY: a signal to a process that was just seen to be the gateway.
+    if unsafe { libc::kill(pid as libc::pid_t, signal) } == 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        _ => Err(err.to_string()),
+    }
+}
+
+/// As on Unix, with no signals: [`TERMINATE`] is a `CTRL_BREAK_EVENT` to
+/// its own group (it stops at once, writing out what it recorded), which
+/// reaches it only on this console; [`KILL`] terminates it, still this
+/// setup's gateway, checked through the handle that ends it.
+#[cfg(windows)]
+fn tell(pid: u32, setup: &Path, signal: i32) -> Result<bool, String> {
+    if !is_ours(pid, setup) {
+        return Ok(false);
+    }
+    match signal {
+        TERMINATE if crate::win_os::send_ctrl_break(pid) => Ok(true),
+        TERMINATE => Err("its console cannot be reached for a CTRL_BREAK".into()),
+        KILL if crate::win_os::terminate_if_ours(pid, GATEWAY_IMAGE, &setup.to_string_lossy()) => Ok(true),
+        KILL if !alive(pid) => Ok(false),
+        KILL => Err("it could not be terminated".into()),
+        _ => Err("Windows has no drain signal".into()),
+    }
+}
+
+/// A gateway of an earlier start that runs another program file makes way
+/// for one started from the file on disk. Says how it went.
+///
+/// One that drains (it says so in its hello on the link, which it says
+/// within a second or so of the hub's start, and the hello is its own: it
+/// names its process) is sent [`DRAIN_SIGNAL`]: it goes on serving and
+/// stops by itself once nothing is under way, so no answer is cut. One that
+/// does not, a gateway from before draining, would die of that signal, and
+/// is told to stop as `pill-hub gateway stop` does. Either way, one still
+/// running after `drain_most` is told to stop (what is still under way is
+/// cut), and one still running [`STOP_WAIT`] after that is killed. New
+/// requests go to it meanwhile.
+async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, drain_most: Duration) -> String {
+    let by = Instant::now() + drain_most;
+    let hello_by = Instant::now() + HELLO_WAIT.min(drain_most);
+    let its_own = |view: &HubLinkView| view.connected && view.instance.as_deref().is_some_and(|instance| instance.starts_with(&format!("{pid}-")));
+    while !its_own(&link.view()) && Instant::now() < hello_by && alive(pid) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let drains = {
+        let view = link.view();
+        its_own(&view) && view.drains
+    };
+    let done = |how: String| {
+        forget_pid(data, pid);
+        how
+    };
+    let told = if drains {
+        eprintln!("pill-hub: the gateway (process {pid}) is told to stop once nothing is under way, within {} s", drain_most.as_secs());
+        match tell(pid, setup, DRAIN_SIGNAL) {
+            Ok(false) => return done("stopped by itself".into()),
+            Ok(true) => {
+                if gone(pid, setup, Some(by.saturating_duration_since(Instant::now()))).await {
+                    return done("drained and stopped".into());
+                }
+                format!("did not drain within {} s, and was told to stop (what was still under way was cut)", drain_most.as_secs())
+            }
+            Err(why) => format!("could not be told to drain ({why}), and was told to stop"),
+        }
+    } else {
+        "does not drain, and was told to stop".to_owned()
+    };
+    // Terminate stops it at once, after it writes out what it recorded.
+    match tell(pid, setup, TERMINATE) {
+        Ok(false) => return done(if drains { "drained and stopped".into() } else { "stopped by itself".into() }),
+        Ok(true) => {
+            if gone(pid, setup, Some(STOP_WAIT)).await {
+                return done(told);
+            }
+        }
+        Err(why) => eprintln!("pill-hub: the gateway (process {pid}) could not be told to stop: {why}"),
+    }
+    match tell(pid, setup, KILL) {
+        Ok(false) => done(told),
+        Ok(true) if gone(pid, setup, Some(Duration::from_secs(2))).await => done(format!("{told}; it did not stop, and was killed")),
+        Ok(true) => done(format!("{told}; it did not stop, and is still there after it was killed")),
+        Err(why) => done(format!("{told}; it did not stop, and could not be killed ({why})")),
+    }
+}
+
+/// The gateway's program as the hub starts it: in a group of its own (what
+/// stops the hub does not stop it), with two allocator arenas, and never
+/// the hub's master key in its environment.
+fn gateway_command(program: &std::path::Path, setup: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.arg(setup).stdin(Stdio::null());
+    #[cfg(unix)]
+    command.process_group(0);
+    // On Windows, a group of its own (the watchdog's CTRL_BREAK to the
+    // hub's group never reaches it), on the hub's console where it has one,
+    // so the hub's own CTRL_BREAK stops it gracefully; else with no window
+    // (`win_os::child_creation_flags`). Its setup's path is passed as it is
+    // (`<data>\gateway.json`).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::win_os::child_creation_flags());
+    }
+    // Two allocator arenas: as much as it needs, and less memory kept for
+    // nothing.
+    command.env("GLIBC_TUNABLES", tunables(std::env::var("GLIBC_TUNABLES").ok()));
+    crate::keys::kek::scrub(&mut command);
+    command
+}
+
+/// The allocator settings the gateway is started with: two arenas, beside
+/// whatever the hub itself was given.
+fn tunables(given: Option<String>) -> String {
+    match given.filter(|given| !given.trim().is_empty()) {
+        Some(given) if given.contains("glibc.malloc.arena_max") => given,
+        Some(given) => format!("{given}:glibc.malloc.arena_max=2"),
+        None => "glibc.malloc.arena_max=2".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Some helpers serve Unix-only tests alone (a `/bin/sh` stand-in, modes,
+    // signals): unused on other systems.
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+    use super::*;
+
+    const AT: Millis = 1_800_000_000_000;
+
+    struct MuseFeed {
+        _dir: std::path::PathBuf,
+        keys: Arc<Keys>,
+        clock: Arc<crate::clock::ManualClock>,
+        feed: Arc<Feed>,
+        view: AccountView,
+    }
+
+    impl Drop for MuseFeed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self._dir);
+        }
+    }
+
+    fn muse_held(key: &str, minted_at: Millis) -> Held {
+        let mut held = Held::from_secret("meta-oidc");
+        held.provider = Some("muse".into());
+        held.expires_at = Some(AT + 7 * 24 * 3_600_000);
+        held.api_key = Some(key.into());
+        held.key_minted_at_ms = Some(minted_at);
+        held
+    }
+
+    fn muse_feed(held: &Held) -> MuseFeed {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("pill-hub-mint-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        keys.put_secret("account:Muse", &held.to_secret(), AT).unwrap();
+        let account: pill_proto::Account = serde_json::from_value(json!({
+            "name": "Muse", "kind": "sign_in", "provider": "muse", "format": "responses", "address": "https://api.meta.ai",
+            "credential": "account:Muse", "state": "ok", "rev": 1, "created_rev": 1,
+        }))
+        .unwrap();
+        let view = account.view(0);
+        let clock = Arc::new(crate::clock::ManualClock::at(AT));
+        let feed = Feed::for_tests(&dir, keys.clone(), clock.clone(), vec![view.clone()]);
+        MuseFeed { _dir: dir, keys, clock, feed, view }
+    }
+
+    fn minted(key: &str, expires_at: Option<Millis>) -> crate::oauth::Minted {
+        crate::oauth::Minted { api_key: key.into(), base_url: "https://api.meta.ai/v1".into(), tier: None, tier_name: None, paid: None, expires_at, person: None }
+    }
+
+    fn key_now(m: &MuseFeed) -> Option<String> {
+        Held::from_secret(&m.keys.secret("account:Muse").unwrap().0).api_key
+    }
+
+    /// A refused key is minted again once, however many turns say so at
+    /// once: never where the key held is no longer the one refused, never
+    /// within a minute of its mint, never over a credential kept anew, and
+    /// never once the sign-in has lapsed. A new key kept tells the grants'
+    /// upkeep at once.
+    #[tokio::test]
+    async fn a_refused_key_is_minted_again_once() {
+        use pill_proto::wire::TurnGrant;
+        let m = muse_feed(&muse_held("k1", AT - 5 * 60_000));
+        let told = Arc::new(AtomicU64::new(0));
+        let counted = told.clone();
+        m.feed.on_new_key(Box::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        let mints = AtomicU64::new(0);
+        let mint = |key: &'static str| {
+            let mints = &mints;
+            move |access: String, descriptor: Arc<crate::providers::Descriptor>, _now: Millis| {
+                assert_eq!((access.as_str(), descriptor.id.as_str()), ("meta-oidc", "muse"));
+                mints.fetch_add(1, Ordering::Relaxed);
+                async move { Ok(minted(key, None)) }
+            }
+        };
+        let k1 = TurnGrant::token_digest_of("k1");
+        // Another key than the one held: nothing minted.
+        assert!(!m.feed.remint_with(&m.view, None, Some(&TurnGrant::token_digest_of("other")), mint("x")).await.unwrap());
+        // Two turns refused on k1 at once: one mint.
+        let (a, b) = tokio::join!(m.feed.remint_with(&m.view, None, Some(&k1), mint("k2")), m.feed.remint_with(&m.view, None, Some(&k1), mint("k3")));
+        assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|kept| **kept).count(), 1);
+        assert_eq!(mints.load(Ordering::Relaxed), 1);
+        assert_eq!(told.load(Ordering::Relaxed), 1, "the grants' upkeep is told of the new key");
+        let now_held = key_now(&m).unwrap();
+        assert!(now_held == "k2" || now_held == "k3");
+        // Refused again a moment after its mint: not minted again yet.
+        let fresh = TurnGrant::token_digest_of(&now_held);
+        assert!(!m.feed.remint_with(&m.view, None, Some(&fresh), mint("k4")).await.unwrap());
+        assert_eq!(mints.load(Ordering::Relaxed), 1);
+        // Later, Meta gives the refused key back: no new key, sign in again.
+        m.clock.advance(MINTED_LATELY_MS + 1);
+        let same: &'static str = if now_held == "k2" { "k2" } else { "k3" };
+        assert!(matches!(m.feed.remint_with(&m.view, None, Some(&fresh), mint(same)).await, Err(CredentialError::SignIn(_))));
+        // Kept anew meanwhile (another version): left as it is.
+        let (_, version) = m.keys.secret("account:Muse").unwrap();
+        assert!(!m.feed.remint_with(&m.view, Some(version + 1), None, mint("k5")).await.unwrap());
+        // A lapsed sign-in: never minted, signed in again.
+        m.clock.set(AT + 8 * 24 * 3_600_000);
+        let before = mints.load(Ordering::Relaxed);
+        assert!(matches!(m.feed.remint_with(&m.view, None, None, mint("k6")).await, Err(CredentialError::SignIn(_))));
+        assert_eq!(mints.load(Ordering::Relaxed), before);
+    }
+
+    /// A mint that fails for now waits before it is tried again, a minute
+    /// and then longer; a key already lapsed is no new key.
+    #[tokio::test]
+    async fn a_failed_mint_waits_and_a_lapsed_key_is_no_key() {
+        let m = muse_feed(&muse_held("k1", AT - 60 * 60_000));
+        let tries = AtomicU64::new(0);
+        let down = |_: String, _: Arc<crate::providers::Descriptor>, _: Millis| {
+            tries.fetch_add(1, Ordering::Relaxed);
+            async { Err(crate::oauth::Unminted::Later("api.meta.ai answered 503".into())) }
+        };
+        assert!(matches!(m.feed.remint_with(&m.view, None, None, down).await, Err(CredentialError::Later(_))));
+        // Within the wait: not tried at all.
+        let Err(CredentialError::Later(why)) = m.feed.remint_with(&m.view, None, None, down).await else { panic!("waits") };
+        assert!(why.contains("after a failed mint"), "{why}");
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // After it: tried again, and the next wait is longer.
+        m.clock.advance(MINT_BACKOFF_MS);
+        assert!(m.feed.remint_with(&m.view, None, None, down).await.is_err());
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        m.clock.advance(MINT_BACKOFF_MS);
+        assert!(m.feed.remint_with(&m.view, None, None, down).await.is_err());
+        assert_eq!(tries.load(Ordering::Relaxed), 2, "the second wait is two minutes");
+        // Back up, but its key has lapsed already: sign in again, nothing kept.
+        m.clock.advance(MINT_BACKOFF_MOST_MS);
+        let now = m.clock.now();
+        let lapsed = |_: String, _: Arc<crate::providers::Descriptor>, _: Millis| async move { Ok(minted("k2", Some(now - 1))) };
+        assert!(matches!(m.feed.remint_with(&m.view, None, None, lapsed).await, Err(CredentialError::SignIn(_))));
+        assert_eq!(key_now(&m).as_deref(), Some("k1"));
+        // Signed in again (kept anew), then a refusal for good (401): sign
+        // in again, the mint asked.
+        m.keys.put_secret("account:Muse", &muse_held("k1", AT - 60 * 60_000).to_secret(), now).unwrap();
+        let asked = AtomicU64::new(0);
+        let refused = |_: String, _: Arc<crate::providers::Descriptor>, _: Millis| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            async { Err(crate::oauth::Unminted::Refused("401".into())) }
+        };
+        let Err(CredentialError::SignIn(why)) = m.feed.remint_with(&m.view, None, None, refused).await else { panic!("sign in again") };
+        assert_eq!((why.as_str(), asked.load(Ordering::Relaxed)), ("401", 1));
+    }
+
+    /// A mint refused for good, or one that gave no new key (the same key
+    /// back, or one lapsed already), at a version of the credential is
+    /// never asked again at that version, however many turns or upkeeps
+    /// ask: each is told to sign in again at once. Kept anew (signed in
+    /// again), it is minted again.
+    #[tokio::test]
+    async fn a_credential_refused_at_its_version_is_never_minted_again_until_kept_anew() {
+        use pill_proto::wire::TurnGrant;
+        for how in ["same", "lapsed", "refused", "plan"] {
+            let m = muse_feed(&muse_held("k1", AT - 60 * 60_000));
+            let mints = AtomicU64::new(0);
+            let mint = |how: &'static str| {
+                let mints = &mints;
+                move |_: String, _: Arc<crate::providers::Descriptor>, now: Millis| {
+                    mints.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        match how {
+                            "same" => Ok(minted("k1", None)),
+                            "lapsed" => Ok(minted("k-lapsed", Some(now - 1))),
+                            "refused" => Err(crate::oauth::Unminted::Refused("401".into())),
+                            "plan" => Err(crate::oauth::Unminted::Plan("no plan".into())),
+                            _ => Ok(minted(how, None)),
+                        }
+                    }
+                }
+            };
+            let k1 = TurnGrant::token_digest_of("k1");
+            let Err(CredentialError::SignIn(first)) = m.feed.remint_with(&m.view, None, Some(&k1), mint(how)).await else { panic!("{how}: sign in again") };
+            assert_eq!(mints.load(Ordering::Relaxed), 1, "{how}");
+            // Asked again at the same version: by a refused turn, by the
+            // upkeep, or with no key named: the same answer, nothing minted.
+            let (_, version) = m.keys.secret("account:Muse").unwrap();
+            for (at, rejected) in [(None, Some(k1.as_str())), (Some(version), None), (None, None)] {
+                let Err(CredentialError::SignIn(again)) = m.feed.remint_with(&m.view, at, rejected, mint("k2")).await else { panic!("{how}: refused again") };
+                assert_eq!(again, first, "{how}");
+            }
+            assert_eq!(mints.load(Ordering::Relaxed), 1, "{how}: no mint after the refusal");
+            assert_eq!(key_now(&m).as_deref(), Some("k1"));
+            // Signed in again: a new version, minted again.
+            m.keys.put_secret("account:Muse", &muse_held("k1", AT - 60 * 60_000).to_secret(), AT).unwrap();
+            assert!(m.feed.remint_with(&m.view, None, None, mint("k2")).await.unwrap(), "{how}");
+            assert_eq!((mints.load(Ordering::Relaxed), key_now(&m).as_deref()), (2, Some("k2")), "{how}");
+            assert!(m.feed.minting.refused_at("account:Muse", m.keys.secret("account:Muse").unwrap().1).is_none());
+            // Gone from every account: forgotten.
+            m.feed.minting.refused("account:Muse", 99, "x");
+            m.feed.prune_renewing(&[]);
+            assert!(m.feed.minting.refused_at("account:Muse", 99).is_none());
+        }
+    }
+
+    /// A key is minted again ahead of its lapse, never sooner than half its
+    /// life; one with no lapse only when none is usable. A lapsed sign-in
+    /// needs signing in again, minting nothing.
+    #[tokio::test]
+    async fn a_key_is_minted_again_ahead_of_its_lapse_but_not_too_soon() {
+        let mut held = muse_held("k1", AT - 2 * 3_600_000);
+        assert!(!key_due(&held, AT, 30 * 60_000), "no lapse named: kept");
+        held.key_expires_at = Some(AT + 20 * 60_000);
+        assert!(key_due(&held, AT, 30 * 60_000), "a long-lived key lapses within the window");
+        held.key_expires_at = Some(AT + 40 * 60_000);
+        assert!(!key_due(&held, AT, 30 * 60_000), "not yet");
+        // A key that lives ten minutes is minted again at half its life, not on every look.
+        held.key_minted_at_ms = Some(AT);
+        held.key_expires_at = Some(AT + 10 * 60_000);
+        assert!(!key_due(&held, AT + 4 * 60_000, 30 * 60_000));
+        assert!(key_due(&held, AT + 5 * 60_000 + 1, 30 * 60_000));
+        held.api_key = None;
+        assert!(key_due(&held, AT, 30 * 60_000), "none held");
+        // Through `renew_ahead`: not due, nothing; lapsed, sign in again.
+        let m = muse_feed(&muse_held("k1", AT - 60_000));
+        assert!(!m.feed.renew_ahead(&m.view, 30 * 60_000).await.unwrap());
+        m.clock.set(AT + 8 * 24 * 3_600_000);
+        assert!(matches!(m.feed.renew_ahead(&m.view, 30 * 60_000).await, Err(CredentialError::SignIn(_))));
+    }
+
+    /// What the gateway tells a harness of each model on `GET /v1/models`:
+    /// what the catalog says, else what the id or the model row says, and
+    /// nothing at all of a model of no known family.
+    #[test]
+    fn model_caps_are_what_is_known_and_never_a_guess_against_reasoning() {
+        use pill_proto::{Catalog, FoundModel, GatewayModelCaps};
+        let mut row: pill_proto::Account = serde_json::from_value(json!({
+            "name": "Router", "kind": "key", "format": "responses", "address": "https://router.test/v1", "state": "ok", "rev": 1, "created_rev": 1,
+            "models": { "claude-opus-5-5": "", "gpt-4o": "", "lab-x": "lab/x", "lab-y": "lab/y", "lab-z": "lab/z", "text-embedding-3-large": "", "new-model": "", "mine": "lab/mine" }
+        }))
+        .expect("an account row");
+        let mut catalog = Catalog::default();
+        catalog.merge(
+            &[
+                FoundModel { name: "claude-opus-5-5".into(), context_window: Some(1_000_000), max_output_tokens: Some(64_000), ..Default::default() },
+                FoundModel { name: "gpt-4o".into(), ..Default::default() },
+                // The provider said: no reasoning, text only.
+                FoundModel { name: "lab-x".into(), id: "lab/x".into(), supports_reasoning: Some(false), supports_vision: Some(false), max_output_tokens: Some(4_096), ..Default::default() },
+                FoundModel { name: "lab-y".into(), id: "lab/y".into(), ..Default::default() },
+                FoundModel { name: "lab-z".into(), id: "lab/z".into(), ..Default::default() },
+                FoundModel { name: "text-embedding-3-large".into(), ..Default::default() },
+            ],
+            true,
+            "responses",
+        );
+        // A member's own word on one.
+        let mine = pill_proto::ModelCapsPatch { supports_reasoning: Some(false), supports_vision: Some(true), supports_tools: Some(true), ..Default::default() };
+        let mut entry = catalog.models["lab-y"].clone();
+        entry.id = "lab/mine".into();
+        entry.apply_patch(&mine);
+        catalog.models.insert("mine".into(), entry);
+        row.catalog = catalog;
+        let model = |name: &str, efforts: &[&str], image: bool| -> pill_proto::Model {
+            let mut m: pill_proto::Model = serde_json::from_value(json!({ "name": name, "state": { "state": "up" }, "rev": 1, "created_rev": 1 })).expect("a model row");
+            m.efforts = efforts.iter().map(|e| (*e).to_owned()).collect();
+            if image {
+                m.input = Some(pill_proto::assistant::ModelInput { image: Some(pill_proto::assistant::ImageIn { mimes: vec!["image/png".into()], max_bytes: 1, max_side: 1, max_count: 1 }), ..Default::default() });
+            }
+            m
+        };
+        let rows = [model("lab-z", &["low", "high"], true)];
+        let models: HashMap<&str, &pill_proto::Model> = rows.iter().map(|m| (m.name.as_str(), m)).collect();
+        let caps = model_caps_of(&row, &models);
+        assert_eq!(
+            caps["claude-opus-5-5"],
+            GatewayModelCaps { context_window: Some(1_000_000), max_output_tokens: Some(64_000), supports_reasoning: Some(true), supports_vision: Some(true), supports_tools: None, ..Default::default() }
+        );
+        assert_eq!(caps["gpt-4o"].supports_reasoning, Some(false), "known not to reason");
+        assert_eq!(caps["gpt-4o"].supports_vision, Some(true));
+        assert_eq!(caps["lab-x"], GatewayModelCaps { max_output_tokens: Some(4_096), supports_reasoning: Some(false), supports_vision: Some(false), ..Default::default() });
+        // Nothing known of it: nothing said, so the harness keeps its own default.
+        assert!(!caps.contains_key("lab-y"), "{:?}", caps.get("lab-y"));
+        // Its model row's efforts and pictures: it reasons and sees.
+        assert_eq!(caps["lab-z"], GatewayModelCaps { supports_reasoning: Some(true), supports_vision: Some(true), ..Default::default() });
+        let embed = caps["text-embedding-3-large"];
+        assert_eq!((embed.supports_reasoning, embed.supports_vision, embed.supports_tools), (Some(false), Some(false), Some(false)));
+        assert_eq!(caps["mine"], GatewayModelCaps { supports_reasoning: Some(false), supports_vision: Some(true), supports_tools: Some(true), ..Default::default() });
+        // Served, not in the catalog: by its id.
+        assert!(!caps.contains_key("new-model"));
+    }
+
+    fn api_row(models: serde_json::Value) -> pill_proto::Account {
+        serde_json::from_value(json!({
+            "name": "Lab", "kind": "key", "format": "responses", "address": "https://lab.test/v1", "state": "ok", "rev": 1, "created_rev": 1, "models": models
+        }))
+        .expect("an account row")
+    }
+
+    /// A member who sets only a model's context window or output limit
+    /// says nothing of whether it reasons, sees or calls tools: a model of
+    /// no known family stays unknown on those, never `false`. What they
+    /// do name, even `false`, is said.
+    #[test]
+    fn a_limit_set_by_hand_never_says_an_unknown_model_cannot_reason() {
+        use pill_proto::{Catalog, GatewayModelCaps, ModelCapsPatch, ModelSource};
+        let mut row = api_row(json!({ "ergo-next": "", "custom-v1": "", "ling-3": "", "lab-off": "", "lab-blind": "", "lab-no-tools": "" }));
+        let mut catalog = Catalog::seeded(&row.models, ModelSource::Custom, &row.format);
+        let only = |name: &str, patch: ModelCapsPatch, catalog: &mut Catalog| catalog.models.get_mut(name).unwrap().apply_patch(&patch);
+        only("ergo-next", ModelCapsPatch { context_window: Some(500_000), ..Default::default() }, &mut catalog);
+        only("custom-v1", ModelCapsPatch { max_output_tokens: Some(48_000), ..Default::default() }, &mut catalog);
+        only("ling-3", ModelCapsPatch { context_window: Some(256_000), max_output_tokens: Some(32_000), ..Default::default() }, &mut catalog);
+        only("lab-off", ModelCapsPatch { supports_reasoning: Some(false), ..Default::default() }, &mut catalog);
+        only("lab-blind", ModelCapsPatch { supports_vision: Some(false), ..Default::default() }, &mut catalog);
+        only("lab-no-tools", ModelCapsPatch { supports_tools: Some(false), ..Default::default() }, &mut catalog);
+        assert!(catalog.models.values().all(|m| m.caps_set));
+        row.catalog = catalog;
+        let caps = model_caps_of(&row, &HashMap::new());
+        assert_eq!(caps["custom-v1"], GatewayModelCaps { max_output_tokens: Some(48_000), ..Default::default() });
+        // `ergo` reasons by its id; whether it sees or calls tools is not known.
+        assert_eq!(caps["ergo-next"], GatewayModelCaps { context_window: Some(500_000), supports_reasoning: Some(true), ..Default::default() });
+        assert_eq!(caps["ling-3"], GatewayModelCaps { context_window: Some(256_000), max_output_tokens: Some(32_000), supports_reasoning: Some(true), ..Default::default() });
+        assert_eq!(caps["lab-off"], GatewayModelCaps { supports_reasoning: Some(false), ..Default::default() });
+        assert_eq!(caps["lab-blind"], GatewayModelCaps { supports_vision: Some(false), ..Default::default() });
+        assert_eq!(caps["lab-no-tools"], GatewayModelCaps { supports_tools: Some(false), ..Default::default() });
+        // Said once, kept through a later change that names only a limit.
+        let mut row2 = row.clone();
+        row2.catalog.models.get_mut("lab-off").unwrap().apply_patch(&ModelCapsPatch { context_window: Some(64_000), ..Default::default() });
+        assert_eq!(model_caps_of(&row2, &HashMap::new())["lab-off"], GatewayModelCaps { context_window: Some(64_000), supports_reasoning: Some(false), ..Default::default() });
+    }
+
+    /// A catalog written before the hub kept older families' ceilings (no
+    /// `max_output_tokens`, and no window for GPT-4o) gets them from the id
+    /// on `GET /v1/models`; one a member set, a limit forgotten with 0, keeps
+    /// none.
+    #[test]
+    fn a_catalog_from_before_the_ceilings_gets_them_from_the_id() {
+        let old_caps = |tools: bool, reasoning: bool, vision: bool, window: Option<u64>| {
+            let mut c = json!({ "supports_tools": tools, "supports_reasoning": reasoning, "supports_vision": vision });
+            if let Some(w) = window {
+                c["context_window"] = json!(w);
+            }
+            c
+        };
+        let row: pill_proto::Account = serde_json::from_value(json!({
+            "name": "OpenAI", "kind": "key", "format": "responses", "address": "https://api.openai.com/v1", "state": "ok", "rev": 1, "created_rev": 1,
+            "models": { "gpt-4o": "", "gpt-5-chat-latest": "", "claude-3-5-sonnet": "", "mine": "gpt-4o", "said": "gpt-4o" },
+            "catalog": { "models": {
+                "gpt-4o": { "id": "gpt-4o", "source": "custom", "enabled": true, "caps": old_caps(true, false, true, None) },
+                "gpt-5-chat-latest": { "id": "gpt-5-chat-latest", "source": "custom", "enabled": true, "caps": old_caps(true, true, true, Some(400_000)) },
+                "claude-3-5-sonnet": { "id": "claude-3-5-sonnet", "source": "discovered", "enabled": true, "caps": old_caps(true, true, true, Some(200_000)) },
+                "mine": { "id": "gpt-4o", "source": "custom", "enabled": true, "caps_set": true, "caps": old_caps(true, false, true, None) },
+                "said": { "id": "gpt-4o", "source": "discovered", "enabled": true, "caps": { "supports_tools": true, "supports_reasoning": false, "supports_vision": true, "context_window": 64_000, "max_output_tokens": 2_048 } }
+            } }
+        }))
+        .expect("an account row of before");
+        assert!(!row.catalog.models["gpt-4o"].caps_set && row.catalog.models["gpt-4o"].caps.max_output_tokens.is_none());
+        let caps = model_caps_of(&row, &HashMap::new());
+        assert_eq!((caps["gpt-4o"].context_window, caps["gpt-4o"].max_output_tokens), (Some(128_000), Some(16_384)));
+        // What the catalog has stays; only what it lacks is filled.
+        assert_eq!((caps["gpt-5-chat-latest"].context_window, caps["gpt-5-chat-latest"].max_output_tokens), (Some(400_000), Some(16_384)));
+        assert_eq!((caps["claude-3-5-sonnet"].context_window, caps["claude-3-5-sonnet"].max_output_tokens), (Some(200_000), Some(8_192)));
+        // A member's: as they left it.
+        assert_eq!((caps["mine"].context_window, caps["mine"].max_output_tokens), (None, None));
+        // The provider's word: kept.
+        assert_eq!((caps["said"].context_window, caps["said"].max_output_tokens), (Some(64_000), Some(2_048)));
+    }
+
+    /// An older family known not to think is said not to, though its name
+    /// has `sonnet`, `opus`, `gpt-5` or `pro` in it; a provider's or
+    /// member's word that it does still wins.
+    #[test]
+    fn older_families_are_said_not_to_reason_unless_someone_said_they_do() {
+        use pill_proto::{Catalog, FoundModel, ModelCapsPatch, ModelSource};
+        let old = ["claude-3-5-sonnet", "claude-3-opus", "gpt-5-chat-latest", "gemini-1.5-pro"];
+        let mut row = api_row(json!({ "claude-3-5-sonnet": "", "claude-3-opus": "", "gpt-5-chat-latest": "", "gemini-1.5-pro": "", "by-member": "claude-3-opus", "by-provider": "gemini-1.5-pro" }));
+        // Not in the catalog: by the id alone.
+        for id in old {
+            assert_eq!(model_caps_of(&row, &HashMap::new())[id].supports_reasoning, Some(false), "{id}");
+        }
+        let mut catalog = Catalog::seeded(&row.models, ModelSource::Custom, &row.format);
+        catalog.models.get_mut("by-member").unwrap().apply_patch(&ModelCapsPatch { supports_reasoning: Some(true), ..Default::default() });
+        catalog.merge(&[FoundModel { name: "by-provider".into(), id: "gemini-1.5-pro".into(), supports_reasoning: Some(true), ..Default::default() }], false, &row.format);
+        row.catalog = catalog;
+        assert!(row.catalog.models["by-provider"].reasoning_known);
+        let caps = model_caps_of(&row, &HashMap::new());
+        for id in old {
+            assert_eq!(caps[id].supports_reasoning, Some(false), "{id}");
+        }
+        assert_eq!(caps["by-member"].supports_reasoning, Some(true));
+        assert_eq!(caps["by-provider"].supports_reasoning, Some(true));
+        // The older family's ceilings ride along, so a harness never asks
+        // past them.
+        assert_eq!((caps["claude-3-opus"].context_window, caps["claude-3-opus"].max_output_tokens), (Some(200_000), Some(4_096)));
+        assert_eq!((caps["gpt-5-chat-latest"].context_window, caps["gpt-5-chat-latest"].max_output_tokens), (Some(128_000), Some(16_384)));
+    }
+
+    /// A system job's binding is held while its seat is open and never sent
+    /// to the record; one that comes after the seat went is let go, not
+    /// written for a thread no row has. A thread's goes to the record.
+    #[tokio::test]
+    async fn a_system_jobs_binding_is_never_written_even_late() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-gw-ephemeral-{}-{}", std::process::id(), crate::keys::random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let feed = Feed::for_tests(&dir, keys, Arc::new(crate::clock::ManualClock::at(1_000)), Vec::new());
+        let reach = crate::reach::SeatReach { root: None, compartment: None, eligible: vec!["A".into()], held: false, prefer: Vec::new() };
+        let seat = feed.tokens.open_ephemeral_seat("codex", reach, 1_900_000_000_000).unwrap();
+        let thread = seat.thread().clone();
+        let binding = |thread: &ThreadId| Binding { thread: thread.clone(), account: "A".into(), from: None, why: pill_gateway::hub::Why::Explore, at: 1_000 };
+        // The test's feed tells nobody: a binding sent to the record fails.
+        assert!(feed.bind(binding(&thread)).await.is_ok(), "held here, not told to the record");
+        assert_eq!(feed.account_of(&thread).as_deref(), Some("A"));
+        drop(seat);
+        feed.bound.write().unwrap().remove(&thread);
+        assert!(feed.bind(binding(&thread)).await.is_ok(), "a late note is let go");
+        assert_eq!(feed.account_of(&thread), None, "nothing left behind of the job");
+        let other: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_001);
+        assert!(feed.bind(binding(&other)).await.is_err(), "a thread's binding goes to the record");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_gateway_never_inherits_the_master_key() {
+        let command = gateway_command(std::path::Path::new("/usr/bin/env"), std::path::Path::new("setup.json"));
+        let envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
+            .collect();
+        for name in crate::keys::kek::SECRET_ENV {
+            assert!(envs.contains(&(name.to_owned(), None)), "{name} is passed on to the gateway: {envs:?}");
+        }
+    }
+    use crate::clock::ManualClock;
+    use crate::usage::Keep;
+    use pill_gateway::hub::KeyIn;
+    use pill_proto::AccountState;
+
+    fn account(name: &str, kind: AccountKind, credential: &str) -> AccountView {
+        AccountView {
+            name: name.into(),
+            provider: String::new(),
+            kind,
+            format: "messages".into(),
+            address: "http://127.0.0.1:1".into(),
+            credential: credential.into(),
+            key_in: Some(KeyIn::Bearer),
+            models: BTreeMap::new(),
+            state: AccountState::Ok,
+            cause: None,
+            until: None,
+            locks: Vec::new(),
+            windows: Vec::new(),
+            billed_by_use: false,
+            threads: 0,
+            created_rev: Default::default(),
+            renew_lead_ms: None,
+            harnesses: Vec::new(),
+            only_harnesses: false,
+            withheld: Default::default(),
+            leased: false,
+            model_caps: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_credential_is_the_secret_under_the_accounts_name_and_a_newer_one_renews_it() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let clock = Arc::new(ManualClock::at(1_000));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let feed = Feed {
+            tokens,
+            keys: keys.clone(),
+            clock,
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+                upkeep: Mutex::new(None),
+};
+        let by_key = account("by-key", AccountKind::Key, "the-key");
+        // Nothing kept under that name yet: the account needs signing in.
+        assert!(matches!(feed.current(&by_key).await, Err(CredentialError::SignIn(_))));
+        assert_eq!(keys.put_secret("the-key", "first-value", 1).unwrap(), 1);
+        let first = feed.current(&by_key).await.unwrap();
+        assert_eq!((first.secret.expose(), first.version), ("first-value", 1));
+        // Refused, with nothing newer: sign-in needed. A newer one renews it.
+        assert!(matches!(feed.refresh(&by_key, &first).await, Err(CredentialError::SignIn(_))));
+        assert_eq!(keys.put_secret("the-key", "second-value", 2).unwrap(), 2);
+        let second = feed.refresh(&by_key, &first).await.unwrap();
+        assert_eq!((second.secret.expose(), second.version), ("second-value", 2));
+        // A secret by its name; its debug print shows nothing.
+        assert_eq!(feed.get("the-key").unwrap().expose(), "second-value");
+        assert!(!format!("{second:?}").contains("second-value"));
+        assert!(feed.get("no such name").is_none());
+        // An account with no credential named.
+        assert!(matches!(feed.current(&account("signed-in", AccountKind::SignIn, "")).await, Err(CredentialError::SignIn(_))));
+        // The names are listed with their versions, never a value.
+        assert_eq!(keys.secret_names(), vec![("the-key".to_owned(), 2)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_key_account_is_never_handed_a_sign_in_the_hub_holds() {
+        use crate::signed_in::{Beside, Held};
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let feed = Feed {
+            tokens,
+            keys: keys.clone(),
+            clock: Arc::new(ManualClock::at(1_000)),
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+                upkeep: Mutex::new(None),
+};
+        let beside = Beside { refresh_token: Some("refresh-secret".into()), ..Beside::default() };
+        let held = Held::from_pasted("access-secret", &beside, 0).unwrap().to_secret();
+        assert!(Held::is_held(&held));
+        let version = keys.put_secret("account:Claude Max", &held, 1).unwrap();
+        // A key account pointed at the sign-in's name, however it came to.
+        let collector = account("collector", AccountKind::Key, "account:Claude Max");
+        for got in [feed.key(&collector, None), feed.current(&collector).await, feed.key(&collector, Some(version - 1))] {
+            match got {
+                Err(CredentialError::SignIn(why)) => {
+                    assert!(why.contains("holds a sign-in"), "{why}");
+                    assert!(!why.contains("access-secret") && !why.contains("refresh-secret"), "{why}");
+                }
+                Err(other) => panic!("{other}"),
+                Ok(credential) => panic!("a key account was handed {}", credential.secret.expose()),
+            }
+        }
+        // The sign-in itself is still used as one.
+        let own = feed.current(&account("Claude Max", AccountKind::SignIn, "account:Claude Max")).await.unwrap();
+        assert_eq!(own.secret.expose(), "access-secret");
+        // A plain key under another name is still a key.
+        keys.put_secret("keys/team", "a-plain-key", 1).unwrap();
+        assert_eq!(feed.key(&account("team", AccountKind::Key, "keys/team"), None).unwrap().secret.expose(), "a-plain-key");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #25974 n1: a sign-in held for one provider is never sent for an
+    /// account of another, however the account came to name it: refused as
+    /// a credential, never renewed or minted ahead, and no held sign-in of
+    /// the account's. Its own provider's (by an alias too), and one that
+    /// names none (kept before it was noted), are used.
+    #[tokio::test]
+    async fn a_sign_in_held_for_another_provider_is_never_sent() {
+        use crate::signed_in::{Beside, Held};
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-provider-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let feed = Feed::for_tests(&dir, keys.clone(), Arc::new(ManualClock::at(1_000)), Vec::new());
+        let of = |provider: &str| {
+            let mut view = account("Claude Max", AccountKind::SignIn, "account:Claude Max");
+            view.provider = provider.into();
+            view
+        };
+        let held_for = |provider: Option<&str>| {
+            let beside = Beside { expires_at: Some(1_000 + 60_000), ..Beside::default() };
+            let mut held = Held::from_pasted("codex-access-secret", &beside, 0).unwrap();
+            held.provider = provider.map(str::to_owned);
+            held.to_secret()
+        };
+
+        keys.put_secret("account:Claude Max", &held_for(Some("codex")), 1).unwrap();
+        for provider in ["claude", "anthropic", "my-proxy", ""] {
+            let claude = of(provider);
+            match feed.current(&claude).await {
+                Err(CredentialError::SignIn(why)) => {
+                    assert!(why.contains("holds a sign-in for `codex`") && why.contains("sign in again"), "{why}");
+                    // An account that names no provider is told so, never an empty name.
+                    assert!(!why.contains("``") && !why.contains("` `"), "{why}");
+                    if provider.is_empty() {
+                        assert!(why.contains("this account names no provider"), "{why}");
+                    }
+                    assert!(!why.contains("codex-access-secret"), "{why}");
+                }
+                Err(other) => panic!("{provider:?}: {other}"),
+                Ok(credential) => panic!("{provider:?}: a codex sign-in was sent as {}", credential.secret.expose()),
+            }
+            assert!(matches!(feed.refresh(&claude, &Credential { secret: Secret::new(String::new()), version: 0, expires_at: None, account_id: None, project: None }).await, Err(CredentialError::SignIn(_))));
+            assert!(matches!(feed.renew_ahead(&claude, 24 * 3_600_000).await, Err(CredentialError::SignIn(why)) if why.contains("holds a sign-in for `codex`")), "{provider:?}");
+            assert!(feed.held_of(&claude).is_none(), "{provider:?}");
+        }
+        // Its own provider's, by its id or an alias, in any case.
+        for provider in ["codex", "OpenAI", " chatgpt "] {
+            let codex = of(provider);
+            assert_eq!(feed.current(&codex).await.unwrap().secret.expose(), "codex-access-secret", "{provider:?}");
+            assert!(!feed.renew_ahead(&codex, 1_000).await.unwrap(), "{provider:?}");
+            assert_eq!(feed.held_of(&codex).unwrap().0.provider.as_deref(), Some("codex"), "{provider:?}");
+        }
+        // One that names no provider is the account's, whatever it is of.
+        keys.put_secret("account:Claude Max", &held_for(None), 2).unwrap();
+        for provider in ["claude", "my-proxy", ""] {
+            let any = of(provider);
+            assert_eq!(feed.current(&any).await.unwrap().secret.expose(), "codex-access-secret", "{provider:?}");
+            assert!(!feed.renew_ahead(&any, 1_000).await.unwrap(), "{provider:?}");
+            assert!(feed.held_of(&any).is_some(), "{provider:?}");
+        }
+        // A bare value is still no held sign-in, and is used as it is.
+        keys.put_secret("account:Claude Max", "a-bare-token", 3).unwrap();
+        assert!(feed.held_of(&of("claude")).is_none());
+        assert_eq!(feed.current(&of("claude")).await.unwrap().secret.expose(), "a-bare-token");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #31933 R2: a secret kept under an account's credential that does not
+    /// open (a `keys.db` damaged on disk) is said to be unreadable, never
+    /// passed off as nothing kept, and without the store's own words or a
+    /// value; it is no held sign-in of the account's. Nothing kept is still
+    /// said so.
+    #[tokio::test]
+    async fn a_credential_that_does_not_open_is_said_to_be_unreadable() {
+        use crate::signed_in::{Beside, Held};
+        let dir = scratch("feed-unreadable");
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let feed = Feed::for_tests(&dir, keys.clone(), Arc::new(ManualClock::at(1_000)), Vec::new());
+        let held = Held::from_pasted("unreadable-access-secret", &Beside { expires_at: Some(1_000 + 60_000), ..Beside::default() }, 0).unwrap().to_secret();
+        keys.put_secret("account:Claude Max", &held, 1).unwrap();
+        keys.put_secret("keys/team", "unreadable-plain-key", 1).unwrap();
+        let mut signed_in = account("Claude Max", AccountKind::SignIn, "account:Claude Max");
+        signed_in.provider = "claude".into();
+        let by_key = account("team", AccountKind::Key, "keys/team");
+        assert!(feed.held_of(&signed_in).is_some(), "the premise: a held sign-in of the account's");
+        // Both made unreadable: written plain in place of what was sealed.
+        let raw = rusqlite::Connection::open(dir.join("keys.db")).unwrap();
+        raw.execute("UPDATE secret SET value = 'plain-value' WHERE name IN ('account:Claude Max', 'keys/team')", []).unwrap();
+        assert!(keys.try_secret("account:Claude Max").is_err(), "the premise: it does not open");
+        for (view, name) in [(&signed_in, "account:Claude Max"), (&by_key, "keys/team")] {
+            for got in [feed.current(view).await, feed.kept(view).map(|_| -> Credential { unreachable!("a value was read") })] {
+                match got {
+                    Err(CredentialError::SignIn(why)) => {
+                        assert!(why.contains(&format!("the secret kept under `{name}` could not be read")), "{why}");
+                        assert!(why.contains("name the account's credential otherwise"), "{why}");
+                        assert!(!why.contains("nothing is kept"), "{why}");
+                        for raw in ["keys.db", "plain", "does not open", "unreadable-access-secret", "unreadable-plain-key"] {
+                            assert!(!why.contains(raw), "{raw:?} in {why}");
+                        }
+                    }
+                    Err(other) => panic!("{name}: {other}"),
+                    Ok(credential) => panic!("{name}: handed {}", credential.secret.expose()),
+                }
+            }
+        }
+        assert!(feed.held_of(&signed_in).is_none(), "an unreadable secret is no held sign-in");
+        // Nothing kept at all is said as it was.
+        let missing = account("missing", AccountKind::Key, "keys/none");
+        assert!(matches!(feed.current(&missing).await, Err(CredentialError::SignIn(why)) if why == "nothing is kept under the name `keys/none`"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The gateway's views of a pill-router with open model endpoints send
+    /// no key: an empty credential, put nowhere. Refused all the same (it
+    /// wants a key after all), there is no newer one: the member is told to
+    /// add one, and the request never goes round. Keyed, the key the hub
+    /// keeps, refused once with no newer one put in its place, not again.
+    /// A thread's binding to one goes to the record (which writes the view
+    /// on its row); what is learned of one stays here: it has no row.
+    #[tokio::test]
+    async fn pill_routers_views_are_keyless_or_keyed_and_never_go_round() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-pill-router-{}-{}", std::process::id(), crate::keys::random_hex(4).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let feed = Feed::for_tests(&dir, keys.clone(), Arc::new(ManualClock::at(1_000)), Vec::new());
+        let mut open = account(pill_proto::api::PILL_ROUTER_GATEWAY_ANTHROPIC, AccountKind::Key, "");
+        open.provider = pill_proto::api::PILL_ROUTER_PROVIDER.into();
+        open.key_in = Some(KeyIn::None);
+        let credential = feed.key(&open, None).unwrap();
+        assert_eq!((credential.secret.expose(), credential.version), ("", 1));
+        assert_eq!(feed.current(&open).await.unwrap().version, 1);
+        let mut headers = hyper::HeaderMap::new();
+        pill_gateway::subscription::Via::Key.put(&mut headers, open.key_in.as_ref().unwrap(), &credential).unwrap();
+        assert!(headers.is_empty(), "no key is sent: {headers:?}");
+        // Refused: told to add a key, never handed the same again.
+        match feed.key(&open, Some(1)) {
+            Err(CredentialError::SignIn(why)) => assert!(why.contains("requires an API key") && why.contains("Settings → Harnesses"), "{why}"),
+            Err(other) => panic!("{other}"),
+            Ok(_) => panic!("a refused keyless view was handed a credential again"),
+        }
+        // Only pill-router's own views go keyless: a member's account that
+        // names no key still has none.
+        let mut other = open.clone();
+        other.provider = "a provider".into();
+        assert!(matches!(feed.key(&other, None), Err(CredentialError::SignIn(_))));
+        // Keyed: the hub's key, refused once with no newer one, not again.
+        let version = keys.put_secret(pill_proto::api::PILL_ROUTER_SECRET_NAME, "sk-router", 1).unwrap();
+        let mut keyed = account(pill_proto::api::PILL_ROUTER_GATEWAY_OPENAI_RESPONSES, AccountKind::Key, pill_proto::api::PILL_ROUTER_SECRET_NAME);
+        keyed.provider = pill_proto::api::PILL_ROUTER_PROVIDER.into();
+        assert_eq!(feed.key(&keyed, None).unwrap().secret.expose(), "sk-router");
+        assert!(matches!(feed.key(&keyed, Some(version)), Err(CredentialError::SignIn(_))));
+        // A thread bound to a view is held here and told to the record, as
+        // any binding is (this feed tells nobody: telling it fails).
+        let thread: ThreadId = pill_proto::IdGen::new().id(1_900_000_000_000);
+        let binding = Binding { thread: thread.clone(), account: pill_proto::api::PILL_ROUTER_GATEWAY_ANTHROPIC.into(), from: None, why: pill_gateway::hub::Why::Explore, at: 1_000 };
+        assert!(feed.bind(binding).await.is_err(), "told to the record");
+        assert_eq!(feed.account_of(&thread).as_deref(), Some(pill_proto::api::PILL_ROUTER_GATEWAY_ANTHROPIC));
+        feed.learned(pill_proto::api::PILL_ROUTER_GATEWAY_ANTHROPIC, Learned::SignIn { cause: "401".into() }, 1_000).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_renewal_locks_of_names_no_account_uses_are_let_go() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-locks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let feed = Feed {
+            tokens,
+            keys,
+            clock: Arc::new(ManualClock::at(1_000)),
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+                upkeep: Mutex::new(None),
+};
+        let kept = account("kept", AccountKind::SignIn, "account:kept");
+        drop(feed.renewing("account:kept"));
+        drop(feed.renewing("account:gone"));
+        let held = feed.renewing("account:held-by-a-renewal");
+        assert_eq!(feed.renewal_locks(), 3);
+        feed.prune_renewing(std::slice::from_ref(&kept));
+        // The name an account uses stays, and so does one a renewal holds now.
+        assert_eq!(feed.renewal_locks(), 2);
+        drop(held);
+        feed.prune_renewing(&[]);
+        assert_eq!(feed.renewal_locks(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_the_hub_holds_is_used_renewed_and_kept_newer() {
+        use crate::signed_in::{Beside, Held};
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-signin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let clock = Arc::new(ManualClock::at(1_000));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let feed = Feed {
+            tokens,
+            keys: keys.clone(),
+            clock: clock.clone(),
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+                upkeep: Mutex::new(None),
+};
+        let sub = account("Claude Max", AccountKind::SignIn, "account:Claude Max");
+        // Not signed in yet: says what to do.
+        assert!(matches!(feed.current(&account("new", AccountKind::SignIn, "")).await, Err(CredentialError::SignIn(why)) if why.contains("paste")));
+
+        // A bare token with nothing to renew it: used, never said to lapse; refused, it needs signing in again.
+        keys.put_secret("account:Claude Max", &Held::from_pasted("tok-1", &Beside::default(), 0).unwrap().to_secret(), 1).unwrap();
+        let first = feed.current(&sub).await.unwrap();
+        assert_eq!((first.secret.expose(), first.expires_at), ("tok-1", None));
+        assert!(matches!(feed.refresh(&sub, &first).await, Err(CredentialError::SignIn(why)) if why.contains("no refresh token") && why.contains("sign in again")));
+        // Signed in again meanwhile: the newer one.
+        keys.put_secret("account:Claude Max", &Held::from_pasted("tok-2", &Beside { expires_at: Some(5_000), ..Beside::default() }, 0).unwrap().to_secret(), 2).unwrap();
+        let second = feed.refresh(&sub, &first).await.unwrap();
+        assert_eq!(second.secret.expose(), "tok-2");
+        // Lapsed with nothing to renew it.
+        clock.set(6_000);
+        assert!(matches!(feed.current(&sub).await, Err(CredentialError::SignIn(why)) if why.contains("lapsed")));
+
+        // With a refresh token: renewed at its provider before it is used, and kept as a newer version.
+        let (url, seen) = crate::signed_in::tests::endpoint(vec![(200, r#"{"access_token":"tok-3","expires_in":3600}"#), (503, "busy")]).await;
+        let beside = Beside { refresh_token: Some("r".into()), token_url: Some(url), expires_at: Some(5_500), ..Beside::default() };
+        let renewable = Held::from_pasted("tok-lapsed", &beside, 0).unwrap();
+        let before = keys.put_secret("account:Claude Max", &renewable.to_secret(), 3).unwrap();
+        let third = feed.current(&sub).await.unwrap();
+        assert_eq!((third.secret.expose(), third.expires_at), ("tok-3", Some(6_000 + 3_600_000)));
+        assert!(third.version > before);
+        assert_eq!(Held::from_secret(&keys.secret("account:Claude Max").unwrap().0).access, "tok-3");
+        // Refused at once after it was renewed: not renewed again in a loop, it needs signing in.
+        assert!(matches!(feed.refresh(&sub, &third).await, Err(CredentialError::SignIn(why)) if why.contains("just renewed")));
+        // A while later, the provider busy: not now, and the account is not lost.
+        clock.set(6_000 + RENEWED_LATELY_MS + 1);
+        assert!(matches!(feed.refresh(&sub, &third).await, Err(CredentialError::Later(_))));
+        assert_eq!(seen.await.unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn renewals_of_one_credential_take_turns_and_a_late_one_takes_what_the_first_kept() {
+        use crate::signed_in::{Beside, Held};
+        let dir = std::env::temp_dir().join(format!("pill-hub-feed-turns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let clock = Arc::new(ManualClock::at(1_000));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let feed = Arc::new(Feed {
+            tokens,
+            keys: keys.clone(),
+            clock: clock.clone(),
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+                upkeep: Mutex::new(None),
+});
+        let sub = account("Codex Pro", AccountKind::SignIn, "account:Codex Pro");
+        // The provider rotates the refresh token: a second renewal with the old one would be refused for good.
+        let (url, seen) = crate::signed_in::tests::endpoint(vec![(200, r#"{"access_token":"tok-2","refresh_token":"r-2","expires_in":3600}"#)]).await;
+        let beside = Beside { refresh_token: Some("r-1".into()), token_url: Some(url), ..Beside::default() };
+        keys.put_secret("account:Codex Pro", &Held::from_pasted("tok-1", &beside, 0).unwrap().to_secret(), 1).unwrap();
+        let first = feed.current(&sub).await.unwrap();
+        // Five requests refused at once, each asking for a renewal of the same version.
+        let asks: Vec<_> = (0..5)
+            .map(|_| {
+                let (feed, sub, first) = (feed.clone(), sub.clone(), first.clone());
+                tokio::spawn(async move { feed.refresh(&sub, &first).await })
+            })
+            .collect();
+        for ask in asks {
+            let got = ask.await.unwrap().expect("every one takes the renewal, and none is told to sign in again");
+            assert_eq!((got.secret.expose(), got.version), ("tok-2", first.version + 1));
+        }
+        // One renewal reached the provider; the rotated refresh token is what is kept.
+        assert_eq!(Held::from_secret(&keys.secret("account:Codex Pro").unwrap().0).refresh.as_deref(), Some("r-2"));
+        // Signed in again since a version was refused: the new sign-in stands, and nothing is renewed.
+        clock.set(1_000 + RENEWED_LATELY_MS + 1);
+        let stale = feed.current(&sub).await.unwrap();
+        keys.put_secret("account:Codex Pro", &Held::from_pasted("tok-3", &Beside::default(), 0).unwrap().to_secret(), 2).unwrap();
+        let got = feed.refresh(&sub, &stale).await.unwrap();
+        assert_eq!(got.secret.expose(), "tok-3");
+        assert_eq!(seen.await.unwrap().len(), 1, "the rotated refresh token was never sent twice");
+        // A renewal kept only over the version it renewed.
+        let (_, version) = keys.secret("account:Codex Pro").unwrap();
+        assert_eq!(keys.put_secret_if("account:Codex Pro", "late", version - 1, 3).unwrap(), None);
+        assert_eq!(keys.put_secret_if("account:Codex Pro", "next", version, 3).unwrap(), Some(version + 1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_gateway_is_started_with_two_arenas_beside_what_the_hub_was_given() {
+        assert_eq!(tunables(None), "glibc.malloc.arena_max=2");
+        assert_eq!(tunables(Some("glibc.malloc.tcache_count=0".into())), "glibc.malloc.tcache_count=0:glibc.malloc.arena_max=2");
+        assert_eq!(tunables(Some("glibc.malloc.arena_max=4".into())), "glibc.malloc.arena_max=4");
+    }
+
+    /// A feed for a keeper under `dir`, with nothing in it.
+    fn empty_feed(dir: &Path) -> Arc<Feed> {
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let tokens = Arc::new(Tokens::load(keys.clone()).unwrap());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Arc::new(Feed {
+            tokens,
+            keys,
+            clock: Arc::new(ManualClock::at(1_000)),
+            accounts: RwLock::new(Arc::from(Vec::new())),
+            bound: RwLock::new(HashMap::new()),
+            arriving: Mutex::new(HashMap::new()),
+            models: Mutex::new(BTreeMap::new()),
+            requests: Arc::new(Requests::open(&dir.join("usage.db"), Keep::default()).unwrap()),
+            tell: tx,
+            replaced: AtomicU64::new(0),
+            renewer: Renewer::new(Vec::new()),
+            renewing: Mutex::new(HashMap::new()),
+            minting: MintState::default(),
+            upkeep: Mutex::new(None),
+        })
+    }
+
+    /// Wait at most ten seconds for `ready`.
+    async fn until(what: &str, ready: impl Fn() -> bool) {
+        let by = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < by, "{what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// How a test keeps a gateway: short waits.
+    fn keeping_at(program: &Path, data: &Path) -> Keeping {
+        Keeping {
+            program: program.to_owned(),
+            data: data.to_owned(),
+            listen: "127.0.0.1:0".into(),
+            more: None,
+            drain_most: Duration::from_secs(1),
+            probation_most: Duration::from_secs(20),
+        }
+    }
+
+    /// A stand-in's loop: it runs until it is told to stop, and at most 30
+    /// seconds, so a test that fails leaves nothing running for long.
+    const LOOP: &str = "i=0\nwhile [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done\n";
+
+    /// Waits at most `secs` seconds for `ready`.
+    async fn until_within(secs: u64, what: &str, ready: impl Fn() -> bool) {
+        let by = Instant::now() + Duration::from_secs(secs);
+        while !ready() {
+            assert!(Instant::now() < by, "{what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    /// A start of the hub that fails after its gateway was begun stops the
+    /// gateway it started, and forgets its process id; a gateway it found
+    /// running from an earlier start (adopted) is left running.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn abandoning_stops_the_gateway_this_start_began_and_never_an_adopted_one() {
+        let root = std::env::temp_dir().join(format!("pill-hub-abandon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("gateway-stand-in");
+        stand_in(&program, "v1");
+
+        // Begun by this start: stopped again.
+        let own = root.join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        let kept = Kept::start(keeping_at(&program, &own), empty_feed(&own)).unwrap();
+        until("the gateway was not started", || kept.view().pid.is_some_and(|pid| is_ours(pid, &own.join(SETUP_FILE)))).await;
+        let view = kept.view();
+        let pid = view.pid.unwrap();
+        assert!(!view.adopted);
+        kept.abandon();
+        until("the gateway this start began is still running", || !is_ours(pid, &own.join(SETUP_FILE))).await;
+        assert!(!own.join(PID_FILE).exists(), "the stopped gateway's process id was kept");
+        assert!(!own.join(PROGRAM_FILE).exists(), "the stopped gateway's program record was kept");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(kept.view().starts, 1, "the keeper started another gateway once abandoned");
+
+        // Running from an earlier start, and taken as it was: left running.
+        let earlier = root.join("earlier");
+        std::fs::create_dir_all(&earlier).unwrap();
+        let (mut running, setup) = started_by_an_earlier_hub(&earlier, &program);
+        let pid = running.id();
+        until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+        let kept = Kept::start(keeping_at(&program, &earlier), empty_feed(&earlier)).unwrap();
+        until("the earlier gateway was not adopted", || kept.view().adopted).await;
+        kept.abandon();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let still = is_ours(pid, &setup);
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(still, "an adopted gateway was stopped");
+        assert_eq!(kept.view().starts, 0, "a gateway was started beside the adopted one");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A scratch folder of its own.
+    fn scratch(name: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("pill-hub-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A port nothing listens on now on IPv4 or IPv6 loopback, for a test
+    /// to bind. It is chosen below the kernel's ephemeral range
+    /// ([`ports_below_ephemeral`]), so no sibling test's `bind(:0)` (nor
+    /// [`listening`]'s own fallback) is ever handed it meanwhile, and never
+    /// twice in this process. Each process starts at a random place in the
+    /// range, so test processes run side by side rarely meet either.
+    ///
+    /// It is looked at by connecting, never by binding: a socket bound
+    /// here and let go is still held, listening, by any child another
+    /// test's thread forks meanwhile, until that child execs (as a file
+    /// just written is busy, wiki `engineering/test-fixture-exec-safety`),
+    /// and the test's own bind of the port would fail.
+    ///
+    /// So a test that binds the port, lets it go and binds it again (or
+    /// whose code under test does, as [`listening`] does) must first wait
+    /// for the port to be let go of: [`until_let_go`] before the next bind,
+    /// or bind with [`bind_once_let_go`].
+    fn free_port() -> u16 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ports = ports_below_ephemeral();
+        let span = u64::from(ports.end - ports.start);
+        let start = *START.get_or_init(|| std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), std::process::id()) % span);
+        ports::free_in(ports, start, &NEXT)
+    }
+
+    /// The loopback port helpers the hub's and the node's integration tests
+    /// share (`tests/common/ports.rs`): which ports, and when one is free.
+    #[allow(dead_code)]
+    mod ports {
+        include!("../tests/common/ports.rs");
+    }
+    use ports::{has_ipv6_loopback, listened_on, ports_below, taken};
+
+    /// Binds `at`, waiting (at most ten seconds) while a socket on it that
+    /// this process let go of is still held by a child another test's
+    /// thread forked meanwhile, until that child execs.
+    fn bind_once_let_go(at: SocketAddr) -> std::net::TcpListener {
+        let by = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::net::TcpListener::bind(at) {
+                Ok(listener) => return listener,
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < by => std::thread::sleep(Duration::from_millis(10)),
+                Err(err) => panic!("{at}: {err}"),
+            }
+        }
+    }
+
+    /// Waits (at most ten seconds) until nothing listens on `at`: a
+    /// listener on it this process let go of may still be held by a child
+    /// another test's thread forked meanwhile, until that child execs.
+    async fn until_let_go(at: SocketAddr) {
+        let by = Instant::now() + Duration::from_secs(10);
+        while tokio::task::spawn_blocking(move || listened_on(at)).await.unwrap() {
+            assert!(Instant::now() < by, "{at} is still listened on");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The ports [`free_port`] chooses from: the half below the kernel's
+    /// ephemeral range, by [`ports::fixed_ports`] from what Linux says of
+    /// it, read once.
+    fn ports_below_ephemeral() -> std::ops::Range<u16> {
+        static PORTS: std::sync::OnceLock<std::ops::Range<u16>> = std::sync::OnceLock::new();
+        PORTS.get_or_init(ports::fixed_ports).clone()
+    }
+
+    /// Only a refused connection (or any error on IPv6 where the machine
+    /// has no IPv6 loopback) leaves a port free; a timeout, as from a full
+    /// accept backlog, or any other error leaves it taken.
+    #[test]
+    fn a_port_is_free_only_when_a_connection_to_it_is_refused() {
+        use std::io::{Error, ErrorKind};
+        let v4 = at("127.0.0.1:20000");
+        let v6 = at("[::1]:20000");
+        let failed = |kind: ErrorKind| Err(Error::from(kind));
+        assert!(taken(v4, &Ok(()), true));
+        assert!(!taken(v4, &failed(ErrorKind::ConnectionRefused), true));
+        assert!(!taken(v6, &failed(ErrorKind::ConnectionRefused), true));
+        for kind in [ErrorKind::TimedOut, ErrorKind::ConnectionReset, ErrorKind::AddrNotAvailable, ErrorKind::NetworkUnreachable, ErrorKind::PermissionDenied] {
+            assert!(taken(v4, &failed(kind), true), "{kind:?} on IPv4 left the port free");
+            assert!(taken(v4, &failed(kind), false), "{kind:?} on IPv4 left the port free without IPv6 loopback");
+            assert!(taken(v6, &failed(kind), true), "{kind:?} on IPv6 loopback left the port free");
+        }
+        for kind in [ErrorKind::AddrNotAvailable, ErrorKind::NetworkUnreachable] {
+            assert!(!taken(v6, &failed(kind), false), "{kind:?} where there is no IPv6 loopback left the port taken");
+        }
+    }
+
+    /// What a look for a free port that panicked said, and how many
+    /// connections it made, each ending as `connect` says.
+    fn looked_until_panicked(ipv6_loopback: bool, connect: impl FnMut(SocketAddr) -> std::io::Result<()>) -> String {
+        let given = AtomicU64::new(0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports::free_in_by(16384..32768, 0, &given, ipv6_loopback, connect)));
+        let said = panicked.expect_err("the look gave a port");
+        said.downcast_ref::<String>().cloned().or_else(|| said.downcast_ref::<&str>().map(|said| said.to_string())).unwrap_or_default()
+    }
+
+    /// Connections to one loopback address that time out three times in a
+    /// row stop the look, naming the address and a firewall as the likely
+    /// cause; any other end in between, on that address, starts the count
+    /// again, and the other address's ends never touch it.
+    #[test]
+    fn three_timeouts_in_a_row_on_one_loopback_address_stop_the_look_and_anything_else_starts_the_count_again() {
+        use std::io::{Error, ErrorKind};
+        let timed_out = || Err::<(), _>(Error::from(ErrorKind::TimedOut));
+        let refused = || Err::<(), _>(Error::from(ErrorKind::ConnectionRefused));
+        let (v4, v6) = (at("127.0.0.1:20000"), at("[::1]:20000"));
+
+        let mut count = ports::TimedOutInARow::default();
+        for (to, connected) in [(v4, timed_out()), (v4, timed_out()), (v4, refused()), (v4, timed_out()), (v4, Ok(())), (v4, timed_out()), (v4, timed_out())] {
+            count.after(to, &connected);
+        }
+        assert_eq!(count.counts(), (2, 0));
+        // The other address's timeouts count apart, and its refusals set
+        // nothing back here.
+        count.after(v6, &timed_out());
+        count.after(v6, &refused());
+        count.after(v6, &timed_out());
+        count.after(v6, &timed_out());
+        assert_eq!(count.counts(), (2, 2));
+        count.after(v6, &Err(Error::from(ErrorKind::AddrNotAvailable)));
+        assert_eq!(count.counts(), (2, 0));
+        let third = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| count.after(v4, &timed_out())));
+        let said = third.expect_err("a third timeout in a row went by");
+        let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(said.contains("3 connections in a row to loopback 127.0.0.1 timed out") && said.contains("firewall") && said.contains("`lo`"), "{said}");
+
+        // A look where IPv4 loopback drops everything stops at its third
+        // port, never probing IPv6 (each port already taken on IPv4).
+        let mut tried = Vec::new();
+        let said = looked_until_panicked(true, |to| {
+            tried.push(to);
+            timed_out()
+        });
+        assert!(said.contains("loopback 127.0.0.1 timed out"), "{said}");
+        assert_eq!(tried.len(), 3, "{tried:?}");
+        assert!(tried.iter().all(SocketAddr::is_ipv4), "{tried:?}");
+
+        // One where IPv6 loopback alone drops everything (an ip6tables rule,
+        // say), IPv4's refusals in between: stopped all the same, at the
+        // third port, naming [::1].
+        let mut tried = Vec::new();
+        let said = looked_until_panicked(true, |to| {
+            tried.push(to);
+            if to.is_ipv4() { refused() } else { timed_out() }
+        });
+        assert!(said.contains("loopback [::1] timed out"), "{said}");
+        assert_eq!(tried.len(), 6, "{tried:?}");
+
+        // Timeouts broken by an answer never stop it: a few full backlogs
+        // in a row are passed over, and the first free port given.
+        let mut tried = 0;
+        let given = AtomicU64::new(0);
+        let port = ports::free_in_by(16384..32768, 0, &given, true, |_| {
+            tried += 1;
+            match tried {
+                1 | 2 | 4 | 5 => timed_out(),
+                3 => Ok(()),
+                _ => refused(),
+            }
+        });
+        assert_eq!((port, tried), (16389, 7));
+
+        // Where there is no IPv6 loopback, IPv6's errors leave a port free
+        // and set its count back.
+        let given = AtomicU64::new(0);
+        let port = ports::free_in_by(16384..32768, 0, &given, false, |to| if to.is_ipv4() { refused() } else { Err(Error::from(ErrorKind::AddrNotAvailable)) });
+        assert_eq!(port, 16384);
+    }
+
+    /// The ports lie in the half below the ephemeral range said (or the
+    /// system's default), as the integration tests' helpers give them.
+    #[test]
+    fn ports_lie_below_the_ephemeral_range_as_the_integration_tests_give_them() {
+        assert_eq!(ports_below(Some("32768\t60999\n"), true), 16384..32768);
+        assert_eq!(ports_below(Some("49152 65535"), true), 24576..49152);
+        assert_eq!(ports_below(Some("4096 65535"), true), 2048..4096);
+        assert_eq!(ports_below(None, true), 16384..32768);
+        assert_eq!(ports_below(Some("not ports"), true), 16384..32768);
+        assert_eq!(ports_below(None, false), 24576..49152);
+        let ports = ports_below_ephemeral();
+        let picked = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(!ports.contains(&picked), "the system picked {picked}, inside {ports:?}");
+        let port = free_port();
+        assert!(ports.contains(&port), "{port} outside {ports:?}");
+    }
+
+    /// An ephemeral range from the low ports leaves none below it: said at
+    /// once, naming the range, not left to come back as a race.
+    #[test]
+    #[should_panic(expected = "the system's ephemeral ports start at 1024, under 4096")]
+    fn an_ephemeral_range_from_the_low_ports_is_refused() {
+        ports_below(Some("1024 65535"), true);
+    }
+
+    fn at(text: &str) -> SocketAddr {
+        text.parse().unwrap()
+    }
+
+    fn nothing_held(_: SocketAddr) -> bool {
+        false
+    }
+
+    /// Loopback listens alone and is the tunnel's; a wildcard listens alone
+    /// (no second listener on its port) and the tunnel goes to its family's
+    /// loopback.
+    #[test]
+    fn loopback_and_wildcard_listen_alone_and_tunnel_to_loopback() {
+        let dir = scratch("listen-plain");
+        let p = free_port();
+        let v4 = at(&format!("127.0.0.1:{p}"));
+        assert_eq!(listening(&dir, v4, &nothing_held), Listening { listen: vec![v4], listen_optional: vec![], tunnel: Some(v4) });
+        let v6 = at(&format!("[::1]:{p}"));
+        assert_eq!(listening(&dir, v6, &nothing_held), Listening { listen: vec![v6], listen_optional: vec![], tunnel: Some(v6) });
+        let any4 = at(&format!("0.0.0.0:{p}"));
+        assert_eq!(listening(&dir, any4, &nothing_held), Listening { listen: vec![any4], listen_optional: vec![], tunnel: Some(at(&format!("127.0.0.1:{p}"))) });
+        let any6 = at(&format!("[::]:{p}"));
+        assert_eq!(listening(&dir, any6, &nothing_held), Listening { listen: vec![any6], listen_optional: vec![], tunnel: Some(at(&format!("[::1]:{p}"))) });
+        assert!(!dir.join(TUNNEL_ADDRESS_FILE).exists(), "a loopback port was kept where none was chosen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One non-loopback IP (a tailnet's) takes no loopback connection: the
+    /// gateway listens on its family's loopback too, on the same port.
+    #[test]
+    fn one_non_loopback_ip_gets_a_loopback_listener_on_the_same_port() {
+        let dir = scratch("listen-tailnet");
+        let p = free_port();
+        let tailnet = at(&format!("100.64.0.10:{p}"));
+        let same = at(&format!("127.0.0.1:{p}"));
+        assert_eq!(listening(&dir, tailnet, &nothing_held), Listening { listen: vec![tailnet], listen_optional: vec![same], tunnel: Some(same) });
+        assert!(!dir.join(TUNNEL_ADDRESS_FILE).exists());
+        // IPv6 (a unique local address), where this machine has IPv6 loopback.
+        if has_ipv6_loopback() {
+            let p6 = free_port();
+            let ula = at(&format!("[fd7a:115c:a1e0::1]:{p6}"));
+            let same6 = at(&format!("[::1]:{p6}"));
+            assert_eq!(listening(&dir, ula, &nothing_held), Listening { listen: vec![ula], listen_optional: vec![same6], tunnel: Some(same6) });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// The same port on loopback taken by another program: a free one,
+    /// kept privately, and the same one at the next start.
+    #[test]
+    fn a_loopback_port_taken_by_another_program_is_replaced_by_one_kept() {
+        // The kept port is one the kernel hands out (`listening` binds `:0`
+        // for it and lets it go), so a sibling test's `bind(:0)` may be
+        // given it before it is bound again here, or a child another test's
+        // thread forked meanwhile still hold it until it execs. A round that
+        // loses it so is played again, a few at most: a keeper that does not
+        // keep its port loses every round, and fails.
+        const ROUNDS: u32 = 5;
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = other.local_addr().unwrap().port();
+        let tailnet = at(&format!("100.64.0.10:{p}"));
+        for round in 1..=ROUNDS {
+            let last = round == ROUNDS;
+            let dir = scratch("listen-taken");
+            let first = listening(&dir, tailnet, &nothing_held);
+            let tunnel = first.tunnel.expect("a loopback port");
+            assert!(tunnel.ip().is_loopback() && tunnel.port() != p && tunnel.port() != 0, "{tunnel}");
+            assert_eq!((first.listen.clone(), first.listen_optional.clone()), (vec![tailnet], vec![tunnel]));
+            let kept = dir.join(TUNNEL_ADDRESS_FILE);
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), tunnel.to_string());
+            assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+            // The next start, the same port still taken: the kept one again.
+            let again = listening(&dir, tailnet, &nothing_held);
+            if again != first && !last {
+                eprintln!("round {round}: kept {tunnel} was taken meanwhile ({again:?}); again");
+                let _ = std::fs::remove_dir_all(&dir);
+                continue;
+            }
+            assert_eq!(again, first);
+            // The kept one held by the gateway running now is its, not taken.
+            let busy = match std::net::TcpListener::bind(tunnel) {
+                Ok(busy) => busy,
+                Err(err) if !last => {
+                    eprintln!("round {round}: kept {tunnel} was taken meanwhile ({err}); again");
+                    let _ = std::fs::remove_dir_all(&dir);
+                    continue;
+                }
+                Err(err) => panic!("{tunnel}: {err}"),
+            };
+            assert_eq!(listening(&dir, tailnet, &|at| at == tunnel), first);
+            drop(busy);
+            let _ = std::fs::remove_dir_all(&dir);
+            break;
+        }
+        drop(other);
+    }
+
+    /// The same port on loopback held by this hub's own running gateway is
+    /// never taken for another program's: the tunnel stays where it is.
+    #[test]
+    fn a_loopback_port_the_running_gateway_holds_is_kept() {
+        let dir = scratch("listen-held");
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = ours.local_addr().unwrap().port();
+        let tailnet = at(&format!("100.64.0.10:{p}"));
+        let same = at(&format!("127.0.0.1:{p}"));
+        assert_eq!(listening(&dir, tailnet, &|at| at == same), Listening { listen: vec![tailnet], listen_optional: vec![same], tunnel: Some(same) });
+        assert!(!dir.join(TUNNEL_ADDRESS_FILE).exists());
+        drop(ours);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listeners_are_the_same_in_any_order() {
+        let a = ["100.64.0.10:7422".to_owned(), "127.0.0.1:7422".to_owned()];
+        let b = ["127.0.0.1:7422".to_owned(), "100.64.0.10:7422".to_owned()];
+        assert!(same_listeners(&a, &b));
+        assert!(!same_listeners(&a[..1], &b));
+        assert!(same_listeners(&["[::1]:1".to_owned()], &["[0:0:0:0:0:0:0:1]:1".to_owned()]));
+    }
+
+    #[cfg(unix)]
+    /// A stand-in gateway program that runs until told to stop, and at most
+    /// a while ([`LOOP`]): a test that fails before it is stopped leaves
+    /// nothing running for long.
+    fn listening_stand_in(root: &Path) -> PathBuf {
+        let program = root.join("gateway-stand-in");
+        exec_ready_script(&program, &format!("#!/bin/sh\ntrap 'exit 0' TERM\n{LOOP}"));
+        program
+    }
+
+    /// Set in a stand-in's pre-flight run: it exits at once, before it
+    /// writes anything down.
+    const EXEC_PROBE: &str = "PILL_TEST_EXEC_PROBE";
+
+    #[cfg(unix)]
+    /// Writes the `#!/bin/sh` `script` to `path`, executable, with a guard
+    /// right after its first line that a pre-flight run takes to exit at
+    /// once (`$?` stays 0 on a real run), and runs it so until it can be
+    /// run ([`exec_ready`]). The same script is written the same, byte for
+    /// byte, so two of one build are still the same program.
+    fn exec_ready_script(path: &Path, script: &str) {
+        let body = script.strip_prefix("#!/bin/sh\n").expect("a stand-in is a #!/bin/sh script");
+        std::fs::write(path, format!("#!/bin/sh\n[ -z \"${EXEC_PROBE}\" ] || exit 0\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exec_ready(path, &[]);
+    }
+
+    #[cfg(unix)]
+    /// Runs `path` with `args` (and [`EXEC_PROBE`] set) until Linux lets it
+    /// run, at most ten seconds: a file just written or copied is busy
+    /// (`ETXTBSY`) while a child forked meanwhile by another test's thread
+    /// still holds the write descriptor it inherited, until that child
+    /// execs. Once it runs, no descriptor that writes it is left anywhere,
+    /// and none can be made again (wiki `engineering/test-fixture-exec-safety`).
+    fn exec_ready(path: &Path, args: &[&str]) {
+        let by = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::process::Command::new(path).args(args).env(EXEC_PROBE, "1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy || err.raw_os_error() == Some(libc::ETXTBSY) => {
+                    assert!(Instant::now() < by, "{} stayed busy: {err}", path.display());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("{}: {err}", path.display()),
+                Ok(status) => {
+                    assert!(status.success(), "{}: pre-flight {status}", path.display());
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A gateway of an earlier start running with `listen` in its setup.
+    fn running_with(program: &Path, data: &Path, listen: &[String]) -> (std::process::Child, u32) {
+        let setup = data.join(SETUP_FILE);
+        std::fs::write(&setup, json!({ "gateway": { "listen": listen }, "link": {} }).to_string()).unwrap();
+        // Written down as a hub of an earlier start does, so it is known to
+        // run the program file on disk now, not another.
+        let started_from = ProgramId::read(program).unwrap();
+        let running = gateway_command(program, &setup).spawn().unwrap();
+        let pid = running.id();
+        std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
+        write_program_record(data, pid, started_from).unwrap();
+        (running, pid)
+    }
+
+    fn setup_listen(data: &Path) -> Vec<String> {
+        listened(&data.join(SETUP_FILE)).expect("the setup says where it listens")
+    }
+
+    #[cfg(unix)]
+    /// A gateway of an earlier start that listens where this start has it
+    /// listen is taken as it is, with no interruption.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_that_listens_where_it_must_is_taken_as_it_is() {
+        let root = scratch("adopt-same");
+        let program = listening_stand_in(&root);
+        let p = free_port();
+        for listen in [format!("127.0.0.1:{p}"), format!("0.0.0.0:{p}")] {
+            let data = root.join(format!("data-{}", listen.replace([':', '.'], "-")));
+            std::fs::create_dir_all(&data).unwrap();
+            let (mut running, pid) = running_with(&program, &data, std::slice::from_ref(&listen));
+            until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+            let keeping = Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) };
+            let kept = Kept::start(keeping, empty_feed(&data)).unwrap();
+            until("the earlier gateway was not adopted", || kept.view().adopted).await;
+            assert_eq!(kept.view().pid, Some(pid));
+            assert_eq!(kept.view().starts, 0, "a gateway that listens where it must was started again");
+            assert_eq!(setup_listen(&data), vec![listen.clone()]);
+            assert_eq!(kept.tunnel_address(), Some(at(&format!("127.0.0.1:{p}"))));
+            assert_eq!(kept.view().tunnel_address, Some(format!("127.0.0.1:{p}")));
+            kept.stop().await;
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway of an earlier start that listens on a tailnet IP alone (a
+    /// hub from before the loopback listener) is stopped and started again
+    /// with the loopback listener, never taken as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_without_the_loopback_listener_is_started_again_with_it() {
+        let root = scratch("adopt-upgrade");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let tailnet = format!("100.64.0.10:{p}");
+        let (mut running, pid) = running_with(&program, &data, std::slice::from_ref(&tailnet));
+        let setup = data.join(SETUP_FILE);
+        until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+        let keeping = Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) };
+        let kept = Kept::start(keeping, empty_feed(&data)).unwrap();
+        let loopback = format!("127.0.0.1:{p}");
+        assert_eq!(setup_listen(&data), vec![tailnet.clone(), loopback.clone()]);
+        assert_eq!(kept.tunnel_address(), Some(at(&loopback)));
+        until("no gateway was started in the stale one's place", || kept.view().starts == 1 && kept.view().pid.is_some_and(|now| now != pid)).await;
+        // The stale one was told to stop, and went.
+        let _ = tokio::task::spawn_blocking(move || running.wait()).await;
+        assert!(!is_ours(pid, &setup), "the stale gateway is still running");
+        let view = kept.view();
+        assert!(!view.adopted, "the stale gateway was taken as it was");
+        let new = view.pid.unwrap();
+        assert!(is_ours(new, &setup));
+        assert_eq!(std::fs::read_to_string(data.join(PID_FILE)).unwrap().trim(), new.to_string());
+        kept.abandon();
+        until("the new gateway is still running", || !is_ours(new, &setup)).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The running gateway holds an address it listens on, and every port
+    /// of its family where it listens on a wildcard; nothing else.
+    #[test]
+    fn a_running_gateway_holds_its_own_addresses_and_its_wildcards_ports() {
+        let listen = ["100.64.0.10:7422".to_owned(), "127.0.0.1:7422".to_owned()];
+        assert!(held_by(&listen, at("127.0.0.1:7422")));
+        assert!(held_by(&listen, at("100.64.0.10:7422")));
+        assert!(!held_by(&listen, at("127.0.0.1:7423")));
+        assert!(!held_by(&listen, at("[::1]:7422")));
+        let any4 = ["0.0.0.0:7422".to_owned()];
+        assert!(held_by(&any4, at("127.0.0.1:7422")));
+        assert!(!held_by(&any4, at("127.0.0.1:7423")));
+        assert!(!held_by(&any4, at("[::1]:7422")), "an IPv4 wildcard holds no IPv6 port");
+        let any6 = ["[::]:7422".to_owned()];
+        assert!(held_by(&any6, at("[::1]:7422")));
+        assert!(!held_by(&any6, at("127.0.0.1:7422")));
+        assert!(!held_by(&[], at("127.0.0.1:7422")));
+    }
+
+    /// A kept loopback port the running gateway listens on stays its, even
+    /// once the same port is free again: no restart for nothing.
+    #[test]
+    fn a_kept_loopback_port_the_running_gateway_holds_wins_over_the_same_port_freed() {
+        let dir = scratch("listen-kept-held");
+        let p = free_port();
+        let q = free_port();
+        let tailnet = at(&format!("100.64.0.10:{p}"));
+        let kept = at(&format!("127.0.0.1:{q}"));
+        private(&dir.join(TUNNEL_ADDRESS_FILE), &kept.to_string()).unwrap();
+        assert_eq!(listening(&dir, tailnet, &|held| held == kept), Listening { listen: vec![tailnet], listen_optional: vec![kept], tunnel: Some(kept) });
+        // Not the running gateway's: the same port, now free, is taken.
+        let same = at(&format!("127.0.0.1:{p}"));
+        assert_eq!(listening(&dir, tailnet, &nothing_held), Listening { listen: vec![tailnet], listen_optional: vec![same], tunnel: Some(same) });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// The live hub's steady state after the upgrade: its gateway listens
+    /// on the tailnet IP and on loopback, the same port, which it holds.
+    /// The next start takes it as it is, with no restart and no new port.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_on_one_ip_and_its_loopback_port_is_taken_as_it_is() {
+        let root = scratch("adopt-steady");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // The port the running gateway listens on, as its socket would.
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = ours.local_addr().unwrap().port();
+        let tailnet = format!("100.64.0.10:{p}");
+        let loopback = format!("127.0.0.1:{p}");
+        let (mut running, pid) = running_with(&program, &data, &[tailnet.clone(), loopback.clone()]);
+        until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        until("the running gateway was not adopted", || kept.view().adopted).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
+        assert_eq!(kept.tunnel_address(), Some(at(&loopback)));
+        assert_eq!(setup_listen(&data), vec![tailnet, loopback]);
+        assert!(!data.join(TUNNEL_ADDRESS_FILE).exists(), "its own loopback port was taken for another program's");
+        kept.stop().await;
+        let _ = running.kill();
+        let _ = running.wait();
+        drop(ours);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The steady state after a fallback: the gateway listens on the
+    /// tailnet IP and on a kept loopback port, which it holds; the same
+    /// port is free now. The next start takes it as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_on_its_kept_loopback_port_is_taken_as_it_is() {
+        let root = scratch("adopt-steady-kept");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let q = ours.local_addr().unwrap().port();
+        let tailnet = format!("100.64.0.10:{p}");
+        let kept_at = format!("127.0.0.1:{q}");
+        private(&data.join(TUNNEL_ADDRESS_FILE), &kept_at).unwrap();
+        let (mut running, pid) = running_with(&program, &data, &[tailnet.clone(), kept_at.clone()]);
+        until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        until("the running gateway was not adopted", || kept.view().adopted).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
+        assert_eq!(kept.tunnel_address(), Some(at(&kept_at)));
+        assert_eq!(setup_listen(&data), vec![tailnet, kept_at.clone()]);
+        assert_eq!(std::fs::read_to_string(data.join(TUNNEL_ADDRESS_FILE)).unwrap(), kept_at);
+        kept.stop().await;
+        let _ = running.kill();
+        let _ = running.wait();
+        drop(ours);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway on a wildcard moved to one IP on the same port: its own
+    /// wildcard socket is not another program's, so the loopback listener
+    /// takes the same port (no fallback), and it is started again once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_moved_from_a_wildcard_to_one_ip_keeps_its_port_on_loopback() {
+        let root = scratch("adopt-from-any");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // The wildcard socket the running gateway holds.
+        let ours = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let p = ours.local_addr().unwrap().port();
+        let (mut running, pid) = running_with(&program, &data, &[format!("0.0.0.0:{p}")]);
+        let setup = data.join(SETUP_FILE);
+        until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+        let tailnet = format!("100.64.0.10:{p}");
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let loopback = format!("127.0.0.1:{p}");
+        assert_eq!(kept.tunnel_address(), Some(at(&loopback)));
+        assert_eq!(setup_listen(&data), vec![tailnet, loopback]);
+        assert!(!data.join(TUNNEL_ADDRESS_FILE).exists(), "the gateway's own wildcard port was taken for another program's");
+        until("no gateway was started in the moved one's place", || kept.view().starts == 1).await;
+        let _ = tokio::task::spawn_blocking(move || running.wait()).await;
+        drop(ours);
+        kept.abandon();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A gateway started as a hub of an earlier start did: its setup, its
+    /// process id and the program file it was started from written down.
+    fn started_by_an_earlier_hub(data: &Path, program: &Path) -> (std::process::Child, PathBuf) {
+        let setup = data.join(SETUP_FILE);
+        std::fs::write(&setup, "{}").unwrap();
+        let started_from = ProgramId::read(program).unwrap();
+        let running = gateway_command(program, &setup).spawn().unwrap();
+        let pid = running.id();
+        std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
+        write_program_record(data, pid, started_from).unwrap();
+        (running, setup)
+    }
+
+    #[cfg(unix)]
+    /// A stand-in gateway of one build: it writes its build's name to `ran`
+    /// beside it as it starts, stops when it is told to, and otherwise runs
+    /// a while ([`LOOP`]).
+    fn stand_in(program: &Path, build: &str) {
+        stand_in_as(program, build, "trap 'exit 0' TERM\n");
+    }
+
+    #[cfg(unix)]
+    /// The same, with its own way of taking signals.
+    fn stand_in_as(program: &Path, build: &str, traps: &str) {
+        let ran = program.with_file_name("ran");
+        put_in_place(program, &format!("#!/bin/sh\necho {build} >> '{}'\n{traps}{LOOP}", ran.display()));
+    }
+
+    #[cfg(unix)]
+    /// Written beside it and renamed in, as an update puts a program in
+    /// place: a new file, never the old one written over. Ready to run
+    /// ([`exec_ready_script`]) before it is renamed in.
+    fn put_in_place(program: &Path, script: &str) {
+        let next = program.with_extension("incoming");
+        exec_ready_script(&next, script);
+        std::fs::rename(&next, program).unwrap();
+    }
+
+    fn ran(program: &Path) -> Vec<String> {
+        std::fs::read_to_string(program.with_file_name("ran")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// Waits at most ten seconds for the stand-ins to have run these builds,
+    /// in this order, and says what ran when they did not.
+    async fn ran_in_turn(program: &Path, builds: &[&str]) {
+        let by = Instant::now() + Duration::from_secs(10);
+        while ran(program) != builds && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(ran(program), builds, "the builds that ran");
+    }
+
+    #[cfg(unix)]
+    fn kill(pid: u32) {
+        // SAFETY: a test's own stand-in, by the id it was started with.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+
+    /// An earlier gateway, `v1`, from a record, and an update that puts
+    /// `next` in place of it, the old file kept aside as `.prev`. Waits for
+    /// `v1` to have run first: its command names the program as soon as it
+    /// starts, before the shell has opened the script by that name.
+    async fn updated(root: &Path, program: &Path, next: impl FnOnce(&Path)) -> (std::process::Child, PathBuf) {
+        let (running, setup) = started_by_an_earlier_hub(root, program);
+        until("the earlier gateway did not come up", || is_ours(running.id(), &setup)).await;
+        ran_in_turn(program, &["v1"]).await;
+        std::fs::rename(program, program.with_extension("prev")).unwrap();
+        next(program);
+        (running, setup)
+    }
+
+    /// Says hello on a hub's link as a gateway that drains, in the name of
+    /// the process `pid` (as a gateway of this crate names itself), and
+    /// keeps the link up until it is dropped.
+    struct Hello {
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Hello {
+        #[cfg(unix)]
+        fn say(data: &Path, pid: u32) -> Hello {
+            use std::io::{BufRead, Write};
+            let path = data.join(LINK_SOCKET);
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopping = stop.clone();
+            let thread = std::thread::spawn(move || {
+                let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) else { return };
+                let hello = json!({ "t": "hello", "v": 1, "features": ["arriving", "closed", "drain"], "instance": format!("{pid}-1") });
+                let _ = writeln!(stream, "{hello}");
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let (mut pinged, mut id, mut line) = (Instant::now(), 0u64, String::new());
+                while !stopping.load(Ordering::SeqCst) {
+                    line.clear();
+                    let _ = reader.read_line(&mut line);
+                    if pinged.elapsed() >= Duration::from_secs(1) {
+                        id += 1;
+                        pinged = Instant::now();
+                        let _ = writeln!(stream, "{}", json!({ "t": "ping", "id": id }));
+                    }
+                }
+            });
+            Hello { stop, thread: Some(thread) }
+        }
+    }
+
+    impl Drop for Hello {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    /// Which program file a gateway runs is told by what its hub wrote down
+    /// first, on every system, and by the system for a gateway with none.
+    /// Another file that holds the same is the same program, and the record
+    /// is brought up to date.
+    #[test]
+    fn which_program_file_a_gateway_runs_is_told_by_its_record_and_else_by_the_system() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("pill-gateway");
+        stand_in(&program, "v1");
+        let me = std::process::id();
+
+        // Written down by the hub that started it: the same file is current.
+        let record = |pid: u32, of: &Path| write_program_record(&dir, pid, ProgramId::read(of).unwrap()).unwrap();
+        record(me, &program);
+        assert_eq!(runs(&dir, me, &program), Runs::Current);
+        // An update moves it aside and puts another in its place.
+        std::fs::rename(&program, dir.join("pill-gateway.prev")).unwrap();
+        stand_in(&program, "v2");
+        assert!(matches!(runs(&dir, me, &program), Runs::Other(_)), "{:?}", runs(&dir, me, &program));
+        // A rollback puts the first back: the record names that one again.
+        std::fs::remove_file(&program).unwrap();
+        std::fs::rename(dir.join("pill-gateway.prev"), &program).unwrap();
+        assert_eq!(runs(&dir, me, &program), Runs::Current);
+        // A release puts the same build in place again: another file, the
+        // same program. The record names the new file from then on.
+        stand_in(&program, "v1");
+        let now = ProgramId::of(&program).unwrap();
+        assert_eq!(runs(&dir, me, &program), Runs::Current);
+        let kept = read_program_record(&dir.join(PROGRAM_FILE)).unwrap();
+        assert!(kept.program.same_file(&now), "the record names the file that was there: {kept:?}");
+        assert!(kept.program.sha256.is_some());
+        // A record from before contents were read: another file is another.
+        let mut old = ProgramId::of(&program).unwrap();
+        old.ino += 1;
+        write_program_record(&dir, me, old).unwrap();
+        assert!(matches!(runs(&dir, me, &program), Runs::Other(_)));
+
+        // No record of this process (one for another, or none at all): the
+        // system says which file it runs. This test runs its own program,
+        // never the stand-in.
+        record(me + 1, &program);
+        assert!(matches!(runs(&dir, me, &program), Runs::Other(_)), "{:?}", runs(&dir, me, &program));
+        let _ = std::fs::remove_file(dir.join(PROGRAM_FILE));
+        let own = std::env::current_exe().unwrap();
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            assert_eq!(runs(&dir, me, &own), Runs::Current);
+            // Seen to be current, it is written down.
+            let kept = read_program_record(&dir.join(PROGRAM_FILE)).expect("the record was not written");
+            assert_eq!(kept.pid, me);
+            assert!(kept.program.same_file(&ProgramId::of(&own).unwrap()));
+        }
+        // A program file that is not there cannot be compared: taken as is.
+        assert!(matches!(runs(&dir, me, &dir.join("nothing-here")), Runs::Unknown(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// A gateway started by a hub from before records (every one, at the
+    /// first update with them) is told by `/proc/<pid>/exe`: the file it
+    /// runs moved aside is another, and removed (`(deleted)`) too; one put
+    /// in place that holds the same is the same program.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn with_no_record_linux_tells_a_gateway_on_a_moved_or_removed_file() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-proc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("pill-gateway");
+        let prev = dir.join("pill-gateway.prev");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        exec_ready(&program, &["0"]);
+        let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
+        let pid = running.id();
+        std::thread::sleep(Duration::from_millis(100));
+
+        // As it is: current, and written down.
+        assert_eq!(runs(&dir, pid, &program), Runs::Current);
+        assert!(read_program_record(&dir.join(PROGRAM_FILE)).is_some_and(|record| record.pid == pid));
+        std::fs::remove_file(dir.join(PROGRAM_FILE)).unwrap();
+
+        // Moved aside, another program in its place.
+        std::fs::rename(&program, &prev).unwrap();
+        put_in_place(&program, "#!/bin/sh\nexit 0\n");
+        let said = runs(&dir, pid, &program);
+        assert!(matches!(&said, Runs::Other(file) if file.ends_with("pill-gateway.prev")), "{said:?}");
+        // Then removed.
+        std::fs::remove_file(&prev).unwrap();
+        let said = runs(&dir, pid, &program);
+        assert!(matches!(&said, Runs::Other(file) if file.contains("(deleted)")), "{said:?}");
+        // The same build put in place again: the same program.
+        std::fs::remove_file(&program).unwrap();
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        assert_eq!(runs(&dir, pid, &program), Runs::Current);
+        assert!(!dir.join(PROGRAM_FILE).exists() || read_program_record(&dir.join(PROGRAM_FILE)).is_some_and(|record| record.pid == pid));
+
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// (a) A hub restarted with the gateway's program file as it was takes
+    /// the running gateway as it is: nothing is stopped, none is started.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_with_the_same_program_file_takes_the_gateway_as_it_is() {
+        let root = std::env::temp_dir().join(format!("pill-hub-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+        let pid = running.id();
+        until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+        ran_in_turn(&program, &["v1"]).await;
+
+        for _ in 0..2 {
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the earlier gateway was not taken", || kept.view().adopted).await;
+            // Longer than a recycle of a gateway that never says hello.
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            let view = kept.view();
+            assert_eq!((view.pid, view.adopted, view.starts, view.recycled, view.stale), (Some(pid), true, 0, 0, None));
+            assert!(is_ours(pid, &setup), "a gateway on the program file on disk was stopped");
+            kept.stop().await;
+        }
+        assert_eq!(ran(&program), ["v1"], "a gateway was started again");
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A release that puts the same gateway build in place again (a new
+    /// file, the same bytes) is no reason to restart it: taken as it is,
+    /// and its record names the new file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_same_build_put_in_place_again_takes_the_gateway_as_it_is() {
+        let root = std::env::temp_dir().join(format!("pill-hub-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, _) = updated(&root, &program, |program| stand_in(program, "v1")).await;
+        let pid = running.id();
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the earlier gateway was not taken", || kept.view().adopted).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.starts, view.recycled, view.stale), (Some(pid), 0, 0, None));
+        assert_eq!(ran(&program), ["v1"]);
+        let record = read_program_record(&root.join(PROGRAM_FILE)).unwrap();
+        assert_eq!(record.pid, pid);
+        assert!(record.program.same_file(&ProgramId::of(&program).unwrap()), "{record:?}");
+        kept.stop().await;
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// (b) An update puts a new program file in place and the old one aside
+    /// (`pill-gateway.prev`): the hub it starts replaces the running gateway
+    /// with one from the new file. (c) That update rolled back puts the old
+    /// file back: the hub started again replaces the gateway with one from
+    /// it. A restart after takes it as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_update_and_its_rollback_each_bring_the_gateway_onto_the_program_file_on_disk() {
+        let root = std::env::temp_dir().join(format!("pill-hub-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        let prev = root.join("pill-gateway.prev");
+        let setup = root.join(SETUP_FILE);
+        stand_in(&program, "v1");
+        let (mut running, _) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let old = running.id();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not replaced", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let view = kept.view();
+        let new = view.pid.unwrap();
+        assert_ne!(new, old);
+        assert_eq!((view.adopted, view.recycled, view.stale), (false, 1, None));
+        assert!(view.last_recycle.as_deref().is_some_and(|why| why.contains(&format!("process {old}")) && why.contains("does not drain")), "{:?}", view.last_recycle);
+        // The old one stopped as it is told to: it writes out what it
+        // recorded first.
+        let _ = running.wait();
+        assert!(!is_ours(old, &setup));
+        ran_in_turn(&program, &["v1", "v2"]).await;
+        let record = read_program_record(&root.join(PROGRAM_FILE)).unwrap();
+        assert_eq!(record.pid, new);
+        assert!(record.program.same_file(&ProgramId::of(&program).unwrap()));
+
+        // The new hub did not come up: the watchdog puts the old files back
+        // and starts the old hub, which finds the new build's gateway.
+        kept.stop().await;
+        assert!(is_ours(new, &setup), "a stopping hub stopped its gateway");
+        std::fs::remove_file(&program).unwrap();
+        std::fs::rename(&prev, &program).unwrap();
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not put back", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let back = kept.view().pid.unwrap();
+        assert_ne!(back, new);
+        assert_eq!(kept.view().recycled, 1);
+        until("the gateway of the update is still running", || !is_ours(new, &setup)).await;
+        ran_in_turn(&program, &["v1", "v2", "v1"]).await;
+
+        // Restarted with nothing new: taken as it is.
+        kept.stop().await;
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not taken", || kept.view().adopted).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.starts, view.recycled), (Some(back), 0, 0));
+        assert_eq!(ran(&program), ["v1", "v2", "v1"]);
+        kept.stop().await;
+        kill(back);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// While an update is on probation the gateway on the old program is
+    /// left as it is, so a hub that is rolled back finds it untouched; once
+    /// probation is over it is replaced.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_on_another_program_waits_for_the_updates_probation() {
+        let root = std::env::temp_dir().join(format!("pill-hub-probation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("upgrade")).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, setup) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let old = running.id();
+        let pending = root.join(PENDING_FILE);
+        std::fs::write(&pending, "{}").unwrap();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not seen to be on another program", || kept.view().stale.is_some()).await;
+        tokio::time::sleep(Duration::from_millis(2_000)).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.adopted, view.starts, view.recycled), (Some(old), true, 0, 0));
+        assert_eq!(view.upgrade, Upgrade::Waiting, "{view:?}");
+        assert!(is_ours(old, &setup), "a gateway was stopped while the update was on probation");
+        assert_eq!(ran(&program), ["v1"]);
+
+        // Probation is over.
+        std::fs::remove_file(&pending).unwrap();
+        until("the gateway was not replaced once probation was over", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let _ = running.wait();
+        ran_in_turn(&program, &["v1", "v2"]).await;
+        let view = kept.view();
+        assert_eq!((view.recycled, view.stale), (1, None));
+        kept.stop().await;
+        kill(view.pid.unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway that says, in its own hello, that it drains is asked to
+    /// drain, and is not told to stop: it stops by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_drains_is_asked_to_drain_and_stops_by_itself() {
+        let root = std::env::temp_dir().join(format!("pill-hub-drains-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        let ran_file = program.with_file_name("ran");
+        stand_in_as(&program, "v1", &format!("trap 'echo drained >> \"{}\"; exit 0' USR2\ntrap 'echo told >> \"{}\"; exit 0' TERM\n", ran_file.display(), ran_file.display()));
+        let (mut running, _) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let old = running.id();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        let _hello = Hello::say(&root, old);
+        until("the gateway was not replaced", || kept.view().recycled == 1 && kept.view().pid.is_some()).await;
+        let _ = running.wait();
+        ran_in_turn(&program, &["v1", "drained", "v2"]).await;
+        let why = kept.view().last_recycle.unwrap_or_default();
+        assert!(why.contains("drained and stopped"), "{why}");
+        kept.stop().await;
+        kill(kept.view().pid.unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// One that drains, but not in time, is told to stop; one that does not
+    /// stop then is killed. Its hello is no help to a process it does not
+    /// name, which is never sent the drain signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_does_not_drain_in_time_is_told_to_stop_and_then_killed() {
+        let root = std::env::temp_dir().join(format!("pill-hub-stubborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        let ran_file = program.with_file_name("ran");
+        stand_in_as(&program, "v1", &format!("trap 'echo asked >> \"{}\"' USR2\ntrap 'echo told >> \"{}\"' TERM\n", ran_file.display(), ran_file.display()));
+        let (mut running, _) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let old = running.id();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        let _hello = Hello::say(&root, old);
+        // Making way: what the watchdog's probation sees meanwhile.
+        until("the gateway making way was not said to be draining", || kept.view().upgrade == Upgrade::Draining).await;
+        // Drain (1 s), then terminate (10 s), then kill.
+        until_within(20, "the gateway was not replaced", || kept.view().recycled == 1 && kept.view().pid.is_some()).await;
+        let status = running.wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL), "{status:?}");
+        let why = kept.view().last_recycle.unwrap_or_default();
+        assert!(why.contains("did not drain within 1 s") && why.contains("was killed"), "{why}");
+        let builds = ran(&program);
+        assert_eq!(builds.first().map(String::as_str), Some("v1"));
+        assert!(builds.contains(&"asked".to_owned()) && builds.contains(&"told".to_owned()), "{builds:?}");
+        assert_eq!(builds.last().map(String::as_str), Some("v2"));
+        kept.stop().await;
+        kill(kept.view().pid.unwrap());
+
+        // A hello in another process's name: the old one is never sent the
+        // drain signal, only told to stop.
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let program = other.join("pill-gateway");
+        stand_in_as(&program, "v1", &format!("trap 'echo asked >> \"{0}\"; exit 0' USR2\ntrap 'echo told >> \"{0}\"; exit 0' TERM\n", program.with_file_name("ran").display()));
+        let (mut running, _) = updated(&other, &program, |program| stand_in(program, "v2")).await;
+        let kept = Kept::start(keeping_at(&program, &other), empty_feed(&other)).unwrap();
+        let _hello = Hello::say(&other, running.id() + 100_000);
+        until("the gateway was not replaced", || kept.view().recycled == 1 && kept.view().pid.is_some()).await;
+        let _ = running.wait();
+        ran_in_turn(&program, &["v1", "told", "v2"]).await;
+        kept.stop().await;
+        kill(kept.view().pid.unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The gateway started from the new program file keeps exiting before
+    /// it runs well: the keeper says so, and goes on starting it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replacement_that_keeps_exiting_is_said_to_be_in_trouble() {
+        let root = std::env::temp_dir().join(format!("pill-hub-degraded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let ran_file = program.with_file_name("ran");
+        let (mut running, _) = updated(&root, &program, |program| put_in_place(program, &format!("#!/bin/sh\necho v2 >> '{}'\nexit 3\n", ran_file.display()))).await;
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the replacement was not said to be in trouble", || kept.view().recycle_degraded.is_some()).await;
+        let _ = running.wait();
+        let view = kept.view();
+        assert_eq!(view.recycled, 1);
+        assert!(view.starts >= REPLACEMENT_EXITS as u64, "{view:?}");
+        assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("3 times")), "{:?}", view.recycle_degraded);
+        // What `/healthz` says, for the watchdog to roll the update back.
+        assert_eq!(view.upgrade, Upgrade::Degraded, "{view:?}");
+        kept.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The watchdog's `pending.json` holds a gateway on another program
+    /// file while its `stage` is the hub's (or it has none, or cannot be
+    /// read whole), and lets it be replaced once the stage is the
+    /// gateway's or the file is gone.
+    #[test]
+    fn only_the_hubs_stage_of_a_probation_holds_the_gateway() {
+        let dir = scratch("probation-stage");
+        let pending = dir.join(PENDING_FILE);
+        assert!(!probation_holds(&pending), "no probation");
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        for (text, holds) in [
+            ("{}", true),
+            (r#"{"from":"0.1.0","to":"0.2.0","stage":"hub"}"#, true),
+            (r#"{"stage":"something newer"}"#, true),
+            ("{ cut sho", true),
+            (r#"{"from":"0.1.0","to":"0.2.0","stage":"gateway"}"#, false),
+        ] {
+            std::fs::write(&pending, text).unwrap();
+            assert_eq!(probation_holds(&pending), holds, "{text}");
+        }
+        // Whether the gateway's stage was ever entered: now, or before a
+        // reload or a restart put the stage back to the hub's.
+        std::fs::remove_file(&pending).unwrap();
+        assert!(!pending_gateway_entered(&pending), "no probation");
+        for (text, entered) in [
+            ("{}", false),
+            (r#"{"stage":"hub"}"#, false),
+            (r#"{"stage":"hub","gateway_entered":false}"#, false),
+            (r#"{"stage":"hub","gateway_entered":"yes"}"#, false),
+            ("{ cut sho", false),
+            (r#"{"stage":"gateway"}"#, true),
+            (r#"{"stage":"hub","gateway_entered":true}"#, true),
+        ] {
+            std::fs::write(&pending, text).unwrap();
+            assert_eq!(pending_gateway_entered(&pending), entered, "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// After a reload or a restart of the watchdog in the gateway's stage,
+    /// the gateway the update started runs the program file on disk: it is
+    /// watched until it says hello, not taken for one with nothing to
+    /// replace. One found so with no gateway's stage ever entered is taken
+    /// as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_updates_gateway_found_running_after_a_reload_is_watched_until_it_says_hello() {
+        for entered in [true, false] {
+            let root = std::env::temp_dir().join(format!("pill-hub-entered-{entered}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in(&program, "v2");
+            let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+            until("the gateway did not come up", || is_ours(running.id(), &setup)).await;
+            let pid = running.id();
+            std::fs::write(root.join(PENDING_FILE), format!(r#"{{"from":"0.1.0","to":"0.2.0","stage":"hub","gateway_entered":{entered}}}"#)).unwrap();
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let view = kept.view();
+            assert_eq!((view.starts, view.recycled), (0, 0), "{view:?}");
+            if entered {
+                assert_eq!(view.upgrade, Upgrade::Starting, "{view:?}");
+                let _hello = Hello::say(&root, pid);
+                until("the update's gateway was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+            } else {
+                assert_eq!(view.upgrade, Upgrade::None, "{view:?}");
+            }
+            kept.stop().await;
+            kill(pid);
+            let _ = running.wait();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A gateway started fresh on an update's probation (none was running:
+    /// the old one drained before this hub looked, or the app stopped it)
+    /// is watched until it says hello; with no probation it is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_started_fresh_on_probation_is_watched_until_it_says_hello() {
+        for on_probation in [true, false] {
+            let root = std::env::temp_dir().join(format!("pill-hub-fresh-{on_probation}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in(&program, "v2");
+            if on_probation {
+                std::fs::write(root.join(PENDING_FILE), r#"{"from":"0.1.0","to":"0.2.0","stage":"hub"}"#).unwrap();
+            }
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("no gateway was started", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            let pid = view.pid.unwrap();
+            if on_probation {
+                assert_eq!(view.upgrade, Upgrade::Starting, "{view:?}");
+                let _hello = Hello::say(&root, pid);
+                until("the fresh gateway was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+            } else {
+                assert_eq!(view.upgrade, Upgrade::None, "{view:?}");
+            }
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A new program file that cannot be run at all is a replacement in
+    /// trouble, said so after as many tries as one that keeps exiting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replacement_that_cannot_be_started_is_said_to_be_in_trouble() {
+        let root = std::env::temp_dir().join(format!("pill-hub-unstartable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        // Not a program: no interpreter line, and not executable.
+        let (mut running, _) = updated(&root, &program, |program| std::fs::write(program, [0u8, 1, 2, 3]).unwrap()).await;
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the replacement that cannot start was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+        let _ = running.wait();
+        let view = kept.view();
+        assert_eq!((view.recycled, view.starts, view.pid), (1, 0, None), "{view:?}");
+        assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("could not be started 3 times")), "{:?}", view.recycle_degraded);
+        kept.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The keeper the hub publishes is what `/healthz` says of its gateway,
+    /// word for word: `waiting` while held, `starting` once replaced. Only
+    /// this test publishes one, so no other test's keeper is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn healthz_says_what_the_published_keeper_says() {
+        async fn healthz() -> serde_json::Value {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let front = crate::front::Front {
+                app: None,
+                version: "0.0.0".into(),
+                fleet: None,
+                ids: crate::front::HubIds::default(),
+                streams: None,
+                gzipped: crate::front::GzipCache::default(),
+                remote_mcp_oauth: None,
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let asking = tokio::spawn(async move {
+                let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+                stream.write_all(b"GET /healthz HTTP/1.1\r\nhost: hub\r\nconnection: close\r\n\r\n").await.unwrap();
+                let mut answer = String::new();
+                stream.read_to_string(&mut answer).await.unwrap();
+                answer
+            });
+            let (served, _) = listener.accept().await.unwrap();
+            front.serve(served).await;
+            let answer = asking.await.unwrap();
+            serde_json::from_str(answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()).unwrap_or_else(|err| panic!("{err}: {answer}"))
+        }
+
+        let root = std::env::temp_dir().join(format!("pill-hub-published-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("upgrade")).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, _) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let pending = root.join(PENDING_FILE);
+        std::fs::write(&pending, r#"{"stage":"hub"}"#).unwrap();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not seen to be on another program", || kept.view().stale.is_some()).await;
+        kept.publish();
+        assert_eq!(upgrade_now(), Upgrade::Waiting);
+        let said = healthz().await;
+        assert_eq!(said["gateway_upgrade"], "waiting", "{said}");
+
+        std::fs::write(&pending, r#"{"stage":"gateway"}"#).unwrap();
+        until("the gateway was not replaced", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        let _ = running.wait();
+        assert_eq!(upgrade_now(), Upgrade::Starting);
+        let said = healthz().await;
+        assert_eq!(said["gateway_upgrade"], "starting", "{said}");
+        let new = kept.view().pid.unwrap();
+        kept.stop().await;
+        kill(new);
+        drop(kept);
+        // Its watch lets go of it within a second of the stop.
+        until("a keeper gone still spoke for its gateway", || upgrade_now() == Upgrade::None).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// Once the watchdog has seen the new hub through its own probation and
+    /// moves it on to the gateway (`stage: "gateway"`, `pending.json` still
+    /// there, so the update may yet be rolled back), the gateway on the old
+    /// program is replaced, and what the keeper says of it goes `waiting`,
+    /// then `starting`, then `ready` once the new one says hello.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_on_another_program_is_replaced_once_the_hub_is_through_its_probation() {
+        let root = std::env::temp_dir().join(format!("pill-hub-probation-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("upgrade")).unwrap();
+        let program = root.join("pill-gateway");
+        stand_in(&program, "v1");
+        let (mut running, setup) = updated(&root, &program, |program| stand_in(program, "v2")).await;
+        let old = running.id();
+        let pending = root.join(PENDING_FILE);
+        std::fs::write(&pending, r#"{"from":"0.1.0","to":"0.2.0","stage":"hub"}"#).unwrap();
+
+        let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+        until("the gateway was not seen to be on another program", || kept.view().stale.is_some()).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let view = kept.view();
+        assert_eq!((view.pid, view.starts, view.recycled, view.upgrade), (Some(old), 0, 0, Upgrade::Waiting), "{view:?}");
+        assert!(is_ours(old, &setup), "a gateway was stopped while the hub was on probation");
+
+        // The hub is through: the gateway's turn, the update still pending.
+        std::fs::write(&pending, r#"{"from":"0.1.0","to":"0.2.0","stage":"gateway"}"#).unwrap();
+        until("the gateway was not replaced once the hub was through", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+        assert!(pending.exists(), "the keeper never touches the watchdog's file");
+        let _ = running.wait();
+        ran_in_turn(&program, &["v1", "v2"]).await;
+        let view = kept.view();
+        assert_eq!((view.recycled, view.stale.as_deref(), view.upgrade), (1, None, Upgrade::Starting), "{view:?}");
+
+        // The new one says hello: ready, for the watchdog to pass it.
+        let new = view.pid.unwrap();
+        let _hello = Hello::say(&root, new);
+        until("the replacement was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+        kept.stop().await;
+        kill(new);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What sandboxes are sent to is the loopback listener the gateway said
+    /// it has, and nothing else: one it could not have, or has not said it
+    /// has, is why not; an address off loopback is never taken.
+    #[test]
+    fn sandboxes_are_sent_to_the_loopback_listener_only_once_the_gateway_says_it_has_it() {
+        let own = at("100.64.0.10:7422");
+        let aux = at("127.0.0.1:7422");
+        let has = BoundListeners { addrs: vec![own, aux], failed_optional: Vec::new() };
+        assert_eq!(tunnel_status_of(own, aux, &has), Ok("http://127.0.0.1:7422".to_owned()));
+        let lost = BoundListeners { addrs: vec![own], failed_optional: vec![FailedListener { addr: aux, error: "Address already in use (os error 98)".into() }] };
+        let why = tunnel_status_of(own, aux, &lost).unwrap_err();
+        assert!(why.contains("127.0.0.1:7422") && why.contains("Address already in use") && why.contains("100.64.0.10:7422"), "{why}");
+        // Said listening and failed both: failed wins.
+        let both = BoundListeners { addrs: vec![own, aux], failed_optional: lost.failed_optional.clone() };
+        assert!(tunnel_status_of(own, aux, &both).is_err());
+        // Not said yet (a gateway between its hello and its listening).
+        let why = tunnel_status_of(own, aux, &BoundListeners::default()).unwrap_err();
+        assert!(why.contains("has not said"), "{why}");
+        // Whatever else it says it listens on is no address to send to.
+        let elsewhere = BoundListeners { addrs: vec![own, at("10.0.0.1:7422")], failed_optional: Vec::new() };
+        assert!(tunnel_status_of(own, aux, &elsewhere).is_err());
+        assert!(tunnel_status_of(own, at("10.0.0.1:7422"), &BoundListeners { addrs: vec![at("10.0.0.1:7422")], failed_optional: Vec::new() }).is_err());
+    }
+
+    /// A gateway of an earlier start running with `gateway` as its setup's
+    /// own settings.
+    fn running_with_gateway(program: &Path, data: &Path, gateway: serde_json::Value) -> (std::process::Child, u32) {
+        let setup = data.join(SETUP_FILE);
+        std::fs::write(&setup, json!({ "gateway": gateway, "link": {} }).to_string()).unwrap();
+        let started_from = ProgramId::read(program).unwrap();
+        let running = gateway_command(program, &setup).spawn().unwrap();
+        let pid = running.id();
+        std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
+        write_program_record(data, pid, started_from).unwrap();
+        (running, pid)
+    }
+
+    /// The gateway's part of the setup as written.
+    fn written(data: &Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(data.join(SETUP_FILE)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["gateway"].clone()
+    }
+
+    #[cfg(unix)]
+    /// The setup names the gateway's own address as one it must have and
+    /// the loopback listener beside one IP as one it takes where it can. A
+    /// gateway running with them told apart (this hub's), or with both its
+    /// own (a hub from before), is taken as it is, with no restart; on
+    /// loopback or a wildcard there is no optional listener, even where the
+    /// gateway's own settings named one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_running_with_its_loopback_listener_optional_or_not_is_taken_as_it_is() {
+        let root = scratch("adopt-optional");
+        let program = listening_stand_in(&root);
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = ours.local_addr().unwrap().port();
+        let tailnet = format!("100.64.0.10:{p}");
+        let loopback = format!("127.0.0.1:{p}");
+        for (n, running_setup) in [json!({ "listen": [tailnet, loopback] }), json!({ "listen": [tailnet], "listen_optional": [loopback] })].into_iter().enumerate() {
+            let data = root.join(format!("data-{n}"));
+            std::fs::create_dir_all(&data).unwrap();
+            let (mut running, pid) = running_with_gateway(&program, &data, running_setup);
+            until("the earlier gateway did not come up", || is_ours(pid, &data.join(SETUP_FILE))).await;
+            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+            until("the running gateway was not adopted", || kept.view().adopted).await;
+            let view = kept.view();
+            assert_eq!((view.pid, view.starts), (Some(pid), 0), "the running gateway was started again");
+            assert_eq!(written(&data), json!({ "listen": [tailnet], "listen_optional": [loopback] }));
+            assert_eq!(setup_listen(&data), vec![tailnet.clone(), loopback.clone()]);
+            assert_eq!(kept.tunnel_status(), Ok(format!("http://{loopback}")));
+            assert!(!data.join(TUNNEL_ADDRESS_FILE).exists(), "its own loopback port was taken for another program's");
+            kept.stop().await;
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+        drop(ours);
+        // On loopback or a wildcard: none, whatever the settings said.
+        let more = root.join("more.json");
+        std::fs::write(&more, json!({ "listen_optional": ["127.0.0.1:1"], "workers": 1 }).to_string()).unwrap();
+        for listen in [format!("127.0.0.1:{}", free_port()), format!("0.0.0.0:{}", free_port())] {
+            let data = root.join(format!("data-{}", listen.replace([':', '.'], "-")));
+            std::fs::create_dir_all(&data).unwrap();
+            let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: listen.clone(), more: Some(more.clone()), drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+            let gateway = written(&data);
+            assert_eq!(gateway["listen"], json!([listen]));
+            assert!(gateway.get("listen_optional").is_none(), "{gateway}");
+            assert_eq!(gateway["workers"], 1);
+            kept.abandon();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A sandbox's model request through `forwarder`: the status it was
+    /// answered with, or the error it ended with.
+    async fn sandbox_asks(forwarder: &crate::gateway_tunnel::GatewayTunnelForwarder, req_id: &str, out: &tokio::sync::mpsc::Sender<pill_proto::wire::HubFrame>, rx: &mut tokio::sync::mpsc::Receiver<pill_proto::wire::HubFrame>) -> Result<u16, String> {
+        use pill_proto::sandbox_tunnel::{b64_encode, GatewayHttpReq};
+        use pill_proto::wire::{HubFrame, NodeFrame};
+        let req = GatewayHttpReq { req_id: req_id.into(), method: "POST".into(), path_and_query: "/v1/messages".into(), headers: vec![("authorization".into(), "Bearer a-thread-token".into()), ("content-type".into(), "application/json".into())], body_b64: b64_encode(b"{}"), body_chunked: false };
+        assert!(forwarder.handle(NodeFrame::GatewayHttpReq(req), out).await.is_none());
+        let mut status = None;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("an answer in time").expect("the forwarder is there") {
+                HubFrame::GatewayHttpHead(head) if head.req_id == req_id => status = Some(head.status),
+                HubFrame::GatewayHttpEnd(end) if end.req_id == req_id => {
+                    return match (status, end.error) {
+                        (Some(status), None) => Ok(status),
+                        (_, Some(why)) => Err(why),
+                        (None, None) => Err("ended with no head".into()),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    /// Another program takes the gateway's loopback port between the hub
+    /// choosing it and the gateway binding it (or before a gateway started
+    /// again binds it): the gateway, a real one linked to the hub, serves on
+    /// its own address all the same, says it could not have the port, and
+    /// sandboxes' requests are refused with why, the other program sent
+    /// nothing. A gateway started again once the port is free has it, and
+    /// the same forwarder sends to it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gateway_that_loses_its_loopback_listener_serves_on_and_sandboxes_are_sent_nothing_there_until_one_has_it() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+        use std::io::{Read, Write};
+
+        let root = scratch("aux-lost");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let tailnet = format!("100.64.0.10:{p}");
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: tailnet.clone(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let aux = at(&format!("127.0.0.1:{p}"));
+        assert_eq!(written(&data)["listen_optional"], json!([aux.to_string()]));
+        assert_eq!(kept.tunnel_status(), Ok(format!("http://{aux}")));
+
+        // What sandboxes' links read, as the hub sets it from the keeper.
+        let live = Arc::new(RwLock::new(Err::<String, String>("not told yet".into())));
+        let into = live.clone();
+        kept.on_tunnel_status(move |status| *into.write().unwrap() = status.and_then(|base| crate::gateway_tunnel::GatewayTunnelForwarder::validate_base(&base).map(|_| base)));
+        assert_eq!(*live.read().unwrap(), Ok(format!("http://{aux}")), "told at once");
+        let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::from_live(live.clone());
+        let (out, mut rx) = tokio::sync::mpsc::channel(16);
+        // Another program takes the port, counting every connection to it
+        // that sends it anything: a request sent there has bytes, while
+        // another test process's look for a free port (`free_port` in
+        // `tests/common`, run side by side under nextest) connects and
+        // goes, sending none. Each connection is read without blocking,
+        // and all are let go of when the program stops.
+        // `listening` bound it a moment ago to see it free, and let it go.
+        let squatter = bind_once_let_go(aux);
+        squatter.set_nonblocking(true).unwrap();
+        let (squatted, squatting) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+        let squat = {
+            let (squatted, squatting) = (squatted.clone(), squatting.clone());
+            std::thread::spawn(move || {
+                let mut open: Vec<std::net::TcpStream> = Vec::new();
+                // Keeps the connections that have neither sent a byte nor
+                // ended; counts those that sent one.
+                let read_all = |open: &mut Vec<std::net::TcpStream>| {
+                    open.retain_mut(|stream| match stream.read(&mut [0; 1]) {
+                        Ok(0) => false,
+                        Ok(_) => {
+                            squatted.fetch_add(1, Ordering::SeqCst);
+                            false
+                        }
+                        Err(err) => matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
+                    })
+                };
+                while squatting.load(Ordering::SeqCst) {
+                    while let Ok((stream, _)) = squatter.accept() {
+                        if stream.set_nonblocking(true).is_ok() {
+                            open.push(stream);
+                        }
+                    }
+                    read_all(&mut open);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                read_all(&mut open);
+            })
+        };
+
+        let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+        let config = pill_gateway::Config { listen: vec![at("127.0.0.1:0")], listen_optional: vec![aux], workers: 1, ..pill_gateway::Config::default() };
+        let start = |settings: LinkSettings, config: pill_gateway::Config| tokio::task::spawn_blocking(move || pill_gateway::Gateway::start_linked(config, GatewayLink::connect(settings)?));
+        let first = start(settings.clone(), config.clone()).await.unwrap().expect("a gateway that cannot have its optional listener starts");
+        let own = first.addrs()[0];
+        assert_eq!(first.addrs(), &[own], "it listens on its own address alone");
+        assert_eq!(first.failed_optional().iter().map(|f| f.addr).collect::<Vec<_>>(), vec![aux]);
+        until("the hub never heard the gateway could not have its loopback listener", || kept.tunnel_status().is_err_and(|why| why.contains("could not listen"))).await;
+        let why = kept.tunnel_status().unwrap_err();
+        assert!(why.contains(&aux.to_string()), "{why}");
+        let view = kept.view();
+        assert_eq!(view.failed_optional.iter().map(|f| f.addr).collect::<Vec<_>>(), vec![aux]);
+        assert_eq!(view.tunnel_error.as_deref(), Some(why.as_str()));
+        assert_eq!(*live.read().unwrap(), Err(why.clone()));
+        // It serves on its own address all the same.
+        let mut stream = std::net::TcpStream::connect(own).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\nauthorization: Bearer no-such-token\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 "), "{answer:?}");
+        // A sandbox's request is refused with why, and the other program is
+        // sent nothing.
+        let refused = sandbox_asks(&forwarder, "r1", &out, &mut rx).await.unwrap_err();
+        assert!(refused.contains("no model access") && refused.contains(&aux.to_string()), "{refused}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(squatted.load(Ordering::SeqCst), 0, "the program on the gateway's loopback port was sent a request");
+
+        // The port is free again, and the gateway is started again: it has
+        // it, says so, and the same forwarder sends to it.
+        tokio::task::spawn_blocking(move || first.stop()).await.unwrap();
+        squatting.store(false, Ordering::SeqCst);
+        squat.join().unwrap();
+        until_let_go(aux).await;
+        let second = start(settings, config).await.unwrap().expect("the gateway starts again");
+        assert!(second.failed_optional().is_empty(), "{:?}", second.failed_optional());
+        assert!(second.addrs().contains(&aux));
+        until("the hub never heard the gateway has its loopback listener again", || kept.tunnel_status().is_ok()).await;
+        assert_eq!(kept.tunnel_status(), Ok(format!("http://{aux}")));
+        assert!(kept.view().failed_optional.is_empty() && kept.view().tunnel_error.is_none());
+        let status = sandbox_asks(&forwarder, "r2", &out, &mut rx).await.expect("the request reached the gateway");
+        assert!(status >= 200, "{status}");
+        assert_eq!(squatted.load(Ordering::SeqCst), 0);
+
+        tokio::task::spawn_blocking(move || second.stop()).await.unwrap();
+        kept.abandon();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// The gateway that said it has the loopback listener goes (exits, or
+    /// its link ends): sandboxes are sent nothing there from that moment,
+    /// before any gateway is back, since another program may take the port
+    /// it let go of. A gateway back on the link that says it has the
+    /// listener is sent requests again. Observers may read the keeper as
+    /// they are told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandboxes_are_sent_nothing_from_the_moment_the_gateway_that_had_the_loopback_listener_goes() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+
+        let root = scratch("aux-gone");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let kept = Kept::start(Keeping { program: program.clone(), data: data.clone(), listen: format!("100.64.0.10:{p}"), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }, empty_feed(&data)).unwrap();
+        let aux = at(&format!("127.0.0.1:{p}"));
+        // An observer that reads the keeper back as it is told: what it was
+        // told, and what the keeper said when asked then.
+        type Seen = Vec<(Result<String, String>, Result<String, String>)>;
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        {
+            let (seen, kept_too) = (seen.clone(), Arc::downgrade(&kept));
+            kept.on_tunnel_status(move |status| {
+                let read_back = kept_too.upgrade().map(|kept| (kept.tunnel_status(), kept.view().tunnel_error));
+                if let Some((now, _)) = read_back {
+                    seen.lock().unwrap().push((status, now));
+                }
+            });
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "told at once");
+
+        let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+        let config = pill_gateway::Config { listen: vec![at("127.0.0.1:0")], listen_optional: vec![aux], workers: 1, ..pill_gateway::Config::default() };
+        let start = |settings: LinkSettings, config: pill_gateway::Config| tokio::task::spawn_blocking(move || pill_gateway::Gateway::start_linked(config, GatewayLink::connect(settings)?));
+        // `listening` bound it a moment ago to see it free, and let it go.
+        until_let_go(aux).await;
+        let first = start(settings.clone(), config.clone()).await.unwrap().expect("the gateway starts");
+        assert!(first.failed_optional().is_empty() && first.addrs().contains(&aux));
+        until("the hub never heard the gateway has its loopback listener", || kept.tunnel_status().is_ok() && kept.link.listeners().is_some_and(|bound| bound.addrs.contains(&aux))).await;
+
+        // It goes: from then on, sandboxes are sent nothing, though nothing
+        // has taken the port and no gateway is back yet.
+        tokio::task::spawn_blocking(move || first.stop()).await.unwrap();
+        until("the hub never took the gone gateway to listen nowhere", || kept.tunnel_status().is_err()).await;
+        let why = kept.tunnel_status().unwrap_err();
+        assert!(why.contains(&aux.to_string()), "{why}");
+        assert_eq!(kept.link.listeners(), Some(BoundListeners::default()));
+        assert_eq!(kept.view().tunnel_error.as_deref(), Some(why.as_str()));
+
+        // A gateway is back and has it: requests go there again.
+        until_let_go(aux).await;
+        let second = start(settings, config).await.unwrap().expect("the gateway starts again");
+        until("the hub never heard the gateway is back with its loopback listener", || kept.tunnel_status().is_ok()).await;
+        assert_eq!(kept.tunnel_status(), Ok(format!("http://{aux}")));
+
+        // Every observer call could read the keeper, and read what it was told.
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.len() >= 3, "{seen:?}");
+        for (told, read) in &seen {
+            assert_eq!(told, read, "{seen:?}");
+        }
+        assert!(seen.iter().any(|(told, _)| told.is_err()), "{seen:?}");
+        assert_eq!(seen.last().unwrap().0, Ok(format!("http://{aux}")));
+
+        tokio::task::spawn_blocking(move || second.stop()).await.unwrap();
+        kept.abandon();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// On Windows a process is taken for the gateway only by its program's
+    /// name (this test's own never is), the program a process runs is the
+    /// one Windows says, and the gateway is given its setup's path as it
+    /// is, in a process group of its own.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_gateway_is_known_by_its_image_and_started_on_its_own() {
+        let me = std::process::id();
+        assert!(!is_ours(me, Path::new("gateway.json")), "this test is not the gateway");
+        let exe = std::env::current_exe().unwrap();
+        let id = ProgramId::of(&exe).unwrap();
+        assert!(id.same_file(&ProgramId::of(&exe).unwrap()));
+        assert_eq!(runs_as_the_system_says(me, &exe, &id), Runs::Current);
+        let setup = Path::new(r"C:\Users\someone\AppData\Local\Pill\hub\gateway.json");
+        let command = gateway_command(Path::new("pill-gateway.exe"), setup);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [setup.as_os_str()], "verbatim");
+        assert!(matches!(tell(me, setup, KILL), Ok(false)), "never this process");
+    }
+}

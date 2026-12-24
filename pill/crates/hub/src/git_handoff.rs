@@ -1,0 +1,4690 @@
+//! Branch handoffs between a project's threads, wherever each runs (a
+//! cloud sandbox, a Mac, a Linux node): `branch_publish`, `branch_fetch`,
+//! `branch_list`, `branch_push` and `branch_delete`; and origin itself,
+//! reached with the hub's key for threads that hold none: `git_remote_refs`,
+//! `git_fetch` and `git_tag`.
+//!
+//! - **Published on the hub, never on `origin`.** A thread's committed
+//!   branch is bundled on its own machine (`<base>..refs/heads/<branch>`,
+//!   [`pill_proto::wire::GitBundleExport`]), read here in pieces of at most
+//!   1 MiB, checked (its SHA-256, and that it carries the branch at the
+//!   commit it says) and kept: `<data>/git_handoffs.sqlite3` describes each,
+//!   `<data>/git-handoffs/<project>/<id>.bundle` (only the hub's user's,
+//!   written whole then renamed) holds it, for [`TTL_MS`] (swept by
+//!   `upkeep`).
+//! - **Fetched anywhere.** A handoff is found by its id, by its branch and
+//!   commit (a full id or a unique prefix of 7 or more, as a merge note
+//!   names one), or by its branch alone (the newest), and fetched onto
+//!   `refs/pill/handoffs/<branch>` (or a ref the caller names) of the
+//!   caller's own repository, never checked out unless asked: a reader
+//!   fetches it safely.
+//! - **Bridged for a shallow checkout.** A `--depth=1` sandbox whose
+//!   history moved past a handoff's base lacks the base, and one cloned at
+//!   the base lacks any older commit a merge in the branch needs (each
+//!   `-<sha>` of the bundle's header, asked of the receiver). The hub keeps
+//!   a bare cache of `origin` (`<data>/git-handoffs/cache/<project>/<hash>.git`)
+//!   and sends the receiver a pack of the history up to every commit it
+//!   lacks first ([`pill_git_handoff::Git::build_bridge_for`]), so the bundle
+//!   verifies and `git diff <base>..<commit>` and `git merge-base` both work
+//!   there.
+//! - **Keys stay on the hub.** The cache is fetched, and `branch_push`
+//!   pushes, with the project's Git account's key, through the one-shot
+//!   askpass of [`pill_git_handoff`], for an address on that account's own
+//!   forge alone (`crate::sandbox_git::same_origin`, through
+//!   [`crate::sandbox_git::seeds_of`]). The address a thread's repository
+//!   says is never fetched: it only picks one of the project's own. No key
+//!   is ever sent to a machine or a sandbox, and every error is redacted.
+//! - **Walls.** Every handoff is its project's: a thread sees, fetches and
+//!   lists only its own project's, so none crosses a project or a sealed
+//!   compartment. `branch_push` is the member's or the project's Hive's
+//!   to any branch; every other thread of the project's that writes pushes
+//!   a `wip/<slug>` branch (named as `pill/scripts/wip-push.sh` names one)
+//!   or another unprotected branch it makes or its own line of work pushed
+//!   through Pill (below; [`PushPolicy`], [`push_target`]). A Hive carrying
+//!   a live routine's provenance (a routine's turn began or turns it) is
+//!   held to the same; a routine's own thread and every thread under it,
+//!   one held by a routine or on its turn, and one a routine under test
+//!   began or turns push nothing. A worker's push is a fast-forward alone,
+//!   never forced (a leased replace aside, below), and never over a branch
+//!   another line of work pushed (the push ledger, [`Store::last_push`]).
+//!   Its own line is the thread that pushed it, one it started or that
+//!   started it (by origin, or as a helper or handoff), or work on its item
+//!   held now; or, with a commit built on its last push (checked in the
+//!   cache), work whose own item waits on its item once that closed, or
+//!   the follow-up under the same outcome of its item once that closed
+//!   (`continuation`), or, for a worker's push alone, work whose own
+//!   item is tied to the same open pull request (`PrTie`: the head branch
+//!   the forge read of it, or a finished item the Hive linked to the same
+//!   PR thing), never while the item it was for is still owed. A thread
+//!   holding no claim that moves on its own last push (a relay once its
+//!   item closed) keeps that push's item in the ledger (`own_last_item`),
+//!   so the item's follow-up or a takeover still finds its line.
+//!   A repository whose project set `no_ai_attribution`
+//!   ([`pill_proto::RepoLink`]) takes no push (to any branch, by anyone)
+//!   whose own commits carry an AI trailer, author or committer
+//!   ([`pill_git_handoff::Git::no_ai_attribution`]): refused with each named
+//!   and how to rewrite them, nothing pushed and nothing kept.
+//! - **Any branch but a protected one.** A worker ([`PushPolicy::WipOnly`])
+//!   pushes `wip/<slug>` and any other unprotected branch (`feat/*`,
+//!   `fix/*`, ...): one it makes, or one its own line of work pushed
+//!   through Pill (a worker's push of it followed as a `wip/<slug>`'s is,
+//!   and a pull request an item it holds is tied to, built on its last
+//!   push alone: `PrTie`); never one the Hive pushed last (uncapped), one
+//!   from before the ledger kept who pushed but its own, one that is on
+//!   origin already from elsewhere, nor `main`, a release, or origin's
+//!   default branch (asked of origin,
+//!   [`pill_git_handoff::is_protected_branch`]). The Hive pushes any branch,
+//!   a protected one as a fast-forward alone.
+//! - **Replaced or deleted: never a protected branch.** `branch_push` with
+//!   `force_with_lease` replaces a rewritten branch, and `branch_delete`
+//!   deletes one or a batch of up to [`DELETE_BATCH_MOST`]
+//!   ([`rewrite_target`]): never `main`, a release, or origin's default
+//!   branch (read from origin first, refused when it cannot be), the Hive's
+//!   own call too; a batch with one such branch deletes nothing. Each is
+//!   leased to the commit origin is at (`--force-with-lease=<ref>:<sha>`,
+//!   checked by origin itself), never a bare force. A worker replaces or
+//!   deletes only a branch its own line of work last pushed through Pill (a
+//!   live ledger row, `owned_live`): never one pushed from elsewhere, nor
+//!   one deleted since. Its lease is the commit it names, or else that
+//!   push's own (a follow-up names that one, in full, or is refused), and
+//!   stands on that push: the very commit or one built on it
+//!   (`lease_on`). A deletion is kept in the ledger as a push to the
+//!   all-zero commit ([`ZERO_OID`]), so the name is free for a fresh push
+//!   again; so is a branch Pill sees gone from origin, pruned outside it (a
+//!   deletion finding it absent, or `git_remote_refs` listing branches
+//!   without it: [`forget_gone`]), so the line of work that pushed it never
+//!   replaces or deletes one made again under its name.
+//! - **Origin read, fetched and tagged.** `git_remote_refs` lists origin's
+//!   default branch, branches and tags (a reader too); `git_fetch` brings a
+//!   branch or tag of origin into the thread's repository, bundled from the
+//!   hub's cache and bridged as a handoff is, onto
+//!   `refs/remotes/origin/<branch>` or `refs/tags/<tag>` (a node from before
+//!   [`pill_proto::wire::GIT_FETCH_REFS_FEATURE`]: a branch onto
+//!   `refs/pill/handoffs/origin/<branch>`, never a tag), never checked out
+//!   for a reader; `git_tag` lists tags for a project's threads, and pushes
+//!   (never over one origin has) or deletes (leased) one for the Hive alone,
+//!   a repository's `no_ai_attribution` held on the commit and the message.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use base64::Engine as _;
+use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, Git, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, UNSHALLOW_COMMITS_MOST, ZERO_OID};
+use pill_proto::wire::{
+    check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
+    NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
+};
+use pill_proto::{Actor, NodeId, ProjectId, ThreadId};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+use crate::way_in::WayIn;
+
+pub const PUBLISH: &str = "branch_publish";
+pub const FETCH: &str = "branch_fetch";
+pub const LIST: &str = "branch_list";
+pub const PUSH: &str = "branch_push";
+pub const DELETE: &str = "branch_delete";
+pub const REMOTE_REFS: &str = "git_remote_refs";
+pub const GIT_FETCH: &str = "git_fetch";
+pub const GIT_TAG: &str = "git_tag";
+/// The handoff and origin tools, as a thread is offered them.
+pub const TOOLS: [&str; 8] = [PUBLISH, FETCH, LIST, PUSH, DELETE, REMOTE_REFS, GIT_FETCH, GIT_TAG];
+
+/// The handoffs' database, in the hub's folder.
+pub const DB_FILE: &str = "git_handoffs.sqlite3";
+/// How long a handoff is kept: 14 days.
+pub const TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+/// How long what a transfer or a git run left behind is kept.
+const STALE: Duration = Duration::from_secs(60 * 60);
+/// How often kept handoffs are swept.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How long a machine may take to bundle, check or fetch a handoff.
+const NODE_WAIT: Duration = Duration::from_secs(300);
+/// How long the hub's git may take for one command (a first fetch of a
+/// large `origin` into the cache).
+const HUB_GIT_WAIT: Duration = Duration::from_secs(600);
+/// How long one try at listing origin's refs may take: one small answer,
+/// past the 15 s curl gives a stalled connection.
+const REMOTE_REFS_ATTEMPT_WAIT: Duration = Duration::from_secs(20);
+/// The most a listing of origin's refs takes with its tries again: with a
+/// CLI's token waited on first (`git::TOKEN_WAIT`) and the push ledger's
+/// `busy_timeout` twice, still under the 90 s the node waits for it (its
+/// `GIT_REMOTE_REFS_WAIT` and grace), so the hub always answers first.
+const REMOTE_REFS_TOTAL_WAIT: Duration = Duration::from_secs(45);
+/// How often a listing that found no cache yet looks for one again while
+/// another call holds that cache.
+const COLD_CACHE_POLL: Duration = Duration::from_millis(50);
+/// How many handoffs a list gives by default, and at most.
+const LIST_DEFAULT: usize = 20;
+const LIST_MOST: usize = 100;
+/// How many of origin's refs `git_remote_refs` and `git_tag` list by
+/// default, and at most.
+const REFS_DEFAULT: usize = 200;
+const REFS_MOST: usize = 1000;
+
+/// Why a thread that is not its project's Hive is refused `branch_push`.
+pub const PUSH_REFUSED: &str = "branch_push is for a project's threads: this thread may push no branch";
+/// Why a thread that may push nothing is refused `branch_delete`.
+pub const DELETE_REFUSED: &str = "branch_delete is for a project's threads: this thread may delete no branch";
+/// Why a project's thread other than its Hive is refused a protected
+/// branch.
+pub const WIP_ONLY: &str = "this thread pushes wip/<slug> and other unprotected branches alone; main, master, trunk, develop, gh-pages, release branches and origin's default branch are the Hive's";
+/// Why a thread that may push nothing is refused a tag's push or deletion,
+/// and a thread other than the Hive too.
+pub const TAG_REFUSED: &str = "git_tag pushes and deletes tags for the project's Hive alone";
+/// Why a thread that may push nothing is refused a tag list.
+pub const TAG_LIST_REFUSED: &str = "git_tag lists tags for a project's threads that push: this thread may push no branch, so it reads origin's tags with git_remote_refs (kind: tags)";
+/// Why a contact's conversation is refused origin's refs.
+const READ_REFUSED: &str = "origin's refs are read for a project's threads: never a contact's conversation";
+
+// ------------------------------------------------------------------ store
+
+/// One kept handoff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handoff {
+    pub id: String,
+    pub project: String,
+    pub repo: String,
+    pub branch: String,
+    pub commit: String,
+    pub base_commit: String,
+    pub base_ref: String,
+    pub origin_url: Option<String>,
+    pub source_thread: String,
+    pub item: Option<String>,
+    pub note: Option<String>,
+    pub commit_count: u64,
+    pub subjects: Vec<String>,
+    pub files: Vec<String>,
+    pub dirty: bool,
+    pub bundle_bytes: u64,
+    pub bundle_sha256: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// Kept by the hub on its own, as a cloud sandbox slept or was let go
+    /// ([`checkpoint_folder`]), not published by its thread: fetched by
+    /// its id alone, never found by its branch or commit, and listed only
+    /// when asked ([`Filter::include_auto`]).
+    pub auto: bool,
+}
+
+impl Handoff {
+    /// As a tool answers with it.
+    pub fn json(&self) -> Value {
+        json!({
+            "handoff": self.id,
+            "repo": self.repo,
+            "branch": self.branch,
+            "commit": self.commit,
+            "base_commit": self.base_commit,
+            "base_ref": self.base_ref,
+            "commit_count": self.commit_count,
+            "subjects": self.subjects,
+            "files_changed": self.files,
+            "dirty": self.dirty,
+            "bundle_bytes": self.bundle_bytes,
+            "source_thread": self.source_thread,
+            "item": self.item,
+            "note": self.note,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "auto": self.auto,
+        })
+    }
+}
+
+/// What a list is narrowed to.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub item: Option<String>,
+    pub repo: Option<String>,
+    /// Only those published (or checkpointed) by this thread.
+    pub thread: Option<String>,
+    pub limit: usize,
+    /// The hub's own checkpoints too ([`Handoff::auto`]): left out unless
+    /// asked.
+    pub include_auto: bool,
+}
+
+/// The hub's kept handoffs: the database and the bundles' folder.
+pub struct Store {
+    db: Mutex<Connection>,
+    root: PathBuf,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS git_handoffs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    base_commit TEXT NOT NULL,
+    base_ref TEXT NOT NULL,
+    origin_url TEXT,
+    source_thread TEXT NOT NULL,
+    item_id TEXT,
+    note TEXT,
+    commit_count INTEGER NOT NULL,
+    subjects_json TEXT NOT NULL,
+    files_json TEXT NOT NULL,
+    dirty INTEGER NOT NULL DEFAULT 0,
+    bundle_bytes INTEGER NOT NULL,
+    bundle_sha256 TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    auto INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS git_handoffs_branch ON git_handoffs(project_id, branch, created_at);
+CREATE INDEX IF NOT EXISTS git_handoffs_commit ON git_handoffs(project_id, commit_sha);
+CREATE INDEX IF NOT EXISTS git_handoffs_expiry ON git_handoffs(expires_at);
+CREATE INDEX IF NOT EXISTS git_handoffs_thread ON git_handoffs(project_id, source_thread, created_at);
+CREATE INDEX IF NOT EXISTS git_handoffs_item ON git_handoffs(project_id, item_id, created_at);
+CREATE TABLE IF NOT EXISTS git_handoff_pushes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    parent_thread TEXT,
+    item_id TEXT,
+    handoff_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    remote_ref TEXT NOT NULL,
+    old_sha TEXT,
+    new_sha TEXT NOT NULL,
+    pushed_at INTEGER NOT NULL,
+    any_branch INTEGER
+);
+CREATE INDEX IF NOT EXISTS git_handoff_pushes_ref ON git_handoff_pushes(project_id, repo, remote_ref, pushed_at);
+";
+
+const COLUMNS: &str = "id, project_id, repo, branch, commit_sha, base_commit, base_ref, origin_url, source_thread, item_id, note, commit_count, subjects_json, files_json, dirty, bundle_bytes, bundle_sha256, created_at, expires_at, auto";
+
+fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
+    let subjects: String = row.get(12)?;
+    let files: String = row.get(13)?;
+    Ok(Handoff {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        repo: row.get(2)?,
+        branch: row.get(3)?,
+        commit: row.get(4)?,
+        base_commit: row.get(5)?,
+        base_ref: row.get(6)?,
+        origin_url: row.get(7)?,
+        source_thread: row.get(8)?,
+        item: row.get(9)?,
+        note: row.get(10)?,
+        commit_count: row.get::<_, i64>(11)?.max(0) as u64,
+        subjects: serde_json::from_str(&subjects).unwrap_or_default(),
+        files: serde_json::from_str(&files).unwrap_or_default(),
+        dirty: row.get::<_, i64>(14)? != 0,
+        bundle_bytes: row.get::<_, i64>(15)?.max(0) as u64,
+        bundle_sha256: row.get(16)?,
+        created_at: row.get(17)?,
+        expires_at: row.get(18)?,
+        auto: row.get::<_, i64>(19)? != 0,
+    })
+}
+
+fn db_err(err: rusqlite::Error) -> String {
+    format!("the hub's handoffs: {err}")
+}
+
+impl Store {
+    /// Opens (making them) the database and the bundles' folder under the
+    /// hub's `data`.
+    pub fn open(data: &Path) -> Result<Store, String> {
+        let root = data.join("git-handoffs");
+        pill_git_handoff::private_dir(&root)?;
+        let db = Connection::open(data.join(DB_FILE)).map_err(db_err)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
+        db.execute_batch(SCHEMA).map_err(db_err)?;
+        // A ledger from before it kept who pushed: the column added, its
+        // rows' left unknown (NULL).
+        let has_any_branch: bool = db.query_row("SELECT COUNT(*) FROM pragma_table_info('git_handoff_pushes') WHERE name = 'any_branch'", [], |row| row.get::<_, i64>(0)).map_err(db_err)? > 0;
+        if !has_any_branch {
+            db.execute_batch("ALTER TABLE git_handoff_pushes ADD COLUMN any_branch INTEGER").map_err(db_err)?;
+        }
+        // A file from before the hub kept checkpoints of its own: every
+        // handoff in it was published.
+        let _ = db.execute("ALTER TABLE git_handoffs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0", []);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(data.join(DB_FILE), std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(Store { db: Mutex::new(db), root })
+    }
+
+    /// The store of the hub whose folder is `data`: one per folder, kept.
+    pub fn of(data: &Path) -> Result<Arc<Store>, String> {
+        static STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<Store>>>> = OnceLock::new();
+        let mut stores = STORES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(store) = stores.get(data) {
+            return Ok(store.clone());
+        }
+        let store = Arc::new(Store::open(data)?);
+        stores.insert(data.to_path_buf(), store.clone());
+        Ok(store)
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Where a handoff's bundle is kept.
+    pub fn bundle_path(&self, project: &str, id: &str) -> PathBuf {
+        self.root.join(safe_part(project)).join(format!("{}.bundle", safe_part(id)))
+    }
+
+    /// Where the hub's cache of a project's `origin` is kept.
+    pub fn cache_path(&self, project: &str, url: &str) -> PathBuf {
+        use sha2::Digest as _;
+        let hash = pill_git_handoff::hex(&sha2::Sha256::digest(normal_url(url).as_bytes()))[..16].to_owned();
+        self.root.join("cache").join(safe_part(project)).join(format!("{hash}.git"))
+    }
+
+    /// A folder for what is made on the way (bundles read in, bridge
+    /// packs), only the hub's user's.
+    pub fn scratch(&self) -> Result<PathBuf, String> {
+        let dir = self.root.join("tmp");
+        pill_git_handoff::private_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// Keeps a handoff whose bundle is at `bundle` (moved into place,
+    /// atomically).
+    pub fn insert(&self, handoff: &Handoff, bundle: &Path) -> Result<(), String> {
+        let at = self.bundle_path(&handoff.project, &handoff.id);
+        if let Some(parent) = at.parent() {
+            pill_git_handoff::private_dir(parent)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(bundle, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("the bundle: {e}"))?;
+        }
+        std::fs::rename(bundle, &at).map_err(|e| format!("the bundle could not be kept: {e}"))?;
+        let done = self.db().execute(
+            &format!("INSERT INTO git_handoffs ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
+            params![
+                handoff.id,
+                handoff.project,
+                handoff.repo,
+                handoff.branch,
+                handoff.commit,
+                handoff.base_commit,
+                handoff.base_ref,
+                handoff.origin_url,
+                handoff.source_thread,
+                handoff.item,
+                handoff.note,
+                handoff.commit_count as i64,
+                serde_json::to_string(&handoff.subjects).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&handoff.files).unwrap_or_else(|_| "[]".into()),
+                handoff.dirty as i64,
+                handoff.bundle_bytes as i64,
+                handoff.bundle_sha256,
+                handoff.created_at,
+                handoff.expires_at,
+                handoff.auto as i64,
+            ],
+        );
+        if let Err(err) = done {
+            let _ = std::fs::remove_file(&at);
+            return Err(db_err(err));
+        }
+        Ok(())
+    }
+
+    /// A handoff of `project` by its id; none for another project's.
+    pub fn get(&self, project: &str, id: &str, now: i64) -> Result<Option<Handoff>, String> {
+        self.db()
+            .query_row(&format!("SELECT {COLUMNS} FROM git_handoffs WHERE id = ?1 AND project_id = ?2 AND expires_at > ?3"), params![id, project, now], row_of)
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// The live handoff `source_thread` of `project` made of `branch` at
+    /// `commit` on `base_commit` in `repo`, its bundle still on disk: what
+    /// a sleep's checkpoint reuses rather than keeping the same commits
+    /// twice. One the thread published first, else the newest.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_for_thread_commit(&self, project: &str, source_thread: &str, repo: &str, branch: &str, commit: &str, base_commit: &str, now: i64) -> Result<Option<Handoff>, String> {
+        let found = self
+            .db()
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM git_handoffs WHERE project_id = ?1 AND source_thread = ?2 AND repo = ?3 AND branch = ?4 AND commit_sha = ?5 AND base_commit = ?6 AND expires_at > ?7 ORDER BY auto ASC, created_at DESC, id DESC LIMIT 1"
+                ),
+                params![project, source_thread, repo, branch, commit, base_commit, now],
+                row_of,
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(found.filter(|h| self.bundle_path(&h.project, &h.id).is_file()))
+    }
+
+    /// Takes out a checkpoint the hub kept on its own ([`Handoff::auto`])
+    /// and its bundle, once nothing needs it: never a published handoff,
+    /// nor one ever pushed. Whether it did.
+    pub fn delete_auto_if_unpushed(&self, project: &str, id: &str) -> Result<bool, String> {
+        let gone = self
+            .db()
+            .execute(
+                "DELETE FROM git_handoffs WHERE id = ?1 AND project_id = ?2 AND auto = 1 AND NOT EXISTS (SELECT 1 FROM git_handoff_pushes WHERE handoff_id = ?1)",
+                params![id, project],
+            )
+            .map_err(db_err)?;
+        if gone > 0 {
+            let _ = std::fs::remove_file(self.bundle_path(project, id));
+        }
+        Ok(gone > 0)
+    }
+
+    /// `project`'s handoffs, newest first, narrowed by `filter`.
+    pub fn list(&self, project: &str, filter: &Filter, now: i64) -> Result<Vec<Handoff>, String> {
+        let mut sql = format!("SELECT {COLUMNS} FROM git_handoffs WHERE project_id = ?1 AND expires_at > ?2");
+        let mut args: Vec<rusqlite::types::Value> = vec![project.to_owned().into(), now.into()];
+        if !filter.include_auto {
+            sql.push_str(" AND auto = 0");
+        }
+        if let Some(branch) = &filter.branch {
+            args.push(branch.clone().into());
+            sql.push_str(&format!(" AND branch = ?{}", args.len()));
+        }
+        if let Some(commit) = &filter.commit {
+            args.push(format!("{}%", commit.to_ascii_lowercase()).into());
+            sql.push_str(&format!(" AND commit_sha LIKE ?{}", args.len()));
+        }
+        if let Some(item) = &filter.item {
+            args.push(item.clone().into());
+            sql.push_str(&format!(" AND item_id = ?{}", args.len()));
+        }
+        if let Some(repo) = &filter.repo {
+            args.push(format!("%{}%", like_escaped(repo)).into());
+            sql.push_str(&format!(" AND repo LIKE ?{} ESCAPE '\\'", args.len()));
+        }
+        if let Some(thread) = &filter.thread {
+            args.push(thread.clone().into());
+            sql.push_str(&format!(" AND source_thread = ?{}", args.len()));
+        }
+        args.push((filter.limit.clamp(1, 1000) as i64).into());
+        sql.push_str(&format!(" ORDER BY created_at DESC, id DESC LIMIT ?{}", args.len()));
+        let db = self.db();
+        let mut statement = db.prepare(&sql).map_err(db_err)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(args), row_of).map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// Keeps a push in the ledger, for good.
+    pub fn record_push(&self, push: &PushRecord) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO git_handoff_pushes (id, project_id, thread, parent_thread, item_id, handoff_id, repo, remote_ref, old_sha, new_sha, pushed_at, any_branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![push.id, push.project, push.thread, push.parent, push.item, push.handoff, push.repo, push.remote_ref, push.old, push.new, push.at, push.any_branch],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// The newest push of `remote_ref` in `project`'s `repo`, if any: the
+    /// one kept last (pushes of one cache are kept one at a time, under its
+    /// lock), never by a clock that two calls could read out of order.
+    pub fn last_push(&self, project: &str, repo: &str, remote_ref: &str) -> Result<Option<PushRecord>, String> {
+        self.db()
+            .query_row(&format!("SELECT {PUSH_COLUMNS} FROM git_handoff_pushes WHERE project_id = ?1 AND repo = ?2 AND remote_ref = ?3 ORDER BY rowid DESC LIMIT 1"), params![project, repo, remote_ref], push_of)
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Every branch of `project`'s `repo` whose newest push through Pill is
+    /// live (a commit, not a deletion): that push, by branch.
+    pub fn live_branches(&self, project: &str, repo: &str) -> Result<Vec<PushRecord>, String> {
+        let db = self.db();
+        let mut statement = db
+            .prepare(&format!(
+                "SELECT {PUSH_COLUMNS} FROM git_handoff_pushes p WHERE p.project_id = ?1 AND p.repo = ?2 AND p.remote_ref LIKE 'refs/heads/%' AND p.new_sha != ?3 \
+                 AND p.rowid = (SELECT MAX(q.rowid) FROM git_handoff_pushes q WHERE q.project_id = p.project_id AND q.repo = p.repo AND q.remote_ref = p.remote_ref) ORDER BY p.remote_ref"
+            ))
+            .map_err(db_err)?;
+        let rows = statement.query_map(params![project, repo, ZERO_OID], push_of).map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// Keeps `gone` (a branch seen gone from origin: a push to the all-zero
+    /// commit) only while the newest push of its branch is still `seen`, in
+    /// one statement: a push kept since is never written over. Whether it
+    /// was kept.
+    pub fn record_gone(&self, gone: &PushRecord, seen: &str) -> Result<bool, String> {
+        self.db()
+            .execute(
+                "INSERT INTO git_handoff_pushes (id, project_id, thread, parent_thread, item_id, handoff_id, repo, remote_ref, old_sha, new_sha, pushed_at, any_branch) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 \
+                 WHERE (SELECT id FROM git_handoff_pushes WHERE project_id = ?2 AND repo = ?7 AND remote_ref = ?8 ORDER BY rowid DESC LIMIT 1) = ?13",
+                params![gone.id, gone.project, gone.thread, gone.parent, gone.item, gone.handoff, gone.repo, gone.remote_ref, gone.old, gone.new, gone.at, gone.any_branch, seen],
+            )
+            .map(|kept| kept == 1)
+            .map_err(db_err)
+    }
+
+    /// Takes out every handoff past its time, and its bundle: how many.
+    pub fn sweep(&self, now: i64) -> Result<usize, String> {
+        let gone: Vec<(String, String)> = {
+            let db = self.db();
+            let mut statement = db.prepare("SELECT project_id, id FROM git_handoffs WHERE expires_at <= ?1").map_err(db_err)?;
+            let rows = statement.query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        };
+        for (project, id) in &gone {
+            let _ = std::fs::remove_file(self.bundle_path(project, id));
+        }
+        self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
+        // What was left on the way (a hub that stopped mid-transfer), and
+        // any askpass folder a git run the hub never saw end left behind
+        // (with a key in it).
+        let old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE);
+        if let Ok(entries) = std::fs::read_dir(self.root.join("tmp")) {
+            for entry in entries.flatten().filter(|entry| old(entry)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        if let Ok(projects) = std::fs::read_dir(self.root.join("cache")) {
+            for project in projects.flatten() {
+                let Ok(entries) = std::fs::read_dir(project.path()) else { continue };
+                for entry in entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".pill-askpass-") && old(entry)) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        Ok(gone.len())
+    }
+}
+
+/// Text matched as itself in a `LIKE … ESCAPE '\'`: its `\`, `%` and `_`
+/// escaped.
+fn like_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A push ledger row's columns, in the order [`push_of`] reads them.
+const PUSH_COLUMNS: &str = "id, project_id, thread, parent_thread, item_id, handoff_id, repo, remote_ref, old_sha, new_sha, pushed_at, any_branch";
+
+/// A push ledger row, read ([`PUSH_COLUMNS`]).
+fn push_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushRecord> {
+    Ok(PushRecord {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        thread: row.get(2)?,
+        parent: row.get(3)?,
+        item: row.get(4)?,
+        handoff: row.get(5)?,
+        repo: row.get(6)?,
+        remote_ref: row.get(7)?,
+        old: row.get(8)?,
+        new: row.get(9)?,
+        at: row.get(10)?,
+        any_branch: row.get(11)?,
+    })
+}
+
+/// One push the hub made: kept so a `wip/<slug>` is only ever moved on by
+/// the line of work that pushed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRecord {
+    pub id: String,
+    pub project: String,
+    pub thread: String,
+    /// The thread that started it, when one did.
+    pub parent: Option<String>,
+    /// The item the push was for, as the record had its pusher holding it.
+    pub item: Option<String>,
+    pub handoff: String,
+    pub repo: String,
+    pub remote_ref: String,
+    pub old: Option<String>,
+    pub new: String,
+    pub at: i64,
+    /// Whether its pusher pushed any branch ([`PushPolicy::AnyBranch`]: the
+    /// Hive uncapped, the member), `Some(true)`, a push that could have
+    /// replaced a person's branch; or was held to wip and its own branches,
+    /// `Some(false)`: a worker, or a Hive capped to them by a routine
+    /// (`ROUTINE_CAP`, under [`PushPolicy::WipOnly`]), a push that never
+    /// could. None for a row from before the ledger kept it. A worker never
+    /// moves on, replaces or deletes a branch other than a `wip/<slug>`
+    /// whose last push was not `Some(false)` (`line_of`).
+    pub any_branch: Option<bool>,
+}
+
+/// Whether a push by `thread` (started by `parent`, holding the claims
+/// `claimed` as the record has them) may move a `wip/<slug>` that `prior`
+/// pushed: the same thread, one that started the other, or work on the
+/// item the push before it was for, held now. Never a sibling for being
+/// one, nor an item a caller only names. Anyone else picks another slug.
+pub fn may_continue(prior: &PushRecord, thread: &str, parent: Option<&str>, claimed: &[String]) -> bool {
+    let lineage = Lineage { parents: parent.map(str::to_owned).into_iter().collect(), ..Lineage::default() };
+    continuation(prior, thread, claimed, &lineage) == Continuation::Yes
+}
+
+/// How many steps back, and over how many items, a caller's claimed items
+/// are followed along what they wait on.
+pub(crate) const WAITS_DEPTH_MOST: usize = 16;
+pub(crate) const WAITS_ITEMS_MOST: usize = 64;
+
+/// What else the record ties a caller to, besides the items it holds:
+/// read once per call, never from what the call says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lineage {
+    /// The threads that started it: by its origin, and the one it is a
+    /// helper or a handoff of.
+    pub parents: Vec<String>,
+    /// Its project's items no longer owed (closed or dropped) that an item
+    /// it holds waits on, back through what those wait on, open or not (at
+    /// most [`WAITS_DEPTH_MOST`] steps and [`WAITS_ITEMS_MOST`] items): a
+    /// playbook's Step 1 for its Step 4, once Step 1 closed. Their wip
+    /// branch moves on only for a commit built on its last push.
+    pub waited_on: Vec<String>,
+    /// Its project's items no longer owed (closed or dropped) under an
+    /// outcome an item it holds is under: their wip branch moves on only
+    /// for a commit built on its last push, as the hub's cache shows. Once
+    /// such a wave is merged, its last push is an ancestor of `main`, so a
+    /// later commit built on `main` under the same outcome moves its slug
+    /// on too.
+    pub closed_kin: Vec<String>,
+    /// The open pull requests an item it holds is tied to (a `PrLink` of
+    /// its project it may see, or a PR `Thing` it is linked to): the head
+    /// branch the forge read of it, or, with none read, the finished items
+    /// the Hive linked to the same PR `Thing`. A fix round's tie to Step
+    /// 1's PR. A worker's branch of that PR moves on only for a commit
+    /// built on its last push ([`pr_tie_matches`]), and never while the
+    /// item that push was for is still owed, nor, for a push for no item,
+    /// while its thread, or the worker that started it directly, holds
+    /// other live work ([`Lineage::owed_other_items`],
+    /// [`Lineage::active_other_threads`], [`Lineage::active_other_workers`]).
+    pub pr_ties: Vec<PrTie>,
+    /// Its project's items still owed (open or parked) other than the ones
+    /// it, or the thread that started it, holds: another line's work not
+    /// done yet, held or between claims, whose pushes a pull request's tie
+    /// never opens. A worker's alone (`PushPolicy::WipOnly`).
+    pub owed_other_items: Vec<String>,
+    /// The threads other than it holding the live claim (its lease not run
+    /// out) of an open item of its project it does not hold: their pushes
+    /// for no item a pull request's tie never opens. A worker's alone.
+    pub active_other_threads: Vec<String>,
+    /// Those of [`Lineage::active_other_threads`] that are no Hive's seat
+    /// (a worker's), or that the record no longer has (read as a worker's:
+    /// a wall fails closed): the pushes for no item of the threads they
+    /// started directly (recorded with them as its `parent`; chiefly a
+    /// helper or handoff holding no claim of its own, but any push for no
+    /// item so recorded, a child's that holds its own claim included) a
+    /// pull request's tie never opens either. Their direct starter alone:
+    /// a helper's helper (its `parent` the helper) is read by its own
+    /// starter, never walked further up. The caller's own starter counts
+    /// as well: a handoff tied to a pull request never moves a push for no
+    /// item by a sibling while the starter they share holds other live
+    /// work. Never a Hive's, always at work somewhere. Read only with a tie
+    /// to read.
+    pub active_other_workers: Vec<String>,
+}
+
+/// An open pull request a caller's own claimed item is tied to, as the
+/// record has it ([`pr_ties_of`]): never what a call says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrTie {
+    /// The forge's host (lowercase, no port): for a tie by its head, of the
+    /// account the `PrLink` was read with; for a PR `Thing`'s, of its web
+    /// address. The same `owner/name` on another host is another
+    /// repository. None for a PR `Thing` named by a key with no host
+    /// (`gh:owner/repo#12`, `owner/repo#12`) or by no repository at all.
+    pub host: Option<String>,
+    /// Canonical lowercase repo path (`owner/name`, or nested GitLab
+    /// group/name) when known from a `PrLink` or parsed PR `Thing`.
+    pub repo: Option<String>,
+    /// Forge-verified head branch (`PrLink.branch`, stripped of
+    /// `refs/heads/` if any), read in `repo` itself (`PrLink.fork` is
+    /// `Some(false)`: a fork's head is a branch of another repository,
+    /// whatever its name). When `Some(b)`, ONLY branch `b` matches this
+    /// tie, whatever item it was pushed for; `items` is then empty. None:
+    /// a PR `Thing` the forge read no head of, tying `items` alone.
+    pub branch: Option<String>,
+    /// With no head read: the project's items no longer owed (closed or
+    /// dropped) linked to the same open PR `Thing` (`ItemThing`, the
+    /// Hive's to make), never the caller's own, and never by a `PrLink`
+    /// (a worker's own say) naming it alone. A push for one of them
+    /// matches.
+    pub items: Vec<String>,
+}
+
+/// Whether a push may move a `wip/<slug>` another push made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Continuation {
+    /// Yes: its own line of work.
+    Yes,
+    /// Only a commit that descends from the last push's: the follow-up of
+    /// a closed item under the same outcome, or of a closed one its own
+    /// item waits on. Once that closed wave is merged into `main`, its
+    /// last push is an ancestor of `main`, so a commit built on `main`
+    /// satisfies this for that finished slug.
+    IfBuiltOn,
+    /// Never: another line of work.
+    No,
+}
+
+/// Whether `thread` (holding `claimed`, tied to `lineage`) may move a
+/// `wip/<slug>` that `prior` pushed: [`may_continue`]'s ties, the threads
+/// that started it however they did; or, for a closed item its own wait
+/// on or of an outcome it works under, a commit built on that push. A
+/// sibling for being one, an open item (waited on or of the same outcome),
+/// or an item of another outcome: never.
+pub(crate) fn continuation(prior: &PushRecord, thread: &str, claimed: &[String], lineage: &Lineage) -> Continuation {
+    let tied = |items: &[String]| prior.item.as_ref().is_some_and(|item| items.contains(item));
+    if prior.thread == thread || lineage.parents.contains(&prior.thread) || prior.parent.as_deref() == Some(thread) || tied(claimed) {
+        Continuation::Yes
+    } else if tied(&lineage.waited_on) || tied(&lineage.closed_kin) {
+        Continuation::IfBuiltOn
+    } else {
+        Continuation::No
+    }
+}
+
+/// The items of `project` no longer owed that the `claimed` ones wait on
+/// (walked through open and resolved waits, transitively, bounded and
+/// cycle-safe, an open item on the way never breaking the chain) and the
+/// ones no longer owed under the outcomes the `claimed` ones are under.
+/// `claimed` is the caller's own: never what the thread that started it
+/// holds.
+pub(crate) fn lineage_of(items: &[pill_proto::Item], project: &ProjectId, claimed: &[String], parents: Vec<String>) -> Lineage {
+    let ours: HashMap<&str, &pill_proto::Item> = items.iter().filter(|item| item.project.as_ref() == Some(project)).map(|item| (item.id.as_str(), item)).collect();
+    let mut seen: std::collections::HashSet<&str> = claimed.iter().map(String::as_str).collect();
+    let mut frontier: Vec<&str> = claimed.iter().map(String::as_str).collect();
+    let (mut waited_on, mut walked) = (Vec::new(), 0usize);
+    'walk: for _ in 0..WAITS_DEPTH_MOST {
+        let mut next = Vec::new();
+        for id in frontier {
+            let Some(item) = ours.get(id) else { continue };
+            for wait in &item.waits_on {
+                let pill_proto::WaitOn::Item { item: on } = &wait.on else { continue };
+                let Some((&on, ancestor)) = ours.get_key_value(on.as_str()) else { continue };
+                if seen.insert(on) {
+                    if walked >= WAITS_ITEMS_MOST {
+                        break 'walk;
+                    }
+                    walked += 1;
+                    // Walked through either way; granted once no longer owed.
+                    if !ancestor.state.owed() {
+                        waited_on.push(on.to_owned());
+                    }
+                    next.push(on);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    let outcomes: Vec<&pill_proto::OutcomeId> = claimed.iter().filter_map(|id| ours.get(id.as_str())).filter_map(|item| item.outcome.as_ref()).collect();
+    let mut closed_kin: Vec<String> = ours.values().filter(|item| !item.state.owed() && item.outcome.as_ref().is_some_and(|outcome| outcomes.contains(&outcome))).map(|item| item.id.to_string()).collect();
+    closed_kin.sort();
+    Lineage { parents, waited_on, closed_kin, ..Lineage::default() }
+}
+
+/// The other work of `project` a caller (`thread`, holding `claimed`: its
+/// own claims and those of the thread that started it) has no say over, at
+/// `now`: the items still owed it does not hold
+/// ([`Lineage::owed_other_items`]), and the other threads holding the live
+/// claim of an open one ([`Lineage::active_other_threads`]).
+pub(crate) fn other_work(items: &[pill_proto::Item], project: &ProjectId, thread: &ThreadId, claimed: &[String], now: i64) -> (Vec<String>, Vec<String>) {
+    let others = || items.iter().filter(|item| item.project.as_ref() == Some(project) && !claimed.iter().any(|held| held == item.id.as_str()));
+    let mut owed: Vec<String> = others().filter(|item| item.state.owed()).map(|item| item.id.to_string()).collect();
+    owed.sort();
+    let mut threads: Vec<String> = others()
+        .filter(|item| item.state == pill_proto::ItemState::Open)
+        .filter_map(|item| item.claim.as_ref().filter(|claim| claim.lease_until > now && claim.thread != *thread))
+        .map(|claim| claim.thread.to_string())
+        .collect();
+    threads.sort();
+    threads.dedup();
+    (owed, threads)
+}
+
+/// A repository path as compared with a pull request's: no surrounding
+/// space, no leading or trailing `/`, no `.git`, lowercase.
+pub(crate) fn normalize_repo_slug(s: &str) -> String {
+    let s = s.trim().trim_end_matches('/').to_ascii_lowercase();
+    let s = s.strip_suffix(".git").unwrap_or(&s);
+    s.trim_matches('/').to_owned()
+}
+
+/// Whether the repository at `url` (a handoff's, as [`normal_url`] has it)
+/// is the one a pull request names by `slug` (`owner/name`, or a nested
+/// group's path): the whole path of a remote address, never a part of it;
+/// a local path (a test's bare origin) by its last segments.
+pub(crate) fn repo_matches(url: &str, slug: &str) -> bool {
+    let slug = normalize_repo_slug(slug);
+    if slug.is_empty() || !slug.contains('/') {
+        return false;
+    }
+    let normal = normal_url(url).to_ascii_lowercase();
+    if let Some((_, rest)) = normal.split_once("://") {
+        if let Some((host, path)) = rest.split_once('/') {
+            if !host.is_empty() && path.trim_matches('/') == slug {
+                return true;
+            }
+        }
+    }
+    is_local_origin_url(url) && normal.ends_with(&format!("/{slug}"))
+}
+
+/// A repository path a pull request may be of: at least `owner/name`, no
+/// part empty, no space, no scheme.
+fn repo_path_ok(path: &str) -> bool {
+    path.contains('/') && !path.contains("://") && !path.chars().any(char::is_whitespace) && path.split('/').all(|part| !part.is_empty())
+}
+
+/// A pull request's number: a whole number above zero.
+fn pr_number(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// A pull request as `pr_ties_of` tells one from another: the forge's host
+/// ([`forge_host`]) when known, its repository's path (lowercase) and its
+/// number. The same path and number on two hosts are two pull requests.
+pub(crate) type PrKey = (Option<String>, String, u64);
+
+/// The host ([`forge_host`]), repository path (lowercase) and number of a
+/// pull request's web address, `[https?://]<host>/<owner>/<repo...>/pull/<n>`
+/// (or `/pulls/`, `/-/merge_requests/`, `/merge_requests/`), what follows the
+/// number starting with `/`, `?` or `#` if anything does. Anything else:
+/// none.
+pub(crate) fn parse_pr_url(s: &str) -> Option<PrKey> {
+    let s = s.trim();
+    let lower = s.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or(&lower);
+    if rest.contains("://") || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    // What follows the number: its query or fragment, or a page of it.
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let parts: Vec<&str> = rest.split('/').collect();
+    // Its host, then the repository's path.
+    if parts[0].is_empty() {
+        return None;
+    }
+    for at in 3..parts.len().saturating_sub(1) {
+        let marker = parts[at];
+        if !matches!(marker, "pull" | "pulls" | "merge_requests") {
+            continue;
+        }
+        let Some(number) = pr_number(parts[at + 1]) else { continue };
+        let end = if marker == "merge_requests" && parts[at - 1] == "-" { at - 1 } else { at };
+        let repo = parts[1..end].join("/");
+        if repo_path_ok(&repo) {
+            return Some((Some(forge_host(parts[0])?), repo, number));
+        }
+    }
+    None
+}
+
+/// Whether a `Thing`'s kind says it is a pull (or merge) request.
+pub(crate) fn is_pr_kind(kind: &str) -> bool {
+    matches!(kind.trim().to_ascii_lowercase().as_str(), "pr" | "pull_request" | "pull-request" | "mr" | "merge_request" | "merge-request")
+}
+
+/// Whether the last state reported of a `Thing` says it is closed, merged,
+/// locked or declined: no longer open, as `git::pr_state` reads a forge's.
+fn thing_closed(thing: &pill_proto::Thing) -> bool {
+    thing.state.as_deref().is_some_and(|state| matches!(state.trim().to_ascii_lowercase().as_str(), "closed" | "merged" | "locked" | "declined"))
+}
+
+/// Whether a `Thing` is an open pull request: never one reported closed or
+/// merged; one by its kind, or by a pull request's address (its `url` or
+/// its key). An issue, a ticket or anything else: never.
+pub(crate) fn is_pr_thing(thing: &pill_proto::Thing) -> bool {
+    !thing_closed(thing) && (is_pr_kind(&thing.kind) || thing.url.as_deref().and_then(parse_pr_url).is_some() || parse_pr_url(&thing.key).is_some())
+}
+
+/// The pull request a PR `Thing` names: by its address (with its host), or,
+/// for a thing whose kind says it is a pull request alone, by a key such as
+/// `owner/repo#12` (`gh:`, `gl:` and their kin before it, `!` for `#`),
+/// which names no host: such a key never stands for a forge's read of a
+/// pull request (`pr_ties_of` ties by it its finished peers alone).
+pub(crate) fn parse_pr_ref(thing: &pill_proto::Thing) -> Option<PrKey> {
+    if let Some(found) = thing.url.as_deref().and_then(parse_pr_url).or_else(|| parse_pr_url(&thing.key)) {
+        return Some(found);
+    }
+    if !is_pr_kind(&thing.kind) {
+        return None;
+    }
+    let key = thing.key.trim();
+    let key = ["gh:", "github:", "gl:", "gitlab:", "gitea:", "pr:", "mr:"].iter().find_map(|prefix| key.strip_prefix(prefix)).unwrap_or(key);
+    let (repo, number) = key.split_once(['#', '!'])?;
+    let number = pr_number(number.trim())?;
+    let repo = repo.trim();
+    if !repo_path_ok(repo) {
+        return None;
+    }
+    Some((None, normalize_repo_slug(repo), number))
+}
+
+/// A forge account's host as compared with an origin's: lowercase, with no
+/// scheme, sign-in, path, port or trailing dot; none when empty.
+pub(crate) fn forge_host(host: &str) -> Option<String> {
+    let host = host.trim();
+    let host = host.split_once("://").map_or(host, |(_, rest)| rest);
+    let host = &host[..host.find(['/', '?', '#']).unwrap_or(host.len())];
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// Whether the repository at `url` (a handoff's) is on `host` (a
+/// [`forge_host`]); a local path (a test's bare origin, never pushed to by
+/// a real hub) has none to compare.
+pub(crate) fn host_matches(url: &str, host: &str) -> bool {
+    if is_local_origin_url(url) {
+        return true;
+    }
+    let normal = normal_url(url);
+    normal.split_once("://").and_then(|(_, rest)| forge_host(rest)).is_some_and(|at| at == host)
+}
+
+/// A forge's head branch as compared with a branch pushed: no
+/// `refs/heads/`, no surrounding space; none when empty.
+fn pr_head_branch(branch: Option<&str>) -> Option<String> {
+    let branch = branch?.trim();
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    (!branch.is_empty()).then(|| branch.to_owned())
+}
+
+/// The open pull requests the caller's `own` claimed items are tied to in
+/// `project` ([`Lineage::pr_ties`]), by `pr_links` (the project's, as the
+/// caller may see them) and by `item_things` linking them to an open PR
+/// `Thing`:
+///
+/// - one tie per head branch the forge read of it (a `PrLink`'s
+///   `branch`) in its own repository (the forge said it is no fork's:
+///   `PrLink.fork` is `Some(false)`), on the host of the account it was
+///   read with (`accounts`), so only that branch of that repository on
+///   that host matches, whatever item it was pushed for;
+/// - with none read, one tying the project's items no longer owed that are
+///   linked to the same PR `Thing` (`ItemThing`, the Hive's to make; a PR
+///   `Thing` naming no repository and number ties by itself the same way),
+///   and only when there are any. A `PrLink` the forge read no head of (a
+///   worker's own say: any number, any item or thread it may see) ties
+///   nothing, and its item never by that `PrLink` alone.
+///
+/// A pull request is its host, repository and number ([`PrKey`]): a
+/// `PrLink`'s host is its account's, a PR `Thing`'s that of its address, so
+/// the same `owner/name` and number on two forges never join. A `PrLink`
+/// read with an account unknown ties nothing. A PR `Thing` named by a key
+/// with no host (`gh:owner/repo#12`) never joins a `PrLink`'s head: it ties
+/// its finished peers alone, those linked to a thing of the same key.
+///
+/// A pull request the forge or its `Thing` says is closed or merged ties
+/// nothing: one closed on its host; one closed by a link of an account
+/// unknown, or for a key with no host one closed on any, on every host.
+pub(crate) fn pr_ties_of(
+    items: &[pill_proto::Item],
+    project: &ProjectId,
+    own: &[String],
+    pr_links: &[pill_proto::PrLink],
+    item_things: &[pill_proto::ItemThing],
+    things: &[pill_proto::Thing],
+    accounts: &[pill_proto::GitAccount],
+) -> Vec<PrTie> {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    let ours: HashMap<&str, &pill_proto::Item> = items.iter().filter(|item| item.project.as_ref() == Some(project)).map(|item| (item.id.as_str(), item)).collect();
+    let own: HashSet<&str> = own.iter().map(String::as_str).filter(|id| ours.contains_key(id)).collect();
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let things: HashMap<&str, &pill_proto::Thing> = things.iter().map(|thing| (thing.id.as_str(), thing)).collect();
+    let links: Vec<&pill_proto::PrLink> = pr_links.iter().filter(|pr| pr.project.as_ref() == Some(project)).collect();
+    let hosts: HashMap<&str, String> = accounts.iter().filter_map(|account| Some((account.id.as_str(), forge_host(&account.host)?))).collect();
+    // A link's pull request, on its account's host; none for an account
+    // unknown.
+    let key_of = |pr: &pill_proto::PrLink| -> Option<PrKey> { Some((Some(hosts.get(pr.git_account.as_str())?.clone()), normalize_repo_slug(&pr.repo), pr.number)) };
+    // Closed: on its host; and, by path and number alone, on any host (for
+    // a key with no host, and for a link of an account unknown: everywhere).
+    let mut closed: HashSet<PrKey> = HashSet::new();
+    let mut closed_any: HashSet<(String, u64)> = HashSet::new();
+    let mut closed_everywhere: HashSet<(String, u64)> = HashSet::new();
+    for pr in links.iter().copied().filter(|pr| !pr.state.open()) {
+        let path = (normalize_repo_slug(&pr.repo), pr.number);
+        match key_of(pr) {
+            Some(key) => {
+                closed.insert(key);
+            }
+            None => {
+                closed_everywhere.insert(path.clone());
+            }
+        }
+        closed_any.insert(path);
+    }
+    let is_closed = |key: &PrKey| {
+        let path = (key.1.clone(), key.2);
+        match &key.0 {
+            Some(_) => closed.contains(key) || closed_everywhere.contains(&path),
+            None => closed_any.contains(&path),
+        }
+    };
+    // The head branches the forge read of each open pull request, each on
+    // the host it was read from: only a head in the pull request's own
+    // repository (the forge said it is no fork's). A fork's head shares
+    // nothing but its name with a branch of this repository; one the
+    // forge has not said of yet, or read with an account unknown, ties
+    // nothing.
+    let mut heads: BTreeMap<PrKey, BTreeSet<String>> = BTreeMap::new();
+    for pr in links.iter().copied().filter(|pr| pr.state.open()) {
+        let Some(key) = key_of(pr) else { continue };
+        let heads = heads.entry(key).or_default();
+        if pr.fork == Some(false) {
+            heads.extend(pr_head_branch(pr.branch.as_deref()));
+        }
+    }
+    // The open PR things each item of the project is linked to.
+    let pr_things: Vec<(&str, &pill_proto::Thing)> =
+        item_things.iter().filter(|link| ours.contains_key(link.item.as_str())).filter_map(|link| things.get(link.thing.as_str()).filter(|thing| is_pr_thing(thing)).map(|thing| (link.item.as_str(), *thing))).collect();
+    // A peer of a tie with no head read: an item no longer owed, never the
+    // caller's own.
+    let finished = |item: &str| !own.contains(item) && ours.get(item).is_some_and(|item| !item.state.owed());
+
+    // The caller's own pull requests: by its PrLinks (of an account known),
+    // by its PR things (those naming no repository and number, by the
+    // thing alone).
+    let mut keys: BTreeMap<PrKey, bool> = BTreeMap::new();
+    let mut bare: BTreeSet<&str> = BTreeSet::new();
+    for pr in links.iter().copied().filter(|pr| pr.state.open() && pr.item.as_ref().is_some_and(|item| own.contains(item.as_str()))) {
+        if let Some(key) = key_of(pr) {
+            keys.entry(key).or_insert(false);
+        }
+    }
+    for (_, thing) in pr_things.iter().filter(|(item, _)| own.contains(item)) {
+        match parse_pr_ref(thing) {
+            // Tied by a PR thing on its own item: the Hive's link.
+            Some(key) => {
+                keys.insert(key, true);
+            }
+            None => {
+                bare.insert(thing.id.as_str());
+            }
+        }
+    }
+
+    let mut ties = Vec::new();
+    for (key, by_thing) in keys {
+        if is_closed(&key) {
+            continue;
+        }
+        // A key with no host has no forge's read of it: never a head.
+        let read = key.0.as_ref().and_then(|_| heads.get(&key)).filter(|heads| !heads.is_empty());
+        if let Some(read) = read {
+            ties.extend(read.iter().map(|branch| PrTie { host: key.0.clone(), repo: Some(key.1.clone()), branch: Some(branch.clone()), items: Vec::new() }));
+        } else if by_thing {
+            let peers: BTreeSet<String> = pr_things.iter().filter(|(item, thing)| finished(item) && parse_pr_ref(thing).as_ref() == Some(&key)).map(|(item, _)| (*item).to_owned()).collect();
+            if !peers.is_empty() {
+                ties.push(PrTie { host: key.0.clone(), repo: Some(key.1.clone()), branch: None, items: peers.into_iter().collect() });
+            }
+        }
+    }
+    for thing in bare {
+        let peers: BTreeSet<String> = item_things.iter().filter(|link| link.thing.as_str() == thing && finished(link.item.as_str())).map(|link| link.item.to_string()).collect();
+        if !peers.is_empty() {
+            ties.push(PrTie { host: None, repo: None, branch: None, items: peers.into_iter().collect() });
+        }
+    }
+    ties
+}
+
+/// Whether `tie` covers `branch` of `repo` that `prior` pushed: on its
+/// host and of its repository when it names them; its forge-verified head
+/// branch exactly, when the forge read one; else a push for an item it
+/// ties (a finished one). Never by the thread that pushed it.
+pub(crate) fn pr_tie_matches(tie: &PrTie, repo: &str, branch: &str, prior: &PushRecord) -> bool {
+    if tie.host.as_deref().is_some_and(|host| !host_matches(repo, host)) {
+        return false;
+    }
+    if let Some(pr_repo) = &tie.repo {
+        if !repo_matches(repo, pr_repo) {
+            return false;
+        }
+    }
+    match &tie.branch {
+        Some(pr_branch) => branch == pr_branch,
+        None => prior.item.as_ref().is_some_and(|item| !item.is_empty() && tie.items.contains(item)),
+    }
+}
+
+/// A name safe as one part of a path: letters, digits, `_` and `-`.
+fn safe_part(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+    if clean.is_empty() {
+        "_".into()
+    } else {
+        clean
+    }
+}
+
+/// An address as compared with a project's repositories (which are always
+/// `https://`): no user or key, scheme and host in lowercase, no trailing
+/// `/` or `.git`; an `ssh://[user@]host[:port]/path` or scp-style
+/// `[user@]host:path` address read as `https://host/path`, so a checkout
+/// cloned over SSH is matched to its repository. For matching alone: the
+/// hub only ever fetches the project's own address, never this one.
+pub fn normal_url(url: &str) -> String {
+    let url = url.trim();
+    let (scheme, authority, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find('/').unwrap_or(rest.len());
+            let authority = rest[..end].rsplit_once('@').map_or(&rest[..end], |(_, host)| host);
+            let scheme = scheme.to_ascii_lowercase();
+            match scheme.as_str() {
+                // SSH's port is no web port: the host alone.
+                "ssh" | "git+ssh" | "ssh+git" => ("https".to_owned(), authority.split(':').next().unwrap_or_default().to_owned(), rest[end..].to_owned()),
+                _ => (scheme, authority.to_owned(), rest[end..].to_owned()),
+            }
+        }
+        None => match url.split_once(':') {
+            // scp-style `[user@]host:path`: no `/` before the `:`.
+            Some((before, after)) if !before.is_empty() && !before.contains('/') && !after.starts_with("//") => {
+                let host = before.rsplit_once('@').map_or(before, |(_, host)| host);
+                ("https".to_owned(), host.to_owned(), format!("/{}", after.trim_start_matches('/')))
+            }
+            _ => return url.trim_end_matches('/').trim_end_matches(".git").to_owned(),
+        },
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
+    format!("{scheme}://{}{path}", authority.to_ascii_lowercase())
+}
+
+/// Which handoff a call names: by its id; by its branch and a commit (a
+/// full id or a prefix of 7 or more that names one commit alone); or by
+/// its branch alone, the newest.
+pub fn resolve(store: &Store, project: &str, handoff: Option<&str>, branch: Option<&str>, commit: Option<&str>, now: i64) -> Result<Handoff, String> {
+    if let Some(id) = handoff {
+        return store.get(project, id, now)?.ok_or_else(|| format!("no handoff {id} in this project (or it was kept past its 14 days)"));
+    }
+    if let Some(commit) = commit {
+        check_commit_prefix(commit)?;
+    }
+    if let Some(branch) = branch {
+        check_git_ref_name(branch)?;
+    }
+    if branch.is_none() && commit.is_none() {
+        return Err("name a handoff: `handoff`, or `branch` (and `commit`)".into());
+    }
+    let found = store.list(project, &Filter { branch: branch.map(str::to_owned), commit: commit.map(str::to_owned), limit: 1000, ..Filter::default() }, now)?;
+    let Some(newest) = found.first() else {
+        return Err(match (branch, commit) {
+            (Some(b), Some(c)) => format!("no handoff of `{b}` at {c} in this project: list them with branch_list"),
+            (Some(b), None) => format!("no handoff of `{b}` in this project: publish it first (branch_publish)"),
+            (None, Some(c)) => format!("no handoff at {c} in this project"),
+            (None, None) => unreachable!(),
+        });
+    };
+    if commit.is_some() && found.iter().any(|h| h.commit != newest.commit) {
+        return Err("that commit prefix names more than one handoff: give more of it".into());
+    }
+    Ok(newest.clone())
+}
+
+// --------------------------------------------------------------- the gate
+
+/// What a caller may push to `origin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushPolicy {
+    /// Any branch, a fast-forward: the member, and a project's own Hive
+    /// (its project's Hive role, and not one that only reads).
+    AnyBranch,
+    /// A `wip/<slug>` branch, as `wip-push.sh` pushes one, or another
+    /// unprotected branch it makes or its own line of work pushed through
+    /// Pill (never a protected one, nor one on origin from elsewhere): every
+    /// other thread of a project (a workhorse, a reviewer, a helper), and
+    /// any of them, a Hive too, that a live routine's run began or turns.
+    WipOnly,
+    /// Nothing: a thread outside every project (Home), one that only
+    /// reads, a contact's conversation, a routine's own thread and every
+    /// thread it began, one on a routine's own turn or held by one, one a
+    /// routine under test began or turns, anyone from outside (a refusal
+    /// says which).
+    Denied,
+}
+
+/// What `actor` may push.
+pub fn push_policy(store: &pill_record::SqliteStore, actor: &Actor) -> Result<PushPolicy, pill_record::StoreError> {
+    Ok(match actor {
+        Actor::Member { .. } => PushPolicy::AnyBranch,
+        Actor::Thread { thread } => match store.find::<pill_proto::Thread>(thread.as_str())? {
+            Some(row) => policy_of(store, &row)?,
+            None => PushPolicy::Denied,
+        },
+        _ => PushPolicy::Denied,
+    })
+}
+
+/// What a thread may push, from its row.
+pub fn policy_of(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<PushPolicy, pill_record::StoreError> {
+    Ok(verdict_of(store, row)?.policy)
+}
+
+/// Why a thread may push no branch, if it may push none: the words added
+/// to [`PUSH_REFUSED`] when it tries.
+#[cfg(test)]
+pub(crate) fn denial_of(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<Option<&'static str>, pill_record::StoreError> {
+    Ok(verdict_of(store, row)?.denied)
+}
+
+/// Why a Hive's seat is capped as a worker is ([`PushPolicy::WipOnly`]:
+/// `wip/<slug>` and other unprotected branches, never a protected one): a
+/// live routine's run began or turns it.
+const ROUTINE_CAP: &str = "routine provenance";
+
+/// Why a contact's conversation may push nothing, and read nothing of
+/// origin either ([`may_read`]).
+const CONTACT_DENIAL: &str = "contact conversation";
+
+/// What a thread may push, and why when that is less than its seat gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Verdict {
+    policy: PushPolicy,
+    /// Why it may push nothing, under [`PushPolicy::Denied`].
+    denied: Option<&'static str>,
+    /// Why a Hive's seat is held as a worker is (`wip/<slug>` and other
+    /// unprotected branches), under [`PushPolicy::WipOnly`].
+    capped: Option<&'static str>,
+}
+
+impl Verdict {
+    fn denied(why: &'static str) -> Self {
+        Verdict { policy: PushPolicy::Denied, denied: Some(why), capped: None }
+    }
+
+    fn may(policy: PushPolicy) -> Self {
+        Verdict { policy, denied: None, capped: None }
+    }
+}
+
+/// How far up the threads that began it (`origin` and `parent`) a thread
+/// is walked for a routine's run, at most.
+pub const ROUTINE_LINEAGE_MOST: usize = 32;
+
+/// What a thread may push, or why it may push nothing. Nothing for a
+/// thread outside every project, a contact's conversation, one that only
+/// reads, one a routine holds, one on a routine's own turn, a routine's
+/// thread or anything one of them began (however far down), and one a
+/// routine under test began or turns. What a live routine's run began (or
+/// turns) pushes as a worker does, even a Hive (`wip/<slug>` and other
+/// unprotected branches, [`PushPolicy::WipOnly`]): a routine never pushes
+/// `main` or another protected branch, and a Hive so capped says why
+/// ([`ROUTINE_CAP`]). Every other Hive any branch, every other thread as a
+/// worker.
+fn verdict_of(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<Verdict, pill_record::StoreError> {
+    if row.project.is_none() {
+        return Ok(Verdict::denied("thread is in no project"));
+    }
+    if crate::targets::pinned(row).is_some() {
+        return Ok(Verdict::denied(CONTACT_DENIAL));
+    }
+    if crate::runner::reads_only_of(store, row)? {
+        return Ok(Verdict::denied("read-only role"));
+    }
+    if row.routine_hold.is_some() {
+        return Ok(Verdict::denied("workspace routine hold"));
+    }
+    if matches!(row.turn_by, Some(Actor::Routine { .. })) {
+        return Ok(Verdict::denied("routine run"));
+    }
+    if let Some(why) = routine_origin_lineage(store, row)? {
+        return Ok(Verdict::denied(why));
+    }
+    if test_mode_routine(store, row)? {
+        return Ok(Verdict::denied("routine test mode"));
+    }
+    let hive = crate::tools::hive_seat(store, row)?;
+    if row.from_routine_turn.is_some() || row.turn_routine.is_some() {
+        // A worker is held to wip/<slug> and other unprotected branches
+        // already: only a Hive is capped.
+        return Ok(Verdict { policy: PushPolicy::WipOnly, denied: None, capped: hive.then_some(ROUTINE_CAP) });
+    }
+    Ok(Verdict::may(if hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly }))
+}
+
+/// Whether `branch_push` refuses a thread for as long as it lives: it is
+/// a routine's run or anything one began ([`routine_origin_lineage`]).
+/// What its opening reads (`runner::context::sandbox_git_said`), so it is
+/// never told to push; denials that hold for one turn (a routine's own
+/// turn, a routine's hold, test mode) are left to [`verdict_of`] at the
+/// push, so the opening holds turn after turn.
+pub(crate) fn push_denied_by_lineage(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<bool, pill_record::StoreError> {
+    Ok(routine_origin_lineage(store, row)?.is_some())
+}
+
+/// Why a thread is a routine's run, if it is: its own origin is a
+/// routine's, or that of a thread that began it, walked up both its
+/// `origin` and its `parent` (each thread once, at most
+/// [`ROUTINE_LINEAGE_MOST`] up). A thread missing from the record ends its
+/// branch of the walk; a lineage too deep to walk reads as a routine's.
+fn routine_origin_lineage(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<Option<&'static str>, pill_record::StoreError> {
+    fn up(thread: &pill_proto::Thread) -> impl Iterator<Item = ThreadId> + '_ {
+        let origin = match &thread.origin {
+            pill_proto::ThreadOrigin::Thread { thread } => Some(thread.clone()),
+            _ => None,
+        };
+        origin.into_iter().chain(thread.parent.as_ref().map(|parent| parent.thread.clone()))
+    }
+    if matches!(row.origin, pill_proto::ThreadOrigin::Routine { .. }) {
+        return Ok(Some("routine run"));
+    }
+    let mut seen = std::collections::HashSet::from([row.id.clone()]);
+    let mut frontier: Vec<ThreadId> = up(row).filter(|id| !seen.contains(id)).collect();
+    let mut hops = 0;
+    while !frontier.is_empty() {
+        hops += 1;
+        if hops > ROUTINE_LINEAGE_MOST {
+            return Ok(Some("thread lineage too deep to clear of a routine run"));
+        }
+        let mut next = Vec::new();
+        for id in frontier {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(ancestor) = store.find::<pill_proto::Thread>(id.as_str())? else { continue };
+            if matches!(ancestor.origin, pill_proto::ThreadOrigin::Routine { .. }) {
+                return Ok(Some("helper of a routine run"));
+            }
+            next.extend(up(&ancestor).filter(|id| !seen.contains(id)));
+        }
+        frontier = next;
+    }
+    Ok(None)
+}
+
+/// Whether the routine that began this thread, or whose run its turn is
+/// (or was last), is under test.
+fn test_mode_routine(store: &pill_record::SqliteStore, row: &pill_proto::Thread) -> Result<bool, pill_record::StoreError> {
+    for routine in [&row.from_routine_turn, &row.turn_routine].into_iter().flatten() {
+        if store.find::<pill_proto::Routine>(routine.as_str())?.is_some_and(|routine| routine.state == pill_proto::RoutineState::Test) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A refusal, with why the caller may push nothing when that is why
+/// ([`PUSH_REFUSED`] or [`DELETE_REFUSED`] stays its first words), or why a Hive is capped as a
+/// worker is (`wip/<slug>` and other unprotected branches) when that is why
+/// (in place of [`WIP_ONLY`], which would call `main` the Hive's own).
+fn refused_why(why: String, denied: Option<&str>, capped: Option<&str>) -> String {
+    if let Some(denied) = denied.filter(|_| why == PUSH_REFUSED || why == DELETE_REFUSED) {
+        return format!("{why}: {denied}");
+    }
+    match (capped, why.strip_suffix(WIP_ONLY)) {
+        (Some(cap), Some(prefix)) => format!("{prefix}this Hive thread is capped to wip/<slug> and other unprotected branches alone, as a worker is ({cap})"),
+        _ => why,
+    }
+}
+
+/// A `git_tag` refusal, with why the caller may push nothing when that is
+/// why, or why a Hive's seat is capped as a worker is when that is why (in
+/// place of a bare [`TAG_REFUSED`], which would call it no Hive).
+fn tag_refused_why(why: String, denied: Option<&str>, capped: Option<&str>) -> String {
+    match (denied, capped) {
+        (Some(denied), _) if why == TAG_REFUSED || why == TAG_LIST_REFUSED => format!("{why} ({denied})"),
+        (_, Some(cap)) if why == TAG_REFUSED => format!("{TAG_REFUSED}; this Hive thread is capped as a worker is ({cap})"),
+        _ => why,
+    }
+}
+
+/// Why a branch is the Hive's alone, said to a caller held to wip and its
+/// own branches: `only the Hive {does}` to a worker, and to a Hive's seat
+/// so capped, that it is and why ([`ROUTINE_CAP`]).
+fn hive_alone(capped: Option<&str>, does: &str) -> String {
+    match capped {
+        Some(cap) => format!("this Hive thread is capped as a worker is ({cap}), so only an uncapped Hive {does}"),
+        None => format!("only the Hive {does}"),
+    }
+}
+
+/// Where a push goes: the branch on origin (`main`, `wip/<slug>`) and,
+/// for a wip branch, its slug.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub branch: String,
+    pub wip: Option<pill_git_handoff::wip::WipBranch>,
+}
+
+impl PushTarget {
+    pub fn remote_ref(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+}
+
+/// The branch `remote_branch` names, if `policy` may push it: checked
+/// before anything is read, fetched or kept. Every name is read as it is
+/// written, whoever calls: `wip/<slug>` (or `refs/heads/wip/<slug>`) is a
+/// wip branch, held to its rules for everyone; any other name is that
+/// branch on origin, never rewritten to a `wip/<slug>`. Under
+/// [`PushPolicy::WipOnly`] a protected branch ([`is_protected_branch`]) is
+/// refused here (a bare one that is a valid slug, `release-timing-guards`,
+/// with a hint to name `wip/<slug>`), and origin's own default branch once
+/// origin is asked; the Hive pushes one as a fast-forward alone. Never a
+/// branch named `wip` itself (the namespace), a tag, another ref or a
+/// forced refspec ([`named_branch`]), whoever pushes.
+pub fn push_target(policy: PushPolicy, remote_branch: &str) -> Result<PushTarget, String> {
+    if policy == PushPolicy::Denied {
+        return Err(PUSH_REFUSED.into());
+    }
+    let named = remote_branch.trim();
+    if named.starts_with('+') {
+        return Err("a push is a fast-forward alone: never forced".into());
+    }
+    let worker = |why: String| if policy == PushPolicy::WipOnly { format!("{why}: {WIP_ONLY}") } else { why };
+    let short = named.strip_prefix("refs/heads/").unwrap_or(named);
+    if short.starts_with("wip/") {
+        let wip = pill_git_handoff::wip::wip_slug(named).map_err(worker)?;
+        return Ok(PushTarget { branch: wip.branch(), wip: Some(wip) });
+    }
+    let branch = named_branch(named).map_err(worker)?;
+    // A branch `wip` would take the namespace every `wip/<slug>` lives in
+    // (git refuses `wip/<slug>` beside it): refused to everyone. One there
+    // already may still be deleted ([`rewrite_target`]).
+    if branch.eq_ignore_ascii_case("wip") {
+        return Err(format!("`{branch}` is the `wip/<slug>` namespace: name `wip/<slug>`"));
+    }
+    if policy == PushPolicy::WipOnly && is_protected_branch(&branch, None) {
+        // `WIP_ONLY` stays last, so a capped Hive's refusal says why it is
+        // capped in its place (`refused_why`).
+        return Err(worker(match bare_wip_hint(named, short) {
+            Some(wip) => format!("`{branch}` is a protected branch (for a wip branch, name `{wip}`)"),
+            None => format!("`{branch}` is a protected branch"),
+        }));
+    }
+    Ok(PushTarget { branch, wip: None })
+}
+
+/// The wip branch a bare one-part name would be (`wip/<name>`), when it is
+/// a valid slug: said in a refusal of a protected branch so named, never
+/// read as one.
+fn bare_wip_hint(named: &str, short: &str) -> Option<String> {
+    (!named.starts_with("refs/") && !short.contains('/') && pill_git_handoff::wip::wip_slug(short).is_ok()).then(|| format!("wip/{short}"))
+}
+
+/// The branch `remote_branch` names, for what replaces or deletes one
+/// (`what`: `force_with_lease`, `branch_delete`), read as written as
+/// [`push_target`] reads it: any branch but a protected one, whoever
+/// calls, the Hive too (origin's own default branch is refused once origin
+/// is asked, fail-closed); never for a caller that may push nothing.
+pub fn rewrite_target(policy: PushPolicy, remote_branch: &str, what: &str) -> Result<PushTarget, String> {
+    if policy == PushPolicy::Denied {
+        return Err(if what == DELETE { DELETE_REFUSED } else { PUSH_REFUSED }.into());
+    }
+    let named = remote_branch.trim();
+    let short = named.strip_prefix("refs/heads/").unwrap_or(named);
+    let target = if short.starts_with("wip/") { push_target(policy, named)? } else { PushTarget { branch: named_branch(named)?, wip: None } };
+    if is_protected_branch(&target.branch, None) {
+        let hint = bare_wip_hint(named, short).map(|wip| format!("; for a wip branch, name `{wip}`")).unwrap_or_default();
+        return Err(format!("{what} is never allowed on `{}`, a protected branch (main, master, trunk, develop, gh-pages, a release, or origin's default branch): the Hive's call too{hint}", target.branch));
+    }
+    Ok(target)
+}
+
+/// What a `branch_delete` names, each checked as [`rewrite_target`] checks
+/// it, before anything is read: one `remote_branch` (with its own
+/// `expected_sha`), or `remote_branches`, 1 to [`DELETE_BATCH_MOST`] names
+/// each once (with `expected_shas`, a lease per branch named in it, read by
+/// [`leased_branch`]), never both. A batch with one branch that may not be
+/// deleted is refused whole.
+pub(crate) fn delete_targets(policy: PushPolicy, args: &Value) -> Result<Vec<(PushTarget, Option<String>)>, String> {
+    let single = arg(args, "remote_branch");
+    let many = args.get("remote_branches").filter(|v| !v.is_null());
+    let one_lease = lease_arg(args, "expected_sha")?;
+    let leases = args.get("expected_shas").filter(|v| !v.is_null());
+    match (single, many) {
+        (Some(_), Some(_)) => Err("name `remote_branch` or `remote_branches`, not both".into()),
+        (None, None) => Err("name the branch on origin: `remote_branch` (or up to 50 as `remote_branches`)".into()),
+        (Some(branch), None) => {
+            if leases.is_some() {
+                return Err("`expected_shas` goes with `remote_branches`: name one branch's commit as `expected_sha`".into());
+            }
+            Ok(vec![(rewrite_target(policy, branch, DELETE)?, one_lease)])
+        }
+        (None, Some(many)) => {
+            if one_lease.is_some() {
+                return Err("`expected_sha` goes with `remote_branch`: name each branch's commit in `expected_shas`".into());
+            }
+            let names = many.as_array().ok_or("`remote_branches` is a list of branch names")?;
+            if names.is_empty() || names.len() > DELETE_BATCH_MOST {
+                return Err(format!("`remote_branches` names 1 to {DELETE_BATCH_MOST} branches, not {}", names.len()));
+            }
+            let mut targets: Vec<(PushTarget, Option<String>)> = Vec::with_capacity(names.len());
+            for name in names {
+                let name = name.as_str().ok_or("`remote_branches` is a list of branch names")?;
+                let target = rewrite_target(policy, name, DELETE)?;
+                if targets.iter().any(|(seen, _)| seen.branch == target.branch) {
+                    return Err(format!("`{}` is named twice in `remote_branches`", target.branch));
+                }
+                targets.push((target, None));
+            }
+            if let Some(leases) = leases {
+                let leases = leases.as_object().ok_or("`expected_shas` maps a branch to its 40-hex commit")?;
+                let mut leased: HashMap<String, &str> = HashMap::new();
+                for (name, sha) in leases {
+                    let branch = leased_branch(policy, name, &targets)?;
+                    if let Some(first) = leased.insert(branch.clone(), name.as_str()) {
+                        return Err(format!("`expected_shas` names `{branch}` twice (as `{first}` and `{name}`): name each branch once"));
+                    }
+                    let lease = lease_arg(&json!({ "expected_shas": sha }), "expected_shas")?.ok_or_else(|| format!("`expected_shas`: `{branch}` names no commit"))?;
+                    let Some(slot) = targets.iter_mut().find(|(target, _)| target.branch == branch) else {
+                        return Err(format!("`expected_shas` names `{branch}`, which `remote_branches` does not"));
+                    };
+                    slot.1 = Some(lease);
+                }
+            }
+            Ok(targets)
+        }
+    }
+}
+
+/// The branch an `expected_shas` key names, checked as [`rewrite_target`]
+/// checks it: the one it says as written when that is of `targets`, else,
+/// for a key that is itself a JSON string (`"feat/a"`, its quotes in the
+/// key, as Antigravity has sent them), the one inside its quotes. A branch
+/// whose own name has the quotes is so matched first.
+fn leased_branch(policy: PushPolicy, name: &str, targets: &[(PushTarget, Option<String>)]) -> Result<String, String> {
+    let written = rewrite_target(policy, name, DELETE).map(|target| target.branch);
+    if written.as_ref().is_ok_and(|branch| targets.iter().any(|(target, _)| target.branch == *branch)) {
+        return written;
+    }
+    let trimmed = name.trim();
+    let quoted = trimmed.starts_with('"') && trimmed.ends_with('"');
+    match quoted.then(|| serde_json::from_str::<String>(trimmed).ok()).flatten() {
+        Some(inner) => rewrite_target(policy, &inner, DELETE).map(|target| target.branch),
+        None => written,
+    }
+}
+
+/// Why a `git_fetch` that checks out is refused to a thread that only reads.
+const READER_CHECKOUT: &str = "this thread only reads: origin's branch or tag is fetched for it, never checked out (leave `checkout` off)";
+
+/// Whether a thread may read origin (`git_remote_refs`, `git_fetch`): any
+/// of a project's threads, one that only reads too, but never a contact's
+/// conversation.
+fn may_read(denied: Option<&str>) -> Result<(), String> {
+    if denied == Some(CONTACT_DENIAL) {
+        return Err(READ_REFUSED.into());
+    }
+    Ok(())
+}
+
+/// What `git_tag` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagAction {
+    List,
+    Push,
+    Delete,
+}
+
+/// The action a `git_tag` call asks, if `policy` may: a list for any of a
+/// project's threads that may push (a reader reads tags with
+/// `git_remote_refs`), a push or a deletion for the Hive alone
+/// ([`PushPolicy::AnyBranch`]). Its tag is named for a push or a deletion.
+pub(crate) fn tag_gate(policy: PushPolicy, args: &Value) -> Result<TagAction, String> {
+    let action = match arg(args, "action") {
+        Some("list") | None => TagAction::List,
+        Some("push") => TagAction::Push,
+        Some("delete") => TagAction::Delete,
+        Some(other) => return Err(format!("`action` is list, push or delete, not `{}`", other.chars().take(40).collect::<String>())),
+    };
+    if policy == PushPolicy::Denied {
+        return Err(if action == TagAction::List { TAG_LIST_REFUSED.into() } else { TAG_REFUSED.into() });
+    }
+    if action != TagAction::List {
+        if policy != PushPolicy::AnyBranch {
+            return Err(TAG_REFUSED.into());
+        }
+        // A release tag is never pushed or deleted, the Hive's call too; a
+        // tag never takes a protected branch's name.
+        let tag = arg(args, "tag").ok_or("name the tag: `tag`")?;
+        if action == TagAction::Push {
+            pushable_tag(tag)?;
+        } else {
+            let tag = named_tag(tag)?;
+            if is_protected_tag(&tag) {
+                return Err(release_tag_refused(&tag, "deleted"));
+            }
+        }
+    }
+    Ok(action)
+}
+
+/// A lease a call names (`force_with_lease`, `expected_sha`): none when it
+/// is left out or null, else a full 40-hex commit id that is not all
+/// zeros; never a fallback to no lease.
+fn lease_arg(args: &Value, name: &str) -> Result<Option<String>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(sha)) => {
+            let sha = sha.trim();
+            check_lease(sha).map_err(|why| format!("`{name}`: {why}"))?;
+            Ok(Some(sha.to_owned()))
+        }
+        Some(_) => Err(format!("`{name}` is a full 40-hex commit id")),
+    }
+}
+
+/// Of a project's repositories (`urls`), the one `repo` names: its address
+/// (any form), else the one whose path ends with it (`owner/name`, `name`),
+/// else the one whose address holds it; with none named, the only one.
+/// None, or more than one, is refused, naming them.
+pub fn pick_repo(urls: &[String], repo: Option<&str>) -> Result<String, String> {
+    let named = |found: &[&String]| found.iter().map(|url| git_url_without_credentials(url)).collect::<Vec<_>>().join(", ");
+    let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) else {
+        return match urls {
+            [] => Err("this project has no repository: add one in the project's settings".into()),
+            [one] => Ok(normal_url(one)),
+            many => Err(format!("this project has {} repositories ({}): name one as `repo`", many.len(), named(&many.iter().collect::<Vec<_>>()))),
+        };
+    };
+    let wanted = normal_url(repo).to_ascii_lowercase();
+    let tail = repo.trim_end_matches('/').trim_end_matches(".git").trim_matches('/').to_ascii_lowercase();
+    let normal: Vec<(String, &String)> = urls.iter().map(|url| (normal_url(url).to_ascii_lowercase(), url)).collect();
+    let tests: [&dyn Fn(&str) -> bool; 3] = [&|url: &str| url == wanted, &|url: &str| !tail.is_empty() && url.ends_with(&format!("/{tail}")), &|url: &str| !tail.is_empty() && url.contains(tail.as_str())];
+    for test in tests {
+        let found: Vec<&String> = normal.iter().filter(|(url, _)| test(url.as_str())).map(|(_, url)| *url).collect();
+        match found.as_slice() {
+            [] => continue,
+            [one] => return Ok(normal_url(one)),
+            many => return Err(format!("`{repo}` names more than one of this project's repositories ({}): give more of it", named(many))),
+        }
+    }
+    Err(format!("`{repo}` is not one of this project's repositories ({})", named(&urls.iter().collect::<Vec<_>>())))
+}
+
+// ----------------------------------------------------------------- tools
+
+/// The handoff tools, as a thread is offered them.
+pub fn specs() -> Vec<ToolSpec> {
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    vec![
+        ToolSpec {
+            name: PUBLISH.to_owned(),
+            description: "Publish this thread's committed branch to the hub as a handoff other threads fetch anywhere (never pushed to origin). Uncommitted changes are left out.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "folder": text("The repository's folder, inside this thread's. Default: its folder."),
+                    "branch": text("Default: the branch checked out."),
+                    "base": text("Base ref/commit before `branch` (must precede it). Default: origin/main's merge base; without origin, make a base commit on `main` and pass `base: \"main\"`."),
+                    "item": {
+                        "type": ["string", "null"],
+                        "description": "The item it is for. Default: the single item this thread (or its parent) holds, if any. Pass null to publish without linking an item.",
+                    },
+                    "repo": text("Of several repositories in the folder, which (its name)."),
+                    "note": text("A line for whoever fetches it."),
+                },
+            })),
+            label: Some("Published a branch".to_owned()),
+            reads: false,
+        },
+        ToolSpec {
+            name: FETCH.to_owned(),
+            description: "Fetch a published branch handoff into this thread's repository (by `handoff`, or `branch` and `commit` (full or 7+ hex), or `branch` for the newest), onto refs/pill/handoffs/<branch>. A shallow checkout gets the missing base too.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "handoff": text("Its id, `gho_…`."),
+                    "branch": text("Its branch."),
+                    "commit": text("Its commit: full, or 7+ hex."),
+                    "folder": text("The repository's folder, inside this thread's; an empty or new one is made one."),
+                    "ref_name": text("Where it lands: under refs/pill/handoffs/ or refs/heads/. Default: refs/pill/handoffs/<branch>."),
+                    "checkout": { "type": "boolean", "description": "Check it out too. Default false; refused to a thread that only reads." },
+                },
+            })),
+            label: Some("Fetched a branch".to_owned()),
+            reads: false,
+        },
+        ToolSpec {
+            name: LIST.to_owned(),
+            description: "List this project's published branch handoffs, newest first.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "branch": text("Only this branch."),
+                    "commit": text("Only this commit (7+ hex)."),
+                    "item": text("Only for this item."),
+                    "repo": text("Only this repository (part of its address)."),
+                    "thread": text("Only from this thread."),
+                    "limit": { "type": "integer", "description": "1 to 100. Default 20." },
+                    "include_auto": { "type": "boolean", "description": "Also the hub's sandbox backups. Default false." },
+                },
+            })),
+            label: Some("Listed branch handoffs".to_owned()),
+            reads: true,
+        },
+        ToolSpec {
+            name: PUSH.to_owned(),
+            description: "Push a published handoff to origin with the hub's Git key, as a fast-forward. Threads and routine-provenance Hive threads push wip/<slug> and other unprotected branches they make or own; an uncapped Hive any branch. `force_with_lease` replaces a rewritten unprotected branch (never main, a release or the default branch). With `no_ai_attribution`, AI-attributed commits are refused.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "handoff": text("Its id, `gho_…`."),
+                    "branch": text("Its branch."),
+                    "commit": text("Its commit: full, or 7+ hex."),
+                    "remote_branch": text("The branch on origin: `wip/<slug>`, `feat/x`, or (an uncapped Hive) e.g. `main`."),
+                    "repo": text("Its repository (part of its address), to make sure."),
+                    "force_with_lease": text("Replace the branch only if origin is still at this exact 40-hex commit SHA."),
+                },
+                "required": ["remote_branch"],
+            })),
+            label: Some("Pushed a branch".to_owned()),
+            reads: false,
+        },
+        ToolSpec {
+            name: DELETE.to_owned(),
+            description: "Delete unprotected branches on origin with the hub's Git key, each leased: threads and routine-provenance Hive threads their own, an uncapped Hive any; never main, a release or the default branch. Up to 50 at once in `remote_branches`, all checked before any is deleted.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "remote_branch": text("The branch on origin to delete."),
+                    "remote_branches": { "type": "array", "items": { "type": "string" }, "description": "Instead: 1 to 50 branches to delete." },
+                    "repo": text("Its repository (part of its address); required when the project has more than one repository."),
+                    "expected_sha": text("Delete only if origin's branch is still at this exact 40-hex commit SHA."),
+                    "expected_shas": { "type": "object", "description": "With `remote_branches`: branch to the 40-hex SHA it must still be at." },
+                },
+            })),
+            label: Some("Deleted a branch".to_owned()),
+            reads: false,
+        },
+        ToolSpec {
+            name: REMOTE_REFS.to_owned(),
+            description: "List origin's default branch, branches and tags with their SHAs (annotated tags peeled), read by the hub with the project's Git key.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["all", "heads", "tags"], "description": "Default all." },
+                    "prefix": text("Only names starting with this."),
+                    "repo": text("Its repository (owner/name), of several."),
+                    "limit": { "type": "integer", "description": "1 to 1000. Default 200." },
+                },
+            })),
+            label: Some("Read origin's refs".to_owned()),
+            reads: true,
+        },
+        ToolSpec {
+            name: GIT_FETCH.to_owned(),
+            description: "Fetch an origin branch or tag into this thread's repository through the hub (a shallow checkout gets the history it needs), onto refs/remotes/origin/<branch> or refs/tags/<tag> (lightweight, at the tag's commit). Default: origin's default branch.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "branch": text("The branch on origin."),
+                    "tag": text("Instead: the tag."),
+                    "repo": text("Its repository (owner/name), of several. Default: the one `folder` is a checkout of."),
+                    "folder": text("The repository's folder, inside this thread's."),
+                    "target_ref": text("Where it lands instead: under refs/remotes/origin/, refs/tags/, refs/pill/handoffs/ or refs/heads/."),
+                    "checkout": { "type": "boolean", "description": "Check it out too. Default false; refused to a thread that only reads." },
+                    "unshallow": { "type": "boolean", "description": "Deepen a shallow checkout to full history. Past 128 MiB or 50,000 commits it deepens a window per call: re-run until .git/shallow is gone. Default false." },
+                },
+            })),
+            label: Some("Fetched from origin".to_owned()),
+            reads: true,
+        },
+        ToolSpec {
+            name: GIT_TAG.to_owned(),
+            description: "Origin's tags: list them; or (an uncapped Hive) push a new one at a handoff's or origin's commit, lightweight or annotated, never over an existing tag, or delete one, leased.".to_owned(),
+            input: crate::tools::compact_schema(json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "push", "delete"], "description": "Default list." },
+                    "tag": text("The tag, for push and delete."),
+                    "handoff_id": text("Push: at this handoff's commit, `gho_…`."),
+                    "commit": text("Push: at this 40-hex commit on origin."),
+                    "message": text("Push: an annotated tag's message."),
+                    "expected_sha": text("Delete only if the tag is still at this 40-hex SHA."),
+                    "prefix": text("List: only tags starting with this."),
+                    "repo": text("Its repository (owner/name), of several."),
+                    "limit": { "type": "integer", "description": "List: 1 to 1000. Default 200." },
+                },
+            })),
+            label: Some("Changed origin's tags".to_owned()),
+            reads: false,
+        },
+    ]
+}
+
+/// Whether a tool is one of these.
+pub fn is_tool(tool: &str) -> bool {
+    TOOLS.contains(&tool)
+}
+
+fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
+    args.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The item a publish names, as its `item` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestedItem<'a> {
+    /// Left out: the one item the thread (or the thread that started it)
+    /// holds, when it holds exactly one.
+    Inherited,
+    /// `null` (or an empty string): no item, whatever the thread holds.
+    Unlinked,
+    /// An id: that item, which the thread must hold.
+    Named(&'a str),
+}
+
+/// Why a publish's `item` is refused when it is neither an id nor `null`.
+pub(crate) const ITEM_NOT_AN_ID: &str = "`item` must be an item id string or `null` (pass `item: null` to publish without linking an item)";
+
+/// A publish's `item`, read the one way the pre-check before a machine is
+/// asked and the publish itself both read it.
+pub(crate) fn parse_publish_item(args: &Value) -> Result<RequestedItem<'_>, String> {
+    match args.get("item") {
+        None => Ok(RequestedItem::Inherited),
+        Some(Value::Null) => Ok(RequestedItem::Unlinked),
+        Some(Value::String(item)) => match item.trim() {
+            "" => Ok(RequestedItem::Unlinked),
+            item => Ok(RequestedItem::Named(item)),
+        },
+        Some(_) => Err(ITEM_NOT_AN_ID.to_owned()),
+    }
+}
+
+/// Who calls, as the record knows them: the thread's project, and whether
+/// it may push.
+pub(crate) struct Caller {
+    project: ProjectId,
+    policy: PushPolicy,
+    /// Why it may push nothing, under [`PushPolicy::Denied`].
+    denied: Option<&'static str>,
+    /// Why a Hive is held as a worker is (`wip/<slug>` and other
+    /// unprotected branches), under [`PushPolicy::WipOnly`].
+    capped: Option<&'static str>,
+    /// The thread that started this one, when one did.
+    parent: Option<ThreadId>,
+    /// The open items of its project that it, or the thread that started
+    /// it, holds the claim of now: what it may say it works on.
+    claimed_items: Vec<String>,
+    /// What else ties it to earlier work: never what it may say it works on.
+    lineage: Lineage,
+    /// Its role only reads: a fetch is made for it, never checked out.
+    reads_only: bool,
+}
+
+/// The open items of `project` whose claim `thread` (or `parent`, the
+/// thread that started it) holds, its lease not run out, of `items` (every
+/// item, or those read for the two of them by the `claim_thread` index).
+fn claimed_items(items: &[pill_proto::Item], project: &ProjectId, thread: &ThreadId, parent: Option<&ThreadId>, now: i64) -> Vec<String> {
+    let mut held: Vec<String> = items
+        .iter()
+        .filter(|item| item.state == pill_proto::ItemState::Open && item.project.as_ref() == Some(project))
+        .filter(|item| item.claim.as_ref().is_some_and(|claim| claim.lease_until > now && (claim.thread == *thread || Some(&claim.thread) == parent)))
+        .map(|item| item.id.to_string())
+        .collect();
+    held.sort();
+    held
+}
+
+/// Where an item a thread named to publish for stands, when it is not one
+/// it (or the thread that started it) holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ItemStanding {
+    /// Open in the thread's project, its claim no one's (none, or its
+    /// lease ran out).
+    Unclaimed,
+    /// Open in the thread's project, its claim another thread's.
+    HeldBy(String),
+    /// The thread's project's, but no longer open: its state.
+    NotOpen(&'static str),
+    /// No item of the thread's project goes by it.
+    Unknown,
+}
+
+/// Where `item` stands for a thread of `project` that does not hold it.
+/// An item of another project is [`ItemStanding::Unknown`], as is one
+/// there is none of: who holds another project's is never told.
+fn item_standing(store: &pill_record::SqliteStore, project: &ProjectId, item: &str, now: i64) -> Result<ItemStanding, pill_record::StoreError> {
+    let Some(row) = store.find::<pill_proto::Item>(item)? else { return Ok(ItemStanding::Unknown) };
+    if row.project.as_ref() != Some(project) {
+        return Ok(ItemStanding::Unknown);
+    }
+    if row.state != pill_proto::ItemState::Open {
+        return Ok(ItemStanding::NotOpen(row.state.as_str()));
+    }
+    Ok(match row.claim {
+        Some(claim) if claim.lease_until > now => ItemStanding::HeldBy(claim.thread.to_string()),
+        _ => ItemStanding::Unclaimed,
+    })
+}
+
+/// The refusal of a publish for an `item` the thread does not hold: where
+/// it stands, when known, and the way on. The claim is never taken for it.
+pub(crate) fn unheld_item(item: &str, standing: Option<&ItemStanding>) -> String {
+    let item = item.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
+    let without = "or pass `item: null` to publish without linking an item";
+    match standing {
+        Some(ItemStanding::Unclaimed) => format!("`{item}` is unclaimed, so this thread does not hold it: claim it first (`item_claim`), then publish again, {without}"),
+        Some(ItemStanding::HeldBy(holder)) => {
+            format!("`{item}` is held by {holder}, not by this thread (or the thread that started it): only its holder publishes for it ({holder} hands it on by releasing it (`item_release`), then this thread claims it (`item_claim`)); {without}")
+        }
+        // A parked item is neither reopened nor claimed, and a worker never
+        // wakes it: it comes back when due, or by its project's Hive.
+        Some(ItemStanding::NotOpen("later")) => {
+            format!("`{item}` is parked (later), so no thread holds it: it comes back when its wake is due, or its project's Hive brings it back sooner; then this thread claims it (`item_claim`), {without}")
+        }
+        Some(ItemStanding::NotOpen(state)) => format!("`{item}` is {state}, no longer open, so no thread holds it: reopen it (`item_reopen`) and claim it (`item_claim`), {without}"),
+        Some(ItemStanding::Unknown) => format!("`{item}` is no item of this thread's project: check its id (`record_rows` with `collection: \"items\"`), {without}"),
+        None => format!("`{item}` is not an item this thread (or the thread that started it) holds the claim of: claim it first (`item_claim`), {without}"),
+    }
+}
+
+async fn caller(way: &WayIn, thread: &ThreadId, with_lineage: bool) -> Result<Caller, String> {
+    let of = thread.clone();
+    let now = now_of(way);
+    way.record.read(move |store| caller_from_store(store, &of, now, with_lineage)).await.map_err(|e| e.to_string())?
+}
+
+/// Who `thread` is, read from the record at `now`: its project, what it
+/// may push, the thread that started it, the items it (or that thread)
+/// holds, and, `with_lineage` (a push's gate alone reads it), what else ties
+/// it to earlier work. Why not, when it is no thread or in no project.
+pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &ThreadId, now: i64, with_lineage: bool) -> Result<Result<Caller, String>, pill_record::StoreError> {
+    let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
+    let Some(project) = row.project.clone() else { return Ok(Err("branch handoffs are a project's: this thread is in none".into())) };
+    let Verdict { policy, denied, capped } = verdict_of(store, &row)?;
+    let parent = match &row.origin {
+        pill_proto::ThreadOrigin::Thread { thread } => Some(thread.clone()),
+        _ => None,
+    };
+    // The open items it, or the thread that started it, claims: read
+    // through the `claim_thread` index, never every item of the workspace.
+    let mut held = store.open_items_claimed_by(thread)?;
+    if let Some(parent) = parent.as_ref().filter(|parent| *parent != thread) {
+        held.extend(store.open_items_claimed_by(parent)?);
+    }
+    let claimed = claimed_items(&held, &project, thread, parent.as_ref(), now);
+    let lineage = if with_lineage {
+        // Started by a thread, or a helper or handoff of one: either. A
+        // fork is a thread of its own.
+        let mut parents: Vec<String> = parent.iter().map(ThreadId::to_string).collect();
+        if let Some(of) = row.parent.as_ref().filter(|p| matches!(p.parent_as, pill_proto::ParentAs::Helper | pill_proto::ParentAs::Handoff)).map(|p| p.thread.to_string()) {
+            if !parents.contains(&of) {
+                parents.push(of);
+            }
+        }
+        if policy == PushPolicy::WipOnly {
+            // Its own claims alone: never the waits or the outcomes of the
+            // work the thread that started it holds.
+            let own = claimed_items(&held, &project, thread, None, now);
+            // What ties it to earlier work weighs the project's other
+            // items, closed ones too: read whole on this path alone.
+            let items = store.all::<pill_proto::Item>()?;
+            let mut lineage = lineage_of(&items, &project, &own, parents);
+            (lineage.owed_other_items, lineage.active_other_threads) = other_work(&items, &project, thread, &claimed, now);
+            if !own.is_empty() {
+                // The project's pull request ties, as this thread may see
+                // them (a sealed compartment's account or PR never
+                // crosses), and the PR things its items are linked to.
+                let links: Vec<pill_proto::PrLink> = store.all::<pill_proto::PrLink>()?.into_iter().filter(|link| link.project.as_ref() == Some(&project)).collect();
+                let links = store.pr_links_seen_by(thread, links, now)?;
+                let ours: std::collections::HashSet<&str> = items.iter().filter(|item| item.project.as_ref() == Some(&project)).map(|item| item.id.as_str()).collect();
+                let item_things: Vec<pill_proto::ItemThing> = store.all::<pill_proto::ItemThing>()?.into_iter().filter(|link| ours.contains(link.item.as_str())).collect();
+                let mut ids: Vec<&str> = item_things.iter().map(|link| link.thing.as_str()).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                let mut things = Vec::with_capacity(ids.len());
+                for id in ids {
+                    things.extend(store.find::<pill_proto::Thing>(id)?);
+                }
+                // The accounts the links were read with: their hosts.
+                let mut ids: Vec<&str> = links.iter().map(|link| link.git_account.as_str()).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                let mut accounts = Vec::with_capacity(ids.len());
+                for id in ids {
+                    accounts.extend(store.find::<pill_proto::GitAccount>(id)?);
+                }
+                lineage.pr_ties = pr_ties_of(&items, &project, &own, &links, &item_things, &things, &accounts);
+                if !lineage.pr_ties.is_empty() {
+                    for other in &lineage.active_other_threads {
+                        // A claim's thread the record no longer has reads
+                        // as a worker's: a wall fails closed.
+                        let worker = match store.find::<pill_proto::Thread>(other)? {
+                            Some(other_row) => !crate::tools::hive_seat(store, &other_row)?,
+                            None => true,
+                        };
+                        if worker {
+                            lineage.active_other_workers.push(other.clone());
+                        }
+                    }
+                }
+            }
+            lineage
+        } else {
+            // Any branch, or none: no line of work gates it. The threads
+            // that started it alone, as its pushes record them.
+            Lineage { parents, ..Lineage::default() }
+        }
+    } else {
+        Lineage::default()
+    };
+    let reads_only = crate::runner::reads_only_of(store, &row)?;
+    Ok(Ok(Caller { project, policy, denied, capped, parent, claimed_items: claimed, lineage, reads_only }))
+}
+
+/// The machine a thread runs on, if it takes handoffs.
+fn node_of(way: &WayIn, thread: &ThreadId) -> Result<(NodeId, Arc<crate::files::Files>), String> {
+    let files = way.files.get().cloned().ok_or("this hub reaches no machines yet")?;
+    let node = way.transcripts.view(thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet: send it a message first"))?;
+    if !files.takes_git_handoff(&node) {
+        return Err(format!("{} is away or runs a pill.dev from before branch handoffs: update it, then retry", files.node_name(&node)));
+    }
+    Ok((node, files))
+}
+
+fn now_of(way: &WayIn) -> i64 {
+    way.clock.now()
+}
+
+fn store_of(way: &WayIn) -> Result<Arc<Store>, String> {
+    Store::of(&way.data)
+}
+
+/// Asks a node one order, under a fresh id.
+async fn ask(files: &crate::files::Files, node: &NodeId, order: HubFrame) -> Result<NodeFrame, String> {
+    let id = order_id_of(&order);
+    files.ask_within(node, id, order, NODE_WAIT).await
+}
+
+fn order_id_of(order: &HubFrame) -> String {
+    match order {
+        HubFrame::GitBundleExport(o) => o.id.clone(),
+        HubFrame::GitBundleReadPiece(o) => o.id.clone(),
+        HubFrame::GitBundleCheckBase(o) => o.id.clone(),
+        HubFrame::GitBundleStagePiece(o) => o.id.clone(),
+        HubFrame::GitBundleApply(o) => o.id.clone(),
+        HubFrame::GitCheckpointBranches(o) => o.id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// A fresh order id.
+fn new_id(what: &str) -> String {
+    unique_name(&format!("gho-{what}-"))
+}
+
+/// The error any handoff answer carries.
+fn error_of(frame: &NodeFrame) -> Option<String> {
+    match frame {
+        NodeFrame::GitBundleExported(f) => f.error.clone(),
+        NodeFrame::GitBundlePiece(f) => f.error.clone(),
+        NodeFrame::GitBundleBaseChecked(f) => f.error.clone(),
+        NodeFrame::GitBundleStaged(f) => f.error.clone(),
+        NodeFrame::GitBundleApplied(f) => f.error.clone(),
+        NodeFrame::GitCheckpointBranchesResult(f) => f.error.clone(),
+        _ => Some("the machine answered something else".into()),
+    }
+}
+
+/// Reads a bundle a node staged under `token`, piece by piece, into `out`:
+/// `size` bytes whole.
+pub async fn read_pieces<F, Fut>(mut ask: F, token: &str, size: u64, out: &Path) -> Result<(), String>
+where
+    F: FnMut(HubFrame) -> Fut,
+    Fut: Future<Output = Result<NodeFrame, String>>,
+{
+    use std::io::Write;
+    if size > GIT_HANDOFF_BUNDLE_MOST {
+        return Err(format!("a handoff carries at most {} MiB", GIT_HANDOFF_BUNDLE_MOST >> 20));
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut offset = 0u64;
+    while offset < size {
+        let length = ATTACHMENT_PIECE_MOST.min(size - offset);
+        let last = offset + length >= size;
+        let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("read"), token: token.to_owned(), offset, length, release: last });
+        let answer = ask(order).await?;
+        let NodeFrame::GitBundlePiece(piece) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+        if let Some(why) = piece.error {
+            return Err(why);
+        }
+        if piece.size != size || piece.offset != offset {
+            return Err("the machine's bundle changed while it was read".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(piece.base64.unwrap_or_default()).map_err(|_| "a piece's bytes are base64".to_owned())?;
+        if bytes.is_empty() || bytes.len() as u64 > length {
+            return Err("a piece of the bundle came short or long".into());
+        }
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        offset += bytes.len() as u64;
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A file sent to a node for [`GitBundleApply`]: inline when small, else
+/// staged there in pieces of at most 1 MiB.
+pub async fn send_file<F, Fut>(mut ask: F, thread: &ThreadId, kind: GitStageKind, path: &Path) -> Result<GitPayload, String>
+where
+    F: FnMut(HubFrame) -> Fut,
+    Fut: Future<Output = Result<NodeFrame, String>>,
+{
+    use std::io::Read;
+    let sha256 = sha256_file(path)?;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    if size <= GIT_HANDOFF_INLINE_MOST {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        return Ok(GitPayload { base64: Some(b64.encode(bytes)), token: None, sha256 });
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut token: Option<String> = None;
+    let mut offset = 0u64;
+    let mut buf = vec![0u8; ATTACHMENT_PIECE_MOST as usize];
+    while offset < size {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: b64.encode(&buf[..n]) });
+        let answer = ask(order).await?;
+        let NodeFrame::GitBundleStaged(staged) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+        if let Some(why) = staged.error {
+            return Err(why);
+        }
+        offset += n as u64;
+        if staged.received != offset {
+            return Err("the machine staged a different amount than was sent".into());
+        }
+        token = staged.token;
+    }
+    Ok(GitPayload { base64: None, token, sha256 })
+}
+
+fn hub_git() -> Git {
+    Git::default().with_wait(HUB_GIT_WAIT)
+}
+
+/// The hub's git for one origin's cache: [`hub_git`]; in tests, the one a
+/// test names for that address (a git that fails as origin would).
+fn git_for(url: &str) -> Git {
+    #[cfg(test)]
+    if let Some(git) = tests::git_for(url) {
+        return git;
+    }
+    let _ = url;
+    hub_git()
+}
+
+/// The hub's git for one listing of origin's refs ([`git_for`]): a hung try
+/// given up and made again within a bounded whole, and ended with every
+/// helper it started once `cancel` is set.
+fn hub_git_remote_refs(url: &str, cancel: Arc<AtomicBool>) -> Git {
+    git_for(url).with_wait_at_most(REMOTE_REFS_ATTEMPT_WAIT).with_total_wait(REMOTE_REFS_TOTAL_WAIT).with_cancel(cancel)
+}
+
+/// Sets its flag when it goes before [`CancelOnDrop::disarm`]: a call given
+/// up drops what it awaits, but not the thread git is waited on in, which
+/// sees the flag and ends git.
+struct CancelOnDrop(Option<Arc<AtomicBool>>);
+
+impl CancelOnDrop {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.0 {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Makes the hub's cache at `cache` where there is none yet, under its lock
+/// (two making it at once could each find it half made). One already made
+/// takes no lock, so a listing never waits behind a fetch into it; nor does
+/// one found made while the lock was waited for: a first fetch makes the
+/// cache at once, then holds it for as long as it fetches.
+async fn cache_made(cache: &Path, git: Git) -> Result<(), String> {
+    let lock = cache_lock(cache);
+    while !cache.join("HEAD").is_file() {
+        if let Ok(held) = tokio::time::timeout(COLD_CACHE_POLL, lock.clone().lock_owned()).await {
+            let cache = cache.to_path_buf();
+            // Held by the work itself: a call given up meanwhile leaves the
+            // cache locked until it is made.
+            return blocking(move || {
+                let _held = held;
+                git.ensure_cache(&cache)
+            })
+            .await;
+        }
+    }
+    Ok(())
+}
+
+/// One lock per cache: one fetch or push at a time in it.
+fn cache_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(path.to_path_buf()).or_default().clone()
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| format!("the hub's git did not finish: {e}"))?
+}
+
+/// One of a project's own repositories, as the hub reaches it: where, with
+/// which key, and what a push to it is held to.
+pub(crate) struct Origin {
+    pub remote: Remote,
+    /// The project's settings for it: `no_ai_attribution`.
+    pub push: PushOptions,
+    /// Why there is no key for it, where there is none (its CLI offline,
+    /// slow or failing, its account out of reach): never a key itself.
+    pub token_note: Option<String>,
+    /// Its key is asked of a CLI account that reaches the project, on a
+    /// paired machine not revoked, and that CLI could not be asked just now
+    /// (its machine offline, slow, or no time left): what the hub's cache
+    /// of it holds may stand in for origin ([`cache_allowed`]). Never so for
+    /// an account out of reach, a machine revoked or not paired, a CLI
+    /// signed in as someone else, or an app sign-in with no key.
+    pub cli_offline: bool,
+}
+
+/// Whether the hub's cache of a repository may stand in for origin (a
+/// bridge cut from it without asking origin first, or a read served from
+/// it when origin cannot be reached): only with a key, or none needed (no
+/// note of why there is none), or its CLI account away for a while
+/// ([`Origin::cli_offline`]). A repository whose key was refused for good
+/// (out of reach, revoked, wrong sign-in) never is: origin must say.
+pub(crate) fn cache_allowed(remote: &Remote, token_note: Option<&str>, cli_offline: bool) -> bool {
+    remote.auth.is_some() || cli_offline || token_note.is_none()
+}
+
+/// Whether a CLI's note of why it gave no key says it could not be asked
+/// for a while (its machine offline or slow, no time left, no CLI to ask
+/// here), never that it refused for good (a machine revoked or not
+/// paired, a tool that cannot hand over its sign-in, signed in as someone
+/// else or not at all, not there, or out of the project's reach).
+pub(crate) fn is_cli_offline_note(note: Option<&str>) -> bool {
+    const FOR_GOOD: [&str; 7] = ["is revoked", "not a paired machine", "cannot hand over", "is signed in to", "is not signed in", "is not on", "does not reach"];
+    const AWAY: [&str; 4] = ["is offline", "timed out", "no time left", "cannot ask a git cli"];
+    let Some(note) = note.map(str::to_ascii_lowercase) else { return false };
+    !FOR_GOOD.iter().any(|word| note.contains(word)) && AWAY.iter().any(|word| note.contains(word))
+}
+
+/// Whether origin answered for good that what was asked is not there (no
+/// such branch, tag or repository): never served from the hub's cache,
+/// its CLI away or not.
+pub(crate) fn is_definitive_refusal(failed: &str) -> bool {
+    let failed = failed.to_ascii_lowercase();
+    ["origin has no ", "couldn't find remote ref", "could not find remote ref", "repository not found"].iter().any(|word| failed.contains(word))
+}
+
+/// Why origin could not be reached, and each thing a call took from the
+/// hub's cache instead: said as one warning, the reason once.
+pub(crate) struct Unreached {
+    pub why: String,
+    pub said: Vec<String>,
+}
+
+impl Unreached {
+    pub(crate) fn text(&self) -> String {
+        format!("origin could not be reached ({}): {}", self.why, self.said.join("; "))
+    }
+
+    /// This, and `other` after it, as one warning: "origin could not be
+    /// reached" said once, and `other`'s reason (another git call's failure
+    /// on the same way to origin) only where it differs, right after the
+    /// first thing it took.
+    fn and(mut self, other: Option<Unreached>) -> Unreached {
+        match other {
+            Some(other) if other.why == self.why => self.said.extend(other.said),
+            Some(Unreached { why, mut said }) => {
+                // Its reason right after the first of what it took, so a
+                // hint said after (a rebase's) never splits them.
+                if let Some(first) = said.first_mut() {
+                    *first = format!("{first} (then: {why})");
+                }
+                self.said.extend(said);
+            }
+            None => {}
+        }
+        self
+    }
+}
+
+/// Why a push has no key: the note of why, where there is one, or that
+/// none is kept.
+const NO_KEY_KEPT: &str = "no key is kept for this repository's Git account (or it does not reach this project): sign it in again in Settings, Git";
+
+fn no_key_reason(note: Option<&str>) -> String {
+    note.map(str::trim).filter(|note| !note.is_empty()).map_or_else(|| NO_KEY_KEPT.to_owned(), str::to_owned)
+}
+
+/// A fetch from origin that failed with no key: with why there was none,
+/// once.
+fn with_token_note(why: String, note: Option<&str>) -> String {
+    match note.map(str::trim).filter(|note| !note.is_empty()) {
+        Some(note) if !why.contains(note) => format!("{why} ({note})"),
+        _ => why,
+    }
+}
+
+/// How the hub reaches the `origin` a handoff came from: one of its
+/// project's own repositories, by address, with that account's key when it
+/// reaches the project, and the project's settings for it. The address a
+/// thread's repository says only picks among them: it is never fetched
+/// itself.
+async fn remote_for(way: &WayIn, project: &ProjectId, thread: &ThreadId, write: bool, origin_url: Option<&str>) -> Result<Origin, String> {
+    let origin_url = origin_url.ok_or("the handoff's repository has no `origin`, so the hub cannot reach it")?;
+    if is_local_origin_url(origin_url) {
+        return Err(local_origin_unreachable(origin_url));
+    }
+    let wanted = normal_url(origin_url);
+    let seeds = thread_seeds(way, project, thread, write).await?;
+    let Some(seed) = seeds.into_iter().find(|seed| normal_url(&seed.url) == wanted) else {
+        return Err(format!("{} is not one of this project's repositories: add it in the project's settings, with a Git account that reaches it", git_url_without_credentials(origin_url)));
+    };
+    origin_of(way, seed).await
+}
+
+/// A project's repositories as `thread` reaches them from where it runs
+/// ([`crate::sandbox_git::SeedFor::Thread`]): a forge profile's key goes
+/// only where the thread may use it from there, and to push (`write`)
+/// only at Standard or more.
+async fn thread_seeds(way: &WayIn, project: &ProjectId, thread: &ThreadId, write: bool) -> Result<Vec<crate::sandbox_git::Seed>, String> {
+    let (keys, of, thread) = (way.keys.clone(), project.clone(), thread.clone());
+    way.record
+        .read(move |store| {
+            let runtime = match store.find::<pill_proto::Thread>(thread.as_str())? {
+                Some(row) => crate::access_policy::runtime_of(store, &row)?,
+                None => None,
+            };
+            crate::sandbox_git::seeds_of(store, &keys, &of, &crate::sandbox_git::SeedFor::Thread { thread, runtime, write })
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Why the hub cannot reach a handoff whose `origin` is a local path.
+fn local_origin_unreachable(origin_url: &str) -> String {
+    format!(
+        "`{}` is a local path, not a repository URL the hub can reach: fetch into an existing checkout of the project's repository, or point `origin` at the repository URL and publish the handoff again",
+        git_url_without_credentials(origin_url)
+    )
+}
+
+/// The addresses of `project`'s repositories, as [`remote_for`] reaches
+/// them for `thread` ([`thread_seeds`]): read from the record alone, no
+/// key asked for.
+async fn repo_urls(way: &WayIn, project: &ProjectId, thread: &ThreadId, write: bool) -> Result<Vec<String>, String> {
+    Ok(thread_seeds(way, project, thread, write).await?.into_iter().map(|seed| seed.url).collect())
+}
+
+/// The address (as [`normal_url`] has it) of the one of `project`'s
+/// repositories `repo` names ([`pick_repo`]): read from the record alone,
+/// as [`remote_for`] reaches them for `thread`, no key asked for.
+async fn repo_for(way: &WayIn, project: &ProjectId, thread: &ThreadId, write: bool, repo: Option<&str>) -> Result<String, String> {
+    pick_repo(&repo_urls(way, project, thread, write).await?, repo)
+}
+
+/// How the hub reaches one of a project's repositories: with its account's
+/// key, asked of its CLI where that is how it signed in.
+async fn origin_of(way: &WayIn, seed: crate::sandbox_git::Seed) -> Result<Origin, String> {
+    Ok(origin_asked(&way.keys, way.forges.get().map(Arc::as_ref), seed).await)
+}
+
+/// [`origin_of`] with the hub's keys and forges (none: no CLI can be asked
+/// here): its CLI account's key asked of its machine, and whether that
+/// CLI is away for a while ([`Origin::cli_offline`]).
+pub(crate) async fn origin_asked(keys: &crate::keys::Keys, forges: Option<&crate::git::Forges>, seed: crate::sandbox_git::Seed) -> Origin {
+    // A CLI account `seeds_of` kept to ask: it reaches the project and the
+    // address is on its forge. Its machine paired and not revoked, both
+    // before its CLI is asked and after (a revocation meanwhile counts).
+    let cli_node = seed.cli_account.as_ref().and_then(|account| match &account.sign_in {
+        pill_proto::GitSignIn::Cli { node, .. } => Some(node.clone()),
+        _ => None,
+    });
+    let paired = |node: &NodeId| keys.nodes().iter().any(|paired| paired.id == *node && !paired.revoked);
+    let paired_before = cli_node.as_ref().is_some_and(paired);
+    let mut seeds = vec![seed];
+    match forges {
+        Some(forges) => crate::sandbox_git::resolve_cli_tokens(&mut seeds, forges, keys, crate::git::TOKEN_WAIT).await,
+        None => crate::sandbox_git::cli_unasked(&mut seeds, "the hub cannot ask a Git CLI for a token here"),
+    }
+    let seed = seeds.remove(0);
+    let paired_after = cli_node.as_ref().is_some_and(paired);
+    let cli_offline = paired_before && paired_after && seed.token.is_none() && is_cli_offline_note(seed.token_note.as_deref());
+    let auth = seed.token.clone().map(|token| Auth { user: seed.user.clone(), token });
+    Origin { remote: Remote { url: seed.url, auth, allow_local: false }, push: PushOptions { no_ai_attribution: seed.no_ai_attribution }, token_note: seed.token_note, cli_offline }
+}
+
+// ------------------------------------------------------------------ flows
+
+/// A caller's machine, as a flow asks it: in the hub, the thread's node
+/// through [`crate::files::Files`]; in tests, a stand-in.
+pub(crate) trait NodeLink: Send + Sync {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>>;
+}
+
+/// How the hub reaches the `origin` a handoff came from: in the hub,
+/// [`remote_for`]; in tests, a local origin.
+pub(crate) trait Remotes: Send + Sync {
+    fn remote<'a>(&'a self, origin_url: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<Origin, String>> + Send + 'a>>;
+
+    /// The address (as [`normal_url`] has it) of the project's repository
+    /// `repo` names, or its only one: in the hub, [`repo_for`]; no key is
+    /// asked for. [`Remotes::remote`] reaches it.
+    fn repo_of<'a>(&'a self, repo: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+        let _ = repo;
+        Box::pin(async { Err("this hub names no repository of a project".to_owned()) })
+    }
+
+    /// The addresses of the project's configured repositories (none: a
+    /// project of local repositories alone): in the hub, read from the
+    /// record, no key asked for and nothing reached.
+    fn project_repos<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Whether a local `origin` (a path, a `file://` address) is one this
+    /// hub reaches as it is: never in the hub; in tests, a local origin.
+    fn allows_local_origin(&self) -> bool {
+        false
+    }
+}
+
+/// What a flow runs with: the store, who calls (their project, and whether
+/// they may push), when, their machine and how origin is reached.
+pub(crate) struct Flow<'a> {
+    pub store: Arc<Store>,
+    pub project: ProjectId,
+    pub thread: ThreadId,
+    pub policy: PushPolicy,
+    pub parent: Option<ThreadId>,
+    /// The items the record says it (or the thread that started it) holds.
+    pub claimed_items: Vec<String>,
+    /// What else the record ties it to (a push's gate alone reads it).
+    pub lineage: Lineage,
+    /// Why a Hive's seat is held to wip and its own branches as a worker
+    /// is ([`ROUTINE_CAP`]), said in each refusal that would otherwise
+    /// call the branch the Hive's own.
+    pub capped: Option<&'static str>,
+    pub now: i64,
+    pub node: &'a dyn NodeLink,
+    pub remotes: &'a dyn Remotes,
+}
+
+impl Flow<'_> {
+    async fn ask(&self, order: HubFrame) -> Result<NodeFrame, String> {
+        self.node.ask(order).await
+    }
+}
+
+/// The thread's own node, asked through the hub's files.
+struct WayNode {
+    files: Arc<crate::files::Files>,
+    node: NodeId,
+}
+
+impl NodeLink for WayNode {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        Box::pin(ask(&self.files, &self.node, order))
+    }
+}
+
+/// No machine: `branch_push` asks none.
+struct NoNode;
+
+impl NodeLink for NoNode {
+    fn ask<'a>(&'a self, _order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        Box::pin(async { Err("this call asks no machine".to_owned()) })
+    }
+}
+
+/// The project's own repositories, with their accounts' keys, as the
+/// calling thread may use them: to push (`write`), or to read.
+struct WayRemotes<'a> {
+    way: &'a WayIn,
+    project: ProjectId,
+    thread: ThreadId,
+    write: bool,
+}
+
+impl Remotes for WayRemotes<'_> {
+    fn remote<'b>(&'b self, origin_url: Option<&'b str>) -> Pin<Box<dyn Future<Output = Result<Origin, String>> + Send + 'b>> {
+        Box::pin(remote_for(self.way, &self.project, &self.thread, self.write, origin_url))
+    }
+
+    fn repo_of<'b>(&'b self, repo: Option<&'b str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'b>> {
+        Box::pin(repo_for(self.way, &self.project, &self.thread, self.write, repo))
+    }
+
+    fn project_repos<'b>(&'b self) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'b>> {
+        Box::pin(repo_urls(self.way, &self.project, &self.thread, self.write))
+    }
+}
+
+/// One call of a handoff tool by `thread`: its answer, or why not.
+pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (String, Option<String>) {
+    let done = match tool {
+        LIST => list(way, thread, args).await,
+        PUBLISH | FETCH | PUSH | DELETE | REMOTE_REFS | GIT_FETCH | GIT_TAG => flow_call(way, thread, tool, args).await,
+        other => Err(format!("`{other}` is not a branch handoff tool")),
+    };
+    match done {
+        Ok(value) => (value.to_string(), None),
+        Err(why) => (String::new(), Some(why)),
+    }
+}
+
+/// Whether a call of `tool` reads what ties its caller to earlier work
+/// ([`Lineage`]): a push or a deletion alone, the calls whose way on a
+/// `wip/<slug>` its line of work decides; never a list, publish or fetch.
+pub(crate) fn reads_lineage(tool: &str) -> bool {
+    matches!(tool, PUSH | DELETE)
+}
+
+/// Whether `tool` has the thread's machine run git in the thread's folder:
+/// a push, a deletion, origin's refs and its tags are the hub's alone.
+pub(crate) fn runs_on_machine(tool: &str) -> bool {
+    matches!(tool, PUBLISH | FETCH | GIT_FETCH)
+}
+
+/// Why a thread in an Isolated VM publishes and fetches no branch: the
+/// machine's own git would run in a folder the VM writes, whose
+/// `.git/config` and attributes name programs git starts (`core.fsmonitor`,
+/// a filter), outside the VM.
+pub(crate) const VM_HANDS_OVER_NOTHING: &str =
+    "a thread in an isolated VM publishes and fetches no branch through its machine: git would run outside the VM. Ask your project's Hive (or the member) to hand the branch over";
+
+async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result<Value, String> {
+    let who = caller(way, thread, reads_lineage(tool)).await?;
+    // A push's branch is checked before anything is asked of a machine or
+    // the forge, and before the store is opened.
+    if tool == PUSH {
+        let remote_branch = arg(args, "remote_branch").ok_or("name the branch on origin: `remote_branch`")?;
+        // Every name is read as written, whoever calls (never rewritten to
+        // a wip/<slug>), and a protected one never replaced.
+        if lease_arg(args, "force_with_lease")?.is_some() {
+            rewrite_target(who.policy, remote_branch, "force_with_lease").map_err(|why| refused_why(why, who.denied, who.capped))?;
+        } else {
+            push_target(who.policy, remote_branch).map_err(|why| refused_why(why, who.denied, who.capped))?;
+        }
+    }
+    if tool == DELETE {
+        delete_targets(who.policy, args).map_err(|why| refused_why(why, who.denied, who.capped))?;
+    }
+    if tool == REMOTE_REFS || tool == GIT_FETCH {
+        may_read(who.denied)?;
+    }
+    if tool == GIT_FETCH && who.reads_only && args.get("checkout").and_then(Value::as_bool) == Some(true) {
+        return Err(READER_CHECKOUT.into());
+    }
+    if tool == GIT_TAG {
+        tag_gate(who.policy, args).map_err(|why| tag_refused_why(why, who.denied, who.capped))?;
+    }
+    // A publish's `item` that is neither an id nor `null`, or names an item
+    // it does not hold, is refused before a machine is asked, saying where
+    // the item stands: unclaimed, another thread's, or not open
+    // (`publish_with` refuses both too, without the record).
+    if tool == PUBLISH {
+        let requested = match parse_publish_item(args)? {
+            RequestedItem::Named(item) => Some(item),
+            RequestedItem::Inherited | RequestedItem::Unlinked => None,
+        };
+        if let Some(item) = requested.filter(|item| !who.claimed_items.iter().any(|held| held == item)) {
+            let (project, named, now) = (who.project.clone(), item.to_owned(), now_of(way));
+            let standing = way.record.read(move |store| item_standing(store, &project, &named, now)).await.map_err(|e| e.to_string())?;
+            return Err(unheld_item(item, Some(&standing)));
+        }
+    }
+    // The machine first: one from before handoffs is told so, and no store
+    // is made for it. A push, a deletion, origin's refs and its tags ask
+    // none.
+    let mut takes_refs = false;
+    let link = if !runs_on_machine(tool) {
+        None
+    } else {
+        if crate::file_write::actor_in_vm(&way.record, &Actor::Thread { thread: thread.clone() }).await? {
+            return Err(VM_HANDS_OVER_NOTHING.into());
+        }
+        let (node, files) = node_of(way, thread)?;
+        takes_refs = files.takes_git_fetch_refs(&node);
+        Some(WayNode { files, node })
+    };
+    let store = store_of(way)?;
+    let remotes = WayRemotes { way, project: who.project.clone(), thread: thread.clone(), write: tool == PUSH };
+    let flow = Flow {
+        store,
+        project: who.project,
+        thread: thread.clone(),
+        policy: who.policy,
+        parent: who.parent,
+        claimed_items: who.claimed_items,
+        lineage: who.lineage,
+        capped: who.capped,
+        now: now_of(way),
+        node: link.as_ref().map_or(&NoNode as &dyn NodeLink, |link| link as &dyn NodeLink),
+        remotes: &remotes,
+    };
+    match tool {
+        PUBLISH => {
+            let id = format!("gho_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+            publish_with(&flow, args, id).await
+        }
+        FETCH => fetch_with(&flow, args).await,
+        REMOTE_REFS => {
+            let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+            remote_refs_with(&flow, args, &id).await
+        }
+        GIT_FETCH => git_fetch_with(&flow, args, who.reads_only, takes_refs).await,
+        GIT_TAG => tag_with(&flow, args).await,
+        DELETE => {
+            let id = format!("ghd_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+            delete_with(&flow, args, id).await
+        }
+        _ => {
+            let id = format!("ghp_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+            push_with(&flow, args, id).await
+        }
+    }
+}
+
+/// A file removed when this goes, however a flow ends.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The most a node may say of a handoff, kept to what a person reads.
+const SUBJECTS_MOST: usize = 50;
+const SUBJECT_CHARS: usize = 256;
+const FILES_MOST: usize = 200;
+const FILE_CHARS: usize = 512;
+const BASE_REF_CHARS: usize = 256;
+
+/// What a node said of a bundle, held to its bounds: a machine's answers
+/// (a sandbox's above all) are trusted no further than they must be.
+fn bounded(mut info: GitExportInfo) -> Result<GitExportInfo, String> {
+    check_git_ref_name(&info.branch)?;
+    check_commit_sha(&info.commit)?;
+    check_commit_sha(&info.base_commit)?;
+    check_sha256_hex(&info.bundle_sha256)?;
+    if info.base_ref.chars().count() > BASE_REF_CHARS || info.base_ref.chars().any(char::is_control) {
+        return Err("the machine named the handoff's base oddly".into());
+    }
+    if info.bundle_bytes > GIT_HANDOFF_BUNDLE_MOST {
+        return Err(format!("a handoff carries at most {} MiB", GIT_HANDOFF_BUNDLE_MOST >> 20));
+    }
+    let clean = |text: &str, most: usize| -> String { text.chars().filter(|c| !c.is_control()).take(most).collect() };
+    info.subjects = info.subjects.iter().take(SUBJECTS_MOST).map(|s| clean(s, SUBJECT_CHARS)).collect();
+    info.files_changed = info.files_changed.iter().take(FILES_MOST).map(|f| clean(f, FILE_CHARS)).collect();
+    info.origin_url = info.origin_url.as_deref().map(|url| clean(&git_url_without_credentials(url), 2048));
+    Ok(info)
+}
+
+/// Commit ids a node reported, valid and at most `most`.
+fn shas(said: &[String], most: usize) -> Vec<String> {
+    said.iter().filter(|sha| check_commit_sha(sha).is_ok()).take(most).cloned().collect()
+}
+
+/// The commits a bundle's own header says it needs (`-<sha>` lines), each
+/// once, at most [`GIT_HANDOFF_PREREQUISITES_MOST`].
+fn prerequisites_of(path: &Path) -> Result<Vec<String>, String> {
+    let (needs, _) = pill_git_handoff::bundle_header(path)?;
+    let mut unique: Vec<String> = Vec::with_capacity(needs.len());
+    for sha in needs {
+        if !unique.contains(&sha) {
+            unique.push(sha);
+        }
+    }
+    if unique.len() > GIT_HANDOFF_PREREQUISITES_MOST {
+        return Err(too_many_prerequisites(unique.len()));
+    }
+    Ok(unique)
+}
+
+/// Why a bundle needing `n` commits is neither published nor fetched.
+fn too_many_prerequisites(n: usize) -> String {
+    format!("the handoff's bundle needs {n} commits the receiver must hold, past the {GIT_HANDOFF_PREREQUISITES_MOST} a handoff carries: publish it from a branch with fewer merges")
+}
+
+/// Whether a bundle's own header says it carries `refs/heads/<branch>` at
+/// `commit` and needs `base`, and no more than
+/// [`GIT_HANDOFF_PREREQUISITES_MOST`] commits in all (read without git or
+/// the hub's settings).
+fn bundle_fits(path: &Path, branch: &str, commit: &str, base: &str) -> Result<(), String> {
+    let (needs, carries) = pill_git_handoff::bundle_header(path)?;
+    let unique: std::collections::HashSet<&String> = needs.iter().collect();
+    if unique.len() > GIT_HANDOFF_PREREQUISITES_MOST {
+        return Err(too_many_prerequisites(unique.len()));
+    }
+    let wanted = format!("refs/heads/{branch}");
+    if !carries.iter().any(|(sha, name)| sha == commit && *name == wanted) {
+        return Err(format!("the bundle does not carry `{branch}` at {}", &commit[..12]));
+    }
+    if !needs.iter().any(|sha| sha == base) {
+        return Err(format!("the bundle is not built on its base {}", &base[..12]));
+    }
+    Ok(())
+}
+
+pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> Result<Value, String> {
+    let branch = arg(args, "branch").map(str::to_owned);
+    let base = arg(args, "base").map(str::to_owned);
+    if let Some(branch) = &branch {
+        check_git_ref_name(branch)?;
+    }
+    if let Some(base) = &base {
+        check_git_ref_name(base)?;
+    }
+    // The item a handoff is for is one the record says the thread (or the
+    // thread that started it) holds: named, it must be; left out, the one it
+    // holds, when it holds one; `null`, none.
+    let item = match parse_publish_item(args)? {
+        RequestedItem::Named(item) if flow.claimed_items.iter().any(|held| held == item) => Some(item.to_owned()),
+        RequestedItem::Named(item) => return Err(unheld_item(item, None)),
+        RequestedItem::Inherited if flow.claimed_items.len() == 1 => flow.claimed_items.first().cloned(),
+        RequestedItem::Inherited | RequestedItem::Unlinked => None,
+    };
+    let note = arg(args, "note").map(|n| n.chars().filter(|c| !c.is_control()).take(500).collect::<String>());
+    let explicit_repo = arg(args, "repo");
+    let folder_named = arg(args, "folder").is_some();
+    let folder = match (arg(args, "folder"), explicit_repo) {
+        (Some(folder), _) => Some(folder.to_owned()),
+        (None, Some(repo)) => Some(crate::sandbox_git::dir_of(repo)),
+        (None, None) => None,
+    };
+    let order = HubFrame::GitBundleExport(GitBundleExport { id: new_id("export"), thread: flow.thread.clone(), folder, branch, commit: None, base, max_bytes: GIT_HANDOFF_BUNDLE_MOST });
+    let answer = flow.ask(order).await?;
+    let NodeFrame::GitBundleExported(exported) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    if let Some(why) = exported.error {
+        return Err(why);
+    }
+    let mut info = bounded(exported.info.ok_or("the machine said nothing of the bundle")?)?;
+    let incoming = Removed(flow.store.scratch()?.join(unique_name("in-")));
+    match (exported.base64, exported.token) {
+        (Some(text), _) => base64::engine::general_purpose::STANDARD
+            .decode(text.trim())
+            .map_err(|_| "the bundle's bytes are base64".to_owned())
+            .and_then(|bytes| pill_git_handoff::write_private(&incoming.0, &bytes, 0o600))?,
+        (None, Some(token)) => read_pieces(|order| flow.ask(order), &token, info.bundle_bytes, &incoming.0).await?,
+        (None, None) => return Err("the machine sent no bundle".into()),
+    }
+    // What came is what was bundled: its size and digest, and its header
+    // carries the branch at its commit, built on its base.
+    let (path, said) = (incoming.0.clone(), info.clone());
+    blocking(move || {
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != said.bundle_bytes || sha256_file(&path)? != said.bundle_sha256 {
+            return Err("the bundle's digest does not match what the machine said: it was changed on the way".into());
+        }
+        bundle_fits(&path, &said.branch, &said.commit, &said.base_commit)
+    })
+    .await?;
+    // A local `origin` is resolved, refused or warned of before anything
+    // is kept (the bundle that came is removed with `incoming`).
+    let origin_warning = if flow.remotes.allows_local_origin() { None } else { settle_origin(flow, &mut info.origin_url, folder_named, explicit_repo).await? };
+    let repo = info.origin_url.as_deref().map(normal_url).unwrap_or_else(|| "local".into());
+    let handoff = Handoff {
+        id,
+        project: flow.project.to_string(),
+        repo,
+        branch: info.branch.clone(),
+        commit: info.commit.clone(),
+        base_commit: info.base_commit.clone(),
+        base_ref: info.base_ref.clone(),
+        origin_url: info.origin_url.clone(),
+        source_thread: flow.thread.to_string(),
+        item,
+        note,
+        commit_count: info.commit_count,
+        subjects: info.subjects.clone(),
+        files: info.files_changed.clone(),
+        dirty: info.dirty,
+        bundle_bytes: info.bundle_bytes,
+        bundle_sha256: info.bundle_sha256.clone(),
+        created_at: flow.now,
+        expires_at: flow.now + TTL_MS,
+        auto: false,
+    };
+    let (store, kept, path) = (flow.store.clone(), handoff.clone(), incoming.0.clone());
+    blocking(move || store.insert(&kept, &path)).await?;
+    let mut out = handoff.json();
+    let warnings: Vec<String> = handoff.dirty.then(|| "the working tree has uncommitted changes: they are not in the handoff".to_owned()).into_iter().chain(origin_warning).collect();
+    if !warnings.is_empty() {
+        out["warning"] = json!(warnings.join("; "));
+    }
+    Ok(out)
+}
+
+/// What a publish does with the `origin` its machine said, in a project
+/// with repositories of its own: a local path (`git clone
+/// /workspace/repo wt`) or none is put in place by an explicit `repo`; a
+/// local path named by none is refused (the hub could never bridge or push
+/// it), with how to point it at one. In a project of local repositories
+/// alone (none configured), either is kept with a warning, `repo` or not.
+/// A network `origin` is checked against `repo` when a `folder` was named
+/// too; else against the project's repositories (kept as the project
+/// names it when only its case differs), and kept with a warning when it
+/// is none of them, in a project with repositories or none: the hub never
+/// reaches it to bridge or push ([`remote_for`]). The warning, when one is
+/// due.
+async fn settle_origin(flow: &Flow<'_>, origin_url: &mut Option<String>, folder_named: bool, repo: Option<&str>) -> Result<Option<String>, String> {
+    let said = origin_url.as_deref().map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned);
+    match said {
+        Some(local) if is_local_origin_url(&local) => {
+            let configured = flow.remotes.project_repos().await?;
+            if configured.is_empty() {
+                return Ok(Some(format!("this repository's `origin` is a local path ({}): {UNREACHED_ORIGIN}", git_url_without_credentials(&local))));
+            }
+            match repo {
+                Some(repo) => {
+                    *origin_url = Some(flow.remotes.repo_of(Some(repo)).await?);
+                    Ok(None)
+                }
+                None => Err(local_origin_refused(&local, &configured, folder_named)),
+            }
+        }
+        Some(remote) => {
+            if let (true, Some(repo)) = (folder_named, repo) {
+                let expected = flow.remotes.repo_of(Some(repo)).await?;
+                let normal = normal_url(&remote);
+                if !normal.eq_ignore_ascii_case(&expected) {
+                    return Err(format!(
+                        "the repository in `folder` has `origin` {}, but `repo` names {expected}: name the folder of that repository, or leave out `repo`",
+                        git_url_without_credentials(&remote)
+                    ));
+                }
+                // The same repository in another case: kept as the project
+                // names it, so the hub finds it again exactly.
+                if normal != expected {
+                    *origin_url = Some(expected);
+                }
+                return Ok(None);
+            }
+            // One of the project's repositories (in any case: kept as the
+            // project names it), or kept with a warning: a fetch that
+            // lacks its base, and a push, are refused until it is one.
+            let configured = flow.remotes.project_repos().await?;
+            let normal = normal_url(&remote);
+            match configured.iter().map(|url| normal_url(url)).find(|url| url.eq_ignore_ascii_case(&normal)) {
+                Some(named) => {
+                    if named != normal {
+                        *origin_url = Some(named);
+                    }
+                    Ok(None)
+                }
+                None => Ok(Some(unregistered_origin(&remote))),
+            }
+        }
+        None => {
+            let configured = flow.remotes.project_repos().await?;
+            match repo {
+                Some(repo) if !configured.is_empty() => {
+                    *origin_url = Some(flow.remotes.repo_of(Some(repo)).await?);
+                    Ok(None)
+                }
+                _ => Ok(Some(format!("this repository has no `origin` remote: {UNREACHED_ORIGIN}"))),
+            }
+        }
+    }
+}
+
+/// The warning of a handoff whose network `origin` is not one of the
+/// project's repositories ([`remote_for`] reaches no other): kept, since a
+/// checkout that holds its base fetches it as it is, but said at once,
+/// never left for the fetch that needs a bridge to find out.
+fn unregistered_origin(origin_url: &str) -> String {
+    format!(
+        "this repository's `origin` ({}) is not one of this project's repositories: other threads can fetch this handoff only into a checkout that already holds its base commit, and the hub can neither bridge the history a checkout lacks nor push it until the repository is added in the project's settings, with a Git account that reaches it",
+        git_url_without_credentials(origin_url)
+    )
+}
+
+/// Why a fetch that needs a bridge cannot have one: origin's refusal
+/// (`why`), then what the receiving checkout lacks (`missing`, as it
+/// said; none known: its base, when it lacks that) and that one holding
+/// it fetches the bundle as it is.
+fn bridge_refused(why: String, base_commit: &str, has_base: bool, missing: Option<&[String]>, unshallow: bool) -> String {
+    let short = |sha: &str| sha.get(..12).unwrap_or(sha).to_owned();
+    let lacks = match missing {
+        _ if unshallow => "the history under its shallow boundary".to_owned(),
+        Some(missing) if !missing.is_empty() => {
+            let others = missing.iter().filter(|sha| sha.as_str() != base_commit).count();
+            let base = missing.iter().any(|sha| sha == base_commit);
+            match (base, others) {
+                (true, 0) => format!("the base commit {} it is built on", short(base_commit)),
+                (true, n) => format!("the base commit {} it is built on and {n} more it needs", short(base_commit)),
+                (false, n) => format!("{n} commit{} it is built on (first {})", if n == 1 { "" } else { "s" }, short(&missing[0])),
+            }
+        }
+        _ if !has_base => format!("the base commit {} it is built on", short(base_commit)),
+        _ => "history it is built on".to_owned(),
+    };
+    format!("{why} (this checkout lacks {lacks}, which the hub bridges from that repository: a checkout that already holds it fetches this as it is)")
+}
+
+/// What a handoff with a local `origin`, or none, reaches.
+const UNREACHED_ORIGIN: &str = "other threads can fetch this handoff only if they already hold its base commit or have the project's repository as their own `origin`, and the hub cannot push it without a repository URL";
+
+/// Why a handoff whose `origin` is the local path `local` is not
+/// published in a project with repositories (`configured`), and how to
+/// point it at one: the one its folder's name is (its address, or the end
+/// of its path), or the list. A retry names `folder` as this publish did
+/// (`.`, the thread's own, when it named none), since `repo` alone picks a
+/// folder by the repository's name.
+fn local_origin_refused(local: &str, configured: &[String], folder_named: bool) -> String {
+    let shown = git_url_without_credentials(local);
+    let why = format!("this repository's `origin` is a local path ({shown}), not a repository URL: the hub cannot resolve it for other threads and sandboxes, nor bridge or push it");
+    let name = Path::new(local.trim().trim_end_matches(['/', '\\'])).file_name().and_then(|n| n.to_str()).map(|n| n.trim_end_matches(".git")).filter(|n| !n.is_empty());
+    let named = |name: &str| -> Option<String> {
+        let (wanted, tail) = (normal_url(name).to_ascii_lowercase(), format!("/{}", name.to_ascii_lowercase()));
+        let found: Vec<&String> = configured.iter().filter(|url| { let url = normal_url(url).to_ascii_lowercase(); url == wanted || url.ends_with(&tail) }).collect();
+        match found.as_slice() {
+            [one] => Some(normal_url(one)),
+            _ => None,
+        }
+    };
+    let keep = if folder_named { "keeping `folder` and passing" } else { "passing `folder: \".\"` and" };
+    match name.and_then(|name| named(name).map(|url| (name, url))) {
+        Some((name, url)) => format!("{why}. Point it at the project's repository (`git remote set-url origin {url}`) and publish again, or publish again {keep} `repo: \"{name}\"`"),
+        None => {
+            let listed = configured.iter().map(|url| git_url_without_credentials(url)).collect::<Vec<_>>().join(", ");
+            format!("{why}. This project's repositories: {listed}. Point `origin` at one (`git remote set-url origin <url>`), publish again {keep} `repo`, or work in a `git worktree` of the project's checkout rather than a local clone")
+        }
+    }
+}
+
+// ------------------------------------------------- a sleep's checkpoint
+
+/// The largest bundle a cloud sandbox's sleep checkpoint keeps
+/// ([`checkpoint_folder`]): half a handoff's most, so a sleep never waits
+/// on a large one.
+pub const CHECKPOINT_BUNDLE_MOST: u64 = 16 << 20;
+const _: () = assert!(CHECKPOINT_BUNDLE_MOST <= GIT_HANDOFF_BUNDLE_MOST);
+
+/// One folder of a sandbox checkpointed before it sleeps or is let go:
+/// its committed branch past its base, bundled on the sandbox and kept
+/// here as a handoff (never pushed anywhere), within `deadline`.
+pub struct Checkpoint<'a> {
+    pub store: Arc<Store>,
+    pub project: &'a ProjectId,
+    pub thread: &'a ThreadId,
+    /// A folder inside the thread's; none: its folder.
+    pub folder: Option<&'a str>,
+    /// The item the thread works on, when it is one alone: the checkpoint
+    /// is listed with that item's handoffs once auto ones are asked for.
+    pub item: Option<&'a str>,
+    pub note: &'a str,
+    pub max_bytes: u64,
+    /// When the whole checkpoint stops, however far it got.
+    pub deadline: tokio::time::Instant,
+    /// The longest any one ask of the machine waits.
+    pub step_wait: Duration,
+    pub now: i64,
+    /// The new handoff's id (`gho_…`), if one is kept.
+    pub id: String,
+}
+
+/// What [`checkpoint_folder`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckpointOutcome {
+    /// Kept: a new handoff, or (`reused`) the live one the thread already
+    /// had of that branch at that commit.
+    Saved { handoff: Box<Handoff>, reused: bool },
+    /// No commit past its base on `branch` (none: the machine named no
+    /// branch): nothing to keep, and any earlier checkpoint of that
+    /// branch (or, unnamed, of this folder) is stale.
+    Clean { branch: Option<String> },
+    /// No repository there, no branch yet, or the thread not on the
+    /// machine: nothing to keep, nothing to say.
+    NoRepo,
+    /// Not kept, and why (too large, a detached HEAD, out of time, the
+    /// machine gone): an earlier checkpoint of this folder still stands.
+    Skipped(String),
+}
+
+/// What a machine's refusal to bundle means for a checkpoint.
+fn checkpoint_refused(why: String) -> CheckpointOutcome {
+    if why.contains("has no commits past its base") {
+        // As the machine says it: "`<branch>` has no commits past its base".
+        let branch = why
+            .strip_prefix('`')
+            .and_then(|rest| rest.split_once("` has no commits past its base"))
+            .map(|(branch, _)| branch.to_owned())
+            .filter(|branch| check_git_ref_name(branch).is_ok());
+        CheckpointOutcome::Clean { branch }
+    } else if ["is in no Git working tree", "is not on this node", "is not a folder", "No such file or directory", "there is no branch"].iter().any(|said| why.contains(said)) {
+        CheckpointOutcome::NoRepo
+    } else {
+        CheckpointOutcome::Skipped(why)
+    }
+}
+
+/// One ask of a checkpoint, never past its step's wait nor its deadline.
+async fn checkpoint_ask(node: &dyn NodeLink, at: &Checkpoint<'_>, order: HubFrame) -> Result<NodeFrame, String> {
+    let left = at.deadline.saturating_duration_since(tokio::time::Instant::now()).min(at.step_wait);
+    if left.is_zero() {
+        return Err("its time ran out".into());
+    }
+    tokio::time::timeout(left, node.ask(order)).await.map_err(|_| "the machine did not answer in time".to_owned())?
+}
+
+/// Lets go of a bundle the machine staged and the hub will not read.
+async fn checkpoint_release(node: &dyn NodeLink, at: &Checkpoint<'_>, token: &str) {
+    let order = HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: new_id("release"), token: token.to_owned(), offset: 0, length: 0, release: true });
+    let _ = checkpoint_ask(node, at, order).await;
+}
+
+/// Checkpoints one folder of `node`'s thread ([`Checkpoint`]): never
+/// fails, never waits past its deadline.
+pub async fn checkpoint_folder(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>) -> CheckpointOutcome {
+    let link = WayNode { files: files.clone(), node: node.clone() };
+    checkpoint_with(&link, at).await
+}
+
+/// Whether a checkpoint was refused ([`CheckpointOutcome::Skipped`]) for
+/// its bundle's size alone, as the machine or the hub says it: the same
+/// commits would be refused again.
+pub fn checkpoint_too_large(why: &str) -> bool {
+    why.starts_with("the bundle of `") && why.contains(" MiB, past the ")
+}
+
+/// The longest name taken of a branch a machine left out, in bytes.
+const CHECKPOINT_OMITTED_NAME_MOST: usize = 256;
+
+/// What a machine says a checkpoint of one repository keeps
+/// ([`checkpoint_branches`]), held to what the hub takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckpointListing {
+    /// As its handoffs name the repository.
+    pub repo: String,
+    /// Each to be kept, the first first.
+    pub branches: Vec<GitCheckpointBranch>,
+    /// Others that still hold commits origin lacks.
+    pub omitted: Vec<String>,
+    /// A branch in neither list may hold some too.
+    pub partial: bool,
+}
+
+/// Every branch and detached worktree with commits origin lacks in one
+/// folder of `node`'s thread, from a machine that says
+/// [`pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE`]: none where there
+/// is no repository. Nothing is bundled for it.
+pub async fn checkpoint_branches(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>) -> Result<Option<CheckpointListing>, String> {
+    checkpoint_branches_with(&WayNode { files: files.clone(), node: node.clone() }, at).await
+}
+
+/// [`checkpoint_branches`] over any link to the machine.
+pub(crate) async fn checkpoint_branches_with(node: &dyn NodeLink, at: &Checkpoint<'_>) -> Result<Option<CheckpointListing>, String> {
+    let order = HubFrame::GitCheckpointBranches(GitCheckpointBranches { id: new_id("branches"), thread: at.thread.clone(), folder: at.folder.map(str::to_owned) });
+    let answer = checkpoint_ask(node, at, order).await?;
+    let NodeFrame::GitCheckpointBranchesResult(said) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    if let Some(why) = said.error {
+        return match checkpoint_refused(why) {
+            CheckpointOutcome::Skipped(why) => Err(why),
+            _ => Ok(None),
+        };
+    }
+    // Each name held to a length too: one past it is no branch's.
+    let named = said.omitted.len();
+    let omitted: Vec<String> = said.omitted.into_iter().filter(|name| name.len() <= CHECKPOINT_OMITTED_NAME_MOST).take(GIT_CHECKPOINT_OMITTED_MOST).collect();
+    let cut = said.branches.len() > GIT_CHECKPOINT_BRANCHES_MOST || omitted.len() < named;
+    let mut seen = std::collections::HashSet::new();
+    let mut branches = Vec::new();
+    for b in said.branches.into_iter().take(GIT_CHECKPOINT_BRANCHES_MOST) {
+        check_git_ref_name(&b.branch)?;
+        check_commit_sha(&b.commit)?;
+        check_commit_sha(&b.base_commit)?;
+        if seen.insert(b.branch.clone()) {
+            branches.push(b);
+        }
+    }
+    let url = said.origin_url.as_deref().map(|url| git_url_without_credentials(url).chars().filter(|c| !c.is_control()).take(2048).collect::<String>());
+    Ok(Some(CheckpointListing {
+        repo: url.as_deref().map(normal_url).unwrap_or_else(|| "local".into()),
+        branches,
+        omitted,
+        partial: said.partial || cut,
+    }))
+}
+
+/// Checkpoints one branch a machine listed ([`checkpoint_branches`]): the
+/// live handoff the thread already has of it at that commit, with nothing
+/// asked of the machine, else bundled there and kept as
+/// [`checkpoint_folder`] keeps the one checked out.
+pub async fn checkpoint_branch(files: &Arc<crate::files::Files>, node: &NodeId, at: &Checkpoint<'_>, repo: &str, listed: &GitCheckpointBranch) -> CheckpointOutcome {
+    checkpoint_branch_with(&WayNode { files: files.clone(), node: node.clone() }, at, repo, listed).await
+}
+
+/// [`checkpoint_branch`] over any link to the machine.
+pub(crate) async fn checkpoint_branch_with(node: &dyn NodeLink, at: &Checkpoint<'_>, repo: &str, listed: &GitCheckpointBranch) -> CheckpointOutcome {
+    let done = async {
+        if let Some(existing) = at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), repo, &listed.branch, &listed.commit, &listed.base_commit, at.now)? {
+            return Ok(CheckpointOutcome::Saved { handoff: Box::new(Handoff { dirty: listed.dirty, ..existing }), reused: true });
+        }
+        checkpoint_run(node, at, Some(listed)).await
+    };
+    done.await.unwrap_or_else(CheckpointOutcome::Skipped)
+}
+
+/// [`checkpoint_folder`] over any link to the machine.
+pub(crate) async fn checkpoint_with(node: &dyn NodeLink, at: &Checkpoint<'_>) -> CheckpointOutcome {
+    checkpoint_run(node, at, None).await.unwrap_or_else(CheckpointOutcome::Skipped)
+}
+
+/// Bundles and keeps `listed`, or with none the branch checked out.
+async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option<&GitCheckpointBranch>) -> Result<CheckpointOutcome, String> {
+    let max_bytes = at.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
+    let order = HubFrame::GitBundleExport(GitBundleExport { id: new_id("checkpoint"), thread: at.thread.clone(), folder: at.folder.map(str::to_owned), branch: listed.map(|l| l.branch.clone()), commit: listed.filter(|l| l.detached).map(|l| l.commit.clone()), base: None, max_bytes });
+    let answer = checkpoint_ask(node, at, order).await?;
+    let NodeFrame::GitBundleExported(exported) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    if let Some(why) = exported.error {
+        return Ok(checkpoint_refused(why));
+    }
+    let info = match exported.info.ok_or_else(|| "the machine said nothing of the bundle".to_owned()).and_then(bounded) {
+        Ok(info) if listed.is_some_and(|l| l.branch != info.branch) => {
+            if let Some(token) = &exported.token {
+                checkpoint_release(node, at, token).await;
+            }
+            return Err("the machine bundled another branch than the one asked for".into());
+        }
+        // An export looks at its own folder's working tree alone: whether
+        // the one a listed branch is checked out in has changes is the
+        // list's to say.
+        Ok(info) if info.bundle_bytes <= max_bytes => GitExportInfo { dirty: listed.map_or(info.dirty, |l| l.dirty), ..info },
+        Ok(info) => {
+            if let Some(token) = &exported.token {
+                checkpoint_release(node, at, token).await;
+            }
+            return Err(format!("the bundle of `{}` is {} MiB, past the {} MiB a checkpoint keeps", info.branch, info.bundle_bytes.div_ceil(1 << 20), max_bytes >> 20));
+        }
+        Err(why) => {
+            if let Some(token) = &exported.token {
+                checkpoint_release(node, at, token).await;
+            }
+            return Err(why);
+        }
+    };
+    let repo = info.origin_url.as_deref().map(normal_url).unwrap_or_else(|| "local".into());
+    // The same commits on the same base kept already (a publish, or an
+    // earlier sleep's): reused, the machine's staged copy let go, nothing
+    // kept twice.
+    if let Some(existing) = at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), &repo, &info.branch, &info.commit, &info.base_commit, at.now)? {
+        if let Some(token) = &exported.token {
+            checkpoint_release(node, at, token).await;
+        }
+        // Whether uncommitted changes were left out is said as they stand now.
+        return Ok(CheckpointOutcome::Saved { handoff: Box::new(Handoff { dirty: info.dirty, ..existing }), reused: true });
+    }
+    let incoming = Removed(at.store.scratch()?.join(unique_name("cp-")));
+    match (exported.base64, exported.token) {
+        (Some(text), _) => base64::engine::general_purpose::STANDARD
+            .decode(text.trim())
+            .map_err(|_| "the bundle's bytes are base64".to_owned())
+            .and_then(|bytes| pill_git_handoff::write_private(&incoming.0, &bytes, 0o600))?,
+        (None, Some(token)) => {
+            if let Err(why) = read_pieces(|order| checkpoint_ask(node, at, order), &token, info.bundle_bytes, &incoming.0).await {
+                // Cut short: its staged copy let go, within what time is left.
+                checkpoint_release(node, at, &token).await;
+                return Err(why);
+            }
+        }
+        (None, None) => return Err("the machine sent no bundle".into()),
+    }
+    let (path, said) = (incoming.0.clone(), info.clone());
+    blocking(move || {
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != said.bundle_bytes || sha256_file(&path)? != said.bundle_sha256 {
+            return Err("the bundle's digest does not match what the machine said: it was changed on the way".into());
+        }
+        bundle_fits(&path, &said.branch, &said.commit, &said.base_commit)
+    })
+    .await?;
+    let handoff = Handoff {
+        id: at.id.clone(),
+        project: at.project.to_string(),
+        repo,
+        branch: info.branch,
+        commit: info.commit,
+        base_commit: info.base_commit,
+        base_ref: info.base_ref,
+        origin_url: info.origin_url,
+        source_thread: at.thread.to_string(),
+        // A backup of the one item its thread works on, if any: listed
+        // with that item's handoffs only when auto ones are asked for.
+        item: at.item.map(str::to_owned),
+        note: Some(at.note.chars().filter(|c| !c.is_control()).take(500).collect()),
+        commit_count: info.commit_count,
+        subjects: info.subjects,
+        files: info.files_changed,
+        dirty: info.dirty,
+        bundle_bytes: info.bundle_bytes,
+        bundle_sha256: info.bundle_sha256,
+        created_at: at.now,
+        expires_at: at.now + TTL_MS,
+        auto: true,
+    };
+    let (store, kept, path) = (at.store.clone(), handoff.clone(), incoming.0.clone());
+    blocking(move || store.insert(&kept, &path)).await?;
+    Ok(CheckpointOutcome::Saved { handoff: Box::new(handoff), reused: false })
+}
+
+pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, String> {
+    let handoff = resolve(&flow.store, flow.project.as_str(), arg(args, "handoff"), arg(args, "branch"), arg(args, "commit"), flow.now)?;
+    let target = match arg(args, "ref_name") {
+        Some(name) => name.to_owned(),
+        None => format!("{GIT_HANDOFF_REF_PREFIX}{}", handoff.branch),
+    };
+    check_handoff_target_ref(&target)?;
+    // Origin's tracking refs and tags are origin's: `git_fetch` lands them.
+    if needs_git_fetch_refs(&target) {
+        return Err(format!("`{target}` is not a ref a handoff lands on: give one under `refs/pill/handoffs/` or `refs/heads/` (origin's own branches and tags come with git_fetch)"));
+    }
+    let checkout = args.get("checkout").and_then(Value::as_bool).unwrap_or(false);
+    let folder = arg(args, "folder").map(str::to_owned);
+    let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
+    // The bundle kept is the one published: never sent on otherwise. Its
+    // header names every commit it needs (its base, and any older or side
+    // commit a merge in it brings): each is asked of the receiver.
+    let (path, kept) = (bundle.clone(), handoff.bundle_sha256.clone());
+    let id = handoff.id.clone();
+    let needs = blocking(move || {
+        match sha256_file(&path) {
+            Ok(sha) if sha == kept => {}
+            Ok(_) => return Err(format!("handoff {id}'s bundle on the hub no longer matches what was published: publish it again")),
+            Err(_) => return Err(format!("handoff {id}'s bundle is gone from the hub: publish it again")),
+        }
+        prerequisites_of(&path)
+    })
+    .await?;
+    let delivered = deliver(
+        flow,
+        Delivery {
+            bundle: &bundle,
+            sha256: &handoff.bundle_sha256,
+            branch: &handoff.branch,
+            commit: &handoff.commit,
+            base_commit: &handoff.base_commit,
+            needs,
+            target: &target,
+            checkout,
+            folder,
+            origin_url: handoff.origin_url.as_deref(),
+            unshallow: false,
+        },
+    )
+    .await?;
+    let applied = delivered.applied;
+    let mut out = handoff.json();
+    out["ref"] = json!(applied.target_ref);
+    out["checked_out"] = json!(applied.checked_out);
+    out["bridged"] = json!(applied.bridged);
+    if applied.bridged {
+        out["bridged_commits"] = json!(delivered.bridged_commits);
+    }
+    out["root_dir"] = json!(applied.root_dir);
+    out["diff"] = json!(format!("git diff {}..{}", &handoff.base_commit, &handoff.commit));
+    if let Some(warning) = delivered.warning {
+        out["warning"] = json!(warning.text());
+    }
+    Ok(out)
+}
+
+/// A bundle on the hub as a receiver is sent it ([`deliver`]): what it
+/// carries (`branch` at `commit`, measured from `base_commit`), the
+/// commits its header needs, and where it lands.
+pub(crate) struct Delivery<'d> {
+    pub bundle: &'d Path,
+    pub sha256: &'d str,
+    pub branch: &'d str,
+    pub commit: &'d str,
+    pub base_commit: &'d str,
+    pub needs: Vec<String>,
+    pub target: &'d str,
+    pub checkout: bool,
+    pub folder: Option<String>,
+    /// The repository it came from: what a bridge is cut from.
+    pub origin_url: Option<&'d str>,
+    /// A shallow receiver is given its whole history and left with no
+    /// shallow boundary ([`Git::build_unshallow_bridge`]).
+    pub unshallow: bool,
+}
+
+/// How a bundle landed: the node's answer, how many commits a bridge
+/// carried before it, and a warning when that bridge was cut from the
+/// hub's cache because origin could not be reached.
+pub(crate) struct Delivered {
+    pub applied: pill_proto::wire::GitBundleApplied,
+    pub bridged_commits: usize,
+    pub warning: Option<Unreached>,
+    /// The receiver was shallow, asked to be unshallowed, and named fewer
+    /// boundary commits than it may ([`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]),
+    /// its whole history in one bridge: every one was dropped, none put in.
+    pub unshallowed: bool,
+    /// Asked to be unshallowed, it named as many boundary commits as it
+    /// may: more may be left in `.git/shallow`.
+    pub capped_roots: bool,
+    /// Asked to be unshallowed, its history was past what one bridge
+    /// carries: it was deepened a window at a time
+    /// ([`Git::build_unshallow_bridge`]), and a shallow boundary is left.
+    pub unshallow_partial: bool,
+}
+
+/// The base check of the caller's repository: in `folder`, or (none named,
+/// and the thread's folder in no repository: several repositories cloned
+/// side by side) in the folder the repository `origin_url` names is cloned
+/// into ([`crate::sandbox_git::dir_of`]), taken only when the checkout
+/// there is of that repository. Says the folder it was found in.
+async fn checked_base(flow: &Flow<'_>, folder: Option<String>, base_commit: &str, needs: &[String], origin_url: Option<&str>) -> Result<(pill_proto::wire::GitBundleBaseChecked, Option<String>), String> {
+    let check = |folder: Option<String>| HubFrame::GitBundleCheckBase(GitBundleCheckBase { id: new_id("check"), thread: flow.thread.clone(), folder, base_commit: base_commit.to_owned(), prerequisites: needs.to_vec() });
+    let answer = flow.ask(check(folder.clone())).await?;
+    let NodeFrame::GitBundleBaseChecked(checked) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    let Some(why) = checked.error.clone() else { return Ok((checked, folder)) };
+    let wanted = origin_url.map(normal_url).filter(|url| !url.is_empty());
+    let (None, Some(wanted)) = (&folder, wanted) else { return Err(why) };
+    if !why.contains("is in no Git working tree") {
+        return Err(why);
+    }
+    let beside = crate::sandbox_git::dir_of(&wanted);
+    let answer = flow.ask(check(Some(beside.clone()))).await?;
+    let NodeFrame::GitBundleBaseChecked(found) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    match (&found.error, found.origin_url.as_deref().map(normal_url)) {
+        (None, Some(url)) if url == wanted => Ok((found, Some(beside))),
+        (None, _) => Err(format!("{why}; its folder `{beside}` holds no checkout of {}: name `folder`", git_url_without_credentials(&wanted))),
+        (Some(also), _) => Err(format!("{why}; nor is `{beside}` its checkout ({also}): name `folder`")),
+    }
+}
+
+/// Sends a bundle kept on the hub to the caller's repository, as
+/// `branch_fetch` sends a handoff and `git_fetch` origin's ref: its base
+/// and every commit its header needs asked of the receiver, whatever it
+/// lacks bridged first from the hub's cache of origin (synced, under its
+/// lock, never held while a pack goes to the machine), then the bundle
+/// staged and fetched onto `target`, its commit checked.
+///
+/// The cache is synced only when it lacks what the bridge is cut from
+/// ([`Git::cache_holds_bridge_inputs_for`]), and where it may stand in for
+/// origin ([`cache_allowed`]). A sync that fails for a while (a 5xx, 408
+/// or 429, a connection cut) or with the repository's CLI away
+/// ([`Origin::cli_offline`]) still bridges from what the cache holds when
+/// it can ([`Git::cache_can_build_bridge_for`]), and says so; else
+/// origin's own failure is said.
+pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivered, String> {
+    let Delivery { bundle, sha256, branch, commit, base_commit, needs, target, checkout, folder, origin_url, unshallow } = d;
+    let (checked, folder) = checked_base(flow, folder, base_commit, &needs, origin_url).await?;
+    // Unshallowing asked of a full checkout is nothing to do: it is
+    // delivered as ever.
+    let needs_unshallow = unshallow && checked.is_shallow;
+    // What the receiver lacks: as it said, from a node that checks every
+    // prerequisite; else (a node from before) judged on the hub from its
+    // boundary, unless the bundle needs its base alone and it holds it.
+    let missing = if needs.is_empty() {
+        Some(Vec::new())
+    } else if checked.prerequisites_checked {
+        Some(shas(&checked.missing_prerequisites, GIT_HANDOFF_PREREQUISITES_MOST).into_iter().filter(|sha| needs.contains(sha)).collect())
+    } else if checked.has_base && needs.len() == 1 && needs[0] == base_commit {
+        Some(Vec::new())
+    } else if checked.has_base && !checked.is_shallow {
+        // Every prerequisite of a bundle cut at `^<base>` is the base or an
+        // ancestor of it, and a full checkout holding the base holds them
+        // all: nothing to bridge, origin never asked.
+        Some(Vec::new())
+    } else {
+        None
+    };
+    let mut bridged_commits = 0usize;
+    let mut warning = None;
+    let mut unshallow_partial = false;
+    let bridge = if !needs_unshallow && missing.as_ref().is_some_and(Vec::is_empty) {
+        None
+    } else {
+        // A handoff with a network `origin` is bridged from it alone; one
+        // with a local path or none (published before the hub refused
+        // them, or a sleep's checkpoint) from the receiver's own `origin`,
+        // when that is a network one. Either is still held to the
+        // project's own repositories.
+        let bridge_origin = match origin_url {
+            Some(url) if flow.remotes.allows_local_origin() || !is_local_origin_url(url) => Some(url),
+            _ => checked.origin_url.as_deref().map(str::trim).filter(|url| !is_local_origin_url(url)).or(origin_url),
+        };
+        let Origin { remote, token_note, cli_offline, .. } = flow.remotes.remote(bridge_origin).await.map_err(|why| bridge_refused(why, base_commit, checked.has_base, missing.as_deref(), needs_unshallow))?;
+        let allowed = cache_allowed(&remote, token_note.as_deref(), cli_offline);
+        let note = if remote.auth.is_none() { token_note } else { None };
+        let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+        let pack = Removed(flow.store.scratch()?.join(unique_name("bridge-")));
+        let receiver = BaseCheck {
+            has_base: checked.has_base,
+            head_commit: checked.head_commit.clone().filter(|sha| check_commit_sha(sha).is_ok()),
+            is_shallow: checked.is_shallow,
+            shallow_roots: shas(&checked.shallow_roots, GIT_HANDOFF_SHALLOW_ROOTS_MOST),
+            known_commits: shas(&checked.known_commits, GIT_HANDOFF_KNOWN_COMMITS_MOST),
+            missing_prerequisites: missing.clone().unwrap_or_default(),
+            origin_url: None,
+            root_dir: String::new(),
+        };
+        // Each boundary commit once, as the bridge reads them.
+        let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
+        let (plan, warned) = {
+            // The cache is held while it is fetched and the pack cut, never
+            // while the pack goes to a machine.
+            let lock = cache_lock(&cache);
+            let _held = lock.lock().await;
+            let (base, out, git) = (base_commit.to_owned(), pack.0.clone(), git_for(&remote.url));
+            let (tip, landing) = (commit.to_owned(), target.to_owned());
+            blocking(move || {
+                if needs_unshallow {
+                    return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, &out, allowed, note.as_deref()).map(|plan| (plan, None));
+                }
+                let cut = |missing: &[String]| git.build_bridge_for(&cache, missing, Some(&base), &receiver, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &out);
+                // Warm: the cache holds all the bridge is cut from.
+                if allowed {
+                    let warm = match &missing {
+                        Some(missing) if git.cache_holds_bridge_inputs_for(&cache, missing, Some(&base), &receiver) => Some(missing.clone()),
+                        None if git.cache_holds_bridge_inputs_for(&cache, &needs, Some(&base), &receiver) => git.infer_missing_prerequisites(&cache, &needs, &base, receiver.has_base, &receiver).ok(),
+                        _ => None,
+                    };
+                    match warm {
+                        Some(missing) if missing.is_empty() => return Ok((None, None)),
+                        Some(missing) => {
+                            if let Ok(plan) = cut(&missing) {
+                                return Ok((Some(plan), None));
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let failed = match git.sync_cache(&cache, &remote) {
+                    Ok(()) => {
+                        let missing = match missing {
+                            Some(missing) => missing,
+                            None => git.infer_missing_prerequisites(&cache, &needs, &base, receiver.has_base, &receiver)?,
+                        };
+                        if missing.is_empty() {
+                            return Ok((None, None));
+                        }
+                        return cut(&missing).map(|plan| (Some(plan), None));
+                    }
+                    Err(failed) => failed,
+                };
+                // Origin could not be reached: from the cache, only where it
+                // may stand in, and only while origin is away for a while.
+                let refused = |failed: String| Err(with_token_note(failed, note.as_deref()));
+                if !allowed || is_definitive_refusal(&failed) || !(cli_offline || pill_git_handoff::is_transient_remote_error(&failed)) {
+                    return refused(failed);
+                }
+                let missing = match missing {
+                    Some(missing) => missing,
+                    None if git.cache_can_build_bridge_for(&cache, &needs, Some(&base), &receiver) => match git.infer_missing_prerequisites(&cache, &needs, &base, receiver.has_base, &receiver) {
+                        Ok(missing) => missing,
+                        Err(_) => return refused(failed),
+                    },
+                    None => return refused(failed),
+                };
+                if missing.is_empty() {
+                    return Ok((None, None));
+                }
+                if !git.cache_can_build_bridge_for(&cache, &missing, Some(&base), &receiver) {
+                    return refused(failed);
+                }
+                let Ok(plan) = cut(&missing) else { return refused(failed) };
+                let why = if cli_offline { no_key_reason(note.as_deref()) } else { failed.clone() };
+                let mut warned = Unreached { why, said: vec!["the history this checkout lacked was bridged from the hub's cache of origin, which may be behind it".to_owned()] };
+                // The receiver's own boundary the cache never held: its
+                // history and the bridged one meet nowhere here.
+                if receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(&cache, root)) {
+                    let (from, to) = (&base[..12], &tip[..12]);
+                    warned.said.push(format!("this checkout's history is not joined to it: `git diff {from}..{to}` works; to rebase it onto this checkout, `git rebase --onto HEAD {from} {landing}`"));
+                }
+                Ok((Some(plan), Some(warned)))
+            })
+            .await?
+        };
+        warning = warned;
+        match plan {
+            Some(plan) => {
+                bridged_commits = plan.commits;
+                // A new boundary, or one of those it named left: deepened,
+                // not yet whole.
+                unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
+                let sent = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &pack.0).await?;
+                Some(GitBridge { pack: sent, new_shallow_roots: plan.new_shallow_roots, drop_shallow_roots: plan.drop_shallow_roots })
+            }
+            None => None,
+        }
+    };
+    let mut payload = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::Bundle, bundle).await?;
+    if payload.sha256 != sha256 {
+        return Err("the bundle changed on the hub while it was sent: fetch again".into());
+    }
+    payload.sha256 = sha256.to_owned();
+    let order = HubFrame::GitBundleApply(GitBundleApply {
+        id: new_id("apply"),
+        thread: flow.thread.clone(),
+        folder,
+        branch: branch.to_owned(),
+        bundle: payload,
+        bridge,
+        target_ref: target.to_owned(),
+        expected_commit: commit.to_owned(),
+        checkout,
+    });
+    let answer = flow.ask(order).await?;
+    let NodeFrame::GitBundleApplied(applied) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
+    if let Some(why) = applied.error {
+        return Err(why);
+    }
+    if applied.commit != commit {
+        return Err("the machine fetched another commit than the one sent".into());
+    }
+    let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+    Ok(Delivered { applied, bridged_commits, warning, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+}
+
+/// The most commits and bytes one unshallowing bridge from `url` carries
+/// ([`Git::build_unshallow_bridge`]): past either, it deepens a window at a
+/// time.
+fn unshallow_most(url: &str) -> (usize, u64) {
+    #[cfg(test)]
+    if let Some(most) = tests::unshallow_most(url) {
+        return most;
+    }
+    let _ = url;
+    (UNSHALLOW_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST)
+}
+
+/// The bridge [`deliver`] sends a shallow receiver asked to be unshallowed
+/// ([`Git::build_unshallow_bridge`]): every one of its connected boundary
+/// commits dropped, the whole history under them and under what it lacks
+/// (`missing`, as it said; else judged on the hub from `needs`) carried.
+/// Cut from the hub's cache when it holds all of that (its commits never
+/// change, so a refusal there stands; while origin is away this is the
+/// cache's one stand-in), else after the cache is synced, a failed sync
+/// refused as it was said: never a boundary commit dropped blind. A node
+/// from before `prerequisites_checked` whose lack the warm cache cannot
+/// judge is judged after the sync, as an ordinary bridge is. A fresh `git
+/// init` given a root commit has nothing to carry.
+#[allow(clippy::too_many_arguments)]
+fn unshallow_bridge(git: &Git, cache: &Path, remote: &Remote, receiver: &BaseCheck, missing: Option<Vec<String>>, needs: &[String], base: &str, out: &Path, allowed: bool, note: Option<&str>) -> Result<Option<pill_git_handoff::BridgePlan>, String> {
+    let nothing_to_carry = |missing: &[String]| missing.is_empty() && receiver.shallow_roots.is_empty() && receiver.head_commit.is_none() && !receiver.has_base;
+    let infer = || git.infer_missing_prerequisites(cache, needs, base, receiver.has_base, receiver);
+    let cut = |missing: &[String]| -> Result<Option<pill_git_handoff::BridgePlan>, String> {
+        if nothing_to_carry(missing) {
+            return Ok(None);
+        }
+        let (max_commits, max_bytes) = unshallow_most(&remote.url);
+        git.build_unshallow_bridge_from(cache, missing, receiver, Some(base), max_commits, max_bytes, out).map(Some)
+    };
+    // Warm: the cache holds every commit the pack is cut from.
+    if allowed && git.cache_holds_unshallow_inputs(cache, missing.as_deref().unwrap_or(needs), receiver) {
+        let warm = match &missing {
+            Some(missing) => Some(missing.clone()),
+            None => infer().ok(),
+        };
+        if let Some(missing) = warm {
+            return cut(&missing);
+        }
+    }
+    if let Err(failed) = git.sync_cache(cache, remote) {
+        return Err(with_token_note(failed, note));
+    }
+    let missing = match missing {
+        Some(missing) => missing,
+        None => infer()?,
+    };
+    cut(&missing)
+}
+
+async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
+    let who = caller(way, thread, false).await?;
+    let store = store_of(way)?;
+    let filter = filter_of(args)?;
+    let (project, now) = (who.project.to_string(), now_of(way));
+    let found = blocking(move || store.list(&project, &filter, now)).await?;
+    Ok(json!({ "handoffs": found.iter().map(Handoff::json).collect::<Vec<_>>() }))
+}
+
+fn filter_of(args: &Value) -> Result<Filter, String> {
+    let branch = arg(args, "branch").map(str::to_owned);
+    if let Some(branch) = &branch {
+        check_git_ref_name(branch)?;
+    }
+    let commit = arg(args, "commit").map(str::to_owned);
+    if let Some(commit) = &commit {
+        check_commit_prefix(commit)?;
+    }
+    let limit = args.get("limit").and_then(Value::as_u64).map_or(LIST_DEFAULT, |n| (n as usize).clamp(1, LIST_MOST));
+    let include_auto = args.get("include_auto").and_then(Value::as_bool).unwrap_or(false);
+    Ok(Filter { branch, commit, item: arg(args, "item").map(str::to_owned), repo: arg(args, "repo").map(str::to_owned), thread: arg(args, "thread").map(str::to_owned), limit, include_auto })
+}
+
+fn another_line(branch: &str, prior: &PushRecord, capped: Option<&str>) -> String {
+    match capped {
+        Some(cap) => format!("{branch} was pushed by thread {}, another line of work: this Hive thread is capped as a worker is ({cap}); push to a wip/<slug> of your own", prior.thread),
+        None => format!("{branch} was pushed by thread {}, another line of work: push to a wip/<slug> of your own, or have the Hive push it (or tie your item to its pull request)", prior.thread),
+    }
+}
+
+/// How a worker's line of work stands to `prior`, the last push of
+/// `target` in `repo` through Pill. A `wip/<slug>` follows
+/// [`continuation`] (the threads that started it however they did, its
+/// items, a closed item's follow-up), and, for a worker's push, an open
+/// pull request an item it holds is tied to ([`pr_tie_matches`]): built on
+/// it alone, and never while that push's item is still owed, nor its
+/// thread (for a push for no item) at other work, nor the worker that
+/// started that thread directly, the caller's own starter included
+/// ([`Lineage::owed_other_items`], [`Lineage::active_other_threads`],
+/// [`Lineage::active_other_workers`]).
+///
+/// Any other branch is held tighter. Never a push recorded `Some(true)`
+/// (the uncapped Hive's or the member's, [`PushPolicy::AnyBranch`]: one
+/// that could have replaced a person's branch), nor one from before the
+/// ledger kept who pushed, by any thread but its own; so a thread the Hive
+/// started never inherits what the Hive pushed. A push recorded
+/// `Some(false)` (a worker's, or a Hive's capped by a routine to wip and
+/// its own branches, that never could) follows the same ties as a
+/// `wip/<slug>`'s, but a capped Hive never gains one for having started
+/// its pusher (`prior.parent`).
+fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord) -> Result<Continuation, String> {
+    // The thread that started it by its origin, whatever the lineage read.
+    let started_by = flow.parent.as_ref().is_some_and(|parent| parent.as_str() == prior.thread);
+    // A worker's push of a pull request an item it holds is tied to: never
+    // one for an item still owed that it does not hold, nor one for no item
+    // by a thread at other work now (another line, still at work), or by
+    // any thread a worker at other work now started directly (its recorded
+    // `parent`; chiefly a helper or handoff holding none of its own, whose
+    // work is its starter's). Conservative: a child that recorded no item
+    // though it holds a claim of its own is walled too, and so is a sibling
+    // of the caller's while the starter they share is at other work. The
+    // direct starter alone, never walked further up. A Hive that started
+    // it never holds it so, being at work always.
+    let at_work = match prior.item.as_deref().filter(|item| !item.is_empty()) {
+        Some(item) => flow.lineage.owed_other_items.iter().any(|owed| owed == item),
+        None => flow.lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| flow.lineage.active_other_workers.contains(parent)),
+    };
+    let pr_tied = || prior.any_branch == Some(false) && !at_work && flow.lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, &target.branch, prior));
+    let tied = |prior: &PushRecord| match continuation(prior, flow.thread.as_str(), &flow.claimed_items, &flow.lineage) {
+        Continuation::No if pr_tied() => Continuation::IfBuiltOn,
+        line => line,
+    };
+    if target.wip.is_some() {
+        return Ok(if started_by { Continuation::Yes } else { tied(prior) });
+    }
+    let own = prior.thread == flow.thread.as_str();
+    match prior.any_branch {
+        Some(true) => Err(format!("{} was last pushed by thread {} as the Hive: {}; push to a branch of your own (a new name, or a wip/<slug>)", target.branch, prior.thread, hive_alone(flow.capped, "moves, replaces or deletes it"))),
+        None if !own => Err(another_line(&target.branch, prior, flow.capped)),
+        None => Ok(Continuation::Yes),
+        Some(false) if started_by => Ok(Continuation::Yes),
+        // A Hive capped to wip and its own branches never gains a worker's
+        // branch for having started it: by its own ties alone.
+        Some(false) if flow.capped.is_some() && prior.parent.as_deref() == Some(flow.thread.as_str()) => match tied(&PushRecord { parent: None, ..prior.clone() }) {
+            Continuation::No => Err(another_line(&target.branch, prior, flow.capped)),
+            line => Ok(line),
+        },
+        Some(false) => match tied(prior) {
+            Continuation::No => Err(another_line(&target.branch, prior, flow.capped)),
+            line => Ok(line),
+        },
+    }
+}
+
+/// Refused when `target` is a branch another line of work pushed (the
+/// push ledger, [`line_of`]), for a caller held to wip and its own
+/// branches. The push it may move on only with a commit built on it
+/// ([`Continuation::IfBuiltOn`]: a closed item's follow-up, or a worker's
+/// push of a pull request its item is tied to), when so: checked in the
+/// hub's cache once the handoff is in it.
+async fn owned(flow: &Flow<'_>, handoff: &Handoff, target: &PushTarget) -> Result<Option<PushRecord>, String> {
+    if flow.policy != PushPolicy::WipOnly {
+        return Ok(None);
+    }
+    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), handoff.repo.clone(), target.remote_ref());
+    // A branch deleted through Pill is no one's: a fresh push may make it.
+    let Some(prior) = blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID) else { return Ok(None) };
+    match line_of(flow, &handoff.repo, target, &prior)? {
+        Continuation::Yes => Ok(None),
+        Continuation::IfBuiltOn => Ok(Some(prior)),
+        Continuation::No => Err(another_line(&target.branch, &prior, flow.capped)),
+    }
+}
+
+/// The item `target` in `repo`'s newest live push through Pill was for,
+/// when that push was the caller's own: a thread that relays a push once
+/// its item closed (holding no claim) keeps the branch on that item, so its
+/// follow-up or a takeover of it under the same outcome still finds it its
+/// line ([`continuation`]: a commit built on that push alone), never one
+/// for no item. Never another thread's push's: only what the ledger
+/// already gave this branch, no item a caller names.
+async fn own_last_item(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<String>, String> {
+    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
+    let thread = flow.thread.to_string();
+    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.filter(|prior| prior.new != ZERO_OID && prior.thread == thread).and_then(|prior| prior.item).filter(|item| !item.is_empty()))
+}
+
+/// Whether `target` in `repo` has a live push through Pill (its newest
+/// ledger row, not a deletion), whoever made it: a worker's fast-forward
+/// of a branch with none only makes the branch ([`push_with`]).
+async fn has_live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<bool, String> {
+    let (store, project, repo, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
+    Ok(blocking(move || store.last_push(&project, &repo, &at)).await?.is_some_and(|prior| prior.new != ZERO_OID))
+}
+
+/// For a caller held to wip and its own branches, what a replace or a
+/// deletion of `target` in `repo` (leased at `expected`, when the caller
+/// named it) stands on: the live push of it its line of work made through
+/// Pill ([`line_of`]), or, for a follow-up's (of a closed item it waits on
+/// or under its outcome, or of a pull request an item it holds is tied
+/// to), only at that push's own commit, named in full. Never a branch Pill
+/// did not push, one deleted since, or one the Hive pushed last (the
+/// Hive's alone). Other callers: nothing to check.
+async fn owned_live(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Option<&str>) -> Result<Option<PushRecord>, String> {
+    if flow.policy != PushPolicy::WipOnly {
+        return Ok(None);
+    }
+    let (store, project, of, at) = (flow.store.clone(), flow.project.to_string(), repo.to_owned(), target.remote_ref());
+    let Some(prior) = blocking(move || store.last_push(&project, &of, &at)).await?.filter(|prior| prior.new != ZERO_OID) else {
+        return Err(format!("{} was not pushed through Pill by your line of work (or was deleted since): {}", target.branch, hive_alone(flow.capped, "replaces or deletes it")));
+    };
+    match line_of(flow, repo, target, &prior)? {
+        Continuation::Yes => Ok(Some(prior)),
+        Continuation::IfBuiltOn if expected == Some(prior.new.as_str()) => Ok(Some(prior)),
+        // Its last push said by a prefix alone, as every refusal says a
+        // commit: the lease is the caller's to know, never one to copy.
+        Continuation::IfBuiltOn => Err(format!("{}; a follow-up replaces or deletes it only leased at its last push through Pill (the full commit of {})", another_line(&target.branch, &prior, flow.capped), &prior.new[..prior.new.len().min(12)])),
+        Continuation::No => Err(another_line(&target.branch, &prior, flow.capped)),
+    }
+}
+
+/// Branches Pill pushed and has since seen gone from origin (pruned or
+/// deleted outside it), each of `seen` (its newest push: in
+/// `git_remote_refs`, a snapshot read before origin is listed, without the
+/// cache lock; in `branch_delete`, read after origin answered, under the
+/// cache lock): kept as deleted, a push to the all-zero commit
+/// ([`ZERO_OID`]), so its name is free for a fresh push and the line of
+/// work that pushed it never replaces or deletes one made again under it.
+/// Each only while that push is still the newest ([`Store::record_gone`]):
+/// a push kept since stands. The ledger ids are `<id>_<n>`.
+///
+/// Best-effort: what it keeps is bookkeeping, never what a call answers,
+/// so a ledger it cannot write (busy, locked) is logged and the call goes
+/// on; a later deletion or branch listing keeps the branch then. Its first
+/// failed write ends the run, logged once with how many stay live: a busy
+/// ledger is waited on (`busy_timeout`) once, never once a branch, while
+/// the store (and, in a deletion, the cache) is held.
+async fn forget_gone(flow: &Flow<'_>, repo: &str, seen: Vec<PushRecord>, id: &str) {
+    if seen.is_empty() {
+        return;
+    }
+    let parent = flow.parent.as_ref().map(ThreadId::to_string).or_else(|| flow.lineage.parents.first().cloned());
+    let gone: Vec<(PushRecord, String)> = seen
+        .into_iter()
+        .enumerate()
+        .map(|(n, prior)| {
+            let record = PushRecord {
+                id: format!("{id}_{n:02}"),
+                project: flow.project.to_string(),
+                thread: flow.thread.to_string(),
+                parent: parent.clone(),
+                item: None,
+                handoff: String::new(),
+                repo: repo.to_owned(),
+                remote_ref: prior.remote_ref,
+                old: None,
+                new: ZERO_OID.to_owned(),
+                at: flow.now,
+                any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+            };
+            (record, prior.id)
+        })
+        .collect();
+    let (store, project) = (flow.store.clone(), flow.project.to_string());
+    let kept = blocking(move || {
+        for (n, (record, seen)) in gone.iter().enumerate() {
+            if let Err(why) = store.record_gone(record, seen) {
+                let more = gone.len() - n - 1;
+                let rest = if more == 0 { String::new() } else { format!(" (and {more} more gone branch{} left live until a later listing or deletion)", if more == 1 { "" } else { "es" }) };
+                eprintln!("pill-hub: {} in {project} is gone from origin but could not be kept as deleted yet{rest}: {why}", record.remote_ref);
+                break;
+            }
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(why) = kept {
+        eprintln!("pill-hub: branches gone from origin could not be kept as deleted yet: {why}");
+    }
+}
+
+/// [`forget_gone`] for `refs` a deletion found absent from origin: their
+/// live pushes read now ([`live_pushes_of`], under the cache lock), a
+/// ledger it cannot read logged and passed over as [`forget_gone`] is.
+async fn forget_absent(flow: &Flow<'_>, repo: &str, refs: Vec<String>, id: &str) {
+    if refs.is_empty() {
+        return;
+    }
+    match live_pushes_of(flow, repo, refs).await {
+        Ok(live) => forget_gone(flow, repo, live, id).await,
+        Err(why) => eprintln!("pill-hub: branches gone from origin could not be read in the push ledger: {why}"),
+    }
+}
+
+/// The live push through Pill of each of `refs` in `repo` (its newest
+/// ledger row, not a deletion), for [`forget_gone`]: read while the cache
+/// is held, so no push of Pill's lands between.
+async fn live_pushes_of(flow: &Flow<'_>, repo: &str, refs: Vec<String>) -> Result<Vec<PushRecord>, String> {
+    let (store, project, repo) = (flow.store.clone(), flow.project.to_string(), repo.to_owned());
+    blocking(move || {
+        let mut live = Vec::new();
+        for at in &refs {
+            if let Some(prior) = store.last_push(&project, &repo, at)?.filter(|prior| prior.new != ZERO_OID) {
+                live.push(prior);
+            }
+        }
+        Ok(live)
+    })
+    .await
+}
+
+/// Whether `lease`, the commit of origin's `branch` a worker replaces or
+/// deletes, stands on its own line of work's last push of it (`prior`):
+/// that very commit, or one built on it (read in the hub's cache, synced).
+/// A branch Pill's push of it was pruned from and someone recreated, or
+/// rewritten outside Pill, is refused whatever commit is named: the
+/// Hive's alone.
+fn lease_on(git: &Git, cache: &Path, branch: &str, prior: &PushRecord, lease: &str, capped: Option<&str>) -> Result<(), String> {
+    if lease == prior.new || (check_commit_sha(&prior.new).is_ok() && git.has_commit(cache, lease) && git.is_ancestor(cache, &prior.new, lease)) {
+        return Ok(());
+    }
+    let (at, last) = (&lease[..lease.len().min(12)], &prior.new[..prior.new.len().min(12)]);
+    Err(match capped {
+        Some(cap) => format!("{branch} at {at} is not built on your line of work's last push of it through Pill ({last}): it was moved or made again outside it, and {}", hive_alone(Some(cap), "replaces or deletes it")),
+        None => format!("{branch} at {at} is not built on your line of work's last push of it through Pill ({last}): it was moved or made again outside it, so only the Hive replaces or deletes it"),
+    })
+}
+
+pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) -> Result<Value, String> {
+    let remote_branch = arg(args, "remote_branch").ok_or("name the branch on origin: `remote_branch`")?;
+    // A replace: its branch named outright, never a protected one, whoever
+    // pushes (origin's default branch refused once origin is asked).
+    let lease = lease_arg(args, "force_with_lease")?;
+    let target = match &lease {
+        Some(_) => rewrite_target(flow.policy, remote_branch, "force_with_lease"),
+        None => push_target(flow.policy, remote_branch),
+    }
+    .map_err(|why| refused_why(why, None, flow.capped))?;
+    let handoff = resolve(&flow.store, flow.project.as_str(), arg(args, "handoff"), arg(args, "branch"), arg(args, "commit"), flow.now)?;
+    if let Some(repo) = arg(args, "repo") {
+        if !handoff.repo.contains(&repo.to_ascii_lowercase()) && !handoff.repo.contains(repo) {
+            return Err(format!("handoff {} is of {}, not {repo}", handoff.id, handoff.repo));
+        }
+    }
+    let remote_ref = target.remote_ref();
+    // A wip branch another line of work pushed is never moved on by this
+    // one: checked in the ledger before origin is reached, and again once
+    // the cache is held, so two pushes at once cannot both pass. A replace
+    // stands on a live push of its own line of work.
+    match &lease {
+        Some(lease) => owned_live(flow, &handoff.repo, &target, Some(lease)).await.map(|_| ())?,
+        None => owned(flow, &handoff, &target).await.map(|_| ())?,
+    }
+    let Origin { remote, push, token_note, .. } = flow.remotes.remote(handoff.origin_url.as_deref()).await?;
+    if remote.auth.is_none() && !remote.allow_local {
+        return Err(no_key_reason(token_note.as_deref()));
+    }
+    let cache = flow.store.cache_path(&handoff.project, &remote.url);
+    let lock = cache_lock(&cache);
+    let _held = lock.lock().await;
+    let built_on = match &lease {
+        Some(lease) => owned_live(flow, &handoff.repo, &target, Some(lease)).await?,
+        None => owned(flow, &handoff, &target).await?,
+    };
+    // Holding no claim, it moves on its own last push of the branch (a
+    // relay once its item closed): kept for the item that push was for.
+    let relayed = if flow.claimed_items.is_empty() { own_last_item(flow, &handoff.repo, &target).await? } else { None };
+    // A worker's fast-forward of a branch no push of its line of work
+    // through Pill made: only one it makes now, never one already on
+    // origin from elsewhere (a person's PR branch). A wip/<slug> keeps its
+    // rules (`wip-push.sh` makes them outside Pill too).
+    let fresh_only = lease.is_none() && flow.policy == PushPolicy::WipOnly && target.wip.is_none() && !has_live_push(flow, &handoff.repo, &target).await?;
+    let (worker, capped) = (flow.policy == PushPolicy::WipOnly, flow.capped);
+    let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
+    let (h, branch, leased) = (handoff.clone(), target.branch.clone(), lease.clone());
+    let pushed = blocking(move || {
+        let git = hub_git();
+        if sha256_file(&bundle)? != h.bundle_sha256 {
+            return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
+        }
+        // A worker never moves origin's default branch, whatever it is
+        // called: asked of origin, refused when it cannot be. Its branch's
+        // tip read in the same one ls-remote, and not asked again.
+        let seen = if worker && leased.is_none() {
+            let (default, there) = git.remote_branch_state(&cache, &remote, &branch)?;
+            if is_protected_branch(&branch, default.as_deref()) {
+                return Err(refused_why(format!("`{branch}` is origin's default branch: {WIP_ONLY}"), None, capped));
+            }
+            if let (true, Some(there)) = (fresh_only, &there) {
+                return Err(format!(
+                    "`{branch}` is on origin already (at {}) and no push of your line of work through Pill made it: {}; push to a branch of your own (a new name, or a wip/<slug>)",
+                    &there[..12],
+                    hive_alone(capped, "moves it")
+                ));
+            }
+            Some(there)
+        } else {
+            None
+        };
+        git.sync_cache(&cache, &remote)?;
+        let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
+        let pushed = git.import_bundle(&cache, &bundle, &h.branch, &taken, &h.commit).and_then(|()| match (&leased, &built_on) {
+            // A worker replaces only what stands on its own last push.
+            (Some(expected), Some(prior)) => lease_on(&git, &cache, &branch, prior, expected, capped).and_then(|()| git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push)),
+            (Some(expected), None) => git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push),
+            // A closed item's follow-up moves its branch on only with a
+            // commit built on its last push: never a slug it collides on.
+            (None, Some(prior)) if check_commit_sha(&prior.new).is_err() => Err(format!("{} (its last push names no commit)", another_line(&branch, prior, capped))),
+            (None, Some(prior)) if !git.is_ancestor(&cache, &prior.new, &h.commit) => Err(format!("{} (not built on {})", another_line(&branch, prior, capped), &prior.new[..12])),
+            // Absent a moment ago: made leased as absent, so a branch made
+            // meanwhile is refused by origin, never moved on and taken.
+            (None, _) => match &seen {
+                Some(old) => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, old.clone(), push),
+                None => git.push_fast_forward_with(&cache, &remote, &h.commit, &branch, push),
+            },
+        });
+        // The ref it was taken in under goes, whatever the push came to.
+        let _ = git.delete_ref(&cache, &taken);
+        pushed
+    })
+    .await?;
+    let mut ledger_id = None;
+    if pushed.pushed {
+        let record = PushRecord {
+            id: push_id,
+            project: flow.project.to_string(),
+            thread: flow.thread.to_string(),
+            parent: flow.parent.as_ref().map(ThreadId::to_string).or_else(|| flow.lineage.parents.first().cloned()),
+            // The item it is for, as the record has the caller holding it:
+            // the handoff's, held, else the one it holds; holding none, the
+            // item its own last push of the branch was for ([`own_last_item`]).
+            item: handoff.item.clone().filter(|item| flow.claimed_items.contains(item)).or_else(|| (flow.claimed_items.len() == 1).then(|| flow.claimed_items[0].clone())).or(relayed),
+            handoff: handoff.id.clone(),
+            repo: handoff.repo.clone(),
+            remote_ref: remote_ref.clone(),
+            old: pushed.old.clone(),
+            new: pushed.new.clone(),
+            at: flow.now,
+            any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+        };
+        let (store, kept) = (flow.store.clone(), record.clone());
+        blocking(move || store.record_push(&kept)).await?;
+        ledger_id = Some(record.id);
+    }
+    let mut out = handoff.json();
+    out["remote_branch"] = json!(target.branch);
+    out["remote_ref"] = json!(remote_ref);
+    out["old"] = json!(pushed.old);
+    out["new"] = json!(pushed.new);
+    out["pushed"] = json!(pushed.pushed);
+    out["forced"] = json!(lease.is_some());
+    out["ledger_id"] = json!(ledger_id);
+    Ok(out)
+}
+
+/// Deletions origin has made, kept in the ledger as pushes to the
+/// all-zero commit, in order: how many were kept. Best-effort, as
+/// [`forget_gone`] is: the branches are gone either way, so a ledger that
+/// cannot keep one (busy, locked) ends the run there, logged once with how
+/// many stay live (a busy ledger waited on once for the whole batch, never
+/// once a branch, under the cache lock), and a later listing or deletion
+/// that sees them gone keeps them then.
+async fn keep_deletions(flow: &Flow<'_>, records: Vec<PushRecord>) -> usize {
+    if records.is_empty() {
+        return 0;
+    }
+    let (store, project) = (flow.store.clone(), flow.project.to_string());
+    let kept = blocking(move || {
+        for (n, record) in records.iter().enumerate() {
+            if let Err(why) = store.record_push(record) {
+                let more = records.len() - n - 1;
+                let rest = if more == 0 { String::new() } else { format!(" (and {more} more deleted branch{} left live until a later listing or deletion)", if more == 1 { "" } else { "es" }) };
+                eprintln!("pill-hub: {} in {project} was deleted on origin but could not be kept as deleted yet{rest}: {why}", record.remote_ref);
+                return Ok(n);
+            }
+        }
+        Ok(records.len())
+    })
+    .await;
+    kept.unwrap_or_else(|why| {
+        eprintln!("pill-hub: branches deleted on origin could not be kept as deleted yet: {why}");
+        0
+    })
+}
+
+/// `branch_delete`: a branch on origin (any unprotected one: a
+/// `wip/<slug>`, or another its line of work pushed for a worker) deleted,
+/// leased to the commit it is at ([`pill_git_handoff::Git::delete_branch`])
+/// and, for a caller held to wip and its own branches, to its own line of
+/// work's last push of it unless it names the commit itself
+/// ([`owned_live`]). Kept in the ledger as a push to the all-zero commit,
+/// so the name is free again: best-effort once origin has deleted it
+/// ([`keep_deletions`]; `ledger_id` null when the ledger could not keep it).
+pub(crate) async fn delete_with(flow: &Flow<'_>, args: &Value, delete_id: String) -> Result<Value, String> {
+    if args.get("remote_branches").is_some_and(|v| !v.is_null()) {
+        return delete_batch_with(flow, args, delete_id).await;
+    }
+    let Some((target, expected)) = delete_targets(flow.policy, args).map_err(|why| refused_why(why, None, flow.capped))?.into_iter().next() else { return Err("name the branch on origin: `remote_branch`".into()) };
+    let repo = flow.remotes.repo_of(arg(args, "repo")).await?;
+    let remote_ref = target.remote_ref();
+    // Checked in the ledger before origin is reached, and again once the
+    // cache is held.
+    owned_live(flow, &repo, &target, expected.as_deref()).await?;
+    let Origin { remote, token_note, .. } = flow.remotes.remote(Some(&repo)).await?;
+    if remote.auth.is_none() && !remote.allow_local {
+        return Err(no_key_reason(token_note.as_deref()));
+    }
+    let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+    let lock = cache_lock(&cache);
+    let _held = lock.lock().await;
+    let prior = owned_live(flow, &repo, &target, expected.as_deref()).await?;
+    // A worker's deletion is leased to its own last push when it names no
+    // commit: a branch moved outside Pill since is refused. One it names
+    // stands on that push: the very commit, or one built on it.
+    let lease = expected.clone().or_else(|| prior.as_ref().map(|prior| prior.new.clone()));
+    let (branch, mine, capped) = (target.branch.clone(), prior.clone(), flow.capped);
+    let deleted = blocking(move || {
+        let git = hub_git();
+        if let (Some(prior), Some(lease)) = (&mine, &lease) {
+            if *lease != prior.new {
+                git.sync_cache(&cache, &remote)?;
+            }
+            lease_on(&git, &cache, &branch, prior, lease, capped)?;
+        }
+        // Absent, said as such (a lease the caller named is refused below,
+        // once the ledger knows the branch is gone).
+        git.delete_branch(&cache, &remote, &branch, lease.as_deref(), true)
+    })
+    .await?;
+    // Gone from origin already (pruned outside Pill): Pill's push of it is
+    // kept as deleted, whatever the caller named.
+    if deleted.old.is_none() {
+        forget_absent(flow, &repo, vec![remote_ref.clone()], &delete_id).await;
+        if let Some(named) = &expected {
+            return Err(format!("lease mismatch: origin has no branch `{}` (expected at {})", target.branch, &named[..named.len().min(12)]));
+        }
+    }
+    let mut ledger_id = None;
+    if deleted.deleted {
+        let record = PushRecord {
+            id: delete_id,
+            project: flow.project.to_string(),
+            thread: flow.thread.to_string(),
+            parent: flow.parent.as_ref().map(ThreadId::to_string).or_else(|| flow.lineage.parents.first().cloned()),
+            item: prior.and_then(|prior| prior.item).filter(|item| flow.claimed_items.contains(item)).or_else(|| (flow.claimed_items.len() == 1).then(|| flow.claimed_items[0].clone())),
+            handoff: String::new(),
+            repo: repo.clone(),
+            remote_ref: remote_ref.clone(),
+            old: deleted.old.clone(),
+            new: ZERO_OID.to_owned(),
+            at: flow.now,
+            any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+        };
+        // Origin has deleted it: a ledger that cannot keep that (busy,
+        // locked) is logged, never a finished deletion said as failed; its
+        // push stays live there until a listing or deletion sees it gone.
+        let id = record.id.clone();
+        ledger_id = (keep_deletions(flow, vec![record]).await == 1).then_some(id);
+    }
+    Ok(json!({
+        "repo": repo,
+        "remote_branch": target.branch,
+        "remote_ref": remote_ref,
+        "old": deleted.old,
+        "deleted": deleted.deleted,
+        "ledger_id": ledger_id,
+    }))
+}
+
+// ------------------------------------------------------- origin itself
+
+/// A `limit` a call names, within `1..=REFS_MOST` (default [`REFS_DEFAULT`]).
+fn refs_limit(args: &Value) -> usize {
+    args.get("limit").and_then(Value::as_u64).map_or(REFS_DEFAULT, |n| (n as usize).clamp(1, REFS_MOST))
+}
+
+/// A short-name `prefix` a call names: plain text, no control character,
+/// at most 255 bytes.
+fn prefix_arg(args: &Value) -> Result<Option<String>, String> {
+    match arg(args, "prefix") {
+        None => Ok(None),
+        Some(prefix) if prefix.len() > 255 || prefix.chars().any(char::is_control) => Err("`prefix` is a plain branch or tag name's beginning".into()),
+        Some(prefix) => Ok(Some(prefix.strip_prefix("refs/heads/").or_else(|| prefix.strip_prefix("refs/tags/")).unwrap_or(prefix).to_owned())),
+    }
+}
+
+/// One of the project's repositories, as a call names it (`repo`), and how
+/// the hub reaches it. A read goes without a key too (a public origin), its
+/// failure saying why there was none.
+async fn origin_named(flow: &Flow<'_>, args: &Value) -> Result<(String, Origin), String> {
+    let repo = flow.remotes.repo_of(arg(args, "repo")).await?;
+    let origin = flow.remotes.remote(Some(&repo)).await?;
+    Ok((repo, origin))
+}
+
+/// The repository a `git_fetch` is of: the one `repo` names, or the
+/// project's only one; with none named, of several, the one the checkout
+/// it fetches into (`folder`, else the thread's own) has as its `origin`
+/// ([`checkout_repo`]). Else refused as ever, naming them.
+async fn fetch_repo(flow: &Flow<'_>, repo: Option<&str>, folder: Option<&str>) -> Result<String, String> {
+    let unnamed = match flow.remotes.repo_of(repo).await {
+        Err(why) if repo.is_none() => why,
+        settled => return settled,
+    };
+    checkout_repo(flow, folder).await.ok_or(unnamed)
+}
+
+/// Which one of the project's several repositories the caller's checkout
+/// is of, by the `origin` its machine says it has, in the project's own
+/// spelling: the machine's address picks among them and is never itself
+/// reached. None when the project has fewer than two, the folder holds no
+/// checkout or cannot be read, or its `origin` is none of them, or more
+/// than one.
+async fn checkout_repo(flow: &Flow<'_>, folder: Option<&str>) -> Option<String> {
+    let configured = flow.remotes.project_repos().await.ok()?;
+    if configured.len() < 2 {
+        return None;
+    }
+    // A base check of no commit: only the `origin` it answers with is read.
+    let order = GitBundleCheckBase { id: new_id("origin"), thread: flow.thread.clone(), folder: folder.map(str::to_owned), base_commit: ZERO_OID.to_owned(), prerequisites: Vec::new() };
+    let NodeFrame::GitBundleBaseChecked(checked) = flow.ask(HubFrame::GitBundleCheckBase(order)).await.ok()? else { return None };
+    let origin = normal_url(checked.origin_url.as_deref().filter(|_| checked.error.is_none())?);
+    let mut found: Vec<String> = configured.iter().map(|url| normal_url(url)).filter(|url| url.eq_ignore_ascii_case(&origin)).collect();
+    found.dedup();
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// A row of origin's refs as a tool says it.
+fn ref_json(r: &pill_git_handoff::RemoteRef) -> Value {
+    let mut row = json!({ "ref": r.name, "name": r.short(), "kind": if r.is_tag() { "tag" } else { "branch" }, "sha": r.sha });
+    if let Some(peeled) = &r.peeled {
+        row["peeled_sha"] = json!(peeled);
+    }
+    row
+}
+
+/// `git_remote_refs`: origin's default branch, the commit its `HEAD` is
+/// at, and its branches and tags (`kind`, a short-name `prefix`, at most
+/// `limit`), read by the hub with the project's key in one `ls-remote`;
+/// never a key or a credentialed address in what it says. Its branches
+/// read in full, any Pill pushed that origin no longer has (pruned outside
+/// Pill) are kept as deleted ([`forget_gone`], ledger ids `<gone_id>_<n>`),
+/// best-effort: a ledger it cannot read or write never fails the read.
+/// A stalled origin is tried again within [`REMOTE_REFS_TOTAL_WAIT`], and a
+/// call given up (this dropped) ends its git. Beside a fetch into the same
+/// cache it waits for nothing ([`cache_made`]).
+pub(crate) async fn remote_refs_with(flow: &Flow<'_>, args: &Value, gone_id: &str) -> Result<Value, String> {
+    let (heads, tags) = match arg(args, "kind") {
+        None | Some("all") => (true, true),
+        Some("heads" | "branches") => (true, false),
+        Some("tags") => (false, true),
+        Some(other) => return Err(format!("`kind` is all, heads or tags, not `{}`", other.chars().take(40).collect::<String>())),
+    };
+    let prefix = prefix_arg(args)?;
+    let limit = refs_limit(args);
+    let (repo, Origin { remote, token_note, .. }) = origin_named(flow, args).await?;
+    let note = if remote.auth.is_none() { token_note } else { None };
+    let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+    // Pill's live pushes of its branches, read before origin is: one kept
+    // after origin was read is never taken for gone.
+    let live = if heads {
+        let (store, project, at) = (flow.store.clone(), flow.project.to_string(), repo.clone());
+        blocking(move || store.live_branches(&project, &at)).await.unwrap_or_else(|why| {
+            eprintln!("pill-hub: the push ledger could not be read to see branches gone from origin: {why}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    cache_made(&cache, git_for(&remote.url)).await?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let git = hub_git_remote_refs(&remote.url, cancel.clone());
+    let given_up = CancelOnDrop(Some(cancel));
+    let refs = blocking(move || git.ls_remote(&cache, &remote, heads, tags).map_err(|why| with_token_note(why, note.as_deref()))).await;
+    given_up.disarm();
+    let refs = refs?;
+    // Only from a listing that has branches at all: an empty answer is
+    // never read as every branch gone.
+    if refs.refs.iter().any(|r| !r.is_tag()) {
+        let gone: Vec<PushRecord> = live.into_iter().filter(|prior| refs.get(&prior.remote_ref).is_none()).collect();
+        forget_gone(flow, &repo, gone, gone_id).await;
+    }
+    let matched: Vec<&pill_git_handoff::RemoteRef> = refs.refs.iter().filter(|r| prefix.as_deref().is_none_or(|p| r.short().starts_with(p))).collect();
+    Ok(json!({
+        "repo": git_url_without_credentials(&repo),
+        "default_branch": refs.default_branch,
+        "head_sha": refs.head,
+        "refs": matched.iter().copied().take(limit).map(ref_json).collect::<Vec<_>>(),
+        "total": matched.len(),
+        "truncated": matched.len() > limit,
+    }))
+}
+
+/// Why a node from before `git_fetch_refs` is not sent a tag (or a ref
+/// under origin's tracking refs or tags).
+fn update_for_fetch_refs() -> String {
+    format!("this machine runs a pill.dev from before {}: update it to fetch origin's tags or land on refs/remotes/origin/ (a branch lands on refs/pill/handoffs/origin/<branch> meanwhile)", pill_proto::wire::GIT_FETCH_REFS_FEATURE)
+}
+
+/// `git_fetch`: origin's `branch` or `tag` (else its default branch)
+/// brought into the caller's repository. The hub fetches it into its cache
+/// with the project's key, bundles its commit alone ([`Git::bundle_commit`])
+/// and sends it as a handoff is sent ([`deliver`]): whatever history the
+/// receiver lacks bridged first, so a shallow checkout works with it. It
+/// lands on `refs/remotes/origin/<branch>` or `refs/tags/<tag>` (`takes_refs`,
+/// the node's [`pill_proto::wire::GIT_FETCH_REFS_FEATURE`]; else a branch on
+/// `refs/pill/handoffs/origin/<branch>`, and a tag not at all) or on the
+/// `target_ref` the call names; checked out only when asked, never for a
+/// thread that `reads_only`. The bundle is gone however it ends.
+///
+/// A branch served from the hub's cache because origin could not be
+/// reached (`stale_cache`, said in its warning) lands on the `target_ref`
+/// named under `refs/heads/` or `refs/pill/handoffs/`, or (no `target_ref`
+/// named) on `refs/pill/handoffs/origin/<branch>` even where the node takes
+/// `refs/remotes/origin/`: the cache may be behind origin, so the tracking
+/// ref is never rewound to it. A `target_ref` named under `refs/remotes/`
+/// or `refs/tags/` is never served from the cache at all: origin's own
+/// failure is said (a tag, never moved once a node holds it, would keep
+/// what the cache held for good).
+pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bool, takes_refs: bool) -> Result<Value, String> {
+    let (branch, tag) = (arg(args, "branch"), arg(args, "tag"));
+    if branch.is_some() && tag.is_some() {
+        return Err("name `branch` or `tag`, not both".into());
+    }
+    // A read: any branch origin lists, not held to a write's rules.
+    let branch = branch.map(origin_branch).transpose()?;
+    let tag = tag.map(named_tag).transpose()?;
+    let checkout = args.get("checkout").and_then(Value::as_bool).unwrap_or(false);
+    if checkout && reads_only {
+        return Err(READER_CHECKOUT.into());
+    }
+    // A read too: a thread that only reads may deepen its own checkout.
+    let unshallow = match args.get("unshallow") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("`unshallow` must be a boolean".into()),
+    };
+    let named_target = arg(args, "target_ref").map(str::to_owned);
+    if let Some(target) = &named_target {
+        check_handoff_target_ref(target)?;
+        if needs_git_fetch_refs(target) && !takes_refs {
+            return Err(update_for_fetch_refs());
+        }
+    } else if tag.is_some() && !takes_refs {
+        return Err(update_for_fetch_refs());
+    }
+    let folder = arg(args, "folder").map(str::to_owned);
+    let repo = fetch_repo(flow, arg(args, "repo"), folder.as_deref()).await?;
+    let Origin { remote, token_note, cli_offline, .. } = flow.remotes.remote(Some(&repo)).await?;
+    let allowed = cache_allowed(&remote, token_note.as_deref(), cli_offline);
+    let note = if remote.auth.is_none() { token_note } else { None };
+    let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+    let carried = unique_name("pill-fetch/");
+    let bundle = Removed(flow.store.scratch()?.join(unique_name("fetch-")));
+    // A tracking ref or tag the caller named is never landed on what the
+    // cache held, which may be behind origin (a tag never moves again once
+    // a node holds it): origin's failure is said instead.
+    let origin_target = named_target.as_deref().filter(|target| needs_git_fetch_refs(target)).map(str::to_owned);
+    let (fetched, base, sha256, needs, stale) = {
+        let lock = cache_lock(&cache);
+        let _held = lock.lock().await;
+        let (cache, out, carried, git) = (cache.clone(), bundle.0.clone(), carried.clone(), git_for(&remote.url));
+        blocking(move || {
+            // A branch (never a tag) origin cannot give just now, its CLI
+            // away or origin failing for a while: served from what the
+            // hub's cache last held of it, where the cache may stand in, and
+            // said so. Else origin's own failure is said.
+            let from_cache = |failed: String, branch: Option<String>| -> Result<(pill_git_handoff::FetchedRef, Option<Unreached>), String> {
+                let refused = |failed: String| Err(with_token_note(failed, note.as_deref()));
+                if tag.is_some() || !allowed || is_definitive_refusal(&failed) || !(cli_offline || pill_git_handoff::is_transient_remote_error(&failed)) {
+                    return refused(failed);
+                }
+                let Some(branch) = branch.or_else(|| git.cached_default_branch(&cache)) else { return refused(failed) };
+                // The cache unreadable is no reason of origin's: its failure stands.
+                let Ok(Some((remote_ref, commit))) = git.cached_branch_commit(&cache, &branch) else { return refused(failed) };
+                if let Some(origin_target) = &origin_target {
+                    return Err(format!("{}; the hub's cached origin/{branch} may be behind origin, so it is never landed on `{origin_target}`: leave out `target_ref` to take it on {GIT_HANDOFF_REF_PREFIX}origin/{branch}, said as stale", with_token_note(failed, note.as_deref())));
+                }
+                let why = if cli_offline { no_key_reason(note.as_deref()) } else { failed };
+                let said = format!("`{branch}` is the hub's cached origin/{branch} at {}, which may be behind origin", &commit[..12]);
+                Ok((pill_git_handoff::FetchedRef { remote_ref, cache_ref: format!("refs/remotes/origin/{branch}"), commit }, Some(Unreached { why, said: vec![said] })))
+            };
+            let branch = match (branch, &tag) {
+                (None, None) => match git.ls_remote(&cache, &remote, false, false) {
+                    Ok(refs) => Ok(Some(refs.default_branch.ok_or("origin names no default branch (an empty repository?): name `branch` or `tag`")?)),
+                    Err(failed) => Err(failed),
+                },
+                (branch, _) => Ok(branch),
+            };
+            let (fetched, stale) = match branch {
+                Err(failed) => from_cache(failed, None)?,
+                Ok(branch) => match git.fetch_origin_ref(&cache, &remote, branch.as_deref(), tag.as_deref()) {
+                    Ok(fetched) => (fetched, None),
+                    Err(failed) => from_cache(failed, branch)?,
+                },
+            };
+            let base = git.bundle_commit(&cache, &fetched.commit, &carried, &out)?;
+            // Sized before a node is sent any of it, as a publish is.
+            let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
+            if bytes > GIT_HANDOFF_BUNDLE_MOST {
+                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is", fetched.remote_ref, bytes >> 20, GIT_HANDOFF_BUNDLE_MOST >> 20));
+            }
+            let sha256 = sha256_file(&out)?;
+            let needs = prerequisites_of(&out)?;
+            Ok((fetched, base, sha256, needs, stale))
+        })
+        .await?
+    };
+    let target = match named_target {
+        Some(target) => target,
+        None => match fetched.remote_ref.strip_prefix("refs/heads/") {
+            // Served from the cache: never onto origin's tracking ref, which
+            // may be newer than what the cache held.
+            Some(branch) if takes_refs && stale.is_none() => format!("refs/remotes/origin/{branch}"),
+            Some(branch) => format!("{GIT_HANDOFF_REF_PREFIX}origin/{branch}"),
+            None => fetched.remote_ref.clone(),
+        },
+    };
+    check_handoff_target_ref(&target)?;
+    let delivered = deliver(
+        flow,
+        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, target: &target, checkout, folder, origin_url: Some(&repo), unshallow },
+    )
+    .await?;
+    let applied = delivered.applied;
+    let mut out = json!({
+        "repo": git_url_without_credentials(&repo),
+        "remote_ref": fetched.remote_ref.clone(),
+        "target_ref": applied.target_ref,
+        "commit": applied.commit,
+        "checked_out": applied.checked_out,
+        "bridged": applied.bridged,
+        "root_dir": applied.root_dir,
+    });
+    if applied.bridged {
+        out["bridged_commits"] = json!(delivered.bridged_commits);
+    }
+    if stale.is_some() {
+        out["stale_cache"] = json!(true);
+    }
+    if delivered.unshallowed {
+        out["unshallowed"] = json!(true);
+    }
+    let warning = match stale {
+        Some(mut stale) => {
+            let landed = out["target_ref"].as_str().unwrap_or_default().to_owned();
+            match fetched.remote_ref.strip_prefix("refs/heads/") {
+                Some(branch) if landed != format!("refs/remotes/origin/{branch}") => stale.said.push(format!("it landed on `{landed}`, refs/remotes/origin/{branch} left as it was")),
+                _ => stale.said.push(format!("it landed on `{landed}`")),
+            }
+            Some(stale.and(delivered.warning))
+        }
+        None => delivered.warning,
+    };
+    let mut warning = warning.map(|warning| warning.text());
+    let left = if unshallow && delivered.unshallow_partial {
+        let more = if delivered.capped_roots { format!(", and this checkout named the most shallow roots one fetch reads ({GIT_HANDOFF_SHALLOW_ROOTS_MOST})") } else { String::new() };
+        Some(format!("deepened the shallow history by {} commits; more lies past what one fetch carries (the hub's bridge limit){more}: run git_fetch with unshallow: true again until .git/shallow is removed", delivered.bridged_commits))
+    } else if unshallow && delivered.capped_roots {
+        Some(format!("dropped {GIT_HANDOFF_SHALLOW_ROOTS_MOST} shallow roots; run git_fetch with unshallow: true again if .git/shallow still exists"))
+    } else {
+        None
+    };
+    if let Some(left) = left {
+        warning = Some(warning.map_or_else(|| left.clone(), |said| format!("{said}; {left}")));
+    }
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
+    }
+    Ok(out)
+}
+
+/// `git_tag`: origin's tags listed (a project's threads that push), or one
+/// pushed or deleted (the Hive alone, [`tag_gate`]). A push puts a new tag
+/// at a published handoff's commit (`handoff_id`) or one origin holds
+/// (`commit`), lightweight or annotated (`message`), never over one origin
+/// has; a deletion is leased to what it is at, or to `expected_sha`. A
+/// repository's `no_ai_attribution` holds the commit's history and the
+/// message ([`Git::push_tag`]).
+pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, String> {
+    let action = tag_gate(flow.policy, args).map_err(|why| tag_refused_why(why, None, flow.capped))?;
+    if action == TagAction::List {
+        // Tags alone: no branch read, so no ledger row kept and no id used.
+        let mut listed = remote_refs_with(flow, &json!({ "kind": "tags", "prefix": args.get("prefix"), "repo": args.get("repo"), "limit": args.get("limit") }), "").await?;
+        let tags: Vec<Value> = listed["refs"].as_array().cloned().unwrap_or_default().into_iter().map(|row| json!({ "tag": row["name"], "sha": row["sha"], "commit": row.get("peeled_sha").unwrap_or(&row["sha"]), "annotated": row.get("peeled_sha").is_some() })).collect();
+        return Ok(json!({ "repo": listed["repo"].take(), "tags": tags, "total": listed["total"].take(), "truncated": listed["truncated"].take() }));
+    }
+    let tag = named_tag(arg(args, "tag").ok_or("name the tag: `tag`")?)?;
+    let (repo, Origin { remote, push, token_note, .. }) = origin_named(flow, args).await?;
+    if remote.auth.is_none() && !remote.allow_local {
+        return Err(no_key_reason(token_note.as_deref()));
+    }
+    let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+    if action == TagAction::Delete {
+        let expected = lease_arg(args, "expected_sha")?;
+        let lock = cache_lock(&cache);
+        let _held = lock.lock().await;
+        let named = tag.clone();
+        let deleted = blocking(move || hub_git().delete_tag(&cache, &remote, &named, expected.as_deref())).await?;
+        return Ok(json!({ "repo": git_url_without_credentials(&repo), "tag": tag, "ref": format!("refs/tags/{tag}"), "old": deleted.old, "deleted": deleted.deleted }));
+    }
+    let message = match args.get("message") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err("`message` is the annotated tag's text".into()),
+    };
+    // At a published handoff's commit, taken into the cache from its
+    // bundle; or at a commit origin holds.
+    let handoff = match arg(args, "handoff_id").or_else(|| arg(args, "handoff")) {
+        Some(id) => Some(resolve(&flow.store, flow.project.as_str(), Some(id), None, None, flow.now)?),
+        None => None,
+    };
+    let commit = match (&handoff, arg(args, "commit")) {
+        (Some(_), Some(_)) => return Err("name `handoff_id` or `commit`, not both".into()),
+        (Some(handoff), None) => {
+            if handoff.repo != repo && normal_url(&handoff.repo) != normal_url(&repo) {
+                return Err(format!("handoff {} is of {}, not {}", handoff.id, handoff.repo, git_url_without_credentials(&repo)));
+            }
+            handoff.commit.clone()
+        }
+        (None, Some(commit)) => {
+            check_commit_sha(commit).map_err(|why| format!("`commit` is a full 40-hex commit id: {why}"))?;
+            commit.to_owned()
+        }
+        (None, None) => return Err("name what the tag points at: `handoff_id` (a published branch) or `commit` (a full commit id on origin)".into()),
+    };
+    let bundle = handoff.as_ref().map(|h| (flow.store.bundle_path(&h.project, &h.id), h.clone()));
+    let lock = cache_lock(&cache);
+    let _held = lock.lock().await;
+    let (named, at) = (tag.clone(), commit.clone());
+    let pushed = blocking(move || {
+        let git = hub_git();
+        git.sync_cache(&cache, &remote)?;
+        let taken = match &bundle {
+            Some((path, h)) => {
+                if sha256_file(path)? != h.bundle_sha256 {
+                    return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
+                }
+                let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
+                git.import_bundle(&cache, path, &h.branch, &taken, &h.commit)?;
+                Some(taken)
+            }
+            None => None,
+        };
+        let pushed = if git.has_commit(&cache, &at) {
+            git.push_tag(&cache, &remote, &named, &at, message.as_deref(), push)
+        } else {
+            Err(format!("origin holds no commit {} on its branches: publish it and name `handoff_id`, or name a commit on origin", &at[..12]))
+        };
+        if let Some(taken) = taken {
+            let _ = git.delete_ref(&cache, &taken);
+        }
+        pushed
+    })
+    .await?;
+    Ok(json!({
+        "repo": git_url_without_credentials(&repo),
+        "tag": pushed.tag,
+        "ref": format!("refs/tags/{}", pushed.tag),
+        "object": pushed.object,
+        "commit": pushed.commit,
+        "annotated": pushed.annotated,
+        "pushed": true,
+    }))
+}
+
+/// `branch_delete` of `remote_branches`: up to [`DELETE_BATCH_MOST`]
+/// branches on origin deleted in one push, each leased
+/// ([`pill_git_handoff::Git::delete_branches`]). The whole batch is checked
+/// before origin is changed: every name ([`delete_targets`]); for a worker,
+/// every branch's live push through Pill by its own line of work, its
+/// lease (`expected_shas`, else that push) standing on it ([`owned_live`],
+/// [`lease_on`]); and against origin's protected and default branches, read
+/// in the same `ls-remote` as every tip. One that fails any of these, and
+/// nothing is deleted. Each deleted is kept in the ledger as a push to the
+/// all-zero commit, best-effort ([`keep_deletions`]: a busy ledger waited
+/// on once for the whole batch, `ledger_id` null for the branch it could
+/// not keep and each after it, and the batch's already-absent branches then
+/// left for a later listing rather than waited on again).
+pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: String) -> Result<Value, String> {
+    let targets = delete_targets(flow.policy, args).map_err(|why| refused_why(why, None, flow.capped))?;
+    let repo = flow.remotes.repo_of(arg(args, "repo")).await?;
+    for (target, expected) in &targets {
+        owned_live(flow, &repo, target, expected.as_deref()).await?;
+    }
+    let Origin { remote, token_note, .. } = flow.remotes.remote(Some(&repo)).await?;
+    if remote.auth.is_none() && !remote.allow_local {
+        return Err(no_key_reason(token_note.as_deref()));
+    }
+    let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
+    let lock = cache_lock(&cache);
+    let _held = lock.lock().await;
+    // Again once the cache is held: each branch's live push, as it is now.
+    let mut priors: Vec<Option<PushRecord>> = Vec::with_capacity(targets.len());
+    for (target, expected) in &targets {
+        priors.push(owned_live(flow, &repo, target, expected.as_deref()).await?);
+    }
+    // A worker's deletion is leased to its own last push when it names no
+    // commit; one it names stands on that push.
+    let entries: Vec<(String, Option<String>)> = targets.iter().zip(&priors).map(|((target, expected), prior)| (target.branch.clone(), expected.clone().or_else(|| prior.as_ref().map(|p| p.new.clone())))).collect();
+    let named: Vec<String> = targets.iter().filter(|(_, expected)| expected.is_some()).map(|(target, _)| target.branch.clone()).collect();
+    let (checks, run, capped) = (priors.clone(), entries, flow.capped);
+    let done = blocking(move || {
+        let git = hub_git();
+        if checks.iter().zip(&run).any(|(prior, (_, lease))| prior.as_ref().is_some_and(|p| lease.as_deref() != Some(p.new.as_str()))) {
+            git.sync_cache(&cache, &remote)?;
+        }
+        for (prior, (branch, lease)) in checks.iter().zip(&run) {
+            if let (Some(prior), Some(lease)) = (prior, lease) {
+                lease_on(&git, &cache, branch, prior, lease, capped).map_err(|why| format!("nothing was deleted: {why}"))?;
+            }
+        }
+        git.delete_branches(&cache, &remote, &run, true)
+    })
+    .await?;
+    let mut records = Vec::with_capacity(done.deleted.len());
+    for (n, (branch, old)) in done.deleted.iter().enumerate() {
+        let prior = targets.iter().zip(&priors).find(|((target, _), _)| target.branch == *branch).and_then(|(_, prior)| prior.clone());
+        let record = PushRecord {
+            id: format!("{delete_id}_{n:02}"),
+            project: flow.project.to_string(),
+            thread: flow.thread.to_string(),
+            parent: flow.parent.as_ref().map(ThreadId::to_string).or_else(|| flow.lineage.parents.first().cloned()),
+            item: prior.and_then(|prior| prior.item).filter(|item| flow.claimed_items.contains(item)).or_else(|| (flow.claimed_items.len() == 1).then(|| flow.claimed_items[0].clone())),
+            handoff: String::new(),
+            repo: repo.clone(),
+            remote_ref: format!("refs/heads/{branch}"),
+            old: Some(old.clone()),
+            new: ZERO_OID.to_owned(),
+            at: flow.now,
+            any_branch: Some(flow.policy == PushPolicy::AnyBranch),
+        };
+        records.push(record);
+    }
+    let said: Vec<(String, String)> = records.iter().map(|record| (record.id.clone(), record.remote_ref.clone())).collect();
+    let all = records.len();
+    let kept = keep_deletions(flow, records).await;
+    let deleted: Vec<Value> = done
+        .deleted
+        .iter()
+        .zip(said)
+        .enumerate()
+        .map(|(n, ((branch, old), (id, remote_ref)))| json!({ "remote_branch": branch, "remote_ref": remote_ref, "previous_sha": old, "ledger_id": (n < kept).then_some(id) }))
+        .collect();
+    // Gone from origin already (pruned outside Pill): each push of Pill's
+    // of them kept as deleted, unless the ledger just failed a write (one
+    // busy wait for the whole batch: a later listing keeps them).
+    let absent: Vec<String> = done.already_absent.iter().map(|branch| format!("refs/heads/{branch}")).collect();
+    if kept == all {
+        forget_absent(flow, &repo, absent, &format!("{delete_id}_gone")).await;
+    } else if !absent.is_empty() {
+        eprintln!("pill-hub: {} branch(es) already gone from origin in {} are left live in the ledger until a later listing or deletion", absent.len(), flow.project);
+    }
+    // A branch whose commit the caller named, gone from origin: its lease
+    // did not hold.
+    let mut failed: Vec<Value> = done.failed.iter().map(|(branch, why)| json!({ "remote_branch": branch, "error": why })).collect();
+    let mut already_absent = Vec::new();
+    for branch in &done.already_absent {
+        if named.contains(branch) {
+            failed.push(json!({ "remote_branch": branch, "error": format!("lease mismatch: origin has no branch `{branch}`") }));
+        } else {
+            already_absent.push(json!(branch));
+        }
+    }
+    Ok(json!({ "repo": repo, "deleted": deleted, "already_absent": already_absent, "failed": failed }))
+}
+
+/// Sweeps every kept handoff past its time, now and then, for good.
+pub fn sweeping(data: PathBuf, clock: Arc<dyn crate::clock::Clock>, every: Duration) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let (data, now) = (data.clone(), clock.now());
+            // A hub that never kept a handoff makes no store for one.
+            if !data.join(DB_FILE).exists() {
+                continue;
+            }
+            let swept = tokio::task::spawn_blocking(move || Store::of(&data).and_then(|store| store.sweep(now))).await;
+            if let Ok(Err(why)) = swept {
+                eprintln!("pill-hub: kept branch handoffs could not be swept: {why}");
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

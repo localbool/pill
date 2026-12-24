@@ -1,0 +1,6997 @@
+//! Starting turns: leases, nodes, dispatch, sources and what a node says it holds.
+
+use super::*;
+use pill_proto::AskFrom;
+use std::collections::BTreeSet;
+
+/// The most providers in turn a turn waits for its sandbox to be made at
+/// before it fails ([`Msg::NoNodeCheck`]).
+const SANDBOX_TRIES_WAITED: usize = 4;
+
+/// How long a turn's start waits for a shared reader to take its optional
+/// context read: its project's pulse and relevance, the owner's
+/// cross-project pulse. With every shared reader held by long reads, the
+/// turn starts without it rather than waiting behind them
+/// ([`turn_context_read`]). How long one may run once begun is
+/// [`TURN_CONTEXT_RUN_BUDGET`]'s.
+pub(crate) const TURN_CONTEXT_READ_BUDGET: Duration = Duration::from_millis(200);
+
+/// How long a turn's start waits for its optional context read in all, the
+/// wait for a reader included: one that runs longer is left out of the turn
+/// as one no reader took is, and the next turn is told it. The read itself
+/// goes on to its end on its reader, for nobody.
+pub(crate) const TURN_CONTEXT_RUN_BUDGET: Duration = Duration::from_millis(500);
+
+/// How many turns are prepared at once on the record's `readers` short-read
+/// readers ([`Runner::prepare_dispatch`]): all but one, so one is always
+/// left to the runner's own look-ups and to tool calls; and one where there
+/// is only one ([`crate::record::fast_readers_for`]), a look-up then waiting
+/// behind one turn at most.
+pub(super) fn prepared_at_once(readers: usize) -> usize {
+    readers.saturating_sub(1).max(1)
+}
+
+/// How many turns that read every contact ([`reads_contacts`]) are prepared
+/// at once, on the shared readers: apart from the rest, which never wait
+/// behind one.
+const PREPARED_SHARED_AT_ONCE: usize = 2;
+
+/// How many pulses are read at once on the shared readers for turns being
+/// prepared ([`bounded_context_read`]): apart from the turns' own reads,
+/// and far fewer than the readers. One given up on still counts until its
+/// reader is done with it, so a burst of slow ones never holds them all.
+const PULSES_AT_ONCE: usize = 2;
+
+/// How long the record may take to give what a turn needs, once its read
+/// has its room: past it the turn is prepared again.
+const PREP_MOST: Duration = Duration::from_secs(30);
+
+/// How many times over a turn is prepared again because what it was
+/// prepared from changed meanwhile: past them it goes with what was read
+/// last. One the record says anew what it runs on is always prepared again.
+pub(super) const PREP_AGAIN_MOST: u8 = 2;
+
+/// How long until a turn waiting for somewhere to run is looked at again,
+/// where its time ran out as it was being prepared; and until one the record
+/// could not be read for is, the first time ([`unread_wait`]).
+const PREP_LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// How many times a turn the record cannot be read for is looked at again
+/// (about half a minute in all): past them it is left to the stale sweep.
+const UNREAD_MOST: u8 = 9;
+
+/// How long before the look numbered `tries` (from one) at a turn the record
+/// could not be read for: twice as long each time, five seconds at most.
+pub(super) fn unread_wait(tries: u8) -> Duration {
+    PREP_LOOK_AGAIN.saturating_mul(1 << tries.saturating_sub(1).min(5)).min(Duration::from_secs(5))
+}
+
+/// How long a turn's start may take, from its `TurnStarted` to its message
+/// out of the queue, before where the time went is said ([`TurnHops`]).
+const SLOW_TURN_START_MS: u64 = 1_000;
+
+/// What a turn's optional context read gives
+/// ([`crate::record::Record::read_within_wait`] at
+/// [`TURN_CONTEXT_READ_BUDGET`]): `None` when it gives nothing, fails, or no
+/// shared reader took it. One left unread is said in one line naming the
+/// thread and `what` was left out, and why: skipped at once with the
+/// shared queue backed up ([`WithinWait::BackedUp`], never queued), or not
+/// begun within its wait with every shared reader busy
+/// ([`WithinWait::TimedOut`]: a reader that comes to it later skips it).
+/// Nothing is noted as handed: the next turn reads it again.
+///
+/// [`WithinWait::BackedUp`]: crate::record::WithinWait::BackedUp
+/// [`WithinWait::TimedOut`]: crate::record::WithinWait::TimedOut
+pub(crate) fn turn_context_read<T>(thread: &ThreadId, what: &str, read: Result<crate::record::WithinWait<Option<T>>, crate::record::RecordError>) -> Option<T> {
+    use crate::record::WithinWait;
+    match read {
+        Ok(WithinWait::Read(read)) => read,
+        Ok(WithinWait::BackedUp) => {
+            eprintln!("pill-hub: turn context read skipped at once for {thread} (shared reader queue backed up; never queued); proceeding without {what}");
+            None
+        }
+        Ok(WithinWait::TimedOut) => {
+            eprintln!("pill-hub: turn context read not begun within {} ms for {thread} (shared readers busy); proceeding without {what}", TURN_CONTEXT_READ_BUDGET.as_millis());
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// What a turn's optional context is read with.
+#[derive(Clone, Debug)]
+pub(super) struct ContextAsk {
+    /// Its harness starts afresh, so it is told the whole pulse.
+    pub(super) fresh: bool,
+    /// The pulses it was last handed.
+    pub(super) last: Option<ProjectPulseSent>,
+    pub(super) last_cross: Option<CrossPulseSent>,
+    pub(super) at: Millis,
+    /// Its message's words, to look up what bears on them.
+    pub(super) asked: Option<String>,
+}
+
+/// A turn's optional context, and what it was read with: good for a turn
+/// that is still so.
+pub(super) struct ContextRead {
+    fresh: bool,
+    last: Option<ProjectPulseSent>,
+    last_cross: Option<CrossPulseSent>,
+    project: Option<ProjectPulseTurn>,
+    cross: Option<pill_record::CrossProjectPulse>,
+}
+
+/// [`turn_context_read`] of `read` on the shared readers, a few at once
+/// (`room`, [`PULSES_AT_ONCE`]), waited for at most
+/// [`TURN_CONTEXT_RUN_BUDGET`] in all.
+async fn bounded_context_read<T: Send + 'static>(record: &Record, room: Arc<tokio::sync::Semaphore>, thread: &ThreadId, what: &str, read: impl FnOnce(&SqliteStore) -> Result<Option<T>, StoreError> + Send + 'static) -> Option<T> {
+    #[cfg(test)]
+    let gated = thread.clone();
+    let bounded = async {
+        let Ok(room) = room.acquire_owned().await else { return Err(crate::record::RecordError::Stopped) };
+        record
+            .read_within_wait(TURN_CONTEXT_READ_BUDGET, move |store| {
+                // Its room is its reader's: given back once the read is over,
+                // though nobody waits for it any more.
+                let _room = room;
+                #[cfg(test)]
+                prep_gate::pass_pulse(&gated);
+                read(store)
+            })
+            .await
+    };
+    match tokio::time::timeout(TURN_CONTEXT_RUN_BUDGET, bounded).await {
+        Ok(read) => turn_context_read(thread, what, read),
+        Err(_) => {
+            eprintln!("pill-hub: turn context read not done after {} ms for {thread}; proceeding without {what}", TURN_CONTEXT_RUN_BUDGET.as_millis());
+            None
+        }
+    }
+}
+
+/// Reads what `row`'s turn is told beside its message where it is told any:
+/// its project's pulse and relevance ([`project_turn_context`]), the
+/// owner's cross-project pulse ([`cross_project_pulse`]). Bounded, and never
+/// a reason the turn does not start.
+async fn read_context(record: Record, room: Arc<tokio::sync::Semaphore>, transcripts: Transcripts, row: Thread, on_assistant: bool, ask: ContextAsk) -> ContextRead {
+    let ContextAsk { fresh, last, last_cross, at, asked } = ask;
+    let theirs = is_contacts(&row, on_assistant);
+    // An assistant thread outside projects (the owner's own, or a contact's
+    // conversation) is read for its hive mind too (Assistant Hive Mind S2):
+    // what its circle keeps that bears on the turn. Never the owner's
+    // cross-project pulse, below, for a contact's.
+    let hive = row.project.is_none() && (on_assistant || row.assistant.is_some());
+    let project = async {
+        if !hive && (theirs || (row.project.is_none() && !crate::workflow_guides::reaches_home(crate::workflow_guides::shipped()))) {
+            return None;
+        }
+        let (of, last) = (row.clone(), last.clone());
+        bounded_context_read(&record, room.clone(), &row.id, "its project pulse and relevance", move |store| {
+            let current = |thread: &mut Thread| as_a_reader_sees(&transcripts, thread);
+            Ok(project_turn_context(store, &of, on_assistant, last.as_ref(), fresh, at, &current, asked.as_deref()))
+        })
+        .await
+    };
+    let cross = async {
+        if theirs || row.project.is_some() {
+            return None;
+        }
+        // Within its cooldown, whether an outward action changed since the
+        // last one handed is one index look-up, read on the fast readers:
+        // only a pulse that may be due goes to the shared queue.
+        let due = cross_pulse_may_be_due(last_cross.as_ref(), fresh, at, 0)
+            || tokio::time::timeout(TURN_CONTEXT_RUN_BUDGET, record.read_fast(|store| store.outward_action_max_rev())).await.is_ok_and(|read| read.is_ok_and(|rev| cross_pulse_may_be_due(last_cross.as_ref(), fresh, at, rev)));
+        if !due {
+            return None;
+        }
+        let of = row.clone();
+        bounded_context_read(&record, room.clone(), &row.id, "its cross-project pulse", move |store| Ok(cross_project_pulse(store, &of, on_assistant, at))).await
+    };
+    let (project, cross) = tokio::join!(project, cross);
+    ContextRead { fresh, last, last_cross, project, cross }
+}
+
+/// A turn there is something to send of ([`Runner::dispatch_due`]).
+struct Due {
+    row: Thread,
+    view: ThreadView,
+    /// What it is to run: a cut turn's run again, else its queue's head.
+    message: QueuedMessage,
+    /// Handed to its node before, for this very turn.
+    handed: bool,
+}
+
+/// What a look at a thread's turn finds ([`Runner::dispatch_due`]).
+enum Look {
+    /// It is still to be sent.
+    Due(Box<Due>),
+    /// It runs, and is to be sent later: something it waits for looks again.
+    Waits,
+    /// Nothing of it is to be sent: it is over, its node has it, or a
+    /// compaction of the hub's own goes first.
+    Nothing,
+    /// Its row could not be read: nothing is known of it.
+    Unread(String),
+}
+
+/// What a turn is prepared for: its thread's running turn and the message
+/// it is to run. Another of either is another preparation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PrepKey {
+    turn: Option<pill_proto::TurnId>,
+    message: String,
+}
+
+impl PrepKey {
+    fn of(due: &Due) -> PrepKey {
+        PrepKey { turn: due.row.turn.clone(), message: due.message.id.clone() }
+    }
+}
+
+/// What came for a turn while it was not on its node yet.
+struct HeldEvent {
+    event: Event,
+    /// The frame it is written down under among the orders kept for nodes
+    /// ([`crate::orders`]), where the turn waits: a hub that stops meanwhile
+    /// still has it.
+    on_disk: Option<String>,
+}
+
+/// What a turn's preparation was asked with, kept until it is handed.
+#[derive(Default)]
+struct PrepAsk {
+    runs: Option<Runs>,
+    fresh: bool,
+    /// What came for the running turn meanwhile (a steer, a peer's word):
+    /// told once it is handed, in the order it came ([`Runner::told_running`]).
+    held: Vec<HeldEvent>,
+    /// Times it was prepared again for what changed under it.
+    again: u8,
+    /// Times the record could not be read for it.
+    unread: u8,
+    /// Asked for since with what the record said it runs on (`runs`): what
+    /// was prepared before is of no use.
+    reask: bool,
+}
+
+/// A turn being prepared off the runner's loop.
+pub(crate) struct Prep {
+    /// None: its row could not be read yet ([`Runner::look_again`]).
+    key: Option<PrepKey>,
+    ask: PrepAsk,
+    generation: u64,
+    /// Asked for again since: it answers for that too.
+    joined: bool,
+    /// Its message went to its node before, for this turn: a stop of it is
+    /// its node's to carry out.
+    resent: bool,
+    task: tokio::task::AbortHandle,
+}
+
+/// What a preparation read of the record.
+struct Prepared {
+    /// What it was read from ([`prep_basis`]).
+    basis: Vec<u64>,
+    /// None: the record has no such thread.
+    ready: Option<Box<Ready>>,
+    context: Option<ContextRead>,
+}
+
+/// What a preparation came to.
+enum Got {
+    Read(Box<Prepared>),
+    Failed(String),
+    /// Nothing was read: it is time to look at the turn again
+    /// ([`Runner::look_again`]).
+    LookAgain,
+}
+
+/// A preparation done, told to the runner's loop.
+pub(crate) struct PrepDone {
+    pub(crate) thread: ThreadId,
+    generation: u64,
+    got: Got,
+}
+
+/// What came for a turn while it was prepared, kept while the turn waits to
+/// be sent for something that comes by itself (a lease, its node back from
+/// closing, its sign-in's read, the gateway, a handoff's brief): told behind
+/// its start, or once it is over ([`Runner::keep_for_waiting`]).
+struct Waiting {
+    key: PrepKey,
+    /// As [`Prep::resent`].
+    resent: bool,
+    held: Vec<HeldEvent>,
+}
+
+/// What becomes of what was held for a turn once its preparation is done.
+enum After {
+    /// Told now: the turn is on its node, or over.
+    Tell(Vec<HeldEvent>),
+    /// Kept: the turn still waits to be sent.
+    Keep(Waiting),
+    /// The turn was stopped, nothing of it sent ([`Runner::tell_stopped`]).
+    Stopped(Vec<HeldEvent>),
+    /// It is being prepared, or looked at, again: kept with it.
+    Again,
+}
+
+/// Tells the runner a preparation is done, however it goes: one whose task
+/// panicked or was dropped is told as failed, so its thread never waits on
+/// it for good.
+struct PrepTold {
+    tx: mpsc::UnboundedSender<PrepDone>,
+    done: Option<(ThreadId, u64)>,
+}
+
+impl PrepTold {
+    fn tell(&mut self, got: Got) {
+        if let Some((thread, generation)) = self.done.take() {
+            let _ = self.tx.send(PrepDone { thread, generation, got });
+        }
+    }
+}
+
+impl Drop for PrepTold {
+    fn drop(&mut self) {
+        self.tell(Got::Failed("its preparation stopped".into()));
+    }
+}
+
+/// What was let go of for a thread ([`DispatchPreps::take`]).
+pub(super) struct LetGo {
+    key: Option<PrepKey>,
+    /// Asked for again since it began, with `ask`.
+    joined: bool,
+    ask: PrepAsk,
+}
+
+/// The turns being prepared off the runner's loop, at most one a thread,
+/// and the starts under way as they are timed.
+pub(crate) struct DispatchPreps {
+    pub(super) flight: HashMap<ThreadId, Prep>,
+    /// What is kept for turns that wait to be sent, none of them in
+    /// `flight`: only where something was held.
+    waiting: HashMap<ThreadId, Waiting>,
+    pub(super) hops: HashMap<ThreadId, TurnHops>,
+    /// Rises with each preparation: one done late, let go of since, is
+    /// told apart from the one under way.
+    generation: u64,
+    room: Arc<tokio::sync::Semaphore>,
+    shared_room: Arc<tokio::sync::Semaphore>,
+    pulse_room: Arc<tokio::sync::Semaphore>,
+    tx: mpsc::UnboundedSender<PrepDone>,
+    /// Taken by the loop as it starts ([`DispatchPreps::open`]).
+    rx: Option<mpsc::UnboundedReceiver<PrepDone>>,
+}
+
+impl Default for DispatchPreps {
+    fn default() -> DispatchPreps {
+        let (tx, rx) = mpsc::unbounded_channel();
+        DispatchPreps {
+            flight: HashMap::new(),
+            waiting: HashMap::new(),
+            hops: HashMap::new(),
+            generation: 0,
+            room: Arc::new(tokio::sync::Semaphore::new(1)),
+            shared_room: Arc::new(tokio::sync::Semaphore::new(PREPARED_SHARED_AT_ONCE)),
+            pulse_room: Arc::new(tokio::sync::Semaphore::new(PULSES_AT_ONCE)),
+            tx,
+            rx: Some(rx),
+        }
+    }
+}
+
+impl DispatchPreps {
+    /// As the loop starts: turns are prepared on the record's `readers`
+    /// short-read readers from here, each told on what this gives.
+    pub(super) fn open(&mut self, readers: usize) -> mpsc::UnboundedReceiver<PrepDone> {
+        self.room = Arc::new(tokio::sync::Semaphore::new(prepared_at_once(readers)));
+        self.rx.take().expect("the runner's loop starts once")
+    }
+
+    /// Has the preparation under way for `thread`, if any, answer for one
+    /// asked for now. Whichever turn or message it is asked for: what was
+    /// prepared is held to the record's as it is once it is done.
+    fn join(&mut self, thread: &ThreadId, runs: Option<&Runs>, fresh: bool) -> bool {
+        let Some(prep) = self.flight.get_mut(thread) else { return false };
+        prep.joined = true;
+        prep.ask.fresh |= fresh;
+        if let Some(runs) = runs {
+            prep.ask.runs = Some(runs.clone());
+            prep.ask.reask = true;
+        }
+        true
+    }
+
+    /// Keeps `event` for once `thread`'s turn is handed, where it is being
+    /// prepared, or waits with what was kept for it so before (a steer or a
+    /// stop, in its order behind that): handed back where it is not.
+    pub(super) fn hold(&mut self, thread: &ThreadId, event: Event) -> Option<Event> {
+        let held = match self.flight.get_mut(thread) {
+            Some(prep) => &mut prep.ask.held,
+            None => match self.waiting.get_mut(thread) {
+                Some(waiting) if matches!(event.kind, EventKind::ThreadSteered | EventKind::ThreadInterruptAsked) => &mut waiting.held,
+                _ => return Some(event),
+            },
+        };
+        held.push(HeldEvent { event, on_disk: None });
+        None
+    }
+
+    /// The turn kept here for `thread`, and whether its node was sent it
+    /// before.
+    fn kept(&self, thread: &ThreadId) -> Option<(&PrepKey, bool)> {
+        match self.flight.get(thread) {
+            Some(prep) => prep.key.as_ref().map(|key| (key, prep.resent)),
+            None => self.waiting.get(thread).map(|waiting| (&waiting.key, waiting.resent)),
+        }
+    }
+
+    /// Whether `thread`'s turn `turn` (None: whichever) is being prepared,
+    /// or waits with what was kept for it so, with nothing of it on a node.
+    pub(super) fn unsent(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
+        self.kept(thread).is_some_and(|(key, resent)| !resent && key.turn.as_ref().is_some_and(|of| turn.is_none_or(|turn| of.as_str() == turn)))
+    }
+
+    /// Whether what is kept here for `thread` is `turn`'s, sent before or
+    /// not.
+    pub(super) fn is_of(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
+        self.kept(thread).is_some_and(|(key, _)| key.turn.as_ref().map(pill_proto::TurnId::as_str) == turn)
+    }
+
+    /// Whether something is kept for `thread`'s turn to go behind its start
+    /// sent again, its node sent it before.
+    fn waits_resent(&self, thread: &ThreadId) -> bool {
+        self.waiting.get(thread).is_some_and(|waiting| waiting.resent)
+    }
+
+    /// Lets go of what is being prepared or kept for `thread`, given back.
+    pub(super) fn take(&mut self, thread: &ThreadId) -> Option<LetGo> {
+        if let Some(prep) = self.flight.remove(thread) {
+            prep.task.abort();
+            return Some(LetGo { key: prep.key, joined: prep.joined, ask: prep.ask });
+        }
+        self.waiting.remove(thread).map(|waiting| LetGo { key: Some(waiting.key), joined: false, ask: PrepAsk { held: waiting.held, ..PrepAsk::default() } })
+    }
+
+    /// The preparation `generation` of `thread`, done; None for one let go
+    /// of since.
+    fn done(&mut self, thread: &ThreadId, generation: u64) -> Option<Prep> {
+        self.flight.get(thread).filter(|prep| prep.generation == generation)?;
+        self.flight.remove(thread)
+    }
+
+    /// How many preparations were started so far, and whose are under way.
+    #[cfg(test)]
+    pub(super) fn probe(&self) -> (u64, Vec<ThreadId>) {
+        (self.generation, self.flight.keys().cloned().collect())
+    }
+
+    /// A turn the record started is taken up, `lag_ms` after it was.
+    pub(super) fn turn_started(&mut self, thread: &ThreadId, turn: Option<&str>, lag_ms: Millis) {
+        self.hops.insert(thread.clone(), TurnHops::new(turn, lag_ms));
+    }
+
+    /// `thread`'s turn has come to `hop`.
+    pub(super) fn hop(&mut self, thread: &ThreadId, hop: Hop) {
+        if let Some(hops) = self.hops.get_mut(thread) {
+            hops.at[hop as usize] = Some(hops.began.elapsed().as_millis() as u64);
+        }
+    }
+
+    /// [`DispatchPreps::hop`], for `turn` alone: a late answer of another
+    /// says nothing of the one timed.
+    fn hop_of(&mut self, thread: &ThreadId, turn: Option<&str>, hop: Hop) {
+        if self.hops.get(thread).is_some_and(|hops| hops.turn.as_deref() == turn) {
+            self.hop(thread, hop);
+        }
+    }
+
+    /// `turn`'s start is over: where its time went is said, if it was slow.
+    fn started(&mut self, thread: &ThreadId, turn: Option<&str>) {
+        if self.hops.get(thread).is_some_and(|hops| hops.turn.as_deref() == turn) {
+            if let Some(line) = self.hops.remove(thread).and_then(|hops| hops.slow(thread)) {
+                eprintln!("{line}");
+            }
+        }
+    }
+}
+
+/// What was held for a turn, kept while it waits to be sent; told where the
+/// turn is not known.
+fn keep_waiting(key: Option<PrepKey>, resent: bool, held: Vec<HeldEvent>) -> After {
+    match key {
+        Some(key) => After::Keep(Waiting { key, resent, held }),
+        None => After::Tell(held),
+    }
+}
+
+/// How many turns done being prepared are taken in a row while other
+/// messages wait ([`next_up`]).
+const PREPARED_IN_A_ROW: usize = 4;
+
+/// What the runner's loop takes next.
+pub(super) enum NextUp<P, M> {
+    Prepared(P),
+    Message(M),
+}
+
+/// What the loop takes next: a turn done being prepared goes ahead of the
+/// messages that wait, but after [`PREPARED_IN_A_ROW`] of them (`in_a_row`)
+/// one message is taken, if any waits, so a burst of turns never holds a
+/// canary, a node's answer or a stop back. None once no message can come.
+pub(super) async fn next_up<P, M>(prepared: &mut mpsc::UnboundedReceiver<P>, messages: &mut mpsc::UnboundedReceiver<M>, in_a_row: &mut usize) -> Option<NextUp<P, M>> {
+    if *in_a_row >= PREPARED_IN_A_ROW {
+        *in_a_row = 0;
+        match messages.try_recv() {
+            Ok(message) => return Some(NextUp::Message(message)),
+            Err(mpsc::error::TryRecvError::Disconnected) => return None,
+            Err(mpsc::error::TryRecvError::Empty) => {}
+        }
+    }
+    tokio::select! {
+        biased;
+        Some(done) = prepared.recv() => {
+            *in_a_row += 1;
+            Some(NextUp::Prepared(done))
+        }
+        message = messages.recv() => {
+            *in_a_row = 0;
+            message.map(NextUp::Message)
+        }
+    }
+}
+
+/// A step of a turn's start, in the order they come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hop {
+    /// What it needs of the record was read, and the turn is still to go.
+    Prepared,
+    /// A lease was asked for it, and answered.
+    LeaseAsked,
+    Leased,
+    /// The record was told where it runs (`hub.turn_started`).
+    Placed,
+    /// Its `StartTurn` was handed to the node's line.
+    Sent,
+    /// The runner took up its node's answer.
+    Applied,
+    /// Its message is out of the queue (`hub.queued_sent`).
+    QueuedSent,
+}
+
+/// The names of [`Hop`]'s steps as the log says them, in their order.
+const HOPS: [&str; 7] = ["prepared_ms", "lease_asked_ms", "leased_ms", "placed_ms", "sent_ms", "applied_ms", "queued_sent_ms"];
+
+/// When each step of a turn's start was come to, in milliseconds from when
+/// the runner took the turn up: each the last time it was, for one come to
+/// twice.
+pub(super) struct TurnHops {
+    turn: Option<String>,
+    /// How long after the record started it the runner took it up.
+    lag_ms: Millis,
+    began: std::time::Instant,
+    /// Times it was prepared.
+    preps: u32,
+    at: [Option<u64>; HOPS.len()],
+}
+
+impl TurnHops {
+    pub(super) fn new(turn: Option<&str>, lag_ms: Millis) -> TurnHops {
+        TurnHops { turn: turn.map(str::to_owned), lag_ms: lag_ms.max(0), began: std::time::Instant::now(), preps: 0, at: [None; HOPS.len()] }
+    }
+
+    /// One line of where the time went, for a start that took
+    /// [`SLOW_TURN_START_MS`] or more in all; a step never come to is `-`.
+    pub(super) fn slow(&self, thread: &ThreadId) -> Option<String> {
+        let last = self.at.iter().flatten().max().copied().unwrap_or(0);
+        if last.saturating_add(self.lag_ms as u64) < SLOW_TURN_START_MS {
+            return None;
+        }
+        let mut line = format!("pill-hub: slow turn start: thread={thread} turn={} taken_up_ms={} preps={}", self.turn.as_deref().unwrap_or("-"), self.lag_ms, self.preps);
+        for (name, at) in HOPS.iter().zip(self.at) {
+            line.push_str(&match at {
+                Some(at) => format!(" {name}={at}"),
+                None => format!(" {name}=-"),
+            });
+        }
+        Some(line)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set(&mut self, hop: Hop, at: u64) {
+        self.at[hop as usize] = Some(at);
+    }
+}
+
+/// For tests alone: holds what a thread's turn is prepared with on its
+/// reader once it is read, as a slow read would be, until let go; its
+/// pulse's read the same; and fails looks at its row.
+#[cfg(test)]
+pub(crate) mod prep_gate {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct State {
+        open: bool,
+        /// Reads still let by while it is not open.
+        let_by: usize,
+        /// Reads that came to it.
+        reads: usize,
+    }
+
+    type Gate = Arc<(Mutex<State>, Condvar)>;
+
+    static GATES: Mutex<Option<HashMap<String, Gate>>> = Mutex::new(None);
+    static UNREADABLE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+    pub(crate) struct Held {
+        name: String,
+        gate: Gate,
+    }
+
+    fn hold_named(name: String) -> Held {
+        let gate = Gate::default();
+        GATES.lock().unwrap().get_or_insert_default().insert(name.clone(), gate.clone());
+        Held { name, gate }
+    }
+
+    pub(crate) fn hold(thread: &pill_proto::ThreadId) -> Held {
+        hold_named(thread.to_string())
+    }
+
+    pub(crate) fn hold_pulse(thread: &pill_proto::ThreadId) -> Held {
+        hold_named(format!("pulse:{thread}"))
+    }
+
+    /// The next `times` looks at `thread`'s row fail.
+    pub(crate) fn unreadable(thread: &pill_proto::ThreadId, times: usize) {
+        UNREADABLE.lock().unwrap().get_or_insert_default().insert(thread.to_string(), times);
+    }
+
+    /// How many looks at `thread`'s row are still to fail.
+    pub(crate) fn unreadable_left(thread: &pill_proto::ThreadId) -> usize {
+        UNREADABLE.lock().unwrap().as_ref().and_then(|left| left.get(thread.as_str()).copied()).unwrap_or(0)
+    }
+
+    pub(super) fn fails(thread: &pill_proto::ThreadId) -> bool {
+        let mut left = UNREADABLE.lock().unwrap();
+        match left.get_or_insert_default().get_mut(thread.as_str()) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    impl Held {
+        /// How many reads came to it so far.
+        pub(crate) fn reads(&self) -> usize {
+            self.gate.0.lock().unwrap().reads
+        }
+
+        /// Lets one read by, and holds the next.
+        pub(crate) fn let_one_by(&self) {
+            self.gate.0.lock().unwrap().let_by += 1;
+            self.gate.1.notify_all();
+        }
+
+        pub(crate) fn release(&self) {
+            self.gate.0.lock().unwrap().open = true;
+            self.gate.1.notify_all();
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.release();
+            GATES.lock().unwrap().get_or_insert_default().remove(&self.name);
+        }
+    }
+
+    fn pass_named(name: &str) {
+        let Some(gate) = GATES.lock().unwrap().as_ref().and_then(|gates| gates.get(name).cloned()) else { return };
+        let mut state = gate.0.lock().unwrap();
+        state.reads += 1;
+        let (mut state, _) = gate.1.wait_timeout_while(state, Duration::from_secs(60), |state| !state.open && state.let_by == 0).unwrap();
+        state.let_by = state.let_by.saturating_sub(1);
+    }
+
+    pub(super) fn pass(thread: &pill_proto::ThreadId) {
+        pass_named(thread.as_str());
+    }
+
+    pub(super) fn pass_pulse(thread: &pill_proto::ThreadId) {
+        pass_named(&format!("pulse:{thread}"));
+    }
+}
+
+/// A handoff entry frame's number in this run of the hub: two said in the
+/// same millisecond (running, then failed) are two frames to the node.
+static HANDOFF_ENTRY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A turn waiting on a lease the grant broker could not give yet: its
+/// message, how often it was asked for, since when, and until when it waits.
+#[derive(Clone, Debug)]
+pub struct LeaseHold {
+    pub message: String,
+    pub attempts: u32,
+    pub since: Millis,
+    pub until: Millis,
+    /// A turn held while Pill's gateway is not connected to the hub
+    /// ([`Runner::hold_gateway_link`]), not for the record: its waits are
+    /// short, and it goes as soon as the gateway is back.
+    pub for_gateway: bool,
+}
+
+/// What a broker said as it refused a lease worth asking again for: the
+/// harness leased for, how long it said to wait, why, and whether none of
+/// its accounts could be leased or it could not answer for them at all.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LeaseRefusal<'a> {
+    pub harness: &'a str,
+    pub retry_after: Option<Duration>,
+    pub why: &'a str,
+    pub no_eligible: bool,
+    pub broker_transient: bool,
+}
+
+/// The most characters a lease wait's reason shows.
+pub(super) const LEASE_WAIT_REASON_MOST: usize = 160;
+
+/// Why a turn waits for its lease, as its screen names it: the broker not
+/// answering for its accounts, every account at a limit, or none free now
+/// for another reason.
+pub(super) fn lease_wait_kind(why: &str, no_eligible: bool, broker_transient: bool) -> pill_proto::LeaseWaitKind {
+    let lower = why.to_ascii_lowercase();
+    if broker_transient {
+        pill_proto::LeaseWaitKind::Broker
+    } else if no_eligible || lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") {
+        pill_proto::LeaseWaitKind::Quota
+    } else {
+        pill_proto::LeaseWaitKind::Unavailable
+    }
+}
+
+/// What a broker said, made safe to show on a thread's screen: one line,
+/// no raw JSON or markup (a proxy's HTML error page is cut at its first
+/// tag), no broker address (`pill-router at <url> cannot be reached` is
+/// `pill-router cannot be reached`: a tailnet or LAN address is never
+/// shown), nothing shaped like a token or key, at most
+/// [`LEASE_WAIT_REASON_MOST`] characters.
+pub(super) fn lease_wait_reason(why: &str) -> String {
+    let flat = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = match flat.find(['{', '[', '<']) {
+        Some(at) => flat[..at].trim_end_matches([' ', ':', ',']),
+        None => flat.as_str(),
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut after_bearer = false;
+    let mut said = cut.split(' ').filter(|w| !w.is_empty()).peekable();
+    while let Some(word) = said.next() {
+        // `at <url>`: the address left out, what ended it (`:`, `,`) kept
+        // on the word before.
+        if word.eq_ignore_ascii_case("at") && said.peek().is_some_and(|next| next.contains("://")) {
+            let url = said.next().unwrap_or_default();
+            let end = &url[url.trim_end_matches([':', ',', ';', '.']).len()..];
+            match words.last_mut() {
+                Some(last) => last.push_str(end),
+                None => words.push(end.to_owned()),
+            }
+            after_bearer = false;
+            continue;
+        }
+        let secret = after_bearer || token_like(word);
+        after_bearer = word.eq_ignore_ascii_case("bearer");
+        words.push(if secret { "[redacted]".to_owned() } else { word.to_owned() });
+    }
+    let line = words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let line = line.trim_end_matches([' ', ':', ',']).to_owned();
+    if line.chars().count() <= LEASE_WAIT_REASON_MOST {
+        return line;
+    }
+    let mut short: String = line.chars().take(LEASE_WAIT_REASON_MOST - 1).collect();
+    short.truncate(short.trim_end().len());
+    short.push('…');
+    short
+}
+
+/// Whether a word looks like a credential: a known token prefix, a JWT, or
+/// a long unbroken run of key characters with both letters and digits.
+fn token_like(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+    const PREFIXES: [&str; 8] = ["sk-", "ya29.", "gho_", "ghp_", "ghs_", "github_pat_", "xox", "eyJ"];
+    if PREFIXES.iter().any(|p| word.starts_with(p)) && word.len() >= 12 {
+        return true;
+    }
+    word.len() >= 32
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '='))
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Why a fork waits for its machine (`create_base`), in plain words.
+pub(super) fn fork_needs_update(machine: Option<&str>) -> String {
+    match machine {
+        Some(name) => format!("update Pill on {name} to run a forked thread"),
+        None => "update Pill on its machine to run a forked thread".to_owned(),
+    }
+}
+
+/// The first line of what a carry-on says of the asks a cut withdrew
+/// ([`withdrawn_asks_said`]): told apart by it as the hub's words, never
+/// someone's folded in ([`is_withdrawn_asks_paragraph`]).
+pub(super) const WITHDRAWN_ASKS_HEADER: &str = "Asks raised in the interrupted turn that were withdrawn when it was cut short (re-raise if still needed):";
+
+/// The words a carry-on adds for `asks` a cut withdrew ([`Runner::cut_as`]):
+/// those of pill's alone, in id order, each title on one line and kept
+/// short; `None` when none is pill's. One in `cut_held` (its withdrawal said
+/// `cut`: the record holds its item for this carry-on) names that item and
+/// what becomes of it, since leaving the ask unraised now hands the item to
+/// the hub once the turn ends.
+pub(super) fn withdrawn_asks_said(mut asks: Vec<Ask>, cut_held: &BTreeSet<String>) -> Option<String> {
+    asks.retain(|ask| ask.from == AskFrom::Pill);
+    if asks.is_empty() {
+        return None;
+    }
+    asks.sort_by(|a, b| a.id.cmp(&b.id));
+    asks.dedup_by(|a, b| a.id == b.id);
+    let mut said = String::from(WITHDRAWN_ASKS_HEADER);
+    for ask in &asks {
+        let title: String = ask.title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+        said.push_str(&format!("\n- `{}` — {title}", ask.id));
+        if let Some(item) = ask.item.as_ref().filter(|_| cut_held.contains(ask.id.as_str())) {
+            said.push_str(&format!(" (`{item}` stays held for this turn; the hub starts it when this turn ends unless you raise this ask again or hold the item)"));
+        }
+    }
+    Some(said)
+}
+
+/// Whether `paragraph` (one of a message's, between blank lines) is what a
+/// carry-on says of withdrawn asks ([`withdrawn_asks_said`]): its header
+/// line, then one or more lines each naming an ask. Someone's words that
+/// only quote the header are never taken for it.
+pub(super) fn is_withdrawn_asks_paragraph(paragraph: &str) -> bool {
+    let Some(after) = paragraph.trim().strip_prefix(WITHDRAWN_ASKS_HEADER) else {
+        return false;
+    };
+    let Some(lines) = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')) else {
+        return false;
+    };
+    let mut lines = lines.lines().peekable();
+    lines.peek().is_some() && lines.all(|line| line.starts_with("- `"))
+}
+
+/// What a fork's harness is told before the conversation it was copied
+/// with, when it edits a repository: its worktree is cut afresh from the
+/// folder's current `HEAD`, never from the branch its source worked on.
+pub(super) const FORK_FRESH_CHECKOUT: &str = "This thread was forked from another one. Its folder is a fresh checkout of the repository's current HEAD: changes the conversation below describes on the other thread's branch are not here unless they were merged.";
+
+/// A thread whose turn the record could not be asked for, the store failing
+/// to read ([`Runner::hold_want`]): the head of its queue it was asked for
+/// (None where its row could not be read at all), how often it was asked,
+/// since when, until when it waits before it is asked again, and the
+/// generation of the timer that asks ([`Runner::want_gen`]): a timer of an
+/// earlier wait finds nothing to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WantHold {
+    pub message: Option<String>,
+    pub attempts: u32,
+    pub since: Millis,
+    pub until: Millis,
+    pub generation: u64,
+}
+
+/// Whether the stop asked for a thread (`asked`, the turn's id) stops the
+/// turn the record runs now (`turn`): that very turn, or any while it runs
+/// none ([`Runner::stop_asked`]).
+pub(super) fn stop_asked_for(asked: Option<&String>, turn: Option<&pill_proto::TurnId>) -> bool {
+    asked.is_some_and(|asked| turn.is_none_or(|turn| turn.to_string() == *asked))
+}
+
+/// Whether a member is told a turn could not start ([`Runner::fail_turn_as`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// A real refusal: a notice says why, and the message waits, refused,
+    /// until something changes.
+    Told,
+    /// A start the hub's own stop cut short: nothing failed, so nothing is
+    /// said, and the message runs once the thread is taken up again.
+    Quiet,
+}
+
+/// Which part of a turn's start read ([`Runner::dispatch`]) failed: each
+/// holds the turn with its own words.
+enum StartRead {
+    /// Where its heavy jobs run.
+    HeavyJobs(String),
+    /// What its sign-in is decided from.
+    Signin(String),
+}
+
+/// What a turn's sign-in is decided from: the workspace (its routing),
+/// its accounts, the row of the model `wanted` names, and every model.
+type SigninRead = (Option<Workspace>, Vec<pill_proto::Account>, Option<pill_proto::Model>, Vec<pill_proto::Model>);
+
+fn signin_of(store: &SqliteStore, wanted: Option<&str>) -> Result<SigninRead, StoreError> {
+    let row = match wanted {
+        Some(name) => store.find::<pill_proto::Model>(name)?,
+        None => None,
+    };
+    Ok((store.find::<Workspace>(WORKSPACE_KEY)?, store.all::<pill_proto::Account>()?, row, store.all::<pill_proto::Model>()?))
+}
+
+/// Whether a paused project keeps this thread going: one of its outcomes,
+/// or an open item it claims, is kept through the pause.
+pub(crate) fn kept_through_pause(store: &SqliteStore, project: &Project, thread: &Thread) -> Result<bool, StoreError> {
+    let Some(pause) = &project.pause else { return Ok(false) };
+    let kept_outcome = |outcome: Option<&pill_proto::OutcomeId>| -> Result<bool, StoreError> {
+        let mut next = outcome.cloned();
+        let mut steps = 0;
+        while let Some(id) = next {
+            if pause.keep.outcomes.contains(&id) {
+                return Ok(true);
+            }
+            steps += 1;
+            if steps > 64 {
+                break;
+            }
+            next = store.find::<pill_proto::Outcome>(id.as_str())?.and_then(|o| o.parent);
+        }
+        Ok(false)
+    };
+    if pause.keep.outcomes.is_empty() && pause.keep.items.is_empty() {
+        return Ok(false);
+    }
+    for outcome in &thread.outcomes {
+        if kept_outcome(Some(outcome))? {
+            return Ok(true);
+        }
+    }
+    // Only this thread's open claims, by the `claim_thread` index: a hold
+    // check between turns (`reach::Holds::held_thread`) and every seat
+    // (`reach::seats`) read as many items as the thread claims, not every
+    // item of the workspace.
+    for item in store.open_items_claimed_by(&thread.id)? {
+        if pause.keep.items.contains(&item.id) || kept_outcome(item.outcome.as_ref())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How many pieces before a turn's start, and after it, are read for the
+/// message its node began it with: the node writes that message just before
+/// the start, or (late) just after.
+pub(super) const BEGAN_LOOK_BACK: u64 = 8;
+
+pub(super) const BEGAN_LOOK_ON: u64 = 4;
+
+/// Whether `pieces` (read from before the turn that starts at `seq`) show a
+/// member's message as what that turn took: one written after the turn
+/// before it ended, and before the turn's own end; or the turn's start says
+/// so itself (a member's steer the node wrote above the last turn's end,
+/// which this turn takes up).
+pub(super) fn member_began(pieces: &[wire::EntryFrame], seq: u64) -> bool {
+    let mut member = false;
+    for piece in pieces {
+        if piece.seq > seq + BEGAN_LOOK_ON {
+            break;
+        }
+        match (&piece.turn, &piece.entry) {
+            (Some(TurnMark::Started { member: true, .. }), _) if piece.seq == seq => return true,
+            // The turn before it ended: what came before was that turn's.
+            (Some(TurnMark::Ended { .. }), _) if piece.seq < seq => member = false,
+            (Some(TurnMark::Ended { .. }), _) => break,
+            (_, Some(pill_proto::transcript::EntryBody::Message { from: MessageFrom::Member { .. }, .. })) => member = true,
+            _ => {}
+        }
+    }
+    member
+}
+
+/// Whether a thread waits in the queue (`state`) with nothing that runs
+/// by itself: nothing queued (`queued_empty`), or only words held from
+/// running until someone acts (`held_words`: a member's stop kept them,
+/// [`Runner::kept_hold`], or its head is refused); no carry-on of the
+/// hub's to run again (`again`, [`Runner::again`]); and no run its node
+/// asked for waiting for room on its place (`asked`, [`Runner::held`]).
+/// Such a wait, let in, would start a turn with no word to run, or run
+/// words that wait for someone to act.
+pub(super) fn waits_with_nothing_to_run(state: ThreadState, queued_empty: bool, again: bool, asked: bool, held_words: bool) -> bool {
+    state == ThreadState::Queued && !again && !asked && (queued_empty || held_words)
+}
+
+/// Whether a turn was asked for because its node begins it: a helper's
+/// run that the hub allowed, or a turn the node showed before the record
+/// knew of it. The command that asked says so in its id.
+pub(super) fn begun_by_node(cause: &Cause, thread: &ThreadId) -> bool {
+    match cause {
+        Cause::Command { id } => {
+            *id == format!("helper:{thread}")
+                || id.starts_with(&format!("helper:{thread}:"))
+                || id.starts_with(&format!("turn-wanted:{thread}:helper:"))
+                || id.starts_with(&format!("turn-begun:{thread}:"))
+        }
+        Cause::Tick => false,
+    }
+}
+
+/// The hub's move-up of a thread it read as waiting in the queue, for a
+/// person now waiting on it. Only moved up: a thread no longer waiting
+/// (its wait cancelled since the hub read it) is refused, never started or
+/// queued again.
+pub(super) fn move_up(thread: &ThreadId) -> Command {
+    Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: true })
+}
+
+/// Whether a person waits on the turn asked for with `first` at its head
+/// (M3): its head is a member's, or a member's message waits anywhere in
+/// the queue, as the record reads it (`person_waits`). A member's message
+/// behind a hub's `job-ended:` or `told:` head ends that head's gathering
+/// at once ([`remaining_gather_wait`]), and the turn it asks for goes ahead
+/// of work nobody waits on when room is full, as the person's own would.
+pub(super) fn person_waits_on(first: &QueuedMessage, queued: &[QueuedMessage]) -> bool {
+    std::iter::once(first).chain(queued).any(|message| matches!(message.by, Actor::Member { .. }))
+}
+
+/// Whether a thread's row was written after the revision it was read at
+/// (`seen`) a moment ago (N1): what wrote it has events of its own on their
+/// way. Never for a row read with no revision to hold it to.
+pub(super) fn moved_since(seen: Option<pill_proto::Revision>, row: &Thread) -> bool {
+    seen.is_some_and(|seen| row.rev != seen)
+}
+
+/// The order that has a node read a folder of past sessions. Its id is the
+/// row's own, so a node told twice reads it once.
+pub(super) fn source_order(row: &SessionSource) -> HubFrame {
+    HubFrame::Source(order_of(row))
+}
+
+pub(super) fn order_of(row: &SessionSource) -> wire::SourceOrder {
+    let format = match &row.format {
+        SourceFormat::Harness { harness } => wire::SourceFormat::Harness { harness: harness.clone() },
+        SourceFormat::Open => wire::SourceFormat::Open,
+    };
+    wire::SourceOrder { id: format!("source:{}:{}", row.path, row.created_rev), folder: row.path.clone(), format, remove: false, again: None }
+}
+
+/// A folder to be read again: an order of its own (a node takes an order
+/// once), with what to read again.
+pub(super) fn source_again(row: &SessionSource, seq: u64, full: bool) -> HubFrame {
+    let mut order = order_of(row);
+    order.id = format!("{}:again:{seq}", order.id);
+    order.again = Some(full);
+    HubFrame::Source(order)
+}
+
+impl Runner {
+    /// A thread has a message waiting: ask the record for a turn. The
+    /// record starts it, queues it, or says an ask of the thread's own
+    /// blocks it.
+    ///
+    /// Where the store fails to read (the thread's row, or what admitting
+    /// its turn reads), the admission is held and asked for again by itself
+    /// ([`Runner::hold_want`]), up to the hub's `retry_tries_most` tries and
+    /// `retry_for_most_ms`. Past them, a head that was read is refused,
+    /// still queued; a give-up while the row itself could not be read
+    /// refuses nothing (there is no head to refuse), and the next ask starts
+    /// afresh. A record whose writer has stopped (or whose read could not
+    /// begin) is not asked again. A member's new message, the thread's node
+    /// coming back, or a record change that may repair what it reads (an
+    /// account usable again, the routing, pill-router or what a thread runs
+    /// on: [`super::AfterBatch`]) asks at once rather than at the end of the
+    /// wait. One the record turns away only because it is frozen for a
+    /// move's copy is asked for again once it thaws ([`Runner::hold_thaw`]),
+    /// never counted as a try.
+    pub(super) async fn want(&mut self, thread: &ThreadId) {
+        self.want_as_read(thread, None).await;
+    }
+
+    /// As [`Runner::want`], for a thread whose row was read a moment ago at
+    /// revision `seen` (the stale sweep's snapshot, N1): a row written since
+    /// ([`moved_since`]) holds a change whose own events are on their way (a
+    /// project's stop, a `queue.cancel`, a restore), so it is left to them
+    /// and nothing is asked for. Returns whether it was left so. `None`
+    /// reads the row as it is, as [`Runner::want`] does.
+    pub(super) async fn want_as_read(&mut self, thread: &ThreadId, seen: Option<pill_proto::Revision>) -> bool {
+        // A rewind holds the thread: no turn starts until it lets go, which
+        // asks again ([`Msg::RewindEnded`]). Left to that, so a sweep does
+        // not count its head as asked for.
+        if crate::rewinds::holds(thread) {
+            return true;
+        }
+        // Its row could not be read a moment ago: it is read again when its
+        // wait is up, not each time something else asks.
+        if want_waits(self.want_held.get(thread), None, self.clock.now()) {
+            return false;
+        }
+        let id = thread.clone();
+        let row = match self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await {
+            Ok(Some(row)) => row,
+            // Gone, or the record stops: nothing to ask for.
+            Ok(None) | Err(crate::record::RecordError::Stopped) => {
+                self.want_held.remove(thread);
+                self.gathering.remove(thread);
+                return false;
+            }
+            Err(crate::record::RecordError::Store(err) | crate::record::RecordError::Open(err)) => {
+                Box::pin(self.hold_want(thread, None, &err)).await;
+                return false;
+            }
+        };
+        // Written since the caller read it: left to that write's events.
+        if moved_since(seen, &row) {
+            return true;
+        }
+        // A member's message for a thread already waiting in the queue: it
+        // waits for a person from now on, so it goes ahead of work nobody
+        // waits on.
+        if row.state == ThreadState::Queued {
+            if let Some(said) = row.queued.iter().find(|message| matches!(message.by, Actor::Member { .. })) {
+                let id = format!("turn-wanted:{thread}:{}:person", said.id);
+                // Only moved up: a wait cancelled since the read above
+                // stays cancelled.
+                let _ = self.record.hub(id, move_up(thread)).await;
+            }
+            self.want_held.remove(thread);
+            self.gathering.remove(thread);
+            return false;
+        }
+        // A message for a thread that is running waits for its turn to end.
+        if matches!(row.state, ThreadState::Running | ThreadState::Archived) {
+            self.want_held.remove(thread);
+            self.gathering.remove(thread);
+            return false;
+        }
+        // A message that was handed to the node, in a thread whose turn has
+        // since ended, was delivered: it is no longer queued.
+        let row = self.delivered(row).await;
+        // Words a member's stop kept wait, held on disk, for someone to act
+        // (HC-R2 FU M2): nothing lets them run by themselves.
+        if Box::pin(self.kept_hold(thread, &row)).await {
+            self.want_held.remove(thread);
+            self.gathering.remove(thread);
+            return false;
+        }
+        // A cut turn's carry-on, or a steer that did not reach its turn,
+        // goes ahead of the queue.
+        let ahead = self.again.get(thread).cloned();
+        let Some(first) = ahead.as_ref().or(row.queued.first()) else {
+            self.want_held.remove(thread);
+            self.gathering.remove(thread);
+            return false;
+        };
+        if self.refused.get(thread) == Some(&first.id) {
+            // A hidden check-in whose failed message is refused, with a newer
+            // one queued behind it and no watch waiting to resume it, is
+            // never wedged by it: the refusal is lifted.
+            // Never one refused for where its target says it runs: every
+            // message of the thread places as it does, so lifting it only
+            // fails the next at once, and the next, in a loop (Review 1
+            // P1-1).
+            let parked = self.limit_watch.is_watching(thread) || self.limit_watch.is_outage_parked(thread);
+            // Nor one parked for its sandbox: woken for on its own backoff,
+            // never cut short by a line queued behind it (#48008). Nor one
+            // behind a cut turn still to be taken up: its carry-on goes
+            // first.
+            let lasting = self.placement_refused.get(thread) == Some(&first.id) || self.sandbox_parked.get(thread) == Some(&first.id) || self.awaits_cut_recovery(&row);
+            if !wedged_lift(&row, parked, lasting) {
+                self.want_held.remove(thread);
+                return false;
+            }
+            self.unrefuse(thread);
+        } else if ahead.is_none() && self.moved_head_waits_behind_cut(&row) {
+            self.want_held.remove(thread);
+            self.gathering.remove(thread);
+            return false;
+        }
+        // Held for this very message: asked again when its wait is up, not
+        // each time something else asks (no second timer, no extra try).
+        if want_waits(self.want_held.get(thread), Some(first.id.as_str()), self.clock.now()) {
+            return false;
+        }
+        // Held for a message no longer at the head: the head is asked for
+        // now, on tries of its own.
+        if self.want_held.get(thread).is_some_and(|held| held.message.as_deref().is_some_and(|message| message != first.id)) {
+            self.want_held.remove(thread);
+        }
+        // What the record tells a thread gathers for a moment, so what
+        // comes close together is one turn: once. Asking again for an
+        // admission already held for this message never gathers again.
+        //
+        // The window runs from when the head was queued, not from now: a
+        // head that waited it out behind a running turn (or the runner's
+        // backlog) is asked for at once, as is one with a member's or a
+        // peer's message behind it. The gathering is kept by the head's
+        // message, so a timer armed for an earlier head does nothing.
+        let retrying_same = self.want_held.get(thread).and_then(|held| held.message.as_deref()) == Some(first.id.as_str());
+        if ahead.is_none() && !retrying_same && gathers(first) {
+            let wait = remaining_gather_wait(&row.queued, self.clock.now(), self.config.gather_ms);
+            if wait.is_zero() {
+                self.gathering.remove(thread);
+            } else {
+                match self.gathering.get(thread) {
+                    Some((head, true)) if head == &first.id => {
+                        self.gathering.remove(thread);
+                    }
+                    Some((head, false)) if head == &first.id => return false,
+                    _ => {
+                        self.gathering.insert(thread.clone(), (first.id.clone(), false));
+                        self.later(wait, Msg::Gathered { thread: thread.clone(), message: first.id.clone() });
+                        return false;
+                    }
+                }
+            }
+        } else {
+            self.gathering.remove(thread);
+        }
+        let person_waiting = person_waits_on(first, &row.queued);
+        let id = format!("turn-wanted:{thread}:{}:{}", first.id, self.record.revision());
+        let wanted = Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting, move_up_only_if_queued: false });
+        match self.record.hub(id, wanted).await {
+            Ok(applied) => {
+                self.want_held.remove(thread);
+                if let Output::Blocked { ask } = applied.output {
+                    let waiting = self.blocked.entry(ask).or_default();
+                    if !waiting.contains(thread) {
+                        waiting.push(thread.clone());
+                    }
+                }
+            }
+            // Frozen for a move's copy: asked again once it thaws, as a
+            // channel's message is, never dropped (N2).
+            Err(err) if crate::record::is_frozen_out(&err) => {
+                let message = first.id.clone();
+                self.hold_thaw(thread, &message);
+            }
+            // The store failed reading what the admission reads: asked again.
+            Err(err) if is_want_retryable(&err) => {
+                let message = first.id.clone();
+                Box::pin(self.hold_want(thread, Some(&message), &err.to_string())).await;
+            }
+            Err(err) => {
+                self.want_held.remove(thread);
+                eprintln!("pill-hub: a turn for {thread} could not be asked for: {err}");
+            }
+        }
+        false
+    }
+
+    /// Takes out of a thread's queue the message its node was handed, when
+    /// the record still lists it. Returns the row as it is afterwards.
+    pub(super) async fn delivered(&mut self, row: Thread) -> Thread {
+        let kept = self.transcripts.view(&row.id).map(|view| view.sent).unwrap_or_default();
+        let sent = sent_parts(&kept).1.to_owned();
+        match row.queued.first() {
+            Some(first) if !sent.is_empty() && first.id == sent => {
+                let gone = Command::HubQueuedSent(QueuedOne { thread: row.id.clone(), message: sent.clone() });
+                let turn = row.turn.as_ref().map(|turn| turn.to_string());
+                let _ = self.record.hub(queued_sent_id(&row.id, turn.as_deref(), &sent), gone).await;
+                self.thread(&row.id).await.unwrap_or(row)
+            }
+            _ => row,
+        }
+    }
+
+    /// A project's check-in turn ended (`TurnEnded`): its scorecard goes
+    /// to the record, with the calls it made and how it began, from a task
+    /// of its own so the turn's end never waits on that write. An end of
+    /// another turn of the thread than the one counted scores nothing.
+    pub(super) fn score_check_in(&mut self, thread: &ThreadId, event: &Event) {
+        let Some(start) = self.check_in_turns.get(thread) else { return };
+        if event.detail["turn"].as_str().is_some_and(|ended| ended != start.turn.to_string()) {
+            return;
+        }
+        let Some(start) = self.check_in_turns.remove(thread) else { return };
+        let calls = self.tools.check_in_turns().end(thread).unwrap_or_default();
+        let outcome = check_in_outcome(event.detail["how"].as_str());
+        let scored = Command::HubCheckInScored(pill_proto::command::CheckInScored {
+            project: start.project,
+            thread: thread.clone(),
+            started_at: start.started_at,
+            start_rev: start.start_rev,
+            tool_calls: calls.tool_calls,
+            read_calls: calls.read_calls,
+            free_slots_before: start.free_slots_before,
+            outcome: outcome.to_owned(),
+        });
+        let (record, id, thread) = (self.record.clone(), format!("check-in-scored:{thread}:{}", start.turn), thread.clone());
+        tokio::spawn(async move {
+            if let Err(why) = record.hub(id, scored).await {
+                eprintln!("pill-hub: the scorecard of check-in {thread} was not kept: {why:?}");
+            }
+        });
+    }
+
+    /// No turn of `thread` is counted for a check-in's scorecard any more
+    /// (it was archived or removed): what was counted is let go of.
+    pub(super) fn forget_check_in(&mut self, thread: &ThreadId) {
+        if self.check_in_turns.remove(thread).is_some() {
+            self.tools.check_in_turns().end(thread);
+        }
+    }
+
+    /// Tells the record the thread's turn has ended, and how. `id` names
+    /// the end, so telling it twice ends one turn. `true` when this call
+    /// ended the turn.
+    pub(super) async fn end_turn(&mut self, thread: &ThreadId, id: String, how: HowEnded, reason: Option<String>) -> bool {
+        self.end_turn_of_upto(thread, None, id, how, reason, None).await
+    }
+
+    /// [`Runner::end_turn`] with the end it tells, at piece `upto`: only
+    /// ends up to it are accounted for ([`Runner::account_ends_upto`]).
+    pub(super) async fn end_turn_upto(&mut self, thread: &ThreadId, id: String, how: HowEnded, reason: Option<String>, upto: u64) -> bool {
+        self.end_turn_of_upto(thread, None, id, how, reason, Some(upto)).await
+    }
+
+    /// [`Runner::end_turn`] for `turn` alone: nothing is done when the
+    /// thread runs another turn now, or none.
+    pub(super) async fn end_turn_of(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>) -> bool {
+        self.end_turn_of_upto(thread, turn, id, how, reason, None).await
+    }
+
+    pub(super) async fn end_turn_of_upto(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>, upto: Option<u64>) -> bool {
+        Box::pin(self.end_turn_of_upto_inner(thread, turn, id, how, reason, upto)).await
+    }
+
+    async fn end_turn_of_upto_inner(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>, upto: Option<u64>) -> bool {
+        let row = self.thread(thread).await;
+        let current = row.as_ref().and_then(|row| row.turn.clone());
+        if turn.is_some() && current != turn {
+            return false;
+        }
+        // The turn's message was taken: what was noted for it, and for any
+        // message no longer waiting, goes.
+        self.prune_steered(thread, row.as_ref());
+        // A handoff sent with this turn settles with it: done where the
+        // turn ran to its end in the new harness, failed otherwise.
+        let ended = turn.clone().or(current.clone());
+        self.handoff_turn_ended(thread, ended.as_ref(), how).await;
+        // What was sent for the turn has nothing left to reach.
+        self.orders_turn_ended(thread);
+        self.turn_tags.remove(thread);
+        self.turn_via.remove(thread);
+        self.turn_default_reply.remove(thread);
+        self.turn_input.remove(thread);
+        self.handed_over.remove(thread);
+        // A rotation's frame whose answer never came: the rotation is still
+        // pending in the record, and the next turn is sent fresh again.
+        self.fresh_sent.remove(thread);
+        self.signed_in_again.remove(thread);
+        self.signin_runs.remove(thread);
+        self.cut_from.remove(thread);
+        self.stop_asked.remove(thread);
+        // A compaction handed for the turn is over with it: it holds
+        // nothing back after.
+        self.compacting.remove(thread);
+        self.compacting_let_go.remove(thread);
+        // Its run of turns taken up again after passing provider faults is
+        // over: the next fault, in a turn to come, has a budget of its own.
+        self.clear_resumed(thread);
+        self.clear_resume_wait(thread);
+        self.signin_held.remove(thread);
+        let command = match turn.or(current) {
+            Some(turn) => {
+                let reason = match how {
+                    HowEnded::Completed => None,
+                    _ => Some(reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "no reason was given".into())),
+                };
+                Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how, reason })
+            }
+            // A row from before turns had ids.
+            None => Command::HubTurnEnded(OnThread { thread: thread.clone() }),
+        };
+        // Tests only (#26999): while the file the variable names is there,
+        // the record refuses a turn's end told as completed (or, where the
+        // file names them, as each way it names: `interrupted`, `failed`),
+        // as a record that cannot take it would. Release builds have none
+        // of it.
+        #[cfg(debug_assertions)]
+        let refused_for_test = std::env::var_os("PILL_HUB_TEST_REFUSE_TURN_END").and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|named| {
+            let how_named = serde_json::to_value(how).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            if named.trim().is_empty() { how == HowEnded::Completed } else { named.split_whitespace().any(|word| word == how_named) }
+        });
+        #[cfg(not(debug_assertions))]
+        let refused_for_test = false;
+        let applied = if refused_for_test {
+            Err(Rejected::Conflict { reason: "refused for a test (PILL_HUB_TEST_REFUSE_TURN_END)".into() })
+        } else {
+            self.record.hub(id.clone(), command).await
+        };
+        match applied {
+            Ok(applied) => {
+                self.account_ends_upto(thread, upto);
+                self.chunked.preps.hops.remove(thread);
+                self.started_turn.remove(thread);
+                self.untold_seen.remove(thread);
+                self.untold_logged.remove(thread);
+                // What the turn committed in a cloud sandbox is backed up,
+                // off the runner's way: its provider may drop it before it
+                // ever sleeps.
+                if !applied.replayed {
+                    if let Some(links) = &self.sandbox_links {
+                        links.schedule_checkpoint_refresh(thread, "auto-checkpoint after turn");
+                    }
+                }
+                !applied.replayed && matches!(applied.output, Output::Done)
+            }
+            // Refused, nothing is kept under the id (a refused command is
+            // never stored, #26999): an end its node wrote stays untold, and
+            // the stale sweep tells it again under the same id.
+            Err(err) => {
+                eprintln!("pill-hub: thread {thread}: the record refused its turn's end ({id}): {err}");
+                false
+            }
+        }
+    }
+
+    /// The record has the thread's turn over (ended, cut, or told so
+    /// before): every end its node shows now, up to `upto` when given, is
+    /// accounted for ([`ThreadView::told_seq`]), whichever turn it was, so
+    /// no reconcile ends or holds a turn that runs after it with that end,
+    /// a hub restarted meanwhile included. An end of the turn that was
+    /// over that still comes (a stuck or away turn's) is its writer's to
+    /// account for ([`Meta::Cut`]).
+    ///
+    /// `upto` is the end being handled, for an end its node sent: a later
+    /// end written meanwhile (a turn its node began by itself, failed at
+    /// once) has its own mark still to come, and is that mark's to account
+    /// for or not. One held at a limit stays unaccounted, so a restarted
+    /// hub holds it again ([`Runner::hold`]).
+    pub(super) fn account_ends_upto(&self, thread: &ThreadId, upto: Option<u64>) {
+        let Some(view) = self.transcripts.view(thread) else { return };
+        let seq = upto.map_or(view.ended_seq, |upto| view.ended_seq.min(upto));
+        if seq > view.told_seq {
+            self.transcripts.set(thread, Meta::Told(seq));
+        }
+    }
+
+    /// Forgets the context a thread's old session had in use, keeping its
+    /// window: its turn goes on in a fresh session, which says its own once
+    /// it has any. Until then no progress says the old session's again, to
+    /// be written over the record's cleared one ([`Runner::progress`]).
+    pub(super) fn clear_cached_context(&self, thread: &ThreadId) {
+        let Some(view) = self.transcripts.view(thread) else { return };
+        if view.context_used.is_some() {
+            self.transcripts.set(thread, Meta::Context { used: None, limit: view.context_limit });
+        }
+    }
+
+    /// Brings the row of each running turn up to its last piece safely
+    /// written: its last line, its time, its context in use. The commands
+    /// go together, so the record writes them under one commit.
+    pub(super) async fn progress(&mut self) {
+        let open = self.transcripts.open_turns();
+        self.progressed.retain(|thread, _| open.contains(thread));
+        let moved: Vec<(ThreadId, ThreadView)> = open
+            .into_iter()
+            .filter_map(|thread| self.transcripts.view(&thread).map(|view| (thread, view)))
+            .filter(|(thread, view)| view.last_seq > self.progressed.get(thread).copied().unwrap_or(0))
+            // A nudged turn that has only replied to its nudge is still
+            // quiet: its row moves when it does something more.
+            .filter(|(_, view)| !still_quiet(view))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let ids: Vec<ThreadId> = moved.iter().map(|(thread, _)| thread.clone()).collect();
+        // Each running turn, and whether its thread waits for a fresh
+        // session the record has not yet seen start (a rotation pending).
+        let turns = self
+            .record
+            .read_fast(move |store| {
+                let mut turns = HashMap::new();
+                for id in ids {
+                    if let Some(row) = store.find::<Thread>(id.as_str())? {
+                        if row.state == ThreadState::Running {
+                            if let Some(turn) = row.turn {
+                                turns.insert(id, (turn, row.rotation.is_pending()));
+                            }
+                        }
+                    }
+                }
+                Ok(turns)
+            })
+            .await
+            .unwrap_or_default();
+        for (thread, view) in moved {
+            let Some((turn, rotation_pending)) = turns.get(&thread).cloned() else { continue };
+            self.progressed.insert(thread.clone(), view.last_seq);
+            // While a fresh session is pending or not yet confirmed (the
+            // record's rotation, or a fresh start sent and not yet answered),
+            // the context the hub holds may be the old session's: said now,
+            // it would be written back over the record's cleared one once
+            // the rotation starts. Left out, the row keeps what it has; the
+            // fresh session says its own once it has any.
+            let fresh_unconfirmed = rotation_pending || self.fresh_sent.contains_key(&thread) || self.purge_fresh.contains_key(&thread);
+            let context = match (view.context_used, view.context_limit) {
+                (Some(used), Some(limit)) if !fresh_unconfirmed => Some(ContextUse { used, limit, compacts_at: None }),
+                _ => None,
+            };
+            let id = format!("progress:{thread}:{turn}:{}", view.last_seq);
+            let command = Command::HubProgress(TurnProgress {
+                thread,
+                turn,
+                last_seq: view.last_seq,
+                last_line: Some(view.last_line),
+                last_at: view.last_at,
+                context,
+            });
+            let record = self.record.clone();
+            tokio::spawn(async move {
+                let _ = record.hub(id, command).await;
+            });
+        }
+    }
+
+    /// A node says a turn was cut under its harness: the engine or the node
+    /// went down, nobody asked. The turn is recorded as cut, and the thread
+    /// takes it up again as its next turn, ahead of its queue, with one
+    /// message saying so: its history holds what it did, so nothing it was
+    /// told is sent again and no work is repeated. Never a turn someone
+    /// stopped ([`Runner::stop_asked`]): false, and it ends as it ends.
+    pub(super) async fn cut(&mut self, thread: &ThreadId, seq: u64, reason: Option<String>) -> bool {
+        // Told to pick up as the hub's own words (HC-R2): nobody is asked,
+        // and nobody has to say "continue".
+        let carry_on = self.config.carry_on.clone();
+        self.cut_as(thread, seq, reason, carry_on).await
+    }
+
+    /// [`Runner::cut`], told `carry_on` when it runs again.
+    pub(super) async fn cut_as(&mut self, thread: &ThreadId, seq: u64, reason: Option<String>, carry_on: String) -> bool {
+        let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else {
+            return false;
+        };
+        // A turn someone stopped is never run again, even one cut under it
+        // (its node crashed, or came back without it, with the stop kept
+        // for it meanwhile): it ends as it ends (B47 Review 2 R5). Nor one
+        // whose stop is kept only on disk now (HC-R2): its order done, or
+        // the hub restarted since.
+        if self.is_user_stopped(thread, Some(&turn)) {
+            return false;
+        }
+        // Steers kept for this turn go into the carry-on message, and so
+        // does one folded in already; a kept stop is for another turn (one
+        // for this turn kept it from being cut, above), with nothing left
+        // to stop.
+        // Where the hub's prompt ends in the carry-on: what it says of
+        // withdrawn asks goes right after it.
+        let prompt_len = carry_on.len();
+        let mut text = carry_on;
+        // The tags the cut turn was given go with it, and those of what is
+        // folded in.
+        let mut mentions = self.turn_tags.remove(thread).unwrap_or_default();
+        // And the channel its message came in on, or what was folded in.
+        let mut via = self.turn_via.remove(thread);
+        // What its messages said a send with no `to` answers goes with the
+        // cut turn: the carry-on says no one.
+        self.turn_default_reply.remove(thread);
+        let mut attachments = Vec::new();
+        // Someone outside's words folded in already are never the hub's: they
+        // wait right behind the carry-on as their own message, with who sent
+        // them and where ([`Runner::on_retry`] does the same).
+        let mut behind = None;
+        // Whether someone else's words go into the hub's: its summary says so.
+        let mut steered = false;
+        // Whose words go into it: the hub's note first, then each folded in.
+        let mut senders = Folded::of([&Actor::Hub]);
+        match self.again.remove(thread) {
+            Some(folded) if matches!(folded.by, Actor::Outside { .. }) => behind = Some(folded),
+            Some(folded) => {
+                // An earlier run-again prompt of the hub's alone is one with
+                // this one: never said twice ([`Runner::coalesces_retry_prompt`]).
+                let coalesced = self.coalesces_retry_prompt(thread, &text, via.as_deref(), &folded);
+                steered |= self.holds_others(thread, &folded);
+                senders.join_all(&self.folded_in(thread, &folded));
+                // Taken into this one: its own summary goes with it.
+                self.clear_steered(thread, &folded.id);
+                if !coalesced {
+                    text = format!("{text}\n\n{}", folded.text);
+                }
+                merge_tags(&mut mentions, &folded.mentions);
+                via = via.or(folded.via);
+                attachments = folded.attachments;
+            }
+            None => {}
+        }
+        // What a line brought in, or someone outside sent, keeps who sent
+        // it and where, and its files: it goes into the thread's next
+        // message of its own, right after the carry-on, with all that is
+        // kept after it.
+        let (plain, channel) = split_plain(self.kept_steers(thread));
+        for steer in plain {
+            steered |= !matches!(steer.by, Actor::Hub);
+            senders.join(&steer.by);
+            text = format!("{text}\n\n{}", steer.text);
+            merge_tags(&mut mentions, &steer.mentions);
+            // A member's files sent from the app go with his words.
+            attachments.extend(steer.channel.attachments);
+        }
+        self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+        self.again.insert(thread.clone(), message);
+        let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
+        let reason_kept = reason.clone();
+        let cut_turn = turn.clone();
+        let cut = Command::HubTurnCut(TurnCut { thread: thread.clone(), turn, reason });
+        match self.record.hub(format!("turn-cut:{thread}:{seq}"), cut).await {
+            Ok(applied) => {
+                // Asks of pill's the cut withdrew (blocking ones, so the
+                // turn may start again) are said in its carry-on: the
+                // history it goes on from shows them raised, never gone.
+                // Said before the carry-on is kept anywhere, so it goes
+                // wherever the carry-on goes; right after the hub's prompt,
+                // before anyone's words folded in, so the hub's words come
+                // first ([`folded_tag`]) and are told apart as the hub's
+                // ([`hub_prompt_rest`]).
+                if let Some(note) = self.withdrawn_asks_note(thread, &cut_turn, &applied.events).await {
+                    if let Some(again) = self.again.get_mut(thread).filter(|again| again.id == format!("{AGAIN}{seq}")) {
+                        let at = if again.text.is_char_boundary(prompt_len) { prompt_len } else { again.text.len() };
+                        again.text.insert_str(at, &format!("\n\n{note}"));
+                    }
+                }
+                // It waits in the queue for a resource and takes no turn
+                // until it has it: the carry-on waits in its queue in the
+                // record, first, for the turn the record starts then. A hub
+                // that restarts meanwhile loses none of it.
+                // So does one waiting for room (HC-R2): its carry-on then
+                // outlives a hub restart before the room comes.
+                if matches!(applied.output, Output::Queued { .. }) {
+                    self.keep_room_wait_carry_on(thread, seq).await;
+                }
+                if let Some(folded) = &behind {
+                    self.requeue(thread, format!("cut-behind:{thread}:{seq}"), folded, false, false).await;
+                }
+                if !channel.is_empty() {
+                    self.fold(thread, channel).await;
+                }
+                self.cut_from.insert(thread.clone(), seq);
+                self.account_ends_upto(thread, Some(seq));
+                // Its carry-on, held in memory to be handed, is kept on
+                // disk until its node begins it (HC-R2): a hub stopped
+                // first loses none of it.
+                self.hold_pickup(thread, seq, &reason_kept).await;
+                true
+            }
+            Err(_) => {
+                // Not cut: what was folded in waits as it did, and the
+                // carry-on made for it says nothing of a later one that
+                // reuses its id.
+                self.clear_steered(thread, &format!("{AGAIN}{seq}"));
+                match behind {
+                    Some(folded) => self.again.insert(thread.clone(), folded),
+                    None => self.again.remove(thread),
+                };
+                false
+            }
+        }
+    }
+
+    /// What a turn's carry-on says of the asks of pill's its cut withdrew
+    /// (`events`, the cut's, of `thread`'s turn `turn`): each by id and
+    /// title, in id order; `None` when it withdrew none. The harness's own
+    /// requests are its own, never raised by the agent: not said. An ask
+    /// the cut's events withdrew as a side effect elsewhere (another
+    /// thread's, or another turn's) is not this turn's: not said either.
+    async fn withdrawn_asks_note(&self, thread: &ThreadId, turn: &pill_proto::TurnId, events: &[Event]) -> Option<String> {
+        let withdrawn = || events.iter().filter(|event| event.kind == EventKind::AskWithdrawn && event.row.kind == RowKind::Ask);
+        let ids: Vec<String> = withdrawn().map(|event| event.row.id.clone()).collect();
+        // Those whose item the record holds for this carry-on.
+        let cut_held: BTreeSet<String> = withdrawn().filter(|event| event.detail["cut"] == true).map(|event| event.row.id.clone()).collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let read = self
+            .record
+            .read(move |store| {
+                let mut asks = Vec::new();
+                for id in &ids {
+                    asks.extend(store.find::<Ask>(id)?);
+                }
+                Ok(asks)
+            })
+            .await;
+        let asks = match read {
+            Ok(asks) => asks,
+            Err(err) => {
+                eprintln!("pill-hub: the asks a cut of {thread} withdrew were not read, so its carry-on does not name them: {err}");
+                return None;
+            }
+        };
+        withdrawn_asks_said(asks.into_iter().filter(|ask| ask.thread.as_ref() == Some(thread) && ask.turn.as_ref() == Some(turn)).collect(), &cut_held)
+    }
+
+    /// Notes the thread's run once more of a sign-in, run again by cutting
+    /// `cut` ([`Runner::signed_in_again`]): the turn the record runs or
+    /// queues it as, read now the cut is applied; or, with none yet (it
+    /// waits for a resource), the record's next after `cut`.
+    pub(super) async fn signed_in_again_after(&mut self, thread: &ThreadId, cut: Option<pill_proto::TurnId>) {
+        let next = self.thread(thread).await.and_then(|row| row.turn);
+        if let Some(again) = sign_in_again_of(next, cut) {
+            self.signed_in_again.insert(thread.clone(), again);
+        }
+    }
+
+    /// Why Antigravity cannot run `model` for a turn, as it is signed in now
+    /// ([`validate_antigravity_model`]); `None` for any other harness, no
+    /// model, or one it runs. On pill-router or its own account (or nothing
+    /// set up, the environment's broker leasing one) a turn runs on an
+    /// account; on an API provider, through the gateway.
+    pub(super) async fn antigravity_model_refusal(&self, harness: &str, model: Option<&str>) -> Option<String> {
+        if pill_proto::api::harness_id(harness) != "antigravity" {
+            return None;
+        }
+        let model = model?.to_owned();
+        let wanted = model.clone();
+        let (workspace, accounts, row, models) = self
+            .record
+            .read_fast(move |store| Ok((store.find::<Workspace>(WORKSPACE_KEY)?, store.all::<pill_proto::Account>()?, store.find::<pill_proto::Model>(&wanted)?, store.all::<pill_proto::Model>()?)))
+            .await
+            // Unread, never judged against nothing: the turn's start reads
+            // its sign-in next, and waits for the record if it cannot.
+            .ok()?;
+        let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
+        let routing = workspace.map(|w| w.routing).unwrap_or_default();
+        let auth = match pill_proto::api::harness_auth(harness, &routing, &accounts) {
+            pill_proto::api::EffectiveAuth::Api { .. } => wire::TurnAuth::Api,
+            pill_proto::api::EffectiveAuth::Account { .. } | pill_proto::api::EffectiveAuth::PillRouter | pill_proto::api::EffectiveAuth::NotSetUp => wire::TurnAuth::Account { grant: None },
+        };
+        validate_antigravity_model(harness, Some(&model), &auth, &routing, &accounts, row.as_ref(), &models, pill_router.as_ref()).err()
+    }
+
+    /// What a lease for `harness`'s turn is asked with: the routing, the
+    /// accounts, and the harness's own name for `model` on its account.
+    /// A record that cannot be read gives its error, never empty routing
+    /// and accounts: read as nothing, Antigravity would look to be on the
+    /// environment's broker, or on nothing, and its grant be taken back.
+    pub(super) async fn lease_context(&self, harness: &str, model: Option<String>, effort: Option<&str>) -> Result<(pill_proto::Routing, Vec<pill_proto::Account>, Option<String>), crate::record::RecordError> {
+        let wanted = model.clone();
+        let (routing, accounts, row) = self
+            .record
+            .read_fast(move |store| {
+                let row = match &wanted {
+                    Some(name) => store.find::<pill_proto::Model>(name)?,
+                    None => None,
+                };
+                Ok((store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.routing).unwrap_or_default(), store.all::<pill_proto::Account>()?, row))
+            })
+            .await?;
+        let on_account = pill_proto::api::harness_auth(harness, &routing, &accounts).account().and_then(|name| accounts.iter().find(|a| a.name == name));
+        let named = model_named_for(model.as_deref(), effort, harness, &wire::TurnAuth::Account { grant: None }, row.as_ref(), on_account);
+        Ok((routing, accounts, named))
+    }
+
+    /// Asks the grant broker for a lease for `node`, off this loop: one at a
+    /// time for a node, every thread that waits on it dispatched again when
+    /// it is answered ([`Msg::Leased`]).
+    pub(super) fn ask_lease(&mut self, node: NodeId, thread: ThreadId, message: String, harness: String, request: crate::grant_broker::LeaseRequest) {
+        self.chunked.preps.hop(&thread, Hop::LeaseAsked);
+        let waiting = self.leasing.entry(node.clone()).or_default();
+        let asked = !waiting.is_empty();
+        match waiting.iter_mut().find(|(t, _, _)| *t == thread) {
+            Some(waits) => {
+                waits.1 = message;
+                waits.2 = harness;
+            }
+            None => waiting.push((thread, message, harness)),
+        }
+        if asked {
+            return;
+        }
+        let tx = self.tx.clone();
+        // pill-router changed, switched off or disconnected since the lease
+        // was found needed: answered as refused, so no thread waits on it.
+        let Some(broker) = self.grants.broker_for(&request.source) else {
+            let result = Err(crate::grants::stale_lease());
+            let _ = tx.send(Msg::Leased { node, request, result });
+            return;
+        };
+        tokio::spawn(async move {
+            let result = broker.lease(&request).await;
+            let _ = tx.send(Msg::Leased { node, request, result });
+        });
+    }
+
+    /// Whether `thread` still runs and `message` is still the one it is to run.
+    pub(super) async fn still_waits(&self, thread: &ThreadId, message: &str) -> bool {
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return false };
+        let next = self.again.get(thread).map(|m| m.id.clone()).or_else(|| row.queued.first().map(|m| m.id.clone()));
+        next.as_deref() == Some(message)
+    }
+
+    /// The grant broker answered a lease asked for `node`: the threads that
+    /// waited on it are dispatched again. Where it gave none, the thread
+    /// that asked waits and asks again where it is worth it, or its turn is
+    /// refused; the others ask for their own.
+    pub(super) async fn on_leased(&mut self, node: NodeId, request: crate::grant_broker::LeaseRequest, result: Result<crate::grant_broker::Lease, crate::grant_broker::LeaseError>) {
+        use crate::grant_broker::LeaseError;
+        let waiting = self.leasing.remove(&node).unwrap_or_default();
+        let taken = self.grants.lease_taken(&node, &request, result, self.clock.now());
+        for (at, (thread, message, harness)) in waiting.into_iter().enumerate() {
+            self.chunked.preps.hop(&thread, Hop::Leased);
+            match &taken {
+                Ok(_) => self.dispatch(&thread, None, false).await,
+                Err(_) if at > 0 => self.dispatch(&thread, None, false).await,
+                Err(_) if !self.still_waits(&thread, &message).await => {
+                    self.lease_held.remove(&thread);
+                    self.clear_lease_wait(&thread, None).await;
+                }
+                Err(LeaseError::Retryable { retry_after, message: why, no_eligible, broker_transient }) => {
+                    let refused = LeaseRefusal { harness: &harness, retry_after: *retry_after, why, no_eligible: *no_eligible, broker_transient: *broker_transient };
+                    self.hold_lease(&thread, &message, refused).await
+                }
+                Err(err @ LeaseError::Permanent { .. }) => {
+                    self.lease_held.remove(&thread);
+                    self.lease_wait_said.remove(&thread);
+                    // Every account it could lease failed this turn at a
+                    // limit (the last pooled account's quota, say): not a dead
+                    // end. The turn fails saying so, with the limit it hit
+                    // as it said it, so a hub restarted after reads it as a
+                    // limit (and its reset) and watches the thread again; and
+                    // its harness's watch resumes it once an account is
+                    // leased again. Every account failing on anything else
+                    // (turned away, a refused token) is no limit: it fails
+                    // with what the broker said, and is not watched.
+                    let limit = err.message().contains(crate::grants::EVERY_ACCOUNT_FAILED).then(|| self.grants.turn_limit(thread.as_str())).flatten();
+                    let why = match &limit {
+                        Some(limit) => {
+                            eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease ({err}); every one it could lease is at a usage limit");
+                            every_account_limited(&limit.reason)
+                        }
+                        None => err.to_string(),
+                    };
+                    self.fail_turn(&thread, &message, &why).await;
+                    if let Some(limit) = limit {
+                        self.watch_stopped(&thread, 0, &limit.reason, true, Some(limit.at)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A turn waits for a lease the broker could not give yet, and asks
+    /// again after what it said to wait (else the hub's interval), within
+    /// the tries and the time any turn at a limit is given: past them, it is
+    /// refused.
+    /// Its screen shows it waiting meanwhile (`hub.lease_wait`): for which
+    /// harness, why, how many times it was refused and when it asks again.
+    pub(super) async fn hold_lease(&mut self, thread: &ThreadId, message: &str, refused: LeaseRefusal<'_>) {
+        let LeaseRefusal { harness, retry_after, why, no_eligible, broker_transient } = refused;
+        let now = self.clock.now();
+        let before = self.lease_held.get(thread).filter(|held| held.message == message).cloned();
+        let attempts = before.as_ref().map_or(0, |held| held.attempts) + 1;
+        let since = before.as_ref().map_or(now, |held| held.since);
+        let held_for = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
+        if attempts > self.config.retry_tries_most || held_for >= self.config.retry_for_most_ms {
+            self.lease_held.remove(thread);
+            self.lease_wait_said.remove(thread);
+            let why = format!("Antigravity's account could not be leased: {why} (asked {} times over {}s)", attempts - 1, held_for / 1_000);
+            self.fail_turn(thread, message, &why).await;
+            // No capacity to lease is a limit like any other: watched.
+            self.watch_stopped(thread, 0, &why, true, None).await;
+            return;
+        }
+        let most = Duration::from_millis(self.config.retry_most_ms);
+        let least = Duration::from_millis(self.config.retry_least_ms).min(most);
+        let wait = retry_after.unwrap_or(Duration::from_millis(self.config.retry_ms)).min(most).max(least);
+        let until = now + wait.as_millis() as Millis;
+        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, for_gateway: false });
+        eprintln!("pill-hub: thread {thread} waits for an Antigravity lease ({why}); asking again in {}s (attempt {attempts})", wait.as_secs());
+        self.later(wait, Msg::LeaseRetry { thread: thread.clone(), message: message.to_owned() });
+        let shown = pill_proto::LeaseWait {
+            harness: pill_proto::api::harness_id(harness),
+            kind: lease_wait_kind(why, no_eligible, broker_transient),
+            reason: lease_wait_reason(why),
+            since,
+            retry_at: Some(until),
+            reset_at: retry_after.map(|d| now.saturating_add(Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX))).filter(|reset| *reset > until),
+            attempt: attempts,
+        };
+        if let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) {
+            self.lease_waiting(thread, row.turn.as_ref(), shown).await;
+        }
+        self.watch_held(thread).await;
+    }
+
+    /// Time to ask again for the lease `thread`'s turn waits on.
+    pub(super) async fn on_lease_retry(&mut self, thread: ThreadId, message: String) {
+        match self.lease_held.get_mut(&thread) {
+            Some(held) if held.message == message => held.until = 0,
+            _ => return,
+        }
+        self.dispatch(&thread, None, false).await;
+    }
+
+    /// Whether the turn `ended` is older than the one a thread's node was
+    /// last handed: that one was handed for another turn of the record's.
+    /// An end that names no turn, or a hand-over that names none, is taken
+    /// as the handed turn's.
+    pub(super) fn handed_later(&self, thread: &ThreadId, ended: Option<&str>) -> bool {
+        match (self.handed.get(thread).and_then(|(_, _, _, turn)| turn.as_deref()), ended) {
+            (Some(handed), Some(ended)) => handed != ended,
+            _ => false,
+        }
+    }
+
+    /// Whether the thread's node was handed the turn the record runs now
+    /// (`running`): a hand-over noted for another turn is stale, as a cut
+    /// turn's is once the record lets its carry-on in as a turn of its own,
+    /// until that one is handed in turn. One that names no turn, or no turn
+    /// to match, is taken as the running turn's.
+    pub(super) fn handed_running(&self, thread: &ThreadId, running: Option<&str>) -> bool {
+        self.handed.get(thread).is_some_and(|(_, _, _, handed)| handed_for(handed.as_deref(), running))
+    }
+
+    /// A turn ended: the next queued message, if there is one, asks for
+    /// the next turn.
+    pub(super) async fn after_turn(&mut self, thread: &ThreadId) {
+        self.waiting.remove(thread);
+        self.sandbox_said.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.busy.remove(thread);
+        self.handed.remove(thread);
+        self.compacting.remove(thread);
+        self.compacting_let_go.remove(thread);
+        self.want(thread).await;
+    }
+
+    /// The node a thread's turn runs on. A thread that lives on a node
+    /// runs there and nowhere else. A new thread goes to the node named
+    /// like the place the record put it at, or else to the connected node
+    /// with the fewest turns in hand.
+    /// A node withheld (its place is off, or it is paused) takes no thread.
+    /// `flexible`: the place is one the hub made for a machine and nothing
+    /// keeps the thread there, so with that machine away it runs at the
+    /// least busy connected one of `fallback` (the places its project, its
+    /// role and its reach allow), whose place is answered beside the node;
+    /// with none of those connected, it waits.
+    /// A machine that does not reach its work (`machines`) never runs it,
+    /// however it is come to: the one it lives on (its project sealed
+    /// since), its place's, one named like its place, or any connected one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn node_for(&self, view: &ThreadView, place: Option<&str>, place_node: Option<&NodeId>, flexible: bool, fallback: &[(PlaceId, NodeId)], withheld: &[NodeId], machines: &MachineReach) -> Option<(NodeId, Option<PlaceId>)> {
+        self.node_among(view, place, place_node, flexible, fallback, withheld, &|node| machines.reaches(node))
+    }
+
+    /// Why [`Runner::node_for`] found no machine, when reach alone kept
+    /// it from one: a connected machine it would have sent the turn to
+    /// (not withheld nor revoked) does not reach its work. The machine the
+    /// thread is bound to (the one it lives on, its place's, one named like
+    /// its place) by name; any other (a flexible place's fallback, or any
+    /// connected machine) by none. `None` when it would wait whatever
+    /// reach said: nothing connected, all withheld, or a flexible place's
+    /// machine away with none of its fallback places connected (those
+    /// places are what it may run at; a connected machine at none of them
+    /// is no machine it would ever be sent to).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn unreached_why(&self, view: &ThreadView, place: Option<&str>, place_node: Option<&NodeId>, flexible: bool, fallback: &[(PlaceId, NodeId)], withheld: &[NodeId], machines: &MachineReach) -> Option<String> {
+        const NONE_REACHES: &str = "no connected machine reaches its work";
+        let paired = self.keys.nodes();
+        let (node, moved) = self.node_among(view, place, place_node, flexible, fallback, withheld, &|_| true)?;
+        if machines.reaches(&node) {
+            return None;
+        }
+        // Bound to it by living there, its place or its place's name,
+        // rather than any (or a fallback place's) connected machine.
+        let named = place.is_some_and(|place| paired.iter().any(|n| !n.revoked && n.name == place && n.id == node));
+        let bound = moved.is_none() && (view.node.as_ref() == Some(&node) || place_node == Some(&node) || named);
+        match bound {
+            true => {
+                let name = paired.into_iter().find(|n| n.id == node).map(|n| n.name).unwrap_or_else(|| node.to_string());
+                Some(format!("{name} does not reach its work"))
+            }
+            false => Some(NONE_REACHES.into()),
+        }
+    }
+
+    /// [`Runner::node_for`], with which machines reach the work (`reaches`)
+    /// given.
+    #[allow(clippy::too_many_arguments)]
+    fn node_among(&self, view: &ThreadView, place: Option<&str>, place_node: Option<&NodeId>, flexible: bool, fallback: &[(PlaceId, NodeId)], withheld: &[NodeId], reaches: &dyn Fn(&NodeId) -> bool) -> Option<(NodeId, Option<PlaceId>)> {
+        let paired = self.keys.nodes();
+        let jobs = |node: &NodeId| withheld.contains(node) || !reaches(node);
+        if let Some(node) = &view.node {
+            return (self.outbox.connected(node) && !jobs(node)).then(|| (node.clone(), None));
+        }
+        // A place that names its node runs its threads there and nowhere
+        // else, unless it is a machine's own place the thread is not kept
+        // to: then, with that machine away, the least busy connected place
+        // it may run at, or none.
+        if let Some(node) = place_node {
+            if self.outbox.connected(node) && !jobs(node) {
+                return Some((node.clone(), None));
+            }
+            if !flexible {
+                return None;
+            }
+            return fallback
+                .iter()
+                .filter(|(_, node)| self.outbox.connected(node) && !jobs(node) && paired.iter().any(|known| &known.id == node && !known.revoked))
+                .min_by_key(|(place, node)| (self.busy.values().filter(|holder| *holder == node).count(), place.clone()))
+                .map(|(place, node)| (node.clone(), Some(place.clone())));
+        }
+        // Only a place that names no node is matched to one by its name.
+        if let Some(place) = place {
+            if let Some(named) = paired.iter().find(|node| !node.revoked && node.name == place) {
+                return (self.outbox.connected(&named.id) && !jobs(&named.id)).then(|| (named.id.clone(), None));
+            }
+        }
+        self.outbox
+            .nodes()
+            .into_iter()
+            .filter(|node| paired.iter().any(|known| &known.id == node && !known.revoked) && !jobs(node))
+            .min_by_key(|node| (self.busy.values().filter(|holder| *holder == node).count(), node.clone()))
+            .map(|node| (node, None))
+    }
+
+    /// The hub's skills a turn of `row` sent to `node` is given
+    /// ([`crate::hub_skills::resolve`]), where it runs: in its cloud
+    /// sandbox, in an Isolated VM on `node`, or on `node`. Only for a node
+    /// or link that takes them; noted for it as what it may read
+    /// ([`crate::hub_skills::SkillGrants`]). A record that cannot be read
+    /// gives none.
+    pub(super) async fn turn_skills(&self, row: &Thread, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedSkill> {
+        if !self.skill_grants.speaks(node) {
+            return Vec::new();
+        }
+        let provider = provider.filter(|_| in_sandbox);
+        let runtime = crate::hub_skills::turn_runtime(node, in_sandbox, provider, vm);
+        let (at, on) = (row.clone(), runtime.clone());
+        let skills = match self.record.read_fast(move |store| crate::hub_skills::resolve(store, &at, on.as_ref())).await {
+            Ok(skills) => skills,
+            Err(err) => {
+                eprintln!("pill-hub: the skills for a turn of {} could not be read, so it is given none: {err}", row.id);
+                Vec::new()
+            }
+        };
+        self.skill_grants.give(node, &row.id, runtime.as_ref(), &skills);
+        skills
+    }
+
+    /// The hub's MCP servers a turn of `row` sent to `node` may use
+    /// ([`crate::mcp_proxy::resolve`]), where it runs, as [`Self::turn_skills`]
+    /// works its skills out: only for a node or link that takes them, each
+    /// `local` where the turn runs on the server's own host (never in a
+    /// sandbox or a VM). Noted for it, so the hub passes on its calls to
+    /// those alone ([`crate::mcp_proxy::McpHub::give`]). A record that
+    /// cannot be read gives none.
+    pub(super) async fn turn_mcp_servers(&self, row: &Thread, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
+        if !self.mcp_hub.speaks(node) {
+            self.mcp_hub.give(node, &row.id, None, None, &[]);
+            return Vec::new();
+        }
+        let provider = provider.filter(|_| in_sandbox);
+        let runtime = crate::hub_skills::turn_runtime(node, in_sandbox, provider, vm);
+        let in_place = !in_sandbox && !vm;
+        // Integrations' MCP servers too (Bridge 1, `crate::mcp_proxy::Bridge`).
+        let servers = match self.mcp_hub.resolve_turn(row, runtime.as_ref(), node, in_place).await {
+            Ok(servers) => servers,
+            Err(err) => {
+                eprintln!("pill-hub: the MCP servers for a turn of {} could not be read, so it is given none: {err}", row.id);
+                Vec::new()
+            }
+        };
+        // With the turn it is for: its harness may reach them before the
+        // turn's start is written (its first `initialize`).
+        self.mcp_hub.give(node, &row.id, row.turn.as_ref(), runtime.as_ref(), &servers);
+        servers
+    }
+
+    /// The record says a thread's turn has started: send it to its node.
+    /// `fresh` when the record has only now started it; otherwise the hub
+    /// is looking again at a turn it may have sent before.
+    ///
+    /// Only what says whether there is anything to send is looked at here
+    /// ([`Runner::dispatch_due`]: its row, by key). What the turn needs
+    /// from the record ([`ready_bounded`], its project's or the owner's
+    /// pulse) is read off this loop ([`Runner::prepare_dispatch`]), and the
+    /// turn placed and handed once it is back, looked at again as the
+    /// record is then ([`Runner::on_prepared`]). So nothing of the turn is
+    /// sent when this returns.
+    ///
+    /// One asked for while its thread's turn is being prepared already (a
+    /// lease or a sandbox come, a reconcile, a retry) reads nothing and
+    /// starts nothing: the one under way answers for both.
+    pub(super) async fn dispatch(&mut self, thread: &ThreadId, runs: Option<Runs>, fresh: bool) {
+        if self.chunked.preps.join(thread, runs.as_ref(), fresh) {
+            return;
+        }
+        // A rewind holds the thread: the turn is sent once it lets go,
+        // unless the rewind was taken (which stops it).
+        if crate::rewinds::holds(thread) {
+            crate::rewinds::defer(thread, fresh);
+            return;
+        }
+        let began = std::time::Instant::now();
+        let ask = PrepAsk { runs, fresh, ..PrepAsk::default() };
+        match Box::pin(self.dispatch_due(thread, fresh, None)).await {
+            Look::Due(due) => self.prepare_dispatch(thread, *due, ask),
+            Look::Waits => {}
+            Look::Nothing => self.let_go_of_prep(thread).await,
+            Look::Unread(why) => {
+                let _ = self.look_again(thread, None, false, ask, &why);
+            }
+        }
+        // One thread's dispatch that held the loop past `SLOW_DISPATCH_MS`
+        // is said, with the thread and how long: whatever else waited, it
+        // waited on this.
+        if let Some(line) = slow_step("dispatch step", thread, began.elapsed()) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// A rewind let go of the thread: a turn whose sending it put off is
+    /// sent now, unless the record took the rewind; and whatever waits is
+    /// asked for.
+    ///
+    /// One taken with a stop kept to go behind a start sent again
+    /// ([`Runner::keep_for_waiting`]) sends that start no more: the stop is
+    /// told now, to the node that may have the turn from before.
+    pub(super) async fn on_rewind_ended(&mut self, thread: ThreadId, applied: bool) {
+        if !applied {
+            if let Some(fresh) = crate::rewinds::take_deferred(&thread) {
+                self.dispatch(&thread, None, fresh).await;
+            }
+        } else if self.chunked.preps.waits_resent(&thread) {
+            self.let_go_of_prep(&thread).await;
+        }
+        self.want(&thread).await;
+    }
+
+    /// Whether `thread`'s turn is to be sent now, judged from its row alone
+    /// and what the hub holds of it: before anything more is read for it,
+    /// and again once that is back. [`Look::Nothing`] where there is nothing
+    /// to send: it runs no turn, has a turn open on its node, or its
+    /// message is with its node already, unanswered.
+    ///
+    /// `prepared`: what the turn was prepared for, when it was: a message
+    /// gone since (cancelled) with nothing of the turn handed leaves it
+    /// nothing to run, and it ends, as one the record starts with no
+    /// message does.
+    async fn dispatch_due(&mut self, thread: &ThreadId, fresh: bool, prepared: Option<&PrepKey>) -> Look {
+        let id = thread.clone();
+        let read = self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await;
+        #[cfg(test)]
+        let read = if prep_gate::fails(thread) { Err(crate::record::RecordError::Store("refused for a test".into())) } else { read };
+        let row = match read {
+            Ok(Some(row)) => row,
+            Ok(None) => return Look::Nothing,
+            Err(err) => return Look::Unread(err.to_string()),
+        };
+        if row.state != ThreadState::Running {
+            return Look::Nothing;
+        }
+        // Run again after a passing provider fault, and its spread wait
+        // not over: handed over when it is (`Msg::ResumeDue`).
+        if self.resume_after.get(thread).is_some_and(|due| *due > tokio::time::Instant::now()) {
+            return Look::Waits;
+        }
+        // Its wait over, and handed by anything else before its own wake
+        // ([`Runner::on_resume_due`]): a run again bound to an epoch is
+        // checked against it here too, never let past a fence.
+        if let Some(epoch) = self.resume_epochs.get(thread).cloned() {
+            if self.resume_fenced(&row, &epoch.claims).await {
+                Box::pin(self.fence_resumed(thread)).await;
+                return Look::Nothing;
+            }
+        }
+        self.clear_resume_wait(thread);
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        // A turn that was cut runs again first.
+        let Some(message) = self.again.get(thread).cloned().or_else(|| row.queued.first().cloned()) else {
+            // Started with nothing to say to it. When the hub is looking
+            // again, the message has been handed over and the node is about
+            // to show the turn. When the record has only now started it,
+            // there is nothing to run.
+            let gone = prepared.is_some_and(|key| key.turn == row.turn) && !sent_for_turn(&view.sent, row.turn.as_ref());
+            if (fresh || gone) && !view.turn_open {
+                self.end_turn(thread, format!("turn-ended:{thread}:empty:{}", self.record.revision()), HowEnded::Completed, None).await;
+            }
+            return Look::Nothing;
+        };
+        // Started by the record itself as it let the thread in from its
+        // queue (its place cancelled, room or a resource come), on words
+        // held until someone acts (a durable hold, [`Runner::kept_hold`]:
+        // a fenced pickup's, a stop's): nothing is handed. The turn ends at
+        // once, the words left held in its queue (R2-P2-1 a), and what it
+        // was let in with is given back; its end asks for no other, the
+        // hold holding `want` back. A refusal alone (a pickup parked for
+        // its node, one with no node there) is no hold: its turn goes on to
+        // wait for a node as any does, keeping what it holds (R2c-1).
+        if fresh && !view.turn_open && !self.again.contains_key(thread) && Box::pin(self.kept_hold(thread, &row)).await {
+            let turn = row.turn.as_ref().map(ToString::to_string).unwrap_or_default();
+            eprintln!("pill-hub: thread {thread}'s turn started on words held until someone acts; nothing is handed");
+            // A resource it was let in with is given back: no turn uses it.
+            Box::pin(self.let_go_of_resources(thread, false)).await;
+            self.end_turn(thread, format!("turn-ended:{thread}:{turn}:held"), HowEnded::Interrupted, Some("its words wait for someone to act on the thread".into())).await;
+            return Look::Nothing;
+        }
+        // Handed to the node before, for this turn, and the hub never heard
+        // that it was taken: the same frame again, which the node does once.
+        let handed = {
+            let (sent_turn, sent) = sent_parts(&view.sent);
+            sent == message.id && (sent_turn.is_none() || sent_turn.map(str::to_owned) == row.turn.as_ref().map(|turn| turn.to_string()))
+        };
+        // A turn is running in it: this message, if it is not that turn's,
+        // waits for the turn to end; and if it is, its node has it and runs
+        // it already. Never handed again (nor leased again) while it runs: a
+        // second lease for the same message would be what its failure is
+        // blamed on, though its process runs on the first. A turn whose end
+        // the node never says is closed by the node's own watch, and then
+        // this message goes as any other.
+        if view.turn_open {
+            return Look::Nothing;
+        }
+        // The hub's carry-on parked in its queue for its node or sandbox
+        // (HC-R2), let out by anything but its node's return (someone's new
+        // message lifting its refusal, the routing changing, room or a
+        // resource coming) with somewhere to run it: checked by the claims
+        // kept with it as it parked, never handed past its fence (Review 2b
+        // Minor 4). Fenced ([`Runner::fence_parked`]), its turn ends, saying
+        // why. A pure carry-on leaves its queue for good, and what waits
+        // behind it (the message that let it out) runs after, as any does.
+        // One with someone else's words folded in (a peer's steer) loses
+        // only the hub's prompt: those words stay at the head, held until
+        // someone acts ([`Runner::kept_hold`]), and a message queued before
+        // that hold was written waits behind them. A person's words waiting
+        // bypass the fence, as ever ([`pickup_fenced`]).
+        if !handed && !self.again.contains_key(thread) {
+            let parked = view.pending_recovery.as_deref().filter(|pending| pending.parked && !pending.unstarted && pending.queued.as_deref() == Some(message.id.as_str())).cloned();
+            if let Some(parked) = parked {
+                if Box::pin(self.pickup_fenced_now(&row, &parked)).await {
+                    Box::pin(self.fence_parked(thread, &row)).await;
+                    return Look::Nothing;
+                }
+            }
+        }
+        // Its context being compacted first by a turn of the hub's own: the
+        // message waits for that turn's end ([`compaction`]).
+        if self.compaction_holds(thread, row.turn.as_ref()) {
+            return Look::Nothing;
+        }
+        // Sent on the connection its node has now, for this very turn, and
+        // not yet answered: never prepared, nor sent, a second time. What an
+        // earlier connection was sent may never have arrived.
+        let turn = row.turn.as_ref().map(ToString::to_string);
+        if self.handed.get(thread).is_some_and(|(to, on, sent, of)| *sent == message.id && *of == turn && self.outbox.connection(to) == Some(*on)) {
+            return Look::Nothing;
+        }
+        Look::Due(Box::new(Due { row, view, message, handed }))
+    }
+
+    /// Reads what `thread`'s turn needs of the record off this loop, a few
+    /// turns at once ([`prepared_at_once`]), and has the loop hand it once
+    /// it is read ([`Runner::on_prepared`]): however long that takes, the
+    /// loop takes everything else meanwhile.
+    ///
+    /// The turn's context and opening ([`ready_bounded`]) is read on the
+    /// short-read readers, so it never waits behind the long reads that
+    /// can hold every reader of the shared queue (`record_rows`, a broad
+    /// `since`): every row it reads is one by key, its own project's by
+    /// their index (its wiki's index among them), or a small config table.
+    /// Only a thread whose turn reads every contact ([`reads_contacts`]: a
+    /// contact's conversation) is read again on the shared queue; the
+    /// owner's assistant and his line find his contact by its index. Its
+    /// optional context ([`read_context`]) is on the shared queue too, and
+    /// left out where it takes too long. The reads
+    /// [`Runner::dispatch_prepared`] makes after it are bounded
+    /// (`allowed_threads_of`, `turn_channel` and its facts but for a
+    /// contact's message, `active_duplicate_block`, the tool list), but for
+    /// a group's `group_note`.
+    fn prepare_dispatch(&mut self, thread: &ThreadId, due: Due, mut ask: PrepAsk) {
+        ask.reask = false;
+        let now = self.clock.now();
+        let offered = offered_by(&self.tools, thread);
+        let default_harness = self.config.harness.clone();
+        let plugins = self.tools.agents_catalog();
+        let (record, transcripts, id, runs) = (self.record.clone(), self.transcripts.clone(), thread.clone(), ask.runs.clone());
+        // Foreseen, not known until it is placed: a turn that turns out
+        // otherwise reads its context again then.
+        let fresh = due.view.opening.is_empty() || due.row.rotation.is_pending() || due.view.owes_carryover() || self.transcripts.session_purge_owed(thread);
+        let context = ContextAsk { fresh, last: self.project_pulse_sent.get(thread).cloned(), last_cross: self.cross_pulse_sent.get(thread).copied(), at: now, asked: relevance_query(&due.message) };
+
+        let turn = due.row.turn.as_ref().map(ToString::to_string);
+        let preps = &mut self.chunked.preps;
+        if preps.hops.get(thread).is_none_or(|hops| hops.turn != turn) {
+            preps.turn_started(thread, turn.as_deref(), 0);
+        }
+        if let Some(hops) = preps.hops.get_mut(thread) {
+            hops.preps += 1;
+        }
+        preps.generation += 1;
+        let generation = preps.generation;
+        let (room, shared_room, pulse_room) = (preps.room.clone(), preps.shared_room.clone(), preps.pulse_room.clone());
+        let mut told = PrepTold { tx: preps.tx.clone(), done: Some((thread.clone(), generation)) };
+        let read = async move {
+            let Ok(room) = room.acquire_owned().await else { return Err("the hub is stopping".to_owned()) };
+            let reads = async {
+                let (fast_id, fast_runs, fast_offered, fast_harness, fast_plugins) = (id.clone(), runs.clone(), offered.clone(), default_harness.clone(), plugins.clone());
+                let read = record
+                    .read_fast(move |store| {
+                        // Its room is its reader's: given back once the read
+                        // is over, though nobody waits for it any more.
+                        let _room = room;
+                        let read = (prep_basis(store, &fast_id)?, ready_bounded(store, &fast_id, fast_runs, now, &fast_offered, fast_harness.as_deref(), &fast_plugins)?);
+                        #[cfg(test)]
+                        prep_gate::pass(&fast_id);
+                        Ok(read)
+                    })
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let (basis, ready) = match read {
+                    (basis, BoundedReady::Ready(ready)) => (basis, Some(ready)),
+                    (basis, BoundedReady::NoThread) => (basis, None),
+                    (_, BoundedReady::NeedsShared) => {
+                        let Ok(room) = shared_room.acquire_owned().await else { return Err("the hub is stopping".to_owned()) };
+                        record
+                            .read(move |store| {
+                                let _room = room;
+                                Ok((prep_basis(store, &id)?, ready(store, &id, runs, now, &offered, default_harness.as_deref(), &plugins)?.map(Box::new)))
+                            })
+                            .await
+                            .map_err(|err| err.to_string())?
+                    }
+                };
+                let context = match &ready {
+                    Some(ready) => Some(read_context(record, pulse_room, transcripts, ready.row.clone(), ready.on_assistant, context).await),
+                    None => None,
+                };
+                Ok(Prepared { basis, ready, context })
+            };
+            tokio::time::timeout(PREP_MOST, reads).await.unwrap_or_else(|_| Err(format!("the record did not answer within {}s", PREP_MOST.as_secs())))
+        };
+        let task = tokio::spawn(async move { told.tell(read.await.map_or_else(Got::Failed, |got| Got::Read(Box::new(got)))) }).abort_handle();
+        self.put_in_flight(thread, Prep { key: Some(PrepKey::of(&due)), ask, generation, joined: false, resent: due.handed, task });
+    }
+
+    /// Keeps `prep` as what is under way for `thread`, with what was kept
+    /// for its turn while it waited ahead of what `prep` holds.
+    fn put_in_flight(&mut self, thread: &ThreadId, mut prep: Prep) {
+        let preps = &mut self.chunked.preps;
+        if let Some(waiting) = preps.waiting.remove(thread) {
+            prep.ask.held.splice(0..0, waiting.held);
+        }
+        if let Some(before) = preps.flight.insert(thread.clone(), prep) {
+            before.task.abort();
+        }
+    }
+
+    /// The record could not be read for `thread`'s turn (`why`): it is
+    /// looked at again in a moment ([`unread_wait`]), held as being prepared
+    /// meanwhile, so nothing held for it is told early, and a store failing
+    /// for a moment never leaves it unsent. Past [`UNREAD_MOST`] looks it is
+    /// left to the stale sweep, what it was asked with given back.
+    fn look_again(&mut self, thread: &ThreadId, key: Option<PrepKey>, resent: bool, mut ask: PrepAsk, why: &str) -> Result<(), Box<PrepAsk>> {
+        ask.unread += 1;
+        if ask.unread > UNREAD_MOST {
+            eprintln!("pill-hub: thread {thread}'s turn could not be read for {UNREAD_MOST} times ({why}); it is left to the next look at running turns");
+            return Err(Box::new(ask));
+        }
+        let wait = unread_wait(ask.unread);
+        eprintln!("pill-hub: thread {thread}'s turn could not be read for ({why}); looked at again in {} ms", wait.as_millis());
+        let preps = &mut self.chunked.preps;
+        preps.generation += 1;
+        let generation = preps.generation;
+        let mut told = PrepTold { tx: preps.tx.clone(), done: Some((thread.clone(), generation)) };
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            told.tell(Got::LookAgain);
+        })
+        .abort_handle();
+        self.put_in_flight(thread, Prep { key, ask, generation, joined: false, resent, task });
+        Ok(())
+    }
+
+    /// What a thread's turn needs was read ([`Runner::prepare_dispatch`]):
+    /// it is handed, if it is still to be; and what came for it meanwhile
+    /// is told, behind it: kept while it still waits to be sent.
+    pub(super) async fn on_prepared(&mut self, done: PrepDone) {
+        let PrepDone { thread, generation, got } = done;
+        let Some(prep) = self.chunked.preps.done(&thread, generation) else { return };
+        let began = std::time::Instant::now();
+        match Box::pin(self.hand_prepared(&thread, prep, got)).await {
+            After::Tell(held) => self.tell_held(&thread, held).await,
+            After::Stopped(held) => Box::pin(self.tell_stopped(&thread, held)).await,
+            After::Keep(waiting) => Box::pin(self.keep_for_waiting(&thread, waiting)).await,
+            After::Again => {}
+        }
+        if let Some(line) = slow_step("dispatch step", &thread, began.elapsed()) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// Hands a turn that was prepared, judged again by the record as it is
+    /// now: still running, not stopped, not on its node already, the same
+    /// turn with the same message, and what it was prepared from unchanged.
+    /// Otherwise nothing of it is sent, or it is prepared again. Says what
+    /// becomes of what was held for it.
+    async fn hand_prepared(&mut self, thread: &ThreadId, prep: Prep, got: Got) -> After {
+        let Prep { key, mut ask, resent, .. } = prep;
+        // A rewind took hold of the thread as it was prepared: put off as
+        // one asked for now is ([`Runner::dispatch`]), what came for it kept.
+        if crate::rewinds::holds(thread) {
+            crate::rewinds::defer(thread, ask.fresh);
+            return keep_waiting(key, resent, ask.held);
+        }
+        let due = match Box::pin(self.dispatch_due(thread, ask.fresh, key.as_ref())).await {
+            Look::Due(due) => *due,
+            Look::Nothing => return After::Tell(ask.held),
+            Look::Waits => return keep_waiting(key, resent, ask.held),
+            Look::Unread(why) => return self.unread(thread, key, resent, ask, &why),
+        };
+        let now = PrepKey::of(&due);
+        // Sent before, for this very turn, and its message out of the queue
+        // since: its node took it (its answer read before its first piece
+        // was), and what heads the queue now is the next turn's. Watched, as
+        // a message taken is, should it have left for any other reason.
+        if let Some(sent) = key.as_ref().filter(|key| resent && key.turn == now.turn && key.message != now.message && !due.row.queued.iter().any(|queued| queued.id == key.message)) {
+            if !self.handed_over.contains_key(thread) {
+                self.watch_handed_over(thread, now.turn.as_ref().map(ToString::to_string), sent.message.clone());
+            }
+            return After::Tell(ask.held);
+        }
+        // Stopped before anything of it was sent (a stop its node was told
+        // of, having no turn to stop): never sent now.
+        let turn = now.turn.as_ref().map(ToString::to_string);
+        if !due.handed && turn.is_some() && self.asked_to_stop(thread, turn.as_deref()) {
+            Box::pin(self.stop_unsent(thread, turn.as_deref(), &due.message.id)).await;
+            return After::Stopped(ask.held);
+        }
+        // Another turn, or another message heads its queue.
+        if key.as_ref() != Some(&now) {
+            if key.is_some_and(|key| key.turn != now.turn) && !ask.reask {
+                ask.runs = None;
+            }
+            ask.again = 0;
+            self.prepare_dispatch(thread, due, ask);
+            return After::Again;
+        }
+        let got = match got {
+            Got::Read(got) if !ask.reask => *got,
+            // What the record said it runs on since is never passed over,
+            // however often it was prepared again.
+            Got::Read(_) | Got::LookAgain => {
+                self.prepare_dispatch(thread, due, ask);
+                return After::Again;
+            }
+            Got::Failed(why) => return self.unread(thread, key, resent, ask, &why),
+        };
+        if ask.again < PREP_AGAIN_MOST && self.basis_moved(thread, &got.basis).await {
+            ask.again += 1;
+            self.prepare_dispatch(thread, due, ask);
+            return After::Again;
+        }
+        let Some(ready) = got.ready else { return After::Tell(ask.held) };
+        self.chunked.preps.hop(thread, Hop::Prepared);
+        let handed = due.handed;
+        Box::pin(self.dispatch_prepared(thread, due, *ready, got.context)).await;
+        if !ask.held.is_empty() && self.still_to_start(thread, now.turn.as_ref()).await {
+            return keep_waiting(Some(now), handed, ask.held);
+        }
+        After::Tell(ask.held)
+    }
+
+    /// [`Runner::look_again`] of a turn that was being prepared: past its
+    /// looks, what was held for it is kept for when it is next sent.
+    fn unread(&mut self, thread: &ThreadId, key: Option<PrepKey>, resent: bool, ask: PrepAsk, why: &str) -> After {
+        match self.look_again(thread, key.clone(), resent, ask, why) {
+            Ok(()) => After::Again,
+            Err(ask) => keep_waiting(key, resent, ask.held),
+        }
+    }
+
+    /// Whether `thread`'s turn `turn` runs in the record with nothing of it
+    /// on its node's line: it was to be handed, and waits (for a lease, a
+    /// node or sandbox, the gateway, its sign-in's read, a handoff's brief).
+    /// Not one a compaction of the hub's own goes ahead of, which takes
+    /// what comes for it its own way ([`Runner::on_order`]).
+    async fn still_to_start(&self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>) -> bool {
+        let named = turn.map(ToString::to_string);
+        let sent = self.handed.get(thread).is_some_and(|(to, on, _, of)| *of == named && self.outbox.connection(to) == Some(*on));
+        if sent || self.compacting.contains_key(thread) || self.transcripts.view(thread).is_some_and(|view| view.turn_open) {
+            return false;
+        }
+        let id = thread.clone();
+        match self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await {
+            Ok(row) => row.is_some_and(|row| row.state == ThreadState::Running && row.turn.as_ref() == turn),
+            // Not known to be over: kept until it is, or it is sent.
+            Err(_) => true,
+        }
+    }
+
+    /// Keeps what came for `thread`'s turn as it was prepared while the turn
+    /// waits to be sent (`waiting`), rather than have it find no turn on a
+    /// node: a stop of a turn its node was sent before goes behind the
+    /// start sent again, never ahead of it, and a steer goes into this turn,
+    /// written down meanwhile ([`Runner::keep_on_disk`]).
+    ///
+    /// Not a steer of a turn with nowhere to run (no node, or a sandbox
+    /// still to be made): that may last, so its words are told now, and wait
+    /// in the thread's queue behind the turn's own message, where they show
+    /// (B67). Nor what another thread asked or answered: the turn's start
+    /// tells it what it is asked, and an answer is queued for good.
+    async fn keep_for_waiting(&mut self, thread: &ThreadId, waiting: Waiting) {
+        let Waiting { key, resent, held } = waiting;
+        let nowhere = self.waiting.contains_key(thread);
+        let (keep, now): (Vec<HeldEvent>, Vec<HeldEvent>) = held.into_iter().partition(|held| match held.event.kind {
+            EventKind::ThreadInterruptAsked => resent,
+            EventKind::ThreadSteered => !nowhere,
+            _ => false,
+        });
+        self.tell_held(thread, now).await;
+        if !keep.is_empty() {
+            self.chunked.preps.waiting.insert(thread.clone(), Waiting { key, resent, held: keep });
+            self.keep_on_disk(thread).await;
+        }
+    }
+
+    /// Writes down each steer kept for `thread`'s turn while it waits, as one
+    /// kept for a node away is: a hub that stops before the turn is sent
+    /// starts again with it. Not one only for the turn, which goes with it.
+    pub(super) async fn keep_on_disk(&mut self, thread: &ThreadId) {
+        let Some(waiting) = self.chunked.preps.waiting.get(thread) else { return };
+        let steers: Vec<(usize, Event)> = waiting.held.iter().enumerate().filter(|(_, held)| held.on_disk.is_none() && held.event.kind == EventKind::ThreadSteered && !ephemeral_of(&held.event.detail)).map(|(at, held)| (at, held.event.clone())).collect();
+        for (at, event) in steers {
+            let (turn, order) = Box::pin(self.steer_of(thread, &event)).await;
+            self.orders.keep(turn.as_deref(), &order);
+            if let Some(held) = self.chunked.preps.waiting.get_mut(thread).and_then(|waiting| waiting.held.get_mut(at)) {
+                held.on_disk = Some(crate::orders::frame_id(&order));
+            }
+        }
+    }
+
+    /// Whether what `thread`'s turn was prepared from (`basis`) has changed
+    /// since. Not where that cannot be read: the record judges where it is
+    /// placed all the same.
+    async fn basis_moved(&self, thread: &ThreadId, basis: &[u64]) -> bool {
+        let id = thread.clone();
+        self.record.read_fast(move |store| prep_basis(store, &id)).await.is_ok_and(|now| now != basis)
+    }
+
+    /// Tells what was held for `thread`'s running turn as it was prepared,
+    /// in the order it came.
+    async fn tell_held(&mut self, thread: &ThreadId, held: Vec<HeldEvent>) {
+        for HeldEvent { event, on_disk } in held {
+            // Told from here, it is written down again as it is kept or sent.
+            if let Some(frame) = on_disk {
+                self.orders.done(&frame);
+            }
+            Box::pin(self.told_running(thread, &event)).await;
+        }
+    }
+
+    /// Tells what was held for a turn of `thread` stopped before anything of
+    /// it was sent. A person's or a thread's words among it are never lost,
+    /// nor do they run by themselves, or the stop would not hold: queued,
+    /// they are held on disk, as words a stop kept are
+    /// ([`Runner::kept_hold`]), until someone acts on the thread. Where
+    /// other messages waited in its queue already, those run after a stop as
+    /// ever, and these with them.
+    async fn tell_stopped(&mut self, thread: &ThreadId, mut held: Vec<HeldEvent>) {
+        held.retain(|held| held.event.kind != EventKind::ThreadInterruptAsked);
+        if held.is_empty() {
+            return;
+        }
+        let ids = |row: Option<Thread>| row.map(|row| row.queued.into_iter().map(|queued| queued.id).collect::<Vec<_>>()).unwrap_or_default();
+        let waited = !ids(self.thread(thread).await).is_empty();
+        let kept = |view: Option<ThreadView>| view.and_then(|view| view.pending_recovery).filter(|pending| pending.kept);
+        let before = kept(self.transcripts.view(thread)).is_some();
+        // What another thread answered, queued as any answer is: its being
+        // queued, told of later, would read as someone acting.
+        let mut answers: Vec<String> = Vec::new();
+        for HeldEvent { event, on_disk } in held {
+            if let Some(frame) = on_disk {
+                self.orders.done(&frame);
+            }
+            if event.kind == EventKind::ThreadSteered {
+                // Queued as the hub puts a message back: no reason to run it.
+                let (turn, order) = Box::pin(self.steer_of(thread, &event)).await;
+                self.orders.keep(turn.as_deref(), &order);
+                self.kept.entry(thread.clone()).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
+                self.drain_kept_held(thread).await;
+            } else {
+                let had = ids(self.thread(thread).await);
+                Box::pin(self.told_running(thread, &event)).await;
+                answers.extend(ids(self.thread(thread).await).into_iter().filter(|id| !had.contains(id)));
+            }
+        }
+        if waited && !before {
+            return;
+        }
+        let Some(row) = self.thread(thread).await else { return };
+        if matches!(row.state, ThreadState::Running | ThreadState::Queued | ThreadState::Archived) {
+            return;
+        }
+        let Some(head) = row.queued.first() else { return };
+        let mut hold = kept(self.transcripts.view(thread)).map(|pending| *pending).unwrap_or_else(|| crate::transcripts::PendingRecovery {
+            turn: row.last_turn.as_ref().map(|last| last.turn.to_string()).unwrap_or_default(),
+            why: "a member's stop kept these words".into(),
+            kept: true,
+            // The one an event is still to tell of, where one is, is known
+            // for no one acting ([`Runner::someone_acted`]).
+            queued: answers.first().or(Some(&head.id)).cloned(),
+            by: Some(head.by.clone()),
+            ..Default::default()
+        });
+        hold.at = self.clock.now();
+        // More of them than the hold names: told apart by when they came.
+        if answers.iter().any(|id| hold.queued.as_ref() != Some(id)) {
+            hold.at += 1;
+        }
+        self.transcripts.set_durable(thread, Meta::PendingRecovery(Some(Box::new(hold)))).await;
+        self.refused.insert(thread.clone(), head.id.clone());
+    }
+
+    /// Lets go of what is being prepared or kept for `thread`: its node has
+    /// its turn, or the thread is put away. What was held is told now.
+    pub(super) async fn let_go_of_prep(&mut self, thread: &ThreadId) {
+        if let Some(gone) = self.chunked.preps.take(thread) {
+            self.tell_held(thread, gone.ask.held).await;
+        }
+    }
+
+    /// `turn`, which was being prepared for `thread` or waited with what was
+    /// kept for it, is over: nothing of it is sent, sent before or not. A
+    /// stop of it has nothing left to stop; the rest is told as what comes
+    /// for a turn that is over is. One asked for again meanwhile is looked
+    /// at afresh: that may have been for the thread's next turn.
+    pub(super) async fn prep_turn_ended(&mut self, thread: &ThreadId, turn: Option<&str>) {
+        let Some(LetGo { joined, mut ask, .. }) = self.chunked.preps.take(thread) else { return };
+        let mut held = std::mem::take(&mut ask.held);
+        held.retain(|held| held.event.kind != EventKind::ThreadInterruptAsked);
+        let of = turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
+        if self.is_user_stopped(thread, of.as_ref()) {
+            Box::pin(self.tell_stopped(thread, held)).await;
+        } else {
+            self.tell_held(thread, held).await;
+        }
+        if joined {
+            Box::pin(self.dispatch(thread, ask.runs.filter(|_| ask.reask), ask.fresh)).await;
+        }
+    }
+
+    /// A stop of `thread`'s turn while it was being prepared, or waited with
+    /// what was kept for it ([`DispatchPreps::unsent`]): nothing of it is on
+    /// a node, so it ends here.
+    pub(super) async fn stop_prepared(&mut self, thread: &ThreadId) {
+        let Some(LetGo { key: Some(key), ask, .. }) = self.chunked.preps.take(thread) else { return };
+        if let Some(turn) = &key.turn {
+            self.stop_asked.insert(thread.clone(), turn.to_string());
+        }
+        // What its node still runs opens nothing more, as for any stop.
+        self.refuse_node_turn(thread, None);
+        let turn = key.turn.as_ref().map(ToString::to_string);
+        self.stop_unsent(thread, turn.as_deref(), &key.message).await;
+        self.tell_stopped(thread, ask.held).await;
+    }
+
+    /// Ends `thread`'s turn `turn`, stopped with nothing of it sent: its
+    /// message leaves the queue and stays said in the thread, as one stopped
+    /// before it began on its node ([`Runner::stopped_before_it_began`]).
+    /// What its earlier harnesses still drain stops too, as on any stop
+    /// ([`Runner::send_order`]): their leases go now, and its node, where it
+    /// is connected, ends their work.
+    async fn stop_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) {
+        self.let_go_unsent(thread, turn, message);
+        Box::pin(self.stopped_before_it_began(thread, turn, message, message.starts_with(AGAIN))).await;
+    }
+
+    /// What a turn stopped with nothing of it sent leaves of earlier ones
+    /// and of its own waits, let go of.
+    fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) {
+        if !self.tokens.revoke_draining(thread).is_empty() {
+            self.ask_again(thread);
+        }
+        self.drain_cap_refused.remove(thread);
+        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|node| self.outbox.connected(node)) {
+            let id = format!("interrupt:{thread}:unsent:{}", turn.unwrap_or(message));
+            self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
+        // What an earlier turn was handed is not this one's.
+        if self.transcripts.view(thread).is_some_and(|view| !view.sent.is_empty()) {
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
+        // It waits for no lease, node or read any more.
+        self.lease_held.remove(thread);
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+    }
+
+    /// A rewind's stop of `thread`'s turn while it was being prepared, or
+    /// waited with what was kept for it ([`DispatchPreps::unsent`]): it ends
+    /// here, as one put off while the rewind held the thread does. Its queue
+    /// stays as the rewind left it, what waits there being the rewound
+    /// version's; what was held for the turn is told as its end is
+    /// ([`Runner::prep_turn_ended`]).
+    pub(super) async fn stop_rewound(&mut self, thread: &ThreadId, seq: u64) {
+        let Some((turn, message)) = self.chunked.preps.kept(thread).map(|(key, _)| (key.turn.as_ref().map(ToString::to_string), key.message.clone())) else { return };
+        self.let_go_unsent(thread, turn.as_deref(), &message);
+        // A cut turn's carry-on goes with the conversation set aside.
+        if self.again.get(thread).is_some_and(|carry| carry.id.starts_with(AGAIN)) {
+            if let Some(gone) = self.again.remove(thread) {
+                self.clear_steered(thread, &gone.id);
+            }
+        }
+        self.drain_kept(thread).await;
+        let why = "it was stopped by a rewind before it reached its machine";
+        self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+        self.end_turn(thread, format!("turn-ended:{thread}:rewind-stop:{seq}"), HowEnded::Interrupted, Some(why.into())).await;
+    }
+
+    /// Places and hands `thread`'s turn, which is still to be sent (`due`,
+    /// read a moment ago), with what was prepared for it off this loop.
+    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>) {
+        let Due { row, view, message, handed } = due;
+        // Its row is the one read last, never the one it was prepared from.
+        let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
+        // A target the thread, its project or the workspace names decides
+        // where it runs, and whether in its node's Isolated VM. Without
+        // one: where the places send it.
+        let mut isolated = None;
+        let mut why = None;
+        // The place it runs at instead of its own, when its machine is away.
+        let mut moved_to: Option<PlaceId> = None;
+        // It runs in a cloud sandbox of its own, over that sandbox's link:
+        // never a node, so no row names one.
+        let mut in_sandbox = false;
+        // The provider of that sandbox's link, read with the link itself.
+        let mut sandbox_provider: Option<pill_proto::SandboxProviderId> = None;
+        // How many providers its sandbox is being made at, in turn.
+        let mut sandbox_wait = 0;
+        // What to tell the record of its sandbox being made ready, once the
+        // placing is done: being started or woken, or reached.
+        let mut sandbox_note: Option<Option<pill_proto::SandboxReadying>> = None;
+        // Why the record would refuse where it is placed (`hub.turn_started`,
+        // `hub::placement_gate`), read with the rest of the turn.
+        let mut refused: Option<String> = None;
+        // That refusal lasts: where its target says it runs cannot take it
+        // until where it may run changes ([`crate::targets::Unplaced`]).
+        let mut lasting = false;
+        let node = match &placing {
+            Some(placing) => {
+                let outbox = &self.outbox;
+                let busy = &self.busy;
+                let online = |n: &NodeId| outbox.connected(n);
+                let load = |n: &NodeId| busy.values().filter(|holder| *holder == n).count();
+                let network = |n: &NodeId| outbox.speaks(n).microvm_network;
+                let seen = crate::targets::Seen { online: &online, withheld: &withheld, load: &load, network: &network };
+                match crate::targets::place_classified(placing, view.node.as_ref(), &seen) {
+                    Ok(crate::targets::Placement::Sandbox { candidates }) => {
+                        // One provider is named by name; several, tried in
+                        // order, are not yet one.
+                        let named = match candidates.as_slice() {
+                            [one] => format!("{} sandbox", one.name),
+                            _ => "sandbox".to_owned(),
+                        };
+                        // Never a sandbox for work that may not run in
+                        // one: none made, woken or reached for it.
+                        if let Some(gated) = gate.refused(true) {
+                            refused = Some(gated.to_owned());
+                            None
+                        } else {
+                            match self.sandbox_links.clone() {
+                                Some(links) => match links.use_live_on(thread, &candidates, &crate::sandbox_links::opts_of(&row)) {
+                                    Some((link, provider)) => {
+                                        in_sandbox = true;
+                                        sandbox_provider = Some(provider);
+                                        sandbox_note = Some(None);
+                                        Some(link)
+                                    }
+                                    // Made, woken or reached off this loop; the
+                                    // turn is sent once it is ready.
+                                    None => {
+                                        sandbox_note = Some(Some(links.readying(thread)));
+                                        links.wake(thread, candidates.clone(), crate::sandbox_links::opts_of(&row));
+                                        why = Some(format!("its {named} is being made ready"));
+                                        sandbox_wait = candidates.len();
+                                        None
+                                    }
+                                },
+                                None => {
+                                    why = Some(format!("this hub runs no thread in a {named}"));
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    // A node from before Isolated VMs would run the turn
+                    // on its machine: it is never sent one.
+                    Ok(crate::targets::Placement::Node(node, Some(_))) if self.outbox.link(&node).is_some_and(|(_, speaks)| !speaks.microvm) => {
+                        let name = placing.nodes.iter().find(|n| n.id == node).map(|n| n.name.clone()).unwrap_or_else(|| "its node".into());
+                        why = Some(no_vm_there(&name));
+                        None
+                    }
+                    Ok(crate::targets::Placement::Node(node, iso)) => {
+                        isolated = iso;
+                        Some(node)
+                    }
+                    // Where its target says it runs cannot take it, and
+                    // waiting changes nothing of that: it fails at once,
+                    // saying why, its message still queued and refused
+                    // until where it may run changes (its target, its
+                    // role's, project's or the workspace's, a node, a
+                    // place, a sandbox provider or a reach), never tried
+                    // again for a model, an account or the routing
+                    // (itm_01M9XBNJKDJERC7D0XDQNBXXND).
+                    Err(unplaced) if unplaced.lasting => {
+                        refused = Some(unplaced.reason);
+                        lasting = true;
+                        None
+                    }
+                    Err(unplaced) => {
+                        why = Some(unplaced.reason);
+                        None
+                    }
+                }
+            }
+            // Sealed work at no place runs on no machine: refused at once
+            // (`NO_PLACE_SEALED`), as `hub.turn_started` refuses it, rather
+            // than waiting for a machine that reaches it, which none does.
+            // Nor does open work at no place that its role keeps to the
+            // places it may use, or that places of the workspace would
+            // take (`NO_PLACE_CONFINED`, `NO_PLACE_UNPLACED`): its target
+            // cleared after it was let in, any connected machine is no
+            // place the record would have let it in at.
+            // A machine it lives on that no longer reaches its work (its
+            // project sealed since, or the pool sandbox's provider removed
+            // or narrowed past it) runs it no more, nor does another:
+            // refused too, saying what would let it run, and lasting until
+            // a reach, a place or a provider changes, so a queued line or a
+            // node coming up fails nothing again. Else where the
+            // places send it, waiting (saying why) when reach alone keeps
+            // it from every connected machine. At no place, the gate says so
+            // of the machine it lives on first: that lasts the same.
+            None => match (gate.refused(false), view.node.as_ref().filter(|lives| !machines.reaches(lives))) {
+                (Some(gated), lives) => {
+                    refused = Some(gated.to_owned());
+                    lasting = lives.is_some();
+                    None
+                }
+                (None, Some(lives)) => {
+                    let name = self.keys.nodes().into_iter().find(|n| &n.id == lives).map(|n| n.name).unwrap_or_else(|| lives.to_string());
+                    refused = Some(machines.refusal(lives, &name));
+                    lasting = true;
+                    None
+                }
+                (None, None) => match self.node_for(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines) {
+                    Some((node, to)) => {
+                        moved_to = to;
+                        Some(node)
+                    }
+                    None => {
+                        why = self.unreached_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines);
+                        None
+                    }
+                },
+            },
+        };
+        // Where it was placed, judged as `hub.turn_started` judges it, with
+        // the target read now: a sealed turn at no place on a machine (its
+        // sandbox target cleared after it was let in, so the places sent it
+        // to any connected node), or one in its cloud sandbox across a
+        // sealed wall, is never sent there, nor anything of it made there.
+        // It fails at once, saying why, its message still queued: waiting
+        // would change nothing the record does not tell it of anyway.
+        if refused.is_none() && node.is_some() {
+            refused = gate.refused(in_sandbox).map(str::to_owned);
+        }
+        // What it was last refused for where it runs is looked at afresh.
+        self.placement_refused.remove(thread);
+        if let Some(why) = refused {
+            self.refuse_placing(thread, &message.id, &why).await;
+            if lasting && self.refused.get(thread) == Some(&message.id) {
+                self.placement_refused.insert(thread.clone(), message.id.clone());
+            }
+            return;
+        }
+        #[cfg(test)]
+        self.outbox.paused("dispatch:placed").await;
+        // The connection it is handed on, and what that one reads: one look,
+        // for all of it. A line takes frames from before the runner hears
+        // its node is up, and may be replaced as this turn is made ready, so
+        // what it holds is made for this connection and sent on no other
+        // ([`crate::transcripts::Transcripts::send_after_on`]); a newer
+        // one's `NodeUp` has it made again, for that one. One gone since it
+        // was placed is as one gone before: it waits for it to be back.
+        let link = node.as_ref().and_then(|at| self.outbox.link(at));
+        let mut node = node.filter(|_| link.is_some());
+        if in_sandbox && link.is_none() {
+            sandbox_wait = sandbox_wait.max(1);
+        }
+        let (connection, speaks) = link.unwrap_or_default();
+        #[cfg(test)]
+        self.outbox.paused("dispatch:linked").await;
+        match sandbox_note {
+            Some(Some(readying)) => self.sandbox_readying(thread, row.turn.as_ref(), readying).await,
+            // Reached only while its link is there: one gone since waits
+            // for it, as said before.
+            Some(None) if link.is_some() => self.sandbox_ready(thread, row.turn.as_ref().filter(|_| row.sandbox_status.is_some())).await,
+            Some(None) | None => {}
+        }
+        // Placed in its node's Isolated VM by an earlier look at its
+        // connections: held to what this very one does, so a node back as
+        // an older build meanwhile never runs the turn on its machine, nor
+        // in a VM that reaches more than it may.
+        if let Some(at) = &node {
+            let name = || placing.as_ref().and_then(|placing| placing.nodes.iter().find(|n| n.id == *at)).map_or_else(|| "its node".to_owned(), |n| n.name.clone());
+            match isolated_on(isolated.take(), &speaks, name) {
+                Ok(held) => isolated = held,
+                Err(said) => {
+                    why = Some(said);
+                    node = None;
+                }
+            }
+        }
+        // A fork (`thread.fork`) is made on a node numbered after the
+        // conversation copied into it (`CreateThread::base`): a node from
+        // before that would number it from 1, and what its first turn says
+        // would land on what the copy holds and be lost. It waits for that
+        // node to be updated.
+        let is_fork = row.parent.as_ref().is_some_and(|under| under.parent_as == pill_proto::ParentAs::Fork);
+        let node = match node {
+            Some(at) if is_fork && !in_sandbox && !view.created && view.last_seq > 0 && !speaks.create_base => {
+                let id = at.clone();
+                let name = self.record.read_fast(move |store| store.find::<pill_proto::Node>(id.as_str())).await.ok().flatten().map(|n| n.name).filter(|n| !n.trim().is_empty());
+                why = Some(fork_needs_update(name.as_deref()));
+                None
+            }
+            other => other,
+        };
+        // Whether the row says it waits for a lease this hub has not yet
+        // cleared: each clear below says it is over once, never twice.
+        let mut lease_row_shown = row.lease_wait.is_some();
+        let Some(node) = node else {
+            // Nowhere to run it for now: what it said of waiting for a lease
+            // is over unless it still waits to ask again.
+            if !self.lease_still_held(thread, &message.id) {
+                self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
+            }
+            // Nowhere to run it for now. It keeps its room for a set time.
+            match why {
+                Some(why) => self.wait_why.insert(thread.clone(), why),
+                None => self.wait_why.remove(thread),
+            };
+            if !self.waiting.contains_key(thread) {
+                let since = self.clock.now();
+                self.waiting.insert(thread.clone(), since);
+                // A sandbox being made or woken has longer than a node: as
+                // long for each provider it may be made at in turn, up to
+                // four.
+                let wait = match sandbox_wait {
+                    0 => self.config.no_node_ms,
+                    tries => self.config.sandbox_wake_ms.max(self.config.no_node_ms).saturating_mul(tries.min(SANDBOX_TRIES_WAITED) as u64),
+                };
+                self.later(Duration::from_millis(wait), Msg::NoNodeCheck { thread: thread.clone(), since });
+            }
+            return;
+        };
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+        // Where this turn runs, and whether that is anywhere but where its
+        // last turn was taken (Thread Mobility): another machine, a cloud
+        // sandbox from a machine or back, another sandbox. Read from what
+        // the hub keeps on disk, so a move is seen across a restart too.
+        // The session there has none of its conversation, or an older part
+        // of it: it is made there, given its tools and whole opening, and
+        // its harness starts afresh with the conversation so far.
+        let host = crate::transcripts::Host::of(&node, in_sandbox);
+        let host_changed = view.host_changed(&host);
+        // Sent on this connection already, and not yet answered. What an
+        // earlier connection was sent may never have arrived.
+        if self.handed.get(thread).is_some_and(|(to, on, sent, _)| *to == node && *on == connection && *sent == message.id) {
+            return;
+        }
+        // Its node is closing under this hub's own stop (Track C): nothing
+        // is handed, nor kept as handed. What it would take (a carry-on
+        // held, kept on disk) goes once it is back, or to the hub that comes
+        // back. Said in the log once a closing.
+        if let Some((_, said)) = self.closing_nodes.get_mut(&node) {
+            if !std::mem::replace(said, true) {
+                eprintln!("pill-hub: node {node} is closing under the hub's stop; nothing more is handed to it until it is back (thread {thread} waits)");
+            }
+            if !self.lease_still_held(thread, &message.id) {
+                self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
+            }
+            return;
+        }
+        // A turn waiting to read again what it starts from waits, before
+        // anything more is read for it: held for that, no more for a lease.
+        if self.signin_held.get(thread).is_some_and(|held| held.message == message.id && held.until > self.clock.now()) {
+            self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
+            return;
+        }
+        // B129: a model Antigravity cannot run where it is signed in is
+        // refused before anything is leased or granted for it, or any turn
+        // sent: it would drop it and settle every prompt with nothing. Its
+        // message stays queued, refused until something changes.
+        if let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) {
+            if let Some(why) = self.antigravity_model_refusal(&harness, runs.model.as_deref()).await {
+                self.lease_held.remove(thread);
+                self.lease_wait_said.remove(thread);
+                self.signin_held.remove(thread);
+                self.fail_turn(thread, &message.id, &why).await;
+                return;
+            }
+        }
+        // Antigravity on a lease from the grant broker, where its node's
+        // lease will not do for this turn: leased first, off this loop, and
+        // the turn dispatched again once it is (or held, or refused). A turn
+        // waiting to ask again waits.
+        let leased_harness = runs.harness.clone().or_else(|| self.config.harness.clone()).filter(|h| self.grants.leases_antigravity() && pill_proto::api::harness_id(h) == "antigravity");
+        if let Some(harness) = leased_harness {
+            if self.lease_still_held(thread, &message.id) {
+                return;
+            }
+            let (routing, accounts, lease_model) = match self.lease_context(&harness, runs.model.clone(), runs.effort.as_deref()).await {
+                Ok(context) => context,
+                Err(err) => {
+                    self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
+                    self.hold_signin(thread, &message.id, &format!("what its lease is asked with could not be read from the record ({err})")).await;
+                    return;
+                }
+            };
+            let turn_key = row.turn.as_ref().map(|turn| turn.to_string());
+            let turn = crate::grants::TurnOf { thread: Some(thread.as_str()), message: Some(&message.id), turn: turn_key.as_deref(), model: lease_model.as_deref(), keeps_grant: false };
+            if let Some(request) = self.grants.lease_needed(&node, &harness, &routing, &accounts, &turn, self.clock.now()) {
+                self.ask_lease(node, thread.clone(), message.id.clone(), harness, request);
+                return;
+            }
+        }
+        // Leased, or no lease to wait for (the broker no longer leases, or
+        // the thread moved to another harness): whatever its screen said of
+        // waiting for one is over (and a row a restarted hub left saying
+        // so, cleared). Said once: the sign-in below says nothing more.
+        self.clear_lease_wait(thread, row.turn.as_ref().filter(|_| lease_row_shown)).await;
+        lease_row_shown = false;
+        // Where heavy jobs run from the node it runs on, and what the turn's
+        // sign-in is decided from (the workspace's routing, its accounts,
+        // the model's row and every model), read before the thread is held
+        // busy or anything of the turn is written: a record that cannot be
+        // read sends nothing, rather than an opening without the rule, and
+        // never grants from nothing. Read as empty, the sign-in would take
+        // the node's grant back and leave the turn without its account;
+        // instead the turn is not started, and is tried again in a moment,
+        // when the record answers. Both in one read of the point look-up
+        // readers (a few rows by their keys, and the small tables of
+        // accounts and models), so a turn's start never queues behind the
+        // shared queue's long reads; each part that fails holds the turn
+        // with its own words, as two reads did.
+        let start = {
+            let (of, on, wanted) = (row.clone(), node.clone(), runs.model.clone());
+            self.record
+                .read_fast(move |store| {
+                    let heavy_jobs = match heavy_jobs_rules_of(store, &of, &on) {
+                        Ok(rules) => rules,
+                        Err(err) => return Ok(Err(StartRead::HeavyJobs(err.to_string()))),
+                    };
+                    Ok(signin_of(store, wanted.as_deref()).map(|signin| (heavy_jobs, signin)).map_err(|err| StartRead::Signin(err.to_string())))
+                })
+                .await
+        };
+        let (heavy_jobs, (workspace, accounts, model_row, models)) = match start {
+            Ok(Ok(read)) => read,
+            // The record not answering at all fails where the heavy jobs'
+            // read, the first of the two, did.
+            Err(err) => {
+                self.hold_signin(thread, &message.id, &format!("where its heavy jobs run could not be read from the record ({err})")).await;
+                return;
+            }
+            Ok(Err(StartRead::HeavyJobs(err))) => {
+                self.hold_signin(thread, &message.id, &format!("where its heavy jobs run could not be read from the record ({err})")).await;
+                return;
+            }
+            Ok(Err(StartRead::Signin(err))) => {
+                self.hold_signin(thread, &message.id, &format!("its sign-in could not be read from the record ({err})")).await;
+                return;
+            }
+        };
+        // Codex Security: never an Antigravity, Google or Gemini model or
+        // account, nor anything a pill-router may serve that it may not
+        // (`AntigravityModelBlocked`, the owner's anti-ban rule), judged from
+        // this one read of the record its sign-in is decided from, with
+        // nothing awaited. Refused before the thread is held busy or anything
+        // is granted. An API provider not yet asked whether it is a
+        // pill-router is asked off this loop: the turn is held meanwhile and
+        // read again once the answer is kept (`Msg::SigninRetry`), never
+        // started unchecked.
+        if let Some(harness) = runs.harness.as_deref().or(self.config.harness.as_deref()).filter(|h| pill_proto::api::is_codex_security(h)) {
+            let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
+            let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
+            match crate::codex_security::turn_check(harness, runs.model.as_deref(), &routing, &accounts, pill_router.as_ref(), &self.keys) {
+                crate::codex_security::TurnCheck::Allow => {}
+                crate::codex_security::TurnCheck::Refuse(why) => {
+                    self.signin_held.remove(thread);
+                    self.fail_turn(thread, &message.id, &why).await;
+                    return;
+                }
+                crate::codex_security::TurnCheck::Probe { address, key } => {
+                    let now = self.clock.now();
+                    let wait = crate::codex_security::PROBE_WITHIN.as_millis() as Millis + 1_000;
+                    let before = self.signin_held.get(thread).filter(|held| held.message == message.id).cloned();
+                    let (attempts, since) = before.map_or((0, now), |held| (held.attempts, held.since));
+                    self.signin_held.insert(thread.clone(), LeaseHold { message: message.id.clone(), attempts, since, until: now + wait, for_gateway: false });
+                    let (tx, waiting, about) = (self.tx.clone(), thread.clone(), message.id.clone());
+                    crate::codex_security::probe_in_background(address, key, move || {
+                        let _ = tx.send(Msg::SigninRetry { thread: waiting, message: about });
+                    });
+                    return;
+                }
+            }
+        }
+        // A turn that signs in through Pill's gateway, while the gateway is
+        // not connected to the hub (either just restarted): never started,
+        // as its harness would only be refused a sign-in and fail. It waits,
+        // nothing granted, taken back or sent, and goes once the gateway is
+        // back. No gateway kept here: nothing to wait for.
+        if self.gateway.as_ref().is_some_and(|gateway| !gateway.view().link.connected) {
+            let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
+            let pill_router = workspace.as_ref().and_then(|w| w.pill_router.as_ref());
+            let on_gateway = |harness: &str| {
+                let routing = pill_proto::api::routing_for_turn(harness, runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
+                uses_gateway_auth(harness, &routing, &accounts)
+            };
+            if runs.harness.as_deref().or(self.config.harness.as_deref()).is_some_and(on_gateway) {
+                self.hold_gateway_link(thread, &message.id).await;
+                return;
+            }
+        }
+        // A handoff that needs a distilled brief nothing has written yet:
+        // written off this loop first, its turn held meanwhile and handed
+        // again once it is (or once it could not be: a recovery packet).
+        // About what its opening takes of a new harness's window besides
+        // the history a handoff carries: read from what the record opens it
+        // with now, the same each time it is read for this turn, and only on
+        // a node that takes the hub's handoffs.
+        let handoff_opening_tokens = if speaks.cross_harness { crate::handoff::opening_tokens(&serde_json::to_string(&opening).unwrap_or_default()) + HANDOFF_OPENING_MARGIN } else { 0 };
+        if self.handoff_brief_held(thread, &row, &message, (speaks.cross_harness, in_sandbox, share == PathShare::Hub, reads_only, host_changed), &runs, workspace.as_ref(), &accounts, &models, handoff_opening_tokens).await {
+            return;
+        }
+        self.signin_held.remove(thread);
+        self.busy.insert(thread.clone(), node.clone());
+        let harness = runs.harness.clone().or_else(|| self.config.harness.clone());
+        let Some(harness) = harness else {
+            let why = "no harness is named for this thread: its role names none and its model does not decide it";
+            self.fail_turn(thread, &message.id, why).await;
+            return;
+        };
+        let token = match self.tokens.for_thread(thread, self.clock.now()) {
+            Ok(token) => token,
+            Err(err) => {
+                self.fail_turn(thread, &message.id, &format!("the hub could not make the thread's token: {err}")).await;
+                return;
+            }
+        };
+        // Where the turn runs goes to the record before anything of it is
+        // written for the node or sent there: the record judges the placing
+        // against the record as it is now (`hub::placement_gate`), and a
+        // placing it refuses leaves nothing on the node's side (no link or
+        // node noted, no thread made, no frame) and ends failed with its
+        // message still queued. Any other answer (this placing told
+        // already) leaves it to go. Keyed by where it runs too: placed again
+        // somewhere else (its target changed, its machine away), the record
+        // judges the new placing rather than answering with the first.
+        if let Some(turn) = row.turn.clone() {
+            let start = Command::HubTurnStarted(TurnStart {
+                thread: thread.clone(),
+                turn: turn.clone(),
+                // A cloud sandbox's link is no node: the row names none.
+                node: (!in_sandbox).then(|| node.clone()),
+                harness: Some(harness.clone()),
+                model: runs.model.clone(),
+                after: Some(view.last_seq),
+                place: moved_to.clone(),
+                // What it takes: a carry-on in no queue too, so nothing
+                // queued is taken for it.
+                message: Some(message.id.clone()),
+                // The provider of the sandbox it runs in: its own live
+                // link's, as handed above, so the record knows where a
+                // `sandbox:auto` or chained thread runs this turn.
+                sandbox_provider: sandbox_provider.clone(),
+                // And, for a thread given no folder, where it works there:
+                // the workspace recorded for the sandbox over this very
+                // link, whatever its provider made it at, so a job may bring
+                // files back into it unasked. A thread given a folder works
+                // in that folder, never the workspace.
+                sandbox_workspace: match (in_sandbox, &self.sandbox_links) {
+                    (true, Some(links)) if row.folder.as_deref().is_none_or(|f| f.trim().is_empty()) => links.workspace_at(thread, &node),
+                    _ => None,
+                },
+            });
+            let at = if in_sandbox {
+                match &sandbox_provider {
+                    Some(provider) => format!("sandbox:{provider}"),
+                    None => "sandbox".to_owned(),
+                }
+            } else {
+                node.to_string()
+            };
+            // A member's turn, or one a person waits on: its start goes ahead
+            // of the hub's other writes, as its message did, since nothing
+            // is sent to the node before it is applied.
+            let member_priority = matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits_on(&message, &row.queued);
+            let id = format!("turn-started:{thread}:{turn}:{at}");
+            let started = if member_priority { self.record.hub_priority(id, start).await } else { self.record.hub(id, start).await };
+            if let Err(Rejected::Invalid { reason }) = started {
+                if let Some(why) = placement_refusal(&reason) {
+                    self.refuse_placing(thread, &message.id, why).await;
+                    return;
+                }
+            }
+            self.chunked.preps.hop(thread, Hop::Placed);
+            // Why it woke, so usage measures what each kind of wake costs
+            // (Token Efficiency Fix 1 and 5.1b): its first message decides
+            // ([`crate::usage::wakes::cause_of_message`]).
+            if let Some(gateway) = self.gateway.as_ref() {
+                let cause = crate::usage::wakes::cause_of_message(&message, is_project_check_in(&row));
+                let (feed, of, turn) = (gateway.feed().clone(), thread.clone(), turn.to_string());
+                // From when it began running, so the requests it already
+                // made are looked for in a range of the thread's, by time.
+                let started_at = row.running_since.unwrap_or_else(|| self.clock.now());
+                tokio::task::spawn_blocking(move || {
+                    if let Err(err) = feed.requests().note_turn_wake(&of, &turn, started_at, cause) {
+                        eprintln!("pill-hub: why turn {turn} of thread {of} woke could not be kept with its usage: {err}");
+                    }
+                });
+            }
+        }
+        // Which node holds the thread, and which message it is handed, are
+        // on disk before the node hears of either: the frames below go out
+        // behind these writes, and this task does not wait for them.
+        if in_sandbox && view.link.as_ref() != Some(&node) {
+            self.transcripts.set(thread, Meta::Link(Some(node.clone())));
+        }
+        // Moved into a cloud sandbox from a machine: it lives on no machine
+        // now, and nothing the machine still says of it is its own.
+        if in_sandbox && view.node.is_some() {
+            self.transcripts.set(thread, Meta::NoNode);
+        }
+        // On a machine: a cloud sandbox's link no longer runs it (it moved
+        // out, or a move into one never happened). The sandbox is kept (it
+        // may come back to it), but nothing from it is the thread's now.
+        if !in_sandbox && view.link.is_some() {
+            self.transcripts.set(thread, Meta::Link(None));
+        }
+        // Placed somewhere new: what its questions kept while it had no
+        // node is said there once it is made (below), or let go on a
+        // sandbox's link, which takes no entries.
+        let placed = if in_sandbox { view.link.as_ref() != Some(&node) } else { view.node.as_ref() != Some(&node) };
+        if placed && !in_sandbox {
+            self.transcripts.set(thread, Meta::Node(node.clone()));
+        }
+        // What the node that held it before said it holds, kept while that
+        // node might be back in a moment, counts no longer: only the node
+        // that holds a thread is heard.
+        if placed {
+            for thread in self.tokens.clear_holds_work_for([thread]) {
+                self.ask_again(&thread);
+            }
+            // Nor is anything a slot of it still drains there (NH-3): said
+            // lost on the node once the thread is made there (below).
+            self.slots_moved_away(thread);
+        }
+        if !handed {
+            self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message.id)));
+            // What its node begins from here on is this message's.
+            self.compacting_let_go.remove(thread);
+        }
+        // A turn recorded as over while this node was away may still be
+        // going there: it is stopped before the next one is sent, whichever
+        // of the two the hub comes to first.
+        if view.cut_seq != 0 {
+            let id = format!("interrupt:{thread}:away:{}", view.cut_seq);
+            self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
+        let ran_by = harness.clone();
+        let auth_harness = harness.clone();
+        // A thread that said something elsewhere, in a sandbox made fresh
+        // for it: made there under its name, opened whole, and its first
+        // turn there given the conversation so far.
+        let sandbox_carryover = in_sandbox && self.sandbox_links.as_ref().is_some_and(|links| links.needs_carryover(thread));
+        // Either way its conversation is carried: a fresh sandbox's, a move
+        // to anywhere but where its last turn was taken, or a thread with a
+        // conversation that is not made where it runs (its node lost it:
+        // [`Runner::remake_lost_thread`]), kept on disk as unmade, so a hub
+        // that restarts meanwhile still owes it.
+        let carryover = sandbox_carryover || host_changed || view.owes_carryover();
+        // A fork (`thread.fork`) whose first turn is still owed the
+        // conversation it was copied with (`fork_carry`, kept until a node
+        // takes a turn of it, so one refused is given it again): given it,
+        // its name kept. Made on its node numbered after the copy whenever
+        // it is made there.
+        let fork_carryover = is_fork && !in_sandbox && view.fork_carry && view.last_seq > 0;
+        let fork_base = if is_fork && !in_sandbox && !view.created { view.last_seq } else { 0 };
+        // Made again in a fresh sandbox, or where it moved, whatever the
+        // view says: a hub that stopped before it noted the thread unmade
+        // there would otherwise send its turn to a sandbox that has no such
+        // thread. Making it is the same done twice on a node that has it (a
+        // thread back where it ran before).
+        let makes_it = !view.created || carryover;
+        // The threads whose own folders in the node's state it may work
+        // in: its line, held to sealed walls, which the node holds its
+        // folder to wherever it keeps its data ([`allowed_threads_of`]).
+        // Read once a turn: told as the thread is made, and with every
+        // turn ([`StartTurn::folder_threads`]), so a thread made before its
+        // node kept a line, or whose line changed since, is held to it as
+        // it is now. A read that fails gives its own alone: closed, never
+        // open.
+        let lined = row.clone();
+        let folder_threads = match self.record.read_fast(move |store| allowed_threads_of(store, &lined)).await {
+            Ok(allowed) => allowed,
+            Err(err) => {
+                eprintln!("pill-hub: the line of thread {thread} could not be read; it is held to its own folder alone: {err}");
+                vec![thread.clone()]
+            }
+        };
+        if makes_it {
+            let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message.text) };
+            let title = match rename {
+                Some(title) => {
+                    let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title: title.clone() });
+                    let _ = self.record.hub(format!("title:{thread}"), rename).await;
+                    title
+                }
+                None => row.title.clone(),
+            };
+            // Then, without holding the turn, a better name from the small
+            // model Naming runs on, for a thread named from its words.
+            if let Some(quick) = by_model {
+                self.name_by_model(thread.clone(), message.text.clone(), quick);
+            }
+            let id = format!("create:{thread}:{}", message.id);
+            // Readers share the folder it was started in; a thread that
+            // edits gets a worktree of its own made from it. A thread is
+            // never made from an imported past session: those are Memory
+            // only, searched and read.
+            // In a cloud sandbox, a thread works in the sandbox's
+            // workspace, seeded with its project's repositories
+            // ([`crate::sandbox_git`]): never a machine's folder, which is
+            // not there.
+            let folder = made_in(in_sandbox, host_changed, row.folder.as_ref(), || self.sandbox_links.as_ref().and_then(|links| links.workspace_of(thread)));
+            let frame = HubFrame::CreateThread(CreateThread {
+                id,
+                thread: thread.clone(),
+                title,
+                harness,
+                model: runs.model.clone(),
+                worktree: !in_sandbox && folder.is_some() && !reads_only,
+                folder,
+                ask_before,
+                // And its harness runs read-only on the node.
+                reads_only,
+                // Moved here: a folder not on this node is passed over for
+                // one of its own rather than fail it.
+                moved: host_changed,
+                base: fork_base,
+                folder_threads: folder_threads.clone(),
+            });
+            self.transcripts.send_after_on(&node, connection, &frame);
+        }
+        // The tools the thread may call, when its node does not have the
+        // list as it is now: after the thread is made, before its turn.
+        // Anywhere it moved to, or a fresh sandbox, has none of them,
+        // whatever the hub last noted it sent.
+        let (tools, order) = self.tools.order_for(thread).await;
+        if view.tools != tools || carryover {
+            self.transcripts.send_after_on(&node, connection, &order);
+        }
+        // What its questions to and from other threads kept while it had
+        // no node is said there now: behind what makes it there.
+        if placed {
+            self.tools.peer_entries().thread_placed(thread);
+        }
+        // And what a slot of it drained where it ran before, lost with the
+        // move (Review 2 P2-8b): behind what makes it there too. A turn sent
+        // where it already was, to a node that keeps slots draining (one
+        // just back, its turn sent by `reconcile`), leaves that to the
+        // grace its node has to say which slots it still drains
+        // ([`Runner::lost_drains_node_up`]). One this turn makes there says
+        // so now too: the grace passes over a thread not made yet.
+        if says_lost_drains_at_dispatch(placed || makes_it, speaks.draining_slots) {
+            self.say_lost_drains(thread, &node, Some((connection, speaks)));
+        }
+        // A project or Hive thread is told to register before it works, and
+        // an hour on, that its registration is stale: in what opens its
+        // turn, never by waking it. The hourly one is stamped so it is not
+        // said again within the hour. Register-first goes only with a whole
+        // opening (its first, or one whose role or rules changed), never on
+        // its own on each turn it stays unregistered (`opening_to_send`).
+        let mut opening = opening;
+        let mut note = RegistryNote::WithOpening;
+        // Stamped only once the turn is handed (below the compaction), so a
+        // compaction of the hub's own first never swallows the nudge.
+        let mut stamp_nudge = false;
+        if let Some(preamble) = preamble {
+            if preamble.stamp {
+                note = RegistryNote::Always;
+                stamp_nudge = true;
+            }
+            opening.registry = Some(preamble.text);
+        }
+        // Memory's standing instruction, [`RECALL_INSTRUCTION`], for a
+        // thread that may use Memory, then where heavy jobs run from the
+        // node it runs on: last among the opening's rules, said once and
+        // again only when they change (a contact's memory switched off, a
+        // sandbox taking heavy jobs or no longer, the thread moved onto or
+        // off one) or after its context was compacted. Found again each
+        // turn from the record as it is now, so the opening's digest
+        // follows them.
+        let reads = recall_held && self.tools.offers_recall_to(&caller);
+        let opening = with_static_rules(opening, reads.then(|| fit(RECALL_INSTRUCTION, &exposed)), heavy_jobs);
+        // A turn that begins a version (`thread.edit`) starts its harness
+        // afresh, given only the conversation before the edited message:
+        // it is opened whole, whatever its node had.
+        let fork_version = crate::versions::begins(&row, &message.id);
+        // The harness the node said its last turn of the thread started in
+        // (read from disk, so kept across a restart): a node that held the
+        // thread in another harness than the hub started it on (one before
+        // B134a, sent another harness's auth while it ran its own) says so
+        // there, never in `runs_on`.
+        let started_in = {
+            let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+            tokio::task::spawn_blocking(move || transcripts.started_harness(&id)).await.ok().flatten()
+        };
+        // What the node has of the opening as it is now, after the awaits
+        // above: a compaction written meanwhile has forgotten it.
+        let view_now = self.transcripts.view(thread).unwrap_or_default();
+        // A turn in another harness than the thread's last starts a session
+        // there that has nothing of the opening the last one was given: it
+        // is opened whole. The last is the one the hub started it on, or the
+        // one its node said it ran in: a thread wedged in another harness
+        // than the hub's `runs_on` heals with its opening whole. What the
+        // node held of it is forgotten now, so a turn that never reaches the
+        // new harness (refused, its sign-in failed) leaves the next one
+        // opened whole too, until a turn there is taken and its opening noted.
+        let other_harness = harness_moved(self.transcripts.runs_on_harness(thread).as_deref(), &auth_harness) || harness_moved(started_in.as_deref(), &auth_harness);
+        // The window the model it runs on now has, as the account that runs
+        // it says: what a handoff is fitted to.
+        let handoff_caps = handoff_caps(&auth_harness, runs.model.as_deref(), runs.source.as_deref(), workspace.as_ref(), &accounts, &models);
+        // Tier 0: the same harness on another model, whose session has used
+        // more than that model takes in place: a fresh session there, given
+        // the conversation compiled to fit, rather than a first turn its
+        // provider refuses as too long. Only where its node takes the hub's
+        // handoffs (elsewhere it goes on in place, as before), never over
+        // background work its session still runs, a version's fork or a
+        // fresh sandbox's carry-over (those start fresh anyway).
+        let shrinks = !other_harness
+            && fork_version.is_none()
+            && !carryover
+            && !row.holds_work
+            && speaks.cross_harness
+            && self.shrinks_in_place(thread, runs.model.as_deref(), view_now.context_used, &handoff_caps);
+        let other_harness = other_harness || shrinks;
+        if other_harness && !view_now.opening.is_empty() {
+            self.transcripts.set(thread, Meta::Opening { digest: String::new(), at: view_now.last_seq });
+        }
+        // A turn that starts its harness afresh anyway: a version's fork, a
+        // fresh sandbox's carry-over, a move to another harness, or a fresh
+        // projected segment in the same one (Tier 0), each handed the
+        // conversation. It is never asked to rotate as well: its fresh
+        // start stands in for a rotation ([`crate::session_rotation::FreshSent::subsumed`]),
+        // never `fresh_session` and a continuity brief beside a handoff.
+        let starts_fresh = fork_version.is_some() || carryover || other_harness || shrinks;
+        // A session rotated in place starts fresh too, opened whole and told
+        // a continuity brief ([`crate::session_rotation`]): only on a node
+        // that rotates sessions. On any other the rotation stays pending.
+        // What this frame (`{turn}:{message}`) was told, if it was handed
+        // as a fresh one before: kept in memory, else on disk (a restart, or
+        // a frame let go of). Nothing kept and never handed, it is a first
+        // send, whatever held its dispatch (a lease, a sandbox made ready, a
+        // handoff's brief, its node's welcome): the brief made now is what
+        // its node is told, stamped so. Handed with nothing kept, its node
+        // may have taken an older brief, or none: its stamp is not known
+        // (RB-1, P2-1). That is a row from before frames were kept, but
+        // mostly (m1) a frame first handed plain (no rotation pending then,
+        // so nothing was kept) and sent again by a reconcile or a restart's
+        // re-look after a rotation was asked. Unknown costs no note: at
+        // worst one rotation more, when the rotation changed between its
+        // ask and the send again.
+        let frame = sent_value(row.turn.as_ref(), &message.id);
+        let kept = self.fresh_sent.get(thread).filter(|sent| sent.frame == frame).cloned().or_else(|| view_now.rotation_sent.clone().filter(|sent| sent.frame == frame));
+        let first_sent = kept.is_none() && !handed;
+        let rotated = if !starts_fresh && speaks.session_rotation {
+            crate::session_rotation::fresh_or_resent(&row, &frame, &message.by, kept.as_ref(), first_sent)
+        } else {
+            None
+        };
+        // A fresh start in place of a pending rotation is told the
+        // rotation's handoff note in its context, never dropped (RB-4); a
+        // version's fork, which goes back before the note, takes it untold.
+        let subsumed = (starts_fresh && speaks.session_rotation)
+            .then(|| crate::session_rotation::subsumed_for(&row, &frame, &message.by, kept.as_ref(), first_sent, fork_version.is_none()));
+        // A thread that owes its harness session a purge for an
+        // integration's retention policy (its node could not purge it, or
+        // was away) starts a fresh session too, told no brief of the old
+        // one: what it held of that integration's data is never carried on.
+        let purge_owed = !starts_fresh && speaks.session_rotation && self.transcripts.session_purge_owed(thread);
+        // Only that fresh session, told no brief, clears the thread's taint
+        // once its node says it rotated: as of now, so a call made after
+        // this dispatch is never wiped ([`Runner::rotation_answered`]).
+        if purge_owed {
+            self.purge_fresh.insert(thread.clone(), (message.id.clone(), self.clock.now()));
+        } else {
+            self.purge_fresh.remove(thread);
+        }
+        // Compacted first, by a turn of the hub's own, where asked or due at
+        // a cold boundary ([`compaction`]): never a session that starts
+        // afresh or is about to be purged anyway. Its message waits in the
+        // queue, and runs once that turn ends.
+        if let Some(instructions) = self.compaction_due(thread, &row, speaks.hub_compact, &auth_harness, starts_fresh || fork_carryover || rotated.is_some() || purge_owed || makes_it, policy) {
+            let send = CompactSend { node: node.clone(), connection, speaks, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
+            if Box::pin(self.send_compaction(thread, &row, send)).await {
+                return;
+            }
+        }
+        if stamp_nudge {
+            let nudged = Command::HubRegistryNudged(pill_proto::command::RegistryNudged {
+                thread: thread.clone(),
+                delivery: pill_proto::command::NudgeDelivery::Preamble,
+            });
+            let _ = self.record.hub(format!("registry-nudge:{thread}:{}", message.id), nudged).await;
+        }
+        let had = if starts_fresh || rotated.is_some() || purge_owed { "" } else { view_now.opening.as_str() };
+        let (opening, digest) = opening_to_send(opening, had, note);
+        if opening.is_some() {
+            self.openings.insert(message.id.clone(), (digest, view_now.last_seq));
+        }
+        // The owner's cross-project pulse, read now for every turn of his
+        // own thread outside projects, handed only when due
+        // ([`cross_pulse_due`]) and noted as handed only once the turn is.
+        // Not read at all within the cooldown on a harness that holds the
+        // opening, unless an outward action changed since the last one
+        // handed (one index lookup): it could not be handed whatever it
+        // says.
+        let pulse_at = self.clock.now();
+        let (last_cross, fresh) = (self.cross_pulse_sent.get(thread).copied(), had.is_empty());
+        // A Discussion's project pulse, read only now, for every turn of
+        // it ([`project_pulse_for_turn`]): the whole pulse where its
+        // harness starts afresh or was never handed one, else what changed
+        // since the last one handed, when due. Noted as handed only once
+        // its node takes the turn, so one refused, or that goes no further
+        // than waiting for a lease or a node, is told it when it runs. Only a thread that could be told one is read for it:
+        // never a worker, a helper, a check-in, a routine's run or a
+        // contact's conversation. With it, every project thread's turn
+        // (a worker's too) is told what its words find in its project's
+        // memory ([`project_turn_context`], Wave HM-6). A Home thread is
+        // read only where a built-in workflow guide could be cued to it
+        // (Foundations F1-A): with none, nothing is read for it.
+        //
+        // Both pulses are read with the rest of what the turn needs, off
+        // this loop ([`read_context`]). Read again here only where the turn
+        // turns out to start its harness afresh, or not, against what was
+        // foreseen, or was told one since; never for longer than
+        // [`TURN_CONTEXT_RUN_BUDGET`].
+        let last = self.project_pulse_sent.get(thread).cloned();
+        let told = match told.filter(|told| told.fresh == fresh && told.last == last && told.last_cross == last_cross) {
+            Some(told) => told,
+            None => Box::pin(read_context(self.record.clone(), self.chunked.preps.pulse_room.clone(), self.transcripts.clone(), row.clone(), on_assistant, ContextAsk { fresh, last, last_cross, at: pulse_at, asked: relevance_query(&message) })).await,
+        };
+        let pulse = told.project;
+        let (pulse, pulse_note, quiet_to, told_ids) = pulse.map_or((None, None, None, Default::default()), |told| (told.text, told.note, told.quiet_to, told.told_ids));
+        if let Some(rev) = quiet_to {
+            advance_project_pulse(&mut self.project_pulse_sent, thread, row.project.as_ref(), rev);
+        }
+        let cross = told.cross;
+        let cross = cross
+            .map(|pulse| (pill_proto::fnv1a64(pulse.text.as_bytes()), pulse.max_outward_rev, pulse.text))
+            .filter(|(digest, outward_rev, _)| cross_pulse_due(last_cross.as_ref(), *digest, *outward_rev, fresh, pulse_at));
+        // Noted as handed only once the turn is (after its `StartTurn`),
+        // so a turn refused its sign-in or lease is told it again.
+        let cross_note = cross.as_ref().map(|(digest, outward_rev, _)| (*digest, *outward_rev));
+        self.handed.insert(thread.clone(), (node.clone(), connection, message.id.clone(), row.turn.as_ref().map(ToString::to_string)));
+        // The roles, models or projects the message tags, read against the
+        // record as it is now: what the agent is told before the message's
+        // words, and the tags fit to go with it (never a project the thread
+        // no longer sees).
+        let (tagged, tags_sent) = if message.mentions.is_empty() {
+            self.turn_tags.remove(thread);
+            (None, Vec::new())
+        } else {
+            self.turn_tags.insert(thread.clone(), message.mentions.clone());
+            // A steer folded back (`hub.steer_folded`) is told as carried
+            // in, never as a member's tag that grants.
+            let by = if message.id.starts_with(pill_record::FOLDED) || message.id.starts_with(pill_record::FAILED) { Actor::Hub } else { message.by.clone() };
+            let (tags, at) = (message.mentions.clone(), thread.clone());
+            match self.record.read_fast(move |store| crate::mentions::told(store, &at, &by, &tags)).await.ok() {
+                Some(told) => (told.context, told.mentions),
+                // Unread: no project tag goes, unchecked.
+                None => (None, crate::mentions::for_node(&message.mentions, false)),
+            }
+        };
+        // And before those, the channel it came in on, when it did: its
+        // words stay as they were written. Kept, as its tags are, for a turn
+        // taken up again.
+        match message.via.as_deref().map(str::trim).filter(|via| !via.is_empty()) {
+            Some(via) => self.turn_via.insert(thread.clone(), via.to_owned()),
+            None => self.turn_via.remove(thread),
+        };
+        // What the channel is told as the turn starts, and the message's
+        // id where the agent may react to it or answer it in particular.
+        // And, in the same read, the names its sender is told by
+        // ([`sender_message_context`]): only where they are said; and, for
+        // a contact's own conversation, whether it and this message are
+        // still theirs and whether it may name others ([`ConversationFacts`]).
+        let wants_names = needs_sender_names(&message.by, thread, &message.text, message.via.as_deref());
+        let sends = exposed.offers("channel_send");
+        // On the short readers (its names and facts by key, the channel and
+        // its plugin by key) unless only every contact or other threads'
+        // sends can say it ([`turn_channel_bounded`]): then all of it on the
+        // shared queue, as one read.
+        let (on_channel, names, facts) = {
+            let (at, said, told) = (row.clone(), message.clone(), thread.clone());
+            let fast = self
+                .record
+                .read_fast(move |store| {
+                    let on_channel = match turn_channel_bounded(store, &at, &said, sends, true) {
+                        Ok(BoundedChannel::NeedsShared) => return Ok(None),
+                        Ok(BoundedChannel::Ready(on_channel)) => on_channel,
+                        Err(_) => TurnChannel::default(),
+                    };
+                    let names = if wants_names { sender_names(store, &said.by, &told).unwrap_or_default() } else { SenderNames::default() };
+                    let facts = ConversationFacts::read(store, &at, &said).unwrap_or_default();
+                    Ok(Some((on_channel, names, facts)))
+                })
+                .await;
+            match fast {
+                Ok(Some(read)) => read,
+                _ => {
+                    let (at, said, told) = (row.clone(), message.clone(), thread.clone());
+                    self.record
+                        .read(move |store| {
+                            let names = if wants_names { sender_names(store, &said.by, &told).unwrap_or_default() } else { SenderNames::default() };
+                            let facts = ConversationFacts::read(store, &at, &said).unwrap_or_default();
+                            Ok((turn_channel(store, &at, &said, sends, true).unwrap_or_default(), names, facts))
+                        })
+                        .await
+                        .unwrap_or_default()
+                }
+            }
+        };
+        let later_via = another_sender_queued(&row.queued, &message) || reply_on_elsewhere(&row, &message, facts.contacts_own());
+        // Who of a group wrote it, as the record knows them now: read only
+        // for a group's message. On the shared queue: it reads every
+        // contact ([`group_note`]), never a short read.
+        let group = match message.via_group.is_some() {
+            true => {
+                let said = message.clone();
+                self.record.read(move |store| group_note(store, &said)).await.ok().flatten()
+            }
+            false => None,
+        };
+        let (channel, signal) = with_turn_channel(message_context(message.via.as_deref(), &message.by, group.as_ref(), on_assistant, later_via, &exposed), on_channel, handed);
+        // Whom its note says a send with no `to` answers, for a live steer
+        // that moves the thread's `reply_on` to say it no longer does.
+        match TurnReplyDefault::from_note(&row, &message, group.as_ref(), later_via, tracks_reply_default(&row, on_assistant, sends, facts.may_name)) {
+            Some(default) => self.turn_default_reply.insert(thread.clone(), default),
+            None => self.turn_default_reply.remove(thread),
+        };
+        // The pulse last, nearest the message's words: the message's own
+        // context (its channel, its tags) stays first as it always was.
+        // The questions other threads asked it that are this turn's to
+        // answer, and how: a thread woken by one is told who asked and its
+        // id. Not those still waiting behind this message for a turn of
+        // their own, and none for a thread that cannot answer.
+        let peers = match exposed.reaches("thread_answer_peer") {
+            true => {
+                let open: Vec<pill_proto::PeerQuestion> = row.peer_questions.iter().filter(|q| q.id == message.id || !row.queued.iter().any(|m| m.id == q.id)).cloned().collect();
+                // Which of them a contact's conversation asked, and whose
+                // (Assistant Hive Mind S2): said as theirs, untrusted.
+                let askers: Vec<ThreadId> = open.iter().map(|q| q.from.clone()).collect();
+                let asked = thread.clone();
+                let contacts: Vec<(ThreadId, String)> = match askers.is_empty() {
+                    true => Vec::new(),
+                    false => self
+                        .record
+                        .read_fast(move |store| {
+                            let mut out = Vec::new();
+                            for from in askers {
+                                if let Some(label) = super::context::contact_frame_of(store, &from, &asked)? {
+                                    out.push((from, label));
+                                }
+                            }
+                            Ok(out)
+                        })
+                        .await
+                        .unwrap_or_default(),
+                };
+                peer_questions_note(&open, Some(&message.id), &contacts)
+            }
+            false => None,
+        };
+        let context = join_context(join_context(join_context(join_context(channel.as_deref(), tagged).as_deref(), peers).as_deref(), pulse).as_deref(), cross.map(|(_, _, text)| text));
+        // A project's check-in hears the sandbox job queue as it is now,
+        // beside the digest it was told: live, never written to the record.
+        let queue = if is_project_check_in(&row) { self.tools.sandbox_queue_line().await } else { None };
+        let context = join_context(context.as_deref(), queue);
+        // A periodic check-in, its project's token use, only past the bar
+        // (zero bytes while healthy, and for every other turn).
+        let context = join_context(context.as_deref(), self.check_in_token_line(&row, &message.text).await);
+        // Its helpers that wait in the queue now, in the message's context
+        // (never the opening, which stays as cached): nothing when none do.
+        // Read with the rest of the turn (`ready`), never on its own here.
+        let context = join_context(context.as_deref(), queued_helpers_note(&queued_helpers, self.clock.now()));
+        // The changes other threads made that bear on its work, kept for
+        // this turn (HM-9b): told once, at most 600 bytes, in the message's
+        // context (never the opening, which stays as cached). What this
+        // turn's relevance block or pulse delta tells already (`told_ids`,
+        // `ProjectPulseTurn::told_ids`) is left out: told once, not twice.
+        // A stale-work wake's message (or the same message handed again, put
+        // back or run again) makes this turn reacted work; any other ends it.
+        // A folded message is one only as the hub's own carry-on of a cut
+        // turn (`keep_carry_on`): a person's late steer folded into the next
+        // message is theirs, never reacted work.
+        let hubs_carry_on = message.id.starts_with(pill_record::FOLDED) && matches!(message.by, Actor::Hub);
+        let follow_on = message.id.starts_with(pill_record::FAILED) || hubs_carry_on || message.id.starts_with(AGAIN);
+        // A member's or a thread's own turn ends the planner's hold on
+        // waking it again (HM-15b).
+        self.stale_work.handed_by(thread, &message.id, &message.by, follow_on, self.clock.now());
+        // A held turn's run again of its unread message (`again-retry-`)
+        // keeps what it is handed under that message's id, as its project
+        // pulse is ([`Runner::project_pulse_taken`]): the hold and the
+        // message put back take it back by that id (HM-15b).
+        let stale_key = self.in_flight.get(thread).filter(|flight| flight.held && message.id.starts_with(&format!("{AGAIN}retry-"))).map_or_else(|| message.id.clone(), |flight| flight.message.id.clone());
+        let context = join_context(context.as_deref(), self.stale_work.take_pending_advisory(thread, &stale_key, &told_ids, self.clock.now()));
+        // Its request already underway in another thread of its project
+        // (HM-10): told once, in the message's context, never the opening.
+        let duplicate = self.active_duplicate_block(&row, &message, follow_on).await;
+        let context = join_context(context.as_deref(), duplicate);
+        // Who wrote the words, last of all, right above them: past the pulse
+        // and anything else the turn is told, so the agent always reads who
+        // the exact words that follow are from, and whose they are when
+        // several's were folded into it ([`Runner::again_steered`]).
+        // The handoff note of a rotation this fresh start takes the place
+        // of (RB-4): above who wrote the words, which stay last.
+        let context = join_context(context.as_deref(), subsumed.as_ref().and_then(|subsumed| subsumed.note.clone()));
+        // A sandbox made fresh in place of one the thread lost: told, once
+        // and in the message's context (the opening stays as cached), of
+        // the unpublished commits that one's checkpoint kept on the hub
+        // and how to fetch them. Nothing for any other turn.
+        let backup = if sandbox_carryover && !reads_only && !crate::sandbox_links::opts_of(&row).contact {
+            self.sandbox_links.as_ref().and_then(|links| row.project.as_ref().and_then(|project| links.replacement_checkpoint_note(thread, project)))
+        } else {
+            None
+        };
+        let context = join_context(context.as_deref(), backup);
+        let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names);
+        let context = join_context(context.as_deref(), sender);
+        // Said apart from the context: the node puts it before the context
+        // and words only once it has rotated the session.
+        let brief = match &rotated {
+            // Owed a purge: told nothing of the old session, a pending note
+            // included (it may hold what the retention policy purges).
+            _ if purge_owed => None,
+            Some(crate::session_rotation::Rotated { brief: Some(told), .. }) => Some(told.clone()),
+            Some(_) => Some(crate::session_rotation::brief_for(&self.record, &self.transcripts, &row).await),
+            None => None,
+        };
+        // A turn that begins a version (`thread.edit`) starts its harness
+        // afresh, given the conversation before the edited message.
+        let fork = match fork_version {
+            Some(version) => {
+                let transcripts = self.transcripts.clone();
+                let (id, versions) = (thread.clone(), row.versions.clone());
+                // The files its earlier messages carried, described to it as
+                // a turn's own are: recalled from what the hub keeps.
+                let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+                let by_path = share == PathShare::Hub;
+                tokio::task::spawn_blocking(move || {
+                    let recall = |id: &pill_proto::AttachmentId| crate::attachments::recall(&uploads, id);
+                    let files = crate::versions::EarlierFiles { recall: &recall, by_path };
+                    crate::versions::fork_of(&transcripts, &id, &versions, &version, Some(&files))
+                })
+                .await
+                .ok()
+            }
+            // Its fresh sandbox's harness, the one where it moved, or a fork's
+            // first, starts with the conversation so far, as the version that
+            // runs shows it: never an older session's resume there.
+            None if (carryover || fork_carryover) && view_now.last_seq > 0 => {
+                let transcripts = self.transcripts.clone();
+                let (id, versions, last) = (thread.clone(), row.versions.clone(), view_now.last_seq);
+                // With the files its messages carried, as a version's fork is.
+                let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+                let by_path = share == PathShare::Hub;
+                tokio::task::spawn_blocking(move || {
+                    let recall = |id: &pill_proto::AttachmentId| crate::attachments::recall(&uploads, id);
+                    let files = crate::versions::EarlierFiles { recall: &recall, by_path };
+                    crate::versions::fork_for_carryover(&transcripts, &id, &versions, last, Some(&files))
+                })
+                .await
+                .ok()
+                .filter(|fork| !fork.earlier.trim().is_empty())
+                // A fork that edits works in a worktree cut from the
+                // folder's HEAD, not its source's branch: said first.
+                .map(|mut fork| {
+                    if fork_carryover && !sandbox_carryover && row.folder.is_some() && !reads_only {
+                        fork.earlier = format!("{FORK_FRESH_CHECKOUT}\n\n{}", fork.earlier);
+                    }
+                    fork
+                })
+            }
+            None => None,
+        };
+        // A version's fork or a fresh sandbox's carry-over starts its
+        // harness afresh with the conversation so far: what a same-harness
+        // handoff still owed it is given by that (NH-2 R2 note #3).
+        if handoff_debt_paid(view_now.handoff_owed, fork.is_some(), false) {
+            self.transcripts.set(thread, Meta::HandoffOwed(false));
+        }
+        // A turn in another harness than the thread's last, on a node that
+        // takes the hub's handoffs: the hub alone compiles what the new
+        // harness is given, from its transcript as the running version shows
+        // it (its node's engine replays nothing of its own). Neither a
+        // version's fork nor a fresh sandbox's carry-over: those carry their
+        // own. Read before `runs_on` below names the new harness. Its
+        // generation is the record's revision now: never lower than any
+        // handoff of the thread before it.
+        let takes_handoff = speaks.cross_harness;
+        let moves = other_harness && fork.is_none() && !carryover;
+        // A node from before the hub's handoffs would carry the thread over
+        // by its engine's own replay (raw tool calls, a contact's words
+        // unquoted), ending what its harness still runs and keeping no
+        // read-only check of the next: a thread with anything to carry is
+        // never sent there. It waits, its message at the head.
+        // Nor, over work its harness still finishes in the background, to a
+        // node that cannot leave that harness draining (NH-3): it waits.
+        let waits_for_drain = moves && takes_handoff && row.holds_work && !speaks.draining_slots;
+        if (moves && !takes_handoff && (view_now.last_seq > 0 || reads_only || row.holds_work)) || waits_for_drain {
+            let why = older_node_refusal(&auth_harness, waits_for_drain);
+            self.openings.remove(&message.id);
+            self.project_pulses_pending.remove(&message.id);
+            self.stale_work.restore_advisory(thread, &stale_key);
+            // Refused before it ran: the next try never says the harness it
+            // leaves failed its last turn.
+            self.handoff_refused.insert(thread.clone());
+            self.fail_turn(thread, &message.id, &why).await;
+            return;
+        }
+        // A handoff still pending from an earlier try is superseded first,
+        // before anything below notes where the thread runs.
+        if moves && takes_handoff {
+            self.settle_handoff_on(thread, false, Some((&node, (connection, speaks))));
+        }
+        let mut handoff = if moves && takes_handoff {
+            // The harness it leaves: whichever of the hub's note and the
+            // node's word is not the one it goes to (a note a refused try
+            // left on the target says nothing of where it ran). The same
+            // harness on another model (Tier 0): the model it leaves.
+            let noted = self.transcripts.runs_on_harness(thread);
+            let leaves = |harness: &Option<String>| harness.as_deref().is_some_and(|harness| harness_moved(Some(harness), &auth_harness));
+            let (from_harness, from_model) = if shrinks {
+                (noted.or_else(|| started_in.clone()), self.transcripts.runs_on_model(thread))
+            } else if leaves(&noted) {
+                (noted, self.transcripts.runs_on_model(thread))
+            } else if leaves(&started_in) {
+                (started_in.clone(), None)
+            } else {
+                (noted.or_else(|| started_in.clone()), None)
+            };
+            let generation = self.record.revision().0;
+            // Its last turn failed in the harness it leaves: never a try of
+            // this handoff that was refused before it ran. Kept until this
+            // try is compiled, so a try that fails here says so again.
+            let refused_before = self.handoff_refused.contains(thread);
+            let previous_failed = !refused_before && row.last_turn.as_ref().is_some_and(|last| last.how == pill_proto::HowEnded::Failed);
+            // Fitted to the target's window, tightened a tier down where
+            // its target refused the last try as too long.
+            let (tighten, floor) = self.handoff_tightened(thread, &auth_harness, runs.model.as_deref());
+            let budget = crate::handoff::history_budget(&handoff_caps, handoff_opening_tokens, crate::handoff::estimate_tokens(&message.text), tighten);
+            let known = match self.handoff_briefs.get(thread) {
+                Some(crate::handoff::BriefState::Written(key, brief)) => Some((*key, brief.clone())),
+                _ => None,
+            };
+            // What its outgoing session was given besides the history's
+            // lines: the outputs its actions returned, so the use it
+            // reported is weighed against like for like.
+            let detail_tokens = if view_now.context_used.is_some() {
+                let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+                tokio::task::spawn_blocking(move || transcripts.detail_chars(&id).unwrap_or(0)).await.unwrap_or(0).div_ceil(4)
+            } else {
+                0
+            };
+            let (transcripts, id, versions, last) = (self.transcripts.clone(), thread.clone(), row.versions.clone(), view_now.last_seq);
+            let (to_harness, to_model, effort) = (auth_harness.clone(), runs.model.clone(), runs.effort.clone());
+            let (caps, reported_used) = (handoff_caps, view_now.context_used);
+            // The files its messages carried, described as a fork's are.
+            let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+            let by_path = share == PathShare::Hub;
+            let compiled = tokio::task::spawn_blocking(move || {
+                let recall = |id: &pill_proto::AttachmentId| crate::attachments::recall(&uploads, id);
+                let files = crate::versions::EarlierFiles { recall: &recall, by_path };
+                let handing = crate::handoff::Handing { generation, from_harness: from_harness.as_deref(), from_model: from_model.as_deref(), to_harness: &to_harness, to_model: to_model.as_deref(), effort: effort.as_deref(), previous_failed };
+                let fit = crate::handoff::Fit { caps, budget, floor, reported_used, besides_tokens: handoff_opening_tokens + HANDOFF_HARNESS_TOKENS + detail_tokens, files: Some(&files) };
+                crate::handoff::prepare_from(&transcripts, &id, &versions, last, &handing, &fit, known.as_ref())
+            })
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|compiled| compiled);
+            match compiled {
+                Ok(mut compiled) => {
+                    self.handoff_refused.remove(thread);
+                    // The brief it was held for is taken: the next handoff
+                    // finds it kept beside the transcript.
+                    self.handoff_briefs.remove(thread);
+                    // NH-3: what the slot it leaves is kept with, whether it
+                    // may be left draining, and a native resume of the slot
+                    // it goes back to where that is a short detour. Kept
+                    // out of this frame (`nh3_fill`, `nh3_told`): each local
+                    // here costs every turn's dispatch its stack.
+                    let covered = if view_now.ended_seq > 0 && !view_now.turn_open { view_now.ended_seq.min(last) } else { last };
+                    let resume = self.nh3_fill(&mut compiled.payload, &row, speaks.draining_slots, covered, view_now.context_used, shrinks);
+                    if let Some(version) = resume {
+                        compiled.payload.delta = Box::pin(self.delta_resume(thread, &node, &compiled.payload.to_slot, version, last, &row.versions, &handoff_caps)).await;
+                    }
+                    nh3_told(thread, &compiled, shrinks, handoff_caps.context_window);
+                    // A fresh session in the same harness (Tier 0) is owed its
+                    // projected history again on every try until one settles
+                    // done, whatever that session then says it used.
+                    if shrinks {
+                        self.transcripts.set(thread, Meta::HandoffOwed(true));
+                    }
+                    Some(((compiled.payload, compiled.entry), last))
+                }
+                // Fail closed: never a handoff carrying nothing while the
+                // node's engine replays none of its own. Refused before it
+                // ran: the next try never says the harness it leaves failed.
+                Err(err) => {
+                    let why = format!("this thread's conversation could not be read to carry it to {auth_harness}: {err}");
+                    self.handoff_refused.insert(thread.clone());
+                    self.openings.remove(&message.id);
+                    self.project_pulses_pending.remove(&message.id);
+                    self.stale_work.restore_advisory(thread, &stale_key);
+                    self.fail_turn(thread, &message.id, &why).await;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // What the hub noted the thread ran on, put back should its sign-in
+        // be refused below: a turn that never went anywhere moved nothing.
+        let noted_before = (self.transcripts.runs_on_harness(thread), self.transcripts.runs_on_model(thread));
+        // Where the turn runs goes into the thread's row, and where in its
+        // transcript the turn begins.
+        // The start the node writes for this turn says what it runs on, so
+        // each turn keeps its own model when the thread's changes later.
+        self.transcripts.runs_on(thread, Some(ran_by.clone()), runs.model.clone());
+        // A project's check-in turn: counted from here for its scorecard,
+        // once per turn however often it is handed over.
+        if let (Some(turn), Some(project)) = (row.turn.clone(), row.project.clone()) {
+            if is_project_check_in(&row) && self.check_in_turns.get(thread).is_none_or(|start| start.turn != turn) {
+                let (of, now) = (project.clone(), self.clock.now());
+                let start_rev = self.record.revision().0;
+                let free_slots_before = self.record.read_fast(move |store| store.check_in_free_slots(&of, now)).await.unwrap_or(0);
+                self.check_in_turns.insert(thread.clone(), CheckInStart { turn, project, started_at: now, start_rev, free_slots_before });
+                self.tools.check_in_turns().begin(thread);
+            }
+        }
+        // How its harness is signed in: its own account, with a grant
+        // written on the node first, or an API provider through the gateway.
+        // A harness on API that no provider can serve is refused here: what
+        // the hub granted its node is taken back, and the turn ends failed
+        // with its message still queued.
+        let turn_key = row.turn.as_ref().map(|turn| turn.to_string());
+        // The running turn, where its row says it waits for a lease: told
+        // it is over once its sign-in is had.
+        let lease_shown = row.turn.clone().filter(|_| lease_row_shown);
+        let (auth, turn_model, api_models) = {
+            // Read above, before the thread was held busy.
+            let row = model_row;
+            let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
+            let full = workspace.map(|w| w.routing).unwrap_or_default();
+            // A multi-source harness (OpenCode, Pi) runs this turn on one of
+            // its sources: the thread's choice, else the first that serves
+            // its model. Everything below reads that one.
+            let routing = pill_proto::api::routing_for_turn(&auth_harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
+            let keeps_grant = pill_proto::api::keeps_account_grant(&auth_harness, &full, &routing, &accounts);
+            let on_account = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts)
+                .account()
+                .and_then(|name| accounts.iter().find(|a| a.name == name));
+            let feed = self.gateway.as_ref().map(|g| g.feed().clone());
+            // The harness's own name for the model, as its account runs it:
+            // what a lease is asked for.
+            let lease_model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &auth_harness, &wire::TurnAuth::Account { grant: None }, row.as_ref(), on_account);
+            let turn = crate::grants::TurnOf { thread: Some(thread.as_str()), message: Some(&message.id), turn: turn_key.as_deref(), model: lease_model.as_deref(), keeps_grant };
+            let (auth, back) = self.grants.for_turn(feed.as_deref(), &node, &auth_harness, &routing, &accounts, turn, self.clock.now()).await;
+            if auth.is_ok() {
+                self.lease_held.remove(thread);
+                self.clear_lease_wait(thread, lease_shown.as_ref()).await;
+            }
+            if let Some(back) = back {
+                self.transcripts.send_after(&node, &HubFrame::Grant(back));
+            }
+            match auth {
+                Ok(auth) => {
+                    let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &auth_harness, &auth, row.as_ref(), on_account);
+                    let api_models = api_models_for(&auth_harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
+                    (auth, model, api_models)
+                }
+                Err(why) => {
+                    self.openings.remove(&message.id);
+                    self.project_pulses_pending.remove(&message.id);
+                    self.stale_work.restore_advisory(thread, &stale_key);
+                    if noted_before.0.is_some() {
+                        self.transcripts.runs_on(thread, noted_before.0.clone(), noted_before.1.clone());
+                    }
+                    if handoff.is_some() {
+                        self.handoff_refused.insert(thread.clone());
+                    }
+                    self.fail_turn(thread, &message.id, &why).await;
+                    return;
+                }
+            }
+        };
+        // The token the turn's harness runs on (NH-3): on a node that keeps
+        // slots draining, its slot's own lease, pinned to the harness and
+        // the generation it runs at, so a turn moved to another harness by
+        // any road (a handoff, a role's change, a fallback) asks the model
+        // as that harness alone. A handoff that leaves a slot behind turns
+        // its lease draining first, in place: the process there may still
+        // finish work as its own harness. Elsewhere, the thread's token.
+        let token = if speaks.draining_slots {
+            match self.slot_token(thread, &node, handoff.as_mut().map(|((payload, _), _)| payload), &auth_harness) {
+                Ok(lease) => lease,
+                // Never the thread's own token in its place (Review 1 M2):
+                // that one is a caller of the hub's tools, and every slot's
+                // token is derived from it. Refused, its message kept.
+                Err(why) => {
+                    self.openings.remove(&message.id);
+                    self.project_pulses_pending.remove(&message.id);
+                    self.stale_work.restore_advisory(thread, &stale_key);
+                    if noted_before.0.is_some() {
+                        self.transcripts.runs_on(thread, noted_before.0.clone(), noted_before.1.clone());
+                    }
+                    if handoff.is_some() {
+                        self.handoff_refused.insert(thread.clone());
+                    }
+                    self.fail_turn(thread, &message.id, &format!("the hub could not lease the thread's slot: {why}")).await;
+                    return;
+                }
+            }
+        } else {
+            token
+        };
+        // The message from its queue the turn is handed, kept until its end
+        // says whether its harness took it ([`Runner::unanswered`]). A
+        // carry-on of the hub's own is in no queue.
+        // A held turn run again with its own message keeps it.
+        if message.id.starts_with(AGAIN) {
+            if !self.in_flight.get(thread).is_some_and(|flight| flight.held && message.id.starts_with(&format!("{AGAIN}retry-"))) {
+                self.in_flight.remove(thread);
+                // A carry-on of the hub's own, in no queue: kept by its id
+                // and the piece it was handed after, so one that fails
+                // before its harness writes takes back what it was handed
+                // (HM-15b, [`Runner::carry_on_unwritten`]).
+                let after = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
+                self.carry_on_flight.insert(thread.clone(), (message.id.clone(), after));
+            } else {
+                self.carry_on_flight.remove(thread);
+            }
+        } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
+            let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
+            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone(), requeued: None, held: false, requeues });
+        }
+        if !message.id.starts_with(AGAIN) {
+            self.carry_on_flight.remove(thread);
+        }
+        // The turn's first model request can come before the record's
+        // events reach the task that seats threads: the gateway is told now
+        // that the token is good, before the node hears of the turn.
+        self.tokens.clear_refused_running(thread);
+        self.reseat(thread).await;
+        // The handoff's entry goes into the transcript as running, just ahead
+        // of the turn it begins (behind everything handed to the node before
+        // it): settled done once the turn ends, or failed, its message kept
+        // at the head of the queue ([`Runner::settle_handoff`]). A handoff
+        // already pending for an earlier turn that never ended is failed
+        // first: a newer generation fences it.
+        // What an earlier run of the hub left open is closed first, so this
+        // run's own handoff never hides it. Looked for again when the turn
+        // is handed again: what was said with it before went out on that
+        // connection alone, and may have been lost with it.
+        if handoff.is_some() && (handed || !self.handoffs_swept.contains(thread)) {
+            self.sweep_orphan_handoffs(thread, Some((&node, (connection, speaks)))).await;
+        }
+        let handoff = handoff.map(|((payload, entry), dispatched_seq)| {
+            let mut pending = crate::handoff::Pending {
+                generation: payload.generation,
+                turn: row.turn.clone(),
+                phase: crate::handoff::Phase::Requested,
+                entry,
+                from_harness: payload.from_harness.clone(),
+                from_model: payload.from_model.clone(),
+                to_harness: payload.to_harness.clone(),
+                node: node.clone(),
+                dispatched_seq,
+                resumed: payload.delta.is_some(),
+            };
+            for phase in [crate::handoff::Phase::Preparing, crate::handoff::Phase::Ready, crate::handoff::Phase::Dispatching] {
+                pending.go(phase);
+            }
+            self.say_handoff(&node, (connection, speaks), true, thread, &pending.key(), true, pending.entry.clone());
+            // Its entries are this run's own to settle: never swept as left
+            // by an earlier run.
+            self.handoffs_swept.insert(thread.clone());
+            self.handoffs.insert(thread.clone(), pending);
+            payload
+        });
+        // The hub's skills the turn is given where it runs, as the record
+        // says now: noted for the node or link it goes to, which is served
+        // their files and no others.
+        let skills = self.turn_skills(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
+        // And the hub's MCP servers it may use there, by id and name alone.
+        let mcp_servers = self.turn_mcp_servers(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
+        // Whether its harness may reach the whole host: read before
+        // `isolated` moves into the frame.
+        let host_access = host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some());
+        // What this frame tells of a rotation, kept by its frame: a fresh
+        // session and its brief, or a fresh start in place of a rotation,
+        // pending or not, with the note it was told. Once its node took the
+        // latter, the session's clock starts again from it (and the rotation
+        // pending it told is done; one asked or changed since, or one it
+        // could not take, stays pending), so it is not rotated soon after.
+        let fresh_sent = match (&rotated, &subsumed) {
+            (Some(rotated), _) => Some(crate::session_rotation::FreshSent {
+                frame: frame.clone(),
+                generation: rotated.generation,
+                brief: brief.clone().unwrap_or_default(),
+                kind: rotated.kind,
+                subsumed: false,
+                stamp: rotated.stamp,
+            }),
+            (None, Some(subsumed)) => Some(crate::session_rotation::FreshSent {
+                frame: frame.clone(),
+                generation: row.rotation.session_generation,
+                brief: subsumed.note.clone().unwrap_or_default(),
+                kind: pill_proto::RotationKind::Rotated,
+                subsumed: true,
+                stamp: subsumed.stamp,
+            }),
+            // A purge's fresh session, told no brief, kept as telling none
+            // of any rotation (`Some(0)`, N-b): once its node says it
+            // rotated, a rotation pending (held back from it, or asked while
+            // it was in flight) stays pending for a session told its note,
+            // never ended untold by the stampless fallback.
+            (None, None) if purge_owed => Some(crate::session_rotation::FreshSent {
+                frame: frame.clone(),
+                generation: row.rotation.session_generation,
+                brief: String::new(),
+                kind: pill_proto::RotationKind::Cleared,
+                subsumed: false,
+                stamp: Some(0),
+            }),
+            (None, None) => None,
+        };
+        // A node whose engine sends no PDF natively (an older one) is routed
+        // none: its PDFs go as descriptors, never left out unsaid (MM-2).
+        let input = if speaks.native_pdf { input } else { input.without_pdf() };
+        // What this thread's harness session already holds natively: nothing
+        // where this turn starts it afresh (a fresh start, a rotation, a
+        // purge), else what its turns sent since (MM-2 P2-4).
+        if starts_fresh || rotated.is_some() || purge_owed {
+            self.inline_spent.remove(thread);
+        }
+        let mut spent = self.inline_spent.get(thread).copied().unwrap_or_default().next_turn();
+        // In a block of its own: a frame this large kept in scope across the
+        // awaits below would sit in `dispatch`'s future (`future_sizes`).
+        {
+        let mut start = StartTurn {
+            id: turn_frame_id(thread, turn_key.as_deref(), &message.id),
+            thread: thread.clone(),
+            message: {
+                // Each attachment routed by what this turn's model
+                // takes, decided again every turn: a model switched
+                // mid-thread is judged by its own input.
+                let (notes, attachments, staged) = with_attachments_spent(&message, &input, &share, &mut spent);
+                self.inline_spent.insert(thread.clone(), spent);
+                // The node it goes to may copy them onto its machine.
+                self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));
+                // The words as the queue held them: the transcript's.
+                let (text, attachment_notes) = notes_for(message.text.clone(), notes, speaks.attachment_notes);
+                let files = message_files(&message.attachments);
+                let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref());
+                TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached }
+            },
+            opening,
+            // What is said with every turn: nothing now, the static
+            // rules riding in the opening (`with_static_rules`).
+            turn_rules: Vec::new(),
+            // The harness this turn runs in, every turn: one the record
+            // moved the thread to since it was made (a fallback, its
+            // role changed) is where its node runs it, signs it in and
+            // keeps it, never the one it was made in.
+            harness: Some(auth_harness.clone()),
+            model: turn_model,
+            token,
+            quiet_after_ms: quiet_after_ms.or(self.config.quiet_after_ms),
+            isolated,
+            fork,
+            auth: Some(auth),
+            api_models,
+            effort: runs.effort.clone(),
+            // Its role's context window, where it caps it, and for a Claude
+            // Code turn whose project takes no AI attribution, that; else
+            // the run goes on its defaults (Codex Security interactive).
+            model_options: turn_model_options(&auth_harness, policy.window, no_ai_attribution, runs.speed.as_deref()),
+            // Every turn, so a change to the role or to System reaches
+            // a thread already made.
+            ask_before: Some(ask_before),
+            // And whether it only reads: a role switched to or from
+            // read-only reaches a thread already made.
+            reads_only: Some(reads_only),
+            // Every turn too: the node's skills and MCP servers named for
+            // it reach its runs, a thread moved since included.
+            project: row.project.clone(),
+            // The owner's assistant and channel threads stay warm on
+            // their node, out of reach of project churn.
+            keep_warm: row.keep_warm(on_assistant),
+            // Background work (helpers, workers, check-ins) goes before
+            // any open Discussion when its node trims idle sessions.
+            idle_priority: row.idle_priority(),
+            skills,
+            mcp_servers,
+            // Every turn as well: whether its harness may reach the
+            // whole host, which the node holds to and restarts on.
+            host_access,
+            // A node that takes the hub's handoffs is told the slot the
+            // turn runs in, every turn: its engine then replays nothing
+            // of its own into it. The handoff, and its generation, only
+            // with a turn that moves the thread to another harness.
+            slot_id: takes_handoff.then(|| pill_proto::wire::foreground_slot(&auth_harness)),
+            generation: handoff.as_ref().map(|handoff| handoff.generation),
+            handoff,
+            fresh_session: rotated.is_some() || purge_owed,
+            rotation_brief: brief.clone(),
+            rotation_kind: rotated.as_ref().map(|rotated| rotated.kind).or(purge_owed.then_some(pill_proto::RotationKind::Cleared)),
+            // Every turn: the line of folders it may work in, as the
+            // record says now, which the node keeps before it looks at
+            // its folder (a thread made before its node kept one heals).
+            folder_threads: Some(folder_threads),
+            compact: None,
+        };
+        // A native resume is taken only under the very posture its slot ran
+        // under: said as the node reads it from this very frame.
+        stamp_fingerprint(&mut start);
+        // A turn of it is sent: a refusal for the drain cap is this turn's
+        // to say again, if it comes (Review 2 P2-9).
+        self.drain_cap_refused.remove(thread);
+        self.host_sent.insert(thread.clone(), (message.id.clone(), host.clone()));
+        // What the frame tells of a rotation is on disk before the frame
+        // goes: a hub that restarts, or lets go of what it handed, says it
+        // again for that very frame (P2-1).
+        if let Some(sent) = &fresh_sent {
+            self.transcripts.set(thread, Meta::RotationSent(Some(sent.clone())));
+        }
+        self.transcripts.send_after_on(&node, connection, &HubFrame::StartTurn(start));
+        self.chunked.preps.hop(thread, Hop::Sent);
+        // Sent in a fresh session: the context the old one had in use is
+        // no longer the thread's (#52276).
+        if starts_fresh || rotated.is_some() || purge_owed {
+            self.clear_cached_context(thread);
+        }
+        }
+        // Noted as started only once the node says it rotated
+        // ([`Runner::rotation_answered`]): until then the rotation stays
+        // pending, and the same frame sent again is told the same brief.
+        if let Some(sent) = fresh_sent {
+            self.fresh_sent.insert(thread.clone(), sent);
+        }
+        if let Some((digest, outward_rev)) = cross_note {
+            note_cross_pulse(&mut self.cross_pulse_sent, thread, digest, outward_rev, pulse_at);
+        }
+        // Noted once its node takes the turn ([`Runner::project_pulse_taken`]).
+        match pulse_note {
+            Some(note) => self.project_pulses_pending.insert(message.id.clone(), note),
+            None => self.project_pulses_pending.remove(&message.id),
+        };
+        // The message is read, and an answer may be coming: told on its
+        // channel once per message, never holding the turn.
+        let signal = read_once(&mut self.signalled_read, thread, signal);
+        signal_once(&mut self.signalled, self.signals.as_ref(), thread, &message.id, signal);
+        // A file steered into this turn is routed by what its model takes.
+        self.turn_input.insert(thread.clone(), (input, share));
+    }
+
+    /// Names a thread given none by the small model Naming runs on
+    /// (`decisions::job_accounts` for `titles`, at `low` effort), in the
+    /// background: only an account whose reach covers the thread's is sent
+    /// its first message, and only a name the member has not changed (still
+    /// `quick`, the one made from its first words) is replaced. Nothing
+    /// happens where no such account serves a model.
+    pub(super) fn name_by_model(&self, thread: ThreadId, text: String, quick: String) {
+        let (record, decider) = (self.record.clone(), self.decider.clone());
+        tokio::spawn(async move {
+            let id = thread.clone();
+            let required = record
+                .read_fast(move |store| match store.find::<Thread>(id.as_str())? {
+                    Some(row) => Ok(Some(vec![crate::reach::reaching(store, &row)?])),
+                    None => Ok(None),
+                })
+                .await;
+            let Ok(Some(required)) = required else { return };
+            let named = match tokio::time::timeout(NAMING_WITHIN, decider.name_thread(&text, &required)).await {
+                Ok(Ok(Some(named))) => named,
+                Ok(Ok(None)) => return,
+                Ok(Err(why)) => {
+                    eprintln!("pill-hub: thread {thread} keeps the name from its first words: {why}");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("pill-hub: thread {thread} keeps the name from its first words: Naming gave no name within {} s", NAMING_WITHIN.as_secs());
+                    return;
+                }
+            };
+            if named.text == quick {
+                return;
+            }
+            let (id, was) = (thread.clone(), quick.clone());
+            let still = record
+                .read_fast(move |store| Ok(store.find::<Thread>(id.as_str())?.is_some_and(|row| row.title == was && row.named_by != pill_proto::NamedBy::Member)))
+                .await
+                .unwrap_or(false);
+            if still {
+                let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title: named.text });
+                let _ = record.hub(format!("title-model:{thread}"), rename).await;
+            }
+        });
+    }
+
+    /// A turn's start its node did not do because the thread was stopped
+    /// (or parked, or archived) while the turn's files were copied
+    /// ([`wire::Applied::stopped`]): never a refusal, and never a notice.
+    /// - Parked: its message stays queued, for when its project goes on.
+    /// - Stopped by a member or an agent (a stop kept for its node, or one
+    ///   asked of the record for this turn: [`Runner::asked_to_stop`]),
+    ///   archived or gone: its message leaves the queue (`again`: a cut
+    ///   turn's, never queued, let go), and a turn still running ends
+    ///   Interrupted, as a stop does. A member's stop leaves the message in
+    ///   the thread as it was sent ([`Runner::say_stopped_message`]), as a
+    ///   stop after the turn began does, to send again or edit.
+    /// - Stopped by a stop the hub sent itself, for something else of the
+    ///   thread's (a turn its node began by itself, a turn found over): the
+    ///   turn ends Interrupted with no notice, and its message stays where
+    ///   it waited (queued, or the hub's run again) with no refusal, so it
+    ///   runs once the thread is taken up again ([`Refusal::Quiet`]).
+    /// - An answer for an earlier turn than the one running (sent again
+    ///   after a reconnect): nothing of the running turn's is touched.
+    pub(super) async fn stopped_before_it_began(&mut self, thread: &ThreadId, frame_turn: Option<&str>, message: &str, again: bool) {
+        let row = self.thread(thread).await;
+        let state = row.as_ref().map(|row| row.state);
+        let current = row.as_ref().and_then(|row| row.turn.as_ref()).map(ToString::to_string);
+        if state == Some(ThreadState::Running) && frame_turn.is_some() && frame_turn != current.as_deref() {
+            return;
+        }
+        let asked = self.asked_to_stop(thread, frame_turn.or(current.as_deref()));
+        if state == Some(ThreadState::Running) && !asked {
+            self.openings.remove(message);
+            self.fail_turn_as(thread, message, pill_proto::wire::STOPPED_BEFORE_BEGAN, Refusal::Quiet).await;
+            return;
+        }
+        self.settle_stopped_start(thread, row.as_ref(), frame_turn, message, again, asked).await;
+    }
+
+    /// What a start stopped before it began leaves ([`Runner::stopped_before_it_began`],
+    /// and a stop its node came back still copying for,
+    /// [`Runner::send_kept`]): the start is let go, its message leaves the
+    /// queue (a parked thread's stays), a member's stopped message is said
+    /// into its thread (`asked`), and a turn still running ends Interrupted.
+    /// Said twice (a late answer after it was settled), it changes nothing
+    /// of what the hub handed since.
+    pub(super) async fn settle_stopped_start(&mut self, thread: &ThreadId, row: Option<&Thread>, frame_turn: Option<&str>, message: &str, again: bool, asked: bool) {
+        let state = row.map(|row| row.state);
+        self.openings.remove(message);
+        self.project_pulses_pending.remove(message);
+        // Settled already, and something else handed since: that is left
+        // as it is.
+        let handed_since = self.transcripts.view(thread).is_some_and(|view| {
+            let (_, sent) = sent_parts(&view.sent);
+            !sent.is_empty() && sent != message
+        });
+        let mut flight = None;
+        if !handed_since {
+            self.handed.remove(thread);
+            // Its turn ends here, never through its node's end (HM-15b).
+            self.carry_on_flight.remove(thread);
+            self.busy.remove(thread);
+            flight = self.in_flight.remove(thread);
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
+        // Parked, or queued since for the turn its project's stop ended (a
+        // steer kept for it drained, a message sent, or its project started
+        // again with no room for it yet): what it was handed waits for it
+        // all the same. Read off the row, never the queue's hold, which
+        // the project's start rewrites.
+        let park_ended = row.is_some_and(|row| ended_by_park(row.last_turn.as_ref(), frame_turn));
+        let parked = parked_for_stopped_start(state, asked, park_ended);
+        // A cut turn's carry-on is never run again once stopped. A held
+        // turn's run again, its thread parked, leaves what it carried (a
+        // steer folded in, and whose it was) on the unread message put
+        // back below ([`let_go_stopped_run_again`]).
+        if again && self.again.get(thread).is_some_and(|carry| carry.id == message) {
+            if let Some(gone) = self.again.remove(thread) {
+                let_go_stopped_run_again(&mut self.again_steered, thread, parked, flight.as_mut(), &gone);
+            }
+        }
+        if parked {
+            // A held turn's run again, parked before it began: its message
+            // left the queue on the first try, so it goes back at the head
+            // for when the thread is taken up again.
+            if let Some(flight) = flight.filter(|flight| flight.held && message.starts_with(AGAIN)) {
+                // Held no longer: a `ThreadParked` read after this finds
+                // nothing in hand nor kept on disk to put back twice
+                // ([`Runner::park_thread`]).
+                self.retrying.remove(thread);
+                self.limit_watch.release_held(thread);
+                if self.transcripts.view(thread).is_some_and(|view| view.retry.is_some()) {
+                    self.transcripts.set(thread, Meta::Retry(None));
+                }
+                // A pure run-again prompt of the hub's goes with the turn.
+                if self.is_pure_run_again_content(thread, &flight.message) {
+                    self.clear_steered(thread, &flight.message.id);
+                    return;
+                }
+                self.unsee_project_pulse(thread, &flight.message.id);
+                // One put back before keeps a `failed-` id and its count.
+                let failed = flight.requeues > 0;
+                if let Some(head) = self.requeue(thread, format!("{REQUEUE_PARKED}{thread}:{message}"), &flight.message, true, failed).await {
+                    if failed {
+                        self.requeue_tries.insert(head, (thread.clone(), flight.requeues));
+                    }
+                }
+            }
+            return;
+        }
+        if !again {
+            // Stopped, not archived nor gone: what was sent stays in the
+            // thread, though no turn wrote it there.
+            if asked && !handed_since && state.is_some_and(|state| state != ThreadState::Archived) {
+                if let Some(queued) = row.and_then(|row| row.queued.iter().find(|queued| queued.id == message)) {
+                    self.say_stopped_message(thread, queued);
+                }
+            }
+            let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.to_owned() });
+            let _ = self.record.hub(queued_sent_id(thread, frame_turn, message), sent).await;
+        }
+        if state == Some(ThreadState::Running) {
+            let why = "it was stopped";
+            self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
+            let turn = frame_turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok()).or_else(|| row.and_then(|row| row.turn.clone()));
+            let key = turn.as_ref().map(ToString::to_string).unwrap_or_else(|| self.record.revision().to_string());
+            self.end_turn_of(thread, turn, format!("turn-ended:{thread}:stopped:{message}:{key}"), HowEnded::Interrupted, Some(why.into())).await;
+        }
+    }
+
+    /// A message stopped while its turn's files were copied, said into its
+    /// thread as it was sent, under a key of its own: no turn wrote it, and
+    /// it has left the queue. Only where the thread's node takes the hub's
+    /// entries ([`pill_proto::wire::THREAD_ENTRY_FEATURE`]); an older one
+    /// shows it nowhere, as before.
+    pub(super) fn say_stopped_message(&self, thread: &ThreadId, queued: &QueuedMessage) {
+        let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
+        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref());
+        // Its files are drawn as chips beside its words, as a turn's are.
+        let entry = pill_proto::transcript::EntryBody::Message {
+            from: from_of(&queued.by, thread, &queued.text, system),
+            text: queued.text.clone(),
+            mentions: queued.mentions.clone(),
+            files: message_files(&queued.attachments),
+            via: entry_via(&queued.by, queued.via.as_deref()),
+            in_app: in_app(&queued.by, queued.via.as_deref()),
+            via_from,
+            sender_name,
+            attached: queued.attached,
+        };
+        self.tools.peer_entries().say(thread, &format!("stopped:{}", queued.id), entry);
+    }
+
+    /// Whether a member or an agent asked to stop `thread`'s turn `turn`
+    /// (`None`: whichever runs): a stop still kept for its node, or one
+    /// asked of the record since the turn began ([`Runner::stop_asked`]).
+    pub(super) fn asked_to_stop(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
+        let kept = self.kept.get(thread).is_some_and(|kept| {
+            kept.iter().any(|kept| matches!(kept.order, Order::Interrupt { .. }) && (turn.is_none() || kept.turn.is_none() || kept.turn.as_deref() == turn))
+        });
+        kept || self.stop_asked.get(thread).is_some_and(|asked| turn.is_none_or(|turn| asked == turn))
+    }
+
+    /// The message kept as the one `thread`'s node was last handed
+    /// ([`sent_value`]), when it was handed for `turn` and not yet answered
+    /// either way: its node shows no turn of it, and it still waits to run
+    /// (a cut turn's run again, or still queued: a start the node took
+    /// leaves the queue, though what was handed is kept). An answer clears
+    /// it ([`Runner::fail_turn`], [`Runner::stopped_before_it_began`]), and
+    /// a turn's end hands the next.
+    pub(super) fn handed_unanswered(&self, row: &Thread, turn: &str) -> Option<String> {
+        let view = self.transcripts.view(&row.id)?;
+        let (sent_turn, message) = sent_parts(&view.sent);
+        let waits = message.starts_with(AGAIN) || row.queued.iter().any(|queued| queued.id == message);
+        (sent_turn == Some(turn) && !message.is_empty() && !view.turn_open && waits).then(|| message.to_owned())
+    }
+
+    /// A turn its node began by itself (a helper's run its parent started,
+    /// a harness waking itself, a message given as the last turn ended, a
+    /// cut turn run again), let in by the record, on a cloud sandbox's
+    /// link: the record is told where it runs, as [`Self::dispatch`] tells
+    /// it of a turn it sends (`hub.turn_started`, naming no node and the
+    /// provider of that very link's sandbox, read with the link: a helper
+    /// over its parent's link is in its parent's sandbox). Judged by the
+    /// record as that is: the provider kept only where the thread's target
+    /// allows it. Where the record refuses the placing (`hub::placement_gate`)
+    /// it says why, and the caller ends the turn and stops it on the link
+    /// rather than leave it running there: admission judges the same, so
+    /// this is only ever a second line. Never for a turn on a machine of
+    /// the workspace, or a thread that is not running: nothing to say then.
+    pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
+        let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
+        if !self.outbox.is_sandbox_link(&link) {
+            return Ok(());
+        }
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
+        let Some(turn) = row.turn.clone() else { return Ok(()) };
+        let provider = self.sandbox_links.as_ref().and_then(|links| links.provider_of_link(&link));
+        // Where it works there, as [`Self::dispatch`] tells it of a turn it
+        // sends, so a job may bring files back into it unasked: for a thread
+        // given no folder running in a sandbox of its own, the workspace
+        // recorded for the sandbox over this very link. A thread given a
+        // folder works in that folder, never the workspace. A helper over
+        // its parent's link works where that parent's running turn does:
+        // told the workspace only when, as it begins, the parent's turn it
+        // was asked for still runs and was itself told that very workspace.
+        // That is checked once, here; the record (`job::turn_sandbox`)
+        // walks the helper's parents again whenever one of its jobs pulls,
+        // so the trust ends when the parent's turn ends. A parent given a
+        // folder, a node or a place is told no workspace, so it never
+        // widens its helper; a contact's conversation is left out by name
+        // (`up.contact_conversation()` here, `takes_sandbox_workspace` in
+        // the record), not by being told none. And so on down a helper's
+        // own helpers.
+        let sandbox_workspace = match &self.sandbox_links {
+            Some(links) => self.begun_sandbox_workspace(links, thread, &row, &link).await,
+            None => None,
+        };
+        let at = match &provider {
+            Some(provider) => format!("sandbox:{provider}"),
+            None => "sandbox".to_owned(),
+        };
+        let start = Command::HubTurnStarted(TurnStart {
+            thread: thread.clone(),
+            turn: turn.clone(),
+            node: None,
+            harness: None,
+            model: None,
+            after: None,
+            place: None,
+            message: None,
+            sandbox_provider: provider,
+            sandbox_workspace,
+        });
+        // Keyed as the dispatch's own for the same turn and place: told
+        // there already, it is answered as it was.
+        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
+            Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
+                eprintln!("pill-hub: thread {thread}'s turn its node began on a sandbox link may not run there ({reason}): it is ended and stopped");
+                Err(placement_refusal(&reason).unwrap_or(&reason).to_owned())
+            }
+            Err(err) => {
+                eprintln!("pill-hub: where thread {thread}'s turn its node began on a sandbox link runs was not told: {err}");
+                Ok(())
+            }
+        }
+    }
+
+    /// The workspace a turn begun on the sandbox `link` works in
+    /// ([`Self::note_begun_on_link`]), failing closed: `None` for a thread
+    /// given a folder, or no workspace recorded for the sandbox over `link`.
+    /// A helper over another thread's link takes it only from its parent,
+    /// asked for as a helper in a turn of it that still runs, not a
+    /// contact's conversation, and was told that same workspace.
+    async fn begun_sandbox_workspace(&self, links: &crate::sandbox_links::SandboxLinks, thread: &ThreadId, row: &Thread, link: &NodeId) -> Option<String> {
+        if row.folder.as_deref().is_some_and(|f| !f.trim().is_empty()) {
+            return None;
+        }
+        let ws = links.workspace_at(thread, link)?;
+        if !links.helps_in_sandbox(thread) {
+            return Some(ws);
+        }
+        let parent = row.parent.as_ref().filter(|p| p.parent_as == pill_proto::ParentAs::Helper)?;
+        let of_turn = row.helper_of_turn.as_ref()?;
+        let up = self.thread(&parent.thread).await?;
+        if up.state != ThreadState::Running || up.turn.as_ref() != Some(of_turn) || up.contact_conversation() {
+            return None;
+        }
+        let up_ws = up.turn_sandbox_workspace?;
+        (pill_proto::sandbox_workspace_ok(&ws).as_deref() == Some(up_ws.as_str())).then_some(ws)
+    }
+
+    /// Lets go of what `thread` was refused, and with it any mark that the
+    /// refusal was one for where its target says it runs: never left to
+    /// read a later refusal of the same head, for another reason, as one
+    /// that lasts (Review 1 M2).
+    pub(super) fn unrefuse(&mut self, thread: &ThreadId) -> Option<String> {
+        self.placement_refused.remove(thread);
+        self.sandbox_parked.remove(thread);
+        self.refused.remove(thread)
+    }
+
+    /// A turn placed where the record refuses it (`hub::placement_gate`):
+    /// nothing waits for it any more, and it ends failed with why, its
+    /// message still queued, refused until something changes.
+    pub(super) async fn refuse_placing(&mut self, thread: &ThreadId, message: &str, why: &str) {
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+        self.sandbox_said.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.openings.remove(message);
+        self.fail_turn(thread, message, why).await;
+    }
+
+    /// Says a handoff's `entry` into `thread`'s transcript under `key`, on
+    /// `node`, behind everything handed to it before: only a node that takes
+    /// the hub's handoffs is ever sent one (it says `thread_entry` too), as
+    /// its connection `link` says. `pinned`: on that connection alone, for
+    /// what is said with a turn being handed on it: it goes with what makes
+    /// the thread there, or not at all, never ahead of that to a newer one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn say_handoff(&self, node: &NodeId, (conn, speaks): Link, pinned: bool, thread: &ThreadId, key: &str, open: bool, entry: pill_proto::transcript::EntryBody) {
+        if !speaks.cross_harness {
+            return;
+        }
+        let id = format!("thread-entry:{thread}:{key}:{}.{}", self.clock.now(), HANDOFF_ENTRY_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let frame = HubFrame::ThreadEntry(pill_proto::wire::ThreadEntryOrder { id, thread: thread.clone(), key: key.to_owned(), open, entry });
+        match pinned {
+            true => self.transcripts.send_after_on(node, conn, &frame),
+            false => self.transcripts.send_after(node, &frame),
+        }
+    }
+
+    /// The thread's pending handoff settles: done, once the new harness
+    /// took its turn and made progress there (or the turn completed, or the
+    /// member stopped it after its node took it); failed otherwise (refused,
+    /// its sign-in failed, its session never started), its message kept at
+    /// the head of the queue by the turn's own end. Said once, on the node
+    /// or link its running entry was said on; nothing when none is pending.
+    /// Failed, the hub notes the thread as running where it ran before
+    /// (only while its note still says this handoff's target: a newer one
+    /// is never clobbered), so its next try is a handoff again and its
+    /// history is sent again.
+    pub(super) fn settle_handoff(&mut self, thread: &ThreadId, done: bool) {
+        self.settle_handoff_on(thread, done, None);
+    }
+
+    /// [`Runner::settle_handoff`], as a turn is handed on a connection of a
+    /// node's (`handing`): said there, on that connection alone, where the
+    /// node is the one its running entry was said on.
+    pub(super) fn settle_handoff_on(&mut self, thread: &ThreadId, done: bool, handing: Option<(&NodeId, Link)>) {
+        let Some(mut pending) = self.handoffs.remove(thread) else { return };
+        let moved = if done {
+            pending.go(crate::handoff::Phase::Accepted);
+            pending.go(crate::handoff::Phase::Active)
+        } else {
+            pending.go(crate::handoff::Phase::Failed)
+        };
+        if !moved {
+            return;
+        }
+        handoff_settled_told(thread, &pending, done, self.transcripts.view(thread).and_then(|view| view.context_used));
+        if done {
+            if self.transcripts.view(thread).is_some_and(|view| view.handoff_owed) {
+                self.transcripts.set(thread, Meta::HandoffOwed(false));
+            }
+        } else {
+            let still_target = self.transcripts.runs_on_harness(thread).is_some_and(|noted| !harness_moved(Some(noted.as_str()), &pending.to_harness));
+            if still_target {
+                self.transcripts.runs_on(thread, pending.from_harness.clone(), pending.from_model.clone());
+            }
+            self.handoff_refused.insert(thread.clone());
+            // A same-harness try that failed: what its fresh session was
+            // opened with is gone with it, so the next try opens it whole.
+            let same_harness = pending.from_harness.as_deref().is_some_and(|from| !harness_moved(Some(from), &pending.to_harness));
+            if same_harness {
+                if let Some(view) = self.transcripts.view(thread).filter(|view| !view.opening.is_empty()) {
+                    self.transcripts.set(thread, Meta::Opening { digest: String::new(), at: view.last_seq });
+                }
+            }
+        }
+        // Its node away: its entry stays running there until a later turn's
+        // end sweeps it, by what came after it ([`Runner::handoff_turn_ended`]).
+        let pinned = handing.filter(|(node, _)| **node == pending.node).map(|(_, link)| link);
+        let Some(link) = pinned.or_else(|| self.outbox.link(&pending.node)).filter(|(_, speaks)| speaks.cross_harness) else {
+            self.handoffs_swept.remove(thread);
+            return;
+        };
+        self.say_handoff(&pending.node, link, pinned.is_some(), thread, &pending.key(), false, pending.settled(done));
+    }
+
+    /// The NH-3 fields of a handoff the dispatch compiled (`payload`): the
+    /// thread's version, the last piece the slot it leaves saw and what it
+    /// used, and whether it may be left draining. The version to weigh a
+    /// native resume at, where one may be ([`Runner::delta_resume`]).
+    #[inline(never)]
+    pub(super) fn nh3_fill(&self, payload: &mut pill_proto::wire::HandoffPayload, row: &Thread, drains_here: bool, covered: u64, used: Option<u64>, shrinks: bool) -> Option<u32> {
+        let version = pill_proto::ThreadVersion::current(&row.versions);
+        payload.thread_version = version;
+        // What the slot it leaves saw: through its last turn's end, never
+        // what the hub wrote after it (Review 1 M7), which a resume of it
+        // is told as part of what came since.
+        payload.through_seq = covered;
+        payload.from_used_tokens = used;
+        // Said draining only once its lease is demoted ([`Runner::slot_token`]).
+        payload.drains = false;
+        (drains_here && !shrinks).then_some(version)
+    }
+
+    /// The token a turn of `thread` runs on at a node that keeps slots
+    /// draining (NH-3): its slot's own lease, pinned to the harness and the
+    /// generation it runs at, so a turn moved to another harness by any
+    /// road (a handoff, a role's change, a fallback) asks the model as that
+    /// harness alone. A handoff that leaves a slot behind turns its lease
+    /// draining first, in place: the process there may still finish work as
+    /// its own harness. The handoff says it drains only where a lease was
+    /// demoted (Review 1 M3): a process on the thread's own token (warm from
+    /// before) is never left draining unleased. Refused (an ended thread, a
+    /// stale generation): the turn is not sent at all (Review 1 M2).
+    #[inline(never)]
+    pub(super) fn slot_token(&mut self, thread: &ThreadId, node: &NodeId, handoff: Option<&mut pill_proto::wire::HandoffPayload>, harness: &str) -> Result<String, String> {
+        let generation = handoff.as_ref().map(|payload| payload.generation);
+        if let Some(payload) = handoff {
+            let leaves = payload.from_slot.clone().filter(|from| *from != payload.to_slot);
+            if let Some(from_slot) = leaves {
+                let demoted = self.tokens.demote_slot_to_draining(thread, &from_slot, crate::tokens::DRAIN_LEASE_TTL);
+                payload.drains = demoted > 0;
+                if demoted > 0 {
+                    // Its lease lapses at its time even with nothing said
+                    // of it (Review 1 P2-4).
+                    self.later(crate::tokens::DRAIN_LEASE_TTL + Duration::from_secs(1), Msg::LeasesLapse { thread: thread.clone() });
+                }
+                let left = crate::handoff::LeftSlot {
+                    node: node.clone(),
+                    harness: payload.from_harness.clone().unwrap_or_default(),
+                    version: payload.thread_version,
+                    through_seq: payload.through_seq,
+                    used_tokens: payload.from_used_tokens,
+                    left_at: self.clock.now(),
+                };
+                self.transcripts.keep_left_slot(thread, Some(&from_slot), Some(left.clone()));
+                self.left_slots.entry(thread.clone()).or_default().insert(from_slot, left);
+            }
+        }
+        let slot = pill_proto::wire::foreground_slot(harness);
+        let lease = self.tokens.foreground_lease(thread, &slot, generation, harness, self.clock.now())?;
+        // The slot it takes is the foreground: no resume of it is weighed
+        // again until it is left once more.
+        self.forget_left_slot(thread, &slot);
+        // A handoff turned one lease draining, revoked another or took one
+        // up again: what the gateway holds of the thread's tokens is asked
+        // again.
+        if generation.is_some() {
+            self.ask_again(thread);
+        }
+        Ok(lease)
+    }
+
+    /// No resume of `thread`'s slot `slot` is weighed any more (NH-3).
+    pub(super) fn forget_left_slot(&mut self, thread: &ThreadId, slot: &str) {
+        if self.left_slots.get_mut(thread).is_some_and(|left| left.remove(slot).is_some()) {
+            self.transcripts.keep_left_slot(thread, Some(slot), None);
+        }
+    }
+
+    /// No resume of any slot `thread` left is weighed any more (NH-3).
+    pub(super) fn forget_left_slots(&mut self, thread: &ThreadId) {
+        if self.left_slots.remove(thread).is_some() {
+            self.transcripts.keep_left_slot(thread, None, None);
+        }
+    }
+
+    /// The thread is placed somewhere new, or its node went for good (NH-3):
+    /// what a slot of it still drained where it ran goes, its leases revoked
+    /// now, and is kept to be said lost in its transcript (spec B.4/D.1,
+    /// Review 2 P2-8b) once a node that holds the thread can hear it
+    /// ([`Runner::say_lost_drains`]); no slot it left there is resumed.
+    #[inline(never)]
+    pub(super) fn slots_moved_away(&mut self, thread: &ThreadId) {
+        let gone = self.tokens.revoke_draining(thread);
+        if !gone.is_empty() {
+            self.ask_again(thread);
+            let at = self.clock.now();
+            self.pending_lost_drains.entry(thread.clone()).or_default().extend(gone.into_iter().map(|(slot, harness)| LostDrain { slot, harness, at, said_on: None }));
+        }
+        self.forget_left_slots(thread);
+    }
+
+    /// `node` is back (Review 2 P2-8b): what [`Runner::slots_moved_away`]
+    /// kept of the threads it holds is said lost there; where it keeps slots
+    /// draining, a moment on, past the slots it says it still has
+    /// ([`Runner::on_draining_slots`] takes those back).
+    #[inline(never)]
+    pub(super) fn lost_drains_node_up(&mut self, node: &NodeId) {
+        if self.draining_nodes.contains(node) {
+            if !self.pending_lost_drains.is_empty() {
+                self.later(LOST_DRAINS_GRACE, Msg::LostDrainsDue { node: node.clone() });
+            }
+        } else {
+            self.say_lost_drains_on(node);
+        }
+    }
+
+    /// [`Runner::say_lost_drains`] for each thread `node` holds and has made.
+    #[inline(never)]
+    pub(super) fn say_lost_drains_on(&mut self, node: &NodeId) {
+        let here: Vec<ThreadId> = self.pending_lost_drains.keys().filter(|thread| self.transcripts.view(thread).is_some_and(|view| view.created && view.runner().as_ref() == Some(node))).cloned().collect();
+        for thread in here {
+            self.say_lost_drains(&thread, node, None);
+        }
+    }
+
+    /// What [`Runner::slots_moved_away`] kept of `thread` is said lost on
+    /// `node`, which holds it now and has it made: each slot once, under a
+    /// key of its own, so one said again is said in place. `handing`: with
+    /// a turn being handed on that connection, on it alone. Kept then until
+    /// the node takes the turn ([`Runner::lost_drains_taken`]), so one lost
+    /// with the connection is said on the next. Kept too while the node is
+    /// away or takes none (an older one).
+    #[inline(never)]
+    pub(super) fn say_lost_drains(&mut self, thread: &ThreadId, node: &NodeId, handing: Option<Link>) {
+        if !self.pending_lost_drains.contains_key(thread) {
+            return;
+        }
+        let Some(link) = handing.or_else(|| self.outbox.link(node)).filter(|(_, speaks)| speaks.cross_harness) else { return };
+        let Some(mut gone) = self.pending_lost_drains.remove(thread) else { return };
+        for lost in gone.iter_mut().filter(|lost| lost.said_on != Some(link.0)) {
+            let text = format!("{} · {} · {} · lost: the thread moved to another place, or its node went, while it drained", pill_proto::wire::DRAINED_NOTE_HEAD, lost.harness, lost.slot);
+            let key = format!("drain-lost:{}:{}", lost.slot, lost.at);
+            self.say_handoff(node, link, handing.is_some(), thread, &key, false, pill_proto::transcript::EntryBody::Note { text, divider: None });
+            lost.said_on = handing.map(|(conn, _)| conn);
+        }
+        gone.retain(|lost| lost.said_on.is_some());
+        if !gone.is_empty() {
+            self.pending_lost_drains.insert(thread.clone(), gone);
+        }
+    }
+
+    /// The node took `thread`'s turn: what was said lost with it, ahead of
+    /// it on the same connection, reached it.
+    #[inline(never)]
+    pub(super) fn lost_drains_taken(&mut self, thread: &ThreadId) {
+        if let Some(gone) = self.pending_lost_drains.get_mut(thread) {
+            gone.retain(|lost| lost.said_on.is_none());
+            if gone.is_empty() {
+                self.pending_lost_drains.remove(thread);
+            }
+        }
+    }
+
+    /// A native resume of `thread`'s slot `to_slot` on `node` (NH-3), where
+    /// the hub left that slot there a short detour ago: what came after it
+    /// was left, its drift, and the bounds the node checks again against its
+    /// own checkpoint. None anywhere else (another node, an edit since, too
+    /// many turns or tokens or too long since, past its window, or a resume
+    /// of it its harness already refused), the handoff then carrying the
+    /// whole conversation alone.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn delta_resume(&self, thread: &ThreadId, node: &NodeId, to_slot: &str, version: u32, last: u64, versions: &[pill_proto::ThreadVersion], caps: &crate::handoff::TargetCaps) -> Option<pill_proto::wire::DeltaResume> {
+        let left = self.left_slots.get(thread)?.get(to_slot)?.clone();
+        // A slot still draining there is taken up again live, never started
+        // beside itself: what came since is all it is told, however long the
+        // detour, on the same node and version.
+        let live = self.tokens.slot_is_draining(thread, to_slot);
+        if !live && self.resume_refused.contains(&(thread.clone(), to_slot.to_owned())) {
+            return None;
+        }
+        let (transcripts, id, versions_owned, from) = (self.transcripts.clone(), thread.clone(), versions.to_vec(), left.through_seq);
+        let delta = tokio::task::spawn_blocking(move || crate::handoff::delta_from(&transcripts, &id, &versions_owned, from, last)).await.ok()?.ok()??;
+        // A live slot's detour is never bounded by turns or time (its
+        // session runs on), but always by its window (Review 1 P2-5c).
+        let budget = crate::handoff::resume_window(caps);
+        let refused = if live {
+            if &left.node != node || left.version != version {
+                Some("another node or version")
+            } else if left.used_tokens.unwrap_or(0).saturating_add(delta.tokens) > budget {
+                Some("over its window")
+            } else {
+                None
+            }
+        } else {
+            crate::handoff::delta_refusal(&left, node, version, self.clock.now(), &delta, left.used_tokens, caps)
+        };
+        if let Some(why) = refused {
+            eprintln!("pill-hub: thread {thread}'s slot {to_slot} is not resumed natively ({why}): it is given the whole conversation");
+            return None;
+        }
+        Some(pill_proto::wire::DeltaResume {
+            from_seq: left.through_seq,
+            expected_version: version,
+            expected_fingerprint: String::new(),
+            intervening_turns: delta.turns,
+            delta_tokens: delta.tokens,
+            budget_tokens: budget,
+            text: delta.text,
+            drift: delta.drift,
+        })
+    }
+
+    /// A turn of `thread` ended `how`: the handoff sent with it settles
+    /// ([`Runner::settle_handoff`]), by what its new harness wrote since it
+    /// was dispatched: done once it completed, once it wrote anything of its
+    /// own (even where its node's word that it took the turn was lost on a
+    /// reconnect), or once it was stopped after its node took it. With none
+    /// pending, any handoff entry of the thread its transcript still shows
+    /// running is closed ([`Runner::sweep_orphan_handoffs`]). A turn that
+    /// ended well or was stopped ends a run once more after an overflow.
+    pub(super) async fn handoff_turn_ended(&mut self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, how: HowEnded) {
+        // A turn that completed: its target took what it was given, so the
+        // floor a refusal set is over. One that completed or was stopped:
+        // its message's run once more is over with it.
+        if how == HowEnded::Completed {
+            self.handoff_overflow.remove(thread);
+        }
+        if matches!(how, HowEnded::Completed | HowEnded::Interrupted) {
+            self.handoff_retried.remove(thread);
+        }
+        // A brief still being written for a turn that ended (stopped while
+        // it waited) is waited for no longer.
+        if matches!(self.handoff_briefs.get(thread), Some(crate::handoff::BriefState::Distilling { .. })) {
+            self.handoff_briefs.remove(thread);
+        }
+        let pending = self.handoffs.get(thread).filter(|pending| pending.turn.is_none() || pending.turn.as_ref() == turn).map(|pending| (pending.phase == crate::handoff::Phase::Accepted, pending.dispatched_seq));
+        if let Some((accepted, after)) = pending {
+            let progressed = how != HowEnded::Completed && {
+                let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+                tokio::task::spawn_blocking(move || transcripts.read(&id, after, 2_000, false).map(|pieces| crate::handoff::progressed(&pieces)).unwrap_or(false)).await.unwrap_or(false)
+            };
+            self.settle_handoff(thread, how == HowEnded::Completed || progressed || (accepted && how == HowEnded::Interrupted));
+            return;
+        }
+        if !self.handoffs_swept.contains(thread) {
+            self.sweep_orphan_handoffs(thread, None).await;
+        }
+    }
+
+    /// Closes any handoff entry of `thread` its transcript still shows
+    /// running with no handoff of this run pending ([`crate::handoff::orphans`]):
+    /// said on the sandbox link it runs over now, else its node. Once per
+    /// thread in a run of the hub, and only once said: with its node away,
+    /// or its transcript unread, it is looked at again at a later turn's
+    /// end. A cheap look first ([`crate::transcripts::Transcripts::has_open_handoff`]),
+    /// so a thread that never moved harness is never read for it. `handing`:
+    /// as a turn is handed on that connection of its node's, said on it
+    /// alone.
+    pub(super) async fn sweep_orphan_handoffs(&mut self, thread: &ThreadId, handing: Option<(&NodeId, Link)>) {
+        let Some(view) = self.transcripts.view(thread) else { return };
+        let Some(node) = view.link.clone().or_else(|| view.node.clone()) else { return };
+        let pinned = handing.filter(|(on, _)| **on == node).map(|(_, link)| link);
+        let Some(link) = pinned.or_else(|| self.outbox.link(&node)).filter(|(_, speaks)| speaks.cross_harness) else { return };
+        let (transcripts, id, after) = (self.transcripts.clone(), thread.clone(), view.last_seq.saturating_sub(2_000));
+        let open = tokio::task::spawn_blocking(move || -> Result<Vec<(u64, pill_proto::transcript::EntryBody)>, String> {
+            if !transcripts.has_open_handoff(&id, after)? {
+                return Ok(Vec::new());
+            }
+            transcripts.read(&id, after, 2_000, false).map(|pieces| crate::handoff::orphans(&pieces))
+        })
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|open| open);
+        let Ok(open) = open else { return };
+        self.handoffs_swept.insert(thread.clone());
+        // One settled done gave its fresh session the projected history: a
+        // same-harness handoff's debt is paid (NH-2 R2 note #3).
+        let done = open.iter().any(|(_, settled)| matches!(settled, pill_proto::transcript::EntryBody::Handoff { state: pill_proto::transcript::Progress::Done, .. }));
+        if handoff_debt_paid(self.transcripts.view(thread).is_some_and(|view| view.handoff_owed), false, done) {
+            self.transcripts.set(thread, Meta::HandoffOwed(false));
+        }
+        for (generation, settled) in open {
+            self.say_handoff(&node, link, pinned.is_some(), thread, &format!("handoff:{generation}"), false, settled);
+        }
+    }
+
+    /// Whether a same-harness switch to `model` (from the model the thread
+    /// was last started on) is past what its session takes in place (Tier
+    /// 0): its last reported use above [`crate::handoff::SHRINK_GUARD_PERCENT`]
+    /// of the new model's usable window.
+    /// A thread owed its projected history from a same-harness handoff
+    /// that has not settled done ([`crate::transcripts::ThreadView::handoff_owed`])
+    /// is, whatever its fresh session now says it used.
+    pub(super) fn shrinks_in_place(&self, thread: &ThreadId, model: Option<&str>, used: Option<u64>, caps: &crate::handoff::TargetCaps) -> bool {
+        if self.transcripts.view(thread).is_some_and(|view| view.handoff_owed) {
+            return true;
+        }
+        let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else { return false };
+        let moved = self.transcripts.runs_on_model(thread).is_some_and(|noted| noted != model);
+        moved && used.is_some_and(|used| crate::handoff::shrinks(used, caps))
+    }
+
+    /// How a handoff of `thread` to `harness`/`model` is tightened now: in
+    /// tenths of its budget and the tier it starts from. Only once its
+    /// target refused one as too long ([`crate::handoff::Overflow`]): kept
+    /// for every try to that target until a turn there completes; one to
+    /// another target is a retarget, and forgets it.
+    pub(super) fn handoff_tightened(&mut self, thread: &ThreadId, harness: &str, model: Option<&str>) -> (u64, pill_proto::transcript::HandoffMode) {
+        let untouched = (10, pill_proto::transcript::HandoffMode::Verbatim);
+        let Some(overflow) = self.handoff_overflow.get(thread) else { return untouched };
+        if harness_moved(Some(overflow.to_harness.as_str()), harness) || overflow.to_model.as_deref() != model {
+            self.handoff_overflow.remove(thread);
+            return untouched;
+        }
+        (overflow.tighten_tenths, overflow.floor)
+    }
+
+    /// Holds a turn whose handoff needs a distilled brief nothing has
+    /// written yet: the brief is written off the runner's loop (held to
+    /// the thread's reach and to [`crate::handoff::DISTILL_WITHIN`]) and
+    /// kept beside the transcript, and the turn is handed again once it is
+    /// (or could not be: then it steps down to a recovery packet, never
+    /// waiting again for the same one). True: held. Read as the turn's own
+    /// dispatch decides below whether it is a handoff at all.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn handoff_brief_held(&mut self, thread: &ThreadId, row: &Thread, message: &QueuedMessage, (takes_handoff, in_sandbox, by_path, reads_only, host_moved): (bool, bool, bool, bool, bool), runs: &Runs, workspace: Option<&Workspace>, accounts: &[pill_proto::Account], models: &[pill_proto::Model], opening_tokens: u64) -> bool {
+        let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) else { return false };
+        // One being written waits, unless it is for another version or
+        // target (an edit, a retarget since) or past its deadline: then it
+        // is let go, and what it would have been is never waited for again.
+        if let Some(crate::handoff::BriefState::Distilling { key, since, to_harness, to_model }) = self.handoff_briefs.get(thread) {
+            let stale = key.version != pill_proto::ThreadVersion::current(&row.versions) || harness_moved(Some(to_harness.as_str()), &harness) || to_model.as_deref() != runs.model.as_deref();
+            if stale {
+                self.handoff_briefs.remove(thread);
+            } else if since.elapsed() > crate::handoff::DISTILL_WITHIN + crate::handoff::DISTILL_SLACK {
+                eprintln!("pill-hub: thread {thread}'s handoff brief never came back: it carries a recovery packet");
+                let key = *key;
+                self.handoff_briefs.insert(thread.clone(), crate::handoff::BriefState::Written(key, None));
+            } else {
+                return true;
+            }
+        }
+        // Nor for a turn that moves the thread to another machine or
+        // sandbox (Thread Mobility): its conversation goes there whole.
+        if !takes_handoff || host_moved || crate::versions::begins(row, &message.id).is_some() || (in_sandbox && self.sandbox_links.as_ref().is_some_and(|links| links.needs_carryover(thread))) {
+            return false;
+        }
+        // A read-only thread moving to a harness that cannot hold it so is
+        // refused by its node: nothing is distilled for it.
+        if reads_only && !pill_proto::api::holds_read_only(&harness) {
+            return false;
+        }
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        if view.last_seq == 0 {
+            return false;
+        }
+        let started_in = {
+            let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+            tokio::task::spawn_blocking(move || transcripts.started_harness(&id)).await.ok().flatten()
+        };
+        let noted = self.transcripts.runs_on_harness(thread);
+        let caps = handoff_caps(&harness, runs.model.as_deref(), runs.source.as_deref(), workspace, accounts, models);
+        let other = harness_moved(noted.as_deref(), &harness) || harness_moved(started_in.as_deref(), &harness);
+        let shrinks = !other && !row.holds_work && self.shrinks_in_place(thread, runs.model.as_deref(), view.context_used, &caps);
+        if !other && !shrinks {
+            return false;
+        }
+        let (tighten, floor) = self.handoff_tightened(thread, &harness, runs.model.as_deref());
+        let budget = crate::handoff::history_budget(&caps, opening_tokens, crate::handoff::estimate_tokens(&message.text), tighten);
+        let detail_tokens = if view.context_used.is_some() {
+            let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+            tokio::task::spawn_blocking(move || transcripts.detail_chars(&id).unwrap_or(0)).await.unwrap_or(0).div_ceil(4)
+        } else {
+            0
+        };
+        let (transcripts, id, versions, last) = (self.transcripts.clone(), thread.clone(), row.versions.clone(), view.last_seq);
+        let (to_harness, to_model, reported_used) = (harness.clone(), runs.model.clone(), view.context_used);
+        let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+        let wanted = tokio::task::spawn_blocking(move || {
+            // Its messages' files described as its dispatch describes them,
+            // so the brief it asks for is that dispatch's.
+            let recall = |id: &pill_proto::AttachmentId| crate::attachments::recall(&uploads, id);
+            let files = crate::versions::EarlierFiles { recall: &recall, by_path };
+            let handing = crate::handoff::Handing { generation: 0, from_harness: None, from_model: None, to_harness: &to_harness, to_model: to_model.as_deref(), effort: None, previous_failed: false };
+            let fit = crate::handoff::Fit { caps, budget, floor, reported_used, besides_tokens: opening_tokens + HANDOFF_HARNESS_TOKENS + detail_tokens, files: Some(&files) };
+            crate::handoff::brief_wanted(&transcripts, &id, &versions, last, &handing, &fit)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        let Some((ask, kept)) = wanted else { return false };
+        if kept || matches!(self.handoff_briefs.get(thread), Some(crate::handoff::BriefState::Written(key, _)) if crate::handoff::brief_fits(key, &ask.key)) {
+            return false;
+        }
+        // Held to the thread's whole reach: a reach that cannot be read now,
+        // or a thread no brief may be written for, sends nothing anywhere
+        // and holds nothing: the handoff steps down at once instead.
+        let of = row.clone();
+        let reaching = self.record.read_fast(move |store| crate::reach::reaching(store, &of)).await.ok();
+        let harnesses: Vec<String> = [Some(harness.clone()), noted, started_in].into_iter().flatten().collect();
+        let names: Vec<&str> = harnesses.iter().map(String::as_str).collect();
+        let Some(reaching) = reaching.filter(|_| crate::decisions::brief_allowed(&names)) else {
+            self.handoff_briefs.insert(thread.clone(), crate::handoff::BriefState::Written(ask.key, None));
+            return false;
+        };
+        self.handoff_briefs.insert(thread.clone(), crate::handoff::BriefState::Distilling { key: ask.key, since: tokio::time::Instant::now(), to_harness: harness.clone(), to_model: runs.model.clone() });
+        let (decider, tx, transcripts, id, at) = (self.decider.clone(), self.tx.clone(), self.transcripts.clone(), thread.clone(), self.clock.now());
+        tokio::spawn(async move {
+            // Whatever ends this task (a panic in the distiller or its
+            // asker included), the turn held for it is told.
+            let mut told = BriefTold::new(tx, id.clone(), ask.key);
+            let required = vec![reaching];
+            let names: Vec<&str> = harnesses.iter().map(String::as_str).collect();
+            let began = std::time::Instant::now();
+            let brief = match tokio::time::timeout(crate::handoff::DISTILL_WITHIN, decider.distill_handoff(&ask.prefix, ask.most_tokens, &required, &names)).await {
+                Ok(Ok(brief)) => brief,
+                Ok(Err(why)) => {
+                    eprintln!("pill-hub: thread {id}'s handoff brief could not be written ({why}): it carries a recovery packet");
+                    None
+                }
+                Err(_) => {
+                    eprintln!("pill-hub: thread {id}'s handoff brief took past {} s: it carries a recovery packet", crate::handoff::DISTILL_WITHIN.as_secs());
+                    None
+                }
+            };
+            // Telemetry (NH-3 spec D.2, Review 1 M12).
+            eprintln!("pill-hub: handoff brief thread={id} brief_ms={} written={} brief_tokens={}", began.elapsed().as_millis(), brief.is_some(), brief.as_deref().map_or(0, crate::handoff::estimate_tokens));
+            if let Some(brief) = &brief {
+                transcripts.keep_projection(&id, ask.key, brief.clone(), crate::handoff::estimate_tokens(brief), at);
+            }
+            told.tell(brief);
+        });
+        true
+    }
+
+    /// A handoff's brief was written, or could not be: the turn held for it
+    /// is handed again, the brief (or its absence) known by its key.
+    pub(super) async fn on_handoff_brief(&mut self, thread: ThreadId, key: crate::transcripts::ProjectionKey, brief: Option<String>) {
+        match self.handoff_briefs.get(&thread) {
+            Some(crate::handoff::BriefState::Distilling { key: waits, .. }) if *waits == key => {}
+            _ => return,
+        }
+        self.handoff_briefs.insert(thread.clone(), crate::handoff::BriefState::Written(key, brief));
+        self.dispatch(&thread, None, false).await;
+    }
+
+    /// A turn the record started could not be run. The record is told it
+    /// ended, a member is told why, and the message stays queued.
+    pub(super) async fn fail_turn(&mut self, thread: &ThreadId, message: &str, why: &str) {
+        self.fail_turn_as(thread, message, why, Refusal::Told).await
+    }
+
+    /// [`Runner::fail_turn`], told (`Refusal::Told`) or not: a start the
+    /// hub's own stop cut short (`Refusal::Quiet`) failed at nothing, so
+    /// its turn ends Interrupted, no notice says it could not start, and its
+    /// message is not refused: it runs once the thread is taken up again.
+    pub(super) async fn fail_turn_as(&mut self, thread: &ThreadId, message: &str, why: &str, refusal: Refusal) {
+        Box::pin(self.fail_turn_inner(thread, message, why, refusal)).await
+    }
+
+    async fn fail_turn_inner(&mut self, thread: &ThreadId, message: &str, why: &str, refusal: Refusal) {
+        let quiet = refusal == Refusal::Quiet;
+        // Never taken: what it would have been told is not noted.
+        self.project_pulses_pending.remove(message);
+        // Nor is a carry-on its node never ends kept for one (HM-15b).
+        self.carry_on_flight.remove(thread);
+        // A held turn's run again: its message left the queue on the first
+        // try, so it is put back (once), never lost with the carry-on.
+        // What it carried (the message, and the answers and steers joined
+        // into the run again) is what is put back.
+        let held = self.in_flight.remove(thread).filter(|flight| flight.held && message.starts_with(AGAIN));
+        let mut still_queued = true;
+        // What the notice says of what it was to run: put back in its
+        // queue, still there, a run again the hub keeps (a carry-on, the
+        // turn's harness having read its message already), or nothing.
+        let waits = match held {
+            // Cut short by the hub's own stop: put back at the head as it
+            // was, with the count it had, neither refused nor counted as a
+            // failure, and nothing said.
+            Some(flight) if quiet => {
+                let carried = if self.again.get(thread).is_some_and(|again| again.id == message) { self.again.remove(thread) } else { None };
+                let back = carried.as_ref().unwrap_or(&flight.message);
+                self.unsee_project_pulse(thread, &back.id);
+                let failed = flight.requeues > 0;
+                if let Some(head) = self.requeue(thread, format!("requeue-stopped-here:{thread}:{message}"), back, true, failed).await {
+                    if failed {
+                        self.requeue_tries.insert(head, (thread.clone(), flight.requeues));
+                    }
+                }
+                None
+            }
+            Some(flight) => {
+                let carried = if self.again.get(thread).is_some_and(|again| again.id == message) { self.again.remove(thread) } else { None };
+                let turn = match self.thread(thread).await.and_then(|row| row.turn) {
+                    Some(turn) => turn.to_string(),
+                    None => self.record.revision().to_string(),
+                };
+                still_queued = self.keep_unanswered(thread, carried.as_ref().unwrap_or(&flight.message), flight.requeues, &format!("{turn}:{message}")).await;
+                Some(FAILED_QUEUED)
+            }
+            // Never handed: it waits where it waited, the queue's head or
+            // the hub's run again, refused until something changes. Cut
+            // short by the hub's own stop: not refused, and nothing said.
+            None if quiet => None,
+            None => {
+                self.refused.insert(thread.clone(), message.to_owned());
+                // Refused for the drain cap (NH-3): tried again once a slot
+                // of it is done draining (Review 2 P2-9).
+                if why.contains(pill_proto::wire::DRAIN_CAP_REFUSED) {
+                    self.drain_cap_refused.insert(thread.clone());
+                }
+                if self.again.get(thread).is_some_and(|again| again.id == message) {
+                    Some(FAILED_RUNS_AGAIN)
+                } else if self.thread(thread).await.is_some_and(|row| row.queued.iter().any(|queued| queued.id == message)) {
+                    Some(FAILED_QUEUED)
+                } else {
+                    None
+                }
+            }
+        };
+        self.handed.remove(thread);
+        if quiet {
+            self.busy.remove(thread);
+        }
+        // A run again the hub keeps, refused before it was handed (no account
+        // left to lease, say): what was handed last is the run of this turn
+        // that ended before it, and stays noted as after any end, so a hub
+        // restarted knows that end for this turn's own
+        // ([`Runner::kept_stop_carries_on`]).
+        let ran_before = !quiet && self.again.get(thread).is_some_and(|again| again.id == message) && {
+            let turn = self.thread(thread).await.and_then(|row| row.turn);
+            self.transcripts.view(thread).is_some_and(|view| !view.turn_open && sent_parts(&view.sent).1 != message && turn.is_some_and(|turn| sent_names_turn(&view.sent, &turn)))
+        };
+        if !ran_before {
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
+        let (outcome, how, kind) = if quiet { (TurnOutcome::Interrupted, HowEnded::Interrupted, "stopped-here") } else { (TurnOutcome::Failed, HowEnded::Failed, "refused") };
+        self.transcripts.set(thread, Meta::Outcome { outcome, error: Some(why.to_owned()) });
+        // The end is named for this turn: the same message refused again
+        // (retried after a node's welcome or an auth change) is a new turn,
+        // and an id the record already took for another would be refused,
+        // leaving the thread running with nothing running it. The notice
+        // stays one per message.
+        let turn = match self.thread(thread).await.and_then(|row| row.turn) {
+            Some(turn) => turn.to_string(),
+            None => self.record.revision().to_string(),
+        };
+        self.end_turn(thread, format!("turn-ended:{thread}:{kind}:{message}:{turn}"), how, Some(why.to_owned())).await;
+        // A cut turn's run again the hub keeps, cut short by its own stop:
+        // the record knows nothing of it, so it is asked for again here.
+        if quiet && self.again.get(thread).is_some_and(|again| again.id == message) {
+            Box::pin(self.want(thread)).await;
+        }
+        // Let go instead: its own notice said so.
+        if still_queued && !quiet {
+            let why = why.trim_end_matches(['.', ' ']);
+            let text = match waits {
+                Some(waits) => format!("A turn in thread {thread} could not start: {why}. {waits}"),
+                None => format!("A turn in thread {thread} could not start: {why}."),
+            };
+            self.notice(text, format!("turn-refused:{thread}:{message}"), Some(thread)).await;
+        }
+    }
+
+    /// An archived thread's processes are ended, and what its node placed
+    /// for it is taken away. A parked one's turn is stopped first.
+    pub(super) async fn end_thread(&mut self, thread: &ThreadId, interrupt: bool) {
+        // What its harness asked in the background, with no turn of the
+        // record's open, is answered by nobody now.
+        self.asks_of_ended_turn(thread).await;
+        self.held.remove(thread);
+        self.context_rejections.forget(thread);
+        self.dead_turns.forget(thread);
+        self.in_flight.remove(thread);
+        self.carry_on_flight.remove(thread);
+        forget_requeue_tries(&mut self.requeue_tries, thread, !interrupt);
+        // Nor does a run again's wait, nor the epoch it was bound to.
+        self.clear_resume_wait(thread);
+        // Archived or parked: no failed message of its stays refused, so
+        // brought back it runs as it would.
+        self.unrefuse(thread);
+        // Nor does anything its earlier harnesses drained go on (NH-3).
+        if !self.tokens.revoke_draining(thread).is_empty() {
+            self.ask_again(thread);
+        }
+        self.tokens.clear_refused_running(thread);
+        self.refused_begun.remove(thread);
+        self.lease_held.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.signin_held.remove(thread);
+        self.want_held.remove(thread);
+        // Nothing gathers for it, rests or was swept any more.
+        self.gathering.remove(thread);
+        self.sweep_rested.remove(thread);
+        self.swept_idle.remove(thread);
+        self.unmade.remove(thread);
+        self.handoff_briefs.remove(thread);
+        self.handoff_overflow.remove(thread);
+        self.handoff_retried.remove(thread);
+        self.forget_left_slots(thread);
+        self.resume_refused.retain(|(of, _)| of != thread);
+        self.pending_lost_drains.remove(thread);
+        self.drain_cap_refused.remove(thread);
+        self.host_sent.remove(thread);
+        self.remade.retain(|(of, _)| of != thread);
+        self.grants.forget_thread(thread.as_str());
+        let Some(view) = self.transcripts.view(thread) else { return };
+        let Some(node) = view.runner() else { return };
+        let rev = self.record.revision();
+        if interrupt {
+            let id = format!("interrupt:{thread}:parked:{rev}");
+            self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
+        // An archived thread's node also takes away what it placed for it
+        // outside its own folder; a parked one keeps it.
+        let frame = if interrupt {
+            HubFrame::EndThread(ThreadOrder { id: format!("end:{thread}:{rev}"), thread: thread.clone() })
+        } else {
+            HubFrame::ArchiveThread(wire::ArchiveThread { id: format!("archive:{thread}:{rev}"), thread: thread.clone(), remove: false })
+        };
+        self.transcripts.send_after(&node, &frame);
+    }
+
+    /// An archived or removed thread's cloud sandbox is destroyed and its
+    /// secret dropped, after what was said to it went out; off this loop.
+    pub(super) fn sandbox_gone(&self, thread: &ThreadId) {
+        let Some(links) = self.sandbox_links.clone() else { return };
+        // Even with none kept yet: one being made now is waited for, and
+        // destroyed once it is.
+        let (thread, transcripts) = (thread.clone(), self.transcripts.clone());
+        tokio::spawn(async move {
+            transcripts.flush().await;
+            links.teardown(&thread, None).await;
+        });
+    }
+
+    /// A thread the record removed: its node stops its turn, if one runs,
+    /// and takes away everything it placed for it.
+    pub(super) async fn remove_thread(&mut self, thread: &ThreadId) {
+        self.asks_of_ended_turn(thread).await;
+        if let Some(gone) = self.chunked.preps.take(thread) {
+            gone.ask.held.iter().filter_map(|held| held.on_disk.as_deref()).for_each(|frame| self.orders.done(frame));
+        }
+        self.chunked.preps.hops.remove(thread);
+        self.handed_over.remove(thread);
+        self.forget_compactions(thread);
+        self.forget_check_in(thread);
+        self.context_rejections.forget(thread);
+        self.dead_turns.forget(thread);
+        self.signed_in_again.remove(thread);
+        self.signin_runs.remove(thread);
+        self.cut_from.remove(thread);
+        self.stop_asked.remove(thread);
+        self.in_flight.remove(thread);
+        self.requeue_tries.retain(|_, (of, _)| of != thread);
+        self.clear_resume_wait(thread);
+        self.unrefuse(thread);
+        self.node_seq.remove(thread);
+        self.refused_begun.remove(thread);
+        self.signalled.remove(thread);
+        self.signalled_read.remove(thread);
+        self.turn_input.remove(thread);
+        self.inline_spent.remove(thread);
+        self.turn_default_reply.remove(thread);
+        self.held.remove(thread);
+        self.tokens.clear_refused_running(thread);
+        // Gone from the record: its token ends here and at the gateway,
+        // whatever it was running or holding (no row is left to seat).
+        if self.tokens.end(thread) {
+            if let Some(gateway) = &self.gateway {
+                gateway.thread_gone(thread);
+            }
+        }
+        self.lease_held.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.signin_held.remove(thread);
+        self.want_held.remove(thread);
+        // Nothing gathers for it, rests or was swept any more.
+        self.gathering.remove(thread);
+        self.sweep_rested.remove(thread);
+        self.swept_idle.remove(thread);
+        self.unmade.remove(thread);
+        self.handoff_briefs.remove(thread);
+        self.handoff_overflow.remove(thread);
+        self.handoff_retried.remove(thread);
+        self.forget_left_slots(thread);
+        self.resume_refused.retain(|(of, _)| of != thread);
+        self.pending_lost_drains.remove(thread);
+        self.drain_cap_refused.remove(thread);
+        self.host_sent.remove(thread);
+        self.remade.retain(|(of, _)| of != thread);
+        self.grants.forget_thread(thread.as_str());
+        let Some(view) = self.transcripts.view(thread) else { return };
+        let Some(node) = view.runner() else { return };
+        let rev = self.record.revision();
+        let id = format!("interrupt:{thread}:removed:{rev}");
+        self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        let frame = HubFrame::ArchiveThread(wire::ArchiveThread { id: format!("remove:{thread}:{rev}"), thread: thread.clone(), remove: true });
+        self.transcripts.send_after(&node, &frame);
+    }
+
+    // ---------------------------------------------------------- past sessions
+
+    pub(super) async fn source(&self, key: &str) -> Option<SessionSource> {
+        let key = key.to_owned();
+        // A key alone: on the short-read readers, never behind a long read.
+        self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await.ok().flatten()
+    }
+
+    pub(super) async fn sources_on(&self, node: &NodeId) -> Vec<SessionSource> {
+        let node = node.clone();
+        self.record
+            .read(move |store| Ok(store.all::<SessionSource>()?.into_iter().filter(|row| row.node == node).collect::<Vec<_>>()))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// A node that is back is told every folder it is to read: one it reads
+    /// already changes nothing.
+    pub(super) async fn sources_of(&self, node: &NodeId) {
+        for row in self.sources_on(node).await {
+            self.outbox.send(node, &source_order(&row));
+        }
+    }
+
+    /// A node that is gone: its folders are offline until it is back.
+    pub(super) async fn sources_offline(&self, node: &NodeId, at: Millis) {
+        for row in self.sources_on(node).await {
+            let read = Command::HubSourceRead(SourceRead {
+                node: node.clone(),
+                path: row.path.clone(),
+                sessions: row.sessions,
+                indexed: row.indexed,
+                state: SourceState::Offline,
+                ingested: None,
+                unreadable: None,
+                unreadable_folders: None,
+            });
+            let _ = self.record.hub(format!("source-offline:{node}:{}:{at}", row.path), read).await;
+        }
+    }
+
+    /// A folder the record no longer has: its node stops reading it, and the
+    /// hub forgets its rows. The sessions stay where they are.
+    pub(super) async fn forget_source(&self, node: &NodeId, path: &str, why: String) {
+        let order = wire::SourceOrder { id: format!("source-remove:{path}:{why}"), folder: path.to_owned(), format: wire::SourceFormat::Open, remove: true, again: None };
+        self.outbox.send(node, &HubFrame::Source(order));
+        let (past, node, path) = (self.past.clone(), node.clone(), path.to_owned());
+        let _ = tokio::task::spawn_blocking(move || past.forget(&node, &path)).await;
+    }
+
+    /// How a folder of past sessions stands, as its node says: into the
+    /// record's row of it.
+    pub(super) async fn on_source_state(&mut self, node: NodeId, frame: wire::SourceStateFrame) {
+        let state = match frame.state {
+            wire::SourceState::Indexing => SourceState::Indexing,
+            wire::SourceState::Ready => SourceState::Ready,
+            wire::SourceState::Offline => SourceState::Offline,
+            wire::SourceState::Failed => SourceState::Failed { reason: frame.reason.clone().unwrap_or_else(|| "no reason was given".into()) },
+        };
+        let sessions = frame.found.max(frame.sessions);
+        let (ingested, unreadable) = self.ingested(&node, &frame.source).await;
+        let read = Command::HubSourceRead(SourceRead {
+            node: node.clone(),
+            path: frame.source.clone(),
+            sessions,
+            indexed: frame.sessions,
+            state,
+            ingested: Some(ingested),
+            unreadable: Some(unreadable),
+            unreadable_folders: Some(frame.unreadable),
+        });
+        let id = format!("source-read:{node}:{}:{}:{}", frame.source, frame.version, frame.at);
+        if let Err(Rejected::NotFound { .. }) = self.record.hub(id, read).await {
+            self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+        }
+    }
+
+    pub(super) async fn ingested(&self, node: &NodeId, source: &str) -> (u64, u64) {
+        let (past, node, source) = (self.past.clone(), node.clone(), source.to_owned());
+        tokio::task::spawn_blocking(move || past.ingested(&node, &source)).await.unwrap_or((0, 0))
+    }
+
+    /// Sessions of a folder came in whole: how many the hub holds whole now
+    /// goes into the record's row, when that changed.
+    pub(super) async fn on_source_ingested(&mut self, node: NodeId, source: String) {
+        let key = format!("{node}:{source}");
+        let Some(row) = self.source(&key).await else { return };
+        let (ingested, unreadable) = self.ingested(&node, &source).await;
+        if (ingested, unreadable) == (row.ingested, row.unreadable) {
+            return;
+        }
+        let read = Command::HubSourceRead(SourceRead {
+            node: node.clone(),
+            path: source.clone(),
+            sessions: row.sessions,
+            indexed: row.indexed.min(row.sessions),
+            state: row.state.clone(),
+            ingested: Some(ingested),
+            unreadable: Some(unreadable),
+            unreadable_folders: None,
+        });
+        let _ = self.record.hub(format!("source-ingested:{node}:{source}:{ingested}:{}", self.clock.now()), read).await;
+    }
+
+    /// Whether a turn its node began is for a person: a member's message
+    /// waits in the thread's queue, or is what the node gave the turn (a
+    /// member's message written after the turn before it ended, up to a few
+    /// pieces past its start).
+    pub(super) async fn member_waits(&self, thread: &ThreadId, row: &Thread, seq: u64) -> bool {
+        if row.queued.iter().any(|message| matches!(message.by, Actor::Member { .. })) {
+            return true;
+        }
+        let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+        let from = seq.saturating_sub(BEGAN_LOOK_BACK + 1);
+        let pieces = tokio::task::spawn_blocking(move || transcripts.read(&id, from, (BEGAN_LOOK_BACK + 1 + BEGAN_LOOK_ON) as usize, false)).await;
+        let Ok(Ok(pieces)) = pieces else { return false };
+        member_began(&pieces, seq)
+    }
+
+    /// The gateway, where the hub keeps one, asks again about the thread's
+    /// token when it is next used.
+    pub(super) fn ask_again(&self, thread: &ThreadId) {
+        if let Some(gateway) = &self.gateway {
+            gateway.ask_again(thread);
+        }
+    }
+
+    /// What the gateway is told of a thread, brought up to the record as it
+    /// stands now rather than when the record's events reach the task that
+    /// seats threads: a gateway that holds the old answer asks again.
+    pub(super) async fn reseat(&self, thread: &ThreadId) {
+        if let Some((row, reach)) = self.thread_reach(thread).await {
+            if self.tokens.seat(&row, reach) {
+                self.ask_again(thread);
+            }
+        }
+    }
+
+    /// The thread's row while what its harness asks may be put to someone:
+    /// the same as whether its token is served now ([`Tokens::turn_open`]),
+    /// a turn the record runs (one its node began by itself too, once let
+    /// in), or work its node holds in the background while nothing holds the
+    /// thread. Its seat is first brought up to the record, so a pause,
+    /// stop, park or archive the seating task has not yet taken up is
+    /// never missed. None for a thread the record no longer has.
+    pub(super) async fn live_for_ask(&self, thread: &ThreadId) -> Option<Thread> {
+        let (row, reach) = self.thread_reach(thread).await?;
+        if self.tokens.seat(&row, reach) {
+            self.ask_again(thread);
+        }
+        self.tokens.turn_open(thread).then_some(row)
+    }
+
+    /// The hub refused or stopped the turn the thread's node runs, begun at
+    /// piece `started` (None: the last turn its node began, as the hub
+    /// holds it): what the node said it runs is kept open no longer, and
+    /// what it says next opens nothing until it says it runs none or that
+    /// turn ends ([`crate::tokens::Tokens::refuse_node_turn`]). Nothing is
+    /// latched where its node already said it runs none (B50 R2).
+    pub(super) fn refuse_node_turn(&mut self, thread: &ThreadId, started: Option<u64>) {
+        let started = started.unwrap_or_else(|| self.transcripts.view(thread).map_or(0, |view| view.started_seq));
+        if self.tokens.refuse_node_turn(thread, started) {
+            self.ask_again(thread);
+        }
+    }
+
+    /// A failed turn of `thread`, on an account leased from the grant
+    /// broker, told to the broker and its lease let go
+    /// ([`crate::grants::Grants::report_failed_turn_with`]). The message the
+    /// hub handed its node names the turn only where it was handed for the
+    /// record's turn now (or before turns were kept with it); otherwise the
+    /// node began the turn on its own (a background task woke it), and it is
+    /// reported against the lease its node holds, where its harness runs on
+    /// one. It counts towards its turn's tries on another account.
+    pub(super) async fn report_lease_failure(&mut self, thread: &ThreadId, error: &str, stopped: bool, grant: Option<&wire::TurnGrant>) -> Option<crate::grants::Reported> {
+        if stopped || !self.grants.leases_antigravity() {
+            return None;
+        }
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        let row = self.thread(thread).await;
+        let turn = row.as_ref().and_then(|row| row.turn.as_ref()).map(ToString::to_string);
+        let (sent_turn, sent) = sent_parts(&view.sent);
+        let message = (!sent.trim().is_empty() && (sent_turn.is_none() || sent_turn == turn.as_deref())).then(|| sent.to_owned());
+        let harness = row.as_ref().and_then(|row| row.harness.clone()).or_else(|| self.config.harness.clone());
+        // A turn its node began on its own is blamed on the node's lease only
+        // where its harness runs on one now: never one of another harness, nor
+        // Antigravity moved to an API provider.
+        if message.is_none() {
+            let harness = harness.as_deref().filter(|h| pill_proto::api::harness_id(h) == "antigravity")?;
+            let model = row.as_ref().and_then(|row| row.model.clone());
+            // Unread: not blamed on a lease it may not run on.
+            let (routing, accounts, _) = self.lease_context(harness, model, None).await.ok()?;
+            if !self.grants.runs_on_lease(harness, &routing, &accounts) {
+                return None;
+            }
+        }
+        let node = view.runner();
+        self.grants.report_failed_turn_with(crate::grants::TurnFailure {
+            thread: thread.as_str(),
+            message: message.as_deref(),
+            turn: turn.as_deref(),
+            harness: harness.as_deref(),
+            node: node.as_ref(),
+            error,
+            stopped,
+            now: self.clock.now(),
+            grant,
+        })
+    }
+
+    /// A thread that waits in the queue with nothing to run
+    /// ([`waits_with_nothing_to_run`]: no message queued, or only words held
+    /// from running by themselves (`held_words`: a stop kept them, or its
+    /// head is refused); no carry-on to run again; and no run its node asked
+    /// for waiting on its place) leaves it. `why` names the leaving, once.
+    /// True when it left.
+    pub(super) async fn leave_queue_if_idle(&mut self, thread: &ThreadId, row: &Thread, why: &str, held_words: bool) -> bool {
+        if !waits_with_nothing_to_run(row.state, row.queued.is_empty(), self.again.contains_key(thread), self.held.contains_key(thread), held_words) {
+            return false;
+        }
+        let cancel = Command::QueueCancel(OnQueued { who: pill_proto::Runner::Thread { thread: thread.clone() } });
+        let _ = self.record.hub(format!("queue-cancel:{thread}:{why}"), cancel).await;
+        // A message that came meanwhile still wants its turn. Words held
+        // still are held by `want` too (a stop's kept words, a refused
+        // head): asking runs nothing for them.
+        if self.thread(thread).await.is_some_and(|row| row.state != ThreadState::Queued && !row.queued.is_empty()) {
+            self.want(thread).await;
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------ nodes
+
+    /// Why a turn its node refused failed: the node's words, unless all they
+    /// say is that it has no such thread after it said it could not make it
+    /// (a node from before it said why itself), then why it could not.
+    pub(super) fn turn_failure(&self, thread: &ThreadId, why: String) -> String {
+        match self.unmade.get(thread) {
+            Some(unmade) if why.starts_with("this node has no thread") => format!("the thread could not be created: {unmade}"),
+            _ => why,
+        }
+    }
+
+    /// A node answered the turn frame for `message` of `thread`: a fresh
+    /// session it was sent for it is noted as started only when the node
+    /// says it rotated (`rotated`). Refused, failed, or run on the old
+    /// session (its harness held live work), the rotation stays pending in
+    /// the record: the next turn is sent fresh again, with its brief and
+    /// its whole opening. A turn that started afresh in place of a rotation
+    /// (a handoff to another harness, a fork, a sandbox's carry-over:
+    /// [`crate::session_rotation::FreshSent::subsumed`]) is noted as started
+    /// once taken (`ok`), its session's clock starting again; refused, it
+    /// changes nothing. A node that rotated a session the hub no longer
+    /// remembers sending (it restarted, or the turn ended first) ended the
+    /// one the record has pending, as of a brief the hub cannot say. Every
+    /// `started` names its frame (`frame_turn`, `message`): the record
+    /// starts one session per frame, so the same answer said again (a
+    /// retransmit, a node's inbox answering a frame sent again) after a
+    /// newer rotation was asked starts nothing (RB-3).
+    async fn rotation_answered(&mut self, thread: &ThreadId, frame_turn: Option<&str>, message: &str, ok: bool, rotated: bool) {
+        // Matched by its frame (`{turn}:{message}`), never its message
+        // alone (M1): kept in memory, else on disk (a restart).
+        let frame = match frame_turn {
+            Some(turn) => format!("{turn}:{message}"),
+            None => message.to_owned(),
+        };
+        let in_memory = self.fresh_sent.get(thread).filter(|sent| sent.frame == frame).cloned();
+        if in_memory.is_some() {
+            self.fresh_sent.remove(thread);
+        }
+        let kept = in_memory.or_else(|| self.transcripts.view(thread).and_then(|view| view.rotation_sent).filter(|sent| sent.frame == frame));
+        let sent = kept.map(|sent| (sent.generation, sent.subsumed, sent.stamp));
+        let subsumed = sent.is_some_and(|(_, subsumed, _)| subsumed);
+        // A fresh session sent for a purge owed, told no brief, holds
+        // nothing a retention-bound integration gave the old one: as of its
+        // dispatch the thread is no longer tainted and owes no purge. A
+        // routine rotation, a handoff, a fork or a carry-over carries a
+        // brief or the history itself, and so carries the taint on.
+        let purged = self.purge_fresh.get(thread).filter(|(sent_for, _)| sent_for == message).map(|(_, as_of)| *as_of);
+        if purged.is_some() {
+            self.purge_fresh.remove(thread);
+        }
+        if !(ok && (rotated || subsumed)) {
+            return;
+        }
+        // The fresh session is taken: what the hub still holds of the old
+        // one's context (kept since its start, or said again by a node that
+        // came back after a restart) is no longer the thread's (#52276).
+        self.clear_cached_context(thread);
+        if let (Some(as_of), true) = (purged, rotated) {
+            self.transcripts.session_cleared(thread, as_of, false);
+        }
+        // Nothing kept for it anywhere (a row from before frames were kept,
+        // or, m1, a frame first handed plain and sent again once a rotation
+        // was asked; a purge's is kept, told none, N-b): only the record's
+        // running turn's frame ends the rotation it has pending, never an
+        // older turn's (M2), its stamp not known.
+        let (generation, stamp) = match sent {
+            Some((generation, _, stamp)) => (Some(generation), stamp),
+            None => (
+                self.thread(thread)
+                    .await
+                    .filter(|row| row.rotation.is_pending() && frame_turn.is_none_or(|turn| row.turn.as_ref().is_some_and(|running| running.to_string() == turn)))
+                    .map(|row| row.rotation.session_generation),
+                None,
+            ),
+        };
+        if let Some(generation) = generation {
+            crate::session_rotation::started(&self.record, thread, generation, stamp, Some(frame)).await;
+        }
+    }
+
+    /// Its node took the turn handed for `message`: where that turn runs
+    /// is where it last ran ([`crate::transcripts::ThreadView::last_host`]),
+    /// and its next turn there goes on from that session. Anything else
+    /// handed since is left to its own answer.
+    pub(super) fn host_taken(&mut self, thread: &ThreadId, message: &str) {
+        if self.host_sent.get(thread).is_some_and(|(sent, _)| sent == message) {
+            if let Some((_, host)) = self.host_sent.remove(thread) {
+                self.transcripts.set(thread, Meta::LastHost(host));
+            }
+        }
+    }
+
+    /// The node refused the turn handed for `message` because it has no such
+    /// thread (it lost it: its store gone, or a thread the hub took for made
+    /// there that never was), while nothing says making it failed
+    /// ([`Runner::unmade`]): the thread is noted as unmade there, its tools
+    /// and opening as not held, which owes its next turn the conversation
+    /// so far ([`crate::transcripts::ThreadView::owes_carryover`], kept on
+    /// disk), and the turn ends interrupted, its message still queued, so a
+    /// new turn takes it at once and makes the thread there again. Once for
+    /// each message: refused so again, the turn fails as any refused one
+    /// does, never in a loop. Where it last ran is left as it is (noted only
+    /// when a node takes a turn), and the next turn's handing notes it again
+    /// ([`Runner::host_taken`]). True when it was so.
+    pub(super) async fn remake_lost_thread(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str, error: Option<&str>) -> bool {
+        if !error.is_some_and(|error| error.starts_with("this node has no thread")) || self.unmade.contains_key(thread) {
+            return false;
+        }
+        // Only the record's running turn, for a message it holds in its
+        // queue: a run again the hub keeps (in no queue) fails as before.
+        let Some(row) = self.thread(thread).await else { return false };
+        let running = row.state == ThreadState::Running && turn.is_none_or(|turn| row.turn.as_ref().is_some_and(|now| now.to_string() == turn));
+        if !running || !row.queued.iter().any(|queued| queued.id == message) {
+            return false;
+        }
+        if !self.remade.insert((thread.clone(), message.to_owned())) {
+            return false;
+        }
+        eprintln!("pill-hub: thread {thread}'s node no longer has it: made there again, with its conversation, on its next turn");
+        let last = self.transcripts.view(thread).map(|view| view.last_seq).unwrap_or(0);
+        self.transcripts.set(thread, Meta::Created(false));
+        self.transcripts.set(thread, Meta::Tools(String::new()));
+        self.transcripts.set(thread, Meta::Opening { digest: String::new(), at: last });
+        self.openings.remove(message);
+        self.project_pulses_pending.remove(message);
+        self.settle_handoff(thread, false);
+        self.handed.remove(thread);
+        self.transcripts.set(thread, Meta::Sent(String::new()));
+        let turn = row.turn.as_ref().map(ToString::to_string).unwrap_or_else(|| self.record.revision().to_string());
+        let why = "its machine no longer had the thread: it is made there again, with its conversation";
+        self.end_turn(thread, format!("turn-ended:{thread}:remade:{message}:{turn}"), HowEnded::Interrupted, Some(why.to_owned())).await;
+        true
+    }
+
+    /// Whether a node's answer for a turn's frame (`frame_turn`) is of a
+    /// turn other than the one `thread` runs now: that one was cut, or
+    /// ended, before its node answered. A frame that names no turn (from
+    /// before they did), or a thread that runs none, is never said to be.
+    async fn answers_an_older_turn(&self, thread: &ThreadId, frame_turn: Option<&str>) -> bool {
+        let Some(answered) = frame_turn else { return false };
+        self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).is_some_and(|running| running.as_str() != answered)
+    }
+
+    pub(super) async fn on_applied(&mut self, applied: wire::Applied) {
+        let mut parts = applied.id.splitn(3, ':');
+        let (Some(kind), Some(thread)) = (parts.next(), parts.next()) else { return };
+        let rest = parts.next().unwrap_or_default();
+        let Ok(thread) = ThreadId::parse(thread) else { return };
+        // A turn frame names its turn before its message.
+        let (frame_turn, rest) = if kind == "turn" { turn_frame_parts(rest) } else { (None, rest) };
+        // A stop a member or an agent asked for, carried out: the turn it
+        // was for, looked at again in a moment.
+        if kind == "interrupt" && applied.ok {
+            let turn = self.kept.get(&thread).and_then(|kept| kept.iter().find(|kept| crate::orders::frame_id(&kept.order) == applied.id)).and_then(|kept| kept.turn.clone());
+            if let Some(turn) = turn {
+                let started_seq = self.transcripts.view(&thread).map(|view| view.started_seq).unwrap_or_default();
+                self.later(STOP_SETTLE, Msg::StopCheck { thread: thread.clone(), turn, started_seq });
+            }
+        }
+        // A steer or a stop the node answered, either way, is done with.
+        if kind == "steer" || kind == "interrupt" {
+            if let Some(kept) = self.kept.get_mut(&thread) {
+                kept.retain(|kept| crate::orders::frame_id(&kept.order) != applied.id);
+                if kept.is_empty() {
+                    self.kept.remove(&thread);
+                }
+            }
+            self.sent_on.remove(&applied.id);
+            self.orders.done(&applied.id);
+        }
+        match kind {
+            "create" => {
+                if applied.ok {
+                    self.unmade.remove(&thread);
+                    self.transcripts.set(&thread, Meta::Created(true));
+                } else {
+                    let why = applied.error.clone().unwrap_or_else(|| "no reason given".into());
+                    eprintln!("pill-hub: a node could not make thread {thread}: {why}");
+                    self.unmade.insert(thread.clone(), why);
+                }
+            }
+            // A compaction turn of the hub's own: its end is what counts;
+            // refused, the message it held back goes as it is.
+            "turn" if rest.starts_with(COMPACT_MESSAGE) => {
+                // Not begun because a member stopped the thread meanwhile:
+                // its message leaves the queue and the record's turn ends,
+                // as a turn's would; never the message run after it.
+                if !applied.ok && !(applied.stopped && Box::pin(self.compaction_stopped_before_it_began(&thread, frame_turn, rest)).await) {
+                    Box::pin(self.compaction_refused(&thread, rest, applied.error.as_deref())).await;
+                }
+            }
+            // A refusal of a turn over since, come late: the turn that runs
+            // now is not the one refused, so nothing of it is let go, failed
+            // or ended ([`Runner::answers_an_older_turn`]).
+            "turn" if !applied.ok && !applied.stopped && self.answers_an_older_turn(&thread, frame_turn).await => {
+                eprintln!("pill-hub: a node refused a turn of thread {thread} that is over ({}); the one running now is left as it is", applied.error.as_deref().unwrap_or("no reason given"));
+            }
+            "turn" if rest.starts_with(AGAIN) => {
+                self.rotation_answered(&thread, frame_turn, rest, applied.ok, applied.rotated).await;
+                // A cut turn's message is the node's again; it was never
+                // in the record's queue. One answered as stopped is let go
+                // there, or kept to run again when the stop was the hub's
+                // own ([`Runner::stopped_before_it_began`]).
+                // A held turn's run again let go here leaves what it carried
+                // (a steer folded in while it was held, and whose it was) on
+                // the message its harness never read, which stays in flight:
+                // a run that fails unread again keeps them ([`unread_with_run_again`]).
+                if !(applied.stopped && !applied.ok) && self.again.get(&thread).is_some_and(|message| message.id == rest) {
+                    self.carry_run_again_onto_unread(&thread, rest);
+                    self.again.remove(&thread);
+                }
+                if applied.ok {
+                    // Its node has it: a carry-on kept on disk for it is
+                    // handed (HC-R2).
+                    self.pickup_begun(&thread);
+                    // Its node has it: its summary was told. This clears
+                    // what is noted for a run again other than a held
+                    // turn's (`retry-`); a held turn's note moved onto the
+                    // unread message in flight already
+                    // ([`Runner::carry_run_again_onto_unread`]).
+                    self.clear_steered(&thread, rest);
+                    self.chunked.preps.hop_of(&thread, frame_turn, Hop::Applied);
+                    let now_running = self.taken(&thread, frame_turn, rest).await;
+                    // In no queue: nothing is to leave one.
+                    self.chunked.preps.started(&thread, frame_turn);
+                    // Its node took it: a handoff sent with it is accepted
+                    // there, and settles done whenever the turn ends.
+                    if now_running {
+                        if let Some(pending) = self.handoffs.get_mut(&thread) {
+                            pending.go(crate::handoff::Phase::Accepted);
+                        }
+                    }
+                    // Opened with it, as any turn: the node has the opening.
+                    if let Some((digest, at)) = self.openings.remove(rest) {
+                        self.transcripts.set(&thread, Meta::Opening { digest, at });
+                    }
+                    // What it was told of its project is noted only for the
+                    // turn running now: a late answer (the thread archived
+                    // or removed since) notes nothing back.
+                    if now_running {
+                        self.project_pulse_taken(&thread, rest);
+                    } else {
+                        self.project_pulses_pending.remove(rest);
+                    }
+                    // A carry-on that was a fresh sandbox's first turn started
+                    // it from the conversation so far, as any first turn
+                    // there does: later turns go on from its own session.
+                    if let Some(links) = &self.sandbox_links {
+                        links.mark_carried_over(&thread);
+                    }
+                    self.host_taken(&thread, rest);
+                    self.lost_drains_taken(&thread);
+                    // A fork's first turn, taken, had its conversation.
+                    self.fork_carried(&thread);
+                } else if applied.stopped {
+                    self.stopped_before_it_began(&thread, frame_turn, rest, true).await;
+                } else {
+                    self.openings.remove(rest);
+                    self.project_pulses_pending.remove(rest);
+                    let why = self.turn_failure(&thread, applied.error.unwrap_or_else(|| "the node refused it".into()));
+                    // Refused before it ran there (the node's own checks of
+                    // the target, a stale generation): the handoff failed,
+                    // the slot it would leave untouched.
+                    self.settle_handoff(&thread, false);
+                    self.fail_turn(&thread, rest, &why).await;
+                }
+            }
+            "turn" => {
+                self.rotation_answered(&thread, frame_turn, rest, applied.ok, applied.rotated).await;
+                if applied.ok {
+                    self.chunked.preps.hop_of(&thread, frame_turn, Hop::Applied);
+                    let now_running = self.taken(&thread, frame_turn, rest).await;
+                    // Its node took it: a handoff sent with it is accepted
+                    // there, and settles done whenever the turn ends.
+                    if now_running {
+                        if let Some(pending) = self.handoffs.get_mut(&thread) {
+                            pending.go(crate::handoff::Phase::Accepted);
+                        }
+                    }
+                    // The node holds the message: it is no longer queued.
+                    // That message alone, by its id: a late answer, of a turn
+                    // over since, never takes out what heads the queue now.
+                    let sent = Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: rest.to_owned() });
+                    if self.record.hub(queued_sent_id(&thread, frame_turn, rest), sent).await.is_ok() {
+                        self.chunked.preps.hop_of(&thread, frame_turn, Hop::QueuedSent);
+                    }
+                    self.chunked.preps.started(&thread, frame_turn);
+                    // What lines brought while it waited for this turn goes
+                    // into it now, steered in as it would have been had it
+                    // come while the turn ran: never left waiting for the
+                    // turn after. Only where its node keeps a steer whose
+                    // turn ended before it came (`durable_steer`), and never
+                    // into a turn that tries again a message put back after
+                    // its turn failed: what waited apart behind it must not
+                    // fail with it.
+                    if now_running && !rest.starts_with(pill_record::FAILED) && self.steers_waiting_channel_messages(&thread).await {
+                        let key = format!("steer-queued:{thread}:{}", frame_turn.unwrap_or(rest));
+                        let turn = frame_turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
+                        let steer = SteerQueuedChannels { thread: thread.clone(), turn, message: Some(rest.to_owned()) };
+                        let _ = self.record.hub(key, Command::HubSteerQueuedChannels(steer)).await;
+                    }
+                    if let Some((digest, at)) = self.openings.remove(rest) {
+                        self.transcripts.set(&thread, Meta::Opening { digest, at });
+                    }
+                    if now_running {
+                        self.project_pulse_taken(&thread, rest);
+                    } else {
+                        self.project_pulses_pending.remove(rest);
+                    }
+                    // Its fresh sandbox started from the conversation so far:
+                    // later turns there go on from its own session. One that
+                    // was refused is given it again.
+                    if let Some(links) = &self.sandbox_links {
+                        links.mark_carried_over(&thread);
+                    }
+                    // And where it moved, likewise.
+                    self.host_taken(&thread, rest);
+                    self.lost_drains_taken(&thread);
+                    // A fork's first turn, taken, had its conversation; one
+                    // refused is given it again.
+                    self.fork_carried(&thread);
+                } else if !applied.stopped && Box::pin(self.remake_lost_thread(&thread, frame_turn, rest, applied.error.as_deref())).await {
+                    // Its node had lost the thread: made there again with
+                    // its conversation on the next turn, once.
+                } else if applied.stopped {
+                    self.stopped_before_it_began(&thread, frame_turn, rest, false).await;
+                } else {
+                    self.openings.remove(rest);
+                    self.project_pulses_pending.remove(rest);
+                    let why = self.turn_failure(&thread, applied.error.unwrap_or_else(|| "the node refused it".into()));
+                    // Refused before it ran there (the node's own checks of
+                    // the target, a stale generation): the handoff failed,
+                    // the slot it would leave untouched.
+                    self.settle_handoff(&thread, false);
+                    self.fail_turn(&thread, rest, &why).await;
+                }
+            }
+            // The node has the thread's list of tools.
+            "tools" => {
+                if applied.ok {
+                    self.transcripts.set(&thread, Meta::Tools(rest.to_owned()));
+                } else {
+                    // Not taken: the node noted the order as failed and
+                    // answers it again from that note, so its name is
+                    // spent and the list goes again under a new one.
+                    eprintln!(
+                        "pill-hub: a node could not take thread {thread}'s tools ({rest}): {}",
+                        applied.error.as_deref().unwrap_or("no reason given")
+                    );
+                    self.tools.not_taken(&thread, rest);
+                }
+            }
+            // The harness no longer waited on what it was answered: its
+            // turn had ended, or it had the answer already.
+            "answer" => {
+                if !applied.ok {
+                    eprintln!(
+                        "pill-hub: an answer for thread {thread} was not taken by its node: {}",
+                        applied.error.as_deref().unwrap_or("no reason given")
+                    );
+                }
+            }
+            // The node could not take the hub's leave for a run: nothing
+            // waited for it any more. The room it was given is given back.
+            "helper" => {
+                if !applied.ok {
+                    let why = applied.error.clone().unwrap_or_else(|| "its node no longer waited for leave to run it".into());
+                    // A helper that never ran was never made on its node (the
+                    // node let its chat go and kept no row), so the hub no
+                    // longer thinks it there: the next message makes it again,
+                    // never "this node has no thread". Before its turn ends, so
+                    // nothing waiting is sent to the node in between.
+                    let never_ran = self.transcripts.view(&thread).is_none_or(|view| view.last_seq == 0);
+                    let helper = self.thread(&thread).await.is_some_and(|row| row.parent.is_some());
+                    if never_ran && helper {
+                        self.transcripts.set_durable(&thread, Meta::Unplaced).await;
+                        self.handed.remove(&thread);
+                    }
+                    // The thread stays, even a helper that never ran: the hub
+                    // never settles a thread; a member or an agent does.
+                    self.end_turn(&thread, format!("turn-ended:{thread}:ungranted:{rest}"), HowEnded::Failed, Some(why)).await;
+                }
+            }
+            // A steer or a stop the node could not carry out.
+            "steer" => {
+                if let Some(sent) = self.steers.remove(&applied.id) {
+                    // Its turn was gone: what it said is not lost, unless it
+                    // was only for that turn; nor where it came from, who
+                    // sent it, or its files.
+                    let thread = sent.thread.clone();
+                    if let (false, Some(late)) = (applied.ok, Late::of_sent(sent)) {
+                        self.fold(&thread, vec![late]).await;
+                    }
+                }
+                // What was kept unsent behind it goes now, after it.
+                self.release_kept(&thread, applied.ok).await;
+            }
+            "interrupt" if !applied.ok => {
+                eprintln!("pill-hub: the node did not carry out {}: {}", applied.id, applied.error.as_deref().unwrap_or("no reason given"));
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells the record whether a thread's harness holds background work,
+    /// when that differs from what it was last told (`hub.thread_holds_work`).
+    /// `at` keeps each telling its own command. Awaited, in order: a start
+    /// and an end told close together reach the record as they happened.
+    /// The cache holds only what the record took (`Done`): it starts from
+    /// the record's threads that hold work ([`Runner::seed_holds_work`]), so
+    /// a thread not in it holds none, and one holding none is never written.
+    pub(super) async fn tell_holds_work(&mut self, thread: &ThreadId, holds_work: bool, drains: bool, at: &str) {
+        // What was told: held (with whether it drains), or nothing held.
+        let drains = holds_work && drains;
+        if self.holds_work.get(thread).copied() == holds_work.then_some(drains) {
+            return;
+        }
+        let command = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains });
+        let id = format!("holds-work:{thread}:{holds_work}:{drains}:{at}");
+        match self.record.hub(id, command).await {
+            Ok(applied) if !applied.replayed && applied.output == Output::Done => {
+                if holds_work {
+                    self.holds_work.insert(thread.clone(), drains);
+                } else {
+                    self.holds_work.remove(thread);
+                }
+            }
+            // Its id told before (an earlier run of the hub said the same):
+            // answered as then, nothing changed now. The cache is read again
+            // from what the record holds, never taken from that answer, so
+            // a thread the record still holds is never dropped from it (and
+            // a later word is told again), not even when that read fails.
+            Ok(applied) if applied.replayed => {
+                let id = thread.clone();
+                let read = Box::pin(self.record.read_fast(move |store| Ok(store.find::<Thread>(id.as_str())?.map(|row| (row.holds_work, row.holds_work_drains))))).await;
+                apply_replayed_holds_work(&mut self.holds_work, thread, read);
+            }
+            // Skipped (a settled thread, one gone): nothing is kept, so the
+            // next word is told again.
+            Ok(_) => {}
+            Err(err) => eprintln!("pill-hub: whether {thread} holds background work was not taken: {err}"),
+        }
+    }
+
+    /// The threads the record holds as holding background work, read once
+    /// when the hub starts: the cache [`Runner::tell_holds_work`] keeps.
+    pub(super) async fn seed_holds_work(&mut self) {
+        let held = match self
+            .record
+            .read(|store| Ok(store.all::<Thread>()?.into_iter().filter(|row| row.holds_work).map(|row| (row.id, row.holds_work_drains)).collect::<Vec<_>>()))
+            .await
+        {
+            Ok(held) => held,
+            // Starts empty: a node's later "no background work" for a thread
+            // the record still marks as holding it is never passed on, so
+            // that thread stays held (the safe side) until the hub restarts.
+            Err(err) => {
+                eprintln!("pill-hub: which threads hold background work could not be read; those the record marks so stay held until the hub restarts: {err}");
+                Vec::new()
+            }
+        };
+        // Whether what each holds drains, as the record last kept it
+        // (Review 2): said again by its node's next word.
+        self.holds_work = held.into_iter().collect();
+    }
+
+    /// A turn of a fork was taken: the conversation it was copied with is
+    /// owed no longer (`fork_carry`), so later turns go on from the session
+    /// that first one started.
+    pub(super) fn fork_carried(&self, thread: &ThreadId) {
+        if self.transcripts.view(thread).is_some_and(|view| view.fork_carry) {
+            self.transcripts.set(thread, Meta::ForkCarry(false));
+        }
+    }
+
+    /// Tells the record, once, that the thread's running turn waits for
+    /// its cloud sandbox to be made or woken: its screen says so calmly.
+    pub(super) async fn sandbox_readying(&mut self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, readying: pill_proto::SandboxReadying) {
+        let Some(turn) = turn else { return };
+        if self.sandbox_said.get(thread).is_some_and(|(t, r)| t == turn && *r == readying) {
+            return;
+        }
+        self.sandbox_said.insert(thread.clone(), (turn.clone(), readying));
+        self.tell_sandbox_status(thread, turn, Some(readying)).await;
+    }
+
+    /// The turn reached its sandbox: what the record was told of it being
+    /// made or woken is over. `held`: the running turn, when its row still
+    /// says its sandbox is being made ready though this hub said nothing of
+    /// it (the hub restarted since): cleared too, never left until the
+    /// turn ends.
+    pub(super) async fn sandbox_ready(&mut self, thread: &ThreadId, held: Option<&pill_proto::TurnId>) {
+        match self.sandbox_said.remove(thread) {
+            Some((turn, _)) => self.tell_sandbox_status(thread, &turn, None).await,
+            None => {
+                if let Some(turn) = held {
+                    self.tell_sandbox_status(thread, turn, None).await;
+                }
+            }
+        }
+    }
+
+    /// Told in order, on the loop: a ready said fast never comes before the
+    /// wait it ends. A write to the record, at most twice a turn.
+    pub(super) async fn tell_sandbox_status(&self, thread: &ThreadId, turn: &pill_proto::TurnId, status: Option<pill_proto::SandboxReadying>) {
+        let said = status.map(|s| match s {
+            pill_proto::SandboxReadying::Starting => "starting",
+            pill_proto::SandboxReadying::Waking => "waking",
+        });
+        let id = format!("sandbox-status:{thread}:{turn}:{}:{}", said.unwrap_or("ready"), self.clock.now());
+        let command = Command::HubSandboxStatus(pill_proto::command::SandboxStatusSet { thread: thread.clone(), turn: turn.clone(), status });
+        let _ = self.record.hub(id, command).await;
+    }
+
+    /// Whether the thread's turn (`message`) still waits to ask for its
+    /// lease again: held, its retry not yet due.
+    pub(super) fn lease_still_held(&self, thread: &ThreadId, message: &str) -> bool {
+        self.lease_held.get(thread).is_some_and(|held| held.message == message && held.until > self.clock.now())
+    }
+
+    /// Tells the record the thread's running turn waits for its harness's
+    /// account lease, and why: once for each time it is refused, never
+    /// twice the same.
+    pub(super) async fn lease_waiting(&mut self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, wait: pill_proto::LeaseWait) {
+        let Some(turn) = turn else { return };
+        if self.lease_wait_said.get(thread).is_some_and(|(t, w)| t == turn && *w == wait) {
+            return;
+        }
+        self.lease_wait_said.insert(thread.clone(), (turn.clone(), wait.clone()));
+        self.tell_lease_wait(thread, turn, Some(wait)).await;
+    }
+
+    /// The turn was leased its account, or waits for it no more: what the
+    /// record was told of it waiting is over. `held`: the running turn,
+    /// when its row still says it waits though this hub said nothing of it
+    /// (the hub restarted since): cleared too, never left until the turn
+    /// ends.
+    pub(super) async fn clear_lease_wait(&mut self, thread: &ThreadId, held: Option<&pill_proto::TurnId>) {
+        match self.lease_wait_said.remove(thread) {
+            Some((turn, _)) => self.tell_lease_wait(thread, &turn, None).await,
+            None => {
+                if let Some(turn) = held {
+                    self.tell_lease_wait(thread, turn, None).await;
+                }
+            }
+        }
+    }
+
+    /// Told in order, on the loop: a clearing never comes before the wait
+    /// it ends. A write to the record each time a lease is refused, and
+    /// once as it is over.
+    pub(super) async fn tell_lease_wait(&self, thread: &ThreadId, turn: &pill_proto::TurnId, wait: Option<pill_proto::LeaseWait>) {
+        let said = wait.as_ref().map_or_else(|| "clear".to_owned(), |w| w.attempt.to_string());
+        let id = format!("lease-wait:{thread}:{turn}:{said}:{}", self.clock.now());
+        let command = Command::HubLeaseWait(pill_proto::command::LeaseWaitSet { thread: thread.clone(), turn: turn.clone(), wait });
+        let _ = self.record.hub(id, command).await;
+    }
+
+    pub(super) async fn on_no_node(&mut self, thread: ThreadId, since: Millis) {
+        if self.waiting.get(&thread) != Some(&since) {
+            return;
+        }
+        // Somewhere to run it may have come: its turn is being prepared, and
+        // is placed in a moment. Looked at again once it was.
+        if self.chunked.preps.flight.contains_key(&thread) {
+            self.later(PREP_LOOK_AGAIN, Msg::NoNodeCheck { thread, since });
+            return;
+        }
+        self.waiting.remove(&thread);
+        self.sandbox_said.remove(&thread);
+        let said = self.wait_why.remove(&thread);
+        let Some(row) = self.thread(&thread).await else { return };
+        if row.state != ThreadState::Running {
+            return;
+        }
+        let why = said.as_deref().unwrap_or("no node was there to run it");
+        if let Some(first) = row.queued.first() {
+            self.refused.insert(thread.clone(), first.id.clone());
+        }
+        // An outage probe of a harness's watch that found no node: no
+        // notice, it simply waits on the outage again.
+        let probe = self.limit_watch.anchor_of(&thread).map(|anchor| anchor.harness.clone());
+        // A pickup it held and never handed waits in its queue for a node
+        // (HC-R2 P2-1): nobody is told the turn could not start.
+        let parked = self.park_pickup(&thread, &row, since.max(0) as u64, false).await;
+        // Its worker's claims settled while its pickup waited: let go for
+        // good, its turn ended already, and nobody told; an outage probe
+        // among them is let go by its watch rather than parked on it again.
+        if parked == ParkOutcome::Fenced {
+            if let Some(harness) = probe {
+                if self.limit_watch.canary_harness(&thread).is_some() {
+                    let every = self.limit_watch_every().as_millis() as u64;
+                    self.limit_watch.canary_failed(&harness, self.clock.now(), every);
+                }
+                self.watch_forget(&thread, CLAIMS_SETTLED);
+            }
+            return;
+        }
+        let parked = parked == ParkOutcome::Parked;
+        // A message parked for its cloud sandbox whose wake could not
+        // reach it parks again, until its time to live (HC-R2 FU-2 F3).
+        // So does a message its sandbox was handed and never began, its
+        // link gone before the turn did and the sandbox not reached again
+        // (parked for the first time here when this comes before the away
+        // wait does).
+        let view = self.transcripts.view(&thread).unwrap_or_default();
+        let handed = !view.turn_open && row.queued.first().is_some_and(|first| sent_parts(&view.sent).1 == first.id);
+        if handed {
+            // Handed and never begun: still to be run, as when its node
+            // goes away ([`Runner::on_away`]). Never taken for delivered as
+            // the turn ends (`delivered`), so it stays in its queue.
+            self.transcripts.set(&thread, Meta::Sent(String::new()));
+            self.handed.remove(&thread);
+        }
+        // A message never handed, whose sandbox could not be made ready for
+        // now (its provider not reached, slow, down, full or rate limited),
+        // parks for it too, the first time as well: cloud providers coming
+        // back send no `NodeUp`, so refused it would wait for good. One
+        // refused for good (a key, a bill, what was asked) never parks, and
+        // one parked before is let go, so the failure is said at once.
+        let transient = !handed && said.as_deref().is_some_and(is_transient_sandbox_start_error);
+        let permanent = !handed && said.as_deref().is_some_and(is_permanent_sandbox_start_error);
+        if permanent && !parked && probe.is_none() {
+            Box::pin(self.let_go_unstarted(&thread, &row)).await;
+        }
+        let unstarted = if parked || probe.is_some() || permanent { ParkUnstarted::NotParked } else { Box::pin(self.park_unstarted(&thread, &row, handed || transient)).await };
+        // Waiting in its queue to be tried again (a pickup, or a message
+        // its sandbox never began): its turn ended for now, interrupted as
+        // when its node goes away ([`Runner::on_away`]), never failed, so
+        // a helper's parent still waits on it and nobody is told it
+        // stopped. One let go past its time to live failed, said once
+        // already ([`Runner::unstarted_expired`]).
+        let parked_for_retry = parked || unstarted == ParkUnstarted::Parked;
+        let quiet = parked_for_retry || unstarted == ParkUnstarted::Expired;
+        let (outcome, how) = if parked_for_retry && probe.is_none() { (TurnOutcome::Interrupted, HowEnded::Interrupted) } else { (TurnOutcome::Failed, HowEnded::Failed) };
+        // Its crash counts go on through the turn the pickup waits for,
+        // as when its node goes away ([`Runner::on_away`]).
+        let kept = self.transcripts.view(&thread).and_then(|view| view.resumed);
+        self.transcripts.set(&thread, Meta::Outcome { outcome, error: Some(why.into()) });
+        let ended = self.end_turn(&thread, format!("turn-ended:{thread}:no-node:{since}"), how, Some(why.into())).await;
+        if let Some(harness) = probe {
+            if self.limit_watch.canary_harness(&thread).is_some() {
+                let every = self.limit_watch_every().as_millis() as u64;
+                self.limit_watch.canary_failed(&harness, self.clock.now(), every);
+            }
+            self.repark_outage_probe(&harness, &thread).await;
+            return;
+        }
+        if parked_for_retry && kept.is_some() {
+            self.transcripts.set_durable(&thread, Meta::Resumed(kept)).await;
+        }
+        if ended && !quiet {
+            let text = format!("A turn in thread {thread} could not start: {why}. Its message is still queued.");
+            // One per message, as a refused turn's is ([`Runner::fail_turn_as`]):
+            // tried again (a node came, a setting changed) and failed again,
+            // it is a new turn, and nobody is told of it twice.
+            let of = row.queued.first().map_or_else(|| since.to_string(), |first| first.id.clone());
+            self.notice(text, format!("no-node:{thread}:{of}"), Some(&thread)).await;
+        }
+    }
+
+    /// A node took a turn's message: until it shows the turn begin, the
+    /// hub keeps watch, so a message taken and never run (a frame the node
+    /// had done before, a harness that never began) cannot leave the
+    /// thread running for good.
+    pub(super) async fn taken(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) -> bool {
+        let row = self.thread(thread).await.filter(|row| row.state == ThreadState::Running);
+        let current = row.as_ref().and_then(|row| row.turn.as_ref()).map(|turn| turn.to_string());
+        // A late answer for a frame of an earlier turn (sent again after a
+        // reconnect) says nothing of the turn running now.
+        let Some(row) = row.filter(|_| current.is_some() && (turn.is_none() || turn.map(str::to_owned) == current)) else {
+            return false;
+        };
+        // Its node's word that it took the frame, come late (#26999): the
+        // message is taken all the same (`true`), but a turn whose end is
+        // being probed, or whose node wrote an end the record was never
+        // told of, is left to that end, nothing watched; one begun and
+        // dropped with no end is watched as a stale turn, never as a
+        // message its node never began.
+        if self.delegation_probing(thread) {
+            return true;
+        }
+        let view = self.transcripts.view(thread).unwrap_or_default();
+        if self.untold_end(&row, &view) {
+            return true;
+        }
+        if self.began_unended(thread, row.turn.as_ref(), &view) {
+            let wait = self.taken_wait_of(&row, &view);
+            self.watch_handed_over_in(thread, current, format!("{STALE}{thread}"), wait);
+            return true;
+        }
+        self.watch_handed_over(thread, current, message.to_owned());
+        true
+    }
+
+    /// Whether the hub holds every piece the thread's node said it had
+    /// written: until it does, what it shows of the thread may be behind.
+    pub(super) fn holds_all(&self, thread: &ThreadId, view: &ThreadView) -> bool {
+        self.node_seq.get(thread).is_none_or(|seq| view.last_seq >= *seq)
+    }
+}
+
+/// The folder a thread is made in where its turn runs now: in a cloud
+/// sandbox, the sandbox's workspace (`workspace`), never a machine's folder,
+/// which is not there; on a machine, the folder it was started in, unless
+/// it moved there (Thread Mobility): that folder is the machine it left's,
+/// so none, and the node gives it one of its own (a node it comes back to
+/// has it made already, in its folder). An older `pill-node` that does not
+/// read `moved` never fails on a folder it does not have.
+pub(super) fn made_in(in_sandbox: bool, moved: bool, folder: Option<&String>, workspace: impl FnOnce() -> Option<String>) -> Option<String> {
+    if in_sandbox {
+        return workspace();
+    }
+    folder.filter(|_| !moved).cloned()
+}
+
+/// The threads whose own folders in a node's state (`<data>/threads/<id>`)
+/// `row` may work in, as [`CreateThread::folder_threads`] and
+/// [`StartTurn::folder_threads`] tell its node. Its own always first; then
+/// its line, walked up both the threads it comes from (`origin` a thread:
+/// a helper's starter) and the thread it was forked from (`parent` as
+/// [`pill_proto::ParentAs::Fork`]), so a fork, a fork of a fork and a
+/// helper a fork starts keep the line of what they were copied from; at
+/// most [`pill_record::LINEAGE_MOST`] threads, each once, never round a
+/// loop. Each one only while `row` still sees it
+/// ([`pill_proto::sees_thread`]): the walk stops at one gone from the
+/// record or across a sealed wall, and never goes on through it.
+///
+/// Then, for `row` and each of its line a member or the hub started
+/// (`origin` [`pill_proto::ThreadOrigin::Member`] or [`pill_proto::ThreadOrigin::Hub`]), the thread
+/// whose own folder its folder names (`.../threads/<id>/...`, wherever the
+/// node keeps its data): a member may point a thread at any folder, so one
+/// named so is kept, only if it is still in the record and `row` sees it.
+/// Never for a thread an agent started (`origin` a thread), a routine's,
+/// a channel's, an import's or a View's: theirs is no member's word.
+pub(crate) fn allowed_threads_of(store: &pill_record::SqliteStore, row: &Thread) -> Result<Vec<ThreadId>, pill_record::StoreError> {
+    let mine = crate::reach::reaching(store, row)?;
+    let sees = |other: &Thread| -> Result<bool, pill_record::StoreError> { Ok(pill_proto::sees_thread(&mine, &crate::reach::reaching(store, other)?)) };
+    let mut allowed = vec![row.id.clone()];
+    // Those of the line a member's word stands for: `row` itself, then each
+    // ancestor seen.
+    //
+    // Invariant: the origin stands in for who named `Thread.folder`. That
+    // holds only because `folder` is set when a thread is created and never
+    // after, and an agent always creates with `origin: Thread`. A future
+    // command that lets an agent set `folder` on a Member- or Hub-origin
+    // thread would let it name another thread's folder here and widen
+    // `folder_threads`: it must not, or this must check who set it.
+    let mut named_by_member: Vec<Option<String>> = Vec::new();
+    if matches!(row.origin, pill_proto::ThreadOrigin::Member { .. } | pill_proto::ThreadOrigin::Hub { .. }) {
+        named_by_member.push(row.folder.clone());
+    }
+    let mut next = line_step(row);
+    while allowed.len() < pill_record::LINEAGE_MOST {
+        let Some(id) = next else { break };
+        if allowed.contains(&id) {
+            break;
+        }
+        // Gone, or across a wall it does not see: neither kept nor walked
+        // through.
+        let Some(other) = store.find::<Thread>(id.as_str())? else { break };
+        if !sees(&other)? {
+            break;
+        }
+        allowed.push(id);
+        if matches!(other.origin, pill_proto::ThreadOrigin::Member { .. } | pill_proto::ThreadOrigin::Hub { .. }) {
+            named_by_member.push(other.folder.clone());
+        }
+        next = line_step(&other);
+    }
+    for folder in named_by_member.iter().flatten() {
+        for id in folder_names_threads(folder) {
+            if allowed.len() >= pill_record::LINEAGE_MOST || allowed.contains(&id) {
+                continue;
+            }
+            let Some(other) = store.find::<Thread>(id.as_str())? else { continue };
+            if sees(&other)? {
+                allowed.push(id);
+            }
+        }
+    }
+    Ok(allowed)
+}
+
+/// The next thread up `row`'s line ([`allowed_threads_of`]): the thread it
+/// comes from, or else the one it was forked from.
+fn line_step(row: &Thread) -> Option<ThreadId> {
+    if let pill_proto::ThreadOrigin::Thread { thread } = &row.origin {
+        return Some(thread.clone());
+    }
+    row.parent.as_ref().filter(|parent| parent.parent_as == pill_proto::ParentAs::Fork).map(|parent| parent.thread.clone())
+}
+
+/// The threads whose own folders in a node's state `folder` names: each
+/// `threads/<id>` in it whose `<id>` reads as a thread's, wherever the
+/// node keeps its data (`~/.pill/node`, or elsewhere by `PILL_NODE_DATA`).
+pub(crate) fn folder_names_threads(folder: &str) -> Vec<ThreadId> {
+    let parts: Vec<&str> = folder.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    let mut named = Vec::new();
+    for pair in parts.windows(2) {
+        if pair[0] == "threads" {
+            if let Ok(id) = ThreadId::parse(pair[1]) {
+                if !named.contains(&id) {
+                    named.push(id);
+                }
+            }
+        }
+    }
+    named
+}
+
+/// Whether a thread's next message gathers for a moment before its turn is
+/// asked for, so what comes close together is one turn: what the record
+/// told it (`told:`), and the end of its jobs (`job-ended:`), which jobs
+/// ending close together join in the record.
+pub(super) fn gathers(first: &QueuedMessage) -> bool {
+    matches!(first.by, Actor::Hub) && (first.id.starts_with(pill_record::TOLD) || first.id.starts_with(pill_record::JOB_ENDED_MSG))
+}
+
+/// How much longer a thread's queue gathers before its turn is asked for
+/// ([`gathers`]): what is left of `gather_ms` since its head was queued.
+/// Nothing is left when gathering is off, when the head does not gather,
+/// when anything behind it does not gather (a member's or a peer's
+/// message waits on no window), or when the head has waited the window
+/// out already (behind a running turn, or the runner's backlog). A head
+/// queued after `now` (a clock that went back) waits the whole window.
+pub(super) fn remaining_gather_wait(queued: &[QueuedMessage], now: Millis, gather_ms: u64) -> Duration {
+    let Some(first) = queued.first() else {
+        return Duration::ZERO;
+    };
+    if gather_ms == 0 || !gathers(first) || queued.iter().skip(1).any(|message| !gathers(message)) {
+        return Duration::ZERO;
+    }
+    let age_ms = u64::try_from(now.saturating_sub(first.at)).unwrap_or(0);
+    Duration::from_millis(gather_ms.saturating_sub(age_ms))
+}
+
+/// Whether a hand-over noted for the turn `handed` holds the turn the
+/// record runs now (`running`) open ([`Runner::handed_running`]): only the
+/// same turn's, or one where either names none.
+pub(super) fn handed_for(handed: Option<&str>, running: Option<&str>) -> bool {
+    match (handed, running) {
+        (Some(handed), Some(running)) => handed == running,
+        _ => true,
+    }
+}
+
+/// The words of `hub.turn_started`'s refusal of where a turn was placed
+/// (`TURN_PLACEMENT_REFUSED`), without its lead: what the turn's failure
+/// says, as a refusal read before it is placed says it. Any other refusal:
+/// none.
+pub(super) fn placement_refusal(reason: &str) -> Option<&str> {
+    reason.strip_prefix(pill_record::TURN_PLACEMENT_REFUSED).map(|rest| rest.trim_start_matches(':').trim_start())
+}
+
+/// What is allowed for an opening's rules, its registry note and its
+/// heavy-jobs rule added after the record's opening is read, in tokens.
+const HANDOFF_OPENING_MARGIN: u64 = 2_000;
+
+/// About what a target harness's own system prompt and tools take, for
+/// the calibration of a handoff's estimate ([`crate::handoff::calibration`]).
+const HANDOFF_HARNESS_TOKENS: u64 = 12_000;
+
+/// Why a turn moving a thread to `harness` is not sent to its node: one
+/// from before threads were carried to another harness, or (`drains`) one
+/// that cannot leave the harness it leaves finishing its work (NH-3).
+#[inline(never)]
+fn older_node_refusal(harness: &str, drains: bool) -> String {
+    if drains {
+        format!("this thread goes on in {harness} from this turn, and its harness still finishes work in the background on a machine whose pill.dev cannot leave it finishing there: it moves once that work is done, or update pill.dev there")
+    } else {
+        format!("this thread goes on in {harness} from this turn, and the machine it runs on has a pill.dev from before threads were carried safely to another harness: update pill.dev there")
+    }
+}
+
+/// A turn's native resume (NH-3) is stamped with the fingerprint of the
+/// very frame it goes in ([`pill_proto::wire::turn_fingerprint`]).
+#[inline(never)]
+pub(super) fn stamp_fingerprint(start: &mut StartTurn) {
+    let fingerprint = pill_proto::wire::turn_fingerprint(start);
+    if let Some(delta) = start.handoff.as_mut().and_then(|handoff| handoff.delta.as_mut()) {
+        delta.expected_fingerprint = fingerprint;
+    }
+}
+
+/// What a settled handoff is said as in the hub's log (NH-3 telemetry, spec
+/// D.2, Review 1 M12): how it settled, how it resumed, and what its target
+/// reported it used (`actual_tokens`) against what was estimated.
+#[inline(never)]
+fn handoff_settled_told(thread: &ThreadId, pending: &crate::handoff::Pending, done: bool, used: Option<u64>) {
+    let estimated = match &pending.entry {
+        pill_proto::transcript::EntryBody::Handoff { carried_tokens, .. } => carried_tokens.unwrap_or(0),
+        _ => 0,
+    };
+    eprintln!(
+        "pill-hub: handoff settled thread={thread} generation={} from_harness={} to_harness={} done={done} resume_path={} estimated_tokens={estimated} actual_tokens={}",
+        pending.generation,
+        pending.from_harness.as_deref().unwrap_or("-"),
+        pending.to_harness,
+        if pending.resumed { "delta" } else { "canonical" },
+        used.map_or_else(|| "-".to_owned(), |used| used.to_string()),
+    );
+}
+
+/// What a compiled handoff is said as in the hub's log (NH-3 telemetry):
+/// its tier, how it resumes, what it carries and the window it fits.
+#[inline(never)]
+fn nh3_told(thread: &ThreadId, compiled: &crate::handoff::Prepared, shrinks: bool, target_window: u64) {
+    let payload = &compiled.payload;
+    eprintln!(
+        "pill-hub: handoff compiled thread={thread} from_harness={} to_harness={} tier={} mode={:?} resume_path={} estimated_tokens={} target_window={target_window} drains={} brief_source={}",
+        payload.from_harness.as_deref().unwrap_or("-"),
+        payload.to_harness,
+        if shrinks { 0 } else { crate::handoff::tier_of(payload.mode) },
+        payload.mode,
+        if payload.delta.is_some() { "delta" } else { "canonical" },
+        payload.carried_tokens,
+        payload.drains,
+        if compiled.asked.is_some() { "brief" } else { "none" },
+    );
+}
+
+/// The window a handoff to `harness`/`model` is fitted to: the model's, as
+/// the account that runs it there says ([`crate::handoff::target_caps`]).
+pub(super) fn handoff_caps(harness: &str, model: Option<&str>, source: Option<&str>, workspace: Option<&Workspace>, accounts: &[pill_proto::Account], models: &[pill_proto::Model]) -> crate::handoff::TargetCaps {
+    let routing = workspace.map(|w| w.routing.clone()).unwrap_or_default();
+    let pill_router = workspace.and_then(|w| w.pill_router.as_ref());
+    // Its own account, or the API provider it is routed to (pi, OpenCode
+    // or any harness on a provider; a multi-source one's that serves the
+    // model). Pill-router names no account of the workspace's: its models
+    // fall back to their family's window.
+    let auth = pill_proto::api::resolve_turn_auth(harness, model, source, &routing, accounts, pill_router);
+    let on_account = auth.account().or_else(|| auth.api()).and_then(|name| accounts.iter().find(|a| a.name == name));
+    crate::handoff::target_caps(model, on_account, models)
+}
+
+/// Tells the runner a handoff's brief came back, or not: told once, by
+/// [`BriefTold::tell`], or as none when the task that writes it ends any
+/// other way (a panic, the runtime dropping it), so the turn held for it is
+/// never held for good.
+struct BriefTold {
+    tx: mpsc::UnboundedSender<Msg>,
+    thread: ThreadId,
+    key: crate::transcripts::ProjectionKey,
+    told: bool,
+}
+
+impl BriefTold {
+    fn new(tx: mpsc::UnboundedSender<Msg>, thread: ThreadId, key: crate::transcripts::ProjectionKey) -> BriefTold {
+        BriefTold { tx, thread, key, told: false }
+    }
+
+    fn tell(&mut self, brief: Option<String>) {
+        self.told = true;
+        let _ = self.tx.send(Msg::HandoffBrief { thread: self.thread.clone(), key: self.key, brief });
+    }
+}
+
+impl Drop for BriefTold {
+    fn drop(&mut self) {
+        if !self.told {
+            let _ = self.tx.send(Msg::HandoffBrief { thread: self.thread.clone(), key: self.key, brief: None });
+        }
+    }
+}
+
+/// How long after a node that keeps slots draining is back the slots its
+/// threads drained when it went for good are said lost (NH-3, Review 2
+/// P2-8b): past the slots it says it still has, which it says at once.
+const LOST_DRAINS_GRACE: Duration = Duration::from_secs(3);
+
+/// Why a turn placed in its node's Isolated VM is not sent to `name`, a
+/// node from before them: it would run it on its machine.
+pub(super) fn no_vm_there(name: &str) -> String {
+    format!("{name} runs a version of pill that cannot run an Isolated VM: update it there")
+}
+
+/// The Isolated VM a turn was placed in (`isolated`), as the connection it
+/// is handed on (`speaks`) takes it: refused, saying why, where that one
+/// runs none, or cannot be told to keep it narrower than the default
+/// network. A network no narrower is not named to one that reads none.
+pub(super) fn isolated_on(isolated: Option<pill_proto::vm::Isolation>, speaks: &Speaks, name: impl Fn() -> String) -> Result<Option<pill_proto::vm::Isolation>, String> {
+    let Some(mut isolation) = isolated else { return Ok(None) };
+    if !speaks.microvm {
+        return Err(no_vm_there(&name()));
+    }
+    if !speaks.microvm_network {
+        if isolation.network.as_ref().is_some_and(|network| network.narrows_default()) {
+            return Err(format!("{} cannot keep this thread's VM off the network: update it", name()));
+        }
+        isolation.network = None;
+    }
+    Ok(Some(isolation))
+}
+
+/// Whether a turn sent to a node says there at once what its thread's
+/// draining slots lost (NH-3 Review 2b): always where the thread was just
+/// placed or is made by this turn (nothing drains for it there, and
+/// [`Runner::say_lost_drains_on`] passes over a thread not made yet), and
+/// where its node keeps no slots draining. A turn of a thread already there, on a node that keeps slots
+/// draining, waits for [`LOST_DRAINS_GRACE`]: the node, just back, may
+/// still say it drains them ([`Runner::on_draining_slots`]).
+pub(super) fn says_lost_drains_at_dispatch(placed_or_made: bool, node_keeps_drains: bool) -> bool {
+    placed_or_made || !node_keeps_drains
+}
+
+/// The harness options a turn runs with: its role's context window, where
+/// it caps it (`modelOptions.contextWindow`); none otherwise. Never another
+/// model.
+pub(super) fn model_options_of(window: Option<pill_proto::ContextWindow>) -> serde_json::Map<String, serde_json::Value> {
+    let mut options = serde_json::Map::new();
+    if window == Some(pill_proto::ContextWindow::Cap200k) {
+        options.insert("contextWindow".into(), serde_json::json!(pill_proto::ContextWindow::Cap200k.as_str()));
+    }
+    options
+}
+
+/// What a compaction turn is sent with, read as its message's turn would
+/// be ([`Runner::send_compaction`]).
+pub(super) struct CompactSend {
+    pub(super) node: NodeId,
+    pub(super) connection: u64,
+    /// What that connection reads.
+    pub(super) speaks: Speaks,
+    pub(super) after_seq: u64,
+    pub(super) harness: String,
+    pub(super) runs: Runs,
+    pub(super) workspace: Option<Workspace>,
+    pub(super) accounts: Vec<pill_proto::Account>,
+    pub(super) model_row: Option<pill_proto::Model>,
+    pub(super) models: Vec<pill_proto::Model>,
+    pub(super) token: String,
+    pub(super) quiet_after_ms: Option<u64>,
+    pub(super) ask_before: AskBefore,
+    pub(super) reads_only: bool,
+    pub(super) in_sandbox: bool,
+    pub(super) sandbox_provider: Option<pill_proto::SandboxProviderId>,
+    pub(super) isolated: Option<pill_proto::vm::Isolation>,
+    pub(super) host_access: bool,
+    pub(super) on_assistant: bool,
+    pub(super) window: Option<pill_proto::ContextWindow>,
+    /// Its project takes no AI attribution ([`super::context::Ready::no_ai_attribution`]):
+    /// its frame keeps the option its turns carry, so a live-applied
+    /// setting is never flipped off around `/compact`.
+    pub(super) no_ai_attribution: bool,
+    pub(super) instructions: String,
+    /// The message the compaction holds back ([`Compacting::waiting`]).
+    pub(super) waiting: String,
+    pub(super) folder_threads: Vec<ThreadId>,
+}
+
+impl Runner {
+    /// Hands a compaction turn ([`compaction`]) where the thread's message
+    /// was about to go: signed in, slotted and configured as that turn
+    /// would be, so its harness's session is the one compacted, and told
+    /// only `/compact` and what to keep. The message stays in its queue.
+    /// False where it could not be signed in or slotted: counted as tried
+    /// in the record's turn, and the message goes as it is.
+    pub(super) async fn send_compaction(&mut self, thread: &ThreadId, row: &Thread, send: CompactSend) -> bool {
+        let CompactSend { node, connection, speaks, after_seq, harness, runs, workspace, accounts, model_row, models, token, quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider, isolated, host_access, on_assistant, window, no_ai_attribution, instructions, waiting, folder_threads } = send;
+        let message = format!("{COMPACT_MESSAGE}{}", self.record.revision().0);
+        let turn_key = row.turn.as_ref().map(ToString::to_string);
+        let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
+        let full = workspace.map(|w| w.routing).unwrap_or_default();
+        let routing = pill_proto::api::routing_for_turn(&harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
+        let keeps_grant = pill_proto::api::keeps_account_grant(&harness, &full, &routing, &accounts);
+        let on_account = pill_proto::api::harness_auth(&harness, &routing, &accounts).account().and_then(|name| accounts.iter().find(|a| a.name == name));
+        let feed = self.gateway.as_ref().map(|g| g.feed().clone());
+        let lease_model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &harness, &wire::TurnAuth::Account { grant: None }, model_row.as_ref(), on_account);
+        let turn = crate::grants::TurnOf { thread: Some(thread.as_str()), message: Some(&message), turn: turn_key.as_deref(), model: lease_model.as_deref(), keeps_grant };
+        let (auth, back) = self.grants.for_turn(feed.as_deref(), &node, &harness, &routing, &accounts, turn, self.clock.now()).await;
+        if let Some(back) = back {
+            self.transcripts.send_after(&node, &HubFrame::Grant(back));
+        }
+        let gave_up = |runner: &mut Runner, why: String| {
+            eprintln!("pill-hub: thread {thread} is not compacted first ({why}); its turn runs as it is");
+            runner.compacted_in.insert(thread.clone(), row.turn.clone());
+            runner.compact_asked.remove(thread);
+        };
+        let (auth, model, api_models) = match auth {
+            Ok(auth) => {
+                let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &harness, &auth, model_row.as_ref(), on_account);
+                let api_models = api_models_for(&harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
+                (auth, model, api_models)
+            }
+            Err(why) => {
+                gave_up(self, why);
+                return false;
+            }
+        };
+        let token = if speaks.draining_slots {
+            match self.slot_token(thread, &node, None, &harness) {
+                Ok(lease) => lease,
+                Err(why) => {
+                    gave_up(self, why);
+                    return false;
+                }
+            }
+        } else {
+            token
+        };
+        let skills = self.turn_skills(row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
+        let mcp_servers = self.turn_mcp_servers(row, &node, in_sandbox, sandbox_provider, isolated.is_some()).await;
+        let from = if speaks.system_message { MessageFrom::System { summary: None } } else { MessageFrom::Thread { thread: thread.clone() } };
+        let mut start = StartTurn {
+            id: turn_frame_id(thread, turn_key.as_deref(), &message),
+            thread: thread.clone(),
+            message: TurnMessage { id: message.clone(), from, text: "/compact".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: Some(false) },
+            opening: None,
+            turn_rules: Vec::new(),
+            harness: Some(harness.clone()),
+            model,
+            token,
+            quiet_after_ms: quiet_after_ms.or(self.config.quiet_after_ms),
+            isolated,
+            fork: None,
+            auth: Some(auth),
+            api_models,
+            effort: runs.effort.clone(),
+            model_options: turn_model_options(&harness, window, no_ai_attribution, runs.speed.as_deref()),
+            ask_before: Some(ask_before),
+            reads_only: Some(reads_only),
+            project: row.project.clone(),
+            keep_warm: row.keep_warm(on_assistant),
+            idle_priority: row.idle_priority(),
+            skills,
+            mcp_servers,
+            host_access,
+            slot_id: speaks.cross_harness.then(|| pill_proto::wire::foreground_slot(&harness)),
+            generation: None,
+            handoff: None,
+            fresh_session: false,
+            rotation_brief: None,
+            rotation_kind: None,
+            folder_threads: Some(folder_threads),
+            compact: Some(compact_turn_for(&harness, instructions)),
+        };
+        stamp_fingerprint(&mut start);
+        // Handed in the message's place: what the node is said to hold is
+        // this turn's, so the message is handed afresh once it ends.
+        self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
+        self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
+        self.compacting_let_go.remove(thread);
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting });
+        self.compact_asked.remove(thread);
+        self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
+        self.transcripts.send_after_on(&node, connection, &HubFrame::StartTurn(start));
+        true
+    }
+}
+
+/// What a thread's put-back heads were tried (`tries`, [`Runner::requeue_tries`])
+/// as the thread ends ([`Runner::end_thread`]): forgotten where it is
+/// archived (`archived`); kept where it is parked, so a held turn's message
+/// put back as it parks ([`Runner::park_thread`],
+/// [`Runner::settle_stopped_start`]) and a `failed-` head waiting in its
+/// queue keep their counts for when it is taken up again.
+pub(super) fn forget_requeue_tries(tries: &mut HashMap<String, (ThreadId, u8)>, thread: &ThreadId, archived: bool) {
+    if archived {
+        tries.retain(|_, (of, _)| of != thread);
+    }
+}
+
+/// Whether a start stopped before it began finds its thread parked
+/// ([`Runner::settle_stopped_start`]): parked (`state`), or queued since
+/// the stop of its project ended the turn it was handed for (`park_ended`,
+/// [`ended_by_park`]: a steer kept for it drained or a message sent as it
+/// parked, or its project started again with no room for it yet), with no
+/// one having asked to stop it (`asked`). Then what it was handed is never
+/// taken for sent: it waits in its queue to run.
+pub(super) fn parked_for_stopped_start(state: Option<ThreadState>, asked: bool, park_ended: bool) -> bool {
+    state == Some(ThreadState::Parked) || (!asked && state == Some(ThreadState::Queued) && park_ended)
+}
+
+/// Why the record ends a running turn as its project is stopped and its
+/// thread parked (`project::stop`, `turn_gone`): the record's own words.
+pub(super) const PROJECT_STOPPED: &str = "its project was stopped";
+
+/// Whether the thread's last turn (`last`) was ended by its project's stop,
+/// and is the one a late answer names (`frame_turn`; any, from a node that
+/// names none) ([`Runner::settle_stopped_start`]).
+pub(super) fn ended_by_park(last: Option<&pill_proto::TurnOver>, frame_turn: Option<&str>) -> bool {
+    last.is_some_and(|last| last.how == HowEnded::Interrupted && last.reason.as_deref() == Some(PROJECT_STOPPED) && frame_turn.is_none_or(|turn| turn == last.turn.to_string()))
+}
+
+/// Brings the cache of threads that hold background work
+/// ([`Runner::holds_work`]) to what the record holds of `thread`, as `read`
+/// again after a word answered as before ([`Runner::tell_holds_work`]):
+/// whether it holds work, and whether that drains; none for a thread gone.
+/// A read that failed says nothing of it, so the cache is left as it was:
+/// dropped from it, a thread the record still holds would never be told
+/// done.
+fn apply_replayed_holds_work<E: std::fmt::Display>(cache: &mut HashMap<ThreadId, bool>, thread: &ThreadId, read: Result<Option<(bool, bool)>, E>) {
+    match read {
+        Ok(Some((true, drains))) => {
+            cache.insert(thread.clone(), drains);
+        }
+        Ok(Some((false, _)) | None) => {
+            cache.remove(thread);
+        }
+        Err(err) => eprintln!("pill-hub: whether {thread} still holds background work could not be read again, kept as last known: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a carry-on says of the asks a cut withdrew
+    //! ([`withdrawn_asks_said`]), and how it is told apart as the hub's
+    //! ([`is_withdrawn_asks_paragraph`]); and what a word answered as
+    //! before leaves of the threads that hold background work
+    //! ([`apply_replayed_holds_work`]).
+    use super::*;
+
+    const FIRST: &str = "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    const SECOND: &str = "ask_01ARZ3NDEKTSV4RRFFQ69G5FA2";
+    const THIRD: &str = "ask_01ARZ3NDEKTSV4RRFFQ69G5FA3";
+
+    fn ask(id: &str, title: &str, from: AskFrom) -> Ask {
+        let ask: Ask = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "state": "open",
+            "parts": [],
+            "raised": { "by": { "kind": "hub" }, "at": 1 },
+            "rev": 1,
+            "created_rev": 1,
+        }))
+        .unwrap_or_else(|err| panic!("an ask: {err}"));
+        Ask { from, ..ask }
+    }
+
+    fn pill(id: &str, title: &str) -> Ask {
+        ask(id, title, AskFrom::Pill)
+    }
+
+    /// Several asks are said in id order, whatever order the cut's events
+    /// named them in: the same words every run.
+    #[test]
+    fn withdrawn_asks_are_said_in_id_order() {
+        let want = format!("{WITHDRAWN_ASKS_HEADER}\n- `{FIRST}` \u{2014} First\n- `{SECOND}` \u{2014} Second\n- `{THIRD}` \u{2014} Third");
+        let said = withdrawn_asks_said(vec![pill(THIRD, "Third"), pill(FIRST, "First"), pill(SECOND, "Second")], &BTreeSet::new());
+        assert_eq!(said.as_deref(), Some(want.as_str()));
+        let again = withdrawn_asks_said(vec![pill(SECOND, "Second"), pill(THIRD, "Third"), pill(FIRST, "First")], &BTreeSet::new());
+        assert_eq!(again, said, "stable across orders");
+    }
+
+    /// An ask named twice (a cut's events may say one more than once) is
+    /// said once.
+    #[test]
+    fn a_withdrawn_ask_named_twice_is_said_once() {
+        let said = withdrawn_asks_said(vec![pill(SECOND, "Second"), pill(FIRST, "First"), pill(SECOND, "Second")], &BTreeSet::new()).unwrap_or_default();
+        assert_eq!(said.matches(SECOND).count(), 1, "{said}");
+        assert_eq!(said.lines().count(), 3, "the header and two asks: {said}");
+    }
+
+    /// The harness's own requests are withdrawn too but never said: the
+    /// agent never raised them. With none of pill's, nothing is said.
+    #[test]
+    fn only_pills_asks_are_said() {
+        let said = withdrawn_asks_said(vec![ask(FIRST, "Allow Bash: rm -rf target?", AskFrom::Harness), pill(SECOND, "May I tag the release?")], &BTreeSet::new()).unwrap_or_default();
+        assert!(said.contains(&format!("- `{SECOND}` \u{2014} May I tag the release?")), "{said}");
+        assert!(!said.contains(FIRST) && !said.contains("rm -rf"), "{said}");
+        assert_eq!(withdrawn_asks_said(Vec::new(), &BTreeSet::new()), None, "none withdrawn");
+        assert_eq!(withdrawn_asks_said(vec![ask(FIRST, "Allow Bash?", AskFrom::Harness), ask(SECOND, "Allow Edit?", AskFrom::Harness)], &BTreeSet::new()), None, "the harness's alone");
+    }
+
+    /// An ask whose item the cut held for the carry-on (its withdrawal said
+    /// `cut`) names that item and what becomes of it; one about an item not
+    /// held, or held but about no item, is said as before. Still the hub's
+    /// words, told apart as ever.
+    #[test]
+    fn a_cut_held_asks_item_is_named_with_what_becomes_of_it() {
+        const ITEM: &str = "itm_01ARZ3NDEKTSV4RRFFQ69G5FA9";
+        let about = |id: &str, title: &str| Ask { item: Some(pill_proto::ItemId::parse(ITEM).unwrap_or_else(|err| panic!("an item id: {err:?}"))), ..pill(id, title) };
+        let held: BTreeSet<String> = [FIRST.to_owned(), THIRD.to_owned()].into_iter().collect();
+        let said = withdrawn_asks_said(vec![about(FIRST, "May I release it?"), about(SECOND, "May I tag it?"), pill(THIRD, "Which day?")], &held).unwrap_or_default();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines[0], WITHDRAWN_ASKS_HEADER);
+        assert_eq!(
+            lines[1],
+            format!("- `{FIRST}` \u{2014} May I release it? (`{ITEM}` stays held for this turn; the hub starts it when this turn ends unless you raise this ask again or hold the item)")
+        );
+        assert_eq!(lines[2], format!("- `{SECOND}` \u{2014} May I tag it?"), "not held: said as before");
+        assert_eq!(lines[3], format!("- `{THIRD}` \u{2014} Which day?"), "held but about no item: said as before");
+        assert!(is_withdrawn_asks_paragraph(&said));
+    }
+
+    /// A title is said on one line, its whitespace collapsed, and cut at
+    /// 160 characters, never inside one (multi-byte titles too).
+    #[test]
+    fn a_long_title_is_one_line_cut_at_160_characters() {
+        let title = format!("Ship\n\n  the   release\t{}", "\u{e9}\u{1f680}".repeat(100));
+        let said = withdrawn_asks_said(vec![pill(FIRST, &title)], &BTreeSet::new()).unwrap_or_default();
+        let line = said.lines().nth(1).unwrap_or_default();
+        let shown = line.strip_prefix(&format!("- `{FIRST}` \u{2014} ")).unwrap_or_else(|| panic!("by id: {line}"));
+        let want: String = format!("Ship the release {}", "\u{e9}\u{1f680}".repeat(100)).chars().take(160).collect();
+        assert_eq!(shown, want);
+        assert_eq!(shown.chars().count(), 160);
+        assert_eq!(said.lines().count(), 2, "{said}");
+    }
+
+    /// What [`withdrawn_asks_said`] says is told apart as the hub's, with
+    /// any line ending; someone's words that quote its header, or add to
+    /// it, are never taken for it.
+    #[test]
+    fn a_withdrawn_asks_paragraph_is_told_apart_from_someones_words() {
+        let said = withdrawn_asks_said(vec![pill(FIRST, "First"), pill(SECOND, "Second")], &BTreeSet::new()).unwrap_or_default();
+        assert!(is_withdrawn_asks_paragraph(&said));
+        assert!(is_withdrawn_asks_paragraph(&format!("  {said}\n")), "trimmed");
+        assert!(is_withdrawn_asks_paragraph(&said.replace('\n', "\r\n")), "CRLF");
+        assert!(!is_withdrawn_asks_paragraph(""));
+        assert!(!is_withdrawn_asks_paragraph(WITHDRAWN_ASKS_HEADER), "the header alone names no ask");
+        assert!(!is_withdrawn_asks_paragraph(&format!("{WITHDRAWN_ASKS_HEADER}\n")), "nor with a line break after it");
+        assert!(!is_withdrawn_asks_paragraph(&format!("Why did it say \"{WITHDRAWN_ASKS_HEADER}\"?")), "quoted");
+        assert!(!is_withdrawn_asks_paragraph(&format!("{WITHDRAWN_ASKS_HEADER} I'd rather you did not.\n- `{FIRST}` \u{2014} First")), "more on its line");
+        assert!(!is_withdrawn_asks_paragraph(&format!("{WITHDRAWN_ASKS_HEADER}\nPlease re-raise them.")), "prose under it");
+        assert!(!is_withdrawn_asks_paragraph(&format!("{said}\nAnd ship it")), "prose after the asks");
+    }
+
+    fn a_thread() -> ThreadId {
+        "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap_or_else(|err| panic!("a thread id: {err}"))
+    }
+
+    /// What the cache holds of a thread after `read`, from `before`; another
+    /// thread's entry is never touched.
+    fn after_replay(before: Option<bool>, read: Result<Option<(bool, bool)>, &str>) -> Option<bool> {
+        let thread = a_thread();
+        let other: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap_or_else(|err| panic!("a thread id: {err}"));
+        let mut cache = HashMap::from([(other.clone(), true)]);
+        cache.extend(before.map(|drains| (thread.clone(), drains)));
+        apply_replayed_holds_work(&mut cache, &thread, read);
+        assert_eq!(cache.get(&other), Some(&true), "another's is left alone");
+        cache.get(&thread).copied()
+    }
+
+    /// After a word answered as before, the cache is what the record holds:
+    /// the thread with whether its work drains, or no longer there when it
+    /// holds none or is gone.
+    #[test]
+    fn a_replayed_word_leaves_what_the_record_holds() {
+        for before in [None, Some(false), Some(true)] {
+            for drains in [false, true] {
+                assert_eq!(after_replay(before, Ok(Some((true, drains)))), Some(drains), "held, from {before:?}");
+                assert_eq!(after_replay(before, Ok(Some((false, drains)))), None, "holds none, from {before:?}");
+            }
+            assert_eq!(after_replay(before, Ok(None)), None, "gone, from {before:?}");
+        }
+    }
+
+    /// A read that failed never drops a thread the cache holds, nor adds
+    /// one it does not.
+    #[test]
+    fn a_replayed_word_whose_read_failed_changes_nothing() {
+        for before in [None, Some(false), Some(true)] {
+            assert_eq!(after_replay(before, Err("the disk is full")), before);
+        }
+    }
+}

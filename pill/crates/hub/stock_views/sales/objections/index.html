@@ -1,0 +1,789 @@
+<main class="u-page sv ob" id="sv" data-layout="full">
+<header class="sv-top"><div class="sv-kpis" id="sv-kpis" role="group" aria-label="Review summary"></div><div class="sv-src"><span id="sv-src-n"></span><button type="button" class="u-btn quiet" id="sv-csv">Export CSV</button></div></header>
+<div class="sv-attn" id="sv-attn" role="status" hidden></div>
+<div class="sv-split" id="sv-split">
+<section class="u-split-list sv-list" aria-label="Objection topics"><div class="sv-tool"><div id="sv-filter"></div></div><div class="sv-rows" id="sv-rows" role="listbox" aria-label="Topics"></div></section>
+<aside class="u-split-detail u-insp sv-insp" id="sv-insp" aria-label="Selected topic"></aside>
+</div>
+
+<style>
+/* Page: summary strip, the one decision waiting, then the list and its inspector filling the frame. */
+.u-page.sv { gap: 12px; padding-bottom: 0; }
+.sv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
+.sv-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.sv-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
+.sv-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; text-align: start; }
+.sv-kpi:hover { color: var(--u-text); }
+.sv-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
+.sv-kpi:focus-visible { background: var(--u-step); }
+.sv-kpi[data-static] { cursor: default; }
+.sv-kpi[data-static]:hover { color: var(--u-text-2); }
+.sv-src { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* What it reads, in tokens: a middot stands between two on one line, never at a line's start or end. */
+#sv-src-n { min-width: 0; overflow: clip; }
+.sv-line { display: flex; flex-wrap: wrap; margin-inline-start: -1.1em; }
+.sv-line > span { white-space: nowrap; }
+.sv-mid { display: inline-block; width: 1.1em; text-align: center; white-space: pre; }
+/* A quiet action ends its line: its words, not its empty pill, stand on the rule's end. */
+.sv-src .u-btn.quiet { margin-inline-end: -14px; color: var(--u-text-2); }
+.sv-src .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The decision waiting: one line of type, never a box. Its name alone carries the fault tone. */
+.sv-attn { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 0 12px 1px; border-bottom: 1px solid var(--u-rule); }
+.sv-attn[hidden] { display: none; }
+.sv-attn-k { flex: none; color: var(--u-fault); font-weight: 600; }
+.sv-attn-id { flex: none; color: var(--u-text); font-variant-numeric: tabular-nums; }
+.sv-attn-id .u-mono { font-size: 12px; }
+.sv-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.sv-attn-a { display: flex; gap: 4px; margin-inline-start: auto; flex: none; }
+.sv-attn-a > .u-btn.quiet { color: var(--u-text-2); }
+.sv-attn-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* The list: a toolbar, then two-line rows on the bare ground. Titles wrap, never cut mid-word. */
+.sv-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.sv-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; background: var(--u-ground); }
+.sv-tool .u-filterbar { display: flex; flex-wrap: wrap; gap: 10px 8px; }
+.sv-tool .u-filterbar-tabs { flex: 1 0 100%; order: -1; border-bottom: 1px solid var(--u-rule); }
+.sv-tool .u-filterbar-q { flex: 1 1 0; max-width: none; }
+.sv-tool .u-filterbar-count { display: none; }
+.sv-tool-a { flex: none; display: flex; align-items: center; gap: 6px; }
+/* The search field: one flat tone step, no outline; a step up while it holds the caret. */
+.sv-tool .u-filterbar-q > .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.sv-tool .u-filterbar-q > .u-input:hover, .sv-tool .u-filterbar-q > .u-input:focus { border-color: transparent; background: var(--u-step); }
+.sv-tool .u-filterbar-q > pill-icon { inset-inline-start: 13px; }
+.sv-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; border-color: transparent; }
+.sv-rows { display: flex; flex-direction: column; gap: 2px; }
+.sv-grp { display: flex; align-items: baseline; gap: 10px; padding: 22px 14px 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-grp:first-child { padding-top: 6px; }
+.sv-grp-t { color: var(--u-text); font-weight: 600; font-size: 12.5px; }
+.sv-grp-n { margin-inline-start: auto; }
+.sv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; padding: 11px 14px; border-radius: 12px; cursor: pointer; }
+.sv-row:hover { background: var(--u-step); }
+.sv-row[aria-selected="true"] { background: var(--u-panel); }
+.sv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.sv-row[data-quiet] .sv-rt { color: var(--u-text-2); font-weight: 500; }
+.sv-rs { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sv-rs .u-mono { font-size: 11.5px; }
+.sv-rc { display: flex; align-items: baseline; gap: 14px; justify-content: flex-end; }
+.sv-amt { font: 500 12.5px/16px var(--u-mono); font-variant-numeric: tabular-nums; color: var(--u-text); white-space: nowrap; }
+.sv-when { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.sv-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.sv-none { color: var(--u-text-2); padding: 24px 14px; }
+
+/* State is a plain word at the row's end: muted, in ink when it needs a look, the fault tone when it is wrong. No fill. */
+.sv-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.sv-tok[data-tok="ink"] { color: var(--u-text); }
+.sv-tok[data-tok="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: the kit's minimal side panel; its head stays while the rest reads down. */
+.u-split > .sv-insp { overflow-x: clip; }
+.sv-insp { padding: 0 12px 24px 24px; }
+/* As wide as what scrolls under it (link rows and folds reach past the text), so nothing shows at its sides. */
+.sv-ih { position: sticky; top: 0; z-index: 2; margin-inline: -12px; padding: 2px 12px 20px; background: var(--u-ground); }
+.sv .u-insp-meta { font-family: var(--u-sans); }
+.sv .u-insp-meta .u-mono { font-size: 12px; }
+.u-insp-meta .sv-more { margin-inline: auto -10px; min-height: 28px; padding: 0 10px; font-family: var(--u-sans); }
+html[data-pointer="coarse"] .u-insp-meta .sv-more { min-height: var(--u-tap); min-width: var(--u-tap); }
+.sv-sec-a { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-p { margin: 0; color: var(--u-text); line-height: 1.5; max-width: 62ch; }
+.sv-muted { color: var(--u-text-2); }
+
+/* A decision: a quiet accent on its edge, its rows aligned, only the actions the header does not already hold. */
+.sv-call { display: flex; flex-direction: column; gap: 12px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-text-2) 45%, var(--u-rule)); }
+.sv-call[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.sv-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.sv-call-t { font-weight: 600; color: var(--u-text); }
+.sv-call-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.sv-call-a { display: flex; flex-wrap: wrap; gap: 8px; }
+.sv-cmp { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: 6px 16px; margin: 0; font-variant-numeric: tabular-nums; }
+.sv-cmp > span { min-width: 0; overflow-wrap: anywhere; }
+.sv-cmp > .sv-cmp-k, .sv-cmp > .sv-cmp-c { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.sv-cmp > .u-btn { justify-self: start; margin-top: 6px; }
+.sv-rows-dl { display: grid; grid-template-columns: minmax(10ch, max-content) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.sv-rows-dl dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.sv-rows-dl dd { margin: 0; min-width: 0; line-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+/* Phone: the list alone; an item opens on its own screen with a bar at the top and its actions at the foot. */
+.sv-pbar, .sv-pfoot { display: none; }
+.u-page.sv[data-narrow][data-detail] { padding-top: 0; }
+.sv[data-narrow] .sv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.sv[data-narrow] .sv-list { padding-inline-end: 0; }
+.sv[data-narrow] .sv-row { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 14px; padding: 12px; }
+.sv[data-narrow] .sv-chev { display: inline; }
+.sv[data-narrow] .sv-grp { padding-inline: 12px; }
+.sv[data-narrow] .sv-insp { padding: 0; }
+.sv[data-narrow] .sv-ih { position: static; margin-inline: 0; padding: 16px 0 20px; }
+.sv[data-narrow] .u-insp-meta .sv-more, .sv[data-narrow] .u-insp-acts { display: none; }
+.sv[data-narrow] .sv-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.sv[data-narrow] .sv-pbar > .sv-pid { font: 600 13px/1 var(--u-mono); }
+.sv[data-narrow] .u-insp-meta > .u-mono { display: none; } /* the bar says it */
+.sv[data-narrow] .sv-pbar > :last-child { justify-self: end; }
+.sv[data-narrow] .sv-pbar > :first-child { justify-self: start; }
+.sv[data-narrow] .sv-pbar .u-btn { min-width: var(--u-tap); }
+/* A short record still ends in its actions at the screen's foot, not under its last line. */
+html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail]) > body { height: 100%; }
+.u-page.sv[data-narrow][data-detail] { min-height: 100%; }
+.sv[data-narrow][data-detail] .sv-split { flex: 1 0 auto; }
+.sv[data-narrow] .sv-pfoot { display: flex; flex-wrap: nowrap; margin-block: auto 0; }
+.sv[data-narrow] .sv-pfoot > .u-btn { flex: 0 0 auto; }
+.sv[data-narrow] .sv-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.sv[data-narrow][data-detail] .sv-top, .sv[data-narrow][data-detail] .sv-attn { display: none; }
+.sv[data-narrow] .u-insp-links { margin-inline: 0; }
+.sv[data-narrow] .u-insp-link { padding: 0; }
+/* A slim page (a phone, a tablet's column): figures as tiles, the decision on lines of its own, a row's end stacked.
+   A wider one shown without its inspector keeps the desk's single lines. */
+@container u-page (max-width: 640px) {
+  .sv[data-narrow] .sv-top { padding: 0 0 10px; row-gap: 8px; }
+  .sv[data-narrow] .sv-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+  .sv[data-narrow] .sv-kpi { justify-content: flex-start; align-items: center; min-height: var(--u-tap); padding: 0 14px; border: 0; border-radius: 12px; background: var(--u-panel); }
+  .sv[data-narrow] .sv-kpi > .u-num { font-size: 17px; line-height: 24px; }
+  .sv[data-narrow] .sv-kpi > :last-child { white-space: nowrap; font-size: 13px; }
+  .sv[data-narrow] .sv-kpi[aria-pressed="true"] { background: var(--u-step); }
+  .sv[data-narrow] .sv-src { margin-inline-start: 0; white-space: normal; }
+  .sv[data-narrow] .sv-src .u-btn { display: none; }
+  .sv[data-narrow] .sv-attn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 0 0 10px; }
+  .sv[data-narrow] .sv-attn-w { grid-column: 1 / -1; white-space: normal; }
+  .sv[data-narrow] .sv-attn-a { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 4px 0 0; }
+  .sv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+  .sv[data-narrow] .u-filterbar-tab { gap: 4px; min-width: var(--u-tap); justify-content: center; font-size: 13px; }
+  .sv[data-narrow] .sv-row { align-items: start; }
+  .sv[data-narrow] .sv-rc { flex-direction: column; align-items: flex-end; gap: 3px; padding-top: 1px; }
+  .sv[data-narrow] .sv-chev { align-self: center; }
+}
+/* Objections: a topic queue; each topic shows its answer, the deals it touches and what they said. */
+.ob-answer { margin: 0; max-width: 54ch; color: var(--u-text); font: 500 15px/1.55 var(--u-sans); text-wrap: pretty; }
+.ob-fold { margin-top: -4px; }
+.ob-fold > summary { min-height: var(--u-tap); font-size: 12px; cursor: pointer; }
+.ob-fold > summary:hover { color: var(--u-text); }
+.ob-fold .u-diff { margin-top: 4px; }
+.ob-deals { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 12px; margin: -4px 0; }
+.ob-deal { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: max(36px, var(--u-tap)); }
+.ob-deal-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ob-deal-m { justify-self: end; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Its state is a word that opens a menu: no fill until the pointer is on it, its last letter on the panel's edge. */
+.u-btn.ob-state { justify-self: end; gap: 4px; margin-inline-end: -10px; padding: 0 10px; color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.u-btn.ob-state:hover, .u-btn.ob-state:focus-visible { color: var(--u-text); background: var(--u-step); }
+.ob-state .ob-old { color: var(--u-fault); font-weight: 600; }
+.ob-state-fixed { justify-self: end; color: var(--u-text-2); font-size: 12px; }
+/* What was said: the call, then its lines, each quote hanging on its own time. */
+.ob-call { display: flex; flex-direction: column; gap: 6px; }
+.ob-call + .ob-call { margin-top: 12px; }
+.ob-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.ob-call-t { font-weight: 600; }
+.ob-call-s { color: var(--u-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ob-ex { display: grid; grid-template-columns: 5ch minmax(0, 1fr) 28px; align-items: start; column-gap: 14px; }
+.ob-ex-at { color: var(--u-text-2); font-size: 11.5px; line-height: 21px; }
+.ob-ex-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ob-ex-t > q { color: var(--u-text); font: 400 13.5px/21px var(--u-sans); overflow-wrap: break-word; text-indent: -0.42em; text-wrap: pretty; }
+.ob-ex-c { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ob-ex-r { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-top: -3px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); cursor: pointer; opacity: 0; }
+.ob-ex:hover .ob-ex-r, .ob-ex-r:focus-visible { opacity: 1; }
+.ob-ex-r:hover, .ob-ex-r:focus-visible { background: var(--u-step); color: var(--u-text); }
+.ob-ex-r > pill-icon { width: 14px; height: 14px; }
+.ob-moreex { align-self: flex-start; margin-inline-start: calc(5ch + 14px - 14px); color: var(--u-text-2); font-size: 12px; }
+html[data-pointer="coarse"] .ob-call { gap: 0; }
+html[data-pointer="coarse"] .ob-ex { grid-template-columns: 5ch minmax(0, 1fr) var(--u-tap); align-content: center; min-height: var(--u-tap); padding: 5px 0; }
+html[data-pointer="coarse"] .ob-ex-r { width: var(--u-tap); height: var(--u-tap); margin: -11px -14px -12px 0; opacity: 1; }
+html[data-frame="phone"] .ob-ex-t > q { font-size: 15px; }
+@container u-page (max-width: 640px) {
+  .sv[data-narrow] .ob-deals { grid-template-columns: minmax(0, 1fr) auto; }
+  .sv[data-narrow] .ob-deal { padding: 6px 0; }
+  .sv[data-narrow] .ob-deal-m { grid-column: 1; grid-row: 2; justify-self: start; }
+  .sv[data-narrow] .ob-state, .sv[data-narrow] .ob-state-fixed { grid-column: 2; grid-row: 1 / span 2; }
+}
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","deals":[{"id":"D-19","name":"Orchard Health"},{"id":"D-23","name":"Granite Bank"},{"id":"D-27","name":"Calder Insurance"},{"id":"D-33","name":"Arden Biotech"},{"id":"D-36","name":"Delft Water"},{"id":"D-37","name":"Vantage Retail"},{"id":"D-39","name":"Hanse Logistik"},{"id":"D-42","name":"Halvorsen Freight"},{"id":"D-48","name":"Pinecrest Credit Union"}],"topics":[{"id":"OBJ-01","title":"Customer data must stay in the EU","answers":[{"rev":1,"at":"2026-11-12","text":"Data is hosted in the EU on request.","by":"Deal desk"},{"rev":2,"at":"2026-11-30","text":"EU hosting in Frankfurt for every workspace on request; support staff in the EU and US.","by":"Deal desk"},{"rev":3,"at":"2026-12-18","text":"EU hosting in Frankfurt, EU-only support access, and every sub-processor listed in DPA annex 2.","by":"Deal desk"}]},{"id":"OBJ-02","title":"Price is above the incumbent","answers":[{"rev":1,"at":"2026-11-20","text":"Compare on total cost: no per-seat add-ons.","by":"Deal desk"},{"rev":2,"at":"2026-12-10","text":"Total cost over 3 years with the incumbent's add-ons priced in; worked sheet attached.","by":"Deal desk"}]},{"id":"OBJ-03","title":"Single sign-on only on Enterprise","answers":[{"rev":1,"at":"2026-12-02","text":"SSO ships on Team from January at no extra cost.","by":"Deal desk"}]},{"id":"OBJ-04","title":"Rollout takes too long","answers":[{"rev":1,"at":"2026-11-25","text":"Typical rollout is 8 weeks.","by":"Deal desk"},{"rev":2,"at":"2026-12-15","text":"Pilot in 2 weeks on 40 vehicles or seats, full rollout in 6, with a named engineer.","by":"Deal desk"}]},{"id":"OBJ-05","title":"Security questionnaire backlog","answers":[]},{"id":"OBJ-06","title":"Three-year term is required","answers":[{"rev":1,"at":"2026-12-01","text":"One-year term available with a 6% uplift.","by":"Deal desk"}]},{"id":"OBJ-07","title":"No offline use in depots","answers":[{"rev":1,"at":"2026-12-12","text":"Devices buffer 72 hours offline and sync on reconnect.","by":"Deal desk"}]},{"id":"OBJ-08","title":"SAP integration depth","answers":[]}],"responses":[{"topic":"OBJ-01","deal":"D-42","state":"answered","rev":2,"at":"2026-12-09"},{"topic":"OBJ-01","deal":"D-36","state":"confirmed","rev":3,"at":"2026-12-19"},{"topic":"OBJ-01","deal":"D-39","state":"answered","rev":2,"at":"2026-12-04"},{"topic":"OBJ-01","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-37","state":"answered","rev":2,"at":"2026-12-12"},{"topic":"OBJ-02","deal":"D-33","state":"open","rev":null,"at":null},{"topic":"OBJ-02","deal":"D-48","state":"confirmed","rev":2,"at":"2026-12-16"},{"topic":"OBJ-02","deal":"D-19","state":"answered","rev":2,"at":"2026-12-17"},{"topic":"OBJ-03","deal":"D-23","state":"confirmed","rev":1,"at":"2026-12-08"},{"topic":"OBJ-03","deal":"D-48","state":"confirmed","rev":1,"at":"2026-12-10"},{"topic":"OBJ-04","deal":"D-19","state":"answered","rev":1,"at":"2026-12-03"},{"topic":"OBJ-04","deal":"D-42","state":"answered","rev":2,"at":"2026-12-16"},{"topic":"OBJ-04","deal":"D-23","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-42","state":"open","rev":null,"at":null},{"topic":"OBJ-05","deal":"D-48","state":"open","rev":null,"at":null},{"topic":"OBJ-06","deal":"D-33","state":"confirmed","rev":1,"at":"2026-12-11"},{"topic":"OBJ-07","deal":"D-42","state":"answered","rev":1,"at":"2026-12-14"},{"topic":"OBJ-07","deal":"D-36","state":"confirmed","rev":1,"at":"2026-12-15"},{"topic":"OBJ-08","deal":"D-27","state":"open","rev":null,"at":null},{"topic":"OBJ-08","deal":"D-37","state":"open","rev":null,"at":null}],"excerpts":[{"id":"EX-01","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"04:12","text":"Where does the trip data physically sit? Our board asked that twice.","tag":"auto"},{"id":"EX-02","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"06:40","text":"If it leaves the EU we can't even pilot.","tag":"auto"},{"id":"EX-03","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"09:05","text":"Is support in the US able to read driver records?","tag":"auto"},{"id":"EX-04","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"11:31","text":"[name] in legal wants the sub-processor list before anything.","tag":"auto"},{"id":"EX-05","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"14:02","text":"So backups, are those in Frankfurt too?","tag":"auto"},{"id":"EX-06","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"17:48","text":"Our works council will ask about the EU part first.","tag":"auto"},{"id":"EX-07","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"21:15","text":"Can you put EU-only in the order form?","tag":"auto"},{"id":"EX-08","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"26:30","text":"What happens to data from Norway depots?","tag":"auto"},{"id":"EX-09","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"31:02","text":"We had a vendor move data to the US without telling us.","tag":"auto"},{"id":"EX-10","topic":"OBJ-01","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"38:44","text":"EU residency is a hard line for [name].","tag":"auto"},{"id":"EX-11","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"12:20","text":"Our regulator wants the data in the EU, end to end.","tag":"auto"},{"id":"EX-12","topic":"OBJ-01","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"19:05","text":"Does the analytics pipeline also run in the EU?","tag":"auto"},{"id":"EX-13","topic":"OBJ-01","deal":"D-39","call_on":"2026-11-27","call":"Discovery","at":"22:10","text":"Hosting has to be in Germany or at least the EU.","tag":"corrected"},{"id":"EX-14","topic":"OBJ-01","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"07:55","text":"Claims data can't leave the EU under our policy.","tag":"auto"},{"id":"EX-15","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"03:10","text":"You're about a third above what we pay today.","tag":"auto"},{"id":"EX-16","topic":"OBJ-02","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"15:42","text":"Finance will compare per store, not per seat.","tag":"auto"},{"id":"EX-17","topic":"OBJ-02","deal":"D-33","call_on":"2026-12-14","call":"Negotiation","at":"08:30","text":"The incumbent offered to drop their price 20%.","tag":"auto"},{"id":"EX-18","topic":"OBJ-02","deal":"D-48","call_on":"2026-12-05","call":"Discovery","at":"27:00","text":"Budget is set at last year's spend.","tag":"auto"},{"id":"EX-19","topic":"OBJ-02","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"41:18","text":"Hard to justify the gap to [name] without numbers.","tag":"auto"},{"id":"EX-20","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:22","text":"SSO on the lower plan, or it's a non-starter.","tag":"auto"},{"id":"EX-21","topic":"OBJ-03","deal":"D-23","call_on":"2026-12-03","call":"Security","at":"05:58","text":"Every tool here goes through our identity provider.","tag":"auto"},{"id":"EX-22","topic":"OBJ-03","deal":"D-48","call_on":"2026-12-06","call":"Discovery","at":"12:47","text":"We'd need SSO for the member app staff.","tag":"auto"},{"id":"EX-23","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-01","call":"Discovery","at":"18:20","text":"Eight weeks is longer than our quarter.","tag":"auto"},{"id":"EX-24","topic":"OBJ-04","deal":"D-19","call_on":"2026-12-11","call":"Demo","at":"36:05","text":"Can we start with one clinic first?","tag":"corrected"},{"id":"EX-25","topic":"OBJ-04","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"44:10","text":"We need trucks live before spring routes.","tag":"auto"},{"id":"EX-26","topic":"OBJ-04","deal":"D-23","call_on":"2026-12-17","call":"Technical","at":"09:33","text":"Branch rollout can't overlap with year-end.","tag":"auto"},{"id":"EX-27","topic":"OBJ-05","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"47:02","text":"Security has a 180-question form and a queue.","tag":"auto"},{"id":"EX-28","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"02:40","text":"Our questionnaire takes six weeks on average.","tag":"auto"},{"id":"EX-29","topic":"OBJ-05","deal":"D-48","call_on":"2026-12-13","call":"Security","at":"16:12","text":"Do you have a filled-in standard one?","tag":"auto"},{"id":"EX-30","topic":"OBJ-06","deal":"D-33","call_on":"2026-11-30","call":"Negotiation","at":"20:14","text":"We don't sign three-year terms with new vendors.","tag":"auto"},{"id":"EX-31","topic":"OBJ-07","deal":"D-42","call_on":"2026-12-09","call":"Discovery","at":"33:20","text":"Depots in the north lose signal for days.","tag":"auto"},{"id":"EX-32","topic":"OBJ-07","deal":"D-36","call_on":"2026-12-02","call":"Technical","at":"24:48","text":"Pump stations are offline most of the time.","tag":"auto"},{"id":"EX-33","topic":"OBJ-08","deal":"D-27","call_on":"2026-12-15","call":"Discovery","at":"29:30","text":"How deep does the SAP connector go, claims or GL too?","tag":"auto"},{"id":"EX-34","topic":"OBJ-08","deal":"D-37","call_on":"2026-12-08","call":"Pricing","at":"33:51","text":"Store data has to land in SAP the same night.","tag":"auto"}],"links":{"discussion":"Objection call review","outcome":"Q1 revenue plan"}}/*sample:end*/;
+var LINKS = { thread: null, threadTitle: "", outcome: null, outcomeTitle: "" };
+/* Live once a bound slot answered rows; sticky after that (a failed reload keeps the rows it has). */
+var LIVE = false;
+var PARTIAL = false;
+var LOG_MOST = 50;
+var LOG_TOTAL_MOST = 300;
+var LIST_MOST = 100;
+/* Slots that have answered at least once, an empty page included (so: bound). Only these are re-read on their own
+   when they go unavailable. */
+var EVER = {};
+var BACKOFF_TRIES = 5;
+var BACKOFF_MOST = 30000;
+var PAGES_MOST = 10;
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tokenEl = function (text, kind) { var t = el("span", "sv-tok", text); if (kind) t.setAttribute("data-tok", kind); return t; };
+var picked = function (v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var todayIso = function () { var d = new Date(); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); };
+var asOf = function () { return LIVE ? todayIso() : SAMPLE.as_of; };
+var dayNum = function (iso) { var p = String(iso).split("-"); return Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000; };
+var daysBetween = function (a, b) { return Math.round(dayNum(b) - dayNum(a)); };
+var fmtDate = function (iso) { if (!iso) return null; var p = String(iso).split("-"); if (p.length < 3) return String(iso); var s = MON[+p[1] - 1] + " " + (+p[2]); return p[0] === String(asOf()).slice(0, 4) ? s : s + ", " + p[0]; };
+/* A currency's minor digits (JPY 0, USD 2, KWD 3), from the platform's ISO 4217 table; 2 when it is unknown. */
+var DIGITS = {};
+var digitsOf = function (cur) {
+  if (!cur) return 2;
+  if (DIGITS[cur] === undefined) { try { DIGITS[cur] = new Intl.NumberFormat("en", { style: "currency", currency: cur }).resolvedOptions().maximumFractionDigits; } catch (e) { DIGITS[cur] = 2; } }
+  return DIGITS[cur];
+};
+var major = function (minor, cur) { return Number(minor) / Math.pow(10, digitsOf(cur)); };
+/* Whole amounts without decimals; with a fraction, every minor digit (USD 1,234.50, never 1,234.5). */
+var group = function (n, digits) { var d = digits || 0; var frac = d > 0 && Math.abs(n) % 1 !== 0; var t = new Intl.NumberFormat("en", { minimumFractionDigits: frac ? d : 0, maximumFractionDigits: d }).format(Math.abs(n)); return (n < 0 ? "\u2212" : "") + t; };
+/* Where dates are scanned (rows, cards), one within half a year either way needs no year; any other says its own. */
+var nearDate = function (iso) {
+  var s = fmtDate(iso), far = Math.abs(daysBetween(asOf(), iso || ""));
+  if (!s || isNaN(far)) return s;
+  return far <= 183 ? s.replace(/, \d{4}$/, "") : /, \d{4}$/.test(s) ? s : s + ", " + String(iso).slice(0, 4);
+};
+var money = function (minor, cur) { if (minor === null || minor === undefined || minor === "" || isNaN(Number(minor))) return null; return (cur || "") + (cur ? " " : "") + group(major(minor, cur), digitsOf(cur)); };
+var safe = function (run) { try { return Promise.resolve(run()).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); } };
+var toast = function (msg) { safe(function () { return pill.toast(msg); }); };
+var call = function (slot, op, input, opts) { return safe(function () { return pill.contract.call(slot, op, input || {}, opts || {}); }); };
+/**
+ * A slot's rows, every page of them (at most 100 a page, `data.next` followed, at most 10 pages):
+ * `{ ok, items, partial }`, or `{ ok: false, code, retryAfterMs }` when it did not answer.
+ */
+var listSlot = function (slot) {
+  var items = [];
+  var page = function (cursor, n) {
+    var input = cursor ? { limit: LIST_MOST, cursor: cursor } : { limit: LIST_MOST };
+    return call(slot, "list", input).then(function (r) {
+      if (!r || !r.ok || !r.data || !Array.isArray(r.data.items)) return { ok: false, code: (r && r.code) || "unavailable", retryAfterMs: r && r.retryAfterMs };
+      items = items.concat(r.data.items); EVER[slot] = true;
+      if (r.data.next && n + 1 < PAGES_MOST) return page(r.data.next, n + 1);
+      return { ok: true, items: items, partial: !!r.data.next };
+    });
+  };
+  return page(null, 0);
+};
+/* A fresh key for every write: never a row's id or revision (a reused key is refused for a day). */
+var freshKey = function () {
+  var a = "";
+  try { var b = new Uint8Array(12); crypto.getRandomValues(b); for (var i = 0; i < b.length; i++) a += ("0" + b[i].toString(16)).slice(-2); } catch (e) { a = Date.now().toString(36) + Math.random().toString(36).slice(2, 12); }
+  return "k" + a;
+};
+/** A write through a slot: its input names the row (`id`); `expectedRev` is the row's, or "0" to make one. */
+var writeSlot = function (slot, op, input, rev) { return call(slot, op, input, { key: freshKey(), expectedRev: String(rev || "0") }); };
+/* What a failed write says. `unknown_outcome` may have saved: never said as lost, always re-read. */
+var writeSaid = function (r) {
+  var code = r && r.code;
+  return code === "conflict" ? "Changed elsewhere \u00b7 reloading" : code === "unknown_outcome" ? "May have saved \u00b7 reloading" : code === "confirmation_required" ? "Waiting on your approval in Pill" : code === "unsupported" ? "This source is read only" : code === "denied" ? "Not changed" : code === "rate_limited" ? "Busy \u00b7 try again" : "The change did not save";
+};
+var rereads = function (r) { return !!r && (r.code === "conflict" || r.code === "unknown_outcome"); };
+/*
+ * Follows bound slots: the first read and every later one (a slot's change, a re-read after a write) go through
+ * one runner, one read at a time with one more queued, so a newer read is never overtaken by an older one. A read
+ * told to wait (`retryAfterMs`, from any slot) is tried again after it. Subscribed before the first read, so a
+ * change during it is not lost.
+ */
+var follow = function (slots, reload) {
+  var running = false, queued = false, timer = 0, streak = 0;
+  var run = function () {
+    if (running) { queued = true; return; }
+    if (timer) { clearTimeout(timer); timer = 0; }
+    running = true; queued = false;
+    Promise.resolve(reload()).then(function (res) { done(res || {}); }, function () { done({}); });
+  };
+  /*
+   * After a read: one told to wait (`retryAfterMs`) waits; once live, one a slot answered `unavailable` backs off
+   * (1 s, 2 s, 4 s..., at most 30 s, 5 tries a streak) until a clean read starts the count again.
+   */
+  var done = function (res) {
+    running = false;
+    var wait = Number(res.retryAfterMs) || 0;
+    if (res.unavailable) {
+      if (streak < BACKOFF_TRIES) { wait = Math.max(wait, Math.min(1000 * Math.pow(2, streak), BACKOFF_MOST)); streak++; }
+    } else if (!wait) streak = 0;
+    if (queued && !wait) return run();
+    queued = false;
+    if (wait) timer = setTimeout(run, Math.min(Math.max(wait, 50), BACKOFF_MOST));
+  };
+  slots.forEach(function (slot) { safe(function () { return pill.contract.subscribe(slot, function () { run(); }); }); });
+  run();
+  return run;
+};
+/*
+ * What a set of slot reads asks of the runner (`[slot, result, optional]` each): the longest wait any was told,
+ * and whether one is unavailable once live. An optional slot that never answered (not bound) is never chased.
+ */
+var readsOf = function (reads) {
+  var wait = 0, down = false;
+  reads.forEach(function (x) {
+    var r = x[1];
+    if (!r || r.ok) return;
+    if (r.code === "rate_limited") wait = Math.max(wait, Number(r.retryAfterMs) || 250);
+    else if (r.code === "unavailable" && (!x[2] || EVER[x[0]])) down = true;
+  });
+  return { retryAfterMs: wait, unavailable: down && LIVE };
+};
+/* The most each part of a pill.discuss brief holds (the bridge refuses, never cuts): clipped here, empties dropped. */
+var clip = function (v, n) { var t = v === null || v === undefined ? "" : String(v); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] !== null && f[1] !== undefined && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var discussBrief = function (brief) { try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { toast("A discussion could not open from here"); }); } catch (e) { toast("A discussion could not open from here"); } };
+var copyText = function (text, said) { safe(function () { return pill.clipboard.write(text); }).then(function (ok) { toast(ok ? said : "Copy did not work"); }); };
+var exportCsv = function (name, rows) { safe(function () { return pill["export"].csv({ filename: name, rows: rows }); }); };
+/* What a member changed in the preview and the history they made stay theirs (`member` scope), never the page's. */
+var storeGet = function (key) { return safe(function () { return pill.store.get(key, { scope: "member" }); }).then(function (got) { return got && got.value !== undefined ? got.value : null; }); };
+var storeSet = function (key, value) { safe(function () { return pill.store.set(key, value, { scope: "member" }); }); };
+/* History a member made: a real time, kept to the newest LOG_MOST per record. */
+var logTo = function (logs, key, title, detail) {
+  var list = (logs[key] = logs[key] || []);
+  list.push({ id: "l" + freshKey().slice(1, 13), at: new Date().toISOString(), title: title, detail: detail || "" });
+  if (list.length > LOG_MOST) list.splice(0, list.length - LOG_MOST);
+  var all = [];
+  Object.keys(logs).forEach(function (k) { (logs[k] || []).forEach(function (e) { all.push([String(e.at), k, e]); }); });
+  if (all.length > LOG_TOTAL_MOST) {
+    all.sort(function (x, y) { return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0; });
+    all.slice(0, all.length - LOG_TOTAL_MOST).forEach(function (x) { logs[x[1]] = logs[x[1]].filter(function (e) { return e !== x[2]; }); if (!logs[x[1]].length) delete logs[x[1]]; });
+  }
+};
+var fmtStamp = function (iso) { var d = new Date(iso); if (isNaN(d.getTime())) return String(iso || ""); return MON[d.getMonth()] + " " + d.getDate() + " " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); };
+var logEvents = function (logs, key) { return (logs[key] || []).map(function (e) { return { id: e.id, at: /T/.test(String(e.at)) ? fmtStamp(e.at) : String(e.at), title: e.title, detail: e.detail || "" }; }); };
+var esc = function (v) { try { return CSS.escape(String(v)); } catch (e) { return String(v).replace(/["\\]/g, "\\$&"); } };
+/* The discussion and outcome it belongs to, found by title in its own project (no ids baked in). */
+var recOf = function (r) { return r && r.row && typeof r.row === "object" ? r.row : r; };
+var titled = function (r) { var x = recOf(r); return String((x && (x.title || x.name)) || ""); };
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  var pick = function (collection, title) {
+    if (!title) return Promise.resolve(null);
+    var t = title.toLowerCase();
+    var page = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return safe(function () { return pill.call("record.rows", args); }).then(function (res) {
+        var ans = res && res.answer ? res.answer : res;
+        var rows = ans && Array.isArray(ans.rows) ? ans.rows : Array.isArray(ans) ? ans : [];
+        var hit = rows.filter(function (r) { return titled(r).toLowerCase() === t; })[0];
+        if (hit) return recOf(hit);
+        return ans && ans.next_cursor && n < 4 ? page(ans.next_cursor, n + 1) : null;
+      });
+    };
+    return page(null, 0);
+  };
+  return Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if ((got[0] || got[1]) && then) then();
+  });
+};
+/* Rows inside the View itself (another record here): plain rows under their own label, never "Linked in Pill". */
+var innerRows = function (into, label, rows) {
+  if (!rows.length) return;
+  var sec = section(into, label);
+  var list = el("div", "u-insp-links");
+  rows.forEach(function (l) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a")); b.addEventListener("click", function () { l[2](); }); list.append(b); });
+  sec.append(list);
+};
+var linkRows = function (into, extra) {
+  var rows = (extra || []).slice();
+  if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle, function () { safe(function () { return pill.open({ kind: "thread", id: LINKS.thread }); }); }]);
+  if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle, function () { safe(function () { return pill.open({ kind: "outcome", id: LINKS.outcome }); }); }]);
+  if (!rows.length) return;
+  var sec = section(into, "Linked in Pill");
+  var list = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", null, l[0]), el("span", null, l[1]), el("span", null, "\u203a"));
+    b.addEventListener("click", function () { l[2](); });
+    list.append(b);
+  });
+  sec.append(list);
+};
+var ledger = function (pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.forEach(function (p) { if (!p) return; var w = el("div"); var dd = el("dd", p[2] ? "sv-muted" : null, p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
+  return dl;
+};
+var section = function (into, label, aside) {
+  var sec = el("section", "u-insp-sec");
+  var h = el("div", "u-insp-sec-h"); h.append(el("h3", "u-insp-lab", label)); if (aside) h.append(el("span", "sv-sec-a", aside));
+  sec.append(h); into.append(sec); return sec;
+};
+/* The inspector's head: what it is (meta), its title, then one Discuss and quiet actions beside it. */
+var inspHead = function (meta, title, acts, more) {
+  var head = el("header", "u-insp-head sv-ih");
+  var line = el("div", "u-insp-meta");
+  meta.forEach(function (m, i) { line.append(el("span", i === 0 ? "u-mono" : null, m)); });
+  if (more) { var mb = button("\u22ef", "quiet sv-more", more.run); mb.setAttribute("aria-label", more.label); line.append(mb); }
+  var a = el("div", "u-insp-acts"); acts.forEach(function (b) { a.append(b); });
+  head.append(line, el("h2", "u-insp-title", title), a);
+  return head;
+};
+var phoneBar = function (backLabel, id, more) {
+  var bar = el("div", "sv-pbar");
+  var mb = button("\u22ef", "quiet", more.run); mb.setAttribute("aria-label", more.label);
+  bar.append(button("\u2039 " + backLabel, "quiet", function () { back(); }), el("span", "sv-pid", id), mb);
+  return bar;
+};
+/* A decision waiting, in a section of its own: a quiet accent on its edge (`fault` when something is wrong), its rows
+   aligned, and only the actions the header does not already hold. */
+var callout = function (into, title, sub, tone) {
+  var sec = el("section", "u-insp-sec"); sec.setAttribute("aria-label", title);
+  var c = el("div", "sv-call"); if (tone) c.setAttribute("data-tone", tone);
+  var h = el("div", "sv-call-h"); h.append(el("span", "sv-call-t", title)); if (sub) h.append(el("span", "sv-call-s", sub));
+  c.append(h); sec.append(c); into.append(sec); return c;
+};
+var callActs = function (c, buttons) { var a = el("div", "sv-call-a"); buttons.forEach(function (b) { a.append(b); }); c.append(a); };
+var rowsDl = function (pairs, cls) { var dl = el("dl", "sv-rows-dl" + (cls ? " " + cls : "")); pairs.forEach(function (p) { dl.append(el("dt", null, p[0]), el("dd", null, p[1])); }); return dl; };
+/* Tokens on a line, a middot between two: one that opens a wrapped line is clipped with its middot out of sight. */
+var sayLine = function (into, parts) {
+  var line = el("span", "sv-line");
+  parts.filter(Boolean).forEach(function (p, i) { var t = el("span"); t.append(el("span", "sv-mid", i ? " \u00b7 " : ""), p); line.append(t); });
+  into.textContent = ""; into.append(line);
+};
+var STORE_KEY = "objections_v1";
+var SAMPLE_DEALS = SAMPLE.deals.slice();
+var DEALS = SAMPLE_DEALS;
+var TOPICS = SAMPLE.topics.map(function (t) { return Object.assign({}, t); });
+var RESP = SAMPLE.responses.map(function (r) { return Object.assign({}, r); });
+var EX = SAMPLE.excerpts.map(function (x) { return Object.assign({}, x); });
+var state = { q: "", tab: "all", sel: "OBJ-01", open: {}, log: {} };
+var TABS = [["all", "All"], ["open", "Open"], ["outdated", "Outdated"], ["settled", "Settled"]];
+var RSTATE = { open: "Open", answered: "Answered", confirmed: "Confirmed" };
+var topic = function (id) { return TOPICS.filter(function (t) { return t.id === id; })[0] || null; };
+var dealName = function (id) { var d = DEALS.filter(function (x) { return x.id === id; })[0]; return d ? d.name : id; };
+var current = function (t) { return t.answers.length ? t.answers[t.answers.length - 1] : null; };
+var revOf = function (t) { var a = current(t); return a ? a.rev : 0; };
+var respOf = function (t) { return RESP.filter(function (r) { return r.topic === t.id && r.deal; }); };
+var exOf = function (t) { return EX.filter(function (x) { return x.topic === t.id; }); };
+var outdated = function (t, r) { return r.state === "answered" && r.rev !== null && r.rev < revOf(t); };
+var nOutdated = function (t) { return respOf(t).filter(function (r) { return outdated(t, r); }).length; };
+var nOpen = function (t) { return respOf(t).filter(function (r) { return r.state === "open"; }).length; };
+var settled = function (t) { var rs = respOf(t); return rs.length > 0 && rs.every(function (r) { return r.state === "confirmed"; }); };
+var inTab = function (t, k) { return k === "all" || (k === "open" && (nOpen(t) > 0 || !current(t))) || (k === "outdated" && nOutdated(t) > 0) || (k === "settled" && settled(t)); };
+var count = function (k) { return TOPICS.filter(function (t) { return inTab(t, k); }).length; };
+var deals = function (t) { var seen = {}; exOf(t).forEach(function (x) { if (x.deal) seen[x.deal] = true; }); respOf(t).forEach(function (r) { seen[r.deal] = true; }); return Object.keys(seen); };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return TOPICS.filter(function (t) { return inTab(t, state.tab) && (!q || (t.id + " " + t.title + " " + deals(t).map(dealName).join(" ")).toLowerCase().indexOf(q) >= 0); });
+};
+var when = function (v) { return fmtDate(v) || "Undated"; };
+var historyOf = function (t) {
+  var ev = t.answers.map(function (a) { return { id: "a" + a.rev, on: a.at || "", at: when(a.at), title: (a.rev === 1 ? "Answer written" : "Answer revised") + " \u00b7 rev " + a.rev, detail: a.by }; });
+  exOf(t).filter(function (x) { return x.tag === "corrected"; }).forEach(function (x) { ev.push({ id: "c" + x.id, on: x.call_on || "", at: when(x.call_on), title: "Tag corrected", detail: x.id + " \u00b7 " + dealName(x.deal) }); });
+  // In the order it happened, an undated one first; then what the member did.
+  ev.sort(function (a, b) { return a.on < b.on ? -1 : a.on > b.on ? 1 : 0; });
+  return ev.map(function (e) { return { id: e.id, at: e.at, title: e.title, detail: e.detail }; }).concat(logEvents(state.log, t.id));
+};
+var log = function (t, title, detail) { logTo(state.log, t.id, title, detail); };
+var save = function () {
+  if (LIVE) return storeSet(STORE_KEY, { log: state.log });
+  storeSet(STORE_KEY, { resp: RESP.map(function (r) { return [r.topic, r.deal, r.state, r.rev]; }), tags: EX.filter(function (x) { return x.moved; }).map(function (x) { return [x.id, x.topic]; }), log: state.log });
+};
+/*
+ * A change to one row of the review table: kept (with its history) only once it saved when the table is bound.
+ * A response no row holds yet is made (`expectedRev` "0", a new id, its scalar cells).
+ */
+var saveRow = function (row, cells, made, apply) {
+  if (!LIVE) return apply();
+  var input = row.row_id ? { id: row.row_id, cells: cells } : { id: "resp_" + freshKey().slice(1, 17), cells: Object.assign({}, made, cells) };
+  writeSlot("excerpts", "patch", input, row.row_id ? row.row_rev : "0").then(function (r) {
+    if (r && r.ok) { row.row_id = input.id; row.row_rev = r.rev || row.row_rev; return apply(); }
+    toast(writeSaid(r));
+    if (rereads(r)) resync();
+  });
+};
+
+/* ---- summary strip and the decision waiting ---- */
+var kpis = document.getElementById("sv-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", TOPICS.length, "Topics"], ["open", count("open"), "Open"], ["outdated", count("outdated"), "Outdated answer"], ["settled", count("settled"), "Settled"]].forEach(function (k) {
+    var b = el("button", "sv-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k[0]));
+    b.append(el("span", "u-num", String(k[1])), el("span", null, k[2]));
+    b.addEventListener("click", function () { setTab(k[0]); });
+    kpis.append(b);
+  });
+  var all = {}; EX.forEach(function (x) { all[x.deal] = true; });
+  sayLine(document.getElementById("sv-src-n"), [word(EX.length, "excerpt", "excerpts"), word(Object.keys(all).length, "deal", "deals")].concat(LIVE ? ["Live", PARTIAL && "Partial"] : ["Sample data"]));
+};
+var attn = document.getElementById("sv-attn");
+var drawAttn = function () {
+  var t = TOPICS.filter(function (x) { return nOutdated(x) > 0; }).sort(function (a, b) { return nOutdated(b) - nOutdated(a); })[0];
+  attn.textContent = "";
+  if (!t) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var acts = el("span", "sv-attn-a");
+  acts.append(button("Review", "quiet", function () { select(t.id, true); }), button("Discuss", "soft", function () { discuss(t); }, "message"));
+  var aid = el("span", "sv-attn-id"); aid.append(el("span", "u-mono", t.id), document.createTextNode(" \u00b7 rev " + revOf(t)));
+  attn.append(el("span", "sv-attn-k", "Answer revised"), aid, el("span", "sv-attn-w", word(nOutdated(t), "deal", "deals") + " answered on an older revision"), acts);
+};
+
+/* ---- the queue ---- */
+var list = document.getElementById("sv-rows");
+var tok = function (t) {
+  if (nOutdated(t)) return tokenEl(nOutdated(t) + " outdated", "fault");
+  if (!current(t)) return tokenEl("No answer", "ink");
+  if (nOpen(t)) return tokenEl(nOpen(t) + " open", "ink");
+  return tokenEl(settled(t) ? "Settled" : "Answered");
+};
+var drawList = function () {
+  var rows = shown();
+  list.textContent = "";
+  if (!rows.length) { list.append(el("div", "sv-none", "No topics match")); return; }
+  if (!rows.some(function (t) { return t.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; drawInsp(); }
+  rows.forEach(function (t) {
+    var li = el("div", "sv-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", t.id);
+    li.setAttribute("aria-selected", String(t.id === state.sel)); li.tabIndex = t.id === state.sel ? 0 : -1;
+    if (settled(t)) li.setAttribute("data-quiet", "");
+    var main = el("div", "sv-rm"); var meta = el("span", "sv-rs");
+    meta.append(el("span", "u-mono", t.id), el("span", null, word(deals(t).length, "deal", "deals")), el("span", null, word(exOf(t).length, "mention", "mentions"))); if (current(t)) meta.append(el("span", null, "Rev " + revOf(t)));
+    main.append(el("span", "sv-rt", t.title), meta);
+    var side = el("div", "sv-rc"); side.append(tok(t));
+    li.append(main, side, el("span", "sv-chev", "\u203a"));
+    li.addEventListener("click", function () { select(t.id, true); });
+    list.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".sv-row")); };
+var stepSel = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = list.querySelector('.sv-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); stepSel(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); stepSel(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- actions ---- */
+var respMenu = function (t, r) {
+  var rev = revOf(t);
+  var opts = [{ id: "open", label: "Open", disabled: r.state === "open" }];
+  if (rev) opts.push({ id: "answered", label: "Answered on rev " + rev, disabled: r.state === "answered" && r.rev === rev });
+  opts.push({ id: "confirmed", label: "Customer confirmed", disabled: r.state === "confirmed" || r.state === "open" });
+  Promise.resolve(pill.menu(opts)).then(function (id) {
+    if (!id) return;
+    var next = id === "open" ? null : id === "answered" ? rev : r.rev;
+    saveRow(r, { state: id, answer_rev: next, at: asOf() }, { kind: "response", topic: r.topic, deal: r.deal }, function () {
+      r.state = id; r.rev = next; r.at = asOf();
+      log(t, dealName(r.deal) + " \u00b7 " + RSTATE[id] + (id === "answered" ? " on rev " + rev : ""));
+      save(); redraw(); toast(dealName(r.deal) + " \u00b7 " + RSTATE[id]);
+    });
+  }).catch(function () {});
+};
+var retag = function (x) {
+  var from = topic(x.topic);
+  Promise.resolve(pill.select({ title: "Topic of " + x.id, options: TOPICS.map(function (t) { return { id: t.id, label: t.title }; }) })).then(function (v) {
+    var to = picked(v); if (!to || to === x.topic) return;
+    saveRow(x, { topic: to, tag: "corrected" }, {}, function () {
+      x.topic = to; x.tag = "corrected"; x.moved = true;
+      if (x.deal && !RESP.some(function (r) { return r.topic === to && r.deal === x.deal; })) RESP.push({ topic: to, deal: x.deal, state: "open", rev: null, at: null });
+      log(from, "Tag corrected", x.id + " moved to " + to); log(topic(to), "Tag corrected", x.id + " moved from " + from.id);
+      save(); redraw(); toast(x.id + " \u00b7 " + topic(to).title);
+    });
+  }).catch(function () {});
+};
+/* One excerpt a deal, the latest said: a deal that said it ten times speaks once. */
+var saidIn = function (t) {
+  var by = {};
+  exOf(t).forEach(function (x) { var y = by[x.deal]; if (!y || String(x.call_on) > String(y.call_on)) by[x.deal] = x; });
+  return Object.keys(by).map(function (k) { return by[k]; });
+};
+var discuss = function (t) {
+  var a = current(t);
+  var stale = respOf(t).filter(function (r) { return outdated(t, r); });
+  var facts = [["Topic", t.id + " " + t.title], ["Answer", a ? "Rev " + a.rev + " \u00b7 " + when(a.at) : "None yet"], ["Deals", deals(t).map(dealName).join(", ")], ["Mentions", String(exOf(t).length)], ["Open", respOf(t).filter(function (r) { return r.state === "open"; }).map(function (r) { return dealName(r.deal); }).join(", ") || "None"]];
+  if (stale.length) facts.push(["On an older answer", stale.map(function (r) { return dealName(r.deal) + " (rev " + r.rev + ")"; }).join(", ")]);
+  var instruction = stale.length
+    ? "The standard answer to " + t.id + " changed in rev " + a.rev + ". For " + stale.map(function (r) { return dealName(r.deal); }).join(" and ") + ", say what the new answer changes for them and draft an internal follow-up for each owner. Send nothing to customers."
+    : a ? "Check whether the standard answer to " + t.id + " still covers what customers said in these excerpts, and what evidence each open deal still needs."
+      : "Draft a first standard answer to " + t.id + " from these excerpts, with the evidence it needs. Promise nothing unverified.";
+  // The answer and what each deal said go in as facts the member reads: nothing travels unseen.
+  if (a) facts.push(["Standard answer", a.text]);
+  saidIn(t).forEach(function (x) { facts.push([dealName(x.deal) || x.call, "\u201c" + clip(x.text, 120) + "\u201d \u00b7 " + [when(x.call_on), x.at].filter(Boolean).join(" ")]); });
+  discussBrief({ title: t.id + " " + t.title, subject: t.id + " \u00b7 " + t.title, kind: "Objection", facts: facts, instruction: instruction, prompt: "Anything to add about " + t.id + "?" });
+};
+var moreMenu = function (t) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy standard answer", disabled: !current(t) }, { id: "csv", label: "Export excerpts CSV" }])).then(function (id) {
+    if (id === "copy") copyAnswer(t);
+    else if (id === "csv") exportEx(exOf(t), t.id.toLowerCase() + ".csv");
+  }).catch(function () {});
+};
+var copyAnswer = function (t) { var a = current(t); if (a) copyText(a.text, "Answer copied"); };
+var exportEx = function (rows, name) {
+  exportCsv(name, [["Excerpt", "Topic", "Deal", "Call", "Date", "At", "Text", "Tag"]].concat(rows.map(function (x) { return [x.id, x.topic, dealName(x.deal), x.call, x.call_on, x.at, x.text, x.tag]; })));
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("sv-insp");
+var drawInsp = function () {
+  insp.textContent = "";
+  var t = topic(state.sel);
+  if (!t) { insp.append(el("p", "sv-none", "Pick a topic")); return; }
+  var a = current(t);
+  var more = { run: function () { moreMenu(t); }, label: "More for " + t.id };
+  var acts = [button("Discuss", "pri", function () { discuss(t); }, "message")];
+  if (a) acts.push(button("Copy answer", "quiet", function () { copyAnswer(t); }));
+  acts.push(button("Export", "quiet", function () { exportEx(exOf(t), t.id.toLowerCase() + ".csv"); }));
+  var head = inspHead([t.id, word(deals(t).length, "deal", "deals"), word(exOf(t).length, "mention", "mentions")], t.title, acts, more);
+  var bar = phoneBar("All topics", t.id, more);
+  insp.append(bar, head);
+  var stale = respOf(t).filter(function (r) { return outdated(t, r); });
+  if (stale.length) {
+    var c = callout(insp, "Answered on an older revision", "Rev " + a.rev + " since " + when(a.at), "fault");
+    c.append(rowsDl(stale.map(function (r) { return [dealName(r.deal), "Rev " + r.rev + " \u00b7 " + when(r.at)]; })));
+  }
+  var as = section(insp, "Standard answer", a ? ["Rev " + a.rev, fmtDate(a.at), a.by].filter(Boolean).join(" \u00b7 ") : null);
+  if (a) {
+    as.append(el("p", "ob-answer", a.text));
+    var prev = t.answers.length > 1 ? t.answers[t.answers.length - 2] : null;
+    if (prev) {
+      var fold = el("details", "u-fold ob-fold"); var sum = el("summary", null, "Compare with rev " + prev.rev); var fb = el("div", "u-fold-body"); fold.append(sum, fb);
+      var dv = el("div"); fb.append(dv); as.append(fold);
+      pill.ui.diffViewer(dv, { label: "Rev " + prev.rev + " against rev " + a.rev, before: { label: "Rev " + prev.rev, text: prev.text.replace(/([.;,]) /g, "$1\n") }, after: { label: "Rev " + a.rev, text: a.text.replace(/([.;,]) /g, "$1\n") } });
+    }
+  } else {
+    as.append(el("p", "sv-p sv-muted", "None written"));
+  }
+  var rs = respOf(t);
+  var ds = section(insp, "Affected deals", word(rs.length, "deal", "deals"));
+  var dl = el("div", "ob-deals");
+  rs.forEach(function (r) {
+    var n = exOf(t).filter(function (x) { return x.deal === r.deal; }).length;
+    var w = el("div", "ob-deal");
+    var label = RSTATE[r.state] + (r.state !== "open" && r.rev ? " \u00b7 rev " + r.rev : "");
+    var b;
+    if (!revOf(t) && r.state === "open") { b = el("span", "ob-state-fixed", "Open"); }
+    else {
+      // Only an outdated revision carries the fault tone, and only its own words ("rev 2").
+      b = el("button", "u-btn quiet ob-state"); b.type = "button";
+      var bw = el("span", null, RSTATE[r.state]);
+      if (r.state !== "open" && r.rev) bw.append(document.createTextNode(" \u00b7 "), el("span", outdated(t, r) ? "ob-old" : null, "rev " + r.rev));
+      b.append(bw, document.createTextNode("\u25be"));
+      b.setAttribute("aria-label", dealName(r.deal) + ": " + label + (outdated(t, r) ? ", an older revision" : "") + ". Change");
+      b.addEventListener("click", function (e) { e.stopPropagation(); respMenu(t, r); });
+    }
+    w.append(el("span", "ob-deal-n", dealName(r.deal)), el("span", "ob-deal-m", n === 1 ? "1 mention" : n + " mentions"), b);
+    dl.append(w);
+  });
+  ds.append(dl);
+  var xs = section(insp, "Excerpts", word(exOf(t).length, "mention", "mentions"));
+  var calls = {};
+  exOf(t).forEach(function (x) { var k = x.deal + "|" + x.call_on + "|" + x.call; (calls[k] = calls[k] || []).push(x); });
+  Object.keys(calls).forEach(function (k) {
+    var xsOf = calls[k]; var x0 = xsOf[0];
+    var grp = el("div", "ob-call");
+    var h = el("div", "ob-call-h"); h.append(el("span", "ob-call-t", dealName(x0.deal)), el("span", "ob-call-s", x0.call + " \u00b7 " + when(x0.call_on) + (xsOf.length > 1 ? " \u00b7 " + xsOf.length + " mentions" : "")));
+    grp.append(h);
+    var key = t.id + "|" + k; var all = !!state.open[key];
+    xsOf.forEach(function (x, i) {
+      if (i >= 2 && !all) return;
+      var q = el("div", "ob-ex");
+      var rt = el("button", "ob-ex-r"); rt.type = "button"; rt.setAttribute("aria-label", "Change the topic of " + x.id); rt.append(icon("tag"));
+      rt.addEventListener("click", function () { retag(x); });
+      var tx = el("span", "ob-ex-t"); tx.append(el("q", null, x.text)); if (x.tag === "corrected") tx.append(el("span", "ob-ex-c", "Tag corrected"));
+      q.append(el("span", "ob-ex-at u-mono", x.at), tx, rt);
+      grp.append(q);
+    });
+    if (xsOf.length > 2) { var mb = button(all ? "Show fewer" : "Show " + (xsOf.length - 2) + " more", "quiet ob-moreex", function () { state.open[key] = !all; drawInsp(); }); grp.append(mb); }
+    xs.append(grp);
+  });
+  linkRows(insp);
+  var hs = section(insp, "History");
+  var tl = el("div"); hs.append(tl);
+  pill.ui.timeline(tl, { label: "History of " + t.id, events: historyOf(t) });
+  var foot = el("div", "u-actionbar sv-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(t); }, "message"));
+  if (a) foot.append(button("Copy answer", "quiet", function () { copyAnswer(t); }));
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var page = document.getElementById("sv");
+var split = pill.ui.splitPane(document.getElementById("sv-split"), { label: "Objection topics", detail: innerWidth < 1200 ? 380 : 460, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("sv-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = list.querySelector('.sv-row[data-id="' + esc(state.sel) + '"]'); if (s) s.focus(); };
+var select = function (id, openIt) {
+  if (!topic(id)) return;
+  if (!shown().some(function (t) { return t.id === id; })) { state.tab = "all"; state.q = ""; fbar.update({ active: "all", query: "" }); drawKpis(); drawList(); }
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabsOf = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var fbar = pill.ui.filterBar(document.getElementById("sv-filter"), {
+  label: "Objection topics", placeholder: "Search topics and deals", shortcut: "/", tabs: tabsOf(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawKpis(); drawList(); }
+});
+var setTab = function (k) { state.tab = k; fbar.update({ active: k }); drawKpis(); drawList(); };
+document.getElementById("sv-csv").addEventListener("click", function () { exportEx(EX, "objections.csv"); });
+var redraw = function () { fbar.update({ tabs: tabsOf() }); drawKpis(); drawAttn(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var tg = e.target; if (tg && tg.closest && tg.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); stepSel(1); }
+  else if (e.key === "k") { e.preventDefault(); stepSel(-1); }
+  else if (e.key === "d") { var t = topic(state.sel); if (t) { e.preventDefault(); discuss(t); } }
+});
+addEventListener("resize", markNarrow);
+markNarrow();
+redraw();
+pill.ready();
+/*
+ * Live once the review table answers excerpt rows, and live after that. Its cells are scalars, one row per topic,
+ * response or excerpt (`kind`): a topic keeps its current answer (`answer_rev`, `answer_at`, `answer_by`,
+ * `answer_text`) and the one before (`answer_prev_rev`, `answer_prev_text`); a response its deal, state and the
+ * answer revision it was given (`answer_rev`).
+ */
+var load = function () {
+  return Promise.all([listSlot("excerpts"), listSlot("deals")]).then(function (got) {
+    if (!got[0].ok) return got;
+    var cells = got[0].items.map(function (r) { return Object.assign({}, r.cells || {}, { row_id: String(r.id), row_rev: r.rev }); });
+    var ex = cells.filter(function (c) { return c.kind === "excerpt" && c.text && c.topic; });
+    if (!ex.length && !LIVE) return got;
+    LIVE = true; PARTIAL = got[0].partial;
+    EX = ex.map(function (c) { return { id: c.row_id, row_id: c.row_id, row_rev: c.row_rev, topic: String(c.topic), deal: String(c.deal || ""), call: String(c.call || "Call"), call_on: c.call_on || null, at: String(c.at || ""), text: String(c.text), tag: c.tag === "corrected" ? "corrected" : "auto" }; });
+    TOPICS = cells.filter(function (c) { return c.kind === "topic" && c.title; }).map(function (c) {
+      var answers = [];
+      if (c.answer_prev_text) answers.push({ rev: Number(c.answer_prev_rev) || 1, at: null, by: "", text: String(c.answer_prev_text) });
+      if (c.answer_text) answers.push({ rev: Number(c.answer_rev) || answers.length + 1, at: c.answer_at || null, by: String(c.answer_by || ""), text: String(c.answer_text) });
+      return { id: c.row_id, row_id: c.row_id, row_rev: c.row_rev, title: String(c.title), answers: answers };
+    });
+    EX.forEach(function (x) { if (!topic(x.topic)) TOPICS.push({ id: x.topic, title: x.topic, answers: [] }); });
+    RESP = cells.filter(function (c) { return c.kind === "response" && c.topic && c.deal; }).map(function (c) { return { row_id: c.row_id, row_rev: c.row_rev, topic: String(c.topic), deal: String(c.deal), state: c.state === "answered" || c.state === "confirmed" ? c.state : "open", rev: c.state === "open" || c.answer_rev === undefined || c.answer_rev === null ? null : Number(c.answer_rev), at: c.at || null }; });
+    EX.forEach(function (x) { if (x.deal && !RESP.some(function (r) { return r.topic === x.topic && r.deal === x.deal; })) RESP.push({ topic: x.topic, deal: x.deal, state: "open", rev: null, at: null }); });
+    // Once live, a deals read that fails keeps the names read before (the sample's are never kept).
+    if (got[1].ok) DEALS = got[1].items.map(function (d) { return { id: String(d.id), name: String(d.title || d.id) }; });
+    else if (DEALS === SAMPLE_DEALS) DEALS = [];
+    if (!topic(state.sel)) state.sel = TOPICS[0] ? TOPICS[0].id : null;
+    return got;
+  });
+};
+var reload = function () { return load().then(function (got) { redraw(); return readsOf([["excerpts", got[0], false], ["deals", got[1], true]]); }); };
+var sync = null;
+var resync = function () { if (sync) sync(); };
+findLinks(drawInsp);
+storeGet(STORE_KEY).then(function (v) {
+  if (v && typeof v === "object") {
+    state.log = v.log && typeof v.log === "object" ? v.log : {};
+    if (!LIVE) {
+      (v.tags || []).forEach(function (p) { var x = EX.filter(function (e) { return e.id === p[0]; })[0]; if (x && topic(p[1])) { x.topic = p[1]; x.tag = "corrected"; x.moved = true; } });
+      (v.resp || []).forEach(function (p) { var r = RESP.filter(function (q) { return q.topic === p[0] && q.deal === p[1]; })[0]; if (r) { r.state = p[2]; r.rev = p[3]; } else RESP.push({ topic: p[0], deal: p[1], state: p[2], rev: p[3], at: null }); });
+    }
+  }
+  redraw();
+  sync = follow(["excerpts", "deals"], reload);
+});
+})();
+</script>
+</main>

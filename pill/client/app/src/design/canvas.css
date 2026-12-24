@@ -1,0 +1,456 @@
+/* Slice F2: what a reply can draw (charts, tables, views, commands to run),
+   the terminal, references and comments on a message, Review, Read aloud.
+   Dark is the default; [data-mode=paper] is Light. Built on the app's tokens
+   (--text, --text-2, --panel, --control, --line, --ground). Monochrome: no orange outside the logo. */
+
+/* ------------------------------------------------------------ series colours
+   Validated categorical order (dataviz validator, both modes PASS), fixed,
+   never cycled; a seventh series folds into Other before it is drawn. */
+:root{--s0:#3987e5;--s1:#EC4C22;--s2:#1baf7a;--s3:#BB7F00;--s4:#7d6ae6;--s5:#D2648F}
+:root[data-mode=paper]{--s0:#2a78d6;--s1:#E0461A;--s2:#14966A;--s3:#A87200;--s4:#6250d6;--s5:#C05289}
+.s0{--sc:var(--s0)}.s1{--sc:var(--s1)}.s2{--sc:var(--s2)}.s3{--sc:var(--s3)}.s4{--sc:var(--s4)}.s5{--sc:var(--s5)}
+
+/* ------------------------------------------------------------ charts */
+.viz{--viz-grid:color-mix(in srgb,var(--text) 10%,transparent);--viz-axis:var(--text-2);margin:10px 0;padding:12px 14px 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel);min-width:0;max-width:100%;box-sizing:border-box}
+.viz .vh{display:flex;align-items:center;gap:8px;min-height:24px;margin-bottom:6px}
+.viz .vzt{flex:1;min-width:0;font:var(--t-name,600 13px/20px var(--pd-sans));color:var(--text)}
+.viz .vtb{margin-left:auto}
+.viz .vpw{position:relative;width:100%}
+.viz svg{display:block;width:100%;height:auto;overflow:visible}
+.vzg line{stroke:var(--viz-grid);stroke-width:1;shape-rendering:crispEdges}
+.vzg line.v0{stroke:color-mix(in srgb,var(--text) 28%,transparent)}
+.viz text,.vx text{fill:var(--viz-axis);font:500 11px/1 var(--pd-sans);font-variant-numeric:tabular-nums}
+.vm{fill:var(--sc);stroke:var(--panel);stroke-width:2;transition:opacity .12s}
+.vp:has(.vm.on) .vm:not(.on),.vdn:has(.vm.on) .vm:not(.on){opacity:.45}
+.va{fill:var(--sc);opacity:.16;stroke:none}
+.vzl{fill:none;stroke:var(--sc);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.vd{fill:var(--sc);stroke:var(--panel);stroke-width:2}
+.vch{stroke:color-mix(in srgb,var(--text) 35%,transparent);stroke-width:1;stroke-dasharray:3 3}
+.vtt{position:absolute;top:4px;transform:translateX(-50%);z-index:2;pointer-events:none;min-width:120px;max-width:min(240px,80vw);padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--control);color:var(--text);box-shadow:0 6px 24px rgb(0 0 0/.18);font:500 12px/18px var(--pd-sans)}
+.vtt .vtr{display:flex;align-items:center;gap:6px}
+.vtt .vtn{flex:1;min-width:0;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vk{display:inline-block;flex:none;width:8px;height:8px;border-radius:2px;background:var(--sc)}
+.vlg{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0 0;padding:0;list-style:none;font:500 12px/18px var(--pd-sans);color:var(--text-2)}
+.vlg li{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.vlg.row{margin:0 0 4px}
+.vlg .num{color:var(--text)}
+.vdn{display:grid;grid-template-columns:minmax(120px,160px) minmax(0,1fr);gap:16px;align-items:center}
+.vdn .vlg{flex-direction:column;margin:0}
+.vdc{fill:var(--text)!important;font:600 18px/1 var(--pd-sans)!important}
+.vdl{font-size:11px!important}
+.vst .vsv{margin:2px 0 0;font:600 28px/34px var(--pd-sans);color:var(--text);font-variant-numeric:tabular-nums}
+/* It places its own screen reader's ` up` (`.sr`), beside the number it is about (test/asks-sr-in-card.test.mjs). */
+.vst .vsd{position:relative;margin:2px 0 0;font:500 12px/18px var(--pd-sans);color:var(--text-2)}
+.vst .vsd.rise::before{content:"▲ ";font-size:9px}
+.vst .vsd.fall::before{content:"▼ ";font-size:9px}
+
+/* ------------------------------------------------------------ tables */
+.vtbl .vts{overflow-x:auto;overflow-y:hidden;margin:0 -14px;padding:0 14px;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.vtbl .vts:focus-visible{outline:2px solid var(--text);outline-offset:-2px;border-radius:6px}
+.vtbl table{width:100%;border-collapse:collapse;font:var(--t-data);color:var(--text)}
+.vtbl th,.vtbl td{padding:6px 10px;text-align:start;vertical-align:top;white-space:nowrap;border-bottom:1px solid var(--line)}
+.vtbl td[data-cell=prose]{min-width:160px;max-width:480px;white-space:normal;overflow-wrap:anywhere}
+.phn .vtbl td[data-cell=prose]{min-width:140px;max-width:260px}
+/* Cells naming entities: live chips (`attach/EntityChip`), set on the row's line. A list of them (or a long run of them)
+   wraps between chips, never inside one; each chip keeps its own ellipsis inside the cell. */
+.vtbl td[data-cell=chips]{min-width:160px;max-width:480px;white-space:normal;overflow-wrap:anywhere}
+.phn .vtbl td[data-cell=chips]{min-width:140px;max-width:260px}
+@media (max-width:520px){.vtbl td:is([data-cell=prose],[data-cell=chips]){min-width:140px;max-width:260px}}
+.vtbl .vtc{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
+.vtbl .vti{min-width:0;max-width:100%}
+.vtbl td .ech,.vtbl .vzt .ech{position:relative;vertical-align:middle}
+/* Code in a cell (an id that does not resolve, written in backticks): the reply's own code face, as a message's. */
+.vtbl td code,.vtbl .vzt code{font:var(--t-code);font-size:.92em;padding:1px 4px;border-radius:4px;background:var(--control)}
+/* A finger's target: the chip's hit area grown to 44px tall (`::after`, 6px above and below a 32px chip), and as much
+   room kept around it (its margin) so a chip wrapped onto the next line never sits inside the one above's. */
+@media (pointer:coarse){
+  .vtbl td .ech,.vtbl .vzt .ech{min-height:32px;margin-block:6px}
+  .vtbl td .ech::after,.vtbl .vzt .ech::after{content:"";position:absolute;inset:-6px 0}
+}
+.vtbl th:first-child,.vtbl td:first-child{padding-left:0}
+.vtbl th:last-child,.vtbl td:last-child{padding-right:0}
+.vtbl tbody tr:last-child td{border-bottom:0}
+.vtbl th{font:var(--t-data-head);color:var(--text-2);vertical-align:bottom}
+.vtbl th button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.vtbl th.n button{justify-content:flex-end}
+.phn .vtbl th button{min-width:44px;min-height:44px}
+@media (pointer:coarse){.vtbl th button{min-width:44px;min-height:44px}}
+.vtbl th button:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.vtbl .n,.vtbl th.n{text-align:end;font-variant-numeric:tabular-nums}
+.vtbl .vso{font-size:9px;color:var(--text-2)}
+.vtbl tbody tr:hover td{background:color-mix(in srgb,var(--text) 4%,transparent)}
+
+/* ------------------------------------------------------------ views (html-view) */
+/* A view's tracks (`.vsg`: Desktop or Mobile, Light or Dark, HtmlView's `ViewTrack`), the same wherever its tools are
+   drawn: the view's own bar, full screen, an ask's page header, the Deliverable Surface's bar. A pill, flat: the track
+   a tone step from what it rests on (`--vt-track`), the part in force the tone of the surface again (`--vt-on`), as the
+   kit's own choice is (unified.css `.u-seg`), with no ring and no edge. Each part is its glyph, named by its word (its
+   tip, and what is read out), so a row of tracks is one line at any width.
+   Two heights say its size: what is pressed (`--u-tap`: 32px with a mouse, 44px under a finger or on a phone) and what
+   is painted (`--vt-h`: 32px beside the app's 32px buttons, a phone's 44px beside its 44px ones). Each part is the
+   pressed height square; the track is painted behind them, and the part in force is a face 4px less than the track. */
+.vsg{--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-bx:min(2px,var(--vt-pad));position:relative;display:inline-flex;flex:none;align-items:center;gap:calc(2px - var(--vt-bx));box-sizing:border-box;height:var(--u-tap,32px);padding:0 calc(2px - var(--vt-bx))}
+:where(html[data-u-at="phone"],.phn) .vsg{--vt-h:44px}
+.vsg::before{content:"";position:absolute;inset:var(--vt-pad) 0;border-radius:var(--u-r-pill,999px);background:var(--vt-track,var(--u-step))}
+.vsg>[data-slot=segmented-control-item]{position:relative;display:inline-grid;place-items:center;box-sizing:border-box;min-width:var(--u-tap,32px);height:var(--u-tap,32px);margin:0;padding:0;border:solid transparent;border-width:calc(var(--vt-pad) + 2px) var(--vt-bx);border-radius:var(--u-r-pill,999px);background:none;background-clip:padding-box;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.vsg>[data-slot=segmented-control-item]:is([aria-checked=true],[aria-pressed=true]){background-color:var(--vt-on,var(--u-surf));color:var(--u-text)}
+@media (hover:hover){.vsg>[data-slot=segmented-control-item]:hover:not(:disabled,[aria-disabled=true]){color:var(--u-text)}}
+.vsg>[data-slot=segmented-control-item]:active:not(:disabled,[aria-disabled=true]){color:var(--u-text)}
+.vsg>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.vsg>[data-slot=segmented-control-item]:is(:disabled,[aria-disabled=true]){opacity:var(--u-dim,.45);cursor:default}
+.vsg [data-slot=segmented-control-indicator]{display:none}
+.vsg .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+/* The word names its part: read out always, drawn only on a track with room for words (`.vsg-w`), in place of the glyph. */
+.vsg .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0 12px}
+.vsg.vsg-w .ic{display:none}
+.vsg.vsg-w .vtw{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+
+/* A view with its tools is a page in a window. The window is a tray: one soft panel, a tone step from whatever it
+   stands on (`--vw-tray`: a wash of the ink, so it is a step on the ground and on a panel alike), with no edge drawn
+   round it. In it, the same mat from its edge at every side (`--vw-mat`: 8px, 4px on a phone): its one bar (its name,
+   then its width, its theme, Note and Full screen at the bar's end) and, under the bar, the page as a sheet with
+   corners of its own, concentric with the window's (`--vw-r`). Nothing at its foot. What stands on the tray is read on
+   it: a track (and a button) a step from it and the part in force a step again, in Dark and Light. A view with no bar
+   (a reply's or a wiki's, a caption alone) keeps the card it always had, and its Comment at its foot. */
+.viz.vhv{--step:var(--ground);--surf:var(--control);--vt-track:var(--step);--vt-on:var(--surf);--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vw-mat:8px;--vw-r:var(--u-r-panel,12px);--vw-tray:color-mix(in srgb,var(--u-text) 6%,transparent)}
+:is(:root,.pd)[data-mode=paper] .viz.vhv{--step:color-mix(in srgb,var(--text) 8%,transparent);--surf:var(--ground)}
+:where(html[data-u-at="phone"],.phn) .viz.vhv{--vt-h:44px;--vw-mat:4px}
+.vhv .vfr{display:block;width:100%;border:0;border-radius:8px;background:var(--ground);color-scheme:normal}
+.viz.vhv:has(>.vh){padding:0 var(--vw-mat) var(--vw-mat);border:0;border-radius:var(--vw-r);background:var(--vw-tray);overflow:hidden}
+/* The bar stands on the sheet's own two edges: its name (or its first track) starts where the sheet does and its last
+   tool's face ends where the sheet ends, so the window has one left edge and one right one, whatever the page's own
+   margins are and however small it is drawn. The mat above and below what is painted in it (never under 6px; a finger's
+   taller targets keep that room inside them). No line under it: the sheet under it is the step. */
+.viz.vhv:has(>.vh)>.vh{container:vhv/inline-size;box-sizing:border-box;margin:0;padding:calc(max(6px,var(--vw-mat)) - var(--vt-pad)) 0;gap:0 12px}
+.vhv .vh>.vzt{min-height:32px;overflow:hidden;line-height:32px;text-overflow:ellipsis;white-space:nowrap}
+.vhv .vtb{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0}
+.vhv .vtb .ic{width:16px;height:16px;stroke-width:1.6}
+/* What the tools end with: Note, then Full screen, each a pill the tone of the tracks beside it and painted their
+   height, as they are in a host's own bar (an ask's page header): one line of pills wherever the tools are drawn. */
+.vhv .vta{display:inline-flex;flex:none;align-items:center;gap:6px}
+.vhv .vta>.ib{box-sizing:border-box;width:var(--u-tap,32px);height:var(--u-tap,32px);min-width:var(--u-tap,32px);min-height:var(--u-tap,32px);border:solid transparent;border-width:var(--vt-pad);border-radius:var(--u-r-pill,999px);background-color:var(--vt-track);background-clip:padding-box;color:var(--text-2)}
+@media (hover:hover){.vhv .vta>.ib:hover{color:var(--text)}}
+/* Full screen's face ends the bar on the sheet's edge whatever is pressed: a finger's wider target keeps its room at
+   the face's other side, inside the bar, so nothing runs past the bar's end. */
+.vhv:not(.vfull)>.vh .vta>.ib:last-child{border-inline-end-width:0;border-inline-start-width:calc(var(--vt-pad) * 2)}
+/* Note: its glyph and its word. Pressed (the next element pressed in the page is picked) it is a tone step deeper, flat.
+   It keeps its word, so the tools beside it never move. */
+.vhv .vta>.vpk{display:inline-flex;flex:none}
+.vhv .vta .lk{box-sizing:border-box;min-height:var(--u-tap,32px);padding:0 12px;border:solid transparent;border-width:var(--vt-pad) 0;border-radius:var(--u-r-pill,999px);background-color:var(--vt-track);background-clip:padding-box;color:var(--text-2);cursor:pointer}
+@media (hover:hover){.vhv .vta .lk:hover{color:var(--text)}}
+.vhv .vta .lk.on{background-color:color-mix(in srgb,var(--text) 18%,transparent);color:var(--text)}
+.viz.vhv:has(>.vh)>.vpw{border-radius:calc(var(--vw-r) - var(--vw-mat));overflow:clip;background:var(--ground)}
+.viz.vhv:has(>.vh)>.vpw:not([data-staged]) :is(.vfr,.vps.sc){border-radius:0}
+.viz.vhv:has(>.vh)>:is(.cmb,.ask-err,.vev,.vgo){margin:10px 0 0}
+/* A bar too narrow for its name and its tools on one line gives the tools a line of their own, the bar's whole width:
+   the tracks at its start, under the name, and Note and Full screen at its end. */
+@container vhv (max-width:540px){
+  .vhv:not(.vfull)>.vh>.vtb{flex:1 1 100%}
+  .vhv:not(.vfull)>.vh>.vtb>.vta{margin-inline-start:auto}
+}
+/* A bar with no name in it (its host names the view just above) is the tools' own line the same way: never a bar empty
+   but for its far end. */
+.vhv:not(.vfull)>.vh>.vtb:first-child{flex:1 1 100%}
+.vhv:not(.vfull)>.vh>.vtb:first-child>.vta{margin-inline-start:auto}
+/* While an element is being picked for a note: one small floating line over the page's top says so, offers the whole
+   deliverable instead (where the host takes such a note), and ends the pick. It floats, so it has the float's surface
+   and shadow and no edge; it holds no height of its own, so the page under the pointer never moves as it comes and
+   goes, and it stays at the top of what can be seen of a long page. */
+.vhv .vph{position:sticky;top:0;z-index:2;display:flex;justify-content:center;height:0;pointer-events:none}
+.vhv .vph-i{display:inline-flex;align-items:center;gap:2px;box-sizing:border-box;max-width:calc(100% - 20px);height:36px;margin-top:10px;padding:0 4px 0 12px;border-radius:999px;background:var(--u-control);box-shadow:var(--u-shadow-float);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;pointer-events:auto}
+.vhv .vph-w{display:inline-flex;align-items:center;gap:6px;min-width:0;margin-inline-end:6px}
+.vhv .vph :is(.vph-w,.vph-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.vhv .vph-w>.ic{color:var(--u-text-2)}
+.vhv .vph-b{box-sizing:border-box;height:28px;padding:0 10px;border:0;border-radius:999px;background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
+.vhv .vph-x{display:inline-grid;place-items:center;box-sizing:border-box;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--u-text-2);cursor:pointer}
+@media (hover:hover){
+  .vhv .vph-b:hover{background:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+  .vhv .vph-x:hover{background:var(--u-panel);color:var(--u-text)}
+}
+.vhv .vph :is(.vph-b,.vph-x):focus-visible{outline:2px solid var(--u-text);outline-offset:1px}
+/* Under a finger its two presses are 44px tall (their faces as drawn), the line itself the same 36px. */
+@media (pointer:coarse){.vhv .vph :is(.vph-b,.vph-x){position:relative}.vhv .vph :is(.vph-b,.vph-x)::after{content:"";position:absolute;inset:-8px 0}.vhv .vph-x{width:36px}}
+/* In a host that draws the view's tools in a bar of its own (HtmlView `hideInlineBar`: an ask's page, the Deliverable
+   Surface), the view is its page alone: no card, bar or foot of its own. The page lies in the same tray a window is,
+   the mat drawn as the stage's own edge (so the stage measured is the sheet itself, and the tray's two edges are the
+   host's bar's). Its tone is the window's (`--vw-tray`), as a text page's tray is (asks-pages.css `.pgr-c`). A host
+   that is the frame itself
+   takes the tray off (adapters.css). A note's box, or why one was refused, stands under it. */
+.viz.vhv.vbare{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0;padding:0;border:0;border-radius:0;background:none;overflow:visible}
+.viz.vhv.vbare>.vpw{border:var(--vw-mat) solid var(--vw-tray);border-radius:var(--vw-r);overflow:clip;background:var(--u-ground) padding-box}
+.viz.vhv.vbare>.vpw:not([data-staged]) :is(.vfr,.vps.sc){border-radius:0}
+.viz.vhv.vbare>:is(.cmb,.ask-err){margin:0}
+.viz.vhv.vbare>.vgo{margin:0;padding:12px 14px;border-radius:var(--u-r-panel,12px);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-ui)}
+/* Mobile with room to spare: a phone on a stage. The stage is the tray itself, whole (its mat and its floor one tone),
+   and the phone stands on it as a sheet of its own width with corners of its own and no edge drawn (the step from the
+   tray is its edge), the same 16px of tray above and below it (the mat's share counted). In a narrower room the page is
+   the room's own width and there is no stage. After the frames' own grounds above, so a stage is a stage in each. */
+.viz.vhv>.vpw[data-staged]{box-sizing:border-box;padding:calc(16px - var(--vw-mat)) 0;border-color:transparent;background:var(--vw-tray) border-box}
+.viz.vhv:has(>.vh)>.vpw[data-staged]{background:none}
+.viz.vhv>.vpw[data-staged] .vfr{margin-inline:auto;border-radius:var(--u-r-panel,12px)}
+/* On a stage the line said while picking stands as far from the tray's top as from a page's. */
+.viz.vhv>.vpw[data-staged]>.vph{top:calc(16px - var(--vw-mat))}
+.viz.vhv>.vpw[data-staged]>.vph>.vph-i{margin-top:-6px}
+/* While the thread (or the ask) around it scrolls, a view in place takes no wheel of its own: a sweep goes on past it
+   (shell/scrollPassThrough.ts sets `data-feed-scrolling` on the pane scrolling). Full screen is its own. */
+[data-feed-scrolling] .vhv:not(.vfull) .vfr{pointer-events:none}
+/* Desktop in a room narrower than a desktop: drawn at a desktop's width, made smaller to the room's (HtmlView `fitTo`).
+   Out of the flow, so its real width never widens what holds it. */
+.vhv .vps.sc{position:relative;overflow:clip;border-radius:8px}
+.vhv .vps.sc>.vfr{position:absolute;top:0;left:0;max-width:none;margin:0;border-radius:0;transform-origin:0 0}
+/* Full screen: over the whole app (a portal into its frame), never inside the sheet or the card it was in. The same
+   window, larger: a window's corners, a wider mat, and the app's own panel under it all (it stands over the app, so it
+   is not seen through). Its name, its tools and Done on one bar (the tools on a line of their own on a phone), on the
+   sheet's own two edges as the window's are, the sheet under it filling the rest. */
+/* Over what can be seen, as the shell is (shell/viewport.ts): with a phone's keyboard up, `--app-h` is what is above it
+   and `--vv-top` how far iOS has panned, so Done never goes under the status bar nor the page under the keyboard. */
+.vhv-scrim{position:fixed;top:var(--vv-top,0px);left:0;right:0;bottom:auto;height:var(--app-h,min(100%,100dvh));z-index:120;background:color-mix(in srgb,var(--ground) 70%,transparent);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);overscroll-behavior:contain} /* taste-skill-ignore: full screen is a real overlay */
+.viz.vhv.vfull{--vw-r:var(--u-r-window,16px);--vw-mat:12px;background:var(--panel);position:absolute;inset:max(16px,env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) max(16px,var(--u-safe-b,0px)) max(16px,env(safe-area-inset-left,0px));display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-auto-rows:auto;max-width:none;margin:0;box-shadow:0 24px 64px rgb(0 0 0 / .28)} /* taste-skill-ignore: full screen is a real overlay */
+.viz.vhv.vfull>.vh{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"t b x";align-items:center;gap:0 8px;padding:calc(8px - var(--vt-pad)) 0}
+.vhv.vfull>.vh>.vzt{grid-area:t}
+.vhv.vfull>.vh>.vtb{grid-area:b;margin:0}
+.vhv.vfull>.vh>.vhv-close{grid-area:x}
+/* Done is 36px to press with a mouse and 44px under a finger, its face the height of the tracks beside it. */
+.vhv .vhv-close{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;height:auto;min-height:max(36px,var(--u-tap,32px));min-width:44px;border:solid transparent;border-width:calc(var(--vt-pad,0px) + (max(36px,var(--u-tap,32px)) - var(--u-tap,32px)) / 2) 0;background-clip:padding-box;white-space:nowrap}
+/* The stage is the page's window and never scrolls: the page fills it and scrolls in its own frame, at its own size or
+   drawn smaller (HtmlView `frameStyle`), so no strip is kept for a bar beside it and its ground runs to both edges. */
+.vhv.vfull>.vpw{min-height:0;height:100%;overflow:hidden;overscroll-behavior:contain}
+.vhv.vfull .vps,.vhv.vfull .vps:not(.sc)>.vfr{height:100%}
+@media (max-width:700px){
+  .vhv-scrim{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+  /* A phone's full screen is the screen: no window round the page, no mat, and the device's own insets kept clear
+     (said at the window's own weight and after it, so the window's mat never takes their place). With no sheet's
+     edge to stand on, its bar stands on the phone's own gutter at both ends, where a page's own words start and
+     end there: its name 16px in, and Done's face and Note's ending 16px in. */
+  .viz.vhv.vfull{--vw-mat:0px;--vw-r:0px;inset:0;border:0;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) var(--u-safe-b,0px) env(safe-area-inset-left,0px)}
+  .viz.vhv.vfull>.vh{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t x" "b b";padding:calc(6px - var(--vt-pad)) var(--u-gutter,16px)}
+  .vhv.vfull>.vh>.vtb>.vta{margin-inline-start:auto}
+}
+/* A view with no bar: its Comment at its foot. */
+.vhv>.vpk{display:flex;justify-content:flex-end;margin-top:6px}
+.vhv .vpk .lk{display:inline-flex;align-items:center;gap:6px}
+.vhv>.vpk .lk.on{color:var(--text)}
+.vev{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--control)}
+.vev ul{flex:1;min-width:0;margin:0;padding:0;list-style:none;font:500 12px/18px var(--pd-sans)}
+.vev li{display:flex;gap:8px;min-width:0}
+.vev code{font-family:var(--pd-mono);color:var(--text)}
+.vev .vea{display:flex;gap:6px;margin-left:auto}
+
+/* ------------------------------------------------------------ commands to run */
+.cbk{margin:10px 0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden;min-width:0}
+/* the head: the language, then Wrap, Copy and Run at its end; no rule under it, and the code starts right below it */
+.cbhd{display:flex;align-items:center;gap:6px;min-height:36px;padding-block:2px;padding-inline:12px 6px;border-bottom:0}
+/* its parts step up from the block's panel (Run's pill, Wrap on), whatever --step the surface around it set; never a
+   command's output (.jo), which paints the ground and keeps its own */
+.cbk>:not(.jo){--step:var(--control)}
+/* the language gives way first on a narrow column (a card's answer on a phone): Wrap, Copy and Run stay whole */
+.cbl{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:500 11px/16px var(--pd-mono);color:var(--text-2);text-transform:lowercase}
+/* the head's own: weighs over 9a/9c's scoped .btn (inline-grid), so its mark and word stay on one row */
+.cbhd .cbp{display:inline-flex;align-items:center;gap:6px}
+.cba{display:inline-flex;align-items:center;gap:2px;flex:none}
+/* Run breathes apart from the icon buttons before it, on the side the words come from */
+.cba>.u-ib+.cbp{margin-inline-start:4px}
+/* Wrap and Copy: quiet icons on the block, a step under them when hovered or pressed (on, for Wrap) */
+.cbhd .u-ib{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+.cbhd .u-ib .u-ic{width:16px;height:16px}
+/* the fills are colours alone: a `background` shorthand resets background-clip to border-box, and these states outrank
+   the finger's rules below (0,3,0 over 0,2,0), so it would paint their clear 6px edge (a 44px disc beside Copy's 32 on
+   an iPad). The kit's own .u-ib:hover / .u-ib:active:not(:disabled) (unified.css, 0,3,0) do fill with the shorthand, so
+   the clip is said again above them (0,4,0): pressed or hovered under a finger, the disc stays 32. A mouse's has no
+   border, so the clip changes nothing there. */
+@media (hover:hover){.cbhd .u-ib:hover{color:var(--text);background-color:var(--step)}}
+.cbhd .u-ib:active,.cbhd .u-ib[aria-pressed="true"]{color:var(--text);background-color:var(--step)}
+.cbhd .u-ib:is(:hover,:active,[aria-pressed="true"]):not(:disabled){background-clip:padding-box}
+.cbhd .u-ib:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.cbc{margin:0;padding:0 12px 10px;overflow-x:auto;overflow-y:hidden;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre}
+/* wrapped: every line read whole in the block's width, nothing to scroll sideways */
+.cbk[data-wrap] .cbc{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}
+/* a finger: the head is the 44px its controls take, Run's painted pill stays 32 inside its 44px target (tablet-touch.css's
+   clear edge), and the 44px icons give it room enough beside them */
+.phn .cbhd{min-height:44px;padding-block:0;padding-inline:12px 4px}
+/* a 44px target, its painted disc 32 inside a clear 6px edge: the height of Run's painted pill beside it */
+.phn .cbhd .u-ib{box-sizing:border-box;width:44px;height:44px;border:6px solid transparent;background-clip:padding-box}
+.phn .cbhd .cbp{height:44px;padding-inline:10px;border-block:6px solid transparent;background-clip:padding-box;border-radius:16px/22px}
+.phn .cba>.u-ib+.cbp{margin-inline-start:0}
+@media (pointer:coarse){
+  .cbhd{min-height:44px;padding-block:0;padding-inline:12px 4px}
+  .cbhd .u-ib{box-sizing:border-box;width:44px;height:44px;border:6px solid transparent;background-clip:padding-box}
+  .cbhd .cbp{height:44px;padding-inline:10px;border-block:6px solid transparent;background-clip:padding-box;border-radius:16px/22px}
+  .cba>.u-ib+.cbp{margin-inline-start:0}
+}
+.cbk>.why{margin:0;padding:0 12px 10px}
+.cbk .jo{border-top:1px solid var(--line)}
+
+/* ------------------------------------------------------------ output of a command */
+.jo{display:grid;min-width:0;background:var(--ground)}
+.jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.jo.cpt .jop{max-height:220px}
+.jop:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.jop .er{color:var(--fault)}
+.jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;border-top:1px solid var(--line);font:500 12px/18px var(--pd-sans);color:var(--text-2)}
+.jos>.q{flex:1}
+.jst{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.jst.done{color:var(--sw-on)}
+.jst.failed,.jst.stopped{color:var(--fault)}
+.joa{display:flex;align-items:center;gap:4px;margin-left:auto}
+
+/* ANSI colours: the 16 named ones, per mode, readable on --ground. */
+:root{--a0:#5A5C54;--a1:#FF6B6B;--a2:#4FD18B;--a3:#E7C35A;--a4:#6AA8FF;--a5:#D78BFF;--a6:#4FD1D9;--a7:#D6D6D0;--a8:#8A8C83;--a9:#FF8F8F;--a10:#7BE3A9;--a11:#F2D67E;--a12:#93C0FF;--a13:#E5AEFF;--a14:#7BE3EA;--a15:#F4F4F1}
+:root[data-mode=paper]{--a0:#2A2B27;--a1:#C0182A;--a2:#15803D;--a3:#946200;--a4:#1D5FC2;--a5:#8E3AB8;--a6:#0E7C86;--a7:#5A5C54;--a8:#707269;--a9:#D9384A;--a10:#22894B;--a11:#A87200;--a12:#2A78D6;--a13:#A452CC;--a14:#13919C;--a15:#121311}
+.jop .f0{color:var(--a0)}.jop .f1{color:var(--a1)}.jop .f2{color:var(--a2)}.jop .f3{color:var(--a3)}.jop .f4{color:var(--a4)}.jop .f5{color:var(--a5)}.jop .f6{color:var(--a6)}.jop .f7{color:var(--a7)}
+.jop .f8{color:var(--a8)}.jop .f9{color:var(--a9)}.jop .f10{color:var(--a10)}.jop .f11{color:var(--a11)}.jop .f12{color:var(--a12)}.jop .f13{color:var(--a13)}.jop .f14{color:var(--a14)}.jop .f15{color:var(--a15)}
+.jop .b0{background:var(--a0)}.jop .b1{background:var(--a1)}.jop .b2{background:var(--a2)}.jop .b3{background:var(--a3)}.jop .b4{background:var(--a4)}.jop .b5{background:var(--a5)}.jop .b6{background:var(--a6)}.jop .b7{background:var(--a7)}
+.jop .b8{background:var(--a8)}.jop .b9{background:var(--a9)}.jop .b10{background:var(--a10)}.jop .b11{background:var(--a11)}.jop .b12{background:var(--a12)}.jop .b13{background:var(--a13)}.jop .b14{background:var(--a14)}.jop .b15{background:var(--a15)}
+.jop .bo{font-weight:700}.jop .di{opacity:.6}.jop .it{font-style:italic}.jop .ul{text-decoration:underline}
+
+/* ------------------------------------------------------------ the terminal drawer */
+.term{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;max-height:min(44vh,420px);min-height:160px;margin:0 12px 8px;border:1px solid var(--line);border-radius:12px;background:var(--ground);overflow:hidden}
+.trh{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-bottom:1px solid var(--line);color:var(--text-2)}
+.trt{flex:1;font:var(--t-name,600 13px/20px var(--pd-sans));color:var(--text)}
+.tra{display:flex;align-items:center;gap:4px}
+.trb{overflow:auto;min-height:0}
+.trj+.trj{border-top:1px solid var(--line)}
+.trc{display:flex;gap:8px;margin:0;padding:8px 12px 0;font:500 12.5px/19px var(--pd-mono);color:var(--text)}
+.trc::before{content:"$";color:var(--text-2)}
+.trj .jo{background:transparent}
+.trj .jos{border-top:0}
+.tri{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
+.tri input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);font:500 13px/20px var(--pd-mono);outline:none}
+.tri:focus-within{outline:2px solid var(--text);outline-offset:-2px}
+.trp{font:600 13px/20px var(--pd-mono);color:var(--text-2)}
+.trwy{margin:0;padding:0 12px 8px}
+
+/* ------------------------------------------------------------ references and comments on a message */
+.acs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px;padding:0;list-style:none;min-width:0}
+.acs.sent{margin:6px 0 0}
+.ach{display:inline-flex;align-items:center;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:999px;background:var(--control);color:var(--text)}
+.ach>.ib{width:26px;height:26px;margin-right:2px}
+.acb{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;padding:3px 4px 3px 10px;font:500 12px/18px var(--pd-sans);cursor:default}
+button.acb{cursor:pointer}
+button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:999px}
+.acs.sent .acb{padding-right:10px}
+.acw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:24ch}
+.acm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28ch;color:var(--text-2)}
+.chn .acw{font-family:var(--pd-mono);font-size:11.5px}
+/* A comment opened in place (thread/NoteEditCard.tsx): the chip takes the strip's whole width, a card rather than a
+   pill, the file's place kept above its words. */
+.ach.chn.is-editing{display:block;flex:1 1 100%;width:100%;box-sizing:border-box;padding:8px;border-radius:12px;background:var(--surf,var(--step))}
+/* Under a finger and on a phone: a chip in the composer's strip, its Remove and an open comment's controls are each a
+   44px target. The composer's strip alone: chips on a sent message (.acs.sent, its upload and its brief) keep their own
+   height and hit area. */
+@media (pointer:coarse){
+  .acs:not(.sent)>.ach:not(.is-editing),.acs:not(.sent)>.ach>.acb{min-height:44px}
+  .acs:not(.sent)>.ach>.ib{width:44px;height:44px;margin-right:0}
+}
+.phn .acs:not(.sent)>:is(.ach:not(.is-editing)),.phn .acs:not(.sent)>.ach>.acb{min-height:44px}
+.phn .acs:not(.sent)>.ach>.ib{width:44px;height:44px;margin-right:0}
+/* A sent message's chips keep their compact pill under a finger; the tap takes 44 through a clear band over it, and
+   wrapped rows stand far enough apart that one row's band never lies over the next's chip. */
+@media (pointer:coarse){
+  .acs.sent{row-gap:20px}
+  .acs.sent button.acb{position:relative}
+  .acs.sent button.acb::before{content:"";position:absolute;inset:50% 0 auto;height:44px;transform:translateY(-50%)}
+}
+.phn .acs.sent{row-gap:20px}
+.phn .acs.sent button.acb{position:relative}
+.phn .acs.sent button.acb::before{content:"";position:absolute;inset:50% 0 auto;height:44px;transform:translateY(-50%)}
+.anl{display:grid;gap:6px;margin:8px 0 0;padding:0;list-style:none}
+.anl li{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;align-items:baseline;gap:4px 10px;font:500 13px/20px var(--pd-sans);color:var(--text)}
+.anw{display:inline-flex;align-items:center;gap:6px;min-width:0;color:var(--text-2)}
+.anw code{font:500 11.5px/18px var(--pd-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32ch}
+.anx{min-width:0;overflow-wrap:anywhere}
+.comp.drop{box-shadow:0 0 0 2px var(--text);border-radius:14px}
+.dpo{box-shadow:0 0 0 2px var(--text)!important;border-radius:10px}
+:root[data-dragging=ref] .rail button:not(.npr){transition:box-shadow .12s}
+
+/* The comment box: one look wherever a comment is written. */
+.cmb{display:grid;gap:6px;margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.cmw{font:500 12px/18px var(--pd-mono);color:var(--text-2)}
+.cmb textarea{width:100%;box-sizing:border-box;min-height:44px;max-height:min(320px,calc(var(--app-h,100dvh) * .45));overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere;resize:vertical;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--control);color:var(--text);font:500 13px/20px var(--pd-sans)}
+.cmb textarea:focus-visible{outline:2px solid var(--text);outline-offset:0}
+.cma{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.cma .vb{margin-right:auto}
+
+/* Diff comments: the header toggle. */
+.chc{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+/* A note under a changed line: a check, a review comment, or a comment waiting in the draft. The library slots each into
+   its patch (light DOM), so they are styled here, by the page's tokens; a long link or hash breaks inside it. */
+.chg .pzn{padding:8px var(--pz-x,12px);font:var(--t-ui);color:var(--diffs-fg,var(--text));overflow-wrap:anywhere}
+.chg .pzn b{font-weight:600}
+.chg .pzn a{color:inherit}
+.chg .pzn.mine{display:flex;gap:8px;align-items:baseline;border-inline-start:2px solid var(--text-2)}
+.chg .pzn.mine span{flex:1;min-width:0;overflow-wrap:anywhere}
+.chg .pzn button{font:inherit;color:var(--text-2);background:none;border:0;padding:0 2px;cursor:pointer}
+.chg .pzn button:hover{color:var(--text)}
+.chg .pzn button:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
+.phn .chg .pzn button{min-width:44px;min-height:44px}
+@media (pointer:coarse){.chg .pzn button{min-width:44px;min-height:44px}}
+
+/* ------------------------------------------------------------ Review */
+/* Held to the window, whatever it shows: ui-sdk's dialog is a top-layer [popover], which the browser sizes to its
+   content (a wide picture or a long path would push Close and Done off a phone's screen). A column: the header, the
+   tools, the stage taking what is left, then the comment, the comments and the foot, each only when there. Its 24px
+   from each edge grows to clear the device's insets by 12px (an iPad's status bar and home indicator) and 16px at the
+   sides (a phone's notch on its side), each side its own, so an Android's one cutout is cleared too; 24px on a desktop. */
+.rvw .rvx{--rvw:1100px;--rv-t:max(24px,calc(var(--u-safe-t,0px) + 12px));--rv-b:max(24px,calc(var(--u-safe-b,0px) + 12px));--rv-l:max(24px,calc(var(--u-safe-l,0px) + 16px));--rv-r:max(24px,calc(var(--u-safe-r,0px) + 16px));position:fixed;inset:24px var(--rv-r) 24px var(--rv-l);top:calc(var(--vv-top,0px) + var(--rv-t));z-index:60;box-sizing:border-box;display:flex;flex-direction:column;width:min(var(--rvw),calc(100vw - var(--rv-l) - var(--rv-r)));max-width:calc(100vw - var(--rv-l) - var(--rv-r));height:calc(var(--app-h,100dvh) - var(--rv-t) - var(--rv-b));max-height:calc(var(--app-h,100dvh) - var(--rv-t) - var(--rv-b));margin:0 auto;border:1px solid var(--line);border-radius:16px;background:var(--ground);color:var(--text);overflow:hidden;box-shadow:0 24px 80px rgb(0 0 0/.35)}
+.rvw .rvx>:is(.rvh,.rvc,.rvft){flex:none}
+.rvh{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line)}
+.rvt{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-name,600 13px/20px var(--pd-sans))}
+.rvh .btn{display:inline-flex;align-items:center;gap:6px}
+/* The stage: what is left of the column, and the size a picture or a frame is fitted to (`cqw`/`cqh`). */
+.rvb{flex:1 1 auto;min-height:0;min-width:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);grid-auto-rows:auto;place-items:center;place-items:safe center;container-type:size;overflow:auto;overscroll-behavior:contain;padding:16px;background:color-mix(in srgb,var(--text) 4%,var(--ground))}
+/* Notes are ink, never orange: orange is the logo's alone. A pin has a hard 2px ring of the ground under it. */
+.rvn{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;width:20px;height:20px;border-radius:999px;background:var(--text);color:var(--ground);font:700 11px/1 var(--pd-sans);line-height:20px;box-shadow:0 0 0 2px var(--ground);pointer-events:none} /* taste-skill-ignore: the hard 2px ring on pins, the spec's one allowed exception */
+.rvn.pin{transform:translate(-50%,-100%);border-radius:999px 999px 999px 2px;rotate:-45deg}
+.rvpg{position:relative;width:100%;max-width:720px;justify-self:stretch;place-self:start center;padding:8px 4px}
+.rvpg.on{cursor:crosshair}
+.rvpg.on a{pointer-events:auto}
+.rvr{position:absolute;pointer-events:none;border:2px solid var(--text);border-radius:4px;background:color-mix(in srgb,var(--text) 6%,transparent);margin:-2px}
+.rvsk{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;width:100%;max-width:720px;margin-top:10px}
+.rvsk input[type=range]{flex:1;min-width:140px;accent-color:var(--text)}
+.rvc{margin:8px 16px}
+.rvl{flex:0 1 auto;min-height:0;margin:0;padding:8px 16px;max-height:24vh;overflow:auto;border-top:1px solid var(--line)}
+.rvln{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:999px;background:var(--text);color:var(--ground);font:700 10.5px/1 var(--pd-sans)}
+.rvft{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:8px 12px;border-top:1px solid var(--line)}
+.rvft .q{margin-right:auto}
+
+/* Files: a PDF or a video read there. */
+.fvpdf{display:block;width:100%;height:70vh;border:0;border-radius:8px;background:#fff}
+.fvr{display:flex;justify-content:center;margin:12px 0}
+.fvr .btn{display:inline-flex;align-items:center;gap:6px}
+.pgk{display:flex;align-items:baseline;gap:12px}
+.pgk h3{flex:1;min-width:0}
+.pgk .lk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+
+/* ------------------------------------------------------------ Read aloud */
+.plb.on{color:var(--text)}
+.pll{display:inline-flex;align-items:center;gap:8px;padding:2px 2px 2px 10px;border-radius:999px;background:var(--control);font:500 12px/18px var(--pd-sans);color:var(--text)}
+.pll .btn{padding-block:2px}
+
+/* ------------------------------------------------------------ phone width */
+@media (max-width:600px){
+  .viz{padding:10px 12px 8px;border-radius:10px}
+  .vtbl .vts{margin:0 -12px;padding:0 12px}
+  .vdn{grid-template-columns:minmax(0,1fr)}
+  .vdn svg{max-width:180px;margin:0 auto}
+  .term{margin:0 8px 8px;max-height:52vh}
+  .rvb{padding:8px}
+  .rvh .btn{padding-inline:10px}
+  .acw{max-width:16ch}
+  .acm{max-width:14ch}
+  .anl li{grid-template-columns:minmax(0,1fr) auto}
+  .anl li .anw{grid-column:1/-1}
+  .pgk{flex-wrap:wrap}
+}
+/* Review on a phone: the whole screen, clear of the notch, the rounded corners and the home bar; with the keys up, what
+   they leave, from where the visual viewport starts (`--app-h`, `--vv-top`, shell/viewport.ts). */
+@media (max-width:600px){
+  .rvw .rvx{inset:0;top:var(--vv-top,0px);width:100vw;max-width:100vw;height:var(--app-h,min(100%,100dvh));max-height:var(--app-h,min(100%,100dvh));margin:0;border:0;border-radius:0;box-shadow:none}
+  .rvh{padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left))}
+  /* Clear of the home bar, which the keyboard covers when it is up (`--kb`, shell/viewport.ts). */
+  .rvft{padding:8px max(12px,env(safe-area-inset-right)) max(8px,calc(var(--u-safe-b,0px) - var(--kb,0px))) max(12px,env(safe-area-inset-left))}
+}
+@media (forced-colors:active){
+  .vm,.vd{forced-color-adjust:none}
+}

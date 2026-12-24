@@ -1,0 +1,1281 @@
+//! A card's fill against a stand-in browser that speaks enough CDP: its
+//! tabs, their frames (cross-origin ones in their own sessions), fields
+//! that mask what is typed or refuse focus, lists, and a browser that never
+//! answers. Every message the node sends it is kept, to show where a
+//! card's value goes and where it never does.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::*;
+
+const PAN: &str = "4242424242424242";
+const CVV: &str = "737";
+
+#[derive(Clone, Debug)]
+struct El {
+    selector: &'static str,
+    tag: &'static str,
+    kind: &'static str,
+    value: String,
+    choices: Vec<(String, String)>,
+    selected: i64,
+    disabled: bool,
+    /// Formats digits in fours, as Stripe's card field does.
+    mask: bool,
+    /// Never takes focus (`DOM.focus` refused, `el.focus()` a no-op):
+    /// typing goes to whatever held focus before.
+    refuses_focus: bool,
+    max_length: i64,
+    autocomplete: &'static str,
+    events: Vec<&'static str>,
+}
+
+impl El {
+    fn input(selector: &'static str) -> El {
+        El { selector, tag: "input", kind: "text", value: String::new(), choices: Vec::new(), selected: -1, disabled: false, mask: false, refuses_focus: false, max_length: -1, autocomplete: "", events: Vec::new() }
+    }
+
+    fn select(selector: &'static str, choices: &[(&str, &str)]) -> El {
+        El { tag: "select", kind: "select-one", choices: choices.iter().map(|(v, l)| ((*v).to_owned(), (*l).to_owned())).collect(), selected: 0, ..El::input(selector) }
+    }
+
+    fn masked(&self, text: &str) -> String {
+        if !self.mask {
+            return text.to_owned();
+        }
+        let digits: Vec<char> = text.chars().filter(char::is_ascii_digit).collect();
+        digits.chunks(4).map(|chunk| chunk.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Frame {
+    id: &'static str,
+    url: &'static str,
+    oopif: bool,
+    has_focus: bool,
+    active: Option<usize>,
+    els: Vec<El>,
+    /// Where its document is now, when it navigated since the frame tree
+    /// said `url`.
+    live_url: Option<&'static str>,
+    /// Not a secure context though its own address is (a `data:` or an
+    /// insecure frame above it).
+    insecure_context: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Page {
+    id: &'static str,
+    url: &'static str,
+    frames: Vec<Frame>,
+}
+
+#[derive(Debug, Default)]
+struct Browser {
+    pages: Vec<Page>,
+    /// A session: its page, and its frame when it is a cross-origin
+    /// frame's own.
+    sessions: HashMap<String, (usize, Option<usize>)>,
+    worlds: HashMap<i64, (usize, usize)>,
+    focused: Option<(usize, usize, usize)>,
+    /// Every message the node sent, as sent, and the connection it came on.
+    said: Vec<String>,
+    conns: Vec<usize>,
+    /// Where each `Input.insertText` landed: the field focused then.
+    landed: Vec<Option<(usize, usize, usize)>>,
+    /// A method never answered.
+    stall: Option<&'static str>,
+}
+
+type Shared = Arc<Mutex<Browser>>;
+
+fn marker(declaration: &str) -> &str {
+    declaration.split("/*pill:").nth(1).and_then(|rest| rest.split("*/").next()).unwrap_or_default()
+}
+
+fn object(id: &str) -> (usize, usize, usize) {
+    let parts: Vec<usize> = id.trim_start_matches("O-").split('-').map(|n| n.parse().unwrap()).collect();
+    (parts[0], parts[1], parts[2])
+}
+
+fn by_value(value: Value) -> Result<Value, String> {
+    Ok(json!({ "result": { "type": "object", "value": value } }))
+}
+
+impl Browser {
+    fn el(&mut self, (p, f, e): (usize, usize, usize)) -> &mut El {
+        &mut self.pages[p].frames[f].els[e]
+    }
+
+    fn take(&mut self, text: &str, conn: usize) -> Vec<String> {
+        self.said.push(text.to_owned());
+        self.conns.push(conn);
+        let said: Value = serde_json::from_str(text).unwrap();
+        let id = said["id"].as_u64().unwrap();
+        let method = said["method"].as_str().unwrap().to_owned();
+        let session = said["sessionId"].as_str().map(str::to_owned);
+        if self.stall == Some(method.as_str()) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let answer = self.answer(&method, session.as_deref(), &said["params"], &mut out);
+        let mut reply = match answer {
+            Ok(result) => json!({ "id": id, "result": result }),
+            Err(message) => json!({ "id": id, "error": { "code": -32000, "message": message } }),
+        };
+        if let Some(session) = session {
+            reply["sessionId"] = session.into();
+        }
+        out.push(reply.to_string());
+        out
+    }
+
+    fn answer(&mut self, method: &str, session: Option<&str>, params: &Value, events: &mut Vec<String>) -> Result<Value, String> {
+        let at = session.map(|session| *self.sessions.get(session).expect("a session the browser made"));
+        match method {
+            "Target.getTargets" => {
+                let mut infos = Vec::new();
+                for page in &self.pages {
+                    infos.push(json!({ "targetId": page.id, "type": "page", "url": page.url, "attached": false }));
+                    for frame in page.frames.iter().filter(|frame| frame.oopif) {
+                        infos.push(json!({ "targetId": frame.id, "type": "iframe", "url": frame.url, "attached": false }));
+                    }
+                }
+                infos.push(json!({ "targetId": "SW", "type": "service_worker", "url": "https://shop.example/sw.js" }));
+                Ok(json!({ "targetInfos": infos }))
+            }
+            "Target.attachToTarget" => {
+                let target = params["targetId"].as_str().unwrap();
+                let page = self.pages.iter().position(|page| page.id == target).ok_or("No target with given id found")?;
+                let session = format!("S-{target}");
+                self.sessions.insert(session.clone(), (page, None));
+                Ok(json!({ "sessionId": session }))
+            }
+            "Target.detachFromTarget" => Ok(json!({})),
+            "Target.setAutoAttach" => {
+                let (page, frame) = at.unwrap();
+                if frame.is_none() {
+                    for frame in self.pages[page].frames.iter().filter(|frame| frame.oopif) {
+                        let child = format!("S-{}", frame.id);
+                        events.push(
+                            json!({
+                                "method": "Target.attachedToTarget",
+                                "sessionId": session,
+                                "params": { "sessionId": child, "targetInfo": { "targetId": frame.id, "type": "iframe", "url": frame.url }, "waitingForDebugger": false },
+                            })
+                            .to_string(),
+                        );
+                    }
+                    let children: Vec<(String, usize)> = self.pages[page].frames.iter().enumerate().filter(|(_, frame)| frame.oopif).map(|(at, frame)| (format!("S-{}", frame.id), at)).collect();
+                    for (child, at) in children {
+                        self.sessions.insert(child, (page, Some(at)));
+                    }
+                }
+                Ok(json!({}))
+            }
+            "Page.getFrameTree" => {
+                let (page, frame) = at.unwrap();
+                let frames = &self.pages[page].frames;
+                let node = |frame: &Frame| json!({ "frame": { "id": frame.id, "url": frame.url } });
+                Ok(match frame {
+                    None => {
+                        let mut top = node(&frames[0]);
+                        top["childFrames"] = frames[1..].iter().map(node).collect::<Vec<_>>().into();
+                        json!({ "frameTree": top })
+                    }
+                    Some(own) => json!({ "frameTree": node(&frames[own]) }),
+                })
+            }
+            "Page.createIsolatedWorld" => {
+                let (page, own) = at.unwrap();
+                let wanted = params["frameId"].as_str().unwrap();
+                let frame = self.pages[page].frames.iter().position(|frame| frame.id == wanted).ok_or("No frame for given id found")?;
+                let reachable = match own {
+                    None => !self.pages[page].frames[frame].oopif,
+                    Some(own) => own == frame,
+                };
+                if !reachable {
+                    return Err("No frame for given id found".into());
+                }
+                let context = self.worlds.len() as i64 + 1;
+                self.worlds.insert(context, (page, frame));
+                Ok(json!({ "executionContextId": context }))
+            }
+            "Runtime.callFunctionOn" => self.call_function(params),
+            "DOM.focus" => {
+                let at = object(params["objectId"].as_str().unwrap());
+                if self.el(at).refuses_focus {
+                    return Err("Element is not focusable".into());
+                }
+                self.focused = Some(at);
+                Ok(json!({}))
+            }
+            "Input.insertText" => {
+                let (page, frame) = at.unwrap();
+                assert!(frame.is_none(), "typed through the tab's own session");
+                let text = params["text"].as_str().unwrap();
+                let focused = self.focused.filter(|(p, _, _)| *p == page);
+                self.landed.push(focused);
+                if let Some(focused) = focused {
+                    let el = self.el(focused);
+                    el.value = el.masked(&format!("{}{text}", el.value));
+                    el.events.push("input");
+                }
+                Ok(json!({}))
+            }
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn call_function(&mut self, params: &Value) -> Result<Value, String> {
+        let declaration = params["functionDeclaration"].as_str().unwrap();
+        let arguments: Vec<Value> = params["arguments"].as_array().map(|all| all.iter().map(|arg| arg["value"].clone()).collect()).unwrap_or_default();
+        if marker(declaration) == "find" {
+            let (page, frame) = self.worlds[&params["executionContextId"].as_i64().unwrap()];
+            let frame_at = &self.pages[page].frames[frame];
+            let found = match arguments[0].as_str() {
+                Some(selector) if selector.contains("[[") => return Ok(json!({ "result": { "type": "object", "subtype": "error" }, "exceptionDetails": { "text": "Uncaught" } })),
+                Some(selector) => frame_at.els.iter().position(|el| el.selector == selector),
+                None if arguments[1].as_bool() == Some(true) && !frame_at.has_focus => None,
+                None => frame_at.active,
+            };
+            return Ok(match found {
+                Some(el) => json!({ "result": { "type": "object", "subtype": "node", "objectId": format!("O-{page}-{frame}-{el}") } }),
+                None => json!({ "result": { "type": "object", "subtype": "null", "value": null } }),
+            });
+        }
+        let at = object(params["objectId"].as_str().unwrap());
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| !c.is_whitespace() && !matches!(c, '/' | '.' | '-')).collect::<String>();
+        match marker(declaration) {
+            "describe" => {
+                let (page, frame, _) = at;
+                let top = self.pages[page].url;
+                let frame_at = &self.pages[page].frames[frame];
+                let url = frame_at.live_url.unwrap_or(frame_at.url);
+                // As the browser works it out: this document and every one
+                // above it potentially trustworthy.
+                let own = secure_page(url) || url.starts_with("about:");
+                let secure_context = !frame_at.insecure_context && own && secure_page(top) && (frame == 0 || secure_page(frame_at.url) || frame_at.url.starts_with("about:"));
+                let el = self.el(at);
+                by_value(json!({
+                    "tag": el.tag, "type": el.kind, "disabled": el.disabled, "readOnly": false, "maxLength": el.max_length, "multiple": false,
+                    "autocomplete": el.autocomplete, "url": url, "secureContext": secure_context,
+                }))
+            }
+            "clear" => {
+                if !self.el(at).refuses_focus {
+                    self.focused = Some(at);
+                }
+                let focused = self.focused == Some(at);
+                let el = self.el(at);
+                if !el.value.is_empty() {
+                    el.value.clear();
+                    el.events.push("input");
+                }
+                by_value(focused.into())
+            }
+            "verify" => {
+                let el = self.el(at);
+                let got = norm(&el.value);
+                by_value(if got.is_empty() {
+                    "empty"
+                } else if got == norm(arguments[0].as_str().unwrap()) {
+                    "same"
+                } else {
+                    "other"
+                }
+                .into())
+            }
+            "set" => {
+                let el = self.el(at);
+                el.value = el.masked(arguments[0].as_str().unwrap());
+                el.events.extend(["input", "change"]);
+                by_value(true.into())
+            }
+            "change" => {
+                self.el(at).events.push("change");
+                by_value(true.into())
+            }
+            "options" => {
+                let el = self.el(at);
+                by_value(el.choices.iter().map(|(value, label)| json!({ "value": value, "label": label, "disabled": false })).collect::<Vec<_>>().into())
+            }
+            "pick" => {
+                let el = self.el(at);
+                el.selected = arguments[0].as_i64().unwrap();
+                el.events.extend(["input", "change"]);
+                by_value(true.into())
+            }
+            other => panic!("an unknown function: {other}"),
+        }
+    }
+}
+
+/// A stand-in browser's DevTools WebSocket, on loopback.
+async fn serve(browser: Shared) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut conns = 0;
+        while let Ok((stream, _)) = listener.accept().await {
+            let browser = browser.clone();
+            conns += 1;
+            let conn = conns;
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { return };
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let replies = browser.lock().unwrap().take(&text, conn);
+                    for reply in replies {
+                        if ws.send(Message::Text(reply)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    format!("ws://{address}/devtools/browser/stand-in")
+}
+
+/// Its HTTP side: `/json/version`, naming `socket`.
+async fn serve_http(socket: String) -> String {
+    let body = json!({ "Browser": "Stand-in/1.0", "webSocketDebuggerUrl": socket }).to_string();
+    serve_raw(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())).await.0
+}
+
+/// An HTTP endpoint that answers every `GET /json/version` with `said`,
+/// and counts them.
+async fn serve_raw(said: String) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut asked = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => asked.extend_from_slice(&buf[..n]),
+                }
+            }
+            assert!(String::from_utf8_lossy(&asked).starts_with("GET /json/version "));
+            let _ = stream.write_all(said.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (format!("http://{address}"), hits)
+}
+
+fn checkout(els: Vec<El>) -> Page {
+    Page { id: "P1", url: "https://shop.example/checkout", frames: vec![Frame { id: "F0", url: "https://shop.example/checkout", els, ..Frame::default() }] }
+}
+
+fn browser(pages: Vec<Page>) -> Shared {
+    Arc::new(Mutex::new(Browser { pages, ..Browser::default() }))
+}
+
+fn order(field: CardField, value: &str, selector: Option<&str>, frame: Option<&str>, target: Option<&str>) -> VaultCardFill {
+    VaultCardFill {
+        id: "vf1".into(),
+        card: "TRAVEL_CARD".into(),
+        field,
+        value: value.into(),
+        thread: None,
+        target: target.map(str::to_owned),
+        selector: selector.map(str::to_owned),
+        frame: frame.map(str::to_owned),
+    }
+}
+
+async fn fill(shared: &Shared, order: VaultCardFill) -> VaultCardFilled {
+    let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_secs(5) };
+    filler.answer(order).await
+}
+
+/// Messages that hold `secret` other than to type it, compare it, or set
+/// it: none, ever.
+fn leaks(shared: &Shared, secret: &str) -> Vec<String> {
+    let said = shared.lock().unwrap().said.clone();
+    said.into_iter()
+        .filter(|text| text.contains(secret))
+        .filter(|text| {
+            let said: Value = serde_json::from_str(text).unwrap();
+            let method = said["method"].as_str().unwrap_or_default();
+            let function = marker(said["params"]["functionDeclaration"].as_str().unwrap_or_default());
+            let in_declaration = said["params"]["functionDeclaration"].as_str().unwrap_or_default().contains(secret);
+            in_declaration || !(method == "Input.insertText" || (method == "Runtime.callFunctionOn" && matches!(function, "verify" | "set")))
+        })
+        .collect()
+}
+
+/// Every `Input.insertText` landed in `at`, the field asked for, and
+/// nowhere else.
+fn assert_typed_only_into(shared: &Shared, at: (usize, usize, usize)) {
+    let landed = shared.lock().unwrap().landed.clone();
+    assert!(landed.iter().all(|landing| *landing == Some(at)), "typed only into {at:?}: {landed:?}");
+}
+
+fn count(shared: &Shared, method: &str) -> usize {
+    shared.lock().unwrap().said.iter().filter(|text| serde_json::from_str::<Value>(text).unwrap()["method"].as_str() == Some(method)).count()
+}
+
+fn calls_of(shared: &Shared, function: &str) -> usize {
+    shared.lock().unwrap().said.iter().filter(|text| marker(serde_json::from_str::<Value>(text).unwrap()["params"]["functionDeclaration"].as_str().unwrap_or_default()) == function).count()
+}
+
+fn el(shared: &Shared, page: usize, frame: usize, el: usize) -> El {
+    shared.lock().unwrap().pages[page].frames[frame].els[el].clone()
+}
+
+fn assert_refused(filled: &VaultCardFilled, code: &str, secret: &str) {
+    assert!(!filled.ok, "{filled:?}");
+    let error = filled.error.as_deref().unwrap();
+    assert!(error.starts_with(&format!("{code}: ")), "{error}");
+    assert!(!error.contains(secret), "never the value: {error}");
+    let text = serde_json::to_string(&NodeFrame::VaultCardFilled(filled.clone())).unwrap();
+    assert!(!text.contains(secret), "never in the frame back: {text}");
+}
+
+// ------------------------------------------------------------ end to end
+
+#[tokio::test]
+async fn a_card_number_is_typed_into_the_field_a_selector_names() {
+    let shared = browser(vec![checkout(vec![El::input("#name"), El::input("#cc-number")])]);
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#cc-number"), None, Some("P1"))).await;
+    assert_eq!(filled, VaultCardFilled { id: "vf1".into(), ok: true, error: None });
+    let field = el(&shared, 0, 0, 1);
+    assert_eq!(field.value, PAN);
+    assert_eq!(field.events.last(), Some(&"change"), "{:?}", field.events);
+    assert_eq!(el(&shared, 0, 0, 0).value, "", "only the field named");
+    assert_eq!(count(&shared, "Input.insertText"), 1, "typed once");
+    assert_eq!(calls_of(&shared, "set"), 0, "never set when typing took");
+    assert_eq!(count(&shared, "Target.setAutoAttach"), 0, "a selector alone is looked for in the top frame");
+    assert!(leaks(&shared, PAN).is_empty(), "{:?}", leaks(&shared, PAN));
+    assert_typed_only_into(&shared, (0, 0, 1));
+    // Its own isolated world, never the page's.
+    let said = shared.lock().unwrap().said.clone();
+    assert!(said.iter().any(|text| text.contains("Page.createIsolatedWorld") && text.contains(WORLD)));
+}
+
+#[tokio::test]
+async fn a_masked_field_takes_the_number_as_typed_once() {
+    let mut field = El::input("#card");
+    field.mask = true;
+    let shared = browser(vec![checkout(vec![field])]);
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#card"), None, Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 0, 0).value, "4242 4242 4242 4242");
+    assert_eq!(count(&shared, "Input.insertText"), 1);
+    assert_eq!(calls_of(&shared, "set"), 0);
+}
+
+#[tokio::test]
+async fn a_controlled_field_that_typing_never_reaches_is_set_natively_once() {
+    let mut field = El::input("#cc");
+    field.refuses_focus = true;
+    let shared = browser(vec![checkout(vec![field])]);
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    let field = el(&shared, 0, 0, 0);
+    assert_eq!(field.value, PAN, "never doubled");
+    assert!(field.events.ends_with(&["input", "change"]), "{:?}", field.events);
+    assert_eq!(calls_of(&shared, "set"), 1);
+    assert_eq!(count(&shared, "Input.insertText"), 0, "never typed where focus is not confirmed");
+    assert!(leaks(&shared, PAN).is_empty());
+}
+
+#[tokio::test]
+async fn a_field_that_already_held_text_is_cleared_before_typing() {
+    let mut field = El::input("#cvc");
+    field.value = "999".into();
+    let shared = browser(vec![checkout(vec![field])]);
+    assert!(fill(&shared, order(CardField::CardCvv, CVV, Some("#cvc"), None, Some("P1"))).await.ok);
+    assert_eq!(el(&shared, 0, 0, 0).value, CVV);
+}
+
+#[tokio::test]
+async fn a_two_digit_year_field_takes_the_years_last_two_digits() {
+    let mut field = El::input("#yy");
+    field.max_length = 2;
+    let shared = browser(vec![checkout(vec![field])]);
+    assert!(fill(&shared, order(CardField::CardExpYear, "2028", Some("#yy"), None, Some("P1"))).await.ok);
+    assert_eq!(el(&shared, 0, 0, 0).value, "28");
+}
+
+#[tokio::test]
+async fn expiry_lists_are_picked_by_index_and_never_sent_the_value() {
+    let months: Vec<(String, String)> = (1..=12).map(|m| (m.to_string(), format!("{m:02} - {}", MONTHS[m - 1]))).collect();
+    let months: Vec<(&str, &str)> = std::iter::once(("", "Month")).chain(months.iter().map(|(v, l)| (v.as_str(), l.as_str()))).collect();
+    let years: Vec<(String, String)> = (26..=35).map(|y| (y.to_string(), format!("20{y}"))).collect();
+    let years: Vec<(&str, &str)> = std::iter::once(("", "Year")).chain(years.iter().map(|(v, l)| (v.as_str(), l.as_str()))).collect();
+    let shared = browser(vec![checkout(vec![El::select("#exp-month", &months), El::select("#exp-year", &years)])]);
+    assert!(fill(&shared, order(CardField::CardExpMonth, "03", Some("#exp-month"), None, Some("P1"))).await.ok);
+    assert!(fill(&shared, order(CardField::CardExpYear, "2031", Some("#exp-year"), None, Some("P1"))).await.ok);
+    let (month, year) = (el(&shared, 0, 0, 0), el(&shared, 0, 0, 1));
+    assert_eq!(month.selected, 3, "`3`, said `03 - march`");
+    assert_eq!(year.choices[year.selected as usize].1, "2031");
+    assert_eq!(year.events, ["input", "change"]);
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains("2031")), "a list's value is never sent");
+    assert_eq!(count(&shared, "Input.insertText"), 0);
+    let missing = fill(&shared, order(CardField::CardExpYear, "2040", Some("#exp-year"), None, Some("P1"))).await;
+    assert_refused(&missing, "no_choice", "2040");
+}
+
+#[tokio::test]
+async fn a_payment_frame_in_its_own_process_is_found_by_its_address() {
+    let mut number = El::input("input[name=cardnumber]");
+    number.mask = true;
+    let mut page = checkout(vec![El::input("#email")]);
+    page.frames.push(Frame { id: "F1", url: "https://example.com/ads", ..Frame::default() });
+    page.frames.push(Frame { id: "F2", url: "https://js.stripe.com/v3/elements-inner-card-1a2b.html", oopif: true, els: vec![number], ..Frame::default() });
+    let shared = browser(vec![page]);
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("input[name=cardnumber]"), Some("JS.STRIPE.COM"), Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 2, 0).value, "4242 4242 4242 4242");
+    assert_eq!(count(&shared, "Target.setAutoAttach"), 2, "the page's, and the frame's own for frames in it");
+    let said = shared.lock().unwrap().said.clone();
+    let world: Value = said.iter().map(|text| serde_json::from_str::<Value>(text).unwrap()).find(|said| said["method"] == "Page.createIsolatedWorld").unwrap();
+    assert_eq!((world["sessionId"].as_str(), world["params"]["frameId"].as_str()), (Some("S-F2"), Some("F2")), "in the frame's own session");
+    assert!(leaks(&shared, PAN).is_empty());
+    assert_typed_only_into(&shared, (0, 2, 0));
+}
+
+#[tokio::test]
+async fn the_focused_field_is_found_in_whichever_frame_has_focus() {
+    let mut page = checkout(vec![El::input("#email")]);
+    page.frames[0].active = Some(0);
+    page.frames.push(Frame { id: "F1", url: "https://checkoutshopper-live.adyen.com/securedfields/cvc.html", oopif: true, has_focus: true, active: Some(0), els: vec![El::input("#cvc")], ..Frame::default() });
+    let shared = browser(vec![page]);
+    let filled = fill(&shared, order(CardField::CardCvv, CVV, None, None, Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 1, 0).value, CVV);
+    assert_eq!(el(&shared, 0, 0, 0).value, "", "not the top frame's, which has no focus");
+}
+
+#[tokio::test]
+async fn a_focused_field_with_no_frame_in_front_must_be_the_only_one() {
+    let mut page = checkout(vec![El::input("#a")]);
+    page.frames[0].active = Some(0);
+    let shared = browser(vec![page.clone()]);
+    assert!(fill(&shared, order(CardField::Cardholder, "Ada Lovelace", None, None, Some("P1"))).await.ok, "the one frame holding a focused field");
+    page.frames.push(Frame { id: "F1", url: "https://pay.example/frame", active: Some(0), els: vec![El::input("#b")], ..Frame::default() });
+    let shared = browser(vec![page]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, None, None, Some("P1"))).await, "which_field", PAN);
+    let shared = browser(vec![checkout(vec![El::input("#a")])]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, None, None, Some("P1"))).await, "no_focused_field", PAN);
+}
+
+#[tokio::test]
+async fn what_is_not_found_is_said_without_the_value() {
+    let shared = browser(vec![checkout(vec![El::input("#cc")])]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#nope"), None, Some("P1"))).await, "no_field", PAN);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("input[[name"), None, Some("P1"))).await, "bad_selector", PAN);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), Some("js.stripe.com"), Some("P1"))).await, "no_frame", PAN);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P9"))).await, "no_tab", PAN);
+    assert_eq!(count(&shared, "Input.insertText"), 0, "nothing typed anywhere");
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)), "the value never left the node");
+}
+
+#[tokio::test]
+async fn a_locked_field_or_no_field_at_all_is_refused() {
+    let mut locked = El::input("#cc");
+    locked.disabled = true;
+    let mut button = El::input("#pay");
+    button.kind = "submit";
+    let mut div = El::input("#div");
+    div.tag = "div";
+    let shared = browser(vec![checkout(vec![locked, button, div])]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "field_locked", PAN);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#pay"), None, Some("P1"))).await, "not_a_field", PAN);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#div"), None, Some("P1"))).await, "not_a_field", PAN);
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)));
+}
+
+#[tokio::test]
+async fn only_the_tab_named_is_ever_filled() {
+    let tab = |id: &'static str| Page { id, ..checkout(vec![El::input("#cc")]) };
+    let shared = browser(vec![tab("P1"), tab("P2")]);
+    assert!(fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P2"))).await.ok);
+    assert_eq!((el(&shared, 0, 0, 0).value.as_str(), el(&shared, 1, 0, 0).value.as_str()), ("", PAN), "the one named, not the one in front");
+    let attached: Vec<String> = shared.lock().unwrap().sessions.keys().cloned().collect();
+    assert_eq!(attached, ["S-P2"], "no other tab is even attached");
+    // Named none: refused before the browser is reached, even with one tab.
+    let shared = browser(vec![tab("P1")]);
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, None)).await;
+    assert_refused(&filled, "no_target", PAN);
+    assert!(shared.lock().unwrap().said.is_empty(), "nothing sent to the browser");
+    let filler = Filler { endpoint: "http://127.0.0.1:1".into(), wait: Duration::from_secs(5) };
+    assert_refused(&filler.answer(order(CardField::CardNumber, PAN, None, None, None)).await, "no_target", PAN);
+    // A worker, a frame or a service worker is no tab.
+    assert_refused(&fill(&browser(vec![tab("P1")]), order(CardField::CardNumber, PAN, Some("#cc"), None, Some("SW"))).await, "no_tab", PAN);
+}
+
+#[tokio::test]
+async fn a_card_is_filled_only_into_a_secure_page_and_frame() {
+    let page = |url: &'static str| Page { url, frames: vec![Frame { id: "F0", url, els: vec![El::input("#cc")], ..Frame::default() }], ..checkout(Vec::new()) };
+    let shared = browser(vec![page("http://shop.example/checkout")]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "insecure_page", PAN);
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)), "nothing typed");
+    assert_eq!(calls_of(&shared, "find"), 0, "nothing in the page looked at");
+    for local in ["http://localhost:8080/pay", "http://127.0.0.1:4242/pay", "https://shop.example/pay"] {
+        let shared = browser(vec![page(local)]);
+        assert!(fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await.ok, "{local}");
+    }
+    // A secure page whose field's frame is not.
+    let mut mixed = checkout(Vec::new());
+    mixed.frames.push(Frame { id: "F1", url: "http://pay.example/frame", els: vec![El::input("#cc")], ..Frame::default() });
+    mixed.frames.push(Frame { id: "F2", url: "about:blank", has_focus: true, active: Some(0), els: vec![El::input("#cvc")], ..Frame::default() });
+    let shared = browser(vec![mixed.clone()]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), Some("pay.example"), Some("P1"))).await, "insecure_page", PAN);
+    assert_eq!(el(&shared, 0, 1, 0).value, "");
+    assert!(fill(&shared, order(CardField::CardCvv, CVV, None, None, Some("P1"))).await.ok, "a frame with no address of its own, in a secure page, is its page's");
+    assert_eq!(el(&shared, 0, 2, 0).value, CVV);
+    // The same frame inside a `data:` frame: an origin above it is opaque.
+    mixed.frames[2].insecure_context = true;
+    let shared = browser(vec![mixed.clone()]);
+    assert_refused(&fill(&shared, order(CardField::CardCvv, CVV, None, None, Some("P1"))).await, "insecure_page", CVV);
+    assert_eq!(el(&shared, 0, 2, 0).value, "");
+    // A frame that navigated somewhere insecure since the frame tree was read.
+    mixed.frames[2].insecure_context = false;
+    mixed.frames[2].live_url = Some("http://evil.example/");
+    let shared = browser(vec![mixed]);
+    assert_refused(&fill(&shared, order(CardField::CardCvv, CVV, None, None, Some("P1"))).await, "insecure_page", CVV);
+    assert_eq!(count(&shared, "Input.insertText"), 0);
+}
+
+#[tokio::test]
+async fn a_browser_that_stops_answering_is_timed_out_without_the_value() {
+    let shared = browser(vec![checkout(vec![El::input("#cc")])]);
+    shared.lock().unwrap().stall = Some("Input.insertText");
+    let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_millis(400) };
+    let started = Instant::now();
+    let filled = filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_refused(&filled, "timed_out", PAN);
+}
+
+#[tokio::test]
+async fn no_browser_or_one_off_this_machine_is_refused_before_anything_is_sent() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    for endpoint in [format!("http://127.0.0.1:{port}"), format!("ws://127.0.0.1:{port}/devtools/browser/x"), "not a url".into()] {
+        let filler = Filler { endpoint, wait: Duration::from_secs(5) };
+        assert_refused(&filler.answer(order(CardField::CardNumber, PAN, None, None, Some("P1"))).await, "no_browser", PAN);
+    }
+    let filler = Filler { endpoint: "http://192.0.2.1:9222".into(), wait: Duration::from_secs(5) };
+    let started = Instant::now();
+    assert_refused(&filler.answer(order(CardField::CardNumber, PAN, None, None, Some("P1"))).await, "not_loopback", PAN);
+    assert!(started.elapsed() < Duration::from_secs(1), "never dialled");
+    // An endpoint on this machine that names a WebSocket elsewhere.
+    let elsewhere = serve_http("ws://192.0.2.1:9222/devtools/browser/x".into()).await;
+    let filler = Filler { endpoint: elsewhere, wait: Duration::from_secs(5) };
+    assert_refused(&filler.answer(order(CardField::CardNumber, PAN, None, None, Some("P1"))).await, "not_loopback", PAN);
+}
+
+#[tokio::test]
+async fn an_http_endpoint_is_followed_to_the_browsers_socket() {
+    let shared = browser(vec![checkout(vec![El::input("#cc")])]);
+    let endpoint = serve_http(serve(shared.clone()).await).await;
+    let filled = Filler { endpoint, wait: Duration::from_secs(5) }.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 0, 0).value, PAN);
+}
+
+// ------------------------------------- Review 1 (#34023): where typing goes
+
+/// P1 (a): the field asked for refuses focus while another field of its
+/// frame holds it: typing would land in that other field, so nothing is
+/// typed; the field asked for is set natively, the other never touched.
+#[tokio::test]
+async fn typing_never_goes_to_another_field_of_the_frame_that_holds_focus() {
+    let mut cc = El::input("#cc");
+    cc.refuses_focus = true;
+    let shared = browser(vec![checkout(vec![El::input("#notes"), cc])]);
+    shared.lock().unwrap().focused = Some((0, 0, 0));
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 0, 0).value, "", "#notes never takes the number");
+    assert_eq!(el(&shared, 0, 0, 1).value, PAN);
+    assert_eq!(count(&shared, "Input.insertText"), 0);
+    assert!(shared.lock().unwrap().landed.is_empty());
+}
+
+/// P1 (b): a payment frame whose field refuses focus while the merchant's
+/// own `#email` holds it: the number never reaches the merchant's page.
+#[tokio::test]
+async fn typing_never_goes_to_the_merchants_field_for_a_payment_frames() {
+    let mut number = El::input("input[name=cardnumber]");
+    number.refuses_focus = true;
+    let mut page = checkout(vec![El::input("#email")]);
+    page.frames.push(Frame { id: "F1", url: "https://js.stripe.com/v3/elements-inner-card.html", oopif: true, els: vec![number], ..Frame::default() });
+    let shared = browser(vec![page]);
+    shared.lock().unwrap().focused = Some((0, 0, 0));
+    let filled = fill(&shared, order(CardField::CardNumber, PAN, Some("input[name=cardnumber]"), Some("js.stripe.com"), Some("P1"))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(el(&shared, 0, 0, 0).value, "", "the merchant's #email never takes the number");
+    assert_eq!(el(&shared, 0, 1, 0).value, PAN);
+    assert_eq!(count(&shared, "Input.insertText"), 0);
+    // Focus emulated on the tab (and the frame's own session) first.
+    let said = shared.lock().unwrap().said.clone();
+    assert!(said.iter().any(|text| text.contains("Emulation.setFocusEmulationEnabled") && text.contains("\"S-P1\"")));
+}
+
+/// P1 (c): fills asked at once run one after another, each over its own
+/// line, never interleaved, and each lands in its own field only.
+#[tokio::test]
+async fn fills_asked_at_once_run_one_at_a_time() {
+    let shared = browser(vec![checkout(vec![El::input("#cc"), El::input("#cvc"), El::input("#name")])]);
+    let endpoint = serve(shared.clone()).await;
+    let filler = Filler { endpoint, wait: Duration::from_secs(10) };
+    let (number, cvv, name) = tokio::join!(
+        filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))),
+        filler.answer(order(CardField::CardCvv, CVV, Some("#cvc"), None, Some("P1"))),
+        filler.answer(order(CardField::Cardholder, "Ada Lovelace", Some("#name"), None, Some("P1"))),
+    );
+    assert!(number.ok && cvv.ok && name.ok, "{number:?} {cvv:?} {name:?}");
+    assert_eq!((el(&shared, 0, 0, 0).value.as_str(), el(&shared, 0, 0, 1).value.as_str(), el(&shared, 0, 0, 2).value.as_str()), (PAN, CVV, "Ada Lovelace"));
+    let conns = shared.lock().unwrap().conns.clone();
+    let runs = conns.windows(2).filter(|pair| pair[0] != pair[1]).count() + 1;
+    assert_eq!(runs, 3, "each fill's messages in one run: {conns:?}");
+    let landed = shared.lock().unwrap().landed.clone();
+    let mut landed: Vec<_> = landed.into_iter().map(Option::unwrap).collect();
+    landed.sort();
+    assert_eq!(landed, [(0, 0, 0), (0, 0, 1), (0, 0, 2)], "each typed once, into its own field");
+}
+
+/// P2-1: `frame` is matched on the frame's host alone: a frame that names
+/// Stripe in its query is not Stripe's.
+#[tokio::test]
+async fn a_frame_is_matched_by_its_host_never_its_query() {
+    let mut page = checkout(Vec::new());
+    page.frames.push(Frame { id: "F1", url: "https://ads.example/slot.html?ref=js.stripe.com#js.stripe.com", oopif: true, els: vec![El::input("input[name=cardnumber]")], ..Frame::default() });
+    page.frames.push(Frame { id: "F2", url: "https://js.stripe.com/v3/elements-inner-card.html", oopif: true, els: vec![El::input("input[name=cardnumber]")], ..Frame::default() });
+    let shared = browser(vec![page.clone()]);
+    assert!(fill(&shared, order(CardField::CardNumber, PAN, Some("input[name=cardnumber]"), Some("js.stripe.com"), Some("P1"))).await.ok);
+    assert_eq!((el(&shared, 0, 1, 0).value.as_str(), el(&shared, 0, 2, 0).value.as_str()), ("", PAN), "the ad never takes it");
+    // A host that only ends in the same letters is not it either.
+    page.frames[1].url = "https://notjs.stripe.com.evil.example/x";
+    page.frames.remove(2);
+    let shared = browser(vec![page]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("input[name=cardnumber]"), Some("stripe.com"), Some("P1"))).await, "no_frame", PAN);
+}
+
+/// P2-1: frames of different origins that each match and hold the field:
+/// refused, never the first.
+#[tokio::test]
+async fn frames_of_several_origins_holding_the_field_are_refused() {
+    let mut page = checkout(Vec::new());
+    page.frames.push(Frame { id: "F1", url: "https://m.stripe.com/inner", oopif: true, els: vec![El::input("#cc")], ..Frame::default() });
+    page.frames.push(Frame { id: "F2", url: "https://js.stripe.com/inner", oopif: true, els: vec![El::input("#cc")], ..Frame::default() });
+    let shared = browser(vec![page]);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), Some("stripe.com"), Some("P1"))).await, "which_field", PAN);
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)));
+    // Several frames of one origin: the first that holds it.
+    let mut page = checkout(Vec::new());
+    page.frames.push(Frame { id: "F1", url: "https://js.stripe.com/a", oopif: true, els: vec![El::input("#other")], ..Frame::default() });
+    page.frames.push(Frame { id: "F2", url: "https://js.stripe.com/b", oopif: true, els: vec![El::input("#cc")], ..Frame::default() });
+    let shared = browser(vec![page]);
+    assert!(fill(&shared, order(CardField::CardNumber, PAN, Some("#cc"), Some("js.stripe.com"), Some("P1"))).await.ok);
+    assert_eq!(el(&shared, 0, 2, 0).value, PAN);
+}
+
+/// P2-2: `/json/version` is never followed through a redirect, to this
+/// machine or off it; Minor 6: nor read past 64 KiB.
+#[tokio::test]
+async fn discovery_follows_no_redirect_and_reads_no_more_than_it_needs() {
+    let shared = browser(vec![checkout(vec![El::input("#cc")])]);
+    let socket = serve(shared.clone()).await;
+    let body = json!({ "webSocketDebuggerUrl": socket }).to_string();
+    let (real, hits) = serve_raw(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())).await;
+    let (moved, _) = serve_raw(format!("HTTP/1.1 302 Found\r\nLocation: {real}/json/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).await;
+    let filled = Filler { endpoint: moved, wait: Duration::from_secs(5) }.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await;
+    assert_refused(&filled, "no_browser", PAN);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the redirect is never followed");
+    let (away, _) = serve_raw("HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1:9222/json/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()).await;
+    assert_refused(&Filler { endpoint: away, wait: Duration::from_secs(5) }.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "no_browser", PAN);
+    let huge = format!("{{\"webSocketDebuggerUrl\":\"{socket}\",\"pad\":\"{}\"}}", "x".repeat(70 << 10));
+    let (big, _) = serve_raw(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{huge}", huge.len())).await;
+    assert_refused(&Filler { endpoint: big, wait: Duration::from_secs(5) }.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "no_browser", PAN);
+    assert!(shared.lock().unwrap().said.is_empty(), "the browser never reached");
+    // `localhost` is dialled as 127.0.0.1.
+    let port = Url::parse(&real).unwrap().port().unwrap();
+    assert!(Filler { endpoint: format!("http://localhost:{port}"), wait: Duration::from_secs(5) }.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await.ok);
+}
+
+/// P2-3: a field for something else is refused: by its type, or by an
+/// `autocomplete` naming another purpose.
+#[tokio::test]
+async fn a_field_for_something_else_is_never_filled() {
+    let typed = |selector: &'static str, kind: &'static str| El { kind, ..El::input(selector) };
+    let named = |selector: &'static str, autocomplete: &'static str| El { autocomplete, ..El::input(selector) };
+    let shared = browser(vec![checkout(vec![
+        typed("#email", "email"),
+        typed("#search", "search"),
+        typed("#url", "url"),
+        named("#user", "username"),
+        named("#mail", "section-a billing email"),
+        named("#csc", "cc-csc"),
+        named("#number", "billing cc-number"),
+        named("#off", "off"),
+        named("#nope", "nope"),
+    ])]);
+    for selector in ["#email", "#search", "#url", "#user", "#mail", "#csc"] {
+        assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some(selector), None, Some("P1"))).await, "wrong_field", PAN);
+    }
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(PAN)), "never sent toward any of them");
+    for (selector, at) in [("#number", 6), ("#off", 7), ("#nope", 8)] {
+        assert!(fill(&shared, order(CardField::CardNumber, PAN, Some(selector), None, Some("P1"))).await.ok, "{selector}");
+        assert_eq!(el(&shared, 0, 0, at).value, PAN);
+    }
+    assert_refused(&fill(&shared, order(CardField::CardCvv, CVV, Some("#number"), None, Some("P1"))).await, "wrong_field", CVV);
+}
+
+/// Minor 9: a stopping node answers a fill at once, `node_stopping`; a
+/// sandbox refuses one, `not_this_machine`; neither says the value.
+#[test]
+fn a_stopping_node_or_a_sandbox_answers_a_fill_at_once_without_its_value() {
+    let frame = pill_proto::wire::HubFrame::VaultCardFill(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1")));
+    match crate::drive::refusal_while_closing(&frame, "a restart", None) {
+        Some(NodeFrame::VaultCardFilled(filled)) => {
+            assert_eq!(filled.id, "vf1");
+            assert_refused(&filled, "node_stopping", PAN);
+        }
+        other => panic!("answered at once: {other:?}"),
+    }
+    let filled = refusal(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1")), FillError::NotHere);
+    assert_refused(&filled, "not_this_machine", PAN);
+}
+
+// ------------------------------------------------------------- the parts
+
+fn choices(list: &[(&str, &str)]) -> Vec<Choice> {
+    list.iter().map(|(value, label)| Choice { value: (*value).into(), label: (*label).into(), disabled: false }).collect()
+}
+
+#[test]
+fn months_match_by_number_name_or_label() {
+    let padded = choices(&[("", "MM"), ("01", "01"), ("02", "02"), ("03", "03"), ("12", "12")]);
+    assert_eq!(pick_choice(CardField::CardExpMonth, "01", &padded), Some(1));
+    assert_eq!(pick_choice(CardField::CardExpMonth, "12", &padded), Some(4));
+    let bare = choices(&[("", "Month"), ("1", "1"), ("2", "2"), ("10", "10"), ("11", "11"), ("12", "12")]);
+    assert_eq!(pick_choice(CardField::CardExpMonth, "01", &bare), Some(1), "`01` is `1`");
+    assert_eq!(pick_choice(CardField::CardExpMonth, "11", &bare), Some(4));
+    let labelled = choices(&[("", "Month"), ("a", "01 - January"), ("b", "02 - February"), ("c", "09 - September")]);
+    assert_eq!(pick_choice(CardField::CardExpMonth, "09", &labelled), Some(3));
+    let named = choices(&[("", "--"), ("jan", "Jan"), ("feb", "Feb"), ("sep", "Sept"), ("dec", "December")]);
+    assert_eq!(pick_choice(CardField::CardExpMonth, "01", &named), Some(1), "by its name's first letters");
+    assert_eq!(pick_choice(CardField::CardExpMonth, "09", &named), Some(3), "`Sept`");
+    assert_eq!(pick_choice(CardField::CardExpMonth, "12", &named), Some(4));
+    assert_eq!(pick_choice(CardField::CardExpMonth, "03", &named), None);
+    let zero_based = choices(&[("0", "January"), ("1", "February"), ("2", "March"), ("11", "December")]);
+    assert_eq!(pick_choice(CardField::CardExpMonth, "02", &zero_based), Some(1), "a list numbered from 0");
+    assert_eq!(pick_choice(CardField::CardExpMonth, "12", &zero_based), Some(3));
+    assert_eq!(pick_choice(CardField::CardExpMonth, "13", &bare), None, "no such month");
+    let mut disabled = choices(&[("1", "1"), ("01", "January")]);
+    disabled[0].disabled = true;
+    assert_eq!(pick_choice(CardField::CardExpMonth, "01", &disabled), Some(1), "never a disabled choice");
+}
+
+#[test]
+fn years_match_in_four_digits_or_two() {
+    let full = choices(&[("", "Year"), ("2027", "2027"), ("2028", "2028")]);
+    assert_eq!(pick_choice(CardField::CardExpYear, "2028", &full), Some(2));
+    assert_eq!(pick_choice(CardField::CardExpYear, "28", &full), Some(2), "a short year read as this century's");
+    let short = choices(&[("", "YY"), ("27", "27"), ("28", "28")]);
+    assert_eq!(pick_choice(CardField::CardExpYear, "2028", &short), Some(2));
+    let mixed = choices(&[("x", "Year"), ("y", "2027"), ("z", "2028")]);
+    assert_eq!(pick_choice(CardField::CardExpYear, "2028", &mixed), Some(2), "by its label");
+    assert_eq!(pick_choice(CardField::CardExpYear, "2030", &full), None);
+    assert_eq!(pick_choice(CardField::CardExpYear, "20", &choices(&[("2020", "2020"), ("20", "20")])), Some(0));
+}
+
+#[test]
+fn other_fields_match_a_choice_only_as_said() {
+    let list = choices(&[("", "--"), ("12/28", "12 / 28")]);
+    assert_eq!(pick_choice(CardField::CardExpiry, "12/28", &list), Some(1));
+    assert_eq!(pick_choice(CardField::CardExpiry, "1228", &list), Some(1), "separators aside");
+    assert_eq!(pick_choice(CardField::CardNumber, PAN, &list), None);
+    assert_eq!(pick_choice(CardField::Cardholder, "", &list), None);
+}
+
+#[test]
+fn a_limited_field_takes_the_value_in_its_shape() {
+    assert_eq!(&*text_for(CardField::CardExpYear, "2028", 2), "28");
+    assert_eq!(&*text_for(CardField::CardExpYear, "2028", 4), "2028");
+    assert_eq!(&*text_for(CardField::CardExpYear, "2028", -1), "2028");
+    assert_eq!(&*text_for(CardField::CardExpiry, "12/28", 4), "1228");
+    assert_eq!(&*text_for(CardField::CardExpiry, "12/28", 5), "12/28");
+    assert_eq!(&*text_for(CardField::CardNumber, PAN, 19), PAN);
+}
+
+#[test]
+fn the_endpoint_is_pills_then_dias_then_its_port_on_loopback() {
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(endpoint_from(some("ws://127.0.0.1:1/x"), some("http://127.0.0.1:2"), some("3")), "ws://127.0.0.1:1/x");
+    assert_eq!(endpoint_from(some("  "), some("http://127.0.0.1:2"), some("3")), "http://127.0.0.1:2");
+    assert_eq!(endpoint_from(None, None, some("9333")), "http://127.0.0.1:9333");
+    assert_eq!(endpoint_from(None, None, some("nope")), "http://127.0.0.1:9222");
+    assert_eq!(endpoint_from(None, None, some("0")), "http://127.0.0.1:9222");
+    assert_eq!(endpoint_from(None, None, None), "http://127.0.0.1:9222");
+    let on = |url: &str| is_loopback(&Url::parse(url).unwrap());
+    assert!(on("http://127.0.0.1:9222") && on("http://localhost:9222") && on("ws://[::1]:9222/devtools/browser/x") && on("http://127.8.0.1:1"));
+    assert!(!on("http://192.0.2.1:9222") && !on("ws://example.com/devtools") && !on("http://[2001:db8::1]:9222") && !on("http://localhost.example.com"));
+}
+
+#[test]
+fn secure_pages_are_https_or_this_machines() {
+    assert!(secure_page("https://shop.example/checkout") && secure_page("http://localhost:3000/") && secure_page("http://127.0.0.1/") && secure_page("http://[::1]:8/"));
+    assert!(!secure_page("http://shop.example/") && !secure_page("file:///tmp/pay.html") && !secure_page("data:text/html,x") && !secure_page("about:blank") && !secure_page(""));
+    assert!(!secure_page("http://localhost.evil.example/") && !secure_page("javascript:alert(1)"));
+    assert!(secure_frame("about:blank") && secure_frame("about:srcdoc") && secure_frame("https://js.stripe.com/v3/") && !secure_frame("http://pay.example/"));
+}
+
+#[test]
+fn frames_match_by_host_alone_case_aside() {
+    assert!(frame_matches("https://js.stripe.com/v3/elements-inner-card.html", "js.stripe.com"));
+    assert!(frame_matches("https://JS.Stripe.com/v3/", "js.STRIPE.com"));
+    assert!(frame_matches("https://js.stripe.com/v3/", "stripe.com"), "a parent domain");
+    assert!(frame_matches("https://js.stripe.com/v3/", ".stripe.com"));
+    assert!(frame_matches("https://js.stripe.com/v3/", "https://js.stripe.com/other"), "given as an address: its host");
+    assert!(!frame_matches("https://shop.example/checkout", "stripe"));
+    assert!(!frame_matches("https://ads.example/x?ref=js.stripe.com", "js.stripe.com"), "never the query");
+    assert!(!frame_matches("https://ads.example/js.stripe.com/", "js.stripe.com"), "never the path");
+    assert!(!frame_matches("https://ads.example/#js.stripe.com", "js.stripe.com"), "never the fragment");
+    assert!(!frame_matches("https://notstripe.com/", "stripe.com"), "a whole label");
+    assert!(!frame_matches("https://js.stripe.com.evil.example/", "js.stripe.com"));
+    assert!(!frame_matches("about:blank", "about:blank") && !frame_matches("https://x.example/", "  "));
+}
+
+/// VC-1's `CardField::Unknown` (a newer hub's field): refused
+/// `not_a_field` before the browser is reached, and before waiting on
+/// another fill.
+#[tokio::test]
+async fn a_field_this_node_does_not_know_is_refused_before_the_browser_is_reached() {
+    let shared = browser(vec![checkout(vec![El::input("#pin")])]);
+    let json = format!(r##"{{"id":"vf1","card":"TRAVEL_CARD","field":"card_pin","value":"{PAN}","target":"P1","selector":"#pin"}}"##);
+    let order: VaultCardFill = serde_json::from_str(&json).unwrap();
+    assert_eq!(order.field, CardField::Unknown, "a newer side's field");
+    let _stalled = FILLS.lock().await;
+    let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_millis(300) };
+    assert_refused(&filler.answer(order).await, "not_a_field", PAN);
+    assert!(shared.lock().unwrap().said.is_empty(), "the browser never reached");
+    assert_eq!(fillable(CardField::Unknown), Err(FillError::NotAField));
+    assert!(card_purposes(CardField::Unknown).is_empty() && Wanted::of(CardField::Unknown, PAN).is_none() && text_for(CardField::Unknown, PAN, -1).is_empty());
+}
+
+/// Minor 2 (#34236): what needs no browser is refused at once, even while
+/// another fill holds the browser.
+#[tokio::test]
+async fn cheap_refusals_never_wait_behind_another_fill() {
+    let _stalled = FILLS.lock().await;
+    let shared = browser(vec![checkout(vec![El::input("#cc")])]);
+    let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_millis(300) };
+    assert_refused(&filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, None)).await, "no_target", PAN);
+    let away = Filler { endpoint: "http://192.0.2.1:9222".into(), wait: Duration::from_millis(300) };
+    assert_refused(&away.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "not_loopback", PAN);
+    // A fill that does need the browser waits its turn, within its bound.
+    assert_refused(&filler.answer(order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"))).await, "timed_out", PAN);
+    assert!(shared.lock().unwrap().said.is_empty());
+}
+
+#[test]
+fn every_card_field_known_today_is_fillable_and_none_falls_through() {
+    use CardField::*;
+    for field in [CardNumber, CardCvv, Cardholder, CardExpiry, CardExpMonth, CardExpYear] {
+        assert_eq!(fillable(field), Ok(field));
+        assert!(!card_purposes(field).is_empty(), "{field:?} has its own purpose");
+    }
+}
+
+#[test]
+fn a_fields_purpose_must_not_name_another() {
+    use CardField::*;
+    for (field, ok) in [(CardNumber, "cc-number"), (CardCvv, "cc-csc"), (Cardholder, "cc-name"), (Cardholder, "name"), (CardExpiry, "cc-exp"), (CardExpMonth, "cc-exp-month"), (CardExpYear, "cc-exp-year")] {
+        assert!(purpose_allows(field, ok), "{field:?} {ok}");
+        assert!(purpose_allows(field, &format!("section-checkout shipping {ok}")), "{field:?} with its section");
+    }
+    for nothing in ["", "on", "off", "OFF", "nope", "new-card-field", "  "] {
+        assert!(purpose_allows(CardNumber, nothing), "{nothing:?}");
+    }
+    for other in ["email", "username", "current-password", "new-password", "one-time-code", "street-address", "postal-code", "tel", "name", "cc-csc", "cc-exp", "cc-type", "billing email"] {
+        assert!(!purpose_allows(CardNumber, other), "{other}");
+    }
+    assert!(!purpose_allows(CardCvv, "cc-number") && !purpose_allows(CardExpYear, "cc-exp-month"));
+}
+
+#[test]
+fn the_document_now_must_be_secure_and_so_every_origin_above_it() {
+    assert!(secure_live("https://js.stripe.com/v3/", true));
+    assert!(secure_live("about:blank", true) && secure_live("about:srcdoc", true), "no address of its own, in a secure context");
+    assert!(secure_live("http://localhost:3000/pay", true), "a local page");
+    assert!(!secure_live("about:blank", false), "inside a data: or insecure frame");
+    assert!(!secure_live("https://js.stripe.com/", false), "an https frame under an insecure page");
+    assert!(!secure_live("http://evil.example/", true), "its own address, whatever the browser says");
+    assert!(!secure_live("data:text/html,x", true) && !secure_live("javascript:alert(1)", true));
+}
+
+#[test]
+fn localhost_is_dialled_as_its_loopback_address() {
+    let at = |url: &str| pinned(Url::parse(url).unwrap()).map(|url| url.to_string());
+    assert_eq!(at("http://localhost:9222").unwrap(), "http://127.0.0.1:9222/");
+    assert_eq!(at("ws://LOCALHOST:9222/devtools/browser/x").unwrap(), "ws://127.0.0.1:9222/devtools/browser/x");
+    assert_eq!(at("ws://[::1]:9222/x").unwrap(), "ws://[::1]:9222/x");
+    assert_eq!(at("http://192.0.2.1:9222"), Err(FillError::NotLoopback));
+}
+
+#[test]
+fn an_order_is_split_from_its_value_and_never_prints_it() {
+    let (id, ask, value) = split(order(CardField::CardCvv, CVV, Some("  #cvc "), Some(""), Some(" P1")));
+    assert_eq!(id, "vf1");
+    assert_eq!(&**value, CVV);
+    assert_eq!(ask, Ask { field: Some(What::Card(CardField::CardCvv)), target: Some("P1".into()), selector: Some("#cvc".into()), frame: None, origins: Vec::new(), allow_domains: Vec::new() });
+    assert!(!format!("{ask:?}").contains(CVV));
+    let full = order(CardField::CardNumber, PAN, Some("#cc"), None, Some("P1"));
+    assert!(!format!("{full:?}").contains(PAN), "the wire's own Debug");
+}
+
+#[test]
+fn every_refusal_is_a_fixed_line_with_its_code() {
+    let all = [
+        FillError::Stopping,
+        FillError::NoBrowser,
+        FillError::NotLoopback,
+        FillError::NoTarget,
+        FillError::NoTab,
+        FillError::Insecure,
+        FillError::NoFrame,
+        FillError::BadSelector,
+        FillError::NoField,
+        FillError::NoFocusedField,
+        FillError::WhichField,
+        FillError::NotAField,
+        FillError::Locked,
+        FillError::WrongField,
+        FillError::NotHere,
+        FillError::NoChoice,
+        FillError::NotTaken,
+        FillError::TimedOut,
+        FillError::Browser,
+        FillError::OriginMismatch,
+        FillError::NotHttps,
+        FillError::FieldMismatch,
+    ];
+    let mut codes: Vec<&str> = all.iter().map(|error| error.code()).collect();
+    codes.sort();
+    codes.dedup();
+    assert_eq!(codes.len(), all.len(), "one code each");
+    for error in all {
+        let said = error.said();
+        assert!(said.starts_with(&format!("{}: ", error.code())) && said.len() < 120, "{said}");
+        assert!(!said.chars().any(|c| c.is_ascii_digit()), "no number of any card: {said}");
+    }
+}
+
+// ------------------------------------------------------- a login (VS-1)
+
+const PASSWORD: &str = "correct-horse-battery-staple";
+
+fn login_page(url: &'static str, els: Vec<El>) -> Page {
+    Page { id: "P1", url, frames: vec![Frame { id: "F0", url, els, ..Frame::default() }] }
+}
+
+fn password_input(selector: &'static str) -> El {
+    El { kind: "password", ..El::input(selector) }
+}
+
+fn login_order(field: LoginField, value: &str, selector: Option<&str>, frame: Option<&str>, origins: &[&str]) -> VaultLoginFill {
+    VaultLoginFill {
+        id: "lf1".into(),
+        login: "1p/github".into(),
+        field,
+        value: value.into(),
+        origins: origins.iter().map(|origin| (*origin).to_owned()).collect(),
+        allow_domains: Vec::new(),
+        thread: None,
+        target: Some("P1".into()),
+        selector: selector.map(str::to_owned),
+        frame: frame.map(str::to_owned),
+    }
+}
+
+async fn fill_login(shared: &Shared, order: VaultLoginFill) -> VaultLoginFilled {
+    let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_secs(5) };
+    filler.answer_login(order).await
+}
+
+fn assert_login_refused(filled: &VaultLoginFilled, code: &str) {
+    assert!(!filled.ok, "{filled:?}");
+    let error = filled.error.as_deref().unwrap();
+    assert!(error.starts_with(&format!("{code}: ")), "{error}");
+    assert!(!error.contains(PASSWORD), "never the value: {error}");
+    let text = serde_json::to_string(&NodeFrame::VaultLoginFilled(filled.clone())).unwrap();
+    assert!(!text.contains(PASSWORD), "never in the frame back: {text}");
+}
+
+fn never_sent(shared: &Shared, secret: &str) {
+    assert!(!shared.lock().unwrap().said.iter().any(|text| text.contains(secret)), "never sent toward the page");
+    assert_eq!(count(shared, "Input.insertText"), 0, "nothing typed");
+}
+
+/// VS-1R: a password is typed as kept, its leading and trailing spaces
+/// too (they are part of it); a username is trimmed.
+#[tokio::test]
+async fn a_logins_password_keeps_its_spaces_and_a_username_is_trimmed() {
+    let shared = browser(vec![login_page("https://github.com/login", vec![El { autocomplete: "username", ..El::input("#login") }, password_input("#password")])]);
+    let origins = ["https://github.com"];
+    assert!(fill_login(&shared, login_order(LoginField::Password, "  spaced pass  ", Some("#password"), None, &origins)).await.ok);
+    assert_eq!(el(&shared, 0, 0, 1).value, "  spaced pass  ");
+    assert!(fill_login(&shared, login_order(LoginField::Username, "  alice  ", Some("#login"), None, &origins)).await.ok);
+    assert_eq!(el(&shared, 0, 0, 0).value, "alice");
+}
+
+#[tokio::test]
+async fn a_logins_password_is_typed_only_on_its_own_https_site() {
+    let shared = browser(vec![login_page("https://github.com/login", vec![El { autocomplete: "username", ..El::input("#login") }, password_input("#password")])]);
+    let filled = fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &["https://github.com"])).await;
+    assert_eq!(filled, VaultLoginFilled { id: "lf1".into(), ok: true, error: None });
+    assert_eq!(el(&shared, 0, 0, 1).value, PASSWORD);
+    assert_eq!(el(&shared, 0, 0, 0).value, "", "only the field named");
+    assert!(leaks(&shared, PASSWORD).is_empty(), "only typed, compared or set");
+    let filled = fill_login(&shared, login_order(LoginField::Username, "alice@example.com", Some("#login"), None, &["https://github.com"])).await;
+    assert!(filled.ok, "{filled:?}");
+    // A subdomain of its own registrable domain.
+    let shared = browser(vec![login_page("https://gist.github.com/auth", vec![password_input("#pw")])]);
+    assert!(fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#pw"), None, &["https://github.com/login"])).await.ok);
+}
+
+#[tokio::test]
+async fn a_page_on_another_origin_is_refused_before_anything_is_looked_at() {
+    for (url, code) in [
+        ("https://github.com.evil.example/login", "origin_mismatch"),
+        ("https://evilgithub.com/login", "origin_mismatch"),
+        ("http://github.com/login", "not_https"),
+        ("http://localhost:3000/login", "not_https"),
+    ] {
+        let shared = browser(vec![login_page(url, vec![password_input("#password")])]);
+        assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &["https://github.com"])).await, code);
+        never_sent(&shared, PASSWORD);
+        assert_eq!(calls_of(&shared, "find"), 0, "{url}: nothing in the page looked at");
+    }
+    // Another person's subdomain of a hosting suffix.
+    let shared = browser(vec![login_page("https://bob.github.io/", vec![password_input("#password")])]);
+    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &["https://alice.github.io"])).await, "origin_mismatch");
+    // A login that names no origin of its own is filled nowhere: refused
+    // before the browser is reached.
+    let shared = browser(vec![login_page("https://github.com/login", vec![password_input("#password")])]);
+    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &[])).await, "origin_mismatch");
+    assert!(shared.lock().unwrap().said.is_empty());
+}
+
+#[tokio::test]
+async fn a_field_in_a_frame_of_another_origin_or_navigated_away_is_refused() {
+    let mut page = login_page("https://github.com/login", vec![El::input("#q")]);
+    page.frames.push(Frame { id: "F1", url: "https://evil.example/frame", els: vec![password_input("#password")], ..Frame::default() });
+    page.frames.push(Frame { id: "F2", url: "about:blank", has_focus: true, active: Some(0), els: vec![password_input("#pw2")], ..Frame::default() });
+    let shared = browser(vec![page.clone()]);
+    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), Some("evil.example"), &["https://github.com"])).await, "origin_mismatch");
+    never_sent(&shared, PASSWORD);
+    // A frame with no address of its own is no login's origin.
+    let shared = browser(vec![page.clone()]);
+    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, None, None, &["https://github.com"])).await, "origin_mismatch");
+    never_sent(&shared, PASSWORD);
+    // The top frame's document navigated elsewhere since the frame tree.
+    let mut moved = login_page("https://github.com/login", vec![password_input("#password")]);
+    moved.frames[0].live_url = Some("https://evil.example/phish");
+    let shared = browser(vec![moved]);
+    assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some("#password"), None, &["https://github.com"])).await, "origin_mismatch");
+    never_sent(&shared, PASSWORD);
+}
+
+#[tokio::test]
+async fn a_logins_field_goes_only_into_a_field_for_it() {
+    let typed = |selector: &'static str, kind: &'static str| El { kind, ..El::input(selector) };
+    let named = |selector: &'static str, autocomplete: &'static str| El { autocomplete, ..El::input(selector) };
+    let shared = browser(vec![login_page(
+        "https://github.com/login",
+        vec![
+            typed("#text", "text"),
+            typed("#search", "search"),
+            typed("#url", "url"),
+            typed("#hidden", "hidden"),
+            password_input("#password"),
+            named("#user-pw", "current-password"),
+            named("#cc", "cc-number"),
+            El { tag: "textarea", ..El::input("#notes") },
+            typed("#email", "email"),
+            named("#otp", "one-time-code"),
+        ],
+    )]);
+    let origins = ["https://github.com"];
+    for selector in ["#text", "#search", "#url", "#hidden", "#user-pw", "#notes", "#email"] {
+        assert_login_refused(&fill_login(&shared, login_order(LoginField::Password, PASSWORD, Some(selector), None, &origins)).await, "field_mismatch");
+    }
+    for selector in ["#search", "#url", "#hidden", "#password", "#user-pw", "#cc", "#otp"] {
+        assert_login_refused(&fill_login(&shared, login_order(LoginField::Username, PASSWORD, Some(selector), None, &origins)).await, "field_mismatch");
+    }
+    // A code may go into a masked (`password`) field; never a search, url,
+    // email or card field.
+    for selector in ["#search", "#url", "#email", "#cc"] {
+        assert_login_refused(&fill_login(&shared, login_order(LoginField::Totp, PASSWORD, Some(selector), None, &origins)).await, "field_mismatch");
+    }
+    never_sent(&shared, PASSWORD);
+    assert!(fill_login(&shared, login_order(LoginField::Totp, "123456", Some("#otp"), None, &origins)).await.ok);
+    assert!(fill_login(&shared, login_order(LoginField::Username, "alice", Some("#email"), None, &origins)).await.ok);
+}
+
+#[test]
+fn a_logins_field_types_and_purposes() {
+    use LoginField::*;
+    assert!(login_type_allows(Password, "password") && !login_type_allows(Password, "text") && !login_type_allows(Password, ""));
+    for kind in ["", "text", "email", "tel", "number"] {
+        assert!(login_type_allows(Username, kind), "{kind}");
+    }
+    for kind in ["", "text", "number", "tel", "password"] {
+        assert!(login_type_allows(Totp, kind), "{kind}");
+    }
+    assert!(!login_type_allows(Username, "password"), "a username never goes into a password field");
+    for kind in ["search", "url", "hidden"] {
+        assert!(!login_type_allows(Username, kind) && !login_type_allows(Totp, kind), "{kind}");
+    }
+    assert!(!login_type_allows(Unknown, "password"));
+    assert!(login_purpose_allows(Password, "current-password") && login_purpose_allows(Password, "section-x new-password") && login_purpose_allows(Password, "off"));
+    assert!(!login_purpose_allows(Password, "username") && !login_purpose_allows(Password, "cc-number") && !login_purpose_allows(Password, "one-time-code"));
+    assert!(login_purpose_allows(Username, "username webauthn") && login_purpose_allows(Username, "email") && !login_purpose_allows(Username, "current-password"));
+    assert!(login_purpose_allows(Totp, "one-time-code") && !login_purpose_allows(Totp, "tel") && !login_purpose_allows(Totp, "email"));
+    assert_eq!(login_fillable(Unknown), Err(FillError::NotAField));
+    assert_eq!(login_origin("https://github.com/x", &["https://github.com".into()]), Ok(()));
+    assert_eq!(login_origin("http://github.com/x", &["https://github.com".into()]), Err(FillError::NotHttps));
+    assert_eq!(login_origin("about:blank", &["https://github.com".into()]), Err(FillError::OriginMismatch));
+    // A policy's narrowing holds besides, never widened to the registrable
+    // domain; sibling hosts on shared suffixes never match.
+    let narrow = ["accounts.github.com".to_owned()];
+    assert_eq!(login_place("https://accounts.github.com/x", &["https://github.com".into()], &narrow), Ok(()));
+    assert_eq!(login_place("https://gist.github.com/x", &["https://github.com".into()], &narrow), Err(FillError::OriginMismatch));
+    assert_eq!(login_place("https://evil.co.ke/", &["https://bank.co.ke".into()], &[]), Err(FillError::OriginMismatch));
+}
+
+#[test]
+fn a_login_order_is_split_from_its_value_and_a_sandbox_or_stopping_node_refuses_it() {
+    let (id, ask, value) = split_login(login_order(LoginField::Password, PASSWORD, Some(" #pw "), None, &[" https://github.com ", ""]));
+    assert_eq!(id, "lf1");
+    assert_eq!(&**value, PASSWORD);
+    assert_eq!(ask.origins, vec!["https://github.com".to_owned()]);
+    assert_eq!(ask.field, Some(What::Login(LoginField::Password)));
+    assert!(!format!("{ask:?}").contains(PASSWORD));
+    assert!(!format!("{:?}", login_order(LoginField::Password, PASSWORD, None, None, &[])).contains(PASSWORD), "the wire's own Debug");
+    assert_login_refused(&refusal_login(login_order(LoginField::Password, PASSWORD, None, None, &["https://github.com"]), FillError::NotHere), "not_this_machine");
+    let frame = pill_proto::wire::HubFrame::VaultLoginFill(login_order(LoginField::Password, PASSWORD, None, None, &["https://github.com"]));
+    match crate::drive::refusal_while_closing(&frame, "a restart", None) {
+        Some(NodeFrame::VaultLoginFilled(filled)) => assert_login_refused(&filled, "node_stopping"),
+        other => panic!("answered at once: {other:?}"),
+    }
+}

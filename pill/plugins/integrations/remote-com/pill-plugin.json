@@ -1,0 +1,155 @@
+{
+  "spec": 1,
+  "id": "dev.pill.remote-com",
+  "name": "Remote.com",
+  "aliases": [
+    "Remote EOR",
+    "Remote HR",
+    "employer of record"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Employees, contracts, payroll runs and time off",
+  "about": "Reads employment, payroll and time-off data in Remote for employers, and employees' own records for themselves.",
+  "tags": [
+    "employer-of-record",
+    "global-payroll",
+    "contractors",
+    "employment-contracts",
+    "time-off",
+    "hris"
+  ],
+  "setup_url": "https://developer.remote.com/docs/quick-start-guide-2",
+  "setup_note": "Pick Production or Sandbox, press Connect and sign in to Remote; the tools follow your Remote role.",
+  "setup_steps": [
+    {
+      "text": "Pick where your Remote account is: Production, or Remote's Sandbox demo company."
+    },
+    {
+      "text": "Press Connect and sign in to Remote in the browser with your own account. If your email has more than one Remote profile, pick the one this connection should use."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only. For a second Remote profile (a manager profile and a personal one), add a second Pill profile."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Remote runs this server itself. What an agent reads or changes through it goes through Remote, as it would in Remote's own apps."
+    },
+    {
+      "title": "Your role decides the tools",
+      "text": "Remote reads your role at sign-in: employers and managers see company data, employees see their own. Writes still follow Remote's approvals, so a time-off request still goes to your manager."
+    },
+    {
+      "title": "Read-only by Remote's own labels",
+      "text": "At Read-only, Pill lists only the tools Remote marks read-only."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.{environment.domain}/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "environment",
+        "label": "Environment",
+        "type": "select",
+        "default": "production",
+        "hint": "Where your Remote account is: Production, or Remote's Sandbox demo company.",
+        "options": [
+          {
+            "value": "production",
+            "label": "Production (remote.com)",
+            "vars": {
+              "domain": "remote.com"
+            }
+          },
+          {
+            "value": "sandbox",
+            "label": "Sandbox (remote-sandbox.com)",
+            "hint": "A seeded demo company: nothing reaches real people or payroll.",
+            "vars": {
+              "domain": "remote-sandbox.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Remote.com (hosted): employees, contracts, payroll runs, time off, org, timesheets and invoices; self-service updates.",
+    "recommend_when": "Use for employment data in Remote.com: employees and contracts, payroll runs and deadlines, time off and policies, org structure, country requirements, timesheets and invoices. Not for git or SSH remotes, remote desktops or servers, or for Deel.",
+    "capability_tags": [
+      "employment-contracts",
+      "global-payroll",
+      "time-off",
+      "people-data",
+      "country-compliance"
+    ],
+    "quick_examples": [
+      "How many employees do we have, and in which countries?",
+      "Which payroll deadlines fall this month?",
+      "How many PTO days do I have left this year?"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Remote's servers, as it would from Remote's own apps.",
+      "On Standard, requesting time off and changing personal details, a home address, an emergency contact, career goals or journal notes act as the member: show what will change and confirm each first.",
+      "Payroll, compensation and contract answers are among the most sensitive: share them only with the member who asked.",
+      "Employee, payroll and contract records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Remote permissions: an empty answer can mean no access, not no data.",
+      "Each profile reaches one environment, Production or Sandbox: say which before changing anything."
+    ],
+    "exclude_terms": [
+      "git remote",
+      "remote branch",
+      "remote repository",
+      "remote server",
+      "remote desktop",
+      "remote control",
+      "remote access",
+      "remote machine",
+      "remote shell",
+      "ssh"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.remote.com",
+      "api.employ.remote.com",
+      "mcp.remote-sandbox.com",
+      "api.employ.remote-sandbox.com"
+    ]
+  }
+}

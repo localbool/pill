@@ -1,0 +1,107 @@
+{
+  "spec": 1,
+  "id": "dev.pill.riverside",
+  "name": "Riverside",
+  "aliases": [
+    "Riverside.fm",
+    "podcast studio"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Searches recordings, edits clips and schedules posts",
+  "about": "Finds a moment by what was said, turns recordings into captioned edits, and preps your studio's teleprompter.",
+  "tags": [
+    "podcast",
+    "recording",
+    "video",
+    "studio",
+    "transcripts",
+    "captions",
+    "social",
+    "teleprompter",
+    "interviews",
+    "audio"
+  ],
+  "setup_url": "https://support.riverside.com/hc/en-us/articles/37803607978141-Connect-to-Riverside-MCP",
+  "setup_note": "Sign in with Riverside. Needs a qualifying paid plan: Free and Pro accounts can't connect.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, sign in to Riverside in the browser and approve access."
+    },
+    {
+      "text": "Riverside's sign-in lasts 7 days with no silent renewal: reconnect when it runs out."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Riverside runs this server itself. What an agent reads, edits or posts through it goes to Riverside, as it would from Riverside's own app."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.riverside.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Riverside (hosted): search recordings by what was said, transcripts, edits and captions, studio scripts, social posts.",
+    "recommend_when": "Use when the member records in Riverside: find a recording by what was said, get a download link or transcript, turn it into a captioned edit, load talking points into a studio script, or schedule a clip. Not for hosting episodes (Transistor) or local edits (FFmpeg).",
+    "capability_tags": [
+      "podcast",
+      "recordings",
+      "transcripts",
+      "video-editing",
+      "captions",
+      "social-publishing",
+      "teleprompter"
+    ],
+    "quick_examples": [
+      "Which recordings mention our Series A?",
+      "List the recordings in my podcast studio and send yesterday's download link",
+      "Turn yesterday's recording into an edit with captions"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for Riverside.",
+      "On a Read-only grant, only search, list and read; Pill refuses tools Riverside does not mark read-only.",
+      "Posting or scheduling to YouTube, TikTok, Instagram, Facebook, LinkedIn or X is public: confirm the clip, caption, account and time first.",
+      "Studio scripts are what hosts and guests read live: confirm before replacing one."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.riverside.com",
+      "riverside.com"
+    ]
+  }
+}

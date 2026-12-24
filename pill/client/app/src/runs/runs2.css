@@ -1,0 +1,788 @@
+/* Routines in the unified system (spec 7.11; Routines 2 to 7 and N6). Tokens only: no colour, font, control height or
+   radius of its own. The kit draws the page, its bar, rows, facts, fields, the code block and the states; this file
+   sets what the kit has no part for: the desktop's two tables (the list and the ledger), a quote, the lead of a run,
+   the top row and the form's few controls of parts.
+   A fault is one small icon or one word in the fault colour, never both on one row (`data-fault="icon|word"`).
+   Every fold reads the screen's own pane (a container on the page), never the window (ruling 4). */
+
+/* ── Shared ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* The pane: the kit's page fills it and only the page's body scrolls (as Agents', Usage's, the Wiki's and Files' panes).
+   Without it the pane was 9c's scrolling grid on the desktop (a second scroller round the page's body) and, in the phone's
+   flex column, as tall as what it held, so a form's foot scrolled away with the fields instead of staying at the dock. */
+.bd .app.r27 > .main.rt-host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.bd .app.r27.phn > .main.rt-host {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+}
+html[data-u-at="desk"] .rt-pane {
+  container: rt / inline-size;
+}
+.rt-q {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-pane [data-fault="word"] {
+  color: var(--u-fault);
+}
+.rt-pane [data-fault="icon"] > .u-ic,
+.rt-pane .rt-hl[data-fault="icon"] > .rt-hl-i {
+  color: var(--u-fault);
+}
+.rt-note,
+.rt-none,
+.rt-told,
+.rt-next,
+.rt-lede {
+  margin: 0;
+}
+.rt-note,
+.rt-none,
+.rt-told {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.rt-next {
+  font: var(--u-t-ui);
+}
+html[data-u-at="phone"] :is(.rt-note, .rt-next) {
+  font: var(--u-t-read);
+}
+html[data-u-at="phone"] .rt-none {
+  font: var(--u-t-val);
+}
+
+/* The health line (Routines 2): an outline icon of 16, the word, then what it is doing, quiet. Never a dot. */
+.rt-hl {
+  display: inline-grid;
+  grid-template-columns: 16px auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.rt-hl > .rt-hl-i {
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.rt-hl-d {
+  overflow-wrap: anywhere;
+}
+
+/* ── The list (Routines 3) ───────────────────────────────────────────────────────────────────────────────────── */
+/* The desktop's is a table on the ground: a head of grey labels, a rule under it and between rows. Its words stand on
+   the column's two edges (the bar's title and its button), a row's box 12 outside them; it is one link, 48 high
+   (ruling 28). */
+.rt-head,
+.rt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) minmax(0, 5fr) 96px;
+  column-gap: 16px;
+  padding-inline: 12px;
+}
+.rt-head {
+  align-items: center;
+  min-height: var(--u-row);
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-head > :last-child,
+.rt-c4 {
+  text-align: end;
+}
+.rt-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rt-list > li + li {
+  border-top: 1px solid var(--u-rule);
+}
+/* The desktop: the head and the rules on the column's edges, under the bar's title and its button; a row's box alone
+   12 outside them (its words stay on the edges). The board's list hairline (`.rl > li + li::before`) is this list's
+   rule already, so it is not drawn twice. */
+html[data-u-at="desk"] .rt-head {
+  padding-inline: 0;
+}
+html[data-u-at="desk"] .rt-list {
+  margin-inline: 0;
+}
+html[data-u-at="desk"] .rt-list > li + li::before {
+  content: none;
+}
+html[data-u-at="desk"] .rt-row {
+  margin-inline: -12px;
+}
+/* A bled row's focus ring sits inside its box, clear of the scroller's edge. */
+html[data-u-at="desk"] :is(.rt-row, .rt-run, .rt-threads .rtr) {
+  outline-offset: -2px;
+}
+.rt-row {
+  align-items: start;
+  /* Its words on the row's middle, never stretched from its top: a one-line row (a routine with no trigger) keeps its
+     words in the middle of the 48, a two-line one fills it (6 + 36 + 6: the name's 20 and the trigger's 16, ruling 28); what each column ends with stands
+     on line 1. */
+  align-content: center;
+  min-height: var(--u-row-2);
+  padding-block: 6px;
+  border-radius: var(--u-r-panel);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .rt-row:hover,
+  .rt-run:hover {
+    background: var(--u-hover);
+  }
+}
+.rt-row:active,
+.rt-run:active {
+  background: var(--u-step);
+}
+.rt-c1,
+.rt-c4 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.rt-c2,
+.rt-c3 {
+  min-width: 0;
+}
+.rt-n {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font: var(--u-t-name);
+}
+.rt-n > .rn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-off {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-c4 {
+  font-variant-numeric: tabular-nums;
+}
+/* Nothing watches any of them: no empty column, its words spread over the three that say something. Only where the
+   four columns stand (960 and wider): a narrower pane's own rows below (680 to 960, then under 680) hold there, never
+   out-specified by this one. */
+@container rt (min-width: 960px) {
+  .rt-head:not([data-watching]),
+  .rt-list:not([data-watching]) .rt-row {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) 96px;
+  }
+}
+.rt-head:not([data-watching]) > :nth-child(3),
+.rt-list:not([data-watching]) .rt-c3 {
+  display: none;
+}
+/* A routine that has not run is no news. */
+.rt-c4 > [data-none]:not([data-fault]) {
+  color: var(--u-text-2);
+}
+/* A pane with no room for four columns (under 960): no head, and the row ends in one thing: the watcher's word where
+   there is a watcher (in the fault colour once it has crashed) and the last run where there is none. */
+@container rt (max-width: 959.98px) {
+  .rt-head,
+  .rt-row:not([data-watch]) > .rt-c3,
+  .rt-row[data-watch] > .rt-c4,
+  .rt-row .rt-hl > .rt-hl-i,
+  .rt-row .rt-hl > .rt-hl-d {
+    display: none;
+  }
+  .rt-row {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 96px;
+  }
+  .rt-row .rt-hl {
+    display: block;
+    text-align: end;
+  }
+  .rt-row .rt-hl[data-fault] {
+    color: var(--u-fault);
+  }
+}
+/* A narrow pane (under 680): the row the phone has. The name, when it runs, the one thing at its end. */
+@container rt (max-width: 679.98px) {
+  .rt-row > .rt-c2 {
+    display: none;
+  }
+  .rt-row {
+    grid-template-columns: minmax(0, 1fr) minmax(96px, auto);
+    align-content: center;
+  }
+}
+/* The phone's list is the kit's two-line row (56) ending in one word, its name in the name voice. */
+html[data-u-at="phone"] .rt-phl .u-row-n {
+  font: var(--u-t-name);
+}
+html[data-u-at="phone"] .rt-phl .u-row-e {
+  font: var(--u-t-ui);
+}
+
+/* ── A routine's page (Routines 4) ───────────────────────────────────────────────────────────────────────────── */
+.rt-pg .rt-note {
+  margin-bottom: 12px;
+}
+/* The desktop: the switch on the column's start edge and the actions on its end edge, one line. */
+.rt-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: var(--u-tap);
+}
+html[data-u-at="desk"] .rt-top > .u-toggle {
+  flex: none;
+  gap: 8px;
+}
+.rt-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.rt-top > .rt-acts,
+.rt-top > .rt-busy {
+  margin-inline-start: auto;
+}
+.rt-top > .rt-busy + .rt-acts {
+  margin-inline-start: 0;
+}
+.rt-busy {
+  margin: 0;
+}
+/* The phone: the switch is a row ending on the gutter; the actions start on the gutter under it. */
+html[data-u-at="phone"] .rt-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+html[data-u-at="phone"] .rt-top > :is(.rt-acts, .rt-busy) {
+  margin-inline-start: 0;
+}
+.rt-sec .u-facts dd .rt-acts {
+  margin-top: 8px;
+}
+/* A value with its icon (a program's machine: a laptop; an agent's place: a cloud). */
+.rt-ico {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rt-ico > .u-ic {
+  align-self: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+/* A quiet word after a value ("Later"): the kit's chip at the height of the value's own line, so a row is no taller for
+   having one. Where the value wraps, its last word goes down with it, so it does not start a line by itself. Two cases
+   let it: a last word over 20 characters (`beforeLastWord`, words.ts) and a narrow desktop pane (under 400, below). */
+.rt-last {
+  white-space: nowrap;
+}
+.u-chip.rt-tag {
+  height: 20px;
+  margin-block: -1px;
+  margin-inline-start: 4px;
+}
+.rt-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.rt-keys > code {
+  font: var(--u-t-code);
+  font-variant-ligatures: none;
+}
+html[data-u-at="phone"] .rt-keys {
+  justify-content: flex-end;
+}
+/* What an agent is told, word for word: a box on the value edge with its own 12 inside, like a program's. */
+.rt-say {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.rt-lede + .rt-say {
+  margin-top: 8px;
+}
+html[data-u-at="phone"] .rt-say {
+  padding: 12px;
+  font: var(--u-t-read);
+}
+.rt-code :is(pre, code) {
+  font-variant-ligatures: none;
+}
+.rt-link {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+/* Its tap area is a target's height, whatever the line's (a link in words is a 20px line). */
+.rt-link::after {
+  content: "";
+  position: absolute;
+  inset: calc((1lh - var(--u-tap)) / 2) -4px;
+}
+/* A desktop pane under 400 leaves a value some 200 and less beside its name, too little for a long last word and its tag
+   on one line: the tag may wrap there rather than run off the value. The phone is no `rt` container, and keeps them. */
+@container rt (max-width: 399.98px) {
+  .rt-last {
+    white-space: normal;
+  }
+}
+/* A narrow pane on the desktop (under 560): a block takes the row's whole width, under its name. */
+@container rt (max-width: 559.98px) {
+  .rt-pane .u-facts > .long {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+  }
+  .rt-pane .u-facts > .long > dd {
+    grid-column: 1;
+  }
+}
+/* The phone: a block goes under its name. */
+html[data-u-at="phone"] .rt-pane .u-facts > .long {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-u-at="phone"] .rt-pane .u-facts > .long > dd {
+  grid-column: 1;
+}
+
+/* ── The runs (Routines 5) ───────────────────────────────────────────────────────────────────────────────────── */
+/* The desktop's ledger: when, how it went, what set it off, and the chevron. Its words stand on the column's two
+   edges, as the facts above it do, a row's box 12 outside them; the time column is a fact's name column (148) and
+   its gap, so an outcome, the next step and a fact's value start on one line. */
+.rt-pane {
+  --rt-when: 148px;
+  --rt-ic: 24px;
+}
+html[data-u-at="desk"] .rt-led {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+html[data-u-at="desk"] .rt-led > li + li {
+  border-top: 1px solid var(--u-rule);
+}
+.rt-run {
+  display: grid;
+  grid-template-columns: var(--rt-when) minmax(0, 1fr) minmax(0, auto) 16px;
+  column-gap: 16px;
+  align-items: start;
+  /* A one-line run is exactly --u-row (32 to a mouse, 44 to a finger), its words on the middle; a wrapped one keeps the
+     same clearance above and below, its time, outcome and chevron on its first line. */
+  align-content: center;
+  width: calc(100% + 24px);
+  min-height: var(--u-row);
+  margin-inline: -12px;
+  padding: calc((var(--u-row) - 20px) / 2) 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.rt-rw {
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+}
+/* An outline icon and the words it goes with: the icon holds the start edge; a wrapped line comes back under the words. */
+.rt-ro {
+  display: block;
+  position: relative;
+  min-width: 0;
+  padding-inline-start: var(--rt-ic);
+}
+.rt-ro > .u-ic {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+/* What it came to, on a line of its own under how it went. */
+.rt-ro > .rt-q {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+/* What set it off, at the row's end beside the chevron; a long one wraps there. */
+.rt-rs {
+  min-width: 0;
+  max-width: 180px;
+  color: var(--u-text-2);
+  text-align: end;
+}
+.rt-chev {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--u-text-2);
+}
+.rt-led > li.open .rt-chev {
+  transform: rotate(90deg);
+}
+/* A run, opened: its facts on the column's edges, names under the time and values under the outcome. */
+.rt-det {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.rt-led .rt-det {
+  padding: 4px 0 16px;
+}
+.rt-led .u-facts {
+  --u-facts-k: var(--rt-when);
+}
+.rt-led .rt-next {
+  margin-inline-start: calc(var(--rt-when) + 16px);
+}
+/* Under the rows: the button, then how many are shown, on the column's edge. */
+.rt-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: var(--u-tap);
+}
+/* A narrow pane (under 780): when, how it went, and the chevron. What set the run off is in the run, opened; the
+   next step keeps the outcome's line. */
+@container rt (max-width: 779.98px) {
+  .rt-run {
+    grid-template-columns: var(--rt-when) minmax(0, 1fr) 16px;
+  }
+  .rt-rs {
+    display: none;
+  }
+}
+/* The routine's threads, under the ledger: the shipped list (`RunThreads`), headed "Threads". Its Latest and its
+   History, each under a small label, each thread a row that opens it; Show more reads the next page. Their words on
+   the column's edges, a row's box 12 outside them, as the ledger's; a target is --u-row high (44 on the phone). */
+.rt-threads {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+  margin-top: 16px;
+}
+.rt-th-h {
+  margin: 0 0 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.rt-threads .rtk {
+  margin: 8px 0 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-threads .rtk:first-of-type {
+  margin-top: 0;
+}
+.rt-threads .rtu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rt-threads .rtr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--u-row);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .rt-threads .rtr:hover {
+    background: var(--u-hover);
+  }
+}
+.rt-threads .rtr:active {
+  background: var(--u-step);
+}
+html[data-u-at="desk"] .rt-threads .rtr {
+  width: calc(100% + 24px);
+  margin-inline: -12px;
+}
+html[data-u-at="desk"] .rt-threads .rmo {
+  margin-inline-start: -12px;
+}
+.rt-threads .rtr > .one {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-threads .rtr > .q {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.rt-threads .rmo {
+  position: relative;
+  justify-self: start;
+  min-height: var(--u-tap);
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .rt-threads .rmo:hover {
+    color: var(--u-text);
+  }
+}
+/* The phone: each a row of 44, its words on the gutter. */
+html[data-u-at="phone"] .rt-threads .rtr {
+  min-height: 44px;
+  padding-inline: 0;
+}
+html[data-u-at="phone"] .rt-threads .rmo {
+  min-height: 44px;
+  padding-inline: 0;
+}
+/* A finger on a tablet: Show more takes 44 too. */
+@media (pointer: coarse) {
+  .rt-threads .rmo {
+    min-height: 44px;
+  }
+}
+
+/* One run as a screen (the phone): how it went leads, one icon and the sentence in the title role on one line; what
+   it came to under them on the page's edge, as the next step and the facts below are. */
+.rt-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.rt-lead-h {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+  font: var(--u-t-title);
+}
+.rt-lead-h > .u-ic {
+  flex: none;
+  margin-top: calc((1lh - var(--u-ic)) / 2);
+  color: var(--u-text-2);
+}
+.rt-lead h2 {
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+.rt-lead > .rt-q {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── Make and change (Routines 7) and the review step (N6) ───────────────────────────────────────────────────── */
+/* One column of fields, 16 apart. A field and a picker run the column; a control of parts (a segmented choice, the
+   days) keeps its own width on the desktop and runs gutter to gutter on the phone. Every control starts on its
+   label's edge. */
+.rt-form,
+.rt-prog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+.rt-fsec {
+  margin-top: 28px;
+}
+.rt-fsec > .rt-form {
+  margin-top: 8px;
+}
+.rt-pick-l {
+  font: var(--u-t-name);
+}
+.rt-ctl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+/* The routine's model and where it runs: two kit chips on one line, as in a composer (spec 7.2), never stacked. */
+.rt-ctl[data-field="model"] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+.rt-narrow .rt-ctl > .u-input {
+  max-width: 120px;
+}
+.rt-segs > .u-seg {
+  justify-self: start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+html[data-u-at="phone"] .rt-segs > .u-seg {
+  justify-self: stretch;
+}
+/* On the phone a segmented choice shares its width by what each part says. */
+html[data-u-at="phone"] .rt-segs > .u-seg > button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 4px;
+}
+.rt-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-self: start;
+}
+.rt-days > button {
+  min-width: var(--u-tap);
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.rt-days > button[aria-pressed="true"] {
+  background: var(--u-button);
+  color: var(--u-on-button);
+}
+html[data-u-at="phone"] .rt-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  justify-self: stretch;
+}
+html[data-u-at="phone"] .rt-days > button {
+  min-width: 0;
+  padding: 0;
+  font: var(--u-t-val);
+}
+.rt-prog {
+  padding-inline-start: 0;
+}
+.rt-fixed {
+  margin: 0;
+  font: var(--u-t-ui);
+}
+.rt-form .u-input.mono {
+  font-variant-ligatures: none;
+}
+/* What stops a save: one small fault icon, then the words. */
+.rt-err {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin: 0;
+  font: var(--u-t-name);
+}
+.rt-err > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: calc((1lh - 16px) / 2);
+  color: var(--u-fault);
+}
+.rt-form > .rt-told {
+  margin-top: 12px;
+}
+/* The foot. Desktop: it ends the column under a rule, the saving action on the column's start edge. */
+.rt-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--u-line);
+}
+.rt-foot-b {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* Phone: the foot stays at the bottom of the screen with its one button gutter to gutter, as the page's own foot under
+   the form (`Page`'s `foot`): outside what scrolls, so no field is ever drawn under it. The review step's foot stays in
+   the flow, so it never covers the last line of a program being read. */
+/* The kit's flow foot (K20, `PhoneFoot`, which takes the dock away) is the page's own foot here: the page already holds
+   it outside what scrolls, so it is neither sticky nor pulled out to the edges, and the routine's foot below draws the
+   rule, the ground and the room over the home indicator. */
+html[data-u-at="phone"] .rt-formpg > .u-pfoot > .u-phone-foot {
+  position: static;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+html[data-u-at="phone"] .rt-formpg > .u-pfoot > .u-phone-foot > .rt-foot:not(.rt-foot-flow) {
+  margin: 0;
+  padding: 12px var(--u-gutter) calc(12px + var(--u-safe-b));
+  border-top: 1px solid var(--u-rule);
+  background: var(--u-surf);
+}
+html[data-u-at="phone"] .rt-foot-b > .u-btn {
+  flex: 1 1 100%;
+}
+.rt-review .rt-note {
+  margin-bottom: 16px;
+}

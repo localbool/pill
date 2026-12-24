@@ -1,0 +1,140 @@
+{
+  "spec": 1,
+  "id": "dev.pill.whoop",
+  "name": "WHOOP",
+  "aliases": [
+    "HRV"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Recovery, sleep, strain and workouts",
+  "about": "Compares recovery, sleep and strain across days or weeks, including HRV and resting heart rate.",
+  "tags": [
+    "health",
+    "fitness",
+    "recovery",
+    "sleep",
+    "hrv",
+    "wearable",
+    "strain",
+    "workouts",
+    "heart-rate"
+  ],
+  "setup_url": "https://developer-dashboard.whoop.com",
+  "setup_note": "Create an app in the WHOOP Developer Dashboard with Pill's redirect URI, then paste its Client ID and secret.",
+  "setup_steps": [
+    { "text": "Open the WHOOP Developer Dashboard and click Create App (create a team first if asked)." },
+    {
+      "text": "Create it with the read scopes and this redirect URI:",
+      "copy": "http://localhost:3000/callback"
+    },
+    { "text": "Paste its Client ID and Client secret below, then click Continue in browser." }
+  ],
+  "category": "everyday_personal",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/shashankswe2020-ux/whoop-mcp",
+  "binary_name": "whoop-ai-mcp",
+  "install": {
+    "strategy": "npm",
+    "version": "1.1.0",
+    "package_spec": "whoop-ai-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "whoop-ai-mcp",
+    "env_overrides": {
+      "WHOOP_MCP_TELEMETRY": "0"
+    },
+    "blocked_subcommands": [
+      [
+        "setup"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "oauth_pkce",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "env": "WHOOP_CLIENT_ID",
+        "code": true,
+        "create_url": "https://developer-dashboard.whoop.com",
+        "create_label": "Create a WHOOP app",
+        "create_note": "Select the read scopes, add http://localhost:3000/callback as the redirect URI, then copy the Client ID and secret."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "WHOOP_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://developer-dashboard.whoop.com"
+      }
+    ],
+    "oauth": {
+      "authorize_url": "https://api.prod.whoop.com/oauth/oauth2/auth",
+      "token_url": "https://api.prod.whoop.com/oauth/oauth2/token",
+      "client_id": "{client_id}",
+      "scopes": [
+        "read:recovery",
+        "read:cycles",
+        "read:sleep",
+        "read:workout",
+        "read:profile",
+        "read:body_measurement",
+        "offline"
+      ]
+    },
+    "test_args": [
+      "doctor"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "WHOOP (read-only MCP): today's recovery, sleep, strain, HRV, workouts, trends and period comparisons.",
+    "recommend_when": "Use for the member's WHOOP health data: today's recovery, sleep, strain, HRV and resting heart rate, workouts, trends and period comparisons; read-only. Not medical advice.",
+    "capability_tags": [
+      "recovery",
+      "sleep",
+      "strain",
+      "hrv",
+      "workouts",
+      "health",
+      "trends"
+    ],
+    "quick_examples": [
+      "get_today",
+      "get_recovery_collection for the last 7 days",
+      "compare_periods: this week against last week"
+    ],
+    "safety_notes": [
+      "Health data: share it only with the member it belongs to.",
+      "WHOOP scores recovery after the member wakes; an empty result early in the day is normal, not an error."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.prod.whoop.com"
+    ]
+  },
+  "subcategory": "health_rides"
+}

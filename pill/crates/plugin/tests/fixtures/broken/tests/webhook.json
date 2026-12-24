@@ -1,0 +1,6 @@
+[
+  {
+    "body": { "from": "+15550000001", "text": "hello" },
+    "expect": { "from": { "kind": "phone", "address": "+15550000001" }, "parts": ["text"] }
+  }
+]

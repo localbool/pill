@@ -1,0 +1,98 @@
+/* The metered sessions' chrome pill (NI-P4; `SessionChromePill.tsx`): one on screen, in a place's own flow. One quiet
+   flat capsule, a tone step off the ground it sits on (the control's ground; never a hairline round it, never two
+   filled pills), the whole of it one target: a kind's outline icon, the name, a tabular timer on the right; no Stop on
+   it (Stop is kept in the thread and in the list). Separated by gaps, never a dot. Tokens only: spacing 4, 8, 12, 16;
+   targets the kit's tap size (`--u-tap`, a finger's 44px: the capsule is that tall, so what is pressed inside it is the
+   whole tap); no border, no shadow in flow. */
+
+.scp{display:flex;align-items:stretch;gap:0;box-sizing:border-box;min-width:0;max-width:100%;height:var(--u-tap,32px);overflow:hidden;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control-g,var(--control-g));color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans))}
+.scp .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scp .ic,.scp-pop .ic{flex:none;width:16px;height:16px;stroke-width:1.6;color:var(--u-text-2,var(--text-2))}
+
+/* The body: what runs and for how long, a target of its own (its thread, or the list of several). Its hover a wash of
+   the text's own colour, so it shows on the capsule's ground in both themes. Focus rings are inset: the capsule clips. */
+.scp-b{display:inline-flex;flex:1 1 auto;align-items:center;gap:6px;min-width:0;margin:0;padding:0 10px;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.scp-b:hover{background:color-mix(in srgb,var(--u-text,var(--text)) 6%,transparent)}
+.scp-b:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+.scp-n{flex:0 1 auto;font:var(--u-t-ui,500 13px/20px var(--u-sans))}
+.scp-t{flex:none;margin-inline-start:auto;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));font-variant-numeric:tabular-nums}
+/* A stop that failed: one quiet word in the fault's colour, the reason in its title; never a fill, a border or a dot. */
+.scp-f{flex:none;padding:0;background:transparent;color:var(--u-fault,var(--fault));font:var(--u-t-small,500 12px/16px var(--u-sans))}
+/* The list's chevron: turns over while the list is open. */
+.scp .scp-chev{width:14px;height:14px;margin-inline-start:2px;transition:transform var(--u-fast,120ms) ease-out}
+.scp-b[aria-expanded="true"]>.scp-chev{transform:rotate(180deg)}
+.scp-row-x[aria-disabled="true"],.scp-all[aria-disabled="true"]{opacity:var(--u-dim,.45);cursor:default}
+
+/* The sidebar's foot: a row of its own above the member and the health mark, from the member's start to Health's end;
+   above the column's resize strip, as the foot's own buttons are. */
+.sft:has(>.scp){flex-wrap:wrap;row-gap:8px}
+.sft>.scp{flex:1 1 100%;order:-2;position:relative;z-index:3}
+
+/* A screen's header, the sidebar put away: compact, beside the sync's words, before the header's own tools. */
+.scp-at{display:contents}
+.scp[data-at="head"]{flex:0 1 auto;max-width:min(320px,46%);margin-inline:auto 8px}
+.scp[data-at="head"] .scp-t{margin-inline-start:2px}
+/* In a header the capsule is the header's own control height (32 under a mouse), so a 44px bar (.u-bar, .iac-h, .ccbar)
+   keeps 6px above and below it, never its edges touching the bar's. */
+.scp[data-at="head"]{height:var(--u-tap,32px)}
+/* A finger: the press stays the whole 44 (the bar's height), the capsule drawn 32 tall inside it, centred, 6px clear of
+   the bar's edges, the same flat tone step (no hairline); its hover and focus on the drawn capsule. */
+@media (pointer:coarse){
+  .scp[data-at="head"]{height:var(--u-tap,44px);border:0;background:transparent;overflow:visible}
+  .scp[data-at="head"] .scp-b{position:relative;border-radius:var(--u-r-pill,999px)}
+  .scp[data-at="head"] .scp-b::before{content:"";position:absolute;inset:6px 0;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control-g,var(--control-g));pointer-events:none;z-index:0}
+  .scp[data-at="head"] .scp-b>*{position:relative;z-index:1}
+  .scp[data-at="head"] .scp-b:hover{background:transparent}
+  .scp[data-at="head"] .scp-b:hover::before{background:color-mix(in srgb,var(--u-text,var(--text)) 6%,var(--u-control-g,var(--control-g)))}
+  .scp[data-at="head"] .scp-b:focus-visible{outline:none}
+  .scp[data-at="head"] .scp-b:focus-visible::before{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+}
+/* What follows the pill and pushes itself to the end (the words, a bar's tools) gives that push up to the pill, so the
+   two stand together at the end rather than splitting the room and floating the pill mid-bar. */
+:is(.thh,.mh,.iac-h,.ccbar,.akv-nav)>.scp-at+.sy-st,.u-bar>.scp-at+.u-bar-tools,.iac-h>.scp-at+.iac-tools,.ccbar>.scp-at+.cctools,.bd .akv-nav>.scp-at+.akv-end,.dlv-bar>.scp-at+.dlv-bar-slot[data-slot=right]{margin-inline-start:0}
+
+/* The phone's drawer: the capsule across the bottom of its header. */
+.sh:has(>.scp){flex-wrap:wrap}
+.sh>.scp{flex:1 1 100%;order:98;margin-top:8px}
+
+/* Under a phone's thread head: a flat strip edge to edge, one hairline under it; never a capsule inside a strip. */
+.th>.scp[data-at="thread"]{flex:none;height:auto;min-height:calc(var(--u-tap,44px) + 1px);padding:0 var(--phx,16px);border:0;border-bottom:1px solid var(--u-rule,var(--line));border-radius:0;background:color-mix(in srgb,var(--u-control-g,var(--control-g)) 60%,transparent)}
+.th>.scp[data-at="thread"] .scp-b{padding:0}
+.th>.scp[data-at="thread"] .scp-b:hover{background:transparent}
+
+/* The list of several, on the kit's own popover surface (`.pop`: opaque, rounded, lifted): rows whose body opens the
+   session's thread beside one quiet action; the count and Stop all (Lock all) at its foot. */
+.scp-pop.pop{display:flex;flex-direction:column;min-width:288px;max-width:min(360px,calc(100vw - 16px));padding:6px;box-sizing:border-box;border-radius:var(--u-r-panel,12px);background:var(--u-raised,var(--u-control,var(--control)));box-shadow:var(--u-shadow-float,0 1px 2px var(--shade),0 12px 28px -8px var(--shade))}
+.scp-list{display:flex;flex:0 1 auto;flex-direction:column;gap:2px;min-height:0;max-height:min(320px,50dvh);margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;list-style:none}
+/* Floating (not a phone's sheet), the popover is held to the room its placement leaves (app.css `--u-pop-room`,
+   which its list cannot read: ui-sdk writes the room on the popover alone); the list gives up its rows and scrolls,
+   the count and Stop all stay pinned at its foot. */
+.scp-pop.pop:not(.pksh,[data-presentation=sheet]){max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow:hidden}
+.scp-foot{flex:none}
+.scp-row{display:flex;align-items:center;gap:4px;min-width:0;min-height:40px}
+.scp-go{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0;margin:0;padding:6px 8px;border:0;border-radius:var(--u-r-hover,8px);background:transparent;color:var(--u-text,var(--text));font:inherit;text-align:start}
+button.scp-go{cursor:pointer}
+button.scp-go:hover{background:color-mix(in srgb,var(--u-text,var(--text)) 6%,transparent)}
+.scp-meta{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
+.scp-meta>.scp-n{font:var(--u-t-name,600 13px/20px var(--u-sans))}
+.scp-sub{display:flex;align-items:center;gap:8px;min-width:0;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans))}
+.scp-sub>.scp-k{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scp-sub>.scp-t{margin-inline-start:0}
+/* Under the popover's own scope (`.pop` styles its buttons), so the actions stay the quiet second colour. */
+.scp-pop :is(.scp-row-x,.scp-all){flex:none;display:inline-flex;align-items:center;height:28px;margin:0;padding:0 10px;border:0;border-radius:var(--u-r-pill,999px);background:transparent;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));cursor:pointer}
+.scp-pop :is(.scp-row-x,.scp-all):hover{background:color-mix(in srgb,var(--u-text,var(--text)) 6%,transparent);color:var(--u-text,var(--text))}
+/* On its way: no hover lifts it (after the hover, so it wins). */
+.scp-pop :is(.scp-row-x,.scp-all)[aria-disabled="true"]{cursor:default}
+.scp-pop :is(.scp-row-x,.scp-all)[aria-disabled="true"]:hover{background:transparent;color:var(--u-text-2,var(--text-2))}
+.scp-go:focus-visible,.scp-row-x:focus-visible,.scp-all:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+.scp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding-block:6px 2px;padding-inline:8px 4px;border-top:1px solid var(--u-rule,var(--line))}
+/* Lifted by its shadow alone: never a border with it (the kit's popover draws one under `.bd`, as office.css drops). */
+.bd .upop.scp-pop{border:0}
+.scp-cnt{color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));font-variant-numeric:tabular-nums}
+
+@media (pointer:coarse){
+  .scp-row{min-height:44px}
+  .scp-go{min-height:44px}
+  .scp-pop :is(.scp-row-x,.scp-all){height:auto;min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){.scp .scp-chev{transition:none}}

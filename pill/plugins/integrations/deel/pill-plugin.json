@@ -1,0 +1,164 @@
+{
+  "spec": 1,
+  "id": "dev.pill.deel",
+  "name": "Deel",
+  "aliases": [
+    "Deel HR",
+    "employer of record"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Contracts, people, time off and employment costs",
+  "about": "Reads contracts, people and time off in Deel, and estimates what employing someone costs in another country.",
+  "tags": [
+    "employer-of-record",
+    "contractors",
+    "employment-contracts",
+    "global-payroll",
+    "time-off",
+    "employment-costs",
+    "hris"
+  ],
+  "setup_url": "https://developer.deel.com/mcp/introduction",
+  "setup_note": "Press Connect and sign in to Deel; Pill asks only for the permissions the level you pick needs.",
+  "setup_steps": [
+    {
+      "text": "You need a Deel account with API access. The server reaches only what your own Deel account can see."
+    },
+    {
+      "text": "Press Connect and sign in to Deel in the browser, then approve the access Deel lists. Read-only asks for Deel's read permissions alone."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Deel runs this server itself. What an agent reads or changes through it goes through Deel, as it would in Deel's own apps."
+    },
+    {
+      "title": "No money moves",
+      "text": "Pill never asks Deel for payment, payroll, invoice, timesheet, time-tracking, milestone, contract-writing, webhook or token write permissions, so no agent can pay, approve a timesheet or milestone, log paid hours, or sign, amend or end a contract through it."
+    },
+    {
+      "title": "Read-only is held twice",
+      "text": "A Read-only sign-in asks for read permissions alone, and Pill lists only the tools Deel marks read-only."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.letsdeel.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "scopes": {
+        "read_only": [
+          "people:read",
+          "contracts:read",
+          "organizations:read",
+          "groups:read",
+          "legal-entity:read",
+          "time-off:read",
+          "timesheets:read",
+          "time-tracking:read",
+          "worker:read",
+          "profile:read",
+          "jobs:read",
+          "candidates:read",
+          "ats:read",
+          "job-architecture:read",
+          "tasks:read",
+          "milestones:read",
+          "benefits:read",
+          "compensation-management:read",
+          "it-assets:read"
+        ],
+        "standard": [
+          "people:read",
+          "contracts:read",
+          "organizations:read",
+          "groups:read",
+          "legal-entity:read",
+          "time-off:read",
+          "timesheets:read",
+          "time-tracking:read",
+          "worker:read",
+          "profile:read",
+          "jobs:read",
+          "candidates:read",
+          "ats:read",
+          "job-architecture:read",
+          "tasks:read",
+          "milestones:read",
+          "benefits:read",
+          "compensation-management:read",
+          "it-assets:read",
+          "time-off:write",
+          "tasks:write",
+          "ats.applications.notes:write",
+          "profile:write"
+        ]
+      },
+      "read_only_enforcement": "both"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Deel (hosted): contracts, people, org, time off, timesheets, hiring and benefits; cost and salary estimates.",
+    "recommend_when": "Use for workforce data in Deel: contracts, people and org structure, time off, timesheets, hiring, benefits, and employment cost or salary estimates by country. Never pays, signs or ends anything. Not for Remote.com or in-house HR records (HiBob, Personio).",
+    "capability_tags": [
+      "employment-contracts",
+      "contractors",
+      "time-off",
+      "employment-costs",
+      "people-data",
+      "global-hiring"
+    ],
+    "quick_examples": [
+      "contract_list: active contracts and their workers",
+      "org_person_list: who works where, by country and team",
+      "hiring_insights_eor_cost_calculate: what an employee in Portugal would cost",
+      "timeoff_request_list for one worker"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Deel's servers, as it would from Deel's own apps.",
+      "Pill never asks Deel for payments, payroll, invoices, timesheet, time-tracking or milestone writes, contract writing, webhooks or tokens: never pay, approve a payment, timesheet or milestone, log paid hours, or sign, amend or end a contract, and never ask the member to grant those another way.",
+      "On Standard, submitting time off, completing tasks, adding application notes and editing a profile act as the member: show what will change and confirm each first.",
+      "Cost and salary calculators give estimates: say so, with the country and date, whenever you quote one.",
+      "Worker, contract and compensation records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Deel permissions: an empty answer can mean no access, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.letsdeel.com"
+    ]
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "spec": 1,
+  "id": "dev.pill.kicad",
+  "name": "KiCad",
+  "aliases": ["kicad-cli", "PCB", "Circuit boards", "Schematics", "Gerbers", "EDA"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks circuit boards and exports fab files from KiCad",
+  "about": "Runs design and electrical rule checks, then exports Gerbers, drill files, BOMs, STEP models and board images.",
+  "tags": ["pcb", "electronics", "schematic", "gerber", "drc", "erc", "bom", "fabrication", "boards"],
+  "setup_url": "https://www.kicad.org/download/",
+  "setup_note": "Nothing to sign in to. Checks and exports only read your designs; an upgrade (Standard) rewrites one in place.",
+  "setup_steps": [
+    { "text": "Install KiCad 9 or newer from kicad.org.", "url": "https://www.kicad.org/download/" },
+    { "text": "On a Mac, put its kicad-cli on the PATH: mkdir -p ~/.local/bin && ln -s /Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli ~/.local/bin/kicad-cli" }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0-or-later",
+  "upstream_repo": "https://gitlab.com/kicad/code/kicad",
+  "binary_name": "kicad-cli",
+  "install": {
+    "strategy": "system_binary",
+    "package_spec": "kicad-cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "kicad-cli",
+    "blocked_subcommands": [["jobset", "run"]],
+    "blocked_flags": [
+      { "flag": "--save-board" }
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["version"],
+        ["pcb", "drc"],
+        ["sch", "erc"],
+        ["pcb", "export"],
+        ["sch", "export"],
+        ["pcb", "render"],
+        ["fp", "export"],
+        ["sym", "export"]
+      ]
+    },
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "config_dir_env": "KICAD_CONFIG_HOME",
+    "extra_dir_envs": {
+      "KICAD_CACHE_HOME": "kicad-cache",
+      "KICAD_DOCUMENTS_HOME": "kicad-documents"
+    },
+    "default_profile": "this machine"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": ["version"]
+  },
+  "agent_hints": {
+    "summary_line": "kicad-cli: DRC and ERC as JSON, Gerbers and drill files, BOM, netlist, STEP and GLB models, board renders, PDFs.",
+    "recommend_when": "Use for KiCad electronics projects: run DRC on a .kicad_pcb and ERC on a .kicad_sch as JSON, and export Gerbers, drill files, BOMs, netlists, pick-and-place, STEP models and board renders for fabrication. Not for mechanical CAD parts (FreeCAD, CadQuery).",
+    "capability_tags": ["pcb", "electronics", "drc", "erc", "gerber", "bom", "fabrication"],
+    "quick_examples": [
+      "kicad-cli pcb drc --format json --severity-all --exit-code-violations -o drc.json board.kicad_pcb",
+      "kicad-cli sch erc --format json -o erc.json board.kicad_sch",
+      "kicad-cli pcb export gerbers -o fab/ board.kicad_pcb",
+      "kicad-cli pcb export drill -o fab/ board.kicad_pcb",
+      "kicad-cli sch export bom -o bom.csv board.kicad_sch",
+      "kicad-cli pcb export step -o board.step board.kicad_pcb",
+      "kicad-cli pcb render --side top -o top.png board.kicad_pcb"
+    ],
+    "safety_notes": [
+      "Design files are only read: pcb drc --save-board and jobset run are blocked, and upgrade (which rewrites a design in place) needs Standard and the member's say-so.",
+      "Exports write where -o points and replace files already there: write into a new folder such as fab/.",
+      "It runs with its own settings folder, not the member's KiCad preferences: libraries the board or schematic does not embed may be missing from exports."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

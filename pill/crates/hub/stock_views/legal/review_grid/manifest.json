@@ -1,0 +1,17 @@
+{
+  "spec": 2,
+  "template_id": "legal.review_grid",
+  "template_version": "1.0.0",
+  "niche": "legal",
+  "title": "Review Grid",
+  "icon": "table",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "answers", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
+    { "slot": "tasks", "contract": "work.items@1", "mode": "read_only", "optional": true, "fallback": "project_store" }
+  ],
+  "workflow_id": "legal.contract_review",
+  "summary": "Cited answers to the same questions across a set of contracts, each verified by a person."
+}

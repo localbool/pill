@@ -1,0 +1,300 @@
+{
+  "as_of": "2026-12-21",
+  "source": "Sample",
+  "slots": {
+    "renewals": {
+      "items": [
+        {
+          "id": "r01",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Figma Professional",
+            "kind": "trial",
+            "merchant": "Figma",
+            "amount_minor": "14400",
+            "currency": "EUR",
+            "cadence": "annual",
+            "next_due": "2026-12-24",
+            "notice_by": "2026-12-23",
+            "state": "trial",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Trial welcome email",
+            "history": "2026-12-10|Trial started|14 days, then EUR 144.00 per year\n2026-12-10|Card added|Everyday card"
+          }
+        },
+        {
+          "id": "r02",
+          "rev": "3",
+          "cells": {
+            "of": "renewals",
+            "name": "Adobe Creative Cloud",
+            "kind": "subscription",
+            "merchant": "Adobe",
+            "amount_minor": "6645",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2026-12-29",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Statement lines Oct to Dec",
+            "history": "2026-10-29|Charged|EUR 66.45\n2026-11-29|Charged|EUR 66.45"
+          }
+        },
+        {
+          "id": "r03",
+          "rev": "2",
+          "cells": {
+            "of": "renewals",
+            "name": "Paramount+",
+            "kind": "subscription",
+            "merchant": "PARAMOUNT PLUS",
+            "amount_minor": "799",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2027-01-19",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": false,
+            "account": "Everyday card",
+            "evidence": "1 statement line, Dec 19",
+            "history": "2026-12-19|Charge seen on statement|EUR 7.99 after a 7 day trial"
+          }
+        },
+        {
+          "id": "r04",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Sony WH-1000XM6",
+            "kind": "return",
+            "merchant": "Fnac",
+            "amount_minor": "39900",
+            "currency": "EUR",
+            "cadence": "once",
+            "next_due": "2026-12-30",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Order confirmation",
+            "history": "2026-12-16|Delivered|14 day return window"
+          }
+        },
+        {
+          "id": "r05",
+          "rev": "2",
+          "cells": {
+            "of": "renewals",
+            "name": "Holmes Place membership",
+            "kind": "membership",
+            "merchant": "Holmes Place",
+            "amount_minor": "7900",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2027-01-01",
+            "notice_by": "2027-01-01",
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Membership contract",
+            "history": "2026-03-01|Joined|One month notice\n2026-12-01|Charged|EUR 79.00"
+          }
+        },
+        {
+          "id": "r06",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Spotify Family",
+            "kind": "subscription",
+            "merchant": "Spotify",
+            "amount_minor": "1799",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2027-01-03",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Statement lines Jan to Dec",
+            "history": "2026-12-03|Charged|EUR 17.99"
+          }
+        },
+        {
+          "id": "r07",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "iCloud+ 2 TB",
+            "kind": "subscription",
+            "merchant": "Apple",
+            "amount_minor": "999",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2027-01-06",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Statement lines Jan to Dec",
+            "history": "2026-12-06|Charged|EUR 9.99"
+          }
+        },
+        {
+          "id": "r08",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Notion Plus",
+            "kind": "subscription",
+            "merchant": "NOTION LABS",
+            "amount_minor": "1000",
+            "currency": "USD",
+            "cadence": "monthly",
+            "next_due": "2027-01-09",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": false,
+            "account": "Travel card",
+            "evidence": "2 statement lines, Nov 9 and Dec 9",
+            "history": "2026-11-09|Charge seen on statement|USD 10.00\n2026-12-09|Charge seen on statement|USD 10.00"
+          }
+        },
+        {
+          "id": "r09",
+          "rev": "4",
+          "cells": {
+            "of": "renewals",
+            "name": "The Economist",
+            "kind": "subscription",
+            "merchant": "The Economist",
+            "amount_minor": "24900",
+            "currency": "USD",
+            "cadence": "annual",
+            "next_due": "2027-01-14",
+            "notice_by": "2027-01-07",
+            "state": "active",
+            "confirmed": true,
+            "account": "Travel card",
+            "evidence": "Renewal notice email",
+            "history": "2026-01-14|Renewed|USD 219.00\n2026-12-14|Renewal notice|Price rises to USD 249.00"
+          }
+        },
+        {
+          "id": "r10",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Home contents insurance",
+            "kind": "insurance",
+            "merchant": "Fidelidade",
+            "amount_minor": "31200",
+            "currency": "EUR",
+            "cadence": "annual",
+            "next_due": "2027-01-20",
+            "notice_by": "2027-01-05",
+            "state": "active",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Policy schedule",
+            "history": "2026-01-20|Renewed|EUR 296.00\n2026-12-05|Renewal quote|EUR 312.00"
+          }
+        },
+        {
+          "id": "r11",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Personal domain",
+            "kind": "domain",
+            "merchant": "Porkbun",
+            "amount_minor": "1500",
+            "currency": "USD",
+            "cadence": "annual",
+            "next_due": "2027-02-02",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": "Travel card",
+            "evidence": "Registrar receipt",
+            "history": "2026-02-02|Renewed|USD 15.00"
+          }
+        },
+        {
+          "id": "r12",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "MacBook Pro AppleCare",
+            "kind": "warranty",
+            "merchant": "Apple",
+            "amount_minor": null,
+            "currency": null,
+            "cadence": "none",
+            "next_due": "2027-03-02",
+            "notice_by": null,
+            "state": "active",
+            "confirmed": true,
+            "account": null,
+            "evidence": "Invoice in Files",
+            "history": "2024-03-02|Purchased|3 year cover"
+          }
+        },
+        {
+          "id": "r13",
+          "rev": "1",
+          "cells": {
+            "of": "renewals",
+            "name": "Passport",
+            "kind": "document",
+            "merchant": null,
+            "amount_minor": null,
+            "currency": null,
+            "cadence": "none",
+            "next_due": "2027-05-18",
+            "notice_by": "2026-11-18",
+            "state": "active",
+            "confirmed": true,
+            "account": null,
+            "evidence": "Expiry date only",
+            "history": "2026-11-18|Renewal window opened|6 months before expiry"
+          }
+        },
+        {
+          "id": "r14",
+          "rev": "2",
+          "cells": {
+            "of": "renewals",
+            "name": "Disney+",
+            "kind": "subscription",
+            "merchant": "Disney",
+            "amount_minor": "899",
+            "currency": "EUR",
+            "cadence": "monthly",
+            "next_due": "2026-11-30",
+            "notice_by": null,
+            "state": "ended",
+            "confirmed": true,
+            "account": "Everyday card",
+            "evidence": "Cancellation email",
+            "history": "2026-11-02|Cancelled|Access until Nov 30\n2026-11-30|Ended|No further charges"
+          }
+        }
+      ]
+    },
+    "prefs": {
+      "items": [
+        {
+          "id": "notice_days",
+          "rev": "1",
+          "key": "renewals.notice_days",
+          "value": 7
+        }
+      ]
+    }
+  }
+}

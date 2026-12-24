@@ -1,0 +1,201 @@
+{
+  "spec": 1,
+  "id": "dev.pill.mustang",
+  "name": "Mustang",
+  "display_name": "E-Invoice Validator",
+  "aliases": [
+    "ZUGFeRD",
+    "Factur-X",
+    "XRechnung",
+    "EN 16931",
+    "Mustangproject"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Validates EU e-invoices: ZUGFeRD, Factur-X, XRechnung",
+  "about": "Validates e-invoice PDFs and XML against EN 16931 and XRechnung rules offline, and converts or extracts them on request.",
+  "tags": [
+    "e-invoicing",
+    "einvoice",
+    "zugferd",
+    "factur-x",
+    "xrechnung",
+    "en16931",
+    "validation",
+    "peppol",
+    "ubl",
+    "cii",
+    "compliance"
+  ],
+  "setup_url": "https://www.mustangproject.org/commandline/",
+  "setup_note": "Nothing to sign in to. Pill installs the official Mustang command-line JAR; the machine needs Java 11 or newer on its PATH.",
+  "tips": [
+    {
+      "title": "Needs Java",
+      "text": "Mustang is a Java program. Install a Java runtime, version 11 or newer, on the machine that runs it. Pill installs Mustang on macOS and Linux."
+    },
+    {
+      "title": "Read-only only validates",
+      "text": "At Read-only, every run is a validation: Pill fixes the action to validate, so nothing is written. Extracting, converting, combining, counting and saving a report as a PDF need Standard."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/ZUGFeRD/mustangproject",
+  "binary_name": "Mustang-CLI-2.27.0.jar",
+  "install": {
+    "strategy": "github_release",
+    "version": "2.27.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar",
+      "darwin_x86_64": "https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar",
+      "linux_x86_64": "https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar",
+      "linux_arm64": "https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar"
+    },
+    "sha256": {
+      "darwin_arm64": "731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70",
+      "darwin_x86_64": "731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70",
+      "linux_x86_64": "731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70",
+      "linux_arm64": "731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "java",
+    "args": [
+      "-jar",
+      "./Mustang-CLI-2.27.0.jar"
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "blocked_flags": [
+      {
+        "flag": "-a",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--a",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--ac",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--act",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--acti",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--actio",
+        "tier": "read_only"
+      },
+      {
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--ou",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--out",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-a",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-as",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-as-",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-as-p",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-as-pd",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--log-as-pdf",
+        "tier": "read_only"
+      }
+    ],
+    "tier_runtime": {
+      "read_only": {
+        "args": [
+          "--action=validate"
+        ]
+      }
+    }
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "test_args": [
+      "--help"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "E-Invoice Validator (Mustang): validate ZUGFeRD, Factur-X, XRechnung and UBL invoices offline; convert on Standard.",
+    "recommend_when": "Use to validate an EU e-invoice (ZUGFeRD or Factur-X PDF, XRechnung CII or UBL XML) against EN 16931 and XRechnung rules before it is sent or booked; on Standard, extract, render or convert it. Not for bookkeeping (Xero, QuickBooks) or general PDF preflight (PDF Print Check).",
+    "capability_tags": [
+      "e-invoicing",
+      "validation",
+      "zugferd",
+      "xrechnung",
+      "compliance"
+    ],
+    "quick_examples": [
+      "--source invoice.pdf --no-notices (Read-only: always validates)",
+      "--source xrechnung.xml",
+      "-a validate --source invoice.pdf (Standard)",
+      "-a extract --source invoice.pdf --out invoice.xml (Standard)",
+      "-a metrics -d invoices --disable-file-logging (Standard)"
+    ],
+    "safety_notes": [
+      "Read-only always validates: Pill pins --action=validate, so pass only --source and validation flags. --action is never yours to pass; on Standard name the action with -a (-a extract, -a ubl, -a visualize).",
+      "Always pass --source, and on Standard --out where an action writes: a missing one makes Mustang ask for it on stdin, and an answer there would name a file to write.",
+      "The validation report is XML on standard output: read the summary status of the whole file and of its pdf and xml parts, since a PDF/A error can leave the overall status valid.",
+      "If a run says Mustang-CLI-2.27.0.jar is not installed right after it was installed, Java 11 or newer is missing from PATH: say so and stop, never reinstall in a loop.",
+      "Validation runs offline: nothing about the invoice leaves the machine."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

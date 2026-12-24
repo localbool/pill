@@ -1,0 +1,156 @@
+// Banked resets of a harness's one sign-in, on its page in Settings,
+// Harnesses: each reset, what the hub's planner advises on it, and what may
+// be done with it now. Every action is a record command
+// (`account.spend_reset`, `account.spend_when_best`), so an agent does the
+// same with its tools. The plan itself is the hub's (`advice` on each reset,
+// `hub.reset_plan` whole); nothing here guesses at one.
+
+import { For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { resetsOf, scopeWords, stateOf } from "@pill/sync";
+import type { Row, SavedReset } from "@pill/sync";
+import { now, str } from "../ui";
+import { SwitchIn, Why, useAct } from "./Form";
+
+const H = 3_600_000;
+/** Under this long to lapse, its countdown stands out. */
+const HOT_MS = 48 * H;
+
+const pct = (share: number) => Math.round(Math.min(1, Math.max(0, share)) * 100);
+
+/** A span of time as the rest of Settings says it: 45 min, 18 h, 3 d. */
+export function span(ms: number): string {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 60) return `${Math.max(1, m)} min`;
+  if (m < 48 * 60) return `${Math.round(m / 60)} h`;
+  return `${Math.round(m / (24 * 60))} d`;
+}
+
+/** A planned moment: its weekday and time, in the member's own zone. */
+export function when(at: number, from: number): string {
+  if (at <= from + H) return "Now";
+  return new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(at));
+}
+
+/** The arguments that name a reset: its id, or for an old row the window it clears. */
+const named = (account: string, r: SavedReset) => (r.id ? { account, reset_id: r.id } : { account, clears: r.clears });
+
+/** What may be done with one reset, as it stands. */
+function Actions(props: { account: string; reset: SavedReset }): JSX.Element {
+  const { why, busy, act } = useAct("Not changed");
+  const r = () => props.reset;
+  const state = () => stateOf(r(), now());
+  const scope = () => scopeWords(r().scope);
+  const useNow = (can: boolean) => (
+    <button type="button" class="btn" disabled={!can || busy()} aria-label={`Use the ${scope()} reset now`} onClick={() => void act("account.spend_reset", named(props.account, r()))}>
+      Use now
+    </button>
+  );
+  const whenBest = () => (
+    <label class="tgl">
+      <SwitchIn checked={r().when_best} busy={busy()} label={`Spend the ${scope()} reset when best`} onChange={(on) => void act("account.spend_when_best", { ...named(props.account, r()), on })} />
+      <span class="q">Spend when best</span>
+    </label>
+  );
+  return (
+    <div class="bnk-a">
+      <Show when={state().kind === "ready"}>
+        {useNow(true)}
+        {whenBest()}
+      </Show>
+      <Show when={state().kind === "below_threshold"}>
+        {useNow(false)}
+        <span class="rsb">Below claim threshold</span>
+        {whenBest()}
+      </Show>
+      <Show when={state().kind === "cooldown"}>
+        {(() => {
+          const s = state();
+          const until = s.kind === "cooldown" ? s.until : null;
+          return <span class="rsb">{until ? `Cooldown ${span(until - now())}` : "Cooldown"}</span>;
+        })()}
+      </Show>
+      <Show when={state().kind === "not_started"}>
+        {(() => {
+          const s = state();
+          const at = s.kind === "not_started" ? s.at : null;
+          return <span class="rsb">{at ? `Starts in ${span(at - now())}` : "Not started"}</span>;
+        })()}
+      </Show>
+      <Show when={state().kind === "paused"}>
+        <span class="rsb">Paused</span>
+      </Show>
+      <Show when={state().kind === "unavailable"}>
+        <span class="rsb">Unavailable</span>
+      </Show>
+      <Why why={why()} />
+    </div>
+  );
+}
+
+/** Its expiry, standing out once it is close. */
+function Expires(props: { at: number | null }): JSX.Element {
+  return (
+    <Show when={props.at}>
+      {(at) => <span class={at() - now() < HOT_MS ? "rsb hot" : "q"}>Expires in {span(at() - now())}</span>}
+    </Show>
+  );
+}
+
+/** Why now, or when: what it gives back, and what happens to the week. */
+export function reasons(reset: SavedReset, all: SavedReset[], at: number): string[] {
+  const a = reset.advice;
+  if (!a) return [];
+  if (a.kind === "spend") {
+    const out = [when(a.at, at), `+${pct(a.restores)}% for about ${Math.round(a.hours)} h`];
+    if (a.restarts_week) out.push("Restarts the 7-day cycle");
+    else if (a.natural_reset_at && a.natural_reset_at > a.at) out.push(`Natural reset ${span(a.natural_reset_at - a.at)} later`);
+    if (typeof a.narrower === "number") {
+      const narrow = all.find((r) => r.scope !== "all" && r.scope !== reset.scope);
+      const name = narrow ? scopeWords(narrow.scope).replace(/ only$/, "") : "A narrower";
+      out.push(`${name} reset gives ${pct(a.narrower)}% vs ${pct(a.restores)}% all-model`);
+    }
+    return out;
+  }
+  if (a.kind === "expiring") return [`Best ${when(a.at, at)}`, `+${pct(a.restores)}%`];
+  return [];
+}
+
+/** The order a sign-in's resets are listed in: the one to spend now first, then the first to lapse. */
+function ordered(list: SavedReset[], at: number): SavedReset[] {
+  const rank = (r: SavedReset) => (r.advice?.kind === "spend" && r.advice.at <= at + H ? 0 : 1);
+  return [...list].sort((x, y) => rank(x) - rank(y) || (x.expires_at ?? Infinity) - (y.expires_at ?? Infinity));
+}
+
+/** A sign-in's banked resets, each a row under its windows. Nothing while none is banked. */
+export function BankedRows(props: { account: Row }): JSX.Element {
+  const name = () => str(props.account.name);
+  const resets = () => ordered(resetsOf(props.account, now()), now());
+  return (
+    <For each={resets()} keyed={(r) => r.id || r.clears}>
+      {(r) => {
+        const lines = () => reasons(r(), resets(), now());
+        return (
+          <div class="kv bnk-r">
+            <span class="kl">Banked</span>
+            <div class="vt bnk-d">
+              <div class="bnk-h">
+                <span class="rsb">{scopeWords(r().scope)}</span>
+                <Show when={r().left > 1}>
+                  <span class="q">{r().left} left</span>
+                </Show>
+                <Expires at={r().expires_at} />
+              </div>
+              <Show when={lines().length}>
+                <p class="bnk-w">
+                  <For each={lines()}>{(l) => <span>{l}</span>}</For>
+                </p>
+              </Show>
+              <Actions account={name()} reset={r()} />
+            </div>
+          </div>
+        );
+      }}
+    </For>
+  );
+}

@@ -1,0 +1,102 @@
+/* Tags (@): the list that opens at the caret over the composer, the tags a message being written carries, and the tags
+   in a sent message. A role reads as its initial in one of the ten user hues on its own tint; a model as its harness's
+   mark; a project as its own icon (its picture, glyph or initial). Type is the interface's (--t-ui), names in --t-name, and the list's look is the model picker's. */
+
+/* the mark: a role's initial, 20 square (never a bare dot), or a harness's mark at 16 */
+.mna{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:6px;
+  background:color-mix(in srgb,var(--c) 18%,transparent);color:var(--c);font:var(--t-name);font-size:11px;line-height:1}
+.mnp .pg,.mns .pg,.mnt .pg{width:16px;height:16px;flex:none;color:var(--text-2)}
+.mnt .pg{vertical-align:-3px}
+
+/* the list over the composer, at the caret */
+/* Never under the status bar or the Dynamic Island over a tall draft: the room its placement leaves (`--u-pop-room`,
+   app.css: ui-sdk's room less the status bar past the padding, never past what the keys leave), up to its own 320.
+   An opaque layer of its own over everything in the thread (UX-29): where the browser has no top layer for the popover
+   (an older WebKit) it is a fixed box in the screen, above the background line's chevron and the Desk, below the sync
+   veil (34) and the screen's lock (40). Its list scrolls inside it, not the box itself: the box's rounded corners
+   (`overflow:hidden`) clip the list and its scrollbar, which a scrolling box draws square past its own corners. `--u-pop-room` is not inherited (app.css), so the
+   box hands its cap on as `--mnp-h`, or the list would never know how little room it has. The
+   padding is the list's, so a row scrolls to the box's very edge, never cut short of it. */
+.mnp{z-index:30;isolation:isolate;box-sizing:border-box;width:min(320px,calc(100vw - 16px));max-height:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));
+  --mnp-h:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));padding:0;overflow:hidden;border:0;border-radius:12px;
+  background:var(--panel);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);outline:0;
+  transform-origin:var(--transform-origin);transition:opacity .12s cubic-bezier(.16,1,.3,1),transform .12s cubic-bezier(.16,1,.3,1)}
+.mnp[data-starting-style],.mnp[data-ending-style]{opacity:0;transform:translateY(4px) scale(.98)}
+.mnp>.mnli{box-sizing:border-box;max-height:var(--mnp-h);padding:4px;scroll-padding-block:4px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mnli{display:grid;grid-template-columns:20px max-content minmax(0,1fr);column-gap:10px;outline:0}
+.mni{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:36px;padding:0 10px;border-radius:var(--u-r-pill,999px);
+  color:var(--text);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.mni[hidden]{display:none}
+.mni>.pg{justify-self:center}
+.mni .pkn{font:var(--t-ui)}
+.mni .pka{text-align:end}
+.mni[data-highlighted]{background:var(--control)}
+.mni[data-highlighted] .pkn{font:var(--t-name)}
+.mni[data-disabled]{opacity:.5;cursor:default}
+.phn .mni{min-height:44px}
+/* A role's mark is a 28 tall Pill Pal stage; until its figure is drawn (or where it cannot be) the stage shows its hue
+   capsule, which a pal's stage stands on its floor (`.ab-av` place-items:end): 19 square at the foot of 28, 4.5px under
+   the row's middle. In the list the mark is centred on its row, the capsule as the figure. */
+.bd .mnp .mni>.mnm>.ab-av{place-items:center}
+
+/* the list's groups: Roles (or Models), then Projects, each under a quiet heading on the marks' edge. A group the
+   words typed leave empty is hidden by the menu, heading and all */
+.mng{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.mng[hidden]{display:none}
+.mng-lbl{display:flex;grid-column:1/-1;align-items:center;height:28px;padding:0 10px;color:var(--text-2);font:var(--t-ui);font-size:12px;
+  user-select:none}
+.mng+.mng{margin-top:4px}
+
+/* a project's mark: its picture, its glyph, or its initial on a quiet tint, 20 square */
+.mnp-ic{flex:none;box-sizing:border-box;width:20px;height:20px;border-radius:22.5%;object-fit:cover}
+span.mnp-ic{display:inline-grid;place-items:center;background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text-2);
+  font:var(--t-name);font-size:11px;line-height:1}
+svg.mnp-ic{padding:2px;color:var(--text-2)}
+.mnc>.mnp-ic{margin-left:4px}
+@media (prefers-reduced-motion:reduce){.mnp{transition:none}}
+
+/* the tags a message being written carries: above the field, as citations are; each takes itself out */
+.mns{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px;padding:0;list-style:none}
+.chip.mnc{height:28px;gap:6px;margin:0;padding:0 2px 0 4px;border:0;background:var(--step);max-width:100%}
+.mnc .mnl{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--t-name)}
+.mnc>.pg{margin-left:4px}
+.mnc .mnx{width:24px;height:24px;border-radius:999px;color:var(--text-2)}
+.mnc .mnx:hover{color:var(--text);background:var(--control)}
+.mnc .mnx:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+/* Under a finger (a phone, or a coarse pointer on the desktop frame) each tag's x is a 44 square laid out inside its tag:
+   over the label's last 8, flush with the tag's right edge, its mark 8 in from it, never hung past the tag. A hung x sat
+   under the next tag and under the wrapped row, and the phone's chip edge (board9a.css `.phn .chip{height:44px;
+   margin-inline:-10px;border-width:10px}`, (0,2,0), winning over `.chip.mnc` by its `@scope (.bd)` proximity; board9c's
+   scope stops at `.th`) hung every tag 10 past its edge, the first one cut by the strip (it scrolls, app.css)
+   (waves/active #29183). A tag is its own box on the line and the rows keep 12 between them, so a 44 x meets no other
+   tag's and no other row's. The strip's own room for the x's 6 above and below, and its 44 floor, are app.css's
+   (`.bd .app.r27>.th>.cmp>:is(.acs,.mns)`). The x is square under a finger: a round one is hit only inside its circle,
+   so its 44 box's corners were the strip's. */
+.phn .mns{row-gap:12px}
+.phn .mns>.chip.mnc{height:32px;margin:0;border:0}
+.phn .mns .mnc .mnx{width:44px;height:44px;margin:-6px -2px -6px -14px;padding:0 8px 0 0;border-radius:0;justify-items:end}
+.phn .mns .mnc .mnx:hover{background:none}
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn) .mns{row-gap:12px}
+  .bd .app.r27:not(.phn) .mns>.chip.mnc{height:32px;margin:0;border:0}
+  .bd .app.r27:not(.phn) .mns .mnc .mnx{width:44px;height:44px;margin:-6px -2px -6px -14px;padding:0 8px 0 0;border-radius:0;justify-items:end}
+  .bd .app.r27:not(.phn) .mns .mnc .mnx:hover{background:none}
+  /* a finger on a tablet as on a phone: the @ list's rows a thumb can take */
+  .mni{min-height:44px}
+}
+
+/* in a sent message: the tag in the words, on a quiet pill */
+.mnt{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:0 6px 0 2px;border-radius:6px;background:var(--control);
+  color:var(--text);font:var(--t-name);font-size:inherit;vertical-align:baseline;white-space:nowrap}
+.mnt .mna{width:18px;height:18px;border-radius:5px;font-size:10px;vertical-align:-4px}
+.mnt[data-kind=model]{padding-left:4px}
+.mnt .mnp-ic{width:18px;height:18px;border-radius:5px;font-size:10px;vertical-align:-4px}
+/* its name, not its icon (a glyph's drawing has no text baseline), sits on the line the words around it are on */
+.mnt[data-kind=project]{align-items:baseline}
+.mnt[data-kind=project]>.mnp-ic{align-self:center}
+/* a project's tag opens that project: the same quiet pill, as a button */
+.mnt-btn{margin:0;border:0;font:var(--t-name);font-size:inherit;line-height:inherit;text-align:start;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.mnt-btn:hover{background:var(--step)}
+.mnt-btn:focus-visible{outline:2px solid var(--text);outline-offset:1px}
+.me p.mnr{display:flex;flex-wrap:wrap;gap:6px}

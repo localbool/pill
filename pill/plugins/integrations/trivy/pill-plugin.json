@@ -1,0 +1,106 @@
+{
+  "spec": 1,
+  "id": "dev.pill.trivy",
+  "name": "Trivy",
+  "aliases": ["CVE", "SBOM"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Checks your software for known security problems",
+  "about": "Scans container images, folders and repositories for known vulnerabilities, leaked secrets and risky settings.",
+  "tags": [
+    "security",
+    "vulnerabilities",
+    "sbom",
+    "containers",
+    "iac",
+    "vulnerability-scanner",
+    "security-scanner",
+    "secrets",
+    "cve",
+    "misconfigurations",
+    "audit"
+  ],
+  "setup_url": "https://trivy.dev/latest/docs/",
+  "setup_note": "Nothing to sign in to. Private registries use the node's own registry login.",
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/aquasecurity/trivy",
+  "binary_name": "trivy",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.77.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_macOS-ARM64.tar.gz",
+      "darwin_x86_64": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_macOS-64bit.tar.gz",
+      "linux_x86_64": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+      "linux_arm64": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz"
+    },
+    "sha256": {
+      "darwin_arm64": "83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5",
+      "darwin_x86_64": "80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7",
+      "linux_x86_64": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+      "linux_arm64": "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
+    },
+    "asset_pattern": "trivy",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "trivy",
+    "env_overrides": {
+      "TRIVY_DISABLE_TELEMETRY": "true",
+      "TRIVY_SKIP_VERSION_CHECK": "true"
+    },
+    "blocked_subcommands": [
+      ["server"],
+      ["s"],
+      ["plugin", "install"],
+      ["plugin", "i"],
+      ["plugin", "run"],
+      ["plugin", "r"],
+      ["plugin", "upgrade"],
+      ["p", "install"],
+      ["p", "i"],
+      ["p", "run"],
+      ["p", "r"],
+      ["p", "upgrade"],
+      ["module", "install"],
+      ["module", "i"],
+      ["m", "install"],
+      ["m", "i"]
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Trivy: find CVEs, leaked secrets and misconfigurations in images, folders, repos and IaC.",
+    "recommend_when": "Use to check software for known security problems: scan container images, folders, repos and IaC for CVEs, leaked secrets and misconfigurations, or produce an SBOM. Not for license compliance (License Audit).",
+    "capability_tags": ["security", "vulnerabilities", "secrets", "sbom", "iac", "containers", "cve", "misconfigurations"],
+    "quick_examples": [
+      "trivy fs --scanners vuln,secret --format json .",
+      "trivy image --severity HIGH,CRITICAL --format json alpine:3.20",
+      "trivy config --format json ./infra"
+    ],
+    "safety_notes": [
+      "Scans are read-only, but the first run downloads the vulnerability database (hundreds of MB).",
+      "server, plugin install/run/upgrade and module install are blocked: no listening server and no third-party plugin code."
+    ]
+  },
+  "permissions": {
+    "network": ["mirror.gcr.io", "ghcr.io", "pkg-containers.githubusercontent.com"]
+  }
+}

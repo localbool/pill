@@ -1,0 +1,209 @@
+/* Settle and snooze by touch: a row swiped left shows two pills, More and Settle (Restore, once settled), at its end,
+   and a long swipe settles; More opens a sheet with the row's other actions. Weighted over app.css's
+   `.col li.trw>.ra` rules and its any-hover:none rule that hid the actions on a touch screen. Only where no pointer can
+   hover (`any-hover`): an iPad with a trackpad hovers as a Mac does, though its first pointer, the finger, cannot. */
+
+.bd li.swr{position:relative}
+.bd li.swr,.bd .app .col li.trw{touch-action:pan-y}
+/* A tick drawn down or up sweeps (sweep.ts): a mouse's on a row, a finger's on a swiped row's Settle pill. Never a scroll
+   or a pan under it, as an ask's `.apr`. */
+.bd .ra .stl{touch-action:none}
+/* A finger held on a row lifts it to rearrange or carry (#26877, the owner's `reorder_on_hold`): no callout, and no words
+   selected under it. Wherever a finger may press (any coarse pointer), so an iPad with a trackpad attached keeps it too. */
+@media (any-pointer:coarse){
+  .bd .app .col li.trw,.bd .app .htl li.swr{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+}
+
+/* The row's own face never slides (Option 3, #20369): its title stays at the start edge, the face giving up room at its
+   end as the finger goes (`--sx`, shell/swipe.ts), so even a short title stays whole and a long one is cut short at the
+   pills. `--swf` is the room from the face's own start edge to the row's end, measured as the swipe begins (a face in a
+   narrower column, as Needs you's beside its tick, keeps its column's 100%). The row being acted on is lit. */
+.bd li[data-sw]{overflow:hidden;border-radius:var(--u-r-window,16px)}
+/* The wide Inbox's rows keep a panel's 12px at rest (asks-focus.css, 0,4,3): lit, the same corners as every other row. */
+.bd .app ul.al.akrl>li.akr[data-sw]{border-radius:var(--u-r-window,16px)}
+/* The hairline between two rows (asks-focus.css) would follow those corners as part of an outline: none along a lit row,
+   its own over it or the next row's under it. The phone's square band keeps its own. */
+.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw]+li.akr::before{opacity:0}
+.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr::before{opacity:1;transition:opacity .22s ease-out}
+.bd li:is([data-sw=move],[data-sw=open]){background:color-mix(in srgb,var(--control-g) 65%,transparent)}
+.bd li[data-sw=close]{transition:background-color .22s ease-out}
+.bd li[data-sw]>:is(.row,.ar,.rtr,.htr){position:relative;z-index:1;box-sizing:border-box;max-width:calc(min(var(--swf,100%),100%) - max(0px,calc(-1 * var(--sx,0px))));transform:none}
+/* The wide Inbox's rows keep columns of their own for Snooze and the tick, so the face stands clear of most of the tray
+   already: it gives up only what the tray, before the tick's column, takes past those, and never more than the tray's own
+   58px (Snooze's 44 and the tray's 6 and 8 either side), however far the finger goes. Not beside an open ask
+   (`.ib-on`, inbox-split.css), where a row keeps no column for Snooze: there the face gives up all the tray takes. */
+.bd .app:not(.phn,.phn *,.ib-on) ul.al.akrl>li.akr.tk[data-sw]>.ar.ar{max-width:min(100%,calc(var(--swf,100%) - var(--apr-w,0px) - 4px - min(58px,max(0px,calc(-1 * var(--sx,0px))))))}
+.bd li:is([data-sw=open],[data-sw=close])>:is(.row,.ar,.rtr,.htr){transition:max-width .22s cubic-bezier(.16,1,.3,1)}
+/* Lit, the title is in the text's own colour, over the read row's quieter one (mobile-composer-fixes.css, 0,7,1,
+   loaded after this file), and keeps to one line, cut with an ellipsis. The row keeps the height it had at rest
+   (`--swh`, shell/swipe.ts), so a title that wrapped to two lines never jumps the list as it is swiped, and a short one
+   never wraps. */
+/* The lock outweighs every floor a face has: a finger's 44px rows (this file's own coarse rule, 0,5,1; the phone's,
+   board9a.css, 0,4,1), the phone Inbox's button (mobile-inbox.css, 0,4,0) and Needs you's (`.ar.akr`, asks-focus.css,
+   0,7,2): 0,9,1. */
+.bd .app li[data-sw]>:is(.row,.ar,.rtr,.htr):is(.row,.ar,.rtr,.htr):is(.row,.ar,.rtr,.htr):is(.row,.ar,.rtr,.htr):is(.row,.ar,.rtr,.htr):is(.row,.ar,.rtr,.htr){min-height:var(--swh,auto)}
+/* One line: a column title is a two-line clamped box at rest (board9a.css), a plain line here. */
+.bd .app li[data-sw]>:is(.row,.ar,.rtr,.htr) .one.one.one{display:block;overflow:hidden;-webkit-line-clamp:none;line-clamp:none;text-overflow:ellipsis;white-space:nowrap}
+/* The title alone, not a Home row's preview line under it (`.ht-line.one`, App.tsx). */
+.bd .app li:is([data-sw=move],[data-sw=open])>:is(.row,.ar,.rtr,.htr) .one.one.one.one:not(.ht-line){color:var(--text)}
+/* The room a column row keeps at its end for its time (sidebar-ux.css, up to 0,8,1 at a tablet's or a desktop's
+   width): the time is hidden while it is swiped, so the title has that room up to the pills. */
+.bd .app .col li.trw[data-sw]>.row.row.row.row{padding-inline-end:8px}
+/* A swiped row's status mark gives its column up to the title on every width: the face now ends at the tray, so a
+   mark kept would stand under More (off a phone sidebar-ux.css hides `.mk` anyway, as on hover). */
+.bd .app.r27>.col li.trw[data-sw]>.row.row>.mk{display:none}
+/* The phone's Inbox slides its first line with the row (mobile-inbox.css): here it stays, as the row's face does. */
+.bd .app .mbi .mbi-r[data-sw]>.mbi-m.mbi-m{max-width:calc(100% - max(0px,calc(-1 * var(--sx,0px))));transform:none}
+/* Its title keeps to one line, cut with an ellipsis, as a column row's does (two lines at rest, mobile-inbox.css). What
+   waits on it ("3 behind") stays whole after it: the title is cut before it is, as on the wide Inbox (ask-gist.css). */
+.bd .app .mbi .mbi-r[data-sw]>.mbi-face>.mbi-t.mbi-t{display:flex;align-items:baseline;-webkit-line-clamp:none;line-clamp:none;overflow-wrap:normal;white-space:nowrap}
+.bd .app .mbi .mbi-r[data-sw]>.mbi-face>.mbi-t.mbi-t>.pal-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bd .app .mbi .mbi-r[data-sw]>.mbi-face>.mbi-t.mbi-t>.mbi-wt{flex:none}
+/* A row with a tick or a Settled row's More keeps that column at rest; swiped, the tick hides and the face runs the
+   row's width, so its room is measured against the tray (which stands at the row's end) and not that column twice. */
+.bd .app .mbi .mbi-r:is(.tk,.akd-st)[data-sw]>.mbi-face.mbi-face{grid-column:1 / -1}
+/* A Settled row's own More hides too, on a phone and in a tablet's Needs you: beside the tray's, a second `···`
+   (on the phone standing over Restore, taking its taps). */
+.bd .app .mbi .mbi-r.akd-st[data-sw]>.akd-more,.bd .app ul.al>li.akd-st[data-sw]>.akd-more.akd-more{visibility:hidden;pointer-events:none}
+/* An ask's further lines (its answer, why nothing is ready, a Settled row's "In <thread>") wrap at rest where the pane
+   is narrow (asks-focus.css, mobile-inbox.css): swiped, the face is narrower by the tray, so they keep to one line, cut
+   with an ellipsis, and the row its height. */
+.bd .app li[data-sw]>.ar.ar :is(.mbi-3,.akr-an,.akr-a1){flex-wrap:nowrap;min-width:0;overflow:hidden}
+.bd .app li[data-sw]>.ar.ar :is(.rt,.mbi-chip,.mbi-why,.akr-no):is(.rt,.mbi-chip,.mbi-why,.akr-no){min-width:0;overflow:hidden;overflow-wrap:normal;text-overflow:ellipsis;white-space:nowrap}
+/* Why nothing is ready, and a Settled row's line, are flex boxes at rest: a block here, so their words end in the ellipsis. */
+.bd .app li[data-sw]>.ar.ar :is(.mbi-why,.akr-no):is(.mbi-why,.akr-no){display:block}
+/* What the ask's tick sends (Approve), a chip on the row's own words: at rest a step up from the list, the very tone a
+   lit row takes, so lit it would sink into the row. There it takes the tray's own step (`--control`, as Snooze beside it
+   and never `--u-control`, Light's page colour), and goes back as the row's light does. */
+.bd .app li:is([data-sw=move],[data-sw=open])>.ar.ar .rt.rt{background:var(--control)}
+.bd .app li[data-sw=close]>.ar.ar .rt.rt{transition:background-color .22s ease-out}
+/* A secret ask's key, inline in that block: the gap and the centring the flex box gave it at rest. */
+.bd .app li[data-sw]>.ar.ar .mbi-why>.akr-key{margin-inline-end:6px;vertical-align:-3px}
+/* The phone Inbox's rows stand inside the screen's gutters: lit, the band runs over both to the screen's edges, as Agent
+   Activity's does (paint alone: a flat step either side, no blur), so no word touches where the tone ends. Square, so
+   the hairline over it stays straight; its pills stand on the list's own edges. What the row holds is cut where the band
+   ends, never at the list's edge inside it; the list never scrolls sideways to what is cut (a scroll shuts the row). */
+.bd .app .mbi li.mbi-r[data-sw]{overflow:visible;border-radius:0;clip-path:inset(0 calc(-1 * var(--u-gutter)))}
+.bd .app .mbi .mbi-scroll{overflow-x:hidden}
+.bd .app .mbi li.mbi-r:is([data-sw=move],[data-sw=open]){--lit:color-mix(in srgb,var(--control-g) 65%,transparent);box-shadow:calc(-1 * var(--u-gutter)) 0 var(--lit),var(--u-gutter) 0 var(--lit)}
+.bd .app .mbi li.mbi-r[data-sw=close]{box-shadow:calc(-1 * var(--u-gutter)) 0 transparent,var(--u-gutter) 0 transparent;transition:background-color .22s ease-out,box-shadow .22s ease-out}
+.bd .app .mbi li.mbi-r[data-sw]>.ra.ra.ra.ra.ra{padding-inline-end:0}
+.bd .app .mbi li.mbi-r[data-sw]>.sw-lead.sw-lead.sw-lead{padding-inline-start:0}
+
+/* The tray: two pills (More and Settle, or Restore) that slide in whole from the row's end, never cut mid-corner. Each
+   is the row's full height to a finger; the pill is drawn inside it (`::before`), 36px tall and centred. 8px clear of
+   the row's end (the screen's, on a phone), by the words' direction: right to left it stands on the row's left
+   (swipe-row.css slides it the mirrored way).
+   It slides out from behind its own resting edge: moved right by what is not yet shown (T), it is clipped by the same T
+   at its end, so nothing of it ever passes that edge. Where the tray rests short of the row's end (Needs you's rows
+   with a tick, sidebar-ux.css; a Settled row's More, but not the wide Inbox's, asks-dismiss.css), it never crosses that column, sliding in
+   or closing; at the row's end the row's own edge clips it the same. A clipped part takes no touch either. */
+.bd .app li[data-sw]>.ra.ra.ra.ra.ra{position:absolute;inset-block:0;inset-inline:auto 0;z-index:2;display:flex;align-items:stretch;gap:4px;width:auto;height:auto;padding-block:0;padding-inline:6px 8px;border-radius:0;background:none;transform:translateX(max(0px,calc(100% + var(--sx,0px))));clip-path:inset(0 max(0px,calc(100% + var(--sx,0px))) 0 0);text-decoration:none}
+.bd li:is([data-sw=open],[data-sw=close])>.ra.ra{transition:transform .22s cubic-bezier(.16,1,.3,1),clip-path .22s cubic-bezier(.16,1,.3,1)}
+.bd li[data-sw]>.ra::after{content:none}
+.bd .app li[data-sw]>.ra .ib.ib{position:relative;isolation:isolate;display:flex;flex-direction:row;align-items:center;justify-content:center;gap:4px;width:auto;min-width:44px;height:auto;min-height:44px;padding:0 10px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--text)}
+/* Each pill a full capsule on a flat tone step over the lit row: no outline (the anti-boxy rule). The frame's `--control`
+   (app.css), never `--u-control`: in Light that is the page's own colour, and a pill in it looks like a hole in the row.
+   Its label stands 10px inside the capsule's round ends, so a word as long as Restore never touches the curve. */
+.bd .app li[data-sw]>.ra .ib.ib::before{content:"";position:absolute;top:50%;right:0;left:0;z-index:-1;height:min(36px,calc(100% - 8px));translate:0 -50%;border:0;border-radius:var(--u-r-pill,999px);background:var(--control)}
+/* Settle, Restore and an ask's Approve are the row's main action, drawn as one. */
+.bd .app li[data-sw]>.ra :is(.stl,.rst,.apr).ib{min-width:58px;color:var(--ground)}
+.bd .app li[data-sw]>.ra :is(.stl,.rst,.apr).ib::before{background:var(--text)}
+/* The thread's own tray (`ThreadActions`): More and the main action alone. The row's `···` menu (hover and a keyboard's
+   focus) hides, its choices being More's sheet's. */
+.bd .app li[data-sw]>.ra.sw-ta>.row-more.ib.ib{display:none}
+/* The tray's More and Restore are a swiped row's alone: hover and a keyboard's focus show the `···` and, unsettled,
+   Settle beside it at the row's end (a mouse's press there drawn across rows sweeps, sweep.ts). A settled row shows
+   its `···` alone, Restore first in its menu. */
+.bd .ra>.sw-more.ib,.bd .ra.sw-ta>.rst.ib{display:none}
+.bd .app li[data-sw]>.ra>.sw-more.ib.ib{display:flex}
+/* A long swipe: Settle takes the whole room, and settles when let go. */
+.bd .app li[data-sw-full]>.ra.ra.ra.ra.ra{left:max(0px,calc(100% + var(--sx,0px)));transform:none}
+.bd .app li[data-sw-full]>.ra .stl.ib,.bd .app li[data-sw-full]>.ra .rst.ib{flex:1;justify-content:flex-start;padding-inline-start:20px}
+.bd .app li[data-sw-full]>.ra .ib.ib:is([data-slot=menu-trigger],.sw-more){display:none}
+.ral{display:none}
+.bd li[data-sw]>.ra .ral{display:block;font:var(--t-time);line-height:14px;white-space:nowrap}
+/* Rows under 44px (a tablet's column) show the icon alone, 6px inside its pill; held in a long swipe, the action that
+   takes the whole room keeps its own 20px (above), clear of the round end. */
+.bd .app:not(.phn) .col li.trw[data-sw]>.ra .ral{display:none}
+.bd .app:not(.phn) .col li.trw[data-sw]>.ra .ib.ib{min-width:48px}
+.bd .app:not(.phn) .col li.trw[data-sw]:not([data-sw-full])>.ra .ib.ib{padding-inline:6px}
+.bd .app .col li.trw[data-sw]>.wk{visibility:hidden}
+
+/* The sheet More opens (`ThreadSheet`): the thread's name over its actions, rows edge to edge, a finger's 48px each,
+   the time each preset wakes at the row's end. From the foot on the phone, clear of the home bar. */
+.sw-sheet .sws-h{display:flex;align-items:center;gap:8px;min-width:0}
+.sw-sheet .sws-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-sheet .sws-c{display:inline-flex;flex:none;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:var(--u-r-pill,999px);background:var(--u-control,var(--control));color:var(--u-text-2,var(--text-2));font:var(--u-t-small)}
+.sw-sheet .sws-c>.u-ic{width:14px;height:14px}
+.sw-sheet.sw-sheet>.u-sheet-b{padding-inline:0}
+.sw-sheet .sws-l .u-menu-i{gap:12px;min-height:48px;padding:0 16px;border-radius:0}
+.sw-sheet .sws-l .u-menu-i>.u-ic{width:var(--u-ic,18px);height:var(--u-ic,18px)}
+.sw-sheet .sws-l .u-menu-g{margin:0;padding:8px 16px 2px}
+/* Don't auto settle's tick, at the row's end while it is on. */
+.sw-sheet .sws-l .sws-nas>.sws-on{flex:none;margin-inline-start:auto;color:var(--u-text,var(--text))}
+.sw-sheet .sws-l .u-menu-r{margin:4px 16px}
+html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));padding-bottom:max(16px,var(--u-safe-b,0px))}
+
+/* Elsewhere than the column (Needs you, a routine's runs, Home's threads): on hover or focus, as in the column. */
+.bd .app li.swr>.ra{position:absolute;top:50%;inset-inline-end:8px;z-index:2;display:none;align-items:center;gap:2px;min-height:0;padding:2px;border-radius:999px;background:var(--control-g);transform:translateY(-50%);text-decoration:none}
+.bd .app li.swr>.ra::after{content:none}
+.bd .app li.swr:is(:hover,:focus-within)>.ra,.bd .app li.swr>.ra:has([aria-expanded=true]){display:flex}
+.bd .app li.swr>.ra .ib{width:28px;height:28px}
+.bd .app li.swr[data-held=settled]>.rtr>.one{color:var(--text-2)}
+.bd .rtr>.rwk{display:inline-flex;align-items:center;gap:4px}
+
+/* A row and its actions are one surface (the column's rows, Home's). The row keeps its hover's tone for as long as its
+   actions show: the pointer on one of them (beside the row's face, not in it), focus in the row, its `···` menu open;
+   never a capsule left on a bare row. Behind the actions the title's end fades into that same tone (the open row's, its
+   own), never a plate of another. The one pointed at, on the keyboard, or whose menu is open takes the next step up, a
+   circle: on the row's own tone its hover (`--step`) could not be seen. */
+.bd .app .col li.trw{--row-tone:color-mix(in srgb,var(--control-g) 50%,var(--ground))}
+.bd .app .col li.trw>.row[aria-current]~.ra{--row-tone:var(--control-g)}
+.bd .app .col li.trw:not([data-sw])>.ra{background:linear-gradient(90deg,transparent,var(--row-tone) 12px)}
+.bd .app .col li.trw:not([data-sw])>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--row-tone) 12px)}
+.bd .app :is(.col li.trw,.htl li.swr):not([data-sw])>.ra>.ib:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--control)}
+@media (any-hover:hover){
+  .bd .app .col li.trw:not([data-sw],.swept):is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.row:not([aria-current]){background:var(--row-tone)}
+  .bd .app .htl li.swr:not([data-sw],.swept):is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.htr{background:var(--control-g)}
+}
+@media (any-hover:none){
+  .bd .app .col li.trw:not([data-sw],.swept):has(>.ra :focus-visible)>.row:not([aria-current]){background:var(--row-tone)}
+}
+/* A lit row is one hand from end to end: its check (the row's own `::after`) would turn the pointer to an arrow at each
+   row a mouse is drawn down. */
+.bd .app li.swept{cursor:pointer}
+
+/* A touch screen keeps the actions for the swipe, but a screen reader still finds them on the row. */
+@media (any-hover:none){
+  .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra{display:flex;position:absolute;width:1px;height:1px;overflow:hidden;padding:0;clip-path:inset(50%);white-space:nowrap} /* taste-skill-ignore: hidden for a screen reader, not a line */
+  /* Its buttons too: hidden, they take no room beyond the row's own. Until focus is in them (`:focus-within`, never a
+     `:has()` left of the buttons: css-has-perf.test.mjs); the actions show only for a keyboard's (below), so a focus
+     that is not one leaves them grown in a box still clipped to 1px. */
+  .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra.ra:not(:focus-within) :is(button,[role=button]),.bd .app li.swr:not([data-sw])>.ra.ra.ra.ra:not(:focus-within) :is(button,[role=button]){width:1px;min-width:0;height:1px;padding:0;margin:0;overflow:hidden} /* taste-skill-ignore: hidden for a screen reader, not a line */
+  /* A keyboard's focus on one of them (a tablet with a keyboard) shows them where a mouse's hover would. */
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{width:auto;height:32px;overflow:visible;padding-inline-start:12px;clip-path:none}
+  .bd .app li.swr:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra{width:auto;height:auto;overflow:visible;padding:2px;clip-path:none}
+  .bd .app.phn .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:44px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .bd li[data-sw],.bd li[data-sw]>:is(.row,.ar,.rtr,.htr),.bd li[data-sw]>.ra.ra.ra,.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr::before{transition:none}
+}
+
+/* Wherever the pointer is a finger (an iPad's too): the rows and the swiped row's tiles are 44px targets. */
+@media (pointer:coarse){
+  /* The row's `···` and Settle (shown by a trackpad's hover or a keyboard's focus) each take a finger's 44px around
+     their 28px faces: 8px over and under within the 44px row. The `···` alone (a settled row) reaches 12px before it
+     and 4px after, to the row's own end and never past it. Beside Settle the two stand 12px apart, so neither reaches
+     over the other: the `···` 16px before it and none after, Settle the 12px between and 4px after, to the row's end. */
+  .bd .app li:not([data-sw])>.ra.sw-ta{column-gap:12px}
+  .bd .app li:not([data-sw])>.ra>:is(.row-more,.stl).ib{position:relative}
+  .bd .app li:not([data-sw])>.ra>:is(.row-more,.stl).ib::before{content:"";position:absolute;inset-block:-8px;inset-inline-start:-12px;inset-inline-end:-4px;border:0;background:none}
+  .bd .app li:not([data-sw])>.ra>.row-more.ib:has(~.stl)::before{inset-inline-start:-16px;inset-inline-end:0}
+  .bd .app .col li.trw>.row{min-height:44px}
+  /* The actions the keyboard reveals stand on the 44px row's first line, as the time they cover does. */
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:44px}
+  .bd .app:not(.phn) .col li.trw[data-sw]>.ra .ib.ib{min-width:48px}
+  .bd .app:not(.phn) .col li.trw[data-sw]:not([data-sw-full])>.ra .ib.ib{padding-inline:6px}
+}

@@ -1,0 +1,172 @@
+{
+  "spec": 1,
+  "id": "dev.pill.opentimelineio",
+  "name": "OpenTimelineIO",
+  "aliases": [
+    "OTIO",
+    "otiotool",
+    "editorial timeline"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Reads, reshapes and checks editorial timelines",
+  "about": "Lists what a timeline holds, flattens or redacts it, and checks every range against its media.",
+  "tags": [
+    "timeline",
+    "timelines",
+    "editorial",
+    "conform",
+    "markers",
+    "post-production",
+    "interchange",
+    "otio",
+    "flatten",
+    "redact",
+    "tracks"
+  ],
+  "setup_url": "https://opentimelineio.readthedocs.io/en/stable/tutorials/otio-tool.html",
+  "setup_note": "Nothing to sign in to. Reads and writes OpenTimelineIO files (.otio, .otioz, .otiod).",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/AcademySoftwareFoundation/OpenTimelineIO",
+  "binary_name": "otiotool",
+  "install": {
+    "strategy": "uv",
+    "version": "0.18.1",
+    "package_spec": "opentimelineio",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "otiotool",
+    "blocked_flags": [
+      {
+        "flag": "--cop"
+      },
+      {
+        "flag": "--copy"
+      },
+      {
+        "flag": "--copy-"
+      },
+      {
+        "flag": "--copy-m"
+      },
+      {
+        "flag": "--copy-me"
+      },
+      {
+        "flag": "--copy-med"
+      },
+      {
+        "flag": "--copy-medi"
+      },
+      {
+        "flag": "--copy-media"
+      },
+      {
+        "flag": "--copy-media-"
+      },
+      {
+        "flag": "--copy-media-t"
+      },
+      {
+        "flag": "--copy-media-to"
+      },
+      {
+        "flag": "--copy-media-to-"
+      },
+      {
+        "flag": "--copy-media-to-f"
+      },
+      {
+        "flag": "--copy-media-to-fo"
+      },
+      {
+        "flag": "--copy-media-to-fol"
+      },
+      {
+        "flag": "--copy-media-to-fold"
+      },
+      {
+        "flag": "--copy-media-to-folde"
+      },
+      {
+        "flag": "--copy-media-to-folder"
+      },
+      {
+        "flag": "-o",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--ou",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--out",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--outp",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--outpu",
+        "tier": "read_only"
+      },
+      {
+        "flag": "--output",
+        "tier": "read_only"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "OpenTimelineIO: inspect, filter, flatten, redact and verify .otio timelines; media, marker and track lists.",
+    "recommend_when": "Use to read or reshape an editorial timeline kept as OpenTimelineIO: list its media, markers and tracks, stats, check every range, flatten or redact, write .otio, .otioz or .otiod. Not for rendering or transcoding media (FFmpeg) or silence removal (Auto-Editor).",
+    "capability_tags": [
+      "timeline",
+      "editorial",
+      "markers",
+      "conform",
+      "interchange"
+    ],
+    "quick_examples": [
+      "otiotool -i show.otio --stats --list-clips --list-markers",
+      "otiotool -i show.otio --verify-ranges --list-media",
+      "otiotool -i show.otio --video-only --flatten video --trim 00:00:10:00 00:01:00:00 -o trimmed.otio",
+      "otiotool -i show.otio --redact -o shareable.otio"
+    ],
+    "safety_notes": [
+      "Only OpenTimelineIO's own formats (.otio, .otioz, .otiod) are read or written: EDL, Final Cut 7 XML and AAF need adapter plugins this install does not carry.",
+      "--copy-media-to-folder is refused: it would fetch every media URL a timeline names, from the network or any local path.",
+      "Writing .otioz bundles copies the local media files the timeline points at into the bundle: check what it references before sharing one.",
+      "-o overwrites the output file without asking: write to a new path, never the original timeline."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

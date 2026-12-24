@@ -1,0 +1,30 @@
+pill: a name the machine removed or renamed is looked up again on its next
+use in the guest, not 5 seconds later. pill's harness changes the shared
+folder on the machine while commands run in the guest; with libkrun's 5 s
+entry timeout the guest kept a removed file and wrote into it, which the
+machine never saw. Attributes keep libkrun's timeout.
+
+diff -ru a/src/devices/src/virtio/fs/linux/passthrough.rs b/src/devices/src/virtio/fs/linux/passthrough.rs
+--- a/src/devices/src/virtio/fs/linux/passthrough.rs
++++ b/src/devices/src/virtio/fs/linux/passthrough.rs
+@@ -377,7 +377,7 @@
+ impl Default for Config {
+     fn default() -> Self {
+         Config {
+-            entry_timeout: Duration::from_secs(5),
++            entry_timeout: Duration::ZERO,
+             attr_timeout: Duration::from_secs(5),
+             cache_policy: Default::default(),
+             writeback: false,
+diff -ru a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -624,7 +624,7 @@
+ impl Default for Config {
+     fn default() -> Self {
+         Config {
+-            entry_timeout: Duration::from_secs(5),
++            entry_timeout: Duration::ZERO,
+             attr_timeout: Duration::from_secs(5),
+             cache_policy: Default::default(),
+             writeback: false,

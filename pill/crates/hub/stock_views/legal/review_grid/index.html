@@ -1,0 +1,639 @@
+<main class="u-page rg" id="rg" data-layout="full">
+<header class="rg-top">
+<h2 class="rg-matter" id="rg-matter"></h2>
+<dl class="rg-meta" id="rg-meta"></dl>
+<button type="button" class="u-btn quiet rg-csv" id="rg-csv">Export CSV</button>
+</header>
+<div class="rg-split" id="rg-split">
+<section class="u-split-list rg-list" aria-label="Review grid">
+<div class="rg-tool"><div id="rg-filter"></div></div>
+<div class="rg-body" id="rg-body"></div>
+</section>
+<aside class="u-split-detail u-insp rg-insp" id="rg-insp" aria-label="Selected answer"></aside>
+</div>
+</main>
+<style>
+/* Review Grid: one question per column, one document per row, each cell a cited answer a person verifies.
+   Ink says settled and grey says provisional; the one red word is a conflict only a person can settle. */
+.u-page.rg { gap: 12px; padding-bottom: 0; }
+.rg-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
+.rg-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
+.rg-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.rg-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
+.rg-meta dt { color: var(--u-text-2); font-size: 12px; }
+.rg-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rg-csv { margin-inline-start: auto; color: var(--u-text-2); }
+.rg-csv:hover { color: var(--u-text); }
+
+.rg-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.rg-tool { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; padding-bottom: 14px; background: var(--u-ground); }
+.rg-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
+.rg-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
+.rg-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.rg-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.rg-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.rg-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
+.rg-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
+.rg-tool .u-filterbar-count { display: none; }
+.rg-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
+
+/* The grid: rules and alignment only. The document column stays put while the questions scroll. */
+.rg-scroll { overflow-x: auto; scrollbar-width: thin; }
+.rg-grid { width: 100%; min-width: 700px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.rg-grid col.rg-cdoc { width: 128px; }
+.rg-grid th { padding: 0 6px 10px; text-align: start; vertical-align: bottom; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-wrap: balance; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
+.rg-grid thead th:first-child, .rg-grid tbody th { position: sticky; inset-inline-start: 0; z-index: 1; padding-inline-start: 0; background: var(--u-ground); }
+.rg-grid tbody th { padding-block: 14px; vertical-align: top; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
+.rg-doc { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rg-doc-n { color: var(--u-text); font: 600 13px/18px var(--u-sans); overflow-wrap: break-word; }
+.rg-doc-s { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); }
+.rg-grid td { padding: 4px 0; vertical-align: top; border-bottom: 1px solid var(--u-rule); } /* taste-skill-ignore: a real table's row rules */
+.rg-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; min-height: 60px; padding: 10px 6px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.rg-cell:hover { background: var(--u-step); }
+.rg-cell[aria-selected="true"] { background: var(--u-panel); }
+.rg-cell:focus-visible { background: var(--u-step); }
+.rg-cell[data-dim] { opacity: 0.5; }
+/* Each clause of an answer takes its own line, so no line ends on a loose dot. */
+.rg-a { font: 500 12.5px/18px var(--u-sans); font-variant-numeric: tabular-nums; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.rg-a > span { display: block; }
+.rg-a > span + span { font-weight: 400; }
+.rg-cell[data-state="unverified"] .rg-a, .rg-cell[data-state="not_found"] .rg-a { color: var(--u-text-2); font-weight: 400; }
+.rg-none { color: var(--u-text-2); padding: 24px 0; }
+
+/* State in words, never a dot or a badge: a verified answer carries none, an absence is its own answer. */
+.rg-tok { color: var(--u-text-2); font: 400 11.5px/16px var(--u-sans); white-space: nowrap; }
+.rg-tok[data-tok="conflict"] { color: var(--u-fault); font-weight: 600; }
+
+/* By question: one column at a time, for narrow frames. */
+.rg-q { display: flex; align-items: center; gap: 8px; min-height: var(--u-tap); }
+.rg-q .u-btn { gap: 6px; }
+.rg-q-n { margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; }
+.rg-rows { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.rg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: var(--u-tap); padding: 12px; border-radius: 12px; cursor: pointer; }
+.rg-row:hover { background: var(--u-step); }
+.rg-row[aria-selected="true"] { background: var(--u-panel); }
+.rg-row:focus-visible { background: var(--u-step); }
+.rg-row-m { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rg-row-t { font: 600 14px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.rg-row-a { color: var(--u-text); font-size: 13.5px; line-height: 1.4; overflow-wrap: break-word; }
+.rg-row[data-state="unverified"] .rg-row-a, .rg-row[data-state="not_found"] .rg-row-a { color: var(--u-text-2); }
+.rg-row-s { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); }
+.rg-row-r { display: flex; align-items: center; gap: 10px; }
+.rg-row-r > .rg-tok { font-size: 12px; }
+.rg-chev { color: var(--u-text-2); font-size: 18px; line-height: 1; }
+
+/* Inspector: the kit's minimal inspector (.u-insp-*): no boxes, hairline sections, one primary action.
+   Its right padding is room for the link rows' own bleed; the margin gives it back. */
+.rg-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
+.rg-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.rg-ik .rg-more { margin-inline-start: auto; }
+.rg-is { margin-top: -4px; color: var(--u-text-2); font-size: 13px; line-height: 1.45; }
+.rg-ans { font: 600 15px/1.4 var(--u-sans); font-variant-numeric: tabular-nums; color: var(--u-text); overflow-wrap: break-word; text-wrap: balance; }
+.rg-ans[data-state="not_found"] { color: var(--u-text-2); font-weight: 500; }
+/* A passage: its citation leads, then its words, on one 2px rule. A conflict's rule carries the fault. */
+.rg-quote, .rg-call { margin: 0; display: flex; flex-direction: column; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); } /* taste-skill-ignore: the spec's citation rule and decision accent */
+.rg-quote { gap: 4px; }
+.rg-call { gap: 18px; border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.rg-quote p, .rg-pass p { color: var(--u-text); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; }
+.rg-loc { color: var(--u-text); font: 500 12.5px/20px var(--u-mono); }
+.rg-over { gap: 4px; }
+.rg-over .rg-loc, .rg-over p { color: var(--u-text-2); }
+.rg-searched { color: var(--u-text-2); font-size: 13px; line-height: 1.5; }
+.rg-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-weight: 600; }
+.rg-call-h > span + span { color: var(--u-text-2); font-weight: 400; font-size: 12px; }
+.rg-pass { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; }
+.rg-pass > p, .rg-read { grid-column: 1 / -1; }
+.rg-gov { padding: 0 10px; margin-inline-end: -10px; font-size: 13px; }
+.rg-gov:not(:disabled) { text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 3px; }
+.rg-gov:not(:disabled):hover { text-decoration-color: var(--u-text); }
+.rg-read { display: flex; align-items: baseline; gap: 8px; padding-top: 4px; font-size: 13px; line-height: 1.45; }
+.rg-read > :first-child { flex: none; color: var(--u-text-2); font-size: 12px; }
+.rg-read > :last-child { font-weight: 600; }
+.rg .u-insp-link[disabled] { cursor: default; }
+.rg .u-insp-link[disabled]:hover { background: none; }
+
+.rg .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
+.rg .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
+
+/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
+.rg .u-btn.quiet:focus-visible, .rg .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
+.rg .u-btn.soft:focus-visible { background: var(--u-step); }
+.rg .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
+
+/* Phone: the list alone; an answer opens on its own screen, its bar at the top and its actions at the foot. */
+.rg-pbar, .rg-pfoot { display: none; }
+.rg .rg-more { min-width: var(--u-tap); padding: 0; }
+.rg[data-narrow] .rg-csv { display: none; }
+.rg[data-narrow] .rg-list { padding-inline-end: 0; }
+.rg[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.rg[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
+.rg[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
+@container u-page (min-width: 421px) { .rg[data-narrow] .rg-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
+.u-page.rg[data-narrow][data-detail] { padding-top: 0; }
+.rg[data-narrow][data-detail] .rg-top { display: none; }
+.rg[data-narrow] .rg-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.rg[data-narrow] .rg-insp { padding: 0 0 8px; margin: 0; }
+.rg[data-narrow] .rg-ih { position: static; padding-top: 16px; }
+.rg[data-narrow] .rg-ik, .rg[data-narrow] .rg-acts { display: none; }
+.rg[data-narrow] .rg-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.rg[data-narrow] .rg-pbar > :first-child { justify-self: start; }
+.rg[data-narrow] .rg-pbar > :last-child { justify-self: end; }
+.rg[data-narrow] .rg-pid { font: 600 13px/1 var(--u-mono); }
+.rg[data-narrow] .rg-pfoot { display: flex; flex-wrap: nowrap; }
+.rg[data-narrow] .rg-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.rg[data-narrow] .rg-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Vendor MSA portfolio","links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"answers":{"items":[{"id":"ans_01","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement and any dispute arising from it shall be governed by the laws of England and Wales.","locator":"§18.1 · p.22","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_02","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Liability cap","q":2,"answer":"12 months' fees","quote":"Each party's total liability shall not exceed the Fees paid in the twelve (12) months preceding the claim.","locator":"§9.2 · p.11","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_03","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Auto-renewal","q":3,"answer":"12 months · 90 days' notice","quote":"This Agreement renews for successive twelve-month terms unless either party gives ninety (90) days' written notice.","locator":"§3.2 · p.4","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_04","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Termination for convenience","q":4,"answer":"Customer · 60 days","quote":"The Customer may terminate for convenience on sixty (60) days' written notice.","locator":"§15.3 · p.19","state":"unverified","reviewer":"","checked":""}},{"id":"ans_05","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Assignment","q":5,"answer":"Consent required","quote":"Neither party may assign this Agreement without the other's prior written consent, not to be unreasonably withheld.","locator":"§20.2 · p.24","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 17"}},{"id":"ans_06","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0412","counterparty":"Northbeam Freight","title":"Master Services Agreement","version":"v3","question":"Breach notice","q":6,"answer":"72 hours","quote":"Supplier shall notify the Customer of a Personal Data Breach without undue delay and in any event within seventy-two (72) hours.","locator":"Sch. 2 ¶4 · p.31","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 17"}},{"id":"ans_07","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Governing law","q":1,"answer":"New York","quote":"This Agreement is governed by the laws of the State of New York, without regard to its conflict of laws rules.","locator":"§14.1 · p.12","state":"verified","reviewer":"R. Okafor","checked":"Dec 16"}},{"id":"ans_08","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Liability cap","q":2,"answer":"Fees paid · 12 months","quote":"Liability is limited to amounts paid or payable by Customer in the twelve (12) months before the event giving rise to liability.","locator":"§8.2 · p.8","state":"unverified","reviewer":"","checked":""}},{"id":"ans_09","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Auto-renewal","q":3,"answer":"12 months · 30 days' notice","quote":"Subscriptions renew automatically for twelve (12) months unless cancelled at least thirty (30) days before renewal.","locator":"§4.3 · p.3","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_10","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched §1–§16, Order Form","state":"not_found","reviewer":"","checked":"","task":"w4"}},{"id":"ans_11","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Assignment","q":5,"answer":"Free to affiliates","quote":"Either party may assign this Agreement to an Affiliate without consent on written notice.","locator":"§16.4 · p.14","state":"unverified","reviewer":"","checked":""}},{"id":"ans_12","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0418","counterparty":"Corvid Analytics","title":"SaaS Subscription Agreement","version":"v2","question":"Breach notice","q":6,"answer":"48 hours","quote":"Provider will notify Customer within forty-eight (48) hours after becoming aware of a Security Incident.","locator":"DPA §7.1 · p.4","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_13","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement is governed by the law of England and Wales.","locator":"§21.1 · p.27","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_14","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Liability cap","q":2,"answer":"12 months' fees · data uncapped","quote":"Save for clause 9.4, each party's aggregate liability is limited to the Charges paid in the preceding twelve (12) months.","locator":"§9.2 · p.12","state":"conflict","reviewer":"","checked":"","task":"w1","alt_quote":"Liability for breach of the Data Processing Addendum is unlimited.","alt_locator":"DPA §7.4 · p.6","quote_answer":"12 months' fees, save cl. 9.4","alt_answer":"Unlimited for DPA breach"}},{"id":"ans_15","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Auto-renewal","q":3,"answer":"24 months · 120 days' notice","quote":"The Initial Term is twenty-four (24) months and renews for further twelve-month periods unless terminated on one hundred and twenty (120) days' notice.","locator":"§3.1 · p.5","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_16","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Termination for convenience","q":4,"answer":"Customer · 90 days after month 12","quote":"After the first twelve (12) months, the Customer may terminate on ninety (90) days' notice.","locator":"§16.2 · p.20","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_17","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Assignment","q":5,"answer":"Consent required","quote":"No assignment without prior written consent, save to a successor of the whole business.","locator":"§24.1 · p.30","state":"unverified","reviewer":"","checked":""}},{"id":"ans_18","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0421","counterparty":"Larkspur Health","title":"MSA and Data Processing Addendum","version":"v4","question":"Breach notice","q":6,"answer":"24 hours","quote":"The Processor shall notify the Controller of any Personal Data Breach within twenty-four (24) hours.","locator":"DPA §6.2 · p.5","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 15"}},{"id":"ans_19","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Governing law","q":1,"answer":"Delaware","quote":"This Order Form is governed by the laws of the State of Delaware.","locator":"Order Form ¶9 · p.2","state":"unverified","reviewer":"","checked":""}},{"id":"ans_20","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Liability cap","q":2,"answer":"Per referenced MSA","quote":"Limitations of liability are as set out in the Master Subscription Agreement referenced above.","locator":"Order Form ¶6 · p.2","state":"unverified","reviewer":"","checked":"","task":"w2"}},{"id":"ans_21","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Auto-renewal","q":3,"answer":"12 months · 30 days' notice","quote":"The Subscription Term renews for twelve (12) months unless either party gives notice at least thirty (30) days before the end of the term.","locator":"Order Form ¶4 · p.1","state":"verified","reviewer":"M. Haddad","checked":"Dec 18"}},{"id":"ans_22","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched Order Form ¶1–¶12","state":"not_found","reviewer":"","checked":"","task":"w2"}},{"id":"ans_23","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Assignment","q":5,"answer":"","quote":"","locator":"Searched Order Form ¶1–¶12","state":"not_found","reviewer":"","checked":"","task":"w2"}},{"id":"ans_24","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0433","counterparty":"Meridian Cloud","title":"Order Form","version":"v1","question":"Breach notice","q":6,"answer":"Per referenced MSA","quote":"Security and incident terms are as set out in the Master Subscription Agreement.","locator":"Order Form ¶7 · p.2","state":"unverified","reviewer":"","checked":"","task":"w2"}},{"id":"ans_25","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Governing law","q":1,"answer":"Ireland","quote":"This Agreement shall be governed by and construed in accordance with the laws of Ireland.","locator":"§17 · p.15","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_26","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Liability cap","q":2,"answer":"150% of annual fees","quote":"Supplier's total liability shall not exceed one hundred and fifty per cent (150%) of the annual Fees.","locator":"§10.1 · p.9","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_27","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Auto-renewal","q":3,"answer":"No auto-renewal","quote":"This Agreement expires at the end of the Term unless extended in writing.","locator":"§2.2 · p.2","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_28","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Termination for convenience","q":4,"answer":"Either party · 30 days","quote":"Either party may terminate this Agreement for convenience on thirty (30) days' written notice.","locator":"§13.1 · p.12","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_29","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Assignment","q":5,"answer":"Consent required","quote":"Neither party may assign without the prior written consent of the other.","locator":"§19.3 · p.17","state":"verified","reviewer":"R. Okafor","checked":"Dec 17"}},{"id":"ans_30","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0440","counterparty":"Tessellate Media","title":"Services Agreement","version":"v2","question":"Breach notice","q":6,"answer":"Without undue delay","quote":"Supplier shall notify the Customer without undue delay after becoming aware of a personal data breach.","locator":"§11.6 · p.10","state":"unverified","reviewer":"","checked":""}},{"id":"ans_31","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Governing law","q":1,"answer":"England and Wales","quote":"This Agreement is governed by English law.","locator":"§22.1 · p.29","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}},{"id":"ans_32","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Liability cap","q":2,"answer":"£2,000,000 aggregate","quote":"The Supplier's aggregate liability shall not exceed two million pounds (£2,000,000).","locator":"§12.3 · p.15","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}},{"id":"ans_33","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Auto-renewal","q":3,"answer":"36 months · 180 days' notice","quote":"The Agreement renews for successive thirty-six (36) month terms unless terminated on one hundred and eighty (180) days' notice.","locator":"§4.1 · p.5","state":"unverified","reviewer":"","checked":""}},{"id":"ans_34","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Termination for convenience","q":4,"answer":"","quote":"","locator":"Searched §1–§26","state":"not_found","reviewer":"","checked":""}},{"id":"ans_35","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Assignment","q":5,"answer":"Consent above 25% change","quote":"A change of Control of more than twenty-five per cent (25%) requires the Customer's prior written consent.","locator":"§25.2 · p.31","state":"conflict","reviewer":"","checked":"","task":"w3","alt_quote":"The Supplier may assign this Agreement to a purchaser of all or substantially all of its assets.","alt_locator":"§25.4 · p.31","quote_answer":"Consent above 25% change","alt_answer":"Free to an asset purchaser"}},{"id":"ans_36","rev":"1","cells":{"kind":"legal_review_answer","doc":"MSA-0447","counterparty":"Brightwater Payments","title":"Master Services Agreement","version":"v5","question":"Breach notice","q":6,"answer":"24 hours","quote":"The Supplier shall notify the Customer of a Security Breach within twenty-four (24) hours.","locator":"Sch. 4 ¶2 · p.40","state":"verified","reviewer":"S. Lindqvist","checked":"Dec 18"}}]},"tasks":{"items":[{"id":"w1","rev":"1","title":"Confirm Larkspur data breach carve-out with counsel","state":"open"},{"id":"w2","rev":"2","title":"Request the Meridian MSA the order form references","state":"in_progress"},{"id":"w3","rev":"1","title":"Check Brightwater change of control threshold","state":"open"},{"id":"w4","rev":"1","title":"Confirm Corvid has no termination for convenience","state":"blocked"}]}}}/*sample:end*/;
+var STORE_KEY = "legal_review_grid_v1";
+var page = document.getElementById("rg");
+var ROWS = [], TASKS = {}, LINKS = {};
+var state = { q: "", tab: "all", sel: null, question: 1 };
+var TABS = [["all", "All"], ["verify", "To verify"], ["conflict", "Conflicts"], ["verified", "Verified"]];
+var TOKEN = { unverified: "Unverified", not_found: "Not found", conflict: "Conflict", verified: "Verified" };
+var TASK_STATE = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var C = function (r) { return r.cells || {}; };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+var questions = function () { var seen = {}, out = []; ROWS.forEach(function (r) { var c = C(r); if (!seen[c.q]) { seen[c.q] = 1; out.push({ q: c.q, label: c.question }); } }); return out.sort(function (a, b) { return a.q - b.q; }); };
+var docs = function () { var seen = {}, out = []; ROWS.forEach(function (r) { var c = C(r); if (!seen[c.doc]) { seen[c.doc] = 1; out.push({ doc: c.doc, counterparty: c.counterparty, title: c.title, version: c.version }); } }); return out; };
+var cellAt = function (doc, q) { return ROWS.filter(function (r) { return C(r).doc === doc && C(r).q === q; })[0] || null; };
+var inTab = function (r, t) { var s = C(r).state; return t === "all" || (t === "verify" && s !== "verified") || (t === "conflict" && s === "conflict") || (t === "verified" && s === "verified"); };
+var hit = function (r) { var q = state.q.trim().toLowerCase(); if (!q) return true; var c = C(r); return (c.doc + " " + c.counterparty + " " + c.title + " " + c.question + " " + c.answer + " " + c.quote + " " + c.locator).toLowerCase().indexOf(q) >= 0; };
+var match = function (r) { return inTab(r, state.tab) && hit(r); };
+var count = function (t) { return ROWS.filter(function (r) { return inTab(r, t); }).length; };
+/* The word a listed answer carries: none once verified, none for an absence (its answer already says Not found). */
+var worded = function (c) { return c.state === "unverified" || c.state === "conflict"; };
+var tok = function (s) { var t = el("span", "rg-tok", TOKEN[s] || s); t.setAttribute("data-tok", s); return t; };
+var answerText = function (c) { return c.state === "not_found" ? "Not found" : c.answer; };
+/* The passage an answer stands on: once a person says which governs a conflict, that one; the other stays, overruled. */
+var cited = function (c) { return c.governs === "alt" ? { quote: c.alt_quote, locator: c.alt_locator } : { quote: c.quote, locator: c.locator }; };
+var overruled = function (c) { return !c.governs || !c.alt_locator ? null : c.governs === "alt" ? { quote: c.quote, locator: c.locator } : { quote: c.alt_quote, locator: c.alt_locator }; };
+/* A live row's cells, every one this View reads there (a missing one reads empty, a number as its digits: a cell may be either). */
+var TEXT_CELLS = ["doc", "counterparty", "title", "version", "question", "answer", "quote", "locator", "reviewer", "checked"];
+var norm = function (c) { TEXT_CELLS.forEach(function (k) { c[k] = c[k] == null ? "" : String(c[k]); }); if (!TOKEN[c.state]) c.state = "unverified"; if (typeof c.q !== "number") c.q = Number(c.q) || 0; return c; };
+var narrow = function () { return document.getElementById("rg-split").hasAttribute("data-stack"); };
+
+var SLOTS = ["answers", "tasks"];
+/* This View's rows in its own table (each View's storage.table@1 is its own). */
+var mine = function (r) { return !!(r && r.cells && (!r.cells.kind || r.cells.kind === "legal_review_answer")); };
+/* ---- data: each slot's rows, 100 a page (the hub's most) following `next` to a bound; live once its slot has rows ---- */
+var PAGES_MOST = 20, LOG_MOST = 50;
+/* "sample" until a slot answers rows, then "live" for good: a failed or empty reload never brings the sample back. */
+var MODE = null, PARTIAL = false;
+/* A slot's rows: { ok: true, items, partial }, or { ok: false, code } when it did not answer (`unavailable` and
+   `rate_limited` pass; `unsupported`, `denied`, `invalid` stay). */
+var TRANSIENT = { unavailable: 1, rate_limited: 1, unknown_outcome: 1 };
+var list = function (slot) {
+  try {
+    if (!window.pill || !pill.contract || !pill.contract.call) return Promise.resolve({ ok: false, code: "unsupported" });
+    var all = [], waits = 0;
+    var more = function (cursor, n) {
+      var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+      return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+        if (res && res.ok === false && res.code === "rate_limited" && waits++ < 3) return new Promise(function (go) { setTimeout(go, Math.min(Number(res.retryAfterMs) || 250, 5000)); }).then(function () { return more(cursor, n); });
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.items)) return n ? { ok: true, items: all, partial: true } : { ok: false, code: (res && res.code) || "unavailable" };
+        all = all.concat(res.data.items);
+        if (res.data.next && n + 1 < PAGES_MOST) return more(res.data.next, n + 1);
+        return { ok: true, items: all, partial: !!res.data.next };
+      });
+    };
+    return more(null, 0).catch(function () { return { ok: false, code: "unavailable" }; });
+  } catch (e) { return Promise.resolve({ ok: false, code: "unavailable" }); }
+};
+var freshKey = function () { return "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
+var clip = function (s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* A brief as the bridge takes it (DISCUSS_MOST): every field clipped, empty facts dropped, never refused. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var stamp = function () { return new Date().toISOString(); };
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+/* A local calendar date, as the member's own day (the same day `as of` counts from). */
+var today = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var lc = function (v) { return String(v == null ? "" : v).toLowerCase(); };
+var say = function (t) { pill.toast(clip(t, 200)); };
+var ask = function (o) { return Promise.resolve(pill.confirm({ title: clip(o.title, 120), body: clip(o.body, 1000), confirm: clip(o.confirm, 40), danger: !!o.danger })); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var when = function (iso) { var d = new Date(iso); if (!iso || isNaN(d.getTime()) || !/\d{4}-\d{2}-\d{2}T/.test(String(iso))) return String(iso || ""); var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getDate() + " " + MON[d.getMonth()] + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
+var escId = function (id) { return window.CSS && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/["\\]/g, "\\$&"); };
+/* A write: to a live slot, its row's id in the input, a fresh key and the row's revision; true once saved. */
+var write = function (slot, r, op, params) {
+  if (MODE !== "live") return Promise.resolve(true);
+  return Promise.resolve(pill.contract.call(slot, op, Object.assign({ id: r.id }, params), { key: freshKey(), expectedRev: r.rev })).then(function (res) {
+    if (res && res.ok) { if (res.data && res.data.rev != null) r.rev = String(res.data.rev); reload(); return true; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); reload(); }
+    else if (code === "conflict") { say("Changed elsewhere \u00b7 reloaded"); reload(); }
+    else say(code === "denied" ? "Not allowed" : code === "confirmation_required" ? "Needs your approval" : "Not saved");
+    return false;
+  }, function () { say("Not saved"); return false; });
+};
+/* One reload at a time and one more queued: slot events arriving together read once. A read that fails in passing
+   (`unavailable`) is tried again after 1, 2 and 4 s; live rows and tasks already drawn stay until a read answers. */
+var loading = null, again = false, retries = 0, retrying = false;
+/* Slots whose source moved on or went away (`reset`, `unavailable` events): what they showed is not kept. */
+var dropped = {};
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = Promise.all(SLOTS.map(list)).then(function (got) {
+    var r0 = got[0], r1 = got[1];
+    var main = r0 && r0.ok ? { items: r0.items.filter(mine), partial: r0.partial } : null;
+    var was = MODE;
+    if (main && main.items.length) MODE = "live"; else if (MODE !== "live") MODE = "sample";
+    if (MODE === "live") {
+      if (main) {
+        PARTIAL = main.partial;
+        /* tasks: rows when its slot answered, kept as they were when it failed in passing, none when it is not bound */
+        /* tasks: rows when its slot answered; the live tasks drawn kept through a passing failure (never the sample's, never
+           after its slot was reset or the retries ran out); otherwise none (an unbound slot answers `unavailable` too) */
+        var keep = r1 && !r1.ok && TRANSIENT[r1.code] && was === "live" && !dropped[SLOTS[1]] && retries < 3;
+        if (r1 && r1.ok) delete dropped[SLOTS[1]];
+        adopt(main.items, !r1 ? [] : r1.ok ? r1.items : keep ? null : []);
+        LINKS = {};
+      }
+    } else { PARTIAL = false; adopt(null, null); }
+    var passing = got.some(function (r) { return r && !r.ok && TRANSIENT[r.code]; });
+    if (passing && retries < 3 && !retrying) { retrying = true; setTimeout(function () { retrying = false; reload(); }, 1000 * Math.pow(2, retries++)); }
+    else if (!passing) retries = 0;
+    if (was !== MODE) loadBook();
+    redraw();
+  }).catch(function () {}).then(function () { loading = null; if (again) { again = false; reload(); } });
+  return loading;
+};
+/* What the View keeps: live History in the page's store (shared); a preview's own edits and History per member,
+   apart, so the sample never reaches a live View's History. Under 48 KiB, the oldest History going first. */
+var STORE_MOST = 48 * 1024;
+var BOOK = { sample: { local: {}, log: {} }, live: { local: {}, log: {} } };
+var book = function () { return BOOK[MODE === "live" ? "live" : "sample"]; };
+var bookKey = function () { return MODE === "live" ? STORE_KEY : STORE_KEY + "_preview"; };
+var bookOpts = function () { return MODE === "live" ? {} : { scope: "member" }; };
+var loadBook = function () {
+  var into = book(), key = bookKey(), opts = bookOpts();
+  try {
+    Promise.resolve(pill.store.get(key, opts)).then(function (got) {
+      var v = got && got.value; if (!v || into !== book()) return;
+      into.local = v.local || {}; into.log = v.log || {};
+      if (MODE !== "live") adopt(null, null);
+      redraw();
+    }).catch(function () {});
+  } catch (e) {}
+};
+var log = function (r, title, detail) {
+  var all = book().log, l = (all[r.id] = all[r.id] || []);
+  l.push({ id: "l" + freshKey(), at: stamp(), title: clip(title, 160), detail: clip(detail || "", 160) });
+  if (l.length > LOG_MOST) l.splice(0, l.length - LOG_MOST);
+};
+var logged = function (r) { return (book().log[r.id] || []).map(function (e) { return { id: e.id, at: when(e.at), title: e.title, detail: e.detail }; }); };
+var oldest = function (all) { var at = null; Object.keys(all).forEach(function (id) { var e = all[id][0]; if (e && (!at || String(e.at) < String(at.e.at))) at = { id: id, e: e }; }); return at; };
+var save = function () {
+  var b = book(), value = function () { return MODE === "live" ? { log: b.log } : { local: b.local, log: b.log }; };
+  for (var o; JSON.stringify(value()).length > STORE_MOST && (o = oldest(b.log)); ) { b.log[o.id].shift(); if (!b.log[o.id].length) delete b.log[o.id]; }
+  try { Promise.resolve(pill.store.set(bookKey(), value(), bookOpts())).catch(function () {}); } catch (e) {}
+};
+/* A change to one row: written (when live), then kept, logged and said only once it saved. */
+var commit = function (r, to, title, detail, said) {
+  return write(SLOTS[0], r, "patch", { cells: to }).then(function (ok) {
+    if (!ok) return false;
+    Object.assign(r.cells, to);
+    if (MODE !== "live") book().local[r.id] = Object.assign(book().local[r.id] || {}, to);
+    log(r, title, detail); save(); redraw(); if (said) say(said);
+    return true;
+  });
+};
+/* Live rows and their tasks, or (null) the sample with this preview's own edits on it. */
+var adopt = function (answers, tasks) {
+  ROWS = (answers || SAMPLE.slots.answers.items).map(function (r) { return { id: r.id, rev: r.rev, cells: norm(Object.assign({}, r.cells)) }; });
+  /* tasks null: its read failed in passing, so the tasks drawn stay */
+  if (!(answers && tasks === null)) { TASKS = {}; (answers ? tasks || [] : SAMPLE.slots.tasks.items).forEach(function (t) { TASKS[t.id] = { id: t.id, rev: t.rev, title: String(t.title || ""), state: t.state }; }); }
+  if (!answers) { var lo = BOOK.sample.local; Object.keys(lo).forEach(function (id) { var r = row(id); if (r) Object.assign(r.cells, lo[id]); }); }
+  if (!row(state.sel)) { state.sel = firstSel(); var f0 = row(state.sel); if (f0) state.question = C(f0).q; }
+};
+var firstSel = function () { var c = ROWS.filter(function (r) { return C(r).state === "conflict"; })[0] || ROWS.filter(function (r) { return C(r).state !== "verified"; })[0] || ROWS[0]; return c ? c.id : null; };
+var findLinks = function () {
+  if (MODE !== "sample") return; /* the sample's links are the sample's: live rows name none */
+  var want = SAMPLE.links || {};
+  /* By title, a page of id and title at a time (a View's reads are capped, so never whole rows), bounded; no id is baked in. */
+  var pick = function (collection, title) {
+    var t = String(title || "").toLowerCase();
+    if (!t || !window.pill || !pill.call) return Promise.resolve(null);
+    var more = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+        var a = res && res.answer ? res.answer : res;
+        var rows = Array.isArray(a) ? a : (a && (a.rows || a.items || a.entries)) || [];
+        var hit = rows.map(function (x) { return x && x.row && typeof x.row === "object" ? Object.assign({ id: x.id }, x.row) : x; }).filter(function (x) { return x && x.id && String(x.title || x.name || "").toLowerCase() === t; })[0];
+        if (hit) return hit;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 10 ? more(next, n + 1) : null;
+      });
+    };
+    return more(null, 0).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (MODE !== "sample") return; /* live came first: the sample's links never land on live rows */
+    LINKS = { thread: got[0] && got[0].id, threadTitle: got[0] ? String(got[0].title || want.discussion) : "", outcome: got[1] && got[1].id, outcomeTitle: got[1] ? String(got[1].title || want.outcome) : "" };
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+
+
+/* ---- header ---- */
+var drawTop = function () {
+  document.getElementById("rg-matter").textContent = MODE === "live" ? "Review grid" : SAMPLE.matter || "Review grid";
+  var meta = document.getElementById("rg-meta");
+  meta.textContent = "";
+  [["Documents", String(docs().length)], ["Questions", String(questions().length)], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+};
+
+/* ---- the grid (wide) and the by-question list (narrow) ---- */
+var body = document.getElementById("rg-body");
+var cells = function () { return Array.prototype.slice.call(body.querySelectorAll("[data-id]")); };
+var drawGrid = function () {
+  var qs = questions(), ds = docs().filter(function (d) { return qs.some(function (q) { var r = cellAt(d.doc, q.q); return r && match(r); }); });
+  var wrap = el("div", "rg-scroll");
+  var table = el("table", "rg-grid"); table.setAttribute("role", "grid"); table.setAttribute("aria-label", "Answers by document and question");
+  var cg = el("colgroup"); cg.append(el("col", "rg-cdoc")); qs.forEach(function () { cg.append(el("col")); }); table.append(cg);
+  var head = el("thead"), hr = el("tr"); hr.append(el("th", null, "Document"));
+  qs.forEach(function (q) { var th = el("th", null, q.label); th.setAttribute("scope", "col"); hr.append(th); });
+  head.append(hr); table.append(head);
+  var tb = el("tbody");
+  if (!ds.length) { var tr0 = el("tr"), td0 = el("td", "rg-none", "No answers match"); td0.colSpan = qs.length + 1; tr0.append(td0); tb.append(tr0); }
+  ds.forEach(function (d) {
+    var tr = el("tr"), th = el("th"); th.setAttribute("scope", "row");
+    var dc = el("div", "rg-doc"); dc.append(el("span", "rg-doc-n", d.counterparty), el("span", "rg-doc-s", d.doc + " " + d.version)); th.append(dc); tr.append(th);
+    qs.forEach(function (q) {
+      var td = el("td"), r = cellAt(d.doc, q.q);
+      if (r) {
+        var c = C(r), b = el("button", "rg-cell"); b.type = "button";
+        b.setAttribute("data-id", r.id); b.setAttribute("data-state", c.state); b.setAttribute("aria-selected", String(r.id === state.sel));
+        b.setAttribute("aria-label", d.counterparty + ", " + q.label + ": " + answerText(c) + ", " + TOKEN[c.state]);
+        b.tabIndex = r.id === state.sel ? 0 : -1;
+        if (!match(r)) b.setAttribute("data-dim", "");
+        var a = el("span", "rg-a"); answerText(c).split(" \u00b7 ").forEach(function (part) { a.append(el("span", null, part)); });
+        b.append(a);
+        if (worded(c)) b.append(tok(c.state));
+        b.addEventListener("click", function () { select(r.id, true); });
+        td.append(b);
+      }
+      tr.append(td);
+    });
+    tb.append(tr);
+  });
+  table.append(tb); wrap.append(table);
+  body.textContent = ""; body.append(wrap);
+};
+var drawByQuestion = function () {
+  var qs = questions(); if (!qs.some(function (q) { return q.q === state.question; })) state.question = qs.length ? qs[0].q : 1;
+  var at = qs.findIndex(function (q) { return q.q === state.question; });
+  var bar = el("div", "rg-q");
+  var pick = button((qs[at] ? qs[at].label : "Question") + " \u25be", "soft", function () {
+    Promise.resolve(pill.select({ title: "Question", options: qs.map(function (q) { return { id: String(q.q), label: q.label }; }) })).then(function (v) {
+      var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; if (!id) return;
+      state.question = Number(id); drawList(); var chosen = body.querySelector("button"); if (chosen) chosen.focus({ preventScroll: true });
+    }).catch(function () {});
+  });
+  pick.setAttribute("aria-label", "Question: " + (qs[at] ? qs[at].label : ""));
+  bar.append(pick, el("span", "rg-q-n", (at + 1) + " of " + qs.length));
+  var ul = el("ul", "rg-rows"); ul.setAttribute("role", "listbox"); ul.setAttribute("aria-label", "Answers");
+  var rows = ROWS.filter(function (r) { return C(r).q === state.question && match(r); });
+  if (!rows.length) ul.append(el("li", "rg-none", "No answers match"));
+  rows.forEach(function (r) {
+    var c = C(r), li = el("li", "rg-row"); li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("data-state", c.state); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel || (!row(state.sel) && r === rows[0]) ? 0 : -1;
+    var m = el("div", "rg-row-m"), s = el("span", "rg-row-s");
+    s.append(el("span", null, c.doc), el("span", null, c.locator));
+    m.append(el("span", "rg-row-t", c.counterparty), el("span", "rg-row-a", answerText(c)), s);
+    var right = el("div", "rg-row-r"); if (worded(c)) right.append(tok(c.state)); right.append(el("span", "rg-chev", "\u203a"));
+    li.append(m, right);
+    li.addEventListener("click", function () { select(r.id, true); });
+    ul.append(li);
+  });
+  body.textContent = ""; body.append(bar, ul);
+};
+var drawList = function () { if (narrow()) drawByQuestion(); else drawGrid(); };
+var move = function (dr, dc) {
+  var r = row(state.sel); if (!r) return;
+  if (narrow()) { var all = cells(); var i = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, i + dr))]; if (to) { select(to.getAttribute("data-id"), false); focusSel(); } return; }
+  var qs = questions().map(function (q) { return q.q; }), ds = docs().map(function (d) { return d.doc; });
+  var di = ds.indexOf(C(r).doc) + dr, qi = qs.indexOf(C(r).q) + dc;
+  if (di < 0 || di >= ds.length || qi < 0 || qi >= qs.length) return;
+  var next = cellAt(ds[di], qs[qi]); if (next) { select(next.id, false); focusSel(); }
+};
+var focusSel = function () { var s = body.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) { s.focus(); if (s.scrollIntoView) s.scrollIntoView({ block: "nearest", inline: "nearest" }); } };
+body.addEventListener("keydown", function (e) {
+  var k = e.key;
+  if (k === "ArrowDown") { e.preventDefault(); move(1, 0); }
+  else if (k === "ArrowUp") { e.preventDefault(); move(-1, 0); }
+  else if (k === "ArrowRight" && !narrow()) { e.preventDefault(); move(0, 1); }
+  else if (k === "ArrowLeft" && !narrow()) { e.preventDefault(); move(0, -1); }
+  else if (k === "Enter" && narrow()) { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- actions ---- */
+/* Verify, confirm an absence, or say which passage of a conflict governs ("primary" or "alt"). A person does it, and
+   the answer becomes that passage's own reading; the passage overruled is kept, so Withdraw brings the conflict back. */
+var verify = function (r, which) {
+  var c = C(r);
+  var answer = which === "alt" ? c.alt_answer || c.answer : which === "primary" ? c.quote_answer || c.answer : c.state === "not_found" ? "None" : c.answer;
+  var at = which === "alt" ? c.alt_locator : c.locator;
+  ask({
+    title: which ? "Governs: " + at + "?" : c.state === "not_found" ? "Confirm not found?" : "Mark verified?",
+    body: c.doc + " " + c.version + " \u00b7 " + c.question + " \u00b7 " + at + " \u00b7 Answer: " + answer,
+    confirm: which ? "Governs" : c.state === "not_found" ? "Confirm not found" : "Mark verified",
+  }).then(function (ok) {
+    if (!ok) return;
+    var to = { state: "verified", checked: today(), reviewer: MODE === "live" ? null : "You" };
+    if (which) { to.governs = which; to.conflict_answer = c.answer; to.answer = answer; }
+    if (c.state === "not_found") { to.absent = true; to.answer = "None"; }
+    commit(r, to, which ? "Governs \u00b7 " + at : c.state === "not_found" ? "Absence confirmed" : "Verified", which ? answer : "", c.doc + " \u00b7 " + c.question + " verified");
+  }).catch(function () {});
+};
+var unverify = function (r) {
+  var c = C(r), to = { checked: null, reviewer: null };
+  if (c.governs) { to.state = "conflict"; to.governs = null; to.answer = c.conflict_answer || c.answer; to.conflict_answer = null; }
+  else if (c.absent) { to.state = "not_found"; to.absent = null; to.answer = ""; }
+  else to.state = "unverified";
+  commit(r, to, "Verification withdrawn", "", c.doc + " \u00b7 verification withdrawn");
+};
+var discuss = function (r) {
+  var c = C(r), t = c.task && TASKS[c.task];
+  var on = cited(c), off = overruled(c);
+  var facts = [["Document", c.counterparty + " " + c.title], ["Version", c.version], ["Question", c.question], ["Answer", answerText(c)], ["Cited", on.locator], ["State", TOKEN[c.state]]];
+  if (off) facts.push(["Overruled", off.locator]); else if (c.alt_locator) facts.push(["Also cited", c.alt_locator]);
+  if (t) facts.push(["Task", t.title]);
+  var brief = {
+    title: c.doc + " " + c.question,
+    subject: c.counterparty + " \u00b7 " + c.question,
+    kind: "Review answer",
+    facts: facts,
+    instruction: c.state === "conflict"
+      ? "Help me resolve the " + lc(c.question) + " answer for " + c.counterparty + " " + c.version + ": " + c.locator + " and " + c.alt_locator + " point different ways. Read both passages and the order of precedence, say which governs and what the cited answer should read. Not legal advice: counsel review required before relying on it."
+      : c.state === "not_found"
+      ? "Help me confirm that " + c.counterparty + " " + c.version + " has no " + lc(c.question) + " clause (" + c.locator + "), including schedules and documents it incorporates. Not legal advice: counsel review required."
+      : "Help me check the " + lc(c.question) + " answer for " + c.counterparty + " " + c.version + " against " + c.locator + " before I verify it. Not legal advice: counsel review required.",
+    prompt: "Anything to add about " + lc(c.question) + "?",
+  };
+  /* The passages go in the words the member sees (a View's hidden context is never carried). */
+  var says = function (at, quote) { return quote ? "\n\n" + at + ": \u201c" + clip(quote, 280) + "\u201d" : ""; };
+  brief.instruction += says(on.locator, on.quote) + (off ? says(off.locator + " (overruled)", off.quote) : says(c.alt_locator, c.alt_quote));
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var exportCsv = function () {
+  var head = ["Document", "Counterparty", "Version", "Question", "Answer", "Cited", "State", "Reviewer", "Checked"];
+  var rows = ROWS.filter(match).map(function (r) { var c = C(r); return [c.doc, c.counterparty, c.version, c.question, answerText(c), cited(c).locator, TOKEN[c.state], c.reviewer || "", c.checked || ""]; });
+  Promise.resolve(pill.export.csv({ filename: "review-grid.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (r) {
+  var c = C(r);
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy citation" }, { id: "csv", label: "Export grid CSV" }, { id: "undo", label: "Withdraw verification", disabled: c.state !== "verified" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(c.counterparty + " " + c.title + " " + c.version + ", " + cited(c).locator + ": \u201c" + (cited(c).quote || "") + "\u201d")).then(function (ok) { say(ok ? "Citation copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv();
+    else if (id === "undo") unverify(r);
+  }).catch(function () {});
+};
+
+/* ---- inspector ---- */
+var insp = document.getElementById("rg-insp");
+var sec = function (label) { var s = el("section", "u-insp-sec rg-sec"); if (label) s.append(el("span", "u-insp-lab", label)); return s; };
+var historyOf = function (r) {
+  var c = C(r), base = [];
+  if (MODE !== "live") {
+    base.push({ id: "h1", at: "Dec 12", title: "Answer extracted", detail: c.locator || "Searched" });
+    if (c.state === "conflict") base.push({ id: "h2", at: "Dec 12", title: "Second passage found", detail: c.alt_locator });
+  }
+  var saidHere = (book().log[r.id] || []).some(function (e) { return /^(Verified|Absence confirmed|Governs)/.test(e.title); });
+  if (c.state === "verified" && c.checked && c.reviewer !== "You" && !saidHere) base.push({ id: "h3", at: c.checked, title: "Verified", detail: c.reviewer || "" });
+  return base.concat(logged(r));
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "rg-none", "Pick an answer")); return; }
+  var c = C(r);
+  var pbar = el("div", "rg-pbar");
+  var back = button("\u2039 All answers", "quiet", function () { goBack(); });
+  var more1 = button("\u22ef", "quiet rg-more", function () { moreMenu(r); }); more1.setAttribute("aria-label", "More for " + c.doc);
+  pbar.append(back, el("span", "rg-pid", c.doc + " " + c.version), more1);
+  var head = el("header", "u-insp-head rg-ih"), k = el("div", "u-insp-meta rg-ik");
+  k.append(el("span", null, c.doc + " " + c.version));
+  var more = button("\u22ef", "quiet rg-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + c.doc); k.append(more);
+  var acts = el("div", "u-insp-acts rg-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (c.state !== "verified" && c.state !== "conflict") acts.append(button(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }, "check-square"));
+  head.append(k, el("h2", "u-insp-title rg-it", c.question), el("p", "rg-is", c.counterparty + " " + c.title), acts);
+  insp.append(pbar, head);
+
+  var a = sec("Answer"); var av = el("p", "rg-ans", answerText(c)); av.setAttribute("data-state", c.state); a.append(av);
+  if (c.state === "conflict") {
+    var call = el("div", "rg-call"), ch = el("div", "rg-call-h"); ch.append(el("span", null, "Conflict"), el("span", null, "2 passages"));
+    call.append(ch);
+    [{ which: "primary", quote: c.quote, locator: c.locator, answer: c.quote_answer }, { which: "alt", quote: c.alt_quote, locator: c.alt_locator, answer: c.alt_answer }].forEach(function (p) {
+      var pass = el("div", "rg-pass");
+      pass.append(el("span", "rg-loc", p.locator), button("Governs", "quiet rg-gov", function () { verify(r, p.which); }));
+      pass.lastChild.setAttribute("aria-label", p.locator + " governs");
+      /* a passage with no reading of its own has no answer to stand for: Discuss it instead */
+      if (!p.answer) { pass.lastChild.disabled = true; pass.lastChild.setAttribute("aria-disabled", "true"); }
+      pass.append(el("p", null, "\u201c" + (p.quote || "") + "\u201d"));
+      if (p.answer) { var read = el("div", "rg-read"); read.append(el("span", null, "Reads"), el("span", null, p.answer)); pass.append(read); }
+      call.append(pass);
+    });
+    a.append(call);
+  } else if (cited(c).quote) {
+    var on = cited(c), q = el("blockquote", "rg-quote"); q.append(el("span", "rg-loc", on.locator), el("p", null, "\u201c" + on.quote + "\u201d")); a.append(q);
+    var off = overruled(c);
+    if (off) { var oq = el("blockquote", "rg-quote rg-over"); oq.append(el("span", "rg-loc", "Overruled \u00b7 " + off.locator), el("p", null, "\u201c" + (off.quote || "") + "\u201d")); a.append(oq); }
+  } else a.append(el("p", "rg-searched", cited(c).locator));
+  insp.append(a);
+
+  var f = sec("Details"), dl = el("dl", "u-insp-kv");
+  [["State", TOKEN[c.state]], ["Reviewer", c.reviewer || "\u2014"], ["Checked", c.checked || "\u2014"], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].forEach(function (p) { var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); });
+  f.append(dl); insp.append(f);
+
+  var t = c.task && TASKS[c.task];
+  if (LINKS.thread || LINKS.outcome || t) {
+    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
+    var add = function (k, v, s, go) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, k), el("span", null, v), el("span", null, s)); if (go) b.addEventListener("click", go); else b.disabled = true; wrap.append(b); };
+    if (LINKS.thread) add("Discussion", LINKS.threadTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+    if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+    if (t) add("Task", t.title, TASK_STATE[t.state] || t.state, null);
+    ls.append(wrap); insp.append(ls);
+  }
+  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History for " + c.doc + " " + c.question, events: historyOf(r) });
+  var foot = el("div", "u-actionbar rg-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  if (c.state !== "verified" && c.state !== "conflict") foot.append(button(c.state === "not_found" ? "Confirm not found" : "Verify", "quiet", function () { verify(r); }));
+  insp.append(foot);
+};
+
+/* ---- the keyboard's place ---- */
+/* A redraw nobody asked for (a slot read again, a retry, a link found) rebuilds these nodes: focus goes back to the same
+   control, or to the chosen row when that control is gone. */
+var keeping = function (box, draw) {
+  var named = function (e) { return e.getAttribute("data-id") || e.getAttribute("aria-label") || e.textContent; };
+  var all = function () { return Array.prototype.slice.call(box.querySelectorAll("[data-id], button")); };
+  return function () {
+    var before = all(), at = before.indexOf(document.activeElement);
+    if (at < 0) return draw();
+    var key = named(before[at]), like = function (e) { return named(e) === key; }, nth = before.slice(0, at).filter(like).length;
+    draw();
+    var to = all().filter(like)[nth] || page.querySelector('[data-id="' + escId(state.sel) + '"]');
+    if (to) to.focus({ preventScroll: true });
+  };
+};
+drawList = keeping(body, drawList);
+drawInsp = keeping(insp, drawInsp);
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("rg-split"), { label: "Review grid", detail: 324, min: 300, max: 520, fill: true, stack: 860, backButton: false, show: "list" });
+var listY = 0;
+var markNarrow = function () { var was = page.hasAttribute("data-narrow"); if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); if (was !== page.hasAttribute("data-narrow")) drawList(); };
+var goBack = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = body.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
+};
+var select = function (id, open) {
+  state.sel = id;
+  var r = row(id); if (r && narrow()) state.question = C(r).q;
+  cells().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && open) { var se = document.scrollingElement; listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+};
+var bar = pill.ui.filterBar(document.getElementById("rg-filter"), {
+  label: "Answers", placeholder: "Search document, clause, answer\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+document.getElementById("rg-csv").addEventListener("click", exportCsv);
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); };
+addEventListener("resize", markNarrow);
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+  else if (e.key === "v") { var v = row(state.sel); if (v && C(v).state !== "verified" && C(v).state !== "conflict") { e.preventDefault(); verify(v); } }
+});
+/* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
+markNarrow();
+redraw();
+var readied = false;
+var ready = function () { if (readied) return; readied = true; pill.ready(); };
+setTimeout(function () { if (MODE === null) { MODE = "sample"; adopt(null, null); loadBook(); redraw(); } ready(); }, 2500);
+reload().then(function () {
+  ready();
+  findLinks();
+  try { SLOTS.forEach(function (s) { if (pill.contract && pill.contract.subscribe) pill.contract.subscribe(s, function (ev) { if (ev && (ev.kind === "reset" || ev.kind === "unavailable")) dropped[s] = true; reload(); }); }); } catch (e) {}
+});
+})();
+</script>

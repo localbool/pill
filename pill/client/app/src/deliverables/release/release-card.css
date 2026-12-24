@@ -1,0 +1,165 @@
+/* The release card (NI-P2, AppDrop's Native App Build Card): a flat ledger on the canvas's ground. Who the build is,
+   how to get it, then what folds away. Roles and type are the kit's (`--u-*`); the only fixed colour is the QR code's
+   own light plate (qr.ts), which a phone's camera reads in Dark and in Light alike. */
+
+.rba{box-sizing:border-box;min-width:0;padding:16px}
+.rba[data-placement=panel]{padding:16px}
+.rba[data-placement=fullpage],.rba[data-placement=mobile]{display:grid;justify-items:center;padding:24px 16px 32px}
+.rba[data-placement=fullpage]>*,.rba[data-placement=mobile]>*{width:100%;max-width:560px}
+.rla-wait{padding:16px}
+
+/* The card's own tones, drawn from the text so they read on a panel (a thread's card) and on the ground alike. The tone
+   says the role: a well holds (the link, the setup, the warnings, the build's pill), a control is pressed (one step up).
+   Steps, never rings and never a rule between them (rul_01MACWFTBZBF11Q0BDW97AMY11); the one hairline left splits words
+   inside a line of facts. */
+.rbc,.rlc-delta,.dlc[data-release=true]{--_rlc-well:color-mix(in srgb,var(--u-text) 5%,transparent);--_rlc-ctl:color-mix(in srgb,var(--u-text) 10%,transparent);--_rlc-split:color-mix(in srgb,var(--u-text) 22%,transparent)}
+.rbc{min-width:0;color:var(--u-text);font:var(--u-t-ui)}
+.rlc-in{display:grid;gap:16px;min-width:0}
+.rbc .num,.rlc-delta .num{font-variant-numeric:tabular-nums}
+
+/* Who it is: a 52px squircle (48px on a phone), the name with its one pill (Build #1, Update #2), the facts as words
+   split by hairlines, the bundle id. The squircle is the app's own icon shape, not a control's: an icon keeps a faint
+   edge of its own, as a home screen draws it, since its art may be the very tone of the ground (a white icon on Paper);
+   the glyph that stands in for a missing icon sits in the well alone. */
+.rlc-id{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;align-items:center;min-width:0}
+.rlc-icon{position:relative;display:grid;place-items:center;width:52px;height:52px;overflow:hidden;border-radius:13px;background:var(--_rlc-well)}
+.rlc-icon:has(>img)::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 10%,transparent);pointer-events:none}
+.rbc[data-phone] .rlc-id{grid-template-columns:48px minmax(0,1fr);gap:12px}
+.rbc[data-phone] .rlc-icon{width:48px;height:48px;border-radius:12px}
+.rlc-icon img{display:block;width:100%;height:100%;object-fit:cover;-webkit-user-drag:none;user-select:none}
+.rlc-icon .rlc-glyph{width:22px;height:22px;color:var(--u-text-2)}
+.rlc-idt{display:grid;gap:4px;min-width:0}
+.rlc-id-top{display:flex;align-items:center;gap:12px;min-width:0}
+.rlc-name{flex:1 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-title);letter-spacing:-.015em}
+.rba[data-placement=inline] .rlc-name{font:var(--u-t-bar);letter-spacing:-.01em}
+.rlc-chip.is-badge{display:inline-flex;flex:none;align-items:center;min-height:22px;padding:0 9px;border-radius:var(--u-r-pill);background:var(--_rlc-well);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
+/* One line, always: a long label (up to 60 characters) gives way to an ellipsis, never wraps to a line that would open
+   on a hairline. */
+.rlc-chips{display:flex;flex-wrap:nowrap;align-items:center;min-width:0;margin:0;padding:0;overflow:hidden;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
+.rlc-chips>.rlc-chip{display:block;flex:0 0 auto;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rlc-chips>.rlc-chip.is-label{flex:0 1 auto;min-width:0}
+.rlc-chips>.rlc-chip+.rlc-chip::before{content:"";display:inline-block;width:1px;height:10px;margin:0 8px;vertical-align:-1px;background:var(--_rlc-split)}
+.rlc-chip.is-platform{color:var(--u-text)}
+.rlc-chip.is-label{font:var(--u-t-code);font-size:12px;line-height:16px}
+.rlc-bundle{display:flex;flex-wrap:wrap;gap:2px 8px;margin:0;color:var(--u-text-2);font:var(--u-t-code);font-size:12px;line-height:16px}
+.rlc-bid{min-width:0;overflow-wrap:anywhere}
+
+/* How to get it, its own zone, set off from who it is by space alone: the link's capsule and the code's plate are its edge.
+   At a desk: the code, and beside it the cue and the link. Where there is no code (a phone or tablet, a Mac or Apple
+   Vision Pro build) the link takes the card's width. */
+.rlc-get{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;min-width:0;padding-top:4px}
+.rlc-get[data-surface=mobile],.rbc[data-platform=macos] .rlc-get,.rbc[data-build=visionos] .rlc-get{grid-template-columns:minmax(0,1fr)}
+/* The code's light plate is its own edge, never a ring round it, so it always stands a step off what is under it: the
+   plate's tone is Paper's ground, which reads on Dark and on a thread's card (a panel) but is lost on Paper's own ground
+   (Expanded, Full screen, the panel, Compare), where it takes Paper's next step. Light either way: a camera reads it. */
+.rlc-qr{box-sizing:border-box;width:128px;line-height:0;border-radius:var(--u-r-panel,12px);overflow:hidden}
+html[data-mode="paper"] .rba:not([data-placement=inline]) .rlc-qr rect,.pd[data-mode="paper"] .rba:not([data-placement=inline]) .rlc-qr rect{fill:var(--u-paper-2)}
+.rba[data-placement=panel] .rlc-qr{width:144px}
+.rba[data-placement=fullpage] .rlc-qr,.rba[data-placement=mobile] .rlc-qr{width:176px}
+.rlc-qr svg{display:block;width:100%;height:auto}
+.rlc-acts{display:grid;gap:12px;min-width:0;container-type:inline-size}
+.rlc-say{display:grid;gap:2px;min-width:0}
+.rlc-cue{margin:0;font:var(--u-t-name)}
+.rlc-hint{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
+.rlc-say>.rlc-cue+.rlc-hint{font:var(--u-t-small)}
+/* The link: the address in its well, then the buttons; one bar, the buttons at its end, where it is 480px or more. A
+   capsule, as the buttons in it are, so its ends run even with theirs. */
+.rlc-link{display:grid;gap:8px;min-width:0}
+.rlc-url{display:flex;align-items:center;gap:8px;min-width:0;min-height:36px;margin:0;padding:0 14px;border-radius:var(--u-r-pill);background:var(--_rlc-well);color:var(--u-text-2);font:var(--u-t-code);font-size:12px;line-height:16px}
+.rlc-url>.u-ic{flex:none;width:14px;height:14px}
+.rlc-url>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rlc-btns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+@container (min-width:480px){
+  .rlc-link{display:flex;align-items:center;gap:12px;padding-block:6px;padding-inline:16px 6px;border-radius:var(--u-r-pill);background:var(--_rlc-well)}
+  .rlc-link>.rlc-url{flex:1 1 auto;min-height:0;padding:0;background:none}
+  .rlc-link>.rlc-btns{flex:none;flex-wrap:nowrap}
+}
+.rbc .u-btn{box-sizing:border-box}
+.rlc-btns>.u-btn{text-decoration:none}
+/* A second button reads as one on the panel and in the well alike: a flat step of the text's own tone, which stays a step
+   above whatever it sits on (the well, a panel, the ground), never a hairline ring. */
+.rlc-btns>.u-btn:not(.pri){background:var(--_rlc-ctl)}
+.rlc-qr-t{justify-self:start}
+.rlc-qr-more{display:grid;justify-items:start}
+/* In hand: Install on this device leads, each a thumb's size; a phone stacks them the width of the card, where the
+   link has no room for one bar. The width the link has decides, never the phone alone: a phone on its side (844x390)
+   or a window 512-600px wide is a phone with room for the bar. */
+@container (max-width:479.98px){
+  .rbc[data-phone] .rlc-btns{display:grid;grid-template-columns:minmax(0,1fr);width:100%}
+  .rbc[data-phone] .rlc-btns>.u-btn{width:100%;min-width:0}
+}
+
+/* What folds away: a soft well that opens in place, its words on the same edge as the link's and the warnings'. No rule
+   over it: among wells a lone hairline reads as a line left behind. The wells that follow one another stand closer than
+   the parts of the card do, as one group. */
+.rlc-more{min-width:0;border-radius:var(--u-r-panel,12px);background:var(--_rlc-well)}
+.rlc-more+:is(.rlc-more,.rlc-warn){margin-top:-8px}
+.rlc-sum{display:flex;align-items:center;gap:8px;min-height:40px;padding:6px 14px;border-radius:inherit;list-style:none;cursor:pointer;font:var(--u-t-name);-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.rlc-more:not([open])>.rlc-sum:hover{background:var(--_rlc-well)}}
+.rlc-sum::-webkit-details-marker{display:none}
+.rlc-sum::marker{content:""}
+.rlc-sum>.rlc-chev{flex:none;width:16px;height:16px;margin-inline-start:auto;color:var(--u-text-2);transition:transform var(--u-move) var(--u-ease)}
+.rlc-more[open]>.rlc-sum>.rlc-chev{transform:rotate(90deg)}
+.rlc-more-in{display:grid;gap:12px;min-width:0;padding:2px 14px 14px}
+.rlc-steps{display:grid;gap:8px;margin:0;padding-inline-start:20px}
+/* Numbered whatever the screen's own list reset says: the order is the setup. */
+.rbc ol.rlc-steps{list-style:decimal outside;padding-inline-start:20px}
+.rbc ol.rlc-steps>li{display:list-item}
+.rlc-steps>li{padding-inline-start:4px}
+.rlc-steps>li::marker{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.rlc-steps strong{font-weight:600}
+.rlc-note{display:block;margin:2px 0 0;color:var(--u-text-2);font:var(--u-t-small)}
+.rlc-why{margin:0;color:var(--u-text-2)}
+.rbc code{font:var(--u-t-code)}
+.rlc-note code{font-size:12px;line-height:16px;white-space:nowrap}
+/* The relay's command sits in its capsule as the link's address does in its own: its words at the wide end, Copy at the
+   round one, whichever way the page reads. Its box is no wider than its words, so the alignment a screen hands down never
+   draws them over to Copy; the command itself reads left to right in any language. */
+.rlc-cmd{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding-block:4px;padding-inline:14px 4px;border-radius:var(--u-r-pill);background:var(--_rlc-well)}
+.rlc-cmd>code{min-width:0;direction:ltr;overflow-wrap:anywhere}
+.rlc-cmd>.u-btn{background:var(--_rlc-ctl)}
+
+/* AppDrop's warnings: each a line with its mark, in the second colour's head, held in the card's well (a soft 12px
+   container one flat step off the card) rather than opened by a hairline. */
+.rlc-warn{display:grid;gap:8px;min-width:0;padding:12px 14px;border-radius:var(--u-r-panel,12px);background:var(--_rlc-well)}
+.rlc-warn-h{margin:0;color:var(--u-text-2);font:var(--u-t-head)}
+.rlc-warn ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.rlc-warn li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;min-width:0}
+.rlc-warn li>.u-ic{width:16px;height:16px;margin-top:2px;color:var(--u-text-2)}
+.rlc-warn li>span{overflow-wrap:anywhere}
+
+/* Compare: the earlier build and this one, field by field, in a well of its own. What moved reads in the name's weight;
+   the rows are told apart by their rhythm and the columns by their edges, so none needs a rule. */
+.rlc-delta{min-width:0;margin:0 0 24px;padding:10px 14px 8px;border-radius:var(--u-r-panel,12px);background:var(--_rlc-well)}
+.rlc-delta-in{display:grid;min-width:0}
+.rlc-dr{display:grid;grid-template-columns:minmax(72px,.8fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:baseline;min-height:32px;padding:6px 0}
+.rlc-dr.rlc-dh{min-height:0;padding-top:0;color:var(--u-text-2);font:var(--u-t-small)}
+.rlc-dk,.rlc-db{min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
+.rlc-da{min-width:0;overflow-wrap:anywhere}
+.rlc-dr[data-changed=true]>.rlc-da{font:var(--u-t-name);font-variant-numeric:tabular-nums}
+.rlc-dd{margin-inline-start:4px;color:var(--u-text-2);font:var(--u-t-small)}
+/* Read aloud, never drawn: the ledger's first column header. */
+.rlc-sr{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* A finger: every control a thumb's size, the summaries included. */
+@media (pointer:coarse){
+  .rbc .u-btn,.rlc-sum{min-height:44px}
+}
+.phn .rbc .u-btn,.phn .rlc-sum,html[data-u-at=phone] .rbc .u-btn,html[data-u-at=phone] .rlc-sum{min-height:44px}
+
+/* A release's card in a thread is live (`dlc-live`): its own height, pressed where it is, never a crop
+   that opens the file. One soft panel a flat step off the thread, as the composer under it is, its head and its build on
+   the one surface with no rule between them: never a page inset in a frame. The head says what the card is, quietly, its
+   words and its button on the card's own 16px edges. */
+.dlc[data-release=true]{--step:var(--_rlc-ctl);--u-surf:var(--u-panel);--u-step:var(--u-control);border-radius:var(--u-r-window,16px);background:var(--u-panel)}
+.dlc[data-release=true]>.dlc-head{padding:12px 16px 0}
+.dlc[data-release=true]>.dlc-head>.dlc-name{color:var(--u-text-2);font:var(--u-t-small);letter-spacing:.01em}
+.dlc[data-release=true]>.dlc-crop.dlc-live{margin:0;border-radius:0}
+.rba[data-placement=inline]{padding-top:12px}
+.dlc[data-release=true] .dlc-crop.dlc-live :is(.dlv,.dlv-canvas,.dlv-state){border-radius:0;background:transparent}
+.dlc .dlc-crop.dlc-live{height:auto;cursor:auto}
+.dlc .dlc-crop.dlc-live>.dlc-crop-in{height:auto;pointer-events:auto}
+.dlc .dlc-crop.dlc-live .dlv{height:auto;max-height:none}
+.dlc .dlc-crop.dlc-live .dlv-canvas{min-height:0;max-height:none;overflow:visible}
+/* While its snapshot is read, a live card holds a floor: the thread never jumps as it opens. */
+.dlc .dlc-crop.dlc-live .dlv-state{min-height:200px}

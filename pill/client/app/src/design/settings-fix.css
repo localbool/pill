@@ -1,0 +1,14 @@
+/* R2 fix round: Usage's plan picker, the kept-on place's tip, Dictation's Replace all asking again, and a
+   Settings search hit drawn where it lands. */
+
+/* Add a plan: the built-in plans, one row each, name then its monthly price */
+.uzpl{padding:6px}
+.uzpls{display:grid;gap:2px;margin:0;padding:0;list-style:none}
+.uzplb{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:40px;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.uzplb .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uzplb .num{flex:none;color:var(--text-2);font-variant-numeric:tabular-nums}
+.uzplb:hover:not(:disabled),.uzplb:focus-visible{background:var(--step)}
+.uzplb:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.uzplb:disabled{opacity:.5;cursor:default}
+.pksh .uzplb{min-height:44px}
+.uzpl .why{margin:6px 10px 2px}

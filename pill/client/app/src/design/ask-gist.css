@@ -1,0 +1,34 @@
+/* What an ask's answer does, on the row (`asks/gist.ts`): one line under the title, in the second colour, so an ask can
+   be decided from the list. It takes the room the desktop's row left empty between the title and the answer, and never
+   moves a column: the answer, who asked, the time, Snooze and the tick keep theirs, on the row's middle. The pane's own
+   steps are read from the list's tokens (`data-pw`, shell/viewport.ts), as asks-focus.css's are beside a sidebar. */
+.bd .akr>.ar>.akr-g{grid-area:g;min-width:0;overflow:hidden;color:var(--u-text-2);font:400 13px/20px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
+.bd .akr>.ar.gs>.l1{font:var(--u-t-name)}
+
+/* What waits on it ("3 behind") follows the title, on its baseline: the title is cut before it is. */
+.bd .akr>.ar>.l1.wt{display:flex;align-items:baseline;gap:8px}
+.bd .akr>.ar>.l1.wt>.pal-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bd .akr>.ar>.l1>.akr-wt{flex:none;color:var(--u-text-2);font:400 13px/20px var(--u-sans);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* From 900px of pane: the title's line, then the gist's; every other cell on the middle of both. The answer and who
+   asked give the words 60px, the same in every row and group and in the notices over them, so who and when still stand
+   in one column down the page. */
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr>.ar:is(.akr,.akno-face){grid-template-columns:20px minmax(240px,1fr) minmax(0,180px) minmax(0,200px) 76px}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr:not(.akno)>.ar.akr{grid-template-areas:"pi t an who at"}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akno>.ar.akno-face{grid-template-areas:"pi body body who at"}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr>.ar.akr.gs{grid-template-areas:"pi t an who at" "pi g an who at";row-gap:0;min-height:var(--u-row-2)}
+/* 640 to 899px: a line of its own between the title and the answer. */
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr>.ar.akr.gs{grid-template-areas:"pi t t t" ". g g g" ". an who at"}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le899.98"] .akr>.ar>.akr-g{margin-block:-4px 2px}
+/* Narrower, a tablet's pane beside the sidebar: two lines at most. A swiped row holds its height: one, cut. */
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr>.ar.akr.gs{grid-template-areas:"pi t t t" ". g g g" ". an an an" ". who at ."}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] .akr:not([data-sw])>.ar>.akr-g{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
+
+/* Where a title wraps (a tablet's narrow pane, a phone), what waits on it follows its last word, never the pane's edge. */
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] .akr:not([data-sw])>.ar>.l1.wt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;white-space:normal;overflow-wrap:anywhere}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] .akr:not([data-sw])>.ar>.l1.wt>.akr-wt{margin-inline-start:8px}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] .akr[data-sw]>.ar>.l1.wt{display:flex}
+.bd .mbi .mbi-face>.mbi-t>.mbi-wt{margin-inline-start:8px;color:var(--u-text-2);font:400 13px/18px var(--u-sans);white-space:nowrap}
+/* The phone's: under the title, two lines at most, over the answer; a row is taller by those lines and no more. */
+.bd .mbi .mbi-face>.mbi-gist{grid-column:1/-1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;min-width:0;overflow:hidden;color:var(--u-text-2);font:400 13px/18px var(--u-sans);white-space:normal;overflow-wrap:anywhere}
+.bd .mbi .mbi-face>.mbi-gist+.mbi-3{margin-top:4px}

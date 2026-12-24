@@ -1,0 +1,448 @@
+//! A member's own UI preferences, kept on his member row (`ui_prefs`) and
+//! synced to every device of his: Search's and the sidebar's order and
+//! folding, and the models he starred. `member.set_ui_prefs` is a patch,
+//! the member's alone, and never another's.
+//!
+//! Run with `cargo test -p pill-record --test member_ui_prefs`.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use pill_proto::command::*;
+use pill_proto::ui_prefs::MemberSetUiPrefs;
+use pill_proto::*;
+
+fn me(w: &World) -> Member {
+    w.store.find::<Member>(w.owner.as_str()).unwrap().expect("the owner's row")
+}
+
+fn prefs(w: &World) -> Option<MemberUiPrefs> {
+    me(w).ui_prefs
+}
+
+fn set(patch: MemberSetUiPrefs) -> Command {
+    Command::MemberSetUiPrefs(patch)
+}
+
+fn fav(harness: &str, model: &str) -> FavoriteModel {
+    FavoriteModel { harness: harness.into(), model: model.into() }
+}
+
+fn favorites(list: Vec<FavoriteModel>) -> MemberSetUiPrefs {
+    MemberSetUiPrefs { favorite_models: Some(list), ..Default::default() }
+}
+
+fn temp_db(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pill-member-ui-prefs-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("record.db")
+}
+
+/// A member row written straight into the record (no command makes a
+/// second member yet), as the hub's tests do.
+fn another_member(path: &std::path::Path, id: &MemberId, revoked: bool) {
+    let row = Member { id: id.clone(), name: "Bea".into(), role: MemberRole::Member, revoked, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, ?3)",
+        rusqlite::params![id.as_str(), serde_json::to_string(&row).unwrap(), revoked as i64],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_fresh_member_has_no_prefs_and_an_older_row_reads_as_before() {
+    let w = World::new();
+    assert_eq!(prefs(&w), None, "every default");
+    // A member row written before `ui_prefs` was kept reads, with none.
+    let old = serde_json::json!({ "id": w.owner, "name": "The owner", "role": "owner", "revoked": false, "rev": 1, "created_rev": 1 });
+    let row: Member = serde_json::from_value(old).unwrap();
+    assert_eq!(row.ui_prefs, None);
+    // And none is written back as no field at all.
+    let back = serde_json::to_value(&row).unwrap();
+    assert!(back.get("ui_prefs").is_none(), "{back}");
+}
+
+#[test]
+fn each_field_is_set_alone_and_a_patch_never_clobbers_the_others() {
+    let mut w = World::new();
+    let done = w.ok(w.member(), set(MemberSetUiPrefs { search_order: Some(vec![SearchCategory::Tasks, SearchCategory::Threads]), ..Default::default() }));
+    assert_eq!(events_of(&done.events, EventKind::MemberUiPrefsSet).len(), 1);
+    // The ones left out follow in the default order.
+    assert_eq!(prefs(&w).unwrap().search_order.unwrap(), [SearchCategory::Tasks, SearchCategory::Threads, SearchCategory::Discussions, SearchCategory::Outcomes]);
+
+    w.ok(w.member(), set(MemberSetUiPrefs { sidebar_order: Some(vec![SidebarSection::Discussions]), ..Default::default() }));
+    w.ok(w.member(), set(MemberSetUiPrefs { search_collapsed: Some(BTreeMap::from([(SearchCategory::Outcomes, true)])), ..Default::default() }));
+    w.ok(w.member(), set(MemberSetUiPrefs { sidebar_collapsed: Some(BTreeMap::from([(SidebarSection::Outcomes, true)])), ..Default::default() }));
+    w.ok(w.member(), set(favorites(vec![fav("codex", "gpt-6.1")])));
+
+    let kept = prefs(&w).unwrap();
+    assert_eq!(kept.search_order.unwrap()[0], SearchCategory::Tasks, "still as set first");
+    assert_eq!(kept.sidebar_order.unwrap(), [SidebarSection::Discussions, SidebarSection::Outcomes]);
+    assert_eq!(kept.search_collapsed.unwrap(), BTreeMap::from([(SearchCategory::Outcomes, true)]));
+    assert_eq!(kept.sidebar_collapsed.unwrap(), BTreeMap::from([(SidebarSection::Outcomes, true)]));
+    assert_eq!(kept.favorite_models.unwrap(), [fav("codex", "gpt-6.1")]);
+}
+
+#[test]
+fn folding_merges_by_key_and_unfolding_is_dropped() {
+    let mut w = World::new();
+    let fold = |pairs: &[(SearchCategory, bool)]| set(MemberSetUiPrefs { search_collapsed: Some(pairs.iter().copied().collect()), ..Default::default() });
+    w.ok(w.member(), fold(&[(SearchCategory::Tasks, true)]));
+    w.ok(w.member(), fold(&[(SearchCategory::Threads, true)]));
+    assert_eq!(prefs(&w).unwrap().search_collapsed.unwrap(), BTreeMap::from([(SearchCategory::Threads, true), (SearchCategory::Tasks, true)]));
+    // Unfolded: gone from the map, the others kept.
+    w.ok(w.member(), fold(&[(SearchCategory::Tasks, false)]));
+    assert_eq!(prefs(&w).unwrap().search_collapsed.unwrap(), BTreeMap::from([(SearchCategory::Threads, true)]));
+    // Unfolding what is not folded changes nothing.
+    assert!(matches!(w.ok(w.member(), fold(&[(SearchCategory::Outcomes, false)])).output, Output::Skipped { .. }));
+    // The last one unfolded: no map, and nothing else set, no prefs at all.
+    w.ok(w.member(), fold(&[(SearchCategory::Threads, false)]));
+    assert_eq!(prefs(&w), None);
+
+    let side = |section: SidebarSection, folded: bool| set(MemberSetUiPrefs { sidebar_collapsed: Some(BTreeMap::from([(section, folded)])), ..Default::default() });
+    w.ok(w.member(), side(SidebarSection::Discussions, true));
+    w.ok(w.member(), side(SidebarSection::Outcomes, true));
+    w.ok(w.member(), side(SidebarSection::Discussions, false));
+    assert_eq!(prefs(&w).unwrap().sidebar_collapsed.unwrap(), BTreeMap::from([(SidebarSection::Outcomes, true)]));
+}
+
+#[test]
+fn what_is_not_a_preference_is_refused_and_nothing_changes() {
+    let mut w = World::new();
+    w.ok(w.member(), set(favorites(vec![fav("codex", "gpt-6.1")])));
+    let before = prefs(&w);
+    let refused = [
+        MemberSetUiPrefs { search_order: Some(vec![]), ..Default::default() },
+        MemberSetUiPrefs { sidebar_order: Some(vec![]), ..Default::default() },
+        MemberSetUiPrefs { search_order: Some(vec![SearchCategory::Tasks, SearchCategory::Tasks]), ..Default::default() },
+        MemberSetUiPrefs { sidebar_order: Some(vec![SidebarSection::Outcomes, SidebarSection::Discussions, SidebarSection::Outcomes]), ..Default::default() },
+        favorites(vec![fav("codex", "m"); 101]),
+        favorites(vec![fav("", "m")]),
+        favorites(vec![fav("   ", "m")]),
+        favorites(vec![fav("codex", "")]),
+        favorites(vec![fav(&"h".repeat(65), "m")]),
+        favorites(vec![fav("codex", &"m".repeat(201))]),
+        favorites(vec![fav("co\u{0}dex", "m")]),
+        favorites(vec![fav("codex", "gpt\n6")]),
+        // A good field beside a bad one: the whole patch is refused.
+        MemberSetUiPrefs { search_order: Some(vec![SearchCategory::Outcomes]), favorite_models: Some(vec![fav("", "x")]), ..Default::default() },
+    ];
+    for patch in refused {
+        let why = w.refused(w.member(), set(patch.clone()));
+        assert!(matches!(why, Rejected::Invalid { .. }), "{patch:?}: {why:?}");
+        assert_eq!(prefs(&w), before, "{patch:?} changed them");
+    }
+    // At the edges: kept.
+    w.ok(w.member(), set(favorites(vec![fav(&"h".repeat(64), &"m".repeat(200))])));
+    let hundred: Vec<FavoriteModel> = (0..100).map(|n| fav("codex", &format!("model-{n}"))).collect();
+    w.ok(w.member(), set(favorites(hundred)));
+    assert_eq!(prefs(&w).unwrap().favorite_models.unwrap().len(), 100);
+    // An unknown category never reads.
+    assert!(serde_json::from_value::<MemberSetUiPrefs>(serde_json::json!({ "search_order": ["inbox"] })).is_err());
+    assert!(serde_json::from_value::<MemberSetUiPrefs>(serde_json::json!({ "sidebar_collapsed": { "tasks": true } })).is_err());
+}
+
+#[test]
+fn favorites_keep_their_order_once_each_and_clear_to_empty() {
+    let mut w = World::new();
+    let list = vec![fav("codex", "gpt:6.1/terra"), fav("claude-code", "opus"), fav(" codex ", " gpt:6.1/terra "), fav("antigravity", "gemini/4:neon"), fav("claude-code", "opus")];
+    w.ok(w.member(), set(favorites(list)));
+    assert_eq!(prefs(&w).unwrap().favorite_models.unwrap(), [fav("codex", "gpt:6.1/terra"), fav("claude-code", "opus"), fav("antigravity", "gemini/4:neon")]);
+    // The same list in another order is another list.
+    w.ok(w.member(), set(favorites(vec![fav("claude-code", "opus"), fav("codex", "gpt:6.1/terra")])));
+    assert_eq!(prefs(&w).unwrap().favorite_models.unwrap(), [fav("claude-code", "opus"), fav("codex", "gpt:6.1/terra")]);
+    // Cleared: an empty list, kept as one.
+    let cleared = w.ok(w.member(), set(favorites(vec![])));
+    assert_eq!(events_of(&cleared.events, EventKind::MemberUiPrefsSet).len(), 1);
+    assert_eq!(prefs(&w).unwrap().favorite_models, Some(vec![]));
+    assert!(matches!(w.ok(w.member(), set(favorites(vec![]))).output, Output::Skipped { .. }), "cleared again");
+}
+
+#[test]
+fn nothing_given_or_nothing_changed_is_skipped_with_no_event() {
+    let mut w = World::new();
+    let empty = w.ok(w.member(), set(MemberSetUiPrefs::default()));
+    assert!(matches!(empty.output, Output::Skipped { .. }));
+    assert!(events_of(&empty.events, EventKind::MemberUiPrefsSet).is_empty());
+    w.ok(w.member(), set(MemberSetUiPrefs { search_order: Some(vec![SearchCategory::Outcomes]), ..Default::default() }));
+    let rev = me(&w).rev;
+    // The same order, said in full or in part, is the order kept.
+    for again in [vec![SearchCategory::Outcomes], vec![SearchCategory::Outcomes, SearchCategory::Discussions, SearchCategory::Threads, SearchCategory::Tasks]] {
+        let applied = w.ok(w.member(), set(MemberSetUiPrefs { search_order: Some(again.clone()), ..Default::default() }));
+        assert!(matches!(applied.output, Output::Skipped { .. }), "{again:?}");
+        assert!(events_of(&applied.events, EventKind::MemberUiPrefsSet).is_empty());
+    }
+    assert_eq!(me(&w).rev, rev, "nothing written");
+    // The default order, said, is kept as said.
+    w.ok(w.member(), set(MemberSetUiPrefs { sidebar_order: Some(DEFAULT_SIDEBAR_ORDER.to_vec()), ..Default::default() }));
+    assert_eq!(prefs(&w).unwrap().sidebar_order.unwrap(), DEFAULT_SIDEBAR_ORDER);
+}
+
+#[test]
+fn only_the_member_sets_them_and_only_on_his_own_row() {
+    // A thread's tool since TP-3: asked of the member when uninstructed
+    // (this test drives an idle worker thread); on a direct-instruction
+    // turn it applies via `DirectAuth` (`15a35edd89`).
+    assert!(!human_only("member.set_ui_prefs"), "a thread's tool (TP-3)");
+    assert!(thread_may_send("member.set_ui_prefs"), "offered to a thread (TP-3)");
+    let spec = registry().into_iter().find(|spec| spec.name == "member.set_ui_prefs").expect("member.set_ui_prefs");
+    assert_eq!(spec.caller, Caller::Member);
+    assert!(spec.args["properties"].get("member").is_none(), "it names no member: {}", spec.args);
+
+    let path = temp_db("who");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let patch = || set(MemberSetUiPrefs { search_order: Some(vec![SearchCategory::Tasks]), ..Default::default() });
+    assert!(matches!(w.ok(World::agent(&worker), patch()).output, Output::Raised { .. }), "a thread's is asked of the member");
+    w.refused(Actor::Hub, patch());
+    assert_eq!(prefs(&w), None);
+
+    // A second member sets his own; the owner's stays as it was.
+    let bea: MemberId = IdGen::new().id(1_900_000_000_200);
+    another_member(&path, &bea, false);
+    w.ok(Actor::Member { member: bea.clone() }, patch());
+    let bea_row = w.store.find::<Member>(bea.as_str()).unwrap().unwrap();
+    assert_eq!(bea_row.ui_prefs.unwrap().search_order.unwrap()[0], SearchCategory::Tasks);
+    assert_eq!(prefs(&w), None, "the owner's were never touched");
+    w.ok(w.member(), set(favorites(vec![fav("codex", "m")])));
+    let bea_row = w.store.find::<Member>(bea.as_str()).unwrap().unwrap();
+    assert_eq!(bea_row.ui_prefs.unwrap().favorite_models, None, "nor his by the owner's");
+
+    // A revoked member sets nothing.
+    let gone: MemberId = IdGen::new().id(1_900_000_000_300);
+    another_member(&path, &gone, true);
+    let why = w.refused(Actor::Member { member: gone.clone() }, patch());
+    let said = why.to_string();
+    assert!(said.contains("revoked") || said.contains("no longer has access"), "{why:?}");
+    assert_eq!(w.store.find::<Member>(gone.as_str()).unwrap().unwrap().ui_prefs, None);
+    // A member with no row has none to change.
+    w.refused(Actor::Member { member: IdGen::new().id(1_900_000_000_400) }, patch());
+}
+
+#[test]
+fn the_prefs_outlive_a_reopen_and_sync_with_the_member_row() {
+    let path = temp_db("reopen");
+    let owner = {
+        let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+        w.ok(w.member(), set(MemberSetUiPrefs { sidebar_order: Some(vec![SidebarSection::Discussions]), favorite_models: Some(vec![fav("codex", "gpt:6/x")]), ..Default::default() }));
+        w.owner.clone()
+    };
+    let store = pill_record::SqliteStore::open(&path).unwrap();
+    let row = store.find::<Member>(owner.as_str()).unwrap().unwrap();
+    let kept = row.ui_prefs.clone().unwrap();
+    assert_eq!(kept.sidebar_order.unwrap(), [SidebarSection::Discussions, SidebarSection::Outcomes]);
+    assert_eq!(kept.favorite_models.unwrap(), [fav("codex", "gpt:6/x")]);
+    // A device catching up is sent the member row with them on it.
+    let (_, rows) = store.rows_in(SyncCollection::Core).unwrap();
+    let synced = rows.iter().any(|r| matches!(r, AnyRow::Member(m) if m.ui_prefs == row.ui_prefs));
+    assert!(synced, "the member row with its prefs is synced");
+    // As the wire carries it.
+    let wire = serde_json::to_value(&row).unwrap();
+    assert_eq!(wire["ui_prefs"], serde_json::json!({ "sidebar_order": ["discussions", "outcomes"], "favorite_models": [{ "harness": "codex", "model": "gpt:6/x" }] }));
+}
+
+/// A member row a later release wrote, its prefs naming a category and a
+/// section this build does not know, still reads (as the hub reads it to
+/// let the member in, and every thread's sight reads every member): the
+/// unknown values are dropped. What a member sends stays strict.
+#[test]
+fn a_row_a_later_release_wrote_reads_with_its_unknown_prefs_dropped() {
+    let path = temp_db("later");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let later: MemberId = IdGen::new().id(1_900_000_000_500);
+    let body = serde_json::json!({
+        "id": later, "name": "Later", "role": "member", "revoked": false, "rev": 1, "created_rev": 1,
+        "ui_prefs": {
+            "search_order": ["files", "tasks"],
+            "search_collapsed": { "files": true, "tasks": true },
+            "sidebar_order": ["pinned", "discussions"],
+            "sidebar_collapsed": { "pinned": true }
+        }
+    });
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![later.as_str(), body.to_string()]).unwrap();
+    let row = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads");
+    let kept = row.ui_prefs.expect("its known prefs");
+    assert_eq!(kept.search_order, Some(vec![SearchCategory::Tasks]));
+    assert_eq!(kept.search_collapsed, Some(BTreeMap::from([(SearchCategory::Tasks, true)])));
+    assert_eq!(kept.sidebar_order, Some(vec![SidebarSection::Discussions]));
+    assert_eq!(kept.sidebar_collapsed, None);
+    assert!(w.store.all::<Member>().unwrap().iter().any(|m| m.id == later), "every member still reads");
+    // All unknown: no order.
+    let only: MemberUiPrefs = serde_json::from_value(serde_json::json!({ "search_order": ["files"] })).unwrap();
+    assert_eq!(only.search_order, None);
+    // He sets his prefs from what this build knows, over what was kept.
+    w.ok(Actor::Member { member: later.clone() }, set(MemberSetUiPrefs { sidebar_collapsed: Some(BTreeMap::from([(SidebarSection::Outcomes, true)])), ..Default::default() }));
+    let kept = w.store.find::<Member>(later.as_str()).unwrap().unwrap().ui_prefs.unwrap();
+    assert_eq!(kept.search_order, Some(vec![SearchCategory::Tasks]), "kept as read");
+    assert_eq!(kept.sidebar_collapsed, Some(BTreeMap::from([(SidebarSection::Outcomes, true)])));
+    // `files` and `pinned` sent by a member: refused, as the command reads them.
+    for bad in [serde_json::json!({ "search_order": ["files"] }), serde_json::json!({ "sidebar_collapsed": { "pinned": true } })] {
+        let sent = serde_json::from_value::<Command>(serde_json::json!({ "name": "member.set_ui_prefs", "args": bad.clone() }));
+        assert!(sent.is_err(), "{bad}");
+    }
+}
+
+fn hide(outcomes: Option<bool>, threads: Option<bool>, discussions: Option<bool>) -> Command {
+    set(MemberSetUiPrefs { hide_settled_outcomes: outcomes, hide_settled_threads: threads, hide_settled_discussions: discussions, ..Default::default() })
+}
+
+/// Hiding Settled outcomes, threads or discussions: off by default, each
+/// switch set alone without touching the others or any other pref, the
+/// same switch again skipped, and every switch off (nothing else set)
+/// back to no prefs at all.
+#[test]
+fn hide_settled_switches_set_alone_skip_repeats_and_clear_back_to_none() {
+    let mut w = World::new();
+    assert_eq!(prefs(&w), None, "every switch off by default");
+
+    let on = w.ok(w.member(), hide(Some(true), None, None));
+    assert_eq!(events_of(&on.events, EventKind::MemberUiPrefsSet).len(), 1);
+    let kept = prefs(&w).unwrap();
+    assert!(kept.hide_settled_outcomes && !kept.hide_settled_threads && !kept.hide_settled_discussions);
+
+    w.ok(w.member(), set(favorites(vec![fav("codex", "gpt-6.1")])));
+    w.ok(w.member(), hide(None, Some(true), None));
+    w.ok(w.member(), hide(None, None, Some(true)));
+    let kept = prefs(&w).unwrap();
+    assert!(kept.hide_settled_outcomes && kept.hide_settled_threads && kept.hide_settled_discussions);
+    assert_eq!(kept.favorite_models, Some(vec![fav("codex", "gpt-6.1")]), "never clobbered");
+
+    // The same switch again: skipped, nothing written.
+    let rev = me(&w).rev;
+    let again = w.ok(w.member(), hide(Some(true), Some(true), None));
+    assert!(matches!(again.output, Output::Skipped { .. }));
+    assert!(events_of(&again.events, EventKind::MemberUiPrefsSet).is_empty());
+    assert_eq!(me(&w).rev, rev);
+
+    // One off: the others kept.
+    w.ok(w.member(), hide(None, Some(false), None));
+    let kept = prefs(&w).unwrap();
+    assert!(kept.hide_settled_outcomes && !kept.hide_settled_threads && kept.hide_settled_discussions);
+    // A switch never touches the other prefs, nor they the switches.
+    w.ok(w.member(), set(MemberSetUiPrefs { sidebar_order: Some(vec![SidebarSection::Discussions]), ..Default::default() }));
+    assert!(prefs(&w).unwrap().hide_settled_outcomes);
+
+    // Every switch off: none of them is written, while what else is kept stays (the order, and the starred models
+    // emptied to `[]`, which is kept as a list); only with nothing else kept does the last switch off leave no prefs
+    // (`fresh`, below).
+    w.ok(w.member(), set(MemberSetUiPrefs { favorite_models: Some(vec![]), ..Default::default() }));
+    w.ok(w.member(), hide(Some(false), None, Some(false)));
+    let left = prefs(&w).unwrap();
+    assert!(!left.hide_settled_outcomes && !left.hide_settled_threads && !left.hide_settled_discussions);
+    assert!(left.sidebar_order.is_some(), "the order stays: {left:?}");
+    let wire = serde_json::to_value(me(&w)).unwrap();
+    assert!(wire["ui_prefs"].get("hide_settled_outcomes").is_none(), "off is never written: {wire}");
+
+    let mut fresh = World::new();
+    fresh.ok(fresh.member(), hide(None, None, Some(true)));
+    assert_eq!(serde_json::to_value(me(&fresh)).unwrap()["ui_prefs"], serde_json::json!({ "hide_settled_discussions": true }));
+    fresh.ok(fresh.member(), hide(None, None, Some(false)));
+    assert_eq!(prefs(&fresh), None, "the last switch off: no prefs");
+    assert!(serde_json::to_value(me(&fresh)).unwrap().get("ui_prefs").is_none());
+    // Off while already off: skipped.
+    assert!(matches!(fresh.ok(fresh.member(), hide(Some(false), Some(false), Some(false))).output, Output::Skipped { .. }));
+}
+
+/// A member sends a switch as `true` or `false`, never anything else; a
+/// row a later release wrote, with a switch in a shape this build does
+/// not know, still reads (the switch off).
+#[test]
+fn hide_settled_switches_are_strict_when_sent_and_tolerant_when_kept() {
+    for bad in [serde_json::json!({ "hide_settled_outcomes": "true" }), serde_json::json!({ "hide_settled_threads": 1 }), serde_json::json!({ "hide_settled_discussions": { "on": true } })] {
+        let sent = serde_json::from_value::<Command>(serde_json::json!({ "name": "member.set_ui_prefs", "args": bad.clone() }));
+        assert!(sent.is_err(), "{bad}");
+    }
+    let path = temp_db("hide-later");
+    let w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let later: MemberId = IdGen::new().id(1_900_000_000_600);
+    let body = serde_json::json!({
+        "id": later, "name": "Later", "role": "member", "revoked": false, "rev": 1, "created_rev": 1,
+        "ui_prefs": { "hide_settled_outcomes": "sometimes", "hide_settled_threads": null, "hide_settled_discussions": true }
+    });
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![later.as_str(), body.to_string()]).unwrap();
+    let kept = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads").ui_prefs.expect("its known prefs");
+    assert!(!kept.hide_settled_outcomes && !kept.hide_settled_threads && kept.hide_settled_discussions);
+}
+
+/// A revoked member turns no switch on, and another member's switch
+/// never moves the owner's.
+#[test]
+fn hide_settled_switches_are_refused_for_a_revoked_member_and_never_cross_members() {
+    let path = temp_db("hide-who");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let gone: MemberId = IdGen::new().id(1_900_000_000_700);
+    another_member(&path, &gone, true);
+    let why = w.refused(Actor::Member { member: gone.clone() }, hide(Some(true), Some(true), Some(true)));
+    let said = why.to_string();
+    assert!(said.contains("revoked") || said.contains("no longer has access"), "{why:?}");
+    assert_eq!(w.store.find::<Member>(gone.as_str()).unwrap().unwrap().ui_prefs, None);
+
+    let bea: MemberId = IdGen::new().id(1_900_000_000_800);
+    another_member(&path, &bea, false);
+    w.ok(Actor::Member { member: bea.clone() }, hide(None, Some(true), None));
+    assert!(w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs.unwrap().hide_settled_threads);
+    assert_eq!(prefs(&w), None, "the owner's were never touched");
+}
+
+fn sections(waiting: Option<bool>, hide_working: Option<bool>, hide_snoozed: Option<bool>) -> Command {
+    set(MemberSetUiPrefs { show_waiting_section: waiting, hide_working_section: hide_working, hide_snoozed_threads: hide_snoozed, ..Default::default() })
+}
+
+/// The sidebar's section switches (Waiting shown, Working hidden, Snoozed
+/// hidden): off by default, each set alone without touching the others or
+/// the hide-settled switches, the same again skipped, every one off back
+/// to no prefs at all; strict when sent, tolerant when kept.
+#[test]
+fn sidebar_section_switches_set_alone_skip_repeats_and_clear_back_to_none() {
+    let mut w = World::new();
+    assert_eq!(prefs(&w), None, "every switch off by default");
+
+    let on = w.ok(w.member(), sections(Some(true), None, None));
+    assert_eq!(events_of(&on.events, EventKind::MemberUiPrefsSet).len(), 1);
+    let kept = prefs(&w).unwrap();
+    assert!(kept.show_waiting_section && !kept.hide_working_section && !kept.hide_snoozed_threads);
+
+    w.ok(w.member(), hide(None, Some(true), None));
+    w.ok(w.member(), sections(None, Some(true), Some(true)));
+    let kept = prefs(&w).unwrap();
+    assert!(kept.show_waiting_section && kept.hide_working_section && kept.hide_snoozed_threads);
+    assert!(kept.hide_settled_threads, "a hide-settled switch is never clobbered");
+
+    let rev = me(&w).rev;
+    let again = w.ok(w.member(), sections(Some(true), Some(true), None));
+    assert!(matches!(again.output, Output::Skipped { .. }));
+    assert_eq!(me(&w).rev, rev);
+
+    w.ok(w.member(), sections(Some(false), None, None));
+    let kept = prefs(&w).unwrap();
+    assert!(!kept.show_waiting_section && kept.hide_working_section && kept.hide_snoozed_threads);
+    let wire = serde_json::to_value(me(&w)).unwrap();
+    assert!(wire["ui_prefs"].get("show_waiting_section").is_none(), "off is never written: {wire}");
+
+    w.ok(w.member(), sections(None, Some(false), Some(false)));
+    w.ok(w.member(), hide(None, Some(false), None));
+    assert_eq!(prefs(&w), None, "the last switch off: no prefs");
+
+    for bad in [serde_json::json!({ "show_waiting_section": "true" }), serde_json::json!({ "hide_working_section": 1 }), serde_json::json!({ "hide_snoozed_threads": { "on": true } })] {
+        let sent = serde_json::from_value::<Command>(serde_json::json!({ "name": "member.set_ui_prefs", "args": bad.clone() }));
+        assert!(sent.is_err(), "{bad}");
+    }
+    let path = temp_db("sections-later");
+    let w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let later: MemberId = IdGen::new().id(1_900_000_000_900);
+    let body = serde_json::json!({
+        "id": later, "name": "Later", "role": "member", "revoked": false, "rev": 1, "created_rev": 1,
+        "ui_prefs": { "show_waiting_section": "sometimes", "hide_working_section": null, "hide_snoozed_threads": true }
+    });
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![later.as_str(), body.to_string()]).unwrap();
+    let kept = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads").ui_prefs.expect("its known prefs");
+    assert!(!kept.show_waiting_section && !kept.hide_working_section && kept.hide_snoozed_threads);
+}

@@ -1,0 +1,224 @@
+{
+  "spec": 1,
+  "id": "dev.pill.sanity",
+  "name": "Sanity",
+  "aliases": [
+    "CMS",
+    "GROQ"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "The content behind your sites and apps",
+  "about": "Runs content queries, creates or patches documents, and manages datasets and Studio deploys.",
+  "tags": [
+    "cms",
+    "headless-cms",
+    "content",
+    "groq",
+    "website",
+    "documents",
+    "studio"
+  ],
+  "setup_url": "https://www.sanity.io/manage",
+  "setup_note": "In the project's API settings, add a token with the access it needs (Viewer for reading).",
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/sanity-io/cli",
+  "binary_name": "sanity",
+  "install": {
+    "strategy": "npm",
+    "version": "8.40.1",
+    "package_spec": "@sanity/cli",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "sanity",
+    "blocked_subcommands": [
+      [
+        "dev"
+      ],
+      [
+        "start"
+      ],
+      [
+        "preview"
+      ],
+      [
+        "functions",
+        "dev"
+      ],
+      [
+        "functions:dev"
+      ],
+      [
+        "functions",
+        "add"
+      ],
+      [
+        "functions:add"
+      ],
+      [
+        "functions",
+        "test"
+      ],
+      [
+        "functions:test"
+      ],
+      [
+        "blueprints",
+        "init"
+      ],
+      [
+        "blueprints:init"
+      ],
+      [
+        "hook"
+      ],
+      [
+        "hooks"
+      ],
+      [
+        "hook:attempt"
+      ],
+      [
+        "hook:create"
+      ],
+      [
+        "hook:delete"
+      ],
+      [
+        "hook:list"
+      ],
+      [
+        "hook:logs"
+      ],
+      [
+        "hooks:attempt"
+      ],
+      [
+        "hooks:create"
+      ],
+      [
+        "hooks:delete"
+      ],
+      [
+        "hooks:list"
+      ],
+      [
+        "hooks:logs"
+      ],
+      [
+        "mcp"
+      ],
+      [
+        "mcp:configure"
+      ],
+      [
+        "skills"
+      ],
+      [
+        "skills:install"
+      ],
+      [
+        "init"
+      ],
+      [
+        "exec"
+      ],
+      [
+        "install"
+      ],
+      [
+        "new"
+      ],
+      [
+        "codemod"
+      ],
+      [
+        "telemetry",
+        "enable"
+      ],
+      [
+        "telemetry:enable"
+      ],
+      [
+        "login"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "proxy_allowed": true,
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "token",
+        "env": "SANITY_AUTH_TOKEN",
+        "label": "API token",
+        "create_url": "https://www.sanity.io/manage",
+        "create_note": "In your project, under API, Tokens, choose Add API token.",
+        "permissions": {
+          "read_only": [
+            "Viewer"
+          ],
+          "standard": [
+            "Editor"
+          ],
+          "admin": [
+            "Editor"
+          ]
+        },
+        "hint": "Project, API, Tokens, Add API token."
+      }
+    ],
+    "test_args": [
+      "whoami"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Sanity: GROQ queries, create/patch/delete documents, manage datasets, CORS and deploys.",
+    "recommend_when": "Use when a site's content lives in Sanity: run GROQ queries, create, patch or delete documents, manage datasets, CORS origins and Studio deploys. Not for WordPress.",
+    "capability_tags": [
+      "cms",
+      "groq",
+      "documents",
+      "datasets",
+      "content"
+    ],
+    "quick_examples": [
+      "sanity documents query '*[_type == \"post\"][0...10]{_id, title}' --project-id <id> --dataset production",
+      "sanity dataset list --project-id <id>"
+    ],
+    "safety_notes": [
+      "Document deletes, dataset deletes and `deploy` change live content: confirm first.",
+      "Webhook (`hook`/`hooks`) commands are blocked: pill never sets up webhooks.",
+      "`mcp`, `skills` and `init` (which write other agents' config) and `exec`, `install`, `new` and `codemod` (which run scripts or package managers) are blocked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.sanity.io",
+      "*.api.sanity.io"
+    ]
+  }
+}

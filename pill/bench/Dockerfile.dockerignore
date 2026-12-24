@@ -1,0 +1,11 @@
+# The build context of pill/bench/Dockerfile (the repository root), as
+# BuildKit reads it for that Dockerfile alone: build outputs, dependencies and
+# local runs never go into the image's context.
+**/target
+**/node_modules
+**/hive-bench-out
+pill/bench/out
+**/.artifacts
+.git
+# Private held-out variants are never published in an image, wherever they are kept.
+**/*.private.mjs

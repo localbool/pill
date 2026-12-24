@@ -1,0 +1,19 @@
+{
+  "spec": 1,
+  "id": "dev.test.broken",
+  "name": "A broken channel",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "tests",
+  "icon": "icon.svg",
+  "run": { "command": "node", "args": ["main.mjs"] },
+  "capabilities": {
+    "addresses": [{ "kind": "phone", "pattern": "\\+[0-9]{7,15}", "example": "+15550000001" }],
+    "audience": "contacts",
+    "send": ["text"],
+    "receive": ["text"],
+    "inbound": "webhook"
+  },
+  "auth": [{ "name": "webhook", "kind": "webhook_secret", "verify": { "header": "x-token", "scheme": "equals" } }],
+  "permissions": { "network": ["api.example.com"], "public_webhook": true }
+}

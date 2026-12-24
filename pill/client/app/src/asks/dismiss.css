@@ -1,0 +1,11 @@
+/* Dismiss an ask, the parts added with Wave 3 N1 (the rest is `design/asks-dismiss.css`): the note's label on a
+   dismissed ask, and the dismissed block a script focuses with no ring. The note holds any length: it grows to a
+   bounded height and scrolls inside itself, so Keep ask and Dismiss ask stay in reach. */
+
+.akd-in>.akd-h{margin-top:-6px}
+
+.akd-nl{margin:8px 0 0;font-size:13px;line-height:18px;color:var(--text-2)}
+.akd-nl+*{margin-top:2px}
+/* Above `.scr :focus-visible:where(.th .ask, .th .ask *)` (design/ask.css, inside `@scope (.bd)`), which a thread card's
+   block would otherwise take. */
+.scr .akd-blk:is(:focus,:focus-visible),.akd-blk:is(:focus,:focus-visible){outline:none}

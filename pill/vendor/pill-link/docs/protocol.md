@@ -1,0 +1,1032 @@
+# pill.link protocol, version 1
+
+pill.link is a relay between a self-hosted Pill hub and the screens (devices)
+and nodes paired to it. Nobody has to open a port or join a tailnet: the hub
+dials out to the relay, devices dial in to it, and the relay joins them.
+
+The relay is **zero-knowledge**. Everything a device and a hub say to each
+other is encrypted end to end with keys the relay never sees, and the device
+checks the hub's identity itself. A relay that is compromised, or run by
+someone hostile, can refuse service, but it cannot read, change, reorder,
+replay or forge a byte, and it cannot pose as the hub.
+
+This document is the full specification. `web/test/vectors.json` pins every
+byte of it: the Rust crates and the TypeScript client are both tested
+against it.
+
+- [Identity](#identity)
+- [Hub connection](#hub-connection-v1hubconnecthub_id)
+- [Device tunnel](#device-tunnel-v1tunnelhub_id)
+- [End-to-end encryption](#end-to-end-encryption)
+- [Cards](#cards-chub_idtoken)
+- [Pairing links](#pairing-links)
+- [HTTP endpoints](#http-endpoints)
+- [Close codes](#close-codes)
+- [Limits](#limits)
+- [Threat model](#threat-model)
+- [Relays on Cloudflare Durable Objects](#relays-on-cloudflare-durable-objects)
+- [Moving Pill to relay hub keys](#moving-pill-to-relay-hub-keys)
+
+All byte strings in JSON are **unpadded base64url**. Integers on the wire
+are big-endian unless stated otherwise.
+
+## Identity
+
+A hub is its **Ed25519 key pair**. The private half never leaves the hub.
+
+| Name | What it is | Form |
+| --- | --- | --- |
+| `hub_key` | The hub's Ed25519 public key | 32 bytes, as 43 characters of unpadded base64url |
+| `hub_id` | What the relay routes by | `base32(SHA-256("pill-link/v1/hub-id" ‖ hub_key)[0..20])`: lower case, unpadded, 32 characters of `a-z2-7` |
+
+`hub_key` must decode canonically to a valid Ed25519 point that is not of
+small order. `hub_id` is public: knowing it lets someone ask the relay to
+open a stream to the hub, never to read one.
+
+## Hub connection (`/v1/hub/connect/{hub_id}`)
+
+The hub opens one WebSocket to `wss://<relay>/v1/hub/connect/<hub_id>` and
+keeps it open. All streams to the hub share it.
+
+The `hub_id` in the path only **routes** the connection: a relay can hand
+it to the one place that holds that hub's state (a Durable Object, see
+[below](#relays-on-cloudflare-durable-objects)) before reading a byte. It
+proves nothing. The hub still proves its key, and the relay refuses the
+proof (`bye` 4001, "the key is not the hub id in the path") when the key's
+id is not the one in the path. A `hub_id` that is not 32 characters of
+`a-z2-7` is refused before the upgrade (HTTP 400).
+
+The legacy path, `/v1/hub/connect` with no id, is still accepted by the
+self-hosted Rust relay, so hubs from before this change keep working
+against it; there, the id is taken from the proof alone. A relay that
+routes by id before it reads anything (the Cloudflare relay in `cf/`)
+refuses the legacy path with HTTP 400 and a message saying to upgrade.
+Clients built from commit `81f7b3e` of this repository on always dial
+the path with the id (the crate version did not change with it). They
+have no fallback to the legacy path, so they cannot reach a self-hosted
+relay built before that commit (404).
+
+### Authentication
+
+Text messages, JSON, tagged by `t`:
+
+```text
+relay → hub   {"t":"challenge","v":1,"challenge":"<32 random bytes>","ts":<relay ms>}
+hub → relay   {"t":"auth","v":1,"origin":"https://pill.link","hub_key":"…","challenge":"<echoed>",
+               "nonce":"<16 random bytes>","ts":<hub ms>,"sig":"<64 bytes>"}
+relay → hub   {"t":"welcome","v":1,"hub_id":"…","replaced":false,
+               "limits":{"max_frame":17408,"window":65536,"max_streams":256,"ping_interval_ms":20000,"idle_timeout_ms":300000}}
+```
+
+`origin` is the **canonical origin of the relay the hub dialed**, never one
+the relay names: `scheme://host[:port]`, with the scheme `https` (for
+`https` and `wss` addresses) or `http` (for `http` and `ws`), the host lower
+case (IPv6 in brackets), the port left out when it is 443 or 80
+respectively, and no user info, path, query or fragment. A hub that dials
+`wss://Pill.Link:443/v1/hub/connect/<hub_id>` signs `https://pill.link`. It
+is at most 255 bytes. The path, `hub_id` included, is never signed.
+
+`sig` is Ed25519 (strict verification) over:
+
+```text
+"pill-link/v1/hub-auth\0" ‖ len(origin) (u16) ‖ origin ‖ challenge (32) ‖ nonce (16) ‖ ts (u64) ‖ hub_key (32)
+```
+
+`web/test/vectors.json` (`auth`) pins one such message byte for byte.
+
+The relay accepts the answer when all of these hold, and otherwise sends
+`{"t":"bye","code":4001,"reason":…}` and closes:
+
+- `v` is 1.
+- `origin` is the relay's own origin: the canonical form of
+  `PILL_LINK_PUBLIC_URL`, or `http://<listen address>` for a relay on
+  loopback with no public URL. A relay listening beyond loopback refuses to
+  start without `PILL_LINK_PUBLIC_URL`.
+- It is the first answer to this challenge. A challenge is spent by its
+  first answer, right or wrong.
+- It arrived within 30 s of the challenge (and within the relay's auth
+  timeout, 10 s by default).
+- `challenge` is the challenge the relay sent on this connection.
+- `ts` is within 120 s of the relay's clock.
+- `sig` verifies under `hub_key`.
+- When the hub dialed `/v1/hub/connect/<hub_id>`: `hub_key`'s id is that
+  `hub_id`.
+
+Because the challenge is fresh for every connection and covered by the
+signature, an answer recorded on one connection is useless on any other.
+Because the origin is covered too, a hostile relay that passes another
+relay's challenge on to a hub that dialed it gets an answer signed for
+itself, which the other relay refuses: it cannot register as the hub
+elsewhere.
+
+**Each relay needs an origin of its own.** The proof binds the scheme, host
+and port, never a path. Two relays sharing one origin under different
+paths (`https://example.com/a` and `https://example.com/b`) would accept
+each other's proofs, so `PILL_LINK_PUBLIC_URL` refuses a path, and two
+relays must never be served under one origin.
+
+### Takeover
+
+There is at most one connection per `hub_id`. When a second one
+authenticates, it **replaces** the first. The old connection gets
+`{"t":"bye","code":4013}`, its streams are closed with 4012, and `welcome`
+tells the new one `"replaced":true`. Only the holder of the private key can
+take over. A hub that is taken over again and again should stop
+reconnecting, because another process holds its key. The Rust client's
+`serve()` waits 15 s after a takeover and connects again, and returns
+`ServeEnd::Replaced` after three takeovers in a row
+(`HubOptions::stop_after_replaced`; 1 stops at the first; a connection that
+stayed up 5 minutes, `HubOptions::replaced_reset_after`, starts the count
+again), so a rolling
+upgrade where the old process reconnects for a moment does not take the new
+one down for good. A relay limits takeovers per `hub_id` (12 a minute by
+default), so two processes with one key cannot thrash.
+
+### Frames
+
+After `welcome`, every message is a binary frame:
+
+```text
+kind (u8) ‖ stream (u32) ‖ body
+```
+
+| kind | name | stream | body | sent by |
+| --- | --- | --- | --- | --- |
+| 1 | `Open` | ≠ 0 | `window` (u32): bytes the hub may send on the stream before more are granted | relay |
+| 2 | `Data` | ≠ 0 | opaque payload: the end-to-end ciphertext, unread by the relay | both |
+| 3 | `Close` | ≠ 0 | `code` (u16) ‖ UTF-8 reason (at most 123 bytes) | both |
+| 4 | `Window` | ≠ 0 | `credit` (u32, > 0): more bytes the receiver may now send | both |
+| 5 | `Ping` | 0 | `nonce` (u64) | both |
+| 6 | `Pong` | 0 | `nonce` (u64), echoed | both |
+
+The relay picks stream ids. A frame with the wrong length, an unknown kind,
+stream 0 on a stream frame, any other stream on a ping, or a `Data` frame
+with an empty payload is a protocol error (4000), and the relay drops the
+hub.
+
+**Flow control.** Credit is counted per stream and per direction and
+starts at `limits.window`. A `Data` frame costs its payload **plus a flat
+128 bytes**: `cost = len(payload) + 128`. The 128 bytes cover what holding a
+frame really costs the relay (its 5-byte header, its allocation and its
+queue entry), so a side can never send unbounded numbers of tiny frames for
+free, the relay charges its buffers exactly the credit a frame costs (a
+stream of one-byte frames holds no more memory than its window), and every
+`Window` grant hands back exactly what the frames it covers cost. A window
+is therefore at least `max_frame + 128`, so the largest frame always fits.
+
+- *Device → hub*: the relay forwards a device's frame only once it holds
+  that much credit, and the hub grants more (`Window`) as it consumes
+  frames. While the hub grants nothing, the relay stops reading the
+  device's socket, which pushes back to the device over TCP. If the hub
+  grants nothing for a whole idle timeout, the stream is closed (4008).
+- *Hub → device*: the hub sends only within its credit (`Open.window`, then
+  `Window`s). The relay grants it more as each frame is written to the
+  device. A hub that sends beyond its credit, or grants beyond the window,
+  loses that stream (4000).
+
+Both sides may coalesce grants: one `Window` can cover many frames.
+
+**What the relay buffers.** Every frame the relay holds for a peer is
+charged its flow-control cost twice over: to its hub's share
+(`PILL_LINK_MAX_BUFFER_PER_HUB`, 4 MiB by default, both directions of all
+the hub's streams together) and to one budget for the whole relay
+(`PILL_LINK_BUFFER_BUDGET`, 160 MiB by default). The hub's share is taken
+first, so a hub over it never touches the budget the others share:
+
+- *Toward a hub*, a stream holds at most one window of credit. A device's
+  frame is charged as soon as it is read, then waits (the relay stops
+  reading the device's socket) until there is credit and one of the hub's
+  1,024 queue slots free. The charge goes back when the frame is written to
+  the hub, or when the stream ends.
+  Control frames toward a hub are bounded by count: at most an `Open`, a
+  `Close` and one coalesced `Window` per stream, and one coalesced `Pong`. A
+  hub that lets its queue fill anyway is dropped (4029).
+- *Toward a device*, a stream holds at most one window of credit. If taking
+  a frame would spend more than the hub's share or the relay's budget, the
+  stream is closed (4029) instead.
+- Every write to a hub or a device must finish within the write timeout
+  (20 s): a hub that stops reading is dropped (4014); a device that stops
+  reading loses its stream (4008).
+
+So the relay holds at most one window per stream and direction (and one
+frame read from a device and waiting for credit), never more than a hub's
+share for one hub, and never more than its budget in all. A device message
+larger than `max_frame`, whole or in fragments, is refused at its frame
+header with 1009, so no socket buffers more than one frame. (The Rust
+relay. On the Durable Objects relay the runtime takes a whole message, up
+to its own 32 MiB limit, before the object can refuse it: see
+[below](#relays-on-cloudflare-durable-objects).)
+
+**Heartbeat.** A hub sends an **RFC 6455 WebSocket ping** (opcode 0x9)
+carrying an 8-byte random nonce every `ping_interval_ms`, never a binary
+`Ping` frame, and reconnects when it has heard nothing from the relay for
+three intervals. The relay's WebSocket layer answers each with a pong
+(opcode 0xA) echoing the nonce, on its own: tokio-tungstenite on the Rust
+relay, Cloudflare's edge on the Durable Objects relay. That pong counts as
+hearing from the relay, so a relay that never sends a hub anything while it
+is idle (the Durable Objects relay) still keeps it connected, and is never
+woken to do so.
+
+The Rust relay also pings each hub with a binary `Ping` frame every
+`ping_interval_ms` (hubs answer with `Pong`), and drops a hub it has heard
+nothing from for three intervals (4014). Any message counts as hearing from
+the other side, a WebSocket ping included: a hub's heartbeat alone keeps
+it online. The relay answers protocol pings with at most one `Pong`
+waiting at a time (the latest nonce), and takes at most 10 pings at once
+from a hub and one a second after that, protocol and WebSocket pings
+together; a hub that pings faster is dropped (4029). `Ping` and `Pong`
+frames stay part of the protocol in both directions: every relay and hub
+answers a `Ping` frame with a `Pong`.
+
+Hubs from before this change send binary `Ping` frames as their
+heartbeat, and dial the legacy path. They keep working against the Rust
+relay. They cannot reach the Durable Objects relay at all, which answers
+the legacy path with HTTP 400; upgrade them first.
+
+## Device tunnel (`/v1/tunnel/{hub_id}`)
+
+A device (a screen or a node) opens `wss://<relay>/v1/tunnel/<hub_id>`. When
+the hub is connected and under its limits, the relay opens a stream to it
+(`Open`) and from then on:
+
+- each **binary** message from the device becomes one `Data` frame to the
+  hub, and each `Data` frame from the hub becomes one binary message to the
+  device;
+- the device closing its socket becomes `Close` to the hub, and the hub's
+  `Close` becomes the device's WebSocket close code and reason;
+- a text message from the device closes the tunnel with 1003, and an empty
+  binary message with 4000.
+
+**Hubs must time out unauthenticated tunnels.** Anyone who knows a
+`hub_id` can open streams to it, within the per-address and per-hub limits.
+A hub should close a stream whose device has not finished the end-to-end
+handshake, and then the hub's own pairing or device-token check, within a
+short timeout (the Rust client's `HubOptions::handshake_timeout`, 15 s,
+covers the handshake), so strangers cannot sit on its stream slots.
+
+When the hub is not connected, the WebSocket is accepted and closed at once
+with 4004, so browsers can read the reason. Requests refused before the
+upgrade (rate limits, a full relay) answer HTTP 429 or 503. The relay pings
+devices every `ping_interval_ms` to keep NATs and proxies from dropping idle
+sockets.
+
+**Idle streams.** A stream that carries nothing for `idle_timeout_ms` is
+closed (4008). A device answering the relay's WebSocket pings counts as
+activity, as does a device ping (at most 10 at once and one a second after
+that; faster closes the stream with 4029). So a healthy device whose Pill
+feed is quiet keeps its stream for as long as it likes; only a device that
+has gone silent altogether, or a hub that grants no credit for a whole
+idle timeout, loses it.
+
+## End-to-end encryption
+
+Every stream runs its own handshake inside its first two data messages. The
+device is the initiator and knows `hub_key` from its pairing link.
+
+```text
+device → hub   HELLO = "PLK1" ‖ 0x01 ‖ e_c                (37 bytes)
+hub → device   REPLY = "PLK1" ‖ 0x02 ‖ e_h ‖ sig           (101 bytes)
+```
+
+- `e_c` and `e_h` are fresh X25519 public keys, one pair per stream.
+- `th = SHA-256("pill-link/v1/e2e-transcript" ‖ hub_key ‖ e_c ‖ e_h)`
+- `sig = Ed25519(hub's private key, "pill-link/v1/e2e-signature" ‖ th)`. The
+  device verifies it strictly against the `hub_key` *it was given*, not one
+  the relay supplies.
+- `dh = X25519(e_c, e_h)`. An all-zero result (a small-order point) is
+  refused.
+- With HKDF-SHA256, `salt = th` and `ikm = dh`:
+  - `c2h = HKDF(info = "pill-link/v1 c2h", 32 bytes)` seals device → hub.
+  - `h2c = HKDF(info = "pill-link/v1 h2c", 32 bytes)` seals hub → device.
+  - `session_id = HKDF(info = "pill-link/v1 sid", 16 bytes)` is known to
+    both ends and not to the relay. A hub can use it to bind credentials
+    shown inside the stream to this stream.
+
+### Frames
+
+Every later message in either direction is one sealed frame:
+
+```text
+sealed = ChaCha20-Poly1305(key, nonce, aad = "PLK1", kind ‖ data)
+nonce  = 0x00000000 ‖ counter (u64)
+```
+
+The counter starts at 0 in each direction and goes up by one per frame. It
+is **not sent**: the transport is reliable and ordered, so a frame that is
+dropped, repeated, reordered or altered fails to open. The first failure
+kills that direction for good.
+
+| kind | meaning |
+| --- | --- |
+| 0 `FINAL` | the last (or only) fragment of a message |
+| 1 `MORE` | a fragment; more of the same message follow |
+| 2 `CLOSE` | the sender is done; `data` is a UTF-8 reason (at most 123 bytes) |
+
+`data` is at most 16 KiB (`MAX_FRAGMENT`), so a sealed frame is at most
+16,401 bytes, well under any relay's `max_frame`. Longer messages are split
+into `MORE` fragments and a `FINAL`; receivers cap reassembly (16 MiB by
+default). A stream whose transport ends without a `CLOSE` was **cut**, and
+the receiver reports it as an error, never as a clean end. A sender stops at
+2^64 − 1 frames.
+
+### Version 2 (`PLK2`): AES-256-GCM and larger fragments
+
+A device may offer version 2 in its hello instead:
+
+```text
+device → hub   HELLO = "PLK2" ‖ 0x01 ‖ e_c ‖ max_fragment (u32)              (41 bytes)
+hub → device   REPLY = "PLK2" ‖ 0x02 ‖ e_h ‖ fragment (u32) ‖ sig           (105 bytes)
+```
+
+- `max_fragment` is the most `data` per frame the device takes (16 KiB to
+  512 KiB; older version 2 devices and hubs offer at most 256 KiB). The
+  hub answers `fragment`: at most that, at most what its way to the device
+  carries (through a relay, the largest power of two from 16 KiB to 512 KiB
+  whose sealed frame fits `max_frame` and two of which fit the stream's
+  window; straight to the hub, up to 512 KiB: a hub may agree less there,
+  as Pill's hub caps lines straight to it at 256 KiB, where larger frames
+  gain nothing), at least 16 KiB. A relay announcing
+  256 KiB + 64 frames or a 1 MiB Open window therefore gets 256 KiB
+  fragments, and one announcing version 1's limits 16 KiB.
+- `th = SHA-256("pill-link/v2/e2e-transcript" ‖ hub_key ‖ HELLO ‖ e_h ‖ fragment)`:
+  the whole hello (the offer with it) and the hub's choice are signed, so a
+  relay changing either is a bad signature.
+- `sig`, `dh` and the keys as version 1, with `pill-link/v2/…` in every
+  label.
+- Frames: `AES-256-GCM(key, nonce, aad = "PLK2", kind ‖ data)`, the nonce and
+  kinds as version 1, `data` at most `fragment` bytes either way.
+
+A hub that knows only version 1 refuses a `PLK2` hello as malformed (4000,
+"handshake failed", before any reply); the device opens another stream
+with a `PLK1` hello. A hub may also answer a `PLK2` hello with a `PLK1`
+reply, signed for version 1, which the device takes as a version 1
+handshake. A relay can therefore force version 1 without closing anything:
+it rewrites the `PLK2` hello to a `PLK1` one with the same `e_c`, and the
+hub's signed version 1 reply is taken (or it closes the stream as a
+version 1 hub would). It can never force anything weaker than version 1. Through a relay, a `fragment` past 16 KiB also tells the device the
+relay announced frames that large: pill.link's, which holds 4 MiB a stream.
+
+### What the relay sees
+
+The two ephemeral public keys, the signature, the `hub_id`, the fragment
+size a version 2 stream agreed, and the sizes and timing of frames. Nothing
+else.
+
+## Cards (`/c/{hub_id}/{token}`)
+
+A hub can publish a **card**: a page, preview or file someone opens with a
+plain link, `https://<relay>/c/<hub_id>/<token>`, without Pill and without
+pairing. The relay answers the HTTP request by asking the hub over its one
+outbound connection (two more frame kinds, below) and streaming the answer
+back. Nothing about a card is stored at the relay; the hub needs no inbound
+port.
+
+**Cards are not end to end encrypted.** They are meant to be read by whoever
+holds the link (a browser, a chat app's link preview), so the relay sees the
+request and the answer in the clear, as any HTTPS reverse proxy would. Never
+send through a card what the relay must not read; private data stays on
+tunnels.
+
+### Who gets card requests
+
+A hub opts in by dialing its connection with `?cards=1`
+(`/v1/hub/connect/<hub_id>?cards=1`). A relay sends card frames only to a
+hub that did: older hubs never see a frame kind they do not know. A relay
+that predates cards ignores the query. A hub that opted in must answer
+every `CardOpen`, if only with a `Close`.
+
+### Requests
+
+| | |
+| --- | --- |
+| Path | `/c/<hub_id>/<token>` and a subpath: `` (none) or `/`, `/og.png`, `/unlock`, `/action`, `/assets/<file>` |
+| `token` | 16 to 128 characters of `A-Z a-z 0-9 - _` (Pill makes 128-bit random ones: 22 characters) |
+| `<file>` | 1 to 16 segments joined by `/`, each 1 to 128 characters (a `%XX` counts 3) of `A-Z a-z 0-9 . _ ~ - @ + , =` or `%XX`, never `.` or `..`, plain or percent-encoded (`%2e`), and never an encoded separator or NUL (`%2f`, `%5c`, `%00`, any case) |
+| Methods | `GET` and `HEAD` on every subpath; `POST` only on `/unlock` and `/action`; anything else is 405 with `Allow` |
+| Query | passed on (without the `?`), at most 2,048 bytes (else 414) |
+| Body | `POST` only, at most 65,536 bytes (else 413); a `GET`'s or `HEAD`'s is never passed on |
+| Head | the request head JSON (below) at most 16,384 bytes (else 431) |
+| Headers | only `accept`, `accept-language`, `content-type`, `cookie`, `if-modified-since`, `if-none-match`, `if-range`, `range` and `user-agent` are passed on, names lowercased, values at most 4,096 bytes each (longer ones are dropped); repeated `cookie` headers are joined into one with `; ` |
+
+Anything else under `/c/` is 404, without waking the hub. The caller's
+address is never passed on. Path and query are passed on as the relay's
+HTTP stack hands them over: a Worker's URL parser may normalize some
+characters (WHATWG URL), and a relay may drop header values that are not
+visible ASCII. Hubs must not rely on either byte for byte.
+
+**Hubs serving assets** must decode the subpath segment by segment (never
+the whole path at once), and check that the file resolved stays inside
+the card's assets folder: the relay's segment rules are a first line, not
+the only one.
+
+### Frames
+
+Two kinds join the [frame table](#frames):
+
+| kind | name | stream | body | sent by |
+| --- | --- | --- | --- | --- |
+| 7 | `CardOpen` | ≠ 0 | `window` (u32) ‖ `head_len` (u32) ‖ `head` (UTF-8 JSON, `head_len` bytes, at most 16,384) ‖ request body (the rest, at most 65,536 bytes) | relay |
+| 8 | `CardHead` | ≠ 0 | `status` (u16) ‖ `head` (UTF-8 JSON, the rest, at most 16,384 bytes) | hub |
+
+A `CardOpen` or `CardHead` with the wrong length, an oversized head or
+body, or stream 0 is a protocol error (4000), as for any frame.
+`CardOpen` is the one relay → hub frame that may exceed `max_frame`: up to
+5 + 8 + 16,384 + 65,536 = 81,933 bytes. A hub that opts in to cards must
+take WebSocket messages that large, and a relay must be able to write
+them. The
+request head:
+
+```json
+{"method":"GET","token":"Q2FyZHNBcmVQdWJsaWNMaW5r","path":"/og.png","query":"v=3","origin":"https://pill.link","headers":[["range","bytes=0-1023"]]}
+```
+
+`path` is the subpath (`/` for the card itself); `origin` is where the
+card is served (the cards origin, below, or the relay's own), so the hub
+can write absolute URLs (`og:image`). The response head:
+
+```json
+{"headers":[["content-type","text/html; charset=utf-8"],["x-pill-card-auth","fail"]]}
+```
+
+A card stream shares the stream id space and the per-hub stream cap with
+tunnels, and its life is short:
+
+1. The relay sends `CardOpen` with the hub's credit toward it (`window`).
+2. The hub answers one `CardHead` (status 200 to 599), then the response
+   body as `Data` frames: plain bytes, each at most `max_frame`, within its
+   credit (`window`, then `Window` grants as the relay writes the body to
+   the caller). Then `Close` 1000: the body is complete.
+3. Any other `Close` from the hub aborts the response: a 502 if no head
+   was sent yet, else the body is cut off. A `Data` frame before the
+   `CardHead`, a second `CardHead`, a head that is not the JSON above, or a
+   status outside 200 to 599 ends that stream (4000, and a 502), not the
+   hub's connection.
+4. The relay sends `Close` when the caller goes away (1001), when the hub
+   sends no head within 30 s (4008, and a 504), when the body carries
+   nothing for 30 s (4008), when the caller reads nothing of a waiting
+   body for 30 s (4008), when the card has been open 300 s in all (4008,
+   however steadily it trickles), or when the body passes 64 MiB or the
+   card budget below (4029). The body is cut off then.
+
+**What the relay holds for cards** is its own budget, never the tunnels':
+a card body waiting for its caller can never shed a tunnel (4029). On the
+Rust relay at most 64 cards are open per hub, their bodies hold at most
+2 MiB per hub and 16 MiB relay-wide; on Cloudflare at most 64 cards per
+hub (counted until the caller has read the last byte, not only until the
+hub's `Close`), holding at most 8 MiB. Either way a hub never holds more
+cards than a quarter of its stream cap (at least 1), so cards can never
+take every tunnel's slot. A card whose body would pass its
+budget is cut off (4029, "card buffer full"); past the card cap the
+answer is 503 "busy".
+
+A hub answers `HEAD` (and any 204, 205 or 304) with a head and `Close`
+1000; whatever body it sends is dropped, and the relay ends the stream
+itself once the head is passed on. A response head with both `x-pill-card-auth: ok` and `fail`
+counts as `fail`.
+
+### Answers
+
+The relay passes on the hub's status and only these headers (any case):
+`content-type`, `content-length` (a plain number), `content-range`,
+`accept-ranges`, `content-language`, `content-disposition`, `cache-control`, `etag`, `last-modified`,
+`expires`, `vary`, `location`, `link`, and `set-cookie` as rewritten
+below. Everything else is dropped, `x-pill-card-auth` and
+`x-pill-card-private` included once read. An allowlist, not a denylist:
+every hub's cards share one origin, and headers such as `NEL`,
+`Report-To`, `Reporting-Endpoints`, `Clear-Site-Data`, `Set-Login`,
+`Service-Worker-Allowed`, `Origin-Agent-Cluster`, `Accept-CH` or
+`Critical-CH` would reach every other card on it. `content-encoding` is
+not passed either: callers' `accept-encoding` never reaches the hub, so a
+hub sends bodies unencoded and the relay (or Cloudflare's edge) encodes
+them for the caller. Every card answer, the relay's own included, carries:
+
+```text
+Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src <scope> data: blob:; frame-ancestors 'self' https://app.pill.link; base-uri 'none'
+Referrer-Policy: no-referrer
+X-Robots-Tag: noindex, nofollow
+X-Content-Type-Options: nosniff
+```
+
+`<scope>` is the card's own URL, `<origin>/c/<hub_id>/<token>/`: the
+origin the relay serves the card at and the card's path, with a trailing
+`/`. The origin is the one the hub is sent in the request head (`origin`,
+above): the cards origin, else the relay's own (`PILL_LINK_PUBLIC_URL`,
+canonical; only with neither set, the origin the relay answers on). For
+example, on `https://cards.pill.link`:
+
+```text
+connect-src https://cards.pill.link/c/<hub_id>/<token>/ data: blob:
+```
+
+A sandboxed card runs in an opaque origin (`window.origin` is `"null"`),
+and WebKit (Safari) never matches `'self'` against it for `fetch`: without
+its own URL named, a card's `fetch('<base>/action', …)` would be refused
+there. WebKit does match `'self'` for a card's scripts, stylesheets and
+images under `default-src`, so `assets/…` need nothing more. `data:` and
+`blob:` are in `connect-src` as they are in `default-src`, so a card may
+still `fetch` what it made itself.
+
+The trailing `/` keeps a card's direct fetches to this card (`/action`,
+`/action?…`, `/unlock`, `/assets/…`): a card's scripts cannot `fetch`
+another card's URLs on a shared cards origin. It constrains direct
+fetches only. CSP ignores a source's path once a request has been
+redirected, and `allow-forms` with no `form-action` still lets a card's
+forms navigate anywhere, `POST` included. The path is defence in depth,
+not a boundary between cards.
+
+The origin is never read from the request's headers (`Host`, `Forwarded`,
+`X-Forwarded-*`, `Origin`). Both the origin (`http(s)://host[:port]`:
+lowercase, no path, no whitespace, `;`, `'`, `*` or control characters)
+and the path are checked against their grammar before they reach the
+header. The relay's own card pages (404, 405, the offline, busy and
+too-many-attempts pages; they carry no scripts), and any answer without a
+well-formed origin and path, carry `connect-src 'none'` instead.
+`scripts/card-csp-browser.sh` checks this in real Chromium and WebKit.
+
+`frame-ancestors` names the origin of the relay's Pill app URL
+(`PILL_LINK_APP_URL`), or only `'self'` when none is set, and no
+`X-Frame-Options` is sent, so the app can frame a card and nothing else
+can. `sandbox` without `allow-same-origin` runs a card's scripts in an
+opaque origin: they can never read the relay's or the app's storage
+(`localStorage['pill.hub']`) or cookies, wherever the card is served.
+
+`Cache-Control: no-store` replaces the hub's when the request is a `POST`,
+is for `/unlock`, or carries a cookie; when the hub's head had
+`x-pill-card-auth` or `x-pill-card-private` (a hub marks a password
+protected, expired or revoked card's answers with the latter); and on any
+status of 400 or more. Otherwise the hub's `Cache-Control`, if any, passes
+on.
+
+**Cookies.** Every hub's cards share one origin, so a hub may only set
+cookies for its own card. With `base` = `/c/<hub_id>/<token>` (as in the
+request path), each `set-cookie`, in order:
+
+1. Split on `;`; each part is trimmed of spaces and tabs (only those) and
+   empty parts are dropped. The first is `name=value` (no `=`, or an
+   empty name: the cookie is dropped). A name starting with `__Host-` (any
+   case) is dropped.
+2. Every `Domain` attribute (any case) is dropped: cookies stay host-only.
+3. `Path` (any case): none → `Path=<base>` is appended last; exactly one,
+   whose value is `base` or starts with `base/` and has no `.` or `..`
+   segment and is at most 1,024 bytes → kept as written; anything else (a
+   wider or other path, a longer one browsers would ignore, or two
+   `Path`s) → the cookie is dropped.
+4. The parts are joined again with `; `. A cookie longer than 4,096 bytes
+   is dropped, and only the first 4 that survive pass on.
+
+So `sid=1; Domain=pill.link; HttpOnly; SameSite=Lax` becomes
+`sid=1; HttpOnly; SameSite=Lax; Path=/c/<hub_id>/<token>`,
+`sid=1;Path=/c/<hub_id>/<token>/assets ; Secure` becomes
+`sid=1; Path=/c/<hub_id>/<token>/assets; Secure`, and `sid=1; Path=/` is
+dropped. Callers send back at most 4,096 bytes of `cookie` (above): a
+hub must keep a card's cookies under 4 KiB in all, or lose them.
+
+**Hub offline.** When no hub with that id is connected, or it did not dial
+with `?cards=1`, the answer is a static 503 page ("This Pill Hub is
+offline — try again shortly") with `Retry-After: 30` and `no-store`. When
+the hub is at its stream cap, the same with 503 "busy".
+
+### Cards origin
+
+With `PILL_LINK_CARDS_ORIGIN` set (`https://cards.pill.link`), cards are
+only served there: a `/c/…` request on any other host gets a 308 to the
+same path and query on the cards origin, without waking the hub, and the
+cards origin answers nothing but `/c/…` and `/healthz` (404); it may not
+be the relay's own origin or the app's. Card pages then never share an
+origin or storage with the relay or the app.
+Unset, cards are served on the relay's own origin, still sandboxed.
+
+**A hosted relay should not serve cards without a cards origin.** Unset,
+any hub's pages and forms appear at `https://<relay>/c/…`, the domain
+every pairing link uses. A subdomain (`cards.pill.link`) is still
+same-site with the relay and the app, so prefer an origin on a separate
+registrable domain. pill.link turns cards on only once one is set (an
+owner decision at deploy).
+
+**On Cloudflare this is enforced:** `/c/…` answers 404, without waking any
+hub's object, unless `PILL_LINK_CARDS_ORIGIN` is set, or a self-hosted
+relay opts in to cards on its own origin with
+`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` (or `true`). The cards origin is
+compared only against the configured `PILL_LINK_PUBLIC_URL` and
+`PILL_LINK_APP_URL`, never the request's own origin. The Rust relay, run
+by its own operator, serves cards on its own origin when none is set.
+
+### Brute-force protection
+
+Pill cards may have a password, sent to `POST /c/<hub_id>/<token>/unlock`.
+The hub says how a password went in its answer's head:
+`x-pill-card-auth: fail` or `ok` (the relay strips it). The relay keeps
+count, in memory on the Rust relay and in the hub's Durable Object storage
+on Cloudflare, keyed by the card (on Cloudflare by a SHA-256 of
+`<hub_id>/<token>`, never the token), and answers **429 Too Many Requests**
+with `Retry-After` (whole seconds) and `no-store` to an unlock it holds
+back, without passing it to the hub:
+
+- **Per card and address.** The address counts under each of its tiers
+  as the relay's other caps do: an IPv4 address alone, an IPv6 address
+  by its /64 (×1), /56 (×2) and /48 (×4). With `step` = 5 × the tier's
+  multiple, the n-th failure locks that tier when n is a multiple of
+  `step` or at least 4 × `step`: for 1 × `step` failures 60 s, 2 × 15 min,
+  3 × 1 h, 4 × and beyond 24 h. An unlock from a locked tier is held back.
+  `ok` clears the caller's tiers. A tier is forgotten 24 h after its last
+  failure or the end of its last lock, whichever is later.
+- **Per card, from everywhere.** 30 failures within 15 min, from any
+  addresses, put the whole card in a 15 min cooldown: every unlock is
+  held back until it ends.
+
+An unlock counts as a failure from the moment it is passed to the hub
+until the hub's answer says `ok` (cleared) or says nothing (not counted,
+and a tier lock that attempt alone set is lifted again), so parallel
+guesses cannot slip past a lock while their answers are on the way. A
+refund that leaves a tier at no failures and no lock forgets the tier at
+once, and a card with nothing left is forgotten too, so answers without a
+verdict (a random token's 404) leave nothing behind. The Rust relay
+tracks at most 1,000 cards per hub, 2,048 tiers per card and 250,000
+tiers and cards relay-wide, and sweeps a few records on every unlock.
+Only a card with no lock and no failure inside the 15 min burst window
+may be forgotten to make room, the one touched longest ago: a hub at its
+own cap forgets only its own, and at the relay-wide cap the hub holding
+the most gives one up, whichever hub the request named (looking at only
+the 16 hubs holding the most, with half of the 4,096 cards one eviction
+may look at), else the next forgettable card of a scan that goes round
+every card of every hub and carries on where the last eviction stopped,
+so hubs full of locked cards never shield filler on smaller ones. When
+nothing may be forgotten within that, the unlock is held back (429,
+`Retry-After: 60`) rather than a lock lifted: the guard fails closed. A
+card already held back is answered so before any of this. Cloudflare keeps
+a record per card in the hub's own object (at most 1,000 stored; past
+that, new cards are still guarded, in the object's memory only), and
+sweeps them a page at a time, resuming where the last pass stopped,
+writing back only what changed. An unlock's charge waits in the object's
+memory (the request in flight keeps it awake) and is written only with a
+verdict that stands (`fail`, or `ok`): an answer without one writes
+nothing, except that the last unlock in flight rewrites the record if
+another unlock wrote it meanwhile (taking back the charges that record
+still held). Only `fail` answers from the hub's own cards make lasting
+records, so only a hub can fill its own object.
+
+**Per address.** Every request under `/c/` is limited to 60 a minute per
+address (`CARD_LIMITER` on Cloudflare, `PILL_LINK_RATE_CARD` on the Rust
+relay), before its hub id is even read: 429.
+
+## Downloads (`/d/{hub_id}/{token}[/{filename}]`)
+
+A hub can hand out a **one-shot download link** for a file it holds, so a
+program or a browser with no cookies and no Pill (`curl -O`, `wget`, a
+cloud simulator fetching an `.ipa`) can fetch it:
+
+```text
+https://<relay>/d/<hub_id>/<token>
+https://<relay>/d/<hub_id>/<token>/<filename>
+```
+
+The optional last segment only names the file (so `curl -O` and browsers
+save `app.ipa`, `build.zip`, `clip.mp4`); the token alone is the
+capability, and the hub decides what it serves, when the link expires and
+whether it is spent. Like cards, **downloads are not end to end
+encrypted**: the relay streams the bytes in the clear, as any HTTPS proxy
+would.
+
+### Who gets download requests
+
+A hub opts in by dialing with `?downloads=1`, apart from cards
+(`?cards=1&downloads=1` for both; `pill-link-client`: `HubOptions {
+downloads: true, .. }`). A relay sends a hub a download only if it opted
+in to downloads, and a card only if it opted in to cards; a hub that is
+not connected, or did not opt in, gets `503` (`text/plain`,
+`Retry-After: 30`).
+
+### Requests
+
+| | |
+| --- | --- |
+| Methods | `GET`, `HEAD`. Any other method on any path under `/d` → `405` with `Allow: GET, HEAD` |
+| Path | exactly `/d/<hub_id>/<token>` or `/d/<hub_id>/<token>/<filename>`: `hub_id` a hub id, `token` 16 to 128 of `A-Z a-z 0-9 - _`, `filename` one segment as an asset segment under cards (1 to 128 of `A-Z a-z 0-9 . _ ~ @ + , = -` or `%XX`, never `%2f`, `%5c`, `%00`, `.` or `..`, also percent-encoded). A trailing `/`, another segment, or anything else → `404`, and the hub is never asked |
+| Query | at most 2,048 bytes (else `414`), then ignored: never passed on (`query` is `""`), so a link's secret never rides in a query and a cache-buster never changes what is served |
+| Headers passed on | `range` and `if-range` only (each at most 4,096 bytes; repeated lines joined with `, `), in that order. Never `cookie`, `authorization`, `referer`, `origin` or any other |
+| Body | none |
+| Origin | the relay's own origin only (`https://pill.link`), always on: never gated on `PILL_LINK_CARDS_ORIGIN` or `PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN`, never redirected to the cards origin. The cards origin's host answers `404` to `/d` and `/d/…`, with the download headers below |
+| Rate | the card allowance (`CARD_LIMITER` on Cloudflare, `PILL_LINK_RATE_CARD` on the Rust relay), counted before the hub id is read: `429`, `Retry-After: 60` |
+
+The order: the rate first, then the method, the path, the query, the hub.
+
+### On the wire
+
+A download is a card stream: the same `CardOpen`, `CardHead`, `Data`,
+`Window` and `Close` frames, budget and per-hub cap, with a larger window:
+`DOWNLOAD_WINDOW`, 1 MiB (cards: `CARD_WINDOW`, 256 KiB on Cloudflare, the
+relay's `window` on the Rust relay). Either way a hub's card memory
+holds eight slow callers' full windows: Cloudflare gives 1 MiB (eight in
+its 8 MiB), and the Rust relay `min(1 MiB, card_buffer_per_hub / 8)`,
+never below its `window` (256 KiB at the default 2 MiB per-hub share,
+1 MiB from an 8 MiB share). A stream moves at most a
+window per round trip between the relay and the hub, so a download's
+throughput is about `window / RTT`: 1 MiB at 100 ms is about 10 MiB/s, at
+20 ms about 50 MiB/s. The request head's `path` is `/d` (no filename) or `/d/<filename>`
+(the raw segment), disjoint from every card subpath (`/`, `/og.png`,
+`/unlock`, `/action`, `/assets/…`), so a hub tells them apart by the path
+(`CardRequestHead::is_download`, `download_filename` in
+`pill-link-protocol`):
+
+```json
+{"method":"GET","token":"RG93bmxvYWRMaW5rVG9rZW4","path":"/d/app.ipa","query":"","origin":"https://pill.link","headers":[["range","bytes=0-"]]}
+```
+
+The hub answers a `CardHead` and streams the file as `Data` frames within
+its credit, then `Close` 1000. A file of gigabytes holds no more than one
+window at the relay at a time: the relay grants credit back only as the
+caller reads.
+
+### Limits
+
+| | |
+| --- | --- |
+| Largest body | `PILL_LINK_MAX_DOWNLOAD_BYTES`: 2 GiB (2,147,483,648 bytes) by default, 1 MiB to 16 GiB, on both relays. A `content-length` past it is refused before any byte (`502`, and `Close` 4029 to the hub); a body that streams past it is cut off (4029, "download body too large") |
+| Lifetime | `PILL_LINK_DOWNLOAD_LIFETIME_SECS`: 30 minutes in all by default (cards: 5), 60 s to 14,400 s (4 h), on both relays; then cut off (4008, "download lifetime") |
+| Window | credit in flight per download (throughput about `window / RTT`): Cloudflare `DOWNLOAD_WINDOW`, 1 MiB; Rust `min(1 MiB, card_buffer_per_hub / 8)`, never below `window` (256 KiB at the default 2 MiB share) |
+| Head | within 30 s (`504`, 4008) |
+| Idle | 30 s with nothing from the hub (4008) |
+| Unread | 30 s with a waiting body the caller does not read (4008) |
+| Per hub | downloads count as cards: at most 64 open, never more than a quarter of the hub's stream cap; past it `503` busy |
+| Memory | the card budgets (Rust: 2 MiB per hub, 16 MiB relay-wide; Cloudflare: 8 MiB), never the tunnels'; eight slow callers' full windows fit a hub's share on either relay |
+
+On Cloudflare a full 2 GiB download fits the hub's fair-use burst
+(`PILL_LINK_HUB_BYTES_BURST`, 2 GiB, refilled at 100 MiB/s), which still
+counts its bytes.
+
+### Answers
+
+Every answer under `/d`, the hub's and the relay's own, carries:
+
+```text
+Content-Security-Policy: sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+X-Robots-Tag: noindex, nofollow
+Cache-Control: private, no-store
+X-Frame-Options: DENY
+```
+
+and HSTS over HTTPS, as every route. Of the hub's head only these pass,
+the first of each, values of visible ASCII, spaces and tabs only:
+
+- `content-length`: plain digits, at most the download cap (past it: the
+  `502` above);
+- `content-range`, `accept-ranges`, `etag`: as written;
+- `content-type`: only one well-formed media type
+  (`type/subtype *(OWS ";" OWS token "=" (token / quoted-string))`, no `,`
+  anywhere) that is not active: anything whose essence names `html`,
+  `xml`, `xsl`, `svg` or `script`, or is `multipart/*`, goes out as
+  `application/octet-stream`, as does a missing or malformed type;
+- `content-disposition`: only one whose type is exactly `attachment`
+  (any case), followed only by spaces or tabs and then `;` or the end
+  (`^attachment[ \t]*(?:;|$)`): `attachment inline` is not one. Anything else, or none, goes
+  out as `attachment`, with the link's filename when it has one:
+  `attachment; filename="app.ipa"`, or, for a percent-encoded name,
+  `attachment; filename*=UTF-8''Pill%20Build%402x.ipa` (`@`, `,`, `=`
+  encoded too).
+
+Nothing else passes: no `set-cookie`, `location`, `link`,
+`cache-control`, `content-encoding`, `x-pill-*`, `nel`, `report-to` or
+any other. The relay's own answers (`404`, `405`, `414`, `429`, `431`,
+`502`, `503`, `504`) are `text/plain; charset=utf-8`. `HEAD`, `204`, `205`
+and `304` end the stream once the head is passed on; a `GET` answered
+`204`, `205` or `304` goes out without the hub's `content-length` (a
+`HEAD` keeps it: the file's length). Downloads write
+nothing to storage (there is no `/unlock`), and the relay logs neither
+tokens nor filenames.
+
+## Pairing links
+
+```text
+https://<relay>/pair/<hub_id>#k=<hub_key>&t=<token>
+```
+
+- The fragment (`k`, `t`) never reaches the relay: browsers do not send it,
+  and they keep it across redirects.
+- Clients read links the same way (the Rust `PairingLink::parse` and the
+  TypeScript `parsePairingLink`): a plain ASCII `http(s)` link with no user
+  info, whose path ends in the segments `pair` and `<hub_id>` (one trailing
+  `/` allowed; `/repair/<hub_id>` is not a pairing link). Segments before
+  them (letters, digits, `-._~`) are the relay's base path; the query is
+  ignored. In the fragment `k` and `t` may each appear once, and their values
+  are percent-decoded (`%XX` only; `+` stays `+`).
+- A client checks `hub_id(k) == <hub_id>` before using the link, and refuses
+  a link whose key belongs to another hub before its token is spent.
+- `t` is Pill's own one-time pairing token. It travels only inside the
+  encrypted stream (Pill's `{"t":"pair","token":…}` message), so the relay
+  never sees it.
+- `GET /pair/{hub_id}` on the relay redirects (303) to
+  `PILL_LINK_APP_URL?relay=<relay origin>&hub=<hub_id>`, and the browser
+  carries the fragment along. Without an app URL it shows a short page.
+- `GET /secret/{hub_id}` (a secret-intake link, `#k=<hub_key>&t=<token>`
+  the same way) redirects (303) to `PILL_LINK_SECRETS_URL/<hub_id>?relay=<relay origin>`,
+  else `PILL_LINK_APP_URL/secret?relay=<relay origin>&hub=<hub_id>`, with
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and a CSP that
+  allows nothing; without either URL it shows a script-free page. It is
+  limited per address before the id is read, and the mobile apps never
+  claim it, so an unpaired phone opens the web form in its browser.
+
+## HTTP endpoints
+
+| Endpoint | Answer |
+| --- | --- |
+| `WS /v1/hub/connect/{hub_id}` | the hub's connection (legacy `/v1/hub/connect` on the Rust relay only) |
+| `WS /v1/tunnel/{hub_id}` | a device's tunnel |
+| `GET /healthz` | `{"hubs":N,"ok":true,"protocol":1,"tunnels":M,"version":"0.1.0"}`: counts only, never an id |
+| `GET /v1/hub/{hub_id}/status` | `{"online":true\|false}`, rate-limited per address, `Access-Control-Allow-Origin: *`, `no-store` |
+| `GET /pair/{hub_id}` | redirect or page, as above |
+| `GET /secret/{hub_id}` | redirect or script-free page, as above; `no-store`, `Content-Security-Policy: default-src 'none'; …`, rate-limited per address |
+| `GET`/`HEAD`/`POST /c/{hub_id}/{token}[/…]` | a card, answered by the hub ([above](#cards-chub_idtoken)); rate-limited per address |
+| `GET`/`HEAD /d/{hub_id}/{token}[/{filename}]` | a one-shot download, streamed from the hub as a non-executable attachment ([above](#downloads-dhub_idtokenfilename)); on the relay's own origin only; rate-limited per address with cards |
+| `GET /metrics` | Prometheus text, only with `Authorization: Bearer $PILL_LINK_METRICS_TOKEN`; 404 when no token is configured |
+
+Every answer carries `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer` and `X-Frame-Options: DENY` (but cards,
+whose `frame-ancestors` decides who may frame them). Answers over
+HTTPS (an `https://` public URL, or `X-Forwarded-Proto: https` from the
+proxy in front) also carry
+`Strict-Transport-Security: max-age=31536000; includeSubDomains`.
+
+A client must send a request's headers within 10 s, and the relay accepts
+at most `PILL_LINK_MAX_CONNECTIONS` TCP connections at once (10,500 by
+default), so slow or idle sockets cannot pile up.
+
+## Close codes
+
+| Code | Meaning |
+| --- | --- |
+| 1000 | closed on purpose |
+| 1001 | the relay is shutting down |
+| 1003 | text frame where only binary is taken |
+| 1009 | frame larger than `max_frame` |
+| 4000 | protocol error (bad frame, window exceeded, handshake failed) |
+| 4001 | the hub could not prove its key |
+| 4004 | no hub with that id is connected |
+| 4008 | the stream was idle too long (or the hub or device stopped reading) |
+| 4012 | the hub's connection ended, taking its streams with it |
+| 4013 | a newer connection of the same hub took over |
+| 4014 | the hub missed its heartbeats, or stopped reading what the relay sends |
+| 4029 | a limit was reached (streams, connections, attempts, pings, the relay's buffer) |
+
+## Limits
+
+All configurable (see the README). The defaults:
+
+| Limit | Default |
+| --- | --- |
+| `max_frame` | 17 KiB (17,408 bytes; at least that, at most 1 MiB) |
+| `window` | 64 KiB of credit per stream and direction (at least `max_frame` + 128) |
+| buffered, relay-wide | 160 MiB |
+| buffered, per hub | 4 MiB |
+| streams per hub | 256 |
+| hubs | 1,000 in all, 8 per address |
+| hubs still authenticating | 256 |
+| tunnels | 4,000 in all, 128 per address |
+| TCP connections | 5,500 in all; 256 per address, counted before any request (off behind a proxy that names the client) |
+| stream idle timeout | 300 s (answered pings count as activity) |
+| ping interval | 20 s (hubs dropped after 60 s of silence) |
+| write timeout | 20 s |
+| request headers | 10 s |
+| tunnel opens | 120 a minute per address, bursts of 60 |
+| hub connections | 30 a minute per address, bursts of 10 |
+| hub takeovers | 12 a minute per hub, bursts of 6 |
+| status lookups | 60 a minute per address, bursts of 20 |
+| card requests | 60 a minute per address, bursts of 60 |
+| card unlocks | per card and address: locked 60 s at 5 failures, 15 min at 10, 1 h at 15, 24 h from 20; per card: a 15 min cooldown after 30 failures in 15 min |
+| card answers | head within 30 s, body idle at most 30 s, at most 64 MiB |
+| downloads | as card answers, but a larger window (1 MiB on Cloudflare; `min(1 MiB, card share / 8)` on Rust), at most `PILL_LINK_MAX_DOWNLOAD_BYTES` (2 GiB; 1 MiB to 16 GiB) and open at most `PILL_LINK_DOWNLOAD_LIFETIME_SECS` (30 min; 1 min to 4 h) |
+| new streams | 600 a minute per address per hub, bursts of 120; ten times that per hub from every address |
+| pings | 10 at once per connection, then one a second |
+
+"Per address" means per IPv4 address, or per IPv6 /64. Concurrency caps on
+IPv6 also count each /56 (twice the limit) and /48 (four times), so rotating
+through the /64s of one allocation buys little. The defaults fit a relay on
+a machine with 1 GB of memory; the README explains how to scale
+them. A relay is **one machine**: its routing table lives in memory, so two
+instances behind one name would each see only their own hubs.
+
+## Relays on Cloudflare Durable Objects
+
+`cf/` is the same protocol on Cloudflare Workers: a stateless Worker
+answers plain HTTP and hands each hub connection, tunnel and status lookup
+to a Durable Object per `hub_id` (`idFromName(hub_id)`), which holds the
+hub's WebSocket and every tunnel to it on the **WebSocket Hibernation
+API**. What it changes for peers:
+
+- **The hub must dial `/v1/hub/connect/<hub_id>`**: the object is picked
+  by the path. The legacy path answers HTTP 400.
+- **The relay never pings an idle hub, and never arms a recurring
+  timer.** An idle hub with idle tunnels lets its object hibernate: no
+  wakes, no duration billed. The hub's RFC 6455 pings are answered by the
+  edge without waking it (above). Alarms are one-shot: a hub's 10 s auth
+  timeout, a liveness probe, and the expiry of the hub's takeover bucket.
+- **A quiet hub is probed when someone needs it.** The edge answering
+  the heartbeat means the object cannot tell a live quiet hub from one
+  that vanished without closing. When a tunnel opens or the hub's status
+  is asked and the hub has sent nothing for `ping_interval_ms`, the relay
+  sends it a `Ping` frame; a hub that sends nothing within 10 s gets
+  `bye` 4014 ("no heartbeat") and its tunnels 4012. The status answer that
+  triggered the probe still says online. If the probe's alarm cannot be
+  armed (a storage error), the tunnel or status is still answered as
+  usual and the probe is unmarked, so the next one probes again.
+- **Browsers may keep a tunnel warm with the text message `ping`**: the
+  edge answers `pong` without waking the object
+  (`setWebSocketAutoResponse`). Any other text closes the tunnel (1003), as
+  on the Rust relay. The Rust relay does not answer `ping` text (1003), so
+  only send it to a relay known to be the Cloudflare one.
+- **Flow control is the same on the wire, and so is backpressure.**
+  Credit for hub → device data comes back only as the bytes leave the
+  device socket's send buffer (`bufferedAmount`), coalesced into one
+  `Window` per half window, so a device that stops reading holds at most
+  one window, and loses its stream (4008, "the device is not reading")
+  when nothing drains for the write timeout (20 s). Device frames that
+  arrive without credit, or while the hub socket has 1 MiB unsent, wait
+  in the object's memory instead of being held back over TCP, which a
+  Worker cannot do: at most 1 MiB per stream, and 4 MiB for everything
+  held for one hub in both directions (past that, 4029). A hub that
+  grants nothing for the idle timeout loses the stream (4008, "the hub
+  is not reading"); a hub socket that drains nothing for the write
+  timeout is dropped (4014, "the hub is not reading") and its tunnels
+  get 4012. A `bufferedAmount` the relay cannot read (not a finite
+  number of zero or more, or a getter that throws) counts as full, so
+  it stalls into the same codes: an unreadable device socket buffer
+  ends that stream (4008, "the relay cannot read the device socket's
+  buffer"), and an unreadable hub socket buffer drops the hub (4014,
+  "the relay cannot read the hub socket's buffer") and its tunnels get
+  4012.
+  While anything is in flight a short timer watches it, which also keeps
+  the object from hibernating with data in memory.
+- **Messages are taken whole first.** The runtime receives a WebSocket
+  message (up to its own limit, 32 MiB) before the object sees it, so a
+  device message over `max_frame` is refused with 1009 after it has been
+  read, not at its header. The object holds it only while it decides.
+- **What it cannot see:** RFC 6455 pings and pongs (the edge answers
+  them), and a device that vanishes without closing its TCP connection,
+  until the edge notices (a hub is probed, above). It keeps no idle
+  timeout for quiet tunnels.
+- `/healthz` answers `{"ok":true,"protocol":1,"version":"0.1.0"}` (no
+  counts: no single place holds them), and there is no `/metrics`.
+
+All other behaviour (auth, takeover, frames, close codes, limits) is the
+Rust relay's. `cf/README.md` lists the differences in full.
+
+## Threat model
+
+**Protected against a malicious or compromised relay (or anyone on the
+network):**
+
+- *Confidentiality*: every message between device and hub is ChaCha20-Poly1305
+  encrypted under keys from an X25519 exchange the relay is not party to.
+- *Integrity and order*: frames are authenticated with implicit counters,
+  so tampering, truncation without `CLOSE`, replay, reordering and
+  reflection all fail.
+- *Hub authenticity*: the device verifies the hub's Ed25519 signature over
+  the transcript against the key from its pairing link. A relay that swaps
+  either ephemeral key, or routes the device to a different hub, fails the
+  handshake.
+- *Forward secrecy*: ephemeral keys per stream. Stealing the hub's long-term
+  key later does not open recorded streams. It does let the thief pose as
+  the hub from then on, so keep it like any server key.
+- *Hub registration*: only the holder of a hub's private key can register
+  as that `hub_id`; challenges are single-use and time-bounded, and the
+  answer is bound to the relay's origin, so one relay cannot replay a hub's
+  proof at another.
+
+**Not protected (by design or out of scope):**
+
+- *Availability*: the relay can refuse, delay or drop traffic. Pill keeps
+  Tailscale and direct addresses as other ways in.
+- *Metadata*: the relay sees which `hub_id`s are online, when devices
+  connect to them, from which addresses, and how much they send. The Rust
+  relay logs only short id prefixes and stores nothing on disk. The
+  Cloudflare relay writes no logs of its own and has Workers Logs turned
+  off, but it does keep, per `hub_id`, a Durable Object (named by the
+  id) whose storage holds the hub's takeover rate-limit bucket (a count
+  and a time) until it is full again, about 30 s after the hub's last
+  connection, plus pending one-shot alarms. Cloudflare itself sees every
+  request (full hub ids in URLs) and may keep platform logs and analytics
+  outside the relay's control.
+- *Device authentication*: the handshake authenticates the hub only. The hub
+  authenticates devices inside the stream with Pill's own pairing and device
+  tokens (bound to `session_id` if it wishes), exactly as it does on any
+  other connection.
+- *A leaked pairing link*: anyone holding an unspent link can try to pair.
+  Pill's member approval step still applies.
+
+## Moving Pill to relay hub keys
+
+Pill's current pairing links carry `k=hpk_<20 hex>`: a short digest of the
+hub's local secret, used only to tell hubs apart. That cannot be verified
+cryptographically, so relay links carry the hub's Ed25519 public key instead:
+
+1. The hub makes an Ed25519 key once (`HubIdentity::generate()`), keeps
+   its 32-byte seed in its data folder (mode 600) and never moves it with a
+   snapshot unless the hub itself moves.
+2. `device.pair_link` with `via: "relay"` answers
+   `https://pill.link/pair/<hub_id>#k=<hub_key>&t=<token>`, with `hub_key`
+   the Ed25519 key above.
+3. Clients treat a 43-character `k` as a relay hub key (verified end to
+   end) and `hpk_…` as the old form (direct connections only).
+4. Inside the tunnel the feed is unchanged: `pair`, `hello`, `get`, and the
+   rest, one JSON message per tunnel message.

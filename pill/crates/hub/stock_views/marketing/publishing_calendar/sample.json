@@ -1,0 +1,670 @@
+{
+  "plan": "Spring release",
+  "zone": "CET",
+  "month": "2027-01",
+  "groups": [
+    {
+      "id": "launch-42",
+      "title": "Launch 4.2",
+      "anchor": "2027-01-19",
+      "owner": "R. Okafor"
+    }
+  ],
+  "external": [
+    {
+      "id": "EXT-1",
+      "title": "Partner embargo lifts",
+      "date": "2027-01-19",
+      "time": "16:00",
+      "source": "Partner agreement",
+      "group": "launch-42"
+    }
+  ],
+  "stories": [
+    {
+      "id": "PC-01",
+      "title": "Year in review",
+      "channel": "Blog",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-05",
+      "time": "09:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r4",
+        "state": "Approved"
+      },
+      "stage": "Published",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-02",
+      "title": "Holiday hours ended",
+      "channel": "X",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-04",
+      "time": "10:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": {
+        "date": "2027-01-04",
+        "time": "10:00",
+        "state": "Posted"
+      },
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Published",
+      "owner": "S. Kaur",
+      "rights_until": null
+    },
+    {
+      "id": "PC-03",
+      "title": "January product tips",
+      "channel": "Newsletter",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-07",
+      "time": "09:00",
+      "group": null,
+      "offset": null,
+      "fixed": true,
+      "remote": null,
+      "proof": {
+        "rev": "r3",
+        "state": "Approved"
+      },
+      "stage": "Published",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-04",
+      "title": "Hiring: support lead",
+      "channel": "LinkedIn",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-06",
+      "time": "16:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Published",
+      "owner": "J. Weber",
+      "rights_until": null
+    },
+    {
+      "id": "PC-05",
+      "title": "Keyboard shortcuts carousel",
+      "channel": "Instagram",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-08",
+      "time": "12:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "S. Kaur",
+      "rights_until": null
+    },
+    {
+      "id": "PC-06",
+      "title": "Customer story: Ghent bakery",
+      "channel": "Blog",
+      "locales": [
+        "en",
+        "fr"
+      ],
+      "date": "2027-01-11",
+      "time": "10:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r5",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "L. Moreau",
+      "rights_until": "2027-06-30"
+    },
+    {
+      "id": "PC-07",
+      "title": "Launch 4.2 teaser",
+      "channel": "Blog",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-12",
+      "time": "09:00",
+      "group": "launch-42",
+      "offset": -7,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r3",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "R. Okafor",
+      "rights_until": null
+    },
+    {
+      "id": "PC-08",
+      "title": "Office hours livestream",
+      "channel": "YouTube",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-13",
+      "time": "17:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "M. Ito",
+      "rights_until": null
+    },
+    {
+      "id": "PC-09",
+      "title": "What is coming in 4.2",
+      "channel": "LinkedIn",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-15",
+      "time": "16:00",
+      "group": "launch-42",
+      "offset": -4,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "J. Weber",
+      "rights_until": null
+    },
+    {
+      "id": "PC-10",
+      "title": "Launch week preview",
+      "channel": "Newsletter",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-14",
+      "time": "09:00",
+      "group": null,
+      "offset": null,
+      "fixed": true,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-11",
+      "title": "4.2 walkthrough film",
+      "channel": "YouTube",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-18",
+      "time": "17:00",
+      "group": "launch-42",
+      "offset": -1,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r6",
+        "state": "Pending"
+      },
+      "stage": "In review",
+      "owner": "M. Ito",
+      "rights_until": null
+    },
+    {
+      "id": "PC-12",
+      "title": "Launch 4.2 announcement",
+      "channel": "Blog",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-19",
+      "time": "16:00",
+      "group": "launch-42",
+      "offset": 0,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r7",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "R. Okafor",
+      "rights_until": null
+    },
+    {
+      "id": "PC-13",
+      "title": "Launch thread",
+      "channel": "X",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-19",
+      "time": "16:05",
+      "group": "launch-42",
+      "offset": 0,
+      "fixed": false,
+      "remote": {
+        "date": "2027-01-19",
+        "time": "16:05",
+        "state": "Scheduled"
+      },
+      "proof": {
+        "rev": "r3",
+        "state": "Approved"
+      },
+      "stage": "Scheduled",
+      "owner": "S. Kaur",
+      "rights_until": null
+    },
+    {
+      "id": "PC-14",
+      "title": "Launch post",
+      "channel": "LinkedIn",
+      "locales": [
+        "en",
+        "de"
+      ],
+      "date": "2027-01-19",
+      "time": "16:10",
+      "group": "launch-42",
+      "offset": 0,
+      "fixed": false,
+      "remote": {
+        "date": "2027-01-19",
+        "time": "16:10",
+        "state": "Scheduled"
+      },
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Scheduled",
+      "owner": "J. Weber",
+      "rights_until": null
+    },
+    {
+      "id": "PC-15",
+      "title": "4.2 is here",
+      "channel": "Newsletter",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-21",
+      "time": "09:00",
+      "group": "launch-42",
+      "offset": 2,
+      "fixed": true,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-16",
+      "title": "Deep dive: offline sync",
+      "channel": "Blog",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-22",
+      "time": "10:00",
+      "group": "launch-42",
+      "offset": 3,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Changes"
+      },
+      "stage": "In review",
+      "owner": "R. Okafor",
+      "rights_until": null
+    },
+    {
+      "id": "PC-17",
+      "title": "Customer story: Rotterdam port",
+      "channel": "Blog",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-22",
+      "time": "14:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r3",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "L. Moreau",
+      "rights_until": "2027-03-31"
+    },
+    {
+      "id": "PC-18",
+      "title": "Launch recap reel",
+      "channel": "Instagram",
+      "locales": [
+        "en",
+        "fr"
+      ],
+      "date": "2027-01-24",
+      "time": "12:00",
+      "group": "launch-42",
+      "offset": 5,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Ready",
+      "owner": "S. Kaur",
+      "rights_until": "2027-01-23"
+    },
+    {
+      "id": "PC-19",
+      "title": "Webinar: moving to 4.2",
+      "channel": "LinkedIn",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-26",
+      "time": "16:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "J. Weber",
+      "rights_until": null
+    },
+    {
+      "id": "PC-20",
+      "title": "Hiring: platform engineers",
+      "channel": "LinkedIn",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-26",
+      "time": "16:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "J. Weber",
+      "rights_until": null
+    },
+    {
+      "id": "PC-21",
+      "title": "Release notes 4.2.1",
+      "channel": "Blog",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-27",
+      "time": "10:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Pending"
+      },
+      "stage": "Draft",
+      "owner": "R. Okafor",
+      "rights_until": null
+    },
+    {
+      "id": "PC-22",
+      "title": "February preview",
+      "channel": "Newsletter",
+      "locales": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "date": "2027-01-28",
+      "time": "09:00",
+      "group": null,
+      "offset": null,
+      "fixed": true,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-23",
+      "title": "Community spotlight",
+      "channel": "X",
+      "locales": [
+        "en",
+        "fr"
+      ],
+      "date": "2027-01-29",
+      "time": "11:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "S. Kaur",
+      "rights_until": null
+    },
+    {
+      "id": "PC-24",
+      "title": "January in numbers",
+      "channel": "Instagram",
+      "locales": [
+        "en"
+      ],
+      "date": "2027-01-31",
+      "time": "12:00",
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "S. Kaur",
+      "rights_until": null
+    },
+    {
+      "id": "PC-25",
+      "title": "Pricing page explainer",
+      "channel": "Blog",
+      "locales": [
+        "en",
+        "de"
+      ],
+      "date": null,
+      "time": null,
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "R. Okafor",
+      "rights_until": null
+    },
+    {
+      "id": "PC-26",
+      "title": "Founder Q&A clip",
+      "channel": "YouTube",
+      "locales": [
+        "en"
+      ],
+      "date": null,
+      "time": null,
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "M. Ito",
+      "rights_until": null
+    },
+    {
+      "id": "PC-27",
+      "title": "Accessibility audit write-up",
+      "channel": "Blog",
+      "locales": [
+        "en"
+      ],
+      "date": null,
+      "time": null,
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r2",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "L. Moreau",
+      "rights_until": null
+    },
+    {
+      "id": "PC-28",
+      "title": "Customer story: Lyon clinic",
+      "channel": "LinkedIn",
+      "locales": [
+        "fr"
+      ],
+      "date": null,
+      "time": null,
+      "group": null,
+      "offset": null,
+      "fixed": false,
+      "remote": null,
+      "proof": {
+        "rev": "r1",
+        "state": "Approved"
+      },
+      "stage": "Draft",
+      "owner": "J. Weber",
+      "rights_until": "2027-09-30"
+    }
+  ],
+  "history": {
+    "PC-12": [
+      {
+        "id": "h1",
+        "at": "Dec 09 11:20",
+        "title": "Planned for 19 Jan 16:00",
+        "detail": "Anchor of Launch 4.2"
+      },
+      {
+        "id": "h2",
+        "at": "Dec 14 09:05",
+        "title": "Proof r7 approved",
+        "detail": "FR and DE variants attached"
+      },
+      {
+        "id": "h3",
+        "at": "Dec 18 15:40",
+        "title": "Embargo confirmed",
+        "detail": "Partner agreement 16:00 CET"
+      }
+    ]
+  },
+  "links": {
+    "discussion": "Launch 4.2 plan",
+    "outcome": "Spring release live"
+  }
+}

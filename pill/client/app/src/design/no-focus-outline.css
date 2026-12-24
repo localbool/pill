@@ -1,0 +1,97 @@
+/* No focus outlines, anywhere in the app (owner, 2026-12-15: "Native apps do not get focus outlines"). Imported last in
+   main.tsx. Every rule is `!important`: nothing else in the app writes an outline that way and there is no @layer, so
+   these win over every scoped rule (`@scope (.bd)` in board9a / board9c / ask / screens, where a scoped rule beats an
+   unscoped one of the same specificity by proximity alone) and over component sheets imported after this one.
+   Focus still moves, carets still show, menus and lists still tint the item the keyboard is on: only the ring goes.
+   Rings drawn inside a shadow root are taken off where it is made (md/Code.tsx); a Page's frame has its own
+   (sidebar-pages/kit.css). Outlines that mark a state, not the focus (a selected cell, today on a calendar, a flashed
+   row), are untouched; the few on elements that take the focus are put back for that case at the end. */
+
+html{-webkit-tap-highlight-color:transparent}
+
+/* The focused element itself, and the ring some draw on its ::before / ::after. */
+:focus,
+:focus-visible,
+:focus::before,
+:focus::after,
+:focus-visible::before,
+:focus-visible::after{outline:none !important}
+
+/* Rings drawn on another element than the focused one: a wrapper the field is in (:focus-within, :has), the face next
+   to a hidden input (input + span), a keyboard-only ring (:root[data-kbd]), and an item the keyboard is on without the
+   focus (data-highlighted). Each is named, never a blanket :has(:focus), so a wrapper's own state outline stays. */
+.ask .nt .comp:has(:is(input,textarea):focus-visible),
+:root[data-kbd] .scr .pal:focus-within,
+:root[data-kbd] .scr .pgh>.pf:focus-within,
+.md input:focus-visible+span,
+.seg input:focus-visible+span,
+.op input:focus-visible+span,
+.op:has(:focus-visible),
+.pgs label:has(:focus-visible),
+.po:has(:focus-visible),
+.bt label:has(input:focus-visible) .cbx,
+.comp:focus-within,
+.comp:has(textarea:focus-visible),
+.cmp:has(textarea:focus-visible),
+.fld:focus-within,
+.fld:has(:focus-visible),
+.srch:focus-within,
+.hc:focus-within,
+.pal:focus-within,
+.pgh>.pf:focus-within,
+.rfm:focus-within,
+.tri:focus-within,
+.aop .aop-o:has(>input:focus-visible),
+.anote:has(textarea:focus-visible),
+:root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar,
+.atg:has(input:focus-visible),
+.aopt:has(input:focus-visible),
+:root[data-kbd] .s10m .bls:focus-visible .bli[data-highlighted],
+.fx-g-field:has(.fx-g-in:focus-visible),
+.spk:focus-within,
+.spk .spk-c[data-highlighted],
+.spk-p[data-modality=keyboard] .spk-o[data-highlighted],
+.r5p-q:focus-within,
+.r5p-f>.fld:focus-within,
+.mmqf>.fld.srch:focus-within,
+.mmqd>.fld:focus-within,
+.rlyf>.fld:focus-within,
+html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
+.us-table tr:has(.us-table-b:focus-visible),
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst:has(input:focus-visible),
+.u-search:has(.u-search-in:focus-visible),
+.wk .wk-slug:focus-within,
+.wkm .wkm-pl:has(.wkm-r:focus-visible),
+.um-secret-box:has(.um-secret-in:focus-visible),
+.uw-attach .popt:has(> input:focus-visible),
+.lnnum:focus-within,
+/* The folded sidebar's strip draws its ring on its tab (sidebar-ux.css): the tab's tint (--u-line, --text) stays. */
+.bd .app.r27>.sb-pull:focus-visible>.sb-grip,
+/* @pierre/trees drawn in the page (screens.css): its keyboard item and its search field's stand-in focus. */
+[data-item-focused="true"]::before,
+[data-file-tree-search-input-fake-focus="true"]{outline:none !important}
+
+/* A picked chip the keyboard is on (Backspace, arrows) had only its ring: a quiet tint instead, as a native token
+   field shows it. The list's options already tint ([data-highlighted]); so do the board's lists. */
+.spk .spk-c[data-highlighted]{background:color-mix(in srgb,var(--text) 22%,var(--surf))}
+
+/* @pierre/trees, in the page or its shadow root (custom properties pass into it): the ring's colour clear, and the one
+   a selected item draws while focused. Its width stays, as the tree's rows size themselves by it. */
+:root,.pz-t{--trees-focus-ring-color-override:transparent !important;--trees-selected-focused-border-color-override:transparent !important}
+
+/* State outlines on elements that take the focus (a sheet's cells, a note's marker): kept while focused, as
+   deliverables.css draws them. */
+.dlv-grid td[aria-selected=true]:is(:focus,:focus-visible){outline:1px solid #3A6DB8 !important}
+.dlv-grid td.is-noted:is(:focus,:focus-visible){outline:2px solid #121311 !important}
+/* A cell whose entry its list rule refused keeps its red mark while focused (PO-2B). */
+.dlv-grid td.is-invalid:is(:focus,:focus-visible){outline:2px solid #B42318 !important;outline-offset:-2px !important}
+.dlv-marker.is-draft:is(:focus,:focus-visible){outline:1.5px solid #121311 !important}
+.dlv-marker.is-selected:is(:focus,:focus-visible){outline:2px solid #3A6DB8 !important}
+/* A picture in a Markdown document whose note is picked keeps its ring when the overlay closed hands it the focus. */
+.dla-md-body .limg-v[data-picked] .limg-b:is(:focus,:focus-visible){outline:2px solid var(--u-text) !important}
+
+/* In Windows' forced colors the version picked in a page's history is marked only by its outline (asks-pages.css):
+   kept while it has the focus too. */
+@media (forced-colors: active){
+  .pgr-vs button.on:is(:focus,:focus-visible){outline:1px solid CanvasText !important}
+}

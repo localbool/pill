@@ -1,0 +1,1014 @@
+// The toasts (K4, K19; ruling 35; Direction A, the stacked deck): what just happened, in the window's top-right corner
+// (the phone's top, edge to edge), newest in front and up to two peeking 10px under it. A pointer over the stack, the
+// focus in it, or an open Details fans it out, 8px apart, with "Clear all (N)" under it when two or more are up, and
+// holds every toast's time until they leave. No timer is drawn: the time runs in the model (`toastModel.ts`) alone.
+// A card goes with ×, a swipe right (up, on the phone), or Escape when no window is open over the page; ⌘Z / Ctrl+Z
+// presses an Undo that asks for it. A toast shown again by its `id` changes in place.
+//
+// Once a toast is down its actions are gone from the page and it takes no press: nothing unseen can be pressed or
+// heard (Review 1, P1-1). The host is a manual popover raised into the top layer each time a toast shows, so it stands
+// over an open sheet; `Sheet` and `Confirm` keep it out of their inert page (`TOAST_HOST`).
+//
+// One host for the whole app, put on the page the first time a toast is shown, so no screen mounts its own.
+
+import { For, Show, createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import type { Accessor } from "solid-js";
+import { render } from "@solidjs/web";
+import { bindPersistentLayer } from "@ui-sdk/core";
+import type { JSX } from "@solidjs/web";
+import { Ic } from "../ui";
+import { copyText } from "../clipboard";
+import { letterIs } from "../shell/shortcuts";
+import { isTypingActive } from "../shell/typing";
+import { AFTER_MS } from "./say";
+import { alignOf, boxesMeet, createToastModel, detailsShown, liveActions, partsShown } from "./toastModel";
+import { wireSwipe } from "./toastSwipe";
+import type { SwipeEl } from "./toastSwipe";
+import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
+import "./frame";
+import "./toast-rich.css";
+
+export type { ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone };
+
+/** The host's selector: what a modal keeps alive beside itself (`persistentElements`). */
+export const TOAST_HOST = ".u-toasts";
+
+/** At rest, the cards drawn: the front one and two peeking under it. Fanned out, at most five. */
+const DECK = 3;
+const FAN = 5;
+/** What each card under the front one shows below it, at rest; and the room between cards fanned out. */
+const PEEK = 10;
+const GAP = 8;
+const SHRINK = 0.048;
+/**
+ * The room the deck keeps from a menu: the strip under it that still holds the pointer (unified.css, `::after`) reaches
+ * up to 10px past its foot and would take the presses of a menu's first row there, and two floating panels nearer than
+ * that read as one.
+ */
+const CLEAR = 10;
+/** Given back, the deck takes no press until it is seen: its wait and its fade (unified.css, 120ms and 220ms). */
+const BACK_MS = 340;
+/** How tall the deck stands at rest: its front card, and what each card drawn behind it shows below. */
+const restHeight = (front: number, up: number): number => front + Math.min(Math.max(0, up - 1), DECK - 1) * PEEK;
+
+const reduced = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const phoneWide = (): boolean =>
+  typeof document !== "undefined" && (document.documentElement.dataset.uAt === "phone" || (typeof matchMedia === "function" && matchMedia("(max-width: 600px)").matches));
+
+const [items, setItems] = createSignal<readonly ToastItem[]>([], { ownedWrite: true });
+const model = createToastModel((next) => setItems(next), undefined, { exitMs: () => (reduced() ? 0 : 220) });
+/** Pointer over the stack, focus in it. */
+const [hover, setHover] = createSignal(false, { ownedWrite: true });
+const [focused, setFocused] = createSignal(false, { ownedWrite: true });
+/** What the hidden live region says: the words of the last toast shown or changed (not `silent`). */
+const [said, setSaid] = createSignal("", { ownedWrite: true });
+
+const live = () => items().filter((t) => t.on);
+const expanded = () => live().length > 0 && (hover() || focused() || live().some((t) => t.open));
+
+let host: HTMLElement | null = null;
+let stack: HTMLElement | null = null;
+/** Each card's element, by its key. */
+const els = new Map<string, HTMLElement>();
+/** Each card's box and what is in it (`.u-toast-in`), by its key: what a card stands at, whatever the deck cuts of it. */
+const boxes = new Map<string, { card: HTMLElement; inner: HTMLElement }>();
+/** Unscaled heights: a card scaled down in the deck still measures what it is. */
+const heights = new Map<string, number>();
+
+/**
+ * A card's whole height, unscaled and never cut: what is in it, which never shrinks to the card (`flex: none`), and the
+ * card's own border. A card behind, cut to the deck's height (`data-capped`), still measures all of itself, so cutting
+ * it never changes what it measures and the deck is never laid out twice for it.
+ */
+function naturalHeight(key: string, el: HTMLElement): number {
+  const b = boxes.get(key);
+  if (!b) return el.offsetHeight;
+  const h = b.inner.offsetHeight + (b.card.offsetHeight - b.card.clientHeight);
+  return h > 0 ? h : el.offsetHeight;
+}
+
+/**
+ * Says on the page's root when the deck stands below the bar, over the top of the page, and how tall it stands at rest:
+ * a toast that stays, anywhere (`data-u-toast-persistent`), and on the phone one with an action too, which drops below
+ * the bar there for its seven seconds (`data-u-toast-phone-act`, unified.css). A page whose top it would cover moves
+ * clear of either (the channel setup wizard, `setup.css`; in-thread Find, `search.css`); an open ask reads the first
+ * alone (`ask-view.css`) and holds still under one with an action. The height
+ * (`--u-toast-persistent-h`, set while either mark is) is the deck at rest, never fanned out, so a pointer over the stack
+ * never moves the page under it: the front card plus 10px for each one peeking behind it, never less than the tallest
+ * toast that stays among the cards drawn.
+ */
+function syncToastRoot(persistent: boolean, phoneAct: boolean, height?: number): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  // Written only when it changes: layout() runs on every hover, resize frame and drag end.
+  if (persistent) {
+    if (root.dataset.uToastPersistent !== "1") root.dataset.uToastPersistent = "1";
+  } else if (root.dataset.uToastPersistent !== undefined) delete root.dataset.uToastPersistent;
+  if (phoneAct) {
+    if (root.dataset.uToastPhoneAct !== "1") root.dataset.uToastPhoneAct = "1";
+  } else if (root.dataset.uToastPhoneAct !== undefined) delete root.dataset.uToastPhoneAct;
+  if (persistent || phoneAct) {
+    const next = `${Math.ceil(height ?? 52)}px`;
+    if (root.style.getPropertyValue("--u-toast-persistent-h") !== next) root.style.setProperty("--u-toast-persistent-h", next);
+  } else if (root.style.getPropertyValue("--u-toast-persistent-h") !== "") root.style.removeProperty("--u-toast-persistent-h");
+}
+
+/** How long a card behind takes to ease to its cut and back to whole: the deck's own move (unified.css). */
+const CAP_MS = 320;
+/** A card easing back to whole (`data-capped="out"`): when it is whole and its cut is taken off, by its key. */
+const uncapping = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Cuts a card behind to the deck's height (`--u-toast-cap`). Cut from whole, it is first held at its whole height and
+ * only then eased down to the cut (unified.css), so a short toast raised in front of a tall one never snaps the tall
+ * one's foot up by the difference (#32068 N3). What it measures never changes: its content keeps its own height.
+ */
+function capCard(key: string, el: HTMLElement, whole: number, cap: number): void {
+  clearTimeout(uncapping.get(key));
+  uncapping.delete(key);
+  if (el.dataset.capped === undefined && !reduced()) {
+    el.style.setProperty("--u-toast-cap", `${Math.ceil(whole)}px`);
+    el.dataset.capped = "1";
+    // Drawn once at its whole height: the cut eases from there rather than jumping to it.
+    void boxes.get(key)?.card.offsetHeight;
+  } else if (el.dataset.capped !== "1") el.dataset.capped = "1";
+  el.style.setProperty("--u-toast-cap", `${cap}px`);
+}
+
+/**
+ * Lets a cut card be whole again: eased back to its whole height, then its cut taken off (at once, under reduced
+ * motion). A card that grows while it eases back eases on to its new height, its cut kept until that move is done too.
+ */
+function uncapCard(key: string, el: HTMLElement, whole: number): void {
+  if (el.dataset.capped === undefined) return;
+  const done = () => {
+    uncapping.delete(key);
+    if (el.dataset.capped !== "out") return;
+    delete el.dataset.capped;
+    el.style.removeProperty("--u-toast-cap");
+  };
+  const next = `${Math.ceil(whole)}px`;
+  if (el.dataset.capped === "out" && el.style.getPropertyValue("--u-toast-cap") === next) return;
+  el.style.setProperty("--u-toast-cap", next);
+  el.dataset.capped = "out";
+  clearTimeout(uncapping.get(key));
+  if (reduced()) done();
+  else uncapping.set(key, setTimeout(done, CAP_MS));
+}
+
+/** Where every card stands: the deck at rest, fanned out when held. Cards leaving keep the place they had. */
+function layout(): void {
+  if (!stack) return;
+  const up = live();
+  const fan = expanded();
+  stack.dataset.expanded = fan ? "1" : "0";
+  stack.dataset.many = up.length >= 2 ? "1" : "0";
+  // A toast that stays (an update, work under way) drops the stack below the page's bar, clear of its controls.
+  if (up.some((t) => t.duration === 0)) stack.dataset.persistent = "1";
+  else delete stack.dataset.persistent;
+  // One with an action stays seven seconds: on the phone it drops below the bar too, so the next screen's Back, title and
+  // stepper are never under it (Film 2 capture). Leaving ones count until gone, so the deck never slides up over the bar
+  // as it fades.
+  if (items().some((t) => t.actions.length > 0)) stack.dataset.act = "1";
+  else delete stack.dataset.act;
+  for (const t of up) {
+    const el = els.get(t.key);
+    const h = el ? naturalHeight(t.key, el) : 0;
+    if (h > 0) heights.set(t.key, h);
+  }
+  // Every card up gone while a leaving one still holds the page's mark (an action's counts until it is off the page):
+  // the newest leaving card's last height, never 52, so the page under it does not step twice as it leaves.
+  const lead = up[0] ?? items().find((t) => !t.on && heights.has(t.key));
+  const front = heights.get(lead?.key ?? "") ?? 52;
+  const persistent = stack.dataset.persistent === "1";
+  // On the phone one with an action stands below the bar too (unified.css), for its seven seconds and as it leaves: the
+  // page makes room for it by a mark of its own, so an open ask, which reads only one that stays, never moves.
+  const phoneAct = stack.dataset.act === "1" && document.documentElement.dataset.uAt === "phone";
+  const deckH = restHeight(front, up.length);
+  // Never under the tallest toast that stays among the cards drawn: a short toast that goes, raised in front of it, cuts
+  // it to its own height for a moment, and the page under the deck holds still rather than rising for it and falling
+  // again as it leaves. One tucked past the deck (`DECK`) is not drawn, so it holds no room.
+  const stayH = up.reduce((m, t, i) => (i < DECK && t.duration === 0 ? Math.max(m, heights.get(t.key) ?? 0) : m), 0);
+  const restH = Math.max(deckH, stayH);
+  syncToastRoot(persistent, phoneAct, restH);
+  let y = 0;
+  up.forEach((t, i) => {
+    const el = els.get(t.key);
+    if (!el) return;
+    const h = heights.get(t.key) ?? front;
+    el.dataset.index = String(i);
+    el.style.setProperty("--u-toast-z", String(40 - i));
+    let ty = 0;
+    let scale = 1;
+    let opacity = 1;
+    let shown = true;
+    /** At rest, a card behind taller than the deck stands from the deck's top and is cut to it (its foot shown). */
+    let capH = 0;
+    if (fan) {
+      shown = i < FAN;
+      ty = y;
+      opacity = shown ? 1 : 0;
+      if (shown) y += h + GAP;
+    } else if (i > 0) {
+      const n = Math.min(i, DECK);
+      scale = 1 - n * SHRINK;
+      // The card's foot sits `PEEK` under the one in front of it, whatever their heights. A card behind taller than the
+      // front one would stand above the stack's top, over the page's bar: it stands at the top instead, cut from above to
+      // the deck's height, so only its foot peeks under the front card.
+      const rawTy = front - h * scale + n * PEEK;
+      if (rawTy < 0) capH = Math.floor((front + n * PEEK) / scale);
+      ty = rawTy < 0 ? 0 : rawTy;
+      shown = i < DECK;
+      // Opaque: the cards behind step down in tone (unified.css), never in opacity, so no page text shows through them.
+      opacity = shown ? 1 : 0;
+    }
+    if (capH > 0) capCard(t.key, el, h, capH);
+    else uncapCard(t.key, el, h);
+    el.style.setProperty("--u-toast-y", `${Math.round(ty)}px`);
+    el.style.setProperty("--u-toast-scale", scale.toFixed(3));
+    if (el.dataset.dragging !== "1") el.style.setProperty("--u-toast-o", String(opacity));
+    if (shown) delete el.dataset.tucked;
+    else el.dataset.tucked = "1";
+    // At rest only the front card is reached: Tab and a screen reader meet the cards behind once the deck fans out, and
+    // never one tucked past the five it shows (M4; Review 2, P2-A).
+    const behind = (!fan && i > 0) || !shown;
+    el.toggleAttribute("inert", behind);
+    if (behind) el.setAttribute("aria-hidden", "true");
+    else el.removeAttribute("aria-hidden");
+  });
+  stack.style.setProperty("--u-toast-clear-y", `${Math.round(y)}px`);
+  // The deck moved or changed (a toast raised while a menu is open, a resize): whether it still meets the menu, now and
+  // as its move eases in (`settleYield`): a toast raised over a menu already open lands on it only once its move is done.
+  if (menus.size || yielding) {
+    checkYield();
+    settleYield();
+  }
+}
+
+let queued = false;
+function relayout(): void {
+  if (queued) return;
+  queued = true;
+  const go = () => {
+    queued = false;
+    layout();
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(go);
+  else queueMicrotask(go);
+}
+const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => relayout()) : null;
+
+/**
+ * A menu or a list opened where the deck stands (Version history beside a thread, a bar's More, under a toast that
+ * stays): every popup that opens raises the host over it again (`bindPersistentLayer`, so the toasts stand over an open
+ * sheet), so a card would cover the menu's rows and take their presses. While one is open and its box meets a card the
+ * deck steps aside, unseen, never pressed and out of Tab's reach, its time held, and comes back as the menu closes
+ * (unified.css, `data-yield`). A sheet or a dialog keeps the deck over it: only a menu or a list steps it aside, or a
+ * popup that asks to (`data-u-toast-yield`). Its own box, wherever the menu lands: the desktop, a tablet, the phone.
+ */
+export const YIELD_TO = "[role=menu],[role=listbox],[data-u-toast-yield]";
+/**
+ * A modal sheet or dialog (`Sheet`, `Dialog`, `Confirm`; Go to, Search, a phone's Start in): the deck stays over it (K19,
+ * P1-3) even where a list is drawn in it. A menu presented as a sheet is a menu (`role=menu`), never one of these.
+ */
+export const KEEP_OVER = '[role=dialog][aria-modal=true],[role=alertdialog],dialog:modal';
+/** The menus open now, by the popup that opened: what each measures is the menu in it. */
+const menus = new Map<HTMLElement, HTMLElement>();
+/** Menus drawn on the page with no popover (`yieldToMenu`): open for as long as they are on the page. */
+const drawn = new Set<HTMLElement>();
+/** The deck has stepped aside for a menu. */
+let yielding = false;
+let yieldQueued = 0;
+const menuSizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => queueYield()) : null;
+/**
+ * Where a menu lands is written into its style by the library's placement, in the frame it opens or any one after (its
+ * anchor followed as the page moves): each placement measured again, never only the first frames after it opened.
+ */
+const menuMoves = typeof MutationObserver === "function" ? new MutationObserver(() => queueYield()) : null;
+
+function popupOpen(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  if (drawn.has(el)) return true;
+  if (el instanceof HTMLDialogElement && el.open) return true;
+  try {
+    return el.matches(":popover-open");
+  } catch {
+    return true;
+  }
+}
+
+/** Whether a popup is, or holds, a modal sheet or dialog: the deck stays over it (`KEEP_OVER`). */
+function keepsOver(el: HTMLElement): boolean {
+  try {
+    return el.matches(KEEP_OVER) || !!el.querySelector(KEEP_OVER);
+  } catch {
+    // No `:modal` in this browser: the roles alone say it.
+    const roles = "[role=dialog][aria-modal=true],[role=alertdialog]";
+    return el.matches(roles) || !!el.querySelector(roles);
+  }
+}
+
+/**
+ * A popup opened: kept while it is open when it is (or holds) a menu or a list, never the toasts' own host and never a
+ * modal sheet or dialog, whatever list it draws (Go to's, Search's, Start in's).
+ */
+function trackPopup(el: HTMLElement): boolean {
+  if (!host || host.contains(el) || menus.has(el)) return false;
+  const menu = el.matches(YIELD_TO) ? el : el.querySelector<HTMLElement>(YIELD_TO);
+  if (!menu || keepsOver(el)) return false;
+  watchMenu(el, menu);
+  return true;
+}
+
+function watchMenu(el: HTMLElement, menu: HTMLElement): void {
+  menus.set(el, menu);
+  menuSizes?.observe(menu);
+  for (const placed of new Set([el, menu])) menuMoves?.observe(placed, { attributes: true, attributeFilter: ["style"] });
+}
+
+/**
+ * A menu drawn on the page with no popover (the context menu and its submenu, the PDF view's zoom presets): no `toggle`
+ * says it opened, so it says so itself, as it is drawn, and lets go as it goes. The deck steps aside for it as for a
+ * popover menu, where its box meets a card. Says how to let go; taken off the page, it is let go of anyway.
+ */
+export function yieldToMenu(el: HTMLElement): () => void {
+  if (menus.has(el)) return () => {};
+  drawn.add(el);
+  watchMenu(el, el);
+  queueYield();
+  return () => {
+    if (untrackPopup(el)) queueYield();
+  };
+}
+
+function untrackPopup(el: HTMLElement): boolean {
+  const menu = menus.get(el);
+  if (!menu) return false;
+  menus.delete(el);
+  drawn.delete(el);
+  menuSizes?.unobserve(menu);
+  // A MutationObserver has no unobserve: let go of every element, then watch again the menus still open.
+  if (menuMoves) {
+    menuMoves.disconnect();
+    for (const [open, m] of menus) for (const placed of new Set([open, m])) menuMoves.observe(placed, { attributes: true, attributeFilter: ["style"] });
+  }
+  return true;
+}
+
+function onPopupToggle(e: Event): void {
+  const el = e.target;
+  if (!(el instanceof HTMLElement)) return;
+  const changed = (e as Event & { newState?: string }).newState === "open" ? trackPopup(el) : untrackPopup(el);
+  if (changed) queueYield();
+}
+
+/** Measured once the menu is placed beside its button: the frame it opens in, and the one after. */
+function queueYield(): void {
+  if (typeof requestAnimationFrame !== "function") return checkYield();
+  if (yieldQueued) return;
+  yieldQueued = requestAnimationFrame(() => {
+    yieldQueued = requestAnimationFrame(() => {
+      yieldQueued = 0;
+      checkYield();
+    });
+    checkYield();
+  });
+}
+
+/**
+ * The deck's own move (its `top` as a toast that stays drops it below the bar, each card's place) eases over `CAP_MS`:
+ * measured where it stands at each frame of it while a menu is open, so it steps aside as it reaches the menu, and once
+ * more as the move ends (`transitionend`). Bounded: no frame is asked for past the move, nor with no menu open.
+ */
+const SETTLE_MS = CAP_MS + 80;
+let settleUntil = 0;
+let settleFrame = 0;
+function settleYield(): void {
+  if (typeof requestAnimationFrame !== "function" || typeof performance === "undefined") return;
+  settleUntil = performance.now() + SETTLE_MS;
+  if (settleFrame) return;
+  const tick = () => {
+    settleFrame = 0;
+    if (!menus.size && !yielding) return;
+    checkYield();
+    if (performance.now() < settleUntil) settleFrame = requestAnimationFrame(tick);
+  };
+  settleFrame = requestAnimationFrame(tick);
+}
+
+/** A move of the deck or a card ended (or was cut short): where it stands now, if a menu is open. */
+function onDeckMoved(e: Event): void {
+  if (e.target !== stack && !(e.target instanceof HTMLElement && e.target.classList.contains("u-toast-item"))) return;
+  if (menus.size || yielding) queueYield();
+}
+
+/**
+ * What of the deck a menu is measured against. A Details opened: every card drawn, where it stands. Else the deck at
+ * rest, even while a pointer or the focus fans it out: stepping aside ends that hover, so a fan measured would fold,
+ * clear the menu, come back under the pointer and fan again for as long as it moves there (Review 2, P2-A). Its top is
+ * the stack's own, which follows the deck's moves and never a card's: the front one gone from a fan, the next is the
+ * front while it still stands where it was fanned to, over a menu the deck at rest is clear of (Review 3, m1).
+ */
+function deckBoxes(): Box[] {
+  const up = live();
+  if (up.some((t) => t.open)) {
+    return up.flatMap((t) => {
+      const el = els.get(t.key);
+      return el && el.dataset.tucked !== "1" ? [el.getBoundingClientRect()] : [];
+    });
+  }
+  // The newest one on the page: one just raised may not be drawn yet.
+  const front = up.find((t) => els.has(t.key));
+  const r = front && els.get(front.key)?.getBoundingClientRect();
+  if (!front || !r || r.width <= 0 || r.height <= 0) return [];
+  const top = stack?.getBoundingClientRect().top ?? r.top;
+  return [{ left: r.left, top, right: r.right, bottom: top + restHeight(Math.max(r.height, heights.get(front.key) ?? 0), up.length) }];
+}
+
+function checkYield(): void {
+  for (const el of [...menus.keys()]) if (!popupOpen(el)) untrackPopup(el);
+  const cards = menus.size && stack ? deckBoxes() : [];
+  setYielding(cards.length > 0 && boxesMeet(cards, [...menus.values()].map((m) => m.getBoundingClientRect()), CLEAR));
+}
+
+/** Runs while the deck, just given back, still takes no press (`BACK_MS`). */
+let backTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setYielding(on: boolean): void {
+  // Held again each time it is measured stepped aside: the last toast down lets go of every hold (`take`), and a toast
+  // raised in the same frame must not run out its time unseen behind the menu.
+  if (on) model.hold("yield");
+  if (on === yielding) return;
+  yielding = on;
+  if (!on) model.release("yield");
+  if (!stack) return;
+  const el = stack;
+  el.toggleAttribute("inert", on);
+  clearTimeout(backTimer);
+  if (on) {
+    el.dataset.yield = "1";
+    delete el.dataset.back;
+    return;
+  }
+  delete el.dataset.yield;
+  // The menu went at a press, and the second of a double press lands where its row was: never on a Reload or a × just
+  // come back there. The pointer alone waits; the focus and ⌘Z are the deck's again at once.
+  el.dataset.back = "1";
+  backTimer = setTimeout(() => delete el.dataset.back, BACK_MS);
+}
+
+/** Raises the host into the top layer, over any sheet or popover opened before this toast. */
+function raise(): void {
+  if (!host || typeof host.showPopover !== "function") return;
+  // The member is in a toast (its Undo focused): raising it again would take the focus out from under them.
+  if (host.contains(document.activeElement)) return;
+  try {
+    if (host.matches(":popover-open")) host.hidePopover();
+    host.showPopover();
+  } catch {
+    // A browser with no popover: the host stays where it is, at its z-index.
+  }
+}
+
+/**
+ * Shows a toast and says its id. `toast("Saved")`, `toast("Dismissed", { label: "Undo", run })`, or the whole of it:
+ * `toast({ id, text, subtitle, tone, icon, actions, details, duration, ... })`. One with the id of a toast that is up
+ * changes that one in place.
+ */
+export function toast(text: string, action?: ToastAction): string;
+export function toast(opts: ToastOptions): string;
+export function toast(a: string | ToastOptions, action?: ToastAction): string {
+  mountToasts();
+  const o: ToastOptions = typeof a === "string" ? { text: a, ...(action ? { action } : {}) } : a;
+  const before = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id)?.text;
+  const id = model.show(o);
+  if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
+  raise();
+  relayout();
+  return id;
+}
+
+/**
+ * Says a toast's words in the one hidden polite region, which is always on the page and never inert (P1-3): a card
+ * put on the page with its words already in it is often not read, and never behind a modal.
+ */
+function announce(text: string): void {
+  setSaid("");
+  const put = () => setSaid(text);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(put);
+  else queueMicrotask(put);
+}
+
+/** Changes the toast with this id in place (`progress` and `subtitle` alone keep its time). */
+export function updateToast(id: string, patch: Partial<ToastOptions>): string | undefined {
+  if (!model.isOpen(id) && patch.text === undefined) return undefined;
+  mountToasts();
+  const before = model.items().find((t) => t.on && t.id === id);
+  const out = model.update(id, patch);
+  const after = model.items().find((t) => t.on && t.id === id);
+  if (after && !after.silent && after.text !== before?.text) announce(after.text);
+  relayout();
+  return out;
+}
+
+/** Takes a toast down now: the one with this id, or the newest. The app does, so its `onDismiss` does not run. */
+export function dismissToast(id?: string): void {
+  model.dismiss(id);
+}
+
+/** Takes every toast down. */
+export function dismissAllToasts(): void {
+  model.dismissAll();
+}
+
+/** Whether any toast is up. */
+export const hasToast = (): boolean => live().length > 0;
+
+/** Whether the toast with this id is up. */
+export const isToastOpen = (id: string): boolean => model.isOpen(id);
+
+/** Puts the focus on the first action of the toast with this id, if it is drawn; says whether it did. */
+export function focusToastAction(id: string): boolean {
+  const b = host?.querySelector<HTMLButtonElement>(`.u-toast-item[data-toast="${CSS.escape(id)}"]:not([data-leaving]) .u-toast-a:not(:disabled)`);
+  if (!b) return false;
+  b.focus({ preventScroll: true });
+  return document.activeElement === b;
+}
+
+/**
+ * Whether a press was made in words that took the focus on their own and are still untouched, the focus in them yet.
+ * Their editor takes every ⌘Z (`preventDefault`), even with nothing to undo. One that did undo something changed the
+ * words, which took the mark off (thread/Composer.tsx) before the press got here.
+ */
+function inUntouched(e: KeyboardEvent): boolean {
+  const box = (e.target as Partial<Element> | null)?.closest?.("[data-autofocused]");
+  return !!box?.contains(document.activeElement);
+}
+
+/**
+ * Escape takes the front toast down only when the focus is in the toasts: the page's own Escape (an ask's focus mode,
+ * a reader, a window) is never taken from it (Review 1, P2-1). ⌘Z / Ctrl+Z presses an Undo that asks for it, once per
+ * press (a held key repeats nothing), never while the member types in a field or a select has the keys
+ * (`isTypingActive`, `includeSelect`): a read-only or disabled field, a disabled select, and words that took the focus
+ * on their own and are still untouched (`data-autofocused`) hold no keys from it. A press something else took is not
+ * the toast's, but for ⌘Z in those untouched words (`inUntouched`).
+ */
+function onKey(e: KeyboardEvent): void {
+  if (!live().length) return;
+  const undoChord = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && letterIs(e, "z");
+  if (e.defaultPrevented && !(undoChord && inUntouched(e))) return;
+  if (e.key === "Escape" && !e.isComposing) {
+    if (!host?.contains(document.activeElement)) return;
+    if (model.escape()) e.preventDefault();
+    return;
+  }
+  if (undoChord) {
+    // Stepped aside for a menu: the toast's Undo is not seen, so ⌘Z is not its.
+    if (e.repeat || yielding || isTypingActive(document, { includeSelect: true })) return;
+    if (model.undo()) e.preventDefault();
+  }
+}
+
+/**
+ * The focus hold follows where the focus is: a pressed action's button taken off the page, or a card made inert, moves
+ * the focus out with no focusout in some browsers (Review 1, P2-4c).
+ */
+function syncFocus(): void {
+  if (!focused() || host?.contains(document.activeElement)) return;
+  setFocused(false);
+  model.release("focus");
+}
+
+/** Drag right to dismiss (left gives a little); on the phone, up too (`toastSwipe.ts`). Says how to let go of a drag under way. */
+function swipe(el: HTMLElement, t: Accessor<ToastItem>): () => void {
+  return wireSwipe(el as unknown as SwipeEl, {
+    on: () => t().on,
+    phone: phoneWide,
+    hold: () => model.hold("drag"),
+    release: () => model.release("drag"),
+    dismiss: () => model.dismiss(t().id, true),
+    layout,
+    win: window,
+  });
+}
+
+/** The key hint an Undo shows on the desktop (hidden on the phone): ⌘Z on a Mac, Ctrl+Z elsewhere. */
+const undoKey = (): string => (typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘Z" : "Ctrl+Z");
+
+function ActionBtn(props: { t: Accessor<ToastItem>; a: ToastAction; i: number; right?: boolean }): JSX.Element {
+  const kbd = () => props.a.kbd ?? (props.a.undo ? undoKey() : undefined);
+  return (
+    <button
+      type="button"
+      class="u-toast-a"
+      data-primary={props.a.primary ? "" : undefined}
+      data-quiet={props.a.quiet && !props.a.primary ? "" : undefined}
+      data-align={props.right ? "right" : undefined}
+      data-undo={props.a.undo ? "" : undefined}
+      disabled={props.a.disabled}
+      onClick={(e: MouseEvent) => {
+        e.stopPropagation();
+        model.press(props.t().id, props.i);
+        requestAnimationFrame(syncFocus);
+      }}
+    >
+      <Show when={props.a.phoneLabel} fallback={props.a.label}>
+        {(p) => (
+          <>
+            <span class="u-toast-a-full">{props.a.label}</span>
+            <span class="u-toast-a-short">{p()}</span>
+          </>
+        )}
+      </Show>
+      <Show when={kbd()}>{(k) => <kbd class="u-toast-k">{k()}</kbd>}</Show>
+    </button>
+  );
+}
+
+/** The arc's circle: r 6.5 in an 18 box, so its length is 2π times 6.5. */
+const DIAL_R = 6.5;
+const DIAL_LEN = 2 * Math.PI * DIAL_R;
+
+/** A multi-part ask's progress in the icon's place: a track and the arc answered so far (never a timer). */
+function Dial(props: { r: ToastRing }): JSX.Element {
+  const whole = () => props.r.done >= props.r.total;
+  return (
+    <svg class="u-toast-dial" viewBox="0 0 18 18" data-whole={whole() ? "1" : undefined}>
+      <circle class="u-toast-dial-track" cx="9" cy="9" r={DIAL_R} />
+      <circle
+        class="u-toast-dial-arc"
+        cx="9"
+        cy="9"
+        r={DIAL_R}
+        stroke-dasharray={DIAL_LEN.toFixed(2)}
+        stroke-dashoffset={(DIAL_LEN * (1 - props.r.done / props.r.total)).toFixed(2)}
+      />
+    </svg>
+  );
+}
+
+/** The parts of a multi-part ask: a tick for each answered, an open circle for each still asked; past four, counted. */
+function Parts(props: { parts: ToastPart[] }): JSX.Element {
+  const view = () => partsShown(props.parts);
+  return (
+    <ul class="u-toast-parts">
+      <For each={view().shown}>
+        {(p) => (
+          <li class="u-toast-part" data-done={p.done ? "1" : undefined}>
+            <svg class="u-toast-part-mark" viewBox="0 0 14 14" aria-hidden="true">
+              <Show when={p.done} fallback={<circle cx="7" cy="7" r="4.5" />}>
+                <path d="M2.8 7.3 5.7 10.2 11.4 4.2" />
+              </Show>
+            </svg>
+            <span class="u-toast-part-l">
+              <span class="u-sr">{p.done ? "Answered: " : "Still asked: "}</span>
+              {p.label}
+            </span>
+          </li>
+        )}
+      </For>
+      <Show when={view().more > 0}>
+        <li class="u-toast-part u-toast-part-more">and {view().more} more</li>
+      </Show>
+    </ul>
+  );
+}
+
+/** A batch's Details: each row's title, and its explicit links (Thread, View); a link closes the toast, then goes. */
+function DetailRows(props: { t: Accessor<ToastItem>; items: ToastDetailItem[] }): JSX.Element {
+  // Five rows at most: a long sweep never pushes Undo all and Hide details off a phone's screen (P2-2).
+  const view = () => detailsShown(props.items);
+  return (
+    <ul class="u-toast-det-rows">
+      <For each={view().shown}>
+        {(row, r) => (
+          <li class="u-toast-det-row">
+            <span class="u-toast-det-row-l">{row.label}</span>
+            <span class="u-toast-det-acts">
+              <For each={row.actions}>
+                {(a, i) => (
+                  <button
+                    type="button"
+                    class="u-toast-det-link"
+                    data-primary={a.primary ? "" : undefined}
+                    onClick={(e: MouseEvent) => {
+                      e.stopPropagation();
+                      model.pressDetail(props.t().id, r(), i());
+                    }}
+                  >
+                    {a.label}
+                  </button>
+                )}
+              </For>
+            </span>
+          </li>
+        )}
+      </For>
+      <Show when={view().more > 0}>
+        <li class="u-toast-det-row u-toast-det-more">and {view().more} more</li>
+      </Show>
+    </ul>
+  );
+}
+
+/** A trace in Details: mono, scrolled past 120px, with a quiet Copy. */
+function DetailsCode(props: { code: string }): JSX.Element {
+  const [copied, setCopied] = createSignal(false, { ownedWrite: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <div class="u-toast-details-code-wrap">
+      <pre class="u-toast-details-code">{props.code}</pre>
+      <button
+        type="button"
+        class="u-toast-details-copy"
+        onClick={(e: MouseEvent) => {
+          e.stopPropagation();
+          void copyText(props.code).then((ok) => {
+            clearTimeout(timer);
+            setCopied(ok);
+            if (ok) timer = setTimeout(() => setCopied(false), AFTER_MS);
+          });
+        }}
+      >
+        {copied() ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
+  const t = props.t;
+  let el!: HTMLDivElement;
+  let card!: HTMLDivElement;
+  let inner!: HTMLDivElement;
+  const key = t().key;
+  const [entering, setEntering] = createSignal(!reduced(), { ownedWrite: true });
+  const acts = () => liveActions(t());
+  // Option C: anything more than a line and one action puts every action in the footer, never on the card's body.
+  const rich = () => !!(t().subtitle || t().progress !== undefined || t().ring || t().parts || t().details || acts().length > 1);
+  /** The footer's actions, left ones first, each with its index (what `press` and ⌘Z name). */
+  const footActs = () => {
+    const hasDetails = !!t().details;
+    const all = acts().map((a, i) => ({ a, i, right: alignOf(a, hasDetails) === "right" }));
+    return [...all.filter((x) => !x.right), ...all.filter((x) => x.right)];
+  };
+  /** Three or more items in the footer: a phone shows each action's short label. */
+  const crowded = () => acts().length + (t().details ? 1 : 0) >= 3;
+  const inline = () => !rich() && acts().length === 1;
+  const compact = () => !rich() && acts().length === 0;
+  const icon = () => t().icon ?? (t().tone === "fault" ? "i-fault" : "i-check");
+  let stopDrag = () => {};
+  let morphTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onSettled(() => {
+    els.set(key, el);
+    boxes.set(key, { card, inner });
+    // What is in the card, never the card: a card cut to the deck changes its own height, never this one's.
+    sizes?.observe(inner);
+    stopDrag = swipe(el, t);
+    layout();
+    const settle = () => {
+      setEntering(false);
+      layout();
+      if (t().focusAction) focusToastAction(t().id);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(settle));
+    else settle();
+  });
+  onCleanup(() => {
+    stopDrag();
+    clearTimeout(morphTimer);
+    sizes?.unobserve(inner);
+    clearTimeout(uncapping.get(key));
+    uncapping.delete(key);
+    els.delete(key);
+    boxes.delete(key);
+    heights.delete(key);
+    relayout();
+  });
+  // The caller's `data-*` on the card, changed with it in place.
+  createEffect(
+    () => t().data,
+    (data, was) => {
+      for (const k of Object.keys(was ?? {})) delete card.dataset[k];
+      for (const [k, v] of Object.entries(data ?? {})) card.dataset[k] = v;
+    },
+  );
+  // Changed in place: a short pulse says it is the same card with new words.
+  createEffect(
+    () => t().n,
+    (n, was) => {
+      if (was === undefined || n === was || reduced()) return;
+      // The card's own timer, not the effect's cleanup: a change within 300ms must not leave the pulse on (M1).
+      clearTimeout(morphTimer);
+      el.dataset.morph = "1";
+      morphTimer = setTimeout(() => delete el.dataset.morph, 300);
+      relayout();
+    },
+  );
+  createEffect(
+    () => `${t().on} ${t().open}`,
+    () => relayout(),
+  );
+
+  return (
+    <div
+      ref={el}
+      class="u-toast-item"
+      data-toast={t().id}
+      data-entering={entering() ? "1" : undefined}
+      data-leaving={t().on ? undefined : "1"}
+      data-compact={compact() ? "1" : undefined}
+      data-rich={rich() ? "1" : undefined}
+      data-open={t().open ? "1" : undefined}
+      inert={!t().on}
+    >
+      <div ref={card} class="u-toast-card" data-tone={t().tone}>
+        <div ref={inner} class="u-toast-in">
+          <div class="u-toast-main">
+            <span class="u-toast-well" aria-hidden="true" data-dial={t().ring && !t().loading ? "1" : undefined}>
+              <Show when={!t().loading} fallback={<i class="u-toast-spin" />}>
+                <Show when={t().ring} fallback={<Ic i={icon()} class="u-toast-ic" />}>
+                  {(r) => <Dial r={r()} />}
+                </Show>
+              </Show>
+            </span>
+            <div class="u-toast-body">
+              <Show when={t().ring} fallback={<span class="u-toast-t">{t().text}</span>}>
+                {(r) => (
+                  <span class="u-toast-t-row">
+                    <span class="u-toast-t">{t().text}</span>
+                    <span class="u-toast-frac" aria-label={`${r().done} of ${r().total} answered`}>
+                      {r().done}/{r().total}
+                    </span>
+                  </span>
+                )}
+              </Show>
+              <Show when={t().subtitle}>{(s) => <span class="u-toast-s">{s()}</span>}</Show>
+              <Show when={t().parts}>{(p) => <Parts parts={p()} />}</Show>
+              <Show when={t().progress !== undefined}>
+                <span class="u-toast-prog">
+                  <span class="u-toast-track">
+                    <span class="u-toast-fill" style={{ width: `${t().progress ?? 0}%` }} />
+                  </span>
+                  <span class="u-toast-pct">{Math.round(t().progress ?? 0)}%</span>
+                </span>
+              </Show>
+            </div>
+            <div class="u-toast-right">
+              <Show when={inline() && acts()[0]}>{(a) => <ActionBtn t={t} a={a()} i={0} />}</Show>
+              <button
+                type="button"
+                class="u-toast-x"
+                aria-label="Dismiss"
+                title="Dismiss"
+                onClick={(e: MouseEvent) => {
+                  e.stopPropagation();
+                  model.dismiss(t().id, true);
+                }}
+              >
+                <Ic i="i-x" class="u-toast-ic" />
+              </button>
+            </div>
+          </div>
+          {/* Details sit above the footer, full width: the actions never float in the middle of an open card. */}
+          <Show when={t().details}>
+            {(d) => (
+              <div class="u-toast-details">
+                {/* Closed, nothing in it is focused, pressed or heard (its Copy included). */}
+                <div class="u-toast-details-clip" inert={!t().open} aria-hidden={t().open ? undefined : "true"}>
+                  <div class="u-toast-details-box">
+                    <Show when={d().summary}>{(s) => <p class="u-toast-details-summary">{s()}</p>}</Show>
+                    <Show when={d().items?.length ? d().items : undefined}>{(rows) => <DetailRows t={t} items={rows()} />}</Show>
+                    <Show when={d().code}>{(c) => <DetailsCode code={c()} />}</Show>
+                  </div>
+                </div>
+              </div>
+            )}
+          </Show>
+          <Show when={!inline() && (acts().length > 0 || t().details)}>
+            <div class="u-toast-foot" data-crowded={crowded() ? "1" : undefined}>
+              <For each={footActs()}>{(x) => <ActionBtn t={t} a={x.a} i={x.i} right={x.right} />}</For>
+              <Show when={t().details}>
+                <button
+                  type="button"
+                  class="u-toast-det-toggle"
+                  aria-expanded={t().open ? "true" : "false"}
+                  onClick={(e: MouseEvent) => {
+                    e.stopPropagation();
+                    model.toggleDetails(t().id);
+                  }}
+                >
+                  {t().open ? "Hide details" : "Details"}
+                  <Ic i="i-down" class="u-toast-chev" />
+                </button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToastHost(): JSX.Element {
+  // Taken off the page: no page is left making room for a toast that is gone, and no relayout queued after (a card's
+  // cleanup, a resize) finds the stack to mark the page again.
+  // Taken off the page while stepped aside for a menu: the toasts' time is let go of again.
+  onCleanup(() => setYielding(false));
+  // A move of the deck or a card done, or cut short: measured against an open menu again (`settleYield`).
+  onSettled(() => {
+    const el = stack;
+    if (!el) return;
+    el.addEventListener("transitionend", onDeckMoved);
+    el.addEventListener("transitioncancel", onDeckMoved);
+    return () => {
+      el.removeEventListener("transitionend", onDeckMoved);
+      el.removeEventListener("transitioncancel", onDeckMoved);
+    };
+  });
+  onCleanup(() => {
+    stack = null;
+    syncToastRoot(false, false);
+  });
+  createEffect(
+    () => `${expanded()} ${items().map((t) => `${t.key}${t.on ? "" : "-"}`).join(",")}`,
+    () => {
+      // The last one gone: nothing is under the pointer or holds the focus any more (the model lets go too).
+      if (!live().length) {
+        setHover(false);
+        setFocused(false);
+      }
+      relayout();
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncFocus);
+    },
+  );
+  return (
+    <>
+      <div
+        ref={(el: HTMLDivElement) => (stack = el)}
+        class="u-kit u-toast-stack"
+        role="region"
+        aria-label="Notifications"
+        onPointerEnter={(e: PointerEvent) => {
+          if (e.pointerType === "touch") return;
+          setHover(true);
+          model.hold("hover");
+        }}
+        onPointerLeave={() => {
+          setHover(false);
+          model.release("hover");
+        }}
+        onFocusIn={() => {
+          setFocused(true);
+          model.hold("focus");
+        }}
+        onFocusOut={(e: FocusEvent) => {
+          if (stack?.contains(e.relatedTarget as Node | null)) return;
+          setFocused(false);
+          model.release("focus");
+        }}
+      >
+        <For each={items()} keyed={(t) => t.key}>
+          {(t) => <Card t={t} />}
+        </For>
+        <Show when={expanded() && live().length >= 2}>
+          <div class="u-toast-clear">
+            <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true)}>
+              Clear all ({live().length})
+            </button>
+          </div>
+        </Show>
+      </div>
+      {/* The one voice of the toasts: always here, outside every card, so a toast raised over a modal is heard too. */}
+      <div class="u-sr" role="status" aria-live="polite" aria-atomic="true">
+        {said()}
+      </div>
+    </>
+  );
+}
+
+/** Puts the one toast host on the page, once. */
+export function mountToasts(): void {
+  if (host || typeof document === "undefined") return;
+  host = document.createElement("div");
+  host.className = "u-toasts";
+  // A manual popover: in the top layer once raised, closed only by this file.
+  host.setAttribute("popover", "manual");
+  document.body.append(host);
+  // Never inert under any ui-sdk modal, drawer or popover opened later, and raised over each popup as it opens (P1-3).
+  bindPersistentLayer(host);
+  render(() => <ToastHost />, host);
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("resize", relayout);
+  // A menu over the deck steps it aside (`YIELD_TO`): one open already as the first toast shows, and each one after.
+  document.addEventListener("toggle", onPopupToggle, true);
+  window.addEventListener("scroll", () => menus.size && queueYield(), { capture: true, passive: true });
+  try {
+    for (const el of document.querySelectorAll<HTMLElement>(":popover-open")) trackPopup(el);
+  } catch {
+    // A browser with no popover: nothing is in the top layer to meet.
+  }
+  if (menus.size) queueYield();
+}

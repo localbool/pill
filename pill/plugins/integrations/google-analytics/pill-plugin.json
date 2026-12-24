@@ -1,0 +1,377 @@
+{
+  "spec": 1,
+  "id": "dev.pill.google-analytics",
+  "name": "Google Analytics",
+  "aliases": [
+    "GA4",
+    "Google Analytics 4",
+    "Analytics Data API",
+    "Analytics Admin API"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Website and app traffic, conversions and audiences",
+  "about": "Runs GA4 reports, realtime views and funnels on the properties its service account may read.",
+  "tags": [
+    "analytics",
+    "ga4",
+    "web-analytics",
+    "traffic",
+    "reports",
+    "conversions",
+    "funnels",
+    "realtime",
+    "audiences",
+    "marketing"
+  ],
+  "setup_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
+  "setup_note": "Use a service account key, and add the account's email as a Viewer on each Analytics property agents may read.",
+  "setup_steps": [
+    {
+      "text": "In Google Cloud, turn on the Google Analytics Data API and the Google Analytics Admin API for a project."
+    },
+    {
+      "text": "Create a service account in that project, add a JSON key under Keys, and choose the file below."
+    },
+    {
+      "text": "In Google Analytics, open Admin, then Property access management, and add the service account's email as a Viewer."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_mcp",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/googleanalytics/google-analytics-mcp",
+  "binary_name": "analytics-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "1.1.1",
+    "package_spec": "analytics-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "analytics-mcp",
+    "env_overrides": {
+      "ANALYTICS_MCP_ALLOW_WRITE": "false",
+      "ANALYTICS_MCP_OAUTH": "false",
+      "ANALYTICS_MCP_STATELESS_HTTP": "false",
+      "NO_GCE_CHECK": "true"
+    },
+    "blocked_flags": [
+      {
+        "flag": "--allow-write"
+      },
+      {
+        "flag": "--allow-writ"
+      },
+      {
+        "flag": "--allow-wri"
+      },
+      {
+        "flag": "--allow-wr"
+      },
+      {
+        "flag": "--allow-w"
+      },
+      {
+        "flag": "--allow-"
+      },
+      {
+        "flag": "--allow"
+      },
+      {
+        "flag": "--allo"
+      },
+      {
+        "flag": "--all"
+      },
+      {
+        "flag": "--al"
+      },
+      {
+        "flag": "--a"
+      },
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--transpor"
+      },
+      {
+        "flag": "--transpo"
+      },
+      {
+        "flag": "--transp"
+      },
+      {
+        "flag": "--trans"
+      },
+      {
+        "flag": "--tran"
+      },
+      {
+        "flag": "--tra"
+      },
+      {
+        "flag": "--tr"
+      },
+      {
+        "flag": "--t"
+      },
+      {
+        "flag": "--host"
+      },
+      {
+        "flag": "--hos"
+      },
+      {
+        "flag": "--ho"
+      },
+      {
+        "flag": "--h"
+      },
+      {
+        "flag": "--port"
+      },
+      {
+        "flag": "--por"
+      },
+      {
+        "flag": "--po"
+      },
+      {
+        "flag": "--p"
+      },
+      {
+        "flag": "--stateless-http"
+      },
+      {
+        "flag": "--stateless-htt"
+      },
+      {
+        "flag": "--stateless-ht"
+      },
+      {
+        "flag": "--stateless-h"
+      },
+      {
+        "flag": "--stateless-"
+      },
+      {
+        "flag": "--stateless"
+      },
+      {
+        "flag": "--stateles"
+      },
+      {
+        "flag": "--statele"
+      },
+      {
+        "flag": "--statel"
+      },
+      {
+        "flag": "--state"
+      },
+      {
+        "flag": "--stat"
+      },
+      {
+        "flag": "--sta"
+      },
+      {
+        "flag": "--st"
+      },
+      {
+        "flag": "--s"
+      },
+      {
+        "flag": "--oauth"
+      },
+      {
+        "flag": "--oaut"
+      },
+      {
+        "flag": "--oau"
+      },
+      {
+        "flag": "--oa"
+      },
+      {
+        "flag": "--o"
+      },
+      {
+        "flag": "--issuer-url"
+      },
+      {
+        "flag": "--issuer-ur"
+      },
+      {
+        "flag": "--issuer-u"
+      },
+      {
+        "flag": "--issuer-"
+      },
+      {
+        "flag": "--issuer"
+      },
+      {
+        "flag": "--issue"
+      },
+      {
+        "flag": "--issu"
+      },
+      {
+        "flag": "--iss"
+      },
+      {
+        "flag": "--is"
+      },
+      {
+        "flag": "--i"
+      },
+      {
+        "flag": "--allowed-redirect-uris"
+      },
+      {
+        "flag": "--allowed-redirect-uri"
+      },
+      {
+        "flag": "--allowed-redirect-ur"
+      },
+      {
+        "flag": "--allowed-redirect-u"
+      },
+      {
+        "flag": "--allowed-redirect-"
+      },
+      {
+        "flag": "--allowed-redirect"
+      },
+      {
+        "flag": "--allowed-redirec"
+      },
+      {
+        "flag": "--allowed-redire"
+      },
+      {
+        "flag": "--allowed-redir"
+      },
+      {
+        "flag": "--allowed-redi"
+      },
+      {
+        "flag": "--allowed-red"
+      },
+      {
+        "flag": "--allowed-re"
+      },
+      {
+        "flag": "--allowed-r"
+      },
+      {
+        "flag": "--allowed-"
+      },
+      {
+        "flag": "--allowed"
+      },
+      {
+        "flag": "--allowe"
+      },
+      {
+        "flag": "--dcr-token"
+      },
+      {
+        "flag": "--dcr-toke"
+      },
+      {
+        "flag": "--dcr-tok"
+      },
+      {
+        "flag": "--dcr-to"
+      },
+      {
+        "flag": "--dcr-t"
+      },
+      {
+        "flag": "--dcr-"
+      },
+      {
+        "flag": "--dcr"
+      },
+      {
+        "flag": "--dc"
+      },
+      {
+        "flag": "--d"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "service_account_key",
+        "env": "GOOGLE_APPLICATION_CREDENTIALS",
+        "label": "Service account key file",
+        "kind": "file",
+        "create_url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
+        "create_label": "Create a service account key",
+        "create_note": "Under Keys, add a JSON key, then choose the file it downloads.",
+        "hint": "Add its email as a Viewer on each property agents may read. The file is kept sealed and written out only while Google Analytics runs."
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "get_account_summaries",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Google Analytics (read-only): GA4 reports, realtime, funnels, key events and property settings.",
+    "recommend_when": "Use to answer traffic questions from Google Analytics 4: users, sessions, pages, sources, campaigns and conversions, realtime and funnel reports, and property settings; read-only. Not for search rankings (Google Search Console) or Plausible.",
+    "capability_tags": [
+      "analytics",
+      "ga4",
+      "traffic",
+      "conversions",
+      "funnels",
+      "realtime",
+      "reports",
+      "audiences"
+    ],
+    "quick_examples": [
+      "get_account_summaries: the accounts and properties this key can read",
+      "get_custom_dimensions_and_metrics: a property's custom fields, before filtering on one",
+      "run_report: sessions and totalUsers by sessionDefaultChannelGroup for the last 28 days",
+      "run_realtime_report: activeUsers by country right now"
+    ],
+    "safety_notes": [
+      "Read-only: write tools are never turned on, and the key asks only for the analytics.readonly scope.",
+      "Reports use the property's Data API quota: prefer one report with several dimensions over many small ones.",
+      "Only properties where the service account's email was added are visible; a missing property means it was not added there."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "analyticsdata.googleapis.com",
+      "analyticsadmin.googleapis.com",
+      "oauth2.googleapis.com"
+    ]
+  }
+}

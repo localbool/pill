@@ -1,0 +1,637 @@
+{
+ "as_of": "2026-12-21",
+ "deals": [
+  {
+   "id": "D-19",
+   "name": "Orchard Health"
+  },
+  {
+   "id": "D-23",
+   "name": "Granite Bank"
+  },
+  {
+   "id": "D-27",
+   "name": "Calder Insurance"
+  },
+  {
+   "id": "D-33",
+   "name": "Arden Biotech"
+  },
+  {
+   "id": "D-36",
+   "name": "Delft Water"
+  },
+  {
+   "id": "D-37",
+   "name": "Vantage Retail"
+  },
+  {
+   "id": "D-39",
+   "name": "Hanse Logistik"
+  },
+  {
+   "id": "D-42",
+   "name": "Halvorsen Freight"
+  },
+  {
+   "id": "D-48",
+   "name": "Pinecrest Credit Union"
+  }
+ ],
+ "topics": [
+  {
+   "id": "OBJ-01",
+   "title": "Customer data must stay in the EU",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-11-12",
+     "text": "Data is hosted in the EU on request.",
+     "by": "Deal desk"
+    },
+    {
+     "rev": 2,
+     "at": "2026-11-30",
+     "text": "EU hosting in Frankfurt for every workspace on request; support staff in the EU and US.",
+     "by": "Deal desk"
+    },
+    {
+     "rev": 3,
+     "at": "2026-12-18",
+     "text": "EU hosting in Frankfurt, EU-only support access, and every sub-processor listed in DPA annex 2.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-02",
+   "title": "Price is above the incumbent",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-11-20",
+     "text": "Compare on total cost: no per-seat add-ons.",
+     "by": "Deal desk"
+    },
+    {
+     "rev": 2,
+     "at": "2026-12-10",
+     "text": "Total cost over 3 years with the incumbent's add-ons priced in; worked sheet attached.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-03",
+   "title": "Single sign-on only on Enterprise",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-12-02",
+     "text": "SSO ships on Team from January at no extra cost.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-04",
+   "title": "Rollout takes too long",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-11-25",
+     "text": "Typical rollout is 8 weeks.",
+     "by": "Deal desk"
+    },
+    {
+     "rev": 2,
+     "at": "2026-12-15",
+     "text": "Pilot in 2 weeks on 40 vehicles or seats, full rollout in 6, with a named engineer.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-05",
+   "title": "Security questionnaire backlog",
+   "answers": []
+  },
+  {
+   "id": "OBJ-06",
+   "title": "Three-year term is required",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-12-01",
+     "text": "One-year term available with a 6% uplift.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-07",
+   "title": "No offline use in depots",
+   "answers": [
+    {
+     "rev": 1,
+     "at": "2026-12-12",
+     "text": "Devices buffer 72 hours offline and sync on reconnect.",
+     "by": "Deal desk"
+    }
+   ]
+  },
+  {
+   "id": "OBJ-08",
+   "title": "SAP integration depth",
+   "answers": []
+  }
+ ],
+ "responses": [
+  {
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "state": "answered",
+   "rev": 2,
+   "at": "2026-12-09"
+  },
+  {
+   "topic": "OBJ-01",
+   "deal": "D-36",
+   "state": "confirmed",
+   "rev": 3,
+   "at": "2026-12-19"
+  },
+  {
+   "topic": "OBJ-01",
+   "deal": "D-39",
+   "state": "answered",
+   "rev": 2,
+   "at": "2026-12-04"
+  },
+  {
+   "topic": "OBJ-01",
+   "deal": "D-27",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-02",
+   "deal": "D-37",
+   "state": "answered",
+   "rev": 2,
+   "at": "2026-12-12"
+  },
+  {
+   "topic": "OBJ-02",
+   "deal": "D-33",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-02",
+   "deal": "D-48",
+   "state": "confirmed",
+   "rev": 2,
+   "at": "2026-12-16"
+  },
+  {
+   "topic": "OBJ-02",
+   "deal": "D-19",
+   "state": "answered",
+   "rev": 2,
+   "at": "2026-12-17"
+  },
+  {
+   "topic": "OBJ-03",
+   "deal": "D-23",
+   "state": "confirmed",
+   "rev": 1,
+   "at": "2026-12-08"
+  },
+  {
+   "topic": "OBJ-03",
+   "deal": "D-48",
+   "state": "confirmed",
+   "rev": 1,
+   "at": "2026-12-10"
+  },
+  {
+   "topic": "OBJ-04",
+   "deal": "D-19",
+   "state": "answered",
+   "rev": 1,
+   "at": "2026-12-03"
+  },
+  {
+   "topic": "OBJ-04",
+   "deal": "D-42",
+   "state": "answered",
+   "rev": 2,
+   "at": "2026-12-16"
+  },
+  {
+   "topic": "OBJ-04",
+   "deal": "D-23",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-05",
+   "deal": "D-42",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-05",
+   "deal": "D-48",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-06",
+   "deal": "D-33",
+   "state": "confirmed",
+   "rev": 1,
+   "at": "2026-12-11"
+  },
+  {
+   "topic": "OBJ-07",
+   "deal": "D-42",
+   "state": "answered",
+   "rev": 1,
+   "at": "2026-12-14"
+  },
+  {
+   "topic": "OBJ-07",
+   "deal": "D-36",
+   "state": "confirmed",
+   "rev": 1,
+   "at": "2026-12-15"
+  },
+  {
+   "topic": "OBJ-08",
+   "deal": "D-27",
+   "state": "open",
+   "rev": null,
+   "at": null
+  },
+  {
+   "topic": "OBJ-08",
+   "deal": "D-37",
+   "state": "open",
+   "rev": null,
+   "at": null
+  }
+ ],
+ "excerpts": [
+  {
+   "id": "EX-01",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "04:12",
+   "text": "Where does the trip data physically sit? Our board asked that twice.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-02",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "06:40",
+   "text": "If it leaves the EU we can't even pilot.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-03",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "09:05",
+   "text": "Is support in the US able to read driver records?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-04",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "11:31",
+   "text": "[name] in legal wants the sub-processor list before anything.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-05",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "14:02",
+   "text": "So backups, are those in Frankfurt too?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-06",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "17:48",
+   "text": "Our works council will ask about the EU part first.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-07",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "21:15",
+   "text": "Can you put EU-only in the order form?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-08",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "26:30",
+   "text": "What happens to data from Norway depots?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-09",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "31:02",
+   "text": "We had a vendor move data to the US without telling us.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-10",
+   "topic": "OBJ-01",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "38:44",
+   "text": "EU residency is a hard line for [name].",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-11",
+   "topic": "OBJ-01",
+   "deal": "D-36",
+   "call_on": "2026-12-02",
+   "call": "Technical",
+   "at": "12:20",
+   "text": "Our regulator wants the data in the EU, end to end.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-12",
+   "topic": "OBJ-01",
+   "deal": "D-36",
+   "call_on": "2026-12-02",
+   "call": "Technical",
+   "at": "19:05",
+   "text": "Does the analytics pipeline also run in the EU?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-13",
+   "topic": "OBJ-01",
+   "deal": "D-39",
+   "call_on": "2026-11-27",
+   "call": "Discovery",
+   "at": "22:10",
+   "text": "Hosting has to be in Germany or at least the EU.",
+   "tag": "corrected"
+  },
+  {
+   "id": "EX-14",
+   "topic": "OBJ-01",
+   "deal": "D-27",
+   "call_on": "2026-12-15",
+   "call": "Discovery",
+   "at": "07:55",
+   "text": "Claims data can't leave the EU under our policy.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-15",
+   "topic": "OBJ-02",
+   "deal": "D-37",
+   "call_on": "2026-12-08",
+   "call": "Pricing",
+   "at": "03:10",
+   "text": "You're about a third above what we pay today.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-16",
+   "topic": "OBJ-02",
+   "deal": "D-37",
+   "call_on": "2026-12-08",
+   "call": "Pricing",
+   "at": "15:42",
+   "text": "Finance will compare per store, not per seat.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-17",
+   "topic": "OBJ-02",
+   "deal": "D-33",
+   "call_on": "2026-12-14",
+   "call": "Negotiation",
+   "at": "08:30",
+   "text": "The incumbent offered to drop their price 20%.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-18",
+   "topic": "OBJ-02",
+   "deal": "D-48",
+   "call_on": "2026-12-05",
+   "call": "Discovery",
+   "at": "27:00",
+   "text": "Budget is set at last year's spend.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-19",
+   "topic": "OBJ-02",
+   "deal": "D-19",
+   "call_on": "2026-12-11",
+   "call": "Demo",
+   "at": "41:18",
+   "text": "Hard to justify the gap to [name] without numbers.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-20",
+   "topic": "OBJ-03",
+   "deal": "D-23",
+   "call_on": "2026-12-03",
+   "call": "Security",
+   "at": "05:22",
+   "text": "SSO on the lower plan, or it's a non-starter.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-21",
+   "topic": "OBJ-03",
+   "deal": "D-23",
+   "call_on": "2026-12-03",
+   "call": "Security",
+   "at": "05:58",
+   "text": "Every tool here goes through our identity provider.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-22",
+   "topic": "OBJ-03",
+   "deal": "D-48",
+   "call_on": "2026-12-06",
+   "call": "Discovery",
+   "at": "12:47",
+   "text": "We'd need SSO for the member app staff.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-23",
+   "topic": "OBJ-04",
+   "deal": "D-19",
+   "call_on": "2026-12-01",
+   "call": "Discovery",
+   "at": "18:20",
+   "text": "Eight weeks is longer than our quarter.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-24",
+   "topic": "OBJ-04",
+   "deal": "D-19",
+   "call_on": "2026-12-11",
+   "call": "Demo",
+   "at": "36:05",
+   "text": "Can we start with one clinic first?",
+   "tag": "corrected"
+  },
+  {
+   "id": "EX-25",
+   "topic": "OBJ-04",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "44:10",
+   "text": "We need trucks live before spring routes.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-26",
+   "topic": "OBJ-04",
+   "deal": "D-23",
+   "call_on": "2026-12-17",
+   "call": "Technical",
+   "at": "09:33",
+   "text": "Branch rollout can't overlap with year-end.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-27",
+   "topic": "OBJ-05",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "47:02",
+   "text": "Security has a 180-question form and a queue.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-28",
+   "topic": "OBJ-05",
+   "deal": "D-48",
+   "call_on": "2026-12-13",
+   "call": "Security",
+   "at": "02:40",
+   "text": "Our questionnaire takes six weeks on average.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-29",
+   "topic": "OBJ-05",
+   "deal": "D-48",
+   "call_on": "2026-12-13",
+   "call": "Security",
+   "at": "16:12",
+   "text": "Do you have a filled-in standard one?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-30",
+   "topic": "OBJ-06",
+   "deal": "D-33",
+   "call_on": "2026-11-30",
+   "call": "Negotiation",
+   "at": "20:14",
+   "text": "We don't sign three-year terms with new vendors.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-31",
+   "topic": "OBJ-07",
+   "deal": "D-42",
+   "call_on": "2026-12-09",
+   "call": "Discovery",
+   "at": "33:20",
+   "text": "Depots in the north lose signal for days.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-32",
+   "topic": "OBJ-07",
+   "deal": "D-36",
+   "call_on": "2026-12-02",
+   "call": "Technical",
+   "at": "24:48",
+   "text": "Pump stations are offline most of the time.",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-33",
+   "topic": "OBJ-08",
+   "deal": "D-27",
+   "call_on": "2026-12-15",
+   "call": "Discovery",
+   "at": "29:30",
+   "text": "How deep does the SAP connector go, claims or GL too?",
+   "tag": "auto"
+  },
+  {
+   "id": "EX-34",
+   "topic": "OBJ-08",
+   "deal": "D-37",
+   "call_on": "2026-12-08",
+   "call": "Pricing",
+   "at": "33:51",
+   "text": "Store data has to land in SAP the same night.",
+   "tag": "auto"
+  }
+ ],
+ "links": {
+  "discussion": "Objection call review",
+  "outcome": "Q1 revenue plan"
+ }
+}

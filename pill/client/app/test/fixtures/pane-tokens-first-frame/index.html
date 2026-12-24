@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The app's frame with one thread pane, for test/webkit-qa/pane-tokens-first-frame.mjs: the pane's end padding comes
+     and goes with `data-dl`, as a file beside a thread does (thread/ThreadLayout.tsx). -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      .app { display: grid; grid-template-columns: var(--col-w, 240px) minmax(0, 1fr); height: 100%; }
+      .th { grid-column: 2; min-width: 0; box-sizing: border-box; contain: size style; }
+      .th[data-dl="beside"] { padding-inline-end: 400px; }
+    </style>
+  </head>
+  <body>
+    <div class="app r27"><section class="th pane"></section></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

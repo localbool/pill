@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "kind": "app_build",
+  "provider": "appdrop",
+  "provider_name": "AppDrop",
+  "drop_id": "Rz4nW8cTq2",
+  "name": "Tideline",
+  "bundle_id": "dev.pill.tideline",
+  "platform": "android",
+  "artifact_type": "apk",
+  "version": "1042",
+  "short_version": "1.4.0",
+  "revision": 1,
+  "updated": false,
+  "size_bytes": 22310118,
+  "has_icon": false,
+  "icon_png_base64": null,
+  "label": null,
+  "build": null,
+  "warnings": [],
+  "published_at": 1797760100000,
+  "share_url": "https://appdrop.app/d/Rz4nW8cTq2"
+}

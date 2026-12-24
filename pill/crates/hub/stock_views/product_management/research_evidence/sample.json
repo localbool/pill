@@ -1,0 +1,273 @@
+{
+  "study": {
+    "name": "Invite recovery",
+    "wave": 2,
+    "updated": "Dec 18"
+  },
+  "interviews": [
+    {
+      "id": "I01",
+      "alias": "Rosa",
+      "role": "Team admin",
+      "wave": 1,
+      "date": "Nov 24",
+      "anchor": "time",
+      "consent": "analysis"
+    },
+    {
+      "id": "I02",
+      "alias": "Malik",
+      "role": "Invitee",
+      "wave": 1,
+      "date": "Nov 25",
+      "anchor": "time",
+      "consent": "analysis"
+    },
+    {
+      "id": "I03",
+      "alias": "Hana",
+      "role": "Invitee",
+      "wave": 1,
+      "date": "Nov 27",
+      "anchor": "time",
+      "consent": "analysis"
+    },
+    {
+      "id": "I04",
+      "alias": "Teo",
+      "role": "Team admin",
+      "wave": 2,
+      "date": "Dec 9",
+      "anchor": "paragraph",
+      "consent": "analysis"
+    },
+    {
+      "id": "I05",
+      "alias": "Priya",
+      "role": "Invitee",
+      "wave": 2,
+      "date": "Dec 10",
+      "anchor": "time",
+      "consent": "analysis"
+    },
+    {
+      "id": "I06",
+      "alias": "Jonas",
+      "role": "Team admin",
+      "wave": 2,
+      "date": "Dec 12",
+      "anchor": "time",
+      "consent": "analysis"
+    },
+    {
+      "id": "I07",
+      "alias": "Withdrawn",
+      "role": "Invitee",
+      "wave": 2,
+      "date": "Dec 13",
+      "anchor": "time",
+      "consent": "withdrawn"
+    }
+  ],
+  "claims": [
+    {
+      "id": "C1",
+      "title": "Expired invite links are why invitees never join",
+      "theme": "Invitations",
+      "since": "Wave 1",
+      "finding": "Expired links block most invitees"
+    },
+    {
+      "id": "C2",
+      "title": "Admins resend invites instead of fixing roles",
+      "theme": "Permissions",
+      "since": "Wave 1",
+      "finding": ""
+    },
+    {
+      "id": "C3",
+      "title": "The invite email reads as spam",
+      "theme": "Invitations",
+      "since": "Wave 1",
+      "finding": ""
+    },
+    {
+      "id": "C4",
+      "title": "Invitees cannot tell which workspace invited them",
+      "theme": "Invitations",
+      "since": "Wave 1",
+      "finding": ""
+    },
+    {
+      "id": "C5",
+      "title": "Admins want to set how long an invite lasts",
+      "theme": "Permissions",
+      "since": "Wave 2",
+      "finding": ""
+    },
+    {
+      "id": "C6",
+      "title": "Invitees expect to join from their phone",
+      "theme": "Access",
+      "since": "Wave 2",
+      "finding": ""
+    },
+    {
+      "id": "C7",
+      "title": "SSO-only workspaces turn invitees away silently",
+      "theme": "Access",
+      "since": "Wave 2",
+      "finding": ""
+    }
+  ],
+  "passages": [
+    {
+      "id": "P01",
+      "claim": "C1",
+      "interview": "I02",
+      "stance": "supports",
+      "anchor": "06:40–07:02",
+      "quote": "By the time I clicked it the link said it had expired, so I just gave up and asked them to send it again."
+    },
+    {
+      "id": "P02",
+      "claim": "C1",
+      "interview": "I03",
+      "stance": "supports",
+      "anchor": "04:12–04:34",
+      "quote": "It was a week old. The page only said the invitation is no longer valid, nothing about what to do next."
+    },
+    {
+      "id": "P03",
+      "claim": "C1",
+      "interview": "I01",
+      "stance": "supports",
+      "anchor": "12:05–12:31",
+      "quote": "Half the people I invite never show up, and when I chase them it is always the link that ran out."
+    },
+    {
+      "id": "P04",
+      "claim": "C1",
+      "interview": "I05",
+      "stance": "challenges",
+      "anchor": "02:10–02:31",
+      "quote": "The link opened fine. It let me in and then told me I didn't have permission to see anything, so I closed it."
+    },
+    {
+      "id": "P05",
+      "claim": "C1",
+      "interview": "I06",
+      "stance": "challenges",
+      "anchor": "09:48–10:15",
+      "quote": "Ours never expire, we turned that off. People still don't join because they land on an empty project with no role."
+    },
+    {
+      "id": "P06",
+      "claim": "C2",
+      "interview": "I01",
+      "stance": "supports",
+      "anchor": "14:20–14:44",
+      "quote": "Honestly I just send another invite. Finding where the roles live takes longer than that."
+    },
+    {
+      "id": "P07",
+      "claim": "C2",
+      "interview": "I04",
+      "stance": "supports",
+      "anchor": "¶ 7",
+      "quote": "Resends the invite three times before checking the member's role; role was Viewer on a private project."
+    },
+    {
+      "id": "P08",
+      "claim": "C2",
+      "interview": "I06",
+      "stance": "supports",
+      "anchor": "11:02–11:20",
+      "quote": "Resending is the button I can see. The role menu is two screens away."
+    },
+    {
+      "id": "P09",
+      "claim": "C3",
+      "interview": "I02",
+      "stance": "supports",
+      "anchor": "03:15–03:33",
+      "quote": "It went to my promotions folder. I only found it because my manager told me to look."
+    },
+    {
+      "id": "P10",
+      "claim": "C3",
+      "interview": "I04",
+      "stance": "challenges",
+      "anchor": "¶ 3",
+      "quote": "All six invitees received the email in their inbox within a minute; none reported filtering."
+    },
+    {
+      "id": "P11",
+      "claim": "C4",
+      "interview": "I03",
+      "stance": "supports",
+      "anchor": "05:01–05:19",
+      "quote": "It said someone invited me to Cobalt. I didn't know what Cobalt was, it's our client's code name."
+    },
+    {
+      "id": "P12",
+      "claim": "C4",
+      "interview": "I05",
+      "stance": "supports",
+      "anchor": "01:22–01:40",
+      "quote": "I wasn't sure it was for work. There was no name I recognised in it."
+    },
+    {
+      "id": "P13",
+      "claim": "C4",
+      "interview": "I02",
+      "stance": "supports",
+      "anchor": "02:44–03:02",
+      "quote": "I thought it was another tool trying to get me to sign up."
+    },
+    {
+      "id": "P14",
+      "claim": "C5",
+      "interview": "I06",
+      "stance": "supports",
+      "anchor": "08:30–08:52",
+      "quote": "Give me a setting. Contractors should get a day, the team should get a month."
+    },
+    {
+      "id": "P15",
+      "claim": "C5",
+      "interview": "I04",
+      "stance": "supports",
+      "anchor": "¶ 9",
+      "quote": "Asked whether invite length could follow the workspace's guest policy."
+    },
+    {
+      "id": "P16",
+      "claim": "C6",
+      "interview": "I05",
+      "stance": "supports",
+      "anchor": "00:48–01:05",
+      "quote": "I opened it on my phone on the train. It wanted me to download something before I could even see the project."
+    },
+    {
+      "id": "P17",
+      "claim": "C7",
+      "interview": "I06",
+      "stance": "supports",
+      "anchor": "15:10–15:38",
+      "quote": "If they aren't in our identity provider yet, the invite just loops back to the sign-in page. No message."
+    },
+    {
+      "id": "P18",
+      "claim": "C7",
+      "interview": "I01",
+      "stance": "challenges",
+      "anchor": "16:02–16:20",
+      "quote": "We use SSO and guests come in fine, they get the email login instead."
+    }
+  ],
+  "links": {
+    "discussion": "Invite recovery research",
+    "outcome": "Invite recovery"
+  }
+}

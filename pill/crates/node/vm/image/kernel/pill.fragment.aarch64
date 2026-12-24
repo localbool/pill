@@ -1,0 +1,4 @@
+# arm64 only (make-config.sh adds it to pill.fragment): the generic PCI host
+# bridge of a device tree, which Virtualization.framework and cloud-hypervisor
+# describe. x86 finds PCI by itself.
+CONFIG_PCI_HOST_GENERIC=y

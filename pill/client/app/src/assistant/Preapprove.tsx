@@ -1,0 +1,224 @@
+// Pre-approve: someone on one line before they write, in the kit's sheet (a
+// centred window on the desktop, a sheet from the foot on the phone; R3). The
+// line comes first (never every line, and never one that reaches only you,
+// where no contact is reached), then a handle that line takes, or a name alone,
+// which grants nothing until their first message is confirmed. Then Access with
+// the table that compares Read only with Trusted, Where it runs (its heading and
+// Manage in Places on one row), Expires and Note, and in the sheet's foot Cancel
+// and Pre-approve. Three groups, told apart by a rule above Access and above
+// Where it runs, never by a wrapper: the fields stay the form's own children.
+
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { Ic, str } from "../ui";
+import { phone } from "../route";
+import { Sheet } from "../kit/Sheet";
+import { useAs } from "./Assistant";
+import { act } from "./data";
+import { EXPIRY_OPTIONS, HANDLE_FIELD, accessArg, capsOf, handleRefusal, normalHandle, seedFineTune } from "./logic";
+import type { CapKey, CapValue, Caps, Choice } from "./logic";
+import { AccessChoice, PLACES_WORDS, WhereItRuns, noHandleWords, placesReady, say } from "./parts";
+import { useSelfOnly } from "./Lines";
+
+const [open, setOpen] = createSignal(false, { ownedWrite: true });
+export function openPreapprove(): void {
+  setOpen(true);
+}
+
+export function PreapproveDialog(): JSX.Element {
+  // The foot only with a channel to pre-approve on: with none, the sheet draws no foot (and no rule above one). One
+  // memo, so the Sheet's two reads of `foot` (whether, then what) get the same buttons.
+  const foot = createMemo(() => (any() ? <Foot /> : undefined));
+  return (
+    <Sheet
+      open={open()}
+      title="Pre-approve"
+      class="apd"
+      onClose={() => setOpen(false)}
+      // The handle, never on a phone (its keyboard would cover the form); Close when no channel reaches other people.
+      // `any()` is read when the sheet takes the focus, after the form has said whether a channel reaches other people:
+      // with none, no handle field is drawn and the focus goes to Close (the Sheet's own `.u-sheet-x`).
+      initialFocus={phone() || !any() ? undefined : "input[name=handle]"}
+      foot={foot()}
+    >
+      <Form />
+    </Sheet>
+  );
+}
+
+const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+const [can, setCan] = createSignal(true, { ownedWrite: true });
+const [any, setAny] = createSignal(true, { ownedWrite: true });
+
+/** Cancel, then Pre-approve, which sends the form; with no channel to pre-approve on there is no foot, and Close alone. */
+function Foot(): JSX.Element {
+  return (
+    <>
+      <button type="button" class="btn ghost" onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+      <button type="submit" form="ap-form" class="btn pri" disabled={busy() || !can()}>
+        Pre-approve
+      </button>
+    </>
+  );
+}
+
+/** The form, on the channels that reach other people; with none (only your own, as WhatsApp's), only why, and Close. */
+function Form(): JSX.Element {
+  const ctx = useAs();
+  const selfOnly = useSelfOnly();
+  const lines = createMemo(() => ctx.d.channels().map((c) => str(c.name)).filter((n) => !selfOnly(n)));
+  createEffect(
+    () => lines().length > 0,
+    (has) => void setAny(has),
+  );
+  return (
+    <Show
+      when={lines().length > 0}
+      fallback={
+        <div class="apf" data-empty="">
+          <p class="aq">None of your channels reach other people.</p>
+        </div>
+      }
+    >
+      <Fields lines={lines()} />
+    </Show>
+  );
+}
+
+function Fields(props: { lines: string[] }): JSX.Element {
+  const ctx = useAs();
+  const lines = () => props.lines;
+  const [line, setLine] = createSignal("");
+  const chosen = () => (lines().includes(line()) ? line() : lines()[0] || "");
+  const kind = () => ctx.handleKind(chosen());
+  const field = () => HANDLE_FIELD[kind()];
+  const [handle, setHandle] = createSignal("");
+  const [name, setName] = createSignal("");
+  const [note, setNote] = createSignal("");
+  const [tier, setTier] = createSignal<Choice>("read_only");
+  const [caps, setCaps] = createSignal<Caps>(capsOf("read_only"));
+  const [runs, setRuns] = createSignal<string | null>(null);
+  const [expiry, setExpiry] = createSignal("7d");
+  const [why, setWhy] = createSignal("");
+  const target = () => runs() ?? ctx.safe();
+  // Places loading, failed or none: Pre-approve is off until Where it runs can be answered.
+  const placesLoading = () => !ctx.d.workspace();
+  createEffect(
+    () => placesReady(ctx.groups(), placesLoading()),
+    (ok) => void setCan(ok),
+  );
+  const nameOnly = () => !handle().trim() && !!name().trim();
+  const pickTier = (t: Choice) => {
+    setCaps(t === "custom" ? seedFineTune(tier(), caps()) : capsOf(t));
+    setTier(t);
+  };
+  const pickLine = (l: string) => {
+    setLine(l);
+    setWhy("");
+    // A handle the new channel can't take is cleared, not carried over.
+    const h = handle().trim();
+    if (h && !normalHandle(ctx.handleKind(l), h)) setHandle("");
+  };
+  const submit = async () => {
+    const h = handle().trim();
+    const n = name().trim();
+    // The channel as sent, and its name: the list, or the choice, may change while the hub answers.
+    const l = chosen();
+    const k = kind();
+    const on = ctx.label(l);
+    if (!l) return void setWhy("Choose a channel.");
+    if (!h && !n) return void setWhy(noHandleWords(k));
+    if (h && !normalHandle(k, h)) return void setWhy(handleRefusal(k));
+    if (!target()) return void setWhy(PLACES_WORDS.unset);
+    const ms = EXPIRY_OPTIONS.find((o) => o[0] === expiry())?.[2] ?? null;
+    setBusy(true);
+    const out = await act("assistant.contact.preapprove", {
+      line: l,
+      ...(h ? { handle: h } : {}),
+      ...(n ? { name_hint: n } : {}),
+      ...(note().trim() ? { note: note().trim() } : {}),
+      ...(ms ? { expires_at: Date.now() + ms } : {}),
+      access: accessArg(tier(), caps()),
+      runs_at: target(),
+    });
+    setBusy(false);
+    if (!out.ok) {
+      // Only under the channel it was sent on: with another chosen since, that channel's refusal is not this one's.
+      if (chosen() === l) setWhy(out.reason);
+      return;
+    }
+    setOpen(false);
+    say(`Pre-approved ${n || normalHandle(k, h)?.address || h} on ${on}`);
+  };
+  return (
+    <form
+      class="apf"
+      id="ap-form"
+      novalidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy()) void submit();
+      }}
+    >
+      <div class="afld" data-f="line">
+        <span id="ap-ll">Channel</span>
+        <SegmentedControl class="aseg" aria-labelledby="ap-ll" value={chosen()} onValueChange={(v: string | null) => v && pickLine(v)}>
+          <For each={lines()}>{(l) => <SegmentedControlItem value={l} data-l={ctx.label(l)}><span class="asegl">{ctx.label(l)}</span></SegmentedControlItem>}</For>
+        </SegmentedControl>
+      </div>
+      <div class="atwo">
+        <label class="afld" data-f="handle">
+          <span>{field().label}</span>
+          <input
+            class="ainp"
+            name="handle"
+            type={field().type}
+            inputmode={field().inputmode as "text"}
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder={field().placeholder}
+            value={handle()}
+            onInput={(e) => (setHandle(e.currentTarget.value), setWhy(""))}
+          />
+        </label>
+        <label class="afld" data-f="name">
+          <span>Name</span>
+          <input class="ainp" name="name" type="text" autocomplete="off" value={name()} onInput={(e) => (setName(e.currentTarget.value), setWhy(""))} />
+        </label>
+      </div>
+      <Show when={nameOnly()}>
+        <div class="asafe" data-f="safe">
+          <Ic i="i-shield" class="ic" />
+          <span>Anyone can say they're {name().trim()}. Their first message waits for your OK.</span>
+        </div>
+      </Show>
+      <div class="afld" data-f="access">
+        <span>Access when they text</span>
+        <AccessChoice name="ap-tier" label="Access when they text" tier={tier()} caps={caps()} who="them" onTier={pickTier} onCap={(k: CapKey, v: CapValue) => void setCaps((c) => ({ ...c, [k]: v }))} />
+      </div>
+      <div class="afld" data-f="place">
+        <WhereItRuns compact name="ap-place" value={target()} groups={ctx.groups()} loading={placesLoading()} onPick={(v) => void setRuns(v)} />
+      </div>
+      <div class="afld" data-f="expires">
+        <span id="ap-el">Expires</span>
+        <SegmentedControl class="aseg" aria-labelledby="ap-el" value={expiry()} onValueChange={(v: string | null) => v && setExpiry(v)}>
+          <For each={EXPIRY_OPTIONS}>{(o) => <SegmentedControlItem value={o[0]}>{o[1]}</SegmentedControlItem>}</For>
+        </SegmentedControl>
+      </div>
+      <label class="afld" data-f="note">
+        <span>Note</span>
+        <input class="ainp" name="note" type="text" autocomplete="off" placeholder="Optional" value={note()} onInput={(e) => setNote(e.currentTarget.value)} />
+      </label>
+      <Show when={why()}>
+        <p class="aerr" role="alert">
+          {why()}
+        </p>
+      </Show>
+    </form>
+  );
+}

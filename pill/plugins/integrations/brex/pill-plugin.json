@@ -1,0 +1,179 @@
+{
+  "spec": 1,
+  "id": "dev.pill.brex",
+  "name": "Brex",
+  "aliases": [
+    "corporate cards",
+    "expense management",
+    "spend management",
+    "bill pay"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Company cards, expenses, reimbursements and bills",
+  "about": "Reviews card spend, expenses, reimbursements, budgets and bills, and handles receipts, memos and approvals.",
+  "tags": [
+    "brex",
+    "cards",
+    "expenses",
+    "spend",
+    "reimbursements",
+    "receipts",
+    "memos",
+    "budgets",
+    "spend-limits",
+    "bills",
+    "approvals",
+    "travel"
+  ],
+  "setup_url": "https://developer.brex.com/docs/mcp",
+  "setup_note": "Sign in to Brex and approve the access asked for. An admin must first turn on the Brex in AI assistants beta.",
+  "setup_steps": [
+    {
+      "text": "An account or card admin accepts the Developer API agreement under Settings, Developer, then turns on Brex in AI assistants under Settings, Beta features."
+    },
+    {
+      "text": "Press Connect and sign in to Brex in the browser."
+    },
+    {
+      "text": "Approve the access Brex lists. A Read-only profile asks only to read; a Standard profile also asks to act on expenses, cards, spend limits, bills and accounting fields."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Brex runs this server itself. What an agent reads or changes through it is sent to Brex, as it would be from Brex's own apps."
+    },
+    {
+      "title": "Beta server",
+      "text": "Brex marks this server as beta: its tools may change, and some need Brex products your account may not have, such as Bill Pay or Brex Travel."
+    },
+    {
+      "title": "Your Brex permissions apply",
+      "text": "An agent sees and changes only what the signed-in person may in Brex. Approvals act as that person, and a card or spend limit it creates is real."
+    },
+    {
+      "title": "Revoke from Brex",
+      "text": "See and revoke connected sessions under Settings, Personal settings, Connected integrations in the Brex dashboard."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "accounting_finance",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://api.brex.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": [
+          "offline_access",
+          "users.readonly",
+          "departments.readonly",
+          "locations.readonly",
+          "titles.readonly",
+          "cost_centers.readonly",
+          "legal_entities.readonly",
+          "companies.readonly",
+          "cards.readonly",
+          "budgets.readonly",
+          "travel.trips.readonly",
+          "expenses.card.readonly",
+          "accounts.cash.readonly",
+          "vendors.readonly",
+          "accounting.integration.read",
+          "accounting.record.read",
+          "fields.read",
+          "field_values.read",
+          "tasks.readonly",
+          "billing_groups.readonly"
+        ],
+        "standard": [
+          "offline_access",
+          "users.readonly",
+          "departments.readonly",
+          "locations.readonly",
+          "titles.readonly",
+          "cost_centers.readonly",
+          "legal_entities.readonly",
+          "companies.readonly",
+          "cards.readonly",
+          "budgets.readonly",
+          "travel.trips.readonly",
+          "expenses.card.readonly",
+          "accounts.cash.readonly",
+          "vendors.readonly",
+          "accounting.integration.read",
+          "accounting.record.read",
+          "fields.read",
+          "field_values.read",
+          "tasks.readonly",
+          "billing_groups.readonly",
+          "expenses.card",
+          "expenses.bill",
+          "cards",
+          "budgets",
+          "accounting.record.write",
+          "fields.write",
+          "field_values.write"
+        ]
+      },
+      "read_only_enforcement": "both",
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Brex (hosted): review card spend, expenses, reimbursements, budgets and bills; handle receipts, memos and approvals.",
+    "recommend_when": "Use when the member's company runs cards and expenses on Brex: card spend, expenses missing receipts or memos, reimbursements, spend limits, bills and approvals waiting on the member. Not for bank balances (Mercury), Ramp cards (Ramp) or the general ledger (Xero, QuickBooks).",
+    "capability_tags": [
+      "spend",
+      "cards",
+      "expenses",
+      "reimbursements",
+      "approvals"
+    ],
+    "quick_examples": [
+      "list_expenses: card expenses from the last 14 days missing a receipt or memo",
+      "brex-analytics: top merchants by card spend this quarter",
+      "get_required_documentation: what policy still needs on a flagged expense"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Brex.",
+      "Approving or rejecting expenses and reimbursements acts as the signed-in reviewer, and rejecting a card expense asks the cardholder to repay: show the expense, amount and person and confirm first.",
+      "create_*_card, cancel_card and create_spend_limit issue or end real cards and limits; cancel_card can't be undone. Name the person, limit and amount and confirm each call.",
+      "Brex never returns card numbers, CVVs or expiry dates over this server: never ask for them."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.brex.com",
+      "accounts-api.brex.com"
+    ]
+  }
+}

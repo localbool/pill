@@ -1,0 +1,36 @@
+{
+  "spec": 2,
+  "template_id": "customer_support.escalations",
+  "template_version": "1.0.0",
+  "niche": "customer_support",
+  "title": "Escalations",
+  "icon": "inbox",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "handoffs",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "cases",
+      "contract": "comms.inbox@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "tasks",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "customer_support.sla_escalation",
+  "summary": "Shift handoffs awaiting acceptance, accepted or waiting externally, with the last confirmed owner, next promised update and service deadline."
+}

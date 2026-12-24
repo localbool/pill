@@ -1,0 +1,34 @@
+# release-sign.pill.dev, for the tailnet alone, in front of pill-release-sign
+# (pill-release-sign.service.example), which listens on this machine's
+# loopback and answers this host name only.
+#
+# An example: nothing installs it. Before it is used:
+# - TAILNET_ADDRESS is this machine's own tailnet address (`tailscale ip -4`),
+#   and release-sign.pill.dev's DNS record is that address. Listening on it,
+#   and on no other, is what keeps the console off every other network.
+# - The certificate is had by DNS (the site is not on the internet to be asked
+#   over HTTP): a Caddy built with the DNS provider's module, its token in the
+#   service's environment and never here.
+# - The host name is part of every key enrolled on it. Another name later is
+#   another site, and every key is enrolled again.
+
+release-sign.pill.dev {
+	bind TAILNET_ADDRESS
+
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+
+	# The tailnet's own ranges, should the address above ever be wrong.
+	@outside not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+	abort @outside
+
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Host, Origin and Sec-Fetch-Site go through as the browser sent them:
+	# pill-release-sign checks each.
+	reverse_proxy 127.0.0.1:7440 {
+		health_uri /healthz
+		health_interval 30s
+	}
+}

@@ -1,0 +1,292 @@
+{
+  "spec": 1,
+  "id": "dev.pill.vdirsyncer",
+  "name": "vdirsyncer",
+  "display_name": "Calendar & Contacts",
+  "aliases": [
+    "CalDAV",
+    "CardDAV",
+    "iCal",
+    "iCloud Calendar",
+    "Google Calendar"
+  ],
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Events and contacts from iCloud, Google and more",
+  "about": "Keeps a local copy in sync both ways, so new events and contact changes reach every device.",
+  "tags": [
+    "calendar",
+    "contacts",
+    "caldav",
+    "carddav",
+    "events",
+    "address-book",
+    "appointments",
+    "schedule",
+    "meetings",
+    "sync"
+  ],
+  "setup_url": "https://vdirsyncer.pimutils.org/en/stable/tutorial.html",
+  "setup_note": "Choose where your calendars and contacts live, then sign in. With Google, a browser opens twice on the machine this runs on: approve Calendar, then Contacts.",
+  "category": "everyday_personal",
+  "tier": "open_source_cli",
+  "license": "BSD-3-Clause",
+  "upstream_repo": "https://github.com/pimutils/vdirsyncer",
+  "binary_name": "vdirsyncer",
+  "install": {
+    "strategy": "uv",
+    "version": "0.21.0",
+    "package_spec": "vdirsyncer[google]",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "vdirsyncer",
+    "os_support": ["macos", "linux"],
+    "blocked_flags": [{ "flag": "-c" }, { "flag": "--config" }, { "flag": "-v" }, { "flag": "--verbosity" }],
+    "normalize_blocked_flags": true,
+    "execution_locality": "any_node",
+    "capability_tiers": ["standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default",
+    "seed_files": [
+      {
+        "path": "config/vdirsyncer/config",
+        "providers": ["icloud", "fastmail"],
+        "env": "VDIRSYNCER_CONFIG",
+        "mode": "template",
+        "overwrite": true,
+        "content": "# Written by Pill from this profile's sign-in, again before every run.\n# No secret is ever in this file: printenv hands it over from the run's own environment.\n[general]\nstatus_path = \"{{data_dir}}/status/\"\n\n[pair calendars]\na = \"calendars_local\"\nb = \"calendars_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"color\", \"displayname\"]\n\n[storage calendars_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/calendars/\"\nfileext = \".ics\"\n\n[storage calendars_remote]\ntype = \"caldav\"\nurl = \"{{preset.caldav_url}}\"\nusername = \"{{field.email}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n\n[pair contacts]\na = \"contacts_local\"\nb = \"contacts_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"displayname\"]\n\n[storage contacts_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/contacts/\"\nfileext = \".vcf\"\n\n[storage contacts_remote]\ntype = \"carddav\"\nurl = \"{{preset.carddav_url}}\"\nusername = \"{{field.email}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n"
+      },
+      {
+        "path": "config/vdirsyncer/config",
+        "providers": ["nextcloud"],
+        "env": "VDIRSYNCER_CONFIG",
+        "mode": "template",
+        "overwrite": true,
+        "content": "# Written by Pill from this profile's sign-in, again before every run.\n# No secret is ever in this file: printenv hands it over from the run's own environment.\n[general]\nstatus_path = \"{{data_dir}}/status/\"\n\n[pair calendars]\na = \"calendars_local\"\nb = \"calendars_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"color\", \"displayname\"]\n\n[storage calendars_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/calendars/\"\nfileext = \".ics\"\n\n[storage calendars_remote]\ntype = \"caldav\"\nurl = \"{{field.server|trim_end_slash}}/remote.php/dav/\"\nusername = \"{{field.username}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n\n[pair contacts]\na = \"contacts_local\"\nb = \"contacts_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"displayname\"]\n\n[storage contacts_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/contacts/\"\nfileext = \".vcf\"\n\n[storage contacts_remote]\ntype = \"carddav\"\nurl = \"{{field.server|trim_end_slash}}/remote.php/dav/\"\nusername = \"{{field.username}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n"
+      },
+      {
+        "path": "config/vdirsyncer/config",
+        "providers": ["custom"],
+        "env": "VDIRSYNCER_CONFIG",
+        "mode": "template",
+        "overwrite": true,
+        "content": "# Written by Pill from this profile's sign-in, again before every run.\n# No secret is ever in this file: printenv hands it over from the run's own environment.\n[general]\nstatus_path = \"{{data_dir}}/status/\"\n\n[pair calendars]\na = \"calendars_local\"\nb = \"calendars_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"color\", \"displayname\"]\n\n[storage calendars_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/calendars/\"\nfileext = \".ics\"\n\n[storage calendars_remote]\ntype = \"caldav\"\nurl = \"{{field.caldav_url}}\"\nusername = \"{{field.username}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n{{#if field.carddav_url}}\n[pair contacts]\na = \"contacts_local\"\nb = \"contacts_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"displayname\"]\n\n[storage contacts_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/contacts/\"\nfileext = \".vcf\"\n\n[storage contacts_remote]\ntype = \"carddav\"\nurl = \"{{field.carddav_url}}\"\nusername = \"{{field.username}}\"\npassword.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_PASSWORD\"]\n{{/if}}"
+      },
+      {
+        "path": "config/vdirsyncer/config",
+        "providers": ["google"],
+        "env": "VDIRSYNCER_CONFIG",
+        "mode": "template",
+        "overwrite": true,
+        "content": "# Written by Pill from this profile's sign-in, again before every run.\n# No secret is ever in this file: printenv hands it over from the run's own environment.\n[general]\nstatus_path = \"{{data_dir}}/status/\"\n\n[pair calendars]\na = \"calendars_local\"\nb = \"calendars_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"color\", \"displayname\"]\n\n[storage calendars_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/calendars/\"\nfileext = \".ics\"\n\n[storage calendars_remote]\ntype = \"google_calendar\"\ntoken_file = \"{{data_dir}}/google_calendar_token\"\nclient_id = \"{{field.client_id}}\"\nclient_secret.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_GOOGLE_CLIENT_SECRET\"]\n\n[pair contacts]\na = \"contacts_local\"\nb = \"contacts_remote\"\ncollections = [\"from b\"]\nimplicit = \"create\"\nmetadata = [\"displayname\"]\n\n[storage contacts_local]\ntype = \"filesystem\"\npath = \"{{data_dir}}/contacts/\"\nfileext = \".vcf\"\n\n[storage contacts_remote]\ntype = \"google_contacts\"\ntoken_file = \"{{data_dir}}/google_contacts_token\"\nclient_id = \"{{field.client_id}}\"\nclient_secret.fetch = [\"command\", \"printenv\", \"VDIRSYNCER_GOOGLE_CLIENT_SECRET\"]\n"
+      }
+    ]
+  },
+  "auth": {
+    "providers_label": "Provider",
+    "providers": [
+      {
+        "id": "icloud",
+        "name": "iCloud",
+        "note": "With an app-specific password",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "email",
+            "label": "Apple Account email",
+            "type": "email",
+            "placeholder": "you@icloud.com",
+            "pattern": "[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,8}"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "password",
+            "env": "VDIRSYNCER_PASSWORD",
+            "label": "App-specific password",
+            "create_url": "https://account.apple.com",
+            "create_note": "Under Sign-In and Security, choose App-Specific Passwords.",
+            "placeholder": "xxxx-xxxx-xxxx-xxxx"
+          }
+        ],
+        "preset": {
+          "caldav_url": "https://caldav.icloud.com",
+          "carddav_url": "https://contacts.icloud.com"
+        },
+        "test_args": ["--version"]
+      },
+      {
+        "id": "google",
+        "name": "Google",
+        "note": "With your own Google Cloud app",
+        "flow": "oauth_pkce",
+        "fields": [
+          {
+            "name": "client_id",
+            "label": "OAuth client ID",
+            "pattern": "[0-9]+(-[A-Za-z0-9_-]+)?\\.apps\\.googleusercontent\\.com",
+            "code": true,
+            "create_url": "https://console.cloud.google.com/apis/credentials",
+            "create_label": "Create an OAuth client",
+            "create_note": "Turn on the CalDAV and CardDAV APIs, then create a Desktop app client. Publish the app, or Google signs you out after 7 days. A browser opens twice on the machine this runs on: approve Calendar, then Contacts.",
+            "placeholder": "1234567890-abc123.apps.googleusercontent.com"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "client_secret",
+            "env": "VDIRSYNCER_GOOGLE_CLIENT_SECRET",
+            "label": "OAuth client secret",
+            "create_url": "https://console.cloud.google.com/apis/credentials"
+          }
+        ],
+        "oauth": {
+          "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+          "token_url": "https://oauth2.googleapis.com/token",
+          "client_id": "{client_id}",
+          "scopes": {
+            "standard": [
+              "https://www.googleapis.com/auth/calendar",
+              "https://www.googleapis.com/auth/carddav"
+            ]
+          }
+        },
+        "login_args": ["discover", "--no-list"],
+        "test_args": ["--version"]
+      },
+      {
+        "id": "fastmail",
+        "name": "Fastmail",
+        "note": "With an app password",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "email",
+            "label": "Email address",
+            "type": "email",
+            "placeholder": "you@fastmail.com",
+            "pattern": "[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,8}"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "password",
+            "env": "VDIRSYNCER_PASSWORD",
+            "label": "App password",
+            "create_url": "https://app.fastmail.com/settings/security/integrations",
+            "create_note": "Under Privacy & Security, Integrations, choose New app password. Give it access to calendars and contacts."
+          }
+        ],
+        "preset": {
+          "caldav_url": "https://caldav.fastmail.com",
+          "carddav_url": "https://carddav.fastmail.com"
+        },
+        "test_args": ["--version"]
+      },
+      {
+        "id": "nextcloud",
+        "name": "Nextcloud",
+        "note": "With an app password",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "server",
+            "label": "Server address",
+            "type": "url",
+            "placeholder": "https://cloud.example.com",
+            "pattern": "https://[A-Za-z0-9._~:/?#\\[\\]!$&'()*+,;=%@-]+"
+          },
+          {
+            "name": "username",
+            "label": "Username",
+            "pattern": "[^\"\\\\{}\\x00-\\x1f\\x7f]{1,128}"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "password",
+            "env": "VDIRSYNCER_PASSWORD",
+            "label": "App password",
+            "create_url": "https://{server}/settings/user/security",
+            "create_note": "Under Devices & sessions, choose Create new app password."
+          }
+        ],
+        "test_args": ["--version"]
+      },
+      {
+        "id": "custom",
+        "name": "Another server",
+        "note": "With its address and password",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "caldav_url",
+            "label": "Calendar address",
+            "type": "url",
+            "placeholder": "https://dav.example.com/calendars/you/",
+            "pattern": "https://[A-Za-z0-9._~:/?#\\[\\]!$&'()*+,;=%@-]+",
+            "hint": "Your server's CalDAV address."
+          },
+          {
+            "name": "carddav_url",
+            "label": "Contacts address",
+            "type": "url",
+            "placeholder": "https://dav.example.com/contacts/you/",
+            "pattern": "https://[A-Za-z0-9._~:/?#\\[\\]!$&'()*+,;=%@-]+",
+            "hint": "Your server's CardDAV address.",
+            "required": false
+          },
+          {
+            "name": "username",
+            "label": "Username",
+            "pattern": "[^\"\\\\{}\\x00-\\x1f\\x7f]{1,128}"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "password",
+            "env": "VDIRSYNCER_PASSWORD",
+            "label": "Password"
+          }
+        ],
+        "test_args": ["--version"]
+      }
+    ]
+  },
+  "permissions": {
+    "network": [
+      "*.icloud.com",
+      "caldav.fastmail.com",
+      "carddav.fastmail.com",
+      "apidata.googleusercontent.com",
+      "www.googleapis.com",
+      "accounts.google.com",
+      "oauth2.googleapis.com"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "vdirsyncer: two-way sync of CalDAV calendars and CardDAV contacts to local .ics/.vcf folders.",
+    "recommend_when": "Use to read or change the member's calendars and contacts (iCloud, Google, Fastmail, Nextcloud): syncs both ways into local .ics and .vcf files to check schedules, add events or update contacts. Not for email.",
+    "capability_tags": ["calendar", "contacts", "caldav", "carddav", "sync", "events", "schedule"],
+    "quick_examples": ["vdirsyncer discover --no-list", "vdirsyncer sync", "vdirsyncer showconfig", "vdirsyncer metasync"],
+    "safety_notes": [
+      "sync is two-way: local deletions reach the server. Check the folders before syncing.",
+      "discover makes a local folder for each calendar and address book on the server, never the other way: a folder you add under data/ is not synced. Create a new calendar at the provider, then run discover again.",
+      "showconfig prints where this profile's calendars/ and contacts/ folders are. It shows how each secret is fetched, never the secret.",
+      "When contacts fail, calendars still sync alone: vdirsyncer sync calendars.",
+      "An item changed on both sides stops with a conflict. To keep the server's version, ask the member, delete the local file, then sync.",
+      "Never answer \"was completely emptied\" with --force-delete: it can delete everything on both sides. Ask the member first.",
+      "Google signs in at a browser on the machine this runs on, once for calendars and once for contacts. An app left in Testing is signed out after 7 days: delete the two token files showconfig names, then the member signs in again.",
+      "Pill rewrites the config before every run. -c, --config, -v and --verbosity are blocked."
+    ]
+  },
+  "subcategory": "mail_calendar"
+}

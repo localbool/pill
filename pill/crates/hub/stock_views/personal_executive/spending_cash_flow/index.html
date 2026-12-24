@@ -1,0 +1,922 @@
+<main class="u-page pe" id="pe" data-layout="full" data-view="spending_cash_flow">
+<header class="pe-top" id="pe-top"><div class="pe-lede"><button type="button" class="u-btn quiet pe-period" id="pe-period"></button><div class="pe-src"><span id="pe-src-t"></span><button type="button" class="u-btn quiet" id="pe-csv">Export CSV</button></div></div><div class="pe-kpis" id="pe-kpis" role="group" aria-label="Summary"></div></header>
+<div class="pe-tool"><div id="pe-filter"></div></div>
+<div class="pe-split" id="pe-split"><section class="u-split-list pe-list" id="pe-list" aria-label="Spending & Cash Flow"><div class="pe-attn" id="pe-attn" role="status" hidden></div><div class="pe-rows" id="pe-rows" role="listbox" aria-label="Spending & Cash Flow"></div></section><aside class="u-split-detail u-insp pe-insp" id="pe-insp" aria-label="Selected"></aside></div>
+</main>
+<style>
+/* Page: one summary line, one toolbar, then the list and its inspector filling the frame. Tone steps and space part
+   things, never boxes; every control is a pill; a state is a word. The kit's .u-insp-* draw the side panel. */
+.u-page.pe { gap: 0; padding-bottom: 0; }
+.pe-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px 40px; padding: 2px 4px 14px; }
+.pe-kpis { display: flex; flex-wrap: wrap; gap: 14px 40px; min-width: 0; }
+.pe-kpi { display: flex; flex-direction: column; align-items: flex-start; margin: -6px -10px; padding: 6px 10px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font: 400 13px/18px var(--u-sans); text-align: start; }
+button.pe-kpi { cursor: pointer; }
+button.pe-kpi:hover .pe-kpi-l, button.pe-kpi[aria-pressed="true"] .pe-kpi-l { color: var(--u-text); }
+button.pe-kpi:focus-visible { background: var(--u-panel); }
+.pe-kpi-v { margin: 1px 0; color: var(--u-text); font: 500 20px/26px var(--u-sans); letter-spacing: -0.01em; white-space: nowrap; }
+.pe-kpi-s { font-size: 12px; line-height: 16px; }
+/* Money: the currency said small and quiet before its figure, the same everywhere. */
+.pe-cur, .pe-per { color: var(--u-text-2); font-size: 12px; line-height: 1; font-weight: 400; letter-spacing: 0; }
+/* Where the rows come from. */
+.pe-src { display: grid; grid-auto-flow: column; align-items: center; justify-items: end; gap: 0 4px; margin-inline-start: auto; color: var(--u-text-2); font: 400 12px/18px var(--u-sans); }
+.pe-src > .u-btn { grid-row: 1 / 3; margin-inline-start: 8px; }
+.pe-src > #pe-src-t { grid-column: 1; grid-row: 1 / 3; }
+.pe-src > .pe-connect { grid-column: 1; grid-row: 2; }
+.pe-src > .pe-connect:not([hidden]) ~ #pe-src-t { grid-row: 1; }
+.pe-src > [hidden] { display: none; }
+
+/* Toolbar: what is shown on the left; finding, narrowing, ordering and taking it out on the right. */
+.pe-tool { position: sticky; top: 0; z-index: 3; background: var(--u-ground); }
+.pe-tool .u-filterbar { gap: 0 4px; }
+.pe-tool .u-filterbar-tabs { order: -1; gap: 22px; margin: 0 auto 0 4px; }
+.pe-tool .u-filterbar-tab { min-height: max(var(--u-tap), 42px); }
+.pe-tool .u-filterbar-tab > .u-num { font-family: var(--u-sans); }
+.pe-tool .u-filterbar-tab:focus-visible { border-radius: 8px 8px 0 0; background: var(--u-panel); }
+.pe-tool .u-filterbar-q { flex: 0 1 220px; min-width: 128px; max-width: none; }
+.pe-tool .u-filterbar-q > .u-input { border: 0; border-radius: var(--u-r-pill); background: var(--u-panel); padding-inline-end: 32px; text-overflow: ellipsis; }
+.pe-tool .u-filterbar-q > .u-input:hover, .pe-tool .u-filterbar-q > .u-input:focus { background: var(--u-step); }
+.pe-tool .u-filterbar-q > .u-filterbar-kbd { border: 0; font-family: var(--u-sans); }
+.pe-tool .u-filterbar-count { display: none; }
+.pe-tool .u-btn { gap: 4px; padding: 0 11px; }
+.pe-tool .u-btn[data-on="true"] { background: var(--u-panel); color: var(--u-text); }
+.u-btn.quiet { color: var(--u-text-2); }
+.u-btn.quiet:hover { color: var(--u-text); }
+.u-btn:focus-visible { background: var(--u-step); color: var(--u-text); }
+.u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); color: var(--u-ground); }
+.pe-split { border-top: 1px solid var(--u-rule); }
+
+/* The one decision, first in the list: its words, two calm actions. */
+.pe-attn { display: flex; align-items: center; gap: 2px 12px; min-width: 0; padding: 10px 0 0 14px; }
+.pe-attn[hidden] { display: none; }
+.pe-attn-k { flex: none; color: var(--u-text); font: 600 13px/20px var(--u-sans); }
+.pe-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.pe-attn-a { display: flex; margin-inline-start: auto; flex: none; }
+
+/* List: headings by time, then rows. A leading column holds when, the middle what, the end how much. */
+.pe-list { padding: 0 16px 32px 0; }
+.pe-rows { display: flex; flex-direction: column; padding-top: 8px; }
+.pe-grp { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; padding: 26px 14px 8px; color: var(--u-text); font: 600 15px/20px var(--u-sans); }
+.pe-grp:first-child { padding-top: 12px; }
+.pe-grp-s { color: var(--u-text-2); font: 400 13px/18px var(--u-sans); }
+.pe-grp[data-level="2"] { padding: 14px 14px 4px; color: var(--u-text-2); font: 500 13px/18px var(--u-sans); }
+.pe-grp[data-level="1"] + .pe-grp[data-level="2"] { padding-top: 2px; }
+.pe-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 16px; padding: 10px 14px; border-radius: 12px; cursor: pointer; }
+.pe-row[data-lead] { grid-template-columns: 44px minmax(0, 1fr) auto; }
+@media (hover: hover) { .pe-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); } }
+.pe-row[aria-selected="true"] { background: var(--u-panel); }
+.pe-row:focus-visible { background: var(--u-step); }
+.pe-lead, .pe-rm, .pe-rc { position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pe-rc { align-items: flex-end; max-width: 46cqi; text-align: end; }
+.pe-lead-n, .pe-rt, .pe-amt { color: var(--u-text); font: 500 15px/20px var(--u-sans); }
+.pe-lead-n, .pe-amt:has(> .pe-cur) { white-space: nowrap; }
+.pe-rt, .pe-amt { overflow-wrap: break-word; }
+.pe-lead-s, .pe-rs, .pe-when, .pe-after { color: var(--u-text-2); font: 400 13px/18px var(--u-sans); }
+.pe-lead-s, .pe-when { white-space: nowrap; }
+.pe-rs, .pe-after { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+/* In a row the currency keeps to its own column and the figures to theirs, digit under digit. */
+.pe-row .pe-amt { display: flex; align-items: baseline; justify-content: flex-end; }
+.pe-row .pe-amt > .pe-cur { margin-inline-end: auto; padding-inline-end: 8px; }
+.pe-row .pe-amt > .pe-per { width: 26px; text-align: start; }
+.pe-amt[data-muted] { color: var(--u-text-2); font-weight: 400; }
+.pe-when:only-child { line-height: 20px; }
+.pe-when[data-strong] { color: var(--u-text); font-weight: 500; }
+.pe-after { grid-column: 1 / -1; margin-top: 6px; }
+.pe-row[data-lead] > .pe-after { grid-column: 2 / -1; }
+.pe-after strong { color: var(--u-fault); font-weight: 600; }
+.pe-none { padding: 28px 14px; color: var(--u-text-2); }
+.pe-row, button.pe-kpi { transition: background-color 0.12s ease-out; }
+@media (prefers-reduced-motion: reduce) { .pe-row, button.pe-kpi { transition: none; } }
+
+/* Words, never dots or filled badges: a state is told by its word and its weight. */
+.pe-tok { color: var(--u-text-2); font-weight: 500; white-space: nowrap; }
+.pe-tok[data-tone="strong"] { color: var(--u-text); }
+.pe-tok[data-tone="fault"] { color: var(--u-fault); }
+
+/* Inspector: what it is, its one figure and its actions stay in view on a desk; the rest reads down. */
+.pe-insp { padding: 0 12px 32px 28px; overflow-x: clip; }
+.pe-ih { position: sticky; top: 0; z-index: 2; gap: 0; padding: 18px 0 20px; background: var(--u-ground); }
+.pe-ihl { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pe-ihl > .pe-more { flex: none; margin: -3px -8px -3px 0; }
+.pe-ih .u-insp-title { min-width: 0; font: 600 20px/26px var(--u-sans); letter-spacing: -0.015em; }
+.pe-ihm { margin-top: 2px; color: var(--u-text-2); font: 400 13px/18px var(--u-sans); }
+.pe-fig { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 14px; color: var(--u-text); font: 500 28px/34px var(--u-sans); letter-spacing: -0.02em; }
+.pe-fig .pe-cur, .pe-fig .pe-per { font-size: 14px; }
+.pe-acts { margin-top: 18px; }
+.pe-call { display: flex; flex-direction: column; gap: 12px; margin: 2px 0 22px; padding-inline-start: 14px; border-inline-start: 2px solid var(--u-text-2); }
+.pe-call-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; color: var(--u-text); font: 600 15px/20px var(--u-sans); }
+.pe-call-h > .pe-tok { font-size: 13px; line-height: 18px; }
+.pe-call-a { display: flex; flex-wrap: wrap; gap: 6px; }
+.pe-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 0; }
+.pe-kv > div { display: contents; }
+.pe-kv dt { color: var(--u-text-2); }
+.pe-kv dd { margin: 0; min-width: 0; color: var(--u-text); overflow-wrap: anywhere; }
+.pe .u-insp-sec { gap: 14px; }
+.pe .u-insp-sec > .u-insp-lab { color: var(--u-text); font: 600 15px/20px var(--u-sans); }
+.pe .u-insp-kv dd { font-size: 14px; }
+.pe .u-insp-kv > [data-wide] { grid-column: 1 / -1; }
+/* History: dates and words in two plain columns, no rail and no marks. */
+.pe .u-timeline { gap: 12px; padding: 0; }
+.pe .u-timeline::before, .pe .u-tl-ev::before { content: none; }
+.pe .u-tl-ev { grid-template-columns: 92px minmax(0, 1fr); column-gap: 16px; padding: 0; }
+.pe .u-tl-at { font: 400 13px/20px var(--u-sans); }
+
+/* Bound, nothing kept yet: one calm line, what comes next, the first step. */
+.pe-empty { display: flex; flex-direction: column; gap: 18px; padding: 40px 14px; }
+.pe-empty-t { margin: 0; color: var(--u-text); font: 600 20px/26px var(--u-sans); letter-spacing: -0.015em; }
+.pe-empty .pe-call-a { margin-top: 4px; }
+/* + Add: labelled fields on tone steps, 16px type where a finger types. */
+.pe-form { display: flex; flex-direction: column; gap: 16px; }
+.pe-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+.pe-field > label { color: var(--u-text-2); font: 500 13px/18px var(--u-sans); }
+.pe-field > .pe-field-s { grid-area: 1 / 2; color: var(--u-text-2); font: 400 12px/18px var(--u-sans); }
+.pe-field > .u-input, .pe-field > .u-select { grid-area: 2 / 1 / 3 / 3; border: 0; border-radius: 12px; background: var(--u-panel); min-height: max(var(--u-tap), 36px); padding: 6px 12px; font-size: var(--u-fs-input); }
+.pe-field > .u-input:hover, .pe-field > .u-select:hover, .pe-field > .u-input:focus, .pe-field > .u-select:focus { background: var(--u-step); }
+.pe-field[data-select]::after { content: "\25BE"; grid-area: 2 / 2; align-self: center; justify-self: end; padding-inline-end: 12px; color: var(--u-text-2); pointer-events: none; }
+.pe-form-err { margin: 0; color: var(--u-fault); font-size: 13px; line-height: 18px; }
+.pe-form-err:empty { display: none; }
+
+/* A narrow frame: the list alone, its toolbar on two lines; an item opens on its own screen with a bar at the top and
+   its actions at the foot. */
+.pe-pbar, .pe-pfoot { display: none; }
+.pe[data-narrow] .pe-kpis { gap: 12px 28px; }
+.pe[data-narrow] .pe-src { justify-items: start; margin: 0; }
+.pe[data-narrow] .pe-split { border-top: 0; }
+.pe[data-narrow] .pe-tool { margin: 0 calc(-1 * var(--u-gutter)); padding: 0 var(--u-gutter) 8px; }
+.pe[data-narrow] .u-filterbar-tabs { flex: 1 0 100%; margin: 0 0 8px; border-bottom: 1px solid var(--u-rule); }
+.pe[data-narrow] .u-filterbar-q { flex: 1 1 128px; }
+.pe[data-narrow] .pe-list { padding-inline-end: 0; }
+.pe[data-narrow] .pe-insp { padding: 0 0 8px; }
+.pe[data-narrow] .pe-ih { position: static; }
+.pe[data-narrow] .pe-ihl .pe-more, .pe[data-narrow] .pe-acts { display: none; }
+.pe[data-narrow] .pe-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.u-page.pe[data-narrow][data-detail] { padding-top: 0; }
+.pe[data-narrow][data-detail] .pe-top, .pe[data-narrow][data-detail] .pe-tool { display: none; }
+.pe[data-narrow] .pe-pbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 4px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.pe[data-narrow] .pe-pfoot { display: flex; flex-wrap: nowrap; }
+.pe[data-narrow] .pe-pfoot > .u-btn { flex: 1 1 0; }
+.pe[data-narrow] .u-insp-link { min-height: 44px; }
+html[data-pointer="coarse"] .pe .u-filterbar-tab { min-width: 44px; justify-content: center; }
+html[data-pointer="coarse"] .pe .u-filterbar-tab:first-child { justify-content: flex-start; }
+/* Little width for the decision: its actions beside its first words, the rest under them. */
+@container u-page (max-width: 640px) {
+  .pe-attn { flex-wrap: wrap; }
+  .pe-attn-a { margin-inline-end: -14px; }
+  .pe-attn-w { order: 2; flex: 1 1 100%; white-space: normal; }
+}
+/* A phone: a count its tab already says is not said twice; what is left leads, and the pointer to Data sources ends. */
+html[data-frame="phone"] .pe:not([data-detail]) .pe-top, html[data-frame="phone"] .pe .pe-src:has(> .pe-connect:not([hidden])) { display: contents; }
+html[data-frame="phone"] .pe .pe-src { display: flex; justify-content: space-between; align-self: stretch; }
+html[data-frame="phone"] .pe .pe-kpis { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 12px 20px; margin: 4px 0 6px; }
+html[data-frame="phone"] .pe .pe-kpi { margin: 0; padding: 0; min-height: 44px; }
+html[data-frame="phone"] .pe .pe-kpi[data-same] { display: none; }
+html[data-frame="phone"] .pe .pe-src > #pe-src-t { order: -1; margin: 6px 0 4px; font: 400 13px/18px var(--u-sans); color: var(--u-text-2); }
+html[data-frame="phone"] .pe .pe-src:has(> .pe-connect:not([hidden])) > #pe-src-t { order: 0; }
+html[data-frame="phone"] .pe .pe-src > .pe-connect { order: 9; padding: 8px 0 24px; font: 400 13px/18px var(--u-sans); color: var(--u-text-2); }
+html[data-frame="phone"] .pe .pe-src > [hidden], html[data-frame="phone"] .pe[data-detail] .pe-src > *, html[data-frame="phone"] .pe #pe-csv { display: none; }
+html[data-frame="phone"] .pe .u-filterbar-tabs { justify-content: space-between; gap: 8px; }
+html[data-frame="phone"] .pe .u-filterbar-tab { gap: 4px; font-size: 14px; }
+html[data-frame="phone"] .pe .pe-tool .u-btn { padding: 0 8px 0 12px; font-size: 14px; }
+html[data-frame="phone"] .pe .pe-attn { padding: 12px 0 0; }
+html[data-frame="phone"] .pe .pe-attn-k { font-size: 15px; }
+html[data-frame="phone"] .pe .pe-attn-w { font-size: 14px; line-height: 20px; }
+html[data-frame="phone"] .pe .pe-list { padding-bottom: 12px; }
+html[data-frame="phone"] .pe .pe-row { column-gap: 12px; margin: 0 -12px; padding: 11px 12px; }
+html[data-frame="phone"] .pe .pe-row[data-lead] { grid-template-columns: 30px minmax(0, 1fr) auto; }
+html[data-frame="phone"] .pe .pe-rs { gap: 0 10px; }
+html[data-frame="phone"] .pe .pe-grp { padding-inline: 0; font-size: 17px; line-height: 22px; }
+html[data-frame="phone"] .pe .pe-grp[data-level="2"] { font-size: 14px; line-height: 20px; }
+html[data-frame="phone"] .pe .pe-fig { font-size: 32px; line-height: 38px; }
+html[data-frame="phone"] .pe .u-insp-kv dd { font-size: 15px; }
+html[data-frame="phone"] .pe .u-insp-kv dt, html[data-frame="phone"] .pe .u-tl-d { font-size: 13px; line-height: 18px; }
+html[data-frame="phone"] .pe .u-tl-ev { grid-template-columns: 92px minmax(0, 1fr); row-gap: 0; }
+/* An item shorter than the screen still keeps its actions at the foot. */
+html[data-frame="phone"], html[data-frame="phone"] body { height: 100%; }
+html[data-frame="phone"] .u-page.pe { min-height: 100%; }
+html[data-frame="phone"] .pe[data-detail] .pe-split { flex: 1 0 auto; }
+html[data-frame="phone"] .pe .pe-pfoot { margin-top: auto; }
+html[data-frame="phone"] .pe .pe-empty, html[data-frame="phone"] .pe .pe-none { padding-inline: 0; }
+/* Figures line up everywhere but in names. */
+.pe, .pe *:not(.pe-rt, .u-insp-title) { font-variant-numeric: tabular-nums; }
+
+/* Spending: a statement. The month heads it, a day is said once, signed figures line up at the end. */
+.pe-lede { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.pe-lede > .pe-src { margin: 0; justify-items: start; }
+.pe .pe-period { margin: -3px 0 -1px -14px; color: var(--u-text); font: 600 20px/26px var(--u-sans); letter-spacing: -0.015em; }
+.pe[data-view="spending_cash_flow"] .pe-kpis { gap: 14px 34px; }
+.pe[data-view="spending_cash_flow"] .pe-row { padding-block: 8px; }
+.pe[data-view="spending_cash_flow"] .pe-row .pe-amt { min-width: 104px; }
+/* The charges behind a category's month. */
+.pe-lines { display: flex; flex-direction: column; margin: -4px -10px; padding: 0; list-style: none; }
+.pe-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; padding: 8px 10px; border-radius: 12px; }
+.pe-line[role="button"] { cursor: pointer; }
+.pe-line[role="button"]:hover { background: var(--u-panel); }
+.pe-line[role="button"]:focus-visible { background: var(--u-step); }
+.pe-line-t, .pe-line-v { min-width: 0; color: var(--u-text); font: 500 14px/20px var(--u-sans); overflow-wrap: break-word; }
+.pe-line-s { grid-column: 1; color: var(--u-text-2); font: 400 13px/18px var(--u-sans); }
+.pe-line-v { grid-column: 2; grid-row: 1; white-space: nowrap; text-align: end; }
+@container u-page (max-width: 560px) { .pe[data-view="spending_cash_flow"] .pe-kpis { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; } }
+/* Narrow, the search box is its icon until it is used, so every way to narrow the list keeps to one line. */
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q { flex: 0 0 44px; min-width: 44px; margin-inline-end: auto; }
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q > pill-icon { inset-inline-start: 14px; }
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q > .u-input { padding-inline-start: 38px; }
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q:not(:focus-within) > .u-input::placeholder { opacity: 0; }
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q:not(:focus-within):has(> .u-input:placeholder-shown) > .u-filterbar-kbd { display: none; }
+.pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q:focus-within, .pe[data-view="spending_cash_flow"][data-narrow] .u-filterbar-q:has(> .u-input:not(:placeholder-shown)) { flex: 1 0 100%; margin-bottom: 4px; }
+html[data-frame="phone"] .pe[data-view="spending_cash_flow"] .pe-sort-k { display: none; }
+html[data-frame="phone"] .pe .pe-lede { display: contents; }
+html[data-frame="phone"] .pe .pe-period { align-self: flex-start; }
+html[data-frame="phone"] .pe[data-view="spending_cash_flow"][data-detail] .pe-period { display: none; }
+</style>
+<script>
+(function () {
+"use strict";
+/* Sample data: the same as this View's sample.json, drawn until a connection or Pill's own store fills its slots. */
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","source":"Sample","slots":{"ledger":{"items":[{"id":"p01","rev":"1","posted_on":"2026-11-01","account_ref":"acct_everyday","amount_minor":"-165000","currency":"EUR"},{"id":"p02","rev":"1","posted_on":"2026-11-01","account_ref":"acct_everyday","amount_minor":"-7900","currency":"EUR"},{"id":"p03","rev":"1","posted_on":"2026-11-03","account_ref":"acct_everyday","amount_minor":"-1799","currency":"EUR"},{"id":"p04","rev":"1","posted_on":"2026-11-04","account_ref":"acct_everyday","amount_minor":"-8640","currency":"EUR"},{"id":"p05","rev":"1","posted_on":"2026-11-06","account_ref":"acct_everyday","amount_minor":"-999","currency":"EUR"},{"id":"p06","rev":"1","posted_on":"2026-11-07","account_ref":"acct_everyday","amount_minor":"-4280","currency":"EUR"},{"id":"p07","rev":"1","posted_on":"2026-11-09","account_ref":"acct_travel","amount_minor":"-1000","currency":"USD"},{"id":"p08","rev":"1","posted_on":"2026-11-10","account_ref":"acct_everyday","amount_minor":"-4900","currency":"EUR"},{"id":"p09","rev":"1","posted_on":"2026-11-11","account_ref":"acct_everyday","amount_minor":"-11275","currency":"EUR"},{"id":"p10","rev":"1","posted_on":"2026-11-12","account_ref":"acct_everyday","amount_minor":"-9214","currency":"EUR"},{"id":"p11","rev":"1","posted_on":"2026-11-14","account_ref":"acct_everyday","amount_minor":"-9650","currency":"EUR"},{"id":"p12","rev":"1","posted_on":"2026-11-15","account_ref":"acct_everyday","amount_minor":"-40000","currency":"EUR"},{"id":"p13","rev":"1","posted_on":"2026-11-15","account_ref":"acct_savings","amount_minor":"40000","currency":"EUR"},{"id":"p14","rev":"1","posted_on":"2026-11-18","account_ref":"acct_everyday","amount_minor":"-6410","currency":"EUR"},{"id":"p15","rev":"1","posted_on":"2026-11-20","account_ref":"acct_travel","amount_minor":"-25000","currency":"USD"},{"id":"p16","rev":"1","posted_on":"2026-11-21","account_ref":"acct_everyday","amount_minor":"-5830","currency":"EUR"},{"id":"p17","rev":"1","posted_on":"2026-11-22","account_ref":"acct_everyday","amount_minor":"-2360","currency":"EUR"},{"id":"p18","rev":"1","posted_on":"2026-11-25","account_ref":"acct_everyday","amount_minor":"485000","currency":"EUR"},{"id":"p19","rev":"1","posted_on":"2026-11-26","account_ref":"acct_everyday","amount_minor":"-9830","currency":"EUR"},{"id":"p20","rev":"1","posted_on":"2026-11-28","account_ref":"acct_everyday","amount_minor":"-7400","currency":"EUR"},{"id":"p21","rev":"1","posted_on":"2026-11-29","account_ref":"acct_everyday","amount_minor":"-6645","currency":"EUR"},{"id":"p22","rev":"1","posted_on":"2026-11-30","account_ref":"acct_everyday","amount_minor":"-899","currency":"EUR"},{"id":"p23","rev":"1","posted_on":"2026-12-01","account_ref":"acct_everyday","amount_minor":"-165000","currency":"EUR"},{"id":"p24","rev":"1","posted_on":"2026-12-01","account_ref":"acct_everyday","amount_minor":"-7900","currency":"EUR"},{"id":"p25","rev":"1","posted_on":"2026-12-02","account_ref":"acct_travel","amount_minor":"-4500","currency":"USD"},{"id":"p26","rev":"1","posted_on":"2026-12-03","account_ref":"acct_everyday","amount_minor":"-1799","currency":"EUR"},{"id":"p27","rev":"1","posted_on":"2026-12-03","account_ref":"acct_everyday","amount_minor":"-6420","currency":"EUR"},{"id":"p28","rev":"1","posted_on":"2026-12-05","account_ref":"acct_everyday","amount_minor":"-9120","currency":"EUR"},{"id":"p29","rev":"1","posted_on":"2026-12-06","account_ref":"acct_everyday","amount_minor":"-999","currency":"EUR"},{"id":"p30","rev":"1","posted_on":"2026-12-06","account_ref":"acct_everyday","amount_minor":"-11800","currency":"EUR"},{"id":"p31","rev":"1","posted_on":"2026-12-08","account_ref":"acct_everyday","amount_minor":"-4900","currency":"EUR"},{"id":"p32","rev":"1","posted_on":"2026-12-09","account_ref":"acct_everyday","amount_minor":"-12845","currency":"EUR"},{"id":"p33","rev":"1","posted_on":"2026-12-09","account_ref":"acct_everyday","amount_minor":"-12845","currency":"EUR"},{"id":"p34","rev":"1","posted_on":"2026-12-09","account_ref":"acct_travel","amount_minor":"-1000","currency":"USD"},{"id":"p35","rev":"1","posted_on":"2026-12-10","account_ref":"acct_everyday","amount_minor":"-5240","currency":"EUR"},{"id":"p36","rev":"1","posted_on":"2026-12-11","account_ref":"acct_everyday","amount_minor":"2499","currency":"EUR"},{"id":"p37","rev":"1","posted_on":"2026-12-12","account_ref":"acct_everyday","amount_minor":"-10437","currency":"EUR"},{"id":"p38","rev":"1","posted_on":"2026-12-13","account_ref":"acct_everyday","amount_minor":"-8960","currency":"EUR"},{"id":"p39","rev":"1","posted_on":"2026-12-14","account_ref":"acct_everyday","amount_minor":"-18900","currency":"EUR"},{"id":"p40","rev":"1","posted_on":"2026-12-15","account_ref":"acct_everyday","amount_minor":"-50000","currency":"EUR"},{"id":"p41","rev":"1","posted_on":"2026-12-15","account_ref":"acct_savings","amount_minor":"50000","currency":"EUR"},{"id":"p42","rev":"1","posted_on":"2026-12-16","account_ref":"acct_everyday","amount_minor":"-7360","currency":"EUR"},{"id":"p43","rev":"1","posted_on":"2026-12-17","account_ref":"acct_everyday","amount_minor":"-9680","currency":"EUR"},{"id":"p44","rev":"1","posted_on":"2026-12-18","account_ref":"acct_everyday","amount_minor":"-3140","currency":"EUR"},{"id":"p45","rev":"1","posted_on":"2026-12-19","account_ref":"acct_everyday","amount_minor":"485000","currency":"EUR"},{"id":"p46","rev":"1","posted_on":"2026-12-19","account_ref":"acct_everyday","amount_minor":"-6520","currency":"EUR"},{"id":"p47","rev":"1","posted_on":"2026-12-19","account_ref":"acct_everyday","amount_minor":"-799","currency":"EUR"}]},"entries":{"items":[{"id":"e_p01","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Rent · Rua das Flores","category":"Home","import":"Statement CSV, Nov 30"}},{"id":"e_p02","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Holmes Place","category":"Health","import":"Statement CSV, Nov 30"}},{"id":"e_p03","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Spotify","category":"Subscriptions","import":"Statement CSV, Nov 30"}},{"id":"e_p04","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Pingo Doce","category":"Groceries","import":"Statement CSV, Nov 30"}},{"id":"e_p05","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Apple iCloud","category":"Subscriptions","import":"Statement CSV, Nov 30"}},{"id":"e_p06","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Taberna da Rua","category":"Dining","import":"Statement CSV, Nov 30"}},{"id":"e_p07","rev":"1","cells":{"of":"spending","kind":"entry","payee":"NOTION LABS","category":"Subscriptions","import":"Statement CSV, Nov 30"}},{"id":"e_p08","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Navegante pass","category":"Transport","import":"Statement CSV, Nov 30"}},{"id":"e_p09","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Continente","category":"Groceries","import":"Statement CSV, Nov 30"}},{"id":"e_p10","rev":"1","cells":{"of":"spending","kind":"entry","payee":"EDP electricity","category":"Utilities","import":"Statement CSV, Nov 30"}},{"id":"e_p11","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Cervejaria Ramiro","category":"Dining","import":"Statement CSV, Nov 30"}},{"id":"e_p12","rev":"1","cells":{"of":"spending","kind":"entry","payee":"To Savings","category":"Transfer","import":"Statement CSV, Nov 30","transfer_state":"confirmed","transfer_of":"p13"}},{"id":"e_p13","rev":"1","cells":{"of":"spending","kind":"entry","payee":"From Everyday","category":"Transfer","import":"Statement CSV, Nov 30","transfer_state":"confirmed","transfer_of":"p12"}},{"id":"e_p14","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Lidl","category":"Groceries","import":"Statement CSV, Nov 30"}},{"id":"e_p15","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Midtown hotel deposit","category":"Travel","import":"Statement CSV, Nov 30"}},{"id":"e_p16","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Time Out Market","category":"Dining","import":"Statement CSV, Nov 30"}},{"id":"e_p17","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Bolt","category":"Transport","import":"Statement CSV, Nov 30"}},{"id":"e_p18","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Salary · Northwind Labs","category":"Income","import":"Statement CSV, Nov 30"}},{"id":"e_p19","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Pingo Doce","category":"Groceries","import":"Statement CSV, Nov 30"}},{"id":"e_p20","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Prado","category":"Dining","import":"Statement CSV, Nov 30"}},{"id":"e_p21","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Adobe","category":"Subscriptions","import":"Statement CSV, Nov 30"}},{"id":"e_p22","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Disney+","category":"Subscriptions","import":"Statement CSV, Nov 30"}},{"id":"e_p23","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Rent · Rua das Flores","category":"Home","import":"Statement CSV, Dec 19"}},{"id":"e_p24","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Holmes Place","category":"Health","import":"Statement CSV, Dec 19"}},{"id":"e_p25","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Airport lounge pass","category":"Travel","import":"Statement CSV, Dec 14"}},{"id":"e_p26","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Spotify","category":"Subscriptions","import":"Statement CSV, Dec 19"}},{"id":"e_p27","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Taberna da Rua","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p28","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Pingo Doce","category":"Groceries","import":"Statement CSV, Dec 19"}},{"id":"e_p29","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Apple iCloud","category":"Subscriptions","import":"Statement CSV, Dec 19"}},{"id":"e_p30","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Cervejaria Ramiro","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p31","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Navegante pass","category":"Transport","import":"Statement CSV, Dec 19"}},{"id":"e_p32","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Continente","category":"Groceries","import":"Statement CSV, Dec 10"}},{"id":"e_p33","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Continente","category":"Groceries","import":"Statement CSV, Dec 19","duplicate_of":"p32"}},{"id":"e_p34","rev":"1","cells":{"of":"spending","kind":"entry","payee":"NOTION LABS","category":"Subscriptions","import":"Statement CSV, Dec 14"}},{"id":"e_p35","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Pastelaria Alcôa","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p36","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Fnac refund","category":"Shopping","import":"Statement CSV, Dec 19"}},{"id":"e_p37","rev":"1","cells":{"of":"spending","kind":"entry","payee":"EDP electricity","category":"Utilities","import":"Statement CSV, Dec 19"}},{"id":"e_p38","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Prado","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p39","rev":"1","cells":{"of":"spending","kind":"entry","payee":"A Vida Portuguesa","category":"Shopping","import":"Statement CSV, Dec 19"}},{"id":"e_p40","rev":"1","cells":{"of":"spending","kind":"entry","payee":"To Savings","category":"Uncategorised","import":"Statement CSV, Dec 19","transfer_of":"p41"}},{"id":"e_p41","rev":"1","cells":{"of":"spending","kind":"entry","payee":"From Everyday","category":"Uncategorised","import":"Statement CSV, Dec 19","transfer_of":"p40"}},{"id":"e_p42","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Lidl","category":"Groceries","import":"Statement CSV, Dec 19"}},{"id":"e_p43","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Time Out Market","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p44","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Bolt","category":"Transport","import":"Statement CSV, Dec 19"}},{"id":"e_p45","rev":"1","cells":{"of":"spending","kind":"entry","payee":"Salary · Northwind Labs","category":"Income","import":"Statement CSV, Dec 19"}},{"id":"e_p46","rev":"1","cells":{"of":"spending","kind":"entry","payee":"O Velho Eurico","category":"Dining","import":"Statement CSV, Dec 19"}},{"id":"e_p47","rev":"1","cells":{"of":"spending","kind":"entry","payee":"PARAMOUNT PLUS","category":"Subscriptions","import":"Statement CSV, Dec 19"}},{"id":"e_q01","rev":"1","cells":{"of":"spending","kind":"pending","date":"2026-12-20","account_ref":"acct_everyday","amount_minor":"-3860","currency":"EUR","payee":"Uber Eats","category":"Dining","import":"Card feed, Dec 20"}},{"id":"e_q02","rev":"1","cells":{"of":"spending","kind":"pending","date":"2026-12-20","account_ref":"acct_everyday","amount_minor":"-21200","currency":"EUR","payee":"Hotel hold · Porto","category":"Travel","import":"Card feed, Dec 20"}},{"id":"acct_everyday","rev":"1","cells":{"of":"spending","kind":"account","label":"Everyday","currency":"EUR","covered_to":"2026-12-19"}},{"id":"acct_savings","rev":"1","cells":{"of":"spending","kind":"account","label":"Savings","currency":"EUR","covered_to":"2026-12-19"}},{"id":"acct_travel","rev":"1","cells":{"of":"spending","kind":"account","label":"Travel card","currency":"USD","covered_to":"2026-12-14"}}]}}}/*sample:end*/;
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var DASH = "\u2014";
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tok = function (text, tone) { var t = el("span", "pe-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var ymd = function (iso) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ""); return m ? [+m[1], +m[2], +m[3]] : null; };
+var dayNum = function (iso) { var d = ymd(iso); return d ? Date.UTC(d[0], d[1] - 1, d[2]) / 864e5 : NaN; };
+var daysTo = function (iso, from) { return Math.round(dayNum(iso) - dayNum(from)); };
+var day = function (iso, withYear) { var d = ymd(iso); return d ? MON[d[1] - 1] + " " + d[2] + (withYear ? ", " + d[0] : "") : DASH; };
+var weekday = function (iso) { var d = ymd(iso); return d ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(Date.UTC(d[0], d[1] - 1, d[2])).getUTCDay()] : ""; };
+var group3 = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); };
+/* ISO 4217 minor-unit exponents that are not 2. */
+var EXP = { BIF: 0, CLP: 0, DJF: 0, GNF: 0, ISK: 0, JPY: 0, KMF: 0, KRW: 0, PYG: 0, RWF: 0, UGX: 0, VND: 0, VUV: 0, XAF: 0, XOF: 0, XPF: 0, BHD: 3, IQD: 3, JOD: 3, KWD: 3, LYD: 3, OMR: 3, TND: 3 };
+var expOf = function (cur) { return cur && EXP.hasOwnProperty(cur) ? EXP[cur] : 2; };
+/* Minor units as text with the currency's own decimals and a true minus; `sign` puts + on a gain. Never converts. */
+var money = function (minor, sign, cur) {
+  if (minor === null || minor === undefined || minor === "") return DASH;
+  var n = parseInt(minor, 10); if (!isFinite(n)) return DASH;
+  var e = expOf(cur), f = Math.pow(10, e), a = Math.abs(n), frac = String(a % f);
+  while (frac.length < e) frac = "0" + frac;
+  return (n < 0 ? "\u2212" : sign && n > 0 ? "+" : "") + group3(Math.floor(a / f)) + (e ? "." + frac : "");
+};
+/* The same words as elements: the currency small and quiet before its figure, what it is per after it. */
+var moneyEl = function (minor, cur, sign, per, cls) {
+  var s = el("span", cls || "pe-amt"); if (minor === null || minor === undefined || minor === "") { s.append(DASH); s.setAttribute("data-muted", ""); return s; }
+  s.append(el("span", "pe-cur", cur), " " + money(minor, sign, cur)); if (per !== null && per !== undefined) s.append(el("span", "pe-per", per)); return s;
+};
+var cash = function (minor, cur, sign) { return minor === null || minor === undefined || minor === "" ? DASH : cur + " " + money(minor, sign, cur); };
+/* A typed amount as minor units in the currency's exponent, or null when it does not fit it. */
+var toMinor = function (text, cur) { var e = expOf(cur), m = new RegExp("^(\\d{1,12})(?:\\.(\\d{1," + Math.max(e, 1) + "}))?$").exec(text); if (!m || (m[2] && !e)) return null; var frac = (m[2] || ""); while (frac.length < e) frac += "0"; return String(parseInt(m[1] + frac, 10)); };
+var key = function () { return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); };
+
+/* ---- data: each slot read through its contract; the sample only when nothing answers ---- */
+/* mode: "sample" (no slot answers: a preview), "empty" (the first slot answers with no rows yet), "live". Decided on the
+   first read; once live it stays live through a failed reload. */
+var DATA = { mode: "sample", live: false, preview: false, asOf: SAMPLE.as_of, slots: {}, partial: false };
+var flat = function (item) {
+  var o = { id: String(item.id), rev: item.rev === undefined || item.rev === null ? null : String(item.rev) };
+  var src = item.cells && typeof item.cells === "object" ? item.cells : item;
+  for (var k in src) if (k !== "id" && k !== "rev" && k !== "cells") o[k] = src[k];
+  return o;
+};
+var cellsOf = function (item) { return item && item.cells && typeof item.cells === "object" ? item.cells : item || {}; };
+var todayIso = function () { var n = new Date(); return n.getFullYear() + "-" + (n.getMonth() < 9 ? "0" : "") + (n.getMonth() + 1) + "-" + (n.getDate() < 10 ? "0" : "") + n.getDate(); };
+/* A slot's rows, every page (100 a page, the most a list gives; at most 10 pages or 4 s): `{ ok, items, partial }`.
+   Kept-in-Pill table and kv rows are already this View's own (`kept_namespace`); `mine` only drops rows another
+   writer marked for another View (`of`), never rows without a mark. */
+var listSlot = function (slot) {
+  return new Promise(function (done) {
+    var over = false, all = [], pages = 0, answered = false;
+    var end = function (partial) { if (over) return; over = true; clearTimeout(t); done({ ok: answered, items: all, partial: !!partial }); };
+    var t = setTimeout(function () { end(true); }, 4000);
+    var page = function (cursor) {
+      try {
+        Promise.resolve(pill.contract.call(slot, "list", cursor ? { limit: 100, cursor: cursor } : { limit: 100 })).then(function (r) {
+          if (!(r && r.ok && r.data && Array.isArray(r.data.items))) return end(answered);
+          answered = true;
+          all = all.concat(r.data.items.filter(function (i) { var of = cellsOf(i).of; return !of || !V.of || of === V.of; }));
+          pages++;
+          if (r.data.next && pages < 10) page(r.data.next); else end(!!r.data.next);
+        }, function () { end(answered); });
+      } catch (e) { end(answered); }
+    };
+    page(null);
+  });
+};
+var MEMO = { cells: {}, log: {} };
+var STORE_KEY = "";
+var LOG_MOST = 20;
+var saveMemo = function () { try { Promise.resolve(pill.store.set(STORE_KEY, MEMO)).catch(function () {}); } catch (e) {} };
+var logOf = function (id) { return (MEMO.log[id] || []).map(function (e) { return { id: e.id, at: stamp(e.at), title: e.title, detail: e.detail }; }); };
+var stamp = function (iso) { var t = Date.parse(iso || ""); if (!isFinite(t)) return String(iso || DASH); var d = new Date(t); return MON[d.getMonth()] + " " + d.getDate() + " " + (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes(); };
+var note = function (id, title, detail) { var l = MEMO.log[id] = MEMO.log[id] || []; l.push({ id: "n" + key(), at: new Date().toISOString(), title: title, detail: detail || "" }); if (l.length > LOG_MOST) l.splice(0, l.length - LOG_MOST); saveMemo(); };
+var redraw = function () {};
+var reload = function () {};
+var said = function (o) { if (!o) return; if (o.toast) pill.toast(o.toast); if (o.note) note(o.note[0], o.note[1], o.note[2]); if (o.then) o.then(); };
+/* One change to a row. In a preview it is kept in this View's own store. Live it goes through the slot's contract
+   (`patch`, or `put` for kv) with a fresh idempotency key and the row's revision ("0" makes a row). Toast and History
+   only once the slot took it; `unknown_outcome` may have been taken, so the slot is read again, never reverted. */
+var write = function (slot, row, cells, ok) {
+  var before = {}; for (var k in cells) before[k] = row[k];
+  for (var c in cells) row[c] = cells[c];
+  if (!DATA.live) {
+    var s = MEMO.cells[slot] = MEMO.cells[slot] || {}; var r = s[row.id] = s[row.id] || {};
+    for (var w in cells) r[w] = cells[w];
+    saveMemo(); redraw(); said(ok); return Promise.resolve(true);
+  }
+  if (!row.rev && V.of && !cells.of) { var c0 = { of: V.of }; if (row.kind && !cells.kind) c0.kind = row.kind; for (var c1 in cells) c0[c1] = cells[c1]; cells = c0; }
+  redraw();
+  var undo = function () { for (var b in before) row[b] = before[b]; redraw(); };
+  return new Promise(function (done) {
+    try {
+      var op = V.op ? V.op(slot, row, cells) : ["patch", { id: row.id, cells: cells }];
+      Promise.resolve(pill.contract.call(slot, op[0], op[1], { key: key(), expectedRev: row.rev || "0" })).then(function (r) {
+        if (r && r.ok) { if (r.rev) row.rev = String(r.rev); said(ok); return done(true); }
+        var code = r && r.code;
+        if (code === "unknown_outcome") { pill.toast("May have saved \u00b7 reloading"); reload(); return done(false); }
+        if (code === "conflict") { pill.toast("Changed elsewhere \u00b7 reloaded"); reload(); return done(false); }
+        undo(); pill.toast(code === "denied" ? "Not saved \u00b7 declined" : code === "rate_limited" ? "Not saved \u00b7 try again shortly" : "Not saved"); done(false);
+      }, function () { undo(); pill.toast("Not saved"); done(false); });
+    } catch (e) { undo(); done(false); }
+  });
+};
+/* What a brief may hold (`DISCUSS_MOST`): every field clipped, empty facts dropped, all of it shown to the member; a
+   preview's brief says Sample. */
+var clip = function (v, n) { var s = String(v === null || v === undefined ? "" : v).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var clipBlock = function (v, n) { var s = String(v === null || v === undefined ? "" : v).trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+var brief = function (b) {
+  var out = { title: clip((DATA.live ? "" : "[Sample] ") + b.title, 120) || "Discuss" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  out.facts = (b.facts || []).filter(function (f) { return f && clip(f[0], 160) && clip(f[1], 160); }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction) out.instruction = clipBlock(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+
+/* ---- row and inspector parts: a leading date, plain words, open sections, no boxes ---- */
+/* When, first in a row: the day of the month over its weekday (or `sub`). `again` keeps the column and says it unseen. */
+var dayLead = function (iso, again, sub) {
+  var d = ymd(iso), b = el("div", "pe-lead");
+  if (again || !d) b.append(el("span", "u-sr", d ? weekday(iso) + " " + day(iso) : DASH));
+  else b.append(el("span", "pe-lead-n", String(d[2])), " ", el("span", "pe-lead-s", sub || weekday(iso)));
+  return b;
+};
+var sec = function (label) { var s = el("section", "u-insp-sec"); if (label) s.append(el("h3", "u-insp-lab", label)); for (var i = 1; i < arguments.length; i++) if (arguments[i]) s.append(arguments[i]); return s; };
+var kv = function (pairs, cls) { var dl = el("dl", cls || "pe-kv"); pairs.forEach(function (p) { if (!p) return; var w = el("div"); if (p[2]) w.setAttribute("data-wide", ""); var dd = el("dd"); if (p[1] instanceof Node) dd.append(p[1]); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? DASH : String(p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); }); return dl; };
+/* The facts beside it: only what is known, never a dash for what does not apply. */
+var ledger = function (pairs) { return kv(pairs.filter(function (p) { return p && p[1] !== null && p[1] !== undefined && p[1] !== "" && p[1] !== DASH; }), "u-insp-kv"); };
+var callout = function (o) {
+  var c = el("section", "pe-call");
+  var h = el("div", "pe-call-h"); h.append(el("span", null, o.title)); if (o.tag) h.append(tok(o.tag, o.tone === "fault" ? "fault" : null));
+  c.append(h);
+  if (o.rows && o.rows.length) c.append(kv(o.rows, "pe-kv pe-call-r"));
+  if (o.actions && o.actions.length) { var a = el("div", "pe-call-a"); o.actions.forEach(function (x) { a.append(button(x[0], "soft", x[1])); }); c.append(a); }
+  return c;
+};
+var linkRow = function (k, v, run) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, k), el("span", null, v), el("span", null, "\u203a")); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+/* Home discussions about an item, found by title through the hub's own rows (id and title only, paged; no ids baked in). */
+var THREADS = [];
+var rowsOfAnswer = function (v) { var a = v && v.answer ? v.answer : v; return { rows: a && Array.isArray(a.rows) ? a.rows : Array.isArray(a) ? a : [], next: a && (a.next_cursor || a.next) || null }; };
+var loadThreads = function () {
+  var pages = 0;
+  var page = function (cursor) {
+    try {
+      return Promise.resolve(pill.call("record.rows", cursor ? { collection: "threads", fields: ["id", "title"], limit: 100, cursor: cursor } : { collection: "threads", fields: ["id", "title"], limit: 100 })).then(function (v) {
+        var got = rowsOfAnswer(v); pages++;
+        THREADS = THREADS.concat(got.rows.map(function (r) { return r && r.row ? r.row : r; }).filter(function (t) { return t && t.id && (t.title || t.name); }));
+        if (got.next && pages < 5) return page(got.next);
+      }, function () {});
+    } catch (e) { return Promise.resolve(); }
+  };
+  return page(null);
+};
+var linked = function (names) {
+  var want = (names || []).filter(function (n) { return n && String(n).length >= 4; }).map(function (n) { return String(n).toLowerCase(); });
+  var hits = want.length ? THREADS.filter(function (t) { var s = String(t.title || t.name).toLowerCase(); return want.some(function (w) { return s.indexOf(w) >= 0; }); }).slice(0, 3) : [];
+  if (!hits.length) return null;
+  var box = el("div", "u-insp-links");
+  hits.forEach(function (t) { box.append(linkRow("Discussion", String(t.title || t.name), function () { Promise.resolve(pill.open({ kind: "thread", id: t.id })).catch(function () {}); })); });
+  return sec("Linked in Pill", box);
+};
+var history = function (label, events) { var tl = el("div"); var s = sec("History", tl); pill.ui.timeline(tl, { label: label, events: events }); return s; };
+
+/* ---- Spending & Cash Flow: posted rows by month, account and category; pending, transfers and duplicates apart ---- */
+var MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var pick = { month: "", account: "", cat: "" };
+var ENT = function () { return DATA.slots.entries || []; };
+var entOf = function (id) { return ENT().filter(function (e) { return e.id === id; })[0] || null; };
+var accounts = function () { return ENT().filter(function (e) { return e.kind === "account"; }); };
+var acct = function (ref) { var a = entOf(ref); return a && a.kind === "account" ? a : { id: ref, label: ref, currency: null, covered_to: null }; };
+/* The annotation row a posting keeps its payee, category and decisions in; made on first change. */
+var note4 = function (pid) {
+  var e = entOf("e_" + pid);
+  if (!e) { e = { id: "e_" + pid, rev: null, of: "spending", kind: "entry" }; (DATA.slots.entries = DATA.slots.entries || []).push(e); }
+  return e;
+};
+/* Every row: a posting with its annotation, or a pending charge the card feed has not posted yet. */
+var everything = function () {
+  var out = (DATA.slots.ledger || []).map(function (p) {
+    var e = entOf("e_" + p.id) || {};
+    return { id: p.id, date: p.posted_on, account_ref: p.account_ref, amount_minor: p.amount_minor, currency: p.currency, pending: false, payee: e.payee || "Unlabelled", category: e.category || "Uncategorised", transfer_of: e.transfer_of || null, transfer_state: e.transfer_state || null, duplicate_of: e.duplicate_of || null, dup_state: e.dup_state || null, imported: e["import"] || null, entry: e.id ? e : null };
+  });
+  ENT().forEach(function (e) { if (e.kind === "pending") out.push({ id: e.id, date: e.date, account_ref: e.account_ref, amount_minor: e.amount_minor, currency: e.currency, pending: true, payee: e.payee || "Pending charge", category: e.category || "Uncategorised", transfer_of: null, transfer_state: null, duplicate_of: null, dup_state: null, imported: e["import"] || null, entry: e }); });
+  return out;
+};
+var ym = function (iso) { return String(iso || "").slice(0, 7); };
+var monthName = function (m, short) { var p = m.split("-"); return (short ? MON : MONTHS_LONG)[+p[1] - 1] + " " + p[0]; };
+var prevMonth = function (m) { var p = m.split("-"), y = +p[0], n = +p[1] - 1; if (n === 0) { y--; n = 12; } return y + "-" + (n < 10 ? "0" : "") + n; };
+var amt = function (r) { return parseInt(r.amount_minor, 10) || 0; };
+/* A transfer between own accounts: confirmed, or filed under Transfer, unless the member said it is not one. */
+var isTransfer = function (r) { return r.transfer_state !== "rejected" && (r.category === "Transfer" || r.transfer_state === "confirmed"); };
+var maybeTransfer = function (r) { return !!r.transfer_of && !r.transfer_state; };
+var maybeDup = function (r) { return !!r.duplicate_of && !r.dup_state; };
+var setAside = function (r) { return r.dup_state === "confirmed"; };
+/* What counts toward a month's in and out: posted, not a transfer, not a possible transfer until decided, not a
+   duplicate set aside. A possible duplicate import still counts (said as Counted twice) until it is set aside. */
+var counts = function (r) { return !r.pending && !isTransfer(r) && !maybeTransfer(r) && !setAside(r); };
+var inMonth = function (r, m) { return ym(r.date) === m && (!pick.account || r.account_ref === pick.account); };
+var currencies = function () { var c = {}; everything().forEach(function (r) { c[r.currency] = (c[r.currency] || 0) + 1; }); return Object.keys(c).sort(function (a, b) { return c[b] - c[a]; }); };
+var sum = function (rows, f) { return rows.filter(f).reduce(function (s, r) { return s + amt(r); }, 0); };
+var totals = function (m, cur) {
+  var rows = everything().filter(function (r) { return inMonth(r, m) && r.currency === cur; });
+  var posted = rows.filter(counts);
+  return { inflow: sum(posted, function (r) { return amt(r) > 0; }), outflow: -sum(posted, function (r) { return amt(r) < 0; }), pending: rows.filter(function (r) { return r.pending; }), rows: rows };
+};
+/* A month's last day, whatever its length. */
+var lastDay = function (m) { var p = m.split("-"), n = new Date(Date.UTC(+p[0], +p[1], 0)).getUTCDate(); return m + "-" + (n < 10 ? "0" : "") + n; };
+/* Coverage before any net: Complete only when every account in this month's rows for the currency has statements
+   through the month's last day; an account short of it makes it Incomplete, one with no coverage known Unknown. */
+var coverage = function (m, cur) {
+  var end = lastDay(m), refs = {}, short = [], unknown = 0;
+  everything().forEach(function (r) { if (inMonth(r, m) && r.currency === cur) refs[r.account_ref] = 1; });
+  Object.keys(refs).forEach(function (ref) { var a = entOf(ref); if (!a || a.kind !== "account" || !/^\d{4}-\d{2}-\d{2}$/.test(String(a.covered_to || ""))) unknown++; else if (a.covered_to < end) short.push(a); });
+  var word = !Object.keys(refs).length ? "No rows" : short.length ? "Incomplete \u00b7 to " + day(short.map(function (a) { return a.covered_to; }).sort()[0]) : unknown ? "Coverage unknown" : "Complete";
+  if (DATA.partial && DATA.live) word = "Partial read";
+  return { word: word, complete: word === "Complete", short: short };
+};
+var catChange = function (m, cur) {
+  var by = {}, was = {}, n = {}, pm = prevMonth(m);
+  everything().forEach(function (r) { if (r.currency !== cur || !counts(r) || maybeTransfer(r) || amt(r) >= 0 || (pick.account && r.account_ref !== pick.account)) return; var k = r.category; if (ym(r.date) === m) { by[k] = (by[k] || 0) - amt(r); n[k] = (n[k] || 0) + 1; } else if (ym(r.date) === pm) was[k] = (was[k] || 0) - amt(r); });
+  var best = null;
+  Object.keys(by).forEach(function (k) { var d = by[k] - (was[k] || 0); if (!best || d > best.delta) best = { cat: k, now: by[k], was: was[k] || 0, delta: d, n: n[k] }; });
+  return best && best.delta > 0 ? best : null;
+};
+var hist = function (r) {
+  var out = [];
+  if (r.imported) out.push({ id: "i0", at: day(r.date), title: r.pending ? "Seen as pending" : "Posted", detail: r.imported });
+  return out.concat(logOf(r.id));
+};
+var pickOne = function (title, opts, then) {
+  Promise.resolve(pill.select({ title: title, options: opts })).then(function (v) { var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id; if (id !== undefined && id !== null) then(id); }).catch(function () {});
+};
+var CATS = ["Groceries", "Dining", "Transport", "Home", "Utilities", "Subscriptions", "Health", "Shopping", "Travel", "Income", "Transfer", "Uncategorised"];
+var recategorise = function (r) {
+  if (r.pending) return pill.toast("Pending charges take a category once posted");
+  pickOne("Category for " + r.payee, CATS.map(function (c) { return { id: c, label: c + (c === r.category ? " \u00b7 now" : "") }; }), function (c) {
+    if (c === r.category) return;
+    // Filing under Transfer is confirming a transfer: one path, so it leaves the totals and can be undone.
+    if (c === "Transfer") return transfer(r, true);
+    write("entries", note4(r.id), { category: c }, { toast: r.payee + " \u00b7 " + c, note: [r.id, "Category set to " + c, "Was " + r.category] });
+  });
+};
+/* Confirming files both sides under Transfer (the category before is kept to undo); "Not a transfer" puts the category
+   back (or Uncategorised) so the row counts again. */
+var cells4 = function (e, yes) { return yes ? { transfer_state: "confirmed", prev_category: e.category && e.category !== "Transfer" ? e.category : null, category: "Transfer" } : { transfer_state: "rejected", category: e.prev_category && e.prev_category !== "Transfer" ? e.prev_category : "Uncategorised", prev_category: null }; };
+var transfer = function (r, yes) {
+  var e = note4(r.id);
+  write("entries", e, cells4(e, yes), { toast: yes ? "Transfer confirmed \u00b7 left out of totals" : "Not a transfer \u00b7 counted", note: [r.id, yes ? "Confirmed as a transfer" : "Not a transfer"] }).then(function (ok) {
+    if (ok && r.transfer_of) { var o = note4(r.transfer_of); write("entries", o, cells4(o, yes)); }
+  });
+};
+var duplicate = function (r, how) {
+  var cells = { dup_state: how === "restore" ? null : how === "aside" ? "confirmed" : "kept" };
+  write("entries", note4(r.id), cells, { toast: how === "aside" ? "Duplicate set aside" : how === "restore" ? "Duplicate restored \u00b7 counted" : "Kept both", note: [r.id, how === "aside" ? "Set aside as a duplicate import" : how === "restore" ? "Restored" : "Kept as its own charge"] });
+};
+var signed = function (r) { return money(r.amount_minor, true, r.currency); };
+var V = {
+  store: "spending_v1",
+  slots: ["ledger", "entries"],
+  of: "spending",
+  noun: { one: "transaction", One: "Transaction", many: "transactions", a: "a transaction", all: "All transactions", All: "Transactions", none: "No postings yet" },
+  guide: function () { return [["Source", "An account feed or a statement import, in Data sources"], ["Then", "Months, categories, pending and transfers, each currency apart"]]; },
+  search: ["Search", "Search payee, category, account\u2026"],
+  empty: "No transactions this month",
+  tabs: [["all", "All"], ["out", "Out"], ["in", "In"], ["pending", "Pending"], ["transfers", "Transfers"]],
+  sorts: [
+    ["date", "Newest", function (a, b) { return (b.date < a.date ? -1 : b.date > a.date ? 1 : 0) || (a.id < b.id ? 1 : -1); }],
+    ["size", "Largest", function (a, b) { return Math.abs(amt(b)) - Math.abs(amt(a)); }]
+  ],
+  init: function () {
+    // A row with no real date is in no month: it never makes one of its own.
+    var ms = {}; everything().forEach(function (r) { if (ymd(r.date)) ms[ym(r.date)] = 1; });
+    var have = Object.keys(ms).sort(); pick.month = ms[pick.month] ? pick.month : ms[ym(DATA.asOf)] ? ym(DATA.asOf) : have[have.length - 1] || ym(DATA.asOf);
+    if (V.pickers) return;
+    // The month heads the page; account and category sit with the other ways to narrow the list.
+    var mk = function (run) { var b = button("", "quiet pe-pick", run); document.getElementById("pe-filter").insertBefore(b, sortBtn); return b; };
+    var months = function () { var m = {}; everything().forEach(function (r) { if (ymd(r.date)) m[ym(r.date)] = 1; }); return Object.keys(m); };
+    var mb = document.getElementById("pe-period"); mb.addEventListener("click", function () { pickOne("Month", months().sort().reverse().map(function (m) { return { id: m, label: monthName(m) }; }), function (m) { pick.month = m; redraw(); }); });
+    var ab = mk(function () { pickOne("Account", [{ id: "", label: "All accounts" }].concat(accounts().map(function (a) { return { id: a.id, label: a.label + " \u00b7 " + a.currency }; })), function (a) { pick.account = a; redraw(); }); });
+    var cb = mk(function () { pickOne("Category", [{ id: "", label: "All categories" }].concat(CATS.map(function (c) { return { id: c, label: c }; })), function (c) { pick.cat = c; redraw(); }); });
+    var show = function (b, on, text, what) { b.lastChild.textContent = text + " \u25be"; b.setAttribute("aria-label", what + ": " + text); b.setAttribute("data-on", String(on)); };
+    V.pickers = function () { mb.textContent = monthName(pick.month) + " \u25be"; mb.setAttribute("aria-label", "Month: " + monthName(pick.month)); show(ab, !!pick.account, pick.account ? acct(pick.account).label : "Account", "Account"); show(cb, !!pick.cat, pick.cat || "Category", "Category"); };
+  },
+  rows: function () { return everything().filter(function (r) { return inMonth(r, pick.month) && (!pick.cat || r.category === pick.cat); }); },
+  inTab: function (r, t) { return t === "all" ? true : t === "out" ? counts(r) && amt(r) < 0 : t === "in" ? counts(r) && amt(r) > 0 : t === "pending" ? r.pending : isTransfer(r) || maybeTransfer(r); },
+  text: function (r) { return [r.payee, r.category, acct(r.account_ref).label, r.currency, money(r.amount_minor, false, r.currency)].join(" "); },
+  first: function () { var c = catChange(pick.month, currencies()[0]); var r = c ? V.rows().filter(function (x) { return x.category === c.cat && counts(x); }).sort(V.sorts[0][2])[0] : null; return r ? r.id : null; },
+  row: function (r, prev) {
+    var meta = [r.category, acct(r.account_ref).label];
+    if (r.pending) meta.push(tok("Pending"));
+    else if (maybeTransfer(r)) meta.push(tok("Possible transfer", "strong"));
+    if (maybeDup(r)) meta.push(tok("Possible duplicate", "strong"));
+    if (setAside(r)) meta.push(tok("Set aside"));
+    var a = moneyEl(r.amount_minor, r.currency, true); if (!counts(r)) a.setAttribute("data-muted", "");
+    return { lead: dayLead(r.date, state.sort === "date" && !!prev && prev.date === r.date), title: r.payee, meta: meta, side: [a] };
+  },
+  kpis: function () {
+    if (V.pickers) V.pickers();
+    var cs = currencies(); if (!cs.length) return [];
+    var main = cs[0], t = totals(pick.month, main), cov = coverage(pick.month, main);
+    var maybe = t.rows.filter(maybeTransfer).length;
+    var k = [
+      { tab: "out", label: "Out \u00b7 " + main, value: money(String(t.outflow), false, main), sub: maybe ? word(maybe, "possible transfer", "possible transfers") + " \u00b7 not counted" : null },
+      { tab: "in", label: "In \u00b7 " + main, value: money(String(t.inflow), false, main) },
+      { label: "Net \u00b7 " + main, value: money(String(t.inflow - t.outflow), true, main), sub: cov.word },
+      { tab: "pending", same: true, label: "Pending", value: String(t.pending.length), sub: t.pending.length ? main + " " + money(String(-t.pending.reduce(function (s, r) { return s + amt(r); }, 0)), false, main) + " not counted" : null }
+    ];
+    cs.slice(1).forEach(function (c) { var o = totals(pick.month, c), g = coverage(pick.month, c); if (o.rows.length) k.push({ label: "Out \u00b7 " + c, value: money(String(o.outflow), false, c), sub: g.complete ? "Kept apart" : g.short.length ? g.short.map(function (a) { return a.label + " to " + day(a.covered_to); }).join(", ") : g.word }); });
+    return k;
+  },
+  attn: function () {
+    var main = currencies()[0], c = catChange(pick.month, main); if (!c) return null;
+    var on = pick.cat === c.cat;
+    return { k: c.cat + " +" + money(String(c.delta), false, main), text: main + " " + money(String(c.now), false, main) + " in " + MON[+pick.month.slice(5) - 1] + " \u00b7 " + money(String(c.was), false, main) + " in " + MON[+prevMonth(pick.month).slice(5) - 1] + " \u00b7 " + c.n + " posted", actions: [[on ? "Show all" : "Show rows", function () { pick.cat = on ? "" : c.cat; V.tab("all"); redraw(); }], ["Discuss", function () { var r = V.rows().filter(function (x) { return x.category === c.cat; })[0]; if (r) discuss(r); }]] };
+  },
+  head: function (r) {
+    return { short: day(r.date), title: r.payee, meta: [weekday(r.date) + " " + day(r.date), acct(r.account_ref).label].join(" \u00b7 "), figure: moneyEl(r.amount_minor, r.currency, true, null, "pe-fig"), actions: r.pending ? [] : [["Category \u25be", function () { recategorise(r); }]] };
+  },
+  body: function (r) {
+    var out = [];
+    var other = r.transfer_of ? everything().filter(function (x) { return x.id === r.transfer_of; })[0] : null;
+    var twin = r.duplicate_of ? everything().filter(function (x) { return x.id === r.duplicate_of; })[0] : null;
+    if (maybeTransfer(r)) out.push(callout({ title: "Possible transfer", tag: "Not in totals", rows: [["Pairs with", other ? signed(other) + " " + acct(other.account_ref).label + " \u00b7 " + day(other.date) : DASH], ["This side", signed(r) + " " + acct(r.account_ref).label]], actions: [["Confirm transfer", function () { transfer(r, true); }], ["Not a transfer", function () { transfer(r, false); }]] }));
+    else if (maybeDup(r)) out.push(callout({ title: "Possible duplicate import", tag: "Counted twice", tone: "fault", rows: [["Matches", twin ? twin.payee + " " + signed(twin) + " \u00b7 " + day(twin.date) : DASH], ["This copy", r.imported || DASH], ["First copy", twin && twin.imported ? twin.imported : DASH]], actions: [["Set aside duplicate", function () { duplicate(r, "aside"); }], ["Keep both", function () { duplicate(r, "keep"); }]] }));
+    else if (r.pending) out.push(callout({ title: "Pending", tag: "Not in totals", rows: [["Seen", day(r.date)], ["Source", r.imported || DASH]] }));
+    out.push(sec(null, ledger([
+      ["Category", r.category], ["Account", acct(r.account_ref).label],
+      ["Date", day(r.date, true)], ["State", r.pending ? "Pending" : "Posted"],
+      ["Counted", counts(r) ? (amt(r) < 0 ? "Out" : "In") : isTransfer(r) ? "No \u00b7 transfer" : maybeTransfer(r) ? "No \u00b7 possible transfer" : setAside(r) ? "No \u00b7 duplicate" : "No \u00b7 pending"],
+      ["Import", r.imported || DASH], ["Coverage", acct(r.account_ref).covered_to ? "To " + day(acct(r.account_ref).covered_to) : DASH]
+    ])));
+    // The other outflows behind this category's month: spending only, never a mix of in and out.
+    var same = V.rows().filter(function (x) { return x.category === r.category && x.currency === r.currency && x.id !== r.id && counts(x) && amt(x) < 0; }).sort(function (a, b) { return amt(a) - amt(b); });
+    if (same.length && amt(r) < 0 && r.category !== "Transfer") {
+      var tot = -sum(same.concat(counts(r) ? [r] : []), function () { return true; });
+      var ul = el("ul", "pe-lines");
+      same.slice(0, 5).forEach(function (x) { var li = el("li", "pe-line"); li.setAttribute("role", "button"); li.tabIndex = 0; li.append(el("span", "pe-line-t", x.payee), el("span", "pe-line-s", day(x.date) + " \u00b7 " + acct(x.account_ref).label), el("span", "pe-line-v", signed(x))); var go = function () { V.focus(x.id); }; li.addEventListener("click", go); li.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); ul.append(li); });
+      out.push(sec(r.category + " in " + MONTHS_LONG[+pick.month.slice(5) - 1] + " \u00b7 " + r.currency + " " + money(String(Math.abs(tot)), false, r.currency), ul));
+    }
+    out.push(linked([r.payee, r.category]));
+    out.push(history("History of " + r.payee, hist(r)));
+    return out;
+  },
+  discuss: function (r) {
+    var main = r.currency, c = catChange(pick.month, main), t = totals(pick.month, main);
+    var facts = [["Transaction", r.payee + " " + main + " " + signed(r)], ["Date", day(r.date, true)], ["Account", acct(r.account_ref).label], ["Category", r.category], ["State", r.pending ? "Pending" : "Posted"], ["Month", monthName(pick.month) + " \u00b7 out " + money(String(t.outflow), false, main) + " \u00b7 in " + money(String(t.inflow), false, main)]];
+    if (c) facts.push(["Biggest change", c.cat + " +" + money(String(c.delta), false, main) + " vs " + monthName(prevMonth(pick.month))]);
+    facts.push(["Coverage", coverage(pick.month, main).word]);
+    var ask = maybeDup(r) ? "This " + r.payee + " charge looks imported twice. Help me check it against the statement before I set one aside."
+      : maybeTransfer(r) ? "Help me confirm whether this " + signed(r) + " is a transfer between my own accounts."
+      : "Help me understand " + r.category + " this month and the rows behind the change.";
+    return { title: "Spending: " + r.payee, subject: r.payee + " \u00b7 " + day(r.date), kind: "Spending", facts: facts.slice(0, 12), instruction: ask + " Estimates for budgeting only: no payments, transfers or account changes.", prompt: "Anything to add about " + r.payee + "?" };
+  },
+  more: function (r) { return r.pending ? [] : [["xfer", isTransfer(r) ? "Not a transfer" : "Mark as transfer", function () { transfer(r, !isTransfer(r)); }], setAside(r) ? ["dup", "Restore duplicate", function () { duplicate(r, "restore"); }] : ["dup", "Set aside as duplicate", function () { duplicate(r, "aside"); }, true]]; },
+  summary: function (r) { return r.payee + " \u00b7 " + r.currency + " " + signed(r) + " \u00b7 " + day(r.date, true) + " \u00b7 " + acct(r.account_ref).label + " \u00b7 " + r.category + (r.pending ? " \u00b7 pending" : ""); },
+  csv: { name: "spending.csv", head: ["Date", "Payee", "Amount", "Currency", "Account", "Category", "State", "Counted"], row: function (r) { return [r.date, r.payee, money(r.amount_minor, false, r.currency).replace("\u2212", "-"), r.currency, acct(r.account_ref).label, r.category, r.pending ? "Pending" : "Posted", counts(r) ? "Yes" : "No"]; } },
+  src: function () { return (DATA.live ? "Connected" : "Sample") + " \u00b7 as of " + day(DATA.asOf); }
+};
+
+
+/* ---- the frame of it all: summary, the one decision, the list and its inspector ---- */
+STORE_KEY = V.store;
+var state = { q: "", tab: V.tabs[0][0], sel: null, sort: V.sorts[0][0], adding: false };
+var page = document.getElementById("pe");
+var list = document.getElementById("pe-rows");
+var insp = document.getElementById("pe-insp");
+var kpis = document.getElementById("pe-kpis");
+var attn = document.getElementById("pe-attn");
+var src = document.getElementById("pe-src-t");
+var all = function () { return V.rows(); };
+var find = function (id) { return all().filter(function (r) { return r.id === id; })[0] || null; };
+var count = function (t) { return all().filter(function (r) { return V.inTab(r, t); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var by = V.sorts.filter(function (s) { return s[0] === state.sort; })[0][2];
+  return all().filter(function (r) { return V.inTab(r, state.tab) && (!q || V.text(r).toLowerCase().indexOf(q) >= 0); }).sort(by);
+};
+var split = pill.ui.splitPane(document.getElementById("pe-split"), { label: V.noun.all, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return document.getElementById("pe-split").hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+
+var drawKpis = function () {
+  kpis.textContent = "";
+  V.kpis().forEach(function (k) {
+    var b = el(k.tab ? "button" : "div", "pe-kpi");
+    if (k.tab) { b.type = "button"; b.setAttribute("aria-pressed", String(state.tab === k.tab)); b.addEventListener("click", function () { setTab(state.tab === k.tab ? V.tabs[0][0] : k.tab); }); }
+    b.append(el("span", "pe-kpi-l", k.label), k.value instanceof Node ? k.value : el("span", "pe-kpi-v", k.value));
+    if (k.sub) b.append(el("span", "pe-kpi-s", k.sub));
+    if (k.same) b.setAttribute("data-same", "");
+    kpis.append(b);
+  });
+};
+var drawAttn = function () {
+  var a = V.attn ? V.attn() : null;
+  attn.textContent = "";
+  if (!a) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var acts = el("span", "pe-attn-a");
+  (a.actions || []).forEach(function (x) { acts.append(button(x[0], "quiet", x[1])); });
+  attn.append(el("span", "pe-attn-k", a.k), el("span", "pe-attn-w", a.text), acts);
+};
+/* A View's headings, worked out once a draw: `group(rows)` answers a row's own, each `{ key, text, aside }`, the outer
+   first (or null for none). One is drawn where its key changes, and every one inside it again. */
+var drawList = function () {
+  var rows = shown();
+  list.textContent = "";
+  if (!rows.length) {
+    if (!state.q && DATA.mode === "empty" && !DATA.preview && !all().length) { list.append(emptyState()); return; }
+    list.append(el("div", "pe-none", state.q ? "No " + V.noun.many + " match" : V.empty || "Nothing here")); return;
+  }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var open = [], prev = null, heads = V.group ? V.group(rows) : null;
+  rows.forEach(function (r) {
+    var anew = false;
+    (heads ? heads(r) : []).forEach(function (g, i) {
+      if (!anew && open[i] === g.key) return;
+      anew = true; open[i] = g.key; open.length = i + 1;
+      var gh = el("div", "pe-grp", g.text); gh.setAttribute("role", "presentation"); gh.setAttribute("data-level", String(i + 1));
+      if (g.aside) gh.append(" ", el("span", "pe-grp-s", g.aside));
+      list.append(gh);
+    });
+    var p = V.row(r, anew ? null : prev); prev = r;
+    var li = el("div", "pe-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    li.tabIndex = r.id === state.sel ? 0 : -1;
+    var main = el("div", "pe-rm");
+    var meta = el("span", "pe-rs");
+    (p.meta || []).forEach(function (m) { if (m === null || m === undefined || m === "") return; meta.append(m instanceof Node ? m : el("span", null, m)); });
+    main.append(el("span", "pe-rt", p.title), meta);
+    if (p.under) main.append(p.under);
+    var side = el("div", "pe-rc");
+    (p.side || []).forEach(function (n) { if (n) side.append(n); });
+    if (p.lead) { li.setAttribute("data-lead", ""); li.append(p.lead); }
+    li.append(main, side);
+    if (p.after) li.append(p.after);
+    li.addEventListener("click", function () { select(r.id, true); });
+    list.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".pe-row")); };
+var step = function (by) {
+  var rows = items(); if (!rows.length) return;
+  var at = rows.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = rows[Math.max(0, Math.min(rows.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = list.querySelector('.pe-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+list.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* Bound but nothing kept yet: say so, offer the first step, and a sample preview that says it is one. */
+var emptyState = function () {
+  var box = el("div", "pe-empty");
+  box.append(el("p", "pe-empty-t", V.noun.none || ("No " + V.noun.many + " yet")));
+  if (V.guide) box.append(kv(V.guide(), "pe-kv pe-empty-kv"));
+  var a = el("div", "pe-call-a");
+  if (V.add) a.append(button("+ Add " + V.noun.one, "soft", function () { openAdd(); }));
+  a.append(button("Preview with sample", V.add ? "quiet" : "soft", function () { setPreview(true); }));
+  box.append(a);
+  return box;
+};
+var discuss = function (r) { try { Promise.resolve(pill.discuss(brief(V.discuss(r)))).catch(function () { pill.toast("A discussion could not open from here"); }); } catch (e) {} };
+var exportCsv = function (rows, name) { Promise.resolve(pill.export.csv({ filename: name, rows: [V.csv.head].concat(rows.map(V.csv.row)) })).catch(function () {}); };
+var moreMenu = function (r) {
+  var extra = (V.more ? V.more(r) : []).filter(Boolean);
+  var menu = extra.map(function (x) { return { id: x[0], label: x[1], danger: !!x[3], disabled: !!x[4] }; }).concat([{ id: "_copy", label: "Copy summary" }, { id: "_csv", label: "Export as CSV" }]);
+  Promise.resolve(pill.menu(menu)).then(function (id) {
+    if (id === "_copy") Promise.resolve(pill.clipboard.write(V.summary(r))).then(function (ok) { pill.toast(ok ? "Summary copied" : "Copy did not work"); });
+    else if (id === "_csv") exportCsv([r], V.noun.one.replace(/\W+/g, "-") + "-" + r.id + ".csv");
+    else extra.forEach(function (x) { if (x[0] === id) x[2](); });
+  }).catch(function () {});
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  if (state.adding && V.add) { drawAdd(); return; }
+  var r = find(state.sel);
+  if (!r) { insp.append(el("p", "pe-none", "Pick " + V.noun.a)); return; }
+  var h = V.head(r);
+  var more = function () { var b = button("\u22ef", "quiet pe-more", function () { moreMenu(r); }); b.setAttribute("aria-label", "More for " + h.title); return b; };
+  var bar = el("div", "pe-pbar"); bar.append(button("\u2039 " + V.noun.all, "quiet", function () { back(); }), more());
+  var head = el("header", "u-insp-head pe-ih");
+  var line = el("div", "pe-ihl"); line.append(el("h2", "u-insp-title", h.title), more());
+  var acts = el("div", "u-insp-acts pe-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  (h.actions || []).forEach(function (x) { acts.append(button(x[0], "quiet", x[1])); });
+  head.append(line, el("p", "pe-ihm", h.meta)); if (h.figure) head.append(h.figure); head.append(acts);
+  insp.append(bar, head);
+  V.body(r).forEach(function (n) { if (n) insp.append(n); });
+  var foot = el("div", "u-actionbar pe-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
+  (h.actions || []).slice(0, 1).forEach(function (x) { foot.append(button(x[0], "soft", x[1])); });
+  insp.append(foot);
+};
+/* + Add: a calm form in the inspector; the row is made through the slot ("0" revision) or kept in a preview. */
+var drawAdd = function () {
+  var f = V.add, vals = {};
+  var bar = el("div", "pe-pbar");
+  bar.append(button("\u2039 " + V.noun.all, "quiet", function () { closeAdd(); }));
+  var head = el("header", "u-insp-head pe-ih");
+  head.append(el("h2", "u-insp-title", "New " + V.noun.one), el("p", "pe-ihm", "Kept in Pill \u00b7 only you see it"));
+  var form = el("form", "pe-form"); form.setAttribute("novalidate", "");
+  var err = el("p", "pe-form-err"); err.setAttribute("role", "alert");
+  f.fields.forEach(function (d) {
+    var opts = typeof d.options === "function" ? d.options() : d.options;
+    var id = "pe-f-" + d.key;
+    var w = el("div", "u-field pe-field");
+    if (d.type === "select") w.setAttribute("data-select", "");
+    var lab = el("label", null, d.label); lab.setAttribute("for", id);
+    var input;
+    if (d.type === "select") { input = el("select", "u-select"); opts.forEach(function (o) { var op = el("option", null, o[1]); op.value = o[0]; input.append(op); }); }
+    else { input = el("input", "u-input"); input.type = d.type || "text"; if (d.placeholder) input.placeholder = d.placeholder; if (d.inputmode) input.setAttribute("inputmode", d.inputmode); }
+    input.id = id; input.name = d.key;
+    var def = typeof d.def === "function" ? d.def() : d.def; if (def !== undefined && def !== null) input.value = def;
+    if (!d.optional) input.required = true;
+    vals[d.key] = input;
+    w.append(lab, input);
+    if (d.optional) w.append(el("span", "pe-field-s", "Optional"));
+    form.append(w);
+  });
+  var acts = el("div", "pe-call-a");
+  var save = button("Add " + V.noun.one, "pri", function () { submit(); }); save.type = "submit";
+  acts.append(save, button("Cancel", "quiet", function () { closeAdd(); }));
+  form.append(err, acts);
+  var submit = function () {
+    var v = {}; Object.keys(vals).forEach(function (k) { v[k] = String(vals[k].value || "").trim(); });
+    var made = f.make(v);
+    if (made.error) { err.textContent = made.error; return; }
+    var row = made.row; row.id = row.id || V.of.charAt(0) + key(); row.rev = null;
+    (DATA.slots[made.slot] = DATA.slots[made.slot] || []).push(row);
+    if (!DATA.live) { (MEMO.added = MEMO.added || {}); (MEMO.added[made.slot] = MEMO.added[made.slot] || []).push(row.id); }
+    var cells = {}; for (var k in row) if (k !== "id" && k !== "rev") cells[k] = row[k];
+    state.adding = false; state.sel = row.id; state.tab = V.tabs.filter(function (t) { return V.inTab(row, t[0]); }).map(function (t) { return t[0]; })[0] || state.tab;
+    filter.update({ active: state.tab });
+    write(made.slot, row, cells, { toast: made.toast || (V.noun.One + " added"), note: [row.id, "Added", DATA.live ? "Kept in Pill" : "Sample preview"] }).then(function (ok) {
+      if (!ok && DATA.live && !row.rev) { DATA.slots[made.slot] = DATA.slots[made.slot].filter(function (x) { return x !== row; }); redraw(); }
+    });
+  };
+  form.addEventListener("submit", function (e) { e.preventDefault(); submit(); });
+  insp.append(bar, head, sec(null, form));
+  setTimeout(function () { var first = form.querySelector("input, select"); if (first && !narrow()) first.focus(); }, 0);
+};
+/* Rows are added only where they are kept: never into the sample, never tagged as one. */
+var openAdd = function () { if (!DATA.live) return; state.adding = true; drawInsp(); if (narrow()) { page.setAttribute("data-detail", ""); split.show("detail"); } };
+var closeAdd = function () { state.adding = false; if (narrow()) back(); drawInsp(); };
+var setPreview = function (on) {
+  if (on) { DATA.preview = true; DATA.live = false; V.slots.forEach(function (s) { DATA.slots[s] = sampleOf(s); }); restoreMemo(); }
+  else { DATA.preview = false; DATA.live = true; V.slots.forEach(function (s) { DATA.slots[s] = []; }); reload(); }
+  if (V.init) V.init();
+  state.sel = V.first ? V.first() : null; redraw();
+};
+var esc = function (v) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"); };
+var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = list.querySelector('.pe-row[data-id="' + esc(state.sel) + '"]'); if (s) s.focus(); };
+var select = function (id, openIt) {
+  state.sel = id; state.adding = false;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return V.tabs.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var filter = pill.ui.filterBar(document.getElementById("pe-filter"), {
+  label: V.noun.All, placeholder: narrow() ? V.search[0] : V.search[1], shortcut: "/", tabs: tabs(), active: state.tab,
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || V.tabs[0][0]; drawKpis(); relist(); }
+});
+/* The list drawn again: when what was selected is no longer in it, the inspector follows the new selection. */
+var relist = function () { var was = state.sel; drawList(); if (state.sel !== was && !state.adding) drawInsp(); };
+var setTab = function (t) { state.tab = t; filter.update({ active: t }); drawKpis(); relist(); };
+var sortBtn = button(V.sorts[0][1] + " \u25be", "quiet pe-sort", function () {
+  Promise.resolve(pill.select({ title: "Sort " + V.noun.many, options: V.sorts.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = V.sorts.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortBtn.lastChild.textContent = s[1] + " \u25be"; sortBtn.setAttribute("aria-label", "Sort: " + s[1]); drawList();
+  }).catch(function () {});
+});
+sortBtn.insertBefore(el("span", "pe-sort-k", "Sort:"), sortBtn.lastChild);
+sortBtn.setAttribute("aria-label", "Sort: " + V.sorts[0][1]);
+document.getElementById("pe-filter").append(sortBtn);
+document.getElementById("pe-csv").addEventListener("click", function () { exportCsv(shown(), V.csv.name); });
+var srcBox = document.getElementById("pe-src-t").parentNode;
+var exitBtn = button("Exit preview", "quiet pe-exit", function () { setPreview(false); });
+var addBtn = V.add ? button("+ Add", "soft pe-add", function () { openAdd(); }) : null;
+var connect = V.add ? el("span", "pe-connect", "Connect \u00b7 View menu \u203a Data sources \u203a Kept in Pill") : null;
+if (addBtn) { srcBox.insertBefore(connect, srcBox.firstChild); srcBox.insertBefore(addBtn, srcBox.firstChild); }
+var csvBtn = document.getElementById("pe-csv");
+srcBox.insertBefore(exitBtn, csvBtn);
+// Export takes what the toolbar leaves in the list, so it stands with it.
+document.getElementById("pe-filter").append(csvBtn);
+redraw = function () {
+  filter.update({ tabs: tabs() });
+  src.textContent = (DATA.preview ? "Sample preview" : V.src()) + (DATA.partial && DATA.live ? " \u00b7 Partial read" : "");
+  exitBtn.hidden = !DATA.preview;
+  if (addBtn) { addBtn.hidden = !DATA.live; connect.hidden = DATA.live || DATA.preview; }
+  if (state.adding && !DATA.live) state.adding = false;
+  drawKpis(); drawAttn(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+V.focus = function (id) { state.sel = id; drawList(); select(id, true); };
+V.tab = setTab;
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = find(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+addEventListener("resize", markNarrow);
+markNarrow();
+// The summary wrapping to another line moves the panes: they are fitted to the frame's foot again.
+if (typeof ResizeObserver === "function") new ResizeObserver(function () { split.update({}); markNarrow(); }).observe(document.getElementById("pe-top"));
+
+var sampleOf = function (s) { return ((SAMPLE.slots[s] || {}).items || []).map(flat); };
+/* The preview's own edits and additions, kept in this View's store, laid back over the sample. */
+var restoreMemo = function () {
+  Object.keys(MEMO.cells || {}).forEach(function (s) {
+    var have = DATA.slots[s] || (DATA.slots[s] = []);
+    Object.keys(MEMO.cells[s]).forEach(function (id) {
+      var r = have.filter(function (x) { return x.id === id; })[0];
+      if (!r && MEMO.added && (MEMO.added[s] || []).indexOf(id) >= 0) { r = { id: id, rev: null }; have.push(r); }
+      if (r) { var c = MEMO.cells[s][id]; for (var k in c) r[k] = c[k]; }
+    });
+  });
+};
+/* Read every slot again (live only): one read at a time, one more queued; a failed read keeps what is shown. */
+var reading = false, queued = false;
+reload = function () {
+  if (!DATA.live || DATA.preview) return;
+  if (reading) { queued = true; return; }
+  reading = true;
+  Promise.all(V.slots.map(listSlot)).then(function (got) {
+    reading = false;
+    if (got[0].ok && !DATA.preview) {
+      V.slots.forEach(function (s, i) { if (got[i].ok) DATA.slots[s] = got[i].items.map(flat); });
+      DATA.partial = got.some(function (g) { return g.partial; });
+      DATA.mode = DATA.slots[V.slots[0]].length ? "live" : "empty";
+      if (V.init) V.init();
+      if (state.sel && !find(state.sel)) state.sel = null;
+      redraw();
+    }
+    if (queued) { queued = false; reload(); }
+  });
+};
+var follow = function () {
+  V.slots.forEach(function (s) { try { pill.contract.subscribe(s, function () { reload(); }); } catch (e) {} });
+};
+
+/* Read every slot, then draw once and say ready. A slot that answers makes the View live (empty until rows are added);
+   only when the first slot answers nothing at all is the sample drawn, as a preview. */
+Promise.all([Promise.all(V.slots.map(listSlot)), loadThreads()]).then(function (both) {
+  var got = both[0];
+  if (got[0].ok) {
+    DATA.live = true;
+    DATA.asOf = todayIso();
+    V.slots.forEach(function (s, i) { DATA.slots[s] = got[i].items.map(flat); });
+    DATA.partial = got.some(function (g) { return g.partial; });
+    DATA.mode = DATA.slots[V.slots[0]].length ? "live" : "empty";
+  } else {
+    DATA.mode = "sample";
+    V.slots.forEach(function (s) { DATA.slots[s] = sampleOf(s); });
+  }
+  return Promise.resolve(pill.store.get(STORE_KEY)).then(function (got2) {
+    var v = got2 && got2.value; if (!v || typeof v !== "object") return;
+    MEMO.log = v.log && typeof v.log === "object" ? v.log : {};
+    MEMO.cells = v.cells && typeof v.cells === "object" ? v.cells : {};
+    MEMO.added = v.added && typeof v.added === "object" ? v.added : {};
+    if (!DATA.live) restoreMemo();
+  }).catch(function () {});
+}).then(function () {
+  if (V.init) V.init();
+  state.sel = V.first ? V.first() : null;
+  redraw();
+  if (DATA.live) follow();
+  var on = list.querySelector('.pe-row[aria-selected="true"]');
+  var box = list.closest ? list.closest(".u-split-list") : null;
+  if (on && box && !narrow()) {
+    var head = on.previousElementSibling && on.previousElementSibling.classList && on.previousElementSibling.classList.contains("pe-grp") ? on.previousElementSibling : on;
+    var top = head.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    if (on.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom) box.scrollTop += top;
+  }
+  pill.ready();
+});
+})();
+</script>

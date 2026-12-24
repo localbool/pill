@@ -1,0 +1,257 @@
+// The model capability controls and the composer's "by path" chips (`multimodal_input_controls`, src/features.ts) on
+// the real hub, in Chrome. The same walk on hubs that do not offer them, Stable and Redpill (the part is
+// `FeatureStage::Hidden`), and on one told to by name: an account's models and their tags, the capabilities of a model
+// and of a provider being added, pill-router's models, and files pasted for Claude Code. Then a model's capabilities
+// changed in place and kept. Then one page, open all the while, as its hub stops offering them, offers them again, and
+// restarts with nothing changed.
+//
+//   CHROME=… node --test test/multimodal-live.test.mjs   (needs pill/target/release/pill-hub and a vite build)
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openApp } from "./browser.mjs";
+import { rows } from "./deliverables-seed.mjs";
+import { mediaRouter } from "./media-router.mjs";
+
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FEATURE = "multimodal_input_controls";
+const ON = { PILL_HUB_FEATURES: FEATURE };
+const OFF = { PILL_HUB_FEATURES: "none" };
+const ACCOUNT = "Anthropic API";
+const MODEL = "claude-opus-5-6";
+const PLAIN = "claude-haiku-5-5";
+const live = { skip: !process.env.CHROME && "CHROME is not set", timeout: 240_000 };
+
+/** The app on a demo hub started with `env` more, its workspace set up for the walk; `fn(app, thread)`, then all of it closed. */
+async function onHub(t, env, opts, fn) {
+  const router = await mediaRouter();
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J(env);
+  let app;
+  try {
+    app = await openApp({ width: 1440, height: 900, ...opts, signal: t.signal });
+  } catch (e) {
+    router.close();
+    throw e;
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+  try {
+    await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col') && __pill.the().status.caughtUp === true", 30_000);
+    const send = async (name, args) => {
+      const a = await app.run(`__pill.the().send(${J(name)}, ${J(args)}).answer`);
+      assert.equal(a?.ok, true, `${name}: ${J(a)}`);
+      return a.output;
+    };
+    await send("pill_router.connect", { url: router.url });
+    await settled(() => Object.keys(rows(app.hub, "workspace")[0]?.pill_router?.models ?? {}).length === 3, "pill-router's three models");
+    // The seed's Claude sign-in is signed out: Claude Code runs on an API provider of its own here.
+    await send("api_provider.add", { name: ACCOUNT, preset: "anthropic", wire: "anthropic", models: { [MODEL]: "", [PLAIN]: "" }, harnesses: ["claude-code"], verify: false, key: "demo-anthropic-api" });
+    await send("harness.set_auth", { harness: "claude-code", mode: "api", provider: ACCOUNT });
+    await send("account.set_model", { account: ACCOUNT, model: MODEL, caps: { supports_vision: true, supports_pdf: true } });
+    const thread = (await send("thread.create", { title: "Launch film review", model: MODEL, harness: "claude-code" })).row.id;
+    await fn(app, thread);
+  } finally {
+    await app.close();
+    router.close();
+  }
+}
+
+async function settled(ok, what) {
+  for (let i = 0; i < 200; i++) {
+    if (ok()) return;
+    await sleep(100);
+  }
+  assert.fail(`never: ${what}`);
+}
+
+const entry = (app, model) => rows(app.hub, "account").find((a) => a.name === ACCOUNT)?.catalog?.models?.[model];
+const offered = (app) => app.run(`(__pill.the().status.features ?? []).includes('feat:${FEATURE}')`);
+const to = (app, hash) => app.run(`(location.hash = ${J(hash)}, true)`);
+const PROVIDER = `#/settings/models/provider/${encodeURIComponent(ACCOUNT)}`;
+const ROUTER = "#/settings/models/provider/router";
+/** What of the media kinds is said among `sel`'s words, in their order. */
+const media = (sel) => `[...document.querySelectorAll(${J(sel)})].map((t) => t.textContent.trim()).filter((t) => ['Vision', 'PDF', 'Audio', 'Video'].includes(t))`;
+const row = (model) => `[...document.querySelectorAll('.us-page .acx-m')].find((m) => m.querySelector('.u-row-n')?.textContent.trim() === ${J(model)})`;
+const tags = (model) => `[...(${row(model)}?.querySelectorAll('.tag') ?? [])].map((t) => t.textContent.trim()).filter((t) => ['Vision', 'PDF', 'Audio', 'Video'].includes(t))`;
+const EDITS = `document.querySelectorAll('.us-page [aria-label^="Capabilities of"]').length`;
+const CHIPS = `[...document.querySelectorAll('#msg .ich')].map((c) => [c.dataset.file, c.querySelector('.icby')?.textContent ?? '', / sent by path$/.test(c.getAttribute('title') ?? '')])`;
+
+const openProvider = async (app) => {
+  await to(app, PROVIDER);
+  await app.until(`!!${row(MODEL)} && !!${row(PLAIN)}`, 20_000);
+};
+const openRouter = async (app) => {
+  await to(app, ROUTER);
+  await app.until("document.querySelectorAll('.us-page .pr-models .acx-m').length === 3", 20_000);
+};
+/** A voice note and a short PDF pasted into the thread's draft, both uploaded. */
+const paste = async (app, thread) => {
+  await app.run(`(__pill.go({ project: null, screen: { kind: 'thread', id: ${J(thread)} } }), true)`);
+  await app.until("!!document.querySelector('#msg')", 20_000);
+  await app.run(`(() => {
+    const t = document.querySelector('#msg'); t.focus();
+    const r = document.createRange(); r.selectNodeContents(t); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    const d = new DataTransfer();
+    for (const [name, type, head] of [["voiceover.mp3", "audio/mpeg", "ID3\\x04"], ["storyboard.pdf", "application/pdf", "%PDF-1.7"]]) { const b = new Uint8Array(3000); b.set([...head].map((c) => c.charCodeAt(0))); d.items.add(new File([b], name, { type })); }
+    t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  await app.until("document.querySelectorAll('#msg .ich').length === 2 && !document.querySelector('#msg .icsp')", 30_000);
+};
+
+/** What the part puts on each screen it is on. */
+async function walk(app, thread) {
+  const said = { offered: await offered(app) };
+  await openProvider(app);
+  await sleep(700);
+  said.modelTags = await app.run(tags(MODEL));
+  said.edits = await app.run(EDITS);
+
+  await app.run("(() => { const i = document.querySelector('.us-page .acx-addm input'); i.focus(); i.value = 'claude-lab-1'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()");
+  await app.until("!!document.querySelector('.us-page .acx-addm details .acx-cap')", 10_000);
+  await sleep(300);
+  said.addModel = await app.run(media(".us-page .acx-addm .acx-cap .kl"));
+
+  await to(app, "#/settings/models/provider/add");
+  const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
+  await app.until(`!!${custom}`, 20_000);
+  await app.run(`(${custom}.click(), true)`);
+  await app.until("!!document.querySelector('.us-page form[aria-label=\"Add Custom\"] .acx-cap')", 10_000);
+  await sleep(300);
+  said.addProvider = await app.run(media('.us-page form[aria-label="Add Custom"] .acx-cap .kl'));
+
+  await openRouter(app);
+  await sleep(300);
+  said.router = await app.run(`Object.fromEntries([...document.querySelectorAll('.us-page .pr-models .acx-m')].map((m) => [m.querySelector('.u-row-n').textContent.trim(), [...m.querySelectorAll('.tag')].map((t) => t.textContent.trim())]))`);
+
+  await paste(app, thread);
+  await sleep(700);
+  said.chips = await app.run(CHIPS);
+  return said;
+}
+
+const HIDDEN = {
+  offered: false,
+  // As before the part: the PDF the record says it takes is not spoken of.
+  modelTags: ["Vision"],
+  edits: 0,
+  addModel: ["Vision"],
+  addProvider: ["Vision"],
+  router: { "claude-opus-5-6": ["Anthropic"], "gemini-4-neon": ["Chat"], "gpt-6-sol": ["Responses"] },
+  chips: [["audio", "", false], ["pdf", "", false]],
+};
+const SHOWN = {
+  offered: true,
+  modelTags: ["Vision", "PDF"],
+  edits: 2,
+  addModel: ["Vision", "PDF", "Audio", "Video"],
+  addProvider: ["Vision", "PDF", "Audio", "Video"],
+  router: { "claude-opus-5-6": ["Anthropic", "Vision", "PDF"], "gemini-4-neon": ["Chat", "Vision", "PDF", "Audio", "Video"], "gpt-6-sol": ["Responses", "Vision"] },
+  chips: [["audio", "by path", true], ["pdf", "", false]],
+};
+
+for (const [name, env, want] of [
+  ["a Stable hub shows none of it", {}, HIDDEN],
+  ["a Redpill hub shows none of it either", { PILL_HUB_REDPILL: "1" }, HIDDEN],
+  ["a hub told to by name shows each", ON, SHOWN],
+]) {
+  test(name, live, (t) => onHub(t, env, {}, async (app, thread) => assert.deepEqual(await walk(app, thread), want)));
+}
+
+test("a model's capabilities changed in place: only what was changed is sent, the hub keeps it, and so does a reload", live, (t) =>
+  onHub(t, ON, {}, async (app) => {
+    await openProvider(app);
+    const had = entry(app, PLAIN).caps ?? {};
+    assert.ok(!had.supports_pdf, J(had));
+    const cap = (n) => `[...(${row(PLAIN)}?.querySelectorAll('.acx-edit .acx-cap') ?? [])].find((c) => c.querySelector('.kl').textContent.trim() === ${J(n)})?.querySelector('[role=switch]')`;
+    await app.run("(() => { const p = __pill.the(); const o = p.send.bind(p); window.__capsSent = []; p.send = (n, a, x) => (n === 'account.set_model' && window.__capsSent.push(a), o(n, a, x)); return true; })()");
+    await app.run(`(${row(PLAIN)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
+    await app.until(`!!${cap("PDF")}`, 10_000);
+    assert.equal(await app.run(`${cap("Tools")}.getAttribute('aria-checked')`), String(!!had.supports_tools), "as it stands now");
+    assert.equal(await app.run(`${cap("PDF")}.getAttribute('aria-checked')`), "false");
+    await app.run(`(${cap("PDF")}.click(), true)`);
+    await app.run(`(${row(PLAIN)}.querySelector('.acx-edit').requestSubmit(), true)`);
+    await app.until(`!!${row(PLAIN)} && !${row(PLAIN)}.querySelector('.acx-edit')`, 10_000);
+    assert.deepEqual(await app.run("window.__capsSent"), [{ account: ACCOUNT, model: PLAIN, caps: { supports_pdf: true } }]);
+    await settled(() => entry(app, PLAIN)?.pdf_known === true, "the hub keeps PDF as a member's word");
+    assert.deepEqual(entry(app, PLAIN).caps, { ...had, supports_pdf: true }, "nothing else touched");
+    await app.renew();
+    await app.until(`${tags(PLAIN)}.includes('PDF')`, 30_000);
+    await app.run(`(${row(PLAIN)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
+    await app.until(`${cap("PDF")}?.getAttribute('aria-checked') === 'true'`, 10_000);
+  }));
+
+test("a page left open follows its hub, with no reload: an open editor, its button, the tags and the chips' words go and come back, and a restart that changes nothing never takes the words off", live, (t) =>
+  onHub(t, ON, { restartable: true }, async (app, thread) => {
+    await app.run("(window.__samePage = true)");
+    const back = (on) => app.until(`__pill.the().status.caughtUp === true && (__pill.the().status.features ?? []).includes('feat:${FEATURE}') === ${on}`, 40_000);
+    await openProvider(app);
+    await app.run(`(${row(MODEL)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
+    await app.until(`!!${row(MODEL)}.querySelector('.acx-edit')`, 10_000);
+    await app.restartHub(undefined, OFF);
+    await back(false);
+    await app.until(`!!${row(MODEL)} && !document.querySelector('.us-page .acx-edit') && ${EDITS} === 0`, 10_000);
+    assert.deepEqual(await app.run(tags(MODEL)), ["Vision"]);
+    assert.equal(entry(app, MODEL).caps.supports_pdf, true, "the record is as it was");
+
+    // Offered again while the page is still on it: the buttons are back, and the editor left open does not open by itself.
+    const shut = async (what) => {
+      // The buttons alone: an editor open is labelled as its button is.
+      await app.until("document.querySelectorAll('.us-page button[aria-label^=\"Capabilities of\"]').length === 2", 10_000);
+      await sleep(500);
+      assert.equal(await app.run("!document.querySelector('.us-page .acx-edit') && !document.querySelector('.us-page [aria-label^=\"Capabilities of\"][aria-expanded=true]')"), true, `the editor stays closed: ${what}`);
+    };
+    await app.restartHub(undefined, ON);
+    await back(true);
+    await shut("a page drawn again");
+
+    // A reconnect drew the models again there, as the page was told it was catching up. Just back from the background it
+    // is not told (`RESUME_QUIET_MS`, held open here for as long as a restart takes): the same models stay drawn all the
+    // while, and only the editor's own word can keep it closed.
+    const quietly = async (env) => {
+      await app.run("(__pill.the().quietUntil = Date.now() + 60_000, true)");
+      await app.restartHub(undefined, env);
+      await back(env === ON);
+    };
+    await app.run(`(${row(MODEL)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
+    await app.until(`!!${row(MODEL)}.querySelector('.acx-edit')`, 10_000);
+    await app.run("(document.querySelector('.us-page .acx-models').__kept = true)");
+    await quietly(OFF);
+    await app.until(`!document.querySelector('.us-page .acx-edit') && ${EDITS} === 0`, 10_000);
+    await quietly(ON);
+    await shut("a page never drawn again");
+    assert.equal(await app.run("document.querySelector('.us-page .acx-models').__kept === true"), true, "the same models drawn all the while");
+    await app.run("(__pill.the().quietUntil = -Infinity, true)");
+    await app.restartHub(undefined, OFF);
+    await back(false);
+    await app.until(`${EDITS} === 0`, 10_000);
+
+    await paste(app, thread);
+    await sleep(500);
+    assert.deepEqual(await app.run(CHIPS), HIDDEN.chips);
+    await app.restartHub(undefined, ON);
+    await back(true);
+    await app.until(`JSON.stringify(${CHIPS}) === ${J(J(SHOWN.chips))}`, 20_000);
+
+    // The hub gone and back with the same parts: the copy catches up again, and the chip says "by path" all the while.
+    await app.run(`(() => {
+      const f = document.querySelector('form.comp');
+      const w = (window.__watch = { least: 1, most: 1, on: true });
+      const look = () => { const n = document.querySelectorAll('#msg .icby').length; w.least = Math.min(w.least, n); w.most = Math.max(w.most, n); };
+      new MutationObserver(look).observe(f, { subtree: true, childList: true, characterData: true });
+      const tick = () => { look(); if (w.on) requestAnimationFrame(tick); };
+      tick();
+      return true;
+    })()`);
+    await app.restartHub(undefined, ON);
+    await sleep(500);
+    await app.until("__pill.the().status.line === 'open' && __pill.the().status.caughtUp === true", 40_000);
+    await sleep(1_500);
+    const w = await app.run("(window.__watch.on = false, window.__watch)");
+    assert.deepEqual([w.least, w.most], [1, 1], J(w));
+    assert.deepEqual(await app.run(CHIPS), SHOWN.chips);
+    assert.equal(await app.run("window.__samePage === true"), true, "never reloaded");
+  }));

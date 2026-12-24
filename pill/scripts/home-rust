@@ -1,0 +1,417 @@
+#!/usr/bin/env bash
+# Rust release builds on the Home Sandbox (home-sandboxd, Firecracker VMs on
+# the home host), from a maintainer's machine: pill/scripts/pill-redpill-release
+# (--builder home) and pill/scripts/pill-deploy (its own warm base,
+# pill-deploy-warm, and --size) build through it. The release builder's VM
+# is its alone: 16 vCPU and 32 GiB (pill-rust:xlarge), made straight
+# through the host's own pill-sandbox-home, so it never waits in the hub's queue of 4-vCPU job
+# sandboxes. The Home Sandbox keeps no sandbox for long (each is ephemeral),
+# so the builder is kept warm as a warm base instead: every VM boots from
+# the base pill-redpill-builder (a cold pill-rust:xlarge the first time),
+# and `save` writes it back after a good build, with the crates.io registry,
+# target/ of both workspaces, sccache's cache and the libkrun cache
+# (pill/crates/node/vm/krun/libkrun.sh --cache-dir) in it.
+#
+#   pill/scripts/home-rust probe
+#       Exit 0 when the home host answers over SSH and its pill-sandbox-home
+#       answers too; 1 (and why, on stderr) otherwise. Changes nothing.
+#
+#   pill/scripts/home-rust new <dir> [--base <name>] [--cold] [--size <size>] [--ttl <s>] [--name <label>] [--wait <s>]
+#       A VM from the warm base (default pill-redpill-builder), or a cold
+#       pill-rust one when there is no base yet or with --cold (then the
+#       tools are put in), with <dir> (a checkout or worktree) as its
+#       source. Prints only the VM's id on stdout. A full or paused host is
+#       asked again for up to --wait seconds (default 0: once). A base the
+#       host will not boot from (left saving or failed) is named, with the
+#       reset that clears it. A VM it made is destroyed when it stops (a
+#       failure, Ctrl-C) before printing the id.
+#
+#   pill/scripts/home-rust sync <id> <dir>
+#       Puts <dir> on the VM again.
+#
+#   pill/scripts/home-rust run <id> <command...>
+#       Runs <command> in the source's pill/ on the VM, with boat-rust-env.sh
+#       sourced and sccache on (PILL_HOME_BUILDER_SCCACHE=0 turns it off;
+#       SCCACHE_CACHE_SIZE, default 12G, caps it),
+#       detached on the VM and followed from here; prints its output as it
+#       comes and exits with its code.
+#
+#   pill/scripts/home-rust get <id> <file-on-vm> <local-file>
+#       Copies one file off the VM (the caller checks its SHA-256).
+#
+#   pill/scripts/home-rust save <id> [--base <name>] [--drop <path-on-vm>]...
+#       Saves the VM as the warm base (replacing the old one, once the new
+#       one is ready), with the --drop paths (a release's output) removed
+#       first.
+#
+#   pill/scripts/home-rust delete <id>
+#       Destroys the VM (idempotent).
+#
+#   pill/scripts/home-rust reset [--base <name>]
+#       Deletes the warm base (default pill-redpill-builder), so the next
+#       build starts cold and saves a new one. Nothing there is not an
+#       error.
+#
+# How the source is put in place (new, sync): what Git keeps of <dir>
+# (tracked and untracked, not ignored; all of it when it is no checkout) is
+# packed here and unpacked to a fresh staging folder on the VM, then copied
+# over the source with rsync by content: a file whose
+# content is unchanged is not touched, so cargo keeps its build; a changed or
+# new one is written now; one gone from <dir> is deleted. target/ and
+# node_modules/ are never touched.
+#
+# The home host is reached over SSH (BatchMode, the host key checked, never
+# accepted blind), and pill-sandbox-home runs there with the host's own API
+# token, read on the host from PILL_HOME_BUILDER_TOKEN_FILE
+# (/etc/home-sandbox/api-token): no credential is read, held or printed
+# here. Where the host is:
+#
+#   PILL_HOME_BUILDER_HOST      [user@]host; else the host of HOME_SANDBOX_URL;
+#                               else of the offbox client's server.json
+#                               (~/.local/share/offbox/server.json, its url);
+#                               none of them: not configured (probe fails)
+#   PILL_HOME_BUILDER_USER      the SSH user when the host names none (root)
+#   PILL_HOME_BUILDER_SSH_KEY   the SSH key; else ~/.ssh/offbox_server when it
+#                               is there; else ssh's own
+#   PILL_HOME_BUILDER_SSH       the ssh program (ssh)
+#   PILL_HOME_BUILDER_PLUGIN    pill-sandbox-home on the host
+#
+# Tests (offline): pill/scripts/tests/pill-redpill-release.sh, with a
+# stand-in PILL_HOME_BUILDER_SSH.
+set -euo pipefail
+
+base=pill-redpill-builder
+size=xlarge
+ttl=14400
+label=pill-redpill-release
+wait_s=0
+cold=0
+src_root=/workspace/pill-src
+staging=/workspace/.home-rust-staging
+runs=/workspace/.home-rust-runs
+ssh_bin="${PILL_HOME_BUILDER_SSH:-ssh}"
+plugin="${PILL_HOME_BUILDER_PLUGIN:-pill-sandbox-home}"
+token_file="${PILL_HOME_BUILDER_TOKEN_FILE:-/etc/home-sandbox/api-token}"
+poll_s="${PILL_HOME_BUILDER_POLL_S:-3}"
+
+die() { echo "home-rust: $*" >&2; exit 2; }
+fail() { echo "home-rust: $*" >&2; exit 1; }
+say() { echo "home-rust: $*" >&2; }
+
+# The host part of an http(s) URL, or nothing.
+url_host() { sed -nE 's#^[a-zA-Z]+://([^/:@]+@)?(\[[^]]+\]|[^/:]+).*#\2#p' <<<"$1"; }
+
+# The SSH destination, or nothing (status 1) when none is configured.
+destination() {
+  local h="${PILL_HOME_BUILDER_HOST:-}" cfg="${OFFBOX_STATE_DIR:-$HOME/.local/share/offbox}/server.json" u
+  if [ -z "$h" ] && [ -n "${HOME_SANDBOX_URL:-}" ]; then h="$(url_host "$HOME_SANDBOX_URL")"; fi
+  if [ -z "$h" ] && [ -f "$cfg" ] && command -v jq >/dev/null 2>&1; then
+    if [ "$(jq -r '.disabled // false' "$cfg" 2>/dev/null)" != true ]; then
+      u="$(jq -r '.url // empty' "$cfg" 2>/dev/null || true)"
+      [ -z "$u" ] || h="$(url_host "$u")"
+    fi
+  fi
+  [ -n "$h" ] || return 1
+  [[ "$h" =~ ^([A-Za-z0-9._-]+@)?[A-Za-z0-9._:-]+$ ]] || return 1
+  case "$h" in *@*) echo "$h" ;; *) echo "${PILL_HOME_BUILDER_USER:-root}@$h" ;; esac
+}
+
+ctl=""
+ssh_opts=()
+setup_ssh() {
+  local key="${PILL_HOME_BUILDER_SSH_KEY:-}"
+  [ -n "$key" ] || [ ! -f "$HOME/.ssh/offbox_server" ] || key="$HOME/.ssh/offbox_server"
+  ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o "ConnectTimeout=${PILL_HOME_BUILDER_CONNECT_TIMEOUT:-8}"
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+  [ -z "$key" ] || ssh_opts+=(-i "$key" -o IdentitiesOnly=yes)
+  # One connection for the whole command (the follow loop asks every few
+  # seconds), in a folder only this run can read, closed however it ends.
+  ctl="$(mktemp -d "${TMPDIR:-/tmp}/home-rust.XXXXXX")"
+  ssh_opts+=(-o ControlMaster=auto -o "ControlPath=$ctl/c" -o ControlPersist=60)
+}
+close_ssh() {
+  [ -n "$ctl" ] || return 0
+  "$ssh_bin" "${ssh_opts[@]}" -O exit "$dest" >/dev/null 2>&1 || true
+  rm -rf "$ctl"
+}
+
+# pill-sandbox-home on the host with its token, read there.
+# hsb [timeout-s] -- args...
+hsb() {
+  local t="" cmd
+  if [ "$1" != -- ]; then t="$1"; shift; fi
+  shift
+  cmd="tok=\$(cat $(printf '%q' "$token_file")) || exit 97; export HOME_SANDBOX_TOKEN=\"\$tok\"${t:+ PILL_SANDBOX_TIMEOUT_S=$t}; unset tok; exec $(printf '%q' "$plugin")$(printf ' %q' "$@")"
+  "$ssh_bin" "${ssh_opts[@]}" "$dest" "$cmd"
+}
+
+# A shell script run on the VM (bash -c), stdin passed through.
+vm_sh() { # id script [timeout-s]
+  hsb "${3:-110}" -- exec -- "$1" bash -c "$2"
+}
+
+# The error code in a plugin answer, or nothing.
+err_code() { jq -r '.error.code // empty' 2>/dev/null <<<"$1" || true; }
+
+# Packs <dir> as Git keeps it to stdout (tar, gzip): tracked files still
+# there, and untracked ones Git does not ignore. No extended attributes and,
+# from macOS's bsdtar, no ._ files or LIBARCHIVE.xattr headers (which the
+# VM's GNU tar warns about, file by file).
+pack() { # dir
+  local d="$1"
+  local -a meta=(--no-xattrs)
+  if tar --version 2>/dev/null | grep -q bsdtar; then meta+=(--no-mac-metadata); fi
+  if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$d" ls-files -z -co --exclude-standard \
+      | while IFS= read -r -d '' f; do
+          if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then printf '%s\0' "$f"; fi
+        done \
+      | COPYFILE_DISABLE=1 tar "${meta[@]}" -C "$d" --null -T - -czf -
+  else
+    COPYFILE_DISABLE=1 tar "${meta[@]}" -C "$d" --exclude ./target --exclude ./pill/target --exclude ./pill/crates/node/target --exclude ./pill/crates/node/vm/krun/target --exclude node_modules -czf - .
+  fi
+}
+
+put_source() { # id dir
+  vm_sh "$1" "set -euo pipefail; rm -rf $staging; mkdir -p $staging" >/dev/null || return 1
+  pack "$2" | vm_sh "$1" "set -euo pipefail; tar -xzf - -C $staging" 1800 || return 1
+  vm_sh "$1" "set -euo pipefail
+    if [ ! -e $src_root ]; then mv $staging $src_root; exit 0; fi
+    command -v rsync >/dev/null || { echo 'home-rust: rsync is not on the VM' >&2; exit 1; }
+    rsync -rlcE --delete --exclude=/target/ --exclude=/pill/target/ --exclude=/pill/crates/node/target/ --exclude=/pill/crates/node/vm/krun/target/ --exclude=node_modules/ $staging/ $src_root/
+    rm -rf $staging" 1800 >&2 || return 1
+}
+
+# What a cold VM needs on top of pill-rust: boat-rust-tools.sh's tools
+# (mold, rsync, sccache, cargo-nextest; as root with no sudo, a sudo that
+# runs the command), and Node, Go and jq checked for the web app, the VM
+# helpers and the release scripts. Once, then kept in the warm base.
+tools() { # id
+  vm_sh "$1" "set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    if [ \"\$(id -u)\" = 0 ] && ! command -v sudo >/dev/null; then
+      mkdir -p /usr/local/sbin
+      printf '#!/bin/sh\n[ \"\$1\" = -n ] && shift\nexec \"\$@\"\n' >/usr/local/sbin/sudo; chmod 0755 /usr/local/sbin/sudo
+    fi
+    missing=''
+    for t in rsync jq curl patch; do command -v \$t >/dev/null || missing=\"\$missing \$t\"; done
+    [ -z \"\$missing\" ] || { apt-get update -qq && apt-get install -y -qq --no-install-recommends \$missing >/dev/null; }
+    bash $src_root/pill/scripts/boat-rust-tools.sh
+    for t in node npm go jq rsync cargo rustc; do command -v \$t >/dev/null || { echo \"home-rust: \$t is not on the VM\" >&2; exit 1; }; done" 1800 >&2
+}
+
+# Waits until the VM runs (at most 180 seconds).
+wait_running() { # id
+  local out st
+  for _ in $(seq 1 60); do
+    out="$(hsb -- status -- "$1" 2>/dev/null || true)"
+    st="$(jq -r '.state // empty' 2>/dev/null <<<"$out" || true)"
+    [ "$st" = running ] && return 0
+    case "$st" in stopped|destroyed) say "$1 is $st"; return 1 ;; esac
+    sleep 3
+  done
+  say "$1 did not start in 180 seconds"
+  return 1
+}
+
+# create, asked again while the host is full or paused, up to --wait.
+create() { # from-or-empty
+  local out code end start tries=0
+  start=$(date +%s)
+  end=$(( start + wait_s ))
+  while :; do
+    local -a args=(create --image "pill-rust:$size" --thread "$label" --ttl "$ttl" --isolated)
+    [ -z "$1" ] || args+=(--from "$1")
+    out="$(hsb 180 -- "${args[@]}" 2>/dev/null)" && { jq -r '.id // empty' <<<"$out"; return 0; }
+    code="$(err_code "$out")"
+    case "$code" in
+      capacity_exhausted|provider_paused|unavailable)
+        if [ "$(date +%s)" -lt "$end" ]; then
+          # Said once, then every eighth ask (about two minutes).
+          [ $((tries % 8)) != 0 ] || say "the home host says $code; asking again every 15 s for up to ${wait_s}s ($(( $(date +%s) - start ))s so far)"
+          tries=$((tries + 1))
+          sleep 15
+          continue
+        fi ;;
+    esac
+    echo "${code:-unreachable}"
+    return 1
+  done
+}
+
+# Follows a detached run on the VM: its output from <offset>, until it wrote
+# its exit code; exits with that code. One whose process is gone without
+# writing one fails.
+follow() { # id run
+  local id="$1" r="$2" off=0 chunk n rc misses=0 max_misses="${PILL_HOME_BUILDER_MAX_MISSES:-100}"
+  chunk="$ctl/chunk"
+  while :; do
+    # The host out of reach this many looks in a row: given up here (the
+    # caller destroys the VM, which stops the run).
+    if [ "$misses" -ge "$max_misses" ]; then say "lost $id: no answer $misses times"; return 1; fi
+    if ! vm_sh "$id" "tail -c +$((off + 1)) $runs/$r.log 2>/dev/null | head -c 4194304" >"$chunk"; then
+      misses=$((misses + 1)); sleep "$poll_s"; continue
+    fi
+    n="$(wc -c <"$chunk" | tr -d ' ')"
+    if [ "$n" -gt 0 ]; then cat "$chunk"; off=$((off + n)); misses=0; continue; fi
+    # The exit code, else whether it still runs; one that ended between the
+    # two looks is read again before it counts as gone.
+    rc="$(vm_sh "$id" "cat $runs/$r.rc 2>/dev/null || { kill -0 \$(cat $runs/$r.pid) 2>/dev/null && echo running; } || cat $runs/$r.rc 2>/dev/null || echo gone" || echo unknown)"
+    case "$rc" in
+      running) misses=0; sleep "$poll_s" ;;
+      unknown) misses=$((misses + 1)); sleep "$poll_s" ;;
+      gone)
+        # Read what it wrote last, then fail.
+        vm_sh "$id" "tail -c +$((off + 1)) $runs/$r.log 2>/dev/null" || true
+        say "the run on $id is gone without an exit code (killed, or out of memory?)"
+        return 1 ;;
+      *)
+        vm_sh "$id" "tail -c +$((off + 1)) $runs/$r.log 2>/dev/null" || true
+        [[ "$rc" =~ ^[0-9]+$ ]] || return 1
+        return "$rc" ;;
+    esac
+  done
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || die "probe | new | sync | run | get | save | delete | reset (see the top of $0)"
+shift
+dest="$(destination)" || { [ "$cmd" = probe ] && fail "no home host is configured (PILL_HOME_BUILDER_HOST, HOME_SANDBOX_URL or offbox's server.json)"; die "no home host is configured (PILL_HOME_BUILDER_HOST)"; }
+command -v jq >/dev/null 2>&1 || die "jq is needed"
+setup_ssh
+trap close_ssh EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+case "$cmd" in
+  probe)
+    [ $# -eq 0 ] || die "probe takes nothing"
+    "$ssh_bin" "${ssh_opts[@]}" "$dest" true >/dev/null 2>&1 || fail "$dest does not answer over SSH"
+    out="$(hsb -- count 2>/dev/null)" || fail "pill-sandbox-home on $dest does not answer ($(err_code "$out"))"
+    say "home host $dest answers ($(jq -r '.active // "?"' <<<"$out") sandboxes active)"
+    ;;
+
+  new)
+    dir="${1:-}"; [ -n "$dir" ] && [ -d "$dir" ] || die "new <dir>: a checkout or worktree"
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --base) base="$2"; shift 2 ;;
+        --size) size="$2"; shift 2 ;;
+        --ttl) ttl="$2"; shift 2 ;;
+        --name) label="$2"; shift 2 ;;
+        --wait) wait_s="$2"; shift 2 ;;
+        --cold) cold=1; shift ;;
+        *) die "new: unknown argument $1" ;;
+      esac
+    done
+    [[ "$base" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--base: 1 to 63 of a-z, 0-9 and -"
+    [[ "$wait_s" =~ ^[0-9]+$ ]] || die "--wait: seconds"
+    [[ "$ttl" =~ ^[0-9]+$ ]] || die "--ttl: seconds"
+    case "$size" in small | default | medium | large | xlarge) ;; *) die "--size: small, default, medium, large or xlarge" ;; esac
+    pending=""
+    new_cleanup() {
+      if [ -n "$pending" ]; then
+        if hsb -- destroy -- "$pending" >/dev/null 2>&1; then say "destroyed $pending: it was not made ready"
+        else say "could not destroy $pending: $plugin destroy -- $pending on the home host"; fi
+      fi
+      close_ssh
+    }
+    trap new_cleanup EXIT
+    warm=1
+    if [ "$cold" = 1 ]; then
+      say "starting cold (--cold), not from $base"
+      warm=0
+      id="$(create "")" || fail "the home host would not make a VM: $id"
+    elif ! id="$(create "$base")"; then
+      case "$id" in
+        not_found)
+          say "no warm base $base yet (a good build saves it); starting cold"
+          warm=0
+          id="$(create "")" || fail "the home host would not make a VM: $id" ;;
+        capacity_exhausted | provider_paused | unavailable | unreachable)
+          fail "the home host would not make a VM: $id" ;;
+        *)
+          # The host is there and took the ask, but not this base: one left
+          # saving or failed boots nothing until it is deleted.
+          fail "the home host would not make a VM from the warm base $base: $id. If that base is broken, pill/scripts/home-rust reset --base $base deletes it (the next build starts cold), or new --cold skips it" ;;
+      esac
+    fi
+    [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || fail "pill-sandbox-home create gave no VM id"
+    pending="$id"
+    wait_running "$id" || fail "$id never ran"
+    put_source "$id" "$dir" || fail "putting $dir on $id failed"
+    if [ "$warm" = 0 ]; then tools "$id" || fail "putting the tools on $id failed"; fi
+    say "VM $id ready ($([ "$warm" = 1 ] && echo "warm, from $base" || echo "cold, pill-rust:$size")); $0 delete $id when done"
+    pending=""
+    echo "$id"
+    ;;
+
+  sync)
+    [ $# -eq 2 ] && [ -d "$2" ] || die "sync <id> <dir>"
+    put_source "$1" "$2" || fail "putting $2 on $1 failed"
+    ;;
+
+  run)
+    [ $# -ge 2 ] || die "run <id> <command...>"
+    id="$1"; shift
+    r="run-$(date +%s)-$$"
+    # Both go into a script that runs as root on the VM: checked first.
+    sccache_on="${PILL_HOME_BUILDER_SCCACHE:-1}"
+    sccache_size="${SCCACHE_CACHE_SIZE:-12G}"
+    [[ "$sccache_on" =~ ^[01]$ ]] || die "PILL_HOME_BUILDER_SCCACHE is 0 or 1, not $sccache_on"
+    [[ "$sccache_size" =~ ^[0-9]+[KMGTP]?$ ]] || die "SCCACHE_CACHE_SIZE is a size (12G), not $sccache_size"
+    script="cd $src_root/pill && export PILL_SCCACHE=$sccache_on SCCACHE_CACHE_SIZE=$sccache_size && . scripts/boat-rust-env.sh && $(printf '%q ' "$@")"
+    vm_sh "$id" "set -euo pipefail; mkdir -p $runs; rm -f $runs/$r.*
+      setsid bash -c 'bash -c \"\$1\"; echo \$? >\"\$2.tmp\"; mv \"\$2.tmp\" \"\$2\"' _ $(printf '%q' "$script") $runs/$r.rc >$runs/$r.log 2>&1 </dev/null &
+      echo \$! >$runs/$r.pid" >/dev/null || fail "could not start the run on $id"
+    say "on $id as $r"
+    follow "$id" "$r"
+    ;;
+
+  get)
+    [ $# -eq 3 ] || die "get <id> <file-on-vm> <local-file>"
+    vm_sh "$1" "cat $(printf '%q' "$2")" 1800 >"$3" || fail "could not copy $2 off $1"
+    ;;
+
+  save)
+    [ $# -ge 1 ] || die "save <id> [--base <name>]"
+    id="$1"; shift
+    drop=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --base) base="$2"; shift 2 ;;
+        --drop) [[ "$2" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$2" != *..* ]] || die "--drop: an absolute path on the VM"; drop="$drop $2"; shift 2 ;;
+        *) die "save: unknown argument $1" ;;
+      esac
+    done
+    [[ "$base" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--base: 1 to 63 of a-z, 0-9 and -"
+    vm_sh "$id" "rm -rf $runs $staging$drop" >/dev/null 2>&1 || true
+    hsb 900 -- warm save --name "$base" -- "$id" >/dev/null || fail "could not save $id as the warm base $base"
+    say "warm base $base saved from $id"
+    ;;
+
+  delete)
+    [ $# -eq 1 ] || die "delete <id>"
+    hsb -- destroy -- "$1" >/dev/null || fail "could not destroy $1"
+    ;;
+
+  reset)
+    while [ $# -gt 0 ]; do
+      case "$1" in --base) base="$2"; shift 2 ;; *) die "reset: unknown argument $1" ;; esac
+    done
+    [[ "$base" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--base: 1 to 63 of a-z, 0-9 and -"
+    if out="$(hsb -- warm delete --name "$base")"; then
+      say "warm base $base deleted; the next build starts cold"
+    elif [ "$(err_code "$out")" = not_found ]; then
+      say "no warm base $base; nothing to reset"
+    else
+      fail "could not delete the warm base $base ($(err_code "$out"))"
+    fi
+    ;;
+
+  *)
+    die "probe | new | sync | run | get | save | delete | reset (see the top of $0)"
+    ;;
+esac

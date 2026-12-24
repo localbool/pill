@@ -1,0 +1,16 @@
+{
+  "spec": 2,
+  "template_id": "ecommerce_ops.stock_cover",
+  "template_version": "1.0.0",
+  "niche": "ecommerce_ops",
+  "title": "Stock Cover",
+  "icon": "layers",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    { "slot": "cover", "contract": "storage.table@1", "mode": "read_only", "optional": false, "fallback": "project_store" }
+  ],
+  "workflow_id": "ecommerce_ops.replenishment",
+  "summary": "Days of cover by SKU and site, with draft receipt changes compared against the projected stockout date."
+}

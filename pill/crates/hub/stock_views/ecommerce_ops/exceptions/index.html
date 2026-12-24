@@ -1,0 +1,848 @@
+<main class="u-page eo" id="eo" data-layout="full">
+<header class="eo-top"><div class="eo-kpis" id="eo-kpis" role="group" aria-label="Filter by summary"></div><div class="eo-src" id="eo-src"></div></header>
+<div class="eo-attn" id="eo-attn" role="status" hidden></div>
+<div class="eo-split" id="eo-split">
+<section class="u-split-list eo-list" aria-label="Exceptions queue"><div class="eo-tool"><div id="eo-filter"></div><div class="eo-h" id="eo-h" aria-hidden="true"></div></div><ul class="eo-rows" id="eo-rows" role="listbox" aria-label="Exceptions"></ul></section>
+<aside class="u-split-detail u-insp eo-insp" id="eo-insp" aria-label="Selected exception"></aside>
+</div>
+<style>
+/* Exceptions: one queue of shipping problems, returns, disputes and claims, ranked by deadline, then money at risk. */
+/* One grammar for the three E-Commerce Views: words and figures in columns on one left edge (--eo-in), and one flat,
+   segmented track for what a row is short of (proof, days of stock, units). Ink is done or covered, the middle tone is on
+   its way, the track is what is left; the fault ink is one word or one hairline. Hairlines part the bands, a tone step
+   says only what is selected or under the pointer, every control is a capsule. */
+.u-page.eo {
+  --eo-in: 12px;
+  --eo-mid: color-mix(in srgb, var(--u-text) 46%, var(--u-ground));
+  --eo-trk: color-mix(in srgb, var(--u-text) 14%, var(--u-ground));
+  gap: 0; padding-top: 4px; padding-bottom: 0; font-variant-numeric: tabular-nums;
+}
+.eo .u-num { font-family: var(--u-sans); }
+.eo .u-btn { padding: 0 12px; }
+.eo .u-btn.quiet { color: var(--u-text-2); }
+.eo .u-btn.quiet:hover, .eo .u-btn.quiet:focus-visible, .eo .u-btn.quiet[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.eo .u-btn.pri { padding: 0 16px; }
+.eo .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); }
+.eo .u-btn > pill-icon { width: 15px; height: 15px; }
+/* A chevron drawn, not typed: a menu's caret, a row's way in, the way back. */
+.eo-car::after, .eo-back::before, .eo-chev::after, .eo .u-insp-link > :last-child::after { content: ""; flex: none; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; }
+.eo-car::after { margin: -3px 1px 0 2px; transform: rotate(45deg); }
+.eo-back::before { margin-inline-end: 2px; transform: rotate(135deg); }
+.eo-chev::after, .eo .u-insp-link > :last-child::after { display: block; margin-inline-end: 2px; transform: rotate(-45deg); }
+.eo-next::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+/* The middot between facts on one line, with room either side of it. */
+.eo-sep { margin-inline: 2px; }
+
+/* The summary on one line: figures (they filter where they can be pressed), then where the rows come from. */
+.eo-top { display: flex; align-items: center; gap: 24px; min-width: 0; padding-inline-start: var(--eo-in); border-bottom: 1px solid var(--u-rule); }
+.eo-kpis { display: flex; flex: none; gap: 24px; }
+.eo-kpi { position: relative; display: inline-flex; align-items: baseline; gap: 6px; min-height: 48px; padding: 12px 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font: 500 13px/24px var(--u-sans); text-align: start; white-space: nowrap; cursor: pointer; }
+.eo-kpi > .eo-n { color: var(--u-text); font-size: 18px; line-height: 24px; }
+.eo-kpi:hover, .eo-kpi[aria-pressed="true"], .eo-kpi:focus-visible { color: var(--u-text); }
+.eo-kpi[data-static] { cursor: default; }
+.eo-kpi[data-static]:hover { color: var(--u-text-2); }
+/* The chosen figure or tab is underlined in ink on its band's own hairline. */
+.eo-kpi::after, .eo-tool .u-filterbar-tab::after { content: ""; position: absolute; inset-inline: 0; bottom: -1px; height: 2px; background: transparent; }
+.eo-kpi[aria-pressed="true"]::after, .eo-tool .u-filterbar-tab[aria-selected="true"]::after { background: var(--u-text); }
+.eo-kpi:focus-visible::after, .eo-tool .u-filterbar-tab:focus-visible::after { background: var(--u-text-2); }
+.eo-src { display: flex; align-items: center; gap: 16px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.eo-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.eo-src b { color: var(--u-text); font-weight: 600; }
+.eo-src > .u-btn { flex: none; margin-inline-start: -8px; }
+
+/* The one thing waiting: a line of its own, no box. */
+.eo-attn { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 44px; padding: 6px 0 6px var(--eo-in); border-bottom: 1px solid var(--u-rule); line-height: 20px; }
+.eo-attn[hidden] { display: none; }
+.eo-attn-k { flex: none; color: var(--u-text); font-weight: 600; }
+.eo-attn-k[data-tone="fault"] { color: var(--u-fault); }
+.eo-attn-id { flex: none; color: var(--u-text); font: 500 12px/20px var(--u-mono); }
+.eo-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.eo-attn-a { display: flex; flex: none; margin-block: -6px; margin-inline-start: auto; }
+
+/* The register: one line of tabs, search and sort, the columns' names, then the rows. */
+/* A pane keeps its scrollbar's room: its columns hold still when a filter shortens it. */
+.eo-list, .eo-insp { scrollbar-gutter: stable; }
+.eo-list { container: eo-list / inline-size; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.eo-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.eo-tool .u-filterbar { flex-wrap: nowrap; gap: 0 4px; border-bottom: 1px solid var(--u-rule); }
+.eo-tool .u-filterbar-tabs { order: -1; flex: none; align-self: stretch; gap: 18px; margin-inline-end: 16px; padding-inline-start: var(--eo-in); overflow: visible; }
+.eo-tool .u-filterbar-tab { position: relative; min-height: 44px; padding: 0; border: 0; border-radius: var(--u-r-pill); }
+.eo-tool .u-filterbar-tab:focus-visible { background: none; color: var(--u-text); }
+.eo-tool .u-filterbar-count { display: none; }
+/* Search: a flat, borderless capsule one tone step up; its focus is the next step and the caret. */
+.eo-tool .u-filterbar-q { flex: 1 1 120px; max-width: 220px; margin: 6px 0 6px auto; }
+.eo-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; width: 14px; height: 14px; }
+.eo-tool .u-filterbar-q > .u-input { padding-inline: 34px 26px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); text-overflow: ellipsis; }
+.eo-tool .u-filterbar-q > .u-input:hover, .eo-tool .u-filterbar-q > .u-input:focus { border-color: transparent; background: var(--u-step); }
+.eo-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; min-width: 0; padding: 0; border: 0; }
+.eo-tool .u-filterbar-q:focus-within > .u-filterbar-kbd, .eo-tool .u-filterbar-q > .u-input:not(:placeholder-shown) ~ .u-filterbar-kbd { display: none; }
+.eo-sort { flex: none; }
+.eo-h, .eo-row, .eo-group { display: grid; grid-template-columns: var(--eo-cols); column-gap: 16px; padding-inline: var(--eo-in); }
+.eo-h { align-items: end; padding-block: 12px 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-h[hidden] { display: none; }
+.eo-h > .eo-r, .eo-group > .eo-r { text-align: end; }
+.eo-rows { list-style: none; margin: 0; padding: 0 0 24px; }
+.eo-row { align-items: start; padding-block: 9px; border-radius: 12px; cursor: pointer; }
+.eo-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); }
+.eo-row[aria-selected="true"] { background: var(--u-panel); }
+.eo-row:focus-visible { background: var(--u-step); }
+.eo-row[data-done] .eo-rt, .eo-row[data-done] .eo-amt { color: var(--u-text-2); font-weight: 500; }
+.eo-rm { display: flex; flex-direction: column; min-width: 0; }
+.eo-rt { color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.eo-rs { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-rs > span { white-space: nowrap; }
+.eo-rs > .u-mono { font-size: 11.5px; }
+.eo-rs > [data-tone="ink"] { color: var(--u-text); }
+.eo-rc { display: contents; }
+.eo-amt { color: var(--u-text); font-weight: 500; line-height: 20px; text-align: end; white-space: nowrap; }
+.eo-chev { display: none; color: var(--u-text-2); }
+.eo-group { align-items: baseline; padding-block: 18px 4px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-group:first-child { padding-top: 8px; }
+.eo-group b { margin-inline-end: 8px; color: var(--u-text); font-weight: 600; }
+.eo-none { padding: 24px var(--eo-in); color: var(--u-text-2); }
+/* `eo-w` is what a wide register says under its columns' names, `eo-s` the same said whole where there are none. */
+.eo-s { display: none; }
+
+/* A state said in its ink: never a dot, never a box, never a fill. */
+.eo-tok { color: var(--u-text-2); font: 400 12.5px/20px var(--u-sans); word-spacing: 0.08em; text-align: end; white-space: nowrap; }
+.eo-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+.eo-tok[data-tone="ink"] { color: var(--u-text); font-weight: 600; }
+
+/* The track: a flat band; what is on it is placed in per cent, its edges cut straight where a figure ends. */
+.eo-trk { position: relative; display: block; min-width: 0; height: 6px; }
+.eo-trk i { position: absolute; inset-block: 0; background: var(--eo-trk); }
+.eo-trk > i[data-k="all"] { inset-inline: 0; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-trk i[data-k="ink"] { background: var(--u-text); }
+.eo-trk i[data-k="mid"] { background: var(--eo-mid); }
+.eo-trk i[data-k="late"] { height: 2px; margin-block: auto; background: var(--u-fault); }
+.eo-trk > i[data-k="mark"] { inset-block: -4px; width: 1px; background: var(--u-text-2); }
+.eo-trk > i[data-k="cut"] { inset-block: -4px; width: 2px; background: var(--u-fault); }
+.eo-segs { display: flex; gap: 2px; height: 6px; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-segs > i { flex: 1 1 0; min-width: 0; background: var(--eo-trk); }
+.eo-segs > i[data-on] { background: var(--u-text); }
+
+/* Inspector: the kit's open panel (.u-insp-*); its header and the one strong action stay while the sections read down. */
+.eo-insp { padding: 0 12px 24px 24px; }
+.eo-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 4px; padding: 7px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
+.eo-insp .u-insp-kv { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+.eo-insp .u-insp-meta { flex-wrap: nowrap; min-height: 28px; font-family: var(--u-sans); }
+.eo-insp .u-insp-meta > .u-mono { flex: none; font-size: 12px; }
+.eo-insp .u-insp-meta > .eo-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eo-insp .u-insp-meta .eo-more { flex: none; min-height: 28px; margin-inline: auto -12px; }
+.eo-insp .u-insp-acts { gap: 2px; margin-top: 10px; }
+.eo-insp .u-insp-acts > .pri { margin-inline-end: 6px; }
+.eo-insp > .u-insp-sec:last-of-type { padding-bottom: 16px; }
+.eo-insp .u-insp-sec-h > .u-insp-lab:first-child { color: var(--u-text); font-weight: 600; }
+.eo-insp .u-insp-link:focus-visible { background: var(--u-step); }
+.eo-sub { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+/* The figures a row is about: named, large, one qualifying word after. */
+.eo-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px 16px; margin: 0; }
+.eo-figs > div { display: flex; flex-direction: column; min-width: 0; }
+.eo-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-figs dd { margin: 0; color: var(--u-text); font-size: 22px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.eo-figs dd[data-zero] { color: var(--u-text-2); }
+.eo-figs .eo-tok { letter-spacing: 0; text-align: start; }
+.eo-ends { display: flex; justify-content: space-between; gap: 12px; margin-top: -4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* A short ledger: a name, its value, hairlines between. */
+.eo-led { list-style: none; margin: 0; padding: 0; }
+.eo-led > li { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.eo-led > li + li { border-top: 1px solid var(--u-rule); }
+.eo-led > li > :first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.eo-led > li[data-quiet] { color: var(--u-text-2); }
+
+/* A register with no room for its columns: the figure over its state, the track under both. */
+@container eo-list (max-width: 599px) {
+  .eo-w, .eo-h { display: none; }
+  .eo-s { display: inline; }
+  .eo-tool .u-filterbar { flex-wrap: wrap; border-bottom: 0; }
+  .eo-tool .u-filterbar-tabs { flex: 1 1 100%; margin: 0 0 8px; border-bottom: 1px solid var(--u-rule); }
+  .eo-tool .u-filterbar-q { max-width: none; margin: 0; }
+  .eo-tool { padding-bottom: 6px; }
+  .eo-row, .eo-group { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  .eo-rc { display: flex; flex-direction: column; align-items: flex-end; }
+  .eo-row > .eo-under { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
+  .eo-row > .eo-under:empty { display: none; }
+}
+
+/* The register alone, a row opening on its own screen: a bar at the top, its actions at the foot. */
+.eo-pbar, .eo-pfoot { display: none; }
+.u-page.eo[data-narrow][data-detail] { padding-top: 0; }
+.eo[data-narrow][data-detail] .eo-top, .eo[data-narrow][data-detail] .eo-attn { display: none; }
+.eo[data-narrow] .eo-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.eo[data-narrow] .eo-list { padding-inline-end: 0; }
+.eo[data-narrow] .eo-row { padding-block: 12px; }
+.eo[data-narrow] .eo-row[aria-selected="true"]:not(:hover, :focus-visible) { background: none; }
+.eo[data-narrow] .eo-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.eo[data-narrow] .eo-insp > .u-insp-head { position: static; padding-top: 14px; }
+.eo[data-narrow] .eo-insp .u-insp-meta > .u-mono, .eo[data-narrow] .eo-insp .u-insp-meta > .eo-more, .eo[data-narrow] .eo-insp .u-insp-acts { display: none; }
+.eo[data-narrow] .eo-insp .u-insp-meta { min-height: 0; }
+.eo[data-narrow] .eo-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 52px; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 4px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo[data-narrow] .eo-pbar > .u-btn { min-height: 44px; }
+.eo[data-narrow] .eo-pbar > :first-child { justify-self: start; }
+.eo[data-narrow] .eo-pbar > :last-child { justify-self: end; min-width: 44px; }
+.eo[data-narrow] .eo-pbar > .eo-back::before { width: 7px; height: 7px; }
+.eo[data-narrow] .eo-pid { font: 600 13px/1 var(--u-mono); }
+.eo[data-narrow] .u-insp-link, .eo[data-narrow] .eo-led > li { min-height: 44px; }
+/* The foot sits at the foot, however short the detail: the open detail is at least the frame's height. */
+html:has(.eo[data-narrow][data-detail]) { height: 100%; }
+body:has(.eo[data-narrow][data-detail]) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.eo[data-narrow][data-detail] .eo-split { flex: 1 1 auto; }
+.eo[data-narrow] .eo-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
+.eo[data-narrow] .eo-pfoot > .u-btn { flex: 0 0 auto; min-height: 44px; }
+.eo[data-narrow] .eo-pfoot > .u-btn.pri { flex: 1 1 auto; }
+
+/* A narrower page: the summary is one row of figures over their names; then the thing waiting takes the lines it needs. */
+@container u-page (max-width: 900px) {
+  .eo-top { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 0 10px var(--eo-in); }
+  .eo-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0 10px; }
+  .eo-kpi { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; padding: 4px 0 8px; font-size: 12px; line-height: 16px; white-space: normal; }
+  .eo-kpi > .eo-n { font-size: 20px; line-height: 27px; white-space: nowrap; }
+  .eo-kpi::after { bottom: 0; }
+  .eo-src { margin: 0; padding-top: 6px; }
+  .eo-src > .u-btn { margin: -6px 0 -6px auto; }
+}
+@container u-page (max-width: 720px) {
+  .eo-src > .eo-csv { display: none; }
+  .eo-attn { flex-wrap: wrap; gap: 0 10px; padding: 10px 0 2px var(--eo-in); }
+  /* Wrapped, the facts part by room: no middot is left at a line's end. */
+  .eo-attn-w { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 0 12px; white-space: normal; }
+  .eo-attn-w > .eo-sep { display: none; }
+  .eo-attn-a { margin: 0 0 0 -12px; }
+}
+/* A phone: no side inset, larger words, a thumb's targets and no zoom into a field. */
+html[data-frame="phone"] .u-page.eo { --eo-in: 0px; }
+.eo[data-narrow] .u-filterbar-q .u-input { min-height: 44px; font-size: 16px; }
+.eo[data-narrow] .eo-sort, .eo[data-narrow] .u-filterbar-clear, .eo[data-narrow] .eo-attn-a > .u-btn { min-height: 44px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tabs { justify-content: space-between; gap: 8px; font-size: 14px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tab { gap: 4px; }
+/* A short tab takes a thumb a little past its word, its underline only the word. */
+.eo[data-narrow] .eo-tool .u-filterbar-tab::before { content: ""; position: absolute; inset: 0 -8px; }
+html[data-frame="phone"] .eo-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+html[data-frame="phone"] .eo-chev { display: block; padding-top: 7px; }
+html[data-frame="phone"] .eo-rt { font-size: 15px; line-height: 21px; }
+html[data-frame="phone"] .eo-rs, html[data-frame="phone"] .eo-group, html[data-frame="phone"] .eo-sub, html[data-frame="phone"] .eo-insp .u-insp-lab { font-size: 13px; line-height: 19px; }
+html[data-frame="phone"] .eo-tok { font-size: 13.5px; }
+html[data-frame="phone"] .eo-figs .eo-tok { font-size: 12.5px; }
+
+/* Exceptions: the proof a claim or a dispute has, then money and deadline in columns of their own. */
+.eo { --eo-cols: minmax(0, 1fr) 68px 84px 88px; }
+.eo-group > .eo-r { grid-column: 2 / 4; }
+.ex-ev { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; height: 20px; color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.ex-next { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; }
+.ex-next > :first-child { color: var(--u-text-2); }
+@container eo-list (max-width: 599px) {
+  .eo-group > .eo-r { grid-column: auto; }
+  .eo-row > .ex-ev { margin-top: 2px; }
+}
+html[data-frame="phone"] .eo-group { padding-inline-end: 20px; }
+html[data-frame="phone"] .ex-ev { font-size: 13px; }
+</style>
+<script>
+(function () {
+"use strict";
+/* sample.json, inlined: what the View shows until a bound slot gives rows. */
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21T09:00:00Z","currency":"USD","links":{"discussion":"Peak season exceptions","outcome":"Holiday orders delivered"},"owners":["R. Okafor","L. Moreau","J. Alvarez","S. Lind"],"slots":{"cases":[{"id":"EXC-2041","rev":"r1","title":"Chargeback, item not received","state":"open"},{"id":"EXC-2038","rev":"r1","title":"Label printed, no first scan","state":"in_progress"},{"id":"EXC-2029","rev":"r1","title":"Carrier claim, crushed in transit","state":"blocked"},{"id":"EXC-2044","rev":"r1","title":"Split parcel, 1 of 2 delivered","state":"open"},{"id":"EXC-2040","rev":"r1","title":"Address hold at carrier","state":"open"},{"id":"EXC-2033","rev":"r1","title":"Returned, awaiting inspection","state":"in_progress"},{"id":"EXC-2035","rev":"r1","title":"Refund pending, exchange reserved","state":"open"},{"id":"EXC-2046","rev":"r1","title":"Chargeback, not as described","state":"open"},{"id":"EXC-2045","rev":"r1","title":"Damaged on arrival, photos pending","state":"open"},{"id":"EXC-2047","rev":"r1","title":"Delivered after promise date","state":"open"},{"id":"EXC-2031","rev":"r1","title":"Lost parcel, trace opened","state":"in_progress"},{"id":"EXC-2026","rev":"r1","title":"Return in transit","state":"open"},{"id":"EXC-2019","rev":"r1","title":"Chargeback, duplicate charge","state":"done"},{"id":"EXC-2022","rev":"r1","title":"Missed scan at sort hub","state":"done"}],"facts":[{"id":"f-exc-2041","rev":"r1","cells":{"row":"exception","case":"EXC-2041","kind":"dispute","order":"#48213","channel":"Shopify","carrier":"UPS","amount_minor":18450,"currency":"USD","due":"2026-12-23","opened":"2026-12-16","owner":"R. Okafor","evidence_have":"order,tracking","evidence_need":"order,policy,tracking,correspondence","source":"Stripe","next":"Submit evidence"}},{"id":"f-exc-2038","rev":"r1","cells":{"row":"exception","case":"EXC-2038","kind":"shipping","order":"#48177","channel":"Shopify","carrier":"USPS","amount_minor":6200,"currency":"USD","due":"2026-12-21","opened":"2026-12-19","owner":"L. Moreau","evidence_have":"","evidence_need":"","source":"ShipStation","next":"Call carrier before 16:00 pickup"}},{"id":"f-exc-2029","rev":"r1","cells":{"row":"exception","case":"EXC-2029","kind":"claim","order":"#48011","channel":"Shopify","carrier":"UPS","amount_minor":23400,"currency":"USD","due":"2026-12-20","opened":"2026-12-09","owner":"J. Alvarez","evidence_have":"order,photos","evidence_need":"order,photos,invoice","source":"UPS claims","next":"Invoice copy from supplier"}},{"id":"f-exc-2044","rev":"r1","cells":{"row":"exception","case":"EXC-2044","kind":"shipping","order":"#48240","channel":"Amazon","carrier":"FedEx","amount_minor":12900,"currency":"USD","due":"2026-12-24","opened":"2026-12-20","owner":null,"evidence_have":"","evidence_need":"","source":"ShipBob","next":"Trace second parcel"}},{"id":"f-exc-2040","rev":"r1","cells":{"row":"exception","case":"EXC-2040","kind":"shipping","order":"#48199","channel":"Amazon","carrier":"UPS","amount_minor":4300,"currency":"USD","due":"2026-12-22","opened":"2026-12-20","owner":"L. Moreau","evidence_have":"","evidence_need":"","source":"ShipStation","next":"Confirm address with customer"}},{"id":"f-exc-2033","rev":"r1","cells":{"row":"exception","case":"EXC-2033","kind":"return","order":"#47960","channel":"Etsy","carrier":"USPS","amount_minor":5400,"currency":"USD","due":"2026-12-27","opened":"2026-12-14","owner":"S. Lind","evidence_have":"","evidence_need":"","source":"Loop","next":"Inspect and grade"}},{"id":"f-exc-2035","rev":"r1","cells":{"row":"exception","case":"EXC-2035","kind":"return","order":"#47988","channel":"Shopify","carrier":null,"amount_minor":7800,"currency":"USD","due":"2026-12-26","opened":"2026-12-15","owner":"S. Lind","evidence_have":"","evidence_need":"","source":"Loop","next":"Release refund or exchange"}},{"id":"f-exc-2046","rev":"r1","cells":{"row":"exception","case":"EXC-2046","kind":"dispute","order":"#48102","channel":"Shopify","carrier":"DHL","amount_minor":9600,"currency":"USD","due":"2026-12-30","opened":"2026-12-19","owner":"R. Okafor","evidence_have":"order","evidence_need":"order,policy,tracking,correspondence","source":"Stripe","next":"Collect product photos"}},{"id":"f-exc-2045","rev":"r1","cells":{"row":"exception","case":"EXC-2045","kind":"claim","order":"#48233","channel":"Amazon","carrier":"FedEx","amount_minor":8800,"currency":"USD","due":"2026-12-29","opened":"2026-12-20","owner":"J. Alvarez","evidence_have":"order","evidence_need":"order,photos,invoice","source":"FedEx claims","next":"Request photos"}},{"id":"f-exc-2047","rev":"r1","cells":{"row":"exception","case":"EXC-2047","kind":"shipping","order":"#48251","channel":"Shopify","carrier":"USPS","amount_minor":null,"currency":"USD","due":"2026-12-28","opened":"2026-12-21","owner":null,"evidence_have":"","evidence_need":"","source":"ShipStation","next":"Decide on goodwill credit"}},{"id":"f-exc-2031","rev":"r1","cells":{"row":"exception","case":"EXC-2031","kind":"claim","order":"#47902","channel":"Shopify","carrier":"FedEx","amount_minor":31200,"currency":"USD","due":"2027-01-08","opened":"2026-12-06","owner":"J. Alvarez","evidence_have":"order,tracking,invoice","evidence_need":"order,tracking,invoice","source":"FedEx claims","next":"Wait for trace result"}},{"id":"f-exc-2026","rev":"r1","cells":{"row":"exception","case":"EXC-2026","kind":"return","order":"#47870","channel":"Amazon","carrier":"UPS","amount_minor":6100,"currency":"USD","due":"2027-01-04","opened":"2026-12-12","owner":"S. Lind","evidence_have":"","evidence_need":"","source":"Loop","next":"Receive at Leeds"}},{"id":"f-exc-2019","rev":"r1","cells":{"row":"exception","case":"EXC-2019","kind":"dispute","order":"#47755","channel":"Shopify","carrier":null,"amount_minor":4900,"currency":"USD","due":"2026-12-18","opened":"2026-12-04","owner":"R. Okafor","evidence_have":"order,policy,correspondence","evidence_need":"order,policy,correspondence","source":"Stripe","next":"Won"}},{"id":"f-exc-2022","rev":"r1","cells":{"row":"exception","case":"EXC-2022","kind":"shipping","order":"#47811","channel":"Etsy","carrier":"USPS","amount_minor":3800,"currency":"USD","due":null,"opened":"2026-12-08","owner":"L. Moreau","evidence_have":"","evidence_need":"","source":"ShipStation","next":"Delivered"}},{"id":"e-exc-2041-1","rev":"r1","cells":{"row":"exception_event","case":"EXC-2041","at":"2026-12-12T14:02:00Z","title":"Order shipped","detail":"UPS 1Z···4471"}},{"id":"e-exc-2041-2","rev":"r1","cells":{"row":"exception_event","case":"EXC-2041","at":"2026-12-14T17:40:00Z","title":"Carrier says delivered","detail":"Front door"}},{"id":"e-exc-2041-3","rev":"r1","cells":{"row":"exception_event","case":"EXC-2041","at":"2026-12-16T08:11:00Z","title":"Chargeback opened","detail":"Item not received"}},{"id":"e-exc-2041-4","rev":"r1","cells":{"row":"exception_event","case":"EXC-2041","at":"2026-12-17T10:30:00Z","title":"Assigned to R. Okafor","detail":""}},{"id":"e-exc-2041-5","rev":"r1","cells":{"row":"exception_event","case":"EXC-2041","at":"2026-12-19T15:05:00Z","title":"Tracking proof attached","detail":"Delivery scan, no photo"}},{"id":"e-exc-2038-1","rev":"r1","cells":{"row":"exception_event","case":"EXC-2038","at":"2026-12-19T11:20:00Z","title":"Label printed","detail":"USPS Ground Advantage"}},{"id":"e-exc-2038-2","rev":"r1","cells":{"row":"exception_event","case":"EXC-2038","at":"2026-12-20T18:00:00Z","title":"No first scan after 30 h","detail":""}},{"id":"e-exc-2038-3","rev":"r1","cells":{"row":"exception_event","case":"EXC-2038","at":"2026-12-21T08:40:00Z","title":"Assigned to L. Moreau","detail":""}},{"id":"e-exc-2029-1","rev":"r1","cells":{"row":"exception_event","case":"EXC-2029","at":"2026-12-02T09:00:00Z","title":"Delivered damaged","detail":"Box crushed"}},{"id":"e-exc-2029-2","rev":"r1","cells":{"row":"exception_event","case":"EXC-2029","at":"2026-12-09T13:15:00Z","title":"Claim filed","detail":"UPS claims"}},{"id":"e-exc-2029-3","rev":"r1","cells":{"row":"exception_event","case":"EXC-2029","at":"2026-12-15T16:20:00Z","title":"Carrier asked for invoice","detail":""}},{"id":"e-exc-2029-4","rev":"r1","cells":{"row":"exception_event","case":"EXC-2029","at":"2026-12-20T00:00:00Z","title":"Claim window passed","detail":"No invoice yet"}}]}}/*sample:end*/;
+var STORE_KEY = "ecommerce_ops_exceptions_v2";
+var KINDS = { shipping: "Shipping", "return": "Return", dispute: "Dispute", claim: "Claim" };
+var STATES = { open: "Open", in_progress: "Working", blocked: "Blocked", done: "Resolved" };
+var EVIDENCE = { order: "Order record", policy: "Return policy", tracking: "Tracking proof", correspondence: "Customer messages", photos: "Damage photos", invoice: "Supplier invoice" };
+var TABS = [["all", "All"], ["shipping", "Shipping"], ["return", "Returns"], ["dispute", "Disputes"], ["claim", "Claims"]];
+var SORTS = [["urgency", "Urgency"], ["money", "Money at risk"], ["deadline", "Deadline"], ["opened", "Newest"]];
+/* `facts` is the View's own table (its own namespace): only its rows make the View live. `cases` is the project's shared
+   work items, joined by the ids the View's own rows name. */
+var SLOTS = [{ slot: "facts", primary: true }, { slot: "cases", primary: false }];
+var DAY = 86400000;
+var LOG_MOST = 20;
+var state = { q: "", tab: "all", focus: "open", sort: "urgency", sel: null, asOf: SAMPLE.as_of, log: {} };
+var ROWS = [];
+var EVENTS = {};
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tok = function (text, tone) { var t = el("span", "eo-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* Facts on one line, a middot between them; each an element of its own, so a narrow line parts them by room instead. */
+var facted = function (e, text) { String(text).split(" \u00b7 ").forEach(function (p, i) { if (i) e.append(el("span", "eo-sep", " \u00b7 ")); e.append(el("span", null, p)); }); return e; };
+/* An inspector section: its name, and a quiet word at the line's end. */
+var section = function (label, end) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (end) h.append(el("span", "eo-sub", end)); s.append(h); return s; };
+/* The track: `fill` is a length of it from `a` to `b` of `of`, `pin` a hairline at one place on it. */
+var pct = function (v, of) { return (of > 0 ? Math.max(0, Math.min(100, v / of * 100)) : 0).toFixed(2) + "%"; };
+var fill = function (kind, a, b, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(a, of) + ";width:" + pct(Math.max(0, Math.min(b, of) - Math.max(0, a)), of)); return i; };
+var pin = function (kind, at, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(at, of)); return i; };
+var track = function (label, fills, pins) {
+  var t = el("span", "eo-trk"), all = el("i");
+  if (label) { t.setAttribute("role", "img"); t.setAttribute("aria-label", clip(label, 200)); } else t.setAttribute("aria-hidden", "true");
+  all.setAttribute("data-k", "all");
+  (fills || []).forEach(function (f) { all.append(f); });
+  t.append(all);
+  (pins || []).forEach(function (p) { t.append(p); });
+  return t;
+};
+/* A name with its value set large, and one qualifying word under it. */
+var figure = function (name, value, word) { var w = el("div"); var dd = el("dd", null, value); if (value === "0" || value === "\u2013") dd.setAttribute("data-zero", ""); w.append(el("dt", null, name), dd); if (word) w.append(word); return w; };
+/* Text held to a length the host takes, never cut inside a pair of UTF-16 units; one line unless `block`. Empty is "–". */
+var clip = function (v, n, block) {
+  var s = v === null || v === undefined ? "" : String(v);
+  s = block ? s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "") : s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/ {2,}/g, " ");
+  s = s.trim();
+  if (!s) return "\u2013";
+  if (s.length <= n) return s;
+  var cut = s.slice(0, n - 1);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut + "\u2026";
+};
+/* What a brief says past its ask goes in the instruction itself, where the member reads it before Start: whole lines under
+   their name, as many as fit in what the bridge takes. */
+var withLines = function (ask, name, list) {
+  var out = clip(ask, 1000, true), more = "";
+  (list || []).some(function (l) { var next = more + "\n" + clip(l, 160); if (out.length + name.length + 2 + next.length > 1000) return true; more = next; return false; });
+  return more ? out + "\n\n" + name + more : out;
+};
+/* A `pill.discuss` brief within the bridge's caps (DISCUSS_MOST): the bridge refuses, never trims, a part out of bounds. */
+var brief = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject !== undefined) out.subject = clip(b.subject, 120);
+  if (b.kind !== undefined) out.kind = clip(b.kind, 40);
+  if (b.facts) out.facts = b.facts.filter(function (f) { return f && f[0] && f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction !== undefined) out.instruction = clip(b.instruction, 1000, true);
+  if (b.prompt !== undefined) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var say = function (msg) { try { Promise.resolve(pill.toast(clip(msg, 200))).catch(function () {}); } catch (e) {} };
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var isoDay = function (iso) { return typeof iso === "string" && /^\d{4}-\d{2}-\d{2}/.test(iso); };
+var day0 = function (iso) { var d = new Date(iso); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+var dateOf = function (iso) { if (!isoDay(iso)) return "\u2013"; var d = new Date(iso.length === 10 ? iso + "T00:00:00Z" : iso); return isFinite(d) ? MONTHS[d.getUTCMonth()] + " " + d.getUTCDate() : "\u2013"; };
+var timeOf = function (iso) { var d = new Date(iso); if (!isFinite(d)) return ""; var h = d.getUTCHours(), m = d.getUTCMinutes(); return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m; };
+var offsetOf = function (iso) { if (!isoDay(iso)) return null; var n = Math.round((day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) - day0(state.asOf)) / DAY); return isFinite(n) ? n : null; };
+var addDays = function (n) { var d = new Date(day0(state.asOf) + n * DAY); return d.toISOString().slice(0, 10); };
+var plusDays = function (iso, n) { var d = new Date(day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) + n * DAY); return d.toISOString().slice(0, 10); };
+/* A cell as a number: numeric text counts, anything else is missing (null), never NaN. */
+var numOf = function (v) { if (v === null || v === undefined || v === "" || typeof v === "boolean") return null; var n = Number(v); return isFinite(n) ? n : null; };
+var num = function (v, unit) { var n = numOf(v); if (n === null) return "\u2013"; var s = n.toLocaleString("en-US", { maximumFractionDigits: 1 }).replace(/^-/, "\u2212"); return unit ? s + " " + unit : s; };
+/* Money in a currency's own minor units (ISO 4217 exponent, as the runtime knows it); an unknown code is shown as is. */
+var CUR = {};
+var curOf = function (code) {
+  var c = typeof code === "string" && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : null;
+  if (!c) return null;
+  if (!CUR[c]) { try { var f = new Intl.NumberFormat("en-US", { style: "currency", currency: c }); CUR[c] = { f: f, exp: f.resolvedOptions().maximumFractionDigits }; } catch (e) { CUR[c] = { f: null, exp: 2 }; } }
+  return CUR[c];
+};
+var money = function (minor, code) {
+  var n = numOf(minor); if (n === null) return "\u2013";
+  var c = curOf(code);
+  if (!c || !c.f) return num(n) + (code ? " " + String(code).slice(0, 8) : "");
+  return c.f.format(n / Math.pow(10, c.exp)).replace(/^-/, "\u2212");
+};
+/* Totals kept per currency, never summed across them: "$1,341.50 · ¥5,000". */
+var moneyTotals = function (rows) {
+  var by = {}, order = [];
+  rows.forEach(function (r) { var n = numOf(r.amount_minor); if (n === null) return; var k = r.currency || ""; if (!(k in by)) { by[k] = 0; order.push(k); } by[k] += n; });
+  return order.length ? order.map(function (k) { return money(by[k], k); }).join(" \u00b7 ") : "\u2013";
+};
+var daysLeft = function (r) { return offsetOf(r.due); };
+var dueWord = function (r) {
+  if (r.state === "done") return { text: "Resolved", tone: "quiet" };
+  var n = daysLeft(r);
+  if (n === null) return { text: "No deadline", tone: "quiet" };
+  if (n < 0) return { text: "Overdue " + -n + " d", tone: "fault" };
+  if (n === 0) return { text: "Due today", tone: "ink" };
+  if (n <= 2) return { text: "Due in " + n + " d", tone: "ink" };
+  return { text: "Due " + dateOf(r.due), tone: null };
+};
+var words = function (s) { return s ? String(s).split(",").map(function (x) { return x.trim(); }).filter(Boolean) : []; };
+var evidenceOf = function (r) { var need = words(r.evidence_need), have = words(r.evidence_have); return need.map(function (k) { return { key: k, label: EVIDENCE[k] || k, have: have.indexOf(k) >= 0 }; }); };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+var ownerOf = function (r) { return r.owner || "Unassigned"; };
+var text = function (v) { return v === null || v === undefined || v === "" ? null : String(v); };
+
+/* ---- data: the bound slots, or sample.json until they give rows ---- */
+var cellsOf = function (r) { var f = r && (r.data || r.fields) || r || {}; return f.cells || f; };
+var HAS = function () { return typeof pill !== "undefined" && !!pill.contract && typeof pill.contract.call === "function"; };
+/* One slot read whole: every page (100 a page, the most one `list` gives), or a failure; a later page failing fails it. */
+var MAX_PAGES = 20;
+var listSlot = function (slot) {
+  var got = [];
+  var fail = function (res) { return { ok: false, code: res && res.code || "unavailable", retry: res && numOf(res.retryAfterMs) || 0 }; };
+  var page = function (cursor, n) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      var d = res && res.ok && res.data;
+      var items = d && (Array.isArray(d.items) ? d.items : Array.isArray(d.rows) ? d.rows : null);
+      if (!items) return fail(res);
+      got = got.concat(items);
+      var next = d.next || d.cursor || null;
+      if (next && n + 1 >= MAX_PAGES) return { ok: true, items: got, partial: true };
+      return next ? page(next, n + 1) : { ok: true, items: got, partial: false };
+    }, function () { return fail(null); });
+  };
+  try { return page(null, 0); } catch (e) { return Promise.resolve(fail(null)); }
+};
+/* Every slot, one after another (a mount has only a few reads in flight): each slot's own answer, a failed one kept apart. */
+var readSlots = function () {
+  var out = { rows: {}, failed: {}, partial: false, retry: 0 };
+  return SLOTS.reduce(function (p, s) {
+    return p.then(function () {
+      return listSlot(s.slot).then(function (r) {
+        if (r.ok) { out.rows[s.slot] = r.items; if (r.partial) out.partial = true; }
+        else if (s.optional && r.code === "unavailable" && MODE !== "live") out.rows[s.slot] = [];
+        else { out.failed[s.slot] = r.code; if (r.retry > out.retry) out.retry = r.retry; }
+      });
+    });
+  }, Promise.resolve()).then(function () { return out; });
+};
+/* Sample until the View's own slot (`primary`, never a project's shared one) first gives rows; live from then on, never
+   back to the sample. Each slot keeps its last live rows when a read of it fails; only the slots that answered change.
+   One reload runs, one waits; a failed slot is read again with a bounded backoff. */
+var MODE = "sample", PARTIAL = false, LAST = {};
+var R = { busy: false, again: false, wait: 0, timer: null, seq: 0, tries: 0 };
+var editing = function () { var a = document.activeElement; return !!(a && a.closest && a.closest("#eo-insp") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+var refresh = function (delay) {
+  if (!HAS()) return;
+  if (R.busy) { R.again = true; if (delay > R.wait) R.wait = delay; return; }
+  if (R.timer) return;
+  R.timer = setTimeout(run, Math.max(0, delay || 0));
+};
+var run = function () {
+  R.timer = null; R.busy = true;
+  var my = ++R.seq;
+  readSlots().then(function (res) {
+    if (my !== R.seq) return res;
+    var own = SLOTS.filter(function (s) { return s.primary; })[0];
+    if (MODE === "live" || (own && (res.rows[own.slot] || []).length)) {
+      var changed = false;
+      SLOTS.forEach(function (s) { if (res.rows[s.slot]) { LAST[s.slot] = res.rows[s.slot]; changed = true; } else if (!LAST[s.slot]) LAST[s.slot] = []; });
+      if (changed || MODE !== "live") {
+        MODE = "live"; PARTIAL = res.partial; state.asOf = new Date().toISOString();
+        applyLive(LAST);
+        redraw(editing());
+      }
+    }
+    return res;
+  }).catch(function () { return null; }).then(function (res) {
+    R.busy = false;
+    var failed = !!res && Object.keys(res.failed).length > 0;
+    // A failed slot is read again (rate_limited and unavailable alike), with a bounded backoff; a clean read resets it.
+    if (failed && MODE === "live") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400 * Math.pow(2, R.tries - 1)); }
+    } else if (failed && res.failed[(SLOTS.filter(function (s) { return s.primary; })[0] || {}).slot] === "rate_limited") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400); }
+    } else if (!failed) R.tries = 0;
+    if (R.again) { R.again = false; var w = R.wait || 250; R.wait = 0; refresh(w); }
+  });
+};
+var follow = function () {
+  if (!HAS() || typeof pill.contract.subscribe !== "function") return;
+  SLOTS.forEach(function (s) { try { pill.contract.subscribe(s.slot, function () { refresh(150); }); } catch (e) {} });
+};
+/* Where the rows come from: made-up ones say so in ink. */
+var sourceLabel = function () { var s = el("span"); s.append(el("b", null, MODE === "live" ? "Live" + (PARTIAL ? " \u00b7 Partial" : "") : "Sample"), el("span", "eo-sep", " \u00b7 "), document.createTextNode(dateOf(state.asOf) + " " + timeOf(state.asOf) + " UTC")); return s; };
+var freshKey = function (op) { return op + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); };
+/* A write to a bound slot: `done` runs only when it took; a conflict or an unknown outcome lists again. Sample rows change here alone. */
+var write = function (slot, op, input, rev, done) {
+  if (MODE !== "live") { done({ ok: true, sample: true }); return; }
+  Promise.resolve(pill.contract.call(slot, op, input, { key: freshKey(op), expectedRev: rev || "0" })).then(function (res) {
+    if (res && res.ok) { done(res); return; }
+    var code = res && res.code;
+    if (code === "conflict") { say("Changed elsewhere \u00b7 reloading"); refresh(0); }
+    else if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); refresh(0); }
+    else if (code === "denied") say("Not yours to change here");
+    else if (code === "confirmation_required") say("Needs confirming in Pill first");
+    else if (code === "rate_limited") say("Busy \u00b7 try again in a moment");
+    else say("Not saved");
+  }, function () { say("May have saved \u00b7 reloading"); refresh(0); });
+};
+/* The discussion and outcome this View belongs to, found by title in its own project (no record id is baked in). */
+var LINKS = [];
+var titled = function (r) { var x = r && (r.row || r); return String(x && (x.title || x.name) || ""); };
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var t = title.toLowerCase();
+  var hit = function (rows) { return rows.map(function (r) { return r && (r.row || r); }).filter(function (r) { return r && titled(r).toLowerCase() === t; })[0] || null; };
+  if (typeof pill.call === "function") {
+    var page = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (v) {
+        var a = v && v.answer !== undefined ? v.answer : v;
+        var rows = Array.isArray(a) ? a : a && Array.isArray(a.rows) ? a.rows : [];
+        var found = hit(rows);
+        if (found) return found;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 4 ? page(next, n + 1) : null;
+      });
+    };
+    return page(null, 0).catch(function () { return null; });
+  }
+  if (!pill.data || !pill.data.list) return Promise.resolve(null);
+  return Promise.resolve(pill.data.list(collection, { limit: 500 })).then(function (rows) { return hit(Array.isArray(rows) ? rows : rows && Array.isArray(rows.rows) ? rows.rows : []); }).catch(function () { return null; });
+};
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS = [];
+    if (got[0] && got[0].id) LINKS.push(["Discussion", titled(got[0]), "thread", String(got[0].id)]);
+    if (got[1] && got[1].id) LINKS.push(["Outcome", titled(got[1]), "outcome", String(got[1].id)]);
+    if (LINKS.length) then();
+  });
+};
+var linksSection = function () {
+  if (!LINKS.length) return null;
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  LINKS.forEach(function (l) {
+    var c = el("button", "u-insp-link"); c.type = "button";
+    c.append(el("span", null, l[0]), el("span", null, l[1]), el("span"));
+    c.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+    box.append(c);
+  });
+  s.append(box);
+  return s;
+};
+/* The row of a list by its id, without building a selector from free text. */
+var rowEl = function (list, id) { return Array.prototype.slice.call(list.querySelectorAll(".eo-row")).filter(function (x) { return x.getAttribute("data-id") === id; })[0] || null; };
+var build = function (cases, facts) {
+  var byCase = {};
+  EVENTS = {};
+  (facts || []).forEach(function (f) {
+    var c = cellsOf(f);
+    if (c.row === "exception_event" && c.case) (EVENTS[c.case] = EVENTS[c.case] || []).push({ at: text(c.at), title: text(c.title) || "Event", detail: text(c.detail) || "" });
+    else if (c.row === "exception" && c.case) byCase[c.case] = { fact: f.id, factRev: f.rev || null, c: c };
+  });
+  // Only the work items an exception row names: a project's work items are every View's.
+  ROWS = (cases || []).filter(function (w) { return w && w.id && !!byCase[w.id]; }).map(function (w) {
+    var j = byCase[w.id], c = j.c, t = cellsOf(w);
+    var cur = curOf(c.currency) ? String(c.currency).toUpperCase() : null;
+    return { id: String(w.id), rev: w.rev || null, title: text(t.title || w.title) || String(w.id), state: STATES[t.state || w.state] ? (t.state || w.state) : "open", fact: j.fact || null, factRev: j.factRev || null, kind: KINDS[c.kind] ? c.kind : null, order: text(c.order), channel: text(c.channel), carrier: text(c.carrier), amount_minor: numOf(c.amount_minor), currency: cur, due: isoDay(c.due) ? String(c.due).slice(0, 10) : null, opened: isoDay(c.opened) ? String(c.opened).slice(0, 10) : null, owner: text(c.owner), evidence_have: text(c.evidence_have) || "", evidence_need: text(c.evidence_need) || "", source: text(c.source), next: text(c.next) };
+  });
+  Object.keys(EVENTS).forEach(function (k) { EVENTS[k].sort(function (a, b) { return (a.at || "") < (b.at || "") ? -1 : 1; }); });
+};
+var applyLive = function (rows) { build(rows.cases, rows.facts); state.log = {}; };
+
+/* ---- ranking and filters: deadline first, then the most money at risk (within one currency) ---- */
+var byMoney = function (a, b) { if (a.currency !== b.currency) return 0; return (numOf(b.amount_minor) || 0) - (numOf(a.amount_minor) || 0); };
+var urgency = function (a, b) {
+  var ad = a.state === "done", bd = b.state === "done";
+  if (ad !== bd) return ad ? 1 : -1;
+  var an = daysLeft(a), bn = daysLeft(b);
+  if (an === null && bn !== null) return 1;
+  if (bn === null && an !== null) return -1;
+  if (an !== bn) return an - bn;
+  return byMoney(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
+var inFocus = function (r, f) {
+  if (f === "resolved") return r.state === "done";
+  if (r.state === "done") return false;
+  var n = daysLeft(r);
+  if (f === "due48") return n !== null && n >= 0 && n <= 2;
+  if (f === "overdue") return n !== null && n < 0;
+  return true;
+};
+var inTab = function (r, t) { return t === "all" || r.kind === t; };
+var count = function (t, f) { return ROWS.filter(function (r) { return inTab(r, t) && inFocus(r, f || state.focus); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var rows = ROWS.filter(function (r) { return inTab(r, state.tab) && inFocus(r, state.focus) && (!q || [r.id, r.title, r.order, r.channel, r.carrier, ownerOf(r), KINDS[r.kind]].join(" ").toLowerCase().indexOf(q) >= 0); });
+  var by = {
+    urgency: urgency,
+    money: function (a, b) { return (a.currency || "") < (b.currency || "") ? -1 : (a.currency || "") > (b.currency || "") ? 1 : byMoney(a, b) || urgency(a, b); },
+    deadline: function (a, b) { return (a.due || "9999") < (b.due || "9999") ? -1 : (a.due || "9999") > (b.due || "9999") ? 1 : urgency(a, b); },
+    opened: function (a, b) { return (b.opened || "") < (a.opened || "") ? -1 : (b.opened || "") > (a.opened || "") ? 1 : urgency(a, b); }
+  }[state.sort];
+  return rows.slice().sort(by);
+};
+
+/* ---- summary strip and the decision waiting ---- */
+var kpis = document.getElementById("eo-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["open", "Open"], ["due48", "Due in 48 h"], ["overdue", "Overdue"], ["resolved", "Resolved"]].forEach(function (k) {
+    var b = el("button", "eo-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.focus === k[0]));
+    b.append(el("span", "eo-n", String(count("all", k[0]))), el("span", null, k[1]));
+    b.addEventListener("click", function () { state.focus = state.focus === k[0] && k[0] !== "open" ? "open" : k[0]; redraw(); });
+    kpis.append(b);
+  });
+};
+var src = document.getElementById("eo-src");
+var drawSrc = function () {
+  src.textContent = "";
+  var risk = el("span"); risk.append(document.createTextNode("At risk "), el("b", null, moneyTotals(ROWS.filter(function (r) { return inFocus(r, "open"); }))));
+  src.append(risk, sourceLabel());
+  src.append(button("Export CSV", "quiet eo-csv", function () { exportCsv(shown(), "exceptions.csv"); }));
+};
+var attn = document.getElementById("eo-attn");
+var drawAttn = function () {
+  var r = ROWS.filter(function (x) { return x.state !== "done" && daysLeft(x) !== null; }).sort(urgency)[0];
+  attn.textContent = "";
+  if (!r) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var d = dueWord(r);
+  var acts = el("span", "eo-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select(r.id, true); }), button("Discuss", "quiet", function () { discuss(r); }, "message"));
+  var ak = el("span", "eo-attn-k", d.text); if (d.tone === "fault") ak.setAttribute("data-tone", "fault");
+  attn.append(ak, el("span", "eo-attn-id", r.id), facted(el("span", "eo-attn-w"), [r.title, money(r.amount_minor, r.currency), r.next].filter(function (x) { return x && x !== "\u2013"; }).join(" \u00b7 ")), acts);
+};
+
+/* ---- the queue: under each deadline, its money at risk; proof, money and deadline in columns ---- */
+var rowsEl = document.getElementById("eo-rows");
+var headEl = document.getElementById("eo-h");
+[["Exception"], ["Evidence"], ["At risk", "eo-r"], ["Deadline", "eo-r"]].forEach(function (h) { headEl.append(el("span", h[1] || null, h[0])); });
+/* A row's place in the queue, as the summary counts it. */
+var bucketOf = function (r) { var n = daysLeft(r); return r.state === "done" ? "Resolved" : n === null ? "No deadline" : n < 0 ? "Overdue" : n <= 2 ? "Due in 48 h" : "Later"; };
+/* The deadline under its column's name; said whole ("Due Dec 26") where the register has no columns. */
+var dueCell = function (r) {
+  var d = dueWord(r), n = daysLeft(r);
+  if (r.state === "done" || n === null || n <= 0) return tok(n === 0 && r.state !== "done" ? "Today" : n === null && r.state !== "done" ? "\u2013" : d.text, d.tone);
+  var t = tok("", d.tone); t.append(el("span", "eo-s", "Due "), document.createTextNode(dateOf(r.due))); return t;
+};
+var segments = function (ev) {
+  var have = ev.filter(function (x) { return x.have; }).length;
+  var s = el("span", "eo-segs"); s.setAttribute("role", "img"); s.setAttribute("aria-label", "Evidence " + have + " of " + ev.length);
+  ev.forEach(function (x, i) { var p = el("i"); if (i < have) p.setAttribute("data-on", ""); s.append(p); });
+  return s;
+};
+var drawList = function () {
+  var rows = shown();
+  rowsEl.textContent = "";
+  if (rows.length) headEl.removeAttribute("hidden"); else headEl.setAttribute("hidden", "");
+  if (!rows.length) { rowsEl.append(el("li", "eo-none", ROWS.length ? "No exceptions match" : "No exceptions")); return; }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  var by = {}, last = null;
+  rows.forEach(function (r) { var b = bucketOf(r); (by[b] = by[b] || []).push(r); });
+  var grouped = (state.sort === "urgency" || state.sort === "deadline") && Object.keys(by).length > 1;
+  rows.forEach(function (r) {
+    var b = bucketOf(r);
+    if (grouped && b !== last) {
+      last = b;
+      var g = el("li", "eo-group"); g.setAttribute("role", "presentation"); g.setAttribute("aria-hidden", "true");
+      var gl = el("span"); gl.append(el("b", null, b), document.createTextNode(String(by[b].length)));
+      g.append(gl, el("span", "eo-r", moneyTotals(by[b])));
+      rowsEl.append(g);
+    }
+    var li = el("li", "eo-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    if (r.state === "done") li.setAttribute("data-done", "");
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    li.tabIndex = r.id === state.sel ? 0 : -1;
+    var ev = evidenceOf(r), have = ev.filter(function (x) { return x.have; }).length;
+    var main = el("div", "eo-rm");
+    var meta = el("span", "eo-rs");
+    [[r.id, "u-mono"], [KINDS[r.kind] || "Exception"], [r.order, "eo-w"], [r.channel, "eo-w"], [ownerOf(r)]].forEach(function (p) { if (p[0]) meta.append(el("span", p[1] || null, p[0])); });
+    main.append(el("span", "eo-rt", r.title), meta);
+    var proof = el("div", "ex-ev eo-under");
+    if (ev.length) { var pn = el("span"); pn.setAttribute("aria-hidden", "true"); pn.append(el("span", "eo-s", "Evidence "), document.createTextNode(have + " / " + ev.length)); proof.append(segments(ev), pn); }
+    var side = el("div", "eo-rc");
+    side.append(el("span", "eo-amt", money(r.amount_minor, r.currency)), dueCell(r));
+    li.append(main, proof, side, el("span", "eo-chev"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    rowsEl.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".eo-row")); };
+var step = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = rowEl(rowsEl, state.sel); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+rowsEl.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- what the member does: a write to its slot when live; on the sample, kept in the View's store alone ---- */
+var log = function (r, title) { var l = (state.log[r.id] = state.log[r.id] || []); l.push({ at: new Date().toISOString(), title: title, detail: "" }); if (l.length > LOG_MOST) l.splice(0, l.length - LOG_MOST); };
+var save = function () {
+  if (MODE !== "sample") return;
+  var keep = {};
+  ROWS.forEach(function (r) { keep[r.id] = { owner: r.owner, state: r.state }; });
+  try { Promise.resolve(pill.store.set(STORE_KEY, { rows: keep, log: state.log })).catch(function () {}); } catch (e) {}
+};
+var owners = function () {
+  if (MODE !== "live") return (SAMPLE.owners || []).slice();
+  var seen = {}, out = [];
+  ROWS.forEach(function (r) { if (r.owner && !seen[r.owner]) { seen[r.owner] = true; out.push(r.owner); } });
+  return out.sort();
+};
+var historyOf = function (r) { return (EVENTS[r.id] || []).concat(state.log[r.id] || []); };
+var discuss = function (r) {
+  var ev = evidenceOf(r);
+  var d = dueWord(r);
+  var facts = [["Kind", KINDS[r.kind] || "Exception"], ["Order", r.order], ["Channel", r.channel], ["Carrier", r.carrier], ["Money at risk", money(r.amount_minor, r.currency)], ["Deadline", r.due ? dateOf(r.due) + " (" + d.text + ")" : "None"], ["Owner", ownerOf(r)], ["State", STATES[r.state]]];
+  if (ev.length) facts.push(["Evidence", ev.filter(function (x) { return x.have; }).length + " of " + ev.length + " attached"]);
+  if (r.next) facts.push(["Next step", r.next]);
+  var missing = ev.filter(function (x) { return !x.have; }).map(function (x) { return x.label.toLowerCase(); });
+  var ask = {
+    dispute: "Help me answer " + r.id + (r.due ? " before " + dateOf(r.due) : "") + ": check what we have against the processor's evidence list" + (missing.length ? ", draft how to get the " + missing.join(" and ") : "") + ", and draft the response for me to review. Nothing is submitted without me.",
+    claim: "Help me move " + r.id + ": what the carrier still needs" + (missing.length ? " (" + missing.join(", ") + ")" : "") + ", whether the claim window can still be met, and a draft message to the carrier for me to review.",
+    "return": "Help me close " + r.id + ": what inspection and the return policy decide, and whether to refund, exchange or hold. Draft it; I approve any refund.",
+    shipping: "Help me resolve " + r.id + ": read the carrier events, say what most likely happened and what to do before the next pickup, and draft the customer update for me to review. No reshipping without me."
+  }[r.kind] || "Help me resolve " + r.id + ".";
+  var h = historyOf(r).slice().reverse();
+  var b = brief({ title: r.id + " " + r.title, subject: r.id + " \u00b7 " + r.title, kind: MODE === "live" ? "Exception" : "Exception (sample)", facts: facts, instruction: withLines(ask, "Events, newest first", h.map(function (e) { return (e.at ? dateOf(e.at) + " " + timeOf(e.at) + " \u00b7 " : "") + e.title + (e.detail ? " (" + e.detail + ")" : ""); })), prompt: "Anything to add about " + r.id + "?" });
+  try { Promise.resolve(pill.discuss(b)).catch(function () { say("Discussion did not open"); }); } catch (e) {}
+};
+var assign = function (r) {
+  var opts = owners().map(function (o) { return { id: "o:" + o, label: o }; }).concat([{ id: "none", label: "Unassigned" }]);
+  Promise.resolve(pill.select({ title: "Assign " + r.id, options: opts })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    if (!id) return;
+    var who = id === "none" ? null : String(id).slice(2);
+    if (who === r.owner) return;
+    if (!r.fact && MODE === "live") { say("No exception row to write"); return; }
+    write("facts", "patch", { id: r.fact, cells: { owner: who } }, r.factRev, function (ok) {
+      r.owner = who; if (ok.rev) r.factRev = ok.rev; log(r, who ? "Assigned to " + who : "Unassigned"); save(); redraw(); say(r.id + " \u00b7 " + (who || "Unassigned"));
+    });
+  }).catch(function () {});
+};
+var setState = function (r, to) {
+  var go = function () {
+    write("cases", "set_state", { id: r.id, state: to }, r.rev, function (ok) {
+      r.state = to; if (ok.rev) r.rev = ok.rev; log(r, "Marked " + STATES[to].toLowerCase()); save(); redraw(); say(r.id + " \u00b7 " + STATES[to]);
+    });
+  };
+  if (to !== "done") return go();
+  Promise.resolve(pill.confirm({ title: clip("Resolve " + r.id + "?", 120), body: "It leaves the open queue and stays under Resolved with its events.", confirm: "Resolve" })).then(function (ok) { if (ok) go(); }).catch(function () {});
+};
+var stateMenu = function (r) {
+  Promise.resolve(pill.menu(Object.keys(STATES).map(function (k) { return { id: k, label: STATES[k], disabled: r.state === k }; }))).then(function (id) { if (id && STATES[id]) setState(r, id); }).catch(function () {});
+};
+var summary = function (r) { return [r.id, r.title, KINDS[r.kind], r.order, r.channel, money(r.amount_minor, r.currency), dueWord(r).text, ownerOf(r)].filter(Boolean).join(" \u00b7 "); };
+var moreMenu = function (r) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export this exception" }, { id: "done", label: "Resolve", disabled: r.state === "done" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(summary(r))).then(function (ok) { say(ok ? "Copied" : "Copy failed"); });
+    else if (id === "csv") exportCsv([r], r.id.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv");
+    else if (id === "done") setState(r, "done");
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  var head = ["ID", "Exception", "Kind", "Order", "Channel", "Carrier", "Amount", "Currency", "Deadline", "State", "Owner"];
+  var body = rows.map(function (r) { var c = curOf(r.currency); var n = numOf(r.amount_minor); return [r.id, r.title, KINDS[r.kind] || "", r.order || "", r.channel || "", r.carrier || "", n === null ? "" : (n / Math.pow(10, c ? c.exp : 2)).toFixed(c ? c.exp : 2), r.currency || "", r.due || "", STATES[r.state], r.owner || ""]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var insp = document.getElementById("eo-insp");
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "eo-none", "Pick an exception")); return; }
+  var bar = el("div", "eo-pbar");
+  var more2 = button("\u22ef", "quiet", function () { moreMenu(r); }); more2.setAttribute("aria-label", clip("More for " + r.id, 120));
+  bar.append(button("All exceptions", "quiet eo-back", function () { back(); }), el("span", "eo-pid", r.id), more2);
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta");
+  line.append(el("span", "u-mono", r.id), facted(el("span", "eo-clip"), [KINDS[r.kind] || "Exception", r.order, r.channel].filter(Boolean).join(" \u00b7 ")));
+  var more = button("\u22ef", "quiet eo-more", function () { moreMenu(r); }); more.setAttribute("aria-label", clip("More for " + r.id, 120));
+  line.append(more);
+  var stateBtn = function () { var b = button(STATES[r.state], "quiet eo-car", function () { stateMenu(r); }); b.setAttribute("aria-label", "State: " + STATES[r.state]); return b; };
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), button("Assign", "quiet", function () { assign(r); }, "users"), stateBtn());
+  head.append(line, el("h2", "u-insp-title", r.title), acts);
+  insp.append(bar, head);
+
+  // What it costs and when it closes, the answer's days used so far, and the next step.
+  var s1 = el("section", "u-insp-sec");
+  var d = dueWord(r);
+  var figs = el("dl", "eo-figs");
+  figs.append(figure(r.state === "done" ? "Amount" : "At risk", money(r.amount_minor, r.currency)), figure("Deadline", r.due ? dateOf(r.due) : "\u2013", r.due ? tok(d.text === "Due " + dateOf(r.due) ? "In " + daysLeft(r) + " d" : d.text, d.tone) : null));
+  s1.append(figs);
+  var used = r.opened ? -offsetOf(r.opened) : null, whole = r.opened && r.due ? offsetOf(r.due) - offsetOf(r.opened) : null;
+  var windowed = whole !== null && whole > 0 && used !== null && used >= 0 && r.state !== "done";
+  if (windowed) {
+    var span = Math.max(whole, used);
+    var ends = el("div", "eo-ends"); ends.append(el("span", null, "Opened " + dateOf(r.opened)), el("span", null, "Day " + used + " of " + whole));
+    s1.append(track("Day " + used + " of " + whole, [fill("ink", 0, Math.min(used, whole), span)].concat(used > whole ? [fill("late", whole, used, span)] : []), used > whole ? [pin("cut", whole, span)] : []), ends);
+  }
+  if (r.next) { var nx = el("div", "ex-next"); nx.append(el("span", null, "Next"), el("span", null, r.next)); s1.append(nx); }
+  insp.append(s1);
+
+  // The proof it needs: what is missing first, then what is in.
+  var ev = evidenceOf(r);
+  if (ev.length) {
+    var s2 = section("Evidence", ev.filter(function (x) { return x.have; }).length + " of " + ev.length + " attached");
+    var ul = el("ul", "eo-led");
+    ev.filter(function (x) { return !x.have; }).concat(ev.filter(function (x) { return x.have; })).forEach(function (x) { var li = el("li"); if (x.have) li.setAttribute("data-quiet", ""); li.append(el("span", null, x.label), tok(x.have ? "Attached" : "Missing", x.have ? "quiet" : "ink")); ul.append(li); });
+    s2.append(segments(ev), ul);
+    insp.append(s2);
+  }
+
+  var linked = linksSection(); if (linked) insp.append(linked);
+
+  // Each fact once: its id, kind, order and channel are the header's, its state the button's.
+  var s4 = section("Details");
+  var facts = el("dl", "u-insp-kv");
+  [["Owner", ownerOf(r)], ["Carrier", r.carrier || "\u2013"], ["Source", r.source || "\u2013"], ["Opened", windowed ? null : r.opened ? dateOf(r.opened) : "\u2013"]].forEach(function (f) { if (f[1] === null) return; var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); facts.append(w); });
+  s4.append(facts); insp.append(s4);
+
+  var h = historyOf(r);
+  var s5 = section("Events");
+  if (h.length) { var tl = el("div"); s5.append(tl); pill.ui.timeline(tl, { label: clip("Events for " + r.id, 120), events: h.map(function (e, i) { return { id: "e" + i, at: e.at ? dateOf(e.at) + " " + timeOf(e.at) : "\u2013", title: e.title, detail: e.detail || "" }; }) }); }
+  else s5.append(el("span", "eo-sub", "None"));
+  insp.append(s5);
+
+  var foot = el("div", "u-actionbar eo-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), button("Assign", "quiet", function () { assign(r); }), stateBtn());
+  insp.append(foot);
+};
+
+/* ---- the frame of it all ---- */
+var pageEl = document.getElementById("eo");
+var splitEl = document.getElementById("eo-split");
+var split = pill.ui.splitPane(splitEl, { label: "Exceptions queue", detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) pageEl.setAttribute("data-narrow", ""); else pageEl.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); });
+var back = function () { pageEl.removeAttribute("data-detail"); split.show("list"); var s = rowEl(rowsEl, state.sel); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { pageEl.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.filterBar(document.getElementById("eo-filter"), {
+  label: "Exceptions", placeholder: "Search", shortcut: "/",
+  tabs: tabs(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+var sortBtn = button("Urgency", "quiet eo-sort eo-car", function () {
+  Promise.resolve(pill.select({ title: "Sort exceptions", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortBtn.lastChild.textContent = s[1]; sortBtn.setAttribute("aria-label", "Sort: " + s[1]); drawList();
+  }).catch(function () {});
+});
+sortBtn.setAttribute("aria-label", "Sort: Urgency");
+document.getElementById("eo-filter").append(sortBtn);
+/* `keepInsp`: a reload while the member edits in the inspector leaves it as it is. */
+var redraw = function (keepInsp) { bar.update({ tabs: tabs() }); drawKpis(); drawSrc(); drawAttn(); drawList(); if (!keepInsp || !row(state.sel)) drawInsp(); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+build(SAMPLE.slots.cases, SAMPLE.slots.facts);
+redraw();
+pill.ready();
+findLinks(function () { drawInsp(); });
+Promise.resolve(pill.store.get(STORE_KEY)).then(function (got) {
+  var v = got && got.value; if (!v || MODE !== "sample") return;
+  if (v.rows) ROWS.forEach(function (r) { var k = v.rows[r.id]; if (k) { r.owner = k.owner === undefined ? r.owner : k.owner; if (STATES[k.state]) r.state = k.state; } });
+  if (v.log && typeof v.log === "object") state.log = v.log;
+  redraw();
+}).catch(function () {});
+follow();
+refresh(0);
+})();
+</script>
+</main>

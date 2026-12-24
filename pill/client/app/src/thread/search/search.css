@@ -1,0 +1,132 @@
+/* In-thread Find (wiki engineering/in-thread-search, Wave F): the Find bar floating under the head, the Origin Return
+   Strip over it, the `Viewing <date>` pill at the thread's foot, the linked results in the Side Panel, and the matches
+   painted with the CSS Custom Highlight API. Tokens only (unified.css), so Dark and Light come from the theme. What
+   floats is lifted by the float token and has no border; nothing here has a hue. Every class is `tf-`, scoped to Find's own parts. */
+
+/* ================= the matches ================= */
+/* The one tint of Find everywhere (unified.css `--u-find-*`): a Wiki doc's and a file's matches are painted alike. */
+::highlight(pill-find){background-color:var(--u-find-bg);color:inherit}
+::highlight(pill-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}
+mark.tf-mk{padding:0 1px;border-radius:3px;background:var(--u-find-bg);color:var(--u-text)}
+
+/* ================= the dock: where the bar floats, under the head, taking no room ================= */
+/* Over the linked results' scrim (39) and their panel over the pane (40), so the query stays editable while they are
+   up; the bar steps aside of that panel (below). Never at the pane's edge: 16px in on a desktop, 12px under a finger,
+   8px on a phone. A toast that stays (an update, work under way) stands where the bar would: the bar sits under it; on
+   the phone one with an action too, as it drops below the bar there for its seven seconds (kit/Toast.tsx). */
+:root{--tf-top:8px}
+html[data-u-toast-persistent="1"]{--tf-top:calc(40px + var(--u-toast-persistent-h,52px))}
+html[data-u-at="phone"]{--tf-top:6px}
+html[data-u-at="phone"]:is([data-u-toast-persistent="1"],[data-u-toast-phone-act="1"]){--tf-top:calc(20px + var(--u-toast-persistent-h,52px))}
+.tf-dock{position:relative;z-index:41;flex:none;height:0;min-width:0}
+.tf-float{position:absolute;top:var(--tf-top,8px);inset-inline-end:16px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;width:min(440px,calc(100% - 32px));pointer-events:none}
+.tf-float>*{pointer-events:auto}
+.tf-measure{width:100%}
+@media (pointer:coarse){.tf-float{inset-inline-end:12px;width:min(440px,calc(100% - 24px))}}
+html[data-u-at="phone"] .tf-float,.phn .tf-float{inset-inline:8px;width:auto}
+.th[data-tf-panel="over"]>.tf-dock>.tf-float{inset-inline-end:calc(320px + 12px);width:min(440px,calc(100% - 344px))}
+/* A pane with no room for the bar beside the results over it (under 680px): the bar stays whole, dimmed under their
+   scrim (39) and panel (40), never crushed beside them; a match picked in them puts them away (Step 4b V-P1-5). */
+.th[data-tf-panel="cover"]>.tf-dock{z-index:38}
+
+/* While the bar is up, the screen's top is kept clear of it: at the top of the thread its first message stands whole
+   under the bar (its height told by FindBar as --tf-h). */
+.app .th.pane[data-tf-open~="thread"]>.msgs:not(.th-run-flow),.bd .app.r27 .th.pane[data-tf-open~="thread"]>.msgs:not(.th-run-flow),.app .th.pane[data-tf-open~="run"]>.msgs.th-run-flow,.bd .app.r27 .th.pane[data-tf-open~="run"]>.msgs.th-run-flow{padding-top:calc(var(--tf-top,8px) + var(--tf-h,52px) + 12px)}
+.s10k .cctr[data-tf-open]>.trx{padding-top:calc(var(--tf-top,8px) + var(--tf-h,52px) + 12px)}
+/* A chat's transcript column: the dock lies over its top (the column is a grid of the transcript and its foot). */
+.s10k .cctr:has(>.tf-dock){position:relative}
+.s10k .cctr>.tf-dock{position:absolute;inset-block-start:0;inset-inline:0}
+
+/* ================= the bar ================= */
+.tf-bar{display:grid;gap:2px;width:100%;box-sizing:border-box;padding:4px;border-radius:var(--u-r-panel,12px);background:var(--u-surf,var(--u-control));box-shadow:var(--u-shadow-float);color:var(--u-text)} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
+.tf-row{display:flex;align-items:center;gap:2px;min-width:0}
+.tf-ic{flex:none;width:16px;height:16px;margin-inline:8px 2px;color:var(--u-text-2)}
+.tf-in{flex:1 1 auto;min-width:0;height:var(--u-tap,32px);margin:0;padding:0 4px;border:0;border-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui);outline:0;-webkit-appearance:none;appearance:none}
+.tf-in::placeholder{color:var(--u-text-2);opacity:1}
+.tf-in::-webkit-search-cancel-button,.tf-in::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
+.tf-in::selection{background:color-mix(in srgb,var(--u-text) 24%,transparent)}
+.tf-n{flex:none;min-width:40px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
+.tf-n[aria-busy="true"]{opacity:.6}
+.tf-b:disabled{opacity:.4;cursor:default}
+
+/* The switches: quiet until on, a tone step when pressed. A finger's measure under a finger. Their words start where
+   the field's do: the icon's 8 + its drawn size (`.u-ic`, --u-ic: 18px, a phone's 20px) + 2, the row's 2, the field's 4
+   into the bar, so the row starts --u-ic + 6px in (and a switch's 10), --u-ic + 2px under a finger or on a phone (and
+   its 14). */
+.tf-opts{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding-block:0 2px;padding-inline:calc(var(--u-ic,18px) + 6px) 4px}
+.tf-t{display:inline-flex;align-items:center;gap:4px;flex:none;height:24px;margin:0;padding:0 10px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.tf-t[aria-pressed="true"]{background:var(--u-step);color:var(--u-text)}
+.tf-t:disabled{opacity:.5;cursor:default}
+@media (hover:hover){.tf-t:hover:not(:disabled){background:var(--u-hover);color:var(--u-text)}.tf-t[aria-pressed="true"]:hover{background:var(--u-step)}}
+@media (pointer:coarse){.tf-t{height:var(--u-tap,44px);padding:0 14px}.tf-opts{padding-inline-start:calc(var(--u-ic,18px) + 2px)}}
+html[data-u-at="phone"] .tf-t,.phn .tf-t{height:var(--u-tap,44px);padding:0 14px}
+html[data-u-at="phone"] .tf-opts,.phn .tf-opts{padding-inline-start:calc(var(--u-ic,18px) + 2px);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrollbar{display:none}
+
+/* The head's Find control: a tool of the head, the tap measure. */
+.th .thh .tf-open,.cc .ccbar .tf-open,.tkd .tf-open,.athh .tf-open{flex:none}
+.tkd .tkc>.tf-task{margin-inline-start:auto}
+
+/* ================= the Origin Return Strip: docked in the pane's flow under its head ================= */
+/* A bar of the pane as the offline bar is: the panel's ground, one rule under it, nothing lifted. */
+.tf-strip{display:flex;flex:none;align-items:center;gap:4px;min-width:0;min-height:var(--u-bar,44px);box-sizing:border-box;padding:0 8px 0 4px;background:var(--u-panel);border-bottom:1px solid var(--u-rule);color:var(--u-text)} /* taste-skill-ignore: the pane's own bar rule (unified.css --u-rule, "bars, panes"), as SyncOfflineBar */
+.tf-back{display:inline-flex;flex:1 1 auto;align-items:center;justify-content:flex-start;gap:6px;min-width:0;height:var(--u-tap,32px);padding:0 12px 0 8px;border-radius:var(--u-r-pill)}
+.tf-back-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-ui)}
+.tf-back-o{color:var(--u-text);font:var(--u-t-name)}
+.tf-strip-n{flex:none;padding:0 4px 0 8px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tf-strip .u-ib:disabled{opacity:.4}
+
+/* ================= `Viewing <date>`: a window away from the live tail ================= */
+.tf-foot{position:relative;z-index:30;flex:none;height:0;min-width:0}
+.tf-jump{position:absolute;bottom:16px;left:50%;display:flex;align-items:center;gap:12px;max-width:calc(100% - 32px);box-sizing:border-box;padding:4px 4px 4px 16px;border-radius:var(--u-r-pill);background:var(--u-surf,var(--u-control));box-shadow:var(--u-shadow-float);color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;transform:translateX(-50%);animation:tf-rise var(--u-move,220ms) var(--u-ease) both} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
+.tf-jump-d{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tf-jump-d .num{color:var(--u-text)}
+/* The way back: its own stepped pill, the arrow after its words; the label before it stays quiet. */
+.tf-jump-b{display:inline-flex;flex:none;align-items:center;gap:6px;height:var(--u-tap,32px);margin:0;padding:0 10px 0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.tf-jump-b .u-ic{width:16px;height:16px}
+@media (hover:hover){.tf-jump-b:hover{background:var(--u-hover)}}
+.tf-jump-b:active{background:var(--u-hover)}
+@keyframes tf-rise{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+@media (prefers-reduced-motion:reduce){.tf-jump{animation:none}}
+
+/* ================= the Side Panel: linked results ================= */
+/* The phone: a sheet from the screen's foot, never a pane beside. */
+.th>.lnp[data-mode="sheet"]{inset-block:auto 0;inset-inline:0;width:100%!important;height:min(72%,600px);border-inline-start:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:var(--u-shadow-window);z-index:40;overflow:hidden} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
+.th>.lnp[data-mode="sheet"] .lnp-bd{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.tf-panel .lnp-hd{gap:4px}
+.tf-panel-n{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.tf-panel-nil{margin:0;padding:8px;color:var(--u-text-2);font:var(--u-t-ui)}
+.tf-pg{display:grid;gap:2px;min-width:0}
+.tf-pg+.tf-pg{margin-top:16px}
+.tf-pg-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.tf-pg-h .num{font-variant-numeric:tabular-nums}
+.tf-pl,.tf-ph-l{display:grid;gap:2px;margin:0;padding:0;list-style:none;min-width:0}
+.tf-pt{display:grid;gap:2px;min-width:0;padding:2px 0;border-radius:var(--u-r-hover,8px)}
+.tf-pt+.tf-pt{margin-top:4px}
+.tf-pt-h{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 8px}
+.tf-pt-t{flex:1 1 auto;min-width:0;font:var(--u-t-name);color:var(--u-text)}
+.tf-pt-h .u-chip{font-variant-numeric:tabular-nums}
+.tf-pt[data-current] .tf-pt-h .u-chip{background:var(--u-text);color:var(--u-ground)}
+.tf-ph{display:grid;gap:2px;width:100%;min-width:0;min-height:var(--u-tap,32px);margin:0;padding:6px 8px;border:0;border-radius:var(--u-r-hover,8px);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+@media (hover:hover){.tf-ph:hover{background:var(--u-hover)}}
+.tf-ph:active{background:var(--u-step)}
+.tf-ph-1{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.tf-ph-s{min-width:0;font:var(--u-t-small);color:var(--u-text-2)}
+.tf-ph-at{flex:none;font:var(--u-t-small);color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.tf-ph-x{display:-webkit-box;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;font:var(--u-t-ui);font-weight:400;color:var(--u-text-2);overflow-wrap:anywhere}
+.tf-pt-more{display:inline-flex;align-items:center;justify-self:start;margin:0 0 2px 8px;padding:4px 0;font:var(--u-t-ui)}
+@media (any-hover:none),(pointer:coarse){.tf-pt-more{min-height:44px}.tf-ph{min-height:44px}}
+.phn .tf-pt-more,html[data-u-at="phone"] .tf-pt-more{min-height:44px}
+/* Under a pushed screen (a run opened as a thread) the linked results go with the thread they belong to. */
+.th[data-covered]>.lnp.tf-frame,.th[data-covered]>.lnp-scrim.tf-scrim{display:none !important}
+.phn .tf-ph,html[data-u-at="phone"] .tf-ph{min-height:44px}
+
+/* ================= a list of matches in place (a task, a contact's chat) ================= */
+.tf-hits{display:grid;gap:2px;margin:0 0 12px;padding:0;list-style:none;min-width:0}
+.tf-hits-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0;padding:4px 8px;font:var(--u-t-small);color:var(--u-text-2)}
+.tf-hits-h .num{font-variant-numeric:tabular-nums}
+
+/* ================= Find in place, in a screen's own flow (a task): not floating, so a tone step and nothing lifted ================= */
+.tf-inline{display:grid;gap:4px;min-width:0;margin:8px 0 12px}
+.tf-inline .tf-bar{background:var(--u-panel);box-shadow:none}
+.tf-inline .tf-hits{max-height:min(360px,50vh);overflow-y:auto;overscroll-behavior-y:auto;padding:4px 0;margin:0}

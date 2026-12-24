@@ -1,0 +1,114 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hibob",
+  "name": "HiBob",
+  "aliases": [
+    "Bob HR"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "People, time off, org chart and HR reports",
+  "about": "Answers people questions from Bob, HiBob's HR platform, within each employee's own Bob permissions.",
+  "tags": [
+    "hibob",
+    "hris",
+    "people-data",
+    "time-off",
+    "org-chart",
+    "attendance",
+    "performance-reviews",
+    "hr-analytics"
+  ],
+  "setup_url": "https://apidocs.hibob.com/docs/hibob-mcp-connector",
+  "setup_note": "A Bob admin turns Bob MCP on for the company; then each person signs in with their own Bob account.",
+  "setup_steps": [
+    {
+      "text": "A Bob admin turns on Bob MCP for the company. You need to be in a Bob permission group that includes the Bob MCP permission (on for everyone when Bob MCP is first turned on)."
+    },
+    {
+      "text": "If your company limits which AI clients may connect, a Bob admin allows Pill under Bob MCP administration first."
+    },
+    {
+      "text": "Press Connect and sign in to Bob with your own account, then approve the connection. Pill keeps the tokens for this profile only; Bob's sign-in lasts 30 days."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "HiBob runs this server itself. What an agent reads or changes through it goes through Bob, as it would in Bob's own apps."
+    },
+    {
+      "title": "Your own permissions",
+      "text": "Bob answers only what the signed-in employee may see or do in Bob, and tools follow the modules your company uses."
+    },
+    {
+      "title": "Read-only by Bob's own labels",
+      "text": "Bob marks every tool read-only or write. At Read-only, Pill lists only the read-only ones."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.hibob.com/mcp/public",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "HiBob (hosted): people, time off, attendance, org and job data, reports, goals, reviews and hiring in Bob.",
+    "recommend_when": "Use for HR questions answered from HiBob's Bob: who is out, time-off balances and policies, org and job data, people analytics, reports, goals, reviews and hiring. Not for recruiting-only tools (Ashby, Greenhouse) or payroll providers (Deel, Remote.com).",
+    "capability_tags": [
+      "people-data",
+      "time-off",
+      "org-chart",
+      "attendance",
+      "hr-reports",
+      "performance-reviews"
+    ],
+    "quick_examples": [
+      "Who is out of office this week in my team?",
+      "What is my remaining time-off balance and which policy applies?",
+      "Show headcount by department from Bob's analytics"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through HiBob's servers, as it would from HiBob's own apps.",
+      "On Standard, creating or updating employee records, submitting or approving time off, clocking in or out, creating or deleting reports, posting or reacting in social, hiring or approval actions, and Bob MCP's own client administration (which AI clients may connect) act as the member: show what will change and confirm each first.",
+      "Compensation and payroll answers are among the most sensitive: share them only with the member who asked, never in a shared thread, channel or summary.",
+      "Employee records hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "Answers follow the signed-in member's own Bob permissions: an empty answer can mean no access, not no data."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.hibob.com"
+    ]
+  }
+}

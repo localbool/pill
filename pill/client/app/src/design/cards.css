@@ -1,0 +1,1111 @@
+/* pill.link cards (`chat/InAppCard.tsx`, `chat/ThreadCard.tsx`, `chat/SharedLinks.tsx`): a card in the In-app chat, a
+   project thread or a discussion drawn with the app's own tokens, a mini-app in its sandboxed frame, the quiet strip
+   under each card, the Share as pill.link sheet, and the Active shared links ledger in a project's settings and on the
+   Assistant's Sharing page.
+
+   A card is what it holds: its title, its figures, and one quiet row of words under them. Its text stands 14px in on
+   every template; a picture, a page and a line run from edge to edge. Tabular figures throughout; a rise and a fall in
+   words and colour, never a dot; no orange (the logo's alone).
+
+   Rules on a card's own paragraphs and lists are held under `.iac-card` (or `.shl`): the kit's reset,
+   `:is(.u-page, .u-sheet, .u-kit) :is(p, ul, dl, ...)`, is one element heavier than a single class. Never `.iac-q`
+   alone (the chat's reply quote) and never `.iac-chip` (its composer's attached files), both in-app.css's; and no
+   bare class of layout inside a card (`.tr`, `.n`, `.mk`, `.wide`), which the boards' own rules would reach. */
+
+/* Depth by flat tone steps, never a ring, a box line or a rule between rows (the pill geometry rule): the ground, a card
+   on `--u-panel`, what sits inside a card (a compare option, a frame in the member's own bubble) on `--u-control`. Rows
+   are told apart by their spacing alone. */
+html {
+  --iac-up: #3ccf7a;
+  --iac-down: #ff6b78;
+  --iac-card: var(--u-panel);
+  --iac-inset: var(--u-control);
+  --iac-frame: transparent;
+  --iac-well: color-mix(in srgb, var(--u-text) 9%, transparent);
+  --iac-mark: color-mix(in srgb, var(--u-text) 18%, transparent);
+}
+html[data-mode="paper"] {
+  --iac-up: #0f7b3f;
+  --iac-down: #b3261e;
+  --iac-well: color-mix(in srgb, var(--u-text) 8%, transparent);
+  --iac-mark: color-mix(in srgb, var(--u-text) 16%, transparent);
+}
+
+/* ---- the bubble: wider than words, the card's own panel ---- */
+.iac-b:has(> .iac-bw > .iac-card) {
+  width: min(88%, 400px);
+  max-width: min(88%, 400px);
+}
+.iac-bw:has(> .iac-card) {
+  width: 100%;
+}
+/* Two cards in a run stand apart as two things, not as one message's lines. */
+.iac-b:has(> .iac-bw > .iac-card) + .iac-b:has(> .iac-bw > .iac-card) {
+  margin-top: 6px;
+}
+.iac-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--u-r-window, 16px);
+  background: var(--iac-card);
+  color: var(--u-text);
+  overflow: hidden;
+  transition: background 0.4s var(--u-ease-out, ease-out);
+}
+/* A new version, just in: a brief wash of the chat's blue over the card's own tone, never a ring. */
+.iac-card.fresh {
+  background: color-mix(in srgb, var(--iac-blue) 12%, var(--iac-card));
+}
+.iac-card.off > .iac-card-bd,
+.iac-card.off > .iac-card-hd {
+  opacity: 0.55;
+}
+/* The icons a card, its sheet and the ledger draw: beside 12px and 13px words. */
+.iac-card .ic.xs,
+.iac-card-sheet .ic.xs,
+.shl .ic.xs {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.iac-card-hd {
+  display: grid;
+  gap: 1px;
+  padding: 14px 14px 10px;
+}
+.iac-card-t {
+  font: 600 15px/20px var(--u-sans);
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.iac-card-s,
+.iac-card-cap {
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  overflow-wrap: anywhere;
+}
+.iac-card .iac-card-cap {
+  margin: -9px 0 0;
+  padding: 0 14px 10px;
+}
+/* A card that is gone, revoked, offline or another thread's: its line, and nothing else. */
+.iac-card .iac-card-gone {
+  margin: -9px 0 0;
+  padding: 0 14px 14px;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.iac-card .iac-card-gone:first-child {
+  margin: 0;
+  padding: 12px 14px;
+}
+.iac-card-ph {
+  display: grid;
+  gap: 8px;
+  padding: 4px 14px 16px;
+}
+.iac-card-ph:first-child {
+  padding-top: 16px;
+}
+.iac-card-ph i {
+  display: block;
+  height: 12px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+}
+.iac-card-ph i:first-child {
+  height: 28px;
+  width: 55%;
+}
+.iac-card-ph i:last-child {
+  width: 70%;
+}
+.iac-card-bd {
+  min-width: 0;
+}
+
+/* Expanded: the sheet stands in the card's own place in the page, but on the panel whatever the card stood on (the
+   member's own bubble gives its card other tones). */
+.iac-card-sheet {
+  --iac-card: var(--u-panel);
+  --iac-inset: var(--u-control);
+  --iac-frame: transparent;
+}
+
+/* ---- the strip: one row of quiet words, the first in line with the card's text, Revoke at the far end ---- */
+.iac-card-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: -6px;
+  padding: 0 4px 6px;
+}
+.iac-card-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--u-r-pill, 999px);
+  background: transparent;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--u-fast, 120ms) ease, background var(--u-fast, 120ms) ease;
+}
+/* Over the kit's `button { font, color: inherit }`: quiet in the chat and the ledger as in a thread. */
+:is(.iac-card, .shl) .iac-card-b {
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.iac-card-b.bad {
+  margin-inline-start: auto;
+}
+.iac-card-n {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.iac-card-b + .iac-card-n {
+  padding-inline-start: 2px;
+}
+@media (hover: hover) {
+  :is(.iac-card, .shl) .iac-card-b:hover {
+    background: var(--iac-well);
+    color: var(--u-text);
+  }
+  :is(.iac-card, .shl) .iac-card-b.bad:hover {
+    color: var(--u-fault);
+  }
+}
+:is(.iac-card, .shl) .iac-card-b:active {
+  color: var(--u-text);
+}
+.iac-card-b:disabled {
+  opacity: var(--u-dim, 0.45);
+  cursor: default;
+}
+/* A finger's targets: 44px at the least (the strip's buttons, a price's ranges, a mini-app's Expand); a range's own
+   pill is painted 32px tall inside its 44. */
+@media (pointer: coarse) {
+  .iac-card-acts {
+    margin-top: -12px;
+    padding: 0 2px 2px;
+  }
+  .iac-card-b {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    justify-content: center;
+  }
+  .iac-card-n {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+  .iac-frame-more {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* ---- a mini-app's frame, a website's: from edge to edge on the card's own tone, no box in the box ---- */
+.iac-frame {
+  position: relative;
+  margin: 0 0 8px;
+  overflow: hidden;
+  background: var(--iac-frame);
+}
+/* The frame's scheme is the app's mode, so a page written for light and dark follows it. */
+.iac-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: dark;
+}
+html[data-mode="paper"] .iac-frame iframe {
+  color-scheme: light;
+}
+/* Expanded: the page's own 14px of room falls outside the sheet's text, so its words stand under the sheet's title. */
+.iac-card-bd.full .iac-frame {
+  margin: 0 -14px -8px;
+  max-height: 72vh;
+  border-radius: var(--u-r-panel, 12px);
+}
+.iac-frame-more {
+  position: absolute;
+  inset-block-end: 8px;
+  inset-inline-end: 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, #121311 72%, transparent);
+  cursor: pointer;
+}
+.iac-frame .iac-frame-more {
+  color: #ffffff;
+}
+
+/* ---- a preview's own file, picture and table ---- */
+.iac-media {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 16px);
+  margin: 0 8px 14px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--u-r-panel, 12px);
+  background: var(--iac-inset);
+  color: var(--u-text);
+  text-align: start;
+  cursor: pointer;
+}
+.iac-media:disabled {
+  cursor: default;
+  opacity: var(--u-dim, 0.45);
+}
+.iac-media-i {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--iac-card);
+}
+.iac-media-t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font: var(--u-t-name);
+}
+.iac-media-t .num {
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.iac-pic {
+  display: block;
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: var(--iac-well);
+  cursor: zoom-in;
+}
+.iac-pic img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: cover;
+}
+.iac-card-bd.full .iac-pic {
+  margin: 0;
+  border-radius: var(--u-r-panel, 12px);
+  cursor: pointer;
+}
+.iac-card-bd.full .iac-pic img {
+  max-height: 72vh;
+  object-fit: contain;
+}
+/* A table straight on the card: columns in line with its text, rows apart by their spacing, no box and no rules. */
+.iac-tbl-w {
+  margin: 0 4px 14px;
+  overflow-x: auto;
+}
+.iac-card-bd.full .iac-tbl-w {
+  margin: 0 -10px;
+}
+.iac-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+}
+.iac-tbl th,
+.iac-tbl td {
+  padding: 5px 6px;
+  text-align: start;
+  white-space: nowrap;
+}
+.iac-tbl :is(th, td):first-child {
+  padding-inline-start: 10px;
+}
+.iac-tbl :is(th, td):last-child {
+  padding-inline-end: 10px;
+}
+.iac-tbl th {
+  padding-block: 0 4px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.iac-tbl td:first-child {
+  color: var(--u-text-2);
+}
+.iac-tbl .r {
+  text-align: end;
+}
+.iac-card .iac-more {
+  margin: 0;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.iac-card .iac-tbl-w .iac-more {
+  padding: 6px 10px 0;
+}
+
+/* ---- the six quick cards ---- */
+.iac-qc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 14px 16px;
+  min-width: 0;
+}
+.iac-card-bd.full .iac-qc {
+  padding: 0;
+}
+.iac-q-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+  margin-top: -4px;
+}
+.iac-q-big {
+  font: 650 32px/38px var(--u-sans);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.iac-q-big.sm {
+  font: 650 20px/26px var(--u-sans);
+  letter-spacing: -0.01em;
+}
+.iac-q-big small {
+  font: 600 15px/20px var(--u-sans);
+  letter-spacing: 0;
+  color: var(--u-text-2);
+}
+.iac-q-chg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.iac-q-chg b {
+  font-weight: 650;
+  color: var(--u-text);
+}
+.iac-q-chg.up b {
+  color: var(--iac-up);
+}
+.iac-q-chg.down b {
+  color: var(--iac-down);
+}
+/* The line runs from edge to edge of the card (in the sheet, of its text) over an area that fades into it. */
+.iac-spark {
+  display: block;
+  width: 100%;
+  height: 64px;
+  color: var(--u-text-2);
+}
+.iac-card-bd:not(.full) > .iac-qc > .iac-spark {
+  width: calc(100% + 28px);
+  margin-inline: -14px;
+}
+.iac-card-bd.full .iac-spark {
+  height: 140px;
+}
+.iac-spark .iac-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.iac-spark.up {
+  color: var(--iac-up);
+}
+.iac-spark.down {
+  color: var(--iac-down);
+}
+.iac-q-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-inline: -10px;
+}
+.iac-q-tabs button {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--u-r-pill, 999px);
+  background-color: transparent;
+  cursor: pointer;
+}
+.iac-card .iac-q-tabs button {
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--u-text-2);
+}
+.iac-card .iac-q-tabs button[aria-pressed="true"] {
+  background-color: var(--iac-well);
+  color: var(--u-text);
+}
+@media (pointer: coarse) {
+  .iac-q-tabs {
+    gap: 0;
+    margin-block: -6px;
+  }
+  .iac-q-tabs button {
+    min-height: 44px;
+    min-width: 44px;
+    border-block: 6px solid transparent;
+    border-radius: 16px / 22px;
+    background-clip: padding-box;
+  }
+}
+/* Two to four figures side by side, each under its name: columns by their spacing, no tiles. */
+.iac-q-lohi,
+.iac-q-rows,
+.iac-q-opts dl {
+  display: grid;
+  margin: 0;
+}
+.iac-q-lohi,
+.iac-q-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 10px 16px;
+}
+/* Four figures, or long ones: two and two, never three and one. */
+.iac-q-stats.iac-q-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.iac-q-lohi div,
+.iac-q-stats div {
+  display: grid;
+  min-width: 0;
+}
+.iac-q-lohi dt,
+.iac-q-stats span {
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.iac-q-lohi dd,
+.iac-q-stats b {
+  margin: 0;
+  font: 600 15px/20px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.iac-q-rows {
+  gap: 8px;
+}
+.iac-q-rows div,
+.iac-q-opts dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+.iac-q-opts dl {
+  gap: 4px;
+}
+.iac-q-rows dt,
+.iac-q-opts dt {
+  display: grid;
+  min-width: 0;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.iac-q-rows dt span {
+  font: var(--u-t-small);
+}
+.iac-q-rows dd,
+.iac-q-opts dd {
+  margin: 0;
+  font: var(--u-t-name);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.iac-q-rows dd.up {
+  color: var(--iac-up);
+}
+.iac-q-rows dd.down {
+  color: var(--iac-down);
+}
+.iac-card :is(.iac-q-note, .iac-q-sum, .iac-q-say) {
+  margin: 0;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  text-wrap: pretty;
+}
+/* A verdict stands with the title it answers. */
+.iac-card .iac-card-bd:not(.full) .iac-q-say {
+  margin-top: -9px;
+}
+.iac-q-opts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.iac-card .iac-card-bd:not(.full) .iac-q-opts {
+  margin-inline: -6px;
+}
+.iac-q-opts.iac-q-all {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+.iac-q-opts li {
+  padding: 10px 12px 12px;
+  border-radius: var(--u-r-panel, 12px);
+  background: var(--iac-inset);
+}
+.iac-q-on {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* The tag's height and the room under it, tag or none: options side by side keep their rows in line. */
+  min-height: 28px;
+  padding-bottom: 6px;
+  font: 600 14px/20px var(--u-sans);
+}
+/* A compare option's note: under its figures (a paragraph, so held under the card over the kit's reset). */
+.iac-card .iac-q-opts .iac-q-note {
+  padding: 6px 0 0;
+}
+/* The one word that stands out on a card: the pick. */
+.iac-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-text);
+  color: var(--u-ground);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.iac-q-prog {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.iac-q-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+  overflow: hidden;
+}
+.iac-q-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--u-text);
+}
+.iac-q-list,
+.iac-q-tl,
+.iac-q-bars,
+.iac-q-donut ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.iac-q-list {
+  gap: 10px;
+}
+.iac-q-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 10px;
+  font: var(--u-t-ui);
+}
+.iac-q-list.check li {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+}
+.iac-q-l {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.iac-q-n {
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.iac-q-v {
+  font: var(--u-t-name);
+}
+.iac-q-list li.done :is(.iac-q-l, .iac-q-v) {
+  color: var(--u-text-2);
+}
+.iac-q-list li.done .iac-q-l {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--u-text-2) 60%, transparent);
+}
+/* A mark is a tone until it is done, then ink with its tick: never a ring. */
+.iac-q-box {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--iac-mark);
+}
+.iac-q-box.done {
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.iac-q-box .ic.xs,
+.iac-q-mk .ic.xs {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+/* A step: its mark, what it is, and when at the end, so words and dates each keep one edge down the card. */
+.iac-q-tl li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 10px;
+  padding-bottom: 14px;
+  font: var(--u-t-ui);
+}
+.iac-q-tl li:last-child {
+  padding-bottom: 0;
+}
+.iac-q-tl li::before {
+  content: "";
+  position: absolute;
+  inset-block: 22px 2px;
+  inset-inline-start: 8px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--iac-mark);
+}
+.iac-q-tl li:last-child::before {
+  display: none;
+}
+.iac-q-mk {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--iac-mark);
+}
+.iac-q-tl li.done .iac-q-mk {
+  color: var(--u-text);
+}
+.iac-q-tl li.now .iac-q-mk {
+  background: radial-gradient(circle, var(--iac-card) 0 3.5px, var(--u-text) 4px);
+}
+.iac-q-w {
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.iac-q-t {
+  overflow-wrap: anywhere;
+}
+.iac-q-tl li.now .iac-q-t {
+  font: var(--u-t-name);
+}
+.iac-q-tl li.now .iac-q-w {
+  color: var(--u-text);
+}
+.iac-q-tl li.done .iac-q-t {
+  color: var(--u-text-2);
+}
+.iac-q-tl .iac-q-n {
+  grid-column: 2 / -1;
+}
+.iac-q-bars {
+  gap: 12px;
+}
+.iac-q-bl {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font: var(--u-t-ui);
+}
+.iac-q-bl .num {
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.iac-q-bars em {
+  display: inline-block;
+  min-width: 34px;
+  font: var(--u-t-small);
+  font-style: normal;
+  text-align: end;
+  color: var(--u-text-2);
+}
+.iac-q-tr {
+  display: block;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+  overflow: hidden;
+}
+.iac-q-tr i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.iac-q-donut {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+}
+.iac-q-donut svg {
+  display: block;
+  width: 104px;
+  height: 104px;
+}
+.iac-q-donut path {
+  fill: none;
+  stroke-width: 14;
+}
+.iac-q-donut ul {
+  gap: 6px;
+}
+.iac-q-donut li {
+  display: grid;
+  grid-template-columns: 4px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font: var(--u-t-ui);
+}
+.iac-q-donut li .num {
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+}
+.iac-q-donut li i {
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+}
+
+/* ---- Share as pill.link ---- */
+.iac-share .u-sheet-b {
+  display: grid;
+  gap: 18px;
+}
+/* The four choices fill their track, on every screen. */
+.iac-share .u-seg {
+  display: flex;
+}
+.iac-share .u-seg > button {
+  flex: 1;
+}
+/* The choices not taken read muted, as a thread's do: a segment is a radio (`aria-checked`), the chosen one keeps
+   `unified.css`'s ink. */
+.iac-share .u-seg > button:not([aria-checked="true"]) {
+  color: var(--u-text-2);
+}
+/* What is shared, under the sheet's own title. */
+.iac-share .iac-share-t {
+  min-width: 0;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+  overflow-wrap: anywhere;
+}
+.iac-share-note,
+.iac-share-err {
+  margin: 0;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  text-wrap: pretty;
+}
+.iac-share-err {
+  color: var(--u-fault);
+}
+
+/* ---- Active shared links: a title, how long it has, two quiet words; rows apart by their spacing ---- */
+.shl {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.shl-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  padding-top: 12px;
+}
+.shl-h h4 {
+  margin: 0;
+  font: var(--u-t-head);
+  color: var(--u-text-2);
+}
+.shl-n,
+.shl-off {
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+}
+.shl-off {
+  margin-inline-start: auto;
+}
+.shl .shl-empty {
+  margin: 0;
+  padding: 10px 0;
+  font: var(--u-t-ui);
+  color: var(--u-text-2);
+}
+.shl-ph {
+  display: grid;
+  gap: 6px;
+}
+.shl-ph i {
+  display: block;
+  height: 40px;
+  border-radius: var(--u-r-panel, 12px);
+  background: var(--iac-well);
+}
+.shl-l {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shl-r {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0 16px;
+  min-height: 44px;
+  padding: 4px 0;
+}
+.shl .shl-l > .shl-r {
+  border: 0;
+}
+.shl-t {
+  min-width: 0;
+  font: var(--u-t-name);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shl-c {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--u-t-small);
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.shl-k {
+  display: grid;
+}
+.shl-a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+/* The last word ends where the row does, in line with the switch over it. */
+.shl-a .iac-card-b:last-child {
+  padding-inline-end: 0;
+  background: none;
+}
+/* Narrow: the title over how long it has, the two words at the end of both. */
+@container (max-width: 560px) {
+  .shl-r {
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-height: 52px;
+  }
+  .shl-t {
+    align-self: end;
+  }
+  .shl-c {
+    grid-row: 2;
+    grid-column: 1;
+    flex-direction: row-reverse;
+    justify-self: start;
+    align-self: start;
+  }
+  .shl-a {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+  }
+}
+.pj-shl {
+  margin-top: 4px;
+}
+.ln-shl {
+  padding: 0 2px;
+}
+
+/* The ledger in a project's settings on the desktop (Option B, lineless): no rule between rows; the pointer's soft
+   rounded fill under a row instead, as the page's own rows have (`settings-lineless.css`, `.pjr::before`). */
+html[data-u-at="desk"] .pjp .shl-r {
+  position: relative;
+  border-top: 0;
+}
+@media (hover: hover) {
+  html[data-u-at="desk"] .pjp .shl-r::before {
+    content: "";
+    position: absolute;
+    inset: 1px -8px;
+    border-radius: 10px;
+    background: transparent;
+    pointer-events: none;
+    transition: background var(--u-fast) ease;
+  }
+  html[data-u-at="desk"] .pjp .shl-r > * {
+    position: relative;
+  }
+  html[data-u-at="desk"] .pjp .shl-r:hover::before {
+    background: color-mix(in srgb, var(--u-control-g) 40%, transparent);
+  }
+}
+
+/* ---- a card in a project thread or a discussion (PC-3b, `chat/ThreadCard.tsx`): a block in its place between the
+   words, as wide as a reading card (never past the column, a phone's included), its own tone over the thread's ground,
+   no ring; the member's own message draws it the same between its paragraphs ---- */
+.tcard {
+  width: min(100%, 440px);
+  max-width: 100%;
+  margin: 8px 0;
+}
+.tcard .iac-card {
+  width: 100%;
+}
+/* In the member's own message: the bubble (`.me-b`, on the panel's tone) widens to take a whole card, never past its
+   column; the card one tone step on (the control's), what is in it one step back (the panel's), so the card reads
+   against the bubble with no ring. A fixed width the message sizes itself to (a percentage of a message sized to its
+   words would be its words' width again), held inside the message's own cap (`.me`'s 88% / 560px) by `max-width`. */
+.me-b:has(.tcard) {
+  width: 472px;
+  max-width: 100%;
+}
+.me-b .tcard {
+  --iac-card: var(--u-control);
+  --iac-inset: var(--u-panel);
+  --iac-frame: var(--u-panel);
+  width: 100%;
+}
+
+/* ---- a share to approve (`asks/CardApprovalPart.tsx`): the link's terms, its password, who can open it, the answers. In
+   the chat it is a bubble of the assistant's (`chat/ChatApproval.tsx`) ---- */
+.nip.capr {
+  gap: 16px;
+}
+.capr > .u-field {
+  max-width: 360px;
+}
+/* The terms: one column of labels as wide as the longest, the values close beside it, no rules between them. Never
+   subgrid (as `.nip-kv`): each pair gives its two cells to the one grid. */
+.capr > .nip-kv {
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 18px;
+}
+.capr > .nip-kv > div {
+  display: contents;
+}
+.capr > .nip-kv :is(dt, dd) {
+  padding: 0;
+}
+/* Who can open it, in two halves: on one line a dot between them; where they do not fit, the second goes to a line of its
+   own whole, and its dot, which stands in the first's end, is cut at the edge rather than left hanging. */
+.capr > .capr-who {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+}
+.capr-who > span:first-child {
+  min-width: 0;
+  padding-inline-end: 12px;
+}
+.capr-who > .capr-e2e {
+  margin-inline-start: -12px;
+  white-space: nowrap;
+}
+.capr-dot {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+}
+/* Where the answers would wrap (a phone, the chat's bubble) they are whole rows of one width: four as two and two, three
+   in one. What ends a card's row (Discuss, Dismiss) stands under them, on the text's edge. */
+@container (max-width: 440px) {
+  .capr > .nip-acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(max-content, 1fr));
+  }
+  .capr > .nip-acts[data-n="3"] {
+    grid-template-columns: repeat(3, minmax(max-content, 1fr));
+  }
+  .capr > .nip-acts > .u-btn {
+    padding-inline: 8px;
+  }
+  .capr > .nip-acts > :not(.u-btn) {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+.iac-appr > .capr {
+  padding: 0 14px 14px;
+}
+.iac-appr > .capr > .u-field {
+  max-width: none;
+}
+/* The ask's page is this share alone: one column under the page's title, which its question would only say again (its
+   heading stands, its words for a screen reader alone: `.u-sr`). */
+.bd .akq.akq-capr {
+  grid-template-columns: minmax(0, var(--mw));
+  row-gap: 0;
+}
+.bd .akq.akq-capr > .akq-b {
+  grid-column: 1;
+  margin-top: 0;
+}
+/* Nothing stands between the page's head and the terms: no gap kept for what is not there. */
+.bd .akv-parts:first-child:has(> .akq-capr) {
+  margin-top: 0;
+}
+/* On the ask's own page, Answer in words under them is a link, not a panel of its own, until its field is open. */
+.bd .akv .capr + .ask.akv-ctl:not(:has(textarea)) {
+  padding: 0;
+  background: none;
+}

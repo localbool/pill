@@ -1,0 +1,106 @@
+{
+  "spec": 1,
+  "id": "dev.pill.growthbook",
+  "name": "GrowthBook",
+  "aliases": [
+    "A/B testing"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Feature flags, experiments and results",
+  "about": "Reads flags, experiments and their results, and on Standard drafts and publishes flag or rule changes.",
+  "tags": [
+    "growthbook",
+    "feature-flags",
+    "experiments",
+    "ab-testing",
+    "rollouts",
+    "metrics",
+    "experimentation"
+  ],
+  "setup_url": "https://docs.growthbook.io/integrations/mcp",
+  "setup_note": "Sign in with GrowthBook Cloud, then choose what the connection may do on GrowthBook's consent page.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in to GrowthBook Cloud in the browser."
+    },
+    {
+      "text": "On GrowthBook's consent page, choose Read only for a Read-only profile. Human-in-the-Loop or Full access suit a Standard one."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Hosted by GrowthBook",
+      "text": "GrowthBook runs its open-source server for GrowthBook Cloud. What an agent reads or changes through it goes to GrowthBook, as it would from GrowthBook's own app."
+    },
+    {
+      "title": "GrowthBook Cloud only",
+      "text": "This connects to GrowthBook Cloud. A self-hosted GrowthBook isn't reached."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/growthbook/growthbook-mcp",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.growthbook.io/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "GrowthBook (hosted): read flags, experiments and results through its API; draft and publish flag and rule changes.",
+    "recommend_when": "Use when feature flags and experiments live in GrowthBook Cloud: read flags, rules and experiment results, or draft flag and targeting changes. Not for LaunchDarkly, Statsig or PostHog flags.",
+    "capability_tags": [
+      "feature-flags",
+      "experiments",
+      "ab-testing",
+      "rollouts",
+      "metrics"
+    ],
+    "quick_examples": [
+      "growthbook_list_skills, then growthbook_read_skill for the task's workflow",
+      "growthbook_api_read: GET /api/v1/features",
+      "growthbook_api_read: results of a running experiment"
+    ],
+    "safety_notes": [
+      "Read-only grants call growthbook_api_read and the skill tools only: growthbook_api_write is marked destructive, so Pill never lists or calls it there.",
+      "A flag or rule change in production reaches real users at once: follow GrowthBook's draft, review and publish workflow, show the change, and confirm each publish.",
+      "Never delete a flag, experiment or environment without the member's explicit approval in this conversation."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.growthbook.io",
+      "api.growthbook.io",
+      "app.growthbook.io"
+    ]
+  }
+}

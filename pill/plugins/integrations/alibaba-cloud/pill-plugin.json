@@ -1,0 +1,239 @@
+{
+  "spec": 1,
+  "id": "dev.pill.alibaba-cloud",
+  "name": "Alibaba Cloud",
+  "aliases": ["ECS", "OSS"],
+  "version": "0.3.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cloud servers, storage and networks on Alibaba's cloud",
+  "about": "Starts and stops servers and manages storage buckets and databases in any region, mainland China included.",
+  "tags": ["alibaba-cloud", "aliyun", "cloud", "ecs", "oss", "rds", "ram", "china", "vpc", "servers"],
+  "setup_url": "https://ram.console.aliyun.com/manage/ak",
+  "setup_note": "Create an AccessKey pair for a RAM user (not the root account) and paste its ID and secret below.",
+  "category": "software_cloud",
+  "subcategory": "cloud_servers",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/aliyun/aliyun-cli",
+  "binary_name": "aliyun",
+  "install": {
+    "strategy": "github_release",
+    "version": "3.6.3",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/aliyun/aliyun-cli/releases/download/v3.6.3/aliyun-cli-macosx-3.6.3-arm64.tgz",
+      "darwin_x86_64": "https://github.com/aliyun/aliyun-cli/releases/download/v3.6.3/aliyun-cli-macosx-3.6.3-amd64.tgz",
+      "linux_x86_64": "https://github.com/aliyun/aliyun-cli/releases/download/v3.6.3/aliyun-cli-linux-3.6.3-amd64.tgz",
+      "linux_arm64": "https://github.com/aliyun/aliyun-cli/releases/download/v3.6.3/aliyun-cli-linux-3.6.3-arm64.tgz"
+    },
+    "sha256": {
+      "darwin_arm64": "785e8a40bd857559929c5dfe5fb0557adaa4c9829c3fd3fe5c7d267eb88df8df",
+      "darwin_x86_64": "ba8d6036b78c9a177b8932f3c3f9dd0373fc4d7c7ee66f4187d250e59e1cf11d",
+      "linux_x86_64": "636006f251584d9b94634f6b81410440835589679e4fecc630f7d35200be19a2",
+      "linux_arm64": "7622f4a4c40fa4943974aba49edebff409bfb964ec7df6de6770a9aef775d4ed"
+    },
+    "asset_pattern": "aliyun",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "aliyun",
+    "env_overrides": {
+      "DO_NOT_TRACK": "1",
+      "ALIBABA_CLOUD_CLI_TELEMETRY_DISABLE": "1",
+      "ALIBABA_CLOUD_CLI_TELEMETRY_LOG_DISABLE": "1",
+      "ALIBABA_CLOUD_CLI_NO_UPDATE_NOTIFIER": "1",
+      "ALIBABA_CLOUD_CLI_PLUGIN_AUTO_INSTALL": "false",
+      "ALIBABA_CLOUD_CLI_PLUGIN_AUTO_INSTALL_ENABLE_PRE": "false",
+      "ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS": "1",
+      "ALIBABA_CLOUD_IGNORE_PROFILE": "TRUE",
+      "ALIBABA_CLOUD_BL_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_MAXC_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_ECCTL_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_MSEUTIL_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_FLOW_CLI_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_ESA_CLI_NO_UPDATE_CHECK": "1",
+      "ALIBABA_CLOUD_EMR_SPARK_SUBMIT_NO_UPDATE_CHECK": "1"
+    },
+    "blocked_subcommands": [
+      ["upgrade"],
+      ["plugin", "install"],
+      ["plugin", "install-all"],
+      ["plugin", "install-custom"],
+      ["plugin", "update"],
+      ["extension", "update"],
+      ["mcp-proxy"],
+      ["utils", "mcp-proxy"],
+      ["__telemetry-upload"],
+      ["__update-check"],
+      ["ossutil"],
+      ["agentbay"],
+      ["bl"],
+      ["otsutil"],
+      ["spark-submit"],
+      ["kmscli"],
+      ["lindorm"],
+      ["mseutil"],
+      ["dgate"],
+      ["acrutil"],
+      ["codeup-cli"],
+      ["saectl"],
+      ["appmanager"],
+      ["computenest-cli"],
+      ["ecctl"],
+      ["esa-cli"],
+      ["flow-cli"],
+      ["cms2"],
+      ["maxc"],
+      ["iact3"],
+      ["rostran"],
+      ["utils", "go-migrate"],
+      ["configure"],
+      ["auto-completion"],
+      ["go-migrate"],
+      ["mock"]
+    ],
+    "blocked_flags": [
+      { "flag": "--process-command" },
+      { "flag": "--config-path" },
+      { "flag": "--skip-secure-verify" },
+      { "flag": "--mode" },
+      { "flag": "--profile" },
+      { "flag": "--access-key-id" },
+      { "flag": "--access-key-secret" },
+      { "flag": "--sts-token" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "requires_socket_gate": false,
+    "capability_tiers": ["read_only", "standard", "admin"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "env": "ALIBABA_CLOUD_REGION_ID",
+        "options": [
+          {
+            "value": "cn-hangzhou",
+            "label": "China (Hangzhou)"
+          },
+          {
+            "value": "cn-shanghai",
+            "label": "China (Shanghai)"
+          },
+          {
+            "value": "cn-beijing",
+            "label": "China (Beijing)"
+          },
+          {
+            "value": "cn-hongkong",
+            "label": "China (Hong Kong)"
+          },
+          {
+            "value": "ap-southeast-1",
+            "label": "Singapore"
+          },
+          {
+            "value": "ap-northeast-1",
+            "label": "Japan (Tokyo)"
+          },
+          {
+            "value": "me-east-1",
+            "label": "UAE (Dubai)"
+          },
+          {
+            "value": "eu-central-1",
+            "label": "Germany (Frankfurt)"
+          },
+          {
+            "value": "eu-west-1",
+            "label": "UK (London)"
+          },
+          {
+            "value": "us-west-1",
+            "label": "US (Silicon Valley)"
+          },
+          {
+            "value": "us-east-1",
+            "label": "US (Virginia)"
+          }
+        ],
+        "none": "Choose a region"
+      },
+      {
+        "name": "access_key_id",
+        "label": "AccessKey ID",
+        "env": "ALIBABA_CLOUD_ACCESS_KEY_ID",
+        "placeholder": "LTAI...",
+        "hint": "Use a RAM user's AccessKey with only the policies you need. International-site accounts: ram.console.alibabacloud.com/manage/ak.",
+        "code": true,
+        "create_url": "https://ram.console.aliyun.com/manage/ak",
+        "create_label": "Create an AccessKey pair",
+        "create_note": "For a RAM user, not the root account."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "access_key_secret",
+        "env": "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
+        "label": "AccessKey secret",
+        "create_url": "https://ram.console.aliyun.com/manage/ak",
+        "hint": "Shown only once, when the AccessKey pair is created."
+      }
+    ],
+    "test_args": ["sts", "GetCallerIdentity"]
+  },
+  "agent_hints": {
+    "summary_line": "Alibaba Cloud via aliyun: call any product OpenAPI (ECS, OSS, RDS, RAM, SLB...) with --region.",
+    "recommend_when": "Use for anything on Alibaba Cloud (Aliyun): ECS instances, OSS buckets, RDS databases, RAM users, SLB load balancers and VPCs, through any product's OpenAPI with --region; common for hosting in China. Not for AWS, Azure or other clouds.",
+    "capability_tags": ["cloud", "compute", "storage", "databases", "iam", "networking"],
+    "quick_examples": [
+      "aliyun sts GetCallerIdentity",
+      "aliyun ecs DescribeInstances --region cn-hangzhou",
+      "aliyun ecs DescribeRegions",
+      "aliyun oss ls oss://my-bucket/ --region cn-hangzhou",
+      "aliyun rds DescribeDBInstances --RegionId cn-hangzhou"
+    ],
+    "safety_notes": [
+      "Destructive: ecs DeleteInstance/DeleteInstances/DeleteDisk/DeleteSnapshot, rds DeleteDBInstance, slb DeleteLoadBalancer, vpc DeleteVpc and any other Delete*/Release* API.",
+      "oss rm (especially with -r and -f) deletes objects and buckets irreversibly.",
+      "ecs StopInstance(s)/RebootInstance(s) and ModifyInstanceSpec interrupt running workloads.",
+      "ram CreateAccessKey, CreateUser, AttachPolicyToUser and related calls change who can reach the account; DeleteAccessKey can lock out other tools.",
+      "With no --region the CLI uses cn-hangzhou: pass the region you mean before changing anything.",
+      "The profile's own key is the only sign-in: --mode is blocked and ALIBABA_CLOUD_IGNORE_PROFILE=TRUE and ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS=1 are set, so no saved profile, credentials address or external process is read; --profile, --access-key-id, --access-key-secret and --sts-token are blocked as well, and so are --process-command, --config-path and --skip-secure-verify, in = and : forms."
+    ],
+    "agent_managed_node": {
+      "supported": true,
+      "transports": ["ssh_tunnel", "outbound_join"],
+      "cloud_init_flag": "--UserData",
+      "provisioning_steps": [
+        "Pass --region on every call. Pick an instance type and image: aliyun ecs DescribeAvailableResource --region <region> --DestinationResource InstanceType and aliyun ecs DescribeImages --region <region> --ImageOwnerAlias system --OSType linux.",
+        "Find a VPC and a vSwitch: aliyun vpc DescribeVpcs --region <region> and aliyun vpc DescribeVSwitches --region <region> --VpcId <vpc-id>.",
+        "Create the security group first: aliyun ecs CreateSecurityGroup --region <region> --VpcId <vpc-id> --SecurityGroupName pill-node-<label> (note SecurityGroupId), then its rules (see firewall_guidance).",
+        "Read the project's key: hub_ssh_public_key from agent_node_list (one key per project; never make a new one). Put it in root's authorized keys from the cloud-init (see ssh_key_setup): ECS key pairs take no ed25519 key.",
+        "An instance bills while it runs: confirm with the member first. aliyun ecs RunInstances --region <region> --InstanceType <type> --ImageId <image-id> --SecurityGroupId <sg-id> --VSwitchId <vswitch-id> --InstanceName <label> --InternetMaxBandwidthOut 5 --UserData <base64 of cloud-init.yaml> --Tag.1.Key pill-managed --Tag.1.Value true",
+        "Poll aliyun ecs DescribeInstances --region <region> --InstanceIds '[\"<instance-id>\"]' until Status is Running, read PublicIpAddress.IpAddress[0], then wait until port 22 answers and cloud-init has finished.",
+        "Attach it with agent_node_attach: integration_id alibaba-cloud, this profile, transport ssh_tunnel, ssh.host <public-ip>, ssh.user root, and no key or key path (the hub dials with the project's own key). The owner is asked first unless the profile allows agent-managed nodes.",
+        "Start a dedicated session that targets node:<managed_node_id> for the workload; keep provisioning, cost and teardown in this thread."
+      ],
+      "ssh_key_setup": "Use the project's key: read hub_ssh_public_key from agent_node_list and let it in from the cloud-init passed as --UserData (ssh_authorized_keys where the image's default user is root, else a runcmd appending it to /root/.ssh/authorized_keys): ImportKeyPair takes RSA, DSA and ECDSA keys, and the hub's is ed25519. Launch with no --KeyPairName and no --Password. Pass no key and no key path to agent_node_attach; the hub dials as root with the project's own key. Never use the owner's own keys.",
+      "firewall_guidance": "aliyun ecs AuthorizeSecurityGroup --region <region> --SecurityGroupId <sg-id> --Permissions.1.IpProtocol TCP --Permissions.1.PortRange 22/22 --Permissions.1.SourceCidrIp <hub egress IP>/32, then the workload's own ports. A new VPC security group lets nothing in until a rule does. ssh_tunnel needs only 22 inbound; outbound_join needs nothing inbound.",
+      "session_guidance": "A dedicated agent session on the node fits a long-lived, stateful server (web app, database, game or mail server): it deploys, upgrades, reads logs and keeps backups there. Builds, tests and one-off jobs belong in an ephemeral cloud sandbox. Keep the server's config in a git repo, services in systemd or Docker Compose, and no secrets in shell history.",
+      "teardown_command": "aliyun ecs DeleteInstance --region <region> --InstanceId <instance-id> --Force true (then aliyun ecs DeleteSecurityGroup --region <region> --SecurityGroupId <sg-id> once the instance is gone)"
+    }
+  },
+  "permissions": {
+    "network": ["*.aliyuncs.com"]
+  }
+}

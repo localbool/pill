@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "pins": [
+    {
+      "id": "evicted-outbox-relaunch",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBnqaWqJWAnGEVAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAANDwAAAAAADA8AAAAAAAYPAAAAAAANDwAAAAAAAAEAAAAAoUK1iw",
+      "test": "mobile-lifecycle",
+      "title": "commands waiting when the device's database is evicted under the page are still sent after a relaunch"
+    },
+    {
+      "id": "takeover-outbox-read-failed",
+      "kind": "bug",
+      "file": "test/multitab-locks.tear.ts",
+      "token": "tpbt1_VFBCVAEBSq1GpqgRa68TAAAPAAAAAAAADwAAAAAAAA8AAAAAAAAPAAAAAAAEDwAAAAAAAQkAAAAAAAAPAAAAAAAHFQAAAAAAERUAAAAAAAsVAAAAAAAADwAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAABAAAAAHo8KOc",
+      "test": "multitab-locks",
+      "title": "a takeover that could not read the outbox never overwrites or drops the commands the tab gone left on the device"
+    },
+    {
+      "id": "launch-outbox-read-failed",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBnqaWqJWAnGEVAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAJEAAAAAAACBYAAAAAABARAAAAAAAOEQAAAAAAAAEAAAAAJ7jsOQ",
+      "test": "mobile-lifecycle",
+      "title": "a launch whose read of the copy failed never overwrites the commands the last page left, and sends them"
+    },
+    {
+      "id": "slow-launch-outbox",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBkh-z2byubc0VAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAIEgAAAAAACBIAAAAAAAkSAAAAAAAIGAAAAAAAERMAAAAAAA4TAAAAAAAAEwAAAAAAAAEAAAAASADanw",
+      "test": "mobile-lifecycle",
+      "title": "a command made while the launch's read of the copy is on its way never takes the number of one the last page left, which is still sent"
+    },
+    {
+      "id": "launch-outbox-adopt-failed",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBgBmvDXAwrpwVAAASAAAAAAAAEgAAAAAACRIAAAAAAAsYAAAAAAARFgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAREgAAAAAACRIAAAAAABMYAAAAAAAAEgAAAAAAAAEAAAAAjfVRlw",
+      "test": "mobile-lifecycle",
+      "title": "after a failed launch whose next outbox read fails too, a command made meanwhile is never kept by number over the commands the last page left"
+    },
+    {
+      "id": "slow-launch-command-kept",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEBa0NF2yUma04VABASAAAAAAANEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAoSAAAAAAATGAAAAAAAAAEAAAAAy757EQ",
+      "test": "mobile-lifecycle",
+      "title": "the commands made while the launch's read of the copy was on its way are kept on the device once it lands, and outlive a relaunch"
+    }
+  ]
+}

@@ -1,0 +1,284 @@
+/* Long-thread ergonomics (Wave N13, waves/active #38323; the scrubber made again, #49480): the Turn Scrubber by the pane's
+   end edge and its Turn Outline (TurnScrubber.tsx), and the thread's Deliverables and files (ThreadAssetsDrawer.tsx) in
+   the one side region.
+   Minimal and lineless (owner, R2: "way more minimal and beautiful"; the calm of settings-lineless.css): no rule under a
+   head, no box round a field, no ring round a pill; a soft fill under the pointer and under what is chosen, weight and
+   ink for the reader's place. Tokens only, so Dark and Light come from the theme; no hue anywhere. Logical properties
+   throughout, for right-to-left. Under a finger every control is 44px, a filter pill 38px. Counts in tabular figures,
+   but for the capsule's: each stands alone on its middle, in the font's own.
+   Small text (a count, the hop's keys, a row's state and meta) holds 4.5:1: in Dark on the ground and on a panel, in
+   Light on its ground (where Light lays them all). Every control, the head's and Jump to turn too, is round
+   (--u-r-pill); a sheet's top corners are the kit's (--_sheet-r). */
+
+/* ================= the head's Deliverables and files control ================= */
+.th .thh .te-ab{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:5px;width:auto;min-width:var(--u-tap,32px);height:var(--u-tap,32px);padding-inline:6px 8px;border-radius:var(--u-r-pill,999px)}
+.th .thh .te-ab .te-ab-n{font:var(--u-t-small,500 12px/16px var(--u-sans));font-variant-numeric:tabular-nums;color:var(--u-text-2,var(--text-2));opacity:.9;transition:opacity 120ms var(--u-ease,ease),color 120ms var(--u-ease,ease)}
+.th .thh .te-ab:hover .te-ab-n,.th .thh .te-ab:focus-visible .te-ab-n,.th .thh .te-ab.on .te-ab-n{opacity:1;color:var(--u-text,var(--text))}
+@media (pointer:coarse){.th .thh .te-ab{min-width:44px;height:44px}}
+.phn .th .thh .te-ab,.phn>.th>.thh>.te-ab{min-width:44px;height:44px}
+
+/* ================= the Turn Scrubber, by the pane's end edge ================= */
+/* One capsule, small (owner: "make this much smaller"): back, where the reader is as a fraction (3 over 12), on. One size
+   however long the thread, 28 by 64 as drawn, 32 by 72 under a finger. On the tone Jump to latest stands on (`--control`:
+   `--u-control` is Light's ground itself), no line round it and no shadow. A press lands a little past what is drawn: 6px
+   over and under it, under a finger 30px over and under and 6px each side. Past that nothing of it takes one, so a scroll
+   over the rest of the gutter reaches the messages. Placed by the pane's measure (Thread.tsx), at the
+   size turnScrubberModel.ts says (RAIL_SIZE); what is pressed is each part's own box, what is drawn stands inside it
+   (`::before`): `--_cap` in from its ends, `--_side` from its sides, `--_trgb` the figures' own fill from theirs. */
+.th>.te-rail{position:absolute;z-index:15;isolation:isolate;display:flex;flex-direction:column;align-items:stretch;box-sizing:border-box;--_cap:6px;--_side:0px;--_trgb:0px;--_step:24px;--_edge:8px;--_ic:13px;--_at:11px;--_of:10px;--_atl:12px;--_ofl:11px;--_bar:10px;--_gap:1px;--_disc:16px;user-select:none;-webkit-user-select:none}
+/* The line is as long as the count's digits need, so neither number stands out past it (a plus alone does), nor does it
+   change as they step. Three digits are set tighter too, so they stay in the round of the figures' own fill. */
+.th>.te-rail[data-two]{--_bar:14px}
+.th>.te-rail[data-long]{--_at:10px;--_of:8.5px;--_atl:10px;--_ofl:9px;--_bar:18px}
+.te-rail::before,.te-rail>button::before{content:"";position:absolute;z-index:-1;border-radius:var(--u-r-pill,999px)}
+.te-rail::before{inset:var(--_cap) var(--_side);background:var(--control)}
+.te-rail>button{position:relative;display:grid;place-items:center;box-sizing:border-box;min-width:0;margin:0;padding:0;border:0;background:none;color:var(--u-text-2,var(--text-2));cursor:pointer;transition:color 140ms var(--u-ease,ease)}
+.te-rail>button::before{inset:var(--_trgb) calc(var(--_side) + 2px);transition:background-color 140ms var(--u-ease,ease)}
+/* A step's fill is a disc behind its mark, as every icon button's, 2px in from the capsule's own round end and clear of the
+   figures' fill. The mark stands on the disc's middle, however little of its box is left past the edge. */
+.te-rail>.te-step::before{inset:auto;width:var(--_disc);height:var(--_disc)}
+.te-rail>.te-step{flex:none;align-content:center;height:var(--_step)}
+.te-rail>.te-step>.ic{width:var(--_ic);height:var(--_ic)}
+.te-step[data-dir="back"]{padding-block-start:var(--_edge)}
+.te-step[data-dir="on"]{padding-block-end:var(--_edge)}
+.te-rail>.te-step[data-dir="back"]::before{inset-block-start:calc(var(--_cap) + 2px)}
+.te-rail>.te-step[data-dir="on"]::before{inset-block-end:calc(var(--_cap) + 2px)}
+.te-step[data-dir="back"]>.ic{transform:scaleY(-1)}
+.te-rail>.te-step[aria-disabled="true"]{cursor:default}
+.te-step[aria-disabled="true"]>.ic{opacity:var(--u-dim,.45)}
+/* The fraction: the reader's own figure in full ink, a short hairline, the count a size down in the second ink. Each digit
+   where the font puts it, never on the nearest pixel (`geometricPrecision`), so two numbers have the one middle. The figure
+   stands 1px down in its own room, moving nothing else, so the line has the same gap over it as under it. */
+.te-rail>.te-trg{flex:1 1 auto;align-content:center;row-gap:var(--_gap);touch-action:none;text-rendering:geometricPrecision}
+.te-at{display:grid;height:var(--_atl);margin-block:1px -1px;overflow:hidden;font:600 var(--_at)/var(--_atl) var(--u-sans);color:var(--u-text,var(--text))}
+.te-at>*{grid-area:1/1;text-align:center}
+.te-bar{width:var(--_bar);height:1px;background:color-mix(in srgb,var(--u-text,var(--text)) 28%,transparent)}
+/* Forced colours paint every fill the page's own: the line is drawn in the ink its two numbers take. */
+@media (forced-colors:active){.te-bar{background:ButtonText}}
+.te-of{font:500 var(--_of)/var(--_ofl) var(--u-sans);white-space:nowrap;color:var(--u-text-2,var(--text-2))}
+/* One number on its own middle, never a column of them: the font's plain figures, whose 1 has no wide foot. */
+.te-trg>.te-at,.te-trg>.te-of{font-variant-numeric:proportional-nums}
+/* More to read in: the plus takes no width, so the digits alone stand on the middle, 14 square under 11. It hangs past them
+   as a mark does, small and its top on theirs, clear of the capsule's side to 999 and more. */
+.te-plus{display:inline-block;width:0;font-size:.68em;font-weight:600;line-height:0;vertical-align:.42em}
+/* The figure rolls the way the thread went. */
+.te-at>[data-way="1"]{animation:te-roll-on 200ms var(--u-ease,ease) both}
+.te-at>[data-way="-1"]{animation:te-roll-back 200ms var(--u-ease,ease) both}
+@keyframes te-roll-on{from{opacity:0;transform:translateY(5px)}}
+@keyframes te-roll-back{from{opacity:0;transform:translateY(-5px)}}
+/* A fill under a pointer that hovers, a trackpad beside a finger too (as pointer-hover.css), never one a tap leaves
+   behind; under the keys' focus, a press, and the figures while they hold the Outline open or are dragged. */
+@media (hover:hover) and (pointer:fine),(any-hover:hover) and (any-pointer:fine){
+  .te-rail>button:hover:not([aria-disabled="true"]){color:var(--u-text,var(--text))}
+  .te-rail>button:hover:not([aria-disabled="true"])::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 8%,transparent)}
+  .te-rail>.te-trg:hover>.te-of{color:color-mix(in srgb,var(--u-text,var(--text)) 80%,transparent)}
+}
+.te-rail>button:is(:focus-visible,:active:not([aria-disabled="true"]),.on),.te-rail[data-scrub]>.te-trg{color:var(--u-text,var(--text))}
+.te-rail>button:focus-visible::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 8%,transparent)}
+.te-rail>button:active:not([aria-disabled="true"])::before,.te-rail>.te-trg.on::before,.te-rail[data-scrub]>.te-trg::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 12%,transparent)}
+/* On those fills the second ink falls under 4.5:1: the count takes most of the first. */
+.te-trg:is(:focus-visible,:active,.on)>.te-of,.te-rail[data-scrub]>.te-trg>.te-of{color:color-mix(in srgb,var(--u-text,var(--text)) 80%,transparent)}
+.te-rail[data-scrub],.te-rail[data-scrub]>button{cursor:grabbing}
+/* Under a finger: each part 44px each way, the capsule drawn in the middle of them. */
+.th>.te-rail[data-coarse]{--_cap:30px;--_side:6px;--_trgb:6px;--_step:44px;--_edge:38px;--_ic:15px;--_at:12px;--_of:11px;--_atl:13px;--_ofl:12px;--_bar:11px;--_gap:2px;--_disc:18px}
+.th>.te-rail[data-coarse][data-two]{--_bar:16px}
+.th>.te-rail[data-coarse][data-long]{--_at:11px;--_of:9.5px;--_bar:20px}
+
+/* ================= the Turn Outline ================= */
+/* Beside the capsule it floats, on the tone every menu floats on and lifted by its shade alone; over the pane's end and
+   from the foot it stands as the side region's panels do. */
+.th>.te-ol{--_te-way:1;position:absolute;z-index:30;display:flex;flex-direction:column;width:352px;max-width:calc(100% - 16px);min-height:0;overflow:hidden;background:var(--u-ground,var(--ground));color:var(--u-text,var(--text))}
+[dir="rtl"] .th>.te-ol{--_te-way:-1}
+.th>.te-ol[data-mode="pop"]{height:fit-content;margin-block:auto;border-radius:var(--u-r-window,16px);background:var(--u-control,var(--control));box-shadow:var(--u-shadow-float,none);animation:te-pop 200ms var(--u-ease,ease) both}
+.th>.te-ol[data-mode="over"]{inset-block:0;inset-inline-end:0;z-index:40;width:min(100%,352px);max-width:100%;box-shadow:var(--u-shadow-float,none);animation:te-over 240ms var(--u-ease-nav,ease) both}
+.th>.te-ol[data-mode="sheet"]{inset-block:auto 0;inset-inline:0;z-index:40;width:100%;max-width:100%;height:min(72%,600px);border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:var(--_sheet-edge,0 0 0 transparent);padding-bottom:var(--u-safe-b,0px)}
+.th>.te-ol[data-mode="sheet"]:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav,ease) both}
+/* Over the pane and from the foot, Dark lifts the Outline and the drawer one tone off the dimmed page (--u-panel, as the
+   card beside the rail): the ground alone stood 1.01:1 against it. Light keeps the ground, its shade enough. Lifted, the
+   drawer drops the side region's 1px edge (beside, and every other side panel, keep it): what floats is never bordered. */
+.th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),.th>.lnp.te-assets:is([data-mode="over"],[data-mode="sheet"]){background:var(--u-panel,var(--panel));border-inline-start:0}
+html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),html[data-mode="paper"] .th>.lnp.te-assets:is([data-mode="over"],[data-mode="sheet"]){background:var(--u-ground,var(--ground))}
+.th>.te-ol-scrim{position:absolute;inset:0;z-index:39;background:var(--u-scrim,rgba(0,0,0,.4));opacity:calc(1 - var(--u-pull,0));animation:u-fade 200ms linear}
+/* Out from the capsule's side, inside the 8px between them: they never touch. */
+@keyframes te-pop{from{opacity:0;transform:translateX(calc(6px*var(--_te-way)))}}
+@keyframes te-over{from{transform:translateX(calc(100%*var(--_te-way)))}}
+.te-ol>.u-grab{display:block;flex:none;width:36px;height:4px;margin-block:8px 0;margin-inline:auto;border-radius:999px;background:var(--_sheet-grab,color-mix(in srgb,var(--u-text,var(--text)) 28%,transparent))}
+
+/* One grid from the head to the last row. What is filled stands 8px in from either side; what is read starts 20px in:
+   the title, the filter's first word, every number, Show earlier's arrow; and ends 20px in: the keys, the filter's last
+   count, every mark. The words of every row start on one line after the numbers' own column. Three sizes: the row's 13px,
+   the filter's 12 and a caption's 11. Two inks, the first for what a row is and the second for what is said of it. */
+.te-ol .te-hd{min-height:44px;padding-block:4px 0;padding-inline:20px}
+.te-ol .te-t{text-align:start}
+/* 2px over it in a head that centres it: 1px down, onto the title's own baseline. */
+.te-ol .te-kh{padding-block-start:2px;color:var(--u-text-2,var(--text-2));opacity:1}
+/* The Close only a screen reader finds (beside the capsule): the 1px box alone, none of a button's own. */
+.te-ol .te-hd>.sr{margin:0;padding:0;border:0}
+/* Close's glyph on the marks' own line. */
+.te-ol:not([data-mode="pop"]) .te-hd{padding-inline-end:11px}
+
+/* The filter: one track, as the app's segmented controls, its kinds spread from edge to edge, the chosen one filled. The
+   four kinds and two 3-digit counts (All 150, Prompts 120, Asks 15, Deliverables 15) stand in one row in 352px, 384px
+   under a finger (itm_01MAE6DC): no fade over the last count, the sideways scroll a net for longer ones. */
+.th>.te-ol .te-fl{padding:0 8px;mask-image:none}
+.te-seg{position:relative;isolation:isolate;display:flex;flex:1 0 auto;justify-content:space-between;box-sizing:border-box;min-width:100%;padding-inline:2px}
+.te-seg::before,.te-seg>.te-pill::before{content:"";position:absolute;z-index:-1;inset:var(--_tr,0px) 0;border-radius:var(--u-r-pill,999px)}
+.te-seg::before{background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+.te-ol .te-seg>.te-pill{position:relative;align-items:baseline;gap:5px;height:28px;padding:6px 10px;background:none;color:color-mix(in srgb,var(--u-text,var(--text)) 78%,transparent)}
+.te-seg>.te-pill::before{inset-block:calc(var(--_tr,0px) + 2px);transition:background-color 120ms var(--u-ease,ease)}
+.te-seg>.te-pill:focus-visible::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+@media (hover:hover) and (pointer:fine),(any-hover:hover) and (any-pointer:fine){
+  .te-seg>.te-pill:hover::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+  .te-ol .te-seg>.te-pill:hover{color:var(--u-text,var(--text))}
+  .te-ol .te-seg>.te-pill:hover>.te-pill-n{color:color-mix(in srgb,var(--u-text,var(--text)) 72%,transparent)}
+}
+.te-seg>.te-pill[aria-pressed="true"]::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent)}
+.te-ol .te-seg>.te-pill:is(:focus-visible,[aria-pressed="true"]){color:var(--u-text,var(--text))}
+.te-ol .te-pill-n{font-size:11px;color:var(--u-text-2,var(--text-2));opacity:1}
+
+/* The rows: the number the capsule counts by, the words, and the mark of what an ask or a deliverable is. */
+.te-ol .te-ol-list{--_ri:1px;--_end:max(0px,8px - var(--_sb,0px));--_up:8px;--_dn:8px;position:relative;flex:1 1 auto;gap:0;min-height:0;padding-block:8px;padding-inline:8px var(--_end);overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scroll-padding-block:min(25%,var(--u-tap,32px) + 12px);mask-image:linear-gradient(to bottom,transparent,black var(--_up),black calc(100% - var(--_dn)),transparent)}
+/* An end with more past it fades up to where a whole row's words begin: a row cut by a scroll goes quietly, a whole one
+   there keeps its full ink. */
+.te-ol .te-ol-list[data-above]{--_up:16px}
+.te-ol .te-ol-list[data-below]{--_dn:16px}
+/* Its scroll bar inside the 8px the rows leave, never over a mark (`auto`: a colour set further up would draw the
+   browser's own wide one). */
+.te-ol .te-ol-list{scrollbar-width:auto;scrollbar-color:auto}
+.te-ol-list::-webkit-scrollbar{width:8px}
+.te-ol-list::-webkit-scrollbar-button{display:none}
+.te-ol-list::-webkit-scrollbar-track{margin-block:6px 12px;background:none}
+.te-ol-list::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:color-mix(in srgb,var(--u-text,var(--text)) 22%,transparent) content-box}
+@supports not selector(::-webkit-scrollbar){.te-ol .te-ol-list{scrollbar-width:thin}}
+.te-row,.te-earlier{position:relative;isolation:isolate;display:grid;grid-template-columns:max(16px,calc(var(--_dg,2)*1ch)) minmax(0,1fr) auto;column-gap:10px;align-items:center;box-sizing:border-box;min-width:0;min-height:32px;margin:0;padding-block:6px;padding-inline:12px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans));font-variant-numeric:tabular-nums;text-align:start;cursor:pointer}
+.te-row::before,.te-earlier::before{content:"";position:absolute;z-index:-1;inset:var(--_ri) 0;border-radius:var(--u-r-pill,999px);transition:background-color 120ms var(--u-ease,ease)}
+/* The words in their own direction (cut at their own end), standing where the row's do. */
+.te-ol .te-rn{font-variant-numeric:normal;text-align:-webkit-match-parent;text-align:match-parent}
+/* A prompt has no mark: its words have that column too, and the gap before it, to the grid's end. */
+.te-ol .te-row[data-kind="prompt"]>.te-rn{grid-column:2/-1}
+.te-no,.te-mk,.te-earlier{color:var(--u-text-2,var(--text-2))}
+.te-no{transition:color 120ms var(--u-ease,ease)}
+.te-mk{display:flex;flex:none;align-items:center;gap:6px;height:20px}
+.te-ol .te-ri{width:14px;height:14px}
+.te-ol .te-tk{padding-block-start:1px;font:500 11px/20px var(--u-sans);color:inherit}
+/* Show earlier, for turns not read in yet: a row of the same grid, its arrow where a number would be (its stroke, not
+   its box, on the numbers' line). */
+.te-earlier>.te-ri{margin-inline-start:-2.5px}
+.te-earlier[aria-disabled="true"]{cursor:default}
+@media (hover:hover) and (pointer:fine),(any-hover:hover) and (any-pointer:fine){
+  .te-row:hover::before,.te-earlier:hover:not([aria-disabled="true"])::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+  .te-earlier:hover:not([aria-disabled="true"]){color:var(--u-text,var(--text))}
+}
+.te-row:focus-visible::before,.te-earlier:focus-visible::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 7%,transparent)}
+/* On a filled row, and on the filter's kind chosen, focused or hovered, the second ink falls under 4.5:1: what stands
+   there takes more of the first; the number of the reader's row and of the one lit, all of it. */
+.te-row:is([data-lit],[aria-current="location"])>.te-mk,.te-row:focus-visible>:is(.te-no,.te-mk),.te-ol .te-seg>.te-pill:is(:focus-visible,[aria-pressed="true"])>.te-pill-n{color:color-mix(in srgb,var(--u-text,var(--text)) 72%,transparent)}
+.te-earlier:focus-visible,.te-row:is([data-lit],[aria-current="location"])>.te-no{color:var(--u-text,var(--text))}
+/* Where a hovered step goes: the one row lit, the reader's own stepping back while it is, never two that look chosen. */
+.te-ol:not([data-scrub]) .te-row[data-lit]::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 12%,transparent)}
+.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here{background:color-mix(in srgb,var(--u-text,var(--text)) 4%,transparent)}
+/* The reader's place: one fill under the rows that glides to the next as they read, never one that blinks off and on;
+   while a hand drags it is the hand's, and quicker. */
+.te-here{position:absolute;inset-block-start:var(--_ri);inset-inline:8px var(--_end);height:calc(var(--_h) - 2*var(--_ri));border-radius:var(--u-r-pill,999px);background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent);pointer-events:none;transition:transform 260ms var(--u-ease,ease),height 260ms var(--u-ease,ease),background-color 120ms var(--u-ease,ease)}
+.te-ol[data-scrub] .te-here{transition-duration:120ms}
+.te-ol-list[data-still] .te-here{transition:none}
+
+/* A sheet's grip, the drawer's: the Outline's is the kit's own (SheetGrab), pulled down to close. */
+.te-assets[data-mode="sheet"] .te-in::before{content:"";flex:none;display:block;width:36px;height:4px;margin-block:8px 0;margin-inline:auto;border-radius:999px;background:color-mix(in srgb,var(--u-text,var(--text)) 20%,transparent)}
+
+/* ================= shared parts: head, filter pills, rows, tokens ================= */
+.te-hd{display:flex;flex:none;align-items:center;gap:8px;min-height:44px;padding-block:6px 2px;padding-inline:16px 8px}
+.te-in .lnp-hd.te-hd{border-bottom:0;padding-block:6px 2px;padding-inline:16px 8px}
+.te-t{flex:1 1 auto;min-width:0;margin:0;font:var(--u-t-head,600 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
+.te-t:focus{outline:0}
+/* The hop's keys, said once and quietly in the card's head: never a bar of key caps. */
+.te-kh{flex:none;font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;letter-spacing:.02em;color:var(--u-text-2,var(--text-2));opacity:.9}
+.th .te-x{flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px);border-radius:var(--u-r-pill,999px);opacity:.72;transition:opacity 120ms var(--u-ease,ease)}
+.th .te-x:hover,.th .te-x:focus-visible{opacity:1}
+
+/* The filter: words that take a soft fill when chosen, never capsules. One row that scrolls sideways alone, fading at
+   its end, never a second row, never a vertical scroll. */
+.te-fl{display:flex;flex:none;align-items:center;gap:2px;padding-block:4px 6px;padding-inline:12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;mask-image:linear-gradient(to right,black calc(100% - 20px),transparent)}
+[dir="rtl"] .te-fl{mask-image:linear-gradient(to left,black calc(100% - 20px),transparent)}
+.te-fl::-webkit-scrollbar{display:none}
+.te-pill{display:inline-flex;flex:none;align-items:center;gap:4px;height:26px;margin:0;padding-block:0;padding-inline:8px;border:0;border-radius:999px;background:transparent;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color 120ms var(--u-ease,ease),color 120ms var(--u-ease,ease)}
+/* Hover and keyboard focus take the faint fill before the chosen one, so a chosen pill focused keeps its deeper fill. */
+.te-pill:hover,.te-pill:focus-visible{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+.te-pill[aria-pressed="true"]{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent)}
+.te-pill-n{font-variant-numeric:tabular-nums;opacity:.9}
+
+/* The drawer's search: a soft well with its glass inside, no box, a little deeper while typed in. */
+.te-qw{display:grid;flex:none;padding-block:2px 8px;padding-inline:12px}
+.te-qw>*{grid-area:1/1}
+.te-qw .te-qi{align-self:center;justify-self:start;width:14px;height:14px;margin-inline-start:10px;color:var(--u-text-2,var(--text-2));opacity:.55;pointer-events:none}
+.te-q{box-sizing:border-box;width:100%;height:32px;margin:0;padding-inline:32px 10px;border:0;border-radius:var(--u-r-pill,999px);background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent);color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans));transition:background-color 120ms var(--u-ease,ease)}
+.te-q:focus{background:color-mix(in srgb,var(--u-text,var(--text)) 8%,transparent)}
+.te-q::placeholder{color:var(--u-text-2,var(--text-2))}
+
+.te-list{display:grid;align-content:start;gap:1px;min-width:0;margin:0;padding:0;list-style:none}
+.te-li{display:grid;min-width:0}
+.te-rn{min-width:0}
+.te-ol .one,.te-assets .one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.te-tk{flex:none;font:var(--u-t-small,500 12px/16px var(--u-sans));font-variant-numeric:tabular-nums;color:var(--u-text-2,var(--text-2));white-space:nowrap}
+
+/* ================= Deliverables and files: the one side region ================= */
+.th>.lnp.te-assets{gap:0}
+/* Over the pane and from the foot it takes the shared rules of the side region's panels (`.th>.lnp[data-mode]`). */
+.te-in{display:flex;flex-direction:column;min-height:0;height:100%}
+.te-bd{padding-block:2px 16px;padding-inline:8px}
+.te-assets[data-mode="sheet"] .te-bd{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.te-r{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0;border-radius:8px;transition:background-color 120ms var(--u-ease,ease)}
+.te-r:hover{background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}
+.te-rb{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:12px;align-items:center;min-width:0;min-height:46px;margin:0;padding-block:7px;padding-inline:10px;border:0;border-radius:8px;background:none;color:var(--u-text,var(--text));text-align:start;cursor:pointer}
+.te-rb:focus-visible,.te-rj:focus-visible{background:color-mix(in srgb,var(--u-text,var(--text)) 7%,transparent)}
+.te-rb .te-ri{width:16px;height:16px;color:var(--u-text-2,var(--text-2));opacity:.6;transition:opacity 120ms var(--u-ease,ease)}
+.te-r:hover .te-ri,.te-r:focus-within .te-ri{opacity:.95}
+.te-rt{display:grid;gap:1px;min-width:0}
+.te-rt .te-rn{font:var(--u-t-ui,500 13px/20px var(--u-sans));font-weight:500;line-height:18px}
+.te-rm{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+.te-rm .te-tk{line-height:16px}
+/* Jump to turn: under a fine pointer it comes with the row's hover or focus (drawn, never removed, so the keys still
+   reach it); under a finger it stays, quiet. */
+.th .te-rj{flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px);margin-inline-end:4px;border-radius:var(--u-r-pill,999px);color:var(--u-text-2,var(--text-2))}
+@media (hover:hover) and (pointer:fine){
+  .th .te-rj{opacity:0;transition:opacity 120ms var(--u-ease,ease)}
+  .th .te-r:hover .te-rj,.th .te-r:focus-within .te-rj{opacity:.72}
+  .th .te-r .te-rj:hover,.th .te-r .te-rj:focus-visible{opacity:1}
+}
+[dir="rtl"] .te-rj svg{transform:scaleX(-1)}
+.te-none{margin:0;padding-block:8px;padding-inline:10px;font:var(--u-t-small,500 12px/16px var(--u-sans));color:var(--u-text-2,var(--text-2))}
+
+/* ================= under a finger: 44px controls and rows, 38px pills ================= */
+@media (pointer:coarse){
+  /* The same grid under a finger: 44px to press, 36 and 32 of it drawn. */
+  .te-row{min-height:44px}
+  .te-earlier{min-height:44px}
+  .te-ol .te-ol-list{--_ri:4px;padding-block:4px 8px}
+  .te-seg{--_tr:6px}
+  .te-ol .te-seg>.te-pill{height:44px;padding-block:14px}
+  .te-ol:not([data-mode="pop"]) .te-hd{padding-inline-end:5px}
+  .te-rb{min-height:52px}
+  .te-pill{height:38px;padding-inline:12px}
+  .th>.te-ol[data-mode="pop"]{width:384px}
+  .th>.te-ol[data-mode="over"]{width:min(100%,384px)}
+  .th .te-x,.th .te-rj{width:44px;height:44px}
+  .th .te-rj{opacity:.72}
+  .te-q{height:40px}
+  .te-assets .te-hd{min-height:48px}
+}
+.phn .te-pill{height:38px;padding-inline:12px}
+.phn .th .te-x,.phn .th .te-rj{width:44px;height:44px}
+/* A phone's Close is 44px to a mouse too (a narrow window): its glyph on the marks' own line there as under a finger. */
+.phn .te-ol[data-mode="sheet"] .te-hd{padding-inline-end:5px}
+
+/* ================= a landmark arrived at: a calm ring that fades ================= */
+.th .msgs [data-te-landed]{border-radius:var(--u-r-panel,12px);animation:te-landed 1.4s var(--u-ease-out,ease-out) both}
+@keyframes te-landed{
+  0%,30%{box-shadow:0 0 0 2px color-mix(in srgb,var(--u-text,var(--text)) 22%,transparent)}
+  100%{box-shadow:0 0 0 2px transparent}
+}
+@media (prefers-reduced-motion:reduce){
+  .th .msgs [data-te-landed]{animation:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--u-text,var(--text)) 22%,transparent)}
+  .th>.te-ol,.th>.te-ol[data-mode="sheet"]:not([data-settled]),.th>.te-ol-scrim,.te-at>*{animation:none!important}
+  .te-here,.te-no,.te-row::before,.te-earlier::before,.te-seg>.te-pill::before,.te-pill,.te-r,.te-rb .te-ri,.te-rail>button,.te-rail>button::before,.th .te-rj,.th .te-x,.te-q,.th .thh .te-ab .te-ab-n{transition:none}
+}

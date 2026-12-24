@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "investing_markets.thesis_ledger",
+  "template_version": "1.0.0",
+  "niche": "investing_markets",
+  "title": "Thesis Ledger",
+  "icon": "bookmark",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "theses",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "investing_markets.thesis_journal",
+  "summary": "Frozen initial cases with falsifiers, evidence and up to three headline metrics per position, reopened when a falsifier trips."
+}

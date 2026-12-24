@@ -1,0 +1,70 @@
+/* A count stepped or typed in place (ui-sdk number-input): − and + beside a short number on a pill of the surface's
+   step tone. A role's At once on the Roles page and each role's in New project (both kit/AtOnceStepper.tsx: `.rl-ao` in
+   roles/Roles.tsx and its sheet `.rl-sh`, and in New project's sheet `.np-sh`), a paired node's place's At once in Places (settings/Places.tsx) and an ask's proposed role (asks/ProposalEditor.tsx, `.aki-ctl`) draw
+   the same one. Ink only; a step it cannot take is dimmed, never hidden. */
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst{display:inline-flex;flex:none;align-items:center;height:32px;padding:0 2px;border-radius:999px;background:var(--step)}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst:has(>.q){padding-inline-end:10px}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-g{position:relative;display:inline-flex;align-items:center}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b:hover:not([data-disabled]){color:var(--text);background:var(--surf)}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b[data-disabled]{opacity:.4;cursor:default}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+/* The presses' glyphs at 14, whichever icon class the caller gave them (`ic s`, `u-ic`). Places' ledger row sizes its
+   own (settings2.css), so no `.plc` rule here lays out the kit's `.u-ic` (uux-wave5-c P1-4). */
+:is(.rlp,.np-sh,.rl-sh,.aki-ctl) .nst-b>:is(.ic,.u-ic){width:14px;height:14px}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:5ch;min-width:3ch;padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;text-align:center}
+@supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;field-sizing:content;min-width:2ch;max-width:8ch}}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input::placeholder{color:var(--text-2);opacity:1}
+/* The number as read at rest, over the box: a finger's only (below). */
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-v{display:none}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:focus-visible{outline:none}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst:has(input:focus-visible){outline:2px solid var(--text);outline-offset:1px}
+:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst>.q{margin-inline-start:2px;color:var(--text-2);white-space:nowrap}
+
+/* A finger's targets wherever the pointer is a finger: a phone's, and an iPad's or any touch screen's. The number is one
+   too, however short what it holds ("1"). The pill paints 36 inside the 44 that takes the taps, as a Settings button
+   does (#19458): a clear 4px border above and below, its fill kept off it, the presses and the number reaching into it
+   (#26945). The number as wide as what it holds, "No limit" or five digits never clipped. The Roles sheet is a portal
+   outside the app's frame (kit/Sheet), so it reads the phone from `html[data-u-at]`. */
+:is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst,html[data-u-at="phone"] .rl-sh .nst{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+:is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst-g,html[data-u-at="phone"] .rl-sh .nst-g{margin-block:-4px}
+:is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst-b,html[data-u-at="phone"] .rl-sh .nst-b{width:44px;height:44px}
+:is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst input,html[data-u-at="phone"] .rl-sh .nst input{height:44px;min-width:44px}
+@media (pointer:coarse){
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-g{margin-block:-4px}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b{width:44px;height:44px}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{box-sizing:border-box;width:calc(5ch + 4px);height:44px;min-width:44px;padding:0}
+  @supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;max-width:7ch}}
+  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px; at rest its number (or "No limit") is drawn in
+     the interface's 13px over it, as a choice's `.sel-v` is (#19458). Typed into, the box's own digits and caret show. */
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus){-webkit-text-fill-color:transparent}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus)::placeholder{color:transparent}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-v{position:absolute;inset:0 44px;display:grid;place-items:center;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-v[data-empty]{color:var(--text-2)}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-g:has(input:focus)>.nst-v{display:none}
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-g:has(input:disabled)>.nst-v{opacity:.4}
+}
+
+/* In New project's sheet and the Roles page's Add and Edit (kit surfaces, project/NewProject.tsx, roles/Roles.tsx): the
+   same stepper read from the kit's tokens, the sheet's own step tone and the kit's tap height (32 with a mouse, 44 under
+   a finger on the tablet and the phone). */
+:is(.np-sh,.rl-sh) .nst{--step:var(--u-step);--surf:var(--u-surf);--text:var(--u-text);--text-2:var(--u-text-2);--t-ui:var(--u-t-ui);height:var(--u-tap)}
+:is(.np-sh,.rl-sh) .nst-b{width:calc(var(--u-tap) - 4px);height:calc(var(--u-tap) - 4px)}
+:is(.np-sh,.rl-sh) .nst-b[data-disabled]{opacity:var(--u-dim)}
+:is(.np-sh,.rl-sh) .nst input{height:var(--u-tap)}
+/* Under a finger the number is a 44 target too, however short what it holds ("3"). */
+html[data-u-at="phone"] :is(.np-sh,.rl-sh) .nst{padding-inline-start:0}
+html[data-u-at="phone"] :is(.np-sh,.rl-sh) .nst-b{width:var(--u-tap);height:var(--u-tap)}
+html[data-u-at="phone"] :is(.np-sh,.rl-sh) .nst input{min-width:var(--u-tap)}
+@media (pointer:coarse){
+  :is(.np-sh,.rl-sh) .nst{padding-inline-start:0}
+  :is(.np-sh,.rl-sh) .nst-b{width:var(--u-tap);height:var(--u-tap)}
+  :is(.np-sh,.rl-sh) .nst input{min-width:var(--u-tap)}
+}
+
+/* At a ledger row's end (a machine's At once in Places): as wide as it needs, never the row's width, on the column's
+   end edge; the number a finger's width at least, and on the phone the row as tall as a row ending in a control. */
+.us-row-e>.nst{flex:none;width:auto;max-width:100%}
+.us-row-e>.nst input{min-width:44px}
+html[data-u-at="phone"] .us-row:has(>.us-row-e>.nst){min-height:52px}

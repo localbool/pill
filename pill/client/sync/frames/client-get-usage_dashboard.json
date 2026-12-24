@@ -1,0 +1,1 @@
+{"t":"get","req":19,"what":"usage_dashboard","range":"30d","tz":"Asia/Dubai","group_by":"model","filter":{"include":{"models":["claude-opus-5-5"]},"exclude":{"projects":["Outside Pill"]}},"live":true}

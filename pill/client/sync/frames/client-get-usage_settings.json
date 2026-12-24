@@ -1,0 +1,1 @@
+{"t":"get","req":20,"what":"usage_settings","change":{"op":"price","model":"kimi-k3","tier":0,"from":"2026-11-01","usd_in":0.6,"usd_out":2.5,"usd_cache_read":0.15}}

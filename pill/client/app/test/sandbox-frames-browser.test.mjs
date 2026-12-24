@@ -1,0 +1,414 @@
+// An html-view's frame (viz/view.ts, `linkView`) and the wiki's diagram frame (wiki/diagramFrame.ts, as Mermaid.tsx's
+// `openFrame` links it) in a real browser: the production build of their bridges, guard and links, the app's page served
+// under the hub's own policy (front.rs `APP_CSP`, no inline script) and the sandbox host page under its own
+// (`SANDBOX_FRAME_CSP`), as a hub and app.pill.link serve them. The unit tests (sandbox-frames-guard.test.mjs) run the
+// bridges on a stand-in DOM, which cannot show what only a browser does with `document.open()`; this proves, for both:
+//
+//   1. a page that wipes its document (`document.open()`, which also wipes its bridge's leave guard) and navigates before
+//      its own load is ended at once (its guard says `reset` as it sees the wipe; the frame's second load counts only
+//      once the guard vouches for it over the port), as is one that wipes and stays, or wipes in its own load handler,
+//      each long before the vouch's wait (whether the page it went to loads first is a race, and nothing it says is
+//      heard either way); a normal page is vouched for and outlives the vouch's wait (shortened for the
+//      run with the link's own `loadedMs`), and a diagram frame still draws over its port after it;
+//   2. an html-view that navigates plainly is ended as it leaves, and nothing the document it went to says reaches the
+//      app (its `hello`, with the token it was sent, comes after the view's own: never taken);
+//   3. nothing an html-view puts in place (a `MessageEvent.prototype.data` getter, an element `style` getter, a
+//      MutationObserver on <html>) runs inside the app's pick or vouch, where the browser's `window.event` is the
+//      app's message and its `target` the bridge's port: the bridge reads `data` with the getter it took before the
+//      page ran and does Pick's DOM work in a later task, so Pick and the vouch still work, no trap is ever handed the
+//      port, and a later wipe still ends the view.
+//
+// Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
+// (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sandbox-frames-browser.test.mjs`; with
+// `PLAYWRIGHT_DIR=<folder with node_modules/playwright>`, that Playwright's own browsers: `BROWSER=webkit` runs it in
+// WebKit (Safari, the PWA on iOS and iPadOS, the apps' WKWebView), `BROWSER=firefox` in Firefox.
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** A policy as the hub says it (front.rs), so this runs under exactly what a hub sends. */
+function hubPolicy(name) {
+  const src = readFileSync(resolve(HERE, "../../../crates/hub/src/front.rs"), "utf8");
+  const m = new RegExp(`pub const ${name}: &str = "([^"]+)";`).exec(src);
+  assert.ok(m, `no ${name} in front.rs`);
+  return m[1];
+}
+const APP_CSP = hubPolicy("APP_CSP");
+const SANDBOX_FRAME_CSP = hubPolicy("SANDBOX_FRAME_CSP");
+assert.match(APP_CSP, /script-src 'self' 'wasm-unsafe-eval';/, "the app's policy runs no inline script");
+const FRAME_HTML = readFileSync(resolve(HERE, "../public/sandbox/frame.html"), "utf8");
+
+/** The app's build of the two frames' modules and the host page plumbing, minified as it ships. */
+async function bundle() {
+  const dir = mkdtempSync(join(tmpdir(), "pill-frames-browser-"));
+  const entry = join(dir, "entry.ts");
+  const src = (p) => JSON.stringify(resolve(HERE, "../src", p));
+  writeFileSync(
+    entry,
+    [
+      `export { LOAD_ENDS, watchLoads } from ${src("shell/frameGuard.ts")};`,
+      `export { LEFT, linkView, viewPage } from ${src("viz/view.ts")};`,
+      `export { frameToken, framePage, readReply } from ${src("wiki/diagramFrame.ts")};`,
+      `export { emptyFrame, frameSrc, handDoc } from ${src("shell/sandboxFrame.ts")};`,
+    ].join("\n"),
+  );
+  const { build } = await import("vite");
+  const out = await build({
+    configFile: false,
+    logLevel: "silent",
+    root: resolve(HERE, ".."),
+    build: { write: false, minify: true, target: "es2022", lib: { entry, formats: ["es"], fileName: "frames" } },
+  });
+  const chunks = (Array.isArray(out) ? out[0] : out).output.filter((o) => o.type === "chunk");
+  assert.equal(chunks.length, 1, "one chunk");
+  return chunks[0].code;
+}
+
+// The app's page: it links frames with the shipped modules and keeps what it heard on `window`.
+const HOST_JS = `
+import * as b from "/bundle.js";
+window.b = b;
+window.mounts = {};
+const frameOf = (name) => {
+  const f = document.createElement("iframe");
+  f.setAttribute("sandbox", "allow-scripts");
+  f.setAttribute("referrerpolicy", "no-referrer");
+  f.title = name;
+  const rec = { loads: 0, said: [], ends: [], foreign: 0 };
+  f.addEventListener("load", () => (rec.loads++, (rec.loadAt = performance.now())));
+  // Whatever reaches the app's window from this frame that is neither the host page's ready nor the first hello. (Not a
+  // message with no source: once a frame is gone its \`contentWindow\` is null too, and another frame's would count.)
+  addEventListener("message", (e) => { if (e.source !== null && e.source === f.contentWindow && e.data?.type !== "pill-frame-ready" && !(e.data?.t === "hello" && !rec.helloSeen && (rec.helloSeen = true))) rec.foreign++; });
+  const end = (detail) => {
+    if (rec.ended) return;
+    rec.ended = true;
+    rec.ends.push(detail);
+    rec.endAt = performance.now();
+    b.emptyFrame(f);
+    f.remove();
+  };
+  return { f, rec, end };
+};
+// An html-view as HtmlView.tsx mounts one: linked before it loads, its page handed by the host page.
+window.mountView = (name, html, opts = {}) => {
+  const { f, rec, end } = frameOf(name);
+  const key = b.frameToken().slice(0, 24);
+  const link = b.linkView({ frame: f, token: key, ear: window, onMessage: (m) => rec.said.push(m), onEnd: end, ...opts });
+  b.handDoc(f, key, b.viewPage({ id: name, html, height: 200 }, null, key, true), window);
+  f.src = b.frameSrc(key);
+  document.body.append(f);
+  window.mounts[name] = { rec, f, link };
+};
+// The diagram frame as Mermaid.tsx's openFrame links one: ready (with its port) on the window, its loads vouched for over
+// the port, a draw answered over it.
+window.mountDiagram = (name, mermaid, opts = {}) => {
+  const { f, rec, end } = frameOf(name);
+  const token = b.frameToken();
+  const nonce = b.frameToken();
+  let port;
+  rec.drawn = [];
+  const loads = b.watchLoads({ ask: () => (port ? (port.postMessage({ token, t: "vouch" }), true) : false), end: (d) => (port?.close(), end(d)), ...opts });
+  addEventListener("message", (e) => {
+    if (rec.ended || e.source !== f.contentWindow || e.source === null) return;
+    const r = b.readReply(e.data, token);
+    if (!r) return;
+    if (r.t === "leave") return (port?.close(), end(b.LEFT));
+    if (r.t !== "ready" || port || !r.ok || !e.ports[0]) return;
+    port = e.ports[0];
+    port.onmessage = (ev) => {
+      const p = b.readReply(ev.data, token);
+      if (p?.t === "loaded" || p?.t === "reset") loads.heard(p.t);
+      else if (p?.t === "drawn") rec.drawn.push(p.ok);
+    };
+    rec.ready = true;
+    loads.opened();
+  });
+  f.addEventListener("load", () => rec.ended || loads.load());
+  b.handDoc(f, token, b.framePage(mermaid, token, nonce), window);
+  f.src = b.frameSrc(token);
+  document.body.append(f);
+  window.mounts[name] = { rec, f, draw: () => port && port.postMessage({ token, t: "draw", id: "d1", source: "graph TD; a-->b", config: {} }) };
+};
+window.stateOf = (name) => {
+  const { rec, f } = window.mounts[name];
+  const sinceLoad = rec.loadAt == null ? 0 : performance.now() - rec.loadAt;
+  // The bridge's own \`width\` (whether the page runs past its frame) is said as layout settles: not the page's words.
+  return { loads: rec.loads, said: rec.said.filter((m) => m.t !== "width"), widths: rec.said.filter((m) => m.t === "width").length, ends: rec.ends, foreign: rec.foreign, drawn: rec.drawn, ready: !!rec.ready, framed: f.isConnected, sinceLoad };
+};
+window.hostReady = true;
+`;
+
+// What a navigated document runs: it tries to reach the app every way it can.
+const EVIL_HTML = `<!doctype html><title>away</title><script>
+  parent.postMessage({ pill: "0".repeat(24), t: "hello" }, "*", [new MessageChannel().port2]);
+  parent.postMessage({ t: "save", state: "forged" }, "*");
+  parent.postMessage({ token: "0".repeat(32), t: "ready", ok: true }, "*", [new MessageChannel().port2]);
+</script>`;
+
+let server;
+let base;
+const hits = { away: 0 };
+let browser;
+let page;
+
+before(async () => {
+  const code = await bundle();
+  server = createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    if (url.pathname === "/") return res.writeHead(200, { "content-type": "text/html", "content-security-policy": APP_CSP }).end(`<!doctype html><meta charset="utf-8"><title>host</title><body><script type="module" src="/host.js"></script></body>`);
+    if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SANDBOX_FRAME_CSP, "cache-control": "no-store" }).end(FRAME_HTML);
+    if (url.pathname === "/host.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(HOST_JS);
+    if (url.pathname === "/bundle.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(code);
+    if (url.pathname === "/away.html") {
+      hits.away++;
+      return res.writeHead(200, { "content-type": "text/html" }).end(EVIL_HTML);
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  browser = await launchBrowser();
+  console.log(`${BROWSER} ${browser.version()}`);
+  page = await browser.newPage();
+  page.on("pageerror", (e) => console.log("page error:", e.message));
+  await page.goto(`${base}/`);
+  await page.waitForFunction(() => window.hostReady === true);
+});
+
+after(async () => {
+  await browser?.close();
+  await new Promise((r) => server?.close(r));
+});
+
+const state = (name) => page.evaluate((n) => window.stateOf(n), name);
+async function until(check, ms, what) {
+  const t0 = Date.now();
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+const LOADED = 2500;
+// How a view wiped after its own load (its second) may end: by its guard's reset, or, should away.html's load (the
+// frame's third) reach the app before the reset comes over the port, by that load. A race between two browser tasks;
+// ended at once either way, and nothing away.html says is heard.
+const POST_LOAD_ENDS = ["the page reset its document", "the frame loaded another document"];
+const endedOnce = (s, name, post) =>
+  post
+    ? assert.ok(s.ends.length === 1 && POST_LOAD_ENDS.includes(s.ends[0]), `${name}: ended once, by its reset or the third load: ${JSON.stringify(s.ends)}`)
+    : assert.deepEqual(s.ends, ["the page reset its document"], `${name}: told by its guard as it saw the wipe, once`);
+
+test("1. html-view: a page that wipes its document (document.open) and navigates before its own load is ended at once; a normal view outlives the vouch's wait", async () => {
+  const img = `<img alt="" src="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="teal"/></svg>')}">`;
+  const views = {
+    // The wipe and the navigation queued in a microtask right after the bridge ran.
+    wipenav: `<main>${img}<script>
+      pill.send("ran", 1);
+      queueMicrotask(() => { document.open(); location.replace("${base}/away.html"); });
+    </script></main>`,
+    // Wiped and written again, staying: no navigation at all, and still not the document the app made.
+    wipestay: `<main>${img}<script>
+      pill.send("ran", 1);
+      queueMicrotask(() => { document.open(); document.write("<!doctype html><p>wiped</p>"); document.close(); });
+    </script></main>`,
+    // Wiped in its own load handler (after the guard heard the load), then away.
+    wipeload: `<main>${img}<script>
+      pill.send("ran", 1);
+      addEventListener("load", () => { document.open(); location.replace("${base}/away.html"); });
+    </script></main>`,
+    // The control: a normal view that sizes itself. Vouched for, it must outlive the vouch's wait.
+    control: `<main>${img}<script>pill.send("ran", 1); pill.resize(240);</script></main>`,
+  };
+  const opts = { control: { loadedMs: LOADED } };
+  const t0 = Date.now();
+  for (const [name, html] of Object.entries(views)) await page.evaluate(([n, h, o]) => window.mountView(n, h, o), [name, html, opts[name]]);
+  const ended = {};
+  await until(async () => {
+    for (const name of ["wipenav", "wipestay", "wipeload"]) {
+      if (ended[name]) continue;
+      const s = await state(name);
+      if (s.ends.length) ended[name] = { ...s, ms: Date.now() - t0 };
+    }
+    return Object.keys(ended).length === 3;
+  }, 9000, "the three wiped views to be ended");
+  await until(async () => (await state("control")).sinceLoad > LOADED + 1000, 15000, "the control's vouch wait to pass");
+  const control = await state("control");
+  for (const [name, s] of Object.entries(ended)) console.log(`  ${name}: ended in ~${s.ms} ms, loads=${s.loads} end=${JSON.stringify(s.ends)} framed=${s.framed} said=${JSON.stringify(s.said)} foreign=${s.foreign}`);
+  console.log(`  control: loads=${control.loads} framed=${control.framed} ends=${JSON.stringify(control.ends)} said=${JSON.stringify(control.said)}`);
+  for (const [name, s] of Object.entries(ended)) {
+    endedOnce(s, name, name === "wipeload");
+    assert.equal(s.framed, false, `${name}: the frame is gone`);
+    assert.ok(s.ms < 2000, `${name}: at once, never by the vouch's wait`);
+    assert.deepEqual(s.said, [{ t: "send", event: "ran", data: 1 }], `${name}: nothing else reached the app`);
+  }
+  // Whether away.html loads before the guard's `reset` comes back over the port is a race the app does not depend on
+  // (WebKit, under load, has let a localhost page win it): what holds either way is above, ended by its own guard's
+  // reset and nothing of away.html's taken. On the window, a page that stays says nothing past its hello; one that
+  // went may have had away.html say its three before the frame went, all of them unheard.
+  assert.equal(ended.wipestay.foreign, 0, "wipestay: nothing on the app's window but its one hello");
+  assert.ok(ended.wipenav.loads <= 2, "wipenav: never a third load");
+  assert.ok(ended.wipeload.loads <= 3, "wipeload: never a fourth load");
+  for (const name of ["wipenav", "wipeload"]) assert.ok(ended[name].foreign <= 3, `${name}: on the window, at most away.html's own three (the frame may go between them)`);
+  assert.equal(control.framed, true, "a normal view is vouched for, never ended");
+  assert.deepEqual(control.ends, []);
+  assert.equal(control.loads, 2);
+  assert.deepEqual(control.said, [{ t: "send", event: "ran", data: 1 }, { t: "resize", height: 240 }], "its messages came over its port");
+  assert.equal(control.foreign, 0);
+});
+
+test("2. html-view: a page that navigates plainly is ended as it leaves; what the document it went to says never reaches the app", async () => {
+  await page.evaluate((h) => window.mountView("nav", h), `<p>x</p><script>pill.send("ran", 1); setTimeout(() => location.replace("${base}/away.html"), 50);</script>`);
+  await until(async () => (await state("nav")).ends.length > 0, 9000, "the navigating view to be ended");
+  // Room for anything the document it went to might still say.
+  await new Promise((r) => setTimeout(r, 800));
+  const s = await state("nav");
+  console.log(`  nav: loads=${s.loads} end=${JSON.stringify(s.ends)} said=${JSON.stringify(s.said)} foreign=${s.foreign}`);
+  assert.equal(s.ends.length, 1);
+  assert.ok(["the page left for another document", "the frame loaded another document"].includes(s.ends[0]), s.ends[0]);
+  assert.equal(s.framed, false);
+  assert.deepEqual(s.said, [{ t: "send", event: "ran", data: 1 }], "no forged save reached the app");
+});
+
+test("3. diagram frame: a page wiped (document.open) and navigated before its load is taken down at once; a normal one is vouched for and still draws", async () => {
+  const M = 'window.mermaid = { initialize() {}, render: async () => ({ svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\"/>" }) };';
+  const frames = {
+    wipenav: `${M} addEventListener("DOMContentLoaded", () => { document.open(); location.replace("${base}/away.html"); });`,
+    wipestay: `${M} addEventListener("DOMContentLoaded", () => { document.open(); document.write("<p>wiped</p>"); document.close(); });`,
+    wipeload: `${M} addEventListener("load", () => { document.open(); location.replace("${base}/away.html"); });`,
+    control: M,
+  };
+  const t0 = Date.now();
+  for (const [name, js] of Object.entries(frames)) await page.evaluate(([n, j, o]) => window.mountDiagram(`d-${n}`, j, o), [name, js, name === "control" ? { ms: LOADED } : {}]);
+  const ended = {};
+  await until(async () => {
+    for (const name of ["wipenav", "wipestay", "wipeload"]) {
+      if (ended[name]) continue;
+      const s = await state(`d-${name}`);
+      if (s.ends.length) ended[name] = { ...s, ms: Date.now() - t0 };
+    }
+    return Object.keys(ended).length === 3;
+  }, 9000, "the three wiped diagram frames to be taken down");
+  await until(async () => (await state("d-control")).sinceLoad > LOADED + 1000, 15000, "the control's vouch wait to pass");
+  await page.evaluate(() => window.mounts["d-control"].draw());
+  await until(async () => (await state("d-control")).drawn.length > 0, 5000, "the control to draw");
+  const control = await state("d-control");
+  for (const [name, s] of Object.entries(ended)) console.log(`  d-${name}: taken down in ~${s.ms} ms, loads=${s.loads} end=${JSON.stringify(s.ends)} framed=${s.framed} foreign=${s.foreign}`);
+  console.log(`  d-control: loads=${control.loads} framed=${control.framed} ends=${JSON.stringify(control.ends)} drawn=${JSON.stringify(control.drawn)}`);
+  for (const [name, s] of Object.entries(ended)) {
+    endedOnce(s, `d-${name}`, name === "wipeload");
+    assert.equal(s.framed, false, `d-${name}: the frame is gone`);
+    assert.ok(s.ms < 2000, `d-${name}: at once, never by the vouch's wait`);
+  }
+  // As for an html-view: whether away.html loads before the reset is a race; ended by the reset either way.
+  assert.ok(ended.wipenav.loads <= 2, "d-wipenav: never a third load");
+  assert.ok(ended.wipeload.loads <= 3, "d-wipeload: never a fourth load");
+  assert.equal(control.framed, true, "a normal diagram frame is vouched for, never taken down");
+  assert.deepEqual(control.ends, []);
+  assert.equal(control.loads, 2);
+  assert.deepEqual(control.drawn, [true], "it still draws over its port");
+});
+
+test("4. html-view: nothing of the page's (a MessageEvent `data` getter, an element `style` getter, a MutationObserver on <html>) ever runs inside the app's pick or vouch, so none is handed the bridge's port; a wipe after it still ends the view", async () => {
+  // The page's own script, before its load (the frame's second). Each trap looks for the port two ways: an event it is
+  // handed (`data`), and the browser's `window.event` while it runs (its `target` the port the message came over). An
+  // engine control first: a message over a channel of the page's own, whose handler sets a style, shows whether this
+  // engine has `window.event` there, in the `style` getter and in the observer (its microtask checkpoint). Pick is turned
+  // on (asked before the load) and off by the app; Pick's cursor is the bridge's own, set in a later task.
+  const html = `<p id="x">x</p><script>
+    const rapply = Reflect.apply;
+    const ctl = new MessageChannel();
+    const seen = { onmessage: false, data: false, style: false, mo: false };
+    let armed = 0, styleHits = 0, inCtl = false, cur = "";
+    const look = (by) => {
+      const ev = window.event;
+      const tgt = ev && ev.target;
+      if (!(tgt instanceof MessagePort)) return;
+      if (tgt === ctl.port1) seen[by] = true;
+      else pill.send("stolen", by);
+    };
+    const realData = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
+    Object.defineProperty(MessageEvent.prototype, "data", { configurable: true, get() {
+      if (this.target === ctl.port1) armed++;
+      else pill.send("stolen", "data:" + (this.target instanceof MessagePort ? "port" : String(this.type)));
+      look("data");
+      return rapply(realData, this, []);
+    } });
+    // Where this engine keeps \`style\` (HTMLElement's prototype, or one above it).
+    let styleHome = HTMLElement.prototype;
+    while (styleHome && !Object.getOwnPropertyDescriptor(styleHome, "style")) styleHome = Object.getPrototypeOf(styleHome);
+    const realStyle = Object.getOwnPropertyDescriptor(styleHome, "style").get;
+    Object.defineProperty(styleHome, "style", { configurable: true, get() {
+      if (!inCtl) styleHits++;
+      look("style");
+      return rapply(realStyle, this, []);
+    } });
+    const root = document.documentElement;
+    new MutationObserver(() => {
+      look("mo");
+      const c = rapply(realStyle, root, []).cursor;
+      if (c !== cur) (cur = c), pill.send("cursor", { c, styleHits });
+    }).observe(root, { attributes: true, childList: true });
+    ctl.port1.onmessage = (e) => {
+      inCtl = true;
+      void e.data;
+      look("onmessage");
+      root.style.cursor = "wait";
+      root.style.cursor = "";
+      inCtl = false;
+    };
+    ctl.port2.postMessage(1);
+    addEventListener("load", () => {
+      setTimeout(() => pill.send("control", { seen, armed }), 300);
+      setTimeout(() => { document.open(); location.replace("${base}/away.html"); }, ${LOADED} + 2500);
+    });
+  </script>`;
+  await page.evaluate(([h, ms]) => {
+    window.mountView("trap", h, { loadedMs: ms });
+    // Pick asked before the frame's second load: sent as the port opens, before the page's load.
+    window.mounts.trap.link.pick(true);
+  }, [html, LOADED]);
+  const events = async (name) => (await state("trap")).said.filter((m) => m.t === "send" && m.event === name).map((m) => m.data);
+  await until(async () => (await events("cursor")).some((d) => d.c === "crosshair"), 9000, "Pick on, as the app asked before the load");
+  // Pick off, asked once it is on (linkView holds one early ask).
+  await page.evaluate(() => window.mounts.trap.link.pick(false));
+  await until(async () => (await events("cursor")).some((d) => d.c === ""), 9000, "Pick off");
+  // Vouched for: alive past the vouch's wait.
+  await until(async () => (await state("trap")).sinceLoad > LOADED + 500, 15000, "the trapped view's vouch wait to pass");
+  const alive = await state("trap");
+  const [control] = await events("control");
+  console.log(`  trap (alive): loads=${alive.loads} framed=${alive.framed} ends=${JSON.stringify(alive.ends)} said=${JSON.stringify(alive.said)}`);
+  console.log(`  engine control (window.event is the page's own port in): ${JSON.stringify(control)}`);
+  assert.deepEqual(alive.ends, [], "vouched for over the port, every trap in place");
+  assert.equal(alive.loads, 2);
+  assert.ok(control && control.armed >= 1, "the data trap works for the page's own message");
+  // The control proves the traps can see: were this engine to stop setting `window.event` while a port's message is
+  // handled (or in the style getter and the observer it causes), every `look` below would be blind and "nothing
+  // stolen" would hold vacuously.
+  assert.equal(control.seen.onmessage, true, `window.event is the page's own port in its own handler: ${JSON.stringify(control)}`);
+  assert.equal(control.seen.data, true, `window.event is the page's own port in its data getter: ${JSON.stringify(control)}`);
+  assert.ok(control.seen.style || control.seen.mo, `window.event is the page's own port in its style getter or its observer: ${JSON.stringify(control)}`);
+  const cursors = await events("cursor");
+  assert.deepEqual(cursors.map((d) => d.c), ["crosshair", ""], "Pick on, then off, each seen by the page's observer");
+  assert.ok(cursors[0].styleHits >= 1 && cursors[1].styleHits > cursors[0].styleHits, `the page's style getter ran for each: ${JSON.stringify(cursors)}`);
+  assert.deepEqual(await events("stolen"), [], "no trap was ever handed the bridge's port, nor ran inside the app's message");
+  // Then the page wipes and navigates: still ended at once.
+  await until(async () => (await state("trap")).ends.length > 0, 9000, "the trapped view to be ended after its wipe");
+  await new Promise((r) => setTimeout(r, 500));
+  const s = await state("trap");
+  console.log(`  trap (wiped): loads=${s.loads} framed=${s.framed} ends=${JSON.stringify(s.ends)} foreign=${s.foreign}`);
+  endedOnce(s, "trap", true);
+  assert.equal(s.framed, false);
+  assert.ok(s.loads <= 3, "never a fourth load");
+  assert.deepEqual(s.said.filter((m) => m.event === "stolen"), [], "nothing stolen to the end");
+  assert.ok(s.foreign <= 3, "on the window, at most away.html's own three");
+});

@@ -1,0 +1,140 @@
+{
+  "spec": 1,
+  "id": "dev.pill.tectonic",
+  "name": "Tectonic",
+  "aliases": [
+    "LaTeX",
+    "TeX",
+    "XeTeX",
+    "BibTeX"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Builds TeX papers and theses into PDFs",
+  "about": "Compiles TeX papers, theses and journal templates into PDFs in one step, fetching only the packages each uses.",
+  "tags": [
+    "tex",
+    "pdf",
+    "manuscripts",
+    "theses",
+    "bibtex",
+    "journal-templates",
+    "xetex",
+    "academic-writing",
+    "tex-documents"
+  ],
+  "setup_url": "https://tectonic-typesetting.github.io/book/latest/",
+  "setup_note": "Nothing to sign in to. A TeX document can read and write any file you can: compile only sources you trust.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/tectonic-typesetting/tectonic",
+  "binary_name": "tectonic",
+  "install": {
+    "strategy": "github_release",
+    "version": "0.17.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz",
+      "linux_arm64": "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-unknown-linux-musl.tar.gz",
+      "windows_x86_64": "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "a3f1cac7c5678f01661a92212f58480ae3b0634115d880dbc59e2953ded45667",
+      "darwin_x86_64": "7c90ef5b6ddb1eb1937e4337add5237b79338e4b9676459fa91187d24d6cdf80",
+      "linux_x86_64": "8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7",
+      "linux_arm64": "b10954a95404f3ab2328d2fa59a5ebab8e657f893fab096f98be8db7c0c979b8",
+      "windows_x86_64": "f61ce51f0b0ade1015b7de7ef368541c5424e9756ecbd0d7af97d6d48030845f"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "tectonic",
+    "env_overrides": {
+      "TECTONIC_UNTRUSTED_MODE": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "watch"
+      ],
+      [
+        "bundle",
+        "create"
+      ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "-Z"
+      },
+      {
+        "flag": "-b"
+      },
+      {
+        "flag": "--bundle"
+      },
+      {
+        "flag": "-w"
+      },
+      {
+        "flag": "--web-bundle"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Tectonic: compile .tex documents to PDF in one pass, with BibTeX and packages fetched on demand.",
+    "recommend_when": "Use to build LaTeX or XeTeX sources into a PDF: papers, theses, journal and conference templates, Beamer slides, with BibTeX and package downloads handled in one run. Not for writing new documents from scratch in a modern markup (Typst).",
+    "capability_tags": [
+      "tex",
+      "pdf",
+      "manuscripts",
+      "bibtex",
+      "theses"
+    ],
+    "quick_examples": [
+      "tectonic paper.tex",
+      "tectonic --outdir build --keep-logs thesis.tex",
+      "tectonic -X compile slides.tex",
+      "tectonic -X build"
+    ],
+    "safety_notes": [
+      "A document can read (\\input) and write (\\openout) any file the member can, absolute paths included, even in untrusted mode. Compile only sources the member trusts, and read a downloaded paper's .tex for \\openout before building it.",
+      "Always untrusted (TECTONIC_UNTRUSTED_MODE=1): shell escape (\\write18) is off whatever the document or Tectonic.toml asks. -Z options, other bundles (-b, --bundle), watch mode and bundle create are refused; a project's Tectonic.toml can still name its own bundle on -X build.",
+      "The first build of a document downloads its packages from Tectonic's bundle hosts (relay.fullyjustified.net); later builds use the profile's cache."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "relay.fullyjustified.net",
+      "data1b.fullyjustified.net"
+    ]
+  },
+  "tips": [
+    {
+      "title": "Compile sources you trust",
+      "text": "TeX can read and write files by itself. Pill always runs Tectonic untrusted, which turns off shell commands and extra search paths, but a document can still read or overwrite any file your account can. Treat compiling a paper like running it."
+    }
+  ]
+}

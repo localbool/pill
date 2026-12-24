@@ -1,0 +1,174 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zotero",
+  "name": "Zotero",
+  "aliases": [
+    "reference manager",
+    "bibliography",
+    "citations library"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Search your reference library and read saved papers",
+  "about": "Finds items in your Zotero library and reads their details and saved full text, so answers cite what you have collected.",
+  "tags": [
+    "references",
+    "bibliography",
+    "citations",
+    "papers",
+    "library",
+    "research",
+    "literature-review",
+    "zotero",
+    "pdf-library"
+  ],
+  "setup_url": "https://www.zotero.org/settings/keys",
+  "setup_note": "Create a read-only Zotero key and paste it with your user ID. Setup checks Pill's side is installed; a wrong key fails on first use.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/kujenga/zotero-mcp",
+  "binary_name": "zotero-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "0.3.3",
+    "package_spec": "zotero-mcp",
+    "constraints": [
+      "python-dotenv>=1.2.2,<2"
+    ],
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "zotero-mcp",
+    "env_overrides": {
+      "PYTHON_DOTENV_DISABLED": "1",
+      "ZOTERO_LOCAL": "false"
+    },
+    "blocked_flags": [
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--transpor"
+      },
+      {
+        "flag": "--transpo"
+      },
+      {
+        "flag": "--transp"
+      },
+      {
+        "flag": "--trans"
+      },
+      {
+        "flag": "--tran"
+      },
+      {
+        "flag": "--tra"
+      },
+      {
+        "flag": "--tr"
+      },
+      {
+        "flag": "--t"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "library_id",
+        "label": "User ID",
+        "env": "ZOTERO_LIBRARY_ID",
+        "placeholder": "1234567",
+        "pattern": "^[0-9]{1,12}$",
+        "hint": "The number after \"Your user ID for use in API calls is\", or a group's ID for a group library.",
+        "create_url": "https://www.zotero.org/settings/keys",
+        "code": true
+      },
+      {
+        "name": "library_type",
+        "label": "Library",
+        "type": "select",
+        "env": "ZOTERO_LIBRARY_TYPE",
+        "default": "user",
+        "options": [
+          {
+            "value": "user",
+            "label": "My library"
+          },
+          {
+            "value": "group",
+            "label": "A group library"
+          }
+        ]
+      }
+    ],
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "ZOTERO_API_KEY",
+        "label": "Private key",
+        "create_url": "https://www.zotero.org/settings/keys",
+        "create_label": "Create a new private key",
+        "create_note": "Under Personal Library tick Allow library access only; leave notes and write access off.",
+        "permissions": {
+          "standard": [
+            "Personal Library: Allow library access",
+            "Default Group Permissions: Read Only"
+          ]
+        },
+        "placeholder": "24 letters and digits",
+        "pattern": "^[A-Za-z0-9]{24}$"
+      }
+    ],
+    "test_args": [
+      "--help"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Zotero (read-only MCP): search the member's library, read an item's metadata and its saved full text.",
+    "recommend_when": "Use when the member asks about papers in their own Zotero library: find what they saved on a topic, pull an item's citation details, or read its indexed full text to quote or summarize. Not for finding new papers (OpenAlex).",
+    "capability_tags": [
+      "references",
+      "bibliography",
+      "citations",
+      "papers",
+      "full-text"
+    ],
+    "quick_examples": [
+      "zotero_search_items: items on protein folding, 10 at most",
+      "zotero_item_metadata: full citation details for an item key from search",
+      "zotero_item_fulltext: the saved full text of a PDF attachment, to quote from"
+    ],
+    "safety_notes": [
+      "Reads only: the server has three tools, all reads, and the key asked for has no write access. Its tools carry no read-only marks, so Pill offers it at Standard and the key keeps it read-only.",
+      "Full text is what Zotero indexed from the member's own PDFs: quote it with the item's citation, and never pass it to a third party without asking.",
+      "It talks to the Zotero web library (api.zotero.org); the desktop app's local connection is turned off."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.zotero.org"
+    ]
+  }
+}

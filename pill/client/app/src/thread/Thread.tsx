@@ -1,0 +1,5924 @@
+// A thread, as board 9a draws it: its header, the turns, the live end, the
+// queued strip joined to the composer, and the composer.
+
+import { SetupTop } from "../craft/SetupHead";
+import { crafted } from "../craft/which";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { Row, Window } from "@pill/sync";
+import { currentVersion, shows, switchers, versionsOf } from "@pill/sync";
+import type { Switcher } from "@pill/sync";
+import { EditableMessage, MeDictated } from "./Versions";
+import { ForkConfirm, ForkedFrom, ReplyActions, forking, requestFork } from "./MessageActions";
+import type { ForkAt } from "./MessageActions";
+import { forkable, forkedFrom, messageWords, replyForkPoint, replyWords } from "./copyAndFork";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuTrigger } from "@ui-sdk/solid/menu";
+import { AskCard, mayAnswerLate } from "../asks/AskCard";
+import { isDismissingAsk } from "../asks/DismissAsk";
+import { ShownOnce } from "../asks/ShownOnce";
+import { stripAskContext } from "../asks/context";
+import { useModel } from "../model";
+import { openEntity } from "../attach/entities";
+import { back as goBackOne, go, go as goPlace, goBack, marks, onLeave, phone, place, previousPlace, replacePlace, settingsAt, setUpPlace } from "../route";
+import { backLabel, backLabelFor, liveNames, nameRun } from "../shell/backLabel";
+import { detailBack, wideBack } from "../shell/wideBack";
+import { shownPlace, shownScreen } from "../shell/shownPlace";
+import { isThreadId } from "../ids";
+import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, useRowsLoaded, useRowsOf, usePage, useThread, workingSetActive } from "../sync";
+import { latestGen, threadOrFetched } from "../paging";
+import { findThreadOpener, holderName, peek, sameStarted, startedLines, useChildRoles, useTrayRows } from "./threadRows";
+import { sendSaid } from "../shell/sendSaid";
+import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, spanTitle, str } from "../ui";
+import { AssistantAvatar } from "../assistant/AssistantAvatar";
+import { known as knownAt } from "../times";
+import { presets, restore, setAutoSettleSaid, settleSaid, snooze, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
+import { threadTitle } from "../shell/threadOrder";
+import { runsNow } from "../shell/grouping";
+import { announce } from "../shell/Announcer";
+import { arriveSent } from "../kit/motion";
+import { Reply } from "../md/Reply";
+import { mayCarryAttached, mayCarryDictated, mayCarryInline, readAttached } from "../attach/format";
+import { SentAttached, SentFiles, SentText, inlineIds } from "../attach/Sent";
+import type { SentFile } from "../attach/format";
+import { EntityChip } from "../attach/EntityChip";
+import { createdIds, createdInScript, creatingInside, creatingTool, madeIds } from "../attach/entityIds";
+import type { CreatingTool, FoundId } from "../attach/entityIds";
+import { sysHeading } from "./systemMessage";
+import { Terminal, openFor, toggleTerminal } from "../jobs/Terminal";
+import { terminalOffered } from "../terminal/offered";
+import { useIsolated } from "../jobs/Play";
+import { PlayAloud } from "../voice/PlayAloud";
+import { Changes } from "./Changes";
+import { CompactionRow } from "./CompactionRow";
+import { Composer, TagMark } from "./Composer";
+import { UploadBubbles } from "./UploadSend";
+import { outgoingBubbles } from "./uploadSend";
+import { SlotWait, useSlotWait } from "./SlotWait";
+import { LeaseWait } from "./LeaseWait";
+import { type LeaseWaitInfo, parseLeaseWait } from "./leaseWait";
+import { hueOf, shownOf, unshown } from "./mentions";
+import { SelectionMenu } from "./SelectionMenu";
+import { HarnessSubagentCard, HelperCard, runStateOf, useChildThreadsLoaded, useHydrateChildren } from "./SubagentCard";
+import type { Folds } from "./SubagentCard";
+import { copyEntityId } from "../clipboard";
+import { ExecWhere } from "./ExecBadge";
+import { canMessageThread, joinedHere, movedIn } from "./messageable";
+import { forgetThread } from "../chat/cardsData";
+import { PANEL_WIDTH, controlName, runNode, runState } from "./lineage";
+import type { LineageNode, LineageTarget } from "./lineage";
+import { LineagePanel, useThreadLineage } from "./Lineage";
+import type { ThreadLineage } from "./Lineage";
+import { AssetsFrame, FileFrame, LineageFrame, SearchFrame, assetsMode, fileMode, fileWidthSettled, panelWidth, searchMode, useThreadLayout } from "./ThreadLayout";
+import { sideCovers } from "./sidePanel";
+import { TurnScrubber } from "./TurnScrubber";
+import { ThreadAssetsButton, ThreadAssetsDrawer } from "./ThreadAssetsDrawer";
+import { KIND_WORD, RAIL_SIZE, buildLandmarks, hopBlockedAt, hopTarget, outlineMode, pickActive, railEnd, railShown, sameLandmarks, scrubberHopDirection, steadyHeight } from "./turnScrubberModel";
+import type { Landmark, OutlineFilter, ScrubTurn } from "./turnScrubberModel";
+import { buildAssets, sameAssets } from "./threadAssetsModel";
+import type { Asset, AssetCache, AssetDeliverable, AssetTurn } from "./threadAssetsModel";
+import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
+import { FindBar, FindButton } from "./search/FindBar";
+import { HistoricalJumpBanner } from "./search/HistoricalJumpBanner";
+import { OriginReturnStrip } from "./search/OriginReturnStrip";
+import { SearchSidePanel } from "./search/SearchSidePanel";
+import { useThreadSearch } from "./search/useThreadSearch";
+import { findKeyLabel, foldFor, foundSteps, freshSince, hitSelectors, jumpSettled, loaded as hitLoaded, onMac, searchableThread, turnFor } from "./search/model";
+import type { FindHit, TurnLike } from "./search/model";
+import { besideOf, closeBeside, keepReading, leaveBeside, mayLeaveBeside, openBeside, sameTarget, setBesideCheck, setBesideRev, setBesideView, takeReading, type Beside, type Reading } from "./besideStore";
+import { targetKey, type DeliverableTarget } from "../deliverables/DeliverableView";
+import { SharedSurface, remountSurface } from "../deliverables/sharedSurface";
+import { placementCloses } from "../deliverables/surfaceModel";
+import type { Place } from "../route";
+import { offersPopout, openInNewWindow, popoutShortcutLabel, threadPopoutTarget } from "../shell/popout";
+import type { DeliverablePlacement } from "../deliverables/adapterContract";
+import { LooseDeliverables, TurnDeliverables, deliverableRefreshKey, openDeliverable, useThreadDeliverables } from "./DeliverableCard";
+// Metered media and 3D renders (NI-W7): their cards at the end of the flow, their rows in the background group.
+import { MediaRenderCards, useThreadRenders } from "./MediaRenderCard";
+import { RENDER_BLOCK_PREFIX, renderTrayItems, touchesRender } from "./mediaRender";
+import { QUICK_MOST, keepPlacement, placeDeliverables, quickMeta, settledWrites, threadRevisionSeq, threadTimes } from "./deliverablePlacement";
+import type { DeliverablePlacement as FilesPlaced, PlacedDeliverable } from "./deliverablePlacement";
+import { LineageScreen } from "./LineageScreen";
+import { CuaPreview } from "./CuaPreview";
+import { HIDDEN_KEY, STOP_CUA, formFor, hiddenSet, holdOf, isCuaItem, leaseFromNode, readCua, screenLine, stopWaitLine, waitLine, withCua, withHidden } from "./cua";
+import { useThisComputer } from "./thisComputer";
+import { LiveSessionPreview, useThreadScreens } from "./LiveSessionPreview";
+import { SessionScreenshotStrip } from "./SessionScreenshotStrip";
+import { SessionChromeSlot } from "../shell/SessionChromePill";
+import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { canSplitPane, closeSplitPane, detachMiniPill, holdSurface, openSplitPicker, releaseSurface, shownSecondary, splitKeyLabel, splitShown, surfaceHolder, swapSplitPanes } from "../shell/splitPane";
+import type { SplitPaneContext } from "../shell/splitPane";
+import type { CuaItem } from "./cua";
+import { CuaAccessPanel } from "../cua/CuaAccessPanel";
+import { accessPhase, recoverable, supersededByAsk } from "../cua/access";
+import "./cua-preview.css";
+import { addCite } from "./cites";
+import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
+import type { InterleavedPart } from "../dictation/cite";
+import { useClamp } from "./useClamp";
+import { dictatedMessage, withoutSpoken } from "./spoken";
+import {
+  agentsDiscussion,
+  askHolds,
+  askMode,
+  trayHolding,
+  trayOrder,
+  trayReadyOf,
+  trayWaitsOn,
+  bgJobs,
+  consultMode,
+  failReason,
+  findRun,
+  givenOf,
+  stepDetailOf,
+  headWord,
+  helperMode,
+  lastActive,
+  liveEnd,
+  liveEndSays,
+  outputClip,
+  ownMessage,
+  isSeam,
+  peerMode,
+  read,
+  readTrace,
+  runningAbove,
+  shownOutput,
+  subagentMode,
+  taggedModels,
+  traceRows,
+  turnFailure,
+  unlistedLine,
+  waitsByAction,
+  withBackground,
+  withDiscussions,
+  hasDiscussionAction,
+  isLegacyChannelThread,
+} from "./blocks";
+import type { BgJob, Mode, TrayItem } from "./blocks";
+import { isCodeModeCall, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
+import { MindCard } from "./MindCard";
+import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
+import { AccessRequestCard, isOpen as requestOpen, placeRequests } from "../settings/integrations/AccessRequestCard";
+import { SetupHost } from "../settings/integrations/SetupSheet";
+import { integrationRows, usePlugins } from "../settings/integrations/api";
+import type { PluginRow } from "../settings/integrations/types";
+import { IconGlyph } from "../settings/integrations/parts";
+import { resolveActionIntegrationIcon } from "./integrationIcon";
+import type { IconTarget } from "./integrationIcon";
+import { ConsultCard, ConsultControls } from "./ConsultCard";
+import { PeerAnswerCard, PeerAskCard, peerTitle } from "./PeerCard";
+import { BackgroundLine, DiscussionLine } from "./BackgroundLine";
+import { DraftViewCards } from "../views/DraftViewCard";
+import { useViews } from "../views/data";
+import { deliverablePinState, pinOf } from "../views/model";
+import { filePin, toggleDeliverablePin, toggleFilePin, unpinRow } from "../views/pins";
+import { listedModel, modelWords } from "./modelWords";
+// A model's name in words: the cards and the hover read it from here.
+export { listedModel, modelWords };
+import type { DeliverableRecord } from "../deliverables/types";
+import { Tray } from "./Tray";
+import { QueuedNext } from "./QueuedNext";
+import { JobSheet } from "./JobSheet";
+import { MoveTo } from "./MoveTo";
+import { toast } from "../kit";
+// The unified thread's own rules (T1 to T5, T11, S6), and the second-opinion and peer cards' (T2), loaded with the
+// thread: never from the app's sheet or main.tsx.
+import "../design/peer-consult.css";
+import "../design/thread-unified.css";
+import { turnEstimator } from "./turnHeight";
+import { BETWEEN, useVirtual } from "./virtual";
+import { OPEN_MS, createThreadFollow } from "./follow";
+import { failureNews } from "./failureNews";
+import { RETRY_MS } from "./stopping";
+import { autoMore, newPager, resetPager } from "./autoMore";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, headWait, idPart, inlinePendingFor, pendingFor, projectArchivedOf, takesNow, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import type { InlineTurn } from "./pending";
+import { isStopping, requestStop, settleStop } from "./stopping";
+import { liveEndOf, openTurnStart } from "./ranAhead";
+import { Inline, titled } from "../md/inline";
+import { Words } from "../md/Words";
+import { FILE_HASH, filesPlaceOf, openKeptFile, openThreadFile, parseFileHash, threadNode } from "../files/threadFile";
+import type { ActionDetail, Block, HandoffTurn, SubagentRun, SubagentTraceItem, TraceRow, Turn, WorkItem } from "./blocks";
+import { HandoffSeam } from "./HandoffSeam";
+import { STATE } from "./blocks";
+import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
+import { parseQueuedPeerAnswer } from "./peerConsultBlocks";
+import { briefDeliverable, mayCarryBrief, splitBrief, stripBriefContext, type BriefDeliverableTarget } from "./brief";
+import { fileIcon, fileKind } from "../attach/fileIcon";
+import { categoryIcon, cleanActionLabel, effectiveCategory, internalStepsWords, isInternalAction, shownLabel, summarizeTraceSteps, summarizeWork } from "./actionLanguage";
+import { fileActionParts, fileKindIcon, fileTargetOfInput, fileTargetsOfInput, resolveActionNode } from "./actionFile";
+import type { ActionFileTarget, FileActionParts } from "./actionFile";
+import { collectThreadHistoryPage } from "./composerHistory";
+import type { HistoryPage, HistorySource, RemoteHistoryMessage } from "./composerHistory";
+import { ENTRANCE_MS, calmClip, openedClip, palClip } from "../board/pillPal/Stage";
+import { DESK, Desk, DeskPal, deskOver, deskState, deskStatus, emptyThread, isMobileViewport, restsIn, threadErrorAtEnd } from "./Desk";
+import { StaticAvatar } from "../board/RoleBotAvatar";
+import { normalizeRole, palSeedOf } from "../board/pillPal/traits";
+import type { OwnerPal } from "./Desk";
+import type { PalClip } from "../board/pillPal/Stage";
+import { RAW_ID, plainWords } from "../shell/refusals";
+import { bindRename, focusRename, holdRestHeight, sendRename } from "../shell/inlineRename";
+import type { RenameEnd } from "../shell/inlineRename";
+import { giveFocusBack } from "./keysTaken";
+import { ProvenanceChips } from "../hive/ProvenanceChips";
+
+/** A thread opened from a link in this one (the sender, linked find): a jump across the app. */
+const openJump = (id: string, project: string | null): void => go({ project, screen: { kind: "thread", id } }, { via: "jump" });
+
+/**
+ * A message's words as written: every line break, indent and list kept, fenced code as code, and what it names (an
+ * entity, an attachment, a file) as chips in place.
+ */
+/**
+ * A message's words drawn as written. `allowInline` false (`mayCarryInline`): no token, link or id in them is a chip.
+ * `cards`: a card it names on its own line drawn in place (PC-3b), only where it may carry blocks (`mayCarryAttached`).
+ */
+function Paragraphs(props: { text: string; mentions?: Row[]; thread?: string; messageable?: boolean; allowInline?: boolean; cards?: boolean }): JSX.Element {
+  return <SentText text={props.text} mentions={props.mentions} thread={props.thread} messageable={props.messageable} allowTokens={props.allowInline !== false} cards={props.cards} tag={(m) => <Tag mention={m} />} />;
+}
+
+/**
+ * A tag in a sent message: a role's initial in its hue, a model's harness mark, or a project's icon, then its name. A
+ * project's tag opens that project.
+ */
+function Tag(props: { mention: Row }): JSX.Element {
+  const m = useModel();
+  const name = () => shownOf(props.mention);
+  const isRole = () => props.mention.kind === "role";
+  const project = () => (props.mention.kind === "project" ? str(props.mention.project) : "");
+  const mark = () => (
+    <TagMark
+      role={isRole()}
+      project={!!project()}
+      icon={project() ? m.projects().find((p) => str(p.id) === project())?.icon : undefined}
+      label={name()}
+      harness={str(props.mention.harness) || null}
+      hue={hueOf(str(props.mention.role))}
+    />
+  );
+  // A project still there opens; one removed since (or not seen here) reads as words alone.
+  const opens = () => (project() && m.projects().some((p) => str(p.id) === project()) ? project() : "");
+  return (
+    <Show
+      when={opens()}
+      fallback={
+        <span class="mnt" data-kind={str(props.mention.kind)}>
+          {mark()}
+          <span>@{name()}</span>
+        </span>
+      }
+    >
+      {(id) => (
+        <button type="button" class="mnt mnt-btn" data-kind="project" title={`Open project ${name()}`} onClick={() => void openEntity("project", id())}>
+          {mark()}
+          <span>@{name()}</span>
+        </button>
+      )}
+    </Show>
+  );
+}
+
+/**
+ * A briefed first message's body (`splitBrief`), drawn the same once its copy is in the transcript as while it is drawn
+ * as sent ahead of it: the member's words (if any), then a Deliverable brief as a chip to what it is about
+ * (`briefDeliverable`: `target`), opened as its card opens it (`onOpen`); any other brief, or one whose references name
+ * nothing to open, folded under them. The chip names it as the member knows it: its id opens it, never drawn. Its name
+ * is its words and its label, never a title too, so a screen reader says it once.
+ */
+function BriefedWords(props: {
+  brief: { words: string; head: string; body: string };
+  target: BriefDeliverableTarget | null;
+  mentions?: Row[];
+  thread: string;
+  messageable?: boolean;
+  files?: SentFile[];
+  /** Whether the words' `pill-attached` block is read (`mayCarryAttached`); on by default. */
+  allowAttached?: boolean;
+  /** Whether the words' inline tokens, links and ids are chips (`mayCarryInline`); on by default. */
+  allowInline?: boolean;
+  /** Whether the words' dictation signature is read off (`mayCarryDictated`); on by default. */
+  allowDictated?: boolean;
+  onOpen: (d: BriefDeliverableTarget) => void;
+}): JSX.Element {
+  return (
+    <>
+      <Show when={props.brief.words}>
+        <Said text={props.brief.words} mentions={props.mentions} thread={props.thread} messageable={props.messageable} files={props.files} allowAttached={props.allowAttached} allowInline={props.allowInline} allowDictated={props.allowDictated} />
+      </Show>
+      <Show
+        when={props.target}
+        fallback={
+          <details class="brs">
+            <summary>{props.brief.head}</summary>
+            <Paragraphs text={props.brief.body} thread={props.thread} messageable={props.messageable} allowInline={props.allowInline} />
+          </details>
+        }
+      >
+        {(d) => (
+          <ul class={props.brief.words ? "acs sent brs-c" : "acs sent brs-c brs-c-solo"} aria-label="Deliverable">
+            <li class="ach chf">
+              <button
+                type="button"
+                class="acb"
+                data-file={fileKind(d().name)}
+                aria-label={`Open ${d().kind === "deliverable" ? "deliverable " : ""}${d().name}`}
+                onClick={() => props.onOpen(d())}
+              >
+                <Ic i={fileKind(d().name) === "file" ? "i-doc" : fileIcon(d().name)} class="ic s" />
+                <span class="acw">{d().name}</span>
+              </button>
+            </li>
+          </ul>
+        )}
+      </Show>
+    </>
+  );
+}
+
+let quotesMade = 0;
+
+/**
+ * A passage a message quotes, where it stands among its words: three lines of it until opened, its comment under it.
+ */
+function SaidQuote(props: { excerpt: string; comment: string }): JSX.Element {
+  const id = `cte${(++quotesMade).toString(36)}`;
+  const [open, setOpen] = createSignal(false, { ownedWrite: true });
+  const clamp = useClamp(open, () => setOpen(true));
+  return (
+    <figure class="cte">
+      <blockquote>
+        <p id={id} ref={clamp.ref} data-clamp={open() ? undefined : ""}>
+          {props.excerpt}
+        </p>
+      </blockquote>
+      <Show when={clamp.long() || open()}>
+        <button type="button" class="lk cte-more" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={() => setOpen((v) => !v)}>
+          {open() ? "Show less" : "Show full quote"}
+        </button>
+      </Show>
+      <Show when={props.comment}>
+        <figcaption>{props.comment}</figcaption>
+      </Show>
+    </figure>
+  );
+}
+
+/**
+ * A message of yours: its words and the passages it quotes, each where it was put (a reply under the quote it answers),
+ * then the tags it carries. The files
+ * it carried open from it; `messageable`: comments on them go on the thread's draft (a thread that takes no messages
+ * only shows them). `allowAttached` false: a message that came in on a channel, whose block is never read.
+ * `allowInline` false (`mayCarryInline`): no token, link or id in its words is a chip, and none of them stands for a
+ * file it carried. `allowDictated` false (`mayCarryDictated`): a dictation signature in it is drawn as its words.
+ */
+function Said(props: {
+  text: string;
+  mentions?: Row[];
+  thread?: string;
+  messageable?: boolean;
+  files?: SentFile[];
+  filesLast?: boolean;
+  allowAttached?: boolean;
+  allowInline?: boolean;
+  allowDictated?: boolean;
+}): JSX.Element {
+  // Only a message that may carry a block (`mayCarryAttached`) reads one: in one that came in on a channel it is its
+  // sender's words, drawn as written, never chips, comments or view choices, and nothing in it is hidden.
+  const attached = createMemo(() => (props.allowAttached !== false ? readAttached(props.text) : null));
+  // A dictated message's signature is the agent's to read, never drawn: its bubble carries the mark instead. Only in a
+  // message that may carry one (`mayCarryDictated`): elsewhere it is its sender's words.
+  // The same parts kept while the words read the same (the message drawn again as its turn takes it): a quote opened
+  // stays opened.
+  const parts = createMemo(
+    (): InterleavedPart[] => {
+      const words = attached()?.words ?? props.text;
+      return readInterleavedCitations(props.allowDictated !== false ? withoutSpoken(words) : words);
+    },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  // Its words alone, every part of them: what they name and tag.
+  const rest = createMemo(() => parts().flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"));
+  // What the words show as chips in place is not listed again under them. In words that may carry no chip
+  // (`mayCarryInline`), none is drawn, so a forged `[[pill:att:<id>:…]]` never hides a file it truly carried.
+  const inline = createMemo(() => (props.allowInline !== false ? inlineIds(rest()) : new Set<string>()));
+  // The files it carried that neither its words nor its block name: a line's photo, or one kept before descriptors
+  // went apart from the words.
+  const extra = createMemo(() => (props.files ?? []).filter((f) => !inline().has(f.id) && !attached()?.attachments.some((a) => a.id === f.id)));
+  // What it carried: over a member's words (their bubble), under the words and the tags in a line of the hub's or
+  // another thread's (`filesLast`; the words, then the tags, then the files).
+  const carried = () => (
+    <>
+      <Show when={attached()}>{(a) => <SentAttached attached={a()} inline={inline()} thread={props.thread} messageable={props.messageable} />}</Show>
+      <SentFiles files={extra()} thread={props.thread} messageable={props.messageable} />
+    </>
+  );
+  return (
+    <>
+      <Show when={!props.filesLast}>{carried()}</Show>
+      <For each={parts()}>
+        {(p) =>
+          p.kind === "cite" ? (
+            <SaidQuote excerpt={p.excerpt} comment={p.comment} />
+          ) : (
+            // A card it names drawn in place only where it may carry blocks (`mayCarryAttached`): never an outside sender's words.
+            <Paragraphs text={p.text} mentions={props.mentions} thread={props.thread} messageable={props.messageable} allowInline={props.allowInline} cards={props.allowAttached !== false} />
+          )
+        }
+      </For>
+      <Show when={props.mentions && unshown(rest(), props.mentions).length > 0}>
+        <p class="mnr">
+          <For each={unshown(rest(), props.mentions!)}>{(m) => <Tag mention={m} />}</For>
+        </p>
+      </Show>
+      <Show when={props.filesLast}>{carried()}</Show>
+    </>
+  );
+}
+
+/** A value an action was given, as lines a person reads: words as they are (JSON in words laid out), anything else as its JSON. */
+function shownValue(v: unknown): string {
+  if (typeof v === "string") return /^\s*[[{]/.test(v) ? shownOutput(v) : v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return JSON.stringify(v, null, 2);
+}
+
+/** Presses of Find's "open thread" whose thread no view watched: only the latest one's answer may move the screen. */
+const findOpens = latestGen();
+const firstLine = (text: string) => text.split("\n").find((l) => l.trim())?.trim() ?? "";
+
+/** A field's key as words ("Question", "Old string"). */
+const fieldName = (k: string) => cap(k.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase());
+
+/**
+ * An action's detail, read from the hub when the line is opened. It is read again when the action's state changes
+ * while the line is open (it returned, failed); a closed line forgets it and reads it afresh when opened. A
+ * subagent's progress never reads it again. Only the newest answer counts: one that comes after a newer ask is
+ * dropped.
+ */
+function useDetail(thread: () => string, item: () => WorkItem, open: () => boolean) {
+  const [detail, setDetail] = createSignal<ActionDetail | null | undefined>(undefined);
+  const [failed, setFailed] = createSignal(false);
+  let asked = 0;
+  // The ask on its way, shared: a file chip pressed and the line opened read the detail once between them.
+  let pending: Promise<ActionDetail | null> | null = null;
+  const read = (): Promise<ActionDetail | null> => {
+    const it = item();
+    if (it.kind !== "action" || it.seq === undefined) return Promise.resolve(null);
+    const n = ++asked;
+    setFailed(false);
+    const p = the()
+      .detail(thread(), it.seq)
+      .then(
+        (d) => {
+          const got = (d as ActionDetail | null) ?? null;
+          if (n === asked) setDetail(got);
+          return got;
+        },
+        (e: unknown) => {
+          if (n === asked) setFailed(true);
+          throw e;
+        },
+      );
+    pending = p;
+    p.then(
+      () => pending === p && (pending = null),
+      () => pending === p && (pending = null),
+    );
+    return p;
+  };
+  const load = (again = false) => {
+    const it = item();
+    if (it.kind !== "action" || it.seq === undefined || (!again && (detail() !== undefined || pending))) return;
+    read().catch(() => {});
+  };
+  /** The detail now: as held, the ask on its way, or asked for once (a file chip's press). */
+  const ensure = (): Promise<ActionDetail | null> => {
+    const d = detail();
+    if (d !== undefined) return Promise.resolve(d);
+    return pending ?? read();
+  };
+  // What it is read again on: its state, and for a call a Code Mode script made also the script's piece (`seq`): the
+  // script's detail holds its calls only once the script closes, after the call itself settled (Review 2 P2-1). A
+  // memo, so a piece that changes neither never reads it again (engineering/solid-2-ui-hazards §1).
+  const readOn = createMemo(() => {
+    const it = item();
+    return it.codeModeStepId ? `${it.state ?? ""}|${it.seq ?? ""}` : (it.state ?? "");
+  });
+  createEffect(
+    readOn,
+    (state, was) => {
+      if (was === undefined || state === was) return;
+      // Open: what it shows stays until the newer answer replaces it. Closed: forgotten, and any answer on its way dropped.
+      if (open()) load(true);
+      else {
+        asked++;
+        pending = null;
+        setDetail(undefined);
+      }
+    },
+  );
+  return { detail, failed, load, ensure };
+}
+
+/** A field of what an action was given, by its name: unique in its call, and the same each time the call is read again. */
+const fieldKey = (f: readonly [string, unknown]): string => f[0];
+
+/** Whether a field of what an action was given says the file its bar already shows. */
+const sameFile = (v: unknown, path: string | undefined): boolean => !!path && typeof v === "string" && v.trim() === path;
+
+/** The machine a file an action named is on, as the device's copy knows its nodes and places; null: the thread's own. */
+function actionNode(t: ActionFileTarget): string | null {
+  return resolveActionNode(t, {
+    nodes: (() => {
+      try {
+        return (the().list({ kind: "node" }) ?? []).map((id) => the().row("node", id)).filter((r): r is Row => !!r);
+      } catch {
+        return [];
+      }
+    })(),
+    place: (id) => {
+      try {
+        return the().row("place", id);
+      } catch {
+        return null;
+      }
+    },
+  });
+}
+
+/**
+ * Opens the file an action read or wrote (2.5, `openThreadFile`): a picture, a recording, a film or a PDF in the
+ * Deliverable Overlay over the thread, its notes on the thread's draft when it takes messages; anything else in Files,
+ * or beside the thread when its machine or folder is not known.
+ */
+function openActionFile(thread: string, target: ActionFileTarget, messageable: boolean): Promise<void> {
+  const node = actionNode(target);
+  return openThreadFile(thread, target.path, messageable, node ? { node } : {});
+}
+
+/** Said when a line's file can't be placed: never a press that does nothing. */
+const couldNotOpen = (file: string) => toast({ text: `Couldn't open ${file}`, tone: "fault" });
+
+/**
+ * A line's file, as a chip of its own beside its verb: pressed, it opens the file; the rest of the line still opens
+ * the line. Its open mark is always drawn (a finger has no hover to find it); a press that waits on the hub over
+ * 150ms turns it to a spinner. A second press while the first is on its way does nothing.
+ */
+function FileChip(props: { file: string; onOpen: () => Promise<void> | void }): JSX.Element {
+  const [busy, setBusy] = createSignal(false);
+  let going = false;
+  let alive = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    alive = false;
+    clearTimeout(timer);
+  });
+  const press = async (e: MouseEvent) => {
+    // The line's own press is the row's: this one is the file's alone.
+    e.stopPropagation();
+    if (going) return;
+    going = true;
+    timer = setTimeout(() => alive && setBusy(true), 150);
+    try {
+      await props.onOpen();
+    } catch {
+      // Said by the opener: nothing more here.
+    } finally {
+      clearTimeout(timer);
+      going = false;
+      if (alive) setBusy(false);
+    }
+  };
+  return (
+    <button type="button" class="alf" aria-label={`Open ${props.file}`} title={`Open ${props.file}`} aria-busy={busy() ? "true" : undefined} onClick={press}>
+      <span class="alft">{props.file}</span>
+      <span class="alfi" aria-hidden="true">
+        <Show when={busy()} fallback={<Ic i="i-open" />}>
+          <span class="run mv">
+            <i />
+          </span>
+        </Show>
+      </span>
+    </button>
+  );
+}
+
+/** An opened line's file, its whole path, as a bar that opens it. */
+function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; onOpen: () => void }): JSX.Element {
+  return (
+    <button type="button" class="ald-file" aria-label={`Open ${props.target.path}`} title={props.target.path} onClick={() => props.onOpen()}>
+      <Ic i={fileKindIcon(props.target.path, props.kind)} class="ic ald-fi" />
+      <span class="ald-fp">{props.target.path}</span>
+      <span class="ald-fo">
+        Open
+        <Ic i="i-open" />
+      </span>
+    </button>
+  );
+}
+
+/** The files a patch of several changed, each a chip that opens it (HM-17 P2-5), where its `paths` were a list. */
+function PatchFiles(props: { thread: string; targets: ActionFileTarget[]; messageable: boolean }): JSX.Element {
+  return (
+    <div class="ald-files">
+      <span class="ald-h">Files</span>
+      <div class="ald-chips">
+        {/* Keyed by path: read again every RUN_REFRESH_MS in RunStep, each chip keeps its node, focus, and in-flight guard. */}
+        <For each={props.targets} keyed={(t) => t.path}>
+          {(t) => <FileChip file={t().path} onOpen={() => openActionFile(props.thread, t(), props.messageable)} />}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What an action did, opened in place: how it ended (why it failed first, apart from what it printed), what it was
+ * given (its command or file, then its other fields) and what it returned, laid out and cut to a screen with the
+ * rest a tap away.
+ */
+function ActionBody(props: { item: WorkItem; detail: ActionDetail | null | undefined; failed: boolean; agent?: SubagentRun; id: string; thread: string; parts?: FileActionParts | null; messageable?: boolean }): JSX.Element {
+  const [all, setAll] = createSignal(false);
+  const d = () => props.detail;
+  // The file a line that read or wrote one names, from what it was given: a bar that opens it, in place of its path.
+  const target = createMemo(() => {
+    const p = props.parts;
+    const t = p ? fileTargetOfInput(d()?.input, p) : null;
+    return p && t ? { ...t, kind: p.kind } : null;
+  });
+  const isFailed = () => props.item.state === "failed";
+  const running = () => props.item.state === "running";
+  // A plain action's own line is its title: a `description` that only says it again is no field.
+  // Its own thread's folder as `cwd` says nothing; another's, or a worktree, says where it ran.
+  // A Code Mode script drawn as one line (no trace of its calls, or the line that says it failed): its source as code,
+  // its output without the wrapper.
+  const script = () => !props.agent && isCodeModeCall(props.item.toolId, { input: d()?.input, innerTools: props.item.innerTools, innerCalls: props.item.innerCalls });
+  const given = createMemo(() => givenOf(d()?.input, !!props.agent, props.agent ? props.agent.task : props.item.text, props.thread, props.agent ? undefined : props.item.toolId));
+  // A patch of several files: each a chip of its own, in place of its `paths` as a list (HM-17 P2-5).
+  const patchTargets = createMemo(() => (target() ? [] : fileTargetsOfInput(d()?.input)));
+  // What it was given, less what the file bar or the chips already say (a call's `path`, `file_path` or `paths`).
+  const fields = createMemo(() => given().fields.filter((f) => !sameFile(f[1], target()?.path) && !(patchTargets().length > 0 && f[0] === "paths")));
+  const out = createMemo(() => shownOutput(script() ? stripScriptWrapper(str(d()?.output)) : str(d()?.output)));
+  const reason = createMemo(() => (isFailed() ? failReason(d()) : ""));
+  // Its reason is the whole of what it returned: said once, as the reason.
+  const rest = createMemo(() => (out() && out().trim() !== reason() ? out() : ""));
+  const shown = createMemo(() => (all() ? { text: rest(), lines: 0, cut: false } : outputClip(rest(), given().code || isFailed())));
+  const exit = () => (typeof d()?.exit_code === "number" ? (d()!.exit_code as number) : null);
+  const status = () => {
+    if (running()) return props.agent ? "Working" : "Running";
+    if (d()?.closed_by_node && !isFailed()) return "Ended with its turn";
+    return exit() !== null && exit() !== 0 ? `Done, exit code ${exit()}` : "Done";
+  };
+  return (
+    <div class="ald" id={props.id}>
+      {/* When it ran, in words, at once: it needs nothing the hub is asked for, and a touch has no hover to show it. */}
+      <Show when={spanTitle(props.item.at, props.item.end, running(), now())}>
+        {(when) => (
+          <p class="ald-at num">
+            <time datetime={isoTime(props.item.at)}>{when()}</time>
+          </p>
+        )}
+      </Show>
+      <Show when={d() !== undefined || props.failed} fallback={<p class="ald-w" aria-busy="true" />}>
+        <Show when={!props.failed} fallback={<p class="ald-n">Couldn't load this</p>}>
+          <Show
+            when={isFailed()}
+            fallback={
+              <p class="ald-s">{status()}</p>
+            }
+          >
+            <div class="ald-err">
+              <Ic i="i-fault" class="ic s" />
+              <div>
+                <b>{exit() !== null && exit() !== 0 ? `Failed, exit code ${exit()}` : "Failed"}</b>
+                <Show when={reason()}>
+                  <p>{reason()}</p>
+                </Show>
+              </div>
+            </div>
+          </Show>
+          <Show when={target()}>
+            {(t) => <FileBar target={t()} kind={t().kind} onOpen={() => void openActionFile(props.thread, t(), props.messageable !== false)} />}
+          </Show>
+          <Show when={patchTargets().length > 0}>
+            <PatchFiles thread={props.thread} targets={patchTargets()} messageable={props.messageable !== false} />
+          </Show>
+          <Show when={given().lead && !(target() && given().lead.trim() === target()!.path)}>
+            <Show when={given().script} fallback={
+              <Show when={given().code} fallback={<p class="ald-lead">{given().lead}</p>}>
+                <pre class="ald-cmd">
+                  <code>{given().lead}</code>
+                </pre>
+              </Show>
+            }>
+              <ScriptSource source={given().lead} id={`${props.id}-src`} />
+            </Show>
+          </Show>
+          <Show when={fields().length > 0}>
+            <dl class="ald-in">
+              {/* Keyed by the field's name: read again as it runs, a field keeps its node and what was selected in it. */}
+              <For each={fields()} keyed={fieldKey}>
+                {(f) => (
+                  <div>
+                    <Show when={f()[0]}>
+                      <dt>{fieldName(f()[0])}</dt>
+                    </Show>
+                    <dd>{shownValue(f()[1])}</dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          </Show>
+          <Show when={rest()}>
+            <div class="ald-out">
+              <span class="ald-h">{props.agent ? "Result" : "Output"}</span>
+              <pre class="ald-o">{shown().text}</pre>
+              <Show when={shown().cut || all()}>
+                <button type="button" class="lk ald-all" aria-expanded={all() ? "true" : "false"} onClick={() => setAll(!all())}>
+                  {all() ? "Show less" : `Show all ${shown().lines} lines`}
+                </button>
+              </Show>
+            </div>
+          </Show>
+          <Show when={!given().lead && !fields().length && !target() && !patchTargets().length && !rest() && !isFailed() && !running()}>
+            <p class="ald-n">Nothing returned</p>
+          </Show>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * A Code Mode script's source (`code`, `script` or `source`), as code: its first lines, and the rest a tap away
+ * ("Show all N lines"), never a table of what it was given.
+ */
+function ScriptSource(props: { source: string; id: string }): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  const shown = createMemo(() => scriptClip(props.source, open()));
+  // Longer than its fold: the one case with a control.
+  const long = createMemo(() => scriptClip(props.source, false).cut);
+  return (
+    <div class="ald-src">
+      <pre class="ald-cmd ald-script" id={props.id} data-open={open() ? "" : undefined}>
+        <code>{shown().text}</code>
+      </pre>
+      <Show when={long()}>
+        <button type="button" class="lk ald-all" aria-expanded={open() ? "true" : "false"} aria-controls={props.id} onClick={() => setOpen(!open())}>
+          {open() ? "Show less" : `Show all ${shown().lines} lines`}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * What a creating call made or named (an outcome filed, a task, a thread, a page, an ask), as chips under its line:
+ * read once it has returned, and only the ones that resolve are drawn. A Code Mode script's are what its entry says
+ * its inner calls made (`createdEntities`), drawn at once; a script that called a creating tool and said none is read
+ * from its detail's trace once it has returned.
+ */
+function Made(props: { thread: string; item: WorkItem }): JSX.Element {
+  const script = () => props.item.kind === "action" && isCodeModeCall(props.item.toolId, props.item);
+  // Plain words, so a piece streamed in with the same ids draws the same chips (never mounted again).
+  const saidKey = createMemo(() => (props.item.kind === "action" ? (props.item.createdEntities ?? []).join(" ") : ""));
+  const said = createMemo(() => madeIds(saidKey() ? saidKey().split(" ") : []));
+  // By its tool id first: a narrated line ("Filed task …") names no tool; an older one is read by its words.
+  const tool = () => {
+    if (props.item.kind !== "action") return null;
+    if (script()) return creatingInside(props.item.innerTools);
+    return creatingTool(props.item.text, props.item.toolId);
+  };
+  const [ids, setIds] = createSignal<FoundId[]>([]);
+  // Keyed by plain words, held in a memo: each streamed piece brings a new item object, and an effect never compares
+  // (engineering/solid-2-ui-hazards §1), so a bare getter would read the detail again from the hub for every piece.
+  // A call a script made (`codeModeStepId`) reads the script's detail and its own call in it (`stepDetailOf`).
+  const readKey = createMemo(() => `${tool() ?? ""}|${props.item.state ?? ""}|${props.item.seq ?? ""}|${script() ? "s" : ""}|${saidKey() ? "said" : ""}|${props.item.codeModeStepId ?? ""}`);
+  createEffect(
+    readKey,
+    (key) => {
+      const [t, state, seqWords, inside, given, stepId] = key.split("|") as [string, string, string, string, string, string];
+      const seq = seqWords === "" ? undefined : Number(seqWords);
+      if (!t || given || seq === undefined || state === "running" || state === "failed") return;
+      const made = t as CreatingTool;
+      let live = true;
+      the()
+        .detail(props.thread, seq)
+        .then((d) => {
+          if (!live) return;
+          const whole = d as ActionDetail | null;
+          if (inside) return void setIds(createdInScript(readCodeModeCalls(whole?.code_mode_calls), str(whole?.output), props.item.innerTools, 4, props.thread));
+          const detail = stepId ? stepDetailOf(whole, { codeModeStepId: stepId, stepPath: props.item.stepPath, toolId: props.item.toolId }) : whole;
+          setIds(createdIds(made, str(detail?.output), detail?.input));
+        })
+        .catch(() => {});
+      return () => {
+        live = false;
+      };
+    },
+  );
+  // Never the thread itself: a creating call's answer may echo the thread that called it (`outcome_propose`).
+  const shown = createMemo(() => (said().length ? said() : ids()).filter((f) => f.id !== props.thread));
+  return (
+    <Show when={shown().length > 0}>
+      <span class="alx">
+        <For each={shown()}>{(f) => <EntityChip kind={f.kind} id={f.id} />}</For>
+      </span>
+    </Show>
+  );
+}
+
+/** How far a subagent has got, in words: its steps, and how many failed. */
+function stepsSaid(run: SubagentRun): string {
+  const steps = `${run.steps} ${run.steps === 1 ? "step" : "steps"}`;
+  return run.failed > 0 ? `${steps}, ${run.failed} failed` : steps;
+}
+
+/**
+ * A computer step opened in place (C1): when it ran, the app it acted in, why it failed in plain words, and its kept
+ * picture once the node sends one (`thumbnail_ref`, gap G9; it does not today).
+ */
+function CuaStepBody(props: { item: CuaItem; step: CuaItem["cua"]; id: string }): JSX.Element {
+  return (
+    <div class="ald cua-sd" id={props.id}>
+      <Show when={spanTitle(props.item.at, props.item.end, props.item.state === "running", now())}>
+        {(when) => (
+          <p class="ald-at num">
+            <time datetime={isoTime(props.item.at)}>{when()}</time>
+          </p>
+        )}
+      </Show>
+      <Show when={props.step.app}>
+        <p class="ald-s">{`In ${props.step.app}`}</p>
+      </Show>
+      <Show when={props.step.status === "failed" && props.step.error}>
+        <div class="ald-err">
+          <Ic i="i-fault" class="ic s" />
+          <div>
+            <b>Failed</b>
+            <p>{props.step.error}</p>
+          </div>
+        </div>
+      </Show>
+      <Show when={props.step.thumb}>{(src) => <img class="cua-thumb" src={src()} alt={props.step.summary} loading="lazy" />}</Show>
+    </div>
+  );
+}
+
+/**
+ * The member's own plugins, read from the catalog only once an action line needs one's icon (a custom plugin's, or a
+ * tool server a transcript from before named): one read for the app, shared with Settings, never one per line.
+ */
+let pluginRows: (() => PluginRow[]) | null = null;
+const pluginIconOf = (matches: (id: string) => boolean): string | undefined => {
+  pluginRows ??= usePlugins();
+  return pluginRows().find((p) => matches(p.id))?.iconSvg;
+};
+
+/** The icon of the integration an action used, when it has one to show (else the line keeps its own). */
+const integrationIconOf = (item: IconTarget) => resolveActionIntegrationIcon(item, pluginIconOf);
+
+/**
+ * One line of a turn's work, opened in place: an action shows its whole name, what it was given and what it returned
+ * (read from the hub when opened: they are kept beside the transcript, not in it); a thought shows all of itself. A
+ * subagent's line (`agent`) says its task, what it does now and how far it has got, as it works.
+ */
+function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; onOpen?: (open: boolean) => void; messageable?: boolean }): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  const id = `wd-${props.thread}-${props.item.key}`;
+  const isAction = () => props.item.kind === "action";
+  const thought = createMemo(() => titled(props.item.text));
+  const { detail: read, failed, load, ensure } = useDetail(
+    () => props.thread,
+    () => props.item,
+    open,
+  );
+  // A call a Code Mode script made reads as any action: the script's detail, projected to that call.
+  const detail = createMemo(() => (props.item.codeModeStepId ? stepDetailOf(read(), props.item) : read()));
+  const running = () => props.item.state === "running";
+  const bad = () => props.item.state === "failed";
+  // A computer step (C1): a work line with a laptop, opened for its kept picture and why it failed (no detail to read).
+  const step = () => (isCuaItem(props.item) ? props.item.cua : null);
+  // A line that read or wrote one file: its verb, and its file as a chip that opens it. Nothing is read for it until
+  // the chip is pressed.
+  const parts = createMemo(() => (isAction() && !props.agent && !step() ? fileActionParts({ ...props.item, text: shownLabel(props.item) }) : null));
+  const toggle = () => {
+    const next = !open();
+    setOpen(next);
+    props.onOpen?.(next);
+    if (next) load();
+  };
+  let alive = true;
+  onCleanup(() => (alive = false));
+  // The file is placed from what the action was given: the detail as held, or read once (shared with the drawer).
+  const openFile = async () => {
+    const p = parts();
+    if (!p) return;
+    let d: ActionDetail | null = null;
+    try {
+      d = await ensure();
+    } catch {
+      d = null;
+    }
+    if (!alive) return;
+    const projected = props.item.codeModeStepId ? stepDetailOf(d, props.item) : d;
+    // A script's call that kept nothing it was given (OpenCode's) is opened by the file its step named.
+    const t = fileTargetOfInput(projected?.input, p) ?? (props.item.stepPath ? { path: props.item.stepPath } : null);
+    if (!t) return void couldNotOpen(p.file);
+    await openActionFile(props.thread, t, props.messageable !== false);
+  };
+  // The integration it used, drawn in place of the plug (a line that is a subagent, a computer step or a file is not one).
+  const brand = createMemo(() => (isAction() && !props.agent && !step() && !parts() ? integrationIconOf(props.item) : null));
+  const mark = () => (
+    <span class="alc" aria-hidden="true">
+      <Show when={isAction()}>
+        <Switch fallback={<Ic i={props.agent ? "i-fork" : step() ? "i-laptop" : parts() ? fileKindIcon(parts()!.file, parts()!.kind) : categoryIcon(effectiveCategory(props.item))} />}>
+          <Match when={running()}>
+            <span class="run mv">
+              <i />
+            </span>
+          </Match>
+          <Match when={bad()}>
+            <Ic i="i-fault" class="ic flt" />
+          </Match>
+          <Match when={brand()}>{(def) => <IconGlyph def={def()} class="int-ic" />}</Match>
+        </Switch>
+      </Show>
+    </span>
+  );
+  return (
+    <li class={props.agent ? "al sa" : step() ? "al cua-al" : "al"} data-open={open() ? "" : undefined} data-state={isAction() ? props.item.state || undefined : undefined}>
+      <Show
+        when={parts()}
+        fallback={
+          <button type="button" class="alh" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
+            {mark()}
+            <span class="ax">
+              <span class={open() ? "alt" : "alt one"}>
+                <Show
+                  when={!isAction()}
+                  fallback={
+                    <Show when={props.agent} fallback={shownLabel(props.item)}>
+                      {(a) => (
+                        <>
+                          <b>{a().task || "Subagent"}</b>
+                          <Show when={a().last && (running() || !open())}>
+                            {" "}
+                            <span class="sal">{cleanActionLabel(a().last, running() ? "running" : "done")}</span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  }
+                >
+                  {/* A reasoning summary opens with its subject in bold: that is the line; its asterisks never show. */}
+                  <Show when={thought().title} fallback={<><b>Thought</b> <Inline text={open() ? "" : firstLine(thought().rest)} /></>}>
+                    {(t) => (
+                      <>
+                        <b>{t()}</b>
+                        <Show when={!open() && thought().rest}>
+                          {" "}
+                          <Inline text={firstLine(thought().rest)} />
+                        </Show>
+                      </>
+                    )}
+                  </Show>
+                </Show>
+              </span>
+            </span>
+            <Show when={bad()} fallback={<Show when={props.agent && props.agent.steps > 0}>{<span class="as num">{stepsSaid(props.agent!)}</span>}</Show>}>
+              <span class="as st bad">Failed</span>
+            </Show>
+            {/* Quiet until hovered, focused or opened; out of the button's name (the opened detail says it in words). */}
+            <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
+          </button>
+        }
+      >
+        {(p) => (
+          // One row, two presses and no button in a button: the verb's button is stretched over the whole row (its
+          // ::after), so a press anywhere but the file chip opens the line; the chip, raised over it, opens the file.
+          // A press that reaches the row itself (not the chip) opens the line too.
+          <div class="alh alh-file" onClick={(e) => !(e.target as Element | null)?.closest?.(".alf") && toggle()}>
+            <span class="ax">
+              <span class={open() ? "alt" : "alt one"}>
+                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={shownLabel(props.item)}>
+                  {mark()}
+                  <span class="alv">{p().verb}</span>
+                </button>{" "}
+                <FileChip file={p().file} onOpen={openFile} />
+              </span>
+            </span>
+            <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
+          </div>
+        )}
+      </Show>
+      <Show when={isAction() && !props.agent && !step()}>
+        <Made thread={props.thread} item={props.item} />
+      </Show>
+      <Show when={open() && !isAction() && thought().rest}>
+        <div class="ald alth" id={id}>
+          <Words text={thought().rest} />
+        </div>
+      </Show>
+      <Show when={open() && isAction()}>
+        <Show when={step()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
+          {(s) => <CuaStepBody item={props.item as CuaItem} id={id} step={s()} />}
+        </Show>
+      </Show>
+    </li>
+  );
+}
+
+/**
+ * A run of a turn's work, folded to its one line whenever the thread is opened, while the turn runs and after: the
+ * line keeps up as the run grows. Its line never says a failure, folded or opened: that is each failed action's own,
+ * seen once the run is opened. The reader opens it; opened, it stays open as lines stream in and after the turn ends,
+ * until they fold it again or leave the thread. Whether it is open is the pane's (`open`, `onToggle`), so a run drawn
+ * again after it was scrolled out of the virtual list keeps it.
+ * `end`: the line the live strip draws while it is still being written, left out here so it is drawn once.
+ */
+function Work(props: { block: Extract<Block, { kind: "work" }>; thread: string; live: boolean; end: string | null; open: boolean; onToggle: () => void; messageable?: boolean }): JSX.Element {
+  const listId = () => `wl-${props.thread}-${props.block.key}`;
+  // What it did in a line, and how it splits: the lines worth showing, and the harness's own plumbing.
+  const s = createMemo(() => summarizeWork(props.block.items));
+  const shown = createMemo(() => s().visible.filter((i) => i.key !== props.end));
+  const internal = () => s().internal;
+  // Plumbing alone: the run's own fold says "N internal steps" and opens to them, never a second fold inside.
+  const onlyInternal = () => s().visible.length === 0 && internal().length > 0;
+  // One action and nothing else: drawn as its own line, with no fold around it ("Ran 1 action" said nothing).
+  const single = () => s().visible.length === 1 && s().visible[0]!.kind === "action" && internal().length === 0;
+  const listed = () => (onlyInternal() ? internal() : shown());
+  // A lone line the reader opened stays open when the run grows into a fold: the fold opens with it (`carry`), and
+  // the list and its keyed lines stay mounted throughout, so the line keeps its drawer. Folding it again lets it go.
+  const [carry, setCarry] = createSignal(false);
+  const open = () => props.open || carry();
+  const toggle = () => {
+    if (carry()) {
+      setCarry(false);
+      if (props.open) props.onToggle();
+      return;
+    }
+    props.onToggle();
+  };
+  const [intOpen, setIntOpen] = createSignal(false);
+  const intId = () => `wli-${props.thread}-${props.block.key}`;
+  return (
+    // A live run whose one line is the live strip's has nothing of its own yet: no fold that opens nothing.
+    <Show when={!(props.live && listed().length === 0)}>
+      <div class={single() ? "btw btw-one" : "btw"} data-work={props.block.key} data-internal={onlyInternal() ? "" : undefined}>
+        <Show when={!single()}>
+          <div class="wkh">
+            <button type="button" class="fold wk num" aria-expanded={open() ? "true" : "false"} aria-controls={open() && listed().length > 0 ? listId() : undefined} onClick={toggle}>
+              <Ic i="i-chev" class="ic s chv" />
+              <span class="wkt">{s().line}</span>
+            </button>
+            <time class="rt num" datetime={isoDuration(props.block.to - props.block.from)} title={spanTitle(props.block.from, props.block.to, props.block.open && props.live, now())}>
+              {dur(props.block.to - props.block.from)}
+            </time>
+          </div>
+        </Show>
+        <Show when={(single() || open()) && listed().length > 0}>
+          <ul class={single() ? "wl wl-one" : "wl"} id={listId()}>
+            {/* Keyed by the action's block (a thought by its own): the items are read afresh with every piece that
+                streams in, an action's piece is replaced as it returns, and a line opened must stay open. */}
+            <For each={listed()} keyed={(x) => x.key}>
+              {(x) => <WorkLine item={x()} thread={props.thread} messageable={props.messageable} onOpen={(o) => single() && setCarry(o)} />}
+            </For>
+            {/* The harness's own plumbing, tucked at the foot of the run, folded until asked for. */}
+            <Show when={!single() && !onlyInternal() && internal().length > 0}>
+              <li class="al al-int" data-open={intOpen() ? "" : undefined}>
+                <button type="button" class="alh" aria-expanded={intOpen() ? "true" : "false"} aria-controls={intOpen() ? intId() : undefined} onClick={() => setIntOpen(!intOpen())}>
+                  <span class="alc" aria-hidden="true">
+                    <Ic i="i-chev" class="ic s chv" />
+                  </span>
+                  <span class="ax">
+                    <span class="alt one">{internalStepsWords(internal().length)}</span>
+                  </span>
+                </button>
+                <Show when={intOpen()}>
+                  <ul class="wl wl-int" id={intId()}>
+                    <For each={internal()} keyed={(x) => x.key}>
+                      {(x) => <WorkLine item={x()} thread={props.thread} messageable={props.messageable} />}
+                    </For>
+                  </ul>
+                </Show>
+              </li>
+            </Show>
+          </ul>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/**
+ * A subagent of the harness's own: its work card (SubagentCard), live from its start, never folded away, with the
+ * subagents it started, in its turn's harness's mark. "Open thread" opens its run as a thread at `…/in/<run>` (T8;
+ * `onInspect`, by the block's key and the run in its tree). What the reader opened in its tree is the pane's (`folds`).
+ */
+/** A sub-agent card's Open (or a nested row's): its block, and the run in its tree (null: the card's own). */
+type Inspecting = { key: string; target: string | null };
+
+function Subagent(props: { block: Extract<Block, { kind: "agent" }>; thread: string; harness: string | null; folds: Folds; onInspect: (open: Inspecting) => void; running: boolean }): JSX.Element {
+  return (
+    <HarnessSubagentCard
+      run={props.block.run}
+      item={props.block.item}
+      harness={props.harness}
+      onOpen={(target) => props.onInspect({ key: props.block.key, target })}
+      folds={props.folds}
+      scope={props.block.key}
+      mode={subagentMode(props.block.item, props.block.run, props.running, props.block.background)}
+    />
+  );
+}
+
+/** A helper this turn started: its work card (SubagentCard), with the threads it started in turn, to any depth. */
+function Helper(props: { block: Extract<Block, { kind: "helper" }>; folds: Folds; parent: Row | null | undefined; waitingByAction: boolean }): JSX.Element {
+  const t = useRow("thread", () => props.block.thread);
+  const role = useRow("role", () => str(t()?.role) || null);
+  // A thread made for another role is one the parent did not start as its helper (`parent.as`).
+  const made = () => !!t() && str((t()!.parent as Row | null | undefined)?.as) !== "helper" && !!str(t()!.role) && str(t()!.role) !== str(props.parent?.role) && role()?.project_role !== "hive";
+  const state = () => {
+    const r = t();
+    if (!r) return props.block.state;
+    if ((r.quiet as Row | null | undefined)?.stuck_at) return "stuck";
+    if (r.state === "queued") return "queued";
+    return runsNow(r) ? "running" : "done";
+  };
+  return (
+    <HelperCard
+      thread={props.block.thread}
+      state={props.block.state}
+      at={props.block.at}
+      end={props.block.end}
+      folds={props.folds}
+      scope={props.block.key}
+      made={made()}
+      mode={helperMode(props.block.thread, state(), props.parent, props.waitingByAction)}
+    />
+  );
+}
+
+/** An ask of this thread, off the list of open ones, whose card stays where it is. */
+function staysDrawn(id: string): boolean {
+  const r = the().row("ask", id);
+  // Its last answer can take it off the list of open asks a moment before its own row says so: a card that may still take
+  // a part answered late (a secret its answer unlocked) stays for that moment too, and then decides for itself.
+  return isDismissed(id) || (!!r && mayAnswerLate(r));
+}
+
+/**
+ * An ask a member dismissed (or is dismissing) while its thread is open: its card stays and repaints as dismissed. The
+ * copy lets a withdrawn ask go; its row, still read, or the dismissal on its way says which.
+ */
+function isDismissed(id: string): boolean {
+  const r = the().row("ask", id);
+  return isDismissingAsk(id) || !r || str(r.state) === "withdrawn";
+}
+
+/** A question for the member, in the flow: the ask card (`asks/AskCard.tsx`) on the one shell, with its mode word. */
+function AskInThread(props: { id: string; parent: Row | null | undefined; running: boolean; noDiscuss?: boolean }): JSX.Element {
+  const ask = useRow("ask", () => props.id);
+  // Its last title: the copy lets an answered ask go while its card still takes a part answered late (`AskCard`).
+  const title = createMemo((was: string = "") => str(ask()?.title) || was);
+  return (
+    <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={`Asked you: ${title()}`} scope={`ask:${props.id}`} class="mc-ask">
+      <AskCard id={props.id} inThread noDiscuss={props.noDiscuss} />
+    </MindCard>
+  );
+}
+
+/**
+ * A second opinion, on the shell: "Second opinion: {question}", its mode, and the card as it is (`ConsultCard`). While
+ * it runs, waited on or in the background, its foot has Pause (its session kept for a follow-up) and Stop.
+ */
+function Consult(props: { block: ConsultBlock; running: boolean; modelName?: string; renderAnswer?: (text: string) => JSX.Element }): JSX.Element {
+  // Made once and put in the foot only while it runs, so a press's rest is never lost to a redraw.
+  const controls = <ConsultControls block={props.block} modelName={props.modelName} send={send} onRefused={(words) => toast({ text: words, icon: "i-warn" })} />;
+  return (
+    <MindCard kind="consult" mode={consultMode(props.block, props.running)} label={`Second opinion: ${props.block.question}`} scope={props.block.key} actions={props.block.state === "running" ? controls : undefined}>
+      <ConsultCard block={props.block} modelName={props.modelName} renderAnswer={props.renderAnswer} inMindCard />
+    </MindCard>
+  );
+}
+
+/**
+ * A question between threads, on the shell: "Asked {thread}", or "{thread} asked" (never its words). Its question
+ * and answer drawn as the turn's words are, as a second opinion's answer is.
+ */
+function PeerAsk(props: {
+  block: PeerAskBlock;
+  parent: Row | null | undefined;
+  running: boolean;
+  renderQuestion?: (text: string) => JSX.Element;
+  renderAnswer?: (text: string) => JSX.Element;
+}): JSX.Element {
+  const peer = useRow("thread", () => props.block.peerThread || null);
+  const name = () => peerTitle(peer(), props.block.peerLabel, "another thread");
+  // Who asked whom, never the question's own words: its code and ids would reach a screen reader as backticks and raw ids.
+  const label = () => (props.block.direction === "incoming" ? `${name()} asked` : `Asked ${name()}`);
+  return (
+    <MindCard kind="peer" mode={peerMode(props.block, props.parent, props.running)} label={label()} scope={props.block.key}>
+      <PeerAskCard block={props.block} renderQuestion={props.renderQuestion} renderAnswer={props.renderAnswer} />
+    </MindCard>
+  );
+}
+
+/** A late reply to a question between threads: a card of its own, "Late reply", its answer drawn as the turn's words are. */
+function PeerAnswer(props: { block: PeerAnswerBlock; renderAnswer?: (text: string) => JSX.Element }): JSX.Element {
+  const peer = useRow("thread", () => props.block.peerThread || null);
+  return (
+    <MindCard kind="peer" mode={null} label={`Late reply from ${peerTitle(peer(), props.block.peerLabel, "another thread")}`} scope={props.block.key}>
+      <PeerAnswerCard block={props.block} renderAnswer={props.renderAnswer} />
+    </MindCard>
+  );
+}
+
+
+/**
+ * Each turn says the harness and model it ran on, as its start was written (the hub writes them into every start). A
+ * turn written before that names none: it ran on what the turn before it ran on, as far as is known; only a thread
+ * whose turns name nothing at all falls back to the thread's model now (`AgentTurn`).
+ */
+function withOwnModels(turns: Turn[]): Turn[] {
+  let harness: string | null = null;
+  let model: string | null = null;
+  for (const t of turns) {
+    if (t.kind !== "ag") continue;
+    if (t.harness) harness = t.harness;
+    else if (harness) t.harness = harness;
+    if (t.model) model = t.model;
+    else if (model) t.model = model;
+  }
+  return turns;
+}
+
+/**
+ * Where the thread's session began again in place: a quiet rule across the thread, its label at the centre (`Context
+ * cleared`, `Session rotated`). On hover or focus (a tap, where nothing hovers) the time it began takes the label's
+ * place, as a turn's header does; the full date is its title. Nothing to press: a context is cleared by the agent or
+ * its routine, never from here.
+ */
+function SessionDivider(props: { turn: Extract<Turn, { kind: "divider" }> }): JSX.Element {
+  const at = () => props.turn.at;
+  return (
+    // The rule is the separator, never focused; the time beside it, outside that role (a separator's children are
+    // presentational), is the tab stop and says the label and the full time once, its drawn words hidden from a reader.
+    <div class="tdiv" data-k={props.turn.key}>
+      <span class="tdiv-r" role="separator" aria-label={props.turn.label} />
+      <time
+        class="tdiv-l num"
+        tabindex="0"
+        datetime={at() > 0 ? isoTime(at()) : undefined}
+        aria-label={at() > 0 ? `${props.turn.label}, ${fullTime(at())}` : props.turn.label}
+        title={at() > 0 ? `${props.turn.label} · ${fullTime(at())}` : props.turn.label}
+      >
+        <span class="tdiv-a" aria-hidden="true">{props.turn.label}</span>
+        <Show when={at() > 0}>
+          <span class="tdiv-c" aria-hidden="true">{clock(at(), now())}</span>
+        </Show>
+      </time>
+      <span class="tdiv-r" aria-hidden="true" />
+    </div>
+  );
+}
+
+/** A block the turn's `Match` already told is words. */
+const textOf = (b: Block): Extract<Block, { kind: "text" }> => b as Extract<Block, { kind: "text" }>;
+
+function AgentTurn(props: {
+  turn: Extract<Turn, { kind: "ag" }>;
+  name: string;
+  thread: string;
+  harness: string | null;
+  model: string | null;
+  messageable: boolean;
+  tagged: Set<string>;
+  workOpen: (key: string) => boolean;
+  onToggleWork: (key: string) => void;
+  onInspect: (open: Inspecting) => void;
+  tellFailure: (ended: number | null) => boolean;
+  /** The thread's row, and whether a turn of it runs now: what each card's mode is read from (T3). */
+  row: Row | null | undefined;
+  /** A Home thread of the workspace's assistant (no project, no role): its turns wear the assistant's picture where one is set. */
+  assistant?: boolean;
+  running: boolean;
+  waitingByAction: boolean;
+  /** Opens a tool call's output (the job sheet), from its background line. */
+  onJob: (job: string, from: HTMLElement) => void;
+  /** Where Fork from here cuts the thread at a piece, when it may be forked; none where it may not. */
+  forkAt: ((upto: number) => ForkAt) | null;
+  /** The access request a call of `integration_request_access` made, by the call's block (Integrations 8.2). */
+  requestAt: (key: string) => string | undefined;
+  /** The files this turn made or last changed, drawn after its blocks (deliverablePlacement.ts), and the pane's width. */
+  deliverables?: readonly PlacedDeliverable[];
+  host?: () => number;
+}): JSX.Element {
+  const m = useModel();
+  // The cards' folds (a subagent's Details, a nested list's) are kept with the pane's open runs, by block key.
+  const folds: Folds = { isOpen: (key) => props.workOpen(key), toggle: (key) => props.onToggleWork(key) };
+  // A turn on a model the message before it tagged: the guest's key (its harness and model). A turn that ran on
+  // the thread's model of its day, before the member switched, is the thread's own: its own model's mark and name.
+  const guest = () => {
+    const h = props.turn.harness ?? props.harness;
+    const mo = props.turn.model;
+    if (!mo || !props.tagged.size) return null;
+    const words = modelWords(mo, m.models());
+    const isTagged = props.tagged.has(mo.toLowerCase()) || props.tagged.has(words.toLowerCase());
+    const other = mo !== props.model;
+    return isTagged && other ? normalizeRole(`${str(h)}-${words}`) || null : null;
+  };
+  const end = createMemo(() => liveEnd(props.turn));
+  const failure = createMemo(() => turnFailure(props.turn));
+  // A finished reply's own row: Copy its words, Fork from where its turn ended.
+  const words = createMemo(() => (props.turn.live ? "" : replyWords(props.turn)));
+  const forkHere = createMemo(() => {
+    const upto = replyForkPoint(props.turn);
+    return upto && props.forkAt ? props.forkAt(upto) : null;
+  });
+  return (
+    <article class="ag" data-k={props.turn.key}>
+      <h3 class={guest() ? "hd hd-g" : "hd"}>
+        <Show
+          when={guest()}
+          fallback={
+            // A Home thread's own turns are the assistant's: its picture where one is set, else the harness's mark.
+            props.assistant ? <AssistantAvatar size={28} fallback={<Pg harness={props.turn.harness ?? props.harness} />} /> : <Pg harness={props.turn.harness ?? props.harness} />
+          }
+        >
+          {/* Another model tagged into the thread: its own pal, small and in the turn's header, never following. */}
+          <span class="hd-pal" aria-hidden="true">
+            <StaticAvatar role="model" handle={guest()!} harness={props.turn.harness ?? props.harness} size={28} facing="right" edge />
+          </span>
+        </Show>
+        {props.name} <span class="role">{modelWords(props.turn.model ?? props.model, m.models())}</span>
+        {/* How long ago; on hover or focus (a tap, where nothing hovers) the exact time it ended, in the same place. */}
+        <time class="rt num ts hdt" tabindex="0" datetime={isoTime(props.turn.end)} title={fullTime(props.turn.end)}>
+          <span class="hdt-a" aria-hidden="true">
+            {ago(props.turn.end)}
+          </span>
+          <span class="hdt-c">{clock(props.turn.end, now())}</span>
+        </time>
+        {/* Only a turn with words to read: one of cards or work alone (a question to a resting thread) has none. */}
+        <Show when={!props.turn.live && spoken(props.turn).trim().length > 0}>
+          <PlayAloud text={() => spoken(props.turn)} thread={props.thread} />
+        </Show>
+      </h3>
+      <For each={props.turn.blocks} keyed={(b) => b.key}>
+        {(b) => (
+          <Switch>
+            <Match when={b().kind === "text"}>
+              {/* One box for the words and their time: the time sits in the gap under it, never a row of the turn's own. */}
+              <div class="txb" data-b={b().key}>
+                <Reply text={textOf(b()).text} live={props.turn.live && textOf(b()).open} id={`${props.turn.key}-${b().key}`} thread={props.thread} messageable={props.messageable} />
+                {/* Every finished run of words says when it was said, quiet until hovered: the turn's last and only
+                    words too, whose header may be scrolled away. Words still being written wait until they end. */}
+                <Show when={!textOf(b()).open}>
+                  <Stamp at={knownAt(textOf(b()).at) ? textOf(b()).at : props.turn.end} class="txs" />
+                </Show>
+              </div>
+            </Match>
+            {/* Every run of work stays drawn while the turn runs, its last one too: the live strip draws only the line
+                still being written, never the run (liveEnd). */}
+            <Match when={b().kind === "work"}>
+              <Work
+                block={b() as Extract<Block, { kind: "work" }>}
+                thread={props.thread}
+                live={props.turn.live}
+                end={end()?.block === b().key ? end()!.item : null}
+                open={props.workOpen(b().key)}
+                onToggle={() => props.onToggleWork(b().key)}
+                messageable={props.messageable}
+              />
+            </Match>
+            <Match when={b().kind === "agent"}>
+              <Subagent block={b() as Extract<Block, { kind: "agent" }>} thread={props.thread} harness={props.turn.harness ?? props.harness} folds={folds} onInspect={props.onInspect} running={props.running} />
+            </Match>
+            <Match when={b().kind === "helper"}>
+              <Helper block={b() as Extract<Block, { kind: "helper" }>} folds={folds} parent={props.row} waitingByAction={props.waitingByAction} />
+            </Match>
+            <Match when={b().kind === "ask"}>
+              <AskInThread id={(b() as Extract<Block, { kind: "ask" }>).ask} parent={props.row} running={props.running} />
+            </Match>
+            {/* A second opinion and a question between threads, on the MindCard shell. */}
+            <Match when={b().kind === "consult"}>
+              {/* The model named as the workspace lists it, its answer drawn as the turn's words are. */}
+              <Consult
+                block={b() as Extract<Block, { kind: "consult" }>}
+                running={props.running}
+                modelName={listedModel((b() as ConsultBlock).model, m.models())}
+                renderAnswer={(text) => <Reply text={text} live={false} id={untrack(() => `${props.turn.key}-${b().key}`)} thread={props.thread} messageable={props.messageable} />}
+              />
+            </Match>
+            {/* Its question and answer drawn as the turn's words are: code as code, ids as live chips. */}
+            <Match when={b().kind === "peer_ask"}>
+              <PeerAsk
+                block={b() as Extract<Block, { kind: "peer_ask" }>}
+                parent={props.row}
+                running={props.running}
+                renderQuestion={(text) => <Reply text={text} live={false} id={untrack(() => `${props.turn.key}-${b().key}-q`)} thread={props.thread} messageable={props.messageable} />}
+                renderAnswer={(text) => <Reply text={text} live={false} id={untrack(() => `${props.turn.key}-${b().key}-a`)} thread={props.thread} messageable={props.messageable} />}
+              />
+            </Match>
+            <Match when={b().kind === "peer_answer"}>
+              <PeerAnswer
+                block={b() as Extract<Block, { kind: "peer_answer" }>}
+                renderAnswer={(text) => <Reply text={text} live={false} id={untrack(() => `${props.turn.key}-${b().key}-a`)} thread={props.thread} messageable={props.messageable} />}
+              />
+            </Match>
+            <Match when={b().kind === "background"}>
+              <BackgroundLine block={b() as Extract<Block, { kind: "background" }>} onOpen={props.onJob} />
+            </Match>
+            <Match when={b().kind === "discussion"}>
+              <DiscussionLine block={b() as Extract<Block, { kind: "discussion" }>} />
+            </Match>
+            <Match when={b().kind === "changes"}>
+              <Changes summary={(b() as Extract<Block, { kind: "changes" }>).summary} point={(b() as Extract<Block, { kind: "changes" }>).point} thread={props.thread} messageable={props.messageable} />
+            </Match>
+            <Match when={b().kind === "note"}>
+              <p class="tnote" role="note">{(b() as Extract<Block, { kind: "note" }>).text}</p>
+            </Match>
+            <Match when={b().kind === "compaction"}>
+              <CompactionRow block={b() as Extract<Block, { kind: "compaction" }>} />
+            </Match>
+            {/* An integration an agent suggests, and a request for one its place cannot use (Integrations 8.1, 8.2). */}
+            <Match when={b().kind === "integration_suggest"}>
+              <ThreadSuggestCard block={b() as Extract<Block, { kind: "integration_suggest" }>} thread={props.thread} row={props.row} />
+            </Match>
+            <Match when={b().kind === "integration_request" && props.requestAt(b().key)}>
+              {(id) => <AccessRequestCard id={id()} />}
+            </Match>
+          </Switch>
+        )}
+      </For>
+      {/* The files the turn made or changed, as living cards where it made them (DELIVERABLES_UNIFIED_SPEC 9.1, 11.1). */}
+      <TurnDeliverables thread={props.thread} placed={props.deliverables} host={props.host} />
+      {/* Why the turn failed, after whatever it said first: the line, then its error as it came behind Details. */}
+      <Show when={failure()}>
+        {(f) => {
+          // Told at once only when it failed while the reader had the thread open, and only once (failureNews.ts):
+          // asked as the notice is drawn, so a turn that began and failed in one push is told too.
+          // Said by the app's announcer, never by an alert here: the notice holds a control (Error details), and a control
+          // in a live region is never made inert behind a modal, nor is the pane that holds it.
+          const told = untrack(() => props.tellFailure(props.turn.ended));
+          if (told) untrack(() => announce([f().head, f().reason].filter(Boolean).join(". "), { urgent: true }));
+          return (
+            <div class="tfail" data-told={told ? "" : undefined}>
+              <Ic i="i-fault" class="ic s" />
+              <div class="tfail-b">
+                <b>{f().head}</b>
+                <Show when={f().reason}>
+                  <p>{f().reason}</p>
+                </Show>
+                <Show when={f().detail}>
+                  <details class="tfail-d">
+                    {/* Named by what failed, so several failed turns' disclosures are told apart by ear. */}
+                    <summary aria-label={`Error details: ${f().reason || f().head}`}>Error details</summary>
+                    <pre class="tfail-o">{f().detail}</pre>
+                  </details>
+                </Show>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
+      <Show when={!props.turn.live && !failure() && (words().length > 0 || forkHere())}>
+        <ReplyActions words={words} fork={forkHere()} />
+      </Show>
+    </article>
+  );
+}
+
+/** What Play reads of a turn: its words, without the blocks the app draws. */
+function spoken(turn: Extract<Turn, { kind: "ag" }>): string {
+  return turn.blocks
+    .filter((b): b is Extract<Block, { kind: "text" }> => b.kind === "text")
+    .map((b) => b.text)
+    .join("\n\n");
+}
+
+/**
+ * The live end of a running turn: the thought as it arrives, and the action that runs, with Stop. `stop`: the
+ * thread has no composer (a task, a helper, a routine's run), so its Stop is here while it thinks or writes too.
+ * `stopping`: Stop was pressed on this turn and its interrupt is on the way: "Stopping" where it said "Thinking", or on
+ * a Stop that stands alone, and every Stop rests.
+ */
+/** What the live end says while a turn's cloud sandbox is made or woken (`Thread.sandbox_status`), before it streams. */
+export const SANDBOX_WORDS: Record<string, string> = { starting: "Starting cloud sandbox", waking: "Waking cloud sandbox" };
+
+/** The id for a quiet row's words, opened under it: safe for a queued row's key too (`qy-told:01HUB`). */
+const sysBodyId = (thread: string, key: string) => `sy-${idPart(thread)}-${idPart(key)}`;
+
+/** Whether a message has anything to open: words, or files. One with neither is a row that does not open. */
+const hasBody = (turn: { text: string; files?: SentFile[] }) => turn.text.trim().length > 0 || (turn.files?.length ?? 0) > 0;
+
+/** A queued inline row's own way off the queue (`onRemove`): a quiet button beside its line, never inside its fold. */
+function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
+  return (
+    <Show when={!!props.onRemove}>
+      <button
+        type="button"
+        class="ib sys-go"
+        aria-label="Remove from queue"
+        title="Remove from queue"
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onRemove?.();
+        }}
+      >
+        <Ic i="i-x" class="ic s" />
+      </button>
+    </Show>
+  );
+}
+
+/**
+ * A message the hub or the record wrote to the thread (a check-in, an answer to an ask, a wake, a turn taken up again),
+ * or one the thread sent itself ("Sent by this thread"): a quiet row inline where it came, folded to its one line, its
+ * words, tags and files a tap away. Never the member's bubble, never edited.
+ */
+function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
+  const body = () => sysBodyId(props.thread, props.turn.key);
+  const opens = () => hasBody(props.turn);
+  // The row's heading says the line (T5): "System message: Scheduled wake fired", or no more than "System message";
+  // one still waiting for a later turn says so first ("Queued system message: …").
+  const heading = () => (props.waiting ? `Queued ${sysHeading(props.turn.summary).replace(/^S/, "s")}` : sysHeading(props.turn.summary));
+  return (
+    <div class="sys act" data-k={props.queued ? undefined : props.turn.key} data-q={props.queued ? props.turn.key : undefined} data-q-wait={props.waiting ? "" : undefined} data-open={props.open && opens() ? "" : undefined}>
+      <h3 class="sr">{heading()}</h3>
+      <div class="sys-h">
+        <Show
+          when={opens()}
+          fallback={
+            <span class="sys-btn sys-still">
+              <Ic i="i-pulse" class="ic s act-i" />
+              <span class="sys-sum">{props.turn.summary}</span>
+              <Stamp at={props.turn.at} class="sys-ts" />
+            </span>
+          }
+        >
+          <button type="button" class="fold sys-btn" aria-label={heading()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
+            <Ic i="i-pulse" class="ic s act-i" />
+            <span class="sys-sum">{props.turn.summary}</span>
+            <span class="sys-at" id={`${body()}-at`}>
+              <Stamp at={props.turn.at} class="sys-ts" />
+            </span>
+          </button>
+        </Show>
+        <RemoveQueued onRemove={props.onRemove} />
+        {/* The row ends on its chevron in the agent row's own slot, after the Remove, so the two line up (and it stays
+            at the row's end where the time hides). */}
+        <Show when={opens()}>
+          <span class="act-c sys-chv" aria-hidden="true" onClick={() => props.onToggle()}>
+            <Ic i="i-chev" class="ic s chv" />
+          </span>
+        </Show>
+      </div>
+      <Show when={props.open && opens()}>
+        <div class="sys-body" id={body()}>
+          {/* Its words as a message's are read (`Said`); its `pill-attached` block is chips under the words only where
+              `thread.send_attached` wrote it (a Page's, a routine's, the hub's, this thread's own: `attached`, #44299 N6),
+              anywhere else its words, drawn as written. Files after the words, as in another thread's row. */}
+          <Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={props.turn.attached === true} allowDictated={false} files={props.turn.files} filesLast />
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * Ids in a line taken out, its markdown marks too, and its spaces made one: what a folded row may show of a message's
+ * words. An underscore is a mark only where it opens or closes words ("_this_"); inside one ("network_tag") it stays.
+ */
+const RAW_IDS = new RegExp(RAW_ID.source, "g");
+const MD_UNDERSCORE = /(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu;
+/**
+ * An agent's message as its folded row reads it: its words, its block read off only where it may carry one
+ * (`allowAttached`, `mayCarryAttached`: never an agent's plain `thread.send`, whose block is its words). An agent's
+ * words carry no dictation signature (`mayCarryDictated`): one in them is read as written.
+ */
+const previewOf = (text: string, allowAttached = true) => {
+  const words = withoutCitations((allowAttached ? readAttached(text)?.words : undefined) ?? text);
+  return firstLine(words.replace(RAW_IDS, " ").replace(/[`*#>]+/g, " ").replace(MD_UNDERSCORE, "$1 ")).replace(/\s+/g, " ").trim();
+};
+
+/**
+ * A message another agent's thread sent this one: a quiet row inline as the hub's own are, tagged as an agent's and
+ * named by the thread it came from (its title, else its role's name; never its id), with its first line while folded.
+ * Its words open under it; the thread it came from opens from its own button, which never folds the row, and which is
+ * not drawn once that thread is known to be gone.
+ */
+function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
+  const sender = useRow("thread", () => props.turn.senderThread || null);
+  const role = useRow("role", () => str(sender()?.role) || null);
+  const title = () => {
+    const t = str(sender()?.title).replace(/\s+/g, " ").trim();
+    // Never an id: a title that is only one (a thread not named yet) reads as unnamed.
+    return t && !RAW_ID.test(t) ? t : "";
+  };
+  const roleName = () => cap(str(role()?.name).trim());
+  const known = () => title() || roleName();
+  // The name leads (T5): its title, else its role, else "Agent".
+  const name = () => known() || "Agent";
+  // The tag after it: the role where the title is known and does not say it already; "Agent" where a name is known and
+  // no role is told beside it; none where neither is known.
+  const shownRole = () => {
+    if (!known()) return "";
+    if (title() && roleName() && !title().toLowerCase().includes(roleName().toLowerCase())) return roleName();
+    return "Agent";
+  };
+  // One still waiting for a later turn says so first ("Queued agent message from …").
+  const said = () => `${props.waiting ? "Queued agent message" : "Agent message"}${known() ? ` from ${known()}` : ""}`;
+  // A peer's answer that came back as a message: its words alone, drawn as an agent's reply (never the framing the
+  // agent is told, with the question's id); any other message an agent sent is drawn as it was.
+  const peer = createMemo(() => parseQueuedPeerAnswer(props.turn.text));
+  // Whether its block is the hub's (`mayCarryAttached`): an agent's plain `thread.send` (`attached: false`) carries none,
+  // so a forged `pill-attached` in it is drawn, and previewed, as its words.
+  const attachable = () => mayCarryAttached(props.turn);
+  const preview = createMemo(() => previewOf(peer()?.body ?? props.turn.text, attachable()));
+  const opens = () => hasBody(props.turn);
+  const body = () => sysBodyId(props.thread, props.turn.key);
+  // Its project once the row is in; before (or for a row this device cannot see) the one the reader is in.
+  // A link in the thread: a jump across the app: Back returns to this thread (the sidebar's on a desktop, #38479).
+  const openSender = () => goPlace({ project: sender() ? str(sender()!.project) || null : place().project, screen: { kind: "thread", id: props.turn.senderThread } }, { via: "jump" });
+  const head = () => (
+    <>
+      <Ic i="i-users" class="ic s act-i" />
+      <span class="sys-who">{name()}</span>
+      <Show when={shownRole()}>
+        <span class="sys-tag">{shownRole()}</span>
+      </Show>
+    </>
+  );
+  const go = () => (known() ? `Open ${known()}` : "Open thread");
+  return (
+    <div class="sys sys-ag act" data-k={props.queued ? undefined : props.turn.key} data-q={props.queued ? props.turn.key : undefined} data-q-wait={props.waiting ? "" : undefined} data-open={props.open && opens() ? "" : undefined}>
+      <h3 class="sr">{said()}</h3>
+      <div class="sys-h">
+        <Show
+          when={opens()}
+          fallback={
+            <span class="sys-btn sys-still">
+              {head()}
+              <Stamp at={props.turn.at} class="sys-ts" />
+            </span>
+          }
+        >
+          <button type="button" class="fold sys-btn" aria-label={said()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
+            {head()}
+            <Show when={!props.open && preview()}>
+              <span class="sys-pv">{preview()}</span>
+            </Show>
+            <span class="sys-at" id={`${body()}-at`}>
+              <Stamp at={props.turn.at} class="sys-ts" />
+            </span>
+          </button>
+        </Show>
+        <Show when={sender() !== null}>
+          <button
+            type="button"
+            class="ib sys-go"
+            aria-label={go()}
+            title={go()}
+            onClick={(e) => {
+              e.stopPropagation();
+              openSender();
+            }}
+          >
+            <Ic i="i-go" class="ic s" />
+          </button>
+        </Show>
+        <RemoveQueued onRemove={props.onRemove} />
+        {/* The row ends on its chevron, the fold's own (a press on it folds the row as the line does). */}
+        <Show when={opens()}>
+          <span class="act-c sys-chv" aria-hidden="true" onClick={() => props.onToggle()}>
+            <Ic i="i-chev" class="ic s chv" />
+          </span>
+        </Show>
+      </div>
+      <Show when={props.open && opens()}>
+        <div class="sys-body" id={body()}>
+          <Show when={peer()} fallback={<Said text={props.turn.text} mentions={props.turn.mentions} thread={props.thread} messageable={props.messageable} allowAttached={attachable()} allowDictated={false} files={props.turn.files} filesLast />}>
+            {(p) => (
+              <>
+                <Reply text={p().body} live={false} id={body()} thread={props.thread} messageable={props.messageable} />
+                <SentFiles files={props.turn.files ?? []} thread={props.thread} messageable={props.messageable} />
+              </>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function Live(props: {
+  thread: string;
+  turn: Extract<Turn, { kind: "ag" }> | undefined;
+  running: boolean;
+  sandbox?: string;
+  leaseWait?: LeaseWaitInfo | null;
+  stop?: boolean;
+  stopping: boolean;
+  onStop: () => void;
+}): JSX.Element {
+  // What the turn does now is its last block that says so (`lastActive`): a quiet line laid after it is passed over.
+  const work = createMemo(() => {
+    const t = props.turn;
+    const last = t?.live ? lastActive(t) : undefined;
+    return last?.kind === "work" ? last : undefined;
+  });
+  // Its last line worth showing: the harness's own plumbing is never the live end (it says Thinking, or the thought).
+  const lastShown = () => {
+    const items = work()?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) if (!isInternalAction(items[i])) return items[i];
+    return undefined;
+  };
+  const thought = () => {
+    const last = lastShown();
+    return last?.kind === "thought" ? last.text.split("\n").filter(Boolean).slice(-2) : [];
+  };
+  // A steer held for the action in progress ended the part above it, and nothing came after it yet: what still runs
+  // there is the live end, as it was before the steer was drawn.
+  const above = createMemo(() => (props.running ? runningAbove(props.turn) : null));
+  const action = () => {
+    const last = lastShown();
+    if (last?.kind === "action" && last.state === "running") return last;
+    const held = above();
+    return held?.kind === "action" ? held.item : undefined;
+  };
+  // A subagent at work is its own live line: no "Thinking" under it.
+  const agentWorks = () => {
+    const t = props.turn;
+    const last = t?.live ? lastActive(t) : undefined;
+    return (last?.kind === "agent" && last.item.state === "running") || above()?.kind === "agent";
+  };
+  // The hub holds it until its harness's account is leased (`Thread.lease_wait`), and nothing of the turn has come
+  // yet: said in place of Thinking, with when it asks again, gone the moment the turn streams, is handed on or Stop is
+  // pressed ("Stopping" wins).
+  const leaseHeld = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() ? (props.leaseWait ?? null) : null);
+  // Its cloud sandbox is being made or woken, and nothing of the turn has come yet: said calmly in place of Thinking,
+  // gone the moment the turn streams or the hub says the sandbox is ready. A lease wait comes first.
+  const readying = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() && !leaseHeld() ? (SANDBOX_WORDS[props.sandbox ?? ""] ?? "") : "");
+  return (
+    <Show when={props.running}>
+      <Show when={!leaseHeld()} fallback={<LeaseWait thread={props.thread} wait={leaseHeld()} stop={props.stop} stopping={props.stopping} onStop={props.onStop} />}>
+        <div class="live in">
+          {/* Stopped from the composer while a subagent works: "Stopping" over it, so the press shows here too. */}
+          <Show when={thought().length > 0 || (!action() && (!agentWorks() || (props.stopping && !props.stop)))}>
+            <p class="tk" data-sandbox={readying() ? props.sandbox : undefined}>
+              <Show when={readying()}>
+                <Ic i="i-cloud" class="ic s tk-i" />
+              </Show>
+              <span class="pls" role={readying() ? "status" : undefined}>
+                {props.stopping ? "Stopping" : readying() || "Thinking"}
+              </span>
+              <Show when={props.stop && !action()}>
+                <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
+                  Stop
+                </button>
+              </Show>
+            </p>
+          </Show>
+          {/* A thread with no composer has its Stop here alone: kept while its subagent works too. */}
+          <Show when={props.stop && agentWorks() && !thought().length}>
+            <p class="tk">
+              <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
+                {props.stopping ? "Stopping" : "Stop"}
+              </button>
+            </p>
+          </Show>
+          <Show when={thought().length > 0}>
+            <p class="tkl">
+              <For each={thought()}>
+                {(line) => (
+                  <span class="one">
+                    <Inline text={line.replace(/^#{1,6}\s+/, "")} />
+                  </span>
+                )}
+              </For>
+            </p>
+          </Show>
+          <Show when={action()}>
+            {(a) => (
+              <div class="arun">
+                <span class="run mv">
+                  <i />
+                </span>
+                <span class="one">{shownLabel(a())}</span>
+                <Span from={a().at} to={a().end} running class="aruns" />
+                {/* Its Stop only where the thread has no composer: one with a composer stops from there, a single Stop
+                    on screen; pressed there, "Stopping" says so here too, words and no second button. */}
+                <Show
+                  when={props.stop}
+                  fallback={
+                    <Show when={props.stopping}>
+                      <span class="q" role="status">
+                        Stopping
+                      </span>
+                    </Show>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="btn"
+                    aria-label={props.stopping ? `Stopping ${shownLabel(a())}` : `Stop ${shownLabel(a())}`}
+                    disabled={props.stopping}
+                    aria-busy={props.stopping ? "true" : undefined}
+                    onClick={() => props.onStop()}
+                  >
+                    {props.stopping ? "Stopping" : "Stop"}
+                  </button>
+                </Show>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </Show>
+  );
+}
+
+/** The thread's title as a field, in the title's place: its name selected; Enter or leaving it saves, Escape keeps it. */
+function TitleRename(props: { id: string; title: string; discussion: boolean; onEnd: (id: string, how: RenameEnd) => void }): JSX.Element {
+  const first = untrack(() => props.title);
+  // The thread it was opened for, whatever is on screen by the time it ends.
+  const id = untrack(() => props.id);
+  let unbind: (() => void) | undefined;
+  onCleanup(() => unbind?.());
+  return (
+    <input
+      class="th-title-in"
+      type="text"
+      value={first}
+      placeholder={props.discussion ? "New discussion" : "New thread"}
+      aria-label={props.discussion ? "Rename discussion" : "Rename thread"}
+      autocomplete="off"
+      enterkeyhint="done"
+      ref={(el: HTMLInputElement) => (unbind = bindRename(el, () => first, (how) => props.onEnd(id, how)))}
+    />
+  );
+}
+
+// ── A sub-agent's run, opened as a thread (UNIFIED_SPEC 7.2, "A run opened as a screen"; T8) ─────────────────────
+// At `…/in/<run id>` the thread's own view draws the run: Back named "Back to" and what started it, its task as the
+// title, "Asked by" first in the flow, what it ran as one work fold, what it started as cards, and its reply as the
+// agent's text. A run is no thread record on the wire (`Action.subagent`), so it is fed from its action's detail, read
+// again every 800 ms while it runs. It has no Stop and no composer until a command stops or steers one run (T10, A7),
+// and no More (it would hold nothing). A run that failed reads "This turn failed." and why, with no "Try again". The
+// inspector dialog this replaces is gone.
+
+/** How often a run open as a thread reads its action's detail again while it runs (ms), as the inspector did. */
+export const RUN_REFRESH_MS = 800;
+/** The lines of a call's output shown before "Show all". */
+const RUN_OUT_LINES = 16;
+
+type AgentBlock = Extract<Block, { kind: "agent" }>;
+interface RunAt {
+  block: AgentBlock;
+  harness: string | null;
+  run: SubagentRun;
+  /** The runs above it, the card's own first; empty for the card's own run. */
+  path: SubagentRun[];
+}
+
+/** The address of a card's run (or one in its tree): its id, else the card's block (a call from before runs had ids). */
+export function runAddress(block: { key: string; run: { id?: string | null } }, target: string | null): string {
+  return target ?? block.run.id ?? `blk:${block.key}`;
+}
+
+/** The run an address names in this thread's turns, with the runs above it; null when the thread holds none. */
+export function runAt(turns: readonly Turn[], address: string): RunAt | null {
+  for (const t of turns) {
+    if (t.kind !== "ag") continue;
+    for (const b of t.blocks) {
+      if (b.kind !== "agent") continue;
+      if (address.startsWith("blk:")) {
+        if (b.key === address.slice(4)) return { block: b, harness: t.harness ?? null, run: b.run, path: [] };
+        continue;
+      }
+      const f = findRun(b.run, address);
+      if (f && (f.path.length > 0 || (b.run.id ?? null) === address)) return { block: b, harness: t.harness ?? null, run: f.run, path: f.path };
+    }
+  }
+  return null;
+}
+
+/** The states of a run's tree, in a word: a nested one ending moves it on. */
+function treeWords(run: SubagentRun, depth = 0): string {
+  if (depth > 12) return "";
+  return (run.children ?? []).map((c) => `${c.state ?? ""}${c.steps}(${treeWords(c, depth + 1)})`).join(",");
+}
+
+/** Words cut to `most` lines, the rest a press away. */
+function RunClipped(props: { text: string; most: number; tail?: boolean; label: string }): JSX.Element {
+  const [all, setAll] = createSignal(false, { ownedWrite: true });
+  const clip = createMemo(() => outputClip(props.text, !!props.tail, props.most));
+  return (
+    <>
+      <pre class="ald-o">{all() ? props.text : clip().text}</pre>
+      <Show when={clip().cut}>
+        <button type="button" class="lk ald-all" aria-expanded={all() ? "true" : "false"} aria-label={`${all() ? "Show less of" : "Show all of"} ${props.label}`} onClick={() => setAll(!all())}>
+          {all() ? "Show less" : `Show all ${clip().lines} lines`}
+        </button>
+      </Show>
+    </>
+  );
+}
+
+/** One step of the run, as a work line: a call opened for what it was given and what came back, or a thought. */
+function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpen?: (open: boolean) => void; found?: boolean; messageable?: boolean }): JSX.Element {
+  const [open, setOpen] = createSignal(false, { ownedWrite: true });
+  // Words Find found in what the drawer holds (a longer thought, what a call was given or gave back) open it, so they
+  // are drawn and stepped onto; the reader can still fold it again (Review 2 P2-1r).
+  const found = createMemo(() => !!props.found);
+  // Opened by Find: folded again by Find once its words no longer hold the query; the reader's own press makes it theirs.
+  let byFind = false;
+  createEffect(found, (on) => {
+    if (on && !untrack(open)) {
+      byFind = true;
+      setOpen(true);
+    } else if (!on && byFind) {
+      byFind = false;
+      setOpen(false);
+    }
+  });
+  const id = `rs-${props.row.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const call = () => (props.row.kind === "call" ? props.row : null);
+  const given = createMemo(() => givenOf(call()?.input, false, call()?.label, props.thread));
+  const failed = () => !!call()?.result?.isError;
+  const waiting = () => !!call() && !call()!.result && props.running;
+  const out = createMemo(() => shownOutput(str(call()?.result?.text)));
+  // A call from before the node narrated it is cleaned for its line; its kind is read from its words and tool then.
+  const label = () => {
+    const c = call();
+    return c ? (c.category ? c.label : cleanActionLabel(c.label, waiting() ? "running" : "done")) : "Thought";
+  };
+  const icon = () => {
+    const c = call();
+    return c ? categoryIcon(effectiveCategory({ text: c.label, category: c.category, toolId: c.tool || undefined })) : "i-wrench";
+  };
+  const text = () => (props.row.kind === "thinking" ? props.row.text : "");
+  // A step that read or wrote one file, whose call names it: its file as a chip, opened at once (what the call was
+  // given is already here, nothing to ask the hub).
+  const parts = createMemo(() => {
+    const c = call();
+    if (!c) return null;
+    return fileActionParts({ kind: "call", text: label(), state: failed() ? "failed" : waiting() ? "running" : "done", ...(c.category ? { category: c.category } : {}), ...(c.tool ? { toolId: c.tool } : {}), ...(c.visibility ? { visibility: c.visibility } : {}) });
+  });
+  const target = createMemo(() => (parts() ? fileTargetOfInput(call()?.input, parts()) : null));
+  const file = createMemo(() => (parts() && target() ? parts() : null));
+  // A patch of several files: each a chip of its own, in place of its `paths` as a list (HM-17 P2-5).
+  const patchTargets = createMemo(() => (target() ? [] : fileTargetsOfInput(call()?.input)));
+  const fields = createMemo(() => {
+    const all = file() ? given().fields.filter((f) => !sameFile(f[1], target()?.path)) : given().fields;
+    return patchTargets().length > 0 ? all.filter((f) => f[0] !== "paths") : all;
+  });
+  const openFile = () => {
+    const t = target();
+    if (t) return openActionFile(props.thread, t, props.messageable !== false);
+  };
+  const toggle = () => {
+    const next = !open();
+    byFind = false;
+    setOpen(next);
+    props.onOpen?.(next);
+  };
+  // The integration a call used, drawn in place of the plug (a call that read or wrote one file keeps its file's).
+  const brand = createMemo(() => {
+    const c = call();
+    return c && !file() ? integrationIconOf({ integration: c.integration, toolId: c.tool }) : null;
+  });
+  const mark = () => (
+    <span class="alc" aria-hidden="true">
+      <Show when={call()}>
+        <Switch fallback={<Ic i={file() ? fileKindIcon(file()!.file, file()!.kind) : icon()} />}>
+          <Match when={waiting()}>
+            <span class="run mv">
+              <i />
+            </span>
+          </Match>
+          <Match when={failed()}>
+            <Ic i="i-fault" class="ic flt" />
+          </Match>
+          <Match when={brand()}>{(def) => <IconGlyph def={def()} class="int-ic" />}</Match>
+        </Switch>
+      </Show>
+    </span>
+  );
+  return (
+    <li class="al" data-open={open() ? "" : undefined} data-state={call() ? (failed() ? "failed" : waiting() ? "running" : "done") : undefined}>
+      <Show
+        when={file()}
+        fallback={
+          <button type="button" class="alh" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
+            {mark()}
+            <span class="ax">
+              <span class={open() ? "alt" : "alt one"}>
+                <Show when={call()} fallback={<><b>Thought</b> <Inline text={open() ? "" : firstLine(text())} /></>}>
+                  {label()}
+                </Show>
+              </span>
+            </span>
+            <Show when={failed()}>
+              <span class="as st bad">Failed</span>
+            </Show>
+          </button>
+        }
+      >
+        {(p) => (
+          // As a work line's: the verb's button stretched over the row, the file chip raised over it (WorkLine).
+          <div class="alh alh-file" onClick={(e) => !(e.target as Element | null)?.closest?.(".alf") && toggle()}>
+            <span class="ax">
+              <span class={open() ? "alt" : "alt one"}>
+                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={label()}>
+                  {mark()}
+                  <span class="alv">{p().verb}</span>
+                </button>{" "}
+                <FileChip file={p().file} onOpen={openFile} />
+              </span>
+            </span>
+          </div>
+        )}
+      </Show>
+      <Show when={open()}>
+        <div class="ald" id={id}>
+          <Show when={call()} fallback={<Words text={text()} />}>
+            <Show when={file() && target()}>
+              {(t) => <FileBar target={t()} kind={file()!.kind} onOpen={() => void openFile()} />}
+            </Show>
+            <Show when={patchTargets().length > 0}>
+              <PatchFiles thread={props.thread} targets={patchTargets()} messageable={props.messageable !== false} />
+            </Show>
+            <Show when={given().lead && given().lead !== label() && !(file() && given().lead.trim() === target()?.path)}>
+              <Show when={given().code} fallback={<p class="ald-lead">{given().lead}</p>}>
+                <pre class="ald-cmd">
+                  <code>{given().lead}</code>
+                </pre>
+              </Show>
+            </Show>
+            <Show when={fields().length > 0}>
+              <dl class="ald-in">
+                {/* Keyed by the field's name: read again every RUN_REFRESH_MS, a field keeps its node and its selection. */}
+                <For each={fields()} keyed={fieldKey}>
+                  {(f) => (
+                    <div>
+                      <Show when={f()[0]}>
+                        <dt>{fieldName(f()[0])}</dt>
+                      </Show>
+                      <dd>{shownValue(f()[1])}</dd>
+                    </div>
+                  )}
+                </For>
+              </dl>
+            </Show>
+            <Show when={out()}>
+              <div class="ald-out">
+                <span class="ald-h">{failed() ? "Error" : "Output"}</span>
+                <RunClipped text={out()} most={RUN_OUT_LINES} tail={given().code || failed()} label={`the output of ${label()}`} />
+              </div>
+            </Show>
+            <Show when={!out() && call()!.result && !failed()}>
+              <p class="ald-n">Nothing returned</p>
+            </Show>
+          </Show>
+        </div>
+      </Show>
+    </li>
+  );
+}
+
+/** A run's own lineage: "Started by" the thread and the runs above it, its own row, and the runs it started. */
+function runLineage(thread: string, row: Row | null | undefined, at: RunAt, state: string): ThreadLineage {
+  const project = str(row?.project) || null;
+  const up: LineageNode[] = [
+    { key: `up:${thread}`, kind: "up", name: str(row?.title) || "New thread", who: "Thread", state: runsNow(row ?? {}) ? "running" : "idle", at: 0, target: { kind: "thread", thread, project }, children: [], under: 0 },
+    ...at.path.map((p, i): LineageNode => ({ key: `upr:${p.id ?? i}`, kind: "subagent", name: p.task || "Sub-agent", who: "Sub-agent", state: runState(p), at: 0, target: p.id ? { kind: "run", thread, project, run: p.id } : { kind: "none" }, children: [], under: 0 })),
+  ];
+  const own: LineageNode = { key: `self:run:${at.run.id ?? at.block.key}`, kind: "subagent", name: at.run.task || "Sub-agent", who: "This sub-agent", state, at: at.block.at, target: { kind: "none" }, children: [], under: 0 };
+  const nodes = (at.run.children ?? []).map((c, i) => runNode(c, `run:${c.id ?? i}`, thread, project, at.block.at, runState(c), 1));
+  return { up: () => up, own: () => own, byPill: () => false, nodes: () => nodes, loading: () => false, started: () => nodes.length };
+}
+
+/**
+ * The run's screen inside the thread's pane: its bar and its flow. `address`: the run's own address on the route
+ * (`/in/<address>`), the key its screen was drawn for.
+ */
+function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
+  const top = () => props.at.path.length === 0;
+  const item = () => props.at.block.item;
+  const run = () => props.at.run;
+  const [detail, setDetail] = createSignal<ActionDetail | null | undefined>(undefined, { ownedWrite: true });
+  const [failedRead, setFailedRead] = createSignal(false, { ownedWrite: true });
+  /** The steps whose drawers Find opened, by key. */
+  const [foundRows, setFoundRows] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  // Find in what the run drew (Wave F): a run has no transcript of its own to ask the hub of. Its steps are held as
+  // data (`trace`) and drawn only once their fold is open: words found in a folded step open that fold (Review 1 P2-1).
+  let flow: HTMLDivElement | undefined;
+  const find = useThreadSearch({
+    key: `run-${props.thread}`,
+    thread: () => `${props.thread}:run`,
+    scroller: () => flow,
+    root: () => flow,
+    local: true,
+    onQuery: (q) => {
+      // Each step whose words hold the query: its list's fold and its own drawer open (Review 2 P2-1r).
+      const shown = foundSteps(untrack(shownSteps), q);
+      const inside = foundSteps(untrack(internalSteps), q);
+      setFoundRows(new Set([...shown, ...inside]));
+      if (shown.size || inside.size) setStepsOpen(true);
+      if (inside.size) setInternalOpen(true);
+    },
+  });
+  // A finger on this screen (the head's Find control), told as it changes.
+  const [coarseRun, setCoarseRun] = createSignal(COARSE_MQL?.matches ?? false, { ownedWrite: true });
+  {
+    const on = () => setCoarseRun(COARSE_MQL?.matches ?? false);
+    COARSE_MQL?.addEventListener("change", on);
+    onCleanup(() => COARSE_MQL?.removeEventListener("change", on));
+  }
+  let asked = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastLoad = 0;
+  const load = () => {
+    const seq = item().seq;
+    if (seq === undefined) return setDetail(null);
+    lastLoad = Date.now();
+    const n = ++asked;
+    the()
+      .detail(props.thread, seq)
+      .then((d) => {
+        if (n !== asked) return;
+        setFailedRead(false);
+        setDetail((d as ActionDetail | null) ?? null);
+      })
+      .catch(() => n === asked && setFailedRead(true));
+  };
+  const state = (): string => (top() ? runStateOf(props.at.run, item()) : runStateOf(run()));
+  const live = () => state() === "running";
+  // Read when it opens, and again whenever its call moves on while it runs: at once when the last read is older than
+  // RUN_REFRESH_MS, else once when it is.
+  const signature = createMemo(() => `${run().id ?? props.at.block.key}|${item().seq ?? ""}|${item().state ?? ""}|${state()}|${run().steps}|${run().failed}|${run().last ?? ""}|${treeWords(props.at.block.run)}`);
+  createEffect(signature, (_, was) => {
+    if (!was || detail() === undefined) return void load();
+    const since = Date.now() - lastLoad;
+    if (since >= RUN_REFRESH_MS) {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      load();
+    } else if (!timer)
+      timer = setTimeout(() => {
+        timer = undefined;
+        load();
+      }, RUN_REFRESH_MS - since);
+  });
+  // While it runs, read again every RUN_REFRESH_MS whether or not the card moved: the dialog's pace, never faster.
+  // Keyed on a memo (M1): the interval starts and stops with the run, never again as the card moves on.
+  const running = createMemo(live);
+  createEffect(running, (on) => {
+    if (!on) return;
+    const every = setInterval(load, RUN_REFRESH_MS);
+    return () => clearInterval(every);
+  });
+  onCleanup(() => timer && clearTimeout(timer));
+  const trace = createMemo<SubagentTraceItem[]>(() => readTrace(detail()?.subagent_trace));
+  const target = () => (top() ? null : (run().id ?? null));
+  const mine = createMemo(() => trace().filter((x) => (x.subagentId ?? null) === target()));
+  const rows = createMemo(() => traceRows(trace(), target()));
+  const askedWords = createMemo(() => {
+    if (top()) return givenOf(detail()?.input, true, props.at.run.task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
+    const spawn = trace().find((x) => x.kind === "tool_call" && x.callId === target());
+    return givenOf(spawn?.input, true, run().task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
+  });
+  const timeline = createMemo(() => {
+    const r = rows();
+    const first = r[0];
+    return first && first.kind === "prompt" && first.text.trim() === askedWords().trim() ? r.slice(1) : r;
+  });
+  const steps = createMemo(() => timeline().filter((r) => r.kind === "call" || r.kind === "thinking"));
+  // Its steps worth a line, and the harness's own plumbing (`visibility: "internal"`), tucked away at their foot.
+  const shownSteps = createMemo(() => steps().filter((r) => !isInternalAction(r)));
+  const internalSteps = createMemo(() => steps().filter((r) => isInternalAction(r)));
+  const onlyInternal = () => shownSteps().length === 0 && internalSteps().length > 0;
+  const listedSteps = () => (onlyInternal() ? internalSteps() : shownSteps());
+  // One call and nothing else: its own line, no fold around it.
+  const singleStep = () => shownSteps().length === 1 && shownSteps()[0]!.kind === "call" && internalSteps().length === 0;
+  const stepsLine = createMemo(() => summarizeTraceSteps(steps()));
+  const [internalOpen, setInternalOpen] = createSignal(false, { ownedWrite: true });
+  const said = createMemo(() => timeline().filter((r) => r.kind === "reply" || r.kind === "prompt"));
+  const end = createMemo(() => timeline().find((r) => r.kind === "done") as Extract<TraceRow, { kind: "done" }> | undefined);
+  // When its words were said. A trace that keeps no times (as a harness may write it) says what it can from the call,
+  // and only from its own: what it was first asked, at the call's start; its last words, once it ended, at the call's
+  // end; anything else (a prompt that followed up, words in between), nothing. A nested run's call is the card's,
+  // whose start and end are the outer run's (and move while that one runs): it borrows neither, saying only the times
+  // its own trace kept.
+  const endedAt = () => (!top() || live() ? undefined : item().end);
+  const lastSaid = createMemo(() => said().filter((r) => r.kind === "reply").at(-1)?.key);
+  // The first thing it was asked, when its words differ from the asked line's and so stay in what it said.
+  const firstAsked = createMemo(() => (rows()[0]?.kind === "prompt" ? rows()[0]!.key : undefined));
+  const saidAt = (r: TraceRow) => {
+    if (knownAt(r.at)) return r.at;
+    if (!top()) return undefined;
+    if (r.kind === "prompt") return r.key === firstAsked() ? item().at : undefined;
+    return r.key === lastSaid() && !end()?.text ? endedAt() : undefined;
+  };
+  const errors = createMemo(() => timeline().filter((r) => r.kind === "error") as Array<{ text: string }>);
+  // Steps were kept but its first was not: the start of the trace is gone.
+  const startLost = () => detail() !== undefined && trace().length > 0 && !askedWords() && mine()[0]?.kind !== "prompt";
+  const output = createMemo(() => (top() ? shownOutput(str(detail()?.output)) : ""));
+  const [stepsOpen, setStepsOpen] = createSignal(false, { ownedWrite: true });
+  const parentName = () => (top() ? str(props.row?.title) || "the thread" : props.at.path[props.at.path.length - 1]!.task || "Sub-agent");
+  /** The run above it, by its address (the card's own run by its address, a nested one by its id); null under the thread. */
+  const parentRun = (): string | null => {
+    const above = props.at.path[props.at.path.length - 1];
+    return top() ? null : props.at.path.length === 1 ? runAddress(props.at.block, null) : (above?.id ?? runAddress(props.at.block, null));
+  };
+  /** The run's parent: the thread, or the run above it. */
+  const parentPlace = () => parentIn(place().project, parentRun());
+  /** The parent in `project`: the run `up` above it, or the thread. */
+  const parentIn = (project: string | null, up: string | null): Place => ({ project, screen: { kind: "thread", id: props.thread, ...(up ? { run: up } : {}) } });
+  /** This run's own screen, the lineage beside it or not: none while another is shown (this one on its way out). */
+  const ownScreen = () => {
+    const s = shownScreen();
+    return s.kind === "thread" && s.id === props.thread && s.run === props.address ? s : null;
+  };
+  // Back to where the run was opened from (the Inbox, Search, the lineage, the thread), as the browser's Back does; with
+  // nothing behind it in this session (opened by its address), up to its parent, written over the run's own entry. The
+  // header's Back goes straight up even with `/lineage` in the address: this screen is drawn there only off the phone,
+  // where the lineage panel beside it is latched by `useThreadLayout` (`visit`), so stripping `/lineage` (`parentOf`)
+  // would change nothing on screen.
+  const back = () => void goBack(parentPlace());
+  // Every Back with nothing behind it (the header's, Cmd+[, a swipe, Android's) climbs straight up to the same parent: a
+  // nested run's is the run above it, never the thread its address alone would give (`parentOf`). `/lineage` in the
+  // address changes none of it: this screen is drawn with it only off the phone, where the lineage panel beside it is
+  // latched by `useThreadLayout` (`visit`), so stepping to the address without it would change nothing on screen. On the
+  // phone the lineage is a screen of its own (`LineageScreen`): this one is not drawn, says nothing, and `parentOf` takes
+  // Back to the run first. The parent run is named by its task for every Back's label (the sidebar's and
+  // `backLabel()`'s): its address names none the device's rows hold. Said again only when what it says changes, never
+  // on each sync of the thread's turns or row.
+  const upSaid = createMemo(
+    () => {
+      const s = ownScreen();
+      return s ? { project: shownPlace().project, lineage: !!s.lineage, run: parentRun(), name: parentName() } : null;
+    },
+    { equals: (a, b) => a === b || (!!a && !!b && a.project === b.project && a.lineage === b.lineage && a.run === b.run && a.name === b.name) },
+  );
+  createEffect(upSaid, (up) => {
+    if (!up) return;
+    const at: Place = { project: up.project, screen: { kind: "thread", id: props.thread, run: props.address, ...(up.lineage ? { lineage: true } : {}) } };
+    setUpPlace(parentIn(up.project, up.run), at);
+    const unname = up.run ? nameRun(props.thread, up.run, up.name) : undefined;
+    return () => {
+      setUpPlace(null, at);
+      unname?.();
+    };
+  });
+  /** Whether `p` is this run's parent run (opened from it): its Back names it by its task, as from its address. */
+  const isParentRun = (p: Place) => {
+    const up = parentRun();
+    return !!up && p.screen.kind === "thread" && p.screen.id === props.thread && !p.screen.lineage && p.screen.run === up;
+  };
+  const backSays = () => {
+    const prev = previousPlace();
+    return !prev || isParentRun(prev) ? `Back to ${parentName()}` : backLabelFor(prev, liveNames);
+  };
+  const word = () => STATE[state()] ?? STATE.done!;
+  const kids = createMemo(() => (run().children ?? []).filter((c) => !!c.id));
+  const openKid = (id: string) => go({ project: str(props.row?.project) || null, screen: { kind: "thread", id: props.thread, run: id } });
+  const ended = () => {
+    if (live()) return null;
+    if (state() === "failed") return { bad: true, text: "This turn failed.", why: errors()[errors().length - 1]?.text || (end()?.failed ? end()!.text : "") || run().last || "" };
+    if (end()?.status === "interrupted" || str(run().state) === "stopped") return { bad: false, text: "It was stopped.", why: "" };
+    return null;
+  };
+  return (
+    <>
+      <header class="thh th-run">
+        <button type="button" class={{ ib: true, bk: true, "bk-on": detailBack() }} aria-label={backSays()} title={backSays()} onClick={back}>
+          <Ic i="i-back" />
+        </button>
+        <div class="who">
+          <h1 id="th-run-title">
+            <span class="th-title-btn" title={run().task || "Sub-agent"}>
+              <span class="th-title-tx">{run().task || "Sub-agent"}</span>
+            </span>
+          </h1>
+          <p class="sub th-q">
+            <span class="th-word" data-bad={state() === "failed" || state() === "stuck" ? "" : undefined}>
+              {word()}
+            </span>
+            <ExecWhere thread={props.row} project={props.project}>
+              {(badge) => <span class="exw">{badge}</span>}
+            </ExecWhere>
+          </p>
+        </div>
+        <SyncChromeStatus />
+        <Show when={phone() || coarseRun()}>
+          <FindButton find={find} />
+        </Show>
+        {props.control}
+      </header>
+      <SyncOfflineBar />
+      <div class="tf-dock tf-run">
+        <div class="tf-float">
+          <FindBar find={find} what="run" linked={false} tools={false} />
+        </div>
+      </div>
+      <div class="msgs th-run-flow" ref={(el) => (flow = el)} data-find-host="" aria-busy={detail() === undefined && !failedRead() ? "true" : undefined}>
+        <Show when={startLost()}>
+          <p class="tnote" role="note">
+            The start of this trace was not kept.
+          </p>
+        </Show>
+        {/* What it was asked, opened: the screen's own line, drawn as the hub's line is. */}
+        <div class="sys act run-asked" data-open="">
+          <h3 class="sr">{`Asked by ${parentName()}`}</h3>
+          <div class="sys-h">
+            <span class="sys-btn sys-still">
+              <Ic i="i-from" class="ic s act-i" />
+              <span class="sys-sum">{`Asked by ${parentName()}`}</span>
+            </span>
+          </div>
+          <Show when={askedWords()}>
+            <div class="sys-body">
+              <Words text={askedWords()} />
+            </div>
+          </Show>
+        </div>
+        <Show when={failedRead()}>
+          <p class="nil">Couldn't load this</p>
+        </Show>
+        <Show when={steps().length > 0}>
+          {/* One list, kept mounted as the run grows from one call into a fold: a call the reader opened while it was
+              the only one opens the fold too (`stepsOpen`), so its drawer stays. */}
+          <div class={singleStep() ? "btw btw-one" : "btw"} data-internal={onlyInternal() ? "" : undefined}>
+            <Show when={!singleStep()}>
+              <div class="wkh">
+                <button type="button" class="fold wk num" aria-expanded={stepsOpen() ? "true" : "false"} aria-controls={stepsOpen() ? "run-steps" : undefined} onClick={() => setStepsOpen(!stepsOpen())}>
+                  <Ic i="i-chev" class="ic s chv" />
+                  <span class="wkt">{stepsLine()}</span>
+                </button>
+              </div>
+            </Show>
+            <Show when={singleStep() || stepsOpen()}>
+              <ul class={singleStep() ? "wl wl-one" : "wl"} id="run-steps">
+                <For each={listedSteps()} keyed={(r) => r.key}>
+                  {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} onOpen={(o) => singleStep() && setStepsOpen(o)} found={foundRows().has(r().key)} />}
+                </For>
+                <Show when={!singleStep() && !onlyInternal() && internalSteps().length > 0}>
+                  <li class="al al-int" data-open={internalOpen() ? "" : undefined}>
+                    <button type="button" class="alh" aria-expanded={internalOpen() ? "true" : "false"} aria-controls={internalOpen() ? "run-steps-int" : undefined} onClick={() => setInternalOpen(!internalOpen())}>
+                      <span class="alc" aria-hidden="true">
+                        <Ic i="i-chev" class="ic s chv" />
+                      </span>
+                      <span class="ax">
+                        <span class="alt one">{internalStepsWords(internalSteps().length)}</span>
+                      </span>
+                    </button>
+                    <Show when={internalOpen()}>
+                      <ul class="wl wl-int" id="run-steps-int">
+                        <For each={internalSteps()} keyed={(r) => r.key}>
+                          {(r) => <RunStep row={r()} running={live()} thread={props.thread} messageable={props.messageable} found={foundRows().has(r().key)} />}
+                        </For>
+                      </ul>
+                    </Show>
+                  </li>
+                </Show>
+              </ul>
+            </Show>
+          </div>
+        </Show>
+        <For each={kids()} keyed={(c) => str(c.id)}>
+          {(c) => (
+            <MindCard kind="subagent" mode={runStateOf(c()) === "running" ? "holds" : null} label={`Sub-agent: ${c().task || "Sub-agent"}`} name={c().task || "Sub-agent"} state={STATE[runStateOf(c())]} onOpen={() => openKid(str(c().id))}>
+              <p class="run-kid">
+                <b>{c().task || "Sub-agent"}</b> <span class="q">{STATE[runStateOf(c())]}</span>
+              </p>
+            </MindCard>
+          )}
+        </For>
+        {/* What was asked of it and what it said: when, quiet until hovered, as a turn's words (saidAt). */}
+        <For each={said()} keyed={(r) => r.key}>
+          {(r) => (
+            <div class={r().kind === "prompt" ? "run-msg" : "run-say"}>
+              <Words text={(r() as { text: string }).text} />
+              <Stamp at={saidAt(r())} class="txs" />
+            </div>
+          )}
+        </For>
+        <Show when={end()?.text && !end()!.failed}>
+          <div class="run-say">
+            <Words text={end()!.text} />
+            <Stamp at={knownAt(end()!.at) ? end()!.at : endedAt()} class="txs" />
+          </div>
+        </Show>
+        <Show when={output() && !said().some((r) => r.kind === "reply") && !end()?.text}>
+          <div class="run-say">
+            <Words text={output()} />
+            <Stamp at={endedAt()} class="txs" />
+          </div>
+        </Show>
+        <Show when={detail() !== undefined && !timeline().length && !output() && !live()}>
+          <p class="q">No steps were kept for this agent</p>
+        </Show>
+        <Show when={ended()}>
+          {(e) => (
+            <div class={e().bad ? "run-end bad" : "run-end"} role={e().bad ? "alert" : "status"}>
+              <Show when={e().bad}>
+                <Ic i="i-fault" class="ic s" />
+              </Show>
+              <div>
+                <b>{e().text}</b>
+                <Show when={e().why}>
+                  <p>{e().why}</p>
+                </Show>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={live()}>
+          <div class="live in">
+            <p class="tk">
+              <span class="pls">{cleanActionLabel(run().last, "running") || "Working"}</span>
+            </p>
+          </div>
+        </Show>
+      </div>
+    </>
+  );
+}
+
+/** Under this many pixels of pane, the linked results over the pane leave no room for the Find bar beside them. */
+const COVER_UNDER = 680;
+
+/** A finger (a phone on its side is a finger on a screen with a phone's short side; upright is `phone()`, route.ts). */
+const COARSE_MQL = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+/** The screen's size, never the window's: on Android the keyboard shrinks the window. 0 by 0 with no screen. */
+const screenSize = () => (typeof screen === "undefined" ? { w: 0, h: 0 } : { w: screen.width, h: screen.height });
+
+/** How many of the member's past messages one page from the hub holds (`thread.member_messages`). */
+const REMOTE_PAGE = 50;
+/** The most older pages one Up reads past messages that recall nothing (a photo alone). */
+const MORE_PAGES_PER_KEY = 5;
+
+/** A page of the member's own past messages, as the hub gives it (`thread.member_messages`). */
+interface MemberMessagesPage {
+  /** Each with the channel it came in on and whether `thread.send_attached` wrote it, from a hub that says (#44299 N5). */
+  messages?: Array<{ seq?: unknown; text?: unknown; via?: unknown; attached?: unknown }>;
+  has_more?: boolean;
+  next_before?: number | null;
+  first_message_seq?: number | null;
+}
+
+/** What the hub gave of the member's past messages in a thread, for one version of it. */
+interface RemoteHistory {
+  key: string;
+  messages: Map<number, RemoteHistoryMessage>;
+  /** A first page was asked for and answered, or failed. */
+  loaded: boolean;
+  /** A first page came at least once: `messages`, `hasMore` and `nextBefore` say what the hub holds. */
+  ok: boolean;
+  hasMore: boolean;
+  nextBefore: number | null;
+  firstMessageSeq: number | null;
+  /** The newest piece the last first page answered for: a message after it is the window's to hold, or a new page's. */
+  coveredTo: number;
+  inFlight: Promise<void> | null;
+  /** The page on its way is a first page. */
+  firstInFlight: boolean;
+  /** The hub's line (`link`) the last ask failed on: asked again on a new line, never on the same one. */
+  failedLine: number | null;
+}
+
+const blankRemote = (key: string): RemoteHistory => ({ key, messages: new Map(), loaded: false, ok: false, hasMore: false, nextBefore: null, firstMessageSeq: null, coveredTo: 0, inFlight: null, firstInFlight: false, failedLine: null });
+
+/** The last ask of the hub failed on the line open now: until another opens, there is no hub to page from. */
+const hubGone = (r: RemoteHistory) => r.failedLine !== null && r.failedLine === untrack(link);
+
+/** The lowest piece from which every one of the member's messages is held (0: all of them, nothing asked of the hub, or no hub now). */
+const remoteFloor = (r: RemoteHistory) => (r.ok && !hubGone(r) && r.hasMore && r.nextBefore !== null ? r.nextBefore : 0);
+
+/** A version as the hub's pages of it depend on it: its place and the pieces it holds (`from` is set as its turn starts). */
+const versionKey = (v: { n: number; parent: number; edited?: number | null; from?: number | null; until?: number | null }) => `${v.n}:${v.parent}:${v.edited ?? ""}:${v.from ?? ""}:${v.until ?? ""}`;
+
+/** Whether a thread's start is not on the device: a long thread opened at its tail, or a window jumped away from it. */
+const startUnloaded = (w: Window | undefined) => !!w && (w.after > 0 || !!w.detached);
+
+/**
+ * Keeps where the reader was in `thread` as they leave it for its file Expanded (`#31183`), for Back alone: while the
+ * screen stays on that file (another revision, Compare, a note) it is kept; back on the thread it is taken as the
+ * thread mounts; anywhere else (the sidebar, another thread, Inbox) it is dropped, so the thread opened later from
+ * there lands at its end (Review 1 Minor 1).
+ */
+function keepForBack(thread: string, r: Reading | null, onFile: (screen: Place["screen"]) => boolean): void {
+  keepReading(thread, r);
+  if (!r) return;
+  // Told of every move away, Back and Forward too, before the next screen is put up: the first is the move to the file.
+  const off = onLeave((next) => {
+    if (onFile(next.screen)) return;
+    if (!(next.screen.kind === "thread" && next.screen.id === thread)) keepReading(thread, null);
+    off();
+  });
+}
+
+/** Back from a file Expanded (`#31183`): how long the turn read is held in place as the turns around it settle (ms). */
+const READING_SETTLE_MS = 2_500;
+/** How many frames in a row it must stay put before it is let be. */
+const READING_STILL_FRAMES = 12;
+
+export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX.Element {
+  const m = useModel();
+  // One of two panes side by side (Wave N12, shell/SplitWorkspace.tsx): the second pane has its own title's id and no
+  // Back or sync words of its own (the first pane's say them), and only the pane with the keyboard takes ⌘F.
+  const secondPane = () => props.split?.role === "secondary";
+  const paneIdle = () => !!props.split && !props.split.active();
+  const titleId = () => (secondPane() ? "th-title-split" : "th-title");
+  // The project an address made from this pane names: the route's own for the first pane, the thread's own for the second
+  // (a split across two projects: Expanded and a run opened from the second pane belong to its thread's project).
+  const routeProject = () => (secondPane() ? str(the().row("thread", props.id)?.project) || null : place().project);
+  // The route's thread id as the hub parses it: a malformed one (a hand-typed or made-up link) opens nothing and asks the
+  // hub nothing, since a frame naming an id it cannot parse drops the whole line (and the open would be sent again on
+  // every greet).
+  const tid = () => (isThreadId(props.id) ? props.id : null);
+  const row = useRow("thread", tid);
+  // A thread opened anew reads its pill.link cards again (PC-3b, §4.2: a card another thread changed shows its change on
+  // reopening); scrolled back to within this view, they are still drawn from what it already read.
+  createEffect(
+    () => tid(),
+    (id) => void (id && forgetThread(id)),
+  );
+  // In an Isolated VM, no command runs on its machine: no terminal.
+  const isolated = useIsolated(tid);
+  const role = useRow("role", () => str(row()?.role) || null);
+  // Read from the device's copy at once when it holds them: the watched rows come an effect later, and a composer that
+  // came in after the turns were laid out would move them (and the view frames in them) under the reader.
+  // The watched role row lags a role change by an effect: until it is this thread's, the device's copy is read.
+  const messageable = createMemo(() => {
+    const r = row() ?? the().row("thread", props.id);
+    const id = str(r?.role);
+    const watched = role();
+    return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? the().row("role", id) : undefined);
+  });
+  const { window, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid);
+  const outcome = useRow("outcome", () => str((row()?.outcomes as string[] | undefined)?.[0]) || null);
+  // A thread run again from an edited message shows one version at a time:
+  // the newest, until the member picks another at a switcher.
+  const versions = createMemo(() => versionsOf(row()));
+  const current = createMemo(() => currentVersion(versions()));
+  const [picked, setPicked] = createSignal<number | null>(null, { ownedWrite: true });
+  // The runs of work the reader opened, by block key (unique in a thread): held here, not in each run, so a run the
+  // virtual list draws again keeps it. A new pane (the thread opened anew) starts with every run folded.
+  const [openWork, setOpenWork] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  const toggleWork = (key: string) => {
+    keepRowInPlace(key);
+    setOpenWork((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+  // The hub's and other agents' messages the reader opened, by turn key: held here, as the runs are, so a row the
+  // virtual list draws again keeps it; another thread opened in the pane starts with every one folded.
+  const [openSys, setOpenSys] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  createEffect(
+    () => props.id,
+    (_, was) => void (was !== undefined && setOpenSys(new Set<string>())),
+  );
+  // A thread's first message is drawn open when it is the hub's or another thread's (T5), so what started the thread is
+  // read without a press; every later line starts folded. A press on it toggles it as on any other.
+  const firstSys = () => {
+    const w = window() as Window | undefined;
+    if (!w || w.after !== 0) return null;
+    // A project's Project setup discussion opens on the hub's brief to its Hive: folded, so the member meets its Hive's
+    // greeting, never its instructions (still a click away).
+    if (row()?.project_setup === true) return null;
+    // A new thread whose opening message still waits for a slot: drawn open as its copy will be, when it is the head of
+    // the queue (the member's own message waits ahead of it otherwise, and will be the first).
+    if (turns().length === 0) return !w.loading ? firstInlineKey(inlineCurrent(), (row()?.queued as Row[] | undefined) ?? [], props.id, sentAhead().length) : null;
+    const first = turns()[0];
+    return first && (first.kind === "sys" || first.kind === "agent") ? first.key : null;
+  };
+  const sysOpen = (key: string) => openSys().has(key) !== (key === firstSys());
+  // A handoff seam opened or folded (`HandoffSeam`): held here, as a run of work is, so it stays open as the list draws
+  // it again, and the seam pressed stays where it is on screen as its rows come in.
+  const [openHandoffs, setOpenHandoffs] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  const toggleHandoff = (key: string) => {
+    keepRowInPlace(key, "data-k");
+    setOpenHandoffs((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+  // A queued row inline (`data-q`, after the list) is found by its own mark: never a `data-k`, which the list measures.
+  const toggleSys = (key: string, attr = "data-k") => {
+    keepRowInPlace(key, attr);
+    setOpenSys((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
+  // A run of work opened or folded is the reader's doing: the row they pressed stays where it is on screen. Held at
+  // the end, the thread would follow its end as the run's lines come in, and the row pressed near the bottom would be
+  // flung up under the header. The end is let go of, and the row put back where it was once the lines are drawn.
+  const keepRowInPlace = (key: string, attr = "data-work") => {
+    const el = scroller?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(key)}"]`);
+    if (!scroller || !el) return;
+    const before = el.getBoundingClientRect().top;
+    follow.stuck = false;
+    follow.watchEnd();
+    requestAnimationFrame(() => {
+      if (!scroller) return;
+      // The row may be gone by now (the virtual list drew it out): the end is still held, or let go, by where the
+      // thread is, so a thread at its end keeps following it.
+      if (el.isConnected) {
+        const moved = el.getBoundingClientRect().top - before;
+        if (Math.abs(moved) > 1) scroller.scrollTop += moved;
+      }
+      const gap = tall(scroller) - scroller.scrollTop - scroller.clientHeight;
+      follow.stuck = gap < 40;
+      if (away() === follow.stuck) setAway(!follow.stuck);
+      follow.watchEnd();
+    });
+  };
+  createEffect(
+    () => current(),
+    () => void setPicked(null),
+  );
+  const version = () => picked() ?? current();
+  // The thread's tool calls in the background (T4): its job rows, the member's own terminal runs left out (`bgJobs`).
+  const { rows: jobRows, loaded: jobsLoaded } = useRowsLoaded("job", () => ({ kind: "job", where: { thread: props.id }, order: [{ field: "at" }] }));
+  const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  // The threads it started (S6, T4): its discussions with Hive get a line in the flow (gap G32), in the order they were
+  // made; what runs of them is counted in the background group.
+  const { rows: startedRows, loaded: startedLoaded } = useChildThreadsLoaded(
+    tid,
+    () => new Set<string>(),
+  );
+  // What it opened, settled ones too (`useChildThreads` leaves archived threads out): a discussion settled since still
+  // holds its place in the order the discussion lines are paired in (`withDiscussions`), so later lines never slide
+  // onto earlier actions.
+  const openedRows = useRows("thread", () => ({ kind: "thread", where: { "origin.thread": props.id } }));
+  // The threads it started and opened by id, and the roles they name, watched here (`useChildRoles`): a role read from
+  // `the().row` alone was missing on a fresh page, so a live discussion with Hive was drawn in the background group
+  // until something else watched its role. `started` reads the role as it comes.
+  const children = useChildRoles(() => [...startedRows(), ...openedRows()]);
+  const started = createMemo(() => startedLines(children.childById().values(), children.roleOf, props.id), { equals: sameStarted });
+  // On a working set the discussions it opened that the copy does not hold, settled ones too, are asked for by id
+  // (`useHydrateChildren`); until every one is known, no discussion line is paired (`withDiscussions` with `whole`).
+  useHydrateChildren(tid, () => new Set(started().map((t) => t.thread)), { archived: true });
+  // Computer use (C1, C2): its steps, its lease and its notes, read from the version on screen and laid into the turns
+  // by time (the turn reader leaves their entries out).
+  const cuaRead = createMemo(
+    () => {
+      const pieces = (window() as Window | undefined)?.pieces ?? [];
+      const vs = versions();
+      const n = version();
+      return readCua(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id);
+    },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  // The transcript read once per window or version; the background and discussion lines laid over it apart, so a job
+  // row or a child thread that moves never reads the whole transcript again.
+  // A channel's or a contact's thread: words a person sent there before the hub kept which line brought them name the
+  // thread itself, and stay the member's side; anywhere else such a message is one the thread sent itself.
+  // Read from the device's copy at once, as `messageable` is: the watched row comes an effect later.
+  const legacyChannel = createMemo(() => isLegacyChannelThread(row() ?? the().row("thread", props.id)));
+  const readTurns = createMemo(() => {
+    const pieces = (window() as Window | undefined)?.pieces ?? [];
+    const vs = versions();
+    const n = version();
+    // Computer use's steps and notes (C1, C2) laid in by time: the turn reader leaves their entries out.
+    return withCua(withOwnModels(read(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id, { legacyChannel: legacyChannel() })), cuaRead().steps, cuaRead().notes);
+  });
+  // On a hub that narrows pages (Wave S3c, `threads_page_filters`), once a turn opened a discussion the threads this one
+  // started are read from the hub (`originThread`): settled ones and another project's too, which no id the device holds
+  // names. Once those pages are read cleanly and their rows are in the copy (the rows land a moment after the page is
+  // read: never paired while one is still missing), every discussion it opened is known and its lines are paired.
+  const opensDiscussions = createMemo(() => workingSetActive() && status()?.threadsPageFilters === true && hasDiscussionAction(readTurns()));
+  const originPage = usePage("threads", () => (opensDiscussions() && tid() ? { bucket: "all" as const, originThread: props.id } : null), { pages: 4 });
+  const originComplete = createMemo(() => {
+    const s = originPage.state();
+    return s.started && !s.loading && !s.stale && s.error === null && !s.hasMore && openedRows().length >= s.loaded;
+  });
+  const turns = createMemo(() => withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() }));
+  // The pieces of the version that runs (`current`), whichever the reader looks at: whether a turn is open is that
+  // version's, so an older version opened at a switcher neither hides a turn that streams nor opens one left behind.
+  const currentPieces = createMemo(() => {
+    const pieces = (window() as Window | undefined)?.pieces ?? [];
+    const vs = versions();
+    return vs.length > 0 ? pieces.filter((p) => shows(vs, current(), p.seq)) : pieces;
+  });
+  // Which failed turns are told at once (failureNews.ts): by the piece that ended each, after the thread first came live.
+  // Seen as the window changes, and again as a notice is drawn, so a turn that began and failed in one push is judged
+  // on the window that brought it.
+  const news = failureNews();
+  createEffect(
+    () => [props.id, window() as Window | undefined] as const,
+    ([id, w]) => news.see(id, w),
+  );
+  const tellFailure = (ended: number | null) => {
+    news.see(props.id, window() as Window | undefined);
+    return news.tell(ended);
+  };
+  const seqOf = (key: string) => Number(key.slice(1));
+  const switches = createMemo(() => {
+    const vs = versions();
+    if (!vs.length) return new Map<number, Switcher>();
+    return switchers(vs, version(), turns().filter((t) => t.kind === "me").map((t) => seqOf(t.key)));
+  });
+  // Only a discussion's first message carries a brief (a new discussion with Hive, or with the workspace's assistant
+  // for a workspace role): the first of the member's turns, once the thread's start is on the device. Any later
+  // message that happens to begin "Brief: " reads as it was written.
+  const briefTurn = createMemo(() => {
+    const w = window() as Window | undefined;
+    if (!w || w.after !== 0 || !row()) return null;
+    if (row()!.project && role()?.project_role !== "hive") return null;
+    // The thread's first message, when it is the member's own written in the app (`mayCarryBrief`): a hub's or an
+    // agent's that opened it carries none, nor one a channel brought in or a contact's, drawn as it came.
+    const f = turns().find((t) => t.kind !== "ag" && !isSeam(t));
+    return f?.kind === "me" && mayCarryBrief(f) ? f.key : null;
+  });
+  const name = () => cap(str(role()?.name)) || (row()?.project ? "Hive" : str(m.workspace()?.assistant_name) || ASSISTANT_NAME);
+  // The workspace's assistant's own thread: at Home, of no role. Only there is the assistant's picture worn. Read off
+  // the thread's own row, so a Home role thread never wears it for a beat while its role row is still on its way.
+  const assistantThread = () => !!row() && !row()!.project && !str(row()!.role);
+  // A turn waiting in the queue for a slot is not running: what is written goes to it as a message (never a steer
+  // into a turn that is not there), and its live end says why it waits instead of Thinking.
+  const running = () => !!row() && runsNow(row()!);
+  const queued = () => row()?.state === "queued";
+  // Waiting in the queue while its node runs a turn of its own (`ranAhead.ts`): that turn streams, and Stop stops it
+  // (`thread.interrupt`). Once it ends while the thread still waits, the wait is drawn again, with Cancel wait.
+  // The seq of the open turn's start mark in that version, `null` with none open.
+  const openSeq = createMemo(() => openTurnStart(currentPieces()));
+  const liveEndKind = createMemo(() => liveEndOf(row(), running(), queued() && openSeq() !== null));
+  const ranAhead = () => liveEndKind() === "ahead";
+  const settled = () => row()?.state === "archived";
+  // Fork from here (`thread.fork`): any thread the record has but a channel's conversation, settled ones too, cut at a
+  // piece of the version shown (left out: all of it). The fork goes where its source is.
+  const canFork = () => forkable(row());
+  const forkAt = (upto?: number): ForkAt => ({ thread: props.id, project: str(row()?.project) || null, upto: upto ?? null, version: version() });
+  const forkParent = () => forkedFrom(row());
+  // The hub's, routines', views' and other agents' queued messages: drawn inline as their copies will be (pending.ts).
+  // While a turn streams at the end, what waits for a later turn (`inlineNext`) is drawn in the thread's foot, folded
+  // above the background group (QueuedNext.tsx), never between the turn and its live end; the rest (taken, or queued
+  // while none streams) in the flow above the live end (`inlineCurrent`).
+  const inlineQueued = createMemo(() => {
+    const w = window() as Window | undefined;
+    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    const state = str(row()?.state);
+    const taking = turnTakes(row());
+    const liveTurn = liveEndKind() !== "waiting" && (running() || ranAhead());
+    // An open ask of its own blocks the thread: a turn that ends leaves what waits in the flow at once, none next.
+    const blocked = blockedByAsk(props.id, [...m.asks(), ...m.asksAway().settled]);
+    return inlinePendingFor(props.id, turns(), (row()?.queued as Row[] | undefined) ?? [], state, Date.now(), ready, w?.after ?? 0, taking, liveTurn, blocked, turnSince(row()), turnUnsaid(row()));
+  });
+  const inlineCurrent = createMemo(() => inlineQueued().filter((t) => !t.nextTurn));
+  const inlineNext = createMemo(() => inlineQueued().filter((t) => !!t.nextTurn));
+  // The thread's files, each in the turn that made or last changed it (deliverablePlacement.ts). Read again as a turn
+  // ends and as a call that writes a file returns, so a new card stands in its turn at once, not 20s later.
+  const fileCalls = createMemo(() => {
+    const ts = turns();
+    let n = 0;
+    for (let i = ts.length - 1, seen = 0; i >= 0 && seen < 3; i--) {
+      const t = ts[i]!;
+      if (t.kind !== "ag") continue;
+      seen++;
+      for (const b of t.blocks) if (b.kind === "work") for (const it of b.items) n += settledWrites(it);
+    }
+    return n;
+  });
+  const threadFiles = useThreadDeliverables(
+    tid,
+    () => `${running()}|${fileCalls()}`,
+  );
+  // The thread's renders (NI-W7), read again as a turn settles and as a call that starts, moves or stops one returns.
+  const renderCalls = createMemo(() => {
+    const ts = turns();
+    let n = 0;
+    for (let i = ts.length - 1, seen = 0; i >= 0 && seen < 3; i--) {
+      const t = ts[i]!;
+      if (t.kind !== "ag") continue;
+      seen++;
+      for (const b of t.blocks) if (b.kind === "work") for (const it of b.items) if (touchesRender(it) && it.state !== "running") n++;
+    }
+    return n;
+  });
+  const renders = useThreadRenders(
+    () => props.id,
+    () => `${running()}|${renderCalls()}`,
+  );
+  let lastPlaced: FilesPlaced | undefined;
+  const placed = createMemo(() => {
+    const w = window() as Window | undefined;
+    // Not before the turns are read in: a card drawn at the end a moment, then moved into its turn, would jump.
+    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    const next = placeDeliverables(turns(), threadFiles.list(), { hasEarlier: !!w?.more });
+    return (lastPlaced = keepPlacement(lastPlaced, ready ? next : { at: new Map(), loose: [], all: next.all }));
+  });
+  // Taken off the queue from its row: as the composer's Remove does.
+  const removeQueued = (qid: string) => {
+    droppedHere(qid);
+    sendSaid("thread.queued_cancel", { thread: props.id, message: qid }, "Couldn't take it off the queue");
+  };
+  const inlineRow = (t: () => InlineTurn) => {
+    const remove = () => {
+      const qid = t().qid;
+      // Not on a thread with no composer (a worker's, a helper's, a routine's): the reader cannot cancel its queue.
+      return qid && !settled() && messageable() ? () => removeQueued(qid) : undefined;
+    };
+    return (
+      <Show
+        when={t().kind === "sys"}
+        fallback={<AgentMessage turn={t() as Extract<Turn, { kind: "agent" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />}
+      >
+        <SystemMessage turn={t() as Extract<Turn, { kind: "sys" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />
+      </Show>
+    );
+  };
+  // The turn run ahead that a Stop is held against (`stopping.ts`): none once the thread is settled. For settling the
+  // mark, `undefined` while the transcript is still read, which ends no turn.
+  const activeOpenSeq = () => (settled() ? null : openSeq());
+  const settledOpenSeq = () => {
+    if (settled()) return null;
+    const w = window() as Window | undefined;
+    return !w || w.loading ? undefined : openSeq();
+  };
+  // Stop pressed and its interrupt on the way, for the live line and the composer alike (`stopping.ts`); the mark
+  // goes once that turn ends or another starts. A turn run ahead is held by its start mark, so the thread going warm
+  // or queued again under a follow-up's turn keeps it stopping until the node's end comes.
+  const turnId = () => str(row()?.turn) || null;
+  const stopping = () => isStopping(props.id, running(), turnId(), activeOpenSeq());
+  const stop = () => void requestStop(props.id, turnId(), send, undefined, ranAhead() ? openSeq() : null);
+  // A turn that streams now and can be stopped: the record's, one run ahead of the queue, or one stopped and not ended.
+  const live = () => running() || ranAhead() || stopping();
+  // Not before the row is read: a pane opened again starts with no row, which is not a turn that ended.
+  createEffect(
+    () => (row() === undefined ? null : ([props.id, running(), turnId(), settledOpenSeq()] as const)),
+    (state) => {
+      if (state) settleStop(state[0], state[1], state[2], state[3]);
+    },
+  );
+  const slotWait = useSlotWait(() => props.id, queued);
+  // What the header's pal plays: a tool call while an action runs, the hop once its work is done.
+  const acting = () => {
+    const t = lastAg();
+    const b = t?.live ? lastActive(t) : undefined;
+    const it = b?.kind === "work" ? b.items[b.items.length - 1] : b?.kind === "agent" ? b.item : undefined;
+    // Above a steer the node holds, with nothing after it yet: the action or subagent that still runs there.
+    return (it?.kind === "action" && it.state === "running") || !!runningAbove(t);
+  };
+  const palState = () => palClip(row(), { needs: m.needsThread().has(props.id), acting: running() && acting(), done: str(outcome()?.state) === "done" });
+  // The header's pal moves with the thread, calmly: it enters as the page opens, works while a turn runs, waits
+  // with the member, celebrates work that finishes while they watch, and otherwise rests.
+  const [entered, setEntered] = createSignal(false, { ownedWrite: true });
+  let openedAs: PalClip | null | undefined = undefined;
+  // Known once the thread is here, and the outcome it names with it: until then, done work may not read as done yet.
+  const palReady = () => !!row() && (!str((row()?.outcomes as string[] | undefined)?.[0]) || outcome() !== undefined);
+  onSettled(() => {
+    const t = setTimeout(() => setEntered(true), ENTRANCE_MS);
+    return () => clearTimeout(t);
+  });
+  const palMotion = (): PalClip => {
+    const s = palState();
+    openedAs = openedClip(openedAs, s, palReady());
+    // Not known yet: whatever it shows now counts as how it opened, so nothing celebrates before it is known.
+    return calmClip(s, openedAs === undefined ? s : openedAs, entered());
+  };
+  // The Desk (Desk.tsx): the owner's pal lives at the composer. Its place follows the thread's state, read as if the
+  // entrance had played, so the owner walks to where it works at once and plays its entrance there.
+  const deskClip = (): PalClip => {
+    const s = palState();
+    openedAs = openedClip(openedAs, s, palReady());
+    return calmClip(s, openedAs === undefined ? s : openedAs, true);
+  };
+  const ownerRole = () => str(role()?.name) || (row()?.project ? "hive" : "assistant");
+  const owner = createMemo<OwnerPal>(() => ({
+    role: ownerRole(),
+    handle: str(row()?.handle) || null,
+    hue: row()?.hue === undefined || row()?.hue === null ? null : Number(row()!.hue),
+    harness: str(row()?.harness) || str(role()?.harness) || null,
+    seed: palSeedOf(row(), ownerRole()) ?? null,
+    glow: running(),
+  }));
+  // A new thread: nothing said yet, and it is loaded, so it is truly empty. One that takes no messages (a task thread
+  // made with no first message) is new all the same: its owner and role show, not a bare page (deskState.ts).
+  const fresh = () => emptyThread({ row: !!row(), running: running(), queued: queued(), turns: turns().length + inlineQueued().length, ask: !!attachedAsk(), window: window() });
+  const desk = () => deskState(deskClip(), fresh(), queued());
+  // The line beside the owner: the thought it is on, the action it runs, why it waits, Done, or what stopped it.
+  const deskLine = () => deskStatus(desk(), lastAg(), row(), queued() ? slotWait().reason : "");
+  // A role's own words under its pal on a new thread. A new discussion with Hive starts clean: its pal and name only.
+  const purpose = () => {
+    if (role()?.project_role === "hive" || (row()?.project && !role())) return "";
+    return str(role()?.text).trim().split("\n")[0] ?? "";
+  };
+  const [wide, setWide] = createSignal(false, { ownedWrite: true });
+  const [away, setAway] = createSignal(false, { ownedWrite: true });
+  // Needs you, with a card in the thread to stand on: the owner climbs onto the last one.
+  const perchOn = () => (desk() === "needs" ? (looseAsks()[looseAsks().length - 1] ?? null) : null);
+  // A phone, upright or on its side (a finger on a screen with a phone's short side): the owner never stands at the
+  // composer there.
+  // (`window` here is the thread's window of pieces: the browser's is `globalThis`.)
+  const [finger, setFinger] = createSignal(COARSE_MQL?.matches ?? false, { ownedWrite: true });
+  const [screenAt, setScreenAt] = createSignal(screenSize(), { ownedWrite: true });
+  onSettled(() => {
+    const on = () => {
+      setFinger(COARSE_MQL?.matches ?? false);
+      const was = screenAt();
+      const now = screenSize();
+      if (was.w !== now.w || was.h !== now.h) setScreenAt(now);
+    };
+    on();
+    COARSE_MQL?.addEventListener("change", on);
+    globalThis.addEventListener("resize", on);
+    globalThis.addEventListener("orientationchange", on);
+    return () => {
+      COARSE_MQL?.removeEventListener("change", on);
+      globalThis.removeEventListener("resize", on);
+      globalThis.removeEventListener("orientationchange", on);
+    };
+  });
+  const mobile = () => isMobileViewport({ phone: phone(), coarse: finger(), screenW: screenAt().w, screenH: screenAt().h });
+  // The thread's end already says what stopped: the live end's Stuck line, or the last turn's failure notice (unless a
+  // newer refusal with other words came after it, which only the Desk says). The rule is deskState.ts's.
+  const errorAtEnd = () => threadErrorAtEnd({ stuck: ownLine()?.kind === "stuck", ahead: sentAhead().length, last: turns()[turns().length - 1], row: row() });
+  // A Terminal open over the thread's foot (the Desk's band keeps its row above it then).
+  // Only where the hub does not offer the Terminal's own screen, which takes this drawer's place.
+  const termOpen = () => openFor() === props.id && !isolated() && !terminalOffered();
+  // The Desk's band laid over the thread's foot (`deskOver`): the thread's own scroll keeps clear of it (`msgs-over`,
+  // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it.
+  // Held as a memo (`deskOverFoot`, made once all it reads is: below).
+  const deskOverAt = () =>
+    !!row() &&
+    !termOpen() &&
+    deskOver({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
+  // At rest in a narrow tablet or desktop pane, it steps into the composer; never on a phone.
+  const restIn = () => restsIn({ state: desk(), wide: wide(), mobile: mobile(), composer: messageable() });
+  // "Move to" (T11): one item in More, one window (`MoveTo.tsx`) listing Home and every open project. A refusal is said
+  // in the window, never under the title.
+  const [moving, setMoving] = createSignal(false, { ownedWrite: true });
+  createEffect(
+    () => props.id,
+    (_, was) => void (was !== undefined && setMoving(false)),
+  );
+  // The title renamed in place: from the title itself or More's Rename. A refusal is said under it, in plain words.
+  const [naming, setNaming] = createSignal(false, { ownedWrite: true });
+  const [nameWhy, setNameWhy] = createSignal<string | null>(null, { ownedWrite: true });
+  let titleH: HTMLHeadingElement | undefined;
+  // Another thread opened: an edit open on this one is dropped, never saved onto the one opened.
+  createEffect(
+    () => props.id,
+    () => {
+      setNaming(false);
+      setNameWhy(null);
+      holdRestHeight(titleH, false);
+    },
+  );
+  const startNaming = () => {
+    setNameWhy(null);
+    // A title wrapped to two lines keeps its height while its one-line field is open: the header does not shrink.
+    holdRestHeight(titleH, true);
+    setNaming(true);
+    flush();
+    const input = titleH?.querySelector<HTMLInputElement>("input.th-title-in");
+    if (input) focusRename(input);
+  };
+  const endNaming = (id: string, how: RenameEnd) => {
+    // Ended for a thread no longer on screen: nothing more to draw for it here.
+    if (id !== untrack(() => props.id)) return;
+    setNaming(false);
+    holdRestHeight(titleH, false);
+    if (how.title)
+      void sendRename(id, how.title).then((why) => {
+        if (!why || id !== untrack(() => props.id)) return;
+        // Drawn under the title and said at once by the app's announcer: no alert in the pane (it would keep it live).
+        setNameWhy(why);
+        announce(why, { urgent: true });
+      });
+    if (how.focus) {
+      flush();
+      giveFocusBack(titleH?.querySelector<HTMLElement>(".th-title-btn"));
+    }
+  };
+  const wake = () => snoozedUntil(row(), now());
+  const lastAg = createMemo(() => {
+    const ts = turns();
+    for (let i = ts.length - 1; i >= 0; i--) if (ts[i]!.kind === "ag") return ts[i] as Extract<Turn, { kind: "ag" }>;
+    return undefined;
+  });
+  // The live end's turn is the version that runs (`current`): an older version opened at a switcher never feeds its
+  // own last turn to it. The same turns when that version is the one opened.
+  const liveAg = createMemo(() => {
+    const ts = picked() === null || picked() === current() ? turns() : read(currentPieces(), props.id, { legacyChannel: legacyChannel() });
+    for (let i = ts.length - 1; i >= 0; i--) if (ts[i]!.kind === "ag") return ts[i] as Extract<Turn, { kind: "ag" }>;
+    return undefined;
+  });
+  const attachedAsk = () => str(row()?.ask) || null;
+  // Sent and not in the transcript yet: drawn as sent at its end until its own copy comes (pending.ts).
+  const health = useHealth();
+  const nodeAway = () => {
+    const r = row();
+    return awayOf(r, r?.place ? the().row("place", str(r.place)) : null, health());
+  };
+  // Whether a message to the thread goes to a turn at once. A settled thread's open asks are kept apart (`asksAway`): one
+  // of them that blocks still holds the message.
+  const takesTurn = () =>
+    takesNow(str(row()?.state), props.id, [...m.asks(), ...m.asksAway().settled], nodeAway(), projectArchivedOf(row(), m.projects()), ((row()?.queued as Row[] | undefined) ?? []).length);
+  const sentAhead = createMemo(() => {
+    const state = str(row()?.state);
+    // Drawn again (another thread, a tab, a reload): until the transcript is read, nothing drawn as sent is matched to
+    // a copy or let go of (pending.ts).
+    const w = window() as Window | undefined;
+    const ready = !!w && !w.failed && !(w.loading && turns().length === 0);
+    // The message the running turn took, or may be taking while the hub has not said (`turnTakes`), still queued while
+    // the node takes it: drawn as sent, never as queued.
+    const taking = turnTakes(row());
+    const r = row();
+    const queued = (r?.queued as Row[] | undefined) ?? [];
+    // The command each member's queued message came with (`sent_with`): a first message sent with what it carries
+    // knows its own row by it.
+    const sentWith = r?.sent_with && typeof r.sent_with === "object" && !Array.isArray(r.sent_with) ? (r.sent_with as Row) : null;
+    return pendingFor(props.id, turns(), queued, state, takesTurn(), Date.now(), ready, w?.after ?? 0, taking, sentWith, turnSince(r), turnUnsaid(r), turnFailedAt(r), waitCancelledAt(r));
+  });
+  // The queued message the composer's strip leaves out, its copy in the transcript already. Read once `sentAhead` is: a
+  // copy is the message's that just left the queue before it can be one's of the same words behind it (pending.ts).
+  const aheadNow = (queued: Row[]) => {
+    sentAhead();
+    return aheadOfQueue(props.id, turns(), queued, Date.now(), turnTakes(row()), turnSince(row()), turnUnsaid(row()));
+  };
+  // The message drawn as sent that will be the discussion's first (`briefTurn`, before its copy comes): the first one
+  // drawn, while the thread's start is on the device (or nothing of it is read yet: a new thread) and holds no message
+  // yet, in a discussion that may carry a brief. Its brief is drawn as its copy's will be, never as boilerplate.
+  const pendingBriefId = createMemo(() => {
+    const ahead = sentAhead();
+    if (!ahead.length) return null;
+    const w = window() as Window | undefined;
+    if (w && w.after !== 0) return null;
+    if (turns().some((t) => t.kind !== "ag" && !isSeam(t))) return null;
+    if (row()?.project && role()?.project_role !== "hive") return null;
+    return ahead[0]!.id;
+  });
+  // The member's own messages the hub keeps past the transcript window on screen (`thread.member_messages`): a long
+  // thread opened at its tail holds none of them until it is scrolled up. The first page is asked for as it opens, and
+  // again once the window has moved past what that page answered for (a long turn, a line that started over at the tail,
+  // a jump away); only while the thread's start is not on the device. Kept plain, never drawn.
+  const remoteKey = () => `${props.id}|${version()}|${versions().map(versionKey).join(",")}`;
+  let remote = blankRemote("");
+  // Another thread or version: what was asked for the last one is let go of, and its late answers with it.
+  const remoteNow = () => {
+    const key = remoteKey();
+    if (remote.key !== key) remote = blankRemote(key);
+    return remote;
+  };
+  /**
+   * Whether the hub's first page is to be asked for (again) as the window moves: the thread's start is not on the device,
+   * and none came yet, the last failed on an earlier line, or the live window moved past the newest piece it answered
+   * for. One that failed on this line is not asked for again until the next. A window jumped away never moves with the
+   * thread: whether it fell behind is asked only as Up is pressed (`behind`).
+   */
+  const firstPageDue = (r: RemoteHistory, w: Window | undefined): boolean => {
+    if (!w || !startUnloaded(w)) return false;
+    if (r.failedLine !== null) return r.failedLine !== untrack(link);
+    if (!r.loaded) return true;
+    return !w.detached && w.after > r.coveredTo;
+  };
+  /** A window jumped away, and the thread written past what the hub's first page answered for. */
+  const behind = (r: RemoteHistory, w: Window | undefined): boolean => !!w?.detached && r.ok && !hubGone(r) && (Number(untrack(row)?.last_seq) || 0) > r.coveredTo;
+  /** Whether Up is to wait for a first page (again) before it reads what is held. */
+  const stale = (r: RemoteHistory, w: Window | undefined): boolean => startUnloaded(w) && (r.firstInFlight || firstPageDue(r, w) || behind(r, w));
+  /** One page from the hub, from the newest (`before` null) or older than a piece; a page already on its way is waited for. */
+  const askRemote = (before: number | null): Promise<void> => {
+    const r = remoteNow();
+    if (r.inFlight) return r.inFlight;
+    const args: Record<string, unknown> = { thread: props.id, version: version(), limit: REMOTE_PAGE };
+    if (before !== null) args.before = before;
+    // The thread's written tail as last heard, taken as it is asked: the hub moves it only once a piece is on disk, so
+    // the page holds everything up to it. A piece written while the page is on its way is the window's, or the next page's.
+    const askedAt = Number(untrack(row)?.last_seq) || 0;
+    const p: Promise<void> = hubRead<MemberMessagesPage>("thread.member_messages", args)
+      .then(
+        (got) => {
+          if (remote !== r) return;
+          const page: RemoteHistoryMessage[] = [];
+          for (const m of Array.isArray(got?.messages) ? got.messages : []) {
+            const seq = Number(m?.seq);
+            if (!Number.isFinite(seq) || typeof m?.text !== "string") continue;
+            // Whether it may carry a brief, a block, links and a signature is read from where it came in and who wrote
+            // it (`carries`): a channel's own message is recalled as its words.
+            page.push({ seq, text: m.text, ...(typeof m.via === "string" && m.via ? { via: m.via } : {}), ...(typeof m.attached === "boolean" ? { attached: m.attached } : {}) });
+          }
+          const more = !!got?.has_more && typeof got?.next_before === "number";
+          if (before === null) {
+            r.firstMessageSeq = typeof got?.first_message_seq === "number" ? got.first_message_seq : null;
+            const held = r.ok ? Math.max(-Infinity, ...r.messages.keys()) : -Infinity;
+            const oldest = Math.min(Infinity, ...page.map((m) => m.seq));
+            if (!more) {
+              // Every one of them: what was held before is in it.
+              r.messages = new Map(page.map((m) => [m.seq, m]));
+              r.hasMore = false;
+              r.nextBefore = null;
+            } else if (r.ok && r.messages.size > 0 && oldest <= held) {
+              // It reaches what was held: the older pages read before still follow on from it.
+              for (const m of page) r.messages.set(m.seq, m);
+            } else {
+              // A gap between it and what was held: what was held is let go of, and paged again from here.
+              r.messages = new Map(page.map((m) => [m.seq, m]));
+              r.hasMore = true;
+              r.nextBefore = got.next_before as number;
+            }
+            r.coveredTo = Math.max(r.coveredTo, askedAt, ...page.map((m) => m.seq));
+            r.ok = true;
+          } else {
+            for (const m of page) r.messages.set(m.seq, m);
+            r.hasMore = more;
+            r.nextBefore = more ? (got.next_before as number) : null;
+          }
+          r.failedLine = null;
+        },
+        // A hub from before this read, or none reached: the history is what the device holds (and what came before),
+        // and the hub is asked again only on a new line.
+        () => {
+          if (remote !== r) return;
+          r.failedLine = untrack(link);
+        },
+      )
+      .then(() => {
+        if (before === null) r.loaded = true;
+        if (r.inFlight === p) (r.inFlight = null), (r.firstInFlight = false);
+      });
+    r.inFlight = p;
+    r.firstInFlight = before === null;
+    return p;
+  };
+  // As the window moves (it opens at its tail, a long turn pushes it on, a line starts it over, a jump takes it away) the
+  // first page is asked for when it is due. A short thread whose start is on the device asks nothing.
+  createEffect(
+    () => {
+      const w = window() as Window | undefined;
+      const wanted = messageable() && startUnloaded(w) && status()?.line !== "offline";
+      // Never the thread's tail: a window jumped away asks nothing as pieces come (Up does, once, if it fell behind).
+      return wanted ? `${remoteKey()}|${w!.after}|${w!.detached ? 1 : 0}|${link()}` : "";
+    },
+    (wanted) => {
+      if (!wanted) return;
+      const r = remoteNow();
+      if (!r.inFlight && firstPageDue(r, untrack(window) as Window | undefined)) void askRemote(null);
+    },
+  );
+  /**
+   * Before Up reads what is held: what is on its way waited for, then the first page asked for once more if it is still
+   * due or the window jumped away fell behind. Never more than one ask per keypress.
+   */
+  const freshFirstPage = async (r: RemoteHistory) => {
+    if (r.inFlight) await r.inFlight;
+    if (remote !== r) return;
+    const w = untrack(window) as Window | undefined;
+    const unasked = !r.loaded && !hubGone(r);
+    if (unasked || firstPageDue(r, w) || behind(r, w)) await askRemote(null);
+  };
+  // The member's own messages here, oldest first, as the composer's Up and Down step through them (`composerHistory.ts`):
+  // the transcript's, the hub's past the window on screen, those drawn as sent, those still queued; as they read, without
+  // the ask, brief or lists they carry. Read only as those keys are pressed, never as turns stream in. Below the hub's
+  // oldest page (`floor`) nothing is taken from the transcript alone while its start is not on the device: a window
+  // jumped to may leave a gap there. Once its start is loaded, the transcript is whole.
+  const historySource = (before: number | null): HistorySource => {
+    const queued = (row()?.queued as Row[] | undefined) ?? [];
+    const aid = attachedAsk();
+    const r = remoteNow();
+    const floor = startUnloaded(window() as Window | undefined) ? remoteFloor(r) : 0;
+    const all = turns();
+    return {
+      thread: props.id,
+      member: status()?.member,
+      turns: floor > 0 ? all.filter((t) => t.kind !== "me" || !(seqOf(t.key) < floor)) : all,
+      sentAhead: sentAhead(),
+      queued,
+      ahead: aheadOfQueue(props.id, all, queued, Date.now(), turnTakes(row()), turnSince(row()), turnUnsaid(row())),
+      briefKey: briefTurn(),
+      stripAsk: aid ? (raw) => stripAskContext(raw, aid) : null,
+      remote: [...r.messages.values()],
+      // Only a discussion's first message carries a brief (`briefTurn`): never a channel's thread, whose first message
+      // came in from its contact.
+      remoteBriefSeq: str((row()?.origin as Row | undefined)?.kind) !== "channel" && (!row()?.project || role()?.project_role === "hive") ? r.firstMessageSeq : null,
+      before,
+    };
+  };
+  // While the thread's start is not on the device and the hub's first page is due, on its way, or behind a window jumped
+  // away, what is held may miss the newest: Up waits for it (`moreHistory`). Once its start is loaded, what is held is whole.
+  const composerHistoryPage = (): HistoryPage => {
+    if (stale(remoteNow(), window() as Window | undefined)) return { items: [], oldestSeq: null };
+    return collectThreadHistoryPage(historySource(null));
+  };
+  // What Up has yet to step to, from the hub (`Composer`'s `moreHistory`): `null` at once when there is nothing more, so
+  // the key stays the field's own. `beforeSeq` null: the history as a whole, Up pressed before the first page came.
+  const moreHistory = (beforeSeq: number | null): Promise<HistoryPage | null> | null => {
+    if (!messageable()) return null;
+    const w = window() as Window | undefined;
+    const r = remoteNow();
+    // Not read in yet: whether its start is on the device is not known.
+    const unknown = !w || (w.loading && !startUnloaded(w));
+    // The thread's start is on the device: the transcript is the whole history.
+    const local = !unknown && !startUnloaded(w);
+    if (beforeSeq === null) {
+      if (local || (!unknown && !stale(r, w))) return null;
+      return (async () => {
+        await freshFirstPage(r);
+        if (remote !== r) return null;
+        // Read as it is now, never held back again: on a busy thread a page may be due once more already.
+        const page = collectThreadHistoryPage(historySource(null));
+        return page.items.length ? page : null;
+      })();
+    }
+    // Nothing left to ask for: what is here already, if anything.
+    if (local || (r.loaded && !r.inFlight && !stale(r, w) && (!r.ok || !r.hasMore || hubGone(r)))) {
+      const page = collectThreadHistoryPage(historySource(beforeSeq));
+      return page.items.length ? Promise.resolve(page) : null;
+    }
+    return (async () => {
+      await freshFirstPage(r);
+      // Pages of photos or briefs alone recall nothing: a few more are read for one keypress, never the whole thread.
+      for (let pages = 0; ; pages++) {
+        if (remote !== r) return null;
+        const page = collectThreadHistoryPage(historySource(beforeSeq));
+        if (page.items.length) return page;
+        if (!r.ok || hubGone(r) || !r.hasMore || r.nextBefore === null || pages >= MORE_PAGES_PER_KEY) return null;
+        await askRemote(r.nextBefore);
+      }
+    })();
+  };
+  // Another thread, or none: what this one's queue held is not looked back on when it is opened again.
+  createEffect(
+    () => props.id,
+    (id) => () => forget(id),
+  );
+  // The thread's open asks that no turn drew: after its last turn, where it waits.
+  // One dismissed while on screen stays mounted where it was, so its card repaints as dismissed (N1) instead of leaving:
+  // kept for as long as this thread is open in the pane. So does one that may still take a part answered late. An ask
+  // that ends any other way draws nothing (`AskCard`).
+  let shownLoose: string[] = [];
+  createEffect(
+    () => props.id,
+    (_, was) => void (was !== undefined && (shownLoose = [])),
+  );
+  const looseAsks = createMemo(() => {
+    const drawn = new Set<string>();
+    if (attachedAsk()) drawn.add(attachedAsk()!);
+    for (const t of turns()) if (t.kind === "ag") for (const b of t.blocks) if (b.kind === "ask") drawn.add(b.ask);
+    // The model lists asks newest to reach the member first (Inbox, `surfaced_at`); in the conversation they stand in the
+    // order they were raised, so one passed on or released later keeps its place here.
+    const raisedAt = (a: Row) => Number((a.raised as { at?: number } | undefined)?.at ?? 0);
+    const open = m
+      .asks()
+      .filter((a) => a.thread === props.id && !drawn.has(str(a.id)))
+      .sort((a, b) => raisedAt(a) - raisedAt(b) || Number(a.created_rev ?? 0) - Number(b.created_rev ?? 0))
+      .map((a) => str(a.id));
+    const now = new Set(open);
+    const kept = shownLoose.filter((id) => !now.has(id) && !drawn.has(id) && staysDrawn(id));
+    shownLoose = [...kept, ...open];
+    return shownLoose;
+  });
+  // This thread's integration access requests (Integrations 8.2): each at the call that made it; an open one no call
+  // drew stands after its last turn, as an ask does.
+  const integrations = integrationRows();
+  const requests = createMemo(() => {
+    const calls: Array<{ key: string; at: number }> = [];
+    for (const t of turns()) if (t.kind === "ag") for (const b of t.blocks) if (b.kind === "integration_request") calls.push({ key: b.key, at: b.at });
+    const mine = integrations.requests().filter((r) => r.thread === props.id);
+    const placed = placeRequests(calls, mine);
+    return { at: placed.at, loose: placed.loose.filter((id) => mine.some((r) => r.id === id && requestOpen(r))) };
+  });
+  // ── Mode and live end (T3), the background group (T4), the head's word (ruling 33) and the unlisted line (S6) ──────
+  // This thread's turn waits on another thread by its own action ("Waited for another thread", gap G6).
+  const waitingByAction = createMemo(() => waitsByAction(liveAg(), running()));
+  // A question for the member that holds the turn: only then does the head read "Waiting on you" (B15).
+  // Only this thread's own asks: the ask a discussion was opened about (`row.ask`) holds its asker's turn, never this
+  // thread's (ruling 33, B15).
+  const askHoldsNow = createMemo(() => {
+    const r = row();
+    for (const a of m.asks()) if (a.thread === props.id && askHolds(a, r, running())) return true;
+    return false;
+  });
+  // The background group's rows, the peer a question holds the turn on, and the other threads the turns and the row
+  // name (`useTrayRows`): read from rows this pane watches itself, the helpers and peers the turns name and the thread
+  // it waits on among them (on a working set asked for by id), so a fresh page names their titles and roles.
+  const { watchedThreads, peerHolding, trayItems: threadTrayItems } = useTrayRows({ id: () => props.id, row, turns, jobs, running, waitingByAction, startedRows, started, children });
+  const trayItems = createMemo<TrayItem[]>(() => {
+    const items = [...threadTrayItems()];
+    // Renders under way, and those waiting on the member's Approve (NI-W7): each scrolls to its card.
+    items.push(...renderTrayItems(renders.list()));
+    return trayOrder(items);
+  });
+  // The live end's one sentence (`liveEndSays`), for the kinds this pane draws as a line of their own: a question for
+  // the member that holds the turn, Stuck, and a question to another thread. A turn held by a row of the background
+  // group, and a thread at rest that waits on it, are said by the group's own line alone ("Waiting on N in the
+  // background", `trayWaits`): no line in the flow and no live strip. Stopping and what the agent is doing stay the live
+  // strip's (`Live`); a queued turn's is the slot's wait (`SlotWait`); a failed one is drawn where it failed.
+  const liveSays = createMemo(() => {
+    const r = row();
+    const how = str((r?.last_turn as Row | null | undefined)?.how);
+    return liveEndSays({
+      stopping: stopping(),
+      askHolds: askHoldsNow(),
+      ended: queued() ? "queued" : how === "failed" ? "failed" : how === "interrupted" ? "stopped" : null,
+      stuck: !!(r?.quiet as Row | null | undefined)?.stuck_at && running(),
+      peer: peerHolding(),
+      holding: trayHolding(trayItems()),
+      running: live(),
+      doing: "",
+      // A render waiting on the member's Approve is no background work (its card asks, in Pre-flight).
+      background: backgroundCount(),
+    });
+  });
+  function backgroundCount(): number {
+    return trayItems().filter((i) => !(i.kind === "render" && i.state === "open")).length;
+  }
+  const ownLine = () => {
+    const k = liveSays()?.kind;
+    return k === "you" || k === "stuck" || k === "peer" ? liveSays() : null;
+  };
+  // The thread waits on its background group: the group's line says so, and nothing else at the live end does.
+  const trayWaits = () => trayWaitsOn(liveSays(), backgroundCount());
+  // What the group counts has come in (the thread's window live from the hub, its row, its tool calls, the threads it
+  // started and opened: `startedLoaded` covers both lists, `openedRows`' among them): before that its count and its
+  // wait are the pane opening, never said (`Tray`'s `ready`).
+  const trayReady = () => trayReadyOf({ window: window() as Window | undefined, row: row(), jobs: jobsLoaded(), threads: startedLoaded() });
+  // A message sent that no turn has taken yet, while the thread's row still says it rests: said from the moment of Send,
+  // as the bubble drawn for it is (pending.ts), never "Idle". Out of the hub's reach nothing starts: it waits.
+  const sentWaits = createMemo(() => {
+    const queued = (row()?.queued as Row[] | undefined) ?? [];
+    return headWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn() && (status()?.line ?? "open") === "open");
+  });
+  // The head's one word (ruling 33).
+  const word = () =>
+    headWord({
+      stopping: stopping(),
+      askHolds: askHoldsNow(),
+      stuck: !!(row()?.quiet as Row | null | undefined)?.stuck_at,
+      queued: queued(),
+      running: running(),
+      waits: sentWaits(),
+      lastHow: str((row()?.last_turn as Row | null | undefined)?.how) || null,
+      settled: settled(),
+    });
+  // A tool call's output, opened from its line or its row in the group: the job sheet.
+  const [jobOpen, setJobOpen] = createSignal<string | null>(null, { ownedWrite: true });
+  createEffect(
+    () => props.id,
+    (_, was) => void (was !== undefined && setJobOpen(null)),
+  );
+  const openJob = (job: string) => setJobOpen(job);
+  // A card of this thread, shown from its row in the group: brought into sight and given the focus.
+  // Its turn may be outside the turns the virtual list draws: the thread is let go of its end and walked toward that
+  // turn, a frame at a time, until the card is drawn (at most 40 frames).
+  // A render's row in the background group: its card scrolled to the middle and focused (it stands at the flow's end).
+  const showRender = (id: string) => {
+    const el = scroller?.querySelector<HTMLElement>(`[data-render-key="${CSS.escape(id)}"]`);
+    if (!el) return;
+    follow.stuck = false;
+    el.scrollIntoView({ block: "center" });
+    // The card itself (never its first button, Cancel): a second Enter cancels nothing.
+    el.focus({ preventScroll: true });
+  };
+  const showCard = (block: string) => {
+    const at = turns().findIndex((t) => t.kind === "ag" && t.blocks.some((b) => b.key === block));
+    if (at < 0 || !scroller) return;
+    const reveal = (el: HTMLElement) => {
+      el.scrollIntoView({ block: "center" });
+      const target = el.querySelector<HTMLElement>("button, a[href], summary") ?? el;
+      // A card that is itself a control (the phone's one link, `button.mc-link`) keeps its place in the Tab order.
+      if (!target.matches("button, a[href], summary, [tabindex]")) target.setAttribute("tabindex", "-1");
+      target.focus({ preventScroll: true });
+    };
+    follow.stuck = false;
+    follow.upAt = performance.now();
+    if (!away()) setAway(true);
+    follow.watchEnd();
+    let tries = 0;
+    const step = () => {
+      const el = scroller?.querySelector<HTMLElement>(`[data-mc-key="${CSS.escape(block)}"]`);
+      if (el) return reveal(el);
+      if (!scroller || ++tries > 40) return;
+      const { start, end, above, below, spacer } = list.span();
+      const n = turns().length;
+      // Where the turn should be, by the heights the list knows: in the room above what is drawn (past what the spacer
+      // holds before the first turn: the room made for older history, what it took up), or below it.
+      if (at < start) scroller.scrollTop = Math.max(0, Math.max(0, spacer - above) + (above * at) / Math.max(1, start));
+      else if (at >= end) scroller.scrollTop = scroller.scrollHeight - below + (below * (at - end)) / Math.max(1, n - end) - scroller.clientHeight / 2;
+      list.scrolled();
+      requestAnimationFrame(step);
+    };
+    step();
+  };
+  const focusComposer = () => {
+    const el = scroller?.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea");
+    el?.focus({ preventScroll: true });
+  };
+  // S6: a thread an agent or Pill opened, that no person has kept yet, says how to keep it above its messages.
+  const opener = useRow("thread", () => str((row()?.origin as Row | null | undefined)?.thread) || null);
+  const openerRole = useRow("role", () => str(opener()?.role) || null);
+  // Whether this thread is a discussion an agent or Pill opened, the kind a pin or a reply lists, by the rule
+  // `listedThread` lists by: Hive's role or none yet, never a hidden check-in, a dispatched worker, a helper or a task.
+  const discussionFacts = () => {
+    const r = row();
+    const origin = r?.origin as Row | null | undefined;
+    const roleId = str(r?.role);
+    return {
+      origin: str(origin?.kind),
+      hidden: !!origin?.hidden,
+      dispatched: str(origin?.kind) === "hub" && str((origin?.scope as Row | null | undefined)?.kind) === "item",
+      helper: str((r?.parent as Row | null | undefined)?.as) === "helper",
+      project: str(r?.project) || null,
+      hive: !roleId || (str(role()?.id) === roleId && role()?.project_role === "hive"),
+      setup: r?.project_setup === true,
+    };
+  };
+  // A person wrote in it: the hub's `joined_at` (G15), a reply sent from this device (`noteJoined`), or the last turn.
+  const joined = () => !!row()?.joined_at || joinedHere(props.id) || str((row()?.turn_by as Row | null | undefined)?.kind) === "member";
+  const unlisted = createMemo(() => {
+    const r = row();
+    if (!r) return null;
+    const project = str(r.project) || null;
+    return unlistedLine({ ...discussionFacts(), pinned: r.pinned === true, joined: joined(), opener: cap(str(openerRole()?.name)) || (opener() ? "Hive" : ""), projectName: str(m.projects().find((p) => str(p.id) === project)?.name) });
+  });
+  // Pinned by the member: from the line's Pin or More. A thread nobody wrote in joins Discussions as it is pinned, and
+  // leaves them as it is unpinned (gap G34); after a reply, Pin and Unpin say only that.
+  let moreBtn: HTMLElement | undefined;
+  const pin = (on: boolean) => {
+    const keeps = !!row() && agentsDiscussion(discussionFacts()) && !joined();
+    const fromLine = !!unlisted();
+    // Said at once; a refusal says so in the same toast, as the row goes back.
+    const said = toast(on ? (keeps ? "Added to Discussions" : "Pinned") : keeps ? "Removed from Discussions" : "Unpinned");
+    sendSaid("thread.pin", { thread: props.id, on }, on ? "Couldn't pin" : "Couldn't unpin", said);
+    if (on && fromLine) requestAnimationFrame(() => moreBtn?.focus({ preventScroll: true }));
+  };
+  // Don't auto settle (`thread.set_auto_settle`): offered while the workspace settles quiet threads, on one its sweep
+  // would settle (`auto_settle::listed`): never a routine's or a channel's, a hidden check-in, a helper, a thread tagged
+  // for a contact or the member's assistant thread; in a project, one with no role or Hive's, or the member's own moved
+  // in from Home in a workspace role with no outcomes (`movedIn`), never a task.
+  const autoSettles = () => {
+    const r = row();
+    const ws = m.workspace();
+    if (!r || typeof ws?.auto_settle_after_ms !== "number") return false;
+    const f = discussionFacts();
+    if (f.origin === "routine" || f.origin === "channel" || f.hidden || f.helper || r.assistant != null) return false;
+    if (str(ws.assistant_thread) === props.id) return false;
+    return !f.project || f.hive || movedIn(f.origin, r.outcomes, str((role()?.scope as Row | null | undefined)?.kind) === "workspace");
+  };
+  // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
+  // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).
+  // Read from the screen shown, so a run or the phone's Lineage stays open while a move away waits on its thread.
+  const here = () => {
+    const s = shownScreen();
+    return s.kind === "thread" && s.id === props.id ? s : null;
+  };
+  /** Whether the live address is still this thread's: what this pane may write over, never a move under way. */
+  const addressed = () => {
+    const s = place().screen;
+    return s.kind === "thread" && s.id === props.id;
+  };
+  const runParam = () => here()?.run ?? null;
+  const lineageAddr = () => !!here()?.lineage;
+  const withoutLineage = () => ({ project: routeProject(), screen: { kind: "thread" as const, id: props.id, ...(runParam() ? { run: runParam()! } : {}) } });
+  // Off the phone `/lineage` only opens the panel beside the thread for this visit (`useThreadLayout`'s `visit`, latched),
+  // so a Back with nothing behind it climbs straight up to the project or Home, as without it: stepping to the address
+  // without `/lineage` (`parentOf`) would change nothing on screen. The phone's lineage is a screen of its own and keeps
+  // `parentOf`; a run's screen says its own parent (`RunView`); the second pane never speaks for the address. Said again
+  // only when what it says changes, never on each sync.
+  const threadLineageUp = createMemo(
+    () => {
+      if (secondPane() || phone()) return null;
+      const { project, screen: s } = shownPlace();
+      return s.kind === "thread" && s.id === props.id && !!s.lineage && !s.run ? { project } : null;
+    },
+    { equals: (a, b) => a === b || (!!a && !!b && a.project === b.project) },
+  );
+  createEffect(threadLineageUp, (up) => {
+    if (!up) return;
+    const at: Place = { project: up.project, screen: { kind: "thread", id: props.id, lineage: true } };
+    setUpPlace({ project: up.project, screen: { kind: "none" } }, at);
+    return () => {
+      setUpPlace(null, at);
+    };
+  });
+  // The file beside this thread, if any (11.2): it and the lineage share the one side region, never both.
+  // The file kept beside this thread, as the store has it.
+  const besideKept = () => besideOf(props.id);
+  // Two panes side by side share the one Deliverable Surface (`SharedSurfaceHost`): this pane draws its file only while
+  // no other pane holds the surface, so the surface is never in two places and the other pane's file is never taken
+  // from it without its close steps. One pane alone always draws its own.
+  // Held by the other pane's thread, that is: a holder this pane just stopped drawing (its thread moved on to another)
+  // is not the other pane, and the thread coming in keeps its own kept file.
+  const heldBySibling = (h: { thread: string } | null) => {
+    const sib = props.split?.sibling() ?? null;
+    return !!h && !!sib && h.thread === sib && h.thread !== props.id;
+  };
+  const surfaceElsewhere = () => !!props.split && heldBySibling(surfaceHolder());
+  const beside = () => (surfaceElsewhere() ? null : besideKept());
+  const paneToken = {};
+  createEffect(
+    () => !!beside(),
+    (on) => void (on ? holdSurface(props.id, paneToken) : releaseSurface(paneToken)),
+  );
+  onCleanup(() => releaseSurface(paneToken));
+  // A file opened beside this pane while the other pane holds the surface: the other file's close steps run first (a
+  // save, a question), and only once they say go on does this one show; they say stay, and this open is taken back,
+  // never drawn. A pane that mounts beside one holding the surface (the split opened, a thread moved across) lets its own
+  // kept file go instead of taking the other's.
+  createEffect(
+    () => !!besideKept(),
+    (on, was) => {
+      if (!on || !props.split) return;
+      const h = untrack(surfaceHolder);
+      if (!h || !untrack(() => heldBySibling(h))) return;
+      if (was === undefined) return void leaveBeside(props.id);
+      void Promise.resolve(leaveBeside(h.thread)).then((ok) => void (!ok && besideOf(props.id) && closeBeside(props.id)));
+    },
+  );
+  /** The file beside the thread as the thread's list last read it (`deliverableRefreshKey`): "" while it is none of the thread's. */
+  const besideRefresh = createMemo(() => {
+    const t = beside()?.target;
+    if (t?.kind !== "deliverable") return "";
+    const r = threadFiles.list().find((d) => d.id === t.id);
+    return r ? deliverableRefreshKey(r) : "";
+  });
+  // Find's linked results in the one side region (wiki engineering/in-thread-search §1.2): the lineage steps aside.
+  const [findLinked, setFindLinked] = createSignal(false, { ownedWrite: true });
+  // A metered session's screenshots (NI-P4), in the same side region: the session they are of, while it is live here.
+  const screens = useThreadScreens(() => props.id);
+  const [shotsOf, setShotsOf] = createSignal<string | null>(null, { ownedWrite: true });
+  const shotsSession = () => screens().find((s) => s.id === shotsOf()) ?? null;
+  // The thread's Deliverables and files (Wave N13) in the same side region: the lineage steps aside, as for Find's results.
+  const [assetsOpen, setAssetsOpen] = createSignal(false, { ownedWrite: true });
+  const layout = useThreadLayout({
+    phone,
+    searchOpen: () => (findLinked() && !beside()) || (!!shotsSession() && !beside()),
+    assetsOpen: () => assetsOpen() && !beside(),
+    visitOpen: () => !phone() && lineageAddr(),
+    onVisitClosed: () => void (addressed() && replacePlace(withoutLineage())),
+    fileOpen: () => !!beside(),
+    closeFile: () => leaveBeside(props.id),
+  });
+  /**
+   * Opens what a sent Deliverable brief's chip names, as its card would: beside the thread where there is room, else
+   * Expanded (a deliverable or a page); a kept attachment as a sent file opens.
+   */
+  const openBriefDeliverable = (d: BriefDeliverableTarget): void => {
+    if (d.kind === "deliverable") return openDeliverable(props.id, d.id, layout.host);
+    if (d.kind === "attachment") return void openKeptFile(props.id, d.id, d.name, messageable());
+    if (!phone() && layout.host() >= 900) return void openBeside(props.id, { target: { kind: "page", page: d.id } });
+    go({ project: place().project, screen: { kind: "deliverable", id: d.id, page: true } });
+  };
+  /** Which file is beside, as words: shown another way (Expanded in place, a revision, a note) it is the same mount. */
+  const besideKey = createMemo(() => {
+    const b = beside();
+    return b ? targetKey(b.target) : null;
+  });
+  // The run the address names; an address the thread does not hold opens the thread itself, once its turns are read.
+  const runNow = createMemo(() => (runParam() ? runAt(turns(), runParam()!) : null));
+  // A run older than the pieces read so far: older pages are read until it is found or the thread's start is reached
+  // (Review 1, P2-4); only then does the address fall back to the thread.
+  const runLook = createMemo(() => {
+    const w = window() as Window | undefined;
+    // Not while a move away waits: its fallback writes the address.
+    if (!runParam() || !addressed() || runNow() || !w || w.loading) return "";
+    return w.more ? `more:${w.after}` : "none";
+  });
+  createEffect(runLook, (look) => {
+    if (look.startsWith("more:")) more();
+    else if (look === "none") replacePlace({ project: routeProject(), screen: { kind: "thread", id: props.id, ...(lineageAddr() ? { lineage: true } : {}) } });
+  });
+  const openRun = (i: Inspecting) => {
+    const at = turns().flatMap((t) => (t.kind === "ag" ? t.blocks : [])).find((b) => b.key === i.key);
+    if (at?.kind !== "agent") return;
+    go({ project: routeProject(), screen: { kind: "thread", id: props.id, run: runAddress(at, i.target) } });
+  };
+  const lineageOpen = () => layout.mode() !== "closed" || (phone() && lineageAddr());
+  const lineage = useThreadLineage({ thread: () => props.id, row, turns, jobs, children: () => [...startedRows(), ...openedRows()], open: lineageOpen });
+  const runLin = createMemo(() => {
+    const at = runNow();
+    return at ? runLineage(props.id, row(), at, at.path.length ? runStateOf(at.run) : runStateOf(at.run, at.block.item)) : null;
+  });
+  const shownLineage = (): ThreadLineage => runLin() ?? lineage;
+  // A row that shows something inside the thread: over the pane the panel closes first.
+  const showFromLineage = (target: LineageTarget, from: HTMLElement) => {
+    if (layout.mode() === "over") layout.dismiss();
+    void from;
+    if (target.kind === "job") openJob(target.job);
+    else if (target.kind === "block") {
+      // A card of the thread itself: from a run's screen, back to the thread first.
+      if (runParam()) go({ project: routeProject(), screen: { kind: "thread", id: props.id } });
+      requestAnimationFrame(() => showCard(target.block));
+    }
+  };
+  // From the phone's Lineage screen: Back first, and what the row shows only once the step back has landed (the address
+  // no longer names the lineage, its popstate and hashchange already handled), then a task and a frame on, so a sheet
+  // it opens (JobSheet) never sees that step as an address change that closes it.
+  let fromLineageScreen: { target: LineageTarget; from: HTMLElement } | null = null;
+  const showFromLineageScreen = (target: LineageTarget, from: HTMLElement) => {
+    // The address is another screen's already (a thread's row pressed, the Lineage still drawn while that thread loads,
+    // `useShown`): the step back would take that move back, and leave this row's to open on the next Back.
+    if (!addressed()) return;
+    fromLineageScreen = { target, from };
+    goBack({ project: place().project, screen: withoutLineage().screen });
+  };
+  createEffect(lineageAddr, (open) => {
+    const next = fromLineageScreen;
+    if (open || !next) return;
+    fromLineageScreen = null;
+    setTimeout(() => requestAnimationFrame(() => showFromLineage(next.target, next.from)), 0);
+  });
+  const followFromLineage = () => {
+    if (layout.mode() === "over") layout.dismiss();
+  };
+  // The Lineage control: on the desktop a toggle for the panel; on the phone a plain button that pushes "Lineage".
+  const lineageControl = (run = false) => (
+    <Show
+      when={!phone()}
+      fallback={
+        <button type="button" class="ib lnc" aria-label={controlName(shownLineage().started())} title="Lineage" onClick={() => go({ project: routeProject(), screen: { ...withoutLineage().screen, lineage: true } })}>
+          <Ic i="i-layers" />
+        </button>
+      }
+    >
+      <button
+        type="button"
+        class={layout.mode() !== "closed" ? "ib lnc on" : "ib lnc"}
+        aria-label={controlName(shownLineage().started())}
+        title="Lineage"
+        aria-pressed={layout.mode() !== "closed" ? "true" : "false"}
+        ref={(el: HTMLElement) => layout.control(el, run)}
+        onClick={(e) => pressLineage(e)}
+      >
+        <Ic i="i-beside" />
+      </button>
+    </Show>
+  );
+  // ── Computer use (C3 to C8) ──
+  // The machine whose screen this thread drives: the one whose lease holds or queues it (a thread in a cloud sandbox,
+  // or on another machine, drives a machine through the hub), else the machine its newest step or lease names, else
+  // the one it runs on.
+  const machines = useRows("node", () => ({ kind: "node" }));
+  // A machine that went away keeps its last lease on its row: an online one that holds or queues the thread is taken first.
+  const upNow = (id: string) => ((health()?.places as Row[] | undefined) ?? []).some((x) => x.kind === "node" && str(x.id) === id && x.up === true);
+  const cuaNodeId = createMemo(() => {
+    const leasing = machines().filter((n) => {
+      const l = ((n.computer_use as Row | null | undefined)?.lease ?? {}) as Row;
+      return str(l.holder) === props.id || (Array.isArray(l.queued) && (l.queued as unknown[]).map(str).includes(props.id));
+    });
+    const leased = leasing.find((n) => upNow(str(n.id))) ?? leasing[0];
+    return str(leased?.id) || cuaRead().node || str(row()?.node) || null;
+  });
+  // The machine computer use is drawn from (`node` kept as its name: every part of 7.3 reads it).
+  const node = useRow("node", () => cuaNodeId());
+  // Driven from another place: its own machine's line says nothing of the machine it drives.
+  const cuaElsewhere = () => !!cuaNodeId() && cuaNodeId() !== (str(row()?.node) || null);
+  const machine = () => str(node()?.name) || cuaRead().machine;
+  // "This computer" (CU 8; Hive's ruling on P2-6): never a phone and never a browser, which runs no node; only the
+  // desktop app on the hub's own machine, for a thread on that machine. Any other is another machine.
+  const hereMachine = useThisComputer(() => str(node()?.id));
+  // The hold (P1-2): the node row's lease (who holds its desktop, who waits), else the newest lease entry in the
+  // window. Compared by its words, so a row that moves on without changing the hold wakes nothing.
+  const lease = createMemo(() => (settled() ? null : holdOf(leaseFromNode(node()?.computer_use, props.id), cuaRead().lease)), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const cuaActive = createMemo(() => lease()?.state === "active");
+  const pipOn = () => ((node()?.cua as Row | null | undefined)?.pip_enabled as boolean | undefined) !== false;
+  const cuaNodeUp = () => upNow(cuaNodeId() ?? "");
+  const offline = () => (cuaElsewhere() ? !cuaNodeUp() : nodeAway()) || status()?.line === "offline";
+  const reconnecting = () => status()?.line === "dialling";
+  const [hiddenRaw, setHiddenRaw] = createSignal(typeof localStorage === "undefined" ? null : localStorage.getItem(HIDDEN_KEY), { ownedWrite: true });
+  const previewHidden = () => hiddenSet(hiddenRaw()).has(props.id);
+  const setPreviewHidden = (hide: boolean) => {
+    const next = withHidden(hiddenRaw(), props.id, hide);
+    setHiddenRaw(next);
+    try {
+      localStorage.setItem(HIDDEN_KEY, next);
+    } catch {
+      // A store that refuses: the choice holds for this page.
+    }
+  };
+  // "Stop computer use": frees the screen and the turn goes on (`thread.cua_stop`). Kept by the hub for a machine that
+  // is away (`queued_offline`): it reads "Stopping" until the machine is back, with CU's line under it, and does not
+  // come back after 15 seconds.
+  const [cuaStopping, setCuaStopping] = createSignal(false, { ownedWrite: true });
+  const [stopWaits, setStopWaits] = createSignal(false, { ownedWrite: true });
+  let stopTimer: ReturnType<typeof setTimeout> | undefined;
+  // Keyed on a memo (P1-1): an effect re-runs whenever what it reads is written, compared or not, so a thread row or a
+  // step that moves on never resets "Stopping"; only the hold's state changing does.
+  const stopKey = createMemo(() => `${props.id}|${lease()?.state ?? ""}`);
+  createEffect(stopKey, () => {
+      clearTimeout(stopTimer);
+      setCuaStopping(false);
+      setStopWaits(false);
+  });
+  onCleanup(() => clearTimeout(stopTimer));
+  const cuaStop = () => {
+    if (cuaStopping()) return;
+    setCuaStopping(true);
+    // The machine it drives, so a thread driving another machine from here is stopped there.
+    const on = cuaElsewhere() ? cuaNodeId() : null;
+    const answer = (on ? send("thread.cua_stop", { thread: props.id, node: on }) : send("thread.cua_stop", { thread: props.id }))?.answer;
+    void answer?.then(
+      (a) => {
+        if (!a.ok) {
+          setCuaStopping(false);
+          toast({ text: plainWords((a as { reason?: unknown }).reason, "Couldn't stop computer use."), icon: "i-warn" });
+          return;
+        }
+        if ((a.output as Row | undefined)?.queued_offline) return void setStopWaits(true);
+        clearTimeout(stopTimer);
+        stopTimer = setTimeout(() => !stopWaits() && setCuaStopping(false), RETRY_MS);
+      },
+      () => setCuaStopping(false),
+    );
+  };
+  // The wait line: another thread has the screen, and this one waits its turn.
+  const holder = useRow("thread", () => (lease()?.state === "queued" ? (lease() as { holder: string }).holder || null : null));
+  const holderRole = useRow("role", () => str(holder()?.role) || null);
+  const waiting = () => (lease()?.state === "queued" ? waitLine(holderName(holder(), holderRole(), (id) => peek("role", id)), (lease() as { position: number }).position) : "");
+  // The recovery card (CU 3.6; Slice 6B): the newest step failed for want of access, or because computer use was off or
+  // did not start, on the driven machine. The card is the shared access panel (`cua/CuaAccessPanel.tsx`), which
+  // updates in place as the machine's state changes. Whether a step brings it is read as the step fails
+  // (`recoverable`); from then it stays for that step, through Restart and Ready, until it is dismissed: a message sent
+  // after the step (by its place in the transcript), "Ask the agent to try again", or a `computer_use` ask for the same
+  // machine raised after it, whose own panel takes its place (6B + 6C ruling).
+  const cuaPhase = createMemo(() => accessPhase(node() as Row | null | undefined, cuaNodeUp()));
+  const [triedAfter, setTriedAfter] = createSignal("", { ownedWrite: true });
+  const failedStep = createMemo(
+    () => {
+      if (settled()) return null;
+      const steps = cuaRead().steps;
+      const last = steps[steps.length - 1];
+      return last && last.status === "failed" ? last : null;
+    },
+    { equals: (a, b) => a === b || (!!a && !!b && a.id === b.id && a.seq === b.seq && a.errorKind === b.errorKind) },
+  );
+  const [latched, setLatched] = createSignal("", { ownedWrite: true });
+  createEffect(
+    () => {
+      const f = failedStep();
+      return f && recoverable(f.errorKind, cuaPhase()) ? f.id : "";
+    },
+    (id) => void (id && setLatched(id)),
+  );
+  // The asks raised in this thread, by their place in the transcript, and their rows: read only while a step failed.
+  const askPlaces = createMemo(
+    () => {
+      const out: Array<{ seq: number; id: string }> = [];
+      if (!failedStep()) return out;
+      for (const p of ((window() as Window | undefined)?.pieces ?? []) as unknown as Row[]) {
+        const entry = p.entry as Row | undefined;
+        const id = entry ? (str(entry.kind) === "ask" ? str(entry.ask) : "") : str((p.ask as Row | undefined)?.id);
+        if (id) out.push({ seq: Number(p.seq) || 0, id });
+      }
+      return out;
+    },
+    { equals: (a, b) => a.length === b.length && a.every((x, i) => x.seq === b[i]!.seq && x.id === b[i]!.id) },
+  );
+  const askIds = createMemo(() => [...new Set(askPlaces().map((a) => a.id))], { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
+  const placedAsks = useRowsOf("ask", askIds);
+  const access = createMemo(() => {
+    const f = failedStep();
+    if (!f) return null;
+    if (f.id !== latched() && !recoverable(f.errorKind, cuaPhase())) return null;
+    if (triedAfter() === f.id) return null;
+    if (turns().some((t) => t.kind === "me" && Number(t.key.slice(1)) > f.seq)) return null;
+    const rows = new Map(placedAsks().map((a) => [str(a.id), a] as const));
+    if (supersededByAsk(f.seq, f.node || str(node()?.id) || cuaNodeId() || "", askPlaces().map((a) => ({ seq: a.seq, ask: rows.get(a.id) })))) return null;
+    return f;
+  });
+  // "Ask the agent to try again" took the card away with its own button: the keyboard goes on in the composer.
+  const triedAgain = (step: string) => {
+    const inCard = !!document.activeElement?.closest?.(".cua-rc");
+    setTriedAfter(step);
+    if (inCard) requestAnimationFrame(() => (sectionEl?.querySelector<HTMLElement>("#msg") ?? document.getElementById("msg"))?.focus({ preventScroll: true }));
+  };
+  // The pane's measures for the preview's form and the short-pane rule: its width (the panel beside it left out), the
+  // room between the header and the foot, and the end gutter beside the reading column.
+  const [paneRoom, setPaneRoom] = createSignal({ width: 0, room: 0, gutter: 0, band: { left: 0, width: 0, height: 0 } }, { ownedWrite: true });
+  const [msgsBox, setMsgsBox] = createSignal({ top: 0, height: 0 }, { ownedWrite: true });
+  let slotEl: HTMLDivElement | undefined;
+  let sectionEl: HTMLElement | undefined;
+  const measurePane = () => {
+    if (!sectionEl || !scroller) return;
+    const width = Math.max(0, sectionEl.clientWidth - sideWidth());
+    const room = scroller.clientHeight + (slotEl?.offsetHeight ?? 0);
+    // Laid out now for these reads: a turn shorter for this moment clamped the scroll here, kept for `onScroll`.
+    follow.noteMeasure(scroller.scrollHeight);
+    const gutter = slotEl ? Math.max(0, (width - slotEl.clientWidth) / 2) : 0;
+    // The enlarged view's band (P1-3): from the slot row's top to the foot's top edge, across the pane alone (the side
+    // region stays clear), in the slot row's own coordinates.
+    const foot = sectionEl.querySelector<HTMLElement>(":scope > .th-foot");
+    const slotTop = slotEl?.offsetTop ?? 0;
+    // A foot that is not drawn (`.th-foot` hides while the background group is empty) has no offsetTop of its own: the
+    // band then ends where the scroller does (Review 2, P2-B).
+    const footTop = foot?.offsetParent ? foot.offsetTop : scroller.offsetTop + scroller.offsetHeight;
+    const band = { left: -(slotEl?.offsetLeft ?? 0), width, height: Math.max(0, footTop - slotTop) };
+    const was = paneRoom();
+    if (was.width !== width || was.room !== room || was.gutter !== gutter || was.band.left !== band.left || was.band.width !== band.width || was.band.height !== band.height)
+      setPaneRoom({ width, room, gutter, band });
+    // The Turn Scrubber's rail stands beside the messages alone: from their top to their foot (Wave N13), Jump to latest's
+    // band left out of it whether it is there or not, so the rail stays where it is as the band comes and goes (#49480).
+    const box = msgsBox();
+    const height = steadyHeight(scroller.offsetHeight, sectionEl.querySelector<HTMLElement>(":scope > .desk > .desk-band")?.offsetHeight ?? 0);
+    if (box.top !== scroller.offsetTop || box.height !== height) setMsgsBox({ top: scroller.offsetTop, height });
+  };
+  // Measured once a frame, however often it is asked for (drawn, resized, another layout): read after what changed is
+  // laid out, never in the middle of it, so the page is laid out once for it.
+  let paneFrame = 0;
+  const scheduleMeasurePane = () => {
+    if (paneFrame) return;
+    paneFrame = requestAnimationFrame(() => {
+      paneFrame = 0;
+      measurePane();
+    });
+  };
+  onCleanup(() => {
+    if (paneFrame) cancelAnimationFrame(paneFrame);
+    paneFrame = 0;
+  });
+  onSettled(() => {
+    scheduleMeasurePane();
+    if (typeof ResizeObserver === "undefined" || !sectionEl) return;
+    // Told after layout, before paint: measured at once (nothing to lay out again), so the band and the room are never
+    // a frame behind a resize or a panel opened.
+    const ro = new ResizeObserver(() => measurePane());
+    ro.observe(sectionEl);
+    if (scroller) ro.observe(scroller);
+    // The slot row too: measured while empty (`:empty` hides it, its offsetLeft 0), it takes its place on the reading
+    // column only once the preview mounts, which resizes neither the pane nor the scroller (a Tile stands out of flow).
+    if (slotEl) ro.observe(slotEl);
+    return () => ro.disconnect();
+  });
+  const layoutMode = createMemo(() => layout.mode());
+  createEffect(layoutMode, () => scheduleMeasurePane());
+  const coarse = () => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+  const lastStep = () => {
+    const steps = cuaRead().steps;
+    return steps[steps.length - 1]?.summary ?? "";
+  };
+  let scroller: HTMLDivElement | undefined;
+  // Held at its end, let go of by the reader's own input alone, and put back there before a frame is drawn (follow.ts).
+  const follow = createThreadFollow({
+    scroller: () => scroller,
+    list: () => list,
+    detached: () => !!(untrack(window) as Window | undefined)?.detached,
+    onStuckChange: (stuck) => {
+      if (away() === stuck) setAway(!stuck);
+    },
+    onScrolled: () => {
+      // The reader's own scroll asks for older pieces again, however many were read in on their own. Ahead of the window's
+      // top (turns still above those drawn) never for a window already asked from: a line down, or a page that failed,
+      // would be asked for again on every scroll of a fling.
+      if (own()) resetPager(pager, list.span().start > 0);
+      earlier();
+    },
+    // A taller pane, or turns that got shorter, can leave the top of the thread on screen.
+    onResize: () => fill(),
+  });
+  const { own, follows, tall, endNow, toEnd } = follow;
+  createEffect(
+    () => !!window() && !window()?.loading,
+    (ready) => {
+      if (ready) follow.opened(OPEN_MS);
+    },
+  );
+  // Only the turns near the screen are drawn (a thread can hold thousands).
+  const list = useVirtual({
+    items: turns,
+    key: (t) => t.key,
+    scroller: () => scroller,
+    atEnd: follow.atEnd,
+    follow: follows,
+    // A live reply updates its turn piece by piece: scrolled up, the list measures it once a frame, not once a piece.
+    streaming: live,
+    after: () => (window() as Window | undefined)?.after ?? 0,
+    // The list keeping the turn read in place scrolled the thread: that scroll is not the reader's.
+    onAdjust: follow.noteTop,
+    // The list's own reads of how tall the turns are (its look lays the page out): a turn shorter for that moment (the
+    // live line folded into its run of work, about to grow back) clamped the scroll then, never the reader scrolling up.
+    onMeasure: follow.noteMeasure,
+    // Each turn not drawn yet taken to be as tall as what it holds makes it (thread/turnHeight.ts), never one guess for
+    // all: scrolling up through a long thread then draws turns near their place, with little for the spacer to take up.
+    estimateItem: turnEstimator(),
+    // What the spacer took up while scrolling is given back only with no finger or button on the thread.
+    // A finger's lifting is heard on what it touched too (redrawn away meanwhile); one still unheard of after 4s is lifted.
+    hand: follow.hand,
+    // Older history still to read in, as a share of what the window holds: the spacer above makes room for it, so older
+    // pieces read in while turns are above those drawn are taken up there (autoMore.ts asks for them ahead).
+    older: () => {
+      const w = untrack(window) as Window | undefined;
+      const held = w ? w.last - w.after : 0;
+      return w?.more && !w.failed && w.after > 0 && held > 0 ? w.after / held : 0;
+    },
+  });
+  const shown = createMemo(() => {
+    const { start, end } = list.span();
+    return turns().slice(start, end);
+  });
+  // Older pieces, read in while the top of the thread is near the screen: as the reader scrolls up to it, and on
+  // their own when the turns drawn leave it there (a long run of work folds into a few rows, shorter than the pane),
+  // so the thread's opening message is never out of reach. Once per window, at most MAX_AUTO_PAGES times on their own
+  // (autoMore.ts); Show earlier at the top asks for more whatever came before.
+  const pager = newPager();
+  createEffect(
+    () => props.id,
+    () => resetPager(pager),
+  );
+  const earlier = () => {
+    if (!scroller) return;
+    const s = list.span();
+    // Scrolled up, asked for ahead of the window's top while turns are still above those drawn (never while it follows
+    // its end: a thread opening, a reply streaming in).
+    // Nothing on its own while the thread is still opening (follow.ts): its turns are about to be laid out anew.
+    const ahead = { above: s.above, view: scroller.clientHeight, held: follow.stuck, opening: follow.opening() };
+    if (autoMore(pager, s.start, window() as Window | undefined, scroller.scrollTop, undefined, ahead)) more();
+  };
+  // Read after layout: a thread held at its end is put there first, so one that fills the pane asks for nothing.
+  // While the thread is still opening, older pieces wait: one look again a moment later (`openFill`) asks for them once
+  // it has opened, should the top of the thread still be near the screen then.
+  let filling = 0;
+  let openFill: ReturnType<typeof setTimeout> | undefined;
+  const fill = () => {
+    if (filling) return;
+    filling = requestAnimationFrame(() => {
+      filling = 0;
+      if (!scroller) return;
+      if (follows()) endNow();
+      if (follow.opening()) {
+        const w = window() as Window | undefined;
+        if (!openFill && w?.more && !w.loading && !w.failed) {
+          openFill = setTimeout(() => {
+            openFill = undefined;
+            fill();
+          }, 100);
+        }
+        return;
+      }
+      clearTimeout(openFill);
+      openFill = undefined;
+      earlier();
+    });
+  };
+  onCleanup(() => {
+    if (filling) cancelAnimationFrame(filling);
+    filling = 0;
+    clearTimeout(openFill);
+    openFill = undefined;
+  });
+  createEffect(
+    () => [window(), turns(), list.span().start] as const,
+    () => fill(),
+  );
+  // Show earlier stays the one button while older pieces come, page after page: it says so and is not pressed again,
+  // and keeps the focus. Between pages read in one after another it holds a moment, so it does not flicker back.
+  const loading = () => !!window()?.loading;
+  const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  createEffect(loading, (on) => {
+    clearTimeout(idle);
+    if (on) setBusy(true);
+    else idle = setTimeout(() => setBusy(false), 400);
+  });
+  onCleanup(() => clearTimeout(idle));
+  const showEarlier = () => {
+    if (busy() || loading()) return;
+    resetPager(pager);
+    more();
+  };
+  // The way to older turns goes once the first message is read in (or the top is scrolled away from): a focus in it
+  // goes to the first turn drawn, not to the page.
+  const hasEarlier = () => list.span().start === 0 && !!window()?.more;
+  // Said by the app's announcer as older turns start to come, each time: a live region in the pane would keep it live
+  // behind a modal, and a control drawn into it then (a banner come with a refused send) would never go inert.
+  createEffect(
+    () => hasEarlier() && busy(),
+    (loading, was) => {
+      if (loading && !was) announce("Loading earlier…");
+    },
+  );
+  let earlierBar: HTMLDivElement | undefined;
+  let earlierFocus = false;
+  const leftEarlier = (e: FocusEvent) => {
+    if (e.relatedTarget) {
+      earlierFocus = false;
+      return;
+    }
+    // No next focus: the bar may be going with the focus in it; if it is still there, the focus simply left, unless
+    // its button still holds it (the window lost the focus, not the bar: the reader switched app or tab).
+    const bar = earlierBar;
+    queueMicrotask(() => {
+      if (bar?.isConnected && !(document.activeElement && bar.contains(document.activeElement))) earlierFocus = false;
+    });
+  };
+  createEffect(hasEarlier, (on) => {
+    if (on || !earlierFocus) return;
+    earlierFocus = false;
+    // Once the bar has left the page.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active.isConnected) return;
+      const first = scroller?.querySelector<HTMLElement>(":scope > [data-k]:not([aria-hidden])") ?? scroller;
+      if (!first) return;
+      // Focusable only to take this focus: once it leaves, a click inside the turn focuses what was clicked, not the turn.
+      // Not on a blur that leaves it the active element: the window lost the focus, not the turn, and a turn made
+      // unfocusable then would drop it to the page by the time the reader comes back.
+      if (!first.hasAttribute("tabindex")) {
+        first.setAttribute("tabindex", "-1");
+        const drop = () => {
+          if (document.activeElement === first) return;
+          first.removeEventListener("blur", drop);
+          first.removeAttribute("tabindex");
+        };
+        first.addEventListener("blur", drop);
+      }
+      first.focus({ preventScroll: true });
+    });
+  });
+  // A link to a file a reply made that Words could not yet give its Files address (its machine or the thread's folder
+  // not known when it was drawn): it goes to Files now (DELIVERABLES_UNIFIED_SPEC 2.5), or, where the path still can't
+  // be made whole, beside the thread, read by the thread's own paths. A file's name set as code is text: nothing here.
+  const openFile = (e: MouseEvent | KeyboardEvent) => {
+    const t = e.target as Element | null;
+    const a = t?.closest?.(`a[href^="${FILE_HASH}"]`);
+    const target = a ? parseFileHash(a.getAttribute("href") ?? "") : null;
+    if (!target) return;
+    e.preventDefault();
+    const at = filesPlaceOf(props.id, target.path, target.node);
+    if (at) return go({ project: null, screen: { kind: "files", node: at.node, path: at.path } }, { via: "jump" });
+    openBeside(props.id, { target: { kind: "node", node: target.node ?? threadNode(props.id), path: target.path, thread: props.id } });
+  };
+  // The newest message sent from this thread's composer, as last seen (the number of its `pnd` id, pending.ts counts
+  // them up): only a newer one takes the reader to the end. One gone from what is drawn (its copy came) and an older
+  // one still drawn are never taken for a new Send.
+  let lastAheadN = 0;
+  // Something the reader just did here that sends (an earlier message edited and sent again, Try again on a machine's
+  // access): their own say, as a Send from the composer is. Held at the end, Jump to latest gone, and put there.
+  const sentHere = () => {
+    // On a window jumped to, away from the live tail (Find), the end is the live tail's: back to it, as Jump to latest.
+    if (detached()) return toLatest();
+    follow.stuck = true;
+    follow.upAt = -Infinity;
+    // The reader's own say, as Jump to latest is: a click, a tap or a flick just before it (`own()`, 1.2s) no longer
+    // counts, so a scroll the page makes as it sends (the composer shrinking, a band coming) never lets go of the end.
+    follow.intent = -Infinity;
+    if (away()) setAway(false);
+    toEnd(true);
+    follow.watchEnd();
+  };
+  // Sent while its files upload (`<UploadBubbles>`): drawn at the end as a message, so it grows the end too.
+  const uploading = () => outgoingBubbles(props.id).length;
+  // Opened at its end, and kept there while it streams unless the reader scrolled up.
+  createEffectAfter(
+    // Everything drawn at the end of the thread grows it: the turns, what was sent and queued, the Desk's perch on an
+    // ask, the live line and how it ends, the running row, what waits for a machine or a hand on the screen, the asks
+    // for access and requests. Kept at the end through each of them while it follows.
+    () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
+    () => {
+      // A message the reader just sent from here takes them to the end, wherever they were reading. One that only
+      // comes into the transcript (a queued message the turn took, the copy of one sent a while ago, one sent from
+      // another tab or device) moves nothing: at the end it is followed, scrolled up the screen stays where it is.
+      let sent = false;
+      // Only what this composer drew as sent (pending.ts `sentNow`, `steeredNow`: `pnd` ids). A `q` entry is a queued
+      // message a turn took, drawn as sent until its copy comes: no Send of the reader's.
+      let maxN = 0;
+      for (const p of sentAhead()) if (p.id.startsWith("pnd")) maxN = Math.max(maxN, Number(p.id.slice(3)) || 0);
+      if (maxN > lastAheadN) (follow.stuck = true), (sent = true), (lastAheadN = maxN), (follow.intent = -Infinity);
+      // Sent from a window jumped to (Find): the end is the live tail's, as Jump to latest takes the reader there.
+      if (sent && detached()) return toLatest();
+      // Sent from here: the reader's own Send takes them to the end, whatever their hand was doing.
+      if (follow.stuck) follow.upAt = -Infinity;
+      // Held at the end again: Jump to latest goes, even when the end is already where the screen is (no scroll to say so).
+      // Only that way: a let-go of the end is shown by what let go of it, in its own time (as the row kept in place does).
+      if (follow.stuck && away()) setAway(false);
+      // Never read here: this runs for every piece streamed in. Put at the end in the next frame, once; the reader's own
+      // Send whatever their hand is doing.
+      if (scroller && (sent || follows())) toEnd(sent);
+      follow.watchEnd();
+      if (marks.thread === props.id && marks.shown === 0 && window()) {
+        requestAnimationFrame(() => {
+          if (marks.thread === props.id) marks.shown = performance.now();
+        });
+      }
+    },
+  );
+  onSettled(() => {
+    // Back from its file Expanded (`#31183`): where the reader was, never the end. The end is let go of now, before the
+    // first frame (Jump to latest offered), and the follow mounts without its forced end; the turn read is walked to
+    // once the steps further down this pane are declared.
+    const back = takeReading(props.id);
+    if (back) {
+      follow.stuck = false;
+      follow.upAt = performance.now();
+      if (!away()) setAway(true);
+      follow.watchEnd();
+    }
+    const unmount = follow.mount({ end: !back });
+    if (back) queueMicrotask(() => void toReading(back));
+    return unmount;
+  });
+  // A pushed screen over the thread (a run opened as a thread, the phone's "Lineage"): the thread's own parts stay
+  // mounted under it, hidden, so its place in the flow and what it watches are kept for Back.
+  const covered = () => !!runNow() || (phone() && lineageAddr());
+  // ── Find (wiki engineering/in-thread-search, Wave F) ──────────────────────────────────────────────────────────────
+  const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+  /** Waits a frame at a time until `done` holds, the step is let go of, or `ms` pass. */
+  const until = async (done: () => boolean, live: () => boolean, ms = 10_000) => {
+    const end = performance.now() + ms;
+    while (live() && performance.now() < end) {
+      if (done()) return true;
+      await frame();
+    }
+    return done();
+  };
+  /** Walks the virtual list to turn `at`, as a card is shown from the group, until its node is drawn. */
+  const walkTo = (at: number, key: string, live: () => boolean) =>
+    new Promise<HTMLElement | null>((res) => {
+      // Already on screen (the newest match, as the query is typed): nothing moves, and a live thread stays held at
+      // its end (Review 1 P2-4).
+      const shown = scroller?.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`);
+      if (shown && scroller) {
+        const r = shown.getBoundingClientRect();
+        const box = scroller.getBoundingClientRect();
+        if (r.bottom > box.top && r.top < box.bottom) return res(shown);
+      }
+      follow.stuck = false;
+      follow.upAt = performance.now();
+      if (!away()) setAway(true);
+      follow.watchEnd();
+      let tries = 0;
+      const step = () => {
+        if (!live() || !scroller) return res(null);
+        const el = scroller.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`);
+        if (el) return res(el);
+        if (++tries > 60) return res(null);
+        const { start, end, above, below, spacer } = list.span();
+        const n = turns().length;
+        // Past what the spacer holds before the first turn (the room made for older history, what it took up).
+        if (at < start) scroller.scrollTop = Math.max(0, Math.max(0, spacer - above) + (above * at) / Math.max(1, start));
+        else if (at >= end) scroller.scrollTop = scroller.scrollHeight - below + (below * (at - end)) / Math.max(1, n - end) - scroller.clientHeight / 2;
+        list.scrolled();
+        requestAnimationFrame(step);
+      };
+      step();
+    });
+  // ── Back from the file Expanded (`#31183`) ──────────────────────────────────────────────────────────────────────
+  /** Where the reader is, scrolled up: the first turn whose foot is below the pane's top. At the end: null. */
+  const readingNow = (): Reading | null => {
+    const el = scroller;
+    if (!el || follow.stuck || (untrack(window) as Window | undefined)?.detached) return null;
+    const box = el.getBoundingClientRect();
+    for (const n of el.querySelectorAll<HTMLElement>("[data-k]:not([aria-hidden])")) {
+      const r = n.getBoundingClientRect();
+      if (r.bottom > box.top + 1) return { key: n.dataset.k!, offset: Math.min(0, r.top - box.top), top: el.scrollTop, at: Date.now() };
+    }
+    return null;
+  };
+  /**
+   * The thread mounted again where the reader left it, its end already let go of (`onSettled`): its turns read in, the
+   * list walked to the turn that was at the top, and that turn put back where it was. A turn no longer in the
+   * thread's window takes the scroll as it was; none at all, the end.
+   */
+  const toReading = async (r: Reading) => {
+    const live = () => !!scroller?.isConnected;
+    await until(() => {
+      const w = untrack(window) as Window | undefined;
+      return !!w && !w.loading && untrack(turns).length > 0;
+    }, live, 4000);
+    const el0 = scroller;
+    // The reader's own scroll meanwhile stands.
+    if (!live() || !el0 || follow.stuck || own()) return;
+    const i = (untrack(turns) as unknown as TurnLike[]).findIndex((t) => t.key === r.key);
+    if (i < 0) {
+      if (untrack(turns).length === 0) return sentHere();
+      el0.scrollTop = r.top;
+      follow.noteTop(el0.scrollTop);
+      return list.scrolled();
+    }
+    el0.scrollTop = r.top;
+    follow.noteTop(el0.scrollTop);
+    list.scrolled();
+    if (!(await walkTo(i, r.key, live))) return;
+    // Put back, and held there while the turns around it are measured and drawn (a narrower pane, an iPad, wraps them
+    // taller than guessed): frame by frame until it has held still a moment, the reader takes it, or it is let be.
+    const until0 = performance.now() + READING_SETTLE_MS;
+    let still = 0;
+    while (live() && !follow.stuck && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
+      const at = scroller!.querySelector<HTMLElement>(`[data-k="${CSS.escape(r.key)}"]`);
+      if (!at) break;
+      const off = at.getBoundingClientRect().top - scroller!.getBoundingClientRect().top - r.offset;
+      if (Math.abs(off) > 1) {
+        scroller!.scrollTop += off;
+        follow.noteTop(scroller!.scrollTop);
+        list.scrolled();
+        still = 0;
+      } else still++;
+      await frame();
+    }
+  };
+  const piecesHold = (hit: FindHit) => {
+    const w = untrack(window) as Window | undefined;
+    return !!w && hitLoaded(w.pieces, hit);
+  };
+  /**
+   * `locate`s still running, counted: while any is, the pane at the end never says so (`reading`). The jump it asked for
+   * lands before the list is walked to it (`walkTo` puts the pane away from the end), and a `null` in between would
+   * let go of the anchor the jump set, cutting the hit out of the window. Counted, so one let go of (a later match
+   * stepped to) never ends another's span early; a locate that ends without walking anywhere says `null` then.
+   */
+  const [locating, setLocating] = createSignal(0, { ownedWrite: true });
+  /** A hit on screen: its pieces read in (a jump away from the live tail when far), its version shown, its fold opened, the list walked to its turn. */
+  const locate = async (hit: FindHit, live: () => boolean): Promise<Element | null> => {
+    setLocating((n) => n + 1);
+    try {
+      return await locateHit(hit, live);
+    } finally {
+      setLocating((n) => n - 1);
+    }
+  };
+  const locateHit = async (hit: FindHit, live: () => boolean): Promise<Element | null> => {
+    if (hit.version != null && untrack(versions).length && untrack(version) !== hit.version) setPicked(hit.version);
+    if (!piecesHold(hit)) {
+      follow.stuck = false;
+      follow.watchEnd();
+      jumpTo(hit.seq);
+      // This jump's own end (Review 1 P2-5): a failure an earlier jump left on the window ends nothing until this one
+      // is seen asked (`jumping`) and over.
+      let seen = false;
+      const asked = untrack(window);
+      await until(() => {
+        const w = untrack(window) as Window | undefined;
+        if (w?.jumping === hit.seq) seen = true;
+        // No line to read on: it cannot land now (Review 2 Minor 2), said at once rather than after the wait.
+        if (untrack(status)?.line !== "open" && !piecesHold(hit)) return true;
+        return jumpSettled(w, piecesHold(hit), seen, freshSince(asked as Window | undefined, w)) !== "waiting";
+      }, live);
+      if (!live() || !piecesHold(hit)) return null;
+    }
+    await frame();
+    if (!live()) return null;
+    const ts = untrack(turns) as unknown as TurnLike[];
+    const i = turnFor(ts, hit);
+    if (i < 0) return null;
+    const t = ts[i]!;
+    const fold = foldFor(t, hit);
+    if (fold?.kind === "sys" && !untrack(() => sysOpen(fold.key)))
+      setOpenSys((was) => {
+        const next = new Set(was);
+        if (!next.delete(fold.key)) next.add(fold.key);
+        return next;
+      });
+    if (fold?.kind === "work" && !untrack(openWork).has(fold.key)) setOpenWork((was) => new Set(was).add(fold.key));
+    const el = await walkTo(i, t.key, live);
+    if (!el || !live()) return null;
+    // A fold just opened draws its words a frame later.
+    if (fold) await frame();
+    for (const sel of hitSelectors(hit)) {
+      const n = el.querySelector(sel);
+      if (n) return n;
+    }
+    return el;
+  };
+  /** How far down the scroller the Find bar (and the strip over it) reaches: a match is brought into view below it. */
+  const findTop = () => {
+    const f = sectionEl?.querySelector(".tf-float");
+    return f && scroller ? Math.max(0, f.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top) : 0;
+  };
+  const detached = createMemo(() => !!(window() as Window | undefined)?.detached);
+  // Where the reader is, told to the window (`reading`): scrolled up, the earliest piece of any turn drawn (a message
+  // drawn before its turn's header, a divider or a handoff stands before turns of earlier pieces), so live pieces coming
+  // never cut the window from under what is drawn; back at the end (no jump on its way), none, and the window keeps to
+  // its bound again. Told only as it changes: never once a piece while a reply streams, nor while the reader stays on
+  // the same turns. Said afresh for each thread the pane shows, at the end too (the watch may be shared, and its last
+  // reader up). Keyed by the thread of the window drawn, not `props.id`: switched to another thread, this effect may run
+  // before `useThread` lets go of the old watch, and what it said for the new thread would go to the old one.
+  let readingOf: string | null = null;
+  let readingSent: number | null | undefined;
+  createEffect(
+    () => {
+      const w = window() as Window | undefined;
+      const of = w?.thread ?? props.id;
+      if (!w || detached()) return [of, undefined] as const;
+      // At the end: none, but not while a jump is on its way, nor while a match is being located (`locating`).
+      if (!away()) return [of, w.jumping == null && locating() === 0 ? null : undefined] as const;
+      const { start, end } = list.span();
+      const ts = turns();
+      const whole = (w.after ?? 0) + 1;
+      if (start <= 0) return [of, whole] as const;
+      // The earliest of the turns drawn (each turn `read` makes is stamped: background and discussion lines are blocks
+      // in an agent's turn, never turns). None drawn holds one: the next turn below that does. None at all: the whole
+      // window.
+      let least: number | undefined;
+      for (let i = start; i < Math.min(ts.length, end); i++) {
+        const f = ts[i]!.firstSeq;
+        if (f !== undefined && (least === undefined || f < least)) least = f;
+      }
+      if (least === undefined) for (let i = Math.max(start, end); i < ts.length && least === undefined; i++) least = ts[i]!.firstSeq;
+      return [of, least ?? whole] as const;
+    },
+    ([id, seq]) => {
+      if (readingOf !== id) {
+        readingOf = id;
+        readingSent = undefined;
+      }
+      if (seq === undefined || seq === readingSent) return;
+      readingSent = seq;
+      reading(seq);
+    },
+  );
+  // Find opens a thread in its own project: the watched row, else the copy's or the hub's, a later press or a move
+  // winning (`findThreadOpener`). Opened as a jump across the app (#31374).
+  const openFound = findThreadOpener({
+    gen: findOpens,
+    known: (t) => watchedThreads().get(t) ?? peek("thread", t),
+    fetch: (t) => threadOrFetched(the(), t),
+    here: () => str(row()?.project) || null,
+    open: openJump,
+    onLeave: (fn) => onLeave(() => fn()),
+  });
+  const find = useThreadSearch({
+    key: `th-${props.id}`,
+    thread: () => props.id,
+    // A hidden check-in the hub opened with Hive is not the member's to search (the hub refuses it): nothing is asked.
+    origin: () => (searchableThread(row()) ? props.id : null),
+    title: () => str(row()?.title) || "New thread",
+    scroller: () => scroller,
+    root: () => sectionEl,
+    active: () => !covered() && !paneIdle(),
+    locate,
+    isLoaded: (hit) => piecesHold(hit) && (hit.version == null || !untrack(versions).length || untrack(version) === hit.version),
+    clear: () => ({ top: findTop(), bottom: untrack(detached) ? 64 : 0 }),
+    // A match Find must scroll to (behind the bar, or off screen): the live thread lets go of its end then, and only
+    // then (Review 1 P2-4: typing alone never unpins it).
+    beforeReveal: () => {
+      follow.stuck = false;
+      follow.upAt = performance.now();
+      if (!away()) setAway(true);
+      follow.watchEnd();
+    },
+    panelOpen: () => findLinked(),
+    panelOverlays: () => panelOverlays(),
+    onLinked: (on) => {
+      if (!on) return setFindLinked(false);
+      setAssetsOpen(false);
+      // The one side region: a file beside the thread goes first, once its close steps said go on (R-5).
+      if (!beside()) return setFindLinked(true);
+      void Promise.resolve(leaveBeside(props.id)).then((ok) => ok !== false && setFindLinked(true));
+    },
+    openThread: (t) => void openFound(t),
+    here: () => {
+      const at = place();
+      return () => go(at);
+    },
+  });
+  const findPanel = () => findLinked() && find.open() && !beside();
+  // Where the linked results stand against the bar: beside the pane, over its end with the bar stepped aside of them,
+  // or, where there is no room for the bar beside them (a pane under 680px), covering it dimmed under their scrim.
+  const panelPlace = (): "beside" | "over" | "cover" | "sheet" => {
+    const m = searchMode(layout.host(), phone());
+    return m === "over" && layout.host() < COVER_UNDER ? "cover" : m;
+  };
+  /** The linked results lie over the thread (a sheet, or a cover): a match picked in them puts them away. */
+  const panelOverlays = () => {
+    const p = panelPlace();
+    return p === "sheet" || p === "cover";
+  };
+  // A window jumped to: the day on screen, and the way back to the live tail.
+  const viewAt = () => {
+    const w = window() as Window | undefined;
+    if (!w?.pieces.length) return 0;
+    const p = w.pieces.find((x) => x.seq === w.jumped) ?? w.pieces[Math.floor(w.pieces.length / 2)];
+    return p?.at ?? 0;
+  };
+  // Asked to go back to the live tail from a window jumped to, the window not yet swapped for it.
+  let latestAsked = false;
+  const toLatest = () => {
+    latestAsked = untrack(detached);
+    jumpToLatest();
+    follow.stuck = true;
+    follow.upAt = -Infinity;
+    follow.intent = -Infinity;
+    setAway(false);
+    toEnd(true);
+  };
+  // The live tail is put back by the engine a moment after it is asked for (`jumpToLatest` goes through the worker): the
+  // end asked for above is the window's foot. The tail drawn in its place is a thread opened again at its end: its turns
+  // are measured anew, and a turn shorter for a moment clamps the scroll, which would read as a scroll up (follow.ts
+  // `onScroll`) and let go of the end (job_01MAB8FQCWH1G24VKPD3V90KVH: 152px up, then 1409 short). Once the window is
+  // gone, the end is held as when the thread opened (`reopen`: only the reader's own input lets go of it, until it has
+  // opened) and gone to now (`endNow` notes where it put it).
+  createEffect(detached, (on) => {
+    if (on || !latestAsked) return;
+    latestAsked = false;
+    follow.stuck = true;
+    follow.upAt = -Infinity;
+    follow.intent = -Infinity;
+    setAway(false);
+    follow.reopen();
+    // The live tail already in (its window not loading again): it opens in OPEN_MS from now, as a thread opened anew,
+    // not OPEN_MAX_MS later for want of a load to end; older pieces are looked for once it has.
+    const w = untrack(window) as Window | undefined;
+    if (w && !w.loading) {
+      follow.opened(OPEN_MS);
+      fill();
+    }
+    follow.endNow();
+    toEnd(true);
+    follow.watchEnd();
+  });
+  // The foot of a window jumped to nearing the screen reads on into newer pieces, until it joins the live tail: as the
+  // reader scrolls down to it (`own`), never on the jump's own walk to its match, nor because a short window fits.
+  createEffect(detached, (on) => {
+    const el = scroller;
+    if (!on || !el) return;
+    const near = () => {
+      if (!own()) return;
+      const w = untrack(window) as Window | undefined;
+      if (!w?.detached || !w.newer || w.loadingNewer) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) moreNewer();
+    };
+    el.addEventListener("scroll", near, { passive: true });
+    return () => el.removeEventListener("scroll", near);
+  });
+  // The preview coming or going moves the slot row onto the reading column or off it: measured again once it has.
+  const slotShown = createMemo(() => cuaActive() && pipOn() && !previewHidden() && !covered());
+  createEffect(slotShown, () => void queueMicrotask(measurePane));
+  // A metered session's preview coming or going moves the slot row too.
+  const liveShown = createMemo(() => screens().length > 0 && !covered());
+  createEffect(liveShown, () => void queueMicrotask(measurePane));
+  const stripPanel = () => !!shotsSession() && !beside() && !findPanel() && !covered();
+  // The thread's Deliverables and files in the one side region (Wave N13): never over a file beside, nor while covered.
+  const assetsPanel = () => assetsOpen() && !beside() && !covered();
+  // The one side region beside the pane, read alike by the pane's measures, its drawing (`data-lin`, `--dl-w`) and the
+  // Turn Scrubber's rail: the lineage panel, Find's linked results, Screenshots or Deliverables and files (PANEL_WIDTH;
+  // the drawer stands where Find's results do, `assetsMode` being `searchMode`), or a file at its own width. Left out of
+  // the pane's width, so the enlarged view's band and its head keep to the column the thread's head centres in (P2-1).
+  const linBeside = () => layout.mode() === "beside" || ((findPanel() || stripPanel() || assetsPanel()) && searchMode(layout.host(), phone()) === "beside");
+  const fileBeside = () => !!beside() && !beside()!.view && fileMode(layout.host(), phone()) === "beside";
+  const sideWidth = createMemo(() => (linBeside() ? PANEL_WIDTH : fileBeside() ? panelWidth(fileWidthSettled(), layout.host()) : 0));
+  // A side region opened or put away resizes neither the section nor the scroller: measured again once it is laid out.
+  createEffect(sideWidth, () => scheduleMeasurePane());
+  // The strip's session gone (stopped, reaped): the strip goes with it, and the side region is free again.
+  createEffect(
+    () => !!shotsOf() && !shotsSession(),
+    (gone) => void (gone && setShotsOf(null)),
+  );
+  // Screenshots open in the one side region: a file beside steps out first, as Find's linked results do (R-5).
+  const openShots = (id: string | null) => {
+    if (!id) return void setShotsOf(null);
+    setFindLinked(false);
+    setAssetsOpen(false);
+    if (!beside()) return void setShotsOf(id);
+    void Promise.resolve(leaveBeside(props.id)).then((ok) => ok !== false && setShotsOf(id));
+  };
+  // ── Long-thread ergonomics (Wave N13, waves/active #38323) ────────────────────────────────────────────────────────
+  // The Turn Scrubber's landmarks (turnScrubberModel.ts): the member's prompts as they read (no ask, brief, dictation or
+  // list they carry), the asks raised here and the files made here, in the thread's order.
+  const promptCache = new Map<string, { text: string; ask: string | null; words: string; carried: number }>();
+  const promptOf = (t: Extract<Turn, { kind: "me" }>): { words: string; files: number } => {
+    const aid = attachedAsk();
+    let got = promptCache.get(t.key);
+    if (!got || got.text !== t.text || got.ask !== aid) {
+      // As its bubble reads it: a brief, a block and a dictation signature only where it may carry each (`mayCarryBrief`,
+      // `mayCarryAttached`, `mayCarryDictated`); else they are its sender's words, and so its landmark's.
+      const asked = aid ? stripAskContext(t.text, aid) : t.text;
+      const cut = mayCarryBrief(t) ? stripBriefContext(asked).shown : asked;
+      const attached = mayCarryAttached(t) ? readAttached(cut) : null;
+      const said = attached?.words ?? cut;
+      got = { text: t.text, ask: aid, words: withoutCitations(mayCarryDictated(t) ? withoutSpoken(said) : said), carried: (attached?.attachments.length ?? 0) + (attached?.files.length ?? 0) };
+      promptCache.set(t.key, got);
+    }
+    return { words: got.words, files: got.carried + (t.files?.length ?? 0) };
+  };
+  const markAskIds = createMemo(
+    () => {
+      const out = new Set<string>();
+      const top = attachedAsk();
+      if (top) out.add(top);
+      for (const t of turns()) if (t.kind === "ag") for (const b of t.blocks) if (b.kind === "ask") out.add(b.ask);
+      for (const id of looseAsks()) out.add(id);
+      return [...out];
+    },
+    { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) },
+  );
+  const markAskRows = useRowsOf("ask", markAskIds);
+  const markAsks = createMemo(() => new Map(markAskRows().map((a) => [str(a.id), a] as const)));
+  const landmarks = createMemo<Landmark[]>(
+    () => {
+      const p = placed();
+      // Each file on the revision its card is on in this thread (threadRevisionSeq), never another thread's newer one.
+      const live = (list: readonly { mode: string; deliverable: { id: string; name: string } & Parameters<typeof threadRevisionSeq>[0] }[] | undefined) =>
+        (list ?? []).filter((x) => x.mode === "live").map((x) => ({ id: x.deliverable.id, name: x.deliverable.name, revision_count: threadRevisionSeq(x.deliverable) }));
+      const scrub: ScrubTurn[] = turns().map((t) => {
+        if (t.kind === "me") {
+          const w = promptOf(t);
+          return { kind: "me", key: t.key, text: w.words, files: w.files };
+        }
+        if (t.kind === "ag") return { kind: "ag", key: t.key, asks: t.blocks.flatMap((b) => (b.kind === "ask" ? [b.ask] : [])), deliverables: live(p.at.get(t.key)) };
+        return { kind: t.kind, key: t.key };
+      });
+      const rows = markAsks();
+      const open = m.asks();
+      return buildLandmarks({
+        turns: scrub,
+        attachedAsk: attachedAsk(),
+        looseAsks: looseAsks(),
+        looseDeliverables: p.loose.map((d) => ({ id: d.id, name: d.name, revision_count: threadRevisionSeq(d) })),
+        ask: (id) => {
+          const r = rows.get(id) ?? open.find((a) => str(a.id) === id);
+          return r ? { title: str(r.title), state: str(r.state) } : null;
+        },
+      });
+    },
+    { equals: sameLandmarks },
+  );
+  // The thread's Deliverables and files (threadAssetsModel.ts): every deliverable (above Show earlier too), what its
+  // replies drew, what went back and forth in it. Each turn's own read once while its words stay the same.
+  const assetCache: AssetCache = new Map();
+  createEffect(
+    () => props.id,
+    (_, was) => {
+      if (was === undefined) return;
+      promptCache.clear();
+      assetCache.clear();
+    },
+  );
+  // The thread's own machine, apart: a row's other changes never read every turn's files again.
+  const ownNode = createMemo(() => threadNode(props.id, row()));
+  const assets = createMemo<Asset[]>(
+    () => {
+      const p = placed();
+      const turnOf = new Map<string, string>();
+      for (const [key, list] of p.at) for (const x of list) if (x.mode === "live") turnOf.set(x.deliverable.id, key);
+      const shownBeside = beside()?.target;
+      const ds: AssetDeliverable[] = p.all.map((d) => ({
+        id: d.id,
+        name: d.name,
+        media_type: d.media_type,
+        revision_count: threadRevisionSeq(d),
+        updated_at: threadTimes(d).live,
+        node: d.source?.kind === "node" ? d.source.node : null,
+        path: d.source?.kind === "node" ? d.source.path : null,
+        attachment: d.source?.kind === "artifact" ? d.source.attachment : null,
+        release: isReleaseDeliverable(d),
+        beside: sameTarget(shownBeside, { kind: "deliverable", id: d.id }),
+        turnKey: turnOf.get(d.id) ?? null,
+      }));
+      const ts: AssetTurn[] = turns().map((t) => {
+        if (t.kind === "ag") return { kind: "ag", key: t.key, at: t.at, texts: t.blocks.flatMap((b) => (b.kind === "text" ? [b.text] : [])) };
+        if (t.kind === "me" || t.kind === "sys" || t.kind === "agent") {
+          // Who sent it, and whether the hub says `thread.send_attached` wrote it: only then is its block read (`mayCarryAttached`).
+          const via = t.kind === "me" ? t.via : undefined;
+          return { kind: t.kind, key: t.key, at: t.at, text: t.text, files: t.files, from: t.from, ...(via ? { via } : {}), ...(typeof t.attached === "boolean" ? { attached: t.attached } : {}) };
+        }
+        return { kind: t.kind, key: t.key, at: 0 };
+      });
+      return buildAssets({ deliverables: ds, turns: ts, cache: assetCache, node: ownNode() });
+    },
+    { equals: sameAssets },
+  );
+  const turnKeys = createMemo(() => new Set(turns().map((t) => t.key)));
+  // The drawer: in the one side region, beside the pane from 900px of host, over its end under that, a sheet on a phone.
+  const assetsOver = () => assetsMode(layout.host(), phone()) !== "beside";
+  // The one side region over the pane or as a sheet (a file Expanded or in Compare, a file, a panel or the lineage over
+  // it): ⌘↑ / ⌘↓ are not the pane's then, the focus on the page itself too.
+  const sideCovering = () =>
+    sideCovers({
+      host: layout.host(),
+      phone: phone(),
+      lineage: layout.mode(),
+      fileOpen: !!beside(),
+      fileExpanded: !!beside()?.view,
+      panelOpen: !!(findPanel() || stripPanel() || assetsPanel()),
+    });
+  let assetsBtn: HTMLButtonElement | undefined;
+  const assetsShown = createMemo(() => assetsPanel());
+  createEffect(assetsShown, () => scheduleMeasurePane());
+  const showAssets = () => {
+    setAssetsOpen(true);
+    requestAnimationFrame(() => sectionEl?.querySelector<HTMLElement>(".te-assets .te-t")?.focus({ preventScroll: true }));
+  };
+  // The one side region: Find's linked results and screenshots go; a file beside the thread steps out first, once its
+  // close steps said go on (R-5); the lineage steps aside.
+  const openAssets = () => {
+    setFindLinked(false);
+    setShotsOf(null);
+    setOutlineOpen(false);
+    if (!beside()) return showAssets();
+    void Promise.resolve(leaveBeside(props.id)).then((ok) => ok !== false && showAssets());
+  };
+  const closeAssets = () => {
+    const had = !!sectionEl?.querySelector(".te-assets")?.contains(document.activeElement);
+    setAssetsOpen(false);
+    if (had) queueMicrotask(() => assetsBtn?.isConnected && assetsBtn.focus({ preventScroll: true }));
+  };
+  const toggleAssets = () => (assetsPanel() ? closeAssets() : openAssets());
+  // The Lineage control pressed while the drawer holds the region: the drawer goes; a lineage open under it comes back.
+  const pressLineage = (e: Event) => {
+    if (assetsOpen()) {
+      // Closed even while a file beside has it stepped aside: it never comes back over the file once the file goes.
+      setAssetsOpen(false);
+      if (!beside() && layout.under() !== "closed") return;
+    }
+    layout.press(e);
+  };
+  // ── The rail, its Outline and the walk to a landmark ──
+  // The pane beside the one side region (`sideWidth`, the pane's own measure): the rail stands in the end gutter left
+  // beside the reading column, by the pane's end edge.
+  const railWidth = () => Math.max(0, layout.host() - sideWidth());
+  // A preview in its Tile form stands in the same end gutter (computer use, a metered session; cua.ts `formFor`): the
+  // rail gives way to it whole, its Stop always in reach, and the Outline stays a press away in More and on the keys.
+  // The previews' own measures (`paneRoom`, as CuaPreview and LiveSessionPreview are given), so the rail and the Tile
+  // never both stand, nor neither, in the same gutter (Review 2 M-c).
+  const tileShown = () =>
+    (slotShown() || liveShown()) && formFor({ pane: paneRoom().width, coarse: coarse(), phone: phone(), gutter: paneRoom().gutter }) === "tile";
+  const railOn = createMemo(() => railShown({ phone: phone(), covered: !!covered(), width: railWidth(), height: msgsBox().height, coarse: finger(), landmarks: landmarks().length, tile: tileShown() }));
+  const railBox = createMemo(
+    () => {
+      const w = finger() ? RAIL_SIZE.coarse.w : RAIL_SIZE.fine.w;
+      const b = msgsBox();
+      return { top: b.top + 8, height: Math.max(0, b.height - 16), end: sideWidth() + railEnd(railWidth(), w) };
+    },
+    { equals: (a, b) => a.top === b.top && a.height === b.height && a.end === b.end },
+  );
+  const [outlineOpen, setOutlineShown] = createSignal(false, { ownedWrite: true });
+  const [outlinePinned, setOutlinePinned] = createSignal(false, { ownedWrite: true });
+  const [outlineFilter, setOutlineFilter] = createSignal<OutlineFilter>("all", { ownedWrite: true });
+  const olMode = () => outlineMode({ phone: phone(), rail: railOn() });
+  const [activeMark, setActiveMark] = createSignal<string | null>(null, { ownedWrite: true });
+  /** The reader is at that landmark's own top (⌘↑ goes to the one before), not further into it (⌘↑ goes to its top). */
+  const [markAligned, setMarkAligned] = createSignal(true, { ownedWrite: true });
+  /** The landmark just jumped to, held while the pane stays where the jump left it (one at the end may not reach the band). */
+  let markHold: { id: string; top: number } | null = null;
+  const MARKS = '[data-k], .mc[data-mc-key^="ask:"], .dlc[data-deliverable]';
+  /** Each drawn landmark's top in the pane, the reading band, and where a landmark lands. */
+  const readMarks = () => {
+    if (!scroller) return null;
+    // Laid out now for these reads, as the pane's own measure says (`measurePane`): a turn shorter for this moment that
+    // clamped the scroll is the layout's, never read as the reader scrolling up (follow.ts lets go of the end for that).
+    follow.noteMeasure(scroller.scrollHeight);
+    const ids = new Set(untrack(landmarks).map((l) => l.id));
+    const box = scroller.getBoundingClientRect();
+    const tops = new Map<string, number>();
+    for (const el of scroller.querySelectorAll<HTMLElement>(MARKS)) {
+      const id = el.dataset.k !== undefined ? `p:${el.dataset.k}` : el.dataset.mcKey ? `a:${el.dataset.mcKey.slice(4)}` : `d:${el.dataset.deliverable ?? ""}`;
+      if (!ids.has(id) || tops.has(id)) continue;
+      tops.set(id, el.getBoundingClientRect().top - box.top);
+    }
+    const land = findTop() + 16;
+    return { tops, band: land + Math.min(144, scroller.clientHeight * 0.25), land };
+  };
+  /** The landmark the reader is at, set and given back at once (a signal written here reads its new value only once flushed). */
+  const readActive = () => {
+    const r = readMarks();
+    if (!r || !scroller) return null;
+    const at = (id: string | null, aligned: boolean) => {
+      setActiveMark(id);
+      setMarkAligned(aligned);
+      return { ...r, active: id, aligned };
+    };
+    // On its way to one: said at once and held to, never each landmark the walk passes.
+    if (pendingMark !== null) return at(pendingMark, true);
+    if (markHold && Math.abs(scroller.scrollTop - markHold.top) < 8) return at(markHold.id, true);
+    markHold = null;
+    // At the thread's own end the reader is at its last landmark, though a short last reply or an ask at the foot leaves
+    // it under the band: the scrubber never says there is more below. Away from the live tail (Find) the end is not it.
+    const all = untrack(landmarks);
+    const atEnd = !untrack(detached) && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 8;
+    const id = atEnd ? (all[all.length - 1]?.id ?? null) : pickActive(all, r.tops, r.band, untrack(list.span).start);
+    const top = id === null ? undefined : r.tops.get(id);
+    return at(id, top !== undefined && top >= r.land - 24);
+  };
+  // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn.
+  let markFrame = 0;
+  const scheduleActive = () => {
+    if (markFrame || !(untrack(railOn) || untrack(outlineOpen))) return;
+    markFrame = requestAnimationFrame(() => {
+      markFrame = 0;
+      readActive();
+    });
+  };
+  onCleanup(() => {
+    if (markFrame) cancelAnimationFrame(markFrame);
+    markFrame = 0;
+  });
+  onSettled(() => {
+    const el = scroller;
+    if (!el) return;
+    el.addEventListener("scroll", scheduleActive, { passive: true });
+    return () => el.removeEventListener("scroll", scheduleActive);
+  });
+  createEffect(
+    () => [landmarks(), railOn(), outlineOpen()] as const,
+    () => scheduleActive(),
+  );
+  const setOutlineOpen = (on: boolean, pinned = true) => {
+    setOutlineShown(on);
+    setOutlinePinned(on && pinned);
+    // Closed, its filter goes with it: a filter no longer in sight never narrows the keys' hop.
+    if (!on) return void setOutlineFilter("all");
+    // Over the pane or from the foot, it is the one thing over the thread.
+    if (olMode() !== "pop" && assetsOpen()) setAssetsOpen(false);
+    readActive();
+  };
+  // Another thread, or the thread covered by a run's screen or the phone's Lineage: the drawer and the Outline go.
+  createEffect(
+    () => props.id,
+    (_, was) => {
+      if (was === undefined) return;
+      setAssetsOpen(false);
+      setOutlineShown(false);
+      setOutlineFilter("all");
+      setActiveMark(null);
+      markHold = null;
+    },
+  );
+  createEffect(
+    () => !!covered(),
+    (on) => {
+      if (!on) return;
+      setAssetsOpen(false);
+      setOutlineShown(false);
+    },
+  );
+  createEffect(
+    () => assets().length === 0,
+    (none) => void (none && setAssetsOpen(false)),
+  );
+  /**
+   * A landmark (or a deliverable, a chart) brought to the reading band: the list walked to its turn (virtual.ts draws
+   * only the turns near the screen), its node found, its top put just under the Find bar, the end let go of only when
+   * the pane moves, a calm ring that fades (none under reduced motion), and said aloud.
+   */
+  let jumpGen = 0;
+  const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean) => {
+    let el: HTMLElement | null = first;
+    let letGo = false;
+    let moved = false;
+    for (let n = 0; n < 8 && live() && scroller; n++) {
+      if (!el?.isConnected) el = find();
+      if (!el) return null;
+      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + 16);
+      if (Math.abs(off) <= 1) break;
+      const before = scroller.scrollTop;
+      scroller.scrollTop = before + off;
+      // At either end of the pane, as near as it goes: a landmark already in sight at the live end leaves it held there.
+      if (Math.abs(scroller.scrollTop - before) < 1) break;
+      moved = true;
+      // The pane moved up: the end is let go of, as the reader's own scroll up would (Jump to latest offered). A move
+      // down only brings a held pane (a frame's growth above the end while a reply streams) to its end: still held.
+      if (!letGo && scroller.scrollTop < before - 1) {
+        letGo = true;
+        follow.stuck = false;
+        follow.upAt = performance.now();
+        if (!away()) setAway(true);
+        follow.watchEnd();
+      }
+      follow.noteTop(scroller.scrollTop);
+      list.scrolled();
+      await frame();
+    }
+    // Held there while the turns around it are measured and drawn (taller or shorter than guessed), frame by frame until
+    // it has held still a moment, the reader scrolls, or it is let be: as the way back from Expanded does (`toReading`).
+    // Any landing that moved the pane, up or down (Review 2 R2-1), unless it rests held at the live end.
+    const until0 = performance.now() + READING_SETTLE_MS;
+    let still = 0;
+    while (moved && !follow.stuck && live() && scroller && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
+      await frame();
+      if (!el?.isConnected) el = find();
+      if (!el) break;
+      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + 16);
+      const before = scroller.scrollTop;
+      if (Math.abs(off) > 1) {
+        scroller.scrollTop = before + off;
+        follow.noteTop(scroller.scrollTop);
+        list.scrolled();
+      }
+      still = Math.abs(scroller.scrollTop - before) < 1 ? still + 1 : 0;
+    }
+    if (!el?.isConnected) el = find();
+    if (el) {
+      const at = el;
+      at.removeAttribute("data-te-landed");
+      void at.offsetWidth;
+      at.setAttribute("data-te-landed", "");
+      setTimeout(() => at.removeAttribute("data-te-landed"), 1500);
+    }
+    return el;
+  };
+  /** The landmark a walk is on its way to: the next key press steps from it, never from where the walk has got to. */
+  let pendingMark: string | null = null;
+  const goTo = async (key: string | null, place: "turn" | "top" | "bottom", find: () => HTMLElement | null, said: string, mark: string | null) => {
+    const gen = ++jumpGen;
+    pendingMark = mark;
+    // Where it goes is said as it is pressed; the thread follows.
+    if (mark) {
+      setActiveMark(mark);
+      setMarkAligned(true);
+    }
+    try {
+      await walkAndLand(gen, key, place, find, said, mark);
+    } finally {
+      if (gen === jumpGen) pendingMark = null;
+      scheduleActive();
+    }
+  };
+  const walkAndLand = async (gen: number, key: string | null, place: "turn" | "top" | "bottom", find: () => HTMLElement | null, said: string, mark: string | null) => {
+    const live = () => gen === jumpGen && !!scroller?.isConnected;
+    if (!scroller) return;
+    if (key) {
+      const i = turns().findIndex((t) => t.key === key);
+      if (i < 0 || !(await walkTo(i, key, live))) return;
+      await frame();
+    } else if (place === "top" && list.span().start > 0) {
+      const first = turns()[0];
+      if (first && !(await walkTo(0, first.key, live))) return;
+      await frame();
+    }
+    const el = live() ? find() : null;
+    if (!el || !(await landOn(el, find, live)) || !live()) return;
+    if (mark) {
+      markHold = { id: mark, top: scroller!.scrollTop };
+      setActiveMark(mark);
+    }
+    announce(said);
+  };
+  const markFind = (l: Landmark) => (): HTMLElement | null => {
+    if (!scroller) return null;
+    const turn = l.turnKey ? scroller.querySelector<HTMLElement>(`[data-k="${CSS.escape(l.turnKey)}"]`) : null;
+    const t = l.target;
+    const inner = t.kind === "ask" ? `[data-mc-key="${CSS.escape(`ask:${t.ask}`)}"]` : t.kind === "deliverable" ? `.dlc[data-deliverable="${CSS.escape(t.id)}"]` : null;
+    if (!inner) return turn;
+    return (turn ?? scroller).querySelector<HTMLElement>(inner) ?? turn;
+  };
+  const jumpToLandmark = (l: Landmark) => void goTo(l.turnKey, l.place, markFind(l), `${KIND_WORD[l.kind]}, ${l.label}`, l.id);
+  /** A chart, table or view in its turn, by its place among the turn's own of that kind. */
+  const VIZ = { chart: "figure.viz:not(.vtbl):not(.vhv)", table: "figure.viz.vtbl", view: ".viz.vhv, p.fdv" } as const;
+  const jumpToAsset = (a: Asset) => {
+    if (assetsOver()) setAssetsOpen(false);
+    const key = a.turnKey;
+    const o = a.open;
+    const find = (): HTMLElement | null => {
+      if (!scroller) return null;
+      if (!key) return o.kind === "deliverable" ? scroller.querySelector<HTMLElement>(`.dlc[data-deliverable="${CSS.escape(o.id)}"]`) : null;
+      const turn = scroller.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`);
+      if (!turn) return null;
+      if (o.kind === "viz") return [...turn.querySelectorAll<HTMLElement>(VIZ[o.viz])][o.nth] ?? turn;
+      if (o.kind === "deliverable") return turn.querySelector<HTMLElement>(`.dlc[data-deliverable="${CSS.escape(o.id)}"]`) ?? turn;
+      return turn;
+    };
+    void goTo(key, key ? "turn" : "bottom", find, `${a.type}, ${a.name}`, null);
+  };
+  /** A row of the drawer pressed: opened as its own card or chip opens it; a chart, a table or a view is gone to. */
+  const openAsset = (a: Asset) => {
+    const o = a.open;
+    if (o.kind === "viz") return jumpToAsset(a);
+    if (assetsOver()) setAssetsOpen(false);
+    if (o.kind === "deliverable") return openDeliverable(props.id, o.id, layout.host);
+    if (o.kind === "kept") return void openKeptFile(props.id, o.id, o.name, messageable());
+    void openThreadFile(props.id, o.path, messageable(), o.node ? { node: o.node } : {});
+  };
+  // ⌘↑ / ⌘↓ (Ctrl+↑ / Ctrl+↓ off a Mac): the previous or next landmark in the Outline's filter, from the message pane or
+  // an empty composer; never in a field, a list, a menu or a sheet that is open, never past either end.
+  const onHopKey = (e: KeyboardEvent) => {
+    const dir = scrubberHopDirection(e, onMac());
+    if (!dir || covered() || untrack(paneIdle) || !scroller?.isConnected || untrack(landmarks).length === 0) return;
+    // The Outline open over the pane or as a sheet (behind its scrim) has the keys; beside the rail (pop) it leaves them.
+    if (untrack(outlineOpen) && untrack(olMode) !== "pop") return;
+    // So does the side region over the pane or as a sheet (a file Expanded, in Compare or over it, Find's linked results,
+    // a session's screenshots, Deliverables and files, the lineage), the focus on the page itself too (a tap that focuses
+    // nothing); beside the pane it leaves them.
+    if (untrack(sideCovering)) return;
+    // A session's screenshot enlarged covers the pane though its strip stands beside it (`aria-modal="false"`).
+    if (untrack(stripPanel) && sectionEl?.querySelector(".ssp-big")) return;
+    if (document.querySelector('[data-slot=menu-content]:popover-open:not([data-closed]), [role="dialog"][aria-modal="true"]:not([data-closed]), dialog[open]')) return;
+    const at = e.target instanceof HTMLElement ? e.target : (document.activeElement as HTMLElement | null);
+    if (at && at !== document.body && !sectionEl?.contains(at)) return;
+    // So does the side region (a file, a panel) the focus is in.
+    if (at?.closest(".dlp, .dlv, .lnp")) return;
+    if (at) {
+      const field = at.isContentEditable ? (at.closest<HTMLElement>('[contenteditable]:not([contenteditable="false"])') ?? at) : at;
+      if (hopBlockedAt({ tag: at.tagName, editable: at.isContentEditable, empty: !(field.textContent ?? "").trim(), role: at.getAttribute("role"), renaming: !!at.closest(".th-title-in") })) return;
+    }
+    // The keys are the hop's here, at either end too: never the page's own jump to its top or its foot.
+    e.preventDefault();
+    stepMark(dir);
+  };
+  /** One landmark back or on: the keys' hop, and the Turn Scrubber's own presses. */
+  const stepMark = (dir: -1 | 1) => {
+    const r = readActive();
+    // Pressed again while a walk is on its way: from the landmark it goes to.
+    const active = pendingMark ?? r?.active ?? null;
+    const next = hopTarget(untrack(landmarks), untrack(outlineFilter), active, dir, r?.aligned ?? false);
+    if (next) jumpToLandmark(next);
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", onHopKey);
+    onCleanup(() => document.removeEventListener("keydown", onHopKey));
+  }
+  // The band laid over the thread's foot (`deskOverAt`), worked out once an update: the thread's class reads it twice,
+  // and a reply streaming in moves what it is worked out from (the Desk's line) on every piece. Made here, after
+  // everything it reads (a memo is worked out as it is made).
+  const deskOverFoot = createMemo(deskOverAt);
+  return (
+    <section
+      class="th pane"
+      aria-labelledby={phone() && lineageAddr() ? "lns-t" : runNow() ? "th-run-title" : titleId()}
+      data-covered={covered() ? "" : undefined}
+      ref={(el: HTMLElement) => {
+        sectionEl = el;
+        layout.bind(el);
+      }}
+      data-lin={linBeside() ? "beside" : undefined}
+      data-find-host=""
+      data-find-active={covered() || paneIdle() ? "false" : undefined}
+      data-split-role={props.split?.role}
+      data-split-thread={props.split ? props.id : undefined}
+      data-split-active={props.split?.active() ? "" : undefined}
+      onPointerDown={() => props.split?.onFocus()}
+      onFocusIn={() => props.split?.onFocus()}
+      data-tf-panel={findPanel() ? panelPlace() : undefined}
+      data-dl={beside() ? (beside()!.view && !phone() ? "expanded" : fileMode(layout.host(), phone())) : undefined}
+      style={{ ...(fileBeside() ? { "--dl-w": `${panelWidth(fileWidthSettled(), layout.host())}px` } : {}), ...props.split?.share() }}
+    >
+      <Show when={phone() && lineageAddr()}>
+        <LineageScreen
+          title={runNow()?.run.task || str(row()?.title) || "New thread"}
+          lineage={shownLineage()}
+          onBack={() => goBack({ project: routeProject(), screen: withoutLineage().screen })}
+          onShow={showFromLineageScreen}
+        />
+      </Show>
+      <Show when={runNow() && !(phone() && lineageAddr()) ? runParam() : null} keyed>
+        {/* Keyed by the run's address (M4): a child's screen starts afresh, its fold and its read its own. */}
+        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()!} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
+      </Show>
+      {/* Two panes side by side: this pane's bar (its focus cue and its tools) above its head. */}
+      <Show when={props.split}>{(sp) => sp().bar() as JSX.Element}</Show>
+      <header class="thh">
+        {/* The app's one Back: where the thread was opened from, else its project's list (on a phone, the list and the
+            dock). A desktop or an iPad shows it only while the sidebar's own is not on screen. The
+            second of two panes has none: the first pane's is the app's. */}
+        <Show when={!secondPane()}>
+          <button type="button" class={{ ib: true, bk: true, "bk-on": wideBack() }} aria-label={backLabel()} title={backLabel()} onClick={() => void goBackOne()}>
+            <Ic i="i-back" />
+          </button>
+        </Show>
+        <div class="who">
+          <h1 id={titleId()} ref={(el) => (titleH = el)}>
+            <Show
+              when={naming()}
+              fallback={
+                <button
+                  type="button"
+                  class="th-title-btn"
+                  title={threadTitle(row()?.title)}
+                  aria-description={row()?.project ? "Rename discussion" : "Rename thread"}
+                  onClick={startNaming}
+                >
+                  <span class="th-title-tx">{threadTitle(row()?.title)}</span>
+                </button>
+              }
+            >
+              <TitleRename id={props.id} title={str(row()?.title)} discussion={!!row()?.project} onEnd={endNaming} />
+            </Show>
+          </h1>
+          {/* A settled thread says so once, as its quiet line's state word below. */}
+          <Show when={!settled() && wake()}>
+            <p class="sub tst">{`Snoozed until ${wakeLabel(wake()!, now())}`}</p>
+          </Show>
+          <Show when={nameWhy()}>{(why) => <p class="sub th-mvw">{why()}</p>}</Show>
+          <Show when={forkParent()}>{(parent) => <ForkedFrom parent={parent()} />}</Show>
+          {/* The quiet line: the thread's one state word (ruling 33), then the place it runs in where that says something. */}
+          <Show when={row()}>
+            <p class="sub th-q">
+              <span class="th-word" data-bad={word() === "Failed" || word() === "Stuck" ? "" : undefined}>
+                {word()}
+              </span>
+              <ExecWhere thread={row()} project={m.projects().find((p) => p.id === row()?.project)}>
+                {(badge) => <span class="exw">{badge}</span>}
+              </ExecWhere>
+            </p>
+          </Show>
+        </div>
+        {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Terminal, Snooze and
+            Settle or Restore are in More on both frames. */}
+        {/* The sync's calm words, before the tools, when no health mark says them (waves/active #19262): once, in the
+            first pane. */}
+        <Show when={!secondPane()}>
+          <SyncChromeStatus />
+        </Show>
+        {/* Find (Wave F): ⌘F or Ctrl+F on a keyboard; a finger has the head's Find control. */}
+        <Show when={phone() || coarse()}>
+          <FindButton find={find} />
+        </Show>
+        {/* Deliverables and files (Wave N13): one press to every deliverable and file of the thread, once it has any. */}
+        <Show when={assets().length > 0 && !covered()}>
+          <ThreadAssetsButton count={assets().length} open={assetsPanel()} onPress={toggleAssets} ref={(el) => (assetsBtn = el)} controls={`tea-${props.id}`} />
+        </Show>
+        {/* The Lineage control: a toggle for the panel on the desktop, a plain button that pushes "Lineage" on the phone. */}
+        {lineageControl()}
+        <Menu
+          onAction={(v) => {
+            if (v === "copy") void copyEntityId("thread", props.id);
+            if (v === "popout") void openInNewWindow(threadPopoutTarget(props.id, str(row()?.project) || null, str(row()?.title)));
+            if (v === "cua-hide") setPreviewHidden(true);
+            if (v === "cua-show") setPreviewHidden(false);
+            // At once, within the choice itself (a phone shows its keyboard only for a focus a tap made); the menu then
+            // leaves the focus in the field (`finalFocus`), never takes it back to More.
+            if (v === "rename") startNaming();
+            if (v === "find") requestAnimationFrame(() => find.show(true));
+            if (v === "outline") requestAnimationFrame(() => setOutlineOpen(true, true));
+            if (v === "pin") pin(!row()?.pinned);
+            if (v === "settle") settleSaid(props.id);
+            if (v === "restore") restore(props.id);
+            if (v === "wake") snooze(props.id, null);
+            if (v === "terminal") toggleTerminal(props.id);
+            if (v === "move") requestAnimationFrame(() => setMoving(true));
+            // After the menu has closed and given the focus back to More, so the confirm hands it back there too.
+            if (v === "fork") requestAnimationFrame(() => requestFork(forkAt()));
+            if (v.startsWith("deliverable:")) openDeliverable(props.id, v.slice("deliverable:".length), layout.host);
+            if (v === "split-open") openSplitPicker();
+            if (v === "split-swap") swapSplitPanes();
+            if (v === "split-close") closeSplitPane();
+            if (v === "mini") detachMiniPill(props.id, str(row()?.project) || null);
+            if (v.startsWith("snooze:")) {
+              const p = presets(Date.now()).find((c) => `snooze:${c.id}` === v);
+              if (p) snoozeSaid([props.id], p.until);
+            }
+          }}
+        >
+          <MenuTrigger class="ib" aria-label="More" ref={(el: HTMLElement) => (moreBtn = el)}>
+            <Ic i="i-more" />
+          </MenuTrigger>
+          <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8} finalFocus={naming() ? "none" : "trigger"}>
+            <MenuItem class="mi" value="rename">
+              Rename
+            </MenuItem>
+            <MenuItem class="mi" value="find">
+              <span>Find</span>
+              {/* A phone has no keyboard to press it on; an iPad or a desktop does. */}
+              <Show when={!mobile()}>
+                <span class="mt num">{findKeyLabel()}</span>
+              </Show>
+            </MenuItem>
+            {/* The Turn Outline (Wave N13) where the pane has no gutter for its rail: a narrow pane, a phone. */}
+            <Show when={!railOn() && !covered() && landmarks().length >= 2}>
+              <MenuItem class="mi" value="outline">
+                <span>Turn outline</span>
+                <Show when={!mobile()}>
+                  <span class="mt num">{onMac() ? "⌘↑ ⌘↓" : "Ctrl+↑ Ctrl+↓"}</span>
+                </Show>
+              </MenuItem>
+            </Show>
+            <MenuItem class="mi" value="pin">
+              {row()?.pinned ? "Unpin" : "Pin"}
+            </MenuItem>
+            <Show when={!settled() && autoSettles()}>
+              {/* A tick when it is kept out; toggled, it says so in a toast. */}
+              <MenuCheckboxItem class="mi chk" value="no-auto-settle" checked={row()?.no_auto_settle === true} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
+                <span>Don’t auto settle</span>
+                <MenuItemIndicator class="mt chk-i">
+                  <Ic i="i-check" class="ic s" />
+                </MenuItemIndicator>
+              </MenuCheckboxItem>
+            </Show>
+            <MenuItem class="mi" value="copy">
+              Copy thread ID
+            </MenuItem>
+            {/* Its own window (Wave N3): the desktop app's, or the browser's; never on a phone, nor in its own pop-out. */}
+            <Show when={offersPopout(`thread:${props.id}`)}>
+              <MenuItem class="mi" value="popout">
+                <span>Open in new window</span>
+                <span class="mt num">{popoutShortcutLabel()}</span>
+              </MenuItem>
+            </Show>
+            <Show when={canFork()}>
+              <MenuItem class="mi" value="fork" disabled={forking()}>
+                Fork thread
+              </MenuItem>
+            </Show>
+            {/* One item however many projects there are; a sub-agent's run is part of its thread and has none. */}
+            <MenuItem class="mi sep" value="move">
+              Move to
+            </MenuItem>
+            <Show when={!isolated() && !terminalOffered()}>
+              <MenuItem class="mi" value="terminal">
+                Terminal
+              </MenuItem>
+            </Show>
+            <Show when={!settled()}>
+              <Show when={wake()}>
+                {(w) => (
+                  <MenuItem class="mi sep snzi" value="wake">
+                    <span>Unsnooze</span>
+                    <span class="mt num">{wakeLabel(w(), now())}</span>
+                  </MenuItem>
+                )}
+              </Show>
+              <For each={presets(now())} keyed={(c) => c.id}>
+                {(c, i) => (
+                  <MenuItem class={i() === 0 && !wake() ? "mi sep snzi" : "mi snzi"} value={`snooze:${c().id}`}>
+                    <span>Snooze {c().label.charAt(0).toLowerCase() + c().label.slice(1)}</span>
+                    <span class="mt num">{wakeLabel(c().until, now())}</span>
+                  </MenuItem>
+                )}
+              </For>
+            </Show>
+            <MenuItem class="mi sep" value={settled() ? "restore" : "settle"}>
+              {settled() ? "Restore" : "Settle"}
+            </MenuItem>
+            {/* The thread's files, newest first, a choice away wherever their cards are (one above Show earlier too):
+                opened as a card opens them. The head keeps its two tools. */}
+            <Show when={placed().all.length > 0}>
+              <div class="mi-lbl" aria-hidden="true">
+                Deliverables
+              </div>
+            </Show>
+            <For each={placed().all.slice(0, QUICK_MOST)} keyed={(d) => d.id}>
+              {(d) => (
+                <MenuItem class="mi dlmi" value={`deliverable:${d().id}`}>
+                  <Ic i="i-doc" class="ic s dlmi-i" />
+                  <span class="dlmi-n">{d().name}</span>
+                  <Show when={quickMeta(d(), sameTarget(beside()?.target, { kind: "deliverable", id: d().id }))}>
+                    {(meta) => <span class="mt num">{meta()}</span>}
+                  </Show>
+                </MenuItem>
+              )}
+            </For>
+            <Show when={placed().all.length > QUICK_MOST}>
+              <MenuItem class="mi dlmi dlmi-more" value="deliverable-more" disabled>
+                {`${placed().all.length - QUICK_MOST}${threadFiles.more() ? "+" : ""} more`}
+              </MenuItem>
+            </Show>
+            {/* Two panes side by side (a desktop, an iPad held sideways) and the mini pill, which floats on every screen. */}
+            <Show when={props.split || (canSplitPane() && !splitShown())}>
+              <Show
+                when={props.split}
+                fallback={
+                  <MenuItem class="mi sep" value="split-open">
+                    <span>Open split pane</span>
+                    <Show when={!mobile()}>
+                      <span class="mt num">{splitKeyLabel()}</span>
+                    </Show>
+                  </MenuItem>
+                }
+              >
+                <Show when={shownSecondary()}>
+                  <MenuItem class="mi sep" value="split-swap">
+                    Swap panes
+                  </MenuItem>
+                </Show>
+                <MenuItem class={shownSecondary() ? "mi" : "mi sep"} value="split-close">
+                  Close split pane
+                </MenuItem>
+              </Show>
+            </Show>
+            <MenuItem class={props.split || (canSplitPane() && !splitShown()) ? "mi" : "mi sep"} value="mini">
+              Detach to mini pill
+            </MenuItem>
+            {/* C8: only while this thread has the screen and the live preview is on; remembered on this device only. */}
+            <Show when={cuaActive() && pipOn()}>
+              <MenuItem class="mi sep" value={previewHidden() ? "cua-show" : "cua-hide"}>
+                {previewHidden() ? "Show preview" : "Hide preview"}
+              </MenuItem>
+            </Show>
+          </MenuContent>
+        </Menu>
+      </header>
+      {/* The phone: the metered sessions of the other threads, an in-flow strip under the head (NI-P4). */}
+      <SessionChromeSlot at="thread" thread={props.id} />
+      <Show when={!secondPane()}>
+        <SyncOfflineBar />
+      </Show>
+      {/* Find (Wave F): a linked thread looked at says its origin in the pane's flow, under the head; the bar floats
+          under them, the pane's top kept clear of it while it is up. */}
+      <OriginReturnStrip find={find} />
+      <div class="tf-dock">
+        <div class="tf-float">
+          <FindBar find={find} />
+        </div>
+      </div>
+      {/* What reached this Discussion from its siblings (Hive Mind v2): a decision it replaced, active ones that bear on
+          it. A quiet strip of "from '<Discussion>', 2m ago" chips; nothing drawn when empty or on a thread that is no
+          Discussion. */}
+      <Show when={row()?.project ? str(row()?.project) : null}>
+        {(p) => <ProvenanceChips thread={row()} project={p()} />}
+      </Show>
+      {/* S6: one line above the messages, in the flow's column, for a thread nobody has kept yet; its Pin keeps it. */}
+      <Show when={unlisted()}>
+        {(line) => (
+          <div class="th-unl" role="note">
+            <Ic i="i-pin" class="ic s" />
+            <span class="th-unl-t">{line()}</span>
+            <button type="button" class="btn" aria-label={`Pin ${str(row()?.title) || "this thread"}`} onClick={() => pin(true)}>
+              Pin
+            </button>
+          </div>
+        )}
+      </Show>
+      {/* The slot row (7.3): the live preview of the screen this thread has, placed by the pane's width. */}
+      <div class="th-slot" ref={(el) => (slotEl = el)}>
+        <Show when={cuaActive() && pipOn() && !previewHidden() && !covered()}>
+          <CuaPreview
+            thread={props.id}
+            active={cuaActive()}
+            machine={machine()}
+            here={hereMachine()}
+            elsewhere={cuaElsewhere()}
+            offline={offline()}
+            reconnecting={reconnecting()}
+            stopping={cuaStopping()}
+            stopWaits={stopWaits()}
+            onStop={cuaStop}
+            pane={paneRoom().width}
+            room={paneRoom().room}
+            gutter={paneRoom().gutter}
+            band={paneRoom().band}
+            onBeforeExpand={measurePane}
+            coarse={coarse()}
+            phone={phone()}
+            step={lastStep()}
+            liveBar={liveShown()}
+          />
+        </Show>
+        {/* A metered session's live screen (NI-P4): computer use's grammar; its bar while computer use holds the row. */}
+        <Show when={liveShown()}>
+          <LiveSessionPreview
+            thread={props.id}
+            pane={paneRoom().width}
+            room={paneRoom().room}
+            gutter={paneRoom().gutter}
+            band={paneRoom().band}
+            onBeforeExpand={measurePane}
+            coarse={coarse()}
+            phone={phone()}
+            underCua={slotShown()}
+            shotsOpen={stripPanel() ? shotsOf() : null}
+            onShots={openShots}
+          />
+        </Show>
+      </div>
+      <div
+        class={{ msgs: true, "msgs-over": deskOverFoot(), "msgs-over-up": deskOverFoot() && desk() === "needs" && !mobile() && !crafted() }}
+        ref={(el) => (scroller = el)}
+        onScroll={follow.onScroll}
+        onClick={openFile}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && openFile(e)}
+      >
+        {/* The turns above those drawn: a spacer, not padding, so the list can still shrink to its pane. As tall as the
+            turns above and what is drawn above the first one, less what the first turn drawn has before it (virtual.ts). */}
+        <Show when={list.span().start > 0}>
+          <div class="vsp" aria-hidden="true" style={{ height: `${list.span().spacer}px` }} />
+        </Show>
+        <Show when={list.span().start === 0 && attachedAsk()}>
+          {(id) => (
+            <div class="th-ask">
+              <AskInThread id={id()} parent={row()} running={running()} noDiscuss />
+            </div>
+          )}
+        </Show>
+        {/* A thread the device does not hold yet: what is known of it, until its window comes. */}
+        <Show when={turns().length === 0 && !attachedAsk() && (window()?.loading || window()?.failed)}>
+          <div class="th-wait" aria-busy={window()?.loading ? "true" : undefined}>
+            <Show when={window()?.failed} fallback={<p class="th-wait-line">{str(row()?.last_line) || "Loading…"}</p>}>
+              <p class="nil">Couldn't open this thread</p>
+            </Show>
+          </div>
+        </Show>
+        {/* Older turns not read in yet, where they will land: they come on their own while the top is near, and can
+            always be asked for. One button the whole while, so a focus on it stays through the pages. */}
+        <Show when={hasEarlier()}>
+          <div
+            class="th-earlier"
+            ref={(el) => (earlierBar = el)}
+            aria-busy={busy() ? "true" : undefined}
+            onFocusIn={() => (earlierFocus = true)}
+            onFocusOut={leftEarlier}
+          >
+            <button type="button" class="lk more" aria-disabled={busy() ? "true" : undefined} onClick={showEarlier}>
+              {/* Its words alone pulse while it loads: the focus ring around them stays whole. */}
+              <span class="th-earlier-l">{busy() ? "Loading earlier…" : "Show earlier"}</span>
+            </button>
+          </div>
+        </Show>
+        {/* A new project's setup discussion opens under its capsule, which came to rest here as the project was made. */}
+        <Show when={list.span().start === 0 && !hasEarlier() && row()?.project_setup === true && str(row()?.project)}>
+          {(p) => <SetupTop project={p()} />}
+        </Show>
+        <For each={shown()} keyed={(t) => t.key}>
+          {(t) => {
+            // Read once a draw, however many parts of the bubble read it: an ask-opened one's words are cut from the
+            // ask by reading what it carries (`stripAskContext`), which parses its list.
+            const meText = createMemo(() => {
+              const turn = t();
+              if (turn.kind !== "me") return "";
+              const aid = attachedAsk();
+              return aid ? stripAskContext(turn.text, aid) : turn.text;
+            });
+            // What goes unseen with a brief (`CONTEXT_MARK`: ids, paths, a spec) is the agent's: never drawn, nor put
+            // in an edit's field, and sent on as it was when the words are edited. Only a member's own in-app message
+            // carries one (`mayCarryBrief`): one a channel brought in, or a contact's, is drawn whole, as it came.
+            const meBriefable = () => {
+              const turn = t();
+              return turn.kind === "me" && mayCarryBrief(turn);
+            };
+            const meCut = () => (meBriefable() ? stripBriefContext(meText()) : { shown: meText(), tail: "" });
+            const meShown = () => meCut().shown;
+            const meFiles = () => (t() as Extract<Turn, { kind: "me" }>).files;
+            // Whether its block is read (`mayCarryAttached`): never in one that came in on a channel or from a contact,
+            // whose block is its sender's words, drawn, copied and read for the dictated mark as written.
+            const meAttachable = () => {
+              const turn = t();
+              return turn.kind === "me" && mayCarryAttached(turn);
+            };
+            // Whether its tokens, links and ids are chips (`mayCarryInline`) and its dictation signature the mark
+            // (`mayCarryDictated`): never in one a channel brought in or a contact's, whose words are drawn as written.
+            const meInline = () => {
+              const turn = t();
+              return turn.kind === "me" && mayCarryInline(turn);
+            };
+            const meDictatable = () => {
+              const turn = t();
+              return turn.kind === "me" && mayCarryDictated(turn);
+            };
+            return (
+              <Switch
+                fallback={
+                  // Always a [data-k] node, empty or not: the virtual list measures each turn by it.
+                  // A message of files alone (a line's photo) is drawn too: only one with neither is nothing.
+                  <Show when={meText().length > 0 || (meFiles()?.length ?? 0) > 0} fallback={<div class="me-nil" data-k={t().key} aria-hidden="true" />}>
+                    <article class="me" data-k={t().key}>
+                      <h3 class="sr">You</h3>
+                      <EditableMessage
+                        thread={props.id}
+                        seq={seqOf(t().key)}
+                        text={meShown()}
+                        hiddenTail={meCut().tail}
+                        version={version()}
+                        at={(t() as Extract<Turn, { kind: "me" }>).at}
+                        // An edit takes words alone: a message that carries anything else (a photo sent from a
+                        // line, or from the composer with or without words; comments, references) is never edited,
+                        // or what it carries would be dropped. As a queued message (`Composer`).
+                        editable={
+                          ownMessage((t() as Extract<Turn, { kind: "me" }>).from, status()?.member) &&
+                          !settled() &&
+                          meText().trim().length > 0 &&
+                          !(meAttachable() && readAttached(meText())) &&
+                          !meFiles()?.length
+                        }
+                        // Copy takes what is drawn: what went unseen is already cut from a briefed message's words
+                        // (`meShown`), and one that carries no brief is copied whole, as it is drawn; so is a block in one that may
+                        // carry none (`meAttachable`).
+                        copy={messageWords(meShown(), { stripBrief: false, stripAttached: meAttachable() }) || undefined}
+                        fork={canFork() && seqOf(t().key) > 0 ? forkAt(seqOf(t().key)) : undefined}
+                        switcher={switches().get(seqOf(t().key))}
+                        dictated={dictatedMessage(meText(), t().key === briefTurn(), meAttachable(), meDictatable())}
+                        allowDictated={meDictatable()}
+                        onPick={(n) => setPicked(n === current() ? null : n)}
+                        onEdited={() => {
+                          setPicked(null);
+                          sentHere();
+                        }}
+                      >
+                        <Show when={t().key === briefTurn() && splitBrief(meText())} fallback={<Said text={meShown()} mentions={(t() as Extract<Turn, { kind: "me" }>).mentions} thread={props.id} messageable={messageable()} files={meFiles()} allowAttached={meAttachable()} allowInline={meInline()} allowDictated={meDictatable()} />}>
+                          {(b) => (
+                            <BriefedWords
+                              brief={b()}
+                              target={briefDeliverable(meText())}
+                              mentions={(t() as Extract<Turn, { kind: "me" }>).mentions}
+                              thread={props.id}
+                              messageable={messageable()}
+                              files={meFiles()}
+                              allowAttached={meAttachable()}
+                              allowInline={meInline()}
+                              allowDictated={meDictatable()}
+                              onOpen={openBriefDeliverable}
+                            />
+                          )}
+                        </Show>
+                      </EditableMessage>
+                    </article>
+                  </Show>
+                }
+              >
+                {/* The hub's own word and another agent's message: quiet rows inline, never the member's bubble. */}
+                <Match when={t().kind === "sys"}>
+                  <SystemMessage turn={t() as Extract<Turn, { kind: "sys" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key)} />
+                </Match>
+                <Match when={t().kind === "agent"}>
+                  <AgentMessage turn={t() as Extract<Turn, { kind: "agent" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key)} />
+                </Match>
+                <Match when={t().kind === "divider"}>
+                  <SessionDivider turn={t() as Extract<Turn, { kind: "divider" }>} />
+                </Match>
+                <Match when={t().kind === "handoff"}>
+                  <HandoffSeam turn={t() as HandoffTurn} open={openHandoffs().has(t().key)} onToggle={() => toggleHandoff(t().key)} />
+                </Match>
+                <Match when={t().kind === "ag"}>
+                  <AgentTurn
+                    turn={t() as Extract<Turn, { kind: "ag" }>}
+                    name={name()}
+                    thread={props.id}
+                    harness={str(row()?.harness) || null}
+                    model={str(row()?.model) || null}
+                    messageable={messageable()}
+                    tagged={taggedModels(turns(), t())}
+                    workOpen={(key) => openWork().has(key)}
+                    onToggleWork={toggleWork}
+                    onInspect={openRun}
+                    tellFailure={tellFailure}
+                    row={row()}
+                    assistant={assistantThread()}
+                    running={running()}
+                    waitingByAction={waitingByAction()}
+                    onJob={openJob}
+                    forkAt={canFork() ? forkAt : null}
+                    requestAt={(key) => requests().at.get(key)}
+                    deliverables={placed().at.get(t().key)}
+                    host={layout.host}
+                  />
+                </Match>
+              </Switch>
+            );
+          }}
+        </For>
+        <Show when={list.span().below > 0}>
+          <div class="vsp" aria-hidden="true" style={{ height: `${Math.max(0, list.span().below - BETWEEN)}px` }} />
+        </Show>
+        <For each={sentAhead()} keyed={(p) => p.id}>
+          {(p) => {
+            // As the hub's copy will be drawn: never what goes unseen with a brief (`stripBriefContext`). A new thread's
+            // first message sent with what it carries shows it from the start (`shown`), its chips over the words.
+            const raw = createMemo(() => {
+              const text = p().shown ?? p().text;
+              const aid = attachedAsk();
+              return aid ? stripAskContext(text, aid) : text;
+            });
+            // As its copy will read (#44299 P1-2): a brief, a block, inline chips and a dictation signature only where the
+            // message it stands for may carry each, by who sent it (`via`, `by`) and whether the hub wrote its block
+            // (`attached`). A contact's or a channel's words handed to a turn are drawn as written, never as the member's.
+            const pBriefable = () => mayCarryBrief(p());
+            const pAttachable = () => mayCarryAttached({ ...p(), kind: "me" });
+            const pInline = () => mayCarryInline({ ...p(), kind: "me" });
+            const pDictatable = () => mayCarryDictated(p());
+            // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
+            const briefed = () => p().id === pendingBriefId() && pBriefable();
+            let bubble: HTMLElement | undefined;
+            onSettled(() => {
+              if (bubble) arriveSent(bubble, p().id, p().at);
+            });
+            return (
+              <article class="me me-snt" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>
+                <h3 class="sr">You</h3>
+                <div class="me-b">
+                  <Show
+                    when={briefed() && splitBrief(raw())}
+                    fallback={
+                      <Said
+                        text={pBriefable() ? stripBriefContext(raw()).shown : raw()}
+                        mentions={p().mentions}
+                        thread={props.id}
+                        messageable={messageable()}
+                        allowAttached={pAttachable()}
+                        allowInline={pInline()}
+                        allowDictated={pDictatable()}
+                      />
+                    }
+                  >
+                    {(b) => (
+                      <BriefedWords
+                        brief={b()}
+                        target={briefDeliverable(raw())}
+                        mentions={p().mentions}
+                        thread={props.id}
+                        messageable={messageable()}
+                        allowAttached={pAttachable()}
+                        allowInline={pInline()}
+                        allowDictated={pDictatable()}
+                        onOpen={openBriefDeliverable}
+                      />
+                    )}
+                  </Show>
+                  {/* Its dictated mark as its copy will carry it, so the bubble does not grow when the copy lands. */}
+                  <MeDictated when={dictatedMessage(raw(), briefed(), pAttachable(), pDictatable())} />
+                </div>
+                {/* The row its copy will carry (its time, and room for its edit), so the message does not grow when the copy
+                    takes its place. */}
+                <span class="me-tl">
+                  <Stamp at={p().at} class="me-ts" />
+                  {/* Copy is on every message with words, settled or not: its room is kept either way. */}
+                  <span class="ib me-copy" aria-hidden="true" style={{ visibility: "hidden" }}>
+                    <Ic i="i-copy" class="ic s" />
+                  </span>
+                </span>
+              </article>
+            );
+          }}
+        </For>
+        {/* Sent while its files upload (`uploadSend.ts`): the bubble it will be, until they are kept and it goes. */}
+        <UploadBubbles thread={props.id} messageable={messageable()} />
+        <For each={inlineCurrent()} keyed={(t) => t.key}>
+          {(t) => inlineRow(t)}
+        </For>
+        {/* Files no turn read in holds (a thread with no agent turn): at the end, and only then. A file of a turn above
+            Show earlier waits for that turn, never here (deliverablePlacement.ts); More opens it meanwhile. */}
+        <LooseDeliverables thread={props.id} list={placed().loose} host={layout.host} />
+        {/* Renders (NI-W7): a pre-flight's Approve, a live render's progress, a working asset's Preview. */}
+        <MediaRenderCards
+          renders={renders.list()}
+          open={(id, compare) => openDeliverable(props.id, id, layout.host, compare)}
+          revisionsOf={(id) => threadFiles.list().find((d) => d.id === id)?.revision_count ?? 0}
+          onChanged={renders.refresh}
+        />
+        {/* Views and pins this thread suggested, not on the sidebar until the member pins one (Sidebar Pages S4). */}
+        <DraftViewCards thread={props.id} />
+        <For each={looseAsks()}>
+          {(a) => (
+            // One card whether or not the owner stands on it: the owner climbs off the moment it is answered (or another
+            // ask comes), and a card drawn anew for that would lose what is typed in it and what it still takes.
+            <div class={a === perchOn() ? "desk-perched" : "desk-loose"}>
+              <Show when={a === perchOn()}>
+                <span class="pal-perch" aria-hidden="true">
+                  <DeskPal owner={owner()} size={DESK.perch} clip={deskClip()} facing="right" />
+                </span>
+              </Show>
+              <AskInThread id={a} parent={row()} running={running()} />
+            </div>
+          )}
+        </For>
+        <For each={requests().loose}>{(id) => <AccessRequestCard id={id} />}</For>
+        {/* The sign-in sheet a suggestion's Connect opens over the thread (Integrations 8.1). */}
+        <SetupHost />
+        <ShownOnce />
+        {/* Computer use at the end of the flow, in this order, directly above the live line: the recovery card, the
+            wait line and the screen line (7.3; C3, C4). */}
+        <Show when={access() || waiting() || (cuaActive() && (previewHidden() || !pipOn()))}>
+          <div class="cua-end">
+            <Show when={access()}>
+              {(step) => (
+                <section class="cua-rc" data-error={step().errorKind || undefined}>
+                  <CuaAccessPanel
+                    id={`cua-rc-${props.id}`}
+                    node={str(node()?.id) || cuaNodeId()}
+                    mode="recovery"
+                    here={hereMachine()}
+                    thread={props.id}
+                    onTriedAgain={() => {
+                      triedAgain(step().id);
+                      sentHere();
+                    }}
+                  />
+                </section>
+              )}
+            </Show>
+            <Show when={waiting()}>
+              {/* Only the words are a live region: Cancel wait, in one, would never be made inert behind a modal. */}
+              <p class="cua-wl">
+                <Ic i="i-clock" class="ic s" />
+                <span class="cua-wl-t" role="status">
+                  {waiting()}
+                </span>
+                <button type="button" class="btn" aria-disabled={cuaStopping() ? "true" : undefined} aria-busy={cuaStopping() ? "true" : undefined} onClick={() => !cuaStopping() && cuaStop()}>
+                  Cancel wait
+                </button>
+              </p>
+            </Show>
+            <Show when={cuaActive() && (previewHidden() || !pipOn())}>
+              <div class="cua-wl">
+                <Ic i="i-laptop" class="ic s" />
+                <span class="cua-wl-t">{screenLine(machine(), hereMachine())}</span>
+                <Show when={pipOn()}>
+                  <button type="button" class="lk" onClick={() => setPreviewHidden(false)}>
+                    Show preview
+                  </button>
+                </Show>
+                <button type="button" class="btn" aria-disabled={cuaStopping() ? "true" : undefined} aria-busy={cuaStopping() ? "true" : undefined} onClick={() => !cuaStopping() && cuaStop()}>
+                  {cuaStopping() ? "Stopping" : STOP_CUA}
+                </button>
+                <Show when={stopWaits()}>
+                  <p class="cua-wait q" role="status">
+                    {stopWaitLine(machine())}
+                  </p>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </Show>
+        <Show when={liveEndKind() === "waiting"} fallback={
+          <Show when={ownLine()} fallback={<Show when={!trayWaits()}><Live turn={liveAg()} running={live()} thread={props.id} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
+            {(said) => (
+              // The live end names exactly one thing (7.2): a question for the member, Stuck, or a question to another
+              // thread. What holds the turn in the background group, and the group at rest, are the group's line.
+              <div class="live in le" data-le={said().kind}>
+                <p class="tk">
+                  <Ic i={said().kind === "stuck" ? "i-fail" : said().kind === "you" ? "i-ask" : "i-clock"} class={said().kind === "stuck" ? "ic s tk-i bad" : "ic s tk-i"} />
+                  <span class="pls le-t" role="status">
+                    {said().text}
+                  </span>
+                  <Show when={said().kind === "stuck"}>
+                    <span class="q le-s">No activity for a while.</span>
+                  </Show>
+                  {/* Its Stop only where the thread has no composer (as the running line's): one with a composer stops
+                      from there, a single Stop on screen; pressed there, "Stopping" says so here too, no second button. */}
+                  <Show
+                    when={live() && !messageable()}
+                    fallback={
+                      <Show when={live() && stopping()}>
+                        <span class="q" role="status">
+                          Stopping
+                        </span>
+                      </Show>
+                    }
+                  >
+                    <button type="button" class="btn" aria-label="Stop this turn" disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={() => stop()}>
+                      {stopping() ? "Stopping" : "Stop"}
+                    </button>
+                  </Show>
+                </p>
+              </div>
+            )}
+          </Show>
+        }>
+          <SlotWait thread={props.id} project={str(row()?.project) || null} queued={(row()?.queued as Row[] | undefined) ?? []} composer={messageable()} wait={slotWait()} />
+        </Show>
+      </div>
+      {/* A window jumped to, away from the live tail (Find, Wave F): the day on screen and the way back. */}
+      <div class="tf-foot">
+        <HistoricalJumpBanner detached={detached()} at={viewAt()} onLatest={toLatest} />
+      </div>
+      <Show when={termOpen()}>
+        <Terminal thread={props.id} />
+      </Show>
+      <Show when={row()}>
+        <Desk
+          owner={owner()}
+          clip={palMotion()}
+          state={desk()}
+          status={deskLine()}
+          name={name()}
+          purpose={purpose()}
+          assistant={assistantThread()}
+          composer={messageable()}
+          perched={!!perchOn()}
+          away={away() && !detached()}
+          onJump={() => {
+            if (!scroller) return;
+            if (detached()) return toLatest();
+            // Jump to latest is the reader's own say: a flick just before it (`own()`, 1.2s) no longer counts, so the
+            // scroll its band going makes is never read as the reader scrolling up again.
+            follow.stuck = true;
+            follow.upAt = -Infinity;
+            follow.intent = -Infinity;
+            setAway(false);
+            // The page brought up to date now, before the end is read: not after, leaving it short (a band that keeps its
+            // row, over an open Terminal, gives its 44px back as it goes; one laid over the thread's foot moves nothing).
+            flush();
+            endNow();
+            // Held a moment as a thread opening is: a flick's scroll still coasting on the compositor after the tap
+            // (no input of the reader's behind it) is put back at the end; their own next input lets go at once.
+            follow.reopen();
+            follow.opened(250);
+            follow.watchEnd();
+          }}
+          wide={wide()}
+          mobile={mobile()}
+          errorAtEnd={errorAtEnd()}
+          pals={!crafted()}
+          terminal={termOpen()}
+          onWide={(w) => {
+            if (w === wide()) return;
+            setWide(w);
+            // Told from the Desk's own resize watch, after the thread's: what its band moves is put right before the
+            // frame is drawn, not a frame later. Once what told it is done: the Desk's first measure is told from its
+            // `onSettled`, where the page may not be brought up to date (a dev build stops every update for it).
+            queueMicrotask(() => {
+              if (!follows() || !scroller || !scroller.isConnected) return;
+              flush();
+              endNow();
+            });
+          }}
+        />
+      </Show>
+      {/* The background group (T4): one line above the composer that counts what is alive in the background, and says
+          "Waiting on" while the thread waits on it. A thread with no composer has its Stop there while a turn waits.
+          Above it, under the same one hairline, what waits for the next turn while one streams (`inlineNext`): folded
+          to "Queued N" until opened, its rows still `data-q` (never `data-k`: the list measures only the turns). */}
+      <div class="th-foot">
+        <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} />
+        <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} />
+      </div>
+      <JobSheet job={jobOpen()} onClose={() => setJobOpen(null)} />
+      {/* "Fork thread?": the one confirm every Fork here asks through (requestFork), mounted once, open for this thread's. */}
+      <ForkConfirm thread={props.id} />
+      <MoveTo
+        open={moving()}
+        thread={props.id}
+        title={str(row()?.title)}
+        current={str(row()?.project) || null}
+        projects={m.projects()}
+        onClose={() => setMoving(false)}
+        row={row()}
+        turns={turns()}
+        stopping={stopping()}
+        running={running()}
+        queued={queued()}
+        messageable={messageable()}
+        settled={settled()}
+        onResent={sentHere}
+      />
+      {/* A project's task, a helper or a routine's run is read here, not messaged: no composer, nothing to cite into. */}
+      <Show when={messageable()}>
+        <SelectionMenu onCite={(excerpt, comment) => addCite(props.id, excerpt, comment)} within={() => scroller} />
+        <Composer
+          thread={props.id}
+          row={row()}
+          onSent={sentHere}
+          drawn={sentAhead()}
+          ahead={aheadNow}
+          historyPage={composerHistoryPage}
+          moreHistory={moreHistory}
+          running={running()}
+          ranAhead={ranAhead()}
+          openSeq={activeOpenSeq()}
+          name={name()}
+          palIn={restIn()}
+          pal={restIn() ? <DeskPal owner={owner()} size={DESK.rest} clip={palMotion()} facing="right" /> : undefined}
+          // A thread with nothing in it yet, once read in: typing starts at once (a new discussion's own composer does
+          // the same).
+          autoFocus={fresh() && sentAhead().length === 0}
+        />
+      </Show>
+      {/* The lineage panel: beside the pane from 900px of host, over its end under that; closed until opened (T6). */}
+      {/* A file beside the thread (11.2): the Deliverable Surface in the Side Panel, in the lineage's place. */}
+      <Show when={besideKey()} keyed>
+        {(_key) => {
+          /**
+           * The file beside, or the last one while it goes: Close takes it out of the store before this host is gone, and
+           * the shared surface may still read its props in that moment (never a read of nothing, P1-2).
+           */
+          let was: Beside | null = null;
+          const b = (): Beside => (was = beside() ?? was)!;
+          /** Whether the file has an address of its own to be Expanded at (else it is Expanded in place). */
+          const routedOf = (t: DeliverableTarget) => t.kind === "deliverable" || t.kind === "page" || (t.kind === "node" && !!t.node);
+          /** Expanded (or Compare) from beside the thread: to the file's own address where it has one, else in place. */
+          const expand = async (p: "fullpage" | "compare") => {
+            const t = b().target;
+            const routed = routedOf(t);
+            if (!routed || phone()) return setBesideView(props.id, p === "compare" ? "compare" : "expanded");
+            // Expanding from beside the thread pushes an entry: Back returns here, with the file still beside. A
+            // deliverable (or a page) Expanded is the same shared surface at its own address (2.2, 2.3): no close steps,
+            // nothing mounted again, the sheet, scroll, zoom, selection, draft and Notes as they were.
+            // The thread goes from the screen: where the reader was is kept, so Back lands there (`#31183`).
+            if (t.kind !== "node") keepForBack(props.id, readingNow(), (sc) => sc.kind === "deliverable" && sc.id === (t.kind === "deliverable" ? t.id : (t as { page: string }).page));
+            if (t.kind === "deliverable") go({ project: routeProject(), screen: { kind: "deliverable", id: t.id, ...(b().rev ? { rev: b().rev! } : {}), ...(p === "compare" ? { view: "compare" as const } : {}) } });
+            else if (t.kind === "page") go({ project: routeProject(), screen: { kind: "deliverable", id: t.page, page: true } });
+            else if (t.kind === "node" && t.node) {
+              // Files shows the file with its own reader: the thread's screen and its file go, close steps first (R-5).
+              if (!(await mayLeaveBeside(props.id))) return;
+              keepForBack(props.id, readingNow(), (sc) => sc.kind === "files" && sc.path === t.path);
+              go({ project: null, screen: { kind: "files", node: t.node, path: t.path, view: p === "compare" ? "compare" : "expanded" } });
+            }
+          };
+          // On a phone a file opens its Full screen, never a panel over the thread (2.1).
+          const surfacePlacement = (): DeliverablePlacement => (phone() ? "mobile" : b().view === "compare" ? "compare" : b().view === "expanded" ? "fullpage" : "panel");
+          /**
+           * A move in place that ran the surface's close steps (the phone's Compare, Expanded for a file with no address
+           * of its own) mounts the file again, as a close would (`#14990` P2-N1).
+           */
+          const movedInPlace = (from: DeliverablePlacement, to: DeliverablePlacement) => {
+            if (placementCloses(from, to)) remountSurface();
+          };
+          // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
+          // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
+          // is known; a machine's file on Home's. A page an agent made before the terms were locked is no Deliverable.
+          const [record, setRecord] = createSignal<DeliverableRecord | null>(null, { ownedWrite: true });
+          const views = useViews();
+          const shownRecord = () => {
+            const t = b().target;
+            const r = record();
+            return t.kind === "deliverable" && r?.id === t.id ? r : null;
+          };
+          const pinScope = () => shownRecord()?.project ?? null;
+          const deliverablePin = () => {
+            const t = b().target;
+            return t.kind === "deliverable" && shownRecord() ? pinOf(views(), t.id, pinScope()) : null;
+          };
+          const sidebarPin = () => {
+            const t = b().target;
+            if (t.kind === "deliverable") {
+              const r = shownRecord();
+              return r ? deliverablePinState(deliverablePin(), r.archived) : null;
+            }
+            if (t.kind === "node" && t.node) return { pinned: !!filePin(views(), t.node, t.path, null) };
+            return null;
+          };
+          const toggleSidebarPin = (pinned: boolean) => {
+            const t = b().target;
+            if (t.kind === "deliverable") return void toggleDeliverablePin(views, t.id, pinScope(), pinned);
+            if (t.kind === "node" && t.node) void toggleFilePin(views, { node: t.node, path: t.path, name: t.path.split("/").pop() || t.path }, null, pinned);
+          };
+          return (
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)}>
+              {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
+              <SharedSurface
+                // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
+                held={!!beside()}
+                target={b().target}
+                rev={b().rev ?? null}
+                // The thread's own list read the file's newest state as its turn settled: the panel reads it again at
+                // once, never on its next timed read (an agent's V2 shows as soon as it is committed or proposed).
+                refreshKey={besideRefresh()}
+                // Version history's `Rev N ▾` beside the thread: the panel shows that revision, and Expanded carries it.
+                onPickRevision={(r, opts) => setBesideRev(props.id, opts?.latest ? null : String(r.seq))}
+                note={b().note ?? null}
+                notesOpen={!!b().note}
+                placement={surfacePlacement()}
+                context="thread"
+                backLabel={b().view ? "Back to the thread" : undefined}
+                closeCheck={(c) => setBesideCheck(props.id, c)}
+                // The surface ran its close steps already: Expanded in place goes back to the panel, else the file goes.
+                onClose={() => {
+                  if (!b().view || phone()) return closeBeside(props.id);
+                  setBesideView(props.id, undefined);
+                  remountSurface();
+                }}
+                onPlacementChange={(p) => {
+                  const from = surfacePlacement();
+                  if (p === "panel") {
+                    setBesideView(props.id, undefined);
+                    return movedInPlace(from, p);
+                  }
+                  if (p !== "fullpage" && p !== "compare") return;
+                  // Expanded in place (a phone, a file with no address of its own): the same frame, mounted again.
+                  const inPlace = phone() || !routedOf(b().target);
+                  // Expanded at its own address: the same mount.
+                  void expand(p);
+                  if (inPlace) movedInPlace(from, p);
+                }}
+                canShowBeside={!!b().view && fileMode(layout.host(), false) === "beside"}
+                onOpenInFiles={b().target.kind === "node" && (b().target as { node?: string | null }).node ? () => go({ project: null, screen: { kind: "files", node: (b().target as { node: string }).node, path: (b().target as { path: string }).path } }) : undefined}
+                onSaid={(w) => toast(w)}
+                onLoaded={(l) => setRecord(l.deliverable)}
+                sidebarPin={sidebarPin()}
+                onToggleSidebarPin={toggleSidebarPin}
+                onUnpinSidebar={deliverablePin() ? () => void unpinRow(deliverablePin()!) : undefined}
+              />
+            </FileFrame>
+          );
+        }}
+      </Show>
+      {/* Find's linked results (Locked Option A): the one side region's 320px, the lineage stepped aside. */}
+      <Show when={findPanel()}>
+        <SearchFrame host={layout.host} phone={phone()} onClose={() => find.toggle("linked")}>
+          <SearchSidePanel find={find} thread={props.id} onClose={() => find.toggle("linked")} id={`tfp-${props.id}`} />
+        </SearchFrame>
+      </Show>
+      {/* A metered session's screenshots (NI-P4): the one side region's 320px, as Find's linked results stand. */}
+      <Show when={stripPanel() ? shotsSession() : null}>
+        {(s) => <SessionScreenshotStrip session={s()} host={layout.host} phone={phone()} onClose={() => setShotsOf(null)} />}
+      </Show>
+      {/* The thread's Deliverables and files (Wave N13): the one side region's 320px, as Find's linked results stand. */}
+      <Show when={assetsPanel()}>
+        <AssetsFrame host={layout.host} phone={phone()} onClose={closeAssets} id={`tea-${props.id}`}>
+          <ThreadAssetsDrawer assets={assets()} onClose={closeAssets} onOpen={openAsset} onJump={jumpToAsset} canJump={(a) => !!a.turnKey && turnKeys().has(a.turnKey)} />
+        </AssetsFrame>
+      </Show>
+      {/* The Turn Scrubber (Wave N13): the rail in the end gutter and its Turn Outline. */}
+      <Show when={!covered()}>
+        <TurnScrubber
+          id={`teo-${props.id}`}
+          landmarks={landmarks}
+          active={activeMark}
+          aligned={markAligned}
+          more={() => !!window()?.more}
+          busy={busy}
+          onEarlier={showEarlier}
+          rail={railOn}
+          box={railBox}
+          coarse={finger}
+          open={outlineOpen}
+          setOpen={setOutlineOpen}
+          pinned={outlinePinned}
+          mode={olMode}
+          filter={outlineFilter}
+          setFilter={setOutlineFilter}
+          mac={onMac()}
+          onJump={jumpToLandmark}
+          onStep={stepMark}
+          returnFocus={() => moreBtn}
+        />
+      </Show>
+      <LineageFrame layout={layout}>
+        <LineagePanel lineage={shownLineage()} current={runLin()?.own()?.key ?? null} onHide={(e) => layout.press(e)} onShow={showFromLineage} onFollow={followFromLineage} id={`lnp-${props.id}`} />
+      </LineageFrame>
+    </section>
+  );
+}
+
+function createEffectAfter<T>(compute: () => T, apply: (v: T) => void) {
+  createEffect(compute, apply);
+}
+
+export type { Row };
+export { canMessageThread };

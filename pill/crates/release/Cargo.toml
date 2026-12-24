@@ -1,0 +1,34 @@
+[package]
+name = "pill-release"
+description = "Releases: the signed manifest, the pinned YubiKey root and its rotation, and the checks every install and update runs before a byte is executed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pill-release"
+path = "src/bin/pill-release.rs"
+
+[features]
+# `keys::test::fixture_root` / `seed_trust`: the test keys in a root a hub or
+# node under test keeps over the pinned one. Never on in a shipped build: only
+# the hub's and node's `[dev-dependencies]` turn it on, and `TrustState::reconcile`
+# drops such a root under a real pin whenever it is off.
+test-fixtures = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+# SSH signatures (`ssh-keygen -Y`): plain Ed25519 for the test keys, and the
+# YubiKey's FIDO2 `sk-ssh-ed25519@openssh.com`, both verified here.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+base64 = "0.22"
+# WebAuthn signatures (`webauthn.rs`): a YubiKey's ES256 key, used from a
+# browser. Verified here in Rust, as OpenSSL and .NET do in the installers.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }

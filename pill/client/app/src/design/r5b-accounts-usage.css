@@ -1,0 +1,223 @@
+/* R5B-2: Settings, Usage model prices (progressive-disclosure editor), a harness's sign-in, API providers and
+   model catalogs, each harness's page, and System's time zone, naming model and harness versions.
+   Tokens only from the theme (--text, --text-2, --line, --step, --surf, --ctl, --ground, --fault): dark and light
+   follow it. Phones (.phn, .phw) get 44px targets; narrow dialogs (@container sdb) stack. */
+
+/* ---------------------------------------------------------------- Usage: the model list */
+
+.r5p-q{display:flex;align-items:center;gap:8px;width:100%;max-width:360px;box-sizing:border-box;margin:0 0 4px}
+.r5p-q>.ic{flex:none;color:var(--text-2)}
+.r5p-q input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui);-webkit-appearance:none;appearance:none}
+.r5p-q input::placeholder{color:var(--text-2)}
+.r5p-q:focus-within{outline:2px solid var(--text);outline-offset:2px}
+
+.db .jl.r5p-list{display:grid;gap:2px}
+.db .jl.r5p-list>li.r5p-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;min-width:0;padding:0}
+.db .jl.r5p-list>li.r5p-row>.ilb{min-height:44px;min-width:0}
+.db .jl.r5p-list>li.r5p-row>.ilb>.one{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.db .jl.r5p-list>li.r5p-row>.r5p-ed,.db .jl.r5p-list>li.r5p-row>.r5p-pick{grid-column:1/-1}
+
+.r5p-pick{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;width:100%;min-height:44px;margin:0;padding:6px 0;border:0;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.r5p-pick:hover .r5p-name>.one{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
+.r5p-pick:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.r5p-pick[aria-expanded=true] .r5p-name>.one{font:var(--t-name)}
+.r5p-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;max-width:100%}
+.r5p-name>.one{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-ui)}
+.r5p-tags{display:inline-flex;flex-wrap:wrap;gap:4px}
+.r5p-sum{flex:none;margin-inline-start:auto;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.r5p-sum>.q{color:var(--text-2)}
+.r5p-all{margin-top:8px}
+
+/* A small, quiet tag: where a price or model came from, and what it can do. */
+:is(.r5p,.uzp,.acx) .tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text-2);font:var(--t-ui);font-size:12px;line-height:1;white-space:nowrap}
+:is(.r5p,.uzp,.acx) .tag.r5p-own,.acx .tag.acx-src.own{background:color-mix(in srgb,var(--text) 16%,transparent);color:var(--text)}
+
+/* ---------------------------------------------------------------- Usage: the price editor */
+
+.db .stf.r5p-ed{grid-column:1/-1;max-width:640px;gap:16px;margin:4px 0 16px;padding:16px;border-radius:12px;background:color-mix(in srgb,var(--text) 4%,transparent)}
+.r5p-ed>h3{margin:0;font:var(--t-name);overflow-wrap:anywhere}
+.r5p-ed .why{margin:0;color:var(--fault)}
+
+.r5p-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px 12px;min-width:0}
+.r5p-f{display:grid;gap:4px;min-width:0;margin:0}
+.r5p-f>.kl{color:var(--text-2);font:var(--t-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.db .r5p-f>.fld,.db .r5p-f>.fld.num{width:100%;max-width:none;box-sizing:border-box}
+.r5p-f>.fld input{min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;-webkit-appearance:none;appearance:none}
+.r5p-f>.fld:focus-within{outline:2px solid var(--text);outline-offset:2px}
+.r5p-in{gap:2px}
+.r5p-cur{flex:none;color:var(--text-2)}
+.r5p-f input[type=number]{-moz-appearance:textfield}
+.r5p-f input[type=number]::-webkit-inner-spin-button,.r5p-f input[type=number]::-webkit-outer-spin-button{margin:0;-webkit-appearance:none}
+.r5p-f input[type=date],.r5p-f input[type=time]{color-scheme:light dark}
+.r5p-f input::placeholder{color:var(--text-2)}
+
+.r5p-opts{display:flex;flex-wrap:wrap;align-items:end;gap:12px 24px}
+.r5p-from{width:168px}
+.r5p-split{display:flex;align-items:center;gap:12px;min-height:32px}
+.r5p-split>.kl{color:var(--text-2);font:var(--t-ui)}
+
+.r5p-more{display:grid;gap:12px;min-width:0;padding-top:4px}
+.r5p-more>summary{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--text);font:var(--t-ui);list-style:none;cursor:pointer}
+.r5p-more>summary::-webkit-details-marker{display:none}
+.r5p-more>summary::before{content:"";flex:none;width:6px;height:6px;margin:0 4px 0 2px;border-right:1.5px solid var(--text-2);border-bottom:1.5px solid var(--text-2);transform:rotate(-45deg);transition:transform .18s cubic-bezier(.16,1,.3,1)}
+.r5p-more[open]>summary::before{transform:rotate(45deg)}
+.r5p-more>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.r5p-more>summary>.q{color:var(--text-2)}
+.r5p-more:not([open])>:not(summary){display:none}
+/* a fold's body is one box (details' own content box): its own grid, so a list's last field and the Add under it
+   stand 12px apart */
+.r5p-more>.r5p-body{display:grid;gap:12px;min-width:0}
+.r5p-rules{display:grid;gap:20px;margin:0;padding:0;list-style:none}
+.r5p-rule,.db .jl .r5p-rules>li.r5p-rule{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0;margin:0;padding:4px 0 0}
+.r5p-rule>.why{margin:0;color:var(--fault)}
+.r5p-rh{display:flex;align-items:end;gap:8px;min-width:0}
+.r5p-rh>.r5p-f{flex:1 1 auto}
+.r5p-rh>.ib{flex:none;width:32px;height:32px}
+.r5p-above{grid-template-columns:auto 120px auto;align-items:center;column-gap:8px;justify-content:start}
+.r5p-above>.kl{grid-column:1}
+.r5p-label{max-width:320px}
+.r5p-add{justify-self:start}
+.r5p-dated{display:grid;gap:2px;margin:0;padding:0;list-style:none}
+.r5p-dated>li,.db .jl .r5p-dated>li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0;min-height:36px;margin:0;padding:0}
+.r5p-dd{font-variant-numeric:tabular-nums}
+.r5p-dated>li[aria-current=true]>.r5p-dd{font:var(--t-name)}
+.r5p-dr{flex:1 1 auto;min-width:0;color:var(--text-2);font-variant-numeric:tabular-nums}
+.r5p-dated>li>.ib{flex:none;width:32px;height:32px}
+.r5p-rw{margin:8px 0 0;color:var(--fault)}
+
+.r5p-days{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+/* a day: two letters on a 36px pill (44 on a phone). Weighted over 9c's `.scr button{color:inherit}`, so an
+   unpicked day reads quiet and a picked one solid */
+.scr .r5p-day{display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-ui);cursor:pointer}
+.scr .r5p-day:hover{color:var(--text)}
+.scr .r5p-day[aria-pressed=true]{background:var(--text);color:var(--ground);font:var(--t-name)}
+.r5p-day:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.r5p-dw{margin-inline-start:8px;color:var(--text-2)}
+.r5p-when{display:grid;grid-template-columns:136px 136px minmax(0,1fr);gap:8px 12px;align-items:end;min-width:0}
+.r5p-tz>.sel{max-width:100%}
+.db .r5p-ed .r5p-tz>.sel select{width:100%;max-width:100%;height:32px;margin:0;padding-inline-start:12px;border-width:0;field-sizing:fixed}
+.r5p-mul{grid-template-columns:auto 96px auto;align-items:center;column-gap:8px;justify-content:start}
+.r5p-mul>.q{color:var(--text-2)}
+
+.r5p-ed .seg{display:inline-flex;justify-self:start;flex:none;max-width:100%;padding:2px;border-radius:999px;background:var(--step)}
+.r5p-ed .seg>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
+.r5p-ed .seg>[data-slot=segmented-control-item][aria-checked=true]{background:var(--surf);color:var(--text);font:var(--t-name)}
+.r5p-ed .seg>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.r5p-ed .seg [data-slot=segmented-control-indicator]{display:none}
+
+.r5p-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+/* Reset to default across from Cancel and Save, at the foot's start in either direction. Said through the form, or a sheet's
+   own rule for its buttons (app.css `.stf>.set.stfa>.btn`, margin 0 and no stretch) keeps it beside Cancel. */
+.stf>.set.stfa.r5p-acts>.r5p-reset{margin-inline-end:auto}
+
+/* ---------------------------------------------------------------- Harnesses: signing in */
+
+.acx .acx-dev{display:grid;gap:12px;justify-items:start;max-width:560px}
+.acx .acx-dev>.kl{color:var(--text-2);font:var(--t-ui)}
+.acx .acx-code-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.acx .acx-code{padding:8px 16px;border-radius:12px;background:var(--step);color:var(--text);font:var(--t-code);font-size:28px;font-weight:600;line-height:1.2;letter-spacing:.08em;font-variant-numeric:tabular-nums;user-select:all}
+.acx .acx-code-row>.btn{display:inline-flex;align-items:center;gap:6px}
+.acx .acx-dst{margin:0;color:var(--text-2)}
+.acx .acx-dst.bad,.acx .q.bad{color:var(--fault)}
+.acx .acx-dev>.set{justify-self:stretch}
+.acx .acx-fw{margin:-4px 0 0;color:var(--fault)}
+.acx .acx-url{overflow-wrap:anywhere;color:var(--text)}
+.acx .acx-keys{flex:none;font:var(--t-ui);text-underline-offset:3px}
+
+/* What a model can do: four switches and a context window, in a wrapping row. */
+.acx .acx-caps{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.acx .acx-cap{display:inline-flex;align-items:center;gap:8px;min-height:32px}
+.acx .acx-cap>.kl{color:var(--text-2);font:var(--t-ui);white-space:nowrap}
+.db .acx .fld.num.acx-ctx{flex:none;width:112px;max-width:112px;height:32px}
+.acx .acx-ctx input{min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums}
+
+/* ---------------------------------------------------------------- Harnesses: an account's models */
+
+.acx .acx-models{align-items:start}
+.acx .acx-mb{display:grid;gap:8px;min-width:0}
+/* one line, always: its status takes what is left and ends in an ellipsis, Refresh keeps its size */
+.acx .acx-mh{display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.acx .acx-mh>.q{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acx .acx-mh>.acx-rf{flex:none}
+.s10g.acx .acx-ml>.ntr.acx-m{grid-template-columns:minmax(0,1fr) auto 32px;row-gap:4px;padding:6px 0}
+.acx .acx-m>.one{grid-column:1;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acx .acx-m>:is(.ib,.acx-nb){grid-column:3;grid-row:1;width:32px;height:32px}
+.acx .acx-m>.acx-why{grid-column:1/-1;grid-row:3;min-width:0;overflow-wrap:anywhere}
+.acx .acx-addm{display:grid;gap:8px;width:100%}
+.acx .acx-ar{display:flex;align-items:center;gap:8px;min-width:0}
+.acx .acx-ar>.fld{flex:1 1 160px;height:32px;min-width:0}
+.acx .acx-ar>.fld input{min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui)}
+.acx .acx-more[open]{padding-bottom:4px}
+/* Connection: the words on their label's baseline. The value's top padding (.vt's 6px, 12px on a phone) moves onto the
+   words, pinned to the top: they keep that offset whatever the button's height, beside it or with the button wrapped
+   under them (8px below the words). `.vt` is in the selector so it outweighs screens.css's `.phn .vt`, scoped to .bd,
+   which would otherwise tie and win on scope proximity. */
+.acx .vt.acx-conn{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 12px;min-width:0;padding:0}
+.acx .acx-conn>.q{min-width:0;padding-top:6px;overflow-wrap:anywhere}
+.phn .acx .acx-conn>.q{padding-top:12px}
+
+/* ---------------------------------------------------------------- Harnesses: a harness's row and its own page */
+
+/* A row that opens its page (a harness, an API provider) is DetailParts' NavRow (detail-pages.css). Here it is held
+   against the settings lists' own row rules: its card starts on the list's own edge, a harness's mark before its name. */
+:is(.db,.psb) :is(.jl,.num)>li.nvl{display:block;min-height:0;margin:0;padding:4px 0;border-top:0;grid-column:1/-1}
+.nvc>.nvr.nvld{grid-template-columns:20px minmax(0,1fr) auto 16px}
+.nvr>.nvd{display:inline-flex;align-items:center;width:20px;height:20px}
+.nvr>.nvd>:is(.pg,.ic){flex:none;width:20px;height:20px}
+/* The toggle and the add button start on the page's own edge, as the headings above them do. */
+.s10g.hx>.hx-seg,.s10g .hx-add>.btn,.s10g .hx-alone>.btn{justify-self:start;margin-inline-start:0}
+/* Antigravity left on API: its one way back, under the notice. */
+.s10g.hx>.hx-alone{display:flex;margin:0}
+.s10g .hx-add{display:flex;margin-top:12px}
+.s10g .hx-h{margin:0;font:var(--t-name);color:var(--text)}
+.s10g .hx-sel{max-width:min(320px,100%)}
+.s10g .hx-sel select{max-width:min(320px,100%);margin:0;padding-left:12px}
+.s10g .hx-sel select:disabled{opacity:.6;cursor:default}
+.s10g .hx-api .nil{margin:0}
+.s10g .hx-sel[data-fixed]>.ic{display:none}
+.s10g .hx-sel[data-fixed] select:disabled{padding-inline:12px;opacity:1;color:var(--text-2)}
+/* On API with no provider: said once, in the fault colour, on the page's own edge. */
+.s10g.hx>.hx-off{margin:0;color:var(--fault)}
+
+/* ---------------------------------------------------------------- System: time zone, naming, harness versions */
+
+.r5s-tz{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0}
+.r5s-tz>.q{color:var(--text-2)}
+.r5s-tz>.why{flex-basis:100%;margin:0;color:var(--fault)}
+.r5s-auto{color:var(--text-2)}
+
+/* ---------------------------------------------------------------- Phones and narrow dialogs */
+
+:is(.phn,.phw) .r5p-pick{min-height:52px}
+:is(.phn,.phw) .r5p-f>.fld,:is(.phn,.phw) .acx .acx-ar>.fld,:is(.phn,.phw) .db .acx .fld.num.acx-ctx,:is(.phn,.phw) .r5p-q{height:44px}
+.scr.phn .r5p-day,.scr .phw .r5p-day{width:44px;height:44px}
+:is(.phn,.phw) .r5p-dw{flex-basis:100%;margin-inline-start:0}
+:is(.phn,.phw) .db .r5p-ed .r5p-tz>.sel select{height:44px;margin:0;border-width:0;max-width:100%}
+:is(.phn,.phw) .s10g.acx .acx-ml>.ntr.acx-m{grid-template-columns:minmax(0,1fr) auto 44px}
+:is(.phn,.phw) .acx .acx-m>:is(.ib,.acx-nb),:is(.phn,.phw) .r5p-rh>.ib,:is(.phn,.phw) .r5p-dated>li>.ib{width:44px;height:44px}
+:is(.phn,.phw) .r5p-dated>li>.lk{min-width:44px;min-height:44px;justify-content:center}
+:is(.phn,.phw) .r5p-ed .seg>[data-slot=segmented-control-item]{height:38px}
+:is(.phn,.phw) .r5p-dated>li,:is(.phn,.phw) .db .jl .r5p-dated>li{min-height:44px}
+:is(.phn,.phw) .s10g .hx-sel select{height:44px}
+:is(.phn,.phw) .acx .acx-code{font-size:24px}
+:is(.phn,.phw) .db .stf.r5p-ed{padding:12px;margin-inline:0}
+
+@container sdb (max-width:519.98px){
+  .r5p-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .r5p-when{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .r5p-tz{grid-column:1/-1}
+  .r5p-sum{margin-inline-start:0}
+}
+/* A narrow foot keeps the desktop's one row: Reset at the start, Cancel and Save at the end. */
+@container sdb (max-width:359.98px){
+  .stf>.set.stfa.r5p-acts>.btn{min-width:56px}
+}
+/* Too narrow for three (a 320px phone, a desktop window just over 600px): Reset on its own row first, still compact (its
+   auto margin keeps the grid from stretching it). */
+@container sdb (max-width:303.98px){
+  .stf>.set.stfa.r5p-acts:has(>.r5p-reset){display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .stf>.set.stfa.r5p-acts>.btn:not(.r5p-reset){justify-self:end}
+  .stf>.set.stfa.r5p-acts>.r5p-reset{grid-column:1/-1}
+}
+
+@media (prefers-reduced-motion:reduce){.r5p-more>summary::before{transition:none}}

@@ -1,0 +1,326 @@
+{
+  "spec": 1,
+  "id": "dev.pill.freecad",
+  "name": "FreeCAD",
+  "aliases": [
+    "freecad-mcp",
+    "CAD",
+    "Parametric modeling",
+    "STL",
+    "FEM",
+    "Finite element analysis"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Parametric 3D parts, STEP and STL export, FEM checks",
+  "about": "Works inside the FreeCAD you have open, so every part it builds stays an editable model you can keep refining.",
+  "tags": [
+    "cad",
+    "modeling",
+    "engineering",
+    "fem",
+    "stl",
+    "parts",
+    "modeling-3d",
+    "assemblies",
+    "mechanical"
+  ],
+  "setup_url": "https://github.com/neka-nat/freecad-mcp/blob/v0.1.34/docs/installation.md",
+  "setup_note": "Install FreeCAD, copy the FreeCADMCP addon from this release into FreeCAD's addon folder, then start its RPC server.",
+  "setup_steps": [
+    {
+      "text": "Install FreeCAD on this machine.",
+      "url": "https://www.freecad.org/downloads.php"
+    },
+    {
+      "text": "Download release v0.1.34 and copy its addon/FreeCADMCP folder into FreeCAD's Mod folder, replacing any older copy, so Mod/FreeCADMCP/InitGui.py exists. Then restart FreeCAD.",
+      "url": "https://github.com/neka-nat/freecad-mcp/archive/refs/tags/v0.1.34.zip"
+    },
+    {
+      "text": "When you want Pill to work in FreeCAD, switch to the MCP Addon workbench and click Start RPC Server. To lock it, set an auth token in the addon and save the same token in Pill. Without a token, leave Auto-Start Server off: while the server runs, any program on this machine can reach it, including its run-Python tool.",
+      "url": "https://github.com/neka-nat/freecad-mcp/blob/v0.1.34/docs/configuration.md"
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/neka-nat/freecad-mcp",
+  "binary_name": "freecad-mcp",
+  "install": {
+    "strategy": "uv",
+    "version": "0.1.34",
+    "package_spec": "freecad-mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "freecad-mcp",
+    "args": [
+      "--transport=stdio"
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--transport"
+      },
+      {
+        "flag": "--transpor"
+      },
+      {
+        "flag": "--transpo"
+      },
+      {
+        "flag": "--transp"
+      },
+      {
+        "flag": "--trans"
+      },
+      {
+        "flag": "--tran"
+      },
+      {
+        "flag": "--tra"
+      },
+      {
+        "flag": "--tr"
+      },
+      {
+        "flag": "--t"
+      },
+      {
+        "flag": "--listen-host"
+      },
+      {
+        "flag": "--listen-hos"
+      },
+      {
+        "flag": "--listen-ho"
+      },
+      {
+        "flag": "--listen-h"
+      },
+      {
+        "flag": "--listen-port"
+      },
+      {
+        "flag": "--listen-por"
+      },
+      {
+        "flag": "--listen-po"
+      },
+      {
+        "flag": "--listen-p"
+      },
+      {
+        "flag": "--listen-token"
+      },
+      {
+        "flag": "--listen-toke"
+      },
+      {
+        "flag": "--listen-tok"
+      },
+      {
+        "flag": "--listen-to"
+      },
+      {
+        "flag": "--listen-t"
+      },
+      {
+        "flag": "--allowed-host"
+      },
+      {
+        "flag": "--allowed-hos"
+      },
+      {
+        "flag": "--allowed-ho"
+      },
+      {
+        "flag": "--allowed-h"
+      },
+      {
+        "flag": "--allowed-"
+      },
+      {
+        "flag": "--allowed"
+      },
+      {
+        "flag": "--allowe"
+      },
+      {
+        "flag": "--allow-insecure-remote"
+      },
+      {
+        "flag": "--allow-insecure-remot"
+      },
+      {
+        "flag": "--allow-insecure-remo"
+      },
+      {
+        "flag": "--allow-insecure-rem"
+      },
+      {
+        "flag": "--allow-insecure-re"
+      },
+      {
+        "flag": "--allow-insecure-r"
+      },
+      {
+        "flag": "--allow-insecure-"
+      },
+      {
+        "flag": "--allow-insecure"
+      },
+      {
+        "flag": "--allow-insecur"
+      },
+      {
+        "flag": "--allow-insecu"
+      },
+      {
+        "flag": "--allow-insec"
+      },
+      {
+        "flag": "--allow-inse"
+      },
+      {
+        "flag": "--allow-ins"
+      },
+      {
+        "flag": "--allow-in"
+      },
+      {
+        "flag": "--allow-i"
+      },
+      {
+        "flag": "--allow-"
+      },
+      {
+        "flag": "--host"
+      },
+      {
+        "flag": "--hos"
+      },
+      {
+        "flag": "--ho"
+      },
+      {
+        "flag": "--auth-token"
+      },
+      {
+        "flag": "--auth-toke"
+      },
+      {
+        "flag": "--auth-tok"
+      },
+      {
+        "flag": "--auth-to"
+      },
+      {
+        "flag": "--auth-t"
+      },
+      {
+        "flag": "--auth-"
+      },
+      {
+        "flag": "--auth"
+      },
+      {
+        "flag": "--aut"
+      },
+      {
+        "flag": "--au"
+      },
+      {
+        "flag": "--freecadcmd"
+      },
+      {
+        "flag": "--freecadcm"
+      },
+      {
+        "flag": "--freecadc"
+      },
+      {
+        "flag": "--freecad"
+      },
+      {
+        "flag": "--freeca"
+      },
+      {
+        "flag": "--freec"
+      },
+      {
+        "flag": "--free"
+      },
+      {
+        "flag": "--fre"
+      },
+      {
+        "flag": "--fr"
+      },
+      {
+        "flag": "--f"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "local_host_only",
+    "capability_tiers": [
+      "standard"
+    ],
+    "proxy_allowed": false
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "secrets": [
+      {
+        "name": "rpc_token",
+        "env": "FREECAD_MCP_TOKEN",
+        "label": "RPC auth token (optional)",
+        "hint": "Only if you set an auth token in the FreeCAD addon: paste the same one.",
+        "required": false
+      }
+    ],
+    "test_args": [
+      "--help"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "FreeCAD (MCP): build and edit parametric parts in the open FreeCAD, run Python and FEM, export STEP/STL, take views.",
+    "recommend_when": "Use for precise engineering CAD in the member's open FreeCAD: build parametric parts and assemblies, run Python macros and FEM stress checks, export STEP or STL, and capture views. Not for artistic scenes (Blender) or printable .scad code (OpenSCAD).",
+    "capability_tags": [
+      "cad",
+      "solid-modeling",
+      "parametric",
+      "fem",
+      "stl"
+    ],
+    "quick_examples": [
+      "get_rpc_status: check FreeCAD is open and its RPC server is running",
+      "create_document, then create_object: a Part::Box 40 x 20 x 10 mm",
+      "execute_code: export the active body to STEP with Import.export",
+      "get_view: an isometric screenshot of the active document",
+      "run_fem_analysis: a static analysis of the bracket under a 200 N load"
+    ],
+    "safety_notes": [
+      "FreeCAD must be open on this machine with the addon's RPC server started: if get_rpc_status fails, ask the member to start it rather than retrying.",
+      "execute_code and execute_code_headless run Python with the member's own permissions and can read or write any file the member can: say what a script will change before running one that saves, exports or deletes.",
+      "Edits land in the member's open documents: save under a new name before large changes, or pass rollback=True to execute_code.",
+      "Use absolute paths for files a script opens or writes."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

@@ -1,0 +1,349 @@
+//! Product features and how far each is rolled out: the one table that says
+//! which parts of the app a hub offers its screens.
+//!
+//! A part of the app may be merged long before it is finished. Until it is,
+//! no screen shows it: the hub says the features it offers in its welcome
+//! ([`crate::client::Welcome::features`], each as `feat:<id>`), and the app
+//! draws a gated part only where the hub said its feature. A hub from before
+//! a feature says nothing of it, so an app newer than its hub never draws a
+//! part whose reads that hub would refuse.
+//!
+//! The hub's own commands and reads are not gated here: a hidden feature's
+//! are answered as any other. What is gated is what the app shows, and so
+//! what it asks for. An agent's tools that would make what no screen shows
+//! may ask the same list (`WayIn::offers_feature` in the hub), as
+//! `media_renders`' do.
+//!
+//! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
+//! the two alike.
+
+use serde::{Deserialize, Serialize};
+
+use crate::release_version::ReleaseVersion;
+
+/// What a product feature is said with in the welcome, before its id. No
+/// feature of the frames themselves
+/// ([`CLIENT_FEATURES`](crate::client::CLIENT_FEATURES)) begins with it.
+pub const FEATURE_PREFIX: &str = "feat:";
+
+/// How far a feature is rolled out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeatureStage {
+    /// Merged but unfinished. No hub says it, on either track, unless told
+    /// to by name (`PILL_HUB_FEATURES`): for review and test hubs kept
+    /// apart.
+    Hidden,
+    /// Finished, and being lived with on Redpill. A Stable hub never says
+    /// it unless told to.
+    Redpill,
+    /// Lived with on Redpill and approved: every hub says it.
+    Stable,
+}
+
+/// The track a hub's features are chosen for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReleaseChannel {
+    Stable,
+    Redpill,
+}
+
+impl ReleaseChannel {
+    /// A hub's track: Redpill for a Redpill build, and for a hub told to
+    /// offer that track (`PILL_HUB_REDPILL`); else Stable.
+    pub fn for_hub(app_version: &str, redpill_enabled: bool) -> ReleaseChannel {
+        if redpill_enabled || is_redpill_version(app_version) {
+            ReleaseChannel::Redpill
+        } else {
+            ReleaseChannel::Stable
+        }
+    }
+
+    /// Whether a feature at `stage` is said on this track with nothing else
+    /// told.
+    fn offers(self, stage: FeatureStage) -> bool {
+        match stage {
+            FeatureStage::Hidden => false,
+            FeatureStage::Redpill => self == ReleaseChannel::Redpill,
+            FeatureStage::Stable => true,
+        }
+    }
+}
+
+/// Whether `version` is a Redpill build's: `MAJOR.MINOR.PATCH-redpill.N`, N
+/// at least 1, as `pill_release::Version::redpill_build` reads it.
+pub fn is_redpill_version(version: &str) -> bool {
+    let Ok(version) = ReleaseVersion::parse(version) else { return false };
+    match version.pre.as_slice() {
+        [tag, n] => tag == "redpill" && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+/// One gated part of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProductFeature {
+    /// Lower-case words joined with `_`; said as `feat:<id>`.
+    pub id: &'static str,
+    pub stage: FeatureStage,
+    /// What a person sees once it is on.
+    pub summary: &'static str,
+}
+
+const fn hidden(id: &'static str, summary: &'static str) -> ProductFeature {
+    ProductFeature { id, stage: FeatureStage::Hidden, summary }
+}
+
+/// Unused while nothing is being lived with on Redpill: the next part to
+/// leave [`hidden`] goes through it.
+#[allow(dead_code)]
+const fn redpill(id: &'static str, summary: &'static str) -> ProductFeature {
+    ProductFeature { id, stage: FeatureStage::Redpill, summary }
+}
+
+const fn stable(id: &'static str, summary: &'static str) -> ProductFeature {
+    ProductFeature { id, stage: FeatureStage::Stable, summary }
+}
+
+/// Every gated part of the app and its stage. A feature moves on by its
+/// stage here, and leaves the table once no supported hub is without it.
+pub const PRODUCT_FEATURES: &[ProductFeature] = &[
+    // Drawn by the app now, where the hub says so.
+    stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
+    // Claude Code and Codex compact in the background unless their row says
+    // otherwise (`wire::HarnessSettings::effective_background_compaction`),
+    // whatever is said here: this is only the switch that turns it off.
+    stable("background_compaction", "Background auto-compact, a switch on a harness's page in Settings"),
+    // A View reads and writes its slots only where this is said. The stock
+    // Views load their rows through them, so elsewhere they show samples.
+    stable("view_data_contracts", "A View's Data sources, and its slots read and written through them"),
+    // The record takes a capsule as an icon, and gives a project proposed
+    // with none one, whatever is said here: unsaid, the app draws that
+    // project's first letter, as it does for a hub from before them.
+    stable("capsules", "Capsules: a new project's own, the first sync and an outcome shipped, and no Pill Pals"),
+    // The record takes a folder bound to a machine whatever is said here;
+    // a hub from before it refuses one, so the app offers no way to make
+    // one where this is unsaid. Files reads either form.
+    stable("sent_folder_machines", "Per-machine project folders in Settings and Files"),
+    // The hub and its machines ask macOS themselves whatever is said here:
+    // unsaid, a Mac's setup sheet has no button that opens its settings.
+    stable("macos_native_permissions", "A Mac's permissions, asked for by Pill Node and opened in Privacy & Security from an integration's setup"),
+    // Kept for parts of the app still being built.
+    hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
+    hidden("terminal", "Terminal: a screen of its own, and its launchers"),
+    hidden("pill_link_cards", "Interactive pill.link cards"),
+    hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
+    hidden("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
+    // Said too, whatever is said here, by a hub with one set: a locked vault
+    // always has the screens that open it.
+    hidden("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item (VP-1)"),
+    hidden("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
+    hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
+    hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
+    hidden("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),
+    // Google Cloud and Firebase have no other way in: the app lists them, and
+    // the hub's tools name them to an agent, only where this is said.
+    stable("integration_code_sign_in", "GCP & Firebase browser OAuth code-paste sign-in ways"),
+    // The hub answers without it too: Telegram's one way in from before
+    // (`pill-hub`'s `integrations::before_in_app_login`).
+    stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
+    // Its agents' tools wait for it too: a hub that does not say it refuses
+    // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
+    stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
+    hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
+    hidden("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    // The hub takes both whatever is said here (`ask.edit` of an outward
+    // draft, `integration.secret_lease_unlock`); one from before refuses
+    // them once the ask is answered, so the app offers them only where said.
+    hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
+];
+
+/// The features a hub says, and what it was told that names none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedFeatures {
+    /// `feat:<id>`, each once, in the table's order.
+    pub tokens: Vec<String>,
+    /// The words of the override that name no feature, as given (trimmed,
+    /// in lower case), each once. Never said to a client.
+    pub unknown: Vec<String>,
+}
+
+/// The features a hub on `channel` says. `override_raw`
+/// (`PILL_HUB_FEATURES`, or `PILL_FEATURES`) is words between commas, taken left to right over what the track offers:
+///
+/// - `all` or `*`: every feature in the table.
+/// - `redpill`: what Redpill offers, on top of what is on already.
+/// - `stable`: what Stable offers, and nothing else.
+/// - `none`: nothing.
+/// - `<id>` or `feat:<id>`: that one on; with a `-` before it, off.
+///
+/// A word that is none of these is `unknown`, and changes nothing.
+pub fn resolve_features(channel: ReleaseChannel, override_raw: Option<&str>) -> ResolvedFeatures {
+    resolve_in(PRODUCT_FEATURES, channel, override_raw)
+}
+
+/// [`resolve_features`] over any table, so its tests see every stage
+/// whatever the real table's features have reached.
+fn resolve_in(table: &[ProductFeature], channel: ReleaseChannel, override_raw: Option<&str>) -> ResolvedFeatures {
+    let mut on: Vec<bool> = table.iter().map(|feature| channel.offers(feature.stage)).collect();
+    let mut unknown: Vec<String> = Vec::new();
+    for word in override_raw.unwrap_or_default().split(',') {
+        let word = word.trim().to_ascii_lowercase();
+        match word.as_str() {
+            "" => {}
+            "all" | "*" => on.fill(true),
+            "none" => on.fill(false),
+            "stable" => {
+                for (on, feature) in on.iter_mut().zip(table) {
+                    *on = ReleaseChannel::Stable.offers(feature.stage);
+                }
+            }
+            "redpill" => {
+                for (on, feature) in on.iter_mut().zip(table) {
+                    *on |= ReleaseChannel::Redpill.offers(feature.stage);
+                }
+            }
+            named => {
+                let (id, wanted) = match named.strip_prefix('-') {
+                    Some(id) => (id, false),
+                    None => (named, true),
+                };
+                let id = id.strip_prefix(FEATURE_PREFIX).unwrap_or(id);
+                match table.iter().position(|feature| feature.id == id) {
+                    Some(at) => on[at] = wanted,
+                    None if unknown.contains(&word) => {}
+                    None => unknown.push(word),
+                }
+            }
+        }
+    }
+    let tokens = table.iter().zip(on).filter(|(_, on)| *on).map(|(feature, _)| format!("{FEATURE_PREFIX}{}", feature.id)).collect();
+    ResolvedFeatures { tokens, unknown }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ReleaseChannel::{Redpill, Stable};
+
+    /// One feature at each stage, for what the real table may not hold.
+    const STAGES: &[ProductFeature] = &[
+        ProductFeature { id: "unfinished", stage: FeatureStage::Hidden, summary: "" },
+        ProductFeature { id: "soaking", stage: FeatureStage::Redpill, summary: "" },
+        ProductFeature { id: "shipped", stage: FeatureStage::Stable, summary: "" },
+    ];
+
+    fn said(channel: ReleaseChannel, told: &str) -> Vec<String> {
+        let got = resolve_in(STAGES, channel, Some(told));
+        assert_eq!(got.unknown, Vec::<String>::new(), "{told:?}");
+        got.tokens
+    }
+
+    #[test]
+    fn every_id_is_plain_said_once_and_no_feature_of_the_frames() {
+        for (at, feature) in PRODUCT_FEATURES.iter().enumerate() {
+            let id = feature.id;
+            assert!(id.starts_with(|c: char| c.is_ascii_lowercase()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{id}");
+            assert!(!["all", "none", "stable", "redpill"].contains(&id), "{id} is a word of the override");
+            assert!(!feature.summary.is_empty(), "{id} says what it is");
+            assert!(PRODUCT_FEATURES[..at].iter().all(|other| other.id != id), "{id} is in the table twice");
+            assert!(!crate::client::CLIENT_FEATURES.contains(&id), "{id} is a feature of the frames");
+        }
+        assert!(crate::client::CLIENT_FEATURES.iter().all(|wire| !wire.starts_with(FEATURE_PREFIX)), "the prefix is the product features' alone");
+    }
+
+    #[test]
+    fn a_redpill_build_is_told_by_its_version_alone() {
+        for redpill in ["0.1.1-redpill.1", "0.1.1-redpill.45", "v0.1.1-redpill.46+abc123", " 1.7.0-redpill.10 "] {
+            assert!(is_redpill_version(redpill), "{redpill:?}");
+        }
+        for not in [
+            "", "0.1.1", "0.1.1+abc123", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill", "0.1.1-redpill.0", "0.1.1-redpill.01", "0.1.1-redpill.x",
+            "0.1.1-redpill.1.2", "0.1.1-Redpill.1", "0.1.1-rc.1", "0.1.1+redpill.1", "0.1.1-redpill.99999999999999999999", "redpill.1", "nonsense",
+        ] {
+            assert!(!is_redpill_version(not), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_hub_is_on_redpill_by_its_version_or_by_being_told() {
+        assert_eq!(ReleaseChannel::for_hub("0.1.1-redpill.46+abc123", false), Redpill);
+        assert_eq!(ReleaseChannel::for_hub("0.1.1+abc123", true), Redpill);
+        assert_eq!(ReleaseChannel::for_hub("0.1.1+abc123", false), Stable);
+        assert_eq!(ReleaseChannel::for_hub("0.1.0-0123456789ab", false), Stable);
+        assert_eq!(ReleaseChannel::for_hub("nonsense", false), Stable);
+    }
+
+    #[test]
+    fn a_track_offers_its_own_stages_and_never_a_hidden_one() {
+        for told in [None, Some(""), Some(" , ,")] {
+            assert_eq!(resolve_in(STAGES, Stable, told).tokens, ["feat:shipped"], "{told:?}");
+            assert_eq!(resolve_in(STAGES, Redpill, told).tokens, ["feat:soaking", "feat:shipped"], "{told:?}");
+        }
+        for channel in [Stable, Redpill] {
+            let got = resolve_features(channel, None);
+            assert!(got.unknown.is_empty());
+            for feature in PRODUCT_FEATURES.iter().filter(|feature| feature.stage == FeatureStage::Hidden) {
+                assert!(!got.tokens.contains(&format!("{FEATURE_PREFIX}{}", feature.id)), "{} on {channel:?}", feature.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_override_is_read_left_to_right() {
+        assert_eq!(said(Stable, "unfinished"), ["feat:unfinished", "feat:shipped"]);
+        assert_eq!(said(Stable, " FEAT:Unfinished , unfinished"), ["feat:unfinished", "feat:shipped"], "either way, any case, said once");
+        assert_eq!(said(Redpill, "-soaking"), ["feat:shipped"]);
+        assert_eq!(said(Redpill, "-feat:shipped"), ["feat:soaking"]);
+        assert_eq!(said(Stable, "all"), ["feat:unfinished", "feat:soaking", "feat:shipped"]);
+        assert_eq!(said(Stable, "*,-soaking"), ["feat:unfinished", "feat:shipped"]);
+        assert_eq!(said(Stable, "-soaking,all"), ["feat:unfinished", "feat:soaking", "feat:shipped"], "the later word wins");
+        assert_eq!(said(Redpill, "none"), Vec::<String>::new());
+        assert_eq!(said(Redpill, "none,unfinished"), ["feat:unfinished"]);
+        assert_eq!(said(Redpill, "unfinished,stable"), ["feat:shipped"], "stable clears what was on");
+        assert_eq!(said(Stable, "unfinished,redpill"), ["feat:unfinished", "feat:soaking", "feat:shipped"], "redpill adds");
+        assert_eq!(said(Stable, "none,redpill"), ["feat:soaking", "feat:shipped"]);
+    }
+
+    #[test]
+    fn a_word_that_names_no_feature_is_told_apart_and_never_said() {
+        let got = resolve_in(STAGES, Stable, Some("Nope,-gone,feat:lost,nope,-,feat:,unfinished"));
+        assert_eq!(got.tokens, ["feat:unfinished", "feat:shipped"]);
+        assert_eq!(got.unknown, ["nope", "-gone", "feat:lost", "-", "feat:"]);
+        // A feature of the frames is none of the product's.
+        assert_eq!(resolve_features(Stable, Some("app_version")).unknown, ["app_version"]);
+    }
+
+    #[test]
+    fn the_real_table_is_said_whole_when_told_to() {
+        let all: Vec<String> = PRODUCT_FEATURES.iter().map(|feature| format!("{FEATURE_PREFIX}{}", feature.id)).collect();
+        assert_eq!(resolve_features(Stable, Some("all")).tokens, all);
+    }
+
+    /// Lived with on Redpill and approved: a public build offers each as a
+    /// Redpill one does, and `-<id>` turns off that one and no other.
+    #[test]
+    fn what_has_graduated_is_offered_by_every_build_and_each_is_turned_off_by_name() {
+        for id in [
+            "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login",
+            "media_renders",
+        ] {
+            let token = format!("{FEATURE_PREFIX}{id}");
+            for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
+                let channel = ReleaseChannel::for_hub(version, false);
+                let offered = resolve_features(channel, None).tokens;
+                assert!(offered.contains(&token), "{id} on {version}");
+                let rest: Vec<String> = offered.into_iter().filter(|said| *said != token).collect();
+                for off in [format!("-{id}"), format!("-{token}")] {
+                    let told = resolve_features(channel, Some(&off));
+                    assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stage_is_written_in_snake_case() {
+        assert_eq!(serde_json::to_value([FeatureStage::Hidden, FeatureStage::Redpill, FeatureStage::Stable]).unwrap(), serde_json::json!(["hidden", "redpill", "stable"]));
+    }
+}

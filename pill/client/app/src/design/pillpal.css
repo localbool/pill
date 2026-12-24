@@ -1,0 +1,41 @@
+/* Live Pill Pal stages (board/pillPal/Stage.tsx). The stage is the bot's own portrait, feet to hat (or halo):
+   no box, no tile, nothing clipped. The capsule shows until the first frame. */
+.pps{position:relative;display:inline-grid;place-items:center;flex:none;color:var(--text-2);overflow:visible;vertical-align:bottom}
+.pps>*{grid-area:1/1}
+.pps .pps-cv{position:relative;display:block;width:100%;height:100%;opacity:0;transition:opacity .2s ease-out;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.pps.on .pps-cv{opacity:1}
+.pps .pps-cap{pointer-events:none;transition:opacity .2s ease-out}
+.pps.on .pps-cap{opacity:0}
+.pps.spin .pps-cv{cursor:grab;touch-action:pan-y}
+.pps.spin .pps-cv:active{cursor:grabbing}
+/* A click plays a click reaction: a pointer, and a tap with no double-tap wait. */
+.pps.poke:not(.spin) .pps-cv{cursor:pointer;touch-action:manipulation}
+/* Mid-jump (live.js SKY) the canvas grows upward by --pps-hr, out of the top of the stage's own box, and in
+   front of what is beside it: the head, hat and halo never cut off. The feet stay put: the window's nudge down
+   (r5d-pals-desk.css) is a share of the taller canvas, so it is divided back. */
+.pps.pps-jump{z-index:6}
+.pps.pps-jump>.pps-cv{position:absolute;left:0;bottom:0;width:100%;height:calc(100% * var(--pps-hr,1))}
+.pps.pps-jump[data-win=A]>.pps-cv{translate:0 calc(3.8% / var(--pps-hr,1))}
+.pps.pps-jump[data-win=B]>.pps-cv{translate:0 calc(3% / var(--pps-hr,1))}
+/* A jump nobody clicked (a spawn's drop, the merged spin-hop; live.js .pps-pass) lets pointers through the taller
+   canvas to what is around it. The stage's own box still takes them (live.js listens on the stage), with the same
+   cursor and touch as the canvas: a turntable still turns, a press still leaves a text box's focus. A click hop keeps
+   its whole canvas: the pointer is already on the pal. */
+.pps.pps-pass>.pps-cv{pointer-events:none}
+.pps.spin.pps-pass{cursor:grab;touch-action:pan-y}
+.pps.spin.pps-pass:active{cursor:grabbing}
+.pps.poke.pps-pass:not(.spin){cursor:pointer;touch-action:manipulation}
+@media (prefers-reduced-motion:reduce){.pps .pps-cv,.pps .pps-cap{transition:none}}
+
+/* A move the hub refused, under the title. */
+.thh .th-mvw{color:var(--fault);overflow-wrap:anywhere}
+
+/* A board message's details: one line a field, in plain words (replaces the old JSON block). */
+.s10m dl.ab-json{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;white-space:normal;font:13px/1.5 var(--pd-sans)}
+.s10m dl.ab-json dt{color:var(--text-2)}
+.s10m dl.ab-json dd{margin:0;overflow-wrap:anywhere}
+.s10m dl.ab-json dd:first-child{grid-column:1/-1}
+.s10m .ab-data{font-family:var(--pd-sans)}
+
+/* Getting started: a tap the hub refused, on its own line under the row it was tapped in. */
+.gr>.gs-why{grid-column:1/-1;margin:0 0 6px;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}

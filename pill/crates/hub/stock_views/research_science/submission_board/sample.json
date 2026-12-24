@@ -1,0 +1,473 @@
+{
+ "links": {
+  "discussion": "January submissions",
+  "outcome": "Winter grant round"
+ },
+ "meta": {
+  "as_of": "2026-12-21T09:00:00+00:00",
+  "pieces": [
+   "Budget",
+   "Narrative",
+   "Biosketch",
+   "Letters",
+   "Data plan",
+   "Figures"
+  ],
+  "reviewers": [
+   "A. Ilunga",
+   "R. Haas",
+   "M. Sørensen"
+  ]
+ },
+ "requirements": {
+  "items": [
+   {
+    "id": "s1-budget",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Budget",
+     "decision": "approved",
+     "file": "budget-shared.xlsx",
+     "file_rev": "v3",
+     "reviewed_rev": "v2",
+     "reviewer": "A. Ilunga",
+     "decided_at": "2026-12-09T14:12:00Z",
+     "note": "Indirect rate 52%",
+     "shared": true,
+     "history": "[{\"at\": \"Dec 6 10:00\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v2\"}, {\"at\": \"Dec 9 14:12\", \"title\": \"Approved by A. Ilunga\", \"detail\": \"v2\"}, {\"at\": \"Dec 19 16:20\", \"title\": \"File replaced\", \"detail\": \"budget-shared.xlsx v2 \\u2192 v3\"}]"
+    }
+   },
+   {
+    "id": "s1-narrative",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Narrative",
+     "decision": "approved",
+     "file": "career-narrative.docx",
+     "file_rev": "v7",
+     "reviewed_rev": "v7",
+     "reviewer": "R. Haas",
+     "decided_at": "2026-12-18T11:30:00Z",
+     "history": "[{\"at\": \"Dec 18 11:30\", \"title\": \"Approved by R. Haas\", \"detail\": \"v7\"}]"
+    }
+   },
+   {
+    "id": "s1-biosketch",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Biosketch",
+     "decision": "approved",
+     "file": "biosketch-nsf.pdf",
+     "file_rev": "v2",
+     "reviewed_rev": "v2",
+     "reviewer": "R. Haas",
+     "decided_at": "2026-12-12T09:05:00Z",
+     "history": "[{\"at\": \"Dec 12 09:05\", \"title\": \"Approved by R. Haas\", \"detail\": \"v2\"}]"
+    }
+   },
+   {
+    "id": "s1-letters",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Letters",
+     "decision": "pending",
+     "file": "letters-collab.pdf",
+     "file_rev": "v1",
+     "reviewer": "A. Ilunga",
+     "note": "2 of 3 letters received",
+     "history": "[{\"at\": \"Dec 20 15:40\", \"title\": \"Attached\", \"detail\": \"letters-collab.pdf v1\"}]"
+    }
+   },
+   {
+    "id": "s1-data-plan",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Data plan",
+     "decision": "changes",
+     "file": "data-plan-nsf.docx",
+     "file_rev": "v3",
+     "reviewed_rev": "v3",
+     "reviewer": "M. Sørensen",
+     "decided_at": "2026-12-17T13:02:00Z",
+     "note": "Name the repository and embargo",
+     "history": "[{\"at\": \"Dec 17 13:02\", \"title\": \"Changes requested by M. S\\u00f8rensen\", \"detail\": \"Name the repository and embargo\"}]"
+    }
+   },
+   {
+    "id": "s1-figures",
+    "rev": "1",
+    "cells": {
+     "sub": "S1",
+     "submission": "NSF CAREER",
+     "title": "Coastal sediment transport under storm surge",
+     "round": "Resubmission",
+     "due": "2027-01-14T17:00:00-05:00",
+     "zone": "EST",
+     "requirement": "Figures",
+     "decision": "approved",
+     "file": "fig-3-transport.pdf",
+     "file_rev": "v5",
+     "reviewed_rev": "v5",
+     "reviewer": "R. Haas",
+     "decided_at": "2026-12-20T10:15:00Z",
+     "shared": true,
+     "history": "[{\"at\": \"Dec 20 10:15\", \"title\": \"Approved by R. Haas\", \"detail\": \"v5\"}]"
+    }
+   },
+   {
+    "id": "s2-budget",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Budget",
+     "decision": "approved",
+     "file": "budget-shared.xlsx",
+     "file_rev": "v3",
+     "reviewed_rev": "v2",
+     "reviewer": "A. Ilunga",
+     "decided_at": "2026-12-10T16:45:00Z",
+     "note": "Converted to EUR",
+     "shared": true,
+     "history": "[{\"at\": \"Dec 7 09:30\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v2\"}, {\"at\": \"Dec 10 16:45\", \"title\": \"Approved by A. Ilunga\", \"detail\": \"v2\"}, {\"at\": \"Dec 19 16:20\", \"title\": \"File replaced\", \"detail\": \"budget-shared.xlsx v2 \\u2192 v3\"}]"
+    }
+   },
+   {
+    "id": "s2-narrative",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Narrative",
+     "decision": "pending",
+     "file": "erc-b1.docx",
+     "file_rev": "v4",
+     "reviewer": "R. Haas",
+     "history": "[{\"at\": \"Dec 19 18:20\", \"title\": \"Attached\", \"detail\": \"erc-b1.docx v4\"}]"
+    }
+   },
+   {
+    "id": "s2-biosketch",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Biosketch",
+     "decision": "missing",
+     "note": "ERC CV template"
+    }
+   },
+   {
+    "id": "s2-letters",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Letters",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s2-data-plan",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Data plan",
+     "decision": "approved",
+     "file": "dmp-erc.pdf",
+     "file_rev": "v2",
+     "reviewed_rev": "v2",
+     "reviewer": "M. Sørensen",
+     "decided_at": "2026-12-15T12:20:00Z",
+     "history": "[{\"at\": \"Dec 15 12:20\", \"title\": \"Approved by M. S\\u00f8rensen\", \"detail\": \"v2\"}]"
+    }
+   },
+   {
+    "id": "s2-figures",
+    "rev": "1",
+    "cells": {
+     "sub": "S2",
+     "submission": "ERC Starting Grant",
+     "title": "Storm-driven sediment budgets",
+     "round": "Step 1",
+     "due": "2027-01-22T17:00:00+01:00",
+     "zone": "CET",
+     "requirement": "Figures",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s3-budget",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Budget",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s3-narrative",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Narrative",
+     "decision": "pending",
+     "file": "response-to-reviewers.docx",
+     "file_rev": "v2",
+     "reviewer": "R. Haas",
+     "note": "Response to reviewers",
+     "history": "[{\"at\": \"Dec 18 17:05\", \"title\": \"Attached\", \"detail\": \"response-to-reviewers.docx v2\"}]"
+    }
+   },
+   {
+    "id": "s3-biosketch",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Biosketch",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s3-letters",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Letters",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s3-data-plan",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Data plan",
+     "decision": "approved",
+     "file": "data-availability.md",
+     "file_rev": "v1",
+     "reviewed_rev": "v1",
+     "reviewer": "M. Sørensen",
+     "decided_at": "2026-12-11T10:40:00Z",
+     "history": "[{\"at\": \"Dec 11 10:40\", \"title\": \"Approved by M. S\\u00f8rensen\", \"detail\": \"v1\"}]"
+    }
+   },
+   {
+    "id": "s3-figures",
+    "rev": "1",
+    "cells": {
+     "sub": "S3",
+     "submission": "JGR Earth Surface",
+     "title": "Manuscript: bedload pulses in tidal inlets",
+     "round": "Revision 2",
+     "due": "2027-01-08T23:59:00+00:00",
+     "zone": "UTC",
+     "requirement": "Figures",
+     "decision": "approved",
+     "file": "fig-3-transport.pdf",
+     "file_rev": "v5",
+     "reviewed_rev": "v4",
+     "reviewer": "R. Haas",
+     "decided_at": "2026-12-14T09:50:00Z",
+     "shared": true,
+     "history": "[{\"at\": \"Dec 14 09:50\", \"title\": \"Approved by R. Haas\", \"detail\": \"v4\"}, {\"at\": \"Dec 20 09:58\", \"title\": \"File replaced\", \"detail\": \"fig-3-transport.pdf v4 \\u2192 v5\"}]"
+    }
+   },
+   {
+    "id": "s4-budget",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Budget",
+     "decision": "pending",
+     "file": "budget-shared.xlsx",
+     "file_rev": "v3",
+     "reviewer": "A. Ilunga",
+     "shared": true,
+     "history": "[{\"at\": \"Dec 19 16:25\", \"title\": \"Attached\", \"detail\": \"budget-shared.xlsx v3\"}]"
+    }
+   },
+   {
+    "id": "s4-narrative",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Narrative",
+     "decision": "missing",
+     "note": "Two pages"
+    }
+   },
+   {
+    "id": "s4-biosketch",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Biosketch",
+     "decision": "approved",
+     "file": "biosketch-short.pdf",
+     "file_rev": "v1",
+     "reviewed_rev": "v1",
+     "reviewer": "R. Haas",
+     "decided_at": "2026-12-16T14:00:00Z",
+     "history": "[{\"at\": \"Dec 16 14:00\", \"title\": \"Approved by R. Haas\", \"detail\": \"v1\"}]"
+    }
+   },
+   {
+    "id": "s4-letters",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Letters",
+     "decision": "missing",
+     "note": "Head of department"
+    }
+   },
+   {
+    "id": "s4-data-plan",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Data plan",
+     "decision": "na"
+    }
+   },
+   {
+    "id": "s4-figures",
+    "rev": "1",
+    "cells": {
+     "sub": "S4",
+     "submission": "Seed fund",
+     "title": "Field sensors for inlet monitoring",
+     "round": "Spring call",
+     "due": "2027-02-03T12:00:00+00:00",
+     "zone": "GMT",
+     "requirement": "Figures",
+     "decision": "na"
+    }
+   }
+  ]
+ },
+ "tasks": {
+  "items": [
+   {
+    "id": "t-1",
+    "rev": "1",
+    "title": "S1 Budget Review budget v3",
+    "state": "open"
+   },
+   {
+    "id": "t-2",
+    "rev": "1",
+    "title": "S2 Biosketch Fill the ERC CV template",
+    "state": "in_progress"
+   },
+   {
+    "id": "t-3",
+    "rev": "1",
+    "title": "S4 Letters Ask the head of department",
+    "state": "open"
+   }
+  ]
+ }
+}

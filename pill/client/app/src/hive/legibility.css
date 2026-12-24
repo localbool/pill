@@ -1,0 +1,139 @@
+/* Hive Mind v2 legibility: where something came from ("from '<Discussion>', 2m ago"). Quiet on purpose: the page's
+   muted ink, its small type, an icon at most; no colour of its own, no dots, no cards. Tokens only. */
+
+/* A source link: the from icon, then its words, cut short on one line; underlined only under the pointer or the keys. */
+.hv-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Its words, one line: "from" and the time keep their width; the name between them gives way, cut at its own end. */
+.hv-src-t {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* "from '" and "', 2m ago": never cut, so a name cut short still closes its quote; their spaces kept as written. */
+.hv-src-w {
+  flex: none;
+  white-space: pre;
+}
+/* The name runs its own way (its `dir`, by its first letter) and is cut by its own direction: at its end, so a long
+   Arabic or Hebrew name keeps its first words (at its right) as a long Latin one keeps its own (at its left), on either
+   page. In the page's ink, so what it came from reads first; the words around it stay muted. */
+.hv-src-n {
+  color: var(--u-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hv-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+/* Right to left the icon stands at the words' right: mirrored, its arrow still points at them, never off the strip. */
+.hv-src > .hv-ic:is([dir=rtl], [dir=rtl] *) {
+  transform: scaleX(-1);
+}
+@media (hover: hover) {
+  a.hv-src:hover {
+    color: var(--u-text);
+  }
+  /* One line under the whole row of words, clear of their descenders: a text underline would stop at a cut name's
+     ellipsis and the slack beside it, and break around Arabic letters' tails. Its margin takes its height back, so the
+     words never move; a border, so Windows' forced colors keep it. */
+  a.hv-src:hover > .hv-src-t {
+    margin-block-end: -1px;
+    border-block-end: 1px solid;
+  }
+}
+/* The keys' own cue: the app draws no focus ring (no-focus-outline.css, the owner's), so the chip a Tab reaches takes
+   the page's ink and that line drawn thicker than a pointer's, as an ask's origin links do (ask-origin.css). */
+a.hv-src:focus-visible {
+  color: var(--u-text);
+}
+a.hv-src:focus-visible > .hv-src-t {
+  margin-block-end: -2px;
+  border-block-end: 2px solid;
+}
+@media (pointer: coarse) {
+  a.hv-src {
+    min-height: 44px;
+  }
+}
+
+/* The strip on a Discussion's screen: one line of chips, scrolling sideways inside itself when they run past the pane
+   (never stacking down under the head, never scrolling the page). A chip the keys reach scrolls in clear of the fades:
+   `scroll-padding-inline` for a scroll that heeds it, and `focusClear` (ProvenanceChips.tsx) for Chrome's focus scroll,
+   which stops at the strip's edge. */
+.hv-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0 20px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 4px 4px;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 40px;
+  scrollbar-width: none;
+}
+.hv-chips::-webkit-scrollbar {
+  display: none;
+}
+/* A spacer after the last chip, so it scrolls fully out from under the end's fade. */
+.hv-chips::after {
+  content: "";
+  flex: none;
+  width: 16px;
+}
+/* More to scroll to: the strip fades out softly at that end (no arrow, no dot, no border); with nothing past either end
+   (the desktop's three chips in a row) neither fade is drawn. Set by ProvenanceChips.tsx as it is scrolled and sized
+   (`moreEnds`): `data-more-end` at its far end, `data-more-start` where it starts, the same in either direction of
+   writing. Right to left the strip starts at its right edge: each one-ended fade mirrored. */
+.hv-chips[data-more-end] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+.hv-chips[data-more-start] {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+.hv-chips[data-more-end]:is([dir=rtl], [dir=rtl] *) {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+.hv-chips[data-more-start]:is([dir=rtl], [dir=rtl] *) {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+/* Both ends: the same either way, last so it wins over a mirrored one-ended fade at equal weight. */
+.hv-chips[data-more-start][data-more-end] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+}
+.hv-chip {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  max-width: min(100%, 360px);
+}
+
+/* On a Discussion's screen: its own row under the head, in the flow's column, never shrinking, inset 8px from the pane's
+   edges on every screen (its chips never run flush to the window's edge). */
+.th > .hv-chips {
+  flex: none;
+  margin-inline: 8px;
+  padding-top: 6px;
+}

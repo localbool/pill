@@ -1,0 +1,11 @@
+/* The App lock (shell/BridgeRuntime.tsx): the whole screen behind a biometric, in the frame's own Dark or Light
+   (board9c tokens alone, from `.pd`; never `.scr`, whose scoped position:relative would pull it into the flow). The
+   lockup, one line, one button, centred in the safe area. */
+.alk{position:fixed;color-scheme:dark;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,var(--u-safe-b,0px)) max(24px,env(safe-area-inset-left));background:var(--ground);color:var(--text);text-align:center}
+.alk .alk-mk{margin:0}
+.alk h1{margin:8px 0 0;font:var(--t-title);color:var(--text)}
+.alk .alk-why{margin:0;font:var(--t-ui);color:var(--text-2)}
+/* The one action, the solid inverted fill (`.scr .btn.pri` reaches no further than the frame). */
+.alk .alk-go{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;background:var(--button);color:var(--on-button)}
+.alk .alk-go .ic{width:16px;height:16px}
+.alk[data-mode=paper]{color-scheme:light}

@@ -1,0 +1,95 @@
+/* Pulled from the boards by tools/boards.py. Do not edit: change the board, then pull again. */
+/* ================= round 21 (brief-r21-picker.md): the model, options and place picker. Only Writing and talking draws it,
+   and every rule here names its own classes, so no other tab is touched. :is(ui-sdk,[data-slot="sdk"])'s parts render no style of their own:
+   what they look like is set here from their data-slot state (data-selected, data-highlighted, data-checked, data-open) ================= */
+.pkr{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start}
+.pkm,.pkx,.pkpl{display:grid;align-content:start;min-width:0}
+.pkx{gap:12px}
+/* a section's name, quiet, on the rows' text edge */
+.pkh{display:flex;align-items:center;height:32px;padding:0 12px;color:var(--text-2)}
+/* the lists: a harness is a group under its logo and name; a row is the model, the account it runs on, and its state when it
+   is not plainly up, as a table: the accounts start on one edge through the whole list. The current row is in the name's weight,
+   as everywhere; a tone step is only for the pointer and the keyboard */
+.pkl{display:grid;grid-template-columns:max-content minmax(0,1fr) auto;column-gap:12px;outline:0}
+.pkl :is(ui-listbox-group,[data-slot="listbox-group"]),.pkl :is(ui-listbox-item,[data-slot="listbox-item"]){display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.pkl :is(ui-listbox-group-label,[data-slot="listbox-group-label"]){grid-column:1/-1}
+.pkgl{display:flex;align-items:center;gap:8px;height:28px;margin-top:4px;padding:0 12px;color:var(--text-2)}
+:is(ui-listbox-group,[data-slot="listbox-group"]):first-child>.pkgl{margin-top:0}
+.pkl :is(ui-listbox-item,[data-slot="listbox-item"]){align-items:center;min-width:0;min-height:32px;padding:0 12px;border-radius:999px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.pkl :is(ui-listbox-item,[data-slot="listbox-item"]):hover,.pkl :is(ui-listbox-item,[data-slot="listbox-item"])[data-highlighted]:focus-visible{background:var(--step)}
+.pkl :is(ui-listbox-item,[data-slot="listbox-item"])[data-selected] .pkn{font:var(--t-name)}
+.pkl :is(ui-listbox-item,[data-slot="listbox-item"]):focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.pkl :is(ui-listbox-item,[data-slot="listbox-item"])[hidden]{display:none}
+.pkn{flex:none;white-space:nowrap}
+.pka{min-width:0;overflow:hidden;color:var(--text-2);text-overflow:ellipsis;white-space:nowrap}
+.pkse{display:inline-flex;align-items:center;gap:6px;grid-column:3;justify-self:end;white-space:nowrap}
+.pkse .fi{width:16px;height:16px;flex:none;fill:currentColor;color:var(--fault)}
+/* a model's options: a fixed set each, its name in the label column and the control on the value edge */
+.pko{display:grid;gap:4px}
+.pkf{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;min-height:32px;padding-left:12px}
+.pkf2{align-items:start}
+.pkf2>.pkk{line-height:32px}
+.pkk{color:var(--text-2)}
+.pkg{display:inline-flex;justify-self:start;max-width:100%;padding:4px;border-radius:999px;background:var(--step)}
+.pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]){display:grid;place-items:center;height:24px;padding:0 10px;border-radius:999px;color:var(--text-2);white-space:nowrap;cursor:pointer}
+.pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]):hover{color:var(--text)}
+.pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"])[data-checked]{background:var(--surf);color:var(--text);font:var(--t-name)}
+.pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]):focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.pkcost{margin:-2px 0 2px 84px;color:var(--text-2)}
+.pkd{display:grid}
+.pkro{display:flex;align-items:center;gap:8px;min-width:0;min-height:32px;cursor:pointer}
+.pkro:hover :is(ui-radio,[data-slot="radio"]):not([data-checked]){border-color:var(--text)}
+.pkro:has([data-checked]) .pkn{font:var(--t-name)}
+.pkro :is(ui-radio,[data-slot="radio"]):focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.pkro :is(ui-radio,[data-slot="radio"]){display:grid;place-items:center;flex:none;box-sizing:border-box;width:16px;height:16px;border:1.5px solid var(--text-2);border-radius:50%;outline:0}
+.pkro :is(ui-radio,[data-slot="radio"])[data-checked]{border-color:var(--text);background:var(--text)}
+.pkro :is(ui-radio-indicator,[data-slot="radio-indicator"]){display:block;width:6px;height:6px;border-radius:50%;background:var(--surf)}
+/* the chip on the composer sums the choice up in one line: the model, then each value 8px on, in the second tone */
+.pkc .pkcv{margin-left:2px;color:var(--text-2)}
+.pkc{max-width:100%}
+.pkc .pkcm{white-space:nowrap}
+:is(ui-popover,[data-slot="popover"]).pkpo,:is(ui-popover-trigger,[data-slot="popover-trigger"]:not(button)){display:contents}
+/* wide: a popover over the composer, the model on the left, its options and the place on the right */
+.pkw .cmp,.pkwc .cmp{position:relative}
+.pkp{position:absolute;bottom:calc(100% + 8px);left:0;z-index:6;width:min(680px,100%);padding:8px;border-radius:12px;background:var(--panel);
+  box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);--step:var(--control);--surf:var(--panel)} /* taste-skill-ignore: a real overlay, the model popover over the composer */
+.pkp .pkr{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.pkwc{padding:16px;--tap:32px}
+.pkwc .thr .cmp{margin:0}
+/* a phone: a sheet from the bottom, every row 44. The sheet scrolls as one; the drawing ends on a whole row */
+.pksh{max-height:calc(100% - 55px)}
+.pksh>.pkb,.pkst>.pkb{position:relative;flex:1 1 auto;min-height:0;padding:4px 8px 8px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.pkb::-webkit-scrollbar{display:none}
+.pkst{position:relative;inset:auto;border-radius:0}
+.phn .pkr .pkh{height:44px;min-height:44px}
+.phn .pkgl{height:32px}
+.phn .pkl :is(ui-listbox-item,[data-slot="listbox-item"]),.phn .pkro,.phn .pkf{min-height:44px}
+.phn .pkf2>.pkk{line-height:44px}
+.phn .pkg :is(ui-segmented-control-item,[data-slot="segmented-control-item"]){height:36px;padding:0 12px}
+.phn .pkr{gap:8px}
+.phn .pkx{gap:8px}
+
+/* @part style (16a, round 42: how the agent writes on each channel). A Style row: its label, then a chip with the
+   preset; the chip opens a picker of Texting, Casual, Direct and Custom, each its name and one example line in grey, the
+   chosen one in the name's weight with a check. Custom shows a field for the member's own instructions under the chip.
+   When the plugin lists voices, a Voice row shows under it, in the same grid. The picker's look is the model picker's */
+.styf{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px;align-items:start;min-width:0}
+.styk{display:flex;align-items:center;min-height:32px;font:var(--t-ui);color:var(--text-2)}
+.styv{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.styv>.fld{flex:1;max-width:280px}
+.bd .pkp.upop.styp:not(.pksh){width:min(400px,calc(100vw - 16px))}
+.styr,.pkp .pkr.styr{grid-template-columns:minmax(0,1fr)}
+.stylb,.pkl.stylb{grid-template-columns:minmax(0,1fr) 16px}
+.stylb :is(ui-listbox-item,[data-slot="listbox-item"]){padding-block:8px;border-radius:12px}
+.phn .stylb :is(ui-listbox-item,[data-slot="listbox-item"]){padding-block:10px}
+.styn{display:grid;min-width:0;text-align:start}
+.styx{min-width:0;overflow:hidden;color:var(--text-2);text-overflow:ellipsis;white-space:nowrap}
+.stylb .ndck{grid-column:2;visibility:hidden}
+.stylb :is(ui-listbox-item,[data-slot="listbox-item"])[data-selected] .ndck{visibility:visible}
+.stya{flex-basis:100%;width:100%;min-height:72px;margin:0;padding:10px 12px;border:0;border-radius:12px;background:var(--step);color:var(--text);font:var(--t-ui);resize:vertical;box-sizing:border-box}
+.stya::placeholder{color:var(--text-2)}
+.stya:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.phn .styf{grid-template-columns:minmax(0,1fr);row-gap:4px}
+.phn .styk+.styv+.styk{margin-top:8px}
+.phn .styk{min-height:24px}
+.phn .styx{white-space:normal}

@@ -1,0 +1,132 @@
+/* An overview's parts (Glance.tsx): a project's page and Home. Flat on the ground as every list is: no panel, no box,
+   no rule; a part is set apart by room, a row by its hover ground, which hangs 8px past the words so every title,
+   heading and the composer share one edge. Tokens alone, so Dark and Light are the same rules. */
+
+/* The 8px a row hangs is the overview's own padding, so no list is ever wider than the overview that holds it. */
+.gl{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-content:start;min-width:0;margin-inline:-8px;padding:8px 8px 28px}
+.gl-p{min-width:0}
+.gl-h{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:var(--u-tap)}
+.gl-h h2{min-width:0;margin:0;color:var(--u-text);font:var(--u-t-name)}
+.app .gl .gl-more{display:inline-flex;align-items:center;gap:2px;min-height:var(--u-tap);margin-inline-end:-4px;color:var(--u-text-2);font:var(--u-t-ui);text-decoration:none}
+
+.gl-l{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0;margin:0 -8px;padding:0;list-style:none}
+.gl-r{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-columns:max-content;grid-auto-flow:column;align-items:center;min-width:0;min-height:var(--u-row-2);border-radius:var(--u-r-panel);transition:background-color var(--u-fast) linear}
+.gl-r:has(>.gl-do){padding-inline-end:8px}
+.gl-o{display:flex;align-items:center;gap:12px;min-width:0;min-height:var(--u-row-2);padding:6px 8px;border:0;border-radius:inherit;background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+@media (hover:hover){.gl-r:hover{background:var(--u-control-g)}.gl-r:hover>.gl-do{background:var(--u-control)}.app .gl .gl-more:hover{color:var(--u-text)}}
+.gl-o:active{opacity:.72}
+
+/* The mark: whose work it is (Home), or what runs it (a project). One 20px column, so titles line up under each other. */
+.gl-m{display:grid;place-items:center;flex:none;width:20px;height:20px;color:var(--u-text-2)}
+.gl-m>:is(svg,img){max-width:18px;max-height:18px}
+
+/* A link or a path with no break in it breaks where its line ends, wherever the words may wrap. */
+.gl-w{display:grid;grid-template-columns:minmax(0,1fr);flex:1 1 0;gap:0;min-width:0;overflow-wrap:anywhere}
+.gl-t{overflow:hidden;color:var(--u-text);font:var(--u-t-name);text-overflow:ellipsis;white-space:nowrap}
+.gl-s{overflow:hidden;color:var(--u-text-2);font:400 13px/20px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
+.gl-tl{display:flex;align-items:baseline;gap:8px;min-width:0}
+.gl-tl>.gl-t{flex:0 1 auto;min-width:0}
+.gl-tl>.gl-k{flex:none;color:var(--u-text-2);font:400 13px/20px var(--u-sans);white-space:nowrap}
+.gl-s>.gl-k{display:none}
+.gl-e,.gl-a{flex:none;color:var(--u-text-2);font:var(--u-t-val);white-space:nowrap}
+.gl-e{width:88px;overflow:hidden;text-overflow:ellipsis}
+.gl-a{min-width:56px;text-align:end}
+
+/* The answer is the button: it says what it sends. One width per list would ragged the words; its end edge is shared. */
+.app .gl .gl-do{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;min-width:76px;max-width:200px;height:var(--u-tap);min-height:var(--u-tap);padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-control-g);box-shadow:none;color:var(--u-text);font:var(--u-t-ui)}
+.gl-do>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gl-x{flex:none;color:var(--u-text-2)}
+
+/* An outcome: its name in full (four lines at most), how much of its open work is active, and a flag when some of it is
+   stuck or on the member. The capsule is Pill's own: filled as far as the count beside it says. Every cell stands on
+   the name's first line. */
+.gl-oc{display:grid;grid-template-columns:minmax(0,1fr) 96px 104px 72px;align-items:start;column-gap:16px;width:100%;min-width:0;min-height:40px;padding:10px 8px;border:0;border-radius:var(--u-r-panel);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.gl-r.gl-ro,.gl-r:not(:has(.gl-s,.gl-do)),.gl-r:not(:has(.gl-s,.gl-do))>.gl-o{min-height:40px}
+.gl-on{display:flex;align-items:baseline;gap:8px;min-width:0}
+.gl-on>.gl-t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow-wrap:anywhere;white-space:pre-line}
+.gl-on>.gl-tag{flex:none;color:var(--u-text-2)}
+.gl-d{box-sizing:border-box;width:96px;height:8px;margin-block-start:6px;border-radius:var(--u-r-pill);background:var(--u-control-g);overflow:hidden}
+.gl-d>i{display:block;height:100%;border-radius:inherit;background:var(--u-text);transition:width var(--u-move) var(--u-ease)}
+@media (hover:hover){.gl-r:hover .gl-d{background:color-mix(in srgb,var(--u-text) 12%,transparent)}}
+.gl-of{color:var(--u-text-2);white-space:nowrap}
+.gl-of>b{color:var(--u-text);font-weight:600}
+.gl-st{grid-column:4;color:var(--u-text);font-weight:600;text-align:end;white-space:nowrap}
+
+@media (pointer:coarse){.gl-r.gl-ro,.gl-oc,.gl-r:not(:has(.gl-s,.gl-do)),.gl-r:not(:has(.gl-s,.gl-do))>.gl-o{min-height:44px}.gl-oc{padding-block:12px}}
+/* The (i) over the outcomes says what their order means: beside their name, a finger's 44px in the same room. */
+.gl-h:has(>.pri-i){justify-content:flex-start}
+.bd .app .gl-h .inf.pri-i{margin-block:-9px;margin-inline:-15px -9px}
+@media (pointer:coarse){.bd .app .gl-h .inf.pri-i{width:44px;height:44px;min-height:44px;margin-block:-15px;margin-inline:-21px -15px}.bd .app .gl-h .inf.pri-i:is(:hover,[aria-expanded=true]){background:none}}
+/* Copy ID, as the sidebar's outcome rows have it: under a pointer that hovers, while it shows its tick, or with the
+   keyboard in the row; never under a finger alone (the outcome's own bar copies). It stands beside the row, on the name's
+   first line, so nothing in the row moves for it; with no gutter to stand in (a pane under 848px: the 768 column, and 40
+   either side for the row's 8 and the button's 32) it stands at the end of the name, which leaves it room, so the counts
+   still end where every other row does (328 and 276: the columns after the name, their gaps and the row's 8); under 440,
+   where the count's column is as wide as its words, at the row's end. A phone's layout has no Copy ID in its rows,
+   under a mouse either (a narrow window), so none is left there. */
+.bd .app:not(.phn) .gl .gl-r.cpw>.cpr{top:4px;right:auto;inset-inline-end:-32px;width:32px;height:32px;transform:none;background:none;opacity:0;pointer-events:none}
+.bd .app:not(.phn) .gl .gl-r.cpw>.cpr:hover{background:var(--u-control-g)}
+.bd .app:not(.phn) .gl .gl-r.cpw:has(:focus-visible)>.cpr,.bd .app:not(.phn) .gl .gl-r.cpw>.cpr[data-copied]{opacity:1;pointer-events:auto}
+@media (any-hover:hover){.bd .app:not(.phn) .gl .gl-r.cpw:hover>.cpr{opacity:1;pointer-events:auto}}
+@media (any-hover:none){.bd .app .gl .gl-r.cpw>.cpr{display:none}}
+@container mn (max-width:847.98px){
+  .bd .app:not(.phn) .gl .gl-r.cpw>.cpr{inset-inline-end:328px}
+  @media (any-hover:hover){.bd .app:not(.phn) .gl .gl-r.cpw .gl-on{margin-inline-end:32px}}
+  @container gl (max-width:560px){.bd .app:not(.phn) .gl .gl-r.cpw>.cpr{inset-inline-end:276px}}
+  @container gl (max-width:440px){
+    .bd .app:not(.phn) .gl .gl-r.cpw>.cpr{inset-inline-end:0}
+    @media (any-hover:hover){.bd .app:not(.phn) .gl .gl-r.cpw .gl-on{margin-inline-end:0}.bd .app:not(.phn) .gl .gl-r.cpw>.gl-oc{padding-inline-end:40px}}
+  }
+}
+
+/* Narrow (a tablet beside the sidebar, a split pane): the role and the state step under, the words keep their room. */
+.gl{container:gl/inline-size}
+@container gl (max-width:560px){
+  .gl-e{display:none}
+  .gl-oc{grid-template-columns:minmax(0,1fr) 72px 96px 64px;column-gap:12px}
+  .gl-d{width:72px}
+}
+@container gl (max-width:440px){
+  .gl-oc{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n s" "d o";row-gap:4px;padding-block:8px}
+  .gl-on{grid-area:n}
+  .gl-d{grid-area:d;width:100%}
+  .gl-of{grid-area:o}
+  .gl-st{grid-area:s}
+  /* An answer too long to stand beside the words goes under them, from their start edge to their end edge at most;
+     Approve, Review and their like stay at the end. */
+  .gl-r:has(>.gl-do[data-long]){grid-template-columns:minmax(0,1fr);grid-auto-flow:row;padding-inline-end:0;padding-block-end:8px}
+  .gl-r>.gl-do[data-long]{--_in:8px;justify-self:start;max-width:calc(100% - var(--_in) - 8px);margin-inline:var(--_in) 8px}
+  .gl-r:has(.gl-m)>.gl-do[data-long]{--_in:40px}
+  /* Titles wrap here: the mark and the time stand on the first line, as an outcome's cells do, the whole still in the
+     middle of a row taller than its words (one line that wraps nothing, so it can be placed). */
+  .gl-o{flex-wrap:wrap;align-content:center;align-items:start;padding-block:8px}
+  .gl-s{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+  .gl-t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+  .gl-tl{display:block}
+  .gl-tl>.gl-t{-webkit-line-clamp:3}
+  .gl-tl>.gl-k{display:none}
+  .gl-s>.gl-k{display:inline;margin-inline-end:4px;font:var(--u-t-val);white-space:nowrap}
+}
+
+/* A project's page: its bar on top and its composer on the foot stay, the overview scrolls between them, its scrollbar on
+   the pane's own edge. The rows' column is a thread's 768px, so the
+   composer stays where it is when the first message opens the discussion; set on each child, so the scroller spans the
+   pane: the bar and the composer by margins (they hold no padding of their own), the overview inside its scroller. */
+.bd .app.r27:not(.phn)>.main.nar.dk.s10e.pjo{display:flex;flex-direction:column;padding-inline:0;overflow:hidden}
+.bd .app.r27:not(.phn)>.main.dk.s10e.pjo>*{flex:none;align-self:stretch;box-sizing:border-box;width:auto;max-width:none;margin-inline:max(16px,calc((100% - 768px)/2))}
+.bd .app.r27:not(.phn)>.main.dk.s10e>.pj-gl{flex:1 1 auto;min-height:0;margin-inline:0;padding-inline:max(16px,calc((100% - 768px)/2));overflow:hidden auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--u-text-2) 45%,transparent) transparent;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent)}
+.phn .pj-gl{padding-block-end:calc(var(--u-dock) + 28px)}
+/* A project's name with no break in it wraps in its head, beside New discussion or over it. */
+.s10e.pjo>.mh>.tt{min-width:0;overflow-wrap:anywhere}
+/* On a phone the page itself scrolls, up and down alone. Everything in it fits (overview-overflow.test.mjs measures it
+   unclipped); this keeps a finger from ever dragging it sideways. */
+.bd .app.r27.phn>.main.pjo{overflow-x:hidden}
+
+/* Home: the same parts over the threads, in the one scroller, on the threads' own column. */
+.ht-gl{margin-block-end:12px}
+.ht-gl:empty{display:none}
+.bd .app .home-msgs>.ht-h{display:flex;align-items:center;gap:4px;min-height:var(--u-tap);margin:0;color:var(--u-text);font:var(--u-t-name)}
+/* What runs under the composer fades out over it, as on a project's page, never a heading cut in half. */
+.bd .app.r27:not(.phn)>.home-th>.home-msgs{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 24px),transparent)}
+/* The threads' rows hang past their words as the parts' do, so every title on the page stands on one edge. */
+.bd .app.r27:not(.phn) .home-msgs>.htl{margin-inline:-12px}

@@ -1,0 +1,36 @@
+{
+  "spec": 2,
+  "template_id": "sales.deal_room",
+  "template_version": "1.0.0",
+  "niche": "sales",
+  "title": "Deal Room",
+  "icon": "users",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "commitments",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "deal",
+      "contract": "crm.pipeline@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "tasks",
+      "contract": "work.items@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "sales.account_research",
+  "summary": "One deal's mutual action plan: buyer and seller roles beside their promises, proposed and buyer-confirmed dates, evidence and blocked milestones."
+}

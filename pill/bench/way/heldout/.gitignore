@@ -1,0 +1,2 @@
+# The real held-out variants never enter the repository.
+*.private.mjs

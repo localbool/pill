@@ -1,0 +1,32 @@
+{
+  "id": "codex",
+  "aliases": ["openai", "codex", "chatgpt"],
+  "name": "ChatGPT (Codex)",
+  "format": "responses",
+  "dialect": "codex",
+  "address": "https://chatgpt.com/backend-api/codex",
+  "sign_in": "oauth",
+  "token_file": { "key": "tokens", "body": "json" },
+  "oauth": {
+    "authorize_url": "https://auth.openai.com/oauth/authorize",
+    "redirect_uri": "http://localhost:1455/auth/callback",
+    "scopes": ["openid", "profile", "email", "offline_access"],
+    "pkce": true,
+    "extra_authorize": { "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true", "originator": "codex_cli_rs" },
+    "token_url": "https://auth.openai.com/oauth/token",
+    "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+    "refresh_body": "json",
+    "refresh_scope": "openid profile email"
+  },
+  "quota": {
+    "kind": "codex",
+    "summary": "/backend-api/wham/usage",
+    "credits": "/backend-api/wham/rate-limit-reset-credits",
+    "claim_reset": "/backend-api/wham/rate-limit-reset-credits/consume",
+    "every_ms": 300000
+  },
+  "plans": [
+    { "name": "Plus", "worth": 1 },
+    { "name": "Pro", "worth": 5 }
+  ]
+}

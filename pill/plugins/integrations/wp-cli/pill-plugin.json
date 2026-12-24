@@ -1,0 +1,171 @@
+{
+  "spec": 1,
+  "id": "dev.pill.wp-cli",
+  "name": "WP-CLI",
+  "display_name": "WordPress",
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Posts, pages, plugins and settings of a site",
+  "about": "Flushes caches, rewrites URLs across the site with search and replace, and exports the database.",
+  "tags": [
+    "wordpress",
+    "cms",
+    "website",
+    "content",
+    "blog",
+    "posts",
+    "plugins",
+    "themes"
+  ],
+  "setup_url": "https://make.wordpress.org/cli/handbook/guides/installing/",
+  "setup_note": "Needs PHP on the node. WP-CLI works on a WordPress folder on the node (--path) or over SSH (--ssh=).",
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/wp-cli/wp-cli",
+  "binary_name": "wp",
+  "install": {
+    "strategy": "github_release",
+    "version": "v3.0.1",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar",
+      "darwin_x86_64": "https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar",
+      "linux_x86_64": "https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar",
+      "linux_arm64": "https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar"
+    },
+    "sha256": {
+      "darwin_arm64": "9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161",
+      "darwin_x86_64": "9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161",
+      "linux_x86_64": "9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161",
+      "linux_arm64": "9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "wp",
+    "env_overrides": {
+      "WP_CLI_DISABLE_AUTO_CHECK_UPDATE": "1"
+    },
+    "blocked_subcommands": [
+      [
+        "cli",
+        "update"
+      ],
+      [
+        "cli",
+        "check-update"
+      ],
+      [
+        "package",
+        "install"
+      ],
+      [
+        "package",
+        "update"
+      ],
+      [
+        "server"
+      ],
+      [
+        "shell"
+      ],
+      [
+        "eval"
+      ],
+      [
+        "eval-file"
+      ]
+    ],
+    "blocked_flags": [
+      { "flag": "--exec" },
+      { "flag": "--require" }
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "providers_label": "How to connect",
+    "providers": [
+      {
+        "id": "site",
+        "name": "Site and password",
+        "note": "A site address, your username and an application password",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "site",
+            "label": "Site address",
+            "type": "url",
+            "placeholder": "https://example.com"
+          },
+          {
+            "name": "username",
+            "label": "Username"
+          }
+        ],
+        "secrets": [
+          {
+            "name": "app_password",
+            "env": "WP_APPLICATION_PASSWORD",
+            "label": "Application password",
+            "create_url": "https://{site}/wp-admin/profile.php#application-passwords-section",
+            "create_note": "On your profile, under Application Passwords. Name it Pill."
+          }
+        ]
+      },
+      {
+        "id": "local",
+        "name": "Folder or SSH",
+        "note": "A WordPress folder on this machine, or one reached over SSH",
+        "flow": "none"
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "WP-CLI: manage WordPress posts, users, options, plugins, themes, cache and database from the shell.",
+    "recommend_when": "Use to manage a WordPress site from the shell: posts, pages, users, options, plugins and themes, cache flushes, search-replace and database exports. Not for Sanity or other headless CMS content.",
+    "capability_tags": [
+      "wordpress",
+      "cms",
+      "plugins",
+      "content",
+      "database",
+      "posts",
+      "themes"
+    ],
+    "quick_examples": [
+      "wp --path=/srv/site post list --post_type=page --format=json",
+      "wp --path=/srv/site plugin list --update=available --format=json",
+      "wp --path=/srv/site core version"
+    ],
+    "safety_notes": [
+      "`db reset`, `db import`, `search-replace`, `site empty` and deletes change the live site: export the database and confirm first.",
+      "`eval`, `eval-file` and `shell` run arbitrary PHP and are blocked.",
+      "Never pass `--exec=` or `--require=`: they run or load arbitrary PHP on the node."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "api.wordpress.org",
+      "downloads.wordpress.org"
+    ]
+  }
+}

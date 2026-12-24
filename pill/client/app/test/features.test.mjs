@@ -1,0 +1,179 @@
+// The gated parts of the app (`src/features.ts`): drawn only where the hub said `feat:<id>` in its welcome. The ids are
+// the hub's own (`pill/crates/proto/src/features.rs`), held 1:1 here; whether a hub's word is read right, on a Stable
+// hub, a Redpill one, one told to by name and one from before features; and each gated place, read as source. The same
+// places on a real hub in Chrome: features-live.test.mjs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { FEATURES_RS, hubTable } from "./product-features.mjs";
+import { loadMany } from "./ts.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
+
+globalThis.__features = { status: null };
+const SYNC = "const status = () => globalThis.__features.status;";
+const [F, H] = await loadMany(["features", "asks/historyOffered"], { "./sync": SYNC });
+// Solid's client build: the server's, which node is given, runs no effect.
+const { createEffect, createRoot, createSignal, flush } = await import(resolve(dirname(fileURLToPath(import.meta.resolve("solid-js"))), "solid.js"));
+
+/** What a hub that shares every feature of the frames says beside its product features. */
+const WIRE = ["catch_up_parts", "app_version", "working_set", "terminal_pty_v1"];
+
+test("the ids are the hub's own, one for one and in its order", () => {
+  const ids = hubTable().map((f) => f.id);
+  assert.ok(ids.length > 0);
+  assert.deepEqual([...F.PRODUCT_FEATURE_IDS], ids);
+  assert.equal(new Set(ids).size, ids.length, "each once");
+  assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
+});
+
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; every other part is unfinished", () => {
+  const table = hubTable();
+  assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
+    { id: "inbox_history", stage: "Stable" },
+    { id: "background_compaction", stage: "Stable" },
+    { id: "view_data_contracts", stage: "Stable" },
+    { id: "capsules", stage: "Stable" },
+    { id: "sent_folder_machines", stage: "Stable" },
+    { id: "macos_native_permissions", stage: "Stable" },
+    { id: "integration_code_sign_in", stage: "Stable" },
+    { id: "telegram_in_app_login", stage: "Stable" },
+    { id: "media_renders", stage: "Stable" },
+  ]);
+  for (const id of ["terminal", "web_deploy_release", "composer_superpowers", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
+});
+
+test("a part is on only where the hub said it: never before a welcome, on an older hub, or for another's name", () => {
+  for (const status of [null, undefined, {}, { features: null }, { features: [] }, { features: WIRE }]) {
+    for (const id of F.PRODUCT_FEATURE_IDS) assert.equal(F.hasFeatureIn(status, id), false, `${id} on ${JSON.stringify(status)}`);
+  }
+  const said = { features: [...WIRE, "feat:inbox_history", "terminal", "feat:view_data_contracts_v2"] };
+  assert.equal(F.hasFeatureIn(said, "inbox_history"), true);
+  assert.equal(F.hasFeatureIn(said, "feat:inbox_history"), true, "with its prefix or without");
+  assert.equal(F.hasFeatureIn(said, "terminal"), false, "a word with no prefix is a feature of the frames");
+  assert.equal(F.hasFeatureIn(said, "view_data_contracts"), false, "the whole id, never the start of one");
+  assert.equal(F.hasFeatureIn(said, "background_compaction"), false);
+});
+
+test("hasFeature reads the line's status as it is now", () => {
+  assert.equal(F.hasFeature("inbox_history"), false, "no line yet");
+  globalThis.__features.status = { features: [...WIRE, "feat:inbox_history"] };
+  assert.equal(F.hasFeature("inbox_history"), true);
+  globalThis.__features.status = { features: WIRE };
+  assert.equal(F.hasFeature("inbox_history"), false, "moved to a hub that does not say it");
+  globalThis.__features.status = null;
+});
+
+test("Inbox History's address is the Inbox until a welcome says otherwise, and what reads it follows each welcome", () => {
+  const history = { kind: "needs", history: true };
+  const [status, setStatus] = createSignal(null);
+  Object.defineProperty(globalThis.__features, "status", { configurable: true, get: status });
+  try {
+    const seen = [];
+    const stop = createRoot((dispose) => {
+      createEffect(() => H.inboxHistoryActive(history), (on) => void seen.push(on));
+      return dispose;
+    });
+    flush();
+    // Mounted before the welcome; then a hub that offers it, one that does not, and the first again.
+    for (const features of [[...WIRE, "feat:inbox_history"], WIRE, [...WIRE, "feat:inbox_history"]]) {
+      setStatus({ features });
+      flush();
+    }
+    assert.deepEqual(seen, [false, true, false, true]);
+    // Any other screen is never History, whatever the hub offers.
+    for (const screen of [{ kind: "needs" }, { kind: "needs", ask: "ask_1" }, { kind: "queue" }]) assert.equal(H.inboxHistoryActive(screen), false);
+    stop();
+  } finally {
+    Object.defineProperty(globalThis.__features, "status", { configurable: true, writable: true, value: null });
+  }
+});
+
+test("Inbox History: its link, its page and search's entry each wait for the hub's word", () => {
+  assert.match(source("asks/HistoryLink.tsx"), /return \(\s*<Show when=\{hasFeature\("inbox_history"\)\}>/);
+  // The page is mounted in one place, behind the word: without it the address falls to the Inbox's own Match below.
+  const app = source("App.tsx");
+  assert.equal((app.match(/<InboxHistory \/>/g) ?? []).length, 1);
+  assert.match(app, /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>\s*<Show[^>]*>\s*\{\(_where\) => <InboxHistory \/>\}\s*<\/Show>\s*<\/Match>\s*<Match when=\{shown\(\)\.kind === "needs"\}>/);
+  // Everything else that tells the page from the Inbox asks the same question, never the address alone.
+  for (const file of ["App.tsx", "shell/backLabel.ts", "shell/dock.ts", "asks/openAsk.ts"]) {
+    const code = source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    assert.match(code, /inboxHistoryActive\(/, file);
+    assert.doesNotMatch(code.replace(/^const drawnAs = .*$/m, ""), /\b(?:s|screen)\.history\b|\)\.history\b/, `${file} reads the address alone`);
+  }
+  const search = source("search/Search.tsx");
+  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
+  assert.match(search, /screens: SCREENS\.filter\(\(\[, screen\]\) => screenOffered\(screen\)\)\.map\(/, "Go to");
+  assert.match(search, /if \(!baseName \|\| !screen \|\| !screenOffered\(screen\)\) return null;/, "Recent");
+});
+
+test("Background auto-compact waits for the hub's word; Code mode does not", () => {
+  const page = source("settings/Harnesses.tsx");
+  assert.match(page, /const offersBackgroundCompaction = \(known: KnownVersions \| undefined\): boolean =>\s*hasFeature\("background_compaction"\) && known\?\.background_compaction\?\.supported === true;/);
+  assert.equal((page.match(/background_compaction\?\.supported/g) ?? []).length, 1, "asked in that one place");
+  assert.equal((page.match(/hasFeature\(/g) ?? []).length, 1, "nothing else on the page is gated");
+  assert.match(page, /<Show when=\{props\.known\?\.code_mode\?\.supported === true\}>/);
+});
+
+test("A vault's unlock per lease: the lease's credential, the Vault row and OpenBao's verify token each wait for the hub's word", () => {
+  const bare = (file) => source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  assert.match(bare("asks/SecretLeasePart.tsx"), /const asking = [^\n]*&& offered\(\);/);
+  const detail = bare("settings/integrations/Detail.tsx");
+  assert.match(detail, /const vault = \(\) => hasFeature\("vault_lease"\) && isLeaseVault\(props\.entry\)/);
+  assert.equal((detail.match(/<VaultRow /g) ?? []).length, 1);
+  assert.match(detail, /<Show when=\{vault\(\) && !open\(\)\}>\s*<VaultRow /);
+  const profile = bare("settings/integrations/Profile.tsx");
+  assert.equal((profile.match(/<VaultRow /g) ?? []).length, 1);
+  assert.match(profile, /<Show when=\{hasFeature\("vault_lease"\) && isLeaseVault\(props\.entry\)\}>\s*<VaultRow /);
+  const setup = bare("settings/integrations/SetupKinds.tsx");
+  assert.match(setup, /const offered = \(\) => hasFeature\("vault_lease"\);/);
+  assert.match(setup, /<Show when=\{tokenVault && offered\(\) &&/);
+  // Every call that may say a vault rests asks it too, and the wire's own names hold no second word for it.
+  assert.match(bare("settings/integrations/Area.tsx"), /perLease = hasFeature\("vault_lease"\)/);
+  for (const file of ["asks/SecretLeasePart.tsx", "asks/secretLease.ts", "settings/integrations/Detail.tsx", "settings/integrations/SetupKinds.tsx"]) assert.doesNotMatch(bare(file), /\bVAULT_LEASE\b|vaultLeaseHub/, file);
+});
+
+test("Data sources: a View's menu entry, its sheet and its lease each wait for the hub's word", () => {
+  const screen = source("views/ViewScreen.tsx");
+  assert.match(screen, /const dataSources = createMemo\(\(\) => hasFeature\("view_data_contracts"\)\);/);
+  assert.match(screen, /\.\.\.\(dataSources\(\) && v\(\)\.contracts\.length \? \[\{ value: "sources"/);
+  assert.match(screen, /<Show when=\{sheet\(\) === "sources" && dataSources\(\)\}>\s*<DataSourcesSheet /);
+  assert.equal((screen.match(/contracts\?\.prime\(\)/g) ?? []).length, 1, "the lease is opened ahead in one place");
+  assert.match(screen, /if \(untrack\(dataSources\) && untrack\(v\)\.contracts\.length\) contracts\?\.prime\(\);/);
+  // The View's own calls (`pill.contract`) too, and the lease held is let go when a welcome takes the word back.
+  assert.match(screen, /contractsEnabled: \(\) => untrack\(dataSources\),/);
+  assert.match(screen, /createEffect\(dataSources, \(on\) => \{\s*if \(!on\) contracts\?\.drop\(\);\s*else if \(mount\) prime\(\);\s*\}\);/);
+});
+
+test("sign-in with a pasted code waits for both the hub's words, and Settings asks in that one place", () => {
+  // `sync.ts` cannot read `features.ts` (which reads it): its own words, held to the table and to the frames' feature.
+  assert.ok(F.PRODUCT_FEATURE_IDS.includes("integration_code_sign_in"));
+  const body = /export function hubTakesSignInCodes\(\): boolean \{\n([\s\S]*?)\n\}/.exec(source("sync.ts"))?.[1];
+  assert.ok(body, "hubTakesSignInCodes in sync.ts");
+  const takes = (status) => new Function("status", body)(() => status);
+  const [CODE, OFFERED] = ["integration_owner_step_input", "feat:integration_code_sign_in"];
+  for (const status of [null, {}, { features: null }, { features: [] }, { features: WIRE }]) assert.equal(takes(status), false, JSON.stringify(status));
+  assert.equal(takes({ features: [...WIRE, CODE] }), false, "a hub told not to offer the part: it knows the command alone");
+  assert.equal(takes({ features: [...WIRE, OFFERED] }), false, "a hub that does not know the command");
+  assert.equal(takes({ features: [...WIRE, CODE, "integration_code_sign_in"] }), false, "a word with no prefix is no part's");
+  assert.equal(takes({ features: [...WIRE, CODE, OFFERED] }), true);
+
+  const api = source("settings/integrations/api.ts");
+  assert.match(api, /const takesCodes = createMemo\(\(\) => hubTakesSignInCodes\(\)\);/);
+  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes\)/);
+  assert.match(api, /return codes \? ways : ways\.flatMap\(\(m\) => withoutCodeWays\(m\) \?\? \[\]\);/, "the catalog leaves out what has no other way in");
+  const kinds = source("settings/integrations/SetupKinds.tsx");
+  assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");
+  assert.match(kinds, /const behind = \(\) => !working\(x\) && hubSaidFeatures\(\) && !hubTakesSignInCodes\(\);/);
+  for (const [file, code] of [["api.ts", api], ["SetupKinds.tsx", kinds]]) assert.doesNotMatch(code, /["'`](?:integration_owner_step_input|feat:integration_code_sign_in)["'`]\)/, `${file} reads no word of the hub's itself`);
+});
+
+test("A project's Folders section, where a folder is bound to a machine, waits for the hub's word", () => {
+  const page = source("settings/ProjectParts.tsx");
+  assert.equal((page.match(/<ProjectFolders\b/g) ?? []).length, 1, "drawn in one place");
+  assert.match(page, /<Show when=\{hasFeature\("sent_folder_machines"\)\}>\s*<ProjectFolders project=\{props\.project\} \/>\s*<\/Show>/);
+});

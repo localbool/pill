@@ -1,0 +1,100 @@
+/* A thread's metered media and 3D renders (NI-W7, MediaRenderCard.tsx), on the Unified UX tokens (--u-*) alone: a
+   card on the panel, its state one chip, its figures tabular and set apart by a mid-dot, a key and a value a row in a
+   pre-flight's ledger, and a fault said in one word's colour, never a fill. A working asset is a quiet outlined row
+   that never competes with a Deliverable's card. Every control is a finger's 44px on a coarse pointer. */
+
+.mrc-list{display:grid;gap:8px;max-width:640px;min-width:0;margin:8px 0}
+.mrc{display:grid;gap:8px;min-width:0;padding:12px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);
+  --mrc-step:var(--u-control);--mrc-over:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
+.mrc:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.mrc .num{font-variant-numeric:tabular-nums}
+
+/* The head: who renders it, what it is called, and its one state chip at the end. */
+.mrc-h{display:flex;align-items:center;gap:8px;min-width:0;min-height:24px}
+.mrc-prov{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.mrc-n{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+.mrc-chip{flex:none;display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--mrc-step);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
+.mrc-chip[data-tone=wait]{background:var(--u-button);color:var(--u-on-button)}
+.mrc-chip[data-tone=done],.mrc-chip[data-tone=quiet]{background:transparent;box-shadow:inset 0 0 0 1px var(--u-rule);color:var(--u-text-2)}
+.mrc-chip[data-tone=bad]{color:var(--u-fault)}
+.mrc-m{margin:-4px 0 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
+
+/* A pre-flight's ledger: the key quiet on the left, the value on the right, tabular. */
+.mrc-ledger{display:grid;margin:0;padding:4px 0;border-block:1px solid var(--u-rule)}
+.mrc-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px;min-width:0;min-height:28px;padding:4px 0}
+.mrc-row>dt{flex:none;color:var(--u-text-2)}
+.mrc-row>dd{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end;font:var(--u-t-val);color:var(--u-text)}
+.mrc-row:first-child>dd{font:var(--u-t-name)}
+.mrc-warn{display:grid;gap:4px;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
+.mrc-warn>li{display:flex;align-items:center;gap:6px;min-width:0}
+.mrc-warn>li>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* A running render: its bar, then its readout. A bar with no figure yet runs as a slow sweep. */
+.mrc-prog{display:grid;gap:6px;min-width:0}
+.mrc-bar{position:relative;height:4px;border-radius:var(--u-r-pill);background:var(--mrc-step);overflow:hidden}
+.mrc-bar>span{display:block;height:100%;border-radius:inherit;background:var(--u-text);transition:width var(--u-move) var(--u-ease-out)}
+.mrc-bar[data-indeterminate]>span{width:28%!important;animation:mrc-sweep 1.6s var(--u-ease-out) infinite}
+@keyframes mrc-sweep{from{transform:translateX(-100%)}to{transform:translateX(360%)}}
+.mrc-read{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2)}
+
+/* A working asset's parent, a key and its value. */
+.mrc-kv{display:flex;align-items:baseline;gap:8px;min-width:0}
+.mrc-k{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
+.mrc-link{min-width:0;padding:0;border:0;background:none;color:var(--u-text);font:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--u-rule);text-underline-offset:3px;cursor:pointer}
+@media (hover:hover){.mrc-link:hover{text-decoration-color:currentColor}}
+/* How it ended: wrapped, never cut, at most three lines (a provider's reason stays whole on a phone). */
+.mrc-err{margin:0;min-width:0;overflow:hidden;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;color:var(--u-text-2)}
+
+/* The foot: the tokens (what it makes, what it costs) on the left, the actions at the end. */
+.mrc-f{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;min-width:0}
+.mrc-toks{display:flex;flex-wrap:wrap;align-items:center;gap:4px 0;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
+.mrc-toks:empty{display:none}
+.mrc-tok{white-space:nowrap}
+.mrc-tok+.mrc-tok::before{content:"\00b7";margin-inline:6px;color:var(--u-text-2)}
+.mrc-a{display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto}
+.mrc-a:empty{display:none}
+/* A live render's Cancel stands at the foot's start, never where a pre-flight's Approve stood (at its end). */
+.mrc[data-kind=live] .mrc-a{order:-1;margin-inline-start:0}
+.mrc[data-kind=live] .mrc-toks{margin-inline-start:auto}
+.mrc-btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--u-tap);padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--mrc-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--u-fast) var(--u-ease-out)}
+.mrc-btn.pri{background:var(--u-button);color:var(--u-on-button)}
+@media (hover:hover){.mrc-btn:not(.pri):hover:not(:disabled){background:var(--mrc-over)}}
+.mrc-btn:active:not(:disabled){transform:translateY(1px)}
+.mrc-btn:disabled{opacity:var(--u-dim);cursor:default}
+.mrc-btn:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
+.mrc-said{margin:0;color:var(--u-fault);font:var(--u-t-small)}
+
+/* A working asset: a quiet outlined row; a Deliverable's done line: compact. */
+.mrc[data-kind=asset]{gap:6px;padding:10px 12px;background:transparent;box-shadow:inset 0 0 0 1px var(--u-rule);--mrc-step:var(--u-control-g)}
+.mrc[data-kind=final],.mrc[data-kind=ended]{gap:6px;padding:10px 12px}
+
+/* Light: the panel's own step, so chips and buttons stand off it. */
+html[data-mode="paper"] .mrc,.pd[data-mode="paper"] .mrc{--mrc-step:var(--u-paper);--mrc-over:color-mix(in srgb,var(--u-text) 6%,var(--u-paper))}
+html[data-mode="paper"] .mrc[data-kind=asset],.pd[data-mode="paper"] .mrc[data-kind=asset]{--mrc-step:var(--u-panel)}
+
+/* A finger: every control 44px; the bar a little thicker to read at arm's length. */
+@media (pointer:coarse){
+  .mrc-btn{min-height:44px;min-width:44px;padding:0 16px}
+  .mrc-link{min-height:44px;display:inline-flex;align-items:center}
+  .mrc-kv{align-items:center}
+  .mrc-bar{height:6px}
+}
+/* A phone: the actions fill the foot's width, the primary last. */
+@media (max-width:600px){
+  .mrc-list{max-width:none}
+  /* The provider on a line of its own, the state chip at its end, the title under them both (two lines at most):
+     no title hangs beside the provider. */
+  .mrc-h{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"prov chip" "name name";align-items:center;row-gap:4px}
+  .mrc-prov{grid-area:prov;min-width:0}
+  .mrc-chip{grid-area:chip;justify-self:end}
+  .mrc-n{grid-area:name;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+  .mrc-a{flex:1 1 100%}
+  /* Each button its own width, growing to share the row: a long label keeps its padding. */
+  .mrc-a>.mrc-btn{flex:1 1 auto}
+  /* A live render's Cancel keeps its own width, at the start. */
+  .mrc[data-kind=live] .mrc-a>.mrc-btn{flex:0 0 auto}
+}
+@media (prefers-reduced-motion:reduce){
+  .mrc-bar>span,.mrc-btn{transition:none}
+  .mrc-bar[data-indeterminate]>span{animation:none;width:100%!important;opacity:.35}
+}

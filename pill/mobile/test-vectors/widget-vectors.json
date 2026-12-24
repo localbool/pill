@@ -1,0 +1,1043 @@
+{
+ "comment": "Wave N7b widget parity vectors: links (parseDeepLink / isNotificationLink / native widget-link checks), shortAgo, count sizes, Android size classes and snapshot decoding. Read by client/app/src/platform/platform.test.mjs, PillCore's WidgetTests.swift and the Android WidgetVectorsTest.kt. Written by hand (see pill/mobile/test-vectors/README note in widgets-contract.test.mjs); change all three readers with it.",
+ "links": [
+  {
+   "raw": "pill://inbox",
+   "target": {
+    "kind": "inboxList"
+   },
+   "hash": "#/inbox",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://home",
+   "target": {
+    "kind": "home"
+   },
+   "hash": "#/",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "PILL://HOME",
+   "target": {
+    "kind": "home"
+   },
+   "hash": "#/",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://project/prj_01MAAEDQQ0XZYSHWPC960MP478",
+   "target": {
+    "kind": "project",
+    "id": "prj_01MAAEDQQ0XZYSHWPC960MP478"
+   },
+   "hash": "#/p/prj_01MAAEDQQ0XZYSHWPC960MP478",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://project/prj_1/",
+   "target": {
+    "kind": "project",
+    "id": "prj_1"
+   },
+   "hash": "#/p/prj_1",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://new",
+   "target": {
+    "kind": "new"
+   },
+   "hash": "#/new",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://new?project=prj_1",
+   "target": {
+    "kind": "new",
+    "project": "prj_1"
+   },
+   "hash": "#/p/prj_1/new",
+   "notification": false,
+   "widget": true
+  },
+  {
+   "raw": "pill://dictate",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://dictate?project=prj_1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://intent/dictate",
+   "target": {
+    "kind": "intent",
+    "action": "dictate"
+   },
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://intent/dictate?project=prj_1",
+   "target": {
+    "kind": "intent",
+    "action": "dictate",
+    "project": "prj_1"
+   },
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://inbox/ask_01M9ABC?project=prj_1",
+   "target": {
+    "kind": "inbox",
+    "id": "ask_01M9ABC",
+    "project": "prj_1"
+   },
+   "hash": "#/inbox/ask_01M9ABC",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://inbox/ask_1",
+   "target": {
+    "kind": "inbox",
+    "id": "ask_1"
+   },
+   "hash": "#/inbox/ask_1",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://thread/thr_1?project=prj_1",
+   "target": {
+    "kind": "thread",
+    "id": "thr_1",
+    "project": "prj_1"
+   },
+   "hash": "#/p/prj_1/t/thr_1",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://thread/thr_1",
+   "target": {
+    "kind": "thread",
+    "id": "thr_1"
+   },
+   "hash": "#/t/thr_1",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://discussion/thr_1?project=prj_1",
+   "target": {
+    "kind": "discussion",
+    "id": "thr_1",
+    "project": "prj_1"
+   },
+   "hash": "#/p/prj_1/t/thr_1",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://task/itm_1?outcome=out_1",
+   "target": {
+    "kind": "task",
+    "id": "itm_1",
+    "outcome": "out_1"
+   },
+   "hash": "#/o/out_1/i/itm_1",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://share",
+   "target": {
+    "kind": "share"
+   },
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://inbox/",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://inbox?project=prj_1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://inbox#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://home/",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://home?project=prj_1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://home#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://home/x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/a/b",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/a?project=b",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/a#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/..%2Fx",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://project/_x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new/",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new/x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new?project=",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new?project=a&project=b",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new?project=../x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new?outcome=out_1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new?project=prj_1#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://new#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://dictate/x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://dictate?project=a&x=1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://dictate?project=a b",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://debug-widgets-preview?theme=dark&state=busy&colors=pill",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://widgets",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill:home",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "https://pill.dev/home",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://ho%6De",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  }
+ ],
+ "shortAgo": [
+  {
+   "at": 1797791400000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791390000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791356000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791355000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791341000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791340001,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797791340000,
+   "now": 1797791400000,
+   "out": "1m"
+  },
+  {
+   "at": 1797791311000,
+   "now": 1797791400000,
+   "out": "1m"
+  },
+  {
+   "at": 1797791310000,
+   "now": 1797791400000,
+   "out": "1m"
+  },
+  {
+   "at": 1797791280001,
+   "now": 1797791400000,
+   "out": "1m"
+  },
+  {
+   "at": 1797791280000,
+   "now": 1797791400000,
+   "out": "2m"
+  },
+  {
+   "at": 1797790680000,
+   "now": 1797791400000,
+   "out": "12m"
+  },
+  {
+   "at": 1797787801000,
+   "now": 1797791400000,
+   "out": "59m"
+  },
+  {
+   "at": 1797787800001,
+   "now": 1797791400000,
+   "out": "59m"
+  },
+  {
+   "at": 1797787800000,
+   "now": 1797791400000,
+   "out": "1h"
+  },
+  {
+   "at": 1797786000000,
+   "now": 1797791400000,
+   "out": "1h"
+  },
+  {
+   "at": 1797784200001,
+   "now": 1797791400000,
+   "out": "1h"
+  },
+  {
+   "at": 1797784200000,
+   "now": 1797791400000,
+   "out": "2h"
+  },
+  {
+   "at": 1797705060000,
+   "now": 1797791400000,
+   "out": "23h"
+  },
+  {
+   "at": 1797705000001,
+   "now": 1797791400000,
+   "out": "23h"
+  },
+  {
+   "at": 1797705000000,
+   "now": 1797791400000,
+   "out": "1d"
+  },
+  {
+   "at": 1797661800000,
+   "now": 1797791400000,
+   "out": "1d"
+  },
+  {
+   "at": 1797622200000,
+   "now": 1797791400000,
+   "out": "1d"
+  },
+  {
+   "at": 1797618600000,
+   "now": 1797791400000,
+   "out": "2d"
+  },
+  {
+   "at": 1797186600001,
+   "now": 1797791400000,
+   "out": "6d"
+  },
+  {
+   "at": 1797186600000,
+   "now": 1797791400000,
+   "out": "1w"
+  },
+  {
+   "at": 1796581800001,
+   "now": 1797791400000,
+   "out": "1w"
+  },
+  {
+   "at": 1796581800000,
+   "now": 1797791400000,
+   "out": "2w"
+  },
+  {
+   "at": 1795199400001,
+   "now": 1797791400000,
+   "out": "4w"
+  },
+  {
+   "at": 1795199400000,
+   "now": 1797791400000,
+   "out": "1mo"
+  },
+  {
+   "at": 1792607400001,
+   "now": 1797791400000,
+   "out": "1mo"
+  },
+  {
+   "at": 1792607400000,
+   "now": 1797791400000,
+   "out": "2mo"
+  },
+  {
+   "at": 1766255400001,
+   "now": 1797791400000,
+   "out": "12mo"
+  },
+  {
+   "at": 1766255400000,
+   "now": 1797791400000,
+   "out": "1y"
+  },
+  {
+   "at": 1734719400001,
+   "now": 1797791400000,
+   "out": "1y"
+  },
+  {
+   "at": 1728671400000,
+   "now": 1797791400000,
+   "out": "2y"
+  },
+  {
+   "at": 1797791500000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 1797796400000,
+   "now": 1797791400000,
+   "out": "now"
+  },
+  {
+   "at": 0,
+   "now": 1797791400000,
+   "out": ""
+  },
+  {
+   "at": -5,
+   "now": 1797791400000,
+   "out": ""
+  }
+ ],
+ "countSize": [
+  {
+   "family": "small",
+   "count": 0,
+   "text": "0",
+   "size": 44
+  },
+  {
+   "family": "small",
+   "count": 7,
+   "text": "7",
+   "size": 44
+  },
+  {
+   "family": "small",
+   "count": 9,
+   "text": "9",
+   "size": 44
+  },
+  {
+   "family": "small",
+   "count": 10,
+   "text": "10",
+   "size": 36
+  },
+  {
+   "family": "small",
+   "count": 42,
+   "text": "42",
+   "size": 36
+  },
+  {
+   "family": "small",
+   "count": 99,
+   "text": "99",
+   "size": 36
+  },
+  {
+   "family": "small",
+   "count": 100,
+   "text": "100",
+   "size": 32
+  },
+  {
+   "family": "small",
+   "count": 999,
+   "text": "999",
+   "size": 32
+  },
+  {
+   "family": "small",
+   "count": 1000,
+   "text": "999+",
+   "size": 32
+  },
+  {
+   "family": "small",
+   "count": 25000,
+   "text": "999+",
+   "size": 32
+  },
+  {
+   "family": "medium",
+   "count": 0,
+   "text": "0",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 7,
+   "text": "7",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 9,
+   "text": "9",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 10,
+   "text": "10",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 42,
+   "text": "42",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 99,
+   "text": "99",
+   "size": 56
+  },
+  {
+   "family": "medium",
+   "count": 100,
+   "text": "100",
+   "size": 40
+  },
+  {
+   "family": "medium",
+   "count": 999,
+   "text": "999",
+   "size": 40
+  },
+  {
+   "family": "medium",
+   "count": 1000,
+   "text": "999+",
+   "size": 40
+  },
+  {
+   "family": "medium",
+   "count": 25000,
+   "text": "999+",
+   "size": 40
+  },
+  {
+   "family": "large",
+   "count": 0,
+   "text": "0",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 7,
+   "text": "7",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 9,
+   "text": "9",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 10,
+   "text": "10",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 42,
+   "text": "42",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 99,
+   "text": "99",
+   "size": 56
+  },
+  {
+   "family": "large",
+   "count": 100,
+   "text": "100",
+   "size": 44
+  },
+  {
+   "family": "large",
+   "count": 999,
+   "text": "999",
+   "size": 44
+  },
+  {
+   "family": "large",
+   "count": 1000,
+   "text": "999+",
+   "size": 44
+  },
+  {
+   "family": "large",
+   "count": 25000,
+   "text": "999+",
+   "size": 44
+  },
+  {
+   "family": "bar",
+   "count": 0,
+   "text": "0",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 7,
+   "text": "7",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 9,
+   "text": "9",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 10,
+   "text": "10",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 42,
+   "text": "42",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 99,
+   "text": "99",
+   "size": 40
+  },
+  {
+   "family": "bar",
+   "count": 100,
+   "text": "100",
+   "size": 32
+  },
+  {
+   "family": "bar",
+   "count": 999,
+   "text": "999",
+   "size": 32
+  },
+  {
+   "family": "bar",
+   "count": 1000,
+   "text": "999+",
+   "size": 32
+  },
+  {
+   "family": "bar",
+   "count": 25000,
+   "text": "999+",
+   "size": 32
+  }
+ ],
+ "sizeClass": [
+  {
+   "w": 174,
+   "h": 102,
+   "class": "narrowBar"
+  },
+  {
+   "w": 249,
+   "h": 139,
+   "class": "narrowBar"
+  },
+  {
+   "w": 250,
+   "h": 139,
+   "class": "bar"
+  },
+  {
+   "w": 364,
+   "h": 102,
+   "class": "bar"
+  },
+  {
+   "w": 269,
+   "h": 102,
+   "class": "bar"
+  },
+  {
+   "w": 174,
+   "h": 220,
+   "class": "small"
+  },
+  {
+   "w": 174,
+   "h": 338,
+   "class": "small"
+  },
+  {
+   "w": 249,
+   "h": 140,
+   "class": "small"
+  },
+  {
+   "w": 250,
+   "h": 140,
+   "class": "small"
+  },
+  {
+   "w": 269,
+   "h": 220,
+   "class": "small"
+  },
+  {
+   "w": 299,
+   "h": 299,
+   "class": "small"
+  },
+  {
+   "w": 300,
+   "h": 140,
+   "class": "medium"
+  },
+  {
+   "w": 364,
+   "h": 220,
+   "class": "medium"
+  },
+  {
+   "w": 364,
+   "h": 299,
+   "class": "medium"
+  },
+  {
+   "w": 250,
+   "h": 300,
+   "class": "large"
+  },
+  {
+   "w": 269,
+   "h": 338,
+   "class": "large"
+  },
+  {
+   "w": 364,
+   "h": 338,
+   "class": "large"
+  },
+  {
+   "w": 299,
+   "h": 300,
+   "class": "large"
+  }
+ ],
+ "snapshots": [
+  {
+   "name": "busy",
+   "json": "{\"v\":1,\"paired\":true,\"updatedAt\":1797791400000,\"inbox\":{\"waitingCount\":4,\"blockingCount\":1,\"noticesCount\":3,\"asks\":[{\"id\":\"ask_01\",\"title\":\"Approve the Redpill release notes for this week\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"roleName\":\"Writer\",\"raisedAt\":1797790680000,\"blocking\":true},{\"id\":\"ask_02\",\"title\":\"Pick a tagline\",\"projectId\":\"prj_site\",\"projectName\":\"pill.dev site\",\"roleName\":\"Hive\",\"raisedAt\":1797780600000,\"blocking\":false}]},\"running\":{\"runningCount\":7,\"queuedCount\":2,\"byProject\":[{\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"count\":5},{\"projectId\":\"\",\"projectName\":\"Home\",\"count\":2}],\"threads\":[{\"id\":\"thr_01\",\"title\":\"Wave N7b native widgets\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"roleName\":\"Workhorse\",\"startedAt\":1797790680000,\"isDiscussion\":false},{\"id\":\"thr_02\",\"title\":\"Hive check-in\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"roleName\":\"Hive\",\"startedAt\":1797791380000,\"isDiscussion\":true}]},\"capture\":{\"defaultProjectId\":\"prj_pill\",\"assistantName\":\"Assistant\",\"projects\":[{\"id\":\"prj_pill\",\"name\":\"pill\",\"icon\":\"code\"},{\"id\":\"prj_site\",\"name\":\"pill.dev site\"}]}}",
+   "expect": {
+    "paired": true,
+    "waiting": 4,
+    "blocking": 1,
+    "notices": 3,
+    "asks": 2,
+    "running": 7,
+    "queued": 2,
+    "lanes": 2,
+    "threads": 2,
+    "projects": 2,
+    "defaultProjectId": "prj_pill",
+    "firstAskTitle": "Approve the Redpill release notes for this week",
+    "redacted": false
+   }
+  },
+  {
+   "name": "empty object",
+   "json": "{}",
+   "expect": {
+    "paired": false,
+    "waiting": 0,
+    "blocking": 0,
+    "notices": 0,
+    "asks": 0,
+    "running": 0,
+    "queued": 0,
+    "lanes": 0,
+    "threads": 0,
+    "projects": 0,
+    "defaultProjectId": null,
+    "firstAskTitle": null,
+    "redacted": false
+   }
+  },
+  {
+   "name": "unknown version",
+   "json": "{\"v\":2,\"paired\":true,\"updatedAt\":1797791400000,\"inbox\":{\"waitingCount\":4,\"blockingCount\":1,\"noticesCount\":3,\"asks\":[{\"id\":\"ask_01\",\"title\":\"Approve the Redpill release notes for this week\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"roleName\":\"Writer\",\"raisedAt\":1797790680000,\"blocking\":true},{\"id\":\"ask_02\",\"title\":\"Pick a tagline\",\"projectId\":\"prj_site\",\"projectName\":\"pill.dev site\",\"roleName\":\"Hive\",\"raisedAt\":1797780600000,\"blocking\":false}]},\"running\":{\"runningCount\":7,\"queuedCount\":2,\"byProject\":[{\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"count\":5},{\"projectId\":\"\",\"projectName\":\"Home\",\"count\":2}],\"threads\":[{\"id\":\"thr_01\",\"title\":\"Wave N7b native widgets\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"projectIcon\":\"code\",\"roleName\":\"Workhorse\",\"startedAt\":1797790680000,\"isDiscussion\":false},{\"id\":\"thr_02\",\"title\":\"Hive check-in\",\"projectId\":\"prj_pill\",\"projectName\":\"pill\",\"roleName\":\"Hive\",\"startedAt\":1797791380000,\"isDiscussion\":true}]},\"capture\":{\"defaultProjectId\":\"prj_pill\",\"assistantName\":\"Assistant\",\"projects\":[{\"id\":\"prj_pill\",\"name\":\"pill\",\"icon\":\"code\"},{\"id\":\"prj_site\",\"name\":\"pill.dev site\"}]}}",
+   "expect": null
+  },
+  {
+   "name": "not json",
+   "json": "{\"v\":1,",
+   "expect": null
+  },
+  {
+   "name": "long title capped at 120 and bad counts clamped",
+   "json": "{\"v\":1,\"paired\":true,\"updatedAt\":1,\"inbox\":{\"waitingCount\":-3,\"blockingCount\":1.5,\"noticesCount\":\"2\",\"asks\":[{\"id\":\"ask_x\",\"title\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"raisedAt\":5,\"blocking\":true},{\"id\":\"../bad\",\"title\":\"unsafe id dropped\",\"raisedAt\":5,\"blocking\":false}]},\"running\":{\"runningCount\":1000000000000,\"queuedCount\":0,\"byProject\":[],\"threads\":[]},\"capture\":{\"defaultProjectId\":\"prj_gone\",\"assistantName\":\"Assistant\",\"projects\":[]}}",
+   "expect": {
+    "paired": true,
+    "waiting": 0,
+    "blocking": 1,
+    "notices": 0,
+    "asks": 1,
+    "running": 1000000,
+    "queued": 0,
+    "lanes": 0,
+    "threads": 0,
+    "projects": 0,
+    "defaultProjectId": null,
+    "firstAskTitle": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
+    "redacted": false
+   }
+  },
+  {
+   "name": "redacted (App lock on)",
+   "json": "{\"v\": 1, \"paired\": true, \"updatedAt\": 1797791400000, \"inbox\": {\"waitingCount\": 4, \"blockingCount\": 1, \"noticesCount\": 3, \"asks\": [{\"id\": \"ask_01\", \"title\": \"\", \"projectId\": \"prj_pill\", \"raisedAt\": 1797790680000, \"blocking\": true}, {\"id\": \"ask_02\", \"title\": \"\", \"projectId\": \"prj_site\", \"raisedAt\": 1797780600000, \"blocking\": false}]}, \"running\": {\"runningCount\": 7, \"queuedCount\": 2, \"byProject\": [{\"projectId\": \"prj_pill\", \"projectName\": \"\", \"count\": 5}, {\"projectId\": \"\", \"projectName\": \"\", \"count\": 2}], \"threads\": [{\"id\": \"thr_01\", \"title\": \"\", \"projectId\": \"prj_pill\", \"startedAt\": 1797790680000, \"isDiscussion\": false}, {\"id\": \"thr_02\", \"title\": \"\", \"projectId\": \"prj_pill\", \"startedAt\": 1797791380000, \"isDiscussion\": true}]}, \"capture\": {\"defaultProjectId\": \"prj_pill\", \"assistantName\": \"Assistant\", \"projects\": [{\"id\": \"prj_pill\", \"name\": \"\"}, {\"id\": \"prj_site\", \"name\": \"\"}]}, \"redacted\": true}",
+   "expect": {
+    "paired": true,
+    "waiting": 4,
+    "blocking": 1,
+    "notices": 3,
+    "asks": 2,
+    "running": 7,
+    "queued": 2,
+    "lanes": 2,
+    "threads": 2,
+    "projects": 2,
+    "defaultProjectId": "prj_pill",
+    "firstAskTitle": "",
+    "redacted": true
+   }
+  },
+  {
+   "name": "times clamped",
+   "json": "{\"v\": 1, \"paired\": true, \"updatedAt\": 1e+300, \"inbox\": {\"waitingCount\": 4, \"blockingCount\": 1, \"noticesCount\": 3, \"asks\": [{\"id\": \"ask_01\", \"title\": \"Approve the Redpill release notes for this week\", \"projectId\": \"prj_pill\", \"projectName\": \"pill\", \"projectIcon\": \"code\", \"roleName\": \"Writer\", \"raisedAt\": 1e+300, \"blocking\": true}, {\"id\": \"ask_02\", \"title\": \"Pick a tagline\", \"projectId\": \"prj_site\", \"projectName\": \"pill.dev site\", \"roleName\": \"Hive\", \"raisedAt\": -5, \"blocking\": false}]}, \"running\": {\"runningCount\": 7, \"queuedCount\": 2, \"byProject\": [{\"projectId\": \"prj_pill\", \"projectName\": \"pill\", \"projectIcon\": \"code\", \"count\": 5}, {\"projectId\": \"\", \"projectName\": \"Home\", \"count\": 2}], \"threads\": [{\"id\": \"thr_01\", \"title\": \"Wave N7b native widgets\", \"projectId\": \"prj_pill\", \"projectName\": \"pill\", \"projectIcon\": \"code\", \"roleName\": \"Workhorse\", \"startedAt\": 1797790680000.9, \"isDiscussion\": false}, {\"id\": \"thr_02\", \"title\": \"Hive check-in\", \"projectId\": \"prj_pill\", \"projectName\": \"pill\", \"roleName\": \"Hive\", \"startedAt\": 1797791380000, \"isDiscussion\": true}]}, \"capture\": {\"defaultProjectId\": \"prj_pill\", \"assistantName\": \"Assistant\", \"projects\": [{\"id\": \"prj_pill\", \"name\": \"pill\", \"icon\": \"code\"}, {\"id\": \"prj_site\", \"name\": \"pill.dev site\"}]}}",
+   "expect": {
+    "paired": true,
+    "waiting": 4,
+    "blocking": 1,
+    "notices": 3,
+    "asks": 2,
+    "running": 7,
+    "queued": 2,
+    "lanes": 2,
+    "threads": 2,
+    "projects": 2,
+    "defaultProjectId": "prj_pill",
+    "firstAskTitle": "Approve the Redpill release notes for this week",
+    "redacted": false,
+    "updatedAt": 9223372036854775807,
+    "firstAskRaisedAt": 9223372036854775807,
+    "secondAskRaisedAt": 0,
+    "firstThreadStartedAt": 1797790680000
+   }
+  }
+ ]
+}

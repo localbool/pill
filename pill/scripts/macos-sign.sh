@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Signs pill's macOS programs with a stable identifier, so what macOS's
+# privacy settings granted one build (Full Disk Access, Removable Volumes for
+# a node reading a disk under /Volumes) holds for the next.
+#
+#   pill/scripts/macos-sign.sh <program>...
+#
+# Each program is signed as `dev.pill.<name>` (`pill-node` → `dev.pill.node`,
+# `pill` → `dev.pill.cli`; the prefix is PILL_MACOS_SIGN_PREFIX), with the
+# identity PILL_MACOS_SIGN_IDENTITY: a Developer ID ("Developer ID
+# Application: …", or its SHA-1) keeps a grant across builds; unset or `-`,
+# the signature is ad hoc, which is the same bytes on every build of the same
+# source (a release rebuilt to prove its bytes matches) but which macOS ties
+# to the build. With an identity, the hardened runtime is on, as
+# notarization needs; PILL_MACOS_SIGN_KEYCHAIN names the keychain it is in
+# and PILL_MACOS_SIGN_TIMESTAMP=1 asks Apple for a secure timestamp.
+#
+# The hardened runtime denies the resources it gates by entitlement (Apple
+# Events, Calendars, Contacts, the microphone, the camera, location, Photos)
+# to a program without that entitlement, before macOS ever asks the user;
+# Full Disk Access and Removable Volumes are granted apart from these. So
+# with an identity, `pill-node` is signed with
+# pill/crates/node/pill-node.entitlements (Apple Events, Calendars, Contacts,
+# the microphone), and the signature is read back to check every key in it
+# was embedded. The Isolated VM's pill-vm-krun and pill-vm-darwin are signed
+# with theirs (hypervisor, virtualization: beside their sources in
+# pill/crates/node/vm/) the same way. PILL_MACOS_SIGN_ENTITLEMENTS names another plist for every
+# program signed, or `none` for no entitlements at all. Ad hoc, no program
+# gets entitlements (and no hardened runtime), so its bytes stay the same.
+#
+# Cua Driver (cua-driver and cua-cursor-theme, bundled from trycua/cua:
+# pill/packaging/cua-driver.json) comes Developer ID signed by Cua, with the
+# hardened runtime. With an identity it is re-signed as Pill's
+# (dev.pill.cua-driver, dev.pill.cua-cursor-theme), cua-driver with
+# pill/packaging/cua-driver.entitlements, so Pill.app's nested code is all
+# one team's before the app is signed and notarized. That plist holds
+# exactly the two keys upstream signs cua-driver with (codesign -d
+# --entitlements on its release binary; cua-cursor-theme has none):
+# com.apple.security.automation.apple-events, without which the hardened
+# runtime denies it Apple Events (driving apps by AppleScript), and
+# com.apple.security.device.screen-capture, kept to match upstream: it is
+# not one of Apple's documented keys and grants nothing itself. Screen
+# Recording and Accessibility are TCC grants to the responsible app,
+# Pill.app, which cua-driver inherits running embedded as its child. The
+# plist has no comments: codesign's XML parser refuses one holding `--`
+# (pill/scripts/check-macos-entitlements.sh checks every plist signs). Ad hoc, Cua's own
+# signature is kept, verified, never replaced by an ad hoc one: the same
+# bytes on every build, and still a Developer ID signature.
+#
+#   pill/scripts/macos-sign.sh --cua-in <Pill.app>
+#
+# signs Pill.app's Contents/Helpers/cua-driver and cua-cursor-theme (where
+# the desktop app carries them: tauri.macos.conf.json), and fails when
+# either is missing: a release's app always carries Cua Driver.
+#
+#   pill/scripts/macos-sign.sh --node-app <PillNode.app>
+#
+# signs PillNode.app (pill/scripts/make-macos-node-app.sh) inside out: Cua
+# Driver in Contents/Helpers (--cua-in), pill-shim in Contents/MacOS, then
+# the bundle itself as dev.pill.node, which signs Contents/MacOS/pill-node as
+# its executable with the Info.plist bound in. With an identity the bundle
+# gets pill/crates/node/pill-node.entitlements (Apple Events above all: the
+# hardened runtime denies them to a program without it, before macOS ever
+# asks), read back from the signature. libkrun and the Isolated VM's programs
+# are signed again as the team's with an identity (each VM program with its
+# own entitlements); ad hoc they keep what their builds gave them, and only
+# one that came unsigned is signed. Ends with codesign --verify --strict
+# --deep.
+set -euo pipefail
+
+[ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app>" >&2; exit 2; }
+command -v codesign >/dev/null 2>&1 || { echo "macos-sign.sh: codesign is macOS's; nothing signed" >&2; exit 2; }
+if [ "$1" = --node-app ]; then
+  [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --node-app <PillNode.app>" >&2; exit 2; }
+  app="$2"
+  [ -d "$app/Contents" ] || { echo "macos-sign.sh: $app is not an app bundle" >&2; exit 1; }
+  [ -f "$app/Contents/MacOS/pill-node" ] || { echo "macos-sign.sh: $app has no Contents/MacOS/pill-node (pill/scripts/make-macos-node-app.sh)" >&2; exit 1; }
+  grep -q '<string>dev.pill.node</string>' "$app/Contents/Info.plist" 2>/dev/null \
+    || { echo "macos-sign.sh: $app's Info.plist is not PillNode.app's (dev.pill.node)" >&2; exit 1; }
+  bash "$0" --cua-in "$app"
+  [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
+  for helper in pill-zoho-cliq pill-quickbooks; do
+    [ ! -f "$app/Contents/MacOS/$helper" ] || bash "$0" "$app/Contents/MacOS/$helper"
+  done
+  identity="${PILL_MACOS_SIGN_IDENTITY:--}"
+  crates="$(cd "$(dirname "$0")" && pwd)/../crates"
+  id="${PILL_MACOS_SIGN_PREFIX:-dev.pill}.node"
+  common=(--force --sign "$identity")
+  if [ "$identity" != "-" ]; then
+    common+=(--options runtime)
+    if [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ]; then common+=(--timestamp); else common+=(--timestamp=none); fi
+    [ -z "${PILL_MACOS_SIGN_KEYCHAIN:-}" ] || common+=(--keychain "$PILL_MACOS_SIGN_KEYCHAIN")
+  fi
+  # libkrun and the Isolated VM's programs: with an identity, signed again
+  # as the team's (the hardened runtime loads no library of another team's,
+  # and notarization takes no ad hoc code), each VM program with its own
+  # entitlements; ad hoc, kept as their builds signed them, and signed only
+  # when they came unsigned.
+  for f in "$app"/Contents/Frameworks/*.dylib; do
+    [ -f "$f" ] || continue
+    if [ "$identity" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then codesign "${common[@]}" "$f"; fi
+  done
+  for helper in pill-vm-krun pill-vm-darwin pill-vm-net; do
+    f="$app/Contents/MacOS/$helper"
+    [ -f "$f" ] || continue
+    hflags=("${common[@]}" --identifier "${PILL_MACOS_SIGN_PREFIX:-dev.pill}.${helper#pill-}")
+    case "$helper" in
+      pill-vm-krun) hflags+=(--entitlements "$crates/node/vm/krun/pill-vm-krun.entitlements") ;;
+      pill-vm-darwin) hflags+=(--entitlements "$crates/node/vm/darwin/pill-vm-darwin.entitlements") ;;
+    esac
+    if [ "$identity" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then codesign "${hflags[@]}" "$f"; fi
+  done
+  bflags=("${common[@]}" --identifier "$id")
+  ents=""
+  if [ "$identity" != "-" ]; then
+    ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-$crates/node/pill-node.entitlements}"
+    if [ "$ents" = none ]; then ents=""; else
+      [ -f "$ents" ] || { echo "macos-sign.sh: no entitlements at $ents for $app" >&2; exit 1; }
+      bflags+=(--entitlements "$ents")
+    fi
+  fi
+  codesign "${bflags[@]}" "$app"
+  codesign --verify --strict --deep "$app" || { echo "macos-sign.sh: $app does not verify" >&2; exit 1; }
+  got="$(codesign -dv "$app" 2>&1 | sed -n 's/^Identifier=//p')"
+  [ "$got" = "$id" ] || { echo "macos-sign.sh: $app is signed as '$got', not '$id'" >&2; exit 1; }
+  if [ -n "$ents" ]; then
+    embedded="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || codesign -d --entitlements :- "$app" 2>/dev/null || true)"
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      grep -qF "<key>$key</key>" <<<"$embedded" || { echo "macos-sign.sh: $app is missing the entitlement $key (from $ents)" >&2; exit 1; }
+    done <<<"$({ grep -o '<key>[^<]*</key>' "$ents" || true; } | sed 's:</*key>::g')"
+  fi
+  echo "signed $app as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity")$([ -z "$ents" ] || echo ", entitlements from $(basename "$ents")"))"
+  exit 0
+fi
+if [ "$1" = --cua-in ]; then
+  [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --cua-in <app>" >&2; exit 2; }
+  [ -d "$2/Contents" ] || { echo "macos-sign.sh: $2 is not an app bundle" >&2; exit 1; }
+  for f in cua-driver cua-cursor-theme; do
+    [ -f "$2/Contents/Helpers/$f" ] || { echo "macos-sign.sh: $2 has no Contents/Helpers/$f: the desktop app bundles Cua Driver (pill/scripts/sync-cua-driver.sh --fetch --out-dir pill/desktop/cua)" >&2; exit 1; }
+  done
+  set -- "$2/Contents/Helpers/cua-driver" "$2/Contents/Helpers/cua-cursor-theme"
+fi
+
+identity="${PILL_MACOS_SIGN_IDENTITY:--}"
+prefix="${PILL_MACOS_SIGN_PREFIX:-dev.pill}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# The entitlements a program is signed with: a plist's path, or nothing.
+# Only with an identity (the hardened runtime is on only then).
+entitlements_of() {
+  local name custom="${PILL_MACOS_SIGN_ENTITLEMENTS:-}"
+  [ "$identity" != "-" ] || return 0
+  if [ -n "$custom" ]; then
+    [ "$custom" != none ] || return 0
+    [ -f "$custom" ] || { echo "macos-sign.sh: PILL_MACOS_SIGN_ENTITLEMENTS: no plist at $custom" >&2; return 1; }
+    printf '%s' "$custom"
+    return 0
+  fi
+  name="$(basename "$1")"
+  name="${name%.exe}"
+  case "$name" in
+    pill-node)
+      # Never dropped quietly: without it the hardened runtime denies
+      # pill-node what it was granted before macOS asks.
+      [ -f "$script_dir/../crates/node/pill-node.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../crates/node/pill-node.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../crates/node/pill-node.entitlements"
+      ;;
+    cua-driver)
+      # Upstream's own: re-signed without them, the hardened runtime denies
+      # cua-driver Apple Events and screen capture.
+      [ -f "$script_dir/../packaging/cua-driver.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../packaging/cua-driver.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../packaging/cua-driver.entitlements"
+      ;;
+    pill-vm-krun)
+      # Without com.apple.security.hypervisor, macOS starts it no VM.
+      [ -f "$script_dir/../crates/node/vm/krun/pill-vm-krun.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../crates/node/vm/krun/pill-vm-krun.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../crates/node/vm/krun/pill-vm-krun.entitlements"
+      ;;
+    pill-vm-darwin)
+      # Without com.apple.security.virtualization, neither here.
+      [ -f "$script_dir/../crates/node/vm/darwin/pill-vm-darwin.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../crates/node/vm/darwin/pill-vm-darwin.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../crates/node/vm/darwin/pill-vm-darwin.entitlements"
+      ;;
+  esac
+}
+
+# Whether a program is Cua Driver's (bundled, Developer ID signed upstream).
+is_cua() { case "$(basename "${1%.exe}")" in cua-driver | cua-cursor-theme) return 0 ;; *) return 1 ;; esac; }
+
+# A signed program's entitlements as XML: `-d --entitlements - --xml`, else
+# the older `:-` form for a codesign without --xml. When both fail it says
+# why, with codesign's own words, and fails.
+entitlements_xml() { # program
+  local errf out why
+  errf="$(mktemp "${TMPDIR:-/tmp}/macos-sign.XXXXXX")"
+  if out="$(codesign -d --entitlements - --xml "$1" 2>"$errf")" \
+    || out="$(codesign -d --entitlements :- "$1" 2>"$errf")"; then
+    rm -f "$errf"
+    printf '%s' "$out"
+    return 0
+  fi
+  why="$({ grep -v '^Executable=' "$errf" || true; } | tr '\n' ' ')"
+  rm -f "$errf"
+  echo "macos-sign.sh: failed to read entitlements from $1: ${why:-codesign gave no reason}" >&2
+  return 1
+}
+
+# The keys of an entitlements plist, one per line (keys may share a line).
+keys_of() { { grep -o '<key>[^<]*</key>' "$1" || true; } | sed 's:</*key>::g'; }
+
+# The identifier a program is signed as.
+identifier_of() {
+  local name
+  name="$(basename "$1")"
+  name="${name%.exe}"
+  case "$name" in
+    pill) echo "$prefix.cli" ;;
+    pill-*) echo "$prefix.${name#pill-}" ;;
+    *) echo "$prefix.$name" ;;
+  esac
+}
+
+flags=(--force --sign "$identity")
+if [ "$identity" != "-" ]; then
+  flags+=(--options runtime)
+  if [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ]; then flags+=(--timestamp); else flags+=(--timestamp=none); fi
+  [ -n "${PILL_MACOS_SIGN_KEYCHAIN:-}" ] && flags+=(--keychain "$PILL_MACOS_SIGN_KEYCHAIN")
+fi
+
+for program in "$@"; do
+  [ -f "$program" ] || { echo "macos-sign.sh: no program at $program" >&2; exit 1; }
+  if [ "$identity" = "-" ] && is_cua "$program"; then
+    # Ad hoc: Cua's Developer ID signature is kept as it is, and checked.
+    codesign --verify --strict "$program" 2>/dev/null \
+      || { echo "macos-sign.sh: $program's own signature does not verify (pill/scripts/sync-cua-driver.sh --fetch it again)" >&2; exit 1; }
+    echo "kept $program's own signature ($(codesign -dv "$program" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1 | sed 's/^/team /;s/^team $/ad hoc/'); ad hoc builds never replace it)"
+    continue
+  fi
+  id="$(identifier_of "$program")"
+  ents="$(entitlements_of "$program")" || exit 1
+  pflags=("${flags[@]}")
+  [ -z "$ents" ] || pflags+=(--entitlements "$ents")
+  codesign "${pflags[@]}" --identifier "$id" "$program"
+  got="$(codesign -dv "$program" 2>&1 | sed -n 's/^Identifier=//p')"
+  [ "$got" = "$id" ] || { echo "macos-sign.sh: $program is signed as '$got', not '$id'" >&2; exit 1; }
+  ents_desc="no entitlements"
+  if [ -n "$ents" ]; then
+    # Read whole, then matched: no early-closed pipe under pipefail.
+    embedded="$(entitlements_xml "$program")" || exit 1
+    n=0
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      grep -qF "<key>$key</key>" <<<"$embedded" \
+        || { echo "macos-sign.sh: $program is missing the entitlement $key (from $ents)" >&2; exit 1; }
+      n=$((n + 1))
+    done <<<"$(keys_of "$ents")"
+    ents_desc="$n entitlements from $(basename "$ents")"
+  fi
+  echo "signed $program as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity"), $ents_desc)"
+done

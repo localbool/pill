@@ -1,0 +1,598 @@
+<main class="u-page rd" id="rd" data-layout="full">
+<header class="rd-top">
+<h2 class="rd-matter" id="rd-matter"></h2>
+<dl class="rd-meta" id="rd-meta"></dl>
+<button type="button" class="u-btn quiet rd-csv" id="rd-csv">Export CSV</button>
+</header>
+<div class="rd-split" id="rd-split">
+<section class="u-split-list rd-list" aria-label="Redline decisions">
+<div class="rd-tool"><div id="rd-filter"></div></div>
+<ul class="rd-rows" id="rd-rows" role="listbox" aria-label="Clauses"></ul>
+</section>
+<aside class="u-split-detail u-insp rd-insp" id="rd-insp" aria-label="Selected clause"></aside>
+</div>
+</main>
+<style>
+/* Redline Decisions: each deviation in the returned draft against the position agreed for it, and what was decided.
+   Ink says still open and grey says decided; the one red word is a clause the new draft put back in question. */
+.u-page.rd { gap: 12px; padding-bottom: 0; }
+.rd-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px; padding: 2px 0 10px; border-bottom: 1px solid var(--u-rule); }
+.rd-matter { font: 600 15px/1.35 var(--u-sans); color: var(--u-text); }
+.rd-meta { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.rd-meta > div { display: inline-flex; align-items: baseline; gap: 6px; }
+.rd-meta dt { color: var(--u-text-2); font-size: 12px; }
+.rd-meta dd { margin: 0; color: var(--u-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rd-csv { margin-inline-start: auto; color: var(--u-text-2); }
+.rd-csv:hover { color: var(--u-text); }
+
+.rd-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.rd-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; padding-bottom: 10px; background: var(--u-ground); }
+.rd-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 0; }
+.rd-tool .u-filterbar-clear:not([hidden]) { margin-inline-start: 8px; }
+.rd-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
+.rd-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
+.rd-tool .u-filterbar-q > .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.rd-tool .u-filterbar-q > .u-input:focus-visible { background: var(--u-step); }
+.rd-tool .u-filterbar-kbd { border-color: transparent; background: var(--u-step); }
+.rd-tool .u-filterbar-count { display: none; }
+.rd-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
+.rd-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.rd-row { display: grid; grid-template-columns: 6ch minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; padding: 12px 14px; border-radius: 12px; cursor: pointer; }
+.rd-row:hover { background: var(--u-step); }
+.rd-row[aria-selected="true"] { background: var(--u-panel); }
+.rd-row:focus-visible { background: var(--u-step); }
+.rd-cl { font: 500 12.5px/19px var(--u-mono); color: var(--u-text-2); font-variant-numeric: tabular-nums; }
+.rd-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rd-rt { font: 600 13.5px/19px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
+.rd-rs { color: var(--u-text-2); font-size: 12.5px; line-height: 17px; overflow-wrap: break-word; }
+.rd-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 1; }
+.rd-none { color: var(--u-text-2); padding: 24px 14px; }
+.rd-row[data-d="accepted"] .rd-rt, .rd-row[data-d="rejected"] .rd-rt, .rd-row[data-d="fallback"] .rd-rt { color: var(--u-text-2); font-weight: 500; }
+
+/* State in words at the row's end, never a dot or a badge. */
+.rd-tok { color: var(--u-text-2); font: 400 12.5px/19px var(--u-sans); text-align: end; white-space: nowrap; }
+.rd-tok[data-tok="open"] { color: var(--u-text); font-weight: 500; }
+.rd-tok[data-tok="reopened"], .rd-tok[data-tok="match"], .rd-tok[data-tok="deleted"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: the kit's minimal inspector (.u-insp-*): the change, the positions, then the internal note kept apart.
+   Its right padding is room for the link rows' own bleed; the margin gives it back. */
+.rd-insp { padding: 0 12px 24px 24px; margin-inline-end: -8px; scrollbar-gutter: stable; }
+.rd-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
+.rd-ik .rd-more { margin-inline-start: auto; }
+.rd .u-insp-link > .u-mono { font-size: 12px; }
+.rd .u-insp-link[disabled] { cursor: default; }
+.rd .u-insp-link[disabled]:hover { background: none; }
+.rd-call { display: flex; flex-direction: column; gap: 8px; padding: 1px 0 1px 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); } /* taste-skill-ignore: the spec's citation rule and decision accent */
+.rd-call-h { font-weight: 600; }
+.rd-call-w { color: var(--u-text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
+.rd-call-a { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 8px; }
+.rd-call-a > .u-btn.quiet { color: var(--u-text-2); }
+.rd-call-a > .u-btn.quiet:hover { color: var(--u-text); }
+.rd-quote { margin: 0; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); font: 400 13.5px/1.6 var(--u-sans); text-wrap: pretty; } /* taste-skill-ignore: the spec's citation rule and decision accent */
+
+/* The redline: contract words, so set as prose, the old text over the new at one measure. Its signs name the two
+   drafts, removed words are struck and added ones underlined; no row is tinted. */
+.rd-chg .u-diff { padding: 14px 16px 16px; gap: 12px; border-radius: 12px; font: 400 13.5px/1.62 var(--u-sans); }
+.rd-chg .u-diff-head, .rd-chg .u-diff-row { display: flex; flex-direction: column; gap: 12px; }
+.rd-chg .u-diff-head { flex-direction: row; gap: 4px 20px; border: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.rd-chg .u-diff-head > span { padding: 0; gap: 10px; }
+.rd-chg .u-diff-head > span::before { flex: none; width: 10px; text-align: center; }
+.rd-chg .u-diff-head > .u-diff-a::before { content: "\2212"; color: var(--u-fault); }
+.rd-chg .u-diff-head > .u-diff-b::before { content: "+"; color: var(--u-ok); }
+.rd-chg .u-diff-row { border: 0; }
+.rd-chg .u-diff-row > .u-diff-a, .rd-chg .u-diff-row > .u-diff-b { padding: 0; gap: 10px; border: 0; }
+.rd-chg .u-diff-row > .u-diff-a:not([data-blank]), .rd-chg .u-diff-row > .u-diff-b:not([data-blank]) { background: none; color: var(--u-text); }
+.rd-chg .u-diff-row[data-kind="same"] > .u-diff-b, .rd-chg .u-diff [data-blank] { display: none; }
+.rd-chg .u-diff-g { width: 10px; }
+.rd-chg .u-diff[data-gone] > .u-diff-head > .u-diff-b::before { content: none; } /* nothing came in */
+.rd-chg .u-diff-line { text-wrap: pretty; }
+.rd-chg del { text-decoration: line-through; text-decoration-thickness: 1px; text-decoration-color: var(--u-fault); }
+.rd-chg ins { font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: var(--u-ok); text-underline-offset: 3px; }
+/* A lone comma struck through would read as a semicolon: changed punctuation is said by its ink. */
+.rd-chg .rd-pt { text-decoration: none; font-weight: 700; }
+.rd-chg del.rd-pt { color: var(--u-fault); }
+.rd-chg ins.rd-pt { color: var(--u-ok); }
+
+/* The three positions read as one ledger, ours to theirs; who and what follow in the kit's two columns. */
+.rd-pos { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; margin: 0; }
+.rd-pos > div { display: contents; }
+.rd-pos dt { color: var(--u-text-2); font-size: 12px; line-height: 20px; }
+.rd-pos dd { margin: 0; color: var(--u-text); font-size: 13.5px; line-height: 20px; overflow-wrap: break-word; text-wrap: pretty; }
+.rd-note { color: var(--u-text); font-size: 13.5px; line-height: 1.6; text-wrap: pretty; }
+
+.rd .u-insp-link { grid-template-columns: 64px minmax(0, 1fr) auto; padding-block: 6px; border-radius: 12px; }
+.rd .u-insp-link > :nth-child(2) { white-space: normal; text-wrap: pretty; line-height: 1.4; }
+
+/* Keyboard focus is a tone step (the kit draws no rings), said on a chosen row too. */
+.rd .u-btn.quiet:focus-visible, .rd .u-insp-link:focus-visible { background: var(--u-step); color: var(--u-text); }
+.rd .u-btn.soft:focus-visible { background: var(--u-step); }
+.rd .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 82%, var(--u-ground)); }
+
+/* Phone: the log alone; a clause opens on its own screen. */
+.rd-pbar, .rd-pfoot { display: none; }
+.rd .rd-more { min-width: var(--u-tap); padding: 0; }
+.rd[data-narrow] .rd-csv { display: none; }
+.rd[data-narrow] .rd-list { padding-inline-end: 0; }
+.rd[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.rd[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; min-width: var(--u-tap); justify-content: center; }
+.rd[data-narrow] .u-filterbar-tab:first-child { justify-content: flex-start; }
+@container u-page (min-width: 421px) { .rd[data-narrow] .rd-tool .u-filterbar-tabs { justify-content: flex-start; gap: 24px; } }
+.rd[data-narrow] .rd-row { grid-template-columns: minmax(42px, max-content) minmax(0, 1fr) auto auto; padding: 12px; }
+.rd[data-narrow] .rd-chev { display: inline; }
+.u-page.rd[data-narrow][data-detail] { padding-top: 0; }
+.rd[data-narrow][data-detail] .rd-top { display: none; }
+.rd[data-narrow] .rd-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.rd[data-narrow] .rd-insp { padding: 0 0 8px; margin: 0; }
+.rd[data-narrow] .rd-ih { position: static; padding-top: 16px; }
+.rd[data-narrow] .rd-ik, .rd[data-narrow] .rd-acts { display: none; }
+.rd[data-narrow] .rd-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 8px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.rd[data-narrow] .rd-pbar > :first-child { justify-self: start; }
+.rd[data-narrow] .rd-pbar > :last-child { justify-self: end; }
+.rd[data-narrow] .rd-pid { font: 600 13px/1 var(--u-mono); }
+.rd[data-narrow] .rd-pfoot { display: flex; flex-wrap: nowrap; }
+.rd[data-narrow] .rd-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.rd[data-narrow] .rd-pfoot > .u-btn:not(.pri) { flex: 0 0 auto; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21","matter":"Corvid Analytics SaaS agreement","rounds":{"from":"v3","to":"v4","received":"Dec 18"},"links":{"discussion":"Vendor MSA renewal review","outcome":"Q1 vendor renewals signed"},"slots":{"clauses":{"items":[{"id":"cl_01","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§1.4","topic":"Definition of Confidential Information","ours":"\"Confidential Information\" means all information disclosed by a party, including Customer Data and any data derived from it.","theirs":"\"Confidential Information\" means all information disclosed by a party and marked as confidential, including Customer Data.","position":"Covers derived data, marked or not","fallback":"Derived data covered by §6.1 instead","ask":"Only marked information; derived data dropped","disposition":"open","reviewer":"R. Okafor","depends":"","rationale":"Dropping derived data guts §6.1 and §11.2: both lean on this definition.","round":"v4","changed":true,"task":"t1"}},{"id":"cl_02","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§6.1","topic":"Use restrictions","ours":"Provider shall use Confidential Information only to provide the Services.","theirs":"Provider shall use Confidential Information only to provide the Services.","position":"Use only to provide the Services","fallback":"Allow aggregated, de-identified statistics","ask":"No change to the text","disposition":"reopened","prior":"accepted","reviewer":"R. Okafor","depends":"§1.4","rationale":"Text is unchanged but its scope narrows with the §1.4 definition.","round":"v4","changed":false,"task":"t1"}},{"id":"cl_03","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§8.2","topic":"Limitation of liability","ours":"Each party's liability is limited to the fees paid in the twelve (12) months before the claim.","theirs":"Each party's liability is limited to the fees paid in the six (6) months before the claim.","position":"12 months' fees","fallback":"9 months' fees","ask":"6 months' fees","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Benchmark across the portfolio is 12 months; 9 is the approved floor.","round":"v4","changed":true}},{"id":"cl_04","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§8.3","topic":"Data breach super-cap","ours":"For breach of clause 11, liability is limited to three times (3x) the annual fees.","theirs":"","position":"3x annual fees for data breach","fallback":"2x annual fees","ask":"Clause deleted","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Deletion falls back to the general §8.2 cap, which is being cut at the same time.","round":"v4","changed":true,"missing":true}},{"id":"cl_05","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§9.1","topic":"IP indemnity","ours":"Provider shall defend and indemnify Customer against third-party claims that the Services infringe intellectual property rights.","theirs":"Provider shall defend and indemnify Customer against third-party claims that the Services, as provided, infringe intellectual property rights.","position":"Uncapped IP indemnity","fallback":"Capped at 2x annual fees","ask":"Excludes modified Services","disposition":"accepted","reviewer":"R. Okafor","depends":"","rationale":"Standard carve-out for customer modifications.","round":"v4","changed":true}},{"id":"cl_06","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§10.2","topic":"Renewal notice","ours":"Either party may prevent renewal by notice at least thirty (30) days before the renewal date.","theirs":"Either party may prevent renewal by notice at least sixty (60) days before the renewal date.","position":"30 days' notice","fallback":"60 days' notice","ask":"60 days' notice","disposition":"fallback","reviewer":"M. Haddad","depends":"","rationale":"Within the fallback ladder; diary entry follows once signed.","round":"v4","changed":true}},{"id":"cl_07","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§11.2","topic":"Return and deletion of data","ours":"On termination Provider shall delete all Confidential Information within thirty (30) days.","theirs":"On termination Provider shall delete all Confidential Information within thirty (30) days.","position":"Delete all within 30 days","fallback":"Delete within 60 days with certificate","ask":"No change to the text","disposition":"reopened","prior":"accepted","reviewer":"R. Okafor","depends":"§1.4","rationale":"Narrower §1.4 would let derived data survive termination.","round":"v4","changed":false,"task":"t1"}},{"id":"cl_08","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§12.4","topic":"Assignment","ours":"Neither party may assign this Agreement without the other party's prior written consent.","theirs":"Either party may assign this Agreement to an Affiliate without consent.","position":"Consent for any assignment","fallback":"Affiliates allowed with notice and guarantee","ask":"Free assignment to Affiliates","disposition":"rejected","reviewer":"R. Okafor","depends":"","rationale":"No guarantee offered with the affiliate transfer.","round":"v4","changed":true}},{"id":"cl_09","rev":"1","cells":{"kind":"legal_redline_clause","from_round":"v3","received":"2026-12-18","clause":"§13.3","topic":"Audit rights","ours":"Customer may audit Provider's compliance once in any twelve-month period on thirty (30) days' notice.","theirs":"","position":"Annual audit on 30 days' notice","fallback":"Rely on SOC 2 report plus one audit for cause","ask":"Moved to Schedule 3","disposition":"open","reviewer":"M. Haddad","depends":"","rationale":"Text appears moved; match it by hand before deciding.","round":"v4","changed":true,"missing":true,"moved_to":"Sch. 3 ¶2","task":"t2"}}]},"tasks":{"items":[{"id":"t1","rev":"1","title":"Counsel review of §1.4 definition change","state":"in_progress"},{"id":"t2","rev":"1","title":"Match §13.3 audit rights to Schedule 3","state":"open"}]}}}/*sample:end*/;
+var STORE_KEY = "legal_redline_decisions_v1";
+var page = document.getElementById("rd");
+var ROWS = [], TASKS = {}, LINKS = {};
+var state = { q: "", tab: "all", sel: null };
+var TABS = [["all", "All"], ["open", "Open"], ["reopened", "Reopened"], ["decided", "Decided"]];
+var WORD = { open: "Open", reopened: "Reopened", accepted: "Accepted", rejected: "Rejected", fallback: "Fallback" };
+var TASK_STATE = { open: "Open", in_progress: "In progress", blocked: "Blocked", done: "Done" };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var C = function (r) { return r.cells || {}; };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+var byClause = function (cl) { return ROWS.filter(function (r) { return C(r).clause === cl; })[0] || null; };
+var dependents = function (r) { return ROWS.filter(function (x) { return C(x).depends === C(r).clause; }); };
+var decided = function (d) { return d === "accepted" || d === "rejected" || d === "fallback"; };
+var inTab = function (r, t) { var d = C(r).disposition; return t === "all" || (t === "open" && d === "open") || (t === "reopened" && d === "reopened") || (t === "decided" && decided(d)); };
+var count = function (t) { return ROWS.filter(function (r) { return inTab(r, t); }).length; };
+var rank = function (r) { var d = C(r).disposition; return d === "reopened" ? 0 : d === "open" ? 1 : 2; };
+var clauseNo = function (cl) { var m = /([\d.]+)/.exec(cl || ""); return m ? m[1].split(".").reduce(function (a, n, i) { return a + Number(n) / Math.pow(100, i); }, 0) : 999; };
+var narrow = function () { return document.getElementById("rd-split").hasAttribute("data-stack"); };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  return ROWS.filter(function (r) { var c = C(r); return inTab(r, state.tab) && (!q || (c.clause + " " + c.topic + " " + c.ours + " " + c.theirs + " " + c.position + " " + c.ask + " " + c.reviewer).toLowerCase().indexOf(q) >= 0); })
+    .sort(function (a, b) { return rank(a) - rank(b) || clauseNo(C(a).clause) - clauseNo(C(b).clause); });
+};
+/* A clause the new draft moved or dropped: matched by hand before anything is decided about it. */
+var needsMatch = function (c) { return c.disposition === "open" && !!c.missing && !!c.moved_to; };
+var kind = function (c) { if (c.disposition === "open" && c.missing) return c.moved_to ? "match" : "deleted"; return c.disposition; };
+var tok = function (c) { var k = kind(c), t = el("span", "rd-tok", k === "match" ? "Match needed" : k === "deleted" ? "Deleted" : WORD[k] || k); t.setAttribute("data-tok", k); return t; };
+
+var SLOTS = ["clauses", "tasks"];
+/* This View's rows in its own table (each View's storage.table@1 is its own). */
+var mine = function (r) { return !!(r && r.cells && (!r.cells.kind || r.cells.kind === "legal_redline_clause")); };
+/* ---- data: each slot's rows, 100 a page (the hub's most) following `next` to a bound; live once its slot has rows ---- */
+var PAGES_MOST = 20, LOG_MOST = 50;
+/* "sample" until a slot answers rows, then "live" for good: a failed or empty reload never brings the sample back. */
+var MODE = null, PARTIAL = false;
+/* A slot's rows: { ok: true, items, partial }, or { ok: false, code } when it did not answer (`unavailable` and
+   `rate_limited` pass; `unsupported`, `denied`, `invalid` stay). */
+var TRANSIENT = { unavailable: 1, rate_limited: 1, unknown_outcome: 1 };
+var list = function (slot) {
+  try {
+    if (!window.pill || !pill.contract || !pill.contract.call) return Promise.resolve({ ok: false, code: "unsupported" });
+    var all = [], waits = 0;
+    var more = function (cursor, n) {
+      var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+      return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+        if (res && res.ok === false && res.code === "rate_limited" && waits++ < 3) return new Promise(function (go) { setTimeout(go, Math.min(Number(res.retryAfterMs) || 250, 5000)); }).then(function () { return more(cursor, n); });
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.items)) return n ? { ok: true, items: all, partial: true } : { ok: false, code: (res && res.code) || "unavailable" };
+        all = all.concat(res.data.items);
+        if (res.data.next && n + 1 < PAGES_MOST) return more(res.data.next, n + 1);
+        return { ok: true, items: all, partial: !!res.data.next };
+      });
+    };
+    return more(null, 0).catch(function () { return { ok: false, code: "unavailable" }; });
+  } catch (e) { return Promise.resolve({ ok: false, code: "unavailable" }); }
+};
+var freshKey = function () { return "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); };
+var clip = function (s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+/* A brief as the bridge takes it (DISCUSS_MOST): every field clipped, empty facts dropped, never refused. */
+var briefOf = function (b) {
+  var out = { title: clip(b.title, 120) || "Discussion" };
+  if (b.subject) out.subject = clip(b.subject, 120);
+  if (b.kind) out.kind = clip(b.kind, 40);
+  var facts = (b.facts || []).filter(function (f) { return f && f[0] && f[1] != null && String(f[1]) !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (facts.length) out.facts = facts;
+  if (b.instruction) out.instruction = clip(b.instruction, 1000);
+  if (b.prompt) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var stamp = function () { return new Date().toISOString(); };
+var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+/* A local calendar date, as the member's own day (the same day `as of` counts from). */
+var today = function () { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); };
+var lc = function (v) { return String(v == null ? "" : v).toLowerCase(); };
+var say = function (t) { pill.toast(clip(t, 200)); };
+var ask = function (o) { return Promise.resolve(pill.confirm({ title: clip(o.title, 120), body: clip(o.body, 1000), confirm: clip(o.confirm, 40), danger: !!o.danger })); };
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var when = function (iso) { var d = new Date(iso); if (!iso || isNaN(d.getTime()) || !/\d{4}-\d{2}-\d{2}T/.test(String(iso))) return String(iso || ""); var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getDate() + " " + MON[d.getMonth()] + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
+var escId = function (id) { return window.CSS && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/["\\]/g, "\\$&"); };
+/* A write: to a live slot, its row's id in the input, a fresh key and the row's revision; true once saved. */
+var write = function (slot, r, op, params) {
+  if (MODE !== "live") return Promise.resolve(true);
+  return Promise.resolve(pill.contract.call(slot, op, Object.assign({ id: r.id }, params), { key: freshKey(), expectedRev: r.rev })).then(function (res) {
+    if (res && res.ok) { if (res.data && res.data.rev != null) r.rev = String(res.data.rev); reload(); return true; }
+    var code = res && res.code;
+    if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); reload(); }
+    else if (code === "conflict") { say("Changed elsewhere \u00b7 reloaded"); reload(); }
+    else say(code === "denied" ? "Not allowed" : code === "confirmation_required" ? "Needs your approval" : "Not saved");
+    return false;
+  }, function () { say("Not saved"); return false; });
+};
+/* One reload at a time and one more queued: slot events arriving together read once. A read that fails in passing
+   (`unavailable`) is tried again after 1, 2 and 4 s; live rows and tasks already drawn stay until a read answers. */
+var loading = null, again = false, retries = 0, retrying = false;
+/* Slots whose source moved on or went away (`reset`, `unavailable` events): what they showed is not kept. */
+var dropped = {};
+var reload = function () {
+  if (loading) { again = true; return loading; }
+  loading = Promise.all(SLOTS.map(list)).then(function (got) {
+    var r0 = got[0], r1 = got[1];
+    var main = r0 && r0.ok ? { items: r0.items.filter(mine), partial: r0.partial } : null;
+    var was = MODE;
+    if (main && main.items.length) MODE = "live"; else if (MODE !== "live") MODE = "sample";
+    if (MODE === "live") {
+      if (main) {
+        PARTIAL = main.partial;
+        /* tasks: rows when its slot answered, kept as they were when it failed in passing, none when it is not bound */
+        /* tasks: rows when its slot answered; the live tasks drawn kept through a passing failure (never the sample's, never
+           after its slot was reset or the retries ran out); otherwise none (an unbound slot answers `unavailable` too) */
+        var keep = r1 && !r1.ok && TRANSIENT[r1.code] && was === "live" && !dropped[SLOTS[1]] && retries < 3;
+        if (r1 && r1.ok) delete dropped[SLOTS[1]];
+        adopt(main.items, !r1 ? [] : r1.ok ? r1.items : keep ? null : []);
+        LINKS = {};
+      }
+    } else { PARTIAL = false; adopt(null, null); }
+    var passing = got.some(function (r) { return r && !r.ok && TRANSIENT[r.code]; });
+    if (passing && retries < 3 && !retrying) { retrying = true; setTimeout(function () { retrying = false; reload(); }, 1000 * Math.pow(2, retries++)); }
+    else if (!passing) retries = 0;
+    if (was !== MODE) loadBook();
+    redraw();
+  }).catch(function () {}).then(function () { loading = null; if (again) { again = false; reload(); } });
+  return loading;
+};
+/* What the View keeps: live History in the page's store (shared); a preview's own edits and History per member,
+   apart, so the sample never reaches a live View's History. Under 48 KiB, the oldest History going first. */
+var STORE_MOST = 48 * 1024;
+var BOOK = { sample: { local: {}, log: {} }, live: { local: {}, log: {} } };
+var book = function () { return BOOK[MODE === "live" ? "live" : "sample"]; };
+var bookKey = function () { return MODE === "live" ? STORE_KEY : STORE_KEY + "_preview"; };
+var bookOpts = function () { return MODE === "live" ? {} : { scope: "member" }; };
+var loadBook = function () {
+  var into = book(), key = bookKey(), opts = bookOpts();
+  try {
+    Promise.resolve(pill.store.get(key, opts)).then(function (got) {
+      var v = got && got.value; if (!v || into !== book()) return;
+      into.local = v.local || {}; into.log = v.log || {};
+      if (MODE !== "live") adopt(null, null);
+      redraw();
+    }).catch(function () {});
+  } catch (e) {}
+};
+var log = function (r, title, detail) {
+  var all = book().log, l = (all[r.id] = all[r.id] || []);
+  l.push({ id: "l" + freshKey(), at: stamp(), title: clip(title, 160), detail: clip(detail || "", 160) });
+  if (l.length > LOG_MOST) l.splice(0, l.length - LOG_MOST);
+};
+var logged = function (r) { return (book().log[r.id] || []).map(function (e) { return { id: e.id, at: when(e.at), title: e.title, detail: e.detail }; }); };
+var oldest = function (all) { var at = null; Object.keys(all).forEach(function (id) { var e = all[id][0]; if (e && (!at || String(e.at) < String(at.e.at))) at = { id: id, e: e }; }); return at; };
+var save = function () {
+  var b = book(), value = function () { return MODE === "live" ? { log: b.log } : { local: b.local, log: b.log }; };
+  for (var o; JSON.stringify(value()).length > STORE_MOST && (o = oldest(b.log)); ) { b.log[o.id].shift(); if (!b.log[o.id].length) delete b.log[o.id]; }
+  try { Promise.resolve(pill.store.set(bookKey(), value(), bookOpts())).catch(function () {}); } catch (e) {}
+};
+/* A change to one row: written (when live), then kept, logged and said only once it saved. */
+var commit = function (r, to, title, detail, said) {
+  return write(SLOTS[0], r, "patch", { cells: to }).then(function (ok) {
+    if (!ok) return false;
+    Object.assign(r.cells, to);
+    if (MODE !== "live") book().local[r.id] = Object.assign(book().local[r.id] || {}, to);
+    log(r, title, detail); save(); redraw(); if (said) say(said);
+    return true;
+  });
+};
+/* A live row's cells, every one this View reads there (a missing one reads empty, a number as its digits: a cell may be either). */
+var TEXT_CELLS = ["clause", "topic", "ours", "theirs", "position", "fallback", "ask", "reviewer", "depends", "rationale", "round", "from_round", "received"];
+var norm = function (c) { TEXT_CELLS.forEach(function (k) { c[k] = c[k] == null ? "" : String(c[k]); }); if (!WORD[c.disposition]) c.disposition = "open"; return c; };
+/* Live rows and their tasks, or (null) the sample with this preview's own edits on it. */
+var adopt = function (clauses, tasks) {
+  ROWS = (clauses || SAMPLE.slots.clauses.items).map(function (r) { return { id: r.id, rev: r.rev, cells: norm(Object.assign({}, r.cells)) }; });
+  /* tasks null: its read failed in passing, so the tasks drawn stay */
+  if (!(clauses && tasks === null)) { TASKS = {}; (clauses ? tasks || [] : SAMPLE.slots.tasks.items).forEach(function (t) { TASKS[t.id] = t; }); }
+  if (!clauses) { var lo = BOOK.sample.local; Object.keys(lo).forEach(function (id) { var r = row(id); if (r) Object.assign(r.cells, lo[id]); }); }
+  if (!row(state.sel)) { var s = shown()[0]; state.sel = s ? s.id : null; }
+};
+var findLinks = function () {
+  if (MODE !== "sample") return; /* the sample's links are the sample's: live rows name none */
+  var want = SAMPLE.links || {};
+  /* By title, a page of id and title at a time (a View's reads are capped, so never whole rows), bounded; no id is baked in. */
+  var pick = function (collection, title) {
+    var t = String(title || "").toLowerCase();
+    if (!t || !window.pill || !pill.call) return Promise.resolve(null);
+    var more = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (res) {
+        var a = res && res.answer ? res.answer : res;
+        var rows = Array.isArray(a) ? a : (a && (a.rows || a.items || a.entries)) || [];
+        var hit = rows.map(function (x) { return x && x.row && typeof x.row === "object" ? Object.assign({ id: x.id }, x.row) : x; }).filter(function (x) { return x && x.id && String(x.title || x.name || "").toLowerCase() === t; })[0];
+        if (hit) return hit;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 10 ? more(next, n + 1) : null;
+      });
+    };
+    return more(null, 0).catch(function () { return null; });
+  };
+  Promise.all([pick("threads", want.discussion), pick("outcomes", want.outcome)]).then(function (got) {
+    if (MODE !== "sample") return; /* live came first: the sample's links never land on live rows */
+    LINKS = { thread: got[0] && got[0].id, threadTitle: got[0] ? String(got[0].title || want.discussion) : "", outcome: got[1] && got[1].id, outcomeTitle: got[1] ? String(got[1].title || want.outcome) : "" };
+    if (got[0] || got[1]) drawInsp();
+  });
+};
+
+
+/* ---- header and log ---- */
+var drawTop = function () {
+  var rd = rounds();
+  document.getElementById("rd-matter").textContent = MODE === "live" ? "Redline decisions" : SAMPLE.matter || "Redline decisions";
+  var meta = document.getElementById("rd-meta"); meta.textContent = "";
+  [["Round", (rd.from || "\u2014") + " \u2192 " + (rd.to || "\u2014")], ["Received", rd.received || "\u2014"], ["Deviations", String(ROWS.length)], ["Source", MODE === "live" ? "Kept in Pill" : "Sample"]].concat(PARTIAL ? [["Rows", "Partial"]] : []).forEach(function (m) { var d = el("div"); d.append(el("dt", null, m[0]), el("dd", null, m[1])); meta.append(d); });
+};
+/* The round: the sample's, or what the live rows name (their `round` cells). */
+var rounds = function () { if (MODE !== "live") return SAMPLE.rounds || {}; var first = function (k) { return ROWS.map(function (r) { return C(r)[k]; }).filter(Boolean)[0] || ""; }; var got = first("received"); return { from: first("from_round"), to: first("round"), received: got ? fmtDay(got) : "" }; };
+var fmtDay = function (iso) { var d = new Date(String(iso) + "T00:00:00"); return isNaN(d.getTime()) ? String(iso) : MON[d.getMonth()] + " " + d.getDate(); };
+var rowsEl = document.getElementById("rd-rows");
+var drawList = function () {
+  var rows = shown(); rowsEl.textContent = "";
+  if (!rows.length) { rowsEl.append(el("li", "rd-none", "No clauses match")); return; }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  rows.forEach(function (r) {
+    var c = C(r), li = el("li", "rd-row");
+    li.setAttribute("role", "option"); li.setAttribute("data-id", r.id); li.setAttribute("data-d", c.disposition); li.setAttribute("aria-selected", String(r.id === state.sel)); li.tabIndex = r.id === state.sel ? 0 : -1;
+    var m = el("div", "rd-rm");
+    m.append(el("span", "rd-rt", c.topic), el("span", "rd-rs", c.disposition === "reopened" ? "Depends on " + c.depends : c.ask));
+    li.append(el("span", "rd-cl", c.clause), m, tok(c), el("span", "rd-chev", "\u203a"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    rowsEl.append(li);
+  });
+};
+var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".rd-row")); };
+var step = function (by) { var all = items(); if (!all.length) return; var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; }); var to = all[Math.max(0, Math.min(all.length - 1, at + by))]; select(to.getAttribute("data-id"), false); var now = rowsEl.querySelector('.rd-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); } };
+rowsEl.addEventListener("keydown", function (e) { if (e.key === "ArrowDown") { e.preventDefault(); step(1); } else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); } else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); } });
+
+/* ---- actions ---- */
+var decide = function (r, to) {
+  var c = C(r); if (c.disposition === to) return;
+  if (needsMatch(c)) { say(c.clause + " \u00b7 match it first"); return; }
+  var cells = { disposition: to, decided_on: today(), decided_by: MODE === "live" ? null : "You" };
+  commit(r, cells, to === "open" ? "Kept open" : WORD[to], to === "fallback" ? c.fallback : to === "accepted" ? c.ask : to === "rejected" ? c.position : "", c.clause + " \u00b7 " + WORD[to]);
+};
+var decideMenu = function (r) {
+  var d = C(r).disposition;
+  if (needsMatch(C(r))) { say(C(r).clause + " \u00b7 match it first"); return; }
+  Promise.resolve(pill.menu([{ id: "accepted", label: "Accept their change", disabled: d === "accepted" }, { id: "fallback", label: "Use fallback", disabled: d === "fallback" }, { id: "rejected", label: "Reject", disabled: d === "rejected" }, { id: "open", label: "Keep open", disabled: d === "open" }])).then(function (id) { if (id) decide(r, id); }).catch(function () {});
+};
+var match = function (r) {
+  var c = C(r);
+  ask({ title: "Match " + c.clause + " to " + c.moved_to + "?", body: c.topic + " \u00b7 " + (rounds().from || "before") + " " + c.clause + " \u2192 " + (rounds().to || "now") + " " + c.moved_to, confirm: "Match" }).then(function (ok) {
+    if (!ok) return; commit(r, { missing: false, matched: c.moved_to }, "Matched by hand", c.moved_to, c.clause + " matched to " + c.moved_to);
+  }).catch(function () {});
+};
+var discuss = function (r) {
+  var c = C(r), t = c.task && TASKS[c.task], rd = rounds();
+  var facts = [["Clause", c.clause + " " + c.topic], ["Round", (rd.from || "") + " \u2192 " + (rd.to || "")], ["Our position", c.position], ["Fallback", c.fallback], ["Their ask", c.ask], ["Decision", WORD[c.disposition] || c.disposition]];
+  if (c.depends) facts.push(["Depends on", c.depends]);
+  if (t) facts.push(["Task", t.title]);
+  var brief = {
+    title: c.clause + " " + c.topic,
+    subject: (MODE === "live" ? c.topic : SAMPLE.matter || c.topic) + " \u00b7 " + c.clause,
+    kind: "Redline",
+    facts: facts,
+    instruction: c.disposition === "reopened"
+      ? "Help me re-decide " + c.clause + " " + c.topic + ": its text is unchanged in " + rd.to + " but " + c.depends + " changed what it covers. Say whether the earlier " + lc(WORD[c.prior] || "decision") + " still holds, and the edit or fallback if not. Internal only; not legal advice."
+      : c.missing
+      ? "Help me find where " + c.clause + " " + c.topic + " went in " + rd.to + (c.moved_to ? " (it may be " + c.moved_to + ")" : "") + " and whether our position survives. Match it by hand before any decision. Internal only; not legal advice."
+      : "Help me decide " + c.clause + " " + c.topic + ": their ask is " + lc(c.ask) + ", our position " + lc(c.position) + " and our fallback " + lc(c.fallback) + ". Recommend accept, fallback or reject, with the reply wording. Internal only; not legal advice.",
+    prompt: "Anything to add about " + c.clause + "?",
+  };
+  /* Both drafts go in the words the member sees (a View's hidden context is never carried). */
+  var draft = function (at, text) { return "\n\n" + at + " " + c.clause + ": " + (text ? clip(text, 260) : "no text"); };
+  brief.instruction += draft(rd.from || "Ours", c.ours) + draft(rd.to || "Theirs", c.theirs);
+  try { Promise.resolve(pill.discuss(briefOf(brief))).catch(function () { say("A discussion could not open from here"); }); } catch (e) {}
+};
+var exportCsv = function () {
+  var head = ["Clause", "Topic", "Our position", "Fallback", "Their ask", "Decision", "Reviewer", "Depends on"];
+  var rows = shown().map(function (r) { var c = C(r); return [c.clause, c.topic, c.position, c.fallback, c.ask, WORD[c.disposition] || c.disposition, c.reviewer, c.depends || ""]; });
+  Promise.resolve(pill.export.csv({ filename: "redline-decisions.csv", rows: [head].concat(rows) })).catch(function () {});
+};
+var moreMenu = function (r) {
+  var c = C(r);
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy positions" }, { id: "csv", label: "Export decisions CSV" }])).then(function (id) {
+    if (id === "copy") Promise.resolve(pill.clipboard.write(c.clause + " " + c.topic + " \u00b7 position " + c.position + " \u00b7 fallback " + c.fallback + " \u00b7 their ask " + c.ask)).then(function (ok) { say(ok ? "Positions copied" : "Copy did not work"); });
+    else if (id === "csv") exportCsv();
+  }).catch(function () {});
+};
+
+/* ---- inspector ---- */
+var insp = document.getElementById("rd-insp");
+var sec = function (label) { var s = el("section", "u-insp-sec rd-sec"); if (label) s.append(el("span", "u-insp-lab", label)); return s; };
+var ledger = function (cls, pairs) { var dl = el("dl", cls); pairs.forEach(function (p) { var w = el("div"); w.append(el("dt", null, p[0]), el("dd", null, p[1])); dl.append(w); }); return dl; };
+/* The words two versions of a line do not share, each side as runs of { text, own }, punctuation read apart from words.
+   Null when a line is too long to compare here, or when so little is shared that marking words would only add noise. */
+var WORDS_MOST = 1200;
+/* A shared word anchors the comparison by its length; a space or a comma never does. */
+var weigh = function (w) { return /[^\s,.;:()\[\]"\u201c\u201d]/.test(w) ? 2 + w.length : 0; };
+var wordDiff = function (a, b) {
+  var cut = /(\s+|[,.;:()\[\]"\u201c\u201d])/, x = a.split(cut).filter(Boolean), y = b.split(cut).filter(Boolean), n = x.length, m = y.length;
+  if (!n || !m || n > WORDS_MOST || m > WORDS_MOST) return null;
+  var t = [], i, j, wx = x.map(weigh), all = function (l) { return l.reduce(function (sum, w) { return sum + weigh(w); }, 0); };
+  for (i = 0; i <= n; i++) t.push(new Uint32Array(m + 1));
+  for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--) t[i][j] = Math.max(t[i + 1][j], t[i][j + 1], x[i] === y[j] ? t[i + 1][j + 1] + wx[i] : 0);
+  if (t[0][0] * 3 < Math.min(all(x), all(y))) return null;
+  var from = [], to = [], put = function (l, text, own) { var e = l[l.length - 1]; if (e && e.own === own) e.text += text; else l.push({ text: text, own: own }); };
+  for (i = 0, j = 0; i < n || j < m; ) {
+    if (i < n && j < m && x[i] === y[j] && t[i][j] === t[i + 1][j + 1] + wx[i]) { put(from, x[i++], false); put(to, y[j++], false); }
+    else if (j >= m || (i < n && t[i + 1][j] >= t[i][j + 1])) put(from, x[i++], true);
+    else put(to, y[j++], true);
+  }
+  /* a lone space between two changed runs belongs to the change */
+  var join = function (l) { return l.reduce(function (out, r, k) { var next = l[k + 1], own = r.own || (!/\S/.test(r.text) && k > 0 && !!next && next.own && l[k - 1].own); put(out, r.text, own); return out; }, []); };
+  return { from: join(from), to: join(to) };
+};
+/* The kit's diff, marked as a lawyer reads one: struck where words went, underlined where they came in. */
+var redline = function (host) {
+  host.querySelectorAll(".u-diff-row").forEach(function (line) {
+    var a = line.querySelector(".u-diff-a"), b = line.querySelector(".u-diff-b");
+    var at = a && a.querySelector(".u-diff-line"), bt = b && b.querySelector(".u-diff-line");
+    if (bt && !bt.textContent) { b.setAttribute("data-blank", ""); host.setAttribute("data-gone", ""); } /* a deleted clause has no new line to show */
+    if (at && !at.textContent) a.setAttribute("data-blank", "");
+    if (line.getAttribute("data-kind") !== "change" || !at || !bt) return;
+    var d = wordDiff(at.textContent, bt.textContent); if (!d) return;
+    [[at, d.from, "del"], [bt, d.to, "ins"]].forEach(function (s) { s[0].textContent = ""; s[1].forEach(function (r) {
+      var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(r.text); /* the space around a change is not struck or underlined */
+      if (r.own && m[2]) s[0].append(document.createTextNode(m[1]), el(s[2], /[\p{L}\p{N}]/u.test(m[2]) ? null : "rd-pt", m[2]), document.createTextNode(m[3])); else s[0].append(document.createTextNode(r.text));
+    }); });
+  });
+};
+var historyOf = function (r) {
+  var c = C(r), rd = rounds(), h = [];
+  if (c.prior) h.push({ id: "h1", at: rd.from || "", title: (WORD[c.prior] || c.prior) + " in " + (rd.from || "the last round"), detail: c.reviewer || "" });
+  if (MODE !== "live") {
+    h.push({ id: "h2", at: rd.received || "", title: (rd.to || "Draft") + " received", detail: c.changed ? (c.missing ? "Text removed" : "Text changed") : "Text unchanged" });
+    if (c.disposition === "reopened") h.push({ id: "h3", at: rd.received || "", title: "Reopened", detail: c.depends + " changed" });
+    else if (decided(c.disposition) && !c.decided_by) h.push({ id: "h3", at: "Dec 19", title: WORD[c.disposition], detail: c.reviewer });
+  } else if (decided(c.disposition) && c.decided_on) h.push({ id: "h3", at: fmtDay(c.decided_on), title: WORD[c.disposition], detail: "" });
+  return h.concat(logged(r));
+};
+var drawInsp = function () {
+  insp.textContent = "";
+  var r = row(state.sel);
+  if (!r) { insp.append(el("p", "rd-none", "Pick a clause")); return; }
+  var c = C(r), rd = rounds();
+  var pbar = el("div", "rd-pbar"), m1 = button("\u22ef", "quiet rd-more", function () { moreMenu(r); }); m1.setAttribute("aria-label", "More for " + c.clause);
+  pbar.append(button("\u2039 All clauses", "quiet", function () { goBack(); }), el("span", "rd-pid", c.clause), m1);
+  var head = el("header", "u-insp-head rd-ih"), k = el("div", "u-insp-meta rd-ik"), more = button("\u22ef", "quiet rd-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + c.clause);
+  k.append(el("span", null, c.clause + " " + (rd.from || "") + " \u2192 " + (rd.to || "")), more);
+  var acts = el("div", "u-insp-acts rd-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  head.append(k, el("h2", "u-insp-title rd-it", c.topic), acts);
+  insp.append(pbar, head);
+
+  if (c.disposition === "reopened" && c.depends) {
+    var dep = byClause(c.depends), s0 = sec(null), call = el("div", "rd-call");
+    call.append(el("span", "rd-call-h", "Reopened by " + c.depends), ledger("rd-pos", [["Changed", dep ? C(dep).topic : c.depends], ["This text", "Unchanged"], ["Earlier decision", WORD[c.prior] || "\u2014"]]));
+    var ca = el("div", "rd-call-a");
+    if (c.prior) ca.append(button("Keep " + lc(WORD[c.prior] || c.prior), "soft", function () { decide(r, c.prior); }));
+    if (dep) ca.append(button("Open " + c.depends, "quiet", function () { select(dep.id, true); }));
+    call.append(ca); s0.append(call); insp.append(s0);
+  } else if (c.disposition === "open" && c.missing) {
+    var s1 = sec(null), mc = el("div", "rd-call");
+    mc.append(el("span", "rd-call-h", c.moved_to ? "Moved or missing" : "Deleted in " + (rd.to || "the new draft")), c.moved_to ? ledger("rd-pos", [["In " + (rd.to || "the new draft"), "No " + c.clause], ["Similar text", c.moved_to], ["Next", "Match by hand"]]) : el("span", "rd-call-w", "Falls back to the general terms"));
+    s1.append(mc); insp.append(s1);
+  }
+
+  var ch = sec("Change"); ch.classList.add("rd-chg");
+  if (c.changed) { var d = el("div"); ch.append(d); pill.ui.diffViewer(d, { label: "Change to " + c.clause, before: { label: (rd.from || "Before") + " \u00b7 ours", text: c.ours || "" }, after: { label: (rd.to || "After") + (c.theirs ? " \u00b7 theirs" : c.moved_to ? " \u00b7 not found" : " \u00b7 deleted"), text: c.theirs || "" } }); redline(d); }
+  else ch.append(el("blockquote", "rd-quote", "\u201c" + c.ours + "\u201d"));
+  insp.append(ch);
+
+  var ps = sec("Positions");
+  ps.append(ledger("rd-pos", [["Ours", c.position], ["Fallback", c.fallback], ["Their ask", c.ask]])); insp.append(ps);
+
+  var fs = sec("Details");
+  fs.append(ledger("u-insp-kv", [["Decision", WORD[c.disposition] || c.disposition], ["Reviewer", c.reviewer || "\u2014"]].concat(c.depends ? [["Depends on", c.depends]] : []))); insp.append(fs);
+
+  if (c.rationale) { var ns = sec("Internal note \u00b7 never shared"); ns.append(el("p", "rd-note", c.rationale)); insp.append(ns); }
+
+  var deps = dependents(r);
+  if (deps.length) {
+    var ds = sec("Clauses that depend on " + c.clause), dw = el("div", "u-insp-links");
+    deps.forEach(function (x) { var xc = C(x), b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", "u-mono", xc.clause), el("span", null, xc.topic), el("span", null, (WORD[xc.disposition] || "") + " \u203a")); b.addEventListener("click", function () { select(x.id, true); }); dw.append(b); });
+    ds.append(dw); insp.append(ds);
+  }
+  var t = c.task && TASKS[c.task];
+  if (LINKS.thread || LINKS.outcome || t) {
+    var ls = sec("Linked in Pill"), wrap = el("div", "u-insp-links");
+    var add = function (k2, v, s, go) { var b = el("button", "u-insp-link"); b.type = "button"; b.append(el("span", null, k2), el("span", null, v), el("span", null, s)); if (go) b.addEventListener("click", go); else b.disabled = true; wrap.append(b); };
+    if (LINKS.thread) add("Discussion", LINKS.threadTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "thread", id: LINKS.thread })).catch(function () {}); });
+    if (LINKS.outcome) add("Outcome", LINKS.outcomeTitle, "\u203a", function () { Promise.resolve(pill.open({ kind: "outcome", id: LINKS.outcome })).catch(function () {}); });
+    if (t) add("Task", t.title, TASK_STATE[t.state] || t.state, null);
+    ls.append(wrap); insp.append(ls);
+  }
+  var hs = sec("History"), tl = el("div"); hs.append(tl); insp.append(hs);
+  pill.ui.timeline(tl, { label: "History for " + c.clause, events: historyOf(r) });
+  var foot = el("div", "u-actionbar rd-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"), needsMatch(c) ? button("Match", "quiet", function () { match(r); }) : button("Decide \u25be", "quiet", function () { decideMenu(r); }));
+  insp.append(foot);
+};
+
+/* ---- the keyboard's place ---- */
+/* A redraw nobody asked for (a slot read again, a retry, a link found) rebuilds these nodes: focus goes back to the same
+   control, or to the chosen row when that control is gone. */
+var keeping = function (box, draw) {
+  var named = function (e) { return e.getAttribute("data-id") || e.getAttribute("aria-label") || e.textContent; };
+  var all = function () { return Array.prototype.slice.call(box.querySelectorAll("[data-id], button")); };
+  return function () {
+    var before = all(), at = before.indexOf(document.activeElement);
+    if (at < 0) return draw();
+    var key = named(before[at]), like = function (e) { return named(e) === key; }, nth = before.slice(0, at).filter(like).length;
+    draw();
+    var to = all().filter(like)[nth] || page.querySelector('[data-id="' + escId(state.sel) + '"]');
+    if (to) to.focus({ preventScroll: true });
+  };
+};
+drawList = keeping(rowsEl, drawList);
+drawInsp = keeping(insp, drawInsp);
+
+/* ---- frame ---- */
+var split = pill.ui.splitPane(document.getElementById("rd-split"), { label: "Redline decisions", detail: innerWidth < 1200 ? 400 : 480, min: 340, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
+var listY = 0;
+var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
+var goBack = function () {
+  page.removeAttribute("data-detail"); split.show("list");
+  requestAnimationFrame(function () { var se = document.scrollingElement; if (se) se.scrollTop = listY; var s = rowsEl.querySelector('[data-id="' + escId(state.sel) + '"]'); if (s) s.focus({ preventScroll: true }); });
+};
+var select = function (id, open) {
+  state.sel = id;
+  if (!items().some(function (x) { return x.getAttribute("data-id") === id; })) { state.tab = "all"; bar.update({ active: "all" }); drawList(); }
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp(); if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && open) { var se = document.scrollingElement; if (!page.hasAttribute("data-detail")) listY = se ? se.scrollTop : 0; page.setAttribute("data-detail", ""); split.show("detail"); if (se) se.scrollTop = 0; }
+};
+var bar = pill.ui.filterBar(document.getElementById("rd-filter"), {
+  label: "Clauses", placeholder: "Search clause, position, text\u2026", shortcut: "/",
+  tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+document.getElementById("rd-csv").addEventListener("click", exportCsv);
+var redraw = function () { bar.update({ tabs: TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }) }); drawTop(); drawList(); drawInsp(); split.update({}); markNarrow(); };
+addEventListener("resize", markNarrow);
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+/* First draw: the store's own preview edits and log, then one read that decides sample or live; ready once drawn. */
+markNarrow();
+redraw();
+var readied = false;
+var ready = function () { if (readied) return; readied = true; pill.ready(); };
+setTimeout(function () { if (MODE === null) { MODE = "sample"; adopt(null, null); loadBook(); redraw(); } ready(); }, 2500);
+reload().then(function () {
+  ready();
+  findLinks();
+  try { SLOTS.forEach(function (s) { if (pill.contract && pill.contract.subscribe) pill.contract.subscribe(s, function (ev) { if (ev && (ev.kind === "reset" || ev.kind === "unavailable")) dropped[s] = true; reload(); }); }); } catch (e) {}
+});
+})();
+</script>

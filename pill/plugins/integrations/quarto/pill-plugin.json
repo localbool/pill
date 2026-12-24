@@ -1,0 +1,74 @@
+{
+  "spec": 1,
+  "id": "dev.pill.quarto",
+  "name": "Quarto",
+  "aliases": ["R Markdown", "Jupyter"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Turns notebooks and notes into reports and slides",
+  "about": "Renders notebooks and plain-text notes into polished reports, slides, PDFs and web pages, re-running code when asked.",
+  "tags": ["publishing", "reports", "notebooks", "slides", "scientific-publishing", "presentations", "papers", "books", "jupyter", "html", "pdf"],
+  "setup_url": "https://quarto.org/docs/cli/",
+  "setup_note": "Nothing to sign in to.",
+  "category": "research_data",
+  "subcategory": "papers_reports",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/quarto-dev/quarto-cli",
+  "binary_name": "quarto",
+  "install": {
+    "strategy": "github_release",
+    "version": "1.11.9",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz",
+      "darwin_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz",
+      "linux_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-win.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d",
+      "darwin_x86_64": "9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d",
+      "linux_x86_64": "9d037baa3b38ffac7217edca1d2e53760b0fab4d5749220740a32056e03a1530",
+      "linux_arm64": "8a96da89026c8cba0fc2607f62d99836eae8c5b65465b5d476af16f54c10d191",
+      "windows_x86_64": "eda220a2f39c392f622049de013ddf7b4dfdf019ba877f251be14ce43e5734d1"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "quarto",
+    "blocked_subcommands": [["preview"], ["serve"], ["install"], ["uninstall"], ["update"], ["pandoc"], ["typst"], ["run"], ["add"], ["use"], ["call"], ["tools", "install"], ["tools", "update"], ["tools", "uninstall"], ["remove", "tool"], ["remove", "tinytex"], ["remove", "chromium"], ["remove", "chrome-headless-shell"], ["remove", "verapdf"]],
+    "blocked_flags": [
+      { "subcommand": ["create"], "flag": "--open" }
+    ],
+    "os_support": ["macos", "linux", "windows"],
+    "capability_tiers": ["standard", "admin"],
+    "tier_subcommands": {
+      "standard": [["render"], ["convert"], ["create"], ["remove"], ["inspect"], ["check"], ["list"], ["tools"], ["help"]]
+    },
+    "proxy_max_tier": "standard",
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Quarto: render .qmd, .ipynb and Markdown to HTML, PDF, Word, Typst and reveal.js slides.",
+    "recommend_when": "Use to publish reports, papers, books or slide decks from Markdown, .qmd or Jupyter notebooks with executed code: render to HTML, PDF, Word, Typst or reveal.js slides. Not for EPUB or ODT conversions (Pandoc).",
+    "capability_tags": ["publishing", "reports", "slides", "presentations", "notebooks"],
+    "quick_examples": ["quarto render report.qmd --to html", "quarto render paper.qmd --to typst", "quarto convert analysis.ipynb"],
+    "safety_notes": ["render runs code: the document's code cells, _quarto.yml pre-render and post-render scripts (even with --no-execute), and the bundled Pandoc's filters and engines. Read a project before rendering it.", "create --open launches an editor on the machine: leave --open out.", "publish sends the site to an outside host with accounts stored on the machine: admin level on that machine alone, and confirm with the member first."]
+  },
+  "permissions": {
+    "network": []
+  }
+}

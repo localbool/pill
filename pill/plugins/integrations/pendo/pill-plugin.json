@@ -1,0 +1,161 @@
+{
+  "spec": 1,
+  "id": "dev.pill.pendo",
+  "name": "Pendo",
+  "aliases": [
+    "product adoption"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Product usage, guides, feedback and NPS",
+  "about": "Answers questions about page and feature adoption, visitors, accounts, guides, NPS and feedback.",
+  "tags": [
+    "pendo",
+    "analytics",
+    "product-analytics",
+    "adoption",
+    "guides",
+    "nps",
+    "feedback",
+    "visitors",
+    "accounts",
+    "retention"
+  ],
+  "setup_url": "https://support.pendo.io/hc/en-us/articles/41102236924955-Connect-to-the-Pendo-MCP-server",
+  "setup_note": "Pick the region you sign in to Pendo at, then sign in with Pendo. An admin must turn on the MCP server first.",
+  "setup_steps": [
+    {
+      "text": "A Pendo subscription admin turns on the MCP server under Settings, Subscription settings, AI access."
+    },
+    {
+      "text": "Pick your region: the address you sign in to Pendo at, such as app.pendo.io or app.eu.pendo.io."
+    },
+    {
+      "text": "Press Connect, sign in to Pendo in the browser and grant the access it asks for."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Pendo runs this server itself. What an agent reads or changes through it goes to Pendo, as it would from Pendo's own apps."
+    },
+    {
+      "title": "One region per profile",
+      "text": "Pendo keeps each region's data apart. Subscriptions in another region need a profile of their own; within a region, one profile reaches every subscription you belong to."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.host}/mcp/v0/shttp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "The address you sign in to Pendo at.",
+        "options": [
+          {
+            "value": "us",
+            "label": "US (app.pendo.io)",
+            "vars": {
+              "host": "app.pendo.io"
+            }
+          },
+          {
+            "value": "us1",
+            "label": "US1 (us1.app.pendo.io)",
+            "vars": {
+              "host": "us1.app.pendo.io"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "EU (app.eu.pendo.io)",
+            "vars": {
+              "host": "app.eu.pendo.io"
+            }
+          },
+          {
+            "value": "jpn",
+            "label": "Japan (app.jpn.pendo.io)",
+            "vars": {
+              "host": "app.jpn.pendo.io"
+            }
+          },
+          {
+            "value": "au",
+            "label": "Australia (app.au.pendo.io)",
+            "vars": {
+              "host": "app.au.pendo.io"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Pendo (hosted): page and feature adoption, visitors, accounts, guides, NPS, surveys, feedback and retention.",
+    "recommend_when": "Use when product usage lives in Pendo: page and feature adoption, visitor and account activity, guide performance, NPS and surveys, feedback or retention. Not for Amplitude, Mixpanel or PostHog.",
+    "capability_tags": [
+      "analytics",
+      "product-analytics",
+      "adoption",
+      "guides",
+      "nps",
+      "feedback",
+      "retention"
+    ],
+    "quick_examples": [
+      "Feature adoption of bulk edit over the last 90 days",
+      "NPS trend this quarter, with detractor comments",
+      "Accounts whose usage dropped most in the last month"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Pendo.",
+      "Read-only grants may query and read only: Pill lists and calls only tools Pendo marks read-only.",
+      "With several subscriptions in one region, name the subscription ID in each query so results come from the right one."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "app.pendo.io",
+      "us1.app.pendo.io",
+      "app.eu.pendo.io",
+      "app.jpn.pendo.io",
+      "app.au.pendo.io"
+    ]
+  }
+}

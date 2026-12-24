@@ -1,0 +1,921 @@
+/* The unified model picker (spec 5.4; ModelPicker.tsx), from the lab's more/pick.css. One part, two makes: the
+   library's Popover from the control on the desktop, the same Popover presented as a sheet on the phone. Tokens only.
+   Top to bottom: search, the strip (Favourites, one mark per harness, +), the list, the dock (effort and harness).
+   Start edges: on the desktop every box starts 4 in (rows, strip buttons) and every glyph 11 in (magnifier, marks, the
+   dock's mark and track); on the phone the gutter of 16 holds every glyph and every control's box. */
+
+.u-mp,
+.u-mp *,
+.u-mp-in,
+.u-mp-in * {
+  box-sizing: border-box;
+}
+/* Outside the kit's hosts (a popover on the body) a button still takes the text's font and colour. The kit's own reset
+   says the same with a class and a tag (0,1,1), so every colour given to a button below carries two classes. */
+:where(.u-mp-in) :where(button, input) {
+  font: inherit;
+  color: inherit;
+}
+.u-mp-in :focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+
+/* ---- the box ------------------------------------------------------------------------------------------------------ */
+.u-mp {
+  --u-mp-find: calc(var(--u-tap) + 9px);
+  --u-mp-strip: calc(var(--u-tap) + 8px);
+  --u-mp-dock: calc(var(--u-tap) * 2 + 33px);
+  --u-mp-foot: 4px;
+  /* Sized to the view it shows (ModelPicker.tsx sets --u-mp-rows): a search grows it to its results, up to the longest
+     view, and never shrinks it as the words narrow them, so nothing jumps while filtering; cleared, the view's again. */
+  --u-mp-h: calc(var(--u-mp-find) + var(--u-mp-strip) + var(--u-mp-rows, 6) * var(--u-row) + var(--u-mp-foot) + var(--u-mp-dock));
+}
+.u-mp {
+  position: fixed;
+  inset: auto;
+  width: min(344px, calc(100vw - 16px));
+  /* Never past the room its placement leaves (app.css `--u-pop-room`): a chip at the middle of a short window (an
+     iPad on its side, a laptop) has no 560px above or below it, and the box would run off the screen with its dock.
+     The list gives up the rows down to two (`.u-mp-in`); search, strip and dock keep theirs. */
+  height: min(560px, var(--u-pop-room, calc(var(--app-h, 100dvh) - 16px)), var(--u-mp-h));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-surf);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  box-shadow: var(--u-shadow-float); /* taste-skill-ignore: the popover floats over the page, as the kit's menu does */
+  overflow: hidden;
+}
+.u-mp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  /* The library's sheet dims the page with this: the kit's scrim, not its own black. */
+  --sheet-backdrop: var(--u-scrim);
+}
+.u-mp > .u-mp-in {
+  min-height: 0;
+}
+/* The phone: the library's popover presented as a sheet from the foot (spec 5.4: the kit's bottom sheet). Its head
+   (the grab, "Model" and Close) takes 52px over the four parts; the foot keeps the larger of 12 and the safe area.
+   The library places it: under the screen inside its own scroll-snap viewport (inline `top`), then snapped up into
+   view. Nothing here sets its inset or transform, which would pin it inside that taller viewport and lift it off the
+   foot (the title cut at the screen's top). The box that takes the focus as it opens draws no ring. */
+.u-mp.u-mp-sheet,
+.u-mp[data-presentation="sheet"] {
+  --u-mp-foot: 0px;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: 100%;
+  max-width: none;
+  /* Never taller than what the keyboard leaves (`--app-h`, shell/viewport.ts), its search and first rows in sight; the
+     safe area under it is gone with the keys up (`--u-safe-b`: 0 under `data-u-kb`). */
+  height: min(86dvh, calc(var(--app-h, 100dvh) - var(--_sheet-gap)), calc(var(--u-mp-h) + 64px + max(12px, var(--u-safe-b))));
+  /* Head, search, strip, rows and dock clear a sideways phone's notch or camera (physical sides: the hardware's,
+     whatever the page's direction; 0 upright, so nothing moves on a phone held up). The grab stays centred. */
+  padding-right: var(--u-safe-r, 0px);
+  padding-left: var(--u-safe-l, 0px);
+  /* As every sheet from the foot (unified.css `--_sheet-*`): its top corners and, in Dark, its top edge's hairline. */
+  border-radius: var(--_sheet-r) var(--_sheet-r) 0 0;
+  background: var(--u-panel);
+  box-shadow: var(--_sheet-edge), var(--u-shadow-window);
+  /* A sheet stands on the panel, not floating on the page: its controls take the panel's context (as `.u-on-panel`
+     gives it), or a chosen view, a bar's track and the dock's switch would be the panel's colour on the panel. */
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+}
+/* The library stands the sheet's host on the keys with its own reading (`--keyboard-inset`, written on the host by
+   @ui-sdk/core keyboard.js), from the window's height and the visual viewport alone. Where the window is as short as
+   the visual viewport (an iOS home-screen app) or the keys are the native app's (`keyboard.onInset`), it reads 0 while
+   the keys cover 336px. The shell's own reading (`--kb`) is the same wherever the library's is right (Safari, Android:
+   both are what the keys cover below the visual viewport) and right where it is not, so the host reads that instead:
+   one lift, never two, for either of the library's drivers (both place the host by this property). Where the library
+   does not slide the host to it, the shell does (shell/viewport.ts `PICKER`). The host is the library's popover, named
+   as such: with the keys up no other element is a candidate for the `:has()`. An iPad's Shortcuts Bar alone
+   (`data-u-kb-bar`) is read the same way: the sheet stands on the bar, not under it. A host the library marks as on
+   the keys on the web (`[data-keyboard]`) keeps its own reading, written at once on every jump (a second one too):
+   the shell's, a frame later, held it where the keys were while the library saw no move to slide. Under the native
+   app's keys or bar (`native`) the shell's is read whatever WebKit has the library mark. That split is the pointer
+   driver's alone: the scroll-snap driver's sheet (a finger's) is sized from `--app-h` a frame later, so its host keeps
+   the shell's reading under the keys or a bar, as it always has. */
+html:is([data-u-kb], [data-u-kb-bar]) [popover]:has(> .u-mp.u-mp-sheet:not([data-driver="pointer"]), > .u-mp[data-presentation="sheet"]:not([data-driver="pointer"])),
+html:is([data-u-kb], [data-u-kb-bar]) [popover]:not([data-keyboard]):has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]),
+html:is([data-u-kb="native"], [data-u-kb-bar="native"]) [popover]:has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]) {
+  --keyboard-inset: var(--kb, 0px) !important;
+}
+/* Under the pointer driver in a host the library marks on the web, sized from that host and the library's own reading
+   of the visual viewport (`--visual-viewport-height`, written with its inset), so it is at its new size as the library
+   measures it for its slide, the keys growing or shrinking: never a frame later from `--app-h`, which the driver sprang
+   to on top of the slide. The scroll-snap driver places the sheet in its own viewport, and is left as it is. */
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard] > .u-mp.u-mp-sheet[data-driver="pointer"],
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard] > .u-mp[data-presentation="sheet"][data-driver="pointer"] {
+  height: min(
+    86dvh,
+    calc(100% - var(--_sheet-gap)),
+    calc(var(--visual-viewport-height, 100dvh) - var(--_sheet-gap)),
+    calc(var(--u-mp-h) + 64px + max(12px, var(--u-safe-b)))
+  );
+}
+.u-mp.u-mp-sheet:focus-visible,
+.u-mp[data-presentation="sheet"]:focus-visible {
+  outline: 0;
+}
+/* Two classes more than the kit's own ring (unified.css, `:is(.u-page, .u-sheet, .u-menu, .u-kit) :focus-visible`), which
+   reaches the box when its page is a kit page and would otherwise win on order. */
+.u-mp.u-kit:focus-visible,
+.u-mp.u-kit:focus {
+  outline: 0;
+}
+.u-mp-sheet-h {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 52px;
+  padding: 12px 4px 0 16px;
+}
+.u-mp-sheet-h::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--_sheet-grab);
+}
+.u-mp-sheet-h > h2 {
+  margin: 0;
+  font: var(--u-t-title);
+}
+/* The list takes what search, strip and dock leave, and never less than two rows, or the view's own one or none (a
+   search never shrinks the box below the view it was opened on, ModelPicker.tsx `size`, so the floor never adds a
+   blank band to a short result). In a room shorter than that (a laptop's short window, an iPad on its side with the
+   keys up) the whole panel scrolls inside the box instead, so the dock is always in reach, never cut off below the
+   box's edge. Wherever the room holds two rows it never scrolls: the list scrolls on its own, the dock stays at the
+   foot. It never scrolls sideways. */
+.u-mp-in {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(calc(min(2, var(--u-mp-rows, 2)) * var(--u-row) + var(--u-mp-foot)), 1fr) auto;
+  min-height: 0;
+  height: 100%;
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* The sheet's foot (12, or the home indicator) is inside what scrolls: in a short room the rows and the dock run to the
+   screen's edge, never cut above a blank strip; scrolled to the end, the dock still stands clear of it. */
+.u-mp.u-mp-sheet > .u-mp-in,
+.u-mp[data-presentation="sheet"] > .u-mp-in {
+  padding-bottom: max(12px, var(--u-safe-b));
+}
+
+/* ---- search ------------------------------------------------------------------------------------------------------- */
+.u-mp-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--u-mp-find);
+  padding: 0 11px;
+  border-bottom: 1px solid var(--u-rule);
+  color: var(--u-text-2);
+}
+.u-mp-find:focus-within {
+  color: var(--u-text);
+}
+/* Two classes: typed text keeps the text's colour inside the kit's sheet too, with or without the focus. */
+.u-mp-in .u-mp-q {
+  flex: 1;
+  min-width: 0;
+  height: var(--u-tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+/* The caret and the magnifier's colour say where the focus is: a ring round a field with no box would only be noise. */
+.u-mp-in .u-mp-q:focus-visible {
+  outline: 0;
+}
+.u-mp-q::placeholder {
+  color: var(--u-text-2);
+  opacity: 1;
+}
+.u-mp-q::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* ---- the strip ---------------------------------------------------------------------------------------------------- */
+.u-mp-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--u-mp-strip);
+  padding: 0 4px;
+}
+.u-mp-views {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.u-mp-in .u-mp-view,
+.u-mp-in .u-mp-add {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--u-tap);
+  height: var(--u-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+  transition:
+    background var(--u-fast) var(--u-ease-out),
+    color var(--u-fast) var(--u-ease-out);
+}
+.u-mp-in .u-mp-view[aria-checked="true"] {
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.u-mp-view[aria-checked="true"] .u-mp-st {
+  fill: currentColor;
+}
+/* While there is text the search looks across every harness: the filter is set aside. */
+.u-mp-strip.u-mp-aside .u-mp-view[aria-checked="true"] {
+  background: none;
+  color: var(--u-text-2);
+}
+.u-mp-strip.u-mp-aside .u-mp-view[aria-checked="true"] .u-mp-st {
+  fill: none;
+}
+@media (hover: hover) {
+  .u-mp-in .u-mp-view:hover,
+  .u-mp-in .u-mp-add:hover {
+    color: var(--u-text);
+  }
+  .u-mp-in .u-mp-add:hover {
+    background: var(--u-step);
+  }
+}
+.u-mp-in .u-mp-view:focus-visible,
+.u-mp-in .u-mp-add:focus-visible,
+.u-mp-in .u-mp-h:focus-visible {
+  outline-offset: -2px;
+}
+
+/* A harness's mark: a filled drawing in the text's own colour. */
+.u-mp-mk {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--u-ic);
+  height: var(--u-ic);
+  fill: currentColor;
+  stroke: none;
+}
+.u-mp-mk > :is(svg, img) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  vertical-align: 0;
+  color: inherit;
+}
+.u-mp-mk.s {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---- the list ----------------------------------------------------------------------------------------------------- */
+.u-mp-list {
+  min-height: 0;
+  padding: 0 4px var(--u-mp-foot);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* The panel scrolls whole (a room too short for two rows and the dock): its bar is the only one, and the list hands
+   the scroll on at its ends, so a finger on the rows reaches the dock. The panel still keeps it from the page. */
+.u-mp-in[data-short] > .u-mp-list {
+  scrollbar-width: none;
+  overscroll-behavior: auto;
+}
+.u-mp-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--u-row);
+  border-radius: var(--u-r-pill);
+  cursor: pointer;
+}
+.u-mp-pick {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 8px 0 7px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+.u-mp-pick > .u-mp-mk,
+.u-mp-pick > .u-mp-gap {
+  margin-inline-end: 8px;
+  color: var(--u-text-2);
+}
+.u-mp-gap {
+  flex: none;
+  width: var(--u-ic);
+}
+.u-mp-n {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-mp-ck {
+  margin-inline-start: 4px;
+}
+.u-mp-p {
+  flex: 0 100 auto;
+  min-width: 0;
+  margin-inline-start: 6px;
+  overflow: hidden;
+  color: var(--u-text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-mp-end {
+  display: flex;
+  align-items: center;
+  flex: none;
+  align-self: stretch;
+}
+.u-mp-state {
+  padding-inline-end: 4px;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.u-mp-state.u-mp-quiet {
+  color: var(--u-text-2);
+}
+.u-mp-eff {
+  padding-inline-end: 6px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+.u-mp-bars {
+  display: flex;
+  align-self: stretch;
+  margin-inline-end: 8px;
+}
+.u-mp-bar {
+  position: relative;
+  align-self: stretch;
+  width: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.u-mp-bar::before {
+  content: "";
+  position: absolute;
+  bottom: calc(50% - 7px);
+  inset-inline-start: 2px;
+  width: 4px;
+  height: var(--u-mp-bh, 10px);
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 24%, transparent);
+  transition: background var(--u-fast) var(--u-ease-out);
+}
+.u-mp-bar.u-mp-lit::before {
+  background: var(--u-text);
+}
+.u-mp-in .u-mp-star {
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: stretch;
+  width: var(--u-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.u-mp-star[aria-pressed="true"] .u-ic {
+  fill: currentColor;
+}
+@media (hover: hover) {
+  .u-mp-in .u-mp-star:hover {
+    color: var(--u-text);
+  }
+}
+.u-mp-none:empty {
+  display: none;
+}
+.u-mp-none {
+  display: flex;
+  align-items: center;
+  min-height: var(--u-row);
+  margin: 0;
+  padding: 6px 7px;
+  color: var(--u-text-2);
+  overflow-wrap: anywhere;
+}
+
+/* Under a pointer: the effort's name, the bars and the star wait for the pointer or the keyboard's focus. */
+html[data-u-at="desk"] .u-mp-row .u-mp-eff,
+html[data-u-at="desk"] .u-mp-row .u-mp-bars {
+  display: none;
+}
+html[data-u-at="desk"] .u-mp-star[aria-pressed="false"] {
+  visibility: hidden;
+}
+html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) {
+  background: var(--u-step);
+}
+html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) .u-mp-eff {
+  display: block;
+}
+html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) .u-mp-bars {
+  display: flex;
+}
+html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) .u-mp-star {
+  visibility: visible;
+}
+/* A finger on the desktop frame has no hover: the star is always there, the dock sets the effort. */
+@media (hover: none) {
+  html[data-u-at="desk"] .u-mp-star[aria-pressed="false"] {
+    visibility: visible;
+  }
+}
+
+/* ---- the dock ----------------------------------------------------------------------------------------------------- */
+.u-mp-dock[hidden] {
+  display: none;
+}
+.u-mp-dock {
+  padding: 4px 11px 10px;
+  border-top: 1px solid var(--u-rule);
+}
+.u-mp-dock-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--u-tap);
+}
+.u-mp-dock-n {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.u-mp-dock-n > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The harness switch: a target of the control's own height, a small circle painted in it. Its last circle ends where
+   the track ends. */
+.u-mp-hs {
+  display: flex;
+  flex: none;
+  margin-inline-end: calc((28px - var(--u-tap)) / 2);
+}
+.u-mp-in .u-mp-h {
+  display: grid;
+  place-items: center;
+  width: var(--u-tap);
+  height: var(--u-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.u-mp-h .u-mp-mk {
+  box-sizing: content-box;
+  padding: 6px;
+  border-radius: var(--u-r-pill);
+  transition: background var(--u-fast) var(--u-ease-out);
+}
+.u-mp-in .u-mp-h[aria-checked="true"] {
+  color: var(--u-text);
+}
+.u-mp-h[aria-checked="true"] .u-mp-mk {
+  background: var(--u-step);
+}
+@media (hover: hover) {
+  .u-mp-in .u-mp-h:hover {
+    color: var(--u-text);
+  }
+}
+
+/* The slider. --u-mp-n: the stops less one; --u-mp-i: the chosen stop; --u-mp-k: a dot's or a name's own stop. */
+.u-mp-sl {
+  --u-mp-th: calc(var(--u-tap) - 8px);
+  --u-mp-tw: calc(var(--u-mp-th) + 8px);
+  --u-mp-pad: calc(var(--u-mp-tw) / 2 + 2px);
+  --u-mp-at: calc(var(--u-mp-pad) + (100% - 2 * var(--u-mp-pad)) * var(--u-mp-i, 0) / var(--u-mp-n, 1));
+  position: relative;
+  display: block;
+  height: var(--u-tap);
+  border-radius: var(--u-r-pill);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.u-mp-sl.u-mp-drag {
+  --u-mp-at: var(--u-mp-x);
+}
+.u-mp-in .u-mp-sl:focus-visible {
+  outline-offset: 0;
+}
+.u-mp-track {
+  position: absolute;
+  inset-inline: 0;
+  top: calc((var(--u-tap) - var(--u-mp-th)) / 2);
+  height: var(--u-mp-th);
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  overflow: hidden;
+}
+.u-mp-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--u-mp-at) + var(--u-mp-pad));
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) var(--u-mp-sh, 16%), transparent);
+  transition:
+    width var(--u-move) var(--u-ease),
+    background var(--u-move) var(--u-ease);
+}
+.u-mp-dot {
+  position: absolute;
+  top: calc(50% - 2px);
+  inset-inline-start: calc(var(--u-mp-pad) + (100% - 2 * var(--u-mp-pad)) * var(--u-mp-k, 0) / var(--u-mp-n, 1) - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 40%, transparent);
+}
+.u-mp-thumb {
+  position: absolute;
+  top: calc((var(--u-tap) - var(--u-mp-th)) / 2 + 2px);
+  inset-inline-start: calc(var(--u-mp-at) - var(--u-mp-tw) / 2);
+  width: var(--u-mp-tw);
+  height: calc(var(--u-mp-th) - 4px);
+  border-radius: var(--u-r-pill);
+  background: var(--u-button);
+  transition: inset-inline-start var(--u-move) var(--u-ease);
+}
+.u-mp-sl.u-mp-drag .u-mp-thumb,
+.u-mp-sl.u-mp-drag .u-mp-fill {
+  transition: none;
+}
+.u-mp-sl.u-mp-off .u-mp-thumb,
+.u-mp-sl.u-mp-off .u-mp-fill {
+  display: none;
+}
+.u-mp-stops {
+  position: relative;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  --u-mp-th: calc(var(--u-tap) - 8px);
+  --u-mp-pad: calc((var(--u-mp-th) + 8px) / 2 + 2px);
+}
+.u-mp-stop {
+  position: absolute;
+  top: 0;
+  inset-inline-start: calc(var(--u-mp-pad) + (100% - 2 * var(--u-mp-pad)) * var(--u-mp-k, 0) / var(--u-mp-n, 1));
+  transform: translateX(-50%);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.u-mp-stop.u-mp-on {
+  color: var(--u-text);
+  font-weight: 600;
+}
+/* A crowded ladder's name that would touch its neighbour yields (ModelPicker.tsx `fit`, `stopNamesShown`): its dot stays
+   and still takes a press; the chosen stop and the two ends are always named. */
+.u-mp-stop.u-mp-hide {
+  visibility: hidden;
+}
+
+/* The speed control (Option A, owner sign-off): under the slider, full width, one segment per speed the model is
+   offered at (Standard first). Only a model offered at more than one speed has it, and only then does the box keep its
+   row (ModelPicker.tsx `DOCK_ROOM`: one tap and the gap of 8); a Standard-only model adds 0px. The track is a tone step,
+   no border, no shadow; the chosen segment is the slider fill's own ink and the chosen stop's 600, drawn from the text,
+   so it reads the same on a popover and on the sheet (which swaps the surface and the step). */
+.u-mp-spd {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: var(--u-tap);
+  margin-top: 8px;
+  padding: 2px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+.u-mp-in .u-mp-spd-o {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--u-fast) var(--u-ease-out),
+    color var(--u-fast) var(--u-ease-out);
+}
+.u-mp-spd-o > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Three choices share the row by their words, not in equal thirds: on a 320px phone "Ultra Fast" with its two bolts
+   needs more than a third, and takes it from the shorter "Fast" (the room left is shared out evenly). Two choices
+   stay half and half. */
+.u-mp-in .u-mp-spd:has(> :nth-child(3)) > .u-mp-spd-o {
+  flex: 1 1 auto;
+  padding: 0 8px;
+}
+.u-mp-in .u-mp-spd-o[aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 16%, transparent);
+  color: var(--u-text);
+  font-weight: 600;
+}
+.u-mp-spd-o > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+.u-mp-spd-o > svg.u-mp-2,
+.u-mp-chip-s > svg.u-mp-2 {
+  width: 21px;
+}
+@media (hover: hover) {
+  .u-mp-in .u-mp-spd-o:hover {
+    color: var(--u-text);
+  }
+}
+/* A finger's target is the whole row (Slice 2 audit): the track's 2px inset is part of each segment's hit box, so every
+   segment takes a press over the full tap height (>= 44x44 on a coarse pointer), and the two segments meet with no dead
+   gap between them. Only the painted pill stays inset. */
+.u-mp-in .u-mp-spd-o::after {
+  content: "";
+  position: absolute;
+  inset: -2px -1px;
+}
+.u-mp-in .u-mp-spd-o:first-child::after {
+  inset-inline-start: -2px;
+}
+.u-mp-in .u-mp-spd-o:last-child::after {
+  inset-inline-end: -2px;
+}
+/* Under a finger each choice is itself a whole --u-tap high (44px, WCAG 2.5.5), as the kit's `.u-seg` (unified.css):
+   what measures as the target is the choice's own box, so the track grows 4px round it, and the box keeps those 4px
+   for it (`--u-mp-spd-extra`, ModelPicker.tsx `DOCK_ROOM`). A mouse keeps the tap-high track. */
+html[data-u-at="phone"] .u-mp,
+html:not([data-u-at]) .phn .u-mp {
+  --u-mp-spd-extra: 4px;
+}
+html[data-u-at="phone"] .u-mp-spd,
+html:not([data-u-at]) .phn .u-mp-spd {
+  height: calc(var(--u-tap) + 4px);
+}
+html[data-u-at="phone"] .u-mp-in .u-mp-spd-o,
+html:not([data-u-at]) .phn .u-mp-in .u-mp-spd-o {
+  height: var(--u-tap);
+}
+@media (pointer: coarse) {
+  .u-mp {
+    --u-mp-spd-extra: 4px;
+  }
+  .u-mp-spd {
+    height: calc(var(--u-tap) + 4px);
+  }
+  .u-mp-in .u-mp-spd-o {
+    height: var(--u-tap);
+  }
+}
+
+/* ---- the phone: a thumb's measures, the gutter of 16 --------------------------------------------------------------- */
+html[data-u-at="phone"] .u-mp-find {
+  gap: 12px;
+  padding: 0 16px;
+}
+html[data-u-at="phone"] .u-mp-q {
+  font: 500 16px/22px var(--u-sans);
+}
+html[data-u-at="phone"] .u-mp-strip {
+  padding: 0 4px 0 16px;
+}
+html[data-u-at="phone"] .u-mp-list {
+  padding: 0;
+}
+html[data-u-at="phone"] .u-mp-row {
+  padding-inline-end: 4px;
+  border-radius: 0;
+}
+html[data-u-at="phone"] .u-mp-row:active {
+  background: var(--u-step);
+}
+html[data-u-at="phone"] .u-mp-pick {
+  padding: 0 8px 0 16px;
+}
+html[data-u-at="phone"] .u-mp-pick > .u-mp-mk,
+html[data-u-at="phone"] .u-mp-pick > .u-mp-gap {
+  margin-inline-end: 12px;
+}
+html[data-u-at="phone"] .u-mp-state {
+  padding-inline-end: 8px;
+}
+html[data-u-at="phone"] .u-mp-none {
+  padding: 6px 16px;
+}
+html[data-u-at="phone"] .u-mp-dock {
+  padding: 4px 16px 10px;
+}
+html[data-u-at="phone"] .u-mp-sl,
+html[data-u-at="phone"] .u-mp-stops {
+  --u-mp-th: calc(var(--u-tap) - 12px);
+}
+
+/* ---- the chip that opens it ---------------------------------------------------------------------------------------- */
+/* `.u-mp-place`: where a thread runs, its own chip beside the model's (thread/Picker.tsx), drawn the same. */
+.u-btn:is(.u-mp-chip, .u-mp-place) {
+  gap: 6px;
+  /* In a row of chips (a composer's bar: the model, then where it runs) it gives way before the row overflows: its
+     name ellipsizes, its mark, effort and chevron stay. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 10px 6px;
+  /* Squeezed, what gives way is at the end (the name's ellipsis), never both ends of a centred row. */
+  justify-content: flex-start;
+}
+/* The model chip: the harness's mark and the effort's word in the second colour (spec 5.4), the name the one part
+   that gives way, with an ellipsis. */
+.u-mp-chip .u-mp-mk {
+  color: var(--u-text-2);
+}
+.u-mp-chip-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-mp-chip-e {
+  flex: none;
+  color: var(--u-text-2);
+}
+/* Places' own part shares the class `plc` that the place chip keeps: its grid never reaches the chip. */
+.u-btn.u-mp-place {
+  display: inline-flex;
+}
+.u-mp-place-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* How many cloud sandboxes stand behind the one named (thread/FailoverBadge.tsx): a flat step of the text over whatever
+   it sits on, no line round it. Its words are a step firmer than the second colour, which that fill would take under
+   4.5:1 on a control and on what floats. */
+.u-mp-place-b {
+  display: inline-block;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 8%, transparent);
+  color: color-mix(in srgb, var(--u-text) 25%, var(--u-text-2));
+  font: 500 11px/18px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  /* The face's own space is under 3px at this size: the count and its word would read as one ("+3failovers"). */
+  word-spacing: 1.5px;
+  white-space: nowrap;
+  /* The count, then its word, whatever the page's direction: right to left would say "failovers 3+". */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+/* Which they are, in order, on a line of its own under the name, a step smaller than it: each breaks to the next line
+   with its arrow, which the face draws low and is lifted to the middle of the small letters. */
+.u-mp-order {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 5px;
+  min-width: 0;
+  font: var(--u-t-small);
+  /* First to last left to right on any page, as its arrows point; its lines keep the page's start edge. */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.u-mp-order:is([dir=rtl],[dir=rtl] *) {
+  justify-content: flex-end;
+}
+.u-mp-order > span {
+  display: inline-flex;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.u-mp-order > span > span {
+  flex: none;
+  translate: 0 -0.07em;
+}
+.u-mp-place > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.u-mp-chip > .u-mp-mk,
+.u-mp-chip > .u-mp-chip-e,
+.u-mp-chip > .u-mp-chip-s,
+.u-mp-chip > .u-ic {
+  flex: none;
+}
+/* A speed faster than Standard on the chip: a bolt (Fast) or two (Ultra Fast) and the word, in the effort's second
+   colour. Standard adds nothing. On a narrow choice line the word leaves with the effort's (picker-rows.css
+   `data-pk-fit`); the bolts stay, so the tier still reads. */
+.u-mp-chip-s {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--u-text-2);
+}
+.u-mp-chip-s > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+/* Locked (Thread Mobility: an Isolated VM's thread, a contact's conversation): the lock first, the name after, no
+   chevron; padded evenly, as a chip with its mark at the start. */
+.u-btn.u-mp-place.pkc-lock {
+  padding-inline: 8px 10px;
+}
+/* Squeezed, the pill clips what it holds rather than painting past its own edge. */
+.u-btn:is(.u-mp-chip, .u-mp-place) {
+  overflow: hidden;
+  min-width: calc(var(--u-tap) + 8px);
+}
+/* A choice the screen waits on says so until a model is chosen (the chip's fault option), as the kit's select does. */
+.u-mp-chip.u-mp-fault > .u-mp-chip-n {
+  color: var(--u-fault);
+}
+.u-mp-chip > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .u-btn:is(.u-mp-chip, .u-mp-place) {
+  padding-inline: 14px 10px;
+}
+/* Locked it ends in its name, not a chevron: its own even padding there too, the phone's 4px wider each side. */
+html[data-u-at="phone"] .u-btn.u-mp-place.pkc-lock {
+  padding-inline: 12px 14px;
+}
+

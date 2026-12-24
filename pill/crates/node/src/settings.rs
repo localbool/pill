@@ -1,0 +1,5064 @@
+//! What the node writes before a run.
+//!
+//! Each harness reads its settings in its own way: some from variables
+//! in its environment, some from a file in its own folder. The node knows
+//! none of them by name. The hub sends one table for each harness, as data,
+//! and the node fills in the places it marks:
+//!
+//! - `{address}`: the one address for model requests;
+//! - `{token}`: the thread's token, the harness's key for those requests;
+//! - `{model}`: the thread's model, or the harness's `default`;
+//! - `{models.<name>}`: one of the harness's model names;
+//! - `{model_format}`: the request format the thread's model is served in
+//!   (`messages`, `responses`, `chat`, `gemini`), as the hub says
+//!   (`Settings::model_formats`); `messages` where it says none;
+//! - `{model_provider}`: the provider pill's harness settings name the
+//!   gateway under for that format: `pill-google` for `gemini`,
+//!   `pill-openai` for `responses`, `pill-chat` for `chat` (OpenAI's chat
+//!   completions), else `pill`. A harness that speaks
+//!   more than one format (OpenCode) is pointed at the right one with it;
+//! - `{api_models}`: on an API provider, the names of the models it serves
+//!   (`StartTurn::api_models`), comma-separated: each trimmed, none blank or
+//!   with a comma in it, none twice, in the order given, and the run's model
+//!   among them (first) where it is not; the run's model alone where the hub
+//!   sent none. Antigravity is told its gateway fleet with it;
+//! - `{tools_at}`, `{tools_key}`: where the node's own tool server listens
+//!   and the key that names the run's thread to it (a variable's alone);
+//!   empty for a run with no thread of its own;
+//! - `{mcp_servers}`: this node's MCP servers, as the `mcpServers` object
+//!   harnesses read (`{"name": {"command": .., "args": [..]}}`, or
+//!   `{"type": "http", "url": ..}` for an https address);
+//! - `{skills}`: always `[]` now: the hub keeps the skills, laid out in a
+//!   thread's working folder for each turn (`crate::skill_sync`), and a
+//!   node's own (the deprecated `node.set_skills`) reach no run;
+//! - `{home}`: the harness's own folder inside the node's
+//!   (`<data>/homes/<harness>`), and `{data}`: the node's folder.
+//!
+//! A body that begins with `{verbatim}` ([`pill_proto::wire::VERBATIM`]) is
+//! written as it is after it, with nothing filled in: a program's source the
+//! hub ships as a file (Pi's extension), whose own braces are its own.
+//!
+//! Every file is written in the node's folder, under `{home}`: never in the
+//! person's home folder ([`harness_tools::Paths`]). A harness is told where
+//! its home is by the variables of its settings' `home`, which every run
+//! gets. `HOME` itself is left as it is on macOS, where the person's
+//! Keychain is reached through it.
+//!
+//! Every run's process is also given `PILL_MCP_SERVERS` holding the same,
+//! when the node has any, but one in an Isolated VM. A node's MCP servers
+//! are its own: the hub sends each node only its own.
+//!
+//! Those reach a harness where its settings say it reads them
+//! ([`HarnessSettings::tools`]): the servers merged into its own file, in
+//! its own shape, and the skills linked into its own folder
+//! ([`harness_tools`]). Claude Code's go with each run instead
+//! ([`harness_tools::global_tool_servers`]).
+//!
+//! A variable goes to one thread's process, so it may hold the token. A file
+//! is shared by every thread of the harness on the node, so it may not.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use pill_proto::wire::{HarnessSettings, Settings, SettingsFile, VERBATIM};
+use serde_json::{json, Map, Value};
+
+pub use crate::grants::RunAuth;
+use crate::harness_tools::{self, Paths, Target};
+
+#[cfg(any(windows, test))]
+pub(crate) mod mode_links;
+
+/// This node's MCP servers that are on, as the `mcpServers` object. A
+/// command line is split as a shell would; one that cannot be read is left
+/// out.
+pub fn mcp_servers(settings: &Settings) -> Value {
+    let mut servers = Map::new();
+    for (name, target) in harness_tools::targets(settings) {
+        let entry = match target {
+            Target::Address(url) => json!({ "type": "http", "url": url }),
+            Target::Command { command, args } => json!({ "command": command, "args": args }),
+        };
+        servers.insert(name, entry);
+    }
+    Value::Object(servers)
+}
+
+/// What `{skills}` is filled with: none. The hub keeps the skills (Slice
+/// 2), laid out for each turn in the thread's working folder; the node's
+/// own (`Settings::skills`, from the deprecated `node.set_skills`) are
+/// never written where a harness reads them, nor named to a run.
+pub fn skills(_settings: &Settings) -> Value {
+    Value::Array(Vec::new())
+}
+
+/// What the tool places are filled with.
+struct Tools {
+    mcp_servers: String,
+    skills: String,
+}
+
+impl Tools {
+    fn of(settings: &Settings) -> Tools {
+        Tools { mcp_servers: mcp_servers(settings).to_string(), skills: skills(settings).to_string() }
+    }
+}
+
+/// Check a table of settings before it is taken.
+pub fn check(settings: &Settings) -> Result<(), String> {
+    for harness in &settings.harnesses {
+        if harness.harness.trim().is_empty() {
+            return Err("a harness's settings have no harness name".into());
+        }
+        for file in &harness.files {
+            // A body written as it is holds no name of ours: its `{token}` is its own.
+            let filled = !file.body.starts_with(VERBATIM) && file.body.contains("{token}");
+            if filled || file.path.contains("{token}") {
+                return Err(format!(
+                    "the file {} of {} holds the thread's token: a file is shared by every thread, only a variable may hold it",
+                    file.path, harness.harness
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The node's knob for the engine's regular idle cap: how many threads'
+/// agents stay warm between turns at once, the least recently used one
+/// ended past it (its next message resumes its harness session). `0` lifts
+/// the cap. Unset, the engine's default by the host's memory: 4 up to
+/// 10 GiB, 10 up to 20 GiB, 16 up to 40 GiB, else 24 (8 when unknown).
+pub const ENV_MAX_IDLE_SESSIONS: &str = "PILL_NODE_MAX_IDLE_SESSIONS";
+/// The node's knob for the engine's pinned pool (the owner's assistant,
+/// channel threads), apart from the regular cap. `0` lifts it. Unset, the
+/// engine's default (4), or lifted when the regular cap is
+/// (`PILL_NODE_MAX_IDLE_SESSIONS=0`): a node that lifts the regular cap
+/// never caps its pinned threads tighter.
+pub const ENV_MAX_IDLE_PINNED_SESSIONS: &str = "PILL_NODE_MAX_IDLE_PINNED_SESSIONS";
+/// The node's knob for how long a background thread's agent stays warm
+/// after its turn ends, in milliseconds. Background is the hub's `Low` idle
+/// priority (`Thread::idle_priority`): workers, helpers, hidden hub
+/// threads, archived threads, unlisted routine runs, and agent-opened
+/// discussions the member has not taken up. `0` gives it the regular
+/// window. Unset, the engine's default (60 s). A turn the engine only
+/// guessed had ended (no harness turn end yet) keeps the regular window.
+pub const ENV_BACKGROUND_IDLE_MS: &str = "PILL_NODE_BACKGROUND_IDLE_MS";
+
+/// The engine variables the bounds are said in.
+const ENGINE_IDLE_MS: &str = "ZERON_SESSION_IDLE_MS";
+const ENGINE_MAX_IDLE_SESSIONS: &str = "ZERON_MAX_IDLE_SESSIONS";
+const ENGINE_MAX_IDLE_PINNED_SESSIONS: &str = "ZERON_MAX_IDLE_PINNED_SESSIONS";
+const ENGINE_BACKGROUND_IDLE_MS: &str = "ZERON_BACKGROUND_SESSION_IDLE_MS";
+
+/// The bounds on the engine's warm-process pool: how many idle threads keep
+/// their agent's processes (a `claude`, its MCP servers) between turns, and
+/// for how long. A thread with a turn running, background work, a wait or a
+/// queued message is never ended by them; an ended one resumes its harness
+/// session on its next message. Each bound left `None` is the engine's own
+/// default (a regular window of 10 minutes; 4 to 24 regular threads warm by
+/// the host's memory, and 4 pinned; 60 s for a background thread).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleBounds {
+    /// How long an idle thread keeps its processes (the hub's
+    /// [`Settings::idle_ms`]).
+    pub idle_ms: Option<u64>,
+    /// [`ENV_MAX_IDLE_SESSIONS`].
+    pub max_idle_sessions: Option<u64>,
+    /// [`ENV_MAX_IDLE_PINNED_SESSIONS`].
+    pub max_idle_pinned_sessions: Option<u64>,
+    /// [`ENV_BACKGROUND_IDLE_MS`].
+    pub background_idle_ms: Option<u64>,
+}
+
+impl IdleBounds {
+    /// The bounds from the hub's idle window and the node's knobs, read
+    /// through `env`. A knob that is not a whole number is left unset (the
+    /// engine's default, or an engine variable the node was started with),
+    /// silently: this runs before the node's logging starts.
+    pub fn resolve(idle_ms: Option<u64>, env: impl Fn(&str) -> Option<String>) -> IdleBounds {
+        let number = |name: &str| env(name).and_then(|value| value.trim().parse::<u64>().ok());
+        IdleBounds {
+            idle_ms,
+            max_idle_sessions: number(ENV_MAX_IDLE_SESSIONS),
+            max_idle_pinned_sessions: number(ENV_MAX_IDLE_PINNED_SESSIONS),
+            background_idle_ms: number(ENV_BACKGROUND_IDLE_MS),
+        }
+    }
+
+    /// The engine's idle window variable and its value: `None` clears it
+    /// (the engine's default window).
+    pub fn idle_var(&self) -> (&'static str, Option<String>) {
+        (ENGINE_IDLE_MS, self.idle_ms.map(|ms| ms.to_string()))
+    }
+
+    /// The engine variables the node's knobs set, those that are set: the
+    /// rest are left as the node's process has them.
+    pub fn engine_vars(&self) -> Vec<(&'static str, String)> {
+        [
+            (ENGINE_MAX_IDLE_SESSIONS, self.max_idle_sessions),
+            (ENGINE_MAX_IDLE_PINNED_SESSIONS, self.max_idle_pinned_sessions),
+            (ENGINE_BACKGROUND_IDLE_MS, self.background_idle_ms),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value.to_string())))
+        .collect()
+    }
+}
+
+pub fn for_harness<'a>(settings: &'a Settings, harness: &str) -> Option<&'a HarnessSettings> {
+    settings.harnesses.iter().find(|entry| entry.harness == harness)
+}
+
+/// The model a run uses: the thread's, or the harness's default.
+pub fn model_for(harness: &HarnessSettings, thread_model: Option<&str>) -> Option<String> {
+    thread_model
+        .filter(|model| !model.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| harness.models.get("default").cloned())
+}
+
+/// The model a run names to the engine (`model_in_run`): the run's model,
+/// as the harness's settings name it there (`model_in_run_as`, `{model}`
+/// the model).
+pub fn model_in_run(harness: &HarnessSettings, thread_model: Option<&str>) -> Option<String> {
+    let model = model_for(harness, thread_model)?;
+    Some(match harness.model_in_run_as.as_deref().filter(|named| named.contains("{model}")) {
+        Some(named) => named.replace("{model}", &model),
+        None => model,
+    })
+}
+
+/// The format a model is served in, as the hub says: `messages` where it
+/// says none.
+pub fn format_of<'a>(settings: &'a Settings, model: Option<&str>) -> &'a str {
+    model.and_then(|model| settings.model_formats.get(model)).map(String::as_str).filter(|f| !f.trim().is_empty()).unwrap_or("messages")
+}
+
+/// What a run of `harness` for a thread on `thread_model` is told at its
+/// start of the wire the gateway serves its model in ([`format_of`] of the
+/// run's model, [`model_for`]): the same for the same wire however it is
+/// written, another once the hub serves the model in another, or the
+/// thread moves to a model served in another.
+pub fn wire_fingerprint(settings: &Settings, harness: &HarnessSettings, thread_model: Option<&str>) -> String {
+    let model = model_for(harness, thread_model);
+    format!("pill-gateway-format:{}", canonical_format(format_of(settings, model.as_deref())))
+}
+
+/// A gateway format by one name for each wire, however the hub writes it
+/// (as Pi's extension takes them, `apiFor()`): `anthropic` is `messages`,
+/// `openai` is `responses`, `chat_completions` is `chat` and `google` is
+/// `gemini`; any other, trimmed and in lower case.
+pub fn canonical_format(format: &str) -> String {
+    let format = pill_proto::rows::request_format(&format.trim().to_ascii_lowercase());
+    match format.as_str() {
+        "chat_completions" => "chat".to_owned(),
+        _ => format,
+    }
+}
+
+/// Where Pi's settings stage pill's extension for it.
+const PI_EXTENSION_PATH: &str = "{home}/agent/extensions/pill.ts";
+/// The line that marks a copy of the extension as pill's own, kept up to
+/// date by the hub (`pill-hub` at its start); a member's own has it taken out.
+const PI_EXTENSION_MARKER: &str = "// pill-extension:";
+
+/// Whether a Pi run through the gateway can start with the copy of pill's
+/// extension its settings stage (`agent/extensions/pill.ts`): one that
+/// does not speak the wire the run's model is served in (Pi's API for it:
+/// `openai-completions` for chat completions, `openai-responses` for the
+/// Responses API) would send every request in another, each refused as a
+/// model no account serves. Said before the run starts, with what to do,
+/// rather than every turn failing with nothing of why. Messages and any
+/// other wire (one a member's own copy may speak) are never refused here;
+/// nor is a Pi off the gateway, or one with no copy staged.
+pub fn check_pi_extension_wire(settings: &Settings, harness: &HarnessSettings, thread_model: Option<&str>, mode: RunAuth) -> Result<(), String> {
+    if pill_proto::api::harness_id(&harness.harness) != "pi" || !reaches_gateway(harness, mode) {
+        return Ok(());
+    }
+    let Some(file) = files_of(harness, mode).into_iter().find(|file| file.path.trim() == PI_EXTENSION_PATH) else {
+        return Ok(());
+    };
+    let body = file.body.strip_prefix(VERBATIM).unwrap_or(&file.body);
+    let model = model_for(harness, thread_model);
+    let format = canonical_format(format_of(settings, model.as_deref()));
+    let (api, served) = match format.as_str() {
+        "chat" => ("openai-completions", "chat completions"),
+        "responses" => ("openai-responses", "the Responses API"),
+        _ => return Ok(()),
+    };
+    if body.contains(api) {
+        return Ok(());
+    }
+    let model = model.as_deref().unwrap_or("its default model");
+    let fix = if body.lines().any(|line| line.trim_start().starts_with(PI_EXTENSION_MARKER)) {
+        "It is pill.dev's own copy, from an earlier version: restart pill-hub so it brings the copy up to date, then send the message again.".to_owned()
+    } else {
+        format!(
+            "It is your own copy (its `{PI_EXTENSION_MARKER}` line taken out), so pill.dev never updates it. Update `file.{PI_EXTENSION_PATH}` on the pi harness (harness.set, or ask your Home assistant), or put back its `{PI_EXTENSION_MARKER} 2` line and restart pill-hub to take pill.dev's copy."
+        )
+    };
+    Err(format!(
+        "This Pi turn did not start: the gateway serves {model} over {served} ({format}), and Pi's extension (agent/extensions/pill.ts) does not speak it (it has no `{api}`), so every request would be refused. {fix}"
+    ))
+}
+
+/// The provider pill's harness settings name the gateway under for a format.
+pub fn provider_for(format: &str) -> &'static str {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "gemini" | "google" => "pill-google",
+        "responses" | "openai" => "pill-openai",
+        // OpenAI's chat completions: a model served in them alone (one a
+        // pill-router routes over no other wire).
+        "chat" | "chat_completions" => "pill-chat",
+        _ => "pill",
+    }
+}
+
+/// The models an API provider serves, as `{api_models}` gives them: trimmed,
+/// none blank or with a comma in it (the list is split on commas), none
+/// twice, in the order given; the run's model first where it is not among
+/// them.
+pub fn api_models_line(models: &[String], model: Option<&str>) -> String {
+    let usable = |id: &str| !id.is_empty() && !id.contains(',');
+    let mut out: Vec<&str> = Vec::new();
+    for id in models.iter().map(|id| id.trim()).filter(|id| usable(id)) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if let Some(model) = model.map(str::trim).filter(|model| usable(model))
+        && !out.contains(&model)
+    {
+        out.insert(0, model);
+    }
+    out.join(",")
+}
+
+/// What the places in a template are filled with.
+#[derive(Clone)]
+struct Fill<'a> {
+    address: &'a str,
+    /// `{api_models}`, as [`api_models_line`] gives it.
+    api_models: String,
+    /// `{tools_at}` and `{tools_key}`: a run's alone.
+    tools_at: Option<String>,
+    tools_key: Option<String>,
+    token: Option<&'a str>,
+    model: Option<&'a str>,
+    /// The format the model is served in.
+    format: &'a str,
+    models: &'a BTreeMap<String, String>,
+    tools: &'a Tools,
+    /// The harness's own folder, and the node's.
+    home: Option<String>,
+    data: Option<String>,
+}
+
+impl Fill<'_> {
+    fn fill(&self, template: &str) -> Result<String, String> {
+        if let Some(as_it_is) = template.strip_prefix(VERBATIM) {
+            return Ok(as_it_is.to_owned());
+        }
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(start) = rest.find('{') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('}') else {
+                out.push_str(&rest[start..]);
+                return Ok(out);
+            };
+            let name = &after[..end];
+            let value = match name {
+                "address" => Some(self.address.to_owned()),
+                "mcp_servers" => Some(self.tools.mcp_servers.clone()),
+                "skills" => Some(self.tools.skills.clone()),
+                "home" => self.home.clone(),
+                "data" => self.data.clone(),
+                "token" => Some(self.token.ok_or("the thread has no token for model requests")?.to_owned()),
+                "model" => Some(self.model.ok_or("no model is named for this thread or as the harness's default")?.to_owned()),
+                "model_format" => Some(self.format.to_owned()),
+                "model_provider" => Some(provider_for(self.format).to_owned()),
+                "api_models" => Some(self.api_models.clone()),
+                // Empty where the run has none (no thread of its own): the
+                // harness then goes without the hub's tools, never without
+                // its run.
+                "tools_at" => Some(self.tools_at.clone().unwrap_or_default()),
+                "tools_key" => Some(self.tools_key.clone().unwrap_or_default()),
+                _ => match name.strip_prefix("models.") {
+                    Some(key) => Some(self.models.get(key).cloned().ok_or_else(|| format!("the settings name no model called {key}"))?),
+                    None => None,
+                },
+            };
+            match value {
+                Some(value) => {
+                    out.push_str(&value);
+                    rest = &after[end + 1..];
+                }
+                // Not one of ours: a brace of the harness's own format (JSON,
+                // say), which may hold one of ours further in.
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+}
+
+/// The variables for one run of `harness` in `mode`: its settings' own,
+/// then its home's, which tell it to keep everything in its folder inside
+/// the node's.
+pub fn env_for(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    token: Option<&str>,
+    thread_model: Option<&str>,
+    mode: RunAuth,
+    paths: &Paths,
+) -> Result<BTreeMap<String, String>, String> {
+    env_with_models(settings, harness, token, thread_model, &[], mode, paths)
+}
+
+/// What a run's variables may hold beside its token and model, all of them
+/// its thread's alone.
+#[derive(Clone, Debug, Default)]
+pub struct RunValues {
+    /// `{api_models}`: the models of the API provider the run is on.
+    pub api_models: Vec<String>,
+    /// `{tools_at}` and `{tools_key}`: where the node's own tool server
+    /// listens, and the key that names the thread to it, for a harness that
+    /// reaches the hub's tools itself (Pi's extension) as well as through
+    /// the tool server the node adds to every run.
+    pub tools_at: Option<String>,
+    pub tools_key: Option<String>,
+}
+
+/// [`env_for`], with the models of the API provider the run is on
+/// (`{api_models}`).
+pub fn env_with_models(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    token: Option<&str>,
+    thread_model: Option<&str>,
+    api_models: &[String],
+    mode: RunAuth,
+    paths: &Paths,
+) -> Result<BTreeMap<String, String>, String> {
+    env_with(settings, harness, token, thread_model, &RunValues { api_models: api_models.to_vec(), ..RunValues::default() }, mode, paths)
+}
+
+/// Why a run that reaches the gateway cannot start while the node knows no
+/// gateway address: the node's loopback proxy's own words for it, which the
+/// hub reads as its relay away for a moment and runs the turn again.
+pub const NO_GATEWAY_ADDRESS: &str = "no hub gateway is set for this node: try again shortly";
+
+/// [`env_for`], with the rest of what a run's variables may hold.
+///
+/// Antigravity's home variables (`GEMINI_HOME`) and Codex's `CODEX_HOME`
+/// name the home of the run's mode ([`prepare_mode_home`]), never the
+/// shared one: a run on its own account and one through the gateway each
+/// read a `settings.json` (`config.toml`) of their own, which no turn of
+/// the other mode ever writes. Codex's SQLite state stays in the shared
+/// home (`CODEX_SQLITE_HOME`), as do Codex Security's other variables.
+/// OpenCode's `OPENCODE_CONFIG` alone names its mode's `opencode.json`; its
+/// XDG folders stay the shared home's, so its sessions, skills, state,
+/// cache and sign-in are one for both modes.
+pub fn env_with(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    token: Option<&str>,
+    thread_model: Option<&str>,
+    run: &RunValues,
+    mode: RunAuth,
+    paths: &Paths,
+) -> Result<BTreeMap<String, String>, String> {
+    env_with_host(settings, harness, token, thread_model, run, mode, paths, |name| std::env::var(name).ok())
+}
+
+/// The provider base-URL variable a harness on its own account keeps from
+/// the node's own environment, by harness: Claude Code's
+/// `ANTHROPIC_BASE_URL`, Codex's `OPENAI_BASE_URL`. A local proxy or replay
+/// (`launchctl setenv ANTHROPIC_BASE_URL http://127.0.0.1:8787`) then
+/// reaches the run whatever the node's process boundary clears.
+fn account_base_url_var(harness: &HarnessSettings) -> Option<&'static str> {
+    match pill_proto::api::harness_id(&harness.harness).as_str() {
+        "claude-code" => Some("ANTHROPIC_BASE_URL"),
+        "codex" => Some("OPENAI_BASE_URL"),
+        _ => None,
+    }
+}
+
+/// A host's base URL, trimmed, when it is one: an absolute `http(s)` URL
+/// with a host, no whitespace or control characters in it. Anything else
+/// (empty, `file:`, `ftp:`, a bare word) is never passed on.
+fn host_base_url(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = reqwest::Url::parse(value).ok()?;
+    let web = matches!(url.scheme(), "http" | "https");
+    (web && url.host_str().is_some_and(|host| !host.is_empty())).then(|| value.to_owned())
+}
+
+/// [`env_with`], the node's own environment read through `host_env`: a
+/// test names it, never setting the process's.
+#[allow(clippy::too_many_arguments)]
+fn env_with_host(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    token: Option<&str>,
+    thread_model: Option<&str>,
+    run: &RunValues,
+    mode: RunAuth,
+    paths: &Paths,
+    host_env: impl Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, String>, String> {
+    // A run that reaches the gateway before the hub has said where it is
+    // (just after a hub or node restart) would point its harness at an
+    // empty address, and the harness, finding no gateway, says it is not
+    // signed in. Refused instead, in the relay's own words, so the hub
+    // runs it again once the address is here, never fails it for good.
+    if reaches_gateway(harness, mode) && settings.address.as_deref().map(str::trim).unwrap_or_default().is_empty() {
+        return Err(NO_GATEWAY_ADDRESS.to_owned());
+    }
+    let api_models = run.api_models.as_slice();
+    let model = model_for(harness, thread_model);
+    let tools = Tools::of(settings);
+    let home = paths.harness_home(&harness.harness)?;
+    let fill = Fill {
+        address: settings.address.as_deref().unwrap_or_default(),
+        api_models: api_models_line(api_models, model.as_deref()),
+        tools_at: run.tools_at.clone(),
+        tools_key: run.tools_key.clone(),
+        token,
+        model: model.as_deref(),
+        format: format_of(settings, model.as_deref()),
+        models: &harness.models,
+        tools: &tools,
+        home: Some(home.to_string_lossy().into_owned()),
+        data: Some(paths.data.to_string_lossy().into_owned()),
+    };
+    let mut env = BTreeMap::new();
+    if settings.mcp_servers.iter().any(|server| server.on) {
+        env.insert("PILL_MCP_SERVERS".to_owned(), tools.mcp_servers.clone());
+    }
+    // On its own account it runs straight against its provider: nothing
+    // points it at the gateway, and it holds no token of the gateway's. The
+    // variables it drops are never filled in, so one that would hold the
+    // gateway's token does not stop a run that has none.
+    let own = own_account(harness, mode);
+    let dropped = |name: &str| own.is_some_and(|own| own.drop_env.iter().any(|gone| gone == name));
+    for (name, template) in harness.env.iter().filter(|(name, _)| !dropped(name.as_str())) {
+        env.insert(name.clone(), fill.fill(template)?);
+    }
+    if let Some(own) = own {
+        for name in &own.drop_env {
+            env.remove(name);
+        }
+        for (name, template) in &own.env {
+            env.insert(name.clone(), fill.fill(template)?);
+        }
+    }
+    // On its own account, a provider base URL the node was started with
+    // (a local proxy or replay) is kept, said outright rather than left to
+    // the process's inheritance. Only the address: never a token
+    // (`ANTHROPIC_AUTH_TOKEN`) nor anything of the gateway's. Through the
+    // gateway, the gateway's address always wins.
+    if mode == RunAuth::Account
+        && let Some(name) = account_base_url_var(harness)
+        && !env.contains_key(name)
+        && let Some(url) = host_base_url(host_env(name).as_deref())
+    {
+        env.insert(name.to_owned(), url);
+    }
+    // Antigravity on a lease of the hub's, on its own account: its Cloud
+    // Code calls go through the node's loopback proxy, which sends them on
+    // with the newest token of the lease ([`crate::antigravity_ccpa_proxy`]).
+    // Never through the gateway, never on a sign-in it renews itself, and
+    // never over an address its settings give it.
+    if mode == RunAuth::Account
+        && pill_proto::api::harness_id(&harness.harness) == "antigravity"
+        && !env.contains_key(crate::antigravity_ccpa_proxy::BASE_URL_ENV)
+        && crate::grants::holds_leased_grant(paths, &harness.harness)
+        && let Some(url) = crate::antigravity_ccpa_proxy::base_url(paths)
+    {
+        env.insert(crate::antigravity_ccpa_proxy::BASE_URL_ENV.to_owned(), url);
+    }
+    if let Some(spec) = &harness.home {
+        // Its home's variables name the mode's home where it has one:
+        // Antigravity's every one (`GEMINI_HOME`); Codex's `CODEX_HOME`
+        // alone, its others (Codex Security's workbench state) staying in
+        // the shared home; OpenCode's none (its `OPENCODE_CONFIG` is set
+        // below), its XDG folders staying the shared home's.
+        let kind = mode_home_kind(harness);
+        let in_mode = match kind {
+            Some(_) => Fill { home: Some(mode_home(paths, &harness.harness, mode)?.to_string_lossy().into_owned()), ..fill.clone() },
+            None => fill.clone(),
+        };
+        for (name, template) in &spec.env {
+            let mode_named = match kind {
+                Some(ModeHomeKind::Antigravity) => true,
+                Some(ModeHomeKind::Codex) => name == CODEX_HOME_VAR,
+                Some(ModeHomeKind::OpenCode) | None => false,
+            };
+            let by = if mode_named { &in_mode } else { &fill };
+            env.insert(name.clone(), by.fill(template)?);
+        }
+        // Codex keeps its SQLite databases (and their `-wal`/`-shm`) in the
+        // shared home whichever mode runs, never split across mode homes,
+        // unless its settings name a place of their own for them.
+        if kind == Some(ModeHomeKind::Codex) {
+            env.entry(CODEX_SQLITE_HOME_VAR.to_owned()).or_insert_with(|| home.to_string_lossy().into_owned());
+        }
+        // OpenCode reads its mode's own `opencode.json`, whatever its
+        // settings named: never a shared one the other mode writes.
+        if kind == Some(ModeHomeKind::OpenCode) {
+            env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, &harness.harness, mode)?.to_string_lossy().into_owned());
+        }
+        // On macOS the person's Keychain is found through their own HOME.
+        if spec.replace_home && !cfg!(target_os = "macos") {
+            env.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
+        }
+    }
+    // Whether a harness with a native Code Mode runs it: the member's word
+    // on the harness (on by default), said to its driver alone
+    // ([`zeron_harness::CODE_MODE_ENV`], never its process), which turns it
+    // on or off for the run and never on for a bare one. A harness without
+    // one is told nothing.
+    if let Some(mark) = code_mode_mark(harness) {
+        env.insert(zeron_harness::CODE_MODE_ENV.to_owned(), mark.to_owned());
+    }
+    Ok(env)
+}
+
+/// What [`zeron_harness::CODE_MODE_ENV`] says for `harness`: `1` where its
+/// Code Mode is on ([`HarnessSettings::effective_code_mode`]), `0` where it
+/// is off, nothing for a harness that has none.
+fn code_mode_mark(harness: &HarnessSettings) -> Option<&'static str> {
+    pill_proto::wire::supports_code_mode(&harness.harness).then(|| if harness.effective_code_mode() { "1" } else { "0" })
+}
+
+/// What changes of `harness`'s settings for a run of it in `mode`: its
+/// account's settings on its own account, nothing through the gateway.
+fn own_account(harness: &HarnessSettings, mode: RunAuth) -> Option<&pill_proto::wire::AccountSettings> {
+    harness.account.as_ref().filter(|_| mode == RunAuth::Account)
+}
+
+/// Whether a run of `harness` in `mode` sends its model requests through
+/// the gateway, which counts them: its variables or files, as they are
+/// written for that mode, name the gateway's address or the thread's
+/// token. On its own account, or with settings that never point it at the
+/// gateway (Muse), it goes straight to its provider and nothing counts its
+/// requests but what the node reads of them.
+pub fn reaches_gateway(harness: &HarnessSettings, mode: RunAuth) -> bool {
+    gateway_named(harness, own_account(harness, mode))
+}
+
+/// Whether `harness`, off its own account (on an API provider, or on
+/// pill-router through the gateway), sends its model requests through the
+/// gateway: its variables or files name the gateway's address or the
+/// thread's token. One whose settings never do (Muse Code) runs on a
+/// sign-in of its own wherever it runs.
+pub fn names_gateway(harness: &HarnessSettings) -> bool {
+    gateway_named(harness, None)
+}
+
+/// [`reaches_gateway`], `own` being its account's settings where it runs
+/// on its account.
+fn gateway_named(harness: &HarnessSettings, own: Option<&pill_proto::wire::AccountSettings>) -> bool {
+    let dropped = |name: &str| own.is_some_and(|own| own.drop_env.iter().any(|gone| gone == name));
+    let names_it = |template: &str| !template.starts_with(VERBATIM) && (template.contains("{address}") || template.contains("{token}"));
+    harness.env.iter().any(|(name, template)| !dropped(name) && names_it(template))
+        || own.is_some_and(|own| own.env.values().any(|template| names_it(template)))
+        || files_in(harness, own).iter().any(|file| names_it(&file.body))
+}
+
+/// The files written for a run of `harness` in `mode`: its own, with those
+/// of its account settings (on its own account) in place of the ones of
+/// the same path, and beside them.
+fn files_of(harness: &HarnessSettings, mode: RunAuth) -> Vec<&SettingsFile> {
+    files_in(harness, own_account(harness, mode))
+}
+
+/// Whether a file of `harness`'s is written for one mode alone: its
+/// account's settings name its path (the account's own body of it, or one
+/// the gateway's runs alone have). Antigravity's `settings.json` and
+/// Codex's `config.toml` always are, named by its account's settings or not
+/// (B126 M4): their runs read them from their mode's home alone, which
+/// would otherwise have none. So is OpenCode's `opencode.json` (P1-4).
+fn mode_file(harness: &HarnessSettings, file: &SettingsFile) -> bool {
+    let always = match mode_home_kind(harness) {
+        Some(ModeHomeKind::Antigravity) => Some(format!("{{home}}/{ANTIGRAVITY_ACP}/settings.json")),
+        Some(ModeHomeKind::Codex) => Some(format!("{{home}}/{CODEX_CONFIG}")),
+        Some(ModeHomeKind::OpenCode) => Some(format!("{{home}}/{OPENCODE_MODE_CONFIG}")),
+        None => None,
+    };
+    harness.account.as_ref().is_some_and(|own| own.files.iter().any(|o| o.path == file.path)) || always.is_some_and(|always| file.path.trim() == always)
+}
+
+/// The paths (as the settings name them) of `harness`'s files that are
+/// written in its mode homes alone ([`mode_file`]), in either mode: never
+/// in its shared home, so nothing else ([`harness_tools::apply`]) writes
+/// there under that path either. None for a harness with no mode homes.
+fn mode_file_paths(harness: &HarnessSettings) -> Vec<String> {
+    if !has_mode_homes(harness) {
+        return Vec::new();
+    }
+    let own = harness.account.iter().flat_map(|own| own.files.iter());
+    harness.files.iter().chain(own).filter(|file| mode_file(harness, file)).map(|file| file.path.clone()).collect()
+}
+
+/// `harness`'s files that are the same in either mode: written in its
+/// shared home whenever settings arrive and before every run.
+fn shared_files(harness: &HarnessSettings) -> Vec<&SettingsFile> {
+    harness.files.iter().filter(|file| !mode_file(harness, file)).collect()
+}
+
+/// `harness`'s files with those of `own` (its account's settings) in place
+/// of the ones at the same paths.
+fn files_in<'a>(harness: &'a HarnessSettings, own: Option<&'a pill_proto::wire::AccountSettings>) -> Vec<&'a SettingsFile> {
+    let Some(own) = own else { return harness.files.iter().collect() };
+    let mut files: Vec<&SettingsFile> = harness.files.iter().filter(|file| !own.files.iter().any(|o| o.path == file.path)).collect();
+    files.extend(own.files.iter());
+    files
+}
+
+/// The variables that tell a harness its home is its folder inside the
+/// node's: its settings' `home`, filled in, and `HOME` where the settings
+/// ask for it and this is not macOS. A variable that needs a thread's token
+/// or model is a run's alone, and left out.
+pub fn home_env(harness: &str, home: Option<&pill_proto::wire::HarnessHome>, paths: &Paths) -> Result<BTreeMap<String, String>, String> {
+    let Some(spec) = home else { return Ok(BTreeMap::new()) };
+    let folder = paths.harness_home(harness)?;
+    let (tools, models) = (Tools { mcp_servers: String::new(), skills: String::new() }, BTreeMap::new());
+    let fill = Fill {
+        address: "",
+        api_models: String::new(),
+        tools_at: None,
+        tools_key: None,
+        token: None,
+        model: None,
+        format: "messages",
+        models: &models,
+        tools: &tools,
+        home: Some(folder.to_string_lossy().into_owned()),
+        data: Some(paths.data.to_string_lossy().into_owned()),
+    };
+    let mut env = BTreeMap::new();
+    for (name, template) in &spec.env {
+        if let Ok(value) = fill.fill(template) {
+            env.insert(name.clone(), value);
+        }
+    }
+    if spec.replace_home && !cfg!(target_os = "macos") {
+        env.insert("HOME".to_owned(), folder.to_string_lossy().into_owned());
+    }
+    // OpenCode outside a run (a sign-in, its sessions read) reads its
+    // account's `opencode.json` ([`write_account_files`]): there is no
+    // shared one.
+    if mode_home_kind_of(harness) == Some(ModeHomeKind::OpenCode) {
+        env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, harness, RunAuth::Account)?.to_string_lossy().into_owned());
+    }
+    Ok(env)
+}
+
+/// Where Antigravity reads its settings and its sign-in, in a home.
+const ANTIGRAVITY_ACP: &str = ".gemini/antigravity-acp";
+/// agy's own skills folder, in a home: it gives it as its commands'
+/// default working folder, ahead of the run's (its workspaces are listed in
+/// name order, and `{data}/homes/…` comes before `{data}/threads/…`), and a
+/// command run there fails where it is missing. Every Antigravity thread of
+/// the node shares it, and agy loads it as a skills folder of its own, so
+/// it is made read-only (0500, [`dir_with_mode`]): a command that names no
+/// working folder still runs there, but what it would write there fails
+/// loudly, and the agent runs it again in the thread's folder. agy only
+/// reads it; the node's skills go to `config/skills` (`tools.skills`).
+const ANTIGRAVITY_CLI_SKILLS: &str = ".gemini/antigravity-cli/skills";
+
+/// Where google's CLI keeps its sessions, in a home: its conversations and
+/// their brains. A gateway turn gives the CLI its home by `--gemini-dir`
+/// (the run's `GEMINI_HOME`), whose `antigravity-cli` is the shared home's
+/// ([`ANTIGRAVITY_SHARED`]): made there first (0700), beside the read-only
+/// [`ANTIGRAVITY_CLI_SKILLS`], so the CLI writes its sessions in the
+/// node's folder alone, every mode's in one place.
+const ANTIGRAVITY_CLI_SESSIONS: [&str; 2] = [".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/brain"];
+
+/// A bare system job's Antigravity home (`job_home`, in the job's own
+/// folder, never its working folder): `.gemini/antigravity-acp/settings.json`
+/// as a run in the job's `mode` has it (the gateway's, or its own
+/// account's), and on its own account the sign-in it holds
+/// (`acp_token.json`), copied (0600). Nothing shared is written for it. Nothing else: no `config/mcp_config.json`,
+/// no skills (`config/skills`, `antigravity-cli/skills`), no conversations
+/// or brain of the shared home. `antigravity-cli/skills` is made empty and
+/// read-only, as agy's commands run there by default and fail where it is
+/// missing.
+/// Whatever the agent keeps while it runs goes with the job's folder. The
+/// variables that point it there are [`bare_antigravity_env`]'s.
+pub fn bare_antigravity_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, job_home: &std::path::Path) -> Result<(), String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    let dir = job_home.join(ANTIGRAVITY_ACP);
+    private_dir(job_home)?;
+    private_dir(&job_home.join(".gemini"))?;
+    private_dir(&dir)?;
+    dir_with_mode(&job_home.join(ANTIGRAVITY_CLI_SKILLS), 0o500)?;
+    for sessions in ANTIGRAVITY_CLI_SESSIONS {
+        private_dir(&job_home.join(sessions))?;
+    }
+    let write = |path: &std::path::Path, body: &[u8]| -> Result<(), String> {
+        use std::io::Write;
+        // Made anew (a retried run writes it again), never written through
+        // anything that was there.
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        }
+        let mut file = OsStorage.create_file_private(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        file.write_all(body).map_err(|err| format!("{}: {err}", path.display()))
+    };
+    let wanted = format!("{{home}}/{ANTIGRAVITY_ACP}/settings.json");
+    if let Some(file) = files_of(harness, mode).into_iter().find(|file| file.path.trim() == wanted) {
+        // No thread's token or model goes in a file: as `write_harness`.
+        let (tools, models) = (Tools { mcp_servers: String::new(), skills: String::new() }, BTreeMap::new());
+        let fill = Fill {
+            address: "",
+            api_models: String::new(),
+            tools_at: None,
+            tools_key: None,
+            token: None,
+            model: None,
+            format: "messages",
+            models: &models,
+            tools: &tools,
+            home: Some(job_home.to_string_lossy().into_owned()),
+            data: Some(paths.data.to_string_lossy().into_owned()),
+        };
+        let body = fill.fill(&file.body).map_err(|why| format!("{}: {why}", file.path))?;
+        write(&dir.join("settings.json"), body.as_bytes())?;
+    }
+    if own_account(harness, mode).is_some() {
+        let held = paths.harness_home(&harness.harness)?.join(ANTIGRAVITY_ACP).join("acp_token.json");
+        match std::fs::read(&held) {
+            Ok(token) => write(&dir.join("acp_token.json"), &token)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", held.display())),
+        }
+    }
+    Ok(())
+}
+
+/// The variables that point a bare job's Antigravity at its own home
+/// ([`bare_antigravity_home`]): `HOME` (where it reads `~/.gemini/config`)
+/// and `GEMINI_HOME` both there, its file storage, no update, no tracking.
+pub fn bare_antigravity_env(job_home: &std::path::Path) -> BTreeMap<String, String> {
+    let home = job_home.to_string_lossy().into_owned();
+    BTreeMap::from([
+        ("HOME".to_owned(), home.clone()),
+        ("GEMINI_HOME".to_owned(), format!("{home}/.gemini")),
+        ("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()),
+        ("DO_NOT_TRACK".to_owned(), "1".to_owned()),
+    ])
+}
+
+/// The folder in a harness's home its homes of each mode are in
+/// ([`prepare_mode_home`]).
+pub(crate) const MODE_HOMES: &str = ".modes";
+
+/// What a mode's home links in Antigravity's shared home, beside its own
+/// `antigravity-acp`: the node's MCP servers and skills (`config`) and agy's
+/// own skills folder, kept in one place for every mode.
+const ANTIGRAVITY_SHARED: [&str; 2] = ["config", "antigravity-cli"];
+
+/// What every mode's `antigravity-acp` links in the shared one, made there
+/// first so agy never makes them in a mode's home: the sessions, so a
+/// thread that moves from one mode to the other keeps its session.
+const ANTIGRAVITY_SESSIONS: [&str; 2] = ["conversations", "brain"];
+
+/// The sign-in Antigravity reads on its own account, in `antigravity-acp`:
+/// written by the hub's grants in the shared home alone.
+const ANTIGRAVITY_TOKEN: &str = "acp_token.json";
+
+/// The harnesses whose runs each read their settings from a home of their
+/// mode's ([`prepare_mode_home`]), and how that home is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeHomeKind {
+    /// Antigravity, which reads its `settings.json` again every time it
+    /// uses it, from `GEMINI_HOME` alone.
+    Antigravity,
+    /// Codex and Codex Security, which read `config.toml` (and `auth.json`)
+    /// from `CODEX_HOME` as their process starts: a run of one mode
+    /// starting while the other's rewrote a shared one would read the
+    /// other's provider.
+    Codex,
+    /// OpenCode, which reads `opencode.json` from `OPENCODE_CONFIG` as its
+    /// process starts: a turn on its account and one through the gateway
+    /// at once would otherwise write one shared file under each other
+    /// (P1-4). Its mode home holds that file alone; its XDG folders (its
+    /// sessions, skills, state, cache and sign-in) stay the shared home's.
+    OpenCode,
+}
+
+/// Which mode homes `harness` has, if any.
+fn mode_home_kind(harness: &HarnessSettings) -> Option<ModeHomeKind> {
+    mode_home_kind_of(&harness.harness)
+}
+
+/// [`mode_home_kind`], by the harness's name.
+fn mode_home_kind_of(harness: &str) -> Option<ModeHomeKind> {
+    let id = pill_proto::api::harness_id(harness);
+    if id == "antigravity" {
+        Some(ModeHomeKind::Antigravity)
+    } else if id == "codex" || pill_proto::api::is_codex_security(harness) {
+        Some(ModeHomeKind::Codex)
+    } else if id == "opencode" {
+        Some(ModeHomeKind::OpenCode)
+    } else {
+        None
+    }
+}
+
+/// Whether runs of `harness` each read their settings from a home of their
+/// mode's ([`prepare_mode_home`]): Antigravity, Codex and OpenCode
+/// ([`ModeHomeKind`]).
+fn has_mode_homes(harness: &HarnessSettings) -> bool {
+    mode_home_kind(harness).is_some()
+}
+
+/// The variable that names Codex's home: its mode's ([`mode_home`]).
+const CODEX_HOME_VAR: &str = "CODEX_HOME";
+/// The variable that names where Codex keeps its SQLite databases: the
+/// shared home, whichever mode runs ([`env_with`]).
+const CODEX_SQLITE_HOME_VAR: &str = "CODEX_SQLITE_HOME";
+/// Codex's settings, in its home: one of each mode's own.
+const CODEX_CONFIG: &str = "config.toml";
+/// Codex's sign-in and the lock it takes to write it, in its home: linked
+/// from its account's mode home alone.
+const CODEX_SIGN_IN: [&str; 2] = ["auth.json", "auth.lock"];
+/// The variable that names the file OpenCode reads its settings from: its
+/// mode's ([`opencode_mode_config`]).
+///
+/// OpenCode reads `OPENCODE_CONFIG` as the path of a whole config file of
+/// its own, merged over its global config (`$XDG_CONFIG_HOME/opencode/`
+/// `config.json`, `opencode.json`, `opencode.jsonc`, deep-merged, arrays
+/// joined) and under a project's config and `OPENCODE_CONFIG_CONTENT`. A
+/// file it names that is missing reads as empty. The global folder is the
+/// shared home's, so a shared `opencode.json` there would be merged under
+/// either mode's (the gateway's providers under a run on its account): the
+/// node never writes one, and takes away one left there
+/// ([`retire_shared_opencode_config`]).
+const OPENCODE_CONFIG_VAR: &str = "OPENCODE_CONFIG";
+/// OpenCode's settings, in a home: one of each mode's own.
+const OPENCODE_MODE_CONFIG: &str = "xdg/config/opencode/opencode.json";
+/// Codex's scratch folder for each process (`tmp/arg0`): each mode home
+/// keeps its own.
+const CODEX_TMP: &str = "tmp";
+/// What Codex keeps in its shared home that every mode home links: made
+/// there first, so the links lead somewhere from a mode's first run. A
+/// folder Codex made in each mode home at once (both modes' first runs
+/// before either was moved into the shared home) would be kept apart for
+/// good. Its sessions (live and archived) and skills; the per-thread writer
+/// locks Codex coordinates a session's writers by (seen on `codex-cli
+/// 0.178.0`), which kept apart would never coordinate; and the folders its
+/// first run makes (approved command `rules`, `shell_snapshots`, `log`).
+const CODEX_SHARED: [&str; 7] = ["sessions", "archived_sessions", "skills", "thread-writer-locks", "rules", "shell_snapshots", "log"];
+/// What Codex Security alone keeps in its shared home besides: `out`, where
+/// a scan whose thread's own output folder is inside the scanned folder
+/// writes its runs (`CODEX_HOME/out/<thread>`), and where the node reads
+/// them ([`crate::codex_security_scan::turn_ended`]). Made in a mode home
+/// instead, a scan's run would never be told to the hub (B126-FU P2-1).
+const CODEX_SECURITY_SHARED: [&str; 1] = ["out"];
+
+/// Whether `name`, in a Codex home, is one of its SQLite databases or their
+/// journals: kept in the shared home alone (`CODEX_SQLITE_HOME`), never
+/// linked from a mode home (SQLite would put its `-wal`/`-shm` beside each
+/// link, apart from the database) and never moved there from one.
+fn codex_sqlite(name: &str) -> bool {
+    [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"].iter().any(|end| name.ends_with(end))
+}
+
+/// Where the home of `harness`'s runs in `mode` is: `<home>/.modes/<mode>`.
+pub fn mode_home(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf, String> {
+    Ok(paths.harness_home(harness)?.join(MODE_HOMES).join(mode.as_str()))
+}
+
+/// The `opencode.json` OpenCode's runs in `mode` read
+/// (`<home>/.modes/<mode>/xdg/config/opencode/opencode.json`).
+fn opencode_mode_config(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf, String> {
+    Ok(mode_home(paths, harness, mode)?.join(OPENCODE_MODE_CONFIG))
+}
+
+/// Takes away an `opencode.json` left in OpenCode's shared home (by a node
+/// from before its mode homes): OpenCode would merge it under either
+/// mode's own ([`OPENCODE_CONFIG_VAR`]). A folder in its place is left as
+/// it is, and warned of once.
+fn retire_shared_opencode_config(home: &std::path::Path) -> Result<(), String> {
+    let at = home.join(OPENCODE_MODE_CONFIG);
+    // Never through a link: each folder from the home down to the file's is
+    // a real folder of the home's, or nothing is taken away (a link would
+    // lead out of the node's folder, to a file that is not the node's).
+    let mut folder = home.to_path_buf();
+    for part in std::path::Path::new(OPENCODE_MODE_CONFIG).parent().into_iter().flat_map(|parent| parent.components()) {
+        folder.push(part);
+        match std::fs::symlink_metadata(&folder) {
+            Ok(meta) if pill_platform::sealed_root::is_link(&meta) || !meta.is_dir() => {
+                warn_kept_apart(&folder);
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("{}: {err}", folder.display())),
+        }
+    }
+    match std::fs::symlink_metadata(&at) {
+        Ok(meta) if meta.is_dir() => {
+            warn_kept_apart(&at);
+            Ok(())
+        }
+        Ok(_) => remove_entry(&at),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("{}: {err}", at.display())),
+    }
+}
+
+/// What `at`, a path in `harness`'s home of `mode` ([`mode_home`]), stands
+/// for in the shared home: the same path under the harness's own home, as
+/// what a mode's home links (its sessions' `brain`, `conversations`) is
+/// really there. `at` itself where it is not in that mode's home. What
+/// reads a mode's home's sessions without following its links (a thread's
+/// own home seeded with its brains) reads them there.
+pub fn shared_of_mode_path(paths: &Paths, harness: &str, mode: RunAuth, at: &std::path::Path) -> PathBuf {
+    let (Ok(shared), Ok(home)) = (paths.harness_home(harness), mode_home(paths, harness, mode)) else { return at.to_path_buf() };
+    match at.strip_prefix(&home) {
+        Ok(rest) => shared.join(rest),
+        Err(_) => at.to_path_buf(),
+    }
+}
+
+/// The home of `harness`'s runs in `mode` (`M`, [`mode_home`]), made and
+/// set right, so runs on its own account and runs through the gateway at
+/// once never share the settings they read: Antigravity's `settings.json`
+/// (agy reads it again every time it uses it: one written for the other
+/// mode under a running process signs it out, B126) and Codex's
+/// `config.toml` (read as its process starts: one rewritten for the other
+/// mode as it starts gives it the other's provider, B126-FU). Nothing in
+/// it is ever written for the other mode.
+///
+/// Antigravity:
+/// - `M/.gemini` is a folder of its own; its `config` and `antigravity-cli`
+///   are links to the shared home's (the node's MCP servers and skills,
+///   one place for both modes).
+/// - `M/.gemini/antigravity-acp` is a folder of its own (0700) holding the
+///   mode's own `settings.json` (0600, written only where it reads
+///   otherwise), and links to everything else of the shared
+///   `antigravity-acp`: the sessions (`conversations`, `brain`, made there
+///   first) and whatever else agy keeps there, but never its `settings.json`
+///   or a file being written (`.*`). `acp_token.json` (the grants' sign-in)
+///   is linked on its own account alone, and through the gateway nothing of
+///   it is in `M`, so a gateway run never falls back on a sign-in.
+///
+/// Codex and Codex Security ([`ModeHomeKind::Codex`]):
+/// - `M` holds the mode's own `config.toml` (0600, written only where it
+///   reads otherwise, the node's MCP servers merged in) and links to
+///   everything else of the shared home (its sessions, skills, logs and
+///   Codex Security's `state` and `out`, made there first, its history,
+///   caches...),
+///   so a thread that moves from one mode to the other keeps its sessions.
+/// - Never linked or moved: a name starting with `.` (`.modes` itself, a
+///   file being written), `config.toml`, the SQLite databases and their
+///   journals (`CODEX_SQLITE_HOME` keeps them in the shared home alone,
+///   [`env_with`]) and `tmp` (each process's scratch, its mode's own).
+/// - `auth.json` and `auth.lock` (the sign-in and the lock Codex takes to
+///   renew it) are linked on its own account alone; through the gateway
+///   neither is in `M`, so a gateway run never falls back on a sign-in.
+///   Codex renews the sign-in through the link (it writes where a link
+///   leads); one it wrote over the link instead is kept as the shared one
+///   where it is the newer and no lease of the hub's is held
+///   ([`adopt_account_token`]), and linked again.
+///
+/// OpenCode ([`ModeHomeKind::OpenCode`]):
+/// - `M/xdg/config/opencode/opencode.json` is the mode's own (0600, the
+///   node's MCP servers merged in), the file its runs' `OPENCODE_CONFIG`
+///   names ([`env_with`]). Nothing else is in `M` and nothing is linked:
+///   its XDG folders stay the shared home's.
+/// - The shared home holds no `opencode.json`: one left there is taken
+///   away ([`retire_shared_opencode_config`]).
+///
+/// Set right again every time: a link missing is made, one that leads
+/// elsewhere is pointed back. A file the harness put in place of the
+/// sign-in's link is taken away and the link made again (the grants keep
+/// the shared one). Anything else it made in `M` itself is moved into the
+/// shared home and linked back, unless the shared home has one of that
+/// name already: then both are left as they are, and it is warned of once.
+/// Every link is relative, so the home reads the same moved elsewhere.
+///
+/// On Windows, where only an administrator (or Developer Mode) may make a
+/// symbolic link, a folder's link is a junction and a file's a hard link
+/// (`mode_links`), kept the same way: a hard link to a file replaced or
+/// taken away since is known for what it is, pointed again or taken away.
+///
+/// The mode's own files are written as [`write_files`] writes the shared
+/// home's ([`render_file`]): the gateway's address and default model
+/// filled in, the node's MCP servers merged in, background compaction
+/// switched as the member says.
+///
+/// One at a time, and never on the runtime's own threads (it reads and
+/// writes the disk). Gives `M`.
+pub fn prepare_mode_home(settings: &Settings, harness: &HarnessSettings, mode: RunAuth, paths: &Paths) -> Result<PathBuf, String> {
+    let (tools, targets) = (Tools::of(settings), harness_tools::targets(settings));
+    write_mode_home(settings, harness, mode, &tools, &targets, paths).map(|(root, _)| root)
+}
+
+/// [`prepare_mode_home`] with the node's tools and MCP targets as its
+/// caller already read them ([`write_files`]), saying how many of the
+/// mode's files it wrote.
+fn write_mode_home(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    mode: RunAuth,
+    tools: &Tools,
+    targets: &[(String, harness_tools::Target)],
+    paths: &Paths,
+) -> Result<(PathBuf, usize), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let kind = mode_home_kind(harness).ok_or_else(|| format!("{}: its runs have no home of each mode", harness.harness))?;
+    let files: Vec<&SettingsFile> = files_of(harness, mode).into_iter().filter(|file| mode_file(harness, file)).collect();
+    // Before its turn here: it may wait for the harness to say its version,
+    // which no other harness's home waits for.
+    let takes_switch = switches_compaction_in(harness, &files);
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = paths.harness_home(&harness.harness)?;
+    paths.inside(&home)?;
+    private_dir(&paths.homes())?;
+    own_dir(&home)?;
+    own_dir(&home.join(MODE_HOMES))?;
+    let root = mode_home(paths, &harness.harness, mode)?;
+    own_dir(&root)?;
+    match kind {
+        ModeHomeKind::Antigravity => link_antigravity_mode_home(harness, mode, paths, &home, &root)?,
+        ModeHomeKind::Codex => link_codex_mode_home(harness, mode, paths, &home, &root)?,
+        ModeHomeKind::OpenCode => retire_shared_opencode_config(&home)?,
+    }
+    // The mode's own files, Antigravity's `settings.json`, Codex's
+    // `config.toml` and OpenCode's `opencode.json` among them, written in
+    // it alone.
+    let fill = file_fill(settings, harness, tools, &root, paths);
+    let mut written = 0;
+    for file in files {
+        let at = mode_target(&root, &file.path)?;
+        let body = render_file(harness, file, &fill, targets, &at, takes_switch)?;
+        if crate::grants::write_private(paths, &root, &at, &body)? {
+            written += 1;
+        }
+    }
+    Ok((root, written))
+}
+
+/// Antigravity's mode home `root` linked to its shared `home`
+/// ([`prepare_mode_home`]).
+fn link_antigravity_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, home: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    let gemini = root.join(".gemini");
+    own_dir(&gemini)?;
+    // The shared home's folders first, so every link leads somewhere.
+    let shared_gemini = home.join(".gemini");
+    let shared_acp = home.join(ANTIGRAVITY_ACP);
+    for name in ANTIGRAVITY_SHARED {
+        private_dir(&shared_gemini.join(name))?;
+    }
+    for sessions in ANTIGRAVITY_CLI_SESSIONS {
+        private_dir(&home.join(sessions))?;
+    }
+    private_dir(&shared_acp)?;
+    for name in ANTIGRAVITY_SESSIONS {
+        private_dir(&shared_acp.join(name))?;
+    }
+    for name in ANTIGRAVITY_SHARED {
+        let at = gemini.join(name);
+        if is_own(&at, &shared_gemini.join(name))? || !link_to(&at, &std::path::Path::new("../../..").join(".gemini").join(name))? {
+            warn_kept_apart(&at);
+        }
+    }
+    let acp = root.join(ANTIGRAVITY_ACP);
+    own_dir(&acp)?;
+    let known = |name: String| as_known(name, [ANTIGRAVITY_TOKEN, "settings.json"].into_iter().chain(ANTIGRAVITY_SESSIONS), cfg!(windows));
+    let linked = |name: &str| !name.starts_with('.') && name != "settings.json" && (mode == RunAuth::Account || name != ANTIGRAVITY_TOKEN);
+    let mut wanted: std::collections::BTreeSet<String> = ANTIGRAVITY_SESSIONS.iter().map(|name| (*name).to_owned()).collect();
+    if mode == RunAuth::Account {
+        wanted.insert(ANTIGRAVITY_TOKEN.to_owned());
+    }
+    wanted.extend(names_in(&shared_acp)?.into_iter().map(known).filter(|name| linked(name)));
+    for name in names_in(&acp)?.into_iter().map(known) {
+        let at = acp.join(&name);
+        if name.starts_with('.') {
+            continue;
+        }
+        if name == ANTIGRAVITY_TOKEN && mode == RunAuth::Api {
+            // A gateway run never reads a sign-in.
+            remove_entry(&at)?;
+            continue;
+        }
+        if name == "settings.json" {
+            // The mode's own file, never a link to another.
+            if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_file()) {
+                remove_entry(&at)?;
+            }
+            continue;
+        }
+        if !is_own(&at, &shared_acp.join(&name))? {
+            continue;
+        }
+        if name == ANTIGRAVITY_TOKEN {
+            // agy wrote a sign-in of its own over the link (it renews one it
+            // can): kept in the shared home where it is the newer and no
+            // lease of the hub's is held, else let go; either way linked
+            // again (B126 P2-2).
+            if std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file()) {
+                adopt_antigravity_token(paths, &harness.harness, &at)?;
+            } else {
+                warn_kept_apart(&at);
+                wanted.remove(&name);
+            }
+            continue;
+        }
+        if !adopt_into_shared(&at, &shared_acp.join(&name), root)? {
+            wanted.remove(&name);
+        } else {
+            wanted.insert(name);
+        }
+    }
+    for name in &wanted {
+        let at = acp.join(name);
+        // Something agy made there meanwhile (since the names were read) is
+        // its own: kept, never a reason to refuse the run (B126 M5).
+        if !link_to(&at, &std::path::Path::new("../../../..").join(ANTIGRAVITY_ACP).join(name))? {
+            warn_kept_apart(&at);
+        }
+    }
+    Ok(())
+}
+
+/// Codex's (or Codex Security's) mode home `root` linked to its shared
+/// `home` ([`prepare_mode_home`]).
+fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, home: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    // The shared home's folders first, so every link leads somewhere:
+    // [`CODEX_SHARED`] (and Codex Security's `out`), and the folders its
+    // settings name in it (Codex Security's `state`), by their first part.
+    let mut made: std::collections::BTreeSet<String> = CODEX_SHARED.iter().map(|name| (*name).to_owned()).collect();
+    if pill_proto::api::is_codex_security(&harness.harness) {
+        made.extend(CODEX_SECURITY_SHARED.iter().map(|name| (*name).to_owned()));
+    }
+    for dir in harness.home.iter().flat_map(|spec| spec.dirs.iter()) {
+        if let Some(std::path::Component::Normal(first)) = std::path::Path::new(dir.trim_start_matches('/')).components().next() {
+            made.insert(first.to_string_lossy().into_owned());
+        }
+    }
+    let own: std::collections::BTreeSet<String> = mode_file_paths(harness)
+        .iter()
+        .filter_map(|path| path.trim().strip_prefix("{home}/").and_then(|rest| rest.split('/').next()).map(str::to_owned))
+        .chain([CODEX_CONFIG.to_owned()])
+        .collect();
+    // Never linked, never moved: what is written (`.*`), the mode's own
+    // files, the databases and their journals, each process's scratch.
+    let apart = |name: &str| name.starts_with('.') || own.contains(name) || codex_sqlite(name) || name == CODEX_TMP;
+    let sign_in = |name: &str| CODEX_SIGN_IN.contains(&name);
+    made.retain(|name| !apart(name.as_str()) && !sign_in(name.as_str()));
+    for name in &made {
+        private_dir(&home.join(name))?;
+    }
+    let known: Vec<&str> = CODEX_SIGN_IN.into_iter().chain([CODEX_TMP]).chain(own.iter().map(String::as_str)).chain(made.iter().map(String::as_str)).collect();
+    let known = |name: String| as_known(name, known.iter().copied(), cfg!(windows));
+    let mut wanted: std::collections::BTreeSet<String> = names_in(home)?.into_iter().map(known).filter(|name| !apart(name.as_str()) && !sign_in(name.as_str())).collect();
+    wanted.extend(made.iter().cloned());
+    if mode == RunAuth::Account {
+        wanted.extend(CODEX_SIGN_IN.iter().map(|name| (*name).to_owned()));
+    }
+    for name in names_in(root)?.into_iter().map(known) {
+        let at = root.join(&name);
+        if name.starts_with('.') || codex_sqlite(&name) || name == CODEX_TMP {
+            continue;
+        }
+        if own.contains(&name) {
+            // The mode's own file, never a link to another.
+            if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_file()) {
+                remove_entry(&at)?;
+            }
+            continue;
+        }
+        if sign_in(&name) && mode == RunAuth::Api {
+            // A gateway run never reads a sign-in, nor takes its lock.
+            remove_entry(&at)?;
+            continue;
+        }
+        if !is_own(&at, &home.join(&name))? {
+            continue;
+        }
+        if sign_in(&name) {
+            let is_file = std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file());
+            if !is_file {
+                warn_kept_apart(&at);
+                wanted.remove(&name);
+            } else if name == "auth.json" {
+                // Codex wrote a sign-in of its own over the link (one that
+                // replaces a link rather than write where it leads): kept
+                // as the shared one where it is the newer and no lease of
+                // the hub's is held, else let go; either way linked again.
+                adopt_account_token(paths, &harness.harness, "auth.json", &at)?;
+            } else {
+                // A lock file Codex made in place of the link: the shared
+                // home's where it has none, else let go.
+                let there = home.join(&name);
+                match std::fs::symlink_metadata(&there) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => match std::fs::rename(&at, &there) {
+                        // Held by another run, which Windows does not let be
+                        // moved: that run's until one finds it let go.
+                        #[cfg(windows)]
+                        Err(err) if mode_links::in_use(&err) => {
+                            wanted.remove(&name);
+                        }
+                        moved => moved.map_err(|err| format!("{}: {err}", at.display()))?,
+                    },
+                    Err(err) => return Err(format!("{}: {err}", there.display())),
+                    Ok(_) => match remove_entry(&at) {
+                        // Likewise.
+                        Err(_) if cfg!(windows) => {
+                            wanted.remove(&name);
+                        }
+                        removed => removed?,
+                    },
+                }
+            }
+            continue;
+        }
+        if adopt_into_shared(&at, &home.join(&name), root)? {
+            wanted.insert(name);
+        } else {
+            wanted.remove(&name);
+        }
+    }
+    // Two of Codex's processes share the lock only as one file, and a hard
+    // link needs one to lead to. It holds nothing: only `auth.json`, which
+    // does, is never made for it.
+    #[cfg(windows)]
+    if wanted.contains("auth.lock") {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let lock = home.join("auth.lock");
+        match OsStorage.create_file_private(&lock) {
+            Err(err) if !lock.is_file() => return Err(format!("{}: {err}", lock.display())),
+            _ => {}
+        }
+    }
+    for name in &wanted {
+        let at = root.join(name);
+        // Something Codex made there meanwhile (since the names were read)
+        // is its own: kept, never a reason to refuse the run.
+        if !link_to(&at, &std::path::Path::new("../..").join(name))? {
+            warn_kept_apart(&at);
+        }
+    }
+    Ok(())
+}
+
+/// Something a harness made in its mode home `root` at `at`, a real file
+/// or folder: moved to `there` in its shared home where that has nothing of
+/// the name (true: to be linked back), else kept apart and warned of once
+/// (false: left as it is).
+fn adopt_into_shared(at: &std::path::Path, there: &std::path::Path, root: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(there) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::rename(at, there) {
+                Ok(()) => {}
+                // Windows moves nothing another run has open: left for a run
+                // that finds it closed, never a reason to refuse this one.
+                #[cfg(windows)]
+                Err(err) if mode_links::in_use(&err) => {
+                    tracing::info!(entry = %at.display(), "what the harness made in a mode's home is open in another run: moved into its shared home later");
+                    return Ok(false);
+                }
+                Err(err) => return Err(format!("{}: {err}", at.display())),
+            }
+            tracing::info!(entry = %at.display(), home = %root.display(), "what the harness made in a mode's home was moved into its shared home and linked back");
+            Ok(true)
+        }
+        Err(err) => Err(format!("{}: {err}", there.display())),
+        Ok(_) => {
+            warn_kept_apart(at);
+            Ok(false)
+        }
+    }
+}
+
+/// Where a file of one mode's is written in that mode's home `root`: its
+/// path under `{home}/`, in `root` and through no link (a link would lead it
+/// to the shared home, which every mode reads).
+fn mode_target(root: &std::path::Path, path: &str) -> Result<PathBuf, String> {
+    let said = path.trim();
+    let rest = said.strip_prefix("{home}/").ok_or_else(|| format!("{said}: a file of one mode's is written only in its home ({{home}}/…)"))?;
+    let rel = std::path::Path::new(rest);
+    if !rel.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return Err(format!("{said}: not a plain path in the home"));
+    }
+    let at = root.join(rel);
+    let mut on_the_way = root.to_path_buf();
+    for part in rel.parent().into_iter().flat_map(std::path::Path::components) {
+        on_the_way.push(part);
+        // Refused where it is a link.
+        own_dir(&on_the_way).map_err(|why| format!("{said}: {why}"))?;
+    }
+    Ok(at)
+}
+
+/// A folder of its own at `dir` (0700 where made), never a link: one that
+/// is a link or a file is refused.
+fn own_dir(dir: &std::path::Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !pill_platform::sealed_root::is_link(&meta) => Ok(()),
+        Ok(_) => Err(format!("{}: not a folder of its own (a link or a file); a mode's home is not made through it", dir.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            use pill_platform::storage::{OsStorage, PrivateStorage};
+            match OsStorage.create_dir_private(dir) {
+                Ok(()) => Ok(()),
+                // Made there meanwhile (by another run, or loose): looked
+                // at as one found, a link or a file refused.
+                // Still nothing there (a parent this user may not write in):
+                // the refusal as it was said.
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied) => match std::fs::symlink_metadata(dir) {
+                    Ok(meta) if meta.is_dir() && !pill_platform::sealed_root::is_link(&meta) => Ok(()),
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Err(format!("{}: {err}", dir.display())),
+                    _ => Err(format!("{}: not a folder of its own (a link or a file); a mode's home is not made through it", dir.display())),
+                },
+                Err(err) => Err(format!("{}: {err}", dir.display())),
+            }
+        }
+        Err(err) => Err(format!("{}: {err}", dir.display())),
+    }
+}
+
+/// Whether there is something of the harness's own at `at`, where the
+/// node's link to `shared` goes: false where there is nothing, or a link.
+/// On Windows, a file's link is known by its identity
+/// (`mode_links::is_own`), looked at under the grants' write lock, so no
+/// grant replaces or takes away the shared sign-in meanwhile (the lock taken
+/// after [`write_mode_home`]'s own, as [`adopt_account_token`] takes it).
+fn is_own(at: &std::path::Path, shared: &std::path::Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::grants::with_write_lock(|| mode_links::is_own(at, shared))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shared;
+        is_real(at)
+    }
+}
+
+/// Whether there is something at `at` that is not a link (a file or a
+/// folder of its own). False where there is nothing, or a link.
+#[cfg(not(windows))]
+fn is_real(at: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(at) {
+        Ok(meta) => Ok(!meta.file_type().is_symlink()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("{}: {err}", at.display())),
+    }
+}
+
+/// `name`, read from a folder, in the letters it is known by where it is one
+/// of `known` in others (`any_case`: Windows, where both open one file), so
+/// what is held of a sign-in is held of it however it was written.
+fn as_known<'a>(name: String, known: impl IntoIterator<Item = &'a str>, any_case: bool) -> String {
+    if !any_case {
+        return name;
+    }
+    known.into_iter().find(|known| known.eq_ignore_ascii_case(&name)).map_or(name, str::to_owned)
+}
+
+/// The names in `dir`, none where it is missing.
+fn names_in(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("{}: {err}", dir.display())),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
+/// Takes away a file or link at `at` (a folder in its place is refused):
+/// nothing there is nothing to do.
+///
+/// On Windows a link to a folder is itself removed as a folder is: the link
+/// alone, never what it leads to (`remove_dir`, nothing in it looked at).
+fn remove_entry(at: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let to_folder = {
+        use std::os::windows::fs::MetadataExt;
+        /// `FILE_ATTRIBUTE_DIRECTORY`: what the link itself is, wherever it leads.
+        const DIRECTORY: u32 = 0x10;
+        std::fs::symlink_metadata(at).is_ok_and(|meta| pill_platform::sealed_root::is_link(&meta) && meta.file_attributes() & DIRECTORY != 0)
+    };
+    #[cfg(not(windows))]
+    let to_folder = false;
+    let remove = || if to_folder { std::fs::remove_dir(at) } else { std::fs::remove_file(at) };
+    #[cfg(windows)]
+    let removed = mode_links::patiently(remove);
+    #[cfg(not(windows))]
+    let removed = remove();
+    match removed {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("{}: {err}", at.display())),
+    }
+}
+
+/// A link at `at` leading to `target` (relative to `at`'s folder): made
+/// where missing, pointed back where it leads elsewhere. Never over a file
+/// or folder of its own: one there (or made there as the link was) is left
+/// as it is, and false said. True once the link leads to `target`.
+#[cfg(not(windows))]
+fn link_to(at: &std::path::Path, target: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(at) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(at).is_ok_and(|now| now == target) {
+                return Ok(true);
+            }
+            remove_entry(at)?;
+        }
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", at.display())),
+    }
+    match symlink(target, at) {
+        Ok(()) => Ok(true),
+        // Made there meanwhile: the same link is as good; anything else is
+        // left as it is.
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(std::fs::read_link(at).is_ok_and(|now| now == target)),
+        Err(err) => Err(format!("{}: {err}", at.display())),
+    }
+}
+
+/// [`link_to`] on Windows, with no symbolic link (`mode_links::link_to`):
+/// where `target` is not there, no link is made, and that is no failure.
+/// Under the grants' write lock, as [`is_own`] is.
+#[cfg(windows)]
+fn link_to(at: &std::path::Path, target: &std::path::Path) -> Result<bool, String> {
+    crate::grants::with_write_lock(|| mode_links::link_to(at, target))
+}
+
+/// Where the home of `home`'s runs on their own account has its link to the
+/// shared file `shared`, if that is a sign-in linked there and the home is
+/// made: its folders its own, never links.
+#[cfg(any(windows, test))]
+fn account_link(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
+    // In any letter case, the home's own path too (a grant's note keeps the
+    // path it was written under): Windows opens the same file by each.
+    let parts = |path: &std::path::Path| path.components().map(|part| part.as_os_str().to_ascii_lowercase()).collect::<Vec<_>>();
+    let (within, shared) = (parts(home), parts(shared));
+    let rel = shared.strip_prefix(within.as_slice())?;
+    let rel = [PathBuf::from(CODEX_SIGN_IN[0]), std::path::Path::new(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN)].into_iter().find(|sign_in| parts(sign_in) == rel)?;
+    let at = home.join(MODE_HOMES).join(RunAuth::Account.as_str()).join(rel);
+    let real = |dir: &std::path::Path| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !pill_platform::sealed_root::is_link(&meta));
+    at.ancestors().skip(1).take_while(|dir| *dir != home).all(real).then_some(at)
+}
+
+/// Runs `replace`, which puts another file in the place of `shared`, a file
+/// of the harness's `home`. A mode's home reads a shared sign-in through a
+/// symbolic link, which leads to the new one at once; on Windows its hard
+/// link is pointed at the new one here (`mode_links::replacing`), so a
+/// harness already running never goes on with the one before. Under the
+/// grants' write lock where `shared` is a sign-in.
+pub(crate) fn replace_shared<T>(home: &std::path::Path, shared: &std::path::Path, replace: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    #[cfg(windows)]
+    if let Some(at) = account_link(home, shared) {
+        return mode_links::replacing(&at, shared, replace);
+    }
+    let _ = (home, shared);
+    replace()
+}
+
+/// Before `shared`, a file of the harness's `home`, is taken away: a mode's
+/// home's symbolic link to it then leads nowhere; on Windows its hard link,
+/// which would keep a sign-in that was taken back, is taken away here
+/// (`mode_links::withdraw`). Under the grants' write lock.
+pub(crate) fn unlink_shared(home: &std::path::Path, shared: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(at) = account_link(home, shared) {
+        return mode_links::withdraw(&at, shared);
+    }
+    let _ = (home, shared);
+    Ok(())
+}
+
+/// A sign-in agy wrote of its own at `at` (a file, where a link to the
+/// grants' shared one of `harness`, `<home>/.gemini/antigravity-acp/acp_token.json`,
+/// was: in its account's mode home, or a thread's own home over it), as it
+/// does when it renews the sign-in it reads (B126 P2-2):
+/// [`adopt_account_token`] of Antigravity's. Gives whether it was kept.
+/// Blocking.
+pub(crate) fn adopt_antigravity_token(paths: &Paths, harness: &str, at: &std::path::Path) -> Result<bool, String> {
+    adopt_account_token(paths, harness, &format!("{ANTIGRAVITY_ACP}/{ANTIGRAVITY_TOKEN}"), at)
+}
+
+/// A sign-in a harness wrote of its own at `at` (a file, where a link to
+/// the grants' shared one of `harness`, `<home>/<shared_rel>`, was), as
+/// agy does when it renews the sign-in it reads (B126 P2-2) and an older
+/// Codex might in place of its `auth.json` link. Moved onto the shared one
+/// (0600) where it is the newer (or there is none) and no lease of the
+/// hub's is held ([`crate::grants::holds_leased_grant`]: a lease is the
+/// hub's to renew, never the harness's); else let go. Under the grants'
+/// write lock, so no grant lands between the look and the move: taken
+/// after [`write_mode_home`]'s own, never the other way round. Nothing to
+/// do where `at` is not a file, or is in the shared one's own folder. Gives whether
+/// it was kept. Blocking.
+pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str, at: &std::path::Path) -> Result<bool, String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    let home = paths.harness_home(harness)?;
+    let shared = home.join(shared_rel);
+    let shared_dir = shared.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| home.clone());
+    // Never the shared one itself, reached through a link on the way.
+    let real_dir = |dir: Option<&std::path::Path>| dir.and_then(|dir| std::fs::canonicalize(dir).ok());
+    if real_dir(at.parent()).is_some_and(|dir| Some(dir) == real_dir(Some(&shared_dir))) {
+        return Ok(false);
+    }
+    crate::grants::with_write_lock(|| {
+        let meta = match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(format!("{}: {err}", at.display())),
+        };
+        // A copy of a lease of the hub's (Antigravity's, which it never
+        // renews): never the shared sign-in, whatever is held now.
+        if shared_rel.ends_with(ANTIGRAVITY_TOKEN) && std::fs::read_to_string(at).is_ok_and(|text| is_lease_copy(&text)) {
+            tracing::info!(at = %at.display(), "a copy of a lease of the hub's left over the harness's link: let go");
+            remove_entry(at)?;
+            return Ok(false);
+        }
+        let theirs = match std::fs::symlink_metadata(&shared) {
+            Ok(now) => now.modified().ok(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(format!("{}: {err}", shared.display())),
+        };
+        let newer = match (meta.modified().ok(), theirs) {
+            (Some(mine), Some(theirs)) => mine > theirs,
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        if !newer || crate::grants::holds_leased_grant(paths, harness) {
+            tracing::info!(at = %at.display(), "a sign-in the harness wrote of its own over its link, older than the shared one or under a lease of the hub's: let go");
+            remove_entry(at)?;
+            return Ok(false);
+        }
+        OsStorage.make_file_private(at).map_err(|err| format!("{}: {err}", at.display()))?;
+        private_dir(&shared_dir)?;
+        if std::fs::rename(at, &shared).is_err() {
+            // Another disk: written beside the shared one and moved onto it.
+            let body = std::fs::read_to_string(at).map_err(|err| format!("{}: {err}", at.display()))?;
+            crate::grants::write_private(paths, &home, &shared, &body)?;
+            remove_entry(at)?;
+        }
+        tracing::info!(at = %at.display(), to = %shared.display(), "a sign-in the harness renewed over its link: kept as the shared one");
+        Ok(true)
+    })
+}
+
+/// Whether an Antigravity `acp_token.json` is a lease of the hub's, never
+/// a sign-in Antigravity renews: written with its proxy's expiry
+/// ([`crate::antigravity_ccpa_proxy::SENTINEL_EXPIRY`]), with no refresh
+/// token, or with a relay's (`pill-relay-…`). One that is not a JSON
+/// object says nothing of it.
+fn is_lease_copy(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|token| token.is_object() && is_lease(&token))
+}
+
+/// [`is_lease_copy`], of what the file holds.
+pub(crate) fn is_lease(token: &serde_json::Value) -> bool {
+    let refresh = token["refresh_token"].as_str().map(str::trim).unwrap_or_default();
+    token["expiry"].as_str() == Some(crate::antigravity_ccpa_proxy::SENTINEL_EXPIRY) || refresh.is_empty() || refresh.starts_with("pill-relay-")
+}
+
+/// Something a harness made in a mode's home that its shared home has too:
+/// both kept as they are, nothing taken away, and said once.
+fn warn_kept_apart(at: &std::path::Path) {
+    static WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.iter().any(|seen| seen == at) {
+        warned.push(at.to_path_buf());
+        tracing::warn!(entry = %at.display(), "a mode's home holds something of its own that its shared home has too: both are kept as they are, and that mode reads its own");
+    }
+}
+
+/// Make the harness's own folder inside the node's, and the folders its
+/// settings name in it, for this person alone (0700), before it runs;
+/// Antigravity's shared default command folder read-only (0500, see
+/// [`ANTIGRAVITY_CLI_SKILLS`]) unless its skills are written there. With
+/// `XDG_CONFIG_HOME` moved into it, the person's own git settings are linked
+/// in, so the agent's git reads them as before (`<config>/git ->
+/// ~/.config/git`, only read through). A harness whose settings name no
+/// home still gets its folder, and a warning: it keeps its files wherever it
+/// does by itself.
+pub fn prepare_home(harness: &HarnessSettings, paths: &Paths) -> Result<PathBuf, String> {
+    let homes = paths.homes();
+    let home = paths.harness_home(&harness.harness)?;
+    paths.inside(&home)?;
+    private_dir(&homes)?;
+    private_dir(&home)?;
+    let Some(spec) = &harness.home else {
+        warn_once(&harness.harness);
+        return Ok(home);
+    };
+    let cli_skills = (pill_proto::api::harness_id(&harness.harness) == "antigravity")
+        .then(|| paths.write_target(&harness.harness, &format!("{{home}}/{ANTIGRAVITY_CLI_SKILLS}")).ok())
+        .flatten();
+    for dir in &spec.dirs {
+        let at = paths.write_target(&harness.harness, &format!("{{home}}/{}", dir.trim_start_matches('/')))?;
+        if cli_skills.as_ref() == Some(&at) {
+            // Written in only where the node's skills go there.
+            dir_with_mode(&at, if skills_written_in(harness, paths, &at) { 0o700 } else { 0o500 })?;
+        } else {
+            private_dir(&at)?;
+        }
+    }
+    if cli_skills.is_some() {
+        for sessions in ANTIGRAVITY_CLI_SESSIONS {
+            private_dir(&paths.write_target(&harness.harness, &format!("{{home}}/{sessions}"))?)?;
+        }
+    }
+    if let Some(config) = spec.env.get("XDG_CONFIG_HOME") {
+        // The folder is checked; the link in it leads to the person's own
+        // git settings by design, and is never written through.
+        let link = paths.write_target(&harness.harness, config)?.join("git");
+        // Part by part: a junction names its target as Windows writes it.
+        let theirs = paths.real_home.join(".config").join("git");
+        if !paths.real_home.as_os_str().is_empty() && theirs.is_dir() && link.symlink_metadata().is_err() {
+            if let Some(dir) = link.parent() {
+                private_dir(dir)?;
+            }
+            match symlink(&theirs, &link) {
+                Ok(()) => {}
+                // Made meanwhile by another run preparing the same home.
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                #[cfg(windows)]
+                Err(err) => warn_no_git_settings(&link, &err.to_string()),
+                #[cfg(not(windows))]
+                Err(err) => return Err(format!("{}: {err}", link.display())),
+            }
+        }
+        // A link this process may not follow would fail the agent's every
+        // git command: better none, and git without the person's settings.
+        #[cfg(windows)]
+        if let Err(why) = mode_links::followed(&link) {
+            warn_no_git_settings(&link, &why);
+            if link.symlink_metadata().is_ok_and(|meta| pill_platform::sealed_root::is_link(&meta)) {
+                remove_entry(&link)?;
+            }
+        }
+    }
+    Ok(home)
+}
+
+/// The person's own git settings could not be linked into a harness's home:
+/// said once for each, and never a reason to refuse a run.
+#[cfg(windows)]
+fn warn_no_git_settings(link: &std::path::Path, why: &str) {
+    static WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.iter().any(|seen| seen == link) {
+        warned.push(link.to_path_buf());
+        tracing::warn!(at = %link.display(), "git runs without the person's own settings here: they could not be linked: {why}");
+    }
+}
+
+/// A folder made for this person alone, with every folder on the way made
+/// the same.
+fn private_dir(dir: &std::path::Path) -> Result<(), String> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    if !dir.is_dir() {
+        OsStorage.create_dir_all_private(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        OsStorage.make_dir_private(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// A symbolic link at `at` leading to `target`; on Windows, where making one
+/// takes Developer Mode or the privilege, a junction to the folder `target`,
+/// which takes neither.
+fn symlink(target: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, at)
+    }
+    #[cfg(windows)]
+    {
+        mode_links::junction(target, at)
+    }
+}
+
+/// A folder made as [`private_dir`] makes one (every folder on the way
+/// 0700), then given `mode` whatever it had: 0500 is one this person may
+/// read and enter but not write in, and one made writable before (by an
+/// earlier node, or by hand) is made read-only again. What it holds is
+/// left as it is. A link in its place (to a folder in the node's, as
+/// `write_target` lets through) is left as it is too: the folder it leads
+/// to is not this one to change. Read-only binds only an owner who is not
+/// root; [`unseal_homes`] gives the write back before the node's folder is
+/// removed.
+///
+/// On Windows a folder has no mode: it is made owner-only
+/// ([`private_dir`]) and left writable by its owner.
+fn dir_with_mode(dir: &std::path::Path, mode: u32) -> Result<(), String> {
+    private_dir(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        if !meta.is_dir() {
+            return Ok(());
+        }
+        if meta.permissions().mode() & 0o777 != mode {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).map_err(|err| format!("{}: {err}", dir.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
+/// Give the read-only folders the node makes in its harnesses' homes
+/// ([`ANTIGRAVITY_CLI_SKILLS`]) their owner's write back (0700), so the
+/// node's folder (`data`) can be removed whole: what a folder holds can
+/// only be removed by one who may write in it. A folder that is missing,
+/// or that is reached through a link anywhere on the way, is passed over:
+/// only real folders inside `data` are changed, never what a link leads to.
+#[cfg(unix)]
+pub fn unseal_homes(data: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let real_dir = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let homes = Paths::new(data).homes();
+    if !real_dir(&homes) {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&homes).map_err(|err| format!("{}: {err}", homes.display()))? {
+        let mut at = entry.map_err(|err| format!("{}: {err}", homes.display()))?.path();
+        let mut real = real_dir(&at);
+        for part in std::path::Path::new(ANTIGRAVITY_CLI_SKILLS).components() {
+            at.push(part);
+            real = real && real_dir(&at);
+        }
+        if !real {
+            continue;
+        }
+        let mode = std::fs::symlink_metadata(&at).map_err(|err| format!("{}: {err}", at.display()))?.permissions().mode();
+        if mode & 0o200 == 0 {
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).map_err(|err| format!("{}: {err}", at.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// [`unseal_homes`] where nothing is made read-only ([`dir_with_mode`] on
+/// Windows): nothing to do.
+#[cfg(not(unix))]
+pub fn unseal_homes(_data: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Whether `harness`'s skills (`tools.skills`) are written in `dir` or a
+/// folder in it: such a folder is never made read-only. The paths are
+/// matched as written (both through `write_target`, links not followed,
+/// letter case kept), so a `tools.skills` that reaches the folder through
+/// a link or in other letter case is not seen as in it.
+fn skills_written_in(harness: &HarnessSettings, paths: &Paths, dir: &std::path::Path) -> bool {
+    let skills = harness.tools.as_ref().and_then(|tools| tools.skills.as_deref());
+    skills.and_then(|skills| paths.write_target(&harness.harness, skills).ok()).is_some_and(|skills| skills.starts_with(dir))
+}
+
+fn warn_once(harness: &str) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.iter().any(|name| name == harness) {
+        warned.push(harness.to_owned());
+        tracing::warn!(harness = %harness, "its settings name no home: it gets a folder in the node's, but nothing tells it to keep its files there");
+    }
+}
+
+/// Write every harness's settings files, leaving alone a file that already
+/// reads as it should, and put the node's MCP servers and skills where each
+/// harness reads them ([`harness_tools`]). Called when settings arrive
+/// (`only` none) and again before a run of `only`'s harness in its mode.
+///
+/// A file of one mode alone ([`mode_file`]) is written only for a run in
+/// that mode, never when settings arrive: two runs of one harness in
+/// different modes would take turns writing it under each other.
+/// Antigravity's are written in the home of each mode
+/// ([`prepare_mode_home`]), never the shared one: before a run, its
+/// mode's; when settings arrive, each one made already.
+///
+/// A file is written only in the node's folder ([`Paths::write_target`]).
+/// Before a run of `only`, anything of its own that cannot be written (a
+/// place that cannot be filled in, a file that would land anywhere else)
+/// stops the run. When settings arrive for every harness, each harness is
+/// written on its own: what one cannot write is left out and warned of, and
+/// the others are written all the same. One harness whose settings are not
+/// complete (no default model named, say) never keeps the others' files,
+/// and the homes they tell their harness of, from being written.
+pub fn write_files(settings: &Settings, only: Option<(&str, RunAuth)>, paths: &Paths) -> Result<usize, String> {
+    let tools = Tools::of(settings);
+    let targets = harness_tools::targets(settings);
+    let mut written = 0;
+    for harness in settings.harnesses.iter().filter(|entry| only.is_none_or(|(name, _)| name == entry.harness)) {
+        let mode = only.map(|(_, mode)| mode);
+        let files = match mode {
+            Some(mode) if !has_mode_homes(harness) => files_of(harness, mode),
+            _ => shared_files(harness),
+        };
+        let wrote = write_harness(settings, harness, &files, only.is_some(), &tools, &targets, paths).and_then(|(count, left_out)| {
+            if !has_mode_homes(harness) {
+                return Ok((count, left_out));
+            }
+            // No shared `opencode.json`, even before either mode's first
+            // run: OpenCode would merge it under the mode's own.
+            if mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) {
+                retire_shared_opencode_config(&paths.harness_home(&harness.harness)?)?;
+            }
+            // Before a run, its mode's home; when settings arrive, each
+            // mode's home there is (one never run in is left for its first
+            // run).
+            let modes = match mode {
+                Some(mode) => vec![mode],
+                None => [RunAuth::Account, RunAuth::Api].into_iter().filter(|mode| mode_home(paths, &harness.harness, *mode).is_ok_and(|home| home.is_dir())).collect(),
+            };
+            let mut count = count;
+            for mode in modes {
+                count += write_mode_home(settings, harness, mode, &tools, &targets, paths)?.1;
+            }
+            Ok((count, left_out))
+        });
+        match wrote {
+            Ok((count, left_out)) => {
+                written += count;
+                if !left_out.is_empty() {
+                    tracing::warn!(harness = %harness.harness, left_out = left_out.len(), "settings not all written: {}", left_out.join("; "));
+                }
+            }
+            Err(why) if only.is_none() => {
+                tracing::warn!(harness = %harness.harness, "settings not written: {why}");
+            }
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(written)
+}
+
+/// Write `harness`'s files as it has them on its own account, whatever its
+/// last turn here ran on: before it signs in to that account, so the
+/// sign-in reads its account's settings, never those of its runs through
+/// the gateway. Strict, as before a run. Gives how many were written.
+///
+/// OpenCode's `opencode.json` is written in its account's mode home
+/// ([`prepare_mode_home`]), the one [`home_env`] names to a sign-in: never
+/// in its shared home.
+pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) -> Result<usize, String> {
+    let Some(table) = settings.harnesses.iter().find(|entry| entry.harness == harness) else { return Ok(0) };
+    let files = files_in(table, table.account.as_ref());
+    let (tools, targets) = (Tools::of(settings), harness_tools::targets(settings));
+    if mode_home_kind(table) == Some(ModeHomeKind::OpenCode) {
+        let shared: Vec<&SettingsFile> = files.into_iter().filter(|file| !mode_file(table, file)).collect();
+        let (written, _) = write_harness(settings, table, &shared, true, &tools, &targets, paths)?;
+        let (_, in_mode) = write_mode_home(settings, table, RunAuth::Account, &tools, &targets, paths)?;
+        return Ok(written + in_mode);
+    }
+    write_harness(settings, table, &files, true, &tools, &targets, paths).map(|(written, _)| written)
+}
+
+/// Write one harness's settings files (`files`, as its mode has them). `strict` (before a run of it):
+/// anything that cannot be written is an error. Otherwise a file that cannot
+/// be is warned of and left out, and the rest are written. Gives how many
+/// files were written and why each one left out was.
+fn write_harness(
+    settings: &Settings,
+    harness: &HarnessSettings,
+    files: &[&SettingsFile],
+    strict: bool,
+    tools: &Tools,
+    targets: &[(String, harness_tools::Target)],
+    paths: &Paths,
+) -> Result<(usize, Vec<String>), String> {
+    let home = match paths.harness_home(&harness.harness) {
+        Ok(home) => home,
+        Err(why) if !strict => {
+            tracing::warn!(harness = %harness.harness, "settings not written: {why}");
+            return Ok((0, Vec::new()));
+        }
+        Err(why) => return Err(why),
+    };
+    // The folders it is written in are this person's alone, however the
+    // harness's first file reaches them.
+    if !files.is_empty() || harness.tools.is_some() {
+        paths.inside(&home).and_then(|()| private_dir(&paths.homes())).and_then(|()| private_dir(&home))?;
+    }
+    let fill = file_fill(settings, harness, tools, &home, paths);
+    let mut written = 0;
+    let mut left_out = Vec::new();
+    let takes_switch = switches_compaction_in(harness, files);
+    for file in files {
+        let one = || -> Result<bool, String> {
+            let path = match paths.write_target(&harness.harness, &file.path) {
+                Ok(path) => path,
+                Err(why) if !strict => {
+                    tracing::warn!(harness = %harness.harness, file = %file.path, "not written: {why}");
+                    return Ok(false);
+                }
+                Err(why) => return Err(format!("{}'s settings: {why}", harness.harness)),
+            };
+            let body = render_file(harness, file, &fill, targets, &path, takes_switch)?;
+            if std::fs::read_to_string(&path).is_ok_and(|now| now == body) {
+                return Ok(false);
+            }
+            harness_tools::write_whole(&paths.data, &path, &body)?;
+            Ok(true)
+        };
+        match one() {
+            Ok(true) => written += 1,
+            Ok(false) => {}
+            Err(why) if !strict => left_out.push(why),
+            Err(why) => return Err(why),
+        }
+    }
+    // A file of a mode's home alone is never the shared home's: the node's
+    // MCP servers go in it as each mode's is written ([`write_mode_home`]),
+    // never in a shared one under its path.
+    let mut in_files: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    in_files.extend(mode_file_paths(harness));
+    harness_tools::apply(settings, harness, &in_files, paths, strict);
+    Ok((written, left_out))
+}
+
+/// What a file of `harness`'s written in `home` (its shared home, or a
+/// mode's) is filled with: the gateway's address and the harness's default
+/// model, never a thread's token or model, nor one provider's models.
+fn file_fill<'a>(settings: &'a Settings, harness: &'a HarnessSettings, tools: &'a Tools, home: &std::path::Path, paths: &Paths) -> Fill<'a> {
+    let model = harness.models.get("default").map(String::as_str);
+    Fill {
+        address: settings.address.as_deref().unwrap_or_default(),
+        // A file is every thread's: no one provider's models, and no
+        // thread's key.
+        api_models: String::new(),
+        tools_at: None,
+        tools_key: None,
+        token: None,
+        model,
+        format: format_of(settings, model),
+        models: &harness.models,
+        tools,
+        home: Some(home.to_string_lossy().into_owned()),
+        data: Some(paths.data.to_string_lossy().into_owned()),
+    }
+}
+
+/// The body of `file`, one of `harness`'s, as it is written at `place`
+/// (in its shared home or a mode's): filled in (`fill`), the node's MCP
+/// servers merged in where it is the file the harness reads them from,
+/// and its background compaction switched as the member says where the
+/// harness installed here knows the switch (`takes_switch`, from
+/// [`switches_compaction_in`]). The same for the shared home
+/// ([`write_harness`]) and a mode's ([`write_mode_home`]), so neither reads
+/// otherwise (B126 Review 1 M1).
+fn render_file(
+    harness: &HarnessSettings,
+    file: &SettingsFile,
+    fill: &Fill<'_>,
+    targets: &[(String, harness_tools::Target)],
+    place: &std::path::Path,
+    takes_switch: bool,
+) -> Result<String, String> {
+    let mut body = fill.fill(&file.body).map_err(|why| format!("{}: {why}", file.path))?;
+    // The file the harness reads MCP servers from is one of these: they go
+    // in as it is written, so it still reads right after. What is warned of
+    // there is kept by where the file is, never by its path as the settings
+    // name it: two harnesses naming the same `{home}/…` never take turns
+    // clearing each other's warning.
+    // Never for a harness given them with each run (Claude Code).
+    if let Some(mcp) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|mcp| mcp.path == file.path && !harness_tools::servers_given_by_run(&harness.harness)) {
+        let place = place.display().to_string();
+        body = harness_tools::merge_written(mcp, &body, &harness_tools::shaped(mcp, targets), &Default::default(), &place)
+            .map(|(body, _)| body)
+            .map_err(|why| format!("{}: {why}", file.path))?;
+    }
+    // Whether it compacts in the background is the member's word on the
+    // harness (on by default where it can), said in the file the harness
+    // reads it from, whatever the body held, unless the one installed here
+    // would refuse the switch. So is whether it runs Code Mode.
+    let body = if takes_switch { with_background_compaction(harness, &file.path, body) } else { body };
+    Ok(with_code_mode(harness, &file.path, body))
+}
+
+/// `body`, the file at `path` (as `harness`'s settings name it), with the
+/// harness's Code Mode switched on or off as its settings say
+/// ([`HarnessSettings::effective_code_mode`]) where the harness reads that
+/// from a file of its settings:
+///
+/// - Codex and Codex Security, `{home}/config.toml`: `features.code_mode_host`
+///   on whichever way (Codex then runs Code Mode on each model its catalog
+///   marks for it; a `code_mode_only` model, every modern one, fails every
+///   tool call closed without the host, so off never turns it off); on
+///   never forces `code_mode`; off turns `code_mode` and `code_mode_only`
+///   off.
+/// - OpenCode, `{home}/xdg/config/opencode/opencode.json`:
+///   `experimental.full_codemode` on or off; off also turns `codemode` off
+///   on every MCP server written in it.
+///
+/// Pi and Claude Code say it elsewhere (their drivers, from
+/// [`zeron_harness::CODE_MODE_ENV`]). Any other file, a harness without
+/// Code Mode, or a body that does not read as its format, is left as it
+/// is: a switch never keeps a harness's settings from being written.
+fn with_code_mode(harness: &HarnessSettings, path: &str, body: String) -> String {
+    if !pill_proto::wire::supports_code_mode(&harness.harness) {
+        return body;
+    }
+    let on = harness.effective_code_mode();
+    let switched = match harness.harness.as_str() {
+        "codex" | "codex-security" if path == "{home}/config.toml" => {
+            let hosted = toml_switched(&body, &["features", "code_mode_host"], true);
+            if on {
+                hosted
+            } else {
+                hosted.and_then(|body| ["code_mode", "code_mode_only"].iter().try_fold(body, |body, key| toml_switched(&body, &["features", *key], false)))
+            }
+        }
+        "opencode" if path == OPENCODE_CONFIG => json_switched(&body, &["experimental", "full_codemode"], on).and_then(|body| if on { Ok(body) } else { opencode_mcp_codemode_off(&body) }),
+        _ => return body,
+    };
+    match switched {
+        Ok(switched) => switched,
+        Err(why) => {
+            tracing::warn!(harness = %harness.harness, file = %path, "code mode not switched: {why}");
+            body
+        }
+    }
+}
+
+/// OpenCode's settings file, as its settings name its path.
+const OPENCODE_CONFIG: &str = "{home}/xdg/config/opencode/opencode.json";
+
+/// An OpenCode settings body with `codemode` off on every MCP server under
+/// its `mcp`, every other key kept; as it is where it has none.
+fn opencode_mcp_codemode_off(body: &str) -> Result<String, String> {
+    let mut doc: Value = serde_json::from_str(body).map_err(|err| format!("not JSON: {err}"))?;
+    let Some(servers) = doc.get_mut("mcp").and_then(Value::as_object_mut) else { return Ok(body.to_owned()) };
+    let mut changed = false;
+    for server in servers.values_mut().filter_map(Value::as_object_mut) {
+        if server.get("codemode") != Some(&Value::Bool(false)) {
+            server.insert("codemode".to_owned(), Value::Bool(false));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(body.to_owned());
+    }
+    serde_json::to_string(&doc).map_err(|err| err.to_string())
+}
+
+/// Where a harness's own settings say whether it compacts its context in
+/// the background: the file, as the settings name its path, its format, and
+/// the keys down to the switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompactionSwitch {
+    Json(&'static str, &'static [&'static str]),
+    Toml(&'static str, &'static [&'static str]),
+}
+
+impl CompactionSwitch {
+    /// Its file, as the settings name its path.
+    fn path(self) -> &'static str {
+        match self {
+            CompactionSwitch::Json(at, _) | CompactionSwitch::Toml(at, _) => at,
+        }
+    }
+}
+
+/// The switch of each harness that has one. A harness Pill cannot turn it on
+/// or off for ([`pill_proto::wire::supports_background_compaction`]) is
+/// never written one, whatever is here, nor one installed here older than
+/// the switch ([`compaction_switch_since`]).
+fn compaction_switch(harness: &str) -> Option<CompactionSwitch> {
+    match harness {
+        "claude-code" => Some(CompactionSwitch::Json("{home}/.claude/settings.json", &["precomputeCompactionEnabled"])),
+        "codex" => Some(CompactionSwitch::Toml("{home}/config.toml", &["features", "async_compaction"])),
+        "opencode" => Some(CompactionSwitch::Json("{home}/xdg/config/opencode/opencode.json", &["compaction", "background"])),
+        _ => None,
+    }
+}
+
+/// The earliest version of a harness that knows its switch, where an earlier
+/// one refuses its settings for a key it does not know: OpenCode's
+/// `compaction.background` is known from v2.3.1, and OpenCode 2.0 to 2.3.0
+/// refuse it. None: every version Pill runs knows it.
+fn compaction_switch_since(harness: &str) -> Option<semver::Version> {
+    match harness {
+        "opencode" => Some(semver::Version::new(2, 3, 1)),
+        _ => None,
+    }
+}
+
+/// Whether the harness installed here knows its switch
+/// ([`compaction_switch_since`]): as the command its setup finds says its
+/// version ([`crate::setup::found_version`]). One that says an earlier
+/// version, or none (not installed, or it does not say), is written no
+/// switch: it compacts as its own default has it, and its settings still
+/// read. Once a newer one is installed, its next write puts the switch in.
+fn takes_compaction_switch(harness: &HarnessSettings) -> bool {
+    let Some(since) = compaction_switch_since(&harness.harness) else { return true };
+    let said = harness.setup.as_ref().and_then(crate::setup::found_version);
+    let takes = said_takes_switch(said.as_deref(), &since);
+    if !takes {
+        tracing::debug!(harness = %harness.harness, said = ?said, %since, "background compaction switch left out: the version here does not know it");
+    }
+    takes
+}
+
+/// Whether `files`, `harness`'s about to be written, are given its
+/// background compaction switch: never asked ([`takes_compaction_switch`])
+/// unless the file that holds the switch is one of them.
+fn switches_compaction_in(harness: &HarnessSettings, files: &[&SettingsFile]) -> bool {
+    let holds = compaction_switch(&harness.harness).is_some_and(|switch| files.iter().any(|file| switch.path() == file.path));
+    holds && takes_compaction_switch(harness)
+}
+
+/// Whether what a harness's command said (`said`) names a version from
+/// `since` on. A build of its own source (`0.0.0-…`) is taken as its newest;
+/// a version that is not one (or nothing said) is not.
+fn said_takes_switch(said: Option<&str>, since: &semver::Version) -> bool {
+    let Some(version) = said.and_then(pill_proto::wire::UnsupportedVersions::version_in).and_then(|version| semver::Version::parse(version).ok()) else {
+        return false;
+    };
+    let own_build = (version.major, version.minor, version.patch) == (0, 0, 0) && !version.pre.is_empty();
+    own_build || version.cmp_precedence(since).is_ge()
+}
+
+/// `body`, the file at `path` (as `harness`'s settings name it), with the
+/// harness's background compaction switched on or off as its settings say
+/// ([`HarnessSettings::effective_background_compaction`]). Any other file,
+/// a harness that cannot, or a body that does not read as its format, is
+/// left as it is: a switch never keeps a harness's settings from being
+/// written.
+fn with_background_compaction(harness: &HarnessSettings, path: &str, body: String) -> String {
+    if !pill_proto::wire::supports_background_compaction(&harness.harness) {
+        return body;
+    }
+    let Some(switch) = compaction_switch(&harness.harness) else { return body };
+    let on = harness.effective_background_compaction();
+    let switched = match switch {
+        CompactionSwitch::Json(at, keys) if at == path => json_switched(&body, keys, on),
+        CompactionSwitch::Toml(at, keys) if at == path => toml_switched(&body, keys, on),
+        _ => return body,
+    };
+    match switched {
+        Ok(switched) => switched,
+        Err(why) => {
+            tracing::warn!(harness = %harness.harness, file = %path, "background compaction not switched: {why}");
+            body
+        }
+    }
+}
+
+/// A JSON object's switch at `keys` set to `on`, the objects on the way made
+/// where missing (or put in place of a value there that is not one, which
+/// the harness would refuse anyway); every other key kept, those beside the
+/// switch in its own object too.
+fn json_switched(body: &str, keys: &[&str], on: bool) -> Result<String, String> {
+    let Some((last, path)) = keys.split_last() else { return Ok(body.to_owned()) };
+    let mut doc: Value = serde_json::from_str(body).map_err(|err| format!("not JSON: {err}"))?;
+    let mut at = doc.as_object_mut().ok_or("not a JSON object")?;
+    for key in path {
+        let next = at.entry((*key).to_owned()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !next.is_object() {
+            *next = Value::Object(serde_json::Map::new());
+        }
+        at = next.as_object_mut().ok_or_else(|| format!("{key} is not an object"))?;
+    }
+    if at.get(*last) == Some(&Value::Bool(on)) {
+        return Ok(body.to_owned());
+    }
+    at.insert((*last).to_owned(), Value::Bool(on));
+    serde_json::to_string(&doc).map_err(|err| err.to_string())
+}
+
+/// A TOML document's switch at `keys` set to `on`, the tables on the way
+/// made where missing; every other table and key (`[mcp_servers]` merged
+/// in, the other `[features]`) kept as written.
+fn toml_switched(body: &str, keys: &[&str], on: bool) -> Result<String, String> {
+    let Some((last, path)) = keys.split_last() else { return Ok(body.to_owned()) };
+    let mut doc: toml_edit::DocumentMut = body.parse().map_err(|err| format!("not TOML: {err}"))?;
+    let mut at = doc.as_table_mut();
+    for key in path {
+        let item = at.entry(key).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        at = item.as_table_mut().ok_or_else(|| format!("{key} is not a table"))?;
+    }
+    if at.get(last).and_then(toml_edit::Item::as_bool) == Some(on) {
+        return Ok(body.to_owned());
+    }
+    at.insert(last, toml_edit::value(on));
+    Ok(doc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pill_proto::wire::{HarnessHome, SettingsFile};
+    use std::path::Path;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-node-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_name_inside_the_programs_own_braces_is_filled_in() {
+        let models = BTreeMap::from([("default".to_owned(), "m".to_owned())]);
+        let tools = Tools::of(&Settings::default());
+        let fill = Fill { address: "http://hub:1", api_models: String::new(), tools_at: None, tools_key: None, token: None, model: None, format: "messages", models: &models, tools: &tools, home: Some("/d/homes/h".into()), data: Some("/d".into()) };
+        let body = r#"{"a":{"url":"{address}/v1","key":"{env:KEY}"},"model":"{models.default}","n":{},"at":"{home}/x","in":"{data}"}"#;
+        assert_eq!(fill.fill(body).unwrap(), r#"{"a":{"url":"http://hub:1/v1","key":"{env:KEY}"},"model":"m","n":{},"at":"/d/homes/h/x","in":"/d"}"#);
+    }
+
+    fn table() -> Settings {
+        Settings {
+            id: "s".into(),
+            address: Some("http://hub:1".into()),
+            harnesses: vec![HarnessSettings {
+                harness: "p".into(),
+                env: BTreeMap::from([
+                    ("ADDRESS".into(), "{address}/v1".into()),
+                    ("KEY".into(), "{token}".into()),
+                    ("MODEL".into(), "{model}".into()),
+                    ("SMALL".into(), "{models.small}".into()),
+                    ("QUIET".into(), "1".into()),
+                    ("OWN".into(), "{\"a\": 1}".into()),
+                ]),
+                files: vec![],
+                models: BTreeMap::from([("default".into(), "big".into()), ("small".into(), "little".into())]),
+                model_in_run: false,
+                model_in_run_as: None,
+                sessions: None,
+                setup: None,
+                tools: None,
+                home: None,
+                account: None,
+                background_compaction: None,
+                code_mode: None,
+            }],
+            idle_ms: None,
+            quiet_after_ms: None,
+            helper_wait_ms: None,
+            tool_wait_ms: None,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            model_formats: Default::default(),
+            retention: Default::default(),
+            vm: None,
+            computer_use: None,
+            remote_commands: false,
+        }
+    }
+
+    fn paths(dir: &Path) -> Paths {
+        Paths::with_home(&dir.join("node"), dir.join("realhome"))
+    }
+
+    /// The node's own skills are never in `{skills}` since the hub keeps
+    /// the skills: an address with a user name, token or password in it
+    /// least of all, which a harness's file would keep.
+    #[test]
+    fn a_skill_address_with_a_user_name_or_password_is_left_out_of_the_skills_list() {
+        let skill = |name: &str, from: &str| pill_proto::NodeSkill { name: name.into(), from: from.into(), on: true, projects: Vec::new() };
+        let settings = Settings {
+            skills: vec![
+                skill("clean", "https://git.example/org/clean.git"),
+                skill("ssh", "git@github.com:org/ssh.git"),
+                skill("folder", "~/skills/folder"),
+                skill("https", "https://user:s3cr3t-a@git.example/org/kit.git"),
+                skill("transport", "https::https://user:s3cr3t-b@git.example/org/kit.git"),
+                skill("ftp", "ftp://s3cr3t-c@git.example/org/kit.git"),
+                skill("ssh-password", "ssh://user:s3cr3t-d@git.example/org/kit.git"),
+                skill("scp-password", "user:s3cr3t-e@git.example:org/kit.git"),
+            ],
+            ..table()
+        };
+        assert_eq!(skills(&settings), json!([]), "none of the node's own");
+        let written = Tools::of(&settings).skills;
+        assert_eq!(written, "[]");
+    }
+
+    #[test]
+    fn a_run_gets_the_address_the_token_and_the_model_names() {
+        let settings = table();
+        let paths = paths(Path::new("/nowhere"));
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["ADDRESS"], "http://hub:1/v1");
+        assert_eq!(env["KEY"], "tok");
+        assert_eq!(env["MODEL"], "big");
+        assert_eq!(env["SMALL"], "little");
+        assert_eq!(env["QUIET"], "1");
+        assert_eq!(env["OWN"], "{\"a\": 1}", "braces that are not ours are left alone");
+        assert!(!env.contains_key("HOME"));
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), Some("other"), RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["MODEL"], "other");
+    }
+
+    /// A run that reaches the gateway before the hub has said where it is
+    /// is refused in the relay's own words, never pointed at an empty
+    /// address (`ANTHROPIC_BASE_URL=""`, which Claude Code reads as "Not
+    /// logged in"). One on its own account, or that never names the
+    /// gateway, runs as before.
+    #[test]
+    fn a_gateway_run_without_the_gateways_address_is_refused_as_the_relay_away() {
+        let dir = scratch("no-address");
+        let paths = paths(&dir);
+        for address in [None, Some(String::new()), Some("   ".to_owned())] {
+            let settings = Settings { address: address.clone(), ..table() };
+            let refused = env_with(&settings, &settings.harnesses[0], Some("tok"), None, &RunValues::default(), RunAuth::Api, &paths).unwrap_err();
+            assert_eq!(refused, "no hub gateway is set for this node: try again shortly", "{address:?}");
+            assert_eq!(refused, NO_GATEWAY_ADDRESS);
+            assert!(env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).is_err(), "{address:?}");
+        }
+        // A harness whose settings never name the gateway runs without it.
+        let mut settings = Settings { address: None, ..table() };
+        settings.harnesses[0].env = BTreeMap::from([("QUIET".into(), "1".into()), ("MODEL".into(), "{model}".into())]);
+        let env = env_for(&settings, &settings.harnesses[0], None, None, RunAuth::Api, &paths).unwrap();
+        assert_eq!((env["QUIET"].as_str(), env["MODEL"].as_str()), ("1", "big"));
+        // On its own account it never reaches the gateway: no address
+        // needed.
+        let mut settings = Settings { address: None, ..table() };
+        settings.harnesses[0].account = Some(pill_proto::wire::AccountSettings { drop_env: vec!["ADDRESS".into(), "KEY".into()], env: BTreeMap::new(), files: vec![] });
+        let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        assert!(!reaches_gateway(&settings.harnesses[0], mode));
+        let env = env_for(&settings, &settings.harnesses[0], None, None, mode, &paths).unwrap();
+        assert!(!env.contains_key("ADDRESS") && !env.contains_key("KEY"), "{env:?}");
+        // Back through the gateway with no address: refused again.
+        let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+        assert_eq!(env_for(&settings, &settings.harnesses[0], Some("tok"), None, mode, &paths).unwrap_err(), NO_GATEWAY_ADDRESS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn on_its_own_account_a_harness_is_pointed_at_nothing_of_the_gateways() {
+        let dir = scratch("own-account");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses[0].files = vec![SettingsFile { path: "{home}/config".into(), body: "base = \"{address}\"\n".into() }];
+        settings.harnesses[0].account = Some(pill_proto::wire::AccountSettings {
+            drop_env: vec!["ADDRESS".into(), "KEY".into()],
+            env: BTreeMap::from([("SIGNED_IN".into(), "{home}/own".into())]),
+            files: vec![SettingsFile { path: "{home}/config".into(), body: "own = true\n".into() }],
+        });
+        // Through the gateway, as before.
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        assert_eq!((env["KEY"].as_str(), env.contains_key("SIGNED_IN")), ("tok", false));
+        write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap();
+        let config = paths.write_target("p", "{home}/config").unwrap();
+        assert!(std::fs::read_to_string(&config).unwrap().contains("http://hub:1"));
+        // A turn on its own account: no address, no token, its own file.
+        let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, mode, &paths).unwrap();
+        assert!(!env.contains_key("KEY") && !env.contains_key("ADDRESS"), "{env:?}");
+        assert!(env["SIGNED_IN"].ends_with("/homes/p/own"));
+        write_files(&settings, Some(("p", mode)), &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "own = true\n");
+        // Back through the gateway.
+        let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+        write_files(&settings, Some(("p", mode)), &paths).unwrap();
+        assert!(std::fs::read_to_string(&config).unwrap().contains("http://hub:1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A host's base URL is passed on only when it is an absolute
+    /// `http(s)` URL with a host, trimmed and otherwise as given.
+    #[test]
+    fn a_host_base_url_is_kept_only_when_it_is_an_http_url() {
+        for (given, kept) in [
+            (Some("http://127.0.0.1:8787"), Some("http://127.0.0.1:8787")),
+            (Some("  https://proxy.example/v1 "), Some("https://proxy.example/v1")),
+            (Some("HTTP://127.0.0.1:8787/v1"), Some("HTTP://127.0.0.1:8787/v1")),
+            (None, None),
+            (Some(""), None),
+            (Some("   "), None),
+            (Some("file:///etc/passwd"), None),
+            (Some("ftp://x"), None),
+            (Some("127.0.0.1:8787"), None),
+            (Some("http://"), None),
+            (Some("http://a b"), None),
+            (Some("http://127.0.0.1:8787\n"), Some("http://127.0.0.1:8787")),
+            (Some("http://127.0.0.1:8787/\nX-Evil: 1"), None),
+            (Some("http://127.0.0.1:\u{7}8787"), None),
+        ] {
+            assert_eq!(host_base_url(given).as_deref(), kept, "{given:?}");
+        }
+    }
+
+    /// On its own account Claude Code keeps the node's `ANTHROPIC_BASE_URL`
+    /// (a local proxy or replay), never a token; through the gateway the
+    /// gateway's address and the thread's token win whatever the node's
+    /// environment says.
+    #[test]
+    fn claude_code_on_its_own_account_keeps_the_hosts_anthropic_base_url_and_no_token() {
+        let paths = paths(Path::new("/nowhere"));
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|table| table.harness == "claude-code").collect();
+        let claude = &settings.harnesses[0];
+        let host = |value: Option<&'static str>| {
+            move |name: &str| match name {
+                "ANTHROPIC_BASE_URL" => value.map(str::to_owned),
+                "ANTHROPIC_AUTH_TOKEN" => Some("host-token".to_owned()),
+                "OPENAI_BASE_URL" => Some("http://127.0.0.1:9999/v1".to_owned()),
+                _ => None,
+            }
+        };
+        let run = |mode: RunAuth, value: Option<&'static str>| env_with_host(&settings, claude, Some("tok"), None, &RunValues::default(), mode, &paths, host(value)).unwrap();
+
+        let env = run(RunAuth::Account, Some("http://127.0.0.1:8787"));
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8787");
+        assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "{env:?}");
+        assert!(!env.contains_key("OPENAI_BASE_URL"), "only Claude Code's own variable: {env:?}");
+        assert!(!env.values().any(|value| value == "tok" || value.contains("http://hub:1")), "nothing of the gateway's: {env:?}");
+        assert!(!reaches_gateway(claude, RunAuth::Account));
+
+        for value in [None, Some(""), Some("   "), Some("file:///etc/passwd"), Some("ftp://x")] {
+            let env = run(RunAuth::Account, value);
+            assert!(!env.contains_key("ANTHROPIC_BASE_URL"), "{value:?}: {env:?}");
+            assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "{value:?}: {env:?}");
+        }
+
+        let env = run(RunAuth::Api, Some("http://127.0.0.1:8787"));
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "http://hub:1");
+        assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "tok");
+        assert!(reaches_gateway(claude, RunAuth::Api));
+    }
+
+    /// On its own account Codex keeps the node's `OPENAI_BASE_URL`; through
+    /// the gateway it is never set, the gateway named in its `config.toml`.
+    #[test]
+    fn codex_on_its_own_account_keeps_the_hosts_openai_base_url_and_never_through_the_gateway() {
+        let paths = paths(Path::new("/nowhere"));
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|table| table.harness == "codex").collect();
+        let codex = &settings.harnesses[0];
+        let host = |value: Option<&'static str>| {
+            move |name: &str| match name {
+                "OPENAI_BASE_URL" => value.map(str::to_owned),
+                "ANTHROPIC_BASE_URL" => Some("http://127.0.0.1:8787".to_owned()),
+                _ => None,
+            }
+        };
+        let run = |mode: RunAuth, value: Option<&'static str>| env_with_host(&settings, codex, Some("tok"), None, &RunValues::default(), mode, &paths, host(value)).unwrap();
+
+        let env = run(RunAuth::Account, Some("http://127.0.0.1:8787/v1"));
+        assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:8787/v1");
+        assert!(!env.contains_key("ANTHROPIC_BASE_URL"), "only Codex's own variable: {env:?}");
+        assert!(!env.contains_key("PILL_MODEL_KEY"), "{env:?}");
+        assert!(!reaches_gateway(codex, RunAuth::Account));
+
+        for value in [None, Some(""), Some(" "), Some("file:///etc/passwd"), Some("ftp://x")] {
+            assert!(!run(RunAuth::Account, value).contains_key("OPENAI_BASE_URL"), "{value:?}");
+        }
+
+        let env = run(RunAuth::Api, Some("http://127.0.0.1:8787/v1"));
+        assert!(!env.contains_key("OPENAI_BASE_URL"), "{env:?}");
+        assert_eq!(env["PILL_MODEL_KEY"], "tok");
+        assert!(reaches_gateway(codex, RunAuth::Api));
+    }
+
+    /// A harness other than Claude Code and Codex is given neither
+    /// variable, and one its own account's settings already name is never
+    /// replaced by the host's.
+    #[test]
+    fn only_claude_code_and_codex_keep_a_host_base_url_and_their_own_settings_win() {
+        let paths = paths(Path::new("/nowhere"));
+        let host = |name: &str| match name {
+            "ANTHROPIC_BASE_URL" => Some("http://127.0.0.1:8787".to_owned()),
+            "OPENAI_BASE_URL" => Some("http://127.0.0.1:8787/v1".to_owned()),
+            _ => None,
+        };
+        let mut settings = table();
+        settings.harnesses[0].account = Some(pill_proto::wire::AccountSettings { drop_env: vec!["ADDRESS".into(), "KEY".into()], env: BTreeMap::new(), files: vec![] });
+        let env = env_with_host(&settings, &settings.harnesses[0], Some("tok"), None, &RunValues::default(), RunAuth::Account, &paths, host).unwrap();
+        assert!(!env.contains_key("ANTHROPIC_BASE_URL") && !env.contains_key("OPENAI_BASE_URL"), "{env:?}");
+
+        settings.harnesses = shipped().into_iter().filter(|table| table.harness == "claude-code").collect();
+        settings.harnesses[0].account.as_mut().unwrap().env.insert("ANTHROPIC_BASE_URL".into(), "https://own.example".into());
+        let env = env_with_host(&settings, &settings.harnesses[0], Some("tok"), None, &RunValues::default(), RunAuth::Account, &paths, host).unwrap();
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "https://own.example");
+    }
+
+    #[test]
+    fn a_run_is_told_its_home_inside_the_node_and_home_moves_only_off_macos() {
+        let mut settings = table();
+        let paths = paths(Path::new("/x"));
+        settings.harnesses[0].home = Some(HarnessHome {
+            env: BTreeMap::from([("P_HOME".into(), "{home}/.p".into()), ("P_DATA".into(), "{data}".into()), ("KEY".into(), "home wins".into())]),
+            dirs: vec![],
+            replace_home: true,
+        });
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["P_HOME"], "/x/node/homes/p/.p");
+        assert_eq!(env["P_DATA"], "/x/node");
+        assert_eq!(env["KEY"], "home wins", "the home's variables are set last");
+        if cfg!(target_os = "macos") {
+            assert!(!env.contains_key("HOME"), "the Keychain is found through the person's own HOME");
+        } else {
+            assert_eq!(env["HOME"], "/x/node/homes/p");
+        }
+        // What a sign-in runs with: the home's variables alone, no token.
+        let signin = home_env("p", settings.harnesses[0].home.as_ref(), &paths).unwrap();
+        assert_eq!(signin.get("P_HOME").map(String::as_str), Some("/x/node/homes/p/.p"));
+        assert!(!signin.contains_key("ADDRESS") && !signin.contains_key("MODEL"));
+        // A harness's name that would reach out of the homes.
+        settings.harnesses[0].harness = "../evil".into();
+        assert!(env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).is_err());
+    }
+
+    #[test]
+    fn a_run_with_no_token_does_not_start() {
+        let settings = table();
+        let err = env_for(&settings, &settings.harnesses[0], None, None, RunAuth::Api, &paths(Path::new("/x"))).unwrap_err();
+        assert!(err.contains("no token"), "{err}");
+    }
+
+    #[test]
+    fn a_file_may_not_hold_the_token() {
+        let mut settings = table();
+        settings.harnesses[0].files.push(SettingsFile { path: "{home}/x".into(), body: "key = {token}".into() });
+        assert!(check(&settings).unwrap_err().contains("token"));
+    }
+
+    #[test]
+    fn a_file_is_written_once_and_left_alone_when_it_already_reads_right() {
+        let dir = scratch("settings");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses[0].files.push(SettingsFile { path: "{home}/deep/config".into(), body: "base = \"{address}\"\nmodel = \"{model}\"\nat = \"{home}\"\n".into() });
+        check(&settings).unwrap();
+        assert_eq!(write_files(&settings, None, &paths).unwrap(), 1);
+        let home = dir.join("node/homes/p");
+        assert_eq!(std::fs::read_to_string(home.join("deep/config")).unwrap(), format!("base = \"http://hub:1\"\nmodel = \"big\"\nat = \"{}\"\n", home.display()));
+        assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 0);
+        assert_eq!(write_files(&settings, Some(("another", RunAuth::Api)), &paths).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A body the hub ships from a file of its own (`body_from`) comes
+    /// marked `{verbatim}`: its braces are its own, written as they are,
+    /// beside a body of the settings' that is filled in as before.
+    #[test]
+    fn a_body_marked_verbatim_is_written_as_it_is_and_the_rest_still_filled_in() {
+        let dir = scratch("verbatim");
+        let paths = paths(&dir);
+        let mut settings = table();
+        let source = "const key = \"{token}\";\nconst at = `${home}/{model}`;\nconst m = \"{models.default}\" + \"{address}\";\n";
+        settings.harnesses[0].files.push(SettingsFile { path: "{home}/ext/pill.ts".into(), body: format!("{VERBATIM}{source}") });
+        settings.harnesses[0].files.push(SettingsFile { path: "{home}/config".into(), body: "model = \"{model}\"\nat = \"{home}\"\n".into() });
+        check(&settings).expect("a {token} written as it is is no token");
+        assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 2);
+        let home = dir.join("node/homes/p");
+        assert_eq!(std::fs::read_to_string(home.join("ext/pill.ts")).unwrap(), source, "nothing filled, the mark not written");
+        assert_eq!(std::fs::read_to_string(home.join("config")).unwrap(), format!("model = \"big\"\nat = \"{}\"\n", home.display()));
+        assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 0, "and it reads right after");
+        // Only at the start: a mark further in is a body's own text.
+        settings.harnesses[0].files[1].body = format!("model = \"{{model}}\" # {VERBATIM}\n");
+        write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("config")).unwrap(), format!("model = \"big\" # {VERBATIM}\n"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_in_the_home_folder_is_never_written() {
+        let dir = scratch("settings-home");
+        let paths = paths(&dir);
+        std::fs::create_dir_all(dir.join("realhome")).unwrap();
+        let mut settings = table();
+        settings.harnesses[0].files.push(SettingsFile { path: "~/.p/config".into(), body: "x".into() });
+        settings.harnesses[0].files.push(SettingsFile { path: dir.join("elsewhere").to_string_lossy().into_owned(), body: "x".into() });
+        // When settings arrive: left out, and warned of.
+        assert_eq!(write_files(&settings, None, &paths).unwrap(), 0);
+        // Before a run: the run does not start.
+        assert!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap_err().contains("never in the home folder"));
+        assert!(!dir.join("realhome/.p").exists() && !dir.join("elsewhere").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_home_is_made_for_this_person_alone_with_the_persons_git_linked_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("prepare");
+        let paths = paths(&dir);
+        std::fs::create_dir_all(dir.join("realhome/.config/git")).unwrap();
+        let mut harness = table().harnesses.remove(0);
+        // No home named: a folder all the same.
+        assert_eq!(prepare_home(&harness, &paths).unwrap(), dir.join("node/homes/p"));
+        harness.home = Some(HarnessHome {
+            env: BTreeMap::from([("XDG_CONFIG_HOME".into(), "{home}/xdg/config".into())]),
+            dirs: vec!["xdg/data/p".into(), "xdg/config".into()],
+            replace_home: false,
+        });
+        prepare_home(&harness, &paths).unwrap();
+        prepare_home(&harness, &paths).unwrap();
+        let home = dir.join("node/homes/p");
+        for folder in [dir.join("node/homes"), home.clone(), home.join("xdg/data/p")] {
+            assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700, "{}", folder.display());
+        }
+        assert_eq!(std::fs::read_link(home.join("xdg/config/git")).unwrap(), dir.join("realhome/.config/git"));
+        // A folder that would leave the home is refused.
+        harness.home.as_mut().unwrap().dirs = vec!["../../out".into()];
+        assert!(prepare_home(&harness, &paths).is_err());
+        assert!(!dir.join("node/out").exists());
+        // No git folder of the person's own: no link.
+        let other = scratch("prepare-nogit");
+        harness.home.as_mut().unwrap().dirs.clear();
+        prepare_home(&harness, &Paths::with_home(&other.join("node"), other.join("realhome"))).unwrap();
+        assert!(other.join("node/homes/p/xdg/config/git").symlink_metadata().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn a_nodes_own_skills_and_mcp_servers_reach_its_runs_and_files() {
+        use pill_proto::{McpServer, NodeSkill};
+        let dir = scratch("tools");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.skills = vec![
+            NodeSkill { name: "clean-copy".into(), from: "~/skills/clean-copy".into(), on: true, projects: Vec::new() },
+            NodeSkill { name: "off-one".into(), from: String::new(), on: false, projects: Vec::new() },
+        ];
+        settings.mcp_servers = vec![
+            McpServer { name: "github".into(), target: "gh-mcp --stdio".into(), on: true, projects: Vec::new() },
+            McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() },
+            McpServer { name: "off".into(), target: "x".into(), on: false, projects: Vec::new() },
+        ];
+        settings.harnesses[0].files.push(SettingsFile { path: "{home}/mcp.json".into(), body: "{\"mcpServers\": {mcp_servers}}".into() });
+        let env = env_for(&settings, &settings.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        let servers: Value = serde_json::from_str(&env["PILL_MCP_SERVERS"]).unwrap();
+        assert_eq!(servers, json!({
+            "github": { "command": "gh-mcp", "args": ["--stdio"] },
+            "docs": { "type": "http", "url": "https://docs.example/mcp" },
+        }));
+        assert!(!env.contains_key("PILL_SKILLS"), "the node's own skills are named to no run: the hub keeps the skills");
+        assert_eq!(write_files(&settings, None, &paths).unwrap(), 1);
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("node/homes/p/mcp.json")).unwrap()).unwrap();
+        assert_eq!(file["mcpServers"], servers);
+        // A node with none gives its runs nothing of the kind.
+        let bare = table();
+        let env = env_for(&bare, &bare.harnesses[0], Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        assert!(!env.contains_key("PILL_MCP_SERVERS") && !env.contains_key("PILL_SKILLS"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every shipped harness's defaults, as the hub sends them.
+    fn shipped() -> Vec<HarnessSettings> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let mut tables = Vec::new();
+        for name in ["claude-code", "codex", "opencode", "antigravity", "muse", "codex-security"] {
+            let text = std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();
+            let mut table: HarnessSettings = serde_json::from_str(&text).unwrap();
+            // The hub's row names the default model; the files ask for it.
+            table.models.insert("default".into(), "a-model".into());
+            assert!(table.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).is_some(), "{name} says where it reads MCP servers and skills");
+            assert!(table.home.is_some(), "{name} says where its home is");
+            tables.push(table);
+        }
+        tables
+    }
+
+    /// The npm package OpenCode loads a provider of its config with.
+    fn read_provider_npm(body: &str, provider: &str) -> String {
+        let read: Value = serde_json::from_str(body).unwrap();
+        read["provider"][provider]["npm"].as_str().unwrap_or_default().to_owned()
+    }
+
+    /// OpenCode's `{env:NAME}`, filled as OpenCode fills its config.
+    fn opencode_reads(body: &str, env: &BTreeMap<String, String>) -> Value {
+        let mut text = body.to_owned();
+        for (name, value) in env {
+            text = text.replace(&format!("{{env:{name}}}"), value);
+        }
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn an_opencode_thread_speaks_the_format_its_model_is_served_in() {
+        let dir = scratch("opencode-format");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        settings.model_formats = BTreeMap::from([
+            ("gemini-2.5-pro".into(), "gemini".into()),
+            ("claude-sonnet".into(), "messages".into()),
+            ("gpt-5".into(), "responses".into()),
+            ("glm-5".into(), "chat".into()),
+        ]);
+        let opencode = settings.harnesses[0].clone();
+        prepare_home(&opencode, &paths).unwrap();
+        write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap();
+        // One file for every thread of the mode: the provider is each run's own.
+        let body = std::fs::read_to_string(paths.harness_home("opencode").unwrap().join(".modes/api/xdg/config/opencode/opencode.json")).unwrap();
+        for (model, provider, base) in [
+            ("gemini-2.5-pro", "pill-google", "http://hub:1/v1beta"),
+            ("claude-sonnet", "pill", "http://hub:1/v1"),
+            ("gpt-5", "pill-openai", "http://hub:1/v1"),
+            // Served in chat completions alone: the OpenAI-compatible provider.
+            ("glm-5", "pill-chat", "http://hub:1/v1"),
+            // A model the hub says nothing of: the Messages format, as before.
+            ("unknown-model", "pill", "http://hub:1/v1"),
+        ] {
+            let env = env_for(&settings, &opencode, Some("tok"), Some(model), RunAuth::Api, &paths).unwrap();
+            assert_eq!(env["PILL_MODEL_PROVIDER"], provider, "{model}");
+            let read = opencode_reads(&body, &env);
+            let wanted = format!("{provider}/{model}");
+            assert_eq!(read["model"], wanted.as_str(), "{model}");
+            assert_eq!(read["small_model"], wanted.as_str(), "{model}");
+            assert_eq!(read["agent"]["build"]["model"], wanted.as_str(), "{model}");
+            assert_eq!(read["agent"]["plan"]["model"], wanted.as_str(), "{model}");
+            assert_eq!(read["provider"][provider]["options"]["baseURL"], base, "{model}");
+            assert_eq!(read["provider"][provider]["options"]["apiKey"], "tok", "{model}");
+            assert!(read["provider"][provider]["models"].get(model).is_some(), "{model}");
+        }
+        assert_eq!(provider_for("google"), "pill-google");
+        assert_eq!(provider_for(" Chat "), "pill-chat");
+        assert_eq!(read_provider_npm(&body, "pill-chat"), "@ai-sdk/openai-compatible");
+        assert_eq!(format_of(&settings, None), "messages");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// OpenCode on its own account (OpenCode Go or Zen, signed in by the
+    /// hub's grant): none of the gateway's providers, model or token in its
+    /// `opencode.json` or its variables, the node's MCP servers still merged
+    /// in; back on an API provider or pill-router, the gateway's again.
+    #[test]
+    fn opencodes_settings_name_the_gateway_on_api_and_nothing_of_it_on_its_account_with_its_mcp_servers_either_way() {
+        use pill_proto::McpServer;
+        use pill_proto::wire::TurnAuth;
+        let dir = scratch("opencode-modes");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        settings.mcp_servers = vec![
+            McpServer { name: "github".into(), target: "gh-mcp --stdio".into(), on: true, projects: Vec::new() },
+            McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() },
+        ];
+        check(&settings).unwrap();
+        let opencode = settings.harnesses[0].clone();
+        prepare_home(&opencode, &paths).unwrap();
+        // Each mode's own file, as the run's `OPENCODE_CONFIG` names it.
+        let file = |mode: RunAuth| paths.harness_home("opencode").unwrap().join(".modes").join(mode.as_str()).join("xdg/config/opencode/opencode.json");
+        let read_mode = |mode: RunAuth| -> Value { serde_json::from_str(&std::fs::read_to_string(file(mode)).unwrap()).unwrap() };
+        let servers = json!({
+            "github": { "type": "local", "command": ["gh-mcp", "--stdio"], "enabled": true },
+            "docs": { "type": "remote", "url": "https://docs.example/mcp", "enabled": true },
+        });
+        let gateway = |config: &Value, env: &BTreeMap<String, String>| {
+            assert_eq!(config["provider"]["pill"]["options"]["baseURL"], "http://hub:1/v1", "{config}");
+            assert_eq!(config["model"], "{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}");
+            assert_eq!(config["mcp"], servers);
+            assert_eq!(env.get("PILL_MODEL_KEY").map(String::as_str), Some("tok"));
+            assert_eq!(env.get("PILL_MODEL").map(String::as_str), Some("a-model"));
+            assert_eq!(env.get("PILL_MODEL_PROVIDER").map(String::as_str), Some("pill"));
+        };
+
+        // Through the gateway.
+        let mode = crate::grants::take_turn(&paths, &settings, "opencode", Some(&TurnAuth::Api)).unwrap();
+        write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+        gateway(&read_mode(mode), &env_for(&settings, &opencode, Some("tok"), None, mode, &paths).unwrap());
+        assert!(reaches_gateway(&opencode, mode));
+
+        // On its own account: its own config, nothing of the gateway's.
+        let mode = crate::grants::take_turn(&paths, &settings, "opencode", Some(&TurnAuth::Account { grant: None })).unwrap();
+        write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+        let own = read_mode(mode);
+        assert_eq!(own["$schema"], "https://opencode.ai/config.json");
+        assert_eq!((own["autoupdate"].as_bool(), own["share"].as_str()), (Some(false), Some("disabled")));
+        for key in ["provider", "model", "small_model", "agent"] {
+            assert!(own.get(key).is_none(), "{key} on its own account: {own}");
+        }
+        assert!(!own.to_string().contains("hub:1") && !own.to_string().contains("PILL_MODEL"), "{own}");
+        assert_eq!(own["mcp"], servers, "the node's MCP servers are merged in beside it");
+        assert!(!reaches_gateway(&opencode, mode));
+        let env = env_for(&settings, &opencode, Some("tok"), None, mode, &paths).unwrap();
+        for name in ["PILL_MODEL_KEY", "PILL_MODEL", "PILL_MODEL_PROVIDER"] {
+            assert!(!env.contains_key(name), "{name} on its own account: {env:?}");
+        }
+        assert_eq!(env.get("OPENCODE_DISABLE_AUTOUPDATE").map(String::as_str), Some("1"));
+        assert!(env["XDG_DATA_HOME"].ends_with("/homes/opencode/xdg/data"));
+        // On its own account with no gateway at all (a sandbox's tunnel down): runs.
+        let bare = Settings { address: None, ..settings.clone() };
+        assert!(env_for(&bare, &opencode, None, None, mode, &paths).is_ok());
+
+        // Back through the gateway: the gateway's config and variables again.
+        let mode = crate::grants::take_turn(&paths, &settings, "opencode", Some(&TurnAuth::Api)).unwrap();
+        write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+        gateway(&read_mode(mode), &env_for(&settings, &opencode, Some("tok"), None, mode, &paths).unwrap());
+        assert!(reaches_gateway(&opencode, mode));
+        // Written as its account has it before a sign-in, whatever ran last:
+        // in its account's mode home, which a sign-in's variables name.
+        write_account_files(&settings, "opencode", &paths).unwrap();
+        let signing_in = read_mode(RunAuth::Account);
+        assert!(signing_in.get("provider").is_none(), "{signing_in}");
+        assert_eq!(signing_in["mcp"], servers);
+        let signin = home_env("opencode", opencode.home.as_ref(), &paths).unwrap();
+        assert_eq!(Path::new(&signin["OPENCODE_CONFIG"]), file(RunAuth::Account));
+        assert!(!paths.harness_home("opencode").unwrap().join("xdg/config/opencode/opencode.json").exists(), "no shared opencode.json");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R2-4: the shared `opencode.json` is taken away only from the home's
+    /// own folders: where a folder on the way to it is a link (leading out of
+    /// the node's folder), the file it leads to is never deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_opencode_config_behind_a_link_is_never_deleted() {
+        let dir = scratch("opencode-retire-link");
+        let home = dir.join("homes").join("opencode");
+        let outside = scratch("opencode-retire-outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("opencode.json"), "{\"theirs\": true}").unwrap();
+        std::fs::create_dir_all(home.join("xdg/config")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("xdg/config/opencode")).unwrap();
+        retire_shared_opencode_config(&home).unwrap();
+        assert!(outside.join("opencode.json").exists(), "a file outside the node's folder is never taken away");
+        // An ancestor link higher up: the same.
+        let other = dir.join("homes").join("other");
+        let outside_xdg = scratch("opencode-retire-outside-xdg");
+        std::fs::create_dir_all(outside_xdg.join("config/opencode")).unwrap();
+        std::fs::write(outside_xdg.join("config/opencode/opencode.json"), "{}").unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&outside_xdg, other.join("xdg")).unwrap();
+        retire_shared_opencode_config(&other).unwrap();
+        assert!(outside_xdg.join("config/opencode/opencode.json").exists());
+        // The home's own folders: the shared file goes.
+        let own = dir.join("homes").join("own");
+        std::fs::create_dir_all(own.join("xdg/config/opencode")).unwrap();
+        std::fs::write(own.join(OPENCODE_MODE_CONFIG), "{}").unwrap();
+        retire_shared_opencode_config(&own).unwrap();
+        assert!(!own.join(OPENCODE_MODE_CONFIG).exists());
+        // Nothing there: nothing to do.
+        retire_shared_opencode_config(&dir.join("homes").join("none")).unwrap();
+    }
+
+    /// OpenCode's turns on its own account and through the gateway on one
+    /// node each read an `opencode.json` of their mode's own (P1-4): two
+    /// files, each with its own provider settings and the node's MCP
+    /// servers merged in, named by `OPENCODE_CONFIG` alone; its XDG folders
+    /// (sessions, skills, state, cache, sign-in) stay the shared home's. No
+    /// shared `opencode.json` is written, and one left there is taken away.
+    #[test]
+    fn opencodes_account_and_gateway_turns_each_read_their_own_settings_file() {
+        use pill_proto::McpServer;
+        let dir = scratch("opencode-mode-homes");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        settings.mcp_servers = vec![McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        check(&settings).unwrap();
+        let opencode = settings.harnesses[0].clone();
+        let home = prepare_home(&opencode, &paths).unwrap();
+        let shared = home.join("xdg/config/opencode/opencode.json");
+        // What a node from before mode homes left: the gateway's settings.
+        std::fs::write(&shared, r#"{"provider":{"pill":{"options":{"baseURL":"http://old/v1"}}}}"#).unwrap();
+        let file = |mode: RunAuth| home.join(".modes").join(mode.as_str()).join("xdg/config/opencode/opencode.json");
+        let read = |mode: RunAuth| -> Value { serde_json::from_str(&std::fs::read_to_string(file(mode)).unwrap()).unwrap() };
+        let servers = json!({ "docs": { "type": "remote", "url": "https://docs.example/mcp", "enabled": true } });
+
+        write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap();
+        assert!(!shared.exists(), "the shared one left there is taken away");
+        write_files(&settings, Some(("opencode", RunAuth::Account)), &paths).unwrap();
+        let (api, account) = (read(RunAuth::Api), read(RunAuth::Account));
+        assert_ne!(file(RunAuth::Api), file(RunAuth::Account));
+        assert_eq!(api["provider"]["pill"]["options"]["baseURL"], "http://hub:1/v1", "{api}");
+        assert_eq!(api["provider"]["pill"]["options"]["apiKey"], "{env:PILL_MODEL_KEY}");
+        assert!(account.get("provider").is_none() && account.get("model").is_none(), "{account}");
+        assert!(!account.to_string().contains("hub:1") && !account.to_string().contains("PILL_MODEL"), "{account}");
+        assert_eq!(api["mcp"], servers);
+        assert_eq!(account["mcp"], servers);
+        // A gateway turn written again never touches the account's file.
+        let before = std::fs::read(file(RunAuth::Account)).unwrap();
+        write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap();
+        assert_eq!(std::fs::read(file(RunAuth::Account)).unwrap(), before);
+        assert!(!shared.exists(), "never written in the shared home");
+
+        let env = |mode: RunAuth| env_for(&settings, &opencode, Some("tok"), Some("a-model"), mode, &paths).unwrap();
+        let (on_api, on_account) = (env(RunAuth::Api), env(RunAuth::Account));
+        assert_eq!(Path::new(&on_api["OPENCODE_CONFIG"]), file(RunAuth::Api));
+        assert_eq!(Path::new(&on_account["OPENCODE_CONFIG"]), file(RunAuth::Account));
+        for (name, at) in [("XDG_CONFIG_HOME", "xdg/config"), ("XDG_DATA_HOME", "xdg/data"), ("XDG_STATE_HOME", "xdg/state"), ("XDG_CACHE_HOME", "xdg/cache")] {
+            assert_eq!(Path::new(&on_api[name]), home.join(at), "{name}: the shared home's");
+            assert_eq!(on_api[name], on_account[name], "{name}: one for both modes");
+        }
+
+        // Settings arriving take a shared one away too, and write each
+        // mode's home there is.
+        std::fs::write(&shared, "{}").unwrap();
+        write_files(&settings, None, &paths).unwrap();
+        assert!(!shared.exists());
+        assert_eq!(read(RunAuth::Api)["mcp"], servers);
+        assert_eq!(read(RunAuth::Account)["mcp"], servers);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    fn git(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=pill", "-c", "user.email=pill@example.invalid", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    /// Muse on an API provider or pill-router: its `settings.json` names
+    /// the gateway (`endpoint_transport`), the thread's token is its
+    /// `META_API_KEY` and Meta's hosted web tools are off. On its own
+    /// account: none of it, and it never reaches the gateway. The node's MCP
+    /// servers are in that file either way, beside what the mode writes.
+    #[test]
+    fn muses_settings_name_the_gateway_on_api_and_nothing_on_its_account_with_its_mcp_servers_either_way() {
+        use pill_proto::McpServer;
+        let dir = scratch("muse-modes");
+        let paths = Paths::with_home(&dir.join("node"), dir.join("realhome"));
+        let mut settings = table();
+        let muse = shipped().into_iter().find(|table| table.harness == "muse").unwrap();
+        settings.harnesses = vec![muse.clone()];
+        settings.mcp_servers = vec![
+            McpServer { name: "github".into(), target: "gh-mcp --stdio".into(), on: true, projects: Vec::new() },
+            McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() },
+        ];
+        check(&settings).unwrap();
+        prepare_home(&muse, &paths).unwrap();
+        let file = dir.join("node/homes/muse/xdg/config/muse/settings.json");
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+        let servers = json!({
+            "github": { "command": "gh-mcp", "args": ["--stdio"] },
+            "docs": { "type": "streamable-http", "url": "https://docs.example/mcp" },
+        });
+
+        // Through the gateway.
+        let mode = crate::grants::take_turn(&paths, &settings, "muse", None).unwrap();
+        write_files(&settings, Some(("muse", mode)), &paths).unwrap();
+        let api = read();
+        assert_eq!(api["schema_version"], json!(1));
+        assert_eq!(api["endpoint_transport"], json!({ "base_url": "http://hub:1/v1", "auth": "bearer" }));
+        assert_eq!(api["mcpServers"], servers);
+        assert!(reaches_gateway(&muse, mode));
+        let env = env_for(&settings, &muse, Some("tok"), None, mode, &paths).unwrap();
+        assert_eq!(env.get("META_API_KEY").map(String::as_str), Some("tok"));
+        assert_eq!(env.get("MUSE_WEB_SEARCH_MODE").map(String::as_str), Some("off"));
+        assert_eq!(env.get("DO_NOT_TRACK").map(String::as_str), Some("1"));
+        assert_eq!(env.get("TBH_DISABLE_TELEMETRY").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MUSE_CONTRIBUTOR_MODE").map(String::as_str), Some("0"));
+
+        // On its own account: the same file, no gateway in it.
+        let mode = crate::grants::take_turn(&paths, &settings, "muse", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        write_files(&settings, Some(("muse", mode)), &paths).unwrap();
+        let own = read();
+        assert_eq!(own["schema_version"], json!(1));
+        assert!(own.get("endpoint_transport").is_none(), "{own}");
+        assert_eq!(own["mcpServers"], servers);
+        assert!(!reaches_gateway(&muse, mode));
+        let env = env_for(&settings, &muse, None, None, mode, &paths).unwrap();
+        assert!(!env.contains_key("META_API_KEY") && !env.contains_key("MUSE_WEB_SEARCH_MODE"), "{env:?}");
+        assert_eq!(env.get("DO_NOT_TRACK").map(String::as_str), Some("1"));
+        // Its telemetry and contributor mode stay off on its account too.
+        assert_eq!(env.get("TBH_DISABLE_TELEMETRY").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MUSE_CONTRIBUTOR_MODE").map(String::as_str), Some("0"));
+        // Written as its account has it before a sign-in, whatever ran last.
+        let mode = crate::grants::take_turn(&paths, &settings, "muse", None).unwrap();
+        write_files(&settings, Some(("muse", mode)), &paths).unwrap();
+        assert!(read().get("endpoint_transport").is_some());
+        write_account_files(&settings, "muse", &paths).unwrap();
+        let signing_in = read();
+        assert!(signing_in.get("endpoint_transport").is_none(), "{signing_in}");
+        assert_eq!(signing_in["mcpServers"], servers);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_nodes_mcp_servers_and_skills_reach_each_shipped_harness_in_its_own_shape() {
+        use pill_proto::{McpServer, NodeSkill};
+        let dir = scratch("harness-tools");
+        let (real, data) = (dir.join("realhome"), dir.join("node"));
+        let paths = Paths::with_home(&data, real.clone());
+        std::fs::create_dir_all(&real).unwrap();
+        // A skill in a folder of the node's, and one in a git repository.
+        let local = dir.join("mine/clean-copy");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("SKILL.md"), "---\nname: clean-copy\n---\n").unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("skills/fetched")).unwrap();
+        std::fs::write(repo.join("skills/fetched/SKILL.md"), "---\nname: fetched\n---\n").unwrap();
+        git(&repo, &["init", "--quiet"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "a skill"]);
+        // What the member has in their own home is never touched.
+        std::fs::write(real.join(".claude.json"), r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "my-own"}}}"#).unwrap();
+
+        let mut settings = table();
+        settings.harnesses = shipped();
+        settings.mcp_servers = vec![
+            McpServer { name: "github".into(), target: r#"gh-mcp --root "/a folder""#.into(), on: true, projects: Vec::new() },
+            McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() },
+            McpServer { name: "broken".into(), target: r#"x "unclosed"#.into(), on: true, projects: Vec::new() },
+        ];
+        settings.skills = vec![
+            NodeSkill { name: "clean-copy".into(), from: local.to_string_lossy().into_owned(), on: true, projects: Vec::new() },
+            NodeSkill { name: "fetched".into(), from: format!("file://{}", repo.display()), on: true, projects: Vec::new() },
+            NodeSkill { name: "spec".into(), from: "someone/some-skills".into(), on: true, projects: Vec::new() },
+            NodeSkill { name: "../away".into(), from: local.to_string_lossy().into_owned(), on: true, projects: Vec::new() },
+        ];
+        check(&settings).unwrap();
+
+        // When settings arrive, a harness whose folder is not there yet is
+        // left for its first run.
+        write_files(&settings, None, &paths).unwrap();
+        let homes = data.join("homes");
+        assert!(!homes.join("antigravity/.gemini/config/mcp_config.json").exists());
+        // Before each harness's run, everything.
+        for harness in &settings.harnesses {
+            prepare_home(harness, &paths).unwrap();
+            write_files(&settings, Some((harness.harness.as_str(), RunAuth::Api)), &paths).unwrap();
+        }
+        let read_json = |path: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(homes.join(path)).unwrap()).unwrap() };
+
+        // Claude Code reads none from a file: its runs are given them.
+        assert!(!homes.join("claude-code/.claude/.claude.json").exists());
+        let given = harness_tools::global_tool_servers(&settings, &Default::default());
+        let given: Vec<(&str, &str, Vec<&str>, Option<&str>)> =
+            given.iter().map(|server| (server.name.as_str(), server.command.as_str(), server.args.iter().map(String::as_str).collect(), server.url.as_deref())).collect();
+        assert_eq!(given, [("github", "gh-mcp", vec!["--root", "/a folder"], None), ("docs", "", vec![], Some("https://docs.example/mcp"))]);
+        assert_eq!(read_json("claude-code/.claude/settings.json")["permissions"]["allow"], json!(["mcp__pill", "mcp__pill_cua"]));
+
+        let codex: toml_edit::DocumentMut = std::fs::read_to_string(homes.join("codex/.modes/api/config.toml")).unwrap().parse().unwrap();
+        assert_eq!(codex["model_provider"].as_str(), Some("pill"), "the harness's own settings stay");
+        assert_eq!(codex["mcp_servers"]["github"]["command"].as_str(), Some("gh-mcp"));
+        let args: Vec<&str> = codex["mcp_servers"]["github"]["args"].as_array().unwrap().iter().filter_map(|arg| arg.as_str()).collect();
+        assert_eq!(args, ["--root", "/a folder"]);
+        assert_eq!(codex["mcp_servers"]["docs"]["url"].as_str(), Some("https://docs.example/mcp"));
+        assert!(codex["mcp_servers"].get("broken").is_none(), "a command line that cannot be read is left out");
+        assert!(!homes.join("codex/config.toml").exists(), "nothing of a mode's settings in Codex's shared home (B126-FU)");
+
+        let opencode = read_json("opencode/.modes/api/xdg/config/opencode/opencode.json");
+        assert!(!homes.join("opencode/xdg/config/opencode/opencode.json").exists(), "nothing of a mode's settings in OpenCode's shared home (P1-4)");
+        assert_eq!(opencode["provider"]["pill"]["options"]["baseURL"], "http://hub:1/v1");
+        assert_eq!(opencode["mcp"]["github"], json!({ "type": "local", "command": ["gh-mcp", "--root", "/a folder"], "enabled": true }));
+        assert_eq!(opencode["mcp"]["docs"], json!({ "type": "remote", "url": "https://docs.example/mcp", "enabled": true }));
+
+        let antigravity = read_json("antigravity/.gemini/config/mcp_config.json");
+        assert_eq!(antigravity["mcpServers"], json!({
+            "github": { "command": "gh-mcp", "args": ["--root", "/a folder"] },
+            "docs": { "serverUrl": "https://docs.example/mcp" },
+        }));
+        // Muse Code reads `mcpServers` in its own settings, an HTTP server as
+        // `muse mcp add --url` writes it.
+        let muse = read_json("muse/xdg/config/muse/settings.json");
+        // Muse 1.4.28 reads none of it without this, from the shipped tools.
+        assert_eq!(muse["schema_version"], json!(1));
+        assert_eq!(muse["mcpServers"], json!({
+            "github": { "command": "gh-mcp", "args": ["--root", "/a folder"] },
+            "docs": { "type": "streamable-http", "url": "https://docs.example/mcp" },
+        }));
+
+        // A file the node writes whole still reads right: written once.
+        assert_eq!(write_files(&settings, Some(("codex", RunAuth::Api)), &paths).unwrap(), 0);
+        assert_eq!(write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap(), 0);
+
+        // Skills: the hub keeps them now (Slice 2). None of the node's own
+        // is linked, copied or cloned into any harness's folder, whatever
+        // its settings say, and nothing is fetched for one.
+        let folders = ["claude-code/.claude/skills", "codex/skills", "opencode/xdg/config/opencode/skill", "muse/xdg/config/muse/skills", "antigravity/.gemini/config/skills"];
+        for folder in folders {
+            for name in ["clean-copy", "fetched", "spec"] {
+                assert!(homes.join(folder).join(name).symlink_metadata().is_err(), "{folder}/{name}");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(data.join("skills/fetched").symlink_metadata().is_err(), "nothing cloned");
+        assert!(!dir.join("away").exists() && !homes.join("claude-code/.claude/away").exists());
+
+        // Switched off: what the node wrote goes. A link of the node's own
+        // skills left in a harness's folder from before stays as settings
+        // are written: it goes only before a run on a hub that gives turns
+        // their skills (`harness_tools::clear_legacy_skills`). A skill
+        // folder of the harness's own stays, and so does a link of the
+        // member's to elsewhere.
+        settings.mcp_servers.retain(|server| server.name == "docs");
+        settings.skills.retain(|skill| skill.name != "clean-copy");
+        std::fs::create_dir_all(homes.join("codex/skills/theirs")).unwrap();
+        std::fs::create_dir_all(data.join("skills")).unwrap();
+        std::os::unix::fs::symlink(&local, data.join("skills/clean-copy")).unwrap();
+        std::os::unix::fs::symlink(data.join("skills/clean-copy"), homes.join("codex/skills/clean-copy")).unwrap();
+        std::os::unix::fs::symlink(&local, homes.join("codex/skills/mine")).unwrap();
+        for harness in ["claude-code", "codex", "antigravity"] {
+            write_files(&settings, Some((harness, RunAuth::Api)), &paths).unwrap();
+        }
+        assert!(!homes.join("claude-code/.claude/.claude.json").exists());
+        assert_eq!(harness_tools::global_tool_servers(&settings, &Default::default()).iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["docs"]);
+        let codex: toml_edit::DocumentMut = std::fs::read_to_string(homes.join("codex/.modes/api/config.toml")).unwrap().parse().unwrap();
+        assert!(codex["mcp_servers"].get("github").is_none());
+        assert!(homes.join("codex/skills/clean-copy").is_symlink(), "the node's old link stays until a run on a hub that gives turns their skills");
+        assert!(homes.join("codex/skills/mine").is_symlink(), "a link of the member's own stays");
+        assert!(homes.join("codex/skills/theirs").is_dir());
+        assert!(local.is_dir(), "the skill's own folder stays");
+
+        // The member's own home is as it was.
+        let theirs: Value = serde_json::from_str(&std::fs::read_to_string(real.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(theirs, json!({"numStartups": 3, "mcpServers": {"mine": {"command": "my-own"}}}));
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn on_its_own_account_a_run_with_no_token_starts_and_the_dropped_variables_are_never_filled_in() {
+        let dir = scratch("own-account-no-token");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses[0].account = Some(pill_proto::wire::AccountSettings {
+            drop_env: vec!["ADDRESS".into(), "KEY".into()],
+            env: BTreeMap::new(),
+            files: vec![],
+        });
+        // Through the gateway a run with no token does not start.
+        assert!(env_for(&settings, &settings.harnesses[0], None, None, RunAuth::Api, &paths).unwrap_err().contains("no token"));
+        // On its own account the gateway's token is dropped, never asked for.
+        let mode = crate::grants::take_turn(&paths, &settings, "p", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        let env = env_for(&settings, &settings.harnesses[0], None, None, mode, &paths).unwrap();
+        assert!(!env.contains_key("KEY") && !env.contains_key("ADDRESS"), "{env:?}");
+        assert_eq!(env["MODEL"], "big");
+        assert_eq!(env["QUIET"], "1");
+        // A variable that is not dropped still needs what it names.
+        settings.harnesses[0].env.insert("STILL".into(), "{token}".into());
+        assert!(env_for(&settings, &settings.harnesses[0], None, None, mode, &paths).unwrap_err().contains("no token"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_harness_that_cannot_be_filled_in_never_keeps_the_others_from_their_files() {
+        let dir = scratch("one-broken");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses[0].files = vec![SettingsFile { path: "{home}/config".into(), body: "model = \"{models.default}\"\n".into() }];
+        let mut broken = settings.harnesses[0].clone();
+        broken.harness = "broken".into();
+        broken.models.clear();
+        broken.files = vec![
+            SettingsFile { path: "{home}/needs-a-model".into(), body: "model = \"{models.default}\"\n".into() },
+            SettingsFile { path: "{home}/plain".into(), body: "base = \"{address}\"\n".into() },
+        ];
+        // The broken one first: the one after it is written all the same.
+        settings.harnesses.insert(0, broken);
+        assert_eq!(write_files(&settings, None, &paths).unwrap(), 2);
+        let homes = dir.join("node/homes");
+        assert_eq!(std::fs::read_to_string(homes.join("p/config")).unwrap(), "model = \"big\"\n");
+        assert_eq!(std::fs::read_to_string(homes.join("broken/plain")).unwrap(), "base = \"http://hub:1\"\n");
+        assert!(!homes.join("broken/needs-a-model").exists());
+        // Before a run of it, the one that cannot be filled in stops the run.
+        assert!(write_files(&settings, Some(("broken", RunAuth::Api)), &paths).unwrap_err().contains("no model called default"));
+        assert_eq!(write_files(&settings, Some(("p", RunAuth::Api)), &paths).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Antigravity through the gateway: agy's own gateway sign-in, at the
+    /// gateway, with the thread's token as its key and its provider's models
+    /// as its fleet. On its account: none of it, and its sign-in's settings.
+    #[test]
+    fn antigravity_runs_on_the_gateway_sign_in_or_on_its_account() {
+        let dir = scratch("antigravity-modes");
+        let paths = paths(&dir);
+        let tables = shipped();
+        let agy = tables.iter().find(|table| table.harness == "antigravity").unwrap().clone();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: tables, ..table() };
+        // Each mode's own settings, in its own home: never the shared one's.
+        let file = |mode: RunAuth| dir.join(format!("node/homes/antigravity/.modes/{}/.gemini/antigravity-acp/settings.json", mode.as_str()));
+        let auth_type = |mode: RunAuth| -> String {
+            let value: Value = serde_json::from_str(&std::fs::read_to_string(file(mode)).unwrap()).unwrap();
+            value["auth"]["type"].as_str().unwrap().to_owned()
+        };
+        let gateway = [
+            "AGY_ACP_ENABLE_GATEWAY_AUTH",
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
+            "AGY_LLM_GATEWAY_HEADERS",
+            "AGY_LLM_GATEWAY_MODELS",
+            "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+            "AGY_LLM_GATEWAY_TIER_PRO",
+            "AGY_LLM_GATEWAY_TIER_FLASH",
+            "AGY_LLM_GATEWAY_TIER_FLASH_LITE",
+            "GEMINI_API_KEY",
+            "GOOGLE_GEMINI_BASE_URL",
+        ];
+        // Through the gateway: the provider's models, cleaned, and the run's among them.
+        let served = ["router/gemini-flash-high", " router/gemini-pro-high ", "", "a,b", "router/gemini-flash-high"].map(String::from);
+        let env = env_with_models(&settings, &agy, Some("tok"), Some("router/gemini-pro-high"), &served, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["AGY_ACP_ENABLE_GATEWAY_AUTH"], "1");
+        assert_eq!(env["AGY_LLM_GATEWAY_URL"], "http://hub:1");
+        assert_eq!(env["AGY_LLM_GATEWAY_API_KEY"], "tok");
+        assert_eq!(env["AGY_LLM_GATEWAY_MODELS"], "router/gemini-flash-high,router/gemini-pro-high");
+        // The format the run's model is served in (the table names none here: `messages`), and the run's model in every tier.
+        assert_eq!(env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"], format_of(&settings, Some("router/gemini-pro-high")));
+        assert_eq!(env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"], "messages");
+        for tier in ["AGY_LLM_GATEWAY_TIER_PRO", "AGY_LLM_GATEWAY_TIER_FLASH", "AGY_LLM_GATEWAY_TIER_FLASH_LITE"] {
+            assert_eq!(env[tier], "router/gemini-pro-high", "{tier}");
+        }
+        assert!(!env.contains_key("GEMINI_API_KEY") && !env.contains_key("GOOGLE_GEMINI_BASE_URL"), "no Gemini API key route: {env:?}");
+        assert!(env["GEMINI_HOME"].ends_with("/homes/antigravity/.modes/api/.gemini"), "{}", env["GEMINI_HOME"]);
+        // A model the provider's list lacks goes first; none sent: the run's alone.
+        let env = env_with_models(&settings, &agy, Some("tok"), Some("gemini-3.7-flash"), &served, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["AGY_LLM_GATEWAY_MODELS"], "gemini-3.7-flash,router/gemini-flash-high,router/gemini-pro-high");
+        let env = env_for(&settings, &agy, Some("tok"), Some("router/gemini-pro-high"), RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["AGY_LLM_GATEWAY_MODELS"], "router/gemini-pro-high");
+        write_files(&settings, Some(("antigravity", RunAuth::Api)), &paths).unwrap();
+        assert_eq!(auth_type(RunAuth::Api), "gateway");
+        assert!(!file(RunAuth::Account).exists(), "only the run's mode is written before it");
+        assert!(!dir.join("node/homes/antigravity/.gemini/antigravity-acp/settings.json").exists(), "nothing of one mode's in the shared home");
+        // On its account: nothing of the gateway's, and its sign-in's settings.
+        let mode = crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        let env = env_with_models(&settings, &agy, None, Some("gemini-pro-high"), &served, mode, &paths).unwrap();
+        for name in gateway {
+            assert!(!env.contains_key(name), "{name} on the account: {env:?}");
+        }
+        assert!(env["GEMINI_HOME"].ends_with("/homes/antigravity/.modes/account/.gemini"), "{}", env["GEMINI_HOME"]);
+        write_files(&settings, Some(("antigravity", mode)), &paths).unwrap();
+        assert_eq!(auth_type(RunAuth::Account), "oauth-personal");
+        assert_eq!(auth_type(RunAuth::Api), "gateway", "the other mode's is left as it is");
+        // Back through the gateway.
+        let mode = crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+        write_files(&settings, Some(("antigravity", mode)), &paths).unwrap();
+        assert_eq!(auth_type(RunAuth::Api), "gateway");
+        assert_eq!(auth_type(RunAuth::Account), "oauth-personal");
+        assert!(env_for(&settings, &agy, None, None, mode, &paths).unwrap_err().contains("no token"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// agy gives `$GEMINI_HOME/antigravity-cli/skills` as its commands'
+    /// default working folder: a thread's home and a bare job's both have
+    /// it before a run (a bare job's empty), so a command run there by
+    /// default does not fail on a missing folder; and it is read-only, so
+    /// what such a command writes fails instead of landing in a folder
+    /// every Antigravity thread of the node shares.
+    #[cfg(unix)]
+    #[test]
+    fn antigravitys_default_command_folder_is_made_read_only_before_it_runs() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = scratch("antigravity-cli-skills");
+        let paths = paths(&dir);
+        // Root writes through any mode: only the modes are checked then.
+        let root = std::fs::metadata(&dir).unwrap().uid() == 0;
+        let agy = shipped().into_iter().find(|table| table.harness == "antigravity").unwrap();
+        let home = prepare_home(&agy, &paths).unwrap();
+        // Where it is told its home is, and the folder in it it runs commands in.
+        let env = home_env("antigravity", agy.home.as_ref(), &paths).unwrap();
+        let gemini = PathBuf::from(&env["GEMINI_HOME"]);
+        assert_eq!(gemini, home.join(".gemini"));
+        let mode = |folder: &Path| {
+            assert!(folder.is_dir(), "{}", folder.display());
+            std::fs::metadata(folder).unwrap().permissions().mode() & 0o777
+        };
+        let unwritable = |folder: &Path| {
+            assert_eq!(mode(folder), 0o500, "{}", folder.display());
+            if !root {
+                let err = std::fs::write(folder.join("out.json"), "x").unwrap_err();
+                assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{}", folder.display());
+                assert!(std::fs::create_dir(folder.join("repo")).is_err(), "{}", folder.display());
+            }
+        };
+        // Its own folder and the skills the node gives it: this person's
+        // alone, and written in. Its default command folder: read and
+        // entered, never written in.
+        for folder in [gemini.join("antigravity-cli"), gemini.join("config/skills")] {
+            assert_eq!(mode(&folder), 0o700, "{}", folder.display());
+        }
+        // Where the CLI keeps its sessions (`--gemini-dir`): made, this
+        // person's alone, and written in beside the read-only skills.
+        for folder in [gemini.join("antigravity-cli/conversations"), gemini.join("antigravity-cli/brain")] {
+            assert_eq!(mode(&folder), 0o700, "{}", folder.display());
+        }
+        let cli_skills = gemini.join("antigravity-cli/skills");
+        unwritable(&cli_skills);
+        assert!(std::fs::read_dir(&cli_skills).is_ok(), "agy reads its skills there");
+        // A home made before it was shipped gets it on the next run's preparation.
+        std::fs::remove_dir_all(gemini.join("antigravity-cli")).unwrap();
+        prepare_home(&agy, &paths).unwrap();
+        assert_eq!(mode(&gemini.join("antigravity-cli")), 0o700);
+        unwritable(&cli_skills);
+        // One made writable before (0700, as the node before this one made
+        // it) is read-only again after the next preparation; what it holds
+        // stays.
+        std::fs::set_permissions(&cli_skills, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(cli_skills.join("shared.md"), "x").unwrap();
+        prepare_home(&agy, &paths).unwrap();
+        unwritable(&cli_skills);
+        assert_eq!(std::fs::read_to_string(cli_skills.join("shared.md")).unwrap(), "x");
+        // A bare job's home: the folder, read-only, and none of the shared
+        // home's skills.
+        let job_home = dir.join("job/home");
+        bare_antigravity_home(&agy, RunAuth::Api, &paths, &job_home).unwrap();
+        let skills = PathBuf::from(&bare_antigravity_env(&job_home)["GEMINI_HOME"]).join("antigravity-cli/skills");
+        unwritable(&skills);
+        assert_eq!(std::fs::read_dir(&skills).unwrap().count(), 0, "a bare job's skills folder is empty");
+        assert_eq!(mode(&job_home.join(".gemini/antigravity-cli")), 0o700);
+        for folder in ["conversations", "brain"] {
+            assert_eq!(mode(&job_home.join(".gemini/antigravity-cli").join(folder)), 0o700, "{folder}");
+        }
+        assert!(!job_home.join(".gemini/config/skills").exists());
+        // Made again by a retried run, and gone with the job's folder.
+        bare_antigravity_home(&agy, RunAuth::Api, &paths, &job_home).unwrap();
+        unwritable(&skills);
+        std::fs::remove_dir_all(dir.join("job")).unwrap();
+        // Settings that write the node's skills in that folder (or one in
+        // it) keep it writable: the skills could not be linked there else.
+        for skills_at in ["{home}/.gemini/antigravity-cli/skills", "{home}/.gemini/antigravity-cli/skills/pill"] {
+            let mut mine = agy.clone();
+            mine.tools.as_mut().unwrap().skills = Some(skills_at.into());
+            prepare_home(&mine, &paths).unwrap();
+            assert_eq!(mode(&cli_skills), 0o700, "{skills_at}");
+            prepare_home(&agy, &paths).unwrap();
+            unwritable(&cli_skills);
+        }
+        // Only Antigravity's: another harness naming the same folder gets it
+        // as any other (0700).
+        let mut other = agy.clone();
+        other.harness = "other".into();
+        let other_home = prepare_home(&other, &paths).unwrap();
+        assert_eq!(mode(&other_home.join(".gemini/antigravity-cli/skills")), 0o700);
+        // What is left in it is taken out by hand; once it holds nothing,
+        // the read-only folder goes with its home.
+        std::fs::set_permissions(&cli_skills, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_file(cli_skills.join("shared.md")).unwrap();
+        prepare_home(&agy, &paths).unwrap();
+        unwritable(&cli_skills);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link in place of the read-only folder (to a folder in the node's,
+    /// as `write_target` lets through) is left as it is: the folder it
+    /// leads to keeps its mode, and the link stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_read_only_folder_is_not_changed_through() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("antigravity-cli-skills-link");
+        let paths = paths(&dir);
+        let agy = shipped().into_iter().find(|table| table.harness == "antigravity").unwrap();
+        let home = paths.harness_home("antigravity").unwrap();
+        let (cli, skills) = (home.join(".gemini/antigravity-cli"), home.join(".gemini/config/skills"));
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../config/skills", cli.join("skills")).unwrap();
+        prepare_home(&agy, &paths).unwrap();
+        assert!(cli.join("skills").symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&skills).unwrap().permissions().mode() & 0o777, 0o755, "the link's folder is not changed");
+        dir_with_mode(&cli.join("skills"), 0o500).unwrap();
+        assert_eq!(std::fs::metadata(&skills).unwrap().permissions().mode() & 0o777, 0o755);
+        // Nor when the node's folder is let go of: the folder the link leads
+        // to lacks its owner's write, as one `unseal_homes` changes would.
+        std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o555)).unwrap();
+        unseal_homes(&paths.data).unwrap();
+        assert_eq!(std::fs::metadata(&skills).unwrap().permissions().mode() & 0o777, 0o555, "never through a link");
+        std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link at any step on the way to a home's read-only folder (its
+    /// `.gemini`, `antigravity-cli` or `skills`) is not gone through: the
+    /// read-only folder it leads to keeps its mode, while a real home's
+    /// beside them is given its write back.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_to_the_read_only_folder_is_not_gone_through() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("antigravity-cli-skills-unseal-links");
+        let paths = paths(&dir);
+        let mode = |folder: &Path| std::fs::symlink_metadata(folder).unwrap().permissions().mode() & 0o777;
+        let agy = shipped().into_iter().find(|table| table.harness == "antigravity").unwrap();
+        let cli_skills = prepare_home(&agy, &paths).unwrap().join(ANTIGRAVITY_CLI_SKILLS);
+        assert_eq!(mode(&cli_skills), 0o500);
+        let steps: Vec<&Path> = Path::new(ANTIGRAVITY_CLI_SKILLS).ancestors().filter(|step| !step.as_os_str().is_empty()).collect();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        let mut led_to = Vec::new();
+        for (at, step) in steps.iter().enumerate() {
+            // `homes/link-<at>/<step>` is a link to a folder outside the
+            // node's, where the rest of the way leads to a read-only folder.
+            let home = paths.homes().join(format!("link-{at}"));
+            let link = home.join(step);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let outside = dir.join(format!("outside-{at}"));
+            let target = outside.join(Path::new(ANTIGRAVITY_CLI_SKILLS).strip_prefix(step).unwrap());
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o555)).unwrap();
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(home.join(ANTIGRAVITY_CLI_SKILLS).is_dir(), "the link leads to it");
+            led_to.push(target);
+        }
+        unseal_homes(&paths.data).unwrap();
+        assert_eq!(mode(&cli_skills), 0o700);
+        for target in &led_to {
+            assert_eq!(mode(target), 0o555, "never through a link: {}", target.display());
+        }
+        std::fs::remove_dir_all(&paths.data).unwrap();
+        for target in &led_to {
+            assert!(target.is_dir(), "a link's folder is not removed with it");
+            std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Before the node's folder is removed, each home's read-only folder is
+    /// given its write back, so one that holds files is removed with it; a
+    /// read-only folder a link in `homes/` leads to, outside, is not.
+    #[cfg(unix)]
+    #[test]
+    fn the_read_only_folders_are_given_their_write_back_to_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("antigravity-cli-skills-unseal");
+        let paths = paths(&dir);
+        // Nothing made yet: nothing to do.
+        unseal_homes(&paths.data).unwrap();
+        let agy = shipped().into_iter().find(|table| table.harness == "antigravity").unwrap();
+        let home = prepare_home(&agy, &paths).unwrap();
+        let cli_skills = home.join(ANTIGRAVITY_CLI_SKILLS);
+        std::fs::set_permissions(&cli_skills, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(cli_skills.join("repo")).unwrap();
+        std::fs::write(cli_skills.join("repo/out.json"), "x").unwrap();
+        prepare_home(&agy, &paths).unwrap();
+        let mode = |folder: &Path| std::fs::symlink_metadata(folder).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&cli_skills), 0o500);
+        // Another home a link leads to, outside the node's folder.
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(outside.join(ANTIGRAVITY_CLI_SKILLS)).unwrap();
+        std::fs::set_permissions(outside.join(ANTIGRAVITY_CLI_SKILLS), std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink(&outside, paths.homes().join("linked")).unwrap();
+        unseal_homes(&paths.data).unwrap();
+        assert_eq!(mode(&cli_skills), 0o700);
+        assert_eq!(mode(&outside.join(ANTIGRAVITY_CLI_SKILLS)), 0o500, "never through a link");
+        std::fs::remove_dir_all(&paths.data).unwrap();
+        assert!(!paths.data.exists());
+        assert!(outside.join(ANTIGRAVITY_CLI_SKILLS).is_dir(), "a link's folder is not removed with it");
+        std::fs::set_permissions(outside.join(ANTIGRAVITY_CLI_SKILLS), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which runs send their model requests through the gateway, which
+    /// counts them: on an API provider, every harness pointed at it; on its
+    /// own account, none. Muse among them: on its own account it goes
+    /// straight to Meta.
+    #[test]
+    fn a_run_reaches_the_gateway_only_where_its_settings_point_it_there() {
+        let dir = scratch("reaches-gateway");
+        std::fs::create_dir_all(dir.join("node")).unwrap();
+        let paths = paths(&dir);
+        let tables = shipped();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: tables.clone(), ..table() };
+        let reaches = |name: &str, mode: RunAuth| reaches_gateway(tables.iter().find(|table| table.harness == name).unwrap(), mode);
+        for name in ["claude-code", "codex", "opencode", "antigravity", "muse", "codex-security"] {
+            assert!(reaches(name, RunAuth::Api), "{name} on an API provider");
+        }
+        for name in ["claude-code", "codex", "opencode", "antigravity", "muse", "codex-security"] {
+            let mode = crate::grants::take_turn(&paths, &settings, name, Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+            assert!(!reaches(name, mode), "{name} on its own account");
+            // Another harness's turn on its own account changes nothing of
+            // this one's runs through the gateway.
+            assert!(reaches(name, RunAuth::Api), "{name}: an API run beside it");
+            let mode = crate::grants::take_turn(&paths, &settings, name, Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+            assert!(reaches(name, mode), "{name} back on an API provider");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pi's table as the hub sends it: the extension's body put in where
+    /// the shipped defaults name it (`body_from`).
+    fn pi_table() -> HarnessSettings {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let mut value: Value = serde_json::from_str(&std::fs::read_to_string(folder.join("pi.json")).unwrap()).unwrap();
+        let body = std::fs::read_to_string(folder.join("pi/pill.ts")).unwrap();
+        let file = value["files"][0].as_object_mut().unwrap();
+        assert_eq!(file.remove("body_from"), Some(Value::String("pi/pill.ts".into())));
+        file.insert("body".into(), Value::String(format!("{VERBATIM}{body}")));
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn pi_runs_on_the_gateway_with_pills_extension_staged_in_its_own_home() {
+        let dir = scratch("pi");
+        let paths = paths(&dir);
+        let pi = pi_table();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![pi.clone()], ..table() };
+        let run = RunValues {
+            api_models: ["shared", " lyber-large ", ""].map(String::from).to_vec(),
+            tools_at: Some("127.0.0.1:4711".into()),
+            tools_key: Some("tk_thread".into()),
+        };
+        let env = env_with(&settings, &pi, Some("tok"), Some("lyber-large"), &run, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["PILL_MODELS_AT"], "http://hub:1");
+        assert_eq!(env["PILL_MODEL_KEY"], "tok");
+        assert_eq!(env["PILL_MODEL"], "lyber-large");
+        assert_eq!(env["PILL_MODEL_FORMAT"], "messages");
+        assert_eq!(env["PILL_API_MODELS"], "shared,lyber-large");
+        assert_eq!((env["PILL_TOOLS_AT"].as_str(), env["PILL_TOOLS_KEY"].as_str()), ("127.0.0.1:4711", "tk_thread"));
+        assert_eq!((env["PI_OFFLINE"].as_str(), env["PI_TELEMETRY"].as_str()), ("1", "0"));
+        assert!(env["PI_CODING_AGENT_DIR"].ends_with("/homes/pi/agent"), "{env:?}");
+        // The engine picks the model by provider and id: the extension's provider.
+        assert_eq!(model_in_run(&pi, Some("lyber-large")).as_deref(), Some("pill/lyber-large"));
+        // A run with no thread of its own: no tool server for it, so empty
+        // (the extension then gives no thread tools), never the placeholder.
+        let bare = RunValues { tools_at: None, tools_key: None, ..run };
+        let env = env_with(&settings, &pi, Some("tok"), Some("lyber-large"), &bare, RunAuth::Api, &paths).unwrap();
+        assert_eq!((env["PILL_TOOLS_AT"].as_str(), env["PILL_TOOLS_KEY"].as_str()), ("", ""));
+
+        write_files(&settings, Some(("pi", RunAuth::Api)), &paths).unwrap();
+        let staged = std::fs::read_to_string(dir.join("node/homes/pi/agent/extensions/pill.ts")).unwrap();
+        assert_eq!(staged, std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/pi/pill.ts")).unwrap());
+        assert!(!staged.contains("tk_thread"), "the file holds no thread's key");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B123: a warm Pi keeps the `PILL_MODEL_FORMAT` it started with. The
+    /// fingerprint it is replaced on follows that variable exactly: another
+    /// once the hub serves the model in another wire, or the thread moves
+    /// to a model served in another; the same while neither changes.
+    #[test]
+    fn the_wire_fingerprint_follows_the_format_a_run_is_told() {
+        let dir = scratch("pi-wire");
+        let paths = paths(&dir);
+        let mut pi = pi_table();
+        pi.models.insert("default".into(), "lyber-large".into());
+        let mut settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![pi.clone()], ..table() };
+        let run = RunValues::default();
+        let told = |settings: &Settings, model: Option<&str>| env_with(settings, &pi, Some("tok"), model, &run, RunAuth::Api, &paths).unwrap()["PILL_MODEL_FORMAT"].clone();
+        let check = |settings: &Settings, model: Option<&str>| {
+            let fingerprint = wire_fingerprint(settings, &pi, model);
+            assert_eq!(fingerprint, format!("pill-gateway-format:{}", told(settings, model)), "{model:?}");
+            fingerprint
+        };
+        // None said: messages, for the thread's model and the default alike.
+        let messages = check(&settings, Some("glm-5"));
+        assert_eq!(messages, "pill-gateway-format:messages");
+        assert_eq!(check(&settings, None), messages);
+        // The hub moves the model to chat completions: another.
+        settings.model_formats = BTreeMap::from([("glm-5".to_owned(), "chat".to_owned()), ("gpt-6".to_owned(), "responses".to_owned())]);
+        let chat = check(&settings, Some("glm-5"));
+        assert_ne!(chat, messages);
+        // The thread moves to a model served in another wire: another.
+        assert_ne!(check(&settings, Some("gpt-6")), chat);
+        // The default model, still on messages: unchanged.
+        assert_eq!(check(&settings, None), messages);
+        // The same wire however it is written: the same.
+        settings.model_formats.insert("glm-5".to_owned(), " Chat ".to_owned());
+        assert_eq!(wire_fingerprint(&settings, &pi, Some("glm-5")), chat);
+        // Another name for the same wire, as Pi's extension takes it: the same.
+        let named = |settings: &mut Settings, format: &str| {
+            settings.model_formats.insert("glm-5".to_owned(), format.to_owned());
+            wire_fingerprint(settings, &pi, Some("glm-5"))
+        };
+        assert_eq!(named(&mut settings, "chat_completions"), named(&mut settings, "chat"));
+        assert_eq!(named(&mut settings, "anthropic"), named(&mut settings, "messages"));
+        assert_eq!(named(&mut settings, "anthropic"), messages);
+        assert_eq!(named(&mut settings, " OpenAI "), named(&mut settings, "responses"));
+        assert_eq!(named(&mut settings, "google"), named(&mut settings, "gemini"));
+        assert_ne!(named(&mut settings, "openai"), named(&mut settings, "chat"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B123: a Pi run on the gateway whose staged `pill.ts` does not speak
+    /// the wire its model is served in is refused before it starts, said
+    /// with what to do; messages, other wires, a Pi off the gateway and one
+    /// with no copy staged are never refused.
+    #[test]
+    fn a_pi_run_whose_extension_lacks_its_models_wire_does_not_start() {
+        let dir = scratch("pi-wire-check");
+        let shipped = pi_table();
+        let mut settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![shipped.clone()], ..table() };
+        settings.model_formats = BTreeMap::from([
+            ("claude".to_owned(), "messages".to_owned()),
+            ("gpt".to_owned(), "responses".to_owned()),
+            ("gpt-alias".to_owned(), "openai".to_owned()),
+            ("glm".to_owned(), "chat".to_owned()),
+            ("glm-alias".to_owned(), "chat_completions".to_owned()),
+            ("gem".to_owned(), "gemini".to_owned()),
+        ]);
+        let with_body = |body: String| {
+            let mut pi = shipped.clone();
+            pi.files.iter_mut().find(|file| file.path == PI_EXTENSION_PATH).unwrap().body = format!("{VERBATIM}{body}");
+            pi
+        };
+        let check = |pi: &HarnessSettings, model: &str| check_pi_extension_wire(&settings, pi, Some(model), RunAuth::Api);
+        // Pill's copy as shipped: every wire it speaks.
+        assert!(reaches_gateway(&shipped, RunAuth::Api));
+        for model in ["claude", "gpt", "gpt-alias", "glm", "glm-alias", "gem"] {
+            assert_eq!(check(&shipped, model), Ok(()), "{model}");
+        }
+        let own: String = shipped.files[0].body.strip_prefix(VERBATIM).unwrap().lines().filter(|line| !line.trim_start().starts_with(PI_EXTENSION_MARKER)).map(|line| format!("{line}\n")).collect();
+        // A member's own copy from before chat completions: refused on chat, said how to fix.
+        let stale = with_body(own.replace("openai-completions", "anthropic-messages"));
+        for model in ["glm", "glm-alias"] {
+            let why = check(&stale, model).unwrap_err();
+            assert!(why.contains("chat completions") && why.contains("openai-completions") && why.contains("agent/extensions/pill.ts"), "{why}");
+            assert!(why.contains("file.{home}/agent/extensions/pill.ts") && why.contains("harness.set") && why.contains("// pill-extension: 2"), "{why}");
+        }
+        assert_eq!(check(&stale, "claude"), Ok(()));
+        assert_eq!(check(&stale, "gpt"), Ok(()));
+        // Pill's own copy from an earlier version (marker kept): restart the hub.
+        let earlier = with_body(format!("// pill-extension: 1\n{}", own.replace("openai-completions", "anthropic-messages")));
+        let why = check(&earlier, "glm").unwrap_err();
+        assert!(why.contains("restart pill-hub") && !why.contains("harness.set"), "{why}");
+        // One that lacks the Responses API: refused on responses, under either name.
+        let no_responses = with_body(own.replace("openai-responses", "anthropic-messages"));
+        for model in ["gpt", "gpt-alias"] {
+            let why = check(&no_responses, model).unwrap_err();
+            assert!(why.contains("Responses API") && why.contains("openai-responses"), "{why}");
+        }
+        assert_eq!(check(&no_responses, "glm"), Ok(()));
+        // A custom copy for another wire: never refused on it.
+        let custom = with_body("export default function mine() { /* speaks gemini */ }\n".to_owned());
+        assert_eq!(check(&custom, "gem"), Ok(()));
+        assert_eq!(check(&custom, "claude"), Ok(()));
+        // No copy staged at all: nothing to check.
+        let mut bare = shipped.clone();
+        bare.files.clear();
+        assert_eq!(check(&bare, "glm"), Ok(()));
+        // Off the gateway (nothing of it in its settings): never refused.
+        let mut off = stale.clone();
+        off.env.retain(|_, template| !template.contains("{address}") && !template.contains("{token}"));
+        assert!(!reaches_gateway(&off, RunAuth::Api));
+        assert_eq!(check(&off, "glm"), Ok(()));
+        // Another harness: never refused.
+        let mut other = stale.clone();
+        other.harness = "claude-code".into();
+        assert_eq!(check(&other, "glm"), Ok(()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Codex Security lives in a home of its own (never Codex's): its
+    /// `CODEX_HOME` and workbench state there, telemetry off in its
+    /// `config.toml` and its variables, the gateway's Responses wire with
+    /// the thread's token as its only key, and on its own account the
+    /// ChatGPT sign-in kept in a file there (no OS keychain), the gateway's
+    /// key dropped.
+    #[test]
+    fn codex_security_runs_in_a_home_of_its_own_on_either_route() {
+        use pill_proto::McpServer;
+        let dir = scratch("codex-security-home");
+        let paths = paths(&dir);
+        let tables = shipped();
+        let security = tables.iter().find(|table| table.harness == "codex-security").unwrap().clone();
+        assert!(security.model_in_run, "codex-security is given the thread's model with each run");
+        let mut settings = Settings { address: Some("http://hub:1".into()), harnesses: tables, ..table() };
+        settings.mcp_servers = vec![McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        check(&settings).unwrap();
+        prepare_home(&security, &paths).unwrap();
+        write_files(&settings, Some(("codex-security", RunAuth::Api)), &paths).unwrap();
+        let home = dir.join("node/homes/codex-security");
+        assert!(home.join("state").is_dir(), "the workbench's state folder is made");
+        assert!(!dir.join("node/homes/codex/config.toml").exists(), "Codex's own home is never written for it");
+        let config_at = |mode: RunAuth| home.join(".modes").join(mode.as_str()).join("config.toml");
+        let config = |mode: RunAuth| -> toml_edit::DocumentMut { std::fs::read_to_string(config_at(mode)).unwrap().parse().unwrap() };
+        let telemetry_off = |config: &toml_edit::DocumentMut| {
+            assert_eq!(config["analytics"]["enabled"].as_bool(), Some(false));
+            assert_eq!(config["otel"]["exporter"].as_str(), Some("none"));
+            assert_eq!(config["otel"]["log_user_prompt"].as_bool(), Some(false));
+            assert_eq!(config["check_for_update_on_startup"].as_bool(), Some(false));
+        };
+        let on_gateway = config(RunAuth::Api);
+        telemetry_off(&on_gateway);
+        assert_eq!(on_gateway["model_provider"].as_str(), Some("pill"));
+        assert_eq!(on_gateway["model_providers"]["pill"]["base_url"].as_str(), Some("http://hub:1/v1"));
+        assert_eq!(on_gateway["model_providers"]["pill"]["wire_api"].as_str(), Some("responses"));
+        assert_eq!(on_gateway["model_providers"]["pill"]["env_key"].as_str(), Some("PILL_MODEL_KEY"));
+        assert_eq!(on_gateway["model_providers"]["pill"]["requires_openai_auth"].as_bool(), Some(false));
+        assert!(on_gateway["mcp_servers"].get("docs").is_some(), "the node's MCP servers are merged in");
+        assert!(!std::fs::read_to_string(config_at(RunAuth::Api)).unwrap().contains("seat-key-0xC0DE"), "no key in a file");
+        assert!(!home.join("config.toml").exists(), "nothing of a mode's settings in its shared home");
+        let env = env_for(&settings, &security, Some("seat-key-0xC0DE"), Some("gpt-6-sol"), RunAuth::Api, &paths).unwrap();
+        assert!(env["CODEX_HOME"].ends_with("/homes/codex-security/.modes/api"), "{}", env["CODEX_HOME"]);
+        assert!(env["CODEX_SECURITY_STATE_DIR"].ends_with("/homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
+        assert!(env["CODEX_SQLITE_HOME"].ends_with("/homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
+        assert!(std::fs::symlink_metadata(home.join(".modes/api/state")).is_ok_and(|meta| meta.file_type().is_symlink()), "the workbench's state is shared");
+        assert_eq!(env["PILL_MODEL_KEY"], "seat-key-0xC0DE");
+        for (key, value) in [("OTEL_SDK_DISABLED", "1"), ("DO_NOT_TRACK", "1"), ("CODEX_SECURITY_TELEMETRY", "0")] {
+            assert_eq!(env[key], value, "{key}");
+        }
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            assert!(!env.contains_key(key), "{key}");
+        }
+        assert!(reaches_gateway(&security, RunAuth::Api));
+        // On its own account: ChatGPT's sign-in, in a file, no gateway key.
+        let mode = crate::grants::take_turn(&paths, &settings, "codex-security", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        write_files(&settings, Some(("codex-security", mode)), &paths).unwrap();
+        let on_account = config(RunAuth::Account);
+        telemetry_off(&on_account);
+        assert_eq!(on_account["model_provider"].as_str(), Some("openai"));
+        assert_eq!(on_account["cli_auth_credentials_store"].as_str(), Some("file"), "zero OS keychain: the grant's auth.json");
+        assert_eq!(on_account["forced_login_method"].as_str(), Some("chatgpt"));
+        let env = env_for(&settings, &security, None, Some("gpt-6-sol"), mode, &paths).unwrap();
+        assert!(!env.contains_key("PILL_MODEL_KEY"));
+        assert!(env["CODEX_HOME"].ends_with("/homes/codex-security/.modes/account"), "{}", env["CODEX_HOME"]);
+        assert!(env["CODEX_SECURITY_STATE_DIR"].ends_with("/homes/codex-security/state"), "{}", env["CODEX_SECURITY_STATE_DIR"]);
+        assert!(env["CODEX_SQLITE_HOME"].ends_with("/homes/codex-security"), "{}", env["CODEX_SQLITE_HOME"]);
+        assert_eq!(config(RunAuth::Api)["model_provider"].as_str(), Some("pill"), "the gateway's own kept");
+        assert!(!reaches_gateway(&security, mode));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_api_models_line_is_trimmed_unique_comma_free_and_holds_the_runs_model() {
+        let line = |models: &[&str], model: Option<&str>| api_models_line(&models.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>(), model);
+        assert_eq!(line(&["b", " a ", "b", "", "  ", "x,y"], None), "b,a");
+        assert_eq!(line(&["b", "a"], Some("a")), "b,a", "already among them: the order stays");
+        assert_eq!(line(&["b"], Some(" c ")), "c,b");
+        assert_eq!(line(&["b"], Some("c,d")), "b", "a model with a comma is never put in");
+        assert_eq!(line(&[], None), "");
+    }
+
+    #[test]
+    fn codex_with_no_default_model_is_written_and_runs_on_the_threads_model() {
+        let dir = scratch("codex-no-default");
+        let paths = paths(&dir);
+        let mut tables = shipped();
+        for table in &mut tables {
+            table.models.clear();
+        }
+        let codex = tables.iter().find(|table| table.harness == "codex").unwrap().clone();
+        assert!(codex.model_in_run, "codex is given the thread's model with each run");
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: tables, ..table() };
+        write_files(&settings, None, &paths).unwrap();
+        write_files(&settings, Some(("codex", RunAuth::Api)), &paths).unwrap();
+        let config: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("node/homes/codex/.modes/api/config.toml")).unwrap().parse().unwrap();
+        assert_eq!(config["model_provider"].as_str(), Some("pill"));
+        assert!(config.get("model").is_none(), "the model is the run's, not the file's");
+        let env = env_for(&settings, &codex, Some("tok"), None, RunAuth::Api, &paths).unwrap();
+        assert_eq!(env["PILL_MODEL_KEY"], "tok");
+        assert!(env["CODEX_HOME"].ends_with("/homes/codex/.modes/api"), "{}", env["CODEX_HOME"]);
+        assert_eq!(model_for(&codex, None), None);
+        assert_eq!(model_for(&codex, Some("gpt-x")).as_deref(), Some("gpt-x"));
+        // On its own account, the same.
+        let mode = crate::grants::take_turn(&paths, &settings, "codex", Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+        write_files(&settings, Some(("codex", mode)), &paths).unwrap();
+        let config: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("node/homes/codex/.modes/account/config.toml")).unwrap().parse().unwrap();
+        assert_eq!(config["model_provider"].as_str(), Some("openai"));
+        let env = env_for(&settings, &codex, None, None, mode, &paths).unwrap();
+        assert!(!env.contains_key("PILL_MODEL_KEY"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The built-ins of a harness that compete with pill's own (drawing,
+    /// publishing, memory, goals, plugins and connections) are off in the
+    /// files the node writes, through the gateway and on the harness's own
+    /// account alike, with the node's MCP servers merged in beside them.
+    #[test]
+    fn the_homes_the_node_writes_switch_off_the_built_ins_that_compete_with_pill() {
+        use pill_proto::McpServer;
+        let dir = scratch("built-ins");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.address = Some("http://hub:1".into());
+        settings.harnesses = shipped();
+        settings.mcp_servers = vec![McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        check(&settings).unwrap();
+        let codex_off = |config: &toml_edit::DocumentMut| {
+            for feature in ["goals", "memories", "tool_suggest", "pets", "pets_creation", "external_agent_memory_import"] {
+                assert_eq!(config["features"][feature].as_bool(), Some(false), "codex features.{feature}");
+            }
+            assert_eq!(config["memories"]["generate_memories"].as_bool(), Some(false));
+            assert_eq!(config["memories"]["use_memories"].as_bool(), Some(false));
+            for plugin in ["visualize", "sites", "pages", "work-pets", "plugin-management"] {
+                let key = format!("{plugin}@openai-curated-remote");
+                assert_eq!(config["plugins"][key.as_str()]["enabled"].as_bool(), Some(false), "codex plugin {key}");
+            }
+            for plugin in ["visualize@openai-bundled", "sites@openai-bundled"] {
+                assert_eq!(config["plugins"][plugin]["enabled"].as_bool(), Some(false), "codex plugin {plugin}");
+            }
+            assert!(config["plugins"].get("openai-templates@openai-curated-remote").is_none(), "templates make files pill shows: kept");
+            for app in ["connector_openai_visualize", "connector_openai_pages", "connector_openai_chatgpt_pets", "connector_openai_plugin_management"] {
+                assert_eq!(config["apps"][app]["enabled"].as_bool(), Some(false), "codex app {app}");
+            }
+            assert!(config["mcp_servers"].get("docs").is_some(), "the node's MCP servers are merged in beside them");
+        };
+        let claude_off = |paths: &Paths| {
+            let text = std::fs::read_to_string(dir.join("node/homes/claude-code/.claude/settings.json")).unwrap();
+            let claude: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(claude["autoMemoryEnabled"], false);
+            assert_eq!(claude["enableArtifact"], false);
+            assert_eq!(claude["disableClaudeAiConnectors"], true);
+            assert_eq!(claude["syncClaudeAiPlugins"], false);
+            assert_eq!(claude["syncClaudeAiSkills"], false);
+            assert_eq!(claude["permissions"]["allow"], json!(["mcp__pill", "mcp__pill_cua"]));
+            let table = settings.harnesses.iter().find(|table| table.harness == "claude-code").unwrap();
+            assert_eq!(env_for(&settings, table, Some("tok"), None, RunAuth::Api, paths).unwrap()["CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"], "1");
+        };
+        let agy_off = |mode: RunAuth| {
+            let text = std::fs::read_to_string(dir.join(format!("node/homes/antigravity/.modes/{}/.gemini/antigravity-acp/settings.json", mode.as_str()))).unwrap();
+            let agy: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(agy["artifactReviewPolicy"], "always-proceed", "agy's own review gate is left to pill's");
+        };
+        let codex_config = |mode: RunAuth| -> toml_edit::DocumentMut { std::fs::read_to_string(dir.join(format!("node/homes/codex/.modes/{}/config.toml", mode.as_str()))).unwrap().parse().unwrap() };
+
+        for harness in ["codex", "claude-code", "antigravity"] {
+            write_files(&settings, Some((harness, RunAuth::Api)), &paths).unwrap();
+        }
+        codex_off(&codex_config(RunAuth::Api));
+        assert_eq!(codex_config(RunAuth::Api)["model_provider"].as_str(), Some("pill"));
+        claude_off(&paths);
+        agy_off(RunAuth::Api);
+
+        // On their own accounts, the same.
+        for harness in ["codex", "claude-code", "antigravity"] {
+            let mode = crate::grants::take_turn(&paths, &settings, harness, Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+            write_files(&settings, Some((harness, mode)), &paths).unwrap();
+        }
+        codex_off(&codex_config(RunAuth::Account));
+        assert_eq!(codex_config(RunAuth::Account)["model_provider"].as_str(), Some("openai"));
+        claude_off(&paths);
+        agy_off(RunAuth::Account);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Background compaction is switched on in the files Claude Code, Codex
+    /// and OpenCode read (on the gateway and on their own accounts alike) by
+    /// default, and off where the member turned it off, every other key kept:
+    /// Claude's competing built-ins and its telemetry switches, Codex's other
+    /// features, OpenCode's own settings, and the node's MCP servers merged in.
+    #[cfg(unix)]
+    #[test]
+    fn background_compaction_is_switched_in_claude_codex_and_opencode_files_on_either_route() {
+        use pill_proto::McpServer;
+        let dir = scratch("background-compaction");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.address = Some("http://hub:1".into());
+        settings.harnesses = shipped();
+        opencode_installed(&mut settings, &dir, "2.5.1");
+        settings.mcp_servers = vec![McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        check(&settings).unwrap();
+        let claude = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("node/homes/claude-code/.claude/settings.json")).unwrap()).unwrap() };
+        // Codex's, as the last write left it: a mode's own (B126-FU), or the
+        // shared home's written before it signs in.
+        let codex_at = std::cell::Cell::new("node/homes/codex/.modes/api/config.toml");
+        let codex = || -> toml_edit::DocumentMut { std::fs::read_to_string(dir.join(codex_at.get())).unwrap().parse().unwrap() };
+        // OpenCode's, as the last write left it: a mode's own (P1-4); its
+        // account's, written before it signs in.
+        let opencode_at = std::cell::Cell::new("node/homes/opencode/.modes/api/xdg/config/opencode/opencode.json");
+        let opencode = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(opencode_at.get())).unwrap()).unwrap() };
+        let kept = |settings: &Settings, paths: &Paths| {
+            let claude = claude();
+            assert_eq!(claude["autoMemoryEnabled"], false);
+            assert_eq!(claude["enableArtifact"], false);
+            assert_eq!(claude["disableClaudeAiConnectors"], true);
+            assert_eq!(claude["syncClaudeAiPlugins"], false);
+            assert_eq!(claude["syncClaudeAiSkills"], false);
+            assert_eq!(claude["permissions"]["allow"], json!(["mcp__pill", "mcp__pill_cua"]));
+            let table = settings.harnesses.iter().find(|table| table.harness == "claude-code").unwrap();
+            for (name, value) in [("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"), ("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("DO_NOT_TRACK", "1")] {
+                assert_eq!(table.env.get(name).map(String::as_str), Some(value), "claude's {name} is left as shipped");
+                assert_eq!(env_for(settings, table, Some("tok"), None, RunAuth::Api, paths).unwrap()[name], value, "a run through the gateway is still given {name}");
+            }
+            let codex = codex();
+            for feature in ["goals", "memories", "tool_suggest"] {
+                assert_eq!(codex["features"][feature].as_bool(), Some(false), "codex features.{feature} kept");
+            }
+            assert!(codex["mcp_servers"].get("docs").is_some(), "the node's MCP servers are kept merged in");
+            let opencode = opencode();
+            assert_eq!(opencode["$schema"], "https://opencode.ai/config.json");
+            assert_eq!((opencode["autoupdate"].as_bool(), opencode["share"].as_str()), (Some(false), Some("disabled")), "opencode's own settings kept");
+            assert_eq!(opencode["mcp"]["docs"], json!({ "type": "remote", "url": "https://docs.example/mcp", "enabled": true }), "the node's MCP servers are kept merged in");
+            assert_eq!(opencode["compaction"].as_object().map(|compaction| compaction.len()), Some(1), "its switch alone: {opencode}");
+            let table = settings.harnesses.iter().find(|table| table.harness == "opencode").unwrap();
+            assert_eq!(table.env.get("OPENCODE_DISABLE_CLAUDE_CODE").map(String::as_str), Some("1"), "opencode reads none of Claude Code's CLAUDE.md");
+            assert_eq!(env_for(settings, table, Some("tok"), None, RunAuth::Api, paths).unwrap()["OPENCODE_DISABLE_CLAUDE_CODE"], "1", "on the gateway");
+            assert_eq!(env_for(settings, table, Some("tok"), None, RunAuth::Account, paths).unwrap()["OPENCODE_DISABLE_CLAUDE_CODE"], "1", "on its account");
+        };
+        let switched = |on: bool| {
+            assert_eq!(claude()["precomputeCompactionEnabled"], on, "claude's precomputeCompactionEnabled");
+            assert_eq!(codex()["features"]["async_compaction"].as_bool(), Some(on), "codex's features.async_compaction");
+            assert_eq!(opencode()["compaction"]["background"], on, "opencode's compaction.background");
+        };
+        let harnesses = ["codex", "claude-code", "opencode"];
+        let api = |settings: &Settings| {
+            for harness in harnesses {
+                let mode = crate::grants::take_turn(&paths, settings, harness, Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+                write_files(settings, Some((harness, mode)), &paths).unwrap();
+            }
+            codex_at.set("node/homes/codex/.modes/api/config.toml");
+            opencode_at.set("node/homes/opencode/.modes/api/xdg/config/opencode/opencode.json");
+            assert_eq!(codex()["model_provider"].as_str(), Some("pill"));
+        };
+        let account = |settings: &Settings| {
+            for harness in harnesses {
+                let mode = crate::grants::take_turn(&paths, settings, harness, Some(&pill_proto::wire::TurnAuth::Account { grant: None })).unwrap();
+                write_files(settings, Some((harness, mode)), &paths).unwrap();
+            }
+            codex_at.set("node/homes/codex/.modes/account/config.toml");
+            opencode_at.set("node/homes/opencode/.modes/account/xdg/config/opencode/opencode.json");
+            assert_eq!(codex()["model_provider"].as_str(), Some("openai"));
+        };
+        let before_sign_in = |settings: &Settings| {
+            for harness in harnesses {
+                crate::grants::take_turn(&paths, settings, harness, Some(&pill_proto::wire::TurnAuth::Api)).unwrap();
+                write_account_files(settings, harness, &paths).unwrap();
+            }
+            codex_at.set("node/homes/codex/config.toml");
+            opencode_at.set("node/homes/opencode/.modes/account/xdg/config/opencode/opencode.json");
+            assert_eq!(codex()["model_provider"].as_str(), Some("openai"), "the account's settings, whatever the last turn ran on");
+        };
+
+        // By default: on, on every route.
+        for write in [&api as &dyn Fn(&Settings), &account, &before_sign_in] {
+            write(&settings);
+            switched(true);
+            kept(&settings, &paths);
+        }
+
+        // Turned off by the member: off on every route, the rest the same.
+        for table in settings.harnesses.iter_mut() {
+            table.background_compaction = Some(false);
+        }
+        for write in [&api as &dyn Fn(&Settings), &account, &before_sign_in] {
+            write(&settings);
+            switched(false);
+            kept(&settings, &paths);
+        }
+
+        // On again: the same files, written again.
+        for table in settings.harnesses.iter_mut() {
+            table.background_compaction = Some(true);
+        }
+        api(&settings);
+        switched(true);
+        kept(&settings, &paths);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Code Mode is switched in Codex's and Codex Security's `config.toml`
+    /// and OpenCode's `opencode.json` as the member says (on by default),
+    /// every other key kept; any other file, harness or unreadable body is
+    /// left as it is.
+    #[test]
+    fn code_mode_is_switched_in_codex_and_opencode_files() {
+        let config = "model_provider = \"pill\"\n\n[features]\ngoals = false\n";
+        for name in ["codex", "codex-security"] {
+            let on = HarnessSettings { harness: name.into(), ..HarnessSettings::default() };
+            let out = with_code_mode(&on, "{home}/config.toml", config.to_owned());
+            let doc: toml_edit::DocumentMut = out.parse().unwrap();
+            assert_eq!(doc["features"]["code_mode_host"].as_bool(), Some(true), "{name}: on by default: {out}");
+            assert!(doc["features"].get("code_mode").is_none(), "{name}: never forced on a model: {out}");
+            assert_eq!(doc["features"]["goals"].as_bool(), Some(false), "{name}: kept");
+            assert_eq!(doc["model_provider"].as_str(), Some("pill"));
+            let off = HarnessSettings { code_mode: Some(false), ..on.clone() };
+            let out = with_code_mode(&off, "{home}/config.toml", config.to_owned());
+            let doc: toml_edit::DocumentMut = out.parse().unwrap();
+            for key in ["code_mode", "code_mode_only"] {
+                assert_eq!(doc["features"][key].as_bool(), Some(false), "{name}: {key} off: {out}");
+            }
+            assert_eq!(doc["features"]["code_mode_host"].as_bool(), Some(true), "{name}: off keeps the host a code_mode_only model needs: {out}");
+            assert_eq!(with_code_mode(&off, "{home}/other.toml", config.to_owned()), config, "another file: untouched");
+            assert_eq!(with_code_mode(&off, "{home}/config.toml", "not = [toml".to_owned()), "not = [toml", "unreadable: as it is");
+        }
+
+        let opencode = r#"{"mcp":{"pill":{"type":"local","command":["pill-node"]},"other":{"type":"remote","url":"http://x"}},"share":"disabled"}"#;
+        let on = HarnessSettings { harness: "opencode".into(), ..HarnessSettings::default() };
+        let out: Value = serde_json::from_str(&with_code_mode(&on, OPENCODE_CONFIG, opencode.to_owned())).unwrap();
+        assert_eq!(out["experimental"]["full_codemode"], true);
+        assert!(out["mcp"]["pill"].get("codemode").is_none(), "on: each server's own default stands");
+        assert_eq!(out["share"], "disabled");
+        let off = HarnessSettings { code_mode: Some(false), ..on };
+        let out: Value = serde_json::from_str(&with_code_mode(&off, OPENCODE_CONFIG, opencode.to_owned())).unwrap();
+        assert_eq!(out["experimental"]["full_codemode"], false);
+        assert_eq!(out["mcp"]["pill"]["codemode"], false);
+        assert_eq!(out["mcp"]["other"]["codemode"], false);
+        assert_eq!(out["mcp"]["pill"]["command"][0], "pill-node", "the rest of each server kept");
+        let none: Value = serde_json::from_str(&with_code_mode(&off, OPENCODE_CONFIG, "{}".to_owned())).unwrap();
+        assert_eq!(none, serde_json::json!({ "experimental": { "full_codemode": false } }), "no servers: only the switch");
+        assert_eq!(with_code_mode(&off, OPENCODE_CONFIG, "[]".to_owned()), "[]", "not an object: as it is");
+
+        for name in ["antigravity", "muse"] {
+            let none = HarnessSettings { harness: name.into(), code_mode: Some(true), ..HarnessSettings::default() };
+            assert_eq!(with_code_mode(&none, "{home}/config.toml", config.to_owned()), config, "{name} has none");
+        }
+        let pi = HarnessSettings { harness: "pi".into(), ..HarnessSettings::default() };
+        assert_eq!(with_code_mode(&pi, "{home}/agent/extensions/pill.ts", "x".to_owned()), "x", "pi: its driver's, never a file here");
+    }
+
+    /// Each harness with Code Mode is told by its driver's mark whether it
+    /// runs it: `1` by default, `0` turned off; one without is told nothing.
+    #[test]
+    fn code_modes_mark_says_the_members_word_to_the_driver() {
+        for name in ["pi", "opencode", "codex", "codex-security", "claude-code"] {
+            let table = HarnessSettings { harness: name.into(), ..HarnessSettings::default() };
+            assert_eq!(code_mode_mark(&table), Some("1"), "{name}");
+            assert_eq!(code_mode_mark(&HarnessSettings { code_mode: Some(false), ..table }), Some("0"), "{name}");
+        }
+        for name in ["antigravity", "muse"] {
+            assert_eq!(code_mode_mark(&HarnessSettings { harness: name.into(), code_mode: Some(true), ..HarnessSettings::default() }), None, "{name}");
+        }
+        assert!(zeron_harness::DRIVER_MARKS.contains(&zeron_harness::CODE_MODE_ENV), "the mark never reaches the harness's process");
+    }
+
+    /// A stand-in OpenCode in `dir` that says `said` as its version, made the
+    /// command `settings` find OpenCode by. Waits until it can run: another
+    /// test's child forked while it was open for writing holds it until it
+    /// execs ("text file busy").
+    #[cfg(unix)]
+    fn opencode_installed(settings: &mut Settings, dir: &Path, said: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(format!("opencode-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&bin, format!("#!/bin/sh\necho '{said}'\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..500 {
+            match std::process::Command::new(&bin).arg("--version").output() {
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        let table = settings.harnesses.iter_mut().find(|table| table.harness == "opencode").unwrap();
+        table.setup.as_mut().expect("opencode's setup is shipped").command = bin.to_string_lossy().into_owned();
+    }
+
+    /// OpenCode is written its `compaction.background` only where the
+    /// OpenCode installed here says v2.3.1 or later (or a build of its own
+    /// source): 2.0 to 2.3.0 refuse settings with a key they do not know, so
+    /// there, or where none is found or it says no version, its file is
+    /// written with no switch, the rest of it as ever, on either route.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_older_than_its_background_compaction_switch_is_written_none() {
+        let dir = scratch("opencode-switch-since");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.address = Some("http://hub:1".into());
+        settings.harnesses = shipped();
+        check(&settings).unwrap();
+        // Each mode's own (P1-4), as its write left it.
+        let opencode = |mode: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(format!("node/homes/opencode/.modes/{mode}/xdg/config/opencode/opencode.json"))).unwrap()).unwrap() };
+        let write = |settings: &Settings| -> [Value; 5] {
+            let mut out = Vec::new();
+            for (at, auth) in [("api", pill_proto::wire::TurnAuth::Api), ("account", pill_proto::wire::TurnAuth::Account { grant: None })] {
+                let mode = crate::grants::take_turn(&paths, settings, "opencode", Some(&auth)).unwrap();
+                write_files(settings, Some(("opencode", mode)), &paths).unwrap();
+                out.push(opencode(at));
+            }
+            // Before it signs in, and as settings arrive (every mode's).
+            write_account_files(settings, "opencode", &paths).unwrap();
+            out.push(opencode("account"));
+            write_files(settings, None, &paths).unwrap();
+            out.extend([opencode("api"), opencode("account")]);
+            out.try_into().unwrap()
+        };
+        for said in ["2.2.9", "2.3.0", "opencode 2.0.22", "2.3.1-beta.1", "1.14.3", "not a version"] {
+            opencode_installed(&mut settings, &dir, said);
+            for file in write(&settings) {
+                assert!(file.get("compaction").is_none(), "{said}: no switch: {file}");
+                assert_eq!((file["share"].as_str(), file["autoupdate"].as_bool()), (Some("disabled"), Some(false)), "{said}: the rest as ever");
+            }
+        }
+        settings.harnesses.iter_mut().find(|table| table.harness == "opencode").unwrap().setup.as_mut().unwrap().command = dir.join("no-opencode-here").to_string_lossy().into_owned();
+        for file in write(&settings) {
+            assert!(file.get("compaction").is_none(), "none installed: no switch: {file}");
+        }
+        for said in ["2.3.1", "v2.5.1", "3.0.0", "0.0.0-dev-202612171200"] {
+            opencode_installed(&mut settings, &dir, said);
+            for file in write(&settings) {
+                assert_eq!(file["compaction"], json!({ "background": true }), "{said}: on by default");
+            }
+        }
+        // Back to an older one: the switch it would refuse is gone again.
+        opencode_installed(&mut settings, &dir, "2.2.9");
+        for file in write(&settings) {
+            assert!(file.get("compaction").is_none(), "older again: no switch: {file}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_harness_takes_its_switch_from_the_version_that_knows_it() {
+        let since = compaction_switch_since("opencode").unwrap();
+        assert_eq!(since, semver::Version::new(2, 3, 1));
+        for said in ["2.3.1", "v2.3.1", "opencode 2.5.1", "2.10.0", "3.0.0", "0.0.0-main-202612171200", "v0.0.0-dev"] {
+            assert!(said_takes_switch(Some(said), &since), "{said}");
+        }
+        for said in ["2.3.0", "2.2.9", "2.0.22", "1.14.3", "0.15.0", "2.3.1-rc.1", "2.5", "", "opencode"] {
+            assert!(!said_takes_switch(Some(said), &since), "{said}");
+        }
+        assert!(!said_takes_switch(None, &since), "nothing said");
+        for harness in ["claude-code", "codex", "pi"] {
+            assert_eq!(compaction_switch_since(harness), None, "{harness}: every version Pill runs knows it");
+            assert!(takes_compaction_switch(&HarnessSettings { harness: harness.into(), ..HarnessSettings::default() }), "{harness}: never asked");
+        }
+        assert!(!takes_compaction_switch(&HarnessSettings { harness: "opencode".into(), ..HarnessSettings::default() }), "no setup to find it by: none");
+    }
+
+    /// The switch is put in only where it belongs, and a body that does not
+    /// read as its file's format is written as it is.
+    #[test]
+    fn the_background_compaction_switch_touches_only_its_own_file() {
+        let codex = HarnessSettings { harness: "codex".into(), background_compaction: Some(false), ..HarnessSettings::default() };
+        let config = "model_provider = \"pill\"\n\n[features]\ngoals = false\n\n[mcp_servers.docs]\nurl = \"https://docs.example/mcp\"\n";
+        let out = with_background_compaction(&codex, "{home}/config.toml", config.to_owned());
+        let doc: toml_edit::DocumentMut = out.parse().unwrap();
+        assert_eq!(doc["features"]["async_compaction"].as_bool(), Some(false));
+        assert_eq!(doc["features"]["goals"].as_bool(), Some(false));
+        assert_eq!(doc["mcp_servers"]["docs"]["url"].as_str(), Some("https://docs.example/mcp"));
+        assert_eq!(with_background_compaction(&codex, "{home}/config.toml", out.clone()), out, "already so: as it is");
+        assert_eq!(with_background_compaction(&codex, "{home}/other.toml", config.to_owned()), config, "another file: untouched");
+        assert_eq!(with_background_compaction(&codex, "{home}/config.toml", "not = [toml".to_owned()), "not = [toml", "unreadable: written as it is");
+        let bare = with_background_compaction(&HarnessSettings { harness: "codex".into(), ..HarnessSettings::default() }, "{home}/config.toml", "model_provider = \"pill\"\n".to_owned());
+        assert_eq!(bare.parse::<toml_edit::DocumentMut>().unwrap()["features"]["async_compaction"].as_bool(), Some(true), "a [features] table is made, on by default");
+
+        let claude = HarnessSettings { harness: "claude-code".into(), ..HarnessSettings::default() };
+        let out = with_background_compaction(&claude, "{home}/.claude/settings.json", r#"{"autoMemoryEnabled":false}"#.to_owned());
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({ "autoMemoryEnabled": false, "precomputeCompactionEnabled": true }));
+        assert_eq!(with_background_compaction(&claude, "{home}/.claude/.claude.json", "{}".to_owned()), "{}", "its MCP file: untouched");
+        assert_eq!(with_background_compaction(&claude, "{home}/.claude/settings.json", "[]".to_owned()), "[]", "not an object: as it is");
+
+        let opencode = HarnessSettings { harness: "opencode".into(), background_compaction: Some(false), ..HarnessSettings::default() };
+        let file = "{home}/xdg/config/opencode/opencode.json";
+        let config = r#"{"$schema":"https://opencode.ai/config.json","autoupdate":false,"share":"disabled","compaction":{"auto":true,"prune":false},"mcp":{"docs":{"type":"remote","url":"https://docs.example/mcp","enabled":true}}}"#;
+        let out = with_background_compaction(&opencode, file, config.to_owned());
+        let read: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(read["compaction"], json!({ "auto": true, "prune": false, "background": false }), "the keys beside it in compaction kept");
+        assert_eq!((read["$schema"].as_str(), read["autoupdate"].as_bool(), read["share"].as_str()), (Some("https://opencode.ai/config.json"), Some(false), Some("disabled")));
+        assert_eq!(read["mcp"]["docs"]["url"], "https://docs.example/mcp");
+        assert_eq!(with_background_compaction(&opencode, file, out.clone()), out, "already so: as it is");
+        assert_eq!(with_background_compaction(&opencode, "{home}/xdg/config/opencode/other.json", config.to_owned()), config, "another file: untouched");
+        let fresh = HarnessSettings { harness: "opencode".into(), ..HarnessSettings::default() };
+        assert_eq!(with_background_compaction(&fresh, file, "{}".to_owned()), r#"{"compaction":{"background":true}}"#, "made where missing, on by default");
+        let odd = with_background_compaction(&fresh, file, r#"{"share":"disabled","compaction":true}"#.to_owned());
+        assert_eq!(serde_json::from_str::<Value>(&odd).unwrap(), json!({ "share": "disabled", "compaction": { "background": true } }), "a compaction that is not an object: set cleanly");
+        assert_eq!(with_background_compaction(&fresh, file, "not json".to_owned()), "not json", "unreadable: written as it is");
+        let pi = HarnessSettings { harness: "pi".into(), background_compaction: Some(true), ..HarnessSettings::default() };
+        assert_eq!(with_background_compaction(&pi, "{home}/agent/settings.json", "{}".to_owned()), "{}", "a harness that cannot: as it is");
+    }
+
+    /// HC-1D: the warm-pool bounds come from the hub's idle window and the
+    /// node's own knobs; unset or junk knobs leave the engine its defaults.
+    #[test]
+    fn idle_bounds_take_the_hubs_window_and_the_nodes_knobs() {
+        let none = |_: &str| None;
+        let bounds = IdleBounds::resolve(None, none);
+        assert_eq!(bounds, IdleBounds::default());
+        assert_eq!(bounds.idle_var(), ("ZERON_SESSION_IDLE_MS", None), "no window: the engine's default");
+        assert!(bounds.engine_vars().is_empty(), "nothing set: the engine's defaults");
+
+        let knobs = |name: &str| match name {
+            "PILL_NODE_MAX_IDLE_SESSIONS" => Some(" 6 ".to_owned()),
+            "PILL_NODE_MAX_IDLE_PINNED_SESSIONS" => Some("0".to_owned()),
+            "PILL_NODE_BACKGROUND_IDLE_MS" => Some("15000".to_owned()),
+            _ => None,
+        };
+        let bounds = IdleBounds::resolve(Some(120_000), knobs);
+        assert_eq!(
+            bounds,
+            IdleBounds {
+                idle_ms: Some(120_000),
+                max_idle_sessions: Some(6),
+                max_idle_pinned_sessions: Some(0),
+                background_idle_ms: Some(15_000),
+            }
+        );
+        assert_eq!(bounds.idle_var(), ("ZERON_SESSION_IDLE_MS", Some("120000".to_owned())));
+        assert_eq!(
+            bounds.engine_vars(),
+            vec![
+                ("ZERON_MAX_IDLE_SESSIONS", "6".to_owned()),
+                ("ZERON_MAX_IDLE_PINNED_SESSIONS", "0".to_owned()),
+                ("ZERON_BACKGROUND_SESSION_IDLE_MS", "15000".to_owned()),
+            ],
+            "0 is passed on: the engine reads it as lifted (caps) or off (background window)"
+        );
+
+        let junk = |name: &str| (name == ENV_MAX_IDLE_SESSIONS).then(|| "lots".to_owned());
+        assert_eq!(IdleBounds::resolve(None, junk).max_idle_sessions, None, "junk is left to the engine");
+    }
+
+    fn agy_settings(dir: &Path) -> (Paths, Settings, HarnessSettings) {
+        let paths = paths(dir);
+        let tables = shipped();
+        let agy = tables.iter().find(|table| table.harness == "antigravity").unwrap().clone();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: tables, ..table() };
+        (paths, settings, agy)
+    }
+
+    /// Sets `at`'s time `by` seconds from now: times far enough apart that
+    /// a file system's coarse clock never makes two of them the same.
+    #[cfg(unix)]
+    fn aged(at: &Path, by: i64) {
+        let now = std::time::SystemTime::now();
+        let then = if by < 0 { now - std::time::Duration::from_secs(by.unsigned_abs()) } else { now + std::time::Duration::from_secs(by.unsigned_abs()) };
+        std::fs::File::options().write(true).open(at).unwrap().set_modified(then).unwrap();
+    }
+
+    /// A grant of Antigravity's sign-in, as the hub sends it with a turn:
+    /// leased (no refresh token) or one agy renews (`refresh`).
+    fn agy_grant(token: &str, refresh: &str, version: u64) -> pill_proto::wire::HarnessGrant {
+        let body = serde_json::json!({ "token": token, "access_token": token, "token_type": "Bearer", "refresh_token": refresh });
+        pill_proto::wire::HarnessGrant {
+            harness: "antigravity".into(),
+            account: "pill-router:ag-1".into(),
+            version,
+            expires_at: None,
+            files: vec![pill_proto::wire::GrantFile { path: "{home}/.gemini/antigravity-acp/acp_token.json".into(), write: pill_proto::wire::GrantWrite::Whole { body: format!("{body:#}\n") } }],
+            revoked: false,
+        }
+    }
+
+    fn turn_auth(mode: RunAuth) -> pill_proto::wire::TurnAuth {
+        match mode {
+            RunAuth::Account => pill_proto::wire::TurnAuth::Account { grant: None },
+            RunAuth::Api => pill_proto::wire::TurnAuth::Api,
+        }
+    }
+
+    /// B126: thread A's Antigravity turns on its own account and thread B's
+    /// through the gateway, taking turns 50 times over, each prepared as a
+    /// run is (`before_run`): A always reads `oauth-personal` and B
+    /// `gateway`, byte for byte, each from its own mode's home; A's run is
+    /// given nothing of the gateway's and B's all of it; and nothing
+    /// node-wide says a mode.
+    #[test]
+    fn account_and_api_runs_of_antigravity_taking_turns_never_change_each_others_settings() {
+        let dir = scratch("agy-interleaved");
+        let (paths, settings, agy) = agy_settings(&dir);
+        let body = |files: &[SettingsFile]| files.iter().find(|file| file.path.ends_with("/antigravity-acp/settings.json")).unwrap().body.clone();
+        let (account_body, api_body) = (body(&agy.account.as_ref().unwrap().files), body(&agy.files));
+        assert!(account_body.contains("oauth-personal") && api_body.contains("\"gateway\""));
+        let home_of = |mode: RunAuth| mode_home(&paths, "antigravity", mode).unwrap();
+        let read = |mode: RunAuth| std::fs::read_to_string(home_of(mode).join(ANTIGRAVITY_ACP).join("settings.json")).unwrap();
+        let prepare = |mode: RunAuth| {
+            let mode = crate::grants::take_turn(&paths, &settings, "antigravity", Some(&turn_auth(mode))).unwrap();
+            prepare_home(&agy, &paths).unwrap();
+            write_files(&settings, Some(("antigravity", mode)), &paths).unwrap();
+            let token = (mode == RunAuth::Api).then_some("tok");
+            (mode, env_for(&settings, &agy, token, Some("gemini-pro-high"), mode, &paths).unwrap())
+        };
+        for step in 0..100 {
+            let wanted = if step % 2 == 0 { RunAuth::Account } else { RunAuth::Api };
+            let (mode, env) = prepare(wanted);
+            assert_eq!(mode, wanted);
+            assert_eq!(PathBuf::from(&env["GEMINI_HOME"]), home_of(mode).join(".gemini"), "step {step}");
+            match mode {
+                RunAuth::Account => {
+                    assert!(!env.keys().any(|name| name.starts_with("AGY_LLM_GATEWAY_") || name == "AGY_ACP_ENABLE_GATEWAY_AUTH"), "step {step}: {env:?}");
+                    assert!(!reaches_gateway(&agy, mode));
+                }
+                RunAuth::Api => {
+                    assert_eq!(env["AGY_LLM_GATEWAY_URL"], "http://hub:1", "step {step}");
+                    assert_eq!(env["AGY_ACP_ENABLE_GATEWAY_AUTH"], "1", "step {step}");
+                    assert!(reaches_gateway(&agy, mode));
+                }
+            }
+            assert_eq!(read(RunAuth::Account), account_body, "step {step}: A's settings");
+            if step > 0 {
+                assert_eq!(read(RunAuth::Api), api_body, "step {step}: B's settings");
+            }
+            assert!(!paths.data.join("grants/modes.json").exists(), "step {step}: nothing node-wide");
+        }
+        // Settings arriving write both modes' own, and nothing of either
+        // in the shared home.
+        assert!(write_files(&settings, None, &paths).is_ok());
+        assert_eq!((read(RunAuth::Account), read(RunAuth::Api)), (account_body, api_body));
+        assert!(!paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP).join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126: each mode's home holds its own `settings.json` alone and links
+    /// everything else of the shared home (sessions shared, so a thread that
+    /// changes mode keeps its session); the sign-in only on its own account;
+    /// set right again every time; every link relative.
+    #[cfg(unix)]
+    #[test]
+    fn a_modes_home_shares_the_sessions_and_the_sign_in_but_never_the_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("agy-mode-homes");
+        let (paths, settings, agy) = agy_settings(&dir);
+        prepare_home(&agy, &paths).unwrap();
+        let shared = paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP);
+        let account = prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        let api = prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        let (acp_account, acp_api) = (account.join(ANTIGRAVITY_ACP), api.join(ANTIGRAVITY_ACP));
+        let is_link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
+        let mode_of = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        // Folders of their own, this person's alone; settings their own.
+        for acp in [&acp_account, &acp_api] {
+            assert!(!is_link(acp) && acp.is_dir());
+            assert_eq!(mode_of(acp), 0o700);
+            assert!(!is_link(&acp.join("settings.json")));
+            assert_eq!(mode_of(&acp.join("settings.json")), 0o600);
+            for name in ["conversations", "brain"] {
+                assert!(is_link(&acp.join(name)), "{name}");
+                assert!(std::fs::read_link(acp.join(name)).unwrap().is_relative());
+            }
+        }
+        for gemini in [account.join(".gemini"), api.join(".gemini")] {
+            for name in ["config", "antigravity-cli"] {
+                assert!(is_link(&gemini.join(name)) && gemini.join(name).is_dir(), "{name}");
+            }
+        }
+        // A session written through one mode's home is read through the other's.
+        std::fs::write(acp_account.join("conversations/x.db"), "session").unwrap();
+        assert_eq!(std::fs::read_to_string(acp_api.join("conversations/x.db")).unwrap(), "session");
+        assert!(shared.join("conversations/x.db").is_file(), "kept in the shared home");
+        // The sign-in: linked on its own account alone.
+        std::fs::write(shared.join(ANTIGRAVITY_TOKEN), "{\"token\":\"granted\"}").unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert!(is_link(&acp_account.join(ANTIGRAVITY_TOKEN)));
+        assert_eq!(std::fs::read_to_string(acp_account.join(ANTIGRAVITY_TOKEN)).unwrap(), "{\"token\":\"granted\"}");
+        assert!(std::fs::symlink_metadata(acp_api.join(ANTIGRAVITY_TOKEN)).is_err(), "no sign-in through the gateway");
+        // agy wrote a file of its own over the link, older than the shared
+        // one: linked again, the shared one kept (a newer one is kept as the
+        // shared one: see
+        // `a_sign_in_agy_renewed_in_a_modes_home_is_kept_unless_a_lease_is_held`).
+        std::fs::remove_file(acp_account.join(ANTIGRAVITY_TOKEN)).unwrap();
+        std::fs::write(acp_account.join(ANTIGRAVITY_TOKEN), "{\"token\":\"agy's own\"}").unwrap();
+        aged(&acp_account.join(ANTIGRAVITY_TOKEN), -60);
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&acp_account.join(ANTIGRAVITY_TOKEN)));
+        assert_eq!(std::fs::read_to_string(acp_account.join(ANTIGRAVITY_TOKEN)).unwrap(), "{\"token\":\"granted\"}");
+        // A stray sign-in in the gateway's home: taken away.
+        std::fs::write(acp_api.join(ANTIGRAVITY_TOKEN), "{\"token\":\"stray\"}").unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert!(std::fs::symlink_metadata(acp_api.join(ANTIGRAVITY_TOKEN)).is_err());
+        // Something agy made in one mode's home alone: moved into the shared
+        // home, linked back there and into the other mode's.
+        std::fs::write(acp_account.join("new-thing.json"), "new").unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("new-thing.json")).unwrap(), "new");
+        for acp in [&acp_account, &acp_api] {
+            assert!(is_link(&acp.join("new-thing.json")));
+            assert_eq!(std::fs::read_to_string(acp.join("new-thing.json")).unwrap(), "new");
+        }
+        // One the shared home has too: both kept, nothing taken away.
+        std::fs::write(shared.join("both.json"), "shared").unwrap();
+        std::fs::write(acp_api.join("both.json"), "mine").unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(acp_api.join("both.json")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(shared.join("both.json")).unwrap(), "shared");
+        // A file being written (`.*`) is left where it is.
+        std::fs::write(acp_api.join(".settings.json.tmp"), "half").unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert!(acp_api.join(".settings.json.tmp").is_file() && !shared.join(".settings.json.tmp").exists());
+        // A link put where the mode's settings are: its own file again.
+        std::fs::remove_file(acp_api.join("settings.json")).unwrap();
+        std::os::unix::fs::symlink("../../../../.gemini/antigravity-acp/settings.json", acp_api.join("settings.json")).unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert!(!is_link(&acp_api.join("settings.json")));
+        assert!(std::fs::read_to_string(acp_api.join("settings.json")).unwrap().contains("\"gateway\""));
+        // A link that leads elsewhere is pointed back.
+        std::fs::remove_file(acp_api.join("brain")).unwrap();
+        std::os::unix::fs::symlink("/tmp", acp_api.join("brain")).unwrap();
+        prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_link(acp_api.join("brain")).unwrap(), Path::new("../../../../.gemini/antigravity-acp/brain"));
+        // Every link relative: the whole folder moved, it reads the same.
+        let moved = dir.join("moved");
+        std::fs::rename(dir.join("node"), &moved).unwrap();
+        let acp_moved = moved.join("homes/antigravity/.modes/api/.gemini/antigravity-acp");
+        assert_eq!(std::fs::read_to_string(acp_moved.join("conversations/x.db")).unwrap(), "session");
+        assert!(moved.join("homes/antigravity/.modes/account/.gemini/config").is_dir());
+        assert_eq!(std::fs::read_to_string(moved.join("homes/antigravity/.modes/account/.gemini/antigravity-acp").join(ANTIGRAVITY_TOKEN)).unwrap(), "{\"token\":\"granted\"}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126 P2-2: a sign-in agy wrote over its account mode home's link (as
+    /// it renews one) is kept as the shared one where it is the newer and no
+    /// lease of the hub's is held: the node's own sign-in, or a grant agy
+    /// renews. Under a lease, or older than the shared one, it is let go.
+    /// Either way the link is made again.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_agy_renewed_in_a_modes_home_is_kept_unless_a_lease_is_held() {
+        let dir = scratch("agy-renewed-sign-in");
+        let (paths, settings, agy) = agy_settings(&dir);
+        prepare_home(&agy, &paths).unwrap();
+        let shared = paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN);
+        let acp = prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap().join(ANTIGRAVITY_ACP);
+        let at = acp.join(ANTIGRAVITY_TOKEN);
+        let is_link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
+        let read = |at: &Path| std::fs::read_to_string(at).unwrap();
+        // agy writes beside the link and moves its file onto it.
+        let agy_writes = |body: &str, by: i64| {
+            let beside = acp.join(".acp_token.json.tmp");
+            std::fs::write(&beside, body).unwrap();
+            aged(&beside, by);
+            std::fs::rename(&beside, &at).unwrap();
+        };
+        let mode_of = |at: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(at).unwrap().permissions().mode() & 0o777
+        };
+
+        // The node's own sign-in (no grant held): agy's newer one is kept.
+        std::fs::write(&shared, "own").unwrap();
+        aged(&shared, -60);
+        agy_writes("renewed", 0);
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at), "linked again");
+        assert_eq!(read(&shared), "renewed", "kept as the shared one");
+        assert_eq!(read(&at), "renewed");
+        assert_eq!(mode_of(&shared), 0o600);
+        // An older one: let go, the shared one kept.
+        agy_writes("stale", -600);
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at));
+        assert_eq!(read(&shared), "renewed");
+
+        // A grant agy renews (a refresh token): a newer one is kept.
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_grant("ya29.r", "1//r", 1)) })).unwrap();
+        assert!(!crate::grants::holds_leased_grant(&paths, "antigravity"));
+        aged(&shared, -60);
+        agy_writes("{\"token\":\"ya29.r2\",\"refresh_token\":\"1//r\"}", 0);
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at));
+        assert!(read(&shared).contains("ya29.r2"), "renewed by agy, kept");
+
+        // A lease of the hub's: agy's own, newer as it is, is let go.
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_grant("ya29.lease", "", 2)) })).unwrap();
+        assert!(crate::grants::holds_leased_grant(&paths, "antigravity"));
+        aged(&shared, -60);
+        agy_writes("{\"token\":\"agy's own\"}", 0);
+        prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at), "linked again");
+        assert!(read(&shared).contains("ya29.lease"), "the lease kept: {}", read(&shared));
+        assert!(read(&at).contains("ya29.lease"));
+
+        // Never anything of a sign-in through the gateway.
+        let api = prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap().join(ANTIGRAVITY_ACP);
+        assert!(std::fs::symlink_metadata(api.join(ANTIGRAVITY_TOKEN)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126 M4: an Antigravity table whose account names no `settings.json`
+    /// (or that has no account at all) still has one written in each mode's
+    /// home, never in the shared one: a mode's home with none fails agy.
+    #[test]
+    fn a_modes_home_gets_its_settings_whatever_the_account_names() {
+        let dir = scratch("agy-no-account");
+        let (paths, settings, mut agy) = agy_settings(&dir);
+        agy.account = None;
+        prepare_home(&agy, &paths).unwrap();
+        let wanted = agy.files.iter().find(|file| file.path.ends_with("/antigravity-acp/settings.json")).unwrap().body.clone();
+        for mode in [RunAuth::Account, RunAuth::Api] {
+            let at = prepare_mode_home(&settings, &agy, mode, &paths).unwrap().join(ANTIGRAVITY_ACP).join("settings.json");
+            let meta = std::fs::symlink_metadata(&at).unwrap_or_else(|err| panic!("{mode:?}: {err}"));
+            assert!(meta.is_file(), "{mode:?}: a file of its own");
+            assert_eq!(std::fs::read_to_string(&at).unwrap().contains("gateway"), wanted.contains("gateway"), "{mode:?}");
+        }
+        let only = Settings { harnesses: vec![agy.clone()], ..table() };
+        write_files(&only, None, &paths).unwrap();
+        assert!(!paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP).join("settings.json").exists(), "nothing of it in the shared home");
+        // An account that names other files but not it: the same.
+        agy.account = Some(pill_proto::wire::AccountSettings::default());
+        let at = prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap().join(ANTIGRAVITY_ACP).join("settings.json");
+        assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126 M5: a file or folder made where a mode's home's link would go
+    /// (agy, between the look and the link) is left as it is, never a
+    /// reason to refuse the run. (Windows' links: `mode_links` and
+    /// `tests/settings_windows.rs`.)
+    #[cfg(unix)]
+    #[test]
+    fn a_real_entry_where_a_link_goes_is_kept_and_never_refuses_the_run() {
+        let dir = scratch("agy-link-race");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, folder, link) = (dir.join("file"), dir.join("folder"), dir.join("link"));
+        std::fs::write(&file, "agy's").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let target = Path::new("elsewhere");
+        assert!(!link_to(&file, target).unwrap(), "a file kept");
+        assert!(!link_to(&folder, target).unwrap(), "a folder kept");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "agy's");
+        assert!(folder.is_dir());
+        assert!(link_to(&link, target).unwrap());
+        assert!(link_to(&link, target).unwrap(), "the same link again");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_name_in_other_letters_is_the_one_known_where_the_system_says_so() {
+        let known = |name: &str, any_case| as_known(name.to_owned(), CODEX_SIGN_IN, any_case);
+        assert_eq!((known("AUTH.json", true).as_str(), known("Auth.LOCK", true).as_str()), ("auth.json", "auth.lock"));
+        assert_eq!((known("History.jsonl", true).as_str(), known("auth.json", true).as_str()), ("History.jsonl", "auth.json"));
+        assert_eq!(known("AUTH.json", false), "AUTH.json", "two files elsewhere");
+    }
+
+    /// Windows' alone to use, and the same on every system: which file of a
+    /// home is a sign-in its account's home links, in any letter case.
+    #[test]
+    fn a_sign_in_is_known_in_any_letter_case_and_nothing_else_is() {
+        let dir = scratch("account-link");
+        let home = dir.join("homes/codex");
+        let acp = home.join(".modes/account").join(ANTIGRAVITY_ACP);
+        assert_eq!(account_link(&home, &home.join("auth.json")), None, "no home of its account made");
+        std::fs::create_dir_all(&acp).unwrap();
+        let named = |path: &Path| PathBuf::from(path.to_string_lossy().to_ascii_uppercase());
+        for (shared, at) in [(home.join("auth.json"), home.join(".modes/account/auth.json")), (home.join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN), acp.join(ANTIGRAVITY_TOKEN))] {
+            assert_eq!(account_link(&home, &shared), Some(at.clone()));
+            assert_eq!(account_link(&home, &named(&shared)), Some(at), "the home's own path too");
+        }
+        for other in [home.join("auth.lock"), home.join("config.toml"), home.join("x/auth.json"), dir.join("homes/other/auth.json"), home.clone()] {
+            assert_eq!(account_link(&home, &other), None, "{}", other.display());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn codex_settings(dir: &Path, name: &str) -> (Paths, Settings, HarnessSettings) {
+        use pill_proto::McpServer;
+        let paths = paths(dir);
+        let tables = shipped();
+        let codex = tables.iter().find(|table| table.harness == name).unwrap().clone();
+        let mut settings = Settings { address: Some("http://hub:1".into()), harnesses: tables, ..table() };
+        settings.mcp_servers = vec![McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        check(&settings).unwrap();
+        (paths, settings, codex)
+    }
+
+    fn is_link(at: &Path) -> bool {
+        std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())
+    }
+
+    /// B126-FU: thread A's Codex (and Codex Security) turns on its own
+    /// account and thread B's through the gateway, taking turns 100 times
+    /// over, each prepared as a run is: each reads its own `config.toml`
+    /// byte for byte from its own mode's home (`CODEX_HOME`), with the
+    /// node's MCP servers merged in and background compaction on in both;
+    /// the shared home's `config.toml` is never written, whatever writes;
+    /// SQLite stays in the shared home (`CODEX_SQLITE_HOME`).
+    #[test]
+    fn account_and_api_runs_of_codex_taking_turns_never_change_each_others_config() {
+        for name in ["codex", "codex-security"] {
+            let dir = scratch(&format!("{name}-interleaved"));
+            let (paths, settings, codex) = codex_settings(&dir, name);
+            let shared = paths.harness_home(name).unwrap();
+            let home_of = |mode: RunAuth| mode_home(&paths, name, mode).unwrap();
+            let read = |mode: RunAuth| std::fs::read_to_string(home_of(mode).join("config.toml")).unwrap();
+            let prepare = |mode: RunAuth| {
+                let mode = crate::grants::take_turn(&paths, &settings, name, Some(&turn_auth(mode))).unwrap();
+                prepare_home(&codex, &paths).unwrap();
+                write_files(&settings, Some((name, mode)), &paths).unwrap();
+                let token = (mode == RunAuth::Api).then_some("tok");
+                (mode, env_for(&settings, &codex, token, Some("gpt-6-sol"), mode, &paths).unwrap())
+            };
+            let mut bodies: BTreeMap<&str, String> = BTreeMap::new();
+            for step in 0..100 {
+                let wanted = if step % 2 == 0 { RunAuth::Account } else { RunAuth::Api };
+                let (mode, env) = prepare(wanted);
+                assert_eq!(mode, wanted);
+                assert_eq!(PathBuf::from(&env["CODEX_HOME"]), home_of(mode), "{name} step {step}");
+                assert_eq!(PathBuf::from(&env["CODEX_SQLITE_HOME"]), shared, "{name} step {step}");
+                let config: toml_edit::DocumentMut = read(mode).parse().unwrap();
+                assert!(config["mcp_servers"].get("docs").is_some(), "{name} step {step}: the node's MCP servers merged in");
+                if name == "codex" {
+                    assert_eq!(config["features"]["async_compaction"].as_bool(), Some(true), "{name} step {step}");
+                }
+                match mode {
+                    RunAuth::Account => {
+                        assert_eq!(config["model_provider"].as_str(), Some("openai"), "{name} step {step}");
+                        assert!(!env.contains_key("PILL_MODEL_KEY"), "{name} step {step}");
+                    }
+                    RunAuth::Api => {
+                        assert_eq!(config["model_provider"].as_str(), Some("pill"), "{name} step {step}");
+                        assert_eq!(config["model_providers"]["pill"]["base_url"].as_str(), Some("http://hub:1/v1"));
+                        assert_eq!(env["PILL_MODEL_KEY"], "tok", "{name} step {step}");
+                    }
+                }
+                // Each mode's reads exactly as it did: the other's run never
+                // wrote it.
+                for other in [RunAuth::Account, RunAuth::Api] {
+                    if let Some(was) = bodies.get(other.as_str()) {
+                        assert_eq!(&read(other), was, "{name} step {step}: {other:?}'s config.toml");
+                    }
+                }
+                bodies.insert(mode.as_str(), read(mode));
+                assert!(!shared.join("config.toml").exists(), "{name} step {step}: never the shared home's");
+                assert!(std::fs::symlink_metadata(home_of(RunAuth::Api).join("auth.json")).is_err(), "{name} step {step}: no sign-in through the gateway");
+            }
+            // Settings arriving write both modes' own, and nothing in the
+            // shared home, by `apply` either.
+            write_files(&settings, None, &paths).unwrap();
+            assert_eq!(read(RunAuth::Account), bodies["account"]);
+            assert_eq!(read(RunAuth::Api), bodies["api"]);
+            assert!(!shared.join("config.toml").exists());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// B126-FU P2-1: on a fresh home, Codex Security's `out` (where a scan
+    /// whose thread's own output folder is inside the scanned folder writes
+    /// its runs, `CODEX_HOME/out/<thread>`) is the shared home's from each
+    /// mode's very first run, so the node finds the run where it reads
+    /// ([`crate::codex_security_scan::turn_ended`]); its `state` likewise
+    /// (the harness sets `CODEX_SECURITY_STATE_DIR` to `CODEX_HOME/state`).
+    /// Plain Codex makes no `out`. And what Codex makes on its first run in
+    /// each mode at once (archived sessions, rules, logs...) is never kept
+    /// apart: made in the shared home first.
+    #[test]
+    fn a_codex_security_scan_written_in_either_modes_home_is_found_in_the_shared_out() {
+        let dir = scratch("codex-security-out");
+        let (paths, settings, security) = codex_settings(&dir, "codex-security");
+        prepare_home(&security, &paths).unwrap();
+        let shared = paths.harness_home("codex-security").unwrap();
+        assert!(!shared.join("out").exists(), "a fresh home: no out yet");
+        let thread = pill_proto::ThreadId::parse("thr_01M9J0TFCCPYV3DERX693PRR8C").unwrap();
+        let began = std::time::SystemTime::now();
+        for (mode, run) in [(RunAuth::Api, "run-api"), (RunAuth::Account, "run-account")] {
+            write_files(&settings, Some(("codex-security", mode)), &paths).unwrap();
+            let env = env_for(&settings, &security, Some("seat-key"), Some("gpt-6-sol"), mode, &paths).unwrap();
+            let home = PathBuf::from(&env["CODEX_HOME"]);
+            assert_eq!(home, mode_home(&paths, "codex-security", mode).unwrap());
+            for name in ["out", "state"] {
+                assert!(is_link(&home.join(name)), "{mode:?}: {name} is a link");
+                assert_eq!(std::fs::canonicalize(home.join(name)).unwrap(), std::fs::canonicalize(shared.join(name)).unwrap(), "{mode:?}: {name} is the shared one");
+            }
+            // The harness's fallback: `CODEX_HOME/out/<thread>/<run>`.
+            let at = home.join("out").join(thread.as_str()).join(run);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("report.md"), "# report").unwrap();
+        }
+        let found = crate::codex_security_scan::sealed_runs(&[shared.join("out").join(thread.as_str())], began, &thread);
+        let mut runs: Vec<&str> = found.iter().map(|frame| frame.run_id.as_str()).collect();
+        runs.sort_unstable();
+        assert_eq!(runs, ["run-account", "run-api"], "both modes' runs are read where the node reads");
+        for mode in [RunAuth::Api, RunAuth::Account] {
+            let home = mode_home(&paths, "codex-security", mode).unwrap();
+            for name in CODEX_SHARED {
+                assert!(is_link(&home.join(name)), "{mode:?}: {name}");
+                assert!(shared.join(name).is_dir(), "{name}: made in the shared home first");
+            }
+        }
+        // Plain Codex has no scan output of its own.
+        let (paths, settings, codex) = codex_settings(&dir.join("plain"), "codex");
+        prepare_home(&codex, &paths).unwrap();
+        let home = prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert!(std::fs::symlink_metadata(home.join("out")).is_err());
+        assert!(!paths.harness_home("codex").unwrap().join("out").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126-FU: each Codex mode's home holds its own `config.toml` alone and
+    /// links everything else of the shared home (sessions, skills, history,
+    /// Codex Security's state...), every link relative; the sign-in and its
+    /// lock only on its own account; never a database, its journals, `tmp`
+    /// or a file being written; set right again every time.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_modes_home_shares_its_sessions_and_sign_in_but_never_its_config_or_databases() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("codex-mode-homes");
+        let (paths, settings, codex) = codex_settings(&dir, "codex");
+        prepare_home(&codex, &paths).unwrap();
+        let shared = paths.harness_home("codex").unwrap();
+        std::fs::write(shared.join("history.jsonl"), "{\"one\":1}\n").unwrap();
+        std::fs::write(shared.join("auth.json"), "{\"tokens\":\"granted\"}").unwrap();
+        std::fs::write(shared.join("state_5.sqlite"), "db").unwrap();
+        std::fs::write(shared.join("state_5.sqlite-wal"), "wal").unwrap();
+        std::fs::create_dir_all(shared.join("tmp/arg0")).unwrap();
+        let account = prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        let api = prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        let mode_of = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        for home in [&account, &api] {
+            assert!(!is_link(home) && home.is_dir());
+            assert_eq!(mode_of(home), 0o700);
+            assert!(!is_link(&home.join("config.toml")));
+            assert_eq!(mode_of(&home.join("config.toml")), 0o600);
+            for name in CODEX_SHARED.into_iter().chain(["history.jsonl"]) {
+                assert!(is_link(&home.join(name)), "{name}");
+                assert_eq!(std::fs::read_link(home.join(name)).unwrap(), Path::new("../..").join(name), "{name}: relative");
+            }
+            for name in ["state_5.sqlite", "state_5.sqlite-wal", "tmp", ".modes"] {
+                assert!(std::fs::symlink_metadata(home.join(name)).is_err(), "{name} never linked");
+            }
+        }
+        // A session written through one mode's home is read through the other's.
+        std::fs::create_dir_all(api.join("sessions/2026/12/18")).unwrap();
+        std::fs::write(api.join("sessions/2026/12/18/rollout-x.jsonl"), "session").unwrap();
+        assert_eq!(std::fs::read_to_string(account.join("sessions/2026/12/18/rollout-x.jsonl")).unwrap(), "session");
+        assert!(shared.join("sessions/2026/12/18/rollout-x.jsonl").is_file(), "kept in the shared home");
+        // The sign-in and its lock: linked on its own account alone.
+        for name in ["auth.json", "auth.lock"] {
+            assert!(is_link(&account.join(name)), "{name}");
+            assert_eq!(std::fs::read_link(account.join(name)).unwrap(), Path::new("../..").join(name));
+            assert!(std::fs::symlink_metadata(api.join(name)).is_err(), "{name}: nothing through the gateway");
+        }
+        assert_eq!(std::fs::read_to_string(account.join("auth.json")).unwrap(), "{\"tokens\":\"granted\"}");
+        // Codex renews it through the link: the shared one is written.
+        std::fs::write(account.join("auth.json"), "{\"tokens\":\"renewed\"}").unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), "{\"tokens\":\"renewed\"}");
+        // A stray sign-in or lock in the gateway's home, a file or a link:
+        // taken away.
+        std::fs::write(api.join("auth.json"), "{\"tokens\":\"stray\"}").unwrap();
+        std::os::unix::fs::symlink("../../auth.lock", api.join("auth.lock")).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        for name in ["auth.json", "auth.lock"] {
+            assert!(std::fs::symlink_metadata(api.join(name)).is_err(), "{name}");
+        }
+        // A lock file Codex made in place of the link: the shared home's
+        // where it has none, then linked; else let go.
+        std::fs::remove_file(account.join("auth.lock")).unwrap();
+        std::fs::write(account.join("auth.lock"), "").unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&account.join("auth.lock")) && shared.join("auth.lock").is_file());
+        std::fs::remove_file(account.join("auth.lock")).unwrap();
+        std::fs::write(account.join("auth.lock"), "mine").unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&account.join("auth.lock")));
+        assert_eq!(std::fs::read_to_string(shared.join("auth.lock")).unwrap(), "", "the shared lock kept");
+        // Something Codex made in one mode's home alone: moved into the
+        // shared home, linked back there and into the other mode's.
+        std::fs::write(account.join("models_cache.json"), "models").unwrap();
+        std::fs::create_dir_all(account.join("log")).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("models_cache.json")).unwrap(), "models");
+        assert!(shared.join("log").is_dir() && !is_link(&shared.join("log")));
+        for home in [&account, &api] {
+            assert!(is_link(&home.join("models_cache.json")) && is_link(&home.join("log")));
+            assert_eq!(std::fs::read_to_string(home.join("models_cache.json")).unwrap(), "models");
+        }
+        // One the shared home has too: both kept, nothing taken away.
+        std::fs::write(shared.join("version.json"), "shared").unwrap();
+        std::fs::write(api.join("version.json"), "mine").unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_to_string(api.join("version.json")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(shared.join("version.json")).unwrap(), "shared");
+        // Databases, their journals, `tmp` and files being written stay
+        // where Codex made them: never linked, never moved.
+        for name in ["logs_2.sqlite", "logs_2.sqlite-wal", "logs_2.sqlite-shm", "logs_2.sqlite-journal", ".auth-x.tmp", ".config.toml.pill-new.1"] {
+            std::fs::write(api.join(name), "its own").unwrap();
+        }
+        std::fs::create_dir_all(api.join("tmp/arg0")).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        for name in ["logs_2.sqlite", "logs_2.sqlite-wal", "logs_2.sqlite-shm", "logs_2.sqlite-journal", ".auth-x.tmp", ".config.toml.pill-new.1", "tmp"] {
+            assert!(!is_link(&api.join(name)) && api.join(name).exists(), "{name} kept where it is");
+            assert!(!shared.join(name).exists() || name == "tmp", "{name} never moved");
+        }
+        assert!(std::fs::symlink_metadata(account.join("logs_2.sqlite")).is_err());
+        // A link put where the mode's config is: its own file again.
+        std::fs::remove_file(api.join("config.toml")).unwrap();
+        std::os::unix::fs::symlink("../../config.toml", api.join("config.toml")).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert!(!is_link(&api.join("config.toml")));
+        assert!(std::fs::read_to_string(api.join("config.toml")).unwrap().contains("model_provider = \"pill\""));
+        assert!(!shared.join("config.toml").exists());
+        // A link that leads elsewhere is pointed back.
+        std::fs::remove_file(api.join("sessions")).unwrap();
+        std::os::unix::fs::symlink("/tmp", api.join("sessions")).unwrap();
+        prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert_eq!(std::fs::read_link(api.join("sessions")).unwrap(), Path::new("../../sessions"));
+        // Every link relative: the whole folder moved, it reads the same.
+        let moved = dir.join("moved");
+        std::fs::rename(dir.join("node"), &moved).unwrap();
+        let api_moved = moved.join("homes/codex/.modes/api");
+        assert_eq!(std::fs::read_to_string(api_moved.join("sessions/2026/12/18/rollout-x.jsonl")).unwrap(), "session");
+        assert_eq!(std::fs::read_to_string(moved.join("homes/codex/.modes/account/auth.json")).unwrap(), "{\"tokens\":\"renewed\"}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126-FU: a sign-in Codex wrote over its account mode home's link (an
+    /// older Codex replacing the link) is kept as the shared one where it is
+    /// the newer; an older one is let go. Either way the link is made again,
+    /// and nothing of it reaches the gateway's home.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_codex_wrote_over_its_link_is_kept_where_it_is_the_newer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("codex-renewed-sign-in");
+        let (paths, settings, codex) = codex_settings(&dir, "codex");
+        prepare_home(&codex, &paths).unwrap();
+        let shared = paths.harness_home("codex").unwrap().join("auth.json");
+        let account = prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        let at = account.join("auth.json");
+        let read = |at: &Path| std::fs::read_to_string(at).unwrap();
+        let codex_writes = |body: &str, by: i64| {
+            let beside = account.join(".auth-renewed.tmp");
+            std::fs::write(&beside, body).unwrap();
+            aged(&beside, by);
+            std::fs::rename(&beside, &at).unwrap();
+        };
+        // None shared yet: kept.
+        codex_writes("first", 0);
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at));
+        assert_eq!(read(&shared), "first");
+        assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o600);
+        // Newer than the shared one: kept.
+        aged(&shared, -60);
+        codex_writes("renewed", 0);
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at), "linked again");
+        assert_eq!(read(&shared), "renewed", "kept as the shared one");
+        // Older: let go, the shared one kept.
+        codex_writes("stale", -600);
+        prepare_mode_home(&settings, &codex, RunAuth::Account, &paths).unwrap();
+        assert!(is_link(&at));
+        assert_eq!(read(&shared), "renewed");
+        assert_eq!(read(&at), "renewed");
+        let api = prepare_mode_home(&settings, &codex, RunAuth::Api, &paths).unwrap();
+        assert!(std::fs::symlink_metadata(api.join("auth.json")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126-FU: a Codex table with no account still has a `config.toml`
+    /// written in each mode's home, never in the shared one.
+    #[test]
+    fn a_codex_modes_home_gets_its_config_with_no_account() {
+        let dir = scratch("codex-no-account");
+        let (paths, settings, mut codex) = codex_settings(&dir, "codex");
+        codex.account = None;
+        prepare_home(&codex, &paths).unwrap();
+        for mode in [RunAuth::Account, RunAuth::Api] {
+            let at = prepare_mode_home(&settings, &codex, mode, &paths).unwrap().join("config.toml");
+            assert!(std::fs::symlink_metadata(&at).unwrap_or_else(|err| panic!("{mode:?}: {err}")).is_file(), "{mode:?}");
+            let config: toml_edit::DocumentMut = std::fs::read_to_string(&at).unwrap().parse().unwrap();
+            assert_eq!(config["model_provider"].as_str(), Some("pill"), "{mode:?}: the one body there is");
+            assert!(config["mcp_servers"].get("docs").is_some(), "{mode:?}");
+        }
+        let only = Settings { harnesses: vec![codex.clone()], ..settings.clone() };
+        write_files(&only, None, &paths).unwrap();
+        write_files(&only, Some(("codex", RunAuth::Api)), &paths).unwrap();
+        assert!(!paths.harness_home("codex").unwrap().join("config.toml").exists(), "nothing of it in the shared home");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B126: a bare system job's Antigravity home is its own job's mode's:
+    /// through the gateway, `gateway` and no sign-in; on its own account,
+    /// `oauth-personal` and the sign-in copied. Nothing of the shared home's
+    /// or either mode's home is written for it.
+    #[test]
+    fn a_bare_jobs_antigravity_home_follows_the_jobs_own_mode() {
+        let dir = scratch("agy-bare-modes");
+        let (paths, _settings, agy) = agy_settings(&dir);
+        let shared = paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP);
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join(ANTIGRAVITY_TOKEN), "{\"token\":\"granted\"}").unwrap();
+        for (mode, auth) in [(RunAuth::Api, "\"gateway\""), (RunAuth::Account, "oauth-personal")] {
+            let job_home = dir.join(format!("job-{}/home", mode.as_str()));
+            bare_antigravity_home(&agy, mode, &paths, &job_home).unwrap();
+            let acp = job_home.join(ANTIGRAVITY_ACP);
+            assert!(std::fs::read_to_string(acp.join("settings.json")).unwrap().contains(auth), "{mode:?}");
+            assert_eq!(acp.join(ANTIGRAVITY_TOKEN).is_file(), mode == RunAuth::Account, "{mode:?}");
+        }
+        assert!(!shared.join("settings.json").exists(), "nothing written in the shared home");
+        assert!(!paths.harness_home("antigravity").unwrap().join(MODE_HOMES).exists(), "nor any mode's home");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Antigravity's Cloud Code proxy running for the node folder, on a
+    /// runtime of its own until dropped (the guard first).
+    struct Proxied {
+        _guard: crate::antigravity_ccpa_proxy::ProxyGuard,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    fn proxied(paths: &Paths) -> Proxied {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let guard = runtime.block_on(crate::antigravity_ccpa_proxy::start(paths)).unwrap();
+        Proxied { _guard: guard, _runtime: runtime }
+    }
+
+    /// A lease of pill-router's for Antigravity, as the hub's broker writes it.
+    fn agy_lease(token: &str, version: u64) -> pill_proto::wire::HarnessGrant {
+        let body = serde_json::json!({ "token": token, "access_token": token, "token_type": "Bearer", "refresh_token": "", "client_id": "", "client_secret": "", "expiry": "2026-12-20T18:00:00Z" });
+        pill_proto::wire::HarnessGrant { expires_at: Some(1_797_789_600_000), files: vec![pill_proto::wire::GrantFile { path: "{home}/.gemini/antigravity-acp/acp_token.json".into(), write: pill_proto::wire::GrantWrite::Whole { body: format!("{body:#}\n") } }], ..agy_grant(token, "", version) }
+    }
+
+    /// `AGY_ACP_CCPA_BASE_URL` (the node's proxy) is given to Antigravity on
+    /// a lease of the hub's on its own account alone: never through the
+    /// gateway, never on a sign-in it renews itself, never to another
+    /// harness, and never with no proxy running.
+    #[test]
+    fn only_a_leased_antigravity_run_on_its_own_account_is_given_the_proxy() {
+        let dir = scratch("agy-ccpa-env");
+        let (paths, settings, agy) = agy_settings(&dir);
+        prepare_home(&agy, &paths).unwrap();
+        let var = crate::antigravity_ccpa_proxy::BASE_URL_ENV;
+        let env = |table: &HarnessSettings, mode: RunAuth| env_with_host(&settings, table, Some("tok"), None, &RunValues::default(), mode, &paths, |_| None).unwrap();
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_lease("ya29.lease", 1)) })).unwrap();
+        assert!(!env(&agy, RunAuth::Account).contains_key(var), "no proxy running: none given");
+
+        let proxy = proxied(&paths);
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_lease("ya29.lease", 2)) })).unwrap();
+        assert!(crate::grants::holds_leased_grant(&paths, "antigravity"));
+        let url = crate::antigravity_ccpa_proxy::base_url(&paths).unwrap();
+        assert_eq!(env(&agy, RunAuth::Account).get(var), Some(&url));
+        assert!(!env(&agy, RunAuth::Api).contains_key(var), "never through the gateway");
+        // Another harness on its own account, with the lease held all the same.
+        for other in settings.harnesses.iter().filter(|table| table.harness != "antigravity" && table.account.is_some()) {
+            if let Ok(env) = env_with_host(&settings, other, Some("tok"), None, &RunValues::default(), RunAuth::Account, &paths, |_| None) {
+                assert!(!env.contains_key(var), "{}", other.harness);
+            }
+        }
+        // An address the settings give it is never written over.
+        let mut own_url = agy.clone();
+        own_url.env.insert(var.to_owned(), "http://127.0.0.1:1/mine".to_owned());
+        assert_eq!(env(&own_url, RunAuth::Account).get(var).map(String::as_str), Some("http://127.0.0.1:1/mine"));
+        // A sign-in Antigravity renews itself: none.
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_grant("ya29.own", "1//r", 3)) })).unwrap();
+        assert!(!crate::grants::holds_leased_grant(&paths, "antigravity"));
+        assert!(!env(&agy, RunAuth::Account).contains_key(var));
+
+        // A bare system job on the lease keeps it beside its own home's variables.
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_lease("ya29.lease-2", 4)) })).unwrap();
+        let job_home = dir.join("job/home");
+        bare_antigravity_home(&agy, RunAuth::Account, &paths, &job_home).unwrap();
+        let mut job = env(&agy, RunAuth::Account);
+        job.extend(bare_antigravity_env(&job_home));
+        assert_eq!(job.get(var), Some(&url));
+        let copied: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(job_home.join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN)).unwrap()).unwrap();
+        assert_eq!(copied["expiry"], crate::antigravity_ccpa_proxy::SENTINEL_EXPIRY, "the job reads the lease as its proxy serves it");
+        assert_eq!(copied["refresh_token"], "");
+        drop(proxy);
+        assert!(!env(&agy, RunAuth::Account).contains_key(var), "the proxy gone: none given");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P1-1a: a copy of a lease left as a file of its own over a link (the
+    /// proxy's expiry, no refresh token, or a relay's) is never kept as the
+    /// shared sign-in, whatever is held now, a shared one absent too.
+    #[test]
+    fn a_copy_of_a_lease_is_never_adopted_as_antigravitys_own_sign_in() {
+        let dir = scratch("agy-lease-copy");
+        let (paths, settings, agy) = agy_settings(&dir);
+        prepare_home(&agy, &paths).unwrap();
+        let shared = paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_ACP).join(ANTIGRAVITY_TOKEN);
+        let acp = prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap().join(ANTIGRAVITY_ACP);
+        let at = acp.join(ANTIGRAVITY_TOKEN);
+        assert!(!crate::grants::holds_leased_grant(&paths, "antigravity"), "no lease held");
+        for copy in [
+            serde_json::json!({ "token": "ya29.l", "refresh_token": "1//r", "expiry": crate::antigravity_ccpa_proxy::SENTINEL_EXPIRY }),
+            serde_json::json!({ "token": "ya29.l", "refresh_token": "" }),
+            serde_json::json!({ "token": "ya29.l" }),
+            serde_json::json!({ "token": "ya29.l", "refresh_token": "pill-relay-abc" }),
+        ] {
+            let _ = std::fs::remove_file(&shared);
+            let _ = std::fs::remove_file(&at);
+            std::fs::write(&at, copy.to_string()).unwrap();
+            assert_eq!(adopt_antigravity_token(&paths, "antigravity", &at), Ok(false), "{copy}");
+            assert!(std::fs::symlink_metadata(&at).is_err(), "let go: {copy}");
+            assert!(!shared.exists(), "never the shared sign-in: {copy}");
+        }
+        // One Antigravity renews of its own is still kept, as before.
+        std::fs::write(&at, serde_json::json!({ "token": "ya29.own", "refresh_token": "1//own", "expiry": "2026-12-20T18:00:00Z" }).to_string()).unwrap();
+        assert_eq!(adopt_antigravity_token(&paths, "antigravity", &at), Ok(true));
+        assert!(std::fs::read_to_string(&shared).unwrap().contains("ya29.own"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

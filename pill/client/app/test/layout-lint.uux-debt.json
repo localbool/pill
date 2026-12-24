@@ -1,0 +1,115 @@
+{
+  "uux-legacy-container": {
+    "390": {
+      "Settings > Integrations > Cliq": [
+        "section.sec.dsx.dsa"
+      ],
+      "Settings > Integrations > Git account": [
+        "section.sec.dsx.dsa"
+      ]
+    },
+    "1440": {
+      "Settings > Integrations > Cliq": [
+        "section.sec.dsx.dsa"
+      ]
+    }
+  },
+  "uux-edge-clearance": {
+    "390": {
+      "Files > a file": [
+        "div.pz-d.pz-c.dla-code-host@viewport-left",
+        "div.pz-d.pz-c.dla-code-host@viewport-right"
+      ],
+      "Settings > Updates > Update": [
+        "div.pdk@viewport-left",
+        "div.pdk@viewport-right"
+      ]
+    },
+    "834": {
+      "Files > a file": [
+        "div.pz-d.pz-c.dla-code-host@viewport-bottom",
+        "div.pz-d.pz-c.dla-code-host@viewport-right"
+      ],
+      "Setup guide, Agent": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Assistant": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Devices": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Harnesses": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Idea 1, memory": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Idea 2, Needs you": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Idea 3, Home": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Idea 4, roles": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Idea 5, plugging in": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Ready": [
+        "div.onb-seg@viewport-top"
+      ],
+      "Setup guide, Welcome": [
+        "div.onb-seg@viewport-top"
+      ]
+    },
+    "1440": {
+      "Files > a file": [
+        "div.pz-d.pz-c.dla-code-host@viewport-bottom",
+        "div.pz-d.pz-c.dla-code-host@viewport-right"
+      ]
+    }
+  },
+  "uux-glossary": {
+    "390": {
+      "What's New, Redpill opened by hand with Earlier updates": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ],
+      "What's New, a jump of five releases": [
+        "node:p.wnx-sum"
+      ],
+      "What's New, every section open": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ]
+    },
+    "834": {
+      "What's New, Redpill opened by hand with Earlier updates": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ],
+      "What's New, a jump of five releases": [
+        "node:p.wnx-sum"
+      ],
+      "What's New, every section open": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ]
+    },
+    "1440": {
+      "What's New, Redpill opened by hand with Earlier updates": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ],
+      "What's New, a jump of five releases": [
+        "node:p.wnx-sum"
+      ],
+      "What's New, every section open": [
+        "node:p.wnx-q",
+        "node:p.wnx-sum"
+      ]
+    }
+  }
+}

@@ -1,0 +1,180 @@
+# The live harness smoke gate: every built-in harness in
+# pill/packaging/harness-pins.json installed at its pin (or, nightly, its
+# newest upstream release) into a throwaway prefix and driven for real
+# through zeron-harness (crates/harness/tests/harness_smoke_live.rs):
+#
+# - live-openrouter harnesses: initialize and session/new compared with the
+#   harness's contract snapshot (crates/harness/tests/fixtures/contracts),
+#   every advertised effort selected and read back on the wire, a prompt
+#   answered on OpenRouter's cheapest plumbing model (never a role's or a
+#   thread's model), and one turn resumed on the same session;
+# - handshake-contract harnesses (subscription-only: no OpenRouter path, the
+#   pins file says why): the pinned binary's live handshake compared with its
+#   snapshot and its model/effort plumbing checked, with no model call.
+#
+# Before anything is installed or spent, the offline contracts run
+# (zeron-harness's harness_contracts: the pins against the code's own, each
+# snapshot, and the model/effort rules on them, Antigravity 1.5.2's
+# signed-in thinking_level split among them); a failure there stops the run.
+#
+# Any harness missing, failing to install, drifting from its snapshot,
+# sending an effort other than the one its fixture pins, answering empty or
+# losing its session fails the run; none is skipped. The run's
+# harness-smoke-report artifact (the JSON report, the per-harness pass
+# table, the contracts' log and the pins' sha256) is what
+# pill/scripts/pill-redpill-release checks before a Redpill release, and
+# the table is the job summary too.
+#
+# Runs only where the owner approved spend: from release.yml (pinned)
+# before anything is checksummed, nightly against the newest upstream
+# releases (latest: drift shows up before a pin moves), and by hand
+# (workflow_dispatch; a Redpill release's exact-commit pinned run is started
+# this way: gh workflow run harness-smoke.yml --ref <branch at the commit>
+# -f mode=pinned). Never on a push or a pull request. Every run needs
+# OPENROUTER_API_KEY and fails closed without it.
+
+name: harness-smoke
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: pinned (the pins) or latest (the newest upstream releases)
+        type: string
+        default: pinned
+    secrets:
+      OPENROUTER_API_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: pinned (the pins) or latest (the newest upstream releases)
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+      harnesses:
+        description: all, or a comma-separated list (a partial run never passes the release gate)
+        type: string
+        default: all
+  schedule:
+    - cron: "0 4 * * *"
+
+permissions:
+  contents: read
+
+# Nothing is ever cancelled: a release's run (workflow_call) and a run by
+# hand each get a group of their own (the run's id), so neither stomps on
+# another; the nightly shares one group, so two never overlap.
+concurrency:
+  group: harness-smoke-${{ github.event_name == 'schedule' && 'nightly' || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  NODE_VERSION: "24.22.3"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  RUST_BACKTRACE: "1"
+  DO_NOT_TRACK: "1"
+
+jobs:
+  smoke:
+    name: Live harness smoke (${{ inputs.mode || (github.event_name == 'schedule' && 'latest') || 'pinned' }})
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    env:
+      MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'latest') || 'pinned' }}
+      HARNESSES: ${{ github.event_name == 'workflow_dispatch' && inputs.harnesses || 'all' }}
+      # The commit tested is the one the run is listed under, so the release
+      # gate's headSha and the report's commit are one.
+      COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.COMMIT }}
+      - name: OpenRouter key present
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          set +x
+          if [ -z "${OPENROUTER_API_KEY:-}" ]; then
+            echo "::error::OPENROUTER_API_KEY is not set: the live harness smoke gate cannot run, and fails closed"
+            exit 1
+          fi
+          case "$MODE" in pinned | latest) ;; *) echo "::error::mode must be pinned or latest, not $MODE"; exit 1 ;; esac
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh
+      - name: Tools (jq, unzip, python3-venv)
+        run: bash pill/scripts/ci/apt-install.sh jq unzip python3-venv
+      - name: Pins digest
+        id: pins
+        run: |
+          set -euo pipefail
+          sum="$(sha256sum pill/packaging/harness-pins.json | cut -d' ' -f1)"
+          echo "sha256=$sum" >>"$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/harness-smoke-report"
+          printf '%s  pill/packaging/harness-pins.json\n' "$sum" >"$RUNNER_TEMP/harness-smoke-report/pins.sha256"
+          echo "pins sha256 $sum, mode $MODE, harnesses $HARNESSES, commit $COMMIT"
+      - name: Offline contracts (no spend)
+        id: contracts
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/harness-smoke-report/contracts.log"
+          if cargo test --manifest-path Cargo.toml --locked -p zeron-harness --test harness_contracts --no-fail-fast 2>&1 | tee "$log"; then
+            echo "status=pass" >>"$GITHUB_OUTPUT"
+          else
+            echo "status=fail" >>"$GITHUB_OUTPUT"
+            echo "::error::the offline harness contracts failed: nothing is installed or spent, and the run fails"
+            exit 1
+          fi
+      - name: Install the harnesses
+        run: |
+          set -euo pipefail
+          bash pill/scripts/harness-smoke-install.sh --mode "$MODE" --prefix "$RUNNER_TEMP/harness-prefix" --harnesses "$HARNESSES" \
+            >"$RUNNER_TEMP/harness-smoke-report/install-manifest.json" || {
+              echo "::error::installing the $MODE harnesses failed (the live suite still runs, and fails each harness that did not install)"
+            }
+      - name: Build the live suite
+        run: cargo test --manifest-path Cargo.toml --locked -p zeron-harness --test harness_smoke_live --no-run
+      - name: Live smoke
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PILL_HARNESS_SMOKE_LIVE: "1"
+          PILL_HARNESS_SMOKE_MODE: ${{ env.MODE }}
+          PILL_HARNESS_SMOKE_HARNESSES: ${{ env.HARNESSES }}
+          PILL_HARNESS_SMOKE_PREFIX: ${{ runner.temp }}/harness-prefix
+          PILL_HARNESS_SMOKE_REPORT_DIR: ${{ runner.temp }}/harness-smoke-report
+          PILL_HARNESS_SMOKE_COMMIT: ${{ env.COMMIT }}
+          PILL_HARNESS_SMOKE_CONTRACTS: ${{ steps.contracts.outputs.status }}
+        run: |
+          set +x
+          cargo test --manifest-path Cargo.toml --locked -p zeron-harness --test harness_smoke_live --no-fail-fast \
+            -- --ignored --nocapture --test-threads=1
+      - name: Pass table
+        if: always()
+        env:
+          CONTRACTS: ${{ steps.contracts.outputs.status }}
+        run: |
+          set -euo pipefail
+          table="$RUNNER_TEMP/harness-smoke-report/pass-table.md"
+          if [ -f "$table" ]; then
+            cat "$table" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::the live suite wrote no pass table" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "" >>"$GITHUB_STEP_SUMMARY"
+          echo "offline contracts \`${CONTRACTS:-not run}\` · pins sha256 \`${{ steps.pins.outputs.sha256 }}\` · mode \`$MODE\` · commit \`$COMMIT\`" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: harness-smoke-report
+          path: ${{ runner.temp }}/harness-smoke-report/
+          if-no-files-found: error
+          retention-days: 90

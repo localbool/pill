@@ -1,0 +1,109 @@
+/* Search (UNIFIED_SPEC 7.1, Search; S7). The desktop box: 640 wide, its top 12% of the window's height down, as tall as
+   its hits and at most to 24px above the window's foot; only the hits scroll. Then the filter row, the categories' heads
+   (name, count and chevron as one press, the grip "Move {name}" at the end) and thread text's snippets. */
+.bd .app>.srw .pal{top:12vh;max-height:calc(var(--app-h,100vh) - 12vh - 24px);display:flex;flex-direction:column}
+.bd .app>.srw .pal>.pcm>.res{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+
+/* the project choice at the field's end (the desktop), first in the filter row (the phone) */
+.spj{position:relative;flex:none}
+.spj-b{display:inline-flex;align-items:center;gap:4px;max-width:200px;height:28px;padding:0 8px 0 10px;border:0;border-radius:999px;background:var(--ctl,var(--control));color:var(--text);font:var(--t-ui);cursor:pointer}
+.spj-b .chv{transform:rotate(90deg);color:var(--text-2)}
+.spj-b:hover{background-color:var(--step)}
+.spj-l{position:absolute;z-index:4;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;width:260px;max-height:320px;padding:4px;border-radius:12px;background:var(--panel);box-shadow:0 1px 2px var(--shade),0 6px 16px -6px var(--shade);overflow-y:auto}
+.srp .spj-l{right:auto;left:0;width:min(300px,calc(100vw - 32px))}
+.spj-l>[role=listbox]{display:flex;flex-direction:column}
+.spj-f{display:flex;align-items:center;gap:8px;height:32px;margin-bottom:4px;padding:0 10px;border-radius:999px;background:var(--ctl,var(--control))}
+.spj-f input{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
+/* a project's icon fills its 16px column, never the frame's 20px, which runs into the gap before the name */
+.srw .spj-o>.pic{width:16px;height:16px}
+.spj-o{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:32px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer}
+.spj-o:hover,.spj-o:focus-visible{background:var(--step)}
+.srp .spj-o{min-height:44px}
+
+/* the filter row: the kinds, then the switch at its end; on the phone it scrolls sideways */
+.sfr{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:8px 16px;border-bottom:1px solid var(--line)}
+/* an empty field has no line of its own: the row draws it in the same place, so the first letter typed moves nothing */
+.pf.nilq+.sfr{margin-top:-1px;border-top:1px solid var(--line)}
+.skd{display:flex;align-items:center;gap:4px;min-width:0}
+.skd-k{flex:none;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
+.skd-k:hover{background-color:var(--step);color:var(--text)}
+.skd-k[aria-checked=true]{background-color:var(--ctl,var(--control));color:var(--text)}
+.sfr>.stx{margin-left:auto;flex:none}
+.srp .sfr{padding:8px var(--phx,16px);border-bottom:0}
+/* the kinds scroll sideways on the phone, and fade on the side that has more */
+.srp .skd{flex:1 1 auto;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent)}
+.srp .skd::-webkit-scrollbar{display:none}
+/* A finger (a tablet's too, not only the phone's sheet): each kind and the project pick a 44px press whose face is the
+   mouse's 28px pill, never a 44px blob that meets the field's top and its line (iPadOS, #42427): a clear 8px border
+   above and below, its corners drawn 14px round on the face (the border's height off the 22px outer radius), as a
+   Deliverable's chip (deliverables.css). The row keeps the desktop's 44px, each press bringing its own 8px; the list
+   opens 4px under the face. */
+.srp .skd-k,.srp .spj-b{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box}
+.srp .sfr{padding-block:0}
+.srp .spj-l{top:calc(100% - 4px)}
+@media (any-hover:none),(pointer:coarse){
+  .skd-k,.spj-b{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box}
+  .sfr{padding-block:0}
+  .spj-l{top:calc(100% - 4px)}
+  .spj-o{min-height:44px}
+}
+/* Above the phone's own .u-toggle padding (unified.css, html[data-u-at=phone]): the row keeps the screen's inset. */
+.srp .u-toggle.stx-row{padding:4px var(--phx,16px);min-height:44px}
+
+/* a category's head: one press that folds it, its grip at the end */
+.scg-h{position:relative}
+.scg-t{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;padding:0;border:0;background:none;color:var(--text-2);font:inherit;cursor:pointer}
+.scg-t:hover{color:var(--text)}
+.scg-t .chv{transition:transform .14s cubic-bezier(.16,1,.3,1)}
+.scg-t[aria-expanded=true] .chv{transform:rotate(90deg)}
+.scg-c{font-variant-numeric:tabular-nums}
+.scg-g{display:inline-grid;place-items:center;width:24px;height:24px;margin-left:auto;padding:0;border:0;border-radius:4px;background:none;color:var(--text-2);cursor:grab;opacity:0;touch-action:none}
+.scg-h:hover>.scg-g,.scg-g:focus-visible,.scg.lift .scg-g{opacity:1}
+.scg-g:hover{color:var(--text)}
+.scg-g:active{cursor:grabbing}
+.srp .scg-g{width:44px;height:44px;opacity:1}
+.scg.lift>.scg-h{background:var(--step);border-radius:4px}
+.scg-over::before{content:"";position:absolute;left:6px;right:6px;top:-3px;height:2px;border-radius:1px;background:var(--text);pointer-events:none}
+.scg-h .u-spin{margin-left:4px}
+
+/* thread text: the found words marked, a failure with its way to try again */
+.srs mark{background:none;color:var(--text);font-weight:600}
+/* Scoped to Search: a bare `.stf` here also laid out every Settings form (`.stf`, a grid) as a padded flex row. */
+:is(.pal,.srp) .stf{display:flex;align-items:center;gap:8px;min-height:32px;margin:0;padding:0 8px;color:var(--fault)}
+.snil{gap:12px;flex-wrap:wrap}
+@media (prefers-reduced-motion:reduce){.scg-t .chv{transition:none}}
+
+/* A hit for threads outside a project leads with a house in the place of a project's mark (RC-2), in the second colour. */
+.rr>svg.pi.rc-out{color:var(--u-text-2)}
+.srw .rr[aria-selected=true]>svg.pi{color:var(--u-text)}
+/* A project's letter: a tint of the ink, so its tile shows on the palette, the phone's ground and the selected row alike. */
+.srw .pic.ltr.pi{background:color-mix(in srgb,var(--u-text) 12%,transparent);color:var(--u-text);font-size:10px;line-height:16px}
+/* A project's screen ("pill Inbox") is one name in one ink: short of room, the project's part is cut, the screen's stays whole. */
+.srw .rnp{display:inline-flex;max-width:100%;vertical-align:top}
+.srw .rnp>.one{flex:0 1 auto;min-width:0}
+.srw .rnp-t{flex:none;white-space:pre}
+
+/* The palette (Wave N10). An Action: its icon in the mark's column, then its name, then a token and the key caps of
+   the shortcut that really runs it, at the end. A finger gets no key caps (a touch screen has no shortcut to show) and a
+   44px row; "Here now" in "Move thread to…" stays in its place, never picked. */
+.srw .pai{width:16px;height:16px;flex:none;color:var(--text-2)}
+.srw .rr[aria-selected=true]>.pai{color:var(--text)}
+.srw .rr>.pam{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.srw .pat{color:var(--text-2);font-variant-numeric:tabular-nums}
+.srw .rr.pmh{cursor:default;color:var(--text-2)}
+.srw .rr.pmh>.ra{grid-row:1}
+/* the sub-mode's chip before the field: pressed, back to Search */
+.psub{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:200px;height:28px;padding:0 8px 0 10px;border:1px solid var(--line);border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui);cursor:pointer}
+.psub .ic{color:var(--text-2)}
+.psub:hover{background-color:var(--step)}
+/* the phone's header: the field keeps its inset with the chip in it (a flex item no wider than its share), and the chip
+   sits 8px in from the field's start (as above and below its face) in the control fill with its own line, so it reads
+   as a token, not as the field (`--step` is the field's own `--control-g` on the ground) */
+.srp .pgh>.pf{min-width:0}
+.srp .pgh>.pf>.psub{margin-inline:-4px 4px;background-color:var(--control)}
+@media (any-hover:none),(pointer:coarse){
+  .srw .rr>.pam .u-kbd{display:none}
+  .srw .res .rr:not(.r2){min-height:44px}
+  /* the 28px face of a 44px press, as the project pick's; its line drawn on the face */
+  .psub{box-sizing:border-box;height:44px;min-width:44px;border-block:8px solid transparent;border-inline:0;border-radius:14px/22px;background-clip:padding-box;box-shadow:inset 0 0 0 1px var(--line)}
+}

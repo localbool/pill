@@ -1,0 +1,1505 @@
+{
+  "spec": 2,
+  "template_id": "real_estate.rent_roll",
+  "as_of": "2026-12-21",
+  "links": {
+    "discussion": "December rent tie-out",
+    "outcome": "Month-end close"
+  },
+  "zone": "America/New_York",
+  "currency": "USD",
+  "slots": {
+    "ledger": {
+      "contract": "accounting.ledger@1",
+      "items": [
+        {
+          "id": "je-0001",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0002",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0003",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0004",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0005",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-1c",
+          "amount_minor": "137500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0006",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:hc-1c",
+          "amount_minor": "137500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0007",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0008",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.receipt:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0009",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0010",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.receipt:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0011",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-3a",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0012",
+          "rev": "1",
+          "posted_on": "2026-10-02",
+          "account_ref": "rent.receipt:hc-3a",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0013",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0014",
+          "rev": "1",
+          "posted_on": "2026-10-02",
+          "account_ref": "rent.receipt:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0015",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0016",
+          "rev": "1",
+          "posted_on": "2026-10-02",
+          "account_ref": "rent.receipt:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0017",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0018",
+          "rev": "1",
+          "posted_on": "2026-10-03",
+          "account_ref": "rent.receipt:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0019",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0020",
+          "rev": "1",
+          "posted_on": "2026-10-03",
+          "account_ref": "rent.receipt:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0021",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0022",
+          "rev": "1",
+          "posted_on": "2026-10-03",
+          "account_ref": "rent.receipt:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0023",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0024",
+          "rev": "1",
+          "posted_on": "2026-10-04",
+          "account_ref": "rent.receipt:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0025",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-2",
+          "amount_minor": "420000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0026",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:lr-2",
+          "amount_minor": "420000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0027",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0028",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.receipt:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0029",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0030",
+          "rev": "1",
+          "posted_on": "2026-10-02",
+          "account_ref": "rent.receipt:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0031",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0032",
+          "rev": "1",
+          "posted_on": "2026-10-04",
+          "account_ref": "rent.receipt:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0033",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-7",
+          "amount_minor": "398000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0034",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:lr-7",
+          "amount_minor": "398000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0035",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0036",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.receipt:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0037",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0038",
+          "rev": "1",
+          "posted_on": "2026-10-04",
+          "account_ref": "rent.receipt:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0039",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:mp-2",
+          "amount_minor": "118000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0040",
+          "rev": "1",
+          "posted_on": "2026-10-05",
+          "account_ref": "rent.receipt:mp-2",
+          "amount_minor": "118000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0041",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0042",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.receipt:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0043",
+          "rev": "1",
+          "posted_on": "2026-10-01",
+          "account_ref": "rent.charge:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0044",
+          "rev": "1",
+          "posted_on": "2026-10-02",
+          "account_ref": "rent.receipt:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0045",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0046",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0047",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0048",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0049",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-1c",
+          "amount_minor": "141000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0050",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:hc-1c",
+          "amount_minor": "141000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0051",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0052",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.receipt:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0053",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0054",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.receipt:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0055",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-3a",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0056",
+          "rev": "1",
+          "posted_on": "2026-11-02",
+          "account_ref": "rent.receipt:hc-3a",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0057",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0058",
+          "rev": "1",
+          "posted_on": "2026-11-02",
+          "account_ref": "rent.receipt:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0059",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0060",
+          "rev": "1",
+          "posted_on": "2026-11-02",
+          "account_ref": "rent.receipt:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0061",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0062",
+          "rev": "1",
+          "posted_on": "2026-11-03",
+          "account_ref": "rent.receipt:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0063",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0064",
+          "rev": "1",
+          "posted_on": "2026-11-03",
+          "account_ref": "rent.receipt:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0065",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0066",
+          "rev": "1",
+          "posted_on": "2026-11-03",
+          "account_ref": "rent.receipt:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0067",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0068",
+          "rev": "1",
+          "posted_on": "2026-11-04",
+          "account_ref": "rent.receipt:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0069",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-2",
+          "amount_minor": "420000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0070",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:lr-2",
+          "amount_minor": "420000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0071",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0072",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.receipt:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0073",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0074",
+          "rev": "1",
+          "posted_on": "2026-11-02",
+          "account_ref": "rent.receipt:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0075",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0076",
+          "rev": "1",
+          "posted_on": "2026-11-04",
+          "account_ref": "rent.receipt:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0077",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-7",
+          "amount_minor": "398000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0078",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:lr-7",
+          "amount_minor": "378000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0079",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0080",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.receipt:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0081",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0082",
+          "rev": "1",
+          "posted_on": "2026-11-04",
+          "account_ref": "rent.receipt:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0083",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:mp-2",
+          "amount_minor": "118000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0084",
+          "rev": "1",
+          "posted_on": "2026-11-05",
+          "account_ref": "rent.receipt:mp-2",
+          "amount_minor": "118000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0085",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0086",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.receipt:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0087",
+          "rev": "1",
+          "posted_on": "2026-11-01",
+          "account_ref": "rent.charge:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0088",
+          "rev": "1",
+          "posted_on": "2026-11-02",
+          "account_ref": "rent.receipt:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0089",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0090",
+          "rev": "1",
+          "posted_on": "2026-12-05",
+          "account_ref": "rent.receipt:hc-1a",
+          "amount_minor": "139500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0091",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0092",
+          "rev": "1",
+          "posted_on": "2026-12-05",
+          "account_ref": "rent.receipt:hc-1b",
+          "amount_minor": "135000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0093",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-1c",
+          "amount_minor": "141000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0094",
+          "rev": "1",
+          "posted_on": "2026-12-05",
+          "account_ref": "rent.receipt:hc-1c",
+          "amount_minor": "141000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0095",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0096",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.receipt:hc-2a",
+          "amount_minor": "145000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0097",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0098",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.receipt:hc-2b",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0099",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-3a",
+          "amount_minor": "142500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0100",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "rent.receipt:hc-3a",
+          "amount_minor": "120000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0101",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0102",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "rent.receipt:hc-3b",
+          "amount_minor": "149500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0103",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0104",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "rent.receipt:hc-3c",
+          "amount_minor": "146000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0105",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0106",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "rent.receipt:hc-4a",
+          "amount_minor": "162500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0107",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0108",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "rent.receipt:hc-4b",
+          "amount_minor": "150000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0109",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0110",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "rent.receipt:hc-4c",
+          "amount_minor": "160000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0111",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0112",
+          "rev": "1",
+          "posted_on": "2026-12-04",
+          "account_ref": "rent.receipt:lr-1",
+          "amount_minor": "385000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0113",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0114",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.receipt:lr-3",
+          "amount_minor": "360000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0115",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0116",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "rent.receipt:lr-4",
+          "amount_minor": "460000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0117",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0118",
+          "rev": "1",
+          "posted_on": "2026-12-04",
+          "account_ref": "rent.receipt:lr-6",
+          "amount_minor": "285000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0119",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-7",
+          "amount_minor": "398000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0120",
+          "rev": "1",
+          "posted_on": "2026-12-05",
+          "account_ref": "rent.receipt:lr-7",
+          "amount_minor": "418000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0121",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0122",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.receipt:lr-8",
+          "amount_minor": "310000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0123",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0124",
+          "rev": "1",
+          "posted_on": "2026-12-04",
+          "account_ref": "rent.receipt:mp-1",
+          "amount_minor": "124000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0125",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:mp-2",
+          "amount_minor": "118000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0126",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0127",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.receipt:mp-3",
+          "amount_minor": "121500",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0128",
+          "rev": "1",
+          "posted_on": "2026-12-01",
+          "account_ref": "rent.charge:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0129",
+          "rev": "1",
+          "posted_on": "2026-12-02",
+          "account_ref": "rent.receipt:mp-4",
+          "amount_minor": "115000",
+          "currency": "USD"
+        },
+        {
+          "id": "je-0130",
+          "rev": "1",
+          "posted_on": "2026-12-03",
+          "account_ref": "rent.receipt:unallocated",
+          "amount_minor": "118000",
+          "currency": "USD"
+        }
+      ]
+    },
+    "units": {
+      "contract": "storage.table@1",
+      "items": [
+        {
+          "id": "hc-1a",
+          "rev": "1",
+          "cells": {
+            "code": "HC-1A",
+            "building": "Harbor Court",
+            "unit": "1A",
+            "lease": "L-2101",
+            "occupancy": "occupied",
+            "rent_minor": 139500,
+            "lease_start": "2026-05-01",
+            "lease_end": "2027-04-30",
+            "deposit_minor": 139500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-05-01",
+            "tenant": "D. Mensah"
+          }
+        },
+        {
+          "id": "hc-1b",
+          "rev": "1",
+          "cells": {
+            "code": "HC-1B",
+            "building": "Harbor Court",
+            "unit": "1B",
+            "lease": "L-2118",
+            "occupancy": "occupied",
+            "rent_minor": 135000,
+            "lease_start": "2026-03-01",
+            "lease_end": "2027-02-28",
+            "deposit_minor": 135000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-03-01",
+            "tenant": "A. Novak"
+          }
+        },
+        {
+          "id": "hc-1c",
+          "rev": "1",
+          "cells": {
+            "code": "HC-1C",
+            "building": "Harbor Court",
+            "unit": "1C",
+            "lease": "L-2124",
+            "occupancy": "occupied",
+            "rent_minor": 141000,
+            "lease_start": "2026-02-01",
+            "lease_end": "2027-01-31",
+            "deposit_minor": 137500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-10-12",
+            "tenant": "T. Brandt",
+            "prior_rent_minor": 137500,
+            "step_on": "2026-11-01",
+            "amendment": "Amendment 1 §2",
+            "supersedes": "Rider A rent of $1,375"
+          }
+        },
+        {
+          "id": "hc-2a",
+          "rev": "1",
+          "cells": {
+            "code": "HC-2A",
+            "building": "Harbor Court",
+            "unit": "2A",
+            "lease": "L-2109",
+            "occupancy": "occupied",
+            "rent_minor": 145000,
+            "lease_start": "2026-06-01",
+            "lease_end": "2027-05-31",
+            "deposit_minor": 145000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-06-01",
+            "tenant": "M. Haddad"
+          }
+        },
+        {
+          "id": "hc-2b",
+          "rev": "1",
+          "cells": {
+            "code": "HC-2B",
+            "building": "Harbor Court",
+            "unit": "2B",
+            "lease": "L-2131",
+            "occupancy": "occupied",
+            "rent_minor": 142500,
+            "lease_start": "2026-08-01",
+            "lease_end": "2027-07-31",
+            "deposit_minor": 142500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-08-01",
+            "tenant": "C. Duarte"
+          }
+        },
+        {
+          "id": "hc-2c",
+          "rev": "1",
+          "cells": {
+            "code": "HC-2C",
+            "building": "Harbor Court",
+            "unit": "2C",
+            "lease": "L-2140",
+            "occupancy": "vacant",
+            "rent_minor": 144000,
+            "lease_start": "2025-02-01",
+            "lease_end": "2026-12-15",
+            "deposit_minor": 0,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2025-02-01",
+            "vacant_note": "Turn in progress · ready Jan 4"
+          }
+        },
+        {
+          "id": "hc-3a",
+          "rev": "1",
+          "cells": {
+            "code": "HC-3A",
+            "building": "Harbor Court",
+            "unit": "3A",
+            "lease": "L-2133",
+            "occupancy": "notice",
+            "rent_minor": 142500,
+            "lease_start": "2026-01-01",
+            "lease_end": "2026-12-31",
+            "deposit_minor": 142500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-01-01",
+            "tenant": "K. Lindqvist"
+          }
+        },
+        {
+          "id": "hc-3b",
+          "rev": "1",
+          "cells": {
+            "code": "HC-3B",
+            "building": "Harbor Court",
+            "unit": "3B",
+            "lease": "L-2145",
+            "occupancy": "occupied",
+            "rent_minor": 149500,
+            "lease_start": "2026-09-01",
+            "lease_end": "2027-08-31",
+            "deposit_minor": 149500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-09-01",
+            "tenant": "P. Ferraro"
+          }
+        },
+        {
+          "id": "hc-3c",
+          "rev": "1",
+          "cells": {
+            "code": "HC-3C",
+            "building": "Harbor Court",
+            "unit": "3C",
+            "lease": "L-2112",
+            "occupancy": "occupied",
+            "rent_minor": 146000,
+            "lease_start": "2026-04-01",
+            "lease_end": "2027-03-31",
+            "deposit_minor": 146000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-04-01",
+            "tenant": "E. Yilmaz"
+          }
+        },
+        {
+          "id": "hc-4a",
+          "rev": "1",
+          "cells": {
+            "code": "HC-4A",
+            "building": "Harbor Court",
+            "unit": "4A",
+            "lease": "L-2150",
+            "occupancy": "occupied",
+            "rent_minor": 162500,
+            "lease_start": "2026-10-01",
+            "lease_end": "2027-09-30",
+            "deposit_minor": 162500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-10-01",
+            "tenant": "J. Whitaker"
+          }
+        },
+        {
+          "id": "hc-4b",
+          "rev": "1",
+          "cells": {
+            "code": "HC-4B",
+            "building": "Harbor Court",
+            "unit": "4B",
+            "lease": "L-2207",
+            "occupancy": "occupied",
+            "rent_minor": 155000,
+            "lease_start": "2025-07-01",
+            "lease_end": "2027-06-30",
+            "deposit_minor": 150000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-11-18",
+            "tenant": "R. Okafor",
+            "prior_rent_minor": 150000,
+            "step_on": "2026-12-01",
+            "amendment": "Amendment 2 §1"
+          }
+        },
+        {
+          "id": "hc-4c",
+          "rev": "1",
+          "cells": {
+            "code": "HC-4C",
+            "building": "Harbor Court",
+            "unit": "4C",
+            "lease": "L-2119",
+            "occupancy": "occupied",
+            "rent_minor": 160000,
+            "lease_start": "2026-03-01",
+            "lease_end": "2027-02-28",
+            "deposit_minor": 160000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-03-01",
+            "tenant": "S. Iwu"
+          }
+        },
+        {
+          "id": "lr-1",
+          "rev": "1",
+          "cells": {
+            "code": "LR-1",
+            "building": "Linden Row",
+            "unit": "Suite 1",
+            "lease": "C-301",
+            "occupancy": "occupied",
+            "rent_minor": 385000,
+            "lease_start": "2024-04-01",
+            "lease_end": "2029-03-31",
+            "deposit_minor": 770000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2024-04-01",
+            "tenant": "Harbor Optometry"
+          }
+        },
+        {
+          "id": "lr-2",
+          "rev": "1",
+          "cells": {
+            "code": "LR-2",
+            "building": "Linden Row",
+            "unit": "Suite 2",
+            "lease": "C-302",
+            "occupancy": "occupied",
+            "rent_minor": 420000,
+            "lease_start": "2024-01-01",
+            "lease_end": "2028-12-31",
+            "deposit_minor": 840000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2024-01-01",
+            "tenant": "Quill & Thread",
+            "concession": "December free · Amendment 1",
+            "concession_month": "2026-12",
+            "concession_minor": 420000
+          }
+        },
+        {
+          "id": "lr-3",
+          "rev": "1",
+          "cells": {
+            "code": "LR-3",
+            "building": "Linden Row",
+            "unit": "Suite 3",
+            "lease": "C-303",
+            "occupancy": "occupied",
+            "rent_minor": 360000,
+            "lease_start": "2022-06-30",
+            "lease_end": "2027-06-29",
+            "deposit_minor": 720000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2022-06-30",
+            "tenant": "Fernhill Coffee Co."
+          }
+        },
+        {
+          "id": "lr-4",
+          "rev": "1",
+          "cells": {
+            "code": "LR-4",
+            "building": "Linden Row",
+            "unit": "Suite 4",
+            "lease": "C-304",
+            "occupancy": "occupied",
+            "rent_minor": 460000,
+            "lease_start": "2023-09-01",
+            "lease_end": "2028-08-31",
+            "deposit_minor": 920000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2023-09-01",
+            "tenant": "Northline Fitness"
+          }
+        },
+        {
+          "id": "lr-5",
+          "rev": "1",
+          "cells": {
+            "code": "LR-5",
+            "building": "Linden Row",
+            "unit": "Suite 5",
+            "lease": "C-305",
+            "occupancy": "vacant",
+            "rent_minor": 340000,
+            "lease_start": "2021-06-15",
+            "lease_end": "2026-11-30",
+            "deposit_minor": 0,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2021-06-15",
+            "vacant_note": "Option lapsed Dec 15 · listed"
+          }
+        },
+        {
+          "id": "lr-6",
+          "rev": "1",
+          "cells": {
+            "code": "LR-6",
+            "building": "Linden Row",
+            "unit": "Suite 6",
+            "lease": "C-306",
+            "occupancy": "occupied",
+            "rent_minor": 285000,
+            "lease_start": "2024-03-16",
+            "lease_end": "2029-03-15",
+            "deposit_minor": 570000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2024-03-16",
+            "tenant": "Arden Print Studio"
+          }
+        },
+        {
+          "id": "lr-7",
+          "rev": "1",
+          "cells": {
+            "code": "LR-7",
+            "building": "Linden Row",
+            "unit": "Suite 7",
+            "lease": "C-307",
+            "occupancy": "occupied",
+            "rent_minor": 398000,
+            "lease_start": "2025-05-01",
+            "lease_end": "2030-04-30",
+            "deposit_minor": 796000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2025-05-01",
+            "tenant": "Cobble Bikes"
+          }
+        },
+        {
+          "id": "lr-8",
+          "rev": "1",
+          "cells": {
+            "code": "LR-8",
+            "building": "Linden Row",
+            "unit": "Suite 8",
+            "lease": "C-308",
+            "occupancy": "occupied",
+            "rent_minor": 310000,
+            "lease_start": "2023-02-01",
+            "lease_end": "2028-01-31",
+            "deposit_minor": 620000,
+            "clause": "Lease §3.1 · p. 4",
+            "abstracted": "2023-02-01",
+            "tenant": "Mara Tailoring"
+          }
+        },
+        {
+          "id": "mp-1",
+          "rev": "1",
+          "cells": {
+            "code": "MP-1",
+            "building": "Mill Pond",
+            "unit": "Unit 1",
+            "lease": "L-3101",
+            "occupancy": "occupied",
+            "rent_minor": 124000,
+            "lease_start": "2026-07-01",
+            "lease_end": "2027-06-30",
+            "deposit_minor": 124000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-07-01",
+            "tenant": "B. Osei"
+          }
+        },
+        {
+          "id": "mp-2",
+          "rev": "1",
+          "cells": {
+            "code": "MP-2",
+            "building": "Mill Pond",
+            "unit": "Unit 2",
+            "lease": "L-3102",
+            "occupancy": "occupied",
+            "rent_minor": 118000,
+            "lease_start": "2026-01-15",
+            "lease_end": "2027-01-14",
+            "deposit_minor": 118000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-01-15",
+            "tenant": "L. Romero"
+          }
+        },
+        {
+          "id": "mp-3",
+          "rev": "1",
+          "cells": {
+            "code": "MP-3",
+            "building": "Mill Pond",
+            "unit": "Unit 3",
+            "lease": "L-3103",
+            "occupancy": "occupied",
+            "rent_minor": 121500,
+            "lease_start": "2026-04-01",
+            "lease_end": "2027-03-31",
+            "deposit_minor": 121500,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-04-01",
+            "tenant": "H. Kaur"
+          }
+        },
+        {
+          "id": "mp-4",
+          "rev": "1",
+          "cells": {
+            "code": "MP-4",
+            "building": "Mill Pond",
+            "unit": "Unit 4",
+            "lease": "L-3104",
+            "occupancy": "occupied",
+            "rent_minor": 115000,
+            "lease_start": "2026-09-01",
+            "lease_end": "2027-08-31",
+            "deposit_minor": 115000,
+            "clause": "Lease §3 · p. 1",
+            "abstracted": "2026-09-01",
+            "tenant": "G. Petrov"
+          }
+        }
+      ]
+    }
+  }
+}

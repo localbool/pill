@@ -1,0 +1,987 @@
+<main class="u-page eo" id="eo" data-layout="full">
+<header class="eo-top"><div class="eo-kpis" id="eo-kpis" role="group" aria-label="Filter by summary"></div><div class="eo-src" id="eo-src"></div></header>
+<div class="eo-attn" id="eo-attn" role="status" hidden></div>
+<div class="eo-split" id="eo-split">
+<section class="u-split-list eo-list" aria-label="Stock positions"><div class="eo-tool"><div id="eo-filter"></div><div class="eo-h" id="eo-h" aria-hidden="true"></div></div><ul class="eo-rows" id="eo-rows" role="listbox" aria-label="SKU and site positions"></ul></section>
+<aside class="u-split-detail u-insp eo-insp" id="eo-insp" aria-label="Selected position"></aside>
+</div>
+<style>
+/* Stock Cover: a replenishment worksheet by SKU and site; draft receipt changes compared with the projected stockout. */
+/* One grammar for the three E-Commerce Views: words and figures in columns on one left edge (--eo-in), and one flat,
+   segmented track for what a row is short of (proof, days of stock, units). Ink is done or covered, the middle tone is on
+   its way, the track is what is left; the fault ink is one word or one hairline. Hairlines part the bands, a tone step
+   says only what is selected or under the pointer, every control is a capsule. */
+.u-page.eo {
+  --eo-in: 12px;
+  --eo-mid: color-mix(in srgb, var(--u-text) 46%, var(--u-ground));
+  --eo-trk: color-mix(in srgb, var(--u-text) 14%, var(--u-ground));
+  gap: 0; padding-top: 4px; padding-bottom: 0; font-variant-numeric: tabular-nums;
+}
+.eo .u-num { font-family: var(--u-sans); }
+.eo .u-btn { padding: 0 12px; }
+.eo .u-btn.quiet { color: var(--u-text-2); }
+.eo .u-btn.quiet:hover, .eo .u-btn.quiet:focus-visible, .eo .u-btn.quiet[aria-pressed="true"] { background: var(--u-step); color: var(--u-text); }
+.eo .u-btn.pri { padding: 0 16px; }
+.eo .u-btn.pri:focus-visible { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); }
+.eo .u-btn > pill-icon { width: 15px; height: 15px; }
+/* A chevron drawn, not typed: a menu's caret, a row's way in, the way back. */
+.eo-car::after, .eo-back::before, .eo-chev::after, .eo .u-insp-link > :last-child::after { content: ""; flex: none; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; }
+.eo-car::after { margin: -3px 1px 0 2px; transform: rotate(45deg); }
+.eo-back::before { margin-inline-end: 2px; transform: rotate(135deg); }
+.eo-chev::after, .eo .u-insp-link > :last-child::after { display: block; margin-inline-end: 2px; transform: rotate(-45deg); }
+.eo-next::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+/* The middot between facts on one line, with room either side of it. */
+.eo-sep { margin-inline: 2px; }
+
+/* The summary on one line: figures (they filter where they can be pressed), then where the rows come from. */
+.eo-top { display: flex; align-items: center; gap: 24px; min-width: 0; padding-inline-start: var(--eo-in); border-bottom: 1px solid var(--u-rule); }
+.eo-kpis { display: flex; flex: none; gap: 24px; }
+.eo-kpi { position: relative; display: inline-flex; align-items: baseline; gap: 6px; min-height: 48px; padding: 12px 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); font: 500 13px/24px var(--u-sans); text-align: start; white-space: nowrap; cursor: pointer; }
+.eo-kpi > .eo-n { color: var(--u-text); font-size: 18px; line-height: 24px; }
+.eo-kpi:hover, .eo-kpi[aria-pressed="true"], .eo-kpi:focus-visible { color: var(--u-text); }
+.eo-kpi[data-static] { cursor: default; }
+.eo-kpi[data-static]:hover { color: var(--u-text-2); }
+/* The chosen figure or tab is underlined in ink on its band's own hairline. */
+.eo-kpi::after, .eo-tool .u-filterbar-tab::after { content: ""; position: absolute; inset-inline: 0; bottom: -1px; height: 2px; background: transparent; }
+.eo-kpi[aria-pressed="true"]::after, .eo-tool .u-filterbar-tab[aria-selected="true"]::after { background: var(--u-text); }
+.eo-kpi:focus-visible::after, .eo-tool .u-filterbar-tab:focus-visible::after { background: var(--u-text-2); }
+.eo-src { display: flex; align-items: center; gap: 16px; min-width: 0; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.eo-src > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.eo-src b { color: var(--u-text); font-weight: 600; }
+.eo-src > .u-btn { flex: none; margin-inline-start: -8px; }
+
+/* The one thing waiting: a line of its own, no box. */
+.eo-attn { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 44px; padding: 6px 0 6px var(--eo-in); border-bottom: 1px solid var(--u-rule); line-height: 20px; }
+.eo-attn[hidden] { display: none; }
+.eo-attn-k { flex: none; color: var(--u-text); font-weight: 600; }
+.eo-attn-k[data-tone="fault"] { color: var(--u-fault); }
+.eo-attn-id { flex: none; color: var(--u-text); font: 500 12px/20px var(--u-mono); }
+.eo-attn-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--u-text-2); }
+.eo-attn-a { display: flex; flex: none; margin-block: -6px; margin-inline-start: auto; }
+
+/* The register: one line of tabs, search and sort, the columns' names, then the rows. */
+/* A pane keeps its scrollbar's room: its columns hold still when a filter shortens it. */
+.eo-list, .eo-insp { scrollbar-gutter: stable; }
+.eo-list { container: eo-list / inline-size; display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; }
+.eo-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.eo-tool .u-filterbar { flex-wrap: nowrap; gap: 0 4px; border-bottom: 1px solid var(--u-rule); }
+.eo-tool .u-filterbar-tabs { order: -1; flex: none; align-self: stretch; gap: 18px; margin-inline-end: 16px; padding-inline-start: var(--eo-in); overflow: visible; }
+.eo-tool .u-filterbar-tab { position: relative; min-height: 44px; padding: 0; border: 0; border-radius: var(--u-r-pill); }
+.eo-tool .u-filterbar-tab:focus-visible { background: none; color: var(--u-text); }
+.eo-tool .u-filterbar-count { display: none; }
+/* Search: a flat, borderless capsule one tone step up; its focus is the next step and the caret. */
+.eo-tool .u-filterbar-q { flex: 1 1 120px; max-width: 220px; margin: 6px 0 6px auto; }
+.eo-tool .u-filterbar-q > pill-icon { inset-inline-start: 12px; width: 14px; height: 14px; }
+.eo-tool .u-filterbar-q > .u-input { padding-inline: 34px 26px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); text-overflow: ellipsis; }
+.eo-tool .u-filterbar-q > .u-input:hover, .eo-tool .u-filterbar-q > .u-input:focus { border-color: transparent; background: var(--u-step); }
+.eo-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 10px; min-width: 0; padding: 0; border: 0; }
+.eo-tool .u-filterbar-q:focus-within > .u-filterbar-kbd, .eo-tool .u-filterbar-q > .u-input:not(:placeholder-shown) ~ .u-filterbar-kbd { display: none; }
+.eo-sort { flex: none; }
+.eo-h, .eo-row, .eo-group { display: grid; grid-template-columns: var(--eo-cols); column-gap: 16px; padding-inline: var(--eo-in); }
+.eo-h { align-items: end; padding-block: 12px 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-h[hidden] { display: none; }
+.eo-h > .eo-r, .eo-group > .eo-r { text-align: end; }
+.eo-rows { list-style: none; margin: 0; padding: 0 0 24px; }
+.eo-row { align-items: start; padding-block: 9px; border-radius: 12px; cursor: pointer; }
+.eo-row:hover { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); }
+.eo-row[aria-selected="true"] { background: var(--u-panel); }
+.eo-row:focus-visible { background: var(--u-step); }
+.eo-row[data-done] .eo-rt, .eo-row[data-done] .eo-amt { color: var(--u-text-2); font-weight: 500; }
+.eo-rm { display: flex; flex-direction: column; min-width: 0; }
+.eo-rt { color: var(--u-text); font: 600 13.5px/20px var(--u-sans); overflow-wrap: break-word; }
+.eo-rs { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-rs > span { white-space: nowrap; }
+.eo-rs > .u-mono { font-size: 11.5px; }
+.eo-rs > [data-tone="ink"] { color: var(--u-text); }
+.eo-rc { display: contents; }
+.eo-amt { color: var(--u-text); font-weight: 500; line-height: 20px; text-align: end; white-space: nowrap; }
+.eo-chev { display: none; color: var(--u-text-2); }
+.eo-group { align-items: baseline; padding-block: 18px 4px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.eo-group:first-child { padding-top: 8px; }
+.eo-group b { margin-inline-end: 8px; color: var(--u-text); font-weight: 600; }
+.eo-none { padding: 24px var(--eo-in); color: var(--u-text-2); }
+/* `eo-w` is what a wide register says under its columns' names, `eo-s` the same said whole where there are none. */
+.eo-s { display: none; }
+
+/* A state said in its ink: never a dot, never a box, never a fill. */
+.eo-tok { color: var(--u-text-2); font: 400 12.5px/20px var(--u-sans); word-spacing: 0.08em; text-align: end; white-space: nowrap; }
+.eo-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+.eo-tok[data-tone="ink"] { color: var(--u-text); font-weight: 600; }
+
+/* The track: a flat band; what is on it is placed in per cent, its edges cut straight where a figure ends. */
+.eo-trk { position: relative; display: block; min-width: 0; height: 6px; }
+.eo-trk i { position: absolute; inset-block: 0; background: var(--eo-trk); }
+.eo-trk > i[data-k="all"] { inset-inline: 0; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-trk i[data-k="ink"] { background: var(--u-text); }
+.eo-trk i[data-k="mid"] { background: var(--eo-mid); }
+.eo-trk i[data-k="late"] { height: 2px; margin-block: auto; background: var(--u-fault); }
+.eo-trk > i[data-k="mark"] { inset-block: -4px; width: 1px; background: var(--u-text-2); }
+.eo-trk > i[data-k="cut"] { inset-block: -4px; width: 2px; background: var(--u-fault); }
+.eo-segs { display: flex; gap: 2px; height: 6px; overflow: hidden; border-radius: var(--u-r-pill); }
+.eo-segs > i { flex: 1 1 0; min-width: 0; background: var(--eo-trk); }
+.eo-segs > i[data-on] { background: var(--u-text); }
+
+/* Inspector: the kit's open panel (.u-insp-*); its header and the one strong action stay while the sections read down. */
+.eo-insp { padding: 0 12px 24px 24px; }
+.eo-insp > .u-insp-head { position: sticky; top: 0; z-index: 2; gap: 4px; padding: 7px 0 16px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo-insp > .u-insp-head + .u-insp-sec { border-top: 0; }
+.eo-insp .u-insp-kv { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+.eo-insp .u-insp-meta { flex-wrap: nowrap; min-height: 28px; font-family: var(--u-sans); }
+.eo-insp .u-insp-meta > .u-mono { flex: none; font-size: 12px; }
+.eo-insp .u-insp-meta > .eo-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eo-insp .u-insp-meta .eo-more { flex: none; min-height: 28px; margin-inline: auto -12px; }
+.eo-insp .u-insp-acts { gap: 2px; margin-top: 10px; }
+.eo-insp .u-insp-acts > .pri { margin-inline-end: 6px; }
+.eo-insp > .u-insp-sec:last-of-type { padding-bottom: 16px; }
+.eo-insp .u-insp-sec-h > .u-insp-lab:first-child { color: var(--u-text); font-weight: 600; }
+.eo-insp .u-insp-link:focus-visible { background: var(--u-step); }
+.eo-sub { color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+/* The figures a row is about: named, large, one qualifying word after. */
+.eo-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px 16px; margin: 0; }
+.eo-figs > div { display: flex; flex-direction: column; min-width: 0; }
+.eo-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.eo-figs dd { margin: 0; color: var(--u-text); font-size: 22px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.eo-figs dd[data-zero] { color: var(--u-text-2); }
+.eo-figs .eo-tok { letter-spacing: 0; text-align: start; }
+.eo-ends { display: flex; justify-content: space-between; gap: 12px; margin-top: -4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* A short ledger: a name, its value, hairlines between. */
+.eo-led { list-style: none; margin: 0; padding: 0; }
+.eo-led > li { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.eo-led > li + li { border-top: 1px solid var(--u-rule); }
+.eo-led > li > :first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.eo-led > li[data-quiet] { color: var(--u-text-2); }
+
+/* A register with no room for its columns: the figure over its state, the track under both. */
+@container eo-list (max-width: 599px) {
+  .eo-w, .eo-h { display: none; }
+  .eo-s { display: inline; }
+  .eo-tool .u-filterbar { flex-wrap: wrap; border-bottom: 0; }
+  .eo-tool .u-filterbar-tabs { flex: 1 1 100%; margin: 0 0 8px; border-bottom: 1px solid var(--u-rule); }
+  .eo-tool .u-filterbar-q { max-width: none; margin: 0; }
+  .eo-tool { padding-bottom: 6px; }
+  .eo-row, .eo-group { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  .eo-rc { display: flex; flex-direction: column; align-items: flex-end; }
+  .eo-row > .eo-under { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
+  .eo-row > .eo-under:empty { display: none; }
+}
+
+/* The register alone, a row opening on its own screen: a bar at the top, its actions at the foot. */
+.eo-pbar, .eo-pfoot { display: none; }
+.u-page.eo[data-narrow][data-detail] { padding-top: 0; }
+.eo[data-narrow][data-detail] .eo-top, .eo[data-narrow][data-detail] .eo-attn { display: none; }
+.eo[data-narrow] .eo-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.eo[data-narrow] .eo-list { padding-inline-end: 0; }
+.eo[data-narrow] .eo-row { padding-block: 12px; }
+.eo[data-narrow] .eo-row[aria-selected="true"]:not(:hover, :focus-visible) { background: none; }
+.eo[data-narrow] .eo-insp { padding: 0 0 calc(var(--u-gutter) + var(--u-safe-b)); }
+.eo[data-narrow] .eo-insp > .u-insp-head { position: static; padding-top: 14px; }
+.eo[data-narrow] .eo-insp .u-insp-meta > .u-mono, .eo[data-narrow] .eo-insp .u-insp-meta > .eo-more, .eo[data-narrow] .eo-insp .u-insp-acts { display: none; }
+.eo[data-narrow] .eo-insp .u-insp-meta { min-height: 0; }
+.eo[data-narrow] .eo-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 52px; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 4px; border-bottom: 1px solid var(--u-rule); background: var(--u-ground); }
+.eo[data-narrow] .eo-pbar > .u-btn { min-height: 44px; }
+.eo[data-narrow] .eo-pbar > :first-child { justify-self: start; }
+.eo[data-narrow] .eo-pbar > :last-child { justify-self: end; min-width: 44px; }
+.eo[data-narrow] .eo-pbar > .eo-back::before { width: 7px; height: 7px; }
+.eo[data-narrow] .eo-pid { font: 600 13px/1 var(--u-mono); }
+.eo[data-narrow] .u-insp-link, .eo[data-narrow] .eo-led > li { min-height: 44px; }
+/* The foot sits at the foot, however short the detail: the open detail is at least the frame's height. */
+html:has(.eo[data-narrow][data-detail]) { height: 100%; }
+body:has(.eo[data-narrow][data-detail]) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.eo[data-narrow][data-detail] .eo-split { flex: 1 1 auto; }
+.eo[data-narrow] .eo-pfoot { display: flex; flex-wrap: nowrap; margin-top: auto; }
+.eo[data-narrow] .eo-pfoot > .u-btn { flex: 0 0 auto; min-height: 44px; }
+.eo[data-narrow] .eo-pfoot > .u-btn.pri { flex: 1 1 auto; }
+
+/* A narrower page: the summary is one row of figures over their names; then the thing waiting takes the lines it needs. */
+@container u-page (max-width: 900px) {
+  .eo-top { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 0 10px var(--eo-in); }
+  .eo-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0 10px; }
+  .eo-kpi { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; padding: 4px 0 8px; font-size: 12px; line-height: 16px; white-space: normal; }
+  .eo-kpi > .eo-n { font-size: 20px; line-height: 27px; white-space: nowrap; }
+  .eo-kpi::after { bottom: 0; }
+  .eo-src { margin: 0; padding-top: 6px; }
+  .eo-src > .u-btn { margin: -6px 0 -6px auto; }
+}
+@container u-page (max-width: 720px) {
+  .eo-src > .eo-csv { display: none; }
+  .eo-attn { flex-wrap: wrap; gap: 0 10px; padding: 10px 0 2px var(--eo-in); }
+  /* Wrapped, the facts part by room: no middot is left at a line's end. */
+  .eo-attn-w { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 0 12px; white-space: normal; }
+  .eo-attn-w > .eo-sep { display: none; }
+  .eo-attn-a { margin: 0 0 0 -12px; }
+}
+/* A phone: no side inset, larger words, a thumb's targets and no zoom into a field. */
+html[data-frame="phone"] .u-page.eo { --eo-in: 0px; }
+.eo[data-narrow] .u-filterbar-q .u-input { min-height: 44px; font-size: 16px; }
+.eo[data-narrow] .eo-sort, .eo[data-narrow] .u-filterbar-clear, .eo[data-narrow] .eo-attn-a > .u-btn { min-height: 44px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tabs { justify-content: space-between; gap: 8px; font-size: 14px; }
+html[data-frame="phone"] .eo-tool .u-filterbar-tab { gap: 4px; }
+/* A short tab takes a thumb a little past its word, its underline only the word. */
+.eo[data-narrow] .eo-tool .u-filterbar-tab::before { content: ""; position: absolute; inset: 0 -8px; }
+html[data-frame="phone"] .eo-row { grid-template-columns: minmax(0, 1fr) auto 8px; }
+html[data-frame="phone"] .eo-chev { display: block; padding-top: 7px; }
+html[data-frame="phone"] .eo-rt { font-size: 15px; line-height: 21px; }
+html[data-frame="phone"] .eo-rs, html[data-frame="phone"] .eo-group, html[data-frame="phone"] .eo-sub, html[data-frame="phone"] .eo-insp .u-insp-lab { font-size: 13px; line-height: 19px; }
+html[data-frame="phone"] .eo-tok { font-size: 13.5px; }
+html[data-frame="phone"] .eo-figs .eo-tok { font-size: 12.5px; }
+
+/* Stock Cover: the days of stock drawn on the horizon. Ink runs to the day an order placed today could land (the mark),
+   the middle tone after it; the ink stopping short of the mark is the problem, cut in the fault ink. */
+.eo { --eo-cols: minmax(0, 1fr) minmax(200px, 44%) 84px; }
+.sc-ax { display: flex; justify-content: space-between; white-space: nowrap; }
+.sc-run { padding-top: 7px; }
+.sc-in { position: relative; display: block; height: 14px; margin-top: 5px; color: var(--u-text-2); font-size: 11px; line-height: 14px; }
+.sc-in > span { position: absolute; top: 0; white-space: nowrap; }
+.sc-in > span[data-end] { transform: translateX(-100%); }
+.eo-rc.sc-c { display: flex; flex-direction: column; align-items: flex-end; }
+.sc-c > .eo-amt { font-weight: 600; }
+.sc-c > .eo-tok { line-height: 18px; }
+@container eo-list (max-width: 599px) {
+  .sc-run { padding: 6px 0 2px; }
+  .sc-in { display: none; }
+}
+/* The projection: a bar a day, what is on hand at its end. */
+.sc-plot { position: relative; padding-top: 20px; }
+.sc-plot > svg { display: block; width: 100%; height: 124px; overflow: visible; }
+.sc-plot rect[data-k="ink"] { fill: var(--u-text); }
+.sc-plot rect[data-k="mid"] { fill: var(--eo-mid); }
+.sc-plot rect[data-k="late"] { fill: var(--u-fault); }
+.sc-plot rect[data-k="none"] { fill: var(--eo-trk); }
+.sc-plot path { fill: none; stroke: var(--u-text); stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.sc-plot[data-draft] rect[data-k="ink"], .sc-plot[data-draft] rect[data-k="mid"] { opacity: 0.45; }
+.sc-lead { position: absolute; top: 0; bottom: 0; border-inline-start: 1px solid var(--u-text-2); color: var(--u-text-2); font-size: 11.5px; line-height: 14px; }
+.sc-lead > span { display: block; padding-inline-start: 6px; white-space: nowrap; }
+.sc-lead[data-end] > span { padding-inline: 0 6px; transform: translateX(-100%); }
+.sc-plot + .eo-ends { margin-top: -6px; font-size: 11.5px; }
+.sc-key { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: -6px; color: var(--u-text-2); font-size: 12px; line-height: 18px; }
+.sc-key > span::before { content: ""; display: inline-block; width: 14px; height: 6px; margin-inline-end: 6px; background: var(--eo-mid); vertical-align: 1px; }
+.sc-key > span[data-k="ink"]::before { background: var(--u-text); }
+.sc-key > span[data-k="cut"]::before { width: 2px; height: 12px; background: var(--u-fault); vertical-align: -2px; }
+.sc-key > span[data-k="draft"]::before { height: 0; border-top: 1.5px dashed var(--u-text); background: none; vertical-align: 4px; }
+.eo-rows > .sc-key { margin: 0; padding: 14px var(--eo-in) 0; }
+.sc-cmp { width: 100%; border-collapse: collapse; }
+.sc-cmp th, .sc-cmp td { height: 32px; padding: 0 0 0 16px; text-align: end; white-space: nowrap; }
+.sc-cmp th:first-child, .sc-cmp td:first-child { width: 100%; padding: 0; color: var(--u-text-2); text-align: start; }
+.sc-cmp th { height: 24px; color: var(--u-text-2); font-size: 12px; font-weight: 400; }
+.sc-cmp tbody tr + tr td, .sc-cmp thead + tbody tr td { border-top: 1px solid var(--u-rule); }
+.sc-cmp td[data-old] { color: var(--u-text-2); }
+.sc-cmp td[data-changed] { font-weight: 600; }
+/* A receipt: its order and state, then its units and its day, each changed where it is read. */
+.sc-rcv { list-style: none; margin: 0; padding: 0; }
+.sc-rcv > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; min-height: 46px; padding: 7px 0; }
+.sc-rcv > li + li { border-top: 1px solid var(--u-rule); }
+.sc-rcv-m { display: flex; flex-direction: column; min-width: 0; }
+.sc-rcv-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; line-height: 20px; }
+.sc-rcv-e { display: flex; align-items: center; gap: 6px; }
+.sc-qty, .sc-day { display: inline-flex; align-items: center; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.sc-qty { gap: 4px; padding-inline-end: 12px; color: var(--u-text-2); font-size: 12px; cursor: text; }
+.sc-qty:hover, .sc-qty:focus-within { background: var(--u-step); }
+.sc-qty > .u-input { width: 6ch; padding: 0 0 0 10px; border: 0; background: none; font-size: var(--u-fs); font-weight: 500; text-align: end; appearance: textfield; -moz-appearance: textfield; }
+.sc-qty > .u-input::-webkit-inner-spin-button, .sc-qty > .u-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.sc-qty > .u-input:disabled { opacity: 0.5; }
+.sc-day > span { min-width: 6.5ch; text-align: center; white-space: nowrap; }
+.sc-day > .u-btn { width: var(--u-tap); padding: 0; }
+.sc-day > .u-btn::before, .sc-day > .u-btn::after { margin: 0; }
+/* What demand is read from is a phrase: two columns of the ledger. */
+.eo-insp .u-insp-kv > div:last-child { grid-column: span 2; }
+.sc-rcv-e[data-edited] { font-weight: 600; }
+.sc-add { align-self: flex-start; margin: -4px 0 -6px -12px; }
+.eo[data-narrow] .sc-rcv-e .u-btn, .eo[data-narrow] .sc-qty, .eo[data-narrow] .sc-qty > .u-input, .eo[data-narrow] .sc-add { min-height: 44px; }
+.eo[data-narrow] .sc-qty > .u-input { font-size: 16px; }
+html[data-frame="phone"] .sc-rcv > li { grid-template-columns: minmax(0, 1fr); padding: 12px 0 14px; }
+html[data-frame="phone"] .sc-rcv-e > * { flex: 1 1 0; justify-content: space-between; }
+html[data-frame="phone"] .sc-qty > .u-input { flex: 1 1 auto; width: 0; padding-inline-start: 14px; text-align: start; }
+</style>
+<script>
+(function () {
+"use strict";
+/* sample.json, inlined: what the View shows until its slot gives rows. */
+var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21T09:00:00Z","links":{"discussion":"Q1 replenishment plan","outcome":"No stockouts through January"},"horizon_days":42,"slots":{"cover":[{"id":"p-01","rev":"r1","cells":{"row":"stock_position","sku":"PO-MATTE","name":"Ceramic pour-over, matte","site":"Leeds","available":30,"demand_per_day":4,"lead_days":10,"safety":12,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-02","rev":"r1","cells":{"row":"stock_position","sku":"PO-MATTE","name":"Ceramic pour-over, matte","site":"Reno","available":64,"demand_per_day":3,"lead_days":12,"safety":10,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-03","rev":"r1","cells":{"row":"stock_position","sku":"FP-100","name":"Filter papers, 100 pack","site":"Leeds","available":210,"demand_per_day":9,"lead_days":7,"safety":30,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-04","rev":"r1","cells":{"row":"stock_position","sku":"FP-100","name":"Filter papers, 100 pack","site":"Reno","available":44,"demand_per_day":6,"lead_days":9,"safety":24,"counted_on":"2026-12-20","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-05","rev":"r1","cells":{"row":"stock_position","sku":"CF-600","name":"Glass carafe 600 ml","site":"Reno","available":18,"demand_per_day":2.5,"lead_days":14,"safety":8,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-06","rev":"r1","cells":{"row":"stock_position","sku":"CF-600","name":"Glass carafe 600 ml","site":"Brooklyn","available":6,"demand_per_day":0.5,"lead_days":5,"safety":2,"counted_on":"2026-12-17","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-07","rev":"r1","cells":{"row":"stock_position","sku":"GR-HAND","name":"Hand burr grinder","site":"Leeds","available":22,"demand_per_day":1.5,"lead_days":21,"safety":6,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-08","rev":"r1","cells":{"row":"stock_position","sku":"GR-HAND","name":"Hand burr grinder","site":"Reno","available":9,"demand_per_day":1,"lead_days":21,"safety":4,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-09","rev":"r1","cells":{"row":"stock_position","sku":"KT-090","name":"Gooseneck kettle 0.9 l","site":"Leeds","available":15,"demand_per_day":2,"lead_days":18,"safety":6,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-10","rev":"r1","cells":{"row":"stock_position","sku":"KT-090","name":"Gooseneck kettle 0.9 l","site":"Brooklyn","available":3,"demand_per_day":null,"lead_days":5,"safety":1,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-11","rev":"r1","cells":{"row":"stock_position","sku":"SC-01","name":"Brew scale 0.1 g","site":"Reno","available":40,"demand_per_day":1.2,"lead_days":14,"safety":6,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"p-12","rev":"r1","cells":{"row":"stock_position","sku":"TT-350","name":"Travel tumbler 350 ml","site":"Leeds","available":120,"demand_per_day":5,"lead_days":10,"safety":20,"counted_on":"2026-12-21","demand_basis":"28-day trailing, in-stock days"}},{"id":"rc-301","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-301","sku":"PO-MATTE","site":"Leeds","due":"2026-12-24","qty":8,"po":"PO-1042","confirmed":true}},{"id":"rc-302","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-302","sku":"PO-MATTE","site":"Leeds","due":"2027-01-09","qty":100,"po":"PO-1061","confirmed":false}},{"id":"rc-303","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-303","sku":"PO-MATTE","site":"Reno","due":"2027-01-02","qty":60,"po":"PO-1061","confirmed":false}},{"id":"rc-311","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-311","sku":"FP-100","site":"Reno","due":"2026-12-30","qty":120,"po":"PO-1050","confirmed":true}},{"id":"rc-321","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-321","sku":"CF-600","site":"Reno","due":"2026-12-27","qty":144,"po":"PO-1051","confirmed":true}},{"id":"rc-331","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-331","sku":"GR-HAND","site":"Leeds","due":"2027-01-05","qty":44,"po":"PO-1048","confirmed":false}},{"id":"rc-341","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-341","sku":"KT-090","site":"Leeds","due":"2027-01-06","qty":80,"po":"PO-1055","confirmed":false}},{"id":"rc-351","rev":"r1","cells":{"row":"stock_receipt","receipt":"RC-351","sku":"TT-350","site":"Leeds","due":"2026-12-23","qty":80,"po":"PO-1049","confirmed":true}}]}}/*sample:end*/;
+var STORE_KEY = "ecommerce_ops_stock_cover_drafts_v2";
+var SLOTS = [{ slot: "cover", primary: true }];
+var DAY = 86400000;
+var H = SAMPLE.horizon_days || 42;
+var SORTS = [["risk", "Stockout first"], ["cover", "Days of cover"], ["sku", "SKU"]];
+var state = { q: "", tab: "all", focus: "all", sort: "risk", sel: null, asOf: SAMPLE.as_of, drafts: {} };
+var ROWS = [];
+var RECEIPTS = [];
+
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var tok = function (text, tone) { var t = el("span", "eo-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+/* Facts on one line, a middot between them; each an element of its own, so a narrow line parts them by room instead. */
+var facted = function (e, text) { String(text).split(" \u00b7 ").forEach(function (p, i) { if (i) e.append(el("span", "eo-sep", " \u00b7 ")); e.append(el("span", null, p)); }); return e; };
+/* An inspector section: its name, and a quiet word at the line's end. */
+var section = function (label, end) { var s = el("section", "u-insp-sec"); var h = el("div", "u-insp-sec-h"); h.append(el("span", "u-insp-lab", label)); if (end) h.append(el("span", "eo-sub", end)); s.append(h); return s; };
+/* The track: `fill` is a length of it from `a` to `b` of `of`, `pin` a hairline at one place on it. */
+var pct = function (v, of) { return (of > 0 ? Math.max(0, Math.min(100, v / of * 100)) : 0).toFixed(2) + "%"; };
+var fill = function (kind, a, b, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(a, of) + ";width:" + pct(Math.max(0, Math.min(b, of) - Math.max(0, a)), of)); return i; };
+var pin = function (kind, at, of) { var i = el("i"); i.setAttribute("data-k", kind); i.setAttribute("style", "inset-inline-start:" + pct(at, of)); return i; };
+var track = function (label, fills, pins) {
+  var t = el("span", "eo-trk"), all = el("i");
+  if (label) { t.setAttribute("role", "img"); t.setAttribute("aria-label", clip(label, 200)); } else t.setAttribute("aria-hidden", "true");
+  all.setAttribute("data-k", "all");
+  (fills || []).forEach(function (f) { all.append(f); });
+  t.append(all);
+  (pins || []).forEach(function (p) { t.append(p); });
+  return t;
+};
+/* A name with its value set large, and one qualifying word under it. */
+var figure = function (name, value, word) { var w = el("div"); var dd = el("dd", null, value); if (value === "0" || value === "\u2013") dd.setAttribute("data-zero", ""); w.append(el("dt", null, name), dd); if (word) w.append(word); return w; };
+/* Text held to a length the host takes, never cut inside a pair of UTF-16 units; one line unless `block`. Empty is "–". */
+var clip = function (v, n, block) {
+  var s = v === null || v === undefined ? "" : String(v);
+  s = block ? s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "") : s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/ {2,}/g, " ");
+  s = s.trim();
+  if (!s) return "\u2013";
+  if (s.length <= n) return s;
+  var cut = s.slice(0, n - 1);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut + "\u2026";
+};
+/* What a brief says past its ask goes in the instruction itself, where the member reads it before Start: whole lines under
+   their name, as many as fit in what the bridge takes. */
+var withLines = function (ask, name, list) {
+  var out = clip(ask, 1000, true), more = "";
+  (list || []).some(function (l) { var next = more + "\n" + clip(l, 160); if (out.length + name.length + 2 + next.length > 1000) return true; more = next; return false; });
+  return more ? out + "\n\n" + name + more : out;
+};
+/* A `pill.discuss` brief within the bridge's caps (DISCUSS_MOST): the bridge refuses, never trims, a part out of bounds. */
+var brief = function (b) {
+  var out = { title: clip(b.title, 120) };
+  if (b.subject !== undefined) out.subject = clip(b.subject, 120);
+  if (b.kind !== undefined) out.kind = clip(b.kind, 40);
+  if (b.facts) out.facts = b.facts.filter(function (f) { return f && f[0] && f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; }).slice(0, 12).map(function (f) { return [clip(f[0], 160), clip(f[1], 160)]; });
+  if (b.instruction !== undefined) out.instruction = clip(b.instruction, 1000, true);
+  if (b.prompt !== undefined) out.prompt = clip(b.prompt, 200);
+  return out;
+};
+var say = function (msg) { try { Promise.resolve(pill.toast(clip(msg, 200))).catch(function () {}); } catch (e) {} };
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var isoDay = function (iso) { return typeof iso === "string" && /^\d{4}-\d{2}-\d{2}/.test(iso); };
+var day0 = function (iso) { var d = new Date(iso); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+var dateOf = function (iso) { if (!isoDay(iso)) return "\u2013"; var d = new Date(iso.length === 10 ? iso + "T00:00:00Z" : iso); return isFinite(d) ? MONTHS[d.getUTCMonth()] + " " + d.getUTCDate() : "\u2013"; };
+var timeOf = function (iso) { var d = new Date(iso); if (!isFinite(d)) return ""; var h = d.getUTCHours(), m = d.getUTCMinutes(); return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m; };
+var offsetOf = function (iso) { if (!isoDay(iso)) return null; var n = Math.round((day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) - day0(state.asOf)) / DAY); return isFinite(n) ? n : null; };
+var addDays = function (n) { var d = new Date(day0(state.asOf) + n * DAY); return d.toISOString().slice(0, 10); };
+var plusDays = function (iso, n) { var d = new Date(day0(iso.length === 10 ? iso + "T00:00:00Z" : iso) + n * DAY); return d.toISOString().slice(0, 10); };
+/* A cell as a number: numeric text counts, anything else is missing (null), never NaN. */
+var numOf = function (v) { if (v === null || v === undefined || v === "" || typeof v === "boolean") return null; var n = Number(v); return isFinite(n) ? n : null; };
+var num = function (v, unit) { var n = numOf(v); if (n === null) return "\u2013"; var s = n.toLocaleString("en-US", { maximumFractionDigits: 1 }).replace(/^-/, "\u2212"); return unit ? s + " " + unit : s; };
+/* Money in a currency's own minor units (ISO 4217 exponent, as the runtime knows it); an unknown code is shown as is. */
+var CUR = {};
+var curOf = function (code) {
+  var c = typeof code === "string" && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : null;
+  if (!c) return null;
+  if (!CUR[c]) { try { var f = new Intl.NumberFormat("en-US", { style: "currency", currency: c }); CUR[c] = { f: f, exp: f.resolvedOptions().maximumFractionDigits }; } catch (e) { CUR[c] = { f: null, exp: 2 }; } }
+  return CUR[c];
+};
+var money = function (minor, code) {
+  var n = numOf(minor); if (n === null) return "\u2013";
+  var c = curOf(code);
+  if (!c || !c.f) return num(n) + (code ? " " + String(code).slice(0, 8) : "");
+  return c.f.format(n / Math.pow(10, c.exp)).replace(/^-/, "\u2212");
+};
+/* Totals kept per currency, never summed across them: "$1,341.50 · ¥5,000". */
+var moneyTotals = function (rows) {
+  var by = {}, order = [];
+  rows.forEach(function (r) { var n = numOf(r.amount_minor); if (n === null) return; var k = r.currency || ""; if (!(k in by)) { by[k] = 0; order.push(k); } by[k] += n; });
+  return order.length ? order.map(function (k) { return money(by[k], k); }).join(" \u00b7 ") : "\u2013";
+};
+var cellsOf = function (r) { var f = r && (r.data || r.fields) || r || {}; return f.cells || f; };
+var HAS = function () { return typeof pill !== "undefined" && !!pill.contract && typeof pill.contract.call === "function"; };
+/* One slot read whole: every page (100 a page, the most one `list` gives), or a failure; a later page failing fails it. */
+var MAX_PAGES = 20;
+var listSlot = function (slot) {
+  var got = [];
+  var fail = function (res) { return { ok: false, code: res && res.code || "unavailable", retry: res && numOf(res.retryAfterMs) || 0 }; };
+  var page = function (cursor, n) {
+    var input = { limit: 100 }; if (cursor) input.cursor = cursor;
+    return Promise.resolve(pill.contract.call(slot, "list", input)).then(function (res) {
+      var d = res && res.ok && res.data;
+      var items = d && (Array.isArray(d.items) ? d.items : Array.isArray(d.rows) ? d.rows : null);
+      if (!items) return fail(res);
+      got = got.concat(items);
+      var next = d.next || d.cursor || null;
+      if (next && n + 1 >= MAX_PAGES) return { ok: true, items: got, partial: true };
+      return next ? page(next, n + 1) : { ok: true, items: got, partial: false };
+    }, function () { return fail(null); });
+  };
+  try { return page(null, 0); } catch (e) { return Promise.resolve(fail(null)); }
+};
+/* Every slot, one after another (a mount has only a few reads in flight): each slot's own answer, a failed one kept apart. */
+var readSlots = function () {
+  var out = { rows: {}, failed: {}, partial: false, retry: 0 };
+  return SLOTS.reduce(function (p, s) {
+    return p.then(function () {
+      return listSlot(s.slot).then(function (r) {
+        if (r.ok) { out.rows[s.slot] = r.items; if (r.partial) out.partial = true; }
+        else if (s.optional && r.code === "unavailable" && MODE !== "live") out.rows[s.slot] = [];
+        else { out.failed[s.slot] = r.code; if (r.retry > out.retry) out.retry = r.retry; }
+      });
+    });
+  }, Promise.resolve()).then(function () { return out; });
+};
+/* Sample until the View's own slot (`primary`, never a project's shared one) first gives rows; live from then on, never
+   back to the sample. Each slot keeps its last live rows when a read of it fails; only the slots that answered change.
+   One reload runs, one waits; a failed slot is read again with a bounded backoff. */
+var MODE = "sample", PARTIAL = false, LAST = {};
+var R = { busy: false, again: false, wait: 0, timer: null, seq: 0, tries: 0 };
+var editing = function () { var a = document.activeElement; return !!(a && a.closest && a.closest("#eo-insp") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+var refresh = function (delay) {
+  if (!HAS()) return;
+  if (R.busy) { R.again = true; if (delay > R.wait) R.wait = delay; return; }
+  if (R.timer) return;
+  R.timer = setTimeout(run, Math.max(0, delay || 0));
+};
+var run = function () {
+  R.timer = null; R.busy = true;
+  var my = ++R.seq;
+  readSlots().then(function (res) {
+    if (my !== R.seq) return res;
+    var own = SLOTS.filter(function (s) { return s.primary; })[0];
+    if (MODE === "live" || (own && (res.rows[own.slot] || []).length)) {
+      var changed = false;
+      SLOTS.forEach(function (s) { if (res.rows[s.slot]) { LAST[s.slot] = res.rows[s.slot]; changed = true; } else if (!LAST[s.slot]) LAST[s.slot] = []; });
+      if (changed || MODE !== "live") {
+        MODE = "live"; PARTIAL = res.partial; state.asOf = new Date().toISOString();
+        applyLive(LAST);
+        redraw(editing());
+      }
+    }
+    return res;
+  }).catch(function () { return null; }).then(function (res) {
+    R.busy = false;
+    var failed = !!res && Object.keys(res.failed).length > 0;
+    // A failed slot is read again (rate_limited and unavailable alike), with a bounded backoff; a clean read resets it.
+    if (failed && MODE === "live") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400 * Math.pow(2, R.tries - 1)); }
+    } else if (failed && res.failed[(SLOTS.filter(function (s) { return s.primary; })[0] || {}).slot] === "rate_limited") {
+      R.tries += 1;
+      if (R.tries <= 5) { R.again = true; R.wait = Math.max(R.wait, res.retry || 0, 400); }
+    } else if (!failed) R.tries = 0;
+    if (R.again) { R.again = false; var w = R.wait || 250; R.wait = 0; refresh(w); }
+  });
+};
+var follow = function () {
+  if (!HAS() || typeof pill.contract.subscribe !== "function") return;
+  SLOTS.forEach(function (s) { try { pill.contract.subscribe(s.slot, function () { refresh(150); }); } catch (e) {} });
+};
+/* Where the rows come from: made-up ones say so in ink. */
+var sourceLabel = function () { var s = el("span"); s.append(el("b", null, MODE === "live" ? "Live" + (PARTIAL ? " \u00b7 Partial" : "") : "Sample"), el("span", "eo-sep", " \u00b7 "), document.createTextNode(dateOf(state.asOf) + " " + timeOf(state.asOf) + " UTC")); return s; };
+var freshKey = function (op) { return op + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); };
+/* A write to a bound slot: `done` runs only when it took; a conflict or an unknown outcome lists again. Sample rows change here alone. */
+var write = function (slot, op, input, rev, done) {
+  if (MODE !== "live") { done({ ok: true, sample: true }); return; }
+  Promise.resolve(pill.contract.call(slot, op, input, { key: freshKey(op), expectedRev: rev || "0" })).then(function (res) {
+    if (res && res.ok) { done(res); return; }
+    var code = res && res.code;
+    if (code === "conflict") { say("Changed elsewhere \u00b7 reloading"); refresh(0); }
+    else if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); refresh(0); }
+    else if (code === "denied") say("Not yours to change here");
+    else if (code === "confirmation_required") say("Needs confirming in Pill first");
+    else if (code === "rate_limited") say("Busy \u00b7 try again in a moment");
+    else say("Not saved");
+  }, function () { say("May have saved \u00b7 reloading"); refresh(0); });
+};
+/* The discussion and outcome this View belongs to, found by title in its own project (no record id is baked in). */
+var LINKS = [];
+var titled = function (r) { var x = r && (r.row || r); return String(x && (x.title || x.name) || ""); };
+var findTitled = function (collection, title) {
+  if (!title) return Promise.resolve(null);
+  var t = title.toLowerCase();
+  var hit = function (rows) { return rows.map(function (r) { return r && (r.row || r); }).filter(function (r) { return r && titled(r).toLowerCase() === t; })[0] || null; };
+  if (typeof pill.call === "function") {
+    var page = function (cursor, n) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 }; if (cursor) args.cursor = cursor;
+      return Promise.resolve(pill.call("record.rows", args)).then(function (v) {
+        var a = v && v.answer !== undefined ? v.answer : v;
+        var rows = Array.isArray(a) ? a : a && Array.isArray(a.rows) ? a.rows : [];
+        var found = hit(rows);
+        if (found) return found;
+        var next = a && (a.next_cursor || a.next);
+        return next && n < 4 ? page(next, n + 1) : null;
+      });
+    };
+    return page(null, 0).catch(function () { return null; });
+  }
+  if (!pill.data || !pill.data.list) return Promise.resolve(null);
+  return Promise.resolve(pill.data.list(collection, { limit: 500 })).then(function (rows) { return hit(Array.isArray(rows) ? rows : rows && Array.isArray(rows.rows) ? rows.rows : []); }).catch(function () { return null; });
+};
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  Promise.all([findTitled("threads", want.discussion), findTitled("outcomes", want.outcome)]).then(function (got) {
+    LINKS = [];
+    if (got[0] && got[0].id) LINKS.push(["Discussion", titled(got[0]), "thread", String(got[0].id)]);
+    if (got[1] && got[1].id) LINKS.push(["Outcome", titled(got[1]), "outcome", String(got[1].id)]);
+    if (LINKS.length) then();
+  });
+};
+var linksSection = function () {
+  if (!LINKS.length) return null;
+  var s = section("Linked in Pill");
+  var box = el("div", "u-insp-links");
+  LINKS.forEach(function (l) {
+    var c = el("button", "u-insp-link"); c.type = "button";
+    c.append(el("span", null, l[0]), el("span", null, l[1]), el("span"));
+    c.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
+    box.append(c);
+  });
+  s.append(box);
+  return s;
+};
+/* The row of a list by its id, without building a selector from free text. */
+var rowEl = function (list, id) { return Array.prototype.slice.call(list.querySelectorAll(".eo-row")).filter(function (x) { return x.getAttribute("data-id") === id; })[0] || null; };
+var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
+
+/* ---- data ---- */
+var text = function (v) { return v === null || v === undefined || v === "" ? null : String(v); };
+var build = function (rows) {
+  var pos = [], rec = [];
+  (rows || []).forEach(function (x) {
+    var c = cellsOf(x);
+    if (c.row === "stock_position") pos.push({ id: String(x.id), rev: x.rev || null, sku: text(c.sku) || String(x.id), name: text(c.name) || text(c.sku) || String(x.id), site: text(c.site) || "\u2013", available: numOf(c.available), demand: numOf(c.demand_per_day), lead: numOf(c.lead_days), safety: numOf(c.safety) || 0, counted_on: isoDay(c.counted_on) ? String(c.counted_on).slice(0, 10) : null, basis: text(c.demand_basis) });
+    else if (c.row === "stock_receipt") rec.push({ id: text(c.receipt) || String(x.id), sku: text(c.sku), site: text(c.site), due: isoDay(c.due) ? String(c.due).slice(0, 10) : null, qty: numOf(c.qty) || 0, po: text(c.po), confirmed: c.confirmed === true });
+  });
+  ROWS = pos; RECEIPTS = rec;
+};
+var applyLive = function (rows) { build(rows.cover); };
+
+/* ---- the projection: each receipt counted once, on its own day; a missing input gives no projection ---- */
+var receiptsOf = function (p) { return RECEIPTS.filter(function (x) { return x.sku === p.sku && x.site === p.site; }).sort(function (a, b) { return (a.due || "") < (b.due || "") ? -1 : 1; }); };
+var draftOf = function (p) { return state.drafts[p.id] || { edits: {}, added: [] }; };
+var hasDraft = function (p) { var d = draftOf(p); return Object.keys(d.edits).length > 0 || d.added.length > 0; };
+/* Each receipt with its day from today (`off`): one past due counts from today and says how late; one with no date counts nowhere. */
+var lines = function (p, withDraft) {
+  var d = draftOf(p);
+  var out = receiptsOf(p).map(function (x) {
+    var e = withDraft ? d.edits[x.id] : null;
+    var stale = !!(e && (e.base_qty !== x.qty || e.base_due !== x.due));
+    var use = e && !stale;
+    var qty = use && e.qty !== undefined ? e.qty : x.qty;
+    var base = offsetOf(x.due);
+    var off = base === null ? null : base + (use ? e.shift || 0 : 0);
+    return { id: x.id, po: x.po, confirmed: x.confirmed, qty: qty, off: off, late: off !== null && off < 0 ? -off : 0, base: x, edited: !!(use && (e.qty !== x.qty || (e.shift || 0) !== 0)), stale: stale };
+  });
+  if (withDraft) (d.added || []).forEach(function (a) { if (!isoDay(a.due)) return; var off = offsetOf(a.due); out.push({ id: a.id, po: null, confirmed: false, qty: a.qty, off: off, late: off < 0 ? -off : 0, added: true, due: a.due }); });
+  return out;
+};
+var dayOf = function (x) { return x.off === null ? null : Math.max(0, x.off); };
+var missing = function (p) {
+  var m = [];
+  if (p.available === null) m.push("Available");
+  if (p.demand === null) m.push("Demand");
+  if (p.lead === null) m.push("Lead time");
+  return m;
+};
+var project = function (p, withDraft) {
+  if (missing(p).length) return null;
+  var rs = lines(p, withDraft);
+  var bal = [], out = null, low = Infinity, lowDay = 0;
+  // The balance at the end of day d: today's demand is charged today (day 0), each receipt counted from its own day on.
+  for (var d = 0; d <= H; d++) {
+    var inb = rs.reduce(function (s, x) { var at = dayOf(x); return s + (at !== null && at <= d ? x.qty || 0 : 0); }, 0);
+    var b = p.available - p.demand * (d + 1) + inb;
+    bal.push(b);
+    if (out === null && b < 0) out = d;
+    if (b < low) { low = b; lowDay = d; }
+  }
+  var position = p.available + rs.reduce(function (s, x) { var at = dayOf(x); return s + (at !== null && at <= p.lead ? x.qty || 0 : 0); }, 0);
+  var rop = Math.ceil(p.demand * p.lead + p.safety);
+  return { bal: bal, out: out, cover: out === null ? null : out, low: low, lowDay: lowDay, position: position, rop: rop, gap: Math.max(0, rop - position) };
+};
+var stale = function (p) { var n = offsetOf(p.counted_on); return n !== null && n < -2 ? -n : 0; };
+var risk = function (p) {
+  var pr = project(p, false);
+  if (!pr) return { key: "missing", text: missing(p)[0] + " missing", tone: "quiet", order: 3e3 };
+  // Short before an order placed today could land (it lands on day `lead`).
+  if (pr.out !== null && pr.out < p.lead) return { key: "short", text: "Out " + dateOf(addDays(pr.out)), tone: "fault", order: pr.out };
+  if (pr.out !== null) return { key: "out", text: "Out " + dateOf(addDays(pr.out)), tone: "ink", order: 1e3 + pr.out };
+  if (pr.gap > 0) return { key: "reorder", text: "Below reorder", tone: null, order: 2e3 };
+  return { key: "covered", text: "Covered", tone: "quiet", order: 2.5e3 };
+};
+var coverText = function (p) { var pr = project(p, false); if (!pr) return "\u2013"; return pr.out === null ? H + "+ d" : pr.out + " d"; };
+
+/* ---- filters ---- */
+var sites = function () { var s = []; ROWS.forEach(function (r) { if (s.indexOf(r.site) < 0) s.push(r.site); }); return s; };
+var TABS = function () { return [["all", "All"]].concat(sites().map(function (s) { return [s, s]; })); };
+var inFocus = function (r, f) {
+  if (f === "short") return risk(r).key === "short";
+  if (f === "reorder") { var pr = project(r, false); return !!pr && pr.gap > 0; }
+  if (f === "attention") return missing(r).length > 0 || stale(r) > 0;
+  if (f === "drafts") return hasDraft(r);
+  return true;
+};
+var inTab = function (r, t) { return t === "all" || r.site === t; };
+var count = function (t, f) { return ROWS.filter(function (r) { return inTab(r, t) && inFocus(r, f || state.focus); }).length; };
+var shown = function () {
+  var q = state.q.trim().toLowerCase();
+  var rows = ROWS.filter(function (r) { return inTab(r, state.tab) && inFocus(r, state.focus) && (!q || [r.sku, r.name, r.site].join(" ").toLowerCase().indexOf(q) >= 0); });
+  var cov = function (r) { var pr = project(r, false); return pr ? (pr.out === null ? H + 1 : pr.out) : H + 2; };
+  var by = { risk: function (a, b) { return risk(a).order - risk(b).order; }, cover: function (a, b) { return cov(a) - cov(b); }, sku: function (a, b) { return (a.sku + a.site) < (b.sku + b.site) ? -1 : 1; } }[state.sort];
+  return rows.slice().sort(by);
+};
+
+/* ---- summary strip and the decision waiting ---- */
+var kpis = document.getElementById("eo-kpis");
+var drawKpis = function () {
+  kpis.textContent = "";
+  [["all", "Positions"], ["short", "Out before lead time"], ["reorder", "Below reorder point"], ["attention", "Missing or stale"]].forEach(function (k) {
+    var b = el("button", "eo-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.focus === k[0]));
+    b.append(el("span", "eo-n", String(count("all", k[0]))), el("span", null, k[1]));
+    b.addEventListener("click", function () { state.focus = state.focus === k[0] ? "all" : k[0]; redraw(); });
+    kpis.append(b);
+  });
+};
+var src = document.getElementById("eo-src");
+var drawSrc = function () {
+  src.textContent = "";
+  var nd = ROWS.filter(hasDraft).length;
+  if (nd) { var db = button("Drafts " + nd, "quiet", function () { state.focus = state.focus === "drafts" ? "all" : "drafts"; redraw(); }); db.setAttribute("aria-pressed", String(state.focus === "drafts")); src.append(db); }
+  src.append(sourceLabel());
+  src.append(button("Export CSV", "quiet eo-csv", function () { exportCsv(shown(), "stock-cover.csv"); }));
+};
+var attn = document.getElementById("eo-attn");
+var drawAttn = function () {
+  var shorts = ROWS.filter(function (r) { return risk(r).key === "short"; }).sort(function (a, b) { return risk(a).order - risk(b).order; });
+  var r = shorts[0];
+  attn.textContent = "";
+  if (!r) { attn.setAttribute("hidden", ""); return; }
+  attn.removeAttribute("hidden");
+  var pr = project(r, false);
+  var acts = el("span", "eo-attn-a");
+  acts.append(button("Inspect", "quiet", function () { select(r.id, true); }), button("Discuss", "quiet", function () { discuss(r); }, "message"));
+  var ak = el("span", "eo-attn-k", "Out " + dateOf(addDays(pr.out))); ak.setAttribute("data-tone", "fault");
+  attn.append(ak, el("span", "eo-attn-id", r.sku), facted(el("span", "eo-attn-w"), r.name + " \u00b7 " + r.site + " \u00b7 Lead time " + num(r.lead, "d")), acts);
+};
+
+/* ---- the worksheet: every position's stock on one horizon, its receipts under the day they land ---- */
+var rowsEl = document.getElementById("eo-rows");
+var headEl = document.getElementById("eo-h");
+var DAYS = H + 1;
+/* The days on hand holds, as runs of whole days [from, to). */
+var runsOf = function (pr) {
+  var out = [], from = null;
+  pr.bal.forEach(function (b, d) { if (b >= 0) { if (from === null) from = d; } else if (from !== null) { out.push([from, d]); from = null; } });
+  if (from !== null) out.push([from, DAYS]);
+  return out;
+};
+/* What the tones and marks say, each beside its name. */
+var keyOf = function (tag, list) { var k = el(tag, "sc-key"); list.forEach(function (x) { var s = el("span", null, x[1]); s.setAttribute("data-k", x[0]); k.append(s); }); return k; };
+var drawHead = function () {
+  headEl.textContent = "";
+  var ax = el("span", "sc-ax");
+  [0, Math.round(H / 3), Math.round(2 * H / 3), H].forEach(function (d) { ax.append(el("span", null, dateOf(addDays(d)))); });
+  headEl.append(el("span", null, "Position"), ax, el("span", "eo-r", "Cover"));
+};
+/* Ink to the day an order placed today could land, the middle tone after it; a run cut short of that day is the risk. */
+var runway = function (p) {
+  var box = el("div", "sc-run eo-under");
+  var pr = project(p, false);
+  if (!pr) return box;
+  var lead = Math.min(p.lead, DAYS), fills = [], pins = [];
+  runsOf(pr).forEach(function (r) { if (r[0] < lead) fills.push(fill("ink", r[0], Math.min(r[1], lead), DAYS)); if (r[1] > lead) fills.push(fill("mid", Math.max(r[0], lead), r[1], DAYS)); });
+  if (p.lead <= H) pins.push(pin("mark", p.lead, DAYS));
+  if (risk(p).key === "short") pins.push(pin("cut", pr.out, DAYS));
+  var due = lines(p, false).filter(function (x) { return dayOf(x) !== null && dayOf(x) <= H && x.qty; });
+  box.append(track((pr.out === null ? "In stock past " + H + " days" : "Out in " + pr.out + " days") + ", lead time " + num(p.lead, "days") + due.map(function (x) { return ", " + num(x.qty) + " due " + dateOf(addDays(dayOf(x))); }).join(""), fills, pins));
+  var inb = el("span", "sc-in"), room = -9;
+  inb.setAttribute("aria-hidden", "true");
+  due.sort(function (a, b) { return dayOf(a) - dayOf(b); }).forEach(function (x) {
+    var at = dayOf(x); if (at - room < 7) return; room = at;
+    var s = el("span", null, "+" + num(x.qty)); s.setAttribute("style", "inset-inline-start:" + pct(at, DAYS)); if (at > H - 6) s.setAttribute("data-end", ""); inb.append(s);
+  });
+  box.append(inb);
+  return box;
+};
+var drawList = function () {
+  var rows = shown();
+  rowsEl.textContent = "";
+  if (rows.length) { headEl.removeAttribute("hidden"); drawHead(); } else headEl.setAttribute("hidden", "");
+  if (!rows.length) { rowsEl.append(el("li", "eo-none", "No positions match")); return; }
+  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) state.sel = rows[0].id;
+  rows.forEach(function (r) {
+    var li = el("li", "eo-row");
+    li.setAttribute("role", "option");
+    li.setAttribute("data-id", r.id);
+    li.setAttribute("aria-selected", String(r.id === state.sel));
+    li.tabIndex = r.id === state.sel ? 0 : -1;
+    var main = el("div", "eo-rm");
+    var meta = el("span", "eo-rs");
+    var say1 = function (text) { var s = el("span", null, text); s.setAttribute("data-tone", "ink"); return s; };
+    meta.append(el("span", "u-mono", r.sku), el("span", null, r.site), el("span", "eo-s", "Lead " + num(r.lead, "d")));
+    if (stale(r)) meta.append(say1("Count " + stale(r) + " d old"));
+    if (hasDraft(r)) meta.append(say1("Draft"));
+    main.append(el("span", "eo-rt", r.name), meta);
+    var side = el("div", "eo-rc sc-c");
+    var k = risk(r), c = el("span", "eo-amt"), ct = coverText(r);
+    if (ct === "\u2013") c.append(document.createTextNode(ct)); else c.append(el("span", "eo-s", "Cover "), document.createTextNode(ct));
+    side.append(c, tok(k.text, k.tone));
+    li.append(main, runway(r), side, el("span", "eo-chev"));
+    li.addEventListener("click", function () { select(r.id, true); });
+    rowsEl.append(li);
+  });
+  var key = keyOf("li", [["ink", "On hand before lead time"], ["mid", "After lead time"], ["cut", "Stockout"]]); key.setAttribute("role", "presentation"); key.setAttribute("aria-hidden", "true");
+  rowsEl.append(key);
+};
+var items = function () { return Array.prototype.slice.call(rowsEl.querySelectorAll(".eo-row")); };
+var step = function (by) {
+  var all = items(); if (!all.length) return;
+  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
+  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+  select(to.getAttribute("data-id"), false);
+  var now = rowEl(rowsEl, state.sel); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+};
+rowsEl.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "Enter") { e.preventDefault(); select(state.sel, true); }
+});
+
+/* ---- drafts: kept in the View's own store, never written to the bound table ---- */
+/* Drafts are the member's own (member scope), on a hub that keeps one; else the View's. */
+var save = function () { try { Promise.resolve(pill.store.set(STORE_KEY, state.drafts, { scope: "member" })).catch(function () { return pill.store.set(STORE_KEY, state.drafts); }).catch(function () {}); } catch (e) {} };
+var touch = function (p) { return (state.drafts[p.id] = state.drafts[p.id] || { edits: {}, added: [] }); };
+var editReceipt = function (p, x, qty, shift) {
+  var d = touch(p);
+  var e = d.edits[x.id] || { qty: x.qty, shift: 0, base_qty: x.qty, base_due: x.due };
+  if (qty !== null) e.qty = Math.max(0, Math.round(qty));
+  if (shift !== null) e.shift = (e.shift || 0) + shift;
+  var base = offsetOf(x.due);
+  if (base === null) return;
+  var floor = Math.min(0, base);
+  if (base + e.shift < floor) e.shift = floor - base;
+  if (e.qty === x.qty && !e.shift) delete d.edits[x.id]; else d.edits[x.id] = e;
+  save(); redraw();
+};
+var addReceipt = function (p) {
+  var pr = project(p, true);
+  var d = touch(p);
+  var qty = Math.max(10, Math.ceil(((pr ? pr.gap : 0) || p.demand * 7 || 10) / 10) * 10);
+  var due = addDays(p.lead || 0);
+  d.added = (d.added || []).filter(function (a) { return isoDay(a.due); });
+  d.added.push({ id: "draft-" + Date.now().toString(36), qty: qty, due: due });
+  save(); redraw(); say("Draft receipt \u00b7 " + qty + " units \u00b7 " + dateOf(due));
+};
+var editAdded = function (p, a, qty, shift) {
+  if (qty !== null) a.qty = Math.max(0, Math.round(qty));
+  if (shift !== null) { var next = plusDays(a.due, shift); a.due = offsetOf(next) < 0 ? addDays(0) : next; }
+  save(); redraw();
+};
+var clearDraft = function (p) { delete state.drafts[p.id]; save(); redraw(); say(p.sku + " \u00b7 draft cleared"); };
+
+/* ---- Pill-native actions ---- */
+var factsOf = function (p, pr, after) {
+  var f = [["SKU", p.sku], ["Site", p.site], ["Available, net", num(p.available)], ["Demand", num(p.demand) + " / d"], ["Lead time", num(p.lead, "d")], ["Safety", num(p.safety)]];
+  if (p.counted_on) f.push(["Counted", dateOf(p.counted_on) + (stale(p) ? ", " + stale(p) + " d old" : "")]);
+  if (pr) { f.push(["Stockout", pr.out === null ? "None in " + H + " d" : dateOf(addDays(pr.out))], ["Reorder point", num(pr.rop)], ["Position at lead", num(pr.position)]); }
+  if (after) f.push(["Stockout with draft", after.out === null ? "None in " + H + " d" : dateOf(addDays(after.out))]);
+  return f;
+};
+var discuss = function (p) {
+  var pr = project(p, false), after = hasDraft(p) ? project(p, true) : null;
+  var b = brief({
+    title: p.sku + " at " + p.site,
+    subject: p.sku + " \u00b7 " + p.name + " \u00b7 " + p.site,
+    kind: MODE === "live" ? "Stock position" : "Stock position (sample)",
+    facts: factsOf(p, pr, after),
+    instruction: withLines(pr ? "Help me decide how to cover " + p.sku + " at " + p.site + ": compare a transfer from another site, expediting an open receipt, or a new order, using the dated receipts and the " + num(p.lead, "day") + " lead time. Draft the change for me; nothing is ordered or moved without me." : "Help me fill in what is missing for " + p.sku + " at " + p.site + " (" + missing(p).join(", ").toLowerCase() + ") so its cover can be projected.", "Receipts", lines(p, true).map(function (x) { return (x.off === null ? "no date" : dateOf(addDays(x.off))) + " \u00b7 " + num(x.qty) + " units" + (x.po ? " \u00b7 " + x.po : "") + (x.added ? " \u00b7 draft" : x.edited ? " \u00b7 edited" : "") + (x.late ? " \u00b7 past due " + x.late + " d" : "") + (x.confirmed ? " \u00b7 confirmed" : ""); })),
+    prompt: "Anything to add about " + p.sku + "?"
+  });
+  try { Promise.resolve(pill.discuss(b)).catch(function () { say("Discussion did not open"); }); } catch (e) {}
+};
+var moreMenu = function (p) {
+  Promise.resolve(pill.menu([{ id: "copy", label: "Copy position summary" }, { id: "csv", label: "Export this position" }, { id: "clear", label: "Clear draft", disabled: !hasDraft(p), danger: true }])).then(function (id) {
+    if (id === "copy") { var pr = project(p, false); Promise.resolve(pill.clipboard.write(factsOf(p, pr, null).map(function (f) { return f[0] + ": " + f[1]; }).join("\n"))).then(function (ok) { say(ok ? "Copied" : "Copy failed"); }); }
+    else if (id === "csv") exportCsv([p], p.sku.toLowerCase() + "-" + p.site.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv");
+    else if (id === "clear") clearDraft(p);
+  }).catch(function () {});
+};
+var exportCsv = function (rows, name) {
+  var head = ["SKU", "Name", "Site", "Available", "Demand per day", "Lead days", "Safety", "Cover days", "Stockout", "Reorder point", "Position at lead"];
+  var body = rows.map(function (p) { var pr = project(p, false); return [p.sku, p.name, p.site, p.available, p.demand === null ? "" : p.demand, p.lead, p.safety, pr ? (pr.out === null ? H + "+" : pr.out) : "", pr && pr.out !== null ? addDays(pr.out) : "", pr ? pr.rop : "", pr ? pr.position : ""]; });
+  Promise.resolve(pill.export.csv({ filename: name, rows: [head].concat(body) })).catch(function () {});
+};
+
+/* ---- the inspector ---- */
+var SVGNS = "http://www.w3.org/2000/svg";
+var svgEl = function (tag, attrs) { var e = document.createElementNS(SVGNS, tag); Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); }); return e; };
+/* A bar a day, what is on hand at its end: ink to the day an order placed today could land, the middle tone after it. A
+   day with nothing on hand keeps its place on the ground line, in the fault ink while no order could have helped. A draft
+   is a dashed line over the bars. */
+/* The outline of the days with something on hand; it lifts off where a run of them ends, so an empty day stays bare. */
+var steps = function (bal, y, ground) {
+  var on = false, out = "";
+  bal.forEach(function (b, d) { if (b >= 0) { out += (on ? "" : "M" + d * 10 + " " + ground) + "V" + y(b).toFixed(1) + "H" + (d + 1) * 10; on = true; } else if (on) { out += "V" + ground; on = false; } });
+  return out;
+};
+var chart = function (p, pr, after) {
+  var W = DAYS * 10, T = 124;
+  var max = Math.max.apply(null, pr.bal.concat(after ? after.bal : []).concat([1]));
+  var h = function (v) { return Math.max(0, v) / max * (T - 2); };
+  var svg = svgEl("svg", { viewBox: "0 0 " + W + " " + T, preserveAspectRatio: "none", role: "img", "aria-label": "Projected units on hand over " + H + " days" + (pr.out === null ? ", no stockout" : ", below zero from " + dateOf(addDays(pr.out))) + (after ? (after.out === null ? "; with draft, no stockout" : "; with draft, from " + dateOf(addDays(after.out))) : "") });
+  pr.bal.forEach(function (b, d) {
+    var tall = b >= 0 ? Math.max(1.5, h(b)) : 2;
+    svg.append(svgEl("rect", { "data-k": b < 0 ? (d < p.lead ? "late" : "none") : d < p.lead ? "ink" : "mid", x: d * 10 + 1, y: (T - tall).toFixed(1), width: 8, height: tall.toFixed(1) }));
+  });
+  if (after) svg.append(svgEl("path", { d: steps(after.bal, function (b) { return T - Math.max(1.5, h(b)); }, T) }));
+  var plot = el("div", "sc-plot"); if (after) plot.setAttribute("data-draft", "");
+  if (p.lead <= H) { var l = el("span", "sc-lead"); l.setAttribute("style", "inset-inline-start:" + pct(p.lead, DAYS)); if (p.lead > H * 0.7) l.setAttribute("data-end", ""); l.append(el("span", null, "Lead time " + num(p.lead, "d"))); plot.append(l); }
+  plot.append(svg);
+  var ax = el("div", "eo-ends");
+  [0, Math.round(H / 3), Math.round(2 * H / 3), H].forEach(function (d) { ax.append(el("span", null, dateOf(addDays(d)))); });
+  var out = [plot, ax];
+  if (after) { out.push(keyOf("div", [["mid", "Current"], ["draft", "With draft"]])); }
+  return out;
+};
+var insp = document.getElementById("eo-insp");
+var drawInsp = function () {
+  var at = document.activeElement, held = at && at.getAttribute ? at.getAttribute("data-f") : null;
+  insp.textContent = "";
+  var p = row(state.sel);
+  if (!p) { insp.append(el("p", "eo-none", "Pick a position")); return; }
+  var pr = project(p, false), draft = hasDraft(p), after = draft ? project(p, true) : null;
+  var bar = el("div", "eo-pbar");
+  var more2 = button("\u22ef", "quiet", function () { moreMenu(p); }); more2.setAttribute("aria-label", "More for " + p.sku);
+  bar.append(button("All positions", "quiet eo-back", function () { back(); }), el("span", "eo-pid", p.sku), more2);
+  var head = el("header", "u-insp-head");
+  var line = el("div", "u-insp-meta");
+  line.append(el("span", "u-mono", p.sku), el("span", "eo-clip", p.site));
+  var more = button("\u22ef", "quiet eo-more", function () { moreMenu(p); }); more.setAttribute("aria-label", "More for " + p.sku);
+  line.append(more);
+  var acts = el("div", "u-insp-acts");
+  acts.append(button("Discuss", "pri", function () { discuss(p); }, "message"), button("Draft receipt", "quiet", function () { addReceipt(p); }, "calendar"));
+  if (draft) acts.append(button("Clear draft", "quiet", function () { clearDraft(p); }));
+  head.append(line, el("h2", "u-insp-title", p.name), acts);
+  insp.append(bar, head);
+
+  if (!pr) {
+    var s0 = section("Projection", "None");
+    var ml = el("ul", "eo-led"); missing(p).forEach(function (m) { var li = el("li"); li.append(el("span", null, m), tok("Missing", "ink")); ml.append(li); });
+    s0.append(ml); insp.append(s0);
+  } else {
+    var s1 = el("section", "u-insp-sec");
+    var k = risk(p);
+    var figs = el("dl", "eo-figs");
+    figs.append(
+      figure("Stockout", pr.out === null ? "None" : dateOf(addDays(pr.out)), pr.out === null ? tok("In " + H + " d", "quiet") : k.key === "short" ? tok("Before lead time", "fault") : tok("After lead time", "ink")),
+      figure("Cover", pr.out === null ? H + "+ d" : pr.out + " d", tok("Lead time " + num(p.lead, "d"), "quiet")),
+      figure("Reorder gap", num(pr.gap), tok("Reorder point " + num(pr.rop), "quiet")));
+    s1.append(figs);
+    chart(p, pr, after).forEach(function (n) { s1.append(n); });
+    // With a draft, every figure before and after; without one, only what the figures above do not say.
+    var t = el("table", "sc-cmp"), tb = el("tbody");
+    if (after) { var thead = el("thead"), trh = el("tr"); trh.append(el("th", null, "Projection"), el("th", null, "Current"), el("th", null, "With draft")); thead.append(trh); t.append(thead); }
+    var rowOf = function (label, a, b) { var tr = el("tr"); var ta = facted(el("td"), a); tr.append(el("td", null, label), ta); if (after) { var td = facted(el("td"), b); if (b !== a) { td.setAttribute("data-changed", ""); ta.setAttribute("data-old", ""); } tr.append(td); } tb.append(tr); };
+    var outT = function (q) { return q.out === null ? "None" : dateOf(addDays(q.out)); };
+    var lowT = function (q) { return num(Math.round(q.low)) + " \u00b7 " + dateOf(addDays(q.lowDay)); };
+    if (after) { rowOf("Stockout", outT(pr), outT(after)); rowOf("Days of cover", pr.out === null ? H + "+" : String(pr.out), after.out === null ? H + "+" : String(after.out)); }
+    rowOf("Lowest on hand", lowT(pr), after ? lowT(after) : null);
+    rowOf("Position at lead", num(pr.position), after ? num(after.position) : null);
+    if (after) rowOf("Gap to reorder point", num(pr.gap), num(after.gap));
+    t.append(tb); s1.append(t);
+    insp.append(s1);
+  }
+
+  var rl = lines(p, true);
+  var s2 = section("Receipts", rl.length ? num(rl.reduce(function (s, x) { return s + (x.qty || 0); }, 0), "units") : null);
+  var ul = el("ul", "sc-rcv");
+  if (!rl.length) ul.append(el("li", "eo-sub", "None inbound"));
+  rl.forEach(function (x) {
+    var li = el("li");
+    var m = el("div", "sc-rcv-m"), tt = el("div", "sc-rcv-t");
+    tt.append(el("span", null, x.added ? "New receipt" : x.po || "No order"));
+    if (x.added) tt.append(tok("Draft", "ink")); else if (x.stale) tt.append(tok("Stale draft", "fault")); else if (x.edited) tt.append(tok("Edited", "ink")); else if (x.off === null) tt.append(tok("Not counted", "ink")); else if (x.late) tt.append(tok("Past due " + x.late + " d", "ink")); else tt.append(tok(x.confirmed ? "Confirmed" : "Estimated", "quiet"));
+    m.append(tt);
+    if (x.edited) m.append(el("span", "eo-sub", "Was " + num(x.base.qty) + " on " + dateOf(x.base.due)));
+    var name = clip((x.po || "new receipt") + (x.off === null ? "" : " on " + dateOf(addDays(x.off))), 100);
+    var change = function (qty, shift) { if (x.added) editAdded(p, draftOf(p).added.filter(function (a) { return a.id === x.id; })[0], qty, shift); else editReceipt(p, x.base, qty, shift); };
+    var ed = el("div", "sc-rcv-e"); if (x.edited || x.added) ed.setAttribute("data-edited", "");
+    var q = el("label", "sc-qty");
+    var inp = el("input", "u-input"); inp.type = "number"; inp.min = "0"; inp.step = "1"; inp.value = String(x.qty); inp.setAttribute("inputmode", "numeric"); inp.setAttribute("data-f", "qty " + x.id); inp.setAttribute("aria-label", "Draft units for " + name);
+    if (x.off === null) { inp.disabled = true; }
+    inp.addEventListener("change", function () { var v = parseFloat(inp.value); if (!isFinite(v)) return; change(v, null); });
+    q.append(inp, el("span", null, "units")); ed.append(q);
+    var day = el("div", "sc-day");
+    if (x.off === null) day.append(el("span", null, "No date"));
+    else {
+      var e1 = button("", "quiet eo-back", function () { change(null, -1); }); e1.setAttribute("aria-label", "One day earlier, " + name); e1.setAttribute("data-f", "back " + x.id);
+      var e2 = button("", "quiet eo-next", function () { change(null, 1); }); e2.setAttribute("aria-label", "One day later, " + name); e2.setAttribute("data-f", "next " + x.id);
+      day.append(e1, el("span", null, dateOf(addDays(x.off))), e2);
+    }
+    ed.append(day);
+    li.append(m, ed);
+    ul.append(li);
+  });
+  s2.append(ul, button("Add draft receipt", "quiet sc-add", function () { addReceipt(p); }));
+  insp.append(s2);
+
+  var linked = linksSection(); if (linked) insp.append(linked);
+
+  // What the projection stands on; its lead time and reorder point are said with the figures.
+  var s4 = section("Assumptions", H + " d horizon");
+  var facts = el("dl", "u-insp-kv");
+  [["Available, net", num(p.available)], ["Demand", p.demand === null || p.demand === undefined ? "Missing" : num(p.demand) + " / d"], ["Safety stock", num(p.safety)], ["Counted", p.counted_on ? dateOf(p.counted_on) + (stale(p) ? " \u00b7 " + stale(p) + " d old" : "") : "\u2013"], pr ? null : ["Lead time", num(p.lead, "d")], ["Demand basis", p.basis || "\u2013"]].forEach(function (f) { if (!f) return; var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); facts.append(w); });
+  s4.append(facts); insp.append(s4);
+
+  var foot = el("div", "u-actionbar eo-pfoot");
+  foot.append(button("Discuss", "pri", function () { discuss(p); }, "message"), button("Draft receipt", "quiet", function () { addReceipt(p); }));
+  insp.append(foot);
+  // A step taken from the keyboard keeps its place: the control redrawn is the one pressed.
+  if (held) Array.prototype.slice.call(insp.querySelectorAll("[data-f]")).some(function (x) { if (x.getAttribute("data-f") !== held) return false; x.focus(); return true; });
+};
+
+/* ---- the frame of it all ---- */
+var pageEl = document.getElementById("eo");
+var splitEl = document.getElementById("eo-split");
+var split = pill.ui.splitPane(splitEl, { label: "Stock positions", detail: innerWidth < 1200 ? 400 : 460, min: 340, max: 580, fill: true, stack: 860, backButton: false, show: "list" });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var markNarrow = function () { if (narrow()) pageEl.setAttribute("data-narrow", ""); else pageEl.removeAttribute("data-narrow"); };
+markNarrow();
+addEventListener("resize", function () { markNarrow(); });
+var back = function () { pageEl.removeAttribute("data-detail"); split.show("list"); var s = rowEl(rowsEl, state.sel); if (s) { s.focus(); s.scrollIntoView({ block: "nearest" }); } };
+var select = function (id, openIt) {
+  state.sel = id;
+  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
+  drawInsp();
+  if (insp.scrollTo) insp.scrollTo({ top: 0 });
+  if (narrow() && openIt) { pageEl.setAttribute("data-detail", ""); split.show("detail"); }
+};
+var tabs = function () { return TABS().map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+var bar = pill.ui.filterBar(document.getElementById("eo-filter"), {
+  label: "Positions", placeholder: "Search", shortcut: "/",
+  tabs: tabs(), active: "all",
+  onChange: function (s) { state.q = s.query; state.tab = s.tab || "all"; drawList(); }
+});
+var sortBtn = button("Stockout first", "quiet eo-sort eo-car", function () {
+  Promise.resolve(pill.select({ title: "Sort positions", options: SORTS.map(function (s) { return { id: s[0], label: s[1] }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; var id = typeof one === "string" ? one : one && one.id;
+    var s = SORTS.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
+    state.sort = s[0]; sortBtn.lastChild.textContent = s[1]; sortBtn.setAttribute("aria-label", "Sort: " + s[1]); drawList();
+  }).catch(function () {});
+});
+sortBtn.setAttribute("aria-label", "Sort: Stockout first");
+document.getElementById("eo-filter").append(sortBtn);
+/* `keepInsp`: a reload while the member edits a draft in the inspector leaves it as it is. */
+var redraw = function (keepInsp) { bar.update({ tabs: tabs() }); drawKpis(); drawSrc(); drawAttn(); drawList(); if (!keepInsp || !row(state.sel)) drawInsp(); markNarrow(); };
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+});
+build(SAMPLE.slots.cover);
+redraw();
+pill.ready();
+findLinks(function () { drawInsp(); });
+Promise.resolve(pill.store.get(STORE_KEY, { scope: "member" })).catch(function () { return pill.store.get(STORE_KEY); }).then(function (got) {
+  var v = got && got.value; if (v && typeof v === "object" && !Array.isArray(v)) { state.drafts = v; redraw(); }
+}).catch(function () {});
+follow();
+refresh(0);
+})();
+</script>
+</main>

@@ -1,0 +1,195 @@
+/* The console's one style: Pill's tones (client/app/src/design/unified.css),
+   surfaces told apart by a step of tone alone, every control a pill. */
+:root {
+  color-scheme: dark;
+  --ground: #121311;
+  --panel: #1d1e1b;
+  --control: #2a2b27;
+  --press: #363732;
+  --text: #f4f4f1;
+  --text-2: #9fa197;
+  --button: #f4f4f1;
+  --on-button: #121311;
+  --fault: #ff5c6c;
+  --sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --ground: #f4f4f1;
+    --panel: #e7e7e2;
+    --control: #f4f4f1;
+    --press: #d6d6d0;
+    --text: #121311;
+    --text-2: #5a5c54;
+    --button: #121311;
+    --on-button: #f4f4f1;
+    --fault: #c0182a;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+/* One column that gives way to the page: a hash is cut, never the page widened. */
+.steps, .ask, .keys, .notes, details ul, #done { display: grid; grid-template-columns: minmax(0, 1fr); }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--ground);
+  color: var(--text);
+  font: 400 16px/24px var(--sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+header, main { max-width: 680px; margin: 0 auto; }
+header { display: flex; align-items: center; min-height: 44px; margin-bottom: 24px; font: 600 15px/20px var(--sans); color: var(--text-2); }
+header b { font-weight: inherit; }
+/* The chevron's stroke, not its box, on the page's left edge. */
+header a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin-left: -6px; padding-right: 12px; border-radius: 999px; color: inherit; text-decoration: none; }
+h1 { font: 600 28px/36px var(--sans); letter-spacing: -0.01em; }
+h2 { font: 600 16px/24px var(--sans); }
+h3 { font: 600 14px/20px var(--sans); }
+main > h1 { margin-bottom: 20px; }
+.title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.section { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 32px 0 12px; }
+label, dt, p { color: var(--text-2); font-size: 14px; line-height: 20px; }
+ul, ol { list-style: none; padding: 0; }
+/* No ligatures: a key's `==` is two characters. */
+code, pre { font: 400 13px/20px var(--mono); font-variant-ligatures: none; }
+.i { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.panel { background: var(--panel); border-radius: 16px; padding: 20px; }
+.ask { gap: 8px; }
+
+/* A field and what it opens, in one capsule. */
+.field { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--control); }
+.field:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  -webkit-appearance: none;
+}
+input:focus { outline: 0; }
+input::placeholder { color: var(--text-2); opacity: 1; }
+
+button, .button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--text);
+  font: 600 15px/20px var(--sans);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-appearance: none;
+  touch-action: manipulation;
+  transition: background-color 120ms, opacity 120ms;
+}
+.section .button { background: var(--panel); }
+.pri { background: var(--button); color: var(--on-button); }
+.icon { width: 44px; padding: 0; background: none; color: var(--text-2); }
+.icon .i-check, .copied .i-copy { display: none; }
+.copied .i-check { display: block; color: var(--text); }
+@media (hover: hover) {
+  button:not(.pri, :disabled):hover, .button:hover { background: var(--press); }
+  .pri:not(:disabled):hover { opacity: 0.88; }
+}
+button:not(.pri, :disabled):active, .button:active { background: var(--press); }
+.pri:not(:disabled):active { opacity: 0.76; }
+button:disabled { background: var(--control); color: var(--text-2); cursor: default; }
+[aria-busy="true"]::before, #step::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 2px solid;
+  border-right-color: transparent;
+  border-radius: 999px;
+  animation: turn 900ms linear infinite;
+}
+#step { display: flex; align-items: center; gap: 8px; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { [aria-busy="true"]::before, #step::before { animation-duration: 6s; } }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+.chip { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; background: var(--control); color: var(--text-2); padding: 4px 12px; font: 600 13px/20px var(--sans); }
+.title .chip { background: var(--panel); }
+
+/* The steps: number, name, what it asks for; under them what it shows. */
+.steps { gap: 8px; }
+.step { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 12px; }
+.mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; background: var(--control); color: var(--text-2); font: 600 13px/20px var(--sans); }
+.mark b { font-weight: inherit; }
+.mark .i, .done .mark b { display: none; }
+.done .mark { color: var(--text); }
+.done .mark .i { display: block; width: 18px; height: 18px; stroke-width: 2; }
+[aria-current] > .mark { background: var(--button); color: var(--on-button); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; min-height: 44px; align-content: center; }
+.step:not(.done, [aria-current]) h2 { color: var(--text-2); }
+.actions { display: flex; grid-area: 1 / 3; gap: 8px; }
+.body, .step > .fault { grid-column: 2 / -1; min-width: 0; margin: 8px 0; }
+
+dl > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; min-height: 36px; }
+dd { display: flex; align-items: center; min-width: 0; font-size: 15px; line-height: 20px; }
+dd .icon { margin: -4px -12px -4px 0; }
+/* The last 8 characters always show; the rest give way to them, by whole
+   characters (and a hair, which the ellipsis needs to fit). */
+.hash { display: block; min-width: 0; overflow: hidden; white-space: nowrap; }
+.hash > span { display: inline-block; max-width: calc(100% - 8ch); max-width: calc(round(down, 100% - 7.95ch, 1ch) + 0.04ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+
+summary { display: grid; grid-template-columns: 112px minmax(0, 1fr) 20px; align-items: center; min-height: 44px; border-radius: 12px; font-size: 15px; line-height: 20px; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary > span { color: var(--text-2); font-size: 14px; }
+summary > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+summary > .i { color: var(--text-2); }
+details[open] > summary > .i { transform: rotate(180deg); }
+details ul, .notes, pre { border-radius: 12px; background: var(--control); padding: 12px 16px; }
+details ul { gap: 8px; font-size: 14px; line-height: 20px; }
+details li { display: flex; justify-content: space-between; gap: 16px; }
+details li > :last-child { flex: none; color: var(--text-2); }
+.notes { gap: 8px; }
+.notes h3:not(:first-child) { margin-top: 8px; }
+.notes b { color: var(--text); font-weight: 600; }
+.notes b::after { content: "\a"; white-space: pre; }
+pre { max-height: 320px; overflow: auto; white-space: pre-wrap; }
+/* One command each, what it wraps to set in from its start. */
+#plan > span { display: block; padding-left: 2ch; text-indent: -2ch; }
+
+.keys { gap: 8px; padding: 12px 8px 12px 20px; }
+.keys li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; min-height: 48px; }
+.keys .chip { margin-left: 12px; }
+.keys b { font-weight: 600; }
+.keys .hash { color: var(--text-2); }
+
+#facts { margin-bottom: 0; }
+#done { gap: 12px; }
+.fault { display: flex; gap: 8px; padding: 12px 16px 12px 12px; border-radius: 12px; background: var(--control); color: var(--text); }
+.fault > .i { color: var(--fault); }
+.fault > span { min-width: 0; white-space: pre-line; }
+
+@media (max-width: 599px) {
+  .step { padding: 12px 16px; }
+  /* What went wrong, then the way on. */
+  .mark, .head { order: -2; }
+  .step > .fault { order: -1; }
+  .step:not(.done) > .actions { grid-area: auto / 1 / auto / -1; margin: 8px 0 4px; }
+  .step:not(.done) > .actions > .pri { flex: 1; }
+  .body, .step > .fault { grid-column: 1 / -1; }
+  dl > div { grid-template-columns: 96px minmax(0, 1fr); }
+  summary { grid-template-columns: 96px minmax(0, 1fr) 20px; }
+}

@@ -1,0 +1,143 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hubspot",
+  "name": "HubSpot",
+  "aliases": [
+    "HubSpot CRM",
+    "Sales Hub",
+    "Service Hub",
+    "Marketing Hub"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Contacts, companies, deals and tickets in your CRM",
+  "about": "Looks up contacts and deals, reviews the pipeline and support tickets, and updates records after you approve.",
+  "tags": [
+    "hubspot",
+    "crm",
+    "sales",
+    "contacts",
+    "companies",
+    "deals",
+    "pipeline",
+    "tickets",
+    "support",
+    "marketing"
+  ],
+  "setup_url": "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector",
+  "setup_note": "Create an MCP connector in HubSpot with Pill's redirect URI, then paste its Client ID and secret.",
+  "setup_steps": [
+    { "text": "Open MCP Connectors and click Create MCP connector." },
+    {
+      "text": "Save the connector with this redirect URI:",
+      "copy": "{redirect_uri}"
+    },
+    { "text": "Paste its Client ID and Client secret below, then click Continue to HubSpot." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "HubSpot runs this server itself. What an agent reads or changes through it goes to HubSpot, as it would from HubSpot's own apps."
+    },
+    {
+      "title": "Your HubSpot permissions apply",
+      "text": "The connection acts as you: it reaches only the records you can see and change in HubSpot."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists only the tools HubSpot marks read-only, so agents can search and read records but never create or update them. Standard can also create and update records, after you approve each change."
+    },
+    {
+      "title": "One profile per account",
+      "text": "Add a profile for each HubSpot account you use. A project only sees the accounts it is granted."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.hubspot.com",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "create_url": "https://app.hubspot.com/l/mcp-auth-apps/",
+        "create_label": "Create an MCP connector in HubSpot",
+        "create_note": "Click Create MCP connector, add http://localhost:51129/callback as its redirect URI, then copy the Client ID and secret."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "HUBSPOT_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://app.hubspot.com/l/mcp-auth-apps/"
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51129/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "HubSpot (hosted): search and read contacts, companies, deals and tickets; create and update on Standard.",
+    "recommend_when": "Use when the member's CRM is HubSpot: find a contact, company or deal, review the pipeline or open tickets, read engagement history, or update records. Not for Salesforce, Attio, Close CRM or Zoho CRM.",
+    "capability_tags": [
+      "crm",
+      "contacts",
+      "companies",
+      "deals",
+      "pipeline",
+      "tickets",
+      "search"
+    ],
+    "quick_examples": [
+      "Search contacts by email or company name, then read the matching record's deals",
+      "List open deals in a pipeline stage and summarise what changed this week",
+      "Read a ticket and its associated contact before drafting a reply"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: what it is sent leaves this workspace for HubSpot.",
+      "Calls act as the signed-in HubSpot user and see only what that user can see.",
+      "Creating or updating contacts, deals or tickets changes the member's shared CRM and can trigger their HubSpot workflows: say what will change and confirm first, and confirm again before bulk edits.",
+      "On a Read-only grant, only search and read; Pill refuses tools HubSpot does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.hubspot.com"
+    ]
+  }
+}

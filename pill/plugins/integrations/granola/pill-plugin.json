@@ -1,0 +1,115 @@
+{
+  "spec": 1,
+  "id": "dev.pill.granola",
+  "name": "Granola",
+  "aliases": [
+    "Granola AI",
+    "Granola notes"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Meeting notes and transcripts from your calls",
+  "about": "Finds past meetings, reads your enhanced notes and transcripts, and pulls out decisions, follow-ups and quotes.",
+  "tags": [
+    "granola",
+    "meetings",
+    "notes",
+    "transcripts",
+    "calls",
+    "interviews",
+    "summaries",
+    "follow-ups",
+    "sales-calls",
+    "research"
+  ],
+  "setup_url": "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+  "setup_note": "Sign in with Granola; agents reach only notes your account can see.",
+  "setup_steps": [
+    {
+      "text": "Press Connect and sign in with Granola in the browser."
+    },
+    {
+      "text": "Approve access. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Granola runs this server itself. Questions and searches an agent sends go to Granola, as they would from Granola's own apps."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only lists only the tools Granola marks read-only: searching and reading meetings, notes, transcripts and folders. Standard can also edit notes, organize folders, import transcripts and share meetings, after you approve each one."
+    },
+    {
+      "title": "Plans",
+      "text": "The free Basic plan reaches your notes from the last 30 days, without transcripts. Paid plans reach your full history and transcripts. On Enterprise, workspace admins choose what MCP may reach."
+    }
+  ],
+  "category": "files_documents",
+  "subcategory": "docs_knowledge",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.granola.ai/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Granola (hosted): search and read meeting notes and transcripts; edit, organize and share on Standard.",
+    "recommend_when": "Use when the member takes meeting notes with Granola: find a past call or interview, read its notes or transcript, or gather decisions and follow-ups across meetings. Not for Fireflies or Fathom recordings.",
+    "capability_tags": [
+      "meetings",
+      "notes",
+      "transcripts",
+      "search",
+      "follow-ups",
+      "calls"
+    ],
+    "quick_examples": [
+      "search_meetings for a company and date range, then get_meetings for the notes",
+      "search_transcripts for what was said about a launch date, then get_meeting_transcript around the passage",
+      "list_meeting_folders, then search_meetings in one folder"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: questions and searches leave this workspace for Granola.",
+      "Notes and transcripts hold what other people said: quote them only where the member asks, and never send them to anyone else without the member's go-ahead.",
+      "On a Read-only grant, only read; Pill refuses tools Granola does not mark read-only.",
+      "Editing notes or sharing a meeting changes what the member and others see in Granola: confirm first.",
+      "Transcript tools need a paid Granola plan, and the free plan reaches only the last 30 days: when a tool refuses, say so rather than retrying."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.granola.ai",
+      "mcp-auth.granola.ai"
+    ]
+  }
+}

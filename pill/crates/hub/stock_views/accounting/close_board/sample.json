@@ -1,0 +1,607 @@
+{
+ "period": {
+  "label": "Nov 2026",
+  "from": "2026-11-01",
+  "to": "2026-11-30"
+ },
+ "as_of": "2026-12-02",
+ "copied_from": "Oct 2026",
+ "links": {
+  "discussion": "November close",
+  "outcome": "Close November books"
+ },
+ "entities": [
+  {
+   "id": "US",
+   "name": "Halden & Rowe Inc",
+   "currency": "USD",
+   "lock": "Open"
+  },
+  {
+   "id": "DE",
+   "name": "Halden & Rowe GmbH",
+   "currency": "EUR",
+   "lock": "Open"
+  },
+  {
+   "id": "UK",
+   "name": "Halden & Rowe Ltd",
+   "currency": "GBP",
+   "lock": "Open"
+  }
+ ],
+ "steps": [
+  {
+   "id": "CL-01",
+   "title": "Bank reconciliation",
+   "depends": []
+  },
+  {
+   "id": "CL-02",
+   "title": "Card and processor clearing",
+   "depends": []
+  },
+  {
+   "id": "CL-03",
+   "title": "Receivables aging tie-out",
+   "depends": [
+    "CL-01"
+   ]
+  },
+  {
+   "id": "CL-04",
+   "title": "Payables aging tie-out",
+   "depends": [
+    "CL-01"
+   ]
+  },
+  {
+   "id": "CL-05",
+   "title": "Accruals and prepaids",
+   "depends": []
+  },
+  {
+   "id": "CL-06",
+   "title": "Fixed assets and depreciation",
+   "depends": []
+  },
+  {
+   "id": "CL-07",
+   "title": "Payroll tie-out",
+   "depends": [
+    "CL-01"
+   ]
+  },
+  {
+   "id": "CL-08",
+   "title": "Intercompany balances",
+   "depends": [
+    "CL-03",
+    "CL-04"
+   ]
+  },
+  {
+   "id": "CL-09",
+   "title": "FX revaluation",
+   "depends": [
+    "CL-08"
+   ]
+  },
+  {
+   "id": "CL-10",
+   "title": "Sales tax and VAT workpaper",
+   "depends": [
+    "CL-03"
+   ]
+  },
+  {
+   "id": "CL-11",
+   "title": "Flux review",
+   "depends": [
+    "CL-05",
+    "CL-06",
+    "CL-07",
+    "CL-09"
+   ]
+  },
+  {
+   "id": "CL-12",
+   "title": "Trial balance review",
+   "depends": [
+    "CL-11"
+   ]
+  }
+ ],
+ "cells": [
+  {
+   "step": "CL-01",
+   "entity": "US",
+   "state": "review",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Bank rec Nov · Operating",
+   "rev": 3,
+   "task": "CL-01 US",
+   "updated": "2026-12-01 09:30",
+   "receipts": [],
+   "blocker": null,
+   "note": "Difference 3.12 interest; 4,200.00 duplicate debit pending reversal"
+  },
+  {
+   "step": "CL-01",
+   "entity": "DE",
+   "state": "signed",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Bank rec Nov · EUR",
+   "rev": 3,
+   "task": "CL-01 DE",
+   "updated": "2026-12-02 16:40",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-12-01 17:05",
+     "rev": 2
+    }
+   ],
+   "note": "Statement replaced by Wise r3 after sign-off"
+  },
+  {
+   "step": "CL-01",
+   "entity": "UK",
+   "state": "signed",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Bank rec Nov · GBP",
+   "rev": 1,
+   "task": "CL-01 UK",
+   "updated": "2026-12-01 15:10",
+   "receipts": [
+    {
+     "by": "J. Halden",
+     "at": "2026-12-01 15:22",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-02",
+   "entity": "US",
+   "state": "blocked",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Stripe clearing Nov",
+   "rev": 2,
+   "task": "CL-02 US",
+   "updated": "2026-12-01 10:22",
+   "receipts": [],
+   "blocker": "Processing fee 30.00 has no entry"
+  },
+  {
+   "step": "CL-02",
+   "entity": "DE",
+   "state": "na",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": null,
+   "rev": 0,
+   "task": "CL-02 DE",
+   "receipts": []
+  },
+  {
+   "step": "CL-02",
+   "entity": "UK",
+   "state": "signed",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Card clearing Nov",
+   "rev": 1,
+   "task": "CL-02 UK",
+   "updated": "2026-12-01 14:00",
+   "receipts": [
+    {
+     "by": "J. Halden",
+     "at": "2026-12-01 14:31",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-03",
+   "entity": "US",
+   "state": "in_progress",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "AR aging tie-out Nov",
+   "rev": 1,
+   "task": "CL-03 US",
+   "updated": "2026-12-01 11:48",
+   "receipts": []
+  },
+  {
+   "step": "CL-03",
+   "entity": "DE",
+   "state": "review",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "AR aging tie-out Nov",
+   "rev": 2,
+   "task": "CL-03 DE",
+   "updated": "2026-12-02 09:15",
+   "receipts": []
+  },
+  {
+   "step": "CL-03",
+   "entity": "UK",
+   "state": "signed",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "AR aging tie-out Nov",
+   "rev": 1,
+   "task": "CL-03 UK",
+   "updated": "2026-12-01 16:02",
+   "receipts": [
+    {
+     "by": "J. Halden",
+     "at": "2026-12-01 16:20",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-04",
+   "entity": "US",
+   "state": "blocked",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "AP aging tie-out Nov",
+   "rev": 1,
+   "task": "CL-04 US",
+   "updated": "2026-12-01 12:05",
+   "receipts": [],
+   "blocker": "Possible duplicate bill B-3311 · 1,640.00"
+  },
+  {
+   "step": "CL-04",
+   "entity": "DE",
+   "state": "signed",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "AP aging tie-out Nov",
+   "rev": 1,
+   "task": "CL-04 DE",
+   "updated": "2026-12-01 13:12",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-12-01 13:40",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-04",
+   "entity": "UK",
+   "state": "review",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "AP aging tie-out Nov",
+   "rev": 1,
+   "task": "CL-04 UK",
+   "updated": "2026-12-02 10:01",
+   "receipts": []
+  },
+  {
+   "step": "CL-05",
+   "entity": "US",
+   "state": "signed",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Accruals Nov",
+   "rev": 2,
+   "task": "CL-05 US",
+   "updated": "2026-11-30 18:20",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-12-01 08:45",
+     "rev": 2
+    }
+   ]
+  },
+  {
+   "step": "CL-05",
+   "entity": "DE",
+   "state": "in_progress",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Accruals Nov",
+   "rev": 1,
+   "task": "CL-05 DE",
+   "updated": "2026-12-02 11:30",
+   "receipts": []
+  },
+  {
+   "step": "CL-05",
+   "entity": "UK",
+   "state": "signed",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Accruals Nov",
+   "rev": 1,
+   "task": "CL-05 UK",
+   "updated": "2026-12-01 12:10",
+   "receipts": [
+    {
+     "by": "J. Halden",
+     "at": "2026-12-01 12:44",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-06",
+   "entity": "US",
+   "state": "signed",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Asset schedule FA-3",
+   "rev": 4,
+   "task": "CL-06 US",
+   "updated": "2026-11-30 17:02",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-11-30 17:30",
+     "rev": 4
+    }
+   ]
+  },
+  {
+   "step": "CL-06",
+   "entity": "DE",
+   "state": "signed",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Asset schedule FA-DE",
+   "rev": 2,
+   "task": "CL-06 DE",
+   "updated": "2026-11-30 16:00",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-11-30 16:25",
+     "rev": 2
+    }
+   ]
+  },
+  {
+   "step": "CL-06",
+   "entity": "UK",
+   "state": "open",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Asset schedule FA-UK",
+   "rev": 1,
+   "task": "CL-06 UK",
+   "receipts": []
+  },
+  {
+   "step": "CL-07",
+   "entity": "US",
+   "state": "review",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Payroll tie-out P-22, P-23",
+   "rev": 1,
+   "task": "CL-07 US",
+   "updated": "2026-12-01 13:58",
+   "receipts": []
+  },
+  {
+   "step": "CL-07",
+   "entity": "DE",
+   "state": "signed",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Payroll tie-out Nov",
+   "rev": 1,
+   "task": "CL-07 DE",
+   "updated": "2026-12-01 10:40",
+   "receipts": [
+    {
+     "by": "A. Rowe",
+     "at": "2026-12-01 11:02",
+     "rev": 1
+    }
+   ]
+  },
+  {
+   "step": "CL-07",
+   "entity": "UK",
+   "state": "in_progress",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Payroll tie-out Nov",
+   "rev": 1,
+   "task": "CL-07 UK",
+   "updated": "2026-12-02 09:40",
+   "receipts": []
+  },
+  {
+   "step": "CL-08",
+   "entity": "US",
+   "state": "open",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Intercompany Nov",
+   "rev": 1,
+   "task": "CL-08 US",
+   "receipts": []
+  },
+  {
+   "step": "CL-08",
+   "entity": "DE",
+   "state": "open",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Intercompany Nov",
+   "rev": 1,
+   "task": "CL-08 DE",
+   "receipts": []
+  },
+  {
+   "step": "CL-08",
+   "entity": "UK",
+   "state": "open",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Intercompany Nov",
+   "rev": 1,
+   "task": "CL-08 UK",
+   "receipts": []
+  },
+  {
+   "step": "CL-09",
+   "entity": "US",
+   "state": "na",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": null,
+   "rev": 0,
+   "task": "CL-09 US",
+   "receipts": []
+  },
+  {
+   "step": "CL-09",
+   "entity": "DE",
+   "state": "open",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "FX revaluation Nov",
+   "rev": 1,
+   "task": "CL-09 DE",
+   "receipts": []
+  },
+  {
+   "step": "CL-09",
+   "entity": "UK",
+   "state": "open",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "FX revaluation Nov",
+   "rev": 1,
+   "task": "CL-09 UK",
+   "receipts": []
+  },
+  {
+   "step": "CL-10",
+   "entity": "US",
+   "state": "review",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Sales tax Nov",
+   "rev": 1,
+   "task": "CL-10 US",
+   "updated": "2026-12-01 15:20",
+   "receipts": []
+  },
+  {
+   "step": "CL-10",
+   "entity": "DE",
+   "state": "in_progress",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "VAT return Nov workpaper",
+   "rev": 2,
+   "task": "CL-10 DE",
+   "updated": "2026-12-02 12:00",
+   "receipts": []
+  },
+  {
+   "step": "CL-10",
+   "entity": "UK",
+   "state": "signed",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "VAT workpaper Nov",
+   "rev": 3,
+   "task": "CL-10 UK",
+   "updated": "2026-12-02 08:55",
+   "receipts": [
+    {
+     "by": "J. Halden",
+     "at": "2026-12-01 17:48",
+     "rev": 2
+    }
+   ],
+   "note": "Box 6 corrected after sign-off"
+  },
+  {
+   "step": "CL-11",
+   "entity": "US",
+   "state": "open",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Flux review Nov",
+   "rev": 1,
+   "task": "CL-11 US",
+   "receipts": []
+  },
+  {
+   "step": "CL-11",
+   "entity": "DE",
+   "state": "open",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Flux review Nov",
+   "rev": 1,
+   "task": "CL-11 DE",
+   "receipts": []
+  },
+  {
+   "step": "CL-11",
+   "entity": "UK",
+   "state": "open",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Flux review Nov",
+   "rev": 1,
+   "task": "CL-11 UK",
+   "receipts": []
+  },
+  {
+   "step": "CL-12",
+   "entity": "US",
+   "state": "open",
+   "preparer": "M. Okafor",
+   "reviewer": "A. Rowe",
+   "workpaper": "Trial balance Nov",
+   "rev": 1,
+   "task": "CL-12 US",
+   "receipts": []
+  },
+  {
+   "step": "CL-12",
+   "entity": "DE",
+   "state": "open",
+   "preparer": "L. Brandt",
+   "reviewer": "A. Rowe",
+   "workpaper": "Trial balance Nov",
+   "rev": 1,
+   "task": "CL-12 DE",
+   "receipts": []
+  },
+  {
+   "step": "CL-12",
+   "entity": "UK",
+   "state": "open",
+   "preparer": "S. Patel",
+   "reviewer": "J. Halden",
+   "workpaper": "Trial balance Nov",
+   "rev": 1,
+   "task": "CL-12 UK",
+   "receipts": []
+  }
+ ]
+}

@@ -1,0 +1,73 @@
+{
+  "spec": 2,
+  "features": ["pairing"],
+  "id": "dev.pill.linq",
+  "name": "iMessage (Linq)",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "setup_url": "https://dashboard.linqapp.com/api-tooling",
+  "setup_note": "Create an API token in the Linq dashboard and paste it as the Bearer token. The line it sends from (from_number) is optional: without it, the account's first line is used. A Free Sandbox line (7-day trial) reaches only contacts who text it first or are allowlisted; Hobby is a shared line for up to 20 contacts; group chats need Business. Keep Zero-Day Retention off on the line so new messages can be read.",
+  "run": { "command": "pill-linq" },
+  "capabilities": {
+    "addresses": [
+      { "kind": "phone", "pattern": "\\+[1-9][0-9]{6,14}", "example": "+15550000001" },
+      { "kind": "email", "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "example": "someone@example.com" },
+      { "kind": "group_id", "pattern": "(group:)?[A-Za-z0-9_-]{8,128}", "example": "group:550e8400-e29b-41d4-a716-446655440000" }
+    ],
+    "audience": "contacts",
+    "conversations": ["direct", "group"],
+    "features": {
+      "direct": ["typing", "read_receipt", "reaction", "reply_to", "edit"],
+      "group": ["typing", "reaction", "reply_to", "edit"]
+    },
+    "debounce": {
+      "quiet_ms": 3000,
+      "max_hold_ms": 90000,
+      "steer_quiet_ms": 2000,
+      "fallback": { "when": ["group", "basic_transport"], "quiet_ms": 4000, "triggers": [] },
+      "skip_for": ["reaction", "machine"]
+    },
+    "backfill": true,
+    "check_only": true,
+    "send": ["text", "voice_note", "image", "file", "typing", "read_receipt", "reaction"],
+    "receive": ["text", "voice_note", "image", "file", "reaction"],
+    "inbound": "poll",
+    "line_setting": "from_number",
+    "profile_photo": true,
+    "limits": {
+      "per_minute": 30,
+      "burst_per_second": 5,
+      "text_length": 10000,
+      "media_bytes": 104857600,
+      "media_mimes": ["image/*", "video/*", "audio/*", "application/*", "text/*"]
+    }
+  },
+  "auth": [
+    { "name": "api_token", "kind": "secret", "label": "API Bearer token", "hint": "Create one in the Linq dashboard, under API Tooling." }
+  ],
+  "settings": [
+    { "name": "from_number", "label": "The line it sends from", "kind": "phone", "hint": "Leave empty to use the account's first line.", "placeholder": "+15550000001", "pattern": "\\+[1-9][0-9]{6,14}" },
+    { "name": "plan", "label": "Linq plan", "kind": "text", "default": "auto", "options": [
+      { "value": "auto", "label": "Detect automatically" },
+      { "value": "sandbox", "label": "Free Sandbox (7-day trial)" },
+      { "value": "hobby", "label": "Hobby (shared line)" },
+      { "value": "business", "label": "Business (dedicated line)" },
+      { "value": "enterprise", "label": "Enterprise" }
+    ] },
+    { "name": "base_url", "label": "Linq's address", "kind": "url", "default": "https://api.linqapp.com/api/partner/v3", "hint": "Leave as it is unless the provider gave you another." }
+  ],
+  "summary": "iMessage through Linq's partner API, on a shared or a dedicated line.",
+  "setup_steps": [
+    {"text": "Open API Tooling in the Linq dashboard.", "url": "https://dashboard.linqapp.com/api-tooling"},
+    {"text": "Create an API token and paste it here."}
+  ],
+  "tips": [
+    {"title": "Zero-Day Retention", "text": "Keep Zero-Day Retention off on the line, or new messages cannot be read."},
+    {"title": "Group chats", "text": "Group chats need the Business plan."}
+  ],
+  "permissions": { "network": ["api.linqapp.com", "*.linqapp.com", "s3.amazonaws.com", "s3.us-east-1.amazonaws.com", "*.s3.amazonaws.com", "*.s3.us-east-1.amazonaws.com"] },
+  "pairing": { "mode": "code", "hint": "Text this phrase to the line from your own phone to claim it." }
+}

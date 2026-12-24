@@ -1,0 +1,60 @@
+{
+  "spec": 2,
+  "id": "dev.pill.whatsapp",
+  "name": "WhatsApp",
+  "version": "0.1.0",
+  "kind": "channel",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "setup_url": "https://faq.whatsapp.com/1022679690578731",
+  "setup_note": "In WhatsApp, open Settings > Agents > Create an agent, open Chat info, and copy your API key.",
+  "run": { "command": "pill-whatsapp" },
+  "capabilities": {
+    "addresses": [
+      { "kind": "user_id", "pattern": "user:[A-Za-z0-9._:-]{1,128}", "example": "user:1234567890" }
+    ],
+    "audience": "self_only",
+    "conversations": ["direct"],
+    "features": {
+      "direct": ["typing", "read_receipt", "reply_to"]
+    },
+    "emits": [],
+    "debounce": {
+      "quiet_ms": 2000,
+      "triggers": [],
+      "max_hold_ms": 90000,
+      "steer_quiet_ms": 2000,
+      "skip_for": ["reaction", "machine"]
+    },
+    "backfill": true,
+    "check_only": true,
+    "send": ["text", "image", "file", "typing", "read_receipt"],
+    "receive": ["text", "voice_note", "image", "file", "reaction"],
+    "inbound": "poll",
+    "limits": {
+      "per_minute": 12,
+      "burst_per_second": 1,
+      "text_length": 4096,
+      "media_bytes": 16000000,
+      "media_mimes": ["image/*", "audio/*", "video/*", "application/*", "text/*"]
+    }
+  },
+  "auth": [
+    { "name": "api_key", "kind": "secret", "label": "API key", "hint": "In WhatsApp, open your agent's Chat info." }
+  ],
+  "settings": [
+    { "name": "base_url", "label": "WhatsApp API address", "kind": "url", "default": "https://api.whatsapp.com/agent/v1", "hint": "Leave as it is unless the provider gave you another." }
+  ],
+  "summary": "Your own WhatsApp agent chat: you and your assistant, 1:1.",
+  "setup_steps": [
+    {"text": "In WhatsApp, open Settings, then Agents, and create an agent."},
+    {"text": "Open the agent's Chat info and copy the API key."},
+    {"text": "Paste it here."}
+  ],
+  "tips": [
+    {"title": "Only you", "text": "This channel reaches only you: your assistant never writes to anyone else on it."}
+  ],
+  "permissions": { "network": ["api.whatsapp.com", "lookaside.fbsbx.com"] },
+  "pairing": { "mode": "first_message", "hint": "Open your agent's chat in WhatsApp and send any message to connect." }
+}

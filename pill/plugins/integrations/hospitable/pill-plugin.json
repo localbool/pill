@@ -1,0 +1,119 @@
+{
+  "spec": 1,
+  "id": "dev.pill.hospitable",
+  "name": "Hospitable",
+  "aliases": [
+    "short-term rentals",
+    "vacation rentals",
+    "Airbnb hosting",
+    "STR",
+    "guest messaging"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Short-term rental bookings, calendars and guest inbox",
+  "about": "Reads properties, bookings, calendars, payouts and guest messages, and on Standard messages guests.",
+  "tags": [
+    "property-management",
+    "short-term-rentals",
+    "vacation-rentals",
+    "reservations",
+    "calendar",
+    "guests",
+    "messaging",
+    "payouts",
+    "owner-statements",
+    "real-estate"
+  ],
+  "setup_url": "https://help.hospitable.com/en/articles/14424057-connect-an-ai-agent-to-hospitable-using-mcp",
+  "setup_note": "Sign in with your Hospitable account (Host, Professional or Mogul plan). Read-only can't message guests.",
+  "setup_steps": [
+    {
+      "text": "Press Connect, sign in to Hospitable in the browser and authorize access."
+    },
+    {
+      "text": "Keep Read-only unless agents should act: on Standard, guest messages are delivered to guests at once and can't be unsent."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Hospitable runs this server itself. Reservations, guest details and messages pass through Hospitable, as they would in its own app."
+    },
+    {
+      "title": "Guest messages send immediately",
+      "text": "Messages sent through Hospitable reach guests right away, on every connected channel. Use Read-only unless you want agents to write to guests."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.hospitable.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Hospitable (hosted): rental properties, reservations, calendars, payouts, statements, tasks, guest messages",
+    "recommend_when": "Use for short-term rental operations in Hospitable: properties, reservations, calendars and pricing, guest message history, payouts and owner statements, tasks and reviews. Sending guest messages and changing bookings need Standard and the member's say-so.",
+    "capability_tags": [
+      "short-term-rentals",
+      "reservations",
+      "calendar",
+      "pricing",
+      "guests",
+      "messaging",
+      "payouts",
+      "owner-statements",
+      "tasks",
+      "reviews"
+    ],
+    "quick_examples": [
+      "get-properties, then get-reservations: arrivals this week",
+      "get-reservation-messages: the thread for one reservation code",
+      "get-property-calendar: availability and prices for next month",
+      "get-payouts or get-owner-statements: last month's figures",
+      "get-changelog: what the server added lately"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: reservation, guest and payout data pass through Hospitable.",
+      "send-reservation-message and send-inquiry-message deliver to the guest immediately and can't be recalled: draft the exact text, show it, and send only after the member confirms it.",
+      "Cancelling or changing reservations, publishing owner statements, marking them paid, changing prices and locking smart locks affect real guests and owners: confirm each one first.",
+      "Read-only grants only read. Pill's remote-MCP engine refuses tools Hospitable does not mark read-only."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.hospitable.com",
+      "auth.hospitable.com"
+    ]
+  }
+}

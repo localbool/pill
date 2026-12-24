@@ -1,0 +1,22 @@
+{
+  "spec": 2,
+  "template_id": "personal_executive.trips",
+  "template_version": "1.0.0",
+  "niche": "personal_executive",
+  "title": "Trips",
+  "icon": "globe",
+  "scope": "home",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "legs",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "member_store"
+    }
+  ],
+  "workflow_id": "personal_executive.trip_changes",
+  "summary": "Legs by trip and local day: booked against current times, time left before each connection, stale and duplicate entries kept visible."
+}

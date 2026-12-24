@@ -1,0 +1,29 @@
+{
+  "spec": 2,
+  "template_id": "accounting.cash_planner",
+  "template_version": "1.0.0",
+  "niche": "accounting",
+  "title": "Cash Planner",
+  "icon": "wallet",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "plan",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": true,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "accounting.cash_forecast",
+  "summary": "A rolling 13-week cash worksheet: dated flows, weekly close and lowest week against a reserve, with a timing scenario apart from baseline."
+}

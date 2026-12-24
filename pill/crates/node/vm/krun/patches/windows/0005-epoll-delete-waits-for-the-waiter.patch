@@ -1,0 +1,257 @@
+Pill patch 0005 for libkrun v2.0.0 (Windows only; build-windows.sh): the
+thread that waits on an epoll uses no handle another thread has closed.
+
+Epoll::wait looks at a ready watch and re-arms its wait packet while another
+thread's ctl(Delete) may close that packet, and its caller the handle waited
+on. Upstream's comment calls the STATUS_INVALID_HANDLE this gives harmless.
+In a process with strict handle checks Windows raises it instead, which ends
+the process: the confined VMM died so (exit 0xC0000008) in 3 of 18 boots,
+as the vsock device deletes and adds a socket's watch at each change of what
+it waits for.
+
+Each watch gets a lock: wait holds it from its look at whether the watch is
+there until it has re-armed it, ctl while it closes or re-associates the
+packet. Once a Delete has returned nothing touches either handle. The test
+adds, deletes and closes on one thread watches another is busy with, with strict
+handle checks on, in a process of its own.
+
+diff --git a/src/utils/src/windows/epoll.rs b/src/utils/src/windows/epoll.rs
+index e6673fe..106fcdf 100644
+--- a/src/utils/src/windows/epoll.rs
++++ b/src/utils/src/windows/epoll.rs
+@@ -15,11 +15,12 @@
+ //! 3. [`Epoll::wait`] calls `GetQueuedCompletionStatusEx` which blocks until
+ //!    one or more packets arrive (or timeout).  The returned completion key is
+ //!    cast back to a `Watch` pointer, and event metadata is read through
+-//!    atomics -- **no locks are acquired on this path**.
++//!    atomics.  Only that watch's own lock is held while it is looked at and
++//!    re-armed, so that no other thread closes its handles meanwhile.
+ //! 4. After delivering each event, `wait` **re-associates** (if level-triggered)
+ //!    the WCP so the next signal produces another packet.
+-//! 5. [`Epoll::ctl`] with [`ControlOperation::Delete`] marks the watch as
+-//!    inactive, closes the WCP handle, and moves the `Watch` allocation to a
++//! 5. [`Epoll::ctl`] with [`ControlOperation::Delete`] takes the watch's lock,
++//!    marks it inactive, closes the WCP handle, and moves the `Watch` allocation to a
+ //!    zombie list.  A time-based GC sweep in the same method frees zombies
+ //!    older than 5 seconds, ensuring any in-flight packets referencing the
+ //!    `Watch` memory have been drained.
+@@ -155,7 +156,7 @@ impl EpollEvent {
+ ///
+ /// Heap-allocated so its address can serve as the IOCP completion key.  
+ /// This lets [`Epoll::wait`] access `Watch` fields through raw
+-/// pointers and atomics with no locking.
++/// pointers and atomics, with no lock but the watch's own.
+ struct Watch {
+     fd: HANDLE,
+     wcp: HANDLE,
+@@ -165,7 +166,13 @@ struct Watch {
+     readable_close: AtomicBool,
+     /// Cleared by [`ControlOperation::Delete`] so that in-flight completion
+     /// packets already queued by the kernel are silently ignored.
+-    is_active: AtomicBool,
++    ///
++    /// The lock is held by [`Epoll::wait`] for as long as it uses `wcp` and
++    /// `fd`, and by `ctl` while it closes or re-associates them: once a
++    /// Delete returned, its caller may close `fd` and nothing touches either
++    /// again.  In a process with strict handle checks (an AppContainer) one
++    /// use of a closed handle raises STATUS_INVALID_HANDLE and ends it.
++    is_active: Mutex<bool>,
+     /// For socket watches created via [`Epoll::ctl_socket`]: the Winsock
+     /// `SOCKET` handle. Immutable after creation.
+     socket: Option<SOCKET>,
+@@ -197,8 +204,8 @@ struct CompletionPort {
+ }
+ 
+ // All raw `*mut Watch` pointers are either behind a `Mutex` (in
+-// `watches` / `zombies`) or read-only in the lock-free `wait` path where
+-// the pointed-to fields are atomics.  Windows `HANDLE` values are valid
++// `watches` / `zombies`) or read-only in the `wait` path where the
++// pointed-to fields are atomics or behind the watch's own lock.  Windows `HANDLE` values are valid
+ // across threads.
+ unsafe impl Send for CompletionPort {}
+ unsafe impl Sync for CompletionPort {}
+@@ -469,7 +476,7 @@ impl Epoll {
+                     events: AtomicU32::new(event.events()),
+                     data: AtomicU64::new(event.data()),
+                     readable_close: AtomicBool::new(readable_close),
+-                    is_active: AtomicBool::new(true),
++                    is_active: Mutex::new(true),
+                     socket,
+                 }));
+ 
+@@ -492,6 +499,7 @@ impl Epoll {
+                 })?;
+ 
+                 let watch = unsafe { &*watch_ptr };
++                let _active = watch.is_active.lock().unwrap();
+                 watch.events.store(event.events(), Ordering::Release);
+                 watch.data.store(event.data(), Ordering::Release);
+ 
+@@ -522,12 +530,15 @@ impl Epoll {
+                 })?;
+ 
+                 let watch = unsafe { &*watch_ptr };
+-                watch.is_active.store(false, Ordering::Release);
+-                unsafe {
+-                    let _ = NtCancelWaitCompletionPacket(watch.wcp, 1);
+-                    CloseHandle(watch.wcp);
+-                    if let Some(socket) = watch.socket {
+-                        WSAEventSelect(socket, 0, 0);
++                {
++                    let mut active = watch.is_active.lock().unwrap();
++                    *active = false;
++                    unsafe {
++                        let _ = NtCancelWaitCompletionPacket(watch.wcp, 1);
++                        CloseHandle(watch.wcp);
++                        if let Some(socket) = watch.socket {
++                            WSAEventSelect(socket, 0, 0);
++                        }
+                     }
+                 }
+ 
+@@ -555,8 +566,9 @@ impl Epoll {
+     /// Block until at least one registered handle is signaled, or until
+     /// `timeout` milliseconds have elapsed.  Pass `-1` to wait indefinitely.
+     ///
+-    /// This is the lock-free hot path: no `Mutex` is acquired and no heap
+-    /// allocation is performed.  The completion key returned by the kernel
++    /// This is the hot path: no `Mutex` is acquired but the ready watch's own
++    /// (contended only by a `ctl` on that same handle) and no heap allocation
++    /// is performed.  The completion key returned by the kernel
+     /// is the raw `Watch` pointer set during [`ctl`](Self::ctl), so we can
+     /// read event metadata through atomics without any table lookup.
+     pub fn wait(
+@@ -615,7 +627,9 @@ impl Epoll {
+ 
+             let watch = unsafe { &*watch_ptr };
+ 
+-            if !watch.is_active.load(Ordering::Acquire) {
++            // Held until this watch is re-armed below.
++            let active = watch.is_active.lock().unwrap();
++            if !*active {
+                 continue;
+             }
+ 
+@@ -667,30 +681,9 @@ impl Epoll {
+                 // Level-triggered: re-associate the WCP so the next signal
+                 // on this handle produces another completion packet.
+                 //
+-                // KNOWN RACE: there is a race between this call and
+-                // `CloseHandle(watch.wcp)` in `Epoll::ctl(Delete)`.  Another
+-                // thread may delete the watch (marking it inactive and closing
+-                // the WCP handle) between our `is_active` check above and the
+-                // `associate_wcp` call here.  In that case:
+-                //
+-                //  1. The WCP handle is already closed and
+-                //     `NtAssociateWaitCompletionPacket` returns
+-                //     `STATUS_INVALID_HANDLE` -- harmless, we ignore the error.
+-                //  2. Windows recycles the handle value for a non-WCP object --
+-                //     `NtAssociateWaitCompletionPacket` returns
+-                //     `STATUS_OBJECT_TYPE_MISMATCH` -- also harmless.
+-                //  3. Windows recycles the handle value for a *new* WCP created
+-                //     by a third thread.  The associate succeeds on the wrong
+-                //     WCP.  When that third thread later tries to associate its
+-                //     own WCP it will fail and delete its handle, leaving the
+-                //     kernel to drop the WCP once its refcount reaches zero
+-                //     (the original delete already closed the userspace handle
+-                //     and the event was never queued to the IOCP).  The only
+-                //     consequence is a lost event for the third thread, which
+-                //     should be re-queued on the next iteration.
+-                //
+-                // We should try to remove the GC mechanism but for now
+-                // this is acceptable.
++                // `is_active` is still locked: a `ctl(Delete)` on another
++                // thread has not closed the WCP or, returning, let its caller
++                // close the handle.
+                 let _ = associate_wcp(watch.wcp, iocp_handle, watch.fd, watch_ptr as *mut _);
+             }
+         }
+@@ -816,6 +809,88 @@ mod tests {
+         close(ev);
+     }
+ 
++    /// One thread waits, and so re-arms what is signaled, while another adds
++    /// and deletes watches and closes their handles.  With strict handle
++    /// checks on, as in an AppContainer, one use of a closed handle ends the
++    /// process (STATUS_INVALID_HANDLE): so in a process of its own.
++    #[test]
++    fn a_delete_while_another_thread_waits_leaves_no_use_of_a_closed_handle() {
++        use windows_sys::Win32::System::Threading::{
++            ProcessStrictHandleCheckPolicy, SetProcessMitigationPolicy,
++        };
++        const CHILD: &str = "KRUN_EPOLL_STRICT_HANDLES";
++        if std::env::var_os(CHILD).is_none() {
++            let module = module_path!().split_once("::").unwrap().1;
++            let name = "a_delete_while_another_thread_waits_leaves_no_use_of_a_closed_handle";
++            let out = std::process::Command::new(std::env::current_exe().unwrap())
++                .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
++                .env(CHILD, "1")
++                .output()
++                .unwrap();
++            let said = String::from_utf8_lossy(&out.stdout);
++            let code = out.status.code().unwrap_or_default();
++            assert!(out.status.success(), "exit {code:#x}: {said}");
++            assert!(said.contains("1 passed"), "it ran: {said}");
++            return;
++        }
++        // RaiseExceptionOnInvalidHandleReference, HandleExceptionsPermanentlyEnabled.
++        let strict: u32 = 0b11;
++        assert_ne!(
++            unsafe {
++                SetProcessMitigationPolicy(
++                    ProcessStrictHandleCheckPolicy,
++                    (&raw const strict).cast(),
++                    std::mem::size_of_val(&strict),
++                )
++            },
++            0,
++            "strict handle checks: {}",
++            io::Error::last_os_error()
++        );
++        let epoll = Epoll::new().unwrap();
++        let mut waiting = epoll.clone();
++        let done = Arc::new(AtomicBool::new(false));
++        let seen = Arc::new(AtomicU64::new(0));
++        let (stop, count) = (done.clone(), seen.clone());
++        let waiter = std::thread::spawn(move || {
++            let mut ready = vec![EpollEvent::default(); 8];
++            while !stop.load(Ordering::Acquire) {
++                let n = waiting.wait(8, 10, &mut ready).unwrap();
++                count.fetch_add(n as u64, Ordering::AcqRel);
++            }
++        });
++        let began = Instant::now();
++        let mut deleted = 0u64;
++        while began.elapsed() < Duration::from_secs(3) {
++            let ev = create_event();
++            signal(ev);
++            let event = EpollEvent::new(EventSet::IN, ev as u64);
++            let before = seen.load(Ordering::Acquire);
++            epoll.ctl(ControlOperation::Add, ev, &event).unwrap();
++            // Left signaled, the watch is delivered and re-armed over and over
++            // once the waiter has it: only then is it deleted, a little later
++            // each time, so that the waiter is anywhere in its turn.
++            let added = Instant::now();
++            while seen.load(Ordering::Acquire) == before {
++                assert!(added.elapsed() < Duration::from_secs(10), "never delivered");
++                std::hint::spin_loop();
++            }
++            for _ in 0..deleted % 512 {
++                std::hint::spin_loop();
++            }
++            epoll
++                .ctl(ControlOperation::Delete, ev, &EpollEvent::default())
++                .unwrap();
++            close(ev);
++            deleted += 1;
++        }
++        done.store(true, Ordering::Release);
++        waiter.join().unwrap();
++        let seen = seen.load(Ordering::Acquire);
++        println!("{deleted} watches deleted under the waiter, {seen} events delivered");
++        assert!(deleted > 0 && seen >= deleted);
++    }
++
+     #[test]
+     fn test_clone_shares_state() {
+         let epoll = Epoll::new().unwrap();

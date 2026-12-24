@@ -1,0 +1,189 @@
+{
+  "spec": 1,
+  "id": "dev.pill.bitwarden",
+  "name": "Bitwarden",
+  "version": "0.2.1",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Passwords from your vault, one item at a time",
+  "about": "Reads one approved item, then the vault locks itself again.",
+  "tags": [
+    "passwords",
+    "secrets",
+    "vault",
+    "totp",
+    "logins",
+    "credentials",
+    "password-manager",
+    "two-factor"
+  ],
+  "setup_url": "https://bitwarden.com/help/personal-api-key/",
+  "setup_note": "Copy your personal API key (client_id and client_secret). On EU or self-hosted Bitwarden, also give your server address.",
+  "category": "security_privacy",
+  "tier": "open_source_cli",
+  "license": "GPL-3.0-only",
+  "upstream_repo": "https://github.com/bitwarden/clients",
+  "binary_name": "bw",
+  "install": {
+    "strategy": "github_release",
+    "version": "2026.11.2",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-oss-macos-arm64-2026.11.2.zip",
+      "darwin_x86_64": "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-oss-macos-2026.11.2.zip",
+      "linux_x86_64": "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-oss-linux-2026.11.2.zip",
+      "linux_arm64": "https://github.com/bitwarden/clients/releases/download/cli-v2026.11.2/bw-oss-linux-arm64-2026.11.2.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "477495a420fe11d8b04dae4738410488d32e4722d7b65eb5040a98e8dcd5f8e0",
+      "darwin_x86_64": "2297778036ae89b4f4c2e6e227a501c15a9683523e65f7299c6c60013e06a081",
+      "linux_x86_64": "c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88",
+      "linux_arm64": "77edb199cba34305152e1d145704d44d64e175870c67872a054ab4e041e48ebb"
+    },
+    "asset_pattern": "bw",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "bw",
+    "env_overrides": {
+      "BW_NOINTERACTION": "true"
+    },
+    "blocked_subcommands": [
+      [
+        "update"
+      ],
+      [
+        "serve"
+      ],
+      [
+        "config",
+        "server"
+      ],
+      [
+        "logout"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard",
+      "admin"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        ["status"],
+        ["sync"],
+        ["sdk-version"],
+        ["list", "folders"],
+        ["list", "my-folders"],
+        ["list", "collections"],
+        ["list", "shared-folders"],
+        ["list", "org-collections"],
+        ["list", "org-shared-folders"],
+        ["list", "org-members"],
+        ["list", "organizations"],
+        ["get", "folder"],
+        ["get", "my-folder"],
+        ["get", "collection"],
+        ["get", "shared-folder"],
+        ["get", "org-collection"],
+        ["get", "org-shared-folder"],
+        ["get", "organization"],
+        ["get", "template"],
+        ["get", "fingerprint"]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "config_dir_env": "BITWARDENCLI_APPDATA_DIR",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "session_vault",
+    "fields": [
+      {
+        "name": "server",
+        "label": "Server address",
+        "type": "url",
+        "placeholder": "https://vault.bitwarden.eu",
+        "hint": "Leave empty for bitwarden.com. On bitwarden.eu or your own server, give its address: agents cannot change it later.",
+        "required": false
+      },
+      {
+        "name": "client_id",
+        "label": "API key client_id",
+        "env": "BW_CLIENTID",
+        "placeholder": "user.xxxxxxxx-...",
+        "code": true,
+        "create_url": "https://bitwarden.com/help/personal-api-key/",
+        "create_label": "Copy your personal API key",
+        "create_note": "Under Account settings, Security, Keys, choose View API key."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "BW_CLIENTSECRET",
+        "label": "API key client_secret",
+        "create_url": "https://bitwarden.com/help/personal-api-key/"
+      }
+    ],
+    "login_args": [
+      "login",
+      "--apikey"
+    ],
+    "vault": {
+      "unlock_args": [
+        "unlock",
+        "--passwordenv",
+        "BW_PASSWORD",
+        "--raw"
+      ],
+      "session_env": "BW_SESSION",
+      "unlock_ttl_secs": 300
+    },
+    "test_args": [
+      "login",
+      "--check"
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Bitwarden: find vault items, read passwords and TOTP codes, create and edit items and Sends.",
+    "recommend_when": "Use when you need a login, password, TOTP code or secure note from the member's Bitwarden vault, or to create, edit or share items and Sends; the member unlocks the vault in Inbox for one item at a time. Not for infrastructure secrets or TLS certificates (OpenBao).",
+    "capability_tags": [
+      "passwords",
+      "secrets",
+      "totp",
+      "vault",
+      "sends",
+      "logins"
+    ],
+    "quick_examples": [
+      "bw list items --search github",
+      "bw get password github.com",
+      "bw get totp github.com",
+      "bw sync"
+    ],
+    "safety_notes": [
+      "Never print or paste a password or TOTP code into a chat: pass it straight to where it is needed.",
+      "Read-only runs `status`, `sync` and the names of folders, collections and organizations, and `list org-members` (each member's email and whether two-step login is on); it never reads an item or a Send.",
+      "`bw export` writes the whole vault, unencrypted unless asked otherwise: only when the member asks.",
+      "Deleting, editing or moving items changes the member's vault: confirm first. Blocked: `serve` (a local web server), `update`, `config server` and `logout` (they would redirect or drop the sign-in)."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "*.bitwarden.com",
+      "*.bitwarden.eu"
+    ]
+  },
+  "subcategory": "vaults_network"
+}

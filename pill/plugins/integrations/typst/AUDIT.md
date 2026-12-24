@@ -1,0 +1,64 @@
+# Typst — integration audit
+
+Audit record for the built-in `dev.pill.typst` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-13.
+
+## Upstream
+
+|  |  |
+|---|---|
+| Repository | https://github.com/typst/typst |
+| License (SPDX) | `Apache-2.0` |
+| Program | `typst` |
+| Pinned version | `0.15.1` (upstream release 2026-07-17) |
+| Why this version | Latest Typst release (`v0.15.1`). The manifest pins `0.15.1`, as `typst --version` reports it; the download URLs use the `v0.15.1` tag. |
+
+## Provenance and checksums
+
+Strategy `github_release`: Pill downloads the platform's file over HTTPS and refuses it unless its SHA-256 matches.
+
+| Platform | Artifact | SHA-256 |
+|---|---|---|
+| darwin_arm64 | [typst-aarch64-apple-darwin.tar.xz](https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz) | `48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a` |
+| darwin_x86_64 | [typst-x86_64-apple-darwin.tar.xz](https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-apple-darwin.tar.xz) | `7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa` |
+| linux_x86_64 | [typst-x86_64-unknown-linux-musl.tar.xz](https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz) | `a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c` |
+| linux_arm64 | [typst-aarch64-unknown-linux-musl.tar.xz](https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-unknown-linux-musl.tar.xz) | `5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee` |
+| windows_x86_64 | [typst-x86_64-pc-windows-msvc.zip](https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip) | `19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736` |
+
+- **Where each sum came from:** the release's own asset digest as GitHub publishes it (`digest: sha256:…` on each release asset of the upstream repository).
+- **Recomputed, not copied:** every artifact above was downloaded again in a clean cloud sandbox and its SHA-256 recomputed with `sha256sum`; all matched.
+- **Program inside the archive** (listed in the same sandbox):
+  - `darwin_arm64`: `typst-aarch64-apple-darwin/typst`
+  - `darwin_x86_64`: `typst-x86_64-apple-darwin/typst`
+  - `linux_x86_64`: `typst-x86_64-unknown-linux-musl/typst`
+  - `linux_arm64`: `typst-aarch64-unknown-linux-musl/typst`
+  - `windows_x86_64`: `typst-x86_64-pc-windows-msvc/typst.exe`
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+
+## Runtime
+
+- argv: `typst <caller arguments>` — no shell, `execution_locality: any_node`, `os_support`: macos, linux, windows.
+- `env_overrides`: none needed (see Telemetry); Pill's baseline still applies.
+- `blocked_subcommands`:
+  - `update`: Typst's self-update command (`typst update`), present in the official release builds.
+  - `watch`: runs until it is killed (it watches the input and recompiles), so a one-shot call never returns.
+  - `w`: the short alias of `watch`.
+
+## Telemetry, self-updates and listeners
+
+- Typst has no telemetry and no background update check. `typst update` ("Self update the Typst CLI", confirmed in `typst --help` of the pinned build) only runs when called, and it is blocked.
+- Scope: the pinned build was checksum-verified and its `--help`/`--version` run in the sandbox. Its source was not re-audited line by line, so the telemetry findings rest on the upstream source and documentation for this release.
+- No TLS-weakening variable (`NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONHTTPSVERIFY`, `*_INSECURE`, `*_CA_BUNDLE`, proxies) is set anywhere in the manifest.
+- No webhook or tunnel is declared: the manifest has no `triggers`, and `permissions.public_webhook` is absent. Listener subcommands are blocked where the tool has them (see Runtime).
+
+## Network, sign-in and profiles
+
+- `permissions.network`: `packages.typst.org`. Only to download `@preview/…` packages a document imports, each named with an exact version in the document.
+- `auth.flow: none`. Nothing to sign in to.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile. On Linux the package cache is the profile's own XDG cache folder. On macOS (`~/Library/Caches/typst`) and Windows (`%LOCALAPPDATA%\typst`) Typst uses the system cache folder, which every profile shares; it only holds downloaded `@preview` packages.
+
+## Validation
+
+Run in a clean cloud sandbox on a `git archive` of the commit that carries this file:
+- JSON Schema (python-jsonschema 4.23.0, Draft 2020-12): 0 errors against the branch schema and against the revised schema at `288b34b56`.
+- `IntegrationManifest::from_json` + `check(None, allow_built_in = true)` (`pill-plugin` crate): pass.
+- Runner `check_blocked_subcommands`: each of the 3 blocked entries refuses a matching call (also after a flag), and a normal call runs.

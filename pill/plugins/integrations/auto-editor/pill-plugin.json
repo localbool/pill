@@ -1,0 +1,157 @@
+{
+  "spec": 1,
+  "id": "dev.pill.auto-editor",
+  "name": "Auto-Editor",
+  "display_name": "Automatic Silence Cutter",
+  "aliases": [
+    "jump cut",
+    "dead air",
+    "silence removal"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Cuts silence and dead air out of video and audio",
+  "about": "Finds the quiet or still parts, cuts or speeds them up, and can hand the cut to Premiere, Resolve or Final Cut.",
+  "tags": [
+    "silence",
+    "dead-air",
+    "jump-cut",
+    "podcast",
+    "talking-head",
+    "timeline",
+    "premiere",
+    "resolve",
+    "final-cut",
+    "kdenlive",
+    "shotcut"
+  ],
+  "setup_url": "https://auto-editor.com/",
+  "setup_note": "Nothing to sign in to. Renders above 3200x1800 need an auto-editor license key, kept here if you have one.",
+  "category": "web_media_design",
+  "subcategory": "video_audio_images",
+  "tier": "open_source_cli",
+  "license": "GPL-2.0-or-later",
+  "upstream_repo": "https://github.com/WyattBlue/auto-editor",
+  "binary_name": "auto-editor",
+  "install": {
+    "strategy": "github_release",
+    "version": "31.12.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/WyattBlue/auto-editor/releases/download/31.12.0/auto-editor-macos-arm64",
+      "linux_x86_64": "https://github.com/WyattBlue/auto-editor/releases/download/31.12.0/auto-editor-linux-x86_64",
+      "linux_arm64": "https://github.com/WyattBlue/auto-editor/releases/download/31.12.0/auto-editor-linux-aarch64",
+      "windows_x86_64": "https://github.com/WyattBlue/auto-editor/releases/download/31.12.0/auto-editor-windows-x86_64.exe"
+    },
+    "sha256": {
+      "darwin_arm64": "371bb3877fc4c72551f36c4e7f839d0575176d152ee54971cf9802af25f41ff6",
+      "linux_x86_64": "4f90c8ab7da20a536de45dd6b813d07465317a85bf751aeeb477da445b088ce8",
+      "linux_arm64": "98f5b8c6729786eb8d15ef3c6ddd079a4bc0d60f55360161ed010a567533f611",
+      "windows_x86_64": "f4f63ff26b92b4d725195d333478dfdc3d76ea82eec8ec888ff3902cef9bb174"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "auto-editor",
+    "blocked_flags": [
+      {
+        "flag": "--yt-dlp-location"
+      },
+      {
+        "flag": "--yt-dlp-extras"
+      },
+      {
+        "flag": "--open"
+      },
+      {
+        "flag": "--license-key"
+      },
+      {
+        "flag": "--licence-key"
+      },
+      {
+        "flag": "-k"
+      }
+    ],
+    "blocked_arg_prefixes": [
+      "http://",
+      "https://",
+      ":mic"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "info"
+        ],
+        [
+          "levels"
+        ],
+        [
+          "subdump"
+        ],
+        [
+          "desc"
+        ]
+      ]
+    },
+    "block_coder_paths": true,
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "execution_locality": "any_node"
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none",
+    "secrets": [
+      {
+        "name": "license_key",
+        "env": "AE_PRIVATE_LK",
+        "label": "Auto-Editor license key (optional)",
+        "hint": "Only for renders above 3200x1800 or multi-source timelines; everything else works without one.",
+        "create_url": "https://auto-editor.com/",
+        "required": false
+      }
+    ]
+  },
+  "agent_hints": {
+    "summary_line": "Auto-Editor: cut or speed up silent or still parts; export the cut or a Premiere, Resolve or Final Cut timeline.",
+    "recommend_when": "Use to tighten talking-head video, podcasts or screen recordings: cut or speed up silence and still parts by threshold and margin, keep or cut ranges, add markers, export the cut or a Premiere, Resolve, Final Cut or Shotcut timeline. Not for general transcoding (FFmpeg).",
+    "capability_tags": [
+      "silence-removal",
+      "jump-cuts",
+      "podcast-editing",
+      "timeline-export",
+      "video-editing",
+      "audio-editing"
+    ],
+    "quick_examples": [
+      "auto-editor info clip.mp4 --json",
+      "auto-editor talk.mp4 --edit audio:threshold=0.04 --margin 0.2s --no-open -o talk_cut.mp4",
+      "auto-editor talk.mp4 --no-open --export premiere -o talk_cut.xml",
+      "auto-editor episode.wav --no-open --edit audio:threshold=0.03 -o episode_tight.wav"
+    ],
+    "safety_notes": [
+      "Always pass --no-open and an explicit -o next to the input: never overwrite the original recording.",
+      "Without a license key, renders above 3200x1800 are scaled down to fit and multi-source timelines are limited: say so before exporting 4K.",
+      "URL and :mic inputs are refused (they would run yt-dlp or record the microphone), as are --yt-dlp-location, --yt-dlp-extras, --open and the license-key flags. The -k rule also refuses the -exk shorthand: write --export-to-kdenlive.",
+      "Listen through the joins: a threshold that is too high clips the starts of words."
+    ]
+  },
+  "permissions": {
+    "network": []
+  }
+}

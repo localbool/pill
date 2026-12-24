@@ -1,0 +1,52 @@
+# Audit: Google Search Console (`dev.pill.google-search-console`)
+
+Audited 2026-12-18. The install, the server's start, its tool list and one call were run live in a clean cloud sandbox.
+
+| | |
+|---|---|
+| Server | `mcp-server-gsc` by GitHub user `ahonn`, an open-source Search Console MCP server |
+| Upstream | https://github.com/ahonn/mcp-server-gsc (not archived, last push 2026-11-24) |
+| License | `MIT` (the repository's `LICENSE`, `package.json` and the npm registry) |
+| Pinned | `mcp-server-gsc` `0.4.0` from npm, the newest release (git tag `v0.4.0`, commit `e167b6364c78bc934d64e4e9beb72a940698b299`; npm integrity `sha512-TS+WZWgJ32eNeko1O/7yzsRntQQ3Ai1nGns7BcLwjYEKVWKdUS4SNrNKIU8RRsR25chhmXoGu9DAaI4eyx/9Ag==`, sole maintainer `ahonn`) |
+| Install | `npm install --ignore-scripts --save-exact mcp-server-gsc@0.4.0`: no install scripts run (its only lifecycle script, `prepare`, is one npm runs for git checkouts, not registry installs) |
+| Mode | `stdio_mcp`, provenance `open_source_mcp` |
+| Levels | `read_only` only |
+
+## Why this server
+
+Google publishes no Search Console MCP server. Two maintained, permissively licensed ones were compared:
+
+- **`AminForou/mcp-gsc`** (MIT, PyPI `mcp-search-console` `0.6.0`, the most widely used). Clean code, read-only scope by default, writes behind `GSC_ALLOW_WRITE` and `GSC_ALLOW_DESTRUCTIVE`. But none of its 23 tools carries MCP tool annotations. Pill lists only tools annotated `readOnlyHint: true` on a Read-only grant, so a Read-only profile would see no tools at all. Its `reauthenticate` tool also starts a browser sign-in on the machine.
+- **`ahonn/mcp-server-gsc`** (MIT, npm). Every tool is annotated, write tools aren't even listed unless `GSC_ALLOW_WRITE` is `true`, and a service account key is read from `GOOGLE_APPLICATION_CREDENTIALS` directly. This is the one shipped.
+
+## What runs
+
+`mcp-server-gsc` with no arguments speaks MCP over stdio (`dist/index.js`, `StdioServerTransport`). It listens on nothing. Its only other entry is `mcp-server-gsc auth login`, a browser sign-in that writes a token file. `blocked_subcommands` refuses `auth`. The package also holds a hosted variant (`src/remote.ts`, a Cloudflare Worker) that the installed program never runs.
+
+Live, with the pinned version installed exactly as above:
+
+- `initialize` answered `serverInfo` `mcp-server-gsc` `0.4.0`, protocol `2025-06-18`.
+- `tools/list` (the shipped setting, `GSC_ALLOW_WRITE` `false`) returned 15 tools, every one `readOnlyHint: true`: `list_sites`, `search_analytics`, `detect_quick_wins`, `compare_periods`, `detect_traffic_drops`, `detect_content_decay`, `find_cannibalization`, `find_ctr_opportunities`, `brand_split`, `diagnose_site`, `multi_site_overview`, `index_inspect`, `batch_url_inspect`, `list_sitemaps`, `get_sitemap`.
+- With `GSC_ALLOW_WRITE` `true`, only as a check, it listed 19: the four more are `submit_sitemap`, `add_site` (`readOnlyHint: false`) and `delete_sitemap`, `delete_site` (`destructiveHint: true`). The server also refuses a write tool's call when writes are off (`src/server.ts`).
+- `tools/call` `list_sites` with a well-formed but unregistered service account key returned Google's own `invalid_grant` from `https://www.googleapis.com/oauth2/v4/token` as an `isError` result. The key reached Google's token service, and the error reached the caller. `auth.test_mcp_tool` runs this same call after sign-in.
+
+## Read-only, held three ways
+
+1. **Write tools are never listed or run.** `env_overrides` pins `GSC_ALLOW_WRITE` to `false`.
+2. **The key asks only for `https://www.googleapis.com/auth/webmasters.readonly`.** Upstream asks for `webmasters` only when writes are on (`src/search-console.ts`).
+3. **The member adds the service account as a Restricted user** (`setup_steps`). That role can view data but can't change a property.
+
+`capability_tiers` is `["read_only"]`.
+
+## Sign-in
+
+`api_key_guided` with one `file` secret, a Google Cloud service account's JSON key, given as `GOOGLE_APPLICATION_CREDENTIALS`. It is kept sealed and written to a private file only while the server runs, as for Firebase. With that variable set the server never reads its own saved-login file. Profiles are isolated (`xdg_env`).
+
+## Network and data
+
+- `searchconsole.googleapis.com` and `www.googleapis.com` (the Search Console APIs, and the token endpoint the library uses), and `oauth2.googleapis.com`. The installed `dist` names no other API host. The only other addresses in it are documentation links and example URLs.
+- No telemetry, no update check, no triggers, no listener, no webhooks.
+
+## Re-audit
+
+On a new release: re-read `src/index.ts` (entry points and subcommands), `src/server.ts` and `src/tools.ts` (the write gate and annotations) and `src/search-console.ts` (scopes); re-run the install with `--ignore-scripts` and `tools/list` with writes off and on.

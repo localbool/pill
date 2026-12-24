@@ -1,0 +1,36 @@
+{
+  "spec": 2,
+  "template_id": "accounting.reconcile",
+  "template_version": "1.0.0",
+  "niche": "accounting",
+  "title": "Reconcile",
+  "icon": "layers",
+  "scope": "project",
+  "layout": "full",
+  "kit": 2,
+  "contracts": [
+    {
+      "slot": "ledger",
+      "contract": "accounting.ledger@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "statement",
+      "contract": "storage.table@1",
+      "mode": "read_only",
+      "optional": false,
+      "fallback": "project_store"
+    },
+    {
+      "slot": "matches",
+      "contract": "storage.table@1",
+      "mode": "read_write",
+      "optional": false,
+      "fallback": "project_store"
+    }
+  ],
+  "workflow_id": "accounting.bank_reconciliation",
+  "summary": "A statement beside the books per account: split, combine and exclude with exact remainders, never reusing an entry. Draft allocations only."
+}

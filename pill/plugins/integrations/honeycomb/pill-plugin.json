@@ -1,0 +1,99 @@
+{
+  "spec": 1,
+  "id": "dev.pill.honeycomb",
+  "name": "Honeycomb",
+  "aliases": ["Honeycomb.io"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Traces, events, SLOs and the queries behind them",
+  "about": "Queries traces and events to find what slow or erroring calls have in common.",
+  "tags": ["observability", "traces", "tracing", "events", "queries", "monitoring", "slos", "triggers", "boards", "latency", "opentelemetry", "honeycomb"],
+  "setup_url": "https://docs.honeycomb.io/integrations/mcp/",
+  "setup_note": "Pick the region your Honeycomb team is in, then sign in with your Honeycomb account when asked; pill keeps the tokens.",
+  "setup_steps": [
+    {
+      "text": "Pick your Honeycomb region: US (ui.honeycomb.io) or EU (ui.eu1.honeycomb.io)."
+    },
+    {
+      "text": "Press Connect and sign in to Honeycomb in the browser."
+    },
+    {
+      "text": "Approve the access Honeycomb asks for. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Honeycomb runs this server itself. The queries an agent runs and what they return are sent to and from Honeycomb, as from Honeycomb's own app."
+    }
+  ],
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.{region.domain}/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Honeycomb team is kept: the address you sign in to Honeycomb at.",
+        "options": [
+          {
+            "value": "us",
+            "label": "US (ui.honeycomb.io)",
+            "vars": {
+              "domain": "honeycomb.io"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "EU (ui.eu1.honeycomb.io)",
+            "vars": {
+              "domain": "eu1.honeycomb.io"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": ["mcp:read"],
+        "standard": ["mcp:read", "mcp:write"]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Honeycomb (hosted): query traces and events, read SLOs, triggers and boards across environments and datasets.",
+    "recommend_when": "Use to investigate services on Honeycomb: run queries over traces and events, find what slow or erroring calls share, and read SLOs, triggers and boards. Not for Datadog, New Relic or Sentry.",
+    "capability_tags": ["traces", "events", "queries", "slos", "triggers", "boards", "latency"],
+    "quick_examples": ["List environments and datasets, then the columns of one dataset before writing a query", "Run a query for the slowest requests in the last hour, grouped by endpoint", "Read the SLOs and triggers that are burning or firing"],
+    "safety_notes": ["Closed-source hosted server: the queries agents run and what they return go to and from Honeycomb.", "Creating or changing triggers, SLOs or boards changes who is alerted: confirm with the member first.", "Each profile connects to one region; a team in the other region needs a profile of its own."]
+  },
+  "permissions": {
+    "network": ["mcp.honeycomb.io", "mcp.eu1.honeycomb.io", "ui.honeycomb.io", "ui.eu1.honeycomb.io"]
+  }
+}

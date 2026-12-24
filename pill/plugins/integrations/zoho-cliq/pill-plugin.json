@@ -1,0 +1,350 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zoho-cliq",
+  "name": "Zoho Cliq",
+  "aliases": [
+    "Zoho",
+    "Cliq"
+  ],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Team chats, channels and messages",
+  "about": "Reads your chats and channels in any Zoho data center; at Standard, each message you send waits for your approval.",
+  "tags": [
+    "chat",
+    "messaging",
+    "channels",
+    "team",
+    "zoho",
+    "team-chat",
+    "cliq",
+    "read-only",
+    "polling"
+  ],
+  "setup_url": "https://www.zoho.com/cliq/help/restapi/v2/",
+  "setup_note": "Pick your Zoho data center, create a Server-based Application in Zoho's API Console with Pill's redirect URI, then paste its Client ID and secret.",
+  "setup_steps": [
+    { "text": "Open Zoho's API Console, click Add Client, and choose Server-based Applications." },
+    {
+      "text": "Create the client with this redirect URI:",
+      "copy": "{redirect_uri}"
+    },
+    { "text": "Paste its Client ID and Client secret below, then click Continue to Zoho Cliq." }
+  ],
+  "tips": [
+    {
+      "title": "Read-only is held by Zoho",
+      "text": "Read-only asks Zoho for reading scopes alone, so Zoho itself refuses a send. Standard adds sending, editing and sharing files, each sent only after you approve it."
+    },
+    {
+      "title": "New messages every 30 seconds",
+      "text": "Routines can start on a new message: Pill asks Zoho Cliq for what changed every 30 seconds. Nothing listens for Zoho to call in."
+    },
+    {
+      "title": "Pick your data center",
+      "text": "Each profile reaches the one Zoho data center you pick, so an account in another data center needs a profile of its own."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "messaging",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill",
+  "binary_name": "pill-zoho-cliq",
+  "install": {
+    "strategy": "system_binary",
+    "package_spec": "pill-zoho-cliq",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-zoho-cliq",
+    "blocked_subcommands": [
+      [
+        "watch"
+      ],
+      [
+        "help"
+      ]
+    ],
+    "os_support": [
+      "macos",
+      "linux"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ],
+    "tier_subcommands": {
+      "read_only": [
+        [
+          "chats"
+        ],
+        [
+          "channels"
+        ],
+        [
+          "read"
+        ],
+        [
+          "find"
+        ],
+        [
+          "user"
+        ],
+        [
+          "download"
+        ],
+        [
+          "new"
+        ],
+        [
+          "check"
+        ]
+      ]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "oauth_pkce",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Data center",
+        "type": "select",
+        "default": "us",
+        "env": "ZOHO_CLIQ_DC",
+        "hint": "The domain you sign in to Zoho at.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States (zoho.com)",
+            "vars": {
+              "domain": "zoho.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe (zoho.eu)",
+            "vars": {
+              "domain": "zoho.eu"
+            }
+          },
+          {
+            "value": "in",
+            "label": "India (zoho.in)",
+            "vars": {
+              "domain": "zoho.in"
+            }
+          },
+          {
+            "value": "au",
+            "label": "Australia (zoho.com.au)",
+            "vars": {
+              "domain": "zoho.com.au"
+            }
+          },
+          {
+            "value": "ca",
+            "label": "Canada (zohocloud.ca)",
+            "vars": {
+              "domain": "zohocloud.ca"
+            }
+          },
+          {
+            "value": "sa",
+            "label": "Saudi Arabia (zoho.sa)",
+            "vars": {
+              "domain": "zoho.sa"
+            }
+          },
+          {
+            "value": "jp",
+            "label": "Japan (zoho.jp)",
+            "vars": {
+              "domain": "zoho.jp"
+            }
+          },
+          {
+            "value": "ae",
+            "label": "United Arab Emirates (zoho.ae)",
+            "vars": {
+              "domain": "zoho.ae"
+            }
+          },
+          {
+            "value": "uk",
+            "label": "United Kingdom (zoho.uk)",
+            "vars": {
+              "domain": "zoho.uk"
+            }
+          }
+        ]
+      },
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "placeholder": "1000.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "pattern": "^1000\\.[A-Z0-9]{20,40}$",
+        "create_url": "https://api-console.{region.domain}/",
+        "create_label": "Create a Zoho OAuth client"
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "ZOHO_CLIQ_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://api-console.{region.domain}/"
+      }
+    ],
+    "oauth": {
+      "authorize_url": "https://accounts.{region.domain}/oauth/v2/auth",
+      "token_url": "https://accounts.{region.domain}/oauth/v2/token",
+      "revoke_url": "https://accounts.{region.domain}/oauth/v2/token/revoke",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "scopes": {
+        "read_only": [
+          "ZohoCliq.Chats.READ",
+          "ZohoCliq.Channels.READ",
+          "ZohoCliq.Messages.READ",
+          "ZohoCliq.Users.READ",
+          "ZohoCliq.Attachments.READ"
+        ],
+        "standard": [
+          "ZohoCliq.Chats.READ",
+          "ZohoCliq.Channels.READ",
+          "ZohoCliq.Messages.READ",
+          "ZohoCliq.Users.READ",
+          "ZohoCliq.Attachments.READ",
+          "ZohoCliq.Messages.CREATE",
+          "ZohoCliq.Messages.UPDATE",
+          "ZohoCliq.Attachments.CREATE",
+          "ZohoCliq.Webhooks.CREATE"
+        ]
+      },
+      "scope_delimiter": ",",
+      "extra_params": {
+        "access_type": "offline",
+        "prompt": "consent"
+      },
+      "token_env": "ZOHO_CLIQ_ACCESS_TOKEN"
+    },
+    "test_args": [
+      "check"
+    ]
+  },
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "messages.new",
+      "name": "New message",
+      "description": "A new message in a chat or channel you are in.",
+      "command_args": [
+        "new",
+        "--since",
+        "{cursor}",
+        "--json"
+      ],
+      "poll_interval_secs": 30,
+      "cursor_field": "time",
+      "dedupe_key": "id",
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "id",
+          "time",
+          "chat_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "time": {
+            "type": "integer"
+          },
+          "chat_id": {
+            "type": "string"
+          },
+          "chat_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "sender_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sender_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {}
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
+  "agent_hints": {
+    "summary_line": "Zoho Cliq: read and search chats and channels; send, edit and share files as the member at Standard.",
+    "recommend_when": "Use for the team's Zoho Cliq chat: list chats and channels, read and search messages, and send messages as the member after they approve each send. Not for Slack.",
+    "capability_tags": [
+      "chat",
+      "channels",
+      "messages",
+      "team",
+      "search",
+      "send"
+    ],
+    "quick_examples": [
+      "pill-zoho-cliq chats --limit 20",
+      "pill-zoho-cliq read <CHAT_ID> --limit 50",
+      "pill-zoho-cliq find \"invoice\"",
+      "pill-zoho-cliq new --since <ms>",
+      "pill-zoho-cliq send <CHAT_ID> \"text\""
+    ],
+    "safety_notes": [
+      "send, edit and upload post as the member in their Zoho Cliq workspace: show the exact text and the chat first.",
+      "Each profile reaches one Zoho data center, the one picked at sign-in: an account in another data center needs a profile of its own.",
+      "Read-only signs in with Zoho's reading scopes alone: Zoho itself refuses a send.",
+      "download writes a new file only, never over one that is there."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "cliq.zoho.com",
+      "cliq.zoho.eu",
+      "cliq.zoho.in",
+      "cliq.zoho.com.au",
+      "cliq.zohocloud.ca",
+      "cliq.zoho.sa",
+      "cliq.zoho.jp",
+      "cliq.zoho.ae",
+      "cliq.zoho.uk"
+    ]
+  }
+}

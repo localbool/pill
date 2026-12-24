@@ -1,0 +1,917 @@
+// Static checks for the App Store and Google Play hardening (waves/active #25929), read from the files themselves.
+//
+//   - iOS bridge guard (A7): `MainViewController` puts `BridgeMessageGuard` in front of Capacitor's "bridge" script
+//     message handler before the page loads, and the guard asks `BridgeFrameGuard.allows` (main frame, app origin)
+//     before passing anything on. The installed `@capacitor/ios` must still register that handler once, under
+//     "bridge", on the delegation handler's content controller, and expose the handler publicly: if a later Capacitor
+//     registers it anywhere else, the guard would no longer stand in front of it, and this test fails.
+//   - iOS permissions (A11, B2): no speech recognition, local networking only (never arbitrary loads), and the usage
+//     strings App Review reads.
+//   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
+//     pages through the preprocessing script, Pill offering the waiting share when it comes to the front; the
+//     relay's anonymous analytics in the privacy manifest; standard encryption only.
+//   - Android (A1, A12, B4): the advertising id stripped, the optional hardware features declared, R8 keep rules for
+//     the classes the manifest and Capacitor reach by name, and the build script's App Bundle and 16 KB checks.
+//   - Store builds: `build-ios-ipa.sh` is run for real against stand-ins for Xcode's tools (`iosBuild`), and what it
+//     passes them is checked: the ad hoc default, App Store export and upload, versions, the API key, manual signing,
+//     and that a build without the App Group on all four bundles is never uploaded or kept. Android's version
+//     overrides are read from the Gradle file.
+//
+// Swift is read with comments and string text blanked out (`swiftCode`), so a commented-out line never passes.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { swiftCode } from "./swift-source.mjs";
+import { atsProblems } from "./transport-rules.mjs";
+
+const MOBILE = resolve(import.meta.dirname, "..");
+const read = (rel) => readFileSync(join(MOBILE, rel), "utf8");
+const CAPACITOR_IOS = join(MOBILE, "node_modules/@capacitor/ios");
+
+/** The `{ … }` body after the first match of `decl` in blanked code (from just after `{` to its `}`), or null. */
+export function bodyAfter(code, decl) {
+  const m = decl.exec(code);
+  if (!m) return null;
+  const open = code.indexOf("{", m.index + m[0].length);
+  if (open === -1) return null;
+  let depth = 0;
+  for (let j = open; j < code.length; j++) {
+    if (code[j] === "{") depth++;
+    else if (code[j] === "}" && --depth === 0) return code.slice(open + 1, j);
+  }
+  return null;
+}
+
+/** What is wrong with the app's bridge guard: an empty list when it is installed first and checks before forwarding. */
+export function bridgeGuardProblems(src) {
+  const code = swiftCode(src);
+  const problems = [];
+
+  const didLoad = bodyAfter(code, /\boverride\s+func\s+capacitorDidLoad\s*\(\s*\)/);
+  if (didLoad === null) return ["no override of capacitorDidLoad()"];
+  const sup = didLoad.search(/\bsuper\s*\.\s*capacitorDidLoad\s*\(\s*\)/);
+  const install = didLoad.search(/(^|[^.\w])guardBridgeMessages\s*\(\s*\)/);
+  const register = didLoad.search(/\bregisterPluginInstance\s*\(/);
+  if (install === -1) problems.push("capacitorDidLoad() does not call guardBridgeMessages()");
+  else {
+    if (sup === -1 || install < sup) problems.push("guardBridgeMessages() runs before super.capacitorDidLoad() creates the bridge");
+    if (register !== -1 && register < install) problems.push("guardBridgeMessages() runs after PillNative is registered");
+  }
+
+  const guardFn = bodyAfter(code, /\bfunc\s+guardBridgeMessages\s*\(\s*\)/);
+  if (guardFn === null) problems.push("no func guardBridgeMessages()");
+  else {
+    if (!/\bwebViewDelegationHandler\b/.test(guardFn)) problems.push("guardBridgeMessages() does not take Capacitor's webViewDelegationHandler");
+    const remove = guardFn.search(/\.removeScriptMessageHandler\s*\(\s*forName\s*:\s*name\s*\)/);
+    const add = guardFn.search(/\.add\s*\(\s*BridgeMessageGuard\s*\(/);
+    if (remove === -1) problems.push("guardBridgeMessages() does not remove Capacitor's handler");
+    if (add === -1) problems.push("guardBridgeMessages() does not add BridgeMessageGuard");
+    if (remove !== -1 && add !== -1 && add < remove) problems.push("BridgeMessageGuard is added before Capacitor's handler is removed");
+    if (!/\bname\s*=\s*BridgeFrameGuard\s*\.\s*handlerName\b/.test(guardFn)) problems.push("guardBridgeMessages() does not use BridgeFrameGuard.handlerName");
+  }
+
+  const handler = bodyAfter(code, /\bclass\s+BridgeMessageGuard\b[^{]*\bWKScriptMessageHandler\b/);
+  if (handler === null) problems.push("no BridgeMessageGuard: WKScriptMessageHandler");
+  else {
+    if (!/\bweak\s+var\s+forward\b/.test(handler)) problems.push("BridgeMessageGuard holds Capacitor's handler strongly");
+    const receive = bodyAfter(handler, /\bfunc\s+userContentController\s*\([^)]*didReceive\s+message\s*:\s*WKScriptMessage\s*\)/);
+    if (receive === null) problems.push("BridgeMessageGuard has no userContentController(_:didReceive:)");
+    else {
+      const check = receive.search(/\bguard\s+BridgeFrameGuard\s*\.\s*allows\s*\(/);
+      const forward = receive.search(/\bforward\s*\??\s*\.\s*userContentController\s*\(/);
+      if (check === -1) problems.push("BridgeMessageGuard does not guard on BridgeFrameGuard.allows");
+      if (!/\bisMainFrame\s*:\s*frame\s*\.\s*isMainFrame\b/.test(receive)) problems.push("BridgeMessageGuard does not pass the frame's isMainFrame");
+      if (!/\bsecurityOrigin\b/.test(receive)) problems.push("BridgeMessageGuard does not read the frame's securityOrigin");
+      if (forward === -1) problems.push("BridgeMessageGuard never forwards to Capacitor");
+      if (check !== -1 && forward !== -1 && forward < check) problems.push("BridgeMessageGuard forwards before it checks");
+      if ((receive.match(/\bforward\s*\??\s*\.\s*userContentController\s*\(/g) ?? []).length > 1) problems.push("BridgeMessageGuard forwards on more than one path");
+    }
+  }
+  return problems;
+}
+
+/** Every Swift source under the installed `@capacitor/ios`, by file name (path kept for messages). */
+function capacitorSources() {
+  assert.ok(existsSync(CAPACITOR_IOS), `${CAPACITOR_IOS} is missing: run npm ci in pill/mobile first`);
+  const found = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (name === "node_modules") continue;
+      if (statSync(p).isDirectory()) walk(p);
+      else if (name.endsWith(".swift")) found.push({ name, path: p, src: readFileSync(p, "utf8") });
+    }
+  };
+  walk(CAPACITOR_IOS);
+  return found;
+}
+
+/** What is wrong with Capacitor for the guard: an empty list when its one script message handler is where the guard
+ *  replaces it. `files` is `[{ name, path, src }]`. */
+export function capacitorHandlerProblems(files) {
+  const problems = [];
+  const adds = [];
+  for (const f of files) {
+    const code = swiftCode(f.src);
+    // `add(_:name:)`, `add(_:contentWorld:name:)` and `addScriptMessageHandler(_:contentWorld:name:)`, any handler.
+    for (const m of code.matchAll(/\.\s*add\s*\(\s*[\w.]+\s*,\s*(contentWorld\s*:[^,]*,\s*)?name\s*:|\baddScriptMessageHandler\s*\(/g)) adds.push(f.name);
+  }
+  if (adds.length !== 1) problems.push(`expected Capacitor to add one script message handler, found ${adds.length}: ${adds.join(", ")}`);
+  const delegation = files.find((f) => f.name === "WebViewDelegationHandler.swift");
+  if (!delegation) return [...problems, "no WebViewDelegationHandler.swift"];
+  if (!/\bprivate\s+let\s+handlerName\s*=\s*"bridge"/.test(delegation.src)) problems.push('WebViewDelegationHandler no longer names its handler "bridge"');
+  const init = bodyAfter(swiftCode(delegation.src), /\binit\s*\(\s*\)/);
+  if (!init || !/\bcontentController\s*\.\s*add\s*\(\s*self\s*,\s*name\s*:\s*handlerName\s*\)/.test(init)) problems.push("WebViewDelegationHandler no longer adds itself to contentController in init()");
+  if (!/\bopen\s+fileprivate\s*\(\s*set\s*\)\s+var\s+contentController\b/.test(swiftCode(delegation.src))) problems.push("WebViewDelegationHandler.contentController is no longer readable");
+  const bridge = files.find((f) => f.name === "CapacitorBridge.swift");
+  if (!bridge || !/\bpublic\s+(private\s*\(\s*set\s*\)\s+)?var\s+webViewDelegationHandler\s*:\s*WebViewDelegationHandler\b/.test(swiftCode(bridge.src))) problems.push("CapacitorBridge.webViewDelegationHandler is no longer public");
+  const controller = files.find((f) => f.name === "CAPBridgeViewController.swift");
+  const loadView = controller && bodyAfter(swiftCode(controller.src), /\bfunc\s+loadView\s*\(\s*\)/);
+  if (!loadView || !/\bcapacitorDidLoad\s*\(\s*\)/.test(loadView)) problems.push("CAPBridgeViewController.loadView() no longer calls capacitorDidLoad() (the guard would come too late)");
+  return problems;
+}
+
+/** The value after `<key>name</key>` in a plist: the raw element text, or undefined when the key is absent. */
+export function plistValue(xml, name) {
+  const m = new RegExp(String.raw`<key>${name}</key>\s*(<string>([^<]*)</string>|<true/>|<false/>|<dict>[\s\S]*?</dict>)`).exec(xml);
+  if (!m) return undefined;
+  return m[2] ?? m[1];
+}
+
+// The checks themselves.
+
+const GUARD = `final class MainViewController: CAPBridgeViewController {
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        guardBridgeMessages()
+        bridge?.registerPluginInstance(PillNativePlugin())
+    }
+    private func guardBridgeMessages() {
+        let name = BridgeFrameGuard.handlerName
+        let handler = capacitor.webViewDelegationHandler
+        handler.contentController.removeScriptMessageHandler(forName: name)
+        handler.contentController.add(BridgeMessageGuard(forward: handler, appOrigins: origins), name: name)
+    }
+}
+final class BridgeMessageGuard: NSObject, WKScriptMessageHandler {
+    private weak var forward: WKScriptMessageHandler?
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let frame = message.frameInfo
+        let origin = frame.securityOrigin
+        guard BridgeFrameGuard.allows(isMainFrame: frame.isMainFrame, scheme: origin.protocol, host: origin.host, port: origin.port, appOrigins: appOrigins) else { return }
+        forward?.userContentController(userContentController, didReceive: message)
+    }
+}`;
+
+test("the bridge guard check passes a sound guard and refuses each way it can be lost", () => {
+  assert.deepEqual(bridgeGuardProblems(GUARD), []);
+  const fails = (src, re) => assert.ok(bridgeGuardProblems(src).some((p) => re.test(p)), `${re} for:\n${src}\n${bridgeGuardProblems(src).join("\n")}`);
+  fails(GUARD.replace("        guardBridgeMessages()\n", "        // guardBridgeMessages()\n"), /does not call guardBridgeMessages/);
+  fails(GUARD.replace("        super.capacitorDidLoad()\n        guardBridgeMessages()", "        guardBridgeMessages()\n        super.capacitorDidLoad()"), /before super/);
+  fails(GUARD.replace("        guardBridgeMessages()\n        bridge?.registerPluginInstance(PillNativePlugin())", "        bridge?.registerPluginInstance(PillNativePlugin())\n        guardBridgeMessages()"), /after PillNative/);
+  fails(GUARD.replace("handler.contentController.removeScriptMessageHandler(forName: name)", ""), /does not remove/);
+  fails(GUARD.replace("BridgeMessageGuard(forward", "Other(forward"), /does not add BridgeMessageGuard/);
+  fails(GUARD.replace("guard BridgeFrameGuard.allows", "_ = BridgeFrameGuard.allows"), /does not guard/);
+  fails(GUARD.replace("isMainFrame: frame.isMainFrame", "isMainFrame: true"), /isMainFrame/);
+  fails(GUARD.replace("private weak var forward", "private var forward"), /strongly/);
+  fails(GUARD.replace("        guard BridgeFrameGuard", "        forward?.userContentController(userContentController, didReceive: message)\n        guard BridgeFrameGuard"), /forwards before it checks|more than one path/);
+  fails(GUARD.replace("guard BridgeFrameGuard.allows(", "/* guard BridgeFrameGuard.allows( */ ("), /does not guard/);
+});
+
+test("the Capacitor check finds the one handler where the guard replaces it", () => {
+  const delegation = { name: "WebViewDelegationHandler.swift", path: "d", src: `open class WebViewDelegationHandler: NSObject {
+    open fileprivate(set) var contentController = WKUserContentController()
+    private let handlerName = "bridge"
+    override public init() {
+        super.init()
+        contentController.add(self, name: handlerName)
+    }
+}` };
+  const bridge = { name: "CapacitorBridge.swift", path: "b", src: "public private(set) var webViewDelegationHandler: WebViewDelegationHandler" };
+  const controller = { name: "CAPBridgeViewController.swift", path: "c", src: "override public final func loadView() {\n    capacitorDidLoad()\n}" };
+  assert.deepEqual(capacitorHandlerProblems([delegation, bridge, controller]), []);
+  const another = { name: "Other.swift", path: "o", src: "webView.configuration.userContentController.add(self, name: \"x\")" };
+  assert.match(capacitorHandlerProblems([delegation, bridge, controller, another])[0], /found 2/);
+  const renamed = { ...delegation, src: delegation.src.replace('"bridge"', '"capacitor"') };
+  assert.ok(capacitorHandlerProblems([renamed, bridge, controller]).some((p) => /"bridge"/.test(p)));
+  const hidden = { ...bridge, src: "var webViewDelegationHandler: WebViewDelegationHandler" };
+  assert.ok(capacitorHandlerProblems([delegation, hidden, controller]).some((p) => /no longer public/.test(p)));
+});
+
+test("MainViewController guards the bridge before the page loads", () => {
+  assert.deepEqual(bridgeGuardProblems(read("ios/App/App/MainViewController.swift")), []);
+});
+
+test("@capacitor/ios still registers its one bridge handler where the guard replaces it", () => {
+  assert.deepEqual(capacitorHandlerProblems(capacitorSources()), []);
+});
+
+test("iOS asks for no speech recognition and dictates through the microphone only", () => {
+  const plist = read("ios/App/App/Info.plist");
+  assert.equal(plistValue(plist, "NSSpeechRecognitionUsageDescription"), undefined);
+  assert.equal(plistValue(plist, "NSMicrophoneUsageDescription"), "Pill uses the microphone when you dictate a message to your Hub.");
+  const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
+  assert.doesNotMatch(plugin, /\bimport\s+Speech\b/);
+  assert.doesNotMatch(plugin, /\bSFSpeech\w*/);
+  // The method the web client calls stays, microphone only, as on Android.
+  assert.match(plugin, /\bfunc\s+voiceRequestPermission\s*\(/);
+});
+
+test("iOS allows local networking and plain http to the tailnet only, never arbitrary loads, and says why it asks", () => {
+  const plist = read("ios/App/App/Info.plist");
+  const ats = plistValue(plist, "NSAppTransportSecurity");
+  assert.ok(ats, "no NSAppTransportSecurity");
+  assert.equal(plistValue(ats, "NSAllowsLocalNetworking"), "<true/>");
+  assert.deepEqual(atsProblems(plist), []);
+  // A plist that loosens more than that is caught.
+  assert.notDeepEqual(atsProblems(plist.replace("<key>NSAllowsLocalNetworking</key>", "<key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsLocalNetworking</key>")), []);
+  assert.notDeepEqual(atsProblems(plist.replace("100.64.0.0/10", "0.0.0.0/0")), []);
+  assert.equal(plistValue(plist, "NSLocalNetworkUsageDescription"), "Pill uses the local network to connect directly to your Hub on the same Wi-Fi.");
+  assert.equal(plistValue(plist, "NSPhotoLibraryAddUsageDescription"), "Pill saves images you choose to your photo library.");
+  assert.equal(plistValue(plist, "NSCameraUsageDescription"), "Pill uses the camera to scan pairing codes and attach photos.");
+});
+
+test("the QR scanner keeps its preview upright in every orientation", () => {
+  const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
+  const scanner = bodyAfter(plugin, /\bclass\s+QRScannerViewController\b/);
+  assert.ok(scanner);
+  assert.match(scanner, /\bAVCaptureDevice\s*\.\s*RotationCoordinator\s*\(/);
+  // The angle the coordinator starts at is applied too, not only later changes.
+  assert.match(scanner, /observe\s*\(\s*\\\.videoRotationAngleForHorizonLevelPreview\s*,\s*options\s*:\s*\[\s*\.initial\s*,\s*\.new\s*\]/);
+  assert.match(scanner, /\.videoRotationAngle\s*=/);
+  assert.match(scanner, /\.videoOrientation\s*=/);
+  assert.match(bodyAfter(scanner, /\bfunc\s+viewDidLayoutSubviews\s*\(\s*\)/) ?? "", /\bapplyRotation\s*\(\s*\)/);
+  assert.match(bodyAfter(scanner, /\bfunc\s+viewWillTransition\s*\(/) ?? "", /\bapplyRotation\s*\(\s*\)/);
+});
+
+test("a dismiss in the notification service never relies on empty content", () => {
+  const code = swiftCode(read("ios/PillNotificationService/NotificationService.swift"));
+  const dismiss = bodyAfter(code, /\bfunc\s+dismiss\s*\(/);
+  assert.ok(dismiss);
+  assert.match(dismiss, /\bPushPresentation\s*\.\s*dismissArrivedAsAlert\s*\(/);
+  assert.doesNotMatch(dismiss, /\bUNMutableNotificationContent\s*\(\s*\)/);
+});
+
+test("Android strips the advertising id and declares optional hardware", () => {
+  const manifest = read("android/app/src/main/AndroidManifest.xml");
+  assert.match(manifest, /xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
+  assert.match(manifest, /<uses-permission\s+android:name="com\.google\.android\.gms\.permission\.AD_ID"\s+tools:node="remove"\s*\/>/);
+  for (const feature of ["android.hardware.camera", "android.hardware.camera.autofocus", "android.hardware.microphone"]) {
+    const re = new RegExp(String.raw`<uses-feature\s+android:name="${feature.replaceAll(".", "\\.")}"\s+android:required="false"\s*/>`);
+    assert.match(manifest, re, feature);
+  }
+});
+
+test("R8 keeps what the manifest and Capacitor reach by name", () => {
+  const rules = read("android/app/proguard-rules.pro")
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("#"))
+    .join("\n");
+  for (const cls of ["SyncWorker", "PillFirebaseMessagingService", "QuickApproveReceiver", "PillNativePlugin", "share.ShareTargetActivity"]) {
+    assert.match(rules, new RegExp(String.raw`-keep[^\n]*\bdev\.pill\.app\.${cls}\b`), cls);
+  }
+  assert.match(rules, /-keep[^\n]*com\.google\.crypto\.tink\./);
+  assert.match(rules, /-keep[^\n]*org\.json\./);
+  assert.match(rules, /@com\.getcapacitor\.annotation\.CapacitorPlugin/);
+  assert.match(rules, /@com\.getcapacitor\.PluginMethod/);
+});
+
+test("the Android build makes an App Bundle and checks 16 KB page alignment", () => {
+  const script = read("scripts/build-android.sh");
+  assert.match(script, /\bbundleRelease\b/);
+  assert.match(script, /\bassembleRelease\b/);
+  assert.match(script, /Pill\.aab/);
+  assert.match(script, /PILL_ANDROID_FORMAT/);
+  assert.match(script, /check-elf-alignment\.sh/);
+  const check = read("scripts/check-elf-alignment.sh");
+  assert.match(check, /16384/);
+  assert.match(check, /libimage_processing_util_jni\.so/);
+});
+
+test("the share extension saves and confirms, never opening Pill through the responder chain", () => {
+  const code = swiftCode(read("ios/PillShareExtension/ShareViewController.swift"));
+  assert.doesNotMatch(code, /\bunsafeBitCast\b/);
+  assert.doesNotMatch(code, /openURL|NSSelectorFromString|\.open\s*\(/);
+  assert.match(code, /\bShareInbox\s*\.\s*save\s*\(/);
+  assert.match(code, /\bUTType\s*\.\s*propertyList\b/);
+  assert.match(code, /\bNSExtensionJavaScriptPreprocessingResultsKey\b/);
+  assert.match(code, /\bUTType\s*\.\s*url\b/);
+  assert.match(code, /\bUTType\s*\.\s*plainText\b/);
+  assert.match(code, /\bcompleteRequest\s*\(/);
+  // The sheet the extension hosts (SwiftUI) holds to the same: nothing in the extension opens anything.
+  const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
+  assert.doesNotMatch(sheet, /\bunsafeBitCast\b/);
+  assert.doesNotMatch(sheet, /openURL|NSSelectorFromString|\.open\s*\(|\bimport\s+Speech\b/);
+  const plist = read("ios/PillShareExtension/Info.plist");
+  assert.equal(plistValue(plist, "NSExtensionJavaScriptPreprocessingFile"), "SharePreprocessing");
+  // A declarative activation rule (never TRUEPREDICATE, which App Review refuses): words, links, a Safari page,
+  // pictures and files, each capped.
+  const rule = plistValue(plist, "NSExtensionActivationRule");
+  assert.ok(rule && rule.startsWith("<dict>"), "NSExtensionActivationRule is a dictionary");
+  assert.doesNotMatch(plist, /TRUEPREDICATE/);
+  const counts = Object.fromEntries([...rule.matchAll(/<key>NSExtensionActivation(\w+)<\/key>\s*<(?:integer>(\d+)<\/integer|(true)\/)>/g)].map((m) => [m[1], m[2] ? Number(m[2]) : true]));
+  assert.deepEqual(counts, { SupportsText: true, SupportsWebURLWithMaxCount: 5, SupportsWebPageWithMaxCount: 1, SupportsImageWithMaxCount: 10, SupportsFileWithMaxCount: 10 });
+  const js = read("ios/PillShareExtension/SharePreprocessing.js");
+  assert.match(js, /var ExtensionPreprocessingJS\s*=/);
+  assert.match(js, /completionFunction\(\{\s*url:/);
+  // Bundled as a resource, never compiled as a source.
+  const project = read("ios/project.yml");
+  assert.match(project, /- path: \.\.\/PillShareExtension\/SharePreprocessing\.js\n\s+buildPhase: resources/);
+  // A page without a web address falls through to the same attachment's link or text.
+  const loop = bodyAfter(code, /\bfor\s+provider\s+in\b/) ?? "";
+  assert.match(loop, /\bif\s+ShareInbox\s*\.\s*pageHasWebAddress\s*\(\s*page\s*\)\s*\{\s*continue\s*\}/);
+  assert.doesNotMatch(loop, /\}\s*else\s+if\s+url\s*==\s*nil/, "the link must not be an else of the page");
+  // The outcome is SwiftUI in Pill's tones (`ShareOutcomeView`): the Saved pill, 20 in from both edges for large text
+  // and 10 above the bottom safe area, goes away by itself; a message sheet stays until Close.
+  assert.match(code, /\bShareOutcomeView\s*\(\s*outcome\s*:/);
+  assert.match(code, /guard\s+outcome\s*\.\s*dismissesItself\s+else\s*\{\s*return\s*\}\s*DispatchQueue\s*\.\s*main\s*\.\s*asyncAfter/);
+  assert.match(sheet, /struct\s+ShareOutcomeView\s*:\s*View\b/);
+  assert.match(sheet, /\.padding\(\.horizontal, 20\)\s*\.padding\(\.bottom, 10\)/);
+  // Saved: the extension tells a Pill already in the front, by the App Group-scoped Darwin notification.
+  // (and keeps a save to a project as the newest recent, `share.recents`, right after)
+  assert.match(code, /if\s+outcome\s*==\s*\.saved\s*\{\s*Self\s*\.\s*announceSaved\s*\(\s*\)\s*(\}|try\?\s*ShareRecents\s*\.\s*record\s*\()/);
+  assert.match(code, /\bCFNotificationCenterPostNotification\s*\(\s*CFNotificationCenterGetDarwinNotifyCenter\s*\(\s*\)/);
+  assert.match(code, /\bShareInbox\s*\.\s*savedNotificationName\s*\(/);
+  // Pill takes a waiting share when it loads, comes to the front, or hears the extension.
+  const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
+  assert.match(bodyAfter(plugin, /\bfunc\s+didBecomeActive\s*\(/) ?? "", /\bofferPendingShare\s*\(\s*\)/);
+  assert.match(bodyAfter(plugin, /\bfunc\s+offerPendingShare\s*\(\s*\)/) ?? "", /\bPendingShare\s*\.\s*isWaiting\s*\(/);
+  const load = bodyAfter(plugin, /\boverride\s+public\s+func\s+load\s*\(\s*\)/) ?? "";
+  const linked = load.search(/PillLinks\s*\.\s*shared\s*\.\s*plugin\s*=\s*self/);
+  const offered = load.search(/(^|[^.\w])offerPendingShare\s*\(\s*\)\s*$/m);
+  assert.ok(linked !== -1 && offered > linked, "load() offers the waiting share after PillLinks knows the plugin");
+  assert.match(load, /\bCFNotificationCenterAddObserver\s*\(\s*CFNotificationCenterGetDarwinNotifyCenter\s*\(\s*\)/);
+  assert.match(bodyAfter(plugin, /\bdeinit\b/) ?? "", /\bCFNotificationCenterRemoveEveryObserver\s*\(/);
+  assert.match(plugin, /\bShareInbox\s*\.\s*savedNotificationName\s*\(\s*appGroup\s*:\s*AppGroupKeychain\s*\.\s*accessGroup\s*\)/);
+});
+
+test("Android takes shares in its own sheet, reads only content another app grants, and keeps files out of the vault", () => {
+  const manifest = read("android/app/src/main/AndroidManifest.xml").replace(/<!--[\s\S]*?-->/g, "");
+  const activities = [...manifest.matchAll(/<activity\b[\s\S]*?<\/activity>|<activity\b[^>]*\/>/g)].map((m) => m[0]);
+  const main = activities.find((a) => /android:name="\.MainActivity"/.test(a)) ?? "";
+  const share = activities.find((a) => /android:name="\.share\.ShareTargetActivity"/.test(a)) ?? "";
+  // One "Pill" in the share sheet: MainActivity takes no SEND any more.
+  assert.doesNotMatch(main, /android\.intent\.action\.SEND/);
+  assert.match(share, /android:exported="true"/);
+  assert.match(share, /android:excludeFromRecents="true"/);
+  assert.match(share, /android:taskAffinity=""/);
+  assert.match(share, /android\.intent\.action\.SEND"/);
+  assert.match(share, /android\.intent\.action\.SEND_MULTIPLE"/);
+  for (const mime of ["text/plain", "image/*", "application/pdf", "audio/*"]) assert.ok(share.includes(`android:mimeType="${mime}"`), mime);
+  // The staged files are never something the app's FileProvider hands out.
+  assert.doesNotMatch(read("android/app/src/main/res/xml/file_paths.xml"), /pill-share-inbox/);
+  const activity = swiftCode(read("android/app/src/main/java/dev/pill/app/share/ShareTargetActivity.kt"));
+  const readable = bodyAfter(activity, /\bprivate\s+fun\s+readable\s*\(/) ?? "";
+  assert.match(readable, /\buri\s*\.\s*scheme\s*!=\s*ContentResolver\s*\.\s*SCHEME_CONTENT\b/, "content:// only, never file://");
+  assert.match(readable, /\bresolveContentProvider\s*\(/, "never one of Pill's own providers");
+  // Pill opens on pill://share; the extras another app sends are read one at a time.
+  assert.match(activity, /\bFLAG_ACTIVITY_NEW_TASK\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_CLEAR_TOP\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_SINGLE_TOP\b/);
+  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  for (const m of ["getPendingShare", "shareFileReadChunk", "shareFileRelease", "syncShareTargets", "getPendingIntent"]) {
+    assert.match(plugin, new RegExp(String.raw`@PluginMethod\s+fun\s+${m}\s*\(`), m);
+  }
+  // A link the app opens on is a VIEW link only: what is shared in arrives through the sheet, as pill://share.
+  const linkFrom = /\bprivate\s+fun\s+linkFrom\s*\([^)]*\)[^=]*=([\s\S]*?)\n\n/.exec(plugin)?.[1] ?? "";
+  assert.match(linkFrom, /\bACTION_VIEW\b/);
+  assert.doesNotMatch(linkFrom, /\bACTION_SEND\b/, "MainActivity's plugin no longer takes SEND");
+});
+
+test("Android keeps Capacitor's main-frame, origin-checked bridge (no legacy JavaScript interface)", () => {
+  // Capacitor Android 9.1.1 gates androidBridge on isMainFrame and the allowed origins through addWebMessageListener;
+  // useLegacyBridge falls back to addJavascriptInterface, which every frame (a sandboxed HtmlView too) can call.
+  const config = read("capacitor.config.ts")
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("//"))
+    .join("\n");
+  assert.doesNotMatch(config, /useLegacyBridge/);
+  const generated = join(MOBILE, "android/app/src/main/assets/capacitor.config.json");
+  if (existsSync(generated)) assert.notEqual(JSON.parse(readFileSync(generated, "utf8")).android?.useLegacyBridge, true);
+});
+
+test("iOS declares its standard encryption and the relay's anonymous analytics", () => {
+  const plist = read("ios/App/App/Info.plist");
+  assert.equal(plistValue(plist, "ITSAppUsesNonExemptEncryption"), "<false/>");
+  const privacy = read("ios/App/App/PrivacyInfo.xcprivacy");
+  assert.equal(plistValue(privacy, "NSPrivacyTracking"), "<false/>");
+  const types = [...privacy.matchAll(/<key>NSPrivacyCollectedDataType<\/key>\s*<string>([^<]+)<\/string>([\s\S]*?)<\/dict>/g)];
+  assert.deepEqual(types.map((m) => m[1]).sort(), ["NSPrivacyCollectedDataTypeCoarseLocation", "NSPrivacyCollectedDataTypeOtherUsageData"]);
+  for (const [, , rest] of types) {
+    assert.match(rest, /<key>NSPrivacyCollectedDataTypeLinked<\/key>\s*<false\/>/);
+    assert.match(rest, /<key>NSPrivacyCollectedDataTypeTracking<\/key>\s*<false\/>/);
+    assert.match(rest, /<key>NSPrivacyCollectedDataTypePurposes<\/key>\s*<array>\s*<string>NSPrivacyCollectedDataTypePurposeAnalytics<\/string>\s*<\/array>/);
+  }
+});
+
+// `build-ios-ipa.sh`, run in a copy of its folders with stand-ins for the macOS tools.
+
+/** Runs the script with `args` and `env` (over a clean environment), from the folder above pill/ and by its relative
+ *  path with `relative`; `files` are written there first, by path; `bare` leaves out what only a build needs (Xcode's
+ *  tools, the web build, Capacitor). The signatures `codesign` reads carry `STUB_APP_GROUP`, but for the bundle named
+ *  in `STUB_OMIT_APP_GROUP` (none at all) or `STUB_WRONG_APP_GROUP` (`<group>.other`), in the archive and the .ipa, or
+ *  `STUB_EXPORT_OMIT_APP_GROUP`, in the .ipa alone; `STUB_UNSIGNED` has no signature, `STUB_MISSING` is not there;
+ *  `STUB_ENTITLEMENTS` is what `codesign` prints as every bundle's entitlements. `realUnzip` unpacks with this
+ *  machine's own unzip, not the stand-in.
+ *  `calls` are xcodebuild's arguments, call by call; `plists` the export options by method; `file` reads what it left,
+ *  by path from pill/mobile, or null. */
+function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relative = false, bare = false, realUnzip = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "pill-ios-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mobile = join(root, "pill/mobile");
+  for (const dir of ["pill/mobile/scripts", "pill/mobile/ios", "bin", "calls", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
+  if (!bare) {
+    for (const dir of ["pill/mobile/node_modules/@capacitor/ios", "pill/client/app/dist"]) mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
+  }
+  writeFileSync(join(root, "key.p8"), "KEY-CONTENTS");
+  copyFileSync(join(MOBILE, "scripts/build-ios-ipa.sh"), join(mobile, "scripts/build-ios-ipa.sh"));
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(join(root, rel, ".."), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  const tool = (name, body) => writeFileSync(join(root, "bin", name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  tool("uname", "echo Darwin");
+  // The app and its extensions, as folders in $1.
+  tool("bundles", `mkdir -p "$1/App.app/PlugIns/"{PillNotificationService,PillShareExtension,PillWidgets}.appex
+[[ -z "\${STUB_MISSING:-}" ]] || find "$1" -depth -name "$STUB_MISSING" -exec rm -r {} \\;`);
+  // As the real one: the entitlements on stdout (nothing when there are none), the rest on stderr.
+  tool("codesign", `bundle="\${@: -1}" name="$(basename "\${@: -1}")"
+[[ -d "$bundle" && "$name" != "\${STUB_UNSIGNED:-}" ]] || { echo "$bundle: code object is not signed at all" >&2; exit 1; }
+echo "Executable=$bundle/x" >&2
+[[ "$*" == "-d --entitlements - --xml $bundle" ]] || exit 0
+[[ -z "\${STUB_ENTITLEMENTS:-}" ]] || { printf '%s' "$STUB_ENTITLEMENTS"; exit 0; }
+[[ "$name" != "\${STUB_OMIT_APP_GROUP:-}" ]] || exit 0
+[[ "$name" != "\${STUB_EXPORT_OMIT_APP_GROUP:-}" || "$bundle" == *.xcarchive/* ]] || exit 0
+group="\${STUB_APP_GROUP:-group.dev.pill.app}"
+[[ "$name" != "\${STUB_WRONG_APP_GROUP:-}" ]] || group="$group.other"
+cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>application-identifier</key><string>TEAM123456.dev.pill.app</string><key>com.apple.security.application-groups</key><array><string>$group</string></array></dict></plist>
+EOF`);
+  // Unpacks what the export stand-in wrote, "built", as the app; anything else is no zip.
+  if (!realUnzip) tool("unzip", `[[ "$1 $3" == "-q -d" ]] && grep -qx built "$2" || exit 9
+bundles "$4/Payload"`);
+  if (!bare) {
+    tool("npm", "exit 0");
+    tool("xcodegen", "exit 0");
+    // Records its arguments, then does as an archive does, or an export: writes App.ipa, or nothing for an upload.
+    tool("xcodebuild", `printf '%s\\0' "$@" >"$STUB_CALLS/$(ls "$STUB_CALLS" | wc -l | tr -d ' ')"
+if [[ "$1" == archive ]]; then
+  while [[ "$1" != -archivePath ]]; do shift; done
+  exec bundles "$2/Products/Applications"
+fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in -exportPath) out="$2" ;; -exportOptionsPlist) plist="$2" ;; esac
+  shift
+done
+[[ -z "$STUB_FAIL_METHOD" ]] || ! grep -q "<string>$STUB_FAIL_METHOD</string>" "$plist" || exit 70
+mkdir -p "$out"
+grep -q '<string>upload</string>' "$plist" || echo built >"$out/App.ipa"`);
+  }
+  const run = spawnSync("bash", [join(relative ? "pill/mobile" : mobile, "scripts/build-ios-ipa.sh"), ...args], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, TMPDIR: join(root, "tmp"), STUB_CALLS: join(root, "calls"), STUB_FAIL_METHOD: failMethod, PILL_IOS_TEAM_ID: "TEAM123456", ...env },
+  });
+  const calls = readdirSync(join(root, "calls")).sort().map((n) => readFileSync(join(root, "calls", n), "utf8").split("\0").slice(0, -1));
+  const file = (rel) => (existsSync(join(mobile, rel)) ? readFileSync(join(mobile, rel), "utf8") : null);
+  const plists = Object.fromEntries(["release-testing", "ad-hoc", "app-store-connect"].map((m) => [m, file(`build/ios/ExportOptions-${m}.plist`)]).filter(([, xml]) => xml !== null));
+  assert.deepEqual(readdirSync(join(root, "tmp")), [], "nothing unpacked is left behind");
+  return { status: run.status, output: run.stdout + run.stderr, calls, plists, file, root, mobile };
+}
+
+/** The argument after `flag`, or undefined. */
+const after = (call, flag) => (call.includes(flag) ? call[call.indexOf(flag) + 1] : undefined);
+
+const ASC = { PILL_ASC_API_KEY_PATH: "key.p8", PILL_ASC_API_KEY_ID: "KEYID12345", PILL_ASC_API_ISSUER_ID: "issuer-uuid" };
+const MANUAL = {
+  PILL_IOS_SIGN_IDENTITY: "Apple Distribution: Example (TEAM123456)",
+  PILL_IOS_PROFILE_APP: "Pill & App",
+  PILL_IOS_PROFILE_NOTIF: "Pill Notifications",
+  PILL_IOS_PROFILE_SHARE: "Pill Share",
+  PILL_IOS_PROFILE_WIDGETS: "Pill Widgets",
+};
+
+test("the iOS build is ad hoc by default, exactly as before the App Store options", (t) => {
+  const b = iosBuild(t);
+  assert.equal(b.status, 0, b.output);
+  const out = join(b.mobile, "build/ios");
+  assert.deepEqual(b.calls, [
+    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app"],
+    ["-exportArchive", "-archivePath", join(out, "Pill.xcarchive"), "-exportPath", join(out, "export"), "-exportOptionsPlist", join(out, "ExportOptions-release-testing.plist"), "-allowProvisioningUpdates"],
+  ]);
+  assert.deepEqual(b.plists, {
+    "release-testing": `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>release-testing</string>
+	<key>teamID</key>
+	<string>TEAM123456</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>compileBitcode</key>
+	<false/>
+	<key>thinning</key>
+	<string>&lt;none&gt;</string>
+</dict>
+</plist>
+`,
+  });
+  assert.equal(b.file("build/ios/Pill.ipa"), "built\n");
+});
+
+test("an older Xcode still gets the ad-hoc method; a failed App Store export is not tried again", (t) => {
+  const old = iosBuild(t, { failMethod: "release-testing" });
+  assert.equal(old.status, 0, old.output);
+  assert.deepEqual(Object.keys(old.plists), ["release-testing", "ad-hoc"]);
+  assert.equal(old.file("build/ios/Pill.ipa"), "built\n");
+  const store = iosBuild(t, { args: ["--app-store", "--upload"], env: { PILL_IOS_BUILD_NUMBER: "42" }, failMethod: "app-store-connect" });
+  assert.equal(store.status, 1);
+  assert.equal(store.calls.length, 2, "one archive, one export");
+});
+
+test("--app-store exports for App Store Connect, and --upload sends it", (t) => {
+  for (const how of [{ args: ["--app-store"] }, { env: { PILL_IOS_EXPORT_METHOD: "app-store-connect" } }]) {
+    const b = iosBuild(t, how);
+    assert.equal(b.status, 0, b.output);
+    assert.deepEqual(Object.keys(b.plists), ["app-store-connect"]);
+    const plist = b.plists["app-store-connect"];
+    assert.equal(plistValue(plist, "method"), "app-store-connect");
+    assert.equal(plistValue(plist, "destination"), "export");
+    assert.equal(plistValue(plist, "signingStyle"), "automatic");
+    assert.equal(plistValue(plist, "manageAppVersionAndBuildNumber"), "<false/>", "Xcode keeps the build number it is given");
+    assert.equal(b.file("build/ios/Pill-AppStore.ipa"), "built\n");
+    assert.equal(b.file("build/ios/Pill.ipa"), null, "never under the ad hoc build's name");
+  }
+  for (const how of [{ args: ["--app-store", "--upload"] }, { args: ["--app-store"], env: { PILL_IOS_UPLOAD: "1" } }]) {
+    const b = iosBuild(t, { ...how, env: { ...how.env, PILL_IOS_BUILD_NUMBER: "42" } });
+    assert.equal(b.status, 0, b.output);
+    assert.equal(plistValue(b.plists["app-store-connect"], "destination"), "upload");
+    assert.ok(b.calls[0].includes("CURRENT_PROJECT_VERSION=42"));
+    assert.equal(b.file("build/ios/Pill-AppStore.ipa"), null);
+    assert.equal(b.file("build/ios/Pill.ipa"), null);
+  }
+  const elsewhere = iosBuild(t, { args: ["--app-store"], env: { PILL_IOS_OUT: "cuts/Store.ipa" } });
+  assert.equal(elsewhere.status, 0, elsewhere.output);
+  assert.equal(readFileSync(join(elsewhere.root, "cuts/Store.ipa"), "utf8"), "built\n");
+  assert.equal(elsewhere.file("build/ios/Pill-AppStore.ipa"), null);
+});
+
+test("the iOS version and build number reach the archive when set", (t) => {
+  const b = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: "1.2.0", PILL_IOS_BUILD_NUMBER: "42" } });
+  assert.equal(b.status, 0, b.output);
+  assert.ok(b.calls[0].includes("MARKETING_VERSION=1.2.0"));
+  assert.ok(b.calls[0].includes("CURRENT_PROJECT_VERSION=42"));
+});
+
+test("an App Store Connect API key signs in the archive and the export, whole or not at all", (t) => {
+  const b = iosBuild(t, { args: ["--app-store"], env: ASC });
+  assert.equal(b.status, 0, b.output);
+  assert.equal(b.calls.length, 2);
+  for (const call of b.calls) {
+    assert.ok(call.includes("-allowProvisioningUpdates"));
+    assert.match(after(call, "-authenticationKeyPath"), /^\/.*\/key\.p8$/, "xcodebuild takes an absolute path");
+    assert.equal(after(call, "-authenticationKeyID"), "KEYID12345");
+    assert.equal(after(call, "-authenticationKeyIssuerID"), "issuer-uuid");
+  }
+  assert.doesNotMatch(b.output, /KEY-CONTENTS|key\.p8|KEYID12345|issuer-uuid/);
+  for (const missing of Object.keys(ASC)) {
+    const part = iosBuild(t, { args: ["--app-store"], env: { ...ASC, [missing]: "" } });
+    assert.equal(part.status, 1, missing);
+    assert.deepEqual(part.calls, [], missing);
+    assert.match(part.output, new RegExp(String.raw`missing: ${missing}\n`));
+    assert.doesNotMatch(part.output, /key\.p8|KEYID12345|issuer-uuid/);
+  }
+});
+
+test("CDPATH does not change which API key or app the iOS build uses", (t) => {
+  // A decoy at the same relative path, which a `cd` through CDPATH would find first.
+  const files = { "keys/asc.p8": "KEY", "decoy/keys/asc.p8": "DECOY", "decoy/pill/mobile/scripts/x": "" };
+  for (const CDPATH of ["decoy", "."]) {
+    const b = iosBuild(t, { args: ["--app-store"], relative: true, files, env: { ...ASC, PILL_ASC_API_KEY_PATH: "keys/asc.p8", CDPATH } });
+    assert.equal(b.status, 0, b.output);
+    assert.equal(b.calls.length, 2);
+    for (const call of b.calls) {
+      const key = after(call, "-authenticationKeyPath");
+      assert.match(key, /^\/[^\n]*\/keys\/asc\.p8$/);
+      assert.equal(readFileSync(key, "utf8"), "KEY");
+    }
+    assert.equal(b.file("build/ios/Pill-AppStore.ipa"), "built\n");
+  }
+});
+
+test("manual signing gives each of the four bundles its own profile, whole or not at all", (t) => {
+  const b = iosBuild(t, { args: ["--app-store"], env: { ...MANUAL, PILL_IOS_BUNDLE_ID: "com.example.pill" } });
+  assert.equal(b.status, 0, b.output);
+  const [archive, exported] = b.calls;
+  assert.ok(archive.includes("CODE_SIGN_STYLE=Manual"));
+  assert.ok(archive.includes(`CODE_SIGN_IDENTITY=${MANUAL.PILL_IOS_SIGN_IDENTITY}`));
+  assert.ok(!archive.includes("-allowProvisioningUpdates") && !exported.includes("-allowProvisioningUpdates"));
+  // By target name, so a Swift package gets none; every signed target of ios/project.yml has its own.
+  assert.ok(archive.includes("PROVISIONING_PROFILE_SPECIFIER=$(PILL_PROFILE_$(TARGET_NAME))"));
+  const project = read("ios/project.yml");
+  const targets = [...project.slice(project.indexOf("\ntargets:")).matchAll(/^  (\w+):\n    type: /gm)].map((m) => m[1]);
+  const profiles = Object.fromEntries(archive.filter((a) => a.startsWith("PILL_PROFILE_")).map((a) => a.slice("PILL_PROFILE_".length).split("=")));
+  assert.deepEqual(profiles, { App: "Pill & App", PillNotificationService: "Pill Notifications", PillShareExtension: "Pill Share", PillWidgets: "Pill Widgets" });
+  assert.deepEqual(Object.keys(profiles).sort(), targets.sort());
+  const plist = b.plists["app-store-connect"];
+  assert.equal(plistValue(plist, "signingStyle"), "manual");
+  assert.equal(plistValue(plist, "signingCertificate"), MANUAL.PILL_IOS_SIGN_IDENTITY, "the export signs with the archive's certificate");
+  const mapped = [...plistValue(plist, "provisioningProfiles").matchAll(/<key>([^<]+)<\/key>\s*<string>([^<]+)<\/string>/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(mapped, [
+    ["com.example.pill", "Pill &amp; App"],
+    ["com.example.pill.notification-service", "Pill Notifications"],
+    ["com.example.pill.share", "Pill Share"],
+    ["com.example.pill.widgets", "Pill Widgets"],
+  ]);
+  for (const missing of Object.keys(MANUAL)) {
+    const part = iosBuild(t, { env: { ...MANUAL, [missing]: "" } });
+    assert.equal(part.status, 1, missing);
+    assert.deepEqual(part.calls, [], missing);
+    assert.match(part.output, new RegExp(String.raw`missing: ${missing}\n`));
+  }
+});
+
+test("manual signing takes any certificate name or its SHA-1, the same in the archive and the export", (t) => {
+  for (const [identity, xml] of [
+    ["0123456789ABCDEF0123456789ABCDEF01234567", "0123456789ABCDEF0123456789ABCDEF01234567"],
+    ["iPhone Distribution: Example & <Sons> (TEAM123456)", "iPhone Distribution: Example &amp; &lt;Sons&gt; (TEAM123456)"],
+  ]) {
+    const b = iosBuild(t, { args: ["--app-store"], env: { ...MANUAL, PILL_IOS_SIGN_IDENTITY: identity } });
+    assert.equal(b.status, 0, b.output);
+    assert.ok(b.calls[0].includes(`CODE_SIGN_IDENTITY=${identity}`));
+    assert.equal(plistValue(b.plists["app-store-connect"], "signingCertificate"), xml);
+  }
+});
+
+test("the iOS build refuses options that do not go together before it builds anything", (t) => {
+  for (const [how, re] of [
+    [{ args: ["--upload"] }, /--upload needs --app-store/],
+    [{ env: { PILL_IOS_UPLOAD: "1" } }, /--upload needs --app-store/],
+    [{ env: { PILL_IOS_UPLOAD: "yes" } }, /PILL_IOS_UPLOAD must be 0 or 1/],
+    [{ args: ["--appstore"] }, /unknown argument: --appstore/],
+    [{ env: { PILL_IOS_EXPORT_METHOD: "enterprise" } }, /PILL_IOS_EXPORT_METHOD must be/],
+    [{ args: ["--app-store", "--upload"] }, /--upload needs PILL_IOS_BUILD_NUMBER/],
+    [{ args: ["--app-store"], env: { PILL_IOS_UPLOAD: "1", PILL_IOS_BUILD_NUMBER: "" } }, /--upload needs PILL_IOS_BUILD_NUMBER/],
+    [{ args: ["--app-store", "--upload"], env: { PILL_IOS_OUT: "x.ipa" } }, /PILL_IOS_OUT has no use/],
+    [{ env: { PILL_IOS_OUT: "cuts/" } }, /must be a path ending in \.ipa/],
+    [{ env: { PILL_IOS_MARKETING_VERSION: "1.2-beta" } }, /PILL_IOS_MARKETING_VERSION must be/],
+    [{ env: { PILL_IOS_BUILD_NUMBER: "1.2.3.4" } }, /PILL_IOS_BUILD_NUMBER must be/],
+    [{ env: { ...ASC, PILL_ASC_API_KEY_PATH: "gone.p8" } }, /PILL_ASC_API_KEY_PATH is not a file/],
+    [{ args: ["--verify-ipa"] }, /--verify-ipa needs the path/],
+    [{ args: ["--verify-ipa", "--app-store"] }, /--verify-ipa needs the path/],
+    [{ args: ["--verify-ipa", "x.ipa", "--app-store"] }, /does not go with --app-store/],
+    [{ args: ["--upload", "--verify-ipa", "x.ipa"] }, /does not go with --upload/],
+    [{ args: ["--verify-ipa", "x.ipa", "y.ipa"] }, /unknown argument: y\.ipa/],
+    [{ args: ["--verify-ipa", "x.ipa", "--verify-ipa", "y.ipa"] }, /takes one \.ipa/],
+  ]) {
+    const b = iosBuild(t, how);
+    assert.equal(b.status, 1, String(re));
+    assert.match(b.output, re);
+    assert.deepEqual(b.calls, [], String(re));
+  }
+});
+
+const BUNDLES = ["App.app", "PillNotificationService.appex", "PillShareExtension.appex", "PillWidgets.appex"];
+/** The refusal of `bundle` for not having `group`. */
+const lacks = (bundle, group = "group.dev.pill.app") => new RegExp(`${bundle} is not signed with the App Group ${group} \\(`.replaceAll(".", "\\."));
+
+test("a bundle archived without the App Group stops the iOS build before it is exported or uploaded", (t) => {
+  const upload = { args: ["--app-store", "--upload"], env: { PILL_IOS_BUILD_NUMBER: "42" } };
+  for (const bundle of BUNDLES) {
+    for (const how of [{}, upload]) {
+      const b = iosBuild(t, { ...how, env: { ...how.env, STUB_OMIT_APP_GROUP: bundle } });
+      assert.equal(b.status, 1, bundle);
+      assert.match(b.output, lacks(bundle));
+      assert.match(b.output, /wildcard profile cannot carry App Groups/);
+      assert.deepEqual(b.calls.map((c) => c[0]), ["archive"], bundle);
+      assert.equal(b.file("build/ios/Pill.ipa"), null, bundle);
+    }
+  }
+  for (const [env, re] of [
+    [{ STUB_MISSING: "PillWidgets.appex" }, /PillWidgets\.appex is missing from the build/],
+    [{ STUB_UNSIGNED: "PillShareExtension.appex" }, /cannot read the signature of PillShareExtension\.appex: .*not signed at all/],
+  ]) {
+    const b = iosBuild(t, { env });
+    assert.equal(b.status, 1, String(re));
+    assert.match(b.output, re);
+    assert.equal(b.calls.length, 1);
+  }
+});
+
+test("the App Group is matched whole, and is the one the build was given", (t) => {
+  const longer = iosBuild(t, { env: { STUB_WRONG_APP_GROUP: "PillWidgets.appex" } });
+  assert.equal(longer.status, 1);
+  assert.match(longer.output, lacks("PillWidgets.appex"));
+  assert.match(longer.output, /group\.dev\.pill\.app\.other/, "says what it has instead");
+  assert.equal(longer.file("build/ios/Pill.ipa"), null);
+  const PILL_IOS_APP_GROUP = "group.example.pill";
+  const own = iosBuild(t, { env: { PILL_IOS_APP_GROUP, STUB_APP_GROUP: PILL_IOS_APP_GROUP } });
+  assert.equal(own.status, 0, own.output);
+  assert.equal(own.file("build/ios/Pill.ipa"), "built\n");
+  const other = iosBuild(t, { env: { PILL_IOS_APP_GROUP } });
+  assert.equal(other.status, 1);
+  assert.match(other.output, lacks("App.app", PILL_IOS_APP_GROUP));
+});
+
+test("an export that strips the App Group never reaches the .ipa's place", (t) => {
+  for (const bundle of BUNDLES) {
+    for (const [args, ipa] of [[[], "Pill.ipa"], [["--app-store"], "Pill-AppStore.ipa"]]) {
+      const b = iosBuild(t, { args, env: { STUB_EXPORT_OMIT_APP_GROUP: bundle } });
+      assert.equal(b.status, 1, bundle);
+      assert.match(b.output, lacks(bundle));
+      assert.equal(b.calls.length, 2, "the archive passed");
+      assert.equal(b.file(`build/ios/${ipa}`), null, bundle);
+    }
+  }
+});
+
+test("--verify-ipa checks an .ipa with no team, Xcode or web build", (t) => {
+  const verify = (path, env = {}) => iosBuild(t, { bare: true, args: ["--verify-ipa", path], files: { "cuts/My App.ipa": "built\n", "cuts/App.zip": "built\n", "cuts/bad.ipa": "no zip" }, env: { PILL_IOS_TEAM_ID: "", ...env } });
+  const ok = verify("cuts/My App.ipa");
+  assert.equal(ok.status, 0, ok.output);
+  assert.match(ok.output, /signed with the App Group group\.dev\.pill\.app\n/);
+  assert.equal(verify("cuts/My App.ipa", { PILL_IOS_APP_GROUP: "group.example.pill", STUB_APP_GROUP: "group.example.pill" }).status, 0);
+  for (const [path, env, re] of [
+    ...BUNDLES.map((bundle) => ["cuts/My App.ipa", { STUB_OMIT_APP_GROUP: bundle }, lacks(bundle)]),
+    ["cuts/My App.ipa", { PILL_IOS_APP_GROUP: "group.example.pill" }, lacks("App.app", "group.example.pill")],
+    ["cuts/My App.ipa", { STUB_MISSING: "App.app" }, /no Payload\/App\.app in/],
+    ["cuts/gone.ipa", {}, /not an \.ipa file: cuts\/gone\.ipa/],
+    ["cuts/App.zip", {}, /not an \.ipa file/],
+    ["cuts/bad.ipa", {}, /could not unpack/],
+  ]) {
+    const b = verify(path, env);
+    assert.equal(b.status, 1, String(re));
+    assert.match(b.output, re);
+  }
+});
+
+test("entitlements that cannot be read, or whose App Groups are no list, are refused", (t) => {
+  const plist = (value) => `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">${value}</plist>`;
+  const groups = (value) => plist(`<dict><key>com.apple.security.application-groups</key>${value}</dict>`);
+  const verify = (STUB_ENTITLEMENTS) => iosBuild(t, { bare: true, args: ["--verify-ipa", "x.ipa"], files: { "x.ipa": "built\n" }, env: { STUB_ENTITLEMENTS } });
+  const ok = verify(groups("<array><string>group.dev.pill.app</string></array>"));
+  assert.equal(ok.status, 0, ok.output);
+  for (const [entitlements, why] of [
+    ["not a plist", /\(unreadable entitlements: ./],
+    [groups("<array><string>group.dev.pill.app</string>"), /\(unreadable entitlements: ./],
+    [plist("<array><string>group.dev.pill.app</string></array>"), /\(unreadable entitlements: ./],
+    // The very group, and a longer one that contains it, as text.
+    [groups("<string>group.dev.pill.app</string>"), /\(it has group\.dev\.pill\.app\)/],
+    [groups("<string>group.dev.pill.app.other</string>"), /\(it has group\.dev\.pill\.app\.other\)/],
+    [groups("<dict><key>group.dev.pill.app</key><true/></dict>"), /\(it has \{/],
+  ]) {
+    const b = verify(entitlements);
+    assert.equal(b.status, 1, entitlements);
+    assert.match(b.output, lacks("App.app"));
+    assert.match(b.output, why);
+    assert.doesNotMatch(b.output, /Traceback/);
+  }
+});
+
+/** A real zip of `entries` (text by path), as bytes. */
+function realZip(entries) {
+  const zip = spawnSync("python3", ["-I", "-c", `import io, json, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w") as z:
+    for path, text in json.load(sys.stdin).items(): z.writestr(path, text)
+sys.stdout.buffer.write(out.getvalue())`], { input: JSON.stringify(entries) });
+  assert.equal(zip.status, 0, String(zip.stderr));
+  return zip.stdout;
+}
+
+/** A real .ipa of the app and its extensions but `without`, as bytes. */
+const realIpa = (without = "") =>
+  realZip(Object.fromEntries(BUNDLES.filter((b) => b !== without).map((b) => [`Payload/App.app/${b === "App.app" ? "" : `PlugIns/${b}/`}Info.plist`, ""])));
+
+const noUnzip = spawnSync("unzip", ["-v"]).error ? "no unzip on this machine" : false;
+test("--verify-ipa checks the .ipa it was given, never one its name matches as a pattern", { skip: noUnzip }, (t) => {
+  const good = realIpa();
+  const bad = realIpa("PillWidgets.appex");
+  for (const [name, neighbour] of [["Pill [1].ipa", "Pill 1.ipa"], ["Pill*.ipa", "Pill 1.ipa"], ["Pill ?.ipa", "Pill 1.ipa"], ["cuts [1]/Pill [1].ipa", "cuts [1]/Pill 1.ipa"]]) {
+    const verify = (files) => iosBuild(t, { bare: true, realUnzip: true, args: ["--verify-ipa", name], files });
+    const refused = verify({ [name]: bad, [neighbour]: good });
+    assert.equal(refused.status, 1, name);
+    assert.match(refused.output, /PillWidgets\.appex is missing from the build/);
+    const corrupt = verify({ [name]: "no zip", [neighbour]: good });
+    assert.equal(corrupt.status, 1, name);
+    assert.ok(corrupt.output.includes(`could not unpack ${name}`), corrupt.output);
+    const passed = verify({ [name]: good, [neighbour]: bad });
+    assert.equal(passed.status, 0, passed.output);
+  }
+});
+
+// Given `c.ipa` that is no zip, unzip opens `c.ipa.zip` beside it. Escaping the name would not stop that; the link does.
+test("--verify-ipa refuses a corrupt .ipa even with a good .ipa.zip beside it", { skip: noUnzip }, (t) => {
+  const b = iosBuild(t, { bare: true, realUnzip: true, args: ["--verify-ipa", "c.ipa"], files: { "c.ipa": "no zip", "c.ipa.zip": realIpa() } });
+  assert.equal(b.status, 1, b.output);
+  assert.ok(b.output.includes("could not unpack c.ipa"), b.output);
+});
+
+/** Runs an Android checker, `scripts/<script>`, on `name` with this machine's own unzip, in a folder holding `files`
+ *  (by path). Stand-ins read what the archives hold: `dexdump` prints a dex as it is, `llvm-readelf` a LOAD segment
+ *  aligned to the library's text, and `zipalign` finds every zip aligned. `sdk` is the Android SDK it is given: a path,
+ *  relative to the temporary folder that holds the stand-ins. */
+function androidCheck(t, script, name, files, sdk = "sdk") {
+  const root = mkdtempSync(join(tmpdir(), "pill-android-check-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ["bin", "tmp", "sdk/build-tools/1.0.0", "no-dexdump/build-tools/1.0.0", "empty-sdk", "cuts"]) mkdirSync(join(root, dir), { recursive: true });
+  const tool = (rel, body) => writeFileSync(join(root, rel), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  tool("sdk/build-tools/1.0.0/dexdump", 'cat "$1"');
+  tool("bin/llvm-readelf", 'echo "  LOAD 0x0 0x0 0x0 0x0 0x0 R E $(cat "$2")"');
+  tool("bin/zipalign", "exit 0");
+  for (const [rel, bytes] of Object.entries(files)) {
+    mkdirSync(join(root, "cuts", rel, ".."), { recursive: true });
+    writeFileSync(join(root, "cuts", rel), bytes);
+  }
+  const run = (path) => {
+    const r = spawnSync("bash", [join(MOBILE, "scripts", script), path], {
+      cwd: join(root, "cuts"),
+      encoding: "utf8",
+      env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, TMPDIR: join(root, "tmp"), ANDROID_HOME: resolve(root, sdk) },
+    });
+    assert.deepEqual(readdirSync(join(root, "tmp")), [], "nothing unpacked is left behind");
+    return { status: r.status, output: r.stdout + r.stderr };
+  };
+  const relative = run(name);
+  const absolute = run(join(root, "cuts", name));
+  assert.equal(absolute.status, relative.status, absolute.output);
+  return relative;
+}
+
+/** What `dexdump` prints of the classes and constructors check-release-dex.sh wants, but the class `without`. */
+function dexDump(without = "") {
+  const script = read("scripts/check-release-dex.sh");
+  const ctx = /^CTX = "(.+)"$/m.exec(script)[1];
+  const want = [...script.matchAll(/^ {4}"(L[^"]+;)": \[(?:f?"([^"]+)")?\],$/gm)];
+  assert.ok(want.length > 10, "the classes the script wants are read");
+  return want
+    .filter(([, c]) => c !== without)
+    .map(([, c, init]) => `  Class descriptor  : '${c}'\n${init ? `      name          : '<init>'\n      type          : '${init.replace("{CTX}", ctx)}'\n` : ""}`)
+    .join("");
+}
+
+test("the Android checkers read the archive they were given, never one unzip takes its name for", { skip: noUnzip }, (t) => {
+  const libs = (align) => ({ "lib/arm64-v8a/libpill.so": align });
+  const bundleLibs = (align) => ({ "base/lib/arm64-v8a/libpill.so": align });
+  const lost = "Landroidx/work/impl/WorkDatabase_Impl;";
+  for (const { script, ext, good, bad, found, corrupt, corruptStatus } of [
+    { script: "check-release-dex.sh", ext: "apk", good: { "classes.dex": dexDump() }, bad: { "classes.dex": dexDump(lost) }, found: `${lost} (class)`, corrupt: "could not unpack the dex of", corruptStatus: 1 },
+    { script: "check-elf-alignment.sh", ext: "apk", good: libs("0x4000"), bad: libs("0x1000"), found: "FAIL  lib/arm64-v8a/libpill.so: LOAD align 4096", corrupt: "not a zip archive:", corruptStatus: 2 },
+    { script: "check-elf-alignment.sh", ext: "aab", good: bundleLibs("0x4000"), bad: bundleLibs("0x1000"), found: "FAIL  base/lib/arm64-v8a/libpill.so: LOAD align 4096", corrupt: "not a zip archive:", corruptStatus: 2 },
+  ]) {
+    const [goodZip, badZip] = [realZip(good), realZip(bad)];
+    // A name that is a pattern matching its neighbour, then NAME.zip beside NAME.
+    for (const [name, neighbour] of [["Pill [1]", "Pill 1"], ["Pill*", "Pill 1"], ["Pill ?", "Pill 1"], ["cuts [1]/Pill [1]", "cuts [1]/Pill 1"], ["Pill", null]]) {
+      const file = `${name}.${ext}`;
+      const other = neighbour === null ? `${file}.zip` : `${neighbour}.${ext}`;
+      const what = `${script} ${file}`;
+      const refused = androidCheck(t, script, file, { [file]: badZip, [other]: goodZip });
+      assert.equal(refused.status, 1, `${what}\n${refused.output}`);
+      assert.ok(refused.output.includes(found), refused.output);
+      const unread = androidCheck(t, script, file, { [file]: "no zip", [other]: goodZip });
+      assert.equal(unread.status, corruptStatus, `${what}\n${unread.output}`);
+      assert.ok(unread.output.includes(`${corrupt} ${file}`), unread.output);
+      const passed = androidCheck(t, script, file, { [file]: goodZip, [other]: badZip });
+      assert.equal(passed.status, 0, `${what}\n${passed.output}`);
+    }
+    const gone = androidCheck(t, script, `gone.${ext}`, { [`gone.${ext}.zip`]: goodZip });
+    assert.notEqual(gone.status, 0, script);
+    assert.ok(gone.output.includes(`no such file: gone.${ext}`), gone.output);
+  }
+});
+
+test("the release dex check says so when the Android SDK has no dexdump", (t) => {
+  for (const sdk of ["/nope", "empty-sdk", "no-dexdump"]) {
+    const b = androidCheck(t, "check-release-dex.sh", "Pill.apk", { "Pill.apk": "not read" }, sdk);
+    assert.equal(b.status, 1, `${sdk}\n${b.output}`);
+    assert.match(b.output, /^check-release-dex: no dexdump under \/.+\/build-tools$/m, sdk);
+    assert.ok(b.output.includes(`${sdk}/build-tools`), b.output);
+  }
+});
+
+test("Android takes its version code and name from the environment, else 1 and 1.0", () => {
+  const gradle = read("android/app/build.gradle.kts");
+  assert.match(gradle, /\bversionCode = appVersionCode\n/);
+  assert.match(gradle, /\bversionName = appVersionName\n/);
+  const code = /\bval appVersionCode: Int = ([\s\S]*?)\nval /.exec(gradle)?.[1] ?? "";
+  assert.match(code, /System\.getenv\("PILL_ANDROID_VERSION_CODE"\)/);
+  assert.match(code, /toIntOrNull\(\)\?\.takeIf \{ code -> code in 1\.\.2_100_000_000 \}/);
+  assert.match(code, /\?: throw GradleException\(/);
+  assert.match(code, /\} \?: 1$/);
+  const name = /\bval appVersionName: String = ([\s\S]*?)\n\nandroid \{/.exec(gradle)?.[1] ?? "";
+  assert.match(name, /^System\.getenv\("PILL_ANDROID_VERSION_NAME"\)\?\.takeIf \{ it\.isNotEmpty\(\) \}\?\.let \{/);
+  assert.match(name, /\bit\.trim\(\)\.takeIf \{ name -> Regex\(.*\)\.matches\(name\) \}\n/);
+  assert.match(name, /\?: throw GradleException\(/);
+  assert.match(name, /\} \?: "1\.0"$/);
+  // The pattern itself: Kotlin's `matches` takes the whole string, and this syntax reads the same in JavaScript.
+  const pattern = new RegExp(`^(?:${/Regex\("""(.*?)"""\)/.exec(name)?.[1] ?? "(?!)"})$`);
+  for (const ok of ["1", "1.0", "1.2.0", "10.20.30", "1.2.0-beta.1", "1.2.0-rc-1+build.7", "1.2.0+42"]) assert.match(ok, pattern);
+  for (const bad of ["", " ", "v1.2.0", "1.", "1.2.3.4", "1.2 beta", "1.2.0-", "1.2.0-beta..1", "1.2.0+", "1.2.0\n", "beta"]) assert.doesNotMatch(bad, pattern);
+});

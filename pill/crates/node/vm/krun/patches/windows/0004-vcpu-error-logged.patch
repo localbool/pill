@@ -1,0 +1,23 @@
+Pill patch 0004 for libkrun v2.0.0 (Windows only; build-windows.sh): why a
+vCPU could not go on is logged.
+
+The vCPU loop ends the VM with the generic error status when a run or an
+instruction's emulation fails, and drops the error: the VM is gone with
+nothing on its log. The one line added says which vCPU and why (a WHP
+HRESULT, or the exit it could not handle), at error level, which
+pill-vm-krun's log level (warn) shows. Nothing else changes.
+
+diff --git a/src/libkrun/src/vmm/windows/vstate.rs b/src/libkrun/src/vmm/windows/vstate.rs
+index 85829f8..36fe765 100644
+--- a/src/libkrun/src/vmm/windows/vstate.rs
++++ b/src/libkrun/src/vmm/windows/vstate.rs
+@@ -427,7 +427,8 @@ impl Vcpu {
+                     self.exit(FC_EXIT_CODE_OK);
+                     break;
+                 }
+-                Err(_) => {
++                Err(e) => {
++                    error!("vCPU {} cannot go on: {e:?}", self.cpu_index());
+                     self.exit(FC_EXIT_CODE_GENERIC_ERROR);
+                     break;
+                 }

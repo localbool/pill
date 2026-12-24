@@ -1,0 +1,885 @@
+<main class="u-page ac ac-reconcile" id="ac" data-layout="full">
+<header class="ac-top" id="ac-top"></header>
+<div class="ac-note" id="ac-note" role="status" hidden></div>
+<div class="ac-split" id="ac-split">
+<section class="u-split-list ac-list" id="ac-list" aria-label="Reconcile register"><div class="ac-tool"><div id="ac-filter"></div></div><ul class="ac-rows" id="ac-rows" role="listbox" aria-label="Reconcile"></ul></section>
+<aside class="u-split-detail ac-insp" id="ac-insp" aria-label="Selected"></aside>
+</div>
+</main>
+<style>
+/* Accounting Views: a letterhead (whose books, their figures, the switch), one quiet line when something needs a person,
+   then the ledger and its inspector filling the frame. One text edge at 12px. Figures are exact decimals in tabular
+   numerals on one right edge, one currency at a time; a total is ruled over, a closing total ruled twice under; state
+   is a word, never a fill. */
+.u-page.ac { gap: 0; padding-top: 12px; padding-bottom: 0; font-variant-numeric: tabular-nums; word-spacing: 0.07em; --ac-fs: 13.5px; --ac-line: color-mix(in srgb, var(--u-text-2) 55%, var(--u-ground)); }
+
+/* Letterhead: name and scope, figures, switch, on two shared lines. */
+.ac-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 14px 32px; padding: 2px 0 16px 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-scope { display: flex; flex-direction: column; gap: 9px; min-width: 0; max-width: 300px; }
+.ac-scope > b { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
+.ac-meta { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-meta > span { white-space: nowrap; }
+.ac-ctl { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-self: start; padding-top: 4px; }
+.ac-seg > button { font-size: 12.5px; }
+.ac-kpis { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 12px 24px; min-width: 0; padding-top: 1px; }
+.ac-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: start; font: inherit; }
+button.ac-kpi { cursor: pointer; }
+html[data-pointer="coarse"] button.ac-kpi { min-height: var(--u-tap); }
+.ac-k { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+.ac-v { color: var(--u-text); font-size: 18px; line-height: 24px; font-weight: 500; white-space: nowrap; }
+.ac-v[data-tone="zero"] { color: var(--u-text-2); }
+button.ac-kpi:hover .ac-k, button.ac-kpi:focus-visible .ac-k, button.ac-kpi[aria-pressed="true"] .ac-k { color: var(--u-text); }
+button.ac-kpi[aria-pressed="true"] .ac-k { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.ac-op { margin-inline: -11px; color: var(--u-text-2); font-size: 16px; line-height: 24px; }
+
+/* The one line: its word, concise figures, a quiet look and Discuss. Borderless; the hairline below is the frame's. */
+.ac-note { display: flex; align-items: center; gap: 4px 16px; min-width: 0; min-height: 44px; padding: 5px 0 5px 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-note[hidden] { display: none; }
+.ac-note-k { flex: none; color: var(--u-fault); font: 600 12.5px/18px var(--u-sans); }
+.ac-note-f { min-width: 0; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; white-space: nowrap; }
+.ac-note-f { flex: none; }
+.ac-note-k + .ac-note-f { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.ac-note-f > b { margin-inline-start: 2px; color: var(--u-text); font-weight: 500; }
+.ac-note-k + .ac-note-f > b { margin: 0; }
+.ac-note-a { display: inline-flex; flex: none; gap: 4px; margin-inline-start: auto; }
+.ac-note-a > .u-btn.quiet { color: var(--u-text-2); }
+.ac-note-a > .u-btn.quiet:hover { color: var(--u-text); }
+
+/* Ledger: tabs and a flat search on one line, then rows on one text edge. */
+.ac-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; container-type: inline-size; container-name: ac-list; }
+.ac-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.ac-tool .u-filterbar { flex-wrap: nowrap; gap: 0 8px; padding-inline-start: 12px; border-bottom: 1px solid var(--u-rule); }
+.ac-tool .u-filterbar-tabs { order: 1; flex: 0 1 auto; margin-bottom: -1px; }
+.ac-tool .u-filterbar-tab { min-height: 48px; }
+.ac-tool .u-filterbar-q { order: 2; flex: 0 1 220px; margin-inline-start: auto; }
+.ac-tool .u-filterbar-clear { order: 3; padding: 0 10px; color: var(--u-text-2); }
+.ac-tool .u-filterbar-count { display: none; }
+.ac-tool .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
+.ac-tool .u-input:hover, .ac-tool .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
+.ac-tool .u-filterbar-kbd { inset-inline-end: 6px; border: 0; }
+@container ac-list (max-width: 620px) {
+  .ac-tool .u-filterbar { flex-wrap: wrap; padding-bottom: 8px; border-bottom: 0; }
+  .ac-tool .u-filterbar-tabs { flex: 1 0 100%; margin-bottom: 8px; border-bottom: 1px solid var(--u-rule); }
+  .ac-tool .u-filterbar-tab { min-height: 40px; }
+  .ac-tool .u-filterbar-q { flex: 1 1 0; max-width: none; margin-inline-start: -12px; }
+}
+.ac-rows { list-style: none; margin: 0; padding: 4px 0 32px; display: flex; flex-direction: column; font-size: var(--ac-fs); line-height: 20px; }
+.ac-row, .ac-head, .ac-grp, .ac-line, .ac-tot { display: grid; grid-template-columns: var(--ac-cols); align-items: baseline; column-gap: 16px; padding-inline: 12px; }
+.ac-head { padding-block: 10px 6px; }
+.ac-head > *, .ac-head > .ac-num { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
+.ac-row { align-content: center; min-height: 40px; padding-block: 8px; border-radius: 12px; cursor: pointer; }
+.ac-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
+.ac-row[aria-selected="true"] { background: var(--u-panel); }
+.ac-row:focus-visible { background: var(--u-step); }
+.ac-n { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ac-n > * { min-width: 0; max-width: 100%; }
+.ac-head > .ac-span2 { grid-column: span 2; }
+.ac-nt { color: var(--u-text); font-weight: 500; overflow-wrap: anywhere; }
+.ac-nb { white-space: nowrap; }
+.ac-ns { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-ns > span { white-space: nowrap; }
+.ac-id { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); white-space: nowrap; }
+.ac-num { color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
+.ac-dim, .ac-num.ac-dim { color: var(--u-text-2); font-weight: 400; }
+.ac-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
+.ac-side > .ac-sub { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+/* Statement structure: a group's name, a computed line, a ruled total, a closing total ruled twice. */
+.ac-grp { padding-block: 22px 4px; font-weight: 600; }
+.ac-grp > * { grid-column: 1 / -1; }
+.ac-grp:first-child, .ac-head + .ac-grp { padding-top: 10px; }
+.ac-line { padding-block: 10px; }
+.ac-tot { margin-top: 2px; font-weight: 600; }
+.ac-tot > * { padding-block: 9px 7px; }
+.ac-tot + .ac-tot { margin-top: 12px; }
+.ac-tot > .ac-num { border-top: 1px solid var(--ac-line); font-weight: 600; }
+.ac-tot > .ac-num.ac-dim { font-weight: 500; }
+.ac-tot > .ac-num:empty { border-top-color: transparent; }
+.ac-tot[data-close] > .ac-num { border-bottom: 3px double var(--ac-line); }
+.ac-tot[data-close] > .ac-num:empty { border-bottom-color: transparent; }
+.ac-foot { margin-top: 14px; }
+.ac-none { padding: 28px 12px; color: var(--u-text-2); }
+.ac-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 20px; }
+
+/* State, said in words: no fill, no outline, no dot. */
+.ac-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
+.ac-tok[data-tone="ink"] { color: var(--u-text); }
+.ac-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
+
+/* Inspector: identity, the one figure, one strong action; then ruled sections, sums set as sums. */
+.ac-insp { min-width: 0; padding: 0 14px 32px 28px; }
+.ac-ih { position: sticky; top: 0; z-index: 2; gap: 8px; padding-top: 14px; padding-bottom: 18px; background: var(--u-ground); }
+.ac-ih .u-insp-meta { min-height: 32px; }
+.ac-ih .u-insp-meta > span { white-space: nowrap; }
+.ac-ih .ac-more { margin-inline-start: auto; margin-inline-end: -8px; padding: 0 10px; font-family: var(--u-sans); }
+.ac-ih .u-insp-acts { padding-top: 6px; }
+.ac-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--u-text-2); font-size: 13px; line-height: 20px; }
+.ac-big > b { color: var(--u-text); font: 500 26px/32px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+.ac-aside { max-width: 70%; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: end; overflow-wrap: break-word; }
+.ac-insp .u-insp-links { margin-inline: -10px; }
+.ac-insp .u-insp-link { grid-template-columns: 9ch minmax(0, 1fr) auto; padding: 0 10px; border-radius: 12px; }
+.ac-insp .u-insp-kv > [data-span] { grid-column: 1 / -1; }
+.ac-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); }
+.ac-check[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+.ac-check > .ac-check-k { color: var(--u-text); font-weight: 600; line-height: 20px; }
+.ac-check > .ac-check-f { grid-column: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; }
+.ac-check > .ac-check-f b { color: var(--u-text); font-weight: 500; }
+.ac-check > .ac-check-a { grid-column: 2; grid-row: 1; margin-block: -6px; }
+.ac-check > .ac-check-a > .u-btn { padding: 0 10px; margin-inline-end: -10px; }
+.ac-check:has(> .ac-check-a) > .ac-check-f { grid-column: 1 / -1; }
+.ac-tbl { width: calc(100% + 20px); margin-inline: -10px; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
+.ac-tbl th { padding: 0 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: start; }
+.ac-tbl td { padding: 7px 0; vertical-align: baseline; }
+.ac-tbl tr > :first-child { padding-inline-start: 10px; border-start-start-radius: 8px; border-end-start-radius: 8px; }
+.ac-tbl tr > :last-child { padding-inline-end: 10px; border-start-end-radius: 8px; border-end-end-radius: 8px; }
+.ac-tbl th + th, .ac-tbl td + td { padding-inline-start: 14px; }
+.ac-tbl .ac-num { text-align: end; }
+.ac-tbl .ac-sub { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-tbl tr[data-pick] { cursor: pointer; }
+.ac-tbl tr[data-pick]:hover > td, .ac-tbl tr[data-pick]:focus-visible > td { background: var(--u-panel); }
+.ac-tbl tfoot td { border-radius: 0; font-weight: 600; }
+.ac-tbl tfoot .ac-num { position: relative; }
+.ac-tbl tfoot .ac-num::before { content: ""; position: absolute; inset-inline: 14px 0; top: 0; border-top: 1px solid var(--ac-line); }
+.ac-tbl tfoot .ac-num:last-child::before { inset-inline-end: 10px; }
+.ac-tbl tr > .ac-act { padding-block: 3px; padding-inline-end: 0; vertical-align: top; }
+.ac-tbl .ac-act > .u-btn { min-height: 28px; padding: 0 10px; }
+/* A sum: its lines, then the result under one rule that spans the figures alone. */
+.ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 0; font-size: 13px; line-height: 20px; }
+.ac-sum > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 16px; align-items: baseline; }
+.ac-sum dt { padding-block: 4px; color: var(--u-text-2); }
+.ac-sum dt > .ac-sub { display: block; font-size: 12px; line-height: 16px; }
+.ac-sum dd { margin: 0; padding-block: 4px; padding-inline-start: 8px; color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
+.ac-sum > [data-total] > dt { padding-top: 8px; color: var(--u-text); font-weight: 600; }
+.ac-sum > [data-total] > dd { margin-top: 4px; border-top: 1px solid var(--ac-line); font-weight: 600; }
+.ac-sum > [data-after] > * { padding-top: 10px; }
+
+/* Narrow: the ledger alone; an item opens on its own screen, a bar at the top and its actions at the foot. */
+.ac-pbar, .ac-pfoot { display: none; }
+.ac[data-narrow] .ac-top { grid-template-columns: minmax(0, 1fr) auto; }
+.ac[data-narrow] .ac-kpis { grid-column: 1 / -1; grid-row: 2; }
+.ac[data-narrow] .ac-ctl { grid-column: 2; grid-row: 1; }
+.ac[data-narrow] .ac-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
+.ac[data-narrow] .ac-list { padding-inline-end: 0; }
+.ac[data-narrow] .ac-row, .ac[data-narrow] .ac-head, .ac[data-narrow] .ac-grp, .ac[data-narrow] .ac-line, .ac[data-narrow] .ac-tot { grid-template-columns: var(--ac-cols) 8px; }
+html[data-pointer="coarse"] .ac[data-narrow] .ac-row { min-height: 48px; }
+.ac[data-narrow] .ac-chev { display: inline; align-self: center; }
+.ac[data-narrow] .ac-insp { padding: 0 0 8px; }
+.ac[data-narrow] .ac-ih { position: static; padding-top: 18px; }
+.ac[data-narrow] .ac-ih .u-insp-meta { min-height: 0; }
+.ac[data-narrow] .ac-ih .u-insp-meta > .ac-id { display: none; }
+.ac[data-narrow] .ac-ih .ac-more, .ac[data-narrow] .ac-acts { display: none; }
+.ac[data-narrow] .ac-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
+.ac[data-narrow] .ac-pbar > .ac-pid { font: 600 13px/1 var(--u-mono); }
+.ac[data-narrow] .ac-pbar > :first-child { justify-self: start; }
+.ac[data-narrow] .ac-pbar > :last-child { justify-self: end; }
+.ac[data-narrow] .ac-pfoot { display: flex; flex-wrap: nowrap; }
+.ac[data-narrow] .ac-pfoot > .u-btn { flex: 0 0 auto; }
+.ac[data-narrow] .ac-pfoot > .u-btn.pri { flex: 1 1 auto; }
+.ac[data-narrow][data-detail] .ac-top, .ac[data-narrow][data-detail] .ac-note { display: none; }
+.u-page.ac[data-narrow][data-detail] { padding-top: 0; }
+/* A short item still fills the frame, so its actions rest at the foot rather than under its last line. */
+html:has(.ac[data-narrow][data-detail]) { height: 100%; }
+body:has(> .ac[data-narrow][data-detail]) { display: flex; flex-direction: column; }
+.ac[data-narrow][data-detail], .ac[data-narrow][data-detail] .ac-split { flex: 1 0 auto; }
+.ac[data-narrow][data-detail] .ac-split { align-items: stretch; }
+.ac[data-narrow][data-detail] .ac-insp { display: flex; flex-direction: column; padding-bottom: 0; }
+.ac[data-narrow][data-detail] .ac-pfoot { margin-top: auto; margin-bottom: 0; }
+.ac[data-narrow] .ac-tbl .ac-act > .u-btn { min-height: var(--u-tap); }
+
+/* Phone: one column; a row keeps its name and its figure, its state under the figure. */
+.u-page.ac[data-compact] { --ac-fs: 15px; }
+.ac[data-compact] .ac-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 14px; }
+.ac[data-compact] .ac-scope { flex: 0 1 auto; gap: 3px; max-width: 100%; }
+.ac[data-compact] .ac-ctl { order: 1; flex: 0 0 auto; align-self: center; padding: 0; }
+.ac[data-compact] .ac-ctl > .ac-seg > button { padding: 0 11px; font-size: 13.5px; }
+.ac[data-compact] .ac-kpis { order: 2; flex: 1 0 100%; padding: 0; display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px 14px; }
+.ac[data-compact] .ac-v { font-size: 15px; line-height: 20px; }
+.ac[data-compact] .ac-kpi { gap: 2px; }
+.ac[data-compact] .ac-op { display: none; }
+.ac[data-compact] .ac-note { flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; }
+.ac[data-compact] .ac-note-f { white-space: normal; }
+.ac[data-compact] .ac-tool .u-filterbar { padding-inline-start: 0; }
+.ac[data-compact] .ac-tool .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 6px; }
+.ac[data-compact] .ac-tool .u-filterbar-tab { gap: 4px; min-height: 44px; font-size: 13px; }
+.ac[data-compact] .ac-tool .u-filterbar-q { margin-inline-start: 0; }
+.ac[data-compact] .ac-row, .ac[data-compact] .ac-head, .ac[data-compact] .ac-grp, .ac[data-compact] .ac-line, .ac[data-compact] .ac-tot { grid-template-columns: var(--ac-cols-n, var(--ac-cols)) 8px; column-gap: 12px; padding-inline: 0; }
+.ac[data-compact] .ac-head > .ac-span2[data-mid] { grid-column: auto; }
+.ac[data-compact] .ac-row { min-height: 52px; padding-block: 10px; border-radius: 0; }
+.ac[data-compact] .ac-row:hover, .ac[data-compact] .ac-row[aria-selected="true"] { background: transparent; }
+.ac[data-compact] .ac-row:active { background: var(--u-panel); }
+.ac[data-compact] [data-wide] { display: none; }
+[data-narrow-only] { display: none; }
+.ac[data-compact] [data-narrow-only] { display: inline; }
+.ac[data-compact] .ac-ns[data-narrow-only] { display: flex; }
+.ac[data-compact] .ac-tbl, .ac[data-compact] .ac-sum { font-size: 14px; }
+</style>
+<script>
+(function () {
+"use strict";
+var SAMPLE = /*sample:begin*/{"entity":"Halden & Rowe Inc","period":{"label":"Nov 2026","from":"2026-11-01","to":"2026-11-30"},"as_of":"2026-12-01","links":{"discussion":"November close","outcome":"Close November books"},"accounts":[{"account":"1000","label":"Operating","currency":"USD","statement":"Mercury statement Nov 2026 · r2","opening":"48210.55","name":"Operating account"},{"account":"1010","label":"Stripe","currency":"USD","statement":"Stripe payout report PO-7731","opening":"0.00","name":"Stripe clearing"},{"account":"1020","label":"EUR","currency":"EUR","statement":"Wise statement Nov 2026 · r1","opening":"6200.00","name":"EUR account"}],"ledger":[{"id":"JE-1103:1000","entry":"JE-1103","account":"1000","date":"2026-11-04","memo":"November rent · Calder Works","source":"Bill B-3310","amount":"-4200.00","currency":"USD"},{"id":"JE-1104:1010","entry":"JE-1104","account":"1010","date":"2026-11-05","memo":"Card payments INV-2038 and INV-2039","source":"Stripe charges batch","amount":"1000.00","currency":"USD"},{"id":"JE-1105:1010","entry":"JE-1105","account":"1010","date":"2026-11-06","memo":"Refund · INV-2039 partial","source":"Stripe refund","amount":"-40.00","currency":"USD"},{"id":"JE-1106:1000","entry":"JE-1106","account":"1000","date":"2026-11-07","memo":"Stripe payout to Operating","source":"Payout PO-7731","amount":"930.00","currency":"USD"},{"id":"JE-1106:1010","entry":"JE-1106","account":"1010","date":"2026-11-07","memo":"Stripe payout to Operating","source":"Payout PO-7731","amount":"-930.00","currency":"USD"},{"id":"JE-1107:1000","entry":"JE-1107","account":"1000","date":"2026-11-10","memo":"Moreno & Ash pays INV-2036","source":"Remittance MA-5521","amount":"6000.00","currency":"USD"},{"id":"JE-1118:1000","entry":"JE-1118","account":"1000","date":"2026-11-10","memo":"Moreno & Ash pays INV-2037","source":"Remittance MA-5521","amount":"2400.00","currency":"USD"},{"id":"JE-1110:1000","entry":"JE-1110","account":"1000","date":"2026-11-15","memo":"Payroll Nov 1–15","source":"Payroll register P-22","amount":"-9600.00","currency":"USD"},{"id":"JE-1111:1000","entry":"JE-1111","account":"1000","date":"2026-11-18","memo":"Pay Studio Supply Co","source":"Bill B-3297","amount":"-2870.40","currency":"USD"},{"id":"JE-1113:1000","entry":"JE-1113","account":"1000","date":"2026-11-24","memo":"Card statement payment","source":"Bank line 1124","amount":"-2318.75","currency":"USD"},{"id":"JE-1117:1000","entry":"JE-1117","account":"1000","date":"2026-11-30","memo":"Outgoing wire fee","source":"Bank line 1130","amount":"-25.00","currency":"USD"},{"id":"JE-1153:1020","entry":"JE-1153","account":"1020","date":"2026-11-16","memo":"Vossberg Verlag pays INV-E-112","source":"Bank line E-1116","amount":"3600.00","currency":"EUR"},{"id":"JE-1155:1020","entry":"JE-1155","account":"1020","date":"2026-11-27","memo":"Pay Jonas Ebert","source":"Bank line E-1127","amount":"-1780.00","currency":"EUR"},{"id":"JE-1156:1020","entry":"JE-1156","account":"1020","date":"2026-11-30","memo":"Transfer fee","source":"Bank line E-1130","amount":"-4.10","currency":"EUR"}],"statement":[{"id":"B-01","account":"1000","date":"2026-11-04","description":"Calder Works rent Nov","amount":"-4200.00","ref":"ACH 88213","kind":"Debit"},{"id":"B-02","account":"1000","date":"2026-11-07","description":"Stripe payout PO-7731","amount":"930.00","ref":"PO-7731","kind":"Credit"},{"id":"B-03","account":"1000","date":"2026-11-10","description":"Wire in · Moreno & Ash","amount":"8400.00","ref":"MA-5521","kind":"Credit"},{"id":"B-04","account":"1000","date":"2026-11-15","description":"Gusto payroll","amount":"-9600.00","ref":"GUSTO 1115","kind":"Debit"},{"id":"B-05","account":"1000","date":"2026-11-18","description":"Studio Supply Co","amount":"-2870.40","ref":"ACH 88702","kind":"Debit"},{"id":"B-06","account":"1000","date":"2026-11-24","description":"Ramp card payment","amount":"-2318.75","ref":"RAMP 1124","kind":"Debit"},{"id":"B-07","account":"1000","date":"2026-11-29","description":"Calder Works rent Nov","amount":"-4200.00","ref":"ACH 88213","kind":"Debit","duplicate_of":"B-01"},{"id":"B-08","account":"1000","date":"2026-11-30","description":"Outgoing wire fee","amount":"-25.00","ref":"FEE 1130","kind":"Fee"},{"id":"B-09","account":"1000","date":"2026-11-30","description":"Interest","amount":"3.12","ref":"INT 1130","kind":"Credit"},{"id":"P-01","account":"1010","date":"2026-11-05","description":"Charges · INV-2038, INV-2039","amount":"1000.00","ref":"CH batch 1105","kind":"Charges"},{"id":"P-02","account":"1010","date":"2026-11-06","description":"Refund · INV-2039","amount":"-40.00","ref":"RF 1106","kind":"Refund"},{"id":"P-03","account":"1010","date":"2026-11-07","description":"Processing fees","amount":"-30.00","ref":"FEE PO-7731","kind":"Fee"},{"id":"P-04","account":"1010","date":"2026-11-07","description":"Payout to Operating","amount":"-930.00","ref":"PO-7731","kind":"Payout"},{"id":"E-01","account":"1020","date":"2026-11-16","description":"Vossberg Verlag","amount":"3600.00","ref":"SEPA 7741","kind":"Credit"},{"id":"E-02","account":"1020","date":"2026-11-27","description":"Jonas Ebert","amount":"-1780.00","ref":"SEPA 7802","kind":"Debit"},{"id":"E-03","account":"1020","date":"2026-11-30","description":"Transfer fee","amount":"-4.10","ref":"FEE 1130","kind":"Fee"}],"matches":[{"line":"B-01","entry":"JE-1103:1000","amount":"-4200.00","by":"M. Okafor","at":"2026-12-01 09:02"},{"line":"B-02","entry":"JE-1106:1000","amount":"930.00","by":"M. Okafor","at":"2026-12-01 09:04"},{"line":"B-03","entry":"JE-1107:1000","amount":"6000.00","by":"M. Okafor","at":"2026-12-01 09:12"},{"line":"B-04","entry":"JE-1110:1000","amount":"-9600.00","by":"M. Okafor","at":"2026-12-01 09:15"},{"line":"B-05","entry":"JE-1111:1000","amount":"-2870.40","by":"M. Okafor","at":"2026-12-01 09:16"},{"line":"P-01","entry":"JE-1104:1010","amount":"1000.00","by":"A. Rowe","at":"2026-12-01 10:20"},{"line":"P-02","entry":"JE-1105:1010","amount":"-40.00","by":"A. Rowe","at":"2026-12-01 10:21"},{"line":"P-04","entry":"JE-1106:1010","amount":"-930.00","by":"A. Rowe","at":"2026-12-01 10:21"},{"line":"E-01","entry":"JE-1153:1020","amount":"3600.00","by":"A. Rowe","at":"2026-12-01 11:05"},{"line":"E-02","entry":"JE-1155:1020","amount":"-1780.00","by":"A. Rowe","at":"2026-12-01 11:06"}],"excluded":[{"line":"B-07","reason":"Pending reversal","by":"M. Okafor","at":"2026-12-01 09:20"}]}/*sample:end*/;
+var root = document.documentElement;
+var byId = function (id) { return document.getElementById(id); };
+var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
+var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
+var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+var tok = function (text, tone) { var t = el("span", "ac-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
+var later = function (p, onErr) { try { return Promise.resolve(p).catch(function () { if (onErr) onErr(); }); } catch (e) { if (onErr) onErr(); return Promise.resolve(); } };
+
+/* Money: exact decimal strings in, whole minor units in between, exact strings out; never a float sum. Minor units
+   follow ISO 4217 (most currencies 2 decimals; JPY, KRW and others 0; KWD, BHD and others 3). */
+var EXPS = {};
+"BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF".split(" ").forEach(function (c) { EXPS[c] = 0; });
+"BHD IQD JOD KWD LYD OMR TND".split(" ").forEach(function (c) { EXPS[c] = 3; });
+var expOf = function (ccy) { var c = String(ccy || "").toUpperCase(); return c in EXPS ? EXPS[c] : 2; };
+var CCY = null;
+/* The currency on screen: its exponent reads and writes every figure that names no currency of its own. */
+var useCurrency = function (c) { CCY = c || null; };
+var cents = function (s, ccy) {
+  var e = expOf(ccy || CCY);
+  var t = String(s == null ? "0" : s).replace(/[,\s]/g, "");
+  var neg = /^[-\u2212]/.test(t); t = t.replace(/^[-+\u2212]/, "");
+  var p = t.split("."), whole = parseInt(p[0] || "0", 10) || 0, frac = e ? parseInt(((p[1] || "") + "000").slice(0, e), 10) || 0 : 0;
+  var v = whole * Math.pow(10, e) + frac; return neg ? -v : v;
+};
+var money = function (c, o) {
+  o = o || {};
+  if (c === null || c === undefined || c !== c) return "\u2014";
+  var e = expOf(o.ccy || CCY), base = Math.pow(10, e), neg = c < 0, a = Math.abs(c);
+  var w = String(Math.floor(a / base)).replace(/\B(?=(\d{3})+(?!\d))/g, ","), f = String(a % base);
+  while (f.length < e) f = "0" + f;
+  return (neg ? "\u2212" : o.plus && c > 0 ? "+" : "") + w + (e ? "." + f : "");
+};
+/* A contract's integer minor units (`amount_minor`) as the exact decimal text the View keeps. */
+var decimalOf = function (minor, ccy) { var n = Math.round(Number(minor) || 0); return money(n, { ccy: ccy }).replace(/,/g, "").replace("\u2212", "-"); };
+var amt = function (c, cls, o) { var s = el("span", "ac-num" + (cls ? " " + cls : ""), money(c, o)); return s; };
+var dateOf = function (d) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || "")); if (!m) return String(d || ""); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1] + " " + (+m[3]); };
+var daysBetween = function (a, b) { return Math.round((Date.parse(String(b).slice(0, 10) + "T00:00:00Z") - Date.parse(String(a).slice(0, 10) + "T00:00:00Z")) / 86400000); };
+var today = function () { return new Date().toISOString().slice(0, 10); };
+/* When something happened: a real ISO time kept, shown to the minute. */
+var nowIso = function () { return new Date().toISOString(); };
+var atOf = function (iso) { var s = String(iso || ""); return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) ? s.slice(0, 16).replace("T", " ") : s; };
+var stampOf = function (at) { var s = atOf(at), m = /^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?$/.exec(s); return m ? dateOf(m[1]) + (m[2] ? " " + m[2] : "") : s; };
+var LOG_MOST = 50;
+var pushLog = function (list, entry) { list.push(entry); while (list.length > LOG_MOST) list.shift(); return list; };
+
+/* Data. Each slot is read through its contract, every page of it (100 rows a page, at most PAGES_MOST pages, then
+   `partial`). A slot that answers rows goes live and stays live: a reload that fails keeps the last rows. */
+var LIVE = {};
+var PAGES_MOST = 20;
+var callContract = function (slot, op, input, opts) {
+  try {
+    if (!window.pill || !pill.contract || typeof pill.contract.call !== "function") return Promise.resolve({ ok: false, code: "unsupported" });
+    return Promise.resolve(opts ? pill.contract.call(slot, op, input || {}, opts) : pill.contract.call(slot, op, input || {})).catch(function () { return { ok: false, code: "unavailable" }; });
+  } catch (e) { return Promise.resolve({ ok: false, code: "unsupported" }); }
+};
+var readSlot = function (slot) {
+  var rows = [], pages = 0;
+  var page = function (cursor) {
+    return callContract(slot, "list", cursor ? { limit: 100, cursor: cursor } : { limit: 100 }).then(function (r) {
+      if (!r || !r.ok) return { ok: false, code: (r && r.code) || "unavailable", wait: r && r.retryAfterMs ? r.retryAfterMs : 0, live: !!LIVE[slot] };
+      var d = r.data || {};
+      rows = rows.concat(Array.isArray(d.items) ? d.items : []);
+      pages++;
+      if (d.next && pages < PAGES_MOST) return page(d.next);
+      return { ok: true, rows: rows, partial: !!d.next };
+    });
+  };
+  return page(null).then(function (got) {
+    if (got.ok && (got.rows.length || LIVE[slot])) LIVE[slot] = { rows: got.rows, partial: got.partial, at: nowIso() };
+    return got;
+  });
+};
+var partialAny = function () { for (var k in LIVE) if (LIVE[k].partial) return true; return false; };
+/* Reloads on a slot's events, coalesced: one in flight, one queued; a rate limit's wait is honoured. */
+var Sync = function (slots, load) {
+  var running = false, queued = false;
+  var run = function () {
+    if (running) { queued = true; return; }
+    running = true;
+    /* A wait covers what was queued meanwhile (the retry reads it all); a failed load still runs what was queued. */
+    var next = function (wait) {
+      running = false;
+      if (wait > 0) { queued = false; setTimeout(run, Math.min(wait, 60000)); }
+      else if (queued) { queued = false; run(); }
+    };
+    Promise.resolve(load()).then(next, function () { next(0); });
+  };
+  slots.forEach(function (s) { try { if (pill.contract && typeof pill.contract.subscribe === "function") pill.contract.subscribe(s, function () { run(); }); } catch (e) {} });
+  return run;
+};
+/* The wait before the next read: a rate limit's own; for a live slot that failed otherwise (unavailable, timeout), a
+   bounded backoff (2 s doubling to 60 s, eight tries), its last rows kept meanwhile; 0 once every read answered. */
+var FAILS = 0;
+var waitOf = function (gots) {
+  var limited = gots.reduce(function (n, g) { return g && !g.ok && g.code === "rate_limited" ? Math.max(n, g.wait || 1000) : n; }, 0);
+  var lost = gots.some(function (g) { return g && !g.ok && g.live && g.code !== "rate_limited"; });
+  if (!lost) { if (!limited) FAILS = 0; return limited; }
+  FAILS++;
+  return FAILS > 8 ? limited : Math.max(limited, Math.min(60000, 2000 * Math.pow(2, FAILS - 1)));
+};
+/* A table row's cells, its own id and revision winning over any cell of that name. */
+var cellsOf = function (row) { var c = row && row.cells && typeof row.cells === "object" ? row.cells : {}; var o = {}; for (var k in c) o[k] = c[k]; o.id = row.id; o._rev = row.rev != null ? String(row.rev) : null; return o; };
+var freshKey = function () {
+  var b = "";
+  try { var a = new Uint32Array(3); crypto.getRandomValues(a); b = Array.prototype.map.call(a, function (x) { return x.toString(36); }).join(""); } catch (e) { b = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+  return "k" + Date.now().toString(36) + b;
+};
+/* One write: the row's id in the input, a fresh key, its revision (`"0"` makes a new row). Told only once it is
+   taken; a conflict or an unknown outcome reloads the View (RELOAD) instead of guessing. */
+var RELOAD = null;
+var write = function (slot, op, id, params, rev) {
+  var input = { id: id }; for (var k in params) input[k] = params[k];
+  return callContract(slot, op, input, { key: freshKey(), expectedRev: rev || "0" }).then(function (r) {
+    if (r && r.ok) return { ok: true, rev: r.rev != null ? String(r.rev) : r.data && r.data.rev != null ? String(r.data.rev) : null };
+    var code = (r && r.code) || "unavailable";
+    if (code === "conflict") { say("Changed elsewhere \u00b7 reloading"); if (RELOAD) RELOAD(); }
+    else if (code === "unknown_outcome") { say("May have saved \u00b7 reloading"); if (RELOAD) RELOAD(); }
+    else say("Not saved \u00b7 " + code.replace(/_/g, " "));
+    return { ok: false, code: code };
+  });
+};
+/* A table row's cells written: patched against its revision, or made (`"0"`) when it has none yet. */
+var putRow = function (slot, row, id, cells) {
+  return write(slot, "patch", row && row.id ? row.id : id, { cells: cells }, row && row._rev ? row._rev : "0").then(function (r) { if (r.ok && row) row._rev = r.rev || row._rev; return r; });
+};
+/* A View's own working state where no table is bound: its page store. */
+var stash = function (key, value) { return later(pill.store.set(key, value)).then(function () { return { ok: true }; }); };
+
+/* The discussion and outcome a View belongs to: found by title in its own project (record rows, ids and titles
+   only, a few pages at most), never a baked id. */
+var LINKS = {};
+var findLinks = function (then) {
+  var want = SAMPLE.links || {};
+  var titled = function (r) { return String((r && (r.title || r.name)) || ""); };
+  var one = function (collection, title) {
+    if (!title || !window.pill || typeof pill.call !== "function") return Promise.resolve(null);
+    var t = title.toLowerCase(), pages = 0;
+    var page = function (cursor) {
+      var args = { collection: collection, fields: ["id", "title"], limit: 100 };
+      if (cursor) args.cursor = cursor;
+      return later(pill.call("record.rows", args)).then(function (r) {
+        var a = r && r.answer && typeof r.answer === "object" ? r.answer : r || {};
+        var rows = Array.isArray(a.rows) ? a.rows : Array.isArray(a) ? a : [];
+        var hit = rows.filter(function (x) { return x && x.id && titled(x).toLowerCase() === t; })[0];
+        pages++;
+        if (hit) return hit;
+        return a.next_cursor && pages < 5 ? page(a.next_cursor) : null;
+      });
+    };
+    return page(null);
+  };
+  Promise.all([one("threads", want.discussion), one("outcomes", want.outcome)]).then(function (got) {
+    if (got[0]) { LINKS.thread = got[0].id; LINKS.threadTitle = titled(got[0]); }
+    if (got[1]) { LINKS.outcome = got[1].id; LINKS.outcomeTitle = titled(got[1]); }
+    if ((got[0] || got[1]) && then) then();
+  });
+};
+
+/* A Discuss brief held to the bridge's caps (DISCUSS_MOST): every field one clipped line (the instruction keeps its
+   lines), empty facts dropped, at most 12 facts. The bridge refuses a brief over any cap, never cuts it; and all a
+   brief says is shown to the member, so it carries no `context`. */
+var DISCUSS_MOST = { title: 120, subject: 120, kind: 40, facts: 12, fact: 160, instruction: 1000, prompt: 200 };
+var clip = function (v, n, lines) {
+  var s = String(v == null ? "" : v).replace(/[\u202a-\u202e\u2066-\u2069]/g, "");
+  s = lines ? s.replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").replace(/[ \t]+/g, " ").trim() : s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1).trim() + "\u2026" : s;
+};
+var briefOf = function (b) {
+  var M = DISCUSS_MOST, out = { title: clip(b.title, M.title) || "Discussion" };
+  var put = function (k, n, lines) { var s = clip(b[k], n, lines); if (s) out[k] = s; };
+  put("subject", M.subject); put("kind", M.kind);
+  var facts = [];
+  (b.facts || []).forEach(function (f) { if (!f || facts.length >= M.facts) return; var k = clip(f[0], M.fact), v = clip(f[1], M.fact); if (k && v) facts.push([k, v]); });
+  if (facts.length) out.facts = facts;
+  put("instruction", M.instruction, true); put("prompt", M.prompt);
+  return out;
+};
+/* The bridge refuses an over-long toast, confirm or select (never cuts it): every one of them clipped here. */
+var say = function (t) { pill.toast(clip(t, 200)); };
+var ask = function (o) { var c = { title: clip(o.title, 120) || "Confirm" }; if (o.body) c.body = clip(o.body, 1000, true); if (o.confirm) c.confirm = clip(o.confirm, 40); if (o.danger) c.danger = true; return pill.confirm(c); };
+var discuss = function (b) { later(pill.discuss(briefOf(b)), function () { say("A discussion could not open from here"); }); };
+var copy = function (text, done) { later(pill.clipboard.write(text)).then(function (ok) { say(ok === false ? "Copy did not work" : done || "Copied"); }); };
+var csv = function (name, rows) { later(pill.export.csv({ filename: name, rows: rows })); };
+var pick = function (title, options) {
+  return later(pill.select({ title: clip(title, 120) || "Choose", options: options.map(function (o) { return typeof o === "string" ? { id: o, label: clip(o, 200) } : { id: o.id, label: clip(o.label, 200) }; }) })).then(function (v) {
+    var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id;
+  });
+};
+
+/* The shell every accounting View shares: summary strip, note, register and inspector, phone master-detail. */
+var Shell = function (o) {
+  var page = byId("ac"), list = byId("ac-rows"), insp = byId("ac-insp"), splitEl = byId("ac-split");
+  var S = { q: "", tab: o.tabs()[0].id, sel: null };
+  var split = pill.ui.splitPane(splitEl, { label: o.label, detail: innerWidth < 1200 ? 380 : o.detail || 440, min: 320, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
+  var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+  /* Narrow: one pane at a time. Compact: a phone's width, where a row's state goes under its figure. */
+  var markNarrow = function () {
+    if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
+    if (narrow() && innerWidth < 600) page.setAttribute("data-compact", ""); else page.removeAttribute("data-compact");
+  };
+  markNarrow();
+  addEventListener("resize", markNarrow);
+  var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".ac-row[data-key]")); };
+  var mark = function () { items().forEach(function (x) { var on = x.getAttribute("data-key") === S.sel; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; }); };
+  var drawList = function () {
+    list.textContent = "";
+    o.list(list, S);
+    var all = items();
+    if (!all.length && !list.children.length) list.append(el("li", "ac-none", o.none || "Nothing matches"));
+    if (!all.some(function (x) { return x.getAttribute("data-key") === S.sel; }) && !narrow()) S.sel = all.length ? all[0].getAttribute("data-key") : null;
+    all.forEach(function (x) { x.setAttribute("role", "option"); if (!x.querySelector(".ac-chev")) x.append(el("span", "ac-chev", "\u203a")); });
+    mark();
+  };
+  var drawInsp = function () {
+    insp.textContent = "";
+    if (!S.sel) { insp.append(el("p", "ac-none", o.empty || "Pick a row")); return; }
+    var bar = el("div", "ac-pbar");
+    var more = button("\u22ef", "quiet", function () { if (o.more) o.more(S.sel); }); more.setAttribute("aria-label", "More");
+    bar.append(button("\u2039 " + o.back, "quiet", function () { back(); }), el("span", "ac-pid", o.pid ? o.pid(S.sel) : S.sel), more);
+    insp.append(bar);
+    o.inspect(insp, S.sel, S);
+    var foot = o.foot ? o.foot(S.sel) : [];
+    if (foot.length) { var f = el("div", "u-actionbar ac-pfoot"); foot.forEach(function (b) { f.append(b); }); insp.append(f); }
+  };
+  var esc = function (v) { return window.CSS && typeof CSS.escape === "function" ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"); };
+  var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = S.sel ? list.querySelector('.ac-row[data-key="' + esc(S.sel) + '"]') : null; if (s) s.focus(); };
+  var select = function (key, openIt) {
+    S.sel = key; mark(); drawInsp();
+    if (insp.scrollTo) insp.scrollTo({ top: 0 });
+    if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+  };
+  list.addEventListener("click", function (e) { var r = e.target && e.target.closest && e.target.closest(".ac-row[data-key]"); if (r) select(r.getAttribute("data-key"), true); });
+  var step = function (by) {
+    var all = items(); if (!all.length) return;
+    var at = all.findIndex(function (x) { return x.getAttribute("data-key") === S.sel; });
+    var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
+    select(to.getAttribute("data-key"), false); to.focus(); to.scrollIntoView({ block: "nearest" });
+  };
+  list.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (S.sel) select(S.sel, true); }
+  });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "j") { e.preventDefault(); step(1); }
+    else if (e.key === "k") { e.preventDefault(); step(-1); }
+    else if (e.key === "d" && S.sel && o.discuss) { e.preventDefault(); o.discuss(S.sel); }
+  });
+  var bar = pill.ui.filterBar(byId("ac-filter"), {
+    label: o.label, placeholder: o.search, shortcut: "/", tabs: o.tabs(), active: S.tab,
+    onChange: function (s) { S.q = s.query; var t = s.tab || S.tab; if (t !== S.tab) { S.tab = t; if (o.onTab) o.onTab(t); } drawList(); drawInsp(); }
+  });
+  var self = {
+    S: S, narrow: narrow, select: select, back: back,
+    setTab: function (t) { S.tab = t; bar.update({ active: t }); drawList(); drawInsp(); },
+    redraw: function () {
+      var tabs = o.tabs();
+      if (!tabs.some(function (t) { return t.id === S.tab; })) S.tab = tabs[0].id;
+      bar.update({ tabs: tabs, active: S.tab }); if (o.top) o.top(); drawList(); drawInsp(); split.update({}); markNarrow();
+    },
+    list: drawList, inspect: drawInsp
+  };
+  findLinks(function () { drawInsp(); });
+  return self;
+};
+
+/* Inspector parts: header (identity, the one figure, one strong action), sections, a borderless two-column ledger,
+   sums set as sums, Linked in Pill rows. */
+var head = function (insp, meta, title, acts, more, figure) {
+  var h = el("header", "u-insp-head ac-ih"), l = el("div", "u-insp-meta");
+  meta.forEach(function (m) { if (m) l.append(typeof m === "string" ? el("span", null, m) : m); });
+  if (more) { var b = button("\u22ef", "quiet ac-more", more); b.setAttribute("aria-label", "More"); l.append(b); }
+  h.append(l, words(el("h2", "u-insp-title"), title));
+  if (figure) { var f = el("p", "ac-big"); f.append(el("b", null, figure[0]), el("span", null, figure[1])); h.append(f); }
+  if (acts.length) { var a = el("div", "u-insp-acts ac-acts"); acts.forEach(function (x) { a.append(x); }); h.append(a); }
+  insp.append(h); return h;
+};
+var section = function (insp, label, aside) {
+  var s = el("section", "u-insp-sec"), hd = el("div", "u-insp-sec-h");
+  hd.append(el("span", "u-insp-lab", label));
+  if (aside !== undefined && aside !== null) hd.append(typeof aside === "string" ? el("span", "ac-aside", aside) : aside);
+  s.append(hd); insp.append(s); return s;
+};
+/* A sum: [label, figure, { sub, total, after }] a line; a total is ruled over its figure. */
+var sums = function (into, label, lines) {
+  var dl = el("dl", "ac-sum"); dl.setAttribute("aria-label", label);
+  lines.forEach(function (x) {
+    if (!x) return;
+    var o = x[2] || {}, w = el("div"), dt = el("dt", null, x[0]);
+    if (o.sub) dt.append(el("span", "ac-sub", o.sub));
+    if (o.total) w.setAttribute("data-total", ""); if (o.after) w.setAttribute("data-after", "");
+    w.append(dt, el("dd", null, x[1])); dl.append(w);
+  });
+  into.append(dl); return dl;
+};
+var ledger = function (into, pairs) {
+  var dl = el("dl", "u-insp-kv");
+  pairs.forEach(function (p) { if (!p) return; var w = el("div"); if (p[2]) w.setAttribute("data-span", ""); var dd = el("dd"); if (p[1] && p[1].nodeType) dd.append(p[1]); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : String(p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
+  into.append(dl); return dl;
+};
+var linkRows = function (rows) {
+  var box = el("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = el("button", "u-insp-link"); b.type = "button";
+    b.append(el("span", null, l[0]), el("span", null, l[1]), l[2] && l[2].nodeType ? l[2] : el("span", null, "\u203a"));
+    b.addEventListener("click", l[3]);
+    box.append(b);
+  });
+  return box;
+};
+var linked = function (insp) {
+  var rows = [];
+  if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle || "Discussion", null, function () { later(pill.open({ kind: "thread", id: LINKS.thread })); }]);
+  if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle || "Outcome", null, function () { later(pill.open({ kind: "outcome", id: LINKS.outcome })); }]);
+  if (!rows.length) return;
+  section(insp, "Linked in Pill").append(linkRows(rows));
+};
+var factSpan = function (cls, f) { var x = el("span", cls); x.append(document.createTextNode(f[0]), el("b", null, f[1])); return x; };
+/* One thing on this item that needs a look: a hairline at its start, its word, its facts, at most one quiet action. */
+var check = function (into, label, facts, tone, action) {
+  var c = el("div", "ac-check"), fs = el("div", "ac-check-f"); if (tone) c.setAttribute("data-tone", tone);
+  facts.forEach(function (f) { fs.append(factSpan(null, f)); });
+  c.append(el("span", "ac-check-k", label), fs);
+  if (action) { var a = el("span", "ac-check-a"); a.append(action); c.append(a); }
+  into.append(c); return c;
+};
+/* A letterhead figure: its label over it; a zero recedes (`zero`), nothing else is toned. */
+var kpi = function (label, value, zero, onClick, pressed) {
+  var k = el(onClick ? "button" : "div", "ac-kpi"); if (onClick) { k.type = "button"; k.setAttribute("aria-pressed", String(!!pressed)); k.addEventListener("click", onClick); }
+  var v = el("span", "ac-v", value); if (zero) v.setAttribute("data-tone", "zero");
+  k.append(el("span", "ac-k", label), v); return k;
+};
+var seg = function (into, label, options, active, onPick) {
+  var g = el("div", "u-seg ac-seg"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
+  options.forEach(function (op) { var b = el("button", null, op[1]); b.type = "button"; b.setAttribute("aria-pressed", String(op[0] === active)); b.addEventListener("click", function () { onPick(op[0]); }); g.append(b); });
+  into.append(g); return g;
+};
+/* The letterhead: whose books and what of (then where from), their figures, and a place for the switches. */
+var letterhead = function (into, title, scope, source, figures) {
+  into.textContent = "";
+  var s = el("div", "ac-scope"), m = el("div", "ac-meta"), k = el("div", "ac-kpis"), c = el("div", "ac-ctl");
+  scope.concat(source).forEach(function (x) { if (x) m.append(typeof x === "string" ? el("span", null, x) : x); });
+  s.append(el("b", null, title), m);
+  figures.forEach(function (f) { if (f) k.append(typeof f === "string" ? el("span", "ac-op", f) : f); });
+  into.append(s, k, c); return c;
+};
+var sourceWords = function (bound, word0) { return [bound ? tok(word0, "ink") : tok("Sample"), bound && partialAny() ? tok("Partial", "fault") : null]; };
+var note = function (into, label, facts, actions) {
+  into.textContent = ""; into.removeAttribute("hidden");
+  into.append(el("span", "ac-note-k", label));
+  facts.forEach(function (f) { into.append(factSpan("ac-note-f", f)); });
+  var a = el("span", "ac-note-a"); (actions || []).forEach(function (b) { a.append(b); }); into.append(a);
+};
+/* Rows and the ledger's own structure: column heads, a group's name, a computed line, a ruled total. */
+var row = function (key, cells, state) { var li = el("li", "ac-row"); li.setAttribute("data-key", key); if (state) li.setAttribute("data-state", state); cells.forEach(function (c) { li.append(c); }); return li; };
+/* A name with its document numbers (INV-2037, PO-7731) kept whole at a line's end. */
+var words = function (into, text) { String(text == null ? "" : text).split(/(\b[A-Z]{1,5}(?:-[A-Z]+)?-\d[\w-]*)/).forEach(function (t, i) { if (t) into.append(i % 2 ? el("span", "ac-nb", t) : document.createTextNode(t)); }); return into; };
+var name = function (title, subs) { var n = el("div", "ac-n"); n.append(words(el("span", "ac-nt"), title)); if (subs && subs.length) { var s = el("span", "ac-ns"); subs.forEach(function (x) { if (x) s.append(typeof x === "string" ? el("span", null, x) : x); }); n.append(s); } return n; };
+var wide = function (node) { node.setAttribute("data-wide", ""); return node; };
+var matches = function (q, parts) { q = String(q || "").trim().toLowerCase(); return !q || parts.join(" ").toLowerCase().indexOf(q) >= 0; };
+var frameRow = function (cls, cells) { var li = el("li", cls); li.setAttribute("role", "presentation"); cells.forEach(function (c) { li.append(typeof c === "string" ? el("span", null, c) : c); }); return li; };
+var numHead = function (label) { return el("span", "ac-num", label); };
+/* A figure with what is said under it: `subs` everywhere, `states` under it on a phone alone (a desk has its column). */
+var figCell = function (figure, subs, states) {
+  var c = el("span", "ac-side"); c.append(figure);
+  (subs || []).forEach(function (x) { if (x) c.append(el("span", "ac-sub", x)); });
+  (states || []).forEach(function (x) { x.setAttribute("data-narrow-only", ""); c.append(x); });
+  return c;
+};
+var stateCell = function (toks) { var c = el("span", "ac-side"); toks.forEach(function (t) { c.append(t); }); return wide(c); };
+
+/* ---- Reconcile: a statement beside the books, one account at a time; allocations are drafts, never postings ----
+   Bound, `statement` and `matches` are two slots of one View's table, so one shelf: each row says its `kind`
+   (`account`, `statement` or `match`), read strictly by kind; a line's draft is its own `m-<line>` row. */
+var ACCTS = SAMPLE.accounts.slice(), LEDGER = SAMPLE.ledger.slice(), LINES = SAMPLE.statement.slice();
+var ALLOC = SAMPLE.matches.map(function (m) { return { line: m.line, entry: m.entry, amount: cents(m.amount), by: m.by, at: m.at }; });
+var EXCL = {}; SAMPLE.excluded.forEach(function (x) { EXCL[x.line] = x; });
+var MROWS = {}, LOG = {}, STORE = "reconcile_v2";
+var SCOPE = { entity: SAMPLE.entity, period: SAMPLE.period.label, month: SAMPLE.period.from.slice(0, 7) };
+var live = function () { return !!LIVE.statement; };
+var acct = ACCTS[0].account;
+var A = function () { return ACCTS.filter(function (a) { return a.account === acct; })[0] || ACCTS[0]; };
+useCurrency(A().currency);
+var lineOf = function (id) { return LINES.filter(function (l) { return l.id === id; })[0]; };
+var postOf = function (id) { return LEDGER.filter(function (p) { return p.id === id; })[0]; };
+var allocsOf = function (lineId) { return ALLOC.filter(function (m) { return m.line === lineId; }); };
+/* What an entry has given: only to lines still in the reconciliation (an excluded line holds none). */
+var usedOf = function (postId) { return ALLOC.filter(function (m) { return m.entry === postId && !EXCL[m.line]; }).reduce(function (n, m) { return n + m.amount; }, 0); };
+var allocated = function (l) { return allocsOf(l.id).reduce(function (n, m) { return n + m.amount; }, 0); };
+var remaining = function (l) { return cents(l.amount) - allocated(l); };
+var openOf = function (p) { return cents(p.amount) - usedOf(p.id); };
+var stateOf = function (l) { if (EXCL[l.id]) return "Excluded"; var r = remaining(l), a = allocated(l); return r === 0 ? "Matched" : a === 0 ? "Unmatched" : "Partial"; };
+var linesIn = function () { return LINES.filter(function (l) { return l.account === acct; }); };
+var postsIn = function () { return LEDGER.filter(function (p) { return p.account === acct; }); };
+var entryLabel = function (p) { return p.memo || p.account + " · " + dateOf(p.date); };
+/* Candidates: same account and sign, still open; the exact amount, a piece no larger than what is left, or (taken in
+   part) a larger entry within ten days. Exact first, then nearest date. */
+var candidates = function (l) {
+  var amt0 = cents(l.amount), r = remaining(l);
+  return postsIn().filter(function (p) {
+    var o = openOf(p);
+    return o !== 0 && (o > 0) === (amt0 > 0) && (o === r || Math.abs(o) <= Math.abs(r) || Math.abs(daysBetween(l.date, p.date)) <= 10);
+  }).sort(function (x, y) {
+    var ex = openOf(x) === r ? 0 : 1, ey = openOf(y) === r ? 0 : 1;
+    return ex - ey || Math.abs(daysBetween(l.date, x.date)) - Math.abs(daysBetween(l.date, y.date));
+  });
+};
+var totals = function () {
+  var a = A(), ls = linesIn(), known = a.opening !== null && a.opening !== undefined && a.opening !== "", open0 = known ? cents(a.opening) : null;
+  var move = ls.reduce(function (n, l) { return n + cents(l.amount); }, 0);
+  var cleared = ls.reduce(function (n, l) { return n + (EXCL[l.id] ? 0 : allocated(l)); }, 0);
+  var excl = ls.reduce(function (n, l) { return n + (EXCL[l.id] ? cents(l.amount) : 0); }, 0);
+  var posted = postsIn().reduce(function (n, p) { return n + cents(p.amount); }, 0);
+  return { opening: open0, ending: known ? open0 + move : null, cleared: cleared, excluded: excl, diff: move - cleared - excl, book: known && !live() ? open0 + posted : posted, known: known };
+};
+var log = function (l, title, detail) { pushLog(LOG[l.id] = LOG[l.id] || [], { id: "l" + freshKey(), at: atOf(nowIso()), title: title, detail: detail || "" }); };
+
+/* A line's draft row id: `m-<line>`, kept within the 64 characters a row id may have (a long line id shortened, with
+   a hash of the whole so two never meet; the row's own `line` cell names it in full). */
+var matchId = function (line) {
+  if (line.length <= 62) return "m-" + line;
+  var h = 2166136261; for (var i = 0; i < line.length; i++) { h ^= line.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return "m-" + line.slice(0, 50) + "-" + ("0000000" + h.toString(16)).slice(-8);
+};
+/* Bound with its statement but not its matches: nothing a draft could be kept in, so no draft is offered. */
+var canDraft = function () { return !live() || !!LIVE.matches; };
+/* ---- one line's draft, saved: its match row when the table is bound, else this View's store; shown once kept ---- */
+var snapshot = function () {
+  return { alloc: ALLOC.map(function (m) { return { line: m.line, entry: m.entry, amount: decimalOf(m.amount), by: m.by, at: m.at }; }), excluded: EXCL, log: LOG };
+};
+var persist = function (l, next, title, detail) {
+  var apply = function () {
+    ALLOC = ALLOC.filter(function (m) { return m.line !== l.id; }).concat(next.allocs);
+    if (next.excl) EXCL[l.id] = next.excl; else delete EXCL[l.id];
+    log(l, title, detail); view.redraw();
+  };
+  if (live() && !LIVE.matches) { say("Matches not bound \u00b7 nothing saved"); return Promise.resolve(false); }
+  if (!LIVE.matches) { apply(); stash(STORE, snapshot()); return Promise.resolve(true); }
+  var at = nowIso(), id = MROWS[l.id] ? MROWS[l.id].id : matchId(l.id);
+  var cells = {
+    kind: "match", line: l.id,
+    entries: next.allocs.length ? next.allocs.map(function (m) { return m.entry + "=" + decimalOf(m.amount); }).join(";") : null,
+    excluded: next.excl ? next.excl.reason : null, by: "You", at: at
+  };
+  return putRow("matches", MROWS[l.id] || null, id, cells).then(function (r) {
+    if (!r.ok) return false;
+    MROWS[l.id] = { id: id, _rev: r.rev || (MROWS[l.id] && MROWS[l.id]._rev) || null };
+    next.allocs.forEach(function (m) { m.by = "You"; m.at = atOf(at); });
+    if (next.excl) { next.excl.by = "You"; next.excl.at = atOf(at); }
+    apply();
+    return true;
+  });
+};
+var draftOf = function (l) { return { allocs: allocsOf(l.id).map(function (m) { return { line: m.line, entry: m.entry, amount: m.amount, by: m.by, at: m.at }; }), excl: EXCL[l.id] || null }; };
+
+/* ---- allocation: never over the line or the entry, a larger entry taken in part, undoable ---- */
+var allocate = function (l, p) {
+  var r = remaining(l), o = openOf(p);
+  if (!r) { say(l.id + " is fully allocated"); return; }
+  var take = (r > 0) === (o > 0) ? (Math.abs(o) < Math.abs(r) ? o : r) : 0;
+  if (!take) { say("That entry is the other way round"); return; }
+  var next = draftOf(l);
+  next.allocs.push({ line: l.id, entry: p.id, amount: take, by: "You", at: atOf(nowIso()) });
+  persist(l, next, "Allocated " + money(take), entryLabel(p) + (r - take ? " · left " + money(r - take) : " · fully allocated"));
+};
+var unallocate = function (l, m) {
+  var next = draftOf(l);
+  next.allocs = next.allocs.filter(function (x) { return !(x.entry === m.entry && x.amount === m.amount); });
+  persist(l, next, "Removed", money(m.amount));
+};
+var clearLine = function (l) {
+  if (!allocsOf(l.id).length && !EXCL[l.id]) return;
+  later(ask({ title: "Clear " + l.id + "?", body: "Its draft allocations and exclusion are removed. Nothing in the books changes.", confirm: "Clear" })).then(function (ok) {
+    if (ok) persist(l, { allocs: [], excl: null }, "Cleared");
+  });
+};
+/* Excluding a line releases the entries it held, so they can go to another line. */
+var exclude = function (l) {
+  if (EXCL[l.id]) { var n0 = draftOf(l); n0.excl = null; persist(l, n0, "Included again"); return; }
+  pick("Exclude " + l.id + " because", ["Pending reversal", "Duplicate on statement", "Belongs to another period", "Not this account"]).then(function (why) {
+    if (!why) return;
+    var held = allocsOf(l.id).length;
+    persist(l, { allocs: [], excl: { line: l.id, reason: why, by: "You", at: atOf(nowIso()) } }, "Excluded", why + (held ? " · released " + word(held, "entry", "entries") : ""));
+  });
+};
+
+/* ---- the letterhead and its line ---- */
+var top = byId("ac-top"), noteEl = byId("ac-note");
+var drawTop = function () {
+  var a = A(), t = totals();
+  var ctl = letterhead(top, a.account + (a.name && a.name !== a.account ? " " + a.name : ""), [SCOPE.entity, SCOPE.period], sourceWords(live(), "Bound").concat(canDraft() ? [] : [tok("Matches not bound", "fault")]),
+    [kpi("Statement ending", money(t.ending)), kpi("Cleared", money(t.cleared)), kpi("Excluded", money(t.excluded), !t.excluded), kpi("Difference", money(t.diff), !t.diff), kpi(t.known && !live() ? "Book balance" : "Book postings", money(t.book))]);
+  if (ACCTS.length > 1) seg(ctl, "Account", ACCTS.map(function (x) { return [x.account, x.label]; }), acct, function (k) { acct = k; useCurrency(A().currency); view.redraw(); });
+  var gap = linesIn().filter(function (l) { return !EXCL[l.id] && remaining(l) && !candidates(l).length; });
+  if (!gap.length) { noteEl.setAttribute("hidden", ""); return; }
+  var g = gap[0];
+  note(noteEl, "Unexplained", [["", g.id + " " + g.description], ["Amount ", money(remaining(g))], ["Book entries ", "0"]].concat(gap.length > 1 ? [["More ", String(gap.length - 1)]] : []),
+    [button("Inspect", "quiet", function () { view.select(g.id, true); }), button("Discuss", "soft", function () { discussLine(g); }, "message")]);
+};
+
+/* ---- the statement, line by line: what is left to explain first; its opening, movement and ending at the foot ---- */
+var TABS = [["all", "All"], ["open", "Open"], ["partial", "Partial"], ["matched", "Matched"], ["excluded", "Excluded"]];
+var inTab = function (l, t) { var s = stateOf(l); return t === "all" || (t === "open" && (s === "Unmatched" || s === "Partial")) || (t === "partial" && s === "Partial") || (t === "matched" && s === "Matched") || (t === "excluded" && s === "Excluded"); };
+var TONE = { Matched: "quiet", Partial: "ink", Unmatched: "fault", Excluded: "quiet" };
+var drawList = function (ul, S) {
+  ul.style.setProperty("--ac-cols", "3.6em minmax(0, 1fr) auto minmax(7.6em, max-content)");
+  ul.style.setProperty("--ac-cols-n", "minmax(0, 1fr) auto");
+  var rows = linesIn().filter(function (l) { return inTab(l, S.tab) && matches(S.q, [l.id, l.description, l.ref, l.kind, l.date, money(cents(l.amount))]); });
+  rows.sort(function (x, y) { var o = { Unmatched: 0, Partial: 1, Excluded: 2, Matched: 3 }; return o[stateOf(x)] - o[stateOf(y)] || (x.date < y.date ? -1 : 1); });
+  if (!rows.length) return;
+  ul.append(frameRow("ac-head", [wide(el("span", null, "Date")), A().statement, wide(numHead("State")), numHead(("Amount " + A().currency).trim())]));
+  rows.forEach(function (l) {
+    var s = stateOf(l), d = el("span", null, dateOf(l.date)); d.setAttribute("data-narrow-only", "");
+    var left = s === "Partial" ? wide(el("span", "ac-sub", "Left " + money(remaining(l)))) : null, cell = figCell(amt(cents(l.amount)), null, [tok(s === "Partial" ? "Partial \u00b7 left " + money(remaining(l)) : s, TONE[s])]);
+    if (left) cell.append(left);
+    ul.append(row(l.id, [wide(el("span", "ac-dim", dateOf(l.date))), name(l.description, [el("span", "ac-id", l.id), d, l.ref, s === "Excluded" ? EXCL[l.id].reason : null]),
+      stateCell([tok(s, TONE[s])]), cell], s));
+  });
+  var t = totals();
+  if (S.tab !== "all" || S.q || !t.known) return;
+  var foot = function (label, value, cls) { var li = frameRow(cls, [wide(el("span")), label, wide(el("span")), value]); ul.append(li); return li; };
+  foot("Opening", dim(money(t.opening)), "ac-line ac-foot");
+  foot("Movement", dim(money(t.ending - t.opening, { plus: true })), "ac-line");
+  foot("Statement ending", amt(t.ending), "ac-tot").setAttribute("data-close", "");
+};
+var dim = function (text) { return el("span", "ac-num ac-dim", text); };
+
+/* ---- inspector ---- */
+var discussLine = function (l) {
+  var a = A(), r = remaining(l), al = allocsOf(l.id);
+  var facts = [["Line", l.id + " · " + l.description], ["Date", l.date], ["Amount", money(cents(l.amount)) + " " + a.currency], ["Account", a.account + " " + (a.name || "")], ["Statement", a.statement], ["Reference", l.ref], ["State", stateOf(l)], ["Allocated", money(allocated(l))], ["Remaining", money(r)]];
+  al.forEach(function (m) { var p = postOf(m.entry); facts.push([p ? entryLabel(p) : m.entry, money(m.amount)]); });
+  var gap = !EXCL[l.id] && r && !candidates(l).length;
+  discuss({
+    title: l.id + " · " + l.description + " · " + money(cents(l.amount)) + " " + a.currency, subject: l.id + " · " + l.description, kind: "Statement line", facts: facts,
+    instruction: gap
+      ? "Help me explain the " + money(r) + " " + a.currency + " left on " + l.id + " (" + l.description + "): the books have no entry for it. Find the evidence (" + a.statement + "), say what it is, and draft (do not post) the journal entry for my review."
+      : r ? "Help me finish " + l.id + ": " + money(r) + " " + a.currency + " is still unallocated. Suggest which book entries it belongs to with their evidence; leave the allocation to me."
+        : "Check the allocation of " + l.id + " against its evidence. Nothing is posted.",
+    prompt: "Anything to add about " + l.id + "?"
+  });
+};
+var inspect = function (insp, id) {
+  var l = lineOf(id); if (!l) return;
+  var a = A(), s = stateOf(l), r = remaining(l), al = allocsOf(l.id);
+  head(insp, [el("span", "ac-id", l.id), dateOf(l.date), tok(s, TONE[s])], l.description,
+    [button("Discuss", "pri", function () { discussLine(l); }, "message"), button(EXCL[l.id] ? "Include" : "Exclude", "quiet", function () { exclude(l); }), button("Clear", "quiet", function () { clearLine(l); })],
+    function () { more(l); }, [money(cents(l.amount)), a.currency]);
+  var acts = insp.querySelector(".ac-acts"); if (acts && !al.length && !EXCL[l.id]) acts.lastChild.setAttribute("disabled", "");
+  if (l.duplicate_of) check(section(insp, "Statement"), "Same reference", [["As ", l.duplicate_of], ["", l.ref]], "fault", button("Open " + l.duplicate_of, "quiet", function () { view.select(l.duplicate_of, true); }));
+  if (EXCL[l.id]) check(section(insp, "Allocation"), "Excluded", [["", EXCL[l.id].reason], ["By ", EXCL[l.id].by], ["", stampOf(EXCL[l.id].at)]], null);
+  else {
+    var s0 = section(insp, "Allocation");
+    if (al.length) {
+      var t = el("table", "ac-tbl"); t.setAttribute("aria-label", "Allocated to " + l.id);
+      var tb = el("tbody");
+      al.forEach(function (m) {
+        var p = postOf(m.entry), tr = el("tr"), c1 = el("td");
+        words(c1, p ? entryLabel(p) : m.entry).append(el("span", "ac-sub", [p && p.entry !== p.id ? p.entry : null, m.by, stampOf(m.at)].filter(Boolean).join(" · ")));
+        var c3 = el("td", "ac-num ac-act"); var rm = button("Remove", "quiet", function () { unallocate(l, m); }); rm.setAttribute("aria-label", "Remove " + (p ? entryLabel(p) : m.entry)); c3.append(rm);
+        tr.append(c1, el("td", "ac-num", money(m.amount)), c3); tb.append(tr);
+      });
+      t.append(tb); s0.append(t);
+    }
+    sums(s0, "Allocation of " + l.id, [["Statement line", money(cents(l.amount))], ["Allocated", money(allocated(l))], ["Remaining", money(r), { total: true }]]);
+  }
+  if (!EXCL[l.id] && r) {
+    var cand = candidates(l), s1 = section(insp, "Book entries", String(cand.length));
+    if (!cand.length) check(s1, "No entry in the books", [["Unexplained ", money(r)]], "fault");
+    else {
+      var t2 = el("table", "ac-tbl"); t2.setAttribute("aria-label", "Book entries for " + l.id);
+      var th2 = el("thead"), hr2 = el("tr"); hr2.append(el("th", null, "Entry"), el("th", "ac-num", "Open"), el("th", null, "")); th2.append(hr2);
+      var tb2 = el("tbody");
+      cand.forEach(function (p) {
+        var tr = el("tr"), c1 = el("td");
+        var o = openOf(p), part = Math.abs(o) > Math.abs(r);
+        words(c1, entryLabel(p)).append(el("span", "ac-sub", [p.entry !== p.id ? p.entry : null, dateOf(p.date), o === r ? "Exact" : part ? "Part " + money(r) : null].filter(Boolean).join(" · ")));
+        var c3 = el("td", "ac-num ac-act"); var add = button("Allocate", "quiet", function () { allocate(l, p); }); add.setAttribute("aria-label", "Allocate " + entryLabel(p)); c3.append(add);
+        tr.append(c1, el("td", "ac-num", money(openOf(p))), c3); tb2.append(tr);
+      });
+      t2.append(th2, tb2); s1.append(t2);
+    }
+  }
+  var s2 = section(insp, "Evidence");
+  ledger(s2, [["Statement", a.statement, true], ["Reference", l.ref], ["Kind", l.kind], ["Value date", l.date], ["Account", a.account + (a.name && a.name !== a.account ? " " + a.name : "")], ["Posting", "Draft only"]]);
+  var hist = al.map(function (m, i) { var p = postOf(m.entry); return { id: "a" + i, at: stampOf(m.at) || "\u2014", title: "Allocated " + money(m.amount), detail: [p ? entryLabel(p) : m.entry, m.by].filter(Boolean).join(" · ") }; });
+  if (EXCL[l.id]) hist.push({ id: "x", at: stampOf(EXCL[l.id].at) || "\u2014", title: "Excluded", detail: [EXCL[l.id].by, EXCL[l.id].reason].filter(Boolean).join(" · ") });
+  hist = hist.concat((LOG[l.id] || []).map(function (e) { return { id: e.id, at: stampOf(e.at), title: e.title, detail: e.detail }; }));
+  if (hist.length) { var s3 = section(insp, "Activity"), tl = el("div"); s3.append(tl); pill.ui.timeline(tl, { label: "Activity on " + l.id, events: hist }); }
+  linked(insp);
+  if (!canDraft()) Array.prototype.forEach.call(insp.querySelectorAll("button"), function (b) { if (/^(Allocate|Exclude|Include|Clear|Remove)$/.test(b.textContent.trim())) b.setAttribute("disabled", ""); });
+};
+var more = function (l) {
+  later(pill.menu([{ id: "copy", label: "Copy line summary" }, { id: "csv", label: "Export reconciliation CSV" }, { id: "clear", label: "Clear allocations", danger: true, disabled: !allocsOf(l.id).length && !EXCL[l.id] }])).then(function (id) {
+    if (id === "copy") copy(l.id + " · " + l.date + " · " + l.description + " · " + money(cents(l.amount)) + " " + A().currency + " · " + stateOf(l) + " · left " + money(remaining(l)), "Summary copied");
+    else if (id === "csv") exportCsv();
+    else if (id === "clear") clearLine(l);
+  });
+};
+var exportCsv = function () {
+  csv("reconcile-" + acct + "-" + SCOPE.month + ".csv", [["Line", "Date", "Description", "Reference", "Amount", "State", "Allocated", "Remaining", "Entries", "Currency"]].concat(linesIn().map(function (l) {
+    return [l.id, l.date, l.description, l.ref, money(cents(l.amount)), stateOf(l), money(allocated(l)), money(remaining(l)), allocsOf(l.id).map(function (m) { var p = postOf(m.entry); return p ? entryLabel(p) : m.entry; }).join(" | "), A().currency];
+  })));
+};
+
+var view = Shell({
+  label: "Reconcile", detail: 460, back: "All lines", search: "Search statement",
+  tabs: function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: linesIn().filter(function (l) { return inTab(l, t[0]); }).length }; }); },
+  top: drawTop, list: drawList, inspect: inspect, more: function (id) { var l = lineOf(id); if (l) more(l); },
+  foot: function (id) { var l = lineOf(id); if (!l) return []; var x = button(EXCL[l.id] ? "Include" : "Exclude", "quiet", function () { exclude(l); }); if (!canDraft()) x.setAttribute("disabled", ""); return [button("Discuss", "pri", function () { discussLine(l); }, "message"), x]; },
+  discuss: function (id) { var l = lineOf(id); if (l) discussLine(l); }
+});
+view.redraw();
+pill.ready();
+
+/* Sample drafts from this View's store (never over a bound table); bound rows by kind from the one shelf. */
+later(pill.store.get(STORE)).then(function (got) {
+  var v = got && got.value; if (!v || live()) return;
+  if (Array.isArray(v.alloc)) ALLOC = v.alloc.map(function (m) { return { line: m.line, entry: m.entry, amount: cents(m.amount), by: m.by, at: m.at }; });
+  if (v.excluded) EXCL = v.excluded;
+  LOG = v.log || {};
+  view.redraw();
+});
+var fromBound = function () {
+  var shelf = (LIVE.statement ? LIVE.statement.rows : []).map(cellsOf);
+  var accts = shelf.filter(function (c) { return c.kind === "account" && c.account; }).map(function (c) {
+    return { account: String(c.account), label: String(c.label || c.account), name: String(c.name || ""), currency: String(c.currency || "").toUpperCase(), statement: String(c.statement || "Statement"), opening: c.opening === undefined || c.opening === null ? null : String(c.opening) };
+  });
+  LINES = shelf.filter(function (c) { return c.kind === "statement" && c.account; }).map(function (c) {
+    return { id: String(c.id), account: String(c.account), date: String(c.date || ""), description: String(c.description || c.ref || c.id), amount: String(c.amount == null ? "0" : c.amount), ref: String(c.ref || ""), kind: String(c.line_kind || ""), currency: String(c.currency || "").toUpperCase() };
+  });
+  var seen = {}; accts.forEach(function (a) { seen[a.account] = true; });
+  LINES.forEach(function (l) { if (!seen[l.account]) { seen[l.account] = true; accts.push({ account: l.account, label: l.account, name: "", currency: l.currency, statement: "Statement", opening: null }); } });
+  ACCTS = accts.length ? accts : [{ account: "\u2014", label: "\u2014", name: "", currency: "", statement: "Statement", opening: null }];
+  /* A bound statement is never set against the sample's books: no ledger bound, no book entries. */
+  LEDGER = (LIVE.ledger ? LIVE.ledger.rows : []).map(function (r) {
+    var ccy = String(r.currency || "").toUpperCase();
+    return { id: String(r.id), entry: String(r.id), account: String(r.account_ref || ""), date: String(r.posted_on || ""), memo: "", source: "Ledger", amount: decimalOf(r.amount_minor, ccy), currency: ccy };
+  });
+  ALLOC = []; EXCL = {}; MROWS = {};
+  /* Each amount read with its own line's account currency; one match row a line (the newest revision, if several). */
+  var ccyOfLine = {}; LINES.forEach(function (l) { var a = ACCTS.filter(function (x) { return x.account === l.account; })[0]; ccyOfLine[l.id] = (a && a.currency) || l.currency; });
+  var rows = (LIVE.matches ? LIVE.matches.rows : []).map(cellsOf).filter(function (c) { return c.kind === "match" && c.line; });
+  var newest = {}; rows.forEach(function (c) { var k = String(c.line), o = newest[k]; if (!o || (Number(c._rev) || 0) > (Number(o._rev) || 0)) newest[k] = c; });
+  Object.keys(newest).map(function (k) { return newest[k]; }).forEach(function (c) {
+    var line = String(c.line), ccy0 = ccyOfLine[line];
+    MROWS[line] = { id: c.id, _rev: c._rev };
+    String(c.entries || "").split(";").filter(Boolean).forEach(function (e) { var i = e.lastIndexOf("="); ALLOC.push({ line: line, entry: e.slice(0, i), amount: cents(e.slice(i + 1), ccy0), by: String(c.by || ""), at: atOf(c.at) }); });
+    if (c.excluded) EXCL[line] = { line: line, reason: String(c.excluded), by: String(c.by || ""), at: atOf(c.at) };
+  });
+  SCOPE = { entity: "Bound statement", period: LINES.length ? LINES.map(function (l) { return l.date; }).sort()[0] + " \u2013 " + LINES.map(function (l) { return l.date; }).sort().slice(-1)[0] : "No lines", month: today().slice(0, 7) };
+  if (!ACCTS.some(function (a) { return a.account === acct; })) acct = ACCTS[0].account;
+  useCurrency(A().currency);
+};
+var load = function () {
+  return Promise.all([readSlot("statement"), readSlot("ledger"), readSlot("matches")]).then(function (got) {
+    if (live()) { fromBound(); view.redraw(); }
+    return waitOf(got);
+  });
+};
+RELOAD = Sync(["statement", "ledger", "matches"], load);
+RELOAD();
+})();
+</script>

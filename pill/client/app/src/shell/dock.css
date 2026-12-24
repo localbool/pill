@@ -1,0 +1,299 @@
+/* The phone's dock and the More sheet (UNIFIED_SPEC 4.2, 3.5; slice S3). Tokens only. The dock is a pill 56px tall,
+   12px in from each side (or past a sideways phone's cutout) and max(10px, safe-b) above the foot; --u-dock is the room it takes, and every screen that
+   shows it ends above it (the app's frame keeps that room, design/sidebar-ux.css). It steps aside while the keyboard
+   is up (html[data-u-kb], shell/viewport.ts), and for the bar the native app says covers the foot instead (a phone's
+   hardware keyboard: html[data-u-kb-bar="native"]); never for a bar read off the web's viewport (a Safari toolbar). */
+
+.u-dock {
+  position: fixed;
+  z-index: 4;
+  /* On its side a phone's notch, Dynamic Island or camera cutout is on its left or right edge (#24805 N5): the dock
+     keeps 12px in from the window, or clear of the cutout where it is wider. */
+  inset: auto max(12px, var(--u-safe-r, 0px)) max(10px, var(--u-safe-b, 0px)) max(12px, var(--u-safe-l, 0px));
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 6px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-panel);
+  color: var(--u-text-2);
+  user-select: none;
+  -webkit-user-select: none;
+  /* It is a panel: a tab's hover (pointer-hover.css) takes the panel's step, never the ground's, which is the panel's own
+     colour. */
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+}
+html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
+  display: none;
+}
+.u-dock-b {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: var(--u-tap, 44px);
+  margin: 0;
+  /* The tab is the dock's full 56px to a finger; a hover fill is drawn 44px tall inside it (the content box), so it sits
+     6px clear of the capsule's top and foot, risen 1px or not. */
+  padding: 6px 0;
+  border: 0;
+  border-radius: var(--u-r-pill, 999px);
+  background: none;
+  background-clip: content-box;
+  color: inherit;
+  font: var(--u-t-dock, 500 11px/14px var(--u-sans));
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+.u-dock-b > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-dock-b > .u-ic {
+  width: 22px;
+  height: 22px;
+  transition: transform var(--u-fast, 120ms) var(--u-ease-out, ease-out);
+}
+.u-dock-b[aria-current="page"] {
+  color: var(--u-text);
+  font-weight: 600;
+}
+.u-dock-b:active > .u-ic,
+.u-dock-b:active > i {
+  transform: scale(0.92);
+}
+.u-dock-b:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -4px;
+}
+/* New is the one primary action: the inverted pill, an icon and no word. */
+.u-dock-new > i {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-text);
+  color: var(--u-ground);
+  transition: transform var(--u-fast, 120ms) var(--u-ease-out, ease-out);
+}
+.u-dock-new > i > .u-ic {
+  width: 20px;
+  height: 20px;
+}
+.u-dock-n {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 5px);
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--u-text);
+  color: var(--u-ground);
+  font: 600 11px/18px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* More's dot: something in Health is wrong (its words are in More's name and in the sheet's Health row). None when well.
+   More's count (.u-dock-n, as the Inbox's) says its senders waiting and its failing routines together. */
+.u-dock-dot {
+  position: absolute;
+  top: 6px;
+  left: calc(50% + 9px);
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--u-panel);
+  border-radius: 50%;
+  background: var(--u-fault, var(--fault));
+  pointer-events: none;
+}
+/* Under a hover fill, the dot's ring is the fill's colour, as it is the panel's without one. */
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
+  :root:not([data-dragging]) .bd .u-dock-b:not(.u-dock-new):hover:not(:disabled, [aria-disabled="true"], [aria-current], [aria-pressed="true"], [aria-expanded="true"], .drg, [data-dragging]) > .u-dock-dot {
+    border-color: var(--u-step);
+  }
+}
+/* A count while Health is not well: one mark in the fault's colour, never a dot and a badge over the same icon. */
+.u-dock-n.bad {
+  background: var(--u-fault, var(--fault));
+  color: var(--u-ground);
+}
+
+/* More: the kit's sheet from the foot, one 48px row a destination. */
+.u-more .u-more-l {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.u-more .u-more-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-hover, 12px);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.u-more .u-more-b:active {
+  background: var(--u-step);
+}
+.u-more .u-more-b:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.u-more .u-more-b > .u-ic {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--u-text-2);
+}
+
+/* What a row says at its end (Assistant's senders waiting, Routines' failing routines): a plain count, or the outline
+   fault mark with "N failed" in the fault's colour. No dot; nothing at zero; its words are in the row's name. */
+.u-more .u-more-b > .u-more-sig {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.u-more .u-more-b > .u-more-sig.bad {
+  color: var(--u-fault, var(--fault));
+}
+.u-more .u-more-b > .u-more-sig > .u-ic {
+  width: 16px;
+  height: 16px;
+}
+
+/* More's body ends on its last row (the member, or Health's last line): the sheet's own foot room under it on a phone
+   (`.u-sheet-in`, max(12px, the home indicator)) is the gap, and the body's 12px on top of it read as a second, empty
+   band under the member (#37948). With the keys up the body's room stands (unified.css, `[data-u-kb]`, one class over). */
+html[data-u-at="phone"] .u-more .u-sheet-b {
+  padding-bottom: 0;
+}
+
+/* Under a hairline, what the sidebar's foot holds at desktop width: Health (what is wrong, or "All well", at its end)
+   and the member, who opens Settings. */
+.u-more .u-more-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--u-rule);
+}
+.u-more .u-more-health > .u-more-v {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-more .u-more-health > .u-more-v.bad,
+.u-more .u-more-b > .u-ic.fi {
+  color: var(--u-fault, var(--fault));
+}
+.u-more .u-more-b > .u-more-chv {
+  width: 16px;
+  height: 16px;
+  margin-inline-start: -4px;
+}
+/* The member's letter on its tile: --u-control, the step above the sheet's own --u-panel (--u-control-g is the panel's
+   colour in both modes, so the tile would not show). Outweighs the boards' scoped `.pd .pic.ltr`. */
+.u-more .u-more-who > .pic.ltr.u-more-pic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border-radius: 22.5%;
+  background: var(--u-control);
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+  font-size: 11px;
+  line-height: 22px;
+}
+.u-more .u-more-who > .one {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Health, opened from More in the same sheet: Back to More, then the panel the sidebar's mark opens at desktop width,
+   drawn in place (not as a popover) with its 44px Fix and Sign in again. */
+.u-more .u-more-back {
+  width: calc(100% + 24px);
+  min-height: 44px;
+  margin: 0 -12px 4px;
+  color: var(--u-text-2);
+}
+.u-more .u-more-hp {
+  /* A button's fill (Sign in again) is --step: the step above the sheet, never the sheet's own colour. */
+  --step: var(--u-control);
+  --surf: var(--u-panel);
+  position: static;
+  inset: auto;
+  z-index: auto;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+/* The panel's words start on the sheet's edge (16, the title's and Back's icon's); a row's state ends on its other
+   edge, a Fix just before it (health.css). A row's name drops the boards' `.n` side padding too, so its words, not only
+   its box, stand on that edge. */
+.u-more .u-more-hp.hp .hs > h3,
+.u-more .u-more-hp.hp .hl,
+.u-more .u-more-hp.hp .hl > .n {
+  padding-inline: 0;
+}
+.u-more .u-more-hp .hl {
+  min-height: 44px;
+}
+/* A row's name is full ink, as on the desktop and the iPad (their panel's own ink; the sheet gives it none): its state
+   beside it is the secondary one. */
+.u-more .u-more-hp .hl > .n {
+  color: var(--u-text);
+}
+.u-more .u-more-hp.hp .hl.hfl > .hfx {
+  width: 44px;
+  height: 44px;
+}
+.u-more .u-more-hp.hp .hl > .hsi {
+  min-height: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u-dock-b > .u-ic,
+  .u-dock-new > i {
+    transition: none;
+  }
+}

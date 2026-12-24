@@ -1,0 +1,74 @@
+{
+  "spec": 1,
+  "id": "dev.pill.playwright",
+  "name": "Playwright",
+  "aliases": ["E2E", "end-to-end"],
+  "version": "0.2.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Tests a website in a real browser",
+  "about": "Runs end-to-end suites in Chromium, Firefox and WebKit, and saves full-page screenshots or PDFs.",
+  "tags": ["testing", "e2e", "browser", "qa", "browser-testing", "website-testing", "screenshots", "regression", "chromium", "webkit", "firefox"],
+  "setup_url": "https://playwright.dev/docs/intro",
+  "setup_note": "Nothing to sign in to. Run `playwright install chromium` once to fetch the pinned browser.",
+  "category": "software_cloud",
+  "subcategory": "monitoring_testing",
+  "tier": "open_source_cli",
+  "license": "Apache-2.0",
+  "upstream_repo": "https://github.com/microsoft/playwright",
+  "binary_name": "playwright",
+  "install": {
+    "strategy": "npm",
+    "version": "1.66.0",
+    "package_spec": "playwright",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "playwright",
+    "blocked_subcommands": [
+      ["run-server"],
+      ["launch-server"],
+      ["show-report"],
+      ["show-trace"],
+      ["install-deps"],
+      ["mcp"],
+      ["run-test-mcp-server"],
+      ["test-server"],
+      ["cli"]
+    ],
+    "blocked_flags": [
+      { "subcommand": ["test"], "flag": "--ui" },
+      { "subcommand": ["test"], "flag": "--ui-host" },
+      { "subcommand": ["test"], "flag": "--ui-port" },
+      { "subcommand": ["install"], "flag": "--with-deps" }
+    ],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": false,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "none"
+  },
+  "agent_hints": {
+    "summary_line": "Playwright: run browser end-to-end tests, screenshots and PDFs in Chromium, Firefox or WebKit.",
+    "recommend_when": "Use to test or capture a website in real browser engines: run end-to-end test suites (sign-up or login flows) in Chromium, Firefox or WebKit, take full-page screenshots or print pages to PDF. Not for casual browsing (Agent Browser) or the member's own browser (Your Browser).",
+    "capability_tags": ["testing", "e2e", "browser", "screenshots", "pdf"],
+    "quick_examples": ["playwright install chromium", "playwright test --reporter=json", "playwright screenshot --full-page https://example.com shot.png"],
+    "safety_notes": [
+      "Tests run the project's own code with the node's network access.",
+      "Never pass test --ui, --ui-host or --ui-port (starts a UI server), or install --with-deps (runs the system package manager with sudo).",
+      "Servers (run-server, launch-server, show-report, show-trace, mcp, run-test-mcp-server, test-server), the cli passthrough and install-deps are blocked."
+    ]
+  },
+  "permissions": {
+    "network": ["cdn.playwright.dev", "playwright.download.prss.microsoft.com"]
+  }
+}

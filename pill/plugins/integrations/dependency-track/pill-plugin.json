@@ -1,0 +1,158 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dependency-track",
+  "name": "Dependency-Track",
+  "aliases": [
+    "OWASP Dependency-Track",
+    "SBOM",
+    "CycloneDX",
+    "software composition analysis",
+    "SCA"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Vulnerable components and policy violations by project",
+  "about": "Shows which projects use a vulnerable component, the worst findings first, and which policies they break, read-only.",
+  "tags": [
+    "security",
+    "vulnerabilities",
+    "sbom",
+    "cyclonedx",
+    "dependencies",
+    "supply-chain",
+    "cve",
+    "policy",
+    "owasp",
+    "self-hosted",
+    "sca"
+  ],
+  "setup_url": "https://docs.dependencytrack.org/integrations/rest-api/",
+  "setup_note": "Enter your Dependency-Track API server's address and an API key from a team that can view the portfolio. Setup checks both by reading the portfolio summary.",
+  "setup_steps": [
+    {
+      "text": "In Dependency-Track, open Administration, then Access Management, then Teams, and make a team for Pill with VIEW_PORTFOLIO, VIEW_VULNERABILITY and VIEW_POLICY_VIOLATION alone."
+    },
+    {
+      "text": "Generate an API key on that team."
+    },
+    {
+      "text": "Enter the API server's address (the one its REST API answers on, not the web front end's if they differ), then the key."
+    }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "open_source_mcp",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/fffinkel/dependency-track-mcp",
+  "binary_name": "dependency-track-mcp",
+  "install": {
+    "strategy": "github_release",
+    "version": "v0.1.0",
+    "download_urls": {
+      "darwin_arm64": "https://github.com/fffinkel/dependency-track-mcp/releases/download/v0.1.0/dependency-track-mcp_0.1.0_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/fffinkel/dependency-track-mcp/releases/download/v0.1.0/dependency-track-mcp_0.1.0_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/fffinkel/dependency-track-mcp/releases/download/v0.1.0/dependency-track-mcp_0.1.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/fffinkel/dependency-track-mcp/releases/download/v0.1.0/dependency-track-mcp_0.1.0_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/fffinkel/dependency-track-mcp/releases/download/v0.1.0/dependency-track-mcp_0.1.0_windows_amd64.zip"
+    },
+    "sha256": {
+      "darwin_arm64": "2984a0aed5b65687d52734d5665594d95c70c36562ca7b4bdc79a0f33fdd5eb6",
+      "darwin_x86_64": "b195463d8bb967a97221fa437da59a513527fa216b3e76b78fb1bad13e5eb5cb",
+      "linux_x86_64": "42412f203f71dddb7cda642e3246f16b9aa63444311ad7092666b9d9e271d567",
+      "linux_arm64": "bb880ec1797e82e02a959e4c90892a448c052e9716a0874dfbfb589d9ca79bc3",
+      "windows_x86_64": "b430b384067d7fc50ee210c36481aa84b0ddbcd0066cb0868b09802a00b33919"
+    },
+    "asset_pattern": "dependency-track-mcp",
+    "asset_patterns": {
+      "windows_x86_64": "dependency-track-mcp.exe"
+    },
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "stdio_mcp",
+    "command": "dependency-track-mcp",
+    "env_overrides": {
+      "DTRACK_MCP_HTTP_ADDR": ""
+    },
+    "blocked_flags": [
+      {
+        "flag": "-http"
+      },
+      {
+        "flag": "--http"
+      }
+    ],
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "any_node",
+    "capability_tiers": [
+      "read_only"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "fields": [
+      {
+        "name": "server",
+        "label": "API server address",
+        "type": "url",
+        "env": "DTRACK_URL",
+        "placeholder": "https://dtrack-api.example.com",
+        "hint": "The https:// address Dependency-Track's REST API answers on."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "DTRACK_API_KEY",
+        "label": "API key",
+        "create_url": "https://docs.dependencytrack.org/integrations/rest-api/",
+        "create_label": "Generate an API key",
+        "create_note": "In Dependency-Track: Administration, Access Management, Teams, pick Pill's team, then API Keys.",
+        "permissions": {
+          "read_only": [
+            "VIEW_PORTFOLIO",
+            "VIEW_VULNERABILITY",
+            "VIEW_POLICY_VIOLATION"
+          ]
+        }
+      }
+    ],
+    "test_mcp_tool": {
+      "name": "get_portfolio_summary",
+      "arguments": {}
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Dependency-Track (read-only MCP): projects, findings worst first, policy violations, CVE exposure.",
+    "recommend_when": "Use for software supply-chain questions in a self-hosted OWASP Dependency-Track: which projects use a vulnerable component, a project's findings worst first, its policy violations, what a CVE is and where the portfolio is exposed to it. Read-only.",
+    "capability_tags": [
+      "sbom",
+      "vulnerabilities",
+      "dependencies",
+      "cve",
+      "policy",
+      "supply-chain"
+    ],
+    "quick_examples": [
+      "get_portfolio_summary: how the whole portfolio is doing",
+      "find_projects, then list_project_findings for one project, worst first",
+      "list_affected_projects: every project exposed to CVE-2021-44228"
+    ],
+    "safety_notes": [
+      "Read-only: the server only ever reads from Dependency-Track, so triage, suppressions and SBOM uploads are done in Dependency-Track itself.",
+      "Findings name internal projects and their weaknesses: share them only where the member asked."
+    ]
+  }
+}
